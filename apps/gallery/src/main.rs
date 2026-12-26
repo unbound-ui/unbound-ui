@@ -1,19 +1,3 @@
-//! 全链路演示程序。
-//!
-//! `gallery` 在真实场景上端到端运行引擎的 CPU 侧流程——
-//! `UiWorld` → 增量 Taffy 布局 → 松散四叉树（loose quadtree）→ 命中测试 →
-//! 智能吸附 → 事务型撤销 → AccessKit 语义 → 五项无头校验器——并打印各阶段产出。
-//!
-//!
-//! 它同时是*演示与冒烟测试*：每个阶段都会断言自身的不变量，因此
-//! `cargo run -p gallery` 失败即代表真实回归。传入 `--kpi` 可额外打印验收表。
-//!
-//!
-//! ```text
-//! cargo run -p gallery
-//! cargo run -p gallery -- --kpi
-//! ```
-
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use std::time::Instant;
@@ -55,17 +39,10 @@ fn web_insert(world: &mut UiWorld, parent: NodeId, desc: RawNodeDesc) -> NodeId 
     world.insert(parent, desc, core::panic::Location::caller())
 }
 
-/// 已布局节点的绝对矩形。
-///
-/// `LayoutEngine::rect` 与 Taffy 一样是相对父节点的；布局引擎之外的所有模块
-/// （空间索引、命中测试、绘制）均在世界空间中工作。
 fn world_rect(world: &UiWorld, id: NodeId) -> Rect {
     world.get(id).map_or(Rect::ZERO, |node| node.world_rect)
 }
 
-/// 测量目标分辨率下十万个画布节点的 GPU 帧耗时。
-///
-/// 当机器上没有可用的 Vulkan 设备时返回 `None`。
 fn measure_gpu(width: u32, height: u32) -> Option<(f32, u32, u32)> {
     const COUNT: u32 = 99_840;
     let gpu = Gpu::new(GpuConfig {
@@ -116,11 +93,9 @@ fn measure_gpu(width: u32, height: u32) -> Option<(f32, u32, u32)> {
         canvas_primitive_count: 0,
     };
     renderer.enable_timing().ok()?;
-    // 首帧上传场景；第二帧为稳态。
     renderer.render(&scene).ok()?;
     renderer.render(&scene).ok()?;
     let timing = renderer.read_frame_timing().ok()??;
-    // 仅当帧已退役后计数器才最终确定，因此通过读取计时结果来填充统计信息。
     let stats = renderer.last_stats();
     renderer.destroy();
     Some((timing.total_ms, stats.draw_calls, stats.visible))
@@ -131,7 +106,6 @@ fn main() {
     let with_4k = std::env::args().any(|arg| arg == "--4k");
     let started = Instant::now();
 
-    // ---- 1. World（世界状态）------------------------------------------------
     let mut world = UiWorld::new();
     let root = world.root();
     let window = insert(
@@ -151,9 +125,6 @@ fn main() {
         desc.flex_shrink = 0.0;
         let button = insert(&mut world, toolbar, desc);
         world.set_text(button, label);
-        // 动作目标是按钮表中的稳定索引，而非 SlotMap 键：
-        // reducer 不得依赖可能因移除而失效的键。
-        //
         world.bind_action(button, RawAction::new(ActionKind::Press, index as u32));
         buttons.push(button);
     }
@@ -166,8 +137,6 @@ fn main() {
     let mut rows = Vec::new();
     for index in 0..ROWS {
         let mut desc = RawNodeDesc::text().size(VIEWPORT.x, 32.0).row();
-        // 列表行保持自身高度并溢出视口，而非被 flexbox 压缩至零。
-        //
         desc.flex_shrink = 0.0;
         let row = insert(&mut world, list, desc);
         world.set_text(row, format!("row {index:03}"));
@@ -175,19 +144,16 @@ fn main() {
         rows.push(row);
     }
 
-    // ---- 2. 增量布局 --------------------------------------------------------
     let mut engine = LayoutEngine::new();
     let layout_start = Instant::now();
     let stats = engine.solve(&mut world, root, VIEWPORT);
     let layout_us = layout_start.elapsed().as_secs_f64() * 1e6;
 
-    // 单行编辑只能重新求解一个边界，而不能重算整棵树。
     let boundary_start = Instant::now();
     let row = rows[ROWS / 2];
     engine.solve_boundaries(&mut world, &[row], VIEWPORT);
     let boundary_us = boundary_start.elapsed().as_secs_f64() * 1e6;
 
-    // ---- 3. 空间索引 --------------------------------------------------------
     let mut tree = LooseQuadtree::new(65_536.0);
     for (index, row) in rows.iter().enumerate() {
         tree.insert(index as u32, world_rect(&world, *row), 0);
@@ -198,7 +164,6 @@ fn main() {
     tree.query_exact(viewport_rect, &mut visible);
     let cull_us = cull_start.elapsed().as_secs_f64() * 1e6;
 
-    // ---- 4. 拾取（Picking）--------------------------------------------------
     let mut regions: Vec<HitRegion> = visible
         .iter()
         .filter_map(|id| tree.bounds_of(*id).map(|rect| (*id, rect)))
@@ -222,14 +187,12 @@ fn main() {
         .and_then(|event| event.target());
     router.pointer_up(probe, 0.05);
 
-    // ---- 5. 吸附（Snapping）-------------------------------------------------
     let mut snapper = Snapper::new(SnapConfig::default());
     let dragging = world_rect(&world, rows[10]).translate(Vec2::new(3.0, 2.0));
     let snap = snapper.snap_against_tree(&mut tree, dragging, Some(10), viewport_rect, 1.0);
     let snap_offset = snap.offset;
     let guide_count = snap.guides.len();
 
-    // ---- 6. 框选与控制柄 ----------------------------------------------------
     let mut selection = Selection::new();
     let mut marquee = Marquee::new(Vec2::new(0.0, 100.0));
     marquee.drag_to(Vec2::new(VIEWPORT.x, 260.0));
@@ -249,7 +212,6 @@ fn main() {
         Modifiers::NONE,
     );
 
-    // ---- 7. 事务（Transactions）---------------------------------------------
     let mut undo = UndoStack::new(64);
     undo.begin(TransactionKind::Drag, "move 3 rows", 0.0);
     for index in 0..3 {
@@ -264,7 +226,6 @@ fn main() {
     let redo_label = undo.redo_label();
     undo.redo();
 
-    // ---- 8. 语义（Semantics）------------------------------------------------
     let mut semantics = Semantics::new(1);
     semantics.upsert(
         1,
@@ -289,7 +250,6 @@ fn main() {
     let initial_nodes = first_update.as_ref().map_or(0, |update| update.nodes.len());
     let second_update = semantics.take_update();
 
-    // ---- 9. 无头校验 --------------------------------------------------------
     let mut frame = FrameBuilder::new(viewport_rect);
     frame.open(NodeKind::Container, viewport_rect, "Root");
     for button in &buttons {
@@ -313,8 +273,6 @@ fn main() {
     let frame = frame.build();
     let report = Harness::run(&frame);
 
-    // ---- 10. 主题切换 -------------------------------------------------------
-    // 主题切换只需一次 4 KiB 写入：无需重新布局，也无需上传实例数据。
     let mut theme = ThemeState::default();
     let light_primary = theme.lut().color(unbound_theme::Token::PRIMARY);
     let switch = theme.switch(ThemeKind::Dark);
@@ -329,8 +287,6 @@ fn main() {
     );
     assert_ne!(light_primary.to_array(), dark_primary.to_array());
 
-    // ---- 11. 渲染图（Render graph）------------------------------------------
-    // 毛玻璃管线：拷贝背景、模糊处理、合成。
     let mut graph = RenderGraph::new();
     let swapchain = graph.add_texture(
         TextureDesc::new(1920, 1080, TextureFormat::Rgba16f),
@@ -358,7 +314,6 @@ fn main() {
     graph.add_pass("composite", PassKind::Composite, &[blurred], &[composed]);
     graph.add_pass("present", PassKind::Present, &[composed], &[swapchain]);
     let compiled = graph.compile().expect("the graph compiles");
-    // 稳态帧不得发生分配：缓冲池复用渲染目标。
     let mut pool = OffscreenPool::new();
     let mut pool_creations = 0;
     for _ in 0..8 {
@@ -367,8 +322,6 @@ fn main() {
         pool_creations = pool.creation_count();
     }
 
-    // ---- 12. 资源流式加载 ---------------------------------------------------
-    // 解码在主线程之外运行；渲染帧绝不等待它。
     let mut assets = AssetPipeline::new(PipelineConfig {
         workers: 2,
         slot_bytes: 1 << 20,
@@ -389,10 +342,6 @@ fn main() {
         .filter_map(|item| item.location.map(|reference| reference.size))
         .sum();
 
-    // ---- 13. 平台层 ---------------------------------------------------------
-    // 延迟模式会吸收窗口边缘拖拽：不会为突发消息流中的每条消息重建 swapchain。
-    // *默认*模式为实时模式，会立即跟随窗口尺寸变化。
-    //
     let mut resize = ResizeTracker::new(Extent::new(1280, 720), DEFERRED_SETTLE);
     let now = Instant::now();
     resize.on_drag_started();
@@ -402,16 +351,11 @@ fn main() {
     let recreations_during_drag = resize.recreations();
     resize.on_drag_ended();
 
-    // 120 Hz 下的输入到光子（input-to-photon）预算为一帧。
     let mut latency = LatencyTracker::new();
     latency.on_input(now);
     latency.on_present(now + std::time::Duration::from_micros(3_000));
     let latency_us = latency.last().unwrap_or_default().as_secs_f64() * 1e6;
 
-    // ---- 14. GPU 吞吐量 -----------------------------------------------------
-    // 验收表要求 100 000 个画布节点在 1.5 ms 内完成，且 MDI 绘制调用不超过四次。
-    // 当机器上没有可用的 Vulkan 设备时跳过该项测量。
-    //
     let (gpu_w, gpu_h) = if with_4k { (3840, 2160) } else { (1920, 1080) };
     let gpu_line = measure_gpu(gpu_w, gpu_h);
     if let Some((millis, draw_calls, gpu_visible)) = gpu_line {
@@ -424,7 +368,6 @@ fn main() {
         assert!(gpu_visible > 99_000, "the cull dropped too many primitives");
     }
 
-    // ---- 报告 ----------------------------------------------------------------
     println!("Unbound UI — gallery");
     println!("====================");
     println!(

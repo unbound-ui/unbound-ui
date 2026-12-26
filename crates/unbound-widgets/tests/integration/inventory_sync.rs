@@ -1,5 +1,3 @@
-//! 校验 `docs/winui3-control-inventory.md` 与编译期元数据完全同步。
-
 use std::path::PathBuf;
 
 #[test]

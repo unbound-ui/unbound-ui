@@ -1,5 +1,3 @@
-//! 开关的弹簧位置与按下挤压形变几何测试。
-
 use unbound_gpu::data::PrimType;
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
@@ -27,8 +25,6 @@ fn thumb_t_interpolates_the_knob() {
     let on = desc().with_on(true);
     let halfway = desc().with_on(true).with_thumb_t(0.5);
 
-    // 轨道 40px 宽（右缘预留 1px 抗锯齿留白，左缘 159px）、旋钮 12px 直径、内缩 4px，
-    // 行程（travel）为 40 - 12 - 4 - 4 = 20px。
     assert_eq!(off.knob_rect().origin.x, 163.0);
     assert_eq!(on.knob_rect().origin.x, 183.0);
     assert_eq!(halfway.knob_rect().origin.x, 173.0);
@@ -47,7 +43,6 @@ fn a_pressed_knob_stretches_into_a_capsule() {
     let idle = off.knob_rect_for_phase(PointerPhase::Idle);
     let hover = off.knob_rect_for_phase(PointerPhase::Hovered);
     let pressed = off.knob_rect_pressed(true);
-    // Rest 12×12 -> Hover 14×14 -> Pressed 17×14（较悬停态向内拉长 +3px）。
     assert_eq!(idle.size.x, 12.0);
     assert_eq!(hover.size.x, 14.0);
     assert_eq!(pressed.size.x, 17.0);

@@ -1,5 +1,4 @@
-//! `layout_and_containers` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
-//! lang-allow: bilingual showcase labels and widget API snippets
+// lang-allow: bilingual showcase labels and widget API snippets
 
 use crate::demo_i18n::DemoLocaleExt as _;
 use accesskit::Role;
@@ -95,10 +94,6 @@ use crate::pages::{DemoCtx, KnobSpec};
 use crate::standalone_demo::StandaloneDemoKind;
 use crate::state::COMPONENT_PART_LAUNCH_DEMO_BASE;
 use crate::widgets::{self, ButtonVariant};
-
-// ============================================================================
-// 专属属性旋钮定义
-// ============================================================================
 
 const KNOBS_CONTAINERS: &[KnobSpec] = &[
     KnobSpec::segmented("Style", &["Elevated", "Outlined"], 0),
@@ -346,7 +341,6 @@ const KNOBS_APP_WINDOW: &[KnobSpec] = &[
     KnobSpec::slider("Padding", 8.0, 24.0, 4.0, 12.0, "px"),
 ];
 
-/// 返回该分类下各组件的专属属性旋钮；未覆盖时返回 `None` 走默认回退。
 #[must_use]
 pub const fn knobs_for(id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
     match id {
@@ -396,11 +390,6 @@ pub const fn knobs_for(id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
     }
 }
 
-// ============================================================================
-// 真实 API 示例代码片段
-// ============================================================================
-
-/// 返回该分类下各组件的真实 API 示例代码；未覆盖时返回 `None` 走默认回退。
 #[must_use]
 pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
     match id {
@@ -537,11 +526,6 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
     }
 }
 
-// ============================================================================
-// 真实发射器渲染舞台
-// ============================================================================
-
-/// 绘制卡片顶部模块名标题，并返回标准舞台矩形。
 fn begin_stage(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId, pad_x: f32) -> Rect {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
@@ -568,9 +552,7 @@ fn begin_stage(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId, pad_x: f32) -> Re
     stage
 }
 
-/// 渲染该分类下组件的真实交互舞台；已处理返回 `true`，否则返回 `false` 走默认回退。
 pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
-    // 先校验是否属于本模块负责的 42 个组件，非本模块立即返回 `false` 避免多余绘制。
     if knobs_for(id).is_none() {
         return false;
     }
@@ -814,7 +796,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let open = ctx.knob_on(0) ^ checked;
             let disabled = ctx.knob_on(1);
             let state = ctx.canvas.control_state(node, disabled, open);
-            // `emit_collapsible` 内部标题栏标准高度为 48px，折叠与展开态均需对齐 48px 基准。
             let header_h = 48.0;
             let h = if open {
                 stage.size.y.min(200.0).max(header_h + 64.0)
@@ -837,7 +818,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             );
             let mut out = emit_collapsible(node, &desc, state, &glyphs);
             if open {
-                // 标题栏与内容区之间的细分隔线。
                 out.primitives.push(primitive::surface(
                     Rect::new(
                         exp_r.origin.x + 12.0,
@@ -1005,7 +985,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 let hdr_out = emit_panel_stack_header(hdr_node, &desc, hdr_r, hdr_state, &hdr_g);
                 out.append_child_primitives(hdr_out);
 
-                // 右侧 header_trailing 徽章预览（与左侧折叠热区物理分槽）。
                 let badge_w = 58.0;
                 let badge_r = Rect::new(
                     hdr_r.max().x - badge_w - 8.0,
@@ -1168,7 +1147,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let drawer = DrawerState::new(open);
             let panel = drawer_rect(&desc, drawer.openness());
 
-            // 绘制底层主内容视口，保证抽屉展开与收起两态均层次分明。
             let mut out = WidgetOutput::default();
             out.primitives.push(primitive::outlined(
                 stage,
@@ -1222,7 +1200,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 &mut out.primitives,
                 &mut out.payloads,
             );
-            // 主内容区占位卡片块。
             let card_r = Rect::new(
                 content_x,
                 o.y + 82.0,
@@ -1492,7 +1469,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 DockTab::new(2, "Search"),
                 DockTab::new(3, "Outline"),
             ]);
-            // 先把激活标签索引写入根标签组，再执行右侧分屏拷贝，确保左半区高亮同步。
             if let Some(DockNode::Tabs { active, .. }) = tree.node_mut(0) {
                 *active = active_idx;
             }
@@ -1576,7 +1552,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     AlignY::Center,
                 );
                 let t_state = ctx.canvas.control_state(ctx.part(20), false, true);
-                // `pane2.tabs` 中 Inspector 位于索引 `0`（原代码误传 tab id `4` 导致返回空输出）。
                 out.append_child_primitives(emit_dock_tab(
                     pane2, 0, tab_w2, t_state, &tg, tokens, 11,
                 ));
@@ -2229,7 +2204,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let blur = ctx.knob(0).clamp(4.0, 28.0);
             let radius = ctx.knob(1).clamp(0.0, 20.0);
             let state = ctx.canvas.control_state(node, false, false);
-            // 留出外围边距，确保高模糊半径阴影完整呈现不被舞台边缘裁剪。
             let shadow_r = Rect::new(
                 o.x + 28.0,
                 o.y + 20.0,
@@ -2325,7 +2299,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
         }
 
         WidgetCatalogId::FlipSide => {
-            // 通过 `sandbox.toggles` 持久化翻转态，并与右侧 `Flipped` 旋钮异或联动。
             let flipped = checked ^ ctx.knob_on(0);
             let disabled = ctx.knob_on(1);
             let state = ctx.canvas.control_state(node, disabled, flipped);
@@ -2431,7 +2404,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 Vec::new()
             };
             let mut out = emit_divider(&desc, &glyphs, 56.0, DividerTokens::standard());
-            // 补充分隔线两侧的上下文块，直观呈现水平/垂直方向与缩进边距效果。
             let (first_r, second_r, first_txt, second_txt) = if horizontal {
                 (
                     Rect::new(
@@ -2578,7 +2550,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let disabled = ctx.knob_on(1);
             let state = ctx.canvas.control_state(node, disabled, false);
             let wm_r = Rect::new(o.x, o.y, stage.size.x, stage.size.y);
-            // 先绘制底层文档预览卡，再覆盖平铺水印，使透明度变化清晰可见。
             let card = CardDesc::new(wm_r);
             let mut out = emit_card(&card, CardTokens::standard());
             let doc_lines = [
@@ -2672,7 +2643,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let mut out = emit_app_window_with_shaper(node, &desc, state, |text, pos, size| {
                 ctx.canvas.shape(text, pos, size)
             });
-            // 在舞台客户区下方补充缩微侧栏 + 内容卡布局，实时反映导航项与窗口状态。
             let body_top = win_stage.origin.y + 62.0;
             let body_h = (win_stage.max().y - body_top - 12.0).max(0.0);
             if body_h >= 54.0 && win_stage.size.x >= 220.0 {
@@ -2763,7 +2733,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
     true
 }
 
-/// 在主控件 `WidgetOutput` 之后叠加交互工具条、子热区与独立演示窗口直达按钮，确保 Z 序高于背景。
 fn emit_interactive_stage_controls(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId, stage: Rect) {
     let locale = ctx.state.locale;
     let bar_y = stage.max().y - 32.0;
@@ -2823,7 +2792,6 @@ fn emit_interactive_stage_controls(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogI
             let split_right = ctx.state.sandbox.dock_split_right || ctx.knob_on(1);
             let preview_zone = ctx.state.sandbox.dock_preview_zone % 4;
 
-            // 注册 3 个标签点击热区（位于 Dock 面板顶栏）。
             let pane_w = if split_right {
                 stage.size.x * 0.5
             } else {
@@ -2841,7 +2809,6 @@ fn emit_interactive_stage_controls(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogI
                 ctx.control(10 + idx as u16, tab_r, Role::Tab, title, idx == active_idx);
             }
 
-            // 底部控制条：停靠方向预览 + 分屏开关 + 启动独立 Dock 窗口主按钮。
             let zones = [(30u16, "L"), (31, "R"), (32, "B"), (33, "C")];
             let mut x = stage.origin.x;
             for (idx, (part, label)) in zones.iter().enumerate() {

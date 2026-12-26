@@ -1,8 +1,3 @@
-//! 命令栏元素容器（`AppBarElementContainer`）。
-//!
-//! 对齐 WinUI 3 `AppBarElementContainer`：将任意非按钮元素封装进 `CommandBar` /
-//! `AppBar` 槽位中，采用 `CARD_BG` / `CARD_BORDER` 与 `4.0` 圆角槽位样式，
-//! 保持 24 态恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -15,26 +10,18 @@ use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 命令栏槽位圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const SLOT_RADIUS: f32 = 4.0;
-/// 槽位文本字号（逻辑像素）。
 const LABEL_FONT_SIZE: f32 = 14.0;
-/// 槽位水平内边距（逻辑像素）。
 const PADDING_X: f32 = 10.0;
 
-/// 命令栏元素容器描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppBarElementContainerDesc {
-    /// 容器槽位矩形。
     pub rect: Rect,
-    /// 容器内展示文本标签。
     pub label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl AppBarElementContainerDesc {
-    /// 创建命令栏元素容器描述符。
     #[must_use]
     pub fn new(rect: Rect, label: impl Into<String>) -> Self {
         Self {
@@ -44,26 +31,22 @@ impl AppBarElementContainerDesc {
         }
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（标签 `"Status: Ready"`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "Status: Ready")
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射命令栏元素容器图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_app_bar_element_container(
     node: u64,
@@ -73,7 +56,6 @@ pub fn emit_app_bar_element_container(
     emit_app_bar_element_container_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射命令栏元素容器图元，并通过外部字形塑形回调绘制槽位标签。
 #[must_use]
 pub fn emit_app_bar_element_container_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

@@ -1,10 +1,3 @@
-//! 统一原生无头启动与运行器分流集成测试（ADR-0082 / #1019）。
-//!
-//! 覆盖：
-//! 1. 纯服务无头宿主（`run_headless_service_host`）：IPC `/status`、`/commands`、`/ext` 与退出后清理发现清单；
-//! 2. 无头冒烟自检（`smoke_frames`）：执行 `on_before_render` 并继承视口尺寸后自动返回 `Ok(())`；
-//! 3. 多窗无头宿主钩子同构：`on_before_render`、`control_extension`、`custom_commands`、`gateway_extension` 与视口继承。
-
 use std::io::{Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -376,13 +369,11 @@ fn headless_multi_window_step_frame_preserves_glyph_atlas_uploads_for_render() {
         });
     let win_id = harness.primary_window_id();
 
-    // 模拟首帧已被 GPU 渲染消费。
     let _ = harness
         .runtime_mut(win_id)
         .expect("primary runtime")
         .frame(0.0);
 
-    // 切换为全新 ASCII 字符后，由 `step_frame` 推进逻辑帧（不带 GPU 消费方）。
     {
         let rt = harness.runtime_mut(win_id).expect("primary runtime");
         rt.application_mut().label = "sample_animated_apng_xyz123".to_owned();
@@ -390,7 +381,6 @@ fn headless_multi_window_step_frame_preserves_glyph_atlas_uploads_for_render() {
     }
     let _ = harness.step_frame(1.0 / 60.0);
 
-    // 随后的真实渲染帧调用 `runtime.frame(0.0)` 必须仍能取到新光栅化字形的图集上传批次。
     let render_report = harness
         .runtime_mut(win_id)
         .expect("primary runtime")
@@ -457,7 +447,6 @@ fn headless_multi_window_host_resize_updates_window_summary_bounds() {
     );
     assert_eq!(rz_code, 200);
 
-    // 等待宿主循环同步窗口外框尺寸至控制面状态。
     let mut synced = false;
     for _ in 0..50 {
         let (st_code, st_json) = ipc_json_request(endpoint, "GET", "/status", token, None);

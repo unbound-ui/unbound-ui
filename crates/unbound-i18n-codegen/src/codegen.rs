@@ -1,5 +1,3 @@
-//! Rust 词典源码生成器（支持静态 `Copy` + `const fn`、`Cow` 覆写与 `LocalizedText` 模式）。
-
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
@@ -8,7 +6,6 @@ use crate::parser::{
     CatalogEntry, LoadedLocale, ParsedTemplate, TemplatePart, normalize_tag, unescape_literal,
 };
 
-/// 将 TOML key 规范化为合法 Rust 字段标识符。
 pub(crate) fn to_ident(key: &str) -> String {
     let mut out = String::with_capacity(key.len() + 1);
     for (idx, ch) in key.chars().enumerate() {
@@ -24,7 +21,6 @@ pub(crate) fn to_ident(key: &str) -> String {
     out
 }
 
-/// 将内置 7 语种 BCP-47 tag 映射到 `unbound_i18n::Locale` 枚举变体名（严格沿用 `EnUs`/`ZhCn` 风格）。
 fn builtin_variant(tag: &str) -> Option<&'static str> {
     match normalize_tag(tag).as_str() {
         "en-us" => Some("EnUs"),
@@ -38,7 +34,6 @@ fn builtin_variant(tag: &str) -> Option<&'static str> {
     }
 }
 
-/// 估算模板在运行期展开的最小字节容量，用于生成 `String::with_capacity` 减少重分配。
 fn estimate_template_capacity(tpl: &ParsedTemplate) -> usize {
     let mut cap = 0usize;
     for part in &tpl.parts {
@@ -50,7 +45,6 @@ fn estimate_template_capacity(tpl: &ParsedTemplate) -> usize {
     cap
 }
 
-/// 将已解析模板生成为向 `out` 写入的 Rust 片段表达式（零 `.replace`，无二次替换风险）。
 fn emit_template_write_body(out: &mut String, tpl: &ParsedTemplate, indent: &str) {
     for part in &tpl.parts {
         match part {
@@ -72,7 +66,6 @@ fn emit_template_write_body(out: &mut String, tpl: &ParsedTemplate, indent: &str
     }
 }
 
-/// 计算复数条目的参数列表（`count` 固定为首参，其余参数按字典序排列）。
 fn collect_plural_extra_params(
     base_forms: &std::collections::BTreeMap<String, ParsedTemplate>,
 ) -> Vec<String> {
@@ -87,7 +80,6 @@ fn collect_plural_extra_params(
     set.into_iter().collect()
 }
 
-/// 生成 `LocaleType::Tag` 用的 `for_tag` 匹配函数体（严格遵循回退链，严禁 `zh-TW -> zh-CN`）。
 fn emit_tag_index_resolver(out: &mut String, base_tag: &str, locales: &[LoadedLocale]) {
     let base_idx = locales.iter().position(|l| l.tag == base_tag).unwrap_or(0);
     let _ = writeln!(out, "    fn __resolve_tag_index(tag: &str) -> usize {{");
@@ -114,7 +106,6 @@ fn emit_tag_index_resolver(out: &mut String, base_tag: &str, locales: &[LoadedLo
     let _ = writeln!(out, "            _ => {{}}");
     let _ = writeln!(out, "        }}");
 
-    // 同脚本中文别名（严格禁止跨简繁回退）。
     let zh_cn_idx = locales
         .iter()
         .position(|l| normalize_tag(&l.tag) == "zh-cn");
@@ -138,7 +129,6 @@ fn emit_tag_index_resolver(out: &mut String, base_tag: &str, locales: &[LoadedLo
         let _ = writeln!(out, "        }}");
     }
 
-    // 主语种前缀回退（非中文）。
     let _ = writeln!(
         out,
         "        if let Some((primary, _)) = normalized.split_once('-') {{"
@@ -161,7 +151,6 @@ fn emit_tag_index_resolver(out: &mut String, base_tag: &str, locales: &[LoadedLo
     let _ = writeln!(out, "    }}");
 }
 
-/// 生成完整 Rust 源文件。
 pub(crate) fn generate_rust(
     config: &CatalogConfig,
     locales: &[LoadedLocale],
@@ -192,7 +181,6 @@ pub(crate) fn generate_rust(
     emit_static_mode(config, base, locales, &mut out)
 }
 
-/// 生成 `LocalizedText` 聚合模式（供 `schema_i18n` 使用）。
 fn emit_localized_text_mode(
     config: &CatalogConfig,
     base: &LoadedLocale,
@@ -243,7 +231,6 @@ fn emit_localized_text_mode(
     Ok(std::mem::take(out))
 }
 
-/// 生成默认静态 `&'static str` + `Copy` + `const fn for_locale` 模式。
 fn emit_static_mode(
     config: &CatalogConfig,
     base: &LoadedLocale,
@@ -316,7 +303,6 @@ fn emit_static_mode(
                 }
                 let _ = writeln!(out, "            }},");
             }
-            // 若调用方传入未在 required_locales 中的内置变体，兜底回退 base。
             if locales.len() < 7 {
                 let base_idx = locales.iter().position(|l| l.tag == base.tag).unwrap_or(0);
                 let _ = writeln!(out, "            _ => Self {{");
@@ -361,7 +347,6 @@ fn emit_static_mode(
         }
     }
 
-    // 生成带占位符词条的强类型 `fmt_<field>` 方法。
     for (key, ident, base_tpl) in &fmt_keys {
         let _ = writeln!(out);
         let _ = writeln!(out, "    #[must_use]");
@@ -389,7 +374,6 @@ fn emit_static_mode(
         let _ = writeln!(out, "    }}");
     }
 
-    // 生成复数词条的强类型 `fmt_<field>(&self, count: usize, ...)` 方法。
     for (key, ident, base_forms) in &plural_keys {
         let extra_params = collect_plural_extra_params(base_forms);
         let _ = writeln!(out);
@@ -448,7 +432,6 @@ fn emit_static_mode(
         let _ = writeln!(out, "    }}");
     }
 
-    // 生成无占位符纯文本词条的受控键查表方法（缺失严格返回 None，绝不静默回退原键名）。
     let _ = writeln!(out);
     let _ = writeln!(out, "    #[must_use]");
     let _ = writeln!(
@@ -468,7 +451,6 @@ fn emit_static_mode(
     Ok(std::mem::take(out))
 }
 
-/// 为生成的词典结构体实现 `{crate_path}::I18nCatalog`，暴露编译期语种/键清单与非静默查表。
 fn emit_i18n_catalog_trait_impl(
     out: &mut String,
     name: &str,
@@ -506,7 +488,6 @@ fn emit_i18n_catalog_trait_impl(
     let _ = writeln!(out, "}}");
 }
 
-/// 生成 `Cow<'static, str>` 可覆写模式（供 `WelcomeStrings`、`PathPickerLabels` 等使用）。
 fn emit_cow_override_mode(
     config: &CatalogConfig,
     base: &LoadedLocale,
@@ -722,7 +703,6 @@ fn emit_cow_override_mode(
         }
     }
 
-    // `Cow` 模式下的强类型格式化方法（读取当前字段，尊重宿主覆写）。
     for (_, ident, entry) in &key_idents {
         match entry {
             CatalogEntry::Plain(tpl) if !tpl.placeholders.is_empty() => {
@@ -780,7 +760,6 @@ fn emit_cow_override_mode(
         }
     }
 
-    // 生成无占位符纯文本词条的受控键查表方法（尊重 Cow 覆写，缺失严格返回 None）。
     let _ = writeln!(out);
     let _ = writeln!(out, "    #[must_use]");
     let _ = writeln!(

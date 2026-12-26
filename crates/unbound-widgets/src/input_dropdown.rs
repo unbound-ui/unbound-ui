@@ -1,13 +1,3 @@
-//! 共享 Win11 Fluent 2 输入下拉浮层组件（`InputDropdown`）。
-//!
-//! 统一承载地址栏（`AddressBar`）与搜索框（`SearchBox`）的锚定下拉浮层样式与交互：
-//! * 使用应用内亚克力（In-App Acrylic）圆角底板（`8px` 圆角、`1px Token::FLYOUT_STROKE` 与海拔阴影）；
-//! * 行高亮/选中态采用 `4px` 圆角胶囊底板 + 左侧 `3px × 16px`（`1.5px` 圆角）`Token::PRIMARY` 强调竖条；
-//! * 支持按配置全局开关前置 `16px` `FluentIcon`（地址栏关闭、搜索框默认开启）；
-//! * 支持运行时动态开关的 `36px` Footer 底部提示栏（左侧说明文案 + 右侧 `FluentIcon::Keyboard` 悬停按钮）；
-//! * 悬停键盘图标时通过 [`OverlaySurface::nested_popover`] 与 [`NestedHoverPopoverState`] 弹出零闪烁二级快捷键列表浮层，
-//!   并在右侧复用 [`emit_shortcut_hint_with_shaper`] 绘制扁平 Fluent 2 快捷键键帽。
-
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_input::{CursorKind, HitRegion, Shape};
@@ -45,53 +35,30 @@ use unbound_anim::{
     LayoutTransitionStepResult, MotionPolicy,
 };
 
-/// 下拉列表单行默认高度（逻辑像素）。
 pub const INPUT_DROPDOWN_DEFAULT_ROW_HEIGHT: f32 = 36.0;
-/// 下拉浮层内边距（逻辑像素）。
 pub const INPUT_DROPDOWN_PADDING: f32 = 4.0;
-/// 行内高亮胶囊圆角半径（逻辑像素，对齐 WinUI `ControlCornerRadius = 4`）。
 pub const INPUT_DROPDOWN_ROW_RADIUS: f32 = 4.0;
-/// 左侧强调竖条宽度（逻辑像素，复用于 [`crate::selection_indicator`] 单一真相源）。
 pub const INPUT_DROPDOWN_INDICATOR_WIDTH: f32 = SELECTION_INDICATOR_WIDTH;
-/// 左侧强调竖条高度（逻辑像素，复用于 [`crate::selection_indicator`] 单一真相源）。
 pub const INPUT_DROPDOWN_INDICATOR_HEIGHT: f32 = SELECTION_INDICATOR_HEIGHT;
-/// 左侧强调竖条圆角半径（逻辑像素，复用于 [`crate::selection_indicator`] 单一真相源）。
 pub const INPUT_DROPDOWN_INDICATOR_RADIUS: f32 = SELECTION_INDICATOR_RADIUS;
-/// 底部 Footer 栏高度（逻辑像素，不含顶部 1px 分隔线）。
 pub const INPUT_DROPDOWN_FOOTER_HEIGHT: f32 = 36.0;
-/// 底部 Footer 顶部 1px 分隔线高度（逻辑像素）。
 pub const INPUT_DROPDOWN_FOOTER_DIVIDER_HEIGHT: f32 = 1.0;
-/// Footer 右侧键盘图标热区边长（逻辑像素）。
 pub const INPUT_DROPDOWN_KEYBOARD_BUTTON_SIZE: f32 = 28.0;
-/// 二级快捷键浮层海拔阴影半径（逻辑像素）。
 pub const INPUT_DROPDOWN_POPOVER_SHADOW: f32 = 16.0;
-/// 正文字号（逻辑像素）。
 pub const INPUT_DROPDOWN_BODY_FONT_SIZE: f32 = 14.0;
-/// 辅助与 Footer 文案字号（逻辑像素）。
 pub const INPUT_DROPDOWN_CAPTION_FONT_SIZE: f32 = 12.0;
 
-/// 二级快捷键浮层中的单条快捷键说明项（零破坏兼容类型别名，指向 [`ShortcutHintItem`]）。
 pub type InputDropdownShortcutItem = ShortcutHintItem;
 
-/// 输入下拉浮层底部可选 Footer 配置（支持运行时显隐与二级快捷键悬停弹层）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InputDropdownFooter {
-    /// 是否显示底部 Footer 栏（支持运行时动态开关，默认 `true`）。
     pub visible: bool,
-    /// Footer 说明文案兼容字段：当 `shortcuts` 非空时不再绘制在页脚底栏，
-    /// 而是自动收敛入悬停弹窗说明区；仅当 `shortcuts` 为空时在页脚截断兜底绘制。
     pub caption: Option<String>,
-    /// 快捷键说明列表；非空时在 Footer 右侧仅绘制 `FluentIcon::Keyboard` 悬停触发图标。
     pub shortcuts: Vec<InputDropdownShortcutItem>,
-    /// 二级快捷键悬停弹层可选标题。
     pub shortcut_popover_title: Option<String>,
-    /// 二级快捷键悬停弹层说明文案（自动折行展示于标题与快捷键列表之间）。
     pub shortcut_popover_description: Option<String>,
-    /// 右侧快捷键图标触发按钮与弹窗的可选无障碍名称（为空时回退默认 `"Keyboard shortcuts"`）。
     pub shortcut_trigger_accessible_name: Option<String>,
-    /// Footer 右侧可选交互动作按钮文案（例如 `"Clear all"` 或 `"Undo"`）。
     pub action_label: Option<String>,
-    /// Footer 右侧交互动作按钮的可选无障碍名称（为空时回退 `action_label`）。
     pub action_accessible_name: Option<String>,
 }
 
@@ -102,7 +69,6 @@ impl Default for InputDropdownFooter {
 }
 
 impl InputDropdownFooter {
-    /// 创建默认可见的空 Footer 配置。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -117,63 +83,54 @@ impl InputDropdownFooter {
         }
     }
 
-    /// 运行时控制 Footer 显隐。
     #[must_use]
     pub const fn with_visible(mut self, visible: bool) -> Self {
         self.visible = visible;
         self
     }
 
-    /// 设置 Footer 说明文案（兼容字段；存在快捷键时自动收敛入悬停弹窗说明区）。
     #[must_use]
     pub fn with_caption(mut self, caption: impl Into<String>) -> Self {
         self.caption = Some(caption.into());
         self
     }
 
-    /// 设置右侧键盘图标悬停展开的快捷键列表。
     #[must_use]
     pub fn with_shortcuts(mut self, shortcuts: Vec<InputDropdownShortcutItem>) -> Self {
         self.shortcuts = shortcuts;
         self
     }
 
-    /// 设置二级快捷键浮层的顶部标题。
     #[must_use]
     pub fn with_shortcut_popover_title(mut self, title: impl Into<String>) -> Self {
         self.shortcut_popover_title = Some(title.into());
         self
     }
 
-    /// 设置二级快捷键浮层的说明文案（自动折行展示于标题与快捷键行之间）。
     #[must_use]
     pub fn with_shortcut_popover_description(mut self, description: impl Into<String>) -> Self {
         self.shortcut_popover_description = Some(description.into());
         self
     }
 
-    /// 设置右侧快捷键图标触发按钮与弹窗的无障碍名称。
     #[must_use]
     pub fn with_shortcut_trigger_accessible_name(mut self, name: impl Into<String>) -> Self {
         self.shortcut_trigger_accessible_name = Some(name.into());
         self
     }
 
-    /// 设置 Footer 右侧交互动作按钮文案（如清空全部或撤销）。
     #[must_use]
     pub fn with_action_label(mut self, label: impl Into<String>) -> Self {
         self.action_label = Some(label.into());
         self
     }
 
-    /// 设置 Footer 右侧交互动作按钮的无障碍名称。
     #[must_use]
     pub fn with_action_accessible_name(mut self, name: impl Into<String>) -> Self {
         self.action_accessible_name = Some(name.into());
         self
     }
 
-    /// 解析悬停弹窗最终展示的说明文案：`shortcut_popover_description.or(caption)`。
     #[must_use]
     pub fn effective_shortcut_popover_description(&self) -> Option<&str> {
         self.shortcut_popover_description
@@ -188,7 +145,6 @@ impl InputDropdownFooter {
             })
     }
 
-    /// 构造委托给 [`ShortcutHintPopoverDesc`] 的嵌套二级快捷键悬停弹窗描述符。
     #[must_use]
     pub fn to_shortcut_popover_desc(
         &self,
@@ -214,36 +170,25 @@ impl InputDropdownFooter {
         desc
     }
 
-    /// 判断当前 Footer 是否处于激活展示状态。
     #[must_use]
     pub const fn is_active(&self) -> bool {
         self.visible
     }
 }
 
-/// 输入下拉列表的单条数据项。
 #[derive(Clone, Debug, PartialEq)]
 pub struct InputDropdownItem {
-    /// 稳定唯一标识符。
     pub id: String,
-    /// 主文本。
     pub label: String,
-    /// 可选副文本。
     pub secondary: Option<String>,
-    /// 统一前置图标槽位（仅当 `show_leading_icons == true` 且非 `WidgetIcon::None` 时渲染）。
     pub leading_icon: WidgetIcon,
-    /// 可选右侧辅助文本。
     pub trailing_text: Option<String>,
-    /// 是否允许交互。
     pub enabled: bool,
-    /// 是否在行尾展示单条移除按钮（`FluentIcon::Close`）。
     pub removable: bool,
-    /// 行尾单条移除按钮的可选无障碍名称。
     pub remove_accessible_name: Option<String>,
 }
 
 impl InputDropdownItem {
-    /// 创建可交互的下拉条目。
     #[must_use]
     pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
         Self {
@@ -258,42 +203,36 @@ impl InputDropdownItem {
         }
     }
 
-    /// 设置副文本。
     #[must_use]
     pub fn with_secondary(mut self, secondary: impl Into<String>) -> Self {
         self.secondary = Some(secondary.into());
         self
     }
 
-    /// 设置前置图标（支持 `FluentIcon`、`FluentColorIcon`、`DuotonePreset`、`WidgetIcon` 等）。
     #[must_use]
     pub fn with_leading_icon(mut self, icon: impl Into<WidgetIcon>) -> Self {
         self.leading_icon = icon.into();
         self
     }
 
-    /// 设置右侧辅助文本。
     #[must_use]
     pub fn with_trailing_text(mut self, trailing_text: impl Into<String>) -> Self {
         self.trailing_text = Some(trailing_text.into());
         self
     }
 
-    /// 设置启用/禁用状态。
     #[must_use]
     pub const fn with_enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
     }
 
-    /// 设置是否在行尾展示单条移除按钮。
     #[must_use]
     pub const fn with_removable(mut self, removable: bool) -> Self {
         self.removable = removable;
         self
     }
 
-    /// 设置行尾单条移除按钮的无障碍名称。
     #[must_use]
     pub fn with_remove_accessible_name(mut self, name: impl Into<String>) -> Self {
         self.remove_accessible_name = Some(name.into());
@@ -301,18 +240,14 @@ impl InputDropdownItem {
     }
 }
 
-/// `InputDropdown` 预设视觉密度档位（见 ADR-0149）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum InputDropdownDensity {
-    /// 紧凑窄版：面向地址栏路径联想、面包屑下拉与内联过滤（行高 `32px`）。
     Compact,
-    /// 舒展宽版：面向设置全局搜索、命令面板与 Ctrl+K 浮层（行高 `40px`）。
     #[default]
     Comfortable,
 }
 
 impl InputDropdownDensity {
-    /// 返回该密度档位的默认单行高度（逻辑像素）。
     #[must_use]
     pub const fn default_row_height(self) -> f32 {
         match self {
@@ -322,49 +257,29 @@ impl InputDropdownDensity {
     }
 }
 
-/// `InputDropdown` Win11 Fluent 2 视觉样式配置。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct InputDropdownStyle {
-    /// 一级下拉与二级弹层圆角半径（默认 `8.0`）。
     pub corner_radius: f32,
-    /// 列表行胶囊背景圆角半径（默认 `4.0`）。
     pub row_radius: f32,
-    /// 列表内容区内边距（默认 `4.0`）。
     pub padding: f32,
-    /// 行高亮胶囊相对于列表视口左右边缘的水平缩进（默认 `0.0`，`Compact` `2.0`，`Comfortable` `4.0`）。
     pub row_inset_x: f32,
-    /// 行内左右内容留白（默认 `10.0`，`Comfortable` `12.0`）。
     pub content_padding_x: f32,
-    /// 主标题与右侧副文本之间的最小安全间距（默认 `12.0`，`Comfortable` `16.0`）。
     pub trailing_gap: f32,
-    /// 左侧强调竖条相对行左边缘的水平偏移（默认 `2.0`，`Comfortable` `3.0`）。
     pub indicator_offset_x: f32,
-    /// Footer 区域高度（默认 `36.0`）。
     pub footer_height: f32,
-    /// 左侧强调竖条宽度（默认 `3.0`）。
     pub indicator_width: f32,
-    /// 左侧强调竖条高度（默认 `16.0`）。
     pub indicator_height: f32,
-    /// 左侧强调竖条圆角半径（默认 `1.5`）。
     pub indicator_radius: f32,
-    /// 一级下拉浮层阴影模糊半径（默认 `20.0`）。
     pub shadow_blur: f32,
-    /// 二级快捷键浮层阴影模糊半径（默认 `16.0`）。
     pub popover_shadow_blur: f32,
-    /// 应用内亚克力模糊半径（默认 `16.0`）。
     pub blur_radius: f32,
-    /// 应用内亚克力预设材质。
     pub acrylic_preset: AcrylicPreset,
-    /// 行主文本字号（默认 `14.0`）。
     pub body_font_size: f32,
-    /// 副文本与 Footer 文案字号（默认 `12.0`）。
     pub caption_font_size: f32,
-    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
     pub surface_override: Option<SurfaceOverride>,
 }
 
 impl InputDropdownStyle {
-    /// 紧凑窄版预设（面向地址栏路径联想与内联过滤）。
     #[must_use]
     pub const fn compact() -> Self {
         Self {
@@ -389,7 +304,6 @@ impl InputDropdownStyle {
         }
     }
 
-    /// 舒展宽版预设（面向设置搜索、命令面板与 Ctrl+K 浮层）。
     #[must_use]
     pub const fn comfortable() -> Self {
         Self {
@@ -414,7 +328,6 @@ impl InputDropdownStyle {
         }
     }
 
-    /// 根据 [`InputDropdownDensity`] 构建对应预设样式。
     #[must_use]
     pub const fn from_density(density: InputDropdownDensity) -> Self {
         match density {
@@ -449,39 +362,24 @@ impl Default for InputDropdownStyle {
     }
 }
 
-/// 共享输入下拉浮层描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct InputDropdownDesc {
-    /// 触发输入框的锚点矩形。
     pub anchor_rect: Rect,
-    /// 窗口逻辑视口矩形（用于防越界翻转与钳制）。
     pub viewport_rect: Rect,
-    /// 下拉条目列表。
     pub items: Vec<InputDropdownItem>,
-    /// 是否展示条目前置 `FluentIcon`（地址栏设为 `false`，搜索框默认 `true`）。
     pub show_leading_icons: bool,
-    /// 当前选中行索引。
     pub selected_index: Option<usize>,
-    /// 当前悬停行索引。
     pub hovered_index: Option<usize>,
-    /// 列表单行高度（默认 `36.0`）。
     pub row_height: f32,
-    /// 可选最大可见行数上限；为 `None` 时按条目数自然展开（仍受视口高度约束）。
     pub max_visible_rows: Option<usize>,
-    /// 可选下拉浮层最小展开宽度（`None` 时默认 `200.0`，用于窄锚点输入框展开更宽浮层且不超出视口）。
     pub min_panel_width: Option<f32>,
-    /// 可选底部 Footer（`None` 或 `visible == false` 时完全隐藏）。
     pub footer: Option<InputDropdownFooter>,
-    /// 可选匹配高亮查询串。
     pub highlight_query: Option<String>,
-    /// Fluent 2 视觉样式配置。
     pub style: InputDropdownStyle,
-    /// 可选局部表面材质覆写逃生舱（ADR-0085，优先级高于 `style.surface_override`）。
     pub surface_override: Option<SurfaceOverride>,
 }
 
 impl InputDropdownDesc {
-    /// 创建默认配置的输入下拉浮层描述符。
     #[must_use]
     pub fn new(anchor_rect: Rect, viewport_rect: Rect) -> Self {
         Self {
@@ -501,84 +399,72 @@ impl InputDropdownDesc {
         }
     }
 
-    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
     #[must_use]
     pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
         self.surface_override = Some(surface_override);
         self
     }
 
-    /// 设置下拉条目列表。
     #[must_use]
     pub fn with_items(mut self, items: Vec<InputDropdownItem>) -> Self {
         self.items = items;
         self
     }
 
-    /// 设置是否展示前置图标。
     #[must_use]
     pub const fn with_show_leading_icons(mut self, show: bool) -> Self {
         self.show_leading_icons = show;
         self
     }
 
-    /// 设置选中行索引。
     #[must_use]
     pub const fn with_selected_index(mut self, index: Option<usize>) -> Self {
         self.selected_index = index;
         self
     }
 
-    /// 设置悬停行索引。
     #[must_use]
     pub const fn with_hovered_index(mut self, index: Option<usize>) -> Self {
         self.hovered_index = index;
         self
     }
 
-    /// 设置单行高度。
     #[must_use]
     pub const fn with_row_height(mut self, row_height: f32) -> Self {
         self.row_height = row_height;
         self
     }
 
-    /// 设置下拉列表最大可见行数上限（`0` 将安全钳制为至少 1 行高度）。
     #[must_use]
     pub const fn with_max_visible_rows(mut self, max_rows: usize) -> Self {
         self.max_visible_rows = Some(max_rows);
         self
     }
 
-    /// 设置下拉浮层最小展开宽度（允许窄锚点输入框展开更宽的结果浮层，非正或非有限值自动忽略）。
     #[must_use]
     pub const fn with_min_panel_width(mut self, width: f32) -> Self {
         self.min_panel_width = Some(width);
         self
     }
 
-    /// 配置底部 Footer（传入 `visible: false` 可在运行时关闭）。
     #[must_use]
     pub fn with_footer(mut self, footer: InputDropdownFooter) -> Self {
         self.footer = Some(footer);
         self
     }
 
-    /// 设置可选匹配高亮查询串。
     #[must_use]
     pub fn with_highlight_query(mut self, query: impl Into<String>) -> Self {
         self.highlight_query = Some(query.into());
         self
     }
 
-    /// 设置自定义视觉样式。
     #[must_use]
     pub const fn with_style(mut self, style: InputDropdownStyle) -> Self {
         self.style = style;
         self
     }
 
-    /// 按 [`InputDropdownDensity`] 同步应用行高与视觉间距预设（ADR-0149）。
     #[must_use]
     pub const fn with_density(mut self, density: InputDropdownDensity) -> Self {
         self.row_height = density.default_row_height();
@@ -586,10 +472,6 @@ impl InputDropdownDesc {
         self
     }
 
-    /// 基于真实下拉几何布局（含自适应向上翻转与滚动偏移）生成稳定业务键 FLIP 布局过渡快照。
-    ///
-    /// 条目键优先采用 [`InputDropdownItem::id`]，若为空则回退确定性去重后的 [`InputDropdownItem::label`]，
-    /// 严禁使用视觉行号下标。
     #[must_use]
     pub fn layout_transition_snapshot(
         &self,
@@ -642,9 +524,6 @@ impl InputDropdownDesc {
         }
     }
 
-    /// 生成供原生 Overlay-aware FLIP 通道消费的浮层布局过渡快照。
-    ///
-    /// 关闭态返回 `None` 以触发运行时 `clear_scope()` 即时清场；展开态附带真实 `list_viewport` 裁切边界与 `dataset_epoch`。
     #[must_use]
     pub fn overlay_layout_transition_snapshot(
         &self,
@@ -667,7 +546,6 @@ impl InputDropdownDesc {
     }
 }
 
-/// 统一构造浮层下拉列表的 [`OverlayLayoutTransitionSnapshot`]，供所有下拉控件共享真实几何与裁切边界。
 #[must_use]
 pub fn build_overlay_dropdown_snapshot(
     overlay_key: u64,
@@ -689,13 +567,6 @@ pub fn build_overlay_dropdown_snapshot(
         .with_suppressed(suppressed)
 }
 
-/// 统一浮层下拉列表内置 FLIP 控制器（复用 [`WidgetLayoutTransition`] 单一状态机）。
-///
-/// 强制执行浮层 4 条硬性边界抑制契约：
-/// 1. `closed -> open` 首帧 0ms `snap_baseline()`，整块弹层进场由 `overlay_motion` 独占；
-/// 2. `open -> closed` 即时清空全部活跃补间与退场 Ghost，杜绝重开残影；
-/// 3. 切换面包屑分段或下拉模式时递增/变更 `dataset_epoch` 执行 0ms 瞬切；
-/// 4. 仅在同分段同模式内过滤、排序或删除条目时基于稳定业务键触发 FLIP 与 Ghost 退场。
 #[derive(Clone, Debug, Default)]
 pub struct InputDropdownFlipKernel {
     transition: WidgetLayoutTransition,
@@ -703,7 +574,6 @@ pub struct InputDropdownFlipKernel {
 }
 
 impl InputDropdownFlipKernel {
-    /// 创建默认关闭态的浮层下拉 FLIP 内核。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -712,13 +582,11 @@ impl InputDropdownFlipKernel {
         }
     }
 
-    /// 立即清场（关闭下拉时调用，清空全部活跃补间、退场 Ghost 与开合基线）。
     pub fn clear(&mut self) {
         self.transition = WidgetLayoutTransition::new(LayoutTransitionAxis::Vertical);
         self.was_open = false;
     }
 
-    /// 对账本帧浮层下拉快照并执行 4 条边界抑制契约，返回本帧是否处于活跃 FLIP 过渡态。
     pub fn reconcile(
         &mut self,
         open: bool,
@@ -740,7 +608,6 @@ impl InputDropdownFlipKernel {
         let opening_first_frame = !self.was_open;
         self.was_open = true;
         if opening_first_frame {
-            // 契约 1：`closed -> open` 首帧强制 0ms `snap_baseline()`，由 `overlay_motion` 独占进场。
             self.transition = WidgetLayoutTransition::new(snap.axis);
             let _ = self
                 .transition
@@ -751,64 +618,49 @@ impl InputDropdownFlipKernel {
             .reconcile_auto_main_axis(snap, dataset_epoch, suppressed, policy)
     }
 
-    /// 推进活跃 FLIP 过渡与退场 Ghost。
     pub fn step(&mut self, dt_secs: f32, policy: MotionPolicy) -> LayoutTransitionStepResult {
         self.transition.step(dt_secs, policy)
     }
 
-    /// 当前是否存在活跃补间或退场条目。
     #[must_use]
     pub fn is_animating(&self) -> bool {
         self.transition.is_animating()
     }
 
-    /// 最近一次对账是否命中抑制/0ms 瞬切。
     #[must_use]
     pub const fn was_suppressed(&self) -> bool {
         self.transition.was_suppressed()
     }
 
-    /// 当前活跃重排/入场条目数。
     #[must_use]
     pub fn active_item_count(&self) -> usize {
         self.transition.active_item_count()
     }
 
-    /// 当前活跃退场条目数。
     #[must_use]
     pub fn exiting_item_count(&self) -> usize {
         self.transition.exiting_item_count()
     }
 
-    /// 查询指定稳定业务键当前帧的 FLIP 视觉逆变换与不透明度。
     #[must_use]
     pub fn item_transform(&self, item_key: u64) -> Option<LayoutItemTransform> {
         self.transition.item_transform(item_key)
     }
 
-    /// 查询指定稳定业务键当前的过渡类型。
     #[must_use]
     pub fn item_transition_kind(&self, item_key: u64) -> Option<LayoutTransitionKind> {
         self.transition.item_transition_kind(item_key)
     }
 }
 
-/// 共享输入下拉浮层的交互状态。
 #[derive(Clone, Debug, PartialEq)]
 pub struct InputDropdownState {
-    /// 一级下拉浮层是否展开。
     pub open: bool,
-    /// 当前选中行索引。
     pub selected_index: Option<usize>,
-    /// 当前悬停行索引。
     pub hovered_index: Option<usize>,
-    /// 列表纵向滚动偏移量（逻辑像素）。
     pub scroll_offset: f32,
-    /// 最近一次布局计算得到的一级下拉浮层外框矩形。
     pub popup_rect: Rect,
-    /// 最近一次布局计算得到的 Footer 右侧键盘图标按钮矩形。
     pub footer_keyboard_rect: Rect,
-    /// Footer 键盘图标触发的零闪烁二级快捷键悬停浮层状态机。
     pub shortcut_popover: NestedHoverPopoverState,
 }
 
@@ -819,7 +671,6 @@ impl Default for InputDropdownState {
 }
 
 impl InputDropdownState {
-    /// 创建默认关闭的下拉状态。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -833,7 +684,6 @@ impl InputDropdownState {
         }
     }
 
-    /// 更新指针坐标与时间戳，驱动二级快捷键悬停浮层展开与零闪烁宽限关闭。
     pub fn update_pointer(&mut self, pos: Vec2, now_ms: u64) -> bool {
         if !self.open {
             if self.shortcut_popover.open {
@@ -845,7 +695,6 @@ impl InputDropdownState {
         self.shortcut_popover.update_pointer(pos, now_ms)
     }
 
-    /// 判断点 `pos` 是否落在一级下拉浮层或当前展开的二级快捷键浮层（含安全桥接区）内。
     #[must_use]
     pub fn owns_point(&self, pos: Vec2) -> bool {
         if !self.open {
@@ -855,7 +704,6 @@ impl InputDropdownState {
         in_popup || (self.shortcut_popover.open && self.shortcut_popover.contains_point(pos))
     }
 
-    /// 关闭一级下拉浮层并同步关闭二级快捷键悬停浮层。
     pub fn close(&mut self) {
         self.open = false;
         self.hovered_index = None;
@@ -863,30 +711,19 @@ impl InputDropdownState {
     }
 }
 
-/// `InputDropdown` 确定性几何布局结果。
 #[derive(Clone, Debug, PartialEq)]
 pub struct InputDropdownLayout {
-    /// 一级下拉浮层整体外框矩形。
     pub popup_rect: Rect,
-    /// 自适应定位最终选定的落位方向（供滑出动效推导接入锚点边）。
     pub chosen_placement: Placement,
-    /// 列表可视滚动视口矩形。
     pub list_viewport: Rect,
-    /// 底部 Footer 整体矩形（不含 1px 分隔线；隐藏时为 `None`）。
     pub footer_rect: Option<Rect>,
-    /// Footer 顶部 1px 分隔线矩形。
     pub footer_divider_rect: Option<Rect>,
-    /// Footer 左侧说明文案矩形。
     pub footer_caption_rect: Option<Rect>,
-    /// Footer 右侧键盘图标按钮矩形（快捷键列表为空时为 `None`）。
     pub footer_keyboard_rect: Option<Rect>,
-    /// Footer 右侧交互动作按钮矩形（未配置 `action_label` 时为 `None`）。
     pub footer_action_rect: Option<Rect>,
-    /// 二级快捷键浮层外框矩形（快捷键列表为空时为 `None`）。
     pub shortcut_popover_rect: Option<Rect>,
 }
 
-/// 计算 Footer 区域应占用的总高度（`1px` 分隔线 + `36px` 栏高）；隐藏时返回 `0.0`。
 #[must_use]
 pub fn compute_input_dropdown_footer_height(footer: Option<&InputDropdownFooter>) -> f32 {
     if footer.is_some_and(InputDropdownFooter::is_active) {
@@ -896,7 +733,6 @@ pub fn compute_input_dropdown_footer_height(footer: Option<&InputDropdownFooter>
     }
 }
 
-/// 计算二级快捷键悬停浮层的防越界外框矩形（委托 [`compute_shortcut_hint_popover_layout`]）。
 #[must_use]
 pub fn compute_shortcut_popover_rect(
     keyboard_rect: Rect,
@@ -910,7 +746,6 @@ pub fn compute_shortcut_popover_rect(
     compute_shortcut_hint_popover_layout(&popover_desc, None).popover_rect
 }
 
-/// 计算 `InputDropdown` 一级浮层、列表视口、Footer 与二级快捷键浮层的确定性几何布局。
 #[must_use]
 pub fn compute_input_dropdown_layout(desc: &InputDropdownDesc) -> InputDropdownLayout {
     let pad = desc.style.padding.max(0.0);
@@ -1060,54 +895,41 @@ pub fn compute_input_dropdown_layout(desc: &InputDropdownDesc) -> InputDropdownL
     }
 }
 
-/// 生成 `InputDropdown` 一级下拉浮层唯一键。
 #[must_use]
 pub const fn input_dropdown_overlay_key(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x4944_0001
 }
 
-/// 生成 `InputDropdown` 列表滚动区节点键。
 #[must_use]
 pub const fn input_dropdown_scroll_node(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x4944_0002
 }
 
-/// 生成 `InputDropdown` Footer 键盘图标子控制节点键。
 #[must_use]
 pub const fn input_dropdown_keyboard_node(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x4944_0003
 }
 
-/// 生成 `InputDropdown` 二级快捷键浮层唯一键。
 #[must_use]
 pub const fn input_dropdown_shortcut_popover_key(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x4944_0004
 }
 
-/// 生成 `InputDropdown` Footer 右侧交互动作按钮子控制节点键。
 #[must_use]
 pub const fn input_dropdown_footer_action_node(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x4944_0005
 }
 
-/// 生成 `InputDropdown` 第 `index` 行子控制节点键。
 #[must_use]
 pub const fn input_dropdown_row_node(node: u64, index: usize) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x4944_1000 + index as u64)
 }
 
-/// 生成 `InputDropdown` 第 `index` 行尾部单条移除按钮子控制节点键。
 #[must_use]
 pub const fn input_dropdown_row_remove_node(node: u64, index: usize) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x4944_2000 + index as u64)
 }
 
-/// 为共享下拉列表单行发射 Win11 Fluent 2 胶囊底板与恒定单槽位左侧 3px 选中指示条。
-///
-/// 纯鼠标悬停（`hovered && !selected`）仅铺设 [`Token::HOVER`] 浅底，绝不点亮左侧主题色竖条；
-/// 指示条严格委托 [`push_selection_indicator`] 恒定发射 1 个图元槽位（支持按压微缩与禁用态）。
-///
-/// 供 [`emit_input_dropdown_with_shaper`]、`AddressBar` 与 `SearchBox` 统一复用。
 pub fn emit_input_dropdown_row_highlight(
     overlay: &mut OverlaySurface,
     row_rect: Rect,
@@ -1127,9 +949,6 @@ pub fn emit_input_dropdown_row_highlight(
     );
 }
 
-/// 为共享下拉列表单行发射胶囊底板与显式状态控制的恒定单槽位左侧选中指示条。
-///
-/// 支持调用方显式透传禁用态（`0.30` 不透明度并抑制按压微缩）与减弱动效标志。
 pub fn emit_input_dropdown_row_highlight_with_indicator(
     overlay: &mut OverlaySurface,
     row_rect: Rect,
@@ -1151,7 +970,6 @@ pub fn emit_input_dropdown_row_highlight_with_indicator(
     );
 }
 
-/// 使用指定 [`InputDropdownStyle`] 发射行高亮胶囊底板与恒定单槽位左侧强调竖条（ADR-0149）。
 #[expect(
     clippy::too_many_arguments,
     reason = "shared styled row highlight emitter preserving constant indicator slot"
@@ -1192,8 +1010,6 @@ pub fn emit_input_dropdown_row_highlight_styled(
     );
 }
 
-/// 在一级下拉 [`OverlaySurface`] 底部发射 Win11 Fluent 2 Footer 栏，
-/// 并在悬停键盘图标时通过 [`OverlaySurface::nested_popover`] 发射二级快捷键列表浮层。
 #[expect(
     clippy::too_many_arguments,
     reason = "shared footer and nested shortcut popover emitter"
@@ -1318,8 +1134,6 @@ pub fn emit_input_dropdown_footer_and_popover_with_shaper<F>(
             })
         });
 
-    // 当 shortcuts 非空时：页脚底栏仅渲染右侧键盘图标，不再绘制 caption，
-    // 并委托 ShortcutHintPopover 将 `shortcut_popover_description.or(caption)` 收敛展示至悬停弹窗说明区。
     if !kb_rect.is_empty() {
         let popover_desc = footer.to_shortcut_popover_desc(kb_rect, viewport);
         emit_shortcut_hint_popover_into_overlay_with_shaper(
@@ -1333,7 +1147,6 @@ pub fn emit_input_dropdown_footer_and_popover_with_shaper<F>(
         );
     } else {
         shortcut_popover.close();
-        // 仅当 shortcuts 为空且存在 caption 时，在页脚截断兜底绘制说明文案。
         if let Some(caption) = footer.caption.as_deref()
             && !caption.is_empty()
         {
@@ -1372,7 +1185,6 @@ pub fn emit_input_dropdown_footer_and_popover_with_shaper<F>(
     }
 }
 
-/// 发射共享 Win11 Fluent 2 输入下拉浮层（无文本塑形回调版本）。
 #[must_use]
 pub fn emit_input_dropdown(
     node: u64,
@@ -1382,7 +1194,6 @@ pub fn emit_input_dropdown(
     emit_input_dropdown_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射共享 Win11 Fluent 2 输入下拉浮层（含外部文本字形塑形回调）。
 #[must_use]
 pub fn emit_input_dropdown_with_shaper<F>(
     node: u64,
@@ -1429,7 +1240,6 @@ where
             .with_cursor(CursorKind::Default),
     );
 
-    // 显式声明 ScrollPersistence::Ephemeral（ADR-0062）。
     let vwin = FixedRowVirtualWindow::new(
         layout.list_viewport,
         desc.row_height,
@@ -1738,7 +1548,6 @@ mod tests {
         let anchor = Rect::new(40.0, 40.0, 320.0, 32.0);
         let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
 
-        // 1. 开启前置图标 + 开启 Footer：应渲染 2 个条目图标 + 1 个键盘图标，且布局包含 Footer。
         let desc_with = InputDropdownDesc::new(anchor, viewport)
             .with_items(sample_items())
             .with_show_leading_icons(true)
@@ -1753,7 +1562,6 @@ mod tests {
         assert_eq!(out_with.overlays[0].icons.len(), 3);
         assert!(!state.footer_keyboard_rect.is_empty());
 
-        // 2. 关闭前置图标 + 运行时关闭 Footer（visible = false）：零图标发射且键盘热区清零。
         let desc_without = InputDropdownDesc::new(anchor, viewport)
             .with_items(sample_items())
             .with_show_leading_icons(false)
@@ -1776,7 +1584,6 @@ mod tests {
             ..InputDropdownState::new()
         };
 
-        // 首帧建立几何后悬停键盘图标，触发二级快捷键浮层。
         let _ = emit_input_dropdown(200, &desc, &mut state);
         let kb_center = state.footer_keyboard_rect.center();
         assert!(state.update_pointer(kb_center, 1000));
@@ -1788,7 +1595,6 @@ mod tests {
         assert_eq!(out.overlays[1].nested_level, 1);
         assert!(viewport.contains_rect(&out.overlays[1].bounds));
         assert!(state.owns_point(out.overlays[1].bounds.center()));
-        // 迁移至 ShortcutHint(Plain) 后，既无 3D 底托也无 CONTROL_STROKE 键帽描边。
         assert_eq!(
             desc.footer
                 .as_ref()
@@ -1891,7 +1697,6 @@ mod tests {
             .map(|idx| InputDropdownItem::new(format!("item-{idx}"), format!("Item {idx}")))
             .collect();
 
-        // 1. 限制最多 4 行：视口高度严格等于 4 * row_height，远小于未限制时的 10 行高度。
         let unbounded = InputDropdownDesc::new(anchor, viewport).with_items(items.clone());
         let bounded = unbounded.clone().with_max_visible_rows(4);
         let unbounded_layout = compute_input_dropdown_layout(&unbounded);
@@ -1903,7 +1708,6 @@ mod tests {
         );
         assert!(bounded_layout.popup_rect.height() < unbounded_layout.popup_rect.height());
 
-        // 2. 边界值 0 与 1 均安全钳制为 1 行高度，不发生 panic 或零高坍缩。
         for edge_limit in [0usize, 1usize] {
             let edge_desc = unbounded.clone().with_max_visible_rows(edge_limit);
             let edge_layout = compute_input_dropdown_layout(&edge_desc);
@@ -1920,7 +1724,6 @@ mod tests {
             assert!(!state.popup_rect.is_empty());
         }
 
-        // 3. 上限大于实际条目数时按实际条目数展开，不虚增空白行。
         let short_items = vec![
             InputDropdownItem::new("a", "Alpha"),
             InputDropdownItem::new("b", "Beta"),
@@ -1940,7 +1743,6 @@ mod tests {
         let anchor = Rect::new(40.0, 40.0, 320.0, 32.0);
         let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
 
-        // 1. 有快捷键时：布局不再分配 footer_caption_rect，页脚底栏仅绘制键盘图标。
         let desc_with_shortcuts = InputDropdownDesc::new(anchor, viewport)
             .with_items(sample_items())
             .with_footer(
@@ -1972,7 +1774,6 @@ mod tests {
             });
         assert!(!shaped_when_closed.iter().any(|t| t == "Fallback caption"));
 
-        // 2. 无快捷键时：保留 footer_caption_rect 并兜底绘制 caption。
         let desc_caption_only = InputDropdownDesc::new(anchor, viewport)
             .with_items(sample_items())
             .with_footer(InputDropdownFooter::new().with_caption("Caption only footer"));
@@ -1990,7 +1791,6 @@ mod tests {
     #[test]
     fn flip_kernel_enforces_four_overlay_suppression_contracts_and_real_geometry() {
         let viewport = Rect::new(0.0, 0.0, 640.0, 320.0);
-        // 将锚点放在视口底部以验证向上翻转（flip-up）与滚动偏移真实几何
         let bottom_anchor = Rect::new(40.0, 270.0, 280.0, 32.0);
         let items = vec![
             InputDropdownItem::new("id-alpha", "Alpha"),
@@ -2021,11 +1821,9 @@ mod tests {
         assert_eq!(ov_snap.dataset_epoch, 1);
         assert!((ov_snap.snapshot.scroll_offset.y - 36.0).abs() < 1e-3);
         assert_eq!(ov_snap.snapshot.items.len(), 5);
-        // 第一条在滚动 36dp 后位于视口外，第二条可见
         assert!(!ov_snap.snapshot.items[0].visible);
         assert!(ov_snap.snapshot.items[1].visible);
 
-        // 验证 4 条浮层边界抑制契约
         let policy = MotionPolicy::normal();
         let mut kernel = InputDropdownFlipKernel::new();
         state.scroll_offset = 0.0;
@@ -2033,12 +1831,10 @@ mod tests {
             .with_items(items.clone());
         let snap_open = desc_top.layout_transition_snapshot(&state);
 
-        // 1. closed -> open 首帧强制 0ms 静默基线，由 overlay_motion 独占进场
         assert!(!kernel.reconcile(true, Some(&snap_open), 1, false, policy));
         assert!(kernel.was_suppressed());
         assert!(!kernel.is_animating());
 
-        // 2. 同 epoch 内过滤并重排：触发 FLIP 与 Ghost 退场
         let filtered_desc = InputDropdownDesc::new(Rect::new(40.0, 40.0, 280.0, 32.0), viewport)
             .with_items(vec![items[2].clone(), items[0].clone()]);
         let snap_filtered = filtered_desc.layout_transition_snapshot(&state);
@@ -2047,20 +1843,17 @@ mod tests {
         assert!(kernel.active_item_count() > 0);
         assert!(kernel.exiting_item_count() > 0);
 
-        // 3. 切换分段/模式变更 dataset_epoch：0ms 瞬切并清空退场
         assert!(!kernel.reconcile(true, Some(&snap_open), 2, false, policy));
         assert!(kernel.was_suppressed());
         assert!(!kernel.is_animating());
         assert_eq!(kernel.exiting_item_count(), 0);
 
-        // 再触发一次活跃动画后关闭：open -> closed 即时清场，重开首帧仍 0ms 静默
         assert!(kernel.reconcile(true, Some(&snap_filtered), 2, false, policy));
         assert!(kernel.is_animating());
         assert!(!kernel.reconcile(false, None, 2, false, policy));
         assert!(!kernel.is_animating());
         assert_eq!(kernel.exiting_item_count(), 0);
 
-        // 重开首帧再次 0ms 静默，无残影
         assert!(!kernel.reconcile(true, Some(&snap_open), 2, false, policy));
         assert!(kernel.was_suppressed());
         assert!(!kernel.is_animating());
@@ -2071,7 +1864,6 @@ mod tests {
         let row = Rect::new(10.0, 20.0, 220.0, 32.0);
         let new_ov = || OverlaySurface::popover(1, Rect::new(0.0, 0.0, 240.0, 100.0));
 
-        // 1. 纯悬停：仅铺 Token::HOVER，不点亮左侧主题色竖条（opacity == 0.0）
         let mut hover_ov = new_ov();
         emit_input_dropdown_row_highlight(&mut hover_ov, row, false, true, false, 1);
         assert_eq!(hover_ov.primitives.len(), 2);
@@ -2085,7 +1877,6 @@ mod tests {
         );
         assert_eq!(hover_ov.primitives[1].opacity(), 0.0);
 
-        // 2. 选中态：Token::NAV_SELECTED + 3x16px 可见指示条
         let mut sel_ov = new_ov();
         emit_input_dropdown_row_highlight(&mut sel_ov, row, true, false, false, 1);
         assert_eq!(sel_ov.primitives.len(), 2);
@@ -2097,14 +1888,12 @@ mod tests {
         assert!((sel_ov.primitives[1].size[0] - 3.0).abs() < 1e-4);
         assert!((sel_ov.primitives[1].size[1] - 16.0).abs() < 1e-4);
 
-        // 3. 选中按压态：触发 16 -> 10px 微缩
         let mut pressed_ov = new_ov();
         emit_input_dropdown_row_highlight(&mut pressed_ov, row, true, true, true, 1);
         assert_eq!(pressed_ov.primitives.len(), 2);
         assert!((pressed_ov.primitives[1].opacity() - 1.0).abs() < 0.01);
         assert!((pressed_ov.primitives[1].size[1] - 10.0).abs() < 1e-4);
 
-        // 4. 禁用且选中态：0.30 不透明度且抑制按压微缩
         let mut disabled_ov = new_ov();
         emit_input_dropdown_row_highlight_with_indicator(
             &mut disabled_ov,
@@ -2168,7 +1957,6 @@ mod tests {
 
         let mut shaped_calls: Vec<(String, f32, f32)> = Vec::new();
         let out = emit_input_dropdown_with_shaper(42, &desc, &mut state, |s, origin, size| {
-            // 模拟真实 CJK 全角字宽（每个字符约 size 逻辑像素宽）
             let mut quads = Vec::new();
             let mut x = origin.x;
             for _ in s.chars() {
@@ -2272,7 +2060,6 @@ mod tests {
             "expanded popup must stay inside viewport right margin"
         );
 
-        // 锚点贴近视口右缘时，360px 面板必须向内钳制不越界。
         let right_edge_anchor = Rect::new(1020.0, 62.0, 236.0, 32.0);
         let edge_desc = InputDropdownDesc::new(right_edge_anchor, viewport)
             .with_min_panel_width(360.0)
@@ -2293,7 +2080,6 @@ mod tests {
             "right-edge popup must not exceed viewport left margin"
         );
 
-        // 非正或非有限 min_panel_width 回退到 200.0 兜底，不破坏既有行为。
         for invalid in [0.0, -50.0, f32::NAN, f32::INFINITY] {
             let fallback_desc =
                 InputDropdownDesc::new(Rect::new(12.0, 62.0, 150.0, 32.0), viewport)

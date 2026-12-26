@@ -1,43 +1,26 @@
-//! 离屏捕获分级策略（L1 共享显存零拷贝 / L2 Staging CPU 回读）与异常快照重建契约。
-//!
-//! 本模块不依赖任何平台 API，可在全平台无头单元测试中直接验证分级与恢复逻辑。
-
 use std::fmt::Write as _;
 
 use crate::validation::{MAX_RECOVERY_SNAPSHOT_JSON_BYTES, validate_navigation_url};
 
-/// 页面恢复脚本允许注入的最大滚动像素与媒体时间戳上限，防止异常极大浮点输出冗长字面量。
 const MAX_RESTORE_NUMERIC_VALUE: f64 = 1.0e7;
 
-/// `DXGI_ERROR_DEVICE_REMOVED` HRESULT（`0x887A_0005`）。
 pub const DXGI_ERROR_DEVICE_REMOVED_HR: i32 = -2_005_270_523;
-/// `DXGI_ERROR_DEVICE_RESET` HRESULT（`0x887A_0007`）。
 pub const DXGI_ERROR_DEVICE_RESET_HR: i32 = -2_005_270_521;
 
-/// 内置纹理模式的离屏帧捕获层级。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OffscreenCaptureTier {
-    /// L1：D3D11 共享纹理 NT Handle + `VK_KHR_external_memory_win32` 零拷贝导入 `unbound-gpu`。
     SharedTextureL1,
-    /// L2：D3D11 Staging 纹理 `CopyResource` + `Map(READ)` CPU 回读（无物理 GPU 或 LUID 不匹配时的平滑降级）。
     StagingReadbackL2,
 }
 
-/// 离屏捕获 RGBA8 CPU 回读策略。
-///
-/// 用于控制当 L1 共享显存路径激活时，是否仍然同步产出 CPU 可消费的 RGBA8 帧供
-/// `WebViewHost::take_latest_frame()` 使用，避免上层未接入 L1 导入时出现静默白屏。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CaptureReadbackPolicy {
-    /// 默认策略：始终保障 `take_latest_frame()` 稳定产出有效 RGBA8 帧（即便 L1 共享纹理已激活）。
     #[default]
     AlwaysRgba8,
-    /// L1 零拷贝优先：仅在 L1 不可用或降级至 L2 时执行 Staging CPU 回读。
     L1ZeroCopyPreferred,
 }
 
 impl CaptureReadbackPolicy {
-    /// 判断在给定 L1 共享租约是否激活的情况下，当前帧是否需要执行 L2 Staging RGBA8 回读。
     #[must_use]
     pub const fn should_readback_rgba8(self, l1_lease_active: bool) -> bool {
         match self {
@@ -47,31 +30,21 @@ impl CaptureReadbackPolicy {
     }
 }
 
-/// 判定是否启用 L1 共享显存零拷贝路径的输入条件快照。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct L1InteropEligibility {
-    /// D3D11 设备绑定的 DXGI 适配器 LUID（8 字节小端序）。
     pub d3d11_adapter_luid: Option<[u8; 8]>,
-    /// `unbound-gpu` 物理设备导出的 Vulkan `deviceLUID`（8 字节小端序）。
     pub vulkan_device_luid: Option<[u8; 8]>,
-    /// Vulkan 逻辑设备是否已启用 `VK_KHR_external_memory_win32`。
     pub vulkan_supports_external_memory_win32: bool,
-    /// Vulkan 逻辑设备是否已启用 `VK_KHR_win32_keyed_mutex` 或 `VK_KHR_external_semaphore_win32`。
     pub vulkan_supports_win32_sync: bool,
-    /// D3D11 共享纹理 NT Handle 是否成功创建。
     pub d3d11_shared_handle_ready: bool,
 }
 
-/// 分级决策结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CaptureTierDecision {
-    /// 最终生效的离屏捕获层级。
     pub tier: OffscreenCaptureTier,
-    /// 若发生降级至 L2，给出简洁的英文诊断原因。
     pub fallback_reason: Option<&'static str>,
 }
 
-/// 根据 D3D11 与 Vulkan 能力快照决定采用 L1 共享显存零拷贝还是 L2 CPU 回读。
 #[must_use]
 pub fn select_offscreen_capture_tier(eligibility: L1InteropEligibility) -> CaptureTierDecision {
     let Some(d3d_luid) = eligibility.d3d11_adapter_luid else {
@@ -116,45 +89,30 @@ pub fn select_offscreen_capture_tier(eligibility: L1InteropEligibility) -> Captu
     }
 }
 
-/// 导出给 `unbound-gpu` 的 L1 D3D11 共享纹理描述（`Bgra8Unorm` + NT Handle + KeyedMutex）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SharedTextureExportInfo {
-    /// 共享纹理宽度（像素）。
     pub width: u32,
-    /// 共享纹理高度（像素）。
     pub height: u32,
-    /// Win32 NT Handle 原始值（`HANDLE` 强转为 `isize`）。
     pub nt_handle: isize,
-    /// 对应的 DXGI 适配器 LUID（8 字节小端序）。
     pub adapter_luid: [u8; 8],
-    /// KeyedMutex 采集端释放/消费端获取使用的键值。
     pub keyed_mutex_key: u64,
-    /// 帧代次编号。
     pub generation: u64,
 }
 
-/// 判断 COM / DXGI HRESULT 是否表示 GPU 设备丢失或重置。
 #[must_use]
 pub const fn is_device_removed_hresult(hresult: i32) -> bool {
     hresult == DXGI_ERROR_DEVICE_REMOVED_HR || hresult == DXGI_ERROR_DEVICE_RESET_HR
 }
 
-/// COM 异常或设备丢失时，经 `ExecuteScript` 提取的轻量页面恢复快照。
 #[derive(Debug, Clone, PartialEq)]
 pub struct PageRecoverySnapshot {
-    /// 当前页面 URL。
     pub url: String,
-    /// 页面水平滚动位置。
     pub scroll_x: f64,
-    /// 页面垂直滚动位置。
     pub scroll_y: f64,
-    /// 首个活跃 `<video>` 元素的播放时间戳（秒）。
     pub video_time_sec: Option<f64>,
-    /// 首个活跃 `<video>` 元素是否处于暂停态。
     pub video_paused: Option<bool>,
 }
 
-/// 用于经 `ICoreWebView2::ExecuteScript` 采集轻量页面状态的只读脚本。
 pub const CAPTURE_RECOVERY_SNAPSHOT_JS: &str = r#"(() => {
   const v = document.querySelector('video');
   const sx = Number.isFinite(window.scrollX) ? window.scrollX : 0;
@@ -165,7 +123,6 @@ pub const CAPTURE_RECOVERY_SNAPSHOT_JS: &str = r#"(() => {
 })()"#;
 
 impl PageRecoverySnapshot {
-    /// 解析 `ExecuteScript` 返回的 JSON 字符串字面量并还原为 [`PageRecoverySnapshot`]。
     #[must_use]
     pub fn parse_execute_script_result(raw_json_literal: &str) -> Option<Self> {
         if raw_json_literal.len() > MAX_RECOVERY_SNAPSHOT_JSON_BYTES {
@@ -208,7 +165,6 @@ impl PageRecoverySnapshot {
         })
     }
 
-    /// 生成重建 Controller 后恢复滚动位置与媒体播放进度的注入脚本。
     #[must_use]
     pub fn build_restore_script(&self) -> String {
         let sx = if self.scroll_x.is_finite() {
@@ -239,7 +195,6 @@ impl PageRecoverySnapshot {
     }
 }
 
-/// 读取 4 位十六进制 `\uXXXX` 码元。
 fn parse_hex_u16(chars: &mut std::str::Chars<'_>) -> Option<u16> {
     let mut value: u16 = 0;
     for _ in 0..4 {
@@ -249,7 +204,6 @@ fn parse_hex_u16(chars: &mut std::str::Chars<'_>) -> Option<u16> {
     Some(value)
 }
 
-/// 零依赖解码 `ExecuteScript` 返回的 JSON 字符串字面量（如 `"https://...\n0\n777\n..."`）。
 fn unescape_json_string_literal(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     let inner = trimmed.strip_prefix('"')?.strip_suffix('"')?;
@@ -273,7 +227,6 @@ fn unescape_json_string_literal(raw: &str) -> Option<String> {
             'u' => {
                 let code = parse_hex_u16(&mut chars)?;
                 if (0xD800..=0xDBFF).contains(&code) {
-                    // 高代理项后必须紧跟 `\uXXXX` 低代理项。
                     if chars.next()? != '\\' || chars.next()? != 'u' {
                         return None;
                     }
@@ -285,7 +238,6 @@ fn unescape_json_string_literal(raw: &str) -> Option<String> {
                         0x10000 + ((u32::from(code - 0xD800) << 10) | u32::from(low - 0xDC00));
                     out.push(char::from_u32(combined)?);
                 } else if (0xDC00..=0xDFFF).contains(&code) {
-                    // 拒绝孤立低代理项。
                     return None;
                 } else {
                     out.push(char::from_u32(u32::from(code))?);

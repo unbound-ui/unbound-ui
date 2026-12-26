@@ -1,7 +1,3 @@
-//! 纯视口滚动呈现器（`ScrollPresenter`）。
-//!
-//! 对齐 WinUI 3 `ScrollPresenter`：作为无内置滚动条的纯视口内容承载容器，
-//! 默认透明无边框（可经 `show_card_chrome` 按需开启卡片底板与边框），支持基于缩放因子的内容排版，并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode};
@@ -14,34 +10,22 @@ use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 视口容器与内容行圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const VIEWPORT_RADIUS: f32 = 4.0;
-/// 视口内边距（逻辑像素）。
 const VIEWPORT_PADDING: f32 = 6.0;
-/// 内容行间距（逻辑像素）。
 const ROW_GAP: f32 = 4.0;
-/// 基准条目文本字号（逻辑像素）。
 const BASE_FONT_SIZE: f32 = 13.0;
-/// 基准单行高度（逻辑像素）。
 const BASE_ROW_HEIGHT: f32 = 28.0;
 
-/// 纯视口滚动呈现器描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScrollPresenterDesc {
-    /// 视口外框矩形。
     pub rect: Rect,
-    /// 视口内承载的条目文本列表。
     pub items: Vec<String>,
-    /// 视口内容缩放因子（`0.25..=4.0`）。
     pub zoom_factor: f32,
-    /// 是否显式绘制卡片底板与外边框（默认 `false`，保持纯视口容器透明无边框）。
     pub show_card_chrome: bool,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl ScrollPresenterDesc {
-    /// 创建纯视口滚动呈现器描述符。
     #[must_use]
     pub fn new(rect: Rect, items: Vec<String>) -> Self {
         Self {
@@ -53,28 +37,24 @@ impl ScrollPresenterDesc {
         }
     }
 
-    /// 设置是否显式绘制卡片底板与外边框（默认 `false`）。
     #[must_use]
     pub const fn with_card_chrome(mut self, show: bool) -> Self {
         self.show_card_chrome = show;
         self
     }
 
-    /// 设置视口缩放因子（自动钳制到 `0.25..=4.0`）。
     #[must_use]
     pub fn with_zoom_factor(mut self, zoom_factor: f32) -> Self {
         self.zoom_factor = zoom_factor.clamp(0.25, 4.0);
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（3 行视口内容，缩放因子 `1.0`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(
@@ -89,12 +69,10 @@ impl ScrollPresenterDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射纯视口滚动呈现器图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_scroll_presenter(
     node: u64,
@@ -104,7 +82,6 @@ pub fn emit_scroll_presenter(
     emit_scroll_presenter_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射纯视口滚动呈现器图元，并通过外部字形塑形回调绘制视口内容文本。
 #[must_use]
 pub fn emit_scroll_presenter_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

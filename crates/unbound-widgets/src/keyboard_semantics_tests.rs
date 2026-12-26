@@ -1,5 +1,3 @@
-//! P1 控件键盘语义、受控意图流与浮层状态机的无渲染单元测试。
-
 use unbound_input::commands::{CommandId, builtin_commands};
 use unbound_input::{
     ActivationPolicy, KeyChord, KeyName, RovingActivation, TextInputMode, TriggerPhase,
@@ -52,7 +50,6 @@ fn context_menu_keyboard_session_submenu_navigation_typeahead_and_compat() {
     let mut state = ContextMenuState::default();
     state.open_at(Vec2::new(10.0, 10.0), 1, None);
 
-    // Home / End / 首字母 Typeahead 跳转
     assert_eq!(
         state.handle_keyboard_session(&menu, ContextKey::End),
         ContextMenuKeyAction::Moved(Some(2))
@@ -69,7 +66,6 @@ fn context_menu_keyboard_session_submenu_navigation_typeahead_and_compat() {
     );
     assert_eq!(state.menu.highlighted, Some(1));
 
-    // Right 展开子菜单并高亮首子项
     assert_eq!(
         state.handle_keyboard_session(&menu, ContextKey::Right),
         ContextMenuKeyAction::SubmenuOpened {
@@ -80,7 +76,6 @@ fn context_menu_keyboard_session_submenu_navigation_typeahead_and_compat() {
     assert_eq!(state.menu.open_path.as_slice(), &[1]);
     assert_eq!(state.menu.highlighted, Some(0));
 
-    // Down 移动到子菜单第二项，Enter 激活返回完整路径与子项索引
     assert_eq!(
         state.handle_keyboard_session(&menu, ContextKey::Down),
         ContextMenuKeyAction::Moved(Some(1))
@@ -91,7 +86,6 @@ fn context_menu_keyboard_session_submenu_navigation_typeahead_and_compat() {
     );
     assert!(!state.is_open());
 
-    // 重新打开并验证 Left 收起子菜单后保留父项高亮，以及旧 key() 向后兼容
     state.open_at(Vec2::new(10.0, 10.0), 1, None);
     let _ = state.handle_keyboard_session(&menu, ContextKey::Down);
     let _ = state.handle_keyboard_session(&menu, ContextKey::Down);
@@ -113,7 +107,6 @@ fn context_menu_keyboard_session_submenu_navigation_typeahead_and_compat() {
     assert_eq!(state.menu.open_path.as_slice(), &[] as &[usize]);
     assert_eq!(state.menu.highlighted, Some(1));
 
-    // 向下到根级叶子项，验证原 key() 仍返回 Option<usize>
     let _ = state.handle_keyboard_session(&menu, ContextKey::Down);
     assert_eq!(state.key(&menu, ContextKey::Space), Some(2));
 }
@@ -139,7 +132,6 @@ fn segmented_unifies_slot_and_item_keys_and_emits_select_intent() {
         ..WidgetReduceCtx::default()
     };
 
-    // 方向键命令产出受控 SelectIndex 意图
     let right = desc.reduce(
         &mut state,
         rect,
@@ -149,7 +141,6 @@ fn segmented_unifies_slot_and_item_keys_and_emits_select_intent() {
     assert_eq!(right.intent, Some(WidgetIntent::SelectIndex(1)));
     assert_eq!(state.selected, 1);
 
-    // 带 Ctrl 修饰键的原始按键忽略，不劫持全局快捷键
     let ignored = desc.reduce(
         &mut state,
         rect,
@@ -158,7 +149,6 @@ fn segmented_unifies_slot_and_item_keys_and_emits_select_intent() {
     );
     assert!(!ignored.is_consumed());
 
-    // Enter 结合 active_sub_key 激活目标槽位
     let enter = desc.reduce(
         &mut state,
         rect,
@@ -278,19 +268,16 @@ fn tree_view_keyboard_navigation_expand_collapse_and_activate() {
     state.rebuild(&roots, children_of);
     state.select(1, false);
 
-    // ArrowRight 展开父节点，再次 ArrowRight 进入首个子节点
     assert!(state.handle_key(&named_chord("ArrowRight"), &roots, children_of));
     assert!(state.tree.is_expanded(1));
     assert!(state.handle_key(&named_chord("ArrowRight"), &roots, children_of));
     assert_eq!(state.focused, Some(11));
 
-    // ArrowLeft 从子节点退回父节点，再次 ArrowLeft 折叠父节点
     assert!(state.handle_key(&named_chord("ArrowLeft"), &roots, children_of));
     assert_eq!(state.focused, Some(1));
     assert!(state.handle_key(&named_chord("ArrowLeft"), &roots, children_of));
     assert!(!state.tree.is_expanded(1));
 
-    // End / Home / Enter 激活
     assert!(state.handle_key(&named_chord("End"), &roots, children_of));
     assert_eq!(state.focused, Some(2));
     assert!(state.handle_key(&named_chord("Home"), &roots, children_of));
@@ -334,7 +321,6 @@ fn select_and_combobox_open_navigation_emit_select_index_on_commit() {
     let rect = Rect::new(0.0, 0.0, 200.0, 32.0);
     let ctx = WidgetReduceCtx::default();
 
-    // Select 展开态导航与提交
     let select_desc = SelectDesc::new(rect, vec!["One".into(), "Two".into(), "Three".into()]);
     let mut select_state = SelectState {
         open: true,
@@ -358,7 +344,6 @@ fn select_and_combobox_open_navigation_emit_select_index_on_commit() {
     assert_eq!(commit.intent, Some(WidgetIntent::SelectIndex(2)));
     assert!(!select_state.open);
 
-    // Combobox 展开态 Home/End 与 Enter 提交
     let combo_desc = ComboboxDesc::new(
         rect,
         vec![
@@ -398,7 +383,6 @@ fn select_keyboard_confirm_and_space_reject_disabled_highlight() {
         highlighted: Some(1),
     };
 
-    // Enter 确认禁用高亮项时必须拦截，保持弹窗打开且不改选中态。
     let enter_res = select_desc.reduce(
         &mut select_state,
         rect,
@@ -410,7 +394,6 @@ fn select_keyboard_confirm_and_space_reject_disabled_highlight() {
     assert!(select_state.open);
     assert_eq!(select_state.selected, Some(0));
 
-    // Space 激活禁用高亮项同样被拦截。
     let space_res = select_desc.reduce(
         &mut select_state,
         rect,
@@ -430,7 +413,6 @@ fn settings_expander_filters_modifiers_and_repeat_and_emits_expanded_intent() {
     let mut state = SettingsExpanderState::new(false);
     let ctx = WidgetReduceCtx::default();
 
-    // 带 Ctrl 修饰键被忽略
     let ignored_mod = desc.reduce(
         &mut state,
         rect,
@@ -440,7 +422,6 @@ fn settings_expander_filters_modifiers_and_repeat_and_emits_expanded_intent() {
     assert!(!ignored_mod.is_consumed());
     assert!(!state.expanded);
 
-    // 键盘连发被忽略
     let repeat_ctx = WidgetReduceCtx {
         is_key_repeat: true,
         ..WidgetReduceCtx::default()
@@ -453,7 +434,6 @@ fn settings_expander_filters_modifiers_and_repeat_and_emits_expanded_intent() {
     );
     assert!(!ignored_repeat.is_consumed());
 
-    // 正常 Enter 命令切换并产出 Expanded(true)
     let toggle = desc.reduce(
         &mut state,
         rect,
@@ -472,18 +452,15 @@ fn number_input_isolates_text_input_mode_and_steps_with_value_changed() {
     let mut state = NumberInputState::new(10.0);
     let ctx = WidgetReduceCtx::default();
 
-    // 滑动步进态下 TextInputMode 必须为 None，且声明 ActivationPolicy::Custom
     let scrub_out = emit_number_input(55, &desc, &state, ControlState::default(), &mut []);
     assert_eq!(scrub_out.text_input_mode, TextInputMode::None);
     assert!(scrub_out.focus_emits.iter().any(|emit| {
         matches!(emit, FocusEmit::Node(node) if node.activation == ActivationPolicy::Custom)
     }));
 
-    // ArrowUp 命令步进并产出 ValueChanged(15.0)
     let up = desc.reduce(&mut state, rect, &cmd_event(builtin_commands::NAV_UP), &ctx);
     assert_eq!(up.intent, Some(WidgetIntent::ValueChanged(15.0)));
 
-    // Enter 命令进入编辑态后 TextInputMode 切换为 Active
     let enter_edit = desc.reduce(
         &mut state,
         rect,

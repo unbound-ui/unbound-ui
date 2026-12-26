@@ -1,15 +1,3 @@
-//! 通用搜索框（`SearchBox`）：双模过滤/下拉候选、拼音高亮、历史记录与视口虚拟化。
-//!
-//! 严格遵循 `unbound-widgets` 纯数据描述符 + 纯状态归约 + 无状态图元发射架构：
-//! * [`SearchBoxDesc`] 描述几何、模式（[`SearchBoxMode`]）、补全策略（[`CompletionMode`]）、
-//!   数据源（[`SearchSource`]）与校验信息；
-//! * [`SearchBoxState`] 持有 [`TextEditState`]（完整 IME 组合区间与撤销栈）、MRU 内存历史、
-//!   单调递增 `query_seq` 防乱序令牌、[`SearchCache`] 查询缓存与 1.5px/400ms 交互守卫；
-//! * [`reduce_search_box`] 纯函数归约键盘（四段式 `Escape`、IME 保护 `Enter`、翻页、
-//!   `Shift+Delete` 删历史、`Tab`/`ArrowRight` 补全）与指针事件；
-//! * [`emit_search_box`] 发射顶部搜索栏、窄宽折叠按钮、幽灵补全、校验告警条与
-//!   `OverlaySurface::popover` 锚定虚拟化列表（显式声明 `ScrollPersistence::Ephemeral`）。
-
 use accesskit::{Live, Role};
 use unbound_a11y::{A11yAction, A11yNode};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
@@ -55,21 +43,13 @@ use crate::{ControlState, OverlaySurface, WidgetOutput};
 use unbound_anim::{EnterDelayToken, IconMotionOverride};
 use unbound_input::KeyName;
 
-/// 搜索框默认圆角（对齐 WinUI `ControlCornerRadius = 4`）。
 pub const SEARCH_BOX_RADIUS: f32 = 4.0;
-/// 下拉浮层圆角（对齐 WinUI `OverlayCornerRadius = 8`）。
 pub const SEARCH_BOX_POPUP_RADIUS: f32 = 8.0;
-/// 列表单行默认高度（逻辑像素）。
 pub const SEARCH_BOX_ROW_HEIGHT: f32 = 32.0;
-/// 下拉浮层内边距（逻辑像素）。
 pub const SEARCH_BOX_POPUP_PADDING: f32 = 4.0;
-/// 默认窄宽折叠阈值（逻辑像素）。
 pub const SEARCH_BOX_DEFAULT_COLLAPSE_WIDTH: f32 = 100.0;
-/// 内存 MRU 历史默认上限。
 pub const SEARCH_BOX_DEFAULT_HISTORY_CAP: usize = 50;
-/// 指针移动切换高亮的最小位移死区（逻辑像素）。
 pub const SEARCH_BOX_POINTER_DEADZONE_PX: f32 = 1.5;
-/// Light-Dismiss 关闭后防止二次点击立即重开的保护窗口（毫秒）。
 pub const SEARCH_BOX_DISMISS_GUARD_MS: u64 = 400;
 
 const ICON_SLOT_WIDTH: f32 = 28.0;
@@ -78,110 +58,75 @@ const VALIDATION_BANNER_HEIGHT: f32 = 24.0;
 const VALIDATION_BANNER_GAP: f32 = 4.0;
 const CHECKBOX_SIZE: f32 = 14.0;
 
-/// 搜索框工作模式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SearchBoxMode {
-    /// 仅搜索条驱动外部列表、树或表格，不弹出内置候选面板。
     InlineFilter,
-    /// 自带锚定弹出候选面板。
     #[default]
     DropdownSuggest,
 }
 
-/// 键盘补全模式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum CompletionMode {
-    /// 禁用自动补全，保护无障碍 Tab 焦点链。
     #[default]
     None,
-    /// 按 `Tab` 将当前高亮候选题名回填到输入框。
     TabFill,
-    /// 在光标后渲染半透明幽灵后缀，按 `Tab` 或末尾 `ArrowRight` 接受补全。
     InlineGhost,
 }
 
-/// 搜索框可见性策略。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SearchVisibility {
-    /// 始终显示完整搜索框。
     #[default]
     Always,
-    /// 默认折叠，支持键入即搜（Type-to-Search）自动展开。
     AutoHidden,
 }
 
-/// 候选选择模式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SearchSelectionMode {
-    /// 单选模式。
     #[default]
     Single,
-    /// 多选模式，支持勾选态切换。
     Multiple,
 }
 
-/// 搜索数据源模式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SearchSource {
-    /// 本地匹配模式：使用 [`SearchMatcher`] 与 [`SearchCache`] 过滤排序。
     #[default]
     Local,
-    /// 外部异步受控模式：由宿主提交结果，配合 `query_seq` 防乱序覆盖。
     External {
-        /// 是否处于异步加载中。
         loading: bool,
     },
 }
 
-/// 候选项类型。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SearchItemKind {
-    /// 普通可选候选条目。
     #[default]
     Normal,
-    /// 分组标题行（不可选中，键盘导航自动跳过）。
     GroupHeader,
-    /// 分割线（不可选中，键盘导航自动跳过）。
     Separator,
-    /// 自定义输入提交项（如 `Add "<query>"`）。
     CustomAdd,
 }
 
 impl SearchItemKind {
-    /// 判断该类型是否允许用户选中或高亮。
     #[must_use]
     pub const fn is_interactive(self) -> bool {
         matches!(self, Self::Normal | Self::CustomAdd)
     }
 }
 
-/// 通用搜索候选项。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchItem {
-    /// 稳定唯一标识符。
     pub id: String,
-    /// 主标题文本。
     pub title: String,
-    /// 可选副标题文本。
     pub subtitle: Option<String>,
-    /// 可选附加检索关键词。
     pub keywords: Option<String>,
-    /// 可选所属分组名称。
     pub group: Option<String>,
-    /// 可选右侧快捷键提示文案。
     pub shortcut_hint: Option<String>,
-    /// 可选前导 Fluent 图标。
     pub leading_icon: Option<FluentIcon>,
-    /// 是否禁用交互。
     pub disabled: bool,
-    /// 候选条目类型。
     pub kind: SearchItemKind,
-    /// 可选最近使用权重（用于 [`SearchMatcher`] 排序加权）。
     pub recency: Option<u32>,
 }
 
 impl SearchItem {
-    /// 创建普通候选项。
     #[must_use]
     pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
         Self {
@@ -198,7 +143,6 @@ impl SearchItem {
         }
     }
 
-    /// 创建分组标题行。
     #[must_use]
     pub fn group_header(title: impl Into<String>) -> Self {
         let title = title.into();
@@ -216,7 +160,6 @@ impl SearchItem {
         }
     }
 
-    /// 创建分割线条目。
     #[must_use]
     pub fn separator() -> Self {
         Self {
@@ -233,7 +176,6 @@ impl SearchItem {
         }
     }
 
-    /// 创建自定义提交项（`Add "<query>"`）。
     #[must_use]
     pub fn custom_add(query: impl Into<String>) -> Self {
         let q = query.into();
@@ -251,75 +193,62 @@ impl SearchItem {
         }
     }
 
-    /// 设置副标题。
     #[must_use]
     pub fn with_subtitle(mut self, subtitle: impl Into<String>) -> Self {
         self.subtitle = Some(subtitle.into());
         self
     }
 
-    /// 设置检索关键词。
     #[must_use]
     pub fn with_keywords(mut self, keywords: impl Into<String>) -> Self {
         self.keywords = Some(keywords.into());
         self
     }
 
-    /// 设置分组名称。
     #[must_use]
     pub fn with_group(mut self, group: impl Into<String>) -> Self {
         self.group = Some(group.into());
         self
     }
 
-    /// 设置右侧快捷键提示。
     #[must_use]
     pub fn with_shortcut_hint(mut self, hint: impl Into<String>) -> Self {
         self.shortcut_hint = Some(hint.into());
         self
     }
 
-    /// 设置前导 Fluent 图标。
     #[must_use]
     pub const fn with_leading_icon(mut self, icon: FluentIcon) -> Self {
         self.leading_icon = Some(icon);
         self
     }
 
-    /// 设置是否禁用。
     #[must_use]
     pub const fn with_disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 设置最近使用权重。
     #[must_use]
     pub const fn with_recency(mut self, recency: u32) -> Self {
         self.recency = Some(recency);
         self
     }
 
-    /// 判断条目当前是否可选中与高亮。
     #[must_use]
     pub const fn is_selectable(&self) -> bool {
         !self.disabled && self.kind.is_interactive()
     }
 }
 
-/// 纯内存 MRU 搜索历史条目。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchHistoryEntry {
-    /// 历史条目稳定 ID。
     pub id: String,
-    /// 记录的查询文本。
     pub query: String,
-    /// 展示标题。
     pub title: String,
 }
 
 impl SearchHistoryEntry {
-    /// 创建搜索历史条目。
     #[must_use]
     pub fn new(id: impl Into<String>, query: impl Into<String>, title: impl Into<String>) -> Self {
         Self {
@@ -330,99 +259,57 @@ impl SearchHistoryEntry {
     }
 }
 
-/// 经过过滤、排序或历史解析后的单行展示条目。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedSearchItem {
-    /// 原始候选项或合成历史/自定义条目。
     pub item: SearchItem,
-    /// 标题命中的 Unicode 字符半开区间（用于 [`build_highlight_spans`]）。
     pub title_char_ranges: Vec<(usize, usize)>,
-    /// 综合匹配得分（历史或外部条目为 `0`）。
     pub score: u32,
-    /// 是否来自内存搜索历史。
     pub is_history: bool,
 }
 
-/// 通用搜索框纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchBoxDesc {
-    /// 顶栏搜索框边界矩形。
     pub rect: Rect,
-    /// 无障碍标签。
     pub label: String,
-    /// 输入框为空时显示的占位文本。
     pub placeholder: String,
-    /// 可选右侧快捷键徽章文案（如 `"Ctrl+K"`）。
     pub shortcut_badge: Option<String>,
-    /// 工作模式（行内过滤或下拉候选）。
     pub mode: SearchBoxMode,
-    /// 键盘补全模式。
     pub completion: CompletionMode,
-    /// 搜索条可见性策略。
     pub visibility: SearchVisibility,
-    /// 单选或多选模式。
     pub selection_mode: SearchSelectionMode,
-    /// 数据源模式（本地或外部异步）。
     pub source: SearchSource,
-    /// 本地 [`SearchMatcher`] 配置。
     pub search_config: SearchConfig,
-    /// 候选条目集合（本地模式用于匹配；外部模式作回退）。
     pub items: Vec<SearchItem>,
-    /// 无精确匹配时是否在底部展示 `Add "<query>"` 自定义提交项。
     pub allow_custom_input: bool,
-    /// 实时校验错误提示文本（非空时展示红框与底部告警条）。
     pub validation_error: Option<String>,
-    /// 窄宽自动折叠阈值（宽度低于该值时折叠为放大镜按钮）。
     pub collapse_below_width: Option<f32>,
-    /// 空查询时最多展示的历史记录条数。
     pub max_history_display: usize,
-    /// 是否将提交记录写入内存 MRU 历史（隐私开关）。
     pub record_history: bool,
-    /// 下拉列表单行高度。
     pub row_height: f32,
-    /// 最小浮层宽度（防止极窄触发器导致弹层过窄）。
     pub min_popup_width: f32,
-    /// 是否禁用交互。
     pub disabled: bool,
-    /// 缓冲区最大字节长度。
     pub max_bytes: usize,
-    /// 下拉列表是否显示条目前置图标（默认 `true`）。
     pub show_leading_icons: bool,
-    /// 可选底部 Footer 配置（运行时可动态开关，支持右侧键盘图标二级快捷键弹层）。
     pub dropdown_footer: Option<InputDropdownFooter>,
-    /// 可选窗口视口矩形（用于下拉浮层自适应向上翻转与防越界钳制）。
     pub viewport: Option<Rect>,
-    /// 正文字号。
     pub font_size: f32,
-    /// 绘制深度键。
     pub z: u16,
 }
 
-/// 统一搜索框下拉浮层的确定性真实几何布局（供渲染与 FLIP 快照共享单一事实源）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SearchBoxDropdownLayout {
-    /// 一级下拉浮层外框矩形。
     pub popup_rect: Rect,
-    /// 自适应定位最终选定的落位方向（含向上翻转）。
     pub chosen_placement: Placement,
-    /// 列表内容可视滚动视口矩形。
     pub list_viewport: Rect,
-    /// 底部 Footer 占用总高度。
     pub footer_height: f32,
-    /// 单行高度（dp）。
     pub row_height: f32,
-    /// 全部条目的逻辑总高度（dp）。
     pub total_content_height: f32,
-    /// 钳制后的纵向滚动偏移（dp）。
     pub scroll_y: f32,
-    /// 当前可见起始行下标（含）。
     pub first_visible: usize,
-    /// 当前可见结束行下标（不含）。
     pub last_visible: usize,
 }
 
 impl SearchBoxDesc {
-    /// 生成统一搜索框下拉建议结果的声明式 FLIP 布局过渡快照（基于 [`SearchItem::id`] 稳定业务键）。
     #[must_use]
     pub fn layout_transition_snapshot(
         &self,
@@ -455,7 +342,6 @@ impl SearchBoxDesc {
         }
     }
 
-    /// 使用默认配置创建搜索框描述符。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -487,14 +373,12 @@ impl SearchBoxDesc {
         }
     }
 
-    /// 设置窗口视口矩形（供下拉浮层自适应向上翻转与防越界钳制）。
     #[must_use]
     pub const fn with_viewport(mut self, viewport: Rect) -> Self {
         self.viewport = Some(viewport);
         self
     }
 
-    /// 计算统一搜索框下拉浮层的确定性真实几何布局（含向上翻转、Footer 高度与滚动偏移钳制）。
     #[must_use]
     pub fn compute_dropdown_layout(
         &self,
@@ -549,7 +433,6 @@ impl SearchBoxDesc {
         }
     }
 
-    /// 复用真实下拉布局计算（含向上翻转与滚动偏移）生成搜索框 FLIP 布局过渡快照。
     #[must_use]
     pub fn layout_transition_snapshot_for_state(
         &self,
@@ -574,7 +457,6 @@ impl SearchBoxDesc {
         )
     }
 
-    /// 生成供原生 Overlay-aware FLIP 通道消费的搜索框浮层布局过渡快照。
     #[must_use]
     pub fn overlay_layout_transition_snapshot(
         &self,
@@ -607,154 +489,132 @@ impl SearchBoxDesc {
         ))
     }
 
-    /// 设置无障碍标签。
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self
     }
 
-    /// 设置占位文本。
     #[must_use]
     pub fn with_placeholder(mut self, placeholder: impl Into<String>) -> Self {
         self.placeholder = placeholder.into();
         self
     }
 
-    /// 设置右侧快捷键徽章。
     #[must_use]
     pub fn with_shortcut_badge(mut self, badge: Option<String>) -> Self {
         self.shortcut_badge = badge;
         self
     }
 
-    /// 设置工作模式。
     #[must_use]
     pub const fn with_mode(mut self, mode: SearchBoxMode) -> Self {
         self.mode = mode;
         self
     }
 
-    /// 设置键盘补全模式。
     #[must_use]
     pub const fn with_completion(mut self, completion: CompletionMode) -> Self {
         self.completion = completion;
         self
     }
 
-    /// 设置搜索条可见性策略。
     #[must_use]
     pub const fn with_visibility(mut self, visibility: SearchVisibility) -> Self {
         self.visibility = visibility;
         self
     }
 
-    /// 设置候选选择模式。
     #[must_use]
     pub const fn with_selection_mode(mut self, selection_mode: SearchSelectionMode) -> Self {
         self.selection_mode = selection_mode;
         self
     }
 
-    /// 设置数据源模式。
     #[must_use]
     pub const fn with_source(mut self, source: SearchSource) -> Self {
         self.source = source;
         self
     }
 
-    /// 设置本地匹配配置。
     #[must_use]
     pub const fn with_search_config(mut self, config: SearchConfig) -> Self {
         self.search_config = config;
         self
     }
 
-    /// 设置候选条目列表。
     #[must_use]
     pub fn with_items(mut self, items: Vec<SearchItem>) -> Self {
         self.items = items;
         self
     }
 
-    /// 设置是否允许自定义输入提交。
     #[must_use]
     pub const fn with_allow_custom_input(mut self, allow: bool) -> Self {
         self.allow_custom_input = allow;
         self
     }
 
-    /// 设置实时校验错误消息。
     #[must_use]
     pub fn with_validation_error(mut self, error: Option<String>) -> Self {
         self.validation_error = error;
         self
     }
 
-    /// 设置窄宽折叠阈值。
     #[must_use]
     pub const fn with_collapse_below_width(mut self, width: Option<f32>) -> Self {
         self.collapse_below_width = width;
         self
     }
 
-    /// 设置空查询时最多展示的历史记录条数。
     #[must_use]
     pub const fn with_max_history_display(mut self, max_display: usize) -> Self {
         self.max_history_display = max_display;
         self
     }
 
-    /// 设置隐私历史记录开关。
     #[must_use]
     pub const fn with_record_history(mut self, record: bool) -> Self {
         self.record_history = record;
         self
     }
 
-    /// 设置下拉行高。
     #[must_use]
     pub const fn with_row_height(mut self, row_height: f32) -> Self {
         self.row_height = row_height;
         self
     }
 
-    /// 设置禁用状态。
     #[must_use]
     pub const fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 设置是否显示下拉条目前置图标（默认 `true`）。
     #[must_use]
     pub const fn with_show_leading_icons(mut self, show: bool) -> Self {
         self.show_leading_icons = show;
         self
     }
 
-    /// 配置下拉浮层底部 Footer（运行时传 `visible: false` 即可隐藏）。
     #[must_use]
     pub fn with_dropdown_footer(mut self, footer: InputDropdownFooter) -> Self {
         self.dropdown_footer = Some(footer);
         self
     }
 
-    /// 设置绘制深度键。
     #[must_use]
     pub const fn with_z(mut self, z: u16) -> Self {
         self.z = z;
         self
     }
 
-    /// 判断当前宽度是否应折叠为放大镜按钮。
     #[must_use]
     pub fn is_collapsed_width(&self) -> bool {
         self.collapse_below_width
             .is_some_and(|threshold| self.rect.width() < threshold)
     }
 
-    /// 转换为内部单行输入框描述符。
     #[must_use]
     pub fn text_input_desc(&self) -> TextInputDesc {
         TextInputDesc::new(self.rect)
@@ -770,9 +630,6 @@ impl SearchBoxDesc {
             .max_bytes(self.max_bytes)
     }
 
-    /// 计算搜索框文本内容区的可见裁剪与布局矩形（用于局部文本裁剪、水平滚动视口与指针命中）。
-    ///
-    /// 左侧固定预留放大镜图标槽（`ICON_SLOT_WIDTH = 28px`），右侧按需预留清空按钮或快捷键徽章空间。
     #[must_use]
     pub fn text_content_rect(&self, has_text: bool, disabled: bool) -> Rect {
         let left_pad = ICON_SLOT_WIDTH;
@@ -801,7 +658,6 @@ impl SearchBoxDesc {
         )
     }
 
-    /// 计算清空按钮矩形。
     #[must_use]
     pub fn clear_button_rect(&self) -> Rect {
         let y = self.rect.origin.y + (self.rect.height() - CLEAR_BUTTON_SIZE) * 0.5;
@@ -813,7 +669,6 @@ impl SearchBoxDesc {
         )
     }
 
-    /// 计算底部校验告警条矩形。
     #[must_use]
     pub fn validation_banner_rect(&self) -> Rect {
         Rect::new(
@@ -825,44 +680,25 @@ impl SearchBoxDesc {
     }
 }
 
-/// 搜索框交互状态。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchBoxState {
-    /// 单行文本编辑器状态（含完整 IME 组合区间与撤销栈）。
     pub edit: TextEditState,
-    /// 下拉候选浮层是否展开。
     pub open: bool,
-    /// 搜索框是否拥有焦点。
     pub focused: bool,
-    /// `AutoHidden` 或窄宽折叠时搜索条是否展开。
     pub search_bar_expanded: bool,
-    /// 当前高亮行索引（对应 `resolve_items` 返回切片下标）。
     pub highlighted_index: Option<usize>,
-    /// 已选中的候选条目 ID 列表（单选最多 1 项，多选支持多项）。
     pub selected_ids: Vec<String>,
-    /// 纯内存 MRU 搜索历史列表（最新在最前）。
     pub history: Vec<SearchHistoryEntry>,
-    /// 单调递增查询序列号（用于外部异步结果防乱序覆盖）。
     pub query_seq: u64,
-    /// 外部异步模式下已应用的结果集。
     pub external_items: Vec<SearchItem>,
-    /// 最近一次指针位置（用于 1.5px 位移死区判断）。
     pub last_pointer_pos: Option<Vec2>,
-    /// 当前高亮是否由指针模式主导。
     pub pointer_mode: bool,
-    /// 最近一次 Light-Dismiss 外部点击关闭时间戳（毫秒）。
     pub last_outside_dismiss_ms: Option<u64>,
-    /// 本地查询结果缓存（绑定查询串、[`SearchConfig`] 与全局拼音配置版本号）。
     pub cache: SearchCache<usize>,
-    /// 下拉列表当前垂直滚动偏移量（逻辑像素）。
     pub scroll_offset_y: f32,
-    /// 历史记录最大容量（默认 50）。
     pub history_cap: usize,
-    /// 最近一次发射下拉浮层时的列表视口高度（供 `PageUp`/`PageDown` 与滚动追踪复用）。
     pub last_list_viewport_height: Option<f32>,
-    /// 下拉 Footer 右侧键盘图标触发的零闪烁二级快捷键悬停浮层状态机。
     pub dropdown_shortcut_popover: NestedHoverPopoverState,
-    /// 最近一次发射记录的下拉 Footer 键盘图标按钮矩形。
     pub dropdown_footer_keyboard_rect: Rect,
 }
 
@@ -873,7 +709,6 @@ impl Default for SearchBoxState {
 }
 
 impl SearchBoxState {
-    /// 创建初始搜索框状态。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -898,7 +733,6 @@ impl SearchBoxState {
         }
     }
 
-    /// 推进下拉 Footer 二级快捷键悬停浮层状态机，返回可见性是否变化。
     pub fn update_dropdown_hover(&mut self, pos: Vec2, now_ms: u64) -> bool {
         if !self.open {
             if self.dropdown_shortcut_popover.open {
@@ -910,7 +744,6 @@ impl SearchBoxState {
         self.dropdown_shortcut_popover.update_pointer(pos, now_ms)
     }
 
-    /// 判断点 `pos` 是否命中一级下拉浮层或展开中的二级快捷键浮层（含安全桥接区）。
     #[must_use]
     pub fn owns_popup_point(&self, popup_rect: Rect, pos: Vec2) -> bool {
         if !self.open {
@@ -922,25 +755,21 @@ impl SearchBoxState {
                 && self.dropdown_shortcut_popover.contains_point(pos))
     }
 
-    /// 返回当前查询文本。
     #[must_use]
     pub fn query(&self) -> &str {
         self.edit.text()
     }
 
-    /// 返回是否处于输入法组合态。
     #[must_use]
     pub const fn is_composing(&self) -> bool {
         self.edit.preedit().is_some()
     }
 
-    /// 判断指定 `id` 是否处于选中状态。
     #[must_use]
     pub fn is_selected(&self, id: &str) -> bool {
         self.selected_ids.iter().any(|existing| existing == id)
     }
 
-    /// 写入一条 MRU 历史记录（去重并置顶，超过上限淘汰最旧条目）。
     pub fn push_history(&mut self, query: impl Into<String>, title: impl Into<String>) {
         let query = query.into();
         let trimmed = query.trim().to_owned();
@@ -958,7 +787,6 @@ impl SearchBoxState {
         }
     }
 
-    /// 按历史条目 ID 或查询文本删除单条历史记录。
     pub fn delete_history_item(&mut self, id: &str) -> bool {
         let before = self.history.len();
         self.history
@@ -966,12 +794,10 @@ impl SearchBoxState {
         self.history.len() != before
     }
 
-    /// 清空全部内存搜索历史。
     pub fn clear_history(&mut self) {
         self.history.clear();
     }
 
-    /// 应用外部异步查询结果；若 `seq < self.query_seq` 则视为过期乱序回包并丢弃。
     pub fn apply_external_results(&mut self, seq: u64, items: Vec<SearchItem>) -> bool {
         if seq < self.query_seq {
             return false;
@@ -986,7 +812,6 @@ impl SearchBoxState {
         true
     }
 
-    /// 切换选中状态。
     pub fn toggle_selected(&mut self, id: &str, mode: SearchSelectionMode) {
         match mode {
             SearchSelectionMode::Single => {
@@ -1003,7 +828,6 @@ impl SearchBoxState {
         }
     }
 
-    /// 解析当前应展示的候选行列表（整合历史记录、本地 [`SearchMatcher`]、外部结果与自定义提交项）。
     pub fn resolve_items(&mut self, desc: &SearchBoxDesc) -> Vec<ResolvedSearchItem> {
         let query = self.edit.text().to_owned();
         let trimmed = query.trim().to_owned();
@@ -1133,7 +957,6 @@ impl SearchBoxState {
             .collect()
     }
 
-    /// 计算 `InlineGhost` 补全模式下的幽灵后缀文本。
     #[must_use]
     pub fn inline_ghost_suffix(&mut self, desc: &SearchBoxDesc) -> Option<String> {
         if desc.completion != CompletionMode::InlineGhost {
@@ -1175,126 +998,75 @@ impl SearchBoxState {
     }
 }
 
-/// 搜索框可识别的键盘按键。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SearchBoxKey {
-    /// 向下箭头。
     ArrowDown,
-    /// 向上箭头。
     ArrowUp,
-    /// 向下翻页。
     PageDown,
-    /// 向上翻页。
     PageUp,
-    /// Home 键。
     Home,
-    /// End 键。
     End,
-    /// 回车提交。
     Enter,
-    /// Escape 键。
     Escape,
-    /// Tab 键。
     Tab,
-    /// 向右箭头。
     ArrowRight,
-    /// Delete 键。
     Delete,
-    /// 字符键（配合 `ctrl` 支持 `Ctrl+N`/`Ctrl+P`）。
     Char(char),
 }
 
-/// 搜索框状态机输入事件。
 #[derive(Clone, Debug, PartialEq)]
 pub enum SearchBoxEvent {
-    /// 转发给底层单行文本编辑器的文本/IME/剪贴板事件。
     Text(TextInputEvent),
-    /// 键盘按键事件（含修饰键状态）。
     Key {
-        /// 按键类型。
         key: SearchBoxKey,
-        /// Ctrl 修饰键是否按下。
         ctrl: bool,
-        /// Alt 修饰键是否按下。
         alt: bool,
-        /// Shift 修饰键是否按下。
         shift: bool,
     },
-    /// 指针移动事件（含 1.5px 死区判断）。
     PointerMove {
-        /// 当前指针坐标。
         pos: Vec2,
-        /// 命中的下拉行索引（无则为 `None`）。
         hovered_index: Option<usize>,
     },
-    /// 获得焦点事件。
     FocusGained {
-        /// 当前单调时间戳（毫秒）。
         now_ms: u64,
     },
-    /// 失去焦点事件。
     FocusLost,
-    /// 点击弹层外部触发 Light-Dismiss 关闭。
     OutsideDismiss {
-        /// 当前单调时间戳（毫秒）。
         now_ms: u64,
     },
-    /// 点击搜索框或折叠触发按钮。
     ClickTrigger {
-        /// 当前单调时间戳（毫秒）。
         now_ms: u64,
     },
-    /// 点击右侧清空按钮。
     ClickClear,
-    /// 点击下拉列表中的指定行。
     ClickItem {
-        /// 解析列表中的行索引。
         index: usize,
     },
-    /// 点击历史记录右侧单条删除按钮。
     ClickDeleteHistory {
-        /// 历史条目 ID。
         id: String,
     },
-    /// `AutoHidden` 模式下键入字符触发 Type-to-Search 展开。
     TypeToSearchChar(char),
 }
 
-/// 四段式 `Escape` 归约所触发的具体阶段。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SearchBoxEscapeStage {
-    /// ① 取消激活的 IME 组合输入。
     ImeCancel,
-    /// ② 清空非空查询并保持焦点。
     QueryCleared,
-    /// ③ 收起展开的下拉面板。
     DropdownClosed,
-    /// ④ 搜索框失焦并收起。
     Blurred,
 }
 
-/// 搜索框归约输出结果。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SearchBoxOutcome {
-    /// 事件是否被消费。
     pub handled: bool,
-    /// 查询字符串是否发生变化（已自增 `query_seq`）。
     pub query_changed: bool,
-    /// 普通候选项提交的条目 ID。
     pub submitted: Option<String>,
-    /// 自定义项提交的查询文本。
     pub custom_submitted: Option<String>,
-    /// 被删除的历史条目 ID。
     pub history_deleted: Option<String>,
-    /// 键盘导航请求滚动入视口的行索引。
     pub scroll_into_index: Option<usize>,
-    /// 本次 `Escape` 触发的阶段。
     pub escape_stage: Option<SearchBoxEscapeStage>,
-    /// 底层文本编辑器归约结果。
     pub text_outcome: TextInputOutcome,
 }
 
-/// 推进搜索框状态机并产出行为结果。
 pub fn reduce_search_box(
     desc: &SearchBoxDesc,
     state: &mut SearchBoxState,
@@ -1597,7 +1369,6 @@ fn reduce_key(
             }
         }
         SearchBoxKey::Enter => {
-            // 严格遵守 ADR-0011：IME 组合态绝不提交搜索。
             if state.edit.preedit().is_some() {
                 return SearchBoxOutcome::default();
             }
@@ -1605,7 +1376,6 @@ fn reduce_key(
             if let Some(idx) = state.highlighted_index {
                 return submit_at_index(desc, state, idx);
             }
-            // 单结果快选：无显式高亮但仅有一个可选项时直接提交。
             let selectable: Vec<usize> = resolved
                 .iter()
                 .enumerate()
@@ -1681,7 +1451,6 @@ fn reduce_escape(desc: &SearchBoxDesc, state: &mut SearchBoxState) -> SearchBoxO
     if !state.focused && !state.open && state.query().is_empty() && !state.is_composing() {
         return SearchBoxOutcome::default();
     }
-    // 四段式 Escape：① IME 组合态 -> 取消组合。
     if state.edit.cancel_composition() {
         return SearchBoxOutcome {
             handled: true,
@@ -1689,7 +1458,6 @@ fn reduce_escape(desc: &SearchBoxDesc, state: &mut SearchBoxState) -> SearchBoxO
             ..SearchBoxOutcome::default()
         };
     }
-    // ② 查询非空 -> 清空查询并保持焦点。
     if !state.edit.text().is_empty() {
         state.edit.set_text("");
         state.query_seq = state.query_seq.saturating_add(1);
@@ -1704,7 +1472,6 @@ fn reduce_escape(desc: &SearchBoxDesc, state: &mut SearchBoxState) -> SearchBoxO
             ..SearchBoxOutcome::default()
         };
     }
-    // ③ 下拉面板仍展开 -> 收起下拉。
     if state.open {
         state.open = false;
         state.dropdown_shortcut_popover.close();
@@ -1714,7 +1481,6 @@ fn reduce_escape(desc: &SearchBoxDesc, state: &mut SearchBoxState) -> SearchBoxO
             ..SearchBoxOutcome::default()
         };
     }
-    // ④ 已收起 -> 失焦并折叠 AutoHidden。
     let was_active = state.focused || state.search_bar_expanded;
     state.focused = false;
     if desc.visibility == SearchVisibility::AutoHidden {
@@ -1871,56 +1637,42 @@ fn apply_inline_ghost(desc: &SearchBoxDesc, state: &mut SearchBoxState) -> Searc
     }
 }
 
-/// 发射搜索框所需的已塑形文本视觉数据（由调用方文本引擎填充，默认全空）。
 #[derive(Clone, Debug, Default)]
 pub struct SearchBoxVisual<'a> {
-    /// 主输入框文本布局（含光标、选区与 IME 预编辑）。
     pub text_visual: TextInputVisual,
-    /// 主输入框字形。
     pub input_glyphs: &'a [GlyphQuad],
-    /// `InlineGhost` 模式下的半透明补全后缀字形。
     pub ghost_glyphs: &'a [GlyphQuad],
-    /// 右侧快捷键徽章字形。
     pub shortcut_glyphs: &'a [GlyphQuad],
-    /// 校验告警条字形。
     pub validation_glyphs: &'a [GlyphQuad],
-    /// 列表行标题彩色字形切片（与可见切片对齐，可选）。
     pub row_colored_glyphs: &'a [Vec<ColoredGlyphQuad>],
-    /// 列表行标题高亮底色装饰（可选）。
     pub row_decorations: &'a [Vec<SpanDecoration>],
 }
 
-/// 生成清空按钮子控制节点 ID。
 #[must_use]
 pub const fn search_box_clear_node(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x5342_0001
 }
 
-/// 生成下拉列表滚动容器节点 ID。
 #[must_use]
 pub const fn search_box_scroll_node(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x5342_0002
 }
 
-/// 生成下拉浮层唯一键。
 #[must_use]
 pub const fn search_box_overlay_key(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x5342_0003
 }
 
-/// 生成下拉列表行子控制节点 ID。
 #[must_use]
 pub const fn search_box_row_node(node: u64, row_index: usize) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x5342_1000 + row_index as u64)
 }
 
-/// 生成历史单条删除按钮子控制节点 ID。
 #[must_use]
 pub const fn search_box_history_delete_node(node: u64, row_index: usize) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x5342_2000 + row_index as u64)
 }
 
-/// 为命中行标题构建 [`RichTextLineDesc`]（复用 [`build_highlight_spans`] 语义主色高亮）。
 #[must_use]
 pub fn build_search_row_rich_text(
     rect: Rect,
@@ -1942,13 +1694,11 @@ pub fn build_search_row_rich_text(
         .with_z(z)
 }
 
-/// 生成 [`SearchBoxDesc`] 内部文本编辑节点的确定性焦点键。
 #[must_use]
 pub const fn search_box_input_node(node: u64) -> u64 {
     node ^ 0x5352_4348_494E
 }
 
-/// 发射完整搜索框（顶栏输入区、折叠按钮、幽灵补全、校验告警条与视口虚拟化下拉浮层）。
 #[must_use]
 pub fn emit_search_box(
     node: u64,
@@ -1990,7 +1740,6 @@ fn resolve_search_shortcut_spec(badge: &str) -> Option<ShortcutDisplaySpec> {
     ))
 }
 
-/// 发射完整搜索框，并通过 `shape` 回调为下拉 Footer 说明文案与二级快捷键浮层塑形真实文本字形。
 #[must_use]
 pub fn emit_search_box_with_shaper<F>(
     node: u64,
@@ -2108,12 +1857,10 @@ where
         &visual.text_visual,
         &mut input_glyphs,
     );
-    // 将文本内容区局部裁剪收窄到放大镜图标槽与右侧清空按钮/快捷键徽章之间，防止长查询文本遮挡装饰元素。
     let text_clip_rect = desc.text_content_rect(!state.edit.text().is_empty(), control.disabled);
     if let Some(clip) = out.clips.get_mut(TEXT_INPUT_CLIP_IDX as usize) {
         *clip = unbound_gpu::GpuClipNode::from_aabb(text_clip_rect.to_min_max_array());
     }
-    // 按 #1121 混合模型包裹外层自聚焦 FocusScope，并在内部挂载携带 TextInputMode 的编辑节点。
     let inner_emits: Vec<_> = core::mem::take(&mut out.focus_emits)
         .into_iter()
         .filter(|emit| !matches!(emit, crate::FocusEmit::Node(n) if n.id == FocusId::new(node)))
@@ -2135,7 +1882,6 @@ where
         },
     );
 
-    // 将主无障碍角色升级为 Role::ComboBox 并附带展开状态。
     let search_label = if desc.label.is_empty() {
         "Search".to_owned()
     } else {
@@ -2157,7 +1903,6 @@ where
     combo_a11y.actions.insert(A11yAction::SetValue);
     out.a11y = Some(combo_a11y);
 
-    // 左侧放大镜图标。
     let search_icon_rect = Rect::new(
         desc.rect.origin.x + 6.0,
         desc.rect.origin.y + (desc.rect.height() - 16.0) * 0.5,
@@ -2180,7 +1925,6 @@ where
         .with_clip(0),
     );
 
-    // InlineGhost 幽灵后缀字形同样绑定至文本内容区局部裁剪节点，避免溢出搜索框右缘。
     if desc.completion == CompletionMode::InlineGhost && !visual.ghost_glyphs.is_empty() {
         let ghost_start = out.primitives.len();
         emit_glyphs(
@@ -2195,7 +1939,6 @@ where
         }
     }
 
-    // 非空查询时渲染右侧清空按钮（FluentIcon::Close）。
     if !state.edit.text().is_empty() && !control.disabled {
         let clear_rect = desc.clear_button_rect();
         let clear_key = search_box_clear_node(node);
@@ -2232,7 +1975,6 @@ where
     } else if let Some(badge) = desc.shortcut_badge.as_deref()
         && let Some(spec) = resolve_search_shortcut_spec(badge)
     {
-        // 查询为空且配置了快捷键提示时在右侧统一走 `ShortcutHint`（`Plain`, `Sm`）渲染。
         let kbd_start = out.primitives.len();
         let hint_h = KbdSize::Sm.height();
         let hint_y = desc.rect.origin.y + (desc.rect.height() - hint_h) * 0.5;
@@ -2267,7 +2009,6 @@ where
                 out.append_child_primitives(hint_out);
             }
         } else {
-            // 兼容旧调用方预塑形 `visual.shortcut_glyphs` 路径（同样以 `Plain` 零键帽底板渲染）。
             let kbd_size = KbdSize::Sm;
             let kbd_w = kbd_size.measure_key_width(badge);
             let kbd_rect = Rect::new(
@@ -2282,7 +2023,6 @@ where
             let kbd_out = emit_kbd(node, &kbd_desc, control, visual.shortcut_glyphs);
             out.extend(kbd_out);
         }
-        // 将快捷键提示图元绑定至搜索框外轮廓圆角裁剪节点（corner_clip_idx = 0），防止窄视口溢出并满足全局字形裁剪不变量。
         for prim in &mut out.primitives[kbd_start..] {
             if prim.clip_idx == unbound_gpu::CLIP_NONE {
                 prim.clip_idx = 0;
@@ -2290,7 +2030,6 @@ where
         }
     }
 
-    // 实时校验告警条。
     if let Some(err_msg) = desc.validation_error.as_deref() {
         let banner_rect = desc.validation_banner_rect();
         out.primitives.push(outlined(
@@ -2318,7 +2057,6 @@ where
         ));
     }
 
-    // 仅 DropdownSuggest 且展开时发射锚定浮层。
     if desc.mode == SearchBoxMode::DropdownSuggest && state.open && !control.disabled {
         emit_dropdown_overlay(node, desc, state, viewport, visual, &mut out, shape);
     }
@@ -2348,7 +2086,6 @@ fn emit_dropdown_overlay<F>(
     let last_visible = layout.last_visible;
 
     let overlay_key = search_box_overlay_key(node);
-    // 统一经 `SurfaceChrome::overlay` 响应全局 `SurfaceStyle`（含 Acrylic / Solid / Translucent / Flat）。
     let chrome = SurfaceChrome::overlay(popup_rect, 0)
         .with_node(overlay_key)
         .with_radius(SEARCH_BOX_POPUP_RADIUS)
@@ -2360,7 +2097,6 @@ fn emit_dropdown_overlay<F>(
 
     state.last_list_viewport_height = Some(list_viewport.height());
 
-    // 显式声明 ScrollPersistence::Ephemeral，并锚定滚动条到浮层外框右缘与门户层。
     let scroll_area = ScrollableArea::vertical(
         search_box_scroll_node(node),
         list_viewport,
@@ -2372,10 +2108,8 @@ fn emit_dropdown_overlay<F>(
     .with_z(unbound_abi::LayerTier::TRANSIENT_POPUP_BASE + 100);
     out.scroll_areas.push(scroll_area);
 
-    // 视口切片虚拟化：仅发射可见窗口内的行图元与热区。
     state.scroll_offset_y = scroll_y;
 
-    // 为下拉列表视口创建独立裁剪节点，防止滚动或底部扩展 Footer 时列表行溢出覆盖底部栏。
     let list_clip_idx = u32::try_from(overlay.clips.len()).unwrap_or(unbound_gpu::CLIP_NONE - 1);
     overlay.clips.push(unbound_gpu::GpuClipNode::from_aabb([
         list_viewport.origin.x,
@@ -2632,7 +2366,6 @@ fn emit_dropdown_overlay<F>(
     out.overlays.insert(overlay_insert_idx, overlay);
 }
 
-/// 根据指针横坐标估算搜索框内的最近 UTF-8 字符边界字节偏移（计入水平滚动偏移 `scroll_x`）。
 fn search_box_pointer_byte_offset(
     desc: &crate::search_box::SearchBoxDesc,
     state: &crate::search_box::SearchBoxState,
@@ -2901,9 +2634,7 @@ impl UiWidget for SearchBoxDesc {
                     }
                     false
                 }
-                // shortcut-gate: allow: L0 搜索框原生文本编辑与建议导航
                 WidgetInputEvent::KeyDown(chord) => {
-                    // 优先将搜索框导航/提交/四段式 Escape 按键交由 `reduce_search_box` 归约。
                     let nav_key = match chord.key {
                         KeyName::Named("Escape") => Some(crate::search_box::SearchBoxKey::Escape),
                         KeyName::Named("Enter") => Some(crate::search_box::SearchBoxKey::Enter),
@@ -3031,7 +2762,6 @@ impl UiWidget for SearchBoxDesc {
         desc.rect = rect;
         let has_text = !state.edit.text().is_empty();
         let text_r = desc.text_content_rect(has_text, control.disabled);
-        // 直接同步回写持久化 `state.edit` 的 `scroll_x`，确保下一次指针点击命中坐标与渲染严格一致。
         let (scroll_x, total_w, caret_offset_x) = if has_text {
             let raw = state.edit.text();
             let total_w = text_ctx.measure_line(raw, desc.font_size, 400).x;
@@ -3190,7 +2920,6 @@ mod input_dropdown_integration_tests {
         assert_eq!(out1.overlays.len(), 1);
         assert!(!state.dropdown_footer_keyboard_rect.is_empty());
 
-        // 悬停键盘图标后应发射 Layer 2 nested_popover。
         assert!(state.update_dropdown_hover(state.dropdown_footer_keyboard_rect.center(), 1000));
         let out2 = emit_search_box(
             77,
@@ -3204,7 +2933,6 @@ mod input_dropdown_integration_tests {
         assert_eq!(out2.overlays[0].nested_level, 0);
         assert_eq!(out2.overlays[1].nested_level, 1);
 
-        // 关闭前置图标开关后，仅保留 Footer 键盘图标。
         let desc_no_icons = desc.with_show_leading_icons(false);
         let out3 = emit_search_box(
             77,

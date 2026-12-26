@@ -1,13 +1,3 @@
-//! 角落通知堆栈（Fluent 2 亚克力浮卡、变高堆叠与队列动效内核）。
-//!
-//! Toast 与警告横幅相反：它是瞬态的、悬浮于顶层视口角落且必须自动消失。
-//! 因此堆栈持有两个无状态横幅不需要的时钟：
-//!
-//! * 每个条目的**倒计时**——当指针停留在堆栈任意位置或存在活跃文本选区时暂停（阅读与划词绝不应变成与计时器赛跑）；
-//! * 每个条目的**弹簧**——用于入场滑入、退场淡出轻滑出以及变高队列重排动画。
-//!
-//! 控件保持纯函数特性：[`ToastStack::tick`] 推进时钟并在退场弹簧收敛后回报已移除 ID，
-//! [`emit_toast`] 仅依据条目当前状态直接向 [`WidgetOutput::overlays`] 发射顶层 [`OverlaySurface::toast`] 浮卡。
 
 use core::ops::Range;
 
@@ -38,50 +28,26 @@ use accesskit::{Live, Role};
 use unbound_math::Vec2;
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome, attach_notice_selection_highlights};
 
-/// Toast 在屏幕上停留的默认时长（毫秒）。
 pub const TOAST_DURATION_MS: f32 = 4000.0;
-/// 新 Toast 向上滑入的起始偏移量（逻辑像素）。
 pub const TOAST_SLIDE_IN: f32 = 16.0;
-/// Toast 退场时的轻滑出目标偏移量（逻辑像素）。
 pub const TOAST_SLIDE_OUT: f32 = 12.0;
-/// 关闭按钮正方形尺寸（逻辑像素）。
 pub const TOAST_CLOSE_SIZE: f32 = 24.0;
-/// 关闭按钮内部矢量图标尺寸（逻辑像素）。
 pub const TOAST_CLOSE_ICON_SIZE: f32 = 12.0;
-/// 操作按钮尺寸（高 32 对齐 WinUI 标准 `Button` 高度）。
 pub const TOAST_ACTION_SIZE: (f32, f32) = (76.0, 32.0);
-/// Toast 外圆角半径（对齐 Fluent 2 `OverlayCornerRadius = 8`）。
 pub const TOAST_RADIUS: f32 = 8.0;
-/// Toast 内部子按钮圆角半径（对齐 WinUI `ControlCornerRadius = 4`）。
 pub const TOAST_CONTROL_RADIUS: f32 = 4.0;
-/// Toast 左侧语义/自定义图标光学尺寸（对齐 WinUI `InfoBarIconFontSize = 16`）。
 pub const TOAST_ICON_SIZE: f32 = 16.0;
-/// 单行紧凑态标准高度（逻辑像素，落在 `44–48px` 区间）。
 pub const TOAST_COMPACT_HEIGHT: f32 = 48.0;
-/// 双行/多行标准态最小高度（逻辑像素）。
 pub const TOAST_MIN_MULTI_HEIGHT: f32 = 68.0;
-/// 队列默认最大可见活跃条目数（同屏 3 张 + 「还有 N 条」摘要条）。
 pub const TOAST_DEFAULT_MAX_VISIBLE: usize = 3;
-/// 通知卡片固定宽度（逻辑像素；窄视口由宿主改传 `视口 − 32`）。
 pub const TOAST_WIDTH: f32 = 360.0;
-/// 折叠态最大高度（逻辑像素）：标题 18 + 正文 4 行 64 + 内边距 24 + 反馈行 24 + 余量。
-///
-/// 该上限在 `scripts/check_popup_adaptive_height.py` 的白名单中显式登记，
-/// 属于「按内容测量后夹紧」的自适应高度，而非固定卡片高。
 pub const TOAST_COLLAPSED_MAX_HEIGHT: f32 = 168.0;
-/// 展开态最大高度（逻辑像素），实际取 `min(该值, 视口高 × 0.4)`。
 pub const TOAST_EXPANDED_MAX_HEIGHT: f32 = 280.0;
-/// 折叠态正文最多显示行数。
 pub const TOAST_COLLAPSED_MAX_LINES: usize = 4;
-/// 超过该字符数不再提供展开，只保留首句 + 「查看详情」出口。
 pub const TOAST_DETAILS_ONLY_CHARS: usize = 1200;
-/// 「还有 N 条」摘要条高度（逻辑像素）。
 pub const TOAST_MORE_ROW_HEIGHT: f32 = 26.0;
-/// 「展开 / 收起」文字按钮行高（逻辑像素；任何态都固定占位，避免切换时正文视口跳动）。
 pub const TOAST_EXPAND_ROW_HEIGHT: f32 = 24.0;
-/// 正文内滚滚动条宽度（逻辑像素，悬停加宽由宿主决定）。
 pub const TOAST_SCROLLBAR_WIDTH: f32 = 3.0;
-/// 单次滚轮刻度在展开态正文上的滚动步长（逻辑像素，固定 3 行）。
 pub const TOAST_WHEEL_STEP: f32 = TOAST_BODY_LINE_HEIGHT * 3.0;
 
 const TOAST_PAD_X: f32 = 16.0;
@@ -93,27 +59,17 @@ const TOAST_TITLE_LINE_HEIGHT: f32 = 18.0;
 const TOAST_BODY_LINE_HEIGHT: f32 = 16.0;
 const TOAST_TITLE_BODY_GAP: f32 = 2.0;
 
-/// Toast 卡片与内部子按钮的独立交互态集合。
-///
-/// 避免将卡片本体的悬停态串扰至关闭、复制或操作按钮。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ToastControlStates {
-    /// Toast 卡片整体交互态（决定禁用透明度与全局可用性）。
     pub card: ControlState,
-    /// 右侧关闭按钮独立交互态。
     pub close: ControlState,
-    /// 右侧紧凑复制按钮独立交互态。
     pub copy: ControlState,
-    /// 尾部操作按钮独立交互态。
     pub action: ControlState,
-    /// 「查看详情」出口独立交互态。
     pub details: ControlState,
-    /// 「展开 / 收起」正文出口独立交互态。
     pub expand: ControlState,
 }
 
 impl ToastControlStates {
-    /// 仅设置卡片本体交互态，各子按钮保持空闲态（仅继承禁用位，不继承悬停/按下态）。
     #[must_use]
     pub const fn card_only(card: ControlState) -> Self {
         let child = ControlState {
@@ -133,35 +89,30 @@ impl ToastControlStates {
         }
     }
 
-    /// 设置关闭按钮独立交互态。
     #[must_use]
     pub const fn with_close(mut self, close: ControlState) -> Self {
         self.close = close;
         self
     }
 
-    /// 设置「展开 / 收起」出口独立交互态。
     #[must_use]
     pub const fn with_expand(mut self, expand: ControlState) -> Self {
         self.expand = expand;
         self
     }
 
-    /// 设置「查看详情」出口独立交互态。
     #[must_use]
     pub const fn with_details(mut self, details: ControlState) -> Self {
         self.details = details;
         self
     }
 
-    /// 设置内置复制按钮独立交互态。
     #[must_use]
     pub const fn with_copy(mut self, copy: ControlState) -> Self {
         self.copy = copy;
         self
     }
 
-    /// 设置操作按钮独立交互态。
     #[must_use]
     pub const fn with_action(mut self, action: ControlState) -> Self {
         self.action = action;
@@ -175,33 +126,23 @@ impl From<ControlState> for ToastControlStates {
     }
 }
 
-/// Toast 条目生命周期阶段。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ToastLifecycle {
-    /// 正在展示并正常推进倒计时。
     #[default]
     Active,
-    /// 正在执行退场淡出与轻滑出动画；弹簧收敛后才移出队列并回报 `expired`。
     Dismissing,
 }
 
-/// Toast 堆栈在视口中的角落锚点。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ToastAnchor {
-    /// 左上角，自顶向下堆叠。
     TopStart,
-    /// 右上角，自顶向下堆叠。
     TopEnd,
-    /// 左下角，自底向上堆叠。
     BottomStart,
-    /// 右下角，自底向上堆叠（默认）。
     #[default]
     BottomEnd,
 }
 
 impl ToastAnchor {
-    /// 返回锚点对应的入场/退场垂直滑移方向符号：
-    /// 顶部锚点为 `-1.0`（向顶边收起），底部锚点为 `+1.0`（向底边收起）。
     #[must_use]
     pub const fn slide_sign(self) -> f32 {
         match self {
@@ -211,19 +152,14 @@ impl ToastAnchor {
     }
 }
 
-/// 临界阻尼标量弹簧。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ToastSpring {
-    /// 当前值。
     pub value: f32,
-    /// 当前速度。
     pub velocity: f32,
-    /// 弹簧趋向的静止目标值。
     pub target: f32,
 }
 
 impl ToastSpring {
-    /// 创建在 `value` 处静止的弹簧。
     #[must_use]
     pub fn new(value: f32) -> Self {
         Self {
@@ -233,7 +169,6 @@ impl ToastSpring {
         }
     }
 
-    /// 推进弹簧步进；返回数值是否发生了移动。
     pub fn step(&mut self, dt: f32) -> bool {
         if dt <= 0.0 {
             return false;
@@ -250,14 +185,12 @@ impl ToastSpring {
         (self.value - before).abs() > f32::EPSILON
     }
 
-    /// 弹簧是否已静止在目标值上。
     #[must_use]
     pub fn settled(&self) -> bool {
         (self.target - self.value).abs() < 0.001 && self.velocity.abs() < 0.01
     }
 }
 
-/// 按严重级别返回默认停留时长（毫秒）：Info/Success `4s`、Warning `6s`、Error `8s`。
 #[must_use]
 pub const fn severity_duration_ms(severity: Severity) -> f32 {
     match severity {
@@ -267,59 +200,34 @@ pub const fn severity_duration_ms(severity: Severity) -> f32 {
     }
 }
 
-/// 堆栈中的单条通知。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToastEntry {
-    /// 稳定标识。
     pub id: u64,
-    /// 标题。
     pub title: String,
-    /// 正文文本（为空时按单行紧凑态渲染）。
     pub message: String,
-    /// 严重级别分类。
     pub severity: Severity,
-    /// 可选自定义统一图标；非 [`WidgetIcon::None`] 时替换默认严重级别语义图标。
     pub icon: WidgetIcon,
-    /// 总生命周期；`0.0` 表示常驻不自动消失。
     pub duration_ms: f32,
-    /// 剩余生命周期。
     pub remaining_ms: f32,
-    /// 可选的操作按钮标签。
     pub action_label: Option<String>,
-    /// 可选的「查看详情」出口标签（超长正文或需要跳转任务中心时使用）。
     pub details_label: Option<String>,
-    /// 是否处于展开态（正文内部滚动，高度抬到展开上限）。
     pub expanded: bool,
-    /// 展开态正文的垂直滚动偏移（逻辑像素）。
     pub body_scroll_y: f32,
-    /// 是否显示内置一键复制按钮（默认关闭，需显式开启）。
     pub copyable: bool,
-    /// 内置复制按钮是否处于已复制勾选反馈态。
     pub copied: bool,
-    /// 当前生命周期阶段（活跃或正在退场）。
     pub lifecycle: ToastLifecycle,
-    /// 所属视口角落锚点（决定入场/退场滑移方向，默认 `BottomEnd`）。
     pub anchor: ToastAnchor,
-    /// 可选显式去重键；相同键的新通知合并计数并刷新倒计时。
     pub dedup_key: Option<String>,
-    /// 去重合并后的累计出现次数（默认为 `1`）。
     pub duplicate_count: u32,
-    /// 入场/退场垂直滑移偏移量弹簧。
     pub y_spring: ToastSpring,
-    /// 淡入淡出不透明度弹簧。
     pub opacity_spring: ToastSpring,
-    /// 队列变高重排时的相对垂直偏移弹簧（自动收敛至 `0.0`）。
     pub layout_y_spring: ToastSpring,
-    /// 上一次同步的目标槽位 `y` 坐标，用于计算变高重排增量。
     pub last_slot_y: Option<f32>,
-    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
     pub surface_override: Option<SurfaceOverride>,
-    /// Optional explicit per-sub-control interaction states for declarative rendering.
     pub control_states: Option<ToastControlStates>,
 }
 
 impl ToastEntry {
-    /// 创建从下方淡入的 Toast（默认 `copyable = false`）。
     #[must_use]
     pub fn new(id: u64, title: impl Into<String>, severity: Severity) -> Self {
         let duration_ms = severity_duration_ms(severity);
@@ -358,63 +266,54 @@ impl ToastEntry {
         }
     }
 
-    /// 配置该 Toast 所属的视口角落锚点（用于决定入场与退场滑移方向）。
     #[must_use]
     pub const fn with_anchor(mut self, anchor: ToastAnchor) -> Self {
         self.anchor = anchor;
         self
     }
 
-    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
     #[must_use]
     pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
         self.surface_override = Some(surface_override);
         self
     }
 
-    /// Attaches explicit independent per-sub-control interaction states.
     #[must_use]
     pub const fn with_control_states(mut self, control_states: ToastControlStates) -> Self {
         self.control_states = Some(control_states);
         self
     }
 
-    /// 附加自定义统一图标（非 [`WidgetIcon::None`] 时替代默认严重级别语义图标）。
     #[must_use]
     pub fn with_icon(mut self, icon: impl Into<WidgetIcon>) -> Self {
         self.icon = icon.into();
         self
     }
 
-    /// 附加正文文本。
     #[must_use]
     pub fn with_message(mut self, message: impl Into<String>) -> Self {
         self.message = message.into();
         self
     }
 
-    /// 附加操作按钮。
     #[must_use]
     pub fn with_action(mut self, label: impl Into<String>) -> Self {
         self.action_label = Some(label.into());
         self
     }
 
-    /// 附加「查看详情」出口（跳转任务中心对应记录）。
     #[must_use]
     pub fn with_details(mut self, label: impl Into<String>) -> Self {
         self.details_label = Some(label.into());
         self
     }
 
-    /// 设置展开态。
     #[must_use]
     pub const fn with_expanded(mut self, expanded: bool) -> Self {
         self.expanded = expanded;
         self
     }
 
-    /// 切换展开态；收起时把正文滚动偏移归零。
     pub fn toggle_expanded(&mut self) {
         self.expanded = !self.expanded;
         if !self.expanded {
@@ -422,7 +321,6 @@ impl ToastEntry {
         }
     }
 
-    /// 设置显式生命周期（毫秒）。
     #[must_use]
     pub fn with_duration(mut self, duration_ms: f32) -> Self {
         self.duration_ms = duration_ms.max(0.0);
@@ -430,7 +328,6 @@ impl ToastEntry {
         self
     }
 
-    /// 创建永不自动过期的常驻 Toast。
     #[must_use]
     pub fn persistent(mut self) -> Self {
         self.duration_ms = 0.0;
@@ -438,30 +335,24 @@ impl ToastEntry {
         self
     }
 
-    /// 设置显式去重键；同键活跃通知将合并计数并重置倒计时。
     #[must_use]
     pub fn with_dedup_key(mut self, key: impl Into<String>) -> Self {
         self.dedup_key = Some(key.into());
         self
     }
 
-    /// 配置是否显示内置一键复制按钮（默认 `false`）。
     #[must_use]
     pub const fn copyable(mut self, copyable: bool) -> Self {
         self.copyable = copyable;
         self
     }
 
-    /// 设置内置复制按钮是否处于已复制勾选反馈态。
     #[must_use]
     pub const fn with_copied(mut self, copied: bool) -> Self {
         self.copied = copied;
         self
     }
 
-    /// 该 Toast 是否忽略倒计时。
-    ///
-    /// 常驻条件（对齐设计规格 §2.4.4）：显式 `persistent`、含操作按钮、或 Error 展开中。
     #[must_use]
     pub fn is_persistent(&self) -> bool {
         self.duration_ms <= 0.0
@@ -469,7 +360,6 @@ impl ToastEntry {
             || (self.expanded && self.severity == Severity::Error)
     }
 
-    /// Returns whether the body exceeds the collapsed line budget at `card_width`.
     #[must_use]
     pub fn is_expandable_for_width(&self, card_width: f32) -> bool {
         if self.message.is_empty() || self.is_details_only() {
@@ -478,29 +368,21 @@ impl ToastEntry {
         self.estimated_body_lines(card_width) > TOAST_COLLAPSED_MAX_LINES
     }
 
-    /// 正文是否超过折叠行数、可提供「展开」入口。
     #[must_use]
     pub fn is_expandable(&self) -> bool {
         self.is_expandable_for_width(TOAST_WIDTH)
     }
 
-    /// 正文是否超长到不再提供展开（Toast 不是阅读器，只留「查看详情」）。
     #[must_use]
     pub fn is_details_only(&self) -> bool {
         self.message.chars().count() > TOAST_DETAILS_ONLY_CHARS
     }
 
-    /// 把正文按给定内容宽度折行后的字节范围（相对 `message` 自身）。
-    ///
-    /// 这是绘制、命中测试与高度测算共用的唯一折行口径：贪心折行、保留 `\n` 硬换行，
-    /// 并按 `approx_char_advance` 估算字符宽度（含 CJK 宽字符），
-    /// 避免「估算 4 行、实际只画 1 行」这类口径脱节。
     #[must_use]
     pub fn body_line_ranges(&self, content_width: f32) -> Vec<Range<usize>> {
         wrap_notice_ranges(&self.message, TOAST_BODY_SIZE, content_width)
     }
 
-    /// 估算正文在给定卡片宽度下的行数（无字体引擎时的保守估计）。
     #[must_use]
     pub fn estimated_body_lines(&self, card_width: f32) -> usize {
         if self.message.is_empty() {
@@ -511,7 +393,6 @@ impl ToastEntry {
         self.body_line_ranges(content_width).len()
     }
 
-    /// 卡片高度上限：折叠 `168`，展开 `min(280, 视口高 × 0.4)`。
     #[must_use]
     pub fn max_height(&self, viewport_height: f32) -> f32 {
         if self.expanded {
@@ -521,7 +402,6 @@ impl ToastEntry {
         }
     }
 
-    /// 「查看详情」按钮矩形（若有），排在操作/复制/关闭按钮左侧。
     #[must_use]
     pub fn details_rect(&self, rect: Rect) -> Option<Rect> {
         self.details_label.as_ref().map(|_| {
@@ -546,7 +426,6 @@ impl ToastEntry {
         })
     }
 
-    /// 正文视口矩形（标题之下、反馈按钮行之上；折叠态严格限制为 4 行）。
     #[must_use]
     pub fn body_rect(&self, rect: Rect) -> Rect {
         let content = self.content_rect(rect);
@@ -566,7 +445,6 @@ impl ToastEntry {
         Rect::new(content.origin.x, body_top, content.width(), body_height)
     }
 
-    /// 「展开 / 收起」文字按钮矩形（正文第 4 行右端，高 24）。
     #[must_use]
     pub fn expand_rect(&self, rect: Rect) -> Option<Rect> {
         if !self.is_expandable_for_width(rect.width()) {
@@ -582,17 +460,11 @@ impl ToastEntry {
         ))
     }
 
-    /// 「展开 / 收起」无障碍名称（英文；应用层负责本地化）。
     #[must_use]
     pub fn expand_label(&self) -> &'static str {
         if self.expanded { "Collapse" } else { "Expand" }
     }
 
-    /// 正文（标题行 + 正文视觉行）的可选文本行列表，供绘制与命中共用同一套行盒。
-    ///
-    /// * 折叠态严格只给出前 [`TOAST_COLLAPSED_MAX_LINES`] 行；
-    /// * 展开态按 `scroll` 只给出完整落在正文视口内的整行，并保持**未滚动**的卡片坐标，
-    ///   由 [`emit_toast`] 统一施加滚动位移后再做视口裁剪。
     #[must_use]
     pub fn wrapped_selectable_lines(
         &self,
@@ -617,7 +489,6 @@ impl ToastEntry {
                 TOAST_TITLE_SIZE,
                 600,
             ));
-            // `format_copyable_notice_text` 在标题与正文之间插入一个 `\n`（1 字节）。
             body_offset = title.len() + 1;
         }
         if self.message.is_empty() {
@@ -638,7 +509,6 @@ impl ToastEntry {
             let top = body.origin.y + index as f32 * TOAST_BODY_LINE_HEIGHT;
             if self.expanded {
                 let shifted_top = top - scroll;
-                // 与 [`emit_toast`] 的裁剪口径保持一致：只保留完整落在正文视口内的整行。
                 if shifted_top < body.origin.y - 0.5
                     || shifted_top + TOAST_BODY_LINE_HEIGHT > body.max().y + 0.5
                 {
@@ -660,7 +530,6 @@ impl ToastEntry {
         (full_text, lines)
     }
 
-    /// 结合状态侧滚轮偏移与描述符自带偏移，给出当前生效的正文滚动偏移（夹紧到可滚上限）。
     #[must_use]
     pub fn effective_body_scroll(&self, state_scroll: Option<f32>, rect: Rect) -> f32 {
         if !self.expanded {
@@ -671,7 +540,6 @@ impl ToastEntry {
             .clamp(0.0, self.max_body_scroll(rect))
     }
 
-    /// 展开态正文最大滚动偏移（逻辑像素）。
     #[must_use]
     pub fn max_body_scroll(&self, rect: Rect) -> f32 {
         if !self.expanded || self.is_details_only() {
@@ -683,7 +551,6 @@ impl ToastEntry {
         (body_height - self.body_rect(rect).height()).max(0.0)
     }
 
-    /// 按滚轮增量滚动展开态正文；返回是否消费了该滚轮事件（不越界也不穿透）。
     pub fn scroll_body_by(&mut self, delta: f32, rect: Rect) -> bool {
         if !self.expanded || self.is_details_only() {
             return false;
@@ -695,19 +562,16 @@ impl ToastEntry {
         changed || max > 0.0
     }
 
-    /// 该 Toast 是否处于退场动画阶段。
     #[must_use]
     pub const fn is_dismissing(&self) -> bool {
         matches!(self.lifecycle, ToastLifecycle::Dismissing)
     }
 
-    /// 当前不透明度（钳制在 `0.0..=1.0`）。
     #[must_use]
     pub fn opacity(&self) -> f32 {
         self.opacity_spring.value.clamp(0.0, 1.0)
     }
 
-    /// 生命周期已流逝的比例（`0.0..=1.0`）。
     #[must_use]
     pub fn progress(&self) -> f32 {
         if self.is_persistent() {
@@ -716,7 +580,6 @@ impl ToastEntry {
         (1.0 - self.remaining_ms / self.duration_ms).clamp(0.0, 1.0)
     }
 
-    /// 返回用于展示的标题（存在去重合并计数时附带 `(×N)` 徽标）。
     #[must_use]
     pub fn display_title(&self) -> String {
         if self.duplicate_count > 1 {
@@ -726,7 +589,6 @@ impl ToastEntry {
         }
     }
 
-    /// 返回默认严重级别对应的 Fluent 单色前置语义图标。
     #[must_use]
     pub const fn default_severity_icon(&self) -> FluentIcon {
         match self.severity {
@@ -737,14 +599,12 @@ impl ToastEntry {
         }
     }
 
-    /// 将当前条目转入退场动画阶段。
     pub fn begin_dismiss(&mut self) {
         self.lifecycle = ToastLifecycle::Dismissing;
         self.opacity_spring.target = 0.0;
         self.y_spring.target = TOAST_SLIDE_OUT;
     }
 
-    /// 推进单条 Toast 的倒计时；返回是否刚刚到期。
     pub fn tick(&mut self, dt_ms: f32) -> bool {
         if self.is_persistent() || self.is_dismissing() || dt_ms <= 0.0 {
             return false;
@@ -753,13 +613,11 @@ impl ToastEntry {
         self.remaining_ms <= 0.0
     }
 
-    /// 返回点击一键复制时应写入剪贴板的整条通知文本。
     #[must_use]
     pub fn copy_text(&self) -> String {
         format_copyable_notice_text(&self.title, &self.message)
     }
 
-    /// 关闭按钮矩形（按容器高度垂直居中）。
     #[must_use]
     pub fn close_rect(&self, rect: Rect) -> Rect {
         let size = TOAST_CLOSE_SIZE.min(rect.height().max(16.0));
@@ -771,7 +629,6 @@ impl ToastEntry {
         )
     }
 
-    /// 启用 `copyable` 时的内置紧凑一键复制按钮矩形（按容器高度垂直居中）。
     #[must_use]
     pub fn copy_rect(&self, rect: Rect) -> Option<Rect> {
         self.copyable.then(|| {
@@ -786,7 +643,6 @@ impl ToastEntry {
         })
     }
 
-    /// 操作按钮矩形（位于复制/关闭按钮左侧且垂直居中，避免与关闭按钮重叠）。
     #[must_use]
     pub fn action_rect(&self, rect: Rect) -> Option<Rect> {
         self.action_label.as_ref().map(|_| {
@@ -807,7 +663,6 @@ impl ToastEntry {
         })
     }
 
-    /// 左侧语义/自定义图标正方形区域（位于左侧内边距处，按容器高度垂直居中）。
     #[must_use]
     pub fn icon_rect(&self, rect: Rect) -> Rect {
         Rect::new(
@@ -818,7 +673,6 @@ impl ToastEntry {
         )
     }
 
-    /// 文本区域矩形（恒定避开左侧 16px 图标与尾部操作/复制/关闭按钮，上下内边距对称）。
     #[must_use]
     pub fn content_rect(&self, rect: Rect) -> Rect {
         let left = rect.origin.x + TOAST_PAD_X + TOAST_ICON_SIZE + TOAST_ICON_GAP;
@@ -842,9 +696,6 @@ impl ToastEntry {
         )
     }
 
-    /// 使用外部文本测算回调计算自适应卡片高度（单行紧凑态 `48px`；双行/多行标准态按换行动态撑开）。
-    ///
-    /// `measure_block(text, font_size, max_width)` 返回该段文本在给定最大行宽下的总高度（逻辑像素）。
     #[must_use]
     pub fn measure_height_with<F>(&self, card_width: f32, mut measure_block: F) -> f32
     where
@@ -868,8 +719,6 @@ impl ToastEntry {
                 measure_block(&title, TOAST_TITLE_SIZE, content_width).max(TOAST_TITLE_LINE_HEIGHT);
             let body_h = measure_block(&self.message, TOAST_BODY_SIZE, content_width)
                 .max(TOAST_BODY_LINE_HEIGHT);
-            // 「展开 / 收起」行在任何态都固定占位，必须计入内容高度，
-            // 否则 `body_rect` 预留的该行会把最后一行正文挤出视口。
             let feedback_row = if self.is_expandable_for_width(card_width) {
                 TOAST_EXPAND_ROW_HEIGHT
             } else {
@@ -880,16 +729,11 @@ impl ToastEntry {
         }
     }
 
-    /// 在无字体整形器上下文时基于字符宽度的自适应高度估算。
     #[must_use]
     pub fn estimated_height(&self, card_width: f32) -> f32 {
         self.measure_height_with(card_width, estimate_wrapped_text_height)
     }
 
-    /// 使用外部文本测算回调计算「按内容测量后夹紧到上限」的卡片高度。
-    ///
-    /// 这是 Toast 唯一允许的高度口径：折叠 `168`、展开 `min(280, 视口高 × 0.4)`，
-    /// 上限登记在自适应高度白名单中（ADR-0106）。
     #[must_use]
     pub fn clamped_height_with<F>(
         &self,
@@ -905,31 +749,23 @@ impl ToastEntry {
             .max(TOAST_COMPACT_HEIGHT)
     }
 
-    /// 在无字体整形器上下文时估算并夹紧卡片高度。
     #[must_use]
     pub fn estimated_height_clamped(&self, card_width: f32, viewport_height: f32) -> f32 {
         self.clamped_height_with(card_width, viewport_height, estimate_wrapped_text_height)
     }
 }
 
-/// 正文滚动的唯一夹紧口径：`ToastEntry::scroll_body_by` 与状态侧滚轮路由共用同一套数学，
-/// 保证宿主直接调用与 `UiWidget::reduce` 的滚轮路径绝不会出现偏移分歧。
 #[must_use]
 pub fn clamped_body_scroll(current: f32, delta: f32, max: f32) -> f32 {
     (current + delta).clamp(0.0, max.max(0.0))
 }
 
-/// 按统一估算口径把一段文本贪心折成视觉行，返回各行在 `text` 内的字节范围。
-///
-/// 与 `unbound_text` 的真实整形不同，这里不依赖字体引擎（`reduce` 阶段拿不到引擎），
-/// 因此折行、命中测试与高度测算必须共用本函数，才能保证可见行数与卡片高度一致。
 fn wrap_notice_ranges(text: &str, font_size: f32, max_width: f32) -> Vec<Range<usize>> {
     if text.is_empty() {
         return Vec::new();
     }
     let limit = max_width.max(1.0);
     let mut ranges = Vec::new();
-    // 当前行起点、当前行累计宽度、最近一个可断行的字节位置（空白之后）。
     let mut line_start = 0usize;
     let mut line_width = 0.0_f32;
     let mut last_break: Option<usize> = None;
@@ -945,7 +781,6 @@ fn wrap_notice_ranges(text: &str, font_size: f32, max_width: f32) -> Vec<Range<u
         if line_width + advance > limit && idx > line_start {
             let brk = last_break.filter(|b| *b > line_start).unwrap_or(idx);
             ranges.push(line_start..brk);
-            // 断行后重新累计断点之后的宽度（断点落在空白之后时空白不再占宽）。
             line_start = brk;
             line_width = text
                 .get(line_start..idx)
@@ -966,7 +801,6 @@ fn wrap_notice_ranges(text: &str, font_size: f32, max_width: f32) -> Vec<Range<u
 
 fn estimate_wrapped_text_height(text: &str, font_size: f32, max_width: f32) -> f32 {
     if font_size >= 13.0 {
-        // 标题按单行 18px 行盒渲染，仅在估算超过一行时抬高卡片高度。
         if text.is_empty() {
             return TOAST_TITLE_LINE_HEIGHT;
         }
@@ -983,20 +817,15 @@ fn estimate_wrapped_text_height(text: &str, font_size: f32, max_width: f32) -> f
         }
         return (lines.max(1) as f32) * TOAST_TITLE_LINE_HEIGHT;
     }
-    // 正文与绘制 / 命中共用同一套折行口径，杜绝「估算 N 行、实际只画 1 行」。
     (wrap_notice_ranges(text, font_size, max_width).len().max(1) as f32) * TOAST_BODY_LINE_HEIGHT
 }
 
-/// 单次 [`ToastStack::tick`] 的输出结果。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ToastTick {
-    /// 退场动画已完全收敛并从队列移出的 ID 列表。
     pub expired: Vec<u64>,
-    /// 是否仍有弹簧处于运动状态。
     pub animating: bool,
 }
 
-/// 通知堆栈纯函数内核（含退场状态机、变高重排、上限淘汰、去重合并与减动效支持）。
 #[derive(Clone, Debug)]
 pub struct ToastStack {
     entries: Vec<ToastEntry>,
@@ -1022,46 +851,36 @@ impl Default for ToastStack {
     }
 }
 
-/// 显式契约：`ToastStack` 自带独立 [`ToastSpring`] 堆叠与入/退场动画器，
-/// 严禁接入声明式 FLIP 布局过渡作用域，防止双重动画冲突。
 pub const TOAST_STACK_EXCLUDES_LAYOUT_TRANSITION: bool = true;
 
 impl ToastStack {
-    /// 显式返回 `false`：通知堆栈不参与声明式 FLIP 布局过渡作用域（由独立 [`ToastSpring`] 驱动）。
     #[must_use]
     pub const fn uses_layout_transition() -> bool {
         !TOAST_STACK_EXCLUDES_LAYOUT_TRANSITION
     }
 
-    /// 创建默认通知堆栈（`max_visible = 5`）。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 配置队列最大同时可见活跃条目数（至少为 `1`）。
     #[must_use]
     pub const fn with_max_visible(mut self, max_visible: usize) -> Self {
         self.max_visible = if max_visible == 0 { 1 } else { max_visible };
         self
     }
 
-    /// 配置是否对未设置显式 `dedup_key` 的通知按 `(title, message, severity)` 自动去重合并。
     #[must_use]
     pub const fn with_dedup_by_content(mut self, enabled: bool) -> Self {
         self.dedup_by_content = enabled;
         self
     }
 
-    /// 返回当前最大可见活跃条目上限。
     #[must_use]
     pub const fn max_visible(&self) -> usize {
         self.max_visible
     }
 
-    /// 追加一条 Toast；若命中去重规则则合并计数并刷新倒计时。
-    ///
-    /// 超出 `max_visible` 的条目不再销毁，而是折叠进「还有 N 条」摘要（设计规格 §2.4.2）。
     pub fn push(&mut self, entry: ToastEntry) {
         if let Some(existing) = self.find_dedup_match_mut(&entry) {
             existing.duplicate_count = existing.duplicate_count.saturating_add(1);
@@ -1100,9 +919,6 @@ impl ToastStack {
         None
     }
 
-    /// 触发指定 ID 的 Toast 优雅退场：
-    /// 处于当前可见窗口内的条目锁定原视觉槽位并转入 `Dismissing`；
-    /// 不在可见窗口内的隐藏溢出项直接 `0ms` 移除，避免凭空播放退场动画。
     pub fn dismiss(&mut self, id: u64) -> bool {
         let Some(idx) = self
             .entries
@@ -1122,7 +938,6 @@ impl ToastStack {
         true
     }
 
-    /// 按 ID 立即移除一条 Toast（跳过退场动画）。
     pub fn remove(&mut self, id: u64) -> bool {
         let before = self.entries.len();
         self.entries.retain(|entry| entry.id != id);
@@ -1130,62 +945,52 @@ impl ToastStack {
         before != self.entries.len()
     }
 
-    /// 清空所有 Toast。
     pub fn clear(&mut self) {
         self.entries.clear();
         self.dismissing_slots.clear();
     }
 
-    /// 返回当前堆栈总条目数（含正在退场的条目）。
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
-    /// 返回当前活跃（非退场）条目数。
     #[must_use]
     pub fn active_len(&self) -> usize {
         self.entries.iter().filter(|e| !e.is_dismissing()).count()
     }
 
-    /// 堆栈是否为空。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    /// 按最旧优先顺序遍历条目。
     #[must_use]
     pub fn entries(&self) -> &[ToastEntry] {
         &self.entries
     }
 
-    /// 按 ID 查找条目。
     #[must_use]
     pub fn entry(&self, id: u64) -> Option<&ToastEntry> {
         self.entries.iter().find(|entry| entry.id == id)
     }
 
-    /// 倒计时是否处于暂停状态（指针悬停、存在活跃选区或窗口失焦时暂停自动过期）。
     #[must_use]
     pub fn paused(&self) -> bool {
         self.hovered || self.selection_active || !self.window_focused
     }
 
-    /// 当前窗口是否处于聚焦状态。
     #[must_use]
     pub const fn window_focused(&self) -> bool {
         self.window_focused
     }
 
-    /// 更新窗口聚焦状态（失焦暂停倒计时，回焦恢复）；返回标志位是否变化。
     pub fn set_window_focused(&mut self, focused: bool) -> bool {
         let changed = self.window_focused != focused;
         self.window_focused = focused;
         changed
     }
 
-    /// 当前可见窗口内的条目（最近 `max_visible` 条活跃通知，最旧在前）。
     #[must_use]
     pub fn visible_entries(&self) -> Vec<&ToastEntry> {
         let active: Vec<&ToastEntry> = self
@@ -1197,9 +1002,6 @@ impl ToastStack {
         active[start..].to_vec()
     }
 
-    /// 当前应当渲染的条目序列（含原位锁定的 `Dismissing` 条目，总长度恒 `<= max_visible`）：
-    /// 正在退场的条目计入可见配额并固定在进入退场时的视觉槽位，剩余空槽位按最近优先填充活跃条目，
-    /// 杜绝退场期间隐藏旧项头部插队或退场卡跳至队尾。
     #[must_use]
     pub fn render_entries(&self) -> Vec<&ToastEntry> {
         let cap = self.max_visible;
@@ -1262,7 +1064,6 @@ impl ToastStack {
             .position(|entry| entry.id == id)
     }
 
-    /// 被折叠进「还有 N 条」摘要的条目数。
     #[must_use]
     pub fn hidden_count(&self) -> usize {
         let dismissing_count = self
@@ -1274,33 +1075,28 @@ impl ToastStack {
         self.active_len().saturating_sub(active_cap)
     }
 
-    /// 当前指针是否悬停在堆栈上。
     #[must_use]
     pub const fn hovered(&self) -> bool {
         self.hovered
     }
 
-    /// 当前是否存在活跃非空文本选区。
     #[must_use]
     pub const fn selection_active(&self) -> bool {
         self.selection_active
     }
 
-    /// 更新指针悬停状态；返回标志位是否变化。
     pub fn set_hovered(&mut self, hovered: bool) -> bool {
         let changed = self.hovered != hovered;
         self.hovered = hovered;
         changed
     }
 
-    /// 更新活跃文本选区状态（存在非空选区时暂停自动过期，清空且离开悬停后恢复）；返回标志位是否变化。
     pub fn set_selection_active(&mut self, active: bool) -> bool {
         let changed = self.selection_active != active;
         self.selection_active = active;
         changed
     }
 
-    /// 按条目 ID 精确同步槽位目标坐标，将槽位跳变差值注入 `layout_y_spring` 实现平滑重排。
     pub fn sync_layout_targets_by_id(&mut self, slots: &[(u64, Rect)], policy: MotionPolicy) {
         let snap_move = policy.should_snap_for(MotionCategory::Movement, false);
         for &(id, slot) in slots {
@@ -1322,7 +1118,6 @@ impl ToastStack {
         }
     }
 
-    /// 同步当前渲染窗口内条目的槽位目标坐标，将槽位跳变差值注入 `layout_y_spring` 实现平滑重排。
     pub fn sync_layout_targets(&mut self, slots: &[Rect], policy: MotionPolicy) {
         let target_ids: Vec<u64> = self
             .render_entries()
@@ -1333,7 +1128,6 @@ impl ToastStack {
         self.sync_layout_targets_by_id(&pairs, policy);
     }
 
-    /// 将所有时钟推进 `dt_ms` 毫秒，按 `SurfaceFade` 驱动不透明度弹簧、按 `Movement` 驱动位移/重排弹簧，并在退场收敛后移出条目。
     pub fn tick(&mut self, dt_ms: f32, policy: MotionPolicy) -> ToastTick {
         let dt = dt_ms.max(0.0);
         let dt_s = dt / 1000.0;
@@ -1344,7 +1138,6 @@ impl ToastStack {
 
         let mut instant_expired = Vec::new();
         if !self.paused() {
-            // 推进倒计时前先快照当前可见渲染槽位，保证可见过期项锁定原槽位、隐藏过期项直接 0ms 移除。
             let visible_slots: FxHashMap<u64, usize> = self
                 .render_entries()
                 .into_iter()
@@ -1352,7 +1145,6 @@ impl ToastStack {
                 .map(|(slot_idx, entry)| (entry.id, slot_idx))
                 .collect();
             for entry in &mut self.entries {
-                // 展开态暂停倒计时（Error 展开常驻由 `is_persistent` 表达）。
                 if entry.expanded {
                     continue;
                 }
@@ -1426,25 +1218,17 @@ impl ToastStack {
     }
 }
 
-/// 变高 Toast 堆栈的视口布局器（支持四角锚点，默认 `BottomEnd` 自底向上堆叠）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ToastLayout {
-    /// 堆栈保持在内的视口矩形。
     pub viewport: Rect,
-    /// Toast 宽度。
     pub width: f32,
-    /// 两条 Toast 之间的垂直间距。
     pub gap: f32,
-    /// 距离视口左右边缘的水平外边距（未单独设置 `margin_y` 时同时作为垂直外边距）。
     pub margin: f32,
-    /// 可选的独立垂直外边距；为 `None` 时回退使用 `margin`。
     pub margin_y: Option<f32>,
-    /// 角落锚点方向。
     pub anchor: ToastAnchor,
 }
 
 impl ToastLayout {
-    /// 创建右下角默认变高堆栈布局。
     #[must_use]
     pub fn new(viewport: Rect, width: f32) -> Self {
         Self {
@@ -1457,21 +1241,18 @@ impl ToastLayout {
         }
     }
 
-    /// 配置视口角落锚点。
     #[must_use]
     pub const fn with_anchor(mut self, anchor: ToastAnchor) -> Self {
         self.anchor = anchor;
         self
     }
 
-    /// 配置相邻 Toast 垂直间距。
     #[must_use]
     pub const fn with_gap(mut self, gap: f32) -> Self {
         self.gap = gap;
         self
     }
 
-    /// 配置距离视口四边的统一外边距（同时清除独立的 `margin_y`）。
     #[must_use]
     pub const fn with_margin(mut self, margin: f32) -> Self {
         self.margin = margin;
@@ -1479,14 +1260,12 @@ impl ToastLayout {
         self
     }
 
-    /// 仅配置距离视口顶/底边缘的垂直外边距，保留水平外边距 `margin` 不变。
     #[must_use]
     pub const fn with_vertical_margin(mut self, vertical: f32) -> Self {
         self.margin_y = Some(vertical);
         self
     }
 
-    /// 分别配置水平（左右）与垂直（顶底）外边距。
     #[must_use]
     pub const fn with_margin_xy(mut self, horizontal: f32, vertical: f32) -> Self {
         self.margin = horizontal;
@@ -1494,13 +1273,11 @@ impl ToastLayout {
         self
     }
 
-    /// 返回当前生效的水平外边距。
     #[must_use]
     pub const fn horizontal_margin(&self) -> f32 {
         self.margin
     }
 
-    /// 返回当前生效的垂直外边距（未设置 `margin_y` 时回退到 `margin`）。
     #[must_use]
     pub const fn vertical_margin(&self) -> f32 {
         match self.margin_y {
@@ -1509,7 +1286,6 @@ impl ToastLayout {
         }
     }
 
-    /// 按每条卡片各自高度切片累计槽位矩形（索引 `0` 最靠近锚点角落）。
     #[must_use]
     pub fn slots_for_heights(&self, heights: &[f32]) -> Vec<Rect> {
         let margin_x = self.horizontal_margin();
@@ -1547,7 +1323,6 @@ impl ToastLayout {
         rects
     }
 
-    /// 按条目自适应估算高度计算堆栈槽位矩形。
     #[must_use]
     pub fn slots_for_entries(&self, entries: &[ToastEntry]) -> Vec<Rect> {
         let heights: Vec<f32> = entries
@@ -1557,7 +1332,6 @@ impl ToastLayout {
         self.slots_for_heights(&heights)
     }
 
-    /// 按「内容测量后夹紧到上限」的高度计算堆栈槽位矩形。
     #[must_use]
     pub fn slots_for_entries_clamped(&self, entries: &[ToastEntry]) -> Vec<Rect> {
         let heights: Vec<f32> = entries
@@ -1567,7 +1341,6 @@ impl ToastLayout {
         self.slots_for_heights(&heights)
     }
 
-    /// 「还有 N 条」摘要条矩形（位于可见栈的外侧，宽度与卡片一致）。
     #[must_use]
     pub fn summary_rect(&self, visible_slots: &[Rect]) -> Rect {
         let margin_x = self.horizontal_margin();
@@ -1598,7 +1371,6 @@ impl ToastLayout {
         Rect::new(x, y, self.width, TOAST_MORE_ROW_HEIGHT)
     }
 
-    /// 给定高度列表对应的堆栈总包围盒。
     #[must_use]
     pub fn stack_rect_for_heights(&self, heights: &[f32]) -> Rect {
         let slots = self.slots_for_heights(heights);
@@ -1634,54 +1406,41 @@ impl ToastLayout {
     }
 }
 
-/// 返回指定 Toast 节点对应的关闭按钮子命中节点键。
 #[must_use]
 pub const fn toast_close_node(node: u64) -> u64 {
     node ^ (1 << 62)
 }
 
-/// 返回指定 Toast 节点对应的操作按钮子命中节点键。
 #[must_use]
 pub const fn toast_action_node(node: u64) -> u64 {
     node ^ (1 << 61)
 }
 
-/// 返回指定 Toast 节点对应的内置复制按钮子命中节点键。
 #[must_use]
 pub const fn toast_copy_node(node: u64) -> u64 {
     node ^ (1 << 60)
 }
 
-/// 返回指定 Toast 节点对应的「查看详情」出口子命中节点键。
 #[must_use]
 pub const fn toast_details_node(node: u64) -> u64 {
     node ^ (1 << 59)
 }
 
-/// 返回指定 Toast 节点对应的「展开 / 收起」出口子命中节点键。
 #[must_use]
 pub const fn toast_expand_node(node: u64) -> u64 {
     node ^ (1 << 58)
 }
 
-/// 单条 Toast 的输出结果。
 #[derive(Clone, Debug)]
 pub struct ToastOutput {
-    /// 主体部分：经 `overlays` 通道发射的 `OverlaySurface::toast`（含亚克力底板、图标、字形与子控件命中）。
     pub output: WidgetOutput,
-    /// 关闭按钮命中区域。
     pub close: HitRegion,
-    /// 操作按钮命中区域（若有）。
     pub action: Option<HitRegion>,
-    /// 「查看详情」出口命中区域（若有）。
     pub details: Option<HitRegion>,
-    /// 「展开 / 收起」出口命中区域（当正文超过 4 行时存在）。
     pub expand: Option<HitRegion>,
-    /// 内置复制按钮命中区域（当 `copyable == true` 时存在）。
     pub copy: Option<HitRegion>,
 }
 
-/// 输出 Toast Fluent 2 亚克力浮卡及其子控件命中区域（经顶层 `OverlaySurface::toast` 发射）。
 #[must_use]
 pub fn emit_toast(
     node: u64,
@@ -1693,7 +1452,6 @@ pub fn emit_toast(
     render_toast_with_button_glyphs(node, entry, rect, toast_glyphs, &[], controls)
 }
 
-/// Emits a Fluent 2 Toast card with button glyphs isolated outside the scrollable `body_view` clip.
 #[must_use]
 pub fn render_toast_with_button_glyphs(
     node: u64,
@@ -1706,10 +1464,7 @@ pub fn render_toast_with_button_glyphs(
     let controls = controls.into();
     let opacity = entry.opacity();
     let effective_opacity = opacity * if controls.card.disabled { 0.6 } else { 1.0 };
-    // 仅对入/退场相对位移 `y_spring` 乘以锚点滑移方向符号，保持带符号重排偏移 `layout_y_spring` 不变。
     let offset_y = entry.y_spring.value * entry.anchor.slide_sign() + entry.layout_y_spring.value;
-    // 字形由调用方以未平移的卡片坐标传入，因此正文视口必须同样取未平移坐标，
-    // 否则入场/重排动画期间会拿「已平移视口」去裁剪「未平移字形」而误删行。
     let base_rect = rect;
     let rect = Rect::new(
         rect.origin.x,
@@ -1730,7 +1485,6 @@ pub fn render_toast_with_button_glyphs(
                 .with_override_opt(entry.surface_override),
         );
 
-    // 1. 左侧 16px 语义前置图标（或用户自定义统一图标替代）。
     let leading_icon_color = if controls.card.disabled {
         Token::TEXT_DISABLED
     } else {
@@ -1760,7 +1514,6 @@ pub fn render_toast_with_button_glyphs(
         ));
     }
 
-    // 2. 右侧关闭按钮（24×24、4px 圆角 Subtle 底板 + FluentIcon::Close 12px 矢量图标）。
     let close = entry.close_rect(rect);
     let (close_fill, close_icon_color) = if controls.close.disabled {
         (Token::NONE, Token::TEXT_DISABLED)
@@ -1784,7 +1537,6 @@ pub fn render_toast_with_button_glyphs(
             .with_z(2),
     ));
 
-    // 3. 可选紧凑一键复制按钮（使用独立 controls.copy）。
     let copy = entry.copy_rect(rect);
     if let Some(copy_r) = copy {
         emit_compact_copy_button(
@@ -1798,7 +1550,6 @@ pub fn render_toast_with_button_glyphs(
         );
     }
 
-    // 4. 可选操作按钮（使用独立 controls.action）。
     let action = entry.action_rect(rect);
     if let Some(action_r) = action {
         let action_fill = if controls.action.disabled {
@@ -1815,7 +1566,6 @@ pub fn render_toast_with_button_glyphs(
             .push(surface(action_r, TOAST_CONTROL_RADIUS, action_fill, 1));
     }
 
-    // 4.1 可选「查看详情」出口（使用独立 controls.details，排在操作按钮左侧）。
     let details = entry.details_rect(rect);
     if let Some(details_r) = details {
         let details_fill = if controls.details.disabled {
@@ -1832,7 +1582,6 @@ pub fn render_toast_with_button_glyphs(
             .push(surface(details_r, TOAST_CONTROL_RADIUS, details_fill, 1));
     }
 
-    // 4.2 可选「展开 / 收起」（正文超过 4 行时出现）。
     let expand = entry.expand_rect(rect);
     if let Some(expand_r) = expand {
         let expand_fill = if controls.expand.disabled {
@@ -1849,7 +1598,6 @@ pub fn render_toast_with_button_glyphs(
             .push(surface(expand_r, TOAST_CONTROL_RADIUS, expand_fill, 1));
     }
 
-    // 5. 正文与标题字形（随入场/退场/重排偏移同步平移；展开态按正文视口裁剪并内滚）。
     let text_color = if controls.card.disabled {
         Token::TEXT_DISABLED
     } else {
@@ -1866,8 +1614,6 @@ pub fn render_toast_with_button_glyphs(
         .iter()
         .copied()
         .filter_map(|mut quad| {
-            // 标题始终可见；正文必须先施加滚动位移，再按视口裁剪，
-            // 否则从视口下方滚入的行会被误判为「视口外」而整行丢失。
             if quad.rect.origin.y >= body_top - 0.5 {
                 quad.rect.origin.y -= scroll;
                 if quad.rect.origin.y < body_view.origin.y - 0.5
@@ -1971,7 +1717,6 @@ pub fn render_toast_with_button_glyphs(
         }
     }
 
-    // 5.1 展开态正文滚动条（固定槽位：不可滚动时透明，保持 24 态图元数恒定）。
     let body_scroll_max = entry.max_body_scroll(rect);
     let thumb_view = entry.body_rect(rect);
     let mut thumb = surface(
@@ -1989,17 +1734,14 @@ pub fn render_toast_with_button_glyphs(
     thumb.z_and_opacity =
         GpuPrimitiveInstance::pack_z_opacity(thumb.depth_u16(), thumb_opacity * effective_opacity);
 
-    // 统一将卡片不透明度写入浮层内全部图元。
     for primitive in &mut overlay.primitives {
         primitive.z_and_opacity =
             GpuPrimitiveInstance::pack_z_opacity(primitive.depth_u16(), effective_opacity);
     }
-    // 仅在展开且确实可内滚时出现滚动条，避免改变普通 Toast 的图元数。
     if body_scroll_max > 0.5 {
         overlay.primitives.push(thumb);
     }
 
-    // 6. 顶层浮层命中与无障碍树。
     let live = match entry.severity {
         Severity::Error | Severity::Warning => Live::Assertive,
         Severity::Info | Severity::Success => Live::Polite,
@@ -2012,7 +1754,6 @@ pub fn render_toast_with_button_glyphs(
             title
         }
     };
-    // `Role::Status` 是通知类实时区域的正确角色；Error 通过 assertive 提升播报优先级。
     let a11y = A11yNode::new(Role::Status, a11y_label, rect)
         .with_description(entry.message.clone())
         .with_value(entry.severity.label())
@@ -2038,7 +1779,6 @@ pub fn render_toast_with_button_glyphs(
             .with_cursor(CursorKind::Pointer)
     });
 
-    // 退场态 Toast 完全停止发射本体与全部子按钮命中区，实现指针穿透且不改变光标。
     let dismissing = entry.is_dismissing();
     if !dismissing {
         overlay.hits.push(body_hit);
@@ -2144,7 +1884,6 @@ impl UiWidget for ToastEntry {
                 let lines = (measured.x / max_w.max(1.0)).ceil().max(1.0);
                 lines * line_h
             })
-            // 声明式挂载同样服从折叠 / 展开高度上限（视口相关上限由宿主布局阶段再夹紧）。
             .min(self.max_height(f32::MAX))
             .max(crate::toast::TOAST_COMPACT_HEIGHT);
         Vec2::new(width, height)
@@ -2173,7 +1912,6 @@ impl UiWidget for ToastEntry {
             return WidgetReduceOutcome::absorbed();
         }
         let max_scroll = self.max_body_scroll(shifted);
-        // 展开态正文可内滚时必须吞掉滚轮：既驱动内部偏移，也阻止穿透到宿主滚动区。
         if let WidgetInputEvent::Wheel { delta } = event
             && self.expanded
             && max_scroll > 0.5
@@ -2186,7 +1924,6 @@ impl UiWidget for ToastEntry {
         let scroll = self.effective_body_scroll(state.notice_body_scroll_y(), shifted);
         let (full_text, mut lines) = self.wrapped_selectable_lines(shifted, scroll);
         if scroll > 0.0 {
-            // 命中测试使用滚动后的行盒，与 [`crate::toast::emit_toast`] 的绘制位移保持一致。
             let body_top = self.body_rect(shifted).origin.y;
             for line in &mut lines {
                 if line.rect.origin.y >= body_top - 0.5 {
@@ -2210,7 +1947,6 @@ impl UiWidget for ToastEntry {
     ) -> WidgetOutput {
         let mut entry = self.clone();
         entry.copied = self.copied || state.is_copied();
-        // 状态侧滚轮偏移优先于描述符自带偏移，并夹紧到当前可滚上限。
         let scroll = entry.effective_body_scroll(state.notice_body_scroll_y(), rect);
         entry.body_scroll_y = scroll;
         let (full_text, lines) = entry.wrapped_selectable_lines(rect, scroll);
@@ -2341,12 +2077,10 @@ mod tests {
         t.opacity_spring.value = 1.0;
         stack.push(t);
 
-        // 尚未到期。
         let first = stack.tick(60.0, MotionPolicy::normal());
         assert!(first.expired.is_empty());
         assert!(!stack.entry(7).unwrap().is_dismissing());
 
-        // 到期后进入 Dismissing 而非立即蒸发。
         let trigger = stack.tick(60.0, MotionPolicy::normal());
         assert!(trigger.expired.is_empty());
         assert!(trigger.animating);
@@ -2355,7 +2089,6 @@ mod tests {
         assert_eq!(dismissing.opacity_spring.target, 0.0);
         assert_eq!(dismissing.y_spring.target, TOAST_SLIDE_OUT);
 
-        // 推进至退场弹簧完全收敛后移出并回报 expired。
         let mut dropped = Vec::new();
         for _ in 0..120 {
             dropped.extend(stack.tick(16.0, MotionPolicy::normal()).expired);
@@ -2419,7 +2152,6 @@ mod tests {
         stack.push(entry(1).persistent());
         stack.push(entry(2));
         stack.push(entry(3));
-        // 保留全部活跃条目，但只有最近 2 条进入可见窗口，其余折叠进「还有 N 条」。
         assert_eq!(stack.active_len(), 3);
         assert_eq!(stack.hidden_count(), 1);
         assert_eq!(
@@ -2439,7 +2171,6 @@ mod tests {
         let _ = stack.tick(600.0, MotionPolicy::reduced());
         assert_eq!(stack.entry(1).unwrap().remaining_ms, 400.0);
 
-        // 内容重复合并：数量不变，计数增至 2，倒计时重置，标题带 (×2)。
         stack.push(entry(2).with_duration(1000.0));
         assert_eq!(stack.len(), 1);
         let merged = stack.entry(1).unwrap();
@@ -2447,7 +2178,6 @@ mod tests {
         assert_eq!(merged.remaining_ms, 1000.0);
         assert_eq!(merged.display_title(), "Saved (×2)");
 
-        // 显式 dedup_key 优先匹配。
         let mut keyed = ToastStack::new();
         keyed.push(
             ToastEntry::new(10, "Syncing", Severity::Info)
@@ -2473,7 +2203,6 @@ mod tests {
         stack.sync_layout_targets(&initial_slots, MotionPolicy::normal());
         assert_eq!(stack.entries()[1].layout_y_spring.value, 0.0);
 
-        // 第一条变高后第二条向上平移，差值应注入 layout_y_spring。
         let expanded_slots = layout.slots_for_heights(&[96.0, 72.0]);
         stack.sync_layout_targets(&expanded_slots, MotionPolicy::normal());
         assert!(stack.entries()[1].layout_y_spring.value > 40.0);
@@ -2541,12 +2270,10 @@ mod tests {
         assert_eq!(chrome.corner_radii, [TOAST_RADIUS; 4]);
         assert!((chrome.opacity - 0.75).abs() < 1e-4);
 
-        // 默认左侧语义图标 + 右侧关闭矢量图标 = 2 条图标指令。
         assert_eq!(ov.icons.len(), 2);
         assert_eq!(ov.icons[0].source, IconSource::fluent(FluentIcon::Check));
         assert_eq!(ov.icons[1].source, IconSource::fluent(FluentIcon::Close));
 
-        // 动作按钮与关闭按钮不重叠。
         let action_r = output.action.as_ref().unwrap().bounds;
         assert!(action_r.max().x <= output.close.bounds.origin.x);
     }
@@ -2562,7 +2289,6 @@ mod tests {
             phase: PointerPhase::Hovered,
             ..ControlState::default()
         };
-        // 仅悬停卡片本体时，关闭与复制按钮底板应保持 Token::NONE（不串扰高亮）。
         let card_hovered = emit_toast(
             12,
             &toast,
@@ -2580,7 +2306,6 @@ mod tests {
             u32::from(Token::NONE.raw())
         );
 
-        // 仅悬停关闭按钮时，关闭按钮高亮 CONTROL_HOVER，复制按钮保持 NONE。
         let close_hovered = emit_toast(
             12,
             &toast,
@@ -2644,7 +2369,7 @@ mod tests {
         assert!(default_out.copy.is_none());
         let default_ov = &default_out.output.overlays[0];
         assert_eq!(default_ov.icons.len(), 2);
-        assert_eq!(default_ov.primitives.len(), 1); // 仅关闭按钮底板，底板/边框/阴影归 SurfaceChrome
+        assert_eq!(default_ov.primitives.len(), 1);
 
         let copyable_toast = default_toast.clone().copyable(true);
         let copyable_out = emit_toast(11, &copyable_toast, rect, &[], ControlState::default());
@@ -2775,13 +2500,11 @@ mod tests {
             ToastEntry::new(3, "Failed", Severity::Error).duration_ms,
             8000.0
         );
-        // 含操作按钮常驻。
         assert!(
             ToastEntry::new(4, "Undo", Severity::Info)
                 .with_action("Undo")
                 .is_persistent()
         );
-        // Error 展开常驻；其余级别展开仅暂停。
         assert!(
             ToastEntry::new(5, "Failed", Severity::Error)
                 .with_expanded(true)
@@ -2844,7 +2567,6 @@ mod tests {
         let summary = layout.summary_rect(&slots);
         assert_eq!(summary.height(), TOAST_MORE_ROW_HEIGHT);
         assert_eq!(summary.width(), TOAST_WIDTH);
-        // 右下角自底向上堆叠：摘要条位于最旧一张卡的上方。
         assert!(summary.max().y <= slots[2].origin.y);
     }
 
@@ -2941,7 +2663,6 @@ mod tests {
             .count()
     }
 
-    /// 回归：折叠态严格 4 行，展开态按 280 高度铺满正文视口（远超 4 行）。
     #[test]
     fn collapsed_body_is_strictly_four_lines_and_expanded_fills_the_viewport() {
         let toast = long_entry();
@@ -2972,7 +2693,6 @@ mod tests {
         }
     }
 
-    /// 回归：滚轮在展开态驱动正文内滚并被消费，折叠态不吞事件。
     #[test]
     fn wheel_scrolls_expanded_body_through_state_and_is_consumed() {
         use crate::copy_button::NoticeCopyState;
@@ -2997,7 +2717,6 @@ mod tests {
         let first = state.notice_body_scroll_y();
         assert!(first.is_some_and(|offset| (offset - TOAST_WHEEL_STEP).abs() < 0.01));
 
-        // 反向滚轮把偏移拉回顶部，且任何增量都不会越界。
         let _ = expanded.reduce(
             &mut state,
             rect,
@@ -3018,7 +2737,6 @@ mod tests {
         let clamped = state.notice_body_scroll_y();
         assert!(clamped.is_some_and(|offset| (offset - max_scroll).abs() < 0.01));
 
-        // 折叠态不持有内滚，滚轮事件必须穿透给宿主滚动区。
         let collapsed = long_entry();
         let collapsed_r = Rect::new(900.0, 400.0, TOAST_WIDTH, TOAST_COLLAPSED_MAX_HEIGHT);
         let mut collapsed_state = NoticeCopyState::new();
@@ -3033,7 +2751,6 @@ mod tests {
         assert!(!collapsed_outcome.is_consumed());
         assert_eq!(collapsed_state.notice_body_scroll_y(), None);
 
-        // 宿主侧同一套 `scroll_body_by` 口径同样生效并被夹紧。
         let mut host_entry = expanded.clone();
         assert!(host_entry.scroll_body_by(TOAST_WHEEL_STEP, rect));
         assert!((host_entry.body_scroll_y - TOAST_WHEEL_STEP).abs() < 0.01);
@@ -3042,7 +2759,6 @@ mod tests {
         assert!((host_entry.effective_body_scroll(None, rect) - max_scroll).abs() < 0.01);
     }
 
-    /// 回归：滚动位移必须先施加再裁剪，否则从视口下方滚入的行会被整行丢弃。
     #[test]
     fn emit_toast_keeps_body_lines_scrolled_into_view() {
         let mut toast = long_entry().with_expanded(true);
@@ -3087,7 +2803,6 @@ mod tests {
         assert!(rendered > TOAST_COLLAPSED_MAX_LINES);
     }
 
-    /// 24 态探针：展开且可内滚的 Toast 在所有交互态下浮层图元数恒定。
     #[test]
     fn expanded_scrollable_toast_keeps_24_state_primitive_count_stable() {
         use crate::icon_renderer::IconEmitContext;
@@ -3140,7 +2855,6 @@ mod tests {
     #[test]
     fn render_entries_locks_dismissing_slot_without_head_insertion_when_hidden_exists() {
         let mut stack = ToastStack::new().with_max_visible(3);
-        // 推入 4 条：id=1 折叠隐藏，可见窗口为 [2, 3, 4]。
         for id in 1..=4 {
             stack.push(entry(id));
         }
@@ -3148,14 +2862,12 @@ mod tests {
         assert_eq!(before, vec![2, 3, 4]);
         assert_eq!(stack.hidden_count(), 1);
 
-        // 关闭 slot 0（id=2）：id=2 必须锁定在 slot 0，隐藏项 id=1 不得头部插队，总长 <= 3。
         assert!(stack.dismiss(2));
         let after_slot0: Vec<u64> = stack.render_entries().into_iter().map(|e| e.id).collect();
         assert_eq!(after_slot0, vec![2, 3, 4]);
         assert!(after_slot0.len() <= 3);
         assert_eq!(stack.hidden_count(), 1);
 
-        // 退场期间推入新通知 id=5：id=2 仍锁定在 slot 0，其余空槽位按最新优先填充 [4, 5]。
         stack.push(entry(5));
         let after_push: Vec<u64> = stack.render_entries().into_iter().map(|e| e.id).collect();
         assert_eq!(after_push, vec![2, 4, 5]);
@@ -3169,15 +2881,12 @@ mod tests {
         stack.push(entry(2).with_duration(5000.0));
         stack.push(entry(3).with_duration(5000.0));
         stack.push(entry(4).with_duration(5000.0));
-        // 可见窗口为 [3, 4]，隐藏项为 [1, 2]。
 
-        // 隐藏项 id=2 主动关闭：直接 0ms 移除，不进入 Dismissing。
         assert!(stack.dismiss(2));
         assert!(stack.entry(2).is_none());
         let visible_ids: Vec<u64> = stack.render_entries().into_iter().map(|e| e.id).collect();
         assert_eq!(visible_ids, vec![3, 4]);
 
-        // 隐藏项 id=1 TTL 到期：直接 0ms 移出并回报 expired。
         let tick = stack.tick(150.0, MotionPolicy::normal());
         assert!(tick.expired.contains(&1));
         assert!(stack.entry(1).is_none());
@@ -3194,20 +2903,17 @@ mod tests {
         ] {
             assert_eq!(anchor.slide_sign(), expected_sign);
 
-            // 入场：y_spring = +TOAST_SLIDE_IN，顶部从上方（< slot.origin.y）滑入，底部从下方（> slot.origin.y）滑入。
             let entering = entry(1).with_anchor(anchor);
             let enter_out = emit_toast(10, &entering, slot, &[], ControlState::default());
             let enter_y = enter_out.output.overlays[0].bounds.origin.y;
             assert!((enter_y - (slot.origin.y + TOAST_SLIDE_IN * expected_sign)).abs() < 1e-4);
 
-            // 退场：y_spring = +TOAST_SLIDE_OUT，顶部向上收起（< slot.origin.y），底部向下收起（> slot.origin.y）。
             let mut exiting = entry(2).with_anchor(anchor);
             exiting.y_spring.value = TOAST_SLIDE_OUT;
             exiting.layout_y_spring.value = 5.0;
             exiting.begin_dismiss();
             let exit_out = emit_toast(11, &exiting, slot, &[], ControlState::default());
             let exit_y = exit_out.output.overlays[0].bounds.origin.y;
-            // layout_y_spring 保持带符号屏幕坐标差，不受 slide_sign 翻转。
             let expected_y = slot.origin.y + TOAST_SLIDE_OUT * expected_sign + 5.0;
             assert!((exit_y - expected_y).abs() < 1e-4);
         }
@@ -3244,7 +2950,6 @@ mod tests {
     #[test]
     fn sync_layout_targets_and_by_id_align_visible_window_without_corrupting_hidden() {
         let mut stack = ToastStack::new().with_max_visible(2);
-        // id=1 隐藏，渲染窗口为 [2, 3]。
         stack.push(entry(1));
         stack.push(entry(2));
         stack.push(entry(3));
@@ -3253,7 +2958,6 @@ mod tests {
         let initial_slots = layout.slots_for_heights(&[48.0, 72.0]);
         stack.sync_layout_targets(&initial_slots, MotionPolicy::normal());
 
-        // 隐藏项 id=1 不应被写入 last_slot_y 或 layout_y_spring。
         assert_eq!(stack.entry(1).unwrap().last_slot_y, None);
         assert_eq!(stack.entry(1).unwrap().layout_y_spring.value, 0.0);
         assert_eq!(
@@ -3265,7 +2969,6 @@ mod tests {
             Some(initial_slots[1].origin.y)
         );
 
-        // 槽位高度变化后，仅向对应渲染窗口条目 id=3 注入平滑重排差值。
         let expanded_slots = layout.slots_for_heights(&[96.0, 72.0]);
         stack.sync_layout_targets_by_id(
             &[(2, expanded_slots[0]), (3, expanded_slots[1])],
@@ -3334,10 +3037,8 @@ mod tests {
 
         let slots = layout.slots_for_heights(&[48.0, 68.0]);
         assert_eq!(slots.len(), 2);
-        // Right edge stays strictly aligned to viewport.max().x - 16.0 (no left shift).
         assert!((slots[0].max().x - (viewport.max().x - 16.0)).abs() < 0.001);
         assert!((slots[1].max().x - (viewport.max().x - 16.0)).abs() < 0.001);
-        // Bottom edge lifts by exactly 114.0 to clear bottom chrome.
         assert!((slots[0].max().y - (viewport.max().y - 114.0)).abs() < 0.001);
 
         let summary = layout.summary_rect(&[]);

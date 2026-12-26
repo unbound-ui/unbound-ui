@@ -1,10 +1,7 @@
-//! 由 `unbound-i18n-codegen` 从 `locales/*.toml` 编译期生成的 7 语种 Schema 词典包装。
-
 use crate::i18n::LocalizedText;
 
 include!(concat!(env!("OUT_DIR"), "/schema_i18n_generated.rs"));
 
-/// 组装单个内置 Schema 条目的 `(标题, 说明)` 多语种对。
 #[inline]
 #[must_use]
 fn pair(title: LocalizedText, desc: LocalizedText) -> (LocalizedText, LocalizedText) {

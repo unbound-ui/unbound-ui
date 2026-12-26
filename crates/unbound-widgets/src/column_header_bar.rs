@@ -1,13 +1,3 @@
-//! 通用可拖拽调宽与列尾过滤表头控件（`ColumnHeaderBar`）。
-//!
-//! 原生支持：
-//! - 列标题左/中/右对齐；
-//! - 1px 列间竖分隔线与底部分隔线；
-//! - 独立矢量排序箭头（零字体依赖，基于 [`FluentIcon::ChevronUp`] / [`FluentIcon::ChevronDown`]）；
-//! - 列右边界 8px 调宽热区（`ResizeEastWest` 光标、`PointerDown/Drag/Up` 实时调宽、双击自适应事件）；
-//! - 每列末尾悬停/点击显示 `⌄` 下拉过滤子热区并派发带锚点矩形的列过滤请求事件；
-//! - 与下方数据列表共享横向滚动偏移 `scroll_x`。
-
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{PrimType, SubElement};
@@ -36,75 +26,49 @@ use crate::{IconDrawCommand, IconMotionBinding};
 
 const LAYER: unbound_input::HitLayer = unbound_input::HitLayer::Flow;
 
-/// 表头控件默认高度（`32px`）。
 pub const COLUMN_HEADER_BAR_HEIGHT: f32 = 32.0;
 
-/// 列右边界拖拽调宽热区宽度（`8px`，以列右边界为中心左右各延展 `4px`）。
 pub const COLUMN_RESIZE_HANDLE_WIDTH: f32 = 8.0;
 
-/// 列尾 `⌄` 下拉过滤按钮热区宽度（`20px`）。
 pub const COLUMN_FILTER_BUTTON_WIDTH: f32 = 20.0;
 
-/// 默认最小列宽（`48px`）。
 pub const COLUMN_DEFAULT_MIN_WIDTH: f32 = 48.0;
 
-/// 默认最大列宽（`1200px`）。
 pub const COLUMN_DEFAULT_MAX_WIDTH: f32 = 1200.0;
 
-/// 列间竖分隔线宽度（`1px`）。
 pub const COLUMN_DIVIDER_WIDTH: f32 = 1.0;
 
-/// 表头控件默认绘制深度键。
 const DEFAULT_COLUMN_HEADER_Z: u16 = 460;
 
-/// 标题左右水平内边距（`8px`）。
 const CELL_HORIZONTAL_PADDING: f32 = 8.0;
 
-/// 独立排序矢量箭头占位边长（`12px`）。
 const SORT_ARROW_SIZE: f32 = 12.0;
 
-/// 未排序列在悬停或按压时 `FluentIcon::Sort` 提示箭头的克制不透明度（落在 `0.45–0.55` 区间）。
 const UNSORTED_SORT_HINT_OPACITY: f32 = 0.48;
 
-/// 表头列标题的水平对齐方式。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ColumnHeaderAlign {
-    /// 左对齐（默认）。
     #[default]
     Left,
-    /// 居中对齐。
     Center,
-    /// 右对齐（常用于数值、大小等列）。
     Right,
 }
 
-/// 表头单列描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColumnHeaderSpec {
-    /// 列标题文本。
     pub title: String,
-    /// 当前列宽（逻辑像素）。
     pub width: f32,
-    /// 拖拽调宽时的最小允许宽度（逻辑像素）。
     pub min_width: f32,
-    /// 拖拽调宽时的最大允许宽度（逻辑像素）。
     pub max_width: f32,
-    /// 列标题水平对齐方式。
     pub align: ColumnHeaderAlign,
-    /// 是否允许点击列头主体触发排序。
     pub sortable: bool,
-    /// 是否允许拖拽右边界调宽及双击自适应。
     pub resizable: bool,
-    /// 是否启用列尾 `⌄` 下拉过滤子热区。
     pub filterable: bool,
-    /// 当前列是否已激活过滤条件（激活时列尾 `⌄` 常驻高亮显示）。
     pub filter_active: bool,
-    /// 可选稳定持久化标识（默认 `None`，未提供时按列标题与重名序号确定性回退）。
     pub persist_id: Option<String>,
 }
 
 impl ColumnHeaderSpec {
-    /// 创建默认左对齐、可排序、可调宽且支持列尾过滤的单列描述符。
     #[must_use]
     pub fn new(title: impl Into<String>, width: f32) -> Self {
         Self {
@@ -121,7 +85,6 @@ impl ColumnHeaderSpec {
         }
     }
 
-    /// 显式指定列头持久化稳定键（零破坏可选扩展，未设置时回退到列标题）。
     #[must_use]
     pub fn with_id(mut self, id: impl Into<String>) -> Self {
         let raw = id.into();
@@ -129,21 +92,18 @@ impl ColumnHeaderSpec {
         self
     }
 
-    /// 设置列标题水平对齐方式。
     #[must_use]
     pub fn with_align(mut self, align: ColumnHeaderAlign) -> Self {
         self.align = align;
         self
     }
 
-    /// 快捷设置为右对齐。
     #[must_use]
     pub fn right_aligned(mut self) -> Self {
         self.align = ColumnHeaderAlign::Right;
         self
     }
 
-    /// 设置最小允许列宽。
     #[must_use]
     pub fn with_min_width(mut self, min_width: f32) -> Self {
         self.min_width = min_width.max(1.0);
@@ -153,35 +113,30 @@ impl ColumnHeaderSpec {
         self
     }
 
-    /// 设置最大允许列宽。
     #[must_use]
     pub fn with_max_width(mut self, max_width: f32) -> Self {
         self.max_width = max_width.max(self.min_width);
         self
     }
 
-    /// 控制是否允许点击排序。
     #[must_use]
     pub fn with_sortable(mut self, sortable: bool) -> Self {
         self.sortable = sortable;
         self
     }
 
-    /// 控制是否允许边界拖拽调宽与双击自适应。
     #[must_use]
     pub fn with_resizable(mut self, resizable: bool) -> Self {
         self.resizable = resizable;
         self
     }
 
-    /// 控制是否启用列尾 `⌄` 下拉过滤子热区。
     #[must_use]
     pub fn with_filterable(mut self, filterable: bool) -> Self {
         self.filterable = filterable;
         self
     }
 
-    /// 设置当前列是否处于过滤激活态。
     #[must_use]
     pub fn with_filter_active(mut self, active: bool) -> Self {
         self.filter_active = active;
@@ -189,33 +144,21 @@ impl ColumnHeaderSpec {
     }
 }
 
-/// 通用表头控件纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColumnHeaderBarDesc {
-    /// 表头条外框矩形。
     pub rect: Rect,
-    /// 按视觉顺序排列的列定义列表。
     pub columns: Vec<ColumnHeaderSpec>,
-    /// 当前排序列索引与方向（为 `Some` 时绘制独立排序矢量箭头）。
     pub sort: Option<(usize, SortDir)>,
-    /// 与下方列表共享的横向滚动偏移（逻辑像素，`>= 0.0`）。
     pub scroll_x: f32,
-    /// 左侧预留缩进（例如列表首列包含复选框时的前置占位，逻辑像素）。
     pub leading_inset: f32,
-    /// 列标题字号（默认 `12.0`）。
     pub font_size: f32,
-    /// 是否绘制 1px 列间竖分隔线（默认 `true`）。
     pub show_dividers: bool,
-    /// 是否允许列头水平拖拽与键盘换序（默认 `true`，静态无额外视觉图元）。
     pub allow_column_reorder: bool,
-    /// 可选列序持久化键（默认 `None` 对应 `Session` 作用域，传入 `PersistKey` 即持久化）。
     pub persist_key: Option<PersistKey>,
-    /// 绘制顺序深度键。
     pub z: u16,
 }
 
 impl ColumnHeaderBarDesc {
-    /// 创建默认配置的表头描述符。
     #[must_use]
     pub fn new(rect: Rect, columns: Vec<ColumnHeaderSpec>) -> Self {
         Self {
@@ -232,21 +175,18 @@ impl ColumnHeaderBarDesc {
         }
     }
 
-    /// 控制是否允许列头水平拖拽与键盘换序。
     #[must_use]
     pub const fn with_allow_column_reorder(mut self, allow: bool) -> Self {
         self.allow_column_reorder = allow;
         self
     }
 
-    /// 绑定列序持久化键（传入即接入 `PersistedReorderLayout` 持久化并启用脏标追踪）。
     #[must_use]
     pub fn with_persist_key(mut self, key: impl Into<PersistKey>) -> Self {
         self.persist_key = Some(key.into());
         self
     }
 
-    /// 生成横向列头栏声明式 FLIP 布局过渡快照（自动绑定 ADR-0125 列拖拽与调宽抑制）。
     #[must_use]
     pub fn layout_transition_snapshot(
         &self,
@@ -292,7 +232,6 @@ impl ColumnHeaderBarDesc {
         }
     }
 
-    /// 按确定性规则派生全部列的稳定键（优先 `persist_id`，否则按列标题与 `#2`/`#3` 消歧）。
     #[must_use]
     pub fn resolved_column_keys(&self) -> Vec<String> {
         derive_disambiguated_keys(
@@ -302,49 +241,42 @@ impl ColumnHeaderBarDesc {
         )
     }
 
-    /// 设置当前排序列与排序方向。
     #[must_use]
     pub fn with_sort(mut self, sort: Option<(usize, SortDir)>) -> Self {
         self.sort = sort;
         self
     }
 
-    /// 设置与下方列表共享的横向滚动偏移。
     #[must_use]
     pub fn with_scroll_x(mut self, scroll_x: f32) -> Self {
         self.scroll_x = scroll_x.max(0.0);
         self
     }
 
-    /// 设置左侧预留缩进宽度。
     #[must_use]
     pub fn with_leading_inset(mut self, leading_inset: f32) -> Self {
         self.leading_inset = leading_inset.max(0.0);
         self
     }
 
-    /// 设置列标题字号。
     #[must_use]
     pub fn with_font_size(mut self, font_size: f32) -> Self {
         self.font_size = font_size.max(8.0);
         self
     }
 
-    /// 控制是否显示 1px 列间竖分隔线。
     #[must_use]
     pub fn with_dividers(mut self, show_dividers: bool) -> Self {
         self.show_dividers = show_dividers;
         self
     }
 
-    /// 设置绘制深度键。
     #[must_use]
     pub fn with_z(mut self, z: u16) -> Self {
         self.z = z;
         self
     }
 
-    /// 所有列与前导缩进合计的总内容宽度。
     #[must_use]
     pub fn total_width(&self) -> f32 {
         self.leading_inset.max(0.0)
@@ -356,18 +288,13 @@ impl ColumnHeaderBarDesc {
     }
 }
 
-/// 表头控件子热区命中类型。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ColumnHeaderHitKind {
-    /// 第 `index` 列的列头主体（悬停高亮与点击排序）。
     Column(usize),
-    /// 第 `index` 列末尾的 `⌄` 下拉过滤子热区。
     FilterButton(usize),
-    /// 第 `index` 列右边界 8px 调宽/双击自适应热区。
     ResizeHandle(usize),
 }
 
-/// 为表头子热区生成确定性子节点键。
 #[must_use]
 pub const fn column_header_sub_node(node: u64, kind: ColumnHeaderHitKind) -> u64 {
     let salt: u64 = match kind {
@@ -378,73 +305,58 @@ pub const fn column_header_sub_node(node: u64, kind: ColumnHeaderHitKind) -> u64
     node ^ salt
 }
 
-/// 表头控件离散交互事件。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ColumnHeaderEvent {
-    /// 点击可排序列头主体，请求切换排序列或翻转排序方向。
-    ColumnClicked { column_index: usize },
-    /// 拖拽列边界过程中实时派发的新列宽（已夹紧至 `[min_width, max_width]`）。
-    ColumnResized { column_index: usize, width: f32 },
-    /// 拖拽列边界释放（`PointerUp`）提交最终列宽。
-    ColumnResizeCommitted { column_index: usize, width: f32 },
-    /// 双击列右边界 8px 热区，请求按内容自适应列宽。
-    ColumnAutoFitRequested { column_index: usize },
-    /// 点击列尾 `⌄` 下拉过滤子热区，请求在指定锚点矩形弹出列过滤菜单。
+    ColumnClicked {
+        column_index: usize,
+    },
+    ColumnResized {
+        column_index: usize,
+        width: f32,
+    },
+    ColumnResizeCommitted {
+        column_index: usize,
+        width: f32,
+    },
+    ColumnAutoFitRequested {
+        column_index: usize,
+    },
     ColumnFilterRequested {
         column_index: usize,
         anchor_rect: [i32; 4],
     },
-    /// 列头通过拖拽或键盘重排提交了新的列视觉顺序。
     ColumnReordered {
-        /// 被移动列在原始 `desc.columns` 中的源索引。
         column_index: usize,
-        /// 移动前的视觉列索引。
         from_visual_index: usize,
-        /// 移动后的视觉列索引。
         to_visual_index: usize,
     },
 }
 
-/// 单列表头单元格的确定性几何布局（已计入 `scroll_x` 偏移）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ColumnHeaderCellLayout {
-    /// 列索引。
     pub index: usize,
-    /// 列头单元格完整矩形。
     pub cell_rect: Rect,
-    /// 标题文本可用区域矩形（已扣除左右内边距、独立排序箭头与过滤按钮占位）。
     pub label_rect: Rect,
-    /// 独立排序矢量箭头矩形（仅当前排序列为 `Some`）。
     pub sort_arrow_rect: Option<Rect>,
-    /// 列尾 `⌄` 下拉过滤按钮矩形（仅 `filterable == true` 且列宽足够时为 `Some`）。
     pub filter_rect: Option<Rect>,
-    /// 右边界 1px 竖分隔线矩形。
     pub divider_rect: Rect,
-    /// 右边界 8px 拖拽调宽热区矩形（仅 `resizable == true` 时为 `Some`）。
     pub resize_rect: Option<Rect>,
 }
 
-/// 表头控件整体确定性几何布局（供绘制器、命中测试与 `ViewBuilder` 文本排版共用）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColumnHeaderBarLayout {
-    /// 表头条外框矩形。
     pub bar_rect: Rect,
-    /// 所有列与前导缩进的总内容宽度。
     pub content_width: f32,
-    /// 本次布局生效的横向滚动偏移。
     pub scroll_x: f32,
-    /// 按列顺序排列的单元格布局列表。
     pub cells: Vec<ColumnHeaderCellLayout>,
 }
 
-/// 计算表头控件各列及子热区的确定性几何布局。
 #[must_use]
 pub fn compute_column_header_layout(desc: &ColumnHeaderBarDesc) -> ColumnHeaderBarLayout {
     let default_order: Vec<usize> = (0..desc.columns.len()).collect();
     compute_column_header_layout_for_order(desc, &default_order)
 }
 
-/// 按交互状态中当前调和后的列视觉顺序计算表头几何布局。
 #[must_use]
 pub fn compute_column_header_layout_with_state(
     desc: &ColumnHeaderBarDesc,
@@ -474,7 +386,6 @@ fn compute_column_header_layout_for_order(
         content_width += w;
 
         let cell_rect = Rect::new(cursor_x, bar_y, w, bar_h);
-        // 静息态收敛为 Win11 资源管理器风格的居中短细线（线高约占表头高度 44%）。
         let divider_v_inset = (bar_h * 0.28).clamp(5.0, 9.0);
         let divider_rect = Rect::new(
             (cursor_x + w - COLUMN_DIVIDER_WIDTH).round(),
@@ -507,7 +418,6 @@ fn compute_column_header_layout_for_order(
             right_limit = fr.origin.x - 2.0;
         }
 
-        // 所有可排序列恒定预留排序双箭头槽位，守住 ADR-0025 Stable Shape 恒定图元数与布局零跳动。
         let sort_arrow_rect = col.sortable.then(|| {
             let arrow_x = (right_limit - SORT_ARROW_SIZE).max(cursor_x + 4.0);
             let arrow_y = bar_y + (bar_h - SORT_ARROW_SIZE) * 0.5;
@@ -544,45 +454,27 @@ fn compute_column_header_layout_for_order(
     }
 }
 
-/// 正在进行的列宽拖拽会话快照。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ColumnResizeDrag {
-    /// 被拖拽调整宽度的列索引。
     pub column_index: usize,
-    /// 按下时的指针水平坐标。
     pub start_x: f32,
-    /// 拖拽开始时的列宽。
     pub initial_width: f32,
-    /// 拖拽过程中的当前实时列宽。
     pub current_width: f32,
-    /// 本次拖拽会话中是否实际产生过列宽变化。
     pub moved: bool,
 }
 
-/// 表头控件交互状态。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColumnHeaderBarState {
-    /// 当前悬停的子热区（可由运行时按子节点键反解或由调用方直接维护）。
     pub hovered_hit: Option<ColumnHeaderHitKind>,
-    /// 当前按压的子热区。
     pub pressed_hit: Option<ColumnHeaderHitKind>,
-    /// 当前正在进行的列宽拖拽会话。
     pub active_resize: Option<ColumnResizeDrag>,
-    /// 与下方列表共享的横向滚动偏移（逻辑像素）。
     pub scroll_x: f32,
-    /// 当前焦点所在的源列索引（供键盘重排与焦点跟随使用）。
     pub focused_column: Option<usize>,
-    /// 一维列序覆盖层（`None` 表示遵循开发者声明顺序）。
     reorder_overlay: Option<LinearOrderOverlay>,
-    /// 水平列拖拽排序瞬态会话（Preview 与 Commit 严格隔离）。
     reorder_drag: ReorderDragSession,
-    /// 持久化列序脏标记（仅在绑定 `PersistKey` 且发生 Commit 时置位）。
     persisted_reorder_dirty: bool,
-    /// 持久化列序提交修订号（水合与 `Esc` 取消不递增）。
     persisted_reorder_revision: u64,
-    /// 手动列拖拽或键盘列重排提交修订号（供 FLIP 同帧 0ms 瞬切）。
     reorder_commit_revision: u64,
-    /// 待业务层消费的离散交互事件队列。
     events: Vec<ColumnHeaderEvent>,
 }
 
@@ -605,42 +497,35 @@ impl Default for ColumnHeaderBarState {
 }
 
 impl ColumnHeaderBarState {
-    /// 创建默认空闲状态的表头交互状态。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 当前是否正处于列头水平拖拽换序 Preview 态。
     #[must_use]
     pub const fn is_reordering(&self) -> bool {
         self.reorder_drag.is_dragging()
     }
 
-    /// 若正处于列头水平拖拽换序，返回当前被拖拽列的稳定键。
     #[must_use]
     pub fn reordering_column_key(&self) -> Option<&str> {
         self.reorder_drag.source_id()
     }
 
-    /// 返回当前列头拖拽 Preview 投放目标。
     #[must_use]
     pub const fn reorder_drop_target(&self) -> Option<&ReorderDropTarget> {
         self.reorder_drag.drop_target()
     }
 
-    /// 设置当前聚焦的源列索引。
     pub fn set_focused_column(&mut self, column_index: Option<usize>) {
         self.focused_column = column_index;
     }
 
-    /// 返回当前聚焦的源列索引。
     #[must_use]
     pub const fn focused_column(&self) -> Option<usize> {
         self.focused_column
     }
 
-    /// 返回经无损调和后的视觉列索引序列（元素为 `desc.columns` 中的源列索引）。
     #[must_use]
     pub fn projected_column_indices(&self, desc: &ColumnHeaderBarDesc) -> Vec<usize> {
         let Some(overlay) = &self.reorder_overlay else {
@@ -659,7 +544,6 @@ impl ColumnHeaderBarState {
         indices
     }
 
-    /// 从持久化布局快照水合列序覆盖层（静默清洗，绝不置脏标、不递增 `revision`）。
     pub fn hydrate_reorder_layout(&mut self, layout: &PersistedReorderLayout) -> bool {
         let PersistedReorderLayout::Linear(overlay) = layout else {
             return false;
@@ -669,7 +553,6 @@ impl ColumnHeaderBarState {
         true
     }
 
-    /// 导出当前列序的无损持久化快照（保留已卸载列的孤立引用并纳入新增列）。
     #[must_use]
     pub fn export_reorder_layout(
         &self,
@@ -681,7 +564,6 @@ impl ColumnHeaderBarState {
         Some(PersistedReorderLayout::Linear(reconciled.export_overlay))
     }
 
-    /// 恢复开发者默认列序；若此前存在自定义列序且绑定了 `PersistKey` 则置脏并递增修订号。
     pub fn reset_reorder_layout(&mut self, desc: &ColumnHeaderBarDesc) -> bool {
         self.reorder_drag.cancel();
         let changed = self.reorder_overlay.take().is_some();
@@ -694,30 +576,25 @@ impl ColumnHeaderBarState {
         changed
     }
 
-    /// 查询是否存在尚未刷盘的持久化列序变更。
     #[must_use]
     pub const fn is_persisted_reorder_dirty(&self) -> bool {
         self.persisted_reorder_dirty
     }
 
-    /// 取出并清零持久化列序脏标记。
     pub fn take_persisted_reorder_dirty(&mut self) -> bool {
         std::mem::replace(&mut self.persisted_reorder_dirty, false)
     }
 
-    /// 返回持久化列序单调递增提交修订号。
     #[must_use]
     pub const fn persisted_reorder_revision(&self) -> u64 {
         self.persisted_reorder_revision
     }
 
-    /// 返回手动列拖拽或键盘列重排提交的单调递增修订号。
     #[must_use]
     pub const fn reorder_commit_revision(&self) -> u64 {
         self.reorder_commit_revision
     }
 
-    /// 导出供声明式 FLIP 布局过渡消费的 ADR-0125 列拖拽/调宽抑制信号。
     #[must_use]
     pub const fn layout_transition_suppression(
         &self,
@@ -737,7 +614,6 @@ impl ColumnHeaderBarState {
         sig
     }
 
-    /// 中止并回滚当前列头拖拽预览态（如按下 `Esc`），绝不置持久化脏标。
     pub fn cancel_reorder_drag(&mut self) -> bool {
         let cancelled = self.reorder_drag.cancel();
         if cancelled {
@@ -751,35 +627,29 @@ impl ColumnHeaderBarState {
         self.persisted_reorder_revision = self.persisted_reorder_revision.saturating_add(1);
     }
 
-    /// 取出并清空当前累积的离散交互事件。
     pub fn drain_events(&mut self) -> Vec<ColumnHeaderEvent> {
         std::mem::take(&mut self.events)
     }
 
-    /// 当前是否正处于列宽拖拽中。
     #[must_use]
     pub const fn is_resizing(&self) -> bool {
         self.active_resize.is_some()
     }
 
-    /// 若正在拖拽调宽，返回对应的列索引。
     #[must_use]
     pub fn resizing_column(&self) -> Option<usize> {
         self.active_resize.map(|drag| drag.column_index)
     }
 
-    /// 同步共享横向滚动偏移（自动夹紧至非负值）。
     pub fn set_scroll_x(&mut self, scroll_x: f32) {
         self.scroll_x = scroll_x.max(0.0);
     }
 
-    /// 读取当前共享横向滚动偏移。
     #[must_use]
     pub const fn scroll_x(&self) -> f32 {
         self.scroll_x
     }
 
-    /// 按优先级执行精确子热区命中测试：`ResizeHandle > FilterButton > Column`。
     #[must_use]
     pub fn hit_test(&self, desc: &ColumnHeaderBarDesc, point: Vec2) -> Option<ColumnHeaderHitKind> {
         if !desc.rect.contains_point(point) {
@@ -787,7 +657,6 @@ impl ColumnHeaderBarState {
         }
         let layout = compute_column_header_layout_with_state(desc, self);
 
-        // 1. 列边界 8px 调宽热区优先级最高，防止拖拽边界时误触发相邻列排序或过滤。
         for cell in &layout.cells {
             if let Some(rr) = cell.resize_rect {
                 let clipped = rr.intersect(&desc.rect);
@@ -797,7 +666,6 @@ impl ColumnHeaderBarState {
             }
         }
 
-        // 2. 列尾 `⌄` 下拉过滤子热区次之。
         for cell in &layout.cells {
             if let Some(fr) = cell.filter_rect {
                 let clipped = fr.intersect(&desc.rect);
@@ -807,7 +675,6 @@ impl ColumnHeaderBarState {
             }
         }
 
-        // 3. 最后命中列头主体。
         for cell in &layout.cells {
             let clipped = cell.cell_rect.intersect(&desc.rect);
             if !clipped.is_empty() && clipped.contains_point(point) {
@@ -818,7 +685,6 @@ impl ColumnHeaderBarState {
         None
     }
 
-    /// 查询指针位于 `point` 时表头应呈现的光标形态。
     #[must_use]
     pub fn cursor_at(&self, desc: &ColumnHeaderBarDesc, point: Vec2) -> CursorKind {
         if self.active_resize.is_some() {
@@ -838,10 +704,6 @@ impl ColumnHeaderBarState {
         }
     }
 
-    /// 统一处理指针事件（`Down/Move/DragStart/Drag/Up/DoubleClick/CaptureLost`）。
-    ///
-    /// 严格守卫热区正交优先级：`右边缘 8px 调宽 > 列尾 ⌄ 过滤 > 列主体 4dp 水平拖拽换序 > 未超阈值点击触发 sortable`。
-    /// 返回 `true` 表示事件被表头控件消费或引起了交互状态变化。
     pub fn handle_pointer_event(
         &mut self,
         desc: &ColumnHeaderBarDesc,
@@ -1061,9 +923,6 @@ impl ColumnHeaderBarState {
         }
     }
 
-    /// 响应内置键盘重排命令（`REORDER_MOVE_{UP,DOWN,TOP,BOTTOM}` 水平映射为左/右/首/尾）。
-    ///
-    /// 每次按键原子提交、置脏标（若绑定 `PersistKey`）并保持 `focused_column` 跟随被移动列。
     pub fn handle_reorder_command(&mut self, desc: &ColumnHeaderBarDesc, command_id: &str) -> bool {
         if !desc.allow_column_reorder || desc.columns.len() < 2 {
             return false;
@@ -1078,8 +937,6 @@ impl ColumnHeaderBarState {
         self.reorder_focused_column(desc, direction)
     }
 
-    /// 处理列头键盘事件：`Esc` 回滚拖拽预览态（零脏标），`Ctrl+Shift+方向/Home/End` 触发水平键盘换序。
-    // shortcut-gate: allow: 兼容直接按键调用，主路径已通过 handle_reorder_command 收编至 CommandId
     pub fn handle_key_event(&mut self, desc: &ColumnHeaderBarDesc, chord: &KeyChord) -> bool {
         if chord.key == KeyName::Named("Escape")
             && !chord.ctrl
@@ -1283,9 +1140,6 @@ impl ColumnHeaderBarState {
     }
 }
 
-/// 发射表头控件的外框、列悬停高亮、1px 竖分隔线、独立排序矢量箭头、列尾 `⌄` 过滤按钮与子热区。
-///
-/// 不包含列标题字形，供 `unbound-app` 在独立 GPU 裁剪作用域内分别合成背景与文本层。
 #[must_use]
 pub fn emit_column_header_bar_chrome(
     node: u64,
@@ -1326,7 +1180,6 @@ pub fn emit_column_header_bar_chrome(
         );
         let resizing_this = active_resize_col == Some(cell.index);
 
-        // 1. 列单元格悬停/按压底板
         let cell_bg = if control.disabled {
             Token::NONE
         } else if cell_pressed {
@@ -1340,7 +1193,6 @@ pub fn emit_column_header_bar_chrome(
             primitives.push(surface(cell.cell_rect, 4.0, cell_bg, z));
         }
 
-        // 2. 独立排序箭头槽位（未排序 `Sort`、升序 `SortAsc`、降序 `SortDesc`，三态同为单图元守住 Stable Shape 且静息方向明确）
         if let Some(arrow_rect) = cell.sort_arrow_rect {
             let col_key = column_header_sub_node(node, ColumnHeaderHitKind::Column(cell.index));
             let col_sort_dir = desc
@@ -1413,7 +1265,6 @@ pub fn emit_column_header_bar_chrome(
             );
         }
 
-        // 3. 列尾 `⌄` 下拉过滤子热区（悬停该列、点击按压或已激活过滤时显示，动效严格封顶 M1）
         if let Some(fr) = cell.filter_rect {
             let show_filter = col.filter_active
                 || cell_hovered
@@ -1469,7 +1320,6 @@ pub fn emit_column_header_bar_chrome(
             }
         }
 
-        // 4. 列间 1px 竖分隔线（静息态为居中短细线；拖拽中或悬停边界时拉长并强化对比度）
         if desc.show_dividers {
             let divider_color = if control.disabled {
                 Token::DIVIDER
@@ -1506,7 +1356,6 @@ pub fn emit_column_header_bar_chrome(
         }
     }
 
-    // 4.5 列头水平拖拽 Preview 态：渲染 2px Token::PRIMARY 垂直插入指示线（静态默认零侵入）
     if !control.disabled
         && desc.allow_column_reorder
         && state.is_reordering()
@@ -1535,7 +1384,6 @@ pub fn emit_column_header_bar_chrome(
         }
     }
 
-    // 5. 表头底部 1px 横向分隔线
     if desc.rect.size.x > 0.0 && desc.rect.size.y > 0.0 {
         let bottom_line = Rect::new(
             desc.rect.origin.x,
@@ -1572,7 +1420,6 @@ pub fn emit_column_header_bar_chrome(
         for cell in &layout.cells {
             let col = &desc.columns[cell.index];
 
-            // 列头主体子热区
             let clipped_cell = cell.cell_rect.intersect(&desc.rect);
             if !clipped_cell.is_empty() {
                 let col_key = column_header_sub_node(node, ColumnHeaderHitKind::Column(cell.index));
@@ -1596,7 +1443,6 @@ pub fn emit_column_header_bar_chrome(
                 }
             }
 
-            // 列尾 `⌄` 下拉过滤子热区
             if let Some(fr) = cell.filter_rect {
                 let clipped_filter = fr.intersect(&desc.rect);
                 if !clipped_filter.is_empty() {
@@ -1617,7 +1463,6 @@ pub fn emit_column_header_bar_chrome(
                 }
             }
 
-            // 列右边界 8px 调宽热区（最高层级 z+3 与 ResizeEastWest 光标）
             if let Some(rr) = cell.resize_rect {
                 let clipped_resize = rr.intersect(&desc.rect);
                 if !clipped_resize.is_empty() {
@@ -1642,7 +1487,6 @@ pub fn emit_column_header_bar_chrome(
     out
 }
 
-/// 发射表头列标题字形层。
 #[must_use]
 pub fn emit_column_header_bar_text_layer(
     glyphs: &[GlyphQuad],
@@ -1664,7 +1508,6 @@ pub fn emit_column_header_bar_text_layer(
     }
 }
 
-/// 一次性发射完整表头控件（外框、分隔线、矢量箭头、子热区与标题字形）。
 #[must_use]
 pub fn emit_column_header_bar(
     node: u64,
@@ -1776,11 +1619,9 @@ mod tests {
         assert!((layout.content_width - 450.0).abs() < 0.01);
         assert!((layout.scroll_x - 24.0).abs() < 0.01);
 
-        // 第 0 列受 scroll_x=24 平移
         let c0 = layout.cells[0];
         assert!((c0.cell_rect.origin.x - (-24.0)).abs() < 0.01);
         assert!((c0.cell_rect.size.x - 200.0).abs() < 0.01);
-        // 1px 竖分隔线位于列右边缘，静息态为居中短细线（高度约占表头高度 40%–44%）
         assert!((c0.divider_rect.size.x - 1.0).abs() < 0.01);
         assert!((c0.divider_rect.origin.x - 175.0).abs() < 0.01);
         assert!((c0.divider_rect.origin.y - 8.96).abs() < 0.01);
@@ -1790,15 +1631,12 @@ mod tests {
             (0.40..=0.44).contains(&divider_ratio),
             "expected rest divider height ratio in 0.40..=0.44, got {divider_ratio}"
         );
-        // 8px 调宽热区以列右边缘 176.0 为中心
         let r0 = c0.resize_rect.expect("column 0 resize handle");
         assert!((r0.size.x - 8.0).abs() < 0.01);
         assert!((r0.origin.x - 172.0).abs() < 0.01);
-        // 所有可排序列恒定分配排序双箭头槽位以守住 Stable Shape
         assert!(c0.sort_arrow_rect.is_some());
         assert!(c0.filter_rect.is_some());
         assert!(layout.cells[1].sort_arrow_rect.is_some());
-        // 不可排序列（sortable=false）不生成排序箭头
         let mut unsortable = sample_desc();
         unsortable.columns[1].sortable = false;
         let unsortable_layout = compute_column_header_layout(&unsortable);
@@ -1811,7 +1649,6 @@ mod tests {
         let desc = sample_desc();
         let state = ColumnHeaderBarState::new();
 
-        // 列 0 右边界 x=200，8px 热区覆盖 [196, 204]
         assert_eq!(
             state.hit_test(&desc, Vec2::new(199.0, 16.0)),
             Some(ColumnHeaderHitKind::ResizeHandle(0))
@@ -1821,7 +1658,6 @@ mod tests {
             CursorKind::ResizeEastWest
         );
 
-        // 列 0 过滤按钮位于 [178, 198]，避开 resize 热区取 185.0
         assert_eq!(
             state.hit_test(&desc, Vec2::new(185.0, 16.0)),
             Some(ColumnHeaderHitKind::FilterButton(0))
@@ -1831,13 +1667,11 @@ mod tests {
             CursorKind::Pointer
         );
 
-        // 列 0 主体
         assert_eq!(
             state.hit_test(&desc, Vec2::new(60.0, 16.0)),
             Some(ColumnHeaderHitKind::Column(0))
         );
 
-        // 超出表头矩形返回 None
         assert_eq!(state.hit_test(&desc, Vec2::new(60.0, 40.0)), None);
     }
 
@@ -1859,7 +1693,6 @@ mod tests {
         assert!(state.is_resizing());
         assert_eq!(state.resizing_column(), Some(0));
 
-        // 向右拖拽 +40px -> 240.0
         assert!(state.handle_pointer_event(
             &desc,
             PointerEvent::Drag {
@@ -1869,7 +1702,6 @@ mod tests {
             },
             1_060,
         ));
-        // 向左极限拖拽 -300px -> 夹紧到 min_width=80.0
         assert!(state.handle_pointer_event(
             &desc,
             PointerEvent::Drag {
@@ -1934,7 +1766,6 @@ mod tests {
         let desc = sample_desc();
         let mut state = ColumnHeaderBarState::new();
 
-        // 点击列 1 末尾过滤子热区（列 1 占 [200, 350]，过滤按钮 [328, 348]）
         let filter_pt = Vec2::new(335.0, 16.0);
         assert!(state.handle_pointer_event(
             &desc,
@@ -1964,7 +1795,6 @@ mod tests {
             }]
         );
 
-        // 点击列 2 主体触发排序事件
         let col_pt = Vec2::new(380.0, 16.0);
         assert!(state.handle_pointer_event(
             &desc,
@@ -1999,7 +1829,6 @@ mod tests {
 
         let out = emit_column_header_bar(10, &desc, &state, ControlState::default(), &[]);
 
-        // 应包含 3 个列主热区 + 3 个过滤子热区 + 3 个调宽热区 = 9 个 sub_hits
         assert_eq!(out.sub_hits.len(), 9);
         assert!(out.sub_hits.iter().any(|h| h.node
             == column_header_sub_node(10, ColumnHeaderHitKind::ResizeHandle(0))
@@ -2008,7 +1837,6 @@ mod tests {
             == column_header_sub_node(10, ColumnHeaderHitKind::FilterButton(1))
             && h.cursor == Some(CursorKind::Pointer)));
 
-        // 列 0 升序发射 `FluentIcon::SortAsc`、未排序列发射 `FluentIcon::Sort` + 悬停列 1 过滤 `⌄` = 4 条延迟图标指令
         assert_eq!(out.icons.len(), 4);
         assert_eq!(out.icons[0].source, IconSource::fluent(FluentIcon::SortAsc));
         assert_eq!(out.icons[1].source, IconSource::fluent(FluentIcon::Sort));
@@ -2018,7 +1846,6 @@ mod tests {
         );
         assert_eq!(out.icons[3].source, IconSource::fluent(FluentIcon::Sort));
 
-        // 3 条 1px 竖分隔线 + 1 条底部分隔线 = 4 个 Border 子元素
         let border_count = out
             .primitives
             .iter()
@@ -2054,7 +1881,6 @@ mod tests {
         let desc = sample_desc().with_persist_key("table/files/columns");
         let mut state = ColumnHeaderBarState::new();
 
-        // 1. 右边缘 8px 优先触发调宽，不进入列换序
         assert!(state.handle_pointer_event(
             &desc,
             PointerEvent::Down {
@@ -2090,7 +1916,6 @@ mod tests {
         assert!(!state.is_persisted_reorder_dirty());
         let _ = state.drain_events();
 
-        // 2. 列尾过滤按钮优先触发过滤，不进入列换序
         let filter_pt = Vec2::new(335.0, 16.0);
         assert!(state.handle_pointer_event(
             &desc,
@@ -2120,7 +1945,6 @@ mod tests {
             }]
         );
 
-        // 3. 列主体未超 4dp 阈值点击触发 sortable 排序，不置列序脏标
         assert!(state.handle_pointer_event(
             &desc,
             PointerEvent::Down {
@@ -2156,7 +1980,6 @@ mod tests {
         );
         assert!(!state.is_persisted_reorder_dirty());
 
-        // 4. 列主体超 4dp 水平拖拽进入 Preview（渲染 2px Token::PRIMARY 指示线、零脏标），松手提交换序
         assert!(state.handle_pointer_event(
             &desc,
             PointerEvent::Down {
@@ -2213,20 +2036,17 @@ mod tests {
         let mut state = ColumnHeaderBarState::new();
         state.set_focused_column(Some(2));
 
-        // 键盘 REORDER_MOVE_UP（左移一位）并保持焦点跟随列 2
         assert!(state.handle_reorder_command(&desc, builtin_commands::REORDER_MOVE_UP));
         assert_eq!(state.projected_column_indices(&desc), vec![0, 2, 1]);
         assert_eq!(state.focused_column(), Some(2));
         assert!(state.take_persisted_reorder_dirty());
         assert_eq!(state.persisted_reorder_revision(), 1);
 
-        // 键盘 REORDER_MOVE_TOP（移至首列）
         assert!(state.handle_reorder_command(&desc, builtin_commands::REORDER_MOVE_TOP));
         assert_eq!(state.projected_column_indices(&desc), vec![2, 0, 1]);
         assert_eq!(state.focused_column(), Some(2));
         assert!(state.take_persisted_reorder_dirty());
 
-        // 拖拽中按 Esc 立即回滚预览态且绝不置脏标
         assert!(state.handle_pointer_event(
             &desc,
             PointerEvent::Down {
@@ -2253,7 +2073,6 @@ mod tests {
         assert!(!state.is_persisted_reorder_dirty());
         assert_eq!(state.projected_column_indices(&desc), vec![2, 0, 1]);
 
-        // 导出快照 -> 新状态水合（零脏标）-> 源码新增/移除列无损调和
         let exported = state.export_reorder_layout(&desc).expect("exported layout");
         let mut restored = ColumnHeaderBarState::new();
         assert!(restored.hydrate_reorder_layout(&exported));
@@ -2261,7 +2080,6 @@ mod tests {
         assert_eq!(restored.persisted_reorder_revision(), 0);
         assert_eq!(restored.projected_column_indices(&desc), vec![2, 0, 1]);
 
-        // 新增列自动追加末尾，旧列卸载后仍保留在导出快照中
         let upgraded = ColumnHeaderBarDesc::new(
             Rect::new(0.0, 0.0, 480.0, COLUMN_HEADER_BAR_HEIGHT),
             vec![
@@ -2307,7 +2125,6 @@ mod tests {
         let mut hover_col1 = ColumnHeaderBarState::new();
         hover_col1.hovered_hit = Some(ColumnHeaderHitKind::Column(1));
 
-        // 1. 未排序静息态：所有 3 个可排序列均恒定发射 FluentIcon::Sort，且 opacity == 0.0 透明占位
         let out_unsorted = emit_column_header_bar(
             node,
             &unsorted_desc,
@@ -2343,7 +2160,6 @@ mod tests {
             ));
         }
 
-        // 2. 未排序列悬停：克制淡入 TEXT_SECONDARY (opacity=0.48)，且过滤按钮严格封顶 M1
         let out_hover = emit_column_header_bar(
             node,
             &unsorted_desc,
@@ -2370,7 +2186,6 @@ mod tests {
         let filter_binding = filter_icon.motion_slot.expect("filter M1 binding");
         assert_eq!(filter_binding.max_tier(), IconMotionTier::M1);
 
-        // 3. 已排序列：常驻高亮 TEXT_PRIMARY，升序 SortAsc 与降序 SortDesc 稳态明确区分，点击切换走 Movement StateMorph (SortArrows + SpatialExpressive)
         let out_asc =
             emit_column_header_bar(node, &asc_desc, &idle_state, ControlState::default(), &[]);
         let out_desc =
@@ -2407,7 +2222,6 @@ mod tests {
             }
         ));
 
-        // 4. 禁用态：全部槽位降为 M0 静默
         let out_disabled = emit_column_header_bar(
             node,
             &asc_desc,
@@ -2422,7 +2236,6 @@ mod tests {
             assert!(cmd.motion_slot.expect("disabled binding").slot.is_silent());
         }
 
-        // 5. 未排序 / 升序 / 降序解析后图元数与载荷数严格恒定（Stable Shape）
         let mut atlas = IconAtlas::new();
         let mut resolved_shapes = Vec::new();
         for mut out in [out_unsorted, out_asc, out_desc] {
@@ -2450,7 +2263,6 @@ mod tests {
                 .collect()
         }
 
-        // 1. 静息态：居中短细线（高度 14.08px，top 8.96px）且使用 Token::DIVIDER
         let idle_state = ColumnHeaderBarState::new();
         let idle_out = emit_column_header_bar(10, &desc, &idle_state, ControlState::default(), &[]);
         let idle_divs = vertical_dividers(&idle_out);
@@ -2459,7 +2271,6 @@ mod tests {
         assert!((idle_divs[0].size[1] - 14.08).abs() < 0.01);
         assert_eq!(idle_divs[0].fill_token_or_uv as u16, Token::DIVIDER.raw());
 
-        // 2. 悬停列 0 调宽热区：列 0 竖线拉长至 24.0px（top 4.0px）并使用 Token::OUTLINE_STRONG，邻列保持静息短线
         let mut hover_state = ColumnHeaderBarState::new();
         hover_state.hovered_hit = Some(ColumnHeaderHitKind::ResizeHandle(0));
         let hover_out =
@@ -2476,7 +2287,6 @@ mod tests {
         assert!((hover_divs[1].size[1] - 14.08).abs() < 0.01);
         assert_eq!(hover_divs[1].fill_token_or_uv as u16, Token::DIVIDER.raw());
 
-        // 3. 拖拽列 0 边界调宽：列 0 竖线保持拉长 24.0px 并强化为 Token::PRIMARY
         let mut drag_state = ColumnHeaderBarState::new();
         assert!(drag_state.handle_pointer_event(
             &desc,
@@ -2496,7 +2306,6 @@ mod tests {
         assert!((drag_divs[0].size[1] - 24.0).abs() < 0.01);
         assert_eq!(drag_divs[0].fill_token_or_uv as u16, Token::PRIMARY.raw());
 
-        // 4. 静息 / 悬停边界 / 拖拽边界三态图元数量严格恒定
         assert_eq!(idle_out.primitives.len(), hover_out.primitives.len());
         assert_eq!(idle_out.primitives.len(), drag_out.primitives.len());
     }
@@ -2505,7 +2314,6 @@ mod tests {
     fn derive_skeleton_trims_leading_columns_by_scroll_x() {
         use crate::skeleton::{SkeletonDerivable, SkeletonPreset, SkeletonViewport};
         let mut desc = sample_desc();
-        // sample_desc columns have widths: col0=200, col1=150, col2=100
         desc.scroll_x = 120.0;
         let SkeletonPreset::Table { columns, .. } =
             desc.derive_skeleton(SkeletonViewport::new(800.0, 400.0))
@@ -2519,7 +2327,6 @@ mod tests {
         );
         assert!((columns[1].width - 150.0).abs() < 0.01);
 
-        // Scroll past first column completely (200 + 50 into second column)
         desc.scroll_x = 250.0;
         let SkeletonPreset::Table { columns: cols2, .. } =
             desc.derive_skeleton(SkeletonViewport::new(800.0, 400.0))

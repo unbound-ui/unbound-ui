@@ -1,8 +1,3 @@
-//! 子树级记忆化（`ViewBuilder::memo`）集成测试。
-//!
-//! 覆盖缓存命中/世代失效、消失节点回收安全、`use_state` 状态保活、悬停/焦点交互失效、
-//! ADR-0066 声明序保持、嵌套 `memo` 复用、非纯浮层回退与匿名（`key == 0`）节点自动键提升。
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -88,7 +83,6 @@ fn memo_hits_on_unchanged_generation_and_misses_on_generation_bump() {
     };
     let mut runtime = AppRuntime::new(app, Vec2::new(600.0, 400.0));
 
-    // 首帧（force = true）：未命中并执行 build
     let _ = runtime.frame(0.016);
     assert_eq!(builds.load(Ordering::Relaxed), 1);
     assert_eq!(last_hit.load(Ordering::Relaxed), 0);
@@ -98,7 +92,6 @@ fn memo_hits_on_unchanged_generation_and_misses_on_generation_bump() {
     assert_eq!(stats1.cached_entries, 1);
     assert!(find_node_rect(runtime.world(), 102).is_some());
 
-    // 第 2 帧：世代未变 -> 命中缓存，不调用 build 闭包
     runtime.invalidate_paint();
     let _ = runtime.frame(0.016);
     assert_eq!(builds.load(Ordering::Relaxed), 1);
@@ -109,7 +102,6 @@ fn memo_hits_on_unchanged_generation_and_misses_on_generation_bump() {
     assert_eq!(stats2.misses_last_frame, 0);
     assert!(find_node_rect(runtime.world(), 102).is_some());
 
-    // 第 3 帧：推进世代号 -> 失效并重建
     runtime.state_mut().generation = 2;
     runtime.invalidate_paint();
     let _ = runtime.frame(0.016);
@@ -119,7 +111,6 @@ fn memo_hits_on_unchanged_generation_and_misses_on_generation_bump() {
     assert_eq!(stats3.misses, 2);
     assert_eq!(stats3.misses_last_frame, 1);
 
-    // 第 4 帧：新世代保持不变 -> 再次命中
     runtime.invalidate_paint();
     let _ = runtime.frame(0.016);
     assert_eq!(builds.load(Ordering::Relaxed), 2);
@@ -141,7 +132,6 @@ fn memo_vanished_node_safety_and_unmount_eviction() {
     assert!(find_node_rect(runtime.world(), 11).is_some());
     assert!(find_node_rect(runtime.world(), 102).is_some());
 
-    // 外部兄弟节点卸载，触发消失节点回收路径；记忆化子树必须完好存活
     runtime.state_mut().show_outside_sibling = false;
     runtime.invalidate_paint();
     let _ = runtime.frame(0.016);
@@ -151,7 +141,6 @@ fn memo_vanished_node_safety_and_unmount_eviction() {
     assert!(find_node_rect(runtime.world(), 101).is_some());
     assert!(find_node_rect(runtime.world(), 102).is_some());
 
-    // 父级停止调用 memo -> 节点应被回收且缓存条目在帧末淘汰
     runtime.state_mut().show_memo = false;
     runtime.invalidate_paint();
     let _ = runtime.frame(0.016);
@@ -227,13 +216,11 @@ fn memo_preserves_use_state_without_unmount_lifecycle() {
     };
     let mut runtime = AppRuntime::new(app, Vec2::new(600.0, 400.0));
 
-    // 第 1 帧初始化状态为 77
     let _ = runtime.frame(0.016);
     assert_eq!(builds.load(Ordering::Relaxed), 1);
     assert_eq!(observed_value.load(Ordering::Relaxed), 77);
     assert_eq!(unmounted_state_count.load(Ordering::Relaxed), 0);
 
-    // 连续两帧命中缓存：状态键必须通过 retain_key 保活，绝不触发 Unmounted
     for _ in 0..2 {
         runtime.invalidate_paint();
         let _ = runtime.frame(0.016);
@@ -241,7 +228,6 @@ fn memo_preserves_use_state_without_unmount_lifecycle() {
     assert_eq!(builds.load(Ordering::Relaxed), 1);
     assert_eq!(unmounted_state_count.load(Ordering::Relaxed), 0);
 
-    // 第 4 帧推进世代触发重建：原状态值 77 仍应完好无损
     observed_value.store(0, Ordering::Relaxed);
     *runtime.state_mut() = 2;
     runtime.invalidate_paint();
@@ -264,13 +250,11 @@ fn memo_invalidates_on_hover_and_focus_inside_subtree() {
     let _ = runtime.frame(0.016);
     assert_eq!(builds.load(Ordering::Relaxed), 1);
 
-    // 稳态命中
     runtime.invalidate_paint();
     let _ = runtime.frame(0.016);
     assert_eq!(builds.load(Ordering::Relaxed), 1);
     assert_eq!(last_hit.load(Ordering::Relaxed), 1);
 
-    // 指针移入记忆化子树内的按钮：交互指纹变化，必须失效重建
     let btn_rect = find_node_rect(runtime.world(), 102).expect("memo button must have layout rect");
     let center = Vec2::new(
         btn_rect.origin.x + btn_rect.size.x * 0.5,
@@ -281,18 +265,15 @@ fn memo_invalidates_on_hover_and_focus_inside_subtree() {
     assert_eq!(builds.load(Ordering::Relaxed), 2);
     assert_eq!(last_hit.load(Ordering::Relaxed), 0);
 
-    // 指针移出记忆化子树：离开交互态也必须重建一次以恢复常态
     let _ = runtime.pointer_move(Vec2::new(580.0, 380.0));
     let _ = runtime.frame(0.016);
     assert_eq!(builds.load(Ordering::Relaxed), 3);
 
-    // 恢复稳态后再次命中缓存
     runtime.invalidate_paint();
     let _ = runtime.frame(0.016);
     assert_eq!(builds.load(Ordering::Relaxed), 3);
     assert_eq!(last_hit.load(Ordering::Relaxed), 1);
 
-    // 键盘焦点进入记忆化子树：必须失效重建
     runtime.focus_node(Some(102));
     let _ = runtime.frame(0.016);
     assert_eq!(builds.load(Ordering::Relaxed), 4);
@@ -343,14 +324,12 @@ fn memo_preserves_adr0066_child_declaration_order() {
         Vec2::new(600.0, 400.0),
     );
 
-    // 第 1 帧：[A, memo(B), C]
     let _ = runtime.frame(0.016);
     let a1 = find_node_rect(runtime.world(), 31).expect("A exists");
     let b1 = find_node_rect(runtime.world(), 32).expect("B exists");
     let c1 = find_node_rect(runtime.world(), 33).expect("C exists");
     assert!(a1.origin.y < b1.origin.y && b1.origin.y < c1.origin.y);
 
-    // 第 2 帧：隐藏 A，memo(B) 命中，顺序为 [B, C]
     *runtime.state_mut() = false;
     runtime.invalidate_paint();
     let _ = runtime.frame(0.016);
@@ -359,7 +338,6 @@ fn memo_preserves_adr0066_child_declaration_order() {
     let c2 = find_node_rect(runtime.world(), 33).expect("C exists");
     assert!(b2.origin.y < c2.origin.y);
 
-    // 第 3 帧：重新显示 A，memo(B) 仍命中，ADR-0066 必须恢复 [A, B, C] 声明序
     *runtime.state_mut() = true;
     runtime.invalidate_paint();
     let _ = runtime.frame(0.016);
@@ -430,20 +408,17 @@ fn memo_nested_outer_and_inner_reuse() {
         Vec2::new(600.0, 400.0),
     );
 
-    // 第 1 帧：外层与内层均重建
     let _ = runtime.frame(0.016);
     assert_eq!(outer_builds.load(Ordering::Relaxed), 1);
     assert_eq!(inner_builds.load(Ordering::Relaxed), 1);
     assert_eq!(runtime.memo_stats().cached_entries, 2);
 
-    // 第 2 帧：外层直接命中，同时保活内层缓存条目不被淘汰
     runtime.invalidate_paint();
     let _ = runtime.frame(0.016);
     assert_eq!(outer_builds.load(Ordering::Relaxed), 1);
     assert_eq!(inner_builds.load(Ordering::Relaxed), 1);
     assert_eq!(runtime.memo_stats().cached_entries, 2);
 
-    // 第 3 帧：仅外层世代递增 -> 外层重建，内层直接命中缓存
     runtime.state_mut().outer_gen = 2;
     runtime.invalidate_paint();
     let _ = runtime.frame(0.016);
@@ -451,7 +426,6 @@ fn memo_nested_outer_and_inner_reuse() {
     assert_eq!(inner_builds.load(Ordering::Relaxed), 1);
     assert!(find_node_rect(runtime.world(), 411).is_some());
 
-    // 第 4 帧：外层与内层均保持不变 -> 外层再次命中
     runtime.invalidate_paint();
     let _ = runtime.frame(0.016);
     assert_eq!(outer_builds.load(Ordering::Relaxed), 2);
@@ -512,7 +486,6 @@ fn memo_bails_out_safely_on_impure_overlay_mutation() {
     assert_eq!(stats1.bails, 1);
     assert_eq!(stats1.cached_entries, 0);
 
-    // 下一帧不能命中不完整缓存，必须安全重建并再次计入 bail
     runtime.invalidate_paint();
     let _ = runtime.frame(0.016);
     assert_eq!(builds.load(Ordering::Relaxed), 2);
@@ -566,7 +539,6 @@ fn memo_auto_keys_ephemeral_zero_key_nodes() {
     let world_nodes_frame1 = runtime.world().len();
     assert!(world_nodes_frame1 >= 3);
 
-    // 连续两帧命中缓存：原 key == 0 节点已被提升为确定性非零键，不会被 ephemeral_nodes 清理
     for _ in 0..2 {
         runtime.invalidate_paint();
         let _ = runtime.frame(0.016);
@@ -591,22 +563,18 @@ fn memo_invalidates_on_date_time_format_settings_and_system_refresh() {
     };
     let mut runtime = AppRuntime::new(app, Vec2::new(600.0, 400.0));
 
-    // 先固定为已知系统快照，避免依赖宿主操作系统区域配置。
     let initial_sys = SystemDateTimeFormat::from_locale(Locale::EnUs);
     let _ = runtime.set_system_date_time_format(initial_sys);
 
-    // 第 1 帧：首帧构建。
     let _ = runtime.frame(0.016);
     assert_eq!(builds.load(Ordering::Relaxed), 1);
     assert_eq!(last_hit.load(Ordering::Relaxed), 0);
 
-    // 第 2 帧：日期时间格式未变更 -> O(1) 命中缓存。
     runtime.invalidate_paint();
     let _ = runtime.frame(0.016);
     assert_eq!(builds.load(Ordering::Relaxed), 1);
     assert_eq!(last_hit.load(Ordering::Relaxed), 1);
 
-    // 第 3 帧：修改用户日期时间四维设置 -> MemoContextStamp 指纹变化并自动失效重建。
     let custom_settings = DateTimeFormatSettings {
         region_policy: DateTimeRegionPolicy::FollowSystem,
         date_format: DateFormatPreference::Iso8601,
@@ -619,13 +587,11 @@ fn memo_invalidates_on_date_time_format_settings_and_system_refresh() {
     assert_eq!(builds.load(Ordering::Relaxed), 2);
     assert_eq!(last_hit.load(Ordering::Relaxed), 0);
 
-    // 第 4 帧：再次稳态重绘 -> 命中新指纹缓存。
     runtime.invalidate_paint();
     let _ = runtime.frame(0.016);
     assert_eq!(builds.load(Ordering::Relaxed), 2);
     assert_eq!(last_hit.load(Ordering::Relaxed), 1);
 
-    // 第 5 帧：模拟操作系统 "intl" 热刷新（切换至德语系统快照）-> 自动触发失效重建。
     let de_sys = SystemDateTimeFormat::from_locale(Locale::DeDe);
     let dirty_refresh = runtime.set_system_date_time_format(de_sys.clone());
     assert_ne!(dirty_refresh, DirtyFlags::NONE);
@@ -633,7 +599,6 @@ fn memo_invalidates_on_date_time_format_settings_and_system_refresh() {
     assert_eq!(builds.load(Ordering::Relaxed), 3);
     assert_eq!(last_hit.load(Ordering::Relaxed), 0);
 
-    // 第 6 帧：重复写入相同系统快照 -> 返回 DirtyFlags::NONE 且稳态帧继续命中缓存。
     assert_eq!(
         runtime.set_system_date_time_format(de_sys),
         DirtyFlags::NONE

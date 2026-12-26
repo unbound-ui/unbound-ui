@@ -1,5 +1,3 @@
-//! 性能诊断中心单元测试：快照消费、扩展槽、纯内存实验开关、空态/高负载态与 7 语种词典校验。
-
 use unbound_app::performance::{TelemetryConsumer, TelemetryConsumers};
 use unbound_i18n::Locale;
 use unbound_widgets::performance_monitor::telemetry_types::{
@@ -109,7 +107,6 @@ fn snapshot_consumption_computes_compliance_and_ledgers() {
     assert!((summary.compliance_percent.unwrap_or(0.0) - 66.666_67).abs() < 0.01);
     assert_eq!(summary.ram_working_set_bytes, Some(256 * 1024 * 1024));
     assert_eq!(summary.ram_framework_tracked_bytes, Some(3072));
-    // 驱动预算不可用时严禁伪造或透出未验证 usage_bytes。
     assert_eq!(summary.vram_usage_bytes, None);
 }
 
@@ -198,13 +195,11 @@ fn experiment_flags_toggle_and_reset_purely_in_memory() {
     assert!(apply_performance_center_event(&mut state, &ev.unwrap()));
     assert_eq!(state.experiment_flag_enabled("exp.a"), Some(true));
 
-    // 切换未注册 ID 不会改变状态。
     assert!(!apply_performance_center_event(
         &mut state,
         &PerformanceCenterEvent::ToggleExperimentFlag("exp.unknown".to_owned())
     ));
 
-    // 重置恢复默认值。
     let reset_ev = PerformanceCenterActionDecoder::decode_key(PERF_CENTER_RESET_FLAGS_KEY, &state);
     assert_eq!(reset_ev, Some(PerformanceCenterEvent::ResetExperimentFlags));
     assert!(apply_performance_center_event(
@@ -293,7 +288,6 @@ fn modified_flags_and_checkup_in_progress_and_incident_controls_work() {
     assert_eq!(state.modified_experiment_flag_count(), 0);
     assert!(!state.checkup_in_progress);
 
-    // 稳定 flag_id 哈希键与下标无关。
     let key_beta = PerformanceCenterActionDecoder::experiment_flag_id_key("exp.beta");
     let decoded_beta = PerformanceCenterActionDecoder::decode_key(key_beta, &state);
     assert_eq!(
@@ -309,7 +303,6 @@ fn modified_flags_and_checkup_in_progress_and_incident_controls_work() {
     assert!(state.has_modified_experiment_flags());
     assert_eq!(state.modified_experiment_flag_count(), 1);
 
-    // 体检请求置位 checkup_in_progress。
     assert!(apply_performance_center_event(
         &mut state,
         &PerformanceCenterEvent::TriggerCheckup
@@ -317,7 +310,6 @@ fn modified_flags_and_checkup_in_progress_and_incident_controls_work() {
     assert!(state.checkup_in_progress);
     assert_eq!(state.checkup_request_count, 1);
 
-    // 卡顿列表展开/收起与严重度筛选键。
     let toggle_ev =
         PerformanceCenterActionDecoder::decode_key(PERF_CENTER_TOGGLE_INCIDENTS_KEY, &state);
     assert_eq!(
@@ -381,7 +373,6 @@ fn non_finite_metrics_are_sanitized_in_overview_summary_and_flag_collisions_retu
     assert!(summary.frame_ms.is_finite() && summary.frame_ms >= 0.0);
     assert!(summary.budget_ms.is_finite() && summary.budget_ms >= 0.1);
 
-    // 重复 ID 触发哈希冲突守卫时返回 None，避免误切换。
     let state = PerformanceCenterViewState::new().with_experiment_flags(vec![
         PerfExperimentFlag::new("dup_flag", "Flag A", false),
         PerfExperimentFlag::new("dup_flag", "Flag B", true),

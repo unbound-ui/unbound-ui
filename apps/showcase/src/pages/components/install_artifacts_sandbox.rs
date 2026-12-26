@@ -1,12 +1,4 @@
-//! Showcase `Components` 展厅的独立安装产物设置模拟沙箱（ADR-0089 §3 / ADR-0135）。
-//! lang-allow: bilingual install artifacts sandbox preview text
-//!
-//! 严格与真实设置中心及本机安装状态隔离：
-//! - 组件展厅舞台仅消费 `DemoCtx` 旋钮，按预设构造纯内存 [`InstallArtifactsState`] 预览，
-//!   绝不触碰 `GalleryState::settings_controller` 或拉起任何外部子进程；
-//! - 同时提供确定性内存 [`InstallArtifactsSandboxBackend`]，供 CLI `--install-artifacts-preview`
-//!   与单元测试离线演练 `Unavailable` / `PerUser` / Windows `PerMachine`（含 UAC 取消保留草稿）
-//!   / Linux `PerMachine` 只读态 / 含未知扩展产物五类场景。
+// lang-allow: bilingual install artifacts sandbox preview text
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -36,23 +28,16 @@ use unbound_widgets::{
 use crate::canvas::{AlignX, AlignY};
 use crate::pages::DemoCtx;
 
-/// 安装产物模拟沙箱预设（与真实运行时状态彻底隔离）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InstallArtifactsSandboxPreset {
-    /// 不可用隐藏态（模拟便携版、本地开发态或旧版不支持 `artifacts` 的卸载程序）。
     Unavailable,
-    /// `PerUser` 每用户作用域（零 UAC，即点即用；含正常、漂移、缺失与强制产物）。
     PerUser,
-    /// Windows `PerMachine` 每机器作用域（暂存草稿 + 单次 UAC 批量提交，可模拟 UAC 取消）。
     WindowsPerMachine,
-    /// Linux `PerMachine` 每机器作用域（无图形提权，只读状态 + 终端管理员命令提示）。
     LinuxPerMachine,
-    /// 含未来未知扩展产物（无已知 `builtin_i18n_key`，消费协议 `LocalizedText` 兜底）。
     UnknownExtensions,
 }
 
 impl InstallArtifactsSandboxPreset {
-    /// 将分段旋钮索引映射为安装产物沙箱预设。
     #[must_use]
     pub const fn from_segment(idx: usize) -> Self {
         match idx % 5 {
@@ -64,7 +49,6 @@ impl InstallArtifactsSandboxPreset {
         }
     }
 
-    /// 从 CLI 参数短名解析预设与可选“模拟 UAC 取消”标志。
     #[must_use]
     pub fn from_cli_slug(slug: &str) -> Option<(Self, bool)> {
         let normalized = slug.trim().to_ascii_lowercase().replace('_', "-");
@@ -87,7 +71,6 @@ impl InstallArtifactsSandboxPreset {
         }
     }
 
-    /// 返回该预设对应的协议查询响应（`Unavailable` 返回 `None`）。
     #[must_use]
     pub fn protocol_response(self) -> Option<ArtifactsQueryResponse> {
         match self {
@@ -317,7 +300,6 @@ impl InstallArtifactsSandboxPreset {
         }
     }
 
-    /// 构造完全隔离的纯内存 [`InstallArtifactsState`] 预览快照（不触碰真实运行时）。
     #[must_use]
     pub fn build_state(self, simulate_uac_cancel: bool) -> InstallArtifactsState {
         let mut state = InstallArtifactsState::default();
@@ -333,7 +315,6 @@ impl InstallArtifactsSandboxPreset {
         );
         state.readonly_command_hint = resp.readonly_command_hint;
         if matches!(self, Self::WindowsPerMachine) {
-            // 预置两条代表性暂存草稿，直观看见盾牌批量提交栏与草稿状态。
             state.stage_toggle("shortcut.start_menu", true);
             state.stage_repair("integration.file_associations");
             if simulate_uac_cancel {
@@ -345,7 +326,6 @@ impl InstallArtifactsSandboxPreset {
         state
     }
 
-    /// 返回当前沙箱预设的简短英文说明标签。
     #[must_use]
     pub const fn caption(self, simulate_uac_cancel: bool) -> &'static str {
         match self {
@@ -371,7 +351,6 @@ impl InstallArtifactsSandboxPreset {
     }
 }
 
-/// 100% 离线、纯内存的模拟 [`InstallArtifactsBackend`]（供 CLI 视觉预览与隔离测试使用）。
 #[derive(Debug)]
 pub struct InstallArtifactsSandboxBackend {
     snapshot: Mutex<Option<ArtifactsQueryResponse>>,
@@ -379,7 +358,6 @@ pub struct InstallArtifactsSandboxBackend {
 }
 
 impl InstallArtifactsSandboxBackend {
-    /// 按指定预设构造隔离的模拟后端。
     #[must_use]
     pub fn new(preset: InstallArtifactsSandboxPreset, simulate_uac_cancel: bool) -> Self {
         Self {
@@ -388,7 +366,6 @@ impl InstallArtifactsSandboxBackend {
         }
     }
 
-    /// 构造绑定此模拟后端的独立 [`InstallArtifactsSettingsBridge`]。
     #[must_use]
     pub fn into_bridge(self) -> InstallArtifactsSettingsBridge {
         let runtime = Arc::new(InstallArtifactsRuntime::with_backend(Arc::new(self), None));
@@ -484,9 +461,6 @@ impl InstallArtifactsBackend for InstallArtifactsSandboxBackend {
     }
 }
 
-/// 在 `Components -> SettingsCard` 展厅舞台中渲染完全隔离的安装产物模拟预览面板。
-///
-/// 每张卡片与状态条分别经 `ctx.canvas.widget_output` 独立提交，确保字形载荷索引重定位零错位。
 pub fn render_install_artifacts_sandbox(
     ctx: &mut DemoCtx<'_, '_>,
     id: WidgetCatalogId,
@@ -501,7 +475,6 @@ pub fn render_install_artifacts_sandbox(
     let start_x = stage.origin.x + ((stage.size.x - card_w) * 0.5).max(0.0);
     let mut cursor_y = stage.origin.y + 4.0;
 
-    // 1. 顶部作用域/隔离状态提示条。
     let header_h = 30.0;
     let header_r = Rect::new(start_x, cursor_y, card_w, header_h);
     let mut header_out = WidgetOutput::default();
@@ -537,7 +510,6 @@ pub fn render_install_artifacts_sandbox(
     ctx.canvas.widget_output(id, ctx.part(2), &header_out);
     cursor_y += header_h + 8.0;
 
-    // 2. 不可用态展示隐身说明卡；可用态展示最多 3 张单色图标 SettingsCard 模拟行。
     if !simulated.is_available() {
         let card_h = SETTINGS_CARD_MIN_HEIGHT.min((stage.max().y - cursor_y - 26.0).max(48.0));
         let card_r = Rect::new(start_x, cursor_y, card_w, card_h);
@@ -600,7 +572,6 @@ pub fn render_install_artifacts_sandbox(
             cursor_y += row_h + row_gap;
         }
 
-        // 3. 分作用域底部提示条（Windows PerMachine UAC 批量条 / Linux PerMachine 只读命令）。
         if simulated.uses_staged_batch_mode() {
             let bar_h = 22.0;
             let bar_r = Rect::new(start_x, cursor_y, card_w, bar_h);
@@ -651,7 +622,6 @@ pub fn render_install_artifacts_sandbox(
         }
     }
 
-    // 4. 底部隔离声明，明确与真实设置中心解耦。
     let cap_y = cursor_y.min((stage.max().y - 18.0).max(stage.origin.y));
     let cap_r = Rect::new(start_x, cap_y, card_w, 18.0);
     let mut cap_out = WidgetOutput::default();

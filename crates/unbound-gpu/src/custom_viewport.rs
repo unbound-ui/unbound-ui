@@ -1,8 +1,3 @@
-//! 离屏 3D 视口自定义渲染 Pass 管理器。
-//!
-//! 负责多实例离屏 3D 视口附件（颜色、可选 4x MSAA 解析、深度）的分配、
-//! MSAA 能力回退、按在飞帧代次对齐的挂起提升与延迟销毁、确定性升序 Pass 录制以及 RGBA8 回读。
-
 use std::collections::HashMap;
 
 use ash::vk;
@@ -18,10 +13,8 @@ use crate::device::{Gpu, GpuError, MemoryKind};
 use crate::frame::image_barrier;
 use crate::pipeline::{DEPTH_FORMAT, EXTERNAL_TEXTURE_SLOTS, ExternalTextureSlots, Pipelines};
 
-/// 3D 视口离屏颜色附件格式（与托管外部纹理及 `uber.frag` 的 `srgb_to_linear` 路径保持一致）。
 const VIEWPORT_COLOR_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 
-/// 按给定的颜色/深度帧缓冲采样能力掩码解析实际生效的 3D 视口 MSAA 级别（不支持 4x 时安全回退至 1x）。
 #[must_use]
 pub(crate) fn resolve_viewport_msaa_from_flags(
     color_counts: vk::SampleCountFlags,
@@ -41,7 +34,6 @@ pub(crate) fn resolve_viewport_msaa_from_flags(
     }
 }
 
-/// 按物理设备帧缓冲采样能力解析实际生效的 3D 视口 MSAA 级别（不支持 4x 时安全回退至 1x）。
 fn resolve_viewport_msaa(gpu: &Gpu, requested: ViewportMsaa) -> ViewportMsaa {
     let limits = gpu.properties.limits;
     resolve_viewport_msaa_from_flags(
@@ -51,10 +43,6 @@ fn resolve_viewport_msaa(gpu: &Gpu, requested: ViewportMsaa) -> ViewportMsaa {
     )
 }
 
-/// 创建单个 3D 视口离屏图像、设备本地显存与 2D 图像视图（中途失败自动回滚）。
-///
-/// # Safety
-/// 调用方须确保 `gpu` 持有有效的 Vulkan 逻辑设备句柄。
 unsafe fn create_viewport_image(
     gpu: &Gpu,
     width: u32,
@@ -144,29 +132,22 @@ unsafe fn create_viewport_image(
     }
 }
 
-/// 单个离屏 3D 视口持有的颜色、可选 4x MSAA 与深度附件集合。
 #[derive(Debug)]
 struct ViewportAttachments {
     width: u32,
     height: u32,
     sample_count: ViewportMsaa,
     depth_mode: ViewportDepthMode,
-    /// 1x 解析后颜色图像（供 UI Bindless 采样与 CPU 回读）。
     resolve_image: vk::Image,
     resolve_memory: vk::DeviceMemory,
     resolve_view: vk::ImageView,
     resolve_layout: vk::ImageLayout,
-    /// 可选 4x MSAA 颜色附件（仅 `ViewportMsaa::X4` 时分配）。
     msaa_color: Option<(vk::Image, vk::DeviceMemory, vk::ImageView)>,
-    /// 深度附件（采样数与 `sample_count` 一致）。
     depth_image: vk::Image,
     depth_memory: vk::DeviceMemory,
     depth_view: vk::ImageView,
-    /// 解析颜色目标实际显存字节数。
     resolve_bytes: u64,
-    /// 可选 4x MSAA 颜色附件实际显存字节数。
     msaa_bytes: u64,
-    /// 深度附件实际显存字节数。
     depth_bytes: u64,
 }
 
@@ -180,7 +161,6 @@ impl ViewportAttachments {
 }
 
 impl ViewportAttachments {
-    /// 分配指定尺寸、采样数与深度模式的离屏 3D 视口附件集合。
     fn new(
         gpu: &Gpu,
         width: u32,
@@ -232,7 +212,6 @@ impl ViewportAttachments {
                 height,
                 DEPTH_FORMAT,
                 sample_count.vk_sample_count(),
-                // ADR-0083 限定修订：内部 CustomViewport 深度附件在 MSAA 1x 下追加 TRANSFER_SRC 供 Inspect 截存。
                 if sample_count == ViewportMsaa::X1 {
                     vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
                         | vk::ImageUsageFlags::TRANSFER_SRC
@@ -275,10 +254,6 @@ impl ViewportAttachments {
         }
     }
 
-    /// 销毁全部视口附件图像、视图与显存。
-    ///
-    /// # Safety
-    /// 调用方须确保已无在飞命令缓冲区引用这些附件。
     unsafe fn destroy(self, gpu: &Gpu) {
         let device = &gpu.device;
         // SAFETY: 调用方保证已无在飞命令缓冲区引用这些视口附件。
@@ -298,7 +273,6 @@ impl ViewportAttachments {
     }
 }
 
-/// 渲染器托管的单个离屏自定义 GPU 视口实例与 Pass 状态。
 #[derive(Debug)]
 struct ManagedCustomViewport {
     pass: Box<dyn CustomViewportPass>,
@@ -306,36 +280,26 @@ struct ManagedCustomViewport {
     desc: ViewportRenderPassDesc,
     desired_extent: Option<(u32, u32)>,
     attachments: Option<ViewportAttachments>,
-    /// 挂起等待前序在飞帧围栏退役后再切换 Bindless 绑定的新离屏附件。
     pending_attachments: Option<ViewportAttachments>,
     has_rendered: bool,
     detached: bool,
 }
 
-/// 等待在飞帧围栏退役的自定义视口延迟回收条目。
 #[derive(Debug)]
 struct DeferredViewportEntry {
-    /// 注销视口时携带待解绑并归还的 Bindless 槽位；仅替换附件时为 `None`。
     slot: Option<u32>,
-    /// 待销毁的离屏视口附件；未分配过附件的视口注销时为 `None`。
     attachments: Option<ViewportAttachments>,
 }
 
-/// 离屏自定义 GPU 视口子管理器：收拢已注册 Pass 映射、延迟销毁队列与调度统计。
 #[derive(Debug, Default)]
 pub(crate) struct CustomViewportManager {
-    /// 已注册的自定义离屏 GPU 视口渲染 Pass 映射表。
     passes: HashMap<ViewportId, ManagedCustomViewport>,
-    /// 视口重建或注销后等待在飞帧退役的旧附件与槽位延迟销毁队列。
     deferred_destroys: DeferredDestroyQueue<DeferredViewportEntry>,
-    /// 最近一次已知已完成的 GPU 时间线代数（用于传递至外部 Pass 的同步信息）。
     last_completed_generation: u64,
-    /// 累计录制的自定义视口 Pass 调度次数（供测试与诊断读取后清零）。
     pass_dispatches: u32,
 }
 
 impl CustomViewportManager {
-    /// 创建空的自定义视口管理器。
     #[must_use]
     pub(crate) fn new() -> Self {
         Self {
@@ -346,7 +310,6 @@ impl CustomViewportManager {
         }
     }
 
-    /// 注册自定义离屏 3D 视口渲染 Pass 并返回其分配的 Bindless 槽位。
     pub(crate) fn register_pass(
         &mut self,
         gpu: &Gpu,
@@ -404,8 +367,6 @@ impl CustomViewportManager {
         Ok(slot)
     }
 
-    /// 注销指定自定义视口 Pass：将 Bindless 槽位与旧离屏附件一并推入延迟销毁队列（含 `detached == true` 分支），
-    /// 待在飞帧围栏退役后按 `unbind_external_texture` → `destroy` → `external_slots.release` 顺序回收。
     pub(crate) fn unregister_pass(
         &mut self,
         gpu: &Gpu,
@@ -439,7 +400,6 @@ impl CustomViewportManager {
         Ok(())
     }
 
-    /// 仅更新已注册自定义视口的布局矩形、渲染缩放与物理尺寸，保留自定义 Pass 自身的渲染描述符配置。
     pub(crate) fn sync_layout(
         &mut self,
         gpu: &Gpu,
@@ -462,7 +422,6 @@ impl CustomViewportManager {
         self.sync_target(gpu, id, desc, physical_extent)
     }
 
-    /// 同步指定 3D 视口的渲染描述与目标物理尺寸，按需创建新附件并挂起等待安全绑定。
     pub(crate) fn sync_target(
         &mut self,
         gpu: &Gpu,
@@ -512,7 +471,6 @@ impl CustomViewportManager {
         Ok(Some(entry.slot))
     }
 
-    /// 查询指定 3D 视口可供 UI 采样的 Bindless 槽位（仅在完成首帧渲染且附件就绪后返回 `Some`）。
     #[must_use]
     pub(crate) fn bindless_slot(&self, id: ViewportId) -> Option<u32> {
         self.passes.get(&id).and_then(|entry| {
@@ -524,19 +482,16 @@ impl CustomViewportManager {
         })
     }
 
-    /// 取出并清零累计录制的自定义 3D 视口 Pass 调度次数。
     #[must_use]
     pub(crate) fn take_pass_dispatches(&mut self) -> u32 {
         core::mem::take(&mut self.pass_dispatches)
     }
 
-    /// 当前是否存在活跃的自定义离屏 3D 视口 Pass。
     #[must_use]
     pub(crate) fn has_active_passes(&self) -> bool {
         !self.passes.is_empty()
     }
 
-    /// 返回当前全部已注册 3D 视口标识（按 [`ViewportId`] 升序排列）。
     #[must_use]
     pub(crate) fn viewport_ids(&self) -> Vec<ViewportId> {
         let mut ids: Vec<ViewportId> = self.passes.keys().copied().collect();
@@ -544,8 +499,6 @@ impl CustomViewportManager {
         ids
     }
 
-    /// 当前处于延迟销毁队列中等待在飞帧退役的 3D 视口附件数量。
-    /// 根据外部 Bindless 槽位查找对应 3D 视口的解析颜色图像视图句柄。
     #[must_use]
     pub(crate) fn slot_view(&self, slot: u32) -> Option<vk::ImageView> {
         self.passes
@@ -558,7 +511,6 @@ impl CustomViewportManager {
         self.deferred_destroys.len()
     }
 
-    /// 枚举当前所有已注册自定义视口只读显存元信息与延迟销毁字节数。
     #[must_use]
     pub(crate) fn viewport_infos(&self) -> (Vec<CustomViewportInfo>, u64) {
         let mut infos: Vec<CustomViewportInfo> = self
@@ -612,7 +564,6 @@ impl CustomViewportManager {
         (infos, deferred)
     }
 
-    /// 当前活跃、挂起与延迟销毁队列中所有自定义视口附件占用的显存总字节数。
     #[must_use]
     pub(crate) fn vram_bytes(&self) -> u64 {
         let active = self.passes.values().fold(0u64, |acc, entry| {
@@ -639,7 +590,6 @@ impl CustomViewportManager {
         active.saturating_add(deferred)
     }
 
-    /// 将指定 3D 视口的解析后离屏颜色图像回读为紧凑 RGBA8 像素数组。
     pub(crate) fn readback_rgba8(
         &self,
         gpu: &Gpu,
@@ -769,9 +719,6 @@ impl CustomViewportManager {
         copy_result
     }
 
-    /// 回收已完成全部在飞帧引用的延迟销毁 3D 视口附件与 Bindless 槽位。
-    ///
-    /// 注销条目在围栏退役后严格按 `unbind_external_texture` → `destroy` → `external_slots.release` 顺序执行。
     pub(crate) fn reclaim_deferred(
         &mut self,
         gpu: &Gpu,
@@ -795,7 +742,6 @@ impl CustomViewportManager {
             });
     }
 
-    /// 在前序帧围栏退役后，将挂起的新离屏视口附件提升为活跃附件并安全绑定至 Bindless 槽位。
     pub(crate) fn promote_pending_attachments(
         &mut self,
         gpu: &Gpu,
@@ -837,7 +783,6 @@ impl CustomViewportManager {
         Ok(())
     }
 
-    /// 按 [`ViewportId`] 确定性升序录制全部活跃的离屏 3D 视口自定义 Pass。
     #[expect(
         clippy::too_many_arguments,
         reason = "Vulkan command recording and capture context forward multiple borrowed handles and metadata"
@@ -895,7 +840,6 @@ impl CustomViewportManager {
                 )
             });
 
-            // 阶段 1：在宿主开启主离屏 Dynamic Rendering Pass 之前执行前置多 Pass / Compute 钩子。
             {
                 let _pre_scope = PassScope::enter(
                     capture_sink.as_deref_mut(),
@@ -1203,7 +1147,6 @@ impl CustomViewportManager {
         }
     }
 
-    /// 在管线与设备销毁前，按 [`ViewportId`] 升序确定性触发全部自定义 Pass 的 `on_detach`（幂等）。
     pub(crate) fn detach_all(&mut self, gpu: &Gpu, bindless_set_layout: vk::DescriptorSetLayout) {
         if self.passes.is_empty() {
             return;
@@ -1223,10 +1166,6 @@ impl CustomViewportManager {
         }
     }
 
-    /// 销毁全部存活、挂起及延迟销毁队列中的 3D 视口附件。
-    ///
-    /// # Safety
-    /// 调用方须确保设备已空闲且管线描述符集已销毁。
     pub(crate) unsafe fn destroy(
         &mut self,
         gpu: &Gpu,
@@ -1252,7 +1191,6 @@ impl CustomViewportManager {
     }
 }
 
-/// 单个自定义 GPU 视口的只读显存元信息。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CustomViewportInfo {
     pub id: ViewportId,

@@ -1,9 +1,3 @@
-//! 回放与最小复现验收：录 20 步 → 注入失败 → 剪出最短的复现序列，
-//! 以及扩展事件（多步手势 + 虚拟时钟 + 外部拖拽注入/中断）的录制、生命周期保护缩减与脚本导出。
-//!
-//! 「界面上点了 20 下之后坏了」对任何人都没用；「点了 5 下就坏了」才有用。
-//! 这一组测试要证明的正是后者：**剪枝后的序列仍然能复现问题，且明显更短**。
-
 use std::any::Any;
 use std::sync::Arc;
 
@@ -24,9 +18,7 @@ const BUTTON_KEY: u64 = 104;
 
 const BUTTON_TEXT: &str = "Reset counter";
 
-/// 点击多少次之后界面进入失败状态。
 const FAILURE_THRESHOLD: u32 = 5;
-/// 录制多少步。
 const RECORDED_STEPS: usize = 20;
 
 struct ClickApp;
@@ -82,7 +74,6 @@ fn runtime() -> AppRuntime<ClickApp> {
     runtime
 }
 
-/// 录制 20 步点击，返回基线快照与录制好的步骤。
 fn record(
     session: &mut AgentSession<'_, ClickApp>,
 ) -> (unbound_agent::SessionSnapshot, Vec<RecordedStep>) {
@@ -97,7 +88,6 @@ fn record(
     (baseline, steps)
 }
 
-/// 校验扩展事件序列中的手势会话 `Begin ... Commit/Cancel` 是否严格配对闭合。
 fn has_balanced_gesture_lifecycle(events: &[RecordedEvent]) -> bool {
     let mut active = false;
     for event in events {
@@ -131,7 +121,6 @@ fn has_balanced_gesture_lifecycle(events: &[RecordedEvent]) -> bool {
     !active
 }
 
-/// 回放能把录好的动作重新执行一遍。
 #[test]
 fn a_recorded_sequence_can_be_replayed() {
     let mut runtime = runtime();
@@ -140,7 +129,6 @@ fn a_recorded_sequence_can_be_replayed() {
     assert_eq!(steps.len(), RECORDED_STEPS);
     assert_eq!(session.runtime().state().clicks, RECORDED_STEPS as u32);
 
-    // 从基线重新回放，结果必须与录制时完全一致。
     session
         .restore(&baseline)
         .expect("the restore must succeed");
@@ -151,7 +139,6 @@ fn a_recorded_sequence_can_be_replayed() {
     assert_eq!(session.runtime().state().clicks, RECORDED_STEPS as u32);
 }
 
-/// 回放期间不录制：否则日志会自己套自己地长。
 #[test]
 fn replaying_does_not_record_again() {
     let mut runtime = runtime();
@@ -169,7 +156,6 @@ fn replaying_does_not_record_again() {
     );
 }
 
-/// 剪枝：20 步的序列缩到「刚刚好会坏」的长度，且仍然能复现失败。
 #[test]
 fn a_failure_is_minimized_to_its_shortest_reproduction() {
     let mut runtime = runtime();
@@ -190,7 +176,6 @@ fn a_failure_is_minimized_to_its_shortest_reproduction() {
         "the minimal reproduction must be shorter than the original"
     );
 
-    // 剪出来的序列必须仍然能复现失败。
     session
         .restore(&baseline)
         .expect("the restore must succeed");
@@ -202,7 +187,6 @@ fn a_failure_is_minimized_to_its_shortest_reproduction() {
         "the minimal reproduction must still trigger the failure"
     );
 
-    // 复现脚本要能直接贴进 issue。
     assert!(
         minimal.script.contains("action"),
         "the reproduction script must describe the actions"
@@ -214,7 +198,6 @@ fn a_failure_is_minimized_to_its_shortest_reproduction() {
     );
 }
 
-/// 扩展录制模型：多步手势 + 虚拟时钟 + 外部拖拽注入/中断同时录制，且不破坏既有 `steps()`。
 #[test]
 fn extended_action_log_records_gestures_clock_and_dnd_without_breaking_steps() {
     let mut log = ActionLog::new();
@@ -239,14 +222,12 @@ fn extended_action_log_records_gestures_clock_and_dnd_without_breaking_steps() {
     log.record_dnd_inject("enter", "--files demo.txt --il medium --x 120 --y 80");
     log.record_dnd_interrupt("alt-tab");
 
-    // 既有 steps() 仅记录语义步骤，保持 100% 向后兼容。
     assert_eq!(log.steps().len(), 1);
     assert_eq!(
         log.steps()[0],
         RecordedStep::Action(SemanticAction::Click { node: BUTTON_KEY })
     );
 
-    // 扩展 events() 按时序完整保留 9 条事件。
     assert_eq!(log.events().len(), 9);
     assert!(has_balanced_gesture_lifecycle(log.events()));
     assert!(matches!(
@@ -263,13 +244,10 @@ fn extended_action_log_records_gestures_clock_and_dnd_without_breaking_steps() {
     ));
 }
 
-/// 成对手势生命周期保护：缩减时剔除无关噪声与冗余中间步骤，但绝不产生孤儿或未闭合手势。
 #[test]
 fn minimize_failing_events_preserves_paired_gesture_lifecycle() {
     let mut log = ActionLog::new();
-    // 噪声语义点击。
     log.record(SemanticAction::Click { node: BUTTON_KEY });
-    // 无关的完整手势会话 #1（应被整段剪除）。
     log.record_gesture(StagedGestureAction::Begin {
         target: SemanticAnchorTarget::node(301),
         button: GesturePointerButton::Left,
@@ -280,7 +258,6 @@ fn minimize_failing_events_preserves_paired_gesture_lifecycle() {
     });
     log.record_gesture(StagedGestureAction::Commit);
 
-    // 触发失败的关键手势会话 #2（其中包含冗余 Hover，应只保留 Begin + Modifier + 目标 Move + Commit）。
     log.record_gesture(StagedGestureAction::Begin {
         target: SemanticAnchorTarget::node_anchor(201, SemanticAnchor::TabBar),
         button: GesturePointerButton::Left,
@@ -298,7 +275,6 @@ fn minimize_failing_events_preserves_paired_gesture_lifecycle() {
     });
     log.record_gesture(StagedGestureAction::Commit);
 
-    // 触发失败所需的虚拟时钟与外部拖拽注入，以及一条无关中断噪声。
     log.record_clock_advance(500);
     log.record_dnd_inject("enter", "--files sample.txt --il high");
     log.record_dnd_interrupt("right-click");
@@ -357,7 +333,6 @@ fn minimize_failing_events_preserves_paired_gesture_lifecycle() {
     ));
 }
 
-/// 无关的整段手势会话应能被块级 ddmin 一次性完整剪除。
 #[test]
 fn minimize_failing_events_drops_entire_irrelevant_gesture_session() {
     let mut log = ActionLog::new();
@@ -389,7 +364,6 @@ fn minimize_failing_events_drops_entire_irrelevant_gesture_session() {
     assert!(has_balanced_gesture_lifecycle(&minimal));
 }
 
-/// 导出器验证：生成可执行 `<app> ctl` 命令序列与 L2/L3 Rust 回归测试骨架。
 #[test]
 fn event_exporters_emit_ctl_script_and_rust_regression_skeleton() {
     let mut log = ActionLog::new();

@@ -1,19 +1,3 @@
-//! 无节点纯状态机 Presence 原语、祖先过渡抑制广播上下文与动态多栏一等原语（ADR-0161）。
-//!
-//! 本模块与 [`unbound_anim::presence`] 分层协作，不修改 `overlay_motion`、`layout_pending/`
-//! 或 `flyout`，并与 [`crate::collapsible_split_pane`] 共享统一的退场 Ghost 策略与抑制语义：
-//! - [`TransitionScopeContext`]：挂载于 [`crate::ViewBuilder`] 的轻量栈式上下文，
-//!   在分栏/侧栏/动态多栏活跃过渡期自动向后代子树广播 `ParentTransitionActive`；
-//! - [`PresenceRuntimeState`] / [`PresenceMotionOutput`]：零 `UiWorld` 节点、零布局占位的
-//!   纯状态机托管载体，供 [`crate::ViewBuilder::use_presence_motion`] 与
-//!   [`crate::ViewBuilder::collapsible_side_pane`] 共同复用；
-//! - [`GhostSnapshotPayload`]：强制执行外部纹理/媒体/3D/自定义绘制视口的安全降级契约
-//!   （`ShellPlaceholder` / `Suppress` 绝不捕获或保活原始图元或外部纹理句柄）；
-//! - [`OrientationCrossFadeState`]：分栏方向切换（`Vertical ↔ Horizontal`）只读 Ghost 交叉淡出
-//!   状态机（默认禁止非等比缩放，`scale_x = scale_y = 1.0`）；
-//! - [`DynamicSplitPaneEntry`] / [`DynamicSplitPanesConfig`] / [`DynamicSplitPanesRuntimeState`]：
-//!   基于稳定 `pane_key` 的动态多栏一等原语（受 `MAX_ANIMATED_ITEMS = 96` 护栏约束）。
-
 use std::fmt;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -28,22 +12,14 @@ use unbound_workspace::SplitOrientation;
 
 use crate::collapsible_split_pane::CollapsiblePaneSettledCallback;
 
-/// 默认方向切换交叉淡出时长（秒，与 `DurationToken::PopupSlide` 对齐）。
 pub const DEFAULT_ORIENTATION_CROSS_FADE_SECS: f32 = 0.15;
 
-/// 挂载于 [`crate::ViewBuilder`] 的轻量级栈式过渡作用域上下文。
-///
-/// 当分栏、侧栏或动态多栏处于活跃过渡期时，父级通过
-/// [`crate::ViewBuilder::with_transition_scope`] 自动压栈广播 `ParentTransitionActive`；
-/// 后代子树内的 [`crate::ViewBuilder::layout_transition_scope_with_desc`] 默认读取
-/// [`Self::is_in_layout_transition`] 以自动抑制次级 FLIP 重排。
 #[derive(Clone, Debug, Default)]
 pub struct TransitionScopeContext {
     active_keys: Vec<u64>,
 }
 
 impl TransitionScopeContext {
-    /// 构造空的作用域上下文。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -51,33 +27,28 @@ impl TransitionScopeContext {
         }
     }
 
-    /// 压入一个活跃过渡作用域键。
     #[inline]
     pub fn push(&mut self, scope_key: u64) {
         self.active_keys.push(scope_key);
     }
 
-    /// 弹出当前最内层活跃过渡作用域键。
     #[inline]
     pub fn pop(&mut self) -> Option<u64> {
         self.active_keys.pop()
     }
 
-    /// 当前是否处于任意祖先布局过渡作用域内（`ParentTransitionActive`）。
     #[inline]
     #[must_use]
     pub fn is_in_layout_transition(&self) -> bool {
         !self.active_keys.is_empty()
     }
 
-    /// 查询当前活跃过渡栈中是否包含指定键。
     #[inline]
     #[must_use]
     pub fn contains_key(&self, key: u64) -> bool {
         self.active_keys.contains(&key)
     }
 
-    /// 返回当前嵌套深度。
     #[inline]
     #[must_use]
     pub fn depth(&self) -> usize {
@@ -85,34 +56,21 @@ impl TransitionScopeContext {
     }
 }
 
-/// 退场只读 Ghost 载荷，强制落实外部纹理/媒体/3D/自定义绘制视口的安全降级契约。
 #[derive(Clone, Debug, Default)]
 pub enum GhostSnapshotPayload {
-    /// 已显式抑制或当前无退场快照。
     #[default]
     Suppressed,
-    /// 安全壳层占位淡出（绝不保活外部纹理句柄或原始绘制图元）。
     ShellPlaceholder {
-        /// 关闭前外层面板矩形。
         bounds: Rect,
     },
-    /// 标准只读图元快照（仅 [`GhostPolicy::Snapshot`] 允许）。
     Snapshot {
-        /// 关闭前外层面板矩形。
         bounds: Rect,
-        /// 只读图元切片快照（使用载荷图元的 `extra_payload_idx` 已重映射至局部 `payloads`）。
         primitives: Vec<GpuPrimitiveInstance>,
-        /// 快照图元引用的只读辅助载荷（字形图集 UV、图像、圆弧、曲线、渐变等）。
         payloads: Vec<GpuPayload>,
     },
 }
 
 impl GhostSnapshotPayload {
-    /// 根据 [`GhostPolicy`] 安全构建退场载荷。
-    ///
-    /// - [`GhostPolicy::Suppress`]：恒返回 [`Self::Suppressed`]，丢弃一切输入图元；
-    /// - [`GhostPolicy::ShellPlaceholder`]：恒返回 [`Self::ShellPlaceholder`]，拒绝捕获或保活图元与外部纹理句柄；
-    /// - [`GhostPolicy::Snapshot`]：仅在允许时保留只读图元切片。
     #[must_use]
     pub fn capture_for_policy(
         policy: GhostPolicy,
@@ -130,7 +88,6 @@ impl GhostSnapshotPayload {
         }
     }
 
-    /// 根据 [`GhostPolicy`] 安全构建含辅助载荷的退场快照，重映射使用载荷图元的 `extra_payload_idx`。
     #[must_use]
     pub fn capture_for_policy_with_payloads(
         policy: GhostPolicy,
@@ -159,28 +116,24 @@ impl GhostSnapshotPayload {
         }
     }
 
-    /// 返回当前载荷是否处于激活可用态（非 [`Self::Suppressed`]）。
     #[inline]
     #[must_use]
     pub const fn is_active(&self) -> bool {
         !matches!(self, Self::Suppressed)
     }
 
-    /// 返回当前载荷是否保留了原始图元切片。
     #[inline]
     #[must_use]
     pub const fn has_primitives(&self) -> bool {
         matches!(self, Self::Snapshot { .. })
     }
 
-    /// 清空并释放当前快照载荷。
     #[inline]
     pub fn clear(&mut self) {
         *self = Self::Suppressed;
     }
 }
 
-/// 采集图元切片及其引用的辅助载荷，将每个使用载荷图元的 `extra_payload_idx` 重映射为快照局部索引。
 pub(crate) fn collect_primitives_with_payloads(
     src_primitives: &[GpuPrimitiveInstance],
     src_payloads: &[GpuPayload],
@@ -204,7 +157,6 @@ pub(crate) fn collect_primitives_with_payloads(
     }
 }
 
-/// 构造一个安全的壳层占位淡出图元（零外部纹理句柄、零原始子图元引用）。
 #[must_use]
 pub(crate) fn make_shell_placeholder_prim(
     bounds: Rect,
@@ -224,7 +176,6 @@ pub(crate) fn make_shell_placeholder_prim(
     }
 }
 
-/// 将只读 [`GhostSnapshotPayload`] 重放进 `SceneCollector`（支持 `Snapshot` 与 `ShellPlaceholder`）。
 pub(crate) fn replay_ghost_payload_into_collector(
     collector: &mut unbound_widgets::SceneCollector,
     payload: &GhostSnapshotPayload,
@@ -278,25 +229,14 @@ pub(crate) fn replay_ghost_payload_into_collector(
     }
 }
 
-/// [`PresenceRuntimeState`] 单帧步进结果。
 pub struct PresenceRuntimeStepOutcome {
-    /// 本帧是否产生可见状态变化（含精确收敛帧）。
     pub changed: bool,
-    /// 是否仍需请求连续帧唤醒。
     pub still_animating: bool,
-    /// 宿主是否应立即清空活跃 Ghost 快照。
     pub clear_ghost: bool,
-    /// 触发瞬切的抑制位；未命中时为 [`PresenceSuppressionReason::NONE`]。
     pub suppression: PresenceSuppressionReason,
-    /// 若本帧为精确收敛帧，携带终态 `open` 与可选收敛回调。
     pub settled: Option<(bool, Option<CollapsiblePaneSettledCallback>)>,
 }
 
-/// 由 [`crate::WidgetStateStore`] 托管的无节点纯状态机 Presence 运行态。
-///
-/// 零 `UiWorld` 节点、零布局槽位、零空节点描述；可被
-/// [`crate::ViewBuilder::use_presence_motion`] 与
-/// [`crate::ViewBuilder::collapsible_side_pane`] 直接复用。
 pub struct PresenceRuntimeState {
     motion: PresenceMotion,
     options: PresenceMotionOptions,
@@ -334,7 +274,6 @@ impl Default for PresenceRuntimeState {
 }
 
 impl PresenceRuntimeState {
-    /// 使用指定静息状态与配置初始化运行态。
     #[must_use]
     pub const fn new(open: bool, options: PresenceMotionOptions) -> Self {
         Self {
@@ -347,11 +286,6 @@ impl PresenceRuntimeState {
         }
     }
 
-    /// 同步声明式 `open` 与配置，内部委托给 [`unbound_anim::PresenceMotion`]。
-    ///
-    /// - 首次挂载时默认遵循冷启动瞬切不播入场（除非 `appear_on_mount == true` 且未被抑制）；
-    /// - 声明态翻转时从当前进度平滑反相，保证零跳变；
-    /// - 若策略或抑制位要求 0ms 瞬切且发生状态变更，返回待触发的单次收敛回调。
     pub fn sync_declarative(
         &mut self,
         open: bool,
@@ -425,7 +359,6 @@ impl PresenceRuntimeState {
         }
     }
 
-    /// 在 `AppRuntime::tick(dt)` 中推进 `dt` 秒。
     pub fn step(
         &mut self,
         dt: f32,
@@ -469,7 +402,6 @@ impl PresenceRuntimeState {
         }
     }
 
-    /// 供 `ScopedFreeze` 后台切页调用：立即吸附至当前目标终态。
     pub fn snap_to_target(&mut self) -> bool {
         if !self.motion.is_active() {
             return false;
@@ -481,7 +413,6 @@ impl PresenceRuntimeState {
         true
     }
 
-    /// 供抢占调用：立即吸附至指定显隐态。
     pub fn preempt_to(&mut self, present: bool) -> bool {
         let p = self.motion.raw_progress();
         let in_transition = self.motion.is_active() || (p > 1e-5 && p < 1.0 - 1e-5);
@@ -494,7 +425,6 @@ impl PresenceRuntimeState {
         true
     }
 
-    /// 在显式策略下采样当前帧数值输出。
     #[must_use]
     pub fn sample(&self, policy: MotionPolicy) -> PresenceSample {
         self.motion.sample(
@@ -504,56 +434,48 @@ impl PresenceRuntimeState {
         )
     }
 
-    /// 返回当前生命周期三态阶段。
     #[inline]
     #[must_use]
     pub const fn phase(&self) -> PresencePhase {
         self.motion.phase()
     }
 
-    /// 返回当前归一化可见进度（`0.0..=1.0`）。
     #[inline]
     #[must_use]
     pub fn progress(&self) -> f32 {
         self.motion.raw_progress()
     }
 
-    /// 返回当前是否处于活跃过渡态。
     #[inline]
     #[must_use]
     pub const fn is_transitioning(&self) -> bool {
         self.motion.is_active()
     }
 
-    /// 返回目标显隐态。
     #[inline]
     #[must_use]
     pub const fn target_present(&self) -> bool {
         self.motion.target_present()
     }
 
-    /// 返回当前退场 Ghost 策略。
     #[inline]
     #[must_use]
     pub const fn ghost_policy(&self) -> GhostPolicy {
         self.options.ghost_policy
     }
 
-    /// 返回最近一次触发的抑制位。
     #[inline]
     #[must_use]
     pub const fn last_suppression(&self) -> PresenceSuppressionReason {
         self.last_suppression
     }
 
-    /// 返回是否刚好在最近一次同步或步进抵达终态。
     #[inline]
     #[must_use]
     pub const fn just_settled(&self) -> bool {
         self.just_settled
     }
 
-    /// 只读访问底层 [`PresenceMotion`]。
     #[inline]
     #[must_use]
     pub const fn motion(&self) -> &PresenceMotion {
@@ -561,51 +483,40 @@ impl PresenceRuntimeState {
     }
 }
 
-/// [`crate::ViewBuilder::use_presence_motion`] 返回的当前帧只读状态快照。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct PresenceMotionOutput {
-    /// 当前帧采样数值（`phase`、`progress`、`movement_progress`、`opacity`、`active`）。
     pub sample: PresenceSample,
-    /// 当前生效的 Ghost 策略。
     pub ghost_policy: GhostPolicy,
-    /// 最近一次触发的抑制位。
     pub suppression: PresenceSuppressionReason,
-    /// 当前帧是否应挂载活体业务子树（退场帧立即为 `false`，杜绝双影与交互残留）。
     pub should_mount_live: bool,
-    /// 当前帧是否应重放只读 Ghost 退场视觉层。
     pub should_emit_ghost: bool,
 }
 
 impl PresenceMotionOutput {
-    /// 当前生命周期三态阶段。
     #[inline]
     #[must_use]
     pub const fn phase(self) -> PresencePhase {
         self.sample.phase
     }
 
-    /// 当前归一化可见进度（`0.0..=1.0`）。
     #[inline]
     #[must_use]
     pub const fn progress(self) -> f32 {
         self.sample.progress
     }
 
-    /// 经位移分类门控后的进度（`0.0..=1.0`）。
     #[inline]
     #[must_use]
     pub const fn movement_progress(self) -> f32 {
         self.sample.movement_progress
     }
 
-    /// 经淡变分类门控后的不透明度（`0.0..=1.0`）。
     #[inline]
     #[must_use]
     pub const fn opacity(self) -> f32 {
         self.sample.opacity
     }
 
-    /// 当前是否仍在过渡中。
     #[inline]
     #[must_use]
     pub const fn is_active(self) -> bool {
@@ -613,10 +524,6 @@ impl PresenceMotionOutput {
     }
 }
 
-/// 分栏方向切换（`Vertical ↔ Horizontal`）的只读 Ghost 交叉淡出状态机。
-///
-/// 严格禁止非等比拉伸（[`Self::scale_x`] 与 [`Self::scale_y`] 恒返回 `1.0`），
-/// 仅归属 [`MotionCategory::SurfaceFade`]。
 #[derive(Clone, Debug, Default)]
 pub struct OrientationCrossFadeState {
     last_orientation: Option<SplitOrientation>,
@@ -628,7 +535,6 @@ pub struct OrientationCrossFadeState {
 }
 
 impl OrientationCrossFadeState {
-    /// 构造默认静息态方向切换交叉淡出器。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -641,7 +547,6 @@ impl OrientationCrossFadeState {
         }
     }
 
-    /// 同步声明式方向；若方向变化返回 `true`（表示触发了方向切换合并抢占）。
     pub fn sync_orientation(
         &mut self,
         orientation: SplitOrientation,
@@ -662,7 +567,6 @@ impl OrientationCrossFadeState {
         )
     }
 
-    /// 同步声明式方向并携带图元引用的局部载荷切片；若方向变化返回 `true`。
     #[expect(clippy::too_many_arguments)]
     pub fn sync_orientation_with_payloads(
         &mut self,
@@ -717,7 +621,6 @@ impl OrientationCrossFadeState {
         }
     }
 
-    /// 推进方向切换交叉淡出 `dt` 秒；返回 `(changed, still_animating)`。
     pub fn step(&mut self, dt: f32, policy: MotionPolicy) -> (bool, bool) {
         if !self.active {
             return (false, false);
@@ -739,7 +642,6 @@ impl OrientationCrossFadeState {
         }
     }
 
-    /// 立即吸附至新方向终态并清空旧方向 Ghost 快照。
     pub fn snap(&mut self) {
         self.active = false;
         self.elapsed = 0.0;
@@ -747,28 +649,24 @@ impl OrientationCrossFadeState {
         self.outgoing_ghost.clear();
     }
 
-    /// 当前是否正在进行方向交叉淡出。
     #[inline]
     #[must_use]
     pub const fn is_active(&self) -> bool {
         self.active
     }
 
-    /// 当前归一化交叉淡出进度（`0.0..=1.0`）。
     #[inline]
     #[must_use]
     pub const fn progress(&self) -> f32 {
         self.progress
     }
 
-    /// 新方向内容不透明度（`0.0 -> 1.0`）。
     #[inline]
     #[must_use]
     pub const fn incoming_opacity(&self) -> f32 {
         if self.active { self.progress } else { 1.0 }
     }
 
-    /// 旧方向 Ghost 不透明度（`1.0 -> 0.0`）。
     #[inline]
     #[must_use]
     pub const fn outgoing_opacity(&self) -> f32 {
@@ -779,28 +677,24 @@ impl OrientationCrossFadeState {
         }
     }
 
-    /// 严禁非等比缩放：横向缩放恒为 `1.0`。
     #[inline]
     #[must_use]
     pub const fn scale_x(&self) -> f32 {
         1.0
     }
 
-    /// 严禁非等比缩放：纵向缩放恒为 `1.0`。
     #[inline]
     #[must_use]
     pub const fn scale_y(&self) -> f32 {
         1.0
     }
 
-    /// 只读访问旧方向退场 Ghost 快照。
     #[inline]
     #[must_use]
     pub const fn outgoing_ghost(&self) -> &GhostSnapshotPayload {
         &self.outgoing_ghost
     }
 
-    /// 最近一次记录的分栏方向。
     #[inline]
     #[must_use]
     pub const fn last_orientation(&self) -> Option<SplitOrientation> {
@@ -808,24 +702,16 @@ impl OrientationCrossFadeState {
     }
 }
 
-/// [`crate::ViewBuilder::dynamic_split_panes`] 中的单个声明式动态分栏条目。
 pub struct DynamicSplitPaneEntry<'a> {
-    /// 跨帧稳定的业务键（严禁使用数组下标）。
     pub key: u64,
-    /// 相对弹性权重（必须为正有限值，默认 `1.0`）。
     pub weight: f32,
-    /// 可选最小主轴尺寸（逻辑像素）。
     pub min_extent: f32,
-    /// 本分栏独立 Ghost 策略覆写（默认跟随容器策略）。
     pub ghost_policy: Option<GhostPolicy>,
-    /// 是否包含外部纹理/媒体/3D/自定义绘制视口（为 `true` 时强制至少降级至 `ShellPlaceholder`）。
     pub external_viewport: bool,
-    /// 分栏内容构建闭包。
     pub build: Box<dyn FnOnce(&mut crate::ViewBuilder<'_>) + 'a>,
 }
 
 impl<'a> DynamicSplitPaneEntry<'a> {
-    /// 构造一个带稳定 `key` 的动态分栏条目。
     #[must_use]
     pub fn new(key: u64, build: impl FnOnce(&mut crate::ViewBuilder<'_>) + 'a) -> Self {
         Self {
@@ -838,7 +724,6 @@ impl<'a> DynamicSplitPaneEntry<'a> {
         }
     }
 
-    /// 设置相对弹性权重。
     #[must_use]
     pub fn with_weight(mut self, weight: f32) -> Self {
         self.weight = if weight.is_finite() && weight > 0.0 {
@@ -849,7 +734,6 @@ impl<'a> DynamicSplitPaneEntry<'a> {
         self
     }
 
-    /// 设置最小主轴尺寸（逻辑像素）。
     #[must_use]
     pub fn with_min_extent(mut self, min_extent: f32) -> Self {
         self.min_extent = if min_extent.is_finite() && min_extent > 0.0 {
@@ -860,21 +744,18 @@ impl<'a> DynamicSplitPaneEntry<'a> {
         self
     }
 
-    /// 显式覆写本分栏的退场 Ghost 策略。
     #[must_use]
     pub const fn with_ghost_policy(mut self, policy: GhostPolicy) -> Self {
         self.ghost_policy = Some(policy);
         self
     }
 
-    /// 标记本分栏包含外部纹理/媒体/3D/自定义绘制视口。
     #[must_use]
     pub const fn with_external_viewport(mut self, external: bool) -> Self {
         self.external_viewport = external;
         self
     }
 
-    /// 解析本分栏最终生效的退场 Ghost 策略。
     #[must_use]
     pub const fn resolve_ghost_policy(&self, default_policy: GhostPolicy) -> GhostPolicy {
         let base = match self.ghost_policy {
@@ -889,18 +770,12 @@ impl<'a> DynamicSplitPaneEntry<'a> {
     }
 }
 
-/// [`crate::ViewBuilder::dynamic_split_panes`] 的容器配置。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct DynamicSplitPanesConfig {
-    /// 排布方向（与工作区 `SplitOrientation` / `SplitNode` 拓扑对齐）。
     pub orientation: SplitOrientation,
-    /// 分隔条宽度（逻辑像素）。
     pub handle_size: f32,
-    /// 默认退场 Ghost 策略。
     pub ghost_policy: GhostPolicy,
-    /// 确定性数据集世代号（变更时 0ms 瞬切同步基线）。
     pub dataset_epoch: u64,
-    /// 显式抑制开关（为 `true` 时 0ms 瞬切并清空退场 Ghost）。
     pub suppressed: bool,
 }
 
@@ -911,7 +786,6 @@ impl Default for DynamicSplitPanesConfig {
 }
 
 impl DynamicSplitPanesConfig {
-    /// 构造指定方向的默认动态多栏配置。
     #[must_use]
     pub const fn new(orientation: SplitOrientation) -> Self {
         Self {
@@ -923,7 +797,6 @@ impl DynamicSplitPanesConfig {
         }
     }
 
-    /// 设置分隔条尺寸（逻辑像素）。
     #[must_use]
     pub fn with_handle_size(mut self, handle_size: f32) -> Self {
         self.handle_size = if handle_size.is_finite() && handle_size >= 0.0 {
@@ -934,21 +807,18 @@ impl DynamicSplitPanesConfig {
         self
     }
 
-    /// 设置默认退场 Ghost 策略。
     #[must_use]
     pub const fn with_ghost_policy(mut self, policy: GhostPolicy) -> Self {
         self.ghost_policy = policy;
         self
     }
 
-    /// 设置数据集世代号。
     #[must_use]
     pub const fn with_dataset_epoch(mut self, dataset_epoch: u64) -> Self {
         self.dataset_epoch = dataset_epoch;
         self
     }
 
-    /// 设置显式抑制开关。
     #[must_use]
     pub const fn with_suppressed(mut self, suppressed: bool) -> Self {
         self.suppressed = suppressed;
@@ -956,29 +826,20 @@ impl DynamicSplitPanesConfig {
     }
 }
 
-/// 单个活跃退场动态分栏的只读 Ghost 状态。
 #[derive(Clone, Debug)]
 pub struct DynamicExitingPane {
-    /// 被移除分栏的稳定 `pane_key`。
     pub key: u64,
-    /// 退场状态机。
     pub motion: PresenceMotion,
-    /// 退场只读 Ghost 载荷。
     pub ghost: GhostSnapshotPayload,
 }
 
-/// 动态多栏（`dynamic_split_panes`）单帧对账结果。
 #[derive(Clone, Debug, Default)]
 pub struct DynamicSplitPanesSyncOutcome {
-    /// 是否存在任意活跃过渡（新增、移除、重排或方向交叉淡出）。
     pub is_transitioning: bool,
-    /// 是否因方向切换抢占合并了其他过渡。
     pub orientation_preempted: bool,
-    /// 当前帧是否应为每个分栏应用的新方向不透明度。
     pub content_opacity: f32,
 }
 
-/// 由 [`crate::WidgetStateStore`] 托管的动态多栏运行时状态。
 #[derive(Clone, Debug, Default)]
 pub struct DynamicSplitPanesRuntimeState {
     last_order: Vec<u64>,
@@ -998,13 +859,11 @@ pub struct DynamicSplitPanesRuntimeState {
 }
 
 impl DynamicSplitPanesRuntimeState {
-    /// 构造空动态多栏运行态。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 记录上一帧容器整体只读图元快照（用于方向切换交叉淡出）。
     pub fn record_container_snapshot(
         &mut self,
         bounds: Rect,
@@ -1021,7 +880,6 @@ impl DynamicSplitPanesRuntimeState {
         }
     }
 
-    /// 记录上一帧容器整体只读图元及辅助载荷快照（用于方向切换交叉淡出）。
     pub fn record_container_snapshot_with_payloads(
         &mut self,
         bounds: Rect,
@@ -1043,7 +901,6 @@ impl DynamicSplitPanesRuntimeState {
         }
     }
 
-    /// 记录上一帧单个分栏槽位的只读图元快照（用于分栏移除 Ghost 退场）。
     pub fn record_pane_snapshot(
         &mut self,
         pane_key: u64,
@@ -1065,7 +922,6 @@ impl DynamicSplitPanesRuntimeState {
         }
     }
 
-    /// 记录上一帧单个分栏槽位的只读图元及辅助载荷快照（用于分栏移除 Ghost 退场）。
     pub fn record_pane_snapshot_with_payloads(
         &mut self,
         pane_key: u64,
@@ -1092,7 +948,6 @@ impl DynamicSplitPanesRuntimeState {
         }
     }
 
-    /// 对账当前帧声明式稳定 `pane_key` 列表。
     pub fn sync_panes(
         &mut self,
         panes: &[(u64, GhostPolicy)],
@@ -1142,7 +997,6 @@ impl DynamicSplitPanesRuntimeState {
             };
         }
 
-        // 并发方向切换或显式抑制/世代换代：抢占合并，杜绝双状态机叠加。
         if orientation_preempted || suppression.suppresses_exit() {
             self.entering_panes.clear();
             self.exiting_panes.clear();
@@ -1167,7 +1021,6 @@ impl DynamicSplitPanesRuntimeState {
         let mut animated_budget =
             self.entering_panes.len() + self.exiting_panes.len() + self.reordering_keys.len();
 
-        // 1. 移除分栏：立即进入只读 Ghost 退场队列（受 MAX_ANIMATED_ITEMS 护栏限制）。
         let removed_keys: Vec<u64> = self
             .last_order
             .iter()
@@ -1228,7 +1081,6 @@ impl DynamicSplitPanesRuntimeState {
             }
         }
 
-        // 2. 新增分栏与同键反相重开。
         for (idx, &(pane_key, pane_policy)) in panes.iter().enumerate() {
             if let Some(exiting_pos) = self.exiting_panes.iter().position(|e| e.key == pane_key) {
                 let mut exiting = self.exiting_panes.remove(exiting_pos);
@@ -1291,10 +1143,6 @@ impl DynamicSplitPanesRuntimeState {
         }
     }
 
-    /// 在 `AppRuntime::tick(dt)` 中推进全部活跃子状态机。
-    ///
-    /// 返回 `(changed, still_animating, needs_layout)`：中间帧保持 `needs_layout = false`
-    /// （`Tier1ZeroLayout`），仅在收敛帧置 `needs_layout = true` 对齐最终布局。
     pub fn step(&mut self, dt: f32, policy: MotionPolicy) -> (bool, bool, bool) {
         let mut changed = false;
 
@@ -1368,7 +1216,6 @@ impl DynamicSplitPanesRuntimeState {
         (changed, still_animating, needs_layout)
     }
 
-    /// 供 `ScopedFreeze` 后台切页调用：立即吸附全部过渡并释放退场 Ghost。
     pub fn snap_all(&mut self) -> bool {
         let was_active = self.is_transitioning();
         self.orientation_fade.snap();
@@ -1379,7 +1226,6 @@ impl DynamicSplitPanesRuntimeState {
         was_active
     }
 
-    /// 返回当前是否存在任意活跃过渡（增删/重排/方向切换）。
     #[inline]
     #[must_use]
     pub fn is_transitioning(&self) -> bool {
@@ -1389,42 +1235,36 @@ impl DynamicSplitPanesRuntimeState {
             || !self.reordering_keys.is_empty()
     }
 
-    /// 返回当前正在退场的 Ghost 分栏数量。
     #[inline]
     #[must_use]
     pub fn exiting_pane_count(&self) -> usize {
         self.exiting_panes.len()
     }
 
-    /// 返回当前正在入场的分栏数量。
     #[inline]
     #[must_use]
     pub fn entering_pane_count(&self) -> usize {
         self.entering_panes.len()
     }
 
-    /// 返回当前正在重排过渡的分栏数量。
     #[inline]
     #[must_use]
     pub fn reordering_pane_count(&self) -> usize {
         self.reordering_keys.len()
     }
 
-    /// 查询当前活跃退场 Ghost 只读切片。
     #[inline]
     #[must_use]
     pub fn exiting_panes(&self) -> &[DynamicExitingPane] {
         &self.exiting_panes
     }
 
-    /// 查询当前方向切换状态。
     #[inline]
     #[must_use]
     pub const fn orientation_fade(&self) -> &OrientationCrossFadeState {
         &self.orientation_fade
     }
 
-    /// 查询指定分栏当前是否处于入场过渡及不透明度。
     #[must_use]
     pub fn pane_enter_opacity(&self, pane_key: u64, policy: MotionPolicy) -> f32 {
         let enter_op = self.entering_panes.get(&pane_key).map_or(1.0, |m| {

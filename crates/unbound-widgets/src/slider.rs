@@ -1,9 +1,3 @@
-//! 滑块控件：轨道、已填充部分与滑块拇指。
-//!
-//! 滑块是唯一具有*连续*值的控件，因此也是唯一需要将指针位置映射为数值的控件。
-//! 该映射仅存在于 [`value_from_pointer`]：应用请求数值，控件负责绘制。
-//!
-//!
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yNode};
@@ -16,44 +10,31 @@ use crate::primitive::{glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 默认轨道高度。
 pub const SLIDER_TRACK: f32 = 4.0;
 
-/// 默认滑块拇指尺寸。对齐 WinUI `SliderHorizontalThumbWidth/Height = 20`。
 pub const SLIDER_THUMB: f32 = 20.0;
 
-/// 拇指内圆点直径。对齐 WinUI `SliderThumbBackground` 内圈 12px。
 pub const SLIDER_THUMB_DOT: f32 = 10.0;
 
-/// 非空标签滑块的顶部标签与间距预留高度（顶部 16px 标签区 + 4px 间距）。
 pub const SLIDER_LABEL_AREA_HEIGHT: f32 = 20.0;
 
-/// 非空标签滑块的默认固有高度（顶部 16px 标签区 + 4px 间距 + 底部 24px 轨道与拇指区）。
 pub const SLIDER_LABELED_HEIGHT: f32 = 44.0;
 
-/// 滑块默认主轴长度（水平默认宽度 / 垂直默认轨道高度，ADR-0142）。
 pub const SLIDER_DEFAULT_LENGTH: f32 = 160.0;
 
-/// 启用双区防重叠轨道偏移的最小容器高度阈值。
 const SLIDER_LABELED_MIN_HEIGHT: f32 = 40.0;
 
-/// 滑块拇指外盘描边与抗锯齿出血预留（像素），与 `thumb_size * 0.5` 共同构成轨道两端安全内缩。
 const SLIDER_THUMB_BLEED: f32 = 1.0;
 
-/// 滑块的运行方向。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Orientation {
-    /// 轨道从左到右。
     #[default]
     Horizontal,
-    /// 轨道从下到上。
     Vertical,
 }
 
-/// 滑块方向公开类型别名。
 pub type SliderOrientation = Orientation;
 
-/// 滑块可识别的按键。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SliderKey {
     Left,
@@ -66,42 +47,24 @@ pub enum SliderKey {
     End,
 }
 
-/// 滑块绘制所用的颜色槽位。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SliderTokens {
-    /// 滑块背后的轨道。
     pub track: Token,
-    /// 轨道的已填充部分。
     pub fill: Token,
-    /// 指针悬停在滑块上时的已填充部分。
-    ///
-    /// 滑块必须在被抓取前就响应指针，否则在开始拖拽前轨道看起来毫无反应。
-    /// 状态仅改变填充解析到的颜色槽位，因此悬停只是修补单个图元，而非新建图元。
     pub fill_hover: Token,
-    /// 拖拽滑块时的已填充部分。
     pub fill_pressed: Token,
-    /// 滑块拇指。
     pub thumb: Token,
-    /// 滑块拇指边框。
     pub thumb_border: Token,
-    /// 禁用滑块的轨道。
     pub track_disabled: Token,
-    /// 禁用滑块的已填充部分。
     pub fill_disabled: Token,
-    /// 禁用滑块的拇指。
     pub thumb_disabled: Token,
-    /// 禁用拇指的边框。
     pub thumb_border_disabled: Token,
-    /// 标签。
     pub label: Token,
-    /// 禁用滑块的标签。
     pub label_disabled: Token,
-    /// 键盘焦点环。
     pub focus_ring: Token,
 }
 
 impl SliderTokens {
-    /// 标准配色集。
     #[must_use]
     pub fn standard() -> Self {
         Self {
@@ -109,8 +72,6 @@ impl SliderTokens {
             fill: Token::PRIMARY,
             fill_hover: Token::PRIMARY_HOVER,
             fill_pressed: Token::PRIMARY_PRESSED,
-            // WinUI 的滑块拇指内圆是强调色，而不是纯白：
-            // 浅色 `#005FB8` / 深色 `#60CDFF`，与轨道填充同源。
             thumb: Token::PRIMARY,
             thumb_border: Token::OUTLINE,
             track_disabled: Token::SLIDER_TRACK_DISABLED,
@@ -124,45 +85,27 @@ impl SliderTokens {
     }
 }
 
-/// 滑块的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SliderDesc {
-    /// 滑块占用的行矩形。
     pub rect: Rect,
-    /// 视觉标签（同时作为未指定 `accessible_name` 时的无障碍名称回退）。
     pub label: String,
-    /// 显式无障碍名称（当行内已有外部标题且视觉 `label` 留空时保留无障碍语义）。
     pub accessible_name: Option<String>,
-    /// 当前数值。
     pub value: f32,
-    /// 最小值。
     pub min: f32,
-    /// 最大值。
     pub max: f32,
-    /// 步长；0 表示连续滑动。
     pub step: f32,
-    /// 轨道高度（垂直模式下为轨道宽度）。
     pub track_height: f32,
-    /// 滑块拇指尺寸。
     pub thumb_size: f32,
-    /// 轨道是水平还是垂直排列。
     pub orientation: Orientation,
-    /// 双滑块区间的下限值（若有）。
     pub range_start: Option<f32>,
-    /// 是否在每个步进位置绘制刻度。
     pub show_ticks: bool,
-    /// 数值提示气泡是否跟随拇指。
     pub show_value_tooltip: bool,
-    /// 磁吸刻度点列表（非空时拖拽或设值在 `snap_tolerance` 范围内自动吸附）。
     pub snap_points: Vec<f32>,
-    /// 磁吸吸附容差。
     pub snap_tolerance: f32,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl SliderDesc {
-    /// 使用默认尺寸创建的滑块。
     #[must_use]
     pub fn new(rect: Rect, label: impl Into<String>, value: f32, min: f32, max: f32) -> Self {
         let safe_min = if min.is_finite() { min } else { 0.0 };
@@ -196,19 +139,16 @@ impl SliderDesc {
         }
     }
 
-    /// 创建无 Rect 垂直滑块（底部对应 `min`，顶部对应 `max`）。
     #[must_use]
     pub fn vertical(value: f32, min: f32, max: f32) -> Self {
         Self::new(Rect::ZERO, "", value, min, max).with_orientation(Orientation::Vertical)
     }
 
-    /// 创建无 Rect 水平滑块（左侧对应 `min`，右侧对应 `max`）。
     #[must_use]
     pub fn horizontal(value: f32, min: f32, max: f32) -> Self {
         Self::new(Rect::ZERO, "", value, min, max).with_orientation(Orientation::Horizontal)
     }
 
-    /// 设置显式无障碍名称（视觉标签留空时仍向无障碍树暴露语义名称）。
     #[must_use]
     pub fn with_accessible_name(mut self, name: impl Into<String>) -> Self {
         let name = name.into();
@@ -216,7 +156,6 @@ impl SliderDesc {
         self
     }
 
-    /// 返回生效的无障碍名称（优先 `accessible_name`，次选 `label`）。
     #[must_use]
     pub fn effective_accessible_name(&self) -> &str {
         if let Some(name) = self.accessible_name.as_deref()
@@ -227,42 +166,36 @@ impl SliderDesc {
         &self.label
     }
 
-    /// 设置步长。
     #[must_use]
     pub fn with_step(mut self, step: f32) -> Self {
         self.step = step;
         self
     }
 
-    /// 设置排列方向。
     #[must_use]
     pub fn with_orientation(mut self, orientation: Orientation) -> Self {
         self.orientation = orientation;
         self
     }
 
-    /// 添加第二个下限滑块拇指。
     #[must_use]
     pub fn with_range_start(mut self, range_start: f32) -> Self {
         self.range_start = Some(range_start);
         self
     }
 
-    /// 在每个步进位置绘制刻度。
     #[must_use]
     pub fn with_ticks(mut self, show_ticks: bool) -> Self {
         self.show_ticks = show_ticks;
         self
     }
 
-    /// 启用数值提示气泡。
     #[must_use]
     pub fn with_value_tooltip(mut self, show_value_tooltip: bool) -> Self {
         self.show_value_tooltip = show_value_tooltip;
         self
     }
 
-    /// 配置磁吸刻度点并自动开启刻度显示。
     #[must_use]
     pub fn with_snap_points(mut self, snap_points: Vec<f32>) -> Self {
         self.show_ticks = !snap_points.is_empty() || self.show_ticks;
@@ -270,7 +203,6 @@ impl SliderDesc {
         self
     }
 
-    /// 设置磁吸吸附容差。
     #[must_use]
     pub fn with_snap_tolerance(mut self, tolerance: f32) -> Self {
         self.snap_tolerance = if tolerance.is_finite() {
@@ -281,7 +213,6 @@ impl SliderDesc {
         self
     }
 
-    /// 对输入值应用磁吸刻度吸附计算。
     #[must_use]
     pub fn snap_value(&self, raw: f32) -> f32 {
         let (lo, hi) = self.finite_bounds();
@@ -303,14 +234,12 @@ impl SliderDesc {
         clamped
     }
 
-    /// 返回经非有限值清洗后的合法区间 `(lo, hi)`（保证 `lo <= hi` 且均有限）。
     fn finite_bounds(&self) -> (f32, f32) {
         let a = if self.min.is_finite() { self.min } else { 0.0 };
         let b = if self.max.is_finite() { self.max } else { a };
         (a.min(b), a.max(b))
     }
 
-    /// 将数值归一化到 `[0, 1]`。
     #[must_use]
     pub fn ratio_of(&self, value: f32) -> f32 {
         if !value.is_finite() || !self.min.is_finite() || !self.max.is_finite() {
@@ -324,27 +253,17 @@ impl SliderDesc {
         }
     }
 
-    /// 归一化到 `[0, 1]` 的当前值。
     #[must_use]
     pub fn ratio(&self) -> f32 {
         self.ratio_of(self.value)
     }
 
-    /// 双滑块区间的下限值，夹紧至 `[min, value]`。
     #[must_use]
     pub fn range_start_ratio(&self) -> Option<f32> {
         self.range_start
             .map(|start| self.ratio_of(start.min(self.value)))
     }
 
-    /// 在行内居中的轨道矩形。
-    ///
-    /// 轨道主轴两端各安全内缩 `thumb_size * 0.5 + 1.0`（含 1px 描边与抗锯齿出血），
-    /// 确保 `0%`–`100%` 的完整拇指始终落在 `self.rect` 内；窄容器下有效长度以 `0.0` 保底。
-    /// 当 `label` 非空且容器高度不低于 `40.0` 时，将水平轨道垂直居中于底部轨道区
-    /// （`y + 20.0 + (height - 20.0) * 0.5`），并对中心 Y 施加底边上限钳制，
-    /// 避免顶部 12px 标签与 20px 拇指重叠且确保拇指不向下溢出容器底边；
-    /// 空标签或紧凑高度保持原有居中逻辑向后兼容。
     #[must_use]
     pub fn track_rect(&self) -> Rect {
         let end_inset = (self.thumb_size * 0.5 + SLIDER_THUMB_BLEED).max(0.0);
@@ -372,7 +291,6 @@ impl SliderDesc {
                 )
             }
             Orientation::Vertical => {
-                // 非空标签垂直滑块在顶部预留 `SLIDER_LABEL_AREA_HEIGHT`，避免标签文本与垂直轨道重叠。
                 let top_inset =
                     if !self.label.is_empty() && self.rect.size.y > SLIDER_LABEL_AREA_HEIGHT {
                         SLIDER_LABEL_AREA_HEIGHT
@@ -392,9 +310,6 @@ impl SliderDesc {
         }
     }
 
-    /// 轨道的已填充部分矩形。
-    ///
-    /// 存在区间起点时填充跨越两个拇指；否则从轨道起点延伸到当前值。
     #[must_use]
     pub fn fill_rect(&self) -> Rect {
         let track = self.track_rect();
@@ -418,7 +333,6 @@ impl SliderDesc {
         }
     }
 
-    /// 在 `ratio` 比例位置处的拇指矩形。
     #[must_use]
     pub fn thumb_rect_at(&self, ratio: f32) -> Rect {
         let track = self.track_rect();
@@ -439,22 +353,17 @@ impl SliderDesc {
         }
     }
 
-    /// 当前拇指矩形。
     #[must_use]
     pub fn thumb_rect(&self) -> Rect {
         self.thumb_rect_at(self.ratio())
     }
 
-    /// 双滑块区间的下限拇指矩形。
     #[must_use]
     pub fn range_start_thumb_rect(&self) -> Option<Rect> {
         self.range_start_ratio()
             .map(|ratio| self.thumb_rect_at(ratio))
     }
 
-    /// 刻度标记所处的归一化比例列表。
-    ///
-    /// 步进滑块在每个步进处绘制刻度（上限 64 个）；连续滑块在四分位点绘制刻度。
     #[must_use]
     pub fn tick_ratios(&self) -> Vec<f32> {
         if !self.min.is_finite() || !self.max.is_finite() {
@@ -484,7 +393,6 @@ impl SliderDesc {
         vec![0.25, 0.5, 0.75]
     }
 
-    /// `ratio` 位置处的单个刻度矩形。
     #[must_use]
     pub fn tick_rect(&self, ratio: f32) -> Rect {
         let track = self.track_rect();
@@ -504,7 +412,6 @@ impl SliderDesc {
         }
     }
 
-    /// 拇指上方（或侧方）的提示气泡矩形。
     #[must_use]
     pub fn tooltip_rect(&self) -> Rect {
         let thumb = self.thumb_rect();
@@ -525,10 +432,6 @@ impl SliderDesc {
     }
 }
 
-/// 指针位置对应的数值。
-///
-/// 指针被夹紧到轨道范围，原始值按步长吸附（若设置了步长），最终结果夹紧到 `[min, max]`。
-/// 步长*相对于 `min`* 应用，因此从 `10` 开始、步长 `0.5` 会产生 `10.0, 10.5, 11.0 …` 而不会漂移。
 #[must_use]
 pub fn value_from_pointer(pointer: Vec2, desc: &SliderDesc) -> f32 {
     let (lo, hi) = desc.finite_bounds();
@@ -573,10 +476,6 @@ pub fn value_from_pointer(pointer: Vec2, desc: &SliderDesc) -> f32 {
     desc.snap_value(stepped)
 }
 
-/// 单次键盘事件将滑块移动到的目标值。
-///
-/// Left/Down 减小，Right/Up 增大，PageUp/PageDown 移动十个步长，Home/End 跳至两端。
-/// 连续滑块每次移动总跨度的 1%。
 #[must_use]
 pub fn reduce_slider_key(desc: &SliderDesc, key: SliderKey) -> f32 {
     let (lo, hi) = desc.finite_bounds();
@@ -606,15 +505,11 @@ pub fn reduce_slider_key(desc: &SliderDesc, key: SliderKey) -> f32 {
     }
 }
 
-/// 滑块当前是否处于拖拽状态。
-///
-/// 路由器在按下时会捕获指针，因此即使指针离开轨道返回值仍保持为 true——与原生滑块一致。
 #[must_use]
 pub fn is_dragging(router: &unbound_input::Router, node: u64) -> bool {
     router.pointer().pressed() == Some(node)
 }
 
-/// 输出滑块：轨道、已填充部分、拇指与焦点环。
 #[must_use]
 pub fn emit_slider(
     node: u64,
@@ -667,9 +562,6 @@ pub fn emit_slider(
         tokens.thumb
     };
 
-    // WinUI 的滑块拇指是「20px 外盘 + 12px 强调色内圆点」：
-    // 参考截图中外盘浅色纯白、深色 #454545，内圆点大小为 12px。
-    // 旧实现把整个 18px 圆用强调色填满，既不透明也没有白色底盘。
     let thumb_border = if state.disabled {
         tokens.thumb_border_disabled
     } else {
@@ -746,9 +638,6 @@ pub fn emit_slider(
         &mut payloads,
     );
 
-    // 声明式键盘焦点视觉由统一 Focus Adorner Pass 在顶层绘制双层焦点框。
-    //
-
     let hit = (!state.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), desc.rect)
             .with_shape(Shape::Rounded {
@@ -796,7 +685,6 @@ pub fn emit_slider(
     out
 }
 
-/// 已填充轨道绘制所用的颜色槽位。
 fn fill_slot(state: ControlState, tokens: SliderTokens) -> Token {
     if state.disabled {
         return tokens.fill_disabled;
@@ -808,7 +696,6 @@ fn fill_slot(state: ControlState, tokens: SliderTokens) -> Token {
     }
 }
 
-/// 正在拖拽中的滑块状态。
 #[must_use]
 pub fn pressed_state(dragging: bool) -> ControlState {
     ControlState {
@@ -964,7 +851,6 @@ mod tests {
             caret_blink_visible: true,
         };
 
-        // 非空标签默认固有高度扩展至 44.0，空标签保持 32.0 向后兼容。
         let labeled_zero = SliderDesc::range(0.0, 100.0, 50.0).label("Volume");
         let unlabeled_zero = SliderDesc::range(0.0, 100.0, 50.0).label("");
         assert_eq!(
@@ -976,7 +862,6 @@ mod tests {
             32.0
         );
 
-        // 非空标签且高度 >= 40.0 时，轨道居中于底部轨道区，轨道与拇指上边界均不侵入顶部 16px 标签区且拇指不溢出底边。
         let labeled = SliderDesc::new(
             Rect::new(10.0, 20.0, 200.0, 44.0),
             "Volume",
@@ -996,7 +881,6 @@ mod tests {
             50.0
         );
 
-        // 空标签保持原有居中逻辑。
         let unlabeled = SliderDesc::new(Rect::new(10.0, 20.0, 200.0, 32.0), "", 50.0, 0.0, 100.0);
         let u_track = unlabeled.track_rect();
         assert_eq!(u_track.origin.y + u_track.size.y * 0.5, 20.0 + 16.0);
@@ -1014,7 +898,6 @@ mod tests {
             caret_blink_visible: true,
         };
 
-        // 1. 固有尺寸：窄高布局，带标签时顶部额外增加标签区高度。
         let v_unlabeled = SliderDesc::vertical(50.0, 0.0, 100.0);
         let v_labeled = SliderDesc::vertical(50.0, 0.0, 100.0).label("Gain");
         assert_eq!(v_unlabeled.orientation, SliderOrientation::Vertical);
@@ -1024,7 +907,6 @@ mod tests {
         assert!(u_size.y >= 160.0);
         assert_eq!(l_size.y, 160.0 + SLIDER_LABEL_AREA_HEIGHT);
 
-        // 2. 带标签垂直滑块的轨道顶部避让标签区，并满足两端安全内缩。
         let mut laid_labeled = v_labeled.clone();
         laid_labeled.rect = Rect::new(0.0, 10.0, 32.0, 180.0);
         let labeled_track = laid_labeled.track_rect();
@@ -1035,7 +917,6 @@ mod tests {
         );
         assert_eq!(labeled_track.size.y, 160.0 - inset * 2.0);
 
-        // 3. 指针点击与拖拽：底部为 min，顶部为 max。
         let rect = Rect::new(0.0, 0.0, 32.0, 200.0);
         let mut state = crate::UiWidget::initial_state(&v_unlabeled);
         let reduce_ctx = crate::WidgetReduceCtx::default();
@@ -1082,7 +963,6 @@ mod tests {
         );
         assert_eq!(state, 50.0);
 
-        // 4. 键盘导航：Up/Down/Home/End 通过 `UiWidget::reduce` 更新状态。
         let stepped = SliderDesc::vertical(50.0, 0.0, 100.0).with_step(5.0);
         let mut kstate = 50.0_f32;
         let send_cmd = |state: &mut f32, cmd_id: &'static str| {

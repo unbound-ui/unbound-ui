@@ -1,9 +1,3 @@
-//! 回放与最小复现。
-//!
-//! 录下来的动作序列若不能执行，它只是一份日志；能执行，它才是一份
-//! **可复现**的程序。最小复现剪枝则把这串程序削到「刚刚好会坏」的长度——
-//! 二十步的序列缩到五步，贴进 issue 时对方一眼就能看懂。
-
 use std::fmt::Write as _;
 
 use crate::action::SemanticAction;
@@ -12,30 +6,24 @@ use crate::gesture::{
 };
 use crate::log::{ActionLog, RecordedEvent, RecordedStep};
 
-/// 最小失败复现。
 #[derive(Clone, Debug, PartialEq)]
 pub struct MinimalReproduction {
-    /// 最小失败子序列。
     pub steps: Vec<RecordedStep>,
-    /// 可读的复现脚本。
     pub script: String,
 }
 
 impl MinimalReproduction {
-    /// 步骤数量。
     #[must_use]
     pub fn len(&self) -> usize {
         self.steps.len()
     }
 
-    /// 是否为空。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.steps.is_empty()
     }
 }
 
-/// 通用 delta debugging（ddmin）引擎：在保持 `accept` 成立的前提下把序列缩减至 1-最小解。
 fn ddmin_vec<T: Clone, F>(mut test: Vec<T>, mut accept: F) -> Vec<T>
 where
     F: FnMut(&[T]) -> bool,
@@ -47,7 +35,6 @@ where
         let chunk_size = len.div_ceil(granularity);
         let chunk_count = len.div_ceil(chunk_size);
 
-        // 1) Try each single chunk directly without allocating.
         let mut reduced = false;
         for chunk_idx in 0..chunk_count {
             let start = chunk_idx * chunk_size;
@@ -63,7 +50,6 @@ where
             continue;
         }
 
-        // 2) Try each complement by reusing the scratch buffer.
         for skip_idx in 0..chunk_count {
             let skip_start = skip_idx * chunk_size;
             let skip_end = (skip_start + chunk_size).min(len);
@@ -81,7 +67,6 @@ where
             continue;
         }
 
-        // 3) Try adjacent chunk unions by reusing the scratch buffer.
         if granularity < len && chunk_count >= 2 {
             for first_idx in 0..chunk_count - 1 {
                 let start = first_idx * chunk_size;
@@ -98,7 +83,6 @@ where
             }
         }
 
-        // 4) Increase granularity until each element is its own chunk.
         if granularity >= len {
             break;
         }
@@ -108,15 +92,6 @@ where
     test
 }
 
-/// 从动作序列里剪出最小失败子序列。
-///
-/// 判定交给调用方：`still_fails` 拿到一个候选子序列，回答「它还能复现
-/// 问题吗」。剪枝本身只删步骤——删掉之后仍失败的才留下，绝不引入新步骤。
-///
-/// 算法是 delta debugging（ddmin）：把序列切成 `n` 份，依次尝试
-/// 「某一份自己就能复现」「某一份的补集能复现」「相邻两份的并集能复现」，
-/// 都不成立就加大粒度重来。相比逐项贪心删除，它能真正收敛到 1-最小解：
-/// 贪心会因为删除顺序不同而漏掉更短的答案。
 #[must_use]
 pub fn minimize_failing_steps<F>(steps: &[RecordedStep], mut still_fails: F) -> Vec<RecordedStep>
 where
@@ -124,20 +99,12 @@ where
 {
     let test: Vec<RecordedStep> = steps.to_vec();
     if !still_fails(&test) {
-        // 原序列都复现不了，就没什么可剪的。
         return Vec::new();
     }
 
     ddmin_vec(test, still_fails)
 }
 
-/// 检查扩展事件序列中的分阶段手势生命周期是否语法与状态机闭合合法。
-///
-/// 约束规则：
-/// * `Begin` 不允许在已有活跃会话时嵌套重入；
-/// * `Move` / `Hover` / `Modifier` / `Key` / `Wheel` / `Commit` / `Cancel` 不允许在无活跃会话时作为孤儿出现；
-/// * 序列结束时不允许残留未闭合的 `Begin` 会话；
-/// * 只读 `Status` 以及非手势事件（`Semantic` / `ClockAdvance` / `DndInject` / `DndInterrupt`）在会话内外均合法。
 #[must_use]
 fn is_gesture_lifecycle_valid(events: &[RecordedEvent]) -> bool {
     let mut active = false;
@@ -172,10 +139,6 @@ fn is_gesture_lifecycle_valid(events: &[RecordedEvent]) -> bool {
     !active
 }
 
-/// 将扩展事件序列按成对的 `Begin ... Commit/Cancel` 手势会话拆分为原子块。
-///
-/// 每个完整的手势会话归为一个块，会话外的独立事件各自占一个单元素块，
-/// 使块级 ddmin 可以一次性整段裁剪与失败无关的手势会话而不破坏配对闭合性。
 fn partition_event_blocks(events: &[RecordedEvent]) -> Vec<Vec<RecordedEvent>> {
     let mut blocks: Vec<Vec<RecordedEvent>> = Vec::new();
     let mut current_gesture: Option<Vec<RecordedEvent>> = None;
@@ -212,12 +175,6 @@ fn partition_event_blocks(events: &[RecordedEvent]) -> Vec<Vec<RecordedEvent>> {
     blocks
 }
 
-/// 从扩展事件序列中剪出最小失败子序列，自动保护成对的 `Begin ... Commit/Cancel` 手势生命周期。
-///
-/// 采用两阶段 ddmin 策略：
-/// 1. **块级缩减**：将每段 `Begin ... Commit/Cancel` 会话视为一个原子块，优先整段删除无关手势与外围噪声；
-/// 2. **事件级精简**：对保留下来的序列继续做细粒度 ddmin，在每次探测前强制校验手势生命周期闭合合法，
-///    绝不删除 `Begin` 留下孤儿 `Move`/`Commit`，也绝不删除 `Commit`/`Cancel` 留下未闭合会话。
 #[must_use]
 pub fn minimize_failing_events<F>(
     events: &[RecordedEvent],
@@ -233,7 +190,6 @@ where
 
     let enforce_valid = is_gesture_lifecycle_valid(&original);
 
-    // Stage 1: block-level reduction reusing a single scratch buffer across probes.
     let blocks = partition_event_blocks(&original);
     let mut flat_scratch: Vec<RecordedEvent> = Vec::with_capacity(original.len());
     let reduced_blocks = ddmin_vec(blocks, |candidate_blocks| {
@@ -249,7 +205,6 @@ where
 
     let after_blocks: Vec<RecordedEvent> = reduced_blocks.into_iter().flatten().collect();
 
-    // 阶段 2：在严格保护 Begin/Commit/Cancel 闭合的前提下，精简保留会话内部的冗余中间步骤。
     ddmin_vec(after_blocks, |candidate| {
         if enforce_valid && !is_gesture_lifecycle_valid(candidate) {
             return false;
@@ -258,13 +213,11 @@ where
     })
 }
 
-/// 为一段步骤生成可读脚本。
 #[must_use]
 pub fn script_of(steps: &[RecordedStep]) -> String {
     ActionLog::script_of(steps)
 }
 
-/// 将扩展录制事件导出为可直接执行的 `<app> ctl` 命令序列。
 #[must_use]
 pub fn ctl_script_of_events(events: &[RecordedEvent]) -> String {
     let mut out = String::new();
@@ -275,7 +228,6 @@ pub fn ctl_script_of_events(events: &[RecordedEvent]) -> String {
     out
 }
 
-/// 将扩展录制事件导出为 L2/L3 Rust 回归测试骨架代码。
 #[must_use]
 pub fn rust_regression_skeleton_of_events(test_name: &str, events: &[RecordedEvent]) -> String {
     let fn_name = sanitize_rust_ident(test_name);
@@ -292,7 +244,6 @@ pub fn rust_regression_skeleton_of_events(test_name: &str, events: &[RecordedEve
     out
 }
 
-/// 将单条扩展事件格式化为 `<app> ctl` 命令行。
 fn format_ctl_event(event: &RecordedEvent) -> String {
     match event {
         RecordedEvent::Semantic(action) => format_ctl_semantic(action),
@@ -314,7 +265,6 @@ fn format_ctl_event(event: &RecordedEvent) -> String {
     }
 }
 
-/// 将语义动作格式化为 `<app> ctl` 命令行。
 fn format_ctl_semantic(action: &SemanticAction) -> String {
     match action {
         SemanticAction::Click { node } => format!("<app> ctl click {node}"),
@@ -344,7 +294,6 @@ fn format_ctl_semantic(action: &SemanticAction) -> String {
     }
 }
 
-/// 将分阶段手势动作格式化为 `<app> ctl gesture ...` 命令行。
 fn format_ctl_gesture(action: &StagedGestureAction) -> String {
     match action {
         StagedGestureAction::Begin { target, button } => {
@@ -387,7 +336,6 @@ fn format_ctl_gesture(action: &StagedGestureAction) -> String {
     }
 }
 
-/// 将语义锚点寻址目标格式化为 `ctl gesture` 标志串。
 fn format_ctl_gesture_target(target: &SemanticAnchorTarget) -> String {
     match target {
         SemanticAnchorTarget::Node {
@@ -411,7 +359,6 @@ fn format_ctl_gesture_target(target: &SemanticAnchorTarget) -> String {
     }
 }
 
-/// 规范化外部拖拽注入子命令名称。
 fn normalize_dnd_inject_subcommand(kind: &str) -> String {
     let trimmed = kind.trim();
     if trimmed.starts_with("inject-") {
@@ -426,7 +373,6 @@ fn normalize_dnd_inject_subcommand(kind: &str) -> String {
     }
 }
 
-/// 规范化系统级拖拽中断标志名称。
 fn normalize_dnd_interrupt_flag(kind: &str) -> String {
     let trimmed = kind.trim();
     if trimmed.starts_with("--") {
@@ -442,7 +388,6 @@ fn normalize_dnd_interrupt_flag(kind: &str) -> String {
     }
 }
 
-/// Quotes a CLI argument in a single pass, escaping backslashes, quotes, and control characters.
 fn quote_cli_arg(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 2);
     out.push('"');
@@ -461,7 +406,6 @@ fn quote_cli_arg(raw: &str) -> String {
     out
 }
 
-/// Formats an `f32` as a valid Rust expression, including non-finite values.
 fn fmt_rust_f32(v: f32) -> String {
     if v.is_nan() {
         "f32::NAN".to_owned()
@@ -476,7 +420,6 @@ fn fmt_rust_f32(v: f32) -> String {
     }
 }
 
-/// 将任意测试名清洗为合法的 Rust `snake_case` 标识符。
 fn sanitize_rust_ident(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
@@ -496,7 +439,6 @@ fn sanitize_rust_ident(raw: &str) -> String {
     }
 }
 
-/// 向回归骨架写入单条事件对应的 Rust 语句。
 fn write_rust_event_statement(out: &mut String, event: &RecordedEvent) {
     match event {
         RecordedEvent::Semantic(action) => {
@@ -521,7 +463,6 @@ fn write_rust_event_statement(out: &mut String, event: &RecordedEvent) {
     }
 }
 
-/// 生成语义动作对应的 Rust 构造表达式。
 fn format_rust_semantic(action: &SemanticAction) -> String {
     match action {
         SemanticAction::Click { node } => {
@@ -559,7 +500,6 @@ fn format_rust_semantic(action: &SemanticAction) -> String {
     }
 }
 
-/// 生成分阶段手势动作对应的 Rust 构造表达式。
 fn format_rust_gesture(action: &StagedGestureAction) -> String {
     match action {
         StagedGestureAction::Begin { target, button } => format!(
@@ -598,7 +538,6 @@ fn format_rust_gesture(action: &StagedGestureAction) -> String {
     }
 }
 
-/// 生成语义锚点寻址目标对应的 Rust 构造表达式。
 fn format_rust_target(target: &SemanticAnchorTarget) -> String {
     match target {
         SemanticAnchorTarget::Node {
@@ -625,7 +564,6 @@ fn format_rust_target(target: &SemanticAnchorTarget) -> String {
     }
 }
 
-/// 生成语义锚点枚举对应的 Rust 路径。
 fn format_rust_anchor(anchor: SemanticAnchor) -> &'static str {
     match anchor {
         SemanticAnchor::Center => "unbound_agent::SemanticAnchor::Center",
@@ -638,7 +576,6 @@ fn format_rust_anchor(anchor: SemanticAnchor) -> &'static str {
     }
 }
 
-/// 生成手势鼠标按键枚举对应的 Rust 路径。
 fn format_rust_button(button: GesturePointerButton) -> &'static str {
     match button {
         GesturePointerButton::Left => "unbound_agent::GesturePointerButton::Left",

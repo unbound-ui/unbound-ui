@@ -1,11 +1,3 @@
-//! L2 无头集成测试：验证 ADR-0161 / #2486 新增原语与不变量：
-//! - `use_presence_motion` 零 `UiWorld` 节点、零布局槽位，与 `collapsible_side_pane` 共享底层状态机；
-//! - `TransitionScopeContext` 自动向子树广播 `is_in_layout_transition()` 并抑制下游次级 FLIP；
-//! - `collapsible_split_pane` 关闭当帧卸载 + 只读 Ghost 退场、同键反相重开、方向切换交叉淡出
-//!   （`scale_x = scale_y = 1.0`）及并发变更抢占合并；
-//! - `dynamic_split_panes` 稳定 `pane_key` 增删/重排/方向切换与 `MAX_ANIMATED_ITEMS = 96` 护栏；
-//! - 外部纹理/媒体/3D/自定义绘制视口默认安全壳层占位淡出与 `GhostPolicy::Suppress` 精确 0ms 瞬切。
-
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -32,10 +24,6 @@ fn step_frame<A: Application>(rt: &mut AppRuntime<A>, dt: f32) -> DirtyFlags {
     let _ = rt.frame(0.0);
     dirty
 }
-
-// ---------------------------------------------------------------------------
-// 1. use_presence_motion 零 UiWorld 节点测试
-// ---------------------------------------------------------------------------
 
 struct HeadlessPresenceState {
     open: bool,
@@ -91,14 +79,12 @@ fn use_presence_motion_creates_zero_ui_world_nodes_and_reverses_smoothly() {
     let mut rt = AppRuntime::new(app, Vec2::new(800.0, 600.0));
     rt.frame(0.0);
 
-    // 无节点原语不应生成任何可查询的 widget_rect（零 UiWorld 节点 / 零布局槽位）。
     assert!(rt.widget_rect(77_001).is_none());
     let init_out = last_output.lock().expect("lock").expect("output");
     assert_eq!(init_out.phase(), PresencePhase::Settled);
     assert!(!init_out.should_mount_live);
     assert!(!init_out.should_emit_ghost);
 
-    // 打开 -> Entering，中间帧仅 PAINT。
     rt.state_mut().open = true;
     rt.invalidate();
     rt.frame(0.0);
@@ -112,7 +98,6 @@ fn use_presence_motion_creates_zero_ui_world_nodes_and_reverses_smoothly() {
     assert!(mid_dirty.contains(DirtyFlags::PAINT));
     assert!(!mid_dirty.contains(DirtyFlags::LAYOUT));
 
-    // 退场 -> 当帧立即 should_mount_live = false 且 should_emit_ghost = true。
     rt.state_mut().open = false;
     rt.invalidate();
     rt.frame(0.0);
@@ -122,7 +107,6 @@ fn use_presence_motion_creates_zero_ui_world_nodes_and_reverses_smoothly() {
     assert!(exit_out.should_emit_ghost);
     assert!(!mounted.load(Ordering::Relaxed));
 
-    // 退场中途重开 -> 平滑反相回 Entering，进度连续不跳回 0.0。
     let _ = step_frame(&mut rt, 0.04);
     let mid_exit_progress = last_output
         .lock()
@@ -139,15 +123,10 @@ fn use_presence_motion_creates_zero_ui_world_nodes_and_reverses_smoothly() {
     assert!(reenter.should_mount_live);
     assert!(!reenter.should_emit_ghost);
 
-    // 收敛后静息零唤醒。
     let _ = step_frame(&mut rt, 0.30);
     assert!(!rt.is_pane_transitioning(77_001));
     assert_eq!(step_frame(&mut rt, 1.0 / 60.0), DirtyFlags::NONE);
 }
-
-// ---------------------------------------------------------------------------
-// 2. TransitionScopeContext 自动广播与次级 FLIP 抑制
-// ---------------------------------------------------------------------------
 
 struct ScopeBroadcastState {
     open: bool,
@@ -221,11 +200,9 @@ fn transition_scope_context_broadcasts_and_suppresses_downstream_flip() {
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
     rt.frame(0.0);
 
-    // 静息态不广播。
     assert!(!seen_in.load(Ordering::Relaxed));
     assert!(!seen_pane.load(Ordering::Relaxed));
 
-    // 同时触发父分栏关闭过渡与子列表重排：自动广播并抑制次级 FLIP。
     rt.state_mut().open = false;
     rt.state_mut().item_order = vec![3, 1, 2];
     rt.invalidate();
@@ -237,10 +214,6 @@ fn transition_scope_context_broadcasts_and_suppresses_downstream_flip() {
     assert_eq!(rt.active_layout_transition_ghost_count(88_200), 0);
 }
 
-// ---------------------------------------------------------------------------
-// 3. collapsible_split_pane 方向切换交叉淡出、并发抢占与外部纹理安全降级
-// ---------------------------------------------------------------------------
-
 #[test]
 fn collapsible_split_orientation_cross_fade_and_concurrent_preemption() {
     let mut st = CollapsiblePaneRuntimeState::default();
@@ -248,7 +221,6 @@ fn collapsible_split_orientation_cross_fade_and_concurrent_preemption() {
     let policy = MotionPolicy::normal();
     let bounds = Rect::new(0.0, 0.0, 800.0, 600.0);
 
-    // 初始水平展开静息。
     assert!(
         st.sync_declarative_split(
             true,
@@ -262,8 +234,6 @@ fn collapsible_split_orientation_cross_fade_and_concurrent_preemption() {
     );
     assert!(!st.is_transitioning());
 
-    // 同帧并发：翻转 open = false + 切换方向 Horizontal -> Vertical
-    // 必须抢占合并为方向切换交叉淡出，禁止双状态机叠加，且严禁非等比缩放。
     let _ = st.sync_declarative_split(
         false,
         Some(SplitOrientation::Vertical),
@@ -298,7 +268,6 @@ fn external_viewport_ghost_policy_downgrades_to_shell_placeholder_or_suppress() 
     let dummy_prims = [GpuPrimitiveInstance::default()];
     let bounds = Rect::new(0.0, 0.0, 320.0, 240.0);
 
-    // 默认外部视口选项将 Snapshot 降级为 ShellPlaceholder，绝不保活原始图元。
     let ext_opts = CollapsiblePaneOptions::new().with_external_viewport(true);
     let eff = ext_opts.effective_ghost_policy();
     assert_eq!(eff, GhostPolicy::ShellPlaceholder);
@@ -306,7 +275,6 @@ fn external_viewport_ghost_policy_downgrades_to_shell_placeholder_or_suppress() 
     assert!(payload.is_active());
     assert!(!payload.has_primitives());
 
-    // 显式 GhostPolicy::Suppress 即使标记了 external_viewport 仍精确关闭 Ghost。
     let suppress_opts = CollapsiblePaneOptions::new()
         .with_external_viewport(true)
         .with_ghost_policy(GhostPolicy::Suppress);
@@ -322,10 +290,6 @@ fn external_viewport_ghost_policy_downgrades_to_shell_placeholder_or_suppress() 
     assert!(!suppressed.is_active());
     assert!(!suppressed.has_primitives());
 }
-
-// ---------------------------------------------------------------------------
-// 4. dynamic_split_panes 动态多栏一等原语与 MAX_ANIMATED_ITEMS = 96 护栏
-// ---------------------------------------------------------------------------
 
 struct DynamicSplitState {
     orientation: SplitOrientation,
@@ -394,7 +358,6 @@ fn dynamic_split_panes_handles_add_remove_reorder_and_orientation_flip() {
     assert_eq!(mounted.load(Ordering::Relaxed), 2);
     assert!(!rt.is_pane_transitioning(99_000));
 
-    // 新增分栏 30 -> 立即进入过渡并向子树广播 ParentTransitionActive。
     rt.state_mut().pane_keys = vec![10, 20, 30];
     rt.invalidate();
     rt.frame(0.0);
@@ -405,14 +368,12 @@ fn dynamic_split_panes_handles_add_remove_reorder_and_orientation_flip() {
     let _ = step_frame(&mut rt, 0.30);
     assert!(!rt.is_pane_transitioning(99_000));
 
-    // 移除分栏 20 -> 当帧只挂载剩余 2 栏，活跃期通过只读 Ghost 退场。
     rt.state_mut().pane_keys = vec![10, 30];
     rt.invalidate();
     rt.frame(0.0);
     assert_eq!(mounted.load(Ordering::Relaxed), 2);
     assert!(rt.is_pane_transitioning(99_000));
 
-    // 并发方向切换 -> 抢占合并并完成收敛。
     rt.state_mut().orientation = SplitOrientation::Vertical;
     rt.state_mut().pane_keys = vec![30, 10];
     rt.invalidate();
@@ -497,14 +458,12 @@ fn dynamic_split_panes_replays_real_nonempty_ghost_and_uses_tier1_zero_layout() 
         "styled panes must emit real primitives"
     );
 
-    // 移除分栏 20：必须采集并重放非空真实 Ghost 图元，而不是硬编码空切片。
     rt.state_mut().pane_keys = vec![10];
     rt.invalidate();
     let close_report = rt.frame(0.0);
     assert!(close_report.primitives > 0);
     assert!(rt.is_pane_transitioning(99_100));
 
-    // 中间纯视觉过渡帧严禁置位 force_rebuild（Tier1ZeroLayout）。
     let mid_dirty = rt.tick(0.03);
     assert_eq!(mid_dirty, DirtyFlags::PAINT);
     let mid_report = rt.frame(0.0);
@@ -513,7 +472,6 @@ fn dynamic_split_panes_replays_real_nonempty_ghost_and_uses_tier1_zero_layout() 
         unbound_app::CpuRedrawTier::Tier1ZeroLayout
     );
 
-    // 收敛后精确归零 DirtyFlags::NONE。
     let _ = step_frame(&mut rt, 0.30);
     assert!(!rt.is_pane_transitioning(99_100));
     assert_eq!(step_frame(&mut rt, 1.0 / 60.0), DirtyFlags::NONE);

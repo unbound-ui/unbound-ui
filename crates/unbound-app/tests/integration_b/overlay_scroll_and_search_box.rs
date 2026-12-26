@@ -1,5 +1,3 @@
-//! 悬浮亚克力浮层内 `ScrollView` 滚轮滚动与声明式 `search_box` 交互无头集成测试。
-
 use unbound_abi::{Dim, Edges, NodeFlags, RawNodeDesc};
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, FlyoutDesc,
@@ -48,7 +46,6 @@ impl Application for OverlayPanelApp {
     }
 
     fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
-        // 底层舞台：包含可点击背景与底层滚动区，用于验证悬浮面板不穿透。
         view.container(
             STAGE_KEY,
             RawNodeDesc::container()
@@ -78,7 +75,6 @@ impl Application for OverlayPanelApp {
             },
         );
 
-        // 顶层浮层：统一 Flyout + search_box + ScrollView（纯文本列表项）。
         let panel_rect = Rect::new(40.0, 32.0, 320.0, 300.0);
         view.flyout_simple(
             PANEL_KEY,
@@ -109,7 +105,6 @@ impl Application for OverlayPanelApp {
                             ScrollViewConfig::vertical(),
                             |sc| {
                                 for idx in 0..24u64 {
-                                    // 纯文本列表项（无独立交互热区），用于复现父容器背景热区遮挡滚轮的场景。
                                     sc.text_primary(
                                         ROW_KEY_BASE + idx,
                                         format!("Plain text item #{idx}"),
@@ -139,8 +134,6 @@ fn floating_acrylic_overlay_scroll_view_scrolls_over_plain_text_without_leaking_
         list_rect.origin.y + list_rect.height() * 0.5,
     );
 
-    // 1. 滚轮停留在浮层 ScrollView 内的纯文本条目上：浮层 ScrollView 必须成功向下滚动，
-    //    且底层舞台的 ScrollView 不得被穿透滚动。
     assert_eq!(rt.context().scroll_offset(LIST_SCROLL_KEY), Vec2::ZERO);
     assert_eq!(rt.context().scroll_offset(STAGE_SCROLL_KEY), Vec2::ZERO);
 
@@ -157,7 +150,6 @@ fn floating_acrylic_overlay_scroll_view_scrolls_over_plain_text_without_leaking_
         "wheel inside overlay ScrollView must not leak to underlying stage ScrollView"
     );
 
-    // 2. 点击浮层亚克力面板内边距留白区：不得穿透触发底层舞台点击。
     let panel_rect = rt
         .widget_rect(PANEL_KEY)
         .expect("PANEL_KEY rect must exist");
@@ -185,7 +177,6 @@ fn floating_acrylic_overlay_search_box_focuses_types_and_clears() {
         search_rect.origin.y + search_rect.height() * 0.5,
     );
 
-    // 1. 点击搜索框应立即聚焦并进入可编辑态，避免宿主单键快捷键误触发。
     rt.pointer_down(search_center, PointerButton::Left);
     rt.pointer_up(search_center, PointerButton::Left);
     rt.frame(0.016);
@@ -196,7 +187,6 @@ fn floating_acrylic_overlay_search_box_focuses_types_and_clears() {
         "focused declarative search_box must report is_text_input_active() == true"
     );
 
-    // 2. 键盘输入更新搜索词，AppRuntime 与双向绑定均可读取最新值。
     rt.text("palette");
     rt.frame(0.016);
 
@@ -204,7 +194,6 @@ fn floating_acrylic_overlay_search_box_focuses_types_and_clears() {
     assert_eq!(rt.text_input_value(SEARCH_KEY).as_deref(), Some("palette"));
     assert_eq!(rt.state().query, "palette");
 
-    // 3. 点击右侧一键清除按钮：立即清空搜索词并保持焦点在搜索框，后续输入无缝继续。
     let clear_rect = SearchBoxDesc::new(search_rect).clear_button_rect();
     let clear_center = Vec2::new(
         clear_rect.origin.x + clear_rect.width() * 0.5,
@@ -219,7 +208,6 @@ fn floating_acrylic_overlay_search_box_focuses_types_and_clears() {
     assert_eq!(rt.context().focused_raw(), Some(SEARCH_KEY));
     assert!(rt.context().is_text_input_active());
 
-    // 4. 清空后继续输入，以及程序化写入均正常工作。
     rt.text("zoom");
     rt.frame(0.016);
     assert_eq!(rt.search_box_value(SEARCH_KEY).as_deref(), Some("zoom"));
@@ -285,7 +273,6 @@ fn scroll_view_items_with_stop_pointer_bubble_still_scroll_parent_while_stop_whe
                     .size(800.0, 600.0)
                     .flags(NodeFlags::INTERACTIVE),
                 |stage| {
-                    // 悬浮抽屉：声明 stop_pointer_bubble + stop_wheel_bubble，内部含 ScrollView。
                     stage.container(
                         DRAWER_KEY,
                         RawNodeDesc::container()
@@ -306,7 +293,6 @@ fn scroll_view_items_with_stop_pointer_bubble_still_scroll_parent_while_stop_whe
                                 ScrollViewConfig::vertical().layout(sc_desc),
                                 |sc| {
                                     for idx in 0..20u64 {
-                                        // 列表项自身声明 stop_pointer_bubble，验证不得阻断外层 ScrollView 滚轮。
                                         sc.container(
                                             ITEM_BASE + idx,
                                             RawNodeDesc::container()
@@ -320,7 +306,6 @@ fn scroll_view_items_with_stop_pointer_bubble_still_scroll_parent_while_stop_whe
                                     }
                                 },
                             );
-                            // 抽屉底部显式声明 stop_wheel_bubble 的子区：滚轮不得路由到抽屉或底层舞台。
                             drawer.container(
                                 WHEEL_GUARD_KEY,
                                 RawNodeDesc::container()
@@ -341,7 +326,6 @@ fn scroll_view_items_with_stop_pointer_bubble_still_scroll_parent_while_stop_whe
     let mut rt = AppRuntime::new(DrawerScrollApp, Vec2::new(800.0, 600.0));
     rt.frame(0.0);
 
-    // 1. 悬停在带 stop_pointer_bubble 的列表项上滚轮：外层 ScrollView 必须真实滚动且不穿透底层舞台。
     let item_pt = Vec2::new(100.0, 80.0);
     let _ = rt.wheel(item_pt, Vec2::new(0.0, -3.0));
     rt.frame(0.016);
@@ -357,14 +341,12 @@ fn scroll_view_items_with_stop_pointer_bubble_still_scroll_parent_while_stop_whe
         "wheel inside drawer must not leak to underlying stage"
     );
 
-    // 2. 点击带 stop_pointer_bubble 的列表项：仍正常命中列表项，且不冒泡至底层舞台。
     let _ = rt.pointer_down(item_pt, PointerButton::Left);
     let _ = rt.pointer_up(item_pt, PointerButton::Left);
     rt.frame(0.016);
     assert_eq!(rt.state().item_clicks, 1);
     assert_eq!(rt.state().stage_clicks, 0);
 
-    // 3. 在显式 stop_wheel_bubble 子区滚轮：不得穿透至底层舞台。
     let guard_pt = Vec2::new(100.0, 250.0);
     let _ = rt.wheel(guard_pt, Vec2::new(0.0, -3.0));
     rt.frame(0.016);
@@ -408,7 +390,6 @@ fn double_clicking_nested_checkbox_or_button_does_not_bubble_double_click_to_par
             match event {
                 AppEvent::Click { node, .. } if node == CHECKBOX_KEY => {
                     state.checkbox_clicks += 1;
-                    // 故意不返回 EventOutcome::stopping，验证框架层对复选框双击冒泡的默认隔离。
                 }
                 AppEvent::Click { node, .. } if node == BUTTON_KEY => {
                     state.button_clicks += 1;
@@ -446,7 +427,6 @@ fn double_clicking_nested_checkbox_or_button_does_not_bubble_double_click_to_par
     let mut rt = AppRuntime::new(NestedControlApp, Vec2::new(600.0, 400.0));
     rt.frame(0.0);
 
-    // 1. 双击卡片内的 Checkbox：复选框收到两次点击，但父卡片绝不得收到 DoubleClick。
     let cb_rect = rt
         .widget_rect(CHECKBOX_KEY)
         .expect("CHECKBOX_KEY rect must exist");
@@ -465,7 +445,6 @@ fn double_clicking_nested_checkbox_or_button_does_not_bubble_double_click_to_par
         "double-clicking nested Checkbox must not bubble DoubleClick to parent card"
     );
 
-    // 2. 双击卡片内的 Button：同样绝不得向父卡片冒泡 DoubleClick。
     let btn_rect = rt
         .widget_rect(BUTTON_KEY)
         .expect("BUTTON_KEY rect must exist");
@@ -484,7 +463,6 @@ fn double_clicking_nested_checkbox_or_button_does_not_bubble_double_click_to_par
         "double-clicking nested Button must not bubble DoubleClick to parent card"
     );
 
-    // 3. 直接双击卡片空白表面：父卡片仍正常收到 DoubleClick。
     let card_blank = Vec2::new(220.0, 110.0);
     let _ = rt.pointer_down(card_blank, PointerButton::Left);
     let _ = rt.pointer_up(card_blank, PointerButton::Left);

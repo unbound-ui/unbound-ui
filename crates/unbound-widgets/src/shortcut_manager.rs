@@ -1,8 +1,3 @@
-//! 内置可视化快捷键管理面板（`ShortcutManager`）。
-//!
-//! 整合 [`CommandRegistry`]、[`KeymapOverrides`]、[`HotkeyInputState`] 与分级冲突检测，
-//! 提供开箱即用的命令搜索、按键反查、上下文/设备筛选、7 种触发时机切换、多步序列编辑、
-//! 冲突仲裁弹窗、阶段竞争/序列延时标识、单条/全局恢复默认与完整无障碍语义。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -34,22 +29,16 @@ const TOOLBAR_HEIGHT: f32 = 32.0;
 const RECORDER_BAR_HEIGHT: f32 = 36.0;
 const CONFLICT_BAR_HEIGHT: f32 = 40.0;
 
-/// 快捷键管理面板设备筛选条件。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum DeviceFilter {
-    /// 全部输入设备。
     #[default]
     All,
-    /// 仅键盘（含独立修饰键）。
     Keyboard,
-    /// 仅鼠标按键。
     Mouse,
-    /// 仅滚轮方向。
     Wheel,
 }
 
 impl DeviceFilter {
-    /// 返回筛选标签。
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -60,7 +49,6 @@ impl DeviceFilter {
         }
     }
 
-    /// 轮转切换下一个设备筛选维度。
     #[must_use]
     pub const fn next(self) -> Self {
         match self {
@@ -81,72 +69,49 @@ impl DeviceFilter {
     }
 }
 
-/// 硬冲突仲裁决策。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ConflictResolution {
-    /// 取消本次改键。
     Cancel,
-    /// 替换：解绑既有互斥命令并应用新绑定。
     Replace,
-    /// 保留两者。
     KeepBoth,
 }
 
-/// 提交录制结果。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShortcutCommitOutcome {
-    /// 当前未选中命令。
     NoSelection,
-    /// 被安全护栏拦截（如全局无修饰左键）。
     Rejected(String),
-    /// 存在硬冲突，需弹窗仲裁。
     NeedsArbitration(Vec<ShortcutConflict>),
-    /// 已直接写入增量覆盖表。
     Applied,
 }
 
-/// 快捷键管理面板交互状态。
 #[derive(Clone, Debug, Default)]
 pub struct ShortcutManagerState {
-    /// 命令关键词搜索编辑器（支持 IME 组合输入与选区）。
     pub search_edit: TextEditState,
-    /// 按键反查过滤和弦。
     pub reverse_lookup_chord: Option<InputChord>,
-    /// 上下文过滤条件（`None` 表示全部上下文）。
     pub context_filter: Option<String>,
-    /// 设备过滤条件。
     pub device_filter: DeviceFilter,
-    /// 当前选中编辑的命令 ID。
     pub selected_command: Option<CommandId>,
-    /// 内嵌的多态快捷键录制器状态。
     pub recorder: HotkeyInputState,
-    /// 待仲裁的冲突列表。
     pub pending_conflicts: Vec<ShortcutConflict>,
-    /// 待仲裁的候选绑定 `(command_id, sequence, phase, context)`。
     pub pending_candidate: Option<(CommandId, InputSequence, TriggerPhase, Option<String>)>,
-    /// 状态提示文案（如拦截提示或重置反馈）。
     pub status_message: Option<String>,
 }
 
 impl ShortcutManagerState {
-    /// 创建默认管理面板状态。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 返回当前命令搜索词文本。
     #[must_use]
     pub fn search_query(&self) -> &str {
         self.search_edit.text()
     }
 
-    /// 替换当前命令搜索词文本。
     pub fn set_search_query(&mut self, query: impl Into<String>) {
         self.search_edit = TextEditState::with_text(query);
     }
 
-    /// 归约命令搜索框文本/IME 输入事件。
     pub fn reduce_search_text(&mut self, event: TextInputEvent) -> TextInputOutcome {
         reduce_text_input(
             &TextInputDesc::new(Rect::ZERO),
@@ -155,7 +120,6 @@ impl ShortcutManagerState {
         )
     }
 
-    /// 按搜索词、按键反查、上下文与设备筛选过滤生效绑定列表（支持中文/拼音检索）。
     #[must_use]
     pub fn filtered_bindings(
         &self,
@@ -168,7 +132,6 @@ impl ShortcutManagerState {
             .collect()
     }
 
-    /// 按搜索词、按键反查、上下文与设备筛选过滤生效绑定列表，并返回 [`SearchOutcome`] 高亮明细。
     #[must_use]
     pub fn filtered_bindings_with_outcomes(
         &self,
@@ -238,7 +201,6 @@ impl ShortcutManagerState {
             .collect()
     }
 
-    /// 判断某条绑定是否存在阶段竞争或序列前缀延时（需在界面显式标识）。
     #[must_use]
     pub fn has_phase_competition_or_prefix_delay(
         eff: &EffectiveBinding,
@@ -255,7 +217,6 @@ impl ShortcutManagerState {
         !conflicts.is_empty()
     }
 
-    /// 选中某条命令并准备录制新绑定。
     pub fn begin_edit_command(
         &mut self,
         command_id: CommandId,
@@ -277,7 +238,6 @@ impl ShortcutManagerState {
         self.status_message = None;
     }
 
-    /// 提交当前录制器中的序列与触发时机至增量覆盖表。
     pub fn commit_recording(
         &mut self,
         registry: &CommandRegistry,
@@ -325,7 +285,6 @@ impl ShortcutManagerState {
         ShortcutCommitOutcome::Applied
     }
 
-    /// 处理硬冲突仲裁选项。
     pub fn resolve_conflict(
         &mut self,
         resolution: ConflictResolution,
@@ -356,13 +315,11 @@ impl ShortcutManagerState {
         self.pending_conflicts.clear();
     }
 
-    /// 单条恢复默认。
     pub fn reset_command(&mut self, command_id: &CommandId, overrides: &mut KeymapOverrides) {
         overrides.reset_command(command_id);
         self.status_message = Some("Restored default binding".to_owned());
     }
 
-    /// 全局恢复全部默认。
     pub fn reset_all(&mut self, overrides: &mut KeymapOverrides) {
         overrides.reset_all();
         self.pending_conflicts.clear();
@@ -371,46 +328,26 @@ impl ShortcutManagerState {
     }
 }
 
-/// 快捷键管理面板可本地化文案表（默认英文，与历史内置文案保持完全一致）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShortcutManagerLabels {
-    /// 顶部全局重置按钮文案。
     pub reset_all: String,
-    /// 设备筛选：全部设备。
     pub all_devices: String,
-    /// 设备筛选：仅键盘。
     pub keyboard_device: String,
-    /// 设备筛选：仅鼠标。
     pub mouse_device: String,
-    /// 设备筛选：仅滚轮。
     pub wheel_device: String,
-    /// 搜索框占位文案。
     pub search_placeholder: String,
-    /// 未选中命令时的录制栏提示文案。
     pub select_row_hint: String,
-    /// 正在录制单步快捷键时的提示文案。
     pub listening_hint: String,
-    /// 正在录制多步序列下一步时的提示文案。
     pub recording_next_step_hint: String,
-    /// 按键反查模式前缀文案。
     pub lookup_prefix: String,
-    /// 录制栏已选绑定前缀文案。
     pub selected_prefix: String,
-    /// 冲突仲裁条前缀文案。
     pub conflict_prefix: String,
-    /// 冲突仲裁按钮：取消。
     pub cancel: String,
-    /// 冲突仲裁按钮：替换。
     pub replace: String,
-    /// 冲突仲裁按钮：保留两者。
     pub keep_both: String,
-    /// 未绑定命令占位文案。
     pub unbound: String,
-    /// 单条命令重置按钮文案。
     pub reset: String,
-    /// 默认全局上下文标签。
     pub global_context: String,
-    /// 阶段竞争/多步前缀延时标识徽章。
     pub delay_compete_badge: String,
 }
 
@@ -442,7 +379,6 @@ impl Default for ShortcutManagerLabels {
 }
 
 impl ShortcutManagerLabels {
-    /// 返回指定设备筛选维度对应的本地化标签。
     #[must_use]
     pub fn device_filter_label(&self, filter: DeviceFilter) -> &str {
         match filter {
@@ -454,31 +390,20 @@ impl ShortcutManagerLabels {
     }
 }
 
-/// 快捷键管理面板描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShortcutManagerDesc {
-    /// 面板边界矩形。
     pub rect: Rect,
-    /// 面板标题。
     pub title: String,
-    /// 单行命令高度（默认 `32.0`，满足最小命中目标规范）。
     pub row_height: f32,
-    /// 最多显示的命令可见行数。
     pub max_visible_rows: usize,
-    /// 快捷键提示显示方言。
     pub dialect: KeyDisplayDialect,
-    /// 可本地化文案表。
     pub labels: ShortcutManagerLabels,
-    /// 是否在命令行标题后拼接 `[context_id]` 上下文后缀（默认 `true`）。
     pub show_context_suffix: bool,
-    /// 是否启用透明底板模式（为 `true` 时不绘制不透明 `Token::SURFACE` 底板与外框，便于融入外部亚克力面板）。
     pub transparent_surface: bool,
-    /// 基础绘制层级。
     pub z: u16,
 }
 
 impl ShortcutManagerDesc {
-    /// 创建快捷键管理面板描述符。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -494,40 +419,34 @@ impl ShortcutManagerDesc {
         }
     }
 
-    /// 设置快捷键提示显示方言。
     #[must_use]
     pub const fn with_dialect(mut self, dialect: KeyDisplayDialect) -> Self {
         self.dialect = dialect;
         self
     }
 
-    /// 设置面板本地化文案表。
     #[must_use]
     pub fn with_labels(mut self, labels: ShortcutManagerLabels) -> Self {
         self.labels = labels;
         self
     }
 
-    /// 按指定 [`crate::Locale`] 注入内置快捷键面板文案表。
     #[must_use]
     pub fn with_locale(self, locale: crate::Locale) -> Self {
         self.with_labels(ShortcutManagerLabels::for_locale(locale))
     }
 
-    /// 判断当前快捷键管理面板是否已显式覆盖默认文案表。
     #[must_use]
     pub fn has_custom_labels(&self) -> bool {
         self.labels != ShortcutManagerLabels::default()
     }
 
-    /// 设置是否在命令行标题后拼接 `[context_id]` 后缀。
     #[must_use]
     pub const fn with_show_context_suffix(mut self, show: bool) -> Self {
         self.show_context_suffix = show;
         self
     }
 
-    /// 设置是否启用透明底板模式。
     #[must_use]
     pub const fn with_transparent_surface(mut self, transparent: bool) -> Self {
         self.transparent_surface = transparent;
@@ -535,43 +454,36 @@ impl ShortcutManagerDesc {
     }
 }
 
-/// 确定性子节点 ID：搜索框。
 #[must_use]
 pub const fn shortcut_manager_search_node(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xA01
 }
 
-/// 确定性子节点 ID：设备筛选按钮。
 #[must_use]
 pub const fn shortcut_manager_device_btn_node(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xA02
 }
 
-/// 确定性子节点 ID：全局重置按钮。
 #[must_use]
 pub const fn shortcut_manager_reset_all_node(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xA03
 }
 
-/// 确定性子节点 ID：第 `index` 行命令项。
 #[must_use]
 pub const fn shortcut_manager_row_node(node: u64, index: usize) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0xB000 + index as u64)
 }
 
-/// 确定性子节点 ID：第 `index` 行单条重置按钮。
 #[must_use]
 pub const fn shortcut_manager_row_reset_node(node: u64, index: usize) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0xC000 + index as u64)
 }
 
-/// 确定性子节点 ID：冲突仲裁按钮（0=Cancel, 1=Replace, 2=KeepBoth）。
 #[must_use]
 pub const fn shortcut_manager_conflict_btn_node(node: u64, kind: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0xD00 + kind)
 }
 
-/// 发射 `ShortcutManager` 可视化面板图元、命中热区与完整 `unbound-a11y` 语义树。
 #[must_use]
 pub fn emit_shortcut_manager(
     node: u64,
@@ -603,10 +515,6 @@ pub fn emit_shortcut_manager(
     )
 }
 
-/// 与外部共享文本塑形器的 `ShortcutManager` 发射入口。
-///
-/// 目录穷举器只能拿到塑形回调、不能创建私有 TextEngine/GlyphCache（ADR-0044），
-/// 因此把真正的发射逻辑放在这里，由调用方注入字形。
 #[must_use]
 pub fn emit_shortcut_manager_with_shaper<F>(
     node: u64,
@@ -628,8 +536,6 @@ where
                      align_y: AlignY|
      -> Vec<GlyphQuad> {
         let mut quads = shape(text, rect, size, weight, align_x, align_y);
-        // 左侧预留充足容差以覆盖 MSDF 负 bearing 与 spread 外扩，避免左对齐首字符或键帽首字形被误裁；
-        // 右侧仍保留合理上界，防止超长文本在未省略塑形器下越出容器边界。
         let left_slack = (size * 0.6).max(6.0);
         let right_slack = (size * 0.35).max(4.0);
         let left_limit = rect.origin.x - left_slack;
@@ -645,7 +551,6 @@ where
         ..Default::default()
     };
 
-    // 1. 外层面板底板（透明模式下省略不透明底板与外框，融入外部亚克力容器）
     if !desc.transparent_surface {
         primitives.push(outlined(
             desc.rect,
@@ -666,7 +571,6 @@ where
     let inner_w = (desc.rect.width() - PADDING * 2.0).max(160.0);
     let mut cur_y = desc.rect.origin.y + PADDING;
 
-    // 2. 顶部标题栏 + 全局重置按钮
     let reset_all_w = 88.0;
     let title_r = Rect::new(
         inner_x,
@@ -731,7 +635,6 @@ where
 
     cur_y += HEADER_HEIGHT;
 
-    // 3. 搜索与设备筛选工具栏
     let dev_btn_w = 104.0;
     let gap = 8.0;
     let search_w = (inner_w - dev_btn_w - gap).max(80.0);
@@ -820,7 +723,6 @@ where
 
     cur_y += TOOLBAR_HEIGHT + 8.0;
 
-    // 4. 录制栏（显示当前选中命令的序列与触发时机）
     let rec_r = Rect::new(inner_x, cur_y, inner_w, RECORDER_BAR_HEIGHT);
     let rec_border = if state.recorder.conflict || state.recorder.rejected_reason.is_some() {
         Token::ERROR
@@ -875,7 +777,6 @@ where
 
     cur_y += RECORDER_BAR_HEIGHT + 8.0;
 
-    // 5. 冲突仲裁条（若存在硬冲突）
     if !state.pending_conflicts.is_empty() {
         let conf_r = Rect::new(inner_x, cur_y, inner_w, CONFLICT_BAR_HEIGHT);
         primitives.push(outlined(
@@ -954,7 +855,6 @@ where
         cur_y += CONFLICT_BAR_HEIGHT + 8.0;
     }
 
-    // 6. 命令列表行（受面板底部边界约束）
     let all_effective = registry.resolve_effective_bindings(overrides);
     let filtered = state.filtered_bindings(registry, overrides);
     let aligned_shortcut_col_w = crate::menu::measure_shortcut_column_width(
@@ -1074,7 +974,6 @@ where
                 (reset_r.origin.x - 8.0, spec.a11y_label(desc.dialect))
             }
         } else {
-            // 仅在 ShortcutManager 内部保留未绑定占位（"Unbound"）。
             let unbound_w = 72.0f32.min(hint_avail_w);
             if unbound_w >= 44.0 {
                 let unbound_r = Rect::new(
@@ -1226,31 +1125,22 @@ where
     out
 }
 
-
-/// 视口聚焦快捷键语义上下文常量。
 pub const VIEWPORT_SHORTCUT_CONTEXT: &str = "Viewport";
 
-/// 可组合快捷键作用域的语义分类。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ShortcutScopeKind {
-    /// 全局兜底作用域（对应 `context = None`）。
     Global,
-    /// 外部或内置 2D/3D 视口聚焦作用域（对应 `"Viewport"`）。
     Viewport,
-    /// 命名编辑器面板作用域（如 `"SceneHierarchy"`、`"Inspector"`、`"AssetBrowser"`）。
     Panel(String),
-    /// 文本编辑态作用域（对应 `TextInput`，启用裸字符隔离）。
     TextInput,
 }
 
 impl ShortcutScopeKind {
-    /// 创建命名面板作用域分类。
     #[must_use]
     pub fn panel(name: impl Into<String>) -> Self {
         Self::Panel(name.into())
     }
 
-    /// 转换为 [`unbound_input::ShortcutContextStack`] 使用的上下文名称。
     #[must_use]
     pub fn context_name(&self) -> Option<&str> {
         match self {
@@ -1261,7 +1151,6 @@ impl ShortcutScopeKind {
         }
     }
 
-    /// 判断该作用域分类是否代表文本编辑占用态。
     #[must_use]
     pub fn is_text_input(&self) -> bool {
         matches!(self, Self::TextInput)
@@ -1276,19 +1165,14 @@ impl ShortcutScopeKind {
     }
 }
 
-/// 单层可组合快捷键作用域描述。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShortcutScope {
-    /// 作用域语义分类。
     pub kind: ShortcutScopeKind,
-    /// 可选目标组件节点 ID（用于多实例精确路由）。
     pub target_node: Option<u64>,
-    /// 是否在命中本层时屏蔽裸字符快捷键（[`ShortcutScopeKind::TextInput`] 默认开启）。
     pub isolate_plain_keys: bool,
 }
 
 impl ShortcutScope {
-    /// 构造全局作用域。
     #[must_use]
     pub const fn global() -> Self {
         Self {
@@ -1298,7 +1182,6 @@ impl ShortcutScope {
         }
     }
 
-    /// 构造视口聚焦作用域。
     #[must_use]
     pub const fn viewport(target_node: Option<u64>) -> Self {
         Self {
@@ -1308,7 +1191,6 @@ impl ShortcutScope {
         }
     }
 
-    /// 构造命名面板作用域。
     #[must_use]
     pub fn panel(name: impl Into<String>, target_node: Option<u64>) -> Self {
         let kind = ShortcutScopeKind::panel(name);
@@ -1320,7 +1202,6 @@ impl ShortcutScope {
         }
     }
 
-    /// 构造文本输入占用作用域（默认屏蔽全局/面板裸单键快捷键）。
     #[must_use]
     pub const fn text_input(target_node: Option<u64>) -> Self {
         Self {
@@ -1330,37 +1211,28 @@ impl ShortcutScope {
         }
     }
 
-    /// 显式配置该作用域是否屏蔽裸字符快捷键。
     #[must_use]
     pub const fn with_isolate_plain_keys(mut self, isolate: bool) -> Self {
         self.isolate_plain_keys = isolate;
         self
     }
 
-    /// 返回该作用域对应的上下文名称（全局作用域返回 `None`）。
     #[must_use]
     pub fn context_name(&self) -> Option<&str> {
         self.kind.context_name()
     }
 }
 
-/// 绑定到指定 [`ShortcutScopeKind`] 的单条快捷键条目。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShortcutScopeBinding {
-    /// 命令唯一标识。
     pub command_id: CommandId,
-    /// 命令可读标题（用于冲突报告）。
     pub title: String,
-    /// 触发输入序列（单和弦或多步序列）。
     pub sequence: InputSequence,
-    /// 触发时机。
     pub phase: TriggerPhase,
-    /// 归属作用域。
     pub scope: ShortcutScopeKind,
 }
 
 impl ShortcutScopeBinding {
-    /// 创建单和弦按下触发的作用域快捷键绑定。
     #[must_use]
     pub fn new(
         command_id: impl Into<CommandId>,
@@ -1377,7 +1249,6 @@ impl ShortcutScopeBinding {
         }
     }
 
-    /// 使用多步输入序列与自定义触发时机创建绑定。
     #[must_use]
     pub fn with_sequence(
         command_id: impl Into<CommandId>,
@@ -1395,7 +1266,6 @@ impl ShortcutScopeBinding {
         }
     }
 
-    /// 转换为底层 [`EffectiveBinding`] 供冲突检测器消费。
     #[must_use]
     pub fn to_effective_binding(&self) -> EffectiveBinding {
         EffectiveBinding {
@@ -1411,28 +1281,19 @@ impl ShortcutScopeBinding {
     }
 }
 
-/// 快捷键作用域仲裁结果。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShortcutDispatchOutcome {
-    /// 成功命中命令并返回对应作用域及目标节点。
     Triggered {
-        /// 命中的命令 ID。
         command_id: CommandId,
-        /// 命中的作用域分类。
         matched_scope: ShortcutScopeKind,
-        /// 命中的目标组件节点 ID（若存在）。
         target_node: Option<u64>,
     },
-    /// 当前处于文本编辑态或 IME 预编辑态，裸单键字符被隔离放行给文本输入。
     BlockedByTextInput {
-        /// 被隔离的原始输入和弦。
         chord: InputChord,
     },
-    /// 无匹配绑定。
     Unmatched,
 }
 
-/// 可组合的快捷键作用域栈（由外向内存储，仲裁时按栈顶优先由内向外冒泡）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ShortcutScopeStack {
     scopes: Vec<ShortcutScope>,
@@ -1440,53 +1301,44 @@ pub struct ShortcutScopeStack {
 }
 
 impl ShortcutScopeStack {
-    /// 创建空的作用域栈。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 压入一层作用域。
     pub fn push(&mut self, scope: ShortcutScope) {
         self.scopes.push(scope);
     }
 
-    /// 弹出栈顶作用域。
     pub fn pop(&mut self) -> Option<ShortcutScope> {
         self.scopes.pop()
     }
 
-    /// 清空全部作用域并重置 IME 预编辑状态。
     pub fn clear(&mut self) {
         self.scopes.clear();
         self.ime_preedit_active = false;
     }
 
-    /// 链式压入作用域，便于在声明式或测试代码中组合构建。
     #[must_use]
     pub fn with_scope(mut self, scope: ShortcutScope) -> Self {
         self.push(scope);
         self
     }
 
-    /// 设置当前是否处于 IME 组合预编辑态。
     pub fn set_ime_preedit_active(&mut self, active: bool) {
         self.ime_preedit_active = active;
     }
 
-    /// 查询当前是否处于 IME 组合预编辑态。
     #[must_use]
     pub const fn is_ime_preedit_active(&self) -> bool {
         self.ime_preedit_active
     }
 
-    /// 返回当前作用域切片（由外向内）。
     #[must_use]
     pub fn scopes(&self) -> &[ShortcutScope] {
         &self.scopes
     }
 
-    /// 导出底层 [`unbound_input::ShortcutContextStack`]，供底层引擎无缝复用。
     #[must_use]
     pub fn to_context_stack(&self) -> unbound_input::ShortcutContextStack {
         let mut stack = unbound_input::ShortcutContextStack::new();
@@ -1498,7 +1350,6 @@ impl ShortcutScopeStack {
         stack
     }
 
-    /// 查询当前作用域栈是否处于文本编辑占用态。
     #[must_use]
     pub fn is_text_input_active(&self) -> bool {
         self.scopes
@@ -1507,7 +1358,6 @@ impl ShortcutScopeStack {
             .any(|s| s.isolate_plain_keys || s.kind.is_text_input())
     }
 
-    /// 判断给定输入和弦在当前作用域栈下是否应被文本输入隔离。
     #[must_use]
     pub fn should_block_for_text_input(&self, chord: InputChord) -> bool {
         let mut ctx_stack = self.to_context_stack();
@@ -1517,7 +1367,6 @@ impl ShortcutScopeStack {
         unbound_input::should_isolate_for_text_input(chord, self.ime_preedit_active, &ctx_stack)
     }
 
-    /// 按栈顶优先规则仲裁单和弦快捷键。
     #[must_use]
     pub fn resolve_chord(
         &self,
@@ -1561,7 +1410,6 @@ impl ShortcutScopeStack {
         ShortcutDispatchOutcome::Unmatched
     }
 
-    /// 检测候选作用域绑定与既有绑定集合之间的分级冲突。
     #[must_use]
     pub fn detect_conflicts(
         candidate: &ShortcutScopeBinding,
@@ -1592,7 +1440,6 @@ mod tests {
         let mut overrides = KeymapOverrides::new();
         let mut mgr = ShortcutManagerState::new();
 
-        // 1. 关键词搜索
         mgr.set_search_query("palette");
         let found = mgr.filtered_bindings(&registry, &overrides);
         assert_eq!(found.len(), 1);
@@ -1601,7 +1448,6 @@ mod tests {
             builtin_commands::PALETTE_TOGGLE
         );
 
-        // 2. 按键反查
         mgr.set_search_query("");
         mgr.reverse_lookup_chord = Some(InputChord::character('c').with_ctrl());
         let rev = mgr.filtered_bindings(&registry, &overrides);
@@ -1609,7 +1455,6 @@ mod tests {
         assert_eq!(rev[0].command_id.as_str(), builtin_commands::TEXT_COPY);
         mgr.reverse_lookup_chord = None;
 
-        // 3. 录制鼠标/滚轮/多步序列与全局左键拦截
         let palette_id = CommandId::new(builtin_commands::PALETTE_TOGGLE);
         mgr.begin_edit_command(palette_id.clone(), &registry, &overrides);
         let eff = registry.resolve_effective_bindings(&overrides);
@@ -1624,7 +1469,6 @@ mod tests {
             crate::hotkey_input::HotkeyRecordOutcome::Rejected { .. }
         ));
 
-        // 录制滚轮 + Shift
         let recorded = mgr.recorder.handle_input(
             InputChord::wheel(WheelDirection::Up).with_shift(),
             None,
@@ -1636,7 +1480,6 @@ mod tests {
             crate::hotkey_input::HotkeyRecordOutcome::Recorded { .. }
         ));
 
-        // 4. 冲突仲裁（与 Toggle Command Palette 同键冲突时触发 Replace）
         let sm_id = CommandId::new(builtin_commands::SHORTCUT_MANAGER_TOGGLE);
         mgr.begin_edit_command(sm_id.clone(), &registry, &overrides);
         mgr.recorder.handle_input(
@@ -1680,7 +1523,6 @@ mod tests {
         let mut overrides = KeymapOverrides::new();
         let mgr = ShortcutManagerState::new();
 
-        // 解绑一条命令以验证 "Unbound" 占位，并绑定一条多步序列+Hold 阶段。
         let copy_id = CommandId::new(builtin_commands::TEXT_COPY);
         overrides.unbind(copy_id);
         let palette_id = CommandId::new(builtin_commands::PALETTE_TOGGLE);
@@ -1694,7 +1536,6 @@ mod tests {
             None,
         );
 
-        // 触发硬冲突以验证 Token::ERROR 高亮外框。
         let _ = &mut registry;
         let wide_desc = ShortcutManagerDesc::new(Rect::new(0.0, 0.0, 680.0, 400.0))
             .with_dialect(KeyDisplayDialect::Windows);
@@ -1709,7 +1550,6 @@ mod tests {
         );
         assert!(!wide_out.primitives.is_empty());
 
-        // 窄行宽下自动降级不越界。
         let narrow_desc = ShortcutManagerDesc::new(Rect::new(0.0, 0.0, 260.0, 300.0));
         let narrow_out = emit_shortcut_manager_with_shaper(
             1,
@@ -1759,7 +1599,6 @@ mod tests {
             ControlState::default(),
             |text, rect, size, _weight, _align_x, _align_y| {
                 seen_texts.push(text.to_owned());
-                // `ShortcutHint` 走 `Vec2::ZERO` 预塑形再平移至键帽几何中心，不参与面板标签裁剪坐标断言。
                 if rect.origin == Vec2::ZERO {
                     return vec![GlyphQuad {
                         rect: Rect::new(
@@ -1775,7 +1614,6 @@ mod tests {
                         phase: 0,
                     }];
                 }
-                // 模拟 MSDF 负 bearing（-3.0dp）的首字形与正常后续字形，以及远超右边界的溢出字形。
                 let first_r = Rect::new(rect.origin.x - 3.0, rect.origin.y + 2.0, 9.0, size);
                 let second_r = Rect::new(rect.origin.x + 8.0, rect.origin.y + 2.0, 9.0, size);
                 let overflow_r = Rect::new(rect.max().x + 20.0, rect.origin.y + 2.0, 10.0, size);
@@ -1810,7 +1648,6 @@ mod tests {
             },
         );
 
-        // 验证自定义本地化文案生效，且 show_context_suffix = false 不再拼接 [Global]。
         assert!(seen_texts.iter().any(|t| t == "Restore Defaults"));
         assert!(seen_texts.iter().any(|t| t == "Every Input"));
         assert!(seen_texts.iter().any(|t| t == "Filter actions..."));
@@ -1822,7 +1659,6 @@ mod tests {
             "show_context_suffix=false must not append [Global] suffix: {seen_texts:?}"
         );
 
-        // 所有带 MSDF 负 bearing（-3.0dp）的首字形均须完整保留，远超右边界的溢出字形须被裁除。
         assert!(first_glyph_rects.len() >= 6);
         for r in &first_glyph_rects {
             assert!(
@@ -1843,7 +1679,6 @@ mod tests {
             );
         }
 
-        // 验证透明底板模式下不发射占满整个 desc.rect 的不透明外层底板。
         assert!(
             !out.primitives.iter().any(|p| {
                 p.fill_token_or_uv == u32::from(Token::SURFACE.raw())

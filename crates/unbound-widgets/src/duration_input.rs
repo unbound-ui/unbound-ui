@@ -1,8 +1,3 @@
-//! 时间时长输入框控件（`DurationInput`）。
-//!
-//! 支持人类可读时间字符串（`ms` / `s` / `m` / `h` 及纯数字按默认单位解释）的解析与规范化格式化、
-//! 键盘上下步进（`ArrowUp` / `ArrowDown` 与 `Shift+Arrow` 大步长）、`min_ms..=max_ms` 范围钳制，
-//! 并向无障碍树暴露 `Role::SpinButton` 语义与当前格式化值。
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode};
@@ -17,22 +12,16 @@ use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 时长解析与显示的默认单位。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum DurationUnit {
-    /// 毫秒（`ms`）。
     #[default]
     Ms,
-    /// 秒（`s`）。
     Sec,
-    /// 分钟（`m`）。
     Min,
-    /// 小时（`h`）。
     Hour,
 }
 
 impl DurationUnit {
-    /// 单个单位对应的毫秒数。
     #[must_use]
     pub const fn multiplier_ms(self) -> f64 {
         match self {
@@ -43,7 +32,6 @@ impl DurationUnit {
         }
     }
 
-    /// 单位标准后缀字符串。
     #[must_use]
     pub const fn suffix(self) -> &'static str {
         match self {
@@ -55,9 +43,6 @@ impl DurationUnit {
     }
 }
 
-/// 将人类可读时长字符串（如 `"500ms"`、`"1.5s"`、`"2m"`、`"1h"` 或纯数字）解析为毫秒整数。
-///
-/// 不允许负数、NaN、无穷大或未知单位后缀。
 pub fn parse_duration_ms(input: &str, default_unit: DurationUnit) -> Result<u64, String> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
@@ -97,7 +82,6 @@ pub fn parse_duration_ms(input: &str, default_unit: DurationUnit) -> Result<u64,
     Ok(ms as u64)
 }
 
-/// 将毫秒整数格式化为简洁的人类可读时长字符串（如 `500ms`、`1.5s`、`2m`、`1h`）。
 #[must_use]
 pub fn format_duration_ms(ms: u64) -> String {
     if ms == 0 {
@@ -125,7 +109,6 @@ pub fn format_duration_ms(ms: u64) -> String {
     format!("{ms}ms")
 }
 
-/// 时长输入框状态机。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DurationInputState {
     value_ms: u64,
@@ -146,7 +129,6 @@ impl Default for DurationInputState {
 }
 
 impl DurationInputState {
-    /// 创建时长输入框状态（自动钳制初始值到 `min_ms..=max_ms`）。
     #[must_use]
     pub fn new(value_ms: u64, min_ms: u64, max_ms: u64) -> Self {
         let max_ms = max_ms.max(min_ms);
@@ -164,7 +146,6 @@ impl DurationInputState {
         }
     }
 
-    /// 设置步进大小（毫秒），大步长默认同步为 `step_ms * 10`。
     #[must_use]
     pub fn with_step_ms(mut self, step_ms: u64) -> Self {
         let step = step_ms.max(1);
@@ -173,51 +154,43 @@ impl DurationInputState {
         self
     }
 
-    /// 显式设置 `Shift+Arrow` 大步长（毫秒）。
     #[must_use]
     pub fn with_large_step_ms(mut self, large_step_ms: u64) -> Self {
         self.large_step_ms = large_step_ms.max(1);
         self
     }
 
-    /// 设置纯数字输入时采用的默认单位。
     #[must_use]
     pub const fn with_default_unit(mut self, unit: DurationUnit) -> Self {
         self.default_unit = unit;
         self
     }
 
-    /// 当前规范化毫秒值。
     #[must_use]
     pub const fn value_ms(&self) -> u64 {
         self.value_ms
     }
 
-    /// 最小值限制（毫秒）。
     #[must_use]
     pub const fn min_ms(&self) -> u64 {
         self.min_ms
     }
 
-    /// 最大值限制（毫秒）。
     #[must_use]
     pub const fn max_ms(&self) -> u64 {
         self.max_ms
     }
 
-    /// 是否处于文本编辑态。
     #[must_use]
     pub const fn is_editing(&self) -> bool {
         self.editing
     }
 
-    /// 当前校验错误提示（若上次提交解析失败）。
     #[must_use]
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
 
-    /// 当前应显示的文本（编辑态返回草稿，否则返回规范化格式化文本）。
     #[must_use]
     pub fn display_text(&self) -> String {
         if self.editing {
@@ -227,7 +200,6 @@ impl DurationInputState {
         }
     }
 
-    /// 直接设置毫秒值（自动钳制并刷新草稿与错误态）。
     pub fn set_value_ms(&mut self, value_ms: u64) -> bool {
         let clamped = value_ms.clamp(self.min_ms, self.max_ms);
         let changed = clamped != self.value_ms;
@@ -237,14 +209,12 @@ impl DurationInputState {
         changed
     }
 
-    /// 进入文本编辑态并写入草稿文本。
     pub fn set_draft(&mut self, draft: impl Into<String>) {
         self.editing = true;
         self.draft = draft.into();
         self.error = None;
     }
 
-    /// 解析并提交当前草稿；合法时规范化并钳制，非法时回滚至旧值并记录错误提示。
     pub fn commit(&mut self) -> Result<u64, String> {
         let raw = self.draft.clone();
         match parse_duration_ms(&raw, self.default_unit) {
@@ -257,7 +227,6 @@ impl DurationInputState {
                 Ok(clamped)
             }
             Err(err) => {
-                // 非法输入回滚显示值并暴露错误态。
                 self.draft = format_duration_ms(self.value_ms);
                 self.editing = false;
                 self.error = Some(err.clone());
@@ -266,7 +235,6 @@ impl DurationInputState {
         }
     }
 
-    /// 失焦时自动规范化提交当前草稿（非法输入回滚并保留错误态）。
     pub fn on_blur(&mut self) -> Result<u64, String> {
         if self.editing {
             self.commit()
@@ -275,14 +243,12 @@ impl DurationInputState {
         }
     }
 
-    /// 取消编辑并回滚草稿。
     pub fn cancel(&mut self) {
         self.editing = false;
         self.draft = format_duration_ms(self.value_ms);
         self.error = None;
     }
 
-    /// 按步长调整时长（`delta_steps > 0` 增加，`< 0` 减少；`large == true` 使用大步长）。
     pub fn step(&mut self, delta_steps: i32, large: bool) -> bool {
         if delta_steps == 0 {
             return false;
@@ -302,7 +268,6 @@ impl DurationInputState {
         self.set_value_ms(next)
     }
 
-    /// 响应键盘命名按键（`ArrowUp` / `ArrowDown` 步进，`Enter` 提交，`Escape` 取消）。
     pub fn handle_named_key(&mut self, key: &str, shift: bool) -> bool {
         match key {
             "ArrowUp" => self.step(1, shift),
@@ -316,7 +281,6 @@ impl DurationInputState {
         }
     }
 
-    /// 处理已解析的命令事件（步进、提交、取消）。
     pub fn handle_command(&mut self, id: &unbound_input::CommandId, shift: bool) -> bool {
         let cmd = id.as_str();
         if cmd == unbound_input::commands::builtin_commands::NAV_UP {
@@ -334,27 +298,18 @@ impl DurationInputState {
     }
 }
 
-/// 时长输入框描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DurationInputDesc {
-    /// 控件边界矩形。
     pub rect: Rect,
-    /// 当前毫秒值。
     pub value_ms: u64,
-    /// 当前展示文本。
     pub display_text: String,
-    /// 无障碍标签。
     pub label: String,
-    /// 是否处于校验错误态。
     pub has_error: bool,
-    /// 可选错误说明文案。
     pub error_message: Option<String>,
-    /// 绘制 z-index。
     pub z: u16,
 }
 
 impl DurationInputDesc {
-    /// 创建时长输入框描述符。
     #[must_use]
     pub fn new(rect: Rect, value_ms: u64) -> Self {
         Self {
@@ -368,7 +323,6 @@ impl DurationInputDesc {
         }
     }
 
-    /// 从状态机同步构造描述符。
     #[must_use]
     pub fn from_state(rect: Rect, state: &DurationInputState) -> Self {
         Self {
@@ -382,14 +336,12 @@ impl DurationInputDesc {
         }
     }
 
-    /// 设置无障碍标签。
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self
     }
 
-    /// 设置错误态文案。
     #[must_use]
     pub fn with_error(mut self, error: impl Into<String>) -> Self {
         self.has_error = true;
@@ -397,7 +349,6 @@ impl DurationInputDesc {
         self
     }
 
-    /// 返回校验错误提示槽位矩形（位于输入框下方 4px）。
     #[must_use]
     pub fn error_message_rect(&self) -> Rect {
         Rect::new(
@@ -409,19 +360,16 @@ impl DurationInputDesc {
     }
 }
 
-/// 递增微调按钮的确定性子节点 ID。
 #[must_use]
 pub const fn duration_spin_up_node(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xA301
 }
 
-/// 递减微调按钮的确定性子节点 ID。
 #[must_use]
 pub const fn duration_spin_down_node(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xA302
 }
 
-/// 发射时长输入框（24 态恒定图元数：背景 + 底部强调线 + 上/下微调底板 + 4 条箭头线段 + 焦点环 = 9 个固定图元）。
 #[must_use]
 pub fn emit_duration_input(
     node: u64,
@@ -445,7 +393,6 @@ pub fn emit_duration_input(
     };
     primitives.push(outlined(r, NUMBER_RADIUS, fill, border, 1.0, 0.0, z));
 
-    // 底部强调线（聚焦或错误态显示 2px 强调线，否则透明保持固定形状）。
     let accent_tok = if desc.has_error {
         Token::INPUT_BORDER_ERROR
     } else {
@@ -472,7 +419,6 @@ pub fn emit_duration_input(
     );
     primitives.push(accent);
 
-    // 右侧上/下步进按钮。
     let up_r = spin_up_rect(r);
     let down_r = spin_down_rect(r);
     let spin_fill = if state.disabled {
@@ -534,7 +480,6 @@ pub fn emit_duration_input(
         &mut payloads,
     );
 
-    // 校验错误提示槽位（无错误时透明以维持 24 态恒定图元数）。
     let mut err_bg = outlined(
         desc.error_message_rect(),
         4.0,
@@ -553,7 +498,6 @@ pub fn emit_duration_input(
         },
     );
     primitives.push(err_bg);
-
 
     if !text_glyphs.is_empty() {
         let text_tok = if state.disabled {
@@ -675,19 +619,16 @@ mod tests {
         assert!(st.handle_named_key("ArrowUp", true));
         assert_eq!(st.value_ms(), 2100);
 
-        // 超过上限时严格钳制。
         st.set_draft("30s");
         assert_eq!(st.commit(), Ok(5000));
         assert_eq!(st.display_text(), "5s");
 
-        // 非法输入回滚并保留错误信息。
         st.set_draft("not-a-duration");
         assert!(st.commit().is_err());
         assert_eq!(st.value_ms(), 5000);
         assert_eq!(st.display_text(), "5s");
         assert!(st.error().is_some());
 
-        // 下限钳制。
         assert!(st.step(-100, true));
         assert_eq!(st.value_ms(), 200);
     }

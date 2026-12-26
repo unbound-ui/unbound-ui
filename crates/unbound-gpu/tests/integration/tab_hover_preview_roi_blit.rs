@@ -1,15 +1,3 @@
-//! 主帧后 ROI GPU Blit 色彩保真、`is_using_scratch()` 全矩阵、尺寸封顶与 DragProxy 回归测试（#1905）。
-//!
-//! 覆盖公开契约与可观测渲染结果：
-//! 1. 深灰 `#2B2B2B`、中灰 `#808080`、彩色 `#3B82F6` 与 `#E05A47` 标定块经主帧后 ROI GPU Blit +
-//!    `uber.frag`（置位 `IMAGE_FLAG_LINEAR_SOURCE`）采样回读，断言全部通道误差 `|ΔRGB| <= 2/255`；
-//!    同时反证未置位 `IMAGE_FLAG_LINEAR_SOURCE` 时 `#2B2B2B` 必然二次伽马压暗。
-//! 2. `is_using_scratch() ∈ {false, true}` × 亮/暗主题 × `100%/150%/200%` DPI 共 12 组合全矩阵：
-//!    断言主帧 ROI Blit 采样输出非黑、结构保真且标定块误差 `|ΔRGB| <= 2/255`。
-//! 3. `<= 768×768` 物理尺寸硬顶、`> 2×` 自动两步线性降采样与越界 ROI 夹紧契约。
-//! 4. `DragProxy` 离屏快照链路（`rasterize_primitives_offscreen` 与 `rasterize_primitives_offscreen_supersampled`，
-//!    含 `is_using_scratch()` 生效场景）输出经 `IMAGE_FLAG_LINEAR_SOURCE` 采样回读误差 `|ΔRGB| <= 2/255`。
-
 use unbound_gpu::damage::DamageRect;
 use unbound_gpu::data::{
     BlendMode, CLIP_NONE, ExternalTextureFilter, GpuPayload, GpuPrimitiveInstance, GpuTransform,
@@ -25,17 +13,14 @@ use unbound_gpu::snapshot::{
 use unbound_math::Color;
 use unbound_theme::Token;
 
-/// 标定色块集合：深灰 `#2B2B2B`、中灰 `#808080`、蓝色 `#3B82F6`、珊瑚红 `#E05A47`。
 const CALIB_DARK_GRAY: [u8; 3] = [0x2B, 0x2B, 0x2B];
 const CALIB_MID_GRAY: [u8; 3] = [0x80, 0x80, 0x80];
 const CALIB_BLUE: [u8; 3] = [0x3B, 0x82, 0xF6];
 const CALIB_CORAL: [u8; 3] = [0xE0, 0x5A, 0x47];
 
-/// 主题背景标定色：暗色 `#1E1E1E` 与亮色 `#F3F3F3`。
 const THEME_DARK_BG: [u8; 3] = [0x1E, 0x1E, 0x1E];
 const THEME_LIGHT_BG: [u8; 3] = [0xF3, 0xF3, 0xF3];
 
-/// 测试用自定义主题 LUT 槽位索引。
 const TOKEN_BG_DARK: u16 = 400;
 const TOKEN_BG_LIGHT: u16 = 401;
 const TOKEN_DARK_GRAY: u16 = 402;
@@ -164,7 +149,6 @@ fn sample_snapshot_via_uber(
     linear_source: bool,
     generation: u64,
 ) -> Vec<u8> {
-    // 等待上一帧主帧与两步 Blit 在软件光栅队列上彻底完成，避免 Lavapipe 下并发改写 Bindless 描述符集。
     renderer.gpu.wait_idle();
     let slot = renderer
         .register_external_texture(tex.view(), tex.sampler())
@@ -203,9 +187,6 @@ fn sample_snapshot_via_uber(
     pixels
 }
 
-/// 场景 1：深灰 `#2B2B2B` / 中灰 `#808080` / 彩色 `#3B82F6` & `#E05A47` 标定块
-/// 经主帧后 ROI Blit + `uber.frag` 采样回读，断言误差 `|ΔRGB| <= 2/255`；
-/// 同时反证未置位 `IMAGE_FLAG_LINEAR_SOURCE` 会造成 `#2B2B2B` 严重二次伽马压暗。
 #[test]
 fn roi_blit_calibrated_blocks_preserve_srgb_within_two_lsb() {
     let _guard = gpu_test_guard();
@@ -216,7 +197,6 @@ fn roi_blit_calibrated_blocks_preserve_srgb_within_two_lsb() {
         return;
     };
 
-    // 绘制背景 + 四个 120x80 标定色块（避开边角以供 ROI 裁切）
     let prims = [
         solid_rect(0.0, 0.0, width as f32, height as f32, TOKEN_BG_DARK, 0),
         solid_rect(40.0, 40.0, 120.0, 80.0, TOKEN_DARK_GRAY, 1),
@@ -240,7 +220,6 @@ fn roi_blit_calibrated_blocks_preserve_srgb_within_two_lsb() {
         canvas_primitive_count: 0,
     };
 
-    // 精确裁切 240x160 标定四象限 ROI
     renderer.request_post_frame_roi_capture(PostFrameRoiCaptureRequest::from_physical_rect(
         [40, 40, 240, 160],
         1.0,
@@ -252,7 +231,6 @@ fn roi_blit_calibrated_blocks_preserve_srgb_within_two_lsb() {
     assert_eq!(captured.texture.physical_size(), (240, 160));
     assert!(!captured.used_two_step_blit);
 
-    // 1. 正常硬件 sRGB 路径（置位 IMAGE_FLAG_LINEAR_SOURCE）：四块标定色全部满足 |ΔRGB| <= 2/255
     let linear_pixels = sample_snapshot_via_uber(
         &mut renderer,
         &captured.texture,
@@ -287,8 +265,6 @@ fn roi_blit_calibrated_blocks_preserve_srgb_within_two_lsb() {
         "ROI Blit #E05A47 (IMAGE_FLAG_LINEAR_SOURCE=true)",
     );
 
-    // 2. 反证检查：关闭 IMAGE_FLAG_LINEAR_SOURCE 时，硬件 sRGB + 软件 srgb_to_linear 双重伽马
-    //    必然将深灰 #2B2B2B(43) 压暗至 <= 20，确保测试真正拦截色彩空间退化而非假绿。
     let double_gamma_pixels = sample_snapshot_via_uber(
         &mut renderer,
         &captured.texture,
@@ -308,7 +284,6 @@ fn roi_blit_calibrated_blocks_preserve_srgb_within_two_lsb() {
     renderer.destroy();
 }
 
-/// 场景 2：`is_using_scratch() ∈ {false, true}` × 亮/暗主题 × `100%/150%/200%` DPI 共 12 组合全矩阵。
 #[test]
 fn roi_blit_full_matrix_scratch_theme_dpi_fidelity() {
     let _guard = gpu_test_guard();
@@ -337,8 +312,6 @@ fn roi_blit_full_matrix_scratch_theme_dpi_fidelity() {
                     THEME_LIGHT_BG
                 };
 
-                // 主内容区（x=0..240, y=40..200）放置背景 + 深灰 #2B2B2B + 蓝色 #3B82F6；
-                // 右上角（x=248..312, y=8..36）在 use_scratch=true 时放置 BackdropRequest 触发 scratch 路径。
                 let prims = [
                     solid_rect(0.0, 0.0, logical_w, logical_h, bg_token, 0),
                     solid_rect(16.0, 56.0, 96.0, 120.0, TOKEN_DARK_GRAY, 1),
@@ -379,7 +352,6 @@ fn roi_blit_full_matrix_scratch_theme_dpi_fidelity() {
                 };
                 generation += 1;
 
-                // 以逻辑 ROI 请求捕获主内容区 [0, 40, 240, 160]
                 renderer.request_post_frame_roi_capture(
                     PostFrameRoiCaptureRequest::from_logical_rect(
                         [0.0, 40.0, 240.0, 160.0],
@@ -396,7 +368,6 @@ fn roi_blit_full_matrix_scratch_theme_dpi_fidelity() {
                     "texture exceeded 768x768 cap: ({tw}, {th})"
                 );
 
-                // 将捕获快照采样渲染回视口并回读断言
                 let sampled = sample_snapshot_via_uber(
                     &mut renderer,
                     &captured.texture,
@@ -411,12 +382,10 @@ fn roi_blit_full_matrix_scratch_theme_dpi_fidelity() {
                 let tag = format!(
                     "scratch={use_scratch}, dark={is_dark}, dpi={dpi_scale:.1}x ({phys_w}x{phys_h})"
                 );
-                // 顶部留白带（原 ROI y=40..56 对应采样图 y=0..10%）：断言主题背景色保真
                 let bg_px =
                     read_rgba_at(&sampled, phys_w, phys_w / 2, (phys_h as f32 * 0.05) as u32);
                 assert_rgb_within(bg_px, bg_expected, 2, &format!("{tag} theme bg"));
 
-                // 左块中心（原 ROI x=16..112/240 ≈ 26.7%, y=56..176 => 16..136/160 ≈ 47.5%）
                 let dark_px = read_rgba_at(
                     &sampled,
                     phys_w,
@@ -425,7 +394,6 @@ fn roi_blit_full_matrix_scratch_theme_dpi_fidelity() {
                 );
                 assert_rgb_within(dark_px, CALIB_DARK_GRAY, 2, &format!("{tag} #2B2B2B"));
 
-                // 右块中心（原 ROI x=128..224/240 ≈ 73.3%, y ≈ 47.5%）
                 let blue_px = read_rgba_at(
                     &sampled,
                     phys_w,
@@ -441,7 +409,6 @@ fn roi_blit_full_matrix_scratch_theme_dpi_fidelity() {
     }
 }
 
-/// 场景 3：`<= 768×768` 物理尺寸封顶、`> 2×` 自动两步线性降采样与越界 ROI 夹紧。
 #[test]
 fn roi_blit_caps_physical_size_and_triggers_two_step_downsample() {
     let _guard = gpu_test_guard();
@@ -452,7 +419,6 @@ fn roi_blit_caps_physical_size_and_triggers_two_step_downsample() {
         return;
     };
 
-    // 左侧绘制深灰 #2B2B2B 标定块，右侧绘制高频黑白交替条纹验证两步降采样平滑均化而不塌黑。
     let mut prims = vec![
         solid_rect(0.0, 0.0, width as f32, height as f32, TOKEN_BG_DARK, 0),
         solid_rect(0.0, 0.0, 800.0, 1000.0, TOKEN_DARK_GRAY, 1),
@@ -478,8 +444,6 @@ fn roi_blit_caps_physical_size_and_triggers_two_step_downsample() {
         canvas_primitive_count: 0,
     };
 
-    // 1. 请求超大目标尺寸 (1024, 1024) 与越界 ROI (0, 0, 2400, 1600)：
-    //    必须夹紧到 (1600, 1000) 并按 768x768 对称包络保比封顶到 (768, 480)，且源/目标 = 2.083x > 2x 触发两步 Blit。
     renderer.request_post_frame_roi_capture(
         PostFrameRoiCaptureRequest::from_physical_rect([0, 0, 2400, 1600], 2.0)
             .with_max_target_size(1024, 1024),
@@ -495,7 +459,6 @@ fn roi_blit_caps_physical_size_and_triggers_two_step_downsample() {
         "1600x1000 -> 768x480 (>2x) must trigger two-step linear blit"
     );
 
-    // 验证两步降采样后的色彩精度与高频条纹平均亮度（不塌黑）
     let sampled = sample_snapshot_via_uber(
         &mut renderer,
         &two_step.texture,
@@ -518,7 +481,6 @@ fn roi_blit_caps_physical_size_and_triggers_two_step_downsample() {
     );
     renderer.retire_shared_snapshot_texture(two_step.texture);
 
-    // 2. 源 ROI 800x500 -> 768x480（缩放比 1.04x <= 2x）：不应触发两步 Blit。
     renderer.request_post_frame_roi_capture(PostFrameRoiCaptureRequest::from_physical_rect(
         [0, 0, 800, 500],
         1.0,
@@ -540,8 +502,6 @@ fn roi_blit_caps_physical_size_and_triggers_two_step_downsample() {
     renderer.destroy();
 }
 
-/// 场景 4：`DragProxy` 离屏快照链路（`rasterize_primitives_offscreen` 与 `rasterize_primitives_offscreen_supersampled`）
-/// 在 `is_using_scratch() ∈ {false, true}` 下均保持 `|ΔRGB| <= 2/255` 色彩保真且无黑帧。
 #[test]
 fn drag_proxy_offscreen_snapshot_preserves_color_with_and_without_scratch() {
     let _guard = gpu_test_guard();
@@ -645,9 +605,6 @@ fn drag_proxy_offscreen_snapshot_preserves_color_with_and_without_scratch() {
     renderer.destroy();
 }
 
-/// 场景 5（P0-1 回归）：上一帧 `completed_roi_capture` 未被消费时再次调用
-/// `request_post_frame_roi_capture`，旧在飞纹理必须进入 `DeferredDestroyQueue`
-/// 延迟退役，严禁直接 drop 触发同步 `destroy_now()`。
 #[test]
 fn request_post_frame_roi_capture_retires_unconsumed_texture_via_deferred_queue() {
     let _guard = gpu_test_guard();
@@ -678,7 +635,6 @@ fn request_post_frame_roi_capture_retires_unconsumed_texture_via_deferred_queue(
         renderer.render(&scene).expect("render frame");
     };
 
-    // 帧 1：预约并执行主帧后 ROI Blit，但故意不调用 `take_post_frame_roi_capture`。
     renderer.request_post_frame_roi_capture(PostFrameRoiCaptureRequest::from_physical_rect(
         [0, 0, width, height],
         1.0,
@@ -686,7 +642,6 @@ fn request_post_frame_roi_capture_retires_unconsumed_texture_via_deferred_queue(
     render_one(&mut renderer, 1);
 
     let retired_before = renderer.retired_snapshot_count();
-    // 再次预约捕获：未消费的上一帧纹理必须进入 `DeferredDestroyQueue` 而非同步销毁。
     renderer.request_post_frame_roi_capture(PostFrameRoiCaptureRequest::from_physical_rect(
         [0, 0, width, height],
         1.0,
@@ -703,7 +658,6 @@ fn request_post_frame_roi_capture_retires_unconsumed_texture_via_deferred_queue(
         .expect("second ROI capture result must be present");
     renderer.retire_shared_snapshot_texture(captured.texture);
 
-    // 推进若干帧确保延迟销毁队列全部安全排空。
     for frame_gen in 3..=6 {
         render_one(&mut renderer, frame_gen);
     }
@@ -716,13 +670,6 @@ fn request_post_frame_roi_capture_retires_unconsumed_texture_via_deferred_queue(
     renderer.destroy();
 }
 
-/// 场景 6（#2007 AC2）：预浮层 Z 切分隔离像素断言。
-///
-/// 同帧绘制 `Flow` 内容色块 A（`CALIB_BLUE`）、覆盖 ROI 中心的 `Modal (z=50000)`（`CALIB_CORAL`）
-/// 与带 `BackdropRequest(split_z=1000)` 的 `WindowOverlay (z=1000)`，覆盖 `is_using_scratch() ∈ {false, true}`：
-/// 1. 默认 `max_z_cutoff = Some(1000)` 下 ROI 中心与内容 A 误差 `|ΔRGB| <= 2/255`（零弹窗与浮层毛玻璃背板污染）；
-/// 2. 主帧呈现目标中心仍完整包含弹窗像素 `CALIB_CORAL`（误差 `|ΔRGB| <= 2/255`）；
-/// 3. 反证 `with_max_z_cutoff(None)` 全帧模式会捕获弹窗像素 `CALIB_CORAL`，确证截断真实生效。
 #[test]
 fn roi_blit_pre_overlay_z_cutoff_isolates_modal_and_overlay_backdrop() {
     let _guard = gpu_test_guard();
@@ -736,8 +683,6 @@ fn roi_blit_pre_overlay_z_cutoff_isolates_modal_and_overlay_backdrop() {
             return;
         };
 
-        // Flow 内容层（z < 1000）：整页铺满蓝色标定色块 A；
-        // WindowOverlay（z = 1000）与 Modal（z = 50000）覆盖 ROI 中心。
         let prims = [
             solid_rect(0.0, 0.0, width as f32, height as f32, TOKEN_BLUE, 10),
             solid_rect(60.0, 40.0, 200.0, 160.0, TOKEN_DARK_GRAY, 1_000),
@@ -778,13 +723,11 @@ fn roi_blit_pre_overlay_z_cutoff_isolates_modal_and_overlay_backdrop() {
         };
         generation += 1;
 
-        // 1. 默认预浮层截断（max_z_cutoff = Some(1000)）捕获整页 ROI
         let req = PostFrameRoiCaptureRequest::from_physical_rect([0, 0, width, height], 1.0);
         assert_eq!(req.max_z_cutoff, Some(DEFAULT_PRE_OVERLAY_Z_CUTOFF));
         renderer.request_post_frame_roi_capture(req);
         renderer.render(&scene).expect("render pre-overlay frame");
 
-        // 主帧呈现目标中心必须仍然包含 Modal 珊瑚红像素
         let main_pixels = renderer.read_pixels().expect("readback main frame");
         let tag = format!("pre-overlay scratch={use_scratch}");
         assert_rgb_within(
@@ -794,7 +737,6 @@ fn roi_blit_pre_overlay_z_cutoff_isolates_modal_and_overlay_backdrop() {
             &format!("{tag} main frame center must retain Modal"),
         );
 
-        // ROI 捕获纹理中心必须只包含 Flow 蓝色内容 A，零弹窗与浮层毛玻璃背板污染
         let captured = renderer
             .take_post_frame_roi_capture()
             .expect("pre-overlay ROI capture must succeed");
@@ -816,7 +758,6 @@ fn roi_blit_pre_overlay_z_cutoff_isolates_modal_and_overlay_backdrop() {
         );
         renderer.retire_shared_snapshot_texture(captured.texture);
 
-        // 2. 反证检查：显式 `with_max_z_cutoff(None)` 全帧模式必须捕获到 Modal 像素
         let full_scene = SceneUpload {
             generation,
             ..scene
@@ -853,7 +794,6 @@ fn roi_blit_pre_overlay_z_cutoff_isolates_modal_and_overlay_backdrop() {
     }
 }
 
-/// 场景 7（#2007 AC3）：连续 20 帧同尺寸两步 ROI Blit 稳态零分配、回收池复用与 1 帧归零断言。
 #[test]
 fn roi_blit_steady_state_zero_alloc_recycle_pool_and_one_frame_purge() {
     let _guard = gpu_test_guard();
@@ -923,7 +863,6 @@ fn roi_blit_steady_state_zero_alloc_recycle_pool_and_one_frame_purge() {
         }
     }
 
-    // 稳态阶段（热身之后）新增 GPU 分配必须严格为 0，且回收池命中 >= 15 次
     let final_allocs = renderer.snapshot_gpu_alloc_count();
     let final_hits = renderer.snapshot_recycle_hit_count();
     assert_eq!(
@@ -941,7 +880,6 @@ fn roi_blit_steady_state_zero_alloc_recycle_pool_and_one_frame_purge() {
         "GpuMemoryLedger must account for recycled snapshot pool and persistent mid_tex scratch"
     );
 
-    // 模拟 purge_all()：退役当前持有纹理并清空回收池与持久 mid_tex，推进 1 帧后双双归零
     if let Some(last) = held_texture.take() {
         renderer.retire_shared_snapshot_texture(last);
     }
@@ -993,13 +931,6 @@ fn roi_blit_steady_state_zero_alloc_recycle_pool_and_one_frame_purge() {
     renderer.destroy();
 }
 
-/// 场景 8（#2007 AC4）：`PartialRedraw` 防残影守卫断言。
-///
-/// 在 `wsi_preserves_contents = true` 的离屏保留目标上，先渲染含中心 Modal 的帧 1，
-/// 再以不覆盖中心 Modal 的局部脏区 `damage_rect` 请求预浮层 ROI 捕获：
-/// 1. 守卫必须强制本帧回退全帧重绘（`!last_frame_partial_redraw()`），避免残留帧 1 浮层像素；
-/// 2. 捕获的预浮层 ROI 中心严格等于 Flow 内容 A（`|ΔRGB| <= 2/255`），无任何旧弹窗残影；
-/// 3. 下一非捕获增量帧恢复局部重绘快路径（`last_frame_partial_redraw() == true`）。
 #[test]
 fn roi_blit_partial_redraw_guard_prevents_stale_overlay_ghosting() {
     let _guard = gpu_test_guard();
@@ -1012,7 +943,6 @@ fn roi_blit_partial_redraw_guard_prevents_stale_overlay_ghosting() {
 
     let transforms = [GpuTransform::IDENTITY];
 
-    // 帧 1：渲染 Flow 蓝色背景 + 覆盖中心的 Modal 珊瑚红（无 ROI 捕获）。
     let prims_with_modal = [
         solid_rect(0.0, 0.0, width as f32, height as f32, TOKEN_BLUE, 10),
         solid_rect(80.0, 60.0, 160.0, 120.0, TOKEN_CORAL, 50_000),
@@ -1042,8 +972,6 @@ fn roi_blit_partial_redraw_guard_prevents_stale_overlay_ghosting() {
         "frame 1 must contain modal at center",
     );
 
-    // 帧 2：提交仅覆盖左上角 [0, 0, 32, 32] 的局部脏区并预约预浮层 ROI 捕获；
-    // 若未命中 PartialRedrawGuards 全帧回退，中心区域将残留帧 1 的 Modal 像素。
     let small_damage = DamageRect::from_xywh(0, 0, 32, 32);
     let scene2 = SceneUpload {
         primitives: &prims_with_modal,
@@ -1091,7 +1019,6 @@ fn roi_blit_partial_redraw_guard_prevents_stale_overlay_ghosting() {
     );
     renderer.retire_shared_snapshot_texture(captured.texture);
 
-    // 帧 3 & 帧 4：先全帧建立干净基线，再验证无捕获时的局部重绘快路径完好无损。
     let scene3 = SceneUpload {
         primitives: &prims_with_modal,
         transforms: &transforms,

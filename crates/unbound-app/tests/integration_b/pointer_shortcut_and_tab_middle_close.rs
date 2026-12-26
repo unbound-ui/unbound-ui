@@ -1,9 +1,3 @@
-//! L2 无头端到端回归测试（#1671 / 父 Spec #1669）：
-//! 1. 水平 `TabsDesc` 与垂直 `WorkspaceWindowShell` 标签栏中键关闭单一所有权、防按下关闭、防拖拽误关、防自动滚动激活及改键/解绑；
-//! 2. 光标位于界面元素上方时的鼠标/滚轮快捷键与 `FocusScope` 作用域上下文及命中即停止传播；
-//! 3. 常规挂载控件（Checkbox / Switch / Slider）非左键按下/释放默认隔离零误触发；
-//! 4. 键盘连发路由至 `Repeat`（保护 `Press`/`Hold` 并驱动 `PressRepeat`）、`pointer_move` 驱动 `Drag`、失焦 `clear_transient()` 防幽灵 `Hold`、`HotkeyInput` 鼠轮录制及 `WorkspaceWindowShell` 右键菜单单入口。
-
 use std::cell::RefCell;
 
 use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
@@ -23,10 +17,6 @@ use unbound_widgets::{
 };
 use unbound_workspace::{ContentId, WindowId as WorkspaceWindowId, Workspace, WorkspacePolicy};
 
-// ============================================================================
-// 1. 水平 TabsDesc 中键关闭、防拖拽误关、防自动滚动、改键与解绑
-// ============================================================================
-
 const H_TABS_KEY: u64 = 9100;
 const H_SCROLL_KEY: u64 = 9101;
 const H_SPACER_KEY: u64 = 9102;
@@ -44,7 +34,6 @@ impl Application for HorizontalTabsApp {
     fn init(&mut self, _ctx: &mut AppContext) {}
 
     fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
-        // 将标签栏放入纵向溢出的可滚动容器内，用于同时校验按下可关闭标签时抑制中键自动滚动。
         ui.scroll_view(H_SCROLL_KEY, ScrollViewConfig::vertical(), |sv| {
             sv.tabs(H_TABS_KEY, self.desc.clone());
             sv.container(
@@ -120,13 +109,11 @@ fn horizontal_tabs_middle_click_single_close_drag_guard_rebind_and_unbind() {
     let tab2_center = laid.label_rect(2, 0.0).center();
     let tab3_pinned = laid.label_rect(3, 0.0).center();
 
-    // 1. 中键按下可关闭标签 1：绝不在 Down 关闭，且不启动中键自动滚动。
     rt.pointer_move(tab1_center);
     rt.pointer_down(tab1_center, PointerButton::Middle);
     assert!(rt.app().close_target_cmds.is_empty());
     assert!(!rt.is_auto_scrolling());
 
-    // 2. 原地松手：发出唯一一次 TAB_CLOSE_TARGET，不走旧 take_tab_close_request，且不透传 PointerUp。
     let ups_before = rt.app().middle_pointer_ups;
     rt.pointer_up(tab1_center, PointerButton::Middle);
     assert_eq!(
@@ -136,14 +123,12 @@ fn horizontal_tabs_middle_click_single_close_drag_guard_rebind_and_unbind() {
     assert_eq!(rt.context().take_tab_close_request(H_TABS_KEY), None);
     assert_eq!(rt.app().middle_pointer_ups, ups_before);
 
-    // 3. 中键按下标签 1 后拖到标签 2 松手：不得关闭任何标签。
     rt.pointer_move(tab1_center);
     rt.pointer_down(tab1_center, PointerButton::Middle);
     rt.pointer_move(tab2_center);
     rt.pointer_up(tab2_center, PointerButton::Middle);
     assert_eq!(rt.app().close_target_cmds.len(), 1);
 
-    // 4. 中键按下标签 1 后拖出超过 click_slop 再拖回标签 1 松手：不得误关。
     let far_away = Vec2::new(tab1_center.x, tab1_center.y + 80.0);
     rt.pointer_move(tab1_center);
     rt.pointer_down(tab1_center, PointerButton::Middle);
@@ -152,13 +137,11 @@ fn horizontal_tabs_middle_click_single_close_drag_guard_rebind_and_unbind() {
     rt.pointer_up(tab1_center, PointerButton::Middle);
     assert_eq!(rt.app().close_target_cmds.len(), 1);
 
-    // 5. 中键点击固定标签 3：不触发关闭。
     rt.pointer_move(tab3_pinned);
     rt.pointer_down(tab3_pinned, PointerButton::Middle);
     rt.pointer_up(tab3_pinned, PointerButton::Middle);
     assert_eq!(rt.app().close_target_cmds.len(), 1);
 
-    // 6. 改键为 Ctrl+Middle Click：裸中键失效，Ctrl+Middle 生效。
     let ctrl_middle = InputChord::mouse(MouseButton::Middle).with_ctrl();
     let ok = rt.apply_keymap_override(
         CommandId::new(builtin_commands::TAB_CLOSE_TARGET),
@@ -185,7 +168,6 @@ fn horizontal_tabs_middle_click_single_close_drag_guard_rebind_and_unbind() {
         (Some(tab_item_node(H_TABS_KEY, 2)), TriggerPhase::Click)
     );
 
-    // 7. 解绑 TAB_CLOSE_TARGET 后：Ctrl+Middle 与裸中键均不再触发。
     let mut overrides = rt.keymap_overrides().clone();
     overrides.unbind(CommandId::new(builtin_commands::TAB_CLOSE_TARGET));
     rt.set_keymap_overrides(overrides);
@@ -200,10 +182,6 @@ fn horizontal_tabs_middle_click_single_close_drag_guard_rebind_and_unbind() {
     rt.pointer_up(tab2_center, PointerButton::Middle);
     assert_eq!(rt.app().close_target_cmds.len(), 2);
 }
-
-// ============================================================================
-// 2. 垂直 WorkspaceWindowShell 标签栏中键关闭与右键菜单单入口
-// ============================================================================
 
 struct VerticalTestDelegate {
     next_id: u64,
@@ -323,7 +301,6 @@ fn vertical_workspace_shell_middle_click_single_close_and_right_click_context_me
         panic!("vertical pinned tab card 2 hit region must exist");
     };
 
-    // 1. 中键按下垂直标签 1 后拖出再拖回松手：不得关闭。
     rt.pointer_move(card1_pos);
     rt.pointer_down(card1_pos, PointerButton::Middle);
     assert_eq!(
@@ -348,7 +325,6 @@ fn vertical_workspace_shell_middle_click_single_close_and_right_click_context_me
         3
     );
 
-    // 2. 中键点击固定标签 2：不得关闭。
     rt.pointer_move(card2_pos);
     rt.pointer_down(card2_pos, PointerButton::Middle);
     rt.pointer_up(card2_pos, PointerButton::Middle);
@@ -362,7 +338,6 @@ fn vertical_workspace_shell_middle_click_single_close_and_right_click_context_me
         3
     );
 
-    // 3. 中键单击可关闭垂直标签 1：按下不关，松手关闭唯一一次（总数 3 -> 2）。
     rt.pointer_move(card1_pos);
     rt.pointer_down(card1_pos, PointerButton::Middle);
     assert_eq!(
@@ -385,7 +360,6 @@ fn vertical_workspace_shell_middle_click_single_close_and_right_click_context_me
         2
     );
 
-    // 4. 右键菜单单一入口：右键按下时不打开菜单，右键释放触发 ContextMenu 才打开一次。
     let _ = rt.frame(0.016);
     rt.pointer_move(card2_pos);
     rt.pointer_down(card2_pos, PointerButton::Right);
@@ -393,10 +367,6 @@ fn vertical_workspace_shell_middle_click_single_close_and_right_click_context_me
     rt.pointer_up(card2_pos, PointerButton::Right);
     assert!(rt.app().shell.borrow().has_open_context_menu());
 }
-
-// ============================================================================
-// 3. 光标位于界面元素上的鼠标/滚轮快捷键、FocusScope 上下文与常规控件非左键隔离
-// ============================================================================
 
 const SCOPE_KEY: u64 = 9200;
 const CHECKBOX_KEY: u64 = 9201;
@@ -508,7 +478,6 @@ fn non_left_button_isolated_from_mounted_widgets_and_focus_scope_mouse_wheel_sho
         panic!("outside checkbox rect must exist");
     };
 
-    // 1. 常规挂载控件在鼠标中键与右键按下/松开时零误触发左键交互。
     for btn in [PointerButton::Middle, PointerButton::Right] {
         rt.pointer_down(cb_rect.center(), btn);
         rt.pointer_up(cb_rect.center(), btn);
@@ -531,7 +500,6 @@ fn non_left_button_isolated_from_mounted_widgets_and_focus_scope_mouse_wheel_sho
         "non-left click must not jump slider: {slider_val}"
     );
 
-    // 2. 左键点击 Checkbox 仍正常翻转并把焦点放入 EditorPanel FocusScope。
     rt.pointer_down(cb_rect.center(), PointerButton::Left);
     rt.pointer_up(cb_rect.center(), PointerButton::Left);
     let cb_after_left = rt
@@ -541,7 +509,6 @@ fn non_left_button_isolated_from_mounted_widgets_and_focus_scope_mouse_wheel_sho
         .unwrap_or(CheckState::Unchecked);
     assert_eq!(cb_after_left, CheckState::Checked);
 
-    // 3. 光标位于 Checkbox 元素上方且焦点在 EditorPanel 内：Ctrl+Right 快捷键命中并截断传播。
     let downs_before = rt.app().pointer_downs_seen.len();
     let ups_before = rt.app().pointer_ups_seen.len();
     rt.set_modifiers(Modifiers {
@@ -555,7 +522,6 @@ fn non_left_button_isolated_from_mounted_widgets_and_focus_scope_mouse_wheel_sho
     assert_eq!(rt.app().pointer_downs_seen.len(), downs_before);
     assert_eq!(rt.app().pointer_ups_seen.len(), ups_before);
 
-    // 4. 光标位于 Checkbox 上方且焦点在 EditorPanel 内：Ctrl+WheelUp 命中并停止传播。
     let wheels_before = rt.app().wheels_seen;
     let (_, consumed) = rt.wheel_consumed(cb_rect.center(), Vec2::new(0.0, 1.0));
     assert!(consumed);
@@ -564,7 +530,6 @@ fn non_left_button_isolated_from_mounted_widgets_and_focus_scope_mouse_wheel_sho
     assert_eq!(rt.app().wheels_seen, wheels_before);
     rt.set_modifiers(Modifiers::default());
 
-    // 5. 焦点移出 EditorPanel（左键点击 Outside Checkbox）：FocusScope 上下文退出，Ctrl+Right 不再命中。
     rt.pointer_down(out_rect.center(), PointerButton::Left);
     rt.pointer_up(out_rect.center(), PointerButton::Left);
     rt.set_modifiers(Modifiers {
@@ -576,10 +541,6 @@ fn non_left_button_isolated_from_mounted_widgets_and_focus_scope_mouse_wheel_sho
     rt.set_modifiers(Modifiers::default());
     assert_eq!(rt.app().commands.len(), 2);
 }
-
-// ============================================================================
-// 4. 键盘连发 Repeat、Drag、窗口失焦 clear_transient 与 HotkeyInput 鼠轮录制
-// ============================================================================
 
 const HOTKEY_KEY: u64 = 9300;
 
@@ -682,7 +643,6 @@ fn key_repeat_drag_blur_clear_transient_and_hotkey_input_mouse_wheel_recording()
         ..Default::default()
     };
 
-    // 1. OS 键盘连发不重复触发 TriggerPhase::Press。
     rt.key_with_repeat(AppKey::Character('p'), true, ctrl, false);
     rt.key_with_repeat(AppKey::Character('p'), true, ctrl, true);
     rt.key_with_repeat(AppKey::Character('p'), true, ctrl, true);
@@ -695,7 +655,6 @@ fn key_repeat_drag_blur_clear_transient_and_hotkey_input_mouse_wheel_recording()
         .count();
     assert_eq!(press_count, 1);
 
-    // 2. OS 键盘连发正常驱动 TriggerPhase::PressRepeat。
     rt.key_with_repeat(AppKey::Character('r'), true, ctrl, false);
     rt.key_with_repeat(AppKey::Character('r'), true, ctrl, true);
     rt.key_with_repeat(AppKey::Character('r'), true, ctrl, true);
@@ -708,7 +667,6 @@ fn key_repeat_drag_blur_clear_transient_and_hotkey_input_mouse_wheel_recording()
         .count();
     assert_eq!(repeat_count, 3);
 
-    // 3. OS 键盘连发不重置 Hold 计时，越过阈值后稳定触发一次 Hold。
     rt.key_with_repeat(AppKey::Character('h'), true, ctrl, false);
     let _ = rt.frame(0.2);
     rt.key_with_repeat(AppKey::Character('h'), true, ctrl, true);
@@ -724,7 +682,6 @@ fn key_repeat_drag_blur_clear_transient_and_hotkey_input_mouse_wheel_recording()
         .count();
     assert_eq!(hold_count, 1);
 
-    // 4. 窗口失焦调用 clear_transient()：按住 Hold 切窗后推进时间不再产生幽灵 Hold。
     rt.key_with_repeat(AppKey::Character('h'), true, ctrl, false);
     let _ = rt.frame(0.1);
     rt.set_window_focused(false);
@@ -738,7 +695,6 @@ fn key_repeat_drag_blur_clear_transient_and_hotkey_input_mouse_wheel_recording()
         .count();
     assert_eq!(hold_count_after_blur, 1);
 
-    // 5. 无 PointerTargetContext 表面：pointer_move 命中鼠标 Drag 后松手零透传（无 PointerUp/DragEnd/ContextMenu）。
     let ups_before_drag = rt.app().pointer_ups_seen.len();
     let drag_ends_before_drag = rt.app().drag_ends_seen.len();
     let menus_before_drag = rt.app().context_menus_seen;
@@ -763,7 +719,6 @@ fn key_repeat_drag_blur_clear_transient_and_hotkey_input_mouse_wheel_recording()
     assert_eq!(rt.app().drag_ends_seen.len(), drag_ends_before_drag);
     assert_eq!(rt.app().context_menus_seen, menus_before_drag);
 
-    // 5b. 无 PointerTargetContext 表面：Tick 命中鼠标 Hold 后松手零透传（无 PointerUp/DragEnd/ContextMenu）。
     let ups_before_hold = rt.app().pointer_ups_seen.len();
     let drag_ends_before_hold = rt.app().drag_ends_seen.len();
     let menus_before_hold = rt.app().context_menus_seen;
@@ -783,7 +738,6 @@ fn key_repeat_drag_blur_clear_transient_and_hotkey_input_mouse_wheel_recording()
     assert_eq!(rt.app().drag_ends_seen.len(), drag_ends_before_hold);
     assert_eq!(rt.app().context_menus_seen, menus_before_hold);
 
-    // 6. HotkeyInput 录制态支持直接录制鼠标中键与滚轮绑定。
     let Some(hk_rect) = rt.widget_rect(HOTKEY_KEY) else {
         panic!("hotkey_input rect must exist");
     };
@@ -809,7 +763,6 @@ fn key_repeat_drag_blur_clear_transient_and_hotkey_input_mouse_wheel_recording()
         )))
     );
 
-    // 再次进入录制态并录制 Ctrl+WheelDown。
     rt.pointer_down(hk_body, PointerButton::Left);
     rt.pointer_up(hk_body, PointerButton::Left);
     rt.set_modifiers(ctrl);
@@ -832,16 +785,6 @@ fn key_repeat_drag_blur_clear_transient_and_hotkey_input_mouse_wheel_recording()
     assert_eq!(wheel_key, Some(InputKey::Wheel(WheelDirection::Down)));
 }
 
-/// 回归测试（Issue #2414）：
-/// 1. 拖拽 `Slider` 后按住鼠标左键不动超过 `hold_threshold`（0.45s）与 `TOOLTIP_DELAY_MS`（500ms），
-///    即使全局注册了左键 `Hold` / `Drag` 快捷键且滑块绑定了托管 Tooltip：
-///    - 不得触发鼠标长按/拖拽快捷键；
-///    - `ctx.pressed` 与捕获态必须持续保持，外部按 `ctx.pressed == Some(key)` 同步的应用不得回写旧值导致滑块复原；
-///    - 托管 Tooltip 必须保持抑制不弹出。
-/// 2. 同样验证点击滑块轨道后原地按住不动（未超过 `click_slop`）也不会被鼠标 `Hold` 快捷键抢占取消。
-/// 3. 验证同类可拖拽控件（`MediaProgressBarDesc`、`ColorPickerDesc`、`NumberInputDesc`、`SplitPaneDesc`）
-///    在首次 `DragStart` 即响应拖拽、按住不动不丢捕获，且在外部合法 `cancel_pointer()` 时通过
-///    `WidgetInputEvent::PointerCancel` 正确复位内部拖拽/刷选标志。
 #[test]
 fn slider_and_draggable_widgets_preserve_capture_on_drag_and_hold_still() {
     use unbound_widgets::{
@@ -917,7 +860,6 @@ fn slider_and_draggable_widgets_preserve_capture_on_drag_and_hold_still() {
         },
         Vec2::new(600.0, 560.0),
     );
-    // 注册最严苛的全局左键 Hold + Drag 快捷键（模拟画布/播放器全局鼠标手势）
     rt.register_command(
         CommandMeta::new("test.left_hold", "Left Hold", "Test").with_default_binding(
             DefaultBinding::new(InputChord::mouse(MouseButton::Left), TriggerPhase::Hold),
@@ -933,7 +875,6 @@ fn slider_and_draggable_widgets_preserve_capture_on_drag_and_hold_still() {
     );
     let _ = rt.frame(0.0);
 
-    // 1. 拖拽 Slider 后按住鼠标左键不动 1.2 秒（超过 hold_threshold=0.45s 与 tooltip=500ms）
     let slider_rect = rt.widget_rect(SLIDER_KEY).expect("slider rect");
     let start_pos = Vec2::new(
         slider_rect.origin.x + slider_rect.width() * 0.2,
@@ -955,8 +896,6 @@ fn slider_and_draggable_widgets_preserve_capture_on_drag_and_hold_still() {
     );
     assert_eq!(rt.context().pressed, Some(SLIDER_KEY));
 
-    // 按住不动推进多帧超过 1.2 秒（每帧模拟真实业务：非 pressed 时回写旧值 20.0）：
-    // 位置绝不得复原，捕获不得丢失，Tooltip 不得弹出
     for _ in 0..12 {
         if rt.context().pressed != Some(SLIDER_KEY) {
             rt.context().set_slider_value(SLIDER_KEY, 20.0);
@@ -985,7 +924,6 @@ fn slider_and_draggable_widgets_preserve_capture_on_drag_and_hold_still() {
     );
     rt.pointer_up(drag_pos, PointerButton::Left);
 
-    // 2. 点击滑块轨道后原地按住不动（未超过 click_slop）：同样不得被左键 Hold 抢占复原
     let jump_pos = Vec2::new(
         slider_rect.origin.x + slider_rect.width() * 0.85,
         slider_rect.center().y,
@@ -1012,7 +950,6 @@ fn slider_and_draggable_widgets_preserve_capture_on_drag_and_hold_still() {
     assert!(rt.app().commands.is_empty());
     rt.pointer_up(jump_pos, PointerButton::Left);
 
-    // 3. MediaProgressBarDesc：拖拽 + 按住不动不丢 scrubbing，且 cancel_pointer 触发 PointerCancel 复位
     let prog_rect = rt.widget_rect(PROGRESS_KEY).expect("progress rect");
     let prog_start = Vec2::new(
         prog_rect.origin.x + prog_rect.width() * 0.2,
@@ -1042,7 +979,6 @@ fn slider_and_draggable_widgets_preserve_capture_on_drag_and_hold_still() {
         "cancel_pointer must clear MediaProgressBar scrubbing via PointerCancel"
     );
 
-    // 4. NumberInputDesc：拖拽 + 按住不动不丢 dragging，且 cancel_pointer 复位
     let num_rect = rt.widget_rect(NUMBER_KEY).expect("number rect");
     let num_start = Vec2::new(num_rect.origin.x + 30.0, num_rect.center().y);
     let num_drag = Vec2::new(num_rect.origin.x + 90.0, num_rect.center().y);
@@ -1065,7 +1001,6 @@ fn slider_and_draggable_widgets_preserve_capture_on_drag_and_hold_still() {
         "cancel_pointer must clear NumberInput dragging via PointerCancel"
     );
 
-    // 5. ColorPickerDesc：拖拽 + 按住不动不丢 active，且 cancel_pointer 复位
     let color_rect = rt.widget_rect(COLOR_KEY).expect("color rect");
     let color_start = Vec2::new(color_rect.origin.x + 30.0, color_rect.origin.y + 30.0);
     let color_drag = Vec2::new(color_rect.origin.x + 80.0, color_rect.origin.y + 60.0);
@@ -1088,7 +1023,6 @@ fn slider_and_draggable_widgets_preserve_capture_on_drag_and_hold_still() {
         "cancel_pointer must clear ColorPicker active part via PointerCancel"
     );
 
-    // 6. SplitPaneDesc：拖拽 + 按住不动不丢 dragging，且 cancel_pointer 复位
     let split_rect = rt.widget_rect(SPLIT_KEY).expect("split rect");
     let split_start = split_rect.center();
     let split_drag = Vec2::new(split_start.x + 30.0, split_start.y);
@@ -1111,7 +1045,6 @@ fn slider_and_draggable_widgets_preserve_capture_on_drag_and_hold_still() {
         "cancel_pointer must clear SplitPane dragging via PointerCancel"
     );
 
-    // 7. 空白背景表面仍可正常触发左键 Hold 快捷键（不得误伤非直接操纵表面）
     let empty_pos = Vec2::new(595.0, 555.0);
     rt.pointer_down(empty_pos, PointerButton::Left);
     let _ = rt.frame(0.6);

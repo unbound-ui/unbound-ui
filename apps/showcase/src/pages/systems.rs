@@ -1,8 +1,4 @@
-//! 引擎核心子系统架构全景展示页（Systems）。
-//! lang-allow: bilingual showcase page copy; Chinese is the zh-CN half
-//!
-//! 将工作区内全部 21 个核心引擎库子系统（`unbound-math` 至 `unbound-kpi`）纳入 Showcase 专页，
-//! 并通过 [`SubsystemId`] 穷举枚举与编译期 `const` 断言确保每一个引擎子系统均被完整收录与展示。
+// lang-allow: bilingual showcase page copy; Chinese is the zh-CN half
 
 use crate::demo_i18n::DemoLocaleExt as _;
 use accesskit::Role;
@@ -13,25 +9,15 @@ use super::{DemoCtx, DemoKind, ExampleDef, KnobSpec, PageInfo};
 use crate::canvas::{AlignX, AlignY};
 use crate::widgets;
 
-/// 系统托盘控台部件编号：循环切换 Tooltip 预设。
 pub const TRAY_PART_CYCLE_TOOLTIP: u16 = 1;
-/// 系统托盘控台部件编号：循环切换图标来源（RGBA / ThemeName / AppDefault）。
 pub const TRAY_PART_CYCLE_ICON: u16 = 2;
-/// 系统托盘控台部件编号：循环切换托盘运行态（Active / Passive / NeedsAttention）。
 pub const TRAY_PART_CYCLE_STATUS: u16 = 3;
-/// 系统托盘控台部件编号：切换关闭主窗隐藏至托盘策略。
 pub const TRAY_PART_TOGGLE_CLOSE_POLICY: u16 = 4;
-/// 系统托盘控台部件编号：动态增删托盘右键菜单条目。
 pub const TRAY_PART_TOGGLE_DYNAMIC_ITEM: u16 = 5;
-/// 系统托盘控台部件编号：切换托盘右键菜单可勾选项状态。
 pub const TRAY_PART_TOGGLE_CHECK_ITEM: u16 = 6;
-/// 系统托盘控台部件编号：经由托管托盘发送测试通知。
 pub const TRAY_PART_SEND_NOTIFICATION: u16 = 7;
-/// 系统托盘控台部件编号：切换主线程心跳停滞覆盖（演示急救菜单）。
 pub const TRAY_PART_TOGGLE_HEARTBEAT_STALL: u16 = 8;
-/// 系统托盘控台部件编号：将主窗口隐藏至系统托盘。
 pub const TRAY_PART_HIDE_WINDOW: u16 = 9;
-/// 系统托盘控台部件编号：切换双模托盘菜单呈现策略（Custom + Fallback / Native Only）。
 pub const TRAY_PART_TOGGLE_MENU_MODE: u16 = 10;
 
 pub const SYSTEMS_INFO: PageInfo = PageInfo {
@@ -48,10 +34,6 @@ pub const SYSTEMS_INFO: PageInfo = PageInfo {
     keywords: "subsystems architecture engine crates platform win32 windows gpu layout text world anim canvas input a11y theme widgets app asset graph headless host guest kpi",
 };
 
-/// 引擎 21 个核心子系统枚举。
-///
-/// 未标记 `#[non_exhaustive]`，配合下方 `#[deny(unreachable_patterns)]` 与编译期 `const` 断言，
-/// 确保所有子系统均提供完整元数据并在 Showcase 中渲染。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SubsystemId {
     Math,
@@ -78,7 +60,6 @@ pub enum SubsystemId {
 }
 
 impl SubsystemId {
-    /// 工作区全部 21 个核心库子系统。
     pub const ALL: [SubsystemId; 21] = [
         Self::Math,
         Self::Abi,
@@ -103,10 +84,8 @@ impl SubsystemId {
         Self::Kpi,
     ];
 
-    /// 子系统总数。
     pub const COUNT: usize = Self::ALL.len();
 
-    /// 子系统在 [`Self::ALL`] 中的稳定索引。
     #[must_use]
     #[deny(unreachable_patterns)]
     pub const fn index(self) -> usize {
@@ -135,7 +114,6 @@ impl SubsystemId {
         }
     }
 
-    /// 对应的 Cargo crate 名称。
     #[must_use]
     #[deny(unreachable_patterns)]
     pub const fn crate_name(self) -> &'static str {
@@ -164,7 +142,6 @@ impl SubsystemId {
         }
     }
 
-    /// 架构分层编号（`0` = 基础与渲染层，`1` = 场景与交互层，`2` = 运行时与平台层）。
     #[must_use]
     #[deny(unreachable_patterns)]
     pub const fn layer_group(self) -> u8 {
@@ -193,7 +170,6 @@ impl SubsystemId {
         }
     }
 
-    /// 子系统职责简述。
     #[must_use]
     #[deny(unreachable_patterns)]
     pub const fn summary(self) -> &'static str {
@@ -264,7 +240,6 @@ impl SubsystemId {
         }
     }
 
-    /// 核心量化指标或架构契约。
     #[must_use]
     #[deny(unreachable_patterns)]
     pub const fn key_metric(self) -> &'static str {
@@ -294,7 +269,6 @@ impl SubsystemId {
     }
 }
 
-/// 编译期完备性门禁：验证全部 21 个核心子系统的索引、名称、摘要与指标均有效且互不冲突。
 const _: () = {
     assert!(
         SubsystemId::COUNT == 21,
@@ -412,7 +386,6 @@ ctx.set_window_close_policy(WindowClosePolicy::HideToTray);"#,
     .with_height(400.0),
 ];
 
-/// 渲染系统架构专页的四个交互舞台。
 pub fn systems(ctx: &mut DemoCtx<'_, '_>, mode: u8) {
     match mode {
         0 => draw_subsystems_matrix(ctx),
@@ -435,7 +408,6 @@ fn draw_subsystems_matrix(ctx: &mut DemoCtx<'_, '_>) {
         .min(SubsystemId::COUNT - 1);
     let selected_sub = SubsystemId::ALL[selected_idx];
 
-    // 顶部选中子系统详情横幅
     let detail_rect = Rect::new(rect.origin.x, rect.origin.y, rect.size.x, 62.0);
     ctx.canvas.rect(
         detail_rect,
@@ -496,7 +468,6 @@ fn draw_subsystems_matrix(ctx: &mut DemoCtx<'_, '_>) {
         AlignY::Center,
     );
 
-    // 过滤后的子系统列表
     let filtered: Vec<SubsystemId> = SubsystemId::ALL
         .into_iter()
         .filter(|sub| filter == 0 || sub.layer_group() + 1 == filter)
@@ -516,7 +487,6 @@ fn draw_subsystems_matrix(ctx: &mut DemoCtx<'_, '_>) {
     let cell_w = ((rect.size.x - gap * (cols.saturating_sub(1) as f32)) / cols as f32).max(56.0);
     let cell_h = ((grid_h - gap * (rows.saturating_sub(1) as f32)) / rows as f32).clamp(28.0, 56.0);
 
-    // list-transition-hygiene-ok: 架构总览页固定 14 项子系统分类切换网格，按层整组切换
     for (slot, sub) in filtered.iter().copied().enumerate() {
         let col = slot % cols;
         let row = slot / cols;
@@ -833,13 +803,11 @@ fn draw_abi_and_headless(ctx: &mut DemoCtx<'_, '_>) {
     }
 }
 
-/// 渲染托管系统托盘交互控台舞台（状态读出面板、两行交互按钮组与实时事件日志）。
 fn draw_tray_console(ctx: &mut DemoCtx<'_, '_>) {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
     let tray = &ctx.state.tray;
 
-    // 1. 顶部状态读出面板（高度 128px）
     let readout = Rect::new(rect.origin.x, rect.origin.y + 4.0, rect.size.x, 128.0);
     ctx.canvas
         .rect(readout, 8.0, palette.card_bg, palette.card_border, 1.0, 0.0);
@@ -1023,7 +991,6 @@ fn draw_tray_console(ctx: &mut DemoCtx<'_, '_>) {
         AlignY::Center,
     );
 
-    // 2. 第一行交互按钮组（5 项，高度 34px）
     let gap = 8.0;
     let btn_h = 34.0;
     let row1_y = readout.max().y + 10.0;
@@ -1069,7 +1036,6 @@ fn draw_tray_console(ctx: &mut DemoCtx<'_, '_>) {
         &row1_buttons,
     );
 
-    // 3. 第二行交互按钮组（5 项，高度 34px）
     let row2_y = row1_y + btn_h + gap;
     let row2_buttons: [(u16, &str, &str, bool); 5] = [
         (
@@ -1113,7 +1079,6 @@ fn draw_tray_console(ctx: &mut DemoCtx<'_, '_>) {
         &row2_buttons,
     );
 
-    // 4. 底部实时 TrayEvent 事件日志区
     let log_y = row2_y + btn_h + 10.0;
     let log_h = (rect.max().y - log_y - 4.0).max(76.0);
     let log_rect = Rect::new(rect.origin.x, log_y, rect.size.x, log_h);
@@ -1196,7 +1161,6 @@ fn draw_tray_console(ctx: &mut DemoCtx<'_, '_>) {
     }
 }
 
-/// 绘制托盘控台中的等宽交互按钮行并注册无障碍控件与命中区域。
 fn draw_tray_button_row(
     ctx: &mut DemoCtx<'_, '_>,
     x: f32,

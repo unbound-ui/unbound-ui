@@ -1,12 +1,3 @@
-//! Linux 托管系统托盘原生后端（Wayland 与 X11 统一基于 `zbus 5` + `futures_lite`）。
-//!
-//! 完整实现：
-//! - 多实例隔离对象路径：`/org/unbound_ui/Tray/<id>/Item` 与 `/org/unbound_ui/Tray/<id>/Menu`；
-//! - `org.kde.StatusNotifierItem` 属性、交互方法与变更信号（遵循托盘激活降级契约，绝不伪造双击）；
-//! - `com.canonical.dbusmenu` 树形布局、属性查询、点击事件派发与 `AboutToShow` 实时心跳检测；
-//! - `org.freedesktop.DBus::NameOwnerChanged` 监听 `org.kde.StatusNotifierWatcher` 面板重启自愈；
-//! - 独立 D-Bus 线程心跳停滞切换急救菜单，急救回调采用物理分锁零阻塞同步执行。
-
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
@@ -34,43 +25,30 @@ const SNI_WATCHER_PATH: &str = "/StatusNotifierWatcher";
 const SNI_WATCHER_IFACE: &str = "org.kde.StatusNotifierWatcher";
 const DBUS_IFACE: &str = "org.freedesktop.DBus";
 const DEFAULT_ICON_NAME: &str = "application-x-executable";
-/// 后台 D-Bus 线程周期性检查心跳停滞的时间间隔（毫秒）。
 const HEARTBEAT_POLL_INTERVAL_MS: u64 = 250;
-/// 面板重启后首次重注册失败时的短延时重试等待（毫秒）。
 const WATCHER_REATTACH_RETRY_DELAY_MS: u64 = 100;
 
-/// SNI `IconPixmap` 单帧传输元组：`(width, height, argb32_be_bytes)`。
 pub(crate) type SniPixmap = (i32, i32, Vec<u8>);
-/// SNI `ToolTip` 复合属性元组：`(icon_name, icon_pixmap, title, description)`。
 type SniToolTip = (String, Vec<SniPixmap>, String, String);
-/// DBusMenu 单个布局节点：`(id, properties, children_variants)`。
 pub(crate) type DbusMenuLayoutNode = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
-/// DBusMenu 节点属性列表项：`(id, properties)`。
 type DbusMenuPropertyEntry = (i32, HashMap<String, OwnedValue>);
-/// DBusMenu 节点已移除属性列表项：`(id, removed_property_names)`。
 type DbusMenuRemovedEntry = (i32, Vec<String>);
 
-/// 返回指定托盘实例的 `StatusNotifierItem` D-Bus 对象路径。
 #[must_use]
 pub(crate) fn item_object_path(id: TrayId) -> String {
     format!("/org/unbound_ui/Tray/{}/Item", id.0)
 }
 
-/// 返回指定托盘实例的 `com.canonical.dbusmenu` D-Bus 对象路径。
 #[must_use]
 pub(crate) fn menu_object_path(id: TrayId) -> String {
     format!("/org/unbound_ui/Tray/{}/Menu", id.0)
 }
 
-/// 返回指定托盘实例的 `StatusNotifierItem.Id` 属性值。
 #[must_use]
 pub(crate) fn item_dbus_id(id: TrayId) -> String {
     format!("unbound-ui-tray-{}", id.0)
 }
 
-/// 将托盘状态与可见性映射为 SNI `Status` 字符串。
-///
-/// 不可见时统一映射为 `"Passive"`，以便桌面面板隐藏或折叠图标。
 #[must_use]
 pub(crate) const fn tray_status_to_sni(status: TrayStatus, visible: bool) -> &'static str {
     if !visible {
@@ -83,9 +61,6 @@ pub(crate) const fn tray_status_to_sni(status: TrayStatus, visible: bool) -> &'s
     }
 }
 
-/// 将图标来源映射为 SNI `IconName` 属性值。
-///
-/// 当提供有效 RGBA 像素帧时返回空字符串以让面板优先渲染 `IconPixmap`，否则回退默认主题图标名。
 #[must_use]
 pub(crate) fn icon_source_to_sni_name(icon: &TrayIconSource) -> String {
     match icon {
@@ -101,7 +76,6 @@ pub(crate) fn icon_source_to_sni_name(icon: &TrayIconSource) -> String {
     }
 }
 
-/// 将图标来源中的全部有效 RGBA8 帧编码为大端序 ARGB32 `IconPixmap` 列表。
 #[must_use]
 pub(crate) fn icon_source_to_sni_pixmap(icon: &TrayIconSource) -> Vec<SniPixmap> {
     let TrayIconSource::Rgba { frames, .. } = icon else {
@@ -117,7 +91,6 @@ pub(crate) fn icon_source_to_sni_pixmap(icon: &TrayIconSource) -> Vec<SniPixmap>
     pixmaps
 }
 
-/// 根据左键激活策略计算 SNI `ItemIsMenu` 属性值。
 #[must_use]
 pub(crate) const fn item_is_menu_for_policy(policy: TrayActivationPolicy) -> bool {
     matches!(policy, TrayActivationPolicy::MenuOnly)
@@ -139,7 +112,6 @@ fn owned_bytes(bytes: Vec<u8>) -> Option<OwnedValue> {
     OwnedValue::try_from(Value::from(bytes)).ok()
 }
 
-/// 将带可选快捷键提示的菜单文案组合为 DBusMenu `label` 展示字符串（使用 `KeyDisplayDialect::Linux`）。
 #[must_use]
 fn format_menu_label(label: &str, shortcut_hint: Option<&str>) -> String {
     match shortcut_hint.map(str::trim).filter(|s| !s.is_empty()) {
@@ -154,7 +126,6 @@ fn format_menu_label(label: &str, shortcut_hint: Option<&str>) -> String {
     }
 }
 
-/// 将快捷键提示（如 `"Ctrl+Shift+U"`）解析为 DBusMenu `shortcut` 属性所需的 `aas` 结构。
 fn parse_dbusmenu_shortcut(hint: &str) -> Option<Vec<Vec<String>>> {
     let parts: Vec<String> = hint
         .split('+')
@@ -175,7 +146,6 @@ fn parse_dbusmenu_shortcut(hint: &str) -> Option<Vec<Vec<String>>> {
     }
 }
 
-/// 将单帧 RGBA8 位图编码为无压缩标准 PNG 字节流（零外部依赖，供 DBusMenu `icon-data` 使用）。
 #[must_use]
 pub(crate) fn encode_rgba_to_png(frame: &TrayRgbaFrame) -> Option<Vec<u8>> {
     if !frame.is_valid() {
@@ -191,7 +161,6 @@ pub(crate) fn encode_rgba_to_png(frame: &TrayRgbaFrame) -> Option<Vec<u8>> {
         raw.extend_from_slice(row);
     }
 
-    // 构造 RFC 1950 + RFC 1951 无压缩（stored block）zlib 负载
     let mut zlib = Vec::with_capacity(raw.len() + 64);
     zlib.push(0x78);
     zlib.push(0x01);
@@ -280,7 +249,6 @@ fn insert_icon_props(props: &mut HashMap<String, OwnedValue>, icon: Option<&Tray
                 }
             }
         }
-        // `Fluent` 变体专供自绘 Fluent 托盘菜单渲染；原生 DBusMenu 无对应主题名时静默省略。
         Some(TrayMenuIcon::Fluent(_)) | None => {}
     }
 }
@@ -305,7 +273,6 @@ fn filter_properties(
     props
 }
 
-/// 将单个 [`TrayMenuNode`] 映射为 `com.canonical.dbusmenu` 属性字典。
 #[must_use]
 pub(crate) fn node_to_dbus_properties(
     node: &TrayMenuNode,
@@ -417,10 +384,6 @@ fn root_dbus_properties(property_names: &[String]) -> HashMap<String, OwnedValue
     filter_properties(props, property_names)
 }
 
-/// 单个菜单模型的 DBusMenu 正整数节点 ID 双向映射表。
-///
-/// 根节点固定占用 DBusMenu ID `0`；菜单树中所有可见节点（含 `TrayMenuId(0)`、大整数 ID 与分隔线）
-/// 统一按先序遍历分配 `1..` 的连续正整数 ID，避免与根节点 `0` 或分隔线产生冲突。
 pub(crate) struct DbusMenuIdMap {
     dbus_to_menu: HashMap<i32, TrayMenuId>,
     menu_to_dbus: HashMap<TrayMenuId, i32>,
@@ -474,7 +437,6 @@ fn count_subtree_nodes(nodes: &[TrayMenuNode]) -> i32 {
     count
 }
 
-/// 递归构建 DBusMenu 节点列表（受 `recursion_depth` 限制：`-1` 表示无限递归，`0` 表示不展开子节点）。
 fn build_layout_children(
     nodes: &[TrayMenuNode],
     recursion_depth: i32,
@@ -508,7 +470,6 @@ fn build_layout_children(
     out
 }
 
-/// 在菜单树中按先序分配的 DBusMenu 正整数 ID 定位对应节点。
 fn find_node_by_dbus_id<'a>(
     nodes: &'a [TrayMenuNode],
     target_id: i32,
@@ -529,7 +490,6 @@ fn find_node_by_dbus_id<'a>(
     None
 }
 
-/// 为指定 `parent_id` 构建完整的 DBusMenu 布局树 `(node_id, props, children)`。
 #[must_use]
 pub(crate) fn build_dbusmenu_layout(
     model: &TrayMenuModel,
@@ -556,7 +516,6 @@ pub(crate) fn build_dbusmenu_layout(
     Some((parent_id, props, children))
 }
 
-/// 批量收集 `GetGroupProperties` 所需的节点属性。
 fn collect_group_properties(
     model: &TrayMenuModel,
     ids: &[i32],
@@ -647,9 +606,6 @@ impl LinuxTrayInstance {
         self.active_id_map = DbusMenuIdMap::from_model(self.active_menu());
     }
 
-    /// 按当前时间戳同步常规菜单与心跳急救菜单的切换状态。
-    ///
-    /// 若发生切换，递增 `dbus_menu_revision`、重建节点 ID 映射表并返回新修订号以触发 `LayoutUpdated`。
     fn sync_active_menu_state(&mut self, now_ms: u64) -> Option<u32> {
         self.sync_active_menu_state_with_snapshot(
             now_ms,
@@ -721,7 +677,6 @@ struct LinuxTrayInner {
     next_id: AtomicU64,
     state: Mutex<LinuxTrayState>,
     waker: Mutex<Option<TrayWaker>>,
-    /// 与 `state` 物理分锁隔离，确保主线程卡死时 D-Bus 线程可零阻塞同步执行急救回调。
     rescue_callbacks: Mutex<HashMap<(TrayId, TrayMenuId), RescueCallback>>,
 }
 
@@ -780,7 +735,6 @@ impl LinuxTrayInner {
         self.push_event(event);
     }
 
-    /// 派发菜单点击事件：优先在当前线程零锁查询并同步执行急救回调，否则推入常规事件队列并唤醒主循环。
     fn dispatch_menu_command(&self, tray_id: TrayId, menu_id: TrayMenuId) -> bool {
         let rescue_cb = {
             let callbacks = self.lock_rescue_callbacks();
@@ -810,7 +764,6 @@ impl LinuxTrayInner {
     }
 }
 
-/// 可立即唤醒异步等待者的轻量级关闭通知原语，用于退出后台 D-Bus 信号监听。
 struct ShutdownSignal {
     signaled: AtomicBool,
     waker: Mutex<Option<Waker>>,
@@ -863,7 +816,6 @@ impl Future for ShutdownFuture {
             .waker
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // 持锁后二次检查，避免与 `notify()` 交错导致唤醒丢失。
         if self.signal.is_signaled() {
             return Poll::Ready(());
         }
@@ -893,7 +845,6 @@ struct LinuxTrayWorker {
     shutdown: Arc<ShutdownSignal>,
 }
 
-/// `org.kde.StatusNotifierItem` 每实例隔离 D-Bus 对象实现。
 struct StatusNotifierItemObject {
     tray_id: TrayId,
     menu_path: OwnedObjectPath,
@@ -1001,7 +952,6 @@ impl StatusNotifierItemObject {
     async fn new_status(emitter: &SignalEmitter<'_>, status: &str) -> zbus::Result<()>;
 }
 
-/// `com.canonical.dbusmenu` 每实例隔离 D-Bus 对象实现。
 struct DbusMenuObject {
     tray_id: TrayId,
     inner: Arc<LinuxTrayInner>,
@@ -1231,7 +1181,6 @@ async fn register_with_watcher_with_retry(
     if shutdown.is_signaled() {
         return false;
     }
-    // 面板刚获取 `StatusNotifierWatcher` 总线名时对象可能尚未导出，短延时重试一次。
     std::thread::sleep(Duration::from_millis(WATCHER_REATTACH_RETRY_DELAY_MS));
     if shutdown.is_signaled() {
         return false;
@@ -1381,7 +1330,6 @@ async fn run_tray_dbus_worker(
         return;
     };
 
-    // 派生独立信号线程监听 `StatusNotifierWatcher` 名称归属变化，实现桌面面板重启自愈
     let watcher_conn = conn.clone();
     let watcher_shutdown = Arc::clone(&shutdown);
     let watcher_handle = std::thread::Builder::new()
@@ -1448,10 +1396,8 @@ async fn run_tray_dbus_worker(
         }
     }
 
-    // 唤醒并终止 watcher 线程，确保其持有的 D-Bus `Connection` 克隆完整释放。
     shutdown.notify();
 
-    // 退出前先排空挂起的注销命令，再对全部已注册或仍存活的托盘实例注销对象路径，消除竞态残留。
     while let Ok(cmd) = cmd_rx.try_recv() {
         if let TrayDbusCommand::Unregister(id) = cmd {
             unregister_tray_objects(&conn, id).await;
@@ -1468,7 +1414,6 @@ async fn run_tray_dbus_worker(
     }
 }
 
-/// Linux 平台原生托管系统托盘后端（零全局静态单例，按实例维护独立 D-Bus 线程）。
 pub struct LinuxTrayBackend {
     inner: Arc<LinuxTrayInner>,
     worker: Mutex<Option<LinuxTrayWorker>>,
@@ -1495,7 +1440,6 @@ impl Drop for LinuxTrayBackend {
 }
 
 impl LinuxTrayBackend {
-    /// 创建 Linux 托盘后端实例（惰性启动 D-Bus 线程，无 Session Bus 时安全降级）。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -1935,7 +1879,6 @@ mod tests {
             tray_status_to_sni(TrayStatus::NeedsAttention, true),
             "NeedsAttention"
         );
-        // 不可见时一律回落为 Passive。
         assert_eq!(tray_status_to_sni(TrayStatus::Active, false), "Passive");
         assert_eq!(
             tray_status_to_sni(TrayStatus::NeedsAttention, false),
@@ -1945,7 +1888,6 @@ mod tests {
 
     #[test]
     fn rgba_icon_converts_to_big_endian_argb32_pixmap() {
-        // 2x1 RGBA: pixel0=(R=0x10, G=0x20, B=0x30, A=0xFF), pixel1=(R=0xAA, G=0xBB, B=0xCC, A=0x80)
         let frame = TrayRgbaFrame::new(2, 1, vec![0x10, 0x20, 0x30, 0xFF, 0xAA, 0xBB, 0xCC, 0x80]);
         let rgba_src = TrayIconSource::rgba(vec![frame.clone()]);
 
@@ -1969,7 +1911,6 @@ mod tests {
             "application-x-executable"
         );
 
-        // PNG 编码器应生成合法 PNG 魔数头与 IHDR/IDAT/IEND 块。
         let png = encode_rgba_to_png(&frame).expect("valid RGBA frame should encode to PNG");
         assert_eq!(&png[..8], &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
         assert!(png.windows(4).any(|w| w == b"IHDR"));
@@ -2061,7 +2002,6 @@ mod tests {
             "separator"
         );
 
-        // 按 property_names 过滤时仅返回请求的属性键。
         let filtered = node_to_dbus_properties(&check, &["label".to_owned()]);
         assert_eq!(filtered.len(), 1);
         assert!(filtered.contains_key("label"));
@@ -2082,13 +2022,11 @@ mod tests {
             ),
         ]);
 
-        // depth = 0 仅返回根节点，不展开子节点。
         let (root_id0, _, children0) =
             build_dbusmenu_layout(&model, 0, 0, &[]).expect("root layout at depth 0");
         assert_eq!(root_id0, 0);
         assert!(children0.is_empty());
 
-        // depth = 1 仅展开顶层 3 项，子菜单的子项保持空。
         let (_, _, children1) =
             build_dbusmenu_layout(&model, 0, 1, &[]).expect("root layout at depth 1");
         assert_eq!(children1.len(), 3);
@@ -2100,7 +2038,6 @@ mod tests {
         };
         assert!(sub_children1.is_empty());
 
-        // depth = -1 递归展开全部层级。
         let (_, _, children_all) =
             build_dbusmenu_layout(&model, 0, -1, &[]).expect("root layout at full depth");
         let Value::Structure(sub_struct_all) = &children_all[2] as &Value<'_> else {
@@ -2111,7 +2048,6 @@ mod tests {
         };
         assert_eq!(sub_children_all.len(), 2);
 
-        // 以子菜单映射后的 DBusMenu ID 为 parent_id 查询时返回对应子树。
         let id_map = DbusMenuIdMap::from_model(&model);
         let mapped_sub_id = id_map.dbus_id_for(TrayMenuId(10)).expect("submenu dbus id");
         let (sub_id, _, direct_sub_children) =
@@ -2139,10 +2075,8 @@ mod tests {
         assert_ne!(zero_dbus_id, first_dbus_id);
         assert_eq!(id_map.menu_id_for(zero_dbus_id), Some(TrayMenuId(0)));
         assert_eq!(id_map.menu_id_for(first_dbus_id), Some(TrayMenuId(1)));
-        // 分隔线不映射到业务 `TrayMenuId`。
         assert_eq!(id_map.menu_id_for(2), None);
 
-        // 布局树根节点保持 `0`，子节点均分配正整数 DBusMenu ID。
         let (root_id, _, children) =
             build_dbusmenu_layout(&model, 0, -1, &[]).expect("root layout with zero menu id");
         assert_eq!(root_id, 0);
@@ -2155,7 +2089,6 @@ mod tests {
             zero_dbus_id
         );
 
-        // 通过后端映射解析 DBusMenu ID 并派发 `TrayMenuId(0)`，与 Win32 行为对称。
         let backend = LinuxTrayBackend::new();
         let tray_id = backend
             .create(TrayConfig::new("ZeroMenu").with_menu(model.clone()))
@@ -2173,7 +2106,6 @@ mod tests {
             }]
         );
 
-        // 增量属性更新对 `TrayMenuId(0)` 同样生成对应正整数 DBusMenu ID 的更新项。
         let updated_model = TrayMenuModel::new(vec![
             TrayMenuNode::action(0, "Zero Action Updated"),
             TrayMenuNode::separator(),
@@ -2207,7 +2139,6 @@ mod tests {
         assert_eq!(inst.active_menu(), &normal);
 
         let detached_snapshot = crate::heartbeat::MainLoopHeartbeat::new().snapshot();
-        // 上报心跳并在阈值内：保持常规菜单与原修订号。
         inst.heartbeat.record_heartbeat(1_000);
         assert_eq!(
             inst.sync_active_menu_state_with_snapshot(3_500, detached_snapshot, 3_500),
@@ -2216,21 +2147,18 @@ mod tests {
         assert_eq!(inst.dbus_menu_revision, initial_rev);
         assert_eq!(inst.active_menu(), &normal);
 
-        // 超过阈值后切换为急救菜单并递增修订号。
         let stalled_rev = inst
             .sync_active_menu_state_with_snapshot(4_000, detached_snapshot, 4_000)
             .expect("should switch to rescue menu");
         assert_eq!(stalled_rev, initial_rev + 1);
         assert_eq!(inst.active_menu(), &rescue);
 
-        // 停滞期间重复检查不应重复递增修订号。
         assert_eq!(
             inst.sync_active_menu_state_with_snapshot(5_000, detached_snapshot, 5_000),
             None
         );
         assert_eq!(inst.dbus_menu_revision, stalled_rev);
 
-        // 心跳恢复后切回常规菜单并再次递增修订号。
         inst.heartbeat.record_heartbeat(5_100);
         let recovered_rev = inst
             .sync_active_menu_state_with_snapshot(5_200, detached_snapshot, 5_200)
@@ -2238,7 +2166,6 @@ mod tests {
         assert_eq!(recovered_rev, stalled_rev + 1);
         assert_eq!(inst.active_menu(), &normal);
 
-        // ItemIsMenu 与激活降级语义校验（绝不伪造双击）。
         assert!(!item_is_menu_for_policy(
             TrayActivationPolicy::LeftActivateRightMenu
         ));
@@ -2275,13 +2202,11 @@ mod tests {
             })
         ));
 
-        // 命中急救回调：零锁同步执行，不推送常规事件也不触发 waker。
         assert!(backend.inner.dispatch_menu_command(id, TrayMenuId(99)));
         assert_eq!(rescue_hits.load(Ordering::SeqCst), 1);
         assert!(backend.drain_events().is_empty());
         assert_eq!(wakes.load(Ordering::SeqCst), 0);
 
-        // 未命中急救回调：推入 MenuCommand 并触发 waker。
         assert!(!backend.inner.dispatch_menu_command(id, TrayMenuId(1)));
         assert_eq!(wakes.load(Ordering::SeqCst), 1);
         assert_eq!(

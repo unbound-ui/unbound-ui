@@ -1,14 +1,3 @@
-//! 数字输入框：滑动调值、点击编辑、回车求值。
-//!
-//! 两种交互模式共享同一个状态机：
-//!
-//! * **滑动（Scrub）** — 按住主键水平拖拽可按 `delta_x * step` 改变数值。
-//!   `Shift` 将步长乘以 10，`Alt` 将步长除以 10，无需额外控件即可粗调与微调。
-//! * **编辑（Edit）** — 无位移点击（或双击）切换为 [`TextEditState`]。
-//!   提交时会计算简单算术表达式，例如 `120 + 45 * 2` 会得出 `210` 而非被拒绝。
-//!
-//! 输出器不负责文本塑形：调用方需排版 [`NumberInputState::display_text`]，
-//! 并将字形四边形传回，方式与文本输入框一致。
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yNode};
@@ -27,47 +16,28 @@ use unbound_input::KeyName;
 use unbound_math::Vec2;
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome};
 
-/// 微调按钮的宽度。对齐 WinUI `NumberBoxSpinButtonStyle` 的 `MinWidth = 32`。
 pub const SPIN_WIDTH: f32 = 32.0;
-/// 微调按钮的外边距。对齐 WinUI `UpSpinButton Margin = 4`。
 const SPIN_MARGIN: f32 = 4.0;
-/// 微调列总宽度：左右各 4px 外边距加两个 32px 按钮，
-/// 对齐 WinUI `SpinButtonsColumn.Width = 72`。
 const SPIN_AREA: f32 = SPIN_MARGIN * 2.0 + SPIN_WIDTH * 2.0;
-/// 输入框边框与文本之间的内边距。
 pub const NUMBER_PADDING: f32 = 10.0;
-/// 输入框的圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
 pub const NUMBER_RADIUS: f32 = 4.0;
-/// 数字输入框默认固有宽度（ADR-0142 编辑/数值容器型稳定宽）。
 pub const NUMBER_INPUT_DEFAULT_WIDTH: f32 = 120.0;
 
-/// 数字输入框的格式化策略与硬性边界。
 #[derive(Clone, Debug, PartialEq)]
 pub struct NumberInputDesc {
-    /// 输入框矩形。
     pub rect: Rect,
-    /// 无障碍标签。
     pub label: String,
-    /// 允许的最小值。
     pub min: f64,
-    /// 允许的最大值。
     pub max: f64,
-    /// 滑动/微调步长。
     pub step: f64,
-    /// 小数点后保留的位数。
     pub precision: u8,
-    /// 单位后缀（`"px"`、`"%"`）。
     pub unit: String,
-    /// 前缀（`"$"`、`"≈"`）。
     pub prefix: String,
-    /// 是否禁用交互。
     pub disabled: bool,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl NumberInputDesc {
-    /// 创建限制在 `min` 与 `max` 之间、步长为 1 的输入框描述符。
     #[must_use]
     pub fn new(rect: Rect, min: f64, max: f64) -> Self {
         Self {
@@ -85,16 +55,12 @@ impl NumberInputDesc {
     }
 }
 
-/// 输入框当前所处的模式。
 #[derive(Clone, Debug, PartialEq)]
 pub enum NumberMode {
-    /// 水平拖拽以修改数值。
     Scrub,
-    /// 内联文本编辑器接管键盘输入。
     Edit(TextEditState),
 }
 
-/// 单个数字输入框的实时状态。
 #[derive(Clone, Debug, PartialEq)]
 pub struct NumberInputState {
     value: f64,
@@ -111,7 +77,6 @@ impl Default for NumberInputState {
 }
 
 impl NumberInputState {
-    /// 创建持有初始值 `value` 的状态。
     #[must_use]
     pub fn new(value: f64) -> Self {
         Self {
@@ -123,25 +88,21 @@ impl NumberInputState {
         }
     }
 
-    /// 当前数值。
     #[must_use]
     pub fn value(&self) -> f64 {
         self.value
     }
 
-    /// 当前模式。
     #[must_use]
     pub fn mode(&self) -> &NumberMode {
         &self.mode
     }
 
-    /// 内联编辑器是否处于打开状态。
     #[must_use]
     pub fn is_editing(&self) -> bool {
         matches!(self.mode, NumberMode::Edit(_))
     }
 
-    /// 打开时的内联编辑器引用。
     #[must_use]
     pub fn edit(&self) -> Option<&TextEditState> {
         match &self.mode {
@@ -150,7 +111,6 @@ impl NumberInputState {
         }
     }
 
-    /// 设置数值，夹紧至 `[min, max]` 并按 `precision` 四舍五入。
     pub fn set_value(&mut self, value: f64, desc: &NumberInputDesc) -> bool {
         if !value.is_finite() {
             return false;
@@ -161,21 +121,16 @@ impl NumberInputState {
         changed
     }
 
-    /// 按整数倍步长增减（用于微调按钮与方向键）。
     pub fn step_by(&mut self, steps: i32, desc: &NumberInputDesc) -> bool {
         self.set_value(self.value + desc.step * f64::from(steps), desc)
     }
 
-    /// 在 `x` 处开始滑动手势。
     pub fn begin_drag(&mut self, x: f32) {
         self.drag_origin_x = x;
         self.drag_origin_value = self.value;
         self.dragging = true;
     }
 
-    /// 继续滑动手势。
-    ///
-    /// 新值始终基于手势起点计算，因此来回拖拽不会累积舍入误差。
     pub fn drag_to(&mut self, x: f32, shift: bool, alt: bool, desc: &NumberInputDesc) -> bool {
         if !self.dragging {
             return false;
@@ -192,23 +147,19 @@ impl NumberInputState {
         self.set_value(value, desc)
     }
 
-    /// 结束滑动手势。
     pub fn end_drag(&mut self) {
         self.dragging = false;
     }
 
-    /// 是否正在进行滑动手势。
     #[must_use]
     pub fn is_dragging(&self) -> bool {
         self.dragging
     }
 
-    /// 打开内联编辑器，并预填当前数值。
     pub fn begin_edit(&mut self, desc: &NumberInputDesc) {
         self.mode = NumberMode::Edit(TextEditState::with_text(self.format_value(desc)));
     }
 
-    /// 将文本输入事件路由至内联编辑器。
     pub fn edit_event(
         &mut self,
         desc: &NumberInputDesc,
@@ -221,9 +172,6 @@ impl NumberInputState {
         }
     }
 
-    /// 提交内联编辑器。
-    ///
-    /// 若表达式无法求值，编辑器保持打开且原值不变，避免误输入破坏原有数值。
     pub fn commit_edit(&mut self, desc: &NumberInputDesc) -> Option<f64> {
         let NumberMode::Edit(edit) = &self.mode else {
             return None;
@@ -234,12 +182,10 @@ impl NumberInputState {
         Some(self.value)
     }
 
-    /// 放弃编辑并关闭内联编辑器。
     pub fn cancel_edit(&mut self) {
         self.mode = NumberMode::Scrub;
     }
 
-    /// 调用方应塑形显示的文本。
     #[must_use]
     pub fn display_text(&self, desc: &NumberInputDesc) -> String {
         match &self.mode {
@@ -248,7 +194,6 @@ impl NumberInputState {
         }
     }
 
-    /// `prefix + number + unit`。
     #[must_use]
     pub fn format_value(&self, desc: &NumberInputDesc) -> String {
         format!(
@@ -268,14 +213,12 @@ fn edit_desc(desc: &NumberInputDesc) -> TextInputDesc {
     editor
 }
 
-/// 四舍五入到小数点后 `precision` 位。
 #[must_use]
 pub fn round_to(value: f64, precision: u8) -> f64 {
     let factor = 10f64.powi(i32::from(precision.min(12)));
     (value * factor).round() / factor
 }
 
-/// 固定小数位格式化，去除超出 `precision` 的末尾零。
 #[must_use]
 pub fn format_number(value: f64, precision: u8) -> String {
     let mut text = format!(
@@ -296,9 +239,6 @@ pub fn format_number(value: f64, precision: u8) -> String {
     text
 }
 
-/// 支持括号与一元负号的 `+ - * /` 求值。
-///
-/// 解析器故意保持极简：仅接受数字框中常见的算术表达式，其余返回 `None`，且永不 panic。
 #[must_use]
 pub fn evaluate_expression(input: &str) -> Option<f64> {
     let mut parser = Parser {
@@ -417,10 +357,6 @@ impl Parser<'_> {
     }
 }
 
-/// 微调按钮并排位于输入框右端：此处返回左侧的“加”按钮矩形。
-///
-/// WinUI 的 `UpSpinButton` 在左、`DownSpinButton` 在右，两者各占 32px 宽、
-/// 上下各留 4px（`Margin = 4` / `0,4,4,4`）。
 #[must_use]
 pub fn spin_up_rect(rect: Rect) -> Rect {
     Rect::new(
@@ -431,14 +367,12 @@ pub fn spin_up_rect(rect: Rect) -> Rect {
     )
 }
 
-/// 右侧的“减”按钮矩形，与 [`spin_up_rect`] 等高并紧邻。
 #[must_use]
 pub fn spin_down_rect(rect: Rect) -> Rect {
     let up = spin_up_rect(rect);
     Rect::new(up.max().x, up.origin.y, up.size.x, up.size.y)
 }
 
-/// 可用于显示格式化数字的文本矩形。
 #[must_use]
 pub fn number_text_rect(rect: Rect) -> Rect {
     Rect::new(
@@ -449,9 +383,6 @@ pub fn number_text_rect(rect: Rect) -> Rect {
     )
 }
 
-/// 输出输入框外观、微调按钮与语义节点。
-///
-/// `glyphs` 必须已定位在 [`number_text_rect`] 内；输出器仅决定颜色。
 #[must_use]
 pub fn emit_number_input(
     node: u64,
@@ -464,8 +395,6 @@ pub fn emit_number_input(
     let mut primitives = Vec::with_capacity(12 + glyphs.len());
     let mut payloads = Vec::with_capacity(glyphs.len());
 
-    // 填充槽位对齐 WinUI TextBox：静息 `ControlFillColorDefault`、
-    // 悬停 `ControlFillColorSecondary`、禁用 `ControlFillColorDisabled`。
     let fill = if control.disabled {
         Token::CONTROL_DISABLED_BG
     } else if control.phase == crate::PointerPhase::Hovered {
@@ -473,8 +402,6 @@ pub fn emit_number_input(
     } else {
         Token::CONTROL_FILL
     };
-    // 填充与 1px 描边（`TextControlBorderThemeThickness = 1`）合并为单个背景图元，
-    // 复用 `uber.frag` 互斥分环公式消除半透明描边叠亮。
     let border = if control.disabled {
         Token::CONTROL_DISABLED_BORDER
     } else {
@@ -490,7 +417,6 @@ pub fn emit_number_input(
         desc.z,
     ));
 
-    // 聚焦/编辑态底部 2px 强调条（`TextControlBorderThemeThicknessFocused = 1,1,1,2`）。
     primitives.push(focus_underline(
         rect,
         NUMBER_RADIUS,
@@ -509,8 +435,6 @@ pub fn emit_number_input(
     };
     emit_glyphs(glyphs, ink, desc.z, &mut primitives, &mut payloads);
 
-    // 微调列：两枚并排的 32px 按钮（WinUI `SpinButtonsColumn.Width = 72`）。
-    // 无论是否悬停都绘制按钮，仅填充令牌变化，从而保持图元数量恒定。
     let up = spin_up_rect(rect);
     let down = spin_down_rect(rect);
     let spin_fill = |hot: bool| {
@@ -524,7 +448,6 @@ pub fn emit_number_input(
     };
     let hot_up = control.phase == crate::PointerPhase::Hovered && control.selected;
     let hot_down = control.phase == crate::PointerPhase::Hovered && !control.selected;
-    // 按钮描边 `ControlStrokeColorDefault`（`NumberBoxSpinButtonBorderThickness = 0,1,1,1`）。
     let spin_border = if control.disabled {
         Token::CONTROL_DISABLED_BORDER
     } else {
@@ -594,7 +517,6 @@ pub fn emit_number_input(
         &mut payloads,
     );
 
-
     let hit = (!control.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), rect)
             .with_shape(Shape::Rounded {
@@ -626,7 +548,6 @@ pub fn emit_number_input(
     a11y.actions.insert(A11yAction::Decrement);
     a11y.actions.insert(A11yAction::SetValue);
 
-    // 仅在显式进入文本编辑态时声明 Active，滑动步进态保持 None 以隔离输入法与全局快捷键。
     let text_input_mode = if !control.disabled && state.is_editing() {
         unbound_input::TextInputMode::active_with_cursor_area(
             true,
@@ -660,27 +581,23 @@ pub fn emit_number_input(
 }
 
 impl NumberInputDesc {
-    /// 创建无 Rect 的数字输入框描述符。
     #[must_use]
     pub fn number(min: f64, max: f64) -> Self {
         Self::new(Rect::ZERO, min, max)
     }
 
-    /// 设置微调步长。
     #[must_use]
     pub fn with_step(mut self, step: f64) -> Self {
         self.step = step;
         self
     }
 
-    /// 设置小数精度。
     #[must_use]
     pub fn with_precision(mut self, precision: u8) -> Self {
         self.precision = precision;
         self
     }
 
-    /// 设置单位后缀。
     #[must_use]
     pub fn with_unit(mut self, unit: impl Into<String>) -> Self {
         self.unit = unit.into();
@@ -825,12 +742,10 @@ impl UiWidget for NumberInputDesc {
                     _ => WidgetReduceOutcome::ignored(),
                 }
             }
-            // shortcut-gate: allow: L0 数字输入框文本编辑态按键
             WidgetInputEvent::KeyDown(chord) if state.is_editing() => {
                 if chord.ctrl || chord.alt || chord.meta {
                     return WidgetReduceOutcome::ignored();
                 }
-                // shortcut-gate: allow: L0 数值文本编辑态本地字符光标与提交逃生
                 match chord.key {
                     KeyName::Named("Enter") => {
                         if let Some(committed) = state.commit_edit(&desc) {
@@ -1031,7 +946,6 @@ mod tests {
         let up = spin_up_rect(rect);
         let down = spin_down_rect(rect);
         assert_eq!(up.size.x, SPIN_WIDTH);
-        // WinUI 的加/减按钮并排，等高且紧邻。
         assert!((up.origin.y - down.origin.y).abs() < 1e-6);
         assert!((up.max().x - down.origin.x).abs() < 1e-6);
         assert!((up.size.y - (rect.size.y - SPIN_MARGIN * 2.0)).abs() < 1e-6);
@@ -1090,7 +1004,6 @@ mod tests {
         let d = desc();
         let state = NumberInputState::new(42.0);
         let out = emit_number_input(9, &d, &state, ControlState::default(), &mut []);
-        // 0=bg+border, 1=focus_underline, 2=up_btn, 3=down_btn, 4..8=4 条箭头线段。
         assert_eq!(out.primitives.len(), 8);
         let bg = &out.primitives[0];
         assert_eq!(bg.local_pos, [d.rect.origin.x, d.rect.origin.y]);

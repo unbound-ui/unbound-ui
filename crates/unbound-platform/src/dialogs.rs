@@ -1,27 +1,12 @@
-//! 原生操作系统文件与文件夹对话框。
-//!
-//! * **Windows**：基于官方 `windows = "0.62.2"` crate 的 COM `IFileOpenDialog` / `IFileSaveDialog`
-//!   提供现代 Explorer 风格的文件打开、多文件选择、单/多文件夹选择（`FOS_PICKFOLDERS`）
-//!   与文件保存对话框，彻底避免旧版 `OPENFILENAMEW` 缓冲区截断与回退文件选框问题；
-//! * **Linux**：通过 `xdg-desktop-portal` `FileChooser` 发起原生文件与目录选择；
-//! * **测试桩**：支持单路径（`set_mock_dialog_path`）与多路径（`set_mock_dialog_paths`）注入，
-//!   便于自动化测试与无头验收。
-
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
-/// 文件打开/保存及文件夹选择对话框的配置选项。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileDialogConfig {
-    /// 对话框显示的窗口标题。
     pub title: Option<String>,
-    /// 打开时的初始目录。
     pub initial_dir: Option<PathBuf>,
-    /// 保存对话框预填的默认文件名。
     pub default_name: Option<String>,
-    /// `(显示名称, 通配模式)` 过滤器对，例如 `("PNG Image (*.png)", "*.png")`。
     pub filters: Vec<(String, String)>,
-    /// 是否允许选择多个文件或文件夹（适用于打开文件与选择文件夹对话框）。
     pub multi_select: bool,
 }
 
@@ -62,11 +47,6 @@ impl FileDialogConfig {
     }
 }
 
-/// 规整文件对话框的 `(名称, 模式)` 过滤器列表。
-///
-/// * 过滤掉名称或模式为空白的条目；
-/// * 将空格/逗号分隔的通配模式统一规整为 Windows `COMDLG_FILTERSPEC` 所需的分号分隔格式；
-/// * 当过滤后列表为空时自动补全 `("All Files (*.*)", "*.*")`。
 #[cfg(any(windows, test))]
 #[must_use]
 fn normalize_filter_specs(filters: &[(String, String)]) -> Vec<(String, String)> {
@@ -88,7 +68,6 @@ fn normalize_filter_specs(filters: &[(String, String)]) -> Vec<(String, String)>
     out
 }
 
-/// 从保存对话框默认文件名或首个过滤器推导不带前导点的默认扩展名（供 `SetDefaultExtension` 使用）。
 #[cfg(any(windows, test))]
 #[must_use]
 fn infer_default_extension(
@@ -319,7 +298,6 @@ mod win32 {
     }
 }
 
-/// 同步打开单文件选择对话框。
 #[must_use]
 pub fn open_file(config: FileDialogConfig) -> Option<PathBuf> {
     if let Some(mock) = peek_mock_paths() {
@@ -349,7 +327,6 @@ pub fn open_file(config: FileDialogConfig) -> Option<PathBuf> {
     }
 }
 
-/// 同步打开多文件选择对话框。
 #[must_use]
 pub fn open_files(config: FileDialogConfig) -> Vec<PathBuf> {
     if let Some(mock) = peek_mock_paths() {
@@ -377,7 +354,6 @@ pub fn open_files(config: FileDialogConfig) -> Vec<PathBuf> {
     }
 }
 
-/// 同步打开保存文件对话框。
 #[must_use]
 pub fn save_file(config: FileDialogConfig) -> Option<PathBuf> {
     if let Some(mock) = peek_mock_paths() {
@@ -401,7 +377,6 @@ pub fn save_file(config: FileDialogConfig) -> Option<PathBuf> {
     }
 }
 
-/// 在工作线程上运行的非阻塞异步单文件选择对话框。
 pub fn open_file_async<F: FnOnce(Option<PathBuf>) + Send + 'static>(
     config: FileDialogConfig,
     on_complete: F,
@@ -412,7 +387,6 @@ pub fn open_file_async<F: FnOnce(Option<PathBuf>) + Send + 'static>(
     });
 }
 
-/// 在工作线程上运行的非阻塞异步多文件选择对话框。
 pub fn open_files_async<F: FnOnce(Vec<PathBuf>) + Send + 'static>(
     config: FileDialogConfig,
     on_complete: F,
@@ -423,7 +397,6 @@ pub fn open_files_async<F: FnOnce(Vec<PathBuf>) + Send + 'static>(
     });
 }
 
-/// 在工作线程上运行的非阻塞异步保存文件选择对话框。
 pub fn save_file_async<F: FnOnce(Option<PathBuf>) + Send + 'static>(
     config: FileDialogConfig,
     on_complete: F,
@@ -439,18 +412,10 @@ fn mock_dialog_slot() -> &'static Mutex<Option<Vec<PathBuf>>> {
     MOCK_PATHS.get_or_init(|| Mutex::new(None))
 }
 
-/// 注入或清除供自动化测试 / E2E 验收使用的单路径模拟对话框返回值。
-///
-/// 当设置了路径或环境变量 `UNBOUND_E2E_DIALOG_PATH` 非空时，`open_file`、`open_files`、
-/// `save_file`、`pick_folder` 与 `pick_folders` 将立即返回该路径而不弹出模态系统窗口。
 pub fn set_mock_dialog_path(path: Option<PathBuf>) {
     set_mock_dialog_paths(path.map(|p| vec![p]));
 }
 
-/// 注入或清除供自动化测试 / E2E 验收使用的多路径模拟对话框返回值。
-///
-/// 传入 `Some(paths)` 后，多选接口（`open_files`、`pick_folders`）将原样返回完整列表，
-/// 单选接口（`open_file`、`save_file`、`pick_folder`）返回首项；传入 `None` 清除模拟桩。
 pub fn set_mock_dialog_paths(paths: Option<Vec<PathBuf>>) {
     if let Ok(mut guard) = mock_dialog_slot().lock() {
         *guard = paths;
@@ -480,7 +445,6 @@ fn peek_mock_paths() -> Option<Vec<PathBuf>> {
     None
 }
 
-/// 同步打开单文件夹选择对话框（Windows 使用原生 `IFileOpenDialog` + `FOS_PICKFOLDERS`）。
 #[must_use]
 pub fn pick_folder(config: FileDialogConfig) -> Option<PathBuf> {
     if let Some(mock) = peek_mock_paths() {
@@ -508,7 +472,6 @@ pub fn pick_folder(config: FileDialogConfig) -> Option<PathBuf> {
     }
 }
 
-/// 同步打开多文件夹选择对话框（Windows 使用 `FOS_PICKFOLDERS | FOS_ALLOWMULTISELECT`）。
 #[must_use]
 pub fn pick_folders(config: FileDialogConfig) -> Vec<PathBuf> {
     if let Some(mock) = peek_mock_paths() {
@@ -536,7 +499,6 @@ pub fn pick_folders(config: FileDialogConfig) -> Vec<PathBuf> {
     }
 }
 
-/// 在工作线程上运行的非阻塞异步单文件夹选择对话框。
 pub fn pick_folder_async<F: FnOnce(Option<PathBuf>) + Send + 'static>(
     config: FileDialogConfig,
     on_complete: F,
@@ -547,7 +509,6 @@ pub fn pick_folder_async<F: FnOnce(Option<PathBuf>) + Send + 'static>(
     });
 }
 
-/// 在工作线程上运行的非阻塞异步多文件夹选择对话框。
 pub fn pick_folders_async<F: FnOnce(Vec<PathBuf>) + Send + 'static>(
     config: FileDialogConfig,
     on_complete: F,
@@ -558,7 +519,6 @@ pub fn pick_folders_async<F: FnOnce(Vec<PathBuf>) + Send + 'static>(
     });
 }
 
-/// 将文本编码为以空字符结尾的 UTF-16 缓冲，并过滤内嵌 NUL 防止 Win32 截断。
 #[cfg(any(windows, test))]
 fn encode_utf16_nul_sanitized(text: &str) -> Vec<u16> {
     let mut wide: Vec<u16> = text
@@ -571,12 +531,6 @@ fn encode_utf16_nul_sanitized(text: &str) -> Vec<u16> {
     wide
 }
 
-/// 原生崩溃对话框的模态心跳 RAII 守卫。
-///
-/// 进入时记录进入前的 [`crate::heartbeat::MainLoopPhase`] 并持有
-/// [`crate::heartbeat::MainLoopHeartbeat::enter_modal_guard`] 切入 `ModalLoop`，
-/// 防止 `MessageBoxW` 等系统原生模态阻塞期间触发外部看门狗假阳性卡死转储；
-/// 退出或 panic unwind 时先释放内层模态守卫，并在最外层模态退出时精确还原先前阶段。
 struct NativeCrashDialogModalGuard<'a> {
     heartbeat: &'a crate::heartbeat::MainLoopHeartbeat,
     previous_phase: crate::heartbeat::MainLoopPhase,
@@ -606,7 +560,6 @@ impl Drop for NativeCrashDialogModalGuard<'_> {
     }
 }
 
-/// 在持有模态心跳 RAII 守卫的作用域内执行原生崩溃对话框逻辑，退出后精确还原原阶段。
 fn with_native_crash_dialog_modal_guard<R>(
     heartbeat: &crate::heartbeat::MainLoopHeartbeat,
     f: impl FnOnce() -> R,
@@ -615,13 +568,6 @@ fn with_native_crash_dialog_modal_guard<R>(
     f()
 }
 
-/// 弹出操作系统原生崩溃对话框，询问用户是否复制完整诊断报告（ADR-0068）。
-///
-/// 入口通过 RAII 模态心跳守卫将主循环标记为 `ModalLoop`，避免弹窗阻塞期间被看门狗误判卡死。
-///
-/// * **Windows**：调用 Win32 原生 `MessageBoxW`（不依赖可能已损坏的 Vulkan/UI 管线），
-///   用户点击「是」时返回 `true`。
-/// * **其他平台**：不强依赖外部对话框二进制，直接返回 `false`。
 #[must_use]
 pub fn show_native_crash_dialog(title: &str, summary: &str) -> bool {
     with_native_crash_dialog_modal_guard(crate::heartbeat::MainLoopHeartbeat::global(), || {
@@ -747,7 +693,6 @@ mod tests {
 
         let heartbeat = MainLoopHeartbeat::new();
 
-        // 1. Rendering 原阶段进入弹窗期间切为 ModalLoop，退出后精确还原为 Rendering。
         heartbeat.set_phase(MainLoopPhase::Rendering);
         let result = with_native_crash_dialog_modal_guard(&heartbeat, || {
             let snap = heartbeat.snapshot();
@@ -760,7 +705,6 @@ mod tests {
         assert_eq!(heartbeat.modal_depth(), 0);
         assert_eq!(heartbeat.snapshot().phase, MainLoopPhase::Rendering);
 
-        // 2. EventDispatch 原阶段进入弹窗期间切为 ModalLoop，退出后精确还原为 EventDispatch。
         heartbeat.set_phase(MainLoopPhase::EventDispatch);
         let result = with_native_crash_dialog_modal_guard(&heartbeat, || {
             assert_eq!(heartbeat.snapshot().phase, MainLoopPhase::ModalLoop);
@@ -771,7 +715,6 @@ mod tests {
         assert_eq!(heartbeat.modal_depth(), 0);
         assert_eq!(heartbeat.snapshot().phase, MainLoopPhase::EventDispatch);
 
-        // 3. 异常 unwind 路径下 RAII 守卫同样必须精确还原先前阶段且不残留 ModalLoop。
         heartbeat.set_phase(MainLoopPhase::Rendering);
         let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             with_native_crash_dialog_modal_guard(&heartbeat, || {

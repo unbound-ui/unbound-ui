@@ -1,5 +1,3 @@
-//! 全局表面材质体系（ADR-0085）L2 运行时场景采集契约测试。
-
 use unbound_abi::{Dim, RawNodeDesc};
 use unbound_app::{AppEvent, AppRuntime, Application, EventOutcome, WidgetSpec};
 use unbound_math::{Rect, Vec2};
@@ -98,7 +96,6 @@ fn card_desc_follows_all_four_surface_styles_with_zero_blur_pass() {
         Vec2::new(800.0, 600.0),
     );
 
-    // 1. Acrylic: Card 透明度由 CARD_BG* 令牌独占（ADR-0128 图元 opacity == 1.0，无 FLYOUT_STROKE 顶高光），且 0 常驻模糊 Pass
     rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
     rt.frame(0.016);
     assert!(rt.scene().backdrops.is_empty());
@@ -107,7 +104,6 @@ fn card_desc_follows_all_four_surface_styles_with_zero_blur_pass() {
     assert_eq!(acrylic_prims[0].opacity(), 1.0);
     assert_ne!(acrylic_prims[0].shadow_blur, 0);
 
-    // 2. Solid: 全不透明实色 + 海拔阴影 + 0 模糊
     rt.context_mut().set_surface_style(SurfaceStyle::Solid);
     rt.frame(0.016);
     assert!(rt.scene().backdrops.is_empty());
@@ -116,7 +112,6 @@ fn card_desc_follows_all_four_surface_styles_with_zero_blur_pass() {
     assert_eq!(solid_prims[0].opacity(), 1.0);
     assert_ne!(solid_prims[0].shadow_blur, 0);
 
-    // 3. Translucent: 透明度由 CARD_BG* 令牌独占（图元 opacity == 1.0）+ 0 模糊
     rt.context_mut()
         .set_surface_style(SurfaceStyle::Translucent);
     rt.frame(0.016);
@@ -126,7 +121,6 @@ fn card_desc_follows_all_four_surface_styles_with_zero_blur_pass() {
     assert_eq!(translucent_prims[0].opacity(), 1.0);
     assert_ne!(translucent_prims[0].shadow_blur, 0);
 
-    // 4. Flat: 全不透明实色 + 阴影归零 + 0 模糊
     rt.context_mut().set_surface_style(SurfaceStyle::Flat);
     rt.frame(0.016);
     assert!(rt.scene().backdrops.is_empty());
@@ -146,7 +140,6 @@ fn acrylic_panel_and_overlay_emit_backdrops_and_degrade_without_mutating_style()
         Vec2::new(800.0, 600.0),
     );
 
-    // Acrylic 下 Panel 与 Overlay 各自产出对应模糊请求，Card 不产出
     rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
     rt.frame(0.016);
     let backdrops = &rt.scene().backdrops;
@@ -163,7 +156,6 @@ fn acrylic_panel_and_overlay_emit_backdrops_and_degrade_without_mutating_style()
     );
     assert!(!backdrops.iter().any(|b| b.node == CARD_KEY));
 
-    // 系统关闭透明效果：无损回退 Solid 纯色，0 模糊请求，且不篡改用户保存的 surface_style
     rt.context_mut().set_transparency_enabled(false);
     rt.frame(0.016);
     assert_eq!(rt.context().surface_style(), SurfaceStyle::Acrylic);
@@ -172,12 +164,10 @@ fn acrylic_panel_and_overlay_emit_backdrops_and_degrade_without_mutating_style()
     assert_eq!(node_primitives(&rt, PANEL_KEY)[0].opacity(), 1.0);
     assert_eq!(node_primitives(&rt, OVERLAY_KEY)[0].opacity(), 1.0);
 
-    // 重新开启系统透明效果：自动恢复 Acrylic 模糊与透底
     rt.context_mut().set_transparency_enabled(true);
     rt.frame(0.016);
     assert_eq!(rt.scene().backdrops.len(), 2);
 
-    // 切换高对比度主题：无损回退 Solid 纯色且不改写 surface_style
     rt.set_theme(ThemeKind::HighContrast);
     rt.frame(0.016);
     assert_eq!(rt.context().surface_style(), SurfaceStyle::Acrylic);
@@ -204,7 +194,6 @@ fn surface_override_locks_card_against_global_style_switches() {
         assert_ne!(locked[0].shadow_blur, 0);
     }
 
-    // 确认风格覆写对浮层生效且仍受高对比度无障碍闸门约束
     let resolved_translucent = SurfaceChrome::overlay(Rect::new(0.0, 0.0, 120.0, 60.0), 100)
         .with_override(SurfaceOverride::Style(SurfaceStyle::Translucent))
         .resolve(rt.context().surface_context());

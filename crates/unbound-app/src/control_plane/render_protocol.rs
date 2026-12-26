@@ -1,90 +1,57 @@
-//! 一等公民 `render_*` 两阶段渲染管线调试协议 DTO、边界常量与确定性工具函数（ADR-0116 / #1502）。
-//!
-//! 为 MCP、REST（`/render/*`）与 CLI（`ctl render <subcmd>`）三端提供 100% 对等的数据契约：
-//! - 阶段一 `render_capture` 严格约束 `<= 8 KiB` 摘要输出；
-//! - 阶段二 `render_list_events`（`<= 200`）、`render_inspect_event`（图元 `<= 50`）、
-//!   `render_pixel_history`（`<= 128`）、`render_readback_target`（`inline_png` `maxDim <= 512`）、
-//!   `render_diff_captures` 与 `render_set_diagnostic_mode`；
-//! - 统一 5 类确定性错误码与结构化错误载荷。
-
 use serde::{Deserialize, Serialize};
 use unbound_gpu::capture::{
     CaptureMode, DiagnosticViewMode, DualLayerEpoch, GpuMetricAvailability,
 };
 
-/// 阶段一 `render_capture` 响应 JSON 体积硬上限（8 KiB）。
 pub const RENDER_CAPTURE_SUMMARY_MAX_BYTES: usize = 8 * 1024;
 
-/// `render_list_events` 单页最大返回事件条数。
 pub const RENDER_LIST_EVENTS_MAX_LIMIT: usize = 200;
 
-/// `render_inspect_event` 单页最大返回图元条数。
 pub const RENDER_INSPECT_PRIMITIVES_MAX_LIMIT: usize = 50;
 
-/// `render_pixel_history` 最大返回像素历史条数。
 pub const RENDER_PIXEL_HISTORY_MAX_ENTRIES: usize = 128;
 
-/// `render_readback_target` 在 `inline_png` 格式下的最大边长限制（像素）。
 pub const RENDER_READBACK_INLINE_MAX_DIM: u32 = 512;
 
-/// 机器可读错误码：目标窗口当前不可渲染。
 pub const ERR_CODE_WINDOW_NOT_RENDERABLE: &str = "WINDOW_NOT_RENDERABLE";
 
-/// 机器可读错误码：目标 `captureId` 已过期或被淘汰。
 pub const ERR_CODE_CAPTURE_EXPIRED: &str = "CAPTURE_EXPIRED";
 
-/// 机器可读错误码：目标 `captureId` 归属窗口与请求窗口不一致。
 pub const ERR_CODE_CAPTURE_WINDOW_MISMATCH: &str = "CAPTURE_WINDOW_MISMATCH";
 
-/// 机器可读错误码：在飞捕获因窗口 Resize / Swapchain 重建被中止。
 pub const ERR_CODE_CAPTURE_ABORTED_RESIZE: &str = "CAPTURE_ABORTED_RESIZE";
 
-/// 机器可读错误码：在飞捕获因 `DeviceLost` 或关窗被中止。
 pub const ERR_CODE_CAPTURE_ABORTED_DEVICE_LOST: &str = "CAPTURE_ABORTED_DEVICE_LOST";
 
-/// 机器可读错误码：非 Debug 且未开启测试注入器时禁止 `includeDevtools: true`。
 pub const ERR_CODE_INCLUDE_DEVTOOLS_FORBIDDEN: &str = "INCLUDE_DEVTOOLS_FORBIDDEN";
 
-/// 机器可读错误码：跨设备 HTTP 模式下默认禁止 `png_path` 暴露本机绝对路径。
 pub const ERR_CODE_PNG_PATH_DISABLED_CROSS_DEVICE: &str =
     unbound_mcp::CROSS_DEVICE_PNG_PATH_FORBIDDEN_CODE;
 
-/// 机器可读错误码：像素坐标超出宿主内容物理视口范围。
 pub const ERR_CODE_PIXEL_OUT_OF_BOUNDS: &str = "PIXEL_OUT_OF_BOUNDS";
 
-/// 机器可读错误码：未找到指定事件 ID。
 pub const ERR_CODE_EVENT_NOT_FOUND: &str = "EVENT_NOT_FOUND";
 
-/// 机器可读错误码：捕获等待超时。
 pub const ERR_CODE_CAPTURE_TIMEOUT: &str = "CAPTURE_TIMEOUT";
 
-/// 结构化渲染调试错误载荷（用于 MCP `isError` 文本与 REST JSON 错误响应）。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderErrorPayload {
-    /// 稳定机器可读错误码（如 `CAPTURE_EXPIRED`）。
     pub code: String,
-    /// 人类与 Agent 可读的英文错误说明（始终以 `<CODE>: ` 为前缀）。
     pub error: String,
-    /// 可选关联窗口 ID。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_id: Option<u64>,
-    /// 可选关联抓帧 ID。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture_id: Option<u64>,
-    /// 当错误为 `CAPTURE_EXPIRED` 时附带的当前存活 `captureId` 列表（严禁静默回退）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_capture_ids: Option<Vec<u64>>,
-    /// 当错误为 `CAPTURE_WINDOW_MISMATCH` 时附带的实际归属窗口 ID。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_window_id: Option<u64>,
-    /// 当错误为 `CAPTURE_WINDOW_MISMATCH` 时附带的请求目标窗口 ID。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requested_window_id: Option<u64>,
 }
 
 impl RenderErrorPayload {
-    /// 构造通用结构化错误载荷。
     #[must_use]
     pub fn new(code: impl Into<String>, detail: impl Into<String>) -> Self {
         let code = code.into();
@@ -105,7 +72,6 @@ impl RenderErrorPayload {
         }
     }
 
-    /// 构造 `CAPTURE_EXPIRED` 错误并附带当前存活 `captureIds`。
     #[must_use]
     pub fn capture_expired(
         window_id: Option<u64>,
@@ -124,7 +90,6 @@ impl RenderErrorPayload {
         payload
     }
 
-    /// 构造 `CAPTURE_WINDOW_MISMATCH` 错误。
     #[must_use]
     pub fn capture_window_mismatch(
         capture_id: u64,
@@ -143,7 +108,6 @@ impl RenderErrorPayload {
         payload
     }
 
-    /// 由 [`crate::render_capture_store::RenderCaptureError`] 转换为结构化协议载荷。
     #[must_use]
     pub fn from_store_error(
         window_id: Option<u64>,
@@ -174,7 +138,6 @@ impl RenderErrorPayload {
         }
     }
 
-    /// 映射为合理的 HTTP 状态码。
     #[must_use]
     pub fn http_status(&self) -> (u16, &'static str) {
         match self.code.as_str() {
@@ -192,13 +155,10 @@ impl RenderErrorPayload {
     }
 }
 
-/// 双层代次令牌 DTO。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderEpochDto {
-    /// 设备级强作废代次。
     pub device_epoch: u64,
-    /// 表面级软降级代次（Resize / Swapchain 重建）。
     pub surface_epoch: u64,
 }
 
@@ -211,20 +171,16 @@ impl From<DualLayerEpoch> for RenderEpochDto {
     }
 }
 
-/// 协议层捕获模式枚举。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RenderCaptureModeTarget {
-    /// 纯计时模式（仅 GPU 时间戳与 256B Indirect 回读，严禁 RT 拷贝）。
     #[serde(alias = "timingOnly", alias = "timing-only")]
     TimingOnly,
-    /// 深度检查模式（锚点 RT 截存 + 冻结场景快照）。
     #[default]
     Inspect,
 }
 
 impl RenderCaptureModeTarget {
-    /// 转换为 `unbound-gpu` 的 [`CaptureMode`]。
     #[must_use]
     pub const fn to_gpu_mode(self) -> CaptureMode {
         match self {
@@ -233,7 +189,6 @@ impl RenderCaptureModeTarget {
         }
     }
 
-    /// 转换为稳定协议字符串。
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -243,7 +198,6 @@ impl RenderCaptureModeTarget {
     }
 }
 
-/// 将 `CaptureMode` 格式化为协议字符串。
 #[must_use]
 pub const fn capture_mode_str(mode: CaptureMode) -> &'static str {
     match mode {
@@ -253,7 +207,6 @@ pub const fn capture_mode_str(mode: CaptureMode) -> &'static str {
     }
 }
 
-/// 将 `GpuMetricAvailability` 格式化为协议字符串。
 #[must_use]
 pub const fn gpu_availability_str(avail: GpuMetricAvailability) -> &'static str {
     match avail {
@@ -262,80 +215,51 @@ pub const fn gpu_availability_str(avail: GpuMetricAvailability) -> &'static str 
     }
 }
 
-/// 阶段一 `render_capture` 请求（`POST /render/capture` / MCP `render_capture` / `ctl render capture`）。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderCaptureApiRequest {
-    /// 采集模式（`inspect` 默认，或 `timing_only`）。
     #[serde(default)]
     pub mode: RenderCaptureModeTarget,
-    /// 是否包含 DevTools / F9 叠层（默认 `false`，仅 Debug 或 `test_injectors_enabled()` 允许 `true`）。
     #[serde(default)]
     pub include_devtools: bool,
-    /// 超时毫秒数（默认 3000，硬上限 5000）。
     #[serde(default)]
     pub timeout_ms: Option<u64>,
 }
 
-/// 阶段一摘要中的顶层 Pass 简表项（严格控制体量以守住 `<= 8 KiB` 预算）。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderPassBriefDto {
-    /// 录制序事件 ID。
     pub event_id: u32,
-    /// 事件名称。
     pub name: String,
-    /// 事件分类标识。
     pub kind: String,
-    /// GPU 实测耗时（毫秒）。
     pub gpu_ms: Option<f32>,
-    /// 关联图元数。
     pub primitive_count: u32,
-    /// 真实异步回读 Indirect 绘制批次数（若有）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub indirect_draw_count: Option<u32>,
 }
 
-/// 阶段一 `render_capture` 响应（强制 `<= 8 KiB`，严禁内联全量事件树、图元或 Base64）。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderCaptureSummaryResponse {
-    /// 执行捕获的宿主窗口 ID。
     pub window_id: u64,
-    /// 进程内全局单调递增抓帧 ID。
     pub capture_id: u64,
-    /// 捕获领域模型版本号（当前为 `1`）。
     pub schema_version: u32,
-    /// 实际生效的捕获模式（`timing_only` / `inspect`）。
     pub mode: String,
-    /// 渲染帧序号。
     pub frame_index: u64,
-    /// 物理视口尺寸 `[width, height]`。
     pub viewport_extent: [u32; 2],
-    /// GPU 计时可用性（`available` / `unavailable`）。
     pub gpu_timing_availability: String,
-    /// 整帧 GPU 实测总耗时（毫秒）。
     pub total_gpu_ms: Option<f32>,
-    /// 事件树总节点数。
     pub total_events: usize,
-    /// 汇总的真实 Indirect 绘制批次数。
     pub total_indirect_draws: Option<u32>,
-    /// 截存锚点 RT 数量。
     pub rt_snapshot_count: usize,
-    /// 截存锚点 RT 总字节数。
     pub rt_snapshot_bytes: u64,
-    /// 是否包含 DevTools 叠层。
     pub include_devtools: bool,
-    /// 抓帧时刻双层代次令牌。
     pub epoch: RenderEpochDto,
-    /// 顶层诊断告警列表。
     pub warnings: Vec<String>,
-    /// 压缩后的顶层 Pass 摘要（不展开全量事件明细）。
     pub top_passes: Vec<RenderPassBriefDto>,
 }
 
 impl RenderCaptureSummaryResponse {
-    /// 裁剪可选摘要条目以确保序列化 JSON 体积严格 `<= RENDER_CAPTURE_SUMMARY_MAX_BYTES`（8 KiB）。
     pub fn enforce_size_budget(&mut self) {
         while serde_json::to_vec(self)
             .map(|v| v.len())
@@ -353,571 +277,359 @@ impl RenderCaptureSummaryResponse {
     }
 }
 
-/// `render_list_captures` 中的单条存活抓帧摘要。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderCaptureEntryDto {
-    /// 抓帧 ID。
     pub capture_id: u64,
-    /// 捕获模式（`timing_only` / `inspect`）。
     pub mode: String,
-    /// 帧序号。
     pub frame_index: u64,
-    /// 物理视口尺寸 `[width, height]`。
     pub viewport_extent: [u32; 2],
-    /// GPU 计时可用性。
     pub gpu_timing_availability: String,
-    /// 截存 RT 显存字节数。
     pub rt_snapshot_bytes: u64,
-    /// 事件数。
     pub event_count: usize,
-    /// 是否被 F12 面板 `pin`。
     pub pinned: bool,
-    /// 抓帧后视口是否发生过 Resize。
     pub viewport_resized_since_capture: bool,
-    /// 是否包含 DevTools 叠层。
     pub include_devtools: bool,
-    /// 剩余 TTL 秒数。
     pub ttl_remaining_secs: u64,
-    /// 抓帧时的双层代次。
     pub epoch: RenderEpochDto,
 }
 
-/// `render_list_captures` 响应（`GET /render/captures` / MCP `render_list_captures` / `ctl render list`）。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderListCapturesResponse {
-    /// 宿主窗口 ID。
     pub window_id: u64,
-    /// 窗口当前双层代次。
     pub epoch: RenderEpochDto,
-    /// 当前存活条目占用总显存字节数。
     pub total_bytes: u64,
-    /// 单窗显存硬顶（128 MiB）。
     pub max_bytes: u64,
-    /// 单窗槽位上限（4）。
     pub max_captures: usize,
-    /// 当前存活抓帧条目列表。
     pub captures: Vec<RenderCaptureEntryDto>,
 }
 
-/// `render_list_events` 请求（`POST /render/events` / `GET /render/events` / MCP `render_list_events`）。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderListEventsRequest {
-    /// 目标抓帧 ID。
     pub capture_id: u64,
-    /// 分页起始偏移（默认 `0`）。
     #[serde(default)]
     pub offset: usize,
-    /// 每页返回上限（默认 `100`，硬钳位 `<= 200`）。
     #[serde(default)]
     pub limit: Option<usize>,
-    /// 可选事件类型过滤（例如 `ui_pass`、`cull`、`backdrop_blur`）。
     #[serde(default)]
     pub kind: Option<String>,
-    /// 可选父事件 ID 过滤。
     #[serde(default)]
     pub parent_id: Option<u32>,
 }
 
-/// 事件树单条摘要 DTO。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderEventSummaryDto {
-    /// 录制序事件 ID。
     pub event_id: u32,
-    /// 父事件 ID。
     pub parent_id: Option<u32>,
-    /// 人类可读事件名称。
     pub name: String,
-    /// 规范化事件类型标签。
     pub kind: String,
-    /// GPU 实测耗时（毫秒）。
     pub gpu_ms: Option<f32>,
-    /// 起始图元索引。
     pub primitive_start: u32,
-    /// 图元数量。
     pub primitive_count: u32,
-    /// Indirect 真实绘制批次数。
     pub indirect_draw_count: Option<u32>,
-    /// GPU 剔除后可见图元数。
     pub visible_primitives: Option<u32>,
-    /// 关联的锚点 RT 快照数。
     pub rt_snapshot_count: usize,
 }
 
-/// `render_list_events` 响应。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderListEventsResponse {
-    /// 宿主窗口 ID。
     pub window_id: u64,
-    /// 抓帧 ID。
     pub capture_id: u64,
-    /// 过滤后的事件总数。
     pub total_events: usize,
-    /// 本页偏移。
     pub offset: usize,
-    /// 本页生效上限（恒 `<= 200`）。
     pub limit: usize,
-    /// 是否存在更多页。
     pub has_more: bool,
-    /// 本帧时间戳是否曾触发 128 槽安全截断。
     pub timestamps_truncated: bool,
-    /// 本页事件列表。
     pub events: Vec<RenderEventSummaryDto>,
 }
 
-/// `render_inspect_event` 请求（`POST /render/inspect` / `GET /render/inspect` / MCP `render_inspect_event`）。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderInspectEventRequest {
-    /// 目标抓帧 ID。
     pub capture_id: u64,
-    /// 目标事件 ID。
     pub event_id: u32,
-    /// 是否附带分页图元明细（默认 `false`）。
     #[serde(default)]
     pub include_primitives: bool,
-    /// 图元分页偏移（默认 `0`）。
     #[serde(default)]
     pub primitive_offset: usize,
-    /// 图元分页上限（默认 `50`，硬钳位 `<= 50`）。
     #[serde(default)]
     pub primitive_limit: Option<usize>,
 }
 
-/// Indirect 命令摘要 DTO。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderIndirectCommandDto {
-    /// 顶点数。
     pub vertex_count: u32,
-    /// 实例数。
     pub instance_count: u32,
-    /// 起始顶点。
     pub first_vertex: u32,
-    /// 起始实例。
     pub first_instance: u32,
 }
 
-/// 事件管线与绑定状态详情 DTO。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderEventPipelineDto {
-    /// 事件分类标签。
     pub kind: String,
-    /// 起始时间戳查询槽位。
     pub start_mark: Option<u32>,
-    /// 结束时间戳查询槽位。
     pub end_mark: Option<u32>,
-    /// 可选 Pass 序号。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pass_index: Option<u32>,
-    /// 可选 Z 区间下界。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_z: Option<u32>,
-    /// 可选 Z 区间上界。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_z: Option<u32>,
-    /// 可选毛玻璃切分层级。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split_z: Option<u16>,
-    /// 可选自定义视口 ID。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewport_id: Option<u64>,
-    /// 可选 Indirect 绘制批次总数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub indirect_draw_count: Option<u32>,
-    /// 可选 GPU 剔除后可见图元数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visible_primitives: Option<u32>,
-    /// 异步回读的前 `<= 16` 条 Indirect 命令参数。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub indirect_commands: Vec<RenderIndirectCommandDto>,
 }
 
-/// 锚点 RT 资源元信息 DTO。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderRtSnapshotDto {
-    /// 在 `rt_snapshots` 中的索引。
     pub snapshot_index: usize,
-    /// 锚点类型标签。
     pub anchor: String,
-    /// 关联事件 ID。
     pub event_id: u32,
-    /// 物理宽度。
     pub width: u32,
-    /// 物理高度。
     pub height: u32,
-    /// Vulkan 格式描述。
     pub format: String,
-    /// 是否深度附件。
     pub is_depth: bool,
-    /// 分配显存字节数。
     pub allocation_bytes: u64,
 }
 
-/// 外部资源弱代次快照 DTO。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderExternalResourceDto {
-    /// Bindless 槽位。
     pub slot: u32,
-    /// 调试标签。
     pub label: String,
-    /// 绑定代次。
     pub generation: u64,
-    /// 内容代次。
     pub content_generation: u64,
 }
 
-/// 单个图元实例摘要 DTO。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderPrimitiveDto {
-    /// 在 `SceneUpload::primitives` 中的索引。
     pub index: u32,
-    /// 图元类型编码。
     pub prim_type: u8,
-    /// 混合模式编码。
     pub blend_mode: u8,
-    /// 局部坐标 `[x, y]`。
     pub local_pos: [f32; 2],
-    /// 局部尺寸 `[w, h]`。
     pub local_size: [f32; 2],
-    /// 裁剪节点索引。
     pub clip_index: u32,
-    /// 变换索引。
     pub transform_index: u32,
-    /// Z 深度值。
     pub z_index: u32,
 }
 
-/// 图元分页块（单页硬上限 `50` 条）。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderPrimitivePageDto {
-    /// 当前页偏移。
     pub offset: usize,
-    /// 当前页生效上限（恒 `<= 50`）。
     pub limit: usize,
-    /// 关联图元总数。
     pub total: usize,
-    /// 是否存在更多图元。
     pub has_more: bool,
-    /// 本页图元列表。
     pub items: Vec<RenderPrimitiveDto>,
 }
 
-/// `render_inspect_event` 响应。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderInspectEventResponse {
-    /// 宿主窗口 ID。
     pub window_id: u64,
-    /// 抓帧 ID。
     pub capture_id: u64,
-    /// 事件基本信息。
     pub event: RenderEventSummaryDto,
-    /// 管线与绑定状态。
     pub pipeline: RenderEventPipelineDto,
-    /// 关联锚点 RT 资源列表。
     pub resources: Vec<RenderRtSnapshotDto>,
-    /// 冻结场景外部资源绑定摘要。
     pub external_resources: Vec<RenderExternalResourceDto>,
-    /// 合并的诊断告警块。
     pub warnings: Vec<String>,
-    /// 按需分页返回的图元明细（`includePrimitives = true` 时填充，单页 `<= 50`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub primitives: Option<RenderPrimitivePageDto>,
 }
 
-/// `render_pixel_history` 请求（宿主内容物理像素坐标系，自动扣除 `last_host_offset`）。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderPixelHistoryRequest {
-    /// 目标抓帧 ID。
     pub capture_id: u64,
-    /// 宿主内容物理像素 X 坐标。
     pub x: u32,
-    /// 宿主内容物理像素 Y 坐标。
     pub y: u32,
-    /// 可选返回条数上限（默认 `128`，硬钳位 `<= 128`）。
     #[serde(default)]
     pub limit: Option<usize>,
 }
 
-/// 单条像素历史 DTO。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderPixelHistoryEntryDto {
-    /// 所属事件 ID。
     pub event_id: u32,
-    /// 命中分类（`ui_primitive` / `backdrop_composite` / `custom_viewport_opaque`）。
     pub kind: String,
-    /// 绘制前 RGBA。
     pub before_rgba: [f32; 4],
-    /// 绘制后 RGBA。
     pub after_rgba: [f32; 4],
-    /// 可选图元索引（`ui_primitive`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub primitive_index: Option<u32>,
-    /// 可选节点 ID（`ui_primitive`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_id: Option<u64>,
-    /// 可选是否通过测试（`ui_primitive`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passed: Option<bool>,
-    /// 可选剔除原因（`early_z` / `clipped` / `culled` / `zero_alpha` / `scissor`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reject_reason: Option<String>,
-    /// 可选后景切分层级（`backdrop_composite`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split_z: Option<u16>,
-    /// 可选自定义视口 ID（`custom_viewport_opaque`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewport_id: Option<u64>,
-    /// 可选自定义视口标签（`custom_viewport_opaque`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub debug_label: Option<String>,
 }
 
-/// `render_pixel_history` 响应。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderPixelHistoryResponse {
-    /// 宿主窗口 ID。
     pub window_id: u64,
-    /// 抓帧 ID。
     pub capture_id: u64,
-    /// 调用方传入的宿主内容物理像素坐标 `[x, y]`。
     pub host_pixel: [u32; 2],
-    /// 叠加 `host_offset` 后映射到完整场景 RT 的物理像素坐标 `[x, y]`。
     pub scene_pixel: [u32; 2],
-    /// 抓帧时刻扣除的宿主物理偏移 `[ox, oy]`。
     pub host_offset_px: [u32; 2],
-    /// 宿主内容物理视口尺寸 `[w, h]`。
     pub host_viewport_extent: [u32; 2],
-    /// 完整渲染目标物理视口尺寸 `[w, h]`。
     pub viewport_extent: [u32; 2],
-    /// 实际命中的总条目数（截断前）。
     pub total_entries: usize,
-    /// 是否触达 `128` 硬上限而发生截断。
     pub truncated: bool,
-    /// 本次像素历史条目列表（恒 `<= 128`）。
     pub entries: Vec<RenderPixelHistoryEntryDto>,
 }
 
-/// `render_readback_target` 输出格式枚举。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RenderReadbackFormat {
-    /// 默认格式：将 PNG 写入服务端用户私有目录并返回路径与像素统计（`CrossDeviceHttp` 模式默认禁用）。
     #[default]
     #[serde(alias = "pngPath", alias = "png-path")]
     PngPath,
-    /// 内联 Base64 PNG（边长硬钳位 `maxDim <= 512`）。
     #[serde(alias = "inlinePng", alias = "inline-png")]
     InlinePng,
-    /// 仅返回像素统计值与 SHA-256，不落盘也不编码 PNG。
     #[serde(alias = "statsOnly", alias = "stats-only")]
     StatsOnly,
 }
 
-/// `render_readback_target` 请求（严禁客户端传入输出路径）。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderReadbackTargetRequest {
-    /// 目标抓帧 ID。
     pub capture_id: u64,
-    /// 可选关联事件 ID（未指定时默认选取最终 Color 锚点）。
     #[serde(default)]
     pub event_id: Option<u32>,
-    /// 可选显式锚点 RT 快照下标。
     #[serde(default)]
     pub snapshot_index: Option<usize>,
-    /// 可选附件类型过滤（`color` 默认，或 `depth`）。
     #[serde(default)]
     pub target: Option<String>,
-    /// 输出格式（默认 `png_path`）。
     #[serde(default)]
     pub format: RenderReadbackFormat,
-    /// `inline_png` 最大边长（默认 `512`，硬钳位 `1..=512`）。
     #[serde(default)]
     pub max_dim: Option<u32>,
 }
 
-/// 目标像素读回统计摘要 DTO。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderReadbackStatsDto {
-    /// 源目标物理宽度。
     pub width: u32,
-    /// 源目标物理高度。
     pub height: u32,
-    /// 是否深度附件。
     pub is_depth: bool,
-    /// 各通道最小值 `[r, g, b, a]`（深度附件重复填入 `[d, d, d, 1.0]`）。
     pub min: [f32; 4],
-    /// 各通道最大值 `[r, g, b, a]`。
     pub max: [f32; 4],
-    /// 各通道均值 `[r, g, b, a]`。
     pub mean: [f32; 4],
-    /// 非零像素占比（`0.0..=1.0`）。
     pub non_zero_ratio: f64,
-    /// `NaN` 或 `Inf` 通道样本计数。
     pub nan_inf_count: u64,
-    /// 原始像素字节流 SHA-256 小写十六进制摘要。
     pub sha256: String,
 }
 
-/// `render_readback_target` 响应。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderReadbackTargetResponse {
-    /// 宿主窗口 ID。
     pub window_id: u64,
-    /// 抓帧 ID。
     pub capture_id: u64,
-    /// 命中的事件 ID（若可定位）。
     pub event_id: Option<u32>,
-    /// 命中的锚点 RT 快照下标（若存在）。
     pub snapshot_index: Option<usize>,
-    /// 实际输出格式。
     pub format: RenderReadbackFormat,
-    /// 像素统计值与 SHA-256 摘要。
     pub stats: RenderReadbackStatsDto,
-    /// `png_path` 模式下服务端私有目录内生成的 PNG 路径。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub png_path: Option<String>,
-    /// `inline_png` 模式下的 Base64 PNG 字符串（`maxDim <= 512`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inline_png_base64: Option<String>,
-    /// `inline_png` 实际输出宽度（`<= 512`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inline_width: Option<u32>,
-    /// `inline_png` 实际输出高度（`<= 512`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inline_height: Option<u32>,
 }
 
-/// `render_diff_captures` 请求（双 `captureId` 管线结构、耗时、图元与 Indirect 对比）。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderDiffCapturesRequest {
-    /// 基线抓帧 ID。
     #[serde(alias = "a", alias = "base")]
     pub base_capture_id: u64,
-    /// 目标抓帧 ID。
     #[serde(alias = "b", alias = "target")]
     pub target_capture_id: u64,
 }
 
-/// 单个 Pass 的结构与指标增量对比项。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderPassDiffDto {
-    /// Pass 名称。
     pub name: String,
-    /// Pass 分类标签。
     pub kind: String,
-    /// 基线耗时（毫秒）。
     pub base_gpu_ms: Option<f32>,
-    /// 目标耗时（毫秒）。
     pub target_gpu_ms: Option<f32>,
-    /// 耗时差值（`target - base`）。
     pub delta_gpu_ms: Option<f32>,
-    /// 基线图元数。
     pub base_primitives: u64,
-    /// 目标图元数。
     pub target_primitives: u64,
-    /// 图元数差值。
     pub delta_primitives: i64,
-    /// 基线 Indirect 实发批次数。
     pub base_indirect_draws: Option<u32>,
-    /// 目标 Indirect 实发批次数。
     pub target_indirect_draws: Option<u32>,
-    /// Indirect 批次数差值。
     pub delta_indirect_draws: Option<i64>,
 }
 
-/// `render_diff_captures` 响应。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderDiffCapturesResponse {
-    /// 宿主窗口 ID。
     pub window_id: u64,
-    /// 基线抓帧 ID。
     #[serde(alias = "a", alias = "base")]
     pub base_capture_id: u64,
-    /// 目标抓帧 ID。
     #[serde(alias = "b", alias = "target")]
     pub target_capture_id: u64,
-    /// 基线整帧 GPU 耗时（毫秒）。
     pub base_total_gpu_ms: Option<f32>,
-    /// 目标整帧 GPU 耗时（毫秒）。
     pub target_total_gpu_ms: Option<f32>,
-    /// 整帧 GPU 耗时增量。
     pub delta_total_gpu_ms: Option<f32>,
-    /// 基线事件节点数。
     pub base_event_count: usize,
-    /// 目标事件节点数。
     pub target_event_count: usize,
-    /// 事件节点数增量。
     pub delta_event_count: i64,
-    /// 基线图元总数。
     pub base_total_primitives: u64,
-    /// 目标图元总数。
     pub target_total_primitives: u64,
-    /// 图元总数增量。
     pub delta_total_primitives: i64,
-    /// 基线 Indirect 实发总数。
     pub base_indirect_draws: Option<u32>,
-    /// 目标 Indirect 实发总数。
     pub target_indirect_draws: Option<u32>,
-    /// Indirect 实发总数增量。
     pub delta_indirect_draws: Option<i64>,
-    /// 基线截存 RT 总字节数。
     pub base_rt_snapshot_bytes: u64,
-    /// 目标截存 RT 总字节数。
     pub target_rt_snapshot_bytes: u64,
-    /// 截存 RT 字节数增量。
     pub delta_rt_snapshot_bytes: i64,
-    /// 仅在目标帧新增的 Pass 名称列表。
     pub added_passes: Vec<String>,
-    /// 仅在基线帧存在、目标帧移除的 Pass 名称列表。
     pub removed_passes: Vec<String>,
-    /// 按名称对齐的 Pass 级详细增量列表。
     pub pass_diffs: Vec<RenderPassDiffDto>,
 }
 
-/// 协议层诊断视图模式枚举（对应 6 种懒编译诊断视图）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RenderDiagnosticModeTarget {
-    /// 常规渲染（零额外开销）。
     #[default]
     Normal,
-    /// Overdraw 加法片元热度图。
     Overdraw,
-    /// 片元线框描边。
     Wireframe,
-    /// 裁剪边界可视化。
     #[serde(alias = "clipBounds", alias = "clip-bounds")]
     ClipBounds,
-    /// 不透明核可视化。
     #[serde(alias = "opaqueCore", alias = "opaque-core")]
     OpaqueCore,
-    /// 单 Pass 隔离视图。
     #[serde(alias = "passIsolation", alias = "pass-isolation")]
     PassIsolation,
 }
 
 impl RenderDiagnosticModeTarget {
-    /// 转换为 `unbound-gpu` 的 [`DiagnosticViewMode`]。
     #[must_use]
     pub const fn to_gpu_mode(self, pass_index: Option<u32>) -> DiagnosticViewMode {
         match self {
@@ -935,7 +647,6 @@ impl RenderDiagnosticModeTarget {
         }
     }
 
-    /// 转换为稳定协议字符串。
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -949,37 +660,27 @@ impl RenderDiagnosticModeTarget {
     }
 }
 
-/// `render_set_diagnostic_mode` 请求（`POST /render/diagnostic-mode` / MCP `render_set_diagnostic_mode` / `ctl render diag`）。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderSetDiagnosticModeRequest {
-    /// 目标诊断视图模式。
     #[serde(default)]
     pub mode: RenderDiagnosticModeTarget,
-    /// 当 `mode == pass_isolation` 时指定的目标 Pass 序号（默认 `0`）。
     #[serde(default)]
     pub pass_index: Option<u32>,
-    /// 作用面（`live_viewport` 默认，或 `frozen_canvas`）。
     #[serde(default)]
     pub surface: Option<String>,
 }
 
-/// `render_set_diagnostic_mode` 响应。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderSetDiagnosticModeResponse {
-    /// 宿主窗口 ID。
     pub window_id: u64,
-    /// 生效的诊断视图模式。
     pub mode: String,
-    /// 若为 `pass_isolation` 时的 Pass 序号。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pass_index: Option<u32>,
-    /// 生效的作用面（`live_viewport` / `frozen_canvas`）。
     pub surface: String,
 }
 
-/// 对 RGBA8 像素缓冲区计算 `min`/`max`/`mean`/`nonZeroRatio`/`nanInfCount`/`sha256` 统计。
 #[must_use]
 pub fn compute_rgba8_readback_stats(
     width: u32,
@@ -1042,7 +743,6 @@ pub fn compute_rgba8_readback_stats(
     }
 }
 
-/// 对 `D32_SFLOAT` 深度数组计算统计指标与 SHA-256（同时检测 `NaN`/`Inf`）。
 #[must_use]
 pub fn compute_depth_f32_readback_stats(
     width: u32,
@@ -1106,7 +806,6 @@ pub fn compute_depth_f32_readback_stats(
     }
 }
 
-/// 将 RGBA8 图像按比例等比缩放至最大边长 `<= max_dim.clamp(1, 512)`（供 `inline_png` 边界控制）。
 #[must_use]
 pub fn downsample_rgba8_to_max_dim(
     width: u32,
@@ -1149,7 +848,6 @@ pub fn downsample_rgba8_to_max_dim(
     (dst_w, dst_h, out)
 }
 
-/// 零外部依赖的纯 Rust FIPS 180-4 SHA-256 计算器，返回 64 位小写十六进制摘要。
 #[must_use]
 pub fn sha256_hex(data: &[u8]) -> String {
     const K: [u32; 64] = [
@@ -1325,10 +1023,7 @@ mod tests {
 
     #[test]
     fn readback_stats_and_downsample_enforce_bounds() {
-        let rgba = vec![
-            0, 0, 0, 0, // zero pixel
-            255, 128, 0, 255, // non-zero pixel
-        ];
+        let rgba = vec![0, 0, 0, 0, 255, 128, 0, 255];
         let stats = compute_rgba8_readback_stats(2, 1, &rgba);
         assert_eq!(stats.non_zero_ratio, 0.5);
         assert_eq!(stats.nan_inf_count, 0);

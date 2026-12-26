@@ -1,16 +1,3 @@
-//! WinUI 3 规范导航视图（NavigationView）：完整应用级顶层导航壳控件。
-//!
-//! 本模块严格对齐 WinUI 3 `Microsoft.UI.Xaml.Controls.NavigationView` 官方规格与
-//! Rust 编码规范，统一承载五种显示模式（`Auto`、`Left`、`LeftCompact`、`LeftMinimal`、`Top`）、
-//! 多级层级菜单与折叠态祖先选中回退、紧凑/顶部子菜单 Flyout、`Top` 模式自动溢出菜单、
-//! 窗格独立垂直滚动、`AutoSuggestBox` 搜索槽位、`TitleBar` 双向联动、原生 Mica 透出与
-//! `BackdropRequest` 局部毛玻璃 Overlay 浮层、`unbound-anim` 弹簧动效以及键盘树导航与
-//! AccessKit 无障碍语义。
-//!
-//! 设计遵循全库三条契约：
-//! 1. **跨状态图元数量恒定**：在固定描述符与状态快照下，24 种 [`ControlState`] 组合产出完全一致的图元数量。
-//! 2. **颜色全部走语义令牌**：严格使用 [`Token`]，零硬编码色值，圆角遵循 `0 / 4 / 8`（指示条胶囊除外）。
-//! 3. **纯净导航职责**：不持有页面路由历史栈，仅维护导航 UI 状态并输出强类型 [`NavigationViewEvent`]。
 
 use accesskit::Role;
 use rustc_hash::FxHashMap;
@@ -67,145 +54,90 @@ use crate::text_input::{
 use crate::{ControlState, WidgetOutput};
 use unbound_anim::{EnterDelayToken, IconMotionOverride};
 
-/// 展开模式下左侧窗格默认宽度（对齐 WinUI `NavigationView.OpenPaneLength` = 320）。
 pub const NAVIGATION_VIEW_OPEN_PANE_LENGTH: f32 = 320.0;
 
-/// 紧凑模式下左侧图标轨默认宽度（对齐 WinUI `NavigationViewCompactPaneLength` = 48）。
 pub const NAVIGATION_VIEW_COMPACT_PANE_LENGTH: f32 = 48.0;
 
-/// `Auto` 模式下从 `Minimal` 切换为 `Compact` 的窗口宽度阈值（对齐 WinUI 默认 640）。
 pub const NAVIGATION_VIEW_COMPACT_THRESHOLD_WIDTH: f32 = 640.0;
 
-/// `Auto` 模式下从 `Compact` 切换为 `Expanded` 的窗口宽度阈值（对齐 WinUI 默认 1008）。
 pub const NAVIGATION_VIEW_EXPANDED_THRESHOLD_WIDTH: f32 = 1008.0;
 
-/// 左侧导航条目行高（对齐 WinUI `NavigationViewItemOnLeftMinHeight` = 36）。
 pub const NAVIGATION_VIEW_ITEM_HEIGHT: f32 = 36.0;
 
-/// 左侧导航条目垂直外边距（对齐 WinUI `NavigationViewItemButtonMargin` 上下各 2px）。
 pub const NAVIGATION_VIEW_ITEM_MARGIN_Y: f32 = 2.0;
 
-/// 顶部导航栏高度（对齐 WinUI `NavigationViewTopPaneHeight` = 48）。
 pub const NAVIGATION_VIEW_TOP_PANE_HEIGHT: f32 = 48.0;
 
-/// 紧凑/最小模式浮层阴影的水平偏移（参考图左右各溢出 3px，故不偏移）。
 pub const NAVIGATION_VIEW_OVERLAY_SHADOW_OFFSET_X: f32 = 0.0;
 
-/// 紧凑/最小模式浮层阴影的垂直偏移（参考图顶部不外溢、底部溢出 8px）。
 pub const NAVIGATION_VIEW_OVERLAY_SHADOW_OFFSET_Y: f32 = 4.0;
 
-/// 紧凑/最小模式浮层的阴影模糊半径。
 pub const NAVIGATION_VIEW_OVERLAY_SHADOW_BLUR: f32 = 6.0;
 
-/// 页头固定高度（对齐 WinUI `NavigationView` Header 规范 = 52）。
 pub const NAVIGATION_VIEW_HEADER_HEIGHT: f32 = 52.0;
 
-/// 左侧选中指示条宽度（对齐 WinUI `NavigationViewSelectionIndicatorWidth` = 3）。
 pub const NAVIGATION_VIEW_INDICATOR_WIDTH: f32 =
     crate::selection_indicator::SELECTION_INDICATOR_WIDTH;
 
-/// 左侧选中指示条高度（对齐 WinUI `NavigationViewSelectionIndicatorHeight` = 16）。
 pub const NAVIGATION_VIEW_INDICATOR_HEIGHT: f32 =
     crate::selection_indicator::SELECTION_INDICATOR_HEIGHT;
 
-/// 选中指示条胶囊圆角（对齐 WinUI `NavigationViewSelectionIndicatorRadius` = 1.5）。
 pub const NAVIGATION_VIEW_INDICATOR_RADIUS: f32 =
     crate::selection_indicator::SELECTION_INDICATOR_RADIUS;
 
-/// 顶部模式底边水平选中指示条宽度。
 pub const NAVIGATION_VIEW_TOP_INDICATOR_WIDTH: f32 = 16.0;
 
-/// 顶部模式底边水平选中指示条高度。
 pub const NAVIGATION_VIEW_TOP_INDICATOR_HEIGHT: f32 = 3.0;
 
-/// 窗格水平内边距（对齐 WinUI `NavigationViewItemButtonMargin` 左右 4px）。
 pub const NAVIGATION_VIEW_PANE_PADDING: f32 = 4.0;
 
-/// 窗格顶部按钮行（返回键 / 汉堡键）的纵向补偿。
-///
-/// 参考图里这两个按钮的图标中心比「顶边 + 内边距」低 2px：返回键中心 y=39.5、
-/// 汉堡键中心 y=79.5（控件原点 16），故整行统一下移 2px。
 pub const NAVIGATION_VIEW_PANE_HEADER_TOP_INSET: f32 = 2.0;
 
-/// `PaneTitle` 相对汉堡按钮右缘的水平外边距（参考图文字左缘 = 按钮右缘 + 3）。
 pub const NAVIGATION_VIEW_PANE_TITLE_INSET_X: f32 = 3.0;
 
-/// AutoSuggestBox 相对窗格内容区的额外内缩。
-///
-/// 参考图搜索框 x=32..219（窗格内容区 20..231），即左右各再缩 12px；纵向比
-/// 光标基准低 4px。
 pub const NAVIGATION_VIEW_SEARCH_INSET_X: f32 = 12.0;
 
-/// AutoSuggestBox 相对光标基准的纵向偏移。
 pub const NAVIGATION_VIEW_SEARCH_INSET_Y: f32 = 4.0;
 
-/// AutoSuggestBox 之后到首条菜单项的上间距。
-///
-/// 参考图搜索框下缘 135 → 首条菜单行顶 150，故为「32 行高 + 16」。
 pub const NAVIGATION_VIEW_SEARCH_GAP_AFTER: f32 = 16.0;
 
-/// 分组标题行高。
-///
-/// WinUI 的 `NavigationViewItemHeader` 走标准 40px 行高（与菜单项同高），
-/// 此前取 28px 会让整段主菜单上移 12px。
 pub const NAVIGATION_VIEW_SECTION_HEADER_HEIGHT: f32 = 40.0;
 
-/// 分隔线行高。
 pub const NAVIGATION_VIEW_SEPARATOR_HEIGHT: f32 = 9.0;
 
-/// 顶部模式下 Settings 页脚条目的宽度（齿轮 + 文字整块）。
 pub const NAVIGATION_VIEW_TOP_FOOTER_WIDTH: f32 = 98.0;
 
-/// 内容卡片内页头标题的左侧内缩（WinUI 实测标题文字左缘距卡片左缘 58px）。
 pub const NAVIGATION_VIEW_CONTENT_HEADER_INSET_X: f32 = 58.0;
 
-/// 内容卡片内页头标题的顶部内缩（页头 52px 行垂直居中后文字中心落在卡片顶 +66）。
 pub const NAVIGATION_VIEW_CONTENT_HEADER_INSET_Y: f32 = 40.0;
 
-/// 每级层级子项的左侧缩进增量。
-///
-/// 参考图里父项图标左缘 32、子项图标左缘 65（父项 = 控件原点 + 16 + 12），
-/// 故子项相对父项额外缩进 32px；选中强调条也跟着缩到子项自己的按钮左缘（51）。
 pub const NAVIGATION_VIEW_CHILD_INDENT: f32 = 32.0;
 
-/// 内容区容器圆角半径（对齐 Windows 11 `OverlayCornerRadius` = 8）。
 pub const NAVIGATION_VIEW_CONTENT_CORNER_RADIUS: f32 = 8.0;
 
-/// Overlay 浮层与 Flyout 的 Dual-Kawase 局部毛玻璃模糊半径（逻辑像素）。
 pub const NAVIGATION_VIEW_OVERLAY_BLUR: f32 = 24.0;
 
-/// 尾部 `InfoBadge` 胶囊默认宽度。
 pub const NAVIGATION_VIEW_BADGE_WIDTH: f32 = 26.0;
 
-/// 尾部 `InfoBadge` 胶囊默认高度（对齐 WinUI `InfoBadgeMaxHeight` = 16）。
 pub const NAVIGATION_VIEW_BADGE_HEIGHT: f32 = 16.0;
 
-/// 内置 `Settings` 项的保留标识。
 pub const NAVIGATION_VIEW_SETTINGS_ID: u64 = u64::MAX - 1;
 
-/// 内置返回按钮的保留标识。
 pub const NAVIGATION_VIEW_BACK_BUTTON_ID: u64 = u64::MAX - 2;
 
-/// 内置汉堡折叠按钮的保留标识。
 pub const NAVIGATION_VIEW_PANE_TOGGLE_ID: u64 = u64::MAX - 3;
 
-/// 紧凑态搜索图标按钮的保留标识。
 pub const NAVIGATION_VIEW_SEARCH_BUTTON_ID: u64 = u64::MAX - 4;
 
-/// 顶部模式溢出 `...` 按钮的保留标识。
 pub const NAVIGATION_VIEW_OVERFLOW_BUTTON_ID: u64 = u64::MAX - 5;
 
-/// `NavigationView` 主导航栏排序布局的确定性默认持久化键（ADR-0125）。
 pub const DEFAULT_NAVIGATION_VIEW_REORDER_PERSIST_KEY: &str = "nav/main/layout";
 
-/// 用户自定义分组的合成行 ID 起始基址（避开内置保留 ID 与业务项常规 ID）。
 const USER_GROUP_SYNTHETIC_ID_BASE: u64 = u64::MAX - 1_000_000;
 
-/// 右键上下文菜单固定宽度与行高（逻辑像素）。
 const REORDER_CONTEXT_MENU_WIDTH: f32 = 224.0;
 const REORDER_CONTEXT_MENU_ROW_HEIGHT: f32 = 32.0;
 
-/// 为用户自定义分组生成确定性合成 `u64` 行标识。
 #[must_use]
 fn user_group_synthetic_id(group_id: &str) -> u64 {
     if let Some(seq) = parse_user_group_seq(group_id) {
@@ -219,14 +151,10 @@ fn user_group_synthetic_id(group_id: &str) -> u64 {
     USER_GROUP_SYNTHETIC_ID_BASE.wrapping_add(hash & 0x000F_FFFF)
 }
 
-/// `NavigationView` 排序布局的持久化作用域配置（ADR-0118 / ADR-0125）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum NavigationViewReorderPersistence {
-    /// 跨重启持久化（默认 `"nav/main/layout"`，支持前缀与显式覆写）。
     Persistent(PersistKey),
-    /// 会话级保留（重启不落盘，不泄漏进 `PersistedUiStateSnapshot`）。
     Session,
-    /// 瞬态作用域（退出即丢弃，不泄漏进 `PersistedUiStateSnapshot`）。
     Ephemeral,
 }
 
@@ -237,7 +165,6 @@ impl Default for NavigationViewReorderPersistence {
 }
 
 impl NavigationViewReorderPersistence {
-    /// 若当前策略属于持久化作用域，返回其稳定语义键。
     #[must_use]
     pub fn persist_key(&self) -> Option<&PersistKey> {
         match self {
@@ -246,110 +173,73 @@ impl NavigationViewReorderPersistence {
         }
     }
 
-    /// 判断当前策略是否启用跨重启持久化。
     #[must_use]
     pub const fn is_persistent(&self) -> bool {
         matches!(self, Self::Persistent(_))
     }
 }
 
-/// 排序操作所属导航分区（主菜单与底栏严格隔离，禁止跨区混排）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum NavigationViewReorderZone {
-    /// 主导航菜单区。
     Main,
-    /// 底部页脚区（不含锁定的内置 `Settings` 固定项）。
     Footer,
 }
 
-/// `NavigationView` 右键排序上下文菜单瞬态状态。
 #[derive(Clone, Debug, PartialEq)]
 pub struct NavigationViewContextMenuState {
-    /// 菜单锚点坐标（指针右键位置）。
     pub anchor: Vec2,
-    /// 命中的目标节点稳定键（空白区为 `None`）。
     pub target_id: Option<String>,
-    /// 目标节点语义类型。
     pub target_kind: ReorderMenuTargetKind,
-    /// 命中的导航分区。
     pub zone: NavigationViewReorderZone,
-    /// 构建好的上下文敏感菜单项列表（ADR-0078 单色图标 + 本地化文案）。
     pub entries: Vec<ReorderMenuEntry>,
-    /// 当前指针悬停的菜单项下标。
     pub hovered_index: Option<usize>,
 }
 
-/// `NavigationView` 用户分组零模态内联重命名状态（复用 `TextEditState` / `reduce_text_input`）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct NavigationViewInlineRenameState {
-    /// 正在重命名的用户分组稳定键。
     pub group_id: String,
-    /// 进入重命名前的旧标题（`Esc` 取消时恢复；新建分组则保留默认名）。
     pub original_title: String,
-    /// 是否由“新建分组”自动拉起的内联编辑。
     pub is_newly_created: bool,
-    /// 文本编辑核心状态（UTF-8 光标、全选、删除与输入法组合态）。
     pub edit: TextEditState,
 }
 
-/// 导航视图的期望窗格显示模式（对齐 WinUI `NavigationViewPaneDisplayMode`）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum NavigationViewPaneDisplayMode {
-    /// 按窗口宽度在 `Minimal` / `Compact` / `Expanded` 间自动切换。
     #[default]
     Auto,
-    /// 窗格常驻左侧，可折叠为紧凑图标轨。
     Left,
-    /// 窗格默认仅显示 48px 图标轨，打开时以 Overlay 浮层覆盖内容区。
     LeftCompact,
-    /// 仅显示菜单按钮，打开时以 Overlay 浮层覆盖内容区。
     LeftMinimal,
-    /// 窗格位于内容区上方，水平排布并支持自动溢出菜单。
     Top,
 }
 
-/// 导航视图当前实际生效的显示模式（对齐 WinUI `NavigationViewDisplayMode`）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum NavigationViewDisplayMode {
-    /// 极简模式：仅显示菜单按钮。
     Minimal,
-    /// 紧凑模式：显示左侧 48px 图标轨。
     Compact,
-    /// 展开模式：窗格完全展开（含 `Left` 与 `Top`）。
     #[default]
     Expanded,
 }
 
-/// 返回按钮可见性策略（对齐 WinUI `NavigationViewBackButtonVisible`）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum NavigationViewBackButtonVisible {
-    /// 隐藏且不保留布局空间。
     Collapsed,
-    /// 始终显示。
     Visible,
-    /// 跟随模式自动决定（桌面默认显示）。
     #[default]
     Auto,
 }
 
-/// 顶部模式溢出按钮标签策略（对齐 WinUI `NavigationViewOverflowLabelMode`）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum NavigationViewOverflowLabelMode {
-    /// 显示 `More` 文案与图标。
     #[default]
     MoreLabel,
-    /// 仅显示 `...` 省略号图标。
     NoLabel,
 }
 
-/// 导航项图标来源：支持内置 Fluent 图标、Segoe Fluent Icons 字形或统一 [`WidgetIcon`]。
 #[derive(Clone, Debug, PartialEq)]
 pub enum NavigationViewIcon {
-    /// 引擎内置 Fluent 图标。
     Shell(FluentIcon),
-    /// 字体图标字形字符串（如 Segoe Fluent Icons 的 `"\u{E80F}"`）。
     Glyph(String),
-    /// 统一控件图标槽位（支持全彩 `FluentColorIcon`、双色 `DuotonePreset`、SVG、位图等）。
     Widget(WidgetIcon),
 }
 
@@ -383,37 +273,23 @@ impl From<DuotonePreset> for NavigationViewIcon {
     }
 }
 
-/// 单个导航条目（对齐 WinUI `NavigationViewItem`）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct NavigationViewItem {
-    /// 稳定条目标识。
     pub id: u64,
-    /// 显示文本。
     pub content: String,
-    /// 可选前置图标。
     pub icon: Option<NavigationViewIcon>,
-    /// 可选尾部 `InfoBadge` 文本。
     pub info_badge: Option<String>,
-    /// 嵌套子项（支持多级层级菜单）。
     pub children: Vec<NavigationViewMenuItem>,
-    /// 点击时是否允许成为选中项（纯目录分组父项可设为 `false`）。
     pub selects_on_invoked: bool,
-    /// 是否可交互。
     pub is_enabled: bool,
-    /// 可选工具提示文本。
     pub tooltip: Option<String>,
-    /// 可选托管工具提示快捷键展示规格（由托管 ToolTip 消费，不影响导航项 24 态图元）。
     pub tooltip_shortcut: Option<ShortcutDisplaySpec>,
-    /// 可选关联命令标识（供托管 ToolTip 运行时动态解析快捷键）。
     pub shortcut_command: Option<CommandId>,
-    /// 可选排序持久化稳定键（未显式设置时确定性回退为 `"item:{id}"`）。
     pub persist_id: Option<String>,
-    /// 图标交互微动效覆写模式（默认 [`IconMotionOverride::Default`]）。
     pub icon_motion: IconMotionOverride,
 }
 
 impl NavigationViewItem {
-    /// 创建一个可选择的导航项。
     #[must_use]
     pub fn new(id: u64, content: impl Into<String>) -> Self {
         Self {
@@ -432,103 +308,88 @@ impl NavigationViewItem {
         }
     }
 
-    /// 设置显式排序持久化稳定键（零破坏可选链式构造器）。
     #[must_use]
     pub fn with_id(mut self, id: impl Into<String>) -> Self {
         self.persist_id = Some(id.into());
         self
     }
 
-    /// 返回该导航项用于排序覆盖层的确定性稳定键。
     #[must_use]
     pub fn reorder_key(&self) -> String {
         derive_item_key(self.persist_id.as_deref(), &self.id.to_string())
     }
 
-    /// 设置前置图标。
     #[must_use]
     pub fn with_icon(mut self, icon: impl Into<NavigationViewIcon>) -> Self {
         self.icon = Some(icon.into());
         self
     }
 
-    /// 覆写导航项前置图标的交互微动效模式（默认 [`IconMotionOverride::Default`]）。
     #[must_use]
     pub const fn with_icon_motion(mut self, icon_motion: IconMotionOverride) -> Self {
         self.icon_motion = icon_motion;
         self
     }
 
-    /// 设置 Segoe Fluent Icons 字形图标。
     #[must_use]
     pub fn with_glyph(mut self, glyph: impl Into<String>) -> Self {
         self.icon = Some(NavigationViewIcon::Glyph(glyph.into()));
         self
     }
 
-    /// 附加尾部 `InfoBadge` 文本。
     #[must_use]
     pub fn with_info_badge(mut self, badge: impl Into<String>) -> Self {
         self.info_badge = Some(badge.into());
         self
     }
 
-    /// 追加嵌套子项。
     #[must_use]
     pub fn with_children(mut self, children: Vec<NavigationViewMenuItem>) -> Self {
         self.children = children;
         self
     }
 
-    /// 设置点击时是否自动选中。
     #[must_use]
     pub const fn selects_on_invoked(mut self, selects: bool) -> Self {
         self.selects_on_invoked = selects;
         self
     }
 
-    /// 设置启用状态。
     #[must_use]
     pub const fn enabled(mut self, enabled: bool) -> Self {
         self.is_enabled = enabled;
         self
     }
 
-    /// 设置工具提示文本。
     #[must_use]
     pub fn with_tooltip(mut self, tooltip: impl Into<String>) -> Self {
         self.tooltip = Some(tooltip.into());
         self
     }
 
-    /// 为托管工具提示声明一等快捷键展示规格（空规格自动退化为 `None`）。
     #[must_use]
     pub fn with_tooltip_shortcut(mut self, shortcut: ShortcutDisplaySpec) -> Self {
         self.tooltip_shortcut = (!shortcut.is_empty()).then_some(shortcut);
         self
     }
 
-    /// 为托管工具提示声明可选快捷键展示规格。
     #[must_use]
     pub fn with_tooltip_shortcut_opt(mut self, shortcut: Option<ShortcutDisplaySpec>) -> Self {
         self.tooltip_shortcut = shortcut.filter(|spec| !spec.is_empty());
         self
     }
 
-    /// 通过安全字符串解析器为托管工具提示声明快捷键（空串或无效语法静默忽略）。
     #[must_use]
     pub fn with_tooltip_shortcut_str(self, raw: &str) -> Self {
         self.with_tooltip_shortcut_opt(parse_shortcut_str(raw).ok())
     }
 
-    /// 绑定关联命令标识，供托管工具提示运行时动态求值当前快捷键。
     #[must_use]
     pub fn with_shortcut_command(mut self, command_id: impl Into<CommandId>) -> Self {
         self.shortcut_command = Some(command_id.into());
         self
     }
 
-    /// 解析当前生效的托管工具提示快捷键（优先从 `CommandRegistry` 动态求值，否则回退静态声明）。
     #[must_use]
     pub fn resolved_tooltip_shortcut(
         &self,
@@ -543,24 +404,19 @@ impl NavigationViewItem {
             .filter(|spec| !spec.is_empty())
     }
 
-    /// 是否拥有可展开的子菜单项。
     #[must_use]
     pub fn has_children(&self) -> bool {
         !self.children.is_empty()
     }
 }
 
-/// 分组标题项（对齐 WinUI `NavigationViewItemHeader`）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NavigationViewItemHeader {
-    /// 分组标题文本。
     pub content: String,
-    /// 可选排序持久化稳定键（未提供时按标题内容确定性派生并自动消歧）。
     pub persist_id: Option<String>,
 }
 
 impl NavigationViewItemHeader {
-    /// 创建分组标题。
     #[must_use]
     pub fn new(content: impl Into<String>) -> Self {
         Self {
@@ -569,7 +425,6 @@ impl NavigationViewItemHeader {
         }
     }
 
-    /// 设置显式排序持久化稳定键（零破坏可选链式构造器）。
     #[must_use]
     pub fn with_id(mut self, id: impl Into<String>) -> Self {
         self.persist_id = Some(id.into());
@@ -577,12 +432,9 @@ impl NavigationViewItemHeader {
     }
 }
 
-/// 分隔线项（对齐 WinUI `NavigationViewItemSeparator`）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct NavigationViewItemSeparator {
-    /// 不透明度；设为 `0.0` 时渲染为纯留白分隔。
     pub opacity: f32,
-    /// 可选排序持久化稳定键（未提供时按声明序号确定性派生）。
     pub persist_id: Option<String>,
 }
 
@@ -596,7 +448,6 @@ impl Default for NavigationViewItemSeparator {
 }
 
 impl NavigationViewItemSeparator {
-    /// 设置显式排序持久化稳定键（零破坏可选链式构造器）。
     #[must_use]
     pub fn with_id(mut self, id: impl Into<String>) -> Self {
         self.persist_id = Some(id.into());
@@ -604,127 +455,85 @@ impl NavigationViewItemSeparator {
     }
 }
 
-/// 导航菜单项联合体（对齐 `NavigationView.MenuItems` 的三种标准元素）。
 #[derive(Clone, Debug, PartialEq)]
 #[expect(clippy::large_enum_variant)]
 pub enum NavigationViewMenuItem {
-    /// 可交互导航项。
     Item(NavigationViewItem),
-    /// 分组标题。
     Header(NavigationViewItemHeader),
-    /// 分隔线。
     Separator(NavigationViewItemSeparator),
 }
 
 impl NavigationViewMenuItem {
-    /// 快捷包装导航项。
     #[must_use]
     pub const fn item(item: NavigationViewItem) -> Self {
         Self::Item(item)
     }
 
-    /// 快捷创建分组标题。
     #[must_use]
     pub fn header(content: impl Into<String>) -> Self {
         Self::Header(NavigationViewItemHeader::new(content))
     }
 
-    /// 快捷创建默认分隔线。
     #[must_use]
     pub fn separator() -> Self {
         Self::Separator(NavigationViewItemSeparator::default())
     }
 }
 
-/// 导航视图强类型事件队列项（对齐 WinUI `NavigationView` 全部核心事件）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NavigationViewEvent {
-    /// 用户激活了一个导航项（即使已选中也会触发）。
     ItemInvoked {
-        /// 被激活的条目标识。
         item_id: u64,
-        /// 被激活的是否为内置 `Settings` 项。
         is_settings_invoked: bool,
     },
-    /// 当前选中项发生变更。
     SelectionChanged {
-        /// 新选中条目标识。
         selected_item_id: Option<u64>,
-        /// 新选中的是否为内置 `Settings` 项。
         is_settings_selected: bool,
     },
-    /// 用户点击返回按钮且当前无浮层可关闭时触发。
     BackRequested,
-    /// 窗格即将打开。
     PaneOpening,
-    /// 窗格即将关闭。
     PaneClosing,
-    /// 实际生效的显示模式发生变化。
     DisplayModeChanged {
-        /// 新生效的显示模式。
         display_mode: NavigationViewDisplayMode,
     },
-    /// 带子项的父节点展开。
     Expanding {
-        /// 展开的父节点标识。
         item_id: u64,
     },
-    /// 带子项的父节点折叠。
     Collapsed {
-        /// 折叠的父节点标识。
         item_id: u64,
     },
-    /// 用户点击紧凑态搜索按钮或在搜索框提交查询。
     SearchRequested {
-        /// 当前搜索文本。
         query: String,
     },
 }
 
-/// 与 `TitleBarDesc` 双向联动时对外暴露的同步快照。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct NavigationViewTitleBarSync {
-    /// 标题栏是否应显示窗格折叠按钮（`Top` 模式下自动为 `false`）。
     pub is_pane_toggle_button_visible: bool,
-    /// 当前窗格是否处于打开态。
     pub is_pane_open: bool,
-    /// 标题栏是否应显示返回按钮。
     pub is_back_button_visible: bool,
-    /// 返回按钮是否可点击。
     pub is_back_enabled: bool,
 }
 
-/// 排版后的单行类型。
 #[derive(Clone, Debug, PartialEq)]
 pub enum NavigationViewRowKind {
-    /// 分组标题。
     Header { content: String },
-    /// 分隔线。
     Separator { opacity: f32 },
-    /// 主列表或层级子项。
     Item {
         item: NavigationViewItem,
         depth: usize,
         is_expanded: bool,
     },
-    /// 吸底页脚项。
     FooterItem { item: NavigationViewItem },
-    /// 内置 `Settings` 项。
     Settings,
 }
 
-/// 已完成几何排版的单行记录。
 #[derive(Clone, Debug, PartialEq)]
 pub struct NavigationViewRow {
-    /// 行的类型与元数据。
     pub kind: NavigationViewRowKind,
-    /// 该行在视口中的矩形。
     pub rect: Rect,
-    /// 排序覆盖层稳定键（内置 `Settings` 固定项为 `None`）。
     pub reorder_key: Option<String>,
-    /// 该行是否为用户自定义分组。
     pub is_user_group: bool,
-    /// 该行是否为用户自定义分隔线。
     pub is_user_separator: bool,
 }
 
@@ -759,7 +568,6 @@ impl NavigationViewRow {
 }
 
 impl NavigationViewRow {
-    /// 若该行对应可交互条目，返回其稳定标识。
     #[must_use]
     pub fn item_id(&self) -> Option<u64> {
         match &self.kind {
@@ -770,7 +578,6 @@ impl NavigationViewRow {
         }
     }
 
-    /// 该行是否可点击交互。
     #[must_use]
     pub fn is_enabled(&self) -> bool {
         match &self.kind {
@@ -782,55 +589,32 @@ impl NavigationViewRow {
     }
 }
 
-/// `NavigationView` 整壳布局求解结果。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NavigationViewLayout {
-    /// 当前生效的显示模式。
     pub display_mode: NavigationViewDisplayMode,
-    /// 当前是否处于顶部水平模式。
     pub is_top: bool,
-    /// 当前展开的窗格是否为覆盖式 Overlay 浮层。
     pub is_overlay: bool,
-    /// 窗格占用的布局矩形（常驻或折叠轨）。
     pub pane_rect: Rect,
-    /// 当 `is_overlay` 且窗格打开时，覆盖浮层的完整矩形。
     pub overlay_rect: Option<Rect>,
-    /// 顶部页头（`Header`）矩形。
     pub header_rect: Option<Rect>,
-    /// 右侧/下方主内容区外壳矩形（圆角卡片层）。
     pub content_rect: Rect,
-    /// 扣除推荐内边距（`Minimal` 12px，其余 24px）后的内容区内部矩形。
     pub content_inner_rect: Rect,
-    /// 内置返回按钮矩形。
     pub back_button_rect: Option<Rect>,
-    /// 内置汉堡折叠按钮矩形。
     pub pane_toggle_rect: Option<Rect>,
-    /// 内置 `AutoSuggestBox` 搜索框（或紧凑态搜索按钮）矩形。
     pub search_rect: Option<Rect>,
-    /// 主菜单列表的可滚动视口矩形。
     pub menu_viewport_rect: Rect,
-    /// 底部页脚固定区矩形。
     pub footer_rect: Rect,
-    /// 顶部模式溢出 `...` 按钮矩形。
     pub overflow_button_rect: Option<Rect>,
-    /// 顶部模式溢出下拉菜单矩形。
     pub overflow_popup_rect: Option<Rect>,
-    /// `LeftCompact` / `Top` 子菜单 Flyout 矩形。
     pub flyout_rect: Option<Rect>,
-    /// 主菜单与页脚的可见排版行。
     pub rows: Vec<NavigationViewRow>,
-    /// 顶部模式被收纳进溢出菜单的行。
     pub overflow_rows: Vec<NavigationViewRow>,
-    /// 当前打开的子菜单 Flyout 内的行。
     pub flyout_rows: Vec<NavigationViewRow>,
-    /// 主菜单内容总高度（用于计算 `scroll_max`）。
     pub menu_content_height: f32,
-    /// 窗格展开动画进度（`0.0` = 紧凑态，`1.0` = 完全展开或 `Top` 模式）。
     pub pane_expand_progress: f32,
 }
 
 impl NavigationViewLayout {
-    /// 返回避让顶部页头（`header_rect`）后的内容体可用矩形。
     #[must_use]
     pub fn content_body_rect(&self) -> Rect {
         let inner = self.content_inner_rect;
@@ -843,96 +627,55 @@ impl NavigationViewLayout {
     }
 }
 
-/// `NavigationView` 发射输出（包含标准图元/语义与局部毛玻璃请求）。
 #[derive(Clone, Debug, Default)]
 pub struct NavigationViewOutput {
-    /// 标准控件图元、载荷、命中区与 AccessKit 语义输出。
     pub output: WidgetOutput,
-    /// 当 Overlay 浮层、子菜单 Flyout 或顶部溢出菜单打开时发出的局部毛玻璃请求。
     pub backdrop: Option<BackdropRequest>,
-    /// 本帧求解出的完整布局几何。
     pub layout: NavigationViewLayout,
 }
 
-/// `NavigationView` 的持久化交互与动效状态（DOD 状态机）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct NavigationViewState {
-    /// 当前实际生效的显示模式。
     pub display_mode: NavigationViewDisplayMode,
-    /// 窗格当前是否打开。
     pub is_pane_open: bool,
-    /// 当前选中条目标识（含 `NAVIGATION_VIEW_SETTINGS_ID`）。
     pub selected_item_id: Option<u64>,
-    /// 当前悬停条目标识。
     pub hovered_item_id: Option<u64>,
-    /// 当前键盘焦点所在条目标识。
     pub focused_item_id: Option<u64>,
-    /// 已展开的层级父项标识列表。
     pub expanded_item_ids: Vec<u64>,
-    /// `LeftCompact` / `Top` 模式下当前打开子菜单 Flyout 的父项标识。
     pub open_flyout_parent_id: Option<u64>,
-    /// `Top` 模式下溢出下拉菜单是否打开。
     pub overflow_menu_open: bool,
-    /// `Top` 模式溢出下拉菜单纵向滚动偏移（逻辑像素）。
     pub overflow_scroll_y: f32,
-    /// 子菜单 Flyout 纵向滚动偏移（逻辑像素）。
     pub flyout_scroll_y: f32,
-    /// 主菜单区独立垂直滚动偏移（逻辑像素）。
     pub scroll_offset: f32,
-    /// 主菜单区最大滚动偏移（由布局回写）。
     pub scroll_max: f32,
-    /// 指针当前是否悬停在 Left 窗格（含 Overlay 浮层）区域内。
     pub pane_hovered: bool,
-    /// 指针当前是否悬停在 Left 窗格菜单区滚动条热区（轨道或滑块）上。
     pub scrollbar_hovered: bool,
-    /// Left 窗格菜单区滚动条滑块拖拽起始状态 `(start_pointer_y, start_scroll_offset)`。
     pub scrollbar_drag: Option<(f32, f32)>,
-    /// 近期滚轮滚动后在紧凑折叠态按需保持滚动条可见的剩余时长（秒）。
     pub scrollbar_recent_scroll_timer: f32,
-    /// 内嵌 `AutoSuggestBox` 搜索框状态（持有 `TextEditState`、IME 组合区间与查询缓存）。
     pub search_box: SearchBoxState,
-    /// 搜索框是否请求聚焦（例如紧凑态点击搜索图标后自动展开并聚焦）。
     pub search_focused: bool,
-    /// 是否启用弹簧动效（无头测试与 Parity 可关闭或调用 `snap_animations`）。
     pub animations_enabled: bool,
-    /// 全局动效治理策略（控制减弱动效瞬切与全局速率倍率）。
     pub motion_policy: MotionPolicy,
-    /// 窗格宽度弹簧。
     pub pane_width_spring: Spring,
-    /// 选中指示条主轴起点弹簧。
     pub indicator_pos_spring: Spring,
-    /// 选中指示条主轴长度弹簧（滑动时短暂伸长再回弹）。
     pub indicator_len_spring: Spring,
-    /// Overlay 浮层展开进度弹簧（`0.0..=1.0`）。
     pub overlay_progress_spring: Spring,
-    /// 待应用层消费的强类型事件队列。
     pub events: Vec<NavigationViewEvent>,
-    /// 主导航区用户排序与自定义分组/分隔线覆盖层（未定制时为 `None`）。
     pub reorder_overlay: Option<ReorderLayoutOverlay>,
-    /// 底部页脚区用户排序覆盖层（仅底栏内部互换，不与主区混排；未定制时为 `None`）。
     pub footer_reorder_overlay: Option<LinearOrderOverlay>,
-    /// 瞬态指针拖拽会话状态机（Preview 与 Commit 严格隔离）。
     pub drag_session: ReorderDragSession,
-    /// 当前拖拽会话所属分区。
     #[doc(hidden)]
     pub drag_zone: Option<NavigationViewReorderZone>,
-    /// 延迟激活的候选点击条目标识（位移 `< 4dp` 时在 `pointer_up` 触发）。
     #[doc(hidden)]
     pub pending_click_item_id: Option<u64>,
-    /// 延迟激活的候选点击用户分组稳定键。
     #[doc(hidden)]
     pub pending_click_group_id: Option<String>,
-    /// 拖拽指针进入首尾 `24dp` 热点区时的边缘自动滚动速率（dp/s）。
     #[doc(hidden)]
     pub drag_auto_scroll_velocity: f32,
-    /// 当前打开的右键排序上下文菜单状态。
     pub context_menu: Option<NavigationViewContextMenuState>,
-    /// 当前活跃的用户分组零模态内联重命名状态。
     pub inline_rename: Option<NavigationViewInlineRenameState>,
-    /// 持久化排序脏标（仅 `Persistent` 作用域实际 Commit/Reset 时置 `true`）。
     #[doc(hidden)]
     pub reorder_dirty: bool,
-    /// 持久化排序提交版本号（Preview、水合与 `Esc` 取消绝不递增）。
     #[doc(hidden)]
     pub reorder_revision: u64,
 }
@@ -984,7 +727,6 @@ impl Default for NavigationViewState {
 }
 
 impl NavigationViewState {
-    /// 按给定描述符初始化状态并立即收敛弹簧到终态。
     #[must_use]
     pub fn from_desc(desc: &NavigationViewDesc) -> Self {
         let mut state = Self {
@@ -999,7 +741,6 @@ impl NavigationViewState {
         state
     }
 
-    /// 启用或关闭动效（关闭时自动将所有弹簧吸附到目标值）。
     pub fn set_animations_enabled(&mut self, enabled: bool, desc: &NavigationViewDesc) {
         self.animations_enabled = enabled;
         if !enabled {
@@ -1007,7 +748,6 @@ impl NavigationViewState {
         }
     }
 
-    /// 计算当前选中项指示条在布局中的目标主轴中心坐标与目标长度。
     fn selected_indicator_target(&self, desc: &NavigationViewDesc) -> Option<(f32, f32)> {
         let layout = desc.compute_layout(self);
         let effective_selected = self.effective_selected_id(desc)?;
@@ -1030,7 +770,6 @@ impl NavigationViewState {
         }
     }
 
-    /// 立即将全部动效弹簧收敛到终态（供无头测试与双端 Parity 零抖动快照使用）。
     pub fn snap_animations(&mut self, desc: &NavigationViewDesc) {
         let target_w = self.target_pane_width(desc);
         self.pane_width_spring.snap_to(target_w);
@@ -1051,13 +790,11 @@ impl NavigationViewState {
         }
     }
 
-    /// 返回当前生效的全局 [`MotionPolicy`]。
     #[must_use]
     pub const fn motion_policy(&self) -> MotionPolicy {
         self.motion_policy
     }
 
-    /// 设置全局 [`MotionPolicy`]；当 `Movement` 分类需瞬切时立即吸附所有弹簧至终态。
     pub fn set_motion_policy(&mut self, policy: MotionPolicy, desc: &NavigationViewDesc) {
         self.motion_policy = policy;
         if self
@@ -1068,7 +805,6 @@ impl NavigationViewState {
         }
     }
 
-    /// 返回当前是否仍有弹簧动画或滚动条保持计时器处于活跃状态。
     #[must_use]
     pub fn is_animating(&self) -> bool {
         let springs_moving = !self.pane_width_spring.is_settled()
@@ -1084,15 +820,10 @@ impl NavigationViewState {
         springs_moving || timer_active || drag_auto_scroll
     }
 
-    /// 推进所有弹簧动效 `dt` 秒（遵循内部 [`MotionPolicy`]）；若仍有动效在运行返回 `true`。
     pub fn tick(&mut self, dt: f32, desc: &NavigationViewDesc) -> bool {
         self.tick_with_policy(dt, desc, self.motion_policy)
     }
 
-    /// 在显式传入的 [`MotionPolicy`] 约束下推进所有弹簧动效 `dt` 秒；若仍有动效在运行返回 `true`。
-    ///
-    /// 当 `policy.reduced_motion == true` 或 `animations_enabled == false` 时单步瞬切所有弹簧至终态；
-    /// 否则按 `policy.speed_scale` 等比缩放弹簧步进时长，收敛后返回 `false`。
     pub fn tick_with_policy(
         &mut self,
         dt: f32,
@@ -1127,7 +858,6 @@ impl NavigationViewState {
         self.overlay_progress_spring
             .set_target(if self.is_overlay_open(desc) { 1.0 } else { 0.0 });
         if let Some((target_pos, target_len)) = self.selected_indicator_target(desc) {
-            // 首次同步时直接定位到初始选中项，避免指示条从 y=0 飞入。
             if self.indicator_pos_spring.value == 0.0
                 && self.indicator_pos_spring.target == 0.0
                 && self.indicator_pos_spring.velocity == 0.0
@@ -1163,17 +893,14 @@ impl NavigationViewState {
         a || b || c || d || timer_active || drag_scrolled
     }
 
-    /// 取出并清空待处理事件队列。
     pub fn drain_events(&mut self) -> Vec<NavigationViewEvent> {
         core::mem::take(&mut self.events)
     }
 
-    /// 根据窗口宽度与 `PaneDisplayMode` 同步实际生效的 [`NavigationViewDisplayMode`]。
     pub fn sync_viewport(&mut self, desc: &NavigationViewDesc, viewport_width: f32) {
         let resolved = desc.resolve_display_mode(viewport_width);
         if resolved != self.display_mode {
             self.display_mode = resolved;
-            // `Auto` 降级为 Compact 或 Minimal 时自动收起覆盖浮层，升至 Expanded 时自动展开。
             if desc.pane_display_mode == NavigationViewPaneDisplayMode::Auto {
                 self.is_pane_open = resolved == NavigationViewDisplayMode::Expanded;
             }
@@ -1194,12 +921,10 @@ impl NavigationViewState {
         }
     }
 
-    /// 切换窗格展开/收起状态。
     pub fn toggle_pane(&mut self, desc: &NavigationViewDesc) {
         self.set_pane_open(!self.is_pane_open, desc);
     }
 
-    /// 显式设置窗格开关状态并触发 `PaneOpening` / `PaneClosing`。
     pub fn set_pane_open(&mut self, open: bool, desc: &NavigationViewDesc) {
         if self.is_pane_open == open {
             return;
@@ -1225,7 +950,6 @@ impl NavigationViewState {
         }
     }
 
-    /// 响应返回按钮请求：若当前存在 Overlay 浮层、子菜单 Flyout 或溢出菜单则优先关闭浮层，否则发出 `BackRequested`。
     pub fn request_back(&mut self, desc: &NavigationViewDesc) -> bool {
         if self.open_flyout_parent_id.is_some() {
             self.open_flyout_parent_id = None;
@@ -1246,25 +970,21 @@ impl NavigationViewState {
         false
     }
 
-    /// 返回内置 `AutoSuggestBox` 当前查询文本。
     #[must_use]
     pub fn search_query(&self) -> &str {
         self.search_box.query()
     }
 
-    /// 设置内置 `AutoSuggestBox` 查询文本并失效查询缓存。
     pub fn set_search_query(&mut self, query: impl Into<String>) {
         self.search_box.edit = TextEditState::with_text(query);
         self.search_box.cache.invalidate();
     }
 
-    /// 判断内置 `AutoSuggestBox` 是否处于输入法组合态。
     #[must_use]
     pub const fn is_search_composing(&self) -> bool {
         self.search_box.is_composing()
     }
 
-    /// 归约内置 `AutoSuggestBox` 文本/IME 输入事件，并在文本变更时推送 [`NavigationViewEvent::SearchRequested`]。
     pub fn reduce_search_text(&mut self, event: TextInputEvent) -> TextInputOutcome {
         let outcome = reduce_text_input(
             &TextInputDesc::new(Rect::ZERO),
@@ -1280,13 +1000,11 @@ impl NavigationViewState {
         outcome
     }
 
-    /// 使用默认 [`SearchConfig`] 的 [`SearchMatcher`] 检索全部主菜单与页脚菜单项（支持中文/全拼/双拼）。
     #[must_use]
     pub fn search_menu_items(&self, desc: &NavigationViewDesc) -> Vec<(u64, SearchOutcome)> {
         self.search_menu_items_with_config(desc, SearchConfig::new())
     }
 
-    /// 使用指定 [`SearchConfig`] 的 [`SearchMatcher`] 检索全部主菜单与页脚菜单项。
     #[must_use]
     pub fn search_menu_items_with_config(
         &self,
@@ -1320,7 +1038,6 @@ impl NavigationViewState {
         hits
     }
 
-    /// 触发点击某个导航项（含层级展开、Compact/Top Flyout、选中与事件发射）。
     pub fn invoke_item(&mut self, desc: &NavigationViewDesc, item_id: u64) -> bool {
         if item_id == NAVIGATION_VIEW_BACK_BUTTON_ID {
             return self.request_back(desc);
@@ -1394,13 +1111,11 @@ impl NavigationViewState {
         true
     }
 
-    /// 编程式更新选中项（不触发 `ItemInvoked`，仅在变化时触发 `SelectionChanged`）。
     pub fn select_item(&mut self, item_id: Option<u64>, is_settings: bool) {
         if self.selected_item_id == item_id {
             return;
         }
         self.selected_item_id = item_id;
-        // 触发选中指示条连接滑动弹性伸长（减弱动效或禁用 Movement 时不注入初速度）。
         if self.animations_enabled
             && !self
                 .motion_policy
@@ -1414,7 +1129,6 @@ impl NavigationViewState {
         });
     }
 
-    /// 切换层级父项展开/折叠状态。
     pub fn toggle_item_expanded(&mut self, item_id: u64) {
         if let Some(pos) = self.expanded_item_ids.iter().position(|&id| id == item_id) {
             self.expanded_item_ids.remove(pos);
@@ -1425,23 +1139,18 @@ impl NavigationViewState {
         }
     }
 
-    /// 判断父项是否处于展开状态。
     #[must_use]
     pub fn is_item_expanded(&self, item_id: u64) -> bool {
         self.expanded_item_ids.contains(&item_id)
     }
 
-    /// 计算当前应绘制选中指示条的「有效可见项 ID」：
-    /// 若真实选中项位于已折叠的祖先分支内，自动回退到其第一个可见祖先。
     #[must_use]
     pub fn effective_selected_id(&self, desc: &NavigationViewDesc) -> Option<u64> {
         let selected = self.selected_item_id?;
-        // 当内置 Settings 项可见时直接选中内置项；若宿主关闭内置项并在 footer_menu_items 中自建同 ID 项，则向下穿透匹配页脚条目。
         if selected == NAVIGATION_VIEW_SETTINGS_ID && desc.is_settings_visible {
             return Some(selected);
         }
         if let Some(chain) = desc.ancestor_chain(selected) {
-            // 若真实选中项归属于已折叠的用户自定义分组，指示条回退至最外层已折叠用户分组。
             if let Some(overlay) = self.reorder_overlay.as_ref()
                 && let Some(top_item_id) = chain.first().copied()
                 && let Some(top_item) = desc.find_item(top_item_id)
@@ -1453,7 +1162,6 @@ impl NavigationViewState {
                     return Some(user_group_synthetic_id(collapsed_gid));
                 }
             }
-            // 自顶向下找到第一个被折叠的祖先；若全部祖先都已展开则返回真实选中项。
             for &ancestor in &chain[..chain.len().saturating_sub(1)] {
                 if !self.is_item_expanded(ancestor) {
                     return Some(ancestor);
@@ -1461,7 +1169,6 @@ impl NavigationViewState {
             }
             return Some(selected);
         }
-        // 检查页脚菜单项。
         if desc
             .footer_menu_items
             .iter()
@@ -1472,7 +1179,6 @@ impl NavigationViewState {
         None
     }
 
-    /// 滚动主菜单列表。
     pub fn scroll_by(&mut self, delta_y: f32) -> bool {
         let next = (self.scroll_offset + delta_y).clamp(0.0, self.scroll_max.max(0.0));
         if (next - self.scroll_offset).abs() > f32::EPSILON {
@@ -1484,7 +1190,6 @@ impl NavigationViewState {
         }
     }
 
-    /// 滚动顶部溢出下拉菜单（仅在溢出菜单打开且存在溢出项时生效）。
     pub fn scroll_overflow_by(&mut self, layout: &NavigationViewLayout, delta_y: f32) -> bool {
         if !self.overflow_menu_open || !delta_y.is_finite() {
             return false;
@@ -1509,7 +1214,6 @@ impl NavigationViewState {
         }
     }
 
-    /// 滚动子菜单 Flyout（仅在子菜单 Flyout 打开时生效）。
     pub fn scroll_flyout_by(&mut self, layout: &NavigationViewLayout, delta_y: f32) -> bool {
         if self.open_flyout_parent_id.is_none() || !delta_y.is_finite() {
             return false;
@@ -1534,7 +1238,6 @@ impl NavigationViewState {
         }
     }
 
-    /// 分发滚轮事件：优先路由至已打开的子菜单 Flyout 或顶部溢出菜单，否则滚动主菜单列表。
     pub fn handle_wheel(&mut self, layout: &NavigationViewLayout, delta_y: f32) -> bool {
         if self.open_flyout_parent_id.is_some() && layout.flyout_rect.is_some() {
             return self.scroll_flyout_by(layout, delta_y);
@@ -1545,7 +1248,6 @@ impl NavigationViewState {
         self.scroll_by(delta_y)
     }
 
-    /// 更新 Left 窗格（含 Overlay 浮层）悬停状态（状态变化时返回 `true`）。
     pub fn set_pane_hovered(&mut self, hovered: bool) -> bool {
         if self.pane_hovered != hovered {
             self.pane_hovered = hovered;
@@ -1555,7 +1257,6 @@ impl NavigationViewState {
         }
     }
 
-    /// 更新 Left 窗格菜单区滚动条热区悬停状态（状态变化时返回 `true`）。
     pub fn set_scrollbar_hovered(&mut self, hovered: bool) -> bool {
         if self.scrollbar_hovered != hovered {
             self.scrollbar_hovered = hovered;
@@ -1565,7 +1266,6 @@ impl NavigationViewState {
         }
     }
 
-    /// 命中测试给定坐标处的交互式导航条目或内置按钮 ID（用于悬停高亮与按下反馈）。
     #[must_use]
     pub fn hit_test_item_id(
         &self,
@@ -1573,7 +1273,6 @@ impl NavigationViewState {
         layout: &NavigationViewLayout,
         pos: Vec2,
     ) -> Option<u64> {
-        // 1. 子菜单 Flyout 浮层优先。
         if let Some(flyout_r) = layout.flyout_rect {
             if flyout_r.contains_point(pos) {
                 let list_vp = Rect::new(
@@ -1599,7 +1298,6 @@ impl NavigationViewState {
             return None;
         }
 
-        // 2. Top 溢出下拉菜单优先。
         if let Some(popup_r) = layout.overflow_popup_rect {
             if popup_r.contains_point(pos) {
                 let list_vp = Rect::new(
@@ -1625,14 +1323,12 @@ impl NavigationViewState {
             return None;
         }
 
-        // 3. Overlay 浮层外无命中。
         if let Some(overlay_r) = layout.overlay_rect
             && !overlay_r.contains_point(pos)
         {
             return None;
         }
 
-        // 4. 内置按钮与搜索槽位。
         if layout
             .back_button_rect
             .is_some_and(|r| r.contains_point(pos))
@@ -1655,7 +1351,6 @@ impl NavigationViewState {
             return Some(NAVIGATION_VIEW_SEARCH_BUTTON_ID);
         }
 
-        // 5. 叠加滚动条热区优先于下方菜单行。
         if desc
             .menu_scrollbar_desc(layout, self, false)
             .is_some_and(|bar| bar.is_visible() && bar.track_rect().contains_point(pos))
@@ -1663,7 +1358,6 @@ impl NavigationViewState {
             return None;
         }
 
-        // 6. 主菜单行（受视口裁剪）与吸底页脚/内置 Settings 行（不受主菜单视口裁剪）。
         let in_menu_viewport = layout.is_top || layout.menu_viewport_rect.contains_point(pos);
         for row in &layout.rows {
             let is_main_menu_row = matches!(
@@ -1689,7 +1383,6 @@ impl NavigationViewState {
         None
     }
 
-    /// 处理指针移动：若正在拖拽滑块或排序条目则更新预览状态，否则同步窗格、滚动条、条目悬停与右键菜单悬停态。
     pub fn handle_pointer_move(
         &mut self,
         desc: &NavigationViewDesc,
@@ -1741,7 +1434,6 @@ impl NavigationViewState {
         pane_changed || bar_changed || item_changed
     }
 
-    /// 处理指针拖拽：支持 Left 窗格滚动条滑块拖拽以及 `4dp` 阈值排序 Preview 预览与 `24dp` 边缘自动滚动。
     pub fn handle_pointer_drag(
         &mut self,
         desc: &NavigationViewDesc,
@@ -1781,7 +1473,6 @@ impl NavigationViewState {
                 });
                 self.drag_session.set_drop_target(drop_target);
 
-                // Left 垂直主菜单区进入首尾 24dp 热点区时计算边缘自动滚动速率。
                 if !layout.is_top && zone == NavigationViewReorderZone::Main {
                     self.scroll_max =
                         (layout.menu_content_height - layout.menu_viewport_rect.height()).max(0.0);
@@ -1799,7 +1490,6 @@ impl NavigationViewState {
         }
     }
 
-    /// 处理指针释放（兼容旧签名：结束滚动条拖拽并清理瞬态拖拽会话；完整点击/投放仲裁请使用 [`Self::handle_pointer_up_with_desc`]）。
     pub fn handle_pointer_up(&mut self, _pos: Vec2) -> bool {
         let bar_released = self.scrollbar_drag.take().is_some();
         let drag_cleared = self.drag_session.cancel();
@@ -1810,9 +1500,6 @@ impl NavigationViewState {
         bar_released || drag_cleared
     }
 
-    /// 处理指针释放并完成点击 vs 拖拽终态仲裁：
-    /// - 位移 `< 4dp`：正常触发 `Invoked`（或切换用户分组折叠）；
-    /// - 位移 `>= 4dp`：提交拖拽落点并仅在 `Persistent` 作用域实际变化时置脏标与递增版本号。
     pub fn handle_pointer_up_with_desc(
         &mut self,
         desc: &NavigationViewDesc,
@@ -1851,7 +1538,6 @@ impl NavigationViewState {
         }
     }
 
-    /// 指针捕获被系统或运行时取消时，安全中止滚动条拖拽与重排会话（不触发点击或落点提交）。
     pub fn handle_pointer_cancel(&mut self) -> bool {
         let mut changed = false;
         if self.scrollbar_drag.take().is_some() {
@@ -1879,7 +1565,6 @@ impl NavigationViewState {
         changed
     }
 
-    /// 计算供 `TitleBarDesc` 双向消费的同步状态。
     #[must_use]
     pub fn title_bar_sync(&self, desc: &NavigationViewDesc) -> NavigationViewTitleBarSync {
         let is_top = desc.pane_display_mode == NavigationViewPaneDisplayMode::Top;
@@ -1897,7 +1582,6 @@ impl NavigationViewState {
         }
     }
 
-    /// 窗格当前是否以覆盖浮层形态打开。
     #[must_use]
     pub fn is_overlay_open(&self, desc: &NavigationViewDesc) -> bool {
         if desc.pane_display_mode == NavigationViewPaneDisplayMode::Top {
@@ -1910,7 +1594,6 @@ impl NavigationViewState {
             )
     }
 
-    /// 当前是否有任一瞬态浮层（Overlay / Flyout / 溢出菜单）处于打开态。
     #[must_use]
     pub fn has_open_transient_surface(&self, desc: &NavigationViewDesc) -> bool {
         self.is_overlay_open(desc)
@@ -1918,7 +1601,6 @@ impl NavigationViewState {
             || self.overflow_menu_open
     }
 
-    /// 关闭所有瞬态浮层（在选中叶子节点后自动收起 Overlay / Flyout / 溢出菜单）。
     fn close_transient_surfaces(&mut self, desc: &NavigationViewDesc) {
         self.open_flyout_parent_id = None;
         self.overflow_menu_open = false;
@@ -1929,7 +1611,6 @@ impl NavigationViewState {
         }
     }
 
-    /// 窗格目标宽度。
     #[must_use]
     fn target_pane_width(&self, desc: &NavigationViewDesc) -> f32 {
         if desc.pane_display_mode == NavigationViewPaneDisplayMode::Top {
@@ -1948,7 +1629,6 @@ impl NavigationViewState {
         }
     }
 
-    /// 处理指针按下（命中行激活/拖拽候选起点、右键菜单执行、内联重命名失焦提交与外部点击轻闭浮层）。
     pub fn handle_pointer_down(
         &mut self,
         desc: &NavigationViewDesc,
@@ -1956,7 +1636,6 @@ impl NavigationViewState {
         pos: Vec2,
         now_ms: u64,
     ) -> bool {
-        // 0.1 若右键排序上下文菜单已打开：优先处理菜单项点击，点击外部则轻闭。
         if let Some(menu) = self.context_menu.clone() {
             let menu_rect = compute_context_menu_rect(menu.anchor, menu.entries.len(), desc.rect);
             self.context_menu = None;
@@ -1977,7 +1656,6 @@ impl NavigationViewState {
             return true;
         }
 
-        // 0.2 若存在活跃的用户分组内联重命名：点击目标分组行外时自动失焦提交并置脏标。
         if let Some(rename) = self.inline_rename.as_ref() {
             let renaming_rect = layout
                 .rows
@@ -1990,10 +1668,8 @@ impl NavigationViewState {
             self.commit_inline_rename(desc);
         }
 
-        // 同步按下点命中的条目悬停态，确保未先触发 PointerMove 时也能立刻呈现按下视觉反馈。
         self.hovered_item_id = self.hit_test_item_id(desc, layout, pos);
 
-        // 1. 优先命中子菜单 Flyout。
         if let Some(flyout_r) = layout.flyout_rect {
             if flyout_r.contains_point(pos) {
                 for row in &layout.flyout_rows {
@@ -2005,12 +1681,10 @@ impl NavigationViewState {
                 }
                 return true;
             }
-            // 点击 Flyout 外部自动轻闭。
             self.open_flyout_parent_id = None;
             return true;
         }
 
-        // 2. 优先命中 Top 溢出下拉菜单。
         if let Some(popup_r) = layout.overflow_popup_rect {
             if popup_r.contains_point(pos) {
                 for row in &layout.overflow_rows {
@@ -2026,7 +1700,6 @@ impl NavigationViewState {
             return true;
         }
 
-        // 3. Overlay 浮层外部点击轻闭。
         if let Some(overlay_r) = layout.overlay_rect {
             if !overlay_r.contains_point(pos) {
                 self.set_pane_open(false, desc);
@@ -2034,7 +1707,6 @@ impl NavigationViewState {
             }
         }
 
-        // 4. 命中内置按钮与搜索槽位。
         if layout
             .back_button_rect
             .is_some_and(|r| r.contains_point(pos))
@@ -2057,7 +1729,6 @@ impl NavigationViewState {
             return self.invoke_item(desc, NAVIGATION_VIEW_SEARCH_BUTTON_ID);
         }
 
-        // 4.5 命中 Left 窗格菜单区叠加滚动条（优先于下方菜单行：滑块启动拖拽，轨道翻页）。
         if let Some(bar) = desc.menu_scrollbar_desc(layout, self, false) {
             if bar.is_visible() {
                 if bar.thumb_rect().contains_point(pos) {
@@ -2075,7 +1746,6 @@ impl NavigationViewState {
             }
         }
 
-        // 5. 命中主菜单与页脚条目：主菜单行仅在主菜单视口内参与命中，防止滚出视口的行抢占页脚点击。
         let in_menu_viewport = layout.is_top || layout.menu_viewport_rect.contains_point(pos);
         for row in &layout.rows {
             let is_main_menu_row = matches!(
@@ -2093,13 +1763,11 @@ impl NavigationViewState {
                 continue;
             }
             if row.rect.contains_point(pos) {
-                // 内置 Settings 固定项不可拖拽、不可删除：直接激活。
                 if matches!(row.kind, NavigationViewRowKind::Settings) {
                     self.focused_item_id = None;
                     return self.invoke_item(desc, NAVIGATION_VIEW_SETTINGS_ID);
                 }
 
-                // 开启排序且命中具备稳定排序键的条目时：按下进入 Pending 延迟激活，位移超 4dp 进入拖拽，未超阈值松手触发 Invoked。
                 if desc.allow_reorder
                     && let Some(ref key) = row.reorder_key
                     && (row.is_enabled() || row.is_user_group || row.is_user_separator)
@@ -2109,7 +1777,6 @@ impl NavigationViewState {
                     } else {
                         NavigationViewReorderZone::Main
                     };
-                    // Top 模式下仅主区支持水平拖拽，底栏与溢出菜单不混排。
                     let can_drag = match zone {
                         NavigationViewReorderZone::Main => true,
                         NavigationViewReorderZone::Footer => {
@@ -2149,7 +1816,6 @@ impl NavigationViewState {
                 }
 
                 if let Some(id) = row.item_id() {
-                    // 对齐 WinUI 3：仅键盘导航显示焦点环，鼠标点击不常驻键盘焦点框。
                     self.focused_item_id = None;
                     return self.invoke_item(desc, id);
                 }
@@ -2159,8 +1825,6 @@ impl NavigationViewState {
         false
     }
 
-    /// 处理键盘事件（完整覆盖 Left / Top / Flyout 方向键、Space/Enter、Esc）。
-    /// 处理已解析的命令事件（导航上下左右、确认激活、取消关闭浮层）。
     pub fn handle_command(
         &mut self,
         desc: &NavigationViewDesc,
@@ -2326,12 +1990,10 @@ impl NavigationViewState {
         layout: &NavigationViewLayout,
         chord: KeyChord,
     ) -> bool {
-        // shortcut-gate: allow: 兼容旧版直接按键调用，UiWidget::reduce 已收编至 CommandId
         let KeyName::Named(name) = chord.key else {
             return false;
         };
 
-        // 0. 用户分组零模态内联重命名态优先消费键盘事件（Enter 提交置脏，Esc 取消回滚）。
         if self.inline_rename.is_some() {
             return match name {
                 "Enter" => self.commit_inline_rename(desc),
@@ -2380,7 +2042,6 @@ impl NavigationViewState {
             };
         }
 
-        // 搜索框聚焦态下优先处理 Backspace / Delete / Escape（IME 取消 -> 清空 -> 失焦）。
         if self.search_focused {
             match name {
                 "Backspace" => {
@@ -2419,7 +2080,6 @@ impl NavigationViewState {
             }
         }
 
-        // Esc 优先中止拖拽预览（回滚且绝不置脏）与关闭右键菜单，随后关闭 Flyout / 溢出菜单 / Overlay 浮层。
         if name == "Escape" {
             if self.drag_session.cancel() {
                 self.drag_zone = None;
@@ -2447,7 +2107,6 @@ impl NavigationViewState {
             return false;
         }
 
-        // 确定当前焦点导航范围（Flyout / 溢出菜单优先于主窗格）。
         let active_rows: &[NavigationViewRow] = if layout.flyout_rect.is_some() {
             &layout.flyout_rows
         } else if layout.overflow_popup_rect.is_some() {
@@ -2468,7 +2127,6 @@ impl NavigationViewState {
         let in_flyout = layout.flyout_rect.is_some() || layout.overflow_popup_rect.is_some();
         let is_top_bar = layout.is_top && !in_flyout;
 
-        // 键盘无障碍重排快捷键（Ctrl+Shift+方向键/Home/End；Top 水平形态同步映射 Left/Right）。
         if desc.allow_reorder && !in_flyout && chord.ctrl && chord.shift {
             let dir = match (is_top_bar, name) {
                 (false, "ArrowUp") | (true, "ArrowLeft" | "ArrowUp") => {
@@ -2517,7 +2175,6 @@ impl NavigationViewState {
                 .or_else(|| focusable_ids.first().copied());
             if let Some(id) = target {
                 let invoked = self.invoke_item(desc, id);
-                // Top 模式下展开子菜单 Flyout 时自动将焦点移入首项。
                 if is_top_bar && self.open_flyout_parent_id == Some(id) {
                     if let Some(first_child) = desc.find_item(id).and_then(|parent| {
                         parent.children.iter().find_map(|c| match c {
@@ -2535,24 +2192,20 @@ impl NavigationViewState {
         false
     }
 
-    /// 持久化排序脏标（仅 `Persistent` 作用域实际 Commit/Reset 时置 `true`）。
     #[must_use]
     pub const fn is_reorder_dirty(&self) -> bool {
         self.reorder_dirty
     }
 
-    /// 取出并清零持久化排序脏标（ADR-0118 脏标三件套）。
     pub fn take_reorder_dirty(&mut self) -> bool {
         core::mem::replace(&mut self.reorder_dirty, false)
     }
 
-    /// 返回持久化排序提交版本号（Preview、水合与 `Esc` 取消绝不递增）。
     #[must_use]
     pub const fn reorder_revision(&self) -> u64 {
         self.reorder_revision
     }
 
-    /// 内部标记一次排序提交：仅在 `Persistent` 作用域下置脏标并递增版本号。
     fn mark_reorder_committed(&mut self, desc: &NavigationViewDesc) {
         if desc.reorder_persistence.is_persistent() {
             self.reorder_dirty = true;
@@ -2560,7 +2213,6 @@ impl NavigationViewState {
         }
     }
 
-    /// 确保主菜单覆盖层已初始化（首次修改时按源码顺序平铺生成）。
     fn ensure_main_overlay(&mut self, desc: &NavigationViewDesc) -> &mut ReorderLayoutOverlay {
         let config = desc.reorder_sanitize_config();
         let source_items = desc.main_source_items();
@@ -2575,7 +2227,6 @@ impl NavigationViewState {
             .get_or_insert_with(ReorderLayoutOverlay::new)
     }
 
-    /// 确保底栏覆盖层已初始化（首次修改时按底栏源码顺序生成）。
     fn ensure_footer_overlay(&mut self, desc: &NavigationViewDesc) -> &mut LinearOrderOverlay {
         let source_ids = desc.footer_source_ids();
         if let Some(existing) = self.footer_reorder_overlay.take() {
@@ -2588,7 +2239,6 @@ impl NavigationViewState {
             .get_or_insert_with(LinearOrderOverlay::new)
     }
 
-    /// 导出经无损调和的主菜单排序覆盖层（保留已卸载项的孤立引用，未定制时返回 `None`）。
     #[must_use]
     pub fn export_reorder_overlay(
         &self,
@@ -2600,7 +2250,6 @@ impl NavigationViewState {
         Some(reconcile_hierarchical(&source_items, overlay, &config).export_overlay)
     }
 
-    /// 导出经无损调和的底栏排序覆盖层（未定制时返回 `None`）。
     #[must_use]
     pub fn export_footer_reorder_overlay(
         &self,
@@ -2611,7 +2260,6 @@ impl NavigationViewState {
         Some(reconcile_linear(&source_ids, overlay, MAX_USER_NODES_PER_CONTAINER).export_overlay)
     }
 
-    /// 从持久化快照水合主菜单排序覆盖层：自动执行安全清洗，且**绝不置脏标、绝不递增版本号**。
     pub fn hydrate_reorder_overlay(
         &mut self,
         desc: &NavigationViewDesc,
@@ -2625,7 +2273,6 @@ impl NavigationViewState {
         };
     }
 
-    /// 从持久化快照水合底栏排序覆盖层：自动执行安全清洗，且**绝不置脏标、绝不递增版本号**。
     pub fn hydrate_footer_reorder_overlay(&mut self, overlay: &LinearOrderOverlay) {
         let cleaned = sanitize_linear_overlay(overlay, MAX_USER_NODES_PER_CONTAINER);
         self.footer_reorder_overlay = if cleaned.is_empty() {
@@ -2635,7 +2282,6 @@ impl NavigationViewState {
         };
     }
 
-    /// 在拖拽 Preview 态下解析当前指针落点（遵守多形态边界与分区隔离）。
     fn resolve_drop_target(
         &self,
         layout: &NavigationViewLayout,
@@ -2663,7 +2309,6 @@ impl NavigationViewState {
             if target_id == source_id || !row.rect.contains_point(pos) {
                 continue;
             }
-            // LeftCompact 折叠态仅允许同级重排，禁止跨分组投放。
             if !layout.is_top && !is_left_expanded && zone == NavigationViewReorderZone::Main {
                 let src_parent = self
                     .reorder_overlay
@@ -2685,7 +2330,6 @@ impl NavigationViewState {
         None
     }
 
-    /// 提交一次指针拖拽投放（含 LeftCompact 同级限制、2 层深度硬限与持久化脏标更新）。
     fn commit_drag_drop(
         &mut self,
         desc: &NavigationViewDesc,
@@ -2702,7 +2346,6 @@ impl NavigationViewState {
                 let is_left_expanded = !layout.is_top && layout.pane_expand_progress > 0.01;
                 let overlay = self.ensure_main_overlay(desc);
                 if !layout.is_top && !is_left_expanded {
-                    // LeftCompact 仅支持同级排序，不允许拖入分组或跨组移动。
                     if target.placement == DropPlacement::IntoGroup {
                         return false;
                     }
@@ -2744,7 +2387,6 @@ impl NavigationViewState {
         }
     }
 
-    /// 响应右键上下文菜单请求，按命中目标类型构建 ADR-0078 单色菜单项列表。
     pub fn handle_context_menu(
         &mut self,
         desc: &NavigationViewDesc,
@@ -2765,7 +2407,6 @@ impl NavigationViewState {
             if !row.rect.contains_point(pos) {
                 continue;
             }
-            // 内置 Settings 固定项锁定，不弹出排序右键菜单。
             if matches!(row.kind, NavigationViewRowKind::Settings) {
                 self.context_menu = None;
                 return false;
@@ -2817,7 +2458,6 @@ impl NavigationViewState {
             return true;
         }
 
-        // 命中主菜单空白区域：提供新建分组、新增分隔线与恢复默认排序。
         if layout.menu_viewport_rect.contains_point(pos) {
             let entries = build_reorder_context_menu(
                 ReorderMenuTargetKind::EmptyArea,
@@ -2839,7 +2479,6 @@ impl NavigationViewState {
         false
     }
 
-    /// 执行一条右键排序上下文菜单动作（同时作为等价编程式调度入口）。
     pub fn execute_reorder_menu_action(
         &mut self,
         desc: &NavigationViewDesc,
@@ -2899,7 +2538,6 @@ impl NavigationViewState {
         }
     }
 
-    /// 在目标节点上方或下方插入一条用户自定义分隔线并返回其稳定键。
     pub fn insert_user_separator_adjacent(
         &mut self,
         desc: &NavigationViewDesc,
@@ -2915,7 +2553,6 @@ impl NavigationViewState {
         Some(sep_id)
     }
 
-    /// 在主菜单末尾追加一条用户自定义分隔线并返回其稳定键。
     pub fn add_user_separator(&mut self, desc: &NavigationViewDesc) -> String {
         let overlay = self.ensure_main_overlay(desc);
         let sep_id = overlay.append_separator();
@@ -2923,7 +2560,6 @@ impl NavigationViewState {
         sep_id
     }
 
-    /// 删除指定稳定键的用户自定义分隔线。
     pub fn delete_user_separator(&mut self, desc: &NavigationViewDesc, sep_id: &str) -> bool {
         let Some(overlay) = self.reorder_overlay.as_mut() else {
             return false;
@@ -2936,7 +2572,6 @@ impl NavigationViewState {
         }
     }
 
-    /// 新建可折叠用户分组（强制执行最多 2 层嵌套硬限），并自动拉起全选零模态内联重命名。
     pub fn create_user_group(
         &mut self,
         desc: &NavigationViewDesc,
@@ -2961,7 +2596,6 @@ impl NavigationViewState {
         Some(group_id)
     }
 
-    /// 以编程方式重命名指定用户分组（自动清洗控制字符并处理空标题回退）。
     pub fn rename_user_group(
         &mut self,
         desc: &NavigationViewDesc,
@@ -2980,7 +2614,6 @@ impl NavigationViewState {
         }
     }
 
-    /// 解散指定用户分组，将其组内所有子项按原序安全退回父级原位（业务项零丢失）。
     pub fn ungroup_user_group(&mut self, desc: &NavigationViewDesc, group_id: &str) -> bool {
         if self
             .inline_rename
@@ -3000,7 +2633,6 @@ impl NavigationViewState {
         }
     }
 
-    /// 将指定条目从其所属用户分组移出至父级紧后位置。
     pub fn move_item_out_of_group(&mut self, desc: &NavigationViewDesc, item_id: &str) -> bool {
         let Some(overlay) = self.reorder_overlay.as_mut() else {
             return false;
@@ -3013,7 +2645,6 @@ impl NavigationViewState {
         }
     }
 
-    /// 切换指定可折叠用户分组的折叠态。
     pub fn toggle_user_group_collapsed(
         &mut self,
         desc: &NavigationViewDesc,
@@ -3025,7 +2656,6 @@ impl NavigationViewState {
         Some(collapsed)
     }
 
-    /// 一键恢复开发者默认排序（清空主区与底栏用户覆盖层并按作用域置脏标）。
     pub fn reset_reorder_to_default(&mut self, desc: &NavigationViewDesc) -> bool {
         let had_custom = self.reorder_overlay.is_some() || self.footer_reorder_overlay.is_some();
         self.reorder_overlay = None;
@@ -3043,7 +2673,6 @@ impl NavigationViewState {
         had_custom
     }
 
-    /// 开启指定用户分组的零模态内联重命名（默认全选当前标题）。
     pub fn begin_inline_rename(
         &mut self,
         desc: &NavigationViewDesc,
@@ -3076,13 +2705,11 @@ impl NavigationViewState {
         true
     }
 
-    /// 当前是否处于用户分组内联重命名状态。
     #[must_use]
     pub const fn is_inline_renaming(&self) -> bool {
         self.inline_rename.is_some()
     }
 
-    /// 归约用户分组内联重命名的文本/IME 输入事件。
     pub fn reduce_inline_rename_text(&mut self, event: TextInputEvent) -> TextInputOutcome {
         let Some(rename) = self.inline_rename.as_mut() else {
             return TextInputOutcome::default();
@@ -3090,7 +2717,6 @@ impl NavigationViewState {
         reduce_text_input(&TextInputDesc::new(Rect::ZERO), &mut rename.edit, &event)
     }
 
-    /// 提交当前用户分组内联重命名并置脏标（`Enter` 或失焦触发）。
     pub fn commit_inline_rename(&mut self, desc: &NavigationViewDesc) -> bool {
         let Some(rename) = self.inline_rename.take() else {
             return false;
@@ -3108,7 +2734,6 @@ impl NavigationViewState {
         false
     }
 
-    /// 取消当前用户分组内联重命名（重命名恢复旧名，新建保留默认名）。
     pub fn cancel_inline_rename(&mut self, desc: &NavigationViewDesc) -> bool {
         let Some(rename) = self.inline_rename.take() else {
             return false;
@@ -3122,7 +2747,6 @@ impl NavigationViewState {
         true
     }
 
-    /// 响应统一快捷键命令管线的键盘重排命令（`REORDER_MOVE_{UP,DOWN,TOP,BOTTOM}`）。
     pub fn handle_reorder_command(
         &mut self,
         desc: &NavigationViewDesc,
@@ -3142,7 +2766,6 @@ impl NavigationViewState {
         self.reorder_focused_item(desc, layout, direction)
     }
 
-    /// 沿指定方向对当前键盘焦点所在导航项执行原子重排，置脏并保持焦点跟随被移动项。
     pub fn reorder_focused_item(
         &mut self,
         desc: &NavigationViewDesc,
@@ -3155,7 +2778,6 @@ impl NavigationViewState {
         let Some(focused_id) = self.focused_item_id else {
             return false;
         };
-        // 内置 Settings 固定项不可重排。
         if focused_id == NAVIGATION_VIEW_SETTINGS_ID {
             return false;
         }
@@ -3178,7 +2800,6 @@ impl NavigationViewState {
             overlay.reorder_step(&key, direction)
         };
         if moved {
-            // Focus Reconciliation：保持键盘焦点严格跟随被移动项。
             self.focused_item_id = Some(focused_id);
             self.mark_reorder_committed(desc);
         }
@@ -3186,7 +2807,6 @@ impl NavigationViewState {
     }
 }
 
-/// 递归查找用户分组当前标题。
 fn find_group_title<'a>(nodes: &'a [ReorderNode], group_id: &str) -> Option<&'a str> {
     for node in nodes {
         if let ReorderNode::UserGroup {
@@ -3207,7 +2827,6 @@ fn find_group_title<'a>(nodes: &'a [ReorderNode], group_id: &str) -> Option<&'a 
     None
 }
 
-/// 查找包含指定业务键的最外层已折叠用户分组稳定键（供折叠态选中指示条回退）。
 fn find_outermost_collapsed_group<'a>(nodes: &'a [ReorderNode], item_key: &str) -> Option<&'a str> {
     for node in nodes {
         match node {
@@ -3243,7 +2862,6 @@ fn subtree_has_item(nodes: &[ReorderNode], item_key: &str) -> bool {
     false
 }
 
-/// 计算右键排序上下文菜单的防越界弹出矩形。
 fn compute_context_menu_rect(anchor: Vec2, entry_count: usize, viewport: Rect) -> Rect {
     let h = (entry_count as f32 * REORDER_CONTEXT_MENU_ROW_HEIGHT + 8.0).max(40.0);
     let w = REORDER_CONTEXT_MENU_WIDTH.min(viewport.width().max(120.0));
@@ -3254,81 +2872,45 @@ fn compute_context_menu_rect(anchor: Vec2, entry_count: usize, viewport: Rect) -
     Rect::new(x, y, w, h)
 }
 
-/// 导航视图的纯配置与布局描述符（对齐 WinUI `NavigationView` 全部公开属性）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct NavigationViewDesc {
-    /// 整个导航壳占用的视口矩形。
     pub rect: Rect,
-    /// 期望窗格显示模式。
     pub pane_display_mode: NavigationViewPaneDisplayMode,
-    /// 展开窗格宽度（默认 320）。
     pub open_pane_length: f32,
-    /// 紧凑图标轨宽度（默认 48）。
     pub compact_pane_length: f32,
-    /// `Auto` 模式下进入 `Compact` 的最小窗口宽度（默认 640）。
     pub compact_mode_threshold_width: f32,
-    /// `Auto` 模式下进入 `Expanded` 的最小窗口宽度（默认 1008）。
     pub expanded_mode_threshold_width: f32,
-    /// 窗格初始或受控开关状态。
     pub is_pane_open: bool,
-    /// 是否显示内置汉堡折叠按钮（托管给 `TitleBar` 时设为 `false`）。
     pub is_pane_toggle_button_visible: bool,
-    /// 内置返回按钮可见性（托管给 `TitleBar` 时设为 `Collapsed`）。
     pub is_back_button_visible: NavigationViewBackButtonVisible,
-    /// 返回按钮是否可点击。
     pub is_back_enabled: bool,
-    /// 是否显示底部内置 `Settings` 项。
     pub is_settings_visible: bool,
-    /// 内置 `Settings` 项自定义显示文案（为 `None` 时默认显示 `"Settings"`）。
     pub settings_label: Option<String>,
-    /// 是否启用自定义标题栏顶部自动留白避让。
     pub is_title_bar_auto_padding_enabled: bool,
-    /// 非 Minimal 模式下是否始终显示顶部 `Header` 页标题区。
     pub always_show_header: bool,
-    /// 顶部模式溢出按钮标签样式。
     pub overflow_label_mode: NavigationViewOverflowLabelMode,
-    /// 窗格标题（紧邻汉堡按钮右侧显示）。
     pub pane_title: Option<String>,
-    /// 窗格头部自定义标签（紧邻 `pane_title` 显示）。
     pub pane_header_label: Option<String>,
-    /// 窗格中部自由内容区标签。
     pub pane_custom_content_label: Option<String>,
-    /// 窗格底部自由内容区标签。
     pub pane_footer_label: Option<String>,
-    /// 页面主标题（渲染在内容区顶部 52px 页头中）。
     pub header: Option<String>,
-    /// 是否显示内置 `AutoSuggestBox` 搜索槽位。
     pub show_auto_suggest_box: bool,
-    /// 搜索框占位文本。
     pub auto_suggest_placeholder: String,
-    /// 主导航菜单项列表（支持 `Item` / `Header` / `Separator` 与多级嵌套）。
     pub menu_items: Vec<NavigationViewMenuItem>,
-    /// 底部固定导航项列表（位于 `Settings` 之前）。
     pub footer_menu_items: Vec<NavigationViewMenuItem>,
-    /// 初始或受控选中条目标识。
     pub selected_item_id: Option<u64>,
-    /// 当前指针悬停条目标识。
     pub hovered_item_id: Option<u64>,
-    /// Left 窗格菜单区滚动条可见性策略（默认 [`ScrollBarVisibility::Auto`]）。
     pub scrollbar_visibility: ScrollBarVisibility,
-    /// 是否跳过右侧内容区背景与边框绘制以直接透出底层 Mica（默认 `false`）。
     pub transparent_content: bool,
-    /// 无障碍标签。
     pub label: String,
-    /// 基础绘制深度。
     pub z: u16,
-    /// 可选局部表面材质覆写逃生舱（ADR-0085；作用于 Overlay 浮层，亦可用于常驻侧栏显式覆写）。
     pub surface_override: Option<SurfaceOverride>,
-    /// 是否默认开启拖拽与键盘排序能力（ADR-0125 默认 `true`）。
     pub allow_reorder: bool,
-    /// 排序布局的持久化作用域配置（默认 `Persistent("nav/main/layout")`）。
     pub reorder_persistence: NavigationViewReorderPersistence,
-    /// 右键排序菜单与默认分组名的可注入本地化文案表。
     pub reorder_menu_labels: ReorderMenuLabels,
 }
 
 impl NavigationViewDesc {
-    /// 递归收集可选导航项的顺序、深度与分区（主菜单 / 页脚）。
     fn collect_transition_entries(
         items: &[NavigationViewMenuItem],
         depth: usize,
@@ -3345,15 +2927,6 @@ impl NavigationViewDesc {
         }
     }
 
-    /// 根据当前导航栏布局模式与新旧选中项标识自动推导内容转场方向。
-    ///
-    /// - 首次出现（`previous_id == None`）返回 [`NavigationTransitionInfo::Entrance`]；
-    /// - 选中项未变化返回 [`NavigationTransitionInfo::Suppress`]；
-    /// - 顶部导航（[`NavigationViewPaneDisplayMode::Top`]）按扁平索引差推导
-    ///   [`NavigationTransitionInfo::SlideFromRight`] / [`NavigationTransitionInfo::SlideFromLeft`]；
-    /// - 侧边导航（`Auto` / `Left` / `LeftCompact` / `LeftMinimal`）在同级同分区条目间推导
-    ///   [`NavigationTransitionInfo::SlideFromBottom`] / [`NavigationTransitionInfo::SlideFromTop`]，
-    ///   跨层级或跨主菜单与页脚/`Settings` 分区时返回 [`NavigationTransitionInfo::Entrance`] 微升。
     #[must_use]
     pub fn infer_transition(
         &self,
@@ -3393,7 +2966,6 @@ impl NavigationViewDesc {
         }
     }
 
-    /// 创建默认 `NavigationViewDesc`（对齐 WinUI 3 官方默认值）。
     #[must_use]
     pub fn new(rect: Rect, menu_items: Vec<NavigationViewMenuItem>) -> Self {
         Self {
@@ -3434,21 +3006,18 @@ impl NavigationViewDesc {
         }
     }
 
-    /// 开关内置拖拽与键盘排序能力（逃生舱：传入 `false` 恢复按下即激活语义）。
     #[must_use]
     pub const fn with_allow_reorder(mut self, allow: bool) -> Self {
         self.allow_reorder = allow;
         self
     }
 
-    /// 显式覆写排序布局的持久化键（切换为 `Persistent` 作用域）。
     #[must_use]
     pub fn with_reorder_persist_key(mut self, key: impl Into<PersistKey>) -> Self {
         self.reorder_persistence = NavigationViewReorderPersistence::Persistent(key.into());
         self
     }
 
-    /// 为当前持久化键附加命名空间前缀（例如 `"workspace"` -> `"workspace/nav/main/layout"`）。
     #[must_use]
     pub fn with_reorder_persist_prefix(mut self, prefix: &str) -> Self {
         let trimmed = prefix.trim().trim_matches('/');
@@ -3464,7 +3033,6 @@ impl NavigationViewDesc {
         self
     }
 
-    /// 显式配置排序持久化作用域（支持 `Persistent` / `Session` / `Ephemeral` 逃生舱）。
     #[must_use]
     pub fn with_reorder_persistence(
         mut self,
@@ -3474,20 +3042,17 @@ impl NavigationViewDesc {
         self
     }
 
-    /// 注入本地化右键排序菜单文案与默认分组标题。
     #[must_use]
     pub fn with_reorder_menu_labels(mut self, labels: ReorderMenuLabels) -> Self {
         self.reorder_menu_labels = labels;
         self
     }
 
-    /// 返回主菜单排序布局的持久化键（非持久化作用域返回 `None`）。
     #[must_use]
     pub fn reorder_persist_key(&self) -> Option<&PersistKey> {
         self.reorder_persistence.persist_key()
     }
 
-    /// 返回底栏排序布局的确定性派生持久化键（`"{main_key}/footer"`）。
     #[must_use]
     pub fn footer_reorder_persist_key(&self) -> Option<PersistKey> {
         self.reorder_persistence
@@ -3495,14 +3060,12 @@ impl NavigationViewDesc {
             .map(|k| PersistKey::new(format!("{}/footer", k.as_str())))
     }
 
-    /// 构造与当前菜单本地化回退名匹配的 `NavigationView` 清洗配置（最多 2 层分组）。
     #[must_use]
     pub fn reorder_sanitize_config(&self) -> SanitizeConfig {
         SanitizeConfig::navigation()
             .with_fallback_group_title(self.reorder_menu_labels.default_group_title.clone())
     }
 
-    /// 为一组菜单项派生确定性、无碰撞的稳定排序键列表。
     fn derive_menu_entry_keys(items: &[NavigationViewMenuItem]) -> Vec<String> {
         let mut raw_specs: Vec<(Option<&str>, String)> = Vec::with_capacity(items.len());
         let mut sep_idx: usize = 0;
@@ -3527,7 +3090,6 @@ impl NavigationViewDesc {
         )
     }
 
-    /// 收集主菜单源码声明的 [`SourceItem`] 列表。
     #[must_use]
     fn main_source_items(&self) -> Vec<SourceItem> {
         Self::derive_menu_entry_keys(&self.menu_items)
@@ -3536,55 +3098,47 @@ impl NavigationViewDesc {
             .collect()
     }
 
-    /// 收集底栏源码声明的稳定键列表。
     #[must_use]
     fn footer_source_ids(&self) -> Vec<String> {
         Self::derive_menu_entry_keys(&self.footer_menu_items)
     }
 
-    /// 设置窗格显示模式。
     #[must_use]
     pub const fn pane_display_mode(mut self, mode: NavigationViewPaneDisplayMode) -> Self {
         self.pane_display_mode = mode;
         self
     }
 
-    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
     #[must_use]
     pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
         self.surface_override = Some(surface_override);
         self
     }
 
-    /// 设置展开窗格宽度。
     #[must_use]
     pub const fn open_pane_length(mut self, width: f32) -> Self {
         self.open_pane_length = width;
         self
     }
 
-    /// 设置紧凑图标轨宽度。
     #[must_use]
     pub const fn compact_pane_length(mut self, width: f32) -> Self {
         self.compact_pane_length = width;
         self
     }
 
-    /// 设置窗格开关态。
     #[must_use]
     pub const fn is_pane_open(mut self, open: bool) -> Self {
         self.is_pane_open = open;
         self
     }
 
-    /// 设置内置汉堡按钮可见性。
     #[must_use]
     pub const fn is_pane_toggle_button_visible(mut self, visible: bool) -> Self {
         self.is_pane_toggle_button_visible = visible;
         self
     }
 
-    /// 设置内置返回按钮可见性。
     #[must_use]
     pub const fn is_back_button_visible(
         mut self,
@@ -3594,56 +3148,48 @@ impl NavigationViewDesc {
         self
     }
 
-    /// 设置返回按钮启用态。
     #[must_use]
     pub const fn is_back_enabled(mut self, enabled: bool) -> Self {
         self.is_back_enabled = enabled;
         self
     }
 
-    /// 设置内置 `Settings` 项可见性。
     #[must_use]
     pub const fn is_settings_visible(mut self, visible: bool) -> Self {
         self.is_settings_visible = visible;
         self
     }
 
-    /// 设置底部内置 `Settings` 项的本地化显示文案（默认 `"Settings"`）。
     #[must_use]
     pub fn settings_label(mut self, label: impl Into<String>) -> Self {
         self.settings_label = Some(label.into());
         self
     }
 
-    /// 设置是否跳过右侧内容区外框绘制以直接透出底层 Mica（默认 `false`）。
     #[must_use]
     pub const fn with_transparent_content(mut self, transparent: bool) -> Self {
         self.transparent_content = transparent;
         self
     }
 
-    /// 设置页头标题。
     #[must_use]
     pub fn header(mut self, header: impl Into<String>) -> Self {
         self.header = Some(header.into());
         self
     }
 
-    /// 设置窗格标题。
     #[must_use]
     pub fn pane_title(mut self, title: impl Into<String>) -> Self {
         self.pane_title = Some(title.into());
         self
     }
 
-    /// 设置顶部溢出按钮的标签形态（`More` 文字或纯三点图标）。
     #[must_use]
     pub const fn overflow_label_mode(mut self, mode: NavigationViewOverflowLabelMode) -> Self {
         self.overflow_label_mode = mode;
         self
     }
 
-    /// 设置内置搜索框开关与占位符。
     #[must_use]
     pub fn with_auto_suggest_box(mut self, placeholder: impl Into<String>) -> Self {
         self.show_auto_suggest_box = true;
@@ -3651,37 +3197,30 @@ impl NavigationViewDesc {
         self
     }
 
-    /// 设置底部固定导航项。
     #[must_use]
     pub fn footer_menu_items(mut self, items: Vec<NavigationViewMenuItem>) -> Self {
         self.footer_menu_items = items;
         self
     }
 
-    /// 设置受控选中项。
     #[must_use]
     pub const fn selected_item(mut self, item_id: Option<u64>) -> Self {
         self.selected_item_id = item_id;
         self
     }
 
-    /// 设置当前悬停项。
     #[must_use]
     pub const fn hovered_item(mut self, item_id: Option<u64>) -> Self {
         self.hovered_item_id = item_id;
         self
     }
 
-    /// 设置 Left 窗格菜单区滚动条可见性策略。
     #[must_use]
     pub const fn scrollbar_visibility(mut self, visibility: ScrollBarVisibility) -> Self {
         self.scrollbar_visibility = visibility;
         self
     }
 
-    /// 构造 Left 窗格菜单区的垂直按需叠加滚动条描述符。
-    ///
-    /// `Top` 模式（水平溢出走溢出按钮）与 `Minimal` 关闭态返回 `None`。
     #[must_use]
     pub fn menu_scrollbar_desc(
         &self,
@@ -3699,8 +3238,6 @@ impl NavigationViewDesc {
         } else {
             self.z + 2
         };
-        // 对齐 WinUI 3 `MenuItemsScrollViewer` 铺满 `PaneContentGrid` 宽度：
-        // 滚动条宿主右缘直接对齐 `active_pane_rect.max().x`，不再受 `NAVIGATION_VIEW_PANE_PADDING` 二次内缩。
         let active_pane_rect = layout.overlay_rect.unwrap_or(layout.pane_rect);
         let scrollbar_host_rect = Rect::new(
             active_pane_rect.origin.x,
@@ -3713,8 +3250,6 @@ impl NavigationViewDesc {
             layout.menu_content_height,
             state.scroll_offset,
         );
-        // 紧凑折叠态（`pane_expand_progress <= 0.01`）在 `Auto` 策略下默认隐藏滚动条，
-        // 保持 48px 图标轨洁净；仅在指针悬停窗格/滚动条、正在拖拽或近期滚轮滚动时按需显现。
         let is_compact_collapsed = layout.pane_expand_progress <= 0.01;
         let compact_revealed = state.pane_hovered
             || state.scrollbar_hovered
@@ -3734,14 +3269,12 @@ impl NavigationViewDesc {
         Some(bar)
     }
 
-    /// 设置无障碍标签。
     #[must_use]
     pub fn label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self
     }
 
-    /// 根据视口宽度解析当前实际生效的 [`NavigationViewDisplayMode`]。
     #[must_use]
     pub fn resolve_display_mode(&self, viewport_width: f32) -> NavigationViewDisplayMode {
         match self.pane_display_mode {
@@ -3762,7 +3295,6 @@ impl NavigationViewDesc {
         }
     }
 
-    /// 在主菜单树与页脚中递归查找指定 ID 的导航项。
     #[must_use]
     pub fn find_item(&self, item_id: u64) -> Option<&NavigationViewItem> {
         fn search(items: &[NavigationViewMenuItem], target: u64) -> Option<&NavigationViewItem> {
@@ -3781,7 +3313,6 @@ impl NavigationViewDesc {
         search(&self.menu_items, item_id).or_else(|| search(&self.footer_menu_items, item_id))
     }
 
-    /// 返回从根到目标项的祖先标识链（包含目标自身），供折叠态祖先选中回退使用。
     #[must_use]
     pub fn ancestor_chain(&self, target_id: u64) -> Option<Vec<u64>> {
         fn walk(items: &[NavigationViewMenuItem], target: u64, path: &mut Vec<u64>) -> bool {
@@ -3804,7 +3335,6 @@ impl NavigationViewDesc {
         }
     }
 
-    /// 求解完整导航壳的几何布局（支持全部 5 种 `PaneDisplayMode`、层级、滚动、溢出与 Flyout）。
     #[must_use]
     pub fn compute_layout(&self, state: &NavigationViewState) -> NavigationViewLayout {
         let mut layout = NavigationViewLayout::default();
@@ -3851,8 +3381,6 @@ impl NavigationViewDesc {
                     self.compact_pane_length
                 }
             }
-            // Compact 展开时窗格是浮在内容之上的覆盖层，内容区不为其让位（WinUI 实测如此）；
-            // 折叠态才占 48px 图标轨。
             NavigationViewDisplayMode::Compact => {
                 if state.is_pane_open {
                     0.0
@@ -3893,7 +3421,6 @@ impl NavigationViewDesc {
             layout.pane_rect
         };
 
-        // 顶部控制按钮（返回键 + 汉堡键）。
         let mut cursor_y = rect.origin.y + top_pad + NAVIGATION_VIEW_PANE_PADDING;
         let header_y = cursor_y + NAVIGATION_VIEW_PANE_HEADER_TOP_INSET;
         if display_mode == NavigationViewDisplayMode::Minimal && !state.is_pane_open {
@@ -3907,8 +3434,6 @@ impl NavigationViewDesc {
             }
         } else {
             if back_visible {
-                // 返回键贴窗格左缘（参考图箭头中心 x=36.5，即控件原点 + 20.5），
-                // 与汉堡键一样宽 40，但不再叠加 `NAVIGATION_VIEW_PANE_PADDING`。
                 layout.back_button_rect =
                     Some(Rect::new(active_pane_rect.origin.x, header_y, 40.0, 36.0));
                 cursor_y += 40.0;
@@ -3924,7 +3449,6 @@ impl NavigationViewDesc {
             }
         }
 
-        // 右侧页头与圆角内容区容器。
         let content_x = rect.origin.x + base_pane_w;
         let content_w = (rect.width() - base_pane_w).max(0.0);
         let show_header = self.header.is_some()
@@ -3934,7 +3458,6 @@ impl NavigationViewDesc {
         } else {
             0.0
         };
-        // WinUI 的页头标题画在内容卡片**内部**顶端，卡片本身仍从控件顶部铺满。
         let content_y = rect.origin.y + top_pad;
         let content_h = (rect.height() - top_pad).max(0.0);
         layout.content_rect = Rect::new(content_x, content_y, content_w, content_h);
@@ -3958,13 +3481,11 @@ impl NavigationViewDesc {
             (content_h - pad * 2.0).max(0.0),
         );
 
-        // Minimal 关闭态不排布窗格内行。
         if display_mode == NavigationViewDisplayMode::Minimal && !state.is_pane_open {
             layout.pane_expand_progress = 0.0;
             return layout;
         }
 
-        // 依据实际窗格宽度计算动画展开进度 `t`，避免折叠第 0 帧按布尔开关硬切布局。
         let span = self.open_pane_length - self.compact_pane_length;
         let pane_expand_progress = if span > f32::EPSILON {
             ((active_pane_rect.width() - self.compact_pane_length) / span).clamp(0.0, 1.0)
@@ -3978,7 +3499,6 @@ impl NavigationViewDesc {
         let inner_x = active_pane_rect.origin.x + NAVIGATION_VIEW_PANE_PADDING;
         let inner_w = (active_pane_rect.width() - NAVIGATION_VIEW_PANE_PADDING * 2.0).max(1.0);
 
-        // 可选 AutoSuggestBox 搜索槽位（随窗格宽度平滑过渡，避免第 0 帧瞬切）。
         if self.show_auto_suggest_box {
             let search_h = 32.0;
             let inset_x = NAVIGATION_VIEW_SEARCH_INSET_X * pane_expand_progress;
@@ -3997,7 +3517,6 @@ impl NavigationViewDesc {
             cursor_y += search_h + NAVIGATION_VIEW_SEARCH_GAP_AFTER;
         }
 
-        // 计算吸底页脚高度（FooterMenuItems + 可选 Settings）。
         let footer_count = self.footer_menu_items.len() + usize::from(self.is_settings_visible);
         let pitch = NAVIGATION_VIEW_ITEM_HEIGHT + NAVIGATION_VIEW_ITEM_MARGIN_Y * 2.0;
         let footer_h = if footer_count == 0 {
@@ -4011,7 +3530,6 @@ impl NavigationViewDesc {
         layout.menu_viewport_rect =
             Rect::new(inner_x, cursor_y, inner_w, (footer_top - cursor_y).max(0.0));
 
-        // 递归展开主菜单项（支持无损调和覆盖层投影）并应用垂直滚动偏移。
         let mut content_y_cursor = 0.0_f32;
         let mut flat_main: Vec<FlatMainRow> = Vec::new();
         if let Some(overlay) = state.reorder_overlay.as_ref() {
@@ -4054,7 +3572,6 @@ impl NavigationViewDesc {
 
         for row in flat_main {
             let row_y = layout.menu_viewport_rect.origin.y + row.local_y - scroll;
-            // WinUI 的分组分隔线横跨整个窗格，不跟随条目内边距。
             let row_r = if matches!(row.kind, NavigationViewRowKind::Separator { .. }) {
                 Rect::new(
                     active_pane_rect.origin.x,
@@ -4078,7 +3595,6 @@ impl NavigationViewDesc {
             }
         }
 
-        // 吸底固定页脚区（不随主列表滚动；若存在底栏覆盖层则按无损调和顺序排布）。
         let footer_entries: Vec<(String, &NavigationViewMenuItem)> = {
             let keys = Self::derive_menu_entry_keys(&self.footer_menu_items);
             if let Some(footer_overlay) = state.footer_reorder_overlay.as_ref() {
@@ -4163,7 +3679,6 @@ impl NavigationViewDesc {
             ));
         }
 
-        // Compact 折叠态子菜单 Flyout 定位（防越界翻转）。
         if !state.is_pane_open {
             if let Some(parent_id) = state.open_flyout_parent_id {
                 self.layout_submenu_flyout(parent_id, Placement::RightStart, &mut layout);
@@ -4173,7 +3688,6 @@ impl NavigationViewDesc {
         layout
     }
 
-    /// 递归扁平化主菜单项（可选附带顶层排序稳定键）。
     #[expect(
         clippy::too_many_arguments,
         reason = "recursive menu flattening carries layout geometry, depth, and reorder key context"
@@ -4253,7 +3767,6 @@ impl NavigationViewDesc {
         }
     }
 
-    /// 递归投影无损调和后的层级节点（`Left` 展开态完整渲染分组/分隔线，`LeftCompact` 仅平铺同级图标）。
     #[expect(
         clippy::too_many_arguments,
         reason = "recursive reconciled projection carries layout geometry, depth, and expand state"
@@ -4308,7 +3821,6 @@ impl NavigationViewDesc {
                     children,
                 } => {
                     if pane_is_narrow {
-                        // LeftCompact 紧凑图标轨仅保留业务条目平铺，不渲染用户分组外壳。
                         self.flatten_reconciled_nodes(
                             children, entry_map, 0, true, state, cursor_y, out,
                         );
@@ -4367,7 +3879,6 @@ impl NavigationViewDesc {
         }
     }
 
-    /// `Top` 顶部水平导航模式布局（含自动溢出 `...` 按钮与下拉菜单及子菜单 Flyout）。
     fn layout_top_mode(
         &self,
         state: &NavigationViewState,
@@ -4392,11 +3903,8 @@ impl NavigationViewDesc {
             x += 44.0;
         }
 
-        // 右侧预留搜索框、页脚与 Settings 宽度。
         let mut right_limit = rect.max().x - 8.0;
         if self.is_settings_visible {
-            // 顶部模式的 Settings 是「齿轮 + 文字」整块条目（12 + 16 + 8 + 50 + 12 ≈ 98），
-            // 不是左侧轨道的纯图标按钮。
             let settings_w = NAVIGATION_VIEW_TOP_FOOTER_WIDTH;
             let settings_r = Rect::new(
                 right_limit - settings_w,
@@ -4431,7 +3939,6 @@ impl NavigationViewDesc {
         let estimate = |item: &NavigationViewItem| -> f32 {
             let chars = item.content.chars().count() as f32;
             if item.icon.is_some() {
-                // WinUI 顶部带图标项：左 12 + 图标 16 + 间距 8 + 文字估算 + 右 13（"Home" 恰为 85px）。
                 (chars * 9.0 + 49.0).clamp(72.0, 180.0)
             } else {
                 (chars * 9.0 + 24.0).clamp(56.0, 180.0)
@@ -4466,7 +3973,6 @@ impl NavigationViewDesc {
             .map(|(_, item)| estimate(item) + 4.0)
             .sum::<f32>();
         if !items.is_empty() && x + total_w - 4.0 <= right_limit {
-            // 全部条目都放得下：顺序平铺，不出现溢出按钮。
             for (key, item) in &items {
                 let est_w = estimate(item);
                 layout.rows.push(NavigationViewRow::with_reorder_meta(
@@ -4483,7 +3989,6 @@ impl NavigationViewDesc {
                 x += est_w + 4.0;
             }
         } else if !items.is_empty() {
-            // WinUI 顶部模式放不下时只保留选中项（保证选中项始终可见），其余收进溢出菜单。
             let selected_id = state.effective_selected_id(self);
             let keep = items
                 .iter()
@@ -4550,12 +4055,10 @@ impl NavigationViewDesc {
             }
         }
 
-        // Top 模式下子菜单 Flyout。
         if let Some(parent_id) = state.open_flyout_parent_id {
             self.layout_submenu_flyout(parent_id, Placement::BottomStart, layout);
         }
 
-        // 下方页头与内容区。
         let show_header = self.header.is_some() && self.always_show_header;
         let header_h = if show_header {
             NAVIGATION_VIEW_HEADER_HEIGHT
@@ -4582,7 +4085,6 @@ impl NavigationViewDesc {
         );
     }
 
-    /// 计算子菜单 Flyout 的防越界矩形及内部子行。
     fn layout_submenu_flyout(
         &self,
         parent_id: u64,
@@ -4645,7 +4147,6 @@ impl NavigationViewDesc {
     }
 }
 
-/// 主菜单扁平化中间行记录。
 struct FlatMainRow {
     kind: NavigationViewRowKind,
     local_y: f32,
@@ -4655,7 +4156,6 @@ struct FlatMainRow {
     is_user_separator: bool,
 }
 
-/// 递归收集无损调和后的业务导航项（供 `Top` 水平模式平铺排序）。
 fn collect_reconciled_nav_items<'a>(
     nodes: &[ReconciledNode],
     entry_map: &FxHashMap<&str, &'a NavigationViewMenuItem>,
@@ -4678,15 +4178,11 @@ fn collect_reconciled_nav_items<'a>(
     }
 }
 
-/// 生成导航行的确定性子控件节点 ID。
 #[must_use]
 pub const fn navigation_view_row_node(node: u64, item_id: u64) -> u64 {
     node.wrapping_mul(0x2545_F491_4F6C_DD1D) ^ item_id.wrapping_mul(0x9E37_79B9_7F4A_7C15)
 }
 
-/// 发射完整的 `NavigationView`（图元、载荷、命中区、AccessKit 语义树与局部毛玻璃请求）。
-///
-/// 在固定 `desc` 与 `state` 下，跨 24 种 [`ControlState`] 组合产出完全恒定的图元数量。
 #[must_use]
 pub fn emit_navigation_view(
     node: u64,
@@ -4707,10 +4203,6 @@ pub fn emit_navigation_view(
     let disabled = control.disabled;
     let z = desc.z;
 
-    // 1. 窗格背景：保留占位图元以兼容既有图元索引契约；
-    //    按 ADR-0026 与 WinUI 3 规范，非 Overlay 常驻侧栏（`!layout.is_overlay`）默认保持透明
-    //    以透出窗口级原生 Mica / MicaAlt，不发射 `SurfaceChrome::panel`；仅当调用方显式指定
-    //    `desc.surface_override` 时按覆写语义绘制常驻侧栏底板。
     out.primitives
         .push(surface(layout.pane_rect, 0.0, Token::NONE, z));
     if let Some(surface_override) = desc.surface_override.filter(|_| {
@@ -4725,8 +4217,6 @@ pub fn emit_navigation_view(
         );
     }
 
-    // 2. 右侧/下方内容区圆角表面（对齐 Windows 11 LayerFillColorDefault + 1px 描边）；
-    //    当 `transparent_content` 为 `true` 时跳过背景与外框绘制，直接透出底层 Mica。
     if !desc.transparent_content {
         let content_radius = if layout.is_top {
             0.0
@@ -4744,7 +4234,6 @@ pub fn emit_navigation_view(
         ));
     }
 
-    // 3. 顶部页头标题（若存在）。
     if let (Some(header_r), Some(header_text)) = (layout.header_rect, desc.header.as_deref()) {
         let inset_x = if layout.is_top {
             24.0
@@ -4779,10 +4268,6 @@ pub fn emit_navigation_view(
         );
     }
 
-    // 4. Overlay 浮层面板背景（统一经 SurfaceChrome::panel 解析，ADR-0085；保留 NavigationViewOutput.backdrop 兼容旧调用方）。
-    //    在 Overlay 展开态额外绘制：
-    //    - 外部遮罩层（`Token::SCRIM`）：覆盖抽屉右侧的剩余宿主区域，提示点击外部即可关闭；
-    //    - 不透明主题表面底板（`Token::SURFACE`）：垫于 `SurfaceChrome::panel` 正下方，防止 `Acrylic` 半透明色调或未接通背板模糊时下层文字穿透叠画。
     let mut backdrop = None;
     let active_z = if let Some(ov_r) = layout.overlay_rect {
         let scrim_x = ov_r.max().x;
@@ -4822,7 +4307,6 @@ pub fn emit_navigation_view(
         layout.pane_expand_progress
     };
 
-    // 5. 内置返回按钮与汉堡折叠按钮。
     if let Some(back_r) = layout.back_button_rect {
         let back_enabled = !disabled && (desc.is_back_enabled || layout.is_overlay);
         let back_hovered = back_enabled && hovered_id == Some(NAVIGATION_VIEW_BACK_BUTTON_ID);
@@ -4836,8 +4320,6 @@ pub fn emit_navigation_view(
             },
             active_z,
         ));
-        // WinUI 3 的返回键是纯 v 形箭头（参考图墨迹仅 6x10px，无长杆），
-        // `\u{E72B}` 在多数图标字体里带长杆，字形与参考不符，故改画箭头几何。
         let key = navigation_view_row_node(node, NAVIGATION_VIEW_BACK_BUTTON_ID);
         let back_src = IconSource::fluent(FluentIcon::Back);
         out.icons.push(
@@ -4904,7 +4386,6 @@ pub fn emit_navigation_view(
                 active_z + 1,
             ));
         }
-        // 紧邻汉堡按钮右侧绘制 PaneTitle（随窗格展开进度平滑淡出/淡入并受右缘裁剪）。
         if !layout.is_top && pane_t > 0.01 {
             if let Some(title) = desc.pane_title.as_deref() {
                 let title_x = toggle_r.max().x + NAVIGATION_VIEW_PANE_TITLE_INSET_X;
@@ -4958,7 +4439,6 @@ pub fn emit_navigation_view(
         );
     }
 
-    // 6. 可选 AutoSuggestBox 搜索槽位（搜索图标锚定在左侧 48px 紧凑列固定偏移，0px 位移）。
     if let Some(search_r) = layout.search_rect {
         let is_compact_icon = !layout.is_top && pane_t <= 0.01;
         let box_start = out.primitives.len();
@@ -4975,9 +4455,6 @@ pub fn emit_navigation_view(
             } else if state.search_focused {
                 Token::PRIMARY
             } else {
-                // WinUI 的 TextBox 描边是 `TextControlElevationBorderBrush`（顶浅底深的
-                // 竖向渐变），统一形状由 `CONTROL_STROKE` 承担；用 `CARD_BORDER`
-                // 会得到四边同色的深灰框，与参考图顶 229 / 底 134 不符。
                 Token::CONTROL_STROKE
             },
             if is_compact_icon { 0.0 } else { 1.0 },
@@ -4987,7 +4464,6 @@ pub fn emit_navigation_view(
         if !is_compact_icon && !layout.is_top {
             apply_opacity_since(&mut out.primitives, box_start, pane_t);
         }
-        // 紧凑态及动画过渡期发射搜索图标，始终锚定在左侧 48px 紧凑列固定偏移（inner_x + 12.0）。
         if !layout.is_top && pane_t < 0.99 {
             let fixed_icon_x = active_pane_rect.origin.x + NAVIGATION_VIEW_PANE_PADDING + 12.0;
             let icon_r = Rect::new(
@@ -5097,7 +4573,6 @@ pub fn emit_navigation_view(
         );
     }
 
-    // 7. 发射所有可见主菜单与页脚行；Left 模式为主菜单视口分配局部裁剪节点，页脚/分隔线/滚动条保持 `CLIP_NONE`。
     let pane_visible =
         !(layout.display_mode == NavigationViewDisplayMode::Minimal && !state.is_pane_open);
     let menu_clip_idx = if !layout.is_top
@@ -5111,8 +4586,6 @@ pub fn emit_navigation_view(
     } else {
         None
     };
-    // 预构单一全局弹簧驱动的 3px 圆角选中指示条；若选中项属于 Left 主菜单，
-    // 紧接主菜单行尾部发射（页脚行之前）以保持主菜单裁剪区间连续。
     let (indicator_prim, indicator_in_main_menu) = {
         let collapsed = pane_t <= 0.01;
         let selected_row_info = effective_selected.and_then(|sel_id| {
@@ -5185,7 +4658,6 @@ pub fn emit_navigation_view(
                 active_z + 2,
             );
             if item_disabled {
-                // WinUI 禁用态仍保留强调条，但压到约 30% 不透明度。
                 indicator.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
                     indicator.depth_u16(),
                     crate::selection_indicator::SELECTION_INDICATOR_OPACITY_DISABLED,
@@ -5265,7 +4737,6 @@ pub fn emit_navigation_view(
         out.primitives.push(indicator_prim);
     }
 
-    // 7.4 Left 窗格菜单溢出且存在页脚时，按 WinUI 3 FooterMenuItemsTopSeparator 发射 1px 页脚顶部分隔线。
     let has_footer = desc.is_settings_visible || !desc.footer_menu_items.is_empty();
     if !layout.is_top
         && pane_visible
@@ -5286,7 +4757,6 @@ pub fn emit_navigation_view(
         ));
     }
 
-    // 7.5 Left 窗格菜单区按需叠加滚动条（Top 模式与未溢出态均不发射图元与命中区）。
     if let Some(bar_desc) = desc.menu_scrollbar_desc(&layout, state, disabled) {
         out.scroll_areas
             .push(crate::scroll::ScrollableArea::from_scrollbar_desc(
@@ -5301,7 +4771,6 @@ pub fn emit_navigation_view(
         }
     }
 
-    // 8. 顶部模式溢出 `...` 按钮与下拉菜单。
     if let Some(ov_btn) = layout.overflow_button_rect {
         let ov_hovered = !disabled && hovered_id == Some(NAVIGATION_VIEW_OVERFLOW_BUTTON_ID);
         out.primitives.push(surface(
@@ -5316,7 +4785,6 @@ pub fn emit_navigation_view(
         ));
         match desc.overflow_label_mode {
             NavigationViewOverflowLabelMode::NoLabel => {
-                // 无标签模式：只画水平三点图标（与 WinUI 顶部溢出按钮一致）。
                 let icon_r = Rect::new(
                     ov_btn.origin.x + (ov_btn.width() - 16.0) * 0.5,
                     ov_btn.origin.y + (ov_btn.height() - 16.0) * 0.5,
@@ -5408,7 +4876,6 @@ pub fn emit_navigation_view(
             layout.overflow_rows.len(),
             state.overflow_scroll_y,
         );
-        // 显式声明 ScrollPersistence::Ephemeral（ADR-0062），超限时激活按需滚动。
         vwin.register_popup_ephemeral_scroll(overlay_key ^ 0x5343_524C, popup_r, &mut out);
 
         let mut popup_out = WidgetOutput::default();
@@ -5467,7 +4934,6 @@ pub fn emit_navigation_view(
         out.overlays.push(surface);
     }
 
-    // 9. Compact / Top 子菜单 Flyout（统一浮层通道 + 原生毛玻璃 + 防越界定位 + 按需滚动）。
     if let Some(flyout_r) = layout.flyout_rect {
         let overlay_key = node ^ 0x4E56_4F56_0002;
         let list_vp = Rect::new(
@@ -5482,7 +4948,6 @@ pub fn emit_navigation_view(
             layout.flyout_rows.len(),
             state.flyout_scroll_y,
         );
-        // 显式声明 ScrollPersistence::Ephemeral（ADR-0062），超限时激活按需滚动。
         vwin.register_popup_ephemeral_scroll(overlay_key ^ 0x5343_524C, flyout_r, &mut out);
 
         let mut flyout_out = WidgetOutput::default();
@@ -5542,7 +5007,6 @@ pub fn emit_navigation_view(
         out.overlays.push(surface);
     }
 
-    // 9.5 拖拽 Preview 态瞬态视觉反馈（静态默认态零图元，100% 守住 ADR-0026 WinUI 3 Parity 基线）。
     if desc.allow_reorder && state.drag_session.is_dragging() {
         if let Some(target) = state.drag_session.drop_target()
             && let Some(target_row) = layout
@@ -5594,7 +5058,6 @@ pub fn emit_navigation_view(
             }
         }
 
-        // 半透明 Ghost 拖拽预览（减弱动效 `reduced_motion` 下瞬切不透明度）。
         if let Some(source_id) = state.drag_session.source_id() {
             let ghost_label = layout
                 .rows
@@ -5666,7 +5129,6 @@ pub fn emit_navigation_view(
         }
     }
 
-    // 9.6 用户分组零模态内联重命名输入框（仅在活跃重命名态发射，静态态零图元）。
     if let Some(rename) = state.inline_rename.as_ref()
         && let Some(group_row) = layout
             .rows
@@ -5712,7 +5174,6 @@ pub fn emit_navigation_view(
         );
     }
 
-    // 9.7 右键排序上下文菜单浮层（ADR-0078 单色 FluentIcon + 本地化文案；未打开时零图元）。
     if let Some(menu) = state.context_menu.as_ref()
         && !menu.entries.is_empty()
     {
@@ -5787,7 +5248,6 @@ pub fn emit_navigation_view(
         out.overlays.push(surface);
     }
 
-    // 10. 声明式焦点视觉（单项焦点优先；若无单项焦点则按键盘焦点可见性回退为整控件外框）。
     if out.focus_visual.is_none() && control.focus_visible && !disabled {
         out.focus_visual = Some(crate::FocusVisualSpec::standard(desc.rect, 8.0));
     }
@@ -5833,7 +5293,6 @@ pub fn emit_navigation_view(
         unbound_input::TextInputMode::None
     };
 
-    // 11. 声明式导航地标焦点作用域与逐项 FocusNode（选中态强调条与键盘双层焦点框独立共存）。
     let focus_orientation = if layout.is_top {
         unbound_input::RovingOrientation::Horizontal
     } else {
@@ -5856,7 +5315,6 @@ pub fn emit_navigation_view(
         } else {
             unbound_input::commands::builtin_contexts::LIST
         });
-    // 清理行级与搜索框 with_sub_control 预先写入根层的重复 FocusNode，确保它们唯一归属于 nav_scope 作用域。
     let emit_search_focus_node = layout.search_rect.is_some() || state.search_focused;
     let search_focus_key = navigation_view_row_node(node, NAVIGATION_VIEW_SEARCH_BUTTON_ID);
     out.focus_emits.retain(|emit| match emit {
@@ -5888,7 +5346,6 @@ pub fn emit_navigation_view(
                     unbound_input::FocusNode::new(unbound_input::FocusId::new(item_key))
                         .with_enabled(!disabled && row.is_enabled())
                         .with_activation(unbound_input::ActivationPolicy::Button);
-                // 开启排序时为可重排条目激活 `REORDERABLE_ITEM` 上下文（内置 Settings 锁定项保持 `LIST` 上下文）。
                 if desc.allow_reorder && row.reorder_key.is_some() {
                     fnode = fnode.with_shortcut_context(builtin_contexts::REORDERABLE_ITEM);
                 } else {
@@ -5907,7 +5364,6 @@ pub fn emit_navigation_view(
     }
 }
 
-/// 对 `primitives[start..]` 中新发射的图元叠乘不透明度（用于窗格展开/折叠平滑淡出与淡入）。
 fn apply_opacity_since(primitives: &mut [GpuPrimitiveInstance], start: usize, opacity: f32) {
     let clamped = opacity.clamp(0.0, 1.0);
     if (clamped - 1.0).abs() <= f32::EPSILON {
@@ -5919,7 +5375,6 @@ fn apply_opacity_since(primitives: &mut [GpuPrimitiveInstance], start: usize, op
     }
 }
 
-/// 按窗格右缘水平裁剪字形四边形，确保折叠/展开中间帧文字自然裁切、不溢出窗格右缘。
 fn clip_quads_to_right_edge(quads: &[GlyphQuad], max_x: f32) -> Vec<GlyphQuad> {
     let mut clipped = Vec::with_capacity(quads.len());
     for quad in quads {
@@ -5943,7 +5398,6 @@ fn clip_quads_to_right_edge(quads: &[GlyphQuad], max_x: f32) -> Vec<GlyphQuad> {
     clipped
 }
 
-/// 发射单行导航条目、分组标题、分隔线或 `Settings` 项（保持跨状态图元数恒定）。
 #[allow(clippy::too_many_arguments)]
 fn emit_navigation_row(
     parent_node: u64,
@@ -6004,7 +5458,6 @@ fn emit_navigation_row(
             let mut line = surface(
                 Rect::new(
                     row.rect.origin.x,
-                    // WinUI 的分隔线在 9px 行内偏上 3px（实测分隔行 180..189 时线在 183）。
                     row.rect.origin.y + 3.0,
                     row.rect.width().max(0.0),
                     1.0,
@@ -6074,7 +5527,6 @@ fn emit_navigation_row(
             );
         }
         NavigationViewRowKind::Settings => {
-            // 优先使用平台符号字体齿轮字形（U+E713），无符号字体时由 Glyph 分支优雅回退到 FluentIcon::Settings。
             let settings_icon = NavigationViewIcon::Glyph("\u{E713}".into());
             emit_interactive_nav_item(
                 parent_node,
@@ -6104,7 +5556,6 @@ fn emit_navigation_row(
     }
 }
 
-/// 将常见 WinUI 3 符号字体 PUA 码点映射为内置 Fluent 图标，供无符号字体环境（如 Linux）优雅回退。
 fn fallback_fluent_icon_for_glyph(glyph: &str) -> Option<FluentIcon> {
     match glyph {
         "\u{E80F}" => Some(FluentIcon::Home),
@@ -6126,7 +5577,6 @@ fn fallback_fluent_icon_for_glyph(glyph: &str) -> Option<FluentIcon> {
     }
 }
 
-/// 发射单个可交互导航条目（背景胶囊 + 选中指示条 + 图标 + 文本 + 徽标 + 折叠箭头 + 焦点环）。
 #[allow(clippy::too_many_arguments)]
 fn emit_interactive_nav_item(
     parent_node: u64,
@@ -6156,11 +5606,8 @@ fn emit_interactive_nav_item(
     let row_fill = if disabled {
         Token::NONE
     } else if pressed {
-        // Win11 导航项按压态使用校准后的 SubtleFillColorTertiary（Token::PRESSED）：
-        // Light 略回亮于 Hover（#EAEAEA -> #EDEDED），Dark 略回落于 Hover（#2D2D2D -> #292929）。
         Token::PRESSED
     } else if selected && !is_top {
-        // 顶部模式的选中态只画底部强调条，不铺胶囊底（与 WinUI 顶部导航一致）。
         Token::NAV_SELECTED
     } else if hovered {
         Token::NAV_HOVER
@@ -6168,8 +5615,6 @@ fn emit_interactive_nav_item(
         Token::NONE
     };
     out.primitives.push(surface(rect, 4.0, row_fill, z));
-
-    // 选中指示条已提升为 `emit_navigation_view` 中的单一全局弹簧插值图元，此处不再逐行重复发射。
 
     let ink = if disabled {
         Token::TEXT_DISABLED
@@ -6183,8 +5628,6 @@ fn emit_interactive_nav_item(
         depth as f32 * NAVIGATION_VIEW_CHILD_INDENT
     };
 
-    // 图标区域：一级图标始终锚定在左侧 48px 紧凑列固定偏移（rect.origin.x + 12.0 + indent），
-    // 无论窗格展开/折叠动画处于何种中间宽度，水平 X 坐标全程严格保持 0px 位移。
     let icon_x = rect.origin.x + 12.0 + indent;
     if let Some(ic) = icon {
         let icon_r = Rect::new(
@@ -6279,7 +5722,6 @@ fn emit_interactive_nav_item(
         }
     }
 
-    // 文本标签、子项折叠箭头与徽标：随窗格展开进度平滑淡出/淡入并受窗格右缘裁剪，`t <= 0.01` 时完全不画。
     if !collapsed {
         let has_visible_icon = !matches!(
             icon,
@@ -6287,10 +5729,8 @@ fn emit_interactive_nav_item(
         );
         let text_x = if has_visible_icon {
             if is_top {
-                // WinUI 顶部模式图标盒 16px 后留 8px 间距（icon_x + 24.0），对齐 Home 与 Settings 文字左缘。
                 icon_x + 24.0
             } else {
-                // WinUI 左侧模式图标盒 16px 后留 16px 间距（实测文字左缘 = 行左 + 45）。
                 icon_x + 32.0
             }
         } else {
@@ -6406,7 +5846,6 @@ fn emit_interactive_nav_item(
         apply_opacity_since(&mut out.primitives, start, text_opacity);
     }
 
-    // 单项声明式键盘双层焦点框（与选中态强调色竖条独立共存）。
     if focused && !disabled {
         out.focus_visual = Some(crate::FocusVisualSpec::standard(rect, 4.0));
     }
@@ -6483,7 +5922,6 @@ impl UiWidget for NavigationViewDesc {
                 state.selected_item_id = Some(sel);
             }
         }
-        // 仅在调用方显式受控传入 `hovered_item_id` 时覆盖，避免每帧清空由 `PointerMove` 维护的内部悬停态。
         if let Some(hovered) = self.hovered_item_id {
             state.hovered_item_id = Some(hovered);
         }
@@ -6537,12 +5975,10 @@ impl UiWidget for NavigationViewDesc {
                     state.handle_reorder_command(&laid, &layout, id)
                         || state.handle_command(&laid, &layout, id)
                 }
-                // shortcut-gate: allow: L0 搜索框与内联重命名文本编辑及 Space 导航激活
                 WidgetInputEvent::KeyDown(chord) => {
                     if state.is_inline_renaming() {
                         state.handle_key_down(&laid, &layout, *chord)
                     } else if state.search_focused {
-                        // shortcut-gate: allow: L0 搜索框文本编辑与 IME 取消
                         match chord.key {
                             KeyName::Named("Backspace") => {
                                 let ev = if chord.ctrl {
@@ -6577,7 +6013,6 @@ impl UiWidget for NavigationViewDesc {
                             }
                             _ => false,
                         }
-                    // shortcut-gate: allow: Space 无对应 CommandId，保持导航项空格激活
                     } else if chord.key == KeyName::Named("Space") {
                         state.handle_key_down(&laid, &layout, *chord)
                     } else {
@@ -6653,7 +6088,6 @@ mod tests {
             NavigationViewMenuItem::item(NavigationViewItem::new(1, "Home").with_glyph("\u{E80F}")),
         ];
 
-        // back_visible == false：汉堡按钮应落在 y=22，位于首行菜单之上且无重叠。
         let desc_no_back = NavigationViewDesc::new(rect, items.clone())
             .pane_display_mode(NavigationViewPaneDisplayMode::Left)
             .open_pane_length(220.0)
@@ -6686,7 +6120,6 @@ mod tests {
             first_row.rect.origin.y
         );
 
-        // back_visible == true：返回键占首槽（y=22），汉堡按钮保持 y=62（与 NavigationViewChrome 一致）。
         let desc_with_back = NavigationViewDesc::new(rect, items)
             .pane_display_mode(NavigationViewPaneDisplayMode::Left)
             .open_pane_length(220.0)
@@ -6760,7 +6193,6 @@ mod tests {
             .find(|r| r.item_id() == Some(1))
             .expect("Home row must exist");
 
-        // Home 项宽为 85.0（origin.x = 24.0），icon_x = 36.0，Top 模式文字起点为 icon_x + 24.0 = 60.0。
         assert!((home_row.rect.origin.x - 24.0).abs() < 1e-3);
         assert!((home_row.rect.width() - 85.0).abs() < 1e-3);
 
@@ -6792,7 +6224,6 @@ mod tests {
             "Home text left edge {home_text_min_x} must not suffer +8px Left-mode offset"
         );
 
-        // 底部蓝色选中指示条应水平居中于 Home 项矩形（中心 66.5，区间 58.5..74.5）。
         let indicator = emitted
             .output
             .primitives
@@ -6813,7 +6244,6 @@ mod tests {
             home_row.rect.center().x
         );
 
-        // 溢出按钮紧随 Home 之后（109 + 4 = 113，中心 135）。
         let ov_btn = emitted
             .layout
             .overflow_button_rect
@@ -6868,7 +6298,6 @@ mod tests {
             (NAVIGATION_VIEW_SETTINGS_ID, FluentIcon::Settings),
         ];
 
-        // 解析前：符号字体禁用时应走统一图标管线发射延迟 `IconDrawCommand`，且图标槽位无豆腐块字形。
         for (target_id, expected_icon) in expected_fallbacks {
             let row = emitted
                 .layout
@@ -6918,7 +6347,6 @@ mod tests {
             );
         }
 
-        // 经统一 `IconEmitContext` 解析到共享 `IconAtlas` 后，每个回退图标槽位应产出 1 枚 R8 `PrimType::Glyph`。
         let mut atlas = unbound_icons::IconAtlas::new();
         atlas.begin_frame(1);
         let mut icon_ctx = crate::icon_renderer::IconEmitContext::new(&mut atlas, 1.0);
@@ -7017,7 +6445,6 @@ mod tests {
                 emit_navigation_view(owner_node, &desc, ControlState::default(), &state, &mut ctx);
             let pane_right = emitted.layout.pane_rect.max().x;
 
-            // 1. 一级图标水平锚点 0px 跳变。
             let home_row = emitted
                 .layout
                 .rows
@@ -7040,7 +6467,6 @@ mod tests {
                 "primary icon drifted at t={t}: got {primary_icon_x}, expected {expected_icon_x}"
             );
 
-            // 2. 分组标题右缘裁剪连续且不越过窗格右缘。
             let header_row = emitted
                 .layout
                 .rows
@@ -7084,7 +6510,6 @@ mod tests {
                 prev_header_max_right = max_right;
             }
 
-            // 3. 滚动条贴合窗格右缘且无越界（t > 0.01 时常显细指示条，t == 0.0 静止折叠态自动隐藏）。
             let track_hit = emitted
                 .output
                 .sub_hits
@@ -7164,14 +6589,12 @@ mod tests {
             "test fixture must overflow the main menu viewport"
         );
 
-        // 1. 局部裁剪表应包含精确指向 `menu_viewport_rect` 的 AABB 裁剪节点。
         assert_eq!(emitted.output.clips.len(), 1);
         assert_eq!(
             emitted.output.clips[0],
             GpuClipNode::from_aabb(layout.menu_viewport_rect.to_min_max_array())
         );
 
-        // 2. Left 展开态窗格背景保持 `Token::NONE`（遵守 ADR-0026 云母透底）且未受主菜单裁剪。
         let pane_bg = emitted
             .output
             .primitives
@@ -7180,7 +6603,6 @@ mod tests {
         assert_eq!(pane_bg.fill_token_or_uv, u32::from(Token::NONE.raw()));
         assert_eq!(pane_bg.clip_idx, CLIP_NONE);
 
-        // 3. 主菜单行图元（从行背景到单项焦点环）全部绑定局部裁剪索引 0。
         let approx = |a: f32, b: f32| (a - b).abs() < 0.25;
         let prims = &emitted.output.primitives;
         let main_item_rows: Vec<&NavigationViewRow> = layout
@@ -7210,7 +6632,6 @@ mod tests {
             cursor = start_idx + 1;
         }
 
-        // 主菜单行之后发射的图元（页脚行、页脚顶部分隔线、滚动条、外框焦点环）必须全部保持 `CLIP_NONE`。
         let last_clipped_idx = prims
             .iter()
             .rposition(|p| p.clip_idx == 0)
@@ -7221,7 +6642,6 @@ mod tests {
             "footer, separator, scrollbar, and outer focus primitives must keep CLIP_NONE"
         );
 
-        // 4. 页脚行（FooterItem 与 Settings）位于主菜单裁剪区间之后且保持 `CLIP_NONE`。
         let footer_rows: Vec<&NavigationViewRow> = layout
             .rows
             .iter()
@@ -7246,7 +6666,6 @@ mod tests {
             assert_eq!(footer_bg.clip_idx, CLIP_NONE);
         }
 
-        // 5. `FooterMenuItemsTopSeparator` 保持 `CLIP_NONE`。
         let top_sep = trailing
             .iter()
             .find(|p| {
@@ -7258,7 +6677,6 @@ mod tests {
             .expect("FooterMenuItemsTopSeparator must be emitted");
         assert_eq!(top_sep.clip_idx, CLIP_NONE);
 
-        // 6. 滚动条图元保持 `CLIP_NONE`。
         let bar_desc = desc
             .menu_scrollbar_desc(layout, &state, false)
             .expect("overflowing pane must produce scrollbar desc");
@@ -7367,7 +6785,6 @@ mod tests {
             caret_blink_visible: true,
         };
 
-        // 1. Left 常驻侧栏（默认）：保持透明以透出窗口级 Mica / MicaAlt，不发射 SurfaceChrome::panel
         let left_desc = NavigationViewDesc::new(Rect::new(0.0, 0.0, 1200.0, 720.0), items.clone())
             .pane_display_mode(NavigationViewPaneDisplayMode::Left);
         let mut left_state = NavigationViewState::from_desc(&left_desc);
@@ -7387,7 +6804,6 @@ mod tests {
         left_col.push(90, left_out.output);
         assert!(left_col.backdrops.is_empty());
 
-        // 2. LeftCompact 常驻折叠态（未展开 Overlay）：同样保持透明，不发射 SurfaceChrome::panel
         let compact_closed_desc =
             NavigationViewDesc::new(Rect::new(0.0, 0.0, 800.0, 600.0), items.clone())
                 .pane_display_mode(NavigationViewPaneDisplayMode::LeftCompact)
@@ -7409,7 +6825,6 @@ mod tests {
         compact_closed_col.push(92, compact_closed_out.output);
         assert!(compact_closed_col.backdrops.is_empty());
 
-        // 2.5 Top 顶部导航条（非 Overlay）：按 ADR-0026 保持透明以透出窗口级 Mica，不发射 SurfaceChrome::panel
         let top_desc = NavigationViewDesc::new(Rect::new(0.0, 0.0, 1200.0, 720.0), items.clone())
             .pane_display_mode(NavigationViewPaneDisplayMode::Top);
         let mut top_state = NavigationViewState::from_desc(&top_desc);
@@ -7424,7 +6839,6 @@ mod tests {
         top_col.push(94, top_out.output);
         assert!(top_col.backdrops.is_empty());
 
-        // 3. Left 常驻侧栏显式传入 surface_override：按调用方覆写发射 SurfaceRole::Panel
         let override_desc = left_desc
             .clone()
             .with_surface_override(SurfaceOverride::Style(crate::SurfaceStyle::Solid));
@@ -7447,7 +6861,6 @@ mod tests {
         assert!(override_col.backdrops.is_empty());
         assert_eq!(override_col.primitives[0].opacity(), 1.0);
 
-        // 4. LeftCompact 展开 Overlay 浮层面板：在 Acrylic 下发射 Pane 模糊与 SurfaceRole::Panel，在 Flat 下阴影归零且 0 模糊
         let compact_desc = NavigationViewDesc::new(Rect::new(0.0, 0.0, 800.0, 600.0), items)
             .pane_display_mode(NavigationViewPaneDisplayMode::LeftCompact)
             .is_pane_open(true);
@@ -7713,7 +7126,6 @@ mod tests {
             left_desc.infer_transition(Some(3), 1),
             crate::frame::NavigationTransitionInfo::SlideFromTop
         );
-        // 跨层级或跳转至 Settings 页脚时使用 Entrance 微升。
         assert_eq!(
             left_desc.infer_transition(Some(1), 21),
             crate::frame::NavigationTransitionInfo::Entrance
@@ -7757,7 +7169,6 @@ mod tests {
 
     #[test]
     fn wheel_routes_to_overflow_popup_and_flyout_when_open() {
-        // 1. Top 溢出菜单打开时，滚轮写入 `overflow_scroll_y` 而非主窗格 `scroll_offset`。
         let top_items: Vec<NavigationViewMenuItem> = (1..=20u64)
             .map(|id| {
                 NavigationViewMenuItem::item(NavigationViewItem::new(id, format!("Section {id}")))
@@ -7787,7 +7198,6 @@ mod tests {
         );
         assert_eq!(top_state.scroll_offset, 0.0);
 
-        // 2. 子菜单 Flyout 打开时，滚轮写入 `flyout_scroll_y`。
         let children: Vec<NavigationViewMenuItem> = (100..120u64)
             .map(|id| {
                 NavigationViewMenuItem::item(NavigationViewItem::new(id, format!("Child {id}")))
@@ -7915,7 +7325,6 @@ mod tests {
                     w
                 };
 
-                // Acrylic：产出背板模糊、半透明底板填充与非零解析阴影。
                 let mut acrylic = SceneCollector::new(0);
                 acrylic.set_surface_context(SurfaceContext {
                     theme: ThemeKind::Dark,
@@ -7929,7 +7338,6 @@ mod tests {
                 assert!(acrylic.primitives[0].opacity() < 1.0);
                 assert!(acrylic.primitives[0].shadow_blur > 0);
 
-                // Solid：零背板模糊、全不透明实底与非零解析阴影。
                 let mut solid = SceneCollector::new(0);
                 solid.set_surface_context(SurfaceContext {
                     theme: ThemeKind::Dark,
@@ -7942,7 +7350,6 @@ mod tests {
                 assert_eq!(solid.primitives[0].opacity(), 1.0);
                 assert!(solid.primitives[0].shadow_blur > 0);
 
-                // Flat：零背板模糊、全不透明实底且阴影归零。
                 let mut flat = SceneCollector::new(0);
                 flat.set_surface_context(SurfaceContext {
                     theme: ThemeKind::Dark,
@@ -7955,7 +7362,6 @@ mod tests {
                 assert_eq!(flat.primitives[0].opacity(), 1.0);
                 assert_eq!(flat.primitives[0].shadow_blur, 0);
 
-                // HighContrast：零背板模糊且全不透明实底。
                 let mut hc = SceneCollector::new(0);
                 hc.set_surface_context(SurfaceContext {
                     theme: ThemeKind::HighContrast,
@@ -7968,7 +7374,6 @@ mod tests {
                 assert_eq!(hc.primitives[0].opacity(), 1.0);
             };
 
-        // 1. Top 溢出菜单（OverlayElevationTier::Menu）
         let overflow_items = vec![
             NavigationViewMenuItem::Item(NavigationViewItem::new(1, "Overview")),
             NavigationViewMenuItem::Item(NavigationViewItem::new(2, "Analytics")),
@@ -7991,7 +7396,6 @@ mod tests {
         assert_eq!(top_out.output.overlays.len(), 1);
         assert_four_states(501, &top_out.output.overlays[0], OverlayElevationTier::Menu);
 
-        // 2. LeftCompact 子菜单弹层（OverlayElevationTier::Flyout）
         let nested_items = vec![
             NavigationViewMenuItem::Item(NavigationViewItem::new(1, "Home")),
             NavigationViewMenuItem::Item(NavigationViewItem::new(2, "Library").with_children(
@@ -8040,8 +7444,6 @@ mod tests {
 
         let host_rect = Rect::new(0.0, 0.0, 640.0, 480.0);
 
-        // 1. Compact 与 Minimal 展开态均需绘制不透明底板（Token::SURFACE）、右侧遮罩层（Token::SCRIM），
-        //    并支持点击外部区域轻闭窗格。
         for (node_id, mode) in [
             (601, NavigationViewPaneDisplayMode::LeftCompact),
             (602, NavigationViewPaneDisplayMode::LeftMinimal),
@@ -8066,7 +7468,6 @@ mod tests {
             assert_eq!(emitted.output.surfaces.len(), 1);
             let panel_z = emitted.output.surfaces[0].z;
 
-            // 断言存在与抽屉等大的全不透明主题底板，且深度严格低于 SurfaceChrome::panel。
             let backing = emitted
                 .output
                 .primitives
@@ -8082,7 +7483,6 @@ mod tests {
             assert_eq!(backing.opacity(), 1.0);
             assert!(backing.depth_u16() < panel_z);
 
-            // 断言存在覆盖抽屉右侧剩余区域的遮罩层，且深度低于不透明底板。
             let expected_scrim_x = ov_r.max().x;
             let expected_scrim_w = host_rect.max().x - expected_scrim_x;
             assert!(expected_scrim_w > 0.0);
@@ -8098,7 +7498,6 @@ mod tests {
             assert!((scrim.size[1] - ov_r.height()).abs() < 0.01);
             assert!(scrim.depth_u16() < backing.depth_u16());
 
-            // 点击抽屉内部空白处（避开底部默认显示的内置 Settings 页脚行）不应关闭 Overlay。
             let inside_empty =
                 Vec2::new(ov_r.center().x, emitted.layout.menu_viewport_rect.center().y);
             assert!(ov_r.contains_point(inside_empty));
@@ -8112,13 +7511,11 @@ mod tests {
             let _ = state.handle_pointer_down(&desc, &emitted.layout, inside_empty, 1_000);
             assert!(state.is_pane_open);
 
-            // 点击抽屉外部遮罩区域必须关闭 Overlay 并消费事件。
             let outside_pos = Vec2::new(expected_scrim_x + expected_scrim_w * 0.5, ov_r.center().y);
             assert!(state.handle_pointer_down(&desc, &emitted.layout, outside_pos, 1_050));
             assert!(!state.is_pane_open);
         }
 
-        // 2. 非 Overlay 态（Left 常驻及 LeftCompact 折叠态）不得发射遮罩或 Overlay 实底垫层。
         for (node_id, mode, open) in [
             (603, NavigationViewPaneDisplayMode::Left, true),
             (604, NavigationViewPaneDisplayMode::LeftCompact, false),
@@ -8150,7 +7547,6 @@ mod tests {
 
     #[test]
     fn footer_settings_item_supports_hover_sync_and_selection_highlight() {
-        // 场景 A：关闭内置 Settings 并通过 footer_menu_items 挂载同 ID 的自定义设置项，选中与悬停均应生效。
         let desc = NavigationViewDesc::new(
             Rect::new(0.0, 0.0, 960.0, 640.0),
             vec![NavigationViewMenuItem::item(NavigationViewItem::new(
@@ -8181,15 +7577,12 @@ mod tests {
         assert!(state.handle_pointer_move(&desc, &layout, settings_row.rect.center(), 10));
         assert_eq!(state.hovered_item_id, Some(NAVIGATION_VIEW_SETTINGS_ID));
 
-        // UiWidget::sync_state 不得清空由 PointerMove 维护的内部悬停态。
         <NavigationViewDesc as UiWidget>::sync_state(&desc, &mut state);
         assert_eq!(state.hovered_item_id, Some(NAVIGATION_VIEW_SETTINGS_ID));
 
-        // 指针移出导航项后应清除悬停态。
         assert!(state.handle_pointer_move(&desc, &layout, Vec2::new(600.0, 300.0), 20));
         assert_eq!(state.hovered_item_id, None);
 
-        // 场景 B：内置 Settings 项支持本地化 settings_label 覆写与悬停命中。
         let builtin_desc = NavigationViewDesc::new(
             Rect::new(0.0, 0.0, 960.0, 640.0),
             vec![NavigationViewMenuItem::item(NavigationViewItem::new(

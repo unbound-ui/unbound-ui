@@ -1,8 +1,3 @@
-//! `unbound-platform::crash_guard` 公开契约集成测试。
-//!
-//! 覆盖 FFI 回调防展开闸门、致命异常码过滤、一次性原子重入闸门、
-//! 零堆分配转储文件名格式化，以及跨平台/Windows 原语安装行为。
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -31,7 +26,6 @@ fn ffi_callback_guard_intercepts_panic_and_propagates_to_main_loop() {
     assert_eq!(code, 0);
     assert!(has_pending_ffi_panic());
 
-    // 模拟主消息循环退出 DispatchMessageW 后安全恢复展开。
     let unwind = std::panic::catch_unwind(propagate_pending_ffi_panic);
     let payload = unwind.expect_err("pending FFI panic must resume unwind in main loop");
     assert_eq!(
@@ -117,7 +111,6 @@ fn dump_filename_utf16_formatting_handles_boundaries() {
     let path = String::from_utf16(&buf[..len]).expect("UTF-16 must decode cleanly");
     assert_eq!(path, r"D:\Diagnostics\Crash\host-dump-9001-0xC0000005.dmp");
 
-    // 空目录或空前缀应拒绝格式化。
     assert!(
         format_dump_filename_utf16(&[], &prefix, 9001, EXCEPTION_ACCESS_VIOLATION, &mut buf)
             .is_none()
@@ -143,7 +136,6 @@ fn install_crash_guard_respects_platform_contract() {
         assert!(status.stack_guarantee_applied);
         assert!(status.dbghelp_loaded);
         assert!(status.is_active());
-        // 幂等二次调用应返回一致状态。
         assert_eq!(install_crash_guard(CrashGuardConfig::default()), status);
     }
 
@@ -157,7 +149,6 @@ fn install_crash_guard_respects_platform_contract() {
         assert!(status.alt_stack_installed);
         assert!(status.stack_guarantee_applied);
         assert!(status.is_active());
-        // 幂等二次调用应返回一致状态。
         assert_eq!(install_crash_guard(CrashGuardConfig::default()), status);
     }
 

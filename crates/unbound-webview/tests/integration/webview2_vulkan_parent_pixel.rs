@@ -1,14 +1,3 @@
-//! Windows 真机 Vulkan 父窗 + DWM 玻璃帧与 WebView2 离屏像素回归测试。
-//!
-//! 仅依赖 `unbound-platform`、`unbound-gpu` 与 `unbound-webview`（严守不反向依赖 `unbound-app` 约束）：
-//! 1. 通过 `unbound-platform` 创建启用 `DwmExtendFrameIntoClientArea(-1,-1,-1,-1)` 的真实无边框 Win32 顶层父窗；
-//! 2. 通过 `unbound-gpu` 在该父窗上创建真实 Vulkan `Surface::new_win32` 与 `Swapchain` 并持续 Present 帧；
-//! 3. 将父窗 `HWND` 经 `WebView2HostConfig::with_hwnds(parent_hwnd, None)` 传入宿主，验证 `EmbeddedTexture`
-//!    模式稳定产出非全黑、非全白、非零 alpha 且彩色像素占比 `>= 40%` 的真实 RGBA 帧；
-//! 4. 验证 `EmbeddedTexture -> ChildWindow -> EmbeddedTexture` 模式热切后仍稳定产出满足相同阈值的彩色帧。
-//!
-//! 仅在 `windows` 平台且启用 `webview2` feature 时编译执行。
-
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -27,17 +16,13 @@ use unbound_webview::{
     WebViewViewport, detect_runtime_availability,
 };
 
-/// 彩色像素占比最低验收阈值（40%）。
 const MIN_COLORFUL_PIXEL_RATIO: f64 = 0.40;
 
-/// 端到端像素回归总超时上限。
 const REGRESSION_TIMEOUT: Duration = Duration::from_secs(25);
 
-/// `ChildWindow` 停留期间至少保持的时长与父窗 Vulkan Present 帧数。
 const CHILD_WINDOW_HOLD_DURATION: Duration = Duration::from_millis(180);
 const CHILD_WINDOW_MIN_PRESENTS: u64 = 4;
 
-/// 高对比度彩色测试页面：全视口饱和渐变叠加红色/金色几何块，确保稳定高于 40% 彩色占比。
 const HIGH_CONTRAST_COLORFUL_HTML: &str = r##"<!doctype html>
 <html>
 <head>
@@ -77,7 +62,6 @@ html, body {
 </body>
 </html>"##;
 
-/// 单帧 RGBA8 像素质量统计结果。
 #[derive(Clone, Copy, Debug)]
 struct FramePixelStats {
     width: u32,
@@ -90,7 +74,6 @@ struct FramePixelStats {
 }
 
 impl FramePixelStats {
-    /// 统计帧内黑屏/白屏标记、非零 alpha 像素数及彩色像素占比（`alpha > 0` 且色差 `>= 24`）。
     fn analyze(frame: &WebViewFrame) -> Self {
         let total_pixels = (frame.width as usize).saturating_mul(frame.height as usize);
         if total_pixels == 0 || !frame.is_valid() {
@@ -139,7 +122,6 @@ impl FramePixelStats {
         }
     }
 
-    /// 判定帧是否满足非全黑、非全白、非零 alpha 且彩色像素占比达标。
     fn meets_threshold(&self, min_colorful_ratio: f64) -> bool {
         self.total_pixels > 0
             && !self.all_black
@@ -149,7 +131,6 @@ impl FramePixelStats {
     }
 }
 
-/// 绑定在 Win32 父窗上的最小 Vulkan 呈现器，用于持续向父窗 Swapchain 提交 Present 帧。
 struct VulkanParentPresenter {
     gpu: Gpu,
     surface: Surface,
@@ -165,7 +146,6 @@ struct VulkanParentPresenter {
 }
 
 impl VulkanParentPresenter {
-    /// 为目标 Win32 父窗创建 `Gpu`、`Surface::new_win32`、`Swapchain` 及单帧命令提交资源。
     fn new(parent_hwnd: isize, width: u32, height: u32) -> Result<Self, GpuError> {
         let gpu = Gpu::new(GpuConfig {
             app_name: "webview2_vulkan_parent_pixel".into(),
@@ -271,7 +251,6 @@ impl VulkanParentPresenter {
         })
     }
 
-    /// 获取下一张交换链图像、清屏并提交 Present，遇到表面过期时自动重建交换链。
     fn present_frame(&mut self, width: u32, height: u32) -> Result<(), GpuError> {
         let target_w = width.max(1);
         let target_h = height.max(1);
@@ -320,7 +299,6 @@ impl VulkanParentPresenter {
             .image(acquired.image)
             .subresource_range(range);
 
-        // 逐帧微调深色背景清屏值，模拟真实桌面应用持续重绘主窗交换链。
         let pulse = ((self.presented_frames % 16) as f32) * 0.004;
         let clear = vk::ClearColorValue {
             float32: [0.06, 0.08, 0.12 + pulse, 1.0],
@@ -393,7 +371,6 @@ impl VulkanParentPresenter {
         Ok(())
     }
 
-    /// 按 Vulkan 对象逆序销毁呈现器资源（须在父窗 `HWND` 销毁之前调用）。
     fn destroy(self) {
         // SAFETY: 先等待设备完全空闲再销毁栅栏与命令池，随后依序销毁交换链、表面与设备。
         unsafe {
@@ -407,7 +384,6 @@ impl VulkanParentPresenter {
     }
 }
 
-/// 回归测试状态机阶段。
 enum RegressionPhase {
     WaitingInitialEmbedded,
     HoldingChildWindow {
@@ -422,7 +398,6 @@ enum RegressionPhase {
     Finished,
 }
 
-/// 回归测试通过汇总。
 #[derive(Debug)]
 struct RegressionSummary {
     initial_stats: FramePixelStats,
@@ -430,7 +405,6 @@ struct RegressionSummary {
     total_vulkan_presents: u64,
 }
 
-/// 驱动真实 Win32 父窗、Vulkan Swapchain 持续 Present 与 WebView2 热切像素验证的平台应用。
 struct VulkanParentPixelApp {
     presenter: Option<VulkanParentPresenter>,
     host: Option<WebView2Host>,
@@ -454,7 +428,6 @@ impl VulkanParentPixelApp {
         }
     }
 
-    /// 显式按“先销毁 WebView2 宿主、再销毁 Vulkan 交换链与表面”的顺序释放全部原生资源。
     fn cleanup(&mut self) {
         self.host = None;
         if let Some(presenter) = self.presenter.take() {
@@ -485,8 +458,6 @@ impl PlatformApp for VulkanParentPixelApp {
             return;
         };
 
-        // 显式启用全客户区 DwmExtendFrameIntoClientArea(-1,-1,-1,-1) 与系统后景材质，
-        // 完整复现无边框桌面主窗与 Vulkan 透明交换链并存的真实宿主环境。
         apply_borderless_dwm_with_config(parent_hwnd, BorderlessDwmConfig::default(), true);
         let _ = set_window_backdrop(parent_hwnd, WindowBackdropMaterial::Mica);
         window.set_visible_no_activate(true);
@@ -651,7 +622,6 @@ impl PlatformApp for VulkanParentPixelApp {
                         host.set_render_mode(WebViewRenderMode::EmbeddedTexture)
                             .map(|()| {
                                 let mode_after = host.render_mode();
-                                // 清空切回前可能残留的旧邮箱帧，确保后续采样必为切回后新捕获的帧。
                                 let _ = host.take_latest_frame();
                                 mode_after
                             })

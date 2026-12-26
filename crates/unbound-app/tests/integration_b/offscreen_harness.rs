@@ -1,5 +1,3 @@
-//! L2 统一交互驱动与 L3 [`OffscreenTestHarness`] 端到端集成测试。
-
 use unbound_app::testing::{HeadlessTestHarness, InteractionDriver};
 use unbound_app::{AppContext, AppEvent, Application, DirtyFlags, EventOutcome, ViewBuilder};
 use unbound_math::{Rect, Vec2};
@@ -497,7 +495,6 @@ mod l3_offscreen {
             })
             .expect("register factory 2");
 
-        // 恢复前：第 1 帧注册视口槽位并渲染离屏目标，第 2 帧完成主 UI 合成。
         harness.step_frames(2, 1.0 / 60.0);
         let px_before = harness.last_frame().expect("frame before").pixel(80, 60);
         assert!(
@@ -505,7 +502,6 @@ mod l3_offscreen {
             "expected green 3D viewport pixel before DeviceLost, got {px_before:?}"
         );
 
-        // 模拟 DeviceLost 恢复：必须先对旧设备全部 Pass 执行 on_detach，再重建并重放工厂触发 on_attach。
         harness
             .simulate_device_lost_recovery()
             .expect("simulate DeviceLost recovery");
@@ -538,7 +534,6 @@ mod l3_offscreen {
             "all on_detach callbacks must finish before post-recovery on_attach: {log:?}"
         );
 
-        // 恢复后首帧：验证离屏回读像素直接恢复为第二代蓝色清屏。
         let _ = harness.render_frame(1.0 / 60.0).expect("first frame after");
         {
             let (_, renderer) = harness.runtime_and_renderer_mut();
@@ -553,7 +548,6 @@ mod l3_offscreen {
             );
         }
 
-        // 随后一帧：验证主 UI 合成画布同步呈现第二代蓝色 3D 视口像素。
         let composited = harness
             .render_frame(1.0 / 60.0)
             .expect("composited frame after");
@@ -685,7 +679,6 @@ mod l3_offscreen {
 
             let (tabs_desc, addr_desc, tb_desc) = explorer_shell_descriptors();
 
-            // 1. 融合标签栏（TabView ShellChrome）
             let tabs_state = TabsState::new(0);
             let tabs_tokens = TabsTokens::shell_chrome();
             view.push(1000, emit_tabs_strip(&tabs_desc, &tabs_state, tabs_tokens));
@@ -703,14 +696,12 @@ mod l3_offscreen {
                 );
             }
 
-            // 2. AddressBar（960px 窄窗布局）
             let addr_state = AddressBarState::new();
             view.push(
                 2000,
                 emit_address_bar(2000, &addr_desc, &addr_state, ControlState::default(), &[]),
             );
 
-            // 3. CommandBar（48px 行高 + 中间可溢出项 + 右侧固定主操作区）
             let mut tb_state = ToolbarState::new();
             tb_state.toggle(3100);
             let tb_layout = tb_desc.layout();
@@ -759,7 +750,6 @@ mod l3_offscreen {
                 Ok(h) => h.with_on_before_render(|rt| {
                     rt.set_theme(ThemeKind::Dark);
                     if !rt.state().backdrop_uploaded {
-                        // 构造高饱和彩色壁纸经深色 MicaAlt 配方压色后上传，验证真实顶栏叠色效果
                         let vivid_w = 128u32;
                         let vivid_h = 64u32;
                         let mut vivid_rgba = Vec::with_capacity((vivid_w * vivid_h * 4) as usize);
@@ -800,14 +790,12 @@ mod l3_offscreen {
 
         let (tabs_desc, addr_desc, tb_desc) = explorer_shell_descriptors();
 
-        // 1. 断言 TabView 在 960px 下零越界且激活标签页已渲染
         assert!(tabs_desc.rect.max().x <= 960.0 + 1e-3);
         let tabs_state = TabsState::new(0);
         let first_tab_r = tabs_desc.tab_rect(0, tabs_state.scroll_x);
         assert!(first_tab_r.max().x <= tabs_desc.rect.max().x + 1e-3);
         harness.assert_region_not_uniform(first_tab_r, "tab_view_active_tab_rendered");
 
-        // 2. 断言 AddressBar 导航按钮间距、搜索框比例与无常驻下拉箭头，且离屏像素非空
         let addr_layout = compute_address_bar_layout(&addr_desc);
         assert!(addr_layout.history_dropdown_rect.is_none());
         let back_r = addr_layout.back_rect.expect("back_rect");
@@ -826,7 +814,6 @@ mod l3_offscreen {
         harness.assert_region_not_uniform(addr_layout.address_rect, "address_bar_box_rendered");
         harness.assert_region_not_uniform(sr, "address_bar_search_rendered");
 
-        // 3. 断言 CommandBar 在 960px 宽度下自动溢出且右侧固定区零裁切
         let tb_layout = tb_desc.layout();
         let ov_r = tb_layout.overflow.expect("overflow button at 960");
         assert!(!tb_layout.hidden.is_empty());
@@ -838,7 +825,6 @@ mod l3_offscreen {
             "command_bar_pinned_toggle_rendered",
         );
 
-        // 4. 断言高饱和壁纸经深色 MicaAlt 合成后的顶栏空余区域呈低饱和中性灰基调
         for y in 6..34u32 {
             for x in [620u32, 700, 860, 920] {
                 let px = frame.pixel(x, y);
@@ -857,7 +843,6 @@ mod l3_offscreen {
     }
 }
 
-/// L2 回归：连续两次触发多窗格分屏重排后，校验所有字形图元的 UV、图集页索引、载荷边界与局部裁剪表合法性。
 #[test]
 fn l2_consecutive_double_split_reflow_preserves_glyph_uvs_and_clips() {
     use unbound_app::testing::HeadlessTestHarness;
@@ -1011,7 +996,6 @@ fn l2_consecutive_double_split_reflow_preserves_glyph_uvs_and_clips() {
     );
 }
 
-/// L3 回归：连续两次分屏重排后离屏渲染回读，验证全部窗格文本像素完整无乱码/花块。
 #[cfg(feature = "offscreen-test")]
 #[test]
 fn l3_consecutive_double_split_reflow_renders_all_panes_cleanly() {
@@ -1120,7 +1104,6 @@ fn l3_consecutive_double_split_reflow_renders_all_panes_cleanly() {
     assert_eq!(f2.width, 800);
     assert_eq!(f2.height, 480);
 
-    // 验证三次重排后左半区（pane1）与右半区上下两个窗格（pane2、pane3）标签栏均清晰渲染。
     harness.assert_region_not_uniform(
         Rect::new(0.0, 0.0, 380.0, 36.0),
         "pane1_tab_after_double_split",
@@ -1135,7 +1118,6 @@ fn l3_consecutive_double_split_reflow_renders_all_panes_cleanly() {
     );
 }
 
-/// L2/L3 回归：验证 `SplitPane` 拖拽调比与 `DockDragProxy` 无外部预塑形字形时的文本可见性。
 #[cfg(feature = "offscreen-test")]
 #[test]
 fn l3_split_pane_drag_and_drag_proxy_text_visibility() {
@@ -1212,13 +1194,11 @@ fn l3_split_pane_drag_and_drag_proxy_text_visibility() {
         .expect("render initial frame");
     assert_eq!(frame1.width, 640);
 
-    // 验证 DockDragProxy 悬浮卡片区域已渲染非均匀像素（背景/边框/文本）。
     harness.assert_region_not_uniform(
         Rect::new(180.0, 120.0, 180.0, 44.0),
         "dock_drag_proxy_card_rendered",
     );
 
-    // 拖拽 SplitPane 分隔条（x=320 -> x=460）。
     harness.drag(Vec2::new(320.0, 180.0), Vec2::new(460.0, 180.0), 4);
 
     let _frame2 = harness
@@ -1236,7 +1216,6 @@ fn l3_split_pane_drag_and_drag_proxy_text_visibility() {
     );
 }
 
-/// L3 回归：验证启用 `Tabbed` / `Mica` 原生后景时，根清屏与融合标题栏/标签栏保持合法透明通路。
 #[cfg(feature = "offscreen-test")]
 #[test]
 fn l3_tabbed_mica_backdrop_title_bar_and_fused_tabs_preserve_transparent_clear() {
@@ -1267,7 +1246,6 @@ fn l3_tabbed_mica_backdrop_title_bar_and_fused_tabs_preserve_transparent_clear()
         }
 
         fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
-            // 融合标题栏背景（Token::HEADER_BG）
             ui.add_with_layout(
                 10,
                 RawNodeDesc::container()
@@ -1275,7 +1253,6 @@ fn l3_tabbed_mica_backdrop_title_bar_and_fused_tabs_preserve_transparent_clear()
                     .height(Dim::px(40.0)),
                 TitleBarChrome::new(true),
             );
-            // 融合标签栏（TabViewStyle::ShellChrome）
             let tabs = TabsDesc::new(Rect::new(8.0, 0.0, 420.0, 40.0), &[])
                 .with_items(vec![TabItem::new(101, "Alpha"), TabItem::new(102, "Beta")])
                 .with_style(TabViewStyle::ShellChrome)
@@ -1301,7 +1278,6 @@ fn l3_tabbed_mica_backdrop_title_bar_and_fused_tabs_preserve_transparent_clear()
             .render_frame(1.0 / 60.0)
             .expect("render tabbed/mica chrome");
 
-        // 标题栏与标签栏右侧空白区域必须保持全透明（alpha == 0），不得被不透明黑底遮挡。
         for y in 8..32u32 {
             for x in [480u32, 540, 600] {
                 let px = frame.pixel(x, y);
@@ -1311,7 +1287,6 @@ fn l3_tabbed_mica_backdrop_title_bar_and_fused_tabs_preserve_transparent_clear()
                 );
             }
         }
-        // 激活标签页区域应有可见前景像素（使用布局后的实际控件矩形）。
         let tabs_rect = harness
             .runtime()
             .widget_rect(20)
@@ -1328,8 +1303,6 @@ fn l3_tabbed_mica_backdrop_title_bar_and_fused_tabs_preserve_transparent_clear()
     }
 }
 
-/// 回归测试（S0）：高 DPI `ctl resize 1440 900 --scale 1.5` 经 `settle_runtime` 后，
-/// 离屏画布必须全物理像素区域完整渲染，右侧与底部不得残留空白/裁切区域。
 #[cfg(all(feature = "control-plane", feature = "offscreen-test"))]
 #[test]
 fn l3_offscreen_high_dpi_resize_after_settle_renders_full_physical_canvas() {
@@ -1361,11 +1334,9 @@ fn l3_offscreen_high_dpi_resize_after_settle_renders_full_physical_canvas() {
             let corner_h = 100.0_f32.min(vp.y);
             let top_h = (vp.y - corner_h).max(0.0);
             let left_w = (vp.x - corner_w).max(0.0);
-            // 上半区深色底板铺满整幅逻辑宽度
             let bg_top = ButtonDesc::new(Rect::new(0.0, 0.0, vp.x, top_h), "")
                 .with_variant(ButtonVariant::Secondary);
             ui.button(10, bg_top);
-            // 底部行：左侧深色底板 + 右下角 160x100 强调色块（流式布局严格落于视口内）
             ui.container(12, RawNodeDesc::container().row(), |row| {
                 let bg_left = ButtonDesc::new(Rect::new(0.0, 0.0, left_w, corner_h), "")
                     .with_variant(ButtonVariant::Secondary);
@@ -1388,12 +1359,9 @@ fn l3_offscreen_high_dpi_resize_after_settle_renders_full_physical_canvas() {
         Err(err) => panic!("unexpected L3 init error: {err}"),
     };
 
-    // 首帧在 800x600 @ 1.0 渲染。
     let initial = harness.render_frame(0.0).expect("render initial 800x600");
     assert_eq!((initial.width, initial.height), (800, 600));
 
-    // 模拟控制面 `ctl resize 1440 900 --scale 1.5`：先同步物理视口并走 `settle_runtime`，
-    // 再调用 `resize_renderer_only(2160, 1350)` 与 `render_frame(0.0)`。
     let _ = harness
         .runtime_mut()
         .sync_physical_viewport(Vec2::new(2160.0, 1350.0), 1.5);
@@ -1407,7 +1375,6 @@ fn l3_offscreen_high_dpi_resize_after_settle_renders_full_physical_canvas() {
         .expect("render resized 2160x1350 frame");
     assert_eq!((resized.width, resized.height), (2160, 1350));
 
-    // 右侧与底部边缘采样点必须呈现深色背景而非纯白未绘制空白。
     let right_edge_px = resized.pixel(2050, 450);
     let bottom_edge_px = resized.pixel(1080, 1280);
     assert_eq!(right_edge_px[3], 255, "right edge alpha must be opaque");
@@ -1421,7 +1388,6 @@ fn l3_offscreen_high_dpi_resize_after_settle_renders_full_physical_canvas() {
         "bottom edge pixel must not be white/unrendered: {bottom_edge_px:?}"
     );
 
-    // 右下角锚定色块（物理像素 [1920..2160, 1200..1350]）必须真实绘制且与底板颜色有明显差异。
     let corner_px = resized.pixel(2080, 1280);
     let diff = corner_px[0]
         .abs_diff(right_edge_px[0])
@@ -1432,15 +1398,12 @@ fn l3_offscreen_high_dpi_resize_after_settle_renders_full_physical_canvas() {
         "bottom-right accent marker was clipped or missing: corner={corner_px:?}, bg={right_edge_px:?}"
     );
 
-    // 右下象限包含底板与色块边界，不得为纯色空白。
     assert!(
         !resized.region_is_uniform(Rect::new(1600.0, 950.0, 550.0, 390.0)),
         "bottom-right quadrant must not be uniform blank after high-DPI resize"
     );
 }
 
-/// 回归测试（S0）：离屏渲染在经历 `settle_runtime` 与高 DPI `resize` 后，
-/// 标签页与按钮文字的字形图集批次不得丢失，文字区域必须具备清晰可见对比度像素。
 #[cfg(all(feature = "control-plane", feature = "offscreen-test"))]
 #[test]
 fn l3_offscreen_tab_and_button_text_visible_after_settle_and_dpi_resize() {
@@ -1495,8 +1458,6 @@ fn l3_offscreen_tab_and_button_text_visible_after_settle_and_dpi_resize() {
         Err(err) => panic!("unexpected L3 init error: {err}"),
     };
 
-    // 在首次 GPU 渲染前故意先执行 `settle_runtime`（模拟控制面先查树/先操作再截图）；
-    // 修复前该调用会排空并丢弃全部首帧字形 `atlas_uploads`，导致文字全透明不可见。
     let _ = settle_runtime(harness.runtime_mut(), true);
     let first = harness.render_frame(0.0).expect("render first 1.0x frame");
 
@@ -1509,7 +1470,6 @@ fn l3_offscreen_tab_and_button_text_visible_after_settle_and_dpi_resize() {
         .widget_rect(BUTTON_KEY)
         .expect("button widget rect");
 
-    // 校验 1.0x 下标签栏与按钮内部存在清晰的文字像素对比度。
     let tabs_inner = Rect::new(
         tabs_rect.origin.x + 8.0,
         tabs_rect.origin.y + 8.0,
@@ -1533,7 +1493,6 @@ fn l3_offscreen_tab_and_button_text_visible_after_settle_and_dpi_resize() {
         first.region_variance(btn_inner)
     );
 
-    // 切换至 1.5x 高 DPI 并经 `settle_runtime` 后再次渲染，验证新缩放比光栅化的字形同样可见。
     let _ = harness
         .runtime_mut()
         .sync_physical_viewport(Vec2::new(1440.0, 720.0), 1.5);

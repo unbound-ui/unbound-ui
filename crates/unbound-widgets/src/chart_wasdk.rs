@@ -1,7 +1,3 @@
-//! WASDK 实验性笛卡尔图表（`ChartWasdk`）。
-//!
-//! 对齐 Windows App SDK 实验性图表控件：提供直角坐标轴、柱状数据序列与叠加折线趋势，
-//! 并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,34 +10,22 @@ use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 柱状条圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const BAR_RADIUS: f32 = 4.0;
-/// 坐标轴直角圆角半径（`0.0`）。
 const AXIS_RADIUS: f32 = 0.0;
-/// 容器内边距（逻辑像素）。
 const PANEL_PADDING: f32 = 10.0;
-/// 图表标题高度（逻辑像素）。
 const TITLE_HEIGHT: f32 = 18.0;
-/// 图表标题字号（逻辑像素）。
 const TITLE_FONT_SIZE: f32 = 12.0;
 
-/// WASDK 实验性笛卡尔柱状/折线图表描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChartWasdkDesc {
-    /// 图表外框矩形。
     pub rect: Rect,
-    /// 图表标题文本。
     pub title: String,
-    /// 柱状与折线共享的数据点数值列表（非负值）。
     pub values: Vec<f32>,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl ChartWasdkDesc {
-    /// 创建 WASDK 实验性笛卡尔图表描述符。
     #[must_use]
     pub fn new(rect: Rect, title: impl Into<String>, values: Vec<f32>) -> Self {
         Self {
@@ -52,32 +36,27 @@ impl ChartWasdkDesc {
         }
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（`"Cartesian Chart"`，4 个数据点）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "Cartesian Chart", vec![0.4, 0.75, 0.55, 0.9])
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射 WASDK 实验性笛卡尔图表图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_chart_wasdk(node: u64, desc: &ChartWasdkDesc, state: ControlState) -> WidgetOutput {
     emit_chart_wasdk_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射 WASDK 实验性笛卡尔图表图元，并通过外部字形塑形回调绘制图表标题。
 #[must_use]
 pub fn emit_chart_wasdk_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -164,7 +143,6 @@ pub fn emit_chart_wasdk_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
     let plot_x = inner_x + 4.0;
     let plot_w = (inner_w - 8.0).max(0.0);
 
-    // 笛卡尔 X/Y 坐标轴。
     primitives.push(surface(
         Rect::new(plot_x, plot_y, 1.0, plot_h),
         AXIS_RADIUS,

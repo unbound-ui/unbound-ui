@@ -1,9 +1,3 @@
-//! 窗口级 Edge 风格垂直标签栏控件：顶部紧凑标签操作与折叠/图钉矢量按钮、
-//! 顶部 4–5 列固定图标网格 + 1px 分割线、透明未激活行 + 悬停渐显关闭钮、
-//! 双态新建标签页按钮（未溢出紧跟末标签且带 `Ctrl+T` 提示 / 溢出吸底固定）、
-//! 右边缘拖拽调宽（`160..=360dp`）以及 `48dp` 窄图标条 `120ms`/`200ms` 防抖亚克力悬停展开与弹窗锁定
-//! （ADR-0060 / ADR-0069 / ADR-0070 / Spec #1143）。
-
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yNode};
 use unbound_gpu::data::{
@@ -51,114 +45,84 @@ use crate::{
 };
 use unbound_anim::{EnterDelayToken, IconMotionOverride};
 
-/// 垂直标签栏默认展开宽度（单位：dp）。
 pub const VERTICAL_STRIP_DEFAULT_WIDTH: f32 = 240.0;
 
-/// 垂直标签栏最小展开宽度（单位：dp）。
 pub const VERTICAL_STRIP_MIN_WIDTH: f32 = 160.0;
 
-/// 垂直标签栏最大展开宽度（单位：dp）。
 pub const VERTICAL_STRIP_MAX_WIDTH: f32 = 360.0;
 
-/// 垂直标签栏折叠态窄图标条宽度（单位：dp）。
 pub const VERTICAL_STRIP_COLLAPSED_WIDTH: f32 = 48.0;
 
-/// 垂直标签栏顶部工具按钮槽位高度（单位：dp）。
 pub const VERTICAL_STRIP_HEADER_HEIGHT: f32 = 36.0;
 
-/// 垂直标签栏普通标签单行高度（单位：dp）。
 pub const VERTICAL_TAB_ROW_HEIGHT: f32 = 34.0;
 
-/// 垂直标签栏行间距（单位：dp）。
 pub const VERTICAL_TAB_ROW_GAP: f32 = 2.0;
 
-/// 垂直标签栏顶部固定图标网格标准方块尺寸（单位：dp）。
 pub const VERTICAL_PINNED_TILE_SIZE: f32 = 36.0;
 
-/// 垂直标签栏顶部固定图标网格窄宽紧凑方块尺寸（单位：dp）。
 pub const VERTICAL_PINNED_TILE_COMPACT_SIZE: f32 = 32.0;
 
-/// 垂直标签栏顶部固定图标网格间距（单位：dp）。
 pub const VERTICAL_PINNED_TILE_GAP: f32 = 4.0;
 
-/// 垂直标签栏色彩组标题头高度（单位：dp）。
 pub const VERTICAL_COLOR_GROUP_HEADER_HEIGHT: f32 = 28.0;
 
-/// 垂直标签栏色彩组左侧色条宽度（单位：dp）。
 pub const VERTICAL_COLOR_GROUP_BAR_WIDTH: f32 = 3.0;
 
-/// 垂直标签栏色彩组右侧快捷操作图标按钮尺寸（单位：dp）。
 pub const VERTICAL_COLOR_GROUP_ACTION_SIZE: f32 = 22.0;
 
-/// 垂直标签栏 `1px` 分割线高度（单位：dp）。
 pub const VERTICAL_STRIP_DIVIDER_HEIGHT: f32 = 1.0;
 
-/// 折叠态悬停浮层应用内亚克力模糊半径（ADR-0069）。
 pub const VERTICAL_STRIP_FLYOUT_BLUR: f32 = 16.0;
 
-/// 折叠窄条指针进入后触发展开亚克力浮层的防抖延迟（毫秒）。
 pub const VERTICAL_STRIP_HOVER_OPEN_DELAY_MS: f32 = 120.0;
 
-/// 指针离开悬停亚克力浮层后触发收起的防抖延迟（毫秒）。
 pub const VERTICAL_STRIP_HOVER_CLOSE_DELAY_MS: f32 = 200.0;
 
-/// 垂直标签栏右边缘调宽手柄的确定性节点键。
 #[must_use]
 pub const fn vertical_tab_resize_edge_node(group_key: u64) -> u64 {
     group_key ^ 0x5654_5253_0000_0071u64
 }
 
-/// 垂直标签栏固定/折叠切换按钮的确定性节点键。
 #[must_use]
 pub const fn vertical_tab_pin_toggle_node(group_key: u64) -> u64 {
     group_key ^ 0x5654_5049_0000_0072u64
 }
 
-/// 垂直标签栏顶部综合 Tab 管理器下拉入口按钮的确定性节点键。
 #[must_use]
 pub const fn vertical_tab_list_node(group_key: u64) -> u64 {
     group_key ^ 0x5654_544C_0000_0076u64
 }
 
-/// 垂直标签栏持久化可滚动区域（`ScrollableArea`）的确定性节点键。
 #[must_use]
 pub const fn vertical_tab_scroll_area_node(group_key: u64) -> u64 {
     group_key ^ 0x5654_5343_0000_0074u64
 }
 
-/// 垂直标签栏悬停展开亚克力浮层（`OverlaySurface`）的确定性节点键。
 #[must_use]
 pub const fn vertical_tab_flyout_overlay_node(group_key: u64) -> u64 {
     group_key ^ 0x5654_464C_0000_0075u64
 }
 
-/// 派生垂直标签栏顶部自定义操作按钮（[`TabStripAction::IconButton`]）的确定性节点键。
 #[must_use]
 pub const fn vertical_tab_header_action_node(group_key: u64, action_id: u64) -> u64 {
     group_key ^ 0x5654_4142_4800_0000u64 ^ action_id.wrapping_mul(0x9E37_79B9_7F4A_7C15u64) ^ 6
 }
 
-/// 派生垂直标签栏底部自定义操作按钮（[`TabStripAction::IconButton`]）的确定性节点键。
 #[must_use]
 pub const fn vertical_tab_footer_action_node(group_key: u64, action_id: u64) -> u64 {
     group_key ^ 0x5654_4142_4600_0000u64 ^ action_id.wrapping_mul(0x9E37_79B9_7F4A_7C15u64) ^ 7
 }
 
-/// 折叠态 `48dp` 窄图标条的 `120ms` 展开 / `200ms` 收起防抖与弹窗锁定状态机。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct VerticalTabStripHoverState {
-    /// 亚克力浮层当前是否处于展开态。
     pub flyout_open: bool,
-    /// 指针进入后累计等待展开的毫秒数。
     pub pending_open_ms: f32,
-    /// 指针离开后累计等待收起的毫秒数。
     pub pending_close_ms: f32,
-    /// 当前是否被右键菜单、色彩组编辑气泡或拖拽会话强制锁定展开态。
     pub locked_by_overlay: bool,
 }
 
 impl VerticalTabStripHoverState {
-    /// 构造默认关闭态的悬停展开控制器。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -169,11 +133,6 @@ impl VerticalTabStripHoverState {
         }
     }
 
-    /// 推进一帧悬停防抖状态机；若 `flyout_open` 发生变化则返回 `true`。
-    ///
-    /// - 当 `locked_by_overlay == true` 时（右键菜单、编辑气泡或拖拽打开），若已展开则强制锁定绝不塌陷；
-    /// - 指针进入且未展开：累计达 `120ms` 展开；
-    /// - 指针离开且已展开且未锁定：累计达 `200ms` 收起。
     pub fn advance(&mut self, dt_ms: f32, pointer_inside: bool, locked_by_overlay: bool) -> bool {
         let dt = dt_ms.max(0.0);
         let prev = self.flyout_open;
@@ -215,14 +174,12 @@ impl VerticalTabStripHoverState {
         self.flyout_open != prev
     }
 
-    /// 立即强制展开亚克力浮层并清零防抖计时。
     pub fn force_open(&mut self) {
         self.flyout_open = true;
         self.pending_open_ms = 0.0;
         self.pending_close_ms = 0.0;
     }
 
-    /// 立即强制收起亚克力浮层并清零防抖计时。
     pub fn force_close(&mut self) {
         self.flyout_open = false;
         self.pending_open_ms = 0.0;
@@ -230,79 +187,48 @@ impl VerticalTabStripHoverState {
         self.locked_by_overlay = false;
     }
 
-    /// 判定折叠态悬停亚克力浮层是否已完成 `120ms` 展开并处于稳态（可用于上层抑制展开或收起过渡期冲突弹卡）。
     #[must_use]
     pub const fn is_expand_steady(&self) -> bool {
         self.flyout_open && self.pending_close_ms <= 0.0
     }
 }
 
-/// 垂直标签栏单个色彩组标题行的紧凑药丸与右侧快捷图标布局。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VerticalColorGroupHeaderControls {
-    /// 对应 `unbound_workspace::ColorGroupId` 的原始数值键。
     pub color_group_id: u64,
-    /// 左侧紧凑彩色圆角药丸矩形（含折叠箭头与组名）。
     pub pill_rect: Rect,
-    /// 右侧组内新建标签 (`+`) 图标按钮矩形（仅展开态可见）。
     pub add_button_rect: Option<Rect>,
-    /// 右侧编辑分组 (`✎`) 图标按钮矩形（仅展开态可见）。
     pub edit_button_rect: Option<Rect>,
 }
 
-/// 垂直标签栏几何布局计算结果。
 #[derive(Clone, Debug, PartialEq)]
 pub struct VerticalTabStripLayout {
-    /// 垂直标签栏整体包围盒。
     pub bounds: Rect,
-    /// 是否处于折叠窄图标条模式（`48dp`）。
     pub collapsed_mode: bool,
-    /// 顶部固定图标网格列数（展开态 `4..=5`，折叠态 `1`）。
     pub pinned_columns: usize,
-    /// 顶部工具按钮行区域矩形。
     pub top_slot_rect: Option<Rect>,
-    /// 综合 Tab 管理器下拉入口按钮矩形（展开态位于顶槽左侧与图钉对称，48dp 折叠态位于顶部居中）。
     pub tab_list_button_rect: Option<Rect>,
-    /// 右上角固定/折叠切换矢量按钮矩形。
     pub pin_toggle_button_rect: Option<Rect>,
-    /// 顶部固定标签图标网格矩形。
     pub pinned_grid_rect: Rect,
-    /// 固定标签网格下方的 `1px` 水平分割线矩形（有固定标签时存在）。
     pub pinned_divider_rect: Option<Rect>,
-    /// 下方普通标签与色彩组可滚动视口矩形。
     pub scroll_viewport_rect: Rect,
-    /// 滚动区内容总高度（含全部展开标签与色彩组头）。
     pub total_scroll_content_height: f32,
-    /// 最大可纵向滚动偏移。
     pub max_scroll_y: f32,
-    /// 钳制后的实际纵向滚动偏移。
     pub scroll_y: f32,
-    /// 与 `items` 等长的卡片矩形列表（折叠隐藏的色彩组成员尺寸为 `0`）。
     pub tab_rects: Vec<Rect>,
-    /// 与 `items` 等长的独立 `×` 关闭钮矩形列表。
     pub close_rects: Vec<Option<Rect>>,
-    /// 所有标签色彩组标题头布局列表。
     pub color_group_headers: Vec<ColorGroupHeaderLayout>,
-    /// 与 `color_group_headers` 等长的紧凑药丸与右侧 `+` / `✎` 按钮布局。
     pub color_group_controls: Vec<VerticalColorGroupHeaderControls>,
-    /// 展开态色彩组左侧纵向 `3px` 色条列表 `(rect, rgba)`。
     pub color_group_bars: Vec<(Rect, [u8; 4])>,
-    /// 折叠态 `48dp` 窄条保留的组色点/短色条指示列表 `(rect, rgba)`。
     pub collapsed_group_dots: Vec<(Rect, [u8; 4])>,
-    /// `+ New Tab` 上方的 `1px` 水平分割线矩形（双态定位）。
     pub add_divider_rect: Option<Rect>,
-    /// `+ New Tab` 新建标签按钮矩形（未溢出紧跟末标签，溢出时吸底固定）。
     pub add_button_rect: Option<Rect>,
-    /// `+ | v` 下拉菜单按钮矩形（展开态与悬停浮层位于 `+ New Tab` 行右侧，48dp 折叠态叠放于 `+` 正下方）。
     pub add_dropdown_button_rect: Option<Rect>,
-    /// `+ New Tab` 当前是否处于溢出吸底固定态。
     pub add_button_sticky: bool,
-    /// 右边缘 `SPLIT_HANDLE`（`8dp`）调宽分割条热区矩形（仅非折叠展开态存在）。
     pub resize_edge_rect: Option<Rect>,
 }
 
 impl VerticalTabStripLayout {
-    /// 计算给定边界、标签列表与滚动偏移下的垂直标签栏精确几何布局。
     #[must_use]
     #[expect(clippy::too_many_arguments)]
     pub fn compute(
@@ -364,7 +290,6 @@ impl VerticalTabStripLayout {
         let mut tab_rects = vec![Rect::ZERO; count];
         let mut close_rects = vec![None; count];
 
-        // 1. 顶部固定标签网格（展开态每行 4–5 个，折叠态收为单列图标），下方增设 1px 分割线。
         let pinned_indices: Vec<usize> = items
             .iter()
             .enumerate()
@@ -424,7 +349,6 @@ impl VerticalTabStripLayout {
             (cursor_y - pinned_start_y).max(0.0),
         );
 
-        // 2. 预扫描下方普通标签与色彩组总高度，用于判定双态 `+ New Tab` 是紧跟末标签还是吸底固定。
         let scroll_viewport_y = cursor_y;
         let mut content_h = 0.0_f32;
         let mut scan_idx = 0;
@@ -494,7 +418,6 @@ impl VerticalTabStripLayout {
         let max_scroll_y = (content_h - scroll_viewport_h).max(0.0);
         let clamped_scroll_y = scroll_y.clamp(0.0, max_scroll_y);
 
-        // 3. 按钳制后的 scroll_y 排布普通标签、色彩组紧凑药丸头、右侧 `+`/`✎` 钮与左 `3px` 色条。
         let mut color_group_headers = Vec::new();
         let mut color_group_controls = Vec::new();
         let mut color_group_bars = Vec::new();
@@ -543,7 +466,6 @@ impl VerticalTabStripLayout {
                     rect: header_clipped,
                 });
 
-                // 计算紧凑药丸宽度与右侧 `+` / `✎` 图标按钮矩形。
                 let mut pill_raw_bottom_y = header_raw.max().y;
                 let (pill_rect, add_btn, edit_btn) = if header_clipped.size.y > 4.0 {
                     if collapsed_mode {
@@ -626,7 +548,6 @@ impl VerticalTabStripLayout {
                         flow_y += VERTICAL_TAB_ROW_HEIGHT + VERTICAL_TAB_ROW_GAP;
                     }
                     let bar_end_y = (flow_y - VERTICAL_TAB_ROW_GAP).max(bar_start_y);
-                    // 竖条顶端上延至组头药丸底边内 3px（绘制于药丸 z+2 下层），彻底消除白底断开间隙。
                     let bar_top_y = (pill_raw_bottom_y - 3.0).max(bounds.origin.y);
                     let bar_raw = Rect::new(
                         bounds.origin.x + pad_x,
@@ -657,7 +578,6 @@ impl VerticalTabStripLayout {
             }
         }
 
-        // 4. 双态 `+ New Tab` 按钮、`+ | v` 下拉钮与上方 `1px` 分割线：未溢出紧跟末标签，溢出时吸底固定。
         let (add_divider_rect, add_button_rect, add_dropdown_button_rect) = if allow_add {
             let div_y = if add_button_sticky {
                 scroll_viewport_rect.max().y + 2.0
@@ -763,7 +683,6 @@ impl VerticalTabStripLayout {
         }
     }
 
-    /// 将垂直滚轮增量应用至当前滚动偏移并钳制在 `0.0..=max_scroll_y`。
     #[must_use]
     pub fn apply_wheel_scroll(&self, wheel_delta_y: f32) -> f32 {
         (self.scroll_y - wheel_delta_y).clamp(0.0, self.max_scroll_y)
@@ -787,81 +706,45 @@ fn compute_close_rect(raw: Rect, clipped: Rect) -> Rect {
     clip_rect_vertical(Rect::new(x, y, btn, btn), clipped)
 }
 
-/// 窗口级 Edge 风格垂直标签栏控件。
 #[derive(Clone, Debug, PartialEq)]
 pub struct VerticalTabStripWidget {
-    /// 所属标签组键（用于派生确定性子热区键）。
     pub group_key: u64,
-    /// 标签展示列表（固定标签在前，普通标签与色彩组在后）。
     pub items: Vec<WorkspaceTabVisualItem>,
-    /// 当前纵向滚动偏移量（dp）。
     pub scroll_y: f32,
-    /// 是否处于折叠窄图标条态（`48dp`）。
     pub collapsed: bool,
-    /// 折叠态下鼠标悬停时是否打开亚克力浮层展开。
     pub hover_flyout_open: bool,
-    /// 浮层展开宽度（钳制在 `160..=360dp`）。
     pub flyout_width: f32,
-    /// 是否显示 `+ New Tab` 新建标签按钮。
     pub allow_add: bool,
-    /// 是否显示 `+ | v` 下拉菜单按钮（展开态与悬停浮层在 `+ New Tab` 右侧，48dp 折叠态叠放于 `+` 正下方）。
     pub add_dropdown: bool,
-    /// 是否在顶部预留扩展操作与折叠/图钉按钮槽位。
     pub show_top_slot: bool,
-    /// 是否显示右上角固定/折叠切换按钮。
     pub show_pin_toggle: bool,
-    /// 是否显示顶部综合 Tab 管理器下拉入口按钮（默认 `true`）。
     pub show_tab_list_button: bool,
-    /// 当前是否已固定展开（`true` 显示取消固定图钉图标，`false` 在悬停浮层显示固定图钉图标）。
     pub is_pinned: bool,
-    /// 停靠态是否省略全宽 `Token::SURFACE_SUNKEN` 实底以透出底层云母或自绘后景（默认 `false` 保持实底回退）。
     pub transparent_background: bool,
-    /// 当前指针悬停的普通/固定标签槽位 ID（用于透明未激活行悬停高亮与悬停渐显关闭钮）。
     pub hovered_slot_id: Option<u64>,
-    /// 当前指针是否悬停在 `+ New Tab` 按钮上。
     pub hovered_add_button: bool,
-    /// 当前指针是否正按下 `+ New Tab` 按钮。
     pub pressed_add_button: bool,
-    /// 当前指针是否悬停在右上角固定/取消固定图钉按钮上。
     pub hovered_pin_toggle_button: bool,
-    /// 当前指针是否正按下右上角固定/取消固定图钉按钮。
     pub pressed_pin_toggle_button: bool,
-    /// 右上角固定/取消固定图钉按钮当前是否获得键盘焦点。
     pub focused_pin_toggle_button: bool,
-    /// 当前指针是否悬停在右边缘调宽分割条上。
     pub hovered_resize_edge: bool,
-    /// 当前是否正在拖拽右边缘调宽分割条。
     pub dragging_resize_edge: bool,
-    /// 右边缘调宽分割条当前是否获得键盘焦点。
     pub focused_resize_edge: bool,
-    /// 顶部工具槽扩展声明式操作项列表（渲染于展开态顶部工具栏中部）。
     pub header_actions: Vec<TabStripAction>,
-    /// 底部 `+ New Tab` 行右侧扩展声明式操作项列表（渲染于展开态底部右侧）。
     pub footer_actions: Vec<TabStripAction>,
-    /// 当前指针悬停的自定义扩展操作按钮节点键。
     pub hovered_action_node: Option<u64>,
-    /// 当前指针按下的自定义扩展操作按钮节点键。
     pub pressed_action_node: Option<u64>,
-    /// 当前获得键盘焦点的自定义扩展操作按钮节点键。
     pub focused_action_node: Option<u64>,
-    /// 当前指针悬停的色彩组 ID。
     pub hovered_color_group_id: Option<u64>,
-    /// 慢拖成组 400ms 双标签预览态契约，同时在被拖与目标标签行外缘绘制 `2px` 组色轮廓环。
     pub group_merge_preview: Option<WorkspaceGroupMergePreview>,
-    /// `+ New Tab` 右侧展示的快捷键提示（默认 `Some("Ctrl+T")`）。
     pub new_tab_shortcut_hint: Option<String>,
-    /// 控件整体不透明度。
     pub opacity: f32,
-    /// 底层交互是否被高优先级遮罩屏蔽。
     pub interaction_blocked: bool,
-    /// 基础绘制 Z 值。
     pub z: u16,
-    /// 滚动区域持久化键（ADR-0062 强制显式声明）。
     pub persistence_key: PersistKey,
 }
 
 impl VerticalTabStripWidget {
-    /// 构造默认 Edge 风格垂直标签栏控件。
     #[must_use]
     pub fn new(group_key: u64, items: Vec<WorkspaceTabVisualItem>) -> Self {
         Self {
@@ -902,42 +785,36 @@ impl VerticalTabStripWidget {
         }
     }
 
-    /// 设置是否显示顶部综合 Tab 管理器下拉入口按钮（默认 `true`）。
     #[must_use]
     pub const fn with_show_tab_list_button(mut self, enabled: bool) -> Self {
         self.show_tab_list_button = enabled;
         self
     }
 
-    /// 设置是否显示 `+ | v` 下拉菜单按钮。
     #[must_use]
     pub const fn with_add_dropdown(mut self, enabled: bool) -> Self {
         self.add_dropdown = enabled;
         self
     }
 
-    /// 设置停靠态是否省略全宽不透明实底，直接透出窗口底层云母或自绘背景。
     #[must_use]
     pub const fn with_transparent_background(mut self, transparent: bool) -> Self {
         self.transparent_background = transparent;
         self
     }
 
-    /// 配置顶部工具槽扩展声明式操作项列表。
     #[must_use]
     pub fn with_header_actions(mut self, actions: Vec<TabStripAction>) -> Self {
         self.header_actions = actions;
         self
     }
 
-    /// 配置底部 `+ New Tab` 行右侧扩展声明式操作项列表。
     #[must_use]
     pub fn with_footer_actions(mut self, actions: Vec<TabStripAction>) -> Self {
         self.footer_actions = actions;
         self
     }
 
-    /// 注入扩展操作按钮的悬停/按压/键盘焦点节点键。
     #[must_use]
     pub const fn with_action_pointer_state(
         mut self,
@@ -951,7 +828,6 @@ impl VerticalTabStripWidget {
         self
     }
 
-    /// 解析自定义扩展操作按钮的五态 [`ControlState`]。
     #[must_use]
     fn custom_action_control_state(&self, key: u64, extra_disabled: bool) -> ControlState {
         let phase = if self.pressed_action_node == Some(key) {
@@ -971,20 +847,17 @@ impl VerticalTabStripWidget {
         }
     }
 
-    /// 按稳定标签 `slot_id` 查找在垂直标签栏中的当前索引。
     #[must_use]
     pub fn tab_index_by_id(&self, slot_id: u64) -> Option<usize> {
         self.items.iter().position(|item| item.slot_id == slot_id)
     }
 
-    /// 按稳定标签 `slot_id` 查询垂直标签卡片的确定性锚点节点键。
     #[must_use]
     pub fn tab_anchor_node(&self, slot_id: u64) -> Option<u64> {
         self.tab_index_by_id(slot_id)?;
         Some(workspace_tab_card_node(self.group_key, slot_id))
     }
 
-    /// 计算当前垂直标签栏实际呈现交互卡片的几何布局（折叠且悬停浮层展开时返回展开态浮层布局）。
     #[must_use]
     pub fn effective_layout(&self, rect: Rect) -> VerticalTabStripLayout {
         if self.collapsed && self.hover_flyout_open {
@@ -1018,7 +891,6 @@ impl VerticalTabStripWidget {
         }
     }
 
-    /// 按稳定标签 `slot_id` 查询当前可见锚点矩形（已按视口裁剪；被折叠色彩组隐藏或滚出视口时返回 `None`）。
     #[must_use]
     pub fn tab_anchor_rect(&self, rect: Rect, slot_id: u64) -> Option<Rect> {
         let index = self.tab_index_by_id(slot_id)?;
@@ -1027,11 +899,6 @@ impl VerticalTabStripWidget {
         (tab_rect.size.x > 1.0 && tab_rect.size.y > 1.0).then_some(tab_rect)
     }
 
-    /// 判定垂直标签栏是否处于可安全锚定外部浮层的展开稳态。
-    ///
-    /// - 固定展开态（`!self.collapsed`）恒返回 `true`；
-    /// - 折叠态须 `self.hover_flyout_open` 为 `true`，且（若传入 [`VerticalTabStripHoverState`]）
-    ///   已完成 `120ms` 悬停展开并处于稳态（`hover_state.is_expand_steady()`）。
     #[must_use]
     pub const fn is_expand_steady(&self, hover_state: Option<&VerticalTabStripHoverState>) -> bool {
         if !self.collapsed {
@@ -1063,7 +930,6 @@ impl VerticalTabStripWidget {
     ) {
         let opacity = self.opacity.clamp(0.0, 1.0);
 
-        // 1. 顶部共享 4px 全圆角矢量图标按钮：左端/居中 Tab 管理器入口 + 自定义 header_actions + 右上角图钉钮。
         if let Some(list_r) = layout.tab_list_button_rect {
             let list_key = vertical_tab_list_node(self.group_key);
             let list_icon = WidgetIcon::fluent(FluentIcon::ChevronDown);
@@ -1297,14 +1163,12 @@ impl VerticalTabStripWidget {
             }
         }
 
-        // 1b. 固定标签网格下方 `1px` 水平分割线。
         if let Some(div_r) = layout.pinned_divider_rect {
             let mut div = surface(div_r, 0.0, Token::DIVIDER, z + 1);
             div.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, opacity);
             primitives.push(div);
         }
 
-        // 2. 色彩组左侧连续 `3px` 竖条、Edge 风格紧凑药丸组头与右侧 `+` / `✎` 快捷按钮。
         for (bar_r, rgba) in &layout.color_group_bars {
             primitives.push(rgba_surface(*bar_r, 1.5, *rgba, z + 1, opacity));
         }
@@ -1359,7 +1223,6 @@ impl VerticalTabStripWidget {
                         12.0,
                         12.0,
                     );
-                    // 折叠指示符改用矢量 Chevron 图标并直传精确 `fg_rgba`，确保亮色药丸（如黄色）在深浅色模式下均具备高对比度。
                     icons.push(
                         IconDrawCommand::centered(
                             IconSource::fluent(chevron_icon),
@@ -1430,7 +1293,6 @@ impl VerticalTabStripWidget {
                 a11y_children.push((h_key, group_a11y));
             }
 
-            // 右侧快捷操作按钮：组内新建 (`+`) 与编辑分组 (`✎`)。
             if let Some(add_r) = ctrl.add_button_rect {
                 let add_key = workspace_color_group_add_node(self.group_key, header.color_group_id);
                 icons.push(
@@ -1500,7 +1362,6 @@ impl VerticalTabStripWidget {
             }
         }
 
-        // 3. 固定标签网格 + 普通标签行（未激活普通行透明底 + 悬停高亮 + 仅激活/悬停显式关闭钮）。
         for (idx, item) in self.items.iter().enumerate() {
             let rect = layout.tab_rects[idx];
             if rect.size.x <= 1.0 || rect.size.y <= 1.0 {
@@ -1509,7 +1370,6 @@ impl VerticalTabStripWidget {
             let card_key = workspace_tab_card_node(self.group_key, item.slot_id);
             let is_hovered = self.hovered_slot_id == Some(item.slot_id);
 
-            // 背景与边框：未激活普通标签保持透明底面，悬停时轻高亮，激活态显示实心卡片表面。
             let card_opt = if let Some(highlight) = item.border_highlight {
                 let fill = if item.active {
                     Token::WORKSPACE_SURFACE
@@ -1540,7 +1400,6 @@ impl VerticalTabStripWidget {
             } else if is_hovered {
                 Some(surface(rect, TAB_SHELL_CORNER_RADIUS, Token::HOVER, z + 2))
             } else if item.pinned {
-                // 固定方块默认极轻底面，保持网格秩序感（非浮层元素，使用标准卡片底色令牌）。
                 let mut tile = surface(rect, TAB_SHELL_CORNER_RADIUS, Token::CARD_BG, z + 2);
                 tile.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 2, opacity * 0.45);
                 primitives.push(tile);
@@ -1553,7 +1412,6 @@ impl VerticalTabStripWidget {
                 primitives.push(card);
             }
 
-            // 慢拖成组 400ms 双标签预览轮廓色环（同时框住被拖与目标槽位）。
             if let Some(preview) = self.group_merge_preview
                 && preview.matches_slot(item.slot_id)
             {
@@ -1652,7 +1510,6 @@ impl VerticalTabStripWidget {
                     payloads,
                 );
             } else if !has_leading_icon && item.icon_badge.is_none() && !item.title.is_empty() {
-                // 仅当无前置图标与图标徽标时在固定方块或 48dp 折叠条绘制居中首字母，彻底消除重影。
                 let initial: String = item.title.chars().take(1).collect();
                 emit_vertical_text(
                     ui_ctx,
@@ -1719,7 +1576,6 @@ impl VerticalTabStripWidget {
             }
         }
 
-        // 4. 双态 `1px` 分割线 + 透明/悬停高亮 `+ New Tab` 按钮（右侧展示 `Ctrl+T` 提示）。
         if let Some(div_r) = layout.add_divider_rect {
             let mut div = surface(div_r, 0.0, Token::DIVIDER, z + 1);
             div.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, opacity);
@@ -2013,7 +1869,6 @@ impl VerticalTabStripWidget {
             }
         }
 
-        // 5. 原生 `+ | v` 下拉菜单按钮（展开态与悬停浮层带 1px 竖分隔线位于 `+ New Tab` 右侧，48dp 折叠态叠放于 `+` 正下方）。
         if let Some(drop_r) = layout.add_dropdown_button_rect {
             if !layout.collapsed_mode {
                 let div_h = TAB_STRIP_ACTION_DIVIDER_H.min(drop_r.size.y);
@@ -2054,7 +1909,6 @@ impl VerticalTabStripWidget {
             }
         }
 
-        // 6. 右边缘调宽手柄（统一复用唯一分割条原语 `emit_splitter_bar`）。
         if let Some(edge_r) = layout.resize_edge_rect {
             let resize_key = vertical_tab_resize_edge_node(self.group_key);
             let width_now = f64::from(
@@ -2250,7 +2104,6 @@ impl UiWidget for VerticalTabStripWidget {
             ScrollPersistence::Persist(self.persistence_key.clone()),
         ));
 
-        // 折叠态鼠标悬停时通过 OverlaySurface(LayerTier::TransientPopup) + 应用内亚克力（ADR-0069）临时展开完整宽度。
         if self.collapsed && self.hover_flyout_open {
             let expanded_w = self
                 .flyout_width
@@ -2528,7 +2381,6 @@ mod tests {
             long_add.max().y >= 380.0,
             "overflowing New Tab button must stick to bottom of strip"
         );
-        // 校验滚轮滚动钳制链。
         let scrolled = long_layout.apply_wheel_scroll(-120.0);
         assert!((scrolled - 120.0_f32.min(long_layout.max_scroll_y)).abs() < 0.01);
         assert_eq!(long_layout.apply_wheel_scroll(500.0), 0.0);
@@ -2539,24 +2391,19 @@ mod tests {
         let mut hover = VerticalTabStripHoverState::new();
         assert!(!hover.flyout_open);
 
-        // 指针进入 100ms (< 120ms)：不提前展开。
         assert!(!hover.advance(100.0, true, false));
         assert!(!hover.flyout_open);
 
-        // 累计达到 120ms：展开亚克力浮层。
         assert!(hover.advance(25.0, true, false));
         assert!(hover.flyout_open);
 
-        // 打开右键菜单或色彩组编辑气泡时指针移出 500ms：强制锁定绝不收起。
         assert!(!hover.advance(500.0, false, true));
         assert!(hover.flyout_open);
         assert!(hover.locked_by_overlay);
 
-        // 释放锁定后指针移出 150ms (< 200ms)：仍保持展开。
         assert!(!hover.advance(150.0, false, false));
         assert!(hover.flyout_open);
 
-        // 累计离开达 200ms：平滑收起。
         assert!(hover.advance(60.0, false, false));
         assert!(!hover.flyout_open);
     }
@@ -2599,7 +2446,6 @@ mod tests {
             out.scroll_areas[0].persistence,
             ScrollPersistence::Persist(_)
         ));
-        // 默认启用 `show_tab_list_button = true` 时，折叠窄条顶部渲染居中 `28×28` 单色 `ChevronDown` 入口图标。
         assert!(
             out.icons
                 .iter()
@@ -2618,7 +2464,6 @@ mod tests {
                 .backdrop
                 .is_some()
         );
-        // 未固定悬停浮层右上角必须渲染 `Pin` 矢量图钉图标。
         assert!(
             overlay
                 .icons
@@ -2637,7 +2482,6 @@ mod tests {
 
         let mut widget = VerticalTabStripWidget::new(300, vec![p1, t1, t2]);
         let out_idle = emit_for_test(&widget, Rect::new(0.0, 0.0, 240.0, 500.0));
-        // 空闲态仅激活页(1)显示关闭钮，非激活页(2)与固定页(3)不发射关闭钮热区。
         assert!(
             out_idle
                 .sub_hits
@@ -2657,7 +2501,6 @@ mod tests {
                 .any(|h| h.node == workspace_tab_close_node(300, 3))
         );
 
-        // 悬停非激活页(2)时渐显关闭钮。
         widget.hovered_slot_id = Some(2);
         let out_hover = emit_for_test(&widget, Rect::new(0.0, 0.0, 240.0, 500.0));
         assert!(
@@ -2666,7 +2509,6 @@ mod tests {
                 .iter()
                 .any(|h| h.node == workspace_tab_close_node(300, 2))
         );
-        // 固定页即使被悬停也绝不显示关闭钮。
         widget.hovered_slot_id = Some(3);
         let out_pin_hover = emit_for_test(&widget, Rect::new(0.0, 0.0, 240.0, 500.0));
         assert!(
@@ -2694,7 +2536,6 @@ mod tests {
                 .iter()
                 .any(|ic| ic.source == IconSource::fluent(FluentIcon::Globe))
         );
-        // 固定方块带图标徽标时不得发射任何文字字形图元（零首字母重影）。
         assert!(
             !out.primitives
                 .iter()
@@ -2856,7 +2697,6 @@ mod tests {
             .expect("Lock icon badge must be emitted");
         assert!((lock_icon.options.opacity - 1.0).abs() < 0.001);
         assert_eq!(lock_icon.options.color, Token::ACCENT);
-        // 展开态顶部取消固定矢量按钮必须发射（旧左上角菜单钮已移除）。
         assert!(
             out.icons
                 .iter()
@@ -2974,7 +2814,6 @@ mod tests {
 
     #[test]
     fn vertical_tab_strip_hover_steady_state_boundary_and_anchor_queries() {
-        // 1. 折叠态悬停展开防抖稳态边界：未满 120ms 返回未就绪，完成 120ms 返回就绪，离开进入 200ms 收起计数时返回未就绪。
         let mut hover = VerticalTabStripHoverState::new();
         assert!(!hover.is_expand_steady());
 
@@ -2987,16 +2826,13 @@ mod tests {
         assert!(hover.flyout_open);
         assert!(hover.is_expand_steady());
 
-        // 指针离开进入 200ms 收起防抖期，未关闭前即应抑制新弹卡。
         assert!(!hover.advance(50.0, false, false));
         assert!(hover.flyout_open);
         assert!(!hover.is_expand_steady());
 
-        // 指针重新进入重置收起计时，恢复稳态。
         assert!(!hover.advance(16.0, true, false));
         assert!(hover.is_expand_steady());
 
-        // 浮层锁定时即使指针离开也不进入收起计时，保持稳态。
         assert!(!hover.advance(100.0, false, true));
         assert!(hover.is_expand_steady());
 
@@ -3005,7 +2841,6 @@ mod tests {
         hover.force_open();
         assert!(hover.is_expand_steady());
 
-        // 2. 展开态与折叠态单项稳定 ID 锚点查询及折叠色彩组/滚动裁剪。
         let group_tag = WorkspaceTabColorGroupTag {
             color_group_id: 9,
             title: "Docs".to_owned(),
@@ -3040,13 +2875,11 @@ mod tests {
         assert_eq!(widget.tab_anchor_rect(expanded_bounds, 30), None);
         assert_eq!(widget.tab_anchor_rect(expanded_bounds, 999), None);
 
-        // 滚出视口后返回 None。
         widget.scroll_y = 200.0;
         let overflow_bounds = Rect::new(0.0, 0.0, 240.0, 140.0);
         assert_eq!(widget.tab_anchor_rect(overflow_bounds, 20), None);
         widget.scroll_y = 0.0;
 
-        // 折叠态未展开浮层时：稳态为 false，锚点落在 48dp 窄条内。
         let collapsed_bounds = Rect::new(0.0, 0.0, VERTICAL_STRIP_COLLAPSED_WIDTH, 360.0);
         widget.collapsed = true;
         widget.hover_flyout_open = false;
@@ -3056,7 +2889,6 @@ mod tests {
             .expect("collapsed strip item rect");
         assert!(collapsed_rect.size.x <= VERTICAL_STRIP_COLLAPSED_WIDTH);
 
-        // 折叠态打开悬停浮层：未达 120ms 稳态前仍返回 false；达到 120ms 稳态后返回 true 且矩形对齐展开浮层宽度。
         widget.hover_flyout_open = true;
         let mut pending_hover = VerticalTabStripHoverState::new();
         pending_hover.advance(80.0, true, false);
@@ -3078,7 +2910,6 @@ mod tests {
         ];
         let docked_rect = Rect::new(0.0, 0.0, 240.0, 600.0);
 
-        // 默认关闭透底：停靠态必须回退全宽 Token::SURFACE_SUNKEN 实底并保留右侧 1px 分割线。
         let solid_widget = VerticalTabStripWidget::new(401, items.clone());
         assert!(!solid_widget.transparent_background);
         let solid_out = emit_for_test(&solid_widget, docked_rect);
@@ -3100,7 +2931,6 @@ mod tests {
             "default docked strip must emit right 1px DIVIDER"
         );
 
-        // 开启透底：停靠态不得包含任何全宽 SURFACE_SUNKEN 实底，仍保留右侧 1px 分割线。
         let transparent_widget =
             VerticalTabStripWidget::new(402, items.clone()).with_transparent_background(true);
         assert!(transparent_widget.transparent_background);
@@ -3122,7 +2952,6 @@ mod tests {
             "transparent docked strip must retain right 1px DIVIDER"
         );
 
-        // 折叠态悬停浮层：无论 transparent_background 取何值均经 SurfaceChrome::overlay（8dp 圆角 + Flyout 阴影）渲染。
         let collapsed_rect = Rect::new(0.0, 0.0, VERTICAL_STRIP_COLLAPSED_WIDTH, 600.0);
         for transparent in [false, true] {
             let mut flyout_widget = VerticalTabStripWidget::new(403, items.clone())
@@ -3171,7 +3000,6 @@ mod tests {
         let group_key = 410;
         let pin_node = vertical_tab_pin_toggle_node(group_key);
 
-        // 固定展开态：渲染 FluentIcon::Unpin，禁用旧 ChevronsLeft，a11y 标签对齐取消固定语义。
         let pinned_widget = VerticalTabStripWidget::new(group_key, items.clone());
         assert!(pinned_widget.is_pinned);
         let pinned_out = emit_for_test(&pinned_widget, rect);
@@ -3194,7 +3022,6 @@ mod tests {
             .map(|(_, node)| node.label.as_str());
         assert_eq!(pinned_a11y, Some("Unpin vertical tabs"));
 
-        // 未固定态：维持 FluentIcon::Pin 与 "Pin vertical tabs"。
         let mut unpinned_widget = VerticalTabStripWidget::new(group_key, items);
         unpinned_widget.is_pinned = false;
         let unpinned_out = emit_for_test(&unpinned_widget, rect);
@@ -3223,7 +3050,6 @@ mod tests {
             .add_dropdown_button_rect
             .expect("expanded add dropdown button rect");
 
-        // 展开态 `| v` 按钮位于 `+ New Tab` 行右侧，二者不重叠且同行垂直居中。
         let divider_span = TAB_STRIP_ACTION_DIVIDER_GAP * 2.0 + TAB_STRIP_ACTION_DIVIDER_W;
         assert!((drop_r.origin.x - (add_r.max().x + divider_span)).abs() < 0.01);
         assert_eq!(add_r.intersect(&drop_r).area(), 0.0);
@@ -3242,20 +3068,17 @@ mod tests {
             })
         };
 
-        // 常态：不得绘制 Token::HOVER 实心灰底，且 24 态图元数恒定。
         let mut widget =
             VerticalTabStripWidget::new(group_key, items.clone()).with_add_dropdown(true);
         let idle_out = emit_for_test(&widget, rect);
         assert!(!has_drop_hover_fill(&idle_out));
         assert!(idle_out.sub_hits.iter().any(|h| h.node == drop_key));
 
-        // 悬停态：必须绘制交互底色。
         widget.hovered_action_node = Some(drop_key);
         let hover_out = emit_for_test(&widget, rect);
         assert!(has_drop_hover_fill(&hover_out));
         assert_eq!(idle_out.primitives.len(), hover_out.primitives.len());
 
-        // 按压态：必须绘制按压底色且图元数恒定。
         let pressed_fill = u32::from(ButtonVariant::Icon.tokens().fill_pressed.raw());
         let has_drop_pressed_fill = |out: &WidgetOutput| {
             out.primitives.iter().any(|p| {
@@ -3272,14 +3095,12 @@ mod tests {
         assert!(has_drop_pressed_fill(&pressed_out));
         assert_eq!(idle_out.primitives.len(), pressed_out.primitives.len());
 
-        // 焦点态：保持透明底色与恒定图元数。
         widget.pressed_action_node = None;
         widget.focused_action_node = Some(drop_key);
         let focus_out = emit_for_test(&widget, rect);
         assert!(!has_drop_hover_fill(&focus_out));
         assert_eq!(idle_out.primitives.len(), focus_out.primitives.len());
 
-        // 悬停亚克力展开浮层同样在 `+ New Tab` 右侧渲染 `| v` 且绑定统一节点键。
         let mut flyout_widget =
             VerticalTabStripWidget::new(group_key, items).with_add_dropdown(true);
         flyout_widget.collapsed = true;
@@ -3334,7 +3155,6 @@ mod tests {
         assert!(drop_r.max().y <= collapsed_rect.max().y);
         assert_eq!(add_r.intersect(&drop_r).area(), 0.0);
 
-        // 溢出吸底态下 `28×28` 下拉按钮仍不越出底部边界且保持紧跟 `+` 正下方。
         let many_items: Vec<_> = (1..=30)
             .map(|i| WorkspaceTabVisualItem::new(i, format!("Tab {i}")))
             .collect();
@@ -3445,7 +3265,6 @@ mod tests {
             OverlayElevationTier::Flyout.shadow_radius()
         );
 
-        // 固定标签方块为非浮层元素，使用标准 CARD_BG 而非浮层令牌。
         assert!(
             ov.primitives
                 .iter()
@@ -3523,7 +3342,6 @@ mod tests {
         let items = vec![pinned, regular];
         let expanded_rect = Rect::new(0.0, 0.0, 240.0, 520.0);
 
-        // 1. 展开态双开：左侧入口按钮与右侧图钉按钮均为 28x28，在 top_slot_rect 内左右对称。
         let both = VerticalTabStripLayout::compute(
             expanded_rect,
             &items,
@@ -3548,7 +3366,6 @@ mod tests {
         assert!((slot.max().x - pin_r.max().x).abs() < 0.01);
         assert!((list_r.origin.y - pin_r.origin.y).abs() < 0.01);
 
-        // 2. 仅开启入口按钮或仅开启图钉按钮时，均分配 top_slot_rect；全关时彻底释放顶槽。
         let only_list = VerticalTabStripLayout::compute(
             expanded_rect,
             &items,
@@ -3597,7 +3414,6 @@ mod tests {
             (none_open.pinned_grid_rect.origin.y - (expanded_rect.origin.y + 6.0)).abs() < 0.01
         );
 
-        // 3. 48dp 折叠态：开启时顶部居中 28x28 且位于固定标签列上方；关闭时彻底释放占位。
         let collapsed_rect = Rect::new(0.0, 0.0, VERTICAL_STRIP_COLLAPSED_WIDTH, 520.0);
         let collapsed_shown = VerticalTabStripLayout::compute(
             collapsed_rect,
@@ -3634,7 +3450,6 @@ mod tests {
             (collapsed_hidden.tab_rects[0].origin.y - (collapsed_rect.origin.y + 6.0)).abs() < 0.01
         );
 
-        // 4. 渲染断言：双态均绑定 vertical_tab_list_node 且发射单色 FluentIcon::ChevronDown。
         let group_key = 606u64;
         let list_key = vertical_tab_list_node(group_key);
 

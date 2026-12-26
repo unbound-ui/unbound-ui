@@ -1,7 +1,3 @@
-//! 虚拟化等距单元格网格布局（`UniformGridLayout`）。
-//!
-//! 对齐 WinUI 3 `UniformGridLayout`：依据最小项宽高与最小行列间距求解等距网格，
-//! 使所有单元格共享一致尺寸，并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,36 +10,23 @@ use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 单元格圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const CELL_RADIUS: f32 = 4.0;
-/// 容器内边距（逻辑像素）。
 const PANEL_PADDING: f32 = 4.0;
-/// 单元格标签字号（逻辑像素）。
 const CELL_FONT_SIZE: f32 = 12.0;
 
-/// 等距单元格网格布局描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct UniformGridLayoutDesc {
-    /// 容器外框矩形。
     pub rect: Rect,
-    /// 网格子项标签列表。
     pub items: Vec<String>,
-    /// 单个单元格的最小宽度（逻辑像素）。
     pub min_item_width: f32,
-    /// 单个单元格的最小高度（逻辑像素）。
     pub min_item_height: f32,
-    /// 最小行间距（逻辑像素）。
     pub min_row_spacing: f32,
-    /// 最小列间距（逻辑像素）。
     pub min_column_spacing: f32,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl UniformGridLayoutDesc {
-    /// 创建等距单元格网格布局描述符。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -57,14 +40,12 @@ impl UniformGridLayoutDesc {
         }
     }
 
-    /// 设置子项标签列表。
     #[must_use]
     pub fn with_items(mut self, items: Vec<String>) -> Self {
         self.items = items;
         self
     }
 
-    /// 设置单元格最小宽度与最小高度。
     #[must_use]
     pub fn with_min_item_size(mut self, width: f32, height: f32) -> Self {
         self.min_item_width = width.max(1.0);
@@ -72,7 +53,6 @@ impl UniformGridLayoutDesc {
         self
     }
 
-    /// 设置最小行间距与最小列间距。
     #[must_use]
     pub fn with_spacing(mut self, row_spacing: f32, column_spacing: f32) -> Self {
         self.min_row_spacing = row_spacing.max(0.0);
@@ -80,14 +60,12 @@ impl UniformGridLayoutDesc {
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（适配 `200x84`，4 项 `"1".."4"`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect)
@@ -102,7 +80,6 @@ impl UniformGridLayoutDesc {
     }
 }
 
-/// 纯数学求解等距单元格网格中每个子项的布局矩形。
 #[must_use]
 pub fn solve_uniform_grid_layout(desc: &UniformGridLayoutDesc) -> Vec<Rect> {
     let count = desc.items.len();
@@ -146,12 +123,10 @@ pub fn solve_uniform_grid_layout(desc: &UniformGridLayoutDesc) -> Vec<Rect> {
         .collect()
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射等距单元格网格布局图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_uniform_grid_layout(
     node: u64,
@@ -161,7 +136,6 @@ pub fn emit_uniform_grid_layout(
     emit_uniform_grid_layout_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射等距单元格网格布局图元，并通过外部字形塑形回调绘制单元格标签。
 #[must_use]
 pub fn emit_uniform_grid_layout_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

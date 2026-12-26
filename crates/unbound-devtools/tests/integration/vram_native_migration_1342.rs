@@ -1,18 +1,3 @@
-//! 工单 #1342（T4）VRAM 面板全量原生组件化与热机缺陷清零回归测试。
-//!
-//! 覆盖：
-//! 1. 消费 T1 GPU 格式判定单一真源：
-//!    - `R8G8B8A8_UNORM` / `BC7_UNORM_BLOCK`：`linear_source == false`，7 个通道按钮全部可点击；
-//!    - `R8_UNORM`：`linear_source == true`，`G/B/A` 通道禁用（不发射热区）；
-//!    - `R8G8B8A8_SRGB` / `R16G16B16A16_SFLOAT`：`linear_source == true`。
-//! 2. 资源图标优先级：`VramCategory::VideoSurface` 即使 `previewable == true` 也必须返回 `FluentIcon::Video`。
-//! 3. 三个 VRAM 下拉菜单（分类 / 排序 / 通道）全部经原生 `Menu` 发射，底板经 `SurfaceChrome::overlay` 实体化，
-//!    `output.surfaces.is_empty()`，绝不透底穿字。
-//! 4. 导出 PNG Toast 经原生 `Toast` 发射且严格锚定在右侧预览画布内，绝不越界遮挡底部属性面板或左侧资源树。
-//! 5. 列表视图 4 列自适应列宽（窄/中/宽视口零重叠、单调递增）且 4 个表头排序热区均落入 `DEBUG_LAYER`。
-//! 6. 「复制 MD」中英文全量本地化，中文模式下不含英文标题与英文表头。
-//! 7. 属性面板顶部 24px 标题栏与「复制属性」按钮不被裁剪，内容溢出时发射原生垂直滚动条。
-
 use unbound_devtools::{
     DevToolsDockSide, DevToolsPanel, DevToolsPanelOutput, DevToolsSnapshot, DevToolsState,
     DevToolsStrings, VramChannelFilter, VramExportState, VramSelection, VramSortBy, VramViewMode,
@@ -178,7 +163,6 @@ fn gpu_format_single_source_of_truth_controls_linear_source_and_channel_buttons(
     state.dock = DevToolsDockSide::Undocked;
     state.vram.selection = Some(VramSelection::Resource(1));
 
-    // R8G8B8A8_UNORM：linear_source 必须为 false，且 7 个通道按钮全部可点击。
     let out_rgba = emit_devtools_panel(&snapshot, &state);
     let binding_rgba = out_rgba
         .vram_preview_binding
@@ -194,7 +178,6 @@ fn gpu_format_single_source_of_truth_controls_linear_source_and_channel_buttons(
         );
     }
 
-    // BC7_UNORM_BLOCK：linear_source 为 false。
     state.vram.selection = Some(VramSelection::Resource(2));
     let out_bc7 = emit_devtools_panel(&snapshot, &state);
     assert!(
@@ -204,7 +187,6 @@ fn gpu_format_single_source_of_truth_controls_linear_source_and_channel_buttons(
             .linear_source
     );
 
-    // R8_UNORM：linear_source 必须为 true，且 G/B/A 通道按钮禁用（不发射热区）。
     state.vram.selection = Some(VramSelection::Resource(3));
     let out_r8 = emit_devtools_panel(&snapshot, &state);
     assert!(
@@ -229,7 +211,6 @@ fn gpu_format_single_source_of_truth_controls_linear_source_and_channel_buttons(
         );
     }
 
-    // R8G8B8A8_SRGB 与 R16G16B16A16_SFLOAT：linear_source 必须为 true。
     for id in [4_u64, 5_u64] {
         state.vram.selection = Some(VramSelection::Resource(id));
         let out = emit_devtools_panel(&snapshot, &state);
@@ -295,7 +276,6 @@ fn vram_dropdown_menus_are_native_opaque_overlays_with_zero_unmaterialized_surfa
         ),
     ]);
 
-    // 1. 分类下拉菜单
     let mut state = DevToolsState::new();
     state.open = true;
     state.active_panel = DevToolsPanel::Vram;
@@ -322,7 +302,6 @@ fn vram_dropdown_menus_are_native_opaque_overlays_with_zero_unmaterialized_surfa
         "category dropdown must emit SurfaceChrome::overlay background"
     );
 
-    // 2. 排序下拉菜单
     state.vram.category_dropdown_open = false;
     state.vram.sort_dropdown_open = true;
     let out_sort = emit_devtools_panel(&snapshot, &state);
@@ -340,7 +319,6 @@ fn vram_dropdown_menus_are_native_opaque_overlays_with_zero_unmaterialized_surfa
         "sort dropdown must emit SurfaceChrome::overlay background"
     );
 
-    // 3. 通道下拉菜单（窄视口折叠为下拉）
     let mut narrow_snapshot = snapshot.clone();
     narrow_snapshot.viewport = Vec2::new(720.0, 640.0);
     state.vram.sort_dropdown_open = false;
@@ -392,7 +370,6 @@ fn export_png_toast_is_native_and_strictly_anchored_inside_right_preview_canvas(
     let detail_rect = emitted.layout.detail_rect;
     let tree_rect = emitted.layout.tree_rect;
 
-    // 原生 Toast 背景经由 SurfaceChrome::overlay 解析（兼容 #1532 overlays 通道）
     let toast_bg = emitted
         .output
         .overlays
@@ -414,8 +391,6 @@ fn export_png_toast_is_native_and_strictly_anchored_inside_right_preview_canvas(
         toast_bg.size[1],
     );
 
-    // 严格锚定在右侧预览画布内：
-    // 1. 不向左越界跨入左侧资源树；
     assert!(
         toast_rect.origin.x >= detail_rect.origin.x - 0.5,
         "toast ({toast_rect:?}) must not cross left of detail pane ({detail_rect:?})"
@@ -424,12 +399,10 @@ fn export_png_toast_is_native_and_strictly_anchored_inside_right_preview_canvas(
         toast_rect.origin.x >= tree_rect.max().x - 0.5,
         "toast ({toast_rect:?}) must not overlap left resource tree ({tree_rect:?})"
     );
-    // 2. 不向右超出右侧预览区；
     assert!(
         toast_rect.max().x <= detail_rect.max().x + 0.5,
         "toast ({toast_rect:?}) must stay within right edge of detail pane ({detail_rect:?})"
     );
-    // 3. 绝不遮挡底部元数据属性面板！
     assert!(
         toast_rect.max().y <= props_area.origin.y + 0.5,
         "toast ({toast_rect:?}) must stay above bottom properties panel ({props_area:?})"
@@ -466,7 +439,6 @@ fn list_view_four_columns_are_adaptive_and_non_overlapping_across_widths() {
         }
     }
 
-    // 列表模式下 4 个排序表头热区均正确发射在 DEBUG_LAYER 且互不重叠。
     let snapshot = make_snapshot_with_resources(vec![
         make_resource(
             1,
@@ -557,7 +529,6 @@ fn markdown_export_is_fully_localized_in_en_and_zh() {
     )));
     assert!(md_zh.contains(vram_category_label(VramCategory::ImageAtlas, zh_strings)));
     assert!(md_zh.contains(vram_category_label(VramCategory::VideoSurface, zh_strings)));
-    // 中文 Markdown 不得残留英文标题与英文表头。
     assert!(!md_zh.contains("# VRAM Inventory Summary"));
     assert!(!md_zh.contains("Tracked Total"));
     assert!(!md_zh.contains("| Category | VRAM Size | Share |"));
@@ -575,7 +546,6 @@ fn properties_panel_header_copy_button_is_unclipped_and_overflow_emits_vertical_
         Some("Main Atlas"),
         4 * 1024 * 1024,
     )]);
-    // 较矮视口强制触发属性区内容溢出，验证垂直滚动条发射。
     snapshot.viewport = Vec2::new(1280.0, 540.0);
 
     let mut state = DevToolsState::new();
@@ -588,7 +558,6 @@ fn properties_panel_header_copy_button_is_unclipped_and_overflow_emits_vertical_
     let props_area = vram_props_area_rect(&emitted.layout);
     let props_body = vram_props_body_rect(&emitted.layout);
 
-    // 顶部 24px 标题栏与「复制属性」按钮位于 props_area 顶部且在 props_body 裁剪区之上。
     assert!(
         (props_body.origin.y - props_area.origin.y - 24.0).abs() < 0.5,
         "properties header height must be 24px (area={props_area:?}, body={props_body:?})"
@@ -604,7 +573,6 @@ fn properties_panel_header_copy_button_is_unclipped_and_overflow_emits_vertical_
         "copy button ({copy_rect:?}) must not clip past right edge of properties area ({props_area:?})"
     );
 
-    // 属性内容溢出时发射原生垂直滚动条轨道/滑块热区。
     let scroll_hit = emitted
         .output
         .sub_hits
@@ -657,12 +625,10 @@ fn console_follow_tail_positions_vertical_scrollbar_thumb_at_bottom() {
     state.active_panel = DevToolsPanel::Console;
     state.dock = DevToolsDockSide::Undocked;
     state.console_follow_tail = true;
-    // 刻意保持 console_scroll.offset().y == 0.0，验证 follow_tail 时滚动条滑块依然锚在底部。
     assert!((state.console_scroll.offset().y - 0.0).abs() < 1e-4);
 
     let thumb_node = scrollbar_thumb_node(devtools_console_scroll_key(), ScrollbarAxis::Vertical);
 
-    // 1. 嵌入式 DevTools Console 面板
     let embedded = emit_devtools_panel(&snapshot, &state);
     let embedded_thumb = embedded
         .output
@@ -677,7 +643,6 @@ fn console_follow_tail_positions_vertical_scrollbar_thumb_at_bottom() {
         embedded.layout.detail_rect
     );
 
-    // 2. 独立 Console 抽屉面板
     let panel_rect = Rect::new(0.0, 480.0, 960.0, 320.0);
     let standalone =
         emit_console_panel_standalone(panel_rect, &snapshot, &state, |_, _, _, _, _, _| Vec::new());
@@ -694,7 +659,6 @@ fn console_follow_tail_positions_vertical_scrollbar_thumb_at_bottom() {
         standalone.layout.detail_rect
     );
 
-    // P2-3：验证 Console 折行高度估算具备 CJK 双宽感知（同字符数下 CJK 折行数多于 ASCII）。
     let mut wrap_state = DevToolsState::new();
     wrap_state.console_wrap_lines = true;
     wrap_state.console_show_timestamps = false;

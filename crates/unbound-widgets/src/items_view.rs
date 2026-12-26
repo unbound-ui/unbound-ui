@@ -1,7 +1,3 @@
-//! ItemsView：统一列表 / 网格布局的集合视图。
-//!
-//! 与 `GridView` 的区别在于布局可切换：`List` 单列堆叠，`Grid` 按列换行。
-//! 两种布局下每个条目始终输出「填充 + 选中描边」两个图元。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -16,44 +12,29 @@ use crate::{ControlState, PointerPhase, WidgetOutput};
 use unbound_math::Vec2;
 use crate::ergonomics::{TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome};
 
-/// 条目间距。
 pub const ITEMS_VIEW_GAP: f32 = 6.0;
-/// 条目圆角。
 pub const ITEMS_VIEW_RADIUS: f32 = 4.0;
 
-/// 集合布局方式。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ItemsLayout {
-    /// 单列列表。
     #[default]
     List,
-    /// 多列网格。
     Grid,
 }
 
-/// 统一集合视图描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ItemsViewDesc {
-    /// 控件矩形。
     pub rect: Rect,
-    /// 列数；`List` 布局下恒为 1。
     pub columns: usize,
-    /// 条目总数。
     pub items: usize,
-    /// 布局方式。
     pub layout: ItemsLayout,
-    /// 选中条目索引。
     pub selected: Option<usize>,
-    /// 禁用交互。
     pub disabled: bool,
-    /// 可选显式稳定业务键（与条目索引一一对应，用于 `UiWidget` 运行时 FLIP 追踪）。
     pub item_keys: Vec<u64>,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl ItemsViewDesc {
-    /// 创建 `items` 个条目的集合视图。
     #[must_use]
     pub fn new(rect: Rect, items: usize) -> Self {
         Self {
@@ -68,14 +49,12 @@ impl ItemsViewDesc {
         }
     }
 
-    /// 绑定跨帧稳定的条目业务键，供运行时 FLIP 布局过渡消费。
     #[must_use]
     pub fn with_item_keys(mut self, item_keys: Vec<u64>) -> Self {
         self.item_keys = item_keys;
         self
     }
 
-    /// 切换为网格布局并指定列数。
     #[must_use]
     pub fn grid(mut self, columns: usize) -> Self {
         self.layout = ItemsLayout::Grid;
@@ -83,21 +62,18 @@ impl ItemsViewDesc {
         self
     }
 
-    /// 设置选中条目。
     #[must_use]
     pub fn selected(mut self, index: usize) -> Self {
         self.selected = Some(index);
         self
     }
 
-    /// 设置为禁用状态。
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 有效列数：列表布局恒为 1。
     #[must_use]
     pub fn effective_columns(&self) -> usize {
         match self.layout {
@@ -106,14 +82,12 @@ impl ItemsViewDesc {
         }
     }
 
-    /// 行数。
     #[must_use]
     pub fn rows(&self) -> usize {
         let columns = self.effective_columns();
         self.items.div_ceil(columns)
     }
 
-    /// 使用显式稳定业务键生成集合视图的声明式 FLIP 布局过渡快照（支持 `List`/`Grid` 切换与列数变化）。
     #[must_use]
     pub fn layout_transition_snapshot_with_keys(
         &self,
@@ -129,7 +103,6 @@ impl ItemsViewDesc {
                 self.rect.origin,
                 unbound_math::Vec2::ZERO,
             );
-            // 严禁回退视觉下标作为 FLIP 键：缺少稳定业务键的条目显式跳过不参与 FLIP。
             let Some(&key) = item_keys.get(i) else {
                 continue;
             };
@@ -144,7 +117,6 @@ impl ItemsViewDesc {
         }
     }
 
-    /// 使用描述符内置稳定业务键生成集合视图的声明式 FLIP 布局过渡快照。
     #[must_use]
     pub fn layout_transition_snapshot(
         &self,
@@ -152,7 +124,6 @@ impl ItemsViewDesc {
         self.layout_transition_snapshot_with_keys(&self.item_keys)
     }
 
-    /// 第 `index` 个条目的矩形。
     #[must_use]
     pub fn item_rect(&self, index: usize) -> Option<Rect> {
         if index >= self.items {
@@ -175,7 +146,6 @@ impl ItemsViewDesc {
     }
 }
 
-/// 输出统一集合视图的图元、命中区域与语义节点。
 #[must_use]
 pub fn emit_items_view(
     node: u64,
@@ -193,7 +163,6 @@ pub fn emit_items_view(
     let mut payloads = Vec::with_capacity(item_glyphs.len());
     let mut outset_outlines = Vec::with_capacity(desc.items);
 
-    // 容器外框常态填充透明透出父级底板，保留 1px 描边与图元槽位。
     primitives.push(outlined(
         rect,
         8.0,
@@ -219,7 +188,6 @@ pub fn emit_items_view(
             continue;
         };
         let selected = desc.selected == Some(index);
-        // 卡片本体保留静态恒宽 1.0px 结构边，选中态绝不向内增厚。
         primitives.push(outlined(
             item,
             ITEMS_VIEW_RADIUS,
@@ -243,7 +211,6 @@ pub fn emit_items_view(
             0.0,
             z + 1,
         ));
-        // 动态选中选框在静态结构边外侧纯外扩绘制，未选中时透明度为 0 保持图元数恒定。
         let outline_idx = primitives.len();
         primitives.push(outset_outline(
             item,
@@ -554,7 +521,6 @@ mod tests {
         let d = desc().grid(3).selected(2);
         let item = d.item_rect(2).expect("item 2");
         let output = emit_items_view(1, &d, ControlState::default(), &mut []);
-        // 卡片本体保持静态 1.0px 结构边，选中时不向内增厚。
         let selected_card = output.primitives[1 + 2 * 2];
         assert_eq!(
             selected_card.border_token_or_tex,
@@ -564,7 +530,6 @@ mod tests {
             selected_card.border_width,
             unbound_math::f16::f32_to_f16(1.0)
         );
-        // 动态选中选框位于卡片与静态结构边外侧。
         let outline = output.primitives[1 + 2 * 2 + 1];
         assert_eq!(outline.prim_type(), unbound_gpu::data::PrimType::Stroke);
         assert_eq!(outline.border_token_or_tex, u32::from(Token::PRIMARY.raw()));
@@ -578,7 +543,6 @@ mod tests {
             outline.corner_radii,
             unbound_math::f16::pack_radii([ITEMS_VIEW_RADIUS + 2.0; 4])
         );
-        // 未选中项的动态选框槽位保持不可见。
         let idle_outline = output.primitives[1 + 1];
         assert_eq!(
             idle_outline.prim_type(),

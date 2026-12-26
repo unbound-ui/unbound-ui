@@ -1,7 +1,3 @@
-//! 相对约束布局面板（`RelativePanel`）。
-//!
-//! 对齐 WinUI 3 `RelativePanel`：子元素可相对面板边界（左上、右对齐、底对齐）
-//! 或相对其他兄弟元素（`RightOf` / `Below`）声明位置约束。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,45 +10,29 @@ use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 面板外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 子元素圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const CHILD_RADIUS: f32 = 4.0;
-/// 子元素标签字号。
 const CHILD_FONT_SIZE: f32 = 12.0;
 
-/// 相对布局锚点约束。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RelativeAnchor {
-    /// 锚定在面板内边距左上角。
     TopLeft,
-    /// 排列在指定兄弟元素右侧（顶边对齐）。
     RightOf(usize),
-    /// 排列在指定兄弟元素下方（左边对齐）。
     Below(usize),
-    /// 右对齐到面板内边距右边缘。
     AlignRight,
-    /// 底对齐到面板内边距底边缘。
     AlignBottom,
 }
 
-/// 相对面板中的子元素描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct RelativeChild {
-    /// 子元素宽度（逻辑像素）。
     pub width: f32,
-    /// 子元素高度（逻辑像素）。
     pub height: f32,
-    /// 相对定位锚点。
     pub anchor: RelativeAnchor,
-    /// 与参考元素之间的间距（逻辑像素）。
     pub gap: f32,
-    /// 子元素展示标签。
     pub label: String,
 }
 
 impl RelativeChild {
-    /// 创建相对约束子元素。
     #[must_use]
     pub fn new(
         width: f32,
@@ -71,21 +51,15 @@ impl RelativeChild {
     }
 }
 
-/// 相对约束布局面板描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct RelativePanelDesc {
-    /// 面板外框矩形。
     pub rect: Rect,
-    /// 四周内边距（逻辑像素）。
     pub padding: f32,
-    /// 相对约束子元素列表。
     pub children: Vec<RelativeChild>,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl RelativePanelDesc {
-    /// 创建空的相对约束面板描述符。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -96,35 +70,30 @@ impl RelativePanelDesc {
         }
     }
 
-    /// 设置四周内边距。
     #[must_use]
     pub fn with_padding(mut self, padding: f32) -> Self {
         self.padding = padding.max(0.0);
         self
     }
 
-    /// 替换全部子元素列表。
     #[must_use]
     pub fn with_children(mut self, children: Vec<RelativeChild>) -> Self {
         self.children = children;
         self
     }
 
-    /// 追加单个相对约束子元素。
     #[must_use]
     pub fn add_child(mut self, child: RelativeChild) -> Self {
         self.children.push(child);
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（Anchor + RightOf + Below）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect).with_padding(6.0).with_children(vec![
@@ -135,7 +104,6 @@ impl RelativePanelDesc {
     }
 }
 
-/// 纯数学求解相对面板中每个子元素的最终矩形。
 #[must_use]
 pub fn solve_relative_children(desc: &RelativePanelDesc) -> Vec<Rect> {
     let pad = desc.padding.max(0.0);
@@ -169,12 +137,10 @@ pub fn solve_relative_children(desc: &RelativePanelDesc) -> Vec<Rect> {
     resolved
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射相对约束布局面板图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_relative_panel(
     node: u64,
@@ -184,7 +150,6 @@ pub fn emit_relative_panel(
     emit_relative_panel_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射相对约束布局面板图元，并通过外部字形塑形回调绘制子元素标签。
 #[must_use]
 pub fn emit_relative_panel_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

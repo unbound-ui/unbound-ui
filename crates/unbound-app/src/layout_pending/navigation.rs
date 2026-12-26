@@ -1,5 +1,3 @@
-//! 虚拟树形视图、可调宽表头与停靠面板树的延迟发射逻辑。
-
 use super::EmitCtx;
 use super::ZResolver;
 use crate::AppRuntime;
@@ -19,7 +17,6 @@ use unbound_math::Rect;
 use unbound_math::Vec2;
 use unbound_widgets::ControlState;
 
-/// 树形行标签塑形参数（收拢图标占位、水平滚动偏移与字号，避免参数列表过长）。
 #[derive(Clone, Copy)]
 struct TreeRowLabelShapeParams {
     has_icon: bool,
@@ -28,17 +25,11 @@ struct TreeRowLabelShapeParams {
     font_size: f32,
 }
 
-/// 树形行标签塑形结果（携带字形列表与是否发生截断/视口裁剪标记）。
 struct ShapedTreeRowLabel {
     glyphs: Vec<unbound_text::GlyphQuad>,
     truncated: bool,
 }
 
-/// 计算并塑形树形行标签文本（供常规可见行与折叠快照行共享，消除重复截断与排版逻辑）。
-///
-/// - 当 `desc.horizontal_scroll` 开启时，按完整文本真实测量宽度塑形并应用 `scroll_x` 水平偏移，
-///   彻底消除深层级节点因容器剩余宽度归零导致的空字形消失；当文本左右边界超出可视视口时标记 `truncated = true`。
-/// - 当 `desc.horizontal_scroll` 关闭时，严格维持既有按容器可用宽度省略号截断行为。
 fn shape_tree_row_label(
     desc: &unbound_widgets::TreeViewDesc,
     row: &unbound_widgets::TreeViewRow,
@@ -115,7 +106,6 @@ fn shape_tree_row_label(
 }
 
 impl<A: Application> AppRuntime<A> {
-    /// 发射虚拟树形视图及其可见行与内置滚动条。
     #[inline(never)]
     pub(super) fn emit_tree_view(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::TreeView(spec) = &entry.spec else {
@@ -174,8 +164,6 @@ impl<A: Application> AppRuntime<A> {
             self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
 
-        // 基于最终布局视口钳制有效二维滚动偏移，并反向对齐运行时 `ScrollState` 与同步水位，
-        // 确保程序化滚动与后续滚轮增量从同一基线衔接，同时建立严格对齐视口边界的 GPU 裁剪作用域。
         let effective_content_width = if desc.horizontal_scroll {
             content_width.max(desc.rect.width())
         } else {
@@ -230,7 +218,6 @@ impl<A: Application> AppRuntime<A> {
         ]);
         self.collector.push_scroll_clip(clip_node, desc.rect);
 
-        // 接入声明式 FLIP 布局过渡：以稳定节点键 `row.row.id` 对账树行位置并自动抑制滚动帧。
         let tree_scope_origin =
             desc.rect.origin - Vec2::new(effective_scroll_x, effective_scroll_y);
         let tree_lt_items: Vec<unbound_anim::LayoutItemSnapshot> = rows
@@ -247,9 +234,6 @@ impl<A: Application> AppRuntime<A> {
                 unbound_anim::LayoutItemSnapshot::new(key, local_rect, visible)
             })
             .collect();
-        // 当原生稀疏子树过渡（`SubtreeTransition`）处于活跃期或刚收敛落位时，
-        // 向 FLIP 注入显式抑制信号令其 0ms 对齐基线，彻底消除双动画叠画与兄弟行逐帧重排滞后；
-        // 非子树过渡场景（如关闭 `Movement` 瞬切或筛选/重排）仍由 FLIP 按 ADR-0129 契约接管。
         let subtree_suppression = unbound_widgets::layout_transition::ReorderSuppressionSignal::new(
             *has_active_subtree_transitions || !collapsing_rows.is_empty(),
             *subtree_transition_settle_revision,
@@ -273,7 +257,6 @@ impl<A: Application> AppRuntime<A> {
         let mut any_row_hovered = false;
         let mut truncated_row_labels = rustc_hash::FxHashSet::default();
         for snap in rows {
-            // 基于布局求解后的最终 `desc.rect` 与独立分区分隔行偏移重算每行世界坐标。
             let row_y = desc.rect.origin.y + snap.y_offset - effective_scroll_y;
             let row_rect = Rect::new(desc.rect.origin.x, row_y, desc.rect.size.x, desc.row_height);
             if row_rect.max().y < desc.rect.origin.y || row_rect.origin.y > desc.rect.max().y {
@@ -298,8 +281,6 @@ impl<A: Application> AppRuntime<A> {
                     self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
                 );
             }
-            // 将 `WidgetIcon::ExternalTexture(handle_raw)` 统一桥接至 `AssetHub` 已上传的外部纹理 GPU 槽位；
-            // 若句柄尚未驻留则退化为 `WidgetIcon::None`，避免绑定无效纹理槽。
             let resolved_icon = resolve_widget_icon(&self.asset_hub, snap.icon.clone());
             let has_icon = !matches!(resolved_icon, unbound_widgets::TreeRowIcon::None);
             let raw_label = snap
@@ -323,8 +304,6 @@ impl<A: Application> AppRuntime<A> {
             }
             let label = shaped_label.glyphs;
             let toggle_key = unbound_widgets::tree_toggle_node(row.row.id);
-            // 单行悬停与按压态：将展开箭头子热区 `tree_toggle_node(row.row.id)` 归属到所属行，
-            // 避免鼠标移入展开箭头时整行高亮闪烁消失，同时兼容业务层手动设置的 `hovered_row`。
             let is_row_hovered = self.ctx.hovered == Some(row.row.id)
                 || self.ctx.hovered == Some(toggle_key)
                 || *hovered_row == Some(row.row.id);
@@ -440,7 +419,6 @@ impl<A: Application> AppRuntime<A> {
             &mut self.collector,
         );
 
-        // 发射折叠过渡期的视口封顶快照行（非交互纯视觉收敛）。
         for snap in collapsing_rows {
             let row_y = desc.rect.origin.y + snap.y_offset - effective_scroll_y;
             let row_rect = Rect::new(desc.rect.origin.x, row_y, desc.rect.size.x, desc.row_height);
@@ -454,8 +432,6 @@ impl<A: Application> AppRuntime<A> {
             };
             let resolved_icon = resolve_widget_icon(&self.asset_hub, snap.icon.clone());
             let has_icon = !matches!(resolved_icon, unbound_widgets::TreeRowIcon::None);
-            // 折叠动画期严禁回退 `format!("Node {}", row.row.id)` 裸露 64 位内部哈希 ID；
-            // 优先消费快照固化的标签文本，若快照确无标签则安全省略为空文本。
             let label = match snap.label.as_deref() {
                 Some(raw_label) if !raw_label.is_empty() => {
                     shape_tree_row_label(
@@ -509,7 +485,6 @@ impl<A: Application> AppRuntime<A> {
             );
         }
 
-        // 发射慢加载节点虚拟注入的 3 行等高骨架行（复用全局同相 shimmer_phase 与三层正交 MotionPolicy）。
         let motion_policy = self.ctx.motion_policy;
         let shared_shimmer = Some(self.shimmer_phase);
         for sk in skeleton_rows {
@@ -543,8 +518,6 @@ impl<A: Application> AppRuntime<A> {
         }
         self.collector.pop_clip();
 
-        // 内容高度或（启用水平滚动时的）内容宽度超过视口时注册滚动区域并按需显隐叠加细滚动条；
-        // 未开启 `horizontal_scroll` 时严格保持单轴纵向行为零回归，且显式声明 `ScrollPersistence::Ephemeral`（ADR-0062）。
         let has_v_overflow = *content_height > desc.rect.height() && desc.rect.height() > 0.0;
         let has_h_overflow =
             desc.horizontal_scroll && *content_width > desc.rect.width() && desc.rect.width() > 0.0;
@@ -608,8 +581,6 @@ impl<A: Application> AppRuntime<A> {
                 || self.ctx.pressed == Some(v_track)
                 || (has_h_overflow
                     && (self.ctx.pressed == Some(h_thumb) || self.ctx.pressed == Some(h_track)));
-            // 仅当指针命中溢出滚动条的轨道或滑块时进入滚动条悬停展开态；
-            // 树行与树视口背景悬停仅唤醒 2px 细指示条，不触发轨道胶囊与粗滑块展开。
             let tree_bar_hovered = self.ctx.hovered == Some(v_thumb)
                 || self.ctx.hovered == Some(v_track)
                 || pointer_on_v_bar
@@ -655,7 +626,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 发射可拖拽调宽与列尾过滤表头控件。
     #[inline(never)]
     pub(super) fn emit_column_header_bar(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::ColumnHeaderBar(spec) = &entry.spec else {
@@ -809,11 +779,6 @@ impl<A: Application> AppRuntime<A> {
         self.collector.pop_clip();
     }
 
-    /// 发射单滚动宿主虚拟化 DAG 泳道表格（复用 `unbound_widgets::emit_dag_table`）。
-    ///
-    /// - 冻结第 0 列泳道列与右侧数据列共享单一 `ScrollState`（显式 `ScrollPersistence`）。
-    /// - 文本列默认按 `TextOverflow::Ellipsis` 执行省略裁剪，并在行级 A11y `label` 中保留完整原文。
-    /// - 可选行内徽标条（`DagTableRowInput::badges`）在无溢出时纯装饰穿透，不拦断父行 hover/点击。
     #[inline(never)]
     pub(super) fn emit_dag_table(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::DagTable(spec) = &entry.spec else {
@@ -833,12 +798,10 @@ impl<A: Application> AppRuntime<A> {
         if rect.width() > 0.0 && rect.height() > 0.0 {
             desc.rect = rect;
         }
-        // `emit_dag_table` 内部子图元与拖拽手柄最高使用 `desc.z + 9`，预留 10 层余量。
         desc.z = ZResolver::resolve_leaf_with_headroom(entry.z_base, entry.depth_z, desc.z, 10);
         let mut table_state = spec.state.clone();
         let _ = table_state.jump_to_offset_f64(&desc, spec.total_rows, table_state.scroll_y_f64());
 
-        // 对齐运行时 `ScrollState` 与滚轮同步水位，保证滚轮与程序化滚动衔接一致。
         let body = desc.body_rect();
         let total_h = desc.virtual_list(spec.total_rows).total_height();
         let scroll_desc =
@@ -864,7 +827,6 @@ impl<A: Application> AppRuntime<A> {
         let header = desc.header_rect();
         let pad_x = spec.cell_padding_x.max(0.0);
 
-        // 1. 塑形固定表头文字（第 0 列冻结泳道列 + 右侧数据列，默认省略防越界）。
         let mut header_glyphs = Vec::new();
         if !desc.lane_column_title.is_empty() && lane_col_w > pad_x * 2.0 {
             let lane_header_rect = Rect::new(
@@ -905,7 +867,6 @@ impl<A: Application> AppRuntime<A> {
             col_cursor_x += col.width;
         }
 
-        // 2. 塑形可见行单元格文本与可选嵌入式行内徽标条。
         let mut row_cell_glyphs: Vec<Vec<unbound_text::GlyphQuad>> =
             Vec::with_capacity(spec.rows.len());
         let mut row_badge_outputs: Vec<(u64, unbound_widgets::WidgetOutput)> = Vec::new();
@@ -1055,7 +1016,6 @@ impl<A: Application> AppRuntime<A> {
                     }
                 }
 
-                // 保留完整原文到行级 A11y 标签，确保视觉省略不丢失屏幕阅读器语义。
                 let full_label = row
                     .cells
                     .iter()
@@ -1090,7 +1050,6 @@ impl<A: Application> AppRuntime<A> {
             state,
         );
 
-        // 将行级完整原文回填到对应 Row 的无障碍节点标签中。
         for (row_key, full_label) in row_a11y_labels {
             if let Some((_, a11y)) = output.sub_a11y.iter_mut().find(|(k, _)| *k == row_key) {
                 a11y.label = full_label;
@@ -1130,7 +1089,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 发射独立行内多徽标溢出折叠条（无溢出时纯装饰穿透，不拦断父容器 hover/点击）。
     #[inline(never)]
     pub(super) fn emit_inline_badge_strip(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::InlineBadgeStrip(spec) = &entry.spec else {

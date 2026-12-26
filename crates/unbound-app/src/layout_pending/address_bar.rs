@@ -1,5 +1,3 @@
-//! 双模路径地址栏及其下拉/补全/历史弹层的延迟发射逻辑。
-
 use super::EmitCtx;
 use super::ZResolver;
 use crate::AppRuntime;
@@ -12,7 +10,6 @@ use unbound_gpu::data::GpuClipNode;
 use unbound_math::Rect;
 
 impl<A: Application> AppRuntime<A> {
-    /// 发射双模路径地址栏并同步本帧交互几何缓存。
     #[inline(never)]
     pub(super) fn emit_address_bar(
         &mut self,
@@ -99,8 +96,6 @@ impl<A: Application> AppRuntime<A> {
                 resolve_widget_icon(&self.asset_hub, core::mem::take(&mut item.widget_icon));
         }
         let layout = unbound_widgets::compute_layout(&desc);
-        // 按 `address_bar_sub_node(entry.key, kind)` 自动反解悬停与按压子热区，
-        // 兼顾业务层手动覆写的 `hovered_hit` / `pressed_hit`。
         let resolve_sub_hit = |target: Option<u64>| -> Option<unbound_widgets::AddressBarHitKind> {
             let key = target?;
             use unbound_widgets::{AddressBarHitKind, address_bar_sub_node};
@@ -184,7 +179,6 @@ impl<A: Application> AppRuntime<A> {
             self.frame_address_bar_overlays.insert(overlay_key);
         }
 
-        // 提前对账地址栏两套下拉浮层的原生 Overlay-aware FLIP 作用域（关闭态即时清场）。
         let bdd_overlay_key =
             unbound_widgets::address_bar_breadcrumb_dropdown_overlay_key(entry.key);
         let dd_overlay_key = unbound_widgets::address_bar_dropdown_overlay_key(entry.key);
@@ -238,7 +232,6 @@ impl<A: Application> AppRuntime<A> {
             self.layout_transitions.clear_scope(dd_overlay_key);
         }
 
-        // 先发射地址栏外框、导航按钮、图标、子热区与无障碍节点，并为下拉 Footer 与二级快捷键浮层接入真实文本塑形（主文本与光标/选区/IME 层仍在独立裁剪作用域内绘制）
         let mut chrome_out = Self::emit_address_bar_chrome_shaped(
             entry.key,
             &desc,
@@ -288,7 +281,6 @@ impl<A: Application> AppRuntime<A> {
                 });
         }
 
-        // Path region with independent GPU clip scope and per-segment opacity runs.
         let mut addr_glyphs = Vec::new();
         let mut addr_segment_runs: Vec<(Vec<unbound_text::GlyphQuad>, f32)> = Vec::new();
         let mut addr_ghost_glyphs = Vec::new();
@@ -425,9 +417,6 @@ impl<A: Application> AppRuntime<A> {
         );
         self.collector.pop_clip();
 
-        // 面包屑内置子目录/命名空间下拉浮层文本：
-        // 空态文案与过滤高亮文本已由 `emit_address_bar_chrome_with_shaper` 直接在同层浮层塑形绘制，
-        // 仅非过滤且非空态时由宿主按最新状态布局绘制全量条目文本，杜绝重影错位与空态双绘。
         if !state.disabled
             && let Some(bdd) =
                 layout.compute_breadcrumb_dropdown_layout_for_state(&desc, &effective_state)
@@ -530,7 +519,6 @@ impl<A: Application> AppRuntime<A> {
             );
         }
 
-        // 下拉浮层条目文本：仅在历史或补全浮层展开时按独立裁剪作用域绘制
         if !state.disabled {
             if let Some(dd) = layout.compute_dropdown_layout(
                 &desc,
@@ -651,7 +639,6 @@ impl<A: Application> AppRuntime<A> {
             );
         }
 
-        // 搜索区：施加独立 GPU 裁剪作用域，区分主文本与次级占位色字形，并绘制搜索态光标/选区/IME
         if let Some(sr) = layout.search_rect {
             if !layout.search_collapsed {
                 let mut search_primary_glyphs = Vec::new();
@@ -672,7 +659,6 @@ impl<A: Application> AppRuntime<A> {
                 let search_w = search_text_rect.size.x;
                 if search_w > 0.0 && !display.is_empty() {
                     if bar_state.search_focused && !is_placeholder {
-                        // 搜索聚焦输入态保留未省略原文并按 `scroll_x` 平移，避免与光标/选区错位。
                         let scroll_x = bar_state.search_core.scroll_x();
                         let scrolled_search_rect = Rect::new(
                             search_text_rect.origin.x - scroll_x,

@@ -1,7 +1,3 @@
-//! 全彩图像图标（`ImageIcon`）。
-//!
-//! 对齐 WinUI 3 `ImageIcon`：保留外框、焦点环、命中区与 A11y，并通过统一图标渲染管线
-//! 发射 [`IconDrawCommand`] 渲染真实全彩 RGBA 图像，在 24 态下保持恒定图元与图标指令数。
 
 use std::sync::Arc;
 
@@ -19,33 +15,22 @@ use crate::primitive::outlined;
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 图标外框圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const ICON_RADIUS: f32 = 4.0;
-/// 默认内联 4×4 全彩 RGBA8 图像像素数据（天蓝底、暖阳与山峦配色，始终走原彩管线）。
 const DEFAULT_IMAGE_RGBA_4X4: [u8; 64] = [
-    // 第 0 行：暖黄太阳 + 天空蓝
     255, 208, 64, 255, 110, 188, 250, 255, 92, 174, 246, 255, 78, 162, 242, 255,
-    // 第 1 行：天空蓝 + 云白
     110, 188, 250, 255, 236, 246, 255, 255, 110, 188, 250, 255, 92, 174, 246, 255,
-    // 第 2 行：浅绿山坡 + 靛蓝远山
     64, 178, 116, 255, 48, 162, 102, 255, 62, 112, 214, 255, 52, 98, 198, 255,
-    // 第 3 行：深绿前景 + 靛蓝山脚
     36, 136, 86, 255, 48, 152, 96, 255, 42, 86, 182, 255, 34, 72, 164, 255,
 ];
 
-/// 全彩图像图标描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImageIconDesc {
-    /// 图标外框矩形。
     pub rect: Rect,
-    /// 可选全彩图像数据源（供统一图标渲染管线消费）。
     pub source: Option<ImageIconSource>,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl ImageIconDesc {
-    /// 创建全彩图像图标描述符。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -55,7 +40,6 @@ impl ImageIconDesc {
         }
     }
 
-    /// 从统一图标源 [`ImageIconSource`] 创建全彩图像图标描述符。
     #[must_use]
     pub fn from_source(rect: Rect, source: ImageIconSource) -> Self {
         Self {
@@ -65,26 +49,22 @@ impl ImageIconDesc {
         }
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect)
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 构造默认确定性 4×4 全彩 RGBA8 图像数据源。
 fn default_image_source() -> ImageIconSource {
     ImageIconSource {
         data: IconImageData::InlineRgba {
@@ -96,7 +76,6 @@ fn default_image_source() -> ImageIconSource {
     }
 }
 
-/// 发射全彩图像图标图元与延迟图标绘制指令。
 #[must_use]
 pub fn emit_image_icon(node: u64, desc: &ImageIconDesc, state: ControlState) -> WidgetOutput {
     let base_z = z_to_u16(desc.z);

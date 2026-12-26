@@ -1,5 +1,3 @@
-//! 有状态手势协议、语义锚点寻址、拖拽诊断快照与租约纯逻辑导出（零 GPU / 零窗口依赖）。
-
 use unbound_math::{Rect, Vec2};
 
 use crate::session::ActionError;
@@ -12,9 +10,6 @@ pub use unbound_app::{
     SemanticAnchorTarget, StagedGestureAction, resolve_anchor_point, resolve_outside_window_point,
 };
 
-/// 在只读语义视图 [`AgentView`] 中将 [`SemanticAnchorTarget`] 解析为逻辑坐标点。
-///
-/// 该函数仅消费语义树与视口矩形，不接触 GPU 或操作系统窗口句柄。
 pub fn resolve_target_in_view(
     view: &AgentView<'_>,
     target: &SemanticAnchorTarget,
@@ -150,7 +145,6 @@ mod tests {
         assert!(!lease.is_expired(30_999));
         assert_eq!(lease.remaining_ms(30_999), 1);
 
-        // 恰好达到 30s 阈值即判定超时。
         assert_eq!(
             lease.evaluate(31_000),
             GestureLeaseVerdict::Expired { overdue_ms: 0 }
@@ -158,7 +152,6 @@ mod tests {
         assert!(lease.is_expired(31_000));
         assert_eq!(lease.remaining_ms(31_000), 0);
 
-        // 续租后重新计算剩余有效时间。
         lease.renew(20_000);
         assert_eq!(
             lease.evaluate(49_500),

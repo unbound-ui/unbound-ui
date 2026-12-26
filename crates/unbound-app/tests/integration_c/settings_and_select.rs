@@ -1,5 +1,4 @@
-//! lang-allow: 中文注释与文档
-//! 设置卡片自动分割线与 ComboBox 内置弹出浮层（Settings Card & Select Popup）集成测试。
+// lang-allow: 中文注释与文档
 
 use accesskit::Role;
 use unbound_app::prelude::*;
@@ -32,8 +31,6 @@ impl Application for SettingsTestApp {
         _event: AppEvent,
         _ctx: &mut AppContext,
     ) -> EventOutcome {
-        // 保持空白：完全不在 reduce() 中处理下拉框的展开或状态写回，
-        // 验证框架内置弹出浮层与 select_bound 的单行声明全闭环！
         EventOutcome::new(DirtyFlags::NONE)
     }
 
@@ -90,7 +87,6 @@ fn test_settings_card_automatic_dividers() {
     runtime.invalidate();
     let _ = runtime.frame(0.016);
 
-    // 校验第 1 行无前置分割线，第 2 行与第 3 行前面自动插入了分割线
     let div_key_2 = mix_key(1020, 0xd171de);
     let div_key_3 = mix_key(1030, 0xd171de);
 
@@ -107,7 +103,6 @@ fn test_settings_card_automatic_dividers() {
         "第 3 行前必须自动插入 1px 细线分割线"
     );
 
-    // 校验文字内边距：第 1 行无图标，内边距左为 57px；第 2 行带图标，左内边距为 19px
     let r1 = runtime.widget_rect(1010).unwrap();
     let r2 = runtime.widget_rect(1020).unwrap();
     assert!(r1.width() >= 790.0);
@@ -120,11 +115,9 @@ fn test_select_bound_lifecycle_and_light_dismiss() {
     runtime.invalidate();
     let _ = runtime.frame(0.016);
 
-    // 初始状态：未展开，选项索引为 0（深色模式）
     assert_eq!(runtime.state().theme_idx, 0);
     assert!(!runtime.context().select_is_open(1012));
 
-    // 1. 点击下拉选择框触发器：应当自动变为展开态并在下帧渲染出浮层
     let _ = runtime.dispatch(AppEvent::PointerDown {
         pos: Vec2::new(700.0, 20.0),
         button: PointerButton::Left,
@@ -138,7 +131,6 @@ fn test_select_bound_lifecycle_and_light_dismiss() {
         "点击后下拉框应处于打开态"
     );
 
-    // 校验语义树中是否已自动渲染出 ListBoxOption 角色选项
     let semantics = runtime.semantics();
     let options: Vec<&unbound_a11y::A11yNode> = semantics
         .iter()
@@ -151,7 +143,6 @@ fn test_select_bound_lifecycle_and_light_dismiss() {
         "深色模式应当标记为选中态"
     );
 
-    // 2. 点击第 2 项（浅色模式，索引 1）：应当自动更新状态、触发 select_bound 回调并关闭浮层
     let opt_key_1 = select_option_key(1012, 1);
     let dirty = runtime.dispatch(AppEvent::Click {
         node: opt_key_1,
@@ -160,7 +151,6 @@ fn test_select_bound_lifecycle_and_light_dismiss() {
     });
     assert!(dirty.contains(DirtyFlags::ALL));
 
-    // 运行下一帧：浮层收起，状态更新
     let _ = runtime.frame(0.016);
     assert_eq!(
         runtime.state().theme_idx,
@@ -172,7 +162,6 @@ fn test_select_bound_lifecycle_and_light_dismiss() {
         "选项点击后浮层应已自动关闭"
     );
 
-    // 3. 再次展开，测试点击外部轻关闭（Light Dismiss）
     let _ = runtime.dispatch(AppEvent::PointerDown {
         pos: Vec2::new(700.0, 20.0),
         button: PointerButton::Left,
@@ -182,7 +171,6 @@ fn test_select_bound_lifecycle_and_light_dismiss() {
     let _ = runtime.frame(0.016);
     assert!(runtime.context().select_is_open(1012));
 
-    // 点击外部远端空白处（例如 (50, 500)）
     let dirty_outside = runtime.pointer_down(Vec2::new(50.0, 500.0), PointerButton::Left);
     assert!(dirty_outside.contains(DirtyFlags::ALL));
     let _ = runtime.frame(0.016);
@@ -193,7 +181,6 @@ fn test_select_bound_lifecycle_and_light_dismiss() {
     );
     assert_eq!(runtime.state().theme_idx, 1, "轻关闭时不改变原有选中项");
 
-    // 4. 再次展开，测试 Escape 键关闭
     let _ = runtime.dispatch(AppEvent::PointerDown {
         pos: Vec2::new(700.0, 20.0),
         button: PointerButton::Left,
@@ -262,8 +249,6 @@ impl Application for ReadableColumnTestApp {
 
 #[test]
 fn test_readable_column_clamps_wide_viewport_and_shrinks_narrow_viewport() {
-    // 1. 1920px 宽视口：默认 readable_column 钳制在 READABLE_FORM_MAX_WIDTH (1000px)，
-    //    自定义限宽列钳制在 640px。
     let mut wide_rt = AppRuntime::new(ReadableColumnTestApp, Vec2::new(1920.0, 1080.0));
     wide_rt.invalidate();
     let _ = wide_rt.frame(0.016);
@@ -290,8 +275,6 @@ fn test_readable_column_clamps_wide_viewport_and_shrinks_narrow_viewport() {
         custom_wide.width()
     );
 
-    // 2. 800px 窄视口：默认 readable_column 自适应收缩至可用宽 800px，
-    //    640px 自定义列仍保持 640px。
     let mut narrow_rt = AppRuntime::new(ReadableColumnTestApp, Vec2::new(800.0, 600.0));
     narrow_rt.invalidate();
     let _ = narrow_rt.frame(0.016);
@@ -313,7 +296,6 @@ fn test_readable_column_clamps_wide_viewport_and_shrinks_narrow_viewport() {
         custom_mid.width()
     );
 
-    // 3. 500px 更窄视口：640px 自定义列也应收缩至 500px。
     let mut tiny_rt = AppRuntime::new(ReadableColumnTestApp, Vec2::new(500.0, 600.0));
     tiny_rt.invalidate();
     let _ = tiny_rt.frame(0.016);
@@ -424,7 +406,6 @@ fn test_settings_expander_collapse_expand_and_header_click_hit() {
     runtime.invalidate();
     let _ = runtime.frame(0.016);
 
-    // 1. 初始折叠态（expanded = false）：头部存在，主体子节点与头部分隔线不渲染。
     assert!(!runtime.state().expanded);
     let header_rect = runtime
         .widget_rect(4000)
@@ -453,7 +434,6 @@ fn test_settings_expander_collapse_expand_and_header_click_hit() {
     assert_eq!(collapsed_sem.role, Role::Button);
     assert_eq!(collapsed_sem.expanded, Some(false));
 
-    // 2. 点击头部中心坐标：通过真实 Router 命中测试触发 Click(4000) 并切换至展开态。
     let center = Vec2::new(
         header_rect.origin.x + header_rect.size.x * 0.5,
         header_rect.origin.y + header_rect.size.y * 0.5,
@@ -498,7 +478,6 @@ fn test_settings_expander_collapse_expand_and_header_click_hit() {
         "主体第 2 行应位于第 1 行下方"
     );
 
-    // 3. 再次点击头部：切回折叠态，推进收起动画完成后主体子节点应被卸载隐藏。
     let _ = runtime.pointer_down(center, PointerButton::Left);
     let _ = runtime.pointer_up(center, PointerButton::Left);
     for _ in 0..15 {
@@ -524,7 +503,6 @@ fn test_settings_expander_collapse_expand_and_header_click_hit() {
         "重新折叠后主体第 2 行应隐藏"
     );
 
-    // 4. 验证无图标分组同样支持头部点击展开。
     let plain_header = runtime
         .widget_rect(4100)
         .expect("无图标 expander 头部必须完成布局");
@@ -612,7 +590,6 @@ impl Application for OverflowMenuTestApp {
 
 #[test]
 fn test_overflow_menu_trigger_click_and_item_hit() {
-    // 验证键派生确定性与互不碰撞
     let popup_key = overflow_menu_popup_key(OVERFLOW_TRIGGER_KEY);
     let item0_key = overflow_menu_item_key(OVERFLOW_TRIGGER_KEY, 0);
     let item3_key = overflow_menu_item_key(OVERFLOW_TRIGGER_KEY, 3);
@@ -625,7 +602,6 @@ fn test_overflow_menu_trigger_click_and_item_hit() {
     runtime.invalidate();
     let _ = runtime.frame(0.016);
 
-    // 1. 触发器按钮应渲染为标准 28~32px 尺寸，且弹出层初始未挂载
     let trigger_rect = runtime
         .widget_rect(OVERFLOW_TRIGGER_KEY)
         .expect("行尾溢出菜单触发器按钮必须完成布局");
@@ -644,7 +620,6 @@ fn test_overflow_menu_trigger_click_and_item_hit() {
         "未展开时弹出浮层不得渲染"
     );
 
-    // 校验触发器无障碍语义标签
     assert!(
         runtime
             .semantics()
@@ -653,7 +628,6 @@ fn test_overflow_menu_trigger_click_and_item_hit() {
         "触发器应声明可读的 Role::Button 语义标签"
     );
 
-    // 2. 点击触发器中心坐标：通过真实 Router 命中 trigger_key 并打开弹出层
     let trigger_center = Vec2::new(
         trigger_rect.origin.x + trigger_rect.size.x * 0.5,
         trigger_rect.origin.y + trigger_rect.size.y * 0.5,
@@ -678,7 +652,6 @@ fn test_overflow_menu_trigger_click_and_item_hit() {
         "弹出浮层 {popup_rect:?} 不得溢出视口 {viewport_rect:?}"
     );
 
-    // 3. 点击禁用项（索引 2）不应触发动作
     let disabled_rect = runtime
         .widget_rect(overflow_menu_item_key(OVERFLOW_TRIGGER_KEY, 2))
         .expect("禁用菜单项应参与布局");
@@ -697,7 +670,6 @@ fn test_overflow_menu_trigger_click_and_item_hit() {
     );
     assert!(runtime.state().open);
 
-    // 4. 点击第 4 项（索引 3："删除"）：精确命中 overflow_menu_item_key(trigger_key, 3)
     let item3_rect = runtime
         .widget_rect(item3_key)
         .expect("菜单项 3 必须完成布局");
@@ -749,7 +721,6 @@ impl Application for OverflowEdgeClampApp {
     }
 
     fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
-        // 空菜单项切片应返回 None 且不挂载节点
         assert!(
             view.overflow_menu_popup(5199, self.anchor, view.ctx.viewport, &[])
                 .is_none()
@@ -770,7 +741,6 @@ impl Application for OverflowEdgeClampApp {
 fn test_overflow_menu_popup_clamps_near_right_and_bottom_viewport_edges() {
     let viewport = Vec2::new(800.0, 600.0);
     let viewport_rect = Rect::new(0.0, 0.0, viewport.x, viewport.y);
-    // 将锚点贴近视口右下角，验证右侧钳制与底部向上翻转避让
     let anchor = Rect::new(768.0, 566.0, 28.0, 28.0);
 
     let mut runtime = AppRuntime::new(OverflowEdgeClampApp { anchor }, viewport);
@@ -807,7 +777,6 @@ fn test_overflow_menu_popup_clamps_near_right_and_bottom_viewport_edges() {
         anchor.origin.y
     );
 
-    // 验证避让定位后的菜单项依然可精确点击命中
     let item0_key = overflow_menu_item_key(EDGE_TRIGGER_KEY, 0);
     let item0_rect = runtime
         .widget_rect(item0_key)
@@ -835,7 +804,6 @@ fn test_overflow_menu_uses_official_overlay_manager_popup_zband_and_escape_dismi
     runtime.invalidate();
     let _ = runtime.frame(0.016);
 
-    // 1. 点击触发器展开溢出菜单，校验其已注册进 OverlayManager 且落入 LayerTier::TransientPopup。
     let trigger_rect = runtime
         .widget_rect(OVERFLOW_TRIGGER_KEY)
         .expect("overflow menu trigger must be laid out");
@@ -866,7 +834,6 @@ fn test_overflow_menu_uses_official_overlay_manager_popup_zband_and_escape_dismi
         "overflow menu z_index={popup_z} must stay within LayerTier::TransientPopup"
     );
 
-    // 2. 按下 Escape 由 OverlayManager 统一退栈并隐藏弹层。
     let _ = runtime.key(AppKey::Escape, true, Modifiers::default());
     let _ = runtime.frame(0.016);
     assert!(
@@ -878,10 +845,6 @@ fn test_overflow_menu_uses_official_overlay_manager_popup_zband_and_escape_dismi
         "dismissed overflow menu must not remain mounted"
     );
 }
-
-// =============================================================================
-// #2127: 下拉弹窗禁用态全链路拦截、托管 Tooltip 白名单、受控回弹诊断与点击鲁棒性
-// =============================================================================
 
 #[test]
 fn select_disabled_option_full_pipeline_blocks_click_keyboard_a11y_and_clears_stale_action() {
@@ -953,7 +916,6 @@ fn select_disabled_option_full_pipeline_blocks_click_keyboard_a11y_and_clears_st
     let mut rt = AppRuntime::new(DisabledSelectApp, Vec2::new(480.0, 360.0));
     let _ = rt.frame(0.016);
 
-    // 1. 先在 Beta 可用时绑定过 Action，随后切换为禁用态，验证残留旧 Action 被清理。
     rt.state_mut().disable_beta = true;
     rt.invalidate();
     let _ = rt.frame(0.016);
@@ -968,7 +930,6 @@ fn select_disabled_option_full_pipeline_blocks_click_keyboard_a11y_and_clears_st
     let opt2_key = unbound_app::select_option_key(SELECT_KEY, 2);
     let opt1_rect = rt.widget_rect(opt1_key).expect("disabled option rect");
 
-    // 2. 验证禁用项保留 hover 命中区但使用默认光标（非可点击手形光标），且语义树标记 disabled = true。
     let _ = rt.pointer_move(opt1_rect.center());
     let _ = rt.frame(0.016);
     assert_eq!(
@@ -990,7 +951,6 @@ fn select_disabled_option_full_pipeline_blocks_click_keyboard_a11y_and_clears_st
         "disabled option must expose disabled=true in semantics tree"
     );
 
-    // 3. 点击禁用项：不关闭弹窗、不改变 selected、不派发宿主 Action。
     let _ = rt.pointer_down(opt1_rect.center(), PointerButton::Left);
     let _ = rt.frame(0.016);
     let _ = rt.pointer_up(opt1_rect.center(), PointerButton::Left);
@@ -1007,7 +967,6 @@ fn select_disabled_option_full_pipeline_blocks_click_keyboard_a11y_and_clears_st
     );
     assert_eq!(rt.context().select_index(SELECT_KEY), Some(0));
 
-    // 4. 键盘方向键跳过禁用项，直接高亮并回车提交可用项 Gamma（索引 2）。
     let _ = rt.key(AppKey::Down, true, Modifiers::default());
     let _ = rt.frame(0.016);
     let _ = rt.key(AppKey::Enter, true, Modifiers::default());
@@ -1019,7 +978,6 @@ fn select_disabled_option_full_pipeline_blocks_click_keyboard_a11y_and_clears_st
         "committing enabled option via keyboard must close popup"
     );
 
-    // 5. A11y SetValue 拒绝禁用索引与禁用标签，放行可用索引。
     let _ = rt.a11y(SELECT_KEY, A11yAction::SetValue, Some("1".to_owned()));
     let _ = rt.frame(0.016);
     assert_eq!(
@@ -1104,7 +1062,6 @@ fn select_disabled_option_tooltip_whitelist_shows_above_popup_and_blocks_main_wi
     let mut rt = AppRuntime::new(TooltipSelectApp, Vec2::new(520.0, 360.0));
     let _ = rt.frame(0.016);
 
-    // 1. 展开下拉弹窗。
     let trigger_rect = rt.widget_rect(SELECT_KEY).expect("select trigger rect");
     let _ = rt.pointer_down(trigger_rect.center(), PointerButton::Left);
     let _ = rt.frame(0.016);
@@ -1115,7 +1072,6 @@ fn select_disabled_option_tooltip_whitelist_shows_above_popup_and_blocks_main_wi
     let opt1_rect = rt.widget_rect(opt1_key).expect("disabled option rect");
     let main_btn_rect = rt.widget_rect(MAIN_BTN_KEY).expect("main button rect");
 
-    // 2. 弹窗展开时悬停底层主窗按钮：主窗托管 Tooltip 必须继续被屏蔽。
     let _ = rt.pointer_move(main_btn_rect.center());
     let _ = rt.frame(0.6);
     assert_eq!(
@@ -1124,7 +1080,6 @@ fn select_disabled_option_tooltip_whitelist_shows_above_popup_and_blocks_main_wi
         "main window tooltip must remain blocked while select popup is open"
     );
 
-    // 3. 悬停弹窗内禁用选项超过延迟阈值：白名单放行托管 Tooltip，且不触发 light-dismiss。
     let _ = rt.pointer_move(opt1_rect.center());
     let _ = rt.frame(0.016);
     let _ = rt.frame(0.6);
@@ -1148,7 +1103,6 @@ fn select_disabled_option_tooltip_whitelist_shows_above_popup_and_blocks_main_wi
         "select disabled option tooltip must be mounted as Tooltip overlay"
     );
 
-    // 4. 点击禁用项本身不应触发 light-dismiss 关闭下拉弹窗。
     let _ = rt.pointer_down(opt1_rect.center(), PointerButton::Left);
     let _ = rt.frame(0.016);
     let _ = rt.pointer_up(opt1_rect.center(), PointerButton::Left);
@@ -1201,7 +1155,6 @@ fn select_enabled_option_click_keeps_widget_consumed_false_and_detects_controlle
                 state
                     .saw_widget_consumed_values
                     .push(ctx.is_widget_consumed());
-                // 模拟真实业务侧常见的 `if ctx.is_widget_consumed() { return; }` 守卫。
                 if ctx.is_widget_consumed() {
                     return EventOutcome::new(DirtyFlags::NONE);
                 }
@@ -1229,7 +1182,6 @@ fn select_enabled_option_click_keeps_widget_consumed_false_and_detects_controlle
                     .selected(state.controlled_idx);
                     ui.select_action(CONTROLLED_KEY, controlled, SelectPick::Controlled);
 
-                    // 非受控 Select（initial_selection == None）：严禁产生回弹误报。
                     let uncontrolled = SelectDesc::new(
                         unbound_math::Rect::new(0.0, 0.0, 200.0, 32.0),
                         vec!["Red".to_owned(), "Green".to_owned(), "Blue".to_owned()],
@@ -1243,7 +1195,6 @@ fn select_enabled_option_click_keeps_widget_consumed_false_and_detects_controlle
     let mut rt = AppRuntime::new(ReboundApp, Vec2::new(480.0, 360.0));
     let _ = rt.frame(0.016);
 
-    // 1. 正常受控写回：widget_consumed == false，宿主守卫放行并写回，rollback_count == 0。
     let ctrl_rect = rt
         .widget_rect(CONTROLLED_KEY)
         .expect("controlled select rect");
@@ -1263,7 +1214,6 @@ fn select_enabled_option_click_keeps_widget_consumed_false_and_detects_controlle
     assert_eq!(rt.state().controlled_idx, 1);
     assert_eq!(rt.select_controlled_rollback_count(), 0);
 
-    // 2. 受控未写回：下帧 rebuild 检测到 initial_selection(1) != committed_idx(2)，递增 rollback_count。
     rt.state_mut().allow_writeback = false;
     let _ = rt.pointer_down(ctrl_rect.center(), PointerButton::Left);
     let _ = rt.frame(0.016);
@@ -1284,7 +1234,6 @@ fn select_enabled_option_click_keeps_widget_consumed_false_and_detects_controlle
         "stale controlled initial_selection on rebuild must increment rollback_count"
     );
 
-    // 3. 非受控 Select（initial_selection == None）：切换选项不得误报回弹。
     let unctrl_rect = rt
         .widget_rect(UNCONTROLLED_KEY)
         .expect("uncontrolled select rect");
@@ -1374,7 +1323,6 @@ fn select_popup_click_robustness_cooldown_bypass_and_micro_jitter_drag_end() {
     rt.set_single_click_cooldown_ms(200);
     let _ = rt.frame(0.016);
 
-    // 1. 启用 200ms 单击冷却：点开触发器后 16ms 内立即点击选项 2，必须放行不误吞。
     let trigger_rect = rt.widget_rect(SELECT_KEY).expect("trigger rect");
     let _ = rt.pointer_down(trigger_rect.center(), PointerButton::Left);
     let _ = rt.pointer_up(trigger_rect.center(), PointerButton::Left);
@@ -1393,7 +1341,6 @@ fn select_popup_click_robustness_cooldown_bypass_and_micro_jitter_drag_end() {
     );
     assert_eq!(rt.select_controlled_rollback_count(), 0);
 
-    // 2. 同选项内微抖动 DragEnd 兜底提交（超过拖拽阈值但起止点仍在同一可用选项内）。
     let _ = rt.frame(0.300);
     let _ = rt.pointer_down(trigger_rect.center(), PointerButton::Left);
     let _ = rt.pointer_up(trigger_rect.center(), PointerButton::Left);
@@ -1414,7 +1361,6 @@ fn select_popup_click_robustness_cooldown_bypass_and_micro_jitter_drag_end() {
         "micro-jitter DragEnd starting and ending within same enabled option must commit"
     );
 
-    // 3. 按下选项 0 拖出到选项 2 抬起：跨选项拖拽不得提交。
     let _ = rt.frame(0.300);
     let _ = rt.pointer_down(trigger_rect.center(), PointerButton::Left);
     let _ = rt.pointer_up(trigger_rect.center(), PointerButton::Left);
@@ -1430,7 +1376,6 @@ fn select_popup_click_robustness_cooldown_bypass_and_micro_jitter_drag_end() {
     let _ = rt.frame(0.016);
     assert_eq!(*rt.state(), 1, "cross-option drag must not commit");
 
-    // 4. 在禁用选项内微抖动 DragEnd 也不得提交且不关窗。
     let opt3_key = unbound_app::select_option_key(SELECT_KEY, 3);
     let opt3_rect = rt.widget_rect(opt3_key).expect("disabled option 3 rect");
     let d_start = Vec2::new(opt3_rect.origin.x + 12.0, opt3_rect.center().y);
@@ -1504,7 +1449,6 @@ fn select_popup_slide_in_animation_does_not_offset_option_hit_region() {
     rt.set_motion_policy(unbound_anim::MotionPolicy::normal());
     let _ = rt.frame(0.016);
 
-    // 展开弹窗并在滑入动画早期帧（dt = 0.016）校验选项命中框无视觉位偏移。
     let trigger_rect = rt.widget_rect(SELECT_KEY).expect("trigger rect");
     let _ = rt.pointer_down(trigger_rect.center(), PointerButton::Left);
     let _ = rt.pointer_up(trigger_rect.center(), PointerButton::Left);
@@ -1613,7 +1557,6 @@ fn select_popup_renders_fluent2_selection_indicator_and_zero_text_shift() {
             .fold(f32::INFINITY, f32::min)
     };
 
-    // 1. 正常展开：选中项使用 NAV_SELECTED 底色与可见 3x16 主题色胶囊条；未选项恒定槽位但 opacity = 0.0。
     let mut rt = AppRuntime::new(
         IndicatorSelectApp {
             disabled_selected: false,
@@ -1660,7 +1603,6 @@ fn select_popup_renders_fluent2_selection_indicator_and_zero_text_shift() {
         "option label left edge must respect SELECT_TEXT_INSET"
     );
 
-    // 2. 纯鼠标悬停在未选选项上：仅铺设悬停浅底，绝不点亮主题色竖条。
     let _ = rt.pointer_move(opt1_rect.center());
     let _ = rt.frame(0.016);
     let (s1_hov, e1_hov) = rt.scene().node_spans[&opt1_key];
@@ -1678,7 +1620,6 @@ fn select_popup_renders_fluent2_selection_indicator_and_zero_text_shift() {
         "pure mouse hover must never light up accent indicator"
     );
 
-    // 3. 点击选中选项 1 后重新展开：选项 1 文本水平坐标零跳动，且指示条切换至选项 1。
     let _ = rt.pointer_down(opt1_rect.center(), PointerButton::Left);
     let _ = rt.pointer_up(opt1_rect.center(), PointerButton::Left);
     let _ = rt.frame(0.016);
@@ -1698,7 +1639,6 @@ fn select_popup_renders_fluent2_selection_indicator_and_zero_text_shift() {
         find_pill(opt1_sel_prims).expect("newly selected option must display indicator");
     assert!((pill1_sel.opacity() - 1.0).abs() < 0.02);
 
-    // 4. 禁用且已选中的选项：保留 NAV_SELECTED 底色与 0.30 降透明度指示条。
     let mut rt_disabled = AppRuntime::new(
         IndicatorSelectApp {
             disabled_selected: true,

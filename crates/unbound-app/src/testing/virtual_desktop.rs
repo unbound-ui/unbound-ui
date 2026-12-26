@@ -1,15 +1,3 @@
-//! L2/L3 多窗虚拟桌面测试宿主（`VirtualDesktopHarness`）、虚拟桌面合成图与手势取证包。
-//!
-//! 落地 ADR-0052 第 1、2、5 条架构裁决：
-//! 1. 包装真实 [`MultiWindowCoordinator`]、[`TestClock`]、[`GestureSessionManager`] 与
-//!    [`VirtualPlatformDnD`]，同时支持纯 CPU L2 无头模式与 `offscreen` L3 多窗离屏 Vulkan 模式；
-//! 2. 支持多块虚拟显示器工作区配置（不同分辨率、负坐标辅屏与 DPI 缩放）、真实多窗创建、
-//!    [`WindowLaunchToken`] 配对、[`WindowRole`] / [`GhostPurpose`] 路由与空副窗延迟回收；
-//! 3. 在 `offscreen` 特性下复用 `shared_offscreen_gpu()`，为每个活跃窗口按需创建独立离屏
-//!    Vulkan 表面（绝不创建 OS 窗口或交换链），支持单窗渲染与按真实 Z 序合成的全景虚拟桌面图；
-//! 4. 提供分阶段编号落盘的手势取证包（[`GestureEvidenceBundle`]），同时输出 `01_<label>.png`
-//!    与 `01_<label>.json`（含 [`DragDiagnosticsSnapshot`] 与 [`DesktopCompositeMetadata`]）。
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -43,11 +31,9 @@ use crate::{
 #[cfg(feature = "offscreen")]
 use super::offscreen::{OffscreenInitError, OffscreenSurface, RgbaImage, shared_offscreen_gpu};
 
-/// 默认虚拟桌面背景色（深中性灰，便于区分透明幽灵窗与不透明主/副窗）。
 #[cfg(feature = "offscreen")]
 const DESKTOP_BACKDROP_RGBA: [u8; 4] = [18, 18, 22, 255];
 
-/// 默认主显示器物理尺寸（1920x1080，底部预留 40px 任务栏）。
 fn default_primary_monitor() -> MonitorWorkArea {
     MonitorWorkArea {
         monitor_bounds: ScreenRect::new(0, 0, 1920, 1080),
@@ -57,21 +43,15 @@ fn default_primary_monitor() -> MonitorWorkArea {
     }
 }
 
-/// 虚拟显示器配置辅助构建器，用于快速构造多屏分辨率、负坐标与 DPI 缩放布局。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VirtualMonitor {
-    /// 显示器完整物理像素矩形。
     pub monitor_bounds: ScreenRect,
-    /// 扣除系统任务栏/停靠栏后的工作区物理像素矩形。
     pub work_area: ScreenRect,
-    /// 显示器 DPI 缩放因子（`1.0` 对应 96 DPI，`1.5` 对应 150%，`2.0` 对应 200%）。
     pub scale_factor: f64,
-    /// 是否为主显示器。
     pub is_primary: bool,
 }
 
 impl VirtualMonitor {
-    /// 创建无任务栏扣除的虚拟显示器配置（默认非主屏，DPI 1.0）。
     #[must_use]
     pub const fn new(x: i32, y: i32, width: u32, height: u32) -> Self {
         let bounds = ScreenRect::new(x, y, width, height);
@@ -83,14 +63,12 @@ impl VirtualMonitor {
         }
     }
 
-    /// 标记为主显示器。
     #[must_use]
     pub const fn primary(mut self) -> Self {
         self.is_primary = true;
         self
     }
 
-    /// 设置 DPI 缩放因子（非正或非有限值回退为 `1.0`）。
     #[must_use]
     pub fn with_scale_factor(mut self, scale_factor: f64) -> Self {
         self.scale_factor = if scale_factor.is_finite() && scale_factor > 0.0 {
@@ -101,14 +79,12 @@ impl VirtualMonitor {
         self
     }
 
-    /// 设置显式工作区物理矩形。
     #[must_use]
     pub const fn with_work_area(mut self, work_area: ScreenRect) -> Self {
         self.work_area = work_area;
         self
     }
 
-    /// 按底部任务栏高度自动扣除工作区高度。
     #[must_use]
     pub const fn with_bottom_taskbar(mut self, taskbar_height: u32) -> Self {
         let h = self.monitor_bounds.height.saturating_sub(taskbar_height);
@@ -121,7 +97,6 @@ impl VirtualMonitor {
         self
     }
 
-    /// 转换为平台层 [`MonitorWorkArea`]。
     #[must_use]
     pub const fn into_work_area(self) -> MonitorWorkArea {
         MonitorWorkArea {
@@ -139,121 +114,86 @@ impl From<VirtualMonitor> for MonitorWorkArea {
     }
 }
 
-/// 虚拟桌面合成图中单个窗口的布局与 Z 序元数据。
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopWindowCompositeEntry {
-    /// 窗口唯一标识。
     pub id: u64,
-    /// 窗口标题。
     pub title: String,
-    /// 窗口角色（`"standard"`, `"floatingIsland"`, `"ghost"`）。
     pub role: String,
-    /// 窗口用途（`"main"`, `"secondary"`, `"floatingIsland"`, `"tearOutPreview"`, `"dragProxy"`, `"custom"`）。
     pub purpose: String,
-    /// 窗口在虚拟屏幕物理坐标系中的外框 `[x, y, width, height]`。
     pub bounds: [i32; 4],
-    /// 窗口在全景合成画布中的像素区域 `[x, y, width, height]`。
     pub canvas_rect: [u32; 4],
-    /// 窗口当前是否可见。
     pub visible: bool,
-    /// 窗口在合成图中的 Z 序索引（从 `0` 开始，越大越靠前）。
     pub z_index: u32,
 }
 
-/// 虚拟桌面全景合成图的可序列化元数据。
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopCompositeMetadata {
-    /// 合成画布总像素宽度。
     pub canvas_width: u32,
-    /// 合成画布总像素高度。
     pub canvas_height: u32,
-    /// 画布左上角对应的虚拟屏幕物理原点 X。
     pub origin_x: i32,
-    /// 画布左上角对应的虚拟屏幕物理原点 Y。
     pub origin_y: i32,
-    /// 按真实合成 Z 序排列的全部窗口元数据（从底到顶）。
     pub windows: Vec<DesktopWindowCompositeEntry>,
 }
 
-/// 虚拟桌面全景 Z 序合成图（`offscreen` 特性下可用）。
 #[cfg(feature = "offscreen")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VirtualDesktopComposite {
-    /// 按虚拟屏幕坐标系与真实 Z 序合成的全景 RGBA8 图像。
     pub image: RgbaImage,
-    /// 画布尺寸与各窗口外框、角色、用途、可见性及 Z 序元数据。
     pub metadata: DesktopCompositeMetadata,
 }
 
-/// 手势取证包中单个阶段的 JSON 元数据（落盘为 `01_<label>.json`）。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GestureEvidenceStageMetadata {
-    /// 1 起始的阶段序号。
     pub index: usize,
-    /// 阶段标签。
     pub label: String,
-    /// 采样时的确定性时钟毫秒数。
     pub clock_ms: u64,
-    /// 关联的 PNG 截图文件名（L2 纯无头模式下为 `None`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub png_file: Option<String>,
-    /// 该阶段的完整只读拖拽诊断快照。
     pub snapshot: DragDiagnosticsSnapshot,
-    /// 该阶段的虚拟桌面窗口外框与 Z 序元数据。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub composite_metadata: Option<DesktopCompositeMetadata>,
 }
 
-/// 手势取证包中的单个采样阶段。
 #[derive(Clone, Debug, PartialEq)]
 pub struct GestureEvidenceStage {
-    /// 可序列化阶段元数据与诊断快照。
     pub metadata: GestureEvidenceStageMetadata,
-    /// L3 离屏渲染捕获的 RGBA8 图像（L2 模式或未启用离屏时为 `None`）。
     #[cfg(feature = "offscreen")]
     pub image: Option<RgbaImage>,
 }
 
-/// 分阶段手势取证包：按顺序记录编号步骤并支持一键落盘为 `01_<label>.png` + `01_<label>.json`。
 #[derive(Clone, Debug, Default)]
 pub struct GestureEvidenceBundle {
     stages: Vec<GestureEvidenceStage>,
 }
 
 impl GestureEvidenceBundle {
-    /// 创建空的手势取证包。
     #[must_use]
     pub const fn new() -> Self {
         Self { stages: Vec::new() }
     }
 
-    /// 返回当前已记录的全部阶段列表。
     #[must_use]
     pub fn stages(&self) -> &[GestureEvidenceStage] {
         &self.stages
     }
 
-    /// 返回已记录的阶段数量。
     #[must_use]
     pub fn len(&self) -> usize {
         self.stages.len()
     }
 
-    /// 当前取证包是否为空。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.stages.is_empty()
     }
 
-    /// 清空全部已记录的阶段。
     pub fn clear(&mut self) {
         self.stages.clear();
     }
 
-    /// 追加一个纯状态阶段（不含图像）。
     pub fn push_state_stage(
         &mut self,
         label: impl Into<String>,
@@ -279,7 +219,6 @@ impl GestureEvidenceBundle {
         self.stages.last().expect("stage just pushed")
     }
 
-    /// 追加一个带 RGBA8 图像的 L3 取证阶段。
     #[cfg(feature = "offscreen")]
     pub fn push_visual_stage(
         &mut self,
@@ -307,9 +246,6 @@ impl GestureEvidenceBundle {
         self.stages.last().expect("stage just pushed")
     }
 
-    /// 将全部取证阶段按编号顺序落盘到指定目录，返回写入的文件路径列表。
-    ///
-    /// 每个阶段写入 `{index:02}_{label}.json`；若携带离屏图像则同步写入 `{index:02}_{label}.png`。
     pub fn dump_to_dir(&self, dir: impl AsRef<Path>) -> Result<Vec<PathBuf>, String> {
         let dir = dir.as_ref();
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -334,7 +270,6 @@ impl GestureEvidenceBundle {
     }
 }
 
-/// 清理阶段标签中的非安全文件名字符。
 fn sanitize_stage_label(label: &str) -> String {
     let cleaned: String = label
         .trim()
@@ -354,7 +289,6 @@ fn sanitize_stage_label(label: &str) -> String {
     }
 }
 
-/// 按真实桌面合成 Z 序为窗口分级：`Standard` → `FloatingIsland` → `Ghost(Custom)` → `Ghost(DragProxy)`。
 const fn window_z_tier(role: WindowRole, purpose: Option<GhostPurpose>, focused: bool) -> u8 {
     match role {
         WindowRole::Standard => {
@@ -373,7 +307,6 @@ const fn window_z_tier(role: WindowRole, purpose: Option<GhostPurpose>, focused:
     }
 }
 
-/// 将窗口角色格式化为稳定英文字符串。
 const fn role_name(role: WindowRole) -> &'static str {
     match role {
         WindowRole::Standard => "standard",
@@ -382,7 +315,6 @@ const fn role_name(role: WindowRole) -> &'static str {
     }
 }
 
-/// 将窗口角色与幽灵用途格式化为稳定英文用途标识。
 const fn purpose_name(
     id: WindowId,
     primary_id: WindowId,
@@ -406,7 +338,6 @@ const fn purpose_name(
     }
 }
 
-/// 将运行时 [`Modifiers`] 转换为平台层 [`PlatformModifiers`]。
 const fn to_platform_modifiers(m: Modifiers) -> PlatformModifiers {
     PlatformModifiers {
         shift: m.shift,
@@ -416,7 +347,6 @@ const fn to_platform_modifiers(m: Modifiers) -> PlatformModifiers {
     }
 }
 
-/// 将平台层 [`PlatformModifiers`] 转换为快照 [`DragModifiersSnapshot`]。
 const fn from_platform_modifiers(m: PlatformModifiers) -> DragModifiersSnapshot {
     DragModifiersSnapshot {
         alt: m.alt,
@@ -426,7 +356,6 @@ const fn from_platform_modifiers(m: PlatformModifiers) -> DragModifiersSnapshot 
     }
 }
 
-/// 将工作区层停靠边缘格式化为稳定英文名称。
 const fn workspace_edge_name(edge: WorkspaceDockEdge, root: bool) -> &'static str {
     match (edge, root) {
         (WorkspaceDockEdge::Left, false) => "left",
@@ -440,7 +369,6 @@ const fn workspace_edge_name(edge: WorkspaceDockEdge, root: bool) -> &'static st
     }
 }
 
-/// 按源覆盖（Porter-Duff Source-Over）将单张窗口离屏图像合成到虚拟桌面全景画布。
 #[cfg(feature = "offscreen")]
 pub fn composite_rgba_layers(
     origin: (i32, i32),
@@ -510,7 +438,6 @@ pub fn composite_rgba_layers(
     }
 }
 
-/// 内部窗口排序条目（用于确定性 Z 序计算与合成）。
 struct OrderedWindowRecord {
     id: WindowId,
     title: String,
@@ -522,11 +449,6 @@ struct OrderedWindowRecord {
     z_order: u32,
 }
 
-/// L2/L3 多窗虚拟桌面测试宿主。
-///
-/// 包装真实 [`MultiWindowCoordinator`]、[`TestClock`]、[`GestureSessionManager`] 与
-/// [`VirtualPlatformDnD`]，在零 OS 窗口前提下完整驱动多屏多窗生命周期、有状态分阶段手势、
-/// 跨窗停靠与幽灵窗路由、跨权限拖放模拟、虚拟桌面 Z 序合成图与手势取证包。
 pub struct VirtualDesktopHarness<A: Application> {
     coordinator: MultiWindowCoordinator<A>,
     clock: TestClock,
@@ -549,7 +471,6 @@ pub struct VirtualDesktopHarness<A: Application> {
 }
 
 impl<A: Application> VirtualDesktopHarness<A> {
-    /// 创建纯 CPU L2 无头多窗虚拟桌面测试宿主（默认 1920x1080 单主屏、虚拟时钟、Medium IL）。
     #[must_use]
     pub fn new<F>(primary_config: WindowConfig, factory: F) -> Self
     where
@@ -562,7 +483,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         )
     }
 
-    /// 按显式主窗宿主能力创建纯 CPU L2 无头多窗虚拟桌面测试宿主。
     #[must_use]
     pub fn new_with_host<F>(
         primary_config: WindowConfig,
@@ -610,7 +530,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         }
     }
 
-    /// 快捷创建指定主窗尺寸的 L2 无头多窗虚拟桌面测试宿主。
     #[must_use]
     pub fn new_with_size<F>(width: u32, height: u32, factory: F) -> Self
     where
@@ -626,9 +545,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         Self::new(config, factory)
     }
 
-    /// 尝试创建启用 L3 多窗离屏 Vulkan 渲染模式的虚拟桌面测试宿主。
-    ///
-    /// 复用进程级 `shared_offscreen_gpu()`；环境中无可用 Vulkan 硬件或软光栅设备时返回 `Err` 供测试跳过。
     #[cfg(feature = "offscreen")]
     pub fn try_new_offscreen<F>(
         primary_config: WindowConfig,
@@ -644,7 +560,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         )
     }
 
-    /// 按显式主窗宿主能力尝试创建启用 L3 多窗离屏 Vulkan 渲染模式的虚拟桌面测试宿主。
     #[cfg(feature = "offscreen")]
     pub fn try_new_offscreen_with_host<F>(
         primary_config: WindowConfig,
@@ -660,7 +575,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         Ok(harness)
     }
 
-    /// 创建启用 L3 多窗离屏 Vulkan 渲染模式的虚拟桌面测试宿主；无可用设备时直接 panic。
     #[cfg(feature = "offscreen")]
     #[must_use]
     pub fn new_offscreen<F>(primary_config: WindowConfig, factory: F) -> Self
@@ -671,7 +585,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
             .unwrap_or_else(|err| panic!("VirtualDesktopHarness::new_offscreen failed: {err}"))
     }
 
-    /// 在已有宿主上按需开启 L3 多窗离屏 Vulkan 渲染模式。
     #[cfg(feature = "offscreen")]
     pub fn enable_offscreen(&mut self) -> Result<(), OffscreenInitError> {
         let _ = shared_offscreen_gpu()?;
@@ -679,14 +592,12 @@ impl<A: Application> VirtualDesktopHarness<A> {
         Ok(())
     }
 
-    /// 返回当前是否已启用 L3 多窗离屏 Vulkan 渲染模式。
     #[cfg(feature = "offscreen")]
     #[must_use]
     pub const fn is_offscreen_enabled(&self) -> bool {
         self.offscreen_enabled
     }
 
-    /// 配置多块虚拟显示器工作区（支持不同分辨率、负坐标辅屏与 DPI 缩放，链式构造）。
     #[must_use]
     pub fn with_monitors<I>(mut self, monitors: I) -> Self
     where
@@ -696,7 +607,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         self
     }
 
-    /// 运行期替换虚拟显示器工作区列表，并同步刷新协调器工作区与各窗口 DPI 缩放。
     pub fn set_monitors<I>(&mut self, monitors: I)
     where
         I: IntoIterator<Item = MonitorWorkArea>,
@@ -712,13 +622,11 @@ impl<A: Application> VirtualDesktopHarness<A> {
         self.sync_window_scales_from_monitors();
     }
 
-    /// 返回当前已配置的虚拟显示器工作区列表。
     #[must_use]
     pub fn monitors(&self) -> &[MonitorWorkArea] {
         &self.monitors
     }
 
-    /// 返回当前虚拟显示器列表对应的 [`unbound_platform::MonitorBounds`] 快照，可直接传入多屏拓扑求解器。
     #[must_use]
     pub fn monitor_bounds(&self) -> Vec<unbound_platform::MonitorBounds> {
         self.monitors
@@ -732,61 +640,51 @@ impl<A: Application> VirtualDesktopHarness<A> {
             .collect()
     }
 
-    /// 在无头模式下注入平台能力矩阵（用于测试 Win32 / X11 / Wayland 能力差异与降级路径）。
     pub fn set_capabilities(&mut self, caps: unbound_platform::FloatingWindowCapabilities) {
         self.coordinator.set_headless_capabilities(caps);
     }
 
-    /// 查询指定窗口当前的屏幕物理外框矩形。
     #[must_use]
     pub fn window_outer_rect(&self, id: WindowId) -> Option<ScreenRect> {
         self.coordinator.window_outer_rect(id)
     }
 
-    /// 查询指定窗口当前是否处于最大化状态。
     #[must_use]
     pub fn is_window_maximized(&self, id: WindowId) -> bool {
         self.coordinator.is_maximized(id)
     }
 
-    /// 查询指定窗口在非最大化普通状态下的物理外框矩形。
     #[must_use]
     pub fn window_normal_bounds(&self, id: WindowId) -> Option<ScreenRect> {
         self.coordinator.window_normal_bounds(id)
     }
 
-    /// 查询指定窗口当前生效的最小逻辑尺寸约束。
     #[must_use]
     pub fn window_min_size(&self, id: WindowId) -> Option<(u32, u32)> {
         self.coordinator.window_min_size(id)
     }
 
-    /// 查询指定窗口当前生效的最大逻辑尺寸约束（`None` 表示对应轴无限制）。
     #[must_use]
     pub fn window_max_size(&self, id: WindowId) -> Option<(Option<u32>, Option<u32>)> {
         self.coordinator.window_max_size(id)
     }
 
-    /// 配置手势会话租约超时时长（毫秒，链式构造）。
     #[must_use]
     pub fn with_gesture_lease_timeout_ms(mut self, timeout_ms: u64) -> Self {
         self.gestures.set_lease_timeout_ms(timeout_ms);
         self
     }
 
-    /// 返回主窗口 ID。
     #[must_use]
     pub const fn primary_window_id(&self) -> WindowId {
         self.primary_window_id
     }
 
-    /// 返回当前默认手势路由目标窗口 ID。
     #[must_use]
     pub const fn active_window_id(&self) -> WindowId {
         self.active_window_id
     }
 
-    /// 切换默认手势路由目标窗口（窗口不存在时返回 `false`）。
     pub fn set_active_window(&mut self, id: WindowId) -> bool {
         if self.coordinator.registry().get(id).is_none() {
             return false;
@@ -795,52 +693,43 @@ impl<A: Application> VirtualDesktopHarness<A> {
         true
     }
 
-    /// 只读借用内部 [`MultiWindowCoordinator`]。
     #[must_use]
     pub const fn coordinator(&self) -> &MultiWindowCoordinator<A> {
         &self.coordinator
     }
 
-    /// 可变借用内部 [`MultiWindowCoordinator`]。
     pub fn coordinator_mut(&mut self) -> &mut MultiWindowCoordinator<A> {
         &mut self.coordinator
     }
 
-    /// 只读借用确定性测试时钟 [`TestClock`]。
     #[must_use]
     pub const fn clock(&self) -> &TestClock {
         &self.clock
     }
 
-    /// 可变借用确定性测试时钟 [`TestClock`]。
     pub fn clock_mut(&mut self) -> &mut TestClock {
         &mut self.clock
     }
 
-    /// 只读借用有状态手势会话管理器 [`GestureSessionManager`]。
     #[must_use]
     pub const fn gesture_manager(&self) -> &GestureSessionManager {
         &self.gestures
     }
 
-    /// 可变借用有状态手势会话管理器 [`GestureSessionManager`]。
     pub fn gesture_manager_mut(&mut self) -> &mut GestureSessionManager {
         &mut self.gestures
     }
 
-    /// 访问绑定的虚拟平台拖拽注入器 [`VirtualPlatformDnD`]。
     #[must_use]
     pub const fn virtual_dnd(&self) -> &VirtualPlatformDnD {
         &self.virtual_dnd
     }
 
-    /// 只读借用指定窗口的 [`AppRuntime`]。
     #[must_use]
     pub fn runtime(&self, id: WindowId) -> Option<&AppRuntime<A>> {
         self.coordinator.registry().get(id).map(|ctx| &ctx.runtime)
     }
 
-    /// 可变借用指定窗口的 [`AppRuntime`]。
     pub fn runtime_mut(&mut self, id: WindowId) -> Option<&mut AppRuntime<A>> {
         self.coordinator
             .registry_mut()
@@ -848,20 +737,17 @@ impl<A: Application> VirtualDesktopHarness<A> {
             .map(|ctx| &mut ctx.runtime)
     }
 
-    /// 只读借用主窗口 [`AppRuntime`]。
     #[must_use]
     pub fn primary_runtime(&self) -> &AppRuntime<A> {
         self.runtime(self.primary_window_id)
             .expect("primary window must remain registered")
     }
 
-    /// 可变借用主窗口 [`AppRuntime`]。
     pub fn primary_runtime_mut(&mut self) -> &mut AppRuntime<A> {
         self.runtime_mut(self.primary_window_id)
             .expect("primary window must remain registered")
     }
 
-    /// 返回当前全部已注册窗口的 ID 列表（按注册顺序）。
     #[must_use]
     pub fn window_ids(&self) -> Vec<WindowId> {
         self.coordinator
@@ -871,12 +757,9 @@ impl<A: Application> VirtualDesktopHarness<A> {
             .collect()
     }
 
-    /// 返回当前全部已注册窗口的屏幕几何快照。
-    /// 按 Z 序探测屏幕坐标下最顶层的可见窗口，自动跳过指定被拖窗口（ADR-0054）。
     #[must_use]
     pub fn top_window_excluding(&self, skip: WindowId, screen_pos: (i32, i32)) -> Option<WindowId> {
         let mut geoms = self.window_geometries();
-        // 按活跃/后注册窗口优先（顶层在前）探测
         geoms.reverse();
         let pt = Vec2::new(screen_pos.0 as f32, screen_pos.1 as f32);
         for g in geoms {
@@ -890,7 +773,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         None
     }
 
-    /// 将浏览器式实时 Tab 拖拽动作直接落盘到虚拟桌面多窗宿主（实时建真窗 / 坐标跟踪 / 立即回收）。
     pub fn apply_live_tab_drag_action(
         &mut self,
         action: &unbound_workspace::LiveTabDragAction,
@@ -977,31 +859,26 @@ impl<A: Application> VirtualDesktopHarness<A> {
         self.coordinator.all_window_geometries()
     }
 
-    /// 查询指定窗口角色。
     #[must_use]
     pub fn window_role(&self, id: WindowId) -> Option<WindowRole> {
         self.coordinator.window_role(id)
     }
 
-    /// 查询指定幽灵窗用途标识。
     #[must_use]
     pub fn ghost_purpose(&self, id: WindowId) -> Option<GhostPurpose> {
         self.coordinator.ghost_purpose(id)
     }
 
-    /// 查询归属指定 [`GhostPurpose`] 的全部幽灵窗 ID。
     #[must_use]
     pub fn ghosts_by_purpose(&self, purpose: GhostPurpose) -> Vec<WindowId> {
         self.coordinator.ghosts_by_purpose(purpose)
     }
 
-    /// 返回当前活跃的跨屏拖拽代理幽灵窗状态（若有）。
     #[must_use]
     pub fn drag_proxy_ghost(&self) -> Option<&DragProxyGhostState> {
         self.coordinator.drag_proxy_ghost()
     }
 
-    /// 查询指定窗口绑定的宿主能力快照。
     #[must_use]
     pub fn window_host_capabilities(
         &self,
@@ -1010,7 +887,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         self.coordinator.window_host_capabilities(id)
     }
 
-    /// 查询指定窗口绑定的宿主预设档位。
     #[must_use]
     pub fn window_host_profile(
         &self,
@@ -1019,12 +895,10 @@ impl<A: Application> VirtualDesktopHarness<A> {
         self.coordinator.window_host_profile(id)
     }
 
-    /// 通过真实 [`WindowLaunchToken`] 配对流程打开一扇新窗口（支持标准副窗、幽灵窗与浮岛）。
     pub fn open_window(&mut self, config: WindowConfig) -> WindowId {
         self.open_window_with_token(config).0
     }
 
-    /// 按显式单窗 [`crate::host_capabilities::HostCapabilities`] 打开一扇新窗口（支持混合拓扑，如 BareSurface 主窗 + DesktopApp 调试窗）。
     pub fn open_window_with_host(
         &mut self,
         mut config: WindowConfig,
@@ -1053,7 +927,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         id
     }
 
-    /// 通过真实 [`WindowLaunchToken`] 配对流程打开新窗口，同时返回配对令牌。
     pub fn open_window_with_token(
         &mut self,
         mut config: WindowConfig,
@@ -1064,7 +937,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         config.launch_token = Some(token);
         self.coordinator.queue_window(config);
 
-        // 通过真实 take_pending_window_by_token -> register_headless_window_by_token 精确按令牌配对。
         let popped = self
             .coordinator
             .take_pending_window_by_token(token)
@@ -1080,7 +952,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         (id, token)
     }
 
-    /// 便捷创建指定 [`GhostPurpose`] 的幽灵窗（无激活、置顶、穿透、透明表面）。
     pub fn spawn_ghost_window(
         &mut self,
         purpose: GhostPurpose,
@@ -1106,7 +977,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         self.open_window(config)
     }
 
-    /// 便捷创建悬浮浮岛窗口（`WindowRole::FloatingIsland`）。
     pub fn spawn_floating_island(
         &mut self,
         title: impl Into<String>,
@@ -1131,7 +1001,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         self.open_window(config)
     }
 
-    /// 更新指定窗口在屏幕物理坐标系中的左上角原点并同步对应显示器 DPI 缩放。
     pub fn set_window_screen_origin(&mut self, id: WindowId, origin: (i32, i32)) -> bool {
         let ok = self.coordinator.set_window_screen_origin(id, origin);
         if ok {
@@ -1140,12 +1009,10 @@ impl<A: Application> VirtualDesktopHarness<A> {
         ok
     }
 
-    /// 显式设置指定窗口的操作系统 DPI 缩放比例。
     pub fn set_window_os_scale(&mut self, id: WindowId, os_scale: f32) -> bool {
         self.coordinator.set_window_os_scale(id, os_scale)
     }
 
-    /// 模拟指定窗口获取焦点（`no_activate` 浮窗会自动保持非激活）。
     pub fn focus_window(&mut self, id: WindowId) {
         self.coordinator.simulate_window_focus_event(id, true);
         if self.coordinator.focused_window_id() == Some(id) {
@@ -1153,7 +1020,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         }
     }
 
-    /// 预约帧尾回收空副窗（禁止用于回收主窗口）。
     pub fn schedule_empty_secondary_close(&mut self, id: WindowId) -> bool {
         if id == self.primary_window_id {
             return false;
@@ -1161,7 +1027,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         self.coordinator.schedule_deferred_window_close(id)
     }
 
-    /// 立即关闭指定窗口并回收其离屏渲染表面。
     pub fn close_window(&mut self, id: WindowId) -> bool {
         let closed = self.coordinator.close_window(id);
         if closed {
@@ -1170,9 +1035,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         closed
     }
 
-    /// 排空全部窗口命令、按 [`WindowLaunchToken`] 具象化待建窗口并执行帧尾延迟关窗回收。
-    ///
-    /// 返回本次新具象化创建的窗口 ID 列表。
     pub fn pump_pending_windows(&mut self) -> Vec<WindowId> {
         let existing_ids = self.window_ids();
         for id in existing_ids {
@@ -1202,7 +1064,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         spawned
     }
 
-    /// 推进所有已注册窗口一帧，并自动排空待建窗队列与帧尾空副窗回收。
     pub fn step_frame(&mut self, dt: f32) -> Vec<(WindowId, DirtyFlags, FrameReport)> {
         let ids = self.window_ids();
         let mut reports = Vec::with_capacity(ids.len());
@@ -1221,7 +1082,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         reports
     }
 
-    /// 以固定帧步长（`1.0 / 60.0` 秒）确定性推进 `ms` 毫秒并逐帧驱动全部窗口，绝不调用 `sleep`。
     pub fn advance_ms(&mut self, ms: u64) -> ClockAdvanceReport {
         let mut step_dts = Vec::new();
         let report = self.clock.advance_ms_with(ms, |dt| step_dts.push(dt));
@@ -1238,7 +1098,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         report
     }
 
-    /// 执行一条分阶段有状态手势动作，全链路穿透真实 [`AppRuntime`] 与多窗坐标映射。
     pub fn gesture(
         &mut self,
         action: StagedGestureAction,
@@ -1268,7 +1127,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         }
     }
 
-    /// 开启有状态手势会话（左键默认）。
     pub fn gesture_begin(
         &mut self,
         target: SemanticAnchorTarget,
@@ -1276,7 +1134,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         self.gesture_begin_with_button(target, GesturePointerButton::Left)
     }
 
-    /// 使用指定鼠标按键开启有状态手势会话。
     pub fn gesture_begin_with_button(
         &mut self,
         target: SemanticAnchorTarget,
@@ -1304,7 +1161,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         Ok(outcome)
     }
 
-    /// 在活跃手势会话中按分段步数平滑移动指针至目标（支持同窗锚点、跨窗锚点与窗外相对坐标）。
     pub fn gesture_move(
         &mut self,
         target: SemanticAnchorTarget,
@@ -1329,7 +1185,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         Ok(outcome)
     }
 
-    /// 在活跃手势会话中保持当前落点悬停并推进确定性时钟 `ms` 毫秒（同步推进其余窗口，绝不 `sleep`）。
     pub fn gesture_hover(&mut self, ms: u64) -> Result<GestureStepOutcome, GestureSessionError> {
         let session_window = self.current_gesture_window();
         let mut outcome = {
@@ -1365,7 +1220,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         Ok(outcome)
     }
 
-    /// 在活跃手势会话中切换键盘修饰键状态并同步至 [`VirtualPlatformDnD`]。
     pub fn gesture_modifier(
         &mut self,
         modifiers: Modifiers,
@@ -1387,7 +1241,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         Ok(outcome)
     }
 
-    /// 在活跃手势会话中派发按键事件。
     pub fn gesture_key(
         &mut self,
         key: &str,
@@ -1408,7 +1261,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         Ok(outcome)
     }
 
-    /// 在活跃手势会话中派发滚轮增量。
     pub fn gesture_wheel(
         &mut self,
         dx: f32,
@@ -1429,7 +1281,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         Ok(outcome)
     }
 
-    /// 严格只读采样当前多窗手势状态，绝不结束手势也不触发 `settle`。
     #[must_use]
     pub fn gesture_status(&self) -> GestureStepOutcome {
         let session_window = self.current_gesture_window();
@@ -1454,7 +1305,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         outcome
     }
 
-    /// 提交当前活跃手势并释放指针。
     pub fn gesture_commit(&mut self) -> Result<GestureStepOutcome, GestureSessionError> {
         let session_window = self.current_gesture_window();
         let mut outcome = {
@@ -1472,7 +1322,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         Ok(outcome)
     }
 
-    /// 显式取消当前活跃手势并执行安全回滚。
     pub fn gesture_cancel(&mut self) -> Result<GestureStepOutcome, GestureSessionError> {
         let session_window = self.current_gesture_window();
         let mut outcome = {
@@ -1491,7 +1340,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         Ok(outcome)
     }
 
-    /// 轮询活跃手势租约超时并在过期时自动回滚。
     pub fn poll_gesture_lease(&mut self) -> Option<GestureTermination> {
         let session_window = self.current_gesture_window();
         let term = {
@@ -1506,7 +1354,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         term
     }
 
-    /// 模拟真机物理鼠标按下事件以抢占取消活跃手势会话。
     pub fn preempt_gesture_by_physical_pointer_down(&mut self) -> Option<GestureTermination> {
         let session_window = self.current_gesture_window();
         let term = {
@@ -1522,7 +1369,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         term
     }
 
-    /// 模拟真机物理按键事件（`Esc` 时抢占取消活跃手势会话）。
     pub fn preempt_gesture_by_physical_key_down(
         &mut self,
         key: AppKey,
@@ -1541,22 +1387,18 @@ impl<A: Application> VirtualDesktopHarness<A> {
         term
     }
 
-    /// 同步设置诊断快照中的嵌套工作台面包屑路径。
     pub fn set_nesting_breadcrumb(&mut self, breadcrumb: Vec<String>) {
         self.nesting_breadcrumb = breadcrumb;
     }
 
-    /// 同步设置诊断快照中的停靠预测候选覆盖值。
     pub fn set_dock_candidate(&mut self, candidate: Option<DockCandidateSnapshot>) {
         self.dock_candidate_override = candidate;
     }
 
-    /// 同步设置诊断快照中的落点协商结果覆盖值。
     pub fn set_drop_negotiation(&mut self, negotiation: Option<DropNegotiationSnapshot>) {
         self.drop_negotiation_override = negotiation;
     }
 
-    /// 清除全部显式诊断覆盖字段。
     pub fn clear_diagnostic_overrides(&mut self) {
         self.nesting_breadcrumb.clear();
         self.dock_candidate_override = None;
@@ -1565,7 +1407,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         self.hud_position_override = None;
     }
 
-    /// 将实时停靠状态机（`LiveTabDragPhase`）的当前阶段同步到虚拟桌面诊断快照。
     pub fn sync_live_tab_drag_phase(&mut self, phase: Option<&LiveTabDragPhase>) {
         self.nesting_breadcrumb.clear();
         self.hud_text_override = None;
@@ -1636,7 +1477,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         };
     }
 
-    /// 采集完整多窗只读 [`DragDiagnosticsSnapshot`]，绝不结束活跃手势或抹掉瞬态预览。
     #[must_use]
     pub fn drag_snapshot(&self) -> DragDiagnosticsSnapshot {
         let ordered = self.ordered_windows();
@@ -1796,7 +1636,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         }
     }
 
-    /// 计算当前虚拟桌面合成图的画布边界与全部窗口 Z 序元数据（L2 与 L3 均可用）。
     #[must_use]
     pub fn desktop_composite_metadata(&self) -> DesktopCompositeMetadata {
         let ordered = self.ordered_windows();
@@ -1840,7 +1679,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         }
     }
 
-    /// 在 L3 离屏 Vulkan 模式下渲染指定单窗并返回 RGBA8 图像（按需创建窗口独立离屏表面）。
     #[cfg(feature = "offscreen")]
     pub fn render_window(&mut self, id: WindowId) -> Result<RgbaImage, String> {
         if !self.offscreen_enabled {
@@ -1888,7 +1726,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         surface.render_runtime(&mut ctx.runtime)
     }
 
-    /// 在 L3 离屏 Vulkan 模式下按虚拟屏幕坐标系与真实 Z 序合成全部可见窗口，返回全景图与元数据。
     #[cfg(feature = "offscreen")]
     pub fn render_desktop_composite(&mut self) -> Result<VirtualDesktopComposite, String> {
         let metadata = self.desktop_composite_metadata();
@@ -1921,9 +1758,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         Ok(VirtualDesktopComposite { image, metadata })
     }
 
-    /// 捕获当前交互阶段快照并追加到内部手势取证包。
-    ///
-    /// L2 无头模式下记录诊断快照与桌面元数据；L3 离屏模式启用时同步渲染虚拟桌面全景合成图。
     pub fn capture_stage(
         &mut self,
         label: impl Into<String>,
@@ -1950,7 +1784,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
             .push_state_stage(label, clock_ms, snapshot, composite_metadata))
     }
 
-    /// 在 L3 离屏模式下捕获指定单窗图像与当前诊断快照并追加到手势取证包。
     #[cfg(feature = "offscreen")]
     pub fn capture_window_stage(
         &mut self,
@@ -1967,18 +1800,15 @@ impl<A: Application> VirtualDesktopHarness<A> {
             .push_visual_stage(label, clock_ms, snapshot, composite_metadata, image))
     }
 
-    /// 只读借用内部手势取证包 [`GestureEvidenceBundle`]。
     #[must_use]
     pub const fn evidence_bundle(&self) -> &GestureEvidenceBundle {
         &self.evidence
     }
 
-    /// 可变借用内部手势取证包 [`GestureEvidenceBundle`]。
     pub fn evidence_bundle_mut(&mut self) -> &mut GestureEvidenceBundle {
         &mut self.evidence
     }
 
-    /// 将手势取证包按编号顺序落盘到指定目录（`01_<label>.png` + `01_<label>.json`）。
     pub fn dump_evidence_bundle(&self, dir: impl AsRef<Path>) -> Result<Vec<PathBuf>, String> {
         self.evidence.dump_to_dir(dir)
     }

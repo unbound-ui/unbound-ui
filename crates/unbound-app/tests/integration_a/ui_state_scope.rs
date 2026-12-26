@@ -1,5 +1,3 @@
-//! 通用四级 `UiStateScope`、持久化弹窗尺寸协议与共享缩放会话底座无头集成测试（ADR-0118 / #1588）。
-
 use std::collections::BTreeMap;
 
 use unbound_app::{
@@ -73,7 +71,6 @@ fn four_tier_ui_state_scope_isolates_lifecycles_and_export() {
         ResolvedResizeBounds::resolve(spec, default_size, default_size, Vec2::new(784.0, 584.0))
     };
 
-    // 分别在四级作用域写入期望尺寸（单边拖拽仅锁定目标轴，角点锁定双轴）
     rt.begin_popup_resize(
         POPUP_EPHEMERAL_KEY,
         &ephemeral_spec,
@@ -142,7 +139,6 @@ fn four_tier_ui_state_scope_isolates_lifecycles_and_export() {
     assert!(commit_persistent.marked_persistent_dirty);
     assert!(rt.is_persisted_popup_sizes_dirty());
 
-    // 导出快照仅允许包含 Persistent 层级，严禁泄露 Ephemeral / Scoped / Session
     let snapshot = rt.export_persisted_ui_state();
     assert_eq!(snapshot.schema_version, PERSISTED_UI_STATE_SCHEMA_VERSION);
     assert_eq!(snapshot.popup_sizes.len(), 1);
@@ -152,7 +148,6 @@ fn four_tier_ui_state_scope_isolates_lifecycles_and_export() {
         .expect("persistent popup size must be exported");
     assert_eq!(*saved, PersistedPopupSize::new(520.0, 440.0));
 
-    // 关闭（卸载）瞬态弹窗节点后，帧末自动回收 Ephemeral 尺寸；Session / Scoped / Persistent 保持存活
     rt.state_mut().mount_ephemeral = false;
     let _ = rt.resize(Vec2::new(800.0, 600.0));
     let _ = rt.frame(1.0 / 60.0);
@@ -169,7 +164,6 @@ fn four_tier_ui_state_scope_isolates_lifecycles_and_export() {
         Some(AxisDesiredSize::height_only(340.0))
     );
 
-    // 模拟冷重启：新运行时水合快照后仅恢复 Persistent，且水合本身不置脏标
     let mut rt2 = make_runtime();
     rt2.hydrate_persisted_ui_state(snapshot);
     assert!(!rt2.is_persisted_popup_sizes_dirty());
@@ -224,13 +218,11 @@ fn widget_state_store_release_scope_cascades_gc_for_scoped_popup_sizes() {
     assert_eq!(store.popup_sizes().scoped_entry_count(10), 2);
     assert_eq!(store.popup_sizes().scoped_entry_count(20), 1);
 
-    // 直接调用 WidgetStateStore::release_scope(10) 必须级联清理 scope 10 下全部条目
     let _ = store.release_scope(10);
     assert_eq!(store.popup_sizes().scoped_entry_count(10), 0);
     assert_eq!(store.popup_sizes().get(1, &scope_a_1), None);
     assert_eq!(store.popup_sizes().get(2, &scope_a_2), None);
 
-    // 其他作用域、Session 与 Persistent 条目必须丝毫不受影响
     assert_eq!(store.popup_sizes().scoped_entry_count(20), 1);
     assert_eq!(
         store.popup_sizes().get(3, &scope_b_1),
@@ -248,18 +240,15 @@ fn widget_state_store_release_scope_cascades_gc_for_scoped_popup_sizes() {
 
 #[test]
 fn snapshot_schema_v1_backward_compat_and_dirty_data_sanitization() {
-    // 旧版 schema_version = 1 快照缺少 popup_sizes 字段时必须兼容反序列化
     let legacy_json = r#"{"schema_version":1,"scroll_offsets":{}}"#;
     let decoded: PersistedUiStateSnapshot =
         serde_json::from_str(legacy_json).expect("legacy snapshot must deserialize");
     assert_eq!(decoded.schema_version, 1);
     assert!(decoded.popup_sizes.is_empty());
 
-    // 空 popup_sizes 序列化时自动跳过，保持向后兼容
     let re_encoded = serde_json::to_string(&decoded).expect("serialize empty snapshot");
     assert!(!re_encoded.contains("popup_sizes"));
 
-    // 注入脏数据（NaN / Inf / 0 / 负数）与合法数据混合水合
     let mut dirty_entries = BTreeMap::new();
     dirty_entries.insert(
         PersistKey::new("popup/bad/nan"),
@@ -302,7 +291,6 @@ fn snapshot_schema_v1_backward_compat_and_dirty_data_sanitization() {
         Some(&PersistedPopupSize::new(720.0, 540.0))
     );
 
-    // 期望尺寸 vs 有效尺寸分离：主窗临时缩小只钳制 effective_size，不污染 desired_size
     let spec = ResizableSpec::new(UiStateScope::persistent("popup/good/cheatsheet"))
         .with_min_size(Vec2::new(360.0, 220.0))
         .with_max_size_policy(PopupMaxSizePolicy::Fixed(Vec2::new(860.0, 900.0)));
@@ -320,7 +308,6 @@ fn snapshot_schema_v1_backward_compat_and_dirty_data_sanitization() {
     let effective_small_vp = small_vp_bounds.resolve_effective_size(desired);
     assert_eq!(effective_small_vp, Vec2::new(568.0, 368.0));
 
-    // 极端小视口（小于 min_size）下也安全收敛不 panic
     let effective_tiny_vp = clamp_popup_size_to_bounds(
         desired.to_both_vec2().expect("both axes"),
         Vec2::new(360.0, 220.0),
@@ -331,7 +318,6 @@ fn snapshot_schema_v1_backward_compat_and_dirty_data_sanitization() {
     .expect("effective size in tiny viewport");
     assert_eq!(effective_tiny_vp, Vec2::new(208.0, 148.0));
 
-    // 恢复大视口后，desired_size 仍原封不动为 720x540
     assert_eq!(
         rt.resolve_popup_desired_size(POPUP_PERSISTENT_KEY, &spec),
         Some(AxisDesiredSize::both(720.0, 540.0))
@@ -349,7 +335,6 @@ fn preview_commit_isolation_cursor_lock_native_popup_suppression_and_double_clic
     entry.prefer_native_popup = true;
     rt.open_overlay(entry);
     let _ = rt.frame(1.0 / 60.0);
-    // 消费首帧生成的原生弹出窗同步命令
     let _ = rt.drain_window_commands();
 
     let key = PersistKey::new("popup/viewer/hotkey-cheatsheet");
@@ -357,7 +342,6 @@ fn preview_commit_isolation_cursor_lock_native_popup_suppression_and_double_clic
         .with_min_size(Vec2::new(360.0, 220.0))
         .with_max_size_policy(PopupMaxSizePolicy::Fixed(Vec2::new(860.0, 900.0)));
 
-    // 预先写入一个旧的持久化尺寸
     let mut initial_snap = PersistedUiStateSnapshot::default();
     initial_snap
         .popup_sizes
@@ -365,7 +349,6 @@ fn preview_commit_isolation_cursor_lock_native_popup_suppression_and_double_clic
     rt.hydrate_persisted_ui_state(initial_snap);
     assert!(!rt.is_persisted_popup_sizes_dirty());
 
-    // 启动 TopLeft 拖拽缩放
     let bounds = ResolvedResizeBounds::resolve(
         &spec,
         Vec2::new(460.0, 320.0),
@@ -387,12 +370,10 @@ fn preview_commit_isolation_cursor_lock_native_popup_suppression_and_double_clic
     assert!(rt.is_popup_resizing_node(POPUP_PERSISTENT_KEY));
     assert!(rt.is_native_popup_sync_suppressed());
 
-    // 向左上拖拽（dx = -80, dy = -60）-> 宽 +80、高 +60 => 540 x 380
     let preview = rt
         .update_popup_resize_preview(Vec2::new(220.0, 180.0))
         .expect("preview updated");
     assert_eq!(preview, Vec2::new(540.0, 380.0));
-    // 拖拽期间 Preview 屏蔽外部覆盖，且不置持久化脏标
     assert_eq!(
         rt.resolve_popup_desired_size(POPUP_PERSISTENT_KEY, &spec),
         Some(AxisDesiredSize::both(540.0, 380.0))
@@ -403,11 +384,9 @@ fn preview_commit_isolation_cursor_lock_native_popup_suppression_and_double_clic
         Some(&PersistedPopupSize::new(460.0, 320.0))
     );
 
-    // 指针滑出热区到空白处仍必须保持 Resize 光标锁定不闪烁
     let _ = rt.pointer_move(Vec2::new(10.0, 10.0));
     assert_eq!(rt.cursor(), CursorKind::ResizeNorthWestSouthEast);
 
-    // 拖拽期间即使主窗尺寸变化，sync_native_popups 也必须被抑制（禁止发 SyncNativePopup）
     let _ = rt.resize(Vec2::new(760.0, 560.0));
     let _ = rt.frame(1.0 / 60.0);
     let cmds_during_drag = rt.drain_window_commands();
@@ -418,7 +397,6 @@ fn preview_commit_isolation_cursor_lock_native_popup_suppression_and_double_clic
         "native popup sync must be suppressed while popup resize drag is active"
     );
 
-    // 指针释放提交：一次性写入存储、置位脏标、解除光标锁定与原生窗抑制
     let commit = rt.commit_popup_resize().expect("commit must succeed");
     assert_eq!(commit.committed_size, AxisDesiredSize::both(540.0, 380.0));
     assert!(commit.marked_persistent_dirty);
@@ -433,7 +411,6 @@ fn preview_commit_isolation_cursor_lock_native_popup_suppression_and_double_clic
         Some(&PersistedPopupSize::new(540.0, 380.0))
     );
 
-    // 禁用 double_click_reset 时双击复位必须被忽略
     let no_reset_spec = spec.clone().with_double_click_reset(false);
     assert_eq!(
         rt.reset_popup_size(POPUP_PERSISTENT_KEY, &no_reset_spec),
@@ -441,7 +418,6 @@ fn preview_commit_isolation_cursor_lock_native_popup_suppression_and_double_clic
     );
     assert!(!rt.is_persisted_popup_sizes_dirty());
 
-    // 启用 double_click_reset 时双击复位清除记录并再次置位持久化脏标
     let reset = rt
         .reset_popup_size(POPUP_PERSISTENT_KEY, &spec)
         .expect("double click reset must succeed");
@@ -481,7 +457,6 @@ fn cancel_drag_discards_preview_without_polluting_store_or_dirty_flag() {
         Vec2::new(420.0, 300.0),
         bounds,
     );
-    // 对称缩放：右边右移 +50 => 宽 +100 => 520
     assert_eq!(
         session.drag_to_preview(Vec2::new(550.0, 300.0)),
         Some(Vec2::new(520.0, 300.0))
@@ -491,7 +466,6 @@ fn cancel_drag_discards_preview_without_polluting_store_or_dirty_flag() {
         Some(AxisDesiredSize::both(520.0, 300.0))
     );
 
-    // 取消拖拽：回退到原值 420x300 且脏标为 false
     assert!(session.cancel_drag().is_some());
     assert!(!session.is_dragging());
     assert!(!store.is_persistent_dirty());
@@ -503,7 +477,6 @@ fn cancel_drag_discards_preview_without_polluting_store_or_dirty_flag() {
 
 #[test]
 fn anchored_auto_edges_symmetric_math_and_inset_handle_rects() {
-    // TopEnd（右下角按钮上方锚定）仅启用 Left / Top / TopLeft 3 向
     let top_end_mask = ResizeEdges::AutoFromPlacement.resolve_mask_for_anchored(Placement::TopEnd);
     let top_end_handles = ResizeEdges::handles_from_mask(top_end_mask);
     assert_eq!(
@@ -511,7 +484,6 @@ fn anchored_auto_edges_symmetric_math_and_inset_handle_rects() {
         vec![ResizeHandle::TopLeft, ResizeHandle::Top, ResizeHandle::Left]
     );
 
-    // 反向增量：Left 向左拖 -60dp 宽 +60dp；Top 向上拖 -40dp 高 +40dp
     let resized_anchored = compute_resized_size(
         Vec2::new(440.0, 300.0),
         ResizeHandle::TopLeft,
@@ -522,7 +494,6 @@ fn anchored_auto_edges_symmetric_math_and_inset_handle_rects() {
     );
     assert_eq!(resized_anchored, Vec2::new(500.0, 340.0));
 
-    // 居中模态对称缩放：BottomRight 右下拖 (+30, +25) => 宽 +60、高 +50
     let resized_modal = compute_resized_size(
         Vec2::new(500.0, 400.0),
         ResizeHandle::BottomRight,
@@ -533,7 +504,6 @@ fn anchored_auto_edges_symmetric_math_and_inset_handle_rects() {
     );
     assert_eq!(resized_modal, Vec2::new(560.0, 450.0));
 
-    // 所有手柄热区必须严格内嵌在 popup_rect 内部（满足 Light-Dismiss 子树保护不变量）
     let popup_rect = Rect::new(100.0, 80.0, 440.0, 320.0);
     let all_mask = ResizeEdges::AutoFromPlacement.resolve_mask_for_centered_modal();
     let handle_rects = compute_handle_rects(
@@ -551,7 +521,6 @@ fn anchored_auto_edges_symmetric_math_and_inset_handle_rects() {
                 && rect.max().y <= popup_rect.max().y,
             "handle {handle:?} rect {rect:?} must stay strictly inside popup_rect {popup_rect:?}"
         );
-        // 子节点键派生与反解必须闭环
         let node_key = handle.handle_node_key(POPUP_PERSISTENT_KEY);
         assert_eq!(
             ResizeHandle::decode_handle_node_key(POPUP_PERSISTENT_KEY, node_key),
@@ -570,7 +539,6 @@ fn popup_max_size_policy_and_resolved_bounds_cover_content_fit_safe_area_and_zer
         }
     );
 
-    // 1. 短内容弹窗：ContentFit 上限 = content_fit + breathing_room（不超过安全区）
     let short_bounds = default_spec.resolve_bounds(
         Vec2::new(280.0, 180.0),
         Vec2::new(280.0, 180.0),
@@ -585,7 +553,6 @@ fn popup_max_size_policy_and_resolved_bounds_cover_content_fit_safe_area_and_zer
     );
     assert_eq!(short_bounds.min, default_spec.min_size);
 
-    // 2. 长列表内容高度超过安全区：自动退化为 safe_area_max
     let long_bounds = default_spec.resolve_bounds(
         Vec2::new(320.0, 1200.0),
         Vec2::new(320.0, 500.0),
@@ -593,7 +560,6 @@ fn popup_max_size_policy_and_resolved_bounds_cover_content_fit_safe_area_and_zer
     );
     assert_eq!(long_bounds.max, Vec2::new(384.0, 500.0));
 
-    // 3. SafeArea 与 Fixed 策略
     let safe_spec = ResizableSpec::new(UiStateScope::Ephemeral)
         .with_max_size_policy(PopupMaxSizePolicy::SafeArea);
     assert_eq!(
@@ -620,7 +586,6 @@ fn popup_max_size_policy_and_resolved_bounds_cover_content_fit_safe_area_and_zer
         Vec2::new(600.0, 540.0)
     );
 
-    // 4. 避让压缩导致 default_rendered_size < spec.min_size：begin_drag 零跳变，放大后可拖回原默认尺寸
     let compressed_spec = ResizableSpec::new(UiStateScope::session("avoidance-compressed"))
         .with_min_size(Vec2::new(240.0, 180.0))
         .with_breathing_room(Vec2::new(64.0, 48.0));
@@ -646,19 +611,16 @@ fn popup_max_size_policy_and_resolved_bounds_cover_content_fit_safe_area_and_zer
     );
     assert_eq!(session.preview_size_for(901), Some(compressed_default));
 
-    // 向外拖超上限：实时钳制到 max (224, 188)，绝不写入畸大值
     let clamped_out = session
         .drag_to_preview(Vec2::new(600.0, 600.0))
         .expect("preview clamped");
     assert_eq!(clamped_out, Vec2::new(224.0, 188.0));
 
-    // 反向拉回原点：可丝滑拖回原默认避让尺寸 (160, 140)
     let back_to_default = session
         .drag_to_preview(Vec2::new(160.0, 140.0))
         .expect("drag back to default");
     assert_eq!(back_to_default, compressed_default);
 
-    // 再次拉大至上限并提交：committed_size 严格等于 max，无回拖死区
     let _ = session.drag_to_preview(Vec2::new(500.0, 500.0));
     let commit = session.commit_drag(&mut store).expect("commit clamped");
     assert_eq!(commit.committed_size, AxisDesiredSize::both(224.0, 188.0));
@@ -677,7 +639,6 @@ fn per_axis_drag_merge_and_persisted_popup_size_json_compat() {
         Vec2::new(800.0, 600.0),
     );
 
-    // 1. 仅拖拽右边调宽：height 保持 None
     let _ = session.begin_drag(
         501,
         &spec,
@@ -698,7 +659,6 @@ fn per_axis_drag_merge_and_persisted_popup_size_json_compat() {
         AxisDesiredSize::width_only(420.0)
     );
 
-    // 单轴 JSON 序列化仅输出 width，省略 height，且可无损往返
     let single_axis_json =
         serde_json::to_string(&PersistedPopupSize::width_only(420.0)).expect("serialize");
     assert!(single_axis_json.contains("width"));
@@ -708,7 +668,6 @@ fn per_axis_drag_merge_and_persisted_popup_size_json_compat() {
     assert_eq!(decoded_single, PersistedPopupSize::width_only(420.0));
     assert!(decoded_single.is_valid());
 
-    // 2. 接着仅拖拽下边调高：保留 width = 420，同时写入 height = 310
     let _ = session.begin_drag(
         501,
         &spec,
@@ -725,14 +684,12 @@ fn per_axis_drag_merge_and_persisted_popup_size_json_compat() {
         AxisDesiredSize::both(420.0, 310.0)
     );
 
-    // 3. 双击复位：一键清空双轴
     let reset = session
         .double_click_reset(501, &spec, &mut store)
         .expect("reset both axes");
     assert!(reset.removed_existing);
     assert_eq!(session.resolve_desired_size(501, &spec, &store), None);
 
-    // 4. Schema v1 旧版双轴 JSON 快照与空对象清洗验证
     let legacy_v1 = r#"{"schema_version":1,"scroll_offsets":{},"popup_sizes":{"popup/legacy":{"width":400.0,"height":300.0},"popup/empty":{}}}"#;
     let decoded_snap: PersistedUiStateSnapshot =
         serde_json::from_str(legacy_v1).expect("legacy v1 popup_sizes must deserialize");

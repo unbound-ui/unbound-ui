@@ -1,8 +1,3 @@
-//! 选项卡式命令栏（`TabbedCommandBar`）。
-//!
-//! 对齐 Windows Community Toolkit 8.2 `TabbedCommandBar`：
-//! 顶部呈现可切换页签栏与选中指示条，底部呈现当前页签对应的命令按钮行，
-//! 并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -15,30 +10,20 @@ use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框与内部按钮圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const CONTROL_RADIUS: f32 = 4.0;
-/// 分隔线直角圆角半径（`0.0`）。
 const SHARP_RADIUS: f32 = 0.0;
-/// 顶部页签栏高度（逻辑像素）。
 const TAB_STRIP_HEIGHT: f32 = 28.0;
-/// 页签与命令按钮水平内边距（逻辑像素）。
 const INNER_PADDING: f32 = 6.0;
-/// 按钮间距（逻辑像素）。
 const ITEM_GAP: f32 = 6.0;
-/// 页签与命令字号（逻辑像素）。
 const ITEM_FONT_SIZE: f32 = 12.0;
 
-/// 选项卡式命令栏中的单个页签定义。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TabbedCommandBarTab {
-    /// 页签标题文本。
     pub header: String,
-    /// 该页签下展示的命令按钮标签列表。
     pub commands: Vec<String>,
 }
 
 impl TabbedCommandBarTab {
-    /// 创建一个命令栏页签。
     #[must_use]
     pub fn new(header: impl Into<String>, commands: Vec<String>) -> Self {
         Self {
@@ -48,23 +33,16 @@ impl TabbedCommandBarTab {
     }
 }
 
-/// 选项卡式命令栏的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TabbedCommandBarDesc {
-    /// 命令栏外框矩形。
     pub rect: Rect,
-    /// 页签列表。
     pub tabs: Vec<TabbedCommandBarTab>,
-    /// 当前选中页签索引（0-based）。
     pub selected_index: usize,
-    /// 无障碍名称。
     pub label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl TabbedCommandBarDesc {
-    /// 创建指定外框与页签列表的选项卡式命令栏描述符。
     #[must_use]
     pub fn new(rect: Rect, tabs: Vec<TabbedCommandBarTab>) -> Self {
         Self {
@@ -76,21 +54,18 @@ impl TabbedCommandBarDesc {
         }
     }
 
-    /// 设置当前选中页签索引。
     #[must_use]
     pub const fn with_selected_index(mut self, selected_index: usize) -> Self {
         self.selected_index = selected_index;
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 返回当前生效页签索引（越界时自动钳制）。
     #[must_use]
     pub fn active_tab_index(&self) -> usize {
         if self.tabs.is_empty() {
@@ -100,7 +75,6 @@ impl TabbedCommandBarDesc {
         }
     }
 
-    /// 与 WinUI 3 WCT `TabbedCommandBar` 对齐的默认样例描述符。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(
@@ -114,12 +88,10 @@ impl TabbedCommandBarDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射选项卡式命令栏图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_tabbed_command_bar(
     node: u64,
@@ -129,7 +101,6 @@ pub fn emit_tabbed_command_bar(
     emit_tabbed_command_bar_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射选项卡式命令栏图元，并通过外部字形塑形回调绘制页签标题与命令按钮文本。
 #[must_use]
 pub fn emit_tabbed_command_bar_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -209,7 +180,6 @@ pub fn emit_tabbed_command_bar_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Glyp
     let layer_z = base_z.saturating_add(1);
     let text_z = base_z.saturating_add(2);
 
-    // 顶部页签行与底部分隔线。
     primitives.push(surface(
         Rect::new(
             desc.rect.origin.x + 1.0,
@@ -271,7 +241,6 @@ pub fn emit_tabbed_command_bar_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Glyp
         emit_glyphs(&quads, tab_text_color, text_z, &mut primitives, &mut payloads);
     }
 
-    // 底部命令按钮行。
     let body_y = desc.rect.origin.y + strip_h + INNER_PADDING;
     let btn_h = (desc.rect.origin.y + desc.rect.height() - INNER_PADDING - body_y).max(0.0);
     let btn_w = 72.0_f32;

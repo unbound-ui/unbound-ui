@@ -1,8 +1,3 @@
-//! HyperlinkButton：无边框、透明底的强调色文字链接按钮。
-//!
-//! 与普通按钮的区别只在配色：WinUI `HyperlinkButton` 不使用控件表面
-//! `ControlFillColorDefault`，文字直接取强调色，悬停与按下仅叠加一层浅底。
-//! 因此本控件没有 `ButtonVariant`，描述符与发射器都保持独立。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -16,29 +11,20 @@ use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, Wid
 use crate::primitive::{glyphs as emit_glyphs, surface};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 链接按钮的标准控件高度。对齐 WinUI `HyperlinkButton` 的 32px。
 pub const HYPERLINK_BUTTON_HEIGHT: f32 = 32.0;
 
-/// 链接按钮的圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
 pub const HYPERLINK_RADIUS: f32 = 4.0;
 
-/// 链接按钮描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct HyperlinkButtonDesc {
-    /// 控件矩形。
     pub rect: Rect,
-    /// 无障碍标签与显示文本。
     pub label: String,
-    /// 目标链接地址（WinUI `NavigateUri`）。
     pub uri: Option<String>,
-    /// 禁用交互。
     pub disabled: bool,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl HyperlinkButtonDesc {
-    /// 使用默认度量创建链接按钮。
     #[must_use]
     pub fn new(rect: Rect, label: impl Into<String>) -> Self {
         Self {
@@ -50,27 +36,23 @@ impl HyperlinkButtonDesc {
         }
     }
 
-    /// 使用标准高度便捷构造。
     #[must_use]
     pub fn label(label: impl Into<String>) -> Self {
         Self::new(Rect::new(0.0, 0.0, 120.0, HYPERLINK_BUTTON_HEIGHT), label)
     }
 
-    /// 设置目标链接地址。
     #[must_use]
     pub fn with_uri(mut self, uri: impl Into<String>) -> Self {
         self.uri = Some(uri.into());
         self
     }
 
-    /// 设置为禁用状态。
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 设置绘制图层顺序键。
     #[must_use]
     pub fn with_z(mut self, z: u16) -> Self {
         self.z = z;
@@ -78,9 +60,6 @@ impl HyperlinkButtonDesc {
     }
 }
 
-/// 将键盘激活（Enter / Space）折叠进视觉状态。
-///
-/// 与普通按钮一致，当控件聚焦且按住 Enter 或 Space 时，视觉表现等同于指针按下态。
 #[must_use]
 pub fn keyboard_activation(state: ControlState, space_or_enter_down: bool) -> ControlState {
     if space_or_enter_down && state.focused && !state.disabled {
@@ -93,9 +72,6 @@ pub fn keyboard_activation(state: ControlState, space_or_enter_down: bool) -> Co
     }
 }
 
-/// 输出链接按钮的图元、命中区域与语义节点。
-///
-/// 无边框，底色只在悬停/按下时出现；图元数量与状态无关。
 #[must_use]
 pub fn emit_hyperlink_button(
     node: u64,
@@ -107,8 +83,6 @@ pub fn emit_hyperlink_button(
     let z = desc.z;
     let disabled = control.disabled || desc.disabled;
 
-    // HyperlinkButtonBackground：静息透明，悬停 `SubtleFillColorSecondary`（HOVER），
-    // 按下 `SubtleFillColorTertiary`（PRESSED），禁用透明。
     let fill = if disabled {
         Token::NONE
     } else {
@@ -118,7 +92,6 @@ pub fn emit_hyperlink_button(
             PointerPhase::Idle => Token::NONE,
         }
     };
-    // HyperlinkButtonForeground：强调色文字，禁用取 `TextFillColorDisabled`。
     let ink = if disabled {
         Token::TEXT_DISABLED
     } else {
@@ -131,7 +104,6 @@ pub fn emit_hyperlink_button(
     let mut primitives = Vec::with_capacity(3 + glyphs.len());
     let mut payloads = Vec::with_capacity(glyphs.len());
 
-    // 槽位始终写入，仅令牌随状态变化，确保图元数量恒定。
     primitives.push(surface(rect, HYPERLINK_RADIUS, fill, z));
     emit_glyphs(glyphs, ink, z + 1, &mut primitives, &mut payloads);
     let focus_visual = (control.focus_visible && !disabled)
@@ -190,7 +162,6 @@ impl UiWidget for HyperlinkButtonDesc {
         event: &WidgetInputEvent,
         _ctx: &WidgetReduceCtx,
     ) -> WidgetReduceOutcome {
-        // 键盘激活统一交由 `ActivationPolicy::Link`（仅 `Enter` 激活、放行 `Space`），避免双触发。
         WidgetReduceOutcome::from_consumed(matches!(event, WidgetInputEvent::PointerDown { .. }))
     }
 

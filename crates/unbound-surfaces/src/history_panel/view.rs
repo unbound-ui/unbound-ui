@@ -1,12 +1,3 @@
-//! 历史面板声明式双形态只读视图渲染器（载体无关、零磁盘 I/O）。
-//!
-//! 严格遵循以下架构契约：
-//! - **双形态渲染**：[`HistoryPanelMode::Embedded`] 不渲染浮窗外壳与关闭按钮；
-//!   [`HistoryPanelMode::Floating`] 渲染悬浮模式标识与关闭操作，并配合安全区钳制偏移；
-//! - **显式滚动持久化**：主滚动容器显式消费 `view_state.scroll_persistence`；
-//! - **7 语种编译期词典**：全部可见文案与无障碍标签均来自 [`SurfaceStrings`]；
-//! - **零业务语义耦合**：仅消费域名无关的 [`HistoryTreeSnapshot`]。
-
 use unbound_app::prelude::{
     ControlState, Dim, RawNodeDesc, Rect, TextCtx, UiWidget, Vec2, WidgetInputEvent, WidgetOutput,
     WidgetReduceCtx, WidgetReduceOutcome,
@@ -28,7 +19,6 @@ use super::event::{
 use super::model::{HistoryBadgeTone, HistoryFlatRow, HistoryTreeSnapshot};
 use super::state::{HistoryPanelMode, HistoryPanelViewState};
 
-/// 历史面板按钮包装器：透传真实 `ControlState::disabled` 态并拦截禁用交互（BG-HP-02）。
 #[derive(Clone, Debug)]
 struct DisabledAwareButton {
     inner: ButtonDesc,
@@ -88,12 +78,9 @@ impl UiWidget for DisabledAwareButton {
     }
 }
 
-/// 历史面板声明式渲染配置。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct HistoryPanelViewConfig {
-    /// 当前界面语言（驱动 7 语种静态词典）。
     pub locale: Locale,
-    /// 可选覆盖单次渲染的可见行数上限（`None` 时按视口高度与 `virtual_config` 计算）。
     pub max_visible_rows: Option<usize>,
 }
 
@@ -107,7 +94,6 @@ impl Default for HistoryPanelViewConfig {
 }
 
 impl HistoryPanelViewConfig {
-    /// 使用指定语言创建默认渲染配置。
     #[must_use]
     pub const fn new(locale: Locale) -> Self {
         Self {
@@ -116,7 +102,6 @@ impl HistoryPanelViewConfig {
         }
     }
 
-    /// 限制单次渲染的可见行数上限（供嵌入紧凑槽位或测试使用）。
     #[must_use]
     pub const fn with_max_visible_rows(mut self, max_visible_rows: usize) -> Self {
         self.max_visible_rows = Some(max_visible_rows);
@@ -124,7 +109,6 @@ impl HistoryPanelViewConfig {
     }
 }
 
-/// 将历史徽标语义色系映射至 `unbound-widgets` 的 [`BadgeVariant`]。
 #[must_use]
 const fn map_badge_variant(tone: HistoryBadgeTone) -> BadgeVariant {
     match tone {
@@ -144,7 +128,6 @@ fn push_toolbar_btn(view: &mut ViewBuilder<'_>, key: u64, desc: ButtonDesc, disa
     }
 }
 
-/// 工具栏渲染状态快照。
 struct ToolbarRenderCtx {
     has_groups: bool,
     can_undo: bool,
@@ -156,7 +139,6 @@ struct ToolbarRenderCtx {
     mode: HistoryPanelMode,
 }
 
-/// 渲染工具栏（撤销、重做、展开/折叠全部、定位当前、形态切换、清空历史）。
 fn render_toolbar(
     view: &mut ViewBuilder<'_>,
     key: u64,
@@ -202,7 +184,6 @@ fn render_toolbar(
                 ctx.all_collapsed,
             );
         }
-        // BG-HP-07：一键定位当前激活节点。
         push_toolbar_btn(
             row,
             HISTORY_LOCATE_CURRENT_KEY,
@@ -213,7 +194,6 @@ fn render_toolbar(
             !ctx.has_active,
         );
         row.spacer(mix_key(key, 0x11));
-        // BG-HP-04：嵌入 / 悬浮形态切换按钮（ui-gap #1 降级为静态控制，无自绘拖拽原语）。
         let mode_label = match ctx.mode {
             HistoryPanelMode::Embedded => strings.history_panel_action_switch_floating,
             HistoryPanelMode::Floating => strings.history_panel_action_switch_embedded,
@@ -227,7 +207,6 @@ fn render_toolbar(
                 .with_size(ButtonSize::Sm),
             false,
         );
-        // BG-HP-02 / BG-HP-03：空态禁用清空按钮。
         push_toolbar_btn(
             row,
             HISTORY_CLEAR_KEY,
@@ -240,7 +219,6 @@ fn render_toolbar(
     });
 }
 
-/// 构造供悬浮历史面板复用的 [`FloatingPanelFrameDesc`] 描述符（统一标题、徽章与关闭语义）。
 #[must_use]
 pub fn history_panel_floating_frame_desc(
     locale: Locale,
@@ -252,7 +230,6 @@ pub fn history_panel_floating_frame_desc(
         .with_drag_handle_label(strings.history_panel_title)
 }
 
-/// 渲染悬浮形态专属头部（基于 [`unbound_widgets::FloatingPanelFrameDesc`] 统一标题、模式徽章与独立关闭按钮；嵌入形态不调用）。
 fn render_floating_chrome_header(
     view: &mut ViewBuilder<'_>,
     key: u64,
@@ -278,7 +255,6 @@ fn render_floating_chrome_header(
     });
 }
 
-/// 渲染单条历史扁平行（含 depth 缩进、detail 副文本与稳定 HistoryNodeId 动作键）。
 fn render_history_row(
     view: &mut ViewBuilder<'_>,
     base_key: u64,
@@ -306,8 +282,6 @@ fn render_history_row(
                         strings.history_panel_action_expand_group,
                     )
                 };
-                // BG-HP-01 (S0)：修复分组展开/折叠语义标签，使用专用 expand/collapse 词条。
-                // BG-HP-06：使用稳定 HistoryNodeId 哈希键而非 row_idx。
                 row.button(
                     HistoryPanelActionDecoder::toggle_group_node_key(&item.node_id),
                     ButtonDesc::icon_btn(toggle_label)
@@ -322,13 +296,11 @@ fn render_history_row(
             if item.is_branch {
                 btn = btn.with_shell_icon(FluentIcon::GitBranch);
             }
-            // BG-HP-06：使用稳定 HistoryNodeId 哈希键而非 row_idx。
             row.button(
                 HistoryPanelActionDecoder::jump_to_node_key(&item.node_id),
                 btn,
             );
 
-            // BG-HP-05：渲染节点 detail 次要说明文本。
             if let Some(detail) = &item.detail {
                 if !detail.trim().is_empty() {
                     row.text_muted(mix_key(row_key, 0x04), detail.as_str(), 11.0);
@@ -357,7 +329,6 @@ fn render_history_row(
     });
 }
 
-/// 渲染虚拟滚动固定高度占位节点（用于维持总滚动高度与行偏移）。
 fn render_virtual_spacer(view: &mut ViewBuilder<'_>, key: u64, height_px: f32) {
     if height_px > 0.0 && height_px.is_finite() {
         let mut desc = RawNodeDesc::container();
@@ -367,7 +338,6 @@ fn render_virtual_spacer(view: &mut ViewBuilder<'_>, key: u64, height_px: f32) {
     }
 }
 
-/// 渲染载体无关的只读历史记录面板视图，并自动同步 `dataset_epoch`（防止 Ghost 过渡）。
 pub fn render_history_panel_view_synced(
     view: &mut ViewBuilder<'_>,
     key: u64,
@@ -379,13 +349,6 @@ pub fn render_history_panel_view_synced(
     render_history_panel_view(view, key, config, snapshot, view_state);
 }
 
-/// 渲染载体无关的只读历史记录面板视图。
-///
-/// - `HistoryPanelMode::Embedded`：直接挂载工具栏与虚拟滚动内容区，无浮窗外壳；
-/// - `HistoryPanelMode::Floating`：追加悬浮头部与关闭操作；
-/// - 主滚动容器显式声明 `view_state.scroll_persistence()`（ADR-0062）；
-/// - 调用方若持有 `&mut HistoryPanelViewState`，优先使用 [`render_history_panel_view_synced`]
-///   或在每帧渲染前调用 `view_state.sync_dataset_epoch(snapshot.dataset_epoch)`。
 pub fn render_history_panel_view(
     view: &mut ViewBuilder<'_>,
     key: u64,

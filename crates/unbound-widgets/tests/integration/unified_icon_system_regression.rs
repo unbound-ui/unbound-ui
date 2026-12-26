@@ -1,12 +1,3 @@
-//! 统一图标渲染管线（ADR-0078）端到端回归测试套件。
-//!
-//! 覆盖以下五项核心不变量与回归防线：
-//! 1. `AddressBar` 刷新图标与导航按钮光学尺寸一致性（杜绝 32px 放大回归）；
-//! 2. 多 DPI 缩放比（`1.0 / 1.25 / 1.5 / 1.75 / 2.0`）下物理像素原点与尺寸 1:1 对齐；
-//! 3. 主题前景色与强调色切换零重光栅化（`rasterizations` 恒定且 `cache_hits` 递增）；
-//! 4. 6 大 WinUI 3 图标控件（`PathIcon`、`BitmapIcon`、`ImageIcon`、`AnimatedIcon`、`SymbolIcon`、`FontIcon`）真实数据源渲染与降级路径；
-//! 5. 浮层（`OverlaySurface::icons`）经 `IconEmitContext::resolve_overlay` 解析后的裁剪索引与 Z 序传播。
-
 use std::sync::Arc;
 
 use unbound_gpu::data::{GpuClipNode, GpuPayload, GpuPrimitiveInstance, PrimType};
@@ -68,7 +59,6 @@ fn sample_shaper_quad(origin: Vec2, font_size: f32) -> GlyphQuad {
 
 #[test]
 fn address_bar_nav_and_refresh_icons_keep_consistent_16px_optical_size_across_dpis() {
-    // 构造大按钮容器（高度 40px -> 导航按钮框约 32x32），验证 4 枚图标严格锁定 16px 光学尺寸。
     let mut desc = AddressBarDesc::new(
         Rect::new(0.0, 0.0, 560.0, 40.0),
         vec!["Users".to_owned(), "Projects".to_owned()],
@@ -104,7 +94,6 @@ fn address_bar_nav_and_refresh_icons_keep_consistent_16px_optical_size_across_dp
         ),
     ];
 
-    // 确认导航按钮外框确实明显大于 16px（否则无法暴露“图标撑满容器”回归）。
     for (name, slot_rect, _) in nav_slots {
         assert!(
             slot_rect.width() >= 28.0 && slot_rect.height() >= 28.0,
@@ -132,7 +121,6 @@ fn address_bar_nav_and_refresh_icons_keep_consistent_16px_optical_size_across_dp
         );
     }
 
-    // 在 1.0 / 1.25 / 1.5 / 2.0 DPI 下解析到真实 IconAtlas，验证 4 枚 Glyph 宽高严格一致且约等于 16px。
     let r8_layers = ICON_R8_BASE_LAYER..(ICON_R8_BASE_LAYER + ICON_R8_MAX_PAGES);
     for scale in [1.0_f32, 1.25, 1.5, 2.0] {
         let mut atlas = IconAtlas::new();
@@ -217,7 +205,6 @@ fn static_icon_origin_and_size_align_to_physical_pixels_across_dpis() {
         let prim = &prims[0];
         assert_eq!(prim.prim_type(), PrimType::Glyph);
 
-        // 原点在物理像素网格上严格对齐（避免 125%/150%/175% DPI 下的亚像素重采样模糊）。
         let px_x = prim.local_pos[0] * scale;
         let px_y = prim.local_pos[1] * scale;
         assert!(
@@ -231,7 +218,6 @@ fn static_icon_origin_and_size_align_to_physical_pixels_across_dpis() {
             prim.local_pos[1]
         );
 
-        // 逻辑宽高必须严格等于 `phys / scale`。
         let phys = physical_icon_size(16.0, scale);
         let expected_logical = phys as f32 / scale;
         assert!(
@@ -311,7 +297,6 @@ fn theme_and_accent_color_switches_trigger_zero_rerasterization() {
             );
         }
 
-        // 验证 GPU 图元携带新主题色与强调色，但光栅化计数严格不变且缓存命中递增。
         assert_eq!(prims.len(), 3);
         assert_eq!(prims[0].fill_token_or_uv, u32::from(fg.raw()));
         assert_eq!(
@@ -346,7 +331,6 @@ fn six_winui3_icon_controls_render_real_data_sources_and_fallbacks() {
     let mut atlas = IconAtlas::new();
     atlas.begin_frame(1);
 
-    // 1. PathIconDesc::from_source -> 消耗自定义路径并产出 R8 PrimType::Glyph。
     let custom_path = PathIconSource::new("M4 4L20 4L20 20L4 20Z", Rect::new(0.0, 0.0, 24.0, 24.0))
         .with_stroke(2.0);
     let path_desc = PathIconDesc::from_source(rect, custom_path.clone());
@@ -364,7 +348,6 @@ fn six_winui3_icon_controls_render_real_data_sources_and_fallbacks() {
     assert_eq!(path_resolved[0].prim_type(), PrimType::Glyph);
     assert!(r8_layers.contains(&path_resolved[0].border_token_or_tex));
 
-    // 2. BitmapIconDesc::from_source -> 单色模式 R8 Glyph，非单色模式 RGBA8 Image (Token::NONE)。
     let mono_bmp = BitmapIconSource {
         data: IconImageData::InlineRgba {
             width: 4,
@@ -415,7 +398,6 @@ fn six_winui3_icon_controls_render_real_data_sources_and_fallbacks() {
     );
     assert!(rgba8_layers.contains(&color_resolved[0].border_token_or_tex));
 
-    // 3. ImageIconDesc::from_source -> RGBA8 PrimType::Image (Token::NONE)。
     let img_source = ImageIconSource {
         data: IconImageData::InlineRgba {
             width: 4,
@@ -443,7 +425,6 @@ fn six_winui3_icon_controls_render_real_data_sources_and_fallbacks() {
     );
     assert!(rgba8_layers.contains(&img_resolved[0].border_token_or_tex));
 
-    // 4. AnimatedIconDesc（RefreshSpin 与 MenuToClose）在 reduced_motion=true/false 下产出解析曲线并遵守降级策略。
     let resolve_anim = |atlas: &mut IconAtlas,
                         preset: AnimatedIconPreset,
                         progress: f32,
@@ -520,7 +501,6 @@ fn six_winui3_icon_controls_render_real_data_sources_and_fallbacks() {
         close_1_p.iter().map(|p| (p.p0, p.p1)).collect::<Vec<_>>(),
         "MenuToClose with reduced_motion=false at progress=0.7 must stay in mid-transition"
     );
-    // MenuToClose 遵循 Stable Shape：恒定发射 3 条曲线，终态中线退化为透明占位。
     assert_eq!(close_1.len(), 3);
     assert!(
         close_1[1].opacity() < 1e-4,
@@ -530,7 +510,6 @@ fn six_winui3_icon_controls_render_real_data_sources_and_fallbacks() {
     assert!(close_mid[1].opacity() > 0.9);
     assert_eq!(close_1.len(), close_red.len());
 
-    // 5. SymbolIconDesc：有 shaper 时走符号字形，无 shaper 时确定性回退至内置 FluentIcon R8 光栅。
     let sym_desc = SymbolIconDesc::from_source(rect, SymbolIconSource::new(Symbol::Settings));
     let sym_shaped =
         emit_symbol_icon_with_shaper(6, &sym_desc, ControlState::default(), |_, origin, sz| {
@@ -561,7 +540,6 @@ fn six_winui3_icon_controls_render_real_data_sources_and_fallbacks() {
     assert_eq!(sym_resolved[0].prim_type(), PrimType::Glyph);
     assert!(r8_layers.contains(&sym_resolved[0].border_token_or_tex));
 
-    // 6. FontIconDesc：有 shaper 时走符号字形，无 shaper/空结果时确定性回退至内置 FluentIcon R8 光栅。
     let font_desc = FontIconDesc::from_source(
         rect,
         FontIconSource::system("\u{E71D}").with_fallback(FluentIcon::AllApps),
@@ -600,7 +578,6 @@ fn overlay_deferred_icons_preserve_clip_index_and_z_order_on_resolve() {
     let mut atlas = IconAtlas::new();
     atlas.begin_frame(1);
 
-    // 1. AddressBar 历史下拉浮层：验证 `OverlaySurface::icons` 经 `resolve_overlay` 解析并保持合理 Z 序。
     let desc = AddressBarDesc::new(
         Rect::new(0.0, 0.0, 480.0, 36.0),
         vec!["Users".to_owned(), "Docs".to_owned()],
@@ -644,7 +621,6 @@ fn overlay_deferred_icons_preserve_clip_index_and_z_order_on_resolve() {
         );
     }
 
-    // 2. Menu 浮层：显式绑定局部裁剪节点 `clip_idx`，验证 `resolve_overlay` 严格保留裁剪索引与 Z 序。
     let mut menu_overlay = OverlaySurface::menu(300, Rect::new(40.0, 60.0, 220.0, 140.0));
     menu_overlay
         .clips

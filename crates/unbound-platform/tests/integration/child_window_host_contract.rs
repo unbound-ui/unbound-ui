@@ -1,5 +1,3 @@
-//! 安全区子窗口宿主、主窗焦点与中文 IME 让渡及 `PopupHostRegistry` Airspace 避让集成契约测试。
-
 use unbound_platform::{
     ActiveChildSnapshot, AirspaceSyncAction, ChildAirspaceCoordinator, ChildAirspacePolicy,
     ChildFocusYieldState, ChildWindowConfig, ChildWindowHost, ChildWindowId, ChildWindowRect,
@@ -13,7 +11,6 @@ use unbound_platform::{
 fn child_window_host_clips_to_safe_area_and_tracks_parent_resize_and_dpi() {
     let ops = SharedMockChildWindowOps::new();
     let owner = WindowId(100);
-    // 顶部融合标题栏 40lp、右侧触发区 56lp、底部导航栏 48lp
     let insets = SafeAreaInsets::logical(40.0, 56.0, 48.0, 0.0);
     let config = ChildWindowConfig::new(
         owner,
@@ -26,7 +23,6 @@ fn child_window_host_clips_to_safe_area_and_tracks_parent_resize_and_dpi() {
     .with_safe_area_insets(insets)
     .with_visible(true);
 
-    // 验证 Win32 子窗口基础与扩展样式位
     let style = config.win32_style_bits(true);
     assert_ne!(style & child_window_style_bits::WS_CHILD, 0);
     assert_ne!(style & child_window_style_bits::WS_CLIPCHILDREN, 0);
@@ -43,12 +39,10 @@ fn child_window_host_clips_to_safe_area_and_tracks_parent_resize_and_dpi() {
     assert!(host.hwnd().is_some());
     assert!(host.is_visible());
 
-    // 1.25x DPI: top = 50px, right = 70px, bottom = 60px -> width = 1850, height = 970
     let expected_safe = ChildWindowRect::new(0, 50, 1850, 970);
     assert_eq!(host.safe_area_rect(), expected_safe);
     assert_eq!(host.clipped_rect(), expected_safe);
 
-    // 更新为逻辑像素矩形（故意超出顶部标题栏与右下边界）-> 严格裁剪至安全区
     host.set_desired_logical_rect(80.0, 10.0, 2000.0, 1000.0);
     assert_eq!(
         host.desired_rect(),
@@ -59,7 +53,6 @@ fn child_window_host_clips_to_safe_area_and_tracks_parent_resize_and_dpi() {
         ChildWindowRect::new(100, 50, 1750, 970)
     );
 
-    // 父窗口缩放到 1280x720 @ 1.0x DPI -> 安全区重算并自动联动裁剪
     host.on_parent_resized(1280, 720, 1.0);
     assert_eq!(
         host.safe_area_rect(),
@@ -70,7 +63,6 @@ fn child_window_host_clips_to_safe_area_and_tracks_parent_resize_and_dpi() {
         ChildWindowRect::new(100, 40, 1124, 632)
     );
 
-    // 即时显隐切换：`visible = false` 立即下发隐藏事件
     host.set_visible(false);
     assert!(!host.is_visible());
     assert!(!host.is_requested_visible());
@@ -80,14 +72,12 @@ fn child_window_host_clips_to_safe_area_and_tracks_parent_resize_and_dpi() {
         Some(MockChildWindowEvent::VisibilityChanged { visible: false, .. })
     ));
 
-    // 显式销毁幂等且零句柄泄漏
     host.destroy();
     assert!(host.is_destroyed());
     assert!(host.hwnd().is_none());
     assert!(!host.is_visible());
     assert_eq!(ops.live_handle_count(), 0);
 
-    // 重复销毁无副作用
     host.destroy();
     assert_eq!(ops.live_handle_count(), 0);
 }
@@ -132,7 +122,6 @@ fn focus_and_cjk_ime_yield_state_machine_full_transition_contract() {
     let child_a = ChildWindowId(11);
     let child_b = ChildWindowId(22);
 
-    // 1. 主窗口初始持焦：键盘与中文 IME 均由主窗口处理
     assert_eq!(state.owner(), FocusOwner::Parent);
     assert!(!state.is_yielded_to_child());
     assert_eq!(state.focused_child(), None);
@@ -154,7 +143,6 @@ fn focus_and_cjk_ime_yield_state_machine_full_transition_contract() {
     );
     assert!(!should_yield_parent_message_to_child(false, 0x010F));
 
-    // 2. 子窗口 A 持焦：主窗口必须让渡全部键盘、字符与 WM_IME_* 消息
     let tr = state.on_child_focus_gained(child_a);
     assert!(tr.changed());
     assert!(!tr.should_restore_parent_focus);
@@ -169,19 +157,16 @@ fn focus_and_cjk_ime_yield_state_machine_full_transition_contract() {
     assert!(should_yield_parent_message_to_child(true, 0x0288));
     assert!(should_yield_parent_message_to_child(true, 0x0290));
     assert!(should_yield_parent_message_to_child(true, 0x0291));
-    // 非键盘/IME 消息（例如 WM_MOUSEMOVE = 0x0200）不受让渡影响
     assert!(!should_yield_parent_message_to_child(true, 0x0200));
     assert_eq!(
         state.classify_win32_message(0x0200),
         MessageDisposition::HandleInParent
     );
 
-    // 3. 另一子窗口 B 失焦通知不应错误撤销子窗口 A 的持焦状态
     let unrelated = state.on_child_focus_lost(child_b);
     assert!(!unrelated.changed());
     assert_eq!(state.focused_child(), Some(child_a));
 
-    // 4. 切回主窗口画布 -> 立即恢复主窗口快捷键与 IME
     let back_to_parent = state.on_parent_focus_gained();
     assert!(back_to_parent.changed());
     assert_eq!(state.owner(), FocusOwner::Parent);
@@ -194,7 +179,6 @@ fn focus_and_cjk_ime_yield_state_machine_full_transition_contract() {
         MessageDisposition::HandleInParent
     );
 
-    // 5. 子窗口 B 持焦后被隐藏/销毁 -> 撤销让渡并指示归还父窗口原生焦点
     state.on_child_focus_gained(child_b);
     let destroyed = state.on_child_hidden_or_destroyed(child_b);
     assert!(destroyed.changed());
@@ -209,7 +193,6 @@ fn popup_host_registry_airspace_coordination_floats_topmost_and_avoids_occlusion
     let other_owner = WindowId(8);
     let parent_origin = (100, 80);
 
-    // 1. FloatPopupTopmost 默认策略：弹出窗强制置顶浮于子窗口之上，子窗口保持可见
     let float_cfg = ChildWindowConfig::new(
         owner,
         0x700,
@@ -223,7 +206,6 @@ fn popup_host_registry_airspace_coordination_floats_topmost_and_avoids_occlusion
         ChildWindowHost::create_with_ops(float_cfg, ops.clone()).expect("float child host");
 
     let mut popups = PopupHostRegistry::new();
-    // 即使调用方传入 topmost = false，只要归属宿主存在活跃子窗口，协同层必须强制提升为 topmost = true
     let raw_popup_cfg = PopupWindowConfig {
         topmost: false,
         ..PopupWindowConfig::new(owner, ScreenRect::new(260, 200, 300, 220))
@@ -245,7 +227,6 @@ fn popup_host_registry_airspace_coordination_floats_topmost_and_avoids_occlusion
         0
     );
 
-    // 注册另一宿主的弹出窗，确认协同计划严格按 owner 隔离
     let _ = popups.sync_popup(
         202,
         PopupWindowConfig::new(other_owner, ScreenRect::new(260, 200, 200, 150)),
@@ -272,7 +253,6 @@ fn popup_host_registry_airspace_coordination_floats_topmost_and_avoids_occlusion
     assert!(float_host.is_visible());
     assert!(!float_host.is_airspace_suppressed());
 
-    // 2. SuspendChildOnOverlap 策略：弹出窗与子窗口安全区重叠时临时挂起，关闭后无残留恢复
     let suspend_cfg = ChildWindowConfig::new(
         owner,
         0x700,
@@ -305,7 +285,6 @@ fn popup_host_registry_airspace_coordination_floats_topmost_and_avoids_occlusion
     assert!(suspend_host.is_airspace_suppressed());
     assert!(!suspend_host.is_visible());
 
-    // 关闭重叠弹出窗后，再次协同应产出 ResumeChild 并完整恢复显示
     let _ = popups.close_popup(101);
     let clear_plan = ChildAirspaceCoordinator::plan_for_owner(&popups, owner, &[suspend_snapshot]);
     assert!(clear_plan.elevated_popups.is_empty());
@@ -320,7 +299,6 @@ fn popup_host_registry_airspace_coordination_floats_topmost_and_avoids_occlusion
     assert!(!suspend_host.is_airspace_suppressed());
     assert!(suspend_host.is_visible());
 
-    // 验证边界裁剪函数在完全不相交时返回空矩形
     let disjoint = clip_rect_to_safe_area(
         ChildWindowRect::new(0, 0, 100, 30),
         ChildWindowRect::new(0, 44, 1280, 628),

@@ -1,11 +1,3 @@
-//! Showcase 真实自更新闭环与组件沙箱严格隔离集成测试。
-//!
-//! 通过确定性离线 [`UpdaterBackend`] 接缝验证：
-//! - 设置注册表已包含全部 7 大内置模块（含 `Network` 与 `Updates`），且彻底清理旧占位项 `showcase_custom.auto_updates`；
-//! - 主壳层 `GalleryApp` 真实更新闭环：检查更新 -> 可用阶段仅投影克制 `UpdateStatusBadge`（不出横幅）-> 从设置中心发起下载 -> 就绪阶段投影 `UpdateBanner` -> `on_app_exit` 幂等延迟交接；
-//! - `Components` 页更新沙箱（`UpdateBanner` / `UpdateStatusBadge` 预览旋钮）与主壳层真实更新状态 100% 物理隔离、互不污染；
-//! - Linux 托盘主题图标与 `.desktop` 桌面入口统一对齐 `unbound-ui`。
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -316,7 +308,6 @@ fn live_updater_check_download_banner_badge_and_on_exit_handoff() {
     let mut app = GalleryApp::new();
     app.set_updater(updater);
 
-    // 1. 触发真实更新检查
     {
         let (store, view_state, _) = app.state.settings_controller.parts_mut();
         let _ = app.updater.handle_settings_event(
@@ -344,8 +335,6 @@ fn live_updater_check_download_banner_badge_and_on_exit_handoff() {
             ..
         } if target_version == "9.9.0"
     ));
-    // 「仅发现可用更新」阶段必须保持克制（ADR-0121）：不插入全宽横幅，
-    // 只留侧边栏小圆点，并把目标版本号交给悬停 Tooltip 展示。
     assert!(
         app.updater.active_banner_state().is_none(),
         "Available phase must not raise the full-width banner"
@@ -373,7 +362,6 @@ fn live_updater_check_download_banner_badge_and_on_exit_handoff() {
         UpdateStatusBadgeState::AvailableDot
     );
 
-    // 2. 重建主壳层场景：可用更新阶段只有 UpdateStatusBadge 进入命中区，横幅不得出现
     app.rebuild((1280.0, 800.0), Interaction::default());
     let banner_root = target::id(Target::ShellUpdateBanner);
     let primary_node = update_banner_primary_node(banner_root);
@@ -387,7 +375,6 @@ fn live_updater_check_download_banner_badge_and_on_exit_handoff() {
         "global UpdateStatusBadge must be hittable"
     );
 
-    // 3. 用户从设置中心发起下载后，横幅才接管「需要行动」的阶段
     {
         let (store, view_state, _) = app.state.settings_controller.parts_mut();
         let _ = app.updater.handle_settings_event(
@@ -429,7 +416,6 @@ fn live_updater_check_download_banner_badge_and_on_exit_handoff() {
         "quiet hint version must clear once the phase leaves Available"
     );
 
-    // 4. 应用退出时触发延迟交接（且第二次调用保持幂等，不重复拉起）
     let first_exit = app.on_app_exit().expect("on_app_exit should succeed");
     assert!(
         first_exit.is_some(),
@@ -452,7 +438,6 @@ fn live_updater_strictly_isolated_from_components_update_sandbox() {
     let mut app = GalleryApp::new();
     app.set_updater(updater);
 
-    // 1. 在 Components 页更新沙箱修改旋钮与点击交互，不得污染真实更新器状态
     app.state.active_page = showcase::pages::PageId::Components;
     app.state.active_component = Some(WidgetCatalogId::Banner);
     let knobs_before = app.state.knobs.clone();
@@ -466,7 +451,6 @@ fn live_updater_strictly_isolated_from_components_update_sandbox() {
     );
     assert!(app.updater.active_banner_state().is_none());
 
-    // 模拟在 UpdateBanner 沙箱页调整状态旋钮（card 0, knob 0 -> Failed = 3.0）
     let mut rt = AppRuntime::new(app, Vec2::new(1280.0, 800.0));
     rt.application_mut()
         .state
@@ -484,7 +468,6 @@ fn live_updater_strictly_isolated_from_components_update_sandbox() {
     );
     assert!(rt.application().updater.active_banner_state().is_none());
 
-    // 2. 反方向：真实更新器发现新版本，不得污染 Components 更新沙箱的旋钮状态
     let sandbox_knobs_snapshot = rt.application().state.knobs.clone();
     {
         let app_mut = rt.application_mut();
@@ -591,8 +574,6 @@ fn showcase_updater_restart_entrypoints_enqueue_exit_app_and_multi_window_galler
         WindowConfig, WindowId,
     };
 
-    // 1. 设置页更新「立即重启」（BridgeHostAction::RequestAppExitAfterHandoff）后置位幂等标记，
-    //    随后的 on_app_exit 钩子不得重复拉起第二个外部更新器。
     let temp_settings = TempDir::new("settings-restart-exit-app");
     let (updater_settings, launched_settings) = build_test_updater(&temp_settings, "9.9.1", false);
     let mut app_settings = GalleryApp::new();
@@ -622,7 +603,6 @@ fn showcase_updater_restart_entrypoints_enqueue_exit_app_and_multi_window_galler
     rt_settings.invoke_on_app_exit();
     assert_eq!(launched_settings.lock().unwrap().len(), 1);
 
-    // 2. 横幅「立即重启」（BannerActionOutcome::RequestAppExit）在真实点击路径下发出 ExitApp。
     let temp_banner = TempDir::new("banner-restart-exit-app");
     let (updater_banner, launched_banner) = build_test_updater(&temp_banner, "9.9.2", false);
     let mut app_banner = GalleryApp::new();
@@ -652,8 +632,6 @@ fn showcase_updater_restart_entrypoints_enqueue_exit_app_and_multi_window_galler
     );
     assert_eq!(launched_banner.lock().unwrap().len(), 1);
 
-    // 3. 多窗口 ShowcaseWindowApp::Gallery 在协调器收到 ExitApp 时，经 Application::on_app_exit
-    //    接通 apply_on_exit 延迟更新交接并关闭全部窗口。
     let temp_mw = TempDir::new("mw-gallery-on-app-exit");
     let (updater_mw, launched_mw) = build_test_updater(&temp_mw, "9.9.3", true);
     let mut gallery = GalleryApp::new();
@@ -1027,7 +1005,6 @@ fn background_auto_download_suppresses_banner_shows_progress_badge_tooltip_and_p
     let mut app = GalleryApp::new();
     app.set_updater(updater);
 
-    // 1. 触发检查，命中新版本后因 auto_download == true 自动进入后台静默下载
     {
         let (store, view_state, _) = app.state.settings_controller.parts_mut();
         let _ = app.updater.handle_settings_event(
@@ -1049,7 +1026,6 @@ fn background_auto_download_suppresses_banner_shows_progress_badge_tooltip_and_p
         .updater
         .sync_to_settings(app.state.settings_controller.view_state_mut());
 
-    // 2. ADR-0121 后台自动下载分层断言：横幅必须隐藏，侧栏展示轻量 Progress 徽标与版本+百分比 Tooltip
     assert!(
         app.updater.is_background_download(),
         "runtime should report active background auto-download"
@@ -1084,7 +1060,6 @@ fn background_auto_download_suppresses_banner_shows_progress_badge_tooltip_and_p
         "background progress tooltip must include download percentage, got: {tooltip}"
     );
 
-    // 3. 重建壳层场景：仅侧栏徽标进入命中区，横幅主按钮不得出现
     app.rebuild((1280.0, 800.0), Interaction::default());
     let banner_primary_node = update_banner_primary_node(target::id(Target::ShellUpdateBanner));
     let badge_node = target::id(Target::ShellUpdateBadge);
@@ -1097,7 +1072,6 @@ fn background_auto_download_suppresses_banner_shows_progress_badge_tooltip_and_p
         "sidebar UpdateStatusBadge must remain hittable during background auto-download"
     );
 
-    // 4. 放行下载直至 ReadyToRestart：全宽横幅与成功色徽标同时放行
     pause_gate.store(false, Ordering::Release);
     assert!(
         app.updater.runtime().wait_for_idle(Duration::from_secs(5)),
@@ -1163,7 +1137,6 @@ fn background_auto_download_silent_failure_downgrades_badge_to_available_dot_wit
         .updater
         .sync_to_settings(app.state.settings_controller.view_state_mut());
 
-    // 静默失败：不弹全宽错误横幅，侧栏降级回克制的 AvailableDot（绝非红点 Failed），Tooltip 仍展示版本号
     assert!(
         app.updater.active_banner_state().is_none(),
         "silent background auto-download failure must keep banner hidden"
@@ -1198,7 +1171,6 @@ fn auto_download_dynamic_toggle_and_settings_reset_sync_runtime_preferences() {
     let mut app = GalleryApp::new();
     app.set_updater(updater);
 
-    // 1. auto_download == false 时检查仅停留在 Available
     {
         let (store, view_state, _) = app.state.settings_controller.parts_mut();
         let _ = app.updater.handle_settings_event(
@@ -1223,7 +1195,6 @@ fn auto_download_dynamic_toggle_and_settings_reset_sync_runtime_preferences() {
         } if target_version == "9.13.0"
     ));
 
-    // 2. 在 Available 态动态开启 auto_download -> 立即拉起后台自动下载并推进至 ReadyToRestart
     {
         let (store, view_state, _) = app.state.settings_controller.parts_mut();
         let _ = app.updater.handle_settings_event(
@@ -1263,7 +1234,6 @@ fn auto_download_dynamic_toggle_and_settings_reset_sync_runtime_preferences() {
         } if target_version == "9.13.0"
     ));
 
-    // 3. 触发 Updates 模块重置：auto_download 同步复位回 false 并回推至运行时
     {
         let (store, view_state, _) = app.state.settings_controller.parts_mut();
         let _ = app.updater.handle_settings_event(

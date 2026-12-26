@@ -1,10 +1,3 @@
-//! 声明式 Schema 表单自动渲染器、`store.revision()` 双向同步与 `SoftRestart` 三态提交栏。
-//!
-//! 基于 [`unbound_settings_core::SettingDefinition`] 与 [`ControlSpec`] 自动渲染标准 Win11 Fluent 2
-//! 控件（`ToggleSwitch`、`Select`、`Slider`、`NumberInput`、`TextInput`/`SecretInput`、`ColorPicker`、
-//! `PathPicker`、`KeybindingRecorder` 与 `Custom` 钩子），严格遵守 `ui-design` L2（`win11-settings-design`） 几何与双主题
-//! 令牌规范、非默认指示与单项重置交互、以及 ADR-0062 零磁盘 I/O 红线。
-
 use std::collections::BTreeMap;
 
 use serde_json::Value;
@@ -34,10 +27,6 @@ use super::keys::*;
 use super::overlays::HexColorSwatchWidget;
 use super::{SettingsRenderHooks, SettingsViewConfig};
 
-/// 仅当 `store.revision()` 相对上次已同步版本号发生变化时，将 `SettingsStore` 中的声明式设置值
-/// 增量同步到 `AppContext` 的对应控件状态（版本号未变时零操作，彻底消除每帧投影与防反弹胶水）。
-///
-/// 返回 `true` 表示本次确实执行了同步；返回 `false` 表示版本号一致已跳过。
 pub fn sync_declarative_controls_from_store(
     ctx: &AppContext,
     store: &SettingsStore,
@@ -59,7 +48,6 @@ pub fn sync_declarative_controls_from_store(
     true
 }
 
-/// 将单条声明式设置项的值写入 `AppContext` 对应控件状态。
 fn sync_single_control_to_ctx(ctx: &AppContext, def: &SettingDefinition, value: &Value) {
     match &def.control_spec {
         ControlSpec::Toggle => {
@@ -98,9 +86,6 @@ fn sync_single_control_to_ctx(ctx: &AppContext, def: &SettingDefinition, value: 
     }
 }
 
-/// 读取用户在声明式交互控件（`Slider`、`NumberInput`、`TextInput`、`SecretInput`、`ColorPicker`、
-/// `PathPicker`）上的最新编辑值并直接写回 [`SettingsStore`]（经 Schema 校验钳制、自动递增 `revision`
-/// 与置 `dirty`），同时返回对应 [`SettingsEvent::DeclarativeValueChanged`] 列表。
 pub fn sync_declarative_inputs_to_store(
     ctx: &AppContext,
     store: &mut SettingsStore,
@@ -174,11 +159,6 @@ pub fn sync_declarative_inputs_to_store(
     emitted
 }
 
-/// 自动收集并渲染指定模块（与可选子页）下的声明式 [`SettingDefinition`] 表单。
-///
-/// - 当 `only_host_extensions == true` 时，跳过 `default_builtin_schema()` 已包含的内置项，
-///   仅渲染宿主额外注册到该内置模块的声明式设置项，避免与手写内置页重复；
-/// - 当 `only_host_extensions == false`（自定义模块）时，渲染该模块下全部 `SettingsPage` 声明式设置项。
 #[expect(clippy::too_many_arguments)]
 pub fn render_declarative_module_definitions(
     page: &mut SettingsPage<'_, '_>,
@@ -220,11 +200,6 @@ pub fn render_declarative_module_definitions(
     defs.len()
 }
 
-/// 将一组声明式 [`SettingDefinition`] 按 `section_id` 自动分组并渲染为标准 Win11 设置卡片与折叠展开卡。
-///
-/// - 无 `section_id` 的顶层项直接渲染在 `settings_card_group`（`3px` 卡距）；
-/// - 含 `section_id` 的同组项自动收敛进单一外框 `settings_expander`（`68px` 头卡 + `1px` 硬边线 + `50px` 子行），
-///   展开态由 [`SettingsViewState::is_section_expanded`] 驱动，支持搜索命中自动展开父折叠卡。
 pub fn render_declarative_definitions(
     page: &mut SettingsPage<'_, '_>,
     root_key: u64,
@@ -293,7 +268,6 @@ pub fn render_declarative_definitions(
     }
 }
 
-/// 在 [`SettingsCardGroup`] 中渲染单条声明式设置卡片（带高亮定位、非默认指示与单项重置按钮）。
 fn render_declarative_card_in_group(
     group: &mut unbound_app::settings::SettingsCardGroup<'_, '_>,
     def: &SettingDefinition,
@@ -321,7 +295,6 @@ fn render_declarative_card_in_group(
     );
 }
 
-/// 渲染声明式设置行右侧区域：非默认圆点指示 + 单项重置按钮 + 标准 Fluent 2 主控件。
 fn render_declarative_control_with_indicators(
     right: &mut ViewBuilder<'_>,
     def: &SettingDefinition,
@@ -335,7 +308,6 @@ fn render_declarative_control_with_indicators(
 
     row_end(right, wrap_key, 8.0, |row| {
         if is_modified {
-            // 克制的非默认状态指示圆点（6×6px，消费 Token::ACCENT，语义 Pill 全圆）。
             let mut dot = RawNodeDesc::container()
                 .width(Dim::px(6.0))
                 .height(Dim::px(6.0))
@@ -367,7 +339,6 @@ fn render_declarative_control_with_indicators(
     });
 }
 
-/// 按 [`ControlSpec`] 自动渲染标准 Fluent 2 交互控件。
 fn render_declarative_primary_control(
     row: &mut ViewBuilder<'_>,
     def: &SettingDefinition,
@@ -454,8 +425,6 @@ fn render_declarative_primary_control(
                 1.0
             };
             let formatted = format_value_with_unit(raw, def.value_type, unit.as_deref());
-            // 行内已有卡片主标题：滑块视觉标签留空（保持 32px 标准高度且不重复渲染标题），
-            // 通过 `with_accessible_name(title)` 保留完整无障碍名称。
             let slider_desc = SliderDesc::new(Rect::ZERO, "", raw as f32, lo as f32, hi as f32)
                 .with_accessible_name(title)
                 .with_step(safe_step.max(f64::EPSILON) as f32);
@@ -613,10 +582,6 @@ fn render_declarative_primary_control(
     }
 }
 
-/// 渲染 `SoftRestart` 防溢出分级提交栏（`PendingChanges` / `RestartDeferred` / `Applied`）。
-///
-/// 位于滚动容器首部（随页面正文自然滚动）；处于 [`SoftRestartBannerState::Hidden`] 时零占位。
-/// 经 [`SettingsPage::banner_block`] 受控横幅原语构建，确保窄视口（`640px`）下按钮严格落在卡片矩形内部。
 pub fn render_soft_restart_banner(
     page: &mut SettingsPage<'_, '_>,
     root_key: u64,
@@ -765,7 +730,6 @@ pub fn render_soft_restart_banner(
     });
 }
 
-/// 渲染提示条顶行：左侧弹性徽章与可折行摘要 + 右侧可选「展开/收起详情」按钮。
 #[expect(clippy::too_many_arguments)]
 fn render_soft_restart_top_row(
     bar: &mut ViewBuilder<'_>,
@@ -848,7 +812,6 @@ fn render_soft_restart_top_row(
     });
 }
 
-/// 渲染提示条第二层展开明细列表（只读紧凑逐行展示 `项名：旧值 → 新值`）。
 fn render_soft_restart_details_list(
     bar: &mut ViewBuilder<'_>,
     list_key: u64,
@@ -878,7 +841,6 @@ fn render_soft_restart_details_list(
     });
 }
 
-/// 渲染提示条操作按钮行（右对齐、支持窄视口自动折行，绝不溢出卡片边界）。
 fn render_soft_restart_actions_row(
     bar: &mut ViewBuilder<'_>,
     actions_key: u64,
@@ -898,7 +860,6 @@ fn render_soft_restart_actions_row(
     });
 }
 
-/// 将单条 [`PendingSoftRestartChange`] 格式化为 `(本地化设置项标题, "旧值 → 新值")`。
 fn format_soft_restart_change_pair(
     store: &SettingsStore,
     change: &PendingSoftRestartChange,
@@ -917,7 +878,6 @@ fn format_soft_restart_change_pair(
     (title, format!("{old_text} → {new_text}"))
 }
 
-/// 按 [`SettingDefinition`] 控件类型与敏感标记将单个 JSON 值格式化为可读本地化摘要。
 fn format_soft_restart_value(
     def: Option<&SettingDefinition>,
     value: &Value,
@@ -981,7 +941,6 @@ fn format_soft_restart_value(
     }
 }
 
-/// 根据 [`ControlSpec`] 选择默认单色 Fluent 图标（遵守 ADR-0078 四层图标边界）。
 const fn icon_for_control_spec(spec: &ControlSpec) -> FluentIcon {
     match spec {
         ControlSpec::ColorPicker => FluentIcon::Palette,
@@ -991,7 +950,6 @@ const fn icon_for_control_spec(spec: &ControlSpec) -> FluentIcon {
     }
 }
 
-/// 将点分或下划线分节 ID 解析为本地化分节标题（内置模块与常见分节走五语种表，其余回退可读标题）。
 fn format_section_title(section_id: &str, locale: Locale, strings: &SettingsStrings) -> String {
     let tail = section_id.rsplit('.').next().unwrap_or(section_id);
     if let Some(builtin) = BuiltinSettingsModule::from_id(tail) {
@@ -1038,7 +996,6 @@ pub(crate) fn number_to_json_value(raw: f64, value_type: SettingValueType) -> Va
     }
 }
 
-/// 规范化宿主声明式数值控件的 `[min, max]` 边界（过滤非有限值并在 `min > max` 时自动交换）。
 pub(crate) fn safe_bounds_f64(min: f64, max: f64) -> (f64, f64) {
     match (min.is_finite(), max.is_finite()) {
         (true, true) => {
@@ -1054,7 +1011,6 @@ pub(crate) fn safe_bounds_f64(min: f64, max: f64) -> (f64, f64) {
     }
 }
 
-/// 将 `f64` 安全钳制到规范化后的 `[min, max]` 区间，避免非法配置或非有限值触发 `f64::clamp` panic。
 pub(crate) fn safe_clamp_f64(value: f64, min: f64, max: f64) -> f64 {
     let (lo, hi) = safe_bounds_f64(min, max);
     if !value.is_finite() {
@@ -1107,7 +1063,6 @@ fn value_to_hex_string(value: &Value) -> String {
     "#0078D4".to_owned()
 }
 
-/// 右对齐水平容器辅助（单行垂直居中，子项不压缩）。
 fn row_end(ui: &mut ViewBuilder<'_>, key: u64, gap: f32, build: impl FnOnce(&mut ViewBuilder<'_>)) {
     let mut desc = RawNodeDesc::container()
         .row()

@@ -1,10 +1,3 @@
-//! DevTools `Performance` 顶层面板及三大二级子视图（`Timeline`、`Memory & VRAM`、`Frame Capture`）
-//! 的 Direct-Rect 纯函数发射器。
-//!
-//! 布局遵循响应式自适应原则：
-//! * 宽屏（`panel_rect.size.x >= 720.0`）自动采用主副双栏布局，TLSF 显存格子图展开为 `16x8`（128 格）矩阵；
-//! * 窄停靠栏（`< 720.0`）自动堆叠为单列流式卡片，TLSF 显存格子图折叠为 `48` 格紧凑色带条。
-
 use unbound_gpu::{TlsfBlockState, TlsfTopologySnapshot};
 use unbound_icons::FluentIcon;
 use unbound_input::{ClipRect, CursorKind, DEBUG_LAYER, HitRegion};
@@ -35,13 +28,9 @@ use super::{
     devtools_perf_refresh_tlsf_key, devtools_perf_subview_key,
 };
 
-/// Performance 子视图工具条高度（逻辑像素）。
 pub(super) const PERF_SUB_TOOLBAR_HEIGHT: f32 = 32.0;
-/// 宽屏主副双栏布局切换阈值（逻辑像素）。
 const PERF_WIDE_THRESHOLD: f32 = 720.0;
-/// 宽屏 TLSF 矩阵格子数（`16x8`）。
 const TLSF_WIDE_BUCKETS: usize = 128;
-/// 窄停靠栏 TLSF 紧凑色带格子数。
 const TLSF_NARROW_BUCKETS: usize = 48;
 
 const WORKSPACE_PAD: f32 = 10.0;
@@ -53,13 +42,11 @@ const ROW_GAP: f32 = 4.0;
 const CHART_H: f32 = 104.0;
 const STAGE_BAR_H: f32 = 16.0;
 
-// 帧耗时柱状图与预算线色板。
 const BAR_GOOD_RGBA: [u8; 4] = [34, 197, 94, 224];
 const BAR_WARN_RGBA: [u8; 4] = [245, 158, 11, 228];
 const BAR_BAD_RGBA: [u8; 4] = [239, 68, 68, 236];
 const BUDGET_LINE_RGBA: [u8; 4] = [239, 68, 68, 215];
 
-// CPU 5 阶段堆叠条色板（Tick / View / Layout / Upload / Render）。
 const CPU_STAGE_COLORS: [[u8; 4]; 5] = [
     [56, 189, 248, 230],
     [99, 102, 241, 230],
@@ -68,7 +55,6 @@ const CPU_STAGE_COLORS: [[u8; 4]; 5] = [
     [34, 197, 94, 230],
 ];
 
-// GPU 5 阶段堆叠条色板（Scatter / Cull / Sort / Indirect / Graphics）。
 const GPU_STAGE_COLORS: [[u8; 4]; 5] = [
     [14, 165, 233, 230],
     [20, 184, 166, 230],
@@ -77,12 +63,10 @@ const GPU_STAGE_COLORS: [[u8; 4]; 5] = [
     [236, 72, 153, 230],
 ];
 
-// TLSF 三态格子图色板（Allocated 主题蓝 / Quarantined 琥珀 / Free 中性灰）。
 const TLSF_ALLOCATED_RGBA: [u8; 4] = [56, 132, 255, 235];
 const TLSF_QUARANTINED_RGBA: [u8; 4] = [245, 158, 11, 235];
 const TLSF_FREE_RGBA: [u8; 4] = [110, 116, 128, 92];
 
-/// 发射 Performance 面板顶部二级子视图工具条（子视图 Tab + TelemetryMode 徽章 + 操作按钮）。
 pub(super) fn emit_perf_sub_toolbar(
     bar_rect: &Rect,
     snapshot: &DevToolsSnapshot,
@@ -116,7 +100,6 @@ pub(super) fn emit_perf_sub_toolbar(
     let btn_h = (bar_rect.size.y - 8.0).clamp(18.0, 24.0);
     let btn_y = bar_rect.origin.y + (bar_rect.size.y - btn_h) * 0.5;
 
-    // 1. 右侧：TelemetryMode 徽章 + Record/Stop + Capture Frame + Refresh VRAM。
     let (mode_label, mode_variant) = match snapshot.telemetry_mode {
         TelemetryMode::Off => (strings.perf_mode_off, BadgeVariant::Neutral),
         TelemetryMode::Live => (strings.perf_mode_live, BadgeVariant::Success),
@@ -133,7 +116,6 @@ pub(super) fn emit_perf_sub_toolbar(
     let action_gap = 6.0;
     let mut right_x = bar_rect.max().x - pad_x;
 
-    // 1. 从右向左排布原生 `Button`（真实 TextCtx 测宽 + 6px 明确间距 + 居中排版，杜绝粘连/歪斜/右裁切）。
     let record_icon = if snapshot.is_recording {
         FluentIcon::Stop
     } else {
@@ -233,7 +215,6 @@ pub(super) fn emit_perf_sub_toolbar(
         right_x = btn_x - action_gap;
     }
 
-    // 紧挨操作按钮左侧放置原生 TelemetryMode `Badge`（真实测宽 + 18px 水平内边距，零文字溢出）。
     let badge_w = (emitter.measure_width(mode_label, 10.0, 600) + 18.0)
         .ceil()
         .max(42.0);
@@ -250,7 +231,6 @@ pub(super) fn emit_perf_sub_toolbar(
         right_x = badge_rect.origin.x - action_gap;
     }
 
-    // 2. 左侧：三大子视图 Tab（原生 `Button` + `Tabs` 激活底边指示器）。
     let left_start = bar_rect.origin.x + pad_x;
     let avail_tabs_w = (right_x - left_start).max(0.0);
     let tab_count = PerformanceSubView::ALL.len() as f32;
@@ -336,7 +316,6 @@ pub(super) fn emit_perf_sub_toolbar(
     emitter.focus_payload.end_scope();
 }
 
-/// 发射 Performance 主工作区滚动内容，返回实际内容总高度（用于滚动范围钳制）。
 #[expect(clippy::too_many_arguments)]
 pub(super) fn emit_perf_workspace(
     workspace_rect: &Rect,
@@ -399,7 +378,6 @@ pub(super) fn emit_perf_workspace(
     (end_y - origin_y + WORKSPACE_PAD * 2.0).max(0.0)
 }
 
-/// 发射 `Timeline` 子视图（KPI 卡片、120 帧柱状图 + 预算红线、CPU/GPU 5 阶段堆叠条与最近录制摘要）。
 #[expect(clippy::too_many_arguments)]
 fn emit_timeline_subview(
     viewport: &Rect,
@@ -446,7 +424,6 @@ fn emit_timeline_subview(
         (strings.perf_gpu_total, gpu_text),
     ];
 
-    // 1. 顶部 KPI 指标卡行（宽屏 5 列横排，窄栏自动折为 2 列）。
     let cols = if wide {
         5
     } else if w >= 320.0 {
@@ -500,7 +477,6 @@ fn emit_timeline_subview(
     let kpi_rows = kpis.len().div_ceil(cols);
     y += (kpi_rows as f32) * kpi_h + (kpi_rows.saturating_sub(1) as f32) * kpi_gap + CARD_GAP;
 
-    // 2. 主副双栏或单列堆叠：左侧帧历史图 + CPU/GPU 5 阶段堆叠条，右侧最近录制摘要。
     if wide {
         let left_w = ((w - CARD_GAP) * 0.62).floor();
         let right_w = (w - CARD_GAP - left_w).max(0.0);
@@ -532,7 +508,6 @@ fn emit_timeline_subview(
     }
 }
 
-/// 发射 120 帧耗时柱状图（带预算红线）以及 CPU 5 阶段 + GPU 5 阶段堆叠分解条。
 #[expect(clippy::too_many_arguments)]
 fn emit_timeline_charts_and_stages(
     viewport: &Rect,
@@ -554,7 +529,6 @@ fn emit_timeline_charts_and_stages(
         DEFAULT_PERF_BUDGET_MS
     };
 
-    // 120 帧耗时柱状图卡片。
     let chart_card_h = CARD_PAD * 2.0 + HEADER_H + 6.0 + CHART_H;
     let chart_card = Rect::new(x, y, w, chart_card_h);
     if rect_intersects_y(chart_card, *viewport) {
@@ -650,7 +624,6 @@ fn emit_timeline_charts_and_stages(
                 );
             }
 
-            // 目标预算红线。
             let budget_y = plot_y + plot_h * (1.0 - (budget_ms / max_scale).clamp(0.0, 1.0));
             push_rgba_rect(
                 &mut out.primitives,
@@ -675,7 +648,6 @@ fn emit_timeline_charts_and_stages(
     }
     y += chart_card_h + CARD_GAP;
 
-    // CPU 5 阶段堆叠分解条卡片。
     let cpu = crate::sanitize_cpu_timing(stats.cpu_timing);
     let cpu_stages = [
         ("Tick", cpu.tick_ms, CPU_STAGE_COLORS[0]),
@@ -699,7 +671,6 @@ fn emit_timeline_charts_and_stages(
     );
     y += CARD_GAP;
 
-    // GPU 5 阶段堆叠分解条卡片。
     if let Some(gpu) = stats.gpu_timing.map(crate::sanitize_gpu_timing) {
         let gpu_stages = [
             ("Scatter", gpu.scatter_ms, GPU_STAGE_COLORS[0]),
@@ -738,7 +709,6 @@ fn emit_timeline_charts_and_stages(
     }
 }
 
-/// 发射单个 CPU / GPU 5 阶段堆叠条与图例卡片。
 #[expect(clippy::too_many_arguments)]
 fn emit_stage_breakdown_card(
     viewport: &Rect,
@@ -837,7 +807,6 @@ fn emit_stage_breakdown_card(
                 }
             }
 
-            // 两行紧凑图例（每行最多 3 项）。
             let legend_y = bar_rect.max().y + 6.0;
             let cols = 3usize;
             let item_w = (bar_rect.size.x / (cols as f32)).max(48.0);
@@ -871,7 +840,6 @@ fn emit_stage_breakdown_card(
     y + card_h
 }
 
-/// 发射最近一次录制摘要卡片。
 #[expect(clippy::too_many_arguments)]
 fn emit_last_recording_card(
     viewport: &Rect,
@@ -1015,7 +983,6 @@ fn emit_last_recording_card(
     y + card_h
 }
 
-/// 发射 `Memory & VRAM` 子视图（进程 RAM 卡片、GPU VRAM 分类账卡片与交互式 TLSF 显存格子图）。
 #[expect(clippy::too_many_arguments)]
 fn emit_memory_vram_subview(
     viewport: &Rect,
@@ -1124,7 +1091,6 @@ fn emit_memory_vram_subview(
     }
 }
 
-/// 发射进程 RAM 与框架子系统账本卡片（不可用时显式展示 `Unavailable (reason)`）。
 #[expect(clippy::too_many_arguments)]
 fn emit_ram_card(
     viewport: &Rect,
@@ -1160,7 +1126,6 @@ fn emit_ram_card(
         ));
     }
 
-    // 框架可控子系统账本明细。
     rows.push((strings.perf_ram_ui_world, format_bytes(ram.ui_world_bytes)));
     rows.push((
         strings.perf_ram_layout_cache,
@@ -1183,7 +1148,6 @@ fn emit_ram_card(
         format_bytes(ram.framework_tracked_total_bytes()),
     ));
 
-    // 宿主分配器状态。
     if let Some(unavail) = format_unavailable(&ram.allocator.availability, strings) {
         rows.push((strings.perf_allocator, unavail));
     } else {
@@ -1248,7 +1212,6 @@ fn emit_ram_card(
     y + card_h
 }
 
-/// 发射 GPU VRAM 驱动预算与 `GpuMemoryLedger` 分类账卡片。
 #[expect(clippy::too_many_arguments)]
 fn emit_vram_card(
     viewport: &Rect,
@@ -1451,7 +1414,6 @@ fn emit_vram_card(
     y + card_h
 }
 
-/// 发射交互式 TLSF 显存块级格子图卡片（宽屏 `16x8` 128 格矩阵，窄栏 `48` 格紧凑色带条）。
 #[expect(clippy::too_many_arguments)]
 fn emit_tlsf_grid_card(
     viewport: &Rect,
@@ -1672,7 +1634,6 @@ fn emit_tlsf_grid_card(
             }
         }
 
-        // 三态图例行。
         let legend_y = grid_rect.max().y + 8.0;
         let legend_items = [
             (strings.perf_allocated, TLSF_ALLOCATED_RGBA),
@@ -1721,7 +1682,6 @@ fn emit_tlsf_grid_card(
     y + card_h
 }
 
-/// 共享 TLSF 块级色带与指标渲染辅助函数（供 `Performance > Memory & VRAM` 与 `VRAM > PersistentPool` 复用）。
 #[expect(clippy::too_many_arguments)]
 pub(super) fn emit_tlsf_block_map(
     x: f32,
@@ -1861,12 +1821,10 @@ fn format_unavailable(avail: &MetricAvailability, strings: &DevToolsStrings) -> 
     }
 }
 
-/// 格式化可选字节数；缺失时返回 `"-"`。
 fn format_opt_bytes(bytes: Option<u64>) -> String {
     bytes.map_or_else(|| "-".to_owned(), format_bytes)
 }
 
-/// 将字节数格式化为人类可读的 `B` / `KiB` / `MiB` / `GiB` 字符串。
 pub(super) fn format_bytes(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
     const MIB: f64 = 1024.0 * 1024.0;

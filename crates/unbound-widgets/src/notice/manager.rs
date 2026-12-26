@@ -1,5 +1,3 @@
-//! Unified multi-channel, multi-anchor notice scheduler state machine.
-
 use core::cmp::Reverse;
 use core::time::Duration;
 use std::collections::VecDeque;
@@ -13,26 +11,17 @@ use crate::notice::{
     normalize_notice_actions,
 };
 
-/// Default maximum visible active notices per `(channel, anchor)` slot.
 pub const DEFAULT_NOTICE_MAX_VISIBLE: usize = 3;
 
-/// Default exit animation duration while an entry is in [`NoticeLifecycle::Dismissing`].
 pub const DEFAULT_NOTICE_EXIT_DURATION: Duration = Duration::from_millis(180);
 
-/// Default sliding-window duration for per-source storm throttling.
 pub const DEFAULT_STORM_WINDOW: Duration = Duration::from_secs(2);
 
-/// Default maximum distinct pushes per `source_key` within [`DEFAULT_STORM_WINDOW`]
-/// before subsequent pushes collapse into the latest active notice from that source.
 pub const DEFAULT_STORM_MAX_PER_WINDOW: usize = 3;
 
-/// Sliding-window storm throttling policy keyed by `NoticeEntry::source_key`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NoticeStormPolicy {
-    /// Sliding time window over which pushes from the same source are counted.
     pub window: Duration,
-    /// Maximum distinct pushes permitted from a single `source_key` inside `window`
-    /// before additional pushes are folded into an existing active notice.
     pub max_per_window: usize,
 }
 
@@ -45,59 +34,28 @@ impl Default for NoticeStormPolicy {
     }
 }
 
-/// Result returned by [`NoticeManager::push`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoticePushOutcome {
-    /// Inserted as a new active notice with the returned identifier.
-    Inserted {
-        /// Identifier of the newly inserted notice.
-        id: u64,
-    },
-    /// Merged into an existing active notice via [`DedupPolicy::MergeCount`].
-    MergedCount {
-        /// Identifier of the existing notice that absorbed this push.
-        target_id: u64,
-        /// Updated repeat count after merging.
-        repeat_count: u32,
-    },
-    /// Replaced an existing active notice in place via [`DedupPolicy::ReplaceInPlace`].
-    ReplacedInPlace {
-        /// Identifier of the updated notice.
-        target_id: u64,
-    },
-    /// Ignored because an active notice matched `dedup_key` with [`DedupPolicy::DropDuplicate`].
-    DroppedDuplicate {
-        /// Identifier of the existing notice that caused the drop.
-        existing_id: u64,
-    },
-    /// Collapsed into an existing active notice from the same `source_key` due to storm throttling.
-    Throttled {
-        /// Identifier of the notice that absorbed the throttled burst.
-        target_id: u64,
-        /// Updated repeat count after absorbing the burst.
-        repeat_count: u32,
-    },
+    Inserted { id: u64 },
+    MergedCount { target_id: u64, repeat_count: u32 },
+    ReplacedInPlace { target_id: u64 },
+    DroppedDuplicate { existing_id: u64 },
+    Throttled { target_id: u64, repeat_count: u32 },
 }
 
-/// Summary returned by [`NoticeManager::tick`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NoticeTick {
-    /// Identifiers of notices that completed dismissal and were removed on this tick.
     pub dismissed_ids: Vec<u64>,
-    /// Identifiers of notices that were archived into [`NotificationHistoryStore`] on this tick.
     pub archived_ids: Vec<u64>,
-    /// Whether any notice is still in [`NoticeLifecycle::Dismissing`] and requires follow-up ticks.
     pub animating: bool,
 }
 
-/// 退场中条目的原位槽位与起始退场总时长元数据。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DismissingSlotMeta {
     slot_index: usize,
     total_duration: Duration,
 }
 
-/// Pure state-machine scheduler for the unified Fluent 2 notice system.
 #[derive(Clone, Debug)]
 pub struct NoticeManager {
     entries: Vec<NoticeEntry>,
@@ -123,8 +81,6 @@ impl Default for NoticeManager {
 }
 
 impl NoticeManager {
-    /// Creates a new [`NoticeManager`] with default visibility limits, storm throttling,
-    /// exit duration, and bounded history archive.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -145,16 +101,12 @@ impl NoticeManager {
         }
     }
 
-    /// Configures the default maximum visible active notices per `(channel, anchor)` slot
-    /// (clamped to `>= 1`).
     #[must_use]
     pub const fn with_default_max_visible(mut self, max_visible: usize) -> Self {
         self.default_max_visible = if max_visible == 0 { 1 } else { max_visible };
         self
     }
 
-    /// Configures a custom maximum visible count for a specific `(channel, anchor)` slot
-    /// (clamped to `>= 1`).
     #[must_use]
     pub fn with_slot_max_visible(
         mut self,
@@ -167,32 +119,27 @@ impl NoticeManager {
         self
     }
 
-    /// Configures the sliding-window storm throttling policy.
     #[must_use]
     pub const fn with_storm_policy(mut self, policy: NoticeStormPolicy) -> Self {
         self.storm_policy = policy;
         self
     }
 
-    /// Configures the exit animation duration for [`NoticeLifecycle::Dismissing`] entries.
     #[must_use]
     pub const fn with_exit_duration(mut self, duration: Duration) -> Self {
         self.exit_duration = duration;
         self
     }
 
-    /// 返回当前配置的退场动画默认总时长。
     #[must_use]
     pub const fn exit_duration(&self) -> Duration {
         self.exit_duration
     }
 
-    /// 更新后续进入退场态条目的默认退场动画总时长。
     pub fn set_exit_duration(&mut self, duration: Duration) {
         self.exit_duration = duration;
     }
 
-    /// 返回指定退场中条目进入 `Dismissing` 时的起始退场总时长（宿主单真源分母）。
     #[must_use]
     pub fn exit_total_duration(&self, id: u64) -> Option<Duration> {
         self.dismissing_meta
@@ -200,34 +147,29 @@ impl NoticeManager {
             .map(|meta| meta.total_duration)
     }
 
-    /// Configures whether reduced motion is enabled (`true` snaps dismissals in `0ms`).
     #[must_use]
     pub const fn with_reduced_motion(mut self, reduced_motion: bool) -> Self {
         self.reduced_motion = reduced_motion;
         self
     }
 
-    /// Configures the bounded ring-buffer capacity of the internal [`NotificationHistoryStore`].
     #[must_use]
     pub fn with_history_capacity(mut self, capacity: usize) -> Self {
         self.history = NotificationHistoryStore::new(capacity);
         self
     }
 
-    /// Allocates a fresh unique notice identifier.
     pub fn allocate_id(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         id
     }
 
-    /// Returns the current monotonic scheduler clock.
     #[must_use]
     pub const fn now(&self) -> Duration {
         self.now
     }
 
-    /// Returns the maximum visible active count configured for `(channel, anchor)`.
     #[must_use]
     pub fn max_visible(&self, channel: NoticeChannel, anchor: NoticeAnchor) -> usize {
         self.slot_max_visible
@@ -236,7 +178,6 @@ impl NoticeManager {
             .unwrap_or(self.default_max_visible)
     }
 
-    /// Sets the maximum visible active count for a specific `(channel, anchor)` slot.
     pub fn set_slot_max_visible(
         &mut self,
         channel: NoticeChannel,
@@ -247,106 +188,85 @@ impl NoticeManager {
             .insert((channel, anchor), max_visible.max(1));
     }
 
-    /// Returns whether TTL countdowns are currently paused
-    /// (`hovered || selection_active || !window_focused`).
     #[must_use]
     pub const fn paused(&self) -> bool {
         self.hovered || self.selection_active || !self.window_focused
     }
 
-    /// Returns whether the pointer is hovering over the notice surface.
     #[must_use]
     pub const fn hovered(&self) -> bool {
         self.hovered
     }
 
-    /// Updates hover pause state; returns whether the flag changed.
     pub fn set_hovered(&mut self, hovered: bool) -> bool {
         let changed = self.hovered != hovered;
         self.hovered = hovered;
         changed
     }
 
-    /// Returns whether an active text selection is pausing TTL countdowns.
     #[must_use]
     pub const fn selection_active(&self) -> bool {
         self.selection_active
     }
 
-    /// Updates text-selection pause state; returns whether the flag changed.
     pub fn set_selection_active(&mut self, active: bool) -> bool {
         let changed = self.selection_active != active;
         self.selection_active = active;
         changed
     }
 
-    /// Returns whether the host window is currently focused.
     #[must_use]
     pub const fn window_focused(&self) -> bool {
         self.window_focused
     }
 
-    /// Updates window focus pause state; returns whether the flag changed.
     pub fn set_window_focused(&mut self, focused: bool) -> bool {
         let changed = self.window_focused != focused;
         self.window_focused = focused;
         changed
     }
 
-    /// Returns whether reduced-motion instant dismissal is enabled.
     #[must_use]
     pub const fn reduced_motion(&self) -> bool {
         self.reduced_motion
     }
 
-    /// Updates reduced-motion mode; returns whether the flag changed.
     pub fn set_reduced_motion(&mut self, reduced_motion: bool) -> bool {
         let changed = self.reduced_motion != reduced_motion;
         self.reduced_motion = reduced_motion;
         changed
     }
 
-    /// Returns the total number of entries currently in the manager (both `Active` and `Dismissing`).
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
-    /// Returns whether the manager holds no `Active` or `Dismissing` entries.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    /// Returns a slice of all currently tracked entries (`Active` and `Dismissing`).
     #[must_use]
     pub fn entries(&self) -> &[NoticeEntry] {
         &self.entries
     }
 
-    /// Looks up a currently tracked entry by identifier.
     #[must_use]
     pub fn entry(&self, id: u64) -> Option<&NoticeEntry> {
         self.entries.iter().find(|entry| entry.id == id)
     }
 
-    /// Returns read-only access to the bounded [`NotificationHistoryStore`].
     #[must_use]
     pub const fn history(&self) -> &NotificationHistoryStore {
         &self.history
     }
 
-    /// Returns mutable access to the bounded [`NotificationHistoryStore`].
     #[must_use]
     pub const fn history_mut(&mut self) -> &mut NotificationHistoryStore {
         &mut self.history
     }
 
-    /// Pushes a notice into the scheduler, applying:
-    /// 1. Single-primary-CTA normalization on `entry.actions`.
-    /// 2. Explicit `dedup_key` deduplication (`MergeCount`, `ReplaceInPlace`, `DropDuplicate`).
-    /// 3. Per-`source_key` sliding-window storm throttling.
-    /// 4. Insertion into the active queue with monotonic timestamps.
     pub fn push(&mut self, mut entry: NoticeEntry) -> NoticePushOutcome {
         if entry.id == 0 {
             entry.id = self.allocate_id();
@@ -366,7 +286,6 @@ impl NoticeManager {
             entry.duration
         };
 
-        // 1. Deduplication by explicit `dedup_key` within active entries.
         if let Some(ref key) = entry.dedup_key
             && let Some(existing_idx) = self.entries.iter().position(|existing| {
                 existing.is_active()
@@ -422,7 +341,6 @@ impl NoticeManager {
             }
         }
 
-        // 2. Sliding-window storm throttling by `source_key`.
         if let Some(ref source_key) = entry.source_key {
             let throttled = self.record_source_push_and_check_storm(source_key);
             if throttled
@@ -467,12 +385,6 @@ impl NoticeManager {
         NoticePushOutcome::Inserted { id }
     }
 
-    /// Dismisses a notice by identifier.
-    ///
-    /// - When `reduced_motion == true`: removes immediately (`0ms`), archives to
-    ///   [`NotificationHistoryStore`] if `archive_to_history` is set, and returns `true`.
-    /// - When `reduced_motion == false`: transitions to [`NoticeLifecycle::Dismissing`]
-    ///   for exit animation keepalive until [`Self::tick`] completes it.
     pub fn dismiss(&mut self, id: u64) -> bool {
         let Some(idx) = self
             .entries
@@ -483,7 +395,6 @@ impl NoticeManager {
         };
 
         let (channel, anchor) = (self.entries[idx].channel, self.entries[idx].anchor);
-        // 仅当前可见窗口内的条目才播放退场动画并锁定原视觉槽位；隐藏项直接 0ms 移除/归档。
         let slot_index = self.render_slot_index(channel, anchor, id);
 
         if self.reduced_motion || self.exit_duration.is_zero() || slot_index.is_none() {
@@ -509,8 +420,6 @@ impl NoticeManager {
         true
     }
 
-    /// Dismisses all active notices matching `suppression_key` (for host integration
-    /// with `PromptDecisions` "Don't show again" actions) and returns how many were dismissed.
     pub fn dismiss_by_suppression_key(&mut self, suppression_key: &str) -> usize {
         let ids: Vec<u64> = self
             .entries
@@ -529,7 +438,6 @@ impl NoticeManager {
         count
     }
 
-    /// Immediately removes a notice by identifier, bypassing exit animation and archival.
     pub fn remove(&mut self, id: u64) -> bool {
         let before = self.entries.len();
         self.entries.retain(|entry| entry.id != id);
@@ -537,18 +445,12 @@ impl NoticeManager {
         self.entries.len() != before
     }
 
-    /// Clears all active and dismissing entries and resets storm-throttling source windows
-    /// without modifying history.
     pub fn clear(&mut self) {
         self.entries.clear();
         self.dismissing_meta.clear();
         self.source_windows.clear();
     }
 
-    /// Advances the scheduler clock by `dt`:
-    /// - Freezes TTL countdowns whenever [`Self::paused`] is `true`.
-    /// - Transitions expired active entries to `Dismissing` (or immediate removal when `reduced_motion`).
-    /// - Advances `Dismissing` exit timers and archives finalized entries into [`NotificationHistoryStore`].
     pub fn tick(&mut self, dt: Duration) -> NoticeTick {
         self.now = self.now.saturating_add(dt);
         self.prune_expired_source_windows();
@@ -556,8 +458,6 @@ impl NoticeManager {
         let paused = self.paused();
         let instant_exit = self.reduced_motion || self.exit_duration.is_zero();
 
-        // 在推进倒计时前先快照当前各槽位可见项下标，确保同帧过期条目锁定原视觉槽位，
-        // 且不在可见窗口内的隐藏过期项直接 0ms 移除而不凭空播放退场动画。
         let visible_slots: FxHashMap<u64, usize> = if !paused && !dt.is_zero() && !instant_exit {
             let mut map = FxHashMap::default();
             for (channel, anchor) in self.occupied_slots() {
@@ -597,7 +497,6 @@ impl NoticeManager {
                                     },
                                 );
                             } else {
-                                // 隐藏溢出项过期直接 0ms 结束，不进入可见退场态。
                                 entry.lifecycle = NoticeLifecycle::Dismissed;
                                 entry.exit_remaining = Duration::ZERO;
                             }
@@ -645,8 +544,6 @@ impl NoticeManager {
         }
     }
 
-    /// Returns visible active entries for `(channel, anchor)` sorted by
-    /// `(priority DESC, pinned DESC, updated_at DESC, id DESC)` and truncated to `max_visible`.
     #[must_use]
     pub fn visible_entries(
         &self,
@@ -663,9 +560,6 @@ impl NoticeManager {
         active
     }
 
-    /// 返回 `(channel, anchor)` 槽位当前应当渲染的条目序列：
-    /// 正在退场的 `Dismissing` 条目计入 `max_visible` 可见配额并锁定其进入退场时的原视觉槽位，
-    /// 其余空槽位按优先级排序规则填充 `Active` 条目，总长度恒 `<= max_visible`。
     #[must_use]
     pub fn render_entries(
         &self,
@@ -724,7 +618,6 @@ impl NoticeManager {
         slots.into_iter().flatten().collect()
     }
 
-    /// 查询指定条目在 `(channel, anchor)` 当前渲染序列中的视觉槽位下标。
     fn render_slot_index(
         &self,
         channel: NoticeChannel,
@@ -736,7 +629,6 @@ impl NoticeManager {
             .position(|entry| entry.id == id)
     }
 
-    /// Returns the number of active entries in `(channel, anchor)` hidden behind the visible cap.
     #[must_use]
     pub fn hidden_count_for(&self, channel: NoticeChannel, anchor: NoticeAnchor) -> usize {
         let mut active_count = 0usize;
@@ -756,7 +648,6 @@ impl NoticeManager {
         active_count.saturating_sub(active_cap)
     }
 
-    /// Returns the total hidden overflow count across all channels at `anchor`.
     #[must_use]
     pub fn hidden_count(&self, anchor: NoticeAnchor) -> usize {
         [
@@ -769,8 +660,6 @@ impl NoticeManager {
         .sum()
     }
 
-    /// Returns distinct `(channel, anchor)` slots that currently have at least one
-    /// `Active` or `Dismissing` entry.
     #[must_use]
     pub fn occupied_slots(&self) -> Vec<(NoticeChannel, NoticeAnchor)> {
         let mut slots = Vec::new();
@@ -845,7 +734,6 @@ fn sort_by_visibility_rank(entries: &mut [&NoticeEntry]) {
     });
 }
 
-/// Convenience helper for checking whether an entry priority is protected (`High` or `Critical`).
 #[must_use]
 pub const fn is_high_priority(priority: NoticePriority) -> bool {
     matches!(priority, NoticePriority::High | NoticePriority::Critical)
@@ -866,7 +754,6 @@ mod tests {
     fn priority_protection_never_evicts_critical_or_error_notices() {
         let mut manager = NoticeManager::new().with_default_max_visible(3);
 
-        // Push a persistent Error (Critical) notice first.
         let err_entry = NoticeEntry::standard_card(1, "Disk Full", "Cannot save project.")
             .with_severity(Severity::Error);
         assert_eq!(err_entry.priority, NoticePriority::Critical);
@@ -874,7 +761,6 @@ mod tests {
         assert!(err_entry.is_persistent());
         manager.push(err_entry);
 
-        // Flood with 10 Normal/Low notices at the same anchor.
         for i in 2..=11 {
             manager.tick(Duration::from_millis(10));
             manager.push(
@@ -1044,7 +930,6 @@ mod tests {
         );
         assert_eq!(manager.len(), 2);
 
-        // Once the sliding window elapses, new pushes from the same source are admitted again.
         manager.tick(Duration::from_secs(3));
         let o5 = manager
             .push(NoticeEntry::standard_card(5, "Watcher", "File 5").with_source_key("fs-watch"));
@@ -1059,7 +944,6 @@ mod tests {
                 .with_duration(Some(Duration::from_secs(4))),
         );
 
-        // Hover freezes TTL.
         manager.set_hovered(true);
         assert!(manager.paused());
         manager.tick(Duration::from_secs(10));
@@ -1068,7 +952,6 @@ mod tests {
             Some(Duration::from_secs(4))
         );
 
-        // Selection active freezes TTL even after unhover.
         manager.set_hovered(false);
         manager.set_selection_active(true);
         assert!(manager.paused());
@@ -1078,7 +961,6 @@ mod tests {
             Some(Duration::from_secs(4))
         );
 
-        // Unfocused window freezes TTL.
         manager.set_selection_active(false);
         manager.set_window_focused(false);
         assert!(manager.paused());
@@ -1088,7 +970,6 @@ mod tests {
             Some(Duration::from_secs(4))
         );
 
-        // Resuming focus unfreezes TTL.
         manager.set_window_focused(true);
         assert!(!manager.paused());
         manager.tick(Duration::from_secs(2));
@@ -1110,7 +991,6 @@ mod tests {
                 .with_duration(Some(Duration::from_secs(1))),
         );
 
-        // Expire TTL -> transitions to Dismissing (kept alive for render_entries).
         let tick1 = manager.tick(Duration::from_secs(1));
         assert!(tick1.animating);
         assert!(tick1.dismissed_ids.is_empty());
@@ -1125,12 +1005,10 @@ mod tests {
             1
         );
 
-        // Partial exit tick still animating.
         let tick2 = manager.tick(Duration::from_millis(100));
         assert!(tick2.animating);
         assert!(tick2.dismissed_ids.is_empty());
 
-        // Final exit tick removes and archives Warning notice.
         let tick3 = manager.tick(Duration::from_millis(100));
         assert!(!tick3.animating);
         assert_eq!(tick3.dismissed_ids, vec![1]);
@@ -1138,7 +1016,6 @@ mod tests {
         assert!(manager.is_empty());
         assert_eq!(manager.history().len(), 1);
 
-        // Reduced motion: dismiss snaps in 0ms immediately.
         manager.set_reduced_motion(true);
         manager.push(
             NoticeEntry::standard_card(2, "Error", "Immediate dismiss")
@@ -1175,7 +1052,6 @@ mod tests {
             assert_eq!(visible[0].anchor, anchor);
         }
 
-        // SystemStack at TopCenter stays isolated from Transient at TopCenter.
         manager.push(NoticeEntry::system_banner(
             100,
             "Renderer Recovery",
@@ -1293,7 +1169,6 @@ mod tests {
         assert_eq!(banner.anchor, RectAnchor::TopCenter);
         assert_eq!(banner.duration, None);
 
-        // Explicit overrides are respected even when severity/variant changes later.
         let custom = NoticeEntry::compact_pill(7, "Custom")
             .with_copyable(true)
             .with_archive_to_history(true)
@@ -1306,7 +1181,6 @@ mod tests {
     fn suppression_key_and_primary_cta_restraint_and_custom_slot() {
         let mut manager = NoticeManager::new().with_reduced_motion(true);
 
-        // Two primary actions are demoted to Standard per Fluent 2 CTA restraint.
         let entry = NoticeEntry::standard_card(1, "Tip", "Use shortcut")
             .with_suppression_key("tips.shortcut")
             .with_custom_slot(
@@ -1332,7 +1206,6 @@ mod tests {
         assert_eq!(entry.actions[0].emphasis, NoticeActionEmphasis::Standard);
         assert_eq!(entry.actions[1].emphasis, NoticeActionEmphasis::Standard);
 
-        // Single primary action remains Primary.
         let single_primary = vec![
             NoticeAction::primary("retry", "Retry"),
             NoticeAction::subtle("ignore", "Ignore"),
@@ -1349,7 +1222,6 @@ mod tests {
         manager.push(entry);
         assert_eq!(manager.dismiss_by_suppression_key("tips.shortcut"), 1);
         assert!(manager.is_empty());
-        // Actionable entry was archived with its suppression_key intact.
         assert_eq!(
             manager
                 .history()
@@ -1373,27 +1245,22 @@ mod tests {
         }
         assert_eq!(manager.source_windows.len(), 16);
 
-        // Advancing within the window keeps all buckets alive.
         manager.tick(Duration::from_secs(3));
         assert_eq!(manager.source_windows.len(), 16);
 
-        // Push a fresh key at t = 3s.
         manager.push(
             NoticeEntry::standard_card(0, "Fresh", "Still inside window")
                 .with_source_key("dynamic.fresh"),
         );
         assert_eq!(manager.source_windows.len(), 17);
 
-        // Advancing to t = 6s expires the initial 16 keys (0 < 1s) while retaining "dynamic.fresh" (3s >= 1s).
         manager.tick(Duration::from_secs(3));
         assert_eq!(manager.source_windows.len(), 1);
         assert!(manager.source_windows.contains_key("dynamic.fresh"));
 
-        // clear() drops all remaining source_windows buckets immediately.
         manager.clear();
         assert!(manager.source_windows.is_empty());
 
-        // Advancing past the window also prunes any newly added expired buckets to zero.
         manager.push(
             NoticeEntry::standard_card(0, "Late", "Will expire").with_source_key("dynamic.late"),
         );
@@ -1408,7 +1275,6 @@ mod tests {
             .with_default_max_visible(3)
             .with_exit_duration(Duration::from_millis(180));
 
-        // 依次推入 4 条通知，最新 3 条（4, 3, 2）可见，id=1 处于隐藏队列。
         for id in 1..=4 {
             manager.tick(Duration::from_millis(10));
             manager.push(NoticeEntry::standard_card(id, format!("N{id}"), "Body"));
@@ -1425,7 +1291,6 @@ mod tests {
             1
         );
 
-        // 关闭 slot 0（id=4）：必须锁定在 slot 0，不得移至队尾，且隐藏项 id=1 不得提前晋升。
         assert!(manager.dismiss(4));
         let after_slot0: Vec<u64> = manager
             .render_entries(NoticeChannel::Transient, RectAnchor::BottomRight)
@@ -1439,7 +1304,6 @@ mod tests {
             1
         );
 
-        // 紧接着快速连点关闭中间项 slot 1（id=3）：两条退场项均保持原位。
         assert!(manager.dismiss(3));
         let after_rapid: Vec<u64> = manager
             .render_entries(NoticeChannel::Transient, RectAnchor::BottomRight)
@@ -1449,7 +1313,6 @@ mod tests {
         assert_eq!(after_rapid, vec![4, 3, 2]);
         assert!(after_rapid.len() <= 3);
 
-        // 退场完成后再释放槽位，隐藏项 id=1 才晋升可见。
         let tick = manager.tick(Duration::from_millis(180));
         assert_eq!(tick.dismissed_ids, vec![3, 4]);
         let after_exit: Vec<u64> = manager
@@ -1470,10 +1333,8 @@ mod tests {
             manager.tick(Duration::from_millis(10));
             manager.push(NoticeEntry::standard_card(id, format!("Info {id}"), "Body"));
         }
-        // 渲染顺序为 [3, 2, 1]，关闭 slot 0（id=3）。
         assert!(manager.dismiss(3));
 
-        // 退场期间推入更高优先级的 Critical Error 通知（id=99）。
         manager.tick(Duration::from_millis(20));
         manager.push(
             NoticeEntry::standard_card(99, "Critical", "Disk full").with_severity(Severity::Error),
@@ -1499,7 +1360,6 @@ mod tests {
             .with_default_max_visible(2)
             .with_exit_duration(Duration::from_millis(180));
 
-        // id=1（短 TTL）和 id=2 将被 id=3, id=4 挤入隐藏队列。
         manager.push(
             NoticeEntry::standard_card(1, "Hidden TTL", "Expires while hidden")
                 .with_severity(Severity::Warning)
@@ -1524,7 +1384,6 @@ mod tests {
                 .with_duration(Some(Duration::from_secs(10))),
         );
 
-        // 隐藏项 id=2 主动 dismiss：立即 0ms 移除并归档，绝不进入 render_entries。
         assert!(manager.dismiss(2));
         assert!(manager.entry(2).is_none());
         assert!(manager.history().get(2).is_some());
@@ -1535,7 +1394,6 @@ mod tests {
             .collect();
         assert_eq!(rendered_ids, vec![4, 3]);
 
-        // 隐藏项 id=1 TTL 过期：立即 0ms 移除并归档，不触发退场动画。
         let tick = manager.tick(Duration::from_millis(500));
         assert_eq!(tick.dismissed_ids, vec![1]);
         assert_eq!(tick.archived_ids, vec![1]);
@@ -1561,7 +1419,6 @@ mod tests {
             Some(Duration::from_millis(240))
         );
 
-        // 后续修改管理器默认退场时长，不得篡改已在退场中条目的起始分母。
         manager.set_exit_duration(Duration::from_millis(120));
         assert_eq!(manager.exit_duration(), Duration::from_millis(120));
         assert_eq!(

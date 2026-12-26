@@ -1,10 +1,3 @@
-//! `unbound-workspace` 纯逻辑内核全量单元测试。
-//!
-//! 覆盖强类型身份、N 路同向展平、五步原子事务与无副作用回滚、焦点就近回落、
-//! Pane Zoom 视图态与自动退出、固定标签分区隔离、尾标签与关闭激活策略、
-//! `clone_tab` 单例退化与嵌套过滤、生命周期事件、关闭前拦截钩子、
-//! 单窗拓扑撤销栈边界、四级 `Esc` 取消链与默认策略阈值。
-
 use std::collections::HashSet;
 
 use crate::{
@@ -18,7 +11,6 @@ use crate::{
     WorkspaceLifecycleEvent, WorkspacePolicy, normalize_tree, validate_tree,
 };
 
-/// 测试用克隆提供者：记录单例集合并单调分配新的 `ContentId`。
 struct MockCloneProvider {
     singletons: HashSet<ContentId>,
     next_content: u64,
@@ -146,7 +138,6 @@ fn normalize_prunes_empty_groups_and_collapses_single_child_split() {
 fn normalize_auto_unwraps_single_page_nested_unless_pinned_or_titled() {
     let policy = WorkspacePolicy::default();
 
-    // 未固定且未命名、仅剩 1 个普通 Page 的嵌套工作台应自动拆包。
     let inner_single = LayoutNode::TabGroup(TabGroupNode::new(
         NodeId(20),
         vec![TabSlot::page(SlotId(20), ContentId(200))],
@@ -168,7 +159,6 @@ fn normalize_auto_unwraps_single_page_nested_unless_pinned_or_titled() {
         other => panic!("expected TabGroup, got {other:?}"),
     }
 
-    // 带自定义标题或已固定的嵌套工作台不得自动拆包。
     let inner_titled = LayoutNode::TabGroup(TabGroupNode::new(
         NodeId(21),
         vec![TabSlot::page(SlotId(21), ContentId(201))],
@@ -196,7 +186,6 @@ fn transaction_rollback_on_empty_root_or_duplicate_ids_has_zero_side_effects() {
     let mut ws = Workspace::new(WindowId(1), true, ContentId(10), WorkspacePolicy::default());
     let snapshot_before = ws.clone();
 
-    // 1. 尝试清空根节点：事务必须返回 EmptyRoot 且零副作用回滚。
     {
         let mut tx = ws.begin_transaction();
         let gid = tx.draft_root().first_group_id().expect("group id");
@@ -210,7 +199,6 @@ fn transaction_rollback_on_empty_root_or_duplicate_ids_has_zero_side_effects() {
     }
     assert_eq!(ws, snapshot_before);
 
-    // 2. 尝试注入重复 ContentId：事务必须返回 DuplicateContentId 且零副作用回滚。
     {
         let mut tx = ws.begin_transaction();
         let new_slot = tx.ids_mut().next_slot_id();
@@ -225,7 +213,6 @@ fn transaction_rollback_on_empty_root_or_duplicate_ids_has_zero_side_effects() {
     }
     assert_eq!(ws, snapshot_before);
 
-    // 3. 尝试注入重复 SlotId：事务必须返回 DuplicateSlotId 且零副作用回滚。
     {
         let mut tx = ws.begin_transaction();
         let gid = tx.draft_root().first_group_id().expect("group id");
@@ -253,7 +240,6 @@ fn validate_tree_rejects_malformed_weights_and_nesting_depth() {
         vec![TabSlot::page(SlotId(2), ContentId(2))],
     ));
 
-    // 权重长度不匹配。
     let bad_len = LayoutNode::Split(SplitNode {
         id: NodeId(3),
         orientation: SplitOrientation::Horizontal,
@@ -269,7 +255,6 @@ fn validate_tree_rejects_malformed_weights_and_nesting_depth() {
         })
     );
 
-    // 权重包含非正值。
     let bad_weight = LayoutNode::Split(SplitNode {
         id: NodeId(4),
         orientation: SplitOrientation::Horizontal,
@@ -285,7 +270,6 @@ fn validate_tree_rejects_malformed_weights_and_nesting_depth() {
         })
     );
 
-    // 权重总和不等于 1.0。
     let bad_sum = LayoutNode::Split(SplitNode {
         id: NodeId(5),
         orientation: SplitOrientation::Horizontal,
@@ -300,7 +284,6 @@ fn validate_tree_rejects_malformed_weights_and_nesting_depth() {
         })
     ));
 
-    // 单子节点 Split。
     let single_child = LayoutNode::Split(SplitNode {
         id: NodeId(6),
         orientation: SplitOrientation::Horizontal,
@@ -327,7 +310,6 @@ fn focused_group_falls_back_to_nearest_sibling_when_closed() {
         .split_group(g2, SplitDirection::Right, ContentId(3))
         .expect("split g3");
 
-    // 当前为三栏水平布局 [g1, g2, g3]；聚焦中间栏 g2 并关闭其唯一标签。
     ws.focus_group(g2).expect("focus g2");
     assert_eq!(ws.focused_group_id(), g2);
 
@@ -335,7 +317,6 @@ fn focused_group_falls_back_to_nearest_sibling_when_closed() {
         .close_tab(g2, s2, &mut AllowAllCloseHook, || ContentId(999))
         .expect("close g2");
     assert!(matches!(outcome, CloseTabOutcome::Closed { .. }));
-    // 关闭 g2 后优先回落至紧邻的前兄弟 g1（而非远端或失效 ID）。
     assert_eq!(ws.focused_group_id(), g1);
     assert!(ws.root().find_group(g3).is_some());
 }
@@ -351,26 +332,22 @@ fn pane_zoom_is_pure_view_state_and_auto_exits_on_split_dock_or_close() {
     let tree_before_zoom = ws.root().clone();
     let undo_len_before = ws.undo_stack().undo_len();
 
-    // 开启与切换 Zoom 不改动布局树也不写入拓扑撤销栈。
     assert_eq!(ws.toggle_zoom(Some(g1)).expect("zoom g1"), Some(g1));
     assert_eq!(ws.zoomed_group_id(), Some(g1));
     assert_eq!(ws.root(), &tree_before_zoom);
     assert_eq!(ws.undo_stack().undo_len(), undo_len_before);
 
-    // 执行新分屏自动退出 Zoom。
     let (g3, _s3, _) = ws
         .split_group(g1, SplitDirection::Down, ContentId(3))
         .expect("split while zoomed");
     assert_eq!(ws.zoomed_group_id(), None);
 
-    // 重新放大 g2，执行停靠时自动退出 Zoom。
     ws.toggle_zoom(Some(g2)).expect("zoom g2");
     assert_eq!(ws.zoomed_group_id(), Some(g2));
     ws.dock_tab_within_window(s2, g3, None)
         .expect("dock while zoomed");
     assert_eq!(ws.zoomed_group_id(), None);
 
-    // 重新放大 g3 并关闭 g3 内全部标签导致该组坍缩，自动退出 Zoom。
     ws.toggle_zoom(Some(g3)).expect("zoom g3");
     let g3_slots: Vec<SlotId> = ws
         .root()
@@ -397,7 +374,6 @@ fn pinned_tab_partition_isolation_and_batch_close_skips_pinned() {
     let s_reg2 = ws.add_tab(gid, ContentId(4), false).expect("reg 2");
     let s_reg3 = ws.add_tab(gid, ContentId(5), false).expect("reg 3");
 
-    // 固定区强制锁定最左侧：[s_pin1, s_pin2 | s_reg1, s_reg2, s_reg3]。
     let order: Vec<SlotId> = ws
         .root()
         .find_group(gid)
@@ -408,7 +384,6 @@ fn pinned_tab_partition_isolation_and_batch_close_skips_pinned() {
         .collect();
     assert_eq!(order, vec![s_pin1, s_pin2, s_reg1, s_reg2, s_reg3]);
 
-    // 禁止把普通标签重排到固定区前。
     assert_eq!(
         ws.reorder_tab(gid, s_reg2, 0),
         Err(WorkspaceError::PinnedPartitionViolation {
@@ -416,7 +391,6 @@ fn pinned_tab_partition_isolation_and_batch_close_skips_pinned() {
             target_index: 0,
         })
     );
-    // 禁止把固定标签重排到普通区。
     assert_eq!(
         ws.reorder_tab(gid, s_pin1, 2),
         Err(WorkspaceError::PinnedPartitionViolation {
@@ -424,11 +398,9 @@ fn pinned_tab_partition_isolation_and_batch_close_skips_pinned() {
             target_index: 2,
         })
     );
-    // 同分区内重排允许。
     ws.reorder_tab(gid, s_pin2, 0).expect("reorder pinned");
     ws.reorder_tab(gid, s_reg3, 2).expect("reorder regular");
 
-    // 批量关闭其他标签（以 s_reg2 为锚点）：严格跳过 s_pin2 和 s_pin1，仅关闭 s_reg3 和 s_reg1。
     let events = ws
         .batch_close_tabs(gid, s_reg2, BatchCloseScope::Others, &mut AllowAllCloseHook)
         .expect("batch close others");
@@ -447,7 +419,6 @@ fn pinned_tab_partition_isolation_and_batch_close_skips_pinned() {
 
 #[test]
 fn last_tab_policy_main_prevent_secondary_close_and_replace_default() {
-    // 1. 默认主窗：PreventClose。
     let mut main_ws = Workspace::new(WindowId(1), true, ContentId(1), WorkspacePolicy::default());
     let mg = main_ws.focused_group_id();
     let ms = main_ws.root().find_group(mg).expect("mg").slots[0].id;
@@ -457,7 +428,6 @@ fn last_tab_policy_main_prevent_secondary_close_and_replace_default() {
     assert_eq!(outcome, CloseTabOutcome::PreventedLastTab { slot_id: ms });
     assert_eq!(main_ws.root().top_level_slot_count(), 1);
 
-    // 2. 默认副窗：CloseWindow。
     let mut sec_ws = Workspace::new(WindowId(2), false, ContentId(2), WorkspacePolicy::default());
     let sg = sec_ws.focused_group_id();
     let ss = sec_ws.root().find_group(sg).expect("sg").slots[0].id;
@@ -472,7 +442,6 @@ fn last_tab_policy_main_prevent_secondary_close_and_replace_default() {
         } if closed_slot_id == ss
     ));
 
-    // 3. ReplaceWithDefault 策略。
     let replace_policy = WorkspacePolicy {
         main_window_last_tab_policy: LastTabPolicy::ReplaceWithDefault,
         ..WorkspacePolicy::default()
@@ -509,7 +478,6 @@ fn last_tab_policy_main_prevent_secondary_close_and_replace_default() {
 
 #[test]
 fn close_activation_order_previous_and_next_sibling() {
-    // 默认 PreviousSibling：关闭 index 2 激活 index 1；关闭 index 0 激活新 index 0。
     let mut ws = Workspace::new(WindowId(1), true, ContentId(1), WorkspacePolicy::default());
     let gid = ws.focused_group_id();
     let s0 = ws.root().find_group(gid).expect("g").slots[0].id;
@@ -522,13 +490,11 @@ fn close_activation_order_previous_and_next_sibling() {
         .expect("close s2");
     assert_eq!(ws.root().find_group(gid).expect("g").active_slot, Some(s1));
 
-    // 关闭第 0 项 s0 时激活新的第 0 项 s1。
     ws.activate_tab(gid, s0).expect("activate s0");
     ws.close_tab(gid, s0, &mut AllowAllCloseHook, || ContentId(99))
         .expect("close s0");
     assert_eq!(ws.root().find_group(gid).expect("g").active_slot, Some(s1));
 
-    // 切换为 NextSibling：关闭第 0 项 s1 激活后继 s3。
     ws.policy_mut().close_activation_order = CloseActivationOrder::NextSibling;
     ws.close_tab(gid, s1, &mut AllowAllCloseHook, || ContentId(99))
         .expect("close s1");
@@ -547,7 +513,6 @@ fn clone_tab_page_singleton_fallback_and_nested_filtering() {
 
     let mut provider = MockCloneProvider::new([ContentId(50), ContentId(60)], 1000);
 
-    // 1. 普通 Page 克隆：生成新 ContentId 与新 SlotId。
     let (outcome, _) = ws
         .clone_tab(g1, s_normal, None, &mut provider)
         .expect("clone normal page");
@@ -559,7 +524,6 @@ fn clone_tab_page_singleton_fallback_and_nested_filtering() {
         } if new_content_ids == &vec![ContentId(1000)]
     ));
 
-    // 2. 全局单例在同组克隆：禁止复制，退化返回 FallbackToMoveSingleton。
     let (outcome, events) = ws
         .clone_tab(g1, s_singleton, None, &mut provider)
         .expect("singleton same group");
@@ -572,7 +536,6 @@ fn clone_tab_page_singleton_fallback_and_nested_filtering() {
     );
     assert!(events.is_empty());
 
-    // 3. 全局单例跨组克隆：退化为移动至目标组并产出 MovedWithinWindow。
     let (outcome, events) = ws
         .clone_tab(g1, s_singleton, Some(g2), &mut provider)
         .expect("singleton cross group");
@@ -593,13 +556,12 @@ fn clone_tab_page_singleton_fallback_and_nested_filtering() {
         }]
     );
 
-    // 4. Nested 混合普通页 + 单例页：递归克隆并自动过滤内部单例。
     let mixed_nested = LayoutNode::TabGroup(TabGroupNode::new(
         NodeId(500),
         vec![
-            TabSlot::page(SlotId(501), ContentId(60)), // 单例，应被过滤
-            TabSlot::page(SlotId(502), ContentId(61)), // 普通页，应被克隆
-            TabSlot::page(SlotId(503), ContentId(62)), // 普通页，应被克隆
+            TabSlot::page(SlotId(501), ContentId(60)),
+            TabSlot::page(SlotId(502), ContentId(61)),
+            TabSlot::page(SlotId(503), ContentId(62)),
         ],
     ));
     let s_nested_mixed = ws
@@ -617,7 +579,6 @@ fn clone_tab_page_singleton_fallback_and_nested_filtering() {
         other => panic!("expected Cloned, got {other:?}"),
     }
 
-    // 5. Nested 内部全为单例：拒绝克隆且零副作用。
     let only_singleton_nested = LayoutNode::TabGroup(TabGroupNode::new(
         NodeId(600),
         vec![TabSlot::page(SlotId(601), ContentId(70))],
@@ -653,7 +614,6 @@ fn lifecycle_events_cover_move_transfer_close_and_pruned_orphans() {
         .split_group(ga1, SplitDirection::Right, ContentId(3))
         .expect("split ga2");
 
-    // 1. MovedWithinWindow
     let move_events = win_a
         .dock_tab_within_window(s_move, ga2, None)
         .expect("move within window");
@@ -667,7 +627,6 @@ fn lifecycle_events_cover_move_transfer_close_and_pruned_orphans() {
         }]
     );
 
-    // 2. DetachedForTransfer -> AttachedFromTransfer
     let (detached_slot, detach_events, empty) = win_a
         .detach_tab_for_transfer(s_move)
         .expect("detach for transfer");
@@ -702,7 +661,6 @@ fn lifecycle_events_cover_move_transfer_close_and_pruned_orphans() {
         }]
     );
 
-    // 3. PrunedOrphans：通过自定义事务直接丢弃槽位而未声明 Closed 时自动检测孤儿。
     let mut tx = win_b.begin_transaction();
     tx.draft_root_mut()
         .find_group_mut(gb1)
@@ -726,7 +684,6 @@ fn before_close_hook_cancels_single_and_selective_batch_close() {
     let s2 = ws.add_tab(gid, ContentId(2), false).expect("s2");
     let s3 = ws.add_tab(gid, ContentId(3), false).expect("s3");
 
-    // 拦截 s2 的单标签关闭。
     let mut cancel_s2 = |ctx: &BeforeCloseContext| {
         if ctx.slot_id == s2 {
             assert_eq!(ctx.reason, CloseReason::SingleTab);
@@ -741,7 +698,6 @@ fn before_close_hook_cancels_single_and_selective_batch_close() {
     assert_eq!(outcome, CloseTabOutcome::Cancelled { slot_id: s2 });
     assert_eq!(ws.root().find_group(gid).expect("g").slots.len(), 3);
 
-    // 批量关闭 s1 右侧时，钩子仅拦截 s2、放行 s3。
     let mut protect_s2 = |ctx: &BeforeCloseContext| {
         if ctx.slot_id == s2 {
             CloseDecision::Cancel
@@ -781,13 +737,11 @@ fn topology_undo_stack_records_only_topology_and_ignores_view_preview_and_transf
     let s2 = ws.add_tab(g1, ContentId(2), false).expect("s2");
     assert_eq!(ws.undo_stack().undo_len(), 0);
 
-    // 1. 分屏记录 1 条拓扑撤销。
     let (g2, s3, _) = ws
         .split_group(g1, SplitDirection::Right, ContentId(3))
         .expect("split");
     assert_eq!(ws.undo_stack().undo_len(), 1);
 
-    // 2. 切换激活标签、切换聚焦窗格、方向聚焦、Zoom 切换均不写入撤销栈。
     ws.activate_tab(g1, s1).expect("activate s1");
     ws.activate_tab(g1, s2).expect("activate s2");
     ws.focus_group(g2).expect("focus g2");
@@ -796,7 +750,6 @@ fn topology_undo_stack_records_only_topology_and_ignores_view_preview_and_transf
     ws.exit_zoom();
     assert_eq!(ws.undo_stack().undo_len(), 1);
 
-    // 3. 拖动预览偏移不写入撤销栈；松手提交权重才写入 1 条。
     let split_id = ws.root().id();
     let preview = ws
         .preview_split_weights(split_id, 0, 0.15)
@@ -808,14 +761,12 @@ fn topology_undo_stack_records_only_topology_and_ignores_view_preview_and_transf
         .expect("commit weights");
     assert_eq!(ws.undo_stack().undo_len(), 2);
 
-    // 4. 跨窗摘离/挂载明确不写入撤销栈，避免跨窗反向拉回。
     let (detached, _, _) = ws.detach_tab_for_transfer(s2).expect("detach");
     assert_eq!(ws.undo_stack().undo_len(), 2);
     ws.attach_tab_from_transfer(detached, g1, None)
         .expect("attach");
     assert_eq!(ws.undo_stack().undo_len(), 2);
 
-    // 5. 连续撤销权重提交与分屏，再重做恢复。
     ws.undo_topology().expect("undo resize");
     if let LayoutNode::Split(split) = ws.root() {
         assert!((split.weights[0] - 0.5).abs() < WEIGHT_SUM_EPSILON);
@@ -841,9 +792,7 @@ fn split_weight_adjustment_only_affects_adjacent_pair_and_clamps_ratio() {
         .split_group(g2, SplitDirection::Right, ContentId(3))
         .expect("split 3");
 
-    // 初始展平三栏权重为 [0.5, 0.25, 0.25]。
     let split_id = ws.root().id();
-    // 极大正向偏移拖动第 0 根分隔条：第 2 栏 0.25 保持不动，前两栏总和 0.75 按 max_split_ratio(0.80) 钳制为 [0.60, 0.15]。
     ws.commit_split_weights(split_id, 0, 10.0)
         .expect("commit clamped weights");
 
@@ -867,12 +816,10 @@ fn directional_focus_and_move_active_tab_to_adjacent() {
         .split_group(g1, SplitDirection::Right, ContentId(2))
         .expect("split right");
 
-    // 从 g2 向左切换焦点回到 g1。
     assert_eq!(ws.focused_group_id(), g2);
     assert_eq!(ws.focus_direction(SplitDirection::Left), Some(g1));
     assert_eq!(ws.focused_group_id(), g1);
 
-    // 将 g1 当前激活标签 s1_extra 向右移至相邻窗格 g2。
     ws.activate_tab(g1, s1_extra).expect("activate s1_extra");
     let events = ws
         .move_active_tab_to_adjacent(SplitDirection::Right)
@@ -891,7 +838,6 @@ fn directional_focus_and_move_active_tab_to_adjacent() {
 
 #[test]
 fn esc_cancel_step_four_tier_priority_chain() {
-    // 全部激活：优先 CancelActiveDrag。
     assert_eq!(
         EscCancelStep::resolve(&EscCancelContext {
             has_active_drag: true,
@@ -901,7 +847,6 @@ fn esc_cancel_step_four_tier_priority_chain() {
         }),
         Some(EscCancelStep::CancelActiveDrag)
     );
-    // 无拖拽：优先 CloseTopPopup。
     assert_eq!(
         EscCancelStep::resolve(&EscCancelContext {
             has_active_drag: false,
@@ -911,7 +856,6 @@ fn esc_cancel_step_four_tier_priority_chain() {
         }),
         Some(EscCancelStep::CloseTopPopup)
     );
-    // 无拖拽与弹窗：优先 DismissWindowOverlay。
     assert_eq!(
         EscCancelStep::resolve(&EscCancelContext {
             has_active_drag: false,
@@ -921,7 +865,6 @@ fn esc_cancel_step_four_tier_priority_chain() {
         }),
         Some(EscCancelStep::DismissWindowOverlay)
     );
-    // 仅剩 Pane Zoom：ExitPaneZoom。
     assert_eq!(
         EscCancelStep::resolve(&EscCancelContext {
             has_active_drag: false,
@@ -931,10 +874,8 @@ fn esc_cancel_step_four_tier_priority_chain() {
         }),
         Some(EscCancelStep::ExitPaneZoom)
     );
-    // 全部关闭：返回 None。
     assert_eq!(EscCancelStep::resolve(&EscCancelContext::default()), None);
 
-    // 验证命令枚举可正常构造与序列化。
     let cmd = WorkspaceCommand::ToggleZoom(None);
     let encoded = serde_json::to_string(&cmd).expect("serialize command");
     let decoded: WorkspaceCommand = serde_json::from_str(&encoded).expect("deserialize command");
@@ -991,7 +932,6 @@ fn nested_workbench_cyclic_nesting_and_max_depth_rejected() {
         .add_nested_tab(g_root, inner_tree, Some("Desk L1".to_string()))
         .expect("add L1 nested");
 
-    // 1. 禁止把嵌套槽位停靠到其自身子树内部（防循环自嵌套）。
     assert_eq!(
         ws.dock_tab_within_window(nested_slot, inner_group_id, None),
         Err(WorkspaceError::CyclicNesting {
@@ -999,7 +939,6 @@ fn nested_workbench_cyclic_nesting_and_max_depth_rejected() {
         })
     );
 
-    // 2. 超出默认 max_nesting_depth = 3 时拒绝创建。
     let l4 = LayoutNode::TabGroup(TabGroupNode::new(
         NodeId(400),
         vec![
@@ -1052,7 +991,6 @@ fn recursive_leaf_count_and_last_tab_policy_inside_sole_nested_workbench() {
     assert_eq!(ws.root().top_level_slot_count(), 1);
     assert_eq!(ws.total_leaf_tab_count(), 2);
 
-    // 顶层仅 1 个嵌套工作台但内部有 2 个叶子 Tab：关闭第 1 个内部 Tab 应正常成功，不触发 LastTabPolicy。
     let first_close = ws
         .close_tab(inner_group_id, inner_s1, &mut AllowAllCloseHook, || {
             ContentId(999)
@@ -1061,7 +999,6 @@ fn recursive_leaf_count_and_last_tab_policy_inside_sole_nested_workbench() {
     assert!(matches!(first_close, CloseTabOutcome::Closed { .. }));
     assert_eq!(ws.total_leaf_tab_count(), 1);
 
-    // 关闭全窗最后 1 个叶子 Tab 时触发 LastTabPolicy::PreventClose。
     let last_close = ws
         .close_tab(inner_group_id, inner_s2, &mut AllowAllCloseHook, || {
             ContentId(999)
@@ -1093,7 +1030,6 @@ fn tab_slot_is_all_singletons_and_from_detached_slot_unwraps_nested_and_unpins_p
     assert!(!nested_mixed.is_all_singletons(|cid| cid == ContentId(100)));
     assert!(nested_mixed.is_all_singletons(|cid| cid == ContentId(100) || cid == ContentId(101)));
 
-    // from_detached_slot(Page): 自动清除 pinned 并构建单组单页副窗。
     let ws_page =
         Workspace::from_detached_slot(WindowId(10), singleton_page, WorkspacePolicy::default())
             .expect("detached page workspace");
@@ -1105,7 +1041,6 @@ fn tab_slot_is_all_singletons_and_from_detached_slot_unwraps_nested_and_unpins_p
     assert_eq!(g_page.slots.len(), 1);
     assert!(!g_page.slots[0].pinned);
 
-    // from_detached_slot(Nested): 自动拆去外层嵌套壳，直接以 body 作为新副窗根。
     let ws_nested =
         Workspace::from_detached_slot(WindowId(11), nested_mixed, WorkspacePolicy::default())
             .expect("detached nested workspace");
@@ -1124,7 +1059,6 @@ fn pinned_tab_auto_unpins_with_event_on_cross_group_split_and_transfer() {
         .split_group(g1, SplitDirection::Right, ContentId(4))
         .expect("split g2");
 
-    // 1. 跨组移动固定标签 -> 自动解固并发出 UnpinnedByDrag。
     let move_events = win_a
         .dock_tab_within_window(pinned_s1, g2, None)
         .expect("cross group move");
@@ -1142,7 +1076,6 @@ fn pinned_tab_auto_unpins_with_event_on_cross_group_split_and_transfer() {
             .pinned
     );
 
-    // 2. 分屏停靠固定标签 -> 自动解固并发出 UnpinnedByDrag。
     let (g3, split_events) = win_a
         .dock_tab_as_split(pinned_s2, g2, SplitDirection::Down)
         .expect("split pinned");
@@ -1160,7 +1093,6 @@ fn pinned_tab_auto_unpins_with_event_on_cross_group_split_and_transfer() {
             .pinned
     );
 
-    // 3. 跨窗挂载固定标签 -> 自动解固并发出 UnpinnedByDrag。
     let mut win_b = Workspace::new(
         WindowId(2),
         false,
@@ -1194,7 +1126,6 @@ fn color_group_create_compact_collapse_active_and_ungroup() {
     let s2 = ws.add_tab(gid, ContentId(2), false).unwrap();
     let s3 = ws.add_tab(gid, ContentId(3), false).unwrap();
 
-    // 选择非相邻的 s1 与 s3 建组，归一化后应自动收拢为连续块 [s1, s3, s2]。
     let cg_id = ws
         .create_color_group(gid, &[s1, s3], "Research", TabGroupColor::Teal)
         .unwrap();
@@ -1206,7 +1137,6 @@ fn color_group_create_compact_collapse_active_and_ungroup() {
     assert_eq!(group.color_groups[0].color, TabGroupColor::Teal);
     assert!(!group.color_groups[0].collapsed);
 
-    // 激活 s3（组内标签）并折叠色彩组，允许折叠且不强行切走当前激活页。
     ws.activate_tab(gid, s3).unwrap();
     let collapsed = ws.toggle_color_group_collapsed(gid, cg_id).unwrap();
     assert!(collapsed);
@@ -1214,7 +1144,6 @@ fn color_group_create_compact_collapse_active_and_ungroup() {
     assert_eq!(group.active_slot, Some(s3));
     assert!(group.find_color_group(cg_id).unwrap().collapsed);
 
-    // 重命名、改色与解散分组（保留全部标签）。
     ws.rename_color_group(gid, cg_id, "Docs").unwrap();
     ws.recolor_color_group(gid, cg_id, TabGroupColor::Purple)
         .unwrap();
@@ -1240,13 +1169,11 @@ fn color_group_rejects_pinned_slot_and_prunes_when_last_member_removed() {
     let s2 = ws.add_tab(gid, ContentId(2), false).unwrap();
     ws.set_tab_pinned(gid, s1, true).unwrap();
 
-    // 固定标签不允许加入色彩组。
     let err = ws
         .create_color_group(gid, &[s1], "PinnedGroup", TabGroupColor::Blue)
         .unwrap_err();
     assert!(matches!(err, WorkspaceError::PinnedSlotInColorGroup { .. }));
 
-    // 为非固定标签建组，固定该标签后应自动脱组并清理空色彩组。
     let cg_id = ws
         .create_color_group(gid, &[s2], "Work", TabGroupColor::Orange)
         .unwrap();
@@ -1282,7 +1209,6 @@ fn color_group_validate_catches_non_contiguous_and_palette_adapts_theme() {
         }
     );
 
-    // 语义色盘在深浅色主题下均返回不透明颜色，且 Custom 原样透传。
     for preset in TabGroupColor::presets() {
         assert_eq!(preset.rgba(false)[3], 0xFF);
         assert_eq!(preset.rgba(true)[3], 0xFF);
@@ -1368,7 +1294,6 @@ fn from_detached_slot_returns_error_on_empty_nested_subtree() {
 
 #[test]
 fn remap_subtree_ids_and_cross_window_attach_avoid_node_id_1_collision() {
-    // 目标窗口内部已有 NodeId(1) 与 SlotId(1)。
     let mut target_ws = Workspace::new(
         WindowId::new(1),
         true,
@@ -1377,7 +1302,6 @@ fn remap_subtree_ids_and_cross_window_attach_avoid_node_id_1_collision() {
     );
     let target_gid = target_ws.focused_group_id();
 
-    // 构造同样包含 NodeId(1)、NodeId(2)、SlotId(1)、SlotId(2) 的分屏嵌套槽位。
     let nested_split = LayoutNode::Split(SplitNode::new_equal(
         NodeId::new(1),
         SplitOrientation::Horizontal,
@@ -1399,7 +1323,6 @@ fn remap_subtree_ids_and_cross_window_attach_avoid_node_id_1_collision() {
         vec![ContentId::new(201), ContentId::new(202)]
     );
 
-    // 1. attach_tab_from_transfer 自动重映射冲突外层 SlotId 与全部内层 NodeId/SlotId，保留 ContentId。
     let mut ws_attach = target_ws.clone();
     let _events = ws_attach
         .attach_tab_from_transfer(incoming_slot.clone(), target_gid, None)
@@ -1416,7 +1339,6 @@ fn remap_subtree_ids_and_cross_window_attach_avoid_node_id_1_collision() {
     );
     assert_eq!(ws_attach.total_leaf_tab_count(), 3);
 
-    // 2. attach_slot_as_split 同样零冲突通过并保留业务 ContentId。
     let mut ws_split = target_ws.clone();
     let (new_gid, split_sid, _) = ws_split
         .attach_slot_as_split(incoming_slot.clone(), target_gid, SplitDirection::Right)
@@ -1428,7 +1350,6 @@ fn remap_subtree_ids_and_cross_window_attach_avoid_node_id_1_collision() {
         Some(vec![ContentId::new(201), ContentId::new(202)])
     );
 
-    // 3. attach_slot_as_nested 零硬编码 NodeId(1) 碰撞。
     let anchor_sid = target_ws
         .root()
         .find_group(target_gid)
@@ -1488,7 +1409,6 @@ fn dock_session_os_topmost_hint_short_circuits_external_and_locks_app_window() {
     let source = DragSource::from_workspace(&ws_a, tab_a2).expect("source");
     let mut session = DockSession::new(&ws_a, combined, source);
 
-    // 重叠坐标 (760, 300) 位于右边缘：虽然 snap_a 在列表前面，但 OS Z 序锁定 Window 2。
     let hit_b = session.update_pointer_with_os_topmost(
         Point2D::new(760.0, 300.0),
         DockDragModifiers::default(),
@@ -1500,7 +1420,6 @@ fn dock_session_os_topmost_hint_short_circuits_external_and_locks_app_window() {
             if window_id == WindowId::new(2)
     ));
 
-    // 注入第三方窗口遮挡：立即短路为 TearOut 自由空间，绝不被滞回粘滞在 Window 2 上。
     let occluded = session.update_pointer_with_os_topmost(
         Point2D::new(760.0, 300.0),
         DockDragModifiers::default(),
@@ -1523,17 +1442,14 @@ fn wave22_non_finite_split_weights_and_ratios_hardening() {
         .expect("split right");
     let split_id = ws.root().id();
 
-    // Non-finite delta must be rejected cleanly without panicking or mutating weights.
     for bad_delta in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let err = ws.commit_split_weights(split_id, 0, bad_delta);
         assert!(err.is_err(), "expected error for delta={bad_delta}");
     }
 
-    // Overflowing divider_index (usize::MAX) must return IndexOutOfBounds rather than panicking.
     let err = ws.commit_split_weights(split_id, usize::MAX, 0.1);
     assert!(matches!(err, Err(WorkspaceError::IndexOutOfBounds { .. })));
 
-    // Policy with NaN min/max split ratio must not panic inside f64::clamp.
     let bad_policy = WorkspacePolicy {
         min_split_ratio: f64::NAN,
         max_split_ratio: f64::NAN,
@@ -1549,7 +1465,6 @@ fn wave22_non_finite_split_weights_and_ratios_hardening() {
         .commit_split_weights(split_id_2, 0, 0.25)
         .expect("fallback safe ratio clamps should succeed");
 
-    // normalize_tree and collect_group_bounds must recover safely from NaN/Inf/subnormal weights.
     let bad_split = LayoutNode::Split(SplitNode {
         id: NodeId::new(10),
         orientation: SplitOrientation::Horizontal,
@@ -1576,7 +1491,6 @@ fn wave22_non_finite_split_weights_and_ratios_hardening() {
     let normalized = normalize_tree(bad_split, &WorkspacePolicy::default()).expect("normalized");
     validate_tree(&normalized, &WorkspacePolicy::default()).expect("valid normalized split");
 
-    // Subnormal weights that would underflow on division must normalize cleanly.
     let subnormal_split = LayoutNode::Split(SplitNode {
         id: NodeId::new(20),
         orientation: SplitOrientation::Vertical,
@@ -1602,7 +1516,6 @@ fn wave22_structural_depth_cap_protects_validate_normalize_bounds_and_prune() {
     use crate::persistence::prune_layout_slots;
     use crate::tree::MAX_LAYOUT_TREE_DEPTH;
 
-    // Build an alternating Split chain deeper than MAX_LAYOUT_TREE_DEPTH so it cannot flatten.
     let mut next_id = 1u64;
     let mut node = LayoutNode::TabGroup(TabGroupNode::new(
         NodeId::new(next_id),
@@ -1628,14 +1541,12 @@ fn wave22_structural_depth_cap_protects_validate_normalize_bounds_and_prune() {
         });
     }
 
-    // validate_tree rejects trees exceeding MAX_LAYOUT_TREE_DEPTH without stack overflow.
     let validation = validate_tree(&node, &WorkspacePolicy::default());
     assert!(matches!(
         validation,
         Err(WorkspaceError::MaxNestingDepthExceeded { .. })
     ));
 
-    // collect_group_bounds terminates safely within the depth guard and emits only finite rects.
     let bounds = node.top_level_group_bounds();
     assert!(!bounds.is_empty());
     assert!(
@@ -1644,7 +1555,6 @@ fn wave22_structural_depth_cap_protects_validate_normalize_bounds_and_prune() {
             .all(|(_, r)| r.w.is_finite() && r.h.is_finite())
     );
 
-    // normalize_tree and prune_layout_slots terminate safely without stack overflow.
     let _ = normalize_tree(node.clone(), &WorkspacePolicy::default());
     let _ = prune_layout_slots(node, &mut |_| false);
 }
@@ -1663,7 +1573,6 @@ fn wave22_zero_clone_empty_window_check_and_color_group_compaction() {
     let s3 = ws.add_tab(gid, ContentId::new(30), false).unwrap();
     let s4 = ws.add_tab(gid, ContentId::new(40), false).unwrap();
 
-    // Form a color group on s2 and s4 (non-contiguous initially) and verify compaction.
     let cg = ws
         .create_color_group(gid, &[s2, s4], "Group", crate::TabGroupColor::Blue)
         .expect("create color group");
@@ -1677,7 +1586,6 @@ fn wave22_zero_clone_empty_window_check_and_color_group_compaction() {
     assert_eq!(cg_positions.len(), 2);
     assert_eq!(cg_positions[1], cg_positions[0] + 1);
 
-    // Detaching non-last tabs keeps window non-empty; detaching the final tab signals empty.
     let (_, _, empty1) = ws.detach_tab_for_transfer(s1).unwrap();
     assert!(!empty1);
     let (_, _, empty2) = ws.detach_tab_for_transfer(s2).unwrap();

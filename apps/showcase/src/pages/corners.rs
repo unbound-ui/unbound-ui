@@ -1,5 +1,4 @@
-//! 设计指南：统一超椭圆圆角系统专题页（`PageId::Corners`，ADR-0094）。
-//! lang-allow: Showcase 圆角系统专题页内置中英双语文案
+// lang-allow: Showcase 圆角系统专题页内置中英双语文案
 
 use accesskit::Role;
 use unbound_math::{
@@ -13,10 +12,8 @@ use unbound_theme::{
 use super::{DemoCtx, DemoKind, ExampleDef, KnobSpec, PageInfo};
 use crate::canvas::{AlignX, AlignY};
 
-/// 控件联动墙中「应用到全局外观」交互按钮的稳定部件编号。
 pub const PART_APPLY_GLOBAL: u16 = 1;
 
-/// 圆角系统专题页静态元数据。
 pub const CORNERS_INFO: PageInfo = PageInfo {
     title: "Corner system",
     short: "Corner system",
@@ -30,7 +27,6 @@ pub const CORNERS_INFO: PageInfo = PageInfo {
     keywords: "corner radius superellipse squircle xiaomi alive ios bevel sharp continuous curvature g2 dwm",
 };
 
-/// 圆角系统专题页全部 3 个交互实验卡片定义。
 pub const CORNERS_EXAMPLES: &[ExampleDef] = &[
     ExampleDef::new(
         "Superellipse math & Xiaomi Alive n=3 lab",
@@ -102,7 +98,6 @@ canvas.stroke_with_corner_n(box_rect, radius, corner_n, border, 2.0);"#,
     .with_height(296.0),
 ];
 
-/// 根据控件联动墙（卡片 1）的两个分段旋钮索引构造 [`CornerSettings`]。
 #[must_use]
 pub fn wall_settings_from_knobs(
     preset_idx: usize,
@@ -128,7 +123,6 @@ pub fn wall_settings_from_knobs(
     }
 }
 
-/// 返回超椭圆曲率对应的几何连续性级别标签。
 fn continuity_label(is_sharp: bool, n: f32, is_zh: bool) -> &'static str {
     if is_sharp {
         if is_zh {
@@ -161,7 +155,6 @@ fn continuity_label(is_sharp: bool, n: f32, is_zh: bool) -> &'static str {
     }
 }
 
-/// 返回 6-bit 编码所属分类说明（精确预设槽 `0..=3` 或对数刻度槽 `4..=63`）。
 fn codec_slot_desc(code: u8, is_zh: bool) -> &'static str {
     match code {
         0 => {
@@ -202,7 +195,6 @@ fn codec_slot_desc(code: u8, is_zh: bool) -> &'static str {
     }
 }
 
-/// 返回窗口圆角档位的可读名称（对应 Win11 DWM 离散枚举）。
 fn dwm_tier_label(tier: WindowCornerTier) -> &'static str {
     match tier {
         WindowCornerTier::DoNotRound => "DWMWCP_DONOTROUND",
@@ -211,7 +203,6 @@ fn dwm_tier_label(tier: WindowCornerTier) -> &'static str {
     }
 }
 
-/// 返回预设的本地化短名称。
 fn preset_short_label(preset: CornerPreset, is_zh: bool) -> &'static str {
     match preset {
         CornerPreset::Sharp => {
@@ -240,7 +231,6 @@ fn preset_short_label(preset: CornerPreset, is_zh: bool) -> &'static str {
     }
 }
 
-/// 返回尺度的本地化短名称。
 fn scale_short_label(scale: CornerRadiusScale, is_zh: bool) -> &'static str {
     match scale {
         CornerRadiusScale::None => {
@@ -274,7 +264,6 @@ fn scale_short_label(scale: CornerRadiusScale, is_zh: bool) -> &'static str {
     }
 }
 
-/// 卡片 1：超椭圆数学与小米 Alive $n = 3$ 对比实验室。
 pub fn superellipse_lab(ctx: &mut DemoCtx<'_, '_>) {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
@@ -299,14 +288,12 @@ pub fn superellipse_lab(ctx: &mut DemoCtx<'_, '_>) {
     let css_k = corner_n_to_css_k(eff_n);
     let gpu_code = encode_corner_n_u6(eff_n);
 
-    // 左右分栏：左侧为小米 Alive 风格大尺寸主样本，右侧为数学读数 + 5 枚迷你样本。
     let gap = 16.0;
     let left_w = (rect.size.x * 0.38).clamp(210.0, 290.0);
     let left_panel = Rect::new(rect.origin.x, rect.origin.y, left_w, rect.size.y);
     let right_x = left_panel.max().x + gap;
     let right_w = (rect.size.x - left_w - gap).max(200.0);
 
-    // 左侧底板。
     ctx.canvas.rect_exempt(
         left_panel,
         8.0,
@@ -335,7 +322,6 @@ pub fn superellipse_lab(ctx: &mut DemoCtx<'_, '_>) {
         AlignY::Center,
     );
 
-    // 大尺寸主样本（受小米 2021 原研哉 Alive Logo 启发）。
     let hero_size = (left_panel.size.x - 56.0)
         .min(left_panel.size.y - 86.0)
         .clamp(112.0, 172.0);
@@ -357,7 +343,6 @@ pub fn superellipse_lab(ctx: &mut DemoCtx<'_, '_>) {
         10.0,
     );
 
-    // 内部居中品牌徽标胶囊（保证亮暗主题下高对比度可读性）。
     let badge_w = (hero_size * 0.66).clamp(78.0, 118.0);
     let badge_h = 40.0;
     let badge_rect = Rect::new(
@@ -408,7 +393,6 @@ pub fn superellipse_lab(ctx: &mut DemoCtx<'_, '_>) {
         AlignY::Center,
     );
 
-    // 叠加标准 CSS n=2 圆弧参考线，清晰凸显超椭圆肩部曲率差异。
     if show_css_overlay && hero_radius > 0.5 {
         ctx.canvas.stroke_with_corner_n(
             hero_rect,
@@ -419,7 +403,6 @@ pub fn superellipse_lab(ctx: &mut DemoCtx<'_, '_>) {
         );
     }
 
-    // 底部图例说明。
     let legend = if show_css_overlay && hero_radius > 0.5 {
         if is_zh {
             "实心：当前超椭圆  ·  蓝线：CSS n=2 参考"
@@ -445,7 +428,6 @@ pub fn superellipse_lab(ctx: &mut DemoCtx<'_, '_>) {
         AlignY::Center,
     );
 
-    // 右上：实时数学与 6-bit 编解码读数卡片。
     let readout_h = 152.0;
     let readout_rect = Rect::new(right_x, rect.origin.y, right_w, readout_h);
     ctx.canvas.rect_exempt(
@@ -530,7 +512,6 @@ pub fn superellipse_lab(ctx: &mut DemoCtx<'_, '_>) {
         );
     }
 
-    // 右下：5 枚并排迷你样本（Sharp / n=1 / n=2 / n=3 / n=4.5）。
     let strip_y = readout_rect.max().y + 12.0;
     let strip_h = (rect.max().y - strip_y).max(96.0);
     let strip_rect = Rect::new(right_x, strip_y, right_w, strip_h);
@@ -629,7 +610,6 @@ pub fn superellipse_lab(ctx: &mut DemoCtx<'_, '_>) {
     }
 }
 
-/// 卡片 2：全局控件联动墙与一键应用到全局外观。
 pub fn component_wall(ctx: &mut DemoCtx<'_, '_>) {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
@@ -650,7 +630,6 @@ pub fn component_wall(ctx: &mut DemoCtx<'_, '_>) {
     let wall_h = (rect.size.y - bar_h - 12.0).max(150.0);
     let wall_rect = Rect::new(rect.origin.x, rect.origin.y, rect.size.x, wall_h);
 
-    // 预览容器底板（使用当前预览配置的 Card 圆角）。
     ctx.canvas.rect_with_corner_n(
         wall_rect,
         card_c.radii[0] * 2.0,
@@ -667,7 +646,6 @@ pub fn component_wall(ctx: &mut DemoCtx<'_, '_>) {
     let right_w = (wall_rect.size.x - pad * 2.0 - col_gap - left_w).max(150.0);
     let col_y = wall_rect.origin.y + pad;
 
-    // 左列：卡片、主/次按钮、带焦点环的输入框。
     let col_title = if is_zh {
         format!(
             "语义角色预览 · Card {:.0}px / Control {:.0}px / Overlay {:.0}px (n={:.2})",
@@ -709,7 +687,6 @@ pub fn component_wall(ctx: &mut DemoCtx<'_, '_>) {
         6.0,
     );
 
-    // 按钮行：主按钮 + 次按钮。
     let btn_y = inner_card.origin.y + 14.0;
     let btn_h = 34.0;
     let btn_w = ((inner_card.size.x - 36.0) * 0.5).clamp(80.0, 140.0);
@@ -751,7 +728,6 @@ pub fn component_wall(ctx: &mut DemoCtx<'_, '_>) {
         AlignY::Center,
     );
 
-    // 输入框 + 外扩焦点环（同源跟随超椭圆曲率）。
     let input_y = primary_btn.max().y + 16.0;
     let input_rect = Rect::new(
         inner_card.origin.x + 14.0,
@@ -804,7 +780,6 @@ pub fn component_wall(ctx: &mut DemoCtx<'_, '_>) {
         AlignY::Center,
     );
 
-    // 右列：CORNER_EXEMPT 圆形单选点与胶囊开关（直角模式下依然保持正圆！）。
     let exempt_card = Rect::new(
         inner_card.max().x + col_gap,
         col_y + 26.0,
@@ -839,7 +814,6 @@ pub fn component_wall(ctx: &mut DemoCtx<'_, '_>) {
         AlignY::Center,
     );
 
-    // 圆形单选按钮样本。
     let radio_y = exempt_card.origin.y + 38.0;
     let radio_outer = Rect::new(exempt_card.origin.x + 14.0, radio_y, 20.0, 20.0);
     ctx.canvas
@@ -870,7 +844,6 @@ pub fn component_wall(ctx: &mut DemoCtx<'_, '_>) {
         AlignY::Center,
     );
 
-    // 胶囊开关轨道与圆滑块样本。
     let sw_y = radio_y + 32.0;
     let sw_track = Rect::new(exempt_card.origin.x + 14.0, sw_y, 40.0, 20.0);
     ctx.canvas
@@ -914,7 +887,6 @@ pub fn component_wall(ctx: &mut DemoCtx<'_, '_>) {
         AlignY::Center,
     );
 
-    // 底部联动栏：「应用到全局外观」按钮 + 实时全局状态与 Win11 DWM 档位说明。
     let bar_y = wall_rect.max().y + 12.0;
     let bar_rect = Rect::new(rect.origin.x, bar_y, rect.size.x, bar_h);
     ctx.canvas.rect_exempt(
@@ -973,7 +945,6 @@ pub fn component_wall(ctx: &mut DemoCtx<'_, '_>) {
         AlignY::Center,
     );
 
-    // 右侧状态回读 + Win11 DWM 离散档位边界标注。
     let info_x = apply_btn_rect.max().x + 14.0;
     let info_w = (bar_rect.max().x - info_x - 12.0).max(120.0);
     let global_line = if is_zh {
@@ -1015,7 +986,6 @@ pub fn component_wall(ctx: &mut DemoCtx<'_, '_>) {
     );
 }
 
-/// 卡片 3：粗描边、阴影与圆角裁剪三联放大检视台。
 pub fn fidelity_lab(ctx: &mut DemoCtx<'_, '_>) {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
@@ -1098,7 +1068,6 @@ pub fn fidelity_lab(ctx: &mut DemoCtx<'_, '_>) {
 
         match i {
             0 => {
-                // (1) 梯度归一化等宽粗描边。
                 ctx.canvas.rect_with_corner_n(
                     sample_rect,
                     sample_r,
@@ -1118,7 +1087,6 @@ pub fn fidelity_lab(ctx: &mut DemoCtx<'_, '_>) {
                 );
             }
             1 => {
-                // (2) 远场钳制各向同性盒阴影。
                 ctx.canvas.rect_with_corner_n(
                     sample_rect,
                     sample_r,
@@ -1138,7 +1106,6 @@ pub fn fidelity_lab(ctx: &mut DemoCtx<'_, '_>) {
                 );
             }
             _ => {
-                // (3) 超椭圆圆角裁剪容器 + 内部条纹子块 + 外轮廓验证贴合。
                 ctx.canvas.rect_with_corner_n(
                     sample_rect,
                     sample_r,

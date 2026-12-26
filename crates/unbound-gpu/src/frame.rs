@@ -1,21 +1,3 @@
-//! 帧编排：端到端的 GPU 驱动渲染管线。
-//!
-//! 单次 [`Renderer::render`] 调用按顺序执行：
-//!
-//! ```text
-//! CPU：在瞬态环中线性分配、对场景哈希/差分并构建补丁
-//!  1. upload      ：宿主写入瞬态环，补丁描述目标地址
-//!  2. scatter     ：计算着色器将补丁拷贝到持久化池
-//!  3. cull        ：计算着色器执行视口剔除并生成 64 位排序键
-//!  4. sort        ：对 (key, index) 执行 8 趟稳定 LSD 基数排序
-//!  5. indirect    ：计算着色器将连续同前缀键压缩为间接绘制命令
-//!  6. opaque core ：由前向后的纯深度预 Pass，构建 Hi-Z 深度遮挡
-//!  7. uber pass   ：单次 MDI 绘制（由后向前），Early-Z 剔除被遮挡片元
-//! ```
-//!
-//! CPU 每帧仅处理 O(变更节点数)；O(可见图元数) 的工作全部在 GPU 完成。
-//! 仅移动相机的帧上传 **0 字节**——测试 `camera_only_frame_uploads_nothing` 对此进行了断言。
-
 #![allow(unsafe_op_in_unsafe_fn)]
 
 use std::sync::Arc;
@@ -60,26 +42,15 @@ pub use crate::backdrop_blur::{
 };
 pub use crate::external_texture::{ExternalTextureFormat, ManagedExternalTextureDesc};
 
-/// 完整 64 位键所需的基数位趟数（每趟 8 位）。
 const RADIX_PASSES: u32 = 8;
-/// 每个基数排序块的元素数；必须与排序着色器中的 `BLOCK` 一致。
 const RADIX_BLOCK: u32 = 256;
-/// 启动期排序/索引缓冲的轻量初始图元容量（32K 图元），超限时按 2 的幂次动态倍增扩容。
 const INITIAL_CAPACITY_PRIMITIVES: u32 = 32_768;
-/// 运行期排序/索引缓冲允许动态扩容的图元上限（1M 图元）。
 const MAX_CAPACITY_PRIMITIVES: u32 = 1 << 20;
-/// 运行期持久化显存池允许动态扩容的字节上限（128 MiB）。
 const MAX_POOL_CAPACITY_BYTES: u64 = 128 << 20;
-/// 回读暂存缓冲区的轻量启动初始容量（256 KiB）。
 const INITIAL_STAGING_BYTES: u64 = 256 << 10;
-/// 每个图层 Pass 允许的间接绘制批次上限。
 pub const MAX_DRAW_RUNS: u32 = 16;
-/// 单帧内允许的 `cull → sort → indirect` 多 Pass 独立计数器切片上限（覆盖 Canvas + 多段 Backdrop + Overlay）。
 pub(crate) const MAX_PASSES_PER_FRAME: usize = 8;
 
-/// 将毛玻璃背板正 `split_z` 切点与预浮层 ROI 捕获截断深度 `roi_cutoff` 去重升序归并。
-///
-/// 最坏单帧 Pass 数：`Canvas(1) + Tiers(4) + Cutoff(1) + Top(1) = 7 <= MAX_PASSES_PER_FRAME(8)`。
 #[must_use]
 pub(crate) fn merge_z_split_points(
     backdrop_tiers: &[u16],
@@ -103,13 +74,8 @@ pub(crate) fn merge_z_split_points(
     points[..count].sort_unstable();
     (points, count)
 }
-/// 写入命令缓冲区的阶段时间戳标记数量。
-/// 瞬态上传环按需扩容的绝对总字节上限（256 MiB），防止异常场景无限占用宿主可见显存。
 const MAX_TRANSIENT_RING_BYTES: u64 = 256 << 20;
 
-/// 计算满足单帧槽位 `needed_slot_bytes` 的新瞬态环总字节容量（256B 对齐、按 2 的幂增长）。
-///
-/// 若超过 [`MAX_TRANSIENT_RING_BYTES`] 或 `u32::MAX` 则返回 `None`。
 fn compute_grown_ring_total_bytes(
     current_slot_bytes: u32,
     needed_slot_bytes: usize,
@@ -137,7 +103,6 @@ fn compute_grown_ring_total_bytes(
     u32::try_from(total).ok()
 }
 
-/// 单帧槽位挂起的捕获上下文（等待对应围栏退役后拼装 `FrameCaptureResult`）。
 #[derive(Debug)]
 struct PendingSlotCapture {
     mode: crate::capture::CaptureMode,
@@ -149,7 +114,6 @@ struct PendingSlotCapture {
     frozen_scene: Option<crate::capture::FrozenSceneData>,
 }
 
-/// 离屏渲染目标（颜色 + 深度）。
 #[derive(Debug)]
 pub struct RenderTarget {
     pub width: u32,
@@ -165,7 +129,6 @@ pub struct RenderTarget {
     layout: vk::ImageLayout,
 }
 
-/// 单个图层 Pass 的相机状态。
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct Camera {
     pub chunk: [i32; 2],
@@ -175,11 +138,6 @@ pub struct Camera {
 }
 
 impl Camera {
-    /// 静态 UI 图层的相机。
-    ///
-    /// 约定：`local`/`chunk` 表示映射到视口**中心**的世界坐标点，因此 UI 相机
-    /// 位于逻辑坐标 `viewport_size / (2 · dpi_scale)`，画布相机位于 `canvas_centre`。
-    /// 这使同一套着色器公式无需分支即可同时服务可平移画布与静态面板。
     #[must_use]
     pub fn ui(viewport: (f32, f32), dpi_scale: f32) -> Self {
         let scale = if dpi_scale.is_finite() && dpi_scale > 0.0 {
@@ -205,7 +163,6 @@ impl Camera {
         }
     }
 
-    /// 对准指定画布世界坐标中心的相机。
     #[must_use]
     pub fn canvas(chunk: [i32; 2], local: [f32; 2], zoom: f32, dpi_scale: f32) -> Self {
         Self {
@@ -217,9 +174,7 @@ impl Camera {
     }
 }
 
-/// 向上对齐至 `align` 的整数倍（用于满足存储缓冲与非一致显存刷写对齐要求）。
 #[inline]
-/// 清理模糊裁剪 UV 矩形中的非有限值与越界坐标，退化时回落至全幅 `[0.0, 0.0, 1.0, 1.0]`。
 fn sanitize_blur_uv_rect(uv_rect: [f32; 4]) -> [f32; 4] {
     if !uv_rect.iter().all(|v| v.is_finite()) {
         return crate::texture_blur::TextureBlurSourceKey::FULL_UV_RECT;
@@ -244,11 +199,6 @@ pub(crate) const fn align_up(value: u64, align: u64) -> u64 {
     }
 }
 
-/// 按在飞帧槽位切分的关键 CPU/GPU 缓冲步长布局。
-///
-/// 在 `frames_in_flight >= 2` 时，帧 `N+1` 的 CPU 写入（`patches`）与 GPU 计算/光栅化
-/// （`keys`/`idx`/`sort_scratch`/`commands`/`counters`）严格落在各自槽位区间内，
-/// 彻底消除跨帧写读踩踏。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FrameBufferSlices {
     pub frame_count: usize,
@@ -256,15 +206,12 @@ pub(crate) struct FrameBufferSlices {
     pub idx_stride: u64,
     pub sort_scratch_stride: u64,
     pub commands_stride: u64,
-    /// 单个 Pass 计数器切片步长（至少 64B 并按 `host_align` 对齐）。
     pub counter_pass_stride: u64,
-    /// 单帧全部 Pass 计数器总步长（`counter_pass_stride * MAX_PASSES_PER_FRAME`）。
     pub counters_stride: u64,
     pub patches_stride: u64,
 }
 
 impl FrameBufferSlices {
-    /// 按设备存储缓冲偏移对齐与非一致内存刷写粒度计算各缓冲的单帧切片步长。
     #[must_use]
     pub(crate) const fn new(
         frame_count: usize,
@@ -356,7 +303,6 @@ impl FrameBufferSlices {
         ((slot % self.frame_count) as u64) * self.counters_stride
     }
 
-    /// 计算指定帧槽位与 Pass 下标对应的独立 64B 计数器缓冲字节偏移。
     #[inline]
     pub(crate) const fn counters_pass_offset(&self, slot: usize, pass_index: usize) -> u64 {
         let clamped_pass = if pass_index < MAX_PASSES_PER_FRAME {
@@ -373,10 +319,6 @@ impl FrameBufferSlices {
     }
 }
 
-/// 计算共享深度附件的图像用途标志。
-///
-/// 默认仅包含 `DEPTH_STENCIL_ATTACHMENT | TRANSFER_DST`；仅在 DevTools `Inspect` 激活需要
-/// 深度快照时追加 `TRANSFER_SRC`（ADR-0083 / ADR-0116 按需修订）。
 #[must_use]
 const fn depth_attachment_usage(supports_transfer_src: bool) -> vk::ImageUsageFlags {
     let mut usage = vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT.as_raw()
@@ -387,10 +329,6 @@ const fn depth_attachment_usage(supports_transfer_src: bool) -> vk::ImageUsageFl
     vk::ImageUsageFlags::from_raw(usage)
 }
 
-/// 渲染器持有的单实例共享 `D32_SFLOAT` 深度附件图像与视图。
-///
-/// 普通 2D 帧通过帧初深度屏障同步跨帧访问，无需为每个在飞帧槽位重复分配；
-/// 默认不附带 `TRANSFER_SRC`，仅在 DevTools `Inspect` 激活需要深度快照时按需重建切换。
 #[derive(Debug)]
 struct DepthAttachment {
     image: vk::Image,
@@ -483,8 +421,6 @@ impl DepthAttachment {
         }
     }
 
-    /// # Safety
-    /// 设备必须处于空闲状态。
     unsafe fn destroy(&self, gpu: &Gpu) {
         let device = &gpu.device;
         device.destroy_image_view(self.view, None);
@@ -493,12 +429,6 @@ impl DepthAttachment {
     }
 }
 
-/// 判定透明预乘合成窗口是否需要启用条件化 sRGB-Premul Resolve Pass。
-///
-/// 仅当设备支持 `independentBlend`、`clear_alpha < 1.0` 且
-/// `composite_alpha == CompositeAlphaMode::PreMultiplied` 时返回 `true`；
-/// 不透明窗口、不支持 `PRE_MULTIPLIED` 的平台或缺少 `independentBlend` 特性的设备自动绕过，
-/// 避免多附件独立混合状态违反 `VUID-VkPipelineColorBlendStateCreateInfo-pAttachments-00605`。
 #[must_use]
 pub fn should_enable_srgb_premul_resolve(
     clear_alpha: f32,
@@ -510,35 +440,19 @@ pub fn should_enable_srgb_premul_resolve(
         && composite_alpha == crate::swapchain::CompositeAlphaMode::PreMultiplied
 }
 
-/// 渲染器执行单个图层 Pass 所需的全部输入数据。
 #[derive(Debug)]
 pub struct SceneUpload<'a> {
     pub primitives: &'a [GpuPrimitiveInstance],
     pub transforms: &'a [GpuTransform],
     pub clips: &'a [GpuClipNode],
     pub payloads: &'a [GpuPayload],
-    /// 当四个数组任意一项变更时由调用方递增。版本号相同时完全跳过上传（使平移零开销）。
     pub generation: u64,
     pub camera: Camera,
-    /// 64 位排序键的前缀：`(layer << 56) | (barrier << 40) | (variant << 36)`。
     pub key_prefix: u64,
-    /// 自上次上传以来发生变更的图元索引区间。
-    ///
-    /// 空切片表示“全量上传”；非空切片表示“仅这些图元变更”：渲染器跳过其余场景，
-    /// 仅将这些切片以补丁形式写入持久化池，使悬停或滑块拖拽仅消耗数字节上传。
-    ///
-    /// 区间为半开图元索引。变换、裁剪与载荷不会在此路径重传。
     pub dirty_ranges: &'a [(u32, u32)],
-    /// 标记图元池未变但轻量级辅助表已变更，可在局部更新路径中单独暂存而无需全量上传。
     pub aux_changed: bool,
-    /// 在主 Pass 之后、呈现之前合成的毛玻璃背景区域。
     pub backdrops: &'a [BackdropRequest],
-    /// 可选画布通道相机（当 `canvas_primitive_count > 0` 时，先使用该相机绘制
-    /// `primitives[0..canvas_primitive_count]` 至 `PassLayer::Canvas`，再以 `LOAD` 模式
-    /// 使用 `camera` 绘制剩余 `primitives[canvas_primitive_count..]`）。
-    /// 为 `None` 时回退使用 `camera`。
     pub canvas_camera: Option<Camera>,
-    /// 归属 `PassLayer::Canvas` 的前导图元数量（须位于 `primitives` 切片头部）。
     pub canvas_primitive_count: u32,
 }
 
@@ -561,18 +475,13 @@ impl Default for SceneUpload<'_> {
     }
 }
 
-/// 逐帧统计计数器，供调试覆盖层展示及 KPI 测试断言。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct FrameStats {
     pub submitted: u32,
     pub visible: u32,
-    /// 兼容口径：退役回读后更新为 GPU 累计间接绘制批次数，未回读前为 CPU 录制绘制调用数。
     pub draw_calls: u32,
-    /// CPU 侧本帧录制的图形绘制调用次数（主 Pass 间接绘制命令 + 毛玻璃合成绘制），不会被 GPU 回读覆写。
     pub recorded_draw_calls: u32,
-    /// GPU 侧 `indirect.comp` 生成的跨 Pass 累计间接绘制批次数（退役回读后更新）。
     pub indirect_draw_runs: u32,
-    /// 本帧执行的 `cull → sort → indirect` Pass 次数。
     pub render_passes: u32,
     pub patches: u32,
     pub bytes_uploaded: u32,
@@ -581,7 +490,6 @@ pub struct FrameStats {
 }
 
 impl FrameStats {
-    /// 主 Pass 发出的间接绘制批次数，KPI 红线为 `<= 4`。
     #[must_use]
     pub const fn mdi_draw_calls(&self) -> u32 {
         if self.indirect_draw_runs > 0 {
@@ -592,7 +500,6 @@ impl FrameStats {
     }
 }
 
-/// 为单个渲染器分配独立的图形命令池与逐帧同步原语。
 fn create_renderer_frames(gpu: &Gpu) -> Result<(vk::CommandPool, Vec<FrameSync>), GpuError> {
     // SAFETY: 仅在有效设备上创建命令池、命令缓冲区与围栏；若中途失败会完整清理已创建句柄。
     unsafe {
@@ -643,17 +550,12 @@ fn create_renderer_frames(gpu: &Gpu) -> Result<(vk::CommandPool, Vec<FrameSync>)
     }
 }
 
-/// 渲染器主体：管理设备资源与帧执行调度。
 pub struct Renderer {
     pub gpu: Arc<Gpu>,
-    /// 本渲染器独占的图形命令池，避免多渲染器共享 `Arc<Gpu>` 时并发访问同一命令池。
     command_pool: vk::CommandPool,
-    /// 本渲染器独占的逐帧同步原语（每在飞帧一份围栏与命令缓冲区）。
     frames: Vec<FrameSync>,
     pub pipelines: Pipelines,
-    /// 离屏渲染目标（窗口模式下保持 `None` 懒分配，仅无头 `render()` / `read_pixels()` 时按需创建）。
     pub target: Option<RenderTarget>,
-    /// 逻辑离屏渲染目标尺寸（在 `target` 尚未懒分配时仍保留期望宽高）。
     target_extent: (u32, u32),
     pool: PersistentPool,
     pool_buffer: Buffer,
@@ -661,98 +563,52 @@ pub struct Renderer {
     ring_buffer: Buffer,
     ring_tracker: AdaptiveStagingTracker,
     lut_buffer: Buffer,
-    /// 单个主题 LUT 槽位的字节步长（按存储缓冲偏移与非一致原子尺寸对齐，至少 4096 字节）。
     lut_stride: u64,
-    /// CPU 侧暂存的最新 4 KiB 主题 LUT 表项，待目标帧槽位围栏退役后再刷入 GPU，避免在途竞争。
     lut_entries: [[u16; 4]; 512],
-    /// 主题 LUT 写入代次；每次调用 `write_theme` 递增。
     lut_generation: u64,
-    /// 各在飞帧槽位已刷入的 LUT 代次，用于跳过静态帧的重复刷写。
     lut_slot_generations: Vec<u64>,
-    /// 副不透明主题 LUT 按在飞帧槽位隔离的宿主可见 BDA 缓冲（仅在透明窗口启用双 LUT 时懒分配）。
     opaque_lut_buffer: Option<Buffer>,
-    /// CPU 侧暂存的最新 4 KiB 不透明副主题 LUT 表项（`None` 表示未启用双 LUT）。
     opaque_lut_entries: Option<Box<[[u16; 4]; 512]>>,
-    /// 副不透明主题 LUT 写入代次；每次更新或清除递增。
     opaque_lut_generation: u64,
-    /// 各在飞帧槽位已刷入的副不透明 LUT 代次。
     opaque_lut_slot_generations: Vec<u64>,
-    /// 扩展检视参数按在飞帧槽位隔离的宿主可见 BDA 缓冲（懒分配并支持动态扩容）。
     inspector_params_buffer: Option<Buffer>,
-    /// 单个扩展检视参数槽位的对齐字节步长。
     inspector_params_slot_stride: u64,
-    /// CPU 侧暂存的当前帧扩展检视参数列表（索引与 `GpuPayload::_reserved[1]` 一一对应）。
     inspector_params_entries: Vec<GpuInspectorParams>,
-    /// 扩展检视参数写入代次；每次更新递增。
     inspector_params_generation: u64,
-    /// 各在飞帧槽位已刷入的扩展检视参数代次。
     inspector_params_slot_generations: Vec<u64>,
-    /// 双纹理对比差值参数按在飞帧槽位隔离的宿主可见 BDA 缓冲（懒分配并支持动态扩容）。
     compare_diff_params_buffer: Option<Buffer>,
-    /// 单个双纹理对比差值参数槽位的对齐字节步长。
     compare_diff_params_slot_stride: u64,
-    /// CPU 侧暂存的当前帧双纹理对比差值参数列表（索引与 `GpuPayload::_reserved[2]` 一一对应）。
     compare_diff_params_entries: Vec<GpuCompareDiffParams>,
-    /// 双纹理对比差值参数写入代次；每次更新递增。
     compare_diff_params_generation: u64,
-    /// 各在飞帧槽位已刷入的双纹理对比差值参数代次。
     compare_diff_params_slot_generations: Vec<u64>,
-    /// 按 `frames_in_flight` 隔离的 128 槽动态 GPU 时间戳查询池（ADR-0116）。
     timing: Option<crate::timing::DynamicTimestampPool>,
-    /// 是否开启极轻量常驻 GPU 计时模式（仅记录帧起止与纹理模糊 Pass 起止）。
     lightweight_timing_enabled: bool,
-    /// 常驻观测模式（`Off` / `TimingOnly` / `Inspect`）。
     capture_mode: crate::capture::CaptureMode,
-    /// 单帧一次性武装的抓帧模式（消费一帧后自动回归 `capture_mode`）。
     one_shot_capture_mode: Option<crate::capture::CaptureMode>,
-    /// 当前帧实际生效的观测模式（仅在 `render` / `record_frame` 期间有效）。
     active_frame_capture_mode: crate::capture::CaptureMode,
-    /// 当前窗口对应的双层 `(device_epoch, surface_epoch)` 令牌。
     capture_epoch: crate::capture::DualLayerEpoch,
-    /// 懒分配的 4 KiB/槽位 `HostVisible` Indirect 256B 异步回读缓冲（`Off` 态零分配）。
     indirect_readback_buffer: Option<Buffer>,
-    /// 单个在飞帧槽位在 `indirect_readback_buffer` 中的字节步长。
     indirect_readback_slot_stride: u64,
-    /// 各在飞帧槽位挂起的捕获上下文。
     slot_captures: Vec<Option<PendingSlotCapture>>,
-    /// 最近一次已完成退役并装配好的单帧捕获交付物。
     completed_capture: Option<crate::capture::FrameCaptureResult>,
-    /// 实时主视口热切的诊断视图模式（默认 `Normal`，零开销）。
     live_diagnostic_mode: crate::capture::DiagnosticViewMode,
-    /// 离屏重放期间临时覆盖的诊断视图模式（重放结束后恢复为 `None`，不影响实时视口）。
     replay_diagnostic_override: Option<crate::capture::DiagnosticViewMode>,
-    /// 当前帧已按需解析的 4 条诊断管线句柄（`Normal`/`PassIsolation` 为 `None`）。
     active_diagnostic_pipelines: Option<crate::diagnostic_pipelines::DiagnosticPipelineSet>,
-    /// 冻结帧离屏重放结果有界 LRU 缓存。
     replay_cache: crate::replay::ReplayCache,
-    /// 当前外部颜色目标是否支持 `TRANSFER_SRC`（离屏 `self.target` 默认为 `true`）。
     external_supports_transfer_src: bool,
-    /// 可选爆炸视图 3D 渲染配置；为 `None` 时 100% 走既有 2D 零开销热路径。
     exploded_view: Option<crate::exploded::ExplodedViewConfig>,
-    /// 爆炸视图 3D 参数块按在飞帧槽位隔离的宿主可见 BDA 缓冲（懒分配，关闭时释放）。
     exploded_params_buffer: Option<Buffer>,
-    /// 单个爆炸视图参数槽位的对齐字节步长。
     exploded_params_slot_stride: u64,
-    /// 爆炸视图紧凑层级侧表按在飞帧槽位隔离的宿主可见 BDA 缓冲（懒分配，关闭时释放）。
     exploded_layer_buffer: Option<Buffer>,
-    /// 单个爆炸视图层级侧表槽位的对齐字节步长。
     exploded_layer_slot_stride: u64,
-    /// 爆炸视图跨帧复用的合成图元切片缓冲（仅在存在毛玻璃代理/线框/舞台底板时使用）。
     exploded_staging_prims: Vec<GpuPrimitiveInstance>,
-    /// 爆炸视图跨帧复用的合成载荷切片缓冲（仅在舞台网格需要追加载荷时使用）。
     exploded_staging_payloads: Vec<GpuPayload>,
-    /// 爆炸视图跨帧复用的层级侧表 CPU 暂存缓冲。
     exploded_staging_layers: Vec<u32>,
-    /// 标记持久化图元池当前是否驻留了爆炸视图合成图元（退出爆炸视图时自动触发重传）。
     exploded_synthetic_scene_uploaded: bool,
-    /// 当前正在录制的帧的爆炸视图计划。
     exploded_active_plan: Option<ExplodedFramePlan>,
-    /// 当前正在录制的在飞帧槽位下标。
     current_frame_slot: usize,
-    /// 最近一次退役槽位零阻塞读回的 GPU 可见图元数与间接绘制调用数。
     retired_visible: u32,
     retired_draw_calls: u32,
-    /// 每个在飞帧槽位最近一次录制执行的 `cull → sort → indirect` Pass 次数，用于多 Pass 计数器聚合回读。
     frame_pass_counts: Vec<u32>,
 
     prim_handle: PoolHandle,
@@ -773,146 +629,72 @@ pub struct Renderer {
     counters: Buffer,
     patches: Buffer,
     staging: Buffer,
-    /// 按在飞帧槽位隔离的缓冲切片步长布局。
     frame_slices: FrameBufferSlices,
-    /// `idx_a` 动态倍增扩容代次；每次扩容递增，供各槽位在围栏退役后安全重绑描述符。
     idx_binding_generation: u64,
-    /// 各在飞帧槽位已绑定的 `idx_a` 代次，避免修改在途帧正在使用的描述符集。
     idx_slot_generations: Vec<u64>,
-    /// 单实例共享 `D32_SFLOAT` 深度附件，通过帧初深度屏障同步跨帧访问；默认无 `TRANSFER_SRC`。
     depth: DepthAttachment,
-    /// 窗口扩缩容退役的旧深度附件延迟销毁队列（确保 `ensure_depth_size` 零 `wait_idle` 阻塞）。
     deferred_depth_destroys: DeferredDestroyQueue<DepthAttachment>,
-    /// `ensure_depth_size` 触发同步 `wait_idle` 的次数（异步化后恒为 0，供回归单测断言）。
     depth_wait_idle_count: u64,
 
     capacity_primitives: u32,
-    /// 持久化池当前所处的上传版本号。
     generation: UploadGeneration,
     frame_index: u64,
     pub stats: FrameStats,
-    /// 应用内亚克力背景模糊与零拷贝外部纹理模糊子管线。
     backdrop_blur: BackdropBlurPipeline,
-    /// 实时动效（LiveMotion）全屏程序化 Vulkan 渲染管线（懒编译、零描述符集）。
     live_motion_pipeline: crate::live_motion::LiveMotionPipeline,
-    /// 当前帧启用的实时动效 Push Constants（`None` 时跳过全屏三角形 Pass）。
     live_motion: Option<crate::live_motion::LiveMotionPushConstants>,
-    /// 用于暂存场景字节的复用缓冲区（跨帧保留容量，仅清空内容以实现每帧零分配）。
     staging_bytes: Vec<u8>,
-    /// 跨帧复用的暂存字节区间列表。
     staging_spans: Vec<(u32, u32, u32)>,
-    /// 跨帧复用的散布补丁列表。
     staging_patches: Vec<GpuScatterPatch>,
-    /// 安装后绑定到 Bindless 描述符槽位的图集集合。
     atlases: Option<std::sync::Arc<crate::atlas::AtlasSet>>,
-    /// 供调用方注册外部纹理的 Bindless 槽位（`48..304`）簿记器。
     external_slots: ExternalTextureSlots,
-    /// 非托管外部纹理释放后待在飞帧围栏退役再解绑并归还的 Bindless 槽位队列。
     deferred_external_slot_unbinds: DeferredDestroyQueue<u32>,
-    /// DevTools 双槽零拷贝预览复用的瞬态 `u_atlas_rgba` 外部槽位（槽 0 主/左，槽 1 副/右）。
     preview_slots: [Option<u32>; crate::capture::PREVIEW_SLOT_COUNT],
-    /// 由渲染器全权托管生命周期的外部 RGBA8 纹理子管理器。
     external_textures: ExternalTextureManager,
-    /// 按可选通用 `heap_cache_key` 复用的外部共享显存引用计数缓存。
     external_heap_cache: ExternalHeapCache,
-    /// 已驱逐且待在飞帧围栏退役后释放的外部共享显存句柄队列。
     deferred_evicted_heaps: DeferredDestroyQueue<vk::DeviceMemory>,
-    /// 双路径视频表面上传管理器（Tier 1 零拷贝导入 + Tier 2 异步 Staging 环 + 延迟销毁）。
     video: crate::video::VideoSurfaceManager,
-    /// 自定义离屏 3D 视口渲染 Pass 子管理器。
     custom_viewport: CustomViewportManager,
-    /// 动态多页 BC7 图集与持久化异步 Staging 上传管理器。
     bc7_atlas: Bc7AtlasManager,
     tile_atlas: TileAtlasManager,
-    /// 若已设置，则渲染到外部拥有的颜色附件。
-    /// 借用的颜色附件：图像句柄、视图与尺寸。
-    ///
-    /// 必须传入图像句柄，因为仅图像本体可执行布局转换（视图不携带布局信息）。
     external_color: Option<(vk::Image, vk::ImageView, u32, u32)>,
-    /// 按需扩容退役的旧瞬态上传环缓冲延迟销毁队列（保护在飞帧 BDA 读取）。
     deferred_ring_destroys: DeferredDestroyQueue<Buffer>,
-    /// 待在飞帧围栏退役的离屏 `SharedSnapshotTexture` 资源队列（退役后按策略回池或销毁）。
     retired_snapshots: DeferredDestroyQueue<crate::snapshot::RetiredSnapshotEntry>,
-    /// 待在飞帧围栏退役且外部槽位解绑后再释放强引用的共享快照 `Arc` 队列。
     deferred_shared_snapshot_arcs:
         DeferredDestroyQueue<std::sync::Arc<crate::snapshot::SharedSnapshotTexture>>,
-    /// 围栏退役后的同尺寸快照纹理有界回收池（硬顶 `<= 4` 项且 `<= 6 MiB`）。
     recycled_snapshots: crate::snapshot::RecycledSnapshotPool,
-    /// 两步线性 ROI Blit 降采样持久化中间纹理（懒分配单队列复用，`<= 1536×1536` / `<= 9 MiB`）。
     roi_mid_scratch: Option<crate::snapshot::SharedSnapshotGpuResources>,
-    /// 快照回收池清理世代号（`purge_snapshot_recycle_pool` 时递增，阻断旧在飞纹理退役后回池）。
     snapshot_recycle_epoch: u64,
-    /// 累计通过 `vkAllocateMemory` 分配的 ROI 快照及中间 Scratch 纹理次数（只读诊断计数）。
     snapshot_gpu_alloc_count: u64,
-    /// 累计从围栏退役回收池零分配复用快照纹理的命中次数（只读诊断计数）。
     snapshot_recycle_hit_count: u64,
-    /// Whether `external_color` should be transitioned to `SHADER_READ_ONLY_OPTIMAL` at frame end.
     external_shader_read_only: bool,
-    /// Whether `external_color` should be cleared on the first render pass (`false` for LOAD feather pass).
     external_clear_color_attachment: bool,
-    /// Whether `record_graphics` uses `uber_alpha_erase` (and skips `opaque_core`) for edge feathering.
     external_alpha_erase: bool,
-    /// 可选离屏超采线性降采样目标 `(dst_image, dst_width, dst_height)`。
     external_blit_target: Option<(vk::Image, u32, u32)>,
-    /// 待在当前主帧最终合成后执行的 ROI GPU Blit 降采样捕获请求。
     pending_roi_capture: Option<crate::snapshot::PostFrameRoiCaptureRequest>,
-    /// 最近一次主帧后 ROI GPU Blit 降采样捕获产物。
     completed_roi_capture: Option<crate::snapshot::PostFrameRoiCaptureResult>,
-    /// 借用颜色附件的像素格式（默认 [`COLOR_FORMAT`]，窗口交换链可回退为 `R8G8B8A8_SRGB`）。
     external_color_format: vk::Format,
-    /// 借用颜色附件的透明合成模式（仅 `PreMultiplied` 且 `clear_alpha < 1.0` 时启用 Resolve Pass）。
     external_composite_alpha: crate::swapchain::CompositeAlphaMode,
-    /// 借用图像是否为交换链图像（渲染后须转换至 `PRESENT_SRC_KHR` 交给呈现引擎）。
-    ///
-    /// 直接以 `COLOR_ATTACHMENT_OPTIMAL` 呈现会触发 `VUID-VkPresentInfoKHR-pImageIndices-01430`；
-    /// 离屏路径与借用附件测试则保留附件布局。
     external_present: bool,
-    /// 借用图像就绪时触发的信号量；渲染提交在访问该图像前须等待它。
     external_ready: vk::Semaphore,
-    /// 待呈现帧在渲染提交完成时触发的信号量。
-    ///
-    /// 即当前已获取交换链图像专属的渲染完成信号量（每张图像一个）；
-    /// 若为空则回退到 [`Self::present_semaphore`]。
     external_signal: vk::Semaphore,
-    /// 本帧渲染完成时触发的信号量，供呈现引擎在显示前等待。
     present_semaphore: vk::Semaphore,
-    /// `begin_rendering` 使用的线性清屏色。
-    ///
-    /// 跟随主题的 `SURFACE` 令牌，确保缩放窗口时浅色 UI 后方不会闪现黑边。
     clear_color: [f32; 4],
-    /// 主题表面的线性原色（未预乘）。
-    ///
-    /// 清屏 alpha 变化时据此重算 [`Self::clear_color`]，使主题切换后透明性保持不变。
     surface_color: [f32; 4],
-    /// 根背景清屏 alpha：`1.0` 不透明，`0.0` 完全透明（预乘输出全零）。
     clear_alpha: f32,
-    /// 本帧激活的局部重绘物理像素脏区（命中任一安全回退守卫时为 `None`）。
     active_render_damage: Option<crate::damage::DamageRect>,
-    /// 借用颜色附件在局部重绘路径下的起始布局（已渲染交换链图像为 `PRESENT_SRC_KHR`）。
     external_initial_layout: vk::ImageLayout,
-    /// 离屏主目标 `self.target` 是否已至少完成过一次渲染。
     offscreen_rendered: bool,
-    /// 上一帧生效的相机参数（用于检测相机位置、缩放、视口或 DPI 变化）。
     last_camera: Option<Camera>,
-    /// 上一帧生效的主题 LUT 代次（用于检测主题变化）。
     last_theme_generation: u64,
-    /// 上一帧生效的不透明副主题 LUT 代次（用于检测双 LUT 变化）。
     last_opaque_theme_generation: u64,
-    /// 上一帧生效的线性清屏色（用于检测清屏色或清屏 Alpha 变化）。
     last_clear_color: [f32; 4],
-    /// 上一帧渲染目标物理像素尺寸（用于检测缩放/尺寸变化）。
     last_target_extent: Option<(u32, u32)>,
-    /// 离屏快照渲染借用共享 SSBO 后保留的主窗已提交场景代数，用于避免误判 `SceneDiffWhole`。
     offscreen_preserved_generation: Option<u64>,
-    /// 是否存在尚未被主渲染通道消费的外部 Bindless 纹理原位换绑（用于使局部重绘失效）。
     external_texture_rebound: bool,
-    /// 局部重绘允许的最大脏区面积占比（默认 40%）。
     partial_redraw_max_area_ratio: f32,
-    /// 最近一帧是否实际执行了局部重绘。
     last_frame_partial_redraw: bool,
-    /// 最近一帧实际采用的局部重绘物理像素脏区（全帧回退时为 `None`）。
     last_frame_render_damage: Option<crate::damage::DamageRect>,
-    /// 最近一帧触发全帧回退的具体原因（执行局部重绘时为 `None`）。
     last_frame_full_redraw_reason: Option<crate::damage::FullRedrawReason>,
 }
 
@@ -968,11 +750,6 @@ pub(crate) fn image_barrier(
         )
 }
 
-/// 构造借用外部交换链图像提交时等待 `image_available` 信号量的同步信息。
-///
-/// 交换链写入路径同时涵盖图形颜色附件输出（直绘 / `srgb_premul_resolve`）与传输拷贝
-/// （`finish_frame_scratch_copy`），等待阶段须同时覆盖 `COLOR_ATTACHMENT_OUTPUT` 与 `TRANSFER`，
-/// 避免传输写入早于 `image_available` 就绪触发 `SYNC-HAZARD-WRITE-AFTER-PRESENT`。
 #[must_use]
 pub(crate) fn external_ready_wait_info(
     external_ready: vk::Semaphore,
@@ -991,14 +768,6 @@ pub(crate) fn external_ready_wait_info(
     )
 }
 
-/// 构造 `begin_rendering` 首 Pass 清屏时的颜色附件初始布局转换屏障。
-///
-/// - 离屏中转附件（`using_scratch == true`）：前序帧末可能刚完成片元采样（Resolve）或传输拷贝，
-///   以 `FRAGMENT_SHADER | TRANSFER` 隔开读写冲突（WAR）；
-/// - 直绘外部交换链图像（`using_scratch == false && is_external_color == true`）：从 `UNDEFINED`
-///   转至 `COLOR_ATTACHMENT_OPTIMAL`，`src_stage` 对齐信号量等待的 `COLOR_ATTACHMENT_OUTPUT`，
-///   防止布局转换提前于 `image_available` 就绪；
-/// - 内部离屏目标：沿用 `target_layout` 与 `TOP_OF_PIPE`。
 pub(crate) fn begin_rendering_clear_color_barrier(
     target_color: vk::Image,
     target_layout: vk::ImageLayout,
@@ -1080,7 +849,6 @@ impl RenderTarget {
         }
     }
 
-    /// 返回该离屏目标颜色与深度图像在驱动侧实际占用的总显存字节数。
     #[must_use]
     pub const fn allocation_bytes(&self) -> u64 {
         self.color_allocation_bytes
@@ -1101,7 +869,6 @@ impl RenderTarget {
         Ok((image, memory, view))
     }
 
-    /// 创建 2D 设备本地图像并一并返回驱动实际分配的显存字节数（`requirements.size`）。
     pub(crate) unsafe fn create_image_sized(
         gpu: &Gpu,
         width: u32,
@@ -1159,8 +926,6 @@ impl RenderTarget {
         Ok((image, memory, view, requirements.size))
     }
 
-    /// # Safety
-    /// 设备必须处于空闲状态。
     unsafe fn destroy(&self, gpu: &Gpu) {
         let device = &gpu.device;
         device.destroy_image_view(self.color_view, None);
@@ -1173,28 +938,14 @@ impl RenderTarget {
 }
 
 impl Renderer {
-    /// 为离屏渲染目标构建全部持久化 GPU 资源（独占封装 [`Gpu`]，保持既有单窗口签名兼容）。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 调用错误。
     pub fn new(gpu: Gpu, width: u32, height: u32) -> Result<Self, GpuError> {
         Self::new_shared(Arc::new(gpu), width, height)
     }
 
-    /// 基于共享的 `Arc<Gpu>` 构建独立渲染器实例，供多窗口共享单一 `VkDevice`。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 调用错误。
     pub fn new_shared(gpu: Arc<Gpu>, width: u32, height: u32) -> Result<Self, GpuError> {
         Self::new_shared_with_format(gpu, width, height, Some(COLOR_FORMAT))
     }
 
-    /// 基于共享的 `Arc<Gpu>` 与可选初始交换链颜色格式构建独立渲染器实例。
-    ///
-    /// 传入实际交换链格式（或 `None` 延迟至首帧确定）可让 Tier 0 仅编译首帧必需的最小图形管线集。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 调用错误。
     pub fn new_shared_with_format(
         gpu: Arc<Gpu>,
         width: u32,
@@ -1205,7 +956,6 @@ impl Renderer {
         let pipelines = Pipelines::new_for_format(&gpu, initial_format)?;
         let video = crate::video::VideoSurfaceManager::new(&gpu, &pipelines)?;
         let target_extent = (width.max(1), height.max(1));
-        // 标记“帧已完全绘制完成”的二值信号量，供呈现引擎等待。
         let present_semaphore = unsafe {
             gpu.device
                 .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
@@ -1226,7 +976,6 @@ impl Renderer {
         let payload_handle = pool
             .allocate(16 * 1024)
             .map_err(|e| GpuError::Allocation(e.to_string()))?;
-        // 容量计数器以字节为单位：须匹配分配器实际切分的容量而非请求大小。
         let prim_capacity = u64::from(pool.capacity_of(prim_handle).unwrap_or(0));
         let transform_capacity = u64::from(pool.capacity_of(transform_handle).unwrap_or(0));
         let clip_capacity = u64::from(pool.capacity_of(clip_handle).unwrap_or(0));
@@ -1262,7 +1011,6 @@ impl Renderer {
             "theme-lut",
         )?;
 
-        // 启动期按轻量初始规格（32K 图元）分配排序缓冲，运行期按帧峰值安全倍增扩容至 1M 上限。
         let capacity_primitives =
             (pool_bytes / 64).clamp(4096, u64::from(INITIAL_CAPACITY_PRIMITIVES)) as u32;
         let max = capacity_primitives as u64;
@@ -1307,8 +1055,6 @@ impl Renderer {
         )?;
         let commands = gpu.create_buffer(
             frame_slices.total_commands(),
-            // `vkCmdDrawIndirectCount` 要求命令缓冲区与计数缓冲区除计算阶段所需的
-            // BDA/STORAGE 用途外，还必须具备 `INDIRECT_BUFFER` 用途。
             bda_usage | vk::BufferUsageFlags::INDIRECT_BUFFER | vk::BufferUsageFlags::TRANSFER_SRC,
             MemoryKind::DeviceLocal,
             "indirect",
@@ -1319,8 +1065,6 @@ impl Renderer {
                 | vk::BufferUsageFlags::TRANSFER_DST
                 | vk::BufferUsageFlags::TRANSFER_SRC
                 | vk::BufferUsageFlags::INDIRECT_BUFFER
-                // 剔除与间接压缩阶段通过 BDA 寻址该缓冲区；若缺少该用途标志，地址为 0，
-                // 着色器写入 NULL 会立即导致设备丢失。
                 | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
             MemoryKind::HostVisible,
             "counters",
@@ -1333,14 +1077,12 @@ impl Renderer {
             MemoryKind::HostVisible,
             "scatter-patches",
         )?;
-        // 像素回读暂存缓冲按轻量规格（256 KiB）起步，仅在 `read_pixels` 时按需扩容。
         let staging = gpu.create_buffer(
             INITIAL_STAGING_BYTES,
             vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST,
             MemoryKind::HostVisible,
             "staging",
         )?;
-        // 单实例共享 D32_SFLOAT 深度附件，默认不附带 TRANSFER_SRC；仅 Inspect 模式按需重建切换。
         let depth = DepthAttachment::new(&gpu, width, height, false)?;
 
         // SAFETY: 缓冲区为持久化资源且当前尚无在飞任务；各帧槽位绑定各自的对齐切片。
@@ -1517,24 +1259,16 @@ impl Renderer {
         Ok(renderer)
     }
 
-    /// 返回当前渲染器持有的共享 [`Gpu`] 引用计数句柄。
     #[must_use]
     pub fn shared_gpu(&self) -> Arc<Gpu> {
         Arc::clone(&self.gpu)
     }
 
-    /// 写入 4 KiB 主题 LUT。
-    /// 切换主题时仅更新此缓冲区，无需重传图元或重新布局。
-    ///
-    /// # Errors
-    /// 透传写入错误。
     pub fn write_theme(&mut self, colors: &[[u16; 4]]) -> Result<(), GpuError> {
-        // 使用栈数组：LUT 固定为 4 KiB，每次切换主题无需堆分配。
         let mut entries = [[0u16; 4]; 512];
         for (i, c) in colors.iter().take(512).enumerate() {
             entries[i] = *c;
         }
-        // 硬件清屏在绘制任何图元前执行，无法读取 LUT；因此在线性空间保存表面色用于清屏。
         let surface = entries[unbound_theme::Token::SURFACE.raw() as usize];
         self.surface_color = [
             unbound_math::f16_to_f32(surface[0]),
@@ -1543,21 +1277,17 @@ impl Renderer {
             unbound_math::f16_to_f32(surface[3]).clamp(0.0, 1.0),
         ];
         self.recompute_clear_color();
-        // 仅更新 CPU 暂存表并递增代次；真正写入 GPU 环形槽延后到 `render` 等待该槽位围栏退役之后，
-        // 彻底避免 `frames_in_flight >= 2` 连续逐帧切换主题时覆写 GPU 仍在读取的旧帧 LUT。
         self.lut_entries = entries;
         self.lut_generation = self.lut_generation.saturating_add(1).max(1);
         Ok(())
     }
 
-    /// 将最新主题 LUT 刷入已退役的 `frame_slot` 环形槽位（若该槽位代次已同步则跳过）。
     fn sync_lut_slot(&mut self, frame_slot: usize) -> Result<(), GpuError> {
         let slot = frame_slot % self.lut_slot_generations.len().max(1);
         if self.lut_slot_generations[slot] == self.lut_generation {
             return Ok(());
         }
         let offset = (slot as u64) * self.lut_stride;
-        // 布局：512 × RGBA16F = 4 KiB，每槽按 `lut_stride` 隔离。
         // SAFETY: `lut_buffer` 宿主可见且总容量为 `frames.len() * lut_stride`，目标槽位已通过围栏退役。
         unsafe {
             let ptr = self
@@ -1569,37 +1299,22 @@ impl Renderer {
                 ptr,
                 self.lut_entries.len() * 8,
             );
-            // 内存可能非宿主一致，按 `lut_stride`（已对齐 `non_coherent_atom_size`）刷写当前槽位。
             self.gpu.flush(&self.lut_buffer, offset, self.lut_stride);
         }
         self.lut_slot_generations[slot] = self.lut_generation;
         Ok(())
     }
 
-    /// 返回指定在飞帧槽位对应的主题 LUT 物理设备地址。
     #[must_use]
     pub fn theme_lut_address_for_slot(&self, frame_slot: usize) -> u64 {
         let slot = frame_slot % self.lut_slot_generations.len().max(1);
         self.lut_buffer.address + (slot as u64) * self.lut_stride
     }
 
-    /// 上传语义化主题。
-    ///
-    /// 主题切换仅需一次 4 KiB 写入：图元引用颜色令牌，由 LUT 在着色器中实时解析。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 调用错误。
     pub fn write_theme_lut(&mut self, lut: &unbound_theme::ThemeLut) -> Result<(), GpuError> {
         self.write_theme(lut.entries())
     }
 
-    /// 写入透明云母窗口下供 `PrimFlags::OPAQUE_SURFACE` 图元使用的不透明副主题 LUT。
-    ///
-    /// 仅更新 CPU 暂存表并递增代次；GPU 缓冲仅在透明窗口（`clear_alpha < 1.0` 且
-    /// 非 `Opaque` 外部合成模式）渲染时按帧槽位懒分配并同步，不透明窗口保持零显存与零上传开销。
-    ///
-    /// # Errors
-    /// 预留错误返回通道以与 `write_theme` 保持一致。
     pub fn write_opaque_theme(&mut self, colors: &[[u16; 4]]) -> Result<(), GpuError> {
         let mut entries = Box::new([[0u16; 4]; 512]);
         for (i, c) in colors.iter().take(512).enumerate() {
@@ -1610,10 +1325,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// 上传不透明副 `ThemeLut`，供透明云母窗口内的实底表面子树使用。
-    ///
-    /// # Errors
-    /// 透传 `write_opaque_theme` 错误。
     pub fn write_opaque_theme_lut(
         &mut self,
         lut: &unbound_theme::ThemeLut,
@@ -1621,7 +1332,6 @@ impl Renderer {
         self.write_opaque_theme(lut.entries())
     }
 
-    /// 清除不透明副主题 LUT（后续图形 Pass 的 `scratch_bda2` 回归 `0`）。
     pub fn clear_opaque_theme_lut(&mut self) {
         if self.opaque_lut_entries.is_none() {
             return;
@@ -1630,10 +1340,6 @@ impl Renderer {
         self.opaque_lut_generation = self.opaque_lut_generation.saturating_add(1).max(1);
     }
 
-    /// 判定当前渲染目标是否允许使用双 LUT 通道（`scratch_bda2`）。
-    ///
-    /// 不透明窗口（`clear_alpha >= 1.0`）及外部非 `PreMultiplied` 合成模式或缺少
-    /// `independentBlend` 的设备严格返回 `false`，保证零额外 LUT 上传与零额外显存分配。
     #[inline]
     fn dual_lut_allowed(&self) -> bool {
         should_enable_srgb_premul_resolve(
@@ -1643,7 +1349,6 @@ impl Renderer {
         )
     }
 
-    /// 将最新不透明副主题 LUT 刷入已退役的 `frame_slot` 环形槽位（仅透明窗口按需懒分配）。
     fn sync_opaque_lut_slot(&mut self, frame_slot: usize) -> Result<(), GpuError> {
         if !self.dual_lut_allowed() {
             return Ok(());
@@ -1687,9 +1392,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// 返回指定在飞帧槽位对应的不透明副主题 LUT 物理设备地址。
-    ///
-    /// 不透明窗口、非 `PreMultiplied` 外部合成模式或未写入副 LUT 时严格返回 `0`。
     #[must_use]
     pub fn opaque_theme_lut_address_for_slot(&self, frame_slot: usize) -> u64 {
         if !self.dual_lut_allowed() || self.opaque_lut_entries.is_none() {
@@ -1702,9 +1404,6 @@ impl Renderer {
         buf.address + (slot as u64) * self.lut_stride
     }
 
-    /// 整体写入当前帧的 64B 扩展检视参数列表（经 `PushConstants::scratch_bda5` BDA 通道传递）。
-    ///
-    /// 传入空切片等价于清空扩展检视参数，后续图形 Pass 的 `scratch_bda5` 将置 `0`。
     pub fn write_inspector_params(&mut self, params: &[GpuInspectorParams]) {
         self.inspector_params_entries.clear();
         self.inspector_params_entries.extend_from_slice(params);
@@ -1712,7 +1411,6 @@ impl Renderer {
             self.inspector_params_generation.saturating_add(1).max(1);
     }
 
-    /// 向当前帧扩展检视参数缓冲追加一条 64B 参数记录并返回对应的 `inspector_idx`。
     #[must_use]
     pub fn push_inspector_params(&mut self, params: GpuInspectorParams) -> u32 {
         let idx = self.inspector_params_entries.len() as u32;
@@ -1722,7 +1420,6 @@ impl Renderer {
         idx
     }
 
-    /// 清空当前帧的扩展检视参数列表（图形 Pass 的 `scratch_bda5` 回归 `0`）。
     pub fn clear_inspector_params(&mut self) {
         if self.inspector_params_entries.is_empty() {
             return;
@@ -1732,7 +1429,6 @@ impl Renderer {
             self.inspector_params_generation.saturating_add(1).max(1);
     }
 
-    /// 返回指定在飞帧槽位对应的扩展检视参数 BDA 物理地址（无有效参数时返回 `0`）。
     #[must_use]
     pub fn inspector_params_address_for_slot(&self, frame_slot: usize) -> u64 {
         if self.inspector_params_entries.is_empty() {
@@ -1745,7 +1441,6 @@ impl Renderer {
         buf.address + (slot as u64) * self.inspector_params_slot_stride
     }
 
-    /// 将最新扩展检视参数刷入已退役的 `frame_slot` 槽位（按需懒分配或动态扩容，旧缓冲延迟回收）。
     fn sync_inspector_params_slot(&mut self, frame_slot: usize) -> Result<(), GpuError> {
         let slot_count = self.inspector_params_slot_generations.len().max(1);
         let slot = frame_slot % slot_count;
@@ -1793,7 +1488,6 @@ impl Renderer {
                     .defer(self.frame_index, frames_in_flight, old_buf);
             }
             self.inspector_params_slot_stride = grown_stride;
-            // 缓冲重建后所有槽位均需重新刷写。
             self.inspector_params_slot_generations.fill(0);
         }
 
@@ -1815,9 +1509,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// 整体写入当前帧的 64B 双纹理对比差值参数列表（经 `PushConstants::scratch_bda4` BDA 通道传递）。
-    ///
-    /// 传入空切片等价于清空对比差值参数，后续图形 Pass 的 `scratch_bda4` 将置 `0`。
     pub fn write_compare_diff_params(&mut self, params: &[GpuCompareDiffParams]) {
         self.compare_diff_params_entries.clear();
         self.compare_diff_params_entries.extend_from_slice(params);
@@ -1825,7 +1516,6 @@ impl Renderer {
             self.compare_diff_params_generation.saturating_add(1).max(1);
     }
 
-    /// 向当前帧双纹理对比差值参数缓冲追加一条 64B 参数记录并返回对应的 `compare_diff_idx`。
     #[must_use]
     pub fn push_compare_diff_params(&mut self, params: GpuCompareDiffParams) -> u32 {
         let idx = self.compare_diff_params_entries.len() as u32;
@@ -1835,7 +1525,6 @@ impl Renderer {
         idx
     }
 
-    /// 清空当前帧的双纹理对比差值参数列表（图形 Pass 的 `scratch_bda4` 回归 `0`）。
     pub fn clear_compare_diff_params(&mut self) {
         if self.compare_diff_params_entries.is_empty() {
             return;
@@ -1845,7 +1534,6 @@ impl Renderer {
             self.compare_diff_params_generation.saturating_add(1).max(1);
     }
 
-    /// 返回指定在飞帧槽位对应的双纹理对比差值参数 BDA 物理地址（无有效参数时返回 `0`）。
     #[must_use]
     pub fn compare_diff_params_address_for_slot(&self, frame_slot: usize) -> u64 {
         if self.compare_diff_params_entries.is_empty() {
@@ -1858,7 +1546,6 @@ impl Renderer {
         buf.address + (slot as u64) * self.compare_diff_params_slot_stride
     }
 
-    /// 将最新双纹理对比差值参数刷入已退役的 `frame_slot` 槽位（按需懒分配或动态扩容，旧缓冲延迟回收）。
     fn sync_compare_diff_params_slot(&mut self, frame_slot: usize) -> Result<(), GpuError> {
         let slot_count = self.compare_diff_params_slot_generations.len().max(1);
         let slot = frame_slot % slot_count;
@@ -1906,7 +1593,6 @@ impl Renderer {
                     .defer(self.frame_index, frames_in_flight, old_buf);
             }
             self.compare_diff_params_slot_stride = grown_stride;
-            // 缓冲重建后所有槽位均需重新刷写。
             self.compare_diff_params_slot_generations.fill(0);
         }
 
@@ -1929,9 +1615,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// 配置或关闭检查器爆炸视图真 3D 透视渲染模式。
-    ///
-    /// 传入 `None` 时释放爆炸视图专属 BDA 缓冲并恢复严格零开销 2D 热路径。
     pub fn set_exploded_view(&mut self, config: Option<crate::exploded::ExplodedViewConfig>) {
         if config.is_none() {
             let frames_in_flight = self.frames.len().max(1) as u32;
@@ -1953,25 +1636,21 @@ impl Renderer {
         self.exploded_view = config;
     }
 
-    /// 返回当前已配置的爆炸视图渲染参数（未启用时为 `None`）。
     #[must_use]
     pub fn exploded_view(&self) -> Option<&crate::exploded::ExplodedViewConfig> {
         self.exploded_view.as_ref()
     }
 
-    /// 返回爆炸视图专属 BDA 缓冲（参数块或层级侧表）是否已分配（用于关闭态零分配验证）。
     #[must_use]
     pub const fn has_exploded_buffers_allocated(&self) -> bool {
         self.exploded_params_buffer.is_some() || self.exploded_layer_buffer.is_some()
     }
 
-    /// 返回爆炸视图 3D 懒编译管线是否已触发编译（用于关闭态零编译验证）。
     #[must_use]
     pub fn is_exploded_pipelines_compiled(&self) -> bool {
         self.pipelines.is_exploded_pipelines_compiled()
     }
 
-    /// 爆炸视图激活时构建单帧 3D/2D 合成场景与参数块，并完成本槽位持久化池全量上传。
     fn prepare_exploded_upload(
         &mut self,
         scene: &SceneUpload<'_>,
@@ -2000,7 +1679,6 @@ impl Renderer {
         self.exploded_staging_prims.clear();
         self.exploded_staging_prims.extend_from_slice(host_3d_prims);
 
-        // 毛玻璃降级为同层半透明 3D 圆角代理图元，避免在 3D 旋转态破坏离屏模糊读回。
         for (idx, req) in scene.backdrops.iter().enumerate() {
             let layer = crate::exploded::resolve_backdrop_layer(
                 req,
@@ -2014,7 +1692,6 @@ impl Renderer {
                 .push(crate::exploded::pack_exploded_layer_entry(layer, 0));
         }
 
-        // 可选辅助层级线框（默认关闭，仅在调用方启用时生成）。
         if let Some(wf) = &cfg.wireframe
             && wf.enabled
         {
@@ -2037,7 +1714,6 @@ impl Renderer {
             .extend_from_slice(overlay_2d_prims);
         let overlay_2d_count = overlay_2d_prims.len() as u32;
 
-        // 可选语义舞台暗场底板（2D 平面，渲染在 3D 段之前并受硬件 Scissor 裁剪）。
         let stage_start = self.exploded_staging_prims.len() as u32;
         self.exploded_staging_payloads.clear();
         let mut has_extra_payloads = false;
@@ -2091,7 +1767,6 @@ impl Renderer {
         );
         let freeze_custom_viewports = cfg.freeze_custom_viewports;
 
-        // 提前归还配置，确保后续任何 `?` 提前返回都不会丢失用户的爆炸视图配置。
         self.exploded_view = Some(cfg);
 
         let layers_tmp = core::mem::take(&mut self.exploded_staging_layers);
@@ -2141,7 +1816,6 @@ impl Renderer {
         Ok(upload)
     }
 
-    /// 为已退役的 `frame_slot` 懒分配并写入 `ExplodedLayerBuf` 与 `ExplodedViewParamsBuf`。
     fn sync_exploded_buffers_slot(
         &mut self,
         frame_slot: usize,
@@ -2158,7 +1832,6 @@ impl Renderer {
             .max(self.gpu.properties.limits.non_coherent_atom_size)
             .max(16);
 
-        // 1. 紧凑层级侧表缓冲（每图元 4B，懒分配 + 按需扩容）。
         let layer_bytes = (layers.len().max(1) as u64).saturating_mul(4);
         let needed_layer_stride = align_up(layer_bytes, align);
         if self.exploded_layer_buffer.is_none()
@@ -2205,7 +1878,6 @@ impl Renderer {
             0
         };
 
-        // 2. 128B 爆炸视图参数块缓冲（懒分配）。
         let params_stride = align_up(crate::exploded::GpuExplodedViewParams::STRIDE as u64, align);
         if self.exploded_params_buffer.is_none() || params_stride > self.exploded_params_slot_stride
         {
@@ -2245,11 +1917,6 @@ impl Renderer {
         Ok(params_bda)
     }
 
-    /// 设置根背景清屏 alpha。
-    ///
-    /// `1.0` 输出主题表面色；小于 `1.0` 时输出预乘色（RGB 乘以 alpha）；
-    /// `0.0` 输出全零，使根背景完全透明，让 DWM 材质从客户区透出。
-    /// 切换主题只更新表面原色，透明性保持不变。
     pub fn set_clear_alpha(&mut self, alpha: f32) {
         let alpha = alpha.clamp(0.0, 1.0);
         if (self.clear_alpha - alpha).abs() <= f32::EPSILON {
@@ -2259,17 +1926,11 @@ impl Renderer {
         self.recompute_clear_color();
     }
 
-    /// 当前根背景清屏 alpha。
     #[must_use]
     pub const fn clear_alpha(&self) -> f32 {
         self.clear_alpha
     }
 
-    /// 判定当前外接渲染目标是否启用条件化透明预乘 sRGB Resolve Pass。
-    ///
-    /// 仅当设备支持 `independentBlend`、`clear_alpha < 1.0` 且
-    /// `external_composite_alpha == CompositeAlphaMode::PreMultiplied` 时返回 `true`，
-    /// 不透明窗口、不支持 `PRE_MULTIPLIED` 的平台或缺少 `independentBlend` 特性的设备自动零开销绕过。
     #[must_use]
     pub(crate) fn needs_srgb_premul_resolve(&self) -> bool {
         self.external_color.is_some()
@@ -2280,13 +1941,11 @@ impl Renderer {
             )
     }
 
-    /// 按当前 alpha 从主题表面原色重算预乘清屏色。
     fn recompute_clear_color(&mut self) {
         let [r, g, b, a] = self.surface_color;
         self.clear_color = if self.clear_alpha >= 1.0 {
             [r, g, b, a]
         } else {
-            // 预乘 alpha：透明模式下清屏色必须与其 alpha 一致，否则合成结果会偏亮。
             [
                 r * self.clear_alpha,
                 g * self.clear_alpha,
@@ -2299,7 +1958,7 @@ impl Renderer {
     fn write_default_lut(&mut self) -> Result<(), GpuError> {
         use unbound_math::color::Color;
         let mut colors = vec![[0u16; 4]; 512];
-        colors[1] = Color::from_srgb8(0, 0, 0, 40).to_rgba16f(); // 全局阴影颜色
+        colors[1] = Color::from_srgb8(0, 0, 0, 40).to_rgba16f();
         colors[2] = Color::from_srgb8(255, 255, 255, 255).to_rgba16f();
         colors[3] = Color::from_srgb8(24, 24, 27, 255).to_rgba16f();
         colors[4] = Color::from_srgb8(63, 63, 70, 255).to_rgba16f();
@@ -2307,28 +1966,21 @@ impl Renderer {
         self.write_theme(&colors)
     }
 
-    /// 持久化池可容纳的图元容量（用于诊断）。
     #[must_use]
     pub fn capacity_primitives(&self) -> u32 {
         self.capacity_primitives
     }
 
-    /// 返回当前持久化显存池总容量（字节）。
     #[must_use]
     pub fn pool_capacity_bytes(&self) -> u64 {
         self.pool_buffer.size
     }
 
-    /// 返回当前等待在飞帧退役的延迟销毁缓冲数量（供动态扩容生命周期测试验证）。
     #[must_use]
     pub fn pending_deferred_buffer_destroys(&self) -> usize {
         self.deferred_ring_destroys.len()
     }
 
-    /// 线程安全预热当前活跃表面格式对应的全部 Tier 1 管线（供 First Present 后空闲调用）。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 管线编译错误。
     pub fn warmup_tier1_pipelines(&self) -> Result<(), GpuError> {
         let active_format = if self.external_color.is_some() {
             self.external_color_format
@@ -2339,7 +1991,6 @@ impl Renderer {
             .warmup_tier1_pipelines(&self.gpu, active_format)
     }
 
-    /// 在后台线程启动 Tier 1 管线空闲预热（与主线程按需懒编译共享 `VkPipelineCache` 且无重复编译）。
     #[must_use]
     pub fn spawn_tier1_warmup(&self) -> std::thread::JoinHandle<Result<(), GpuError>> {
         let active_format = if self.external_color.is_some() {
@@ -2353,7 +2004,6 @@ impl Renderer {
         std::thread::spawn(move || handle.run())
     }
 
-    /// 当前渲染目标尺寸。
     #[must_use]
     pub fn size(&self) -> (u32, u32) {
         self.target
@@ -2361,7 +2011,6 @@ impl Renderer {
             .map_or(self.target_extent, |t| (t.width, t.height))
     }
 
-    /// 按需懒创建离屏渲染目标（供无头 `render()` / `render_with_damage()` / `read_pixels()` 使用）。
     fn ensure_offscreen_target(&mut self) -> Result<&mut RenderTarget, GpuError> {
         if self.target.is_none() {
             let (w, h) = self.target_extent;
@@ -2372,7 +2021,6 @@ impl Renderer {
             .ok_or_else(|| GpuError::Allocation("failed to materialize offscreen target".into()))
     }
 
-    /// 返回离屏主目标 `self.target` 当前占用的显存字节数（窗口模式未分配时为 0）。
     #[must_use]
     pub fn offscreen_target_vram_bytes(&self) -> u64 {
         self.target
@@ -2380,58 +2028,46 @@ impl Renderer {
             .map_or(0, RenderTarget::allocation_bytes)
     }
 
-    /// 返回当前共享深度附件的实际分配尺寸（宽高，像素）。
     #[must_use]
     pub const fn depth_attachment_extent(&self) -> (u32, u32) {
         self.depth.alloc
     }
 
-    /// 返回当前共享深度附件是否具备 `TRANSFER_SRC` 用途（仅 DevTools `Inspect` 激活时为 `true`）。
     #[must_use]
     pub const fn depth_attachment_supports_transfer_src(&self) -> bool {
         self.depth.supports_transfer_src
     }
 
-    /// 返回当前活跃深度附件实例数量（单实例共享，恒为 1）。
     #[must_use]
     pub const fn depth_attachment_count(&self) -> usize {
         1
     }
 
-    /// 返回当前排队等待在飞帧围栏退役的旧深度附件数量。
     #[must_use]
     pub fn pending_deferred_depth_destroys(&self) -> usize {
         self.deferred_depth_destroys.len()
     }
 
-    /// 返回 `ensure_depth_size` 触发同步 `wait_idle` 的累计次数（异步延迟销毁后恒为 0）。
     #[must_use]
     pub const fn depth_wait_idle_count(&self) -> u64 {
         self.depth_wait_idle_count
     }
 
-    /// 返回外部纹理同步阻塞上传次数（帧初异步化后恒为 0）。
     #[must_use]
     pub const fn external_texture_sync_upload_count(&self) -> u64 {
         self.external_textures.sync_upload_count()
     }
 
-    /// 返回外部纹理经帧初主命令缓冲区异步录制的累计上传次数。
     #[must_use]
     pub const fn external_texture_async_upload_count(&self) -> u64 {
         self.external_textures.async_upload_count()
     }
 
-    /// 返回当前排队待在帧初录制的外部纹理上传任务数量。
     #[must_use]
     pub fn external_texture_pending_upload_count(&self) -> usize {
         self.external_textures.pending_upload_count()
     }
 
-    /// 调整离屏渲染目标及所有依赖图像视图的尺寸。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 调用错误。
     pub fn resize(&mut self, width: u32, height: u32) -> Result<(), GpuError> {
         if width == 0 || height == 0 {
             return Ok(());
@@ -2454,13 +2090,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// 确保单实例共享深度附件足以覆盖 `width × height`，并在窗口大幅缩小后安全缩容。
-    ///
-    /// 全程禁止调用 `gpu.wait_idle()`：按 256 px 步长分桶，扩容与滞后缩容（当前面积 `>= 2×` 目标分桶面积）
-    /// 均分配新 [`DepthAttachment`] 并将旧附件推入 `deferred_depth_destroys`，待在飞帧围栏退役后自动释放。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 调用错误。
     pub fn ensure_depth_size(&mut self, width: u32, height: u32) -> Result<(), GpuError> {
         if width == 0 || height == 0 {
             return Ok(());
@@ -2493,11 +2122,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// 确保单实例共享深度附件的 `TRANSFER_SRC` 用途与当前观测需求一致。
-    ///
-    /// 当 DevTools `Inspect` 激活需要深度快照时按需重建为带 `TRANSFER_SRC` 的附件；
-    /// 退出 `Inspect` 后自动恢复为默认无 `TRANSFER_SRC` 的轻量附件。
-    /// 旧附件推入 `deferred_depth_destroys`，待在飞帧围栏退役后自动释放（零 `wait_idle`）。
     fn ensure_depth_transfer_src(&mut self, needs_transfer_src: bool) -> Result<(), GpuError> {
         if self.depth.supports_transfer_src == needs_transfer_src {
             return Ok(());
@@ -2511,9 +2135,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// 若当前槽位已退役且 `idx_a` 曾发生动态扩容，则将该槽位主描述符集 `binding 2` 重绑至最新 `idx_a` 切片。
-    ///
-    /// 仅更新已通过围栏退役的 `frame_slot`，确保其余在途帧的描述符集与旧 `idx_a` 缓冲零竞争、零验证报错。
     fn sync_sorted_indices_slot(&mut self, frame_slot: usize) {
         if self.idx_slot_generations.get(frame_slot).copied() == Some(self.idx_binding_generation) {
             return;
@@ -2533,10 +2154,6 @@ impl Renderer {
         }
     }
 
-    /// 确保排序与索引缓冲组（`keys_a/b`、`idx_a/b`、`sort_scratch`）可容纳 `needed_primitives` 个图元。
-    ///
-    /// 超出当前容量时按 2 的幂次安全倍增扩容至 [`MAX_CAPACITY_PRIMITIVES`]，
-    /// 并将全部 5 个旧缓冲推入延迟销毁队列，保证所有在途帧安全退役后释放。
     fn ensure_primitive_buffers_capacity(
         &mut self,
         needed_primitives: usize,
@@ -2616,7 +2233,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// 按 2 的幂次倍增扩容持久化显存池，并将旧 `pool_buffer` 推入延迟销毁队列保护在途帧。
     fn grow_persistent_pool(
         &mut self,
         min_required_bytes: u64,
@@ -2682,9 +2298,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// 确保支撑 `which` 数组的池块可容纳 `len` 个元素；若池空间不足则自动倍增扩容持久化显存池。
-    ///
-    /// 比较容量前先按元素步长将元素数换算为字节，防止单位混淆导致越界覆写相邻数组。
     fn ensure_pool_capacity(&mut self, len: usize, which: Which) -> Result<(), GpuError> {
         let handle = match which {
             Which::Primitives => self.prim_handle,
@@ -2692,7 +2305,6 @@ impl Renderer {
             Which::Clips => self.clip_handle,
             Which::Payloads => self.payload_handle,
         };
-        // 退役块需隔离等待的 epoch（即当前帧将触发的时间线值）。
         let epoch = self.pool.current_epoch();
         match self
             .pool
@@ -2719,7 +2331,6 @@ impl Renderer {
                     }
                 }
                 if moved {
-                    // 数组发生搬迁：强制本帧执行全量重传。
                     self.generation.invalidate();
                 }
                 Ok(())
@@ -2746,7 +2357,6 @@ impl Renderer {
                 } else {
                     self.payload_capacity as usize
                 };
-                // 预留 2 倍余量以覆盖 TLSF 元数据头与后续帧增量分配。
                 let sum = (prim_bytes as u64)
                     .saturating_add(transform_bytes as u64)
                     .saturating_add(clip_bytes as u64)
@@ -2764,10 +2374,6 @@ impl Renderer {
         }
     }
 
-    /// 确保宿主可见瞬态上传环的单帧槽位至少可容纳 `needed_slot_bytes` 字节。
-    ///
-    /// 当密集文本或大型场景单帧上传超出当前槽位容量时，按 2 的幂次自动扩容至安全上限，
-    /// 并将旧 `ring_buffer` 推入延迟销毁队列，确保在飞帧的 BDA 散射拷贝安全完成。
     fn ensure_ring_capacity(&mut self, needed_slot_bytes: usize) -> Result<(), GpuError> {
         let current_slot = self.ring.slot_capacity();
         if needed_slot_bytes <= current_slot as usize {
@@ -2799,7 +2405,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// 将瞬态上传环缩容重建至 `target_total_bytes` 并将旧环推入延迟销毁队列，返回回收字节数。
     fn shrink_ring_buffer(&mut self, target_total_bytes: u64) -> u64 {
         let frames_in_flight = self.frames.len().max(1) as u32;
         let min_total = self.ring_tracker.policy().min_resident_bytes;
@@ -2829,18 +2434,10 @@ impl Renderer {
         old_size.saturating_sub(target)
     }
 
-    /// 离屏渲染单个图层 Pass 并返回帧统计信息。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 错误（含设备丢失）。
     pub fn render(&mut self, scene: &SceneUpload<'_>) -> Result<FrameStats, GpuError> {
         self.render_with_damage_internal(scene, None, false, true, vk::ImageLayout::UNDEFINED)
     }
 
-    /// 将单帧渲染至离屏主目标，并在满足全部安全回退守卫时仅局部重绘 `damage` 区域（ADR-0107）。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 错误（含设备丢失）。
     pub fn render_with_damage(
         &mut self,
         scene: &SceneUpload<'_>,
@@ -2851,25 +2448,21 @@ impl Renderer {
         self.render_with_damage_internal(scene, damage, rendered, true, layout)
     }
 
-    /// 最近一帧是否实际走了 GPU 局部重绘路径。
     #[must_use]
     pub const fn last_frame_partial_redraw(&self) -> bool {
         self.last_frame_partial_redraw
     }
 
-    /// 最近一帧实际采用的局部重绘物理像素脏区（全帧重绘时返回 `None`）。
     #[must_use]
     pub const fn last_frame_render_damage(&self) -> Option<crate::damage::DamageRect> {
         self.last_frame_render_damage
     }
 
-    /// 最近一帧触发全帧回退的具体原因（执行局部重绘时返回 `None`）。
     #[must_use]
     pub const fn last_frame_full_redraw_reason(&self) -> Option<crate::damage::FullRedrawReason> {
         self.last_frame_full_redraw_reason
     }
 
-    /// 主动失效局部重绘历史状态（强制下一帧走全帧 `LOAD_OP_CLEAR`）。
     pub fn invalidate_partial_redraw_history(&mut self) {
         self.offscreen_rendered = false;
         self.last_target_extent = None;
@@ -2891,16 +2484,13 @@ impl Renderer {
         let frame_slot = (self.frame_index % u64::from(frame_count)) as usize;
         let cmd = self.frames[frame_slot].command_buffer;
         self.current_frame_slot = frame_slot;
-        // 复用命令缓冲区前，上次使用该槽位的帧必须已退役。
         self.wait_for_previous_frame()?;
-        // 本槽位前序帧已退役，零阻塞聚合读回其跨 Pass GPU 计数器、动态时间戳与挂起捕获。
         if self.frame_index >= u64::from(frame_count) {
             let (visible, runs) = self.read_frame_counters(frame_slot);
             self.retired_visible = visible;
             self.retired_draw_calls = runs;
             self.finalize_retired_slot_capture(frame_slot, false);
         }
-        // 围栏等待完成后，至少 `frames_in_flight` 帧前解绑的托管外部纹理已不再被 GPU 引用。
         let completed_generation = self.frame_index.saturating_add(1);
         self.external_textures.reclaim_deferred(
             &self.gpu,
@@ -2946,7 +2536,6 @@ impl Renderer {
                 let _ = self.pipelines.unbind_external_texture(&self.gpu, slot);
                 self.external_slots.release(slot);
             });
-        // 严格位于 deferred_external_slot_unbinds 之后排空，确保外部描述符槽位完成解绑后再释放 Arc。
         self.deferred_shared_snapshot_arcs
             .drain_ready_with(completed_generation, drop);
         let recycle_epoch = self.snapshot_recycle_epoch;
@@ -3010,8 +2599,6 @@ impl Renderer {
             ..Default::default()
         };
 
-        // 池的帧生命周期：从共享时间线获取严格递增的 epoch，并按本槽位已退役的时间线值回收隔离块。
-        // 多渲染器共享 `Arc<Gpu>` 时必须经原子递增获取时间线值，防止不同窗口发出非递增信号值。
         let timeline_value = self.gpu.timeline.next();
         self.pool.begin_frame(timeline_value, frame_slot as u32);
         let retired_timeline = self.frames[frame_slot].timeline_value;
@@ -3101,7 +2688,6 @@ impl Renderer {
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )?;
         }
-        // 解析本帧生效的三态观测模式（支持一次性单帧武装后自动退回常驻模式）。
         let active_mode = self
             .one_shot_capture_mode
             .take()
@@ -3151,7 +2737,6 @@ impl Renderer {
                 pool.begin_slot(&self.gpu, cmd, frame_slot)?;
             }
         }
-        // `record_frame` 内部的 `PassScope` 负责完整事件树、时间戳、Indirect 回读与混合 RT 截存。
         self.record_frame(cmd, scene, &upload, frame_slot)?;
         self.active_frame_capture_mode = crate::capture::CaptureMode::Off;
 
@@ -3161,17 +2746,13 @@ impl Renderer {
             // SAFETY: 命令缓冲区刚结束录制且仅提交一次。
             unsafe {
                 gpu.device.end_command_buffer(cmd)?;
-                // 离屏路径无 `image_available` 等待；仅在需要呈现时才触发二值呈现信号量。
-                // 使用 `vkQueueSubmit2` 以在同一提交中同时触发时间线信号量与二值呈现信号量。
                 let mut signal_infos = [
-                    // 时间线信号量携带本帧时间线值；二值信号量忽略 value 字段。
                     vk::SemaphoreSubmitInfo::default()
                         .semaphore(gpu.timeline.semaphore)
                         .value(timeline_value),
                     vk::SemaphoreSubmitInfo::default(),
                 ];
                 let signal_count = if self.external_present {
-                    // 触发当前已获取交换链图像专属的信号量，避免与未完成呈现产生信号量复用冲突。
                     let signal_sem = if self.external_signal != vk::Semaphore::null() {
                         self.external_signal
                     } else {
@@ -3184,7 +2765,6 @@ impl Renderer {
                 } else {
                     1
                 };
-                // 若为借用的交换链图像，须等待呈现引擎交出所有权。等待数组置于栈上，零堆分配。
                 let (wait_infos, wait_count) =
                     if let Some(wait_info) = external_ready_wait_info(self.external_ready) {
                         ([wait_info], 1)
@@ -3206,7 +2786,6 @@ impl Renderer {
             }
         }
         self.frames[frame_slot].timeline_value = timeline_value;
-        // 帧已成功提交至 GPU：持久化池现已持有该版本场景，可确认提交版本号。
         self.generation.commit();
         self.offscreen_preserved_generation = None;
         self.frame_index += 1;
@@ -3222,7 +2801,6 @@ impl Renderer {
         self.last_target_extent = Some(target_extent);
         self.external_texture_rebound = false;
 
-        // 记录本帧瞬态上传环用量并在持续低水位时弹性缩容，旧环经 `deferred_ring_destroys` 安全回收。
         let ring_usage = u64::from(upload.bytes).saturating_mul(u64::from(frame_count));
         if ring_usage == 0 {
             if let Some(target_bytes) = self.ring_tracker.record_idle_frame(self.ring_buffer.size) {
@@ -3238,7 +2816,6 @@ impl Renderer {
         Ok(self.stats)
     }
 
-    /// 录制爆炸视图 3D 段「清零计数 → `cull_exploded` → 8 趟基数排序 → `indirect_single`」。
     #[expect(clippy::too_many_arguments)]
     fn record_cull_sort_indirect_exploded(
         &mut self,
@@ -3460,7 +3037,6 @@ impl Renderer {
         Ok(pass_index)
     }
 
-    /// 对当前帧槽位录制一次「清零计数 → 视口剔除（可选 Z 区间）→ 基数排序 → 间接命令压缩」。
     #[allow(clippy::too_many_arguments)]
     fn record_cull_sort_indirect(
         &mut self,
@@ -3489,7 +3065,6 @@ impl Renderer {
             .frame_slices
             .counters_pass_offset(frame_slot, pass_index);
 
-        // ---- 清零本 Pass 独立 64B 计数器切片（避免多 Pass 覆写前序统计） -------
         // SAFETY: 自有命令缓冲区，向当前 Pass 专属 64 字节计数器区域写入 64 字节零值。
         unsafe {
             self.gpu
@@ -3497,9 +3072,6 @@ impl Renderer {
                 .cmd_fill_buffer(cmd, self.counters.raw, counters_offset, 64, 0);
         }
 
-        // ---- 3. 视口剔除 -----------------------------------------------------
-        // 未使用槽位预填充最大键值使其排到末尾（供 `indirect.comp` 哨兵终止）；
-        // 必须在剔除 Pass 之前执行，剔除 Pass 会覆写 `[0, visible)` 槽位。
         self.clear_keys_tail(cmd, n, frame_slot)?;
         let barrier = vk::MemoryBarrier2::default()
             .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
@@ -3553,7 +3125,6 @@ impl Renderer {
         self.stats.compute_dispatches += 1;
         self.end_capture_scope(cmd, frame_slot, cull_scope);
 
-        // ---- 4. 基数排序 -----------------------------------------------------
         let sort_scope = self.begin_capture_scope(
             cmd,
             frame_slot,
@@ -3650,7 +3221,6 @@ impl Renderer {
 
         self.end_capture_scope(cmd, frame_slot, sort_scope);
 
-        // ---- 5. 间接命令压缩 -------------------------------------------------
         let indirect_scope = self.begin_capture_scope(
             cmd,
             frame_slot,
@@ -3681,8 +3251,6 @@ impl Renderer {
         );
         self.stats.compute_dispatches += 1;
 
-        // 计算阶段写入了绘制命令与批次数；必须通过屏障显式对 `DRAW_INDIRECT` 阶段可见，
-        // 观测态同时合并 `TRANSFER_READ` 屏障以便紧随其后异步拷出 256B `indirect.comp` 命令。
         let record_indirect_copy = self.active_frame_capture_mode.records_timing()
             && pass_index < MAX_PASSES_PER_FRAME
             && self.indirect_readback_buffer.is_some();
@@ -3782,7 +3350,6 @@ impl Renderer {
             }
         }
 
-        // ---- 0. 非阻塞外部纹理布局过渡、异步外部纹理/图集/BC7/瓦片批量上传与帧内纹理模糊 ---
         let upload_scope = self.begin_capture_scope(
             cmd,
             frame_slot,
@@ -3811,8 +3378,6 @@ impl Renderer {
                 self.frame_index,
                 frames_in_flight,
             )?;
-            // 录制待上传队列时既有可变页可能触发阶梯扩容并递增 `binding_generation`，
-            // 必须在后续绘制通道前同步描述符绑定以确保当帧采样新页（未变化时仅 O(1) 整数比较）。
             self.pipelines.sync_atlas_bindings(&self.gpu);
         }
         self.bc7_atlas.record_pending_uploads(
@@ -3859,7 +3424,6 @@ impl Renderer {
 
         let patches_offset = self.frame_slices.patches_offset(frame_slot);
 
-        // ---- 1/2. 增量散布更新 -----------------------------------------------
         if upload.patch_count > 0 {
             let scatter_scope = self.begin_capture_scope(
                 cmd,
@@ -3879,8 +3443,6 @@ impl Renderer {
                 scratch_bda3: self.ring_buffer.address,
                 ..Default::default()
             };
-            // 写前屏障：pool_buffer 在并发在飞帧间共享，必须先等上一帧 Cull/Vertex 读取及前序 Scatter 写完成，
-            // 避免连续平移更新图元时触发 Vulkan WAR/WAW 数据竞争导致单帧闪跳。
             let pre_barriers = [scatter_pre_barrier()];
             // SAFETY: 向自有命令缓冲区录制命令。
             unsafe {
@@ -3889,7 +3451,6 @@ impl Renderer {
                     &vk::DependencyInfo::default().memory_barriers(&pre_barriers),
                 );
             }
-            // 每个补丁一个工作组：着色器用全部 64 个通道并行拷贝。
             self.dispatch(
                 cmd,
                 crate::pipeline::ComputeStage::Scatter,
@@ -3951,7 +3512,6 @@ impl Renderer {
                 && !self.external_clear_color_attachment
                 && !self.backdrop_blur.is_using_scratch();
 
-            // 可选语义舞台暗场底板（2D 平面，硬件 Scissor 严格约束在 `host_content_vp` 内）。
             if plan.stage_count > 0 {
                 let stage_pass = self.record_cull_sort_indirect(
                     cmd,
@@ -3981,7 +3541,6 @@ impl Renderer {
                 self.record_pass_reuse_barrier(cmd);
             }
 
-            // 段 1（3D 爆炸段）：`cull_exploded` -> 8 趟基数排序 -> `indirect_single` -> `exploded_uber`。
             if plan.seg3d_count > 0 || !color_cleared {
                 let pass_index = self.record_cull_sort_indirect_exploded(
                     cmd,
@@ -4009,7 +3568,6 @@ impl Renderer {
                 self.end_rendering(cmd);
             }
 
-            // 段 2（2D 屏幕叠加段）：DevTools 停靠抽屉 + 爆炸视图双胶囊 HUD + 2D 投影标签。
             if plan.overlay_2d_count > 0 {
                 self.record_pass_reuse_barrier(cmd);
                 let overlay_pass = self.record_cull_sort_indirect(
@@ -4037,7 +3595,6 @@ impl Renderer {
                 self.end_rendering(cmd);
             }
 
-            // 帧末最终颜色目标截存与主帧后 ROI GPU Blit 降采样捕获（位于 PRESENT_SRC_KHR 转换及离屏镜像回拷之前）。
             self.capture_final_color_if_inspect(cmd, frame_slot, root_event_id)?;
             self.record_post_frame_roi_capture_if_pending(cmd, frame_slot, root_event_id)?;
 
@@ -4100,8 +3657,6 @@ impl Renderer {
                 None
             };
 
-        // 在 UI 主 Pass 开启前录制全部活跃的离屏 3D 视口 Pass，确保同帧 UI 可直接采样无黑帧。
-        // 关闭态传 `None` 零分配；开启态经 `CaptureSink` 自动录制 `pre_render`/`record_pass` 与按需截存。
         if self.active_frame_capture_mode.records_timing()
             && let (Some(pool), Some(pending)) = (
                 self.timing.as_mut(),
@@ -4214,7 +3769,6 @@ impl Renderer {
                 0,
                 canvas_count,
             );
-            // 保留已由 LiveMotion 等底层 Pass 写入的颜色缓冲，避免二次清屏抹除实时动效。
             self.begin_rendering(cmd, frame_slot, !color_cleared)?;
             self.record_graphics(
                 cmd,
@@ -4259,10 +3813,6 @@ impl Renderer {
             let (split_points, split_count) =
                 merge_z_split_points(&tiers[..tier_count], active_roi_cutoff);
             if split_count > 0 {
-                // 多段后景切分（ADR-0067）与预浮层 ROI 截断切点归并（ADR-0133）：
-                // 按去重升序切点逐段绘制，严格在 `z < cutoff` 的 `UiPass` 与 `split_z < cutoff` 的
-                // `BackdropComposite` 完成后、且在 `BackdropComposite(split_z >= cutoff)` 与
-                // `UiPass(z >= cutoff)` 执行之前插入预浮层 ROI Blit。
                 let mut prev_z = 0u32;
                 for (idx, &split_z) in split_points[..split_count].iter().enumerate() {
                     let is_first = idx == 0;
@@ -4347,7 +3897,6 @@ impl Renderer {
                     prev_z = u32::from(split_z);
                 }
 
-                // 顶层浮层 Pass（z >= 末段 split_z，叠在最高层亚克力背板之上）
                 let pass_index = self.record_cull_sort_indirect(
                     cmd,
                     scene,
@@ -4389,10 +3938,8 @@ impl Renderer {
                 self.end_capture_scope(cmd, frame_slot, top_scope);
                 last_graphics_event_id = top_scope.map(|(id, _)| id);
 
-                // 末段图形 Pass 刚结束，立刻截存 D32_SFLOAT 深度以防后续清除覆写。
                 self.capture_final_depth_if_inspect(cmd, frame_slot, last_graphics_event_id)?;
 
-                // 兼容同帧混有 `split_z == 0` 的全场景后景请求。
                 if scene.backdrops.iter().any(|b| b.split_z == 0) {
                     self.capture_backdrop_pre_anchor_if_inspect(
                         cmd,
@@ -4421,7 +3968,6 @@ impl Renderer {
                     self.end_capture_scope(cmd, frame_slot, bd0_scope);
                 }
             } else {
-                // 无浮层切分请求：单 Pass 绘制全部 UI 图元，再按需执行全场景毛玻璃虚化。
                 let pass_index = self.record_cull_sort_indirect(
                     cmd,
                     scene,
@@ -4463,7 +4009,6 @@ impl Renderer {
                 self.end_capture_scope(cmd, frame_slot, ui_scope);
                 last_graphics_event_id = ui_scope.map(|(id, _)| id);
 
-                // 末段图形 Pass 刚结束，立刻截存 D32_SFLOAT 深度。
                 self.capture_final_depth_if_inspect(cmd, frame_slot, last_graphics_event_id)?;
 
                 if !scene.backdrops.is_empty() {
@@ -4523,7 +4068,6 @@ impl Renderer {
             self.end_capture_scope(cmd, frame_slot, bd_scope);
         }
 
-        // 帧末最终颜色目标截存与主帧后 ROI GPU Blit 降采样捕获（位于 PRESENT_SRC_KHR 转换及离屏镜像回拷之前）。
         self.capture_final_color_if_inspect(cmd, frame_slot, root_event_id)?;
         self.record_post_frame_roi_capture_if_pending(cmd, frame_slot, root_event_id)?;
 
@@ -4549,8 +4093,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// 统一的帧末颜色附件终结路径：解除 `is_using_scratch()` 与离屏快照终结 Blit 的互斥，
-    /// 根据实际最终合成 Color Attachment 精确选择 Blit 源并补齐 Vulkan 图像布局转换屏障。
     fn finish_frame_color_output(
         &mut self,
         cmd: vk::CommandBuffer,
@@ -4577,7 +4119,6 @@ impl Renderer {
                     0,
                     0,
                 );
-                // 若后续仍需执行离屏快照 Blit，暂留 `COLOR_ATTACHMENT_OPTIMAL` 供终结 Blit 读取。
                 let defer_shader_read = self.external_blit_target.is_some();
                 self.backdrop_blur.finish_frame_srgb_premul_resolve(
                     &self.gpu,
@@ -4613,8 +4154,6 @@ impl Renderer {
                     self.external_color,
                 )
             {
-                // `is_using_scratch()` 生效且存在离屏降采样目标时，直接以最终合成所在的
-                // `backdrop_scratch` 作为 Blit 源，消除未初始化目标纹理纯黑缺陷并省去冗余全尺寸拷贝。
                 self.record_external_snapshot_finalize(
                     cmd,
                     scratch_img,
@@ -4657,7 +4196,6 @@ impl Renderer {
             }
         } else if let (true, Some((image, _, _, _))) = (self.external_present, self.external_color)
         {
-            // 交换链图像必须以 `PRESENT_SRC_KHR` 布局交给呈现引擎，否则 `vkQueuePresentKHR` 会报错。
             let to_present = [image_barrier(
                 image,
                 vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
@@ -4687,7 +4225,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// 按图像当前布局推导对应的同步源阶段与源访问掩码。
     #[inline]
     const fn src_stage_access_for_layout(
         layout: vk::ImageLayout,
@@ -4719,7 +4256,6 @@ impl Renderer {
         }
     }
 
-    /// 在同一命令缓冲区末尾完成离屏快照的布局收敛或 `vkCmdBlitImage(LINEAR)` 降采样输出。
     fn record_external_snapshot_finalize(
         &self,
         cmd: vk::CommandBuffer,
@@ -4837,9 +4373,6 @@ impl Renderer {
         }
     }
 
-    /// 预约在下一主帧最终合成后执行一次 ROI GPU Blit 降采样捕获（零 CPU 回读）。
-    ///
-    /// 捕获完成后可通过 [`Self::take_post_frame_roi_capture`] 取出 [`crate::snapshot::PostFrameRoiCaptureResult`]。
     pub fn request_post_frame_roi_capture(
         &mut self,
         request: crate::snapshot::PostFrameRoiCaptureRequest,
@@ -4850,12 +4383,10 @@ impl Renderer {
         self.pending_roi_capture = Some(request);
     }
 
-    /// 取消尚未执行的主帧后 ROI GPU Blit 捕获预约。
     pub fn cancel_post_frame_roi_capture(&mut self) {
         self.pending_roi_capture = None;
     }
 
-    /// 取出最近一次主帧后 ROI GPU Blit 降采样捕获结果。
     #[must_use]
     pub fn take_post_frame_roi_capture(
         &mut self,
@@ -4863,13 +4394,6 @@ impl Renderer {
         self.completed_roi_capture.take()
     }
 
-    /// 若存在待执行的主帧后 ROI 捕获请求，在当前命令缓冲区末尾录制 GPU-to-GPU 线性 Blit 降采样。
-    ///
-    /// * 目标物理尺寸严格封顶 `<= 768×768` 且保持源 ROI 纵横比；
-    /// * 当源 ROI 宽或高大于目标尺寸 `2×` 时自动执行两步线性 Blit 抑制细线与文字混叠，
-    ///   中间过渡纹理通过持久 `roi_mid_scratch` 单队列复用（仅在尺寸变更或
-    ///   [`Self::purge_snapshot_recycle_pool`] 时按 `frames_in_flight` 延迟销毁）；
-    /// * 全程零 GPU→CPU 回读，并在完成后将源颜色附件恢复至原布局以便后续呈现或 Resolve。
     fn record_post_frame_roi_capture_if_pending(
         &mut self,
         cmd: vk::CommandBuffer,
@@ -4945,8 +4469,6 @@ impl Renderer {
                     vk::AccessFlags2::TRANSFER_READ,
                     false,
                 ),
-                // 持久化 `mid_tex` 单队列复用：每次 step1 前施加显式 `TRANSFER_READ -> TRANSFER_WRITE`
-                // 内存与布局屏障（`UNDEFINED -> TRANSFER_DST_OPTIMAL`），杜绝跨帧写读竞争。
                 image_barrier(
                     mid_image,
                     vk::ImageLayout::UNDEFINED,
@@ -5180,7 +4702,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// 优先从围栏退役回收池按尺寸弹出目标快照纹理，未命中时执行新分配并递增诊断计数。
     fn acquire_or_allocate_dst_snapshot(
         &mut self,
         dst_w: u32,
@@ -5209,7 +4730,6 @@ impl Renderer {
         Ok(tex)
     }
 
-    /// 获取或懒分配两步线性降采样持久化中间纹理；尺寸变更时旧纹理经延迟队列退役销毁（不回池）。
     fn acquire_or_allocate_mid_scratch(
         &mut self,
         mid_w: u32,
@@ -5245,11 +4765,6 @@ impl Renderer {
         Ok(image)
     }
 
-    /// 立即清空快照回收池与持久两步降采样 Scratch，并递增清理世代阻断旧在飞纹理回池（ADR-0133 1 帧归零）。
-    ///
-    /// * 回收池中全部已围栏退役的空闲纹理立刻销毁，驻留字节数即时归零；
-    /// * 持久 `mid_tex` Scratch 立即摘除并移交 `DeferredDestroyQueue` 随当帧围栏退役销毁（不回池）；
-    /// * 仍在飞的已退役快照纹理在围栏到期后直接销毁而不再进入回收池。
     pub fn purge_snapshot_recycle_pool(&mut self) {
         self.snapshot_recycle_epoch = self.snapshot_recycle_epoch.wrapping_add(1);
         self.recycled_snapshots.clear_and_destroy();
@@ -5267,31 +4782,26 @@ impl Renderer {
         }
     }
 
-    /// 累计为 ROI 快照目标与持久两步降采样 Scratch 执行的 GPU 内存分配次数（只读诊断计数）。
     #[must_use]
     pub const fn snapshot_gpu_alloc_count(&self) -> u64 {
         self.snapshot_gpu_alloc_count
     }
 
-    /// 累计从围栏退役回收池零分配复用快照纹理的命中次数（只读诊断计数）。
     #[must_use]
     pub const fn snapshot_recycle_hit_count(&self) -> u64 {
         self.snapshot_recycle_hit_count
     }
 
-    /// 返回当前围栏退役快照回收池驻留的总显存字节数（硬顶 `<= 6 MiB`）。
     #[must_use]
     pub const fn snapshot_recycle_pool_bytes(&self) -> u64 {
         self.recycled_snapshots.total_bytes()
     }
 
-    /// 返回当前围栏退役快照回收池驻留的纹理条目数（硬顶 `<= 4`）。
     #[must_use]
     pub fn snapshot_recycle_pool_len(&self) -> usize {
         self.recycled_snapshots.len()
     }
 
-    /// 返回当前持久两步降采样中间纹理 `mid_tex` 占用的显存字节数（`<= 9 MiB`）。
     #[must_use]
     pub fn snapshot_mid_scratch_bytes(&self) -> u64 {
         self.roi_mid_scratch.as_ref().map_or(
@@ -5300,46 +4810,36 @@ impl Renderer {
         )
     }
 
-    /// 返回快照回收池与持久两步降采样中间纹理合计占用的显存字节数（计入 `GpuMemoryLedger`）。
     #[must_use]
     pub fn snapshot_recycle_and_scratch_bytes(&self) -> u64 {
         self.snapshot_recycle_pool_bytes()
             .saturating_add(self.snapshot_mid_scratch_bytes())
     }
 
-    /// 背景虚化池累计创建的图像数量（稳态帧复用全部槽位，该计数不再增长）。
     #[must_use]
     pub fn blur_pool_creation_count(&self) -> u64 {
         self.backdrop_blur.pool_creation_count()
     }
 
-    /// 最近一帧录制的确定性亚克力背景模糊统计（分段数、金字塔次数与合成次数）。
     #[must_use]
     pub const fn last_frame_backdrop_blur_stats(&self) -> BackdropBlurStats {
         self.backdrop_blur.last_frame_stats()
     }
 
-    /// 最近一帧实际执行的全屏 Dual-Kawase 模糊金字塔总次数。
     #[must_use]
     pub const fn last_frame_kawase_pyramid_count(&self) -> u32 {
         self.backdrop_blur.last_frame_kawase_pyramid_count()
     }
 
-    /// 配置当前帧启用的实时动效（LiveMotion）全屏程序化 Vulkan 片元着色器参数。
-    ///
-    /// 传入 `None` 时跳过全屏三角形 Pass；非 `None` 且 `opacity > 0.001` 时在主通道
-    /// 清屏后、Canvas / UI 之前提交零顶点缓冲、零描述符集绘制。
     pub fn set_live_motion(&mut self, pc: Option<crate::live_motion::LiveMotionPushConstants>) {
         self.live_motion = pc;
     }
 
-    /// 返回当前帧配置的实时动效 Push Constants。
     #[must_use]
     pub const fn live_motion(&self) -> Option<crate::live_motion::LiveMotionPushConstants> {
         self.live_motion
     }
 
-    /// 为每个请求执行背景虚化链：采样、模糊、两 Pass 精确预乘合成。
     fn record_backdrop(
         &mut self,
         cmd: vk::CommandBuffer,
@@ -5377,7 +4877,6 @@ impl Renderer {
         )
     }
 
-    /// 仅为精确匹配指定 `tier_z` 分段的背板请求执行模糊与两 Pass 合成（严禁吸收更高 `split_z` 超限请求）。
     #[allow(clippy::too_many_arguments)]
     fn record_backdrop_for_tier(
         &mut self,
@@ -5418,16 +4917,6 @@ impl Renderer {
         )
     }
 
-    /// 为后续渲染帧启用 GPU 时间戳计时。
-    ///
-    /// # Errors
-    /// 创建查询池失败时返回 [`GpuError::Vulkan`]。
-    /// 安装真实的 Bindless 图集。
-    ///
-    /// 调用前所有槽位指向 1x1 占位纹理；调用后槽位 `n` 指向图集第 `n` 层。
-    ///
-    /// # Errors
-    /// 透传分配或描述符更新错误。
     pub fn install_atlases(
         &mut self,
         atlases: std::sync::Arc<crate::atlas::AtlasSet>,
@@ -5438,26 +4927,16 @@ impl Renderer {
         Ok(())
     }
 
-    /// 帧绘制完成时触发的信号量，供呈现引擎在显示前等待。
     #[must_use]
     pub const fn present_semaphore(&self) -> vk::Semaphore {
         self.present_semaphore
     }
 
-    /// 返回已安装到渲染器的图集引用。
     #[must_use]
     pub fn atlases(&self) -> Option<&std::sync::Arc<crate::atlas::AtlasSet>> {
         self.atlases.as_ref()
     }
 
-    /// 将调用方拥有的外部纹理注册到 Bindless 槽位。
-    ///
-    /// 返回图层 ID（存入 [`GpuPrimitiveInstance::border_token_or_tex`]）。
-    /// 调用方须在调用 [`Self::release_external_texture`] 前保持 `view` 与 `sampler` 存活，
-    /// 且纹理保持 `SHADER_READ_ONLY_OPTIMAL` 布局。
-    ///
-    /// # Errors
-    /// 256 个外部槽位已满时返回 [`GpuError::InvalidArgument`]。
     pub fn register_external_texture(
         &mut self,
         view: vk::ImageView,
@@ -5479,10 +4958,6 @@ impl Renderer {
         Ok(slot)
     }
 
-    /// 在已分配的外部 Bindless 槽位原地重新绑定新的图像视图与采样器（槽位号保持不变）。
-    ///
-    /// # Errors
-    /// 当 `slot` 非有效外部槽位（`48..560`）时返回 [`GpuError::InvalidArgument`]。
     pub fn rebind_external_texture(
         &mut self,
         slot: u32,
@@ -5491,18 +4966,10 @@ impl Renderer {
     ) -> Result<(), GpuError> {
         self.pipelines
             .bind_external_texture(&self.gpu, slot, view, sampler)?;
-        // 原位换绑保持 Bindless 槽位号与图元字节不变，必须显式使下一帧局部重绘失效。
         self.external_texture_rebound = true;
         Ok(())
     }
 
-    /// 释放外部槽位并重绑回 1×1 占位纹理。
-    ///
-    /// 若该槽位属于渲染器托管的外部 RGBA8 纹理，则自动转交 [`Self::destroy_external_texture`]
-    /// 以防泄漏底层 Vulkan 图像与显存。
-    ///
-    /// # Errors
-    /// 若 `slot` 非有效外部槽位则返回 [`GpuError::InvalidArgument`]。
     pub fn release_external_texture(&mut self, slot: u32) -> Result<(), GpuError> {
         if self.external_textures.contains(slot) {
             return self.destroy_external_texture(slot);
@@ -5528,14 +4995,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// 上传 RGBA8 像素并由渲染器全权托管该外部 Bindless 纹理槽（`48..304`）。
-    ///
-    /// 内部自动校验像素字节长度（`width * height * 4`）、创建 `vk::Image`/`vk::DeviceMemory`/
-    /// `vk::ImageView`、经 Staging 缓冲传输并转换至 `SHADER_READ_ONLY_OPTIMAL`，随后绑定返回槽位号。
-    ///
-    /// # Errors
-    /// 当尺寸为 0、字节长度不匹配或 256 个外部槽位已满时返回 [`GpuError::InvalidArgument`]；
-    /// 底层 Vulkan 分配或上传失败时透传对应 [`GpuError`]。
     pub fn upload_external_rgba8(
         &mut self,
         desc: ManagedExternalTextureDesc,
@@ -5550,11 +5009,6 @@ impl Renderer {
         )
     }
 
-    /// 上传 BGRA8 像素（直接承接 Windows WGC / D3D11 默认格式）并由渲染器全权托管该外部 Bindless 纹理槽。
-    ///
-    /// # Errors
-    /// 当格式非 `Bgra8Unorm`、尺寸为 0、字节长度不匹配或外部槽位已满时返回 [`GpuError::InvalidArgument`]；
-    /// 底层 Vulkan 分配或上传失败时透传对应 [`GpuError`]。
     pub fn upload_external_bgra8(
         &mut self,
         desc: ManagedExternalTextureDesc,
@@ -5569,22 +5023,16 @@ impl Renderer {
         )
     }
 
-    /// 返回当前物理设备的 Windows DXGI `deviceLUID`（非 Windows 或驱动不支持时返回 `None`）。
     #[must_use]
     pub fn device_luid(&self) -> Option<crate::device::PhysicalDeviceLuid> {
         self.gpu.device_luid()
     }
 
-    /// 返回当前设备协商后的 Win32 外部显存与跨 API 同步扩展能力快照。
     #[must_use]
     pub fn win32_external_sync_capabilities(&self) -> crate::device::Win32ExternalSyncCapabilities {
         self.gpu.win32_external_sync_capabilities()
     }
 
-    /// 动态切换已托管外部 RGBA8 纹理槽的采样过滤与 UV 寻址模式（零像素重传）。
-    ///
-    /// # Errors
-    /// 当 `slot` 非托管外部槽位时返回 [`GpuError::InvalidArgument`]；底层描述符更新失败时透传 [`GpuError`]。
     pub fn set_external_texture_sampler(
         &mut self,
         slot: u32,
@@ -5595,11 +5043,6 @@ impl Renderer {
             .set_sampler(&self.gpu, &self.pipelines, slot, filter, address_mode)
     }
 
-    /// 上传通用格式像素数据（支持 `Rgba8Unorm`/`Bgra8Unorm`/`Rgba16Float`/`R32Float` 与多级 Mipmap 链）并由渲染器托管槽位。
-    ///
-    /// # Errors
-    /// 当尺寸/Mip 非法、字节长度不匹配或外部槽位已满时返回 [`GpuError::InvalidArgument`]；
-    /// 底层 Vulkan 分配或上传失败时透传对应 [`GpuError`]。
     pub fn upload_external_texture(
         &mut self,
         desc: ManagedExternalTextureDesc,
@@ -5608,13 +5051,6 @@ impl Renderer {
         self.upload_external_texture_labeled(desc, data, None)
     }
 
-    /// 上传通用格式像素数据并附加可选语义调试标签（不破坏 [`ManagedExternalTextureDesc`] 的 `Copy` 约束）。
-    ///
-    /// 传入 `None` 或空字符串时行为与 [`Self::upload_external_texture`] 完全一致。
-    ///
-    /// # Errors
-    /// 当尺寸/Mip 非法、字节长度不匹配或外部槽位已满时返回 [`GpuError::InvalidArgument`]；
-    /// 底层 Vulkan 分配或上传失败时透传对应 [`GpuError`]。
     pub fn upload_external_texture_labeled(
         &mut self,
         desc: ManagedExternalTextureDesc,
@@ -5631,10 +5067,6 @@ impl Renderer {
         )
     }
 
-    /// 按逐级 Mipmap 切片组上传通用格式外部纹理并由渲染器托管槽位。
-    ///
-    /// # Errors
-    /// 当尺寸/Mip 数量或任一 Mip 字节长度不匹配时返回 [`GpuError::InvalidArgument`]。
     pub fn upload_external_texture_mips(
         &mut self,
         desc: ManagedExternalTextureDesc,
@@ -5644,19 +5076,10 @@ impl Renderer {
         self.upload_external_texture(desc, &packed)
     }
 
-    /// 对已托管外部纹理槽执行同尺寸/同格式/同 Mip 数的原地像素覆写。
-    ///
-    /// # Errors
-    /// 当 `slot` 非托管外部槽位或 `data.len()` 与既有描述不匹配时返回
-    /// [`GpuError::InvalidArgument`]；底层传输失败时透传对应 [`GpuError`]。
     pub fn update_external_texture(&mut self, slot: u32, data: &[u8]) -> Result<(), GpuError> {
         self.external_textures.update_texture(&self.gpu, slot, data)
     }
 
-    /// 对已托管外部纹理槽按逐级 Mipmap 切片组执行原地像素覆写。
-    ///
-    /// # Errors
-    /// 当 `slot` 非托管外部槽位或任一 Mip 切片长度不匹配时返回 [`GpuError::InvalidArgument`]。
     pub fn update_external_texture_mips(
         &mut self,
         slot: u32,
@@ -5666,14 +5089,6 @@ impl Renderer {
             .update_texture_mips(&self.gpu, slot, mips)
     }
 
-    /// 通过 `VK_KHR_external_memory_win32` 零拷贝导入外部共享 Win32 纹理句柄并绑定至 Bindless 槽位。
-    ///
-    /// 导入后的资源由渲染器托管，可通过 [`Self::release_imported_external_texture`] 或
-    /// [`Self::release_external_texture`] 延迟安全回收。
-    ///
-    /// # Errors
-    /// 非 Windows 平台或设备未启用 `VK_KHR_external_memory_win32` 时返回
-    /// [`GpuError::UnsupportedFeatures`]；参数非法或句柄导入失败时返回对应 [`GpuError`]。
     #[cfg(windows)]
     pub fn import_external_image_win32(
         &mut self,
@@ -5728,10 +5143,6 @@ impl Renderer {
         Ok(imported)
     }
 
-    /// 非 Windows 平台不支持 Win32 零拷贝外部纹理导入，返回明确的不支持错误。
-    ///
-    /// # Errors
-    /// 恒返回 [`GpuError::UnsupportedFeatures`]。
     #[cfg(not(windows))]
     pub fn import_external_image_win32(
         &mut self,
@@ -5742,15 +5153,6 @@ impl Renderer {
         ]))
     }
 
-    /// 通过 `VK_KHR_external_memory_win32` 与指定的跨 API 同步扩展
-    /// （`VK_KHR_win32_keyed_mutex` 或 `VK_KHR_external_semaphore_win32`）零拷贝导入外部共享 Win32 纹理并绑定至 Bindless 槽位。
-    ///
-    /// 支持 `Bgra8Unorm`（`VK_FORMAT_B8G8R8A8_UNORM`）等受支持采样格式；缺失所需扩展时返回结构化
-    /// [`GpuError::UnsupportedFeatures`] 以便上层平滑降级。
-    ///
-    /// # Errors
-    /// 非 Windows 平台或缺失外部显存/同步扩展时返回 [`GpuError::UnsupportedFeatures`]；
-    /// 描述符或同步参数非法时返回 [`GpuError::InvalidArgument`]；底层导入失败时透传对应 [`GpuError`]。
     #[cfg(windows)]
     pub fn import_external_image_win32_synced(
         &mut self,
@@ -5790,10 +5192,6 @@ impl Renderer {
         Ok(imported)
     }
 
-    /// 非 Windows 平台不支持 Win32 同步外部纹理导入，返回包含缺失扩展名的结构化不支持错误。
-    ///
-    /// # Errors
-    /// 恒返回 [`GpuError::UnsupportedFeatures`]。
     #[cfg(not(windows))]
     pub fn import_external_image_win32_synced(
         &mut self,
@@ -5806,10 +5204,6 @@ impl Renderer {
         ]))
     }
 
-    /// 通过 `VK_KHR_external_semaphore_win32` 导入外部 Win32 信号量句柄。
-    ///
-    /// # Errors
-    /// 非 Windows 平台或设备未启用 `VK_KHR_external_semaphore_win32` 时返回 [`GpuError::UnsupportedFeatures`]。
     pub fn import_external_semaphore_win32(
         &self,
         desc: crate::inspector::ExternalSemaphoreDesc,
@@ -5817,10 +5211,6 @@ impl Renderer {
         crate::inspector::ExternalMemoryImporter::import_win32_semaphore(&self.gpu, &desc)
     }
 
-    /// 销毁通过 [`Self::import_external_semaphore_win32`] 导入的外部信号量句柄。
-    ///
-    /// # Safety
-    /// 调用方须确保已无在飞队列提交等待或触发该信号量。
     pub unsafe fn destroy_external_semaphore(
         &self,
         imported: crate::inspector::ImportedExternalSemaphore,
@@ -5831,10 +5221,6 @@ impl Renderer {
         }
     }
 
-    /// 释放通过 [`Self::import_external_image_win32`] 导入的外部共享纹理并延迟回收其底层句柄。
-    ///
-    /// # Errors
-    /// 若该槽位已释放或非有效外部纹理槽位则返回 [`GpuError::InvalidArgument`]。
     pub fn release_imported_external_texture(
         &mut self,
         imported: crate::inspector::ImportedExternalTexture,
@@ -5842,50 +5228,29 @@ impl Renderer {
         self.release_external_texture(imported.bindless_slot)
     }
 
-    /// 对已托管外部 RGBA8 纹理槽执行同尺寸原地像素覆写。
-    ///
-    /// # Errors
-    /// 当 `slot` 非托管外部槽位或 `rgba.len()` 与该槽位既有尺寸不匹配时返回
-    /// [`GpuError::InvalidArgument`]；底层传输失败时透传对应 [`GpuError`]。
     pub fn update_external_rgba8(&mut self, slot: u32, rgba: &[u8]) -> Result<(), GpuError> {
         self.external_textures.update_rgba8(&self.gpu, slot, rgba)
     }
 
-    /// 对已托管外部 BGRA8 纹理槽执行同尺寸原地像素覆写。
-    ///
-    /// # Errors
-    /// 当 `slot` 非托管外部槽位、格式非 `Bgra8Unorm` 或 `bgra.len()` 与既有尺寸不匹配时返回
-    /// [`GpuError::InvalidArgument`]；底层传输失败时透传对应 [`GpuError`]。
     pub fn update_external_bgra8(&mut self, slot: u32, bgra: &[u8]) -> Result<(), GpuError> {
         self.external_textures.update_bgra8(&self.gpu, slot, bgra)
     }
 
-    /// 立即解除托管外部纹理槽的描述符绑定并归还槽位，底层 Vulkan 对象推入延迟销毁队列。
-    ///
-    /// 底层 `vk::Image` / `vk::ImageView` / `vk::DeviceMemory` 不会在当前帧强制调用
-    /// `vkDeviceWaitIdle`，而是至少经过 `frames_in_flight` 帧提交并退役后在 [`Self::render`]
-    /// 或 [`Self::destroy`] 中安全回收。
-    ///
-    /// # Errors
-    /// 当 `slot` 不属于当前已托管外部纹理时返回 [`GpuError::InvalidArgument`]。
     pub fn destroy_external_texture(&mut self, slot: u32) -> Result<(), GpuError> {
         self.external_textures
             .destroy_texture(self.frame_index, self.frames.len() as u32, slot)
     }
 
-    /// 查询指定外部槽位对应的托管纹理描述；若槽位未托管则返回 `None`。
     #[must_use]
     pub fn managed_external_texture_desc(&self, slot: u32) -> Option<ManagedExternalTextureDesc> {
         self.external_textures.desc(slot)
     }
 
-    /// 当前处于延迟销毁队列中等待在飞帧退役的托管外部纹理数量。
     #[must_use]
     pub fn pending_external_texture_destroys(&self) -> usize {
         self.external_textures.pending_destroys()
     }
 
-    /// 返回当前渲染器设备协商后的视频帧上传能力与层级画像。
     #[must_use]
     pub fn video_upload_capabilities(&self) -> crate::video::VideoUploadCapabilities {
         if self.video.is_external_zero_copy_demoted() {
@@ -5898,19 +5263,10 @@ impl Renderer {
         }
     }
 
-    /// 在设备丢失恢复后将视频上传通路安全降级为 Tier 2 异步 Staging，禁止再次尝试 Win32 外部显存导入。
     pub fn demote_video_upload_to_async_staging(&mut self) {
         self.video.demote_to_async_staging();
     }
 
-    /// 上传一帧 YUV/HDR 视频并转换为目标 Bindless 外部 RGBA8 纹理槽。
-    ///
-    /// * 当 `target_slot` 为 `None` 时自动分配新的外部纹理槽位（`48..304`）；
-    /// * 当 `target_slot` 为 `Some(slot)` 时原地复用该视频表面槽位（分辨率变化时自动重建并延迟销毁旧图像）；
-    /// * Tier 1（Windows DXGI 零拷贝导入）不可用或失败且带有 `fallback_cpu` 时无缝回退至 Tier 2 异步 Staging 环。
-    ///
-    /// # Errors
-    /// 当帧载荷校验失败、槽位非法/耗尽、外部句柄无法导入且无 CPU 回退或底层 Vulkan 调用失败时返回 [`GpuError`]。
     pub fn upload_video_frame(
         &mut self,
         target_slot: Option<u32>,
@@ -5928,32 +5284,16 @@ impl Renderer {
         )
     }
 
-    /// 解绑并延迟销毁指定视频表面槽位，底层图像资源将在在飞帧退役后自动回收。
-    ///
-    /// # Errors
-    /// 当 `slot` 非有效视频表面槽位或解绑描述符失败时返回 [`GpuError`]。
     pub fn destroy_video_surface(&mut self, slot: u32) -> Result<(), GpuError> {
         self.video
             .destroy_video_surface(self.frame_index, self.frames.len() as u32, slot)
     }
 
-    /// 当前处于视频延迟销毁队列中等待在飞帧退役的视频资源数量。
     #[must_use]
     pub fn pending_video_surface_destroys(&self) -> usize {
         self.video.pending_destroys()
     }
 
-    /// 对任意托管外部纹理槽位或视频表面槽位执行零拷贝 GPU Dual-Kawase 高斯模糊。
-    ///
-    /// * 当 `params.is_passthrough()`（即 `radius <= 0.0`）时直接返回 `source_slot`（零拷贝直通，
-    ///   不分配中间显存且不调度计算着色器）。
-    /// * 当 `output_slot` 为 `Some(slot)` 且该槽位为同尺寸可存储外部纹理时，直接复用同一份 GPU 显存，
-    ///   供视频表面逐帧更新时零拷贝同步模糊输出。
-    /// * 全程在设备本地显存内完成降采样与升采样，零 CPU 回读；
-    /// * 计算 Pass 入队并在当前帧命令缓冲区内通过管线屏障同步，严禁触发 `vkQueueWaitIdle` 硬阻塞。
-    ///
-    /// # Errors
-    /// 当 `source_slot` 无效或外部纹理槽位耗尽时返回 [`GpuError`]。
     pub fn blur_external_texture_zero_copy(
         &mut self,
         source_slot: u32,
@@ -5969,14 +5309,6 @@ impl Renderer {
         )
     }
 
-    /// 对指定外部纹理、视频表面或 BC7 图集子区域执行零拷贝 GPU 高斯模糊，返回模糊输出槽位。
-    ///
-    /// * `source_uv_rect` 指定源纹理中的归一化裁剪子区域 `[u, v, w, h]`（全幅为 `[0.0, 0.0, 1.0, 1.0]`）；
-    /// * `logical_size` 为可选子区域逻辑像素尺寸；为 `None` 时按源图尺寸与 `source_uv_rect.zw` 推导；
-    /// * 其余语义与 [`Self::blur_external_texture_zero_copy`] 保持一致。
-    ///
-    /// # Errors
-    /// 当 `source_slot` 无效或外部纹理槽位耗尽时返回 [`GpuError`]。
     pub fn blur_external_texture_region_zero_copy(
         &mut self,
         source_slot: u32,
@@ -6033,18 +5365,11 @@ impl Renderer {
         Ok(dst_slot)
     }
 
-    /// 当前已注册的外部纹理槽位数量。
     #[must_use]
     pub const fn external_texture_count(&self) -> u32 {
         self.external_slots.used()
     }
 
-    /// 注册自定义离屏 3D 视口渲染 Pass 并返回其分配的 Bindless 槽位。
-    ///
-    /// 若同一 [`ViewportId`] 已注册，则保留既有 Bindless 槽位与离屏附件，仅替换 Pass 实现并更新描述符。
-    ///
-    /// # Errors
-    /// 当外部 Bindless 槽位耗尽或绑定占位视图失败时返回 [`GpuError`]。
     pub fn register_viewport_pass(
         &mut self,
         pass: Box<dyn CustomViewportPass>,
@@ -6057,20 +5382,11 @@ impl Renderer {
         )
     }
 
-    /// 注销指定 3D 视口 Pass：解绑并归还 Bindless 槽位，旧离屏附件推入延迟销毁队列。
-    ///
-    /// # Errors
-    /// 当 `id` 未注册或解绑描述符槽位失败时返回 [`GpuError`]。
     pub fn unregister_viewport_pass(&mut self, id: ViewportId) -> Result<(), GpuError> {
         self.custom_viewport
             .unregister_pass(&self.gpu, &self.pipelines, self.frame_index, id)
     }
 
-    /// 仅更新已注册 3D 视口的布局矩形、渲染缩放与物理尺寸，保留自定义 Pass 自身的
-    /// `sample_count`、`depth_mode`、`clear_color` 与 `camera` 等渲染描述符配置。
-    ///
-    /// # Errors
-    /// 当 `id` 未注册或底层附件同步失败时返回 [`GpuError`]。
     pub fn sync_viewport_layout(
         &mut self,
         id: ViewportId,
@@ -6082,16 +5398,6 @@ impl Renderer {
             .sync_layout(&self.gpu, id, bounds, render_scale, physical_extent)
     }
 
-    /// 同步指定 3D 视口的渲染描述与目标物理尺寸，按需创建新附件并挂起等待安全绑定。
-    ///
-    /// * 当 `physical_extent` 为 `None`（或宽高含 `0`）时，仅将本帧标记为非活跃并跳过录制，
-    ///   保留视口注册与既有槽位不释放；
-    /// * 当尺寸、实际生效的 MSAA 采样数或深度模式变化时，先创建新附件暂存于 `pending_attachments`，
-    ///   待 [`Self::render`] 完成 [`Self::wait_for_previous_frame`] 后再切换 Bindless 槽位并将旧附件
-    ///   推入延迟销毁队列，彻底消除在飞帧描述符更新竞态与未初始化采样风险。
-    ///
-    /// # Errors
-    /// 当 `id` 未注册或离屏附件创建失败时返回 [`GpuError`]。
     pub fn sync_viewport_target(
         &mut self,
         id: ViewportId,
@@ -6102,34 +5408,26 @@ impl Renderer {
             .sync_target(&self.gpu, id, desc, physical_extent)
     }
 
-    /// 查询指定 3D 视口可供 UI 采样的 Bindless 槽位（仅在完成首帧渲染且附件就绪后返回 `Some`）。
     #[must_use]
     pub fn viewport_bindless_slot(&self, id: ViewportId) -> Option<u32> {
         self.custom_viewport.bindless_slot(id)
     }
 
-    /// 取出并清零累计录制的自定义 3D 视口 Pass 调度次数。
     #[must_use]
     pub fn take_viewport_pass_dispatches(&mut self) -> u32 {
         self.custom_viewport.take_pass_dispatches()
     }
 
-    /// 返回当前全部已注册 3D 视口标识（按 [`ViewportId`] 升序排列）。
     #[must_use]
     pub fn viewport_ids(&self) -> Vec<ViewportId> {
         self.custom_viewport.viewport_ids()
     }
 
-    /// 当前处于延迟销毁队列中等待在飞帧退役的 3D 视口附件数量。
     #[must_use]
     pub fn pending_viewport_destroys(&self) -> usize {
         self.custom_viewport.pending_destroys()
     }
 
-    /// 将指定 3D 视口的解析后离屏颜色图像回读为紧凑 RGBA8 像素数组。
-    ///
-    /// # Errors
-    /// 当视口未注册、尚未渲染过或底层 Vulkan 传输失败时返回 [`GpuError`]。
     pub fn readback_viewport_rgba8(
         &mut self,
         id: ViewportId,
@@ -6137,19 +5435,11 @@ impl Renderer {
         self.custom_viewport.readback_rgba8(&self.gpu, id)
     }
 
-    /// 返回当前设备的压缩纹理（BC7）硬件能力与生效后端快照。
     #[must_use]
     pub fn compressed_texture_capabilities(&self) -> CompressedTextureCapabilities {
         self.gpu.compressed_texture_capabilities()
     }
 
-    /// 按需创建一张 `2048×2048` 的动态 BC7 图集页并绑定到外部 Bindless 槽位（`48..304`）。
-    ///
-    /// 新页会自动向持久化异步 Staging 环提交整页 Mode 6 透明黑块清零任务，严禁同步阻塞等待。
-    ///
-    /// # Errors
-    /// 当设备不支持原生 BC7、`page_id` 已存在或外部槽位已满时返回 [`GpuError::InvalidArgument`]；
-    /// 底层 Vulkan 分配失败时透传对应 [`GpuError`]。
     pub fn create_bc7_atlas_page(&mut self, page_id: u32) -> Result<u32, GpuError> {
         self.bc7_atlas.create_page(
             &self.gpu,
@@ -6159,11 +5449,6 @@ impl Renderer {
         )
     }
 
-    /// 将 4×4 块对齐的 BC7 子区域压缩数据加入下一帧异步 Staging 批量上传队列。
-    ///
-    /// # Errors
-    /// 当 `page_id` 不存在、坐标/尺寸未按 4×4 对齐、越界或字节长度不匹配时返回
-    /// [`GpuError::InvalidArgument`]。
     pub fn stage_bc7_atlas_subregion(
         &mut self,
         page_id: u32,
@@ -6177,21 +5462,11 @@ impl Renderer {
             .stage_page_subregion(page_id, x, y, width, height, bc7_bytes)
     }
 
-    /// 立即解除指定 BC7 图集页的 Bindless 绑定并将底层图像与槽位推入 `frames_in_flight` 延迟销毁队列。
-    ///
-    /// # Errors
-    /// 当 `page_id` 不存在时返回 [`GpuError::InvalidArgument`]。
     pub fn destroy_bc7_atlas_page(&mut self, page_id: u32) -> Result<(), GpuError> {
         self.bc7_atlas
             .destroy_page(page_id, self.frame_index, self.frames.len() as u32)
     }
 
-    /// 创建并经持久化异步 Staging 环上传一张独立 BC7 纹理（适用于 `> 512px` 大图），
-    /// 返回绑定的外部 Bindless 槽位（`48..304`）。
-    ///
-    /// # Errors
-    /// 当设备不支持原生 BC7、尺寸未按 4×4 对齐、字节长度不匹配或外部槽位已满时返回
-    /// [`GpuError::InvalidArgument`]；底层 Vulkan 分配失败时透传对应 [`GpuError`]。
     pub fn upload_external_bc7(
         &mut self,
         width: u32,
@@ -6208,31 +5483,21 @@ impl Renderer {
         )
     }
 
-    /// 立即解除独立 BC7 纹理的 Bindless 绑定并将底层图像与槽位推入 `frames_in_flight` 延迟销毁队列。
-    ///
-    /// # Errors
-    /// 当 `slot` 不属于已托管的独立 BC7 纹理时返回 [`GpuError::InvalidArgument`]。
     pub fn destroy_external_bc7(&mut self, slot: u32) -> Result<(), GpuError> {
         self.bc7_atlas
             .destroy_external(slot, self.frame_index, self.frames.len() as u32)
     }
 
-    /// 当前活跃的动态 BC7 图集页数量。
     #[must_use]
     pub fn bc7_active_page_count(&self) -> usize {
         self.bc7_atlas.active_page_count()
     }
 
-    /// 当前处于延迟销毁队列中等待在飞帧退役的 BC7 图像数量。
     #[must_use]
     pub fn bc7_deferred_destroy_count(&self) -> usize {
         self.bc7_atlas.deferred_destroy_count()
     }
 
-    /// 按显式几何布局创建一张普通采样 RGBA8 瓦片图集页（不启用 `STORAGE_BIT`）并绑定到外部 Bindless 槽位。
-    ///
-    /// # Errors
-    /// 当布局非法、`page_id` 已存在、外部槽位已满或底层 Vulkan 分配失败时返回 [`GpuError`]。
     pub fn create_tile_atlas_page(
         &mut self,
         page_id: u32,
@@ -6242,13 +5507,6 @@ impl Renderer {
         self.create_tile_atlas_page_with_storage(page_id, layout, srgb, false)
     }
 
-    /// 按显式几何布局与存储用途创建一张固定格 RGBA8 瓦片图集页并绑定到外部 Bindless 槽位。
-    ///
-    /// 普通采样页传入 `enable_storage = false` 以省略 `VK_IMAGE_USAGE_STORAGE_BIT` 保留硬件 DCC；
-    /// 仅计算着色器外部 Blit 目标页传入 `enable_storage = true`。
-    ///
-    /// # Errors
-    /// 当布局非法、`page_id` 已存在、外部槽位已满或底层 Vulkan 分配失败时返回 [`GpuError`]。
     pub fn create_tile_atlas_page_with_storage(
         &mut self,
         page_id: u32,
@@ -6267,13 +5525,11 @@ impl Renderer {
         )
     }
 
-    /// 查询指定活跃 RGBA8 瓦片图集页的驱动真实显存分配字节数（`vkGetImageMemoryRequirements::size`）。
     #[must_use]
     pub fn tile_atlas_page_allocation_bytes(&self, page_id: u32) -> Option<u64> {
         self.tile_atlas.page_allocation_bytes(page_id)
     }
 
-    /// 查询指定活跃 RGBA8 瓦片图集页的只读显存与用途元信息。
     #[must_use]
     pub fn tile_atlas_page_info(
         &self,
@@ -6282,11 +5538,6 @@ impl Renderer {
         self.tile_atlas.page_info(page_id)
     }
 
-    /// 将固定格 RGBA8 瓦片子区域像素加入下一帧异步 Staging 上传队列（零额外拷贝）。
-    ///
-    /// # Errors
-    /// 当 `page_id` 不存在、`cell_index` 越界、子区域越界或字节长度不匹配时返回
-    /// [`GpuError::InvalidArgument`]。
     #[allow(clippy::too_many_arguments)]
     pub fn stage_tile_atlas_cell(
         &mut self,
@@ -6302,22 +5553,11 @@ impl Renderer {
             .stage_cell_subrect_rgba8(page_id, cell_index, x, y, width, height, rgba)
     }
 
-    /// 将指定 RGBA8 瓦片图集页移入延迟销毁队列，待在飞帧围栏退役后再安全解绑并释放。
-    ///
-    /// # Errors
-    /// 当 `page_id` 不存在时返回 [`GpuError::InvalidArgument`]。
     pub fn destroy_tile_atlas_page(&mut self, page_id: u32) -> Result<(), GpuError> {
         self.tile_atlas
             .destroy_page(page_id, self.frame_index, self.frames.len() as u32)
     }
 
-    /// 暂存一次外部显存纹理到 `TileAtlas` 单元格的 GPU-to-GPU 统一采样写入任务（零 CPU 回读）。
-    ///
-    /// 外部源图像为不占 Bindless 槽位的瞬态对象，在下一帧初单个命令缓冲区内由轻量计算着色器
-    /// 采样写入目标图集格及 2px Halo，并随帧末延迟销毁队列安全回收。
-    ///
-    /// # Errors
-    /// 当目标页或格索引非法、当前平台/设备不支持外部显存导入或源格式不可采样时返回 [`GpuError`]。
     pub fn stage_tile_atlas_cell_blit_from_external(
         &mut self,
         page_id: u32,
@@ -6333,13 +5573,6 @@ impl Renderer {
         )
     }
 
-    /// 暂存一次指定内容尺寸的外部显存纹理到 `TileAtlas` 单元格的 GPU-to-GPU 采样写入任务。
-    ///
-    /// 源纹理仅缩放写入 `[0, content_width) × [0, content_height)` 区域并自动钳边填充 Halo，
-    /// 避免非正方形缩略图被拉伸至整格后按子矩形 UV 裁切失真。
-    ///
-    /// # Errors
-    /// 当目标页或格索引非法、当前平台/设备不支持外部显存导入或源格式不可采样时返回 [`GpuError`]。
     pub fn stage_tile_atlas_cell_blit_from_external_with_content_size(
         &mut self,
         page_id: u32,
@@ -6360,12 +5593,6 @@ impl Renderer {
             )
     }
 
-    /// 暂存一次借用 `vk::Image` / `vk::ImageView` 到 `TileAtlas` 单元格的 GPU-to-GPU 采样写入任务。
-    ///
-    /// 调用方须保证传入句柄在下一帧渲染提交完成前保持有效。
-    ///
-    /// # Errors
-    /// 当目标页或格索引非法或源格式不可采样时返回 [`GpuError`]。
     pub fn stage_tile_atlas_cell_blit_from_borrowed_image(
         &mut self,
         page_id: u32,
@@ -6380,12 +5607,6 @@ impl Renderer {
         )
     }
 
-    /// 暂存一次指定内容尺寸的借用 `vk::Image` / `vk::ImageView` 到 `TileAtlas` 单元格的采样写入任务。
-    ///
-    /// 调用方须保证传入句柄在下一帧渲染提交完成前保持有效。
-    ///
-    /// # Errors
-    /// 当目标页或格索引非法或源格式不可采样时返回 [`GpuError`]。
     #[allow(clippy::too_many_arguments)]
     pub fn stage_tile_atlas_cell_blit_from_borrowed_image_with_content_size(
         &mut self,
@@ -6412,10 +5633,6 @@ impl Renderer {
             )
     }
 
-    /// 显式驱逐指定 `heap_cache_key` 对应的外部共享显存缓存条目。
-    ///
-    /// 引用计数已归零的条目会立即转入延迟释放队列，待在飞帧围栏退役后释放；
-    /// 仍有活跃租约引用的条目将在最后一个租约释放时自动释放。返回本次转入延迟释放队列的堆数量。
     pub fn evict_external_heaps(&mut self, keys: &[u64]) -> usize {
         let ready = self.external_heap_cache.evict_heaps(keys);
         let count = ready.len();
@@ -6427,7 +5644,6 @@ impl Renderer {
         count
     }
 
-    /// 动态探测指定 `VkFormat` 在当前物理设备上的外部采样能力（`SAMPLED_IMAGE` / 线性过滤 / 深度 / sRGB）。
     #[must_use]
     pub fn probe_external_sampled_format(
         &self,
@@ -6436,19 +5652,16 @@ impl Renderer {
         crate::inspector::ExternalMemoryImporter::probe_sampled_format_support(&self.gpu, format)
     }
 
-    /// 当前活跃的 RGBA8 瓦片图集页数量。
     #[must_use]
     pub fn tile_atlas_active_page_count(&self) -> usize {
         self.tile_atlas.active_page_count()
     }
 
-    /// 当前所有活跃 RGBA8 瓦片图集页占用的估算显存字节数。
     #[must_use]
     pub fn tile_atlas_vram_bytes(&self) -> u64 {
         self.tile_atlas.vram_bytes()
     }
 
-    /// 当前已安装的同步字形/图像图集（`AtlasSet`）已分配页占用的估算显存字节数。
     #[must_use]
     pub fn atlas_vram_bytes(&self) -> u64 {
         self.atlases
@@ -6456,7 +5669,6 @@ impl Renderer {
             .map_or(0, |atlases| atlases.vram_bytes())
     }
 
-    /// 当前渲染器各 Staging 上传环（瞬态环、通用回读 Staging、瓦片图集、BC7、视频与同步图集）持有的宿主可见缓冲总字节数。
     #[must_use]
     pub fn staging_buffer_bytes(&self) -> u64 {
         let atlas_staging = self
@@ -6472,90 +5684,75 @@ impl Renderer {
             .saturating_add(atlas_staging)
     }
 
-    /// 导出当前持久化缓冲池的 TLSF 块级拓扑快照（含 Epoch 隔离态归属）。
     pub fn export_tlsf_topology(&self, out: &mut TlsfTopologySnapshot) {
         self.pool.export_topology_into(out);
     }
 
-    /// 返回持久化缓冲池 TLSF 块级拓扑的单调代次，供按需采样端判断是否需要重新导出。
     #[must_use]
     pub const fn tlsf_topology_generation(&self) -> u64 {
         self.pool.topology_generation()
     }
 
-    /// 返回瞬态上传环当前活跃帧槽位已使用的字节数。
     #[must_use]
     pub fn transient_ring_frame_used(&self) -> u32 {
         self.ring.frame_used()
     }
 
-    /// 返回瞬态上传环自创建以来的峰值单帧使用字节数。
     #[must_use]
     pub fn transient_ring_high_water(&self) -> u32 {
         self.ring.high_water()
     }
 
-    /// 返回瞬态上传环累计溢出次数。
     #[must_use]
     pub fn transient_ring_overflows(&self) -> u64 {
         self.ring.overflows()
     }
 
-    /// 返回瞬态上传环单帧槽位容量（字节）。
     #[must_use]
     pub fn transient_ring_slot_capacity(&self) -> u32 {
         self.ring.slot_capacity()
     }
 
-    /// 返回动态 BC7 图集与独立 BC7 纹理当前占用的显存总字节数。
     #[must_use]
     pub fn bc7_vram_bytes(&self) -> u64 {
         self.bc7_atlas.vram_bytes()
     }
 
-    /// 返回当前活跃的独立 BC7 纹理数量。
     #[must_use]
     pub fn bc7_external_image_count(&self) -> usize {
         self.bc7_atlas.external_image_count()
     }
 
-    /// 返回渲染器托管外部 RGBA8 纹理当前占用的显存总字节数。
     #[must_use]
     pub fn external_texture_vram_bytes(&self) -> u64 {
         self.external_textures.vram_bytes()
     }
 
-    /// 返回当前活跃的托管外部 RGBA8 纹理数量。
     #[must_use]
     pub fn managed_external_texture_count(&self) -> usize {
         self.external_textures.active_count()
     }
 
-    /// 返回离屏 3D 视口（含 MSAA 与深度附件）当前占用的显存总字节数。
     #[must_use]
     pub fn custom_viewport_vram_bytes(&self) -> u64 {
         self.custom_viewport.vram_bytes()
     }
 
-    /// 返回背景亚克力模糊池与中转颜色附件当前占用的显存总字节数。
     #[must_use]
     pub fn backdrop_blur_vram_bytes(&self) -> u64 {
         self.backdrop_blur.vram_bytes()
     }
 
-    /// 返回视频表面子系统当前占用的显存总字节数。
     #[must_use]
     pub fn video_surface_vram_bytes(&self) -> u64 {
         self.video.vram_bytes()
     }
 
-    /// 返回当前活跃的视频表面数量。
     #[must_use]
     pub fn video_surface_count(&self) -> usize {
         self.video.active_surface_count()
     }
 
-    /// 汇总渲染器全子系统显存与 Staging 缓冲分类账快照（`swapchain_bytes` 由外部交换链传入）。
     #[must_use]
     pub fn memory_ledger(&self, swapchain_bytes: u64) -> GpuMemoryLedger {
         let pool_stats = self.pool.stats();
@@ -6598,7 +5795,6 @@ impl Renderer {
         }
     }
 
-    /// 返回渲染管线内部辅助缓冲与共享深度附件的总字节数（未计入 12 类业务账本）。
     #[must_use]
     pub fn pipeline_internal_bytes(&self) -> u64 {
         let depths = self.depth.allocation_bytes;
@@ -6616,7 +5812,6 @@ impl Renderer {
             .saturating_add(self.offscreen_target_vram_bytes())
     }
 
-    /// 采集 5 路 Staging 缓冲分解（含延迟退役队列）。
     #[must_use]
     pub fn staging_breakdown(&self) -> crate::vram_inventory::VramStagingBreakdown {
         let tile_deferred = self.tile_atlas.deferred_staging_bytes();
@@ -6644,7 +5839,6 @@ impl Renderer {
         }
     }
 
-    /// 采集 L1 显存资源只读盘点总览快照（零子项数组，满足按需懒加载）。
     #[must_use]
     pub fn vram_inventory_snapshot(
         &self,
@@ -6705,7 +5899,6 @@ impl Renderer {
 
         let mut resources = Vec::new();
 
-        // 1 & 2. AtlasSet (R8 GlyphAtlas + RGBA8 ImageAtlas)
         if let Some(atlases) = &self.atlases {
             let r8 = atlases.get(AtlasKind::R8);
             let r8_gen = r8.binding_generation();
@@ -6756,7 +5949,6 @@ impl Renderer {
             }
         }
 
-        // 3. TileAtlas
         for page in self.tile_atlas.page_infos() {
             let fmt = if page.is_srgb {
                 "R8G8B8A8_SRGB"
@@ -6810,7 +6002,6 @@ impl Renderer {
             });
         }
 
-        // 4. Bc7Atlas (pages + external images + deferred)
         let (bc7_pages, bc7_externals, bc7_deferred) = self.bc7_atlas.inventory();
         for page in bc7_pages {
             resources.push(VramResourceSummary {
@@ -6888,7 +6079,6 @@ impl Renderer {
             });
         }
 
-        // 5. ExternalTexture
         let (ext_entries, ext_deferred) = self.external_textures.entry_infos();
         for entry in ext_entries {
             resources.push(VramResourceSummary {
@@ -6943,7 +6133,6 @@ impl Renderer {
             });
         }
 
-        // 6. VideoSurface
         let (video_infos, video_deferred) = self.video.surface_infos();
         for info in video_infos {
             resources.push(VramResourceSummary {
@@ -6994,7 +6183,6 @@ impl Renderer {
             });
         }
 
-        // 7. CustomViewport
         let (vp_infos, vp_deferred) = self.custom_viewport.viewport_infos();
         for vp in vp_infos {
             resources.push(VramResourceSummary {
@@ -7054,7 +6242,6 @@ impl Renderer {
             });
         }
 
-        // 8. BackdropBlur
         let (blur_targets, backdrop_scratch, blur_deferred) = self.backdrop_blur.inventory();
         for bt in blur_targets {
             resources.push(VramResourceSummary {
@@ -7120,7 +6307,6 @@ impl Renderer {
             });
         }
 
-        // 9. Swapchain (estimated)
         if swapchain.estimated_bytes > 0 {
             resources.push(VramResourceSummary {
                 id: encode_vram_resource_id(VramCategory::Swapchain, 0, 0),
@@ -7143,7 +6329,6 @@ impl Renderer {
             });
         }
 
-        // 10. PersistentPool (TLSF)
         let pool_stats = self.pool.stats();
         let pool_occ = if self.pool_buffer.size > 0 {
             Some(pool_stats.live_bytes as f32 / self.pool_buffer.size as f32)
@@ -7170,7 +6355,6 @@ impl Renderer {
             generation: self.pool.topology_generation(),
         });
 
-        // 11. TransientRing
         let ring_occ = if self.ring.slot_capacity() > 0 {
             Some(self.ring.frame_used() as f32 / self.ring.slot_capacity() as f32)
         } else {
@@ -7196,7 +6380,6 @@ impl Renderer {
             generation: 0,
         });
 
-        // 12. Staging (5-way breakdown)
         let staging_parts = [
             (0u64, "Core Staging", staging_breakdown.core_staging_bytes),
             (
@@ -7247,12 +6430,6 @@ impl Renderer {
         }
     }
 
-    /// 聚合本窗口与同一 `VkDevice` 下其它窗口 `Renderer`（如 DevTools 独立窗口）的显存盘点快照。
-    ///
-    /// - 仅纳入与本渲染器共享同一 `Arc<Gpu>`（同一 `VkDevice`）的窗口；
-    /// - 若多个窗口共享同一份 `Arc<AtlasSet>`，自动按指针去重其 `glyph_atlas_bytes`、
-    ///   `image_atlas_bytes`、`atlas_staging_bytes`、`deferred_staging_bytes` 与图集页头信息，
-    ///   避免重复记账。
     #[must_use]
     pub fn vram_inventory_snapshot_aggregated(
         &self,
@@ -7326,7 +6503,6 @@ impl Renderer {
             .unwrap_or_else(|| self.vram_inventory_snapshot(swapchain))
     }
 
-    /// 主动将所有超过保底水位的 Staging 缓冲区裁剪至保底容量（旧缓冲走延迟销毁），返回计划回收的总字节数。
     pub fn trim_staging(&mut self) -> u64 {
         let frames_in_flight = self.frames.len() as u32;
         let mut reclaimed = 0u64;
@@ -7348,14 +6524,12 @@ impl Renderer {
         reclaimed
     }
 
-    /// 显式将指定的零占用空瓦片图集页推入延迟销毁队列，待围栏退役后归还 `VkImage` 显存给驱动。
     pub fn reclaim_empty_tile_atlas_pages(&mut self, empty_page_ids: &[u32]) -> usize {
         let frames_in_flight = self.frames.len() as u32;
         self.tile_atlas
             .reclaim_empty_pages(empty_page_ids, self.frame_index, frames_in_flight)
     }
 
-    /// 解析离屏采样 Blit 读回源纹理的底层 `vk::ImageView`（零改动运行时纹理 `ImageUsageFlags`）。
     fn resolve_readback_source_view(
         &self,
         source: crate::vram_inventory::ReadbackTextureSource,
@@ -7380,7 +6554,6 @@ impl Renderer {
         }
     }
 
-    /// 解析 DevTools VRAM 检查器零拷贝预览目标的底层 `vk::ImageView`（含 R8 图集页）。
     #[must_use]
     pub fn resolve_vram_preview_view(
         &self,
@@ -7389,7 +6562,6 @@ impl Renderer {
         self.resolve_readback_source_view(source)
     }
 
-    /// 查询指定显存资源当前在 GPU 侧的存活代次；若底层资源已释放则立即返回 `None`。
     #[must_use]
     pub fn vram_resource_generation(
         &self,
@@ -7416,14 +6588,6 @@ impl Renderer {
         }
     }
 
-    /// 借用或复用预留的瞬态 `u_atlas_rgba` 外部槽位，将指定 `vk::ImageView` 绑定用于零拷贝预览。
-    ///
-    /// # Errors
-    /// 当外部槽位耗尽或描述符更新失败时返回 [`GpuError`]。
-    /// 绑定指定预览槽位（`0` 主槽 / `1` 副槽）至目标 `vk::ImageView`（双槽卷帘对比底座）。
-    ///
-    /// # Errors
-    /// 当槽位下标越界、外部槽位耗尽或描述符更新失败时返回 [`GpuError`]。
     pub fn bind_preview_slot(
         &mut self,
         slot_index: usize,
@@ -7452,10 +6616,6 @@ impl Renderer {
         Ok(slot)
     }
 
-    /// 将指定预览槽位（`0` 或 `1`）重绑为 `dummy_rgba`。
-    ///
-    /// # Errors
-    /// 当槽位下标越界或描述符更新失败时返回 [`GpuError`]。
     pub fn unbind_preview_slot(&mut self, slot_index: usize) -> Result<(), GpuError> {
         if slot_index >= crate::capture::PREVIEW_SLOT_COUNT {
             return Err(GpuError::InvalidArgument(format!(
@@ -7469,10 +6629,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// 将全部预览槽位（槽 0 与槽 1）重绑为 `dummy_rgba`。
-    ///
-    /// # Errors
-    /// 当描述符更新失败时返回 [`GpuError`]。
     pub fn unbind_all_preview_slots(&mut self) -> Result<(), GpuError> {
         for idx in 0..crate::capture::PREVIEW_SLOT_COUNT {
             self.unbind_preview_slot(idx)?;
@@ -7480,7 +6636,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// 返回指定预览槽位已分配的 Bindless 槽位号。
     #[must_use]
     pub const fn preview_slot(&self, slot_index: usize) -> Option<u32> {
         if slot_index < crate::capture::PREVIEW_SLOT_COUNT {
@@ -7490,38 +6645,24 @@ impl Renderer {
         }
     }
 
-    /// 借用或复用预留的瞬态 `u_atlas_rgba` 外部槽位 0，将指定 `vk::ImageView` 绑定用于零拷贝预览。
-    ///
-    /// # Errors
-    /// 当外部槽位耗尽或描述符更新失败时返回 [`GpuError`]。
     pub fn bind_vram_preview_view(&mut self, view: vk::ImageView) -> Result<u32, GpuError> {
         self.bind_preview_slot(0, view)
     }
 
-    /// 将预留的瞬态 VRAM 预览槽位 0 重绑为 `dummy_rgba`（不释放槽位保留号，防止复用碰撞）。
-    ///
-    /// # Errors
-    /// 当描述符更新失败时返回 [`GpuError`]。
     pub fn unbind_vram_preview(&mut self) -> Result<(), GpuError> {
         self.unbind_preview_slot(0)
     }
 
-    /// 返回当前预留的瞬态 VRAM 预览槽位 0（若已分配）。
     #[must_use]
     pub const fn vram_preview_slot(&self) -> Option<u32> {
         self.preview_slots[0]
     }
 
-    /// 等待当前渲染器自身全部在飞帧围栏完成后，将全部瞬态预览槽位重绑为 `dummy_rgba`（严禁调用 `vkDeviceWaitIdle`）。
-    ///
-    /// # Errors
-    /// 当描述符更新失败时返回 [`GpuError`]。
     pub fn wait_all_in_flight_and_unbind_preview(&mut self) -> Result<(), GpuError> {
         self.wait_all_in_flight_fences();
         self.unbind_all_preview_slots()
     }
 
-    /// 查询当前渲染器是否持有待在 `reap_retired` 中释放的延迟退役资源。
     #[must_use]
     pub fn has_retired_vram_resources(&self) -> bool {
         self.tile_atlas.deferred_image_bytes() > 0
@@ -7531,13 +6672,6 @@ impl Renderer {
             || self.custom_viewport.viewport_infos().1 > 0
     }
 
-    /// 提交一次轻量离屏采样 Blit 读回任务到临时 `RGBA8_UNORM` 目标并拷贝至 host-visible staging buffer。
-    ///
-    /// 本接口使用独立围栏提交，不调用 `wait_idle` 也不修改源纹理 `ImageUsageFlags`，
-    /// 随后可通过 [`Self::poll_texture_readback`] 非阻塞轮询回收紧凑 `RGBA8_UNORM` 像素。
-    ///
-    /// # Errors
-    /// 当尺寸为 0、源纹理未找到或底层 Vulkan 资源创建/提交失败时返回 [`GpuError`]。
     pub fn submit_texture_readback(
         &mut self,
         req: crate::vram_inventory::TextureReadbackRequest,
@@ -7630,7 +6764,6 @@ impl Renderer {
                 }
             };
 
-            // 填充 1 个 `GpuPrimitiveInstance` + 1 个 `GpuTransform` + 1 个 `GpuPayload` + 1 个 `TOKEN_NONE` + `u_sorted[0] = 0`。
             let (uv0, uv1) = req.uv_bounds();
             let half_w = req.width as f32 * 0.5;
             let half_h = req.height as f32 * 0.5;
@@ -7643,8 +6776,8 @@ impl Renderer {
                 shadow_blur: 0,
                 transform_idx: 0,
                 clip_idx: CLIP_NONE,
-                fill_token_or_uv: 0,    // `TOKEN_NONE`：保持纹理原色
-                border_token_or_tex: 0, // 绑定到独立读回描述符集 `u_atlas_rgba[0]`
+                fill_token_or_uv: 0,
+                border_token_or_tex: 0,
                 prim_type_and_flags: GpuPrimitiveInstance::pack_type(
                     PrimType::Image,
                     BlendMode::Normal,
@@ -7667,8 +6800,6 @@ impl Renderer {
             bda_bytes[0..64].copy_from_slice(bytemuck::bytes_of(&prim));
             bda_bytes[64..96].copy_from_slice(bytemuck::bytes_of(&transform));
             bda_bytes[96..144].copy_from_slice(bytemuck::bytes_of(&payload));
-            // offset 144..160: theme_lut `[0u16; 8]`（全零 = TOKEN_NONE）
-            // offset 160..176: u_sorted `[0u32; 4]`（全零 = prim_index 0）
             if uniform_buffer.mapped.is_null() {
                 gpu.destroy_buffer(&uniform_buffer);
                 gpu.destroy_buffer(&staging_buffer);
@@ -7824,8 +6955,6 @@ impl Renderer {
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )?;
 
-            // 若调用方刚提交异步外部纹理/图集上传后立即发起读回（尚未执行主帧渲染），
-            // 在本次读回命令缓冲开头以一次性延迟回收 Staging 刷入待上传像素（零 `end_single_time`）。
             let frames_in_flight = self.frames.len().max(1) as u32;
             self.external_textures
                 .record_pending_transitions(&self.gpu, cmd);
@@ -7842,8 +6971,6 @@ impl Renderer {
                     self.frame_index,
                     frames_in_flight,
                 )?;
-                // 录制待上传队列时既有可变页可能触发阶梯扩容并递增 `binding_generation`，
-                // 在绘制通道前同步主描述符绑定以消除后续及当前帧旧页采样（未变化时仅 O(1) 整数比较）。
                 self.pipelines.sync_atlas_bindings(&self.gpu)
             } else {
                 false
@@ -8032,10 +7159,6 @@ impl Renderer {
         }
     }
 
-    /// 在指定超时（纳秒）内等待离屏采样 Blit 读回围栏完成并回收像素；超时仍未就绪返回 `Ok(None)`。
-    ///
-    /// # Errors
-    /// 当围栏等待或内存映射失败时返回 [`GpuError`]。
     pub fn wait_and_poll_texture_readback(
         &self,
         job: &mut TextureReadbackJob,
@@ -8061,10 +7184,6 @@ impl Renderer {
         self.poll_texture_readback(job)
     }
 
-    /// 非阻塞轮询离屏采样 Blit 读回任务；未就绪时立即返回 `Ok(None)`，就绪后读取像素并回收全部临时资源。
-    ///
-    /// # Errors
-    /// 当围栏查询或内存映射失败时返回 [`GpuError`]。
     pub fn poll_texture_readback(
         &self,
         job: &mut TextureReadbackJob,
@@ -8117,9 +7236,6 @@ impl Renderer {
         }
     }
 
-    /// 将指定视口子矩形（`x, y, width, height`）内的离屏颜色缓冲像素回读为紧凑 BGRA8 字节数组。
-    ///
-    /// 供下游渲染工具的 `读取原生视口交换链区域诊断` 与像素拾取器（Pixel Picker）调用。
     pub fn read_region_pixels(
         &mut self,
         x: u32,
@@ -8148,13 +7264,6 @@ impl Renderer {
         Ok(region)
     }
 
-    /// 等待上一次使用当前帧槽位的帧退役。
-    ///
-    /// 窗口化路径在获取下一张交换链图像前**必须**调用此方法，以确保对应的
-    /// image-available 二值信号量已被前帧消费完毕。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 调用错误。
     pub fn wait_for_previous_frame(&mut self) -> Result<(), GpuError> {
         let frame_count = self.frames.len() as u32;
         let frame_slot = (self.frame_index % u64::from(frame_count)) as usize;
@@ -8176,12 +7285,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// 将单帧渲染到外部拥有的颜色附件（格式须匹配 `COLOR_FORMAT`）。
-    ///
-    /// 渲染器保留自有深度缓冲区并借用颜色附件；提交会等待 `image_available` 信号量。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 调用错误。
     pub fn render_to_view(
         &mut self,
         scene: &SceneUpload<'_>,
@@ -8204,13 +7307,6 @@ impl Renderer {
         )
     }
 
-    /// 渲染单帧到交换链图像并转换至 `VK_IMAGE_LAYOUT_PRESENT_SRC_KHR` 以便呈现。
-    ///
-    /// **建议优先使用 [`Self::render_into_swapchain`]**：本入口回退使用全局信号量，
-    /// 在多缓冲呈现下可能触发 `VUID-vkQueueSubmit2-semaphore-03868`。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 调用错误。
     pub fn render_to_swapchain(
         &mut self,
         scene: &SceneUpload<'_>,
@@ -8233,17 +7329,6 @@ impl Renderer {
         )
     }
 
-    /// 将单帧渲染到已获取的交换链图像中（安全的窗口化入口）。
-    ///
-    /// 自动使用该图像专属的 `image_available` 与 `render_finished` 信号量，
-    /// 彻底避免 `VUID-vkQueueSubmit2-semaphore-03868`。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 调用错误。
-    /// 将单帧渲染到外部颜色附件，并显式声明该目标是否支持 `TRANSFER_SRC`（便于测试无 `TRANSFER_SRC` 交换链镜像兜底）。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 调用错误。
     #[expect(
         clippy::too_many_arguments,
         reason = "渲染视图切换与捕获作用域录制需透传多组借用参数"
@@ -8274,10 +7359,6 @@ impl Renderer {
         res
     }
 
-    /// 将单帧渲染到指定像素格式与合成模式的外部颜色附件（供跨格式离屏验证 Resolve Pass 使用）。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 调用错误。
     #[expect(
         clippy::too_many_arguments,
         reason = "External color attachment entry requires image handles, format, composite alpha mode, and sync semaphore"
@@ -8339,13 +7420,6 @@ impl Renderer {
         res
     }
 
-    /// 将单帧渲染到已获取的交换链图像，支持基于物理像素脏区的局部重绘（ADR-0107）。
-    ///
-    /// 当 `image_previously_rendered` 为 `false`、任一全帧安全守卫命中或 `damage` 超过
-    /// 视口面积阈值时，自动确定性回退至 `VK_IMAGE_LAYOUT_UNDEFINED + AttachmentLoadOp::CLEAR`。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 调用错误。
     #[expect(clippy::too_many_arguments)]
     pub fn render_into_swapchain_with_damage(
         &mut self,
@@ -8378,14 +7452,6 @@ impl Renderer {
         res
     }
 
-    /// 结合 [`crate::surface::Swapchain`] 的每图脏区历史环执行单帧交换链渲染。
-    ///
-    /// 自动合并多缓冲轮转期间累积的历史脏区、应用全部全帧安全回退守卫，并在提交成功后
-    /// 标记当前交换链图像已渲染；返回 `(FrameStats, Option<DamageRect>)`，其中后者可直接
-    /// 透传给 [`crate::surface::Swapchain::present_outcome_with_damage`]。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 调用错误。
     pub fn render_into_swapchain_ring(
         &mut self,
         scene: &SceneUpload<'_>,
@@ -8452,15 +7518,6 @@ impl Renderer {
         Ok((stats, self.last_frame_render_damage))
     }
 
-    /// Rasterizes `scene` offscreen into a new device-local [`crate::snapshot::SharedSnapshotTexture`]
-    /// with transparent `RGBA(0, 0, 0, 0)` clear and optional right/bottom alpha feathering.
-    ///
-    /// Runs on the shared GPU queue without `wait_idle()` or CPU readback. The returned texture is
-    /// left in `SHADER_READ_ONLY_OPTIMAL` layout and can be registered in any `Renderer` sharing
-    /// the same `Arc<Gpu>` via [`Self::register_external_texture`].
-    ///
-    /// # Errors
-    /// Returns [`GpuError`] if image allocation or command submission fails.
     pub fn rasterize_primitives_offscreen(
         &mut self,
         scene: &SceneUpload<'_>,
@@ -8477,15 +7534,6 @@ impl Renderer {
         )
     }
 
-    /// 以指定超采倍率（如 `2.0`）将 `scene` 离屏绘制至临时颜色附件，并经 `vkCmdBlitImage(LINEAR)`
-    /// 在 GPU 队列原地降采样输出至目标物理尺寸 [`crate::snapshot::SharedSnapshotTexture`]。
-    ///
-    /// * 当 `supersample_scale <= 1.0` 时直接以 `1x` 光栅化到目标纹理，不分配临时超采附件；
-    /// * 全程零 `wait_idle()`、零 CPU 回读，输出纹理保留 `SHADER_READ_ONLY_OPTIMAL` 布局；
-    /// * 临时超采附件在指令录制后即刻移交 [`Self::retire_shared_snapshot_texture`] 延迟销毁。
-    ///
-    /// # Errors
-    /// 当图像分配或命令提交失败时返回 [`GpuError`]。
     pub fn rasterize_primitives_offscreen_supersampled(
         &mut self,
         scene: &SceneUpload<'_>,
@@ -8548,7 +7596,6 @@ impl Renderer {
         let render_dpi = effective_dpi * (render_w as f32 / dst_w.max(1) as f32);
 
         let prev_clear = self.clear_color;
-        // 保存主窗局部重绘基线与已提交代数，避免离屏快照通道的临时尺寸、相机与清屏色污染主窗下一帧的 PartialRedraw 判定。
         let prev_last_camera = self.last_camera;
         let prev_host_generation = self
             .generation
@@ -8704,7 +7751,6 @@ impl Renderer {
         };
 
         if let Some(ss) = ss_tex {
-            // 临时超采附件已录制至当前 GPU 命令流，按 `frames_in_flight` 延迟销毁。
             self.retire_shared_snapshot_texture(ss);
         }
 
@@ -8731,16 +7777,10 @@ impl Renderer {
         Ok(tex)
     }
 
-    /// Defers destruction of a [`crate::snapshot::SharedSnapshotTexture`] until `frames_in_flight`
-    /// frames have retired on the GPU queue (eligible to return to the recycle pool).
     pub fn retire_shared_snapshot_texture(&mut self, tex: crate::snapshot::SharedSnapshotTexture) {
         self.retire_shared_snapshot_texture_with_recycle(tex, true);
     }
 
-    /// Defers destruction of a [`crate::snapshot::SharedSnapshotTexture`] until `frames_in_flight`
-    /// frames have retired on the GPU queue, strictly destroying it without returning to the
-    /// recycle pool (used for `purge_all()` so cross-window delayed unwraps never resurrect
-    /// recycled VRAM).
     pub fn retire_shared_snapshot_texture_non_recyclable(
         &mut self,
         tex: crate::snapshot::SharedSnapshotTexture,
@@ -8748,8 +7788,6 @@ impl Renderer {
         self.retire_shared_snapshot_texture_with_recycle(tex, false);
     }
 
-    /// 将共享快照纹理的 [`std::sync::Arc`] 强引用移交至渲染器延迟退役队列，
-    /// 确保其在 `frames_in_flight` 帧完成且外部 Bindless 槽位解绑之前绝不提前 `Drop`。
     pub fn retire_shared_snapshot_arc(
         &mut self,
         snapshot: std::sync::Arc<crate::snapshot::SharedSnapshotTexture>,
@@ -8778,7 +7816,6 @@ impl Renderer {
         }
     }
 
-    /// 返回当前仍在 `DeferredDestroyQueue` 中等待 GPU 帧栅栏退役的快照纹理数量。
     #[must_use]
     pub fn retired_snapshot_count(&self) -> usize {
         self.retired_snapshots.len()
@@ -8836,10 +7873,6 @@ impl Renderer {
         wsi_preserves_contents: bool,
         preserved_layout: vk::ImageLayout,
     ) -> Result<FrameStats, GpuError> {
-        // 借用的颜色图像决定 `renderArea`，因此自建深度附件必须覆盖该范围。
-        // 过去窗口在 `Renderer::new` 之后变大时，深度图像仍停留在*初始*尺寸，
-        // 属于非法用法（`VUID-VkRenderingInfo-pNext-06079/06080`），在会校验
-        // 边界的驱动上还可能丢失设备。此处统一扩容，不依赖每个调用方记得处理。
         self.ensure_depth_size(width, height)?;
         self.external_color = Some((color_image, color_view, width, height));
         self.external_color_format = color_format;
@@ -8866,13 +7899,6 @@ impl Renderer {
         result
     }
 
-    /// 按需启停实时非阻塞 GPU 时间戳采集（ADR-0071）。
-    ///
-    /// 返回当前实际是否处于激活状态；当设备不支持时间戳（`timestamp_period <= 0`）时
-    /// 优雅降级并返回 `Ok(false)`。
-    ///
-    /// # Errors
-    /// 首次分配查询池失败时返回 [`GpuError::Vulkan`]。
     #[must_use]
     fn has_pending_slot_captures(&self) -> bool {
         self.slot_captures.iter().any(Option::is_some)
@@ -8906,10 +7932,6 @@ impl Renderer {
         Ok(false)
     }
 
-    /// 切换常驻 GPU 观测与捕获模式（`Off` / `TimingOnly` / `Inspect`）。
-    ///
-    /// # Errors
-    /// 懒分配动态时间戳池或 Indirect 回读缓冲失败时返回 [`GpuError`]。
     pub fn set_capture_mode(&mut self, mode: crate::capture::CaptureMode) -> Result<(), GpuError> {
         self.capture_mode = mode;
         if mode.records_timing() {
@@ -8931,16 +7953,11 @@ impl Renderer {
         Ok(())
     }
 
-    /// 返回当前常驻观测模式。
     #[must_use]
     pub const fn capture_mode(&self) -> crate::capture::CaptureMode {
         self.capture_mode
     }
 
-    /// 武装一次性单帧捕获模式（下一帧按 `mode` 录制，随后自动回退至常驻模式）。
-    ///
-    /// # Errors
-    /// 懒分配观测资源失败时返回 [`GpuError`]。
     pub fn arm_one_shot_capture(
         &mut self,
         mode: crate::capture::CaptureMode,
@@ -8955,24 +7972,19 @@ impl Renderer {
         Ok(())
     }
 
-    /// 更新当前窗口关联的双层 `(device_epoch, surface_epoch)` 令牌。
     pub fn set_capture_epoch(&mut self, epoch: crate::capture::DualLayerEpoch) {
         self.capture_epoch = epoch;
     }
 
-    /// 返回当前双层代次令牌。
     #[must_use]
     pub const fn capture_epoch(&self) -> crate::capture::DualLayerEpoch {
         self.capture_epoch
     }
 
-    /// 取出最近一次已退役并装配完成的非阻塞捕获结果（消费后置空）。
     pub fn take_completed_capture(&mut self) -> Option<crate::capture::FrameCaptureResult> {
         self.completed_capture.take()
     }
 
-    /// 零阻塞尝试取出已完成的单帧捕获结果：若缓存为空则检查各在飞槽位围栏状态，
-    /// 仅对已触发的围栏执行非阻塞收口装配，绝不调用 `wait_for_fences(..., u64::MAX)`。
     pub fn try_take_completed_capture(&mut self) -> Option<crate::capture::FrameCaptureResult> {
         if let Some(cap) = self.completed_capture.take() {
             return Some(cap);
@@ -8996,10 +8008,6 @@ impl Renderer {
         None
     }
 
-    /// 等待上一帧围栏退役并阻塞读回完整 [`crate::capture::FrameCaptureResult`]（供离屏集成测试与同步检查使用）。
-    ///
-    /// # Errors
-    /// 等待围栏或读回时间戳失败时返回 [`GpuError`]。
     pub fn read_last_capture_blocking(
         &mut self,
     ) -> Result<Option<crate::capture::FrameCaptureResult>, GpuError> {
@@ -9020,7 +8028,6 @@ impl Renderer {
         Ok(self.completed_capture.take())
     }
 
-    /// 当前是否已启用按需 GPU 时间戳采集。
     #[must_use]
     pub fn timing_enabled(&self) -> bool {
         self.timing
@@ -9028,12 +8035,6 @@ impl Renderer {
             .is_some_and(crate::timing::DynamicTimestampPool::is_enabled)
     }
 
-    /// 启停极轻量常驻 GPU 计时模式（仅帧起止与纹理模糊 Pass 起止，不开启全量事件树采集）。
-    ///
-    /// 硬件不支持 `TIMESTAMP_QUERY` 时安全返回 `Ok(false)` 且不分配查询池。
-    ///
-    /// # Errors
-    /// 当底层 Vulkan 时间戳查询池创建失败时返回 [`GpuError::Vulkan`]。
     pub fn set_lightweight_timing_enabled(&mut self, enabled: bool) -> Result<bool, GpuError> {
         if !enabled {
             self.lightweight_timing_enabled = false;
@@ -9060,19 +8061,16 @@ impl Renderer {
         Ok(false)
     }
 
-    /// 当前是否已启用极轻量常驻 GPU 计时模式。
     #[must_use]
     pub const fn lightweight_timing_enabled(&self) -> bool {
         self.lightweight_timing_enabled
     }
 
-    /// 硬件图形队列族是否支持 `TIMESTAMP_QUERY`。
     #[must_use]
     pub fn timestamp_query_supported(&self) -> bool {
         self.gpu.timestamp_supported()
     }
 
-    /// 获取最近一次已退役槽位非阻塞读回的极轻量 GPU 耗时快照；未启用、不支持或尚无样本时返回 `None`。
     #[must_use]
     pub fn last_lightweight_gpu_timing(&self) -> Option<crate::timing::LightweightGpuTiming> {
         self.timing
@@ -9080,7 +8078,6 @@ impl Renderer {
             .and_then(crate::timing::DynamicTimestampPool::last_lightweight)
     }
 
-    /// 返回极轻量 GPU 耗时单调样本序号（仅在成功读回新鲜退役样本时递增）。
     #[must_use]
     pub fn lightweight_gpu_sample_seq(&self) -> u64 {
         self.timing.as_ref().map_or(
@@ -9089,7 +8086,6 @@ impl Renderer {
         )
     }
 
-    /// 获取最近一次已退役槽位零阻塞读回的 GPU 阶段耗时；未启用或首轮未退役时返回 `None`。
     #[must_use]
     pub fn last_retired_gpu_timing(&self) -> Option<crate::timing::FrameTiming> {
         self.timing
@@ -9097,7 +8093,6 @@ impl Renderer {
             .and_then(crate::timing::DynamicTimestampPool::last_timing)
     }
 
-    /// 返回当前 `DynamicTimestampPool` 最近一次写入的 `used_marks`（调试与测试辅助）。
     #[must_use]
     pub fn last_retired_used_marks(&self) -> u32 {
         self.timing
@@ -9106,13 +8101,11 @@ impl Renderer {
             .map_or(0, |r| r.used_marks)
     }
 
-    /// 获取最近一次已退役槽位零阻塞读回的 `(visible_primitives, draw_calls)`。
     #[must_use]
     pub const fn retired_draw_stats(&self) -> (u32, u32) {
         (self.retired_visible, self.retired_draw_calls)
     }
 
-    /// 获取当前持久化缓冲池与 TLSF 分配器的实时内存水位快照。
     #[must_use]
     pub fn memory_watermark(&mut self) -> GpuMemoryWatermark {
         let pool = self.pool.stats();
@@ -9341,7 +8334,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// 采集当前外部纹理、视频表面与 R8/RGBA8 图集的弱代次快照（零深拷贝）。
     fn collect_current_external_resources(&self) -> Vec<crate::capture::FrozenExternalResourceRef> {
         let mut resources = Vec::new();
         for info in self.external_textures.entry_infos().0 {
@@ -9412,7 +8404,6 @@ impl Renderer {
         }
     }
 
-    /// 从已退役槽位零阻塞直读每个 Pass 的 256B `indirect.comp` 命令与计数器。
     fn read_slot_indirect_readbacks(
         &self,
         frame_slot: usize,
@@ -9548,7 +8539,6 @@ impl Renderer {
             rt_textures,
         });
 
-        // 当最后一笔在飞抓帧退役且已无常驻消费者与待触发一次性抓帧时，自动将池状态回落关闭。
         if !self.capture_mode.records_timing()
             && self.one_shot_capture_mode.is_none()
             && !self.has_pending_slot_captures()
@@ -9558,18 +8548,10 @@ impl Renderer {
         }
     }
 
-    /// 获取上一帧的 GPU 总耗时（毫秒）。会等待帧退役，勿在渲染循环热路径调用。
-    ///
-    /// # Errors
-    /// 无法读取时间戳时返回 [`GpuError::Vulkan`]。
     pub fn read_gpu_ms(&mut self) -> Result<Option<f32>, GpuError> {
         Ok(self.read_frame_timing()?.map(|t| t.total_ms))
     }
 
-    /// 获取上一帧按阶段拆分的 GPU 耗时（与 `PassScope` 真实事件树 100% 同源）。会等待帧退役，勿在渲染循环热路径调用。
-    ///
-    /// # Errors
-    /// 无法读取时间戳时返回 [`GpuError::Vulkan`]。
     pub fn read_frame_timing(&mut self) -> Result<Option<crate::timing::FrameTiming>, GpuError> {
         if !self.timing_enabled() || self.frame_index == 0 {
             return Ok(None);
@@ -9583,7 +8565,6 @@ impl Renderer {
                 self.gpu.device.wait_for_fences(&[fence], true, u64::MAX)?;
             }
         }
-        // 帧已退役，计数器亦已最终落盘。
         self.refresh_counters();
         let Some(pool) = self.timing.as_mut() else {
             return Ok(None);
@@ -9592,13 +8573,11 @@ impl Renderer {
         Ok(retired.and_then(|r| r.frame_timing))
     }
 
-    /// 上一帧的统计信息（须在帧退役并调用 [`Self::read_frame_timing`] 或 [`Self::read_pixels`] 后读取）。
     #[must_use]
     pub fn last_stats(&self) -> FrameStats {
         self.stats
     }
 
-    /// 聚合读回指定已退役帧槽位下所有 Pass 的 `(visible_primitives, indirect_draw_runs)`。
     fn read_frame_counters(&self, frame_slot: usize) -> (u32, u32) {
         let pass_count = self.frame_pass_counts.get(frame_slot).copied().unwrap_or(0) as usize;
         let passes = pass_count.min(MAX_PASSES_PER_FRAME);
@@ -9616,7 +8595,6 @@ impl Renderer {
         (total_visible, total_runs)
     }
 
-    /// 将 GPU 写入的上一帧跨 Pass 计数器聚合拷贝到统计结构体（仅在帧退役后有效）。
     fn refresh_counters(&mut self) {
         let last_slot = if self.frame_index == 0 {
             0
@@ -9738,7 +8716,6 @@ impl Renderer {
                 + u64::from(self.pool_offset(self.payload_handle)),
             camera_chunk: camera.chunk,
             camera_local: camera.local,
-            // 视口尺寸跟随实际绘制的目标附件。
             viewport_size: match self.external_color {
                 Some((_, _, w, h)) => [w as f32, h as f32],
                 None => {
@@ -9751,7 +8728,6 @@ impl Renderer {
         }
     }
 
-    /// 在同一帧槽位复用排序/间接缓冲前，等待前一次绘制消费完毕。
     fn record_pass_reuse_barrier(&self, cmd: vk::CommandBuffer) {
         let reuse_barrier = [vk::MemoryBarrier2::default()
             .src_stage_mask(
@@ -9791,9 +8767,6 @@ impl Renderer {
         n: u32,
         frame_slot: usize,
     ) -> Result<(), GpuError> {
-        // 键按升序排列，未用槽位须填充 `0xFFFF…` 使其排至末尾；`vkCmdFillBuffer`
-        // 按 32 位模式填充，写入 `0xFFFFFFFF` 即对应最大 `u64` 键值。
-        // Vulkan 规范 `VUID-vkCmdFillBuffer-size-00026` 严禁 `size == 0`，故在 `n == 0` 时直接返回。
         let n = n.min(self.capacity_primitives);
         if n == 0 {
             return Ok(());
@@ -9825,7 +8798,6 @@ impl Renderer {
         } else {
             None
         };
-        // 统一解析颜色附件目标（模糊中转附件 > 外部交换链图像 > 离屏目标），避免库代码 panic。
         let (target_color, color_view, target_layout, area_width, area_height) =
             if let Some((image, view, w, h, layout)) = scratch_info {
                 (image, view, layout, w, h)
@@ -9844,10 +8816,7 @@ impl Renderer {
         let depth_slot = &self.depth;
         // SAFETY: 处于录制状态且目标颜色图像由本帧独占；共享深度附件通过下方屏障与前序帧序列化。
         unsafe {
-            // 首 Pass 清除颜色附件；Overlay 叠加 Pass 紧随 `record_backdrop` 之后执行，
-            // 颜色附件已处于 `COLOR_ATTACHMENT_OPTIMAL`，需以 `LOAD` 保留模糊背板并叠加浮层。
             let to_attachment = if let Some(_damage) = partial_damage {
-                // 局部重绘路径必须保留脏区外的历史像素内容：从已渲染布局过渡至 COLOR_ATTACHMENT_OPTIMAL。
                 let (src_stage, src_access) = if self.external_color.is_some() {
                     (
                         vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
@@ -9891,7 +8860,6 @@ impl Renderer {
                     false,
                 )]
             };
-            // 单实例共享深度附件需等待前序帧同队列的深度读写（以及 Inspect 模式下的 TRANSFER_READ）。
             let (depth_src_stage, depth_src_access) = if depth_slot.supports_transfer_src {
                 (
                     vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
@@ -9983,7 +8951,6 @@ impl Renderer {
             };
             let depth_clear = vk::ClearValue {
                 depth_stencil: vk::ClearDepthStencilValue {
-                    // 反向 Z：远平面为 0。
                     depth: 0.0,
                     stencil: 0,
                 },
@@ -10036,7 +9003,6 @@ impl Renderer {
                     .color_attachments(&color_attachments[..attachment_count])
                     .depth_attachment(&depth_attachment),
             );
-            // 防重影局部清屏：在 LOAD_OP_LOAD 通道内仅清屏脏区颜色与深度，消除半透明与预乘 Alpha 残影。
             if let Some(damage) = partial_damage {
                 let clear_attachments = [
                     vk::ClearAttachment {
@@ -10124,7 +9090,6 @@ impl Renderer {
                 0,
                 bytemuck::bytes_of(&pc),
             );
-            // 跳过 `opaque_core` 预 Pass，单次 `exploded_uber` 间接绘制完成 3D 透明分层混合。
             device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, exploded_uber);
             device.cmd_draw_indirect_count(
                 cmd,
@@ -10173,7 +9138,6 @@ impl Renderer {
         let counters_offset = self
             .frame_slices
             .counters_pass_offset(frame_slot, pass_index);
-        // 视口尺寸跟随实际绘制的目标附件。
         let (width, height) = match self.external_color {
             Some((_, _, w, h)) => (w, h),
             None => self.size(),
@@ -10256,10 +9220,8 @@ impl Renderer {
                 match effective_diag {
                     crate::capture::DiagnosticViewMode::Normal
                     | crate::capture::DiagnosticViewMode::PassIsolation { .. } => {
-                        // Pass A：不透明核心预 Pass，纯深度写入；配合 `GREATER_OR_EQUAL` 让最近核心占领深度缓冲以触发 Early-Z 剔除。
                         draw(graphics.opaque_core);
 
-                        // Pass B：单次带混合的 uber 绘制。
                         draw(graphics.uber_normal);
 
                         self.stats.draw_calls += 2;
@@ -10298,10 +9260,6 @@ impl Renderer {
         }
     }
 
-    /// 将颜色目标拷贝到宿主缓冲区并返回紧凑排列的 BGRA8 行数据（用于基准图测试与截图）。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 调用错误。
     pub fn read_pixels(&mut self) -> Result<Vec<u8>, GpuError> {
         let (width, height, target_color, target_layout) = {
             let target = self.ensure_offscreen_target()?;
@@ -10367,7 +9325,6 @@ impl Renderer {
             let mut out = vec![0u8; size as usize];
             core::ptr::copy_nonoverlapping(self.staging.mapped, out.as_mut_ptr(), size as usize);
 
-            // GPU 已空闲，聚合同步最近提交槽位跨 Pass 的计数器到统计结构体。
             let last_slot = if self.frame_index == 0 {
                 0
             } else {
@@ -10381,16 +9338,11 @@ impl Renderer {
         }
     }
 
-    /// 仅当场景发生变化时将场景上传至持久化池（支持全量与局部补丁两条路径）。
     fn prepare_upload(
         &mut self,
         scene: &SceneUpload<'_>,
         frame_slot: usize,
     ) -> Result<UploadPlan, GpuError> {
-        // 剔除与顶点着色器对*每个*图元都会读取 `transforms[0]`。静态 UI 场景
-        // 完全不发射变换表；`ensure_pool_capacity` 仍会预留一个 stride，但其内容
-        // 是未初始化的显存，垃圾仿射矩阵会把所有四边形移出屏幕，剔除阶段统计到
-        // 0 个可见图元。为此类场景补一个单位变换。
         static IDENTITY: [GpuTransform; 1] = [GpuTransform::IDENTITY];
         let transforms: &[GpuTransform] = if scene.transforms.is_empty() {
             &IDENTITY
@@ -10413,11 +9365,8 @@ impl Renderer {
             self.ensure_pool_capacity(transforms.len(), Which::Transforms)?;
             self.ensure_pool_capacity(scene.clips.len(), Which::Clips)?;
             self.ensure_pool_capacity(scene.payloads.len(), Which::Payloads)?;
-            // 此处暂不提交版本号：后续录制或提交仍可能失败，待提交真正成功后才确认。
             self.generation.stage(scene.generation);
         } else if scene.aux_changed {
-            // 辅助表体积较小，刷新它们时无需连带重传整个图元池；
-            // 若期间触发了持久化池整池扩容重建，则自动升级为全量上传以补齐新池中的图元数组。
             self.ensure_pool_capacity(transforms.len(), Which::Transforms)?;
             self.ensure_pool_capacity(scene.clips.len(), Which::Clips)?;
             self.ensure_pool_capacity(scene.payloads.len(), Which::Payloads)?;
@@ -10429,13 +9378,10 @@ impl Renderer {
             }
         }
 
-        // 分配前先轮转瞬态环：`begin_frame` 选定本帧槽位并重置游标。
         self.ring.begin_frame(self.frame_index);
 
-        // 暂存缓冲区跨帧复用，渲染路径每帧零堆分配。
         self.staging_bytes.clear();
         self.staging_spans.clear();
-        // 在借用暂存缓冲区前先读取各池块偏移。
         let prim_dst = self.pool_offset(self.prim_handle);
         let transform_dst = self.pool_offset(self.transform_handle);
         let clip_dst = self.pool_offset(self.clip_handle);
@@ -10447,7 +9393,6 @@ impl Renderer {
                 if data.is_empty() {
                     return;
                 }
-                // `scatter.comp` 按 16 字节字拷贝；未对齐区间会静默丢失尾部字节。
                 debug_assert_eq!(dst % 16, 0, "scatter destination must be 16B aligned");
                 debug_assert_eq!(
                     data.len() % 16,
@@ -10480,7 +9425,6 @@ impl Renderer {
                 spans,
             );
         } else {
-            // 仅暂存脏切片；场景其余部分已在持久化池中且未变更，保持不动。
             let stride =
                 u32::try_from(core::mem::size_of::<GpuPrimitiveInstance>()).unwrap_or(u32::MAX);
             for (start, end) in scene.dirty_ranges {
@@ -10519,7 +9463,6 @@ impl Renderer {
         let bytes = &self.staging_bytes;
         let spans = &self.staging_spans;
 
-        // 在宿主可见瞬态环中预留载荷空间，直接拷贝无需额外暂存缓冲区。
         let ring_slot = self.ring.allocate(bytes.len() as u32, 256).ok_or_else(|| {
             GpuError::Allocation(format!(
                 "transient ring exhausted: {} bytes needed, {} available (raise GpuConfig::ring_capacity)",
@@ -10528,8 +9471,6 @@ impl Renderer {
             ))
         })?;
 
-        // 补丁列表同样跨帧复用。将大区间拆分为 64 KiB 切片，
-        // 使 `scatter.comp` 能调度多个工作组并行拷贝而非集中在单个 SM 上。
         const SCATTER_SLICE: u32 = 64 * 1024;
         self.staging_patches.clear();
         for (dst, src_rel, len) in spans.iter().copied() {
@@ -10570,7 +9511,6 @@ impl Renderer {
                 );
             }
             plan.patch_count = patch_count as u32;
-            // 缓冲区可能位于非一致性内存中，必须按当前槽位偏移刷写，避免污染其他在飞帧。
             if !bytes.is_empty() {
                 self.gpu
                     .flush(&self.ring_buffer, u64::from(ring_slot), bytes.len() as u64);
@@ -10586,7 +9526,6 @@ impl Renderer {
         Ok(plan)
     }
 
-    /// Waits for all non-null in-flight frame fences owned by this renderer without stalling other windows on the shared device.
     pub fn wait_all_in_flight_fences(&self) {
         let fences: Vec<vk::Fence> = self
             .frames
@@ -10599,24 +9538,20 @@ impl Renderer {
         }
     }
 
-    /// 热切实时主视口的诊断视图模式（`Normal` 恢复零开销常规渲染）。
     pub fn set_live_diagnostic_mode(&mut self, mode: crate::capture::DiagnosticViewMode) {
         self.live_diagnostic_mode = mode;
     }
 
-    /// 读取当前实时主视口的诊断视图模式。
     #[must_use]
     pub const fn live_diagnostic_mode(&self) -> crate::capture::DiagnosticViewMode {
         self.live_diagnostic_mode
     }
 
-    /// 检查 4 条独立诊断管线是否已触发过懒编译（常态启动与 `Normal` 模式应始终为 `false`）。
     #[must_use]
     pub fn is_diagnostic_pipelines_compiled(&self) -> bool {
         self.pipelines.is_diagnostic_compiled()
     }
 
-    /// 对冻结场景中的外部纹理、视频表面与 R8/RGBA8 图集执行弱代次对账，返回漂移告警列表。
     #[must_use]
     pub fn reconcile_frozen_resources(
         &self,
@@ -10626,17 +9561,12 @@ impl Renderer {
         crate::replay::reconcile_external_resources(&frozen.external_resources, &current)
     }
 
-    /// 清空并销毁离屏重放 LRU 缓存中的所有 GPU 纹理。
     pub fn clear_replay_cache(&mut self) {
         self.wait_all_in_flight_fences();
         // SAFETY: 在飞帧围栏均已等待完成，缓存纹理不再被 GPU 引用。
         unsafe { self.replay_cache.clear(&self.gpu) };
     }
 
-    /// 基于冻结的 `SceneUpload` 四数组离屏按需重放指定粒度与诊断视图，返回独立 RT 纹理与弱代次告警。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 纹理创建或离屏渲染错误。
     pub fn replay_frozen_scene(
         &mut self,
         frozen: &crate::capture::FrozenSceneData,
@@ -10722,8 +9652,6 @@ impl Renderer {
             canvas_primitive_count: canvas_count,
         };
 
-        // 暂停常驻抓帧与单次抓帧武装，避免离屏重放污染实时抓帧状态；
-        // 同时将离屏结果直接过渡至 `SHADER_READ_ONLY_OPTIMAL` 供零拷贝采样与回读。
         let saved_capture_mode = self.capture_mode;
         let saved_one_shot = self.one_shot_capture_mode.take();
         let saved_override = self.replay_diagnostic_override;
@@ -10731,7 +9659,6 @@ impl Renderer {
         self.capture_mode = crate::capture::CaptureMode::Off;
         self.replay_diagnostic_override = Some(req.diagnostic_mode);
         self.external_shader_read_only = true;
-        // 强制本次离屏重放执行全量上传，避免沿用主视口或上一次重放的场景池。
         self.generation.invalidate();
 
         let render_res = self.render_to_view(
@@ -10748,7 +9675,6 @@ impl Renderer {
         self.replay_diagnostic_override = saved_override;
         self.capture_mode = saved_capture_mode;
         self.one_shot_capture_mode = saved_one_shot;
-        // 使主视口下一帧强制重新上传真实场景，避免被离屏重放污染。
         self.generation.invalidate();
 
         if let Err(err) = render_res {
@@ -10766,7 +9692,6 @@ impl Renderer {
         })
     }
 
-    /// 只读查询离屏重放 LRU 缓存条目（不推进 LRU 顺序，便于与 `&self.gpu` 共享借用）。
     #[must_use]
     pub fn peek_replay_cache(
         &self,
@@ -10775,10 +9700,6 @@ impl Renderer {
         self.replay_cache.peek(key)
     }
 
-    /// 带 LRU 缓存的冻结场景离屏重放：命中直接返回缓存纹理引用，未命中则执行重放并写入缓存。
-    ///
-    /// # Errors
-    /// 透传离屏重放错误。
     pub fn replay_frozen_scene_cached(
         &mut self,
         frame_index: u64,
@@ -10816,10 +9737,6 @@ impl Renderer {
         Ok(unsafe { self.replay_cache.insert(&self.gpu, entry) })
     }
 
-    /// 对已捕获的 [`crate::capture::FrameCaptureResult`] 执行像素历史查询。
-    ///
-    /// # Errors
-    /// 当捕获不包含冻结场景或 GPU 2×2 Scissor 重放/回读失败时返回错误。
     pub fn query_pixel_history(
         &mut self,
         capture: &crate::capture::FrameCaptureResult,
@@ -10848,11 +9765,6 @@ impl Renderer {
         )
     }
 
-    /// 直接针对冻结场景与可选锚点 RT 列表执行统一三类确定性像素历史查询：
-    /// `CustomViewportOpaque` + `UiPrimitive`（单 CB 偶对齐 `2×2` Scissor）+ `BackdropComposite`。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 缓冲区创建、单 CB 重放或像素回读错误。
     pub fn query_pixel_history_from_scene(
         &mut self,
         frozen: &crate::capture::FrozenSceneData,
@@ -10865,10 +9777,6 @@ impl Renderer {
         self.query_pixel_history_from_scene_with_events(frozen, query, captured_rts, &[])
     }
 
-    /// 带真实 [`crate::capture::PassEventNode`] 事件树上下文的像素历史查询（反查真实 `event_id` 与 Early-Z 归因）。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 缓冲区创建、单 CB 重放或像素回读错误。
     pub fn query_pixel_history_from_scene_with_events(
         &mut self,
         frozen: &crate::capture::FrozenSceneData,
@@ -10890,7 +9798,6 @@ impl Renderer {
 
         let mut entries = Vec::new();
 
-        // 1. CustomViewportOpaque：采样自定义 3D 视口 resolve_image，黑盒止步不穿透内部 3D DrawCall。
         for vp in &query.custom_viewports {
             let [rx, ry, rw, rh] = vp.screen_rect;
             if rw <= 0.0 || rh <= 0.0 || px < rx || px > rx + rw || py < ry || py > ry + rh {
@@ -10928,7 +9835,6 @@ impl Renderer {
             });
         }
 
-        // 2. UiPrimitive：CPU 粗筛 + Early-Z 遮挡标记 + 单 CB 偶对齐 2×2 Scissor 精确读回每步前后 RGBA。
         let mut candidates = crate::pixel_history::filter_candidates_at_pixel(
             &frozen.primitives,
             &frozen.transforms,
@@ -10985,7 +9891,6 @@ impl Renderer {
             }
         }
 
-        // 3. BackdropComposite：命中毛玻璃矩形时采样 BackdropPreComposite 与 FinalColor 产出前后 RGBA。
         let final_color_tex = captured_rts
             .iter()
             .find(|(anchor, _)| *anchor == crate::capture::RtAnchorKind::FinalColor)
@@ -11041,8 +9946,6 @@ impl Renderer {
         })
     }
 
-    /// 在单个离屏 Command Buffer 内执行偶对齐 `2×2` Scissor 重放，复用 `uber_normal` 逐候选图元绘制并
-    /// 连续拷贝单像素到 `HostVisible` 暂存缓冲，单次提交完成所有候选的前后 RGBA 读回。
     fn run_pixel_history_2x2_single_cb(
         &mut self,
         frozen: &crate::capture::FrozenSceneData,
@@ -11059,11 +9962,8 @@ impl Renderer {
         let px_x = target_x.min(w - 1);
         let px_y = target_y.min(h - 1);
 
-        // 等待在飞帧，确保共享主描述符集 slot 0 与主题 LUT 处于稳定可读状态。
         self.wait_all_in_flight_fences();
 
-        /// 局部 RAII 守卫：确保 `run_pixel_history_2x2_single_cb` 任意 `?` 提前返回时
-        /// 100% 释放已创建的临时 Vulkan 图像、显存与缓冲区，杜绝句柄与 VRAM 泄漏。
         struct PixelHistoryScratchGuard {
             gpu: Arc<Gpu>,
             temp_color: Option<crate::capture::CapturedRtTexture>,
@@ -11187,7 +10087,6 @@ impl Renderer {
             scratch.temp_depth_view = Some(d_view);
         }
 
-        // 构造临时 HostVisible BDA 缓冲区，避免干扰主池/主环状态。
         let prim_bytes: &[u8] = bytemuck::cast_slice(&frozen.primitives);
         let prim_buf_size = (prim_bytes.len() as u64).max(64);
         let prim_buf_val = self.gpu.create_buffer(
@@ -11275,7 +10174,6 @@ impl Renderer {
         }
         scratch.sorted_buf = Some(sorted_buf_val);
 
-        // 每步拷贝 4 字节（初始清屏 + N 个候选图元绘制后）。
         let sample_count = candidates.len() + 1;
         let readback_buf_val = self.gpu.create_buffer(
             (sample_count as u64) * 4,
@@ -11416,7 +10314,6 @@ impl Renderer {
                     &vk::DependencyInfo::default().image_memory_barriers(&init_barrier),
                 );
 
-                // Step 0：按当前 surface_color 清屏并初始化反向 Z 深度为 0.0，随后采样初始像素。
                 let clear_att = [vk::RenderingAttachmentInfo::default()
                     .image_view(temp_color.view)
                     .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
@@ -11447,7 +10344,6 @@ impl Renderer {
                 device.cmd_end_rendering(*cmd);
                 copy_pixel_at(*cmd, 0);
 
-                // Step 1..=N：按所属 Pass 分段先跑 opaque_core 写入反向 Z 深度，再以 uber_normal 逐候选图元绘制并读回。
                 let mut current_pass_event: Option<u32> = None;
                 for (idx, cand) in candidates.iter().enumerate() {
                     let active_cam = if cand.primitive_index < frozen.canvas_primitive_count {
@@ -11554,7 +10450,6 @@ impl Renderer {
                         vk::PipelineBindPoint::GRAPHICS,
                         graphics.uber_normal,
                     );
-                    // uber.vert 使用 TRIANGLE_STRIP（4 顶点）与 gl_InstanceIndex 读取 u_sorted.indices[idx]。
                     device.cmd_draw(*cmd, 4, 1, 0, idx as u32);
                     device.cmd_end_rendering(*cmd);
 
@@ -11566,7 +10461,6 @@ impl Renderer {
             Ok(())
         })();
 
-        // 恢复主描述符集 slot 0 binding 2 并销毁临时缓冲与纹理。
         // SAFETY: `end_single_time` 已同步等待命令完成，全部临时资源均可安全释放。
         unsafe {
             self.pipelines.bind_sorted_indices_range(
@@ -11593,7 +10487,6 @@ impl Renderer {
             }
         }
 
-        // GPU 单次命令缓冲已执行完毕，显式释放 RAII 守卫回收全部临时 Vulkan 资源。
         drop(scratch);
 
         record_result?;
@@ -11607,9 +10500,7 @@ impl Renderer {
         Ok(pairs)
     }
 
-    /// 释放全部 GPU 资源并消费渲染器实例。
     pub fn destroy(self) {
-        // 仅等待当前渲染器在途帧围栏，避免共享逻辑设备上阻塞其他存活窗口的呈现队列。
         self.wait_all_in_flight_fences();
         // SAFETY: 设备已空闲且本渲染器拥有该信号量。
         unsafe {
@@ -11641,27 +10532,21 @@ impl Renderer {
                 unsafe { tex.destroy(&this.gpu) };
             }
         }
-        // 在管线布局销毁前确定性触发全部自定义 3D 视口 Pass 的 `on_detach`，
-        // 确保外部持有的 Vulkan 管线/缓冲在有效 `bindless_set_layout` 下安全释放。
         this.custom_viewport
             .detach_all(&this.gpu, this.pipelines.set_layout);
-        // 管线描述符集引用了外部纹理与 3D 视口视图；先销毁管线与描述符池，再释放底层图像与视图。
         // SAFETY: 设备处于空闲状态。
         unsafe {
             this.pipelines.destroy(&this.gpu);
         }
-        // 销毁全部活跃与延迟销毁的视频表面以及异步 Staging 环，避免任何显存或句柄泄漏。
         // SAFETY: 设备已空闲，且管线描述符集已销毁。
         unsafe {
             this.video.destroy(&this.gpu);
         }
-        // 清空全部存活、挂起及延迟销毁队列中的 3D 视口附件，避免任何显存或句柄泄漏。
         // SAFETY: 设备已空闲且管线描述符集已销毁。
         unsafe {
             this.custom_viewport
                 .destroy(&this.gpu, vk::DescriptorSetLayout::null());
         }
-        // 清空全部存活及延迟销毁队列中的托管外部纹理，避免任何显存或句柄泄漏。
         // SAFETY: 设备已空闲且管线描述符集已销毁。
         unsafe {
             this.external_textures
@@ -11676,7 +10561,6 @@ impl Renderer {
                     .destroy_all(gpu, &mut this.external_heap_cache);
             }
         }
-        // 排空所有已驱逐与仍驻留缓存中的外部共享显存句柄。
         // SAFETY: 设备已空闲，且所有引用这些堆的外部图像已销毁。
         unsafe {
             this.deferred_evicted_heaps.drain_all_with(|memory| {
@@ -11753,8 +10637,6 @@ impl Renderer {
                 .device
                 .destroy_command_pool(this.command_pool, None);
         }
-        // 仅当本渲染器持有最后一份 `Arc<Gpu>` 时释放共享图集并销毁设备；
-        // 多窗口共享设备场景下其余存活渲染器继续安全使用共享图集与设备。
         let atlases = this.atlases.take();
         if let Ok(gpu) = Arc::try_unwrap(this.gpu) {
             if let Some(atlases) = atlases {
@@ -11774,7 +10656,6 @@ enum Which {
 }
 
 impl Which {
-    /// 返回该池块所支撑数组单个元素的字节步长（统一元素数到字节数的换算）。
     const fn stride(self) -> usize {
         match self {
             Self::Primitives => crate::data::PRIMITIVE_STRIDE,
@@ -11785,11 +10666,6 @@ impl Which {
     }
 }
 
-/// 构造 Scatter 计算着色器写前内存屏障。
-///
-/// `self.pool_buffer` 在并发在飞帧（`FRAMES_IN_FLIGHT = 2`）之间共享，
-/// Scatter 覆盖写入图元/变换/裁剪/载荷数据前必须等待上一帧 Cull/Vertex 读取与前序 Scatter 写入完成，
-/// 防止视频播放叠加连续平移时上一帧着色器读到撕裂或下一帧的图元变换导致单帧闪跳。
 #[inline]
 fn scatter_pre_barrier() -> vk::MemoryBarrier2<'static> {
     vk::MemoryBarrier2::default()
@@ -11870,7 +10746,6 @@ mod tests {
             return;
         };
         let mut renderer = Renderer::new(gpu, 128, 128).expect("renderer");
-        // 令牌 5 为填充色；令牌 2 为清屏表面色，两者错开以便区分矩形内外。
         let prims = vec![quad(16.0, 16.0, 96.0, 96.0, 5)];
         let transforms = vec![GpuTransform::IDENTITY];
         renderer
@@ -11889,14 +10764,12 @@ mod tests {
         let pixels = renderer.read_pixels().expect("readback");
         assert_eq!(pixels.len(), 128 * 128 * 4);
 
-        // 四边形中心必须为填充色（白色）。
         let idx = (64 * 128 + 64) * 4;
         assert!(
             pixels[idx] > 200 && pixels[idx + 1] > 200 && pixels[idx + 2] > 200,
             "centre pixel was {:?}",
             &pixels[idx..idx + 4]
         );
-        // 四边形外部像素必须为清屏色。
         let outside = (2 * 128 + 2) * 4;
         let clear = pixels[outside];
         assert!(
@@ -11910,7 +10783,6 @@ mod tests {
         renderer.destroy();
     }
 
-    /// alpha 为 0 时清屏输出全零像素，根背景才能完全透明。
     #[test]
     fn a_zero_clear_alpha_produces_transparent_pixels() {
         let _guard = crate::device::gpu_test_guard();
@@ -11936,7 +10808,6 @@ mod tests {
         renderer.destroy();
     }
 
-    /// alpha 为 1 时清屏保持主题表面色，现有不透明路径不受影响。
     #[test]
     fn an_opaque_clear_alpha_matches_the_theme_surface() {
         let _guard = crate::device::gpu_test_guard();
@@ -11954,7 +10825,6 @@ mod tests {
         renderer.set_clear_alpha(1.0);
         renderer.render(&scene(&[], &[], 1)).expect("render");
         let pixels = renderer.read_pixels().expect("readback");
-        // 回读格式为 BGRA。
         let pixel = &pixels[..4];
         assert!(
             pixel[0].abs_diff(20) <= 2
@@ -11966,7 +10836,6 @@ mod tests {
         renderer.destroy();
     }
 
-    /// 切换主题后透明根背景必须保持透明，不能被新主题恢复为不透明。
     #[test]
     fn transparency_survives_a_theme_switch() {
         let _guard = crate::device::gpu_test_guard();
@@ -11995,9 +10864,6 @@ mod tests {
         renderer.destroy();
     }
 
-    /// 静态 UI 场景完全没有动画变换表，但剔除与顶点着色器仍会读取
-    /// `transforms[0]`。空表必须按单位变换处理，否则所有图元都会被剔除，
-    /// 窗口只剩清屏色。
     #[test]
     fn a_scene_without_transforms_still_draws() {
         let _guard = crate::device::gpu_test_guard();
@@ -12027,7 +10893,6 @@ mod tests {
         renderer.destroy();
     }
 
-    /// 计算矩形区域内红色通道的标准差（用于验证模糊是否有效消除棋盘格高频对比度）。
     fn region_stddev(pixels: &[u8], width: u32, rect: (u32, u32, u32, u32)) -> f32 {
         let (x0, y0, x1, y1) = rect;
         let mut sum = 0.0;
@@ -12048,7 +10913,6 @@ mod tests {
         (sum_sq / count - mean * mean).max(0.0).sqrt()
     }
 
-    /// P1.4：模态毛玻璃背景必须真正模糊其下方的棋盘格，且第二帧不得重复分配暂存图像。
     #[test]
     fn modal_backdrop_blur_smooths_underlying_checkerboard() {
         let _guard = crate::device::gpu_test_guard();
@@ -12112,7 +10976,6 @@ mod tests {
         renderer.destroy();
     }
 
-    /// 同 `tier_z` 多请求共享模糊金字塔的端到端 GPU 确定性计数器门禁。
     #[test]
     fn same_tier_backdrop_requests_reuse_kawase_pyramid_and_update_stats() {
         let _guard = crate::device::gpu_test_guard();
@@ -12138,7 +11001,6 @@ mod tests {
         let transforms = vec![GpuTransform::IDENTITY];
         let base = scene(&prims, &transforms, 1);
 
-        // 1. 空背板请求帧：计数器全归零。
         renderer.render(&base).expect("empty backdrop render");
         assert_eq!(
             renderer.last_frame_backdrop_blur_stats(),
@@ -12149,7 +11011,6 @@ mod tests {
         let before = region_stddev(&baseline, 128, (8, 8, 56, 56));
         assert!(before > 100.0, "the checkerboard must be sharp: {before}");
 
-        // 2. 同 tier_z 4 个同半径背板：仅执行 1 次金字塔 + 4 次裁剪合成，且四个象限均被模糊。
         let same_tier_same_radius = [
             BackdropRequest {
                 rect: [0.0, 0.0, 64.0, 64.0],
@@ -12206,7 +11067,6 @@ mod tests {
             );
         }
 
-        // 3. 同 tier_z 两种不同半径：拆为 2 次金字塔 + 4 次合成。
         let mixed_radius = [
             BackdropRequest {
                 rect: [0.0, 0.0, 64.0, 64.0],
@@ -12247,7 +11107,6 @@ mod tests {
             }
         );
 
-        // 4. 跨 tier_z 同半径请求：各自独立计算金字塔（2 分段、2 金字塔、4 合成）。
         let cross_tier = [
             BackdropRequest {
                 rect: [0.0, 0.0, 64.0, 64.0],
@@ -12292,7 +11151,6 @@ mod tests {
         renderer.destroy();
     }
 
-    /// 切换主题时仅上传 4 KiB 颜色查找表即可重绘全帧。
     #[test]
     fn a_theme_switch_recolours_without_re_uploading_instances() {
         let _guard = crate::device::gpu_test_guard();
@@ -12300,7 +11158,6 @@ mod tests {
             return;
         };
         let mut renderer = Renderer::new(gpu, 128, 128).expect("renderer");
-        // 令牌 5 在语义调色板中对应 `PRIMARY`。
         let prims = vec![quad(16.0, 16.0, 96.0, 96.0, 5)];
         let transforms = vec![GpuTransform::IDENTITY];
 
@@ -12324,7 +11181,6 @@ mod tests {
         );
         renderer.write_theme_lut(theme.lut()).unwrap();
 
-        // 版本号不变：仅颜色查找表发生变化。
         renderer
             .render(&scene(&prims, &transforms, 1))
             .expect("render");
@@ -12333,7 +11189,6 @@ mod tests {
         let light_px = &light[centre..centre + 4];
         let dark_px = &dark[centre..centre + 4];
         assert_ne!(light_px, dark_px, "the theme switch changed nothing");
-        // 回读格式为 BGRA，因此红色通道位于索引 2。
         assert!(
             dark_px[2] > light_px[2] + 20,
             "the dark primary must be lighter in red: {light_px:?} vs {dark_px:?}"
@@ -12341,7 +11196,6 @@ mod tests {
         renderer.destroy();
     }
 
-    /// 曲线通过二次 Bézier 解析距离光栅化而非折线近似。
     #[test]
     fn a_curve_is_rasterised_analytically() {
         let _guard = crate::device::gpu_test_guard();
@@ -12349,7 +11203,6 @@ mod tests {
             return;
         };
         let mut renderer = Renderer::new(gpu, 128, 128).expect("renderer");
-        // 从 (10, 10) 到 (100, 10)、向上拱起至 y = 45 的二次弧线。
         let segment = unbound_vector::QuadSegment::new(
             Vec2::new(10.0, 10.0),
             Vec2::new(50.0, 80.0),
@@ -12375,9 +11228,7 @@ mod tests {
         let pixels = renderer.read_pixels().expect("readback");
         assert_eq!(pixels.len(), 128 * 128 * 4);
 
-        // t = 0.5 时曲线经过 (55, 45)。
         let on_curve = (45 * 128 + 55) * 4;
-        // 曲线上方 15 像素处应为空白背景。
         let off_curve = (30 * 128 + 55) * 4;
         assert!(
             pixels[on_curve] > 200,
@@ -12393,11 +11244,9 @@ mod tests {
         renderer.destroy();
     }
 
-    /// 屏幕上绘制一万条长连接线的 GPU 性能预算测试（0.8 ms）。
     #[test]
     fn ten_thousand_cubic_connectors_stay_inside_the_budget() {
         let _guard = crate::device::gpu_test_guard();
-        // 一万条连接线需要比默认测试设备更大的瞬态环。
         let Some(gpu) = crate::device::try_headless_gpu(64 << 20, 64 << 20) else {
             return;
         };
@@ -12409,11 +11258,9 @@ mod tests {
         let mut payloads = Vec::with_capacity(CURVES as usize);
         let mut transforms = Vec::with_capacity(CURVES as usize);
         for index in 0..CURVES {
-            // 分布于超大画布上的长斜向连接线，视口仅覆盖其中一小部分，主要开销在剔除阶段。
             let x = (index % 100) as f32 * 500.0;
             let y = (index / 100) as f32 * 500.0;
             let sag = 40.0 + (index % 17) as f32;
-            // 先将三次曲线拆分为二次曲线段，使每段拥有紧凑 OBB。
             let draws = crate::curve::cubic_to_draws(
                 Vec2::new(x, y),
                 Vec2::new(x + 50.0, y - sag),
@@ -12443,11 +11290,9 @@ mod tests {
 
         let mut upload = scene_at(&prims, &transforms, 1, (512.0, 512.0));
         upload.payloads = &payloads;
-        // 相机对准画布角落：一万条连接线中仅少数处于屏幕内。
         upload.camera = Camera::canvas([0, 0], [256.0, 256.0], 1.0, 1.0);
         renderer.render(&upload).expect("render");
         renderer.render(&upload).expect("render");
-        // GPU 时间戳存在波动：先预热，再取三帧稳态样本中的最佳值与预算比较。
         let mut best_ms = f32::MAX;
         let mut timing = None;
         for _ in 0..3 {
@@ -12471,8 +11316,6 @@ mod tests {
             timing.indirect_ms,
             timing.graphics_ms
         );
-        // 参考桌面 GPU 设计预算为 0.8 ms；
-        // 允许 1.5 倍余量以兼容较慢的测试硬件同时捕获真实性能退化。
         if !renderer.gpu.is_software_rasterizer() {
             const DESIGN_BUDGET_MS: f32 = 0.8;
             const HARDWARE_ALLOWANCE: f32 = 1.5;
@@ -12487,7 +11330,6 @@ mod tests {
         renderer.destroy();
     }
 
-    /// 验证字形从真实 Bindless 图集而非 1x1 占位纹理采样。
     #[test]
     fn a_glyph_is_drawn_from_the_real_atlas() {
         let _guard = crate::device::gpu_test_guard();
@@ -12496,7 +11338,6 @@ mod tests {
         };
         let mut renderer = Renderer::new(gpu, 128, 128).expect("renderer");
 
-        // 在单层图集原点上传一块白色图块。
         let atlases =
             std::sync::Arc::new(crate::atlas::AtlasSet::new(&renderer.gpu, 1).expect("atlas set"));
         let upload = crate::atlas::AtlasUpload {
@@ -12509,7 +11350,6 @@ mod tests {
             data: vec![255u8; 32 * 32],
         };
         atlases.upload(&renderer.gpu, &upload).expect("upload");
-        // 验证像素已实际落地到 GPU 图集。
         let readback = atlases
             .read_layer(&renderer.gpu, crate::atlas::AtlasKind::R8, 0, 0, 0, 4, 4)
             .expect("readback");
@@ -12519,7 +11359,6 @@ mod tests {
         );
         renderer.install_atlases(atlases).expect("install");
 
-        // 覆盖目标中心的字形图元；载荷携带图集 UV 范围，`border_or_tex` 指定图集图层。
         let prim = crate::data::GpuPrimitiveInstance {
             chunk_id: [0, 0],
             local_pos: [32.0, 32.0],
@@ -12530,21 +11369,17 @@ mod tests {
                 crate::data::SubElement::Content as u16,
             ),
             fill_token_or_uv: 5,
-            // 着色器从 `border_or_tex` 读取图集图层。
             border_token_or_tex: 0,
-            extra_payload_idx: 0, // `CLIP_NONE` 为 `u32::MAX` 而非 0，默认值 0 会指向不存在的裁剪节点并误剔除字形。
+            extra_payload_idx: 0,
             clip_idx: crate::data::CLIP_NONE,
-            // 必须显式设置不透明度：默认值为 0，零不透明度图元会在进入片元着色器前被剔除。
             z_and_opacity: crate::data::GpuPrimitiveInstance::pack_z_opacity(1000, 1.0),
             ..Default::default()
         };
         let mut payload = crate::data::GpuPayload::default();
-        // UV 范围指向 2048x2048 页内原点处的 32x32 纹素图块，即 `[0, 32/2048]`。
         let extent = 32.0 / crate::atlas::PAGE_SIZE as f32;
         payload.p0 = [0.0, 0.0];
         payload.p1 = [extent, extent];
 
-        // 参考矩形位于左半侧，字形位于右半侧。
         let reference = quad(16.0, 16.0, 48.0, 96.0, 5);
         let prims = vec![reference, prim];
         let payloads = vec![payload];
@@ -12564,9 +11399,7 @@ mod tests {
         renderer.render(&upload).expect("render");
         let pixels = renderer.read_pixels().expect("readback");
 
-        // 参考矩形（左半侧）必须被点亮。
         let reference_px = (64 * 128 + 40) * 4;
-        // 字形中心必须被点亮。
         let centre = (64 * 128 + 64) * 4;
         assert!(
             pixels[reference_px] > 200,
@@ -12578,9 +11411,7 @@ mod tests {
             "the glyph must be drawn from the atlas: {:?}",
             &pixels[centre..centre + 4]
         );
-        // 两个图元上方的像素必须保持暗色。
         let outside = (4 * 128 + 100) * 4;
-        // 清屏色在线性空间为 0.07，经 sRGB 编码后约 80；被点亮的像素远高于此值。
         assert!(
             pixels[outside] < 120,
             "nothing may be drawn above the glyph: {:?}",
@@ -12589,8 +11420,6 @@ mod tests {
         renderer.destroy();
     }
 
-    /// 验证图集页在帧初 `record_pending_uploads` 触发阶梯扩容（512→1024）递增
-    /// `binding_generation` 后，当帧描述符绑定立即同步至新代次且采样新页像素而非旧页。
     #[test]
     fn atlas_tiered_expansion_syncs_descriptor_binding_same_frame() {
         let _guard = crate::device::gpu_test_guard();
@@ -12601,7 +11430,6 @@ mod tests {
 
         let atlases =
             std::sync::Arc::new(crate::atlas::AtlasSet::new(&renderer.gpu, 1).expect("atlas set"));
-        // 仅在原点上传 32×32 白色块以懒分配 512×512 第 0 页，右半区保持全零。
         let init_upload = crate::atlas::AtlasUpload {
             kind: crate::atlas::AtlasKind::R8,
             layer: 0,
@@ -12628,14 +11456,12 @@ mod tests {
             })
             .expect("theme");
 
-        // 先渲染一帧使管线绑定代次与初始 512×512 页对齐。
         let empty_transforms = vec![GpuTransform::IDENTITY];
         let empty_scene = scene(&[], &empty_transforms, 0);
         renderer.render(&empty_scene).expect("warmup render");
         let gen_before = atlases.binding_generation();
         assert_eq!(renderer.pipelines.synced_atlas_generation(), gen_before);
 
-        // 异步排入超出 512 边界的 32×32 白色块，强制扩容延后至本帧 `record_pending_uploads`。
         let expand_upload = crate::atlas::AtlasUpload {
             kind: crate::atlas::AtlasKind::R8,
             layer: 0,
@@ -12655,7 +11481,6 @@ mod tests {
         );
         assert_eq!(atlases.binding_generation(), gen_before);
 
-        // 构造采样新页 (512, 0)..(544, 32) 的字形；若误采样旧 512×512 页，该归一化 UV 区域全为 0。
         let prim = crate::data::GpuPrimitiveInstance {
             chunk_id: [0, 0],
             local_pos: [32.0, 32.0],
@@ -12713,7 +11538,6 @@ mod tests {
         renderer.destroy();
     }
 
-    /// 验证带边框圆角矩形内部保持填充色、外环保持边框色。
     #[test]
     fn a_bordered_rectangle_keeps_its_fill_colour() {
         let _guard = crate::device::gpu_test_guard();
@@ -12722,14 +11546,11 @@ mod tests {
         };
         let mut renderer = Renderer::new(gpu, 128, 128).expect("renderer");
 
-        // 令牌 2 为白色，令牌 1 为半透明黑色。
         let mut theme = vec![[0u16; 4]; 512];
-        // 使用不透明边框以清晰区分外环与内部填充。
         theme[1] = unbound_math::Color::from_srgb8(0, 0, 0, 255).to_rgba16f();
         theme[2] = unbound_math::Color::from_srgb8(255, 255, 255, 255).to_rgba16f();
         renderer.write_theme(&theme).unwrap();
 
-        // 左侧：无边框；右侧：4 px 边框。
         let plain = crate::data::GpuPrimitiveInstance {
             chunk_id: [0, 0],
             local_pos: [8.0, 8.0],
@@ -12763,21 +11584,18 @@ mod tests {
             .expect("render");
         let pixels = renderer.read_pixels().expect("readback");
 
-        // 普通矩形的内部区域。
         let plain_px = (32 * 128 + 32) * 4;
         assert!(
             pixels[plain_px] > 200,
             "the plain rectangle must be white: {:?}",
             &pixels[plain_px..plain_px + 4]
         );
-        // 带边框矩形的内部：仍显示填充色。
         let bordered_px = (32 * 128 + 96) * 4;
         assert!(
             pixels[bordered_px] > 200,
             "the bordered rectangle must keep its fill: {:?}",
             &pixels[bordered_px..bordered_px + 4]
         );
-        // 带边框矩形的外环区域：应为边框色（采样外环中点 x = 74）。
         for x in 72..76usize {
             let ring_px = (32 * 128 + x) * 4;
             assert!(
@@ -12786,7 +11604,6 @@ mod tests {
                 &pixels[ring_px..ring_px + 4]
             );
         }
-        // 紧贴边框内侧恢复为填充色。
         let inner_edge_px = (32 * 128 + 76) * 4;
         assert!(
             pixels[inner_edge_px] > 200,
@@ -12796,7 +11613,6 @@ mod tests {
         renderer.destroy();
     }
 
-    /// 验证窗口化借用附件路径与离屏渲染路径逐字节输出一致。
     #[test]
     fn the_borrowed_attachment_path_matches_the_offscreen_path() {
         let _guard = crate::device::gpu_test_guard();
@@ -12816,13 +11632,11 @@ mod tests {
         let transforms = vec![GpuTransform::IDENTITY];
         let prims = [background, rounded];
 
-        // 参考基准：渲染器自有的离屏目标。
         renderer
             .render(&scene_at(&prims, &transforms, 1, (256.0, 256.0)))
             .expect("render");
         let reference = renderer.read_pixels().expect("readback");
 
-        // 具备交换链图像相同用途标志的借用附件。
         let (image, memory, view) = borrowed_attachment(&renderer, 256, 256);
         renderer
             .render_to_view(
@@ -12831,7 +11645,6 @@ mod tests {
                 view,
                 256,
                 256,
-                // 测试中无呈现引擎：图像已归本测试所有，无需等待信号量。
                 vk::Semaphore::null(),
             )
             .expect("render");
@@ -12847,7 +11660,6 @@ mod tests {
             "the windowed path must draw the same picture as the offscreen path"
         );
 
-        // 防止“两者皆空”通过上方比对；回读为 BGRA，RGB(52, 100, 220) 对应蓝色通道在前。
         let lit = borrowed
             .chunks(4)
             .filter(|pixel| pixel[0] > 180 && pixel[2] < 120)
@@ -12866,7 +11678,6 @@ mod tests {
         renderer.destroy();
     }
 
-    /// 创建行为与交换链图像一致的颜色附件。
     fn borrowed_attachment(
         renderer: &Renderer,
         width: u32,
@@ -12886,7 +11697,6 @@ mod tests {
         }
     }
 
-    /// 将任意颜色图像拷贝到渲染器暂存缓冲区。
     fn read_back(
         renderer: &mut Renderer,
         image: vk::Image,
@@ -12894,7 +11704,6 @@ mod tests {
         height: u32,
     ) -> Result<Vec<u8>, GpuError> {
         let size = u64::from(width) * u64::from(height) * 4;
-        // 暂存缓冲区大小固定，禁止超出映射范围拷贝。
         if size > renderer.staging.size {
             return Err(GpuError::Allocation(format!(
                 "readback of {width}x{height} needs {size} bytes, the staging buffer holds {}",
@@ -12951,7 +11760,6 @@ mod tests {
         }
     }
 
-    /// 验证圆角矩形从边到边完整填充，内部采样网格均呈现填充色。
     #[test]
     fn a_rounded_rectangle_is_filled_edge_to_edge() {
         let _guard = crate::device::gpu_test_guard();
@@ -12964,11 +11772,9 @@ mod tests {
         theme[2] = unbound_math::Color::from_srgb8(52, 100, 220, 255).to_rgba16f();
         renderer.write_theme(&theme).unwrap();
 
-        // 背景铺满整个目标；圆角矩形叠放在上方。
         let background = quad(0.0, 0.0, 256.0, 256.0, 1);
         let mut rounded = quad(60.0, 60.0, 120.0, 64.0, 2);
         rounded.corner_radii = unbound_math::f16::pack_radii([12.0; 4]);
-        // 反向 Z：更大的深度值更近且后绘制，故矩形深度大于背景。
         rounded.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(2000, 1.0);
         let transforms = vec![GpuTransform::IDENTITY];
 
@@ -12982,14 +11788,12 @@ mod tests {
             .expect("render");
         let pixels = renderer.read_pixels().expect("readback");
 
-        // 矩形内部所有采样点（避开圆角）均必须为填充色。
         let mut wrong = 0;
         let mut first_wrong = None;
         for y in 70..115u32 {
             for x in 70..170u32 {
                 let idx = ((y * 256 + x) * 4) as usize;
                 let pixel = &pixels[idx..idx + 4];
-                // 回读格式为 BGRA：蓝色通道在前。
                 if pixel[0] < 180 || pixel[2] > 120 {
                     wrong += 1;
                     first_wrong.get_or_insert((x, y, pixel.to_vec()));
@@ -13004,17 +11808,14 @@ mod tests {
         renderer.destroy();
     }
 
-    /// 屏幕上 10 万个带阴影圆角画布节点必须合并为不超过 4 次 `vkCmdDrawIndirectCount` 调用。
     #[test]
     fn a_hundred_thousand_primitives_need_at_most_four_draw_calls() {
         let _guard = crate::device::gpu_test_guard();
-        // 首次上传需在单个环槽位内暂存 10 万 × 64B 图元，故调大瞬态环容量。
         let Some(gpu) = crate::device::try_headless_gpu(32 << 20, 16 << 20) else {
             return;
         };
-        const COUNT: u32 = 99_840; // 320 x 312 网格
+        const COUNT: u32 = 99_840;
         let mut renderer = Renderer::new(gpu, 512, 512).expect("renderer");
-        // 320 x 312 个 1.6 px 单元恰好铺满 512 x 512 视口。
         let prims: Vec<_> = (0..COUNT)
             .map(|i| {
                 let x = (i % 320) as f32 * 1.6;
@@ -13024,14 +11825,12 @@ mod tests {
             .collect();
         let transforms = vec![GpuTransform::IDENTITY];
 
-        // 相机须覆盖整个网格，否则剔除 Pass 会合理丢弃视口外图元。
         renderer.enable_timing().expect("timing");
         let stats = renderer
             .render(&scene_at(&prims, &transforms, 1, (512.0, 512.0)))
             .expect("render");
         assert_eq!(stats.submitted, COUNT);
 
-        // 后续帧场景完全不变，进入零上传稳态；取三帧稳态样本的最佳耗时与预算对比。
         let mut best_ms = f32::MAX;
         let mut timing = None;
         for _ in 0..3 {
@@ -13058,8 +11857,6 @@ mod tests {
             "culling dropped too many: {} of {COUNT}",
             renderer.stats.visible
         );
-        // 10 万节点参考 GPU 预算为 1.5 ms 且 MDI 批次数 <= 4；
-        // 允许 1.5 倍硬件余量。
         if !renderer.gpu.is_software_rasterizer() {
             const DESIGN_BUDGET_MS: f32 = 1.5;
             const HARDWARE_ALLOWANCE: f32 = 1.5;
@@ -13078,7 +11875,6 @@ mod tests {
             renderer.stats.draw_calls
         );
 
-        // 第二帧版本号相同：持久化池上传必须为 0 字节。
         let again = renderer
             .render(&scene(&prims, &transforms, 1))
             .expect("render");
@@ -13103,7 +11899,6 @@ mod tests {
             .unwrap();
         assert!(first.bytes_uploaded > 0, "first frame uploads the pool");
 
-        // 同一版本号仅移动相机：上传字节数必须为零。
         let mut moved = scene_at(&prims, &transforms, 1, (64.0, 64.0));
         moved.camera = Camera::canvas([0, 0], [32.0, 32.0], 1.5, 1.0);
         let second = renderer.render(&moved).unwrap();
@@ -13119,7 +11914,6 @@ mod tests {
             return;
         };
         let mut renderer = Renderer::new(gpu, 64, 64).expect("renderer");
-        // 深色背景使“已剔除”状态一目了然。
         renderer
             .write_theme(&{
                 let mut colors = vec![[0u16; 4]; 512];
@@ -13132,11 +11926,9 @@ mod tests {
         renderer
             .render(&scene_at(&prims, &transforms, 1, (64.0, 64.0)))
             .unwrap();
-        // 剔除着色器拒绝该图元；绘制命令数降至零。
         assert_eq!(renderer.stats.submitted, 1);
         let pixels = renderer.read_pixels().unwrap();
         let idx = (32 * 64 + 32) * 4;
-        // 仅剩清屏色：图元在光栅化前已被剔除。
         assert!(
             (10..=30).contains(&pixels[idx]),
             "culled primitive painted: {:?}",
@@ -13146,8 +11938,6 @@ mod tests {
         renderer.destroy();
     }
 
-    /// 校验托管外部 RGBA8 纹理描述的尺寸、字节长度、溢出保护与 sRGB 格式映射。
-    /// 验证外部纹理槽位边界（48..304）与 256 槽耗尽后的复用契约。
     #[test]
     fn external_slot_bounds_and_exhaustion_match_managed_contract() {
         let mut slots = ExternalTextureSlots::default();
@@ -13181,9 +11971,7 @@ mod tests {
         assert_eq!(slots.allocate(), Some(reused_target));
     }
 
-    /// 验证延迟销毁队列严格按 `frames_in_flight` 代次推进并在到期前保留对象。
     #[test]
-    /// 验证主题 LUT 环形槽按 `frames_in_flight` 分配互不重叠的物理地址且代次同步无串色。
     fn theme_lut_ring_slots_are_isolated_across_frames_in_flight() {
         let _guard = crate::device::gpu_test_guard();
         let Some(gpu) = crate::device::test_device() else {
@@ -13205,7 +11993,6 @@ mod tests {
             );
         }
 
-        // 连续多帧逐帧写入不同主题颜色，验证清屏色与渲染读回均与当帧主题一致。
         let mut theme = unbound_theme::ThemeState::default();
         let kinds = [
             unbound_theme::ThemeKind::Light,
@@ -13229,7 +12016,6 @@ mod tests {
 
     #[test]
     fn transient_ring_growth_computes_power_of_two_slots_and_enforces_cap() {
-        // 典型大文本/密集图元场景：当前槽位 2 MiB，单帧需要 5,959,008 B，应扩容至每槽位 8 MiB（总计 16 MiB）。
         let total = compute_grown_ring_total_bytes(2 << 20, 5_959_008, 2)
             .expect("5.96 MiB upload must fit within 256 MiB ceiling");
         assert_eq!(total, 16 << 20);
@@ -13237,7 +12023,6 @@ mod tests {
         assert_eq!(ring.slot_capacity(), 8 << 20);
         assert!(ring.slot_capacity() as usize >= 5_959_008);
 
-        // 超过安全总上限（256 MiB / 2 = 128 MiB 单槽位）时必须拒绝并返回 None。
         assert_eq!(
             compute_grown_ring_total_bytes(2 << 20, (128 << 20) + 1, 2),
             None
@@ -13245,7 +12030,6 @@ mod tests {
         assert_eq!(compute_grown_ring_total_bytes(2 << 20, 1024, 0), None);
     }
 
-    /// 验证 `Renderer::new_shared` 可基于同一 `Arc<Gpu>` 创建多个独立渲染器并互不干扰地渲染与销毁。
     #[test]
     fn shared_gpu_supports_multiple_independent_renderers() {
         let _guard = crate::device::gpu_test_guard();
@@ -13262,7 +12046,6 @@ mod tests {
         first.render(&scene(&[], &[], 1)).expect("first render");
         second.render(&scene(&[], &[], 1)).expect("second render");
 
-        // 销毁首个渲染器不得破坏共享设备，第二个渲染器必须继续正常渲染。
         first.destroy();
         second
             .render(&scene(&[], &[], 2))
@@ -13271,7 +12054,6 @@ mod tests {
         drop(shared);
     }
 
-    /// 验证托管外部 RGBA8 纹理的上传、原地更新、参数校验与按 `frames_in_flight` 延迟回收全流程。
     #[test]
     fn managed_external_rgba8_lifecycle_uploads_updates_and_defers_destroy() {
         let _guard = crate::device::gpu_test_guard();
@@ -13281,7 +12063,6 @@ mod tests {
         let frames_in_flight = gpu.frames_in_flight();
         let mut renderer = Renderer::new(gpu, 64, 64).expect("renderer");
 
-        // 非法参数检查。
         assert!(matches!(
             renderer.upload_external_rgba8(ManagedExternalTextureDesc::new(0, 4, false), &[]),
             Err(GpuError::InvalidArgument(_))
@@ -13304,7 +12085,6 @@ mod tests {
             Err(GpuError::InvalidArgument(_))
         ));
 
-        // 正常上传与原地更新。
         let desc = ManagedExternalTextureDesc::new(4, 4, true);
         let initial = vec![255u8; 4 * 4 * 4];
         let slot = renderer
@@ -13314,7 +12094,6 @@ mod tests {
         assert_eq!(renderer.managed_external_texture_desc(slot), Some(desc));
         assert_eq!(renderer.external_texture_count(), 1);
 
-        // 更新字节数不匹配时拒绝。
         assert!(matches!(
             renderer.update_external_rgba8(slot, &[0u8; 8]),
             Err(GpuError::InvalidArgument(_))
@@ -13325,7 +12104,6 @@ mod tests {
             .update_external_rgba8(slot, &updated)
             .expect("update external rgba8");
 
-        // 先提交一帧，再释放外部纹理：槽位与底层对象一并进入延迟销毁队列，围栏退役前不提前归还槽位。
         renderer.render(&scene(&[], &[], 1)).expect("frame 0");
         renderer
             .destroy_external_texture(slot)
@@ -13334,7 +12112,6 @@ mod tests {
         assert_eq!(renderer.external_texture_count(), 1);
         assert_eq!(renderer.pending_external_texture_destroys(), 1);
 
-        // 经过 frames_in_flight 帧提交后延迟队列应自动排空并归还槽位。
         for step in 0..frames_in_flight {
             renderer
                 .render(&scene(&[], &[], u64::from(step) + 2))
@@ -13350,7 +12127,6 @@ mod tests {
         let slices = FrameBufferSlices::new(2, 4096, 16, MAX_DRAW_RUNS, 256, 128);
         assert_eq!(slices.frame_count, 2);
 
-        // 槽位 0 与槽位 1 的所有缓冲偏移严格互不重叠，且满足 256B 存储对齐。
         assert_eq!(slices.keys_offset(0), 0);
         assert!(slices.keys_offset(1) >= 4096 * 8);
         assert_eq!(slices.keys_offset(1) % 256, 0);
@@ -13376,11 +12152,9 @@ mod tests {
         assert!(slices.patches_offset(1) >= 64 * 1024 * 16);
         assert_eq!(slices.patches_offset(1) % 256, 0);
 
-        // 槽位索引按帧数回环。
         assert_eq!(slices.patches_offset(2), slices.patches_offset(0));
         assert_eq!(slices.counters_offset(3), slices.counters_offset(1));
 
-        // 同一帧槽位下不同 Pass 拥有互不重叠且满足对齐的独立计数器切片。
         assert_eq!(slices.counters_pass_offset(0, 0), slices.counters_offset(0));
         assert!(slices.counters_pass_offset(0, 1) >= slices.counters_pass_offset(0, 0) + 64);
         assert_eq!(slices.counters_pass_offset(0, 1) % 256, 0);
@@ -13393,8 +12167,6 @@ mod tests {
         );
     }
 
-    /// ADR-0069 验收：单轮高精度 Dual-Kawase 应用内亚克力必须保留局部透色光晕，
-    /// 不得将紧贴弹窗后方的亮色图标过度糊成整窗均匀灰汤，且计算调度次数受控。
     #[test]
     fn in_app_acrylic_preserves_local_color_bleed_and_limits_dispatches() {
         let _guard = crate::device::gpu_test_guard();
@@ -13404,7 +12176,6 @@ mod tests {
         let (w, h) = (256u32, 128u32);
         let mut renderer = Renderer::new(gpu, w, h).expect("renderer");
         let mut theme = vec![[0u16; 4]; 512];
-        // 令牌 2：深色背景 #1C1C1C；令牌 5：亮黄色文件夹 #F5C542。
         theme[2] = unbound_math::Color::from_srgb8(28, 28, 28, 255).to_rgba16f();
         theme[5] = unbound_math::Color::from_srgb8(245, 197, 66, 255).to_rgba16f();
         renderer.write_theme(&theme).unwrap();
@@ -13439,7 +12210,6 @@ mod tests {
         let stats = renderer.render(&upload).expect("acrylic render");
         let pixels = renderer.read_pixels().expect("acrylic readback");
 
-        // `RenderTarget` 为 `B8G8R8A8_SRGB`，回读字节序为 `[b, g, r, a]`，转换为 `[r, g, b, a]` 断言。
         let px = |x: u32, y: u32| -> [u8; 4] {
             let idx = ((y * w + x) * 4) as usize;
             [
@@ -13449,7 +12219,6 @@ mod tests {
                 pixels[idx + 3],
             ]
         };
-        // 黄色图标正上方 (60, 64) 应透出明显暖色光晕；远离图标的深色区 (196, 64) 应保持中性暗色。
         let over_yellow = px(60, 64);
         let over_dark = px(196, 64);
         assert!(
@@ -13464,7 +12233,6 @@ mod tests {
             (i16::from(over_dark[0]) - i16::from(over_dark[2])).abs() <= 8,
             "far dark region must stay neutral without full-screen bleed: over_dark={over_dark:?}"
         );
-        // 单轮 4 级金字塔新增模糊 dispatch 严格等于 8（远低于旧 3 轮 18 次模糊）。
         let blur_dispatches = stats
             .compute_dispatches
             .saturating_sub(baseline_stats.compute_dispatches);
@@ -13477,8 +12245,6 @@ mod tests {
         renderer.destroy();
     }
 
-    /// ADR-0069 验收：深色微渐变经过 `R16G16B16A16_SFLOAT` 模糊后应保持单调可分辨阶梯，
-    /// 不得因 8-bit 线性量化而塌陷成同一亮度块。
     #[test]
     fn in_app_acrylic_dark_gradient_avoids_8bit_linear_quantization_collapse() {
         let _guard = crate::device::gpu_test_guard();
@@ -13527,7 +12293,6 @@ mod tests {
         renderer.destroy();
     }
 
-    /// 供无头 Vulkan 单测使用的最小 3D 视口 Pass（依赖 Dynamic Rendering 清屏并计数回调次数）。
     #[derive(Debug)]
     struct TestClearViewportPass {
         id: ViewportId,
@@ -13545,7 +12310,6 @@ mod tests {
         }
     }
 
-    /// 构造采样指定 Bindless 槽位的全尺寸 `PrimType::Image` 图元。
     fn image_quad(x: f32, y: f32, w: f32, h: f32, slot: u32, z: u16) -> GpuPrimitiveInstance {
         GpuPrimitiveInstance {
             chunk_id: [0, 0],
@@ -13568,7 +12332,6 @@ mod tests {
         }
     }
 
-    /// 验证单采样与 4x MSAA 离屏清屏、RGBA8 回读以及 `alpha = 0.0` 透明合成叠加 UI 背景。
     #[test]
     fn viewport_3d_offscreen_clear_msaa_and_transparent_composite_work() {
         let _guard = crate::device::gpu_test_guard();
@@ -13587,7 +12350,6 @@ mod tests {
         assert!(ExternalTextureSlots::owns(slot));
         assert_eq!(renderer.viewport_bindless_slot(id), None);
 
-        // 1. 单采样清屏并验证像素回读。
         let mut desc = ViewportRenderPassDesc::new(id);
         desc.sample_count = ViewportMsaa::X1;
         desc.depth_mode = ViewportDepthMode::Standard;
@@ -13596,7 +12358,6 @@ mod tests {
             .sync_viewport_target(id, desc, Some((32, 24)))
             .expect("sync x1 viewport");
         assert_eq!(synced_slot, Some(slot));
-        // 首帧离屏渲染完成前不得向 UI 暴露 Bindless 槽位，避免采样 UNDEFINED 图像。
         assert_eq!(renderer.viewport_bindless_slot(id), None);
 
         renderer
@@ -13614,7 +12375,6 @@ mod tests {
         let px1 = &rb_x1.rgba8[0..4];
         assert!(px1[0] >= 250 && px1[1].abs_diff(64) <= 2 && px1[2] <= 2 && px1[3] >= 250);
 
-        // 2. 切换为 4x MSAA + Reverse-Z 深度并验证解析后像素。
         desc.sample_count = ViewportMsaa::X4;
         desc.depth_mode = ViewportDepthMode::ReverseZ;
         desc.clear_color = [0.0, 1.0, 0.5, 1.0];
@@ -13630,7 +12390,6 @@ mod tests {
         let px4 = &rb_x4.rgba8[0..4];
         assert!(px4[0] <= 2 && px4[1] >= 250 && px4[2].abs_diff(128) <= 2 && px4[3] >= 250);
 
-        // 3. 透明 `alpha = 0.0` 清屏叠加在 UI 背景矩形之上，背景颜色必须透出。
         let bg = quad(
             0.0,
             0.0,
@@ -13687,7 +12446,6 @@ mod tests {
         renderer.destroy();
     }
 
-    /// 验证连续调整视口尺寸与 `render_scale` 时旧附件按 `frames_in_flight` 延迟回收且回读尺寸一致。
     #[test]
     fn viewport_3d_resize_and_render_scale_defer_old_attachments() {
         let _guard = crate::device::gpu_test_guard();
@@ -13722,7 +12480,6 @@ mod tests {
             renderer
                 .render(&scene_at(&[], &[], (idx as u64) + 1, (64.0, 64.0)))
                 .expect("render resized step");
-            // 旧附件在 `render` 等待前帧围栏退役并切换新绑定时进入延迟销毁队列。
             if idx > 0 {
                 assert!(renderer.pending_viewport_destroys() >= 1);
             }
@@ -13733,7 +12490,6 @@ mod tests {
             assert_eq!(rb.stride, extent.0 * 4);
         }
 
-        // 推进足够多稳态帧后，延迟销毁队列必须自动排空。
         for step in 0..=frames_in_flight {
             renderer
                 .render(&scene_at(&[], &[], 10 + u64::from(step), (64.0, 64.0)))
@@ -13741,7 +12497,6 @@ mod tests {
         }
         assert_eq!(renderer.pending_viewport_destroys(), 0);
 
-        // 将本帧目标尺寸置为 None 时跳过录制，但保持视口注册。
         let _ = renderer.take_viewport_pass_dispatches();
         renderer
             .sync_viewport_target(id, ViewportRenderPassDesc::new(id), None)
@@ -13760,7 +12515,6 @@ mod tests {
         renderer.destroy();
     }
 
-    /// 验证多实例 3D 视口拥有独立 Bindless 槽位、独立附件尺寸与互不串扰的 RGBA8 回读结果。
     #[test]
     fn viewport_3d_multi_instance_have_independent_slots_and_readbacks() {
         let _guard = crate::device::gpu_test_guard();
@@ -13823,7 +12577,6 @@ mod tests {
         renderer.destroy();
     }
 
-    /// 验证 `PrimType::Image` 的单通道 R/G/B/A/Luma 隔离与 `enable_alpha = false` 离屏回读。
     #[test]
     fn image_channel_mask_and_disable_alpha_render_readback() {
         let _guard = crate::device::gpu_test_guard();
@@ -13855,7 +12608,6 @@ mod tests {
                 };
                 renderer.render(&scene).expect("render image mask");
                 let px = renderer.read_pixels().expect("read pixels");
-                // 离屏颜色附件为 `B8G8R8A8_SRGB`：字节序为 `[B, G, R, A]`。
                 [px[center], px[center + 1], px[center + 2], px[center + 3]]
             };
 
@@ -13896,7 +12648,6 @@ mod tests {
         renderer.destroy();
     }
 
-    /// 验证图集子区在单四边重复/镜像平铺（含 `pre_rotated_cw90`）与 `ClampToEdge` 双线性采样下零黑边接缝。
     #[test]
     fn subrect_atlas_tiling_and_clamped_bilinear_produce_zero_black_seams() {
         let _guard = crate::device::gpu_test_guard();
@@ -13904,7 +12655,6 @@ mod tests {
             return;
         };
         let mut renderer = Renderer::new(gpu, 64, 64).expect("renderer");
-        // 构造 16×16 模拟图集：周围全部为透明黑 (0,0,0,0)，仅 (4..8, 4..8) 为纯亮色内容子区。
         let mut atlas_rgba = vec![0u8; 16 * 16 * 4];
         for y in 4..8 {
             for x in 4..8 {
@@ -13988,7 +12738,6 @@ mod tests {
         renderer.destroy();
     }
 
-    /// 验证 `PrimType::ProceduralGrid` 单图元渲染次/主两级解析抗锯齿网格线。
     #[test]
     fn procedural_grid_renders_minor_and_major_lines_in_single_primitive() {
         let _guard = crate::device::gpu_test_guard();
@@ -14043,15 +12792,12 @@ mod tests {
             [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
         };
 
-        // 主网格交叉点 (32, 32) 应呈现红色主线（BGRA 中索引 2 为 R）。
         let major_px = sample(&px, 32, 32);
         assert!(major_px[2] >= 180 && major_px[1] <= 40 && major_px[0] <= 40);
 
-        // 次网格竖线 (16, 8) 应呈现绿色次线（BGRA 中索引 1 为 G）。
         let minor_px = sample(&px, 16, 8);
         assert!(minor_px[1] >= 180 && minor_px[2] <= 40 && minor_px[0] <= 40);
 
-        // 网格单元内部 (8, 8) 不应受网格线影响，与空背景基准一致。
         let empty_px = sample(&px, 8, 8);
         let base_px = sample(&baseline, 8, 8);
         for c in 0..4 {
@@ -14071,7 +12817,6 @@ mod tests {
             std::sync::Arc::new(crate::atlas::AtlasSet::new(&renderer.gpu, 16).expect("atlas set"));
         let _ = renderer.install_atlases(std::sync::Arc::clone(&atlases));
 
-        // 上传 4×4 外部 RGBA8 纹理（左上 2×2 设为 [200, 40, 20, 255]，其余 [10, 20, 30, 255]）。
         let mut rgba = vec![0u8; 4 * 4 * 4];
         for y in 0..4u32 {
             for x in 0..4u32 {
@@ -14109,7 +12854,6 @@ mod tests {
         assert!(snap.resources.iter().any(|r| r.bindless_slot == Some(slot)
             && r.category == crate::vram_inventory::VramCategory::ExternalTexture));
 
-        // 校验 L1 快照中资源按类目聚合之和（不含 Swapchain 等未拆分子项）与账本匹配。
         let ext_sum: u64 = snap
             .resources
             .iter()
@@ -14118,7 +12862,6 @@ mod tests {
             .sum();
         assert_eq!(ext_sum, ledger.external_texture_bytes);
 
-        // 测试离屏采样 Blit 裁切读回（含 IMAGE_FLAG_LINEAR_SOURCE 与 Red 通道隔离）。
         let mut req = crate::vram_inventory::TextureReadbackRequest::full(
             crate::vram_inventory::ReadbackTextureSource::ExternalSlot(slot),
             2,
@@ -14153,7 +12896,6 @@ mod tests {
         assert_eq!(res.width, 2);
         assert_eq!(res.height, 2);
         assert_eq!(res.rgba8.len(), 2 * 2 * 4);
-        // Red 通道灰度广播：[200, 200, 200, 255]（允许 ±1 舍入误差）。
         for px in res.rgba8.chunks_exact(4) {
             assert!((i16::from(px[0]) - 200).abs() <= 1, "px={px:?}");
             assert!((i16::from(px[1]) - 200).abs() <= 1, "px={px:?}");
@@ -14256,15 +12998,12 @@ mod tests {
 
         let alpha_at = |x: usize, y: usize| -> u8 { px[(y * 128 + x) * 4 + 3] };
 
-        // Top-left corner (0, 0) outside 12dp rounded rect must be transparent.
         assert_eq!(alpha_at(0, 0), 0);
-        // Interior pixel (20, 20) outside feathering bands must be fully opaque.
         assert!(
             alpha_at(20, 20) >= 250,
             "interior alpha={}",
             alpha_at(20, 20)
         );
-        // Right feathering band [40..64): alpha decays monotonically toward right edge.
         assert!(
             alpha_at(44, 20) > alpha_at(58, 20),
             "right feather {} vs {}",
@@ -14276,7 +13015,6 @@ mod tests {
             "right edge alpha={}",
             alpha_at(63, 20)
         );
-        // Bottom feathering band [44..64): alpha decays monotonically toward bottom edge.
         assert!(
             alpha_at(20, 48) > alpha_at(20, 60),
             "bottom feather {} vs {}",
@@ -14336,7 +13074,6 @@ mod tests {
         let prims = [rect_prim];
         let scene = scene_at(&prims, &[], 1, (64.0, 64.0));
 
-        // 以 1.5x DPI + 2.0x 超采光栅化，目标物理尺寸应精确为 (96, 96)。
         let mut prev_tex = source
             .rasterize_primitives_offscreen_supersampled(
                 &scene,
@@ -14351,7 +13088,6 @@ mod tests {
             .expect("2x supersampled offscreen snapshot");
         assert_eq!(prev_tex.physical_size(), (96, 96));
 
-        // 连续多次覆写并经 retire_shared_snapshot_texture 延迟销毁旧快照，验证无泄漏或竞争。
         for _ in 0..4 {
             let next_tex = source
                 .rasterize_primitives_offscreen_supersampled(
@@ -14451,7 +13187,6 @@ mod tests {
             .install_atlases(std::sync::Arc::clone(&atlases))
             .expect("install atlases");
 
-        // 窗口模式初始化时 `target` 必须保持 `None`，且不产生离屏颜色/深度显存占用。
         assert!(renderer.target.is_none());
         assert_eq!(renderer.size(), (1920, 1080));
         assert_eq!(renderer.offscreen_target_vram_bytes(), 0);
@@ -14461,7 +13196,6 @@ mod tests {
         assert_eq!(ledger_before.glyph_atlas_bytes, 0);
         assert_eq!(ledger_before.image_atlas_bytes, 0);
 
-        // 无头路径首次 `render()` 应按需懒分配 1080p `RenderTarget` 并正常回读像素。
         let empty = scene_at(&[], &[], 1, (1920.0, 1080.0));
         renderer.render(&empty).expect("lazy headless render");
         assert!(renderer.target.is_some());
@@ -14474,7 +13208,6 @@ mod tests {
         );
         assert_eq!(internal_after, internal_before + offscreen_bytes);
 
-        // 较治理前基线（热启预分配 1080p 离屏目标 + 20 MiB 懒分配前图集首焦页）立省 >= 18 MiB。
         let baseline_eager_atlas_bytes: u64 = (4 + 16) << 20;
         let saved_bytes = offscreen_bytes.saturating_add(baseline_eager_atlas_bytes);
         assert!(
@@ -14497,7 +13230,6 @@ mod tests {
         let mut renderer = Renderer::new(gpu, 640, 480).expect("renderer");
         let frames_in_flight = renderer.frames.len();
 
-        // 1. 窗口扩大至 2560×1440：按 256 px 分桶扩容，旧深度附件推入延迟销毁队列且零 `wait_idle`。
         renderer
             .ensure_depth_size(2560, 1440)
             .expect("grow depth attachment");
@@ -14505,7 +13237,6 @@ mod tests {
         assert_eq!(renderer.pending_deferred_depth_destroys(), 1);
         assert_eq!(renderer.depth_wait_idle_count(), 0);
 
-        // 2. 窗口缩回 640×480：面积触发 2× 滞后缩容，同样零 `wait_idle` 且旧附件异步延迟销毁。
         renderer
             .ensure_depth_size(640, 480)
             .expect("shrink depth attachment");
@@ -14513,7 +13244,6 @@ mod tests {
         assert_eq!(renderer.pending_deferred_depth_destroys(), 2);
         assert_eq!(renderer.depth_wait_idle_count(), 0);
 
-        // 3. 连续推进 `frames_in_flight + 1` 帧渲染后，所有退役深度附件必须全部安全回收归零。
         let empty = scene_at(&[], &[], 1, (640.0, 480.0));
         for i in 0..=(frames_in_flight + 1) {
             let s = scene_at(&[], &[], (i as u64) + 1, (640.0, 480.0));
@@ -14541,7 +13271,6 @@ mod tests {
             .expect("install atlases");
         assert!(atlases.is_async_uploads_enabled());
 
-        // 单帧批量提交 32 张 16×16 外部 RGBA8 纹理。
         let mut slots = Vec::with_capacity(32);
         for i in 0..32u8 {
             let mut rgba = vec![0u8; 16 * 16 * 4];
@@ -14558,7 +13287,6 @@ mod tests {
             slots.push(slot);
         }
 
-        // 同帧批量提交 8 个图集更新矩形（4 个 R8 + 4 个 RGBA8）。
         let r8_pixels = vec![200u8; 8 * 8];
         let rgba_pixels = vec![255u8; 8 * 8 * 4];
         let mut batch = Vec::with_capacity(8);
@@ -14586,13 +13314,11 @@ mod tests {
             .upload_batch(&renderer.gpu, &batch)
             .expect("enqueue async atlas batch");
 
-        // 录制前均进入帧初异步队列，零 `end_single_time` 同步等待。
         assert_eq!(renderer.external_texture_sync_upload_count(), 0);
         assert_eq!(renderer.external_texture_pending_upload_count(), 32);
         assert_eq!(atlases.sync_upload_count(), 0);
         assert_eq!(atlases.pending_upload_count(), 8);
 
-        // 采样第 32 张外部纹理绘制 64×64 矩形，验证帧初异步上传 + 屏障在光栅化前生效。
         let payload = GpuPayload {
             p0: [0.0, 0.0],
             p1: [1.0, 1.0],
@@ -14625,7 +13351,6 @@ mod tests {
         };
         renderer.render(&scene).expect("render async uploads");
 
-        // 帧初主命令缓冲区完成全部 32 张外部纹理 + 8 块图集异步录制，同步计数恒为 0。
         assert_eq!(renderer.external_texture_sync_upload_count(), 0);
         assert_eq!(renderer.external_texture_async_upload_count(), 32);
         assert_eq!(renderer.external_texture_pending_upload_count(), 0);
@@ -14633,14 +13358,12 @@ mod tests {
         assert_eq!(atlases.async_upload_count(), 8);
         assert_eq!(atlases.pending_upload_count(), 0);
 
-        // Staging 分类账与分项分解严格对齐。
         let ledger = renderer.memory_ledger(0);
         let breakdown = renderer.staging_breakdown();
         assert_eq!(breakdown.total_bytes(), ledger.staging_bytes);
         assert!(breakdown.core_staging_bytes > 0);
         assert!(breakdown.atlas_staging_bytes > 0);
 
-        // 中心像素 (64, 64) 必须正确呈现第 32 张纹理的绿色（BGRA 布局：G=px[1]）。
         let px = renderer.read_pixels().expect("read async textured pixels");
         let center = &px[(64 * 128 + 64) * 4..(64 * 128 + 64) * 4 + 4];
         assert!(
@@ -14662,7 +13385,6 @@ mod tests {
         let mut target = Renderer::new_shared(Arc::clone(&shared), 64, 64).expect("target");
         target.clear_color = [0.0, 0.0, 0.0, 1.0];
 
-        // 使用显式 sRGB 标定色 #2B2B2B (43, 43, 43) 绘制至离屏 SharedSnapshotTexture。
         let payloads = [GpuPayload::gradient_linear_rgba(
             [0.0, 0.0],
             [1.0, 0.0],
@@ -14740,7 +13462,6 @@ mod tests {
         target.render(&sample_scene).expect("render sampled 2B2B2B");
         let px = target.read_pixels().expect("read sampled 2B2B2B");
         let center = &px[(32 * 64 + 32) * 4..(32 * 64 + 32) * 4 + 4];
-        // RenderTarget 为 B8G8R8A8_SRGB，字节序为 [B, G, R, A]。
         for ch in 0..3 {
             let diff = i32::from(center[ch]).abs_diff(0x2B);
             assert!(
@@ -14765,7 +13486,6 @@ mod tests {
         let mut target = Renderer::new_shared(Arc::clone(&shared), 64, 64).expect("target");
         target.clear_color = [0.0, 0.0, 0.0, 1.0];
 
-        // 启用 RT 捕获以触发 `is_using_scratch() == true`，验证 2x 超采 Blit 不再被互斥跳过导致纯黑。
         source
             .set_capture_mode(crate::capture::CaptureMode::Inspect)
             .expect("inspect capture mode");
@@ -14852,7 +13572,6 @@ mod tests {
             .read_pixels()
             .expect("read sampled supersampled snapshot");
         let center = &px[(32 * 64 + 32) * 4..(32 * 64 + 32) * 4 + 4];
-        // BGRA 字节序：预期 B=0xC0, G=0x80, R=0x40。
         assert!(
             i32::from(center[0]).abs_diff(0xC0) <= 2
                 && i32::from(center[1]).abs_diff(0x80) <= 2
@@ -14877,7 +13596,6 @@ mod tests {
         main_r.clear_color = [0.0, 0.0, 0.0, 1.0];
         sample_r.clear_color = [0.0, 0.0, 0.0, 1.0];
 
-        // 主帧右侧 ROI [80, 50, 1600, 1000] 绘制深灰标定色 #2B2B2B，左侧留红以检验裁切边界。
         let payloads = [
             GpuPayload::gradient_linear_rgba(
                 [0.0, 0.0],
@@ -14911,7 +13629,6 @@ mod tests {
                     crate::data::BlendMode::Normal,
                     PrimFlags::with_sub(SubElement::Content, PrimFlags::GRADIENT_LINEAR).bits(),
                 ),
-                // 主帧业务内容须位于预浮层截断阈值（DEFAULT_PRE_OVERLAY_Z_CUTOFF = 1000）之下（ADR-0133）。
                 z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(100, 1.0),
                 extra_payload_idx: 0,
             },
@@ -14940,7 +13657,6 @@ mod tests {
             ..scene_at(&prims, &[], 1, (1680.0, 1050.0))
         };
 
-        // 1. 大于 2x 目标尺寸：必须封顶 768x480（768x768 包络内保比）且启用两步线性 Blit。
         main_r.request_post_frame_roi_capture(
             crate::snapshot::PostFrameRoiCaptureRequest::from_physical_rect(
                 [80, 50, 1600, 1000],
@@ -14955,7 +13671,6 @@ mod tests {
         assert_eq!(captured.texture.physical_size(), (768, 480));
         assert_eq!(captured.clamped_roi_physical, [80, 50, 1600, 1000]);
 
-        // 等待主帧与两步 Blit 在共享队列上彻底完成，避免跨 Renderer 并发改写 Bindless 描述符集。
         shared.wait_idle();
         let slot = sample_r
             .register_external_texture(captured.texture.view(), captured.texture.sampler())
@@ -15003,7 +13718,6 @@ mod tests {
             );
         }
 
-        // 2. 小于等于 2x 目标尺寸：单步线性 Blit，保持原尺寸不放大。
         main_r.request_post_frame_roi_capture(
             crate::snapshot::PostFrameRoiCaptureRequest::from_physical_rect(
                 [80, 50, 320, 200],
@@ -15044,20 +13758,16 @@ mod tests {
 
     #[test]
     fn merge_z_split_points_deduplicates_sorts_and_respects_pass_budget() {
-        // 无毛玻璃背板时仅插入预浮层截断切点 1000。
         let (pts, count) = super::merge_z_split_points(&[], Some(1000));
         assert_eq!(&pts[..count], &[1000]);
 
-        // 与同值 BackdropRequest.split_z=1000 自动去重合并，不增加额外 Pass。
         let (pts, count) = super::merge_z_split_points(&[200, 1000, 50_000], Some(1000));
         assert_eq!(&pts[..count], &[200, 1000, 50_000]);
 
-        // 最坏 4 段毛玻璃 + 1 个不重合截断点 = 5 个切点，单帧总 Pass 数 Canvas(1)+5+Top(1)=7 <= 8。
         let (pts, count) = super::merge_z_split_points(&[200, 1200, 10_000, 50_000], Some(1000));
         assert_eq!(&pts[..count], &[200, 1000, 1200, 10_000, 50_000]);
         assert!(count + 2 <= super::MAX_PASSES_PER_FRAME);
 
-        // `None` 与 `Some(0)` 不引入额外正切点。
         let (pts, count) = super::merge_z_split_points(&[500], None);
         assert_eq!(&pts[..count], &[500]);
         let (pts, count) = super::merge_z_split_points(&[500], Some(0));
@@ -15068,7 +13778,6 @@ mod tests {
     fn begin_rendering_clear_color_barrier_aligns_external_swapchain_src_stage() {
         let img = <vk::Image as vk::Handle>::from_raw(0x1961);
 
-        // 直绘外部交换链图像：src_stage 须对齐信号量等待的 COLOR_ATTACHMENT_OUTPUT，旧布局为 UNDEFINED。
         let direct_external =
             begin_rendering_clear_color_barrier(img, vk::ImageLayout::PRESENT_SRC_KHR, false, true);
         assert_eq!(direct_external.image, img);
@@ -15091,7 +13800,6 @@ mod tests {
             vk::AccessFlags2::COLOR_ATTACHMENT_WRITE
         );
 
-        // 离屏中转附件：保留既有 FRAGMENT_SHADER | TRANSFER 的 WAR 同步屏障。
         let scratch = begin_rendering_clear_color_barrier(
             img,
             vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
@@ -15107,7 +13815,6 @@ mod tests {
             vk::PipelineStageFlags2::FRAGMENT_SHADER | vk::PipelineStageFlags2::TRANSFER
         );
 
-        // 内部离屏目标：维持 TOP_OF_PIPE 与 target_layout。
         let offscreen = begin_rendering_clear_color_barrier(
             img,
             vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
@@ -15130,11 +13837,9 @@ mod tests {
             return;
         };
 
-        // 初始空列表时图形 Pass 的 scratch_bda4 必须为 0。
         assert_eq!(renderer.compare_diff_params_address_for_slot(0), 0);
         assert_eq!(renderer.compare_diff_params_address_for_slot(1), 0);
 
-        // 追加条目并刷入槽位后应返回非零 16B 对齐 BDA。
         let p0 = crate::compare_diff::CompareDiffParams::default().to_gpu_params(48);
         let p1 = crate::compare_diff::CompareDiffParams {
             gain_ev: 2.0,
@@ -15150,7 +13855,6 @@ mod tests {
         assert_ne!(bda0, 0);
         assert_eq!(bda0 % 16, 0);
 
-        // 整体写入覆盖后，不同在飞帧槽位地址按步长隔离且非零。
         renderer.write_compare_diff_params(&[p1]);
         renderer
             .sync_compare_diff_params_slot(1)
@@ -15162,12 +13866,10 @@ mod tests {
             assert_ne!(bda0, bda1);
         }
 
-        // 清空后图形 Pass 的 scratch_bda4 立即回归 0。
         renderer.clear_compare_diff_params();
         assert_eq!(renderer.compare_diff_params_address_for_slot(0), 0);
         assert_eq!(renderer.compare_diff_params_address_for_slot(1), 0);
 
-        // 传入空切片同样等价于清空。
         renderer.write_compare_diff_params(&[p0]);
         renderer
             .sync_compare_diff_params_slot(0)
@@ -15249,7 +13951,6 @@ mod tests {
         let breakdown = renderer.staging_breakdown();
         assert_eq!(breakdown.total_bytes(), ledger.staging_bytes);
 
-        // 进入 Inspect 态：按需重建带 TRANSFER_SRC 的单实例深度附件。
         renderer
             .set_capture_mode(crate::capture::CaptureMode::Inspect)
             .expect("enter inspect mode");
@@ -15257,7 +13958,6 @@ mod tests {
         assert!(renderer.depth_attachment_supports_transfer_src());
         assert_eq!(renderer.pending_deferred_depth_destroys(), 1);
 
-        // 退出 Inspect 态：恢复默认无 TRANSFER_SRC 的轻量深度附件。
         renderer
             .set_capture_mode(crate::capture::CaptureMode::Off)
             .expect("exit inspect mode");
@@ -15265,7 +13965,6 @@ mod tests {
         assert!(!renderer.depth_attachment_supports_transfer_src());
         assert_eq!(renderer.pending_deferred_depth_destroys(), 2);
 
-        // 推进足够帧数后延迟销毁队列清零，账本恒等式持续成立。
         let frames_in_flight = renderer.frames.len();
         for i in 0..=(frames_in_flight + 1) {
             let s = scene_at(&[], &[], (i as u64) + 1, (320.0, 240.0));
@@ -15322,7 +14021,6 @@ mod tests {
         assert_eq!(renderer.ring_buffer.size, min_resident);
         assert_eq!(reclaimed, before.saturating_sub(min_resident));
 
-        // 已处于保底水位后再次调用 trim_staging 应为幂等零回收。
         assert_eq!(renderer.trim_staging(), 0);
 
         renderer.destroy();

@@ -1,28 +1,3 @@
-//! Managed multi-anchor Fluent 2 notice host (`ViewBuilder::notice_host`).
-//!
-//! Coordinates all floating notice channels (`Transient` and `SystemStack`) across
-//! the six supported [`NoticeAnchor`] viewport slots (`TopCenter`, `BottomCenter`,
-//! `TopLeft`, `TopRight`, `BottomLeft`, `BottomRight`):
-//!
-//! - Mounts each occupied `(channel, anchor)` stack inside an `OverlayKind::Toast`
-//!   portal layer (`blocks_tooltips() == false`, `blocks_sibling_wheel() == false`,
-//!   non-focus-stealing, does not consume default `Esc`).
-//! - Registers per-frame [`ExclusionZone`] bounds for every active notice stack and
-//!   Top System Stack into the viewport [`crate::avoidance_session::AvoidanceSession`]
-//!   so orthogonal HUDs (`TaskHud`, `ScaleOsd`, `DragFeedbackHud`, `TeachingTip`)
-//!   avoid overlapping notices automatically.
-//! - Automatically bridges `hovered || NoticeCopyState::has_selection() || !window_focused`
-//!   into [`NoticeManager`] every frame so TTL countdowns freeze during inspection or
-//!   unfocused states without manual wiring.
-//! - Renders both `Active` and `Dismissing` entries so exit fade/slide animations stay
-//!   alive until completion (`reduced_motion = true` snaps dismissals in `0ms`).
-//! - Mounts a calm Fluent 2 `"N more"` overflow summary bar (`SurfaceChrome::overlay`,
-//!   `8.0dp` radius, zero `BadgeDesc`, zero `999.0` pill radius) whenever
-//!   `hidden_count > 0`, opening a [`StandardModal::drawer_right`] Notification History
-//!   drawer backed by [`unbound_widgets::notice::NotificationHistoryStore`].
-//! - Bridges optional `suppression_key` ("Don't show again") controls directly into
-//!   [`PromptDecisionRegistry`] / [`PromptDecisionStore`].
-
 use core::time::Duration;
 
 use accesskit::Role;
@@ -68,46 +43,30 @@ mod app_strings {
     include!(concat!(env!("OUT_DIR"), "/i18n_generated.rs"));
 }
 
-/// Default width of the right-docked Notification History drawer in logical pixels.
 pub const NOTICE_HOST_DEFAULT_DRAWER_WIDTH: f32 = 380.0;
 
-/// Default action identifier recorded in [`PromptDecisionStore`] when a user suppresses a notice.
 pub const NOTICE_HOST_SUPPRESSION_ACTION_ID: &str = "suppress";
 
-/// Height of the optional per-notice "Don't show again" footer row in logical pixels.
 const NOTICE_SUPPRESS_ROW_HEIGHT: f32 = 24.0;
-/// Gap between a notice card and its optional suppression footer row in logical pixels.
 const NOTICE_SUPPRESS_ROW_GAP: f32 = 4.0;
-/// Exit slide distance in logical pixels when `reduced_motion == false`.
 const NOTICE_EXIT_SLIDE_DISTANCE: f32 = 16.0;
-/// Shadow elevation for the overflow summary bar.
 const NOTICE_SUMMARY_SHADOW: f32 = 14.0;
-/// Width of the left filter rail inside the Notification History drawer in logical pixels.
 const NOTICE_HISTORY_FILTER_RAIL_WIDTH: f32 = 104.0;
-/// Font size for the non-shrinking `×N` merge count badge in logical pixels.
 const NOTICE_MERGE_BADGE_FONT_SIZE: f32 = 11.5;
-/// Height of the non-shrinking `×N` merge count badge in logical pixels.
 const NOTICE_MERGE_BADGE_HEIGHT: f32 = 20.0;
 
-/// Filter preset selectable in the left filter column of the Notification History drawer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum NoticeHistoryFilterPreset {
-    /// Show all archived notifications.
     #[default]
     All,
-    /// Show only error-severity archived notifications.
     Error,
-    /// Show only warning-severity archived notifications.
     Warning,
-    /// Show only unread archived notifications.
     Unread,
 }
 
 impl NoticeHistoryFilterPreset {
-    /// Ordered list of filter presets rendered in the drawer's left filter column.
     pub const ALL: [Self; 4] = [Self::All, Self::Error, Self::Warning, Self::Unread];
 
-    /// Converts this preset into a [`NotificationHistoryFilter`] query predicate.
     #[must_use]
     pub fn to_history_filter(self) -> NotificationHistoryFilter {
         match self {
@@ -127,7 +86,6 @@ impl NoticeHistoryFilterPreset {
         }
     }
 
-    /// Counts how many entries in `store` currently match this filter preset.
     #[must_use]
     pub fn count_in(self, store: &NotificationHistoryStore) -> usize {
         match self {
@@ -141,7 +99,6 @@ impl NoticeHistoryFilterPreset {
     }
 }
 
-/// The six viewport anchors supported by [`ViewBuilder::notice_host`].
 pub const SUPPORTED_NOTICE_ANCHORS: [NoticeAnchor; 6] = [
     RectAnchor::TopCenter,
     RectAnchor::BottomCenter,
@@ -151,7 +108,6 @@ pub const SUPPORTED_NOTICE_ANCHORS: [NoticeAnchor; 6] = [
     RectAnchor::BottomRight,
 ];
 
-/// Returns the deterministic overlay node key for a `(channel, anchor)` notice slot.
 #[must_use]
 pub const fn notice_host_slot_key(
     host_key: u64,
@@ -181,13 +137,11 @@ pub const fn notice_host_slot_key(
     )
 }
 
-/// Returns the deterministic widget node key for a rendered [`NoticeEntry`].
 #[must_use]
 pub const fn notice_host_item_key(host_key: u64, notice_id: u64) -> u64 {
     mix_key(host_key, 0x4E49_544D_0000_0000 ^ notice_id)
 }
 
-/// Returns the deterministic node key for the clickable `"N more"` overflow summary bar.
 #[must_use]
 pub const fn notice_host_summary_key(
     host_key: u64,
@@ -200,49 +154,41 @@ pub const fn notice_host_summary_key(
     )
 }
 
-/// Returns the deterministic node key for a notice's `"Don't show again"` suppression control.
 #[must_use]
 pub const fn notice_host_suppress_key(host_key: u64, notice_id: u64) -> u64 {
     mix_key(host_key, 0x4E53_5550_0000_0000 ^ notice_id)
 }
 
-/// Returns the deterministic node key for a notice's custom content slot wrapper.
 #[must_use]
 pub const fn notice_host_custom_slot_key(host_key: u64, notice_id: u64) -> u64 {
     mix_key(host_key, 0x4E43_534C_0000_0000 ^ notice_id)
 }
 
-/// Returns the deterministic scrim key for the right-docked Notification History drawer.
 #[must_use]
 pub const fn notice_host_drawer_scrim_key(host_key: u64) -> u64 {
     mix_key(host_key, 0x4E48_4452_5343_0001)
 }
 
-/// Returns the deterministic card key for the right-docked Notification History drawer.
 #[must_use]
 pub const fn notice_host_drawer_key(host_key: u64) -> u64 {
     mix_key(host_key, 0x4E48_4452_4344_0002)
 }
 
-/// Returns the deterministic node key for the `"Mark all read"` button inside the history drawer.
 #[must_use]
 pub const fn notice_host_history_mark_all_key(host_key: u64) -> u64 {
     mix_key(host_key, 0x4E48_4D41_524B_0003)
 }
 
-/// Returns the deterministic node key for the `"Clear all"` button inside the history drawer.
 #[must_use]
 pub const fn notice_host_history_clear_key(host_key: u64) -> u64 {
     mix_key(host_key, 0x4E48_434C_4541_0004)
 }
 
-/// 返回通知历史抽屉头部 `FluentIcon::Close` 图标关闭按钮的确定性节点键。
 #[must_use]
 pub const fn notice_host_history_close_key(host_key: u64) -> u64 {
     mix_key(host_key, 0x4E48_434C_4F53_0005)
 }
 
-/// Returns the deterministic node key for a filter button in the history drawer's left rail.
 #[must_use]
 pub const fn notice_host_history_filter_key(
     host_key: u64,
@@ -257,25 +203,21 @@ pub const fn notice_host_history_filter_key(
     mix_key(host_key, 0x4E48_464C_5452_0000 ^ tag)
 }
 
-/// Returns the deterministic container key for an archived entry inside the history drawer.
 #[must_use]
 pub const fn notice_host_history_item_key(host_key: u64, history_id: u64) -> u64 {
     mix_key(host_key, 0x4E48_4954_0000_0000 ^ history_id)
 }
 
-/// Returns the deterministic node key for the non-shrinking `×N` merge badge on a history entry.
 #[must_use]
 pub const fn notice_host_history_item_badge_key(host_key: u64, history_id: u64) -> u64 {
     mix_key(host_key, 0x4E48_4244_4700_0000 ^ history_id)
 }
 
-/// Returns the deterministic `"Mark read"` button key for an archived history entry.
 #[must_use]
 pub const fn notice_host_history_item_read_key(host_key: u64, history_id: u64) -> u64 {
     mix_key(host_key, 0x4E48_5244_0000_0000 ^ history_id)
 }
 
-/// Returns the deterministic action button key for an archived history entry.
 #[must_use]
 pub const fn notice_host_history_item_action_key(
     host_key: u64,
@@ -288,59 +230,41 @@ pub const fn notice_host_history_item_action_key(
     )
 }
 
-/// Returns the deterministic confirm-clear button key inside the history drawer.
 #[must_use]
 pub const fn notice_host_history_clear_confirm_key(host_key: u64) -> u64 {
     mix_key(host_key, 0x4E48_4343_4F4E_0006)
 }
 
-/// Returns the deterministic cancel-clear button key inside the history drawer.
 #[must_use]
 pub const fn notice_host_history_clear_cancel_key(host_key: u64) -> u64 {
     mix_key(host_key, 0x4E48_4343_414E_0007)
 }
 
-/// Returns the deterministic `"Undo clear"` button key inside the history drawer.
 #[must_use]
 pub const fn notice_host_history_clear_undo_key(host_key: u64) -> u64 {
     mix_key(host_key, 0x4E48_554E_444F_0008)
 }
 
-/// Returns the deterministic `"Remove"` button key for an archived history entry.
 #[must_use]
 pub const fn notice_host_history_item_remove_key(host_key: u64, history_id: u64) -> u64 {
     mix_key(host_key, 0x4E48_524D_0000_0000 ^ history_id)
 }
 
-/// Internal runtime state key stored in `ViewBuilder::widget_state`.
 #[must_use]
 const fn notice_host_runtime_key(host_key: u64) -> u64 {
     mix_key(host_key, 0x4E48_5254_5354_0009)
 }
 
-/// Declarative configuration for [`ViewBuilder::notice_host`] and [`ViewBuilder::notice_host_with`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct NoticeHostConfig {
-    /// Vertical gap between stacked notice cards in logical pixels (default `8.0`).
     pub gap: f32,
-    /// Viewport edge margin in logical pixels (default `16.0`).
     pub margin: f32,
-    /// Whether active notice stacks and Top System Stacks register [`ExclusionZone`]s
-    /// into [`crate::avoidance_session::AvoidanceSession`] every frame (default `true`).
     pub register_avoidance: bool,
-    /// Optional additional clearance around registered avoidance exclusion zones.
     pub avoidance_gap: Option<f32>,
-    /// Width of the right-docked Notification History drawer (default `380.0`).
     pub drawer_width: f32,
-    /// Heading displayed at the top of the Notification History drawer.
     pub drawer_title: String,
-    /// Label displayed on the optional `"Don't show again"` suppression button.
     pub suppress_label: String,
-    /// Optional external override for whether the Notification History drawer is open.
-    /// When `None`, the host manages drawer open/close state automatically across frames.
     pub history_drawer_open: Option<bool>,
-    /// Exit animation duration used to interpolate opacity and slide displacement while
-    /// entries are in [`NoticeLifecycle::Dismissing`].
     pub exit_duration: Duration,
 }
 
@@ -351,8 +275,6 @@ impl Default for NoticeHostConfig {
 }
 
 impl NoticeHostConfig {
-    /// Creates a default [`NoticeHostConfig`] with Fluent 2 spacing, automatic avoidance
-    /// registration, and a 380dp right-docked history drawer.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -368,63 +290,54 @@ impl NoticeHostConfig {
         }
     }
 
-    /// Sets the vertical spacing between stacked notices.
     #[must_use]
     pub const fn with_gap(mut self, gap: f32) -> Self {
         self.gap = gap;
         self
     }
 
-    /// Sets the viewport edge margin.
     #[must_use]
     pub const fn with_margin(mut self, margin: f32) -> Self {
         self.margin = margin;
         self
     }
 
-    /// Enables or disables per-frame [`ExclusionZone`] registration into `AvoidanceSession`.
     #[must_use]
     pub const fn with_avoidance(mut self, enabled: bool) -> Self {
         self.register_avoidance = enabled;
         self
     }
 
-    /// Sets an explicit clearance gap on registered [`ExclusionZone`]s.
     #[must_use]
     pub const fn with_avoidance_gap(mut self, gap: f32) -> Self {
         self.avoidance_gap = Some(gap);
         self
     }
 
-    /// Sets the width of the right-docked Notification History drawer.
     #[must_use]
     pub const fn with_drawer_width(mut self, width: f32) -> Self {
         self.drawer_width = width;
         self
     }
 
-    /// Sets the title shown in the Notification History drawer header.
     #[must_use]
     pub fn with_drawer_title(mut self, title: impl Into<String>) -> Self {
         self.drawer_title = title.into();
         self
     }
 
-    /// Sets the label shown on the per-notice suppression control.
     #[must_use]
     pub fn with_suppress_label(mut self, label: impl Into<String>) -> Self {
         self.suppress_label = label.into();
         self
     }
 
-    /// Externally overrides whether the Notification History drawer is open.
     #[must_use]
     pub const fn with_history_drawer_open(mut self, open: bool) -> Self {
         self.history_drawer_open = Some(open);
         self
     }
 
-    /// Sets the exit animation duration used to interpolate dismissing entries.
     #[must_use]
     pub const fn with_exit_duration(mut self, duration: Duration) -> Self {
         self.exit_duration = duration;
@@ -432,166 +345,105 @@ impl NoticeHostConfig {
     }
 }
 
-/// Snapshot of the automatic TTL pause inputs bridged into [`NoticeManager`] on a frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NoticePauseSnapshot {
-    /// Whether the pointer is currently hovering over any active notice surface or control.
     pub hovered: bool,
-    /// Whether any rendered notice currently holds an active text selection.
     pub selection_active: bool,
-    /// Whether the host window currently has focus.
     pub window_focused: bool,
 }
 
 impl NoticePauseSnapshot {
-    /// Returns `true` when notice TTL countdowns are paused (`hovered || selection_active || !window_focused`).
     #[must_use]
     pub const fn is_paused(&self) -> bool {
         self.hovered || self.selection_active || !self.window_focused
     }
 }
 
-/// Diagnostic report for a single mounted `(channel, anchor)` overlay slot.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NoticeHostSlotReport {
-    /// Channel rendered in this slot (`Transient` or `SystemStack`).
     pub channel: NoticeChannel,
-    /// Viewport anchor of this slot.
     pub anchor: NoticeAnchor,
-    /// Deterministic overlay key registered in [`crate::OverlayManager`].
     pub overlay_key: u64,
-    /// Scene node ID of the mounted overlay layer.
     pub overlay_node: NodeId,
-    /// Viewport-space union bounding box registered as an `ExclusionZone`.
     pub bounds: Rect,
-    /// Deterministic widget keys of all rendered entries (both `Active` and `Dismissing`).
     pub item_keys: Vec<u64>,
-    /// Deterministic widget key of the `"N more"` overflow summary bar, if mounted.
     pub summary_key: Option<u64>,
-    /// Number of overflow notices hidden behind the slot's visibility cap.
     pub hidden_count: usize,
 }
 
-/// Events emitted by [`ViewBuilder::notice_host`] during a frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoticeHostEvent {
-    /// An action button on a floating notice was invoked.
     ActionInvoked {
-        /// Identifier of the notice entry.
         notice_id: u64,
-        /// Identifier of the invoked [`unbound_widgets::notice::NoticeAction`].
         action_id: String,
     },
-    /// A floating notice was dismissed by the user.
     Dismissed {
-        /// Identifier of the dismissed notice entry.
         notice_id: u64,
     },
-    /// The user clicked the Details utility button on a floating notice.
     DetailsRequested {
-        /// Identifier of the notice entry.
         notice_id: u64,
     },
-    /// The user clicked `"Don't show again"` on a suppressible notice.
     Suppressed {
-        /// Identifier of the notice entry.
         notice_id: u64,
-        /// Suppression key recorded into [`PromptDecisionStore`].
         suppression_key: String,
     },
-    /// The Notification History drawer opened or closed.
     HistoryDrawerChanged {
-        /// New open state of the drawer.
         open: bool,
     },
-    /// The active filter preset in the Notification History drawer changed.
     HistoryFilterChanged {
-        /// Newly selected filter preset.
         filter: NoticeHistoryFilterPreset,
     },
-    /// A single archived history entry was marked as read.
     HistoryMarkedRead {
-        /// Identifier of the archived entry.
         notice_id: u64,
     },
-    /// All archived history entries matching the active filter were marked as read.
     HistoryMarkedAllRead,
-    /// All archived history entries matching the active filter were cleared.
     HistoryCleared,
-    /// A cleared history snapshot was restored via Undo.
     HistoryClearUndone {
-        /// Number of archived entries restored.
         restored_count: usize,
     },
-    /// A single archived history entry was removed.
     HistoryItemRemoved {
-        /// Identifier of the removed entry.
         notice_id: u64,
     },
-    /// An action button on an archived history entry was invoked.
     HistoryActionInvoked {
-        /// Identifier of the archived entry.
         notice_id: u64,
-        /// Identifier of the invoked action.
         action_id: String,
     },
 }
 
-/// Output returned by [`ViewBuilder::notice_host`] and [`ViewBuilder::notice_host_with`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NoticeHostOutput {
-    /// Mounted overlay slots rendered on this frame.
     pub slots: Vec<NoticeHostSlotReport>,
-    /// Interaction events drained and processed on this frame.
     pub events: Vec<NoticeHostEvent>,
-    /// Pause state snapshot bridged into [`NoticeManager`].
     pub pause: NoticePauseSnapshot,
-    /// Whether the right-docked Notification History drawer is currently open.
     pub history_drawer_open: bool,
-    /// Active filter preset in the Notification History drawer.
     pub history_filter: NoticeHistoryFilterPreset,
-    /// Scene node ID of the Notification History drawer when open.
     pub history_drawer_node: Option<NodeId>,
-    /// Non-fatal errors returned by [`PromptDecisionStore::remember`] (e.g., `NeverSuppress`).
     pub suppression_errors: Vec<(String, PromptDecisionError)>,
 }
 
-/// Callback invoked with a notice id and action or suppression key.
 pub type NoticeIdStrCallback<'a> = &'a mut dyn FnMut(u64, &str);
 
-/// Custom renderer for declarative [`NoticeCustomSlot`] regions inside notice cards.
 pub type NoticeCustomSlotRenderer<'a> =
     &'a mut dyn FnMut(&mut ViewBuilder<'_>, &NoticeEntry, &NoticeCustomSlot, Rect);
 
-/// Optional callbacks and external bridges for [`ViewBuilder::notice_host_with`].
 #[derive(Default)]
 pub struct NoticeHostCallbacks<'a> {
-    /// Optional [`PromptDecisionRegistry`] used to validate `suppression_key` scopes.
     pub prompt_registry: Option<&'a PromptDecisionRegistry>,
-    /// Optional [`PromptDecisionStore`] that receives `"Don't show again"` suppressions.
     pub prompt_store: Option<&'a mut PromptDecisionStore>,
-    /// Callback invoked when a notice action (floating or history) is triggered.
     pub on_action: Option<NoticeIdStrCallback<'a>>,
-    /// Callback invoked when a notice is dismissed by the user.
     pub on_dismiss: Option<&'a mut dyn FnMut(u64)>,
-    /// Callback invoked when a notice's Details button is clicked.
     pub on_details: Option<&'a mut dyn FnMut(u64)>,
-    /// Callback invoked when a notice is suppressed via `"Don't show again"`.
     pub on_suppress: Option<NoticeIdStrCallback<'a>>,
-    /// Callback invoked when the Notification History drawer opens or closes.
     pub on_history_drawer: Option<&'a mut dyn FnMut(bool)>,
-    /// Custom renderer for declarative [`NoticeCustomSlot`] regions inside notice cards.
     pub custom_slot: Option<NoticeCustomSlotRenderer<'a>>,
 }
 
 impl<'a> NoticeHostCallbacks<'a> {
-    /// Creates an empty callback bundle.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Connects a [`PromptDecisionRegistry`] and [`PromptDecisionStore`] for suppression persistence.
     #[must_use]
     pub fn with_prompt_decisions(
         mut self,
@@ -603,49 +455,42 @@ impl<'a> NoticeHostCallbacks<'a> {
         self
     }
 
-    /// Connects a [`PromptDecisionStore`] without an explicit registry (defaults to `Persistent` scope).
     #[must_use]
     pub fn with_prompt_store(mut self, store: &'a mut PromptDecisionStore) -> Self {
         self.prompt_store = Some(store);
         self
     }
 
-    /// Registers an action callback.
     #[must_use]
     pub fn with_on_action(mut self, cb: &'a mut dyn FnMut(u64, &str)) -> Self {
         self.on_action = Some(cb);
         self
     }
 
-    /// Registers a dismiss callback.
     #[must_use]
     pub fn with_on_dismiss(mut self, cb: &'a mut dyn FnMut(u64)) -> Self {
         self.on_dismiss = Some(cb);
         self
     }
 
-    /// Registers a details callback.
     #[must_use]
     pub fn with_on_details(mut self, cb: &'a mut dyn FnMut(u64)) -> Self {
         self.on_details = Some(cb);
         self
     }
 
-    /// Registers a suppression callback.
     #[must_use]
     pub fn with_on_suppress(mut self, cb: &'a mut dyn FnMut(u64, &str)) -> Self {
         self.on_suppress = Some(cb);
         self
     }
 
-    /// Registers a history drawer open/close callback.
     #[must_use]
     pub fn with_on_history_drawer(mut self, cb: &'a mut dyn FnMut(bool)) -> Self {
         self.on_history_drawer = Some(cb);
         self
     }
 
-    /// Registers a custom content slot renderer.
     #[must_use]
     pub fn with_custom_slot(
         mut self,
@@ -656,7 +501,6 @@ impl<'a> NoticeHostCallbacks<'a> {
     }
 }
 
-/// Internal per-host runtime state persisted across frames inside `WidgetStateStore`.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct NoticeHostRuntimeState {
     history_drawer_open: bool,
@@ -666,14 +510,11 @@ struct NoticeHostRuntimeState {
     clear_undo_snapshot: Option<Vec<NotificationHistoryEntry>>,
 }
 
-/// Internal click-flag state shared by host-managed interactive pills/buttons.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct NoticeHostClickState {
     clicked: bool,
 }
 
-/// Host wrapper around [`NoticeEntry`] that preserves [`NoticeWidgetState`] while applying
-/// exit fade/slide interpolation for [`NoticeLifecycle::Dismissing`] entries.
 #[derive(Clone, Debug)]
 pub(crate) struct ManagedNoticeCardWidget {
     entry: NoticeEntry,
@@ -882,10 +723,6 @@ impl UiWidget for ManagedNoticeCardWidget {
     }
 }
 
-/// Calm Fluent 2 clickable `"N more"` overflow summary bar rendered via `SurfaceChrome::overlay`.
-///
-/// Uses `8.0dp` (`NOTICE_RADIUS`) corner radius and `1px Token::CARD_BORDER`, with zero `BadgeDesc`
-/// and zero `999.0` pill radius.
 #[derive(Clone, Debug)]
 struct NoticeOverflowBarWidget {
     label: String,
@@ -997,7 +834,6 @@ impl UiWidget for NoticeOverflowBarWidget {
     }
 }
 
-/// 紧凑 Fluent 2 悬浮宿主操作按钮（用于 `"Don't show again"` 抑制行）。
 #[derive(Clone, Debug)]
 struct NoticeHostActionButtonWidget {
     label: String,
@@ -1144,10 +980,6 @@ impl UiWidget for NoticeHostActionButtonWidget {
     }
 }
 
-/// Independent non-shrinking `×N` merge-count badge rendered beside a history item's title.
-///
-/// Uses `NOTICE_CONTROL_RADIUS` (`4.0dp`, zero `999.0` pill radius) and `Token::SURFACE_SUNKEN`
-/// so long multilingual titles truncate inside the flexible title slot without clipping the count.
 #[derive(Clone, Debug)]
 struct NoticeMergeCountBadgeWidget {
     label: String,
@@ -1226,8 +1058,6 @@ impl UiWidget for NoticeMergeCountBadgeWidget {
     }
 }
 
-/// Fluent 2 drawer button delegating rendering to [`ButtonDesc`] while recording clicks
-/// in [`NoticeHostClickState`] so `NoticeHost` can handle history actions internally.
 #[derive(Clone, Debug)]
 struct NoticeHostDrawerButtonWidget {
     label: String,
@@ -1251,10 +1081,6 @@ impl NoticeHostDrawerButtonWidget {
     }
 }
 
-/// 通知历史抽屉头部标准 `28px` 透明底 `FluentIcon::Close` 图标关闭按钮。
-///
-/// 视觉渲染与无障碍标签委托给 [`IconButtonDesc`]，点击状态记录于 [`NoticeHostClickState`]
-/// 供 `NoticeHost` 内部收口关闭历史抽屉。
 #[derive(Clone, Debug)]
 struct NoticeHostDrawerCloseButtonWidget {
     label: &'static str,
@@ -1269,7 +1095,6 @@ impl NoticeHostDrawerCloseButtonWidget {
         let mut desc = IconButtonDesc::new(FluentIcon::Close, self.label)
             .size(28.0)
             .radius(NOTICE_CONTROL_RADIUS);
-        // 关闭按钮采用透明幽灵底，避免在抽屉头部留下实底补丁。
         desc.background = Token::NONE;
         desc
     }
@@ -1373,7 +1198,6 @@ impl UiWidget for NoticeHostDrawerButtonWidget {
     }
 }
 
-/// 判定当前 ADR-0123 `MotionPolicy` 下通知退场是否应直接 `0ms` 瞬切。
 #[must_use]
 const fn notice_exit_snaps(motion_policy: MotionPolicy) -> bool {
     !motion_policy.enabled
@@ -1381,7 +1205,6 @@ const fn notice_exit_snaps(motion_policy: MotionPolicy) -> bool {
             && motion_policy.should_snap_for(MotionCategory::SurfaceFade, false))
 }
 
-/// 计算通知条目的退场透明度与垂直滑移偏移量（消费条目实际起始退场时长与 ADR-0123 五分类动效策略）。
 #[must_use]
 fn compute_exit_motion(
     entry: &NoticeEntry,
@@ -1412,7 +1235,6 @@ fn compute_exit_motion(
     (opacity, offset_y)
 }
 
-/// Returns whether `anchor` is one of the 6 supported viewport notice anchors.
 #[must_use]
 const fn is_supported_anchor(anchor: NoticeAnchor) -> bool {
     matches!(
@@ -1426,7 +1248,6 @@ const fn is_supported_anchor(anchor: NoticeAnchor) -> bool {
     )
 }
 
-/// Deterministic ordering key for `(channel, anchor)` slots (`SystemStack` before `Transient`).
 #[must_use]
 const fn slot_sort_rank(slot: (NoticeChannel, NoticeAnchor)) -> (u8, u8) {
     let channel_rank = match slot.0 {
@@ -1449,7 +1270,6 @@ const fn slot_sort_rank(slot: (NoticeChannel, NoticeAnchor)) -> (u8, u8) {
     (channel_rank, anchor_rank)
 }
 
-/// Returns the anchor index in `0..6` for tracking per-anchor stacked channel offsets.
 #[must_use]
 const fn anchor_slot_index(anchor: NoticeAnchor) -> Option<usize> {
     match anchor {
@@ -1463,7 +1283,6 @@ const fn anchor_slot_index(anchor: NoticeAnchor) -> Option<usize> {
     }
 }
 
-/// Computes the union bounding box of a non-empty slice of rectangles.
 #[must_use]
 fn union_rects(rects: &[Rect]) -> Option<Rect> {
     let first = *rects.first()?;
@@ -1485,7 +1304,6 @@ fn union_rects(rects: &[Rect]) -> Option<Rect> {
     ))
 }
 
-/// Helper to build a [`TextStyle`] with explicit size and weight.
 #[must_use]
 fn notice_text_style(size: f32, weight: u16) -> TextStyle {
     let mut style = TextStyle::sized(size);
@@ -1494,7 +1312,6 @@ fn notice_text_style(size: f32, weight: u16) -> TextStyle {
 }
 
 impl ViewBuilder<'_> {
-    /// Opens the right-docked Notification History drawer for the specified `host_key`.
     pub fn open_notice_history_drawer(&mut self, host_key: u64) {
         let rt_key = self.scoped_key(notice_host_runtime_key(host_key));
         let mut store = self.widget_state.borrow_mut();
@@ -1506,7 +1323,6 @@ impl ViewBuilder<'_> {
         store.insert_state(rt_key, state);
     }
 
-    /// Closes the right-docked Notification History drawer for the specified `host_key`.
     pub fn close_notice_history_drawer(&mut self, host_key: u64) {
         let rt_key = self.scoped_key(notice_host_runtime_key(host_key));
         let mut store = self.widget_state.borrow_mut();
@@ -1519,7 +1335,6 @@ impl ViewBuilder<'_> {
         store.insert_state(rt_key, state);
     }
 
-    /// Returns whether the Notification History drawer for `host_key` is currently open.
     #[must_use]
     pub fn is_notice_history_drawer_open(&self, host_key: u64) -> bool {
         let rt_key = self.scoped_key(notice_host_runtime_key(host_key));
@@ -1529,8 +1344,6 @@ impl ViewBuilder<'_> {
             .is_some_and(|s| s.history_drawer_open)
     }
 
-    /// Declarative managed notice host rendering all active and dismissing floating notices
-    /// across the six supported [`NoticeAnchor`] viewport slots.
     #[track_caller]
     pub fn notice_host(
         &mut self,
@@ -1541,8 +1354,6 @@ impl ViewBuilder<'_> {
         self.notice_host_with(key, manager, config, NoticeHostCallbacks::default())
     }
 
-    /// Declarative managed notice host with optional callbacks, [`PromptDecisionStore`]
-    /// suppression bridge, and custom content slot renderer.
     #[track_caller]
     pub fn notice_host_with(
         &mut self,
@@ -1582,7 +1393,6 @@ impl ViewBuilder<'_> {
             }
         }
 
-        // 1. Drain pending per-notice widget interactions (dismiss, actions, details, suppress).
         let entry_snapshots: Vec<_> = manager
             .entries()
             .iter()
@@ -1674,7 +1484,6 @@ impl ViewBuilder<'_> {
             }
         }
 
-        // 2. Drain overflow summary bar clicks to open the right-docked history drawer.
         let occupied_for_clicks = manager.occupied_slots();
         for &(channel, anchor) in &occupied_for_clicks {
             if !matches!(
@@ -1697,7 +1506,6 @@ impl ViewBuilder<'_> {
             }
         }
 
-        // 3. Drain history drawer interactions from the previous frame.
         if rt_state.prev_drawer_mounted {
             for preset in NoticeHistoryFilterPreset::ALL {
                 let filter_scoped = self.scoped_key(notice_host_history_filter_key(key, preset));
@@ -1844,7 +1652,6 @@ impl ViewBuilder<'_> {
             }
         }
 
-        // 4. Collect occupied floating slots in deterministic order.
         let mut slots: Vec<(NoticeChannel, NoticeAnchor)> = manager
             .occupied_slots()
             .into_iter()
@@ -1857,7 +1664,6 @@ impl ViewBuilder<'_> {
             .collect();
         slots.sort_by_key(|&slot| slot_sort_rank(slot));
 
-        // 5. Auto-bridge hovered || NoticeCopyState::has_selection() || !window_focused.
         let mut any_hovered = false;
         let mut any_selection = false;
         let mut any_animating = false;
@@ -1916,8 +1722,6 @@ impl ViewBuilder<'_> {
             self.request_animation_demand(AnimationDemand::Continuous);
         }
 
-        // 6. Render each occupied `(channel, anchor)` slot as an `OverlayKind::Toast` layer
-        //    and register its bounds into `AvoidanceSession`.
         let viewport = self.viewport_rect();
         let mut anchor_extra_offset = [0.0_f32; 6];
 
@@ -2147,7 +1951,6 @@ impl ViewBuilder<'_> {
             });
         }
 
-        // 7. Render right-docked Notification History drawer when open.
         if rt_state.history_drawer_open {
             let drawer_key = notice_host_drawer_key(key);
             let modal_cfg = StandardModal::drawer_right(
@@ -2490,7 +2293,6 @@ impl ViewBuilder<'_> {
         output
     }
 
-    /// Consumes a one-shot click flag stored in `NoticeHostClickState` for `scoped_key`.
     fn take_notice_host_click(&self, scoped_key: u64) -> bool {
         let mut store = self.widget_state.borrow_mut();
         if let Some(state) = store.get_mut::<NoticeHostClickState>(scoped_key)
@@ -2528,20 +2330,17 @@ mod tests {
         entry.lifecycle = NoticeLifecycle::Dismissing;
         entry.exit_remaining = Duration::from_millis(180);
 
-        // 首帧 remaining == total_duration 时严格为 opacity=1.0, offset_y=0.0。
         let (first_op, first_dy) =
             compute_exit_motion(&entry, Duration::from_millis(180), MotionPolicy::normal());
         assert_eq!(first_op, 1.0);
         assert_eq!(first_dy, 0.0);
 
-        // 中途帧：正常动效下同时淡出并向下滑移。
         entry.exit_remaining = Duration::from_millis(90);
         let (op_anim, dy_anim) =
             compute_exit_motion(&entry, Duration::from_millis(180), MotionPolicy::normal());
         assert!((op_anim - 0.5).abs() < 1e-4);
         assert!((dy_anim - 8.0).abs() < 1e-4);
 
-        // reduced_motion 或总开关关闭 -> 瞬切 (0.0, 0.0)。
         let (op_reduced, dy_reduced) =
             compute_exit_motion(&entry, Duration::from_millis(180), MotionPolicy::reduced());
         assert_eq!(op_reduced, 0.0);
@@ -2555,7 +2354,6 @@ mod tests {
             (0.0, 0.0)
         );
 
-        // 仅禁 Movement -> 原地纯淡出（offset_y == 0.0, opacity == 0.5）。
         let no_move = MotionPolicy::normal().with_category(
             MotionCategory::Movement,
             unbound_anim::CategoryMotionPolicy::new(false, 1.0),
@@ -2566,7 +2364,6 @@ mod tests {
         assert!((op_no_move - 0.5).abs() < 1e-4);
         assert_eq!(dy_no_move, 0.0);
 
-        // 仅禁 SurfaceFade -> 保持不透明滑出（opacity == 1.0, offset_y == 8.0）。
         let no_fade = MotionPolicy::normal().with_category(
             MotionCategory::SurfaceFade,
             unbound_anim::CategoryMotionPolicy::new(false, 1.0),
@@ -2577,7 +2374,6 @@ mod tests {
         assert_eq!(op_no_fade, 1.0);
         assert!((dy_no_fade - 8.0).abs() < 1e-4);
 
-        // Movement 与 SurfaceFade 双分类均禁用 -> 0ms 瞬切。
         let both_off = MotionPolicy::normal()
             .with_category(
                 MotionCategory::Movement,
@@ -2692,7 +2488,6 @@ mod tests {
         let mut state = NoticeWidgetState::new();
         assert!(state.copy_state.select_all(&full_text));
 
-        // Active hosted card (offset_y = 0, opacity = 1.0)
         let active_widget = ManagedNoticeCardWidget::new(
             entry.clone(),
             Duration::from_millis(180),
@@ -2729,7 +2524,6 @@ mod tests {
         );
         let active_y = active_highlights[0].local_pos[1];
 
-        // Dismissing hosted card (non-zero offset_y and faded opacity)
         let mut dismissing_entry = entry;
         dismissing_entry.lifecycle = NoticeLifecycle::Dismissing;
         dismissing_entry.exit_remaining = Duration::from_millis(90);

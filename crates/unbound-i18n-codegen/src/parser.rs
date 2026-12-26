@@ -1,17 +1,13 @@
-//! 词典 TOML 加载、分片合并与占位符/转义解析。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// 模板片段（区分转义后的字面量文本与 `{name}` 占位符）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum TemplatePart {
     Literal(String),
     Placeholder(String),
 }
 
-/// 已解析的单条模板文本。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ParsedTemplate {
     pub(crate) raw: String,
@@ -19,14 +15,12 @@ pub(crate) struct ParsedTemplate {
     pub(crate) placeholders: BTreeSet<String>,
 }
 
-/// 词典中的单个条目（普通文本或 CLDR 最小复数表）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CatalogEntry {
     Plain(ParsedTemplate),
     Plural(BTreeMap<String, ParsedTemplate>),
 }
 
-/// 单个语种加载结果。
 #[derive(Clone, Debug)]
 pub(crate) struct LoadedLocale {
     pub(crate) tag: String,
@@ -34,24 +28,15 @@ pub(crate) struct LoadedLocale {
     pub(crate) files: Vec<PathBuf>,
 }
 
-/// 语种标签最大字节长度。
 pub(crate) const MAX_LOCALE_TAG_LEN: usize = 64;
-/// 词条键名最大字节长度。
 pub(crate) const MAX_KEY_LEN: usize = 128;
-/// 占位符名称最大字节长度。
 pub(crate) const MAX_PLACEHOLDER_LEN: usize = 64;
-/// 结构体名称最大字节长度。
 pub(crate) const MAX_STRUCT_NAME_LEN: usize = 128;
-/// `crate_path` 最大字节长度。
 pub(crate) const MAX_CRATE_PATH_LEN: usize = 256;
-/// 单个词典 TOML 文件最大字节数（16 MiB，防止恶意超大文件触发 OOM）。
 const MAX_TOML_FILE_BYTES: u64 = 16 * 1024 * 1024;
-/// 嵌套 TOML 命名空间表最大允许深度（防止恶意深度嵌套）。
 const MAX_NESTED_TABLE_DEPTH: usize = 8;
-/// CLDR 复数表候选子键集合（用于在嵌套表模式下区分复数叶子表与普通命名空间表）。
 const CLDR_PLURAL_CANDIDATE_KEYS: [&str; 6] = ["zero", "one", "two", "few", "many", "other"];
 
-/// 规范化 BCP-47 语种标签为小写连字符形式，剥离 `.UTF-8`/`@euro` 并过滤 `C`/`POSIX`。
 pub(crate) fn normalize_tag(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -73,7 +58,6 @@ pub(crate) fn normalize_tag(raw: &str) -> String {
     out
 }
 
-/// 判断给定标识符是否为 Rust 严格/保留关键字。
 pub(crate) fn is_rust_keyword(ident: &str) -> bool {
     matches!(
         ident,
@@ -131,7 +115,6 @@ pub(crate) fn is_rust_keyword(ident: &str) -> bool {
     )
 }
 
-/// 校验普通 Rust 标识符是否合法（`[A-Za-z_][A-Za-z0-9_]*`、非纯下划线、非关键字）。
 pub(crate) fn is_valid_rust_ident(name: &str) -> bool {
     if name.is_empty() || name == "_" || is_rust_keyword(name) {
         return false;
@@ -146,7 +129,6 @@ pub(crate) fn is_valid_rust_ident(name: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// 校验配置中的目标结构体名称，防止代码注入。
 pub(crate) fn validate_struct_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err(String::from("[config_error] struct_name must not be empty"));
@@ -165,7 +147,6 @@ pub(crate) fn validate_struct_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 校验配置中的 `crate_path`（允许可选前导 `::` 与合法路径段），防止代码注入。
 pub(crate) fn validate_crate_path(path: &str) -> Result<(), String> {
     if path.is_empty() {
         return Err(String::from("[config_error] crate_path must not be empty"));
@@ -193,7 +174,6 @@ pub(crate) fn validate_crate_path(path: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 校验语种标签合法性，阻断路径穿越（`..`、`/`、`\`、控制字符）与非法标签。
 pub(crate) fn validate_locale_tag(tag: &str) -> Result<(), String> {
     if tag.is_empty() {
         return Err(String::from("[config_error] locale tag must not be empty"));
@@ -226,7 +206,6 @@ pub(crate) fn validate_locale_tag(tag: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 校验输出文件路径必须位于 `OUT_DIR` 内的相对路径，阻断路径穿越。
 pub(crate) fn validate_out_file(out_file: &Path) -> Result<(), String> {
     use std::path::Component;
 
@@ -270,7 +249,6 @@ pub(crate) fn validate_out_file(out_file: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// 校验占位符标识符是否符合 `[a-zA-Z_][a-zA-Z0-9_]*`、非关键字且非保留内部变量名。
 fn is_valid_placeholder_name(name: &str) -> bool {
     if name.len() > MAX_PLACEHOLDER_LEN || name == "__out" {
         return false;
@@ -278,7 +256,6 @@ fn is_valid_placeholder_name(name: &str) -> bool {
     is_valid_rust_ident(name)
 }
 
-/// 解析模板中的 `{{`/`}}` 字面量花括号转义与 `{name}` 占位符。
 pub(crate) fn parse_template(raw: &str) -> Result<ParsedTemplate, String> {
     let mut parts = Vec::new();
     let mut placeholders = BTreeSet::new();
@@ -289,7 +266,6 @@ pub(crate) fn parse_template(raw: &str) -> Result<ParsedTemplate, String> {
         match ch {
             '{' => {
                 if chars.peek() == Some(&'{') {
-                    // 字面量左花括号转义 `{{` -> `{`。
                     let _ = chars.next();
                     lit.push('{');
                 } else {
@@ -327,7 +303,6 @@ pub(crate) fn parse_template(raw: &str) -> Result<ParsedTemplate, String> {
             }
             '}' => {
                 if chars.peek() == Some(&'}') {
-                    // 字面量右花括号转义 `}}` -> `}`。
                     let _ = chars.next();
                     lit.push('}');
                 } else {
@@ -349,7 +324,6 @@ pub(crate) fn parse_template(raw: &str) -> Result<ParsedTemplate, String> {
     })
 }
 
-/// 将无占位符模板的片段拼接为已反转义的纯字面量文本。
 pub(crate) fn unescape_literal(template: &ParsedTemplate) -> String {
     let mut out = String::new();
     for part in &template.parts {
@@ -360,7 +334,6 @@ pub(crate) fn unescape_literal(template: &ParsedTemplate) -> String {
     out
 }
 
-/// 收集指定语种对应的词典文件路径（单文件 `<tag>.toml` 与可选分片目录 `<tag>/*.toml`）。
 fn discover_locale_files(locales_dir: &Path, tag: &str) -> Result<Vec<PathBuf>, String> {
     validate_locale_tag(tag)?;
     let mut files = Vec::new();
@@ -398,7 +371,6 @@ fn discover_locale_files(locales_dir: &Path, tag: &str) -> Result<Vec<PathBuf>, 
     Ok(files)
 }
 
-/// 判断一个嵌套 TOML 表是否为复数叶子表（非空、所有子键均属 CLDR 复数候选键且值均为字符串）。
 fn is_plural_leaf_table(table: &toml::Table) -> bool {
     !table.is_empty()
         && table.iter().all(|(k, v)| {
@@ -406,7 +378,6 @@ fn is_plural_leaf_table(table: &toml::Table) -> bool {
         })
 }
 
-/// 将单张复数叶子表解析并写入 `entries`。
 fn insert_plural_table(
     tag: &str,
     full_key: String,
@@ -438,14 +409,12 @@ fn insert_plural_table(
     entries.insert(full_key, CatalogEntry::Plural(forms));
 }
 
-/// 递归收集 TOML 词条时的不可变上下文。
 struct CollectCtx<'a> {
     tag: &'a str,
     file: &'a Path,
     allow_nested_tables: bool,
 }
 
-/// 递归加载 TOML 表条目（当 `allow_nested_tables` 为 `true` 时支持点分展平嵌套命名空间表）。
 fn collect_table_entries(
     ctx: &CollectCtx<'_>,
     prefix: &str,
@@ -522,7 +491,6 @@ fn collect_table_entries(
     }
 }
 
-/// 加载单个语种的全部词典文件，并在解析阶段拦截重复键与占位符语法错误。
 pub(crate) fn load_locale(
     locales_dir: &Path,
     tag: &str,
@@ -580,7 +548,6 @@ pub(crate) fn load_locale(
             }
         };
 
-        // `toml` 0.8 严格拒绝同一文件内的重复键。
         let table: toml::Table = match toml::from_str(&content) {
             Ok(t) => t,
             Err(err) => {

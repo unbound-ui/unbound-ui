@@ -1,15 +1,3 @@
-//! 单滚动宿主虚拟化泳道表格（`DagTable`）：领域无关的 DAG 拓扑列表视图与交互状态机。
-//!
-//! 核心架构约束：
-//! - **单滚动宿主零错位**：第 0 列独立冻结泳道列与其余数据列共享同一 [`FixedVirtualList`]（`f64` 高精度偏移）
-//!   与 [`ScrollState`]，并通过 [`DagTableDesc::scroll_persistence`] 显式声明 [`ScrollPersistence`]（遵循 ADR-0062）；
-//! - **冻结泳道列宽封顶与裁切**：自动推荐列宽封顶于 `min(viewport_width / 3.0, 240.0)`，支持拖拽表头调宽与列内裁剪；
-//! - **纯色底板与双密度**：支持 Balanced `32px` 与 Compact `28px`，数据区强制 [`SurfaceStyle::Solid`] 纯色底板；
-//! - **解析矢量描边与纵向合批**：仅使用 `quad_bezier_stroke` / `arc_stroke` / `polyline_stroke` / `dashed_line_stroke`
-//!   解析原语；可见窗口内连续同泳道直通竖线执行纵向游程合并；高对比度模式线宽自动增至 `2.5px` 并保持 [`DagNodeGlyph`] 几何双编码；
-//! - **Stable Shape 脏区友好**：每行悬停/选中/焦点态维持恒定 4 个行级背景/指示图元槽位（兼容 ADR-0107）；
-//! - **解耦交互与事件**：[`DagTableState`] 以稳定 [`DagNodeId`] 为主键，支持单选/扩展多选与 6 类解耦事件。
-
 use std::f32::consts::TAU;
 use std::ops::Range;
 
@@ -38,56 +26,39 @@ use crate::table::ColumnSpec;
 use crate::virtual_views::FixedVirtualList;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// Balanced 密度行高（逻辑像素）。
 pub const DAG_ROW_HEIGHT_BALANCED: f32 = 32.0;
-/// Compact 密度行高（逻辑像素）。
 pub const DAG_ROW_HEIGHT_COMPACT: f32 = 28.0;
-/// Balanced 密度相邻泳道水平间距（逻辑像素）。
 pub const DAG_LANE_PITCH_BALANCED: f32 = 14.0;
-/// Compact 密度相邻泳道水平间距（逻辑像素）。
 pub const DAG_LANE_PITCH_COMPACT: f32 = 12.0;
-/// 常规主题下的拓扑连线宽度（逻辑像素）。
 pub const DAG_STROKE_WIDTH_STANDARD: f32 = 2.0;
-/// 高对比度主题下的拓扑连线宽度（逻辑像素）。
 pub const DAG_STROKE_WIDTH_HIGH_CONTRAST: f32 = 2.5;
-/// 常规节点几何半径（逻辑像素）。
 pub const DAG_NODE_RADIUS_STANDARD: f32 = 3.5;
-/// 第 0 列冻结泳道列自动推荐宽度硬封顶（逻辑像素）。
 pub const DAG_LANE_COLUMN_AUTO_MAX_WIDTH: f32 = 240.0;
-/// 第 0 列冻结泳道列默认最小宽度（逻辑像素）。
 pub const DAG_LANE_COLUMN_MIN_WIDTH: f32 = 48.0;
-/// 第 0 列冻结泳道列左右基础内边距（逻辑像素）。
 pub const DAG_LANE_COLUMN_PADDING_X: f32 = 12.0;
-/// 每行 Stable Shape 恒定行级装饰图元数量（底板 + 状态叠层 + 左侧选中条 + 1px 底分隔线）。
 pub const DAG_ROW_CHROME_PRIMITIVE_COUNT: usize = 4;
 
 const DAG_LANE_RESIZE_HIT_MASK: u64 = 0xDA60_0000_0000_0001;
 const DAG_ROW_HIT_BASE_MASK: u64 = 0xDA61_0000_0000_0000;
 
-/// 生成第 0 列泳道列宽拖拽手柄的子命中节点标识。
 #[must_use]
 pub const fn dag_lane_resize_node(owner: u64) -> u64 {
     owner ^ DAG_LANE_RESIZE_HIT_MASK
 }
 
-/// 生成指定行索引的子命中节点标识。
 #[must_use]
 pub const fn dag_row_node(owner: u64, row_index: usize) -> u64 {
     owner ^ DAG_ROW_HIT_BASE_MASK ^ (row_index as u64)
 }
 
-/// 泳道表格视觉密度档位。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum DagTableDensity {
-    /// 默认均衡密度：行高 `32px`，泳道间距 `14px`。
     #[default]
     Balanced,
-    /// 紧凑密度：行高 `28px`，泳道间距 `12px`。
     Compact,
 }
 
 impl DagTableDensity {
-    /// 返回该密度档位对应的统一行高（逻辑像素）。
     #[must_use]
     pub const fn row_height(self) -> f32 {
         match self {
@@ -96,7 +67,6 @@ impl DagTableDensity {
         }
     }
 
-    /// 返回该密度档位对应的泳道水平中心间距（逻辑像素）。
     #[must_use]
     pub const fn lane_pitch(self) -> f32 {
         match self {
@@ -105,37 +75,28 @@ impl DagTableDensity {
         }
     }
 
-    /// 返回该密度档位对应的节点几何半径（逻辑像素）。
     #[must_use]
     pub const fn node_radius(self) -> f32 {
         DAG_NODE_RADIUS_STANDARD
     }
 }
 
-/// 选区交互模式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SelectionMode {
-    /// 单选模式：同时仅允许选中单行。
     Single,
-    /// 扩展多选模式：支持单击、主修饰键（`Ctrl`/`Cmd`）切换多选与 `Shift` 区间连选。
     #[default]
     Extended,
 }
 
-/// 行级文本视觉强调级别（领域无关）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum RowEmphasis {
-    /// 常规正文强调。
     #[default]
     Normal,
-    /// 加粗突出（如当前活动项或焦点锚点行）。
     Bold,
-    /// 弱化灰显（如虚拟占位项、次要项或历史归档项）。
     Muted,
 }
 
 impl RowEmphasis {
-    /// 返回该强调级别对应的文本颜色令牌。
     #[must_use]
     pub const fn text_token(self) -> Token {
         match self {
@@ -144,7 +105,6 @@ impl RowEmphasis {
         }
     }
 
-    /// 返回该强调级别对应的文本不透明度。
     #[must_use]
     pub const fn text_opacity(self) -> f32 {
         match self {
@@ -153,94 +113,64 @@ impl RowEmphasis {
         }
     }
 
-    /// 是否需要加粗字重。
     #[must_use]
     pub const fn is_bold(self) -> bool {
         matches!(self, Self::Bold)
     }
 }
 
-/// 点击或键盘导航时的修饰键状态。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct SelectionModifiers {
-    /// 主平台多选修饰键（Windows/Linux 为 `Ctrl`，macOS 为 `Cmd`）。
     pub primary: bool,
-    /// 区间连选修饰键（`Shift`）。
     pub shift: bool,
 }
 
 impl SelectionModifiers {
-    /// 无修饰键。
     pub const NONE: Self = Self {
         primary: false,
         shift: false,
     };
 
-    /// 仅按下主多选修饰键（`Ctrl`/`Cmd`）。
     pub const PRIMARY: Self = Self {
         primary: true,
         shift: false,
     };
 
-    /// 仅按下 `Shift` 区间连选修饰键。
     pub const SHIFT: Self = Self {
         primary: false,
         shift: true,
     };
 }
 
-/// [`DagTableState`] 向上层发出的 6 类解耦交互事件。
 #[derive(Clone, Debug, PartialEq)]
 pub enum DagTableEvent {
-    /// 单击某一行。
     RowClicked {
-        /// 视觉行索引。
         row_index: usize,
-        /// 跨帧稳定的逻辑节点标识。
         node_id: DagNodeId,
     },
-    /// 双击某一行。
     RowDoubleClicked {
-        /// 视觉行索引。
         row_index: usize,
-        /// 跨帧稳定的逻辑节点标识。
         node_id: DagNodeId,
     },
-    /// 选区集合或焦点行发生变化。
     SelectionChanged {
-        /// 当前全部已选中的节点标识（按列表行序稳定排列）。
         selected: Vec<DagNodeId>,
-        /// 当前焦点节点标识。
         focused: Option<DagNodeId>,
     },
-    /// 请求在指定坐标弹出某行的上下文菜单。
     RowContextMenuRequested {
-        /// 视觉行索引。
         row_index: usize,
-        /// 跨帧稳定的逻辑节点标识。
         node_id: DagNodeId,
-        /// 指针触发位置（逻辑像素）。
         position: Vec2,
     },
-    /// 悬停行发生变化。
     RowHoverChanged {
-        /// 新悬停节点标识（移出时为 `None`）。
         hovered: Option<DagNodeId>,
     },
-    /// 滚动接近列表末尾（供调用方触发增量分页加载）。
     ScrollNearEnd {
-        /// 当前可见窗口结束行索引（开区间）。
         visible_end: usize,
-        /// 当前已知总行数。
         total_rows: usize,
-        /// 距离末尾剩余行数。
         remaining_rows: usize,
     },
 }
 
-/// 根据活跃最大泳道数、密度与视口宽度计算第 0 列冻结泳道列的自动推荐宽度。
-///
-/// 严格封顶于 `min(viewport_width / 3.0, 240.0)`，保证主数据列始终保留充足可读空间。
 #[must_use]
 pub fn recommended_lane_column_width(
     max_lanes: u16,
@@ -256,43 +186,26 @@ pub fn recommended_lane_column_width(
     natural.clamp(DAG_LANE_COLUMN_MIN_WIDTH.min(cap), cap)
 }
 
-/// 单滚动宿主虚拟化泳道表格的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DagTableDesc {
-    /// 整个表格外框矩形（包含固定表头与数据主体区）。
     pub rect: Rect,
-    /// 无障碍名称。
     pub label: String,
-    /// 第 0 列独立冻结泳道列的表头标题（默认 `"Graph"`）。
     pub lane_column_title: String,
-    /// 数据列规格（位于第 0 列冻结泳道列右侧，复用 [`ColumnSpec`] 模型）。
     pub data_columns: Vec<ColumnSpec>,
-    /// 视觉密度档位（Balanced `32px` / Compact `28px`）。
     pub density: DagTableDensity,
-    /// 固定表头高度（逻辑像素，默认 `32.0`）。
     pub header_height: f32,
-    /// 第 0 列泳道列拖拽调宽最小下限（逻辑像素，默认 `48.0`）。
     pub lane_column_min_width: f32,
-    /// 第 0 列泳道列拖拽调宽最大上限（逻辑像素，默认 `480.0`；自动推荐仍封顶 `min(viewport/3, 240)`）。
     pub lane_column_max_width: f32,
-    /// 显式滚动持久化策略（遵循 ADR-0062，严禁隐式绕过）。
     pub scroll_persistence: ScrollPersistence,
-    /// 选区模式（单选或扩展多选）。
     pub selection_mode: SelectionMode,
-    /// 是否处于高对比度模式（启用后线宽自动增至 `2.5px` 并强化几何双编码）。
     pub high_contrast: bool,
-    /// 是否启用透明背景模式（跟随窗口 Mica/云雾背景；高对比度模式下强制回退为实底）。
     pub transparent_background: bool,
-    /// 触发 [`DagTableEvent::ScrollNearEnd`] 的距底剩余行阈值（默认 `20`）。
     pub near_end_threshold_rows: usize,
-    /// 虚拟列表上下过扫描缓冲行数（默认 `2`）。
     pub overscan_rows: usize,
-    /// 绘制深度键。
     pub z: u16,
 }
 
 impl DagTableDesc {
-    /// 构造泳道表格描述符（强制显式声明 `scroll_persistence` 以满足 ADR-0062）。
     #[must_use]
     pub fn new(
         rect: Rect,
@@ -318,63 +231,54 @@ impl DagTableDesc {
         }
     }
 
-    /// 设置无障碍名称。
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self
     }
 
-    /// 设置第 0 列冻结泳道列的表头标题。
     #[must_use]
     pub fn with_lane_column_title(mut self, title: impl Into<String>) -> Self {
         self.lane_column_title = title.into();
         self
     }
 
-    /// 设置视觉密度档位（Balanced `32px` / Compact `28px`）。
     #[must_use]
     pub const fn with_density(mut self, density: DagTableDensity) -> Self {
         self.density = density;
         self
     }
 
-    /// 设置选区交互模式。
     #[must_use]
     pub const fn with_selection_mode(mut self, mode: SelectionMode) -> Self {
         self.selection_mode = mode;
         self
     }
 
-    /// 设置是否启用高对比度双编码与 `2.5px` 加粗线宽。
     #[must_use]
     pub const fn with_high_contrast(mut self, high_contrast: bool) -> Self {
         self.high_contrast = high_contrast;
         self
     }
 
-    /// 设置是否启用透明背景模式（跟随窗口 Mica/云雾背景；高对比度模式下强制回退为实底）。
     #[must_use]
     pub const fn with_transparent_background(mut self, transparent: bool) -> Self {
         self.transparent_background = transparent;
         self
     }
 
-    /// 设置触发 `ScrollNearEnd` 的剩余行数阈值。
     #[must_use]
     pub const fn with_near_end_threshold_rows(mut self, rows: usize) -> Self {
         self.near_end_threshold_rows = rows;
         self
     }
 
-    /// 设置绘制深度键。
     #[must_use]
     pub const fn with_z(mut self, z: u16) -> Self {
         self.z = z;
         self
     }
 
-    /// 返回当前生效的连线描边宽度（常规 `2.0px`，高对比度 `2.5px`）。
     #[must_use]
     pub const fn stroke_width(&self) -> f32 {
         if self.high_contrast {
@@ -384,13 +288,11 @@ impl DagTableDesc {
         }
     }
 
-    /// 返回当前密度对应的单行高度。
     #[must_use]
     pub const fn row_height(&self) -> f32 {
         self.density.row_height()
     }
 
-    /// 返回固定表头区域矩形。
     #[must_use]
     pub fn header_rect(&self) -> Rect {
         Rect::new(
@@ -401,7 +303,6 @@ impl DagTableDesc {
         )
     }
 
-    /// 返回数据主体视口矩形（位于固定表头下方，由单滚动宿主驱动）。
     #[must_use]
     pub fn body_rect(&self) -> Rect {
         let header_h = self.header_height.min(self.rect.size.y).max(0.0);
@@ -413,13 +314,11 @@ impl DagTableDesc {
         )
     }
 
-    /// 构造共享的 `f64` 高精度固定行高虚拟列表几何模型。
     #[must_use]
     pub fn virtual_list(&self, total_rows: usize) -> FixedVirtualList {
         FixedVirtualList::new(total_rows, self.row_height())
     }
 
-    /// 计算第 `row_index` 行在给定 `scroll_y_f64` 偏移下的完整屏幕矩形（泳道列与数据列共用此精确 Y 坐标）。
     #[must_use]
     pub fn row_rect(&self, row_index: usize, scroll_y_f64: f64) -> Rect {
         let body = self.body_rect();
@@ -428,7 +327,6 @@ impl DagTableDesc {
         Rect::new(body.origin.x, top as f32, body.size.x, self.row_height())
     }
 
-    /// 计算第 0 列冻结泳道列的主体区域矩形（同时作为超宽泳道列内裁剪边界）。
     #[must_use]
     pub fn lane_column_body_rect(&self, lane_col_width: f32) -> Rect {
         let body = self.body_rect();
@@ -436,7 +334,6 @@ impl DagTableDesc {
         Rect::new(body.origin.x, body.origin.y, w, body.size.y)
     }
 
-    /// 计算指定行在第 0 列冻结泳道列内的精确单元格矩形。
     #[must_use]
     pub fn lane_cell_rect(&self, row_index: usize, scroll_y_f64: f64, lane_col_width: f32) -> Rect {
         let row = self.row_rect(row_index, scroll_y_f64);
@@ -444,7 +341,6 @@ impl DagTableDesc {
         Rect::new(row.origin.x, row.origin.y, w, row.size.y)
     }
 
-    /// 计算指定行在第 `data_col_index` 数据列内的精确单元格矩形。
     #[must_use]
     pub fn data_cell_rect(
         &self,
@@ -463,7 +359,6 @@ impl DagTableDesc {
         Some(Rect::new(x, row.origin.y, col.width, row.size.y))
     }
 
-    /// 返回包含第 0 列冻结泳道列与所有数据列的统一 [`ColumnSpec`] 视图。
     #[must_use]
     pub fn effective_columns(&self, lane_col_width: f32) -> Vec<ColumnSpec> {
         let mut cols = Vec::with_capacity(1 + self.data_columns.len());
@@ -477,20 +372,14 @@ impl DagTableDesc {
     }
 }
 
-/// 单个可见行的渲染输入（由调用方结合 [`DagRowLayout`] 与已塑形字形组装）。
 #[derive(Clone, Copy, Debug)]
 pub struct DagTableRow<'a> {
-    /// 列表中的绝对行索引。
     pub index: usize,
-    /// 来自 `unbound-dag-layout` 的预计算行级泳道布局切片。
     pub layout: &'a DagRowLayout,
-    /// 行级文本视觉强调级别。
     pub emphasis: RowEmphasis,
-    /// 调用方已定位的数据列文本字形切片。
     pub cell_glyphs: &'a [GlyphQuad],
 }
 
-/// 单滚动宿主泳道表格交互状态机（以稳定 [`DagNodeId`] 为选区、焦点与悬停主键）。
 #[derive(Clone, Debug)]
 pub struct DagTableState {
     scroll: ScrollState,
@@ -513,7 +402,6 @@ impl Default for DagTableState {
 }
 
 impl DagTableState {
-    /// 创建默认初始状态。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -531,19 +419,16 @@ impl DagTableState {
         }
     }
 
-    /// 返回底层共享 [`ScrollState`] 引用。
     #[must_use]
     pub const fn scroll_state(&self) -> &ScrollState {
         &self.scroll
     }
 
-    /// 返回当前 `f64` 高精度纵向滚动偏移。
     #[must_use]
     pub const fn scroll_y_f64(&self) -> f64 {
         self.scroll_y_f64
     }
 
-    /// 返回当前可见行索引区间（由共享 [`FixedVirtualList`] 以 `f64` 精度计算）。
     #[must_use]
     pub fn visible_range(&self, desc: &DagTableDesc, total_rows: usize) -> Range<usize> {
         let body_h = f64::from(desc.body_rect().size.y);
@@ -554,7 +439,6 @@ impl DagTableState {
         )
     }
 
-    /// 返回第 0 列冻结泳道列的当前有效宽度（优先使用拖拽覆盖值，否则按自动推荐封顶计算）。
     #[must_use]
     pub fn lane_column_width(&self, desc: &DagTableDesc, max_lanes: u16) -> f32 {
         if let Some(override_w) = self.lane_column_width_override {
@@ -564,12 +448,10 @@ impl DagTableState {
         }
     }
 
-    /// 开始拖拽第 0 列泳道列右边缘调宽。
     pub fn begin_lane_resize(&mut self, pointer_x: f32, current_width: f32) {
         self.lane_resize_drag = Some((pointer_x, current_width));
     }
 
-    /// 更新第 0 列泳道列拖拽宽度；返回宽度是否发生变化。
     pub fn update_lane_resize(&mut self, desc: &DagTableDesc, pointer_x: f32) -> bool {
         let Some((origin_x, start_w)) = self.lane_resize_drag else {
             return false;
@@ -583,23 +465,19 @@ impl DagTableState {
         changed
     }
 
-    /// 结束第 0 列泳道列拖拽调宽。
     pub fn end_lane_resize(&mut self) {
         self.lane_resize_drag = None;
     }
 
-    /// 重置第 0 列泳道列为自动推荐宽度。
     pub fn reset_lane_column_width(&mut self) {
         self.lane_column_width_override = None;
     }
 
-    /// 是否正在拖拽调整第 0 列泳道列宽。
     #[must_use]
     pub const fn is_resizing_lane_column(&self) -> bool {
         self.lane_resize_drag.is_some()
     }
 
-    /// 设置第 0 列超宽泳道的列内水平偏移量（非负，逻辑像素）。
     pub fn set_lane_scroll_x(&mut self, offset_x: f32) {
         self.lane_scroll_x = if offset_x.is_finite() {
             offset_x.max(0.0)
@@ -608,49 +486,41 @@ impl DagTableState {
         };
     }
 
-    /// 返回第 0 列超宽泳道的列内水平偏移量。
     #[must_use]
     pub const fn lane_scroll_x(&self) -> f32 {
         self.lane_scroll_x
     }
 
-    /// 返回已选中节点集合。
     #[must_use]
     pub const fn selected(&self) -> &FxHashSet<DagNodeId> {
         &self.selected
     }
 
-    /// 判断指定逻辑节点是否处于选中状态。
     #[must_use]
     pub fn is_selected(&self, id: DagNodeId) -> bool {
         self.selected.contains(&id)
     }
 
-    /// 返回当前焦点节点标识。
     #[must_use]
     pub const fn focused(&self) -> Option<DagNodeId> {
         self.focused
     }
 
-    /// 返回当前悬停节点标识。
     #[must_use]
     pub const fn hovered(&self) -> Option<DagNodeId> {
         self.hovered
     }
 
-    /// 返回当前区间连选锚点节点标识。
     #[must_use]
     pub const fn anchor(&self) -> Option<DagNodeId> {
         self.anchor
     }
 
-    /// 清空全部选区与锚点。
     pub fn clear_selection(&mut self) {
         self.selected.clear();
         self.anchor = None;
     }
 
-    /// 按 `delta_y` 像素增量滚动（`f64` 高精度），并在接近末尾时产出 [`DagTableEvent::ScrollNearEnd`]。
     pub fn scroll_by_f64(
         &mut self,
         desc: &DagTableDesc,
@@ -660,7 +530,6 @@ impl DagTableState {
         self.jump_to_offset_f64(desc, total_rows, self.scroll_y_f64 + delta_y)
     }
 
-    /// 直接跳转到指定 `f64` 纵向滚动偏移（同步更新共享 [`ScrollState`]），并检测是否触发 `ScrollNearEnd`。
     pub fn jump_to_offset_f64(
         &mut self,
         desc: &DagTableDesc,
@@ -685,7 +554,6 @@ impl DagTableState {
         self.check_scroll_near_end(desc, total_rows)
     }
 
-    /// 检测当前滚动位置是否接近列表末尾，避免对同一 `total_rows` 重复刷屏触发。
     fn check_scroll_near_end(
         &mut self,
         desc: &DagTableDesc,
@@ -712,7 +580,6 @@ impl DagTableState {
         None
     }
 
-    /// 更新悬停节点；状态变更时发出 [`DagTableEvent::RowHoverChanged`]。
     pub fn set_hovered(&mut self, hovered: Option<DagNodeId>) -> Option<DagTableEvent> {
         if self.hovered == hovered {
             return None;
@@ -721,7 +588,6 @@ impl DagTableState {
         Some(DagTableEvent::RowHoverChanged { hovered })
     }
 
-    /// 按列表行序收集当前已选中的节点列表，保证事件输出顺序稳定。
     fn ordered_selection(&self, ordered_ids: &[DagNodeId]) -> Vec<DagNodeId> {
         ordered_ids
             .iter()
@@ -730,7 +596,6 @@ impl DagTableState {
             .collect()
     }
 
-    /// 处理单击某一行，依据 [`SelectionMode`] 与修饰键更新选区并发出对应事件。
     pub fn click_row(
         &mut self,
         ordered_ids: &[DagNodeId],
@@ -795,7 +660,6 @@ impl DagTableState {
         events
     }
 
-    /// 处理双击某一行，发出 [`DagTableEvent::RowDoubleClicked`]。
     #[must_use]
     pub fn double_click_row(
         &mut self,
@@ -807,7 +671,6 @@ impl DagTableState {
         Some(DagTableEvent::RowDoubleClicked { row_index, node_id })
     }
 
-    /// 处理右键请求某行上下文菜单（若该行尚未选中则切换为单选该行），并发出对应事件。
     pub fn context_menu_row(
         &mut self,
         ordered_ids: &[DagNodeId],
@@ -845,7 +708,6 @@ impl DagTableState {
         events
     }
 
-    /// 键盘上下导航（支持 `↑`/`↓` 与 `Shift+↑`/`Shift+↓` 区间连选）。
     pub fn move_focus(
         &mut self,
         ordered_ids: &[DagNodeId],
@@ -906,7 +768,6 @@ impl DagTableState {
         }
     }
 
-    /// 构造宿主在 `body_rect()` 内的垂直叠加滚动条描述符。
     #[must_use]
     pub fn scrollbar_desc(&self, desc: &DagTableDesc, total_rows: usize) -> ScrollBarDesc {
         let body = desc.body_rect();
@@ -915,24 +776,17 @@ impl DagTableState {
     }
 }
 
-/// 可见窗口内纵向游程合并后的直通竖线片段。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct MergedPassThroughRun {
-    /// 所属泳道索引。
     pub lane: LaneIndex,
-    /// 泳道颜色槽位。
     pub color: LaneColorSlot,
-    /// 线型样式。
     pub style: EdgeStyle,
-    /// 起始行索引（含）。
     pub start_row: usize,
-    /// 结束行索引（含）。
     pub end_row: usize,
 }
 
 type RunKey = (LaneIndex, LaneColorSlot, EdgeStyle);
 
-/// [`merge_passthrough_runs_into`] 的可复用暂存缓冲，用于消除可见窗口每帧游程合并时的循环内堆分配。
 #[derive(Default, Debug)]
 pub struct DagPassthroughScratch {
     active: FxHashMap<RunKey, (usize, usize)>,
@@ -940,19 +794,12 @@ pub struct DagPassthroughScratch {
 }
 
 impl DagPassthroughScratch {
-    /// 创建空暂存缓冲。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 }
 
-/// 对可见行序列中的连续同泳道直通竖线（[`DagEdgeSegment::PassThrough`]）执行纵向游程合并，
-/// 并写入调用方复用的 `out` 缓冲区。
-///
-/// 当相邻可见行（`row.index == prev_row.index + 1`）在同一 `(lane, color, style)` 均存在
-/// `PassThrough` 时，将其合并为单条跨行竖线，消除行间接缝并显著压缩 GPU 图元数量。
-/// 循环内部复用 `scratch.seen_this_row` 与 `active.retain(...)`，零循环内堆分配。
 pub fn merge_passthrough_runs_into(
     rows: &[DagTableRow<'_>],
     scratch: &mut DagPassthroughScratch,
@@ -990,7 +837,6 @@ pub fn merge_passthrough_runs_into(
             }
         }
 
-        // 原地结算本行中断的活跃游程，避免每行分配临时 Vec。
         scratch
             .active
             .retain(|&(lane, color, style), &mut (start_row, end_row)| {
@@ -1024,10 +870,6 @@ pub fn merge_passthrough_runs_into(
     out.sort_by_key(|run| (run.lane, run.start_row, run.end_row));
 }
 
-/// 对可见行序列中的连续同泳道直通竖线（[`DagEdgeSegment::PassThrough`]）执行纵向游程合并。
-///
-/// 当相邻可见行（`row.index == prev_row.index + 1`）在同一 `(lane, color, style)` 均存在
-/// `PassThrough` 时，将其合并为单条跨行竖线，消除行间接缝并显著压缩 GPU 图元数量。
 #[must_use]
 pub fn merge_passthrough_runs(rows: &[DagTableRow<'_>]) -> Vec<MergedPassThroughRun> {
     let mut scratch = DagPassthroughScratch::default();
@@ -1036,13 +878,11 @@ pub fn merge_passthrough_runs(rows: &[DagTableRow<'_>]) -> Vec<MergedPassThrough
     completed
 }
 
-/// 计算指定泳道索引在泳道列内的中心 X 坐标（计入列内水平滚动偏移）。
 #[inline]
 fn lane_center_x(lane_col_x: f32, lane_scroll_x: f32, pitch: f32, lane: LaneIndex) -> f32 {
     lane_col_x + DAG_LANE_COLUMN_PADDING_X + (f32::from(lane.raw()) + 0.5) * pitch - lane_scroll_x
 }
 
-/// 使用对称二段解析二次贝塞尔曲线绘制从 `start` 到 `end` 的平滑 S 形弯道（严格无点绘）。
 #[expect(
     clippy::too_many_arguments,
     reason = "analytic curve emitter passes geometry endpoints, style and primitive buffers directly"
@@ -1069,7 +909,6 @@ fn emit_s_curve_segment(
             quad_bezier_stroke(mid, c2, end, thickness, color, 1.0, z, primitives, payloads);
         }
         EdgeStyle::Dashed => {
-            // 对两段二次贝塞尔各做固定位置 de Casteljau 截断发射，保持纯解析曲线且无循环贴点。
             let (a0, a1, a2) = sub_quad_bezier(start, c1, mid, 0.0, 0.72);
             quad_bezier_stroke(a0, a1, a2, thickness, color, 0.9, z, primitives, payloads);
             let (b0, b1, b2) = sub_quad_bezier(mid, c2, end, 0.28, 1.0);
@@ -1078,7 +917,6 @@ fn emit_s_curve_segment(
     }
 }
 
-/// 计算二次贝塞尔曲线在参数区间 `[t0, t1]` 上的解析子曲线控制点。
 fn sub_quad_bezier(
     p0: [f32; 2],
     p1: [f32; 2],
@@ -1107,7 +945,6 @@ fn sub_quad_bezier(
     (q0, q1, q2)
 }
 
-/// 按节点几何形态（[`DagNodeGlyph`]）与高对比度双编码规则发射单个节点图元。
 #[expect(
     clippy::too_many_arguments,
     reason = "node glyph emitter needs center, radius, stroke width, theme tokens and output buffers"
@@ -1216,7 +1053,6 @@ fn emit_node_glyph(
     }
 }
 
-/// 计算两个矩形的交集；无有效正面积重叠时返回 `None`。
 #[inline]
 fn intersect_rect(a: Rect, b: Rect) -> Option<Rect> {
     let min_x = a.origin.x.max(b.origin.x);
@@ -1230,8 +1066,6 @@ fn intersect_rect(a: Rect, b: Rect) -> Option<Rect> {
     }
 }
 
-/// 发射单滚动宿主虚拟化泳道表格（含纯色底板、固定表头、Stable Shape 行装饰、裁剪后的泳道解析矢量图元、
-/// 叠加滚动条、显式 [`ScrollPersistence`] 可滚动区域与完整无障碍树）。
 #[must_use]
 #[expect(
     clippy::too_many_arguments,
@@ -1258,7 +1092,6 @@ pub fn emit_dag_table(
 
     let use_transparent = desc.transparent_background && !desc.high_contrast;
     if use_transparent {
-        // 透底模式：使用半透明表面让窗口 Mica 云雾自然透出，省略不透明全屏底板。
         out.surfaces.push(
             SurfaceChrome::panel(desc.rect, desc.z)
                 .with_node(node)
@@ -1266,7 +1099,6 @@ pub fn emit_dag_table(
                 .with_override(SurfaceOverride::Style(SurfaceStyle::Translucent)),
         );
     } else {
-        // 默认或高对比度模式：强制数据区使用 `Solid` 纯色底板（严禁铺设 Mica / Acrylic）。
         out.surfaces.push(
             SurfaceChrome::panel(desc.rect, desc.z)
                 .with_node(node)
@@ -1277,7 +1109,6 @@ pub fn emit_dag_table(
             .push(surface(desc.rect, 0.0, Token::SURFACE, desc.z));
     }
 
-    // 固定表头底板与底部分隔线。
     let header_bg_token = if use_transparent {
         Token::CHROME_SURFACE
     } else {
@@ -1300,12 +1131,9 @@ pub fn emit_dag_table(
         &mut out.payloads,
     );
 
-    // 注册第 0 列冻结泳道列内裁剪节点，确保超宽泳道安全裁切不溢出到数据列。
     let lane_clip_idx = out.push_clip(GpuClipNode::from_aabb(lane_body_rect.to_min_max_array()));
-    // 注册主体视口裁剪节点，确保半行滚动时行装饰与单元格文本绝不越界覆绘固定表头或溢出表底。
     let body_clip_idx = out.push_clip(GpuClipNode::from_aabb(body.to_min_max_array()));
 
-    // 1. 发射每行行级装饰图元（实底模式恒定 4 槽 Stable Shape；透底模式省略不透明底板）与数据字形。
     let body_prim_start = out.primitives.len();
     for row in rows {
         let row_rect = desc.row_rect(row.index, state.scroll_y_f64());
@@ -1373,10 +1201,8 @@ pub fn emit_dag_table(
         prim.clip_idx = body_clip_idx;
     }
 
-    // 2. 发射第 0 列泳道解析矢量连线与节点（全部绑定至 `lane_clip_idx` 实现列内安全裁切）。
     let lane_prim_start = out.primitives.len();
 
-    // 2a. 先执行可见窗口内直通竖线纵向游程合并，按单条长线段发射。
     let merged_runs = merge_passthrough_runs(rows);
     for run in merged_runs {
         let start_rect = desc.row_rect(run.start_row, state.scroll_y_f64());
@@ -1422,7 +1248,6 @@ pub fn emit_dag_table(
         }
     }
 
-    // 2b. 逐行发射非直通连线片段（弯道、出入竖线与预留跳转）及节点几何双编码图元。
     for row in rows {
         let row_rect = desc.row_rect(row.index, state.scroll_y_f64());
         if row_rect.max().y <= body.origin.y || row_rect.origin.y >= body.max().y {
@@ -1434,9 +1259,7 @@ pub fn emit_dag_table(
 
         for &seg in &row.layout.segments {
             match seg {
-                DagEdgeSegment::PassThrough { .. } => {
-                    // 已在 2a 阶段完成纵向游程合并发射。
-                }
+                DagEdgeSegment::PassThrough { .. } => {}
                 DagEdgeSegment::IncomingTop { lane, color, style } => {
                     let x =
                         lane_center_x(lane_body_rect.origin.x, state.lane_scroll_x(), pitch, lane);
@@ -1632,12 +1455,10 @@ pub fn emit_dag_table(
         );
     }
 
-    // 为所有泳道图元绑定列内裁剪节点。
     for prim in &mut out.primitives[lane_prim_start..] {
         prim.clip_idx = lane_clip_idx;
     }
 
-    // 第 0 列冻结泳道列右缘分隔线。
     let frozen_sep_x = desc.rect.origin.x + lane_col_w;
     if frozen_sep_x < desc.rect.max().x {
         out.primitives.push(surface(
@@ -1648,7 +1469,6 @@ pub fn emit_dag_table(
         ));
     }
 
-    // 3. 叠加垂直滚动条与显式声明 `ScrollPersistence` 的单滚动宿主区域（ADR-0062）。
     let mut bar = state.scrollbar_desc(desc, total_rows);
     bar.hovered = bar.hovered
         || (!control.disabled
@@ -1662,7 +1482,6 @@ pub fn emit_dag_table(
         desc.scroll_persistence.clone(),
     ));
 
-    // 4. 命中区域、第 0 列拖拽手柄与无障碍语义树。
     let grid_label = if desc.label.trim().is_empty() {
         "DAG Table".to_owned()
     } else {
@@ -1691,7 +1510,6 @@ pub fn emit_dag_table(
     }
 
     if !control.disabled {
-        // 第 0 列泳道列宽拖拽手柄子命中区。
         let resize_rect = Rect::new(
             (frozen_sep_x - 4.0).max(desc.rect.origin.x),
             header.origin.y,
@@ -1723,7 +1541,6 @@ pub fn emit_dag_table(
             false,
         );
 
-        // 各可见行子命中区与语义节点（严格与 `body_rect()` 求交裁剪，防止半行滚动侵入固定表头或表底）。
         for row in rows {
             let row_rect = desc.row_rect(row.index, state.scroll_y_f64());
             let Some(clipped_row) = intersect_rect(row_rect, body) else {

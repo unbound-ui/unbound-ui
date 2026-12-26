@@ -1,4 +1,4 @@
-//! lang-allow: 纯内存单元测试（含中文拼音、六套双拼与多语种检索测试用例）
+// lang-allow: 纯内存单元测试（含中文拼音、六套双拼与多语种检索测试用例）
 
 use std::sync::{Arc, Mutex};
 
@@ -21,15 +21,10 @@ struct DemoPluginConfig {
     api_secret: String,
 }
 
-// ============================================================================
-// 场景 1：Schema 类型与范围校验 / 钳制 / SoftRestart / SettingSurface / i18n
-// ============================================================================
-
 #[test]
 fn schema_validation_clamps_ranges_and_rejects_invalid_types() {
     let mut store = SettingsStore::new();
 
-    // 浮点数越界自动钳制（display.ui_scale: 1.0..=3.5）
     let patch = store
         .set_value("display.ui_scale", json!(9.5))
         .expect("clamped float should succeed");
@@ -38,14 +33,12 @@ fn schema_validation_clamps_ranges_and_rejects_invalid_types() {
     assert_eq!(patch.changes[0].current, json!(3.5));
     assert!((store.builtin().display.ui_scale - 3.5).abs() < 1e-6);
 
-    // 整数越界自动钳制（workspace.max_recent_tabs: 5..=200）
     let patch_int = store
         .set_value("workspace.max_recent_tabs", json!(1))
         .expect("clamped int should succeed");
     assert!(patch_int.changes[0].clamped);
     assert_eq!(store.builtin().workspace.max_recent_tabs, 5);
 
-    // 类型不匹配必须报错
     let err = store
         .set_value("display.ui_scale", json!("not_a_number"))
         .expect_err("type mismatch must fail");
@@ -54,7 +47,6 @@ fn schema_validation_clamps_ranges_and_rejects_invalid_types() {
         StoreError::Validation(ValidationError::TypeMismatch { .. })
     ));
 
-    // 枚举白名单外的值必须报错
     let enum_err = store
         .set_value("updates.channel", json!("canary_invalid"))
         .expect_err("unknown enum value must fail");
@@ -63,7 +55,6 @@ fn schema_validation_clamps_ranges_and_rejects_invalid_types() {
         StoreError::Validation(ValidationError::InvalidEnumValue { .. })
     ));
 
-    // 非钳制范围越界必须报错
     store.register_definition(
         SettingDefinition::new(
             "custom.strict_port",
@@ -92,7 +83,6 @@ fn schema_validation_clamps_ranges_and_rejects_invalid_types() {
         StoreError::Validation(ValidationError::OutOfRange { .. })
     ));
 
-    // 字符串非空规则
     let empty_locale = store
         .set_value("language.locale", json!("   "))
         .expect_err("blank locale must fail");
@@ -107,7 +97,6 @@ fn soft_restart_surface_and_localized_text_work_as_declared() {
     let mut store = SettingsStore::new();
     assert!(!store.requires_soft_restart());
 
-    // 修改 SoftRestart 项会触发挂起软重启状态
     let patch = store
         .set_value("storage.data_root_mode", json!("portable"))
         .expect("valid data_root_mode");
@@ -121,7 +110,6 @@ fn soft_restart_surface_and_localized_text_work_as_declared() {
     store.clear_pending_soft_restart();
     assert!(!store.requires_soft_restart());
 
-    // ExternalPopup 表面与多语种文本解析
     let popup_label = LocalizedText::new("Quick Viewer")
         .with_translation("zh-CN", "快速查看器")
         .with_translation("ja-JP", "クイックビューア");
@@ -149,13 +137,8 @@ fn soft_restart_surface_and_localized_text_work_as_declared() {
     ));
 }
 
-// ============================================================================
-// 场景 2：SettingsStore 15 模块 + Namespace<T> + dirty/revision + 订阅总线
-// ============================================================================
-
 #[test]
 fn store_builtin_modules_namespace_revision_and_subscriptions() {
-    // 校验 15 个内置模块完整且 ID 双向映射一致
     assert_eq!(BuiltinModuleId::ALL.len(), 15);
     for module in BuiltinModuleId::ALL {
         assert_eq!(BuiltinModuleId::from_id(module.id()), Some(module));
@@ -204,7 +187,6 @@ fn store_builtin_modules_namespace_revision_and_subscriptions() {
         },
     );
 
-    // 写入与默认值相同的无变化操作不得递增 revision 或置 dirty
     let noop = store
         .set_value("display.ui_scale", json!(1.0))
         .expect("noop write");
@@ -212,7 +194,6 @@ fn store_builtin_modules_namespace_revision_and_subscriptions() {
     assert_eq!(store.revision(), 0);
     assert!(!store.is_dirty());
 
-    // 真实修改内置项
     let p1 = store
         .set_value("display.ui_scale", json!(1.5))
         .expect("update ui_scale");
@@ -222,7 +203,6 @@ fn store_builtin_modules_namespace_revision_and_subscriptions() {
     assert!(store.take_dirty());
     assert!(!store.is_dirty());
 
-    // 类型化 Namespace<T> 读写
     let ns = Namespace::<DemoPluginConfig>::new("demo_plugin");
     assert_eq!(
         ns.get(&store).expect("default"),
@@ -237,7 +217,6 @@ fn store_builtin_modules_namespace_revision_and_subscriptions() {
     assert_eq!(p2.revision, 2);
     assert_eq!(ns.get(&store).expect("read back").retry_limit, 5);
 
-    // 取消 sub_all 订阅后再修改
     assert!(store.unsubscribe(sub_all));
     let p3 = store.update_builtin(BuiltinModuleId::Workspace, |data| {
         data.workspace.vertical_tabs = true;
@@ -254,10 +233,6 @@ fn store_builtin_modules_namespace_revision_and_subscriptions() {
     assert!(d_hits.contains(&"demo_plugin.auto_sync".to_owned()));
     assert!(d_hits.contains(&"demo_plugin.retry_limit".to_owned()));
 }
-
-// ============================================================================
-// 场景 3：顶层 schema_version 有序迁移管线 + FutureSchemaVersion 拒写保护
-// ============================================================================
 
 #[test]
 fn migration_pipeline_upgrades_sequentially_and_rejects_future_version() {
@@ -298,7 +273,6 @@ fn migration_pipeline_upgrades_sequentially_and_rejects_future_version() {
         ))
         .expect("register v2->v3");
 
-    // 1. v1 -> v2 -> v3 顺序升级
     let v1_doc = json!({
         "schema_version": 1,
         "legacy_theme": "dark"
@@ -316,7 +290,6 @@ fn migration_pipeline_upgrades_sequentially_and_rejects_future_version() {
     );
     assert_eq!(outcome.store.builtin().workspace.max_recent_tabs, 50);
 
-    // 2. 高版本拒写保护（磁盘版本 99 > 当前 3）
     let future_doc = json!({
         "schema_version": 99,
         "appearance": { "theme": "dark" }
@@ -331,7 +304,6 @@ fn migration_pipeline_upgrades_sequentially_and_rejects_future_version() {
         })
     );
 
-    // 3. 非法迁移注册校验（逆序 / 重复）
     let dup = pipeline.register(Migration::new(1, 2, "dup", |_| Ok(())));
     assert!(matches!(
         dup,
@@ -343,10 +315,6 @@ fn migration_pipeline_upgrades_sequentially_and_rejects_future_version() {
         Err(MigrationError::InvalidMigrationRegistration { .. })
     ));
 }
-
-// ============================================================================
-// 场景 4：未知字段扫描、首次告警信号与无损保真回写
-// ============================================================================
 
 #[test]
 fn unknown_fields_trigger_first_warning_and_roundtrip_losslessly() {
@@ -373,7 +341,6 @@ fn unknown_fields_trigger_first_warning_and_roundtrip_losslessly() {
         .expect("load with unknown fields");
     let store = &mut outcome.store;
 
-    // 检测到两个未知字段，但不把动态 map（extensions / mcp.custom_tiers）误判为未知字段
     assert!(store.unknown_fields().has_unknown_fields());
     assert_eq!(store.unknown_fields().len(), 2);
     assert!(store.unknown_fields().should_warn_first_time());
@@ -388,11 +355,9 @@ fn unknown_fields_trigger_first_warning_and_roundtrip_losslessly() {
         Some(&json!({ "enabled": true, "tags": ["alpha", "beta"] }))
     );
 
-    // 确认首次告警后不再重复弹窗
     store.unknown_fields_mut().acknowledge_warning();
     assert!(!store.unknown_fields().should_warn_first_time());
 
-    // 修改已知字段并重新序列化：未知字段必须无损保留
     store
         .set_value("appearance.animations_enabled", json!(false))
         .expect("modify known setting");
@@ -412,22 +377,16 @@ fn unknown_fields_trigger_first_warning_and_roundtrip_losslessly() {
     );
 }
 
-// ============================================================================
-// 场景 5：三档 ResetRegistry（单项 / 按域 / 全量）+ 死配置键守卫 DeadKeyGuard
-// ============================================================================
-
 #[test]
 fn three_tier_reset_and_dead_key_guard() {
     let mut store = SettingsStore::new();
 
-    // 默认出厂注册表必须 100% 通过死配置键守卫
     let clean_report = store.audit_dead_keys();
     assert!(
         clean_report.is_clean(),
         "expected clean dead-key audit: {clean_report:?}"
     );
 
-    // 注册两个自定义设置项（一个支持三档重置，一个 Excluded 永不自动重置）
     store.register_definition(SettingDefinition::new(
         "demo_plugin.auto_sync",
         "demo_plugin",
@@ -448,7 +407,6 @@ fn three_tier_reset_and_dead_key_guard() {
         .with_reset_scope(ResetScope::Excluded),
     );
 
-    // 修改跨多个域的设置
     store
         .set_value("display.ui_scale", json!(2.0))
         .expect("set ui_scale");
@@ -472,7 +430,6 @@ fn three_tier_reset_and_dead_key_guard() {
             .contains(&"display.ui_scale".to_owned())
     );
 
-    // 1. 单项重置：仅重置 display.ui_scale，保留 display.font_scale
     let (item_outcome, _) = store
         .reset(&ResetLevel::Item {
             key: "display.ui_scale".to_owned(),
@@ -482,7 +439,6 @@ fn three_tier_reset_and_dead_key_guard() {
     assert!(!store.is_modified_from_default("display.ui_scale"));
     assert!(store.is_modified_from_default("display.font_scale"));
 
-    // 2. 按域重置：重置 display 域剩余项，不影响 workspace 域
     let (domain_outcome, _) = store
         .reset(&ResetLevel::Domain {
             domain: "display".to_owned(),
@@ -495,7 +451,6 @@ fn three_tier_reset_and_dead_key_guard() {
     assert!(!store.is_modified_from_default("display.font_scale"));
     assert!(store.is_modified_from_default("workspace.vertical_tabs"));
 
-    // 3. 全量重置：重置 workspace 与 demo_plugin.auto_sync，但跳过 ResetScope::Excluded 项
     let (all_outcome, _) = store.reset(&ResetLevel::All).expect("full reset");
     assert!(
         all_outcome
@@ -517,7 +472,6 @@ fn three_tier_reset_and_dead_key_guard() {
         Some(json!(true))
     );
 
-    // 4. 死配置键守卫：悬空 Schema 定义与未注册孤儿活键双向拦截
     store.register_schema_only(SettingDefinition::new(
         "ghost.dangling_key",
         "ghost",
@@ -541,10 +495,6 @@ fn three_tier_reset_and_dead_key_guard() {
         vec!["orphan.unregistered_key".to_owned()]
     );
 }
-
-// ============================================================================
-// 场景 6：敏感字段脱敏导出 / 导入
-// ============================================================================
 
 #[test]
 fn sensitive_fields_are_redacted_on_export_and_preserved_on_import() {
@@ -574,7 +524,6 @@ fn sensitive_fields_are_redacted_on_export_and_preserved_on_import() {
         .set_value("display.ui_scale", json!(1.75))
         .expect("set ui_scale");
 
-    // 1. Strip 模式导出：敏感键被彻底移除
     let stripped = store
         .export_redacted(&ExportOptions {
             redaction_mode: ExportRedactionMode::Strip,
@@ -591,7 +540,6 @@ fn sensitive_fields_are_redacted_on_export_and_preserved_on_import() {
     assert_eq!(stripped.redacted_keys.len(), 3);
     assert_eq!(stripped.document["display"]["ui_scale"], json!(1.75));
 
-    // 2. MaskPlaceholder 模式导出：敏感键替换为 REDACTION_SENTINEL
     let masked = store
         .export_redacted(&ExportOptions {
             redaction_mode: ExportRedactionMode::MaskPlaceholder,
@@ -611,7 +559,6 @@ fn sensitive_fields_are_redacted_on_export_and_preserved_on_import() {
         json!(REDACTION_SENTINEL)
     );
 
-    // 3. 在目标机上导入脱敏快照：默认策略绝不覆盖本机已有真实凭据
     let mut target = SettingsStore::new();
     target
         .set_value("network.proxy_password", json!("local-real-password"))
@@ -640,7 +587,6 @@ fn sensitive_fields_are_redacted_on_export_and_preserved_on_import() {
     assert_eq!(target.builtin().mcp.bearer_token, "local-real-token");
     assert!((target.builtin().display.ui_scale - 1.75).abs() < 1e-6);
 
-    // 4. OverwriteIfExplicitNonEmpty 策略：仍拒绝占位符，但接受真实新值
     let (sentinel_report, _) = target
         .import_redacted(
             &masked.document,
@@ -672,15 +618,10 @@ fn sensitive_fields_are_redacted_on_export_and_preserved_on_import() {
     assert_eq!(target.builtin().mcp.bearer_token, "brand-new-token");
 }
 
-// ============================================================================
-// 场景 7：纯内存中文拼音、6 套主流双拼方案与首字母检索匹配引擎
-// ============================================================================
-
 #[test]
 fn pinyin_matcher_supports_english_chinese_quanpin_initials_and_all_six_shuangpin_schemes() {
     let default_matcher = PinyinMatcher::default();
 
-    // 英文与中文原文匹配
     assert_eq!(
         default_matcher
             .match_text("Appearance", "appear")
@@ -694,7 +635,6 @@ fn pinyin_matcher_supports_english_chinese_quanpin_initials_and_all_six_shuangpi
         Some(MatchKind::DirectSubstring)
     );
 
-    // 全拼匹配（连续与空格分隔）
     assert_eq!(
         default_matcher
             .match_text("外观与主题", "waiguan")
@@ -708,7 +648,6 @@ fn pinyin_matcher_supports_english_chinese_quanpin_initials_and_all_six_shuangpi
         Some(MatchKind::Quanpin)
     );
 
-    // 拼音首字母匹配
     assert_eq!(
         default_matcher.match_text("外观", "wg").map(|r| r.kind),
         Some(MatchKind::Initials)
@@ -724,19 +663,12 @@ fn pinyin_matcher_supports_english_chinese_quanpin_initials_and_all_six_shuangpi
         Some(MatchKind::Initials)
     );
 
-    // 逐一验证全部 6 套主流双拼方案（关闭全拼与首字母，确保严格由双拼引擎命中）
     let scheme_cases: [(ShuangpinScheme, &str, &str); 6] = [
-        // 微软双拼：sh->u, uang->d, p->p, in->n => "udpn"
         (ShuangpinScheme::Microsoft, "双拼", "udpn"),
-        // 小鹤双拼：sh->u, uang->l, p->p, in->b => "ulpb"
         (ShuangpinScheme::Xiaohe, "双拼", "ulpb"),
-        // 自然码：w->w, ai->l, g->g, uan->r => "wlgr"；零声母 an->an, zhuang->vd => "anvd"
         (ShuangpinScheme::Ziranma, "安装", "anvd"),
-        // 搜狗双拼：零声母 an->oj, zh->v, uang->d => "ojvd"
         (ShuangpinScheme::Sogou, "安装", "ojvd"),
-        // 智能 ABC：sh->v, uang->t, p->p, in->c => "vtpc"
         (ShuangpinScheme::SmartAbc, "双拼", "vtpc"),
-        // 紫光双拼：sh->i, uang->g, p->p, in->y => "igpy"
         (ShuangpinScheme::Ziguang, "双拼", "igpy"),
     ];
 
@@ -757,7 +689,6 @@ fn pinyin_matcher_supports_english_chinese_quanpin_initials_and_all_six_shuangpi
         );
     }
 
-    // 开关关闭时不得误命中
     let disabled_matcher = PinyinMatcher::new(PinyinSearchConfig {
         enable_quanpin: false,
         enable_shuangpin: false,
@@ -767,7 +698,6 @@ fn pinyin_matcher_supports_english_chinese_quanpin_initials_and_all_six_shuangpi
     assert!(disabled_matcher.match_text("外观", "waiguan").is_none());
     assert!(disabled_matcher.match_text("外观", "wg").is_none());
     assert!(disabled_matcher.match_text("外观", "wlgr").is_none());
-    // 原文中文/英文仍正常命中
     assert!(disabled_matcher.match_text("外观", "外").is_some());
 }
 
@@ -809,7 +739,6 @@ fn soft_restart_baseline_capture_auto_dismiss_mark_clean_and_exact_revert() {
     assert!(!store.requires_soft_restart());
     assert!(store.pending_soft_restart_changes().is_empty());
 
-    // 注册扩展 SoftRestart 设置项（出厂默认 false）。
     store.register_definition(
         SettingDefinition::new(
             "engine.hw_decode",
@@ -822,7 +751,6 @@ fn soft_restart_baseline_capture_auto_dismiss_mark_clean_and_exact_revert() {
         .with_effect_level(SettingEffectLevel::SoftRestart),
     );
 
-    // 模拟启动水合为非出厂默认值，然后锚定进程启动基线并清除脏标记。
     store
         .set_value("storage.data_root_mode", json!("portable"))
         .expect("hydrate data_root_mode");
@@ -836,7 +764,6 @@ fn soft_restart_baseline_capture_auto_dismiss_mark_clean_and_exact_revert() {
     assert!(!store.requires_soft_restart());
     assert!(store.pending_soft_restart_changes().is_empty());
 
-    // 运行期修改两个 SoftRestart 设置项。
     let p1 = store
         .set_value("storage.data_root_mode", json!("custom"))
         .expect("change data_root_mode");
@@ -864,13 +791,11 @@ fn soft_restart_baseline_capture_auto_dismiss_mark_clean_and_exact_revert() {
         ]
     );
 
-    // mark_clean 严格仅清除 dirty，绝不清除待软重启项。
     store.mark_clean();
     assert!(!store.is_dirty());
     assert!(store.requires_soft_restart());
     assert_eq!(store.pending_soft_restart_changes().len(), 2);
 
-    // A -> B -> A 改回启动基线值时自动消退，不再挂起软重启。
     let back_ext = store
         .set_value("engine.hw_decode", json!(true))
         .expect("revert hw_decode manually");
@@ -889,7 +814,6 @@ fn soft_restart_baseline_capture_auto_dismiss_mark_clean_and_exact_revert() {
     assert!(!store.requires_soft_restart());
     assert!(store.pending_soft_restart_changes().is_empty());
 
-    // 再次修改为出厂默认值（"standard" / false），验证 revert_pending_soft_restart 精确恢复至非默认基线值。
     store
         .set_value("storage.data_root_mode", json!("standard"))
         .expect("set data_root_mode to factory default");
@@ -912,7 +836,6 @@ fn soft_restart_baseline_capture_auto_dismiss_mark_clean_and_exact_revert() {
     assert_eq!(store.get_value("engine.hw_decode"), Some(json!(true)));
 }
 
-/// 断言单个 [`LocalizedText`] 完整覆盖 7 个内置必需语种（非空且非英文语种不照搬英文默认值）。
 fn assert_seven_locales_complete(context: &str, text: &LocalizedText) {
     let en = text
         .explicit_translation("en-US")
@@ -968,7 +891,6 @@ fn builtin_schema_seven_locales_completeness_gate() {
         "default_builtin_schema() expected 25 SelectOptions across all Select definitions"
     );
 
-    // 显式抽检 MCP 四项在 zh-CN 下均返回本地化译文而非英文默认值。
     for (id, expected_zh) in [
         ("mcp.enabled", "启用 MCP 服务"),
         ("mcp.port", "MCP 监听端口"),
@@ -981,7 +903,6 @@ fn builtin_schema_seven_locales_completeness_gate() {
         assert_eq!(def.title.resolve_tag("zh-CN"), expected_zh);
     }
 
-    // 显式抽检德语与法语译文。
     let theme = reg
         .get("appearance.theme")
         .expect("missing appearance.theme");
@@ -1016,7 +937,6 @@ fn localized_text_seven_locales_covers_all_builtin_locales() {
 
 #[test]
 fn select_option_serde_is_backward_compatible_and_roundtrips_disabled_reason() {
-    // 旧版 JSON 缺省 disabled / disabled_reason 字段时应向后兼容反序列化。
     let legacy_json = r#"{"value":"auto","label":{"en":"Auto"}}"#;
     let legacy: crate::SelectOption =
         serde_json::from_str(legacy_json).expect("legacy SelectOption JSON must deserialize");
@@ -1025,7 +945,6 @@ fn select_option_serde_is_backward_compatible_and_roundtrips_disabled_reason() {
     assert!(!legacy.disabled);
     assert_eq!(legacy.disabled_reason, None);
 
-    // disabled_reason 为 None 时序列化省略该键。
     let serialized_enabled =
         serde_json::to_value(&legacy).expect("SelectOption must serialize to JSON");
     assert_eq!(
@@ -1034,7 +953,6 @@ fn select_option_serde_is_backward_compatible_and_roundtrips_disabled_reason() {
     );
     assert!(serialized_enabled.get("disabled_reason").is_none());
 
-    // 带 disabled_reason 的选项完整往返序列化并保留多语种文案。
     let reason = LocalizedText::new("Requires hardware support")
         .with_translation("zh-CN", "Requires hardware support (zh-CN)")
         .with_translation("zh-TW", "Requires hardware support (zh-TW)")
@@ -1068,13 +986,11 @@ fn select_option_serde_is_backward_compatible_and_roundtrips_disabled_reason() {
 
 #[test]
 fn updates_section_auto_download_defaults_deserializes_and_resets_to_false() {
-    // 1. 默认值安全关闭，与 auto_check / apply_on_exit 保持正交。
     let defaults = crate::UpdatesSection::default();
     assert!(defaults.auto_check);
     assert!(!defaults.auto_download);
     assert!(defaults.apply_on_exit);
 
-    // 2. 旧版配置缺失 auto_download 字段时无感反序列化为 false，且旧 beta 渠道迁移为 Preview。
     let legacy_section: crate::UpdatesSection =
         serde_json::from_str(r#"{"channel":"beta","auto_check":false,"apply_on_exit":false}"#)
             .expect("legacy UpdatesSection JSON must deserialize");
@@ -1083,7 +999,6 @@ fn updates_section_auto_download_defaults_deserializes_and_resets_to_false() {
     assert!(!legacy_section.auto_download);
     assert!(!legacy_section.apply_on_exit);
 
-    // 3. 完整 SettingsStore 旧快照缺失 auto_download 字段时反序列化为 false，且域/模块重置归零。
     let incoming = json!({
         "schema_version": 1,
         "updates": {
@@ -1154,7 +1069,6 @@ fn unified_network_and_update_enums_serde_aliases_custom_and_hash() {
 
     use crate::model::{NetworkProfileMode, ProxyMode, ProxyProtocol, UpdateChannel};
 
-    // 1. NetworkProfileMode：snake_case 主格式 + PascalCase/旧变体 alias + Hash。
     assert_eq!(
         serde_json::to_value(NetworkProfileMode::Shared).unwrap(),
         json!("shared")
@@ -1176,7 +1090,6 @@ fn unified_network_and_update_enums_serde_aliases_custom_and_hash() {
     profile_set.insert(NetworkProfileMode::Independent);
     assert_eq!(profile_set.len(), 2);
 
-    // 2. ProxyMode：snake_case 主格式 + PascalCase/Auto alias + Hash。
     assert_eq!(
         serde_json::to_value(ProxyMode::System).unwrap(),
         json!("system")
@@ -1207,7 +1120,6 @@ fn unified_network_and_update_enums_serde_aliases_custom_and_hash() {
     proxy_mode_set.insert(ProxyMode::Manual);
     assert_eq!(proxy_mode_set.len(), 3);
 
-    // 3. ProxyProtocol：snake_case 主格式 + PascalCase alias + Hash。
     assert_eq!(
         serde_json::to_value(ProxyProtocol::Http).unwrap(),
         json!("http")
@@ -1238,7 +1150,6 @@ fn unified_network_and_update_enums_serde_aliases_custom_and_hash() {
     proto_set.insert(ProxyProtocol::Socks5);
     assert_eq!(proto_set.len(), 3);
 
-    // 4. UpdateChannel：snake_case + PascalCase alias + Custom(String) 往返 + Hash。
     assert_eq!(
         serde_json::to_value(UpdateChannel::Stable).unwrap(),
         json!("stable")
@@ -1279,10 +1190,6 @@ fn unified_network_and_update_enums_serde_aliases_custom_and_hash() {
     assert_eq!(channel_set.len(), 3);
 }
 
-// ============================================================================
-// 场景：防误拖拽设置模型、默认值单调性、钳制、单向迁移、重置与检索（#2448）
-// ============================================================================
-
 #[test]
 fn drag_guard_defaults_and_presets_are_strictly_monotonic() {
     use crate::{DragGuardPresetSetting, DragGuardSettings};
@@ -1296,7 +1203,6 @@ fn drag_guard_defaults_and_presets_are_strictly_monotonic() {
     assert!(strict.enabled);
     assert_eq!(standard.preset, DragGuardPresetSetting::Standard);
 
-    // 严格对齐 Spec #2446 三档精确参数
     assert_eq!(relaxed.min_intent_ms, 140);
     assert_eq!(relaxed.mutating_dwell_ms, 80);
     assert_eq!(relaxed.mutating_chain_dwell_ms, 50);
@@ -1309,7 +1215,6 @@ fn drag_guard_defaults_and_presets_are_strictly_monotonic() {
     assert_eq!(strict.mutating_dwell_ms, 300);
     assert_eq!(strict.mutating_chain_dwell_ms, 180);
 
-    // 严格单调递增 Relaxed < Standard < Strict
     assert!(relaxed.drag_start_dp < standard.drag_start_dp);
     assert!(standard.drag_start_dp < strict.drag_start_dp);
     assert!(relaxed.min_intent_ms < standard.min_intent_ms);
@@ -1332,18 +1237,15 @@ fn drag_guard_serde_defaults_clamping_and_lossless_toggle() {
         MIN_DRAG_GUARD_TARGET_DWELL_MS,
     };
 
-    // 空 JSON 自动补齐 Standard 默认值且 enabled == true
     let empty: DragGuardSettings = serde_json::from_value(json!({})).expect("empty json");
     assert_eq!(empty, DragGuardSettings::default());
 
-    // 仅指定 preset 时按目标档位补齐默认高级参数
     let only_strict: DragGuardSettings =
         serde_json::from_value(json!({ "preset": "strict" })).expect("strict preset json");
     assert!(only_strict.enabled);
     assert_eq!(only_strict.min_intent_ms, 360);
     assert_eq!(only_strict.mutating_dwell_ms, 300);
 
-    // 低于安全下限的非法零延迟值在反序列化期自动钳制
     let clamped: DragGuardSettings = serde_json::from_value(json!({
         "enabled": true,
         "drag_start_dp": 0.0,
@@ -1369,7 +1271,6 @@ fn drag_guard_serde_defaults_clamping_and_lossless_toggle() {
         (clamped.origin_cancel_radius_dp - MIN_DRAG_GUARD_ORIGIN_CANCEL_RADIUS_DP).abs() < 1e-6
     );
 
-    // 关闭开关无损保留预设与自定义微调值
     let custom = DragGuardSettings::from_preset(DragGuardPresetSetting::Strict).with_enabled(false);
     assert!(!custom.enabled);
     assert_eq!(custom.preset, DragGuardPresetSetting::Strict);
@@ -1380,7 +1281,6 @@ fn drag_guard_serde_defaults_clamping_and_lossless_toggle() {
     assert_eq!(roundtripped, custom);
     assert!(roundtripped.with_enabled(true).enabled);
 
-    // apply_preset 保留 enabled 状态
     let mut toggled = DragGuardSettings::default().with_enabled(false);
     toggled.apply_preset(DragGuardPresetSetting::Relaxed);
     assert!(!toggled.enabled);
@@ -1392,7 +1292,6 @@ fn drag_guard_serde_defaults_clamping_and_lossless_toggle() {
 fn legacy_mouse_drag_threshold_migrates_one_way_with_floor_clamping() {
     use crate::MIN_DRAG_GUARD_START_DP;
 
-    // 旧 JSON 缺省 drag_guard 但带高于下限的 mouse_drag_threshold_px -> 单向迁移
     let legacy_high = json!({
         "schema_version": 1,
         "input_and_search": {
@@ -1424,7 +1323,6 @@ fn legacy_mouse_drag_threshold_migrates_one_way_with_floor_clamping() {
         280
     );
 
-    // 旧 JSON 低于安全下限 -> 自动钳制到 >= 5.0dp
     let legacy_low = json!({
         "schema_version": 1,
         "input_and_search": {
@@ -1447,7 +1345,6 @@ fn legacy_mouse_drag_threshold_migrates_one_way_with_floor_clamping() {
             < 1e-6
     );
 
-    // 新 JSON 已存在 drag_guard -> 单向保护，绝不被旧字段覆盖
     let modern = json!({
         "schema_version": 1,
         "input_and_search": {
@@ -1482,7 +1379,6 @@ fn drag_guard_schema_reset_and_search_index_hit() {
     let mut store = SettingsStore::new();
     assert!(store.audit_dead_keys().is_clean());
 
-    // 通过 Schema 写入越界值会被自动钳制
     let patch = store
         .set_value("input_and_search.drag_guard.min_intent_ms", json!(10))
         .expect("clamp min_intent_ms");
@@ -1497,7 +1393,6 @@ fn drag_guard_schema_reset_and_search_index_hit() {
         .expect("disable drag guard");
     assert!(!store.builtin().input_and_search.drag_guard.enabled);
 
-    // 单项重置恢复默认值
     let (item_outcome, _) = store
         .reset(&ResetLevel::Item {
             key: "input_and_search.drag_guard.min_intent_ms".to_owned(),
@@ -1513,7 +1408,6 @@ fn drag_guard_schema_reset_and_search_index_hit() {
     );
     assert!(!store.builtin().input_and_search.drag_guard.enabled);
 
-    // 按域重置恢复剩余项
     let (domain_outcome, _) = store
         .reset(&ResetLevel::Domain {
             domain: "input_and_search".to_owned(),
@@ -1526,7 +1420,6 @@ fn drag_guard_schema_reset_and_search_index_hit() {
     );
     assert!(store.builtin().input_and_search.drag_guard.enabled);
 
-    // 搜索索引可命中中英文与拼音别名
     let matcher = PinyinMatcher::new(PinyinSearchConfig::default());
     let enabled_def = store
         .schema()
@@ -1563,7 +1456,6 @@ fn backdrop_preference_serde_roundtrip_and_mica_alt_alias() {
         assert_eq!(decoded, variant);
     }
 
-    // 历史持久化配置中的 "mica_alt" 必须无损反序列化为 Tabbed。
     let legacy: BackdropPreference =
         serde_json::from_str("\"mica_alt\"").expect("deserialize legacy mica_alt alias");
     assert_eq!(legacy, BackdropPreference::Tabbed);
@@ -1632,7 +1524,6 @@ fn page_background_mode_store_schema_and_serde_roundtrip() {
             .is_err()
     );
 
-    // 序列化与反序列化回环（含缺省字段向后兼容）
     let exported = store.to_json_value().expect("export store");
     let roundtrip = SettingsStore::from_json_value_with_migrations(
         exported.clone(),
@@ -1660,7 +1551,6 @@ fn page_background_mode_store_schema_and_serde_roundtrip() {
         PageBackgroundMode::FollowWindow
     );
 
-    // 单项重置回退默认值
     let (item_outcome, _) = store
         .reset(&ResetLevel::Item {
             key: "appearance.page_background_mode".to_owned(),
@@ -1810,7 +1700,6 @@ fn malformed_dotted_paths_and_schema_domain_reindexing_are_safe() {
         ));
     }
 
-    // 验证同键改域重注册时二级域索引同步更新，不残留旧域条目。
     let mut reg = crate::SettingSchemaRegistry::new();
     reg.register(SettingDefinition::new(
         "custom.flag",
@@ -1843,10 +1732,8 @@ fn pinyin_matcher_handles_polyphone_stress_and_utf8_case_insensitive_queries() {
         shuangpin_scheme: ShuangpinScheme::Microsoft,
         enable_initials: true,
     });
-    // 连续多音字高压输入应受回溯步数上限保护，快速返回而不卡顿。
     let poly_stress = "调行重".repeat(25);
     assert!(matcher.match_text(&poly_stress, "zzzzzzzzzz").is_none());
-    // 含多字节中文与 ASCII 混合的大小写不敏感子串命中。
     let res = matcher
         .match_text("外观主题 FluentUI 设置", "fluentui")
         .expect("mixed utf8 substring match");

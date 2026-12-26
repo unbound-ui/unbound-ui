@@ -1,71 +1,46 @@
-//! 框架统一启动模式解析与保留参数剥离（ADR-0082）。
-//!
-//! 本模块提供无副作用的进程启动探测能力，使运行器（`run_multi_window_with_config`、
-//! `run_windowed_with_options`、`unbound_ui::run_app`）、崩溃处理（`crash`）以及上层业务 CLI
-//! 能够基于同一套「CLI 优先于环境变量」契约统一裁决窗口化与无头模式，并自动剥离框架保留旗标。
-
-/// 框架统一启动模式（ADR-0082）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum LaunchMode {
-    /// 常规桌面窗口模式（默认值）。
     #[default]
     Windowed,
-    /// 完整无头 UI 宿主模式（`--headless` / `--headless=ui` 或 `UNBOUND_HEADLESS=1|true|ui`）。
     HeadlessUi,
-    /// 纯服务无头宿主模式（`--headless=service` 或 `UNBOUND_HEADLESS=service`），仅托管控制面网关。
     HeadlessService,
-    /// 无头冒烟自检模式（`--headless-smoke`），推进固定帧数并验证基础不变量后以退出码 0 退出。
     HeadlessSmoke,
 }
 
 impl LaunchMode {
-    /// 判断当前启动模式是否属于任意无头模式。
     #[must_use]
     pub const fn is_headless(self) -> bool {
         !matches!(self, Self::Windowed)
     }
 }
 
-/// 从命令行参数与环境变量解析得到的框架启动选项（ADR-0082）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct LaunchOptions {
-    /// 生效的启动模式。
     pub mode: LaunchMode,
-    /// 是否显式请求离屏 Vulkan 渲染（`--offscreen` 或 `UNBOUND_OFFSCREEN=1|true`）。
     pub offscreen: bool,
-    /// 可选无头视口尺寸覆写（`--headless-size <WxH>` 或 `UNBOUND_HEADLESS_SIZE=<WxH>`）。
     pub headless_size: Option<(u32, u32)>,
-    /// 是否显式请求启用控制面（`--ctl` 或 `UNBOUND_CTL=1|true`）。
     pub ctl: bool,
-    /// 是否关闭控制面本地鉴权（`--ctl-no-auth` 或 `UNBOUND_CTL_NO_AUTH=1|true`）。
     pub ctl_no_auth: bool,
-    /// 是否额外开启回环 HTTP 控制面监听（`--ctl-http` 或 `UNBOUND_CTL_HTTP=1|true`）。
     pub ctl_http: bool,
-    /// 是否允许控制面测试注入端点（`--ctl-test-injectors` 或 `UNBOUND_CTL_TEST_INJECTORS=1|true`）。
     pub ctl_test_injectors: bool,
 }
 
 impl LaunchOptions {
-    /// 判断当前是否请求了任意无头启动模式。
     #[must_use]
     pub const fn is_headless(&self) -> bool {
         self.mode.is_headless()
     }
 
-    /// 判断当前是否请求了无头冒烟自检模式（`--headless-smoke`）。
     #[must_use]
     pub const fn is_smoke(&self) -> bool {
         matches!(self.mode, LaunchMode::HeadlessSmoke)
     }
 
-    /// 判断当前是否请求了纯服务无头宿主模式（`--headless=service`）。
     #[must_use]
     pub const fn is_service(&self) -> bool {
         matches!(self.mode, LaunchMode::HeadlessService)
     }
 
-    /// 解析最终生效的无头视口尺寸：若显式指定 `--headless-size` / `UNBOUND_HEADLESS_SIZE` 则优先采用，
-    /// 否则继承应用主窗口默认尺寸（保底至少 `1x1`）。
     #[must_use]
     pub fn resolve_viewport(&self, fallback_w: u32, fallback_h: u32) -> (u32, u32) {
         match self.headless_size {
@@ -75,13 +50,11 @@ impl LaunchOptions {
     }
 }
 
-/// 判定环境变量字符串是否代表真值（`1` 或大小写不敏感的 `true`）。
 fn is_truthy_env(val: &str) -> bool {
     let trimmed = val.trim();
     trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
 }
 
-/// 解析 `<WxH>` 尺寸字符串（支持小写 `x` 与大写 `X`，宽高均须大于 0）。
 fn parse_viewport_size(raw: &str) -> Option<(u32, u32)> {
     let trimmed = raw.trim();
     let (w_str, h_str) = trimmed.split_once(['x', 'X'])?;
@@ -93,7 +66,6 @@ fn parse_viewport_size(raw: &str) -> Option<(u32, u32)> {
     Some((w, h))
 }
 
-/// 解析 `UNBOUND_HEADLESS` 环境变量取值。
 fn parse_headless_env(raw: &str) -> Option<LaunchMode> {
     let trimmed = raw.trim();
     if trimmed == "1" || trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("ui")
@@ -108,9 +80,6 @@ fn parse_headless_env(raw: &str) -> Option<LaunchMode> {
     }
 }
 
-/// 纯函数：依据命令行参数与环境变量查找闭包解析 [`LaunchOptions`]（CLI 优先于环境变量）。
-///
-/// 遇到 `--` 透传分隔符后停止解析后续参数，保留给应用自身消费。
 #[must_use]
 pub fn parse_launch_options_from<I, S, F>(args: I, mut env_lookup: F) -> LaunchOptions
 where
@@ -120,7 +89,6 @@ where
 {
     let mut opts = LaunchOptions::default();
 
-    // 1. 先加载环境变量作为基准默认值。
     if let Some(val) = env_lookup("UNBOUND_HEADLESS")
         && let Some(mode) = parse_headless_env(&val)
     {
@@ -157,7 +125,6 @@ where
         opts.ctl_test_injectors = true;
     }
 
-    // 2. 再按顺序应用命令行参数，CLI 严格覆盖环境变量。
     let mut iter = args.into_iter().peekable();
     while let Some(raw_arg) = iter.next() {
         let arg = raw_arg.as_ref();
@@ -202,7 +169,6 @@ where
     opts
 }
 
-/// 判定单个参数是否为框架保留的无值布尔/等号形式旗标。
 fn is_standalone_framework_flag(arg: &str) -> bool {
     if matches!(
         arg,
@@ -222,10 +188,6 @@ fn is_standalone_framework_flag(arg: &str) -> bool {
     arg.starts_with("--headless-size=")
 }
 
-/// 纯函数：从参数序列中剥离全部框架保留启动旗标（含 `--headless-size` 后跟的值），
-/// 保留 `argv[0]`（若传入完整参数序列）及所有业务参数。
-///
-/// 遇到 `--` 透传分隔符后，原样保留 `--` 及后续全部参数。
 #[must_use]
 pub fn strip_framework_args<I, S>(args: I) -> Vec<String>
 where
@@ -248,7 +210,6 @@ where
             continue;
         }
         if arg == "--headless-size" {
-            // 仅当紧随其后的参数不以 `-` 开头时作为尺寸值一并剥离。
             if let Some(next) = iter.peek()
                 && !next.as_ref().starts_with('-')
             {
@@ -265,19 +226,16 @@ where
     out
 }
 
-/// 读取当前进程的框架启动选项（综合 `std::env::args()` 与 `UNBOUND_*` 环境变量）。
 #[must_use]
 pub fn launch_options() -> LaunchOptions {
     parse_launch_options_from(std::env::args().skip(1), |key| std::env::var(key).ok())
 }
 
-/// 进程级快捷探测：判断当前是否以任意无头模式启动（`HeadlessUi` / `HeadlessService` / `HeadlessSmoke`）。
 #[must_use]
 pub fn is_headless_requested() -> bool {
     launch_options().is_headless()
 }
 
-/// 返回剥离全部框架保留旗标后的进程命令行参数（保留 `argv[0]`），供上层业务 CLI 解析器直接消费。
 #[must_use]
 pub fn app_args() -> Vec<String> {
     strip_framework_args(std::env::args())

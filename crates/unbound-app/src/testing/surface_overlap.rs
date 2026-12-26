@@ -1,11 +1,3 @@
-//! 帧级同色背景重叠检测断言工具（ADR-0132 跨仓自动化防回归门禁）。
-//!
-//! 供上游 `unbound-ui` Showcase 回归测试与下游桌面应用（如 `dunting`）集成测试共用：
-//! 在无头运行时单帧场景（[`AppRuntime::scene`]）或原始 [`GpuPrimitiveInstance`] 图元流上，
-//! 自动豁免透明占位图元（[`is_transparent_placeholder_primitive`]），按当前主题 [`Palette`]
-//! 解析所有大面积不透明背景矩形的实际 sRGB RGBA8 颜色，并拦截任意几何大面积重叠且颜色相同
-//! 的冗余双层底板。
-
 use core::fmt::{self, Write as _};
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -16,20 +8,13 @@ use unbound_theme::{Palette, ThemeSet, Token};
 use crate::exploded_layers::{is_transparent_placeholder_primitive, resolve_opaque_surface_fill};
 use crate::{AppRuntime, Application};
 
-/// 帧级同色背景重叠检测配置。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SurfaceOverlapConfig {
-    /// 纳入背景底板审计的最小有效不透明度（`0.0..=1.0`，默认 `0.95`）。
     pub min_alpha: f32,
-    /// 纳入背景底板审计的最小逻辑像素面积（默认 `4096.0`，约 `64×64` px，排除小图标/徽章/细线）。
     pub min_area_px2: f32,
-    /// 触发违例的最小重叠区域面积（默认 `4096.0`）。
     pub min_overlap_area_px2: f32,
-    /// 触发违例的最小重叠占比（`交集面积 / min(下层面积, 上层面积)`，默认 `0.50`）。
     pub min_overlap_ratio: f32,
-    /// 同色判定的单通道 sRGB8 容差（默认 `1`，兼容 f16 LUT 舍入误差）。
     pub color_channel_tolerance: u8,
-    /// 显式豁免的逻辑节点键集合（按需由调用方注入）。
     pub ignored_node_keys: FxHashSet<u64>,
 }
 
@@ -47,14 +32,12 @@ impl Default for SurfaceOverlapConfig {
 }
 
 impl SurfaceOverlapConfig {
-    /// 设置纳入背景底板审计的最小逻辑像素面积。
     #[must_use]
     pub const fn with_min_area_px2(mut self, min_area_px2: f32) -> Self {
         self.min_area_px2 = min_area_px2;
         self
     }
 
-    /// 设置触发违例的最小重叠面积与最小重叠占比。
     #[must_use]
     pub const fn with_min_overlap(
         mut self,
@@ -66,7 +49,6 @@ impl SurfaceOverlapConfig {
         self
     }
 
-    /// 添加显式豁免的逻辑节点键列表。
     #[must_use]
     pub fn with_ignored_nodes(mut self, keys: impl IntoIterator<Item = u64>) -> Self {
         self.ignored_node_keys.extend(keys);
@@ -74,34 +56,20 @@ impl SurfaceOverlapConfig {
     }
 }
 
-/// 单条帧级同色背景叠压违例记录。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SameColorSurfaceOverlap {
-    /// 下层图元索引。
     pub lower_prim_index: usize,
-    /// 上层图元索引。
     pub upper_prim_index: usize,
-    /// 下层所属 UI 节点键（当传入 `node_spans` 时回填）。
     pub lower_node_key: Option<u64>,
-    /// 上层所属 UI 节点键（当传入 `node_spans` 时回填）。
     pub upper_node_key: Option<u64>,
-    /// 下层图元深度 `z`。
     pub lower_z: u16,
-    /// 上层图元深度 `z`。
     pub upper_z: u16,
-    /// 下层几何矩形。
     pub lower_rect: Rect,
-    /// 上层几何矩形。
     pub upper_rect: Rect,
-    /// 重叠交集矩形。
     pub overlap_rect: Rect,
-    /// 相对较小表面的重叠占比（`0.0..=1.0`）。
     pub overlap_ratio: f32,
-    /// 解析后的 sRGB RGBA8 背景色。
     pub color_rgba: [u8; 4],
-    /// 下层主题令牌（直接 RGBA 填充时为 `None`）。
     pub lower_token: Option<Token>,
-    /// 上层主题令牌（直接 RGBA 填充时为 `None`）。
     pub upper_token: Option<Token>,
 }
 
@@ -137,25 +105,19 @@ impl fmt::Display for SameColorSurfaceOverlap {
     }
 }
 
-/// 单帧同色背景重叠检查报告。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SurfaceOverlapReport {
-    /// 纳入审计的大面积可见背景表面数量。
     pub checked_surfaces: usize,
-    /// 本帧按 ADR-0132 透明占位豁免规则跳过的纯占位图元数量。
     pub filtered_placeholders: usize,
-    /// 检测到的同色背景叠压违例列表。
     pub overlaps: Vec<SameColorSurfaceOverlap>,
 }
 
 impl SurfaceOverlapReport {
-    /// 当前帧是否存在零同色背景叠压违例。
     #[must_use]
     pub fn is_clean(&self) -> bool {
         self.overlaps.is_empty()
     }
 
-    /// 生成便于断言失败输出的人类可读摘要。
     #[must_use]
     pub fn summary(&self) -> String {
         if self.overlaps.is_empty() {
@@ -189,7 +151,6 @@ struct AuditedSurface {
     token: Option<Token>,
 }
 
-/// 在给定图元流与主题调色板上执行帧级同色背景重叠审计。
 #[must_use]
 pub fn check_primitives_surface_overlaps(
     primitives: &[GpuPrimitiveInstance],
@@ -276,7 +237,6 @@ pub fn check_primitives_surface_overlaps(
     report
 }
 
-/// 断言给定图元流不存在任何同色背景叠压违例，违例时输出完整诊断摘要并 panic。
 pub fn assert_primitives_no_same_color_surface_overlap(
     primitives: &[GpuPrimitiveInstance],
     node_spans: Option<&FxHashMap<u64, (u32, u32)>>,
@@ -291,13 +251,11 @@ pub fn assert_primitives_no_same_color_surface_overlap(
     );
 }
 
-/// 使用默认配置检查无头运行时当前帧的同色背景重叠情况。
 #[must_use]
 pub fn check_frame_surface_overlaps<A: Application>(rt: &AppRuntime<A>) -> SurfaceOverlapReport {
     check_frame_surface_overlaps_with_config(rt, &SurfaceOverlapConfig::default())
 }
 
-/// 使用自定义配置检查无头运行时当前帧的同色背景重叠情况。
 #[must_use]
 pub fn check_frame_surface_overlaps_with_config<A: Application>(
     rt: &AppRuntime<A>,
@@ -309,12 +267,10 @@ pub fn check_frame_surface_overlaps_with_config<A: Application>(
     check_primitives_surface_overlaps(&scene.primitives, Some(&scene.node_spans), palette, config)
 }
 
-/// 使用默认配置断言无头运行时当前帧不存在同色背景叠压。
 pub fn assert_frame_no_same_color_surface_overlap<A: Application>(rt: &AppRuntime<A>) {
     assert_frame_no_same_color_surface_overlap_with_config(rt, &SurfaceOverlapConfig::default());
 }
 
-/// 使用自定义配置断言无头运行时当前帧不存在同色背景叠压。
 pub fn assert_frame_no_same_color_surface_overlap_with_config<A: Application>(
     rt: &AppRuntime<A>,
     config: &SurfaceOverlapConfig,

@@ -1,14 +1,3 @@
-//! 声明式内容切换宿主（`ContentTransitionHost`）与加载态控件适配层。
-//!
-//! 整合前置工单的三大核心能力，为 `Tab`、`NavigationView` 与 `WorkspaceWindowShell`
-//! 提供统一、零宿主业务概念的声明式内容切换抽象：
-//! - 双轨转场（[`TransitionMode::DualSlide`] / [`TransitionMode::SingleEnter`] /
-//!   [`TransitionMode::CrossFade`]）与方向自适应推导（[`NavigationAxis`]）；
-//! - 作用域级状态冻结（[`crate::state_store::ScopedFreeze`]）与三态挂载策略
-//!   （[`MountPolicy`] 容器级默认 + 单页覆写 + 退场期防回收保护）；
-//! - 防闪烁加载门控（[`LoadingGateState`]）+ 结构化骨架预设（[`SkeletonPreset`]）
-//!   + 解析矢量 `Spinner` 默认回退，并联动 `content_ready` 与 `ScrollRestoreTicket`。
-
 use rustc_hash::FxHashMap;
 use unbound_anim::{MotionCategory, MotionPolicy};
 use unbound_math::{Rect, Vec2};
@@ -23,45 +12,28 @@ use unbound_widgets::{
 
 use crate::state_store::{MountPolicy, MountPolicyController, MountSyncOutcome, WidgetStateStore};
 
-/// 下游扩展与宿主容器显式声明的骨架屏策略（严禁实现 `Default`，强制调用方显式决策）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SkeletonPolicy<S = ()> {
-    /// 由控件几何描述符通过 `SkeletonDerivable` 自动推导视口级结构化骨架。
     AutoDerived,
-    /// 由宿主或扩展提供自定义骨架配置载荷。
     Custom(S),
-    /// 纯内存同步数据源：无需展示异步加载骨架占位。
     SyncInMemory,
 }
 
-/// 声明式内容切换宿主中单个页面的配置描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContentPageSpec {
-    /// 页面稳定标识（同时作为转场路由 ID 与 `WidgetStateStore` 冻结作用域 `scope_id`）。
     pub page_id: u64,
-    /// 可选单页挂载保活策略覆写；为 `None` 时继承容器级默认 [`MountPolicy`]。
     pub mount_policy: Option<MountPolicy>,
-    /// 该页当前是否可渲染（如冷启动未水合或重型离屏视图未就绪时传 `false`，
-    /// 切离时自动从 `DualSlide` 安全降级为 `SingleEnter`）。
     pub renderable: bool,
-    /// 可选单页转场模式覆写（如重型 GPU 视图可显式指定 `Some(TransitionMode::SingleEnter)`）。
     pub transition_mode: Option<TransitionMode>,
-    /// 该页异步数据是否仍在加载中。
     pub loading: bool,
-    /// 可选单页加载门控配置覆写；为 `None` 时继承宿主默认 [`LoadingGateConfig`]。
     pub loading_config: Option<LoadingGateConfig>,
-    /// 可选单页分级加载策略覆写（优先于默认 `loading_placeholder` 回退，兼容既有配置）。
     pub loading_tier_policy: Option<LoadingTierPolicy>,
-    /// 可选单页骨架屏预设；为 `None` 时继承宿主预设（均未指定时回退为解析矢量 `Spinner`）。
     pub loading_placeholder: Option<SkeletonPreset>,
-    /// 可选单页加载态无障碍播报标签；为 `None` 时继承宿主默认标签。
     pub loading_label: Option<String>,
-    /// 与该页 `LoadingGateState::content_ready` 联动的持久化滚动区键列表（ADR-0062）。
     pub scroll_persist_keys: Vec<PersistKey>,
 }
 
 impl ContentPageSpec {
-    /// 创建默认可渲染、继承容器策略的页面描述符。
     #[must_use]
     pub const fn new(page_id: u64) -> Self {
         Self {
@@ -78,77 +50,66 @@ impl ContentPageSpec {
         }
     }
 
-    /// 覆写该页的挂载保活策略。
     #[must_use]
     pub const fn with_mount_policy(mut self, policy: MountPolicy) -> Self {
         self.mount_policy = Some(policy);
         self
     }
 
-    /// 声明该页当前是否可渲染（用于未水合页面自动降级为 `SingleEnter`）。
     #[must_use]
     pub const fn with_renderable(mut self, renderable: bool) -> Self {
         self.renderable = renderable;
         self
     }
 
-    /// 覆写该页的转场模式（如重型 GPU 视图指定 `TransitionMode::SingleEnter`）。
     #[must_use]
     pub const fn with_transition_mode(mut self, mode: TransitionMode) -> Self {
         self.transition_mode = Some(mode);
         self
     }
 
-    /// 声明该页是否处于异步加载中。
     #[must_use]
     pub const fn with_loading(mut self, loading: bool) -> Self {
         self.loading = loading;
         self
     }
 
-    /// 覆写该页的防闪烁加载门控配置。
     #[must_use]
     pub const fn with_loading_config(mut self, config: LoadingGateConfig) -> Self {
         self.loading_config = Some(config);
         self
     }
 
-    /// 为该页指定分级加载策略（支持静默窗 → `Spinner` → `Skeleton` 分级升级）。
     #[must_use]
     pub fn with_loading_tier_policy(mut self, policy: LoadingTierPolicy) -> Self {
         self.loading_tier_policy = Some(policy);
         self
     }
 
-    /// 为该页指定结构化骨架屏预设。
     #[must_use]
     pub fn with_loading_preset(mut self, preset: SkeletonPreset) -> Self {
         self.loading_placeholder = Some(preset);
         self
     }
 
-    /// 为该页指定可选骨架屏预设（`None` 时回退为解析矢量 `Spinner`）。
     #[must_use]
     pub fn with_loading_optional_preset(mut self, preset: Option<SkeletonPreset>) -> Self {
         self.loading_placeholder = preset;
         self
     }
 
-    /// 设置该页加载态无障碍播报标签。
     #[must_use]
     pub fn with_loading_label(mut self, label: impl Into<String>) -> Self {
         self.loading_label = Some(label.into());
         self
     }
 
-    /// 绑定单个与该页 `content_ready` 联动的持久化滚动区键。
     #[must_use]
     pub fn with_scroll_persist_key(mut self, key: impl Into<PersistKey>) -> Self {
         self.scroll_persist_keys.push(key.into());
         self
     }
 
-    /// 批量绑定与该页 `content_ready` 联动的持久化滚动区键。
     #[must_use]
     pub fn with_scroll_persist_keys<I, K>(mut self, keys: I) -> Self
     where
@@ -161,37 +122,23 @@ impl ContentPageSpec {
     }
 }
 
-/// 声明式内容切换宿主描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContentTransitionHostDesc {
-    /// 容器内有序页面描述符列表（顺序用于按索引差自动推导转场方向）。
     pub pages: Vec<ContentPageSpec>,
-    /// 当前激活页面标识。
     pub active_page_id: u64,
-    /// 导航主轴方向（决定索引差自动推导左右、上下或微升方向）。
     pub axis: NavigationAxis,
-    /// 容器默认转场模式（默认 [`TransitionMode::SingleEnter`]）。
     pub transition_mode: TransitionMode,
-    /// 可选显式转场方向覆写；为 `None` 时按 `axis` 与新旧索引差自动推导。
     pub transition_override: Option<NavigationTransitionInfo>,
-    /// 容器级默认挂载与保活策略（默认 `LazyKeepAlive { max_cached: None }`）。
     pub default_mount_policy: MountPolicy,
-    /// 宿主级加载状态标志（与当前激活页的 `page.loading` 取逻辑或）。
     pub loading: bool,
-    /// 可选宿主级加载门控配置覆写；为 `None` 时自动继承运行时 `AppContext::loading_feedback_policy()`。
     pub loading_config: Option<LoadingGateConfig>,
-    /// 宿主级默认分级加载策略（可选；与既有 `loading_config` / `loading_placeholder` 完全兼容）。
     pub loading_tier_policy: Option<LoadingTierPolicy>,
-    /// 宿主级默认骨架屏预设；为 `None` 时自动回退为解析矢量 `Spinner`。
     pub loading_placeholder: Option<SkeletonPreset>,
-    /// 宿主级默认加载态无障碍播报标签（默认 `"Loading"`）。
     pub loading_label: String,
-    /// 宿主级持久化滚动区键列表（在激活页 `content_ready` 时统一放行）。
     pub scroll_persist_keys: Vec<PersistKey>,
 }
 
 impl ContentTransitionHostDesc {
-    /// 创建默认配置的内容切换宿主描述符（水平方向 + `SingleEnter` + `LazyKeepAlive`）。
     #[must_use]
     pub fn new(pages: Vec<ContentPageSpec>, active_page_id: u64) -> Self {
         Self {
@@ -210,22 +157,16 @@ impl ContentTransitionHostDesc {
         }
     }
 
-    /// 构造水平标签页内容切换宿主描述符。
     #[must_use]
     pub fn tabs(pages: Vec<ContentPageSpec>, active_page_id: u64) -> Self {
         Self::new(pages, active_page_id).with_axis(NavigationAxis::Horizontal)
     }
 
-    /// 构造垂直标签页内容切换宿主描述符。
     #[must_use]
     pub fn vertical_tabs(pages: Vec<ContentPageSpec>, active_page_id: u64) -> Self {
         Self::new(pages, active_page_id).with_axis(NavigationAxis::Vertical)
     }
 
-    /// 按 `NavigationViewPaneDisplayMode` 自动推导主轴方向的导航内容切换宿主描述符。
-    ///
-    /// - [`NavigationViewPaneDisplayMode::Top`] 映射为 [`NavigationAxis::Horizontal`]；
-    /// - 侧边模式（`Auto` / `Left` / `LeftCompact` / `LeftMinimal`）映射为 [`NavigationAxis::Vertical`]。
     #[must_use]
     pub fn navigation(
         pages: Vec<ContentPageSpec>,
@@ -242,49 +183,42 @@ impl ContentTransitionHostDesc {
         Self::new(pages, active_page_id).with_axis(axis)
     }
 
-    /// 设置导航轴向。
     #[must_use]
     pub const fn with_axis(mut self, axis: NavigationAxis) -> Self {
         self.axis = axis;
         self
     }
 
-    /// 设置容器默认转场模式。
     #[must_use]
     pub const fn with_transition_mode(mut self, mode: TransitionMode) -> Self {
         self.transition_mode = mode;
         self
     }
 
-    /// 显式覆写本次切换的转场方向。
     #[must_use]
     pub const fn with_transition_override(mut self, info: NavigationTransitionInfo) -> Self {
         self.transition_override = Some(info);
         self
     }
 
-    /// 设置容器级默认挂载与保活策略。
     #[must_use]
     pub const fn with_default_mount_policy(mut self, policy: MountPolicy) -> Self {
         self.default_mount_policy = policy;
         self
     }
 
-    /// 设置宿主级加载状态标志。
     #[must_use]
     pub const fn with_loading(mut self, loading: bool) -> Self {
         self.loading = loading;
         self
     }
 
-    /// 显式覆写宿主级防闪烁加载门控配置（优先于运行时全局加载延迟策略）。
     #[must_use]
     pub const fn with_loading_config(mut self, config: LoadingGateConfig) -> Self {
         self.loading_config = Some(config);
         self
     }
 
-    /// 显式覆写宿主级分级加载策略（支持 T1 → T2 分级升级，同步自动推导门控配置）。
     #[must_use]
     pub fn with_loading_tier_policy(mut self, policy: LoadingTierPolicy) -> Self {
         self.loading_config = Some(policy.gate_config());
@@ -292,35 +226,30 @@ impl ContentTransitionHostDesc {
         self
     }
 
-    /// 设置宿主级默认结构化骨架屏预设。
     #[must_use]
     pub fn with_loading_preset(mut self, preset: SkeletonPreset) -> Self {
         self.loading_placeholder = Some(preset);
         self
     }
 
-    /// 设置宿主级默认可选骨架屏预设（`None` 时回退为解析矢量 `Spinner`）。
     #[must_use]
     pub fn with_loading_optional_preset(mut self, preset: Option<SkeletonPreset>) -> Self {
         self.loading_placeholder = preset;
         self
     }
 
-    /// 设置宿主级默认加载态无障碍标签。
     #[must_use]
     pub fn with_loading_label(mut self, label: impl Into<String>) -> Self {
         self.loading_label = label.into();
         self
     }
 
-    /// 绑定单个与激活页 `content_ready` 联动的持久化滚动区键。
     #[must_use]
     pub fn with_scroll_persist_key(mut self, key: impl Into<PersistKey>) -> Self {
         self.scroll_persist_keys.push(key.into());
         self
     }
 
-    /// 批量绑定与激活页 `content_ready` 联动的持久化滚动区键。
     #[must_use]
     pub fn with_scroll_persist_keys<I, K>(mut self, keys: I) -> Self
     where
@@ -332,13 +261,11 @@ impl ContentTransitionHostDesc {
         self
     }
 
-    /// 查找指定页面描述符。
     #[must_use]
     pub fn find_page(&self, page_id: u64) -> Option<&ContentPageSpec> {
         self.pages.iter().find(|page| page.page_id == page_id)
     }
 
-    /// 解析指定页面生效的分级加载策略（页面级优先于宿主级）。
     #[must_use]
     pub fn effective_loading_tier_policy(&self, page_id: u64) -> Option<&LoadingTierPolicy> {
         self.find_page(page_id)
@@ -346,7 +273,6 @@ impl ContentTransitionHostDesc {
             .or(self.loading_tier_policy.as_ref())
     }
 
-    /// 解析指定页面生效的加载门控配置（页面显式覆写 → 宿主显式覆写 → 运行时全局 [`unbound_theme::LoadingFeedbackPolicy`]）。
     #[must_use]
     pub fn effective_loading_config_with_default(
         &self,
@@ -370,7 +296,6 @@ impl ContentTransitionHostDesc {
         LoadingGateConfig::from_policy(default_policy)
     }
 
-    /// 解析指定页面生效的加载门控配置（未指定覆写时回退默认 `250ms / 200ms` 策略）。
     #[must_use]
     pub fn effective_loading_config(&self, page_id: u64) -> LoadingGateConfig {
         self.effective_loading_config_with_default(
@@ -379,7 +304,6 @@ impl ContentTransitionHostDesc {
         )
     }
 
-    /// 解析指定页面生效的骨架屏预设（`None` 表示回退为解析矢量 `Spinner`）。
     #[must_use]
     pub fn effective_loading_placeholder(&self, page_id: u64) -> Option<SkeletonPreset> {
         self.find_page(page_id)
@@ -387,7 +311,6 @@ impl ContentTransitionHostDesc {
             .or_else(|| self.loading_placeholder.clone())
     }
 
-    /// 解析指定页面生效的加载态无障碍标签。
     #[must_use]
     pub fn effective_loading_label(&self, page_id: u64) -> String {
         self.find_page(page_id)
@@ -396,37 +319,24 @@ impl ContentTransitionHostDesc {
     }
 }
 
-/// 单帧同步 [`ContentTransitionHostState::sync`] 产出的转场、挂载与加载门控决策快照。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContentTransitionSyncResult {
-    /// 当前帧入场与可选退场页的双轨变换快照。
     pub frame: PageTransitionFrame,
-    /// 本帧挂载策略同步结果（活跃渲染集、新冻结集、解冻集、淘汰集）。
     pub mount_outcome: MountSyncOutcome,
-    /// 当前激活页的加载门控阶段。
     pub active_loading_phase: LoadingGatePhase,
-    /// 当前激活页真实内容是否已就绪（用于联动持久化滚动区恢复）。
     pub active_content_ready: bool,
-    /// 本帧转为就绪状态、需要通知 `ScrollPersistenceManager::mark_content_ready` 的键列表。
     pub ready_scroll_keys: Vec<PersistKey>,
-    /// 当前宿主是否仍有需要连续帧保活的视觉动画（转场、可见占位动画或衔接过渡；`PendingDelay` 恒为 `false`）。
     pub needs_animation: bool,
-    /// 下一次离散门控阈值唤醒的精确剩余毫秒数（供运行时以 `AnimationDemand::After` 0-FPS 单次唤醒）。
     pub next_discrete_wake_ms: Option<u32>,
 }
 
-/// 内容切换宿主或独立加载作用域单次步进结果（严格区分结构跃迁与纯 Tier 2 相位动画）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ContentHostTickOutcome {
-    /// 是否发生了需要重建视图树的结构/布局/透明度变化（转场滑动、阶段跃迁、层级升级或 `Revealing` 渐变）。
     pub(crate) structural_changed: bool,
-    /// 步进后是否仍存在需要连续帧保活的视觉动画。
     pub(crate) needs_continuous: bool,
-    /// 步进后下一次离散时间阈值的精确剩余毫秒数（若无则为 `None`）。
     pub(crate) next_discrete_wake_ms: Option<u32>,
 }
 
-/// 声明式内容切换宿主的运行期状态（托管于 `WidgetStateStore`）。
 #[derive(Clone, Debug)]
 pub struct ContentTransitionHostState {
     transition: PageTransitionState,
@@ -444,7 +354,6 @@ impl Default for ContentTransitionHostState {
 }
 
 impl ContentTransitionHostState {
-    /// 创建内容切换宿主状态机。
     #[must_use]
     pub fn new(initial_page_id: u64, default_policy: MountPolicy) -> Self {
         Self {
@@ -457,8 +366,6 @@ impl ContentTransitionHostState {
         }
     }
 
-    /// 同步本帧描述符、全局 [`MotionPolicy`] 与 [`WidgetStateStore`] 作用域冻结状态
-    /// （未显式覆写延迟配置时回退默认加载延迟策略）。
     pub fn sync(
         &mut self,
         desc: &ContentTransitionHostDesc,
@@ -473,8 +380,6 @@ impl ContentTransitionHostState {
         )
     }
 
-    /// 同步本帧描述符、全局 [`MotionPolicy`]、全局 [`unbound_theme::LoadingFeedbackPolicy`]
-    /// 与 [`WidgetStateStore`] 作用域冻结状态。
     pub fn sync_with_loading_policy(
         &mut self,
         desc: &ContentTransitionHostDesc,
@@ -544,7 +449,6 @@ impl ContentTransitionHostState {
             }
         }
 
-        // 若退场页在过渡中途变为不可渲染或被移除，立即安全降级为 `SingleEnter`。
         if let Some(out_id) = self.transition.outgoing_route_id() {
             let still_renderable = desc.find_page(out_id).is_some_and(|spec| spec.renderable)
                 && self.mount_controller.is_mounted(out_id);
@@ -617,13 +521,11 @@ impl ContentTransitionHostState {
         }
     }
 
-    /// 推进宿主内部的页面转场与活跃加载门控动画；全部收敛或处于减弱动效静止态时返回 `false`。
     pub fn tick(&mut self, dt_s: f32, policy: MotionPolicy) -> bool {
         let outcome = self.tick_detailed(dt_s, policy);
         outcome.needs_continuous || outcome.next_discrete_wake_ms.is_some()
     }
 
-    /// 推进宿主内部的页面转场与加载门控状态机，并精确区分结构跃迁、连续保活与离散定时唤醒。
     pub(crate) fn tick_detailed(
         &mut self,
         dt_s: f32,
@@ -658,7 +560,6 @@ impl ContentTransitionHostState {
         }
     }
 
-    /// 判断当前宿主在给定 [`MotionPolicy`] 下是否需要连续帧保活（不包含 `PendingDelay` 静默等待）。
     #[must_use]
     pub fn needs_continuous_animation(&self, policy: MotionPolicy) -> bool {
         self.transition.is_animating()
@@ -668,7 +569,6 @@ impl ContentTransitionHostState {
                 .any(|gate| gate.needs_continuous_animation(policy))
     }
 
-    /// 返回所有活跃页面加载门控中最近的离散时间阈值剩余毫秒数。
     #[must_use]
     pub fn next_discrete_wake_ms(&self) -> Option<u32> {
         self.loading_gates
@@ -677,31 +577,26 @@ impl ContentTransitionHostState {
             .min()
     }
 
-    /// 判断当前宿主在给定 [`MotionPolicy`] 下是否仍存在活跃动画或待触发离散计时。
     #[must_use]
     pub fn is_animating(&self, policy: MotionPolicy) -> bool {
         self.needs_continuous_animation(policy) || self.next_discrete_wake_ms().is_some()
     }
 
-    /// 访问底层页面转场状态机。
     #[must_use]
     pub const fn transition(&self) -> &PageTransitionState {
         &self.transition
     }
 
-    /// 访问底层挂载保活策略控制器。
     #[must_use]
     pub const fn mount_controller(&self) -> &MountPolicyController {
         &self.mount_controller
     }
 
-    /// 访问指定页面的加载门控状态机。
     #[must_use]
     pub fn loading_gate(&self, page_id: u64) -> Option<&LoadingGateState> {
         self.loading_gates.get(&page_id)
     }
 
-    /// 返回当前激活页面标识。
     #[must_use]
     pub const fn active_page_id(&self) -> Option<u64> {
         self.active_page_id
@@ -728,7 +623,6 @@ impl ContentTransitionHostState {
     }
 }
 
-/// 独立容器/组件级分级加载作用域状态（供 `ViewBuilder::loading_scope` 托管于 `WidgetStateStore`）。
 #[derive(Clone, Debug)]
 pub struct LoadingScopeState {
     gate: LoadingGateState,
@@ -741,7 +635,6 @@ impl Default for LoadingScopeState {
 }
 
 impl LoadingScopeState {
-    /// 创建默认就绪态的独立加载作用域状态机。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -749,7 +642,6 @@ impl LoadingScopeState {
         }
     }
 
-    /// 同步本帧加载标志、[`LoadingTierPolicy`] 与全局 [`MotionPolicy`]，返回当前门控快照。
     pub fn sync(
         &mut self,
         loading: bool,
@@ -764,10 +656,6 @@ impl LoadingScopeState {
         )
     }
 
-    /// 同步本帧加载标志、可选显式 [`LoadingTierPolicy`]、运行时全局
-    /// [`unbound_theme::LoadingFeedbackPolicy`] 与 [`MotionPolicy`]，返回当前门控快照。
-    ///
-    /// 当 `tier_policy` 为 `None` 时自动继承 `default_policy`；显式传入 `Some(policy)` 时优先使用覆写值。
     pub fn sync_with_loading_policy(
         &mut self,
         loading: bool,
@@ -784,7 +672,6 @@ impl LoadingScopeState {
         self.gate
     }
 
-    /// 推进加载作用域门控计时器，严格区分阶段/层级跃迁与纯 Tier 2 连续动画。
     pub(crate) fn tick_detailed(
         &mut self,
         dt_s: f32,
@@ -809,36 +696,29 @@ impl LoadingScopeState {
         }
     }
 
-    /// 访问底层 [`LoadingGateState`]。
     #[must_use]
     pub const fn gate(&self) -> &LoadingGateState {
         &self.gate
     }
 
-    /// 判断当前加载作用域是否需要连续帧保活。
     #[must_use]
     pub fn needs_continuous_animation(&self, motion: MotionPolicy) -> bool {
         self.gate.needs_continuous_animation(motion)
     }
 
-    /// 返回下一次离散阈值唤醒的精确剩余毫秒数。
     #[must_use]
     pub fn next_discrete_wake_ms(&self) -> Option<u32> {
         self.gate.next_discrete_wake_ms()
     }
 }
 
-/// 单块骨架屏的 `UiWidget` 声明式适配层（供 `ViewBuilder::skeleton_box` 使用，支持 Tier 2 原地覆写）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SkeletonBoxWidget {
-    /// 骨架块描述符。
     pub desc: SkeletonDesc,
-    /// 当前帧生效的全局 [`MotionPolicy`]。
     pub policy: MotionPolicy,
 }
 
 impl SkeletonBoxWidget {
-    /// 构造骨架块适配控件。
     #[must_use]
     pub const fn new(desc: SkeletonDesc, policy: MotionPolicy) -> Self {
         Self { desc, policy }
@@ -900,29 +780,21 @@ impl UiWidget for SkeletonBoxWidget {
     ) -> WidgetOutput {
         let mut resolved = self.desc;
         resolved.rect = rect;
-        // 清除静态快照相位，确保 Tier 2 原地覆写期间直接消费 `widget_state` 的最新推进相位。
         resolved.shared_phase = None;
         resolved.render_with_policy(widget_state, self.policy)
     }
 }
 
-/// 结构化骨架屏预设的 `UiWidget` 声明式适配层（供 `ViewBuilder::skeleton_preset` 使用，支持 Tier 2 原地覆写）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SkeletonPresetWidget {
-    /// 结构化骨架屏预设。
     pub preset: SkeletonPreset,
-    /// 是否启用扫光动画（受 `MotionCategory::Decorative` 策略约束）。
     pub animated: bool,
-    /// 外围实时区域无障碍标签。
     pub label: String,
-    /// 可选全局同步扫光相位（在重建期同步至内部状态，确保同屏所有骨架块严格同相）。
     pub shared_phase: Option<f32>,
-    /// 当前帧生效的全局 [`MotionPolicy`]。
     pub policy: MotionPolicy,
 }
 
 impl SkeletonPresetWidget {
-    /// 构造结构化骨架预设适配控件。
     #[must_use]
     pub fn new(preset: SkeletonPreset, animated: bool, policy: MotionPolicy) -> Self {
         Self {
@@ -934,14 +806,12 @@ impl SkeletonPresetWidget {
         }
     }
 
-    /// 设置无障碍播报标签。
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self
     }
 
-    /// 注入全局同步扫光相位 `[0.0, 1.0)`。
     #[must_use]
     pub fn with_shared_phase(mut self, phase: Option<f32>) -> Self {
         self.shared_phase = phase.map(|p| {
@@ -1006,21 +876,15 @@ impl UiWidget for SkeletonPresetWidget {
     }
 }
 
-/// 解析矢量加载环的 `UiWidget` 声明式适配层（供 `ViewBuilder::spinner` 使用，支持 Tier 2 原地覆写）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpinnerWidget {
-    /// 加载环描述符。
     pub desc: SpinnerDesc,
-    /// 是否启用旋转动画（受 `MotionPolicy::reduced_motion` 约束）。
     pub active: bool,
-    /// 可选全局同步旋转相位 `[0.0, 1.0)`。
     pub shared_phase: Option<f32>,
-    /// 当前帧生效的全局 [`MotionPolicy`]。
     pub policy: MotionPolicy,
 }
 
 impl SpinnerWidget {
-    /// 构造加载环适配控件。
     #[must_use]
     pub const fn new(desc: SpinnerDesc, active: bool, policy: MotionPolicy) -> Self {
         Self {
@@ -1031,7 +895,6 @@ impl SpinnerWidget {
         }
     }
 
-    /// 注入全局同步旋转相位 `[0.0, 1.0)`。
     #[must_use]
     pub fn with_shared_phase(mut self, phase: Option<f32>) -> Self {
         self.shared_phase = phase.map(|p| {
@@ -1103,19 +966,14 @@ impl UiWidget for SpinnerWidget {
     }
 }
 
-/// 局部加载锁定遮罩的 `UiWidget` 声明式适配层（供 `ViewBuilder::loading_overlay` 使用，支持 Tier 2 原地覆写）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct LoadingOverlayWidget {
-    /// 遮罩描述符。
     pub desc: LoadingOverlayDesc,
-    /// 可选全局同步旋转相位 `[0.0, 1.0)`。
     pub shared_phase: Option<f32>,
-    /// 当前帧生效的全局 [`MotionPolicy`]。
     pub policy: MotionPolicy,
 }
 
 impl LoadingOverlayWidget {
-    /// 构造局部加载遮罩适配控件。
     #[must_use]
     pub const fn new(desc: LoadingOverlayDesc, policy: MotionPolicy) -> Self {
         Self {
@@ -1125,7 +983,6 @@ impl LoadingOverlayWidget {
         }
     }
 
-    /// 注入全局同步旋转相位 `[0.0, 1.0)`。
     #[must_use]
     pub fn with_shared_phase(mut self, phase: Option<f32>) -> Self {
         self.shared_phase = phase.map(|p| {
@@ -1197,14 +1054,12 @@ impl UiWidget for LoadingOverlayWidget {
     }
 }
 
-/// 宿主内部加载占位视图的持久化动画状态（供 Tier 2 原地覆写期间同步推进扫光与加载环相位）。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct HostLoadingPlaceholderState {
     pub(crate) skeleton: SkeletonState,
     pub(crate) spinner: SpinnerState,
 }
 
-/// 宿主内部由 [`LoadingGateState`] 驱动的加载占位视图适配层（骨架预设或 `Spinner` 回退，支持 Tier 2 原地覆写）。
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct HostLoadingPlaceholderWidget {
     pub(crate) placeholder: LoadingPlaceholder,
@@ -1263,7 +1118,6 @@ impl UiWidget for HostLoadingPlaceholderWidget {
     ) -> WidgetOutput {
         let mut resolved = self.placeholder.clone();
         resolved.rect = rect;
-        // 清除静态快照相位，使 Tier 2 原地覆写期间直接消费 `widget_state.skeleton` 最新相位。
         resolved.shared_phase = None;
         resolved.render(
             &widget_state.skeleton,
@@ -1291,7 +1145,6 @@ mod tests {
         let mut state = ContentTransitionHostState::new(1, MountPolicy::lazy_keep_alive(None));
         let policy = MotionPolicy::normal();
 
-        // 第 1 帧：显式启用 DualSlide，激活第 1 页并写入作用域内控件状态。
         let desc1 = ContentTransitionHostDesc::tabs(
             vec![
                 ContentPageSpec::new(1),
@@ -1309,7 +1162,6 @@ mod tests {
         });
         let _ = store.end_frame();
 
-        // 第 2 帧：切至第 2 页，DualSlide 期间第 1 页仍受保护且未被冻结。
         let desc2 = ContentTransitionHostDesc::tabs(desc1.pages.clone(), 2)
             .with_transition_mode(TransitionMode::DualSlide);
         store.begin_frame();
@@ -1332,7 +1184,6 @@ mod tests {
         });
         let _ = store.end_frame();
 
-        // 推进转场直至收敛：返回 false 后，下一次 sync 将第 1 页按 LazyKeepAlive 冻结。
         let mut steps = 0;
         while state.tick(0.05, policy) {
             steps += 1;
@@ -1351,7 +1202,6 @@ mod tests {
         assert!(changes.unmounted.is_empty());
         assert_eq!(store.get::<u32>(101), Some(&42));
 
-        // 切至第 3 页并待转场结束：第 2 页覆写为 LazyUnmount，过渡结束后即刻卸载。
         let desc3 = ContentTransitionHostDesc::tabs(desc1.pages, 3)
             .with_transition_mode(TransitionMode::DualSlide);
         store.begin_frame();
@@ -1384,7 +1234,6 @@ mod tests {
         .with_transition_mode(TransitionMode::DualSlide);
         let _ = state.sync(&desc1, policy, &mut store);
 
-        // 从不可渲染的第 1 页切到第 2 页：自动降级为 SingleEnter，无退场槽位。
         let desc2 = ContentTransitionHostDesc::tabs(desc1.pages.clone(), 2)
             .with_transition_mode(TransitionMode::DualSlide);
         let sync2 = state.sync(&desc2, policy, &mut store);
@@ -1392,7 +1241,6 @@ mod tests {
         assert_eq!(sync2.frame.outgoing_route_id, None);
         assert!(sync2.frame.incoming.active);
 
-        // 从第 2 页切到显式指定 SingleEnter 的第 3 页：同样走 SingleEnter。
         while state.tick(0.05, policy) {}
         let desc3 = ContentTransitionHostDesc::tabs(desc1.pages, 3)
             .with_transition_mode(TransitionMode::DualSlide);
@@ -1419,7 +1267,6 @@ mod tests {
         let _ = state.sync(&desc1, policy, &mut store);
         let _ = store.end_frame();
 
-        // 默认切换至第 2 页：任意动画帧均只渲染目标新页，无退场页叠影。
         let desc2 =
             ContentTransitionHostDesc::navigation(pages, 2, NavigationViewPaneDisplayMode::Left);
         store.begin_frame();
@@ -1448,7 +1295,6 @@ mod tests {
         let mut store = WidgetStateStore::new();
         let mut state = ContentTransitionHostState::new(10, MountPolicy::default());
 
-        // 侧边导航默认推导垂直上下滑动。
         let side_desc1 = ContentTransitionHostDesc::navigation(
             vec![ContentPageSpec::new(10), ContentPageSpec::new(20)],
             10,
@@ -1467,7 +1313,6 @@ mod tests {
         );
         assert!(sync_normal.needs_animation);
 
-        // 启用减弱动效后瞬切并停止请求连续帧。
         let sync_reduced = state.sync(&side_desc1, MotionPolicy::reduced(), &mut store);
         assert!(!sync_reduced.needs_animation);
         assert!(!state.tick(0.016, MotionPolicy::reduced()));
@@ -1497,7 +1342,6 @@ mod tests {
         assert!(sync_loading.ready_scroll_keys.is_empty());
         assert!(sync_loading.needs_animation);
 
-        // 加载在最短停留期满后完成：进入 Revealing 阶段并释放持久化滚动恢复键。
         assert!(state.tick(0.12, policy));
         let ready_desc = ContentTransitionHostDesc::tabs(
             vec![
@@ -1512,7 +1356,6 @@ mod tests {
         assert!(sync_ready.active_content_ready);
         assert_eq!(sync_ready.ready_scroll_keys, vec![scroll_key]);
 
-        // 推进 reveal 动画至收敛：返回 false，回落静止零功耗。
         let mut steps = 0;
         while state.tick(0.05, policy) {
             steps += 1;
@@ -1610,7 +1453,6 @@ mod tests {
         rt.set_motion_policy(unbound_anim::MotionPolicy::normal());
         let _ = rt.frame(0.0);
 
-        // 验证外层宿主容器强制携带 `NodeFlags::CLIP`。
         let host_node = rt.node_keys.get(&9001u64).copied();
         assert!(host_node.is_some());
         if let Some(node_id) = host_node {
@@ -1621,7 +1463,6 @@ mod tests {
             assert!(has_clip);
         }
 
-        // 切至第 2 页触发默认 SingleEnter 转场，tick 必须返回非空 DirtyFlags 并最终收敛为 NONE。
         let _ = rt.dispatch(AppEvent::Custom {
             id: 1,
             payload: String::new(),
@@ -1645,10 +1486,8 @@ mod tests {
             "content transition host must settle to DirtyFlags::NONE"
         );
 
-        // 静止态继续 tick 保持零功耗 DirtyFlags::NONE。
         assert_eq!(rt.tick(0.016), DirtyFlags::NONE);
 
-        // 开启加载快捷控件后产生持续刷新，开启减弱动效后立刻回落 DirtyFlags::NONE。
         let _ = rt.dispatch(AppEvent::Custom {
             id: 3,
             payload: String::new(),
@@ -1660,7 +1499,6 @@ mod tests {
         let _ = rt.frame(0.0);
         assert_eq!(rt.tick(0.016), DirtyFlags::NONE);
 
-        // 切回第 1 页在减弱动效下瞬切，不产生动画脏帧。
         let _ = rt.dispatch(AppEvent::Custom {
             id: 2,
             payload: String::new(),

@@ -1,7 +1,3 @@
-//! 多图表可视化套件（`LiveChartsSuite`）。
-//!
-//! 对齐 LiveCharts2 `Cartesian / Polar / Pie Chart Suite`：支持笛卡尔、极坐标与饼图模式，
-//! 展示柱状/折线组合序列与交互十字准星标签，在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,50 +10,32 @@ use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 图表卡片外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 绘图区与准星提示铭牌圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const PLOT_RADIUS: f32 = 4.0;
-/// 柱状序列条圆角半径。
 const BAR_RADIUS: f32 = 0.0;
-/// 卡片内边距（逻辑像素）。
 const PANEL_PADDING: f32 = 8.0;
-/// 折线序列描边线宽（逻辑像素）。
 const SERIES_STROKE: f32 = 1.75;
-/// 十字准星线宽（逻辑像素）。
 const CROSSHAIR_STROKE: f32 = 1.0;
-/// 准星提示字号（逻辑像素）。
 const LABEL_FONT_SIZE: f32 = 11.0;
 
-/// 图表套件坐标系与类型。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum LiveChartKind {
-    /// 笛卡尔坐标系（柱状、折线、面积与散点图）。
     #[default]
     Cartesian,
-    /// 极坐标系（雷达与极坐标面积图）。
     Polar,
-    /// 饼图与环形图。
     Pie,
 }
 
-/// 多图表套件描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct LiveChartsSuiteDesc {
-    /// 图表外框矩形。
     pub rect: Rect,
-    /// 图表类型。
     pub kind: LiveChartKind,
-    /// 归一化数据序列（每项钳制到 `0.0..=1.0`）。
     pub values: Vec<f32>,
-    /// 交互十字准星提示标签。
     pub crosshair_label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl LiveChartsSuiteDesc {
-    /// 创建多图表套件描述符。
     #[must_use]
     pub fn new(rect: Rect, kind: LiveChartKind) -> Self {
         Self {
@@ -69,28 +47,24 @@ impl LiveChartsSuiteDesc {
         }
     }
 
-    /// 设置归一化数据序列。
     #[must_use]
     pub fn with_values(mut self, values: Vec<f32>) -> Self {
         self.values = values;
         self
     }
 
-    /// 设置交互十字准星提示标签。
     #[must_use]
     pub fn with_crosshair_label(mut self, label: impl Into<String>) -> Self {
         self.crosshair_label = label.into();
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（适配 `240x112`，笛卡尔柱/折线组合 + 准星标签）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, LiveChartKind::Cartesian)
@@ -99,12 +73,10 @@ impl LiveChartsSuiteDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射多图表套件图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_livecharts_suite(
     node: u64,
@@ -114,7 +86,6 @@ pub fn emit_livecharts_suite(
     emit_livecharts_suite_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射多图表套件图元，并通过外部字形塑形回调绘制十字准星标签。
 #[must_use]
 pub fn emit_livecharts_suite_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

@@ -1,5 +1,3 @@
-//! Showcase 独立停靠演示中轴分割条、展厅布局容器页与 Parity 夹具契约集成测试。
-
 use accesskit::Role;
 use showcase::parity_fixtures::emit_wct_grid_splitter_fixture;
 use showcase::standalone_demo::{
@@ -49,7 +47,6 @@ fn standalone_docking_splitter_uses_official_emit_splitter_bar_geometry_and_a11y
     assert_eq!(region.layer, CONTROL_LAYER);
     assert_eq!(region.cursor, Some(CursorKind::ResizeEastWest));
 
-    // 官方 emit_splitter_bar（Center + Dots + idle_visible=true）输出 1 条细线 + 3 个圆点抓手。
     let prims = splitter_primitives(&rt);
     assert_eq!(prims.len(), 4);
     assert!((prims[0].size[0] - SPLIT_DIVIDER).abs() < 1e-4);
@@ -58,7 +55,6 @@ fn standalone_docking_splitter_uses_official_emit_splitter_bar_geometry_and_a11y
         assert_eq!(dot.fill_token_or_uv, Token::OUTLINE.raw() as u32);
     }
 
-    // 完整 Role::Splitter 无障碍语义（含数值范围、百分比文本与 Increment/Decrement）。
     let a11y = rt
         .app()
         .semantics()
@@ -83,7 +79,6 @@ fn standalone_docking_splitter_hover_drag_snap_and_double_click_reset() {
         initial_region.bounds.origin.y + initial_region.bounds.size.y * 0.5,
     );
 
-    // 1. 悬停高亮：2px PRIMARY，图元总数保持恒定（4）。
     let _ = rt.pointer_move(center);
     let _ = rt.frame(0.016);
     let hover_prims = splitter_primitives(&rt);
@@ -91,7 +86,6 @@ fn standalone_docking_splitter_hover_drag_snap_and_double_click_reset() {
     assert!((hover_prims[0].size[0] - 2.0).abs() < 1e-4);
     assert_eq!(hover_prims[0].fill_token_or_uv, Token::PRIMARY.raw() as u32);
 
-    // 2. 向右拖拽远离等分中点：比例增大、未磁吸、保持 2px PRIMARY。
     let dragged_x = center.x + 140.0;
     rt.dispatch(AppEvent::PointerDown {
         pos: center,
@@ -112,7 +106,6 @@ fn standalone_docking_splitter_hover_drag_snap_and_double_click_reset() {
     assert!((drag_prims[0].size[0] - 2.0).abs() < 1e-4);
     assert_eq!(drag_prims[0].fill_token_or_uv, Token::PRIMARY.raw() as u32);
 
-    // 3. 拖回接近等分中点（阈值内）：触发等分磁吸 0.5 与 3px PRIMARY 视觉反馈。
     rt.dispatch(AppEvent::Drag {
         node: NODE_DOCK_SPLITTER,
         pos: Vec2::new(center.x + 4.0, center.y),
@@ -129,7 +122,6 @@ fn standalone_docking_splitter_hover_drag_snap_and_double_click_reset() {
         Token::PRIMARY.raw() as u32
     );
 
-    // 4. 拖离后松手，再双击分隔条：直接复位至 0.5 并清除磁吸态。
     rt.dispatch(AppEvent::Drag {
         node: NODE_DOCK_SPLITTER,
         pos: Vec2::new(dragged_x, center.y),
@@ -184,7 +176,6 @@ fn standalone_docking_splitter_a11y_increment_decrement_and_keyboard() {
     let _ = rt.frame(0.016);
     assert!((rt.app().dock_split_ratio() - 0.45).abs() < 1e-4);
 
-    // 聚焦分隔条后方向键微调也应按 5% 步进生效。
     let _ = rt.a11y(NODE_DOCK_SPLITTER, A11yAction::Focus, None);
     rt.dispatch(AppEvent::Key {
         key: AppKey::Right,

@@ -1,13 +1,7 @@
-//! 外部纹理平铺采样器隔离、同帧复用无别名冲突与整图四边零回绕回归测试（工单 #1085）。
-
 use unbound_app::prelude::*;
 use unbound_gpu::data::IMAGE_FLAG_SUBRECT_TILE;
 use unbound_gpu::{GpuPrimitiveInstance, PrimType};
 use unbound_widgets::ObjectFit;
-
-// ---------------------------------------------------------------------------
-// 纯 CPU 无头运行时契约测试（场景 1 & 场景 2）
-// ---------------------------------------------------------------------------
 
 struct SwitchTilingState {
     handle: Option<ExternalTextureHandle>,
@@ -70,7 +64,6 @@ fn tiling_to_non_tiling_switch_keeps_external_sampler_clamped_without_set_sample
         .commit_external_texture_slot(handle, Ok(61));
     rt.state_mut().handle = Some(handle);
 
-    // 1. 先以 Repeat 四向平铺发射：走着色器子区平铺，不改写硬件采样器。
     rt.state_mut().tiling_mode = TilingMode::FourWay;
     rt.state_mut().address_mode = TextureAddressMode::Repeat;
     rt.invalidate();
@@ -103,7 +96,6 @@ fn tiling_to_non_tiling_switch_keeps_external_sampler_clamped_without_set_sample
     assert_eq!(repeat_pl.p1, [1.0, 1.0]);
     assert!(repeat_pl.image_subrect_tiling().is_some());
 
-    // 2. 再切换至 MirroredRepeat 镜像平铺发射：同样不改写硬件采样器。
     rt.state_mut().tiling_mode = TilingMode::Mirror;
     rt.state_mut().address_mode = TextureAddressMode::MirroredRepeat;
     rt.invalidate();
@@ -137,7 +129,6 @@ fn tiling_to_non_tiling_switch_keeps_external_sampler_clamped_without_set_sample
     );
     assert!(mirror_pl.image_subrect_tiling().is_some());
 
-    // 3. 切回 TilingMode::None 非平铺整图发射：硬件采样器恒为 ClampToEdge 且无残余平铺标志。
     rt.state_mut().tiling_mode = TilingMode::None;
     rt.state_mut().address_mode = TextureAddressMode::ClampToEdge;
     rt.invalidate();
@@ -203,7 +194,6 @@ impl Application for SameFrameCoexistApp {
             RawNodeDesc::container().size(288.0, 160.0),
             |ui| {
                 if let Some(handle) = state.handle {
-                    // 左侧容器：平铺控件。
                     ui.container(
                         0x1085_0011,
                         RawNodeDesc::container()
@@ -222,7 +212,6 @@ impl Application for SameFrameCoexistApp {
                             ui.image_external_with(0x1085_0012, tiled);
                         },
                     );
-                    // 右侧容器：同一句柄的非平铺 8x 放大控件。
                     ui.container(
                         0x1085_0013,
                         RawNodeDesc::container()
@@ -306,20 +295,11 @@ fn same_frame_tiled_and_non_tiled_external_image_share_slot_without_sampler_alia
     assert_eq!(plain_count, 1);
 }
 
-// ---------------------------------------------------------------------------
-// L3 离屏 GPU 像素回读回归测试（场景 1、场景 2 与场景 3 App 公开 API 双保险）
-// ---------------------------------------------------------------------------
-
 #[cfg(feature = "offscreen-test")]
 mod offscreen_pixel_regression {
     use unbound_app::prelude::*;
     use unbound_widgets::ObjectFit;
 
-    /// 构造 8x8 四象限高对比非对称 RGBA8 纹理，使左右与上下边缘颜色互斥：
-    /// - 左上：纯红 `[240, 20, 20, 255]`
-    /// - 右上：纯蓝 `[20, 40, 240, 255]`
-    /// - 左下：纯绿 `[20, 220, 20, 255]`
-    /// - 右下：亮黄 `[240, 220, 20, 255]`
     fn build_quadrant_asymmetric_8x8() -> Vec<u8> {
         let mut rgba = Vec::with_capacity(8 * 8 * 4);
         for y in 0..8u32 {
@@ -364,7 +344,6 @@ mod offscreen_pixel_regression {
         );
     }
 
-    /// 校验 8x 放大后的 64x64 区域四条最外缘像素严格保持本侧颜色、零对侧回绕渗色。
     fn assert_quadrant_edges_have_zero_wrap_bleed(
         img: &RgbaImage,
         ox: u32,
@@ -375,7 +354,6 @@ mod offscreen_pixel_regression {
         let right_x = ox + size - 1;
         let bottom_y = oy + size - 1;
 
-        // 左边缘与右边缘（避开水平中线 4px 过渡带）。
         for dy in 2..24 {
             assert_is_red(
                 img.pixel(ox, oy + dy),
@@ -397,7 +375,6 @@ mod offscreen_pixel_regression {
             );
         }
 
-        // 上边缘与下边缘（避开垂直中线 4px 过渡带）。
         for dx in 2..24 {
             assert_is_red(
                 img.pixel(ox + dx, oy),
@@ -508,12 +485,10 @@ mod offscreen_pixel_regression {
             Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
         };
 
-        // 第 1 帧：Repeat 四向平铺渲染。
         let _ = harness
             .render_frame(1.0 / 60.0)
             .expect("render Repeat tiling frame");
 
-        // 第 2 帧：MirroredRepeat 镜像平铺渲染。
         {
             let rt = harness.runtime_mut();
             rt.state_mut().tiling_mode = TilingMode::Mirror;
@@ -524,7 +499,6 @@ mod offscreen_pixel_regression {
             .render_frame(1.0 / 60.0)
             .expect("render MirroredRepeat tiling frame");
 
-        // 第 3 帧：切回非平铺整图 8x 放大渲染，断言采样器仍为 ClampToEdge 且四边零渗色。
         let handle = {
             let rt = harness.runtime_mut();
             rt.state_mut().tiling_mode = TilingMode::None;
@@ -583,7 +557,6 @@ mod offscreen_pixel_regression {
                     .fill_rgba([12, 14, 18, 255]),
                 |ui| {
                     if let Some(handle) = state.handle {
-                        // 左侧 (16, 16, 128, 128)：32x32 瓦片 4x4 Repeat 平铺。
                         ui.container(
                             0x1085_2002,
                             RawNodeDesc::container()
@@ -602,7 +575,6 @@ mod offscreen_pixel_regression {
                                 ui.image_external_with(0x1085_2003, tiled);
                             },
                         );
-                        // 右侧 (176, 48, 64, 64)：同一句柄非平铺 8x 放大渲染。
                         ui.container(
                             0x1085_2004,
                             RawNodeDesc::container()
@@ -669,7 +641,6 @@ mod offscreen_pixel_regression {
             ))
         );
 
-        // 验证左侧平铺区多个重复周期均正确重复四象限纹理（每个瓦片 32x32）。
         for tile_y in [0u32, 2] {
             for tile_x in [0u32, 2] {
                 let tx = 16 + tile_x * 32;
@@ -693,7 +664,6 @@ mod offscreen_pixel_regression {
             }
         }
 
-        // 验证右侧非平铺 8x 放大区四条外缘零回绕渗色。
         assert_quadrant_edges_have_zero_wrap_bleed(&img, 176, 48, 64, "coexist_non_tiled");
     }
 
@@ -722,7 +692,6 @@ mod offscreen_pixel_regression {
             Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
         };
 
-        // 首帧完成纹理上传与槽位分配。
         let _ = harness
             .render_frame(1.0 / 60.0)
             .expect("render initial upload frame");
@@ -733,8 +702,6 @@ mod offscreen_pixel_regression {
             .handle
             .expect("uploaded handle must exist");
 
-        // 通过公开 API 显式将硬件采样器强制设为 Repeat 与 MirroredRepeat，
-        // 整图非平铺 ClampToEdge 渲染四边仍应零对侧渗色。
         for forced_mode in [
             TextureAddressMode::Repeat,
             TextureAddressMode::MirroredRepeat,
@@ -780,7 +747,6 @@ fn external_image_tiling_auto_resolves_address_mode_from_tiling_mode() {
     rt.asset_hub_mut()
         .commit_external_texture_slot(handle, Ok(62));
     rt.state_mut().handle = Some(handle);
-    // 仅设置 TilingMode::Mirror 且保留默认 ClampToEdge：emit_external_image 应自动解析为 MirroredRepeat + SUBRECT_TILE。
     rt.state_mut().address_mode = TextureAddressMode::ClampToEdge;
     rt.state_mut().tiling_mode = TilingMode::Mirror;
     rt.invalidate();
@@ -798,7 +764,6 @@ fn external_image_tiling_auto_resolves_address_mode_from_tiling_mode() {
         TextureAddressMode::MirroredRepeat
     );
 
-    // 切换为 TilingMode::FourWay 且保留默认 ClampToEdge：应自动解析为 Repeat + SUBRECT_TILE。
     rt.state_mut().tiling_mode = TilingMode::FourWay;
     rt.invalidate();
     let _ = rt.frame(0.0);

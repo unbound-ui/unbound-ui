@@ -1,12 +1,3 @@
-//! 原生 X11 备用窗口后端（基于 `x11rb` 纯 Rust 协议 + `dl-libxcb` 运行时动态加载）。
-//!
-//! 覆盖二期 Spec（#210）：
-//! - 编译期零 `libxcb-dev` / `libx11-dev` 依赖，运行时 `dlopen("libxcb.so.1")` 提供 `RawDisplayHandle::Xcb` 对接 `VK_KHR_xcb_surface`；
-//! - 单窗与多窗（`Second Window`）生命周期、EWMH 标题/最大化/无边框装饰与 CSD 拖拽缩放（`_NET_WM_MOVERESIZE`）；
-//! - 键鼠输入（X11 keycode → evdev 统一映射）、剪贴板读写（`CLIPBOARD` 选择协议）；
-//! - XRandR 显示器工作区查询与无激活越界弹出窗（ToolTip 通过 XFixes 空输入区域实现鼠标穿透）；
-//! - 基于 `ppoll` 的低延迟事件等待与跨线程唤醒管道。
-
 use core::ffi::c_void;
 use core::num::NonZeroU32;
 use core::ptr::NonNull;
@@ -60,18 +51,13 @@ use crate::window::{
 
 const X11_CSD_RESIZE_BORDER: f64 = 8.0;
 
-/// X11 无激活显示（`SetVisibleNoActivate`）的属性写入与映射步骤计划。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct X11NoActivateMapPlan {
-    /// 映射前是否必须写入 `_NET_WM_USER_TIME` 属性以阻止窗口管理器抢焦。
     pub set_user_time: bool,
-    /// 写入 `_NET_WM_USER_TIME` 的时间戳值（EWMH 约定 `0` 表示新映射窗不初始获焦）。
     pub user_time_value: u32,
-    /// `true` 表示调用 `map_window`，`false` 表示调用 `unmap_window`。
     pub map_window: bool,
 }
 
-/// 计算 X11 `SetVisibleNoActivate` 的无抢焦映射计划。
 #[must_use]
 pub const fn plan_x11_visible_no_activate(visible: bool) -> X11NoActivateMapPlan {
     if visible {
@@ -89,18 +75,11 @@ pub const fn plan_x11_visible_no_activate(visible: bool) -> X11NoActivateMapPlan
     }
 }
 
-/// 判断 X11 事件的 `response_type` 是否为窗口管理器经 `SendEvent` 合成的 ICCCM 事件（bit 7 置位）。
 #[must_use]
 pub const fn is_x11_synthetic_event(response_type: u8) -> bool {
     (response_type & 0x80) != 0
 }
 
-/// 解析 X11 `ConfigureNotify` 事件对应的根窗口绝对坐标。
-///
-/// - 若为 ICCCM 合成事件（`synthetic == true`），事件携带的 `(event_x, event_y)` 已是根窗口坐标；
-/// - 若为 X Server 直接派发的非合成事件，在 reparenting 窗口管理器下 `(event_x, event_y)` 仅相对父装饰框
-///   （常见为 `(0, 0)`），此时必须采用 `translate_coordinates(window, root, 0, 0)` 换算后的根坐标；
-/// - 仅当 `translate_coordinates` 不可用时安全回退至 `(event_x, event_y)`。
 #[must_use]
 pub const fn resolve_x11_configure_root_origin(
     synthetic: bool,
@@ -117,37 +96,29 @@ pub const fn resolve_x11_configure_root_origin(
     }
 }
 
-/// X11 显式指针捕获（`grab_pointer` / `ungrab_pointer`）协议动作。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum X11PointerCaptureAction {
-    /// 状态未变化或非当前持有者操作，无需下发 X11 协议请求。
     Noop,
-    /// 对指定窗口 XID 执行 `grab_pointer`。
     Grab(u32),
-    /// 释放当前活跃的 `ungrab_pointer`。
     Ungrab,
 }
 
-/// X11 显式指针捕获状态机（单连接内跟踪当前持有显式抓取的窗口 XID）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct X11PointerCaptureStateMachine {
     owner: Option<u32>,
 }
 
 impl X11PointerCaptureStateMachine {
-    /// 查询当前持有显式指针捕获的窗口 XID。
     #[must_use]
     pub const fn owner(&self) -> Option<u32> {
         self.owner
     }
 
-    /// 查询指定窗口是否正持有显式指针捕获。
     #[must_use]
     pub const fn has_capture(&self, window: u32) -> bool {
         window != 0 && matches!(self.owner, Some(cur) if cur == window)
     }
 
-    /// 请求为 `window` 开启显式指针捕获（重复请求同一窗口幂等返回 `Noop`）。
     pub fn request_capture(&mut self, window: u32) -> X11PointerCaptureAction {
         if window == 0 || self.owner == Some(window) {
             return X11PointerCaptureAction::Noop;
@@ -156,7 +127,6 @@ impl X11PointerCaptureStateMachine {
         X11PointerCaptureAction::Grab(window)
     }
 
-    /// 同步 `grab_pointer` 服务端回执：若抓取失败则回滚该窗口的持有状态。
     pub fn on_grab_reply(&mut self, window: u32, succeeded: bool) -> bool {
         if succeeded {
             self.owner == Some(window)
@@ -168,7 +138,6 @@ impl X11PointerCaptureStateMachine {
         }
     }
 
-    /// 释放指定窗口的显式指针捕获（仅当前持有者触发 `Ungrab`，避免误释放其他窗口捕获）。
     pub fn release_capture(&mut self, window: u32) -> X11PointerCaptureAction {
         if window != 0 && self.owner == Some(window) {
             self.owner = None;
@@ -178,12 +147,10 @@ impl X11PointerCaptureStateMachine {
         }
     }
 
-    /// 窗口关闭或取消映射时自动释放其持有的显式指针捕获。
     pub fn on_window_closed_or_unmapped(&mut self, window: u32) -> X11PointerCaptureAction {
         self.release_capture(window)
     }
 
-    /// 外部窗口或窗口管理器抢占抓取时同步失效当前捕获态。
     pub fn on_external_grab_lost(&mut self, window: u32) -> bool {
         if window != 0 && self.owner == Some(window) {
             self.owner = None;
@@ -194,7 +161,6 @@ impl X11PointerCaptureStateMachine {
     }
 }
 
-/// 应用侧向 X11 事件循环发送的窗口控制命令。
 enum X11Command {
     SetTitle {
         window: X11WindowId,
@@ -309,7 +275,6 @@ enum X11Command {
     },
 }
 
-/// 跨线程管道唤醒信号句柄（持锁写入并在释放时持锁关闭，避免 FD 复用竞态）。
 #[derive(Clone)]
 struct X11WakeSignal(Arc<Mutex<Option<RawFd>>>);
 
@@ -392,7 +357,6 @@ impl Drop for X11WakePipe {
     }
 }
 
-/// RAII 守卫：确保退出事件循环时清空剪贴板桥接与当前活跃后端标记。
 struct X11SessionGuard;
 
 impl Drop for X11SessionGuard {
@@ -433,7 +397,6 @@ impl crate::linux_dnd::LinuxOutboundDragBackend for X11OutboundDragBridge {
     }
 }
 
-/// X11 窗口句柄与事件循环共享的状态快照。
 struct X11WindowShared {
     xid: X11WindowId,
     screen_num: i32,
@@ -460,7 +423,6 @@ struct X11WindowShared {
     wake_signal: X11WakeSignal,
 }
 
-/// X11 原生窗口句柄（由 [`NativeWindow`] 包装并暴露给上层应用）。
 #[derive(Clone)]
 pub(crate) struct X11WindowHandle {
     shared: Arc<X11WindowShared>,
@@ -850,7 +812,6 @@ impl HasDisplayHandle for X11WindowHandle {
     }
 }
 
-/// X11 剪贴板跨线程桥接实现。
 struct X11ClipboardBridge {
     cached_text: Arc<Mutex<Option<String>>>,
     cached_files: Arc<
@@ -957,29 +918,24 @@ impl WaylandClipboardBackend for X11ClipboardBridge {
     }
 }
 
-/// 将框架光标样式映射为标准 X11 核心字体光标字形编号（`X11/cursorfont.h`）。
-///
-/// `CursorIcon::Default` 返回 `None`，使用 `x11rb::NONE` 继承宿主/WSLg 原生默认箭头光标，
-/// 彻底避免在 4K WSLg XWayland 下加载 24px+ Adwaita 光栅主题后被 2× 放大导致光标异常巨大。
 const fn x11_core_cursor_glyph(icon: CursorIcon) -> Option<u16> {
     match icon {
         CursorIcon::Default | CursorIcon::Custom(_) => None,
-        CursorIcon::Pointer => Some(60),    // XC_hand2
-        CursorIcon::Text => Some(152),      // XC_xterm
-        CursorIcon::Grab => Some(58),       // XC_hand1
-        CursorIcon::Grabbing => Some(52),   // XC_fleur
-        CursorIcon::Crosshair => Some(34),  // XC_crosshair
-        CursorIcon::Move => Some(52),       // XC_fleur
-        CursorIcon::NsResize => Some(116),  // XC_sb_v_double_arrow
-        CursorIcon::EwResize => Some(108),  // XC_sb_h_double_arrow
-        CursorIcon::NwseResize => Some(14), // XC_bottom_right_corner
-        CursorIcon::NeswResize => Some(12), // XC_bottom_left_corner
-        CursorIcon::NotAllowed => Some(0),  // XC_X_cursor
+        CursorIcon::Pointer => Some(60),
+        CursorIcon::Text => Some(152),
+        CursorIcon::Grab => Some(58),
+        CursorIcon::Grabbing => Some(52),
+        CursorIcon::Crosshair => Some(34),
+        CursorIcon::Move => Some(52),
+        CursorIcon::NsResize => Some(116),
+        CursorIcon::EwResize => Some(108),
+        CursorIcon::NwseResize => Some(14),
+        CursorIcon::NeswResize => Some(12),
+        CursorIcon::NotAllowed => Some(0),
         CursorIcon::Hidden => None,
     }
 }
 
-/// X11 核心字体光标缓存：零磁盘主题扫描、按样式复用 `Cursor` XID、按窗口去重。
 struct X11CursorCache {
     cursor_font: Option<Font>,
     cursors: HashMap<u32, u32>,
@@ -1062,7 +1018,6 @@ impl X11CursorCache {
     }
 }
 
-/// X11 客户端即时边缘拖拽缩放状态（零 XWM 握手延迟，按下即响应）。
 struct X11ActiveResize {
     xid: X11WindowId,
     dir: ResizeDirection,
@@ -1075,7 +1030,6 @@ struct X11ActiveResize {
     max_h: Option<u32>,
 }
 
-/// 将 min/max 尺寸约束写入 X11 `WM_NORMAL_HINTS`（`PMinSize | PMaxSize`）。
 fn apply_x11_wm_normal_hints(
     conn: &XCBConnection,
     window: X11WindowId,
@@ -1095,7 +1049,6 @@ fn apply_x11_wm_normal_hints(
     );
 }
 
-/// 缓存的 X11 Atom 集合。
 struct X11Atoms {
     wm_protocols: Atom,
     wm_delete_window: Atom,
@@ -1185,21 +1138,12 @@ impl X11Atoms {
     }
 }
 
-/// X11 `ChangeProperty` 协议固定头部字节数。
 const X11_CHANGE_PROPERTY_HEADER_BYTES: usize = 24;
-/// X11 `INCR` 常规分块下限（64 KiB）。
 const X11_INCR_MIN_CHUNK_BYTES: usize = 64 * 1024;
-/// X11 `INCR` 常规分块上限（256 KiB）。
 const X11_INCR_MAX_CHUNK_BYTES: usize = 256 * 1024;
-/// X11 `INCR` 发送与接收会话的空闲超时时长（30 秒）。
 const X11_INCR_TIMEOUT: Duration = Duration::from_secs(30);
-/// X11 `INCR` 发送端允许同时活跃的最大并发传输数。
 const X11_INCR_MAX_CONCURRENT: usize = 8;
 
-/// 根据 X11 连接的 `maximum_request_bytes` 计算 `INCR` 单块传输阈值与分块大小。
-///
-/// 常规情况下按四分之一请求上限夹逼至 `[64 KiB, 256 KiB]`；
-/// 若服务器报告的请求上限极小，则不超过 `max_request_bytes - 24` 且至少保留 1 字节。
 fn compute_x11_incr_chunk_size(max_request_bytes: usize) -> usize {
     let usable = max_request_bytes
         .saturating_sub(X11_CHANGE_PROPERTY_HEADER_BYTES)
@@ -1209,21 +1153,18 @@ fn compute_x11_incr_chunk_size(max_request_bytes: usize) -> usize {
     (max_request_bytes / 4).clamp(min_chunk, max_chunk)
 }
 
-/// `SelectionRequest` 响应分发计划：小于等于分块阈值直写，否则启动 ICCCM `INCR` 分块协议。
 #[derive(Debug, PartialEq, Eq)]
 enum IncrDispatchPlan<'a> {
     Direct(&'a [u8]),
     StartIncr { total_bytes: u32 },
 }
 
-/// 发送端收到 `PropertyNotify(DELETE)` 后的下一步写入动作。
 #[derive(Debug, PartialEq, Eq)]
 enum IncrStep {
     SendChunk { target_atom: Atom, chunk: Vec<u8> },
     Finish { target_atom: Atom },
 }
 
-/// 单个发送端 `INCR` 分块传输会话状态。
 struct IncrTransferState {
     target_atom: Atom,
     payload: Vec<u8>,
@@ -1232,7 +1173,6 @@ struct IncrTransferState {
     last_activity: Instant,
 }
 
-/// X11 `INCR` 发送端多会话管理器（按 `(requestor, property)` 索引，支持超时清理与并发上限淘汰）。
 struct IncrTransferManager {
     active: HashMap<(X11WindowId, Atom), IncrTransferState>,
     timeout: Duration,
@@ -1252,7 +1192,6 @@ impl IncrTransferManager {
         }
     }
 
-    /// 评估本次 `SelectionRequest` 载荷应直写还是启动 `INCR` 分块传输。
     fn prepare_transfer<'a>(
         &mut self,
         requestor: X11WindowId,
@@ -1293,7 +1232,6 @@ impl IncrTransferManager {
         IncrDispatchPlan::StartIncr { total_bytes }
     }
 
-    /// 在请求方删除属性后推进下一块数据，全部发完后输出终止信号并移除会话。
     fn on_property_deleted(
         &mut self,
         requestor: X11WindowId,
@@ -1319,7 +1257,6 @@ impl IncrTransferManager {
         Some(IncrStep::SendChunk { target_atom, chunk })
     }
 
-    /// 清理所有超过空闲超时阈值的未完成发送会话，返回清理数量。
     fn purge_expired(&mut self, now: Instant) -> usize {
         let before = self.active.len();
         let timeout = self.timeout;
@@ -1329,7 +1266,6 @@ impl IncrTransferManager {
     }
 }
 
-/// 接收端处理单块 `INCR` 属性数据后的状态迁移结果。
 #[derive(Debug, PartialEq, Eq)]
 enum IncrReceiveOutcome {
     More,
@@ -1338,13 +1274,11 @@ enum IncrReceiveOutcome {
     Ignored,
 }
 
-/// 单个接收端 `INCR` 分块拼接会话状态。
 struct IncrReceiveState {
     buffer: Vec<u8>,
     last_activity: Instant,
 }
 
-/// X11 `INCR` 接收端分块拼接管理器（受 `MAX_CLIPBOARD_BYTES` 与 30 秒空闲超时保护）。
 struct IncrReceiveManager {
     active: HashMap<(X11WindowId, Atom), IncrReceiveState>,
     timeout: Duration,
@@ -1364,7 +1298,6 @@ impl IncrReceiveManager {
         }
     }
 
-    /// 启动或重置指定 `(window, property)` 上的 `INCR` 接收会话。
     fn start_receive(&mut self, window: X11WindowId, property: Atom, now: Instant) {
         self.purge_expired(now);
         self.active.insert(
@@ -1376,12 +1309,10 @@ impl IncrReceiveManager {
         );
     }
 
-    /// 查询指定 `(window, property)` 是否存在活跃的 `INCR` 接收会话。
     fn is_active(&self, window: X11WindowId, property: Atom) -> bool {
         self.active.contains_key(&(window, property))
     }
 
-    /// 消费单块 `INCR` 数据：空切片表示传输结束并返回完整载荷，超上限立即中止并释放缓冲。
     fn on_chunk(
         &mut self,
         window: X11WindowId,
@@ -1411,7 +1342,6 @@ impl IncrReceiveManager {
         IncrReceiveOutcome::More
     }
 
-    /// 清理所有超过空闲超时阈值的未完成接收会话，返回清理数量。
     fn purge_expired(&mut self, now: Instant) -> usize {
         let before = self.active.len();
         let timeout = self.timeout;
@@ -1470,7 +1400,6 @@ const fn x11_button_to_mouse(detail: u8) -> Option<MouseButton> {
     }
 }
 
-/// 单个活跃 XRandR CRTC 的屏幕几何与计算刷新率快照。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) struct X11CrtcRefreshSnapshot {
     pub crtc_id: u32,
@@ -1481,7 +1410,6 @@ pub(crate) struct X11CrtcRefreshSnapshot {
     pub refresh_hz: f32,
 }
 
-/// 由 XRandR Mode 时序参数计算刷新率（Hz），并按 `24.0..=1000.0 Hz` 合法范围钳制。
 pub(crate) fn compute_randr_mode_refresh_hz(
     dot_clock: u32,
     htotal: u16,
@@ -1506,7 +1434,6 @@ pub(crate) fn compute_randr_mode_refresh_hz(
     crate::pacing::clamp_display_refresh_hz(hz)
 }
 
-/// 根据窗口屏幕矩形与全部活跃 CRTC 快照，匹配窗口所在输出的真实 CRTC ID 与刷新率（兜底 `60.0 Hz`）。
 pub(crate) fn resolve_x11_window_monitor(
     window_rect: ScreenRect,
     crtcs: &[X11CrtcRefreshSnapshot],
@@ -1526,7 +1453,6 @@ pub(crate) fn resolve_x11_window_monitor(
             crate::pacing::resolve_display_refresh_hz(Some(hit.refresh_hz)),
         );
     }
-    // 窗口中心在屏幕外时，按最大相交面积选择所属输出，否则回退首个活跃输出。
     let wx2 = window_rect.x.saturating_add(window_rect.width as i32);
     let wy2 = window_rect.y.saturating_add(window_rect.height as i32);
     let mut best_area = 0i64;
@@ -1549,7 +1475,6 @@ pub(crate) fn resolve_x11_window_monitor(
     )
 }
 
-/// 根据窗口屏幕矩形与全部活跃 CRTC 快照，匹配窗口所在输出的刷新率（兜底 `60.0 Hz`）。
 pub(crate) fn resolve_x11_window_refresh_hz(
     window_rect: ScreenRect,
     crtcs: &[X11CrtcRefreshSnapshot],
@@ -1557,7 +1482,6 @@ pub(crate) fn resolve_x11_window_refresh_hz(
     resolve_x11_window_monitor(window_rect, crtcs).1
 }
 
-/// 通过 XRandR CRTC/Mode 查询当前所有活跃输出的几何与刷新率（Hz）。
 fn query_x11_crtc_refresh_snapshots(
     conn: &XCBConnection,
     root: X11WindowId,
@@ -1617,7 +1541,6 @@ fn query_x11_crtc_refresh_snapshots(
     out
 }
 
-/// 查询当前包含目标点的显示器工作区（优先 XRandR，失败时回退 `_NET_WORKAREA` 或根窗尺寸）。
 fn query_work_area_for_point(
     conn: &XCBConnection,
     root: X11WindowId,
@@ -1684,7 +1607,6 @@ fn set_window_title(conn: &XCBConnection, atoms: &X11Atoms, window: X11WindowId,
 }
 
 fn set_motif_borderless(conn: &XCBConnection, atoms: &X11Atoms, window: X11WindowId) {
-    // `_MOTIF_WM_HINTS`: flags = 2 (decorations), functions = 0, decorations = 0
     let hints: [u32; 5] = [2, 0, 0, 0, 0];
     let _ = conn.change_property32(
         PropMode::REPLACE,
@@ -1725,7 +1647,6 @@ fn set_x11_window_opacity(
 }
 
 fn set_x11_no_activate_hints(conn: &XCBConnection, atoms: &X11Atoms, window: X11WindowId) {
-    // ICCCM `WM_HINTS`: flags = 1 (InputHint), input = 0 (False)
     let hints: [u32; 9] = [1, 0, 0, 0, 0, 0, 0, 0, 0];
     let _ = conn.change_property32(
         PropMode::REPLACE,
@@ -1734,7 +1655,6 @@ fn set_x11_no_activate_hints(conn: &XCBConnection, atoms: &X11Atoms, window: X11
         atoms.wm_hints,
         &hints,
     );
-    // 同步设置 `_NET_WM_USER_TIME = 0`，请求窗口管理器在映射时不初始激活该窗。
     set_x11_user_time(conn, atoms, window, 0);
 }
 
@@ -1747,7 +1667,6 @@ const fn x11_ghost_override_redirect(role: WindowRole) -> u32 {
     }
 }
 
-/// Probes the top-level window under `(root_x, root_y)` and reads its `XdndAware` version (0 if absent).
 fn query_xdnd_target_at_root(
     conn: &XCBConnection,
     atoms: &X11Atoms,
@@ -1781,7 +1700,6 @@ fn query_xdnd_target_at_root(
     (None, 0)
 }
 
-/// Dispatches [`crate::linux_dnd::XdndSourceAction`] items via X11 ClientMessage events.
 fn dispatch_xdnd_source_actions(
     conn: &XCBConnection,
     atoms: &X11Atoms,
@@ -2012,8 +1930,8 @@ fn send_net_wm_moveresize(
             u32::from(root_x.max(0) as u16),
             u32::from(root_y.max(0) as u16),
             direction,
-            1, // 左键发起
-            1, // 普通应用源
+            1,
+            1,
         ]),
     };
     let _ = conn.send_event(
@@ -2056,10 +1974,6 @@ fn wait_x11_or_deadline(x11_fd: RawFd, wake_read_fd: RawFd, wait: Option<Duratio
     }
 }
 
-/// 运行原生 X11 事件循环直至全部顶层窗口关闭或应用返回 [`Flow::Exit`]。
-///
-/// # Errors
-/// 无法动态加载 `libxcb.so.1`、无法连接 X11 服务器或窗口创建失败时返回 [`PlatformError`]。
 pub(crate) fn run_event_loop<A: PlatformApp>(
     config: WindowConfig,
     mut app: A,
@@ -2231,7 +2145,6 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
         );
         let accept_file_drops = crate::backend::should_register_file_drop(cfg);
         if accept_file_drops {
-            // 宣告支持 XDND v5 跨应用文件拖入
             let _ = conn.change_property32(
                 PropMode::REPLACE,
                 xid,
@@ -2358,7 +2271,6 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             .set_phase(crate::heartbeat::MainLoopPhase::EventDispatch);
         let woke = wake_pipe.drain();
 
-        // 1. 排空所有待处理 X11 事件（交互缩放期间将高频 MotionNotify 合并为单次 configure_window）
         let mut pending_resize_cfg: Option<(X11WindowId, ScreenRect)> = None;
         while let Ok(Some(event)) = conn.poll_for_event() {
             match event {
@@ -2472,7 +2384,6 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                         entry
                             .pending_events
                             .push(PlatformEvent::ModifiersChanged(mods));
-                        // X11 evdev 键码固定为 Linux evdev + 8
                         let (key, _text) =
                             translate_evdev_key(u32::from(ev.detail.saturating_sub(8)), mods);
                         entry.pending_events.push(PlatformEvent::KeyInput {
@@ -2880,7 +2791,6 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                                     );
                                 }
                                 IncrDispatchPlan::StartIncr { total_bytes } => {
-                                    // 仅对外部请求方窗口订阅 PropertyChange，自建窗口已默认开启以避免覆盖事件掩码。
                                     let is_own_window =
                                         windows.iter().any(|w| w.xid == ev.requestor)
                                             || popups.values().any(|p| p.xid == ev.requestor);
@@ -2975,7 +2885,6 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                         ) && let Ok(reply) = cookie.reply()
                         {
                             if reply.type_ == atoms.incr {
-                                // 对端启用 ICCCM INCR 分块传输，初始化接收会话且绝不把 4 字节头写入剪贴板缓存。
                                 incr_receives.start_receive(
                                     ev.requestor,
                                     atoms.clipboard_prop,
@@ -3092,7 +3001,6 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             let _ = conn.flush();
         }
 
-        // 2. 消费应用侧控制命令
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
                 X11Command::SetTitle { window, title } => {
@@ -3231,7 +3139,6 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                     explicit_click_through,
                     fallback_alpha_u8,
                 } => {
-                    // 全程不调用 `unmap_window`，通过零透明度与空输入区域隐身以保留指针抓取。
                     if stealth {
                         set_x11_window_opacity(&conn, &atoms, window, Some(0));
                         set_x11_click_through(&conn, window, true);
@@ -3518,7 +3425,6 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             }
         }
 
-        // 3. 派发顶层窗口事件；关闭请求交由应用层拦截或通过 `take_window_close_requests` 放行。
         for entry in windows.iter_mut() {
             let events = std::mem::take(&mut entry.pending_events);
             let ev_now = Instant::now();
@@ -3545,7 +3451,6 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             break;
         }
 
-        // 4. 派发越界弹出窗事件
         let pids: Vec<u64> = popups.keys().copied().collect();
         for pid in pids {
             if let Some(pentry) = popups.get_mut(&pid) {
@@ -3570,7 +3475,6 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             break;
         }
 
-        // 5. 处理应用请求的新副窗与关闭请求
         while let Some(new_cfg) = app.take_window_request() {
             if let Ok(entry) = create_toplevel(&new_cfg, &crtc_snapshots) {
                 windows.push(entry);
@@ -3631,7 +3535,6 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             }
         }
 
-        // 6. 同步 X11 无激活越界弹出窗（XRandR 工作区夹紧 + ToolTip 鼠标穿透）
         for (pid, pcfg) in app.take_popup_sync_requests() {
             let owner_xid = windows
                 .iter()
@@ -3769,14 +3672,12 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             }
         }
 
-        // 7. 出帧与休眠等待
         crate::heartbeat::MainLoopHeartbeat::global()
             .set_phase(crate::heartbeat::MainLoopPhase::Rendering);
         let frame_now = Instant::now();
         let app_wake_due = app.next_wake().is_some_and(|t| t <= frame_now);
         for entry in &mut windows {
             if entry.state.pacer.is_suspended() {
-                // 0 FPS 休眠态收到跨线程唤醒（如托盘事件）时执行一次无提交驱动，供应用排空事件或恢复窗口。
                 if woke {
                     if app.frame(&mut entry.state, &entry.native_window) == Flow::Exit {
                         exit_requested = true;
@@ -3874,7 +3775,6 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
         }
     }
 
-    // 严格遵守 Vulkan 表面销毁顺序：先通知应用销毁所有 `VkSurfaceKHR`，再销毁 X11 窗口与连接。
     for (_, pentry) in popups.drain() {
         pentry.shared.destroyed.store(true, Ordering::Release);
         app.window_closing(&pentry.native_window);
@@ -3909,7 +3809,6 @@ mod tests {
                 WindowRegionPoint::new(0, 0),
                 WindowRegionPoint::new(40, 40),
             ]),
-            // 水平共线（外接矩形高度为 0）与垂直共线（外接矩形宽度为 0）均应被过滤。
             WindowRegionShape::Polygon(vec![
                 WindowRegionPoint::new(0, 12),
                 WindowRegionPoint::new(50, 12),
@@ -3966,7 +3865,6 @@ mod tests {
                 WindowRegionPoint::new(50, -15),
                 WindowRegionPoint::new(10, 65),
             ]),
-            // 跨越 i32::MIN 与 i32::MAX 的多边形必须通过 i64 差值避免溢出并夹逼至 u16::MAX。
             WindowRegionShape::Polygon(vec![
                 WindowRegionPoint::new(i32::MIN, i32::MIN),
                 WindowRegionPoint::new(i32::MAX, i32::MIN),
@@ -3991,7 +3889,6 @@ mod tests {
 
     #[test]
     fn x11_incr_chunk_size_clamps_normal_and_small_request_limits() {
-        // 常规大上限夹逼至 256 KiB，中等上限按 1/4 计算，256 KiB 上限夹逼至 64 KiB。
         assert_eq!(
             compute_x11_incr_chunk_size(4 * 1024 * 1024),
             X11_INCR_MAX_CHUNK_BYTES
@@ -4001,7 +3898,6 @@ mod tests {
             compute_x11_incr_chunk_size(256 * 1024),
             X11_INCR_MIN_CHUNK_BYTES
         );
-        // 极端小请求上限必须预留 24 字节 ChangeProperty 协议头，最小不少于 1 字节。
         assert_eq!(compute_x11_incr_chunk_size(4096), 4096 - 24);
         assert_eq!(compute_x11_incr_chunk_size(24), 1);
         assert_eq!(compute_x11_incr_chunk_size(0), 1);
@@ -4012,7 +3908,6 @@ mod tests {
         let mut manager = IncrTransferManager::new();
         let now = Instant::now();
         let payload = b"short clipboard text";
-        // 小于或等于分块阈值均应直写，不建立活跃 INCR 会话。
         assert_eq!(
             manager.prepare_transfer(10, 20, 30, payload, 64, now),
             IncrDispatchPlan::Direct(payload)
@@ -4034,7 +3929,6 @@ mod tests {
             IncrDispatchPlan::StartIncr { total_bytes: 250 }
         );
 
-        // 连续 3 次 PropertyNotify(DELETE) 分别产出 100、100、50 字节分块，第 4 次产出 Finish。
         let mut collected = Vec::new();
         for expected_len in [100usize, 100, 50] {
             match manager.on_property_deleted(100, 200, t0 + Duration::from_millis(10)) {
@@ -4051,7 +3945,6 @@ mod tests {
             manager.on_property_deleted(100, 200, t0 + Duration::from_millis(20)),
             Some(IncrStep::Finish { target_atom: 300 })
         );
-        // 终止后再次收到 DELETE 应被忽略。
         assert_eq!(
             manager.on_property_deleted(100, 200, t0 + Duration::from_millis(30)),
             None
@@ -4067,9 +3960,7 @@ mod tests {
             manager.prepare_transfer(1, 2, 3, &payload, 32, t0),
             IncrDispatchPlan::StartIncr { total_bytes: 128 }
         );
-        // 未达 30 秒超时时不应被清理。
         assert_eq!(manager.purge_expired(t0 + Duration::from_secs(29)), 0);
-        // 达到 30 秒超时后应被清理且后续 DELETE 返回 None。
         assert_eq!(manager.purge_expired(t0 + Duration::from_secs(30)), 1);
         assert_eq!(
             manager.on_property_deleted(1, 2, t0 + Duration::from_secs(30)),
@@ -4082,7 +3973,6 @@ mod tests {
         let mut manager = IncrTransferManager::new();
         let t0 = Instant::now();
         let payload = vec![b'x'; 64];
-        // 填满默认 8 个并发发送槽位。
         for i in 1..=8u32 {
             assert_eq!(
                 manager.prepare_transfer(
@@ -4096,7 +3986,6 @@ mod tests {
                 IncrDispatchPlan::StartIncr { total_bytes: 64 }
             );
         }
-        // 第 9 个并发会话进入时，应淘汰最老的会话（window = 1）。
         assert_eq!(
             manager.prepare_transfer(9, 10, 20, &payload, 16, t0 + Duration::from_millis(9)),
             IncrDispatchPlan::StartIncr { total_bytes: 64 }
@@ -4130,7 +4019,6 @@ mod tests {
             receiver.on_chunk(7, 42, b"world", t0 + Duration::from_millis(10)),
             IncrReceiveOutcome::More
         );
-        // 收到 0 字节终止块后输出完整字节流并结束会话。
         assert_eq!(
             receiver.on_chunk(7, 42, &[], t0 + Duration::from_millis(15)),
             IncrReceiveOutcome::Completed(b"hello world".to_vec())
@@ -4152,7 +4040,6 @@ mod tests {
             receiver.on_chunk(8, 99, b"123456", t0 + Duration::from_millis(1)),
             IncrReceiveOutcome::More
         );
-        // 累计 11 字节超过 10 字节上限，立即中止并清理会话。
         assert_eq!(
             receiver.on_chunk(8, 99, b"78901", t0 + Duration::from_millis(2)),
             IncrReceiveOutcome::AbortedOversized
@@ -4168,7 +4055,6 @@ mod tests {
     fn x11_incr_receive_ignores_unregistered_and_expired_sessions() {
         let mut receiver = IncrReceiveManager::new();
         let t0 = Instant::now();
-        // 未注册的 (window, property) 应直接忽略。
         assert_eq!(
             receiver.on_chunk(99, 100, b"orphan", t0),
             IncrReceiveOutcome::Ignored
@@ -4176,7 +4062,6 @@ mod tests {
 
         receiver.start_receive(99, 100, t0);
         assert!(receiver.is_active(99, 100));
-        // 超过 30 秒空闲超时后，到来的分块触发清理并返回 Ignored。
         assert_eq!(
             receiver.on_chunk(99, 100, b"late", t0 + Duration::from_secs(30)),
             IncrReceiveOutcome::Ignored
@@ -4213,7 +4098,6 @@ mod tests {
 
     #[test]
     fn x11_configure_notify_resolves_root_origin_under_reparenting_wm() {
-        // bit 7 置位表示 WM 通过 SendEvent 发送的 ICCCM 合成事件：已为根坐标，直接采纳。
         assert!(is_x11_synthetic_event(0x80 | 22));
         assert!(!is_x11_synthetic_event(22));
         assert_eq!(
@@ -4221,19 +4105,16 @@ mod tests {
             (320, 180)
         );
 
-        // 非合成事件在 reparenting WM 下通常上报相对父框的 (0, 0)，必须使用 translate_coordinates 结果。
         assert_eq!(
             resolve_x11_configure_root_origin(false, 0, 0, Some((640, 240))),
             (640, 240)
         );
 
-        // 支持多屏负坐标（左侧副屏）。
         assert_eq!(
             resolve_x11_configure_root_origin(false, 2, 28, Some((-1280, 120))),
             (-1280, 120)
         );
 
-        // translate_coordinates 失败时安全回退至事件坐标。
         assert_eq!(
             resolve_x11_configure_root_origin(false, 120, 90, None),
             (120, 90)
@@ -4246,33 +4127,26 @@ mod tests {
         assert_eq!(sm.owner(), None);
         assert!(!sm.has_capture(10));
 
-        // 无效 XID 0 应忽略。
         assert_eq!(sm.request_capture(0), X11PointerCaptureAction::Noop);
         assert_eq!(sm.owner(), None);
 
-        // 首次捕获成功。
         assert_eq!(sm.request_capture(10), X11PointerCaptureAction::Grab(10));
         assert!(sm.on_grab_reply(10, true));
         assert!(sm.has_capture(10));
-        // 重复捕获同一窗口应幂等 Noop。
         assert_eq!(sm.request_capture(10), X11PointerCaptureAction::Noop);
 
-        // 非持有窗口调用 release 不得误释放持有者的捕获。
         assert_eq!(sm.release_capture(20), X11PointerCaptureAction::Noop);
         assert!(sm.has_capture(10));
 
-        // 持有窗口释放后触发 Ungrab 并清零。
         assert_eq!(sm.release_capture(10), X11PointerCaptureAction::Ungrab);
         assert!(!sm.has_capture(10));
         assert_eq!(sm.release_capture(10), X11PointerCaptureAction::Noop);
 
-        // 服务端拒绝 grab_pointer 回执时自动回滚持有状态。
         assert_eq!(sm.request_capture(20), X11PointerCaptureAction::Grab(20));
         assert!(!sm.on_grab_reply(20, false));
         assert!(!sm.has_capture(20));
         assert_eq!(sm.owner(), None);
 
-        // 窗口关闭/隐藏与外部抢占抓取均可安全清理。
         assert_eq!(sm.request_capture(30), X11PointerCaptureAction::Grab(30));
         assert!(sm.on_grab_reply(30, true));
         assert_eq!(
@@ -4290,17 +4164,14 @@ mod tests {
 
     #[test]
     fn randr_mode_refresh_hz_computes_accurate_rates_and_clamps_invalid_values() {
-        // 1920x1080@60Hz 标准 CVT: dot_clock=148_500_000, htotal=2200, vtotal=1125 -> 60.0 Hz
         let hz_60 = compute_randr_mode_refresh_hz(148_500_000, 2200, 1125, false, false)
             .expect("valid 60Hz");
         assert!((hz_60 - 60.0).abs() < 0.05, "got {hz_60}");
 
-        // 2560x1440@144Hz: dot_clock=583_600_000, htotal=2720, vtotal=1490 -> ~144.0 Hz
         let hz_144 = compute_randr_mode_refresh_hz(583_600_000, 2720, 1490, false, false)
             .expect("valid 144Hz");
         assert!((hz_144 - 144.0).abs() < 0.2, "got {hz_144}");
 
-        // 非法 0 参数返回 None
         assert_eq!(
             compute_randr_mode_refresh_hz(0, 2200, 1125, false, false),
             None
@@ -4331,17 +4202,14 @@ mod tests {
                 refresh_hz: 165.0,
             },
         ];
-        // 位于主屏（60 Hz）
         assert_eq!(
             resolve_x11_window_refresh_hz(ScreenRect::new(100, 100, 800, 600), &crtcs),
             60.0
         );
-        // 拖至副屏（165 Hz）
         assert_eq!(
             resolve_x11_window_refresh_hz(ScreenRect::new(2200, 200, 800, 600), &crtcs),
             165.0
         );
-        // 无 CRTC 数据时兜底 60.0 Hz
         assert_eq!(
             resolve_x11_window_refresh_hz(ScreenRect::new(0, 0, 800, 600), &[]),
             crate::pacing::DEFAULT_DISPLAY_REFRESH_HZ

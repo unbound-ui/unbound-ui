@@ -1,5 +1,3 @@
-//! 通用 MCP `stdio` JSON-RPC 2.0 行协议桥接器。
-
 use std::io::{BufRead, Write};
 
 use serde_json::Value;
@@ -8,10 +6,8 @@ use crate::dispatcher::McpDispatcher;
 use crate::http::DEFAULT_MAX_BODY_BYTES;
 use crate::protocol::{JsonRpcError, jsonrpc_err_response};
 
-/// `stdio` JSON-RPC 单行消息默认最大字节上限（16 MiB），防范超长畸形输入引发 OOM。
 pub const DEFAULT_MAX_STDIO_LINE_BYTES: usize = DEFAULT_MAX_BODY_BYTES;
 
-/// 单行读入缓冲在超大消息后自动收缩的保留阈值（64 KiB），避免峰值内存常驻。
 const STDIO_LINE_SHRINK_THRESHOLD: usize = 64 * 1024;
 
 enum BoundedLineRead {
@@ -77,13 +73,6 @@ fn read_bounded_stdio_line<R: BufRead>(
     }
 }
 
-/// 运行通用 `stdio` JSON-RPC 2.0 桥接循环，将每行请求转发给指定传输回调。
-///
-/// - 空行自动跳过；
-/// - 超过 [`DEFAULT_MAX_STDIO_LINE_BYTES`] 的超长行会被安全丢弃并返回 `-32600` 错误，避免 OOM；
-/// - 畸形 JSON 行返回标准 `-32700` 解析错误响应并继续服务后续行；
-/// - 通知消息（无 `id` 或 `notifications/initialized`）转发后不向 `writer` 写出响应；
-/// - 传输回调报错时若原请求携带 `id`，自动写回 `-32603` 内部错误响应，避免 MCP 客户端永久阻塞。
 pub fn run_stdio_bridge<R, W, F>(reader: R, writer: W, forward: F) -> Result<(), String>
 where
     R: BufRead,
@@ -93,7 +82,6 @@ where
     run_stdio_bridge_with_max_bytes(reader, writer, DEFAULT_MAX_STDIO_LINE_BYTES, forward)
 }
 
-/// 以自定义单行最大字节上限运行通用 `stdio` JSON-RPC 2.0 桥接循环。
 pub fn run_stdio_bridge_with_max_bytes<R, W, F>(
     mut reader: R,
     mut writer: W,
@@ -170,7 +158,6 @@ where
     Ok(())
 }
 
-/// 将 `stdio` 读写流直接连接到内存中的 [`McpDispatcher`]（适合纯后端或独立进程直接提供 stdio MCP）。
 pub fn run_stdio_with_dispatcher<R, W>(
     reader: R,
     writer: W,
@@ -185,7 +172,6 @@ where
     })
 }
 
-/// 绑定当前进程的 `stdin` / `stdout` 运行通用 MCP 桥接循环。
 pub fn run_process_stdio_bridge<F>(forward: F) -> Result<(), String>
 where
     F: FnMut(Value) -> Result<Option<Value>, String>,

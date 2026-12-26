@@ -1,7 +1,3 @@
-//! 带占位图与缓存状态的增强图片控件（`ImageEx`）。
-//!
-//! 对齐 Windows Community Toolkit `ImageEx`：提供占位框、缓存状态指示点、
-//! 源路径标签与加载进度条，并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,40 +10,25 @@ use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 内部占位框圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const SLOT_RADIUS: f32 = 4.0;
-/// 进度条与色块圆角半径。
 const BAR_RADIUS: f32 = 0.0;
-/// 外框内边距（逻辑像素）。
 const PANEL_PADDING: f32 = 8.0;
-/// 底部元数据栏高度（逻辑像素）。
 const FOOTER_HEIGHT: f32 = 24.0;
-/// 加载进度条高度（逻辑像素）。
 const PROGRESS_HEIGHT: f32 = 4.0;
-/// 缓存指示点直径（逻辑像素）。
 const CACHE_BADGE_SIZE: f32 = 8.0;
-/// 源路径标签字号（逻辑像素）。
 const SOURCE_FONT_SIZE: f32 = 12.0;
 
-/// 增强图片控件描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImageExDesc {
-    /// 控件外框矩形。
     pub rect: Rect,
-    /// 图片源路径或资源标签。
     pub source: String,
-    /// 加载进度（归一化到 `0.0..=1.0`）。
     pub progress: f32,
-    /// 图片是否已命中本地缓存。
     pub cached: bool,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl ImageExDesc {
-    /// 创建增强图片控件描述符。
     #[must_use]
     pub fn new(rect: Rect, source: impl Into<String>) -> Self {
         Self {
@@ -59,28 +40,24 @@ impl ImageExDesc {
         }
     }
 
-    /// 设置加载进度（钳制到 `0.0..=1.0`）。
     #[must_use]
     pub fn with_progress(mut self, progress: f32) -> Self {
         self.progress = progress.clamp(0.0, 1.0);
         self
     }
 
-    /// 设置缓存命中状态。
     #[must_use]
     pub fn with_cached(mut self, cached: bool) -> Self {
         self.cached = cached;
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（适配 `180x96`，源路径 `"cover.png"`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "cover.png")
@@ -89,18 +66,15 @@ impl ImageExDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射增强图片控件图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_image_ex(node: u64, desc: &ImageExDesc, state: ControlState) -> WidgetOutput {
     emit_image_ex_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射增强图片控件图元，并通过外部字形塑形回调绘制源路径标签。
 #[must_use]
 pub fn emit_image_ex_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

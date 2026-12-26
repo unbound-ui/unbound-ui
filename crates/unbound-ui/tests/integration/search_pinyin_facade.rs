@@ -1,5 +1,4 @@
-//! `unbound-ui` 顶层统一检索引擎与全局拼音配置公开重导出集成测试。
-//! lang-allow: 拼音与双拼检索测试的汉字输入样本
+// lang-allow: 拼音与双拼检索测试的汉字输入样本
 
 use std::sync::Mutex;
 
@@ -13,7 +12,6 @@ use unbound_ui::theme::Token;
 
 static GLOBAL_PINYIN_LOCK: Mutex<()> = Mutex::new(());
 
-/// RAII 恢复守卫：确保测试结束后恢复默认全局拼音配置，避免污染同进程其他用例。
 struct GlobalPinyinRestoreGuard;
 
 impl Drop for GlobalPinyinRestoreGuard {
@@ -27,7 +25,6 @@ fn facade_reexports_search_engine_and_highlight_spans() {
     let config = SearchConfig::new().with_pinyin_config(PinyinConfig::new());
     let matcher = SearchMatcher::with_config(config);
 
-    // 验证通过 Facade 根路径直接使用多字段加权检索、全拼/小鹤双拼与高亮切片。
     let fields = [
         SearchField::new("材质球渲染", 100),
         SearchField::new("material_shader", 60),
@@ -64,7 +61,6 @@ fn facade_reexports_search_engine_and_highlight_spans() {
     assert_eq!(spans[1].color, SpanColor::Token(Token::ON_SURFACE));
     assert_eq!("材质球渲染".get(spans[1].range.clone()), Some("球渲染"));
 
-    // 同步核验配套底层拼音匹配类型与 QueryCache 别名可见性。
     let py_matcher = PinyinMatcher::with_config(PinyinConfig::new());
     let py_match: PinyinMatch = py_matcher
         .match_text("微软", "wwrr")
@@ -84,7 +80,6 @@ fn facade_global_pinyin_switch_bumps_epoch_and_invalidates_search_cache() {
     };
     let _restore = GlobalPinyinRestoreGuard;
 
-    // 1. 显式初始化为小鹤双拼默认配置并写入跟随全局配置的 SearchCache。
     set_global_pinyin_config(PinyinConfig::new());
     assert_eq!(
         global_pinyin_config().shuangpin_scheme,
@@ -104,7 +99,6 @@ fn facade_global_pinyin_switch_bumps_epoch_and_invalidates_search_cache() {
     assert!(cache.is_valid("cdvi", &cfg));
     assert!(cache.get("cdvi", &cfg).is_some());
 
-    // 2. 切换全局双拼方案为紫光双拼：epoch 递增、缓存自动失效、默认 SearchMatcher 行为同步切换。
     let epoch_before = global_pinyin_epoch();
     set_global_pinyin_config(PinyinConfig::new().with_scheme(ShuangpinScheme::Ziguang));
     let epoch_after = global_pinyin_epoch();
@@ -125,7 +119,6 @@ fn facade_global_pinyin_switch_bumps_epoch_and_invalidates_search_cache() {
     cache.update("cpui", cfg, vec![(2, ziguang_hit)]);
     assert!(cache.is_valid("cpui", &cfg));
 
-    // 3. 通过快捷函数切换至智能 ABC，再次校验 epoch 单调递增与缓存失效。
     set_global_shuangpin_scheme(ShuangpinScheme::SmartAbc);
     assert!(global_pinyin_epoch() > epoch_after);
     assert!(!cache.is_valid("cpui", &cfg));

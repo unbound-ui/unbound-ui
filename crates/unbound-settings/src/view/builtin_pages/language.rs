@@ -1,5 +1,3 @@
-//! 语言与区域内置模块（BCP-47 显示语言与日期时间四维格式配置）。
-
 use unbound_app::i18n::Locale;
 use unbound_app::mix_key;
 use unbound_app::settings::{SettingsIconSlot, SettingsPage};
@@ -21,7 +19,6 @@ use crate::state::store_date_time_format_settings;
 use super::super::keys::*;
 use super::super::{SettingsExtensionSlot, SettingsRenderHooks, SettingsViewConfig};
 
-/// 返回日期格式预设对应的本地化标签。
 const fn date_format_label(pref: DateFormatPreference, strings: &SettingsStrings) -> &'static str {
     match pref {
         DateFormatPreference::System => strings.date_format_system,
@@ -38,7 +35,6 @@ const fn date_format_label(pref: DateFormatPreference, strings: &SettingsStrings
     }
 }
 
-/// 构造日期时间实时预览卡的来源摘要副标题（展示当前生效策略与底层区域标签/短日期模式）。
 fn format_date_time_preview_source(
     resolved: &ResolvedDateTimeFormat,
     strings: &SettingsStrings,
@@ -75,7 +71,6 @@ fn format_date_time_preview_source(
     }
 }
 
-/// 渲染「语言与区域（Language）」内置模块：顶节「显示语言」+「日期与时间格式」分节（实时预览 + 四维配置卡）。
 #[expect(clippy::too_many_arguments)]
 pub(super) fn render_language_module(
     page: &mut SettingsPage<'_, '_>,
@@ -90,7 +85,6 @@ pub(super) fn render_language_module(
     let mod_key = mix_key(root_key, 0x1a19_0000);
     let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
 
-    // 顶节：显示语言卡组（L3 单色 Globe 图标，静态承载卡）。
     page.card_group(mix_key(mod_key, 0x10), |group| {
         let locales = registry.locales();
         let options: Vec<String> = locales
@@ -136,7 +130,6 @@ pub(super) fn render_language_module(
         );
     });
 
-    // 第二节：日期与时间格式（顶部 L4 无图标实时预览摘要卡 + 下方 4 张 L3 单色静态承载卡）。
     let app_locale = if store
         .builtin()
         .language
@@ -174,7 +167,6 @@ pub(super) fn render_language_module(
         mix_key(mod_key, 0x20),
         strings.date_time_section_title,
         |sec| {
-            // 顶部 L4 无图标实时预览摘要卡（严格遵守 ui-design L2（win11-settings-design），无空白图标缩进）。
             sec.full_width_card(
                 mix_key(mod_key, 0x200),
                 SettingsIconSlot::ExplicitlyIconless,
@@ -200,7 +192,6 @@ pub(super) fn render_language_module(
                 },
             );
 
-            // 1. 区域格式策略（跟随系统 / 跟随应用语言）。
             let region_options = vec![
                 strings.date_time_region_follow_system.to_owned(),
                 strings.date_time_region_follow_app.to_owned(),
@@ -225,7 +216,6 @@ pub(super) fn render_language_module(
                 },
             );
 
-            // 2. 日期格式（11 个预设，每个下拉项附当前生效区域下与顶部预览一致的示例）。
             let date_options: Vec<String> = DateFormatPreference::ALL
                 .into_iter()
                 .map(|pref| {
@@ -263,7 +253,6 @@ pub(super) fn render_language_module(
                 },
             );
 
-            // 3. 时间制式（跟随系统 / 24 小时制 / 12 小时制，附与顶部预览一致的示例）。
             let clock_options: Vec<String> = TimeClockPreference::ALL
                 .into_iter()
                 .map(|pref| {
@@ -306,7 +295,6 @@ pub(super) fn render_language_module(
                 },
             );
 
-            // 4. 秒数显示（跟随系统 / 显示秒数 / 隐藏秒数；「跟随系统」直接标注解析后的显隐状态，避免误显示无秒数时刻）。
             let seconds_options: Vec<String> = TimeSecondsPreference::ALL
                 .into_iter()
                 .map(|pref| {

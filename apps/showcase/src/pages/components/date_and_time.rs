@@ -1,5 +1,4 @@
-//! `date_and_time` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
-//! lang-allow: bilingual showcase labels and widget API snippets
+// lang-allow: bilingual showcase labels and widget API snippets
 
 use unbound_math::Rect;
 use unbound_theme::{
@@ -23,7 +22,6 @@ use unbound_widgets::{PointerPhase, UiWidget, WidgetCatalogId};
 use crate::canvas::{AlignX, AlignY};
 use crate::pages::{DemoCtx, KnobSpec};
 
-/// `CalendarView` 专属属性旋钮（前 5 项索引与 `shell.rs` 交互钩子保持对齐）。
 const KNOBS_CALENDAR_VIEW: &[KnobSpec] = &[
     KnobSpec::segmented("SelectionMode", &["None", "Single", "Multiple", "Range"], 1),
     KnobSpec::segmented("DisplayMode", &["Month", "Year", "Decade"], 0),
@@ -33,7 +31,6 @@ const KNOBS_CALENDAR_VIEW: &[KnobSpec] = &[
     KnobSpec::toggle("Disabled", false),
 ];
 
-/// `DateRangePicker` 专属属性旋钮（驱动区间日历视图）。
 const KNOBS_DATE_RANGE_PICKER: &[KnobSpec] = &[
     KnobSpec::toggle("Disabled", false),
     KnobSpec::segmented("FirstDayOfWeek", &["Sun", "Mon"], 0),
@@ -42,7 +39,6 @@ const KNOBS_DATE_RANGE_PICKER: &[KnobSpec] = &[
     KnobSpec::toggle("Blackout Dates", true),
 ];
 
-/// `DatePicker`（三列滚轮日期选择器）专属属性旋钮。
 const KNOBS_DATE_PICKER: &[KnobSpec] = &[
     KnobSpec::toggle("Disabled", false),
     KnobSpec::toggle("Open Flyout", true),
@@ -55,7 +51,6 @@ const KNOBS_DATE_PICKER: &[KnobSpec] = &[
     KnobSpec::slider("Day Offset", -15.0, 15.0, 1.0, 0.0, "d"),
 ];
 
-/// `CalendarDatePicker`（折叠态日历触发器）专属属性旋钮。
 const KNOBS_CALENDAR_DATE_PICKER: &[KnobSpec] = &[
     KnobSpec::toggle("Disabled", false),
     KnobSpec::toggle("Open Flyout", false),
@@ -68,7 +63,6 @@ const KNOBS_CALENDAR_DATE_PICKER: &[KnobSpec] = &[
     KnobSpec::slider("Radius", 0.0, 16.0, 2.0, 4.0, "px"),
 ];
 
-/// `TimePicker`（时分秒选择器）专属属性旋钮。
 const KNOBS_TIME_PICKER: &[KnobSpec] = &[
     KnobSpec::toggle("Disabled", false),
     KnobSpec::segmented("Clock", &["Auto", "24h", "12h"], 0),
@@ -78,7 +72,6 @@ const KNOBS_TIME_PICKER: &[KnobSpec] = &[
     KnobSpec::slider("Minute", 0.0, 59.0, 5.0, 30.0, "m"),
 ];
 
-/// `AnalogClock`（模拟指针时钟）专属属性旋钮。
 const KNOBS_ANALOG_CLOCK: &[KnobSpec] = &[
     KnobSpec::toggle("Disabled", false),
     KnobSpec::toggle("Show Digital", true),
@@ -87,7 +80,6 @@ const KNOBS_ANALOG_CLOCK: &[KnobSpec] = &[
     KnobSpec::slider("Second", 0.0, 59.0, 1.0, 30.0, "s"),
 ];
 
-/// 返回该分类下各组件的专属属性旋钮；未覆盖时返回 `None` 走默认回退。
 #[must_use]
 pub const fn knobs_for(id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
     match id {
@@ -101,7 +93,6 @@ pub const fn knobs_for(id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
     }
 }
 
-/// 返回该分类下各组件的真实 API 示例代码；未覆盖时返回 `None` 走默认回退。
 #[must_use]
 pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
     match id {
@@ -143,7 +134,6 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
     }
 }
 
-/// 绘制组件卡片顶部标题与状态摘要，并计算居中舞台矩形。
 fn prepare_stage(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId, subtitle: Option<&str>) -> Rect {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
@@ -176,11 +166,8 @@ fn prepare_stage(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId, subtitle: Optio
     stage
 }
 
-/// 计算 6×7 月历在当前舞台中完整展示且底部不裁剪的居中矩形。
 fn calendar_stage_rect(stage: Rect) -> Rect {
     let cal_h = stage.size.y.clamp(280.0, 380.0);
-    // 月历固定垂直开销为头部 50px + 分隔线 1px + 星期行 60px + 间距 2px + 底边距 4px = 117px，
-    // 按 6 行正方形日格反推安全最大宽度，确保第 6 行在 420px 舞台内完整可见零裁剪。
     let max_w_for_six_rows = (((cal_h - 117.0).max(120.0) / 6.0) * 7.0 + 6.0).clamp(280.0, 360.0);
     let cal_w = stage.size.x.clamp(260.0, max_w_for_six_rows);
     let cal_x = stage.origin.x + ((stage.size.x - cal_w) * 0.5).max(0.0);
@@ -188,7 +175,6 @@ fn calendar_stage_rect(stage: Rect) -> Rect {
     Rect::new(cal_x, cal_y, cal_w, cal_h)
 }
 
-/// 渲染 `CalendarView` 真实交互日历。
 fn render_calendar_view(ctx: &mut DemoCtx<'_, '_>) -> bool {
     let id = WidgetCatalogId::CalendarView;
     let formatter = DateTimeFormatter::from_global();
@@ -235,7 +221,6 @@ fn render_calendar_view(ctx: &mut DemoCtx<'_, '_>) -> bool {
     true
 }
 
-/// 渲染 `DateRangePicker`（基于 `CalendarView` Range 模式的真实区间选择舞台）。
 fn render_date_range_picker(ctx: &mut DemoCtx<'_, '_>) -> bool {
     let id = WidgetCatalogId::DateRangePicker;
     let mut cal_state = ctx.state.sandbox.date_range_picker.clone();
@@ -277,7 +262,6 @@ fn render_date_range_picker(ctx: &mut DemoCtx<'_, '_>) -> bool {
     true
 }
 
-/// 渲染 `DatePicker`（三列滚轮式日期选择器）。
 fn render_date_picker(ctx: &mut DemoCtx<'_, '_>) -> bool {
     let id = WidgetCatalogId::DatePicker;
     let disabled = ctx.knob_on(0);
@@ -381,7 +365,6 @@ fn render_date_picker(ctx: &mut DemoCtx<'_, '_>) -> bool {
     true
 }
 
-/// 渲染 `CalendarDatePicker`（折叠态日期触发器与真实日历浮层）。
 fn render_calendar_date_picker(ctx: &mut DemoCtx<'_, '_>) -> bool {
     let id = WidgetCatalogId::CalendarDatePicker;
     let disabled = ctx.knob_on(0);
@@ -395,8 +378,6 @@ fn render_calendar_date_picker(ctx: &mut DemoCtx<'_, '_>) -> bool {
     };
     let radius = ctx.knob(4).clamp(0.0, 16.0);
 
-    // 以沙盒持久化状态为真源（支持点击触发器展开、点击日历选日期与滚轮翻月）；
-    // `Open Flyout` 旋钮仅作为同步展开预览开关，不覆盖真实选中的日期与浏览月份。
     let mut picker = ctx.state.sandbox.calendar_date_picker.clone();
     if !has_date {
         picker.set_date(None);
@@ -420,8 +401,6 @@ fn render_calendar_date_picker(ctx: &mut DemoCtx<'_, '_>) -> bool {
     };
     let stage = prepare_stage(ctx, id, Some(&status));
 
-    // 触发器固定在舞台偏上位置并按浮层宽度居中，确保展开后的 280px 日历浮层
-    // 在 420px 舞台内完整显示不被裁剪，且展开/收起时触发器位置保持稳定。
     let ctrl_w = stage.size.x.clamp(180.0, 240.0);
     let panel_w = ctrl_w.max(CALENDAR_DATE_PICKER_PANEL_WIDTH);
     let ctrl_x = stage.origin.x + ((stage.size.x - panel_w) * 0.5).max(0.0);
@@ -447,7 +426,6 @@ fn render_calendar_date_picker(ctx: &mut DemoCtx<'_, '_>) -> bool {
     let mut text_ctx = ctx.canvas.text_ctx(1);
     let mut output =
         UiWidget::emit_laid_out(&desc, node, ctrl_rect, control, &picker, &mut text_ctx);
-    // 将浮层内的日历命中热区同步到 sub_hits，确保点击日历格与翻页箭头可路由回沙盒状态机。
     for overlay in &output.overlays {
         output.sub_hits.extend(overlay.hits.iter().cloned());
     }
@@ -456,7 +434,6 @@ fn render_calendar_date_picker(ctx: &mut DemoCtx<'_, '_>) -> bool {
     true
 }
 
-/// 渲染 `TimePicker`（时分秒三列步进选择器）。
 fn render_time_picker(ctx: &mut DemoCtx<'_, '_>) -> bool {
     let id = WidgetCatalogId::TimePicker;
     let disabled = ctx.knob_on(0);
@@ -528,7 +505,6 @@ fn render_time_picker(ctx: &mut DemoCtx<'_, '_>) -> bool {
     true
 }
 
-/// 渲染 `AnalogClock`（模拟表盘时钟）。
 fn render_analog_clock(ctx: &mut DemoCtx<'_, '_>) -> bool {
     let id = WidgetCatalogId::AnalogClock;
     let disabled = ctx.knob_on(0);
@@ -570,7 +546,6 @@ fn render_analog_clock(ctx: &mut DemoCtx<'_, '_>) -> bool {
     true
 }
 
-/// 渲染该分类下组件的真实交互舞台；已处理返回 `true`，否则返回 `false` 走默认回退。
 pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
     match id {
         WidgetCatalogId::CalendarView => render_calendar_view(ctx),

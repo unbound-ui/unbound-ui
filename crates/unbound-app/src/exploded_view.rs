@@ -1,8 +1,3 @@
-//! 爆炸视图（Exploded View）宿主运行时状态机、层级压实侧表、无锁三轨仲裁与冻结过渡。
-//!
-//! 严格遵循 ADR-0108（轻量真 3D 透视投影、关闭态零开销）、ADR-0093（不引入外部 3D 依赖）、
-//! ADR-0103（动画收敛与冻结静止态零空闲自激重绘）与 ADR-0062（HUD 滚动容器显式 `Ephemeral`）。
-
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_anim::{MotionCategory, MotionPolicy};
 use unbound_devtools::{
@@ -30,38 +25,26 @@ use crate::exploded_layers::{
     merge_redundant_backgrounds, prune_hidden_layers,
 };
 
-/// 展开/退出/预设/聚焦平滑过渡时长（秒，`220ms` Ease-Out-Cubic）。
 pub const EXPLODED_TRANSITION_DURATION_SECS: f32 = 0.220;
 
-/// 拖拽判定死区（逻辑像素）：位移达到 `>= 4.0px` 进入轨道旋转/平移并吞噬配对 `pointer_up`，
-/// `< 4.0px` 放行常规右键上下文菜单点击或 `Shift+右键`/`Alt+左键` 拾取。
 pub const EXPLODED_DRAG_SLOP_PX: f32 = 4.0;
 
-/// 轨道旋转灵敏度（度 / 逻辑像素）。
 pub const EXPLODED_ORBIT_DEG_PER_PX: f32 = 0.35;
 
-/// 顶栏 HUD 胶囊安全区高度（含上下内缩边距，供 `ExplodedCamera::fit_to_stack` 扣除）。
 pub const EXPLODED_FIT_HUD_TOP_PX: f32 = unbound_devtools::EXPLODED_HUD_TOP_HEIGHT + 16.0;
 
-/// 底栏 HUD 胶囊安全区高度（含上下内缩边距，供 `ExplodedCamera::fit_to_stack` 扣除）。
 pub const EXPLODED_FIT_HUD_BOTTOM_PX: f32 = unbound_devtools::EXPLODED_HUD_BOTTOM_HEIGHT + 16.0;
 
-/// `ExplodedCamera::fit_to_stack` 视口安全边距比例。
 pub const EXPLODED_FIT_MARGIN_RATIO: f32 = 0.06;
 
-/// 爆炸视图生命周期阶段。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum ExplodedPhase {
-    /// 完全关闭（零分配、零管线编译、零热路径开销）。
     #[default]
     Off,
-    /// 激活态（含进入/预设/聚焦过渡中与稳态）。
     Active,
-    /// 退出收起过渡中（归零回 2D 平面后自动回到 `Off` 并彻底清理）。
     Exiting,
 }
 
-/// 单条发射记录的原始层级元组（供压实算法消费）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct RawLayerTag {
     pub z_band: ExplodedZBand,
@@ -71,7 +54,6 @@ pub struct RawLayerTag {
 }
 
 impl RawLayerTag {
-    /// 根据分组模式导出用于排序去重的离散键。
     #[inline]
     #[must_use]
     pub const fn sort_key(self, mode: ExplodedGroupingMode) -> (u8, u16, u16) {
@@ -83,7 +65,6 @@ impl RawLayerTag {
     }
 }
 
-/// 将 `ExplodedZBand` 映射为严格单调的排序序数。
 #[inline]
 #[must_use]
 pub const fn zband_rank(band: ExplodedZBand) -> u8 {
@@ -96,31 +77,19 @@ pub const fn zband_rank(band: ExplodedZBand) -> u8 {
     }
 }
 
-/// 单帧非空有序压实与跨 `LayerTier` `+1` 空档插入的结果。
 #[derive(Clone, Debug, Default)]
 pub struct LayerCompactionResult {
-    /// 与 `collector.primitives` 宿主段一一对应的紧凑层级侧表（低 16 位层号）。
     pub prim_layers: Vec<u32>,
-    /// 与 `collector.canvas_primitives` 一一对应的紧凑层级侧表。
     pub canvas_prim_layers: Vec<u32>,
-    /// 与宿主 `HitRegion` 一一对应的压实层号。
     pub region_layers: Vec<u16>,
-    /// 节点 → `(压实层号, 所属 LayerTier)` 映射。
     pub node_layers: FxHashMap<NodeId, (u16, ExplodedZBand)>,
-    /// 实际发射了可见图元的节点集合（用于检查器 3D 拾取穿透透明包装壳）。
     pub node_has_visible_prims: FxHashSet<NodeId>,
-    /// 严格升序去重后的全部非空压实层号。
     pub active_layers: Vec<u16>,
-    /// 位于 `LayerTier` 切换边界之后的首个层号列表（供 `Layer Wireframe` 加强对比）。
     pub zband_boundary_layers: Vec<u16>,
-    /// 本帧非空层总数（至少为 1 当存在任意层时；空场景为 0）。
     pub layer_count: u16,
-    /// `Popup` 分区对应的压实层号（供独立原生 OS 浮窗 3D 线框占位对齐）。
     pub popup_layer: u16,
 }
 
-/// 对单次发射循环采集的原始图元/画布/命中区层级标签执行非空有序压实，
-/// 并在相邻 `LayerTier` 切换边界插入 `+1` 个视觉空档（绝不硬截断层号）。
 #[must_use]
 pub fn compact_exploded_layers(
     raw_prim_tags: &[RawLayerTag],
@@ -155,7 +124,6 @@ pub fn compact_exploded_layers(
     for (idx, &k) in keys.iter().enumerate() {
         if idx > 0 {
             if prev_band.is_some_and(|b| b != k.0) {
-                // 相邻 LayerTier 切换边界额外插入 +1 个 z_spacing 视觉空档。
                 current_layer = current_layer.saturating_add(2);
                 zband_boundary_layers.push(current_layer);
             } else {
@@ -207,7 +175,6 @@ pub fn compact_exploded_layers(
         node_layers.entry(tag.node).or_insert((layer, tag.z_band));
     }
 
-    // 计算 Popup 占位层号：若已有 Popup 层取其最高层；否则取低于 Popup 分区的最高层 + 2（含 LayerTier 空档）。
     let popup_rank = zband_rank(ExplodedZBand::Popup);
     let popup_layer = keys
         .iter()
@@ -241,7 +208,6 @@ pub fn compact_exploded_layers(
     }
 }
 
-/// 判断图元切片（含画布图元）中是否存在至少两个不同的 `depth_u16()` 深度层级。
 #[must_use]
 pub fn primitives_have_distinct_z16(
     primitives: &[GpuPrimitiveInstance],
@@ -259,7 +225,6 @@ pub fn primitives_have_distinct_z16(
     false
 }
 
-/// 按分组模式将原始 `u16` 绘制深度转换为 `(band_rank, z_key)` 排序键。
 #[inline]
 #[must_use]
 const fn z16_sort_key(z16: u16, mode: ExplodedGroupingMode) -> (u8, u16) {
@@ -270,14 +235,6 @@ const fn z16_sort_key(z16: u16, mode: ExplodedGroupingMode) -> (u8, u16) {
     }
 }
 
-/// 非 `ViewBuilder` 场景（直接向 `SceneCollector` 推入图元与热区）CPU 侧 `z16` 回退压实：
-/// 按 `(ZBand, z16)`（`ZBandOnly` 按 `LayerTier`）去重压实生成 `prim_layers`、`active_layers`、
-/// `zband_boundary_layers` 并保留相邻 `LayerTier` `+1` 空档；同步按 `HitRegion::z` 映射全部
-/// 非 `DEBUG_LAYER` 宿主 `HitRegion::exploded_layer`，确保 GPU、HUD 与 3D 射线 100% 同源。
-/// 混合场景统一压实（`ViewBuilder` 已打标前缀 + 尾部未打标 `z16` 图元/画布/热区）：
-/// 将已打标项与尾部未打标项归入同一 `(band_rank, z_base, depth)` 离散键空间统一排序压实，
-/// 同步产出 `prim_layers`、`canvas_prim_layers`、`region_layers`、`active_layers` 与 `layer_count`，
-/// 保证 GPU、CPU、HUD 与 3D 射线 100% 同源。
 #[must_use]
 pub fn compact_exploded_layers_unified(
     raw_prim_tags: &[RawLayerTag],
@@ -448,7 +405,6 @@ pub fn compact_exploded_layers_from_z16(
     for prim in primitives.iter().chain(canvas_primitives.iter()) {
         keys.push(z16_sort_key(prim.depth_u16(), mode));
     }
-    // 若场景仅含热区而无图元，兜底使用非 DEBUG_LAYER 热区深度建表。
     if keys.is_empty() {
         for region in regions {
             if region.layer != unbound_input::DEBUG_LAYER {
@@ -549,7 +505,6 @@ pub fn compact_exploded_layers_from_z16(
     }
 }
 
-/// 相机平滑过渡快照（`220ms` Ease-Out-Cubic 缓动端点）。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct CameraAnimSnapshot {
     pub yaw_deg: f32,
@@ -588,7 +543,6 @@ impl CameraAnimSnapshot {
     #[must_use]
     pub fn lerp(self, to: Self, t: f32) -> Self {
         let t = t.clamp(0.0, 1.0);
-        // 偏航角走最短圆弧插值，避免跨越 0°/360° 时反向绕大圈。
         let mut dyaw = (to.yaw_deg - self.yaw_deg).rem_euclid(360.0);
         if dyaw > 180.0 {
             dyaw -= 360.0;
@@ -607,7 +561,6 @@ impl CameraAnimSnapshot {
     }
 }
 
-/// 爆炸视图相机平滑过渡状态。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ExplodedCameraTransition {
     pub from: CameraAnimSnapshot,
@@ -618,7 +571,6 @@ pub struct ExplodedCameraTransition {
 }
 
 impl ExplodedCameraTransition {
-    /// 计算 Ease-Out-Cubic 进度：`1 - (1 - t)^3`。
     #[inline]
     #[must_use]
     pub fn eased_t(&self) -> f32 {
@@ -631,23 +583,27 @@ impl ExplodedCameraTransition {
     }
 }
 
-/// 无锁三轨相机手势状态机。
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub enum ExplodedCameraGesture {
     #[default]
     None,
-    /// 右键按下待定：位移 `> 3px` 转 `Orbit`（无 Shift）或 `Pan`（含 Shift）并吞噬配对 `pointer_up`；
-    /// 位移 `<= 3px` 在抬起时按常规右键放行宿主或触发 `Shift+右键 inspect_at`。
-    PendingRight { start: Vec2, shift: bool },
-    /// `Alt + 左键` 按下待定：位移 `> 3px` 转 `Orbit`；`<= 3px` 在抬起时选中并展开 Elements 树而不点击宿主。
-    PendingAltLeft { start: Vec2 },
-    /// 活跃轨道旋转。
-    Orbit { last: Vec2, button: PointerButton },
-    /// 活跃相机平移。
-    Pan { last: Vec2, button: PointerButton },
+    PendingRight {
+        start: Vec2,
+        shift: bool,
+    },
+    PendingAltLeft {
+        start: Vec2,
+    },
+    Orbit {
+        last: Vec2,
+        button: PointerButton,
+    },
+    Pan {
+        last: Vec2,
+        button: PointerButton,
+    },
 }
 
-/// 瞬态帧冻结（`Freeze Frame`）捕获的宿主 3D 场景快照。
 #[derive(Clone, Debug, Default)]
 pub struct FrozenExplodedFrame {
     pub host_primitives: Vec<GpuPrimitiveInstance>,
@@ -666,16 +622,12 @@ pub struct FrozenExplodedFrame {
     pub devtools_snapshot: Option<DevToolsSnapshot>,
 }
 
-/// 爆炸视图 `tick` 步进输出。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExplodedTickOutcome {
-    /// 本步是否推进了相机状态（需要标脏 `PAINT`）。
     pub changed: bool,
-    /// 退出过渡是否刚刚收口完成（调用方应清理 Router 与渲染器）。
     pub exited: bool,
 }
 
-/// 宿主运行时持有的完整爆炸视图状态。
 #[derive(Clone, Debug)]
 pub struct ExplodedViewState {
     pub phase: ExplodedPhase,
@@ -690,43 +642,34 @@ pub struct ExplodedViewState {
     pub needs_initial_fit: bool,
     pub user_adjusted_camera: bool,
 
-    // 层过滤与单层隔离（Solo）
     pub visible_layer_min: u16,
     pub visible_layer_max: u16,
     pub solo_layer: Option<u16>,
     pub pre_solo_range: Option<(u16, u16)>,
 
-    // 图层树：逐层可见性、同色背景层归并与只读层元数据（工单 #2322）
     pub hidden_layers: FxHashSet<u16>,
     pub merge_backgrounds: bool,
     pub layer_infos: Vec<ExplodedLayerInfo>,
 
-    // 双胶囊 2D 悬浮 HUD 状态与独立门控交互态（独立于 `if docked`）
     pub hud: ExplodedHudState,
     pub last_hud_layout: ExplodedHudLayout,
     pub hud_swallow_next_up: Option<PointerButton>,
     pub hud_dragging_z_slider: bool,
 
-    // 无锁三轨相机手势
     pub gesture: ExplodedCameraGesture,
 
-    // Pointer Capture 跨帧统一锁面归口
     pub captured_exploded_layer: Option<u16>,
     pub last_valid_locked_host_pos: Option<Vec2>,
 
-    // 非阻断式 3D 悬停高亮状态（仅爆炸视图激活时消费，零污染 2D 非 Pick 契约）
     pub hovered_3d_node_key: Option<u64>,
     pub hovered_3d_layer: Option<u16>,
 
-    // 过渡动画
     pub transition: Option<ExplodedCameraTransition>,
 
-    // 瞬态帧冻结
     pub frozen: bool,
     pub pending_freeze_capture: bool,
     pub frozen_frame: Option<FrozenExplodedFrame>,
 
-    // 本帧压实层表与节点元数据（仅激活时填充，关闭时清空）
     pub compaction: LayerCompactionResult,
     pub last_host_content_vp: Rect,
     pub last_gpu_config: Option<ExplodedViewConfig>,
@@ -779,28 +722,24 @@ impl ExplodedViewState {
         }
     }
 
-    /// 爆炸视图是否处于激活或退出过渡中（为 `false` 时宿主走 100% 零开销 2D 热路径）。
     #[inline]
     #[must_use]
     pub const fn is_active(&self) -> bool {
         !matches!(self.phase, ExplodedPhase::Off)
     }
 
-    /// 当前是否处于瞬态帧冻结态。
     #[inline]
     #[must_use]
     pub const fn is_frozen(&self) -> bool {
         self.is_active() && self.frozen
     }
 
-    /// 当前是否有活跃的相机过渡动画（用于 ADR-0103 唤醒调度，收敛后立刻返回 `false`）。
     #[inline]
     #[must_use]
     pub const fn is_animating(&self) -> bool {
         self.transition.is_some()
     }
 
-    /// 计算给定姿态与层间距下，使完整 3D 堆叠居中落入扣除顶/底 HUD 安全区内的目标相机快照。
     #[must_use]
     pub fn compute_fitted_snapshot(
         &self,
@@ -821,8 +760,6 @@ impl ExplodedViewState {
         CameraAnimSnapshot::from_camera(&cam)
     }
 
-    /// 进入爆炸视图：从平铺 2D 平面（`yaw=0, pitch=0, z_spacing=0`）平滑过渡到 `Iso` 视角
-    /// 并自适应拟合至安全视口（`prefers_reduced_motion == true` 时 0ms 瞬切终态）。
     pub fn enter(&mut self, layer_count_hint: usize, reduced_motion: bool) {
         let target_spacing = if self.user_custom_z_spacing {
             self.camera.z_spacing
@@ -880,13 +817,10 @@ impl ExplodedViewState {
         }
     }
 
-    /// 退出爆炸视图：反向归零回 2D 平面后彻底清理并释放 3D 侧表
-    /// （`prefers_reduced_motion == true` 时 0ms 瞬切退出）。
     pub fn exit(&mut self, reduced_motion: bool) {
         if matches!(self.phase, ExplodedPhase::Off) {
             return;
         }
-        // 退出时立即解冻并清零捕获态与手势态。
         self.unfreeze();
         self.clear_capture();
         self.gesture = ExplodedCameraGesture::None;
@@ -920,7 +854,6 @@ impl ExplodedViewState {
         }
     }
 
-    /// 彻底收口退出态，清空全部侧表与 GPU 3D 配置，回到零开销 2D 路径。
     pub fn finish_exit_cleanup(&mut self) {
         self.phase = ExplodedPhase::Off;
         self.transition = None;
@@ -943,7 +876,6 @@ impl ExplodedViewState {
         self.last_gpu_config = None;
     }
 
-    /// 按四分类 [`MotionPolicy`] 推进过渡动画（消费 `MotionCategory::Movement`）；收敛后立即清空 `transition`。
     pub fn tick_with_policy(&mut self, dt: f32, policy: MotionPolicy) -> ExplodedTickOutcome {
         if policy.should_snap_for(MotionCategory::Movement, false) {
             if let Some(tr) = self.transition.take() {
@@ -966,7 +898,6 @@ impl ExplodedViewState {
         self.tick(eff_dt)
     }
 
-    /// 推进过渡动画；收敛后立即清空 `transition`（ADR-0103 零空闲自激重绘）。
     pub fn tick(&mut self, dt: f32) -> ExplodedTickOutcome {
         let Some(mut tr) = self.transition else {
             return ExplodedTickOutcome::default();
@@ -999,7 +930,6 @@ impl ExplodedViewState {
         }
     }
 
-    /// 平滑切换至预设视角（`reduced_motion` 时 0ms 瞬切）。
     pub fn animate_to_preset(&mut self, preset: ExplodedCameraPreset, reduced_motion: bool) {
         let (yaw_deg, pitch_deg) = preset.yaw_pitch_deg();
         let mut to = CameraAnimSnapshot::from_camera(&self.camera);
@@ -1008,7 +938,6 @@ impl ExplodedViewState {
         self.start_camera_transition(to, reduced_motion);
     }
 
-    /// 一键复位至 `Iso` 视角、`pan = (0, 0)`、自适应 `z_spacing` 并调用 `fit_to_stack` 居中展示全貌。
     pub fn reset_camera(&mut self, reduced_motion: bool) {
         self.user_custom_z_spacing = false;
         self.user_adjusted_camera = false;
@@ -1037,7 +966,6 @@ impl ExplodedViewState {
         self.start_camera_transition(to, reduced_motion);
     }
 
-    /// 平滑飞镜聚焦至指定节点的逻辑矩形中心与所在层 Z 高度（用于 Elements 树双击 / 聚焦按钮）。
     pub fn focus_node_rect(
         &mut self,
         node_host_rect: Rect,
@@ -1069,21 +997,18 @@ impl ExplodedViewState {
         }
     }
 
-    /// 清除跨帧锁面捕获态（`pointer_up` / `cancel_pointer` / 失焦 / 外拖 / 退出时调用）。
     #[inline]
     pub fn clear_capture(&mut self) {
         self.captured_exploded_layer = None;
         self.last_valid_locked_host_pos = None;
     }
 
-    /// 锁定跨帧拖拽平面。
     #[inline]
     pub fn lock_capture_plane(&mut self, plane: ExplodedPlaneHit) {
         self.captured_exploded_layer = Some(plane.layer);
         self.last_valid_locked_host_pos = Some(plane.host_pos);
     }
 
-    /// 切换瞬态帧冻结。
     pub fn toggle_freeze(&mut self) {
         if self.frozen {
             self.unfreeze();
@@ -1094,15 +1019,12 @@ impl ExplodedViewState {
         }
     }
 
-    /// 解除瞬态帧冻结并释放快照。
     pub fn unfreeze(&mut self) {
         self.frozen = false;
         self.pending_freeze_capture = false;
         self.frozen_frame = None;
     }
 
-    /// 切换单层隔离（`Solo`）：开启时将可见层范围收窄至 `target_layer..=target_layer`，
-    /// 再次点击恢复先前范围。
     pub fn toggle_solo(&mut self, target_layer: Option<u16>) {
         if self.solo_layer.is_some() {
             self.solo_layer = None;
@@ -1121,7 +1043,6 @@ impl ExplodedViewState {
         }
     }
 
-    /// 手动调整可见层下限/上限（自动退出 Solo 态）。
     pub fn adjust_visible_layer_min(&mut self, delta: i32) {
         self.solo_layer = None;
         self.pre_solo_range = None;
@@ -1142,7 +1063,6 @@ impl ExplodedViewState {
         self.visible_layer_max = next;
     }
 
-    /// 返回当前生效的非空压实层表（冻结态优先返回冻结快照）。
     #[must_use]
     pub fn active_layers(&self) -> &[u16] {
         if let Some(frozen) = self.frozen_frame.as_ref().filter(|_| self.frozen) {
@@ -1152,7 +1072,6 @@ impl ExplodedViewState {
         }
     }
 
-    /// 返回当前生效的层数。
     #[must_use]
     pub fn active_layer_count(&self) -> u16 {
         if let Some(frozen) = self.frozen_frame.as_ref().filter(|_| self.frozen) {
@@ -1162,13 +1081,11 @@ impl ExplodedViewState {
         }
     }
 
-    /// 返回当前最大压实层号。
     #[must_use]
     pub fn max_active_layer(&self) -> u16 {
         self.active_layers().last().copied().unwrap_or(0)
     }
 
-    /// 返回当前生效的节点层号与分区映射。
     #[must_use]
     pub fn active_node_layers(&self) -> &FxHashMap<NodeId, (u16, ExplodedZBand)> {
         if let Some(frozen) = self.frozen_frame.as_ref().filter(|_| self.frozen) {
@@ -1178,7 +1095,6 @@ impl ExplodedViewState {
         }
     }
 
-    /// 返回当前生效的可见图元节点集合。
     #[must_use]
     pub fn active_visible_prim_nodes(&self) -> &FxHashSet<NodeId> {
         if let Some(frozen) = self.frozen_frame.as_ref().filter(|_| self.frozen) {
@@ -1188,7 +1104,6 @@ impl ExplodedViewState {
         }
     }
 
-    /// 构造与当前帧渲染侧 100% 同源的统一 3D 射线求交器。
     #[must_use]
     pub fn build_raycast_resolver(&self, host_content_vp: Rect) -> ExplodedRaycastResolver {
         let visible: Vec<u16> = self
@@ -1201,25 +1116,21 @@ impl ExplodedViewState {
             .with_visible_layers(self.visible_layer_min, self.visible_layer_max)
     }
 
-    /// 返回当前层的只读元数据列表（按层号升序；关闭态为空）。
     #[must_use]
     pub fn layer_infos(&self) -> &[ExplodedLayerInfo] {
         &self.layer_infos
     }
 
-    /// 返回当前被用户隐藏的层号集合。
     #[must_use]
     pub fn hidden_layers(&self) -> &FxHashSet<u16> {
         &self.hidden_layers
     }
 
-    /// 判断指定层是否已被用户隐藏。
     #[must_use]
     pub fn is_layer_hidden(&self, layer: u16) -> bool {
         self.hidden_layers.contains(&layer)
     }
 
-    /// 设置指定层的逐层可见性（隐藏层同时从 3D 渲染与射线拾取中剔除）。
     pub fn set_layer_visible(&mut self, layer: u16, visible: bool) {
         if visible {
             self.hidden_layers.remove(&layer);
@@ -1228,7 +1139,6 @@ impl ExplodedViewState {
         }
     }
 
-    /// 翻转指定层的逐层可见性。
     pub fn toggle_layer_visible(&mut self, layer: u16) {
         if self.hidden_layers.contains(&layer) {
             self.set_layer_visible(layer, true);
@@ -1237,7 +1147,6 @@ impl ExplodedViewState {
         }
     }
 
-    /// 当前可见（未被隐藏）的层数量。
     #[must_use]
     pub fn visible_layer_count(&self) -> u16 {
         u16::try_from(
@@ -1249,10 +1158,6 @@ impl ExplodedViewState {
         .unwrap_or(u16::MAX)
     }
 
-    /// 对本帧压实层表执行图层分析、可选的同色背景层归并，并收敛隐藏层集合。
-    ///
-    /// 必须在 `compaction` 写入之后、`HitRegion::exploded_layer` 回填之前调用，
-    /// 保证 GPU 侧表、HUD 层号与 3D 射线求交 100% 同源。
     pub fn analyze_layers(
         &mut self,
         host_primitives: &[GpuPrimitiveInstance],
@@ -1280,7 +1185,6 @@ impl ExplodedViewState {
         self.layer_infos = infos;
     }
 
-    /// 从当帧 DevTools 快照回填图层树代表节点名称与树深（在快照构建之后调用）。
     pub fn fill_layer_names(&mut self, snapshot: &DevToolsSnapshot) {
         if !self.is_active() {
             return;
@@ -1288,12 +1192,10 @@ impl ExplodedViewState {
         fill_layer_node_metadata(&mut self.layer_infos, snapshot);
     }
 
-    /// 把逐层可见性写入宿主与画布两张紧凑层级侧表（高 16 位隐藏标志）。
     pub fn apply_layer_visibility(&self, entries: &mut [u32]) {
         apply_hidden_layers(entries, &self.hidden_layers);
     }
 
-    /// 将当前相机、过滤与开关状态同步至 `ExplodedHudState` 供 2D 悬浮 HUD 渲染。
     pub fn sync_hud_state(&mut self, pick_mode: bool) {
         self.hud.layer_count = self.active_layer_count().max(1);
         self.hud.z_spacing = self.camera.z_spacing;
@@ -1323,7 +1225,6 @@ impl ExplodedViewState {
         self.hud.layer_count = u16::try_from(self.layer_infos.len())
             .unwrap_or(u16::MAX)
             .max(1);
-        // 图层树行仅在弹出面板展开时构建，避免菜单收起时每帧重复分配标签字符串。
         if self.hud.filter_menu_open {
             self.hud.layers = self
                 .layer_infos
@@ -1343,7 +1244,6 @@ impl ExplodedViewState {
         }
     }
 
-    /// 响应单个 HUD 控件点击；返回 `(是否需要切换外部 PickMode, 是否触发了动作)`。
     pub fn apply_hud_control(
         &mut self,
         control: ExplodedHudControl,
@@ -1447,10 +1347,6 @@ impl ExplodedViewState {
         outcome
     }
 
-    /// 构造提交给 `unbound-gpu::Renderer::set_exploded_view` 的单帧渲染配置。
-    ///
-    /// 自动将宿主本地 3D 视图投影矩阵组合至全窗口 Vulkan NDC 子视口（匹配停靠 DevTools 抽屉的
-    /// `host_content_vp` Scissor），并在 Left 停靠平移过宿主图元时预抵消 `-host_offset`。
     #[must_use]
     pub fn build_gpu_config(
         &self,
@@ -1494,7 +1390,7 @@ impl ExplodedViewState {
                 .camera
                 .z_spacing
                 .clamp(EXPLODED_Z_SPACING_MIN, EXPLODED_Z_SPACING_MAX),
-            dist_quant_scale: 0.0, // 自动防饱和推导
+            dist_quant_scale: 0.0,
             flags,
             visible_layer_min: u32::from(self.visible_layer_min),
             visible_layer_max: u32::from(self.visible_layer_max),
@@ -1514,7 +1410,6 @@ impl ExplodedViewState {
     }
 }
 
-/// HUD 控件点击分发返回值。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct HudControlOutcome {
     pub handled: bool,
@@ -1522,7 +1417,6 @@ pub struct HudControlOutcome {
     pub needs_layout: bool,
 }
 
-/// 判断当前相机角度是否匹配某个高频预设视角（容差 `0.5°`）。
 #[must_use]
 fn detect_active_preset(cam: &ExplodedCamera) -> Option<HudCameraPreset> {
     let presets = [
@@ -1554,12 +1448,10 @@ fn color_to_srgb8(c: unbound_math::Color) -> [u8; 4] {
     ]
 }
 
-/// 从当前主题语义令牌推导 3D 舞台暗场衬底配色（零硬编码 RGB）。
 #[must_use]
 pub fn semantic_stage_style(palette: &Palette) -> ExplodedStageStyle {
     let bg = color_to_srgb8(palette.color(Token::SURFACE_SUNKEN));
     let border = color_to_srgb8(palette.color(Token::OUTLINE));
-    // 暗色主题下进一步加深舞台衬底，浅色主题下采用柔和中性灰底。
     let lum = (u16::from(bg[0]) * 299 + u16::from(bg[1]) * 587 + u16::from(bg[2]) * 114) / 1000;
     let fill_rgba = if lum < 128 {
         [
@@ -1584,7 +1476,6 @@ pub fn semantic_stage_style(palette: &Palette) -> ExplodedStageStyle {
     }
 }
 
-/// 从当前主题语义令牌推导 `Layer Wireframe` 辅助层级线框配色（零硬编码 RGB）。
 #[must_use]
 pub fn semantic_wireframe_config(
     palette: &Palette,
@@ -1601,7 +1492,6 @@ pub fn semantic_wireframe_config(
     }
 }
 
-/// 为脱离主窗渲染的独立原生 OS 浮窗（`active_native_popups`）生成主窗 3D `Popup` 层半透明线框占位图元。
 #[must_use]
 pub fn build_native_popup_placeholder_primitives(
     popup_rects_logical: &[Rect],
@@ -1674,7 +1564,6 @@ pub fn build_native_popup_placeholder_primitives(
     (prims, layers)
 }
 
-/// 列主序 4x4 矩阵乘法 `a * b`。
 #[must_use]
 fn mul_mat4(a: [[f32; 4]; 4], b: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
     let mut out = [[0.0f32; 4]; 4];
@@ -1689,7 +1578,6 @@ fn mul_mat4(a: [[f32; 4]; 4], b: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
     out
 }
 
-/// 将宿主本地 `view_proj` 组合为全窗口 NDC 子视口矩阵，并抵消 Left 停靠平移偏移。
 #[must_use]
 fn compose_subviewport_view_proj(
     host_view_proj: [[f32; 4]; 4],

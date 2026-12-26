@@ -1,6 +1,3 @@
-//! Element subtree primitive snapshot capture, K=3 multi-selection stacking,
-//! and 420x320dp safe envelope composition with right/bottom feathering.
-
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_gpu::{
     BlendMode, CLIP_NONE, Camera, GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform,
@@ -14,42 +11,29 @@ use unbound_gpu::data::TRANSFORM_INDEX_MASK;
 
 use crate::{SceneCollector, WidgetOutput};
 
-/// Default safe envelope size (`420x320dp`) for offscreen drag snapshots.
 pub const DEFAULT_SNAPSHOT_ENVELOPE_SIZE: [f32; 2] = [420.0, 320.0];
 
-/// Default maximum number of sampled elements in a multi-selection stack (`K = 3`).
 pub const DEFAULT_MAX_MULTI_SELECT_SAMPLES: usize = 3;
 
-/// Default right/bottom transparent feathering width in logical dp when exceeding the envelope.
 pub const DEFAULT_FEATHER_EXTENT_DP: f32 = 32.0;
 
-/// Self-contained primitive snapshot of an element and its subtree, normalized to `(0, 0)`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ElementPrimitiveSnapshot {
-    /// Captured primitives normalized so `source_bounds` top-left maps to `(0, 0)`.
     pub primitives: Vec<GpuPrimitiveInstance>,
-    /// Remapped transforms (`transforms[0]` is `IDENTITY` when non-empty).
     pub transforms: Vec<GpuTransform>,
-    /// Remapped internal clip nodes (ancestor scroll/viewport clips stripped).
     pub clips: Vec<GpuClipNode>,
-    /// Remapped payloads referenced by `primitives`.
     pub payloads: Vec<GpuPayload>,
-    /// Unclipped logical size `[width, height]` in dp.
     pub size: Vec2,
-    /// Original screen-space bounding box before normalization to `(0, 0)`.
     pub source_bounds: Rect,
-    /// Root element key that initiated the capture.
     pub root_key: u64,
 }
 
 impl ElementPrimitiveSnapshot {
-    /// Returns `true` if no primitives were captured.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.primitives.is_empty()
     }
 
-    /// Builds a [`Camera`] sized to this snapshot at `dpi_scale`.
     #[must_use]
     pub fn camera(&self, dpi_scale: f32) -> Camera {
         Camera::ui(
@@ -58,7 +42,6 @@ impl ElementPrimitiveSnapshot {
         )
     }
 
-    /// Borrows this snapshot as a [`SceneUpload`] ready for offscreen rasterization.
     #[must_use]
     pub fn to_scene_upload(&self, generation: u64, dpi_scale: f32) -> SceneUpload<'_> {
         SceneUpload {
@@ -78,33 +61,21 @@ impl ElementPrimitiveSnapshot {
     }
 }
 
-/// Visual transform and opacity parameters for one layer in a multi-selection stack.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct DragSnapshotLayerStyle {
-    /// Offset in logical dp relative to the primary layer.
     pub offset: [f32; 2],
-    /// Rotation angle in radians around the layer's center.
     pub angle_rad: f32,
-    /// Opacity multiplier in `0.0..=1.0`.
     pub opacity: f32,
 }
 
-/// Configuration for [`compose_drag_snapshot`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct DragSnapshotCompositeConfig {
-    /// Maximum safe envelope `[width, height]` in dp before 1:1 feathered cropping kicks in.
     pub envelope_size: [f32; 2],
-    /// Feathering fade-out width/height in dp along right/bottom edges when clipped.
     pub feather_extent_dp: f32,
-    /// Maximum total layers in the stack (`K = 3` by default: 1 primary + up to 2 secondaries).
     pub max_samples: usize,
-    /// Fill token for synthesized off-viewport congruent rounded theme backplates.
     pub backplate_fill: Token,
-    /// Border token for synthesized off-viewport congruent rounded theme backplates.
     pub backplate_border: Token,
-    /// Border width in dp for synthesized backplates.
     pub backplate_border_width: f32,
-    /// Per-layer offset, tilt, and opacity for `[primary, secondary_1, secondary_2]`.
     pub layer_styles: [DragSnapshotLayerStyle; 3],
 }
 
@@ -138,31 +109,20 @@ impl Default for DragSnapshotCompositeConfig {
     }
 }
 
-/// Composed drag snapshot ready for offscreen rasterization or direct replay.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DragSnapshotComposite {
-    /// Ordered primitives from backmost layer to frontmost primary layer.
     pub primitives: Vec<GpuPrimitiveInstance>,
-    /// Remapped transforms (`transforms[0]` is `IDENTITY`).
     pub transforms: Vec<GpuTransform>,
-    /// Remapped clips normalized to the composite's `(0, 0)` origin.
     pub clips: Vec<GpuClipNode>,
-    /// Remapped payloads.
     pub payloads: Vec<GpuPayload>,
-    /// Full 1:1 unclipped composite size `[width, height]` in dp.
     pub content_size: Vec2,
-    /// Clamped safe envelope size `[width, height]` in dp (e.g. `<= 420x320dp`).
     pub envelope_size: Vec2,
-    /// Right/bottom alpha feathering bands when `content_size` exceeds `envelope_size`.
     pub feather: SnapshotFeather,
-    /// Number of real visible elements sampled (`1..=3`).
     pub sampled_count: usize,
-    /// Number of off-viewport congruent rounded theme backplates synthesized.
     pub synthesized_backplate_count: usize,
 }
 
 impl DragSnapshotComposite {
-    /// Borrows this composite as a [`SceneUpload`] sized to `envelope_size` at 1:1 scale.
     #[must_use]
     pub fn to_scene_upload(&self, generation: u64, dpi_scale: f32) -> SceneUpload<'_> {
         SceneUpload {
@@ -292,10 +252,6 @@ fn transform_clip_by_affine(mut clip: GpuClipNode, affine: &Affine2) -> GpuClipN
 }
 
 impl SceneCollector {
-    /// Extracts a normalized [`ElementPrimitiveSnapshot`] for `root_key` and its `subtree_keys`.
-    ///
-    /// Preserves draw order across [`Self::node_spans`], normalizes all coordinates to `(0, 0)`,
-    /// remaps transforms, clips, and payloads, and strips ancestor scroll/viewport clipping.
     #[must_use]
     pub fn extract_subtree_snapshot(
         &self,
@@ -362,7 +318,6 @@ impl SceneCollector {
         );
         let origin = Vec2::new(source_bounds.origin.x, source_bounds.origin.y);
 
-        // Identify ancestor scroll/outer clips to strip.
         let mut ancestor_clips = FxHashSet::default();
         for area in &self.scroll_areas {
             if area.clip_idx != CLIP_NONE {
@@ -509,9 +464,6 @@ fn synthesize_backplate_snapshot(
     }
 }
 
-/// Composes a `K = 3` multi-selection drag stack (primary + up to 2 visible secondaries
-/// with offset/tilt/opacity, plus congruent rounded theme backplates for off-viewport items)
-/// and applies the `420x320dp` safe envelope with 1:1 scale and right/bottom alpha feathering.
 #[must_use]
 pub fn compose_drag_snapshot(
     primary: &ElementPrimitiveSnapshot,
@@ -547,7 +499,6 @@ pub fn compose_drag_snapshot(
         synthesized_backplate_count += 1;
     }
 
-    // Compute affine per layer and overall bounding box before normalizing to (0, 0).
     let mut layer_affines: Vec<(
         usize,
         Affine2,
@@ -612,7 +563,6 @@ pub fn compose_drag_snapshot(
     let mut out_clips = Vec::new();
     let mut out_payloads = Vec::new();
 
-    // Emit from backmost (highest slot_idx) to frontmost (slot_idx = 0) with monotonic Z bands.
     let layer_count = layer_affines.len();
     let band_size: u32 = 65535 / u32::try_from(layer_count.max(1)).unwrap_or(1);
 
@@ -635,7 +585,6 @@ pub fn compose_drag_snapshot(
         let payload_base = u32::try_from(out_payloads.len()).unwrap_or(u32::MAX);
         out_payloads.extend_from_slice(&snap.payloads);
 
-        // Allocate a layer transform if `shifted_affine` is non-identity.
         let layer_tf_idx = if is_identity_shift {
             0
         } else {
@@ -753,7 +702,6 @@ mod tests {
     fn extract_subtree_snapshot_normalizes_to_origin_and_strips_ancestor_scroll_clip() {
         let mut collector = SceneCollector::new(1);
 
-        // Outer scroll viewport clips at y = [100, 300], with rounded corners.
         let scroll_viewport = Rect::new(0.0, 100.0, 800.0, 200.0);
         let mut scroll_clip = GpuClipNode::from_aabb(scroll_viewport.to_min_max_array());
         scroll_clip.rounded_clip_0 = scroll_viewport.to_center_half();
@@ -764,21 +712,18 @@ mod tests {
         area.clip_idx = scroll_clip_idx;
         collector.scroll_areas.push(area);
 
-        // Root card (key = 10) at (120, 220), size (180, 200) -> extends below scroll_viewport (420 > 300).
         let mut card_out = WidgetOutput::default();
         card_out
             .primitives
             .push(solid_rect_prim(120.0, 220.0, 180.0, 200.0, 8.0, 1000));
         collector.push(10, card_out);
 
-        // Card internal rounded clip for thumbnail/text children.
         let card_rect = Rect::new(120.0, 220.0, 180.0, 200.0);
         let mut card_clip = GpuClipNode::from_aabb(card_rect.to_min_max_array());
         card_clip.rounded_clip_0 = card_rect.to_center_half();
         card_clip.radii_0 = [f32_to_f16(8.0); 4];
         collector.push_clip(card_clip, card_rect);
 
-        // Child 1 (key = 11): thumbnail at (130, 230) with payload.
         let mut thumb_out = WidgetOutput::default();
         let mut thumb = solid_rect_prim(130.0, 230.0, 160.0, 100.0, 4.0, 1010);
         thumb.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
@@ -797,7 +742,6 @@ mod tests {
         ));
         collector.push(11, thumb_out);
 
-        // Child 2 (key = 12): label below scroll cutoff at y = 350..380.
         let mut label_out = WidgetOutput::default();
         label_out
             .primitives
@@ -815,17 +759,14 @@ mod tests {
         assert_eq!(snap.source_bounds, Rect::new(120.0, 220.0, 180.0, 200.0));
         assert_eq!(snap.size, Vec2::new(180.0, 200.0));
 
-        // Root primitive normalized to (0, 0) and ancestor scroll clip stripped.
         assert_eq!(snap.primitives[0].local_pos, [0.0, 0.0]);
         assert_eq!(snap.primitives[0].clip_idx, CLIP_NONE);
 
-        // Child primitives normalized relative to (120, 220).
         assert_eq!(snap.primitives[1].local_pos, [10.0, 10.0]);
         assert_eq!(snap.primitives[1].extra_payload_idx, 0);
         assert_eq!(snap.payloads.len(), 1);
         assert_eq!(snap.primitives[2].local_pos, [10.0, 130.0]);
 
-        // Internal rounded clip relaxed to full card height (200dp) and normalized to (0, 0).
         assert_ne!(snap.primitives[1].clip_idx, CLIP_NONE);
         let internal_clip = snap.clips[snap.primitives[1].clip_idx as usize];
         assert_eq!(internal_clip.aabb_clip, [0.0, 0.0, 180.0, 200.0]);
@@ -847,7 +788,6 @@ mod tests {
             ..primary.clone()
         };
 
-        // 5 selected items, but only 1 secondary is visible -> 1 sampled secondary + 1 synthesized backplate (K = 3).
         let comp = compose_drag_snapshot(
             &primary,
             &[sec1],
@@ -859,14 +799,11 @@ mod tests {
         assert_eq!(comp.synthesized_backplate_count, 1);
         assert_eq!(comp.primitives.len(), 3);
         assert!(comp.transforms.len() >= 3);
-        // Backmost layer (synthesized backplate) has lowest z, frontmost (primary) has highest z.
         let z_back = comp.primitives[0].z_and_opacity >> 16;
         let z_mid = comp.primitives[1].z_and_opacity >> 16;
         let z_front = comp.primitives[2].z_and_opacity >> 16;
         assert!(z_back < z_mid && z_mid < z_front);
-        // Synthesized backplate copies primary's 10dp corner radii.
         assert_eq!(comp.primitives[0].corner_radii, [f32_to_f16(10.0); 4]);
-        // Fits within 420x320dp -> no feathering needed.
         assert!(comp.feather.is_empty());
         assert_eq!(comp.envelope_size, comp.content_size);
     }
@@ -888,7 +825,6 @@ mod tests {
 
         assert_eq!(comp.content_size, Vec2::new(600.0, 400.0));
         assert_eq!(comp.envelope_size, Vec2::new(420.0, 320.0));
-        // Primitive keeps 1:1 scale (600x400), not shrunk down.
         assert_eq!(comp.primitives[0].size, [600.0, 400.0]);
         assert_eq!(comp.feather.right_dp, DEFAULT_FEATHER_EXTENT_DP);
         assert_eq!(comp.feather.bottom_dp, DEFAULT_FEATHER_EXTENT_DP);

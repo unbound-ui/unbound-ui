@@ -1,11 +1,3 @@
-//! 无头布局越界与文本裁剪不变量断言器（L2 跨仓回归门禁）。
-//!
-//! 用于在无头测试宿主（[`AppRuntime`] / [`crate::testing::HeadlessTestHarness`]）的单帧结果上
-//! 确定性校验以下三类不变量：
-//! 1. 所有可见子控件右边界不超过所属设置卡片内容区右边界；
-//! 2. 同一父容器下的可见流式兄弟节点无非预期几何重叠；
-//! 3. 所有文本输入家族（`TextInput` / `SearchBox` / `PathPicker`）字形图元均绑定非 `CLIP_NONE` 裁剪节点。
-
 use core::fmt;
 
 use accesskit::Role;
@@ -17,20 +9,13 @@ use unbound_world::{NodeData, NodeId, UiWorld};
 
 use crate::{AppRuntime, Application};
 
-/// 无头布局越界与文本裁剪不变量检查配置。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LayoutInvariantConfig {
-    /// 允许的子像素舍入/像素对齐容差（逻辑像素，默认 `1.0`）。
     pub tolerance_px: f32,
-    /// 是否校验设置卡片内可见子控件右边界不超出卡片内容区。
     pub check_card_right_overflow: bool,
-    /// 是否校验同级流式兄弟节点无非预期几何重叠。
     pub check_sibling_overlap: bool,
-    /// 是否校验文本输入家族（`TextInput` / `SearchBox` / `PathPicker`）字形图元均绑定非 `CLIP_NONE` 裁剪节点。
     pub check_text_input_glyph_clip: bool,
-    /// 是否校验分节间距契约（Win11 `32px`/Hero `14px`、通用格式塔接近律及双卡夹裸文本贴卡）。
     pub check_section_spacing: bool,
-    /// 是否校验展开态 `Select` 下拉弹层宽度防截断且不超出视口边界。
     pub check_select_popup_bounds: bool,
 }
 
@@ -47,10 +32,8 @@ impl Default for LayoutInvariantConfig {
     }
 }
 
-/// 单条无头布局或文本裁剪不变量违例记录。
 #[derive(Clone, Debug, PartialEq)]
 pub enum LayoutViolation {
-    /// 可见子控件右边界超出所属设置卡片的内容区右边界。
     CardRightEdgeOverflow {
         card_key: u64,
         child_key: u64,
@@ -58,7 +41,6 @@ pub enum LayoutViolation {
         card_content_right: f32,
         overflow_px: f32,
     },
-    /// 同一父容器下两个可见流式兄弟节点发生非预期几何重叠。
     SiblingOverlap {
         parent_key: u64,
         first_key: u64,
@@ -66,14 +48,12 @@ pub enum LayoutViolation {
         overlap_x: f32,
         overlap_y: f32,
     },
-    /// 文本输入家族控件内存在未绑定裁剪（`clip_idx == CLIP_NONE`）的字形图元。
     UnclippedTextInputGlyph {
         input_key: u64,
         primitive_index: usize,
         glyph_rect: Rect,
         input_rect: Rect,
     },
-    /// 分节容器违反首节零多余顶距、Win11 跨节/Hero 间距契约或格式塔接近律。
     SectionSpacingViolation {
         parent_key: u64,
         section_key: u64,
@@ -81,7 +61,6 @@ pub enum LayoutViolation {
         actual_px: f32,
         expected_min_px: f32,
     },
-    /// 双设置卡片之间直接夹带裸文本节点且上距小于等于下距（高置信“标题贴上卡”违例）。
     NakedSectionHeaderSticking {
         parent_key: u64,
         header_key: u64,
@@ -90,13 +69,11 @@ pub enum LayoutViolation {
         gap_above: f32,
         gap_below: f32,
     },
-    /// 展开态 `Select` 下拉弹层越出当前逻辑视口边界。
     SelectPopupOutOfViewport {
         popup_key: u64,
         popup_rect: Rect,
         viewport: Vec2,
     },
-    /// 展开态 `Select` 下拉弹层宽度不足以容纳最长选项文本（发生截断）。
     SelectPopupOptionTruncated {
         popup_key: u64,
         option_key: u64,
@@ -199,27 +176,20 @@ impl fmt::Display for LayoutViolation {
     }
 }
 
-/// 单帧无头布局与文本裁剪不变量检查报告。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LayoutInvariantReport {
-    /// 检测到的全部违例条目（为空表示完全通过）。
     pub violations: Vec<LayoutViolation>,
-    /// 本次参与检查的设置卡片数量。
     pub checked_cards: usize,
-    /// 本次参与检查的文本输入家族控件数量。
     pub checked_text_inputs: usize,
-    /// 本次参与检查的展开态 `Select` 下拉弹层数量。
     pub checked_select_popups: usize,
 }
 
 impl LayoutInvariantReport {
-    /// 是否零违例通过。
     #[must_use]
     pub fn is_ok(&self) -> bool {
         self.violations.is_empty()
     }
 
-    /// 若存在任意违例，则格式化明细并 panic。
     pub fn assert_ok(&self) {
         if !self.violations.is_empty() {
             let mut msg = format!(
@@ -239,13 +209,11 @@ impl LayoutInvariantReport {
     }
 }
 
-/// 判断节点是否为绝对定位或 Portal 根浮层节点。
 #[inline]
 fn is_absolute_or_portal(node: &NodeData) -> bool {
     node.desc.position == Position::Absolute as u8 || node.desc.has(NodeFlags::PORTAL_ROOT)
 }
 
-/// 判断节点是否为可见、非零尺寸的常规流式节点。
 #[inline]
 fn is_flow_visible(node: &NodeData) -> bool {
     node.is_visible()
@@ -254,7 +222,6 @@ fn is_flow_visible(node: &NodeData) -> bool {
         && node.world_rect.size.y > 0.5
 }
 
-/// 判断节点是否存在隐藏或零尺寸折叠的祖先（根节点除外）。
 fn has_invisible_or_collapsed_ancestor(world: &UiWorld, id: NodeId) -> bool {
     let root = world.root();
     for anc_id in world.ancestors(id).skip(1) {
@@ -271,7 +238,6 @@ fn has_invisible_or_collapsed_ancestor(world: &UiWorld, id: NodeId) -> bool {
     false
 }
 
-/// 获取节点确定性 `debug_meta.role_name`。
 #[inline]
 fn node_role_name(world: &UiWorld, id: NodeId) -> Option<&str> {
     world
@@ -279,7 +245,6 @@ fn node_role_name(world: &UiWorld, id: NodeId) -> Option<&str> {
         .and_then(|meta| meta.role_name.as_deref())
 }
 
-/// 判断节点是否存在设置卡片容器祖先（避免穿透卡片内部误报）。
 fn has_settings_card_ancestor(world: &UiWorld, id: NodeId) -> bool {
     let root = world.root();
     for anc_id in world.ancestors(id).skip(1) {
@@ -295,7 +260,6 @@ fn has_settings_card_ancestor(world: &UiWorld, id: NodeId) -> bool {
     false
 }
 
-/// 判断节点是否为独立的非交互纯文本节点（不含子节点、无填充描边、非交互控件）。
 fn is_standalone_text_node(world: &UiWorld, id: NodeId, node: &NodeData) -> bool {
     world.child_count(id) == 0
         && world.text(id).is_some_and(|t| !t.trim().is_empty())
@@ -304,7 +268,6 @@ fn is_standalone_text_node(world: &UiWorld, id: NodeId, node: &NodeData) -> bool
         && node.desc.fill == 0
 }
 
-/// 判断节点是否为设置卡片容器（`SettingsCard` / `SettingsExpander` / 带卡片描边的容器节点）。
 fn is_settings_card_container(world: &UiWorld, id: NodeId, node: &NodeData) -> bool {
     if world.child_count(id) == 0 || is_absolute_or_portal(node) {
         return false;
@@ -324,7 +287,6 @@ fn is_settings_card_container(world: &UiWorld, id: NodeId, node: &NodeData) -> b
         && (node.desc.border_color == card_border || node.desc.border_color == card_border_hover)
 }
 
-/// 纯数据级校验：验证给定文本输入区域内的全部字形图元均绑定非 `CLIP_NONE` 裁剪节点。
 #[must_use]
 pub fn check_text_input_glyph_clips(
     input_rects: &[(u64, Rect)],
@@ -374,7 +336,6 @@ pub fn check_text_input_glyph_clips(
     violations
 }
 
-/// 对无头运行时当前帧执行可配置的布局越界、兄弟重叠与文本裁剪不变量检查。
 #[must_use]
 pub fn check_headless_layout_invariants_with_config<A: Application>(
     rt: &AppRuntime<A>,
@@ -385,7 +346,6 @@ pub fn check_headless_layout_invariants_with_config<A: Application>(
     let root = world.root();
     let mut report = LayoutInvariantReport::default();
 
-    // 1. 检查设置卡片内可见子控件右边界不超过卡片内容区。
     if config.check_card_right_overflow {
         for card_id in world.walk(root) {
             let Some(card_node) = world.get(card_id) else {
@@ -423,7 +383,6 @@ pub fn check_headless_layout_invariants_with_config<A: Application>(
                             overflow_px,
                         });
                 }
-                // 遇到独立滚动视口后停止向下穿透，避免将合法滚动内容误判为越界。
                 if !child_node.desc.has(NodeFlags::SCROLL_X)
                     && !child_node.desc.has(NodeFlags::SCROLL_Y)
                 {
@@ -433,7 +392,6 @@ pub fn check_headless_layout_invariants_with_config<A: Application>(
         }
     }
 
-    // 2. 检查同级可见流式兄弟节点无非预期几何重叠。
     if config.check_sibling_overlap {
         for parent_id in world.walk(root) {
             let Some(parent_node) = world.get(parent_id) else {
@@ -481,7 +439,6 @@ pub fn check_headless_layout_invariants_with_config<A: Application>(
         }
     }
 
-    // 3. 检查文本输入家族（TextInput / SearchBox / PathPicker）字形图元均绑定非 CLIP_NONE 裁剪节点。
     if config.check_text_input_glyph_clip {
         let mut input_rects = Vec::new();
         for id in world.walk(root) {
@@ -517,7 +474,6 @@ pub fn check_headless_layout_invariants_with_config<A: Application>(
         ));
     }
 
-    // 4. 检查分节间距契约（首节零多余顶距、Win11 32px/Hero 14px、通用格式塔接近律与双卡夹裸文本贴卡）。
     if config.check_section_spacing {
         for parent_id in world.walk(root) {
             let Some(parent_node) = world.get(parent_id) else {
@@ -545,7 +501,6 @@ pub fn check_headless_layout_invariants_with_config<A: Application>(
                 continue;
             }
 
-            // 4.1 首节零多余顶距检查（禁止在首个 SettingsSection / ContentSection 上附加多余 margin.top 或 padding.top）。
             let (first_id, first_node) = flow_children[0];
             if matches!(
                 node_role_name(world, first_id),
@@ -575,7 +530,6 @@ pub fn check_headless_layout_invariants_with_config<A: Application>(
                 }
             }
 
-            // 4.2 非首节跨节间距与格式塔接近律检查。
             for idx in 1..flow_children.len() {
                 let (prev_id, prev_node) = flow_children[idx - 1];
                 let (cur_id, cur_node) = flow_children[idx];
@@ -657,7 +611,6 @@ pub fn check_headless_layout_invariants_with_config<A: Application>(
                 }
             }
 
-            // 4.3 高置信兜底：同父列内双设置卡之间夹带裸文本且 gap_above <= gap_below + tol（绝不穿透卡片内部）。
             if parent_id == root
                 || (!is_settings_card_container(world, parent_id, parent_node)
                     && !has_settings_card_ancestor(world, parent_id))
@@ -695,7 +648,6 @@ pub fn check_headless_layout_invariants_with_config<A: Application>(
         }
     }
 
-    // 5. 检查展开态 `Select` 下拉弹层宽度防截断且不超视口边界。
     if config.check_select_popup_bounds {
         let viewport = rt.ctx.viewport;
         let font_scale = if rt.ctx.font_scale.is_finite() && rt.ctx.font_scale > 0.0 {
@@ -753,7 +705,6 @@ pub fn check_headless_layout_invariants_with_config<A: Application>(
                     });
             }
 
-            // 收集弹层内全部可见选项（用于定位最长选项键与文案，或在合成测试中估算最小宽度）。
             let mut longest_option: Option<(u64, String, f32)> = None;
             let mut stack: Vec<NodeId> = world.children(popup_id).collect();
             while let Some(cid) = stack.pop() {
@@ -823,7 +774,6 @@ pub fn check_headless_layout_invariants_with_config<A: Application>(
     report
 }
 
-/// 为合成 `Role::ListBoxOption` 节点提供保守的文本最小宽度估算（逻辑像素）。
 fn estimate_select_option_text_width(label: &str, font_size: f32) -> f32 {
     label
         .chars()
@@ -839,7 +789,6 @@ fn estimate_select_option_text_width(label: &str, font_size: f32) -> f32 {
         .sum()
 }
 
-/// 使用默认配置检查无头运行时当前帧的布局与文本裁剪不变量。
 #[must_use]
 pub fn check_headless_layout_invariants<A: Application>(
     rt: &AppRuntime<A>,
@@ -847,12 +796,10 @@ pub fn check_headless_layout_invariants<A: Application>(
     check_headless_layout_invariants_with_config(rt, LayoutInvariantConfig::default())
 }
 
-/// 使用默认配置断言无头运行时当前帧满足全部布局与文本裁剪不变量。
 pub fn assert_headless_layout_invariants<A: Application>(rt: &AppRuntime<A>) {
     check_headless_layout_invariants(rt).assert_ok();
 }
 
-/// 使用指定配置断言无头运行时当前帧满足布局与文本裁剪不变量。
 pub fn assert_headless_layout_invariants_with_config<A: Application>(
     rt: &AppRuntime<A>,
     config: LayoutInvariantConfig,
@@ -938,7 +885,6 @@ mod tests {
         );
         assert!(report.checked_cards >= 2);
 
-        // 正例：已绑定局部裁剪节点（clip_idx != CLIP_NONE）的文本输入字形通过校验。
         let input_rect = Rect::new(40.0, 100.0, 260.0, 32.0);
         let clipped = [synthetic_glyph_prim(Rect::new(48.0, 108.0, 8.0, 14.0), 1)];
         let glyph_violations = check_text_input_glyph_clips(&[(99, input_rect)], &clipped, 1.0);
@@ -962,7 +908,6 @@ mod tests {
             fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
                 ui.settings_card(100, |card| {
                     card.custom_row(101, |row| {
-                        // 故意塞入超宽固定节点，模拟右侧越界回归。
                         let mut wide = RawNodeDesc::container()
                             .width(Dim::px(900.0))
                             .height(Dim::px(32.0));
@@ -1006,7 +951,6 @@ mod tests {
                 EventOutcome::new(DirtyFlags::NONE)
             }
             fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
-                // 使用两个带子内容溢出的并排固定列制造流式兄弟重叠。
                 let mut row_desc = RawNodeDesc::container()
                     .row()
                     .width(Dim::px(200.0))
@@ -1029,7 +973,6 @@ mod tests {
 
         let mut harness = HeadlessTestHarness::new(OverlapRowApp, 480, 300);
         let _ = harness.step_frame(0.0);
-        // 通过运行时直接验证兄弟节点重叠检测能力：在常规流式布局中若人为写入重叠矩形应被立即拦截。
         let node_a = harness.runtime().world().find_key(201).expect("left node");
         let node_b = harness.runtime().world().find_key(202).expect("right node");
         let rect_a = harness.runtime().world().node(node_a).world_rect;
@@ -1223,7 +1166,6 @@ mod tests {
                 EventOutcome::new(DirtyFlags::NONE)
             }
             fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
-                // 故意在 gap=8.0 列中放入两个 SettingsSection，违反 32px 契约。
                 ui.col_stretch(700, 8.0, |col| {
                     col.settings_section(701, "First", |sec| {
                         sec.card(
@@ -1301,7 +1243,6 @@ mod tests {
             }
         }
 
-        // 正例：14px Hero 底距通过校验。
         let mut ok_harness =
             HeadlessTestHarness::new(HeroSectionApp { bottom_gap: 14.0 }, 800, 600);
         let _ = ok_harness.step_frame(0.0);
@@ -1312,7 +1253,6 @@ mod tests {
             ok_report.violations
         );
 
-        // 反例：6px Hero 底距被拦截。
         let mut bad_harness =
             HeadlessTestHarness::new(HeroSectionApp { bottom_gap: 6.0 }, 800, 600);
         let _ = bad_harness.step_frame(0.0);
@@ -1346,7 +1286,6 @@ mod tests {
                 EventOutcome::new(DirtyFlags::NONE)
             }
             fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
-                // 故意用 8px 外列包裹两个自带 8px header_gap 的 ContentSection（gap_above == header_to_body_gap）。
                 ui.col_stretch(800, 8.0, |col| {
                     for (idx, title) in ["Group A", "Group B"].iter().enumerate() {
                         let sk = 810 + idx as u64 * 10;
@@ -1400,7 +1339,6 @@ mod tests {
                 EventOutcome::new(DirtyFlags::NONE)
             }
             fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
-                // 等距列内双 SettingsCard 之间夹裸文本：gap_above == gap_below == 8px，应触发 NakedSectionHeaderSticking。
                 ui.col_stretch(900, 8.0, |col| {
                     col.settings_card(901, |card| {
                         card.row(902, "Card 1", "Inside card text", |_, _| {});
@@ -1431,7 +1369,6 @@ mod tests {
             bad_report.violations
         );
 
-        // 反证零误报：卡片内部包含多段文本与嵌套卡片样式绝不触发 NakedSectionHeaderSticking。
         struct InsideCardTextApp;
         impl Application for InsideCardTextApp {
             type State = ();
@@ -1555,7 +1492,6 @@ mod tests {
                 EventOutcome::new(DirtyFlags::NONE)
             }
             fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
-                // 反例 1：宽仅 72px 的下拉弹层塞入长文案选项，应触发 SelectPopupOptionTruncated。
                 let narrow_popup = RawNodeDesc::container()
                     .column()
                     .absolute()
@@ -1582,7 +1518,6 @@ mod tests {
                     },
                 );
 
-                // 反例 2：下拉弹层右边界越出 400px 视口，应触发 SelectPopupOutOfViewport。
                 let oob_popup = RawNodeDesc::container()
                     .column()
                     .absolute()

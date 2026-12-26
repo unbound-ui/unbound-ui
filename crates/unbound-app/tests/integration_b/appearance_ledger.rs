@@ -1,18 +1,3 @@
-//! 外观意图账本集成测试（纯值进、Diff 出，无真实窗口与 GPU 依赖）。
-//!
-//! 覆盖 Issue #55 与 #56 的 10+1 项断言契约：
-//! 1. 默认配置（意图关闭）：不产生任何系统写入，清屏 alpha 为 1；
-//! 2. 云母意图：恰好一条 DWM 写入，外加一次初始深色标记；
-//! 3. 相同输入连续同步两次：第二次没有任何写入；
-//! 4. 表面非预乘：不发材质，清屏 alpha 被夹到 1；
-//! 5. 系统构建号不足：不发材质，清屏 alpha 为 1；
-//! 6. 主题翻转：只发深色标记，材质不重发；
-//! 7. accent 色调意图：只发 accent 通道，不发 DWM；
-//! 8. 通道切换（DWM → accent → DWM）：每次只发一条通道写入；
-//! 9. 运行期关闭：发一次关闭写入、清屏 alpha 恢复 1，之后不再写；
-//! 10. 宿主显式设过清屏 alpha 而意图开启：派生值覆盖宿主值；
-//! 11. `Some(WindowBackdropMaterial::None)` 与 `None` 语义一致。
-
 use unbound_app::appearance::{AppearanceCaps, AppearanceDiff, BackdropChannel, WindowAppearance};
 use unbound_platform::WindowBackdropMaterial;
 use unbound_theme::ThemeKind;
@@ -24,7 +9,6 @@ fn default_config_closed_produces_initial_dark_mode_and_no_backdrop_channel() {
     let mut appearance = WindowAppearance::new();
     let diff = appearance.set(None, CAPS_WIN11_NATIVE_OK, ThemeKind::Dark);
 
-    // 未开启后景材质的普通窗口：首帧正常广播深色模式，但不产生任何后景通道写入
     assert_eq!(
         diff,
         AppearanceDiff {
@@ -36,7 +20,6 @@ fn default_config_closed_produces_initial_dark_mode_and_no_backdrop_channel() {
     assert!(diff.has_changes());
     assert_eq!(appearance.applied_clear_alpha(), 1.0);
 
-    // 第二次同步（主题未变）：完全去重，无任何系统调用
     let d2 = appearance.set(None, CAPS_WIN11_NATIVE_OK, ThemeKind::Dark);
     assert_eq!(
         d2,
@@ -118,7 +101,6 @@ fn non_premultiplied_surface_clamps_clear_alpha_and_no_material() {
     assert!(diff.has_changes());
     assert_eq!(appearance.applied_clear_alpha(), 1.0);
 
-    // 第二次同步：完全去重
     let d2 = appearance.set(
         Some(WindowBackdropMaterial::Mica),
         caps_non_premultiplied,
@@ -149,7 +131,6 @@ fn insufficient_build_number_produces_no_material() {
     assert!(diff.has_changes());
     assert_eq!(appearance.applied_clear_alpha(), 1.0);
 
-    // 第二次同步：完全去重
     let d2 = appearance.set(
         Some(WindowBackdropMaterial::Mica),
         caps_win10,
@@ -304,7 +285,6 @@ fn none_variant_same_as_none_option() {
 fn runtime_continuous_material_switching_and_deduplication() {
     let mut appearance = WindowAppearance::new();
 
-    // 1. 跟随系统 (FollowSystem)
     let d1 = appearance.set(
         Some(WindowBackdropMaterial::System),
         CAPS_WIN11_NATIVE_OK,
@@ -319,7 +299,6 @@ fn runtime_continuous_material_switching_and_deduplication() {
         }
     );
 
-    // 2. 切到云母 (Mica)：仅通道变化，深色与清屏均保持不变
     let d2 = appearance.set(
         Some(WindowBackdropMaterial::Mica),
         CAPS_WIN11_NATIVE_OK,
@@ -334,7 +313,6 @@ fn runtime_continuous_material_switching_and_deduplication() {
         }
     );
 
-    // 3. 切到 Mica Alt (Tabbed)：仅通道变化
     let d3 = appearance.set(
         Some(WindowBackdropMaterial::Tabbed),
         CAPS_WIN11_NATIVE_OK,
@@ -349,7 +327,6 @@ fn runtime_continuous_material_switching_and_deduplication() {
         }
     );
 
-    // 4. 切到亚克力 (Acrylic)：仅通道变化
     let d4 = appearance.set(
         Some(WindowBackdropMaterial::Acrylic),
         CAPS_WIN11_NATIVE_OK,
@@ -364,7 +341,6 @@ fn runtime_continuous_material_switching_and_deduplication() {
         }
     );
 
-    // 5. 重复设置亚克力：零写入
     let d5 = appearance.set(
         Some(WindowBackdropMaterial::Acrylic),
         CAPS_WIN11_NATIVE_OK,
@@ -372,7 +348,6 @@ fn runtime_continuous_material_switching_and_deduplication() {
     );
     assert!(!d5.has_changes());
 
-    // 6. 可逆关闭：切回 None，发出 Off、清屏恢复 1.0
     let d6 = appearance.set(None, CAPS_WIN11_NATIVE_OK, ThemeKind::Dark);
     assert_eq!(
         d6,
@@ -383,11 +358,9 @@ fn runtime_continuous_material_switching_and_deduplication() {
         }
     );
 
-    // 7. 重复关闭：零写入
     let d7 = appearance.set(None, CAPS_WIN11_NATIVE_OK, ThemeKind::Dark);
     assert!(!d7.has_changes());
 
-    // 8. 重复使用 Some(WindowBackdropMaterial::None) 关闭：零写入
     let d8 = appearance.set(
         Some(WindowBackdropMaterial::None),
         CAPS_WIN11_NATIVE_OK,
@@ -395,7 +368,6 @@ fn runtime_continuous_material_switching_and_deduplication() {
     );
     assert!(!d8.has_changes());
 
-    // 9. 重新开启云母：恢复云母材质通道与清屏透明
     let d9 = appearance.set(
         Some(WindowBackdropMaterial::Mica),
         CAPS_WIN11_NATIVE_OK,
@@ -410,7 +382,6 @@ fn runtime_continuous_material_switching_and_deduplication() {
         }
     );
 
-    // 10. 重复开启云母：零写入
     let d10 = appearance.set(
         Some(WindowBackdropMaterial::Mica),
         CAPS_WIN11_NATIVE_OK,
@@ -425,17 +396,14 @@ fn accent_policy_unavailable_does_not_fallback_to_dwm_acrylic() {
     let caps_no_accent = AppearanceCaps::new(Some(22621), true, false);
     let tint_argb = 0xCCD07800;
 
-    // 当 accent policy 导出不可用时，自定义色调按不可用处理，绝不回退到 DWM 亚克力
     let diff = appearance.set_accent_tint(tint_argb, caps_no_accent, ThemeKind::Dark);
     assert_eq!(diff.channel, None);
     assert_eq!(diff.dark_mode, Some(true));
     assert_eq!(appearance.applied_clear_alpha(), 1.0);
 
-    // 第二次同步：完全去重
     let d0 = appearance.set_accent_tint(tint_argb, caps_no_accent, ThemeKind::Dark);
     assert!(!d0.has_changes());
 
-    // 从云母开启态切到不可用的自定义色调：应直接关闭后景，绝不回退到 DWM 亚克力
     let d1 = appearance.set(
         Some(WindowBackdropMaterial::Mica),
         caps_no_accent,
@@ -503,7 +471,6 @@ fn selection_intent_native_to_self_drawn_and_back() {
 
     let mut appearance = WindowAppearance::new();
 
-    // 1. 原生云母意图：下发 DWM 云母与清屏 0.0
     let native_sel = BackdropSelection::new(MaterialKind::Mica, BackdropSource::Native);
     let d1 = appearance.set_selection(native_sel, None, CAPS_WIN11_NATIVE_OK, ThemeKind::Dark);
     assert_eq!(
@@ -516,11 +483,9 @@ fn selection_intent_native_to_self_drawn_and_back() {
     );
     assert_eq!(appearance.applied_clear_alpha(), 0.0);
 
-    // 2. 相同输入连续同步：无增量
     let d2 = appearance.set_selection(native_sel, None, CAPS_WIN11_NATIVE_OK, ThemeKind::Dark);
     assert!(!d2.has_changes());
 
-    // 3. 运行期切为自绘后景：关闭 DWM 通道、清屏钳回 1.0
     let self_drawn_sel = BackdropSelection::new(MaterialKind::Mica, BackdropSource::SelfDrawn);
     let d3 = appearance.set_selection(self_drawn_sel, None, CAPS_WIN11_NATIVE_OK, ThemeKind::Dark);
     assert_eq!(
@@ -533,11 +498,9 @@ fn selection_intent_native_to_self_drawn_and_back() {
     );
     assert_eq!(appearance.applied_clear_alpha(), 1.0);
 
-    // 4. 自绘连续同步：无增量
     let d4 = appearance.set_selection(self_drawn_sel, None, CAPS_WIN11_NATIVE_OK, ThemeKind::Dark);
     assert!(!d4.has_changes());
 
-    // 5. 运行期切回原生：恢复 DWM 云母与清屏 0.0
     let d5 = appearance.set_selection(native_sel, None, CAPS_WIN11_NATIVE_OK, ThemeKind::Dark);
     assert_eq!(
         d5,
@@ -549,7 +512,6 @@ fn selection_intent_native_to_self_drawn_and_back() {
     );
     assert_eq!(appearance.applied_clear_alpha(), 0.0);
 
-    // 6. 运行期切为关闭：关闭 DWM 通道、清屏 1.0
     let off_sel = BackdropSelection::new(MaterialKind::None, BackdropSource::Auto);
     let d6 = appearance.set_selection(off_sel, None, CAPS_WIN11_NATIVE_OK, ThemeKind::Dark);
     assert_eq!(
@@ -590,23 +552,19 @@ fn selection_intent_accent_tint_roundtrip() {
 fn normal_window_without_backdrop_synchronizes_dark_mode_and_theme_flips() {
     let mut appearance = WindowAppearance::new();
 
-    // 1. 普通窗口（无后景）建窗首帧：深色模式正常下发
     let d1 = appearance.set(None, CAPS_WIN11_NATIVE_OK, ThemeKind::Dark);
     assert_eq!(d1.channel, None);
     assert_eq!(d1.dark_mode, Some(true));
     assert_eq!(d1.clear_alpha, None);
 
-    // 2. 相同主题再次帧同步：去重为 None
     let d2 = appearance.set(None, CAPS_WIN11_NATIVE_OK, ThemeKind::Dark);
     assert_eq!(d2.dark_mode, None);
     assert!(!d2.has_changes());
 
-    // 3. 宿主或系统切换为浅色主题：广播 dark_mode = Some(false)
     let d3 = appearance.set(None, CAPS_WIN11_NATIVE_OK, ThemeKind::Light);
     assert_eq!(d3.channel, None);
     assert_eq!(d3.dark_mode, Some(false));
 
-    // 4. 再次切回深色主题：广播 dark_mode = Some(true)
     let d4 = appearance.set(None, CAPS_WIN11_NATIVE_OK, ThemeKind::Dark);
     assert_eq!(d4.channel, None);
     assert_eq!(d4.dark_mode, Some(true));
@@ -621,7 +579,6 @@ fn apply_appearance_diff_to_platform_safe_with_null_hwnd() {
         dark_mode: Some(true),
         clear_alpha: Some(0.0),
     };
-    // 在无真实窗口句柄（hwnd = 0）下安全执行，不发生 panic
     apply_appearance_diff_to_platform(&diff, 0);
 
     let diff_off = AppearanceDiff {

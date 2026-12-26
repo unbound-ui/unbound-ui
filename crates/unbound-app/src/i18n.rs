@@ -1,10 +1,3 @@
-//! 国际化、区域格式设置与 RTL 书写方向支持（S5.5）。
-//!
-//! 提供引擎级原生多语言与本地化支持：
-//! - [`Locale`]：标准常用语言预设（默认 `English` `en-US` 与 `简体中文` `zh-CN` 等）。
-//! - [`I18nBundle`]：零外部重型依赖的轻量级词条资源包，支持回退链、命名空间、参数插值（`{name}` / `{{name}}`）、单复数选择、数字千分位与日期本地化格式，以及 RTL 布局方向推导。
-//! - 全局与上下文级绑定：支持通过 [`global_locale`] / [`set_global_locale`] 或 `AppContext::i18n` 在声明式视图与自举外壳中无缝读取当前激活语言。
-
 use rustc_hash::FxHashMap;
 
 #[expect(
@@ -22,7 +15,6 @@ pub use unbound_i18n::{
     is_rtl_tag, normalize_bcp47_tag, set_global_locale,
 };
 
-/// 轻量级消息资源包与区域感知格式化器。
 #[derive(Clone, Debug)]
 pub struct I18nBundle {
     active: String,
@@ -38,7 +30,6 @@ impl Default for I18nBundle {
 }
 
 impl I18nBundle {
-    /// 创建初始化为 `active_locale`（同时作为回退语言）的资源包。
     #[must_use]
     pub fn new(active_locale: impl Into<String>) -> Self {
         let locale = active_locale.into();
@@ -50,7 +41,6 @@ impl I18nBundle {
         }
     }
 
-    /// 使用内置 [`Locale`] 创建资源包（回退语言固定为 `en-US`）。
     #[must_use]
     pub fn with_locale(locale: Locale) -> Self {
         let mut bundle = Self::new(locale.tag());
@@ -58,7 +48,6 @@ impl I18nBundle {
         bundle
     }
 
-    /// 为 `locale` 注册一组静态或动态 `(key, template)` 词条。
     pub fn register_locale(&mut self, locale: impl Into<String>, entries: &[(&str, &str)]) {
         let map = self.tables.entry(locale.into()).or_default();
         for &(k, v) in entries {
@@ -66,7 +55,6 @@ impl I18nBundle {
         }
     }
 
-    /// 同时注册 `en-US` 与 `zh-CN` 双语词条表 `(key, en_text, zh_text)`。
     pub fn register_bilingual(&mut self, entries: &[(&str, &str, &str)]) {
         {
             let en_map = self
@@ -88,43 +76,36 @@ impl I18nBundle {
         }
     }
 
-    /// 在运行时切换当前激活区域，并同步更新全局 [`Locale`]。
     pub fn set_locale(&mut self, locale: impl Into<String>) {
         let tag = locale.into();
         set_global_locale(Locale::from_tag(&tag));
         self.active = tag;
     }
 
-    /// 通过强类型 [`Locale`] 枚举切换当前激活区域。
     pub fn set_locale_enum(&mut self, locale: Locale) {
         set_global_locale(locale);
         self.active = locale.tag().to_owned();
     }
 
-    /// 获取当前激活区域对应的 [`Locale`] 枚举。
     #[must_use]
     pub fn active_locale_enum(&self) -> Locale {
         Locale::from_tag(&self.active)
     }
 
-    /// 设置当激活区域缺失键时使用的回退区域。
     pub fn set_fallback(&mut self, locale: impl Into<String>) {
         self.fallback = locale.into();
     }
 
-    /// 获取当前回退区域标签。
     #[must_use]
     pub fn fallback_locale(&self) -> &str {
         &self.fallback
     }
 
-    /// 当前激活的区域标签（例如 `"en-US"`、`"zh-CN"`）。
     #[must_use]
     pub fn locale(&self) -> &str {
         &self.active
     }
 
-    /// 返回当前已注册的所有区域标签列表（按字典序排序以确保确定性）。
     #[must_use]
     pub fn available_locales(&self) -> Vec<String> {
         let mut locales: Vec<String> = self.tables.keys().cloned().collect();
@@ -132,12 +113,10 @@ impl I18nBundle {
         locales
     }
 
-    /// 覆盖 RTL 检测（`Some(true)` 强制 RTL，`None` 由区域自动推导）。
     pub fn set_rtl_override(&mut self, rtl: Option<bool>) {
         self.rtl_override = rtl;
     }
 
-    /// 当前激活区域是否按从右到左布局。
     #[must_use]
     pub fn is_rtl(&self) -> bool {
         if let Some(forced) = self.rtl_override {
@@ -146,7 +125,6 @@ impl I18nBundle {
         is_rtl_tag(&self.active)
     }
 
-    /// 当前激活的 [`LayoutDirection`]。
     #[must_use]
     pub fn direction(&self) -> LayoutDirection {
         if self.is_rtl() {
@@ -156,7 +134,6 @@ impl I18nBundle {
         }
     }
 
-    /// 检查指定 `key` 在当前激活区域或回退区域中是否已注册。
     #[must_use]
     pub fn has_key(&self, key: &str) -> bool {
         self.tables
@@ -168,7 +145,6 @@ impl I18nBundle {
                 .is_some_and(|m| m.contains_key(key))
     }
 
-    /// 按 `key` 探测当前激活区域或回退区域中的原始消息模板（缺失时返回 `None`，不触发缺失键守卫）。
     #[must_use]
     pub(crate) fn lookup(&self, key: &str) -> Option<&str> {
         if let Some(val) = self.tables.get(&self.active).and_then(|m| m.get(key)) {
@@ -180,9 +156,6 @@ impl I18nBundle {
         None
     }
 
-    /// 按 `key` 查找原始消息模板；若当前激活区域与回退区域均未命中，则委托
-    /// [`unbound_i18n::handle_missing_key`] 按全局 [`unbound_i18n::MissingKeyPolicy`] 处理，
-    /// 确保缺失键在严格模式/测试门禁下不可静默逃逸。
     #[must_use]
     pub fn t<'a>(&'a self, key: &'a str) -> &'a str {
         if let Some(val) = self.lookup(key) {
@@ -191,7 +164,6 @@ impl I18nBundle {
         unbound_i18n::handle_missing_key("I18nBundle", &self.active, key) // ui-copy-ok: diagnostic catalog name for missing-key guard
     }
 
-    /// 查找 `key` 并使用 `args` 替换 `{name}` 或 `{{name}}`（i18next 兼容）占位符。
     #[must_use]
     pub fn format(&self, key: &str, args: &[(&str, &str)]) -> String {
         let mut out = self.t(key).to_owned();
@@ -204,9 +176,6 @@ impl I18nBundle {
         out
     }
 
-    /// 按数量 `count` 进行单复数格式化：
-    /// 优先查找 `{key}.zero`（当 `count == 0`）、`{key}.one`（当 `count == 1`）、`{key}.other`，
-    /// 若未注册子键则回退到 `key` 本身，并自动注入 `{count}` 占位符。
     #[must_use]
     pub fn format_plural(&self, key: &str, count: usize) -> String {
         let suffix = match count {
@@ -226,7 +195,6 @@ impl I18nBundle {
         }
     }
 
-    /// 按命名空间与键路径查找词条（例如 `t_ns("settings", "appearance.theme")` 等价于查找 `"settings:appearance.theme"` 或 `"settings.appearance.theme"`）。
     #[must_use]
     pub fn t_ns<'a>(&'a self, namespace: &str, key: &'a str) -> &'a str {
         let colon_key = format!("{namespace}:{key}");
@@ -258,25 +226,16 @@ impl I18nBundle {
         self.t(key)
     }
 
-    /// 返回指定区域已注册的所有键数量（供 `xtask audit` 校验多语言键完整性）。
     #[must_use]
     pub fn key_count(&self, locale: &str) -> usize {
         self.tables.get(locale).map_or(0, FxHashMap::len)
     }
 
-    /// 按区域习惯的千分位与小数点分隔符格式化数字。
     #[must_use]
     pub fn format_number(&self, value: f64, decimals: usize) -> String {
         format_number(&self.active, value, decimals)
     }
 
-    /// 按当前激活区域与统一日期时间格式器格式化日历日期。
-    ///
-    /// 保持旧签名兼容，内部委托至 [`crate::date_time::DateTimeFormatter`]：
-    /// - 当全局区域策略为 [`crate::date_time::DateTimeRegionPolicy::FollowAppLanguage`] 时，
-    ///   以当前资源包激活语种解析格式；
-    /// - 当全局区域策略为 [`crate::date_time::DateTimeRegionPolicy::FollowSystem`] 时，
-    ///   直接复用全局已解析格式。
     #[must_use]
     pub fn format_date(&self, year: i32, month: u8, day: u8) -> String {
         let date = crate::date_time::CalendarDate::new(year, month, day).unwrap_or(
@@ -301,13 +260,11 @@ impl I18nBundle {
     }
 }
 
-/// 返回指定语言区域的 [`unbound_widgets::PathPickerLabels`] 本地化文案集合。
 #[must_use]
 pub fn path_picker_labels(locale: Locale) -> unbound_widgets::PathPickerLabels {
     unbound_widgets::PathPickerLabels::for_locale(locale)
 }
 
-/// 返回指定语言区域的 [`unbound_widgets::DragHudLabels`] 本地化文案集合。
 #[must_use]
 pub fn drag_hud_labels(locale: Locale) -> unbound_widgets::DragHudLabels {
     unbound_widgets::DragHudLabels::for_locale(locale)
@@ -321,7 +278,6 @@ pub(crate) mod test_support {
 
     static GLOBAL_LOCALE_TEST_LOCK: Mutex<()> = Mutex::new(());
 
-    /// 串行化修改全局区域设置的 RAII 守卫，离开作用域自动恢复原值。
     pub(crate) struct GlobalLocaleGuard {
         _lock: MutexGuard<'static, ()>,
         previous: Locale,
@@ -354,7 +310,6 @@ pub(crate) mod test_support {
 
     static MISSING_KEY_POLICY_TEST_LOCK: Mutex<()> = Mutex::new(());
 
-    /// 串行化修改全局 [`unbound_i18n::MissingKeyPolicy`] 的测试锁，防止并行测试竞态。
     pub(crate) struct MissingKeyPolicyGuardLock {
         _lock: MutexGuard<'static, ()>,
     }
@@ -397,7 +352,7 @@ mod tests {
             bundle.format("greeting", &[("name", "Alice")]),
             "你好，Alice！" // lang-ok: zh-CN i18n test assertion
         );
-        assert_eq!(bundle.t("save"), "Save"); // 回退到 en-US
+        assert_eq!(bundle.t("save"), "Save");
         assert_eq!(bundle.format_date(2026, 11, 13), "2026/11/13");
 
         bundle.set_locale("fr-FR");
@@ -427,7 +382,6 @@ mod tests {
         );
         assert_eq!(bundle.format_date(2026, 11, 13), "2026-11-13");
 
-        // FollowSystem 策略下直接沿用系统区域快照（德语点分日.月.年）。
         let sys_de = crate::date_time::SystemDateTimeFormat::from_locale(Locale::DeDe);
         crate::date_time::set_global_date_time_format(
             crate::date_time::ResolvedDateTimeFormat::resolve(
@@ -438,7 +392,6 @@ mod tests {
         );
         assert_eq!(bundle.format_date(2026, 11, 13), "13.11.2026");
 
-        // FollowAppLanguage + LocalizedLong 应按资源包激活语种输出长日期。
         let long_settings = crate::date_time::DateTimeFormatSettings {
             region_policy: crate::date_time::DateTimeRegionPolicy::FollowAppLanguage,
             date_format: crate::date_time::DateFormatPreference::LocalizedLong,
@@ -454,7 +407,6 @@ mod tests {
         bundle.set_locale_enum(Locale::ZhCn);
         assert_eq!(bundle.format_date(2026, 11, 13), "2026年11月13日 星期五"); // lang-ok: zh-CN i18n test assertion
 
-        // FollowAppLanguage + LocalizedMedium 不含星期名。
         let medium_settings = crate::date_time::DateTimeFormatSettings {
             region_policy: crate::date_time::DateTimeRegionPolicy::FollowAppLanguage,
             date_format: crate::date_time::DateFormatPreference::LocalizedMedium,
@@ -519,7 +471,6 @@ mod tests {
         }
         assert_eq!(Locale::from_index(99), Locale::EnUs);
 
-        // BCP-47 变体解析与回退
         assert_eq!(Locale::from_tag("en"), Locale::EnUs);
         assert_eq!(Locale::from_tag("EN_us"), Locale::EnUs);
         assert_eq!(Locale::from_tag("zh"), Locale::ZhCn);
@@ -539,7 +490,6 @@ mod tests {
         assert_eq!(Locale::from_tag("es-ES"), Locale::EnUs);
         assert_eq!(Locale::from_tag(""), Locale::EnUs);
 
-        // 稳定标签与名称
         assert_eq!(Locale::ZhTw.tag(), "zh-TW");
         assert_eq!(Locale::ZhTw.native_name(), "繁體中文"); // lang-ok: zh-CN i18n test assertion
         assert_eq!(Locale::ZhTw.short_label(), "繁中"); // lang-ok: zh-CN i18n test assertion
@@ -550,7 +500,6 @@ mod tests {
         assert_eq!(Locale::KoKr.native_name(), "한국어"); // lang-ok: ko-KR locale test assertion
         assert_eq!(Locale::KoKr.short_label(), "KO");
 
-        // 全局语言切换支持全部 5 语种
         let _locale_guard = test_support::GlobalLocaleGuard::acquire();
         let mut bundle = I18nBundle::with_locale(Locale::EnUs);
         for locale in Locale::ALL {
@@ -844,7 +793,6 @@ mod tests {
         let mut bundle = I18nBundle::with_locale(Locale::ZhCn);
         bundle.register_locale("en-US", &[("greeting", "Hello, {name}!")]);
 
-        // Hit via fallback under StrictMissingKeyGuard::enter() must not panic or increment count.
         let before = unbound_i18n::missing_key_count();
         {
             let _strict = unbound_i18n::StrictMissingKeyGuard::enter();
@@ -854,7 +802,6 @@ mod tests {
         }
         assert_eq!(unbound_i18n::missing_key_count(), before);
 
-        // FallbackToKey returns key and increments missing_key_count.
         {
             let _guard = unbound_i18n::StrictMissingKeyGuard::with_policy(
                 unbound_i18n::MissingKeyPolicy::FallbackToKey,
@@ -863,7 +810,6 @@ mod tests {
         }
         assert!(unbound_i18n::missing_key_count() > before);
 
-        // FallbackToPlaceholder returns MISSING_KEY_PLACEHOLDER and increments count.
         let before_placeholder = unbound_i18n::missing_key_count();
         {
             let _guard = unbound_i18n::StrictMissingKeyGuard::with_policy(

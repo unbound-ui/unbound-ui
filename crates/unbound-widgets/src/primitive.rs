@@ -1,10 +1,3 @@
-//! 控件输出器共用的图元构建辅助函数。
-//!
-//! 每个控件都绘制相同的四类元素——表面、边框、字形串与可选的焦点环——
-//! 因此将构建逻辑集中于此。各输出器只需决定*画什么*和*画在哪里*；
-//! 本模块决定*如何*打包图元实例。
-//!
-
 use unbound_gpu::data::{
     BlendMode, CLIP_NONE, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
     pack_rgba8,
@@ -14,7 +7,6 @@ use unbound_text::{GlyphQuad, SpanColor};
 use unbound_theme::{CornerContext, OutlineMetrics, ThemeState, Token};
 use unbound_vector::cubic_to_quads;
 
-/// 构建图元实例。
 #[allow(clippy::too_many_arguments)]
 pub fn instance(
     rect: Rect,
@@ -27,9 +19,6 @@ pub fn instance(
     sub: SubElement,
     z: u16,
 ) -> GpuPrimitiveInstance {
-    // 当边框令牌为 `Token::NONE` 时，必须将 `border_width` 归零：
-    // 片元着色器在 `v_border_pad.x > 0.0` 时会将外环区域的填充 alpha 乘以 `inner_a`，
-    // 若此时 `border == Token::NONE`（alpha = 0），外边缘会被镂空出透明暗圈。
     let effective_border_width = if kind == PrimType::RoundedRect && border == Token::NONE {
         0.0
     } else {
@@ -52,12 +41,10 @@ pub fn instance(
     }
 }
 
-/// 填充圆角矩形。
 pub fn surface(rect: Rect, radius: f32, fill: Token, z: u16) -> GpuPrimitiveInstance {
     surface_radii(rect, [radius; 4], fill, z)
 }
 
-/// 填充四角独立圆角矩形（`[TL, TR, BR, BL]`）。
 pub fn surface_radii(rect: Rect, radii: [f32; 4], fill: Token, z: u16) -> GpuPrimitiveInstance {
     instance(
         rect,
@@ -72,7 +59,6 @@ pub fn surface_radii(rect: Rect, radii: [f32; 4], fill: Token, z: u16) -> GpuPri
     )
 }
 
-/// 使用 [`SpanColor`] 填充圆角矩形（支持主题 LUT 令牌或 `PrimFlags::DIRECT_RGBA_FILL` 直接 sRGB RGBA8）。
 pub fn surface_colored(rect: Rect, radius: f32, fill: SpanColor, z: u16) -> GpuPrimitiveInstance {
     match fill {
         SpanColor::Token(token) => surface(rect, radius, token, z),
@@ -85,10 +71,6 @@ pub fn surface_colored(rect: Rect, radius: f32, fill: SpanColor, z: u16) -> GpuP
     }
 }
 
-/// 外凹圆角图元（`PrimType::ConcaveCorner`）。
-///
-/// 实例矩形尺寸为 `radius × radius`，`circle_center` 为局部圆心坐标
-/// （左下外凹角 `[0.0, 0.0]`、右下外凹角 `[radius, 0.0]`），用于壳层标签页向外平滑圆角。
 pub fn concave_corner(
     rect: Rect,
     circle_center: [f32; 2],
@@ -109,7 +91,6 @@ pub fn concave_corner(
     )
 }
 
-/// 带显式不透明度的外凹圆角图元（用于保持跨状态图元数恒定，非激活态可置 `0.0`）。
 pub fn concave_corner_with_opacity(
     rect: Rect,
     circle_center: [f32; 2],
@@ -123,7 +104,6 @@ pub fn concave_corner_with_opacity(
     prim
 }
 
-/// 带显式不透明度与超椭圆指数的外凹圆角图元。
 pub fn concave_corner_with_curve(
     rect: Rect,
     circle_center: [f32; 2],
@@ -137,12 +117,10 @@ pub fn concave_corner_with_curve(
         .with_corner_n(corner_n)
 }
 
-/// 标记为 [`PrimFlags::CORNER_EXEMPT`] 的填充圆角矩形（用于圆形/胶囊原语，豁免全局圆角缩放与超椭圆曲率）。
 pub fn surface_exempt(rect: Rect, radius: f32, fill: Token, z: u16) -> GpuPrimitiveInstance {
     surface(rect, radius, fill, z).with_corner_exempt()
 }
 
-/// 标记为 [`PrimFlags::CORNER_EXEMPT`] 的带边框圆角矩形（用于圆形/胶囊原语，豁免全局圆角缩放与超椭圆曲率）。
 pub fn outlined_exempt(
     rect: Rect,
     radius: f32,
@@ -155,12 +133,10 @@ pub fn outlined_exempt(
     outlined(rect, radius, fill, border, border_width, shadow, z).with_corner_exempt()
 }
 
-/// 实心正圆/胶囊填充原语（自动标记 [`PrimFlags::CORNER_EXEMPT`]，在直角模式下仍保持圆润）。
 pub fn circle(rect: Rect, fill: Token, z: u16) -> GpuPrimitiveInstance {
     surface_exempt(rect, rect.size.x.min(rect.size.y) * 0.5, fill, z)
 }
 
-/// 带细边框的圆角矩形。
 pub fn outlined(
     rect: Rect,
     radius: f32,
@@ -173,7 +149,6 @@ pub fn outlined(
     outlined_radii(rect, [radius; 4], fill, border, border_width, shadow, z)
 }
 
-/// 带细边框的四角独立圆角矩形（`[TL, TR, BR, BL]`）。
 pub fn outlined_radii(
     rect: Rect,
     radii: [f32; 4],
@@ -196,20 +171,15 @@ pub fn outlined_radii(
     )
 }
 
-/// 外扩选框宽度相对全局主外框宽度的语义角色（ADR-0124）。
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub enum OutlineWidthRole {
-    /// 主选中外框（`1.0x`，读取 [`OutlineMetrics::selection_outline_width`]）。
     #[default]
     Primary,
-    /// 轻焦点/次级高亮派生外框（`0.75x`，读取 [`OutlineMetrics::light_focus_outline_width`]）。
     LightFocus,
-    /// 按主外框宽度的自定义非负比例缩放（例如分段槽位 `0.5x`）。
     Scaled(f32),
 }
 
 impl OutlineWidthRole {
-    /// 按当前 [`OutlineMetrics`] 解析该角色对应的逻辑描边宽度（像素）。
     #[must_use]
     pub fn resolve_width(self, metrics: OutlineMetrics) -> f32 {
         match self {
@@ -226,30 +196,17 @@ impl OutlineWidthRole {
     }
 }
 
-/// 声明式外扩选框规格，绑定到 `WidgetOutput::primitives[prim_index]`（ADR-0124）。
-///
-/// 控件发射默认度量下的 `outset_outline` 图元以维持直调兼容与图元数恒定，
-/// 同时登记本规格；[`crate::SceneCollector`] 在收集与局部增量更新阶段结合当前帧
-/// [`OutlineMetrics`] 与 [`CornerContext`] 重写该槽位的几何矩形、描边宽度、同心圆角与超椭圆曲率 `n`。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct OutsetOutlineSpec {
-    /// 对应图元在 `WidgetOutput::primitives` 中的索引。
     pub prim_index: usize,
-    /// 未外扩的内层控件逻辑矩形。
     pub inner_rect: Rect,
-    /// 未缩放的内层四角圆角半径 `[top_left, top_right, bottom_right, bottom_left]`。
     pub inner_radii: [f32; 4],
-    /// 外框宽度语义角色。
     pub role: OutlineWidthRole,
-    /// 在全局 [`OutlineMetrics::outset_gap`] 之上额外叠加的局部贴合间距（默认 `0.0`）。
     pub extra_offset: f32,
-    /// 可选的已结算内层基准图元索引；若设置，收集期直接读取该图元已通过
-    /// `concentric_prim_fallbacks` 单点结算的四角圆角作为外扩基准，避免二次缩放。
     pub inner_prim_index: Option<usize>,
 }
 
 impl OutsetOutlineSpec {
-    /// 创建均匀圆角的声明式外扩选框规格。
     #[must_use]
     pub const fn uniform(
         prim_index: usize,
@@ -267,7 +224,6 @@ impl OutsetOutlineSpec {
         }
     }
 
-    /// 创建四角独立圆角的声明式外扩选框规格。
     #[must_use]
     pub const fn with_radii(
         prim_index: usize,
@@ -285,14 +241,12 @@ impl OutsetOutlineSpec {
         }
     }
 
-    /// 附加额外的局部外扩间距（叠加在全局 [`OutlineMetrics::outset_gap`] 之上）。
     #[must_use]
     pub const fn with_extra_offset(mut self, extra_offset: f32) -> Self {
         self.extra_offset = extra_offset;
         self
     }
 
-    /// 绑定已通过同心圆角单点结算的内层基准图元索引，使外扩描边与内层底板严格同心。
     #[must_use]
     pub const fn with_inner_prim_index(mut self, inner_prim_index: usize) -> Self {
         self.inner_prim_index = Some(inner_prim_index);
@@ -300,12 +254,6 @@ impl OutsetOutlineSpec {
     }
 }
 
-/// 统一同心圆角推导函数（ADR-0124）。
-///
-/// 给定已解析的内层圆角半径 `inner_radius`、外扩距离 `outset_distance` 与当前 [`CornerContext`]：
-/// - 当 `inner_radius <= 0.0`、非有限值或 `corner` 处于直角模式
-///   （`CornerPreset::Sharp` / `CornerRadiusScale::None`）时强制返回 `0.0`；
-/// - 否则按 `inner_radius + outset_distance` 严格同心外扩。
 #[must_use]
 pub fn concentric_outset_radius(
     inner_radius: f32,
@@ -323,7 +271,6 @@ pub fn concentric_outset_radius(
     (inner_radius + delta).max(0.0)
 }
 
-/// 四角独立圆角版本的统一同心圆角推导函数（[`concentric_outset_radius`] 批量封装）。
 #[must_use]
 pub fn concentric_outset_radii(
     inner_radii: [f32; 4],
@@ -333,8 +280,6 @@ pub fn concentric_outset_radii(
     inner_radii.map(|r| concentric_outset_radius(r, outset_distance, corner))
 }
 
-/// 从未缩放的内层基准四角圆角出发，先经 [`CornerContext`] 缩放内层半径，再按同心公式外扩，
-/// 并返回 `(outer_radii, effective_corner_n)`，确保圆角尺度缩放与超椭圆曲率 `n` 严格继承且不发生双重乘算。
 #[must_use]
 pub fn resolve_concentric_outset_radii(
     base_inner_radii: [f32; 4],
@@ -350,7 +295,6 @@ pub fn resolve_concentric_outset_radii(
     (outer, effective_n)
 }
 
-/// 均匀圆角版本的基准同心圆角解析（返回 `(outer_radius, effective_corner_n)`）。
 #[must_use]
 pub fn resolve_concentric_outset_radius(
     base_inner_radius: f32,
@@ -362,7 +306,6 @@ pub fn resolve_concentric_outset_radius(
     (r, n)
 }
 
-/// 将可能为 `NaN`、`Inf` 或负数的浮点几何参数清洗为非负有限值。
 #[inline]
 fn sanitize_non_negative(value: f32) -> f32 {
     if value.is_finite() {
@@ -372,7 +315,6 @@ fn sanitize_non_negative(value: f32) -> f32 {
     }
 }
 
-/// 经 [`OutlineMetrics`] 与 [`CornerContext`] 结算后的纯外扩选框几何结果。
 struct ResolvedOutsetOutlineGeometry {
     expanded: Rect,
     outer_radii: [f32; 4],
@@ -380,7 +322,6 @@ struct ResolvedOutsetOutlineGeometry {
     effective_n: f32,
 }
 
-/// 统一计算外扩选框的线宽、外扩矩形、同心圆角与超椭圆曲率，供发射与收集期复用。
 #[inline]
 fn resolve_outset_outline_geometry(
     inner_rect: Rect,
@@ -409,7 +350,6 @@ fn resolve_outset_outline_geometry(
     }
 }
 
-/// 将已解析的外扩选框几何结果写入 `prim` 实例。
 #[inline]
 fn write_outset_outline_prim(prim: &mut GpuPrimitiveInstance, geom: ResolvedOutsetOutlineGeometry) {
     prim.local_pos = [geom.expanded.origin.x, geom.expanded.origin.y];
@@ -422,7 +362,6 @@ fn write_outset_outline_prim(prim: &mut GpuPrimitiveInstance, geom: ResolvedOuts
     }
 }
 
-/// 结合 [`OutlineMetrics`] 与 [`CornerContext`] 原地重写已发射的 `outset_outline` 图元几何与圆角。
 pub fn apply_outset_outline_spec(
     prim: &mut GpuPrimitiveInstance,
     spec: OutsetOutlineSpec,
@@ -440,8 +379,6 @@ pub fn apply_outset_outline_spec(
     write_outset_outline_prim(prim, geom);
 }
 
-/// 使用已完成单点缩放与同心内缩结算的内层四角圆角原地重写 `outset_outline` 图元，
-/// 直接在 `resolved_inner_radii` 上叠加外扩距离并保留 `effective_n()`，杜绝二次缩放。
 pub fn apply_outset_outline_spec_resolved(
     prim: &mut GpuPrimitiveInstance,
     spec: OutsetOutlineSpec,
@@ -472,15 +409,6 @@ pub fn apply_outset_outline_spec_resolved(
     );
 }
 
-/// 构造纯外扩动态选框描边图元（`PrimType::Stroke`，遵循 ADR-0084 / ADR-0124 几何契约）。
-///
-/// GPU `PrimType::Stroke` 从图元外边界向内绘制 `width` 像素；
-/// 本辅助函数将 `rect` 向外扩张 `offset + width`（当 `offset == 0.0` 时内沿紧贴 `rect` 外边界），
-/// 并通过 [`concentric_outset_radii`] 在 `r > 0` 时按同心圆角 `r + expand` 计算外圆角（`r == 0` 保持 `0.0`），
-/// 确保动态选框完全位于内容区与静态结构边外部、绝不内侵内容区像素。
-///
-/// 当 `opacity == 0.0` 或 `border == Token::NONE` 时保持图元槽位存在但完全透明，
-/// 便于控件在各交互态下维持图元数恒定。
 #[must_use]
 pub fn outset_outline_radii(
     rect: Rect,
@@ -521,7 +449,6 @@ pub fn outset_outline_radii(
     prim
 }
 
-/// 均匀圆角版本的纯外扩动态选框描边图元（[`outset_outline_radii`] 便捷封装）。
 #[must_use]
 pub fn outset_outline(
     rect: Rect,
@@ -535,7 +462,6 @@ pub fn outset_outline(
     outset_outline_radii(rect, [radius; 4], border, width, offset, opacity, z)
 }
 
-/// 接入全局 [`OutlineMetrics`] 与 [`CornerContext`] 的四角同心外扩选框描边图元（ADR-0124）。
 #[must_use]
 #[expect(clippy::too_many_arguments)]
 pub fn outset_outline_radii_with_metrics(
@@ -572,7 +498,6 @@ pub fn outset_outline_radii_with_metrics(
     prim
 }
 
-/// 接入全局 [`OutlineMetrics`] 与 [`CornerContext`] 的均匀圆角外扩选框描边图元（ADR-0124）。
 #[must_use]
 #[expect(clippy::too_many_arguments)]
 pub fn outset_outline_with_metrics(
@@ -599,7 +524,6 @@ pub fn outset_outline_with_metrics(
     )
 }
 
-/// 直接从 [`ThemeState`] 读取外框度量并结合 [`CornerContext`] 构造四角同心外扩选框图元。
 #[must_use]
 #[expect(clippy::too_many_arguments)]
 pub fn outset_outline_radii_from_theme(
@@ -626,7 +550,6 @@ pub fn outset_outline_radii_from_theme(
     )
 }
 
-/// 直接从 [`ThemeState`] 读取外框度量并结合 [`CornerContext`] 构造均匀圆角同心外扩选框图元。
 #[must_use]
 #[expect(clippy::too_many_arguments)]
 pub fn outset_outline_from_theme(
@@ -653,10 +576,6 @@ pub fn outset_outline_from_theme(
     )
 }
 
-/// Emit positioned glyph quads with full opacity (`1.0`).
-///
-/// Callers shape text with their own text engine so emitters remain decoupled
-/// from font and atlas details.
 pub fn glyphs(
     quads: &[GlyphQuad],
     color: Token,
@@ -667,7 +586,6 @@ pub fn glyphs(
     glyphs_with_opacity(quads, color, 1.0, z, primitives, payloads);
 }
 
-/// Emit positioned glyph quads with an explicit per-run opacity in `0.0..=1.0`.
 pub fn glyphs_with_opacity(
     quads: &[GlyphQuad],
     color: Token,
@@ -713,7 +631,6 @@ pub fn glyphs_with_opacity(
     }
 }
 
-/// 使用 [`SpanColor`] 与显式不透明度发射已定位字形四边形（同一 GPU 批次支持直接 RGBA8 着色）。
 pub fn glyphs_colored(
     quads: &[GlyphQuad],
     color: SpanColor,
@@ -739,10 +656,6 @@ pub fn glyphs_colored(
     }
 }
 
-/// 以退化二次贝塞尔曲线编码的直线描边（用于斜线、箭头与关闭叉号，避免 `PrimType::Line` 被绘制为实心矩形）。
-///
-/// 包围盒向外扩充 `half_thickness + 1.5px`，确保水平/垂直直线与斜线端点的半宽及抗锯齿过渡带
-/// 绝不会被光栅化四边形边界截断。
 #[allow(clippy::too_many_arguments)]
 pub fn curve_stroke(
     start: [f32; 2],
@@ -783,10 +696,6 @@ pub fn curve_stroke(
     primitives.push(prim);
 }
 
-/// 在同一共享包围盒内发射由三点 `a -> apex -> b` 组成的两条连续二次曲线描边。
-///
-/// 两条线段共用同一图元原点与尺寸，确保顶点着色器在任意坐标与 DPI 缩放下执行完全一致的
-/// 像素网格对齐，避免左右两翼独立取整导致粗细不均或顶点错位。
 #[allow(clippy::too_many_arguments)]
 pub fn chevron_strokes_shared_bbox(
     a: [f32; 2],
@@ -832,10 +741,6 @@ pub fn chevron_strokes_shared_bbox(
     }
 }
 
-/// 发射完全左右对称的向下箭头（chevron）两条曲线描边。
-///
-/// 中心坐标先对齐至整数逻辑像素，左右两翼共享同一居中包围盒与严格镜像的局部坐标，
-/// 保证在 100%/125%/150%/200% DPI 下左右笔画粗细完全一致。
 #[allow(clippy::too_many_arguments)]
 pub fn chevron_down_strokes(
     center: Vec2,
@@ -857,7 +762,6 @@ pub fn chevron_down_strokes(
     chevron_strokes_shared_bbox(left, apex, right, thickness, color, z, primitives, payloads);
 }
 
-/// 发射单图元解析圆弧描边（无分段接缝，天然支持圆头端帽与半透明混合）。
 #[allow(clippy::too_many_arguments)]
 pub fn arc_stroke(
     center: [f32; 2],
@@ -900,7 +804,6 @@ pub fn arc_stroke(
     primitives.push(prim);
 }
 
-/// 发射带硬件线性渐变的圆角矩形表面。
 #[allow(clippy::too_many_arguments)]
 pub fn gradient_surface(
     rect: Rect,
@@ -929,10 +832,6 @@ pub fn gradient_surface(
     primitives.push(prim);
 }
 
-/// 发射单段二次贝塞尔解析描边（自动按 `thickness * 0.5 + 1.5` 外扩包围盒防止边缘与抗锯齿裁切）。
-///
-/// 遵循 Stable Shape 不变量：`opacity <= 0.0` 时仍恒定发射 `opacity = 0.0` 透明占位图元与载荷，
-/// 避免动画淡出或隐藏段跳过发射触发 CPU Tier 2 DirectPatch 回滚。
 #[allow(clippy::too_many_arguments)]
 pub fn quad_bezier_stroke(
     p0: [f32; 2],
@@ -981,7 +880,6 @@ pub fn quad_bezier_stroke(
     primitives.push(prim);
 }
 
-/// 发射三次贝塞尔解析描边（通过 `unbound_vector::cubic_to_quads` 按 0.25px 容限转为连续二次贝塞尔 `PrimType::Curve`）。
 #[allow(clippy::too_many_arguments)]
 pub fn cubic_bezier_stroke(
     p0: Vec2,
@@ -1013,7 +911,6 @@ pub fn cubic_bezier_stroke(
     }
 }
 
-/// 发射连续折线解析描边（逐段发射 `PrimType::Curve`，带圆头端帽与抗锯齿）。
 #[allow(clippy::too_many_arguments)]
 pub fn polyline_stroke(
     points: &[[f32; 2]],
@@ -1037,7 +934,6 @@ pub fn polyline_stroke(
     }
 }
 
-/// 按真实欧氏弧长切分发射任意角度虚线描边（基于 `PrimType::Curve`，避免点阵近似）。
 #[allow(clippy::too_many_arguments)]
 pub fn dashed_line_stroke(
     start: [f32; 2],

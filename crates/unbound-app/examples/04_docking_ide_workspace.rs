@@ -1,19 +1,3 @@
-//! 04_docking_ide_workspace：受管多窗工作区宿主（[`MultiWindowWorkspaceHost`]）与实时停靠端到端交互展台。
-//!
-//! 仅通过最小 [`WorkspaceDelegate`] 接入框架一等宿主门面 [`MultiWindowWorkspaceHost`] 与
-//! [`ClosedTabHistory`]，零胶水驱动单窗/多窗无预览实时停靠、跨窗 `ContentId` 实时渲染与单窗围栏异步回收。
-//!
-//! 演示特性：
-//! - N 路同向展平分屏拖动、等分磁吸与双击复位；
-//! - 单窗格壳层融合与 `allow_chrome_collapse` 沉浸顶栏折叠切换；
-//! - 多层嵌套工作台与多窗实时试停靠（`0ms` 标签栏合入 / `80ms` 四边分屏）；
-//! - 跨窗标签无激活拆出、整窗标题栏智能分流实时停靠与 `12dp` 退出滞回复显；
-//! - `Esc` / 第三方遮挡原子回滚（零撤销栈污染）与单窗围栏延迟回收；
-//! - `Ctrl` 复制与 `Settings` 全局单例标签保护；
-//! - 4 态关闭历史恢复（`Ctrl+Shift+T` / 恢复按钮）；
-//! - 内置 `Files` / `Text` / `Url` 与 `Custom` 多形态拖拽及 `DragFeedbackHud` 实时胶囊提示；
-//! - Light / Dark / HighContrast 主题切换实时同步分隔条、嵌套阶梯与三态预览配色。
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -47,14 +31,12 @@ const BTN_THEME_CYCLE: u64 = 40_009;
 const MAIN_WINDOW_ID: WorkspaceWindowId = WorkspaceWindowId::new(1);
 const SETTINGS_CONTENT_ID: ContentId = ContentId::new(3);
 
-/// 展台自定义多形态拖拽载荷示例，与内置 `Files` / `Text` / `Url` 同会话混装。
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct WorkspaceAssetPayload {
     asset_id: String,
     kind: String,
 }
 
-/// 展台内置文件与自定义资产投放目标，用于演示 `DropTarget::negotiate` 双保险类型协商。
 struct IdeDropZoneTarget {
     accepted: Vec<DragTypeId>,
 }
@@ -128,7 +110,6 @@ impl DropTarget for IdeDropZoneTarget {
     }
 }
 
-/// 展台页面轻量元数据条目（仅记录标题与业务类型，不持有任何布局树状态）。
 #[derive(Clone, Debug)]
 struct IdeDocEntry {
     title: String,
@@ -137,7 +118,6 @@ struct IdeDocEntry {
     summary: String,
 }
 
-/// 展台界面轻量展示状态。
 #[derive(Clone, Debug)]
 pub struct IdeShowcaseState {
     pub theme: ThemeKind,
@@ -150,7 +130,6 @@ pub struct IdeShowcaseState {
     pub active_hud: Option<DragFeedbackHudLayout>,
 }
 
-/// 最小 [`WorkspaceDelegate`] 实现，仅向框架提供标签元数据、页面内容、单例/克隆与关闭历史快照钩子。
 struct IdeWorkspaceDelegate {
     docs: BTreeMap<ContentId, IdeDocEntry>,
     next_content_id: u64,
@@ -334,7 +313,6 @@ impl WorkspaceDelegate for IdeWorkspaceDelegate {
         pane_desc.min_height = Dim::px(0.0);
 
         ui.container(ui_key!("pane_body"), pane_desc, |body| {
-            // 仅在聚焦窗格内通过非作用域键发射展台工具栏，保证按钮键全局唯一且不污染内容零重建作用域。
             if ctx.is_focused_pane {
                 body.unscoped(|unscoped_ui| {
                     self.render_showcase_toolbar(unscoped_ui);
@@ -479,7 +457,6 @@ impl WorkspaceDelegate for IdeWorkspaceDelegate {
     }
 }
 
-/// 端到端工作区展台应用宿主（直接消费 [`MultiWindowWorkspaceHost`]，零手工跨窗胶水）。
 pub struct IdeWorkspaceApp {
     host: MultiWindowWorkspaceHost<IdeWorkspaceDelegate>,
     closed_history: ClosedTabHistory,
@@ -494,7 +471,6 @@ impl Default for IdeWorkspaceApp {
 }
 
 impl IdeWorkspaceApp {
-    /// 构造默认展台应用（初始为单窗格壳层融合，含代码页与 `Settings` 全局单例页）。
     #[must_use]
     pub fn new() -> Self {
         let mut workspace = Workspace::new(
@@ -541,13 +517,11 @@ impl IdeWorkspaceApp {
         }
     }
 
-    /// 获取受管多窗工作区宿主只读引用（供无头验证断言）。
     #[must_use]
     const fn host(&self) -> &MultiWindowWorkspaceHost<IdeWorkspaceDelegate> {
         &self.host
     }
 
-    /// 获取主工作区窗口外壳只读引用（供无头验证断言）。
     #[must_use]
     pub fn shell(&self) -> &WorkspaceWindowShell {
         self.host
@@ -555,7 +529,6 @@ impl IdeWorkspaceApp {
             .expect("main workspace window must exist")
     }
 
-    /// 获取进程级 4 态关闭历史只读引用（供无头验证断言）。
     #[must_use]
     pub const fn closed_history(&self) -> &ClosedTabHistory {
         &self.closed_history
@@ -789,7 +762,6 @@ impl IdeWorkspaceApp {
     }
 
     fn handle_tear_out_or_dock_back(&mut self, state: &mut IdeShowcaseState) {
-        // 若已有受管副窗，直接通过 MultiWindowWorkspaceHost 整窗标题栏实时停靠回主窗并延迟回收。
         let secondary_id = self
             .host
             .window_ids()
@@ -832,7 +804,6 @@ impl IdeWorkspaceApp {
             return;
         }
 
-        // 否则通过 MultiWindowWorkspaceHost 将当前活动标签实时拆出为无激活独立副窗。
         let Some((_group_id, slot_id, _content_id)) = self.active_slot_and_content() else {
             return;
         };
@@ -1089,7 +1060,6 @@ impl Application for IdeWorkspaceApp {
         event: AppEvent,
         ctx: &mut AppContext,
     ) -> EventOutcome {
-        // 1. 快捷键 Ctrl+Shift+T 恢复最近关闭历史。
         if let AppEvent::Key {
             key: AppKey::Character(ch),
             pressed: true,
@@ -1103,7 +1073,6 @@ impl Application for IdeWorkspaceApp {
             }
         }
 
-        // 2. 实时停靠试停期按 Esc 原子取消并回滚。
         if self.is_live_dock_active() {
             if let AppEvent::Key {
                 key: AppKey::Escape,
@@ -1120,7 +1089,6 @@ impl Application for IdeWorkspaceApp {
             }
         }
 
-        // 3. 展台交互按钮。
         if let AppEvent::Click { node, .. } = event {
             let handled = match node {
                 BTN_SPLIT_RIGHT => {
@@ -1173,7 +1141,6 @@ impl Application for IdeWorkspaceApp {
             }
         }
 
-        // 4. 其余指针、滚轮、关闭钮与 Esc 取消链全部交由 MultiWindowWorkspaceHost 分发至外壳处理。
         let shell_out = self.host.handle_window_event(MAIN_WINDOW_ID, &event, ctx);
         self.record_delegate_closed_tabs(state);
         self.host.delegate_mut().sync_status(state);
@@ -1197,7 +1164,6 @@ fn click_button(runtime: &mut AppRuntime<IdeWorkspaceApp>, key: u64) {
     let _ = runtime.frame(1.0 / 60.0);
 }
 
-/// 无头端到端烟雾校验：走通展台全部核心工作区与拖拽演示链路。
 pub fn run_headless_check() {
     let mut runtime = AppRuntime::new(IdeWorkspaceApp::new(), Vec2::new(1280.0, 800.0));
     let initial = runtime.frame(0.0);
@@ -1210,7 +1176,6 @@ pub fn run_headless_check() {
         "initial single-pane workspace should be shell fused"
     );
 
-    // 1. 主题三态循环切换（Light -> Dark -> HighContrast -> Light）。
     click_button(&mut runtime, BTN_THEME_CYCLE);
     assert_eq!(runtime.state().theme, ThemeKind::Dark);
     click_button(&mut runtime, BTN_THEME_CYCLE);
@@ -1220,16 +1185,13 @@ pub fn run_headless_check() {
     click_button(&mut runtime, BTN_THEME_CYCLE);
     assert_eq!(runtime.state().theme, ThemeKind::Light);
 
-    // 2. 沉浸顶栏折叠切换。
     click_button(&mut runtime, BTN_CHROME_COLLAPSE);
     assert!(runtime.app().shell().config().allow_chrome_collapse);
 
-    // 3. 顶层分屏（退出壳层融合进入多窗格模式）。
     click_button(&mut runtime, BTN_SPLIT_RIGHT);
     assert!(runtime.app().shell().is_split());
     assert!(!runtime.app().shell().is_shell_fused());
 
-    // 4. 在聚焦窗格内创建嵌套工作台，并经由 MultiWindowWorkspaceHost 开启无预览实时试停与 Esc 原子回滚。
     click_button(&mut runtime, BTN_NEST_WORKBENCH);
     assert!(runtime.app().shell().workspace().root().max_nesting_depth() >= 1);
     click_button(&mut runtime, BTN_LIVE_PREVIEW);
@@ -1238,13 +1200,11 @@ pub fn run_headless_check() {
     let _ = runtime.frame(1.0 / 60.0);
     assert!(!runtime.state().live_preview_active);
 
-    // 5. 多形态拖拽协商（Files / Text / Url / Custom）与 DragFeedbackHud 胶囊更新。
     for _ in 0..4 {
         click_button(&mut runtime, BTN_TYPED_DRAG);
         assert!(runtime.state().active_hud.is_some());
     }
 
-    // 6. Tab 经由 MultiWindowWorkspaceHost 实时拆出独立副窗与整窗标题栏实时回靠（含单窗围栏延迟回收）。
     click_button(&mut runtime, BTN_TEAR_OUT_DOCK);
     assert!(runtime.state().has_secondary_window);
     assert_eq!(runtime.app().host().visible_window_count(), 2);
@@ -1252,11 +1212,9 @@ pub fn run_headless_check() {
     assert!(!runtime.state().has_secondary_window);
     assert_eq!(runtime.app().host().visible_window_count(), 1);
 
-    // 7. 克隆当前页。
     click_button(&mut runtime, BTN_CLONE_TAB);
     assert!(runtime.state().active_hud.is_some());
 
-    // 8. 关闭标签入栈并通过 Ctrl+Shift+T 恢复。
     {
         let (app, state) = runtime.application_and_state_mut();
         app.close_active_tab_into_history(state);

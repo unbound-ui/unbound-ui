@@ -1,5 +1,3 @@
-//! Issue #1499 集成测试：共享 `TextureInspector` + F12 顶层 `Frame` 面板与三档响应式布局。
-
 use unbound_devtools::{
     DEVTOOLS_FRAME_SEARCH_FOCUS_ID, DevToolsAction, DevToolsContextAction, DevToolsDockSide,
     DevToolsHitTarget, DevToolsNodeItem, DevToolsPanel, DevToolsPickMode, DevToolsSnapshot,
@@ -194,13 +192,11 @@ fn responsive_three_tier_breakpoints_and_ephemeral_scroll_areas() {
             .expect("Frame panel must produce frame_layout");
         assert_eq!(frame_layout.tier, Some(expected_tier));
 
-        // 裁剪全部走 out.clips，且至少注册事件与画布裁剪节点。
         assert!(
             !panel_out.output.clips.is_empty(),
             "Frame panel clips must be populated"
         );
 
-        // ADR-0062：Frame 面板滚动容器显式使用 ScrollPersistence::Ephemeral。
         for area in &panel_out.output.scroll_areas {
             if area.id == devtools_frame_events_scroll_key()
                 || area.id == devtools_frame_inspector_scroll_key()
@@ -211,7 +207,6 @@ fn responsive_three_tier_breakpoints_and_ephemeral_scroll_areas() {
         assert!(panel_out.frame_events_content_height >= 0.0);
         assert!(panel_out.frame_inspector_content_height >= 0.0);
 
-        // 窄屏下应支持底部 4 抽屉切换且保留顶部步进条与中间画布。
         if expected_tier == FrameLayoutTier::Narrow {
             assert!(frame_layout.stepper_rect.size.y > 0.0);
             assert!(frame_layout.canvas_pane_rect.size.y > 0.0);
@@ -244,7 +239,6 @@ fn narrow_drawer_tabs_and_channel_dropdown_below_420px() {
 
 #[test]
 fn shared_texture_inspector_caps_vram_zero_regression_and_frame_dual_slot() {
-    // 1. 验证能力位边界：VRAM 关闭 Frame 专属能力，Frame 全量开启。
     const {
         assert!(!TextureInspectorCaps::VRAM.depth_remap);
         assert!(!TextureInspectorCaps::VRAM.hdr_tonemap);
@@ -260,7 +254,6 @@ fn shared_texture_inspector_caps_vram_zero_regression_and_frame_dual_slot() {
         assert!(TextureInspectorCaps::FRAME.pixel_crosshair);
     }
 
-    // 2. VRAM 面板复用共享检视器后仍可产出单槽预览绑定。
     let viewport = Vec2::new(1080.0, 720.0);
     let mut category_bytes = [0u64; 12];
     category_bytes[VramCategory::ImageAtlas.index()] = 1024 * 1024;
@@ -313,7 +306,6 @@ fn shared_texture_inspector_caps_vram_zero_regression_and_frame_dual_slot() {
     assert!(vram_out.preview_slots[0].is_some());
     assert!(vram_out.preview_slots[1].is_none());
 
-    // 3. Frame 面板开启卷帘对比后，同时输出双预览槽位与双图元索引。
     let frame_snap = make_frame_snapshot(viewport);
     let mut frame_state = DevToolsState::new();
     frame_state.open = true;
@@ -349,7 +341,6 @@ fn pick_mode_mutual_exclusion_and_texture_actions() {
     state.apply_action(DevToolsAction::TogglePick, viewport);
     assert_eq!(state.pick_mode, DevToolsPickMode::Off);
 
-    // 深度重映射、HDR ToneMap、6 诊断视图与双作用面切换。
     state.apply_action(DevToolsAction::FrameTexToggleDepthRemap, viewport);
     assert!(state.frame.texture.depth_range_enabled);
 
@@ -377,12 +368,10 @@ fn cross_panel_jump_actions_and_context_menu_locate_in_frame() {
     let viewport = Vec2::new(1280.0, 720.0);
     let mut state = DevToolsState::new();
 
-    // Performance -> Frame 快捷入口。
     state.active_panel = DevToolsPanel::Performance;
     state.apply_action(DevToolsAction::TriggerFrameCapture, viewport);
     assert_eq!(state.active_panel, DevToolsPanel::Frame);
 
-    // Frame -> VRAM 定向资源聚焦。
     state.apply_action(
         DevToolsAction::OpenVramInspector {
             focus_category: Some(DevToolsVramCategory::ImageAtlas),
@@ -397,7 +386,6 @@ fn cross_panel_jump_actions_and_context_menu_locate_in_frame() {
     );
     assert_eq!(state.vram.selection, Some(VramSelection::Resource(77)));
 
-    // Elements 右键菜单 Locate in Frame 跳转。
     let snap = DevToolsSnapshot {
         viewport,
         nodes: vec![DevToolsNodeItem {
@@ -475,7 +463,6 @@ fn frame_hit_key_encode_decode_roundtrip_and_i18n_locales() {
         Some(DevToolsHitTarget::FrameTexDiagnosticModeButton)
     );
 
-    // 验证 en-US 与 zh-CN 双语发射均无 panic。
     let viewport = Vec2::new(1024.0, 720.0);
     let snap = make_frame_snapshot(viewport);
     for locale in [Locale::EnUs, Locale::ZhCn] {
@@ -493,7 +480,6 @@ fn frame_hit_key_encode_decode_roundtrip_and_i18n_locales() {
 fn wipe_compare_resolution_mismatch_badge_same_vs_different_rt() {
     let viewport = Vec2::new(1280.0, 720.0);
 
-    // 1. 同分辨率（1920×1080 vs 1920×1080）：开启卷帘对比后不显示角标。
     let same_snap = make_frame_snapshot(viewport);
     let mut state = DevToolsState::new();
     state.open = true;
@@ -509,7 +495,6 @@ fn wipe_compare_resolution_mismatch_badge_same_vs_different_rt() {
     assert!(same_layout.compare_res_mismatch_badge_rect.is_none());
     assert!(same_layout.compare_res_mismatch_badge_text.is_none());
 
-    // 2. 异分辨率（1440×900 vs 720×450）：在 en-US 与 zh-CN 下均显示对应分辨率差异角标。
     let mut diff_snap = make_frame_snapshot(viewport);
     if let Some(cap) = diff_snap.active_frame_capture.as_mut() {
         cap.rt_snapshots[0].width = 1440;
@@ -549,7 +534,6 @@ fn frame_event_replay_routing_and_empty_state_hints_1861() {
     state.frame.selected_event_id = Some(2);
     state.frame.selected_rt_snapshot = None;
 
-    // 1. 选中事件且未钉选 RT 时优先路由到 ReplayedTarget（支持 Before/After 切换）
     let (src_a, _) = unbound_devtools::resolve_frame_texture_source(&snap, &state);
     assert!(matches!(
         src_a,
@@ -560,7 +544,6 @@ fn frame_event_replay_routing_and_empty_state_hints_1861() {
     state.apply_action(DevToolsAction::FrameToggleReplayStage, viewport);
     assert!(state.frame.replay_before_event);
 
-    // 2. 在 Resources 中显式钉选 RtSnapshot 时路由到 CapturedRt；再次点击事件时解除钉选并恢复 ReplayedTarget
     state.apply_action(DevToolsAction::FrameSelectRtSnapshot(0), viewport);
     let (src_a_pinned, _) = unbound_devtools::resolve_frame_texture_source(&snap, &state);
     assert!(matches!(
@@ -585,7 +568,6 @@ fn frame_event_replay_routing_and_empty_state_hints_1861() {
         Some(unbound_devtools::TextureInspectorSource::ReplayedTarget { event_id: 3, .. })
     ));
 
-    // 3. cap.events.is_empty() 时在双语下均渲染明确的空状态提示（禁止留白）
     let mut empty_snap = make_frame_snapshot(viewport);
     if let Some(cap) = empty_snap.active_frame_capture.as_mut() {
         cap.events.clear();
@@ -623,7 +605,6 @@ fn frame_compare_slot_b_and_full_tex_rect_1861() {
     let options = unbound_devtools::build_compare_slot_b_options(&snap, &state, strings);
     assert!(options.len() >= 4);
 
-    // 切换至 PreviousEvent / RtSnapshot / HistoryCapture
     state.apply_action(
         DevToolsAction::FrameSetCompareTargetB(unbound_devtools::FrameCompareTarget::PreviousEvent),
         viewport,
@@ -659,7 +640,6 @@ fn frame_compare_slot_b_and_full_tex_rect_1861() {
         Some(unbound_devtools::TextureInspectorSource::CapturedRt { capture_id: 1, .. })
     ));
 
-    // full_tex_rect 必须非零并位于 canvas_pane_rect 内，供宿主归一化 compare_wipe
     let out = emit_devtools_panel(&snap, &state);
     let layout = out.frame_layout.expect("frame_layout expected");
     assert!(layout.full_tex_rect.size.x > 10.0);
@@ -670,7 +650,6 @@ fn frame_compare_slot_b_and_full_tex_rect_1861() {
 
 #[test]
 fn frame_narrow_toolbar_overflow_and_param_strips_and_diag_label_1861() {
-    // 1. 窄屏下将溢出工具收入更多菜单（严禁静默跳过 diagnostic_mode / export_png）
     let narrow_viewport = Vec2::new(640.0, 720.0);
     let snap = make_frame_snapshot(narrow_viewport);
     let mut state = DevToolsState::new();
@@ -691,7 +670,6 @@ fn frame_narrow_toolbar_overflow_and_param_strips_and_diag_label_1861() {
     let en = &unbound_devtools::DevToolsStrings::for_locale(Locale::EnUs);
     let zh = &unbound_devtools::DevToolsStrings::for_locale(Locale::ZhCn);
 
-    // 确认诊断表面开关文案已消除“冻结画面”歧义
     assert!(!en.tex_diag_surface_frozen.contains("Frozen"));
     assert_ne!(zh.tex_diag_surface_frozen, zh.tex_diag_surface_live);
     let hit_targets: Vec<DevToolsHitTarget> = out
@@ -704,7 +682,6 @@ fn frame_narrow_toolbar_overflow_and_param_strips_and_diag_label_1861() {
     assert!(hit_targets.contains(&DevToolsHitTarget::FrameTexExportPngButton));
     let _ = texts;
 
-    // 2. Depth/HDR 参数条动作生效
     state.apply_action(
         DevToolsAction::FrameTexSetDepthRange { min: 0.1, max: 0.9 },
         narrow_viewport,
@@ -773,7 +750,6 @@ fn frame_inspector_three_tabs_density_and_no_raw_node_id_1861() {
     state.frame.selected_event_id = Some(2);
     state.frame.selected_pixel = Some([100, 200]);
 
-    // 1. Pixel 页签：双色块数值 + reject_reason 徽标 + 人类可读节点名（严禁裸露 u64 node_id）
     state.frame.active_tab = FrameInspectorTab::Pixel;
     let out_pixel = emit_devtools_panel(&snap, &state);
     let pixel_texts: Vec<&str> = out_pixel
@@ -789,7 +765,6 @@ fn frame_inspector_three_tabs_density_and_no_raw_node_id_1861() {
         "raw u64 node_id must never be exposed in Pixel tab"
     );
 
-    // 2. Pipeline 页签：Blend/Depth/Scissor/Clip/Shader 摘要 + 可折叠 Indirect 明细
     state.frame.active_tab = FrameInspectorTab::Pipeline;
     state.apply_action(DevToolsAction::FrameTogglePipelineIndirect, viewport);
     assert!(state.frame.pipeline_indirect_expanded);
@@ -803,7 +778,6 @@ fn frame_inspector_three_tabs_density_and_no_raw_node_id_1861() {
     assert!(pipe_texts.iter().any(|t| t.contains("Indirect")));
     assert!(pipe_texts.iter().any(|t| t.contains("inst=80")));
 
-    // 3. Resources 页签：格式/字节数/代次/stale 告警
     state.frame.active_tab = FrameInspectorTab::Resources;
     let out_res = emit_devtools_panel(&snap, &state);
     let res_texts: Vec<&str> = out_res

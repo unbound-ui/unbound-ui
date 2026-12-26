@@ -1,18 +1,3 @@
-//! Portal 层 `CustomViewport` 深度保底、内建 HUD 带内抬升与跨 `ZBand` 边界回归护栏测试。
-//!
-//! 覆盖：
-//! 1. `WindowOverlay`（`z_base = 1020`）下 `custom_viewport_with_overlay` 的内建 HUD
-//!    （`BoxSurface`/`InteractiveHit` 面板、`Button`、`Text`、`CustomLayoutWidget`、`RawOutput` 及图标/子命中）
-//!    渲染原语、图标与命中 `z_index` 严格高于 `CustomViewport` 表面且 `<= LayerTier::GlobalIsland.max()`；
-//! 2. `Flow`（模拟 Quick Peek 幽灵窗带 `.fill_color(...)` 外框）与 `WindowOverlay`
-//!    （模拟 Space 全屏 `主舞台` 带 `NodeFlags::INTERACTIVE` + `.fill_token(...)`）下，
-//!    低 `desc.z`（如 `10`/`0`）的 `CustomViewport` 在浅层及 70 层深度饱和边界均零反杀，
-//!    `HitRouter::pick` 恒定命中子 `CustomViewport`；
-//! 3. 跨 `ZBand` 边界不变量与同带高净空外围 Chrome（`z_base + 600`）严格偏序：
-//!    `主舞台 < CustomViewport < 内建 HUD < 同带高净空 Chrome < Popup (10_000) < Modal (50_000)`；
-//! 4. 贴顶封顶（`z_base = 9_995`）绝不跨带越界、overlay 内嵌套高带 `Popup` 不被误降级，
-//!    以及 `Popup` / `Modal` / `TopMost` 多 `ZBand` 下的带内抬升等价类。
-
 use unbound_abi::{Edges, FillColor, LayerTier, NodeFlags, RawNodeDesc};
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, FlyoutDesc,
@@ -30,7 +15,6 @@ use unbound_widgets::{
     ButtonDesc, CONTROL_LAYER, CustomViewportDesc, IconDrawCommand, WidgetOutput,
 };
 
-/// 读取指定节点键在当前帧场景中的全部图元最小/最大绘制深度与图元数量。
 fn node_prim_z_range<A: Application>(rt: &AppRuntime<A>, key: u64) -> (u16, u16, usize) {
     let span = rt
         .scene()
@@ -56,7 +40,6 @@ fn node_prim_z_range<A: Application>(rt: &AppRuntime<A>, key: u64) -> (u16, u16,
     (min_z, max_z, prims.len())
 }
 
-/// 在命中路由器中查找指定节点键的 `(layer, z, bounds)` 快照（避免持有对 `AppRuntime` 的借用）。
 fn hit_info<A: Application>(rt: &AppRuntime<A>, key: u64) -> (HitLayer, u32, Rect) {
     let region = rt
         .router()
@@ -66,10 +49,6 @@ fn hit_info<A: Application>(rt: &AppRuntime<A>, key: u64) -> (HitLayer, u32, Rec
         .unwrap_or_else(|| panic!("missing HitRegion for node {key:#x}"));
     (region.layer, region.z, region.bounds)
 }
-
-// =============================================================================
-// 1. WindowOverlay (z_base = 1020) 下 custom_viewport_with_overlay 内建 HUD 全路径抬升
-// =============================================================================
 
 #[test]
 fn window_overlay_custom_viewport_overlay_lifts_hud_primitives_icons_and_hits_within_band() {
@@ -154,7 +133,6 @@ fn window_overlay_custom_viewport_overlay_lifts_hud_primitives_icons_and_hits_wi
                         .size(600.0, 400.0),
                     vp_desc,
                     |hud| {
-                        // 1. BoxSurface + Button + Text 组合 HUD 面板
                         hud.container(
                             HUD_PANEL_KEY,
                             RawNodeDesc::container()
@@ -175,8 +153,6 @@ fn window_overlay_custom_viewport_overlay_lifts_hud_primitives_icons_and_hits_wi
                             },
                         );
 
-                        // 2. CustomLayoutWidget（故意以极低 z = 1 发射图元、图标、主命中与子命中，
-                        //    验证 emit_custom_layout_widget 在 WindowOverlay 下完整带内抬升）
                         hud.custom_layout_widget(
                             HUD_CUSTOM_KEY,
                             RawNodeDesc::container().size(160.0, 40.0),
@@ -228,8 +204,6 @@ fn window_overlay_custom_viewport_overlay_lifts_hud_primitives_icons_and_hits_wi
                             },
                         );
 
-                        // 3. RawOutput（故意以极低 z = 1 发射图元、图标、主命中与子命中，
-                        //    验证 lift_custom_viewport_overlay_z 在 Portal 层直接按 control_floor 抬升）
                         let raw_rect = Rect::new(24.0, 140.0, 120.0, 36.0);
                         let raw_sub_rect = Rect::new(112.0, 144.0, 28.0, 28.0);
                         hud.push(
@@ -275,8 +249,6 @@ fn window_overlay_custom_viewport_overlay_lifts_hud_primitives_icons_and_hits_wi
         "viewport primitives ({vp_min_z}..={vp_max_z}) must reside in LayerTier::GlobalIsland"
     );
 
-    // 所有内建 HUD 子组件（含 CustomLayoutWidget 与 RawOutput 光栅化后的图标图元）均严格高于视口表面，
-    // 且严格封顶于 LayerTier::GlobalIsland.max()（绝不跨带越界进入 Popup 10_000）。
     for key in [HUD_BTN_KEY, HUD_TEXT_KEY, HUD_CUSTOM_KEY, HUD_RAW_KEY] {
         let (min_z, max_z, prim_count) = node_prim_z_range(&rt, key);
         if key == HUD_CUSTOM_KEY || key == HUD_RAW_KEY {
@@ -291,8 +263,6 @@ fn window_overlay_custom_viewport_overlay_lifts_hud_primitives_icons_and_hits_wi
         );
     }
 
-    // 所有交互式 HUD（含 BoxSurface 面板、Button、CustomLayoutWidget、RawOutput 及子命中）
-    // 的命中 Z 均严格高于视口命中 Z 且不跨带。
     for key in [
         HUD_PANEL_KEY,
         HUD_BTN_KEY,
@@ -319,7 +289,6 @@ fn window_overlay_custom_viewport_overlay_lifts_hud_primitives_icons_and_hits_wi
         rt.last_frame_layer_tier_overflows()
     );
 
-    // 验证 HitRouter::pick 与真实点击事件路由到对应 HUD 与视口空白区域。
     let (_, _, btn_bounds) = hit_info(&rt, HUD_BTN_KEY);
     let (_, _, custom_bounds) = hit_info(&rt, HUD_CUSTOM_KEY);
     let (_, _, custom_sub_bounds) = hit_info(&rt, HUD_CUSTOM_SUB_HIT_KEY);
@@ -384,10 +353,6 @@ fn window_overlay_custom_viewport_overlay_lifts_hud_primitives_icons_and_hits_wi
     );
 }
 
-// =============================================================================
-// 2. 祖先 InteractiveHit 零反杀不变量（Flow 幽灵窗 & WindowOverlay 全屏主舞台）
-// =============================================================================
-
 #[test]
 fn custom_viewport_depth_floor_prevents_ancestor_interactive_hit_hijack_in_flow_and_window_overlay()
 {
@@ -399,7 +364,6 @@ fn custom_viewport_depth_floor_prevents_ancestor_interactive_hit_hijack_in_flow_
     const SPACE_STAGE_KEY: u64 = 0x2588_0211;
     const SPACE_VP_KEY: u64 = 0x2588_0212;
 
-    // 场景 A：Flow 层（模拟 Quick Peek 幽灵窗带 .fill_color(...) 外框 + 交互祖先容器）
     struct FlowGhostApp;
     impl Application for FlowGhostApp {
         type State = ();
@@ -478,7 +442,6 @@ fn custom_viewport_depth_floor_prevents_ancestor_interactive_hit_hijack_in_flow_
     }
     assert!(rt_flow.last_frame_layer_tier_overflows().is_empty());
 
-    // 场景 B：WindowOverlay 层（模拟 Space 全屏主舞台带 NodeFlags::INTERACTIVE + .fill_token）
     #[derive(Default)]
     struct SpaceStageState {
         stage_downs: usize,
@@ -571,10 +534,6 @@ fn custom_viewport_depth_floor_prevents_ancestor_interactive_hit_hijack_in_flow_
     assert!(rt_space.last_frame_layer_tier_overflows().is_empty());
 }
 
-// =============================================================================
-// 3. 深层嵌套（70 层，base_depth_z = 480 饱和边界）零反杀不变量
-// =============================================================================
-
 #[test]
 fn custom_viewport_depth_floor_holds_at_deep_nesting_saturation_boundary() {
     const OVERLAY_ROOT_KEY: u64 = 0x2588_0300;
@@ -651,7 +610,6 @@ fn custom_viewport_depth_floor_holds_at_deep_nesting_saturation_boundary() {
     let (_, ancestor_z, _) = hit_info(&rt, DEEP_ANCESTOR_KEY);
     let (_, vp_z, vp_bounds) = hit_info(&rt, DEEP_VP_KEY);
 
-    // 70 层嵌套在浮层域原子包络内触发 +52（4 + 48）上限，子视口保底 +53 仍严格压过饱和祖先。
     assert_eq!(
         ancestor_z,
         u32::from(WINDOW_CONTENT_OVERLAY_Z_BASE + 52),
@@ -669,10 +627,6 @@ fn custom_viewport_depth_floor_holds_at_deep_nesting_saturation_boundary() {
     );
     assert!(rt.last_frame_layer_tier_overflows().is_empty());
 }
-
-// =============================================================================
-// 4. 跨 ZBand 边界不变量 & 同带高净空外围 Chrome 严格偏序
-// =============================================================================
 
 #[test]
 fn window_overlay_outer_chrome_popup_and_modal_strict_z_band_ordering() {
@@ -716,7 +670,6 @@ fn window_overlay_outer_chrome_popup_and_modal_strict_z_band_ordering() {
                     .full_window()
                     .opaque_occludes_background(true),
                 |ov, _bounds| {
-                    // 1. 底层交互主舞台 + CustomViewport + 内建 HUD（覆盖左上 (0..720, 0..520)）
                     ov.container(
                         STAGE_KEY,
                         RawNodeDesc::container()
@@ -768,7 +721,6 @@ fn window_overlay_outer_chrome_popup_and_modal_strict_z_band_ordering() {
                         },
                     );
 
-                    // 2. 同带高净空外围 Chrome（z_base + 600 = 1620），特意与内建 HUD 按钮重叠
                     ov.container(
                         CHROME_PANEL_KEY,
                         RawNodeDesc::container()
@@ -792,7 +744,6 @@ fn window_overlay_outer_chrome_popup_and_modal_strict_z_band_ordering() {
                 },
             );
 
-            // 3. 上层 Popup（LayerTier::TransientPopup >= 10_000），覆盖同一重叠点 (16..256, 16..136)
             if self.show_popup {
                 ui.flyout_simple(
                     POPUP_FLYOUT_KEY,
@@ -808,7 +759,6 @@ fn window_overlay_outer_chrome_popup_and_modal_strict_z_band_ordering() {
                 );
             }
 
-            // 4. 上层 Modal（LayerTier::ModalStack >= 50_000），覆盖整个窗口
             if self.show_modal {
                 let modal = StandardModal::new(MODAL_ROOT_KEY, ModalSizePreset::Md)
                     .card_key(MODAL_CARD_KEY)
@@ -823,7 +773,6 @@ fn window_overlay_outer_chrome_popup_and_modal_strict_z_band_ordering() {
         }
     }
 
-    // 阶段 1：仅 WindowOverlay（验证 主舞台 < CustomViewport < 内建 HUD < 同带高净空外围 Chrome <= 9_999）
     let mut rt_chrome = AppRuntime::new(
         CrossBandApp {
             show_popup: false,
@@ -872,7 +821,6 @@ fn window_overlay_outer_chrome_popup_and_modal_strict_z_band_ordering() {
     );
     assert!(rt_chrome.last_frame_layer_tier_overflows().is_empty());
 
-    // 阶段 2：开启 Popup（验证 Popup 恒定压过 WindowOverlay 视口、内建 HUD 与高净空外围 Chrome）
     let mut rt_popup = AppRuntime::new(
         CrossBandApp {
             show_popup: true,
@@ -907,7 +855,6 @@ fn window_overlay_outer_chrome_popup_and_modal_strict_z_band_ordering() {
     );
     assert!(rt_popup.last_frame_layer_tier_overflows().is_empty());
 
-    // 阶段 3：开启 Modal（验证 Modal 恒定压过 WindowOverlay 全部层级与 Popup）
     let mut rt_modal = AppRuntime::new(
         CrossBandApp {
             show_popup: true,
@@ -941,7 +888,6 @@ fn window_overlay_outer_chrome_popup_and_modal_strict_z_band_ordering() {
         Some(MODAL_BTN_KEY),
         "Modal button must intercept pointer above Popup and WindowOverlay"
     );
-    // 即使点击位于 Modal 卡片外、原本覆盖 CustomViewport/HUD 的遮罩区域，也不得穿透到底层视口或 HUD。
     let scrim_probe = Vec2::new(40.0, 40.0);
     let scrim_pick = rt_modal.router().pick(scrim_probe);
     assert!(
@@ -951,10 +897,6 @@ fn window_overlay_outer_chrome_popup_and_modal_strict_z_band_ordering() {
     assert!(rt_modal.last_frame_layer_tier_overflows().is_empty());
 }
 
-// =============================================================================
-// 5. 贴顶封顶不越界（z_base = 9_995）& overlay 内嵌套高带 Popup 不被误降级
-// =============================================================================
-
 #[test]
 fn custom_viewport_overlay_clamps_near_band_ceiling_and_preserves_nested_higher_band_popup() {
     const CEILING_ROOT: u64 = 0x2588_0600;
@@ -962,7 +904,6 @@ fn custom_viewport_overlay_clamps_near_band_ceiling_and_preserves_nested_higher_
     const CEILING_HUD_CUSTOM: u64 = 0x2588_0602;
     const CEILING_HUD_RAW: u64 = 0x2588_0603;
 
-    // 路径 A：贴顶基准 z_base = 9_995，视口与 HUD 均封顶在 WindowOverlay.max() (9_999)，绝不进入 Popup (10_000)。
     struct CeilingClampApp;
     impl Application for CeilingClampApp {
         type State = ();
@@ -1077,8 +1018,6 @@ fn custom_viewport_overlay_clamps_near_band_ceiling_and_preserves_nested_higher_
         rt_ceiling.last_frame_layer_tier_overflows()
     );
 
-    // 路径 B：在 WindowOverlay 的 custom_viewport_with_overlay 闭包内直接嵌套 Popup 浮层，
-    // 验证 lift_custom_viewport_overlay_z 仅抬升同带节点，绝不将高带 Popup 误降级或钳制。
     const NESTED_ROOT: u64 = 0x2588_0610;
     const NESTED_VP: u64 = 0x2588_0611;
     const NESTED_HUD_BTN: u64 = 0x2588_0612;
@@ -1173,10 +1112,6 @@ fn custom_viewport_overlay_clamps_near_band_ceiling_and_preserves_nested_higher_
     );
     assert!(rt_nested.last_frame_layer_tier_overflows().is_empty());
 }
-
-// =============================================================================
-// 6. Popup / Modal / TopMost 多 ZBand 等价类内建 HUD 带内抬升
-// =============================================================================
 
 #[test]
 fn custom_viewport_overlay_lifts_hud_across_popup_modal_and_topmost_bands() {

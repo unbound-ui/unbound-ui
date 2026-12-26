@@ -1,11 +1,3 @@
-//! 最小外部自定义 Vulkan 视口 Pass 接入示例（`CustomViewportPass` v2）。
-//!
-//! 演示第三方渲染引擎或自定义 GPU 管线通过 4 步标准流程接入 `unbound-ui`：
-//! 1. 实现 [`CustomViewportPass`]（`on_attach` / `on_detach` / `vram_bytes` / `record_pass`）；
-//! 2. 在 [`UnboundApp::register_viewport_pass_factory`] 注册 Pass 工厂（自动支持 `DeviceLost` 重建恢复）；
-//! 3. 在 [`UnboundApp::draw`] 通过 [`UiCanvas::custom_viewport`] 声明视口布局与合成参数；
-//! 4. 通过 `Arc<Mutex<...>>` 共享状态响应交互并调用 `ctx.invalidate()` 按需重绘（静止态严格保持 0-FPS 休眠）。
-
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -18,25 +10,20 @@ use unbound_ui::prelude::*;
 use unbound_ui::widgets::CustomViewportDesc;
 use unbound_ui::{app::ViewportId, gpu::ViewportMsaa};
 
-/// 示例自定义视口的稳定标识。
 const DEMO_VIEWPORT_ID: ViewportId = ViewportId::new(0x4558_0001);
 
-/// 演示用设备本地缓冲区大小（64 KiB，用于在 DevTools 显存盘点中上报真实显存占用）。
 const DEMO_BUFFER_BYTES: u64 = 64 * 1024;
 
-/// 交互控制按钮布局常量。
 const BTN_PALETTE: Rect = Rect::new(24.0, 56.0, 152.0, 32.0);
 const BTN_STEP: Rect = Rect::new(188.0, 56.0, 144.0, 32.0);
 const BTN_THEME: Rect = Rect::new(344.0, 56.0, 132.0, 32.0);
 
-/// 跨 UI 线程与 GPU 渲染线程共享的轻量状态（`DeviceLost` 后新 Pass 实例自动复用同一份状态）。
 #[derive(Debug, Default)]
 struct SharedPassState {
     palette_index: usize,
     step_count: u32,
 }
 
-/// 第 1 步：实现领域无关的 [`CustomViewportPass`] v2。
 #[derive(Debug)]
 struct GradientBarsPass {
     shared: Arc<Mutex<SharedPassState>>,
@@ -154,7 +141,6 @@ impl CustomViewportPass for GradientBarsPass {
             _ => ([0.06, 0.10, 0.24], [0.22, 0.54, 0.92], [0.96, 0.46, 0.62]),
         };
 
-        // 在宿主托管的 Dynamic Rendering Pass 内用 `cmd_clear_attachments` 绘制渐变条带与步进高亮块。
         let bands = 12u32;
         for i in 0..bands {
             let y0 = (h * i) / bands;
@@ -195,7 +181,6 @@ impl CustomViewportPass for GradientBarsPass {
             }
         }
 
-        // 绘制随 `step` 步进移动的居中几何块，直观验证按需重绘与 0-FPS 休眠契约。
         let angle = step as f32 * 0.45;
         let box_w = (w / 6).max(24).min(w);
         let box_h = (h / 5).max(24).min(h);
@@ -245,7 +230,6 @@ impl UnboundApp for CustomViewportDemoApp {
         "CustomViewportPass v2 + 0-FPS Idle"
     }
 
-    // 第 2 步：注册 Pass 工厂；宿主初始化及 `DeviceLost` 重建时自动调用并复用共享状态。
     fn register_viewport_pass_factory(&mut self, registrar: &mut ViewportPassRegistrar) {
         let shared = Arc::clone(&self.shared);
         let attach_count = Arc::clone(&self.attach_count);
@@ -257,7 +241,6 @@ impl UnboundApp for CustomViewportDemoApp {
         });
     }
 
-    // 第 3 步：在 `draw` 中通过 `UiCanvas::custom_viewport` 挂载视口（严禁在绘制期自增动画状态）。
     fn draw(&mut self, ctx: &AppContext, canvas: &mut UiCanvas<'_>) {
         let content = ctx.content_rect();
         if !ctx.is_backdrop_active() {
@@ -333,7 +316,6 @@ impl UnboundApp for CustomViewportDemoApp {
         canvas.custom_viewport(vp_rect, &vp_desc);
     }
 
-    // 第 4 步：响应交互更新共享状态并调用 `ctx.invalidate()` 触发按需单帧重绘。
     fn on_click(&mut self, ctx: &mut AppContext, x: f32, y: f32) {
         let local_y = y - ctx.content_rect().origin.y;
         let hit = |r: Rect| {

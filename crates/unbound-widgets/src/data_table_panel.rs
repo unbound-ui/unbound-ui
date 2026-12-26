@@ -1,7 +1,3 @@
-//! 卡片网格数据表（`DataTablePanel`）。
-//!
-//! 对齐 WCT Labs `DataTable`：提供按列权重分配宽度的表头行、分隔线与数据行单元格，
-//! 并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,26 +10,18 @@ use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 表格外框圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const TABLE_RADIUS: f32 = 4.0;
-/// 内部行与分隔线直角圆角半径（`0.0`）。
 const CELL_RADIUS: f32 = 0.0;
-/// 表头行高度（逻辑像素）。
 const HEADER_HEIGHT: f32 = 26.0;
-/// 单元格字号（逻辑像素）。
 const CELL_FONT_SIZE: f32 = 12.0;
 
-/// 数据表列定义。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DataTableColumn {
-    /// 列标题文本。
     pub header: String,
-    /// 列宽权重（大于 0）。
     pub width_weight: f32,
 }
 
 impl DataTableColumn {
-    /// 创建一个数据表列定义。
     #[must_use]
     pub fn new(header: impl Into<String>, width_weight: f32) -> Self {
         Self {
@@ -43,23 +31,16 @@ impl DataTableColumn {
     }
 }
 
-/// 卡片网格数据表的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DataTablePanelDesc {
-    /// 表格外框矩形。
     pub rect: Rect,
-    /// 列定义列表。
     pub columns: Vec<DataTableColumn>,
-    /// 数据行列表。
     pub rows: Vec<Vec<String>>,
-    /// 无障碍名称。
     pub label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl DataTablePanelDesc {
-    /// 创建指定外框、列定义与数据行的数据表描述符。
     #[must_use]
     pub fn new(rect: Rect, columns: Vec<DataTableColumn>, rows: Vec<Vec<String>>) -> Self {
         Self {
@@ -71,14 +52,12 @@ impl DataTablePanelDesc {
         }
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 求解每列的 `(origin_x, width)` 水平布局区间。
     #[must_use]
     pub fn column_spans(&self) -> Vec<(f32, f32)> {
         if self.columns.is_empty() {
@@ -101,7 +80,6 @@ impl DataTablePanelDesc {
         out
     }
 
-    /// 与 WCT Labs `DataTable` 对齐的默认样例描述符（2 列 × 2 行）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(
@@ -118,12 +96,10 @@ impl DataTablePanelDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射卡片网格数据表图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_data_table_panel(
     node: u64,
@@ -133,7 +109,6 @@ pub fn emit_data_table_panel(
     emit_data_table_panel_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射卡片网格数据表图元，并通过外部字形塑形回调绘制表头与数据单元格文本。
 #[must_use]
 pub fn emit_data_table_panel_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

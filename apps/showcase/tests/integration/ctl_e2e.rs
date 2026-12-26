@@ -1,5 +1,3 @@
-//! `<showcase> ctl` 单二进制自托管与 `mcp` stdio 桥接端到端集成测试。
-
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -77,7 +75,6 @@ fn showcase_headless_ctl_and_stdio_mcp_end_to_end() {
 
     let pid_str = child.id().to_string();
 
-    // 1. <showcase> ctl status --json
     let st_out = Command::new(showcase_bin())
         .args(["ctl", "--pid", &pid_str, "--json", "status"])
         .env("UNBOUND_RUNTIME_DIR", &runtime_dir)
@@ -92,7 +89,6 @@ fn showcase_headless_ctl_and_stdio_mcp_end_to_end() {
     assert_eq!(st_json["appName"], "showcase");
     assert_eq!(st_json["headless"], true);
 
-    // 2. <showcase> ctl tree --json
     let tree_out = Command::new(showcase_bin())
         .args(["ctl", "--pid", &pid_str, "--json", "tree"])
         .env("UNBOUND_RUNTIME_DIR", &runtime_dir)
@@ -102,7 +98,6 @@ fn showcase_headless_ctl_and_stdio_mcp_end_to_end() {
     let tree_json: Value = serde_json::from_slice(&tree_out.stdout).expect("parse tree json");
     assert!(tree_json["nodes"].as_array().is_some_and(|n| !n.is_empty()));
 
-    // 3. <showcase> ctl cmd list
     let cmd_out = Command::new(showcase_bin())
         .args(["ctl", "--pid", &pid_str, "--json", "cmd", "list"])
         .env("UNBOUND_RUNTIME_DIR", &runtime_dir)
@@ -110,7 +105,6 @@ fn showcase_headless_ctl_and_stdio_mcp_end_to_end() {
         .expect("run showcase ctl cmd list");
     assert!(cmd_out.status.success());
 
-    // 4. <showcase> ctl ext app.info
     let ext_out = Command::new(showcase_bin())
         .args(["ctl", "--pid", &pid_str, "ext", "app.info"])
         .env("UNBOUND_RUNTIME_DIR", &runtime_dir)
@@ -120,7 +114,6 @@ fn showcase_headless_ctl_and_stdio_mcp_end_to_end() {
     let ext_json: Value = serde_json::from_slice(&ext_out.stdout).expect("parse ext json");
     assert_eq!(ext_json["result"]["app"], "showcase");
 
-    // 5. <showcase> ctl mcp (stdio JSON-RPC 桥接端到端)
     let mut mcp = Command::new(showcase_bin())
         .args(["ctl", "--pid", &pid_str, "mcp"])
         .env("UNBOUND_RUNTIME_DIR", &runtime_dir)

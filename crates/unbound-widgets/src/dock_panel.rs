@@ -1,7 +1,3 @@
-//! 停靠布局面板（`DockPanel`）。
-//!
-//! 对齐 Windows Community Toolkit 8.2 `DockPanel`：按 `Left`、`Top`、`Right`、`Bottom`
-//! 顺序依次切割可用矩形，并支持 `last_child_fill` 让最后一个子项填充剩余空间。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -15,37 +11,25 @@ use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 子项卡片圆角半径。
 const ITEM_RADIUS: f32 = 4.0;
-/// 标签字号。
 const ITEM_FONT_SIZE: f32 = 12.0;
 
-/// 子项停靠方向。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DockPanelEdge {
-    /// 停靠在当前剩余区域左侧。
     Left,
-    /// 停靠在当前剩余区域顶部。
     Top,
-    /// 停靠在当前剩余区域右侧。
     Right,
-    /// 停靠在当前剩余区域底部。
     Bottom,
 }
 
-/// 停靠面板中的单个子项。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DockPanelItem {
-    /// 停靠方向。
     pub dock: DockPanelEdge,
-    /// 沿停靠主轴占用的尺寸（Left/Right 为宽度，Top/Bottom 为高度）。
     pub extent: f32,
-    /// 子项展示标签。
     pub label: String,
 }
 
 impl DockPanelItem {
-    /// 创建一个停靠子项。
     #[must_use]
     pub fn new(dock: DockPanelEdge, extent: f32, label: impl Into<String>) -> Self {
         Self {
@@ -56,29 +40,19 @@ impl DockPanelItem {
     }
 }
 
-/// 停靠布局面板的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DockPanelDesc {
-    /// 面板外框矩形。
     pub rect: Rect,
-    /// 水平停靠间距（逻辑像素）。
     pub horizontal_spacing: f32,
-    /// 垂直停靠间距（逻辑像素）。
     pub vertical_spacing: f32,
-    /// 是否由最后一个子项填充剩余区域。
     pub last_child_fill: bool,
-    /// 子项列表。
     pub items: Vec<DockPanelItem>,
-    /// 无障碍名称。
     pub label: String,
-    /// 绘制深度。
     pub z: f32,
-    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
     pub surface_override: Option<SurfaceOverride>,
 }
 
 impl DockPanelDesc {
-    /// 创建停靠布局面板描述符。
     #[must_use]
     pub fn new(rect: Rect, items: Vec<DockPanelItem>) -> Self {
         Self {
@@ -93,7 +67,6 @@ impl DockPanelDesc {
         }
     }
 
-    /// 设置水平与垂直间距。
     #[must_use]
     pub const fn with_spacing(mut self, horizontal: f32, vertical: f32) -> Self {
         self.horizontal_spacing = horizontal;
@@ -101,21 +74,18 @@ impl DockPanelDesc {
         self
     }
 
-    /// 设置最后子项是否填充剩余空间。
     #[must_use]
     pub const fn with_last_child_fill(mut self, fill: bool) -> Self {
         self.last_child_fill = fill;
         self
     }
 
-    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
     #[must_use]
     pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
         self.surface_override = Some(surface_override);
         self
     }
 
-    /// 与 WinUI 3 WCT `DockPanel` 1:1 像素对齐的默认样例描述符（Top + Left + Fill）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(
@@ -131,7 +101,6 @@ impl DockPanelDesc {
     }
 }
 
-/// 纯数学求解每个子项在停靠布局中的矩形。
 #[must_use]
 pub fn solve_dock_panel_items(desc: &DockPanelDesc) -> Vec<Rect> {
     let mut left = desc.rect.origin.x;
@@ -181,18 +150,15 @@ pub fn solve_dock_panel_items(desc: &DockPanelDesc) -> Vec<Rect> {
     out
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射停靠布局面板图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_dock_panel(node: u64, desc: &DockPanelDesc, state: ControlState) -> WidgetOutput {
     emit_dock_panel_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射停靠布局面板图元，并通过外部字形塑形回调绘制子项标签。
 #[must_use]
 pub fn emit_dock_panel_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

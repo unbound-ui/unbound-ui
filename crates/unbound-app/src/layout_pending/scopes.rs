@@ -1,5 +1,3 @@
-//! 滚动裁剪作用域发射以及帧末滚动区与浮层收尾逻辑。
-
 use super::EmitCtx;
 use super::ZResolver;
 use crate::AppEvent;
@@ -16,7 +14,6 @@ use unbound_math::Vec2;
 use unbound_widgets::ControlState;
 
 impl<A: Application> AppRuntime<A> {
-    /// 开启滚动裁剪与平移作用域并同步滚动偏移与滚动条。
     #[inline(never)]
     pub(super) fn emit_scroll_scope_begin(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::ScrollScopeBegin(spec) = &entry.spec else {
@@ -146,12 +143,7 @@ impl<A: Application> AppRuntime<A> {
         };
         let mut sv_out =
             unbound_widgets::emit_scroll_view(*scroll_key, &scroll_desc, &scroll_state, sb_control);
-        // `ScrollScopeBegin` 上文已按完整 `persistence`、`sv_layer` 与 `scrollbar_host_rect`
-        // 注册 `sv_area`，此处移除 `emit_scroll_view` 默认生成的 Ephemeral 区域，避免覆盖持久化策略。
         sv_out.output.scroll_areas.clear();
-        // 视口命中热区按树深度对齐至 `entry.z_base + viewport_depth_z`（80..=480），
-        // 严格高于外层有表面容器（如 `Flyout`）的背景拦截热区，
-        // 同时严格低于内部子容器、按钮/输入框（+700..720）与滚动条（+740）。
         let viewport_hit_z = u32::from(ZResolver::resolve_container_element(
             entry.z_base,
             *viewport_depth_z,
@@ -175,7 +167,6 @@ impl<A: Application> AppRuntime<A> {
         self.collector.push_transform(transform);
     }
 
-    /// 开启虚拟视口 `f64` 逻辑滚动裁剪作用域并挂载逻辑叠加滚动条（零物理假占位、零平移变换）。
     #[inline(never)]
     pub(super) fn emit_virtual_viewport_scope_begin(
         &mut self,
@@ -237,7 +228,6 @@ impl<A: Application> AppRuntime<A> {
 
         self.logical_viewports.push(area);
 
-        // 注册视口本身命中热区，使滚轮与命中路径能解析到虚拟视口节点。
         let viewport_hit_z = u32::from(ZResolver::resolve_container_element(
             entry.z_base,
             *viewport_depth_z,
@@ -253,19 +243,15 @@ impl<A: Application> AppRuntime<A> {
         };
         self.collector.push(*viewport_key, vp_out);
 
-        // 发射 `f64` 逻辑叠加滚动条（受视口同级 z_guard 保护）。
         let bar_out = unbound_widgets::emit_logical_scrollbar(*viewport_key, &bar_desc);
         bar_out.push_into(&mut self.collector, *viewport_key);
 
-        // 仅压入滚动视口裁剪，不压入内容平移矩阵：子节点直接布局于 `[0, viewport]` 小 `f32` 坐标空间。
         let clip = unbound_gpu::GpuClipNode::from_aabb(rect.to_min_max_array());
         self.collector.push_scroll_clip(clip, rect);
     }
 
-    /// 收口本帧全部 `ScrollableArea`、虚拟视口、叠加滚动条、自动滚动锚点与子菜单状态。
     #[inline(never)]
     pub(super) fn finalize_scroll_areas_and_overlays(&mut self) {
-        // 统一收口本帧全部 `ScrollableArea`（涵盖 `WidgetOutput`、壳层显式注册与声明式容器）。
         let collected_areas = self.collector.take_scroll_areas();
         for mut area in collected_areas {
             if let Some(existing) = self.scroll_areas.iter_mut().find(|a| a.id == area.id) {
@@ -286,7 +272,6 @@ impl<A: Application> AppRuntime<A> {
         if self.flush_scroll_commands() {
             self.force_rebuild = true;
         }
-        // 自动边界 Clamp + 惰性回收消失的区域 + 统一合成 Win11 叠加滚动条。
         let now_ms = self.now_ms();
         let mut active_ids = FxHashSet::default();
         let mut clamped_any = false;
@@ -400,7 +385,6 @@ impl<A: Application> AppRuntime<A> {
                         {
                             st.end_drag();
                         }
-                        // 持久化（Persist）滚动区在切换标签页或暂隐期间保留原偏移，防止帧末回收清空状态。
                         store.retain_key(stale_id);
                     }
                 }

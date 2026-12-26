@@ -1,18 +1,3 @@
-//! 浏览器式实时 Tab 拆窗拖出、标签栏即时吸回与多窗虚拟桌面回归测试（ADR-0054 / Issue #434）。
-//!
-//! 覆盖：
-//! - 超过脱离阈值（`36dp`）瞬间拆出 100% 不透明独立真窗口（零 `TearOutPreview` / `DragProxy` 幽灵窗）；
-//! - 常规窗与最大化源窗还原拆出时的光标精确锚定（零跳变）；
-//! - `8dp ~ 36dp` 滞回带防边界抽搐；
-//! - 单次按住鼠标内“拆出 → 吸回他窗 → 滞回保持 → 再拆出 → 吸回原窗 → 松手”完整往返闭环；
-//! - 单标签窗口直接整窗拖动并无缝吸回他窗（原窗自动销毁）；
-//! - 内层嵌套工作台标签栏统一规则拆出为独立真窗并吸回外层标签栏；
-//! - 内容区边缘分屏与 `Alt` 嵌套仅产出目标窗内极简落点指示并准确提交；
-//! - `Ctrl+拖拽` 复制与全局单例自动退化为移动；
-//! - `Esc` / 右键 / `WM_CAPTURECHANGED` 看门狗触发原子回滚并彻底销毁临时真窗；
-//! - 主窗与副窗标题栏空白区统一走 `TitleBarDragAction::OsNativeMove`；
-//! - L3 离屏 Vulkan 多窗渲染验证拆出真窗实际绘制真实非空像素且虚拟桌面零幽灵窗。
-
 use std::collections::HashMap;
 
 use rustc_hash::FxHashMap;
@@ -196,7 +181,6 @@ fn browser_live_detach_reattach_roundtrip_spawns_real_windows_and_zero_ghosts() 
         LiveTabDragPhase::AttachedInTabStrip { .. }
     ));
 
-    // 1. 滞回带内（距标签栏底 136 仅 20dp <= 36dp）：不拆窗、无幽灵窗。
     let hyst = coord
         .update_live_tab_drag(
             Point2D::new(600.0, 156.0),
@@ -216,7 +200,6 @@ fn browser_live_detach_reattach_roundtrip_spawns_real_windows_and_zero_ghosts() 
             .is_empty()
     );
 
-    // 2. 垂直拉过 36dp -> 立刻拆出 100% 不透明真实副窗（绝不创建幽灵窗）！
     let detach = coord
         .update_live_tab_drag(
             Point2D::new(600.0, 190.0),
@@ -244,13 +227,11 @@ fn browser_live_detach_reattach_roundtrip_spawns_real_windows_and_zero_ghosts() 
     );
     assert!(coord.ghost_directive().is_none());
 
-    // 3. 跳过被拖真窗做 Z 序穿透探测，准确命中下方 WindowB。
     assert_eq!(
         harness.top_window_excluding(live_plat_id, (1250, 118)),
         Some(sec_plat_id)
     );
 
-    // 4. 拖进 WindowB 标签栏磁吸带 -> 立刻吸回并销毁临时真窗！
     let reattach_b = coord
         .update_live_tab_drag(
             Point2D::new(1250.0, 118.0),
@@ -267,7 +248,6 @@ fn browser_live_detach_reattach_roundtrip_spawns_real_windows_and_zero_ghosts() 
     harness.apply_live_tab_drag_action(&reattach_b.action, &mut window_map, make_secondary_config);
     assert_eq!(harness.window_ids().len(), 2);
 
-    // 5. 同一手势再次拉出 -> 吸回原窗口 A -> 松手落定。
     let detach2 = coord
         .update_live_tab_drag(
             Point2D::new(1250.0, 210.0),
@@ -334,7 +314,6 @@ fn watchdog_capture_lost_and_esc_atomically_roll_back_live_detached_window() {
         )
         .unwrap();
 
-    // 拆出真窗
     let detach = coord
         .update_live_tab_drag(
             Point2D::new(500.0, 240.0),
@@ -346,7 +325,6 @@ fn watchdog_capture_lost_and_esc_atomically_roll_back_live_detached_window() {
         .unwrap();
     assert_eq!(harness.window_ids().len(), 2);
 
-    // 模拟 WM_CAPTURECHANGED 系统中断 -> 看门狗自动取消并产出原子回滚
     let verdict = coord.tick_watchdog(WatchdogTickInput {
         now_ms: 132,
         capture_lost: true,
@@ -367,7 +345,6 @@ fn watchdog_capture_lost_and_esc_atomically_roll_back_live_detached_window() {
 #[test]
 fn titlebar_blank_area_drag_always_uses_os_native_move_and_nested_inner_tab_detaches() {
     let coord = WorkspaceDragCoordinator::new();
-    // 标题栏空白区拖拽分流对齐 resolve_title_bar_drag_mode 唯一真源：单窗 OS 原生移动，多窗整窗停靠。
     assert_eq!(
         coord.begin_titlebar_blank_drag(WorkspaceWindowId::new(1), 1),
         TitleBarDragAction::OsNativeMove
@@ -377,7 +354,6 @@ fn titlebar_blank_area_drag_always_uses_os_native_move_and_nested_inner_tab_deta
         TitleBarDragAction::LiveWholeWindowDock
     );
 
-    // 内层嵌套标签栏拆出 -> 变独立真窗 -> 吸回外层标签栏
     let mut ws = Workspace::new(
         WorkspaceWindowId::new(1),
         true,
@@ -422,7 +398,6 @@ fn titlebar_blank_area_drag_always_uses_os_native_move_and_nested_inner_tab_deta
         )
         .unwrap();
 
-    // 拉出内层标签栏超过 36dp -> 立即拆出为独立真窗
     let detached = coord
         .update_live_tab_drag(
             Point2D::new(400.0, 180.0),
@@ -434,7 +409,6 @@ fn titlebar_blank_area_drag_always_uses_os_native_move_and_nested_inner_tab_deta
         LiveTabDragAction::DetachedToNewLiveWindow { .. }
     ));
 
-    // 拖回外层顶栏标签栏（y = 18）-> 立刻无缝吸回外层标签栏！
     let reattached = coord
         .update_live_tab_drag(Point2D::new(200.0, 18.0), WorkspaceDragModifiers::default())
         .unwrap();
@@ -478,7 +452,6 @@ fn edge_split_and_alt_nest_produce_target_only_indicator_with_zero_ghost_cards()
             WorkspaceDragModifiers::default(),
         )
         .unwrap();
-    // 悬停到 WindowB 内容区左边缘（x = 920, y = 300）
     let _ = coord
         .update_live_tab_drag(
             Point2D::new(920.0, 300.0),
@@ -496,7 +469,6 @@ fn edge_split_and_alt_nest_produce_target_only_indicator_with_zero_ghost_cards()
     ));
     assert!(coord.ghost_directive().is_none());
 
-    // 按住 Alt 悬停内容区中心 -> 切换为目标窗内极简嵌套指示
     let _ = coord
         .update_live_tab_drag(
             Point2D::new(1300.0, 300.0),
@@ -528,7 +500,6 @@ fn l3_offscreen_detached_live_window_renders_real_content_with_zero_ghosts() {
             accent: [0x25, 0x63, 0xEB, 0xFF],
         },
     ) else {
-        // 无可用 Vulkan 软/硬驱动环境时优雅跳过离屏 GPU 用例
         return;
     };
     let main_plat_id = harness.primary_window_id();
@@ -574,7 +545,6 @@ fn l3_offscreen_detached_live_window_renders_real_content_with_zero_ghosts() {
         .render_window(live_plat_id)
         .expect("detached live window must render offscreen Vulkan surface");
     assert!(img.width >= 320 && img.height >= 240);
-    // 校验拆出真窗拥有真实非空与非纯背景差异像素（绝不只判 alpha > 200 放过纯色空壳）
     let bg = [img.rgba[0], img.rgba[1], img.rgba[2]];
     let mut non_transparent_pixels = 0usize;
     let mut non_bg_pixels = 0usize;
@@ -618,7 +588,6 @@ fn mixed_dpi_100_125_150_200_and_cross_monitor_outer_frame_anchor_within_one_pix
     use unbound_app::DragDpiConverter;
     use unbound_platform::{MonitorWorkArea, ScreenRect};
 
-    // 1. 逐显示器混合缩放（100% 主屏 + 200% 右侧 4K 副屏 + 150% 左侧负坐标副屏 + 125% 下方副屏）。
     let monitors = vec![
         MonitorWorkArea {
             monitor_bounds: ScreenRect::new(0, 0, 1920, 1080),
@@ -647,7 +616,6 @@ fn mixed_dpi_100_125_150_200_and_cross_monitor_outer_frame_anchor_within_one_pix
     ];
     let converter = DragDpiConverter::from_monitors(&monitors);
 
-    // 验证四档 DPI 往返换算误差严格 <= 1px。
     for &(px_x, px_y, expected_scale) in &[
         (640.0, 420.0, 1.0),
         (2520.0, 400.0, 2.0),
@@ -664,7 +632,6 @@ fn mixed_dpi_100_125_150_200_and_cross_monitor_outer_frame_anchor_within_one_pix
         );
     }
 
-    // 2. 端到端 100% -> 200% 跨屏拆窗并拖动：校验物理外框原点与光标抓握偏移误差 <= 1px。
     let primary_cfg = make_secondary_config(
         WorkspaceWindowId::new(1),
         LayoutRect::new(0.0, 0.0, 800.0, 600.0),
@@ -705,7 +672,6 @@ fn mixed_dpi_100_125_150_200_and_cross_monitor_outer_frame_anchor_within_one_pix
         )
         .expect("begin live tab drag");
 
-    // 先在 100% 主屏越过 36dp 拆出真窗，再拖入 200% 副屏物理点 (2520, 400)。
     let detach_step = coord
         .update_live_tab_drag(
             Point2D::new(260.0, 140.0),
@@ -781,7 +747,6 @@ fn live_tab_drag_watchdog_rolls_back_when_source_detached_or_trial_target_closes
         (vec![win_a, win_b], slots_a[1])
     };
 
-    // 分别验证：关闭源窗(1)、关闭拆出活窗(3)、关闭试停目标窗(2)均触发原子回滚；关闭无关窗(99)保持存活。
     for closed_target in [
         WorkspaceWindowId::new(1),
         WorkspaceWindowId::new(3),
@@ -806,7 +771,6 @@ fn live_tab_drag_watchdog_rolls_back_when_source_detached_or_trial_target_closes
             )
             .expect("begin live drag");
 
-        // 拆出活窗(3)并移入窗口 B(2) 右边缘触发试停目标锁定。
         let _ = coord
             .update_live_tab_drag_at(
                 Point2D::new(300.0, 140.0),
@@ -829,7 +793,6 @@ fn live_tab_drag_watchdog_rolls_back_when_source_detached_or_trial_target_closes
             )
             .expect("arm trial dock on win 2");
 
-        // 无关窗口(99)关闭必须 KeepAlive。
         assert_eq!(
             coord.tick_watchdog(WatchdogTickInput {
                 closed_window: Some(WorkspaceWindowId::new(99)),
@@ -839,7 +802,6 @@ fn live_tab_drag_watchdog_rolls_back_when_source_detached_or_trial_target_closes
         );
         assert!(coord.is_browser_live_tab_drag_active());
 
-        // 任一关联窗口关闭必须准确触发 TargetWindowClosed 并产出原子回滚步骤。
         let verdict = coord.tick_watchdog(WatchdogTickInput {
             closed_window: Some(closed_target),
             ..WatchdogTickInput::healthy(162)
@@ -892,7 +854,6 @@ fn cjk_drag_feedback_hud_in_compact_viewport_folds_without_bottom_clipping() {
         guard_state: unbound_workspace::DragGuardVisualState::Armed,
     };
 
-    // 1. 紧凑视口（36dp）：外层不强行压扁至静态裁切，协同控件层逐级折叠且全部图元不超出视口底边。
     let compact_vp = Vec2::new(260.0, 36.0);
     let mut rt_compact = AppRuntime::new(EmptyProxyApp, compact_vp);
     rt_compact.set_drag_proxy_content(Some(DragProxyContent::hud_only(cjk_spec.clone())));
@@ -909,7 +870,6 @@ fn cjk_drag_feedback_hud_in_compact_viewport_folds_without_bottom_clipping() {
         );
     }
 
-    // 2. 充足视口（120dp）：允许控件按真实 CJK 测量高度完整展开，所有图元完整落于胶囊内部。
     let roomy_vp = Vec2::new(360.0, 120.0);
     let mut rt_roomy = AppRuntime::new(EmptyProxyApp, roomy_vp);
     rt_roomy.set_drag_proxy_content(Some(DragProxyContent::hud_only(cjk_spec)));

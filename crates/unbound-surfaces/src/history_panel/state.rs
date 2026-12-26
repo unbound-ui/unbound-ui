@@ -1,5 +1,3 @@
-//! 历史面板双形态、悬浮钳制、虚拟滚动窗口与视图状态。
-
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
@@ -13,22 +11,16 @@ pub use unbound_widgets::floating_panel_frame::{
 
 use super::model::{HistoryNodeId, HistoryTreeSnapshot};
 
-/// 默认单行像素高度（虚拟滚动等高行计算基准）。
 pub const DEFAULT_HISTORY_ROW_HEIGHT: f32 = 28.0;
-/// 默认虚拟滚动上下缓冲行数。
 pub const DEFAULT_HISTORY_OVERSCAN_ROWS: usize = 4;
 
-/// 历史面板载体形态。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum HistoryPanelMode {
-    /// 嵌入式形态：无浮窗外壳与关闭按钮，直接融入侧栏/标签页/抽屉。
     #[default]
     Embedded,
-    /// 悬浮式形态：携带浮窗头部、关闭操作与安全区钳制的自由拖拽偏移。
     Floating,
 }
 
-/// 将非有限或负值安全归一化为非负有限值。
 #[must_use]
 fn sanitize_non_negative(value: f32) -> f32 {
     if value.is_finite() {
@@ -38,7 +30,6 @@ fn sanitize_non_negative(value: f32) -> f32 {
     }
 }
 
-/// 以 `f64` 中间精度计算行偏移像素并安全钳制至 `[0.0, f32::MAX]`，防止溢出塌缩为 `0.0`。
 #[must_use]
 fn safe_row_offset_px(row_count: usize, row_height: f32) -> f32 {
     if !row_height.is_finite() || row_height <= 0.0 {
@@ -52,12 +43,9 @@ fn safe_row_offset_px(row_count: usize, row_height: f32) -> f32 {
     }
 }
 
-/// 虚拟滚动窗口配置。
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VirtualScrollConfig {
-    /// 固定行高（逻辑像素）。
     pub row_height: f32,
-    /// 可见区上下额外预渲染的缓冲行数。
     pub overscan_rows: usize,
 }
 
@@ -70,40 +58,29 @@ impl Default for VirtualScrollConfig {
     }
 }
 
-/// 单帧虚拟滚动可见窗口计算结果。
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VirtualWindow {
-    /// 需渲染的起始行索引（含）。
     pub start_index: usize,
-    /// 需渲染的结束行索引（不含）。
     pub end_index: usize,
-    /// 当前展平后的总行数。
     pub total_rows: usize,
-    /// 顶部占位高度（逻辑像素）。
     pub top_spacer_px: f32,
-    /// 底部占位高度（逻辑像素）。
     pub bottom_spacer_px: f32,
-    /// 当前窗口绑定的数据集代际号。
     pub dataset_epoch: u64,
-    /// 是否允许行位移/淡入过渡动画；代际变化时强制为 `false` 以防 Ghost 动画。
     pub animate_transitions: bool,
 }
 
 impl VirtualWindow {
-    /// 返回本次窗口内需要实际挂载的行数。
     #[must_use]
     pub const fn rendered_len(&self) -> usize {
         self.end_index.saturating_sub(self.start_index)
     }
 
-    /// 返回窗口是否为空。
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.rendered_len() == 0
     }
 }
 
-/// 计算等高行虚拟滚动可见区间、上下占位高度与 `dataset_epoch` Ghost 动画抑制标记。
 #[must_use]
 pub fn compute_virtual_window(
     total_rows: usize,
@@ -175,30 +152,18 @@ pub fn compute_virtual_window(
     }
 }
 
-/// 历史面板局部视图状态（零业务状态源，零磁盘 I/O）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct HistoryPanelViewState {
-    /// 当前面板形态（嵌入式/悬浮式）。
     pub mode: HistoryPanelMode,
-    /// 当前已展开的分组节点标识集合。
     pub expanded_ids: BTreeSet<HistoryNodeId>,
-    /// 悬浮形态拖拽偏移。
     pub floating_offset: FloatingOffset,
-    /// 虚拟滚动当前纵向偏移（逻辑像素）。
     pub scroll_offset_y: f32,
-    /// 显式声明的滚动持久化策略（默认 [`ScrollPersistence::Ephemeral`]）。
     pub scroll_persistence: ScrollPersistence,
-    /// 上一次观察到的数据集代际号（用于检测切换并抑制 Ghost 动画）。
     pub last_dataset_epoch: Option<u64>,
-    /// 虚拟滚动参数。
     pub virtual_config: VirtualScrollConfig,
-    /// 悬浮形态钳制参数。
     pub floating_config: FloatingPlacementConfig,
-    /// 可复用拖拽悬浮面板框架状态（指针捕获拖拽、防选字、降级与焦点回退，`#2785`）。
     pub floating_frame: FloatingPanelFrameState,
-    /// 可选搜索过滤词（大小写不敏感匹配 label / detail / scope_tag，BG-HP-07）。
     pub search_query: String,
-    /// 当前键盘高亮/选中节点标识（BG-HP-07）。
     pub selected_node_id: Option<HistoryNodeId>,
 }
 
@@ -221,7 +186,6 @@ impl Default for HistoryPanelViewState {
 }
 
 impl HistoryPanelViewState {
-    /// 按指定形态创建默认历史面板视图状态。
     #[must_use]
     pub fn new(mode: HistoryPanelMode) -> Self {
         let mut floating_frame = FloatingPanelFrameState::new();
@@ -235,46 +199,39 @@ impl HistoryPanelViewState {
         }
     }
 
-    /// 创建嵌入式历史面板视图状态。
     #[must_use]
     pub fn embedded() -> Self {
         Self::new(HistoryPanelMode::Embedded)
     }
 
-    /// 创建悬浮式历史面板视图状态。
     #[must_use]
     pub fn floating() -> Self {
         Self::new(HistoryPanelMode::Floating)
     }
 
-    /// 显式设置滚动持久化策略。
     #[must_use]
     pub fn with_scroll_persistence(mut self, persistence: ScrollPersistence) -> Self {
         self.scroll_persistence = persistence;
         self
     }
 
-    /// 设置虚拟滚动配置。
     #[must_use]
     pub fn with_virtual_config(mut self, config: VirtualScrollConfig) -> Self {
         self.virtual_config = config;
         self
     }
 
-    /// 设置悬浮钳制配置。
     #[must_use]
     pub fn with_floating_config(mut self, config: FloatingPlacementConfig) -> Self {
         self.floating_config = config;
         self
     }
 
-    /// 判断指定分组节点当前是否处于展开状态。
     #[must_use]
     pub fn is_expanded(&self, node_id: &HistoryNodeId) -> bool {
         self.expanded_ids.contains(node_id)
     }
 
-    /// 切换指定分组节点的展开/折叠状态，返回切换后的状态。
     pub fn toggle_group(&mut self, node_id: &HistoryNodeId) -> bool {
         if self.expanded_ids.remove(node_id) {
             false
@@ -284,7 +241,6 @@ impl HistoryPanelViewState {
         }
     }
 
-    /// 展开快照内全部包含子节点的分组，返回集合是否发生变化。
     pub fn expand_all(&mut self, snapshot: &HistoryTreeSnapshot) -> bool {
         let all_groups = snapshot.collect_group_ids();
         if self.expanded_ids == all_groups {
@@ -295,7 +251,6 @@ impl HistoryPanelViewState {
         }
     }
 
-    /// 折叠全部已展开分组，返回集合是否发生变化。
     pub fn collapse_all(&mut self) -> bool {
         if self.expanded_ids.is_empty() {
             false
@@ -305,7 +260,6 @@ impl HistoryPanelViewState {
         }
     }
 
-    /// 按视口与安全区钳制并更新悬浮面板偏移，返回是否发生数值变化。
     pub fn set_floating_offset_clamped(
         &mut self,
         offset: FloatingOffset,
@@ -321,25 +275,21 @@ impl HistoryPanelViewState {
         }
     }
 
-    /// 打开悬浮历史面板并记录关闭时待归还的焦点目标（委托 [`FloatingPanelFrameState`]）。
     pub fn open_floating(&mut self, previous_focus: Option<u64>) {
         self.mode = HistoryPanelMode::Floating;
         self.floating_frame.offset = self.floating_offset;
         self.floating_frame.open(previous_focus);
     }
 
-    /// 通过 `×` 或 `Esc` 关闭悬浮历史面板并返回待归还焦点目标。
     pub fn close_floating(&mut self) -> Option<FloatingPanelEvent> {
         self.floating_frame.close()
     }
 
-    /// 根据当前可用宽度解析悬浮面板响应式布局模式（宽屏双栏 / 窄屏手风琴单栏）。
     #[must_use]
     pub fn floating_layout_mode(&self, available_width: f32) -> FloatingPanelLayoutMode {
         FloatingPanelFrameDesc::new("").resolve_layout_mode(sanitize_non_negative(available_width))
     }
 
-    /// 同步数据集代际号；若代际发生变化则归零滚动位置并返回 `true`（应抑制 Ghost 动画）。
     pub fn sync_dataset_epoch(&mut self, dataset_epoch: u64) -> bool {
         let changed = self.last_dataset_epoch != Some(dataset_epoch);
         if changed {
@@ -349,7 +299,6 @@ impl HistoryPanelViewState {
         changed
     }
 
-    /// 基于当前视图状态计算虚拟滚动窗口。
     #[must_use]
     pub fn virtual_window(
         &self,
@@ -367,25 +316,21 @@ impl HistoryPanelViewState {
         )
     }
 
-    /// 返回当前显式声明的滚动持久化策略。
     #[must_use]
     pub const fn scroll_persistence(&self) -> &ScrollPersistence {
         &self.scroll_persistence
     }
 
-    /// 判断快照内全部可折叠分组是否均已展开（BG-HP-02/06）。
     #[must_use]
     pub fn are_all_groups_expanded(&self, snapshot: &HistoryTreeSnapshot) -> bool {
         snapshot.group_expansion_summary(&self.expanded_ids).1
     }
 
-    /// 判断当前是否没有任何分组处于展开状态（BG-HP-02/06）。
     #[must_use]
     pub fn are_all_groups_collapsed(&self, snapshot: &HistoryTreeSnapshot) -> bool {
         snapshot.group_expansion_summary(&self.expanded_ids).2
     }
 
-    /// 按当前 `search_query` 过滤展平后的可见行（Unicode 大小写不敏感，ASCII 零分配快路径，BG-HP-07）。
     #[must_use]
     pub fn filter_rows(
         &self,
@@ -428,7 +373,6 @@ impl HistoryPanelViewState {
             .collect()
     }
 
-    /// 切换嵌入/悬浮形态，返回切换后的新形态（BG-HP-04）。
     pub fn toggle_mode(&mut self) -> HistoryPanelMode {
         self.mode = match self.mode {
             HistoryPanelMode::Embedded => HistoryPanelMode::Floating,
@@ -437,7 +381,6 @@ impl HistoryPanelViewState {
         self.mode
     }
 
-    /// 定位至当前激活节点并同步 `scroll_offset_y` 与 `selected_node_id`（BG-HP-07）。
     pub fn locate_current(
         &mut self,
         snapshot: &HistoryTreeSnapshot,
@@ -449,7 +392,6 @@ impl HistoryPanelViewState {
         Some(active_id.clone())
     }
 
-    /// 零展平定位当前激活节点（直接遍历可见树，避免分配全量 `HistoryFlatRow`）。
     pub(crate) fn locate_current_in_snapshot(
         &mut self,
         snapshot: &HistoryTreeSnapshot,

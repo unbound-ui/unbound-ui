@@ -1,48 +1,26 @@
-//! 8 档非均匀 16 位分层叠层契约（`LayerTier × LocalSlot -> PackedZ(u16)`）。
-//!
-//! 本模块是渲染排序、命中裁决、屏障式 `inert`、`Esc` 退栈、毛玻璃分段过滤与
-//! DevTools 3D 爆炸图共享的单一真值源。GPU `GpuPrimitiveInstance` 锁死在 64B 单缓存行与
-//! 16-bit `z16`，因此所有业务层区间严格递增、互不重叠且 `<= 64_895`，严禁侵入
-//! `INSPECTOR_Z (64_900..=64_999)` 与 `DevToolsZLayer (65_200..=65_535)` 保留带。
-
 use core::fmt;
 
-/// 业务可用 `z16` 最高绘制深度（为 `INSPECTOR_Z` 与 `DevToolsZLayer` 预留顶部空间）。
 pub const LAYER_Z_BUSINESS_MAX: u16 = 64_895;
-/// 调试检查器保留区间下界。
 pub const INSPECTOR_Z_BASE: u16 = 64_900;
-/// 开发者工具保留区间下界。
 pub const DEVTOOLS_Z_BASE: u16 = 65_200;
-/// `F9` 性能浮层专属绘制深度下界（位于 `DEVTOOLS_Z_BASE` 保留段内，严格高于业务 `LayerTier::TopMost`）。
 pub const PERF_MONITOR_Z_BASE: u16 = 65_480;
-/// `F9` 性能浮层 Tooltip 专属绘制深度下界（严格高于 `F9` 浮层自身且低于双层 `FocusRing` `65_534..=65_535`）。
 pub const PERF_MONITOR_TOOLTIP_Z_BASE: u16 = 65_520;
 
-/// 全框架 8 档宏观叠层（按单调递增的 16 位 `z16` 非均匀划分）。
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LayerTier {
-    /// 常规流内容层（`0..=999`，哨兵间隙 `1_000..=1_023`）。
     #[default]
     Flow = 0,
-    /// 页面内悬浮工具与铬边层（`1_024..=4_095`，24 × 128）。
     PageChrome = 1,
-    /// 沉浸预览舞台与附着控件层（`4_096..=12_287`，8 × 1,024）。
     ImmersiveStage = 2,
-    /// 全局常驻浮岛层（`12_288..=16_383`，32 × 128，严格高于 `ImmersiveStage`）。
     GlobalIsland = 3,
-    /// 瞬态锚定弹出层（`16_384..=32_767`，64 × 256）。
     TransientPopup = 4,
-    /// 全局通知宿主层（`32_768..=36_863`，4,096；高于一切普通浮层与查看器覆盖层，低于模态）。
     GlobalNotice = 5,
-    /// 嵌套模态栈层（`36_864..=61_439`，12 代 × 2,048，含自有弹层/悬停/提示子槽）。
     ModalStack = 6,
-    /// 全局顶层非阻断代理与无宿主全局提示层（`61_440..=64_895`，3,456；仅限 `DragProxy` 与无宿主全局 `Tooltip`）。
     TopMost = 7,
 }
 
 impl LayerTier {
-    /// 全部 8 档宏观层级（严格升序）。
     pub const ALL: [Self; 8] = [
         Self::Flow,
         Self::PageChrome,
@@ -54,7 +32,6 @@ impl LayerTier {
         Self::TopMost,
     ];
 
-    // 区间边界常量（供编译期断言与着色器切点共用）。
     pub const FLOW_BASE: u16 = 0;
     pub const FLOW_MAX: u16 = 999;
 
@@ -95,7 +72,6 @@ impl LayerTier {
     pub const TOP_MOST_STRIDE: u16 = 100;
     pub const TOP_MOST_MAX: u16 = 64_895;
 
-    // `ImmersiveStage` 代内子槽（相对代基址）。
     pub const STAGE_SCRIM_OFFSET: u16 = 0;
     pub const STAGE_SCRIM_LEN: u16 = 64;
     pub const STAGE_BODY_OFFSET: u16 = 64;
@@ -103,7 +79,6 @@ impl LayerTier {
     pub const STAGE_CHROME_OFFSET: u16 = 256;
     pub const STAGE_CHROME_LEN: u16 = 768;
 
-    // `ModalStack` 代内子槽（相对代基址）。
     pub const MODAL_BACKDROP_OFFSET: u16 = 0;
     pub const MODAL_BACKDROP_LEN: u16 = 64;
     pub const MODAL_BODY_OFFSET: u16 = 64;
@@ -115,7 +90,6 @@ impl LayerTier {
     pub const MODAL_OWNED_TOOLTIP_OFFSET: u16 = 1_920;
     pub const MODAL_OWNED_TOOLTIP_LEN: u16 = 128;
 
-    /// 返回该层级的含边界起始 `z16`。
     #[inline]
     #[must_use]
     pub const fn base(self) -> u16 {
@@ -131,7 +105,6 @@ impl LayerTier {
         }
     }
 
-    /// 返回该层级的含边界最大 `z16`。
     #[inline]
     #[must_use]
     pub const fn max(self) -> u16 {
@@ -147,7 +120,6 @@ impl LayerTier {
         }
     }
 
-    /// 返回该层级内多实例叠放的推荐步进。
     #[inline]
     #[must_use]
     pub const fn stride(self) -> u16 {
@@ -163,7 +135,6 @@ impl LayerTier {
         }
     }
 
-    /// 返回供 `cull.comp` 毛玻璃 Backdrop `[pc.digit, pc.aux)` 使用的排除上界（哨兵切点）。
     #[inline]
     #[must_use]
     pub const fn sentinel_upper(self) -> u16 {
@@ -179,7 +150,6 @@ impl LayerTier {
         }
     }
 
-    /// 将原始 ABI 字节安全解码为 [`LayerTier`]；未知字节返回 `None`。
     #[inline]
     #[must_use]
     pub const fn from_u8(v: u8) -> Option<Self> {
@@ -196,7 +166,6 @@ impl LayerTier {
         }
     }
 
-    /// 将任意业务 `z16` 分类到对应的 [`LayerTier`]（哨兵间隙向上归并至下一档或 `TopMost`）。
     #[inline]
     #[must_use]
     pub const fn classify(z: u16) -> Self {
@@ -220,7 +189,6 @@ impl LayerTier {
     }
 }
 
-// 编译期硬断言：锁死 8 档区间严格递增、互不重叠、不侵入保留带。
 const _: () = {
     assert!(LayerTier::FLOW_MAX < LayerTier::PAGE_CHROME_BASE);
     assert!(LayerTier::PAGE_CHROME_MAX < LayerTier::IMMERSIVE_STAGE_BASE);
@@ -273,35 +241,23 @@ const _: () = {
     assert!(INSPECTOR_Z_BASE < DEVTOOLS_Z_BASE);
 };
 
-/// 层内局部子槽（与 [`LayerTier`] 正交组合生成唯一 [`PackedZ`]）。
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LocalSlot {
-    /// 舞台遮罩幕布（`ImmersiveStage`）。
     Scrim = 0,
-    /// 模态背景遮罩（`ModalStack`）。
     Backdrop = 1,
-    /// 主体内容槽。
     #[default]
     Body = 2,
-    /// 舞台内悬浮控件/工具条（`ImmersiveStage`）。
     Chrome = 3,
-    /// 模态自有弹层（`ModalStack`，5 × 256）。
     OwnedPopup = 4,
-    /// 模态自有悬停预览（`ModalStack`）。
     OwnedHover = 5,
-    /// 模态自有提示（`ModalStack`）。
     OwnedTooltip = 6,
-    /// 全局通知宿主 / Toast / Hover（`GlobalNotice`）。
     NoticeHost = 7,
-    /// 非阻断拖拽代理幽灵（`TopMost` 低段）。
     DragProxy = 8,
-    /// 无宿主全局顶层提示（`TopMost` 高段）。
     Tooltip = 9,
 }
 
 impl LocalSlot {
-    /// 将原始 ABI 字节安全解码为 [`LocalSlot`]；未知字节返回 `None`。
     #[inline]
     #[must_use]
     pub const fn from_u8(v: u8) -> Option<Self> {
@@ -321,20 +277,17 @@ impl LocalSlot {
     }
 }
 
-/// 打包后的 16 位业务叠层深度（单一真值源）。
 #[repr(transparent)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PackedZ(pub u16);
 
 impl PackedZ {
-    /// 读取底层 `u16` 深度值。
     #[inline]
     #[must_use]
     pub const fn raw(self) -> u16 {
         self.0
     }
 
-    /// 反解为层级、代际、子槽与槽内偏移。
     #[inline]
     #[must_use]
     pub const fn decode(self) -> DecodedLayerZ {
@@ -342,29 +295,17 @@ impl PackedZ {
     }
 }
 
-/// 强类型节点叠层深度（封死裸 `i32` 魔法整数与跨档越界；**严禁**提供 `raw(i32)` 逃生口）。
-///
-/// 底层维持与 [`crate::desc::RawNodeDesc::z_index`] C-ABI 兼容的 `#[repr(transparent)] i32` 布局：
-/// - [`Self::ZERO`]：常规流默认基准深度（`0`）。
-/// - [`Self::local`]：卡片/画布/鸟瞰等局部相对叠序，允许负偏移垫底，严格夹紧在 `Flow` 档区间内，绝不溢出至更高档。
-/// - [`Self::tier`]：全局宏观层级确定性槽位，与 [`pack_layer_z`] 单源对齐；越界在 debug 下触发 `debug_assert!`，release 下按档上限饱和。
-/// - [`Self::OUTLINE_NORMAL`] / [`Self::OUTLINE_ELEVATED`] / [`Self::OUTLINE_MAX`]：`Flow` 内预留的外框提权槽（ADR-0084）。
 #[repr(transparent)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LayerDepth(i32);
 
 impl LayerDepth {
-    /// 常规流默认基准深度（`0`）。
     pub const ZERO: Self = Self(LayerTier::FLOW_BASE as i32);
 
-    /// `Flow` 档内预留槽：普通/悬停无布局外框深度（ADR-0084，高于图片 `690`）。
     pub const OUTLINE_NORMAL: Self = Self(692);
-    /// `Flow` 档内预留槽：抬升/选中/聚焦无布局外框深度（ADR-0084）。
     pub const OUTLINE_ELEVATED: Self = Self(696);
-    /// `Flow` 档内预留槽：无布局外框子带上限（严格低于控件 `+700..=720` 与滚动条 `+740`）。
     pub const OUTLINE_MAX: Self = Self(699);
 
-    /// 局部相对叠序：允许负偏移垫底，严格夹紧在 `LayerTier::Flow` 区间内（`<= FLOW_MAX`），绝不溢出至更高层级。
     #[inline]
     #[must_use]
     pub const fn local(offset: i8) -> Self {
@@ -376,7 +317,6 @@ impl LayerDepth {
         }
     }
 
-    /// 计算各档位默认子槽在 `slot` 越界时的饱和上限 `z16`（与 [`pack_layer_z`] 单源对齐）。
     #[inline]
     const fn tier_default_saturated_z(tier: LayerTier) -> u16 {
         match tier {
@@ -413,14 +353,6 @@ impl LayerDepth {
         }
     }
 
-    /// 全局宏观层级确定性深度：与 [`pack_layer_z`] 单源对齐。
-    ///
-    /// 参数 `slot` 语义：
-    /// - 对单代档位（`Flow` / `GlobalNotice` / `TopMost`）表示槽内 `local_offset`（固定 `Body` / `NoticeHost` / `DragProxy`）；
-    /// - 对多代档位（`PageChrome` / `ImmersiveStage` / `GlobalIsland` / `TransientPopup` / `ModalStack`）表示 `generation`（固定 `LocalSlot::Body`）。
-    ///
-    /// 需要显式指定其他 [`LocalSlot`]（如 `Chrome`、`Backdrop`、`OwnedPopup`、`Tooltip`）时请使用 [`pack_layer_z`] 配合 [`Self::from_packed`]。
-    /// 当 `slot` 超出该档位容量时，debug 构建通过 `debug_assert!` 捕获越界，release 构建按该档上限饱和。
     #[inline]
     #[must_use]
     pub const fn tier(tier: LayerTier, slot: u8) -> Self {
@@ -443,21 +375,18 @@ impl LayerDepth {
         }
     }
 
-    /// 从经 [`pack_layer_z`] 或 `LayerAllocator` 校验产出的 [`PackedZ`] 构造 [`LayerDepth`]。
     #[inline]
     #[must_use]
     pub const fn from_packed(packed: PackedZ) -> Self {
         Self(packed.0 as i32)
     }
 
-    /// 读取底层 `i32` 表示（供 `RawNodeDesc::z_index` C-ABI 字段与排序比较内部使用）。
     #[inline]
     #[must_use]
     pub const fn as_i32(self) -> i32 {
         self.0
     }
 
-    /// 将深度夹紧为非负 `u16` 表示（负数夹紧为 `0`，超上界夹紧为 `u16::MAX`）。
     #[inline]
     #[must_use]
     pub const fn as_u16_clamped(self) -> u16 {
@@ -478,7 +407,6 @@ impl From<PackedZ> for LayerDepth {
     }
 }
 
-/// [`PackedZ`] 的无损反解结果。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct DecodedLayerZ {
     pub tier: LayerTier,
@@ -487,7 +415,6 @@ pub struct DecodedLayerZ {
     pub local_offset: u16,
 }
 
-/// 分层深度溢出错误（禁止静默夹紧，调试/CI 硬失败）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct LayerOverflow {
     pub tier: LayerTier,
@@ -509,9 +436,6 @@ impl fmt::Display for LayerOverflow {
 
 impl std::error::Error for LayerOverflow {}
 
-/// 打包 `(tier, generation, slot, local_offset)` 为 [`PackedZ`]。
-///
-/// 越界时返回显式 [`Err(LayerOverflow)`]，杜绝静默夹紧造成层级倒挂。
 pub const fn pack_layer_z(
     tier: LayerTier,
     generation: u8,
@@ -732,7 +656,6 @@ const fn pack_uniform_tier(
     Ok(PackedZ(base + (generation as u16) * stride + local_offset))
 }
 
-/// 将任意业务 [`PackedZ`] 无损反解为 `(tier, generation, slot, local_offset)`。
 #[must_use]
 pub const fn decode_layer_z(packed: PackedZ) -> DecodedLayerZ {
     let z = packed.0;
@@ -861,21 +784,16 @@ pub const fn decode_layer_z(packed: PackedZ) -> DecodedLayerZ {
     }
 }
 
-/// 轻关闭策略（对标 CSS Popover `auto` / `hint` / `manual`）。
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum DismissPolicy {
-    /// 点击锚点与窄作用域豁免节点之外即关闭。
     #[default]
     Auto = 0,
-    /// 非阻塞提示型浮层，不设置命中屏障也不吞噬外部点击。
     Hint = 1,
-    /// 仅由显式关闭动作或策略允许的 `Esc` 关闭。
     Manual = 2,
 }
 
 impl DismissPolicy {
-    /// 将原始 ABI 字节安全解码为 [`DismissPolicy`]；未知字节返回 `None`。
     #[inline]
     #[must_use]
     pub const fn from_u8(v: u8) -> Option<Self> {
@@ -888,21 +806,16 @@ impl DismissPolicy {
     }
 }
 
-/// `Esc` 退栈策略。
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum EscapePolicy {
-    /// 忽略 `Esc`。
     Ignore = 0,
-    /// 关闭自身（常规浮层）。
     #[default]
     CloseSelf = 1,
-    /// 强模态屏障：截断 `Esc` 向下穿透。
     StrongModal = 2,
 }
 
 impl EscapePolicy {
-    /// 将原始 ABI 字节安全解码为 [`EscapePolicy`]；未知字节返回 `None`。
     #[inline]
     #[must_use]
     pub const fn from_u8(v: u8) -> Option<Self> {
@@ -915,7 +828,6 @@ impl EscapePolicy {
     }
 }
 
-/// 声明式统一覆盖层规格（供 `view.overlay(key, LayerSpec)` 消费）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct LayerSpec {
     pub tier: LayerTier,
@@ -1116,7 +1028,6 @@ mod tests {
 
     #[test]
     fn decode_layer_z_never_underflows_across_entire_u16_range() {
-        // 含哨兵间隙 1_000..=1_023 与顶部保留带 64_896..=65_535，均不得下溢 panic。
         for z in 0..=u16::MAX {
             let decoded = decode_layer_z(PackedZ(z));
             if (1_000..=1_023).contains(&z) {

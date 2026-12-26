@@ -1,23 +1,3 @@
-//! 异步资产流式加载。
-//!
-//! 该管线共四个阶段，本 crate 建模了位于驱动外部的前三个阶段：
-//!
-//!
-//! 1. **Fetch（获取）** — 应用将已读取的字节交给管线，或由管线从磁盘读取。
-//!    （不阻塞渲染线程。）
-//! 2. **Decode（解码）** — 工作线程池将字节解码为 GPU 就绪的载荷，
-//!    所有解码操作均不在渲染线程上执行。
-//! 3. **Stage（暂存）** — 载荷写入多槽位 CPU 暂存环形缓冲区，
-//!    传输队列通过 PCIe 从中读取。
-//! 4. **Transfer（传输）** — 专用传输队列将载荷拷贝到 GPU 显存并触发时间线信号量；
-//!    图形队列在采样纹理前等待该信号量值。
-//!
-//!
-//! 贯穿整体设计的核心约束：**帧耗时绝不能受资产管线影响**。无法入队的请求会被拒绝，
-//! 解码失败会上报错误，未就绪的资产则绘制占位符。任何情况都不会阻塞渲染循环。
-//!
-//!
-
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 pub mod compressed;
@@ -50,15 +30,8 @@ pub use video::{
     VideoTransferFunction,
 };
 
-/// 单次从磁盘读取资产文件的默认安全上限（256 MiB），防止恶意或异常超大文件导致 OOM。
 pub const MAX_ASSET_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
-/// 在渲染线程之外从磁盘读取文件。
-///
-/// 该函数有意设计为阻塞调用——它只应在工作线程中调用，绝不可在帧循环中调用。
-///
-/// # Errors
-/// 当路径为空、文件超过 [`MAX_ASSET_FILE_BYTES`] 上限或无法读取时返回错误。
 pub fn read_file(path: impl AsRef<std::path::Path>) -> Result<Vec<u8>, AssetError> {
     use std::io::Read as _;
 
@@ -66,7 +39,6 @@ pub fn read_file(path: impl AsRef<std::path::Path>) -> Result<Vec<u8>, AssetErro
     if path.as_os_str().is_empty() {
         return Err(AssetError::Decode("asset file path is empty".to_owned()));
     }
-    /// 初始预分配缓冲上限（16 MiB），避免超大稀疏或伪造元数据触发一次性巨额分配。
     const MAX_INITIAL_READ_CAPACITY: usize = 16 * 1024 * 1024;
     let file = std::fs::File::open(path).map_err(|error| AssetError::Decode(error.to_string()))?;
     let meta = file

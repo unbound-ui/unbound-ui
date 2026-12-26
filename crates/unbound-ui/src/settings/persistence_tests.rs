@@ -1,6 +1,3 @@
-//! Layer 2 格式无关原子持久化（`FileSettingsPersistence`）与统一运行时协调器
-//! （`SettingsController`）临时目录及内存伪后端单元测试。
-
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -90,7 +87,6 @@ fn file_persistence_json_atomic_roundtrip_and_no_temp_leftover() {
     assert_eq!(write_report.revision, store.revision());
     assert!(write_report.bytes_written > 0);
 
-    // 确认同目录不存在残留临时文件。
     let parent = path.parent().expect("nested parent");
     let has_leftover_tmp = fs::read_dir(parent)
         .expect("read parent")
@@ -132,7 +128,6 @@ fn file_persistence_toml_roundtrip_with_extensions_and_null_stripping() {
         .set_value("language.locale", json!("ja-JP"))
         .expect("set locale");
 
-    // 显式写入包含 None（JSON null）的扩展配置，验证 TOML 编解码自动剥离 null 且无表序错误。
     let ns: Namespace<SamplePluginConfig> = Namespace::new("toml_plugin");
     let _ = ns
         .set(
@@ -248,7 +243,6 @@ fn file_persistence_quarantines_corrupt_json_and_recovers_default() {
     assert!(!path.exists());
     assert_eq!(result.store.schema_version(), CURRENT_SCHEMA_VERSION);
 
-    // 验证类型不匹配导致的反序列化失败同样隔离为 .corrupt 并回退默认。
     let bad_type = r#"{"schema_version": 1, "display": {"ui_scale": "not-a-float"}}"#;
     fs::write(&path, bad_type).expect("write bad type json");
     let result2 = persistence
@@ -327,7 +321,6 @@ fn file_persistence_backs_up_unknown_fields_once_and_preserves_losslessly() {
     );
     assert!(first.backup_paths.contains(&unknown_bak));
 
-    // 修改已知字段并保存后，未知字段应无损保留；再次加载不应重复生成未知字段备份。
     let mut store = first.store;
     let _ = store
         .set_value("display.ui_scale", json!(1.5))
@@ -391,7 +384,6 @@ fn file_persistence_rejects_future_schema_version_and_protects_disk() {
         }
     ));
 
-    // 即使新建未曾 load 的实例直接 save，也必须检测磁盘高版本并拒绝覆盖。
     let fresh = FileSettingsPersistence::new(&path);
     let direct_save_err = fresh
         .save_store(&SettingsStore::new())
@@ -421,7 +413,6 @@ fn controller_dual_tier_debounce_coalesces_continuous_and_flushes_discrete_faste
         config,
     );
 
-    // 模拟滑块连续拖动：高频发送 8 次 Continuous 变更，应在长防抖窗口内合并为单次写盘。
     for step in 1..=8 {
         let scale = 1.0 + f64::from(step) * 0.05;
         let _ = controller
@@ -430,11 +421,9 @@ fn controller_dual_tier_debounce_coalesces_continuous_and_flushes_discrete_faste
         thread::sleep(Duration::from_millis(10));
     }
 
-    // 刚结束拖动时应尚未写盘（处于 160ms 长防抖窗口内）。
     assert_eq!(backend.write_count(), 0);
     assert!(controller.has_pending_write());
 
-    // 等待长防抖窗口到期，确认仅合并为 1 次写盘且落盘值为最终拖动值。
     assert!(wait_until(Duration::from_secs(2), || {
         backend.write_count() == 1
     }));
@@ -442,7 +431,6 @@ fn controller_dual_tier_debounce_coalesces_continuous_and_flushes_discrete_faste
     let latest = backend.latest_snapshot().expect("latest snapshot");
     assert_eq!(latest.revision, controller.store().revision());
 
-    // 再触发一次 Discrete 离散变更，应在短防抖窗口（25ms）后快速落盘。
     let discrete_start = Instant::now();
     let _ = controller
         .set_value("language.locale", json!("en-US"), WriteUrgency::Discrete)
@@ -501,10 +489,8 @@ fn controller_coordinates_subscriptions_wake_handle_and_future_version_rejection
         [PersistenceEvent::Saved { revision: 1, .. }]
     ));
 
-    // 取消订阅后不应再触发回调。
     assert!(controller.unsubscribe(sub_id));
 
-    // 模拟高版本拒写保护，验证控制器透传 WriteRejectedFutureVersion 并再次唤醒主循环。
     let wakes_before = wake_count.load(Ordering::SeqCst);
     backend.set_future_version_guard(Some((9, 1)));
     let _ = controller
@@ -574,7 +560,6 @@ fn controller_load_from_file_migrates_and_flushes_on_drop() {
         );
         assert!(bak_path.exists());
         assert_eq!(controller.store().schema_version(), 2);
-        // 即使防抖窗口长达 500ms，Drop 时也必须自动冲刷落盘。
     }
 
     let persisted_raw = fs::read_to_string(&path).expect("read flushed file");

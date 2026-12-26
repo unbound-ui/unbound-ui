@@ -1,24 +1,15 @@
-//! 无头滚动几何与冻结头位移断言共享测试原语。
-//!
-//! 供 `unbound-settings` 及其他需要验证“冻结头不随滚动移动、滚动区目标节点精确上移
-//! `scroll_offset`”的 UI 测试复用，避免各 crate 重复实现屏幕坐标换算与滚轮驱动样板。
-
 use unbound_abi::NodeFlags;
 use unbound_math::{Rect, Vec2};
 use unbound_world::{NodeId, UiWorld};
 
 use crate::{AppRuntime, Application};
 
-/// 单次滚动几何验证结果：包含滚动前冻结头屏幕矩形与实测纵向滚动偏移量。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScrollShiftVerification {
-    /// 滚动前冻结头在屏幕坐标系下的矩形区域。
     pub header_screen_rect: Rect,
-    /// 驱动滚轮后运行时测得的纵向滚动偏移量（逻辑像素）。
     pub scroll_offset_y: f32,
 }
 
-/// 判断 `node_id` 是否位于 `ancestor_id` 子树内（含自身）。
 #[must_use]
 pub fn is_descendant_of(world: &UiWorld, mut node_id: NodeId, ancestor_id: NodeId) -> bool {
     while let Some(node) = world.get(node_id) {
@@ -33,7 +24,6 @@ pub fn is_descendant_of(world: &UiWorld, mut node_id: NodeId, ancestor_id: NodeI
     false
 }
 
-/// 计算 `node_id` 扣除滚动容器 `scroll_id` 偏移后的屏幕可视矩形。
 #[must_use]
 pub fn node_screen_rect<A: Application>(
     rt: &AppRuntime<A>,
@@ -64,7 +54,6 @@ pub fn node_screen_rect<A: Application>(
         .translate(-accum_scroll)
 }
 
-/// 在 `scroll_key` 对应滚动容器中心连续发送 4 次向下滚轮事件并返回最终纵向滚动偏移。
 pub fn drive_wheel_scroll<A: Application>(
     rt: &mut AppRuntime<A>,
     scroll_key: u64,
@@ -91,10 +80,6 @@ pub fn drive_wheel_scroll<A: Application>(
     runtime_offset_y
 }
 
-/// 统一冻结头与滚动区目标节点的屏幕坐标位移硬断言：
-/// 1. 冻结头 `header_wrap_key` 严格位于滚动容器上方外部（`header_wrap.bottom <= scroll_rect.top`）；
-/// 2. 全部目标节点 `targets` 均位于 `scroll_key` 子树内且具有非零高度；
-/// 3. 滚轮滚动后，冻结头屏幕 Y 坐标与高度零变化，而每个目标节点的屏幕可视 Y 精确上移 `scroll_offset`（误差 < 0.5px）。
 pub fn assert_scroll_shifts_nodes_visually<A: Application>(
     rt: &mut AppRuntime<A>,
     header_wrap_key: u64,

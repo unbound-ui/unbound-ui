@@ -1,8 +1,3 @@
-//! 模态框捕获键盘焦点并吞掉指向背景的点击测试。
-//!
-//! 两部分一起测试，因为它们是同一个契约：对话框打开时，其后的界面必须处于非活动状态。
-//! 焦点测试驱动真实的 [`FocusManager`] 与 [`FocusTree`]；指针测试在 [`TestApp`] 中安装真实遮罩命中区域并穿透点击。
-
 use unbound_a11y::Semantics;
 use unbound_headless::driver::TestApp;
 use unbound_input::{
@@ -118,7 +113,6 @@ fn clicking_the_scrim_never_reaches_the_background_button() {
     let scrim = modal.scrim.clone();
     app.install(vec![button, scrim, card], Semantics::new(1));
 
-    // 位于背景按钮上方但在对话框卡片之外的点。
     let report = app.click(Vec2::new(100.0, 40.0));
     assert_ne!(
         report.clicked(),

@@ -1,8 +1,3 @@
-//! `ctl render <subcmd>` 渲染管线调试子命令集（#1502 / 三端对等协议）。
-//!
-//! 覆盖 8 个一等公民渲染调试入口：
-//! `capture` / `list` / `events` / `inspect` / `pixel` / `readback` / `diff` / `diag`。
-
 use serde_json::{Value, json};
 
 use crate::control_plane::{
@@ -13,7 +8,6 @@ use crate::control_plane::{
 
 use super::{CtlCallError, CtlConnectionOptions, ResolvedEndpoint, http_call};
 
-/// 解析并执行 `ctl render <subcmd> [flags...]`。
 pub(super) fn execute_render_subcommand(
     endpoint: &ResolvedEndpoint,
     opts: &CtlConnectionOptions,
@@ -284,7 +278,6 @@ fn run_diag(
     Ok(())
 }
 
-/// 解析 `ctl render capture` 参数为 JSON 请求体。
 pub fn parse_render_capture_args(flags: &[String]) -> Result<Value, String> {
     let mut body = json!({});
     let mut idx = 0;
@@ -313,7 +306,6 @@ pub fn parse_render_capture_args(flags: &[String]) -> Result<Value, String> {
     Ok(body)
 }
 
-/// 解析 `ctl render events` 参数为 JSON 请求体。
 pub fn parse_render_events_args(flags: &[String]) -> Result<Value, String> {
     let mut capture_id: Option<u64> = None;
     let mut body = json!({});
@@ -365,7 +357,6 @@ pub fn parse_render_events_args(flags: &[String]) -> Result<Value, String> {
     Ok(body)
 }
 
-/// 解析 `ctl render inspect` 参数为 JSON 请求体。
 pub fn parse_render_inspect_args(flags: &[String]) -> Result<Value, String> {
     let mut capture_id: Option<u64> = None;
     let mut event_id: Option<u32> = None;
@@ -419,7 +410,6 @@ pub fn parse_render_inspect_args(flags: &[String]) -> Result<Value, String> {
     Ok(body)
 }
 
-/// 解析 `ctl render pixel` 参数为 JSON 请求体。
 pub fn parse_render_pixel_args(flags: &[String]) -> Result<Value, String> {
     let mut capture_id: Option<u64> = None;
     let mut x: Option<u32> = None;
@@ -470,7 +460,6 @@ pub fn parse_render_pixel_args(flags: &[String]) -> Result<Value, String> {
     Ok(body)
 }
 
-/// 解析 `ctl render readback` 参数为 JSON 请求体（禁止客户端自定义落盘路径）。
 pub fn parse_render_readback_args(flags: &[String]) -> Result<Value, String> {
     let mut capture_id: Option<u64> = None;
     let mut body = json!({});
@@ -519,7 +508,6 @@ pub fn parse_render_readback_args(flags: &[String]) -> Result<Value, String> {
     Ok(body)
 }
 
-/// 解析 `ctl render diff` 参数为 JSON 请求体。
 pub fn parse_render_diff_args(flags: &[String]) -> Result<Value, String> {
     let mut a: Option<u64> = None;
     let mut b: Option<u64> = None;
@@ -551,7 +539,6 @@ pub fn parse_render_diff_args(flags: &[String]) -> Result<Value, String> {
     }))
 }
 
-/// 解析 `ctl render diag` 参数为 JSON 请求体。
 pub fn parse_render_diag_args(flags: &[String]) -> Result<Value, String> {
     let mut mode: Option<String> = None;
     let mut body = json!({});

@@ -1,7 +1,3 @@
-//! Fluent 模拟表盘时钟（`AnalogClock`）。
-//!
-//! 对齐 DevWinUI `AnalogClock`：绘制表盘外环、12/3/6/9 四向主刻度、
-//! 时/分/秒三指针与数字角标（默认 `"10:10"`），并在 24 态下维持恒定图元数。
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -16,36 +12,23 @@ use crate::primitive::{arc_stroke, curve_stroke, glyphs as emit_glyphs, outlined
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 中心轴帽与角标圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const INNER_RADIUS: f32 = 4.0;
-/// 容器内边距（逻辑像素）。
 const PANEL_PADDING: f32 = 8.0;
-/// 数字角标字号（逻辑像素）。
 const BADGE_FONT_SIZE: f32 = 10.0;
 
-/// 模拟表盘时钟描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnalogClockDesc {
-    /// 时钟外框矩形。
     pub rect: Rect,
-    /// 小时（`0..=23`）。
     pub hour: u8,
-    /// 分钟（`0..=59`）。
     pub minute: u8,
-    /// 秒数（`0..=59`）。
     pub second: u8,
-    /// 底部数字时间角标（如 `"10:10"`）。
     pub digital_label: String,
-    /// 无障碍名称。
     pub label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl AnalogClockDesc {
-    /// 创建模拟表盘时钟描述符（默认数字角标遵循全局生效 [`DateTimeFormatter`]）。
     #[must_use]
     pub fn new(rect: Rect, hour: u8, minute: u8, second: u8) -> Self {
         let h = hour % 24;
@@ -70,7 +53,6 @@ impl AnalogClockDesc {
         }
     }
 
-    /// 按指定的 [`DateTimeFormatter`] 与 [`SecondsOverride`] 格式化底部数字时间角标。
     #[must_use]
     pub fn with_formatted_digital_label(
         mut self,
@@ -88,21 +70,18 @@ impl AnalogClockDesc {
         self
     }
 
-    /// 设置自定义数字角标文本。
     #[must_use]
     pub fn with_digital_label(mut self, digital_label: impl Into<String>) -> Self {
         self.digital_label = digital_label.into();
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 计算表盘中心与半径 `(center, radius)`。
     #[must_use]
     pub fn dial_geometry(&self) -> (Vec2, f32) {
         let inner_w = (self.rect.width() - PANEL_PADDING * 2.0).max(0.0);
@@ -113,19 +92,16 @@ impl AnalogClockDesc {
         (Vec2::new(cx, cy), r)
     }
 
-    /// 与 DevWinUI `AnalogClock` 对齐的默认样例描述符（`"10:10"`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, 10, 10, 30).with_digital_label("10:10")
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 根据表盘中心、半径与顺时针角度（12 点为 0）计算指针端点。
 fn hand_endpoint(center: Vec2, length: f32, fraction: f32) -> [f32; 2] {
     let angle = fraction * TAU - FRAC_PI_2;
     [
@@ -134,13 +110,11 @@ fn hand_endpoint(center: Vec2, length: f32, fraction: f32) -> [f32; 2] {
     ]
 }
 
-/// 发射模拟表盘时钟图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_analog_clock(node: u64, desc: &AnalogClockDesc, state: ControlState) -> WidgetOutput {
     emit_analog_clock_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射模拟表盘时钟图元，并通过外部字形塑形回调绘制数字时间角标。
 #[must_use]
 pub fn emit_analog_clock_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -211,7 +185,6 @@ pub fn emit_analog_clock_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>
     let hand_z = base_z.saturating_add(2);
     let cap_z = base_z.saturating_add(3);
 
-    // 表盘外圆环。
     arc_stroke(
         [center.x, center.y],
         radius,
@@ -225,7 +198,6 @@ pub fn emit_analog_clock_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>
         &mut payloads,
     );
 
-    // 12 / 3 / 6 / 9 四个主方向刻度。
     let tick_inner = (radius - 5.0).max(4.0);
     let tick_outer = (radius - 1.5).max(tick_inner);
     for quarter in 0..4 {
@@ -243,7 +215,6 @@ pub fn emit_analog_clock_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>
         );
     }
 
-    // 时针、分针与秒针。
     let hour_frac = (f32::from(desc.hour % 12) + f32::from(desc.minute) / 60.0) / 12.0;
     let min_frac = f32::from(desc.minute % 60) / 60.0;
     let sec_frac = f32::from(desc.second % 60) / 60.0;
@@ -280,7 +251,6 @@ pub fn emit_analog_clock_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>
         &mut payloads,
     );
 
-    // 中心指针轴帽。
     primitives.push(surface(
         Rect::new(center.x - 2.5, center.y - 2.5, 5.0, 5.0),
         INNER_RADIUS,
@@ -288,7 +258,6 @@ pub fn emit_analog_clock_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>
         cap_z,
     ));
 
-    // 底部数字时间角标。
     let badge_w = (desc.rect.width() - PANEL_PADDING * 2.0).clamp(0.0, 48.0);
     let badge_h = 16.0_f32;
     let badge_rect = Rect::new(

@@ -1,10 +1,3 @@
-//! 展厅必须真正绘制出内容，且按钮必须真正可交互。
-//! CPU 部分通过 `unbound_headless` 中的无头驱动和 `showcase::testing` 中的按钮装置
-//! 在所有环境（包括无 GPU 的 CI）运行；像素部分在没有 Vulkan 设备时自动跳过。
-//!
-//!
-//!
-
 use accesskit::Role;
 use showcase::button::{ButtonVisualState, PointerPhase};
 use showcase::gallery::{Labels, build, button_rect, palette};
@@ -21,8 +14,6 @@ use unbound_platform::{
 const WIDTH: f32 = 1280.0;
 const HEIGHT: f32 = 720.0;
 
-/// 并发创建多个 Vulkan 设备会与第三方隐式层（RTSS、截屏兼容层等）冲突，
-/// 触发 `STATUS_ACCESS_VIOLATION`；像素用例通过同一把锁串行执行。
 static GPU_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn gpu_test_guard() -> std::sync::MutexGuard<'static, ()> {
@@ -64,8 +55,6 @@ fn a_drag_off_the_button_cancels_the_click() {
     harness.press();
     assert_eq!(harness.visual().phase, PointerPhase::Pressed);
 
-    // 路由器捕获了指针，因此指针离开时按钮仍保持按下状态——
-    // 这正是旧的 `bool` 方案会丢失的状态。
     let centre = harness.screen_center();
     harness.app.move_to(centre + Vec2::new(0.0, 200.0));
     harness.sync();
@@ -174,13 +163,6 @@ fn the_semantics_tree_exposes_a_button() {
     assert_eq!(update.focus, accesskit::NodeId(harness.node_key()));
 }
 
-/// 在无窗口的情况下驱动完全相同的窗口管线：平台事件必须被转发、以画布坐标到达路由器、
-/// 合成一次点击，并使下一帧场景携带递增后的标签。
-///
-///
-/// 这是针对“平台层在仅更新延迟时钟后就消费掉所有输入事件，导致整个 showcase 失去响应”
-/// 这一缺陷的回归测试。
-///
 #[test]
 fn a_platform_click_activates_the_button() {
     use std::time::Instant;
@@ -194,7 +176,6 @@ fn a_platform_click_activates_the_button() {
     let now = Instant::now();
     let centre = harness.screen_center();
 
-    // ---- 悬停 ----------------------------------------------------------------
     let forwarded = apply(
         &mut state,
         &PlatformEvent::CursorMoved {
@@ -210,7 +191,6 @@ fn a_platform_click_activates_the_button() {
     harness.sync();
     assert_eq!(harness.visual().phase, PointerPhase::Hovered);
 
-    // ---- 按下 ----------------------------------------------------------------
     let forwarded = apply(
         &mut state,
         &PlatformEvent::MouseInput {
@@ -226,7 +206,6 @@ fn a_platform_click_activates_the_button() {
     harness.press();
     assert_eq!(harness.visual().phase, PointerPhase::Pressed);
 
-    // ---- 释放 ----------------------------------------------------------------
     let forwarded = apply(
         &mut state,
         &PlatformEvent::MouseInput {
@@ -256,7 +235,6 @@ fn a_platform_click_activates_the_button() {
         "the pointer still rests on the button after the click"
     );
 
-    // ---- 下一帧场景以新计数作为标签 -----------------------------------------
     assert_eq!(harness.label(), "Clicked: 1");
     assert_eq!(harness.value(), "1");
     assert!(!harness.glyphs.is_empty(), "the new label must be laid out");
@@ -390,7 +368,6 @@ fn the_keyboard_mapping_matches_the_window_and_can_activate_the_button() {
 fn hover_and_press_change_the_rendered_pixels() {
     let _gpu_guard = gpu_test_guard();
     let Some(gpu) = unbound_gpu::device::test_device() else {
-        // 无 Vulkan 设备：测试无法运行，但不得失败。
         return;
     };
     let mut renderer =
@@ -416,17 +393,10 @@ fn hover_and_press_change_the_rendered_pixels() {
     renderer.destroy();
 }
 
-/// 用相同颜色过度绘制表面不得改变任何一个像素。
-///
-/// 旧的合成曾将填充色二次乘以自身覆盖率，并把阴影色混入部分覆盖像素，
-/// 导致绘制在同色表面上的圆角矩形沿抗锯齿边缘留下一圈暗边。
-///
-///
 #[test]
 fn overdrawing_the_same_colour_leaves_no_seam() {
     let _gpu_guard = gpu_test_guard();
     let Some(gpu) = unbound_gpu::device::test_device() else {
-        // 无 Vulkan 设备：测试无法运行，但不得失败。
         return;
     };
     let mut renderer = unbound_gpu::Renderer::new(gpu, 256, 256).expect("renderer");
@@ -459,11 +429,6 @@ fn render_button(
     paint_button(renderer, atlases, harness, phase, None)
 }
 
-/// 渲染单个按钮状态，全量上传整个场景。
-///
-/// `patch` 选择上传路径：`None` 在全新代次下全量上传，
-/// `Some((generation, ranges))` 保持代次并仅修补指定切片——即悬停所走的路径。
-///
 fn paint_button(
     renderer: &mut unbound_gpu::Renderer,
     atlases: &std::sync::Arc<unbound_gpu::atlas::AtlasSet>,
@@ -484,16 +449,11 @@ fn paint_button(
         .write_theme_lut(&showcase::theme::lut(unbound_theme::ThemeKind::Light))
         .expect("theme");
     match &patch {
-        // 修补路径保持缓冲池当前所处的代次，并列出发生变化的切片；
-        // 渲染器仅重写这些切片。
         Some((generation, ranges)) => {
             renderer
                 .render(&harness.scene.upload(*generation, ranges))
                 .expect("render");
         }
-        // 每个状态从驱动获取各自独立的代次，否则图元缓冲区会被视为未变化，
-        // 从而再次绘制上一状态。
-        //
         None => {
             renderer
                 .render(&harness.scene.upload(harness.app.generation(), &[]))
@@ -503,7 +463,6 @@ fn paint_button(
     renderer.read_pixels().expect("readback")
 }
 
-/// 将上次重建光栅化的所有字形发送到 GPU 图集。
 fn upload_atlases(
     renderer: &mut unbound_gpu::Renderer,
     atlases: &std::sync::Arc<unbound_gpu::atlas::AtlasSet>,
@@ -531,17 +490,10 @@ fn upload_atlases(
     }
 }
 
-/// 修补上传绘制的像素与全量上传完全一致。
-///
-/// 修补路径只写入图元池的切片并保持其余部分不变，因此错误的偏移、长度或遗漏刷写
-/// 都会在此处表现为过期像素。两种方式下的场景相同，因此两次回读必须逐字节一致。
-///
-///
 #[test]
 fn a_patched_upload_paints_the_same_pixels_as_a_full_one() {
     let _gpu_guard = gpu_test_guard();
     let Some(gpu) = unbound_gpu::device::test_device() else {
-        // 无 Vulkan 设备：测试无法运行，但不得失败。
         return;
     };
     let mut renderer =
@@ -563,7 +515,6 @@ fn a_patched_upload_paints_the_same_pixels_as_a_full_one() {
         selected: false,
     };
 
-    // 1. 空闲按钮在代次 7 下全量上传。
     let idle = paint_button(
         &mut renderer,
         &atlases,
@@ -577,8 +528,6 @@ fn a_patched_upload_paints_the_same_pixels_as_a_full_one() {
     let idle_clips = harness.scene.clips.clone();
     let idle_payloads = harness.scene.payloads.clone();
 
-    // 2. 悬停按钮是同一场景仅少数颜色变化，因此走修补路径。
-    //
     harness.rebuild_with(visual(PointerPhase::Hovered), 0);
     upload_atlases(&mut renderer, &atlases, &mut harness);
     let hovered = &harness.scene;
@@ -593,8 +542,6 @@ fn a_patched_upload_paints_the_same_pixels_as_a_full_one() {
         panic!("a hover must be a patch, got {diff:?}");
     };
 
-    // 3. 修补缓冲池，然后全量上传同一场景。两者都必须绘制出悬停状态的按钮。
-    //
     renderer
         .render(&hovered.upload(generation, &ranges))
         .expect("patched render");
@@ -604,9 +551,6 @@ fn a_patched_upload_paints_the_same_pixels_as_a_full_one() {
         .expect("full render");
     let full = renderer.read_pixels().expect("readback");
 
-    // 修补路径与全量路径必须画出完全相同的按钮。按钮外的抗锯齿边缘允许
-    // GPU 混合产生 ±1 LSB 的舍入差异，因此以按钮区域采样为准，并额外要求
-    // 全图不得出现超出该噪声的差异，避免把真实陈旧像素误判为舍入。
     let stale = differing_pixels(&patched, &full);
     assert_eq!(
         stale, 0,
@@ -651,13 +595,10 @@ fn differing_pixels(left: &[u8], right: &[u8]) -> usize {
 fn the_gallery_draws_something() {
     let _gpu_guard = gpu_test_guard();
     let Some(gpu) = unbound_gpu::device::test_device() else {
-        // 无 Vulkan 设备：测试无法运行，但不得失败。
         return;
     };
     let mut renderer = unbound_gpu::Renderer::new(gpu, 640, 400).expect("renderer");
 
-    // 使用真实图集，避免标签从虚拟的 1x1 纹理中采样。
-    //
     let atlases = std::sync::Arc::new(
         unbound_gpu::atlas::AtlasSet::new(&renderer.gpu, 4).expect("atlas set"),
     );
@@ -671,7 +612,6 @@ fn the_gallery_draws_something() {
         scene.primitives.len()
     );
 
-    // 上传标签生成的字形。
     for update in labels.cache.take_updates() {
         let kind = match update.target {
             unbound_text::AtlasTarget::Coverage => unbound_gpu::atlas::AtlasKind::R8,
@@ -699,8 +639,6 @@ fn the_gallery_draws_something() {
     renderer.render(&scene.upload(1, &[])).expect("render");
     let pixels = renderer.read_pixels().expect("readback");
 
-    // 画面不能全都是统一背景：色板、卡片与曲线必须存在。
-    //
     let mut distinct = 0usize;
     let mut previous = &pixels[0..4];
     for pixel in pixels.chunks_exact(4) {

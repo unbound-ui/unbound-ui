@@ -1,19 +1,14 @@
-//! 无头测试：亚像素相位档位运行期切换（8 / 4 / 1）、图集键联动与整表清空。
-
 use rustc_hash::FxHashSet;
 use unbound_math::Vec2;
 use unbound_text::{GlyphCache, GlyphKey, InvalidationTier, PhaseMode, TextEngine, TextStyle};
 
-/// 验收条件 1：测试 PhaseMode 的量化函数、掩码与相位步长。
 #[test]
 fn test_phase_mode_quantization_and_masks() {
-    // 1. 8 相位档位（掩码 0b111）
     let mode_8 = PhaseMode::Eight;
     assert_eq!(mode_8.phases(), 8);
     assert_eq!(mode_8.mask(), 0b111);
     assert!(!mode_8.snap_phases());
 
-    // 测试 0.125 步长采样
     for i in 0..8 {
         let x = 10.0 + (i as f32 * 0.125);
         let (base_x, phase) = mode_8.quantize_x(x);
@@ -22,13 +17,11 @@ fn test_phase_mode_quantization_and_masks() {
         assert!((mode_8.phase_offset(phase) - i as f32 * 0.125).abs() < 1e-5);
     }
 
-    // 2. 4 相位档位（掩码 0b11）
     let mode_4 = PhaseMode::Four;
     assert_eq!(mode_4.phases(), 4);
     assert_eq!(mode_4.mask(), 0b11);
     assert!(!mode_4.snap_phases());
 
-    // 测试 0.25 步长采样
     for i in 0..4 {
         let x = 10.0 + (i as f32 * 0.25);
         let (base_x, phase) = mode_4.quantize_x(x);
@@ -37,7 +30,6 @@ fn test_phase_mode_quantization_and_masks() {
         assert!((mode_4.phase_offset(phase) - i as f32 * 0.25).abs() < 1e-5);
     }
 
-    // 3. 1 相位档位（固定相位 0，掩码 0）
     let mode_1 = PhaseMode::One;
     assert_eq!(mode_1.phases(), 1);
     assert_eq!(mode_1.mask(), 0);
@@ -52,7 +44,6 @@ fn test_phase_mode_quantization_and_masks() {
     }
 }
 
-/// 验收条件 1：断言档位 4 时同一字形最多产生 4 个不同图集键；档位 1 时只有 1 个；档位 8 最多 8 个。
 #[test]
 fn test_glyph_keys_count_by_phase_mode() {
     let mut engine = TextEngine::new();
@@ -61,13 +52,11 @@ fn test_glyph_keys_count_by_phase_mode() {
     let glyph = &shaped.glyphs[0];
     let face = shaped.faces[glyph.face_index as usize];
 
-    // 在 [0.0, 1.0) 范围内均匀采样 64 个细密画笔位置
     let sample_count = 64;
     let pen_xs: Vec<f32> = (0..sample_count)
         .map(|i| 100.0 + (i as f32 / sample_count as f32))
         .collect();
 
-    // 1. 验证 8 档：产生至多 8 个不同图集键（覆盖 8 个相位）
     {
         let mut cache = GlyphCache::new();
         let mut settings = cache.settings().clone();
@@ -106,7 +95,6 @@ fn test_glyph_keys_count_by_phase_mode() {
         assert_eq!(cache.resident_glyphs(), 8);
     }
 
-    // 2. 验证 4 档：同一字形最多产生 4 个不同图集键
     {
         let mut cache = GlyphCache::new();
         let mut settings = cache.settings().clone();
@@ -148,7 +136,6 @@ fn test_glyph_keys_count_by_phase_mode() {
         assert_eq!(cache.resident_glyphs(), 4);
     }
 
-    // 3. 验证 1 档：同一字形只有 1 个图集键（phase 固定为 0）
     {
         let mut cache = GlyphCache::new();
         let mut settings = cache.settings().clone();
@@ -188,7 +175,6 @@ fn test_glyph_keys_count_by_phase_mode() {
     }
 }
 
-/// 验收条件 1：切换档位属于位图级失效，触发整表清空，无旧字形残留，整表重建。
 #[test]
 fn test_phase_mode_switch_clears_cache_and_rebuilds_cleanly() {
     let mut engine = TextEngine::new();
@@ -198,15 +184,13 @@ fn test_phase_mode_switch_clears_cache_and_rebuilds_cleanly() {
     let mut cache = GlyphCache::new();
     assert_eq!(cache.phase_mode(), PhaseMode::Eight);
 
-    // 1. 在 8 档下解析
     let quads_8 = cache.quads_for(&mut engine, &shaped, Vec2::new(10.2, 20.3), 400, false);
     assert!(!quads_8.is_empty());
     assert!(cache.resident_glyphs() > 0);
     assert!(!cache.pending_updates().is_empty());
-    let _ = cache.take_updates(); // 模拟上传排空
+    let _ = cache.take_updates();
     assert_eq!(cache.report().phases, 8);
 
-    // 2. 切换到 4 档：触发 Bitmap 失效，整表清空
     let mut settings_4 = cache.settings().clone();
     settings_4.phase_mode = PhaseMode::Four;
     let tier = cache.apply_settings(&settings_4, Some(&mut engine));
@@ -216,7 +200,6 @@ fn test_phase_mode_switch_clears_cache_and_rebuilds_cleanly() {
         "switching phase mode must trigger Bitmap invalidation"
     );
 
-    // 断言缓存条目归零、无残留
     assert_eq!(
         cache.resident_glyphs(),
         0,
@@ -234,7 +217,6 @@ fn test_phase_mode_switch_clears_cache_and_rebuilds_cleanly() {
     assert_eq!(cache.phase_mode(), PhaseMode::Four);
     assert_eq!(cache.report().phases, 4);
 
-    // 3. 重新解析，验证整表重建与待上传队列非空
     let quads_4 = cache.quads_for(&mut engine, &shaped, Vec2::new(10.2, 20.3), 400, false);
     assert!(!quads_4.is_empty());
     assert!(
@@ -246,7 +228,6 @@ fn test_phase_mode_switch_clears_cache_and_rebuilds_cleanly() {
         "pending updates must be non-empty for rebuilt glyphs"
     );
 
-    // 验证所有 4 档四边形的相位在 0..4 范围内
     for q in &quads_4 {
         assert!(
             q.phase < 4,
@@ -255,7 +236,6 @@ fn test_phase_mode_switch_clears_cache_and_rebuilds_cleanly() {
         );
     }
 
-    // 4. 再次切换到 1 档
     let mut settings_1 = cache.settings().clone();
     settings_1.phase_mode = PhaseMode::One;
     let tier = cache.apply_settings(&settings_1, Some(&mut engine));
@@ -263,7 +243,6 @@ fn test_phase_mode_switch_clears_cache_and_rebuilds_cleanly() {
     assert_eq!(cache.resident_glyphs(), 0);
     assert_eq!(cache.report().phases, 1);
 
-    // 重新解析，验证所有四边形相位严格为 0
     let quads_1 = cache.quads_for(&mut engine, &shaped, Vec2::new(10.2, 20.3), 400, false);
     for q in &quads_1 {
         assert_eq!(

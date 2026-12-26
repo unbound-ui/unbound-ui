@@ -1,8 +1,3 @@
-//! RichEditBox：对齐 WinUI 3 官方标准的原生富文本编辑框。
-//!
-//! 依据 ADR 0016 与 Spec #79，RichEditBox 还原为 WinUI 3 官方纯净形态（不内置非标格式工具栏）：
-//! 纯净编辑表面、1px 边框与标准内边距（TextControlThemePadding），支持悬停、聚焦与禁用状态切换。
-//! 图元数量严格保持常数，悬停/聚焦/禁用只切换令牌槽位，绝不增删图元。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -15,38 +10,25 @@ use crate::button::BUTTON_LAYER;
 use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 控件圆角。对齐 WinUI `ControlCornerRadius = 4`。
 pub const RICH_EDIT_RADIUS: f32 = 4.0;
 
-/// 水平内边距。对齐 WinUI 3 实测 `TextControlThemePadding` 左侧 11px。
 pub const RICH_EDIT_PADDING_X: f32 = 11.0;
 
-/// 垂直内边距。对齐 WinUI `TextControlThemePadding` 顶部 6px。
 pub const RICH_EDIT_PADDING_Y: f32 = 6.0;
 
-/// 富文本编辑框描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct RichEditBoxDesc {
-    /// 控件矩形。
     pub rect: Rect,
-    /// 无障碍标签。
     pub label: String,
-    /// 加粗标记是否激活（保留供富文本格式状态绑定）。
     pub bold: bool,
-    /// 斜体标记是否激活。
     pub italic: bool,
-    /// 下划线标记是否激活。
     pub underline: bool,
-    /// 圆角半径。
     pub radius: f32,
-    /// 禁用交互。
     pub disabled: bool,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl RichEditBoxDesc {
-    /// 创建格式标记全部关闭的纯净富文本编辑框。
     #[must_use]
     pub fn new(rect: Rect, label: impl Into<String>) -> Self {
         Self {
@@ -61,7 +43,6 @@ impl RichEditBoxDesc {
         }
     }
 
-    /// 设置格式标记的激活状态。
     #[must_use]
     pub fn with_marks(mut self, bold: bool, italic: bool, underline: bool) -> Self {
         self.bold = bold;
@@ -70,28 +51,24 @@ impl RichEditBoxDesc {
         self
     }
 
-    /// 设置为禁用状态。
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 设置圆角半径。
     #[must_use]
     pub fn with_radius(mut self, radius: f32) -> Self {
         self.radius = radius;
         self
     }
 
-    /// 设置绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: u16) -> Self {
         self.z = z;
         self
     }
 
-    /// 文本编辑区矩形（内边距：左 10px、上 6px、右 10px、下 6px）。
     #[must_use]
     pub fn editor_rect(&self) -> Rect {
         let pad_x = RICH_EDIT_PADDING_X;
@@ -104,7 +81,6 @@ impl RichEditBoxDesc {
         )
     }
 
-    /// 固有尺寸：WinUI 3 标准宽度 240px、高度 96px（或当前矩形尺寸）。
     #[must_use]
     pub fn intrinsic_size(&self) -> Vec2 {
         let w = if self.rect.width() > 0.0 {
@@ -121,9 +97,6 @@ impl RichEditBoxDesc {
     }
 }
 
-/// 输出纯净富文本编辑框的图元、命中区域与语义节点。
-///
-/// 图元顺序固定：外框（背景+描边）、文本字形、焦点环。
 #[must_use]
 pub fn emit_rich_edit_box(
     node: u64,
@@ -154,7 +127,6 @@ pub fn emit_rich_edit_box(
     let mut primitives = Vec::with_capacity(2 + text_glyphs.len());
     let mut payloads = Vec::with_capacity(text_glyphs.len());
 
-    // 1. 外框与背景 + 底边强描边（WinUI TextControlBorderBrush）
     primitives.push(outlined(rect, desc.radius, bg, border, 1.0, 0.0, z));
     let bottom_stroke = if !disabled && !control.focused {
         Token::CONTROL_STROKE_STRONG
@@ -174,7 +146,6 @@ pub fn emit_rich_edit_box(
         z + 1,
     ));
 
-    // 2. 文本字形
     emit_glyphs(
         text_glyphs,
         if disabled {
@@ -186,8 +157,6 @@ pub fn emit_rich_edit_box(
         &mut primitives,
         &mut payloads,
     );
-
-    // 3. 焦点环
 
     WidgetOutput {
         primitives,

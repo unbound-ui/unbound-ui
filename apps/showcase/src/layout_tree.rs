@@ -1,16 +1,3 @@
-//! 外壳的布局树。
-//!
-//! 外壳过去是手动摆放每个矩形。[`ShellLayout`] 携带了十四个手算矩形，
-//! 页面通过累加卡片高度进行堆叠，因此窄卡片必须依靠硬编码的 `inner < 520.0` 断点
-//! 才能把选项面板折叠到舞台下方。
-//!
-//!
-//!
-//! 如今两者都统一为由 [`LayoutEngine`] 求解的节点树。树*即*布局：
-//! 卡片折叠是因为弹性行空间不足，而非某个断点规定如此；且卡片自身尺寸固定，
-//! 使其成为重布局边界（relayout boundary）——页面可在不触及它的情况下重新求解。
-//!
-
 use unbound_abi::{Align, Dim, Edges, NodeFlags, Position, RawNodeDesc};
 use unbound_layout::{LayoutEngine, LayoutStats};
 use unbound_math::Rect;
@@ -21,79 +8,40 @@ use unbound_widgets::WidgetCatalogId;
 use crate::pages::{DemoKind, ExampleDef, KnobSpec, PageId, PageTemplate};
 use crate::state::GalleryState;
 
-/// 对照报告尚未载入（或为空）时舞台的最小高度，确保空态卡片不会被裁掉。
 const PARITY_STAGE_MIN: f32 = 220.0;
 
-/// 自定义标题栏的高度。
 pub const TOP_BAR_HEIGHT: f32 = 56.0;
 
-/// 宽内容列上的页面水平内边距。
 const PAGE_PAD_WIDE: f32 = 36.0;
-/// 窄内容列上的页面水平内边距。
 const PAGE_PAD_COMPACT: f32 = 24.0;
-/// 页面采用紧凑内边距的内容宽度阈值。
 const PAGE_PAD_BREAKPOINT: f32 = 760.0;
-/// 页面顶部内边距（位于页面标题上方）。
 const PAGE_PAD_TOP: f32 = 26.0;
-/// 页面底部内边距（位于最后一张卡片下方）。
 const PAGE_PAD_BOTTOM: f32 = 26.0;
-/// 页面标题与第一张卡片之间的间距。
 const PAGE_HEAD_GAP: f32 = 6.0;
-/// 两张卡片之间的间距。
 const CARD_GAP: f32 = 18.0;
-/// 卡片的水平内边距。
 const CARD_PAD_X: f32 = 16.0;
-/// 卡片的顶部内边距。
 const CARD_PAD_TOP: f32 = 12.0;
-/// 卡片的底部内边距。
 const CARD_PAD_BOTTOM: f32 = 10.0;
-/// 为卡片标题与描述预留的高度。
 const CARD_HEAD: f32 = 64.0;
-/// 舞台与选项面板之间的间距。
 const STAGE_GAP: f32 = 6.0;
-/// 舞台与选项面板并排放置时的间距。
-///
 const BODY_GAP: f32 = 18.0;
-/// 舞台的弹性基准尺寸（flex basis）。
-///
-/// 连同选项面板的最小宽度及两者间距，共同决定了选项面板折叠到舞台下方的宽度阈值。
-///
 const STAGE_BASIS: f32 = 314.0;
-/// 舞台的最小宽度。
 const STAGE_MIN: f32 = 120.0;
-/// 选项面板占卡片宽度的比例。
 const KNOB_SHARE: f32 = 30.0;
-/// 选项面板的最小宽度。
 const KNOB_MIN: f32 = 188.0;
-/// 选项面板的最大宽度。
 const KNOB_MAX: f32 = 318.0;
-/// 选项面板位于舞台旁时，单个旋钮行的弹性基准尺寸。
 const KNOB_BASIS: f32 = 180.0;
-/// 两个旋钮行之间的间距。
 const KNOB_GAP: f32 = 12.0;
-/// 折叠后选项面板的高度。
 const KNOB_FOLDED: f32 = 96.0;
-/// "OPTIONS" 小标题的高度。
 const KNOB_CAPTION: f32 = 18.0;
-/// 小标题与第一个旋钮行之间的垂直间距。
 const KNOB_CAPTION_GAP: f32 = 16.0;
-/// 选项面板的水平内边距。
 const KNOB_PAD: f32 = 10.0;
-/// 面板顶部到第一个旋钮行的距离。
 const KNOB_ROW_TOP: f32 = 34.0;
-/// 代码栏的高度。
 const CODE_BAR: f32 = 30.0;
-/// 卡片主体与代码栏之间的间距。
 const CODE_GAP: f32 = 6.0;
-/// 代码栏与代码面板之间的间距。
 const CODE_PANEL_GAP: f32 = 4.0;
-/// 单个窗口控制按钮的宽度。
-///
-/// 三个按钮紧贴右边缘：此处若留有缝隙，就会形成既无法关闭窗口也无法触发拖拽的死区。
-///
 const WINDOW_BUTTON_WIDTH: f32 = 46.0;
 
-/// 单帧的响应式几何信息。
 #[derive(Copy, Clone, Debug)]
 pub struct ShellLayout {
     pub viewport: Rect,
@@ -116,7 +64,6 @@ pub struct ShellLayout {
     pub wide: bool,
 }
 
-/// 选项面板中的一个旋钮行。
 #[derive(Clone, Debug)]
 pub struct KnobRow {
     pub index: usize,
@@ -125,7 +72,6 @@ pub struct KnobRow {
     pub control: Rect,
 }
 
-/// 布局后的单个示例卡片。
 #[derive(Clone, Debug)]
 pub struct CardLayout {
     pub index: usize,
@@ -137,7 +83,6 @@ pub struct CardLayout {
     pub code_panel: Option<Rect>,
 }
 
-/// 布局后的页面。
 #[derive(Clone, Debug)]
 pub struct PageLayout {
     pub page: PageId,
@@ -148,7 +93,6 @@ pub struct PageLayout {
     pub content_height: f32,
 }
 
-/// 标题栏控件组。
 #[derive(Clone, Copy, Debug)]
 struct ChromeNodes {
     nav_toggle: NodeId,
@@ -164,7 +108,6 @@ struct ChromeNodes {
     close: NodeId,
 }
 
-/// 构成单个旋钮行的节点。
 #[derive(Clone, Copy, Debug)]
 struct KnobNodes {
     row: NodeId,
@@ -172,7 +115,6 @@ struct KnobNodes {
     control: NodeId,
 }
 
-/// 构成单个卡片的节点。
 #[derive(Clone, Debug)]
 struct CardNodes {
     example_index: usize,
@@ -186,11 +128,6 @@ struct CardNodes {
     code_panel: Option<NodeId>,
 }
 
-/// 外壳的布局树。
-///
-/// 该树的生命周期与整个应用相同：外框（chrome）只构建一次，后续仅刷新几何信息，
-/// 而页面子树则在每次用户导航时重建。
-///
 pub struct ShellTree {
     world: UiWorld,
     engine: LayoutEngine,
@@ -206,7 +143,6 @@ pub struct ShellTree {
     cards: Vec<CardNodes>,
     template_body: Option<NodeId>,
     page_key: Option<(PageId, Option<WidgetCatalogId>, Option<usize>)>,
-    /// 上次求解的统计信息。
     last_stats: LayoutStats,
 }
 
@@ -216,23 +152,19 @@ impl Default for ShellTree {
     }
 }
 
-/// 插入一个节点，并将其归因于调用方的源码位置。
 #[track_caller]
 fn insert(world: &mut UiWorld, parent: NodeId, desc: RawNodeDesc) -> NodeId {
     world.insert(parent, desc, core::panic::Location::caller())
 }
 
-/// 沿垂直轴堆叠子节点的容器。
 fn column() -> RawNodeDesc {
     RawNodeDesc::container().column()
 }
 
-/// 沿水平轴排列子节点的容器。
 fn row() -> RawNodeDesc {
     RawNodeDesc::container().row()
 }
 
-/// 在父节点内以绝对偏移放置的节点。
 fn absolute(x: f32, y: f32, width: f32, height: f32) -> RawNodeDesc {
     let mut desc = RawNodeDesc::container();
     desc.position = Position::Absolute as u8;
@@ -247,9 +179,6 @@ fn absolute(x: f32, y: f32, width: f32, height: f32) -> RawNodeDesc {
     desc
 }
 
-/// 单个旋钮行的度量信息：行高、控件高度，以及该行是否自带标题。
-///
-/// 计算右侧可调参数面板完整展示所有旋钮行所需的最小高度，避免底部参数被源码栏裁剪。
 fn required_knobs_height(knobs: &[KnobSpec]) -> f32 {
     if knobs.is_empty() {
         return 0.0;
@@ -267,20 +196,12 @@ fn knob_row_metrics(spec: &KnobSpec) -> (f32, f32, bool) {
     }
 }
 
-/// 卡片代码面板的高度。
 fn code_panel_height(example: &ExampleDef) -> f32 {
     let lines = example.code.lines().count().min(12);
     12.0 + lines as f32 * 15.0 + 24.0
 }
 
-/// 标题栏的控件几何布局。
-///
-/// 标题栏是一条挂在右边缘的控件链，外加位于栏中央的搜索框。
-/// 窗口缩放控件与语言选择控件均采用紧凑下拉选择器形式，大幅释放顶栏水平空间。
 fn chrome_rects(width: f32, compact: bool) -> [Rect; 11] {
-    // 窗口按钮锚定在右边缘且始终优先：窄窗口绝不能把“关闭”挤出屏幕，
-    // 且关闭按钮必须紧贴边缘，使屏幕角落成为有效点击目标。
-    //
     let close = Rect::new(
         (width - WINDOW_BUTTON_WIDTH).max(0.0),
         0.0,
@@ -301,9 +222,6 @@ fn chrome_rects(width: f32, compact: bool) -> [Rect; 11] {
     );
     let nav_toggle = Rect::new(12.0, 12.0, 32.0, 32.0);
 
-    // 其余控件在导航切换按钮与窗口按钮之间的空隙内从右向左排列。
-    // 放不下的控件会被隐藏（宽度设为零）而不是与邻居重叠。
-    //
     let left_limit = nav_toggle.origin.x + nav_toggle.size.x + 8.0;
     let right_limit = (minimize.origin.x - 10.0).max(left_limit);
     let mut cursor = right_limit;
@@ -322,14 +240,10 @@ fn chrome_rects(width: f32, compact: bool) -> [Rect; 11] {
     let devtools = take(32.0);
     let hud = take(32.0);
     let snap = take(32.0);
-    // 窗口缩放与尺寸调整改为紧凑下拉选择器（78px / 64px），取代原先 190px 的四段式分段控件。
     let zoom = take(if compact { 64.0 } else { 78.0 });
     let theme = take(32.0);
-    // 语言下拉选择控件（English / 简体中文）。
     let lang = take(if compact { 68.0 } else { 96.0 });
 
-    // 窄窗口保留搜索*图标*而非完全丢弃搜索：在 150–200 % 缩放下
-    // 逻辑视口太小，无法容纳输入框，此时浮层是唯一的入口。
     let search_width = if width < 900.0 {
         32.0
     } else if width < 1140.0 {
@@ -359,7 +273,6 @@ fn chrome_rects(width: f32, compact: bool) -> [Rect; 11] {
 }
 
 impl ShellTree {
-    /// 创建仅含空页面的布局树。
     #[must_use]
     pub fn new() -> Self {
         let mut world = UiWorld::new();
@@ -382,8 +295,6 @@ impl ShellTree {
         content_desc = content_desc.flags(NodeFlags::CLIP | NodeFlags::SCROLL_Y);
         let content = insert(&mut world, body, content_desc);
 
-        // 页面列会在每次用户导航时重建；该节点从一开始就存在，使树始终保持相同形状。
-        //
         let mut page_desc = column();
         page_desc.padding = Edges {
             left: 0.0,
@@ -442,22 +353,16 @@ impl ShellTree {
         }
     }
 
-    /// 树中的节点总数（诊断用）。
     #[must_use]
     pub fn node_count(&self) -> usize {
         self.world.len()
     }
 
-    /// 树中的重布局边界数量。
-    ///
-    /// 固定尺寸的卡片是一个边界：其内部任何变化都无法改变自身尺寸，
-    /// 因此卡片内部的变更绝不会重新求解整个页面。
     #[must_use]
     pub fn boundary_count(&self) -> usize {
         self.world.relayout_boundary_count()
     }
 
-    /// 作为重排边界的卡片数量。
     #[must_use]
     pub fn card_boundary_count(&self) -> usize {
         self.cards
@@ -466,7 +371,6 @@ impl ShellTree {
             .count()
     }
 
-    /// 按当前视口和导航宽度求解布局树。
     pub fn solve(&mut self, state: &GalleryState, viewport: Rect, nav_width: f32) -> ShellLayout {
         let width = viewport.size.x;
         let compact = width < 1080.0;
@@ -478,10 +382,6 @@ impl ShellTree {
         } else {
             PAGE_PAD_WIDE
         };
-        // 160 px 是卡片旋钮行仍能将标签与控件分开的最小宽度。
-        // 更大的下限过去曾使页面比窗格更宽，导致右边缘被裁剪而不是重排。
-        //
-        //
         let page_width = (content_width - pad * 2.0).max(160.0);
 
         {
@@ -490,8 +390,6 @@ impl ShellTree {
             root.height = Dim::px(viewport.size.y);
         }
         {
-            // 主体区域占据标题栏剩余的所有空间。固定其高度可防止导航窗格随页面一起拉长。
-            //
             let body = &mut self.world.node_mut(self.body).desc;
             body.height = Dim::px((viewport.size.y - TOP_BAR_HEIGHT).max(0.0));
         }
@@ -532,9 +430,6 @@ impl ShellTree {
         }
 
         self.ensure_page(state);
-        // 第一遍假设选项面板位于舞台旁。它实际是否并排由引擎决定，而非我们：
-        // 若弹性行空间不足，第二遍会将面板折叠到下方。
-        //
         let avail_body_h =
             (viewport.size.y - TOP_BAR_HEIGHT - PAGE_PAD_TOP - PAGE_PAD_BOTTOM).max(0.0);
         self.update_page(state, page_width, avail_body_h, false);
@@ -567,25 +462,16 @@ impl ShellTree {
         }
     }
 
-    /// 上次求解的统计信息。
-    ///
-    /// 当树完全未求解时 `nodes_visited` 为零——仅重绘的帧不触及布局。
-    ///
     #[must_use]
     pub fn stats(&self) -> LayoutStats {
         self.last_stats
     }
 
-    /// 页面内容在页面自身坐标系中的高度。
     #[must_use]
     pub fn content_height(&self) -> f32 {
         self.rect_of(self.page).size.y
     }
 
-    /// 读取页面几何信息。
-    ///
-    /// `scroll` 会在内容视口内平移页面；布局本身不受其影响，因此滚动绝不会重新求解布局树。
-    ///
     #[must_use]
     pub fn page_layout(&self, state: &GalleryState, scroll: f32) -> PageLayout {
         let shift = |rect: Rect| {
@@ -628,17 +514,12 @@ impl ShellTree {
         }
     }
 
-    /// 节点在绝对窗口坐标中的矩形。
-    ///
-    /// Taffy 上报的节点位置是相对父节点的，因此树改为读取世界中的绝对矩形。
-    ///
     fn rect_of(&self, id: NodeId) -> Rect {
         self.engine
             .world_rect(&self.world, id)
             .unwrap_or(Rect::ZERO)
     }
 
-    /// 引擎是否将选项面板折叠到了舞台下方。
     fn options_folded(&self) -> bool {
         self.cards.iter().any(|nodes| {
             let Some(knobs) = nodes.knobs else {
@@ -650,7 +531,6 @@ impl ShellTree {
         })
     }
 
-    /// 在用户导航或切换单控件详情后重建页面子树。
     fn ensure_page(&mut self, state: &GalleryState) {
         let key = (
             state.active_page,
@@ -664,7 +544,6 @@ impl ShellTree {
         self.rebuild_page(state);
     }
 
-    /// 丢弃页面现有卡片并为当前页面模板重新构建。
     fn rebuild_page(&mut self, state: &GalleryState) {
         for nodes in self.cards.drain(..) {
             self.world.remove(nodes.card);
@@ -713,8 +592,6 @@ impl ShellTree {
             card_desc = card_desc.flags(NodeFlags::CLIP);
             let card = insert(&mut self.world, self.cards_list, card_desc);
 
-            // 标题与描述由画布绘制；节点仅预留它们的高度。
-            //
             let mut head_desc = column();
             head_desc.width = Dim::percent(100.0);
             head_desc.height = Dim::px(CARD_HEAD);
@@ -799,8 +676,6 @@ impl ShellTree {
                     control_desc.width = Dim::percent(100.0);
                     control_desc.height = Dim::px(control_height);
                     if !captioned {
-                        // 开关和复选框在控件内部自带标签，因此起点略微下移。
-                        //
                         control_desc.margin = Edges {
                             left: 0.0,
                             top: 6.0,
@@ -842,7 +717,6 @@ impl ShellTree {
         }
     }
 
-    /// 按当前状态刷新页面几何信息。
     fn update_page(
         &mut self,
         state: &GalleryState,
@@ -853,14 +727,12 @@ impl ShellTree {
         let page = state.active_page;
         let template = state.page_template();
 
-        // 锁屏检视台模板禁用外层内容区纵向滚动，消除双滚动条与顶栏被滚出视口问题。
         self.world.node_mut(self.content).desc.flags = if template == PageTemplate::Inspector {
             NodeFlags::CLIP.bits()
         } else {
             (NodeFlags::CLIP | NodeFlags::SCROLL_Y).bits()
         };
 
-        // 根据页面模板动态调整页头高度：首页落地页与 Parity 检视台自带顶栏，不保留冗长默认页头。
         let header_h = match template {
             PageTemplate::Landing | PageTemplate::Inspector => 0.0,
             PageTemplate::CategoryHub => 88.0,
@@ -943,15 +815,10 @@ impl ShellTree {
                 } else {
                     Dim::percent(KNOB_SHARE)
                 };
-                // 折叠后的面板横跨整张卡片：用于将其保持在舞台旁的宽度限制反而会裁剪它。
-                //
                 desc.min_width = if folded { Dim::AUTO } else { Dim::px(KNOB_MIN) };
                 desc.max_width = if folded { Dim::AUTO } else { Dim::px(KNOB_MAX) };
                 desc.height = Dim::px(knob_height);
 
-                // 折叠后的面板宽而矮：其行并排排列而非按列堆叠。
-                // 基准尺寸即每行分得的面板内容宽度份额。
-                //
                 let count = nodes.rows.len().max(1) as f32;
                 let basis = if folded {
                     ((inner - KNOB_PAD * 2.0 - KNOB_GAP * (count - 1.0)) / count).max(80.0)
@@ -983,7 +850,6 @@ impl ShellTree {
                     nodes.code_panel = Some(panel);
                 }
                 (false, Some(_)) => {
-                    // 原子取走并清空句柄后再移除节点，杜绝悬挂 `NodeId` 残留。
                     if let Some(panel) = nodes.code_panel.take() {
                         self.world.remove(panel);
                     }
@@ -1017,19 +883,16 @@ mod tests {
         tree.solve(&state, viewport, 240.0);
         assert!(tree.page_layout(&state, 0.0).cards[0].code_panel.is_none());
 
-        // 首次展开代码面板
         state.toggle_code(PageId::Buttons, 0);
         tree.solve(&state, viewport, 240.0);
         let opened = tree.page_layout(&state, 0.0).cards[0].code_panel;
         assert!(opened.is_some());
         assert!(opened.unwrap_or(Rect::ZERO).size.y > 0.0);
 
-        // 收起代码面板：节点销毁后句柄必须同步清空
         state.toggle_code(PageId::Buttons, 0);
         tree.solve(&state, viewport, 240.0);
         assert!(tree.page_layout(&state, 0.0).cards[0].code_panel.is_none());
 
-        // 再次展开代码面板：历史上此处因残留失效 SlotMap key 而 panic
         state.toggle_code(PageId::Buttons, 0);
         tree.solve(&state, viewport, 240.0);
         let reopened = tree.page_layout(&state, 0.0).cards[0].code_panel;
@@ -1041,7 +904,6 @@ mod tests {
     fn code_panel_toggle_under_narrow_folded_viewport_does_not_panic() {
         let mut tree = ShellTree::new();
         let mut state = workshop_state(PageId::Buttons);
-        // 窄视口触发 `options_folded()` 二次 `update_page` 重排路径
         let narrow = Rect::new(0.0, 0.0, 560.0, 720.0);
 
         state.toggle_code(PageId::Buttons, 0);

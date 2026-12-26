@@ -1,13 +1,3 @@
-//! 开始页双布局响应式声明式视图渲染器与扩展钩子（零磁盘 I/O）。
-//!
-//! 严格遵循框架核心架构不变量：
-//! - **双布局契约**：支持工作区标签页（[`WelcomeLayoutMode::WorkspaceTab`]）与居中独立页
-//!   （[`WelcomeLayoutMode::StandaloneCentered`]），随视口宽度在宽/窄窗断点间自适应单双列；
-//! - **ADR-0062 滚动持久化**：主滚动容器显式消费 `view_state.content_scroll.persistence`；
-//! - **ADR-0087 焦点与地标**：顶部 Hero、最近项目、引导分组与页面根容器均声明 `landmark_scope` 与
-//!   AccessKit 无障碍角色标签，所有交互控件支持键盘焦点流转；
-//! - **ADR-0094 超椭圆圆角**：卡片与容器统一消费 `CornerRole` 令牌。
-
 use std::borrow::Cow;
 
 use accesskit::Role;
@@ -40,16 +30,11 @@ use super::model::{
 };
 use super::state::{WelcomeRecentUndoBuffer, WelcomeViewState};
 
-/// 工作区标签页模式默认最大内容宽度（px）。
 pub const DEFAULT_WELCOME_MAX_WIDTH_TAB: f32 = 960.0;
-/// 居中独立页模式默认最大卡片画布宽度（px）。
 pub const DEFAULT_WELCOME_MAX_WIDTH_STANDALONE: f32 = 760.0;
-/// 多步骤向导模式默认居中单列最大宽度（px，对齐 WinUI 3 / Fluent 2 680–720px 规范）。
 pub const DEFAULT_WELCOME_MAX_WIDTH_WIZARD: f32 = 700.0;
-/// 宽/窄窗双列自适应断点阈值（px；视口宽度 `>=` 该值时启用 2 列网格，否则折为 1 列）。
 pub const DEFAULT_WELCOME_TWO_COLUMN_BREAKPOINT: f32 = 840.0;
 
-/// 根据当前视口宽度与断点阈值解析卡片网格列数（`1` 或 `2`）。
 #[must_use]
 pub fn resolve_welcome_columns(viewport_width: f32, breakpoint: f32) -> usize {
     if viewport_width.is_finite()
@@ -64,7 +49,6 @@ pub fn resolve_welcome_columns(viewport_width: f32, breakpoint: f32) -> usize {
     }
 }
 
-/// 判断字符是否为需要从欢迎页单行展示文本/路径中剥离的危险控制符或 Unicode BiDi 欺骗符。
 #[inline]
 const fn is_unsafe_display_control(ch: char) -> bool {
     matches!(
@@ -79,7 +63,6 @@ const fn is_unsafe_display_control(ch: char) -> bool {
     )
 }
 
-/// 零分配快路径清洗欢迎页展示文本/路径：常规安全文本直接借用，仅在含控制字符或 BiDi 注入符时过滤。
 fn sanitize_display_text(raw: &str) -> Cow<'_, str> {
     if !raw.chars().any(is_unsafe_display_control) {
         return Cow::Borrowed(raw);
@@ -95,16 +78,11 @@ fn sanitize_display_text(raw: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// 开始页声明式视图渲染配置。
 #[derive(Clone, Debug, PartialEq)]
 pub struct WelcomeViewConfig {
-    /// 当前界面显示语言。
     pub locale: Locale,
-    /// 可选自定义多语种词条表覆盖（`None` 时按 `locale` 取内置 7 语种默认文案）。
     pub strings_override: Option<WelcomeStrings>,
-    /// 可选覆盖内容区最大宽度（`None` 时按布局模式采用默认限宽）。
     pub max_content_width: Option<f32>,
-    /// 宽/窄窗单双列切换断点（默认 `840.0`）。
     pub two_column_breakpoint: f32,
 }
 
@@ -120,7 +98,6 @@ impl Default for WelcomeViewConfig {
 }
 
 impl WelcomeViewConfig {
-    /// 使用指定界面语言创建默认开始页渲染配置。
     #[must_use]
     pub fn new(locale: Locale) -> Self {
         Self {
@@ -129,14 +106,12 @@ impl WelcomeViewConfig {
         }
     }
 
-    /// 注入宿主覆写的 [`WelcomeStrings`] 词条表。
     #[must_use]
     pub fn with_strings(mut self, strings: WelcomeStrings) -> Self {
         self.strings_override = Some(strings);
         self
     }
 
-    /// 显式覆盖最大内容列宽度（非有限或非正值将被忽略）。
     #[must_use]
     pub fn with_max_content_width(mut self, max_width: f32) -> Self {
         if max_width.is_finite() && max_width > 0.0 {
@@ -145,7 +120,6 @@ impl WelcomeViewConfig {
         self
     }
 
-    /// 显式覆写宽/窄窗双列断点宽度。
     #[must_use]
     pub fn with_two_column_breakpoint(mut self, breakpoint: f32) -> Self {
         if breakpoint.is_finite() && breakpoint > 0.0 {
@@ -154,7 +128,6 @@ impl WelcomeViewConfig {
         self
     }
 
-    /// 解析当前生效的文案集。
     #[must_use]
     pub fn resolved_strings(&self) -> WelcomeStrings {
         self.strings_override
@@ -162,7 +135,6 @@ impl WelcomeViewConfig {
             .unwrap_or_else(|| WelcomeStrings::for_locale(self.locale))
     }
 
-    /// 按布局模式解析当前生效的最大内容列宽度（忽略直接写入的非有限或非正值）。
     #[must_use]
     pub fn effective_max_width(&self, layout_mode: WelcomeLayoutMode) -> f32 {
         self.max_content_width
@@ -174,15 +146,9 @@ impl WelcomeViewConfig {
     }
 }
 
-/// 宿主自定义控件渲染扩展钩子契约。
-///
-/// 允许宿主在不修改框架源码的前提下，向开始页 Hero、引导卡片尾部自定义槽、
-/// 分组扩展槽或底栏注入专属交互控件。
 pub trait WelcomeRenderHooks {
-    /// 向顶部 Hero 区块末尾注入宿主自定义内容。
     fn render_hero_extra(&mut self, _view: &mut ViewBuilder<'_>) {}
 
-    /// 渲染标记为 [`WelcomeCardInteraction::CustomSlot`] 的引导卡片尾部交互控件。
     fn render_card_trailing(
         &mut self,
         _view: &mut ViewBuilder<'_>,
@@ -191,7 +157,6 @@ pub trait WelcomeRenderHooks {
     ) {
     }
 
-    /// 渲染分组自定义扩展槽内容（对应 [`WelcomeSection::custom_slot`]）。
     fn render_section_extra(
         &mut self,
         _view: &mut ViewBuilder<'_>,
@@ -200,17 +165,14 @@ pub trait WelcomeRenderHooks {
     ) {
     }
 
-    /// 向底部操作栏注入宿主自定义内容。
     fn render_footer_extra(&mut self, _view: &mut ViewBuilder<'_>) {}
 }
 
-/// 零样板默认扩展钩子（不追加任何自定义内容）。
 #[derive(Copy, Clone, Debug, Default)]
 pub struct NoopWelcomeHooks;
 
 impl WelcomeRenderHooks for NoopWelcomeHooks {}
 
-/// 将开始页语义徽标色系映射至 `unbound-widgets` 的 [`BadgeVariant`]。
 #[must_use]
 const fn badge_variant(tone: WelcomeBadgeTone) -> BadgeVariant {
     match tone {
@@ -222,7 +184,6 @@ const fn badge_variant(tone: WelcomeBadgeTone) -> BadgeVariant {
     }
 }
 
-/// 透传 `ControlState.disabled` 并拦截禁用态输入事件的轻量控件包装器（对齐 `settings_archetypes::HeroPrimaryButtonWidget` 模式）。
 #[derive(Clone, Debug)]
 struct DisableableWidget<W> {
     inner: W,
@@ -282,13 +243,6 @@ impl<W: UiWidget> UiWidget for DisableableWidget<W> {
     }
 }
 
-/// 渲染完整的 Win11 Fluent 2 声明式开始页视图。
-///
-/// 布局自动根据 `view_state.layout_mode` 与 `view.viewport_rect()` 适配：
-/// - [`WelcomeLayoutMode::WorkspaceTab`]：占满工作区标签页容器，按限宽居中排布；
-/// - [`WelcomeLayoutMode::StandaloneCentered`]：在居中画布中以卡片容器与对称留白呈现；
-/// - 视口宽度达到 `config.two_column_breakpoint` 时卡片与快捷操作以 2 列网格排布，
-///   窄窗自动折叠为 1 列堆叠。
 pub fn render_welcome_view(
     view: &mut ViewBuilder<'_>,
     key: u64,
@@ -418,7 +372,6 @@ pub fn render_welcome_view(
                                 let render_step_body =
                                     |body: &mut ViewBuilder<'_>,
                                      hooks: &mut dyn WelcomeRenderHooks| {
-                                        // 仅在 Step 1（current_step == 0）渲染顶部品牌 Hero，Step 2..N 直接以步骤标题开篇。
                                         if step_idx == 0 {
                                             render_hero(
                                                 body, key, model, strings, is_narrow, hooks,
@@ -538,7 +491,6 @@ pub fn render_welcome_view(
     root_node
 }
 
-/// 渲染顶部品牌 Hero 区块。
 fn render_hero(
     col: &mut ViewBuilder<'_>,
     root_key: u64,
@@ -638,7 +590,6 @@ fn render_hero(
     });
 }
 
-/// 渲染一等最近项目区块（置顶 / 最近分组、失效路径徽标与提示、单条移除、清空全部及撤销提示条）。
 fn render_recent_items_section(
     col: &mut ViewBuilder<'_>,
     root_key: u64,
@@ -670,7 +621,6 @@ fn render_recent_items_section(
     col.landmark_scope(ScopeId::from_raw(mix_key(recent_key, 0x00f6)), |col| {
         col.declare_semantic(recent_key, Role::Region, heading);
         col.container(recent_key, sec_desc, |sec| {
-            // 区块顶栏：左侧分组标题 + 右侧「清空全部」按钮。
             let mut hdr_desc = RawNodeDesc::container()
                 .row()
                 .width(Dim::percent(100.0))
@@ -698,7 +648,6 @@ fn render_recent_items_section(
                 }
             });
 
-            // 撤销缓冲提示条（单条移除或全部清空后显示）。
             if let Some(undo) = &view_state.recent_undo {
                 render_recent_undo_banner(sec, recent_key, undo, strings, is_narrow);
             }
@@ -760,7 +709,6 @@ fn render_recent_items_section(
     });
 }
 
-/// 渲染最近项目删除/清空后的撤销提示条。
 fn render_recent_undo_banner(
     sec: &mut ViewBuilder<'_>,
     recent_key: u64,
@@ -835,7 +783,6 @@ fn render_recent_undo_banner(
     });
 }
 
-/// 渲染单个最近项目子分组（已置顶 / 最近打开）及其条目行（零临时索引 `Vec` 分配）。
 fn render_recent_group(
     sec: &mut ViewBuilder<'_>,
     group_key: u64,
@@ -866,7 +813,6 @@ fn render_recent_group(
     });
 }
 
-/// 渲染单条最近项目行（可聚焦打开区、失效路径徽标与提示、置顶与移除操作按钮）。
 fn render_recent_item_row(
     group: &mut ViewBuilder<'_>,
     group_key: u64,
@@ -1016,7 +962,6 @@ fn render_recent_item_row(
     });
 }
 
-/// 渲染全部功能引导分组与响应式卡片网格（接入 [`SectionStack`] + [`typography::geometry::SectionDensity`]）。
 #[expect(
     clippy::too_many_arguments,
     reason = "declarative renderer passes layout context explicitly without extra wrapper struct"
@@ -1061,7 +1006,6 @@ fn render_sections_slice(
     });
 }
 
-/// 渲染单个引导分组及其卡片行。
 #[expect(
     clippy::too_many_arguments,
     reason = "declarative section renderer passes index, state, and render hooks explicitly"
@@ -1106,7 +1050,6 @@ fn render_section(
                         let card_idx = row_idx * chunk_size + offset;
                         render_card(row, root_key, section_idx, card_idx, card, strings, hooks);
                     }
-                    // 双列末行仅剩 1 张卡片时补充等宽占位列，维持整齐双列栅格几何。
                     if chunk.len() < chunk_size {
                         let mut spacer = RawNodeDesc::container().column();
                         spacer.flex_grow = 1.0;
@@ -1163,7 +1106,6 @@ fn render_section(
     }
 }
 
-/// 渲染单张引导卡片及其尾部交互控件或自定义插槽。
 fn render_card(
     row: &mut ViewBuilder<'_>,
     root_key: u64,
@@ -1272,7 +1214,6 @@ fn render_card(
     });
 }
 
-/// 渲染快捷操作瓷贴组（接入 [`SectionStack`] + [`typography::geometry::SectionDensity`]）。
 fn render_quick_actions_slice(
     col: &mut ViewBuilder<'_>,
     root_key: u64,
@@ -1321,7 +1262,6 @@ fn render_quick_actions_slice(
     });
 }
 
-/// 渲染单个整卡可点击的快捷操作瓷贴（左侧内嵌图标 `dx=17px`，右侧双行标题 + 副标题）。
 fn render_quick_action_tile(
     row: &mut ViewBuilder<'_>,
     action_idx: usize,
@@ -1389,7 +1329,6 @@ fn render_quick_action_tile(
     });
 }
 
-/// 渲染 Variant B 分栏工作台左侧步骤导轨（宽屏显示，每项绑定 `WelcomeActionDecoder::step_key`）。
 fn render_wizard_step_rail(
     split: &mut ViewBuilder<'_>,
     root_key: u64,
@@ -1429,7 +1368,6 @@ fn render_wizard_step_rail(
     });
 }
 
-/// 渲染向导当前步骤顶部标题与副标题。
 fn render_wizard_step_header(
     col: &mut ViewBuilder<'_>,
     root_key: u64,
@@ -1468,7 +1406,6 @@ fn render_wizard_step_header(
     });
 }
 
-/// 渲染向导当前步骤亮点摘要卡片条。
 fn render_wizard_highlights(
     col: &mut ViewBuilder<'_>,
     root_key: u64,
@@ -1511,7 +1448,6 @@ fn render_wizard_highlights(
     });
 }
 
-/// 渲染向导当前步骤底部说明与可选附加链接。
 fn render_wizard_step_note(
     col: &mut ViewBuilder<'_>,
     root_key: u64,
@@ -1555,7 +1491,6 @@ fn render_wizard_step_note(
     });
 }
 
-/// 渲染固定于视口底部的向导底栏容器（带 `1px` 顶部分隔线与居中限宽 `700px` 内容区）。
 #[expect(
     clippy::too_many_arguments,
     reason = "sticky wizard footer wrapper passes layout bounds, step indices, and hooks explicitly"
@@ -1626,7 +1561,6 @@ fn render_wizard_sticky_footer(
     });
 }
 
-/// 渲染统一向导底栏：左侧「跳过引导」（末步隐藏）+ 居中 `PipsPager` 圆点与 `1 / N` + 右侧「上一步 / 下一步 / 开始使用」。
 #[expect(
     clippy::too_many_arguments,
     reason = "wizard footer renderer takes step indices, model, strings, and hooks explicitly"
@@ -1662,7 +1596,6 @@ fn render_wizard_footer(
     footer_desc.min_width = Dim::px(0.0);
 
     col.container(footer_key, footer_desc, |footer| {
-        // 左侧：「跳过引导」（末步隐藏；末步时若启用 show_on_startup_visible 则展示复选框）。
         let mut left_desc = RawNodeDesc::container().row().align(Align::Center).gap(8.0);
         left_desc.flex_shrink = 0.0;
         footer.container(mix_key(footer_key, 0x10), left_desc, |left| {
@@ -1695,7 +1628,6 @@ fn render_wizard_footer(
             hooks.render_footer_extra(left);
         });
 
-        // 居中：`PipsPager` 圆点指示器 + 克制 `1 / N` 步骤计数。
         let mut center_desc = RawNodeDesc::container().row().align(Align::Center).gap(8.0);
         center_desc.flex_shrink = 0.0;
         footer.container(mix_key(footer_key, 0x30), center_desc, |center| {
@@ -1713,7 +1645,6 @@ fn render_wizard_footer(
             );
         });
 
-        // 右侧：「上一步」（首步隐藏）+ Primary「下一步 / 开始使用」。
         let mut right_desc = RawNodeDesc::container().row().align(Align::Center).gap(8.0);
         right_desc.flex_shrink = 0.0;
         footer.container(mix_key(footer_key, 0x20), right_desc, |right| {
@@ -1761,7 +1692,6 @@ fn render_wizard_footer(
     });
 }
 
-/// 渲染底部操作栏（「启动时显示」勾选框、扩展钩子及主/次/关闭操作按钮）。
 fn render_footer(
     col: &mut ViewBuilder<'_>,
     root_key: u64,
@@ -1860,6 +1790,5 @@ fn render_footer(
     });
 }
 
-/// 供宿主显式检查的默认图标辅助（便于保持 `FluentIcon` 与视图层零耦合）。
 #[allow(dead_code)]
 const fn _assert_fluent_icon_available(_: FluentIcon) {}

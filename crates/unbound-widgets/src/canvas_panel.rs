@@ -1,7 +1,3 @@
-//! 绝对坐标画布面板（`CanvasPanel`）。
-//!
-//! 对齐 WinUI 3 `Canvas` 面板：子元素通过相对面板左上角的 `(left, top, width, height)`
-//! 坐标进行绝对定位，不自动重排彼此位置。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,30 +10,20 @@ use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 面板外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 子块圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const CHILD_RADIUS: f32 = 4.0;
-/// 子块标签字号。
 const CHILD_FONT_SIZE: f32 = 12.0;
 
-/// 画布面板中的绝对定位子元素描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CanvasChild {
-    /// 相对面板左边缘的水平偏移（逻辑像素）。
     pub left: f32,
-    /// 相对面板顶边缘的垂直偏移（逻辑像素）。
     pub top: f32,
-    /// 子元素宽度（逻辑像素）。
     pub width: f32,
-    /// 子元素高度（逻辑像素）。
     pub height: f32,
-    /// 子元素展示标签。
     pub label: String,
 }
 
 impl CanvasChild {
-    /// 创建绝对定位子元素。
     #[must_use]
     pub fn new(
         left: f32,
@@ -55,7 +41,6 @@ impl CanvasChild {
         }
     }
 
-    /// 计算该子元素在全局坐标系下的矩形。
     #[must_use]
     pub fn rect_in(&self, container: Rect) -> Rect {
         Rect::new(
@@ -67,19 +52,14 @@ impl CanvasChild {
     }
 }
 
-/// 绝对坐标画布面板描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CanvasPanelDesc {
-    /// 画布外框矩形。
     pub rect: Rect,
-    /// 绝对定位的子元素列表。
     pub children: Vec<CanvasChild>,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl CanvasPanelDesc {
-    /// 创建空的画布面板描述符。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -89,28 +69,24 @@ impl CanvasPanelDesc {
         }
     }
 
-    /// 替换全部子元素列表。
     #[must_use]
     pub fn with_children(mut self, children: Vec<CanvasChild>) -> Self {
         self.children = children;
         self
     }
 
-    /// 追加单个绝对定位子元素。
     #[must_use]
     pub fn add_child(mut self, child: CanvasChild) -> Self {
         self.children.push(child);
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（3 个阶梯分布的绝对定位子块）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect).with_children(vec![
@@ -121,18 +97,15 @@ impl CanvasPanelDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射绝对坐标画布面板图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_canvas_panel(node: u64, desc: &CanvasPanelDesc, state: ControlState) -> WidgetOutput {
     emit_canvas_panel_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射绝对坐标画布面板图元，并通过外部字形塑形回调绘制子块标签。
 #[must_use]
 pub fn emit_canvas_panel_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

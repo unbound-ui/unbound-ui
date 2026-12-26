@@ -1,7 +1,3 @@
-//! 图形交换链合成表面（`SwapChainPanel`）。
-//!
-//! 对齐 WinUI 3 `SwapChainPanel`（归类为 `HostOrHardwareDependent`）：
-//! 提供 DirectX/Vulkan 交换链宿主画布占位、对角线栅格参考与后端标签，并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,28 +10,19 @@ use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 内部交换链画布圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const SURFACE_RADIUS: f32 = 4.0;
-/// 容器内边距（逻辑像素）。
 const PANEL_PADDING: f32 = 8.0;
-/// 后端标识标签字号（逻辑像素）。
 const LABEL_FONT_SIZE: f32 = 12.0;
 
-/// 图形交换链合成表面描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SwapChainPanelDesc {
-    /// 合成面板外框矩形。
     pub rect: Rect,
-    /// 图形后端或交换链描述标签。
     pub backend_label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl SwapChainPanelDesc {
-    /// 创建图形交换链合成表面描述符。
     #[must_use]
     pub fn new(rect: Rect, backend_label: impl Into<String>) -> Self {
         Self {
@@ -45,26 +32,22 @@ impl SwapChainPanelDesc {
         }
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（`"SwapChain Surface"`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "SwapChain Surface")
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射图形交换链合成表面图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_swap_chain_panel(
     node: u64,
@@ -74,7 +57,6 @@ pub fn emit_swap_chain_panel(
     emit_swap_chain_panel_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射图形交换链合成表面图元，并通过外部字形塑形回调绘制后端标签。
 #[must_use]
 pub fn emit_swap_chain_panel_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -148,7 +130,6 @@ pub fn emit_swap_chain_panel_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
 
     primitives.push(surface(surf_rect, SURFACE_RADIUS, canvas_bg, layer_z));
 
-    // 交换链视口对角线边界示意线。
     let x0 = surf_rect.origin.x + 8.0;
     let y0 = surf_rect.origin.y + 8.0;
     let x1 = (surf_rect.origin.x + surf_rect.width() - 8.0).max(x0);

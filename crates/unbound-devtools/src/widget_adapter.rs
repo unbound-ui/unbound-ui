@@ -1,19 +1,3 @@
-//! DevTools 原生组件适配器（零 `UiWorld` 污染，遵循 ADR-0080）。
-//!
-//! 统一封装 `unbound-widgets` 原生纯发射器（`emit_button`、`emit_toggle_button`、
-//! `emit_tabs_*`、`emit_text_input`、`shape_and_emit_select`、`emit_menu_with_text_ctx`、
-//! `emit_badge`、`emit_tooltip`、`emit_toast`、`emit_scrollbar` 等）的输出合流：
-//! 1. 通过 [`WidgetOutput::primitive_uses_payload`] 重定位全部载荷索引（覆盖 `Glyph`、
-//!    `GlyphColor`、`Image`、`Curve`、`ProceduralGrid`、`Triangle`、`GRADIENT_ANY`、
-//!    `CHECKERBOARD`）；
-//! 2. 重定位并合流 `clips`、`transforms`、`inspector_params`、`icons` 与 `overlays`；
-//! 3. 将图元、图标与浮层 `z` 平移映射并钳制进 [`DEVTOOLS_PANEL_Z_BASE`]..=[`DEVTOOLS_PANEL_Z_MAX`]
-//!    （`65_200..=65_535`）保留区间；
-//! 4. 将 `hit`、`sub_hits` 与浮层热区统一抬升至 [`DEBUG_LAYER`]（`255`），并强制所有合流
-//!    `scroll_areas` 显式声明 [`ScrollPersistence::Ephemeral`]（ADR-0062）；
-//! 5. 提供基于 `&mut TextCtx`（以及无头测试下的 CJK 双宽感知回退）的单行/多行文本测量、
-//!    省略截断与塑形辅助函数。
-
 use unbound_gpu::data::{GpuPrimitiveInstance, TRANSFORM_INDEX_MASK};
 use unbound_gpu::{CLIP_NONE, TRANSFORM_ANIMATED_BIT};
 use unbound_input::{ClipRect, DEBUG_LAYER, FocusId, FocusNode, FocusScope, FocusTree, ScopeId};
@@ -60,7 +44,6 @@ use super::{
     devtools_panel_tab_key, is_devtools_key,
 };
 
-/// 判断字符是否属于 CJK、全角标点、韩文或日文假名等双宽显示字符。
 #[must_use]
 pub const fn is_cjk_wide_char(ch: char) -> bool {
     let cp = ch as u32;
@@ -84,7 +67,6 @@ pub const fn is_cjk_wide_char(ch: char) -> bool {
     )
 }
 
-/// 无头模式下的 CJK 双宽感知单字符逻辑宽度估算（逻辑像素）。
 #[must_use]
 pub fn estimate_headless_char_width(ch: char, font_size: f32) -> f32 {
     let size = if font_size.is_finite() && font_size > 0.0 {
@@ -106,7 +88,6 @@ pub fn estimate_headless_char_width(ch: char, font_size: f32) -> f32 {
     }
 }
 
-/// 无头模式下的 CJK 双宽感知单行文本逻辑宽度估算（逻辑像素）。
 #[must_use]
 pub fn estimate_headless_text_width(text: &str, font_size: f32) -> f32 {
     if text.is_empty() {
@@ -117,7 +98,6 @@ pub fn estimate_headless_text_width(text: &str, font_size: f32) -> f32 {
         .sum()
 }
 
-/// 无头模式下的 CJK 双宽感知单行文本尺寸估算 `(width, line_height)`。
 #[must_use]
 pub fn estimate_headless_text_size(text: &str, font_size: f32) -> Vec2 {
     let size = if font_size.is_finite() && font_size > 0.0 {
@@ -128,7 +108,6 @@ pub fn estimate_headless_text_size(text: &str, font_size: f32) -> Vec2 {
     Vec2::new(estimate_headless_text_width(text, size), size * 1.35)
 }
 
-/// 基于真实 [`TextCtx`]（或无头 CJK 双宽感知回退）测量单行文本逻辑尺寸。
 #[must_use]
 pub fn measure_text_line(
     text_ctx: Option<&mut TextCtx<'_>>,
@@ -148,7 +127,6 @@ pub fn measure_text_line(
     }
 }
 
-/// 基于真实 [`TextCtx`]（或无头 CJK 双宽感知回退）测量在 `max_width` 内软折行后的多行文本尺寸。
 #[must_use]
 pub fn measure_text_multiline(
     mut text_ctx: Option<&mut TextCtx<'_>>,
@@ -210,7 +188,6 @@ pub fn measure_text_multiline(
     Vec2::new(widest, (total_lines.max(1) as f32) * line_h)
 }
 
-/// 基于真实 [`TextCtx`]（或无头 CJK 双宽感知回退）在 `max_width` 内对单行文本执行省略截断。
 #[must_use]
 pub fn ellipsize_text_line(
     text_ctx: Option<&mut TextCtx<'_>>,
@@ -251,7 +228,6 @@ pub fn ellipsize_text_line(
     out
 }
 
-/// 基于真实 [`TextCtx`]（或无头 CJK 双宽感知回退）按 `max_width` 将文本软折行为多行字符串。
 #[must_use]
 pub fn wrap_text_lines(
     mut text_ctx: Option<&mut TextCtx<'_>>,
@@ -316,7 +292,6 @@ pub fn wrap_text_lines(
     lines
 }
 
-/// 基于真实 [`TextCtx`] 在 `rect` 内对齐排版并光栅化单行文本（无头模式下返回空字形切片）。
 #[must_use]
 pub fn shape_text_line(
     text_ctx: Option<&mut TextCtx<'_>>,
@@ -336,7 +311,6 @@ pub fn shape_text_line(
     ctx.shape_line(text, rect, font_size, weight, align_x, align_y)
 }
 
-/// 将子组件深度平稳映射到 DevTools 面板保留 Z 区间 `[DEVTOOLS_PANEL_Z_BASE, DEVTOOLS_PANEL_Z_MAX]`。
 #[inline]
 #[must_use]
 pub fn map_devtools_panel_z(z_base: u16, raw_z: u16, raw_min_z: u16) -> u16 {
@@ -345,29 +319,21 @@ pub fn map_devtools_panel_z(z_base: u16, raw_z: u16, raw_min_z: u16) -> u16 {
         .clamp(DEVTOOLS_PANEL_Z_BASE, DEVTOOLS_PANEL_Z_MAX)
 }
 
-/// 检查视图无头焦点视觉条目（将焦点节点标识、视觉规格与可选裁剪矩形绑定，供 Focus Adorner Pass 消费）。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct DevToolsFocusVisualEntry {
-    /// 声明该焦点环的节点稳定标识（与 [`FocusTree`] 中节点键一致）。
     pub focus_id: FocusId,
-    /// 双层焦点环视觉规格（几何矩形、圆角与外扩/内缩边距）。
     pub spec: FocusVisualSpec,
-    /// 可选滚动或面板裁剪矩形（为空时采用 `CLIP_NONE`）。
     pub clip_rect: Option<Rect>,
 }
 
-/// 检查视图无头焦点合流载荷（编译期 `#[must_use]` 防静默丢弃，遵循 ADR-0087）。
 #[must_use = "FocusPayload must be consumed by the focus tree replay and Focus Adorner pass"]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FocusPayload {
-    /// 声明式焦点树发射指令（`BeginScope` / `Node` / `EndScope`）。
     pub focus_emits: Vec<FocusEmit>,
-    /// 本次合流产出的控件焦点视觉规格列表。
     pub focus_visuals: Vec<DevToolsFocusVisualEntry>,
 }
 
 impl FocusPayload {
-    /// 构造空的无头焦点合流载荷。
     pub const fn new() -> Self {
         Self {
             focus_emits: Vec::new(),
@@ -375,33 +341,27 @@ impl FocusPayload {
         }
     }
 
-    /// 返回载荷是否同时不含焦点树指令与焦点视觉条目。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.focus_emits.is_empty() && self.focus_visuals.is_empty()
     }
 
-    /// 追加单条焦点树发射指令。
     pub fn push_emit(&mut self, emit: FocusEmit) {
         self.focus_emits.push(emit);
     }
 
-    /// 打开一个焦点作用域。
     pub fn begin_scope(&mut self, scope: FocusScope) {
         self.focus_emits.push(FocusEmit::BeginScope(scope));
     }
 
-    /// 关闭当前栈顶焦点作用域。
     pub fn end_scope(&mut self) {
         self.focus_emits.push(FocusEmit::EndScope);
     }
 
-    /// 追加一个焦点节点。
     pub fn push_node(&mut self, node: FocusNode) {
         self.focus_emits.push(FocusEmit::Node(node));
     }
 
-    /// 登记一条焦点视觉规格（若同 `focus_id` 已存在则覆盖为最新规格）。
     pub fn push_visual(
         &mut self,
         focus_id: FocusId,
@@ -424,7 +384,6 @@ impl FocusPayload {
         }
     }
 
-    /// 合并另一份 [`FocusPayload`]（按顺序追加指令并去重更新视觉规格）。
     pub fn extend(&mut self, other: Self) {
         self.focus_emits.extend(other.focus_emits);
         for visual in other.focus_visuals {
@@ -432,7 +391,6 @@ impl FocusPayload {
         }
     }
 
-    /// 按声明顺序将 `focus_emits` 回放写入目标 [`FocusTree`]，并自动闭合未配对作用域。
     pub fn replay_into(&self, tree: &mut FocusTree) {
         let mut scope_depth = 0usize;
         for emit in &self.focus_emits {
@@ -458,7 +416,6 @@ impl FocusPayload {
         }
     }
 
-    /// 查询指定焦点节点对应的视觉规格条目。
     #[must_use]
     pub fn find_visual(&self, focus_id: FocusId) -> Option<&DevToolsFocusVisualEntry> {
         self.focus_visuals
@@ -467,26 +424,17 @@ impl FocusPayload {
     }
 }
 
-/// 单行 `DevToolsWidgetAdapter::emit_tree_view` 渲染规格（携带 DevTools 保留热区键与行扩展选项）。
 #[derive(Clone, Debug)]
 pub struct DevToolsTreeRowSpec {
-    /// 行主热区保留键（必须满足 [`super::is_devtools_key`]）。
     pub row_key: u64,
-    /// 展开/折叠箭头热区保留键（必须满足 [`super::is_devtools_key`]）。
     pub toggle_key: u64,
-    /// 行前置图标或外部纹理缩略图。
     pub icon: TreeRowIcon,
-    /// 当 `options.label_spans` 为空时使用的纯文本标签。
     pub plain_label: String,
-    /// 行级扩展选项（徽标、副文本、状态圆点、多色分段标签等）。
     pub options: TreeRowOptions,
-    /// 当前行是否处于选中态。
     pub selected: bool,
-    /// 当前行交互控制态（悬停/按下/禁用）。
     pub control: ControlState,
 }
 
-/// DevTools 原生组件适配器：零 `UiWorld` 污染（ADR-0080）合流 `unbound-widgets` 纯发射器输出。
 pub struct DevToolsWidgetAdapter<'a, 't> {
     target: &'a mut WidgetOutput,
     text_ctx: Option<&'a mut TextCtx<'t>>,
@@ -494,7 +442,6 @@ pub struct DevToolsWidgetAdapter<'a, 't> {
 }
 
 impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
-    /// 以真实 [`TextCtx`] 与宿主 [`SurfaceContext`] 构造适配器（强制关闭背板模糊请求，杜绝幽灵透明底）。
     #[must_use]
     pub fn with_text_ctx(
         target: &'a mut WidgetOutput,
@@ -508,7 +455,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         }
     }
 
-    /// 构造无头测试适配器（使用 CJK 双宽感知回退宽度估算，零字体光栅化依赖）。
     #[must_use]
     pub fn headless(target: &'a mut WidgetOutput) -> Self {
         Self {
@@ -518,7 +464,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         }
     }
 
-    /// 从可选 [`TextCtx`] 与宿主 [`SurfaceContext`] 构造适配器（强制 `supports_backdrop = false`）。
     #[must_use]
     pub fn new(
         target: &'a mut WidgetOutput,
@@ -532,31 +477,26 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         }
     }
 
-    /// 设置当前表面材质解析上下文（响应主题模式、[`SurfaceStyle`] 与系统透明策略，并强制 `supports_backdrop = false`）。
     #[must_use]
     pub fn with_surface_context(mut self, surface_ctx: SurfaceContext) -> Self {
         self.surface_ctx = surface_ctx.with_supports_backdrop(false);
         self
     }
 
-    /// 访问目标 [`WidgetOutput`] 只读引用。
     #[must_use]
     pub fn output(&self) -> &WidgetOutput {
         self.target
     }
 
-    /// 访问目标 [`WidgetOutput`] 可变引用。
     pub fn output_mut(&mut self) -> &mut WidgetOutput {
         self.target
     }
 
-    /// 测量单行文本逻辑尺寸（优先使用真实 `TextCtx`，否则回退 CJK 双宽感知估算）。
     #[must_use]
     pub fn measure_line(&mut self, text: &str, font_size: f32, weight: u16) -> Vec2 {
         measure_text_line(self.text_ctx.as_deref_mut(), text, font_size, weight)
     }
 
-    /// 测量在 `max_width` 内折行后的多行文本逻辑尺寸。
     #[must_use]
     pub fn measure_multiline(
         &mut self,
@@ -574,7 +514,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         )
     }
 
-    /// 在 `max_width` 内对单行文本执行省略截断。
     #[must_use]
     pub fn ellipsize_line(
         &mut self,
@@ -592,7 +531,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         )
     }
 
-    /// 在 `rect` 内对齐排版并光栅化单行文本。
     #[must_use]
     pub fn shape_line(
         &mut self,
@@ -614,21 +552,10 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         )
     }
 
-    /// 将任意 `unbound-widgets` 纯发射器产出的 [`WidgetOutput`] 合流至 DevTools 目标输出：
-    /// 1. 经 [`WidgetOutput::primitive_uses_payload`] 重定位全部载荷索引；
-    /// 2. 重定位并合流 `clips`、`transforms`、`inspector_params`、`icons` 与 `overlays`；
-    /// 3. 将所有图元、图标与浮层 `z` 平移映射进 `65_200..=65_535`；
-    /// 4. 将 `hit` / `sub_hits` / 浮层热区统一抬升至 [`DEBUG_LAYER`]（`255`）；
-    /// 5. 将 `scroll_areas` 统一标记为 [`DEBUG_LAYER`] 与 [`ScrollPersistence::Ephemeral`]。
     pub fn merge_output(&mut self, child: WidgetOutput, z_base: u16) -> FocusPayload {
         self.merge_output_clipped(child, z_base, None)
     }
 
-    /// 将任意 `unbound-widgets` 纯发射器产出的 [`WidgetOutput`] 合流至 DevTools 目标输出，
-    /// 并可选对所有热区施加裁剪矩形 `hit_clip`；同时按适配器当前 [`SurfaceContext`]
-    /// 解析声明式 [`SurfaceChrome`]（保留标准 `SurfaceChrome::overlay` 材质响应与 `LayerTier` 语义分区）；
-    /// 强制提取并返回 `#[must_use]` [`FocusPayload`]（包含 `focus_emits` 与 `focus_visual`），
-    /// 严禁静默丢弃焦点元数据（ADR-0087）。
     pub fn merge_output_clipped(
         &mut self,
         mut child: WidgetOutput,
@@ -772,7 +699,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
             self.target.sub_hits.push(sub);
         }
 
-        // 合流浮层并统一将浮层图元、图标与热区抬升至 DevTools 保留 Z 段与 DEBUG_LAYER。
         let overlay_z_base = base_z
             .saturating_add(16)
             .clamp(DEVTOOLS_PANEL_Z_BASE, DEVTOOLS_PANEL_Z_MAX);
@@ -832,7 +758,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
             self.target.overlays.push(ov);
         }
 
-        // 合流滚动区：强制显式 ScrollPersistence::Ephemeral 与 DEBUG_LAYER（ADR-0062）。
         for mut area in child.scroll_areas {
             area.layer = DEBUG_LAYER;
             area.persistence = ScrollPersistence::Ephemeral;
@@ -853,7 +778,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         focus_payload
     }
 
-    /// 发射唯一分割条原语 `emit_splitter_bar` 并合流至 DevTools 输出（含 `Role::Splitter` 无障碍节点）。
     pub fn emit_splitter_bar(
         &mut self,
         node: u64,
@@ -869,7 +793,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         self.merge_output(out, z_base)
     }
 
-    /// 发射框架原生 `Button` 并合流至 DevTools 输出。
     #[expect(clippy::too_many_arguments)]
     pub fn emit_button(
         &mut self,
@@ -898,7 +821,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         self.merge_output(out, z_base)
     }
 
-    /// 发射框架原生 `ToggleButton` 并合流至 DevTools 输出。
     #[expect(clippy::too_many_arguments)]
     pub fn emit_toggle_button(
         &mut self,
@@ -927,7 +849,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         self.merge_output(out, z_base)
     }
 
-    /// 发射框架原生 `Tabs` 背景条与指示器并合流至 DevTools 输出。
     pub fn emit_tabs_strip(
         &mut self,
         desc: &TabsDesc,
@@ -939,7 +860,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         self.merge_output(out, z_base)
     }
 
-    /// 发射框架原生 `Tabs`（含各标签页控制态）并合流至 DevTools 输出。
     #[expect(clippy::too_many_arguments)]
     pub fn emit_tabs_with_control_states(
         &mut self,
@@ -967,14 +887,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         self.merge_output(out, z_base)
     }
 
-    /// 发射 DevTools 顶层面板 `Tabs` 栏（原生 `Tabs` 组件 + 确定性重映射至 `DEVTOOLS_KEY_BASE`）。
-    ///
-    /// 严格守住 ADR-0074/0075/0080 不变量：
-    /// 1. 将 `tab_item_node` / `tab_close_node` / `tab_add_node` 全部确定性重映射为
-    ///    `devtools_panel_tab_key` / `devtools_panel_tab_close_key` / `devtools_panel_add_button_key`；
-    /// 2. 同步重映射 `sub_hits`、`sub_a11y`、`a11y.active_descendant` 与 `focus_emits`；
-    /// 3. 清除容器兜底 `out.hit`，避免吞噬顶栏空白区或污染键空间；
-    /// 4. 全部热区抬升至 `DEBUG_LAYER (255)` 且图元 Z 落入 `DEVTOOLS_PANEL_Z_BASE..=DEVTOOLS_PANEL_Z_MAX`。
     #[expect(clippy::too_many_arguments)]
     pub fn emit_panel_tabs(
         &mut self,
@@ -1000,7 +912,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         )
     }
 
-    /// 带自定义塑形回调的顶层面板 `Tabs` 发射入口（兼容无头单测 `shaper` 探针）。
     #[expect(clippy::too_many_arguments)]
     pub fn emit_panel_tabs_with_shaper(
         &mut self,
@@ -1061,8 +972,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
                 },
             )
         } else {
-            // 无头路径：仍走原生 `emit_tabs_strip` / `emit_tab` / `emit_tab_close` / `emit_tab_strip_action_button`，
-            // 确保无 `TextCtx` 单元测试下拥有完全一致的热区、A11y 与焦点树结构。
             let st = state.clone();
             let tokens = TabsTokens::for_desc(desc);
             let mut out = emit_tabs_strip(desc, &st, tokens);
@@ -1180,7 +1089,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
             out
         };
 
-        // 确定性重映射全部派生键至 DevTools 保留键空间，并清除容器兜底 out.hit。
         let remap_key = |raw: u64| -> u64 {
             if raw == add_raw_key {
                 return devtools_panel_add_button_key();
@@ -1223,7 +1131,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         self.merge_output_clipped(out, z_base, Some(ClipRect::new(desc.rect)))
     }
 
-    /// 发射框架原生 `TextInput` 并合流至 DevTools 输出。
     #[expect(clippy::too_many_arguments)]
     pub fn emit_text_input(
         &mut self,
@@ -1254,7 +1161,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         self.merge_output(out, z_base)
     }
 
-    /// 发射框架原生 `Select`（有 `TextCtx` 时自动走 `shape_and_emit_select`）并合流至 DevTools 输出。
     pub fn emit_select(
         &mut self,
         node: u64,
@@ -1271,7 +1177,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         self.merge_output(out, z_base)
     }
 
-    /// 发射框架原生 `Menu` / 上下文菜单并合流至 DevTools 输出，返回伴随 [`OverlayEntry`]。
     #[expect(clippy::too_many_arguments)]
     pub fn emit_context_menu(
         &mut self,
@@ -1302,7 +1207,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         (entry, fp)
     }
 
-    /// 发射框架原生 `Badge` 并合流至 DevTools 输出。
     pub fn emit_badge(
         &mut self,
         desc: &BadgeDesc,
@@ -1323,7 +1227,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         self.merge_output(out, z_base)
     }
 
-    /// 发射框架原生 `Tooltip` 并合流至 DevTools 输出，返回伴随 [`OverlayEntry`]。
     pub fn emit_tooltip(
         &mut self,
         node: u64,
@@ -1337,7 +1240,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         (entry, fp)
     }
 
-    /// 发射框架原生 `Toast` 并合流至 DevTools 输出。
     #[expect(clippy::too_many_arguments)]
     pub fn emit_toast(
         &mut self,
@@ -1355,7 +1257,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         self.merge_output(toast_out.output, z_base)
     }
 
-    /// 以调用方预塑形字形发射框架原生 `Toast` 并合流至 DevTools 输出。
     pub fn emit_toast_with_glyphs(
         &mut self,
         node: u64,
@@ -1369,8 +1270,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         self.merge_output(toast_out.output, z_base)
     }
 
-    /// 发射框架原生按需叠加 `ScrollBar`（[`emit_scrollbar`]）并合流至 DevTools 输出，
-    /// 统一抬升图元 Z 至 `65_200..=65_535` 并将轨道/滑块命中热区抬升至 [`DEBUG_LAYER`]。
     pub fn emit_scrollbar(
         &mut self,
         owner_node: u64,
@@ -1387,7 +1286,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         (bar_out, fp)
     }
 
-    /// 以调用方预塑形字形发射框架原生 `Button`（兼容 `TextCtx` 与测试 `shaper` 探针）。
     pub fn emit_button_with_glyphs(
         &mut self,
         node: u64,
@@ -1401,7 +1299,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         self.merge_output_clipped(out, z_base, hit_clip)
     }
 
-    /// 以显式颜色令牌与调用方预塑形字形发射框架原生 `Button`（用于激活态软主色等语义覆写）。
     #[expect(clippy::too_many_arguments)]
     pub fn emit_button_with_tokens_and_glyphs(
         &mut self,
@@ -1417,7 +1314,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         self.merge_output_clipped(out, z_base, hit_clip)
     }
 
-    /// 以调用方预塑形字形发射框架原生 `ToggleButton`（兼容 `TextCtx` 与测试 `shaper` 探针）。
     #[expect(clippy::too_many_arguments)]
     pub fn emit_toggle_button_with_glyphs(
         &mut self,
@@ -1433,7 +1329,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         self.merge_output_clipped(out, z_base, hit_clip)
     }
 
-    /// 以调用方预塑形字形发射框架原生 `Badge`（兼容 `TextCtx` 与测试 `shaper` 探针）。
     pub fn emit_badge_with_glyphs(
         &mut self,
         desc: &BadgeDesc,
@@ -1444,7 +1339,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         self.merge_output(out, z_base)
     }
 
-    /// 以调用方预塑形字形发射框架原生 `TextInput`（兼容 `TextCtx` 与测试 `shaper` 探针）。
     #[expect(clippy::too_many_arguments)]
     pub fn emit_text_input_with_glyphs(
         &mut self,
@@ -1461,8 +1355,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         self.merge_output_clipped(out, z_base, hit_clip)
     }
 
-    /// 以调用方预塑形行字形与 DevTools 稳定热区键发射框架原生不透明 `Menu`，
-    /// 同步重映射全部 `sub_hits` 与 `sub_a11y` 键空间以守住 `is_devtools_key()` 隔离不变量。
     #[expect(clippy::too_many_arguments)]
     pub fn emit_menu_with_rows_and_keys(
         &mut self,
@@ -1508,8 +1400,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         (entry, fp)
     }
 
-    /// 发射 DevTools 级联上下文菜单（原生 `MenuDesc`/`MenuState` 驱动根菜单 + 可选二级子菜单），
-    /// 全部热区、A11y 与 Focus 节点 100% 映射至 `is_devtools_key()` 与 `DEBUG_LAYER`。
     #[expect(clippy::too_many_arguments, clippy::type_complexity)]
     pub fn emit_cascading_menu(
         &mut self,
@@ -1556,13 +1446,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         fp
     }
 
-    /// 经由通用 `unbound-widgets::TreeView` 发射 DevTools 树形视图（背景、可见行、垂直与水平滚动条）。
-    ///
-    /// 严格守住 ADR-0074/0075/0080 与 ADR-0062 不变量：
-    /// 1. 清除容器兜底 `out.hit` 防遮挡，同时保留 `owner_scroll_key` 焦点作用域；
-    /// 2. 将每行主热区重映射至调用方提供的 `row_key`、将展开箭头 `sub_hits`/`sub_a11y` 重映射至 `toggle_key`；
-    /// 3. 全部热区抬升至 `DEBUG_LAYER (255)`，图元 Z 落入 `DEVTOOLS_PANEL_Z_BASE..=DEVTOOLS_PANEL_Z_MAX`；
-    /// 4. 垂直与水平滚动条对应的 `scroll_areas` 强制 `ScrollPersistence::Ephemeral`。
     #[expect(clippy::too_many_arguments)]
     pub fn emit_tree_view(
         &mut self,
@@ -1588,7 +1471,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         )
     }
 
-    /// 发射 DevTools 隔离态原生 `TreeView`，并经外部自定义塑形回调输出行文本（供 `emit_devtools_panel_with_shaper` 使用）。
     #[expect(clippy::too_many_arguments)]
     pub fn emit_tree_view_with_shaper(
         &mut self,
@@ -1634,7 +1516,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         }
         let hit_clip = Some(ClipRect::new(desc.rect));
 
-        // 1. 树容器背景与焦点作用域（清除容器兜底 out.hit，避免吞噬或污染面板命中）。
         let mut bg_out = emit_tree_background_with_hit(owner_scroll_key, desc, tokens);
         bg_out.hit = None;
         bg_out.sub_hits.clear();
@@ -1650,7 +1531,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
             .clamp(DEVTOOLS_PANEL_Z_BASE, DEVTOOLS_PANEL_Z_MAX);
         let font_size = desc.font_size();
 
-        // 2. 逐行发射可见行并重映射热区与 A11y 键空间。
         for row in visible_rows {
             if row.rect.max().y <= desc.rect.origin.y || row.rect.origin.y >= desc.rect.max().y {
                 continue;
@@ -1756,7 +1636,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
             fp.extend(self.merge_output_clipped(row_out, row_z_base, hit_clip));
         }
 
-        // 3. 发射垂直与水平滚动条（严格 Ephemeral + DEBUG_LAYER）。
         let sb_z = z_base
             .saturating_add(10)
             .clamp(DEVTOOLS_PANEL_Z_BASE, DEVTOOLS_PANEL_Z_MAX);
@@ -1817,7 +1696,6 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         fp
     }
 
-    /// 通过框架原生 [`emit_tooltip`] + 自动软折行发射多行不越框 `Tooltip`。
     #[expect(clippy::too_many_arguments)]
     pub fn emit_tooltip_wrapped(
         &mut self,
@@ -1989,32 +1867,26 @@ mod tests {
         assert_eq!(target.payloads.len(), 4);
         assert_eq!(target.clips.len(), 2);
         assert_eq!(target.primitives.len(), 2);
-        // Image 与 CHECKERBOARD 载荷索引均偏移 +2。
         assert_eq!(target.primitives[0].extra_payload_idx, 2);
         assert_eq!(target.primitives[1].extra_payload_idx, 3);
-        // 局部裁剪索引偏移 +1。
         assert_eq!(target.primitives[0].clip_idx, 1);
-        // 全部图元 Z 落入 DevTools 保留区间且保持相对顺序。
         assert!(target.primitives[0].depth_u16() >= DEVTOOLS_PANEL_Z_BASE);
         assert!(
             (DEVTOOLS_PANEL_Z_BASE..=DEVTOOLS_PANEL_Z_MAX)
                 .contains(&target.primitives[1].depth_u16())
         );
         assert!(target.primitives[1].depth_u16() > target.primitives[0].depth_u16());
-        // 所有热区均抬升至 DEBUG_LAYER (255)。
         assert_eq!(target.sub_hits.len(), 2);
         for hit in &target.sub_hits {
             assert_eq!(hit.layer, DEBUG_LAYER);
             assert!(hit.z >= u32::from(DEVTOOLS_PANEL_Z_BASE));
             assert!(hit.z <= u32::from(DEVTOOLS_PANEL_Z_MAX));
         }
-        // 浮层合流且浮层热区与图元同样抬升。
         assert_eq!(target.overlays.len(), 1);
         assert_eq!(target.overlays[0].hits[0].layer, DEBUG_LAYER);
         assert!(target.overlays[0].primitives[0].depth_u16() >= DEVTOOLS_PANEL_Z_BASE);
         assert_eq!(target.overlays[0].primitives[0].clip_idx, 1);
         assert_eq!(target.overlays[0].icons[0].clip_idx, 1);
-        // 滚动区合流且强制 Ephemeral 与 DEBUG_LAYER。
         assert_eq!(target.scroll_areas.len(), 1);
         assert_eq!(target.scroll_areas[0].layer, DEBUG_LAYER);
         assert_eq!(

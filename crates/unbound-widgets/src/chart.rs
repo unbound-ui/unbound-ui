@@ -1,9 +1,3 @@
-//! 画布上的折线图、面积图与柱状图（Chart）。
-//!
-//! 图表是一个*视图*：它持有坐标范围与悬停状态，从不持有原始数据。
-//! 坐标轴会选择整数刻度参考线，且每个序列都通过同一 [`ChartDesc::map_point`]
-//! 映射，因此提示框与绘制点绝不会出现位置偏差。曲线在 CPU 上展平为二次段，
-//! 从而使 GPU 路径与线框渲染器保持一致。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -19,38 +13,23 @@ use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
 
-/// 绘图区内边距：左侧留给数值标签，底部留给分类标签。
 pub const CHART_INSET: (f32, f32, f32, f32) = (36.0, 10.0, 10.0, 20.0);
-/// 曲线宽度。
 pub const CHART_STROKE: f32 = 2.0;
-/// 提示框尺寸。
 pub const TOOLTIP_SIZE: (f32, f32) = (140.0, 44.0);
-/// 选中数据点所需的最大指针距离（屏幕像素）。
 pub const HOVER_RADIUS: f32 = 18.0;
 
-/// 序列的绘制方式。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SeriesKind {
-    /// 平滑折线。
     #[default]
     Line,
-    /// 带填充基线的折线（面积图）。
     Area,
-    /// 每个数据点对应一根柱子。
     Bar,
 }
 
-/// 单个数据序列。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChartSeries {
-    /// 数据空间中的点集。
     pub points: Vec<Vec2>,
-    /// 序列颜色。
-    ///
-    /// 标准系列色取 `PRIMARY` / `SUCCESS` / `WARNING` / `ERROR`，
-    /// 与 WinUI Fluent 2 数据可视化的语义色一致。
     pub token: Token,
-    /// 绘制方式。
     pub kind: SeriesKind,
 }
 
@@ -83,22 +62,14 @@ impl ChartSeries {
     }
 }
 
-/// 图表描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChartDesc {
-    /// 完整图表矩形。
     pub rect: Rect,
-    /// 数据序列列表。
     pub series: Vec<ChartSeries>,
-    /// X 轴数据范围。
     pub x_range: (f32, f32),
-    /// Y 轴数据范围。
     pub y_range: (f32, f32),
-    /// 每个坐标轴的参考线数量。
     pub divisions: u32,
-    /// 是否绘制网格。
     pub show_grid: bool,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
@@ -116,10 +87,8 @@ impl ChartDesc {
         }
     }
 
-    /// 附加数据序列。
     #[must_use]
     pub fn with_series(mut self, series: Vec<ChartSeries>) -> Self {
-        // 当未显式设置范围时，从数据自动派生。
         let bounds = series.iter().flat_map(|series| series.points.iter()).fold(
             None::<(f32, f32, f32, f32)>,
             |acc, point| {
@@ -146,7 +115,6 @@ impl ChartDesc {
         self
     }
 
-    /// 坐标轴内部的绘图区域。
     #[must_use]
     pub fn plot_rect(&self) -> Rect {
         let (left, top, right, bottom) = CHART_INSET;
@@ -158,7 +126,6 @@ impl ChartDesc {
         )
     }
 
-    /// 将数据点映射到绘图区域坐标。
     #[must_use]
     pub fn map_point(&self, point: Vec2) -> Vec2 {
         let plot = self.plot_rect();
@@ -172,7 +139,6 @@ impl ChartDesc {
         )
     }
 
-    /// 水平参考线位置。
     #[must_use]
     pub fn y_guides(&self) -> Vec<f32> {
         let plot = self.plot_rect();
@@ -181,7 +147,6 @@ impl ChartDesc {
             .collect()
     }
 
-    /// 垂直参考线位置。
     #[must_use]
     pub fn x_guides(&self) -> Vec<f32> {
         let plot = self.plot_rect();
@@ -190,7 +155,6 @@ impl ChartDesc {
             .collect()
     }
 
-    /// 距离屏幕坐标最近的 `(series, index)`。
     #[must_use]
     pub fn nearest(&self, pointer: Vec2) -> Option<(usize, usize)> {
         let mut best: Option<(f32, usize, usize)> = None;
@@ -209,10 +173,8 @@ impl ChartDesc {
     }
 }
 
-/// 单个图表的悬停状态。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ChartState {
-    /// 指针位于图表内时的坐标位置。
     pub pointer: Option<Vec2>,
 }
 
@@ -222,29 +184,22 @@ impl ChartState {
         Self::default()
     }
 
-    /// 记录指针位置。
     pub fn hover(&mut self, pointer: Vec2) {
         self.pointer = Some(pointer);
     }
 
-    /// 清除悬停状态。
     pub fn clear(&mut self) {
         self.pointer = None;
     }
 }
 
-/// 单个图表的发射结果。
 #[derive(Clone, Debug)]
 pub struct ChartOutput {
-    /// 网格、序列、标记点与提示框。
     pub output: WidgetOutput,
-    /// 悬停某点时的提示框矩形。
     pub tooltip: Option<Rect>,
-    /// 当前悬停的数据点。
     pub hovered: Option<Vec2>,
 }
 
-/// 发射图表。`tooltip_glyphs` 绘制在提示框内部。
 #[must_use]
 pub fn emit_chart(
     node: u64,
@@ -263,7 +218,6 @@ pub fn emit_chart(
             primitives.push(surface(
                 Rect::new(plot.origin.x, y - 0.5, plot.size.x, 1.0),
                 0.0,
-                // 网格/参考线 1px `GRID`，对齐 WinUI `DividerStrokeColorDefault` 的数据网格档。
                 Token::GRID,
                 z,
             ));
@@ -322,7 +276,6 @@ pub fn emit_chart(
                                 plot.max().y - mapped.y,
                             ),
                             0.0,
-                            // 面积底色跟随系列色：四个标准系列各取对应的低饱和 `*_SOFT` 令牌。
                             area_fill(series.token),
                             z + 1,
                         ));
@@ -334,8 +287,6 @@ pub fn emit_chart(
     }
 
     let hovered = state.pointer.and_then(|pointer| desc.nearest(pointer));
-    // 即使未悬停任何点，十字准线、高亮圆点与提示框也保留固定槽位：
-    // 仅通过不透明度控制可见性，因此移动指针绝不会重排图元池。
     let hover_paint = hovered.map(|(series_index, point_index)| {
         let series = &desc.series[series_index];
         let mapped = desc.map_point(series.points[point_index]);
@@ -421,10 +372,6 @@ pub fn emit_chart(
     }
 }
 
-/// 面积图的填充底色：标准系列色映射到各自的低饱和 `*_SOFT` 令牌。
-///
-/// 之前一律硬编码 `PRIMARY_SOFT`，导致 SUCCESS/WARNING/ERROR 面积图也披着主色蓝底；
-/// 映射后「系列色用 PRIMARY/SUCCESS/WARNING/ERROR」在面积图上同样成立。
 fn area_fill(token: Token) -> Token {
     if token == Token::PRIMARY {
         Token::PRIMARY_SOFT
@@ -502,13 +449,11 @@ fn push_line(
 }
 
 impl ChartDesc {
-    /// 创建无 Rect 的折线/柱状/面积图表描述符。
     #[must_use]
     pub fn plot(series: Vec<crate::chart::ChartSeries>) -> Self {
         Self::new(Rect::ZERO).with_series(series)
     }
 
-    /// 显式指定 X/Y 轴数据范围。
     #[must_use]
     pub fn with_ranges(mut self, x_range: (f32, f32), y_range: (f32, f32)) -> Self {
         self.x_range = x_range;
@@ -687,8 +632,6 @@ mod tests {
     fn an_empty_chart_still_paints_its_grid() {
         let desc = ChartDesc::new(Rect::new(0.0, 0.0, 400.0, 240.0));
         let output = emit_chart(3, &desc, &ChartState::new(), &[], ControlState::default());
-        // 十条网格线加上三个始终存在的悬停槽位
-        // （十字准线、高亮圆点、提示框背景），未悬停时以不透明度 0 隐藏。
         assert_eq!(output.output.primitives.len(), 13);
         assert!(output.tooltip.is_none());
     }

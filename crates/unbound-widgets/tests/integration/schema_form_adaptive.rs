@@ -1,5 +1,4 @@
-//! `SchemaForm` 自适应 CJK 标签列、超长标签省略与行尾动作槽集成测试。
-//! lang-allow: CJK 标签宽度自适应与省略行为必须以中文字面量作为测量输入
+// lang-allow: CJK 标签宽度自适应与省略行为必须以中文字面量作为测量输入
 
 use unbound_input::pick;
 use unbound_math::Rect;
@@ -69,7 +68,6 @@ fn cjk_long_labels_never_overlap_controls_across_800_1280_1920() {
         let rows = desc.layout_rows();
         assert_eq!(rows.len(), fields.len());
         for row in &rows {
-            // 标签矩形右边界严格小于输入控件左边界，且保留至少 12px 间距。
             assert!(
                 !row.label_rect.intersects(&row.control_rect),
                 "width={width}, row={}: label_rect {:?} overlaps control_rect {:?}",
@@ -83,7 +81,6 @@ fn cjk_long_labels_never_overlap_controls_across_800_1280_1920() {
                 row.index,
                 row.control_rect.origin.x - row.label_rect.max().x
             );
-            // 实际显示文本宽度严格不超过标签可用列宽。
             let display_w = estimate_label_text_width(&row.display_label, LABEL_FONT_SIZE);
             assert!(
                 display_w <= row.label_rect.size.x + 1e-3,
@@ -131,7 +128,6 @@ fn overly_long_cjk_label_automatically_elides_and_respects_builder_overrides() {
     );
     assert!(row.control_rect.origin.x - row.label_rect.max().x >= LABEL_CONTROL_GAP - 1e-3);
 
-    // 验证显式 builder 覆写最小/最大宽与比例。
     let custom = SchemaFormDesc::new(rect, fields)
         .with_label_width_bounds(180.0, 240.0)
         .with_label_max_ratio(0.30);
@@ -150,7 +146,6 @@ fn trailing_action_slot_shrinks_control_without_overlap_and_is_clickable() {
     let state = SchemaFormState::from_schema(&fields);
     let rows = desc.layout_rows();
 
-    // 第 0、1 行有行尾动作，第 2 行无行尾动作。
     let action_r0 = rows[0]
         .trailing_action_rect
         .expect("row 0 should have trailing action rect");
@@ -162,7 +157,6 @@ fn trailing_action_slot_shrinks_control_without_overlap_and_is_clickable() {
         "row 2 without trailing_action_label must not reserve trailing slot"
     );
 
-    // 有行尾动作时输入控件自动收缩，与动作按钮零重叠并保留 TRAILING_ACTION_GAP。
     assert!(
         rows[0].control_rect.size.x < rows[2].control_rect.size.x,
         "row with trailing action should shrink control width"
@@ -173,7 +167,6 @@ fn trailing_action_slot_shrinks_control_without_overlap_and_is_clickable() {
     assert!(!rows[1].control_rect.intersects(&action_r1));
     assert!(action_r1.origin.x - rows[1].control_rect.max().x >= TRAILING_ACTION_GAP - 1e-3);
 
-    // 几何 hit_test 精确返回 TrailingAction(idx) 与 ControlClicked(idx)。
     assert_eq!(
         desc.hit_test(action_r0.center()),
         Some(SchemaFormEvent::TrailingAction(0))
@@ -187,7 +180,6 @@ fn trailing_action_slot_shrinks_control_without_overlap_and_is_clickable() {
         Some(SchemaFormEvent::ControlClicked(0))
     );
 
-    // emit_schema_form 注册的子命中区域可被输入路由器精确拾取。
     let base_node = 4096_u64;
     let mut scene = SceneCollector::new(1);
     let out = emit_schema_form(base_node, &desc, &state, ControlState::default(), &[]);
@@ -201,7 +193,6 @@ fn trailing_action_slot_shrinks_control_without_overlap_and_is_clickable() {
         pick(&scene.regions, action_r1.center()).expect("trailing action 1 must be pickable");
     assert_eq!(picked1.node, schema_form_trailing_action_node(base_node, 1));
 
-    // 24 态恒定图元数契约验证（含行尾动作槽）。
     let base_prim_count = out.primitives.len();
     for phase in [
         PointerPhase::Idle,

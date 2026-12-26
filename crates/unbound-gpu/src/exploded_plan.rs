@@ -1,30 +1,18 @@
-//! 单帧爆炸视图 3D/2D 双段录制计划（ADR-0111）。
-//!
-//! 本模块为纯 CPU 计划数据，零 Vulkan 设备依赖，可在任意无 GPU 环境下独立单测。
-
 use ash::vk;
 
-/// 单帧爆炸视图 3D/2D 双段录制计划（仅在爆炸视图激活时构建）。
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct ExplodedFramePlan {
-    /// 3D 爆炸段总图元数（宿主 3D 图元 + 毛玻璃 3D 代理 + 可选层线框），位于 `[0..seg3d_count)`。
     pub(crate) seg3d_count: u32,
-    /// 2D 屏幕叠加段起始偏移与数量（DevTools 抽屉 + HUD + 2D 标签）。
     pub(crate) overlay_2d_start: u32,
     pub(crate) overlay_2d_count: u32,
-    /// 可选语义舞台暗场底板起始偏移与数量（位于 `host_content_vp` 2D 最底层）。
     pub(crate) stage_start: u32,
     pub(crate) stage_count: u32,
-    /// 3D 段外扩整数物理像素硬件 Scissor（严格隔离 `host_content_vp`）。
     pub(crate) host_scissor: vk::Rect2D,
-    /// 本帧槽位对应的 `ExplodedViewParamsBuf` BDA 地址。
     pub(crate) params_bda: u64,
-    /// 是否冻结 `CustomViewport` 离屏刷新。
     pub(crate) freeze_custom_viewports: bool,
 }
 
 impl ExplodedFramePlan {
-    /// 计算本帧爆炸视图提交的总图元数量（3D 段 + 2D 叠加段 + 舞台暗场底板，饱和加法）。
     #[must_use]
     pub(crate) const fn total_submitted(&self) -> u32 {
         self.seg3d_count

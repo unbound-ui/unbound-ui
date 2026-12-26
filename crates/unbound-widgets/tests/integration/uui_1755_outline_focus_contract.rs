@@ -1,14 +1,3 @@
-//! Spec #1755（ADR-0124）独立黑盒契约与回归测试：`unbound-widgets` 无头 `Scene` 图元输出接缝。
-//!
-//! 仅通过 `unbound-widgets` 与 `unbound-theme` 公开 API 验证：
-//! 1. 不同外框主宽度（`1.0 / 2.0 / 4.0px` 与超界钳制 `0.2 -> 1.0`, `9.0 -> 4.0`, `NaN -> 1.0`）及
-//!    外扩间距（`0.0 / 2.0 / 4.0px` 与超界钳制）在无头 `SceneCollector` 中的图元几何输出；
-//! 2. 多种 `CornerSettings` 组合（`Sharp`、`RadiusScale::None`、`XiaomiAlive`、`Generous`）及
-//!    `inner_radius == 0.0` 下的严格同心圆角归零、外扩与超椭圆曲率 `n` 继承；
-//! 3. 选中外框（单层强调色 `1.0x`）、轻焦点外框（`0.75x`）与焦点环（双层高对比度 `SubElement::FocusRing`）
-//!    的双轨语义隔离及 `FocusVisualPolicy`（`Auto` / `Always` / `Never`）显隐边界；
-//! 4. 切换外框宽度与外扩间距前后的零布局重排不变量。
-
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimFlags, PrimType, SubElement};
 use unbound_icons::FluentIcon;
 use unbound_input::{FocusVisualPolicy, Router};
@@ -89,7 +78,6 @@ fn outset_outline_and_focus_ring_scale_across_widths_clamps_and_gaps() {
                 ),
             );
 
-            // 1. ItemsView 选中外框（单层 Token::PRIMARY）精确遵循钳制后的主宽度与外扩间距。
             let items_span = collector.span(10).expect("items span");
             let selected_outline = items_span[1 + 2 * 2 + 1];
             let expand = expected_g + expected_w;
@@ -130,7 +118,6 @@ fn outset_outline_and_focus_ring_scale_across_widths_clamps_and_gaps() {
                 "selection outline h",
             );
 
-            // 2. Switch 焦点环（双层 SubElement::FocusRing）按缩放倍率与外扩间距同步伸缩。
             let scale = expected_w / 2.0;
             let expected_outer_w = 2.0 * scale;
             let expected_inner_w = 1.0 * scale;
@@ -212,7 +199,7 @@ fn concentric_radii_enforce_sharp_zero_and_inherit_superellipse_curvature() {
         outset_gap: 2.0,
     }));
     let metrics = theme.outline_metrics();
-    let expand = metrics.outset_gap + metrics.selection_outline_width; // 5.0px
+    let expand = metrics.outset_gap + metrics.selection_outline_width;
 
     let items_desc = ItemsViewDesc::new(Rect::new(16.0, 16.0, 300.0, 110.0), 3)
         .grid(3)
@@ -223,7 +210,6 @@ fn concentric_radii_enforce_sharp_zero_and_inherit_superellipse_curvature() {
         ..ControlState::default()
     };
 
-    // 1. 直角模式组合（CornerPreset::Sharp 与 CornerRadiusScale::None）：外框与焦点环圆角严格归 0.0。
     let sharp_contexts = [
         CornerContext::new(CornerSettings {
             preset: CornerPreset::Sharp,
@@ -265,8 +251,6 @@ fn concentric_radii_enforce_sharp_zero_and_inherit_superellipse_curvature() {
         );
     }
 
-    // 2. 圆角模式组合（XiaomiAlive + Standard / XiaomiAlive + Generous / Standard + Generous）：
-    //    外框圆角严格等于 `缩放后内层圆角 + 外扩距离`，且继承 CornerContext 超椭圆曲率 n。
     let rounded_contexts = [
         CornerContext::new(CornerSettings {
             preset: CornerPreset::XiaomiAlive,
@@ -344,7 +328,6 @@ fn concentric_radii_enforce_sharp_zero_and_inherit_superellipse_curvature() {
         );
     }
 
-    // 3. inner_radius == 0.0（含局部混合直角）：即使在 XiaomiAlive + Generous 模式下，零圆角端仍严格归 0.0。
     let generous_xiaomi = CornerContext::new(CornerSettings {
         preset: CornerPreset::XiaomiAlive,
         radius_scale: CornerRadiusScale::Generous,
@@ -422,7 +405,6 @@ fn dual_track_semantics_and_focus_visual_policy_stay_strictly_isolated() {
         .with_rect(card_rect)
         .selected(true);
 
-    // 1. FocusVisualPolicy::Auto vs Always vs Never：仅控制 FocusRing，绝不隐藏选中外框。
     let policy_cases = [
         (FocusVisualPolicy::Auto, false, false),
         (FocusVisualPolicy::Auto, true, true),
@@ -461,7 +443,6 @@ fn dual_track_semantics_and_focus_visual_policy_stay_strictly_isolated() {
         collector.set_focus_visual_policy(policy);
         collector.push(50, emit_items_view(50, &items_desc, ctrl, &mut []));
 
-        // 选中外框在所有策略下均保持可见且为 Token::PRIMARY。
         let outline = collector.span(50).expect("items span")[1 + 2 + 1];
         assert_eq!(outline.prim_type(), PrimType::Stroke);
         assert_eq!(outline.border_token_or_tex, u32::from(Token::PRIMARY.raw()));
@@ -472,7 +453,6 @@ fn dual_track_semantics_and_focus_visual_policy_stay_strictly_isolated() {
             "selection outline must remain visible regardless of FocusVisualPolicy",
         );
 
-        // 焦点环严格受策略控制。
         assert_eq!(
             collector.focus_adorner_span(50).is_some(),
             expect_focus_ring,
@@ -480,7 +460,6 @@ fn dual_track_semantics_and_focus_visual_policy_stay_strictly_isolated() {
         );
     }
 
-    // 2. 跨主宽度（1.0 / 2.0 / 4.0px）验证 1.0x 选中外框、0.75x 轻焦点与双层焦点环缩放比例精确一致。
     for primary_w in [1.0_f32, 2.0, 4.0] {
         let mut t = ThemeState::default();
         let _ = t.set_outline_settings(OutlineSettings {
@@ -513,21 +492,18 @@ fn dual_track_semantics_and_focus_visual_policy_stay_strictly_isolated() {
             .expect("feature card light focus outline");
         let focus_adorner = collector.focus_adorner_span(60).expect("focus adorner");
 
-        // 1.0x 选中外框
         approx_eq(
             f16_to_f32(selection_outline.border_width),
             primary_w,
             0.02,
             "1.0x selection outline width",
         );
-        // 0.75x 轻焦点外框
         approx_eq(
             f16_to_f32(light_focus_outline.border_width),
             primary_w * 0.75,
             0.02,
             "0.75x light focus outline width",
         );
-        // 双层焦点环：外层 2.0 * (primary_w / 2.0) = primary_w，内层 1.0 * (primary_w / 2.0) = primary_w * 0.5
         approx_eq(
             f16_to_f32(focus_adorner[1].border_width),
             primary_w,
@@ -658,7 +634,6 @@ fn changing_outline_width_and_gap_preserves_zero_layout_reflow() {
             baseline_card_body = Some(card_geom);
         }
 
-        // 同时验证动态安全留白随宽度与间距单调递增。
         let metrics = theme.outline_metrics();
         approx_eq(
             metrics.safe_margin(1.0),

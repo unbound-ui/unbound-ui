@@ -1,14 +1,3 @@
-//! 单一底板所有权（ADR-0132）与跨仓帧级同色背景重叠门禁集成契约测试。
-//!
-//! 覆盖工单 #1874 的四大核心验收契约：
-//! 1. 单窗格 `depth == 0` 下 `WorkspacePaneFrameWidget` 跳过全幅面板底板且零 `AcrylicPreset::Pane` 模糊；
-//!    分屏态或 `depth > 0` 嵌套态正常发射语义底板与 1px 结构边；
-//! 2. 非 Mica / `Solid` 模式下窗口清屏 `clear_alpha == 1.0` 且 `Token::SURFACE` 不透明非纯黑，
-//!    配合 `TitleBarChrome` 透明态不出现透黑条带；
-//! 3. 跨仓可复用的 `assert_frame_no_same_color_surface_overlap` 在标准单窗格工作区组合场景
-//!    （深/浅双主题）下零误报通过；
-//! 4. 故意叠压双层同色 `Token::WORKSPACE_SURFACE` 时，门禁精确检出违例节点键与重叠比例。
-
 use unbound_abi::{Dim, Edges, RawNodeDesc};
 use unbound_app::appearance::{AppearanceCaps, WindowAppearance};
 use unbound_app::testing::{
@@ -134,7 +123,6 @@ impl Application for SingleSurfaceSceneApp {
 
 #[test]
 fn single_pane_depth_zero_emits_zero_pane_blur_while_split_and_nested_emit_panel() {
-    // 1. 单窗格 depth == 0：Acrylic 下 0 个 Pane 模糊，不发射冗余全幅底板。
     let mut single_rt = AppRuntime::new(
         SingleSurfaceSceneApp {
             pane_depth: 0,
@@ -153,7 +141,6 @@ fn single_pane_depth_zero_emits_zero_pane_blur_while_split_and_nested_emit_panel
         "single-pane depth=0 must not trigger AcrylicPreset::Pane blur"
     );
 
-    // 2. 多窗格分屏 depth == 0：正常发射 Pane 档亚克力模糊。
     let mut split_rt = AppRuntime::new(
         SingleSurfaceSceneApp {
             pane_depth: 0,
@@ -176,7 +163,6 @@ fn single_pane_depth_zero_emits_zero_pane_blur_while_split_and_nested_emit_panel
         "split workspace pane must emit AcrylicPreset::Pane backdrop"
     );
 
-    // 3. 嵌套窗格 depth == 1：正常发射 Pane 档亚克力模糊。
     let mut nested_rt = AppRuntime::new(
         SingleSurfaceSceneApp {
             pane_depth: 1,
@@ -263,7 +249,6 @@ fn non_mica_solid_mode_clears_with_opaque_surface_and_titlebar_never_shows_black
 
 #[test]
 fn frame_overlap_gate_passes_clean_single_surface_scene_and_catches_duplicate_workspace_bg() {
-    // 1. 标准单一底板场景：深色与浅色主题均零同色叠压。
     for theme in [ThemeKind::Dark, ThemeKind::Light] {
         let mut clean_rt = AppRuntime::new(
             SingleSurfaceSceneApp {
@@ -282,7 +267,6 @@ fn frame_overlap_gate_passes_clean_single_surface_scene_and_catches_duplicate_wo
         assert_frame_no_same_color_surface_overlap(&clean_rt);
     }
 
-    // 2. 注入双层同色 WORKSPACE_SURFACE：门禁必须精准拦截并定位内外两层节点键。
     let mut dirty_rt = AppRuntime::new(
         SingleSurfaceSceneApp {
             pane_depth: 0,
@@ -321,7 +305,6 @@ fn frame_overlap_gate_passes_clean_single_surface_scene_and_catches_duplicate_wo
             )
         });
 
-    // 3. 显式豁免节点键后应放行。
     let upper_key = hit.upper_node_key.expect("upper node key must exist");
     let exempted = check_frame_surface_overlaps_with_config(
         &dirty_rt,

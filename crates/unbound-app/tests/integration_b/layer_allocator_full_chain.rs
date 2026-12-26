@@ -1,16 +1,3 @@
-//! 四维全链条无头叠层验收集成测试（ADR-0147 / #2333 / #2336）。
-//!
-//! 覆盖完整 6 层覆盖场景：`ImmersiveStage -> 毛玻璃 Flyout -> 嵌套 Select 下拉 ->
-//! GlobalNotice -> Modal -> Modal 内 Select`，逐一断言四维红线：
-//! 1. **单调深度**：`PackedZ` 严格单调递增且任意子浮层 `child.packed_z > parent.packed_z`；
-//! 2. **毛玻璃 4 段预算与仲裁**：单帧去重正 `split_z <= MAX_BACKDROP_TIERS (4)`，重叠超限时
-//!    按语义优先级仲裁并显式降级为 `Solid`（不篡改 `packed_z`）；
-//! 3. **命中归属不穿透**：`router.pick` 在毛玻璃 Flyout 内点击嵌套 Select 面板命中 Select，
-//!    模态激活时下层 GlobalNotice 与 Flyout 被模态屏障拦截（`inert`），点击模态内 Select
-//!    准确命中模态内 Select；
-//! 4. **Z 序感知轻退与焦点恢复**：`Esc` 与外部点击严格按从高到低顺序逐层轻退
-//!    （模态内 Select -> Modal -> Flyout 内 Select -> Flyout）并正确恢复焦点。
-
 use unbound_abi::{LayerTier, PackedZ, RawNodeDesc};
 use unbound_app::{
     AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, FlyoutDesc,
@@ -157,7 +144,6 @@ fn full_chain_headless_hit_ownership_and_z_aware_dismiss() {
     );
     let _ = rt.frame(0.0);
 
-    // 1. 非模态态：打开 Flyout 内的 Select 下拉，断言命中归属不穿透且严格高于宿主 Flyout。
     let flyout_trigger = rt
         .widget_rect(FLYOUT_SELECT_KEY)
         .expect("flyout select trigger must be mounted");
@@ -198,11 +184,9 @@ fn full_chain_headless_hit_ownership_and_z_aware_dismiss() {
         );
     }
 
-    // 校验非模态 4 层（ImmersiveStage + Flyout + Select + GlobalNotice）栈审计无跨层穿透。
     let non_modal_audit = audit_overlay_stack(&rt);
     non_modal_audit.assert_clean();
 
-    // 2. 激活 Modal 并打开 Modal 内 Select：下层 GlobalNotice 与 Flyout 被模态屏障拦截。
     rt.application_mut().modal_open = true;
     rt.invalidate();
     let _ = rt.frame(0.048);
@@ -248,7 +232,6 @@ fn full_chain_headless_hit_ownership_and_z_aware_dismiss() {
         modal_opt_hit.node
     );
 
-    // 3. Z 序感知轻退：连续按 Esc 严格按 Modal.Select -> Modal -> Flyout.Select -> Flyout 退栈。
     let (_, consumed_1) =
         rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     let _ = rt.frame(0.096);
@@ -380,7 +363,6 @@ fn light_dismiss_consumes_same_pointer_down_and_preserves_passthrough() {
         .center();
     let overlay_rect = Rect::new(400.0, 180.0, 200.0, 120.0);
 
-    // 1. 默认消费型轻关闭浮层：按下锚点按钮关闭浮层，同手势抬起不得穿透触发锚点 Click。
     rt.open_overlay(OverlayEntry::popover(
         POPOVER_ABSORB,
         unbound_widgets::overlay::OverlayAnchor::Mounted(
@@ -397,7 +379,6 @@ fn light_dismiss_consumes_same_pointer_down_and_preserves_passthrough() {
         "same-gesture Click on anchor must be blocked after consuming light-dismiss"
     );
 
-    // 2. 显式透传轻关闭浮层：关闭浮层的同时允许点击无关背景按钮。
     let pass_entry = OverlayEntry::popover(
         POPOVER_PASS,
         unbound_widgets::overlay::OverlayAnchor::Mounted(
@@ -486,7 +467,6 @@ fn barrier_inert_matches_modal_pointer_down_production_path() {
     );
     let _ = rt.frame(0.0);
 
-    // 校验屏障契约与真实 Modal 栈深度对齐。
     let modal_barrier = PackedZ(LayerTier::MODAL_STACK_BASE);
     assert!(is_node_inert_for_barrier(
         PackedZ(LayerTier::GLOBAL_NOTICE_BASE),
@@ -501,7 +481,6 @@ fn barrier_inert_matches_modal_pointer_down_production_path() {
         Some(modal_barrier)
     ));
 
-    // 点击背景按钮必须被模态屏障阻断。
     let bg_center = rt
         .widget_rect(BG_BTN)
         .expect("background button rect must exist")
@@ -510,7 +489,6 @@ fn barrier_inert_matches_modal_pointer_down_production_path() {
     let _ = rt.pointer_up(bg_center, PointerButton::Left);
     assert_eq!(rt.application().bg_clicks, 0);
 
-    // 点击位于模态下方的 GlobalNotice 不得命中其条目节点。
     let notice_key = notice_host_item_key(NOTICE_HOST_KEY, NOTICE_ITEM_ID);
     if let Some(notice_rect) = rt.widget_rect(notice_key) {
         let hit = rt

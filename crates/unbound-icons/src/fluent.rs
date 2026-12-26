@@ -1,8 +1,3 @@
-//! 内置语义矢量图标目录（`FluentIcon`）：基于 MIT Fluent UI System Icons 20×20 光学规范（ADR-0078）。
-//!
-//! 所有图标均采用规范 `20×20` 视口与统一 `1.5px` 光学线宽（或实心填充轮廓），
-//! 由 `resvg` + `tiny-skia` 按精确物理像素光栅化至 `u_atlas_r8[56..64]`，彻底根除旧版硬编码固定像素偏移畸变。
-
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 
@@ -10,29 +5,19 @@ use rustc_hash::FxHashMap;
 
 use crate::types::IconVariant;
 
-/// 内置语义图标分类（供 Showcase 图标浏览器筛选）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum FluentIconCategory {
-    /// 导航与方向。
     Navigation,
-    /// 常用操作。
     Actions,
-    /// 文件与目录。
     Files,
-    /// 媒体与播放。
     Media,
-    /// 编辑与排版。
     Editing,
-    /// 状态与提示。
     Status,
-    /// 系统与开发。
     System,
-    /// 布局与视图。
     Layout,
 }
 
 impl FluentIconCategory {
-    /// 全部分类清单。
     pub const ALL: &'static [Self] = &[
         Self::Navigation,
         Self::Actions,
@@ -44,7 +29,6 @@ impl FluentIconCategory {
         Self::Layout,
     ];
 
-    /// 英文分类标签。
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -60,23 +44,16 @@ impl FluentIconCategory {
     }
 }
 
-/// 单个内置图标的规范路径元数据。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct FluentGlyphSpec {
-    /// 规范视口边长（标准 20.0）。
     pub view_box: f32,
-    /// Regular 变体 SVG `d` 路径。
     pub regular_d: &'static str,
-    /// 可选 Filled 变体 SVG `d` 路径（`None` 时自动复用 `regular_d`）。
     pub filled_d: Option<&'static str>,
-    /// `true` 表示 `regular_d` 为开放/线性描边路径（1.5px 圆头圆角）；`false` 表示闭合填充路径。
     pub regular_stroke: bool,
-    /// `true` 表示 `filled_d` 为描边路径，`false` 表示实心填充。
     pub filled_stroke: bool,
 }
 
 impl FluentGlyphSpec {
-    /// 定义线性描边为主的 Regular 图标（可选实心 Filled 路径）。
     const fn stroke(regular_d: &'static str, filled_d: Option<&'static str>) -> Self {
         Self {
             view_box: 20.0,
@@ -87,7 +64,6 @@ impl FluentGlyphSpec {
         }
     }
 
-    /// 定义双变体均为实心填充的图标。
     const fn filled(regular_d: &'static str) -> Self {
         Self {
             view_box: 20.0,
@@ -98,7 +74,6 @@ impl FluentGlyphSpec {
         }
     }
 
-    /// 按变体组装为最小标准 `<svg>` 字符串供 `resvg` 光栅化。
     #[must_use]
     pub fn to_svg(self, variant: IconVariant) -> String {
         let (d, is_stroke) = match variant {
@@ -122,7 +97,6 @@ impl FluentGlyphSpec {
         } else {
             r##"" fill="#ffffff" stroke="none"/></svg>"##
         };
-        // 标准 20x20 视口快路径：零浮点格式化开销，仅一次精确预分配拼接。
         if (vb - 20.0).abs() <= f32::EPSILON {
             const PREFIX_20: &str =
                 r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d=""#;
@@ -143,10 +117,8 @@ impl FluentGlyphSpec {
     }
 }
 
-/// 内置语义矢量图标枚举（完整覆盖原 `ShellIcon` 与 `IconId` 并集及扩展语义）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum FluentIcon {
-    // ── Navigation ──
     Menu,
     Home,
     Back,
@@ -164,7 +136,6 @@ pub enum FluentIcon {
     Link,
     Globe,
 
-    // ── Actions ──
     Refresh,
     RotateCw,
     RotateCcw,
@@ -205,7 +176,6 @@ pub enum FluentIcon {
     SelectAll,
     SelectInvert,
 
-    // ── Files ──
     Folder,
     FolderOpen,
     FolderAdd,
@@ -226,7 +196,6 @@ pub enum FluentIcon {
     Desktop,
     Cloud,
 
-    // ── Media ──
     Play,
     Pause,
     Stop,
@@ -238,7 +207,6 @@ pub enum FluentIcon {
     Repeat,
     Shuffle,
 
-    // ── Editing ──
     Bold,
     Italic,
     Underline,
@@ -252,7 +220,6 @@ pub enum FluentIcon {
     FlipHorizontal,
     FlipVertical,
 
-    // ── Status ──
     Info,
     Warning,
     Error,
@@ -271,7 +238,6 @@ pub enum FluentIcon {
     Pulse,
     Radar,
 
-    // ── System ──
     Settings,
     Sliders,
     Terminal,
@@ -300,7 +266,6 @@ pub enum FluentIcon {
     Bluetooth,
     Accessibility,
 
-    // ── Layout ──
     Grid,
     List,
     Layers,
@@ -344,7 +309,6 @@ pub enum FluentIcon {
 }
 
 impl FluentIcon {
-    /// 全部内置图标清单（供 Showcase 图标浏览器与全覆盖光栅化单测使用）。
     pub const ALL: &'static [Self] = &[
         Self::Menu,
         Self::Home,
@@ -528,7 +492,6 @@ impl FluentIcon {
         Self::GitBranch,
     ];
 
-    /// 返回 Rust 枚举变体名（供 Showcase 搜索与一键复制）。
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -715,11 +678,9 @@ impl FluentIcon {
         }
     }
 
-    /// 按 PascalCase 枚举变体名查找对应的 [`FluentIcon`]（未命中返回 `None`）。
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
         let trimmed = name.trim();
-        // 快速拦截空串、超长名与含控制字符/非 ASCII 字母数字的畸形输入。
         if trimmed.is_empty()
             || trimmed.len() > 32
             || !trimmed.bytes().all(|b| b.is_ascii_alphanumeric())
@@ -737,7 +698,6 @@ impl FluentIcon {
         index.get(trimmed).copied()
     }
 
-    /// 返回所属分类。
     #[must_use]
     pub const fn category(self) -> FluentIconCategory {
         match self {
@@ -931,12 +891,10 @@ impl FluentIcon {
         }
     }
 
-    /// 根据文件扩展名返回确定性内置语义图标（供 `SystemIconSource` 跨平台回退）。
     #[must_use]
     pub fn from_extension(ext: &str) -> Self {
         let trimmed = ext.trim().trim_start_matches('.');
         let bytes = trimmed.as_bytes();
-        // 全部已知扩展名均 <= 4 字节且仅含 ASCII 字母数字；栈上小写化，零堆分配。
         if bytes.is_empty() || bytes.len() > 8 {
             return Self::File;
         }
@@ -962,11 +920,9 @@ impl FluentIcon {
         }
     }
 
-    /// 返回该图标的 `20×20` 光学路径规格。
     #[must_use]
     pub const fn spec(self) -> FluentGlyphSpec {
         match self {
-            // ── Navigation ──
             Self::Menu => FluentGlyphSpec::stroke("M3 5.5H17M3 10H17M3 14.5H17", None),
             Self::Home => FluentGlyphSpec::stroke(
                 "M3.5 9.2L10 3.5L16.5 9.2V16A1 1 0 0 1 15.5 17H12V12.2H8V17H4.5A1 1 0 0 1 3.5 16V9.2Z",
@@ -1003,8 +959,6 @@ impl FluentIcon {
                 None,
             ),
 
-            // ── Actions ──
-            // 清晰流畅的 Fluent 20×20 顺时针刷新圆弧 + 锐利单箭头（彻底替代旧 6 曲线重叠畸变）
             Self::Refresh | Self::RotateCw => {
                 FluentGlyphSpec::stroke("M15.8 6.2A6.5 6.5 0 1 0 16.4 11.3M16.2 3V6.6H12.6", None)
             }
@@ -1105,7 +1059,6 @@ impl FluentIcon {
                 None,
             ),
 
-            // ── Files ──
             Self::Folder => FluentGlyphSpec::stroke(
                 "M2.8 5.8A1.6 1.6 0 0 1 4.4 4.2H7.8L9.5 6H15.6A1.6 1.6 0 0 1 17.2 7.6V14.4A1.6 1.6 0 0 1 15.6 16H4.4A1.6 1.6 0 0 1 2.8 14.4V5.8Z",
                 Some(
@@ -1161,7 +1114,6 @@ impl FluentIcon {
                 None,
             ),
 
-            // ── Media ──
             Self::Play => FluentGlyphSpec::stroke(
                 "M6.2 4.5L15.8 10L6.2 15.5V4.5Z",
                 Some(
@@ -1180,7 +1132,6 @@ impl FluentIcon {
                 FluentGlyphSpec::stroke("M14.5 5V15M5 5.5L11.5 10L5 14.5V5.5Z", None)
             }
 
-            // ── Editing ──
             Self::Bold => FluentGlyphSpec::stroke(
                 "M6 4.5H10.8A2.6 2.6 0 0 1 10.8 9.7H6ZM6 9.7H11.5A2.9 2.9 0 0 1 11.5 15.5H6Z",
                 None,
@@ -1223,7 +1174,6 @@ impl FluentIcon {
                 "M10 2.5L12.4 7.3L17.6 8.1L13.8 11.8L14.7 17L10 14.5L5.3 17L6.2 11.8L2.4 8.1L7.6 7.3L10 2.5Z",
             ),
 
-            // ── Status ──
             Self::Info => {
                 FluentGlyphSpec::stroke("M10 3A7 7 0 1 0 10.01 3ZM10 9V13.5M10 6.5H10.01", None)
             }
@@ -1286,7 +1236,6 @@ impl FluentIcon {
                 None,
             ),
 
-            // ── System ──
             Self::Settings => FluentGlyphSpec::stroke(
                 "M8.6 2.5H11.4L12 4.7C12.6 4.9 13.2 5.2 13.7 5.6L15.8 4.8L17.2 7.2L15.6 8.8C15.7 9.6 15.7 10.4 15.6 11.2L17.2 12.8L15.8 15.2L13.7 14.4C13.2 14.8 12.6 15.1 12 15.3L11.4 17.5H8.6L8 15.3C7.4 15.1 6.8 14.8 6.3 14.4L4.2 15.2L2.8 12.8L4.4 11.2C4.3 10.4 4.3 9.6 4.4 8.8L2.8 7.2L4.2 4.8L6.3 5.6C6.8 5.2 7.4 4.9 8 4.7L8.6 2.5ZM10 7.4A2.6 2.6 0 1 0 10 12.6A2.6 2.6 0 1 0 10 7.4Z",
                 Some(
@@ -1317,7 +1266,6 @@ impl FluentIcon {
                 "M11.2 2.8L4.8 10.8H9.8L8.8 17.2L15.2 9.2H10.2L11.2 2.8Z",
                 Some("M11.5 2.2L4.2 11.2H9.6L8.5 17.8L15.8 8.8H10.4L11.5 2.2Z"),
             ),
-            // 45° 斜向 Fluent 20×20 火箭轮廓（箭体、双侧尾翼、圆形舷窗与尾焰）
             Self::Rocket => FluentGlyphSpec::stroke(
                 "M5.8 11.4C7.2 7.2 10.8 4 16.5 3.5C16 9.2 12.8 12.8 8.6 14.2ZM8.3 7.6L4.6 8.2L3.2 10.6L5.8 11.4M12.4 11.7L11.8 15.4L9.4 16.8L8.6 14.2M11.6 7.3A1.15 1.15 0 1 0 11.61 7.3ZM5.4 13C4 13.5 3.5 15 3.5 16.5C5 16.5 6.5 16 7 14.6",
                 None,
@@ -1367,7 +1315,6 @@ impl FluentIcon {
                 FluentGlyphSpec::stroke("M4.5 7H13V15.5H4.5ZM7 7V4.5H15.5V13H13", None)
             }
 
-            // ── Layout ──
             Self::Grid | Self::LargeIconsView => FluentGlyphSpec::stroke(
                 "M3.5 3.5H8.5V8.5H3.5ZM11.5 3.5H16.5V8.5H11.5ZM3.5 11.5H8.5V16.5H3.5ZM11.5 11.5H16.5V16.5H11.5Z",
                 None,
@@ -1567,7 +1514,6 @@ impl FluentIcon {
         }
     }
 
-    /// 生成指定变体的标准 SVG 文本。
     #[must_use]
     pub fn to_svg(self, variant: IconVariant) -> String {
         self.spec().to_svg(variant)

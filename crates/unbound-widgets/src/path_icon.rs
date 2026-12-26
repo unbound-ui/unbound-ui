@@ -1,7 +1,3 @@
-//! 矢量路径图标（`PathIcon`）。
-//!
-//! 对齐 WinUI 3 `PathIcon`：通过统一图标渲染管线发射 [`IconDrawCommand`]，
-//! 支持自定义 [`PathIconSource`] 与确定性默认矢量路径，在 24 态下保持恒定图元与图标指令数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -15,26 +11,18 @@ use crate::primitive::surface;
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 图标槽位圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const ICON_RADIUS: f32 = 4.0;
-/// 默认对等展示用 24×24 视口 SVG 菱形与星芒矢量路径数据。
 const DEFAULT_PATH_DATA: &str = "M12 2L22 12L12 22L2 12ZM12 7L15 12L12 17L9 12Z";
-/// 默认矢量路径描边线宽（规范 24×24 视口坐标系）。
 const DEFAULT_PATH_STROKE_WIDTH: f32 = 1.75;
 
-/// 矢量路径图标描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PathIconDesc {
-    /// 图标外框矩形。
     pub rect: Rect,
-    /// 可选自定义 SVG 路径源（供统一图标渲染管线消费）。
     pub source: Option<PathIconSource>,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl PathIconDesc {
-    /// 创建矢量路径图标描述符。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -44,7 +32,6 @@ impl PathIconDesc {
         }
     }
 
-    /// 从统一图标源 [`PathIconSource`] 创建矢量路径图标描述符。
     #[must_use]
     pub fn from_source(rect: Rect, source: PathIconSource) -> Self {
         Self {
@@ -54,39 +41,33 @@ impl PathIconDesc {
         }
     }
 
-    /// 设置自定义 SVG 路径源。
     #[must_use]
     pub fn with_source(mut self, source: PathIconSource) -> Self {
         self.source = Some(source);
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect)
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 构造默认对等展示用 [`PathIconSource`]。
 fn default_path_source() -> PathIconSource {
     PathIconSource::new(DEFAULT_PATH_DATA, Rect::new(0.0, 0.0, 24.0, 24.0))
         .with_stroke(DEFAULT_PATH_STROKE_WIDTH)
 }
 
-/// 发射矢量路径图标图元与延迟图标绘制指令。
 #[must_use]
 pub fn emit_path_icon(node: u64, desc: &PathIconDesc, state: ControlState) -> WidgetOutput {
     let base_z = z_to_u16(desc.z);

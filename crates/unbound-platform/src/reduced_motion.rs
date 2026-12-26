@@ -1,13 +1,3 @@
-//! 跨平台操作系统「减弱动画（Reduced Motion）」无障碍偏好查询。
-//!
-//! * Windows：调用 `SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, ...)` 读取系统
-//!   「显示动画」开关；关闭（`0`）时返回 `true`（偏好减弱动画）。
-//! * Linux：支持环境变量 `UNBOUND_REDUCED_MOTION` 显式覆写（`1`/`true` 开启、`0`/`false` 关闭），
-//!   未设置时尝试读取 GNOME `org.gnome.desktop.interface enable-animations` 偏好并缓存结果，
-//!   不可用时默认返回 `false`（正常播放动画）。
-//! * 其它平台：默认返回 `false`。
-
-/// 解析环境变量 `UNBOUND_REDUCED_MOTION` 取值。
 #[must_use]
 pub fn parse_reduced_motion_env(raw: &str) -> Option<bool> {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -17,10 +7,6 @@ pub fn parse_reduced_motion_env(raw: &str) -> Option<bool> {
     }
 }
 
-/// 解析 GNOME `gsettings get org.gnome.desktop.interface enable-animations` 输出。
-///
-/// 返回 `Some(true)` 表示用户偏好减弱动画（即 `enable-animations == false`）；
-/// 返回 `Some(false)` 表示允许正常动画（`enable-animations == true`）。
 #[must_use]
 pub fn parse_gnome_enable_animations(raw: &str) -> Option<bool> {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -30,9 +16,6 @@ pub fn parse_gnome_enable_animations(raw: &str) -> Option<bool> {
     }
 }
 
-/// 查询当前操作系统是否开启了「减弱动画（Reduced Motion）」无障碍偏好。
-///
-/// 返回 `true` 时，框架级主题过渡与动效应自动降级为瞬切。
 #[must_use]
 pub fn prefers_reduced_motion() -> bool {
     if let Ok(raw) = std::env::var("UNBOUND_REDUCED_MOTION") {

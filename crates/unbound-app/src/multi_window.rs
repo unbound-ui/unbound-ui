@@ -1,9 +1,3 @@
-//! 多窗口共享 `VkDevice` 协调器运行时。
-//!
-//! 使同一进程内的主窗口与多个辅助窗口共享单一底层 [`Arc<Gpu>`] 设备与共享基础图集
-//! [`Arc<AtlasSet>`]，同时为每个窗口维持独立的 [`AppRuntime`]、[`Surface`]、[`Swapchain`]、
-//! [`Renderer`]、[`FramePacer`] 与事件路由。
-
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
@@ -70,28 +64,16 @@ use unbound_theme::ThemeKind;
 
 pub use unbound_platform::window::{GhostPurpose, WindowLaunchToken};
 
-/// 辅助窗口的获取与复用策略。
-///
-/// 默认采用按需创建（[`WindowAcquireStrategy::OnDemand`]），
-/// 并预留 [`WindowAcquireStrategy::Pooled`] 扩展变体以便后续演进为隐藏窗口对象池。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum WindowAcquireStrategy {
-    /// 每次打开辅助窗口时按需创建原生窗口与渲染资源，关闭时销毁。
     #[default]
     OnDemand,
-    /// 预留扩展：从可复用窗口池借出与归还隐藏辅助窗口。
     Pooled,
 }
 
-/// 为新打开的窗口构造对应 [`Application`] 实例的工厂契约。
 pub trait MultiWindowFactory<A: Application> {
-    /// 当协调器打开或注册编号为 `id` 的窗口时，根据其配置构造应用实例。
     fn create(&mut self, id: WindowId, config: &WindowConfig) -> A;
 
-    /// 可选：按单窗粒度返回该窗口的显式宿主能力覆写。
-    ///
-    /// 返回 `None` 时沿用请求显式绑定的能力或协调器主窗能力（支持混合拓扑，例如
-    /// `BareSurface` 主窗 + `DesktopApp` 次窗/独立调试窗）。
     fn host_capabilities(
         &self,
         _id: WindowId,
@@ -115,7 +97,6 @@ fn platform_window_id(window: &NativeWindow) -> WindowId {
     WindowId(window.id().0 as u64)
 }
 
-/// 判断交换链重建返回的真实范围是否滞后于当前窗口客户区尺寸（如最小化还原过渡帧）。
 #[must_use]
 pub(crate) const fn should_retry_swapchain_after_recreate(
     requested: (u32, u32),
@@ -124,9 +105,6 @@ pub(crate) const fn should_retry_swapchain_after_recreate(
     actual.0 == 0 || actual.1 == 0 || actual.0 != requested.0 || actual.1 != requested.1
 }
 
-/// 将平台层拖拽缩放不动边锚点映射为 GPU 交换链呈现重力。
-///
-/// 拖拽左/上边缘缩放时需固定右/下不动边（`Max`），空闲或拖拽右/下边缘时保持默认的左上锚定（`Min`）。
 #[must_use]
 pub(crate) const fn resize_anchor_to_present_gravity(
     anchor: unbound_platform::ResizeAnchor,
@@ -144,10 +122,6 @@ pub(crate) const fn resize_anchor_to_present_gravity(
     unbound_gpu::PresentGravity::new(x, y)
 }
 
-/// 构造携带合成方式与当前拖拽缩放呈现重力的交换链 [`PresentConfig`]。
-///
-/// `WM_EXITSIZEMOVE` 清零锚点后不得单独触发多余的 `Swapchain::recreate()`，
-/// 新重力会在下次尺寸变更创建/重建交换链时自动生效。
 #[must_use]
 pub(crate) fn build_present_config(
     enabled_device_extensions: &[String],
@@ -160,42 +134,21 @@ pub(crate) fn build_present_config(
         .with_present_gravity(resize_anchor_to_present_gravity(resize_anchor))
 }
 
-/// 单个窗口的独立运行时与渲染上下文。
-///
-/// 底层 [`Gpu`] 与 [`AtlasSet`] 由 [`MultiWindowCoordinator`] 统一共享，
-/// 本结构体仅持有逐窗口独立的 [`AppRuntime`]、[`Surface`]、
-/// [`Swapchain`] 与 [`Renderer`] 与轻量帧节拍配置/可见性镜像；真实 [`FramePacer`] 实例由平台层
-/// `PlatformState::pacer` 作为单一真相源持有。
 pub struct WindowContext<A: Application> {
-    /// 窗口独立的应用运行时。
     pub runtime: AppRuntime<A>,
-    /// 窗口帧率与节流配置（建窗前暂存配置，建窗后与平台 `state.pacer` 保持镜像）。
     frame_pacing_config: unbound_platform::FramePacingConfig,
-    /// 窗口可见性镜像（用于无平台句柄时的挂起判定与跨窗显隐向 `state.pacer` 落地）。
     pacer_visible: bool,
-    /// 窗口最小化态镜像（用于无平台句柄时的挂起判定）。
     pacer_minimized: bool,
-    /// 窗口遮挡态镜像（用于无平台句柄时的挂起判定）。
     pacer_occluded: bool,
-    /// 窗口前台聚焦态镜像（用于跨窗激活与建窗初始化向 `state.pacer` 落地）。
     pacer_focused: bool,
-    /// 是否存在尚未同步到平台 `state.pacer` 的配置或显隐/挂起状态（含首次建窗初始化）。
     pacer_state_dirty: bool,
-    /// 跨窗操作请求的待落地即时唤醒标记。
     pacer_pending_immediate: bool,
-    /// 跨窗操作请求的待落地常规帧唤醒标记。
     pacer_pending_frame: bool,
-    /// 跨窗操作记录的待落地活跃信号标记。
     pacer_pending_activity: bool,
-    /// 共享设备上的逐窗口渲染器。
     renderer: Option<Renderer>,
-    /// 逐窗口 Vulkan 表面。
     surface: Option<Surface>,
-    /// 逐窗口交换链。
     swapchain: Option<Swapchain>,
-    /// 可跨交换链重建稳定持有的 Win32 DirectComposition visual 控制器。
     dcomp_controller: Option<Arc<unbound_gpu::Win32DCompVisualController>>,
-    /// 窗口创建配置快照。
     pub config: WindowConfig,
     pointer: Vec2,
     modifiers: Modifiers,
@@ -207,12 +160,9 @@ pub struct WindowContext<A: Application> {
     frame_dropped: bool,
     os_scale: f32,
     frame_metrics: Option<Arc<FrameHitMetrics>>,
-    /// 本窗口的主题过渡驱动器（多可见窗口共享协调器时间戳同步推进）。
     theme_driver: ThemeTransitionDriver,
     appearance: WindowAppearance,
-    /// 本窗口的实时动效背景单调时钟（用于计算平滑相位与失焦降速）。
     live_motion_clock: unbound_widgets::LiveMotionClock,
-    /// 实时动效单调纪元基准时间。
     live_motion_epoch: Instant,
     external_gpu_slots: ExternalGpuSlotMap,
     bound_snapshots:
@@ -224,59 +174,36 @@ pub struct WindowContext<A: Application> {
     screen_origin: (i32, i32),
     outer_bounds: ScreenRect,
     normal_bounds: Option<ScreenRect>,
-    /// 运行时生效的最小逻辑尺寸约束（`(0, 0)` 表示无最小限制）。
     min_size: (u32, u32),
-    /// 运行时生效的最大逻辑尺寸约束（`None` 表示对应轴无最大限制）。
     max_size: (Option<u32>, Option<u32>),
     was_suspended: bool,
-    /// 零窗后台常驻与托盘休眠状态机（跟踪当前窗口可见性与 `HideToTray` 恢复意图）。
     residency: crate::WindowResidencyState,
-    /// 当前窗口绑定的浅/深双态应用图标（`BareSurface` 未显式提供时为 `None`，不注入框架默认图标）。
     app_icon: Option<crate::icon::AppIcon>,
-    /// 最近一次已应用到原生窗口的图标深浅态（避免每帧重复下发 `WM_SETICON`）。
     applied_icon_dark: Option<bool>,
-    /// 启动画面浅色大图标已上传的外部 Bindless 纹理槽位。
     splash_icon_light_slot: Option<u32>,
-    /// 启动画面深色大图标已上传的外部 Bindless 纹理槽位。
     splash_icon_dark_slot: Option<u32>,
-    /// 单窗口同宿启动画面状态机（仅启用启动画面的主窗口持有）。
     splash: Option<crate::splash::SplashController>,
-    /// 启动画面外部就绪句柄（未提供时首帧自动进入最短驻留与淡出流程）。
     startup_handle: Option<crate::splash::StartupHandle>,
-    /// 零白屏首帧保护：首帧提交完成后再显示主窗口。
     deferred_show_on_first_frame: bool,
-    /// 隐藏态复显保护：从隐藏态恢复可见时先渲染并提交一帧新画面，再显式显示与按需激活窗口。
     deferred_reveal: crate::DeferredRevealState,
-    /// 净帧隐藏保护（`HideAfterCleanPresent` / `MinimizeAfterCleanPresent`）：先提交一帧干净画面，再隐藏或最小化窗口并休眠。
     deferred_hide: crate::DeferredHideState,
-    /// 通用窗口内容护盾状态机（业务中立：策略、激活态、多缓冲清零与 Cloak-Before-Reveal 门控）。
     content_shield: crate::WindowContentShieldState,
-    /// 是否已完成至少一次交换链呈现。
     first_frame_presented: bool,
-    /// 软光栅窗口在本次可见周期内是否已完成首次 DWM 重定向表面提交。
     software_surface_committed: bool,
-    /// 已注册的 3D 视口自定义渲染通道工厂集合。
     viewport_pass_factories: Vec<crate::window_host_core::RegisteredViewportPassFactory>,
-    /// 缓存最近一次同步到原生窗口的 IME 允许状态，仅在变化时下发平台调用。
     ime_allowed: Option<bool>,
-    /// 缓存最近一次同步到原生窗口的 IME 物理光标区，用于去重与仲裁显式覆盖。
     ime_cursor_sync: crate::window_runner::ImeCursorSyncState,
-    /// 本帧是否已处理应用层显式下发的 `WindowCommand::SetImeCursorArea`。
     explicit_ime_area_set: bool,
-    /// Native Win32 HWND (stored as `isize`) for real-time modal drag ghost tracking.
     native_hwnd: Option<isize>,
-    /// 本窗口作为 `DragProxy` 幽灵窗时，在自身独立 `Renderer` 上注册的共享快照纹理与本地外部槽位。
     drag_proxy_bound_snapshot: Option<(Arc<unbound_gpu::SharedSnapshotTexture>, u32)>,
 }
 
 impl<A: Application> WindowContext<A> {
-    /// 基于给定应用实例与窗口配置创建独立窗口上下文。
     #[must_use]
     pub fn new(app: A, config: &WindowConfig) -> Self {
         *Self::new_boxed(app, config)
     }
 
-    /// 按显式 [`crate::host_capabilities::HostCapabilities`] 创建独立窗口上下文。
     #[must_use]
     pub fn new_with_host_capabilities(
         app: A,
@@ -286,7 +213,6 @@ impl<A: Application> WindowContext<A> {
         *Self::new_boxed_with_host_capabilities(app, config, host_capabilities)
     }
 
-    /// 直接在堆上构造独立窗口上下文，避免调用方在栈上传递或移动完整 `WindowContext<A>`。
     #[must_use]
     pub fn new_boxed(app: A, config: &WindowConfig) -> Box<Self> {
         Self::new_boxed_with_host_capabilities(
@@ -296,7 +222,6 @@ impl<A: Application> WindowContext<A> {
         )
     }
 
-    /// 直接在堆上按显式 [`crate::host_capabilities::HostCapabilities`] 构造独立窗口上下文。
     #[must_use]
     pub fn new_boxed_with_host_capabilities(
         app: A,
@@ -313,7 +238,6 @@ impl<A: Application> WindowContext<A> {
         };
         let mut runtime = AppRuntime::with_host_capabilities(app, viewport, host_capabilities);
         runtime.set_window_outer_bounds(initial_outer_bounds);
-        // 若应用在 init() 中已通过 ctx.set_backdrop 显式指定后景材质，则以应用偏好为准，不再被 config.backdrop 覆写。
         if runtime.backdrop().is_none() && config.backdrop.is_some() {
             runtime.set_backdrop(config.backdrop);
         }
@@ -406,35 +330,29 @@ impl<A: Application> WindowContext<A> {
         })
     }
 
-    /// 返回窗口客户区左上角在屏幕物理坐标系中的原点。
     #[must_use]
     pub const fn screen_origin(&self) -> (i32, i32) {
         self.screen_origin
     }
 
-    /// 返回当前窗口的零窗后台常驻状态快照。
     #[must_use]
     pub const fn residency(&self) -> crate::WindowResidencyState {
         self.residency
     }
 
-    /// 返回当前窗口的内容护盾状态机只读引用。
     #[must_use]
     pub const fn content_shield(&self) -> &crate::WindowContentShieldState {
         &self.content_shield
     }
 
-    /// 返回当前窗口延迟显现门控状态（只读）。
     pub const fn deferred_reveal(&self) -> &crate::DeferredRevealState {
         &self.deferred_reveal
     }
 
-    /// 返回当前窗口的内容护盾状态机可变引用。
     pub fn content_shield_mut(&mut self) -> &mut crate::WindowContentShieldState {
         &mut self.content_shield
     }
 
-    /// 返回当前窗口交换链缓冲槽数量（无交换链时按 `MAILBOX` 三缓冲上限保守估算为 `3`）。
     #[must_use]
     pub(crate) fn swapchain_image_count(&self) -> u32 {
         self.swapchain
@@ -443,7 +361,6 @@ impl<A: Application> WindowContext<A> {
             .max(2)
     }
 
-    /// 设置窗口客户区左上角在屏幕物理坐标系中的原点（供无头多窗与原生窗口移动事件同步）。
     pub fn set_screen_origin(&mut self, origin: (i32, i32)) {
         self.screen_origin = origin;
         self.outer_bounds.x = origin.0;
@@ -451,49 +368,41 @@ impl<A: Application> WindowContext<A> {
         self.runtime.set_window_outer_bounds(self.outer_bounds);
     }
 
-    /// Returns the window outer frame top-left position in physical screen coordinates.
     #[must_use]
     pub const fn outer_position(&self) -> (i32, i32) {
         (self.outer_bounds.x, self.outer_bounds.y)
     }
 
-    /// Returns the window outer frame bounds in physical screen coordinates.
     #[must_use]
     pub const fn outer_bounds(&self) -> ScreenRect {
         self.outer_bounds
     }
 
-    /// Updates the window outer frame bounds in physical screen coordinates and syncs `AppRuntime`.
     pub fn set_outer_bounds(&mut self, bounds: ScreenRect) {
         self.outer_bounds = bounds;
         self.runtime.set_window_outer_bounds(bounds);
     }
 
-    /// 更新并同步非最大化普通状态下的外框矩形。
     pub fn set_normal_bounds(&mut self, bounds: Option<ScreenRect>) {
         self.normal_bounds = bounds;
         self.runtime.set_window_normal_bounds(bounds);
     }
 
-    /// 返回窗口在非最大化普通状态下的外框物理矩形。
     #[must_use]
     pub const fn normal_bounds(&self) -> Option<ScreenRect> {
         self.normal_bounds
     }
 
-    /// 返回当前生效的最小逻辑尺寸约束。
     #[must_use]
     pub const fn min_size(&self) -> (u32, u32) {
         self.min_size
     }
 
-    /// 返回当前生效的最大逻辑尺寸约束（`None` 表示对应轴无限制）。
     #[must_use]
     pub const fn max_size(&self) -> (Option<u32>, Option<u32>) {
         self.max_size
     }
 
-    /// 运行时更新最小逻辑尺寸约束（`None` 表示取消限制）。
     pub fn set_min_size(&mut self, min_size: Option<(u32, u32)>) {
         let (w, h) = min_size.unwrap_or((0, 0));
         self.min_size = (w, h);
@@ -501,7 +410,6 @@ impl<A: Application> WindowContext<A> {
         self.config.min_height = h;
     }
 
-    /// 运行时更新最大逻辑尺寸约束（`None` 表示取消限制；单轴 `0` 同样视为不限制）。
     pub fn set_max_size(&mut self, max_size: Option<(u32, u32)>) {
         let (max_w, max_h) = match max_size {
             Some((w, h)) => ((w > 0).then_some(w), (h > 0).then_some(h)),
@@ -512,7 +420,6 @@ impl<A: Application> WindowContext<A> {
         self.config.max_height = max_h;
     }
 
-    /// 按当前窗口的 `os_scale` 与 min/max 逻辑约束将目标物理像素尺寸钳制至合法范围。
     #[must_use]
     pub fn clamp_physical_size(&self, width: u32, height: u32) -> (u32, u32) {
         let scale = if self.os_scale.is_finite() && self.os_scale > 0.0 {
@@ -552,7 +459,6 @@ impl<A: Application> WindowContext<A> {
         (clamped_w, clamped_h)
     }
 
-    /// 设置窗口操作系统 DPI 缩放比例并同步至内部 [`AppRuntime`]。
     pub fn set_os_scale(&mut self, os_scale: f32) {
         let clamped = if os_scale.is_finite() && os_scale > 0.0 {
             os_scale
@@ -568,7 +474,6 @@ impl<A: Application> WindowContext<A> {
         self.runtime.set_window_outer_bounds(self.outer_bounds);
     }
 
-    /// 计算窗口客户区在屏幕物理坐标系中的包围矩形。
     #[must_use]
     pub fn screen_bounds_physical(&self) -> unbound_math::Rect {
         let scale = self.runtime.context().effective_scale().max(0.01);
@@ -581,7 +486,6 @@ impl<A: Application> WindowContext<A> {
         )
     }
 
-    /// 将本窗口局部逻辑坐标映射为屏幕物理坐标。
     #[must_use]
     pub fn local_to_screen_physical(&self, local_logical: Vec2) -> Vec2 {
         let scale = self.runtime.context().effective_scale().max(0.01);
@@ -591,7 +495,6 @@ impl<A: Application> WindowContext<A> {
         )
     }
 
-    /// 将屏幕物理坐标映射为本窗口局部逻辑坐标。
     #[must_use]
     pub fn screen_physical_to_local(&self, screen_physical: Vec2) -> Vec2 {
         let scale = self.runtime.context().effective_scale().max(0.01);
@@ -601,13 +504,11 @@ impl<A: Application> WindowContext<A> {
         )
     }
 
-    /// 访问当前窗口渲染器持有的共享 [`Gpu`] 引用计数句柄（若已初始化）。
     #[must_use]
     pub fn shared_gpu(&self) -> Option<Arc<Gpu>> {
         self.renderer.as_ref().map(Renderer::shared_gpu)
     }
 
-    /// 注册 3D 视口自定义渲染通道工厂（窗口渲染器就绪时自动注册到渲染器）。
     #[must_use]
     pub fn with_viewport_pass_factory(
         mut self,
@@ -621,7 +522,6 @@ impl<A: Application> WindowContext<A> {
         self
     }
 
-    /// 构造本窗口的 GPU 资源同步上下文借用视图。
     fn gpu_ops_context(&mut self) -> WindowGpuOpsContext<'_, A> {
         WindowGpuOpsContext {
             runtime: &mut self.runtime,
@@ -635,7 +535,6 @@ impl<A: Application> WindowContext<A> {
         }
     }
 
-    /// 在运行期追加 3D 视口自定义渲染通道工厂；若渲染器已就绪则立即注册（首帧渲染完成前保持占位槽位 `None`）。
     pub fn register_viewport_pass_factory(
         &mut self,
         factory: impl Fn() -> Box<dyn unbound_gpu::CustomViewportPass> + Send + Sync + 'static,
@@ -648,7 +547,6 @@ impl<A: Application> WindowContext<A> {
         );
     }
 
-    /// 将所有已登记的 3D 视口通道工厂重新注册到当前窗口渲染器（首帧离屏渲染完成前不提前暴露槽位）。
     fn register_all_viewport_passes(&mut self) {
         register_all_viewport_passes(
             &mut self.runtime,
@@ -657,8 +555,6 @@ impl<A: Application> WindowContext<A> {
         );
     }
 
-    /// 判断本窗口当前是否处于最小化/遮挡暂停态，恢复可见时自动置位首帧强制刷新。
-    /// 返回当前窗口按轻量可见性/最小化/遮挡状态与节流策略是否处于暂停渲染态（`Suspended`）。
     #[must_use]
     pub const fn is_suspended(&self) -> bool {
         !self.pacer_visible
@@ -666,37 +562,31 @@ impl<A: Application> WindowContext<A> {
             || (self.pacer_occluded && self.frame_pacing_config.suspend_when_occluded)
     }
 
-    /// 返回窗口当前保存的轻量帧率与节流配置快照。
     #[must_use]
     pub const fn frame_pacing_config(&self) -> unbound_platform::FramePacingConfig {
         self.frame_pacing_config
     }
 
-    /// 记录窗口可见性变更（待下次进入本窗口平台回调时同步到 `state.pacer`）。
     pub(crate) fn set_pacer_visible(&mut self, visible: bool) {
         self.pacer_visible = visible;
         self.pacer_state_dirty = true;
     }
 
-    /// 记录窗口最小化状态变更（待下次进入本窗口平台回调时同步到 `state.pacer`）。
     pub(crate) fn set_pacer_minimized(&mut self, minimized: bool) {
         self.pacer_minimized = minimized;
         self.pacer_state_dirty = true;
     }
 
-    /// 记录窗口遮挡状态变更（待下次进入本窗口平台回调时同步到 `state.pacer`）。
     pub(crate) fn set_pacer_occluded(&mut self, occluded: bool) {
         self.pacer_occluded = occluded;
         self.pacer_state_dirty = true;
     }
 
-    /// 记录窗口前台聚焦状态变更（待下次进入本窗口平台回调时同步到 `state.pacer`）。
     pub(crate) fn set_pacer_focused(&mut self, focused: bool) {
         self.pacer_focused = focused;
         self.pacer_state_dirty = true;
     }
 
-    /// 更新窗口轻量节流挂起策略（待下次进入本窗口平台回调时同步到 `state.pacer`）。
     pub(crate) fn set_pacer_throttle_policy(
         &mut self,
         policy: unbound_platform::RenderThrottlePolicy,
@@ -706,28 +596,23 @@ impl<A: Application> WindowContext<A> {
         self.pacer_state_dirty = true;
     }
 
-    /// 标记跨窗或离屏路径请求的即时唤醒（在目标窗口下一次平台回调中落地到 `state.pacer`）。
     pub(crate) fn note_pending_pacer_immediate(&mut self) {
         self.pacer_pending_immediate = true;
     }
 
-    /// 返回是否已排入待同步至底层节拍器的即时重绘唤醒标记。
     #[must_use]
     pub const fn has_pending_pacer_immediate(&self) -> bool {
         self.pacer_pending_immediate
     }
 
-    /// 标记跨窗或离屏路径请求的常规帧唤醒（在目标窗口下一次平台回调中落地到 `state.pacer`）。
     pub(crate) fn note_pending_pacer_frame(&mut self) {
         self.pacer_pending_frame = true;
     }
 
-    /// 标记跨窗或离屏路径记录的活跃信号（在目标窗口下一次平台回调中落地到 `state.pacer`）。
     pub(crate) fn note_pending_pacer_activity(&mut self) {
         self.pacer_pending_activity = true;
     }
 
-    /// 从平台单一真相源 `state.pacer` 回写轻量配置与可见性/最小化/遮挡/聚焦镜像。
     pub(crate) fn sync_mirror_from_platform_pacer(&mut self, pacer: &FramePacer) {
         self.frame_pacing_config = pacer.pacing_config();
         self.pacer_visible = pacer.is_visible();
@@ -737,7 +622,6 @@ impl<A: Application> WindowContext<A> {
         self.pacer_state_dirty = false;
     }
 
-    /// 将首次建窗配置及跨窗挂起的轻量显隐/策略/唤醒意图一次性落地到平台单一真相源 `state.pacer`。
     pub(crate) fn flush_pending_to_platform_pacer(&mut self, pacer: &mut FramePacer, now: Instant) {
         if self.pacer_state_dirty {
             pacer.set_pacing_config(self.frame_pacing_config);
@@ -775,13 +659,11 @@ impl<A: Application> WindowContext<A> {
             self.frame_dropped = true;
             self.swapchain_dirty = true;
             self.runtime.invalidate();
-            // ADR 0030 & ADR 0034：Suspended 窗口恢复可见时直接吸附至目标主题终态，不补播过期动画。
             self.snap_theme_to_current_context();
         }
         false
     }
 
-    /// 结合平台单一真相源 `state.pacer` 判断当前帧是否应因节流挂起而跳过。
     pub(crate) fn should_skip_frame_for_throttle_with_pacer(&mut self, pacer: &FramePacer) -> bool {
         let (skip, resumed) = WindowThrottleLifecycle {
             was_suspended: &mut self.was_suspended,
@@ -796,13 +678,11 @@ impl<A: Application> WindowContext<A> {
         .should_skip_frame_for_throttle(pacer);
         self.sync_mirror_from_platform_pacer(pacer);
         if resumed {
-            // ADR 0030 & ADR 0034：Suspended 窗口恢复可见时直接吸附至目标主题终态，不补播过期动画。
             self.snap_theme_to_current_context();
         }
         skip
     }
 
-    /// 处理操作系统会话锁定/切换或电源休眠/恢复事件（同步原生 Cloak 态），返回是否应立即请求重绘。
     pub(crate) fn apply_system_session_event_on_window(
         &mut self,
         pacer: &mut FramePacer,
@@ -825,7 +705,6 @@ impl<A: Application> WindowContext<A> {
         needs_redraw
     }
 
-    /// 处理操作系统会话锁定/切换或电源休眠/恢复事件（无头便捷入口），返回是否应立即请求重绘。
     #[cfg(test)]
     pub(crate) fn apply_system_session_event(
         &mut self,
@@ -835,7 +714,6 @@ impl<A: Application> WindowContext<A> {
         self.apply_system_session_event_on_window(pacer, event, None)
     }
 
-    /// 处理窗口最小化状态切换（同步原生 Cloak 态）；恢复可见时吸附主题、强制全量失效并标记交换链重建。
     pub(crate) fn apply_minimized_event_on_window(
         &mut self,
         pacer: &mut FramePacer,
@@ -860,7 +738,6 @@ impl<A: Application> WindowContext<A> {
         needs_redraw
     }
 
-    /// 处理窗口最小化状态切换（无头便捷入口），返回是否应立即请求重绘。
     #[cfg(test)]
     pub(crate) fn apply_minimized_event(
         &mut self,
@@ -870,9 +747,6 @@ impl<A: Application> WindowContext<A> {
         self.apply_minimized_event_on_window(pacer, minimized, None)
     }
 
-    /// 若当前窗口处于隐藏态（含首帧尚未呈现）或已在等待复显，则挂起延迟复显并立即唤醒一帧渲染。
-    ///
-    /// 返回 `true` 表示本次显窗已延迟至新帧 `present`（或兜底路径）执行，调用方不得立刻 `set_visible(true)`。
     pub(crate) fn arm_deferred_reveal(
         &mut self,
         state: &mut PlatformState,
@@ -907,7 +781,6 @@ impl<A: Application> WindowContext<A> {
         armed
     }
 
-    /// 消费挂起复显状态并在原生窗口上执行显窗与按需前台激活（透传重建/错误上下文以支持纯色清屏兜底）。
     pub(crate) fn finish_deferred_reveal_on_window_with_context(
         &mut self,
         state: &mut PlatformState,
@@ -958,7 +831,6 @@ impl<A: Application> WindowContext<A> {
         action
     }
 
-    /// 消费挂起复显状态并在原生窗口上执行显窗与按需前台激活。
     pub(crate) fn finish_deferred_reveal_on_window(
         &mut self,
         state: &mut PlatformState,
@@ -968,7 +840,6 @@ impl<A: Application> WindowContext<A> {
         self.finish_deferred_reveal_on_window_with_context(state, window, fallback, false, false)
     }
 
-    /// 若当前窗口可见或已在等待净帧隐藏，则保持窗口可见并立即驱动一帧无弹窗干净画面重绘。
     pub(crate) fn arm_deferred_hide(
         &mut self,
         state: &mut PlatformState,
@@ -997,7 +868,6 @@ impl<A: Application> WindowContext<A> {
         armed
     }
 
-    /// 若当前窗口可见或已在等待净帧最小化，则保持窗口可见并立即驱动一帧干净画面重绘后再执行真实最小化。
     pub(crate) fn arm_deferred_minimize(
         &mut self,
         state: &mut PlatformState,
@@ -1026,7 +896,6 @@ impl<A: Application> WindowContext<A> {
         armed
     }
 
-    /// 统一切换内容护盾激活态（含后台/遮挡/挂起态同步 Cloak 与非最小化多缓冲强制清零）。
     pub(crate) fn apply_content_shield_active(
         &mut self,
         active: bool,
@@ -1061,8 +930,6 @@ impl<A: Application> WindowContext<A> {
         outcome.cloaked_inactive_or_obscured
     }
 
-    /// 无原生窗口句柄的跨窗护盾激活入口：同步内存状态机、非最小化多缓冲清零与即时唤醒标记，
-    /// 返回是否命中后台/遮挡/挂起态同步 Cloak 路径以透传至原生层。
     pub(crate) fn apply_content_shield_active_headless(
         &mut self,
         active: bool,
@@ -1099,7 +966,6 @@ impl<A: Application> WindowContext<A> {
         outcome.cloaked_inactive_or_obscured
     }
 
-    /// 当净帧最小化降级为立即最小化时，走统一退场收口以同步 Cloak/Iconic 与 `pacer` 休眠状态。
     pub(crate) fn apply_deferred_minimize_completion(
         &mut self,
         state: &mut PlatformState,
@@ -1124,7 +990,6 @@ impl<A: Application> WindowContext<A> {
         self.sync_mirror_from_platform_pacer(&state.pacer);
     }
 
-    /// 零延迟同步 Cloak 瞬隐（`HideAfterImmediateCloak`）：先同步 Cloak 并置位净帧恢复门控，再隐藏窗口并休眠。
     pub(crate) fn apply_immediate_cloak_hide(
         &mut self,
         state: &mut PlatformState,
@@ -1144,7 +1009,6 @@ impl<A: Application> WindowContext<A> {
         self.sync_mirror_from_platform_pacer(&state.pacer);
     }
 
-    /// 消费挂起净帧隐藏/最小化状态并在原生窗口上执行真实隐藏或最小化与休眠。
     pub(crate) fn finish_deferred_hide_on_window(
         &mut self,
         state: &mut PlatformState,
@@ -1167,7 +1031,6 @@ impl<A: Application> WindowContext<A> {
         hid
     }
 
-    /// 轮询净帧隐藏/最小化极短兜底超时；超时后消费挂起态并立即完成退出动作与休眠。
     pub(crate) fn poll_deferred_hide_timeout_on_window(
         &mut self,
         now: Instant,
@@ -1190,7 +1053,6 @@ impl<A: Application> WindowContext<A> {
         timed_out
     }
 
-    /// 处理窗口可见性切换（同步原生 Cloak 态）；恢复可见时吸附主题、强制全量失效并标记交换链重建。
     pub(crate) fn apply_visibility_changed_event_on_window(
         &mut self,
         pacer: &mut FramePacer,
@@ -1215,7 +1077,6 @@ impl<A: Application> WindowContext<A> {
         needs_redraw
     }
 
-    /// 处理窗口可见性切换（无头便捷入口），返回是否应立即请求重绘。
     #[cfg(test)]
     pub(crate) fn apply_visibility_changed_event(
         &mut self,
@@ -1225,7 +1086,6 @@ impl<A: Application> WindowContext<A> {
         self.apply_visibility_changed_event_on_window(pacer, visible, None)
     }
 
-    /// 处理窗口遮挡状态切换（同步原生 Cloak 态）；解除遮挡时吸附主题并强制全量失效。
     pub(crate) fn apply_occluded_event_on_window(
         &mut self,
         pacer: &mut FramePacer,
@@ -1250,16 +1110,11 @@ impl<A: Application> WindowContext<A> {
         needs_redraw
     }
 
-    /// 处理窗口遮挡状态切换（无头便捷入口），返回是否应立即请求重绘。
     #[cfg(test)]
     pub(crate) fn apply_occluded_event(&mut self, pacer: &mut FramePacer, occluded: bool) -> bool {
         self.apply_occluded_event_on_window(pacer, occluded, None)
     }
 
-    /// 同步 `PlatformEvent::Resized` 携带的最大化状态、物理视口、外框与非最大化常规外框。
-    ///
-    /// 在同步视口并触发应用层 `Resize` 事件前先更新 `window_maximized`，避免回调读到滞后一帧的状态；
-    /// 当平台返回 `native_normal` 时直接采信，否则仅在非最大化状态下用当前外框刷新 `normal_bounds`。
     pub(crate) fn apply_resized_geometry(
         &mut self,
         width: u32,
@@ -1272,7 +1127,6 @@ impl<A: Application> WindowContext<A> {
         if width == 0 || height == 0 {
             return false;
         }
-        // 在同步视口与触发 on_resize 前先同步最大化状态，避免应用层读到滞后一帧的状态。
         self.runtime.context_mut().window_maximized = maximized;
         self.runtime
             .sync_physical_viewport(Vec2::new(width as f32, height as f32), os_scale);
@@ -1290,7 +1144,6 @@ impl<A: Application> WindowContext<A> {
         sync_os_scale(&mut self.os_scale, window)
     }
 
-    /// 将当前上下文中的主题立即吸附为终态（用于 Suspended 恢复可见或首帧初始化）。
     pub(crate) fn snap_theme_to_current_context(&mut self) {
         let (key, sys_accent) = {
             let ctx = self.runtime.context();
@@ -1305,7 +1158,6 @@ impl<A: Application> WindowContext<A> {
         self.runtime.context_mut().theme_transition_remaining_secs = 0.0;
     }
 
-    /// 无渲染器依赖地刷新本窗口 `theme_driver` 内部状态（供主窗隐藏态下托盘菜单等独立表面读取最新主题与强调色）。
     pub(crate) fn sync_theme_driver_without_renderer(&mut self) -> bool {
         let (key, sys_accent) = {
             let ctx = self.runtime.context();
@@ -1319,9 +1171,6 @@ impl<A: Application> WindowContext<A> {
             .sync_preset_without_renderer(key, sys_accent)
     }
 
-    /// 以协调器共享时钟同步本窗口主题过渡状态（无头测试与运行器共用接缝）。
-    ///
-    /// 返回 `true` 表示需要继续请求重绘；`Suspended` 窗口不唤醒，直接返回 `false`。
     pub(crate) fn sync_theme_state_at(
         &mut self,
         now_secs: f64,
@@ -1364,7 +1213,6 @@ impl<A: Application> WindowContext<A> {
             return false;
         }
         let Some(renderer) = &mut self.renderer else {
-            // 渲染器尚未挂载（如设备丢失后的惰性重绑窗口），回滚已上传快照以便重绑后补传 4 KiB LUT。
             self.theme_driver.invalidate_uploaded();
             return false;
         };
@@ -1380,22 +1228,16 @@ impl<A: Application> WindowContext<A> {
         true
     }
 
-    /// 在共享 GPU 设备丢失时失效本窗口全部 GPU 侧缓存、主题 LUT 快照、字形图集、图标图集与资产图集。
-    /// 释放本窗口独立 `Renderer` 上绑定的 `DragProxy` 共享快照外部纹理槽位。
     fn release_drag_proxy_snapshot_slot(&mut self) {
         let Some((snapshot, slot)) = self.drag_proxy_bound_snapshot.take() else {
             return;
         };
         if let Some(renderer) = self.renderer.as_mut() {
-            // 先将外部槽位推入延迟解绑队列，再把共享快照 Arc 移交至 Renderer 延迟退役队列，
-            // 确保其存活周期 >= deferred_external_slot_unbinds 解绑帧数，杜绝悬垂描述符与过早销毁。
             let _ = renderer.release_external_texture(slot);
             renderer.retire_shared_snapshot_arc(snapshot);
         }
     }
 
-    /// 将源窗离屏光栅化产出的 [`unbound_gpu::SharedSnapshotTexture`] 绑定到本窗口独立 `Renderer`，
-    /// 返回属于本窗口的外部 Bindless 纹理槽位（严格遵守逐窗图集与外部纹理槽位隔离）。
     fn bind_drag_proxy_shared_snapshot(
         &mut self,
         snapshot: Option<Arc<unbound_gpu::SharedSnapshotTexture>>,
@@ -1457,9 +1299,7 @@ impl<A: Application> WindowContext<A> {
             .asset_hub_mut()
             .set_tile_atlas_gpu_backed(false);
         self.runtime.asset_hub_mut().set_gpu_device_luid(None);
-        // 新建 Renderer 初始仅含占位 LUT，必须失效已上传快照以强制下一帧全量重传 4 KiB 主题 LUT。
         self.theme_driver.invalidate_uploaded();
-        // 清空图标与字形图集缓存并请求全量场景重建，确保下一帧把全部可见字形与图标重新上传至新 AtlasSet。
         let _ = self.runtime.render_captures_mut().on_device_lost(None);
         self.runtime.clear_icon_atlas();
         self.runtime.request_full_rebuild();
@@ -1502,8 +1342,6 @@ impl<A: Application> WindowContext<A> {
             .process_managed_external_texture_ops(ops, window)
     }
 
-    /// 消费本窗口的视频表面上传、离屏驱逐与释放操作，并将分配结果回写至 `AssetHub`。
-    /// 返回 `true` 表示上传过程中捕获到 `DeviceLost`，调用方须立即短路并触发共享设备恢复。
     fn process_video_surface_ops(
         &mut self,
         ops: Vec<VideoSurfaceOp>,
@@ -1514,7 +1352,6 @@ impl<A: Application> WindowContext<A> {
             .process_video_surface_ops(ops, Some(texture_blurs), window)
     }
 
-    /// 执行本窗口外部纹理与视频表面的零拷贝 GPU 高斯模糊 Pass 并缓存输出槽位。
     fn process_texture_blurs(
         &mut self,
         requests: &[crate::TextureBlurRequest],
@@ -1524,8 +1361,6 @@ impl<A: Application> WindowContext<A> {
             .process_texture_blurs(requests, window)
     }
 
-    /// 同步本窗口活跃的 3D 视口离屏渲染目标、暂停未挂载/零尺寸视口，并回写 Bindless 槽位及派发计数。
-    /// 返回 `true` 表示同步过程中捕获到 `DeviceLost`，调用方须立即短路并触发共享设备恢复。
     fn sync_custom_viewports(
         &mut self,
         entries: &[crate::CustomViewportFrameEntry],
@@ -1543,7 +1378,6 @@ impl<A: Application> WindowContext<A> {
         self.gpu_ops_context().process_tile_atlas_ops(ops, window);
     }
 
-    /// 严格按“先停用交换链与表面、再释放窗口级 `Renderer`”的顺序回收本窗口 GPU 资源。
     pub fn destroy_vulkan(&mut self) {
         if let Some(renderer) = self.renderer.as_mut() {
             let _ = renderer.wait_all_in_flight_and_unbind_preview();
@@ -1574,65 +1408,37 @@ impl<A: Application> Drop for WindowContext<A> {
     }
 }
 
-/// 原生窗口创建完成时的可选宿主回调钩子（例如挂载系统托盘）。
 pub type WindowCreatedHook = Box<dyn FnMut(WindowId, &NativeWindow) + 'static>;
 
-/// 每扇窗口构建视图与提交 GPU 绘制前执行的可选宿主回调钩子。
-///
-/// 回调在 UI 线程上接收当前窗口的 [`WindowId`] 与对应 [`AppRuntime`] 可变引用，
-/// 可安全访问 `runtime.asset_hub_mut()`、`runtime.app_mut()` 与 `runtime.state_mut()`
-/// 完成外部纹理上传或帧前资产同步；返回的 [`DirtyFlags`] 用于指示本帧是否发生变更
-/// 并需要触发视图失效与下一帧唤醒。
 pub type BeforeRenderHook<A> = Box<dyn FnMut(WindowId, &mut AppRuntime<A>) -> DirtyFlags + 'static>;
 
-/// 携带帧前渲染上下文（[`crate::BeforeRenderContext`]）的回调钩子（ADR-0133）。
 pub type BeforeRenderContextHook<A> =
     Box<dyn FnMut(WindowId, &mut crate::BeforeRenderContext<'_, A>) -> DirtyFlags + 'static>;
 
-/// 共享 GPU 发生设备丢失并即将销毁旧 `VkDevice` 前执行的可选宿主预清理钩子。
-///
-/// 应用层可在此回调中主动释放所有外部持有的共享 [`Arc<Gpu>`] 派生资源（如 3D 视口、
-/// 视频管线或后台渲染任务引用），确保框架随后调用 `Arc::try_unwrap` 时强引用计数归 `1`。
 pub type BeforeGpuRecoveryHook = Box<dyn FnMut() + 'static>;
 
-/// 多窗口运行器配置。
 pub struct MultiWindowConfig<A: Application> {
-    /// 主窗口初始配置。
     pub primary_config: WindowConfig,
-    /// 主窗口绑定的宿主能力集（次窗默认继承，可通过 `MultiWindowFactory::host_capabilities` 或单窗打开请求覆写）。
     pub host_capabilities: crate::host_capabilities::HostCapabilities,
-    /// 每个主/辅助原生窗口创建完成后的可选回调钩子。
     pub on_window_created: Option<WindowCreatedHook>,
-    /// 每扇窗口每帧渲染前的可选回调钩子（用于外部纹理上传与帧前资产同步）。
     pub on_before_render: Option<BeforeRenderHook<A>>,
-    /// 每扇窗口每帧渲染前的受管上下文回调钩子（对称暴露 `AppRuntime` 与主帧后 ROI Blit 捕获调度）。
     pub on_before_render_context: Option<BeforeRenderContextHook<A>>,
-    /// 共享 GPU 发生设备丢失、销毁旧设备前的可选预清理钩子。
     pub on_before_gpu_recovery: Option<BeforeGpuRecoveryHook>,
-    /// 可选的浅/深双态应用图标（未提供时自动使用框架默认双态图标）。
     pub app_icon: Option<crate::icon::AppIcon>,
-    /// 主窗口单窗口同宿启动画面配置（默认关闭以保持既有调用方零变化；开启后自动零白屏冷启动）。
     pub splash: crate::splash::SplashConfig,
-    /// 可选的外部启动就绪句柄（未提供时主窗首帧自动就绪并在最短防闪烁驻留后淡出）。
     pub startup_handle: Option<crate::splash::StartupHandle>,
-    /// 可选的应用级 Vulkan 管线缓存文件路径（未提供时回退框架默认 OS 缓存路径）。
     pub pipeline_cache_path: Option<std::path::PathBuf>,
-    /// 多窗口共享的控制面网关启动配置。
     #[cfg(feature = "control-plane")]
     pub control_plane_config: ControlPlaneConfig,
-    /// 多窗口共享的 UI 主线程 `app.*` 控制面扩展处理器。
     #[cfg(feature = "control-plane")]
     pub control_extension: Option<ExtensionCallback<A>>,
-    /// 应用级自定义控制面业务命令元信息列表（网关启动后自动注册）。
     #[cfg(feature = "control-plane")]
     pub custom_commands: Vec<ControlCommandSpec>,
-    /// 并发无锁的后台网关扩展处理器（网关启动后自动绑定，在连接工作线程直接执行）。
     #[cfg(feature = "control-plane")]
     pub gateway_extension: Option<GatewayExtensionCallback>,
 }
 
 impl<A: Application> MultiWindowConfig<A> {
-    /// 按显式 [`crate::host_capabilities::HostProfile`] 构造多窗口配置。
     #[must_use]
     pub fn with_host(
         profile: crate::host_capabilities::HostProfile,
@@ -1641,7 +1447,6 @@ impl<A: Application> MultiWindowConfig<A> {
         Self::with_host_capabilities(profile.capabilities(), primary_config)
     }
 
-    /// 按显式 [`crate::host_capabilities::HostCapabilities`] 构造多窗口配置。
     #[must_use]
     pub fn with_host_capabilities(
         host_capabilities: crate::host_capabilities::HostCapabilities,
@@ -1670,26 +1475,22 @@ impl<A: Application> MultiWindowConfig<A> {
         }
     }
 
-    /// 计算经主窗宿主能力收敛后的原生 [`WindowConfig`]（完整保留调用方 `decorations`）。
     #[must_use]
     pub fn resolve_primary_window_config(&self) -> WindowConfig {
         self.host_capabilities
             .apply_to_window_config(self.primary_config.clone())
     }
 
-    /// 判断主窗是否应执行桌面专属启动预热。
     #[must_use]
     pub const fn should_run_desktop_startup_warmup(&self) -> bool {
         self.host_capabilities.desktop_startup_warmup
     }
 
-    /// 按主窗宿主能力裁决本次启动是否应进入无头自动分流。
     #[must_use]
     pub const fn should_route_headless(&self, launch: crate::launch::LaunchOptions) -> bool {
         self.host_capabilities.effective_headless_routing(launch)
     }
 
-    /// 按主窗宿主能力与启动参数收敛控制面配置。
     #[cfg(feature = "control-plane")]
     #[must_use]
     pub fn resolve_control_plane_config(
@@ -1701,7 +1502,6 @@ impl<A: Application> MultiWindowConfig<A> {
             .apply_launch_options_for_host(launch, &self.host_capabilities)
     }
 
-    /// 绑定窗口创建完成回调钩子。
     #[must_use]
     pub fn with_on_window_created(
         mut self,
@@ -1711,7 +1511,6 @@ impl<A: Application> MultiWindowConfig<A> {
         self
     }
 
-    /// 绑定每帧渲染前回调钩子（主窗口、标准辅助窗口与浮动窗口均在渲染前触发）。
     #[must_use]
     pub fn with_on_before_render(
         mut self,
@@ -1721,7 +1520,6 @@ impl<A: Application> MultiWindowConfig<A> {
         self
     }
 
-    /// 绑定携带受管离屏快照宿主的每帧渲染前上下文回调钩子（ADR-0117）。
     #[must_use]
     pub fn with_on_before_render_context(
         mut self,
@@ -1731,42 +1529,36 @@ impl<A: Application> MultiWindowConfig<A> {
         self
     }
 
-    /// 绑定共享 GPU 设备丢失前的预清理回调钩子（用于在销毁旧设备前释放应用层持有的共享 GPU 引用）。
     #[must_use]
     pub fn with_on_before_gpu_recovery(mut self, hook: impl FnMut() + 'static) -> Self {
         self.on_before_gpu_recovery = Some(Box::new(hook));
         self
     }
 
-    /// 绑定应用图标（支持浅/深双态；未调用时默认使用框架内置浅/深双态图标）。
     #[must_use]
     pub fn with_app_icon(mut self, icon: crate::icon::AppIcon) -> Self {
         self.app_icon = Some(icon);
         self
     }
 
-    /// 启用并配置主窗口单窗口同宿启动画面（自动零白屏冷启动并居中展示当前主题对应图标）。
     #[must_use]
     pub fn with_splash(mut self, splash: crate::splash::SplashConfig) -> Self {
         self.splash = splash;
         self
     }
 
-    /// 绑定外部启动就绪句柄，用于在后台初始化完成后主动推进启动画面淡出。
     #[must_use]
     pub fn with_startup_handle(mut self, handle: crate::splash::StartupHandle) -> Self {
         self.startup_handle = Some(handle);
         self
     }
 
-    /// 绑定应用级 Vulkan 管线缓存文件路径（便携模式或自定义数据目录可借此隔离管线缓存）。
     #[must_use]
     pub fn with_pipeline_cache_path(mut self, path: impl Into<std::path::PathBuf>) -> Self {
         self.pipeline_cache_path = Some(path.into());
         self
     }
 
-    /// 覆盖多窗口控制面网关启动配置。
     #[cfg(feature = "control-plane")]
     #[must_use]
     pub fn with_control_plane_config(mut self, config: ControlPlaneConfig) -> Self {
@@ -1774,7 +1566,6 @@ impl<A: Application> MultiWindowConfig<A> {
         self
     }
 
-    /// 绑定多窗口共享的 UI 主线程 `app.*` 控制面扩展处理器。
     #[cfg(feature = "control-plane")]
     #[must_use]
     pub fn with_control_extension(mut self, extension: ExtensionCallback<A>) -> Self {
@@ -1782,7 +1573,6 @@ impl<A: Application> MultiWindowConfig<A> {
         self
     }
 
-    /// 注册应用级自定义控制面业务命令元信息（供 `GET /commands` 与 `/mcp` 自省暴露）。
     #[cfg(feature = "control-plane")]
     #[must_use]
     pub fn with_custom_commands(mut self, commands: Vec<ControlCommandSpec>) -> Self {
@@ -1790,7 +1580,6 @@ impl<A: Application> MultiWindowConfig<A> {
         self
     }
 
-    /// 绑定并发无锁的后台网关扩展处理器（在连接工作线程直接执行，返回 `None` 时回落至 `control_extension`）。
     #[cfg(feature = "control-plane")]
     #[must_use]
     pub fn with_gateway_extension(mut self, extension: GatewayExtensionCallback) -> Self {
@@ -1801,7 +1590,6 @@ impl<A: Application> MultiWindowConfig<A> {
 
 use unbound_platform::FloatingLiveSync;
 
-/// 待创建的原生窗口请求及其可选发起方元数据 `(requester_id, tag)` 与单窗宿主能力覆写。
 #[derive(Clone, Debug)]
 struct PendingWindowRequest {
     config: WindowConfig,
@@ -1835,7 +1623,6 @@ impl PendingWindowRequest {
     fn floating(mut config: WindowConfig, requester_id: WindowId, tag: u64) -> Self {
         let defer_show = config.role == WindowRole::Ghost && config.visible;
         if defer_show {
-            // 幽灵窗首帧提交前保持原生隐藏态，待首帧 present 后再无激活显现，杜绝空壳闪烁。
             config.visible = false;
         }
         Self {
@@ -1880,31 +1667,20 @@ fn matches_pending_drag_proxy(config: &WindowConfig, proxy: &crate::DragProxyGho
     }
 }
 
-/// Physical screen-space geometry snapshot for a registered application window.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowGeometry {
-    /// Unique platform window identifier.
     pub id: WindowId,
-    /// Window role (`Standard`, `Ghost`, or `FloatingIsland`).
     pub role: WindowRole,
-    /// Outer frame top-left position in physical screen coordinates.
     pub outer_position: (i32, i32),
-    /// Outer frame bounds in physical screen coordinates.
     pub outer_bounds: ScreenRect,
-    /// Client-area top-left origin in physical screen coordinates.
     pub client_origin: (i32, i32),
-    /// Effective DPI * UI scale factor.
     pub effective_scale: f32,
-    /// Whether the window is currently visible.
     pub visible: bool,
-    /// Whether the window ignores pointer hit-testing (`click_through`).
     pub click_through: bool,
-    /// 当前窗口是否有效接受跨窗停靠落点（综合可见性、非穿透/非幽灵、显式开关、不透明覆盖层与全屏态）。
     pub accepts_dock_drop: bool,
 }
 
 impl WindowGeometry {
-    /// Returns `true` when the given physical screen pixel lies inside `outer_bounds`.
     #[must_use]
     pub const fn contains_screen_pos(&self, screen_x: i32, screen_y: i32) -> bool {
         if self.outer_bounds.width == 0 || self.outer_bounds.height == 0 {
@@ -1919,7 +1695,6 @@ impl WindowGeometry {
         x >= left && x < right && y >= top && y < bottom
     }
 
-    /// Returns `true` when the given physical screen point lies inside `outer_bounds`.
     #[must_use]
     pub fn contains_screen_vec2(&self, screen_physical: Vec2) -> bool {
         if self.outer_bounds.width == 0 || self.outer_bounds.height == 0 {
@@ -1936,21 +1711,13 @@ impl WindowGeometry {
     }
 }
 
-/// 多窗口共享 `VkDevice` 的运行时协调器。
-/// Composite visual payload rendered inside the persistent `GhostPurpose::DragProxy` window.
 #[derive(Debug)]
 pub struct DragProxyCompositePayload {
-    /// Shared offscreen GPU snapshot texture of the dragged item (if captured).
     pub snapshot: Option<unbound_gpu::SharedSnapshotTexture>,
-    /// Unified HUD specification rendered alongside the preview.
     pub hud_spec: unbound_widgets::DragFeedbackHudSpec,
-    /// Logical size of the preview body in dp.
     pub preview_size: Vec2,
-    /// Total selected item count (`>= 2` displays the count badge).
     pub total_count: usize,
-    /// Rounded corner radius of the preview body in dp.
     pub corner_radius: f32,
-    /// Preview opacity in `0.0..=1.0`.
     pub opacity: f32,
 }
 
@@ -1963,7 +1730,6 @@ pub struct MultiWindowCoordinator<A: Application> {
     pending_created_configs: VecDeque<PendingWindowRequest>,
     pending_window_close_requests: Vec<WindowId>,
     deferred_window_closes: Vec<WindowId>,
-    /// 是否已收到进程级退出请求（来自 [`WindowCommand::ExitApp`] 或外部工作区宿主透传）。
     pending_app_exit: bool,
     window_acquire_strategy: WindowAcquireStrategy,
     pending_popup_syncs: Vec<(u64, PopupWindowConfig)>,
@@ -1972,15 +1738,11 @@ pub struct MultiWindowCoordinator<A: Application> {
     floating_window_owners: FxHashMap<WindowId, WindowId>,
     floating_host: FloatingHost,
     focused_window_id: Option<WindowId>,
-    /// 进程内窗口最近激活序（MRU，索引 0 为最近激活窗口），在 OS Z 序探测不支持时作为回退序。
     mru_window_order: Vec<WindowId>,
-    /// OS 顶层窗口 Z 序与拖拽探测接口（默认走真实平台，支持测试注入 `VirtualPlatformDnD`）。
     drag_probe: Arc<dyn PlatformDragProbe>,
     headless_work_areas: Vec<MonitorWorkArea>,
     pending_floating_live_syncs: FxHashMap<WindowId, FloatingLiveSync>,
-    /// 跨窗口定向内容护盾与 Cloak-Before-Reveal 待同步队列。
     pending_shield_syncs: FxHashMap<WindowId, PendingShieldLiveSync>,
-    /// 本轮事件泵末尾待激活并置顶到前台的目标原生窗口 ID 队列。
     pending_window_activations: Vec<WindowId>,
     primary_config: WindowConfig,
     primary_host_capabilities: crate::host_capabilities::HostCapabilities,
@@ -1994,104 +1756,60 @@ pub struct MultiWindowCoordinator<A: Application> {
     primary_startup_handle: Option<crate::splash::StartupHandle>,
     pipeline_cache_path: Option<std::path::PathBuf>,
     primary_deferred_show: bool,
-    /// 启动期里程碑零侵入追踪器（未启用时零运行时开销）。
     startup_trace: crate::startup_trace::StartupTrace,
-    /// 与原生建窗并发重叠的后台 `Gpu::new` 预热线程句柄（仅 Windows 窗口化路径使用）。
     preloaded_gpu: Option<std::thread::JoinHandle<Result<Gpu, unbound_gpu::GpuError>>>,
-    /// 在 `CreateWindowExW` 前已收敛完毕的预热 `Gpu` 结果（避免重复创建设备）。
     preloaded_gpu_ready: Option<Result<Gpu, unbound_gpu::GpuError>>,
-    /// 与原生建窗并发重叠的后台 `SharedFontDb` 核心字体预热线程句柄。
     preloaded_font_db: Option<std::thread::JoinHandle<()>>,
-    /// 首帧呈现后一次性后台能力（Tier 1 管线预热与全量系统字体扫描）是否已触发。
     post_present_warmup_triggered: bool,
     waker: Option<Arc<dyn Fn() + Send + Sync>>,
-    /// 多窗口共享主题过渡单调时钟基准。
     theme_clock_epoch: Instant,
-    /// 最近一次全局主题切换对应的共享触发时间戳（秒），确保并排可见窗口同拍推进。
     shared_theme_trigger: Option<(ThemeSnapshotKey, f64)>,
-    /// 多窗几何快照脏标记（仅在窗口位置/尺寸/可见性/集合变化时置位，避免拖拽每像素重复广播）。
     geometries_dirty: bool,
-    /// 最近一次广播给各窗口运行时的几何快照，用于等值去重。
     last_broadcast_geometries: Option<Arc<Vec<WindowGeometry>>>,
-    /// 累计实际执行全窗几何广播的次数（用于节流验证与诊断）。
     geometry_broadcast_count: u64,
-    /// 进程级唯一拖拽会话互斥仲裁器（防止数据拖拽与工作区拖拽串台）。
     drag_arbitrator: unbound_workspace::DragSessionArbitrator,
-    /// 当前驱动 `GhostPurpose::DragProxy` 展示的统一无焦点反馈胶囊规格。
     active_drag_hud: Option<unbound_widgets::DragFeedbackHudSpec>,
-    /// Composite visual payload (`SharedSnapshotTexture` + HUD + count badge) for `DragProxy`.
     active_drag_composite: Option<DragProxyCompositePayload>,
-    /// 应用层通过 `WindowCommand::SyncDragProxyComposite` 同步的透明代理窗复合渲染内容。
     active_drag_proxy_content: Option<crate::DragProxyContent>,
-    /// 源窗离屏光栅化后的 `DragProxy` 共享快照纹理缓存（同次拖拽内按 `Arc` 指针与 DPI 复用）。
     active_drag_proxy_shared_snapshot: Option<Arc<unbound_gpu::SharedSnapshotTexture>>,
-    /// 与 `active_drag_proxy_shared_snapshot` 对应的源窗原始快照指针及采样 DPI。
     active_drag_proxy_source_snapshot: Option<(Arc<unbound_widgets::DragSnapshotComposite>, f32)>,
-    /// Count of cross-window hover wakes issued to target windows.
     cross_drag_wake_count: u64,
-    /// 窗口 `WindowDrag` 期间的可选不透明度覆写表（默认保持 `1.0` 不透明）。
     window_opacities: FxHashMap<WindowId, f32>,
-    /// 各窗口当前保捕获视觉隐身状态表（供 L1 离屏仿真测试与几何命中判断查询）。
     window_visual_stealth: FxHashMap<WindowId, bool>,
-    /// 各窗口（含 `Standard` 阶段 1 临时活窗）当前定向鼠标穿透状态表。
     window_click_through: FxHashMap<WindowId, bool>,
-    /// 数据拖拽悬停未激活 Tab 的 500ms 自动切页计时器。
     tab_hover_timer: unbound_workspace::TabHoverActivateTimer,
-    /// 多窗口共享的控制面网关配置。
     #[cfg(feature = "control-plane")]
     control_config: ControlPlaneConfig,
-    /// 多窗口共享的控制面网关实例。
     #[cfg(feature = "control-plane")]
     control_gateway: Option<ControlPlaneGateway>,
-    /// 各窗口对应的控制面接收句柄。
     #[cfg(feature = "control-plane")]
     control_handles: FxHashMap<WindowId, ControlBridgeHandle>,
-    /// 宿主自定义 `app.*` 扩展处理器。
     #[cfg(feature = "control-plane")]
     control_extension: Option<ExtensionCallback<A>>,
-    /// 宿主注册的自定义控制面业务命令元信息列表（网关启动后自动写入）。
     #[cfg(feature = "control-plane")]
     control_custom_commands: Vec<ControlCommandSpec>,
-    /// 宿主注册的并发无锁后台网关扩展处理器（网关启动后自动绑定）。
     #[cfg(feature = "control-plane")]
     control_gateway_extension: Option<GatewayExtensionCallback>,
-    /// 自绘 Fluent 托盘上下文菜单宿主状态机。
     tray_menu_host: TrayCustomMenuHost,
-    /// 预热隐藏托盘菜单原生窗的独立 Vulkan 呈现态（共享 `shared_gpu`，隐藏态 0 FPS 绝不渲染）。
     tray_menu_surface: Option<TrayMenuWindowSurface>,
-    /// 当前活跃自绘托盘菜单归属的业务窗口标识（用于反查对应 `ManagedTrayHost`）。
     tray_menu_owner: Option<WindowId>,
-    /// 自绘托盘菜单窗最近一次指针逻辑坐标。
     tray_menu_pointer: Vec2,
-    /// 托盘菜单窗是否需要重新渲染一帧（仅在首次打开、视觉变化或系统重绘时置位并在渲染后清零）。
     tray_menu_dirty: bool,
-    /// 预热托盘菜单窗当前是否已完成显示与前置焦点切换。
     tray_menu_shown: bool,
-    /// 最近一次同步到预热托盘菜单窗的物理弹窗矩形，用于去重定位与尺寸下发。
     tray_menu_last_rect: Option<ScreenRect>,
-    /// 最近一次渲染托盘菜单时使用的主程序表面材质上下文，用于感知外观切换并触发重绘。
     tray_menu_last_surface_ctx: Option<unbound_widgets::SurfaceContext>,
-    /// 按目标宿主 `WindowId` 1-to-1 索引的 Chrome 风格独立原生 DevTools 窗口表面表。
     devtools_windows: FxHashMap<WindowId, crate::devtools_window::DevToolsWindowSurface>,
-    /// 独立 DevTools 原生窗口 ID 到目标宿主 `WindowId` 的反向索引表。
     devtools_window_to_target: FxHashMap<WindowId, WindowId>,
-    /// 已向平台循环请求创建、等待 `window_created` 回调绑定的目标宿主 `WindowId` 队列。
     pending_devtools_creations: VecDeque<WindowId>,
-    /// 多窗共享 GPU 设备丢失恢复熔断器（ADR-0069）。
     gpu_recovery_breaker: crate::crash::GpuRecoveryBreaker,
-    /// 共享 GPU 恢复是否已触发不可恢复熔断（置位后严禁再调用 `vkCreateDevice`）。
     gpu_recovery_aborted: bool,
-    /// 一旦发生共享 GPU 设备丢失，后续恢复会话强制降级视频上传为安全的 Tier 2 `AsyncStaging`。
     video_zero_copy_demoted: bool,
-    /// 上次触发全局资源协调器空闲回收的单调时钟时刻（每秒低频轮询一次）。
     last_resource_reclaim_tick: Instant,
 }
 
 impl<A: Application> MultiWindowCoordinator<A> {
-    /// 进程级资源空闲回收的低频触发间隔（1 秒）。
     const RESOURCE_IDLE_RECLAIM_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
-    /// 按低频节流触发进程级 [`crate::resource::ResourceRegistry`] 的空闲资源回收钩子。
     fn maybe_tick_resource_idle_reclaim(&mut self, now: Instant) {
         if now.saturating_duration_since(self.last_resource_reclaim_tick)
             >= Self::RESOURCE_IDLE_RECLAIM_INTERVAL
@@ -2101,7 +1819,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
-    /// 为指定窗口设置活跃的 2D 画布世界相机（供 `PassLayer::Canvas` 渲染通道使用）。
     pub fn set_window_canvas_camera(
         &mut self,
         id: WindowId,
@@ -2115,7 +1832,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
-    /// 读取指定窗口当前活跃的 2D 画布世界相机配置。
     #[must_use]
     pub fn window_canvas_camera(&self, id: WindowId) -> Option<crate::CanvasCamera2D> {
         self.registry
@@ -2123,7 +1839,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .and_then(|ctx| ctx.runtime.canvas_camera())
     }
 
-    /// 创建多窗口协调器并保存主窗口配置与窗口实例工厂（过渡兼容入口，默认 `DesktopApp`）。
     #[must_use]
     pub fn new<F>(primary_config: WindowConfig, factory: F) -> Self
     where
@@ -2136,7 +1851,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         )
     }
 
-    /// 按显式主窗 [`crate::host_capabilities::HostCapabilities`] 创建多窗口协调器。
     #[must_use]
     pub fn new_with_host<F>(
         primary_config: WindowConfig,
@@ -2233,9 +1947,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
-    /// 一次性接管 [`crate::startup_warmup::WindowedStartupWarmup`] 中的预热句柄与窗口策略结果，
-    /// 同步回写 `primary_config` 的 `win32_no_redirection_bitmap` 与延迟显窗可见态，
-    /// 确保原生建窗配置与协调器主窗 GPU 交换链策略严格一致。
     pub(crate) fn apply_startup_warmup(
         &mut self,
         warmup: crate::startup_warmup::WindowedStartupWarmup,
@@ -2251,7 +1962,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.preloaded_font_db = warmup.preloaded_font_db;
     }
 
-    /// 绑定每个原生窗口创建完成后的回调钩子（例如挂载系统托盘）。
     #[must_use]
     pub fn with_on_window_created(
         mut self,
@@ -2261,7 +1971,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self
     }
 
-    /// 绑定每扇窗口在视图构建与 GPU 绘制前的回调钩子。
     #[must_use]
     pub fn with_on_before_render(
         mut self,
@@ -2271,7 +1980,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self
     }
 
-    /// 运行期替换每扇窗口的渲染前回调钩子。
     pub fn set_on_before_render(
         &mut self,
         hook: impl FnMut(WindowId, &mut AppRuntime<A>) -> DirtyFlags + 'static,
@@ -2279,7 +1987,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.on_before_render = Some(Box::new(hook));
     }
 
-    /// 绑定携带受管离屏快照宿主的帧前上下文回调钩子（ADR-0117）。
     #[must_use]
     pub fn with_on_before_render_context(
         mut self,
@@ -2289,7 +1996,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self
     }
 
-    /// 运行期替换携带受管离屏快照宿主的帧前上下文回调钩子。
     pub fn set_on_before_render_context(
         &mut self,
         hook: impl FnMut(WindowId, &mut crate::BeforeRenderContext<'_, A>) -> DirtyFlags + 'static,
@@ -2297,19 +2003,16 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.on_before_render_context = Some(Box::new(hook));
     }
 
-    /// 绑定共享 GPU 设备丢失前的预清理回调钩子。
     #[must_use]
     pub fn with_on_before_gpu_recovery(mut self, hook: impl FnMut() + 'static) -> Self {
         self.on_before_gpu_recovery = Some(Box::new(hook));
         self
     }
 
-    /// 运行期替换共享 GPU 设备丢失前的预清理回调钩子。
     pub fn set_on_before_gpu_recovery(&mut self, hook: impl FnMut() + 'static) {
         self.on_before_gpu_recovery = Some(Box::new(hook));
     }
 
-    /// 覆盖多窗口控制面网关启动配置。
     #[cfg(feature = "control-plane")]
     #[must_use]
     pub fn with_control_plane_config(mut self, config: ControlPlaneConfig) -> Self {
@@ -2317,7 +2020,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self
     }
 
-    /// 注册多窗口共享的 `app.*` 控制面扩展处理器。
     #[cfg(feature = "control-plane")]
     #[must_use]
     pub fn with_control_extension(
@@ -2334,7 +2036,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self
     }
 
-    /// 注册应用级自定义控制面业务命令元信息（网关启动后自动写入 `ControlPlaneGateway`）。
     #[cfg(feature = "control-plane")]
     #[must_use]
     pub fn with_custom_commands(mut self, commands: Vec<ControlCommandSpec>) -> Self {
@@ -2342,7 +2043,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self
     }
 
-    /// 绑定并发无锁的后台网关扩展处理器（网关启动后自动绑定到 `ControlPlaneGateway`）。
     #[cfg(feature = "control-plane")]
     #[must_use]
     pub fn with_gateway_extension(mut self, extension: GatewayExtensionCallback) -> Self {
@@ -2350,7 +2050,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self
     }
 
-    /// 确保多窗口控制面网关按策略启动并注册指定窗口。
     #[cfg(feature = "control-plane")]
     pub fn register_control_window(
         &mut self,
@@ -2389,7 +2088,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
-    /// 排空指定窗口的控制面请求；启用 `offscreen` 特性时提供不依赖交换链的按需离屏截图回调。
     #[cfg(feature = "control-plane")]
     pub fn drain_control_window(&mut self, id: WindowId) {
         let Some(handle) = self.control_handles.get(&id) else {
@@ -2426,7 +2124,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
-    /// 返回当前多窗口共享的控制面网关（若已启用）。
     #[cfg(feature = "control-plane")]
     #[must_use]
     pub fn control_gateway(&self) -> Option<&ControlPlaneGateway> {
@@ -2460,11 +2157,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         dirty
     }
 
-    /// 在无头模式下为指定窗口执行单帧渲染前钩子与运行时推进。
-    ///
-    /// 执行顺序与原生事件循环保持一致：检查暂停节流 → 调用 `on_before_render` 并合并
-    /// [`DirtyFlags`] → 执行 `runtime.tick(dt)` 与 `runtime.step_logic_frame(0.0)`。
-    /// 若窗口不存在或当前处于暂停节流态，返回 `None`。
     pub fn step_headless_frame(
         &mut self,
         id: WindowId,
@@ -2485,8 +2177,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
 
         let prev_accepts = ctx.runtime.runtime_accepts_dock_drop();
         let _ = ctx.runtime.tick(dt);
-        // 使用无 GPU 消费方的逻辑帧推进，将字形/图标/纹理上传批次暂存至 `deferred_*`，
-        // 避免随后离屏 `render_window` 调用 `runtime.frame(0.0)` 时因图集脏块已被吞掉而缺字。
         let mut report = ctx.runtime.step_logic_frame(0.0);
         if !report.atlas_uploads.is_empty() {
             let uploads = core::mem::take(&mut report.atlas_uploads);
@@ -2499,54 +2189,45 @@ impl<A: Application> MultiWindowCoordinator<A> {
         Some((before_render_dirty, report))
     }
 
-    /// 借用多窗口注册表。
     #[must_use]
     pub fn registry(&self) -> &WindowRegistry<Box<WindowContext<A>>> {
         &self.registry
     }
 
-    /// 可变借用多窗口注册表。
     pub fn registry_mut(&mut self) -> &mut WindowRegistry<Box<WindowContext<A>>> {
         &mut self.registry
     }
 
-    /// 返回当前已初始化的共享 [`Arc<Gpu>`] 设备句柄（若已创建）。
     #[must_use]
     pub fn shared_gpu(&self) -> Option<Arc<Gpu>> {
         self.shared_gpu.as_ref().map(Arc::clone)
     }
 
-    /// 分配一个单调递增且全局唯一的 [`WindowLaunchToken`]。
     #[must_use]
     pub fn allocate_launch_token(&mut self) -> WindowLaunchToken {
         WindowLaunchToken::next()
     }
 
-    /// 返回当前协调器采用的辅助窗口获取策略（默认 [`WindowAcquireStrategy::OnDemand`]）。
     #[must_use]
     pub const fn window_acquire_strategy(&self) -> WindowAcquireStrategy {
         self.window_acquire_strategy
     }
 
-    /// 链式配置辅助窗口获取策略。
     #[must_use]
     pub const fn with_window_acquire_strategy(mut self, strategy: WindowAcquireStrategy) -> Self {
         self.window_acquire_strategy = strategy;
         self
     }
 
-    /// 运行期更新辅助窗口获取策略。
     pub fn set_window_acquire_strategy(&mut self, strategy: WindowAcquireStrategy) {
         self.window_acquire_strategy = strategy;
     }
 
-    /// 返回主窗口绑定的默认宿主能力集。
     #[must_use]
     pub const fn primary_host_capabilities(&self) -> crate::host_capabilities::HostCapabilities {
         self.primary_host_capabilities
     }
 
-    /// 查询指定窗口绑定的宿主能力集。
     #[must_use]
     pub fn window_host_capabilities(
         &self,
@@ -2557,7 +2238,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .map(|ctx| *ctx.runtime.host_capabilities())
     }
 
-    /// 查询指定窗口绑定的宿主预设档位。
     #[must_use]
     pub fn window_host_profile(
         &self,
@@ -2566,13 +2246,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.registry.get(id).map(|ctx| ctx.runtime.host_profile())
     }
 
-    /// 查询指定窗口是否持有待下发的应用图标。
     #[must_use]
     pub fn window_has_app_icon(&self, id: WindowId) -> Option<bool> {
         self.registry.get(id).map(|ctx| ctx.app_icon.is_some())
     }
 
-    /// 返回当前已注册窗口中是否存在任意启用了跨窗停靠能力的窗口。
     #[must_use]
     pub fn has_any_cross_window_docking_window(&self) -> bool {
         self.registry.iter().any(|slot| {
@@ -2582,7 +2260,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         })
     }
 
-    /// 按单窗粒度解析目标窗口的最终宿主能力集与窗口图标。
     fn resolve_window_host_capabilities(
         &self,
         id: WindowId,
@@ -2606,14 +2283,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .then(crate::icon::AppIcon::framework_default)
     }
 
-    /// 将新窗口打开请求压入待建窗队列（完整尊重调用方 `decorations`，若未显式设置令牌则自动分配 [`WindowLaunchToken`]）。
     pub fn queue_window(&mut self, mut config: WindowConfig) {
         let _ = ensure_launch_token(&mut config);
         self.pending_windows
             .push_back(PendingWindowRequest::plain(config));
     }
 
-    /// 按显式单窗 [`crate::host_capabilities::HostCapabilities`] 将新窗口打开请求压入待建窗队列。
     pub fn queue_window_with_host(
         &mut self,
         mut config: WindowConfig,
@@ -2628,7 +2303,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             ));
     }
 
-    /// 按 [`WindowLaunchToken`] 从待建窗队列中精确取出对应配置并转入待完成表。
     pub fn take_pending_window_by_token(
         &mut self,
         token: WindowLaunchToken,
@@ -2643,7 +2317,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         Some(config)
     }
 
-    /// 按 [`WindowLaunchToken`] 从已派发待完成表中精确匹配并取出建窗配置。
     pub fn take_created_config_by_token(
         &mut self,
         token: WindowLaunchToken,
@@ -2657,7 +2330,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .map(|req| req.config)
     }
 
-    /// 无头模式下按 [`WindowLaunchToken`] 精确匹配建窗载荷并完成窗口注册与发起方回调通知。
     pub fn register_headless_window_by_token(
         &mut self,
         id: WindowId,
@@ -2688,9 +2360,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         Some(config)
     }
 
-    /// 预约在当前回调栈外、事件循环帧尾异步销毁指定辅助窗口（去重入队，绝不重入销毁）。
-    ///
-    /// 返回 `true` 表示首次加入延迟销毁队列，`false` 表示该窗口已在队列中。
     pub fn schedule_deferred_window_close(&mut self, window_id: WindowId) -> bool {
         if self.deferred_window_closes.contains(&window_id) {
             return false;
@@ -2699,30 +2368,25 @@ impl<A: Application> MultiWindowCoordinator<A> {
         true
     }
 
-    /// 返回当前是否存在待帧尾异步销毁的窗口。
     #[must_use]
     pub fn has_deferred_window_closes(&self) -> bool {
         !self.deferred_window_closes.is_empty()
     }
 
-    /// 返回当前帧尾异步销毁队列中的窗口数量。
     #[must_use]
     pub fn deferred_window_close_count(&self) -> usize {
         self.deferred_window_closes.len()
     }
 
-    /// 标记协调器请求进程级退出（供工作区宿主等外部协调方透传 [`WindowCommand::ExitApp`]）。
     pub fn request_app_exit(&mut self) {
         self.pending_app_exit = true;
     }
 
-    /// 返回协调器是否已收到进程级退出请求。
     #[must_use]
     pub fn is_app_exit_requested(&self) -> bool {
         self.pending_app_exit
     }
 
-    /// 按“非主窗先、主窗最后”收集当前注册表中全部仍存活窗口的 ID 列表。
     fn window_ids_non_primary_first(&self) -> Vec<WindowId> {
         let primary_id = self.registry.primary();
         let mut order: Vec<WindowId> = self
@@ -2739,7 +2403,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         order
     }
 
-    /// 按“非主窗先、主窗最后”对全部仍存活窗口各触发恰好一次 [`Application::on_app_exit`]（幂等防重入）。
     fn invoke_all_on_app_exit(&mut self) {
         for id in self.window_ids_non_primary_first() {
             if let Some(ctx) = self.registry.get_mut(id) {
@@ -2748,7 +2411,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
-    /// 实时路径执行进程退出前收尾：触发全窗 `on_app_exit`、清空待建窗队列并返回 [`Flow::Exit`]。
     fn prepare_app_exit_live(&mut self) -> Flow {
         self.pending_app_exit = true;
         self.invoke_all_on_app_exit();
@@ -2757,7 +2419,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         Flow::Exit
     }
 
-    /// 无头路径执行进程退出：先按“非主窗先、主窗最后”触发全窗 `on_app_exit`，再即时清空注册表全部剩余窗口。
     fn exit_app_headless(&mut self) -> Vec<WindowId> {
         self.pending_app_exit = true;
         self.invoke_all_on_app_exit();
@@ -2784,7 +2445,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         closed
     }
 
-    /// 在事件循环帧尾安全排空并销毁所有已预约关闭的窗口，返回本次实际关闭的窗口 ID 列表。
     pub fn drain_deferred_window_closes(&mut self) -> Vec<WindowId> {
         if self.pending_app_exit {
             return self.exit_app_headless();
@@ -2827,7 +2487,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }) {
             return *hit;
         }
-        // 中心点越出所有显示器时，优先选择距离最近的显示器，避免辅屏越界被弹回主屏。
         *self
             .headless_work_areas
             .iter()
@@ -2882,8 +2541,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 x: rect.x,
                 y: rect.y,
             };
-            // `WindowConfig.width/height` 为逻辑尺寸；由物理工作区解析得到的 `rect` 需除以 `scale_factor`，
-            // 避免在 `resolve_window_placement` 中被二次乘以 `monitor_scale`。
             config.width = (f64::from(rect.width.max(1)) / scale).round().max(1.0) as u32;
             config.height = (f64::from(rect.height.max(1)) / scale).round().max(1.0) as u32;
         }
@@ -2908,13 +2565,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
         })
     }
 
-    /// 无头注册一个窗口上下文（主要用于无头多窗口测试与集成验证）。
     pub fn register_headless_window(&mut self, id: WindowId, config: WindowConfig) {
         let host_caps = self.resolve_window_host_capabilities(id, &config, None);
         self.register_headless_window_with_host(id, config, host_caps);
     }
 
-    /// 按显式单窗 [`crate::host_capabilities::HostCapabilities`] 无头注册一个窗口上下文。
     pub fn register_headless_window_with_host(
         &mut self,
         id: WindowId,
@@ -2953,7 +2608,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.sync_all_window_geometries_to_runtimes();
     }
 
-    /// 无头注册一个幽灵窗或悬浮浮岛上下文（含策略、初始外框与焦点隔离初始化）。
     pub fn register_headless_floating_window(&mut self, id: WindowId, mut config: WindowConfig) {
         config.decorations = false;
         config.surface_alpha = SurfaceAlpha::PreMultiplied;
@@ -3012,7 +2666,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 }
             }
         }
-        // 绝不将 Ghost 提升为主窗口；若当前主窗口是非 Standard，则尝试保持首个 Standard 为主窗口。
         if let Some(primary) = self.registry.primary() {
             if primary == id && role == WindowRole::Ghost {
                 let std_id = self
@@ -3031,7 +2684,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.sync_all_window_geometries_to_runtimes();
     }
 
-    /// 无头模拟窗口焦点事件，验证 `no_activate` 浮窗绝不抢占宿主焦点。
     pub fn simulate_window_focus_event(&mut self, id: WindowId, focused: bool) {
         if self.is_window_no_activate(id) {
             if let Some(ctx) = self.registry.get_mut(id) {
@@ -3051,7 +2703,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
-    /// 查询指定窗口的角色。
     #[must_use]
     pub fn window_role(&self, id: WindowId) -> Option<WindowRole> {
         self.floating_host
@@ -3060,7 +2711,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .or_else(|| self.registry.get(id).map(|c| c.config.role))
     }
 
-    /// 查询指定幽灵窗口的语义用途标识（非幽灵窗或未指定用途返回 `None`）。
     #[must_use]
     pub fn ghost_purpose(&self, id: WindowId) -> Option<GhostPurpose> {
         if let Some(state) = self.floating_host.get(id) {
@@ -3079,13 +2729,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
         })
     }
 
-    /// 返回当前已注册且归属指定 [`GhostPurpose`] 的全部幽灵窗 ID。
     #[must_use]
     pub fn ghosts_by_purpose(&self, purpose: GhostPurpose) -> Vec<WindowId> {
         self.floating_host.ghosts_with_purpose(purpose)
     }
 
-    /// 查询指定窗口当前是否处于系统级真全屏状态。
     #[must_use]
     pub fn is_fullscreen(&self, id: WindowId) -> bool {
         self.registry
@@ -3093,7 +2741,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .is_some_and(|ctx| ctx.runtime.is_fullscreen())
     }
 
-    /// 切换指定窗口的系统级真全屏状态，并排入待同步的跨窗口热更新队列。
     pub fn set_fullscreen(&mut self, id: WindowId, fullscreen: bool) -> bool {
         let Some(target_ctx) = self.registry.get_mut(id) else {
             return false;
@@ -3108,7 +2755,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         true
     }
 
-    /// 查询指定窗口当前是否显式允许作为跨窗停靠拖拽的落点目标。
     #[must_use]
     pub fn dock_drop_enabled(&self, id: WindowId) -> bool {
         self.registry
@@ -3116,7 +2762,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .is_some_and(|ctx| ctx.runtime.dock_drop_enabled())
     }
 
-    /// 设置指定窗口是否显式允许作为跨窗停靠拖拽的落点目标，并在状态变化时标脏几何快照。
     pub fn set_dock_drop_enabled(&mut self, id: WindowId, enabled: bool) -> bool {
         let Some(target_ctx) = self.registry.get_mut(id) else {
             return false;
@@ -3129,7 +2774,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         true
     }
 
-    /// 查询指定窗口当前是否满足有效跨窗停靠准入条件（单一真源）。
     #[must_use]
     pub fn accepts_dock_drop(&self, id: WindowId) -> bool {
         self.registry
@@ -3138,7 +2782,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .is_some_and(|slot| self.effective_accepts_dock_drop(slot))
     }
 
-    /// 查询指定浮窗当前生效的策略。
     #[must_use]
     pub fn floating_policy(&self, id: WindowId) -> Option<FloatingWindowPolicy> {
         self.floating_host
@@ -3147,7 +2790,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .or_else(|| self.registry.get(id).map(|c| c.config.floating_policy))
     }
 
-    /// 查询指定浮窗当前记录的屏幕物理外框矩形。
     #[must_use]
     pub fn window_outer_rect(&self, id: WindowId) -> Option<ScreenRect> {
         self.floating_host
@@ -3156,19 +2798,16 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .or_else(|| self.registry.get(id).map(|ctx| ctx.outer_bounds()))
     }
 
-    /// Returns the outer top-left position of the given window in physical screen coordinates.
     #[must_use]
     pub fn outer_position(&self, id: WindowId) -> Option<(i32, i32)> {
         self.outer_bounds(id).map(|rect| (rect.x, rect.y))
     }
 
-    /// Returns the outer frame bounds of the given window in physical screen coordinates.
     #[must_use]
     pub fn outer_bounds(&self, id: WindowId) -> Option<ScreenRect> {
         self.window_outer_rect(id)
     }
 
-    /// 查询指定窗口当前是否处于最大化状态。
     #[must_use]
     pub fn is_maximized(&self, id: WindowId) -> bool {
         self.registry
@@ -3176,25 +2815,21 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .is_some_and(|ctx| ctx.runtime.is_maximized())
     }
 
-    /// 查询指定窗口在非最大化普通状态下的物理外框矩形。
     #[must_use]
     pub fn window_normal_bounds(&self, id: WindowId) -> Option<ScreenRect> {
         self.registry.get(id).and_then(|ctx| ctx.normal_bounds())
     }
 
-    /// 查询指定窗口当前生效的最小逻辑尺寸约束。
     #[must_use]
     pub fn window_min_size(&self, id: WindowId) -> Option<(u32, u32)> {
         self.registry.get(id).map(|ctx| ctx.min_size())
     }
 
-    /// 查询指定窗口当前生效的最大逻辑尺寸约束（`None` 表示对应轴无限制）。
     #[must_use]
     pub fn window_max_size(&self, id: WindowId) -> Option<(Option<u32>, Option<u32>)> {
         self.registry.get(id).map(|ctx| ctx.max_size())
     }
 
-    /// Returns physical screen geometry snapshots for all registered windows in this process.
     #[must_use]
     pub fn all_window_geometries(&self) -> Vec<WindowGeometry> {
         self.registry
@@ -3236,7 +2871,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .collect()
     }
 
-    /// Hit-tests all visible, non-click-through windows at physical screen coordinates, preferring the focused window.
     #[must_use]
     pub fn window_at_screen_pos(&self, screen_x: i32, screen_y: i32) -> Option<WindowId> {
         let geometries = self.all_window_geometries();
@@ -3258,18 +2892,15 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .map(|geom| geom.id)
     }
 
-    /// 标记多窗几何快照已脏，待下次同步时向各窗口运行时广播。
     pub fn mark_geometries_dirty(&mut self) {
         self.geometries_dirty = true;
     }
 
-    /// 返回累计实际向全窗运行时广播几何快照的次数。
     #[must_use]
     pub const fn geometry_broadcast_count(&self) -> u64 {
         self.geometry_broadcast_count
     }
 
-    /// 仅在几何脏标记置位时执行全窗几何广播，几何未变化时零分配跳过。
     pub fn sync_all_window_geometries_to_runtimes_if_dirty(&mut self) -> bool {
         if !self.geometries_dirty {
             return false;
@@ -3278,7 +2909,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         true
     }
 
-    /// Broadcasts the current in-process multi-window geometry snapshot into every registered `AppRuntime`.
     pub fn sync_all_window_geometries_to_runtimes(&mut self) {
         let current = self.all_window_geometries();
         if !self.geometries_dirty
@@ -3313,7 +2943,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.geometry_broadcast_count = self.geometry_broadcast_count.saturating_add(1);
     }
 
-    /// 跨窗口单会话互斥：关闭除 `except` 以外所有窗口内的可轻关闭临时浮层（如上下文菜单）。
     pub fn dismiss_other_windows_transient_overlays(&mut self, except: Option<WindowId>) -> usize {
         let mut closed_count = 0usize;
         for slot in self.registry.iter_mut() {
@@ -3326,7 +2955,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         closed_count
     }
 
-    /// 查询指定窗口当前是否可见。
     #[must_use]
     pub fn window_visible(&self, id: WindowId) -> Option<bool> {
         self.floating_host
@@ -3335,31 +2963,26 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .or_else(|| self.registry.iter().find(|s| s.id == id).map(|s| s.visible))
     }
 
-    /// 查询指定浮窗的实例代次（仅销毁重建时递增，热切换保持不变）。
     #[must_use]
     pub fn window_generation(&self, id: WindowId) -> Option<u64> {
         self.floating_host.get(id).map(|s| s.generation)
     }
 
-    /// 查询指定浮窗最近一次边缘磁吸记录的相对显示器锚点。
     #[must_use]
     pub fn last_snap_anchor(&self, id: WindowId) -> Option<RelativeMonitorAnchor> {
         self.floating_host.get(id).and_then(|s| s.last_snap_anchor)
     }
 
-    /// 查询当前拥有键盘焦点的窗口 ID。
     #[must_use]
     pub const fn focused_window_id(&self) -> Option<WindowId> {
         self.focused_window_id
     }
 
-    /// 获取当前协调器持有的浮窗平台能力矩阵。
     #[must_use]
     pub const fn floating_capabilities(&self) -> FloatingWindowCapabilities {
         self.floating_host.capabilities()
     }
 
-    /// 在无头模式下注入平台能力矩阵（用于测试 Win32 / X11 / Wayland 降级路径）。
     pub fn set_headless_capabilities(&mut self, caps: FloatingWindowCapabilities) {
         self.floating_host.set_capabilities(caps);
         let ids: Vec<WindowId> = self.registry.iter().map(|slot| slot.id).collect();
@@ -3371,7 +2994,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
-    /// 在无头模式下注入多显示器工作区列表（用于测试负坐标辅屏、避让与边缘磁吸）。
     pub fn set_headless_work_areas(&mut self, areas: Vec<MonitorWorkArea>) {
         self.headless_work_areas = areas;
         let snapshot = Arc::new(self.headless_work_areas.clone());
@@ -3382,13 +3004,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
-    /// 返回当前已注入的多显示器物理边界与 DPI 工作区列表。
     #[must_use]
     pub fn headless_work_areas(&self) -> &[MonitorWorkArea] {
         &self.headless_work_areas
     }
 
-    /// 配置指定窗口的屏幕物理坐标原点（供无头多窗测试与原生窗口移动事件同步）。
     pub fn set_window_screen_origin(&mut self, id: WindowId, origin: (i32, i32)) -> bool {
         let Some(ctx) = self.registry.get_mut(id) else {
             return false;
@@ -3400,7 +3020,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         true
     }
 
-    /// 配置指定窗口的操作系统 DPI 缩放比例。
     pub fn set_window_os_scale(&mut self, id: WindowId, os_scale: f32) -> bool {
         let Some(ctx) = self.registry.get_mut(id) else {
             return false;
@@ -3411,26 +3030,22 @@ impl<A: Application> MultiWindowCoordinator<A> {
         true
     }
 
-    /// 查询指定窗口当前的操作系统 DPI 缩放比例。
     #[must_use]
     pub fn window_os_scale(&self, id: WindowId) -> Option<f32> {
         self.registry.get(id).map(|ctx| ctx.os_scale)
     }
 
-    /// 将统一的 [`unbound_anim::MotionPolicy`] 透传至全部已注册窗口运行时。
     pub fn set_motion_policy_all(&mut self, policy: unbound_anim::MotionPolicy) {
         for slot in self.registry.iter_mut() {
             slot.context.runtime.set_motion_policy(policy);
         }
     }
 
-    /// 结合系统减弱动画偏好解析 [`unbound_theme::MotionSettings`] 并同步至全部已注册窗口运行时。
     pub fn apply_motion_settings_all(&mut self, settings: &unbound_theme::MotionSettings) {
         let policy = settings.resolve_policy(unbound_platform::prefers_reduced_motion());
         self.set_motion_policy_all(policy);
     }
 
-    /// 将统一的 [`unbound_theme::LoadingFeedbackPolicy`] 透传至全部已注册窗口运行时。
     pub fn set_loading_feedback_policy_all(
         &mut self,
         policy: unbound_theme::LoadingFeedbackPolicy,
@@ -3441,7 +3056,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
-    /// 解析 [`unbound_theme::LoadingFeedbackSettings`] 并同步至全部已注册窗口运行时。
     pub fn apply_loading_feedback_settings_all(
         &mut self,
         settings: &unbound_theme::LoadingFeedbackSettings,
@@ -3449,7 +3063,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.set_loading_feedback_policy_all(settings.resolve_policy());
     }
 
-    /// 将源窗口局部逻辑坐标映射为屏幕物理坐标。
     #[must_use]
     pub fn local_to_screen_physical(
         &self,
@@ -3461,7 +3074,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .map(|ctx| ctx.local_to_screen_physical(local_logical))
     }
 
-    /// 将屏幕物理坐标映射为目标窗口局部逻辑坐标。
     #[must_use]
     pub fn screen_physical_to_window_local(
         &self,
@@ -3473,52 +3085,43 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .map(|ctx| ctx.screen_physical_to_local(screen_physical))
     }
 
-    /// 在全部已注册窗口中按屏幕物理坐标命中目标窗口，并返回 `(target_window, target_local_logical)`。
     #[must_use]
     pub fn hit_test_screen_window(&self, screen_physical: Vec2) -> Option<(WindowId, Vec2)> {
         self.hit_test_screen_window_excluding(screen_physical, None)
     }
 
-    /// 注入自定义跨窗拖拽与 OS Z 序探测后端（测试可注入 `VirtualPlatformDnD`）。
     pub fn set_drag_probe(&mut self, probe: Arc<dyn PlatformDragProbe>) {
         self.drag_probe = probe;
     }
 
-    /// 读取当前绑定的 OS Z 序与拖拽探测后端。
     #[must_use]
     pub fn drag_probe(&self) -> &Arc<dyn PlatformDragProbe> {
         &self.drag_probe
     }
 
-    /// 查询指定窗口绑定的 OS 原生句柄（Windows `HWND` / X11 `Window`）。
     #[must_use]
     pub fn window_hwnd(&self, id: WindowId) -> Option<isize> {
         self.registry.hwnd(id)
     }
 
-    /// 更新指定窗口绑定的 OS 原生句柄（无头测试或窗口句柄延迟绑定时使用）。
     pub fn set_window_hwnd(&mut self, id: WindowId, hwnd: Option<isize>) -> bool {
         self.registry.set_hwnd(id, hwnd)
     }
 
-    /// 读取进程内窗口最近激活序（MRU，索引 0 为最近激活窗口）。
     #[must_use]
     pub fn mru_window_order(&self) -> &[WindowId] {
         &self.mru_window_order
     }
 
-    /// 记录指定窗口获得焦点或被用户激活，将其提升至进程内 MRU 栈顶。
     pub fn record_window_activated(&mut self, id: WindowId) {
         self.mru_window_order.retain(|&wid| wid != id);
         self.mru_window_order.insert(0, id);
     }
 
-    /// 将已销毁窗口从进程内 MRU 激活序中移除。
     fn remove_from_mru(&mut self, id: WindowId) {
         self.mru_window_order.retain(|&wid| wid != id);
     }
 
-    /// 判断窗口槽位是否满足跨窗停靠命中条件（可见、非点击穿透、非幽灵窗、非原生弹窗）。
     fn is_window_dock_hittable(&self, slot: &WindowSlot<Box<WindowContext<A>>>) -> bool {
         if self.native_popup_owners.contains_key(&slot.id) {
             return false;
@@ -3544,12 +3147,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
         visible && !click_through && role != WindowRole::Ghost
     }
 
-    /// 单一有效停靠准入真源：综合基础可命中性、显式准入开关、不透明覆盖层遮挡与系统全屏状态。
     fn effective_accepts_dock_drop(&self, slot: &WindowSlot<Box<WindowContext<A>>>) -> bool {
         self.is_window_dock_hittable(slot) && slot.context.runtime.runtime_accepts_dock_drop()
     }
 
-    /// 判断除 `excluded_windows` 外是否存在至少一个具备 OS 句柄的实体可命中窗（含实体拒收窗）。
     fn has_probeable_dock_hwnd(&self, excluded_windows: &[WindowId]) -> bool {
         self.registry.iter().any(|slot| {
             !excluded_windows.contains(&slot.id)
@@ -3558,11 +3159,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         })
     }
 
-    /// 构造用于 OS 顶层窗口 Z 序探测的排除集与自有候选句柄过滤器。
-    ///
-    /// 自动排除 `excluded_windows`、所有幽灵窗、原生弹窗以及不可见/点击穿透窗口；
-    /// 对于可见实体但不可停靠的窗口（实体拒收窗），既不加入 `excluded_hwnds` 也不加入
-    /// `app_target_hwnds`，确保 OS Z 序探测将其视为不透明遮挡并短路返回，绝不穿透后方窗口。
     #[must_use]
     pub fn build_z_order_probe_filter(&self, excluded_windows: &[WindowId]) -> ZOrderProbeFilter {
         let mut filter = ZOrderProbeFilter::for_current_process();
@@ -3582,7 +3178,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         filter
     }
 
-    /// 基于 OS Z 序探测生成供 `unbound-workspace` 消费的顶层窗口约束提示。
     #[must_use]
     pub fn probe_os_topmost_window_hint(
         &self,
@@ -3621,7 +3216,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
-    /// 在全部已注册窗口中按屏幕物理坐标命中目标窗口，并可选排除指定窗口（如整窗拖拽时的源窗口或当前拆出的活窗）。
     #[must_use]
     pub fn hit_test_screen_window_excluding(
         &self,
@@ -3635,12 +3229,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
-    /// 在全部已注册窗口中按屏幕物理坐标命中目标窗口，支持排除多个窗口并优先依据 OS Z 序短路遮挡/空白桌面。
-    ///
-    /// - 当存在绑定 OS 句柄的候选窗时，先调用 `drag_probe` 执行 OS 顶层 Z 序探测：
-    ///   - `AppWindow`：严格锁定该单一顶层自有窗；
-    ///   - `ExternalWindow` / `DesktopBlank`：直接短路返回 `None`（窗外自由空间），防止穿透第三方窗口；
-    ///   - `Unsupported`（Wayland / 无头）：回退至进程内 **MRU 激活序**。
     #[must_use]
     pub fn hit_test_screen_window_excluding_many(
         &self,
@@ -3679,13 +3267,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 ZOrderHitTarget::ExternalWindow { .. } | ZOrderHitTarget::DesktopBlank => {
                     return None;
                 }
-                ZOrderHitTarget::Unsupported => {
-                    // Wayland 或无头环境下回退至进程内 MRU 激活序。
-                }
+                ZOrderHitTarget::Unsupported => {}
             }
         }
 
-        // 回退路径：按进程内 MRU（最近激活序）优先命中，替代旧注册序。
         for &mru_id in &self.mru_window_order {
             if excluded_windows.contains(&mru_id) {
                 continue;
@@ -3701,7 +3286,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 .screen_bounds_physical()
                 .contains_point(screen_physical)
             {
-                // 实体拒收窗立即阻断穿透，绝不继续向下命中被遮挡的底层窗口。
                 if !self.effective_accepts_dock_drop(slot) {
                     return None;
                 }
@@ -3712,7 +3296,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             }
         }
 
-        // 安全兜底：扫描尚未进入 MRU 列表的可见窗口槽位。
         for slot in self.registry.iter() {
             if excluded_windows.contains(&slot.id) || self.mru_window_order.contains(&slot.id) {
                 continue;
@@ -3737,9 +3320,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         None
     }
 
-    /// Hit-tests visible, non-click-through windows in unified virtual desktop physical pixel
-    /// coordinates and converts the hit point into target client logical coordinates using each
-    /// window's Per-Monitor DPI v2 scale factor.
     #[must_use]
     pub fn hit_test_window_physical(
         &self,
@@ -3786,8 +3366,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .map(|(id, (lx, ly))| (WindowId(id), Vec2::new(lx, ly)))
     }
 
-    /// Wakes an in-process target window during cross-window drag hover so idle/throttled
-    /// windows immediately redraw their drop target highlight.
     pub fn wake_window_for_cross_drag(&mut self, target_id: WindowId, now: Instant) -> bool {
         let Some(target_ctx) = self.registry.get_mut(target_id) else {
             return false;
@@ -3803,37 +3381,31 @@ impl<A: Application> MultiWindowCoordinator<A> {
         true
     }
 
-    /// Returns the total number of cross-window hover wakes issued.
     #[must_use]
     pub const fn cross_drag_wake_count(&self) -> u64 {
         self.cross_drag_wake_count
     }
 
-    /// Returns the active cross-screen drag proxy ghost window state, if any.
     #[must_use]
     pub fn drag_proxy_ghost(&self) -> Option<&crate::DragProxyGhostState> {
         self.floating_host.drag_proxy()
     }
 
-    /// Returns the persistent pooled `GhostPurpose::DragProxy` window id, if bound.
     #[must_use]
     pub const fn pooled_drag_proxy_window_id(&self) -> Option<WindowId> {
         self.floating_host.pooled_drag_proxy_window_id()
     }
 
-    /// 返回当前进程级唯一激活的拖拽会话类别。
     #[must_use]
     pub const fn active_drag_kind(&self) -> unbound_workspace::ActiveDragKind {
         self.drag_arbitrator.active()
     }
 
-    /// 只读访问进程级拖拽互斥仲裁器。
     #[must_use]
     pub const fn drag_arbitrator(&self) -> &unbound_workspace::DragSessionArbitrator {
         &self.drag_arbitrator
     }
 
-    /// 尝试开启进程级拖拽会话；若已有其他会话占坑则返回冲突错误。
     pub fn try_begin_drag_session(
         &mut self,
         kind: unbound_workspace::ActiveDragKind,
@@ -3841,7 +3413,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.drag_arbitrator.try_begin(kind)
     }
 
-    /// 结束与 `expected` 匹配的进程级拖拽会话，并同步清理悬停计时器与反馈胶囊幽灵窗。
     pub fn end_drag_session(&mut self, expected: unbound_workspace::ActiveDragKind) -> bool {
         let ended = self.drag_arbitrator.end(expected);
         if ended {
@@ -3854,7 +3425,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         ended
     }
 
-    /// 强制取消当前全部活跃拖拽会话（含跨窗停靠路由、悬停切页计时器与反馈胶囊）。
     pub fn force_cancel_drag_session(&mut self) -> unbound_workspace::ActiveDragKind {
         let prev = self.drag_arbitrator.force_cancel();
         self.tab_hover_timer.reset();
@@ -3864,16 +3434,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
         prev
     }
 
-    /// 当前是否允许文件/数据投放区响应（工作区拖拽期间强制静默）。
     #[must_use]
     pub const fn allows_file_drop_zone(&self) -> bool {
         self.drag_arbitrator.allows_file_drop_zone()
     }
 
-    /// Returns whether the process-wide drag arbitrator holds an internal drag session.
-    ///
-    /// External data drags (`ActiveDragKind::DataDrag { is_external: true, .. }`) are excluded
-    /// so elevated external hover polling does not self-interrupt.
     #[must_use]
     pub const fn is_internal_drag_active(&self) -> bool {
         !matches!(
@@ -3886,7 +3451,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         )
     }
 
-    /// 原子派发平台入站文件悬停事件至目标窗口，并同步进程级拖拽仲裁器。
     pub fn dispatch_platform_file_hover(&mut self, id: WindowId, ev: PlatformFileDropEvent) {
         if !self.drag_arbitrator.allows_file_drop_zone() {
             return;
@@ -3904,7 +3468,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         ctx.runtime.file_hover_with(ev.paths, pos, mods);
     }
 
-    /// 原子批量派发平台入站文件拖放事件至目标窗口，并在整批投递完成后再结束外部拖拽仲裁。
     pub fn dispatch_platform_file_drop(&mut self, id: WindowId, ev: PlatformFileDropEvent) {
         if !self.drag_arbitrator.allows_file_drop_zone() {
             return;
@@ -3924,36 +3487,30 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.active_drag_hud = None;
     }
 
-    /// 当前是否允许工作区停靠与分屏预览（数据拖拽期间强制屏蔽）。
     #[must_use]
     pub fn allows_workspace_docking(&self) -> bool {
         self.has_any_cross_window_docking_window()
             && self.drag_arbitrator.allows_workspace_docking()
     }
 
-    /// 返回当前同步中的统一拖拽反馈胶囊规格（若有）。
     #[must_use]
     pub fn active_drag_hud(&self) -> Option<&unbound_widgets::DragFeedbackHudSpec> {
         self.active_drag_hud.as_ref()
     }
 
-    /// 更新当前同步中的统一拖拽反馈胶囊规格（不单独重建幽灵窗）。
     pub fn set_active_drag_hud(&mut self, spec: Option<unbound_widgets::DragFeedbackHudSpec>) {
         self.active_drag_hud = spec;
     }
 
-    /// Sets or clears the composite visual payload for `GhostPurpose::DragProxy`.
     pub fn set_active_drag_composite(&mut self, payload: Option<DragProxyCompositePayload>) {
         self.active_drag_composite = payload;
     }
 
-    /// Returns the active composite visual payload for `GhostPurpose::DragProxy`, if any.
     #[must_use]
     pub fn active_drag_composite(&self) -> Option<&DragProxyCompositePayload> {
         self.active_drag_composite.as_ref()
     }
 
-    /// Returns `true` when the persistent `GhostPurpose::DragProxy` window is actively visible.
     #[must_use]
     pub fn is_drag_proxy_active(&self) -> bool {
         self.floating_host
@@ -3961,15 +3518,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .is_some_and(|p| p.purpose == GhostPurpose::DragProxy && p.visible)
     }
 
-    /// Returns `false` when the persistent `DragProxy` ghost window is visible so the source
-    /// window suppresses its local drag overlay and prevents double-shadow artifacts.
     #[must_use]
     pub fn should_draw_local_drag_overlay(&self) -> bool {
         !self.is_drag_proxy_active()
     }
 
-    /// Emits GPU primitives for the active `DragProxyCompositePayload` using `SharedSnapshotTexture`
-    /// and [`unbound_widgets::emit_drag_composite`].
     pub fn emit_drag_proxy_composite(
         &self,
         renderer: &mut Renderer,
@@ -4024,7 +3577,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         Some((out, layout, None))
     }
 
-    /// 使用当前缓存的 `active_drag_hud` 规格统一发射 `DragFeedbackHud` 渲染图元。
     #[must_use]
     pub fn emit_active_drag_feedback_hud(
         &self,
@@ -4044,7 +3596,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         ))
     }
 
-    /// 同步窗口 `WindowDrag` 期间的可选不透明度（默认保持 `1.0` 不透明）。
     pub fn sync_window_drag_opacity(&mut self, window_id: WindowId, opacity: f32) -> bool {
         let clamped = if opacity.is_finite() {
             opacity.clamp(0.05, 1.0)
@@ -4059,7 +3610,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.registry.get(window_id).is_some()
     }
 
-    /// 查询指定窗口当前的拖拽不透明度（未设置时返回 `1.0`）。
     #[must_use]
     pub fn window_drag_opacity(&self, window_id: WindowId) -> f32 {
         self.window_opacities
@@ -4068,13 +3618,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .unwrap_or(1.0)
     }
 
-    /// 复位指定窗口的不透明度为 `1.0`。
     pub fn reset_window_drag_opacity(&mut self, window_id: WindowId) {
         let _ = self.sync_window_drag_opacity(window_id, 1.0);
     }
 
-    /// 供主事件循环定期调用的 `16ms` 拖拽异常中断看门狗巡检接口；
-    /// 一旦裁决取消并回滚，立即清理幽灵窗、HUD、帧快照与副窗半透明状态。
     pub fn tick_drag_watchdog(
         &mut self,
         drag_coordinator: &mut crate::workspace_drag::WorkspaceDragCoordinator,
@@ -4096,9 +3643,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         verdict
     }
 
-    /// 构建并同步统一无焦点拖拽反馈胶囊至 `GhostPurpose::DragProxy` 幽灵窗。
-    ///
-    /// 自动结合多屏工作区边界与光标避让偏移计算安全屏幕矩形，避免遮挡光标或跨屏裁切。
     pub fn sync_drag_feedback_hud(
         &mut self,
         source_window: WindowId,
@@ -4172,10 +3716,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         layout
     }
 
-    /// 同步透明拖拽代理窗（`GhostPurpose::DragProxy`）的位置、可见性与复合渲染内容：
-    /// 若载荷携带源窗原始图元快照（`preview_snapshot`），则在源窗独立 `Renderer` 上一次性离屏光栅化为
-    /// [`unbound_gpu::SharedSnapshotTexture`]，再由 `DragProxy` 窗口独立 `Renderer` 注册本地槽位绘制，
-    /// 严守 Per-Window `AtlasSet` 与外部纹理槽位隔离红线。
     pub fn sync_drag_proxy_composite_state(
         &mut self,
         source_window: WindowId,
@@ -4199,7 +3739,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
-    /// 在源窗 `Renderer` 上准备或复用 `DragProxy` 的离屏 [`unbound_gpu::SharedSnapshotTexture`]。
     fn prepare_drag_proxy_shared_snapshot(
         &mut self,
         source_window: WindowId,
@@ -4254,8 +3793,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.active_drag_proxy_source_snapshot = None;
     }
 
-    /// 将当前活跃的 `active_drag_proxy_content` 推送至指定 `DragProxy` 窗口运行时并请求重绘；
-    /// 若存在源窗离屏光栅化的 [`unbound_gpu::SharedSnapshotTexture`]，则在代理窗自身 `Renderer` 上绑定本地槽位。
     fn push_drag_proxy_content_to_window(&mut self, proxy_id: WindowId) {
         let mut content = self.active_drag_proxy_content.clone().or_else(|| {
             self.active_drag_hud
@@ -4271,7 +3808,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 let bound_slot = ctx.bind_drag_proxy_shared_snapshot(shared_snapshot.clone());
                 if let Some(slot) = bound_slot {
                     resolved.preview_texture_slot = Some(slot);
-                    // 已绑定代理窗本地离屏快照纹理槽位，剥离源窗原始图元，杜绝跨窗图集/槽位误采样。
                     resolved.preview_snapshot = None;
                     if let Some(snap) = shared_snapshot.as_ref() {
                         let logical = snap.logical_size();
@@ -4285,7 +3821,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             }
             ctx.runtime.set_drag_proxy_content(content);
             ctx.note_pending_pacer_immediate();
-            // DragProxy 为 no_activate + click_through 窗口，内容变更后需通过原生同步队列主动触发重绘。
             self.pending_floating_live_syncs
                 .entry(proxy_id)
                 .or_default()
@@ -4293,24 +3828,20 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
-    /// 清除当前拖拽反馈胶囊、真实帧快照并关闭关联的拖拽幽灵窗。
     pub fn clear_drag_feedback_hud(&mut self) {
         self.active_drag_hud = None;
         self.close_drag_proxy_ghost_window();
     }
 
-    /// 配置数据拖拽悬停未激活 Tab 的自动切页延迟（默认 `500ms`）。
     pub fn set_tab_hover_activate_delay_ms(&mut self, delay_ms: u64) {
         self.tab_hover_timer.set_delay_ms(delay_ms);
     }
 
-    /// 返回当前数据拖拽悬停未激活 Tab 的自动切页延迟（毫秒）。
     #[must_use]
     pub const fn tab_hover_activate_delay_ms(&self) -> u64 {
         self.tab_hover_timer.delay_ms()
     }
 
-    /// 推进数据拖拽悬停未激活 Tab 的切页计时器；非 `ActiveDragKind::DataDrag` 时强制静音。
     pub fn update_drag_tab_hover(
         &mut self,
         target: Option<unbound_workspace::TabHoverTarget>,
@@ -4325,7 +3856,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         )
     }
 
-    /// 复位数据拖拽悬停切页计时器。
     pub fn reset_drag_tab_hover(&mut self) {
         self.tab_hover_timer.reset();
     }
@@ -4344,7 +3874,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
-    /// 同步跨屏拖拽代理幽灵窗的位置、可见性与元数据（默认用途为 [`GhostPurpose::DragProxy`]）。
     pub fn sync_drag_proxy_ghost_state(
         &mut self,
         source_window: WindowId,
@@ -4361,7 +3890,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         );
     }
 
-    /// 同步指定结构化用途的跨屏拖拽代理幽灵窗状态（覆盖首次入队、待建队列复用与已建窗口复用）。
     pub fn sync_drag_proxy_ghost_state_with_purpose(
         &mut self,
         source_window: WindowId,
@@ -4452,7 +3980,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 sync.outer_rect = Some(applied_rect);
             }
         } else {
-            // 代理窗尚未完成原生创建时，同步刷新待建队列中对应载荷的标题、用途、几何与可见性。
             let proxy_token = self
                 .floating_host
                 .drag_proxy()
@@ -4487,7 +4014,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
-    /// 关闭当前活跃的跨屏拖拽代理幽灵窗，并按令牌精确清理尚未创建的代理请求（绝不误删自定义幽灵窗）。
     pub fn close_drag_proxy_ghost_window(&mut self) {
         if let Some(proxy) = self.floating_host.drag_proxy() {
             if proxy.spawn_pending {
@@ -4537,7 +4063,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
-    /// 统计当前注册表中处于可见状态的 `Standard` 主窗口数量。
     #[must_use]
     pub fn visible_window_count(&self) -> usize {
         self.registry
@@ -4546,7 +4071,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .count()
     }
 
-    /// 判断是否存在尚未完成首帧提交或正等待隐藏态复显提交的窗口。
     #[must_use]
     pub(crate) fn has_pending_deferred_show(&self) -> bool {
         self.registry.iter().any(|slot| {
@@ -4556,7 +4080,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         })
     }
 
-    /// 判断是否存在正等待净帧隐藏提交完成的窗口。
     #[must_use]
     pub(crate) fn has_pending_deferred_hide(&self) -> bool {
         self.registry
@@ -4564,7 +4087,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .any(|slot| slot.context.deferred_hide.is_pending())
     }
 
-    /// 结合待延迟显隐状态判断是否应因无可见窗口且无存活托盘而退出事件循环。
     #[must_use]
     pub(crate) fn should_exit_windowless_now(&self) -> bool {
         !self.has_pending_deferred_show()
@@ -4572,13 +4094,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
             && crate::should_exit_windowless(self.visible_window_count(), self.has_live_tray())
     }
 
-    /// 判断当前待注册窗口是否应挂载主窗口启动画面与首帧延迟显窗（不得依赖硬编码 `WindowId(1)`）。
     #[must_use]
     pub(crate) fn should_attach_primary_splash(&self, role: WindowRole) -> bool {
         self.registry.primary().is_none() && role == WindowRole::Standard
     }
 
-    /// 按主窗口判定结果将启动画面与延迟显窗配置应用到目标窗口上下文。
     pub(crate) fn configure_primary_splash_for_ctx(
         &self,
         ctx: &mut WindowContext<A>,
@@ -4603,7 +4123,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         true
     }
 
-    /// 返回多窗口协调器中是否存在任意窗口持有存活的托管系统托盘实例。
     #[must_use]
     pub fn has_live_tray(&self) -> bool {
         self.registry
@@ -4611,8 +4130,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .any(|slot| slot.context.runtime.has_live_tray())
     }
 
-    /// 无头派发原生关窗请求至指定窗口，并按 [`crate::WindowClosePolicy`] 执行保活/隐藏或路由命令；
-    /// 返回该窗口是否已被实际关闭。
     pub fn dispatch_close_requested(&mut self, id: WindowId) -> bool {
         let visible_count = self.visible_window_count();
         let has_live_tray = self.has_live_tray();
@@ -4661,9 +4178,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
-    /// 无头推进指定窗口的托盘事件排空、隐藏恢复与无托盘防僵尸退出判定。
-    ///
-    /// 返回 `true` 表示协调器已无可见主窗口且无存活托盘（或目标窗口已退出且注册表为空），应退出进程。
     pub fn step_tray_residency_headless(&mut self, id: WindowId) -> bool {
         let tray_events = {
             let Some(ctx) = self.registry.get_mut(id) else {
@@ -4711,9 +4225,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         false
     }
 
-    /// 无头推进指定窗口的自定义托盘菜单请求排空与认领仲裁（供 L2 集成测试使用）。
-    ///
-    /// `prepare_ok` 为 `false` 时模拟弹窗/渲染准备失败并验证 0ms 退票回退原生路径。
     pub fn step_custom_tray_menu_headless(
         &mut self,
         id: WindowId,
@@ -4743,18 +4254,15 @@ impl<A: Application> MultiWindowCoordinator<A> {
         results
     }
 
-    /// 只读访问多窗口协调器托管的自绘 Fluent 托盘菜单宿主状态机。
     #[must_use]
     pub const fn tray_menu_host(&self) -> &TrayCustomMenuHost {
         &self.tray_menu_host
     }
 
-    /// 可变访问多窗口协调器托管的自绘 Fluent 托盘菜单宿主状态机。
     pub fn tray_menu_host_mut(&mut self) -> &mut TrayCustomMenuHost {
         &mut self.tray_menu_host
     }
 
-    /// 无头派发窗口移动事件至指定窗口，同步几何与非最大化普通矩形。
     pub fn dispatch_window_moved(&mut self, id: WindowId, x: i32, y: i32) {
         if let Some(ctx) = self.registry.get_mut(id) {
             let maximized = ctx.runtime.context().window_maximized;
@@ -4771,14 +4279,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.sync_all_window_geometries_to_runtimes();
     }
 
-    /// 按严格回收顺序关闭并移除指定窗口；若无任何 `Standard` 窗口存活则级联关闭全部浮窗并释放共享 GPU。
-    /// 同步多窗口 DevTools 协调态：
-    /// 1. 禁止 `Ghost` 窗口内部开启停靠 DevTools；
-    /// 2. 向全部已开启 DevTools 的窗口同步可检查目标窗口列表；
-    /// 3. 处理独立 DevTools 窗口发起的目标窗口切换请求并平滑迁移绑定；
-    /// 4. 回收已退出 `Undocked` 或关闭检查器的独立 DevTools 窗口表面。
     fn sync_devtools_coordination(&mut self) {
-        // 1. Ghost 窗口禁止在内部打开停靠 DevTools。
         for slot in self.registry.iter_mut() {
             if slot.context.config.role == WindowRole::Ghost
                 && slot.context.runtime.inspector().enabled()
@@ -4788,7 +4289,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             }
         }
 
-        // 2. 构造全部存活目标窗口列表（标准窗与幽灵窗均纳入并标注 `is_ghost`）。
         let targets: Vec<unbound_devtools::DevToolsTargetWindow> = self
             .registry
             .iter()
@@ -4815,7 +4315,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             }
         }
 
-        // 3. 平滑迁移独立 DevTools 窗口绑定至新目标宿主窗口。
         for (old_host, new_host) in switch_requests {
             if self.registry.get(new_host).is_none() {
                 continue;
@@ -4826,7 +4325,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     old_ctx.runtime.inspector_mut().close();
                     old_ctx.runtime.reset_undocked_devtools_accessibility();
                 }
-                // 若新目标原本已绑定独立 DevTools 窗口，先销毁旧窗口避免重复。
                 if let Some(mut existing) = self.devtools_windows.remove(&new_host) {
                     existing.wait_all_in_flight_and_unbind_preview();
                     let existing_dt_id = existing.window_id();
@@ -4859,7 +4357,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             }
         }
 
-        // 4. 回收不再需要独立 DevTools 窗口的宿主绑定。
         let stale_hosts: Vec<WindowId> = self
             .devtools_windows
             .keys()
@@ -4949,7 +4446,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         ctx.destroy_vulkan();
         drop(ctx);
 
-        // 绝不将 Ghost 提升为主窗口；若不再有 Standard 窗口存活，级联关闭所有剩余浮窗。
         let next_standard = self
             .registry
             .iter()
@@ -5038,8 +4534,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     let sync = self.pending_floating_live_syncs.entry(*id).or_default();
                     sync.topmost = Some(eff_topmost);
                 } else if let Some(target_ctx) = self.registry.get_mut(*id) {
-                    // Standard windows are not registered in FloatingHost but still support
-                    // runtime always-on-top subject to platform capabilities.
                     let eff_topmost =
                         *topmost && self.floating_host.capabilities().supports_topmost;
                     target_ctx.config.floating_policy.always_on_top = *topmost;
@@ -5126,7 +4620,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
-    /// 在无头模式下将标准窗外框矩形写回虚拟窗口状态，同时同步目标显示器 DPI、尺寸约束与视口。
     fn apply_headless_standard_outer_rect(
         &mut self,
         id: WindowId,
@@ -5237,9 +4730,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         unbound_platform::apply_floating_live_sync(window, sync);
     }
 
-    /// 定向设置任意目标窗口（含 `Standard` 实时拆出真窗与浮窗）的屏幕物理外框左上角坐标。
-    ///
-    /// 同步更新内存几何并写入跨窗运行期同步队列，由平台事件泵末尾以无激活方式驱动原生窗口紧跟光标。
     pub fn set_target_window_outer_position(&mut self, target: WindowId, x: i32, y: i32) -> bool {
         let updated_rect = if let Some(state) = self.floating_host.get(target) {
             let rect = ScreenRect::new(x, y, state.outer_rect.width, state.outer_rect.height);
@@ -5279,11 +4769,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         true
     }
 
-    /// 定向设置任意目标窗口（含 `Standard` 副窗、浮窗与 `WindowRole::Ghost` 幽灵窗）的无激活可见性。
-    ///
-    /// - 普通未启用内容护盾的窗口保持零 Cloak、零额外帧延迟路径，直接排入 `FloatingLiveSync::visible`；
-    /// - 护盾激活或需净帧门控（`requires_cloak_before_reveal()`）的目标窗口复显时，废除直接显窗捷径，
-    ///   统一收口至 `CloakBeforeReveal` 状态机并在同步队列中清除 `visible`，仅驱动净帧重绘。
     pub fn set_target_window_visible(&mut self, target: WindowId, visible: bool) -> bool {
         let in_floating = self.floating_host.set_visible(target, visible);
         let in_registry = self.registry.get(target).is_some();
@@ -5361,7 +4846,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         true
     }
 
-    /// 定向对任意目标窗口（含主窗、副窗、浮窗与 `WindowRole::Ghost`）执行零延迟同步 Cloak 瞬隐。
     pub fn hide_target_window_after_immediate_cloak(&mut self, target: WindowId) -> bool {
         let in_floating = self.floating_host.set_visible(target, false);
         let in_registry = self.registry.get(target).is_some();
@@ -5391,7 +4875,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         true
     }
 
-    /// 定向设置任意目标窗口的内容护盾策略并同步排入原生层队列。
     pub fn set_target_content_shield_policy(
         &mut self,
         target: WindowId,
@@ -5405,7 +4888,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         true
     }
 
-    /// 定向切换任意目标窗口的内容护盾激活态（可选同步 Iconic 占位规格）并排入原生层队列。
     pub fn set_target_content_shield_active(
         &mut self,
         target: WindowId,
@@ -5430,7 +4912,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         true
     }
 
-    /// 定向设置任意目标窗口的缩略图占位视觉规格并同步排入原生层队列。
     pub fn set_target_content_shield_iconic_spec(
         &mut self,
         target: WindowId,
@@ -5447,7 +4928,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         true
     }
 
-    /// 无头模拟处理目标窗口的 `PlatformEvent::MinimizeRequested` 拦截请求。
     pub fn handle_minimize_requested_headless(&mut self, id: WindowId) -> bool {
         let Some(ctx) = self.registry.get_mut(id) else {
             return false;
@@ -5473,10 +4953,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         armed
     }
 
-    /// 定向切换任意目标窗口的保捕获视觉隐身状态（绝不调用 `SW_HIDE` 破坏源窗鼠标捕获）。
-    ///
-    /// 进入隐身时保持窗口在 OS 中 `visible = true` 并排入 `FloatingLiveSync::visual_stealth = Some(true)`，
-    /// 退出隐身时幂等恢复并唤醒立即重绘；同时更新离屏状态表供 L1 仿真测试校验。
     pub fn set_target_window_visual_stealth(&mut self, target: WindowId, stealth: bool) -> bool {
         let in_floating = self.floating_host.get(target).is_some();
         let in_registry = self.registry.get(target).is_some();
@@ -5497,10 +4973,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         true
     }
 
-    /// 定向设置任意目标窗口的保捕获视觉不透明度（`0.0..=1.0`，绝不触发 `SW_HIDE` 破坏鼠标捕获）。
-    ///
-    /// 当 `opacity >= 1.0` 时幂等恢复完全不透明（`alpha = 255`）并清理不透明度覆写表；
-    /// 否则写入 `window_opacities` 并通过 `FloatingLiveSync::visual_alpha` 下发至平台层。
     pub fn set_target_window_visual_opacity(&mut self, target: WindowId, opacity: f32) -> bool {
         let in_floating = self.floating_host.get(target).is_some();
         let in_registry = self.registry.get(target).is_some();
@@ -5528,9 +5000,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         true
     }
 
-    /// 定向切换任意目标窗口（含 `Standard` 阶段 1 临时活窗与浮窗）的鼠标穿透状态。
-    ///
-    /// 同步记录到离屏状态表并写入跨窗运行期同步队列，由真实事件循环分派至 `NativeWindow::set_click_through`。
     pub fn set_target_window_click_through(
         &mut self,
         target: WindowId,
@@ -5555,7 +5024,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         true
     }
 
-    /// 只读查询指定窗口当前是否处于保捕获视觉隐身状态（供 L1 离屏仿真测试与宿主校验）。
     #[must_use]
     pub fn window_visual_stealth(&self, id: WindowId) -> Option<bool> {
         if self.registry.get(id).is_none() && self.floating_host.get(id).is_none() {
@@ -5569,7 +5037,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         )
     }
 
-    /// 只读查询指定窗口当前是否开启定向鼠标穿透（供 L1 离屏仿真测试与宿主校验）。
     #[must_use]
     pub fn window_click_through(&self, id: WindowId) -> Option<bool> {
         if let Some(&ct) = self.window_click_through.get(&id) {
@@ -5583,10 +5050,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .map(|ctx| ctx.config.floating_policy.click_through)
     }
 
-    /// 定向激活目标窗口并将其置顶到前台（用于无激活拆出真窗在松手落定后正式获焦）。
-    ///
-    /// 若目标窗口处于内容护盾净帧恢复门控中（`requires_cloak_before_reveal()`）且当前不可见或正在等待复显，
-    /// 则统一经由 `CloakBeforeReveal` 延后至净帧提交后再显窗并激活，防止暴露陈旧缓冲帧。
     pub fn activate_target_window(&mut self, target: WindowId) -> bool {
         let route_via_cloak = self.registry.get(target).is_some_and(|ctx| {
             ctx.content_shield.requires_cloak_before_reveal()
@@ -5645,35 +5108,26 @@ impl<A: Application> MultiWindowCoordinator<A> {
         true
     }
 
-    /// 排空待激活置顶到前台的目标原生窗口 ID 队列。
     pub fn take_pending_window_activations(&mut self) -> Vec<WindowId> {
         core::mem::take(&mut self.pending_window_activations)
     }
 
-    /// 排空待跨窗口同步到目标原生窗口的运行期热更新状态（如唤醒/定位休眠 `Ghost` 窗或拆出真窗）。
     pub fn take_pending_floating_syncs(&mut self) -> Vec<(WindowId, FloatingLiveSync)> {
         core::mem::take(&mut self.pending_floating_live_syncs)
             .into_iter()
             .collect()
     }
 
-    /// 排空待跨窗口同步到目标原生窗口的内容护盾与 `CloakBeforeReveal` 状态队列。
     pub fn take_pending_shield_syncs(&mut self) -> Vec<(WindowId, PendingShieldLiveSync)> {
         core::mem::take(&mut self.pending_shield_syncs)
             .into_iter()
             .collect()
     }
 
-    /// 排空指定窗口上下文产出的命令（无头安全路径：不依赖原生 `Window` 句柄）。
-    ///
-    /// 返回需要关闭的目标窗口 ID 列表。
     pub fn route_window_commands(&mut self, source_id: WindowId) -> Vec<WindowId> {
         self.route_window_commands_inner(source_id, true).0
     }
 
-    /// 无头命令路由内部实现：委托 [`crate::window_host_core::dispatch_window_commands`]
-    /// 统一执行 `allow_request_close` 防同帧重入护栏，并返回
-    /// `(to_close, handled_close_or_hide)` 供 `ExitOnLastWindow` 策略判定是否需要默认关窗兜底。
     fn route_window_commands_inner(
         &mut self,
         source_id: WindowId,
@@ -6252,7 +5706,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         (to_close, dispatch_outcome.handled_close_or_hide)
     }
 
-    /// 在共享设备丢失或释放时，同步失效所有已注册窗口的 BC7 图集与降级缓存并标记重绘。
     fn invalidate_all_windows_bc7(&mut self) {
         for slot in self.registry.iter_mut() {
             slot.context.bc7_fallback_pages.clear();
@@ -6279,7 +5732,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
-    /// 为指定窗口绑定（或设备重建后重绑）共享 Vulkan `Gpu`、`Surface`、`Swapchain` 与 `Renderer`。
     fn reattach_window_gpu_resources(
         &mut self,
         state: &mut PlatformState,
@@ -6469,9 +5921,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         Ok(())
     }
 
-    /// 在共享 GPU 设备丢失恢复前全量清理所有框架侧 `Arc<Gpu>` 持有者并调用应用预清理钩子。
-    ///
-    /// 返回清理前后的 `Arc::strong_count(&shared_gpu)` 快照，供诊断日志与零叠建准入判定使用。
     pub(crate) fn cleanup_all_shared_gpu_holders(&mut self) -> (usize, usize) {
         let strong_before = self.shared_gpu.as_ref().map_or(0, Arc::strong_count);
         log::warn!(
@@ -6523,7 +5972,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             let swapchain = ctx.swapchain.take();
             let surface = ctx.surface.take();
             if let Some(renderer) = renderer {
-                // 设备已处于 DeviceLost 失活态，严禁调用 `wait_idle()` 触发驱动同步阻塞。
                 renderer.gpu.mark_device_lost();
                 if let Some(swapchain) = swapchain {
                     swapchain.destroy(&renderer.gpu);
@@ -6553,10 +6001,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         (strong_before, strong_after)
     }
 
-    /// 在检测到 `RTSSVkLayer64.dll` 注入且发生 `VK_ERROR_DEVICE_LOST` 时，放弃全部失活 Vulkan 句柄的显式销毁。
-    ///
-    /// 严禁调用 `vkDeviceWaitIdle`、`vkDestroySwapchainKHR`、`vkDestroySurfaceKHR` 或 `vkDestroyDevice`，
-    /// 仅执行纯 CPU 侧状态失效、应用预清理钩子与句柄剥离，交由进程退出时由操作系统统一回收。
     pub(crate) fn abandon_all_shared_gpu_holders(&mut self) -> (usize, usize) {
         let strong_before = self.shared_gpu.as_ref().map_or(0, Arc::strong_count);
         log::warn!(
@@ -6574,7 +6018,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             if let Some(ref gw) = self.control_gateway {
                 gw.unbind_undocked_devtools_host(dt_wid.0);
             }
-            // 失活表面严禁调用 `vkDestroySurfaceKHR`，仅脱离托管并请求关窗。
             std::mem::forget(surf);
             self.pending_window_close_requests.push(dt_wid);
             if let Some(host_ctx) = self.registry.get_mut(host_id) {
@@ -6604,7 +6047,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         for slot in self.registry.iter_mut() {
             let ctx = &mut slot.context;
             ctx.invalidate_gpu_state_for_device_lost();
-            // 剥离全部窗口级 Vulkan 句柄，避免后续 `WindowContext::drop` 触发 `destroy_vulkan`。
             if let Some(renderer) = ctx.renderer.take() {
                 renderer.gpu.abandon_after_device_lost();
                 std::mem::forget(renderer);
@@ -6626,8 +6068,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         (strong_before, strong_after)
     }
 
-    /// 共享设备丢失时清理全部窗口与附加表面的失效 Vulkan 资源，通过准入熔断后以保守配置重建当前窗口设备，
-    /// 其余窗口在下次重绘时惰性重绑（ADR-0069）。
     fn recover_shared_gpu(
         &mut self,
         state: &mut PlatformState,
@@ -6646,12 +6086,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
             origin.breadcrumb_detail("multi_window_device_lost"),
         );
 
-        // 无论是否存在活跃视频表面，共享设备恢复后一律强制降级视频零拷贝上传为异步 staging。
         self.video_zero_copy_demoted = true;
 
-        // 必须在任何 Vulkan 销毁调用（`wait_idle`/`vkDestroySwapchainKHR`/`vkDestroySurfaceKHR`）之前
-        // 探测 RTSS 隐式层：RTSS 注入态下销毁已丢失设备的 Surface/Swapchain 会经由 NVIDIA DXGI 桥
-        // 在内核态 `NtGdiDdDDIDestroyAllocation2` 发生不可中断死锁，导致进程彻底无法被终止。
         let rtss_loaded = detect_rtss_vulkan_layer_loaded();
         let (_strong_before, _strong_after) = if rtss_loaded {
             let counts = self.abandon_all_shared_gpu_holders();
@@ -6743,7 +6179,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         if self.configure_primary_splash_for_ctx(&mut ctx, config.role)
             && ctx.deferred_show_on_first_frame
         {
-            // 延迟显窗期间保持首帧调度活跃，避免隐藏态被平台帧节流挂起而永远无法触发首帧显窗。
             let now = Instant::now();
             ctx.set_pacer_visible(true);
             state.pacer.set_visible(true);
@@ -6844,7 +6279,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
 
         let is_software_rasterizer = gpu.is_software_rasterizer();
         if is_software_rasterizer {
-            // 软光栅（如 Windows + Mesa Lavapipe）通过 GDI WSI 呈现，禁用一切非零 DWM 帧扩展并归零边距。
             window.set_dwm_frame_extension_disabled(true);
         }
         let attach_now = Instant::now();
@@ -6922,8 +6356,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .pacer
             .set_gpu_timestamp_supported(renderer.timestamp_query_supported());
 
-        // 每个窗口拥有独立的 AppRuntime（独立的 GlyphCache 与 AssetHub），因此必须分配
-        // 独立的 AtlasSet，避免多窗口各自从 (layer=0, x=0, y=0) 分配时互相覆盖字形槽位。
         let atlases = match AtlasSet::new(&gpu, 64) {
             Ok(a) => Arc::new(a),
             Err(error) => {
@@ -6987,7 +6419,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             ctx.runtime.premultiplied_surface(),
             is_software_rasterizer,
         ) {
-            // 安装子类化前预先同步初始后景扩展标记，避免 DwmExtendFrameIntoClientArea 先被覆写回 (0,0,1,0) 再抖动刷回 (-1,-1,-1,-1)。
             metrics
                 .backdrop_extended
                 .store(true, std::sync::atomic::Ordering::Release);
@@ -7140,8 +6571,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         (flow, explicit_visible)
     }
 
-    /// 原生窗口命令排空内部实现：支持 `allow_request_close` 防同帧重入护栏，并返回
-    /// `(flow, explicit_visible, handled_close_or_hide)` 供 `ExitOnLastWindow` 兜底闭环判定。
     fn drain_window_commands_live_inner(
         &mut self,
         id: WindowId,
@@ -7613,8 +7042,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
 
         if let Some(outcome) = outbound_drag_outcome {
-            // Atomically clean up cross-window drag & hide the pooled drag proxy on exit/cancel
-            // so moving back into the source window never freezes or leaves double-shadows.
             let _ = outcome;
             self.close_drag_proxy_ghost_window();
             self.active_drag_hud = None;
@@ -7825,14 +7252,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
         (Flow::Continue, explicit_visible, handled_close_or_hide)
     }
 
-    /// 返回多窗口协调器中是否存在支持自定义菜单的存活托盘实例。
     fn has_custom_menu_capable_tray(&self) -> bool {
         self.registry.iter().any(|slot| {
             slot.context.runtime.has_live_tray() && slot.context.runtime.supports_custom_menu()
         })
     }
 
-    /// 若自绘托盘菜单当前处于打开态且归属指定窗口，且主程序主题或表面材质上下文发生变化，则同步主题并触发重绘。
     fn sync_open_tray_menu_appearance(&mut self, owner_id: WindowId, theme_changed: bool) {
         if !self.tray_menu_host.is_open() || self.tray_menu_owner != Some(owner_id) {
             return;
@@ -7858,7 +7283,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
-    /// 隐藏预热托盘菜单窗并同步平台可见性与帧节拍器，确保事件循环彻底回归 0 FPS 休眠。
     fn hide_tray_menu_window(&mut self, state: &mut PlatformState, window: &NativeWindow) {
         window.set_visible(false);
         state.visible = false;
@@ -7869,7 +7293,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.tray_menu_dirty = false;
     }
 
-    /// 在预热托盘菜单原生窗的独立交换链上渲染当前活动自绘菜单帧，返回是否处于深色主题。
     fn render_active_tray_menu_surface(&mut self) -> Result<bool, String> {
         let Some(popup_rect) = self.tray_menu_host.active_popup_rect() else {
             return Ok(false);
@@ -7902,7 +7325,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         Ok(is_dark)
     }
 
-    /// 排空指定窗口托管托盘的自定义上下文菜单请求并按认领协议同步预热窗或 0ms 退票回退原生。
     fn drain_custom_tray_menu_requests_live(&mut self, id: WindowId) {
         let requests = {
             let Some(ctx) = self.registry.get(id) else {
@@ -7927,8 +7349,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 let text_engine = ctx.runtime.text_engine_mut();
                 let theme_driver = &ctx.theme_driver;
                 let tray_menu_surface = &mut self.tray_menu_surface;
-                // 首帧渲染前移至 `prepare_surface`（`claim_custom_menu` 之前）：
-                // 任一交换链/字形/绘制错误立即触发 `reject_custom_menu` 实现 0ms 原生回退。
                 self.tray_menu_host.present_request(
                     &host,
                     request,
@@ -7960,7 +7380,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 self.tray_menu_shown = false;
                 self.tray_menu_last_rect = None;
                 if let Some(win_id) = prewarmed_win {
-                    // 先在隐藏态调整外框并唤醒重绘，待 `frame()` 以精确尺寸完成渲染后再显式显示与激活，杜绝首帧拉伸闪烁。
                     self.pending_floating_live_syncs.insert(
                         win_id,
                         FloatingLiveSync {
@@ -7979,7 +7398,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
-    /// 在帧跳过、最小化、零尺寸或渲染/呈现失败时立即兜底显窗，防止窗口永久停留在隐藏态。
     fn flush_deferred_reveal_fallback(
         &mut self,
         id: WindowId,
@@ -7999,7 +7417,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
-    /// 在帧跳过、最小化、零尺寸或渲染/呈现失败时立即兜底完成净帧隐藏或最小化，防止窗口卡在挂起态。
     fn flush_deferred_hide_fallback(
         &mut self,
         id: WindowId,
@@ -8023,7 +7440,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         false
     }
 
-    /// 轮询指定窗口的净帧隐藏/最小化极短超时；超时后立即完成兜底退出动作并同步注册表状态。
     fn poll_deferred_hide_timeout(
         &mut self,
         id: WindowId,
@@ -8048,7 +7464,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         false
     }
 
-    /// 排空指定窗口托管托盘事件、上报心跳，并同步 `HideToTray` 唤醒恢复与无托盘防僵尸退出。
     fn drain_tray_and_sync_residency(
         &mut self,
         id: WindowId,
@@ -8080,7 +7495,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         if saw_activated && explicit_visible != Some(false) {
             if let Some(ctx) = self.registry.get_mut(id) {
                 if ctx.deferred_hide.cancel() {
-                    // 等待净帧隐藏期间收到托盘激活：取消挂起隐藏并直接将当前可见窗口置顶前台。
                     window.activate_foreground();
                     let now = Instant::now();
                     state.pacer.request_immediate(now);
@@ -8090,7 +7504,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     if !ctx.deferred_reveal.is_pending()
                         && ctx.residency.should_restore_on_tray_activate(policy)
                     {
-                        // 先保持不可见直到新帧完成 present，避免托盘唤醒先闪现隐藏前的旧帧。
                         ctx.residency.set_visible(false);
                         let _ = ctx.arm_deferred_reveal(state, window, true);
                     }
@@ -8105,7 +7518,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         (tray_dirty, Flow::Continue)
     }
 
-    /// 识别平台窗口是否为原生弹出窗，返回 `(popup_id, owner_window_id)`。
     fn resolve_popup_window(&self, window: &NativeWindow) -> Option<(u64, WindowId)> {
         let win_id = platform_window_id(window);
         if let Some(&mapped) = self.native_popup_owners.get(&win_id) {
@@ -8154,31 +7566,20 @@ impl<A: Application> Drop for MultiWindowCoordinator<A> {
     }
 }
 
-/// 多窗帧循环中最初捕获到 `VK_ERROR_DEVICE_LOST` 的渲染阶段。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DeviceLostStage {
-    /// 帧初等待上一在飞帧围栏。
     WaitForPreviousFrame,
-    /// 非托管外部纹理操作。
     ExternalTextureOps,
-    /// 托管外部纹理操作。
     ManagedExternalTextureOps,
-    /// 视频表面上传与生命周期操作。
     VideoSurfaceOps,
-    /// 自定义 3D 视口同步。
     SyncCustomViewports,
-    /// 字形/图标图集批量上传。
     AtlasUploads,
-    /// 交换链图像获取。
     Acquire,
-    /// 主渲染提交。
     Render,
-    /// 交换链呈现。
     Present,
 }
 
 impl DeviceLostStage {
-    /// 返回稳定的蛇形阶段名称（用于面包屑、日志与故障报告）。
     #[must_use]
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
@@ -8195,19 +7596,14 @@ impl DeviceLostStage {
     }
 }
 
-/// 捕获到 `VK_ERROR_DEVICE_LOST` 时的结构化触发源上下文。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DeviceLostOrigin {
-    /// 最初捕获设备丢失的渲染阶段。
     pub(crate) stage: DeviceLostStage,
-    /// 触发窗口标识。
     pub(crate) window_id: WindowId,
-    /// 触发窗口当前帧计数。
     pub(crate) frame: u64,
 }
 
 impl DeviceLostOrigin {
-    /// 格式化触发阶段、窗口标识与帧号摘要。
     #[must_use]
     pub(crate) fn format_origin(self) -> String {
         format!(
@@ -8218,20 +7614,17 @@ impl DeviceLostOrigin {
         )
     }
 
-    /// 构造写入 `gpu_recovery` 面包屑的详情文本。
     #[must_use]
     pub(crate) fn breadcrumb_detail(self, event: &str) -> String {
         format!("{event} ({})", self.format_origin())
     }
 
-    /// 将触发源上下文拼接至运行期故障报告 `detail` 字段。
     #[must_use]
     pub(crate) fn fault_detail(self, base_detail: &str) -> String {
         format!("{base_detail} | origin: {}", self.format_origin())
     }
 }
 
-/// 在 GPU 初始化或重建后写入运行期元数据，并在检测到 RTSS Vulkan 隐式层时输出启动告警。
 pub(crate) fn record_gpu_runtime_metadata(
     adapter_name: impl Into<String>,
     rtss_layer_loaded: bool,
@@ -8251,7 +7644,6 @@ pub(crate) fn record_gpu_runtime_metadata(
     ));
 }
 
-/// 构造命中 RTSS 隐式层冲突硬熔断时的故障摘要与技术细节（含排除列表操作指引）。
 #[must_use]
 pub(crate) fn rtss_recovery_abort_messages(
     remaining_strong_count: Option<usize>,
@@ -8268,30 +7660,19 @@ pub(crate) fn rtss_recovery_abort_messages(
     (summary, detail)
 }
 
-/// 共享 GPU 设备丢失后的恢复准入决策。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GpuRecoveryAdmission {
-    /// 未检测到冲突隐式层且旧设备无外部强引用残留，允许执行单次保守重建。
     AllowConservativeRebuild,
-    /// 检测到 `RTSSVkLayer64.dll` 注入，严禁调用 `vkCreateDevice`，立即安全熔断。
     AbortRtssLayerConflict,
-    /// 清理全部已知持有者后共享 `Arc<Gpu>` 仍残留外部强引用，严禁叠建新设备，立即安全熔断。
-    AbortResidualStrongRefs {
-        /// 清理后仍残留的 `Arc::strong_count`（必然 `> 1`）。
-        remaining_strong_count: usize,
-    },
+    AbortResidualStrongRefs { remaining_strong_count: usize },
 }
 
-/// 共享 GPU 恢复失败的分类错误。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SharedGpuRecoveryError {
-    /// 命中零叠建或 RTSS 冲突硬熔断，必须立即终止恢复流程并上报不可恢复故障。
     UnrecoverableCircuitBreaker { summary: String, detail: String },
-    /// 合法重建阶段发生错误，交由外层熔断器按连续失败计数处理。
     RecoverableFailed(String),
 }
 
-/// 基于 RTSS 隐式层探测状态与清理后的 `Arc::strong_count`，判定是否允许调用 `vkCreateDevice`。
 #[must_use]
 pub(crate) const fn evaluate_gpu_recovery_admission(
     rtss_layer_loaded: bool,
@@ -8308,7 +7689,6 @@ pub(crate) const fn evaluate_gpu_recovery_admission(
     GpuRecoveryAdmission::AllowConservativeRebuild
 }
 
-/// 返回非 RTSS 场景保守单次重建使用的重试策略（`max_attempts = 1`）。
 #[must_use]
 pub(crate) const fn conservative_recovery_policy() -> RecoveryPolicy {
     RecoveryPolicy {
@@ -8317,9 +7697,6 @@ pub(crate) const fn conservative_recovery_policy() -> RecoveryPolicy {
     }
 }
 
-/// 构造设备丢失保守恢复用的 [`GpuConfig`]，显式剥离全部 4 项非必需呈现扩展并跳过磁盘管线缓存。
-///
-/// TDR 后的保守重建阶段不再读取磁盘管线缓存，避免陈旧或损坏缓存拖慢甚至卡死驱动重建流程。
 #[must_use]
 pub(crate) fn conservative_recovery_gpu_config(
     instance_extensions: Vec<String>,
@@ -8343,17 +7720,12 @@ pub(crate) fn conservative_recovery_gpu_config(
     .without_optional_present_extensions()
 }
 
-/// 非 RTSS `DeviceLost` 路径下后台销毁旧 `VkDevice` 的超时门控上限。
 pub(crate) const GPU_DEVICE_LOST_DESTROY_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(2);
 
-/// 非 RTSS `DeviceLost` 路径下后台重建新 `VkDevice` 的超时门控上限。
-///
-/// 防止 TDR 后驱动（如 NVIDIA `nvoglv64.dll`）在 `vkCreateDevice` 内部永久阻塞主线程并触发看门狗强杀。
 pub(crate) const GPU_DEVICE_LOST_REBUILD_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(5);
 
-/// 在独立后台线程内以有界超时执行保守 GPU 重建；超时或线程异常退出时立即返回不可恢复熔断错误。
 pub(crate) fn create_recovery_gpu_with_timeout<T, E, F>(
     timeout: std::time::Duration,
     create_gpu: F,
@@ -8416,15 +7788,6 @@ where
     }
 }
 
-/// 执行共享 GPU 恢复准入与旧设备唯一释放门控（默认 `2.0s` 后台销毁超时）。
-///
-/// 硬不变量：
-/// - 若 `rtss_layer_loaded` 为 `true`，`rebuild` 调用次数严格为 `0`；
-/// - 若清理后 `Arc::try_unwrap(shared_gpu)` 失败（`strong_count > 1`），`rebuild` 调用次数严格为 `0`；
-/// - 非 RTSS 场景下将 `destroy_old` 下沉至独立后台线程并通过 `2.0s` 超时门控：
-///   - 超时内返回确认旧 `VkDevice` 释放完成，才放行单次保守 `rebuild`；
-///   - 超时挂死或后台线程异常退出时，主线程立即脱离阻塞并触发 `UnrecoverableCircuitBreaker`，
-///     `rebuild` 调用次数严格为 `0`（严守零叠建红线）。
 pub(crate) fn run_gpu_recovery_gate<G, T, D, R>(
     shared_gpu: Option<Arc<G>>,
     rtss_layer_loaded: bool,
@@ -8445,7 +7808,6 @@ where
     )
 }
 
-/// 带可配置后台销毁超时的 GPU 恢复准入门控（供单测注入短超时验证）。
 pub(crate) fn run_gpu_recovery_gate_with_timeout<G, T, D, R>(
     shared_gpu: Option<Arc<G>>,
     rtss_layer_loaded: bool,
@@ -8461,8 +7823,6 @@ where
     let remaining_strong_count = shared_gpu.as_ref().map_or(0, Arc::strong_count);
     match evaluate_gpu_recovery_admission(rtss_layer_loaded, remaining_strong_count) {
         GpuRecoveryAdmission::AbortRtssLayerConflict => {
-            // RTSS 注入态下严禁调用 `destroy_old`（`vkDeviceWaitIdle`/`vkDestroyDevice`），
-            // 防止驱动层在内核态不可中断死锁；调用方已通过 `abandon_after_device_lost` 屏蔽 `Drop`。
             drop(shared_gpu);
             let (summary, detail) = rtss_recovery_abort_messages(Some(remaining_strong_count));
             return Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker { summary, detail });
@@ -8551,7 +7911,6 @@ where
     rebuild().map_err(SharedGpuRecoveryError::RecoverableFailed)
 }
 
-/// 探测并同步单个窗口所在显示器刷新率至平台单一真相源 `state.pacer` 与遥测快照。
 fn sync_window_context_refresh_rate<A: Application>(
     ctx: &mut WindowContext<A>,
     state: &mut PlatformState,
@@ -8568,7 +7927,6 @@ fn sync_window_context_refresh_rate<A: Application>(
         .sync_frame_headroom(state.pacer.frame_headroom(now));
 }
 
-/// 排空窗口上下文中应用排队的帧率配置变更与主动交互声明，并直接同步至平台单一真相源 `state.pacer` 与遥测快照。
 fn sync_window_context_frame_pacing<A: Application>(
     ctx: &mut WindowContext<A>,
     state: &mut PlatformState,
@@ -8642,8 +8000,6 @@ impl<A: Application> WindowHostDriver for MultiWindowCoordinator<A> {
     }
 
     fn next_runtime_wake_at(&self, now: Instant) -> Option<Instant> {
-        // 仅汇总各未挂起窗口的离散应用定时器；帧节拍唤醒由平台层 `compute_global_next_wake(&state.pacer)`
-        // 作为单一真相源统一计算，避免 `ctx.pacer` 与 `state.pacer` 双实例相位漂移。
         self.registry
             .iter()
             .filter(|slot| !slot.context.is_suspended())
@@ -8935,8 +8291,6 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                         .dispatch(crate::AppEvent::FloatingWindowCreated { tag, id: new_id });
                     requester_ctx.note_pending_pacer_activity();
                 }
-                // 立即排空请求方在 FloatingWindowCreated 中发出的指令（如松手隐藏/关闭），
-                // 并即时同步至新窗，消除创建期 1 帧闪现。
                 let close_targets = self.route_window_commands(requester_id);
                 for target in close_targets {
                     if self.close_window(target) {
@@ -9689,9 +9043,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         force_close_self = true;
                     }
                     crate::CloseAction::DispatchToApp => {
-                        // 先交由目标窗口应用层拦截或放行；紧随其后的命令排空阶段执行显式关窗命令，
-                        // 若策略不为 `Custom`（含 `ExitOnLastWindow` 与 `HideToTray` 多可见窗分支）
-                        // 且应用未拦截也未自行关闭/隐藏，则执行兜底关窗。
                         from_close_requested_dispatch = true;
                         let outcome = ctx.runtime.request_close_outcome();
                         state.pacer.note_activity(Instant::now());
@@ -9770,8 +9121,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             return Flow::Continue;
         }
         if from_close_requested_dispatch {
-            // `CloseRequested` 同帧须先以防重入护栏排空窗口命令并结算兜底关窗，
-            // 再执行托盘事件排空，避免托盘排空提前消耗命令并击穿防重入或误触发默认强关。
             self.flush_shield_live_sync(id, state, window);
             self.flush_floating_live_sync(id, window);
             let (cmd_flow, _, handled_close_or_hide) =
@@ -9822,7 +9171,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         if let Some(ctx) = self.registry.get_mut(id) {
             sync_window_context_frame_pacing(ctx, state, event_now);
         }
-        // 在托盘事件与窗口命令同步完成后重新求值挂起态，确保托盘唤醒或延迟显隐立即触发出帧。
         let (pending_reveal, pending_hide) = self.registry.get(id).map_or((false, false), |ctx| {
             (
                 ctx.deferred_reveal.is_pending(),
@@ -9967,9 +9315,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             }
             return Flow::Continue;
         }
-        // 0-FPS 挂起态（隐藏到托盘/最小化/遮挡）收到后台异步唤醒（如全局热键、单实例 IPC 激活）时，
-        // 必须在节流跳过之前先排空 `poll_async()` 并执行由此产生的窗口命令（如 `SetVisible(true)` / `ActivateForeground`），
-        // 避免 `AppEvent::Custom` 滞留于通道而无法恢复窗口。
         let should_pre_drain_async = self.registry.get(id).is_some_and(|ctx| {
             state.pacer.is_suspended() || !ctx.residency.is_visible() || window.is_minimized()
         });
@@ -10300,8 +9645,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
         if wait_failed {
             if !report.atlas_uploads.is_empty() {
-                // 本帧已被 frame() 排空的字形/图标图集上传未能提交至 GPU，
-                // 立即失效图集缓存并请求全量重建与重绘，避免文字或图标永久缺失。
                 ctx.runtime.clear_icon_atlas();
                 ctx.runtime.request_full_rebuild();
                 window.request_redraw();
@@ -10416,7 +9759,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         log::warn!(
                             "[unbound-app] Could not upload window atlas glyphs on {id:?} (frame={frame_number}): {error:?}"
                         );
-                        // 非 DeviceLost 的图集上传失败后清空图集缓存并请求全量重建，避免静默丢失排空的字形/图标。
                         ctx.runtime.clear_icon_atlas();
                         ctx.runtime.request_full_rebuild();
                         window.request_redraw();
@@ -10668,7 +10010,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         } else {
                             ctx.runtime.prepare_post_frame_roi_capture(renderer)
                         };
-                        // 在借用 scene_data 前计算实时动效 48B Push Constants 并按需保活连续帧节拍。
                         let lm_pc = if splash_overlay.is_some() {
                             None
                         } else {
@@ -10832,8 +10173,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
                                     log::warn!(
                                         "[unbound-app] multi-window render failed on {id:?}: {err:?}"
                                     );
-                                    // 渲染提交前失败时 `image.render_finished` 未被置位，严禁调用 present，
-                                    // 并标记交换链重建以回收已获取的图像与 `image.available` 信号量。
                                     ctx.swapchain_dirty = true;
                                 }
                                 false
@@ -10893,7 +10232,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
                                 if ctx.runtime.has_active_vram_export() {
                                     window.request_redraw();
                                 }
-                                // 渲染提交已完成待上传批次录制与阶梯扩容，同步实际页尺寸回 IconAtlas。
                                 if let Some(atlases) = renderer.atlases() {
                                     ctx.runtime.sync_icon_atlas_page_sizes(atlases);
                                 }
@@ -10979,8 +10317,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
                                         if let Some(splash_ctrl) = ctx.splash.as_mut() {
                                             splash_ctrl.on_window_revealed(Instant::now());
                                         }
-                                        // 首帧是在窗口隐藏态提交给交换链的；软光栅（如 Lavapipe GDI WSI）在显窗前
-                                        // 写入的重定向位图不会被 DWM 保留，显窗后立即补绘一帧可见帧并提交表面。
                                         if cfg!(not(windows))
                                             || ctx
                                                 .renderer
@@ -11080,8 +10416,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 .sync_frame_headroom(state.pacer.frame_headroom(skipped_at));
         }
 
-        // 新帧成功 present 后推进/完成显窗（护盾态下需满足多缓冲清零后解除 Cloak）；
-        // 若未能 present 且处于护盾态，绝不放行未重绘脏帧，仅在超时或设备丢失时提交纯色清屏帧后解除 Cloak。
         if ctx.deferred_reveal.is_pending() {
             if let Some(action) = ctx.finish_deferred_reveal_on_window_with_context(
                 state,
@@ -11097,7 +10431,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             }
         }
 
-        // 干净帧成功 present 后立即完成隐藏或最小化并休眠；若未能正常 present 则走兜底路径。
         let completed_deferred_exit = ctx.deferred_hide.is_pending()
             && ctx.finish_deferred_hide_on_window(state, window, !frame_presented);
         let hid_deferred_window = completed_deferred_exit && !ctx.residency.is_visible();
@@ -11223,7 +10556,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         if self.should_exit_windowless_now() {
             return self.prepare_app_exit_live();
         }
-        // 每帧渲染后同步 IME 门控与聚焦文本控件光标区域：仅在状态或物理像素区域变化时调用平台层。
         if let Some(ctx) = self.registry.get_mut(id) {
             let ime_needed = ctx.runtime.context().is_ime_allowed();
             if ctx.ime_allowed != Some(ime_needed) {
@@ -11267,10 +10599,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
     }
 }
 
-/// 按显式 [`crate::host_capabilities::HostProfile`] 启动多窗口共享设备应用（推荐显式入口）。
-///
-/// # Errors
-/// 平台窗口创建或事件循环初始化失败时返回 [`PlatformError`]。
 pub fn run_multi_window_with_host<A, F>(
     profile: crate::host_capabilities::HostProfile,
     primary_config: WindowConfig,
@@ -11286,10 +10614,6 @@ where
     )
 }
 
-/// 按显式宿主配置启动多窗口共享设备应用。
-///
-/// # Errors
-/// 平台窗口创建或事件循环初始化失败时返回 [`PlatformError`]。
 pub fn run_multi_window_with_host_config<A, F>(
     config: MultiWindowConfig<A>,
     factory: F,
@@ -11301,10 +10625,6 @@ where
     run_multi_window_with_config(config, factory)
 }
 
-/// 使用显式构造的 [`MultiWindowConfig`] 启动多窗口共享设备应用（支持 `on_window_created` 与 `on_before_render` 钩子）。
-///
-/// # Errors
-/// 平台窗口创建或事件循环初始化失败时返回 [`PlatformError`]。
 pub fn run_multi_window_with_config<A, F>(
     config: MultiWindowConfig<A>,
     factory: F,
@@ -11326,12 +10646,6 @@ where
     PlatformWindow::new(&primary_config)?.run(coordinator)
 }
 
-/// 组装多窗口运行器启动期的主窗 [`WindowConfig`] 与 [`MultiWindowCoordinator`]（单一事实源）。
-///
-/// 严格保证 `prepare_startup_warmup_with_trace` 在构造 `MultiWindowCoordinator` 之前收敛，
-/// 并通过 [`MultiWindowCoordinator::apply_startup_warmup`] 同步回写 `primary_config` 的
-/// `win32_no_redirection_bitmap` 与延迟显窗可见态，杜绝 `PlatformWindow::new(&primary_config)`
-/// 与协调器内部 `primary_config` 失步导致 Windows `WS_EX_NOREDIRECTIONBITMAP` 空白窗口。
 fn prepare_multi_window_coordinator<A, F>(
     config: MultiWindowConfig<A>,
     factory: F,
@@ -11354,8 +10668,6 @@ where
         primary_config = icon.apply_to_window_config_for_theme(primary_config, initial_dark);
     }
     let (warmup, remaining_trace) = if host_capabilities.desktop_startup_warmup {
-        // 启动期并发重叠：先收敛字体库冷启、Windows GPU 预热、DComp 策略与零白屏延迟显窗，
-        // 再用收敛后的 `primary_config` 构造协调器，确保原生建窗配置与 GPU 交换链策略严格一致。
         (
             Some(crate::startup_warmup::prepare_startup_warmup_with_trace(
                 startup_trace,
@@ -11397,7 +10709,6 @@ where
     (primary_config, coordinator)
 }
 
-/// 当运行器检测到无头启动模式时，自动分流至对应无头宿主（ADR-0082）。
 fn run_multi_window_headless<A, F>(
     mut config: MultiWindowConfig<A>,
     factory: F,
@@ -11408,9 +10719,6 @@ where
     A: Application + 'static,
     F: MultiWindowFactory<A> + 'static,
 {
-    // 无头启动基准快路径：当开启 `UNBOUND_EXIT_AFTER_FIRST_PRESENT=1` 时，
-    // 并发重叠真实 Vulkan 离屏 GPU + `SharedFontDb` 冷启与主壳首帧构建/渲染，
-    // 完整采集 8 项 `StartupTrace` 里程碑后立即退出，供自动化 Cold/Warm 基准测试使用。
     if startup_trace.exit_after_first_present()
         && matches!(
             launch.mode,
@@ -11584,9 +10892,6 @@ where
     }
 }
 
-/// Runs an outbound drag request and dispatches [`ExternalDragFeedback`] events to
-/// `ctx.runtime` in real-time during the modal drag loop instead of buffering until exit,
-/// then atomically cleans up pointer and drag-finished state.
 pub(crate) fn run_outbound_drag_realtime<A: Application, R>(
     ctx: &mut WindowContext<A>,
     pacer: &mut FramePacer,
@@ -11618,7 +10923,6 @@ where
         }
     }
 
-    // 仅清理底层指针按压态并标记外拖接管，绝不向应用派发误杀内部拖拽会话的 `PointerCancel`。
     let _ = ctx.runtime.handoff_pointer_to_outbound_drag();
     let active = std::rc::Rc::new(std::cell::Cell::new(true));
     let runtime_ptr = std::ptr::NonNull::from(&mut ctx.runtime);
@@ -11632,7 +10936,6 @@ where
     };
     let redraw_ref: &mut dyn FnMut() = &mut on_redraw;
     let redraw_raw: *mut dyn FnMut() = std::ptr::from_mut(redraw_ref);
-    // Erase the stack lifetime behind raw parts guarded by `ScopedModalGuard`.
     // SAFETY: `*mut dyn FnMut()` is a two-word fat pointer `(data, vtable)` on all Rust targets.
     let redraw_parts: [usize; 2] = unsafe { std::mem::transmute(redraw_raw) };
 
@@ -11717,7 +11020,6 @@ mod tests {
             });
 
         coord.register_headless_window(WindowId(1), primary_cfg);
-        // 通过 OpenWindow 命令请求打开辅助窗口。
         coord
             .registry_mut()
             .get_mut(WindowId(1))
@@ -11734,7 +11036,6 @@ mod tests {
         assert_eq!(coord.registry().len(), 2);
         assert_eq!(coord.registry().primary(), Some(WindowId(1)));
 
-        // 向窗口 1 与窗口 2 分别投递独立事件，互不串扰。
         coord
             .registry_mut()
             .get_mut(WindowId(1))
@@ -11774,7 +11075,6 @@ mod tests {
             vec!["only-win-2"]
         );
 
-        // 通过 CloseWindow 关闭辅助窗口 2，窗口 1 保持完整无损。
         coord
             .registry_mut()
             .get_mut(WindowId(1))
@@ -11824,7 +11124,6 @@ mod tests {
             .unwrap()
             .set_pacer_throttle_policy(policy);
 
-        // 窗口 1 被完全遮挡进入暂停态，窗口 2 失焦但仍可见，按 ADR-0030/ADR-0023 独立保持活跃不降帧。
         let t0 = Instant::now();
         coord
             .registry_mut()
@@ -11867,8 +11166,6 @@ mod tests {
                 .should_skip_frame_for_throttle()
         );
 
-        // 窗口 2 活跃动画时，协调器 `next_wake()` 仅返回离散应用定时器，
-        // 由平台层 `compute_global_next_wake` 以窗口单一 `FramePacer` 为真相源产出窗口 2 的唤醒时刻。
         pacer2.set_animating(true);
         assert!(
             unbound_platform::compute_global_next_wake(
@@ -11879,7 +11176,6 @@ mod tests {
             .is_some()
         );
 
-        // 窗口 2 可独立正常出帧。
         let report_b = coord
             .registry_mut()
             .get_mut(WindowId(2))
@@ -11891,7 +11187,6 @@ mod tests {
 
     #[test]
     fn shared_gpu_and_atlas_handles_use_arc_ptr_identity() {
-        // 验证共享句柄封装语义与主窗口关闭提升规则。
         let cfg = WindowConfig::default();
         let mut coord =
             MultiWindowCoordinator::new(cfg.clone(), |id: WindowId, _: &WindowConfig| TaggedApp {
@@ -11908,8 +11203,6 @@ mod tests {
 
     #[test]
     fn l2_multi_window_atlas_uploads_target_independent_window_atlases() {
-        // 验证双窗口各自持有独立的字形缓存与图集目标：窗口 2 上传字形不会覆盖窗口 1，
-        // 且窗口 2 的图集不会保持为空。
         struct HeadlessAtlasTarget {
             uploads: std::sync::Mutex<Vec<unbound_gpu::AtlasUpload>>,
         }
@@ -11973,8 +11266,6 @@ mod tests {
             "Window 2 text must produce glyph atlas uploads"
         );
 
-        // 两个窗口各自从独立 GlyphCache 分配，因此均从 (layer=0, x=0, y=0) 起分配槽位；
-        // 若错误共享同一个 AtlasSet，窗口 2 将直接覆盖窗口 1 的字形槽位。
         assert_eq!(
             (
                 report_1.atlas_uploads[0].layer,
@@ -12034,29 +11325,24 @@ mod tests {
         let mut win_b = WindowContext::new(DummyApp, &cfg);
         let mut win_suspended = WindowContext::new(DummyApp, &cfg);
 
-        // 首帧全部强制瞬切至 Dark。
         assert!(win_a.sync_theme_state_at(0.0, 0.0, unbound_anim::MotionPolicy::normal()));
         assert!(win_b.sync_theme_state_at(0.0, 0.0, unbound_anim::MotionPolicy::normal()));
         assert!(win_suspended.sync_theme_state_at(0.0, 0.0, unbound_anim::MotionPolicy::normal()));
         assert!(!win_a.theme_driver.is_active());
 
-        // 第三个窗口进入 Suspended 停绘态。
         win_suspended.set_pacer_minimized(true);
         assert!(win_suspended.should_skip_frame_for_throttle());
 
-        // 全局切换至 Light，所有可见窗口共享 trigger_secs = 1.0。
         win_a.runtime.set_theme(ThemeKind::Light);
         win_b.runtime.set_theme(ThemeKind::Light);
         win_suspended.runtime.set_theme(ThemeKind::Light);
 
-        // 校验零布局重排不变量：清空脏标记后推进过渡帧，脏标记保持 NONE。
         let _ = win_a.runtime.frame(0.0);
         assert_eq!(win_a.runtime.dirty(), crate::DirtyFlags::NONE);
 
         assert!(win_a.sync_theme_state_at(1.10, 1.0, unbound_anim::MotionPolicy::normal()));
         assert!(win_b.sync_theme_state_at(1.10, 1.0, unbound_anim::MotionPolicy::normal()));
         assert_eq!(win_a.runtime.dirty(), crate::DirtyFlags::NONE);
-        // 两可见窗口进度与当前 LUT 表面色严格一致。
         assert!((win_a.theme_driver.progress() - win_b.theme_driver.progress()).abs() < 1e-6);
         assert_eq!(
             win_a
@@ -12069,7 +11355,6 @@ mod tests {
                 .color(unbound_theme::Token::SURFACE)
         );
 
-        // Suspended 窗口不唤醒重绘。
         assert!(!win_suspended.sync_theme_state_at(
             1.10,
             1.0,
@@ -12077,7 +11362,6 @@ mod tests {
         ));
         assert!(!win_suspended.theme_driver.is_active());
 
-        // 恢复可见后直接吸附终态 Light（t = 1.0），不补播过期动画。
         win_suspended.set_pacer_minimized(false);
         assert!(!win_suspended.should_skip_frame_for_throttle());
         assert!(!win_suspended.theme_driver.is_active());
@@ -12112,16 +11396,13 @@ mod tests {
         win_b.theme_driver.set_transparent_backdrop(true);
         win_suspended.theme_driver.set_transparent_backdrop(true);
 
-        // 首帧全部瞬切至 Dark (transparent=true)。
         assert!(win_a.sync_theme_state_at(0.0, 0.0, unbound_anim::MotionPolicy::normal()));
         assert!(win_b.sync_theme_state_at(0.0, 0.0, unbound_anim::MotionPolicy::normal()));
         assert!(win_suspended.sync_theme_state_at(0.0, 0.0, unbound_anim::MotionPolicy::normal()));
 
-        // 第三个窗口进入 Suspended 停绘态。
         win_suspended.set_pacer_minimized(true);
         assert!(win_suspended.should_skip_frame_for_throttle());
 
-        // 全局切入 HighContrast，共享触发时钟 1.0。
         win_a.runtime.set_theme(ThemeKind::HighContrast);
         win_b.runtime.set_theme(ThemeKind::HighContrast);
         win_suspended.runtime.set_theme(ThemeKind::HighContrast);
@@ -12129,13 +11410,11 @@ mod tests {
         let _ = win_a.runtime.frame(0.0);
         assert_eq!(win_a.runtime.dirty(), crate::DirtyFlags::NONE);
 
-        // 第 N 帧起跑并模拟同帧 sync_appearance 关闭透明后景。
         assert!(win_a.sync_theme_state_at(1.0, 1.0, unbound_anim::MotionPolicy::normal()));
         assert!(win_b.sync_theme_state_at(1.0, 1.0, unbound_anim::MotionPolicy::normal()));
         win_a.theme_driver.set_transparent_backdrop(false);
         win_b.theme_driver.set_transparent_backdrop(false);
 
-        // 次帧与中段：所有可见窗口保持平滑过渡且进度与表面色完全一致，零布局重排。
         assert!(win_a.sync_theme_state_at(1.12, 1.0, unbound_anim::MotionPolicy::normal()));
         assert!(win_b.sync_theme_state_at(1.12, 1.0, unbound_anim::MotionPolicy::normal()));
         assert_eq!(win_a.runtime.dirty(), crate::DirtyFlags::NONE);
@@ -12153,7 +11432,6 @@ mod tests {
                 .color(unbound_theme::Token::SURFACE)
         );
 
-        // Suspended 窗口不唤醒。
         assert!(!win_suspended.sync_theme_state_at(
             1.12,
             1.0,
@@ -12161,7 +11439,6 @@ mod tests {
         ));
         assert!(!win_suspended.theme_driver.is_active());
 
-        // 恢复可见时直接吸附终态 HighContrast。
         win_suspended.theme_driver.set_transparent_backdrop(false);
         win_suspended.set_pacer_minimized(false);
         assert!(!win_suspended.should_skip_frame_for_throttle());
@@ -12172,7 +11449,6 @@ mod tests {
         );
         assert_eq!(win_suspended.theme_driver.progress(), 1.0);
 
-        // 终态收敛后再切回 Dark 并翻转 transparent_backdrop=true，两可见窗依然同步过渡。
         assert!(win_a.sync_theme_state_at(1.24, 1.0, unbound_anim::MotionPolicy::normal()));
         assert!(win_b.sync_theme_state_at(1.24, 1.0, unbound_anim::MotionPolicy::normal()));
         assert!(!win_a.theme_driver.is_active());
@@ -12224,7 +11500,6 @@ mod tests {
         assert!(win.sync_theme_state_at(0.0, 0.0, unbound_anim::MotionPolicy::normal()));
 
         win.runtime.set_theme(ThemeKind::Light);
-        // 系统开启减弱动画（reduced_motion = true）：立即到达终态，不进入过渡态。
         assert!(win.sync_theme_state_at(1.0, 1.0, unbound_anim::MotionPolicy::reduced()));
         assert!(!win.theme_driver.is_active());
         assert_eq!(win.theme_driver.target_kind(), ThemeKind::Light);
@@ -12252,7 +11527,6 @@ mod tests {
         assert_eq!(coord.window_generation(WindowId(2)), Some(1));
         assert_eq!(coord.focused_window_id(), Some(WindowId(1)));
 
-        // 无激活显示幽灵窗与模拟焦点事件均不得抢占主窗口焦点。
         coord
             .registry_mut()
             .get_mut(WindowId(1))
@@ -12264,7 +11538,6 @@ mod tests {
         coord.simulate_window_focus_event(WindowId(2), true);
         assert_eq!(coord.focused_window_id(), Some(WindowId(1)));
 
-        // 注册悬浮浮岛同样不抢占主窗口焦点。
         let (island_cfg, _) =
             crate::FloatingWindowSpec::floating_island("Media Island", 320, 88).build();
         coord.register_headless_floating_window(WindowId(3), island_cfg);
@@ -12303,7 +11576,6 @@ mod tests {
         rt.set_window_outer_rect(WindowId(2), target_rect);
         assert!(coord.route_window_commands(WindowId(1)).is_empty());
 
-        // 全部运行期热切换不得销毁重建窗口（generation 保持为 1）。
         assert_eq!(coord.window_generation(WindowId(2)), Some(1));
         let policy = coord.floating_policy(WindowId(2)).unwrap();
         assert!(policy.click_through);
@@ -12344,7 +11616,6 @@ mod tests {
             crate::FloatingWindowSpec::floating_island("Left Monitor Island", 300, 100).build();
         coord.register_headless_floating_window(WindowId(2), island_cfg);
 
-        // 越界矩形应钳制到负坐标辅屏工作区内。
         coord
             .registry_mut()
             .get_mut(WindowId(1))
@@ -12357,7 +11628,6 @@ mod tests {
             Some(ScreenRect::new(-1920, 0, 300, 100))
         );
 
-        // 靠近负坐标辅屏左边缘（阈值 24px 内）应自动磁吸至 x = -1920 并记录相对锚点。
         coord
             .registry_mut()
             .get_mut(WindowId(1))
@@ -12388,11 +11658,9 @@ mod tests {
         let (island_cfg, _) = crate::FloatingWindowSpec::floating_island("Island", 260, 80).build();
         coord.register_headless_floating_window(WindowId(4), island_cfg);
 
-        // 关闭主 Standard 窗口 1 时，绝不将 Ghost(2) 提升为主窗口，而应提升 Standard(3)。
         assert!(coord.close_window(WindowId(1)));
         assert_eq!(coord.registry().primary(), Some(WindowId(3)));
 
-        // 关闭最后一个 Standard 窗口 3 时，应级联关闭剩余全部 Ghost(2) 与 FloatingIsland(4)。
         assert!(coord.close_window(WindowId(3)));
         assert!(coord.registry().is_empty());
         assert_eq!(coord.registry().primary(), None);
@@ -12415,19 +11683,16 @@ mod tests {
         let (ghost_cfg, _) = crate::FloatingWindowSpec::ghost("Ghost", 260, 140).build();
         coord.register_headless_floating_window(WindowId(2), ghost_cfg);
 
-        // Win32 全量能力。
         coord.set_headless_capabilities(FloatingWindowCapabilities::win32_full());
         let win32 = coord.floating_policy(WindowId(2)).unwrap();
         assert!(
             win32.no_activate && win32.always_on_top && win32.skip_taskbar && win32.click_through
         );
 
-        // X11 默认能力。
         coord.set_headless_capabilities(FloatingWindowCapabilities::x11_default());
         let x11 = coord.floating_policy(WindowId(2)).unwrap();
         assert!(x11.always_on_top && x11.skip_taskbar && x11.click_through);
 
-        // Wayland xdg_toplevel 回退能力：保留 click_through，降级 always_on_top 与 no_activate。
         coord.set_headless_capabilities(FloatingWindowCapabilities::wayland_xdg_fallback());
         let wayland = coord.floating_policy(WindowId(2)).unwrap();
         assert!(!wayland.always_on_top);
@@ -12479,7 +11744,6 @@ mod tests {
         );
         coord.set_drag_probe(virtual_dnd);
 
-        // 指针落在第三方遮挡窗区域内：必须严格短路返回 None（不穿透命中底层自有窗）。
         assert_eq!(
             coord.hit_test_screen_window_excluding(Vec2::new(200.0, 150.0), None),
             None
@@ -12489,15 +11753,12 @@ mod tests {
             unbound_workspace::OsTopmostWindowHint::OccludedOrExternal
         );
 
-        // 指针落在未遮挡的底层自有窗露出区：准确命中 bottom_id。
         let hit_bottom = coord.hit_test_screen_window_excluding(Vec2::new(40.0, 40.0), None);
         assert_eq!(hit_bottom.map(|(id, _)| id), Some(bottom_id));
 
-        // 指针落在顶层自有窗区域：准确命中 top_id。
         let hit_top = coord.hit_test_screen_window_excluding(Vec2::new(450.0, 80.0), None);
         assert_eq!(hit_top.map(|(id, _)| id), Some(top_id));
 
-        // 指针落在纯桌面空白区域：短路返回 None 与 OccludedOrExternal。
         assert_eq!(
             coord.hit_test_screen_window_excluding(Vec2::new(900.0, 900.0), None),
             None
@@ -12542,11 +11803,9 @@ mod tests {
         virtual_dnd.set_z_order_unsupported(true);
         coord.set_drag_probe(virtual_dnd);
 
-        // win_b 后注册且自动进入 MRU 栈顶，Unsupported 回退优先命中 win_b。
         let hit_b = coord.hit_test_screen_window_excluding(Vec2::new(100.0, 100.0), None);
         assert_eq!(hit_b.map(|(id, _)| id), Some(win_b));
 
-        // 激活 win_a 后，MRU 栈顶切换为 win_a，同一重叠点命中 win_a。
         coord.record_window_activated(win_a);
         let hit_a = coord.hit_test_screen_window_excluding(Vec2::new(100.0, 100.0), None);
         assert_eq!(hit_a.map(|(id, _)| id), Some(win_a));
@@ -12598,7 +11857,6 @@ mod tests {
             Some(ScreenRect::new(600, 120, 300, 200))
         );
 
-        // Moving and scaling window B updates coordinator and AppContext snapshots.
         assert!(coord.set_window_screen_origin(win_b, (700, 150)));
         assert!(coord.set_window_os_scale(win_b, 2.0));
         assert_eq!(coord.outer_position(win_b), Some((700, 150)));
@@ -12607,7 +11865,6 @@ mod tests {
             Some(ScreenRect::new(700, 150, 300, 200))
         );
 
-        // Register a click-through ghost overlapping window B; screen hit-testing must skip it.
         let (ghost_cfg, _) =
             crate::FloatingWindowSpec::drag_proxy_ghost("Drag Proxy", 200, 48, (720, 170)).build();
         coord.register_headless_floating_window(ghost_id, ghost_cfg);
@@ -12647,7 +11904,6 @@ mod tests {
                 .is_always_on_top()
         );
 
-        // Toggle standard window topmost via SetWindowAlwaysOnTop.
         coord
             .registry_mut()
             .get_mut(WindowId(1))
@@ -12665,7 +11921,6 @@ mod tests {
                 .is_always_on_top()
         );
 
-        // Toggle back off via SetAlwaysOnTop on the current window.
         coord
             .registry_mut()
             .get_mut(WindowId(1))
@@ -12683,7 +11938,6 @@ mod tests {
                 .is_always_on_top()
         );
 
-        // On Wayland xdg_toplevel fallback, supports_topmost is false so state degrades safely.
         coord.set_headless_capabilities(FloatingWindowCapabilities::wayland_xdg_fallback());
         coord
             .registry_mut()
@@ -12751,8 +12005,6 @@ mod tests {
         coord.register_headless_window(WindowId(2), secondary_cfg);
         coord.register_headless_floating_window(WindowId(3), ghost_cfg);
 
-        // 主窗口、标准副窗与无焦点浮动窗口均在帧构建前触发钩子；
-        // `step_headless_frame` 走逻辑帧并将外部纹理上传暂存至后续真实渲染帧 `runtime.frame(0.0)` 排空。
         for expected_id in [WindowId(1), WindowId(2), WindowId(3)] {
             let (hook_dirty, report) = coord
                 .step_headless_frame(expected_id, 1.0 / 60.0)
@@ -12815,7 +12067,6 @@ mod tests {
         coord.register_headless_window(WindowId(1), cfg.clone());
         coord.register_headless_window(WindowId(2), cfg);
 
-        // 先消费首帧初始化重建，使窗口进入干净空闲态。
         let _ = coord.step_headless_frame(WindowId(1), 1.0 / 60.0).unwrap();
         let (dirty_win1, report_win1) = coord.step_headless_frame(WindowId(1), 1.0 / 60.0).unwrap();
         assert_eq!(dirty_win1, DirtyFlags::NONE);
@@ -12825,7 +12076,6 @@ mod tests {
         assert_eq!(dirty_win2, DirtyFlags::LAYOUT);
         assert!(report_win2.dirty.contains(DirtyFlags::LAYOUT));
 
-        // 窗口 2 进入最小化暂停态后，不再触发渲染前钩子。
         let before_suspended_calls = calls.get();
         coord
             .registry_mut()
@@ -12914,7 +12164,6 @@ mod tests {
         let main_id = WindowId(1);
         coord.register_headless_window(main_id, main_cfg);
 
-        // 拖动窗口并记录非最大化普通矩形。
         coord.dispatch_window_moved(main_id, 150, 90);
         coord.dispatch_window_moved(main_id, 150, 90);
         let ctx = coord.registry().get(main_id).unwrap();
@@ -12924,7 +12173,6 @@ mod tests {
             Some(unbound_platform::ScreenRect::new(150, 90, 900, 640))
         );
 
-        // 模拟最大化后再次移动：normal_bounds 保持最大化前的普通尺寸与位置。
         coord
             .registry_mut()
             .get_mut(main_id)
@@ -12939,12 +12187,10 @@ mod tests {
             Some(unbound_platform::ScreenRect::new(150, 90, 900, 640))
         );
 
-        // 拦截关闭：窗口保持存活且无待关闭请求。
         assert!(!coord.dispatch_close_requested(main_id));
         assert!(coord.registry().get(main_id).is_some());
         assert!(coord.take_window_close_requests().is_empty());
 
-        // 放行关闭：窗口被移除并产生待关闭请求。
         let _ = coord
             .registry_mut()
             .get_mut(main_id)
@@ -12992,7 +12238,6 @@ mod tests {
         ghost_cfg.visible = false;
         coord.register_headless_window(ghost_id, ghost_cfg);
 
-        // 主窗发出定位 + 唤醒指令：目标为休眠中的 Ghost 窗。
         let target_rect = unbound_platform::ScreenRect::new(120, 80, 320, 200);
         {
             let main_ctx = coord.registry_mut().get_mut(main_id).unwrap();
@@ -13115,7 +12360,6 @@ mod tests {
         ghost_cfg.visible = false;
         coord.register_headless_window(ghost_id, ghost_cfg);
 
-        // 模拟幽灵窗休眠态（不可见且已清理脏标记）。
         {
             let ghost_ctx = coord.registry_mut().get_mut(ghost_id).unwrap();
             ghost_ctx.set_pacer_visible(false);
@@ -13125,7 +12369,6 @@ mod tests {
             assert_eq!(ghost_ctx.runtime.dirty(), DirtyFlags::NONE);
         }
 
-        // 主窗跨窗唤醒幽灵窗。
         coord
             .registry_mut()
             .get_mut(main_id)
@@ -13187,7 +12430,6 @@ mod tests {
         let req_cfg = coord
             .take_window_request()
             .expect("pending ghost window request");
-        // 物理 450x300 在 1.5x DPI 下应换算为逻辑 300x200，经 resolve_window_placement 乘以 1.5 还原为 450x300。
         assert_eq!(req_cfg.width, 300);
         assert_eq!(req_cfg.height, 200);
         let resolved =
@@ -13221,12 +12463,10 @@ mod tests {
         let main_id = WindowId(1);
         coord.register_headless_window(main_id, main_cfg);
 
-        // 先发起一个跨屏拖拽代理请求（此时处于 spawn_pending 状态，标题为 "Shared Title"）
         let proxy_rect = ScreenRect::new(600, 300, 200, 48);
         coord.sync_drag_proxy_ghost_state(main_id, "Shared Title", proxy_rect, true);
         assert!(coord.drag_proxy_ghost().is_some_and(|p| p.spawn_pending));
 
-        // 同时向待创建队列推入一个同名但用途为 Custom(42) 的幽灵窗请求
         let custom_queued_cfg = WindowConfig::default()
             .with_title("Shared Title")
             .with_size(320, 180)
@@ -13240,7 +12480,6 @@ mod tests {
             .open_floating_window(custom_queued_cfg, None);
         assert!(coord.route_window_commands(main_id).is_empty());
 
-        // 注册 TearOutPreview 与 Custom(7) 幽灵窗：绝不能被 pending 的 DragProxy 劫持位置或可见性
         let tear_id = WindowId(10);
         let mut tear_cfg = WindowConfig::default()
             .with_title("Tear Out Preview")
@@ -13285,7 +12524,6 @@ mod tests {
             vec![custom_id]
         );
 
-        // 关闭尚未创建的 DragProxy 仅应丢弃 DragProxy 请求，保留同名 Custom(42) 排队请求
         coord.close_drag_proxy_ghost_window();
         assert!(coord.drag_proxy_ghost().is_none());
         let remaining_req = coord
@@ -13328,7 +12566,6 @@ mod tests {
         assert!(!coord.is_fullscreen(win1));
         assert!(!coord.is_fullscreen(win2));
 
-        // 窗口 1 通过 WindowCommand::SetFullscreen(true) 切入全屏
         coord
             .registry_mut()
             .get_mut(win1)
@@ -13344,7 +12581,6 @@ mod tests {
         assert_eq!(syncs[0].0, win1);
         assert_eq!(syncs[0].1.fullscreen, Some(true));
 
-        // 窗口 1 定向命令窗口 2 进入全屏，随后退出窗口 1 全屏
         coord
             .registry_mut()
             .get_mut(win1)
@@ -13407,7 +12643,6 @@ mod tests {
         let main_id = WindowId(1);
         coord.register_headless_window(main_id, primary_cfg);
 
-        // 同时并发入队三类幽灵窗：DragProxy、TearOutPreview 与 Custom(77)。
         coord.sync_drag_proxy_ghost_state_with_purpose(
             main_id,
             "Tab Proxy",
@@ -13436,7 +12671,6 @@ mod tests {
             .with_launch_token(custom_token);
         coord.queue_window(custom_cfg);
 
-        // 依次取出三个建窗请求，但故意按 Custom -> TearOutPreview -> DragProxy 的乱序完成原生创建。
         let req_drag = coord
             .take_window_request()
             .expect("drag proxy request should be queued");
@@ -13510,7 +12744,6 @@ mod tests {
         let main_id = WindowId(1);
         coord.register_headless_window(main_id, primary_cfg);
 
-        // 首次触发：以 DragProxy 入队，尚未取出。
         coord.sync_drag_proxy_ghost_state_with_purpose(
             main_id,
             "Initial Tab",
@@ -13519,7 +12752,6 @@ mod tests {
             GhostPurpose::DragProxy,
         );
 
-        // 在尚处 pending_windows 期间再次更新 DragProxy 标题与新几何。
         let pending_rect = ScreenRect::new(260, 180, 260, 56);
         coord.sync_drag_proxy_ghost_state_with_purpose(
             main_id,
@@ -13545,7 +12777,6 @@ mod tests {
             WindowPosition::Physical { x: 260, y: 180 }
         );
 
-        // 绑定原生窗口后再次复用更新：标题、用途、几何与可见性均同步刷新。
         let proxy_id = WindowId(401);
         coord.register_headless_window(proxy_id, req_cfg);
         assert_eq!(
@@ -13619,7 +12850,6 @@ mod tests {
                 .with_launch_token(tok_c),
         );
 
-        // 按 B -> C -> A 乱序出队并配对注册。
         let cfg_b = coord
             .take_pending_window_by_token(tok_b)
             .expect("token B must match pending window");
@@ -13680,14 +12910,12 @@ mod tests {
         coord.register_headless_window(aux_id, WindowConfig::default().with_title("Aux Pane"));
         assert_eq!(coord.registry().len(), 2);
 
-        // 预约帧尾销毁（支持去重，且不会在预约瞬间销毁窗口）。
         assert!(coord.schedule_deferred_window_close(aux_id));
         assert!(!coord.schedule_deferred_window_close(aux_id));
         assert!(coord.has_deferred_window_closes());
         assert_eq!(coord.deferred_window_close_count(), 1);
         assert!(coord.registry().get(aux_id).is_some());
 
-        // 帧尾排空后安全销毁被抽空的副窗，同时主窗保持存活。
         let closed = coord.drain_deferred_window_closes();
         assert_eq!(closed, vec![aux_id]);
         assert!(!coord.has_deferred_window_closes());
@@ -13696,7 +12924,6 @@ mod tests {
         assert!(coord.registry().get(main_id).is_some());
         assert_eq!(coord.take_window_close_requests(), vec![aux_id]);
 
-        // 再次排空与预约不存在窗口均为幂等安全操作。
         assert!(coord.drain_deferred_window_closes().is_empty());
         assert!(coord.schedule_deferred_window_close(WindowId(999)));
         assert!(coord.drain_deferred_window_closes().is_empty());
@@ -13722,7 +12949,6 @@ mod tests {
         ctx.swapchain_dirty = false;
         assert!(!ctx.runtime.needs_full_rebuild());
 
-        // 1. 最小化后直接还原（无中间节流 tick）：必须触发全量重建与交换链重建
         assert!(!ctx.apply_minimized_event(&mut pacer, true));
         assert!(ctx.was_suspended);
         assert!(ctx.apply_minimized_event(&mut pacer, false));
@@ -13732,7 +12958,6 @@ mod tests {
         assert_eq!(ctx.runtime.dirty(), DirtyFlags::ALL);
         assert!(ctx.runtime.needs_full_rebuild());
 
-        // 2. 遮挡后直接解除：必须触发全量重建
         let _ = ctx.runtime.frame(0.0);
         ctx.frame_dropped = false;
         ctx.swapchain_dirty = false;
@@ -13744,7 +12969,6 @@ mod tests {
         assert_eq!(ctx.runtime.dirty(), DirtyFlags::ALL);
         assert!(ctx.runtime.needs_full_rebuild());
 
-        // 3. 隐藏后恢复可见：必须触发全量重建与交换链重建
         let _ = ctx.runtime.frame(0.0);
         ctx.frame_dropped = false;
         ctx.swapchain_dirty = false;
@@ -13859,7 +13083,6 @@ mod tests {
         assert_eq!(coord.take_pending_window_activations(), vec![win_b]);
         assert!(coord.take_pending_window_activations().is_empty());
 
-        // 校验保捕获视觉隐身与定向鼠标穿透：绝不修改 visible，同步排入 FloatingLiveSync 并记录离屏状态表。
         assert_eq!(coord.window_visual_stealth(win_a), Some(false));
         assert_eq!(coord.window_click_through(win_b), Some(false));
         assert!(coord.set_target_window_visual_stealth(win_a, true));
@@ -13966,7 +13189,6 @@ mod tests {
         coord.primary_splash = crate::splash::SplashConfig::enabled();
         coord.primary_deferred_show = true;
 
-        // 模拟 Win32 原生 HWND 句柄对应的非 WindowId(1) 主窗口 ID。
         let win32_primary_id = WindowId(0x001A_0524);
         let primary_app = TaggedApp {
             window_id: win32_primary_id,
@@ -13982,12 +13204,10 @@ mod tests {
         let _ = coord.registry.insert(win32_primary_id, primary_ctx);
         coord.registry.set_visible(win32_primary_id, false);
 
-        // 首帧提交前即使尚未挂载托盘，也不得误判为无窗退出。
         assert_eq!(coord.visible_window_count(), 0);
         assert!(coord.has_pending_deferred_show());
         assert!(!coord.should_exit_windowless_now());
 
-        // 后续副窗不应再次挂载主窗口启动画面或延迟显窗。
         let secondary_id = WindowId(0x001A_0888);
         let secondary_cfg = WindowConfig::default();
         let secondary_app = TaggedApp {
@@ -14002,7 +13222,6 @@ mod tests {
         assert!(secondary_ctx.splash.is_none());
         assert!(!secondary_ctx.deferred_show_on_first_frame);
 
-        // 模拟首帧提交后延迟显窗完成：恢复可见且不再阻塞后续真实无窗退出判定。
         if let Some(ctx) = coord.registry.get_mut(win32_primary_id) {
             ctx.first_frame_presented = true;
             ctx.deferred_show_on_first_frame = false;
@@ -14049,18 +13268,15 @@ mod tests {
         assert!(!reveal.is_pending());
         assert!(!reveal.wants_activate_foreground());
 
-        // 已可见窗口请求显示走即时路径，不进入挂起态。
         assert!(!reveal.request_show(true, false));
         assert!(!reveal.is_pending());
         assert!(!reveal.note_activate_foreground());
 
-        // 隐藏态窗口请求复显 -> 合并 ActivateForeground -> present 成功后消费显窗与激活。
         assert!(reveal.request_show(false, false));
         assert!(reveal.is_pending());
         assert!(!reveal.wants_activate_foreground());
         assert!(reveal.note_activate_foreground());
         assert!(reveal.wants_activate_foreground());
-        // 挂起期间重复收到 SetVisible(true) 不得冲掉已合并的 activate_foreground。
         assert!(reveal.request_show(true, false));
         assert!(reveal.wants_activate_foreground());
         assert_eq!(
@@ -14072,7 +13288,6 @@ mod tests {
         assert!(!reveal.is_pending());
         assert_eq!(reveal.on_frame_presented(), None);
 
-        // 隐藏态请求复显后，若中途收到 SetVisible(false) 必须取消挂起，后续 present 不得再显窗。
         assert!(reveal.request_show(false, true));
         assert!(reveal.is_pending());
         assert!(reveal.cancel());
@@ -14080,7 +13295,6 @@ mod tests {
         assert!(!reveal.wants_activate_foreground());
         assert_eq!(reveal.on_frame_presented(), None);
 
-        // 零尺寸 / 最小化 / 帧跳过兜底路径必须立即消费挂起态并触发显窗。
         assert!(reveal.request_show(false, false));
         assert!(reveal.note_activate_foreground());
         assert_eq!(
@@ -14103,7 +13317,6 @@ mod tests {
             });
         coord.register_headless_window(WindowId(1), cfg);
 
-        // 隐藏窗口且无存活托盘时，正常情况下会触发无窗退出。
         if let Some(ctx) = coord.registry.get_mut(WindowId(1)) {
             ctx.residency.set_visible(false);
             ctx.set_pacer_visible(false);
@@ -14112,7 +13325,6 @@ mod tests {
         assert!(!coord.has_pending_deferred_show());
         assert!(coord.should_exit_windowless_now());
 
-        // 挂起隐藏态复显后，不得误判为无窗退出，且 next_wake 应立即唤醒事件循环驱动新帧。
         if let Some(ctx) = coord.registry.get_mut(WindowId(1)) {
             assert!(ctx.deferred_reveal.request_show(false, false));
             assert!(ctx.deferred_reveal.note_activate_foreground());
@@ -14121,14 +13333,12 @@ mod tests {
         assert!(!coord.should_exit_windowless_now());
         assert!(coord.next_wake().is_some());
 
-        // 收到 SetVisible(false) 取消后，恢复无窗退出判定。
         if let Some(ctx) = coord.registry.get_mut(WindowId(1)) {
             assert!(ctx.deferred_reveal.cancel());
         }
         assert!(!coord.has_pending_deferred_show());
         assert!(coord.should_exit_windowless_now());
 
-        // 再次进入挂起态并模拟零尺寸/跳过帧兜底显窗完成。
         if let Some(ctx) = coord.registry.get_mut(WindowId(1)) {
             assert!(ctx.deferred_reveal.request_show(false, true));
             let action = ctx.deferred_reveal.fallback_reveal();
@@ -14155,11 +13365,9 @@ mod tests {
         assert!(!hide.is_pending());
         assert_eq!(hide.deadline(), None);
 
-        // 已隐藏窗口请求净帧隐藏走空操作，不进入挂起态。
         assert!(!hide.request_hide(false, t0));
         assert!(!hide.is_pending());
 
-        // 可见窗口请求净帧隐藏进入挂起态，并记录极短兜底截止时间；重复请求不得推迟截止时间。
         assert!(hide.request_hide(true, t0));
         assert!(hide.is_pending());
         let expected_deadline = t0 + Duration::from_millis(crate::DEFAULT_DEFERRED_HIDE_TIMEOUT_MS);
@@ -14167,25 +13375,21 @@ mod tests {
         assert!(hide.request_hide(true, t0 + Duration::from_millis(20)));
         assert_eq!(hide.deadline(), Some(expected_deadline));
 
-        // 干净帧 present 消费挂起隐藏动作（仅消费一次）。
         assert!(hide.on_frame_presented());
         assert!(!hide.is_pending());
         assert!(!hide.on_frame_presented());
 
-        // 等待期间收到显窗/激活请求取消挂起，后续 present 不得再误隐藏。
         assert!(hide.request_hide(true, t0));
         assert!(hide.cancel());
         assert!(!hide.is_pending());
         assert!(!hide.cancel());
         assert!(!hide.on_frame_presented());
 
-        // 最小化 / 0x0 / 帧跳过 / 呈现失败兜底路径立即消费挂起隐藏。
         assert!(hide.request_hide(true, t0));
         assert!(hide.fallback_hide());
         assert!(!hide.is_pending());
         assert!(!hide.fallback_hide());
 
-        // 超过极短超时上限时，poll_timeout 确定性消费挂起隐藏，防止卡死。
         assert!(hide.request_hide_with_timeout(true, t0, Duration::from_millis(60)));
         assert!(!hide.is_timed_out(t0 + Duration::from_millis(59)));
         assert!(!hide.poll_timeout(t0 + Duration::from_millis(59)));
@@ -14244,7 +13448,6 @@ mod tests {
             payload: String::new(),
         }));
 
-        // 模拟隐藏挂起态收到跨线程唤醒：先 poll_async 再路由窗口命令，必须解除挂起并武装复显。
         {
             let ctx = coord.registry.get_mut(WindowId(1)).unwrap();
             let dirty = ctx.runtime.poll_async();
@@ -14268,7 +13471,6 @@ mod tests {
             });
         coord.register_headless_window(WindowId(1), cfg);
 
-        // 1. 发射 HideAfterCleanPresent：窗口保持可见等待净帧、立即安排唤醒且不触发无窗退出。
         if let Some(ctx) = coord.registry.get_mut(WindowId(1)) {
             ctx.runtime.context_mut().hide_window_after_present();
         }
@@ -14286,7 +13488,6 @@ mod tests {
         assert!(!coord.should_exit_windowless_now());
         assert!(coord.next_wake().is_some());
 
-        // 2. 挂起期间收到 SetVisible(true) 或 ActivateForeground / activate_target_window 均立即取消挂起隐藏。
         if let Some(ctx) = coord.registry.get_mut(WindowId(1)) {
             ctx.runtime.context_mut().activate_window_foreground();
         }
@@ -14312,8 +13513,6 @@ mod tests {
         let _ = coord.route_window_commands(WindowId(1));
         assert!(!coord.has_pending_deferred_hide());
 
-        // 3. 再次挂起净帧隐藏：即使注册表在挂起期间短暂无可见窗，也不得误触发无窗退出；
-        //    直到干净帧 present 或兜底消费隐藏后才真正落入隐藏态。
         if let Some(ctx) = coord.registry.get_mut(WindowId(1)) {
             ctx.runtime.context_mut().hide_window_after_present();
         }
@@ -14371,7 +13570,6 @@ mod tests {
         let main_id = WindowId(1);
         coord.register_headless_window(main_id, cfg);
 
-        // 1. 非最大化尺寸变化：同步视口前 window_maximized 为 false，且 normal_bounds 刷新为当前外框。
         let normal_rect = ScreenRect::new(120, 80, 1024, 720);
         let applied = coord
             .registry_mut()
@@ -14391,8 +13589,6 @@ mod tests {
             );
         }
 
-        // 2. 最大化且平台未返回 native_normal：Resize 回调须即时观测到 window_maximized=true，
-        //    同时 normal_bounds 保持最大化前常规外框，绝不被整屏外框覆写。
         let maximized_rect = ScreenRect::new(0, 0, 1920, 1040);
         let applied = coord
             .registry_mut()
@@ -14411,7 +13607,6 @@ mod tests {
             );
         }
 
-        // 3. 最大化且平台返回显式 native_normal：直接采信平台返回的常规外框。
         let native_preserved = ScreenRect::new(200, 110, 1100, 760);
         let wide_maximized = ScreenRect::new(0, 0, 2560, 1400);
         let applied = coord
@@ -14438,7 +13633,6 @@ mod tests {
             );
         }
 
-        // 4. 取消最大化还原：Resize 回调即时观测到 window_maximized=false，且 normal_bounds 恢复跟随外框更新。
         let restored_rect = ScreenRect::new(240, 140, 1080, 700);
         let applied = coord
             .registry_mut()
@@ -14457,7 +13651,6 @@ mod tests {
             );
         }
 
-        // 5. 零宽/零高边界：直接忽略，不污染最大化状态、外框、常规外框与 swapchain_dirty。
         coord
             .registry_mut()
             .get_mut(main_id)
@@ -14547,7 +13740,6 @@ mod tests {
             meta: false,
         };
 
-        // Hover enters external DataDrag: arbitrator is active, but is_internal_drag_active stays false.
         coord.dispatch_platform_file_hover(
             main_id,
             PlatformFileDropEvent::new(files.clone(), Some((128.0, 256.0)), mods),
@@ -14569,7 +13761,6 @@ mod tests {
             assert!(st.hover_batches[0].2.shift && st.hover_batches[0].2.ctrl);
         }
 
-        // Atomic batch drop delivers all 3 files before ending the arbitrator session.
         coord.dispatch_platform_file_drop(
             main_id,
             PlatformFileDropEvent::new(files.clone(), Some((140.0, 280.0)), mods),
@@ -14603,7 +13794,6 @@ mod tests {
         };
         assert!(open_gate.allows_poll());
 
-        // 启动内部标签拖拽：is_internal_drag_active 必须为 true，双门禁彻底阻断管理员悬停轮询
         let started = coord
             .drag_arbitrator
             .try_begin(unbound_workspace::ActiveDragKind::TabDrag {
@@ -14619,7 +13809,6 @@ mod tests {
         };
         assert!(!blocked_gate.allows_poll());
 
-        // Ending internal tab drag re-opens the gate.
         let _ = coord
             .drag_arbitrator
             .end(unbound_workspace::ActiveDragKind::TabDrag {
@@ -14629,7 +13818,6 @@ mod tests {
             });
         assert!(!coord.is_internal_drag_active());
 
-        // External DataDrag must not set is_internal_drag_active so elevated polling stays open.
         let external_drag = unbound_workspace::ActiveDragKind::DataDrag {
             source_window: None,
             is_external: true,
@@ -14643,7 +13831,6 @@ mod tests {
         assert!(external_gate.allows_poll());
         let _ = coord.drag_arbitrator.end(external_drag);
 
-        // Internal DataDrag (is_external: false) must set is_internal_drag_active to true.
         let internal_data_drag = unbound_workspace::ActiveDragKind::DataDrag {
             source_window: Some(unbound_workspace::WindowId(main_id.0)),
             is_external: false,
@@ -14678,7 +13865,6 @@ mod tests {
         let first = ctx.runtime.frame(0.0);
         assert!(!first.atlas_uploads.is_empty());
 
-        // 首帧同步主题后，稳态帧不再上传 LUT。
         assert!(ctx.sync_theme_state_at(0.0, 0.0, unbound_anim::MotionPolicy::normal()));
         assert!(!ctx.sync_theme_state_at(0.1, 0.1, unbound_anim::MotionPolicy::normal()));
 
@@ -14696,11 +13882,9 @@ mod tests {
         assert_eq!(ctx.runtime.icon_atlas_stats().r8_entries, 0);
         assert_eq!(ctx.runtime.icon_atlas_stats().rgba8_entries, 0);
 
-        // 相同主题下必须再次触发 4 KiB LUT 上传。
         assert!(ctx.sync_theme_state_at(0.2, 0.2, unbound_anim::MotionPolicy::normal()));
         assert!(!ctx.theme_driver.is_active());
 
-        // 下一帧重新产出字形与图标图集上传，且旧外部纹理操作已清空。
         let recovered = ctx.runtime.frame(0.0);
         assert!(!recovered.atlas_uploads.is_empty());
         assert!(recovered.external_texture_ops.is_empty());
@@ -14846,7 +14030,6 @@ mod tests {
                     negotiated_effect: unbound_platform::FileDragEffect::Copy,
                     reject_reason: None,
                 });
-                // Verify feedback was ALREADY dispatched before runner returns!
                 snap_ref.set(seen_inside.borrow().len());
                 Ok(OutboundFileDragOutcome::Completed(
                     unbound_platform::FileDragEffect::Copy,
@@ -14911,7 +14094,6 @@ mod tests {
             },
             &cfg,
         );
-        // 模拟应用层已按下并进入内部拖拽。
         let _ = ctx.runtime.frame(0.0);
         let _ = ctx
             .runtime
@@ -14990,7 +14172,6 @@ mod tests {
         let content = crate::DragProxyContent::hud_only(hud_spec).with_total_count(6);
         let screen_rect = ScreenRect::new(120, 140, 320, 120);
 
-        // 1. 应用层通过 AppRuntime::sync_drag_proxy_composite 下发命令并由协调器路由。
         coord
             .registry_mut()
             .get_mut(primary_id)
@@ -14999,7 +14180,6 @@ mod tests {
             .sync_drag_proxy_composite("Copy 6 items", screen_rect, true, content);
         assert!(coord.route_window_commands(primary_id).is_empty());
 
-        // 2. 取出待建 DragProxy 幽灵窗并完成注册绑定，验证内容自动注入且渲染出真实字形图元。
         let ghost_cfg = coord
             .take_window_request()
             .expect("SyncDragProxyComposite must spawn DragProxy ghost window");
@@ -15027,7 +14207,6 @@ mod tests {
             "DragProxy transparent window must shape HUD and count badge text via UiWidget TextCtx"
         );
 
-        // 3. 关闭代理窗后彻底清理渲染载荷，防止残留双影。
         coord.close_drag_proxy_ghost_window();
         assert!(
             coord
@@ -15069,7 +14248,6 @@ mod tests {
         ctx1.flush_pending_to_platform_pacer(&mut state1.pacer, now);
         ctx2.flush_pending_to_platform_pacer(&mut state2.pacer, now);
 
-        // 窗口 1 显式覆写交互上限，绝不隐式广播到窗口 2。
         let capped = unbound_platform::FramePacingConfig {
             interactive_cap: unbound_platform::InteractiveFrameRateCap::FollowInputWithCap(120),
             ..unbound_platform::FramePacingConfig::default()
@@ -15093,7 +14271,6 @@ mod tests {
             state2.pacer.telemetry(now)
         );
 
-        // 静止窗口仅由平台单一 state.pacer 控制休眠，无双实例漂移。
         state1.pacer.on_present(now);
         state1.pacer.set_animating(false);
         assert!(
@@ -15127,7 +14304,6 @@ mod tests {
         }
 
         let mut runtime = crate::AppRuntime::new(ButtonApp, Vec2::new(800.0, 600.0));
-        // 首帧前根节点尚未生成，必须返回 None，防止向 UIA/AT-SPI 推送非法空树。
         assert!(runtime.take_accessibility_update().is_none());
 
         let _report = runtime.frame(0.0);
@@ -15180,7 +14356,6 @@ mod tests {
         let primary_id = WindowId(1);
         coord.register_headless_window(primary_id, primary_cfg);
 
-        // 1. 代理窗尚未激活且无指针交互时，修饰键变化不标脏。
         assert!(!coord.is_drag_proxy_active());
         let alt = crate::Modifiers {
             alt: true,
@@ -15194,7 +14369,6 @@ mod tests {
             .notify_modifiers_changed_with_active_drag(alt, false);
         assert_eq!(idle_dirty, DirtyFlags::NONE);
 
-        // 2. 启动 DragProxy 复合内容后，is_drag_proxy_active() 为 true，宿主声明活跃拖拽态即可在静止悬停期即时派发修饰键事件。
         let hud_spec = unbound_widgets::DragFeedbackHudSpec::InAppFileDrag {
             effect: unbound_workspace::DropEffect::Move,
             item_count: 2,
@@ -15238,7 +14412,6 @@ mod tests {
             "active DragProxy session must deliver AppEvent::ModifiersChanged to the source window"
         );
 
-        // 3. 绑定 DragProxy 窗口后验证本地纹理槽位与实时 HUD 字形并存，关闭后状态全部归零。
         let ghost_cfg = coord
             .take_window_request()
             .expect("DragProxy window request expected");
@@ -15311,7 +14484,6 @@ mod tests {
         coord.register_headless_window(main_id, primary_cfg);
         coord.registry_mut().get_mut(main_id).unwrap().renderer = Some(source_renderer);
 
-        // 构造源窗原始图元快照，并在源窗 Renderer 上离屏光栅化为共享纹理。
         let composite_a = Arc::new(unbound_widgets::DragSnapshotComposite {
             primitives: vec![unbound_widgets::primitive::surface(
                 unbound_math::Rect::new(0.0, 0.0, 128.0, 72.0),
@@ -15374,7 +14546,6 @@ mod tests {
             guard_state: unbound_workspace::DragGuardVisualState::Armed,
         };
 
-        // 1. 通过 DragProxyContent::with_shared_snapshot 构造并验证 Arc::ptr_eq 语义与逻辑尺寸。
         let content_a1 = crate::DragProxyContent::with_shared_snapshot(
             hud_move.clone(),
             Arc::clone(&shared_a),
@@ -15392,7 +14563,6 @@ mod tests {
         assert_eq!(content_a1.preview_size, Vec2::new(128.0, 72.0));
         assert!(content_a1.preview_snapshot.is_none());
 
-        // 2. 启动 DragProxy 并绑定独立代理窗 Renderer，验证本地外部纹理槽位注册。
         coord.sync_drag_proxy_composite_state(
             main_id,
             "Move 4 items",
@@ -15424,7 +14594,6 @@ mod tests {
             *slot
         };
 
-        // 3. 跨帧更新 HUD（按 Ctrl 切为 Copy），但继续复用同一 Arc<SharedSnapshotTexture>：槽位 ID 必须零变动。
         let content_a2 = crate::DragProxyContent::with_shared_snapshot(
             hud_copy.clone(),
             Arc::clone(&shared_a),
@@ -15451,7 +14620,6 @@ mod tests {
             "reusing the same SharedSnapshotTexture across frames must keep the same local slot"
         );
 
-        // 4. 切换为新的 SharedSnapshotTexture 后，绑定对象切换至 shared_b。
         let content_b = crate::DragProxyContent::with_shared_snapshot(
             hud_copy.clone(),
             Arc::clone(&shared_b),
@@ -15480,7 +14648,6 @@ mod tests {
             );
         }
 
-        // 5. 验证源窗原始 preview_snapshot 自动离屏光栅化 + 同指针跨帧缓存复用 + 代理窗剥离原始图元。
         let raw_snap_content =
             crate::DragProxyContent::with_snapshot(hud_copy.clone(), Arc::clone(&composite_a), 2);
         coord.sync_drag_proxy_composite_state(
@@ -15524,7 +14691,6 @@ mod tests {
             "proxy window must strip raw preview_snapshot once local texture slot is bound"
         );
 
-        // 6. 关闭 DragProxy 后释放本地槽位并清空全部协调器快照缓存（且重复关闭幂等）。
         coord.close_drag_proxy_ghost_window();
         assert!(!coord.is_drag_proxy_active());
         assert!(coord.active_drag_proxy_shared_snapshot.is_none());
@@ -15536,7 +14702,6 @@ mod tests {
         }
         coord.close_drag_proxy_ghost_window();
 
-        // 显式清理测试用双 Renderer。
         for wid in [proxy_id, main_id] {
             if let Some(ctx) = coord.registry_mut().get_mut(wid) {
                 ctx.destroy_vulkan();
@@ -15589,7 +14754,6 @@ mod tests {
             guard_state: unbound_workspace::DragGuardVisualState::Armed,
         };
 
-        // 1. 首次创建并注册 DragProxy 代理窗。
         let content_1 =
             crate::DragProxyContent::with_texture_slot(hud_move, 11, Vec2::new(120.0, 80.0), 2);
         coord.sync_drag_proxy_composite_state(
@@ -15605,10 +14769,8 @@ mod tests {
         let proxy_id = WindowId(2);
         coord.register_headless_window(proxy_id, proxy_cfg);
 
-        // 模拟首帧同步已刷出至原生窗口，清空 pending_floating_live_syncs。
         coord.pending_floating_live_syncs.clear();
 
-        // 2. 代理窗可见状态下连续第一次推送内容更新：必须置位 request_redraw == true。
         let content_2 = crate::DragProxyContent::with_texture_slot(
             hud_copy.clone(),
             11,
@@ -15632,7 +14794,6 @@ mod tests {
             "first live DragProxy content update must set request_redraw = true"
         );
 
-        // 模拟事件循环消费完毕后再做第二次连续推送（同位置同可见态、内容更新）。
         coord.pending_floating_live_syncs.clear();
         let content_3 =
             crate::DragProxyContent::with_texture_slot(hud_copy, 12, Vec2::new(128.0, 84.0), 3);
@@ -15653,7 +14814,6 @@ mod tests {
             "second consecutive DragProxy content update must also set request_redraw = true"
         );
 
-        // 3. 直接调用 push_drag_proxy_content_to_window 路径同样不得遗漏 request_redraw。
         coord.pending_floating_live_syncs.clear();
         coord.push_drag_proxy_content_to_window(proxy_id);
         assert!(
@@ -15693,7 +14853,6 @@ mod tests {
         let main_id = WindowId(1);
         coord.register_headless_window(main_id, primary_cfg);
 
-        // 1. 纯无头路径：连续两次拖拽之间关闭代理窗后不得残留旧 active_drag_proxy_content / source_snapshot。
         let snap_1 = Arc::new(unbound_widgets::DragSnapshotComposite {
             primitives: vec![unbound_widgets::primitive::surface(
                 unbound_math::Rect::new(0.0, 0.0, 96.0, 64.0),
@@ -15786,8 +14945,6 @@ mod tests {
         );
         coord.close_drag_proxy_ghost_window();
 
-        // 2. Vulkan 共享快照闭环路径：验证 with_shared_snapshot 默认圆角为 0.0、关闭后延迟退役不提前 Drop，
-        //    以及二次拖拽替换新快照且最终销毁渲染器时彻底释放无泄漏。
         let Ok(gpu) = Gpu::new(GpuConfig::default()) else {
             return;
         };
@@ -15858,7 +15015,6 @@ mod tests {
                 .is_some()
         );
 
-        // 关闭第一次拖拽：协调器与窗口绑定字段立即清空，但共享快照 Arc 移交至 Renderer 延迟退役队列而非提前 Drop。
         coord.close_drag_proxy_ghost_window();
         assert!(coord.active_drag_proxy_content.is_none());
         assert!(coord.active_drag_proxy_shared_snapshot.is_none());
@@ -15877,7 +15033,6 @@ mod tests {
             "shared_1 Arc must stay alive inside Renderer::deferred_shared_snapshot_arcs until fence retirement"
         );
 
-        // 第二次拖拽使用全新 shared_2，彻底替换旧快照。
         let gpu_content_2 = crate::DragProxyContent::with_shared_snapshot(
             unbound_widgets::DragFeedbackHudSpec::tab_drag("GPU Drag 2"),
             Arc::clone(&shared_2),
@@ -15912,7 +15067,6 @@ mod tests {
             "shared_2 Arc must also be retained in Renderer::deferred_shared_snapshot_arcs on close"
         );
 
-        // 销毁双 Renderer 后，deferred_shared_snapshot_arcs 排空释放全部强引用，零泄漏。
         for wid in [proxy_id, main_id] {
             if let Some(ctx) = coord.registry_mut().get_mut(wid) {
                 ctx.destroy_vulkan();
@@ -16007,7 +15161,6 @@ mod tests {
             ));
         }
 
-        // 预设已有排队中的 visible/outer_rect，确保外观同步只置 request_redraw 而不覆写既有字段。
         let rect = ScreenRect::new(40, 50, 200, 140);
         coord.pending_floating_live_syncs.insert(
             prewarmed_id,
@@ -16097,8 +15250,6 @@ mod tests {
         use std::sync::Mutex;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        // 1. RTSS 注入态：即便旧设备仅剩唯一引用，也严禁调用 destroy_old 或 rebuild，
-        // 防止在已丢失设备上触发内核态驱动死锁（destroy_old 与 vkCreateDevice 次数均严格为 0）。
         let destroyed = Arc::new(AtomicUsize::new(0));
         let destroyed_rtss = Arc::clone(&destroyed);
         let rebuilds = AtomicUsize::new(0);
@@ -16123,7 +15274,6 @@ mod tests {
             other => panic!("expected RTSS circuit breaker error, got {other:?}"),
         }
 
-        // 2. 清理后仍残留外部强引用（strong_count == 2）：严禁销毁旧设备，也严禁调用 rebuild。
         let leaked = Arc::new(99_u32);
         let held_by_caller = Arc::clone(&leaked);
         let destroyed_refs = Arc::new(AtomicUsize::new(0));
@@ -16149,7 +15299,6 @@ mod tests {
         ));
         drop(held_by_caller);
 
-        // 3. 非 RTSS 且旧设备唯一引用：先在后台线程彻底销毁旧设备，再精确执行 1 次保守重建。
         let events = Arc::new(Mutex::new(Vec::new()));
         let events_destroy = Arc::clone(&events);
         let events_rebuild = Arc::clone(&events);
@@ -16200,7 +15349,6 @@ mod tests {
             started_rx.recv_timeout(Duration::from_secs(1)).is_ok(),
             "background destroy thread should have started"
         );
-        // 唤醒被模拟挂死的后台销毁线程，避免单元测试进程退出时残留阻塞线程。
         let _ = release_tx.send(());
 
         assert_eq!(rebuilds.load(Ordering::SeqCst), 0);

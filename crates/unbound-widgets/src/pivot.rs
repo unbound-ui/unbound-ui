@@ -1,15 +1,3 @@
-//! Win11 Pivot（页签条）：纯文字二级导航，选中项用强调色下划线标记。
-//!
-//! Pivot 与 [`crate::tabs`] 是两种不同语义：文档标签页切换的是「同一区域的内容」，
-//! 而 Pivot 切换的是「页面内的视图」，因此没有关闭按钮、拖拽排序和标签背景，
-//! 只有文字、悬停亮度与 3px 强调色下划线——这是 Win11 设置页、任务管理器等
-//! 系统应用里最常见的二级导航形态。
-//!
-//! 几何约定（对齐 WinUI `PivotHeaderItem`）：
-//! - 高度 [`PIVOT_HEIGHT`]（48px，`Height = 48`）；
-//! - 标签间距 [`PIVOT_GAP`]（24px，`PivotHeaderItemMargin = 12,0,12,0`）；
-//! - 指示器厚度 [`PIVOT_INDICATOR_HEIGHT`]（3px，`SelectedPipe` 的 `Height = 3`），
-//!   距底边 2px（`Margin = 0,0,0,2`）。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -23,36 +11,23 @@ use crate::primitive::{glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome, WidgetOutput};
 
-/// Pivot 高度。对齐 WinUI `PivotHeaderItem` 的 `Height = 48`。
 pub const PIVOT_HEIGHT: f32 = 48.0;
-/// 标签之间的水平间距。WinUI `PivotHeaderItemMargin = 12,0,12,0`（两侧各 12）。
 pub const PIVOT_GAP: f32 = 24.0;
-/// 选中指示器厚度。WinUI `SelectedPipe` 的 `Height = 3`。
 pub const PIVOT_INDICATOR_HEIGHT: f32 = 3.0;
-/// 选中指示器距控件底边的留白（避开 `item.inflate(-2.0)` 的 2px 焦点环底边）。
 const PIVOT_INDICATOR_INSET: f32 = 5.0;
-/// 选中指示器左右内缩量（与 `item.inflate(-2.0)` 焦点环内侧对齐，避免左右外凸）。
 const PIVOT_INDICATOR_INSET_X: f32 = 4.0;
-/// WinUI 3 `SelectorBar` 风格圆角悬停柔底半径（6px）。
 const PIVOT_ITEM_CORNER_RADIUS: f32 = 6.0;
-/// WinUI 3 `SelectorBar` 居中圆头短胶囊指示条最小宽度（16px）。
 const PIVOT_INDICATOR_MIN_WIDTH: f32 = 16.0;
-/// WinUI 3 `SelectorBar` 居中圆头短胶囊指示条最大宽度（24px）。
 const PIVOT_INDICATOR_MAX_WIDTH: f32 = 24.0;
-/// WinUI 3 `SelectorBar` 短胶囊指示条相对标签宽度的比例。
 const PIVOT_INDICATOR_WIDTH_RATIO: f32 = 0.34;
 
-/// Pivot 的单个标签。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PivotItem {
-    /// 标签文字。
     pub label: String,
-    /// 标签槽位宽度；`0.0` 表示与同排其它标签等分可用宽度。
     pub width: f32,
 }
 
 impl PivotItem {
-    /// 用等分宽度的标签。
     #[must_use]
     pub fn new(label: impl Into<String>) -> Self {
         Self {
@@ -61,7 +36,6 @@ impl PivotItem {
         }
     }
 
-    /// 指定标签槽位宽度。
     #[must_use]
     pub fn with_width(mut self, width: f32) -> Self {
         self.width = width.max(0.0);
@@ -69,25 +43,17 @@ impl PivotItem {
     }
 }
 
-/// Pivot 描述符：一排标签，其中一项处于选中状态。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PivotDesc {
-    /// 控件在屏幕空间的矩形。
     pub rect: Rect,
-    /// 标签列表。
     pub items: Vec<PivotItem>,
-    /// 当前选中项下标。
     pub selected: usize,
-    /// 标签之间的水平间距。
     pub gap: f32,
-    /// 选中指示器厚度。
     pub indicator_height: f32,
-    /// 绘制层级。
     pub z: u16,
 }
 
 impl PivotDesc {
-    /// 用标签文字构造等宽 Pivot。
     #[must_use]
     pub fn new(rect: Rect, labels: &[&str]) -> Self {
         Self {
@@ -100,7 +66,6 @@ impl PivotDesc {
         }
     }
 
-    /// 用显式槽位宽度构造 Pivot（长度不足以 `items` 为准）。
     #[must_use]
     pub fn with_item_widths(mut self, widths: &[f32]) -> Self {
         for (item, width) in self.items.iter_mut().zip(widths.iter().copied()) {
@@ -109,42 +74,34 @@ impl PivotDesc {
         self
     }
 
-    /// 指定选中项。
     #[must_use]
     pub fn with_selected(mut self, selected: usize) -> Self {
         self.selected = selected.min(self.items.len().saturating_sub(1));
         self
     }
 
-    /// 指定标签间距。
     #[must_use]
     pub fn with_gap(mut self, gap: f32) -> Self {
         self.gap = gap.max(0.0);
         self
     }
 
-    /// 指定绘制层级。
     #[must_use]
     pub fn with_z(mut self, z: u16) -> Self {
         self.z = z;
         self
     }
 
-    /// 标签数量。
     #[must_use]
     pub fn len(&self) -> usize {
         self.items.len()
     }
 
-    /// 是否没有任何标签。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
 
-    /// 第 `index` 个标签的命中 / 绘制矩形。
-    ///
-    /// 所有标签都给出显式宽度时按显式宽度排布；否则等分可用宽度。
     #[must_use]
     pub fn item_rect(&self, index: usize) -> Rect {
         let count = self.items.len();
@@ -181,7 +138,6 @@ impl PivotDesc {
         Rect::new(x, self.rect.origin.y, width, self.rect.height())
     }
 
-    /// 第 `index` 个标签的选中指示器矩形（WinUI 3 `SelectorBar` 居中圆头短胶囊，且严格落在焦点环内侧）。
     #[must_use]
     pub fn indicator_rect(&self, index: usize) -> Rect {
         let item = self.item_rect(index);
@@ -200,30 +156,23 @@ impl PivotDesc {
     }
 }
 
-/// Pivot 的持久化状态。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PivotState {
-    /// 当前选中项下标。
     pub selected: usize,
 }
 
 impl PivotState {
-    /// 以指定选中项构造状态。
     #[must_use]
     pub fn new(selected: usize) -> Self {
         Self { selected }
     }
 }
 
-/// 计算短胶囊指示条的全圆头圆角半径。
 #[must_use]
 fn self_indicator_radius(height: f32) -> f32 {
     (height * 0.5).max(1.0)
 }
 
-/// 输出 Pivot 的单个标签（命中区域与语义节点都属于该标签）。
-///
-/// `label` 携带调用方已在标签槽位内定位好的字形。
 #[must_use]
 pub fn emit_pivot_item(
     node: u64,
@@ -240,12 +189,6 @@ pub fn emit_pivot_item(
     let mut payloads = Vec::with_capacity(label.len());
     let z = desc.z;
 
-    // 始终输出固定数量的图元：背景占位、文字、焦点环、指示器。
-    // 选中态只改变指示器与文字的颜色，不改变图元池结构。
-    //
-    // 背景占位保持透明：整排 Pivot 在声明式层只有一个命中区域，
-    // `ControlState` 无法区分「指针悬停在哪一个标签上」。需要逐标签悬停反馈时，
-    // 调用方可直接使用 `emit_pivot_item` 的独立命中区域自行维护每项状态。
     let item_fill = if !disabled
         && matches!(
             state.phase,
@@ -266,8 +209,6 @@ pub fn emit_pivot_item(
         z,
     ));
 
-    // `PivotHeaderItemForegroundSelected` = TextFillColorPrimary，
-    // 强调色只用于下划线（`PivotHeaderItemSelectedPipeFill`）。
     let label_color = if disabled {
         Token::TEXT_DISABLED
     } else if active {
@@ -280,11 +221,9 @@ pub fn emit_pivot_item(
     let focus_visual = (state.focus_visible && active)
         .then(|| crate::FocusVisualSpec::standard(item, unbound_theme::CornerRole::Control.base_radius()));
 
-    // 指示器在图元池中始终存在：未选中时填充透明令牌。
     let indicator = desc.indicator_rect(index);
     primitives.push(outlined(
         indicator,
-        // WinUI 3 `SelectorBar` 全圆头短胶囊（圆角取指示条高度的一半）。
         self_indicator_radius(indicator.height()),
         if active { Token::PRIMARY } else { Token::NONE },
         Token::NONE,
@@ -340,7 +279,6 @@ impl UiWidget for PivotDesc {
     }
 
     fn sync_state(&self, state: &mut Self::State) {
-        // 受控控件：描述符的 `selected` 是唯一真源。
         state.selected = self.selected;
     }
 
@@ -438,7 +376,6 @@ impl UiWidget for PivotDesc {
             );
             let mut item_out =
                 emit_pivot_item(node + 1 + index as u64, &desc, index, control, &label);
-            // 整排只暴露一个命中区域与一个可聚焦控件；子标签只保留语义节点。
             item_out.hit = None;
             out.primitives.append(&mut item_out.primitives);
             out.payloads.append(&mut item_out.payloads);
@@ -475,7 +412,6 @@ mod tests {
     #[test]
     fn labels_share_the_available_width_evenly() {
         let desc = desc();
-        // 300 - 2 * 24 = 252，三等分即每项 84。
         for index in 0..3 {
             let rect = desc.item_rect(index);
             assert!((rect.width() - 84.0).abs() < 0.01);
@@ -522,7 +458,6 @@ mod tests {
             selected.a11y.as_ref().expect("semantic node").role,
             Role::Tab
         );
-        // 选中态只改变指示器颜色，不改变图元数量。
         assert_eq!(selected.primitives.len(), idle.primitives.len());
     }
 
@@ -562,7 +497,6 @@ mod tests {
             &crate::WidgetReduceCtx::default()
         ).is_consumed());
 
-        // 描述符矩形为空时，reduce 必须使用布局后的 rect 判定命中。
         let zero_desc = PivotDesc::new(Rect::ZERO, &["Overview", "Activity", "Settings"]);
         let laid_rect = Rect::new(40.0, 80.0, 300.0, PIVOT_HEIGHT);
         let mut laid = zero_desc.clone();

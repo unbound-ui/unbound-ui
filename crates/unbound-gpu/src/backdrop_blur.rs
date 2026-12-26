@@ -1,8 +1,3 @@
-//! 应用内亚克力毛玻璃背景模糊与零拷贝外部纹理 Dual-Kawase 模糊管线。
-//!
-//! 负责背板分层切分规划、单轮高精度 Dual-Kawase 金字塔参数计算、256px 桶对齐离屏纹理池、
-//! 外接无 `SAMPLED` 交换链的中转颜色缓冲、待录制零拷贝纹理模糊队列以及按帧代次延迟回收。
-
 use std::time::{Duration, Instant};
 
 use ash::vk;
@@ -18,36 +13,24 @@ use crate::suballocator::SubAllocation;
 use crate::texture_blur::{KawasePassKind, TextureBlurPlan, TextureBlurSourceKey};
 use crate::video::VideoSurfaceManager;
 
-/// 单帧多段后景切分的安全上限（超出时严禁将更高 `split_z` 合并到末段，超限高层由上层降级为实底绘制）。
 pub const MAX_BACKDROP_TIERS: usize = 4;
 
-/// 应用内亚克力单轮 Dual-Kawase 金字塔的最大降采样级数（最高 1/32，覆盖 4K 高 DPI）。
 pub(crate) const MAX_BACKDROP_BLUR_LEVELS: usize = 5;
 
-/// 背景模糊金字塔的 256px 桶对齐步长（与 `ensure_depth_size` 对齐策略一致）。
 const BLUR_BUCKET_PX: u32 = 256;
 
-/// 模糊池与离屏中转颜色附件在连续空闲达到该帧数后自动触发延迟回收（约 2 秒 @ 60fps）。
 pub(crate) const DEFAULT_BLUR_IDLE_RECLAIM_FRAMES: u32 = 120;
 
-/// 模糊池与离屏中转颜色附件在连续空闲超过该墙钟时长后自动触发延迟回收（兜底事件驱动静止页无重绘）。
 pub(crate) const DEFAULT_BLUR_IDLE_RECLAIM_DURATION: Duration = Duration::from_secs(5);
 
-/// 背景模糊 Dual-Kawase 金字塔每像素字节数（4 B/px：`R8G8B8A8_UNORM`）。
 #[cfg(test)]
 pub(crate) const BACKDROP_BLUR_BYTES_PER_PIXEL: u64 = 4;
 
-/// 返回背景模糊 Dual-Kawase 金字塔统一使用的 4 B/px 像素格式 `R8G8B8A8_UNORM`。
-///
-/// 背景模糊合成依赖 Alpha 通道区分实底内容与透明 DWM Mica/Tabbed 穿透区，
-/// 且与 `backdrop_blur_down.comp` / `backdrop_blur_up.comp` 的 `rgba8` writeonly
-/// 存储图像格式严格匹配，因此统一使用 `R8G8B8A8_UNORM`（配合半分辨率 L0 同样控制在低显存预算内）。
 #[must_use]
 pub(crate) const fn select_backdrop_blur_format() -> vk::Format {
     vk::Format::R8G8B8A8_UNORM
 }
 
-/// 计算从半分辨率 L0 起跳的 256px 桶对齐 Dual-Kawase 金字塔各级分配尺寸。
 #[must_use]
 pub(crate) fn backdrop_blur_pyramid_level_dimensions(
     width: u32,
@@ -67,7 +50,6 @@ pub(crate) fn backdrop_blur_pyramid_level_dimensions(
     dims
 }
 
-/// 估算给定渲染目标尺寸、金字塔级数与每像素字节数下的半分辨率起跳金字塔总分配字节数。
 #[cfg(test)]
 #[must_use]
 pub(crate) fn backdrop_blur_pyramid_bytes(
@@ -87,16 +69,8 @@ pub(crate) fn backdrop_blur_pyramid_bytes(
         })
 }
 
-/// 按目标物理高斯标准差 `radius` 与渲染目标尺寸，解析推导无混叠单轮 Dual-Kawase
-/// 金字塔级数与每级纹素偏移倍率（`0.5..=1.75`）。
-///
-/// 经典 SIGGRAPH 2015 Dual-Kawase（5-tap 降采 + 12 权重 8-tap 升采）在第 `k` 级
-/// 产生的单轴方差近似为 `(1.8333 * offset^2 + 0.75) * 4^k`，总方差为等比求和
-/// `(1.8333 * offset^2 + 0.75) * (4^levels - 1) / 3`。将每级偏移严格收敛在
-/// `[0.5, 1.75]` 纹素内可消除跨纹素欠采样与重影，避免多轮盲跑导致模糊过度扩散。
 #[must_use]
 pub(crate) fn backdrop_blur_plan(radius: f32, width: u32, height: u32) -> (usize, f32) {
-    // 兼容历史测试/调用传入 `radius <= 0.0` 时的保守默认模糊强度。
     let sigma = if radius.is_finite() && radius > 0.0 {
         radius.clamp(1.0, 96.0)
     } else {
@@ -110,7 +84,6 @@ pub(crate) fn backdrop_blur_plan(radius: f32, width: u32, height: u32) -> (usize
             break;
         }
     }
-    // 优先选择在 `offset <= 1.5` 无混叠上限内即可覆盖目标 `sigma` 的最小金字塔级数。
     const MAX_UNIT_VAR: f32 = 1.833_333_4 * 1.5 * 1.5 + 0.75;
     let target_var = sigma * sigma;
     let mut levels = max_levels;
@@ -129,40 +102,22 @@ pub(crate) fn backdrop_blur_plan(radius: f32, width: u32, height: u32) -> (usize
     (levels, offset)
 }
 
-/// UI 请求的毛玻璃背景虚化区域。
-///
-/// 矩形使用渲染目标的**物理像素**坐标。GPU 先绘制 `z < split_z` 的底层主场景，
-/// 再使用 Dual-Kawase 滤镜模糊该矩形后方区域并按 `corner_radii` 圆角遮罩合成回目标，
-/// 最后绘制 `z >= split_z` 的浮层自身半透明表面与内容。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct BackdropRequest {
-    /// 物理像素坐标 `(x, y, width, height)`。
     pub rect: [f32; 4],
-    /// Dual-Kawase 模糊半径（物理像素）。
     pub radius: f32,
-    /// 四角独立圆角半径 `(左上, 右上, 右下, 左下)`（物理像素）。
     pub corner_radii: [f32; 4],
-    /// 所属图元所在的图层，保留供分层渲染器在对应图层下方精确合成。
     pub layer_key_prefix: u64,
-    /// 底层场景与浮层的 Z 切分阈值：非零时渲染器先画 `z < split_z`，
-    /// 再执行毛玻璃模糊与合成，最后以 `LOAD` 模式叠加 `z >= split_z` 的浮层图元。
     pub split_z: u16,
-    /// 亚克力色调叠层（归一化 sRGB `rgb` 与 `tint_opacity`）；全零时仅输出纯模糊。
     pub tint_color: [f32; 4],
-    /// 明度混合强度 `[0.0, 1.0]`（Fluent 2 / WinUI 3 Luminosity Blend）。
     pub luminosity_opacity: f32,
-    /// 屏幕空间程序化微噪点强度（典型值 `0.015..=0.025`）。
     pub noise_opacity: f32,
-    /// 背景色彩饱和度增强系数（`<= 0.0` 视为 `1.0` 不变）。
     pub saturation: f32,
-    /// 超椭圆圆角指数（默认 `2.0`，经 `canonicalize_corner_n` 归一）。
     pub corner_n: f32,
-    /// 整体淡入淡出透明度 `[0.0, 1.0]`（默认 `1.0`，同步调制两 Pass 擦除与预乘合成）。
     pub fade_opacity: f32,
 }
 
 impl BackdropRequest {
-    /// 设置背板遮罩的超椭圆圆角指数（经 `canonicalize_corner_n` 归一）。
     #[inline]
     #[must_use]
     pub fn with_corner_n(mut self, n: f32) -> Self {
@@ -170,7 +125,6 @@ impl BackdropRequest {
         self
     }
 
-    /// 设置整体淡入淡出透明度（钳制至 `[0.0, 1.0]`，非有限值回退 `1.0`）。
     #[inline]
     #[must_use]
     pub fn with_opacity(mut self, opacity: f32) -> Self {
@@ -201,7 +155,6 @@ impl Default for BackdropRequest {
     }
 }
 
-/// 收集本帧所有正 `split_z` 并去重升序排列，最多返回 [`MAX_BACKDROP_TIERS`] 个分段。
 #[must_use]
 pub(crate) fn backdrop_overlay_split_tiers(
     backdrops: &[BackdropRequest],
@@ -222,7 +175,6 @@ pub(crate) fn backdrop_overlay_split_tiers(
     (tiers, count)
 }
 
-/// 计算本帧毛玻璃背板请求的浮层 Z 切分阈值（取全部正 `split_z` 的最小值）。
 #[must_use]
 #[allow(dead_code)]
 pub(crate) fn backdrop_overlay_split_z(backdrops: &[BackdropRequest]) -> Option<u16> {
@@ -230,17 +182,13 @@ pub(crate) fn backdrop_overlay_split_z(backdrops: &[BackdropRequest]) -> Option<
     (count > 0).then_some(tiers[0])
 }
 
-/// 单 `tier_z` 内用于复用全屏 Dual-Kawase 模糊金字塔的确定性参数分组键。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BackdropBlurPyramidKey {
-    /// Dual-Kawase 金字塔降采样/升采样级数（`1..=MAX_BACKDROP_BLUR_LEVELS`）。
     pub levels: usize,
-    /// 每级纹素偏移倍率 `f32::to_bits` 的规范化位表示。
     pub offset_bits: u32,
 }
 
 impl BackdropBlurPyramidKey {
-    /// 由 `(levels, offset)` 构造规范化分组键（将 `-0.0` 归并到 `+0.0`）。
     #[must_use]
     pub fn from_plan(levels: usize, offset: f32) -> Self {
         let normalized = if offset == 0.0 { 0.0_f32 } else { offset };
@@ -250,66 +198,48 @@ impl BackdropBlurPyramidKey {
         }
     }
 
-    /// 还原用于 Dual-Kawase Push Constant 的每级纹素偏移倍率。
     #[must_use]
     pub const fn offset(self) -> f32 {
         f32::from_bits(self.offset_bits)
     }
 }
 
-/// 同 `tier_z` 内共享同一全屏 Dual-Kawase 金字塔的背板请求分组。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackdropPyramidGroup {
-    /// 该分组共享的模糊金字塔参数键。
     pub key: BackdropBlurPyramidKey,
-    /// 复用该金字塔输出纹理的请求在原始切片中的索引（保持提交顺序）。
     pub request_indices: Vec<usize>,
 }
 
-/// 单 `tier_z` 的全屏 Dual-Kawase 模糊金字塔复用规划结果。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TierBackdropPyramidPlan {
-    /// 按首次出现顺序去重后的金字塔计算分组。
     pub groups: Vec<BackdropPyramidGroup>,
-    /// 按原始请求提交顺序排列的 `(request_index, group_index)` 合成列表。
     pub ordered_composites: Vec<(usize, usize)>,
 }
 
 impl TierBackdropPyramidPlan {
-    /// 当前分段是否存在需要合成的背板请求。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.ordered_composites.is_empty()
     }
 
-    /// 当前分段需要计算的全屏 Dual-Kawase 金字塔次数。
     #[must_use]
     pub fn pyramid_count(&self) -> usize {
         self.groups.len()
     }
 
-    /// 当前分段需要执行的轻量裁剪区合成（`composite_backdrop`）次数。
     #[must_use]
     pub fn composite_count(&self) -> usize {
         self.ordered_composites.len()
     }
 }
 
-/// 单帧应用内亚克力背景模糊的确定性录制统计，供上层观测与 CI 性能门禁断言。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct BackdropBlurStats {
-    /// 本帧实际录制了亚克力背板模糊的分段数（`<= MAX_BACKDROP_TIERS + 1`）。
     pub tier_count: u32,
-    /// 本帧实际执行的全屏 Dual-Kawase 模糊金字塔总次数（同 `tier_z` 同参数复用计 1 次）。
     pub kawase_pyramid_count: u32,
-    /// 本帧执行的背板裁剪区合成绘制（`composite_backdrop`）总次数。
     pub composite_count: u32,
 }
 
-/// 判断背板请求是否精确命中指定的 `tier_z` 分段。
-///
-/// 严禁将超出 [`MAX_BACKDROP_TIERS`] 的更高 `split_z` 请求合并进低层末段提前合成，
-/// 避免中间层图元覆盖高层毛玻璃背景（ADR-0069）。
 #[inline]
 const fn backdrop_matches_tier(request: &BackdropRequest, tier_z: u16) -> bool {
     request.split_z == tier_z
@@ -347,11 +277,6 @@ fn plan_backdrop_pyramids_filtered(
     plan
 }
 
-/// 为单个 `tier_z` 分段规划全屏 Dual-Kawase 模糊金字塔复用方案。
-///
-/// 同 `tier_z` 内具有相同 `(levels, offset_bits)` 的请求归并到同一分组，仅计算 1 次全屏金字塔，
-/// 并按原始提交顺序各自执行轻量 `composite_backdrop` 裁剪合成，确保零视觉差异。
-/// 仅精确匹配 `request.split_z == tier_z`；`_include_above_tier` 为兼容历史签名保留且不再吸收超限高层请求。
 #[must_use]
 pub fn plan_tier_backdrop_pyramids(
     backdrops: &[BackdropRequest],
@@ -365,7 +290,6 @@ pub fn plan_tier_backdrop_pyramids(
     })
 }
 
-/// 将输入切片的全部背板请求作为单一分段规划全屏 Dual-Kawase 金字塔复用方案（供无切分全场景路径使用）。
 #[must_use]
 pub(crate) fn plan_all_backdrop_pyramids(
     backdrops: &[BackdropRequest],
@@ -375,7 +299,6 @@ pub(crate) fn plan_all_backdrop_pyramids(
     plan_backdrop_pyramids_filtered(backdrops, width, height, |_| true)
 }
 
-/// 纯函数推演整帧在给定渲染目标尺寸下的确定性亚克力模糊统计（与 GPU 录制路径完全一致）。
 #[must_use]
 pub fn plan_frame_backdrop_stats(
     backdrops: &[BackdropRequest],
@@ -423,7 +346,6 @@ pub fn plan_frame_backdrop_stats(
     stats
 }
 
-/// 按长边 `<= max_extent` 保持宽高比计算模糊输出尺寸（按源尺寸钳制，不放大）。
 #[must_use]
 pub(crate) fn capped_blur_output_extent_with_limit(
     width: u32,
@@ -443,14 +365,12 @@ pub(crate) fn capped_blur_output_extent_with_limit(
     (out_w, out_h)
 }
 
-/// 将背景模糊逻辑维度向上对齐到 256px 桶尺寸，消除窗口拖拽缩放时的逐像素纹理重建。
 #[inline]
 const fn blur_bucket_dim(dim: u32) -> u32 {
     let clamped = if dim == 0 { 1 } else { dim };
     clamped.div_ceil(BLUR_BUCKET_PX) * BLUR_BUCKET_PX
 }
 
-/// 计算桶对齐纹理中有效逻辑子区域的归一化 UV 矩形 `[0, 0, logical_w / alloc_w, logical_h / alloc_h]`。
 #[inline]
 fn blur_uv_rect(logical: (u32, u32), alloc: (u32, u32)) -> [f32; 4] {
     let w = (logical.0 as f32 / alloc.0.max(1) as f32).clamp(0.0, 1.0);
@@ -458,10 +378,6 @@ fn blur_uv_rect(logical: (u32, u32), alloc: (u32, u32)) -> [f32; 4] {
     [0.0, 0.0, w, h]
 }
 
-/// 经轻量块式显存子分配器创建背景模糊池离屏图像及其视图。
-///
-/// # Errors
-/// 当无匹配设备本地内存类型、子分配失败或驱动拒绝创建图像/视图时返回 [`GpuError`]。
 fn create_suballocated_blur_image(
     gpu: &Gpu,
     width: u32,
@@ -547,18 +463,15 @@ fn create_suballocated_blur_image(
     Ok((image, alloc, view, requirements.size))
 }
 
-/// 离屏池单个槽位持有的驱动图像资源。
 struct BlurTexture {
     desc: unbound_graph::TextureDesc,
     vk_format: vk::Format,
     image: vk::Image,
     alloc: SubAllocation<vk::DeviceMemory>,
     view: vk::ImageView,
-    /// 驱动报告的图像内存需求字节数（`requirements.size`）。
     allocation_bytes: u64,
 }
 
-/// 待在当前帧命令缓冲区中录制的零拷贝纹理模糊任务。
 #[derive(Clone, Debug)]
 struct PendingTextureBlur {
     source_slot: u32,
@@ -568,7 +481,6 @@ struct PendingTextureBlur {
     dst_newly_created: bool,
 }
 
-/// 透明预乘 Resolve 路径的 `R8_UNORM` 字形权重 MRT 辅助附件（仅 `needs_srgb_premul_resolve` 时分配）。
 struct GlyphWeightAttachment {
     image: vk::Image,
     memory: vk::DeviceMemory,
@@ -601,8 +513,6 @@ impl GlyphWeightAttachment {
         })
     }
 
-    /// # Safety
-    /// 必须确保图像不再被任何在飞命令缓冲区引用。
     unsafe fn destroy(self, gpu: &Gpu) {
         // SAFETY: 调用方保证已无在飞命令缓冲区引用该字形权重附件。
         unsafe {
@@ -613,7 +523,6 @@ impl GlyphWeightAttachment {
     }
 }
 
-/// 外接无 `SAMPLED` 用途交换链图像需要渲染背板模糊或透明预乘 Resolve 时使用的离屏中转颜色附件。
 struct BackdropScratch {
     format: vk::Format,
     width: u32,
@@ -622,9 +531,7 @@ struct BackdropScratch {
     memory: vk::DeviceMemory,
     view: vk::ImageView,
     layout: vk::ImageLayout,
-    /// 驱动实际分配的设备本地显存字节数（`requirements.size`）。
     allocation_bytes: u64,
-    /// 仅在透明预乘 Resolve 路径按需分配的 `R8_UNORM` 字形权重辅助附件。
     glyph_weight: Option<GlyphWeightAttachment>,
 }
 
@@ -688,8 +595,6 @@ impl BackdropScratch {
         self.allocation_bytes.saturating_add(gw)
     }
 
-    /// # Safety
-    /// 必须确保图像不再被任何在飞命令缓冲区引用。
     unsafe fn destroy(self, gpu: &Gpu) {
         // SAFETY: 调用方保证已无在飞命令缓冲区引用该中转附件。
         unsafe {
@@ -703,22 +608,13 @@ impl BackdropScratch {
     }
 }
 
-/// 背景模糊暂存目标及其校验渲染图。
-///
-/// [`OffscreenPool`](unbound_graph::OffscreenPool) 负责槽位簿记；本结构体拥有 Vulkan 图像。
-/// 槽位跨帧保留图像，因此稳态下零资源创建、零描述符写入。
 struct BlurTargets {
     pool: unbound_graph::OffscreenPool,
-    /// 空闲回收重置池之前累计创建的离屏图像总数，保持 `pool_creation_count` 单调递增。
     prior_pool_creations: u64,
     textures: Vec<Option<BlurTexture>>,
-    /// 因规格变化或连续空闲回收退役的旧模糊图像，延迟至对应帧围栏退役后再销毁。
     deferred_destroys: DeferredDestroyQueue<BlurTexture>,
-    /// 本帧内已获取但暂缓归还的模糊池槽位，防止同帧后续模糊 Pass 复用并覆盖仍在录制中的图像。
     pending_releases: Vec<unbound_graph::PooledTexture>,
-    /// 当前帧录制期间单调递增的模糊描述符集游标。
     set_cursor: usize,
-    /// 描述 拷贝 → 模糊 → 合成 流程的已编译渲染图。
     graph: unbound_graph::CompiledGraph,
 }
 
@@ -735,20 +631,17 @@ impl BlurTargets {
         }
     }
 
-    /// 返回当前是否持有至少一张活跃的离屏模糊池图像。
     #[must_use]
     fn has_active_textures(&self) -> bool {
         self.textures.iter().any(Option::is_some)
     }
 
-    /// 返回背景虚化池累计创建的图像总数（跨空闲回收单调递增）。
     #[must_use]
     fn creation_count(&self) -> u64 {
         self.prior_pool_creations
             .saturating_add(self.pool.creation_count())
     }
 
-    /// 将所有当前活跃的离屏模糊池图像转入延迟销毁队列，并重置池槽位与描述符绑定缓存。
     fn defer_reclaim_all(&mut self, current_frame: u64, frames_in_flight: u32) -> usize {
         let mut deferred = 0usize;
         for texture in self.textures.drain(..).flatten() {
@@ -776,18 +669,12 @@ impl BlurTargets {
             });
     }
 
-    /// 声明背景虚化处理链并由渲染图校验合法性。
-    ///
-    /// 渲染图仅在初始化时编译一次。
     fn compile_graph() -> unbound_graph::CompiledGraph {
         use unbound_graph::{PassKind, RenderGraph, TextureDesc, TextureFormat, TextureRole};
 
         let mut graph = RenderGraph::new();
         let desc = TextureDesc::new(1, 1, TextureFormat::Rgba8);
-        let scene = graph.add_texture(
-            desc,
-            TextureRole::External, // 场景颜色附件
-        );
+        let scene = graph.add_texture(desc, TextureRole::External);
         let half = graph.add_texture(desc, TextureRole::Transient);
         let full = graph.add_texture(desc, TextureRole::Transient);
         graph.add_pass(
@@ -809,9 +696,6 @@ impl BlurTargets {
         })
     }
 
-    /// 确保 `slot` 持有匹配 `desc` 与默认映射格式的图像并返回其视图。
-    ///
-    /// 第二个返回值若为 `true`，表示图像刚被（重）创建，尚需执行 `UNDEFINED → GENERAL` 布局转换。
     fn ensure(
         &mut self,
         gpu: &Gpu,
@@ -828,9 +712,6 @@ impl BlurTargets {
         self.ensure_with_format(gpu, slot, desc, vk_format, current_frame, frames_in_flight)
     }
 
-    /// 确保 `slot` 持有匹配 `desc` 与显式 `vk_format` 的子分配图像并返回其视图。
-    ///
-    /// 第二个返回值若为 `true`，表示图像刚被（重）创建，尚需执行 `UNDEFINED → GENERAL` 布局转换。
     fn ensure_with_format(
         &mut self,
         gpu: &Gpu,
@@ -851,7 +732,6 @@ impl BlurTargets {
             return Ok((texture.view, texture.image, false));
         }
         if let Some(old) = self.textures[index].take() {
-            // 严禁在命令缓冲区录制期或上一帧仍在飞期间立即销毁旧图像；统一延后至围栏退役后回收。
             self.deferred_destroys
                 .defer(current_frame, frames_in_flight, old);
         }
@@ -860,7 +740,6 @@ impl BlurTargets {
             desc.width,
             desc.height,
             vk_format,
-            // ADR-0083 限定修订：引擎内部瞬态 BlurTargets 追加 TRANSFER_SRC，供 Inspect 按需截存。
             vk::ImageUsageFlags::SAMPLED
                 | vk::ImageUsageFlags::STORAGE
                 | vk::ImageUsageFlags::TRANSFER_SRC,
@@ -876,8 +755,6 @@ impl BlurTargets {
         Ok((view, image, true))
     }
 
-    /// # Safety
-    /// 设备必须处于空闲状态。
     unsafe fn destroy(&mut self, gpu: &Gpu) {
         self.deferred_destroys.drain_all_with(|texture| {
             // SAFETY: 调用方保证设备已空闲。
@@ -898,33 +775,19 @@ impl BlurTargets {
     }
 }
 
-/// 应用内亚克力模糊与零拷贝纹理模糊子管线：收拢模糊池、待处理任务与中转附件状态。
 pub(crate) struct BackdropBlurPipeline {
-    /// 背景模糊暂存目标与渲染图。
     blur: BlurTargets,
-    /// 待在当前帧命令缓冲区中录制的零拷贝外部纹理模糊任务队列。
     pending_texture_blurs: Vec<PendingTextureBlur>,
-    /// 外接无 `SAMPLED` 用途的交换链图像需要渲染 `BackdropRequest` 时使用的离屏中转附件。
     backdrop_scratch: Option<BackdropScratch>,
-    /// 尺寸、格式变更或连续空闲回收退役的旧中转附件延迟销毁队列。
     deferred_scratch_destroys: DeferredDestroyQueue<BackdropScratch>,
-    /// 本帧是否通过 `backdrop_scratch` 渲染并在末尾拷贝回 `external_color`。
     using_backdrop_scratch: bool,
-    /// 本帧是否启用 `R8_UNORM` 字形权重 MRT 附件（仅透明预乘 Resolve 路径为真）。
     using_glyph_weight: bool,
-    /// 触发模糊池与中转附件自动延迟回收所需的连续空闲帧数阈值（`0` 表示禁用自动回收）。
     idle_reclaim_frames: u32,
-    /// 触发模糊池与中转附件自动延迟回收所需的连续空闲墙钟时长阈值（`Duration::ZERO` 表示禁用）。
     idle_reclaim_duration: Duration,
-    /// `BlurTargets` 连续未使用的帧数计数。
     blur_idle_frames: u32,
-    /// `BlurTargets` 进入连续空闲状态的墙钟起始时间。
     blur_idle_since: Option<Instant>,
-    /// `BackdropScratch` 连续未使用的帧数计数。
     scratch_idle_frames: u32,
-    /// `BackdropScratch` 进入连续空闲状态的墙钟起始时间。
     scratch_idle_since: Option<Instant>,
-    /// 最近一帧录制的确定性亚克力背景模糊统计（金字塔次数、合成次数与分段数）。
     last_frame_stats: BackdropBlurStats,
 }
 
@@ -957,7 +820,6 @@ impl Default for BackdropBlurPipeline {
 }
 
 impl BackdropBlurPipeline {
-    /// 创建应用内亚克力与纹理模糊子管线。
     #[must_use]
     pub(crate) fn new() -> Self {
         Self {
@@ -977,47 +839,40 @@ impl BackdropBlurPipeline {
         }
     }
 
-    /// 配置连续空闲自动回收阈值（帧数；设为 `0` 时禁用帧计数回收）。
     #[cfg(test)]
     pub(crate) fn set_idle_reclaim_frames(&mut self, frames: u32) {
         self.idle_reclaim_frames = frames;
     }
 
-    /// 返回当前配置的连续空闲自动回收帧数阈值。
     #[cfg(test)]
     #[must_use]
     pub(crate) const fn idle_reclaim_frames(&self) -> u32 {
         self.idle_reclaim_frames
     }
 
-    /// 配置连续空闲自动回收墙钟时长阈值（设为 `Duration::ZERO` 时禁用墙钟回收）。
     #[cfg(test)]
     pub(crate) fn set_idle_reclaim_duration(&mut self, duration: Duration) {
         self.idle_reclaim_duration = duration;
     }
 
-    /// 返回当前配置的连续空闲自动回收墙钟时长阈值。
     #[cfg(test)]
     #[must_use]
     pub(crate) const fn idle_reclaim_duration(&self) -> Duration {
         self.idle_reclaim_duration
     }
 
-    /// 返回当前 `BlurTargets` 累计连续空闲帧数。
     #[cfg(test)]
     #[must_use]
     pub(crate) const fn blur_idle_frames(&self) -> u32 {
         self.blur_idle_frames
     }
 
-    /// 返回当前 `BackdropScratch` 累计连续空闲帧数。
     #[cfg(test)]
     #[must_use]
     pub(crate) const fn scratch_idle_frames(&self) -> u32 {
         self.scratch_idle_frames
     }
 
-    /// 判断给定空闲帧数与起始时间是否达到帧计数或墙钟回收阈值。
     fn should_reclaim_idle(
         &self,
         idle_frames: u32,
@@ -1032,9 +887,6 @@ impl BackdropBlurPipeline {
         frame_hit || wall_hit
     }
 
-    /// 在无重绘帧的事件驱动空闲期或下次唤醒检查时，按墙钟时长触发闲置模糊池与中转附件的延迟回收。
-    ///
-    /// 返回是否实际将至少一类资源转入延迟销毁队列。
     #[cfg(test)]
     pub(crate) fn reclaim_idle_if_expired(
         &mut self,
@@ -1072,25 +924,21 @@ impl BackdropBlurPipeline {
         reclaimed
     }
 
-    /// 背景虚化池累计创建的图像数量（稳态帧复用全部槽位，该计数不再增长）。
     #[must_use]
     pub(crate) fn pool_creation_count(&self) -> u64 {
         self.blur.creation_count()
     }
 
-    /// 最近一帧录制的确定性亚克力背景模糊统计（分段数、金字塔次数与合成次数）。
     #[must_use]
     pub(crate) const fn last_frame_stats(&self) -> BackdropBlurStats {
         self.last_frame_stats
     }
 
-    /// 最近一帧实际执行的全屏 Dual-Kawase 金字塔计算次数。
     #[must_use]
     pub(crate) const fn last_frame_kawase_pyramid_count(&self) -> u32 {
         self.last_frame_stats.kawase_pyramid_count
     }
 
-    /// 当前背景虚化池、中转颜色附件与延迟销毁队列占用的显存总字节数。
     #[must_use]
     pub(crate) fn vram_bytes(&self) -> u64 {
         let pool_active = self
@@ -1117,7 +965,6 @@ impl BackdropBlurPipeline {
             .saturating_add(scratch_deferred)
     }
 
-    /// 枚举当前背景虚化池桶纹理、中转颜色附件与延迟销毁字节数。
     #[must_use]
     pub(crate) fn inventory(&self) -> (Vec<BlurTargetInfo>, Option<BackdropScratchInfo>, u64) {
         let targets: Vec<BlurTargetInfo> = self
@@ -1157,7 +1004,6 @@ impl BackdropBlurPipeline {
         )
     }
 
-    /// 在每帧录制开始时重置描述符集游标、按需启用离屏中转颜色缓冲，并追踪连续空闲帧以延迟回收闲置显存。
     #[expect(
         clippy::too_many_arguments,
         reason = "Frame setup requires GPU handle, external target metadata, backdrop/scratch/glyph-weight toggles, and frame retirement parameters"
@@ -1231,13 +1077,11 @@ impl BackdropBlurPipeline {
         Ok(())
     }
 
-    /// 本帧是否经由离屏中转附件渲染。
     #[must_use]
     pub(crate) const fn is_using_scratch(&self) -> bool {
         self.using_backdrop_scratch
     }
 
-    /// 若本帧启用了离屏中转附件，返回 `(image, view, width, height, layout)`。
     #[must_use]
     pub(crate) fn active_scratch_info(
         &self,
@@ -1250,7 +1094,6 @@ impl BackdropBlurPipeline {
             .map(|s| (s.image, s.view, s.width, s.height, s.layout))
     }
 
-    /// 更新当前激活中转附件的跟踪布局（仅当本帧使用中转附件时生效）。
     pub(crate) fn set_scratch_layout(&mut self, layout: vk::ImageLayout) {
         if self.using_backdrop_scratch
             && let Some(scratch) = &mut self.backdrop_scratch
@@ -1259,13 +1102,11 @@ impl BackdropBlurPipeline {
         }
     }
 
-    /// 本帧是否启用了 `R8_UNORM` 字形权重 MRT 附件（仅透明预乘 Resolve 路径为真）。
     #[must_use]
     pub(crate) const fn is_using_glyph_weight(&self) -> bool {
         self.using_glyph_weight
     }
 
-    /// 若本帧启用了字形权重 MRT 附件，返回 `(image, view, layout)`。
     #[must_use]
     pub(crate) fn active_glyph_weight_info(
         &self,
@@ -1279,7 +1120,6 @@ impl BackdropBlurPipeline {
             .map(|gw| (gw.image, gw.view, gw.layout))
     }
 
-    /// 更新当前激活字形权重 MRT 附件的跟踪布局。
     pub(crate) fn set_glyph_weight_layout(&mut self, layout: vk::ImageLayout) {
         if self.using_glyph_weight
             && let Some(scratch) = &mut self.backdrop_scratch
@@ -1289,7 +1129,6 @@ impl BackdropBlurPipeline {
         }
     }
 
-    /// 若本帧启用了离屏中转附件，则将其拷贝回 `external_color` 并转换至最终呈现或附件布局。
     pub(crate) fn finish_frame_scratch_copy(
         &mut self,
         gpu: &Gpu,
@@ -1384,11 +1223,6 @@ impl BackdropBlurPipeline {
         scratch.layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
     }
 
-    /// 若本帧启用了离屏中转附件且需要透明预乘 sRGB Resolve，则执行全屏 Resolve Pass，
-    /// 将线性预乘离屏像素精确转换为 DWM 所需的 sRGB 空间预乘字节并输出至 `external_color`。
-    ///
-    /// # Errors
-    /// 当描述符集分配失败时返回 [`GpuError`]。
     #[expect(
         clippy::too_many_arguments,
         reason = "Recording the sRGB premul resolve pass requires device, command buffer, pipelines, frame slot, and external attachment presentation state"
@@ -1557,14 +1391,12 @@ impl BackdropBlurPipeline {
         Ok(())
     }
 
-    /// 帧录制末尾归还本帧暂缓释放的全部模糊池槽位句柄。
     pub(crate) fn release_frame_pool_handles(&mut self) {
         for handle in self.blur.pending_releases.drain(..) {
             self.blur.pool.release(handle);
         }
     }
 
-    /// 将一个零拷贝纹理模糊任务入队，并对同目标 `dst_slot` 执行原地合并去重。
     pub(crate) fn enqueue_texture_blur(
         &mut self,
         source_slot: u32,
@@ -1593,13 +1425,11 @@ impl BackdropBlurPipeline {
         }
     }
 
-    /// 当前帧是否存在待录制的零拷贝外部纹理模糊 Pass。
     #[must_use]
     pub(crate) fn has_pending_texture_blurs(&self) -> bool {
         !self.pending_texture_blurs.is_empty()
     }
 
-    /// 在当前帧命令缓冲区中录制所有待处理的零拷贝外部纹理模糊计算 Pass。
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_pending_texture_blurs(
         &mut self,
@@ -1677,7 +1507,6 @@ impl BackdropBlurPipeline {
                 Self::transition_blur_image(gpu, cmd, quarter_image);
             }
             if !half_new || (quarter_handle.is_some() && !quarter_new) {
-                // 复用模糊池图像前确保上一帧片元采样或计算读写已对本次计算写入完全可见，防止跨帧 WAR/WAW 竞争。
                 let pool_reuse = [vk::MemoryBarrier2::default()
                     .src_stage_mask(
                         vk::PipelineStageFlags2::FRAGMENT_SHADER
@@ -1772,7 +1601,6 @@ impl BackdropBlurPipeline {
                         }
                     }
                 };
-                // 仅在首轮第 0 步降采样时应用源图集裁剪区域，后续步骤全部在独立全幅纹理空间中执行。
                 let step_uv_rect = if round == 0
                     && matches!(step.kind, KawasePassKind::Downsample)
                     && step.iteration == 0
@@ -1834,7 +1662,6 @@ impl BackdropBlurPipeline {
         Ok(())
     }
 
-    /// 为全部背板请求按单一分段执行金字塔复用模糊与裁剪合成。
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_backdrop(
         &mut self,
@@ -1878,10 +1705,6 @@ impl BackdropBlurPipeline {
         )
     }
 
-    /// 仅为精确匹配指定 `tier_z` 分段的背板请求执行模糊与合成（严禁吸收更高 `split_z` 超限请求）。
-    ///
-    /// 同 `tier_z` 内按 `(levels, offset_bits)` 复用全屏 Dual-Kawase 金字塔，
-    /// 每个唯一参数分组仅计算 1 次全屏模糊，随后各请求按原始顺序执行轻量 `composite_backdrop`。
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_backdrop_for_tier(
         &mut self,
@@ -1926,7 +1749,6 @@ impl BackdropBlurPipeline {
         )
     }
 
-    /// 回收已完成在飞帧引用的旧模糊纹理与中转颜色附件。
     pub(crate) fn reap_retired(&mut self, gpu: &Gpu, completed_frame: u64) {
         self.blur.reap_retired(gpu, completed_frame);
         self.deferred_scratch_destroys
@@ -1936,10 +1758,6 @@ impl BackdropBlurPipeline {
             });
     }
 
-    /// 销毁当前与延迟队列中的中转颜色附件。
-    ///
-    /// # Safety
-    /// 调用方须确保设备已空闲。
     pub(crate) unsafe fn destroy_scratch(&mut self, gpu: &Gpu) {
         if let Some(scratch) = self.backdrop_scratch.take() {
             // SAFETY: 调用方保证设备已空闲。
@@ -1953,10 +1771,6 @@ impl BackdropBlurPipeline {
         self.scratch_idle_since = None;
     }
 
-    /// 销毁模糊离屏池中的全部图像与延迟销毁队列。
-    ///
-    /// # Safety
-    /// 调用方须确保设备已空闲。
     pub(crate) unsafe fn destroy_blur_targets(&mut self, gpu: &Gpu) {
         // SAFETY: 调用方保证设备已空闲。
         unsafe { self.blur.destroy(gpu) };
@@ -2014,7 +1828,6 @@ impl BackdropBlurPipeline {
         Some((width, height, color_image, color_view))
     }
 
-    /// 按规划好的金字塔分组执行单段全屏 Dual-Kawase 计算与轻量裁剪区合成。
     #[allow(clippy::too_many_arguments)]
     fn record_planned_tier_backdrops(
         &mut self,
@@ -2044,8 +1857,6 @@ impl BackdropBlurPipeline {
             "the backdrop render graph must compile"
         );
 
-        // 1. 将当前分段的底层场景颜色附件一次性转换为着色器只读采样源，
-        //    使同分段内所有唯一金字塔分组共享同一份未修改的底层场景快照。
         let to_sample = [image_barrier(
             color_image,
             vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
@@ -2071,7 +1882,6 @@ impl BackdropBlurPipeline {
             *layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
         }
 
-        // 2. 每个 `(levels, offset_bits)` 分组仅执行 1 次全屏 Dual-Kawase 降采样/升采样金字塔。
         let mut group_descriptor_sets = Vec::with_capacity(plan.groups.len());
         for group in &plan.groups {
             let comp_ds = self.record_kawase_pyramid(
@@ -2090,8 +1900,6 @@ impl BackdropBlurPipeline {
             group_descriptor_sets.push(comp_ds);
         }
 
-        // 3. 将颜色附件一次性切回 `COLOR_ATTACHMENT_OPTIMAL`，在单次动态渲染 Pass 内
-        //    按原始请求顺序为每个背板执行轻量 `composite_backdrop` 裁剪合成。
         self.composite_tier_backdrops(
             gpu,
             pipelines,
@@ -2121,8 +1929,6 @@ impl BackdropBlurPipeline {
         Ok(())
     }
 
-    /// 按给定的 `(levels, offset)` 参数执行 1 轮全屏 Dual-Kawase 降采样/升采样金字塔，
-    /// 并返回绑定半分辨率 L0 模糊输出 `mip_views[0]` 的合成描述符集。
     #[allow(clippy::too_many_arguments)]
     fn record_kawase_pyramid(
         &mut self,
@@ -2143,9 +1949,6 @@ impl BackdropBlurPipeline {
         let levels = key.levels.max(1);
         let offset = key.offset();
 
-        // 单轮 Dual-Kawase 金字塔统一使用 4 B/px 的 `R8G8B8A8_UNORM`，与
-        // `backdrop_blur_down.comp` / `backdrop_blur_up.comp` 的 `rgba8` writeonly
-        // 5-tap 核严格匹配；L0 从半分辨率起跳并维持 256px 桶对齐消除缩放抖动。
         let blur_vk_format = select_backdrop_blur_format();
         let (down_pipeline, up_pipeline) =
             (pipelines.backdrop_blur_down, pipelines.backdrop_blur_up);
@@ -2180,7 +1983,6 @@ impl BackdropBlurPipeline {
         let scene_size = (width, height);
         let frame_count = frames_in_flight as usize;
 
-        // 单轮 Dual-Kawase 降采样：scene -> mip[0]（半分辨率）-> ... -> mip[levels - 1]。
         let mut src_view = color_view;
         let mut src_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
         let mut src_size = scene_size;
@@ -2212,7 +2014,6 @@ impl BackdropBlurPipeline {
             src_uv_rect = blur_uv_rect(mip_sizes[lvl], mip_alloc_sizes[lvl]);
         }
 
-        // 单轮 Dual-Kawase 升采样：mip[levels - 1] -> ... -> mip[0]（半分辨率输出）。
         for lvl in (1..levels).rev() {
             let (dst_view, dst_size) = (mip_views[lvl - 1], mip_sizes[lvl - 1]);
             let set_idx = self.blur.set_cursor;
@@ -2257,7 +2058,6 @@ impl BackdropBlurPipeline {
         Ok(comp_ds)
     }
 
-    /// 将新建模糊图像转换到计算着色器可读写的 `GENERAL` 布局。
     fn transition_blur_image(gpu: &Gpu, cmd: vk::CommandBuffer, image: vk::Image) {
         let ready = [image_barrier(
             image,
@@ -2278,11 +2078,6 @@ impl BackdropBlurPipeline {
         }
     }
 
-    /// 将预分配描述符集指向源/目标图像对并无条件写入描述符。
-    ///
-    /// 严禁按原始 `vk::ImageView` 句柄值缓存跳过更新：外部纹理、视频表面或模糊池图像销毁后，
-    /// 驱动（如 NVIDIA）会立即复用已释放的 `VkImageView` 句柄值；同时 sRGB 预乘 Resolve 亦会
-    /// 覆写同槽位描述符集。若按原始句柄命中旧缓存，计算着色器将采样/写入已释放显存并诱发闪黑与 `DeviceLost`。
     #[allow(clippy::too_many_arguments)]
     fn bind_blur_binding(
         &mut self,
@@ -2304,7 +2099,6 @@ impl BackdropBlurPipeline {
         Ok(ds)
     }
 
-    /// 调度一步 Dual-Kawase 计算并插入屏障使写入对下一读取者可见。
     #[allow(clippy::too_many_arguments)]
     fn blur_pass(
         &mut self,
@@ -2389,7 +2183,6 @@ impl BackdropBlurPipeline {
         Ok(())
     }
 
-    /// 在单次动态渲染 Pass 内，将本分段规划好的全部背板按原始提交顺序合成回目标颜色附件。
     #[allow(clippy::too_many_arguments)]
     fn composite_tier_backdrops(
         &mut self,
@@ -2497,8 +2290,6 @@ impl BackdropBlurPipeline {
                     );
                     bound_group = Some(group_idx);
                 }
-                // `request.radius` 表示 Dual-Kawase 模糊半径，`request.corner_radii` 才是四角圆角半径；
-                // 不再将全零圆角误回退为模糊半径，避免直角或小圆角背板被错误裁切。
                 let corner_n = if request.corner_n.is_finite() && request.corner_n > 0.0 {
                     unbound_math::corner::canonicalize_corner_n(request.corner_n)
                 } else {
@@ -2530,8 +2321,6 @@ impl BackdropBlurPipeline {
                     0,
                     bytemuck::bytes_of(&push),
                 );
-                // 逐请求先擦除（`dst * (1 - cov)`）再叠加预乘模糊（`ONE / ONE`），
-                // 避免同分段多个重叠背板在加法阶段互相累加。
                 device.cmd_bind_pipeline(
                     cmd,
                     vk::PipelineBindPoint::GRAPHICS,
@@ -2564,7 +2353,6 @@ impl BackdropBlurPipeline {
     }
 }
 
-/// 单个背景模糊金字塔桶纹理的只读显存元信息。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BlurTargetInfo {
     pub slot: usize,
@@ -2574,7 +2362,6 @@ pub(crate) struct BlurTargetInfo {
     pub allocation_bytes: u64,
 }
 
-/// 离屏中转颜色附件的只读显存元信息。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BackdropScratchInfo {
     pub width: u32,
@@ -2584,10 +2371,6 @@ pub(crate) struct BackdropScratchInfo {
     pub active_this_frame: bool,
 }
 
-/// 构造 `finish_frame_scratch_copy` 路径下外部交换链图像的初始布局转换屏障。
-///
-/// `src_stage` 对齐队列提交信号量等待的 `TRANSFER` 阶段，确保 `UNDEFINED -> TRANSFER_DST_OPTIMAL`
-/// 布局转换严格发生在 `image_available` 就绪之后，消除 `SYNC-HAZARD-WRITE-AFTER-PRESENT`。
 pub(crate) fn external_scratch_copy_init_barrier(
     ext_image: vk::Image,
 ) -> vk::ImageMemoryBarrier2<'static> {
@@ -2603,10 +2386,6 @@ pub(crate) fn external_scratch_copy_init_barrier(
     )
 }
 
-/// 构造 `finish_frame_srgb_premul_resolve` 路径下外部交换链图像的初始布局转换屏障。
-///
-/// `src_stage` 对齐队列提交信号量等待的 `COLOR_ATTACHMENT_OUTPUT` 阶段，确保
-/// `UNDEFINED -> COLOR_ATTACHMENT_OPTIMAL` 布局转换严格发生在 `image_available` 就绪之后。
 pub(crate) fn external_srgb_premul_resolve_init_barrier(
     ext_image: vk::Image,
 ) -> vk::ImageMemoryBarrier2<'static> {
@@ -2708,7 +2487,6 @@ mod tests {
         assert_eq!(lvl30, 5);
         assert!((0.5..=1.75).contains(&off30));
 
-        // 极小目标受限于分辨率上限时仍必须保持合法级数与安全偏移。
         let (lvl_tiny, off_tiny) = backdrop_blur_plan(20.0, 8, 8);
         assert_eq!(lvl_tiny, 2);
         assert!((0.5..=1.75).contains(&off_tiny));
@@ -2785,7 +2563,6 @@ mod tests {
             ),
             (1080, 1920)
         );
-        // 源尺寸小于高档位上限时必须保持原尺寸，不放大。
         assert_eq!(
             capped_blur_output_extent_with_limit(
                 1280,
@@ -2802,7 +2579,6 @@ mod tests {
             ),
             (1920, 1080)
         );
-        // 非法上限 0 仍钳制到至少 1x1。
         assert_eq!(capped_blur_output_extent_with_limit(0, 0, 0), (1, 1));
     }
 
@@ -2841,7 +2617,6 @@ mod tests {
         let plan_b = TextureBlurPlan::compute(256, 256, TextureBlurParams::new(16.0));
         let plan_c = TextureBlurPlan::compute(128, 128, TextureBlurParams::new(6.0));
 
-        // 首次写入目标槽位 60（新建），随后同一帧覆盖为新源槽位 51（复用）须保留 `dst_newly_created = true`。
         let sub_uv = [0.25, 0.5, 0.5, 0.25];
         pipeline.enqueue_texture_blur(50, TextureBlurSourceKey::FULL_UV_RECT, 60, plan_a, true);
         pipeline.enqueue_texture_blur(51, sub_uv, 60, plan_b.clone(), false);
@@ -2938,7 +2713,6 @@ mod tests {
             BackdropBlurPyramidKey::from_plan(lvl30, off30)
         );
         assert_eq!(plan.groups[1].request_indices, vec![1, 3]);
-        // 原始交错提交顺序必须严格保留，确保零视觉差异。
         assert_eq!(
             plan.ordered_composites,
             vec![(0, 0), (1, 1), (2, 0), (3, 1)]
@@ -2957,7 +2731,6 @@ mod tests {
 
     #[test]
     fn plan_tier_backdrop_pyramids_keeps_distinct_tiers_independent_and_handles_overflow() {
-        // 跨 tier_z 同半径请求各自独立计算金字塔（每层采样不同的场景快照）。
         let two_tiers = [
             BackdropRequest {
                 radius: 20.0,
@@ -2997,8 +2770,6 @@ mod tests {
             }
         );
 
-        // 超出 MAX_BACKDROP_TIERS 的第 5/6 层严禁被末段 tiers[3] 提前吸收合成，
-        // 即使调用方传入 true 亦严格只匹配 split_z == 1300，避免中间层图元覆盖高层毛玻璃。
         let overflow_tiers = [
             BackdropRequest {
                 radius: 20.0,
@@ -3105,7 +2876,6 @@ mod tests {
         );
         assert_eq!(pipeline.vram_bytes(), 0);
 
-        // 配置确定性空闲回收阈值 N = 3，并发在飞帧数 = 2。
         const IDLE_LIMIT: u32 = 3;
         const FRAMES_IN_FLIGHT: u32 = 2;
         pipeline.set_idle_reclaim_frames(IDLE_LIMIT);
@@ -3113,7 +2883,6 @@ mod tests {
         let ext_color = Some((vk::Image::null(), vk::ImageView::null(), 320, 180));
         let ext_format = vk::Format::R8G8B8A8_UNORM;
 
-        // 第 1 帧：打开毛玻璃浮层，分配 BackdropScratch 与 2 张 BlurTargets 池纹理。
         pipeline
             .begin_frame(
                 &gpu,
@@ -3154,7 +2923,6 @@ mod tests {
         let creations_before_reclaim = pipeline.pool_creation_count();
         assert_eq!(creations_before_reclaim, 2);
 
-        // 第 2~3 帧：连续空闲 2 帧（< N），资源保持常驻以支持快速重开不抖动。
         for frame in 2..=3u64 {
             pipeline
                 .begin_frame(
@@ -3174,7 +2942,6 @@ mod tests {
         assert_eq!(pipeline.blur_idle_frames(), 2);
         assert_eq!(pipeline.scratch_idle_frames(), 2);
 
-        // 第 4 帧：中途再次出现毛玻璃请求，空闲计数清零且不触发回收。
         pipeline
             .begin_frame(
                 &gpu,
@@ -3191,7 +2958,6 @@ mod tests {
         assert_eq!(pipeline.scratch_idle_frames(), 0);
         assert_eq!(pipeline.vram_bytes(), active_vram);
 
-        // 第 5~7 帧：关闭毛玻璃浮层并经历连续 N = 3 帧空闲，第 7 帧将全部模糊目标与中转附件转入延迟回收队列。
         pipeline
             .begin_frame(
                 &gpu,
@@ -3239,16 +3005,13 @@ mod tests {
         assert_eq!(pipeline.blur_idle_frames(), 0);
         assert_eq!(pipeline.scratch_idle_frames(), 0);
 
-        // 围栏尚未推进到 `7 + FRAMES_IN_FLIGHT = 9` 前不提前销毁，保证在飞帧安全。
         pipeline.reap_retired(&gpu, 8);
         assert_eq!(pipeline.vram_bytes(), active_vram);
 
-        // 围栏推进到第 9 帧后彻底释放全部 Vulkan 资源，`vram_bytes` 严格归零。
         pipeline.reap_retired(&gpu, 9);
         assert_eq!(pipeline.vram_bytes(), 0);
         assert_eq!(pipeline.inventory().2, 0);
 
-        // 回收后再次打开毛玻璃浮层可按需重建，且 `pool_creation_count` 保持单调递增。
         pipeline
             .begin_frame(
                 &gpu,
@@ -3372,7 +3135,6 @@ mod tests {
             super::DEFAULT_BLUR_IDLE_RECLAIM_DURATION
         );
 
-        // 禁用帧计数回收，仅依赖墙钟超时验证事件驱动静止页不重绘时也能触发回收。
         const FRAMES_IN_FLIGHT: u32 = 2;
         pipeline.set_idle_reclaim_frames(0);
         pipeline.set_idle_reclaim_duration(Duration::from_secs(5));
@@ -3380,7 +3142,6 @@ mod tests {
         let ext_color = Some((vk::Image::null(), vk::ImageView::null(), 320, 180));
         let ext_format = vk::Format::R8G8B8A8_UNORM;
 
-        // 第 1 帧：打开毛玻璃浮层，分配 BackdropScratch 与 1 张 BlurTargets 池纹理。
         pipeline
             .begin_frame(
                 &gpu,
@@ -3412,7 +3173,6 @@ mod tests {
         assert!(active_vram > 0);
         let creations_before = pipeline.pool_creation_count();
 
-        // 第 2 帧：进入空闲态，记录墙钟起始时间，但尚未超过 5 秒阈值。
         pipeline
             .begin_frame(
                 &gpu,
@@ -3432,7 +3192,6 @@ mod tests {
         ));
         assert_eq!(pipeline.vram_bytes(), active_vram);
 
-        // 模拟无重绘静止 6 秒后触发墙钟回收，将资源转入延迟销毁队列。
         assert!(pipeline.reclaim_idle_if_expired(
             3,
             FRAMES_IN_FLIGHT,
@@ -3445,11 +3204,9 @@ mod tests {
         assert_eq!(pipeline.blur_idle_frames(), 0);
         assert_eq!(pipeline.scratch_idle_frames(), 0);
 
-        // 围栏推进至 `3 + FRAMES_IN_FLIGHT = 5` 后显存归零。
         pipeline.reap_retired(&gpu, 5);
         assert_eq!(pipeline.vram_bytes(), 0);
 
-        // 再次渲染可无缝重建。
         pipeline
             .begin_frame(
                 &gpu,
@@ -3506,7 +3263,6 @@ mod tests {
             super::MAX_BACKDROP_BLUR_LEVELS,
             super::BACKDROP_BLUR_BYTES_PER_PIXEL,
         );
-        // 512^2 + 256^2 + 128^2 + 64^2 + 32^2 = 349_184 px, * 4 B/px = 1_396_736 B (~1.33 MiB)。
         assert_eq!(total_bytes, 1_396_736);
         assert!(
             total_bytes <= BUDGET_BYTES,

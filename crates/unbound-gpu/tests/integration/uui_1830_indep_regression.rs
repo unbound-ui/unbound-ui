@@ -1,17 +1,3 @@
-//! Spec #1830（#1831）独立回归测试：GPU 透明预乘 Resolve、字重曲线与亚克力明暗分流。
-//!
-//! 补充覆盖以下等价类与边界盲区：
-//! 1. `should_enable_srgb_premul_resolve` 全合成模式（`PreMultiplied`/`Opaque`/`PostMultiplied`/`Inherit`）
-//!    与边界 `clear_alpha`（`0.0`、`0.001`、`0.999`、`1.0`、`1.5`、`NaN`）；
-//! 2. `B8G8R8A8_SRGB` 与 `R8G8B8A8_SRGB` 双格式离屏 Resolve：
-//!    - `a == 0.0` 全零、`a == 1/255` 极低透明、`a == 254/255` 近不透明、`a == 1.0` 严格恒等；
-//!    - 深色透明云母 `CARD_BG`（`#0DFFFFFF`，`a = 13/255`）端到端 DWM 合成抬升落入 `+10..+13` 基线；
-//!    - 浅色云母 `CARD_BG`（`a = 178/255`）与 `CARD_BG_HOVER`（`#F6F6F6, a = 128/255`）在 `0.94` 云母上绝不溢白；
-//!    - 中色调半透明色块精确收敛至 sRGB 预乘字节；
-//! 3. `clear_alpha == 1.0` 即使协商为 `PreMultiplied` 亦严格绕过 Resolve，且多帧复用离屏中转附件确定性一致；
-//! 4. `backdrop.frag` 亮度分流阈值（`0.49` vs `0.51`）、上限 `0.84` 钳位及 `degrade_backdrop_to_proxy` 镜像一致；
-//! 5. `uber.frag` / `exploded_uber.frag` 字重函数单调性与范围不变量及 `shader::all()` 注册完整性。
-
 use ash::vk;
 use unbound_gpu::data::{
     BlendMode, CLIP_NONE, GpuPrimitiveInstance, GpuTransform, PassLayer, PrimFlags, PrimType,
@@ -290,26 +276,22 @@ fn pixel_at(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
 
 #[test]
 fn resolve_predicate_covers_all_composite_alpha_modes_and_boundary_clear_alphas() {
-    // 透明 + PreMultiplied + independentBlend：任意严格小于 1.0 的有效 alpha 均启用 Resolve。
     for alpha in [0.0, 0.001, 0.5, 0.999] {
         assert!(
             should_enable_srgb_premul_resolve(alpha, CompositeAlphaMode::PreMultiplied, true),
             "PreMultiplied with clear_alpha={alpha} and independent_blend=true must enable resolve"
         );
-        // 缺少 independentBlend 硬件特性时即使透明 PreMultiplied 也必须安全降级绕过。
         assert!(
             !should_enable_srgb_premul_resolve(alpha, CompositeAlphaMode::PreMultiplied, false),
             "PreMultiplied with clear_alpha={alpha} and independent_blend=false must bypass resolve"
         );
     }
-    // 不透明边界与异常值（1.0、>1.0、NaN）均绕过 Resolve。
     for alpha in [1.0, 1.5, f32::INFINITY, f32::NAN] {
         assert!(
             !should_enable_srgb_premul_resolve(alpha, CompositeAlphaMode::PreMultiplied, true),
             "PreMultiplied with clear_alpha={alpha} must bypass resolve"
         );
     }
-    // Opaque 与不支持 PRE_MULTIPLIED 时的回退模式在任何 clear_alpha 下均绕过 Resolve。
     let fallback = CompositeAlphaMode::PreMultiplied.resolve(false);
     assert_eq!(fallback, CompositeAlphaMode::Opaque);
     assert_eq!(
@@ -338,19 +320,12 @@ fn srgb_premul_resolve_covers_dark_mica_lift_light_veils_midtones_and_extreme_al
     let mut renderer = Renderer::new(gpu, width, height).expect("renderer");
 
     let mut theme = vec![[0u16; 4]; 512];
-    // 1: 极低透明白纱（a = 1/255）
     theme[1] = Color::from_srgb8(255, 255, 255, 1).to_rgba16f();
-    // 2: 深色透明云母 CARD_BG（#0DFFFFFF，a = 13/255）
     theme[2] = Color::from_srgb8(255, 255, 255, 13).to_rgba16f();
-    // 3: 浅色透明云母 CARD_BG（a = 178/255）
     theme[3] = Color::from_srgb8(255, 255, 255, 178).to_rgba16f();
-    // 4: 浅色透明云母 CARD_BG_HOVER（#F6F6F6, a = 128/255）
     theme[4] = Color::from_srgb8(246, 246, 246, 128).to_rgba16f();
-    // 5: 中色调彩色半透明块（80, 140, 220, 128）
     theme[5] = Color::from_srgb8(80, 140, 220, 128).to_rgba16f();
-    // 6: 近不透明边界（a = 254/255）
     theme[6] = Color::from_srgb8(180, 120, 60, 254).to_rgba16f();
-    // 7: 严格不透明（a = 1.0）
     theme[7] = Color::from_srgb8(120, 180, 210, 255).to_rgba16f();
     renderer.write_theme(&theme).expect("write theme");
 
@@ -404,14 +379,12 @@ fn srgb_premul_resolve_covers_dark_mica_lift_light_veils_midtones_and_extreme_al
             .expect("render opaque");
         let rgba_o = target_opaque.readback_rgba(&renderer.gpu);
 
-        // 1. 极低透明白纱（a = 1/255）：Resolve 后通道值精确贴近 1，绝不膨胀至 ~13。
         let px_a1 = pixel_at(&rgba_p, width, 16, 24);
         assert!(
             px_a1[0] <= 2 && px_a1[1] <= 2 && px_a1[2] <= 2 && px_a1[3] <= 2,
             "format={format:?}: a=1/255 must resolve near 1 without sRGB inflation, got {px_a1:?}"
         );
 
-        // 2. 深色透明云母 CARD_BG（#0DFFFFFF）：DWM sRGB 预乘合成在 #202020 (32) 上抬升落入 +10..+13。
         let px_dark_card = pixel_at(&rgba_p, width, 44, 24);
         assert!(
             (11..=15).contains(&px_dark_card[0]) && (11..=15).contains(&px_dark_card[3]),
@@ -425,7 +398,6 @@ fn srgb_premul_resolve_covers_dark_mica_lift_light_veils_midtones_and_extreme_al
             "format={format:?}: dark mica CARD_BG lift over #202020 must be in +10..+13, got +{dwm_dark_lift:.2}"
         );
 
-        // 3. 浅色 CARD_BG（a = 178/255）在 0.94 浅色云母上绝不溢白截断。
         let px_light_card = pixel_at(&rgba_p, width, 72, 24);
         let dwm_light_card = f32::from(px_light_card[0]) / 255.0
             + (1.0 - f32::from(px_light_card[3]) / 255.0) * 0.94;
@@ -434,7 +406,6 @@ fn srgb_premul_resolve_covers_dark_mica_lift_light_veils_midtones_and_extreme_al
             "format={format:?}: light CARD_BG must stay ~178 and avoid white clip, px={px_light_card:?}, dwm={dwm_light_card:.4}"
         );
 
-        // 4. 浅色 CARD_BG_HOVER（#F6F6F6, a = 128/255）在 0.94 浅色云母上不溢白且略柔于 CARD_BG。
         let px_light_hover = pixel_at(&rgba_p, width, 100, 24);
         let dwm_light_hover = f32::from(px_light_hover[0]) / 255.0
             + (1.0 - f32::from(px_light_hover[3]) / 255.0) * 0.94;
@@ -445,7 +416,6 @@ fn srgb_premul_resolve_covers_dark_mica_lift_light_veils_midtones_and_extreme_al
             "format={format:?}: light CARD_BG_HOVER must be soft veil below CARD_BG, px={px_light_hover:?}, dwm={dwm_light_hover:.4}"
         );
 
-        // 5. 中色调半透明块（80, 140, 220, 128）：sRGB 预乘理论值约为 (40, 70, 110, 128)。
         let px_mid = pixel_at(&rgba_p, width, 128, 24);
         assert!(
             px_mid[0].abs_diff(40) <= 2
@@ -455,7 +425,6 @@ fn srgb_premul_resolve_covers_dark_mica_lift_light_veils_midtones_and_extreme_al
             "format={format:?}: midtone premul sRGB expected ~(40,70,110,128), got {px_mid:?}"
         );
 
-        // 6. 近不透明边界（a = 254/255）：无突变或溢界，贴近 (179, 120, 60, 254)。
         let px_a254 = pixel_at(&rgba_p, width, 156, 24);
         assert!(
             px_a254[0].abs_diff(179) <= 2
@@ -465,14 +434,12 @@ fn srgb_premul_resolve_covers_dark_mica_lift_light_veils_midtones_and_extreme_al
             "format={format:?}: a=254/255 boundary must stay continuous, got {px_a254:?}"
         );
 
-        // 7. 严格不透明（a = 1.0）：与未 Resolve 路径完全逐字节恒等。
         assert_eq!(
             pixel_at(&rgba_p, width, 184, 24),
             pixel_at(&rgba_o, width, 184, 24)
         );
         assert_eq!(pixel_at(&rgba_p, width, 184, 24), [120, 180, 210, 255]);
 
-        // 8. 空白透明区（a = 0.0）：全零。
         assert_eq!(pixel_at(&rgba_p, width, 210, 24), [0, 0, 0, 0]);
 
         target_premul.destroy(&renderer.gpu);
@@ -497,8 +464,6 @@ fn opaque_clear_alpha_bypasses_resolve_even_when_premultiplied_and_multi_frame_r
     let prims = [make_rect(8.0, 8.0, 48.0, 48.0, 1, 10)];
     let transforms = [GpuTransform::IDENTITY];
 
-    // 1. clear_alpha == 1.0 时，即使 composite_alpha == PreMultiplied 也必须零开销绕过 Resolve，
-    //    输出与 Opaque 路径完全一致。
     let target_a = OffscreenTarget::new(&renderer.gpu, width, height, vk::Format::B8G8R8A8_SRGB);
     let target_b = OffscreenTarget::new(&renderer.gpu, width, height, vk::Format::B8G8R8A8_SRGB);
     renderer.set_clear_alpha(1.0);
@@ -534,7 +499,6 @@ fn opaque_clear_alpha_bypasses_resolve_even_when_premultiplied_and_multi_frame_r
         "clear_alpha=1.0 must bypass Resolve Pass and match Opaque path bit-for-bit"
     );
 
-    // 2. 透明预乘模式连续渲染 3 帧复用离屏中转附件（验证 WAR 屏障与帧间确定性）。
     renderer.set_clear_alpha(0.0);
     let mut first_frame = Vec::new();
     for frame_gen in 3..=5u64 {
@@ -568,7 +532,6 @@ fn opaque_clear_alpha_bypasses_resolve_even_when_premultiplied_and_multi_frame_r
 
 #[test]
 fn backdrop_split_verifies_luma_threshold_upper_clamp_and_degrade_proxy_parity() {
-    // 1. CPU 侧降级代理（degrade_backdrop_to_proxy）与 backdrop.frag 明暗分流及 0.84 上限严格一致。
     let dark_low = BackdropRequest {
         rect: [0.0, 0.0, 100.0, 100.0],
         tint_color: [0.49, 0.49, 0.49, 0.10],
@@ -605,7 +568,6 @@ fn backdrop_split_verifies_luma_threshold_upper_clamp_and_degrade_proxy_parity()
     assert!((proxy_high.opacity() - 0.84).abs() < 1e-3);
     assert!((proxy_faded.opacity() - 0.16).abs() < 1e-3);
 
-    // 2. GPU 侧验证 luma 0.49 vs 0.51 临界分流及 0.84 上限钳位。
     let _guard = gpu_test_guard();
     let Some(gpu) = test_device() else {
         return;
@@ -671,7 +633,6 @@ fn backdrop_split_verifies_luma_threshold_upper_clamp_and_degrade_proxy_parity()
 
 #[test]
 fn glyph_alpha_curve_invariants_and_resolve_shader_registry() {
-    // 1. Resolve 着色器已纳入常规着色器清单且 SPIR-V 魔数有效。
     let resolve_mod = shader::srgb_premul_resolve_frag();
     assert!(
         shader::all().iter().any(|m| m.name == resolve_mod.name),
@@ -683,7 +644,6 @@ fn glyph_alpha_curve_invariants_and_resolve_shader_registry() {
         "srgb_premul_resolve_frag must embed valid SPIR-V words"
     );
 
-    // 2. 验证深色 pow(c, 1.05) 与浅色 c + 0.55 * c * (1 - c) 数学端点、单调性与有界不变量。
     let eval_dark = |c: f32| c.clamp(0.0, 1.0).powf(1.05);
     let eval_light = |c: f32| {
         let clamped = c.clamp(0.0, 1.0);

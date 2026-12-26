@@ -1,14 +1,3 @@
-//! `Flyout` 可拖拽调尺寸端到端无头集成测试（Spec #1586 / 工单 #1589）。
-//!
-//! 通过 `AppRuntime` 公开接口与真实指针坐标流验证：
-//! 1. `Anchored`（如 `TopEnd`）在 `AutoFromPlacement` 下仅启用自由侧边/角、左/上反向增量且锚点不漂移，
-//!    边缘/角点热区不误触 Light-Dismiss；
-//! 2. `Floating` 浮层 8 向单侧扩展与 `Ephemeral` 关闭清理；
-//! 3. 拖拽期锁定 Resize 光标、自动激活 ADR-0106 Backdrop Translucent 降级、抑制 `SyncNativePopup`
-//!    原生窗切换以及 Preview vs Commit 隔离；
-//! 4. 主窗临时缩小与 `AvoidanceSession` 避让收缩时 `desired_size` 与 `effective_size` 严格分离；
-//! 5. 双击可拖拽边/角一键复位默认尺寸并按作用域同步脏标（遵守 `double_click_reset` 开关）。
-
 use unbound_abi::{Dim, RawNodeDesc};
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, DEFAULT_RESIZABLE_BREATHING_ROOM, DirtyFlags,
@@ -250,7 +239,6 @@ fn anchored_top_end_auto_edges_invert_delta_lock_anchor_and_protect_light_dismis
     let initial_right = initial.max().x;
     let initial_bottom = initial.max().y;
 
-    // 1. TopEnd 锚定右下角上方：仅启用 Left / Top / TopLeft；Right 与 Bottom 不启用缩放光标。
     let left_edge = Vec2::new(initial.origin.x + 2.0, initial.origin.y + 90.0);
     runtime.pointer_move(left_edge);
     assert_eq!(runtime.context().cursor, CursorKind::ResizeEastWest);
@@ -282,7 +270,6 @@ fn anchored_top_end_auto_edges_invert_delta_lock_anchor_and_protect_light_dismis
         "locked bottom edge on TopEnd must not expose resize cursor"
     );
 
-    // 2. 向左拖拽 Left 边（dx = -80）-> 宽度反向增长 +80，且右缘锁定锚点不漂移、不误触 Light-Dismiss。
     drag_between(
         &mut runtime,
         left_edge,
@@ -306,7 +293,6 @@ fn anchored_top_end_auto_edges_invert_delta_lock_anchor_and_protect_light_dismis
         after_left.max().y
     );
 
-    // 3. 向上拖拽 Top 边（dy = -60）-> 高度反向增长 +60，底缘锁定不漂移。
     let top_after_left = Vec2::new(after_left.origin.x + 160.0, after_left.origin.y + 2.0);
     drag_between(
         &mut runtime,
@@ -322,7 +308,6 @@ fn anchored_top_end_auto_edges_invert_delta_lock_anchor_and_protect_light_dismis
     assert!((after_top.max().x - initial_right).abs() < 1.0);
     assert!((after_top.max().y - initial_bottom).abs() < 1.0);
 
-    // 4. 向左上拖拽 TopLeft 角点（dx = -40, dy = -50）-> 宽/高同时增长，右下锚点纹丝不动。
     let corner_start = Vec2::new(after_top.origin.x + 4.0, after_top.origin.y + 4.0);
     drag_between(
         &mut runtime,
@@ -342,7 +327,6 @@ fn anchored_top_end_auto_edges_invert_delta_lock_anchor_and_protect_light_dismis
     assert!((after_corner.max().x - initial_right).abs() < 1.0);
     assert!((after_corner.max().y - initial_bottom).abs() < 1.0);
 
-    // 5. 拖拽被锁定的 Right 边不应改变尺寸，也不误触 Light-Dismiss。
     let locked_right = Vec2::new(after_corner.max().x - 2.0, after_corner.origin.y + 120.0);
     drag_between(
         &mut runtime,
@@ -370,7 +354,6 @@ fn floating_flyout_supports_all_eight_single_edge_directions_and_ephemeral_clean
     let _ = runtime.frame(0.016);
 
     let r0 = flyout_bounds(&runtime);
-    // 验证 Floating 8 向边/角均暴露对应 Resize 光标。
     let probes = [
         (
             Vec2::new(r0.origin.x + 140.0, r0.origin.y + 2.0),
@@ -414,21 +397,18 @@ fn floating_flyout_supports_all_eight_single_edge_directions_and_ephemeral_clean
         );
     }
 
-    // 右下角单侧扩展 (+70, +50) -> 350x250。
     let br = Vec2::new(r0.max().x - 4.0, r0.max().y - 4.0);
     drag_between(&mut runtime, br, Vec2::new(br.x + 70.0, br.y + 50.0));
     let r1 = flyout_bounds(&runtime);
     assert!((r1.width() - 350.0).abs() < 1.5, "r1={r1:?}");
     assert!((r1.height() - 250.0).abs() < 1.5, "r1={r1:?}");
 
-    // 左上角反向增量 (-30, -20) -> 380x270。
     let tl = Vec2::new(r1.origin.x + 4.0, r1.origin.y + 4.0);
     drag_between(&mut runtime, tl, Vec2::new(tl.x - 30.0, tl.y - 20.0));
     let r2 = flyout_bounds(&runtime);
     assert!((r2.width() - 380.0).abs() < 1.5, "r2={r2:?}");
     assert!((r2.height() - 270.0).abs() < 1.5, "r2={r2:?}");
 
-    // Ephemeral 关闭后重开应回到默认尺寸 280x200。
     runtime.state_mut().open = false;
     runtime.invalidate();
     let _ = runtime.frame(0.016);
@@ -466,7 +446,6 @@ fn drag_locks_resize_cursor_degrades_backdrop_suppresses_native_popup_and_isolat
     let _ = runtime.frame(0.016);
     let _ = runtime.drain_window_commands();
 
-    // 空闲态：Acrylic 背景启用（存在有效 backdrop 采样）。
     let idle_backdrops = collect_backdrops(&runtime.scene().backdrops, 1.0);
     assert!(
         !idle_backdrops.is_empty(),
@@ -476,7 +455,6 @@ fn drag_locks_resize_cursor_degrades_backdrop_suppresses_native_popup_and_isolat
     let initial = flyout_bounds(&runtime);
     let left_edge = Vec2::new(initial.origin.x + 2.0, initial.origin.y + 90.0);
 
-    // 按下并拖动：进入 Preview 态。
     runtime.pointer_move(left_edge);
     runtime.pointer_down(left_edge, PointerButton::Left);
     let _ = runtime.frame(0.016);
@@ -485,14 +463,12 @@ fn drag_locks_resize_cursor_degrades_backdrop_suppresses_native_popup_and_isolat
     assert!(runtime.is_popup_resizing_node(FLYOUT_KEY));
     assert!(runtime.is_native_popup_sync_suppressed());
 
-    // 即使指针滑出浮层边界远至 (10, 10)，光标仍锁定为 ResizeEastWest。
     let far_out = Vec2::new(left_edge.x - 100.0, 10.0);
     runtime.pointer_move(far_out);
     assert_eq!(runtime.context().cursor, CursorKind::ResizeEastWest);
     let _ = runtime.frame(0.016);
     assert_eq!(runtime.context().cursor, CursorKind::ResizeEastWest);
 
-    // 拖拽期间：ADR-0106 自动降级为 Translucent（跳过模糊 Pass，backdrops 为空）。
     let dragging_backdrops = collect_backdrops(&runtime.scene().backdrops, 1.0);
     assert!(
         dragging_backdrops.is_empty(),
@@ -500,7 +476,6 @@ fn drag_locks_resize_cursor_degrades_backdrop_suppresses_native_popup_and_isolat
         dragging_backdrops.len()
     );
 
-    // 拖拽期间：抑制 SyncNativePopup 跨窗切换。
     let drag_cmds = runtime.drain_window_commands();
     assert!(
         !drag_cmds
@@ -509,7 +484,6 @@ fn drag_locks_resize_cursor_degrades_backdrop_suppresses_native_popup_and_isolat
         "SyncNativePopup must be suppressed during resize drag: {drag_cmds:?}"
     );
 
-    // Preview vs Commit 隔离：拖拽过程中不写入持久化存储，也不置位持久化脏标。
     assert!(!runtime.is_persisted_popup_sizes_dirty());
     assert!(
         !runtime
@@ -523,7 +497,6 @@ fn drag_locks_resize_cursor_degrades_backdrop_suppresses_native_popup_and_isolat
         "preview_bounds={preview_bounds:?}"
     );
 
-    // 指针释放：一次性提交至 Persistent 存储、置位脏标、解除抑制并恢复 Acrylic。
     runtime.pointer_up(far_out, PointerButton::Left);
     let _ = runtime.frame(0.016);
 
@@ -563,7 +536,6 @@ fn viewport_shrink_clamps_effective_size_without_polluting_desired_size() {
     runtime.invalidate();
     let _ = runtime.frame(0.016);
 
-    // 拖拽左上角放大到 520x360 并提交。
     let initial = flyout_bounds(&runtime);
     let tl = Vec2::new(initial.origin.x + 4.0, initial.origin.y + 4.0);
     drag_between(&mut runtime, tl, Vec2::new(tl.x - 260.0, tl.y - 180.0));
@@ -577,7 +549,6 @@ fn viewport_shrink_clamps_effective_size_without_polluting_desired_size() {
         "committed={committed:?}"
     );
 
-    // 主窗口临时缩小至 400x300：effective_size 严格受安全视口钳制，desired_size 绝不被污染。
     runtime.resize(Vec2::new(400.0, 300.0));
     runtime.state_mut().anchor_rect = Rect::new(280.0, 250.0, 100.0, 32.0);
     runtime.invalidate();
@@ -601,7 +572,6 @@ fn viewport_shrink_clamps_effective_size_without_polluting_desired_size() {
         "desired_size must not be polluted by viewport shrink: {desired_during_shrink:?}"
     );
 
-    // 恢复主窗尺寸至 1000x800：应还原用户保存的 520x360。
     runtime.resize(Vec2::new(1000.0, 800.0));
     runtime.state_mut().anchor_rect = Rect::new(820.0, 680.0, 100.0, 32.0);
     runtime.invalidate();
@@ -634,7 +604,6 @@ fn avoidance_shrink_clamps_effective_size_without_polluting_desired_size() {
     runtime.invalidate();
     let _ = runtime.frame(0.016);
 
-    // 拖拽右下角放大至 420x320 并提交。
     let initial = flyout_bounds(&runtime);
     let br = Vec2::new(initial.max().x - 4.0, initial.max().y - 4.0);
     drag_between(&mut runtime, br, Vec2::new(br.x + 160.0, br.y + 140.0));
@@ -651,7 +620,6 @@ fn avoidance_shrink_clamps_effective_size_without_polluting_desired_size() {
         "committed={committed:?}"
     );
 
-    // 引入覆盖底部的排除区，迫使 AvoidanceSession 压缩当帧 effective_size。
     runtime.state_mut().exclusion_zone =
         Some(ExclusionZone::new(Rect::new(0.0, 260.0, 800.0, 340.0)).with_gap(8.0));
     runtime.invalidate();
@@ -668,7 +636,6 @@ fn avoidance_shrink_clamps_effective_size_without_polluting_desired_size() {
         "avoidance should shrink effective height: {squeezed:?}"
     );
 
-    // 验证 desired_size 未被避让压缩污染。
     let desired = runtime
         .resolve_popup_desired_size(FLYOUT_KEY, &spec)
         .expect("desired_size must remain intact");
@@ -678,7 +645,6 @@ fn avoidance_shrink_clamps_effective_size_without_polluting_desired_size() {
         "desired={desired:?}"
     );
 
-    // 移除排除区后自动还原 420x320。
     runtime.state_mut().exclusion_zone = None;
     runtime.invalidate();
     for _ in 0..20 {
@@ -704,7 +670,6 @@ fn double_click_handle_resets_size_and_marks_persistent_dirty_respecting_disable
     runtime.invalidate();
     let _ = runtime.frame(0.016);
 
-    // 先拖拽放大至 380x180 并提交。
     let initial = flyout_bounds(&runtime);
     let left_edge = Vec2::new(initial.origin.x + 2.0, initial.origin.y + 90.0);
     drag_between(
@@ -720,7 +685,6 @@ fn double_click_handle_resets_size_and_marks_persistent_dirty_respecting_disable
     assert!(runtime.take_persisted_popup_sizes_dirty());
     assert!(!runtime.is_persisted_popup_sizes_dirty());
 
-    // 先测试 `double_click_reset = false` 时双击边缘不复位。
     runtime.state_mut().resizable = spec.clone().with_double_click_reset(false);
     runtime.invalidate();
     let _ = runtime.frame(0.016);
@@ -738,12 +702,10 @@ fn double_click_handle_resets_size_and_marks_persistent_dirty_respecting_disable
     );
     assert!(!runtime.is_persisted_popup_sizes_dirty());
 
-    // 开启 `double_click_reset = true`，双击边缘 -> 复位默认尺寸 260x180 并置位持久化脏标。
     runtime.state_mut().resizable = spec.clone();
     runtime.invalidate();
     let _ = runtime.frame(0.016);
 
-    // 推进时间避免沿用上一次双击的 click_count。
     let _ = runtime.frame(1.0);
     let reset_pt = Vec2::new(enlarged.origin.x + 2.0, enlarged.origin.y + 90.0);
     runtime.pointer_move(reset_pt);
@@ -792,7 +754,6 @@ fn unmounting_flyout_mid_resize_drag_cancels_session_and_clears_cursor_and_nativ
     assert!(runtime.is_native_popup_sync_suppressed());
     assert_eq!(runtime.context().cursor, CursorKind::ResizeEastWest);
 
-    // 拖拽途中外部状态关闭 Flyout：帧重建后自动取消缩放会话并清理光标与原生窗抑制。
     runtime.state_mut().open = false;
     runtime.invalidate();
     let _ = runtime.frame(0.016);
@@ -827,7 +788,6 @@ fn double_click_disabled_does_not_start_drag_session_on_flyout_handle() {
     let initial = flyout_bounds(&runtime);
     let left_edge = Vec2::new(initial.origin.x + 2.0, initial.origin.y + 90.0);
     runtime.pointer_move(left_edge);
-    // 第一次点击后在双击时间窗内再次按下（click_count >= 2），不应误启动拖拽会话。
     runtime.pointer_down(left_edge, PointerButton::Left);
     runtime.pointer_up(left_edge, PointerButton::Left);
     runtime.pointer_down(left_edge, PointerButton::Left);
@@ -842,7 +802,6 @@ fn double_click_disabled_does_not_start_drag_session_on_flyout_handle() {
         "double-click with double_click_reset=false must not suppress native popup sync"
     );
 
-    // 即使随后移动指针再释放，也不应改变尺寸。
     runtime.pointer_move(Vec2::new(left_edge.x - 80.0, left_edge.y));
     runtime.pointer_up(
         Vec2::new(left_edge.x - 80.0, left_edge.y),
@@ -864,7 +823,6 @@ fn avoidance_compressed_default_below_min_size_has_zero_jump_on_drag_and_returns
         .with_min_size(Vec2::new(220.0, 220.0))
         .with_max_size_policy(PopupMaxSizePolicy::SafeArea);
 
-    // 1. 避让区压缩导致 default_rendered_size.y < spec.min_size.y：起手拖拽必须零跳变。
     {
         let st = runtime.state_mut();
         st.floating_rect = Some(Rect::new(40.0, 40.0, 260.0, 260.0));
@@ -888,7 +846,6 @@ fn avoidance_compressed_default_below_min_size_has_zero_jump_on_drag_and_returns
         "avoidance should compress default height below spec.min_size (220): {compressed:?}"
     );
 
-    // 按下底边不移动：绝不能被 spec.min_size 强行抬升跳变。
     let bottom_edge = Vec2::new(compressed.origin.x + 120.0, compressed.max().y - 2.0);
     runtime.pointer_move(bottom_edge);
     runtime.pointer_down(bottom_edge, PointerButton::Left);
@@ -901,7 +858,6 @@ fn avoidance_compressed_default_below_min_size_has_zero_jump_on_drag_and_returns
     runtime.pointer_up(bottom_edge, PointerButton::Left);
     let _ = runtime.frame(1.0);
 
-    // 2. 默认渲染尺寸小于 spec.min_size 且安全区允许放大：拉大超过 spec.min_size 后可平滑拖回原默认尺寸。
     let spec2 = ResizableSpec::new(UiStateScope::Session("flyout-return-default".to_owned()))
         .with_edges(ResizeEdges::AutoFromPlacement)
         .with_min_size(Vec2::new(220.0, 220.0))
@@ -924,7 +880,6 @@ fn avoidance_compressed_default_below_min_size_has_zero_jump_on_drag_and_returns
         "default_rect={default_rect:?}"
     );
 
-    // 先放大至 270dp（> spec.min_size.y = 220dp）。
     let b0 = Vec2::new(default_rect.origin.x + 120.0, default_rect.max().y - 2.0);
     drag_between(&mut runtime, b0, Vec2::new(b0.x, b0.y + 120.0));
     let enlarged = flyout_bounds(&runtime);
@@ -933,7 +888,6 @@ fn avoidance_compressed_default_below_min_size_has_zero_jump_on_drag_and_returns
         "enlarged={enlarged:?}"
     );
 
-    // 再平滑拖回原始默认尺寸 150dp（不应卡在 spec.min_size.y = 220dp）。
     let b1 = Vec2::new(enlarged.origin.x + 120.0, enlarged.max().y - 2.0);
     drag_between(&mut runtime, b1, Vec2::new(b1.x, b1.y - 120.0));
     let returned = flyout_bounds(&runtime);
@@ -962,7 +916,6 @@ fn content_fit_policy_caps_short_flyout_at_content_plus_breathing_room() {
     let default_rect = flyout_bounds(&runtime);
     let expected_max = default_rect.size + DEFAULT_RESIZABLE_BREATHING_ROOM;
 
-    // 猛拉右下角 (+400, +400)：必须严格封顶在 content_fit + breathing_room。
     let br = Vec2::new(default_rect.max().x - 4.0, default_rect.max().y - 4.0);
     drag_between(&mut runtime, br, Vec2::new(br.x + 400.0, br.y + 400.0));
     let capped = flyout_bounds(&runtime);
@@ -985,7 +938,6 @@ fn long_list_content_fit_caps_at_effective_safe_with_zero_deadzone_on_pullback()
     let spec = ResizableSpec::new(UiStateScope::Persistent(persist_key))
         .with_edges(ResizeEdges::AutoFromPlacement)
         .with_min_size(Vec2::new(180.0, 120.0));
-    // 底部排除区 y=360..600（gap=8） -> effective_safe 为 y=8..352，高度 344dp。
     {
         let st = runtime.state_mut();
         st.floating_rect = Some(Rect::new(40.0, 8.0, 260.0, 220.0));
@@ -1005,7 +957,6 @@ fn long_list_content_fit_caps_at_effective_safe_with_zero_deadzone_on_pullback()
     );
     let expected_safe_h = 344.0;
 
-    // 向下猛拖底边 +300dp（远超安全区上限 344dp）并释放。
     let bottom0 = Vec2::new(initial.origin.x + 120.0, initial.max().y - 2.0);
     drag_between(
         &mut runtime,
@@ -1027,7 +978,6 @@ fn long_list_content_fit_caps_at_effective_safe_with_zero_deadzone_on_pullback()
         "committed height must be clamped to effective_safe.y without overshoot: {saved:?}"
     );
 
-    // 反向回拉 -40dp：立即响应缩小至 304dp，零回拖死区。
     let bottom1 = Vec2::new(maxed.origin.x + 120.0, maxed.max().y - 2.0);
     drag_between(
         &mut runtime,
@@ -1050,7 +1000,6 @@ fn single_axis_width_drag_keeps_height_adaptive_for_wrapped_text_and_activates_s
         .with_max_size_policy(PopupMaxSizePolicy::SafeArea);
     let paragraph = "Adaptive wrapped text content inside a resizable flyout should shrink vertically when widened and grow up to the exclusion-aware safe area with scrollbars when narrowed. "
         .repeat(2);
-    // 底部排除区 y=320..400（gap=8） -> effective_safe 高度 304dp。
     {
         let st = runtime.state_mut();
         st.floating_rect = Some(Rect::new(40.0, 8.0, 260.0, 160.0));
@@ -1064,7 +1013,6 @@ fn single_axis_width_drag_keeps_height_adaptive_for_wrapped_text_and_activates_s
     let _ = runtime.frame(0.016);
     let initial = flyout_bounds(&runtime);
 
-    // 1. 仅拖右边缘拉宽 +220dp -> height 保持 None，折行减少后高度自动收缩变矮。
     let right0 = Vec2::new(
         initial.max().x - 2.0,
         initial.origin.y + initial.height() * 0.5,
@@ -1084,7 +1032,6 @@ fn single_axis_width_drag_keeps_height_adaptive_for_wrapped_text_and_activates_s
         "widening wrapped text should automatically shrink height: initial={initial:?}, widened={widened:?}"
     );
 
-    // 2. 增加文本长度并仅拖右边缘拉窄 -> 高度自动伸展至 effective_safe.y (304dp) 并激活纵向滚动条。
     runtime.state_mut().body_mode = FlyoutBodyMode::WrappedParagraph(paragraph.repeat(4));
     runtime.invalidate();
     let _ = runtime.frame(0.016);
@@ -1137,7 +1084,6 @@ fn content_shrink_clamps_effective_size_without_polluting_desired_size() {
     let _ = runtime.frame(0.016);
     let initial = flyout_bounds(&runtime);
 
-    // 拖底边放大 +36dp（位于 content_fit + breathing_room 内）并提交。
     let bottom = Vec2::new(initial.origin.x + 120.0, initial.max().y - 2.0);
     drag_between(&mut runtime, bottom, Vec2::new(bottom.x, bottom.y + 36.0));
     let committed = flyout_bounds(&runtime);
@@ -1147,8 +1093,6 @@ fn content_shrink_clamps_effective_size_without_polluting_desired_size() {
         "committed={committed:?}, initial={initial:?}"
     );
 
-    // 内容临时变短至 100dp：当帧 effective_size 被钳制至新 content_fit + breathing_room，
-    // 但 PopupSizeStore 中保存的 desired_size 绝不被污染。
     runtime.state_mut().body_mode = FlyoutBodyMode::SingleBox(100.0);
     runtime.invalidate();
     let _ = runtime.frame(0.016);
@@ -1167,7 +1111,6 @@ fn content_shrink_clamps_effective_size_without_polluting_desired_size() {
         "desired_size must not be polluted by temporary content shrink: {desired_during_short:?}"
     );
 
-    // 内容恢复至 260dp：自动还原先前保存的期望高度。
     runtime.state_mut().body_mode = FlyoutBodyMode::SingleBox(260.0);
     runtime.invalidate();
     let _ = runtime.frame(0.016);
@@ -1188,7 +1131,7 @@ fn virtual_fixed_row_content_fit_includes_header_footer_and_padding_chrome() {
     .with_min_size(Vec2::new(180.0, 120.0));
     let row_height = 30.0;
     let total_rows = 10;
-    let virtual_rows_h = row_height * total_rows as f32; // 300dp
+    let virtual_rows_h = row_height * total_rows as f32;
     {
         let st = runtime.state_mut();
         st.floating_rect = Some(Rect::new(80.0, 40.0, 260.0, 220.0));
@@ -1209,8 +1152,6 @@ fn virtual_fixed_row_content_fit_includes_header_footer_and_padding_chrome() {
         "initial capped height should be ~220dp, got {initial:?}"
     );
 
-    // 向下大跨度拖拽超过内容上限：真实 content_fit.y 必须叠加 Header/Footer/Padding 外框高度，
-    // 显著高于纯行高 + breathing_room（300 + 48 = 348dp），且仍低于安全区上限（784dp）。
     let bottom0 = Vec2::new(initial.origin.x + 120.0, initial.max().y - 2.0);
     drag_between(
         &mut runtime,
@@ -1229,7 +1170,6 @@ fn virtual_fixed_row_content_fit_includes_header_footer_and_padding_chrome() {
         "medium VirtualFixedRow should be capped by content_fit + breathing_room instead of safe_area: {maxed:?}"
     );
 
-    // 从封顶高度反向回拉 -30dp：零回拖死区立即缩小。
     let bottom1 = Vec2::new(maxed.origin.x + 120.0, maxed.max().y - 2.0);
     drag_between(
         &mut runtime,

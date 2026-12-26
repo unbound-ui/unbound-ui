@@ -1,5 +1,3 @@
-//! 工单 #2322：爆炸视图图层树行内逐层可见性、Solo 与同色背景归并开关的 HUD 契约测试。
-
 use unbound_devtools::{
     EXPLODED_HUD_KEY_BASE, ExplodedHudControl, ExplodedHudLayerRow, ExplodedHudState,
     ExplodedZBand, decode_exploded_hud_key, emit_exploded_hud, is_exploded_hud_key,

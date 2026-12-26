@@ -1,12 +1,3 @@
-//! Issue #1864 GPU 离屏渲染回归测试：零半径裁剪槽短路与默认哨兵防护。
-//!
-//! 验证以下核心不变量：
-//! 1. `uber.frag` 在 `radii_packed == uvec2(0u, 0u)` 时即使 `rounded_clip_0`/`rounded_clip_1`
-//!    残留有限且与滚动后图元不重合的矩形，片元着色器仍短路返回 `1.0`，仅由 `aabb_clip` 裁剪；
-//! 2. `GpuClipNode { aabb_clip, ..GpuClipNode::default() }` 继承 `NOOP_ROUNDED_CLIP` 哨兵，
-//!    不再将 `aabb_clip` 内的图元误裁成全透明；
-//! 3. 对照验证：非零半径 `radii_0` 配合有限 `rounded_clip_0` 仍按超椭圆精确裁掉圆角外像素。
-
 use ash::vk;
 use unbound_gpu::data::{
     BlendMode, GpuClipNode, GpuPrimitiveInstance, GpuTransform, NOOP_ROUNDED_CLIP, PassLayer,
@@ -260,7 +251,6 @@ fn zero_radius_finite_rounded_clip_and_default_clip_do_not_discard_scrolled_pixe
         return;
     };
 
-    // 基础哨兵契约校验。
     let default_clip = GpuClipNode::default();
     assert_eq!(default_clip.rounded_clip_0, NOOP_ROUNDED_CLIP);
     assert_eq!(default_clip.rounded_clip_1, NOOP_ROUNDED_CLIP);
@@ -272,31 +262,21 @@ fn zero_radius_finite_rounded_clip_and_default_clip_do_not_discard_scrolled_pixe
     let mut renderer = Renderer::new(gpu, width, height).expect("renderer");
 
     let mut theme = vec![[0u16; 4]; 512];
-    // 使用高位自定义令牌（40..=42），避免覆盖默认背景清屏令牌。
-    // 40: 鲜明红块（用于零半径有限槽位滚动回归）
     theme[40] = Color::from_srgb8(230, 50, 50, 255).to_rgba16f();
-    // 41: 鲜明绿块（用于 GpuClipNode::default() 哨兵回归）
     theme[41] = Color::from_srgb8(40, 210, 60, 255).to_rgba16f();
-    // 42: 鲜明蓝块（用于非零圆角裁剪对照）
     theme[42] = Color::from_srgb8(40, 90, 235, 255).to_rgba16f();
     renderer.write_theme(&theme).expect("write theme");
     renderer.set_clear_alpha(1.0);
 
-    // 裁剪节点 0：模拟 0px 直角滚动后，aabb 落在 [8..56, 8..88]，
-    // 但 rounded_clip_0 残留未平移的有限矩形（y 落在 [56..88]），且 radii_0 == [0; 4]。
-    // 修复前：上半部 y=20 处会被有限 rounded_clip_0 误裁成黑色；
-    // 修复后：片元着色器对零半径槽位短路返回 1.0，y=20 处应完整呈现红色。
     let mut stale_zero_radii_clip = GpuClipNode::from_aabb([8.0, 8.0, 56.0, 88.0]);
     stale_zero_radii_clip.rounded_clip_0 = [32.0, 72.0, 24.0, 16.0];
     stale_zero_radii_clip.radii_0 = [0; 4];
 
-    // 裁剪节点 1：使用 `..GpuClipNode::default()` 构造，验证默认哨兵不裁掉有效图元。
     let default_derived_clip = GpuClipNode {
         aabb_clip: [72.0, 8.0, 120.0, 88.0],
         ..GpuClipNode::default()
     };
 
-    // 裁剪节点 2：对照测试——非零圆角半径 20px 仍精确裁掉四角外像素。
     let mut real_rounded_clip = GpuClipNode::from_aabb([136.0, 8.0, 184.0, 88.0]);
     real_rounded_clip.rounded_clip_0 = [160.0, 48.0, 24.0, 40.0];
     real_rounded_clip.radii_0 = f16::pack_radii([20.0; 4]);
@@ -343,21 +323,18 @@ fn zero_radius_finite_rounded_clip_and_default_clip_do_not_discard_scrolled_pixe
 
     let rgba = target.readback_rgba(&renderer.gpu);
 
-    // 断言 1：零半径 + 有限错位 rounded_clip_0 下，滚动后上半部 (32, 20) 必须完整保留红色。
     let p_stale_top = pixel_at(&rgba, width, 32, 20);
     assert!(
         p_stale_top[0] >= 200 && p_stale_top[1] <= 80 && p_stale_top[2] <= 80,
         "zero-radius finite rounded_clip_0 must not clip top scrolled pixel (32, 20), got {p_stale_top:?}"
     );
 
-    // 断言 2：`..GpuClipNode::default()` 构造的裁剪节点在中心 (96, 48) 必须完整保留绿色。
     let p_default = pixel_at(&rgba, width, 96, 48);
     assert!(
         p_default[1] >= 180 && p_default[0] <= 70 && p_default[2] <= 90,
         "GpuClipNode::default() must not clip interior pixel (96, 48), got {p_default:?}"
     );
 
-    // 断言 3：非零圆角对照——中心 (160, 48) 保留蓝色，而左上圆角外角点 (138, 10) 被裁为黑色。
     let p_round_center = pixel_at(&rgba, width, 160, 48);
     assert!(
         p_round_center[2] >= 200 && p_round_center[0] <= 70,

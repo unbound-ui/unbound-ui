@@ -1,7 +1,3 @@
-//! AnnotatedScrollBar：带刻度标签与悬停预览的滚动条。
-//!
-//! 在标准滚动条轨道与滑块之外，沿轨道绘制固定数量的刻度，并在滑块位置附近
-//! 绘制一个悬停预览标签。刻度数量由描述符固定，状态变化只改令牌。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -16,32 +12,21 @@ use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 轨道宽度。
 pub const ANNOTATED_TRACK_WIDTH: f32 = 8.0;
-/// 滑块最小高度。
 pub const ANNOTATED_THUMB_MIN: f32 = 24.0;
-/// 预览标签高度。
 pub const ANNOTATED_PREVIEW_HEIGHT: f32 = 20.0;
 
-/// 标注滚动条描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnnotatedScrollBarDesc {
-    /// 控件矩形（竖直滚动条占位）。
     pub rect: Rect,
-    /// 滑块位置 `0.0..=1.0`。
     pub thumb_norm: f32,
-    /// 刻度标签，同时也是刻度数量来源。
     pub labels: Vec<String>,
-    /// 悬停预览位置；`None` 表示不显示预览。
     pub preview_norm: Option<f32>,
-    /// 禁用交互。
     pub disabled: bool,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl AnnotatedScrollBarDesc {
-    /// 创建带五个默认刻度的标注滚动条。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -60,14 +45,12 @@ impl AnnotatedScrollBarDesc {
         }
     }
 
-    /// 设置滑块位置，自动夹紧。
     #[must_use]
     pub fn thumb(mut self, norm: f32) -> Self {
         self.thumb_norm = norm.clamp(0.0, 1.0);
         self
     }
 
-    /// 覆盖刻度标签。
     #[must_use]
     pub fn with_labels(mut self, labels: impl IntoIterator<Item = impl Into<String>>) -> Self {
         let labels: Vec<String> = labels.into_iter().map(Into::into).collect();
@@ -77,21 +60,18 @@ impl AnnotatedScrollBarDesc {
         self
     }
 
-    /// 设置悬停预览位置。
     #[must_use]
     pub fn preview(mut self, norm: f32) -> Self {
         self.preview_norm = Some(norm.clamp(0.0, 1.0));
         self
     }
 
-    /// 设置为禁用状态。
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 轨道矩形：竖直居中。
     #[must_use]
     pub fn track_rect(&self) -> Rect {
         Rect::new(
@@ -102,7 +82,6 @@ impl AnnotatedScrollBarDesc {
         )
     }
 
-    /// 滑块矩形。
     #[must_use]
     pub fn thumb_rect(&self) -> Rect {
         let track = self.track_rect();
@@ -116,7 +95,6 @@ impl AnnotatedScrollBarDesc {
         )
     }
 
-    /// 第 `index` 个刻度矩形。
     #[must_use]
     pub fn tick_rect(&self, index: usize) -> Rect {
         let track = self.track_rect();
@@ -134,7 +112,6 @@ impl AnnotatedScrollBarDesc {
         )
     }
 
-    /// 悬停预览标签矩形。
     #[must_use]
     pub fn preview_rect(&self) -> Rect {
         let norm = self.preview_norm.unwrap_or(self.thumb_norm).clamp(0.0, 1.0);
@@ -147,7 +124,6 @@ impl AnnotatedScrollBarDesc {
     }
 }
 
-/// 输出标注滚动条的图元、命中区域与语义节点。
 #[must_use]
 pub fn emit_annotated_scroll_bar(
     node: u64,

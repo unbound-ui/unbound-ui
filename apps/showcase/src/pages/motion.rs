@@ -1,5 +1,4 @@
-//! 动效、无障碍、遥测与设置。
-//! lang-allow: pinyin/Shuangpin demo page; Chinese queries and IME labels are the subject
+// lang-allow: pinyin/Shuangpin demo page; Chinese queries and IME labels are the subject
 
 use crate::demo_i18n::DemoLocaleExt as _;
 use accesskit::Role;
@@ -187,7 +186,6 @@ emit_chart(node, &desc, &ChartState::new(), &[], control);"#,
     .with_height(280.0),
 ];
 
-/// 弹簧实验室或缓动曲线图。
 pub fn springs(ctx: &mut DemoCtx<'_, '_>, easing: bool) {
     if easing {
         easing_page(ctx);
@@ -304,9 +302,6 @@ fn easing_page(ctx: &mut DemoCtx<'_, '_>) {
         (rect.size.x - 48.0).min(rect.size.y * 1.6),
         rect.size.y - 52.0,
     );
-    // 该曲线是真实的交互式编辑器：其两个控制点存储在演示状态中并由外壳拖拽，
-    // 因此绘制出的贝塞尔曲线与报告的 cubic-bezier(...) 绝不会不一致。
-    //
     let node = ctx.part(1);
     let control = ctx.canvas.control_state(node, false, false);
     let mut desc = CurveEditorDesc::new(plot);
@@ -336,7 +331,6 @@ fn easing_page(ctx: &mut DemoCtx<'_, '_>) {
     );
 }
 
-/// 语义树或焦点环实验室。
 pub fn a11y(ctx: &mut DemoCtx<'_, '_>, focus_rings: bool) {
     if focus_rings {
         focus_ring_page(ctx);
@@ -568,7 +562,6 @@ fn focus_ring_page(ctx: &mut DemoCtx<'_, '_>) {
     );
 }
 
-/// 嵌入式性能监测面板（复用 `PerformanceMonitor` 独立组件，ADR-0071）或滚动帧图表。
 pub fn telemetry(ctx: &mut DemoCtx<'_, '_>, graph: bool) {
     if graph {
         frame_graph(ctx);
@@ -609,7 +602,6 @@ pub fn telemetry(ctx: &mut DemoCtx<'_, '_>, graph: bool) {
     }
     snapshot.fps_limit = ctx.state.fps_limit;
 
-    // 帧率上限栏保持与只读性能监测组件解耦，占用舞台底部 34 px。
     let panel_rect = Rect::new(
         rect.origin.x,
         rect.origin.y,
@@ -648,9 +640,6 @@ pub fn telemetry(ctx: &mut DemoCtx<'_, '_>, graph: bool) {
     fps_limit_bar(ctx);
 }
 
-/// 帧率上限控件：五个预设加上一个自定义输入框。
-///
-/// `0` 表示无限制；其他值会被引擎钳制到 60 FPS 下限。
 pub fn fps_limit_bar(ctx: &mut DemoCtx<'_, '_>) {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
@@ -840,7 +829,6 @@ fn frame_graph(ctx: &mut DemoCtx<'_, '_>) {
     let budget = ctx.knob_on(1);
     let plot = rect.inflate(-8.0);
 
-    // 该序列是真实的滚动帧缓冲区，而非合成曲线。
     let value = |sample: &FrameSample| match metric {
         1 => sample.upload,
         2 => sample.draws,
@@ -854,8 +842,6 @@ fn frame_graph(ctx: &mut DemoCtx<'_, '_>) {
         .enumerate()
         .map(|(index, sample)| Vec2::new(index as f32, value(sample)))
         .collect();
-    // 帧耗时保持固定的两倍预算上限，使 16.7 ms 参考线位于图表中央；
-    // 其他指标按各自观测到的峰值进行缩放。
     let y_max = match metric {
         0 => 33.4,
         _ => points.iter().map(|point| point.y).fold(1.0, f32::max) * 1.25,
@@ -871,9 +857,6 @@ fn frame_graph(ctx: &mut DemoCtx<'_, '_>) {
     ctx.canvas
         .widget_output(WidgetCatalogId::Chart, node, &output.output);
 
-    // 预算参考线与指标标题是图表发射器未建模的标注；
-    // 参考线使用图表自身的映射，因此绝不会与绘制数据不一致。
-    //
     let inner = desc.plot_rect();
     if budget && metric == 0 {
         let y = desc.map_point(Vec2::new(0.0, 16.7)).y;
@@ -915,7 +898,6 @@ fn frame_graph(ctx: &mut DemoCtx<'_, '_>) {
     ctx.canvas.scroll_zone(rect, 4);
 }
 
-/// 设置 / 关于。
 pub fn about(ctx: &mut DemoCtx<'_, '_>) {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
@@ -1038,7 +1020,6 @@ pub fn about(ctx: &mut DemoCtx<'_, '_>) {
     fps_limit_bar(ctx);
 }
 
-/// 拼音与多方案双拼（默认小鹤双拼）运行时配置与实时编码检视台。
 pub fn pinyin_engine(ctx: &mut DemoCtx<'_, '_>) {
     use unbound_text::{PinyinConfig, PinyinMatcher, ShuangpinScheme, set_global_pinyin_config};
 
@@ -1049,7 +1030,6 @@ pub fn pinyin_engine(ctx: &mut DemoCtx<'_, '_>) {
     let enable_init = ctx.knob_on(2);
     let scheme = ShuangpinScheme::from_index(scheme_idx);
 
-    // 同步至全局原子拼音配置，使全局搜索框与数据表格实时响应切换
     let cfg = PinyinConfig::new()
         .with_scheme(scheme)
         .with_shuangpin(enable_sp)
@@ -1168,13 +1148,11 @@ pub fn pinyin_engine(ctx: &mut DemoCtx<'_, '_>) {
     }
 }
 
-/// 可折叠分栏平滑过渡与 `TreeView` 箭头旋转联合演练卡片。
 pub fn collapsible_pane(ctx: &mut DemoCtx<'_, '_>) {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
     let locale = ctx.state.locale;
 
-    // 顶部交互按钮区：Toggle（中途反相）、Appear（220ms 入场）、Expand（180ms）、Collapse（160ms）。
     let toolbar_y = rect.origin.y + 12.0;
     let btn_h = 32.0;
     let mut bx = rect.origin.x + 16.0;
@@ -1237,7 +1215,6 @@ pub fn collapsible_pane(ctx: &mut DemoCtx<'_, '_>) {
         CollapsibleSplitConfig::default(),
     );
 
-    // 左侧可折叠面板：外层裁切槽位 + 内层定宽目标宽度 + GPU 轴向位移。
     if geom.mount_first && geom.first_slot_rect.width() > 0.5 {
         ctx.canvas.begin_clip(geom.first_slot_rect);
         let inner_rect = Rect::new(
@@ -1320,7 +1297,6 @@ pub fn collapsible_pane(ctx: &mut DemoCtx<'_, '_>) {
             .widget_output(WidgetCatalogId::TreeView, ctx.part(90), &tree_out);
         ctx.canvas.end_clip();
 
-        // 分隔条紧贴外层槽位边缘移动；点击分隔条立即吸附至 1.0。
         let divider_node = ctx.part(5);
         let divider_state = ctx.canvas.control_state(divider_node, false, false);
         let split_state = SplitPaneState::new(ctx.state.demo.collapsible_ratio);
@@ -1338,7 +1314,6 @@ pub fn collapsible_pane(ctx: &mut DemoCtx<'_, '_>) {
             .widget_output(WidgetCatalogId::SplitPane, divider_node, &divider_out);
     }
 
-    // 右侧主内容区（Push 推挤模式）：展示实时进度、槽位宽度与树箭头活跃数。
     let main_rect = geom.second_rect.inset(12.0);
     if main_rect.width() > 40.0 && main_rect.height() > 40.0 {
         ctx.canvas.rect(
@@ -1405,7 +1380,6 @@ pub fn collapsible_pane(ctx: &mut DemoCtx<'_, '_>) {
     }
 }
 
-/// `Motion`（`PageId::Springs`）页直达 `PageId::Icons`「Icon Motion」专题区的跳转入口卡片（ADR-0134）。
 pub fn icon_motion_link(ctx: &mut DemoCtx<'_, '_>) {
     let pal = ctx.canvas.palette;
     let rect = ctx.rect.inset(12.0);
@@ -1464,7 +1438,6 @@ pub fn icon_motion_link(ctx: &mut DemoCtx<'_, '_>) {
     );
 }
 
-/// 自动显隐 Presence、Overlay 双向退场/原子 Z 序与动态分栏演示场景（ADR-0161）。
 pub fn presence_and_dynamic_split(ctx: &mut DemoCtx<'_, '_>) {
     use unbound_anim::{GhostPolicy, SlideEdge};
 
@@ -1473,7 +1446,6 @@ pub fn presence_and_dynamic_split(ctx: &mut DemoCtx<'_, '_>) {
     let locale = ctx.state.locale;
     let demo = &ctx.state.demo.presence_split;
 
-    // 第一行操作栏：浮层退场/同键重开、模态内下拉 Z 序、方向切换、动态分栏增删重排。
     let row1_y = rect.origin.y + 10.0;
     let btn_h = 28.0;
     let mut bx = rect.origin.x + 14.0;
@@ -1539,7 +1511,6 @@ pub fn presence_and_dynamic_split(ctx: &mut DemoCtx<'_, '_>) {
         bx += width + 6.0;
     }
 
-    // 第二行策略栏：GhostPolicy 轮换、五分类开关（Movement / SurfaceFade / Reduced）与抑制位。
     let row2_y = row1_y + btn_h + 6.0;
     let mut bx2 = rect.origin.x + 14.0;
     let ghost_label = match demo.ghost_policy {
@@ -1607,7 +1578,6 @@ pub fn presence_and_dynamic_split(ctx: &mut DemoCtx<'_, '_>) {
         bx2 += width + 6.0;
     }
 
-    // 舞台区域：左侧浮层退场/模态 Z 序预览；右侧动态分栏与方向交叉淡出预览。
     let stage_top = row2_y + btn_h + 10.0;
     let stage_h = (rect.max().y - stage_top - 12.0).max(160.0);
     let stage_w = (rect.size.x - 28.0).max(320.0);
@@ -1615,7 +1585,6 @@ pub fn presence_and_dynamic_split(ctx: &mut DemoCtx<'_, '_>) {
     let right_x = rect.origin.x + 14.0 + left_w + 10.0;
     let right_w = (stage_w - left_w - 10.0).max(160.0);
 
-    // 左侧卡片：PopupSlide 双向退场 + 模态内下拉原子 Z 序包络（[z_base, z_base + 63]）。
     let left_rect = Rect::new(rect.origin.x + 14.0, stage_top, left_w, stage_h);
     ctx.canvas
         .rect(left_rect, 8.0, pal.stage_bg, pal.card_border, 1.0, 0.0);
@@ -1651,7 +1620,6 @@ pub fn presence_and_dynamic_split(ctx: &mut DemoCtx<'_, '_>) {
         panel_base.width(),
         (panel_base.height() - 12.0).max(60.0),
     );
-    // 模态底板（示意 z_base）
     ctx.canvas
         .rect(modal_rect, 8.0, pal.card_bg, pal.card_border, 1.0, 0.0);
     if opacity > 0.01 {
@@ -1700,7 +1668,6 @@ pub fn presence_and_dynamic_split(ctx: &mut DemoCtx<'_, '_>) {
         );
     }
 
-    // 右侧卡片：dynamic_split_panes 动态增删重排 + 方向切换交叉淡出。
     let right_rect = Rect::new(right_x, stage_top, right_w, stage_h);
     ctx.canvas
         .rect(right_rect, 8.0, pal.stage_bg, pal.card_border, 1.0, 0.0);

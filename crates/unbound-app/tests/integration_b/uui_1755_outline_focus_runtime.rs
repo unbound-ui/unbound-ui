@@ -1,5 +1,3 @@
-//! Spec #1755 / ADR-0124 运行期外框度量、焦点显示策略与声明式同心圆角回归测试。
-
 use unbound_app::FocusVisualPolicy;
 use unbound_app::prelude::*;
 use unbound_gpu::{GpuPrimitiveInstance, PrimFlags, PrimType, pack_rgba8};
@@ -137,7 +135,6 @@ fn runtime_syncs_outline_metrics_and_focus_policy_to_collector_and_sandbox() {
     harness.runtime_mut().invalidate_paint();
     let _ = harness.step_frame(1.0 / 60.0);
 
-    // 默认度量（primary_width = 1.0, outset_gap = 0.0）下选中外框与焦点环均按默认宽度渲染。
     {
         let prims = &harness.runtime().scene().primitives;
         let sel = find_stroke_by_token(prims, Token::PRIMARY)
@@ -151,7 +148,6 @@ fn runtime_syncs_outline_metrics_and_focus_policy_to_collector_and_sandbox() {
         assert!(approx_eq(f16::f16_to_f32(focus.border_width), 1.0, 0.05));
     }
 
-    // 运行期动态修改外框宽度与外扩贴合间距，主帧与离屏沙盒快照均须实时生效。
     let custom = OutlineSettings {
         primary_width: 3.5,
         outset_gap: 2.0,
@@ -177,7 +173,6 @@ fn runtime_syncs_outline_metrics_and_focus_policy_to_collector_and_sandbox() {
             "runtime collector must sync outline_metrics to widget outset_outline"
         );
         let radii = f16::unpack_radii(sel.corner_radii);
-        // expand = 2.0 + 3.5 = 5.5 -> outer radius = 8.0 + 5.5 = 13.5
         assert!(
             approx_eq(radii[0], 13.5, 0.15),
             "expected concentric outer radius 13.5, got {}",
@@ -196,7 +191,6 @@ fn runtime_syncs_outline_metrics_and_focus_policy_to_collector_and_sandbox() {
         );
     }
 
-    // 切换 FocusVisualPolicy::Never 后仅抑制焦点环，绝不隐藏选中外框。
     harness
         .runtime_mut()
         .context_mut()
@@ -273,8 +267,6 @@ impl Application for DeclarativeConcentricOutlineApp {
 fn declarative_box_outline_uses_concentric_radii_without_double_scaling() {
     let mut harness = HeadlessTestHarness::new(DeclarativeConcentricOutlineApp, 400, 200);
 
-    // 1. XiaomiAlive + Generous (1.5x): inner = 8.0 * 1.5 = 12.0, expand = 2.0 + 3.0 = 5.0
-    //    -> outer = 17.0（绝不可被二次乘算为 (8 + 5) * 1.5 = 19.5），且保留超椭圆曲率 n = 3.0。
     let generous_squircle = CornerSettings {
         preset: CornerPreset::XiaomiAlive,
         radius_scale: CornerRadiusScale::Generous,
@@ -305,7 +297,6 @@ fn declarative_box_outline_uses_concentric_radii_without_double_scaling() {
             rounded.corner_n()
         );
 
-        // 内圆角为 0.0 时即使处于 Generous 缩放，外框圆角也必须强制为 0.0。
         let sharp_inner = find_stroke_by_rgba(prims, CONCENTRIC_SHARP_RGBA)
             .expect("zero-radius BoxOutline stroke must exist");
         for r in f16::unpack_radii(sharp_inner.corner_radii) {
@@ -316,7 +307,6 @@ fn declarative_box_outline_uses_concentric_radii_without_double_scaling() {
         }
     }
 
-    // 2. CornerPreset::Sharp 强制外框圆角归零。
     harness
         .runtime_mut()
         .context_mut()
@@ -340,7 +330,6 @@ fn declarative_box_outline_uses_concentric_radii_without_double_scaling() {
         }
     }
 
-    // 3. CornerRadiusScale::None 同样强制外框圆角归零。
     harness
         .runtime_mut()
         .context_mut()

@@ -1,5 +1,3 @@
-//! Emoji 呈现模式与缓存失效测试。
-
 use unbound_text::{
     CapabilityStatus, EmojiFallback, EmojiPresentation, GlyphCache, GlyphKey, InvalidationTier,
     PhaseMode, TextCapabilities, TextEngine, TextRenderSettings, TextStyle,
@@ -15,15 +13,12 @@ fn emoji_presentation_triggers_bitmap_invalidation() {
 
     let mut settings = cache.settings().clone();
 
-    // 默认是 Color
     assert_eq!(settings.emoji_presentation, EmojiPresentation::Color);
 
-    // 切换到 Mono
     settings.emoji_presentation = EmojiPresentation::Mono;
 
     let tier = cache.apply_settings(&settings, Some(&mut engine));
 
-    // 预期：位图级失效
     assert_eq!(
         tier,
         InvalidationTier::Bitmap,
@@ -61,12 +56,10 @@ fn emoji_glyph_color_flag_and_atlas_allocation() {
         ..Default::default()
     };
 
-    // 1. 彩色模式：解析包含 Emoji 的文本段
     let mut settings = cache.settings().clone();
     settings.emoji_presentation = EmojiPresentation::Color;
     cache.apply_settings(&settings, Some(&mut engine));
 
-    // 选用 U+1F680 避免 Linux 下 DejaVu Sans 对 U+1F600 的单色字形拦截
     let shaped_color = engine.shape("🚀", &style);
     let quads_color = cache.quads_for(
         &mut engine,
@@ -76,7 +69,6 @@ fn emoji_glyph_color_flag_and_atlas_allocation() {
         false,
     );
 
-    // 验证彩色 Emoji 产生并且 color 标记正确（非 Windows 若无彩色 Emoji 字体则跳过此断言）
     if let Some(quad) = quads_color.first() {
         if quad.rect.size.x > 0.0 && quad.rect.size.y > 0.0 {
             #[cfg(windows)]
@@ -98,7 +90,6 @@ fn emoji_glyph_color_flag_and_atlas_allocation() {
         }
     }
 
-    // 2. 单色模式：解析 Emoji 文本段
     settings.emoji_presentation = EmojiPresentation::Mono;
     cache.apply_settings(&settings, Some(&mut engine));
 
@@ -111,7 +102,6 @@ fn emoji_glyph_color_flag_and_atlas_allocation() {
         false,
     );
 
-    // 验证单色 Emoji 产生且 color == false（走 R8 图集与文字色染色）
     if let Some(quad) = quads_mono.first() {
         if quad.rect.size.x > 0.0 && quad.rect.size.y > 0.0 {
             assert!(
@@ -126,7 +116,6 @@ fn emoji_glyph_color_flag_and_atlas_allocation() {
 fn emoji_color_directwrite_capability_tracks_directwrite() {
     let caps = TextCapabilities::probe();
     match caps.color_directwrite {
-        // ADR 0017：彩色由 `TranslateColorGlyphRun` 摊平成实色层，不再是待决策项。
         CapabilityStatus::Available => {
             assert_eq!(
                 caps.directwrite,
@@ -151,7 +140,6 @@ fn emoji_color_directwrite_capability_tracks_directwrite() {
     }
 }
 
-/// 彩色字形是「任一彩色路径可用」的并集，不是 swash 的独占能力。
 #[test]
 fn emoji_color_glyphs_available_without_swash() {
     let caps = TextCapabilities::probe();
@@ -168,7 +156,6 @@ fn emoji_color_glyphs_available_without_swash() {
     }
 }
 
-/// 默认 Emoji 回退策略不能指向此构建执行不了的后端（ADR 0017 第 9 条）。
 #[test]
 fn emoji_fallback_default_follows_build_capability() {
     let caps = TextCapabilities::probe();

@@ -1,5 +1,3 @@
-//! Issue #1544 验收测试：爆炸视图双通道 3D/2D 高亮拆分与双胶囊 2D 悬浮 HUD。
-
 use unbound_devtools::{
     BoxModelMetrics, DEVTOOLS_KEY_BASE, DevToolsNodeItem, DevToolsSelectedDetail, DevToolsSnapshot,
     DevToolsState, EXPLODED_HUD_BOTTOM_HEIGHT, EXPLODED_HUD_TOP_HEIGHT, EXPLODED_HUD_Z_BASE,
@@ -76,8 +74,6 @@ fn make_selected(
     }
 }
 
-/// 验证高亮输出正确拆分为 `world_space_highlights`（无命中区、Selected + Hover 双目标同显）
-/// 与 `screen_space_labels`（2D 屏幕外接框顶/底边锚定并展示 `L{layer} · {ZBand}`）。
 #[test]
 fn exploded_highlight_splits_dual_target_world_and_projected_2d_label() {
     let vp = Rect::new(200.0, 0.0, 1000.0, 700.0);
@@ -103,14 +99,12 @@ fn exploded_highlight_splits_dual_target_world_and_projected_2d_label() {
     };
     let state = DevToolsState::default();
 
-    // 构造带 Z 轴斜切偏移的投影矩阵，验证 3D 盒模型四角经 view_proj 投影产生真实偏移。
     let mut proj = ExplodedHighlightProjection::identity_for_viewport(vp, 24.0);
-    proj.view_proj[2][0] = 0.001; // 每单位 Z 沿 NDC X 右移
-    proj.view_proj[2][1] = -0.0005; // 每单位 Z 沿 NDC Y 上移
+    proj.view_proj[2][0] = 0.001;
+    proj.view_proj[2][1] = -0.0005;
 
     let out = emit_devtools_exploded_highlight_overlay(&snapshot, &state, &proj);
 
-    // 1. world_space_highlights 必须零命中区、prim_layers 与 primitives 严格一一对应，且双目标分层同显。
     assert!(out.world_space_highlights.output.hit.is_none());
     assert!(out.world_space_highlights.output.sub_hits.is_empty());
     assert_eq!(
@@ -127,7 +121,6 @@ fn exploded_highlight_splits_dual_target_world_and_projected_2d_label() {
         "Hover target layer L7 must coexist with Selected in 3D highlight batch"
     );
 
-    // 2. screen_space_labels 必须零命中区，单焦点优先 Hover，文本含 L7 · Popup 且顶边锚定于投影 AABB 之上。
     assert!(out.screen_space_labels.hit.is_none());
     assert!(out.screen_space_labels.sub_hits.is_empty());
     assert_eq!(
@@ -149,13 +142,11 @@ fn exploded_highlight_splits_dual_target_world_and_projected_2d_label() {
     let expected_aabb = project_exploded_box_screen_aabb(hov_rect, 7, &proj).unwrap();
     assert!((aabb.origin.x - expected_aabb.origin.x).abs() < 1e-3);
     assert!((aabb.origin.y - expected_aabb.origin.y).abs() < 1e-3);
-    // 浮标底板位于投影 AABB 顶边上方（未触顶），且严格位于 host_content_vp 内部。
     let tip_prim = &out.screen_space_labels.primitives[0];
     assert!(tip_prim.local_pos[1] < aabb.origin.y);
     assert!(tip_prim.local_pos[0] >= vp.origin.x);
     assert!(tip_prim.local_pos[0] + tip_prim.size[0] <= vp.max().x);
 
-    // 3. 当目标贴近视口顶边时，2D 浮标应自动翻转锚定到投影 AABB 底边之下。
     let top_rect = Rect::new(120.0, 2.0, 140.0, 30.0);
     let mut top_snap = snapshot.clone();
     top_snap.hovered_node_key = None;
@@ -178,14 +169,12 @@ fn exploded_highlight_splits_dual_target_world_and_projected_2d_label() {
         "Top-clamped 2D callout must flip below projected AABB bottom edge"
     );
 
-    // 4. 常规 2D 高亮入口保持零回归。
     let legacy_2d = emit_devtools_highlight_overlay(&snapshot, &state);
     assert!(legacy_2d.hit.is_none());
     assert!(legacy_2d.sub_hits.is_empty());
     assert!(!legacy_2d.primitives.is_empty());
 }
 
-/// 验证 Selected 与 Hover 指向同一节点时合并绘制，不重复叠加 Selected 稳定框。
 #[test]
 fn exploded_highlight_merges_when_selected_equals_hovered() {
     let vp = Rect::new(0.0, 0.0, 1280.0, 720.0);
@@ -228,8 +217,6 @@ fn exploded_highlight_merges_when_selected_equals_hovered() {
     );
 }
 
-/// 验证顶/底双胶囊 HUD 全部使用 `DEBUG_LAYER`、独立 `EXPLODED_HUD_KEY_BASE`、
-/// `Z = 65_150..=65_199`，并在宽屏与 `< 720px` 窄屏下分别正确展开与收拢溢出菜单。
 #[test]
 fn exploded_hud_wide_and_narrow_layout_keys_layer_and_z_range() {
     let wide_vp = Rect::new(0.0, 0.0, 1280.0, 720.0);
@@ -252,7 +239,6 @@ fn exploded_hud_wide_and_narrow_layout_keys_layer_and_z_range() {
     assert!(wide.layout.filter_menu_rect.is_some());
     assert!(wide.layout.overflow_menu_rect.is_none());
 
-    // 校验宽屏所有图元 Z 严格在 65_150..=65_199，所有热区在 DEBUG_LAYER + EXPLODED_HUD_KEY_BASE。
     assert!(!wide.output.primitives.is_empty());
     for prim in &wide.output.primitives {
         let z = prim.depth_u16();
@@ -307,7 +293,6 @@ fn exploded_hud_wide_and_narrow_layout_keys_layer_and_z_range() {
     assert!(!wide_controls.contains(&ExplodedHudControl::ToggleOverflowMenu));
     assert_eq!(decode_exploded_hud_key(DEVTOOLS_KEY_BASE | 1), None);
 
-    // 窄屏（< 720px）：自动收拢次要开关至溢出菜单。
     let narrow_vp = Rect::new(0.0, 0.0, 640.0, 720.0);
     state.filter_menu_open = false;
     state.overflow_menu_open = false;
@@ -325,7 +310,6 @@ fn exploded_hud_wide_and_narrow_layout_keys_layer_and_z_range() {
     assert!(!closed_ctrls.contains(&ExplodedHudControl::ToggleProjection));
     assert!(!closed_ctrls.contains(&ExplodedHudControl::ToggleFreeze));
 
-    // 打开窄屏溢出菜单后，被收拢的次要开关应全部出现在弹出菜单中且位于合法 Z/Layer。
     state.overflow_menu_open = true;
     let narrow_open = emit_exploded_hud(narrow_vp, &state);
     assert!(narrow_open.layout.overflow_menu_rect.is_some());
@@ -356,7 +340,6 @@ fn exploded_hud_wide_and_narrow_layout_keys_layer_and_z_range() {
         );
     }
 
-    // 校验滑块步进：默认 1.0px，Shift 精细 0.5px。
     let track = wide.layout.z_slider_track_rect;
     assert!((z_spacing_from_slider_x(track, track.origin.x, false) - 0.0).abs() < 1e-4);
     assert!((z_spacing_from_slider_x(track, track.max().x, false) - 96.0).abs() < 1e-4);
@@ -364,8 +347,6 @@ fn exploded_hud_wide_and_narrow_layout_keys_layer_and_z_range() {
     assert!((z_spacing_from_slider_x(track, mid_x, true) - 12.5).abs() < 1e-4);
 }
 
-/// 验证 HUD 胶囊条、`FROZEN` 徽章与弹出菜单零硬编码 RGB（全走语义 Token）
-/// 且任何滚动容器显式声明 `ScrollPersistence::Ephemeral`（ADR-0062）。
 #[test]
 fn exploded_hud_uses_only_semantic_tokens_and_ephemeral_scroll_persistence() {
     let narrow_vp = Rect::new(0.0, 0.0, 640.0, 720.0);
@@ -414,8 +395,6 @@ fn exploded_hud_uses_only_semantic_tokens_and_ephemeral_scroll_persistence() {
     }
 }
 
-/// 验证爆炸视图顶/底胶囊与过滤/溢出菜单均经由官方 `SurfaceChrome::overlay` 与
-/// `OverlayElevationTier`（`Island` / `Menu`）解析，且不再发射手写 `Token::SURFACE_RAISED` 外壳。
 #[test]
 fn exploded_hud_surfaces_follow_official_overlay_chrome_and_elevation_tiers() {
     use unbound_theme::{ThemeKind, Token};

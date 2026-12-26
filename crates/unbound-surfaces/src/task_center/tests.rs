@@ -1,5 +1,3 @@
-//! `task_center` 单元测试：覆盖同源借用零漂移、筛选/搜索、动作编解码、空态/历史态与 7 语种文案。
-
 use unbound_i18n::Locale;
 use unbound_widgets::{
     ScrollPersistence, TaskAction, TaskActivityItem, TaskFilter, TaskHudState, TaskStatus,
@@ -46,7 +44,6 @@ fn sample_state() -> TaskHudState {
             .with_status(TaskStatus::Cancelled, None)
             .with_retryable(true),
     );
-    // 将任务 5 移入历史归档，验证活跃区与历史区同源隔离。
     assert!(state.dismiss_task(5));
     state
 }
@@ -65,14 +62,12 @@ fn borrows_task_hud_state_without_drift() {
     assert_eq!(counts.active_visible, 1);
     assert_eq!(counts.history_total, 0);
 
-    // 通过 TaskAction::Dismiss 归档后，同帧立即从活跃区转入历史区。
     let _ = state.apply_action(TaskAction::Dismiss(10));
     let counts_after = view_state.counts(&state);
     assert_eq!(counts_after.active_total, 0);
     assert_eq!(counts_after.history_total, 1);
     assert_eq!(view_state.filtered_history_tasks(&state)[0].id, 10);
 
-    // 清空历史后立即归零。
     let _ = state.apply_action(TaskAction::ClearHistory);
     assert!(view_state.filtered_history_tasks(&state).is_empty());
 }
@@ -148,13 +143,11 @@ fn action_decoder_roundtrips_and_guards_invalid_transitions() {
     let mut state = sample_state();
     let mut view_state = TaskCenterViewState::new();
 
-    // 外来动作键必须安全返回 None。
     assert_eq!(
         TaskCenterActionDecoder::decode(0x1234, &state, &view_state),
         None
     );
 
-    // 筛选键解码并归约。
     for filter in TASK_FILTER_ORDER {
         let key = TaskCenterActionDecoder::filter_key(filter);
         let event = TaskCenterActionDecoder::decode(key, &state, &view_state)
@@ -164,7 +157,6 @@ fn action_decoder_roundtrips_and_guards_invalid_transitions() {
         assert_eq!(view_state.filter, filter);
     }
 
-    // 分区标签键与历史折叠键。
     let tab_event = TaskCenterActionDecoder::decode(
         TaskCenterActionDecoder::tab_key(TaskCenterTab::History),
         &state,
@@ -188,7 +180,6 @@ fn action_decoder_roundtrips_and_guards_invalid_transitions() {
     assert_eq!(apply_task_center_event(&mut view_state, toggle_event), None);
     assert!(!view_state.show_history);
 
-    // Cancel 仅对活跃且可取消任务有效。
     let cancel_active = TaskCenterActionDecoder::decode(
         TaskCenterActionDecoder::cancel_key(1),
         &state,
@@ -207,7 +198,6 @@ fn action_decoder_roundtrips_and_guards_invalid_transitions() {
         None
     );
 
-    // Retry 仅对终态且 retryable 任务有效。
     let retry_failed =
         TaskCenterActionDecoder::decode(TaskCenterActionDecoder::retry_key(3), &state, &view_state);
     assert_eq!(
@@ -219,7 +209,6 @@ fn action_decoder_roundtrips_and_guards_invalid_transitions() {
         None
     );
 
-    // Dismiss 与 ClearHistory 透传为 TaskAction。
     let dismiss_event = TaskCenterActionDecoder::decode(
         TaskCenterActionDecoder::dismiss_key(4),
         &state,
@@ -380,7 +369,6 @@ fn clear_completed_archives_only_terminal_tasks() {
     assert_eq!(action, TaskAction::ClearCompleted);
     let _ = state.apply_action(action);
 
-    // 仅活跃任务 (1, 2) 保留在活跃列表，终态任务 (3, 4, 6) 已归档进历史。
     let remaining_ids: Vec<u64> = view_state
         .filtered_active_tasks(&state)
         .into_iter()
@@ -405,7 +393,6 @@ fn dismiss_blocks_running_non_cancellable_tasks() {
     state.upsert_task(TaskActivityItem::new(101, "Cancellable sync", 0.5).with_cancellable(true));
     let view_state = TaskCenterViewState::new();
 
-    // BG-TC-04：运行中且不可取消的任务不可直接 Dismiss。
     assert_eq!(
         TaskCenterActionDecoder::decode(
             TaskCenterActionDecoder::dismiss_key(100),
@@ -414,7 +401,6 @@ fn dismiss_blocks_running_non_cancellable_tasks() {
         ),
         None
     );
-    // 可取消任务允许 Dismiss。
     assert_eq!(
         TaskCenterActionDecoder::decode(
             TaskCenterActionDecoder::dismiss_key(101),
@@ -433,13 +419,11 @@ fn unicode_search_and_filter_counts_and_reset_work() {
         .with_search_query("überprüfung")
         .with_filter(TaskFilter::Active);
 
-    // BG-TC-05：Unicode 大小写折叠匹配。
     assert_eq!(view_state.filtered_active_tasks(&state).len(), 1);
     assert_eq!(view_state.filter_count(&state, TaskFilter::All), 1);
     assert_eq!(view_state.filter_count(&state, TaskFilter::Active), 1);
     assert_eq!(view_state.filter_count(&state, TaskFilter::Failed), 0);
 
-    // BG-TC-02：ClearSearch 与 ResetFilters。
     let clear_search = TaskCenterActionDecoder::decode(
         TaskCenterActionDecoder::clear_search_key(),
         &state,

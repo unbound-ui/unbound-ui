@@ -1,5 +1,3 @@
-//! 工单 #1132 声明式焦点树、TextInputMode、Roving 与 OverlayStack 契约测试。
-
 use unbound_input::{
     FocusCause, FocusId, FocusKey, FocusManager, FocusNode, FocusScope, RovingKey,
     RovingOrientation, RovingPolicy, ScopeId, TabNavigationMode, TextInputMode,
@@ -69,7 +67,6 @@ fn pure_text_inputs_declare_text_input_mode_and_respect_readonly_disabled_and_pa
         ..TextInputVisual::default()
     };
 
-    // 1. TextInput：常规可编辑、只读、禁用、密码模式。
     let mut collector = SceneCollector::new(1);
     let normal_desc = TextInputDesc::new(rect);
     let mut ro_desc = TextInputDesc::new(rect);
@@ -137,7 +134,6 @@ fn pure_text_inputs_declare_text_input_mode_and_respect_readonly_disabled_and_pa
     assert!(tree.text_input_mode(FocusId::new(13)).is_active());
     assert!(!tree.text_input_mode(FocusId::new(13)).is_ime_allowed());
 
-    // 2. TextArea：常规与只读。
     let mut area_collector = SceneCollector::new(1);
     let ta_state = TextAreaState::new();
     let ta_visual = TextAreaVisual {
@@ -182,7 +178,6 @@ fn pure_text_inputs_declare_text_input_mode_and_respect_readonly_disabled_and_pa
         TextInputMode::None
     );
 
-    // 3. PasswordBox：强制 ime_allowed == false，仅开启文本编辑保护。
     let mut pb_collector = SceneCollector::new(1);
     let pb_desc = PasswordBoxDesc::new(rect);
     let pb_state = PasswordBoxState::new();
@@ -194,7 +189,6 @@ fn pure_text_inputs_declare_text_input_mode_and_respect_readonly_disabled_and_pa
     assert!(pb_mode.is_active());
     assert!(!pb_mode.is_ime_allowed());
 
-    // 4. NumberInput（滑动步进态 None / 显式编辑态 Active）/ HotkeyInput / InlineEditableText。
     let mut misc = SceneCollector::new(1);
     let num_desc = NumberInputDesc::new(rect, 0.0, 100.0);
     let num_state = NumberInputState::new(10.0);
@@ -281,7 +275,6 @@ fn segmented_and_radio_buttons_emit_once_roving_scopes_and_support_arrow_navigat
         )
     );
 
-    // Tab 整域折叠为单个停点，方向键漫游自动跳过禁用项 1。
     let mut focus = FocusManager::default();
     focus.reconcile(tree);
     let first = focus
@@ -294,7 +287,6 @@ fn segmented_and_radio_buttons_emit_once_roving_scopes_and_support_arrow_navigat
         .expect("roving right skips disabled index 1");
     assert_eq!(roved.to, Some(FocusId::new(segmented_item_node(50, 2))));
 
-    // 再次 Tab 直接离开 Segmented 进入 RadioButtons。
     let next = focus
         .handle_key(tree, FocusKey::Tab)
         .expect("tab to radio buttons");
@@ -308,7 +300,6 @@ fn segmented_and_radio_buttons_emit_once_roving_scopes_and_support_arrow_navigat
         Some(FocusId::new(radio_button_item_node(60, 1)))
     );
 
-    // 辅助作用域构造函数契约。
     assert_eq!(tabs_focus_scope(70).navigation, TabNavigationMode::Once);
     assert_eq!(toolbar_focus_scope(71).navigation, TabNavigationMode::Once);
     assert_eq!(
@@ -324,7 +315,6 @@ fn hybrid_composite_controls_emit_self_focusable_scope_and_conditional_text_inpu
     let rect = Rect::new(0.0, 0.0, 480.0, 36.0);
     let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
 
-    // 1. AddressBar：面包屑态 EditTrigger 为 TextInputMode::None，编辑态切为 Active。
     let ab_desc = AddressBarDesc::new(rect, vec![]);
     let mut ab_state = AddressBarState::new();
     let mut c1 = SceneCollector::new(1);
@@ -351,7 +341,6 @@ fn hybrid_composite_controls_emit_self_focusable_scope_and_conditional_text_inpu
     );
     assert!(c2.focus_tree().text_input_mode(edit_sub).is_ime_allowed());
 
-    // 2. SearchBox：窄宽折叠图标态为 None，展开态挂载内部文本编辑节点为 Active。
     let mut sb_state = SearchBoxState::new();
     let sb_visual = SearchBoxVisual::default();
     let sb_collapsed_desc = SearchBoxDesc::new(Rect::new(0.0, 0.0, 32.0, 32.0));
@@ -397,7 +386,6 @@ fn hybrid_composite_controls_emit_self_focusable_scope_and_conditional_text_inpu
             .is_ime_allowed()
     );
 
-    // 3. Combobox：关闭态不激活文本编辑，展开态挂载内部过滤编辑节点为 Active。
     let cb_desc = ComboboxDesc::new(
         Rect::new(0.0, 0.0, 200.0, 32.0),
         vec![ComboItem::new("1", "Alpha"), ComboItem::new("2", "Beta")],
@@ -471,7 +459,6 @@ fn virtualized_tree_view_and_data_grid_keep_single_container_focus_node() {
             ),
         );
     }
-    // 20 个可见行仅在 FocusTree 中产生 1 个容器级 FocusNode。
     assert_eq!(collector.focus_tree().node_count(), 1);
     assert!(collector.focus_tree().is_focusable(FocusId::new(200)));
     assert_eq!(
@@ -479,7 +466,6 @@ fn virtualized_tree_view_and_data_grid_keep_single_container_focus_node() {
         TextInputMode::None
     );
 
-    // 进入行内重命名态后，容器级 FocusNode 切换为 TextInputMode::Active。
     assert!(state.begin_rename(1, "Node 0"));
     let mut renaming = SceneCollector::new(1);
     renaming.push(
@@ -493,7 +479,6 @@ fn virtualized_tree_view_and_data_grid_keep_single_container_focus_node() {
             .is_ime_allowed()
     );
 
-    // DataGrid：单容器 FocusNode，仅 editing == true 时声明 TextInputMode::Active。
     let mut dg_collector = SceneCollector::new(1);
     let dg_idle = DataGridDesc::new(rect, (0, 0), false);
     let dg_edit = DataGridDesc::new(rect, (0, 0), true);
@@ -592,8 +577,6 @@ fn declarative_focus_visual_tiers_and_text_input_suppression_contract() {
     let rect = Rect::new(20.0, 20.0, 240.0, 32.0);
     let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
 
-    // 1. 文本输入家族（TextInput、展开态 SearchBox、TextArea、PasswordBox、CodeEditor、NumberInput）
-    //    即使 focus_visible=true 也不发射外围双层焦点框。
     let ti = emit_text_input(
         101,
         &TextInputDesc::new(rect),
@@ -621,7 +604,6 @@ fn declarative_focus_visual_tiers_and_text_input_suppression_contract() {
         "expanded SearchBox must suppress outer focus visual"
     );
 
-    // 折叠态（窄宽度触发按钮形态）的 SearchBox 按钮保留 Standard 双层焦点框。
     let mut sb_collapsed_state = SearchBoxState::default();
     let collapsed_rect = Rect::new(20.0, 20.0, 36.0, 32.0);
     let sb_collapsed_desc = SearchBoxDesc::new(collapsed_rect);
@@ -688,7 +670,6 @@ fn declarative_focus_visual_tiers_and_text_input_suppression_contract() {
         "NumberInput must suppress outer focus visual"
     );
 
-    // 2. 复合图文控件（Switch / Radio / Checkbox）：使用 Composite(-7,-3) 与 4px 基准圆角，且指针聚焦不显示。
     let sw_desc = SwitchDesc::new(rect, "Wi-Fi");
     let sw_kb = emit_switch(201, &sw_desc, kb_focused, &[], SwitchTokens::standard());
     let sw_fv = sw_kb
@@ -726,7 +707,6 @@ fn declarative_focus_visual_tiers_and_text_input_suppression_contract() {
     assert_eq!(cb_fv.rect, cb_desc.rect);
     assert_eq!(cb_fv.base_radius, 4.0);
 
-    // 3. Slider：使用 Slider(-7,0) 包围整条轨道容器而非仅 thumb。
     let sl_desc = SliderDesc::new(rect, "Volume", 50.0, 0.0, 100.0);
     let sl_fv = emit_slider(204, &sl_desc, kb_focused, &[], SliderTokens::standard())
         .focus_visual
@@ -747,7 +727,6 @@ fn self_focusable_scope_adorner_fallback_draws_only_on_eligible_keyboard_focus()
     let scope = FocusScope::new(scope_id).with_self_focusable(true);
     let scope_rect = Rect::new(20.0, 30.0, 200.0, 120.0);
 
-    // 1. 键盘聚焦自聚焦容器且无显式 focus_visual：兜底补画 2 槽双层焦点指示器。
     let mut collector = SceneCollector::new(1);
     collector.begin_focus_scope(scope);
     collector.record_self_focusable_scope_rect(scope, scope_rect);
@@ -765,14 +744,12 @@ fn self_focusable_scope_adorner_fallback_draws_only_on_eligible_keyboard_focus()
         .expect("fallback adorner span should be recorded");
     assert_eq!(span.len(), 2, "fallback adorner must emit [inner, outer]");
 
-    // 2. 再次调用（已存在显式 focus_adorner_spans）：禁止双画。
     assert!(!collector.apply_self_focusable_scope_adorner_fallback(
         scope_id.as_focus_id(),
         true,
         4.0,
     ));
 
-    // 3. 指针点击态 / 失活窗口（show_focus_ring == false）：禁止补画。
     let mut ptr_collector = SceneCollector::new(1);
     ptr_collector.begin_focus_scope(scope);
     ptr_collector.record_self_focusable_scope_rect(scope, scope_rect);
@@ -788,7 +765,6 @@ fn self_focusable_scope_adorner_fallback_draws_only_on_eligible_keyboard_focus()
             .is_none()
     );
 
-    // 4. FocusVisualPolicy::Never：禁止补画。
     ptr_collector.set_focus_visual_policy(unbound_input::FocusVisualPolicy::Never);
     assert!(!ptr_collector.apply_self_focusable_scope_adorner_fallback(
         scope_id.as_focus_id(),
@@ -796,7 +772,6 @@ fn self_focusable_scope_adorner_fallback_draws_only_on_eligible_keyboard_focus()
         4.0,
     ));
 
-    // 5. 普通子节点聚焦：不误画容器指示器。
     let mut child_collector = SceneCollector::new(1);
     child_collector.begin_focus_scope(scope);
     child_collector.record_self_focusable_scope_rect(scope, scope_rect);
@@ -809,7 +784,6 @@ fn self_focusable_scope_adorner_fallback_draws_only_on_eligible_keyboard_focus()
             .is_none()
     );
 
-    // 6. 零尺寸矩形：禁止补画。
     let mut zero_collector = SceneCollector::new(1);
     zero_collector.begin_focus_scope(scope);
     zero_collector.record_self_focusable_scope_rect(scope, Rect::new(0.0, 0.0, 0.0, 40.0));
@@ -820,7 +794,6 @@ fn self_focusable_scope_adorner_fallback_draws_only_on_eligible_keyboard_focus()
         4.0,
     ));
 
-    // 7. 文本输入家族节点：绝对不触碰。
     let text_scope_id = ScopeId::from_raw(9003);
     let text_scope = FocusScope::new(text_scope_id).with_self_focusable(true);
     let mut text_collector = SceneCollector::new(1);
@@ -907,8 +880,6 @@ fn ordinary_focus_node_adorner_fallback_draws_when_visual_missing() {
             .len(),
         2
     );
-    // 禁止双画。
     assert!(!collector.apply_focus_node_adorner_fallback(node_id, true, 4.0));
-    // 指针态禁止补画。
     assert!(!collector.apply_focus_node_adorner_fallback(node_id, false, 4.0));
 }

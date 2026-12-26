@@ -1,8 +1,3 @@
-//! DatePickerWheel：三列滚轮式日期选择（月 / 日 / 年）。
-//!
-//! 控件由 32px 高的触发器和其下方的滚轮面板组成：每一列上下各有一个
-//! Chevron，中间一行为选中高亮。滚轮步进是纯逻辑，日期合法性
-//! （每月天数、闰年）复用 [`crate::date_picker`] 的日历规则。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -22,7 +17,6 @@ use crate::{
     UiWidget, WidgetInputEvent, WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
 };
 
-/// 英文月份全称清单。
 pub const MONTH_NAMES: [&str; 12] = [
     "January",
     "February",
@@ -38,48 +32,30 @@ pub const MONTH_NAMES: [&str; 12] = [
     "December",
 ];
 
-/// 触发器高度。对齐 WinUI `DatePicker` 的 32px 控件高度。
 pub const DATE_PICKER_WHEEL_TRIGGER_HEIGHT: f32 = 32.0;
-/// 触发器视觉绘制高度。对齐 WinUI `DatePicker` 实测 30px 触发框。
 const DATE_PICKER_WHEEL_VISUAL_TRIGGER_HEIGHT: f32 = 30.0;
-/// `YearMonthDay` 模式的触发器字号。对齐 WinUI `ControlContentThemeFontSize = 14.0`。
 const DATE_PICKER_WHEEL_FONT_SIZE: f32 = 14.0;
-/// `YearMonthDay` 模式月份列左侧内边距。
 const DATE_PICKER_WHEEL_MONTH_LEFT_PADDING: f32 = 10.0;
-/// 滚轮每行的高度。
 pub const DATE_PICKER_WHEEL_ROW_HEIGHT: f32 = 32.0;
-/// 滚轮每列可见行数（奇数，保证中间行是选中行）。
 pub const DATE_PICKER_WHEEL_ROWS: usize = 5;
-/// 滚轮面板高度：可见行 + 上下内边距。
 pub const DATE_PICKER_WHEEL_PANEL_HEIGHT: f32 =
     DATE_PICKER_WHEEL_ROW_HEIGHT * DATE_PICKER_WHEEL_ROWS as f32 + 16.0;
-/// 面板圆角半径。对齐 WinUI `OverlayCornerRadius = 8`。
 pub const DATE_PICKER_WHEEL_RADIUS: f32 = 8.0;
-/// 面板阴影模糊半径。
 pub const DATE_PICKER_WHEEL_SHADOW: f32 = 24.0;
-/// 列数。
 pub const DATE_PICKER_WHEEL_COLUMNS: usize = 3;
-/// 年份下限。
 pub const DATE_PICKER_WHEEL_MIN_YEAR: i32 = 1900;
-/// 年份上限。
 pub const DATE_PICKER_WHEEL_MAX_YEAR: i32 = 2100;
 
-/// 滚轮的三列。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WheelColumn {
-    /// 月列。
     Month,
-    /// 日列。
     Day,
-    /// 年列。
     Year,
 }
 
 impl WheelColumn {
-    /// 三列按显示顺序排列。
     pub const ALL: [Self; DATE_PICKER_WHEEL_COLUMNS] = [Self::Month, Self::Day, Self::Year];
 
-    /// 列索引（0 = 月、1 = 日、2 = 年）。
     #[must_use]
     pub const fn index(self) -> usize {
         match self {
@@ -89,7 +65,6 @@ impl WheelColumn {
         }
     }
 
-    /// 列的英文标签。
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -100,20 +75,15 @@ impl WheelColumn {
     }
 }
 
-/// 滚轮日期选择器的列排列顺序。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DatePickerColumnOrder {
-    /// 默认顺序：`[Month, Day, Year]`，三列等宽且全居中。
     #[default]
     MonthDayYear,
-    /// 年月日顺序：`[Year, Month, Day]`，按 WinUI `78* : 132* : 78*` 权重分配列宽。
     YearMonthDay,
-    /// 日月年顺序：`[Day, Month, Year]`（德法欧陆习惯），三列等宽且全居中。
     DayMonthYear,
 }
 
 impl DatePickerColumnOrder {
-    /// 从统一日期时间格式器的 [`DateComponentOrder`] 推导滚轮列序。
     #[must_use]
     pub const fn from_date_component_order(order: DateComponentOrder) -> Self {
         match order {
@@ -123,19 +93,16 @@ impl DatePickerColumnOrder {
         }
     }
 
-    /// 从已解析的 [`ResolvedDateTimeFormat`] 自动推导滚轮列序。
     #[must_use]
     pub const fn from_resolved_format(resolved: &ResolvedDateTimeFormat) -> Self {
         Self::from_date_component_order(resolved.date_order())
     }
 
-    /// 按全局当前生效日期格式自动推导滚轮列序。
     #[must_use]
     pub fn from_global_format() -> Self {
         Self::from_resolved_format(&global_date_time_format())
     }
 
-    /// 按当前列序返回三列排列。
     #[must_use]
     pub const fn columns(self) -> [WheelColumn; DATE_PICKER_WHEEL_COLUMNS] {
         match self {
@@ -145,7 +112,6 @@ impl DatePickerColumnOrder {
         }
     }
 
-    /// 返回指定列在当前列序中的槽位索引（0..3）。
     #[must_use]
     pub const fn slot_index(self, column: WheelColumn) -> usize {
         match (self, column) {
@@ -168,18 +134,14 @@ impl From<DateComponentOrder> for DatePickerColumnOrder {
     }
 }
 
-/// 滚轮日期选择器的月份文本格式。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DatePickerMonthFormat {
-    /// 默认英文全称（`"January"` .. `"December"`）。
     #[default]
     FullName,
-    /// 两位补零数字（`"01"` .. `"12"`）。
     NumericTwoDigits,
 }
 
 impl DatePickerMonthFormat {
-    /// 按当前格式输出月份文本（`month` 会夹紧到 `1..=12`）。
     #[must_use]
     pub fn format_month(self, month: u8) -> String {
         let clamped = month.clamp(1, 12);
@@ -190,25 +152,17 @@ impl DatePickerMonthFormat {
     }
 }
 
-/// 三列滚轮描述符。`rect` 是 32px 高的触发器，滚轮面板绘制在其正下方。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DatePickerWheelDesc {
-    /// 触发器矩形。
     pub rect: Rect,
-    /// 无障碍标签。
     pub label: String,
-    /// 禁用交互。
     pub disabled: bool,
-    /// 绘制顺序键。
     pub z: u16,
-    /// 列排列顺序。
     pub column_order: DatePickerColumnOrder,
-    /// 月份文本格式。
     pub month_format: DatePickerMonthFormat,
 }
 
 impl DatePickerWheelDesc {
-    /// 使用默认度量创建滚轮日期选择器（列序自动跟随全局当前生效日期格式）。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -221,35 +175,30 @@ impl DatePickerWheelDesc {
         }
     }
 
-    /// 设置为禁用状态。
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 设置列排列顺序。
     #[must_use]
     pub fn with_column_order(mut self, column_order: DatePickerColumnOrder) -> Self {
         self.column_order = column_order;
         self
     }
 
-    /// 按指定的 [`ResolvedDateTimeFormat`] 自动推导并设置列排列顺序。
     #[must_use]
     pub fn with_resolved_format(mut self, resolved: &ResolvedDateTimeFormat) -> Self {
         self.column_order = DatePickerColumnOrder::from_resolved_format(resolved);
         self
     }
 
-    /// 设置月份文本格式。
     #[must_use]
     pub fn with_month_format(mut self, month_format: DatePickerMonthFormat) -> Self {
         self.month_format = month_format;
         self
     }
 
-    /// 触发器矩形：高度收敛到标准 32px。
     #[must_use]
     pub fn trigger_rect(&self) -> Rect {
         Rect::new(
@@ -260,7 +209,6 @@ impl DatePickerWheelDesc {
         )
     }
 
-    /// 计算 `YearMonthDay` 模式下两条 1px 分隔竖线的 X 坐标。
     fn year_month_day_dividers(&self) -> (f32, f32) {
         let trigger = self.trigger_rect();
         let inner_w = (trigger.size.x - 2.0).max(0.0);
@@ -271,7 +219,6 @@ impl DatePickerWheelDesc {
         (div0_x, div1_x)
     }
 
-    /// 触发栏中第 `column` 列的矩形。
     #[must_use]
     pub fn trigger_column_rect(&self, column: WheelColumn) -> Rect {
         let trigger = self.trigger_rect();
@@ -301,7 +248,6 @@ impl DatePickerWheelDesc {
         }
     }
 
-    /// 触发栏中第 `index` 条列间分割线矩形（0 = 第 1 与第 2 列间，1 = 第 2 与第 3 列间）。
     #[must_use]
     pub fn trigger_divider_rect(&self, index: usize) -> Rect {
         let trigger = self.trigger_rect();
@@ -319,21 +265,18 @@ impl DatePickerWheelDesc {
         Rect::new(x, trigger.origin.y + 1.0, 1.0, (visual_h - 2.0).max(0.0))
     }
 
-    /// 设置无障碍标签。
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self
     }
 
-    /// 设置绘制深度。
     #[must_use]
     pub fn with_z(mut self, z: u16) -> Self {
         self.z = z;
         self
     }
 
-    /// 滚轮面板矩形，位于触发器正下方。
     #[must_use]
     pub fn panel_rect(&self) -> Rect {
         let trigger = self.trigger_rect();
@@ -345,7 +288,6 @@ impl DatePickerWheelDesc {
         )
     }
 
-    /// 第 `column` 列的矩形（覆盖可见行区域）。
     #[must_use]
     pub fn column_rect(&self, column: WheelColumn) -> Rect {
         let panel = self.panel_rect();
@@ -359,18 +301,12 @@ impl DatePickerWheelDesc {
     }
 }
 
-/// 三列滚轮状态。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DatePickerWheelState {
-    /// 年。
     pub year: i32,
-    /// 月（1..=12）。
     pub month: u8,
-    /// 日（1..=当月天数）。
     pub day: u8,
-    /// 当前聚焦的列。
     pub active_column: WheelColumn,
-    /// 滚轮面板是否展开。
     pub open: bool,
 }
 
@@ -381,7 +317,6 @@ impl Default for DatePickerWheelState {
 }
 
 impl DatePickerWheelState {
-    /// 创建日期状态，越界值会被夹紧到合法范围。
     #[must_use]
     pub fn new(year: i32, month: u8, day: u8) -> Self {
         let mut state = Self {
@@ -395,21 +330,18 @@ impl DatePickerWheelState {
         state
     }
 
-    /// 设置展开状态。
     #[must_use]
     pub fn with_open(mut self, open: bool) -> Self {
         self.open = open;
         self
     }
 
-    /// 月份英文全称。
     #[must_use]
     pub fn month_name(&self) -> &'static str {
         let idx = (self.month as usize).saturating_sub(1).min(11);
         MONTH_NAMES[idx]
     }
 
-    /// 切换到上一列。
     pub fn select_prev_column(&mut self) {
         self.active_column = match self.active_column {
             WheelColumn::Month => WheelColumn::Year,
@@ -418,7 +350,6 @@ impl DatePickerWheelState {
         };
     }
 
-    /// 切换到下一列。
     pub fn select_next_column(&mut self) {
         self.active_column = match self.active_column {
             WheelColumn::Month => WheelColumn::Day,
@@ -427,12 +358,10 @@ impl DatePickerWheelState {
         };
     }
 
-    /// 步进当前激活列。
     pub fn advance_active(&mut self, delta: i32) {
         self.advance(self.active_column, delta);
     }
 
-    /// 处理统一命令系统的滚轮日期选择器导航与展开命令，若状态发生变更则返回 `true`。
     pub fn handle_command(&mut self, id: &unbound_input::CommandId) -> bool {
         use unbound_input::commands::builtin_commands as bc;
         match id.as_str() {
@@ -458,10 +387,7 @@ impl DatePickerWheelState {
         }
     }
 
-    /// 处理键盘按键输入，若状态发生改变则返回 `true`。
-    // shortcut-gate: allow: 保留公开单元测试入口，UiWidget::reduce 走 handle_command
     pub fn handle_key(&mut self, chord: &KeyChord) -> bool {
-        // shortcut-gate: allow: 兼容旧版直接按键调用，命令化入口为 handle_command
         match chord.key {
             KeyName::Named("ArrowLeft") => {
                 self.select_prev_column();
@@ -507,7 +433,6 @@ impl DatePickerWheelState {
         }
     }
 
-    /// 某一列当前选中的数值。
     #[must_use]
     pub fn selected(&self, column: WheelColumn) -> i32 {
         match column {
@@ -517,19 +442,16 @@ impl DatePickerWheelState {
         }
     }
 
-    /// 某一列选中值的文本表示。
     #[must_use]
     pub fn selected_text(&self, column: WheelColumn) -> String {
         self.selected(column).to_string()
     }
 
-    /// ISO 日期字符串 `YYYY-MM-DD`（稳定序列化契约）。
     #[must_use]
     pub fn to_iso(&self) -> String {
         format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)
     }
 
-    /// 使用指定的 [`DateTimeFormatter`] 格式化当前滚轮日期展示文本。
     #[must_use]
     pub fn format_display(&self, formatter: &DateTimeFormatter) -> String {
         formatter.format_date(CalendarDate {
@@ -539,16 +461,11 @@ impl DatePickerWheelState {
         })
     }
 
-    /// 按全局当前生效 [`DateTimeFormatter`] 格式化当前滚轮日期展示文本。
     #[must_use]
     pub fn format_global(&self) -> String {
         self.format_display(&DateTimeFormatter::from_global())
     }
 
-    /// 按列步进 `delta` 行。
-    ///
-    /// 月与日循环滚动，年份夹紧到 1900..=2100；步进后若当前日超出
-    /// 当月天数（例如从 1 月 31 日滚到 2 月），日会被夹到月末。
     pub fn advance(&mut self, column: WheelColumn, delta: i32) {
         match column {
             WheelColumn::Month => {
@@ -576,7 +493,6 @@ impl DatePickerWheelState {
     }
 }
 
-/// 输出滚轮日期选择器的图元、命中区域与语义节点。
 #[must_use]
 pub fn emit_date_picker_wheel(
     node: u64,
@@ -627,17 +543,13 @@ pub fn emit_date_picker_wheel(
     let mut primitives = Vec::with_capacity(14 + glyphs.len());
     let mut payloads = Vec::with_capacity(glyphs.len() + 8);
 
-    // 1. 触发器：WinUI DatePicker 触发按钮实测高 30px，无右侧下拉箭头，底边叠次级浮起描边。
     let visual_trigger = Rect::new(
         trigger.origin.x,
         trigger.origin.y,
         trigger.size.x,
         trigger.size.y.min(DATE_PICKER_WHEEL_VISUAL_TRIGGER_HEIGHT),
     );
-    // 触发器填充与 1px 四边基描边合并为单个背景图元，复用 `uber.frag` 互斥分环公式消除半透明描边叠亮；
-    // 底边强调线与列分割线保持在 z + 1 层不被背景遮挡。
     primitives.push(outlined(visual_trigger, 4.0, fill, border, 1.0, 0.0, z));
-    // 底边强调线在所有状态保留图元槽位，禁用/聚焦态以 NONE 隐藏，维持恒定形状契约。
     primitives.push(surface(
         Rect::new(
             visual_trigger.origin.x + 3.0,
@@ -657,7 +569,6 @@ pub fn emit_date_picker_wheel(
         primitives.push(surface(desc.trigger_divider_rect(i), 0.0, border, z + 1));
     }
 
-    // 2. 展开态经 SurfaceChrome::overlay 声明滚轮面板底板、描边与阴影，再绘制选中行高亮与每列上下 Chevron。
     let mut surfaces = smallvec::SmallVec::new();
     if state.open {
         surfaces.push(
@@ -852,7 +763,6 @@ impl UiWidget for DatePickerWheelDesc {
                     }
                 }
                 WidgetInputEvent::Command { id, .. } => state.handle_command(id),
-                // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
                 WidgetInputEvent::KeyDown(chord) => {
                     matches!(chord.key, KeyName::Named("Space") | KeyName::Char(' '))
                         && state.handle_key(chord)
@@ -928,7 +838,6 @@ impl UiWidget for DatePickerWheelDesc {
                     }
                     DatePickerColumnOrder::YearMonthDay => {
                         let visual_h = col_r.size.y.min(DATE_PICKER_WHEEL_VISUAL_TRIGGER_HEIGHT);
-                        // 参考图墨迹在 y25..34，`Middle` 居中落在 26..35，整体低 1px，故基准上移 1px。
                         let text_y = col_r.origin.y - 1.0;
                         match column {
                             WheelColumn::Month => (
@@ -1243,7 +1152,6 @@ mod tests {
         let d = desc();
         let state = DatePickerWheelState::new(2024, 3, 15);
         let out = emit_date_picker_wheel(1, &d, &state, ControlState::default(), &mut []);
-        // 0=bg+border, 1=bottom_line, 2..4=两根列分割线。
         assert_eq!(out.primitives.len(), 4);
         let bg = &out.primitives[0];
         let expected_h = d.trigger_rect().size.y.min(DATE_PICKER_WHEEL_VISUAL_TRIGGER_HEIGHT);

@@ -1,5 +1,3 @@
-//! 性能诊断中心载体无关声明式视图渲染器与宿主扩展钩子（零磁盘 I/O）。
-
 use unbound_app::prelude::{
     ControlState, Rect, TextCtx, TextStyle, Token, UiWidget, Vec2, WidgetInputEvent, WidgetOutput,
     WidgetReduceCtx, WidgetReduceOutcome,
@@ -26,11 +24,9 @@ use super::model::{
 };
 use super::state::PerformanceCenterViewState;
 
-/// 性能诊断中心稳定节点键命名空间种子。
 const PERF_CENTER_ROOT_KEY: u64 = 0x5043_524F_4F54_0001;
 const PERF_CENTER_SCROLL_KEY: u64 = 0x5043_5343_524F_0002;
 
-/// 性能诊断中心按钮包装器：透传真实 `ControlState::disabled` 态并拦截禁用交互（BG-PC-01）。
 #[derive(Clone, Debug)]
 struct DisabledAwareButton {
     inner: ButtonDesc,
@@ -98,14 +94,10 @@ fn push_action_btn(ui: &mut ViewBuilder<'_>, key: u64, desc: ButtonDesc, disable
     }
 }
 
-/// 性能诊断中心声明式视图渲染配置。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PerformanceCenterViewConfig {
-    /// 当前界面显示语言（编译期 7 语种校验）。
     pub locale: Locale,
-    /// 是否显示顶部操作栏（运行体检 / 清空记录）。
     pub show_header_actions: bool,
-    /// 单卡片内最多展示的掉帧尖峰条数。
     pub max_visible_incidents: usize,
 }
 
@@ -120,7 +112,6 @@ impl Default for PerformanceCenterViewConfig {
 }
 
 impl PerformanceCenterViewConfig {
-    /// 使用指定语言创建默认渲染配置。
     #[must_use]
     pub fn new(locale: Locale) -> Self {
         Self {
@@ -130,12 +121,7 @@ impl PerformanceCenterViewConfig {
     }
 }
 
-/// 宿主自定义渲染扩展钩子。
-///
-/// 下游可借此在概览顶部、详情扩展卡片区或实验开关区底部挂载自定义诊断 UI，
-/// 无需将业务专属火焰树或贴图池预算耦合进 `unbound-surfaces`。
 pub trait PerformanceCenterHooks {
-    /// 在概览区末尾追加自定义内容。
     fn render_overview_extra(
         &mut self,
         _ui: &mut ViewBuilder<'_>,
@@ -143,7 +129,6 @@ pub trait PerformanceCenterHooks {
     ) {
     }
 
-    /// 在详情区末尾追加自定义诊断内容。
     fn render_details_extra(
         &mut self,
         _ui: &mut ViewBuilder<'_>,
@@ -151,20 +136,14 @@ pub trait PerformanceCenterHooks {
     ) {
     }
 
-    /// 在实验开关区末尾追加自定义说明或操作。
     fn render_experiments_extra(&mut self, _ui: &mut ViewBuilder<'_>) {}
 }
 
-/// 默认无操作扩展钩子。
 #[derive(Copy, Clone, Debug, Default)]
 pub struct NoopPerformanceCenterHooks;
 
 impl PerformanceCenterHooks for NoopPerformanceCenterHooks {}
 
-/// 渲染载体无关的性能诊断中心视图。
-///
-/// 主内容滚动容器显式消费 `state.content_scroll_persistence`（默认 [`unbound_widgets::ScrollPersistence::Ephemeral`]），
-/// 不主动注册窗口外壳或默认标签页。
 pub fn render_performance_center_view<H: PerformanceCenterHooks>(
     ui: &mut ViewBuilder<'_>,
     snapshot: &PerfCenterSnapshot<'_>,
@@ -343,7 +322,6 @@ fn render_overview_section(
         });
     }
 
-    // 4 KPI 概览卡片行。
     let kpi_row_key = mix_key(base, 20);
     let fps_value = if summary.is_empty {
         strings.perf_center_kpi_na.to_owned()
@@ -400,10 +378,8 @@ fn render_overview_section(
         );
     });
 
-    // 活跃遥测消费者摘要。
     render_consumers_card(ui, mix_key(base, 40), snapshot, strings);
 
-    // 宿主扩展 KPI 槽位。
     if !snapshot.extension_kpis.is_empty() {
         render_extension_kpis_section(ui, mix_key(base, 60), snapshot.extension_kpis, strings);
     }
@@ -419,7 +395,6 @@ fn render_details_section(
     let base = mix_key(PERF_CENTER_ROOT_KEY, 200);
     let perf = snapshot.performance;
 
-    // CPU 5 阶段拆解。
     ui.panel_card(mix_key(base, 1), 14.0, 8.0, |ui| {
         ui.text_primary(
             mix_key(base, 2),
@@ -465,7 +440,6 @@ fn render_details_section(
         );
     });
 
-    // GPU 5 阶段拆解。
     ui.panel_card(mix_key(base, 20), 14.0, 8.0, |ui| {
         ui.text_primary(
             mix_key(base, 21),
@@ -522,10 +496,8 @@ fn render_details_section(
         }
     });
 
-    // RAM / VRAM 账本。
     render_memory_ledgers(ui, mix_key(base, 40), snapshot, strings);
 
-    // 卡顿尖峰摘要。
     render_incidents_card(
         ui,
         mix_key(base, 60),
@@ -536,7 +508,6 @@ fn render_details_section(
         strings,
     );
 
-    // 宿主扩展诊断卡片槽位。
     if !snapshot.extension_cards.is_empty() {
         render_extension_cards_section(ui, mix_key(base, 80), snapshot.extension_cards, strings);
     }
@@ -720,7 +691,6 @@ fn render_memory_ledgers(
     snapshot: &PerfCenterSnapshot<'_>,
     strings: &SurfaceStrings,
 ) {
-    // RAM 账本。
     ui.panel_card(mix_key(key, 1), 14.0, 6.0, |ui| {
         ui.text_primary(
             mix_key(key, 2),
@@ -770,7 +740,6 @@ fn render_memory_ledgers(
         }
     });
 
-    // VRAM 账本。
     ui.panel_card(mix_key(key, 20), 14.0, 6.0, |ui| {
         ui.row_between(mix_key(key, 21), |ui| {
             ui.text_primary(

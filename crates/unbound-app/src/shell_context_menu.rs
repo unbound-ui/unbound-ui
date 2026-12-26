@@ -1,15 +1,3 @@
-//! 工作区窗口外壳右键上下文菜单（基于 ADR-0073 单会话服务与声明式装配）。
-//!
-//! 职责边界：
-//! - 定义全部外壳右键菜单目标（[`ShellContextMenuTarget`]）、动作路由（[`ShellContextAction`]）
-//!   与纯只读装配上下文（[`ShellMenuContext`]）；
-//! - 通过 [`MenuComposer`]、[`MenuSection`] 与 [`MenuContributor`] 声明式装配
-//!   `Tab` / `ColorGroupHeader` / `TabStrip` 三类目标菜单、共享视图项与宿主扩展项；
-//! - 为每个可交互条目绑定稳定语义 [`MenuItemId`]，通过 [`resolve_shell_action`]
-//!   完成无歧义确定性解码，彻底移除路径哈希表映射；
-//! - 通过 [`ShellContextMenuSession`] 封装 [`ContextMenuService`]，统一管理单会话
-//!   [`SessionToken`]、语义化解散原因与路径激活桥接。
-
 use unbound_input::{CommandId, builtin_commands};
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::{
@@ -26,10 +14,6 @@ mod app_strings {
     include!(concat!(env!("OUT_DIR"), "/i18n_generated.rs"));
 }
 
-// ============================================================================
-// 语义分组定义（决定相邻非空分组间的自动分隔符与确定性排序）
-// ============================================================================
-
 const SECTION_TAB_PRIMARY: MenuSection = MenuSection::new("shell.tab.primary", 100);
 const SECTION_TAB_LAYOUT: MenuSection = MenuSection::new("shell.tab.layout", 200);
 const SECTION_TAB_CLOSE: MenuSection = MenuSection::new("shell.tab.close", 300);
@@ -42,10 +26,6 @@ const SECTION_VIEW_LAYOUT: MenuSection = MenuSection::new("shell.view.layout", 4
 const SECTION_CG_PRIMARY: MenuSection = MenuSection::new("shell.color_group.primary", 100);
 const SECTION_CG_ORGANIZE: MenuSection = MenuSection::new("shell.color_group.organize", 200);
 const SECTION_CG_DANGER: MenuSection = MenuSection::new("shell.color_group.danger", 300);
-
-// ============================================================================
-// 稳定语义 MenuItemId 常量与动态前缀
-// ============================================================================
 
 const ID_TAB_NEW: &str = "shell.tab.new";
 const ID_TAB_COLOR_GROUP: &str = "shell.tab.color_group";
@@ -80,164 +60,133 @@ const ID_CG_CLOSE_ALL: &str = "shell.color_group.close_all";
 const PREFIX_HOST_ACTION: &str = "host:";
 const PREFIX_HOST_GROUP: &str = "host_group:";
 
-// ============================================================================
-// 公开内部类型：动作枚举、目标枚举与装配输入上下文
-// ============================================================================
-
-/// 右键菜单动作路由条目（由稳定语义 [`MenuItemId`] 确定性解码得到）。
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ShellContextAction {
-    /// 在指定标签组的目标槽位后新建默认标签。
     NewTabInGroup {
         group_id: WorkspaceNodeId,
         after_slot_id: SlotId,
     },
-    /// 将标签加入已有色彩组。
     AddToExistingColorGroup {
         group_id: WorkspaceNodeId,
         slot_id: SlotId,
         color_group_id: ColorGroupId,
     },
-    /// 为标签创建新的色彩组。
     AddToNewColorGroup {
         group_id: WorkspaceNodeId,
         slot_id: SlotId,
     },
-    /// 将标签从当前色彩组移除。
     RemoveFromColorGroup {
         group_id: WorkspaceNodeId,
         slot_id: SlotId,
     },
-    /// 复制当前标签。
     DuplicateTab {
         group_id: WorkspaceNodeId,
         slot_id: SlotId,
     },
-    /// 将标签移出至新窗口。
     MoveTabToNewWindow {
         group_id: WorkspaceNodeId,
         slot_id: SlotId,
     },
-    /// 将标签移入同窗其他标签组。
     MoveTabToGroup {
         slot_id: SlotId,
         target_group_id: WorkspaceNodeId,
     },
-    /// 切换标签固定状态。
     TogglePinTab {
         group_id: WorkspaceNodeId,
         slot_id: SlotId,
     },
-    /// 向右拆分标签。
     SplitTabRight {
         slot_id: SlotId,
         group_id: WorkspaceNodeId,
     },
-    /// 向下拆分标签。
     SplitTabDown {
         slot_id: SlotId,
         group_id: WorkspaceNodeId,
     },
-    /// 将标签移入嵌套工作台。
     MoveToNestedWorkbench {
         group_id: WorkspaceNodeId,
         slot_id: SlotId,
     },
-    /// 关闭当前标签。
     CloseTab {
         group_id: WorkspaceNodeId,
         slot_id: SlotId,
     },
-    /// 关闭同组其他非固定标签。
     CloseOtherTabs {
         group_id: WorkspaceNodeId,
         anchor_slot_id: SlotId,
     },
-    /// 关闭同组右侧非固定标签。
     CloseTabsToRight {
         group_id: WorkspaceNodeId,
         anchor_slot_id: SlotId,
     },
-    /// 在标签组末尾新建默认标签。
-    NewTabAtGroupEnd { group_id: WorkspaceNodeId },
-    /// 重新打开最近关闭的标签。
+    NewTabAtGroupEnd {
+        group_id: WorkspaceNodeId,
+    },
     ReopenClosedTab,
-    /// 切换水平/垂直标签栏模式。
     ToggleVerticalTabs,
-    /// 切换垂直标签栏固定/折叠态。
     ToggleVerticalStripPinned,
-    /// 触发宿主通过 `WorkspaceDelegate` 注册的扩展动作。
     HostExtension {
         action_id: String,
         ctx: TabContextMenuContext,
     },
-    /// 触发宿主通过 `WorkspaceDelegate::add_tab_menu_items` 注册的新建按钮菜单动作。
     AddTabMenuAction {
         action_id: String,
         ctx: TabAddMenuContext,
     },
-    /// 触发宿主通过 `WorkspaceDelegate::add_dropdown_menu_items` 注册的 `+ | v` 下拉菜单动作。
     AddDropdownAction {
         action_id: String,
         ctx: TabAddMenuContext,
     },
-    /// 打开色彩组标题头「重命名与配色」轻量气泡。
     OpenColorGroupEditor {
         group_id: WorkspaceNodeId,
         color_group_id: ColorGroupId,
         anchor_key: u64,
         anchor_pos: Vec2,
     },
-    /// 在指定色彩组内新建默认标签。
     NewTabInColorGroup {
         group_id: WorkspaceNodeId,
         color_group_id: ColorGroupId,
     },
-    /// 切换色彩组折叠/展开态。
     ToggleColorGroupCollapsed {
         group_id: WorkspaceNodeId,
         color_group_id: ColorGroupId,
     },
-    /// 解散色彩组（保留成员标签）。
     UngroupColorGroup {
         group_id: WorkspaceNodeId,
         color_group_id: ColorGroupId,
     },
-    /// 将色彩组内全部标签移至新窗口。
     MoveColorGroupToNewWindow {
         group_id: WorkspaceNodeId,
         color_group_id: ColorGroupId,
     },
-    /// 关闭色彩组内全部标签。
     CloseAllTabsInColorGroup {
         group_id: WorkspaceNodeId,
         color_group_id: ColorGroupId,
     },
 }
 
-/// 右键上下文菜单的目标实体类型。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShellContextMenuTarget {
-    /// 标签卡片目标。
     Tab {
         group_id: WorkspaceNodeId,
         slot_id: SlotId,
     },
-    /// 色彩组标题头目标。
     ColorGroupHeader {
         group_id: WorkspaceNodeId,
         color_group_id: ColorGroupId,
     },
-    /// 标签栏空白区或融合标题栏拖拽区目标。
-    TabStrip { group_id: WorkspaceNodeId },
-    /// 标签栏 `+` 新建按钮下拉菜单目标。
-    TabAdd { group_id: WorkspaceNodeId },
-    /// 标签栏 `+ | v` 附属下拉按钮菜单目标。
-    TabAddDropdown { group_id: WorkspaceNodeId },
+    TabStrip {
+        group_id: WorkspaceNodeId,
+    },
+    TabAdd {
+        group_id: WorkspaceNodeId,
+    },
+    TabAddDropdown {
+        group_id: WorkspaceNodeId,
+    },
 }
 
 impl ShellContextMenuTarget {
-    /// 判断该目标实体在当前工作区中是否仍然存活。
     #[must_use]
     pub(crate) fn is_valid_in(self, workspace: &Workspace) -> bool {
         match self {
@@ -261,30 +210,17 @@ impl ShellContextMenuTarget {
     }
 }
 
-/// 声明式菜单装配所需的纯只读输入上下文。
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ShellMenuContext<'a> {
-    /// 当前工作区模型只读引用。
     pub(crate) workspace: &'a Workspace,
-    /// 右键命中的目标实体。
     pub(crate) target: ShellContextMenuTarget,
-    /// 是否存在可恢复的已关闭标签历史。
     pub(crate) has_closed_history: bool,
-    /// 当前是否处于垂直标签栏模式。
     pub(crate) is_vertical_tabs: bool,
-    /// 当前目标标签是否允许克隆复制（仅对 `Tab` 目标生效）。
     pub(crate) can_clone: bool,
-    /// 当前目标标签是否允许关闭（仅对 `Tab` 目标生效）。
     pub(crate) closable: bool,
-    /// 宿主通过 `WorkspaceDelegate::tab_context_menu_items` 提供的扩展项切片。
     pub(crate) host_actions: &'a [WorkspaceMenuAction],
 }
 
-// ============================================================================
-// 稳定语义 ID 确定性解码
-// ============================================================================
-
-/// 将稳定语义 [`MenuItemId`] 确定性解码为 [`ShellContextAction`]。
 #[must_use]
 pub(crate) fn resolve_shell_action(
     item_id: &MenuItemId,
@@ -424,11 +360,6 @@ pub(crate) fn resolve_shell_action(
     }
 }
 
-// ============================================================================
-// ADR-0073 声明式贡献者与装配入口
-// ============================================================================
-
-/// 标签卡片专属菜单贡献者（新建、色彩组、复制、移动、固定、分屏与关闭）。
 struct TabTargetContributor;
 
 impl<'a> MenuContributor<ShellMenuContext<'a>> for TabTargetContributor {
@@ -456,14 +387,12 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for TabTargetContributor {
 
         let copy = app_strings::AppDialogStrings::for_locale(global_locale());
 
-        // 1. 新建标签
         out.push(MenuContribution::new(
             SECTION_TAB_PRIMARY,
             10,
             MenuItem::action(copy.shell_menu_new_tab).with_id(ID_TAB_NEW),
         ));
 
-        // 2. Add to group 二级子菜单
         let mut group_sub_items = Vec::new();
         for cg in &group.color_groups {
             let label = if cg.title.trim().is_empty() {
@@ -500,7 +429,6 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for TabTargetContributor {
             add_to_group_item,
         ));
 
-        // 3. Duplicate tab
         let mut dup_item = MenuItem::action(copy.shell_menu_duplicate_tab)
             .with_id(ID_TAB_DUPLICATE)
             .with_command_id(CommandId::new(builtin_commands::TAB_DUPLICATE))
@@ -510,7 +438,6 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for TabTargetContributor {
         }
         out.push(MenuContribution::new(SECTION_TAB_PRIMARY, 30, dup_item));
 
-        // 4. Move tab to 二级子菜单
         let mut move_sub_items =
             vec![MenuItem::action(copy.shell_menu_new_window).with_id(ID_TAB_MOVE_NEW_WINDOW)];
         let other_groups: Vec<WorkspaceNodeId> = ctx
@@ -537,7 +464,6 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for TabTargetContributor {
                 .with_submenu(move_sub_items),
         ));
 
-        // 5. Pin tab / Unpin tab
         let pin_label = if slot.pinned {
             copy.shell_menu_unpin_tab
         } else {
@@ -549,7 +475,6 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for TabTargetContributor {
             MenuItem::action(pin_label).with_id(ID_TAB_TOGGLE_PIN),
         ));
 
-        // 6. Split right / Split down / Move to nested workbench
         let can_split_tab = group.slots.len() > 1;
         let mut split_right_item =
             MenuItem::action(copy.shell_menu_split_right).with_id(ID_TAB_SPLIT_RIGHT);
@@ -576,7 +501,6 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for TabTargetContributor {
         }
         out.push(MenuContribution::new(SECTION_TAB_LAYOUT, 30, nested_item));
 
-        // 7. Close tab / Close other tabs / Close tabs to right
         let mut close_item = MenuItem::action(copy.shell_menu_close_tab)
             .with_id(ID_TAB_CLOSE)
             .with_command_id(CommandId::new(builtin_commands::TAB_CLOSE))
@@ -610,7 +534,6 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for TabTargetContributor {
     }
 }
 
-/// 色彩组标题头专属菜单贡献者。
 struct ColorGroupHeaderContributor;
 
 impl<'a> MenuContributor<ShellMenuContext<'a>> for ColorGroupHeaderContributor {
@@ -674,7 +597,6 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for ColorGroupHeaderContributor {
     }
 }
 
-/// 标签栏空白区专属菜单贡献者。
 struct TabStripTargetContributor;
 
 impl<'a> MenuContributor<ShellMenuContext<'a>> for TabStripTargetContributor {
@@ -694,7 +616,6 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for TabStripTargetContributor {
     }
 }
 
-/// 跨目标共享视图与历史贡献者（`Tab` 与 `TabStrip` 共享恢复关闭标签与垂直标签栏切换）。
 struct SharedViewContributor;
 
 impl<'a> MenuContributor<ShellMenuContext<'a>> for SharedViewContributor {
@@ -753,7 +674,6 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for SharedViewContributor {
     }
 }
 
-/// 宿主扩展菜单贡献者（递归展开 `WorkspaceMenuAction`，分隔符由 `MenuComposer` 自动清理）。
 struct HostExtensionContributor;
 
 impl<'a> MenuContributor<ShellMenuContext<'a>> for HostExtensionContributor {
@@ -809,7 +729,6 @@ fn build_host_menu_item(action: &WorkspaceMenuAction) -> MenuItem {
     item
 }
 
-/// 将宿主 [`WorkspaceMenuAction`] 列表递归转换为可渲染的 [`MenuItem`] 列表（用于 `+` 与 `+ | v` 菜单）。
 #[must_use]
 pub(crate) fn build_host_menu_items(actions: &[WorkspaceMenuAction]) -> Vec<MenuItem> {
     build_host_submenu_items(actions)
@@ -826,9 +745,6 @@ fn build_host_submenu_items(actions: &[WorkspaceMenuAction]) -> Vec<MenuItem> {
     out
 }
 
-/// 基于 ADR-0073 [`MenuComposer`] 声明式装配外壳右键上下文菜单条目。
-///
-/// 自动完成贡献者分组排序、组间分隔符插入与递归首尾/双分隔符清理。
 #[must_use]
 pub(crate) fn compose_shell_context_menu(ctx: &ShellMenuContext<'_>) -> Vec<MenuItem> {
     let mut composer = MenuComposer::new();
@@ -841,7 +757,6 @@ pub(crate) fn compose_shell_context_menu(ctx: &ShellMenuContext<'_>) -> Vec<Menu
     composer.compose(ctx)
 }
 
-/// 从目标标签槽位构建宿主扩展回调所需的 [`TabContextMenuContext`]。
 #[must_use]
 pub(crate) fn build_tab_menu_context(
     workspace: &Workspace,
@@ -863,11 +778,6 @@ pub(crate) fn build_tab_menu_context(
     })
 }
 
-// ============================================================================
-// 单会话上下文菜单托管（封装 ContextMenuService）
-// ============================================================================
-
-/// 工作区外壳单会话右键上下文菜单控制器。
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ShellContextMenuSession {
     service: ContextMenuService,
@@ -879,38 +789,32 @@ pub(crate) struct ShellContextMenuSession {
 }
 
 impl ShellContextMenuSession {
-    /// 创建初始关闭状态的单会话控制器。
     #[must_use]
     pub(crate) fn new() -> Self {
         Self::default()
     }
 
-    /// 当前是否存在打开中的菜单会话。
     #[must_use]
     pub(crate) const fn is_open(&self) -> bool {
         self.service.is_open()
     }
 
-    /// 返回最近一次解散原因（供测试与诊断）。
     #[must_use]
     #[cfg(test)]
     pub(crate) const fn last_dismiss_reason(&self) -> Option<ContextMenuDismissReason> {
         self.service.last_dismiss_reason()
     }
 
-    /// 只读访问底层 [`ContextMenuState`]（供 `ViewBuilder::context_menu` 渲染）。
     #[must_use]
     pub(crate) const fn state(&self) -> &ContextMenuState {
         self.service.state()
     }
 
-    /// 只读访问当前会话持有的已清理菜单项切片。
     #[must_use]
     pub(crate) fn items(&self) -> &[MenuItem] {
         self.service.items()
     }
 
-    /// 判断当前会话是否已针对指定锚点节点打开。
     #[must_use]
     pub(crate) const fn is_open_for_anchor(&self, anchor_key: u64) -> bool {
         if !self.service.is_open() {
@@ -922,7 +826,6 @@ impl ShellContextMenuSession {
         }
     }
 
-    /// 打开或原子替换当前右键菜单会话（空菜单或纯分隔符菜单将被静默拒绝）。
     pub(crate) fn open(
         &mut self,
         anchor: Vec2,
@@ -940,7 +843,6 @@ impl ShellContextMenuSession {
         Some(token)
     }
 
-    /// 围绕控件锚定矩形按指定 [`Placement`] 打开或原子替换当前菜单会话（用于 `+` 与 `+ | v` 按钮菜单）。
     pub(crate) fn open_anchored(
         &mut self,
         anchor_rect: Rect,
@@ -961,21 +863,18 @@ impl ShellContextMenuSession {
         Some(token)
     }
 
-    /// 按语义原因关闭当前菜单会话并清空元数据。
     pub(crate) fn dismiss(&mut self, reason: ContextMenuDismissReason) -> Option<SessionToken> {
         let token = self.service.dismiss(reason)?;
         self.clear_metadata();
         Some(token)
     }
 
-    /// 记录当前帧经 `ViewBuilder::scoped_key` 派生后的实际菜单节点键。
     pub(crate) fn set_effective_key(&mut self, effective_key: u64) {
         if self.service.is_open() {
             self.effective_key = Some(effective_key);
         }
     }
 
-    /// 判断事件携带的菜单节点键是否命中当前打开的右键菜单会话。
     #[must_use]
     pub(crate) const fn matches_menu_key(&self, menu_key: u64, base_menu_key: u64) -> bool {
         if !self.service.is_open() {
@@ -987,7 +886,6 @@ impl ShellContextMenuSession {
         }
     }
 
-    /// 校验当前会话绑定的目标实体在工作区中是否仍然存活。
     #[must_use]
     pub(crate) fn is_target_valid(&self, workspace: &Workspace) -> bool {
         self.service.is_open()
@@ -996,9 +894,6 @@ impl ShellContextMenuSession {
                 .is_some_and(|target| target.is_valid_in(workspace))
     }
 
-    /// 按多级索引路径激活菜单项并解码为 [`ShellContextAction`]。
-    ///
-    /// 禁用项、分隔符与父级子菜单项将被 [`ContextMenuService`] 自动拦截且保持菜单不解散。
     pub(crate) fn activate_path(&mut self, path: &[usize]) -> Option<ShellContextAction> {
         if !self.service.is_open() {
             return None;
@@ -1170,7 +1065,6 @@ mod tests {
                 && i.checked == Some(true)
         }));
 
-        // 验证 Add to group 动态子菜单项编码
         let add_group = items
             .iter()
             .find(|i| {
@@ -1196,7 +1090,6 @@ mod tests {
                 .is_some_and(|id| id.as_str() == ID_TAB_COLOR_GROUP_REMOVE)
         }));
 
-        // 验证 Move tab to 动态目标组编码
         let move_item = items
             .iter()
             .find(|i| i.id.as_ref().is_some_and(|id| id.as_str() == ID_TAB_MOVE))
@@ -1436,7 +1329,6 @@ mod tests {
         assert_eq!(t1, SessionToken(1));
         assert!(session.is_open());
 
-        // 禁用项与父级子菜单项拦截（不解散会话）
         let dup_path = find_menu_item_path_by_id(session.items(), ID_TAB_DUPLICATE).expect("dup");
         assert_eq!(session.activate_path(&dup_path), None);
         assert!(session.is_open());
@@ -1446,7 +1338,6 @@ mod tests {
         assert_eq!(session.activate_path(&parent_path), None);
         assert!(session.is_open());
 
-        // 重复打开原子替换并递增 SessionToken
         let t2 = session
             .open(
                 Vec2::new(80.0, 32.0),
@@ -1462,7 +1353,6 @@ mod tests {
             Some(ContextMenuDismissReason::Replaced)
         );
 
-        // 动态颜色组 ID 激活往返
         let cg_item_id = format!("{PREFIX_TAB_COLOR_GROUP_ADD}{}", cg_id.raw());
         let cg_path = find_menu_item_path_by_id(session.items(), &cg_item_id).expect("cg item");
         assert_eq!(
@@ -1479,7 +1369,6 @@ mod tests {
             Some(ContextMenuDismissReason::Activated)
         );
 
-        // 动态目标组 ID 激活往返
         let t3 = session
             .open(
                 Vec2::new(80.0, 32.0),
@@ -1502,7 +1391,6 @@ mod tests {
         );
         assert!(!session.is_open());
 
-        // 嵌套宿主扩展项激活往返
         let _ = session
             .open(
                 Vec2::new(80.0, 32.0),
@@ -1529,7 +1417,6 @@ mod tests {
         );
         assert!(!session.is_open());
 
-        // ColorGroupHeader 激活携带 anchor_key 与 anchor_pos
         let cg_target = ShellContextMenuTarget::ColorGroupHeader {
             group_id: gid,
             color_group_id: cg_id,

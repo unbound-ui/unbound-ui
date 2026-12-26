@@ -1,5 +1,3 @@
-//! 文本测量指纹重排、多块折行防重叠与控件局部/全局缩放叠加无头集成回归测试。
-
 use unbound_abi::{Align, Dim, Edges, RawNodeDesc};
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
@@ -36,11 +34,8 @@ const BLOCK_KEYS: [u64; 5] = [
 
 #[derive(Clone, Debug)]
 struct ZoomDocState {
-    /// 局部正文字号缩放倍率。
     local_scale: f32,
-    /// 仅针对引用块高亮片段的额外字号倍率。
     quote_span_scale: f32,
-    /// 期望应用到 `AppContext::set_font_scale` 的全局缩放倍率。
     pending_global_font_scale: Option<f32>,
 }
 
@@ -116,7 +111,6 @@ impl Application for ZoomDocApp {
         root_desc.gap_row = 8.0;
 
         view.container(ROOT_KEY, root_desc, |col| {
-            // 块 1：标题（自动换行 RichTextLine）
             col.rich_text_line(
                 HEADING_KEY,
                 RichTextLineDesc::new(Rect::ZERO, HEADING_TEXT, Vec::new())
@@ -124,9 +118,7 @@ impl Application for ZoomDocApp {
                     .with_word_wrap(true)
                     .with_align(AlignX::Left, AlignY::Top),
             );
-            // 块 2：长段落（自动换行 Text）
             col.text(PARAGRAPH_KEY, PARAGRAPH_TEXT, body_style.clone());
-            // 块 3：引用（含独立样式 span 的自动换行 RichTextLine）
             col.rich_text_line(
                 QUOTE_KEY,
                 RichTextLineDesc::new(Rect::ZERO, QUOTE_TEXT, quote_spans)
@@ -134,7 +126,6 @@ impl Application for ZoomDocApp {
                     .with_word_wrap(true)
                     .with_align(AlignX::Left, AlignY::Top),
             );
-            // 块 4：列表项（自动换行 RichTextLine）
             col.rich_text_line(
                 LIST_ITEM_KEY,
                 RichTextLineDesc::new(Rect::ZERO, LIST_ITEM_TEXT, list_spans)
@@ -142,7 +133,6 @@ impl Application for ZoomDocApp {
                     .with_word_wrap(true)
                     .with_align(AlignX::Left, AlignY::Top),
             );
-            // 块 5：尾部段落（自动换行 Text）
             col.text_wrap_colored(
                 FOOTER_TEXT_KEY,
                 FOOTER_TEXT,
@@ -184,7 +174,6 @@ fn wrapped_text_and_rich_text_reflow_on_local_font_zoom_and_recover() {
         );
     }
 
-    // 文本内容完全不变，仅将局部字号放大到 2.0x，驱动下一帧重建与布局。
     rt.state_mut().local_scale = 2.0;
     let _ = rt.tick(0.016);
     let _ = rt.frame(0.016);
@@ -199,7 +188,6 @@ fn wrapped_text_and_rich_text_reflow_on_local_font_zoom_and_recover() {
         );
     }
 
-    // 继续放大到 2.5x，高度继续严格增长且保持零重叠。
     rt.state_mut().local_scale = 2.5;
     let _ = rt.tick(0.016);
     let _ = rt.frame(0.016);
@@ -214,7 +202,6 @@ fn wrapped_text_and_rich_text_reflow_on_local_font_zoom_and_recover() {
         );
     }
 
-    // 缩回 1.0x，所有块高度必须恢复一致。
     rt.state_mut().local_scale = 1.0;
     let _ = rt.tick(0.016);
     let _ = rt.frame(0.016);
@@ -237,7 +224,6 @@ fn rich_text_span_font_size_change_reflows_without_overlap() {
     let rects_before = collect_block_rects(&rt);
     assert_no_vertical_overlap(&rects_before, "span 1.0x");
 
-    // 仅放大引用块内单个 span 的字号（文本与 base_style 完全不变）。
     rt.state_mut().quote_span_scale = 2.5;
     let _ = rt.tick(0.016);
     let _ = rt.frame(0.016);
@@ -256,7 +242,6 @@ fn rich_text_span_font_size_change_reflows_without_overlap() {
         rects_after[3].origin.y
     );
 
-    // 恢复 span 字号后高度一致复原。
     rt.state_mut().quote_span_scale = 1.0;
     let _ = rt.tick(0.016);
     let _ = rt.frame(0.016);
@@ -276,7 +261,6 @@ fn global_ctx_font_scale_reflows_wrapped_blocks_and_recovers() {
     let rects_1x = collect_block_rects(&rt);
     assert_no_vertical_overlap(&rects_1x, "global 1.0x");
 
-    // 仅修改全局 ctx.font_scale() 到 2.0，文本与局部字号均完全不变。
     rt.state_mut().pending_global_font_scale = Some(2.0);
     let _ = rt.tick(0.016);
     let _ = rt.frame(0.016);
@@ -291,7 +275,6 @@ fn global_ctx_font_scale_reflows_wrapped_blocks_and_recovers() {
         );
     }
 
-    // 恢复全局 ctx.font_scale() 到 1.0，所有块高度恢复一致。
     rt.state_mut().pending_global_font_scale = Some(1.0);
     let _ = rt.tick(0.016);
     let _ = rt.frame(0.016);
@@ -306,10 +289,6 @@ fn global_ctx_font_scale_reflows_wrapped_blocks_and_recovers() {
         );
     }
 }
-
-// ---------------------------------------------------------------------------
-// 控件局部 zoom 与全局 ctx.font_scale() 乘积叠加与安全上限验证
-// ---------------------------------------------------------------------------
 
 const COMBINED_ROOT_KEY: u64 = 0x7A10_0001;
 const COMBINED_CODE_KEY: u64 = 0x7A10_0002;
@@ -383,7 +362,6 @@ impl Application for CombinedZoomApp {
 
 #[test]
 fn widget_local_zoom_and_global_font_scale_multiply_and_clamp_safely() {
-    // 1. 纯函数契约：乘积叠加、安全上下限与非有限值兜底。
     assert!((combine_widget_zoom(1.0, 1.0) - 1.0).abs() < 1e-5);
     assert!((combine_widget_zoom(1.5, 1.5) - 2.25).abs() < 1e-5);
     assert!((combine_widget_zoom(3.0, 2.0) - 4.0).abs() < 1e-5);
@@ -392,7 +370,6 @@ fn widget_local_zoom_and_global_font_scale_multiply_and_clamp_safely() {
     assert!((combine_widget_zoom(1.5, f32::INFINITY) - 1.5).abs() < 1e-5);
     assert!((combine_widget_zoom(1.5, -2.0) - 1.5).abs() < 1e-5);
 
-    // 2. 运行时端到端：局部 zoom 与全局 ctx.font_scale() 乘积叠加并在极限倍率下触发安全上限。
     let observed = std::sync::Arc::new(std::sync::Mutex::new((1.0_f32, 1.0_f32)));
     let mut rt = AppRuntime::new(
         CombinedZoomApp {
@@ -405,7 +382,6 @@ fn widget_local_zoom_and_global_font_scale_multiply_and_clamp_safely() {
         .widget_rect(COMBINED_CODE_KEY)
         .expect("code block rect at 1x");
 
-    // local = 1.5, global = 1.5 -> 乘积 = 2.25，代码块固有高度严格增大。
     rt.state_mut().local_zoom = 1.5;
     rt.state_mut().pending_global_font_scale = Some(1.5);
     let _ = rt.tick(0.016);
@@ -423,7 +399,6 @@ fn widget_local_zoom_and_global_font_scale_multiply_and_clamp_safely() {
         rect_2_25x.size.y
     );
 
-    // local = 3.0, global = 5.0（全局钳制到 2.0，乘积 6.0 钳制到 4.0，控件内钳制到 3.0）。
     rt.state_mut().local_zoom = 3.0;
     rt.state_mut().pending_global_font_scale = Some(5.0);
     let _ = rt.tick(0.016);

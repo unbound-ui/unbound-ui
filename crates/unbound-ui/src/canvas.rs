@@ -1,8 +1,3 @@
-//! 高层场景绘图画布（`UiCanvas`）。
-//!
-//! 为外部应用提供直观的圆角矩形、边框、图像、文本与 `unbound-widgets` 组件绘制入口，
-//! 自动维护裁剪栈、深度递增与文本图元转换，无需手写 `GpuPrimitiveInstance`。
-
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -31,7 +26,6 @@ use crate::text::{
     text_ctx_with,
 };
 
-/// 单帧通过 [`UiCanvas::custom_viewport`] 声明的外部 GPU 视口挂载条目。
 #[derive(Debug, Clone)]
 pub(crate) struct CanvasCustomViewport {
     pub viewport_id: ViewportId,
@@ -56,10 +50,6 @@ pub(crate) struct CanvasCustomViewport {
 
 pub use unbound_app::TextHitSpan;
 
-/// 当 `opaque_surface == true` 时置位 `PrimFlags::OPAQUE_SURFACE`。
-///
-/// 着色器（`common.glsl`）已按单通道 `DIRECT_RGBA_FILL` / `DIRECT_RGBA_BORDER` 豁免直接色，
-/// 保留此标志位可确保混合「直接色填充 + 主题令牌边框/阴影」的图元仍正确采样不透明 LUT。
 #[inline]
 fn apply_opaque_surface_flag_to(prim: &mut GpuPrimitiveInstance, opaque_surface: bool) {
     if !opaque_surface {
@@ -68,7 +58,6 @@ fn apply_opaque_surface_flag_to(prim: &mut GpuPrimitiveInstance, opaque_surface:
     prim.prim_type_and_flags |= u32::from(PrimFlags::OPAQUE_SURFACE.bits()) << 16;
 }
 
-/// RAII 作用域守卫，确保提前返回或 panic 展开时无损恢复 `opaque_surface_depth`。
 struct OpaqueSurfaceScopeGuard<'c, 'a> {
     canvas: &'c mut UiCanvas<'a>,
     prev_depth: u32,
@@ -80,11 +69,8 @@ impl Drop for OpaqueSurfaceScopeGuard<'_, '_> {
     }
 }
 
-/// 画布内部的文本塑形与字形缓存后端。
 enum CanvasText<'a> {
-    /// 持有独立的 [`TextSystem`] 可变借用（兼容既有调用方与单元测试）。
     System(&'a mut TextSystem),
-    /// 直接借用运行时唯一共享的 [`TextEngine`]、[`GlyphCache`] 与帧淘汰时钟。
     Shared {
         engine: &'a mut TextEngine,
         cache: &'a mut GlyphCache,
@@ -135,7 +121,6 @@ impl CanvasText<'_> {
     }
 }
 
-/// 单个应用帧的场景收集器。
 pub struct UiCanvas<'a> {
     pub(crate) primitives: Vec<GpuPrimitiveInstance>,
     pub(crate) transforms: Vec<GpuTransform>,
@@ -146,9 +131,7 @@ pub struct UiCanvas<'a> {
     pub(crate) backdrops: Vec<BackdropRequest>,
     pub(crate) semantic_regions: Vec<unbound_app::SemanticRegion>,
     pub(crate) custom_viewports: Vec<CanvasCustomViewport>,
-    /// 帧间复用容量的连续文本 Arena（存储完整未截断原文）。
     pub(crate) text_arena: String,
-    /// 与 `text_arena` 配套的文本命中区间列表（每帧 `.clear()` 复用容量）。
     pub(crate) text_spans: Vec<TextHitSpan>,
     viewport_slots: Option<&'a HashMap<ViewportId, u32>>,
     clip_stack: Vec<u32>,
@@ -180,7 +163,6 @@ impl std::fmt::Debug for UiCanvas<'_> {
     }
 }
 
-/// [`UiCanvas`] 容器圆角几何上下文作用域 RAII 守卫，析构时自动弹出对应作用域。
 pub struct CanvasContainerCornerGuard<'g, 'a> {
     canvas: &'g mut UiCanvas<'a>,
 }
@@ -206,15 +188,10 @@ impl core::ops::DerefMut for CanvasContainerCornerGuard<'_, '_> {
 }
 
 impl<'a> UiCanvas<'a> {
-    /// 创建绑定每窗持久化 [`IconAtlas`] 的绘图画布（编译期强制零私有图集不变式，ADR-0078）。
     pub fn new(text: &'a mut TextSystem, icon_atlas: &'a mut IconAtlas, scale: f32) -> Self {
         Self::from_text_backend(CanvasText::System(text), icon_atlas, scale)
     }
 
-    /// 创建直接借用运行时共享 [`TextEngine`]、[`GlyphCache`] 与 [`IconAtlas`] 的绘图画布。
-    ///
-    /// 所有经该画布发射的文本字形与图标都会直接写入 `AppRuntime` 的唯一共享图集缓存，
-    /// 并随 `FrameReport::atlas_uploads` 自动上传至 GPU `AtlasSet`。
     pub fn with_shared_atlases(
         text_engine: &'a mut TextEngine,
         glyph_cache: &'a mut GlyphCache,
@@ -272,19 +249,16 @@ impl<'a> UiCanvas<'a> {
         }
     }
 
-    /// 配置是否启用高对比度模式（透传至 [`IconEmitContext::with_high_contrast`]）。
     #[must_use]
     pub const fn with_high_contrast(mut self, high_contrast: bool) -> Self {
         self.high_contrast = high_contrast;
         self
     }
 
-    /// 动态更新当前画布的高对比度标志。
     pub fn set_high_contrast(&mut self, high_contrast: bool) {
         self.high_contrast = high_contrast;
     }
 
-    /// 配置当前画布的全局圆角解析上下文。
     #[must_use]
     pub const fn with_corner_context(mut self, corner: CornerContext) -> Self {
         self.corner_context = corner;
@@ -292,7 +266,6 @@ impl<'a> UiCanvas<'a> {
         self
     }
 
-    /// 配置当前画布的表面材质解析上下文（同步更新 `corner_context`）。
     #[must_use]
     pub const fn with_surface_context(
         mut self,
@@ -303,18 +276,15 @@ impl<'a> UiCanvas<'a> {
         self
     }
 
-    /// 动态更新当前画布的全局圆角解析上下文。
     pub const fn set_corner_context(&mut self, corner: CornerContext) {
         self.corner_context = corner;
     }
 
-    /// 读取当前画布的全局圆角解析上下文。
     #[must_use]
     pub const fn corner_context(&self) -> CornerContext {
         self.corner_context
     }
 
-    /// 注入帧动画时钟与系统减弱动画策略（同步计算窗口级同相 `shimmer_phase` / `spinner_phase`，ADR-0107 / ADR-0113）。
     #[must_use]
     pub fn with_animation_context(mut self, elapsed_secs: f64, reduced_motion: bool) -> Self {
         self.elapsed_secs = if elapsed_secs.is_finite() && elapsed_secs >= 0.0 {
@@ -332,7 +302,6 @@ impl<'a> UiCanvas<'a> {
         self
     }
 
-    /// 注入完整 [`MotionPolicy`]（同时同步 `reduced_motion` 与全局扫光/旋转相位）。
     #[must_use]
     pub fn with_motion_policy(mut self, policy: MotionPolicy) -> Self {
         self.motion_policy = policy;
@@ -353,30 +322,25 @@ impl<'a> UiCanvas<'a> {
         }
     }
 
-    /// 读取当前帧窗口级统一骨架扫光相位 `[0.0, 1.0)`。
     #[must_use]
     pub const fn shimmer_phase(&self) -> f32 {
         self.shimmer_phase
     }
 
-    /// 读取当前帧窗口级统一加载环旋转相位 `[0.0, 1.0)`。
     #[must_use]
     pub const fn spinner_phase(&self) -> f32 {
         self.spinner_phase
     }
 
-    /// 读取当前画布生效的全局 [`MotionPolicy`]。
     #[must_use]
     pub const fn motion_policy(&self) -> MotionPolicy {
         self.motion_policy
     }
 
-    /// 显式声明本帧绘制包含活跃连续动画，驱动 `FramePacer` 节拍续帧。
     pub fn request_animation_frame(&mut self) {
         self.animation_requested = true;
     }
 
-    /// 登记一次离散定时唤醒需求（用于 `PendingDelay` 等 0-FPS 静默等待期，不置位连续动画保活）。
     pub fn request_discrete_wake_after(&mut self, delay: Duration) {
         let clamped = delay.max(Duration::from_millis(1));
         self.discrete_wake_in = Some(
@@ -385,21 +349,16 @@ impl<'a> UiCanvas<'a> {
         );
     }
 
-    /// 返回本帧绘制期间是否产生了连续动画保活需求。
     #[must_use]
     pub const fn animation_requested(&self) -> bool {
         self.animation_requested
     }
 
-    /// 返回本帧绘制期间登记的最近一次离散单次唤醒延迟。
     #[must_use]
     pub const fn discrete_wake_in(&self) -> Option<Duration> {
         self.discrete_wake_in
     }
 
-    /// 零中间分配地追加预计算的主窗口背景层图元与载荷（如「实时动效」缓存层）。
-    ///
-    /// 自动重定位 `extra_payload_idx`，确保不与后续 UI 图元或载荷冲突。
     pub fn push_raw_background_layer(
         &mut self,
         primitives: &[GpuPrimitiveInstance],
@@ -434,7 +393,6 @@ impl<'a> UiCanvas<'a> {
                 if self.corner_context.settings.is_sharp() {
                     prim.corner_radii = [0; 4];
                 } else {
-                    // ConcaveCorner 的 `radii[2]` 与 `prim.size`/圆心几何强耦合，禁止单独缩放尺寸，仅同步曲率指数。
                     prim.set_corner_n(effective_n);
                 }
             }
@@ -454,7 +412,6 @@ impl<'a> UiCanvas<'a> {
         }
     }
 
-    /// `GpuClipNode` 圆角槽位无操作哨兵矩形（复用 `unbound_gpu::NOOP_ROUNDED_CLIP`）。
     const NOOP_ROUNDED_CLIP: [f32; 4] = unbound_gpu::NOOP_ROUNDED_CLIP;
 
     fn apply_corner_to_clip_node(&self, clip: &mut GpuClipNode) {
@@ -479,7 +436,6 @@ impl<'a> UiCanvas<'a> {
         clip.set_corner_n_pair(effective_n, effective_n);
     }
 
-    /// 创建绑定每窗持久化 [`IconAtlas`] 的绘图画布（[`Self::new`] 的兼容别名）。
     pub fn with_icon_atlas(
         text: &'a mut TextSystem,
         icon_atlas: &'a mut IconAtlas,
@@ -498,7 +454,6 @@ impl<'a> UiCanvas<'a> {
         self.clip_stack.last().copied().unwrap_or(CLIP_NONE)
     }
 
-    /// 压入逻辑像素裁剪矩形；后续绘制都会被限制在该矩形内。
     pub fn push_clip(&mut self, rect: Rect) {
         let idx = self.clips.len() as u32;
         self.clips.push(GpuClipNode::from_aabb([
@@ -510,23 +465,19 @@ impl<'a> UiCanvas<'a> {
         self.clip_stack.push(idx);
     }
 
-    /// 压入遵循当前 [`CornerContext`] 的圆角裁剪矩形。
     pub fn push_rounded_clip(&mut self, rect: Rect, radius: f32) {
         self.push_rounded_clip_radii(rect, [radius; 4]);
     }
 
-    /// 压入遵循当前 [`CornerContext`] 的四角独立圆角裁剪矩形（`[TL, TR, BR, BL]`）。
     pub fn push_rounded_clip_radii(&mut self, rect: Rect, radii: [f32; 4]) {
         let resolved = self.corner_context.resolve_radii(radii, false);
         self.push_rounded_clip_radii_with_corner_n(rect, resolved.radii, resolved.corner_n);
     }
 
-    /// 压入带显式超椭圆指数 `corner_n` 的圆角裁剪矩形（供 Showcase 对比实验等显式覆写）。
     pub fn push_rounded_clip_with_corner_n(&mut self, rect: Rect, radius: f32, corner_n: f32) {
         self.push_rounded_clip_radii_with_corner_n(rect, [radius; 4], corner_n);
     }
 
-    /// 压入带显式超椭圆指数 `corner_n` 的四角独立圆角裁剪矩形（`[TL, TR, BR, BL]`）。
     pub fn push_rounded_clip_radii_with_corner_n(
         &mut self,
         rect: Rect,
@@ -561,23 +512,16 @@ impl<'a> UiCanvas<'a> {
         self.clip_stack.push(idx);
     }
 
-    /// 弹出最近一次压入的裁剪矩形。
     pub fn pop_clip(&mut self) {
         let _ = self.clip_stack.pop();
     }
 
-    /// 返回当前是否处于不透明表面作用域内（[`Self::with_opaque_surface`]）。
     #[inline]
     #[must_use]
     pub const fn in_opaque_surface_scope(&self) -> bool {
         self.opaque_surface_depth > 0
     }
 
-    /// 进入可嵌套的不透明表面作用域（ADR-0128）。
-    ///
-    /// 在 `f` 执行期间发射的图元会自动置位 `PrimFlags::OPAQUE_SURFACE`，使其在透明云母窗口中
-    /// 采样未校准的不透明副主题 LUT（着色器按单通道豁免 `DIRECT_RGBA_FILL` / `DIRECT_RGBA_BORDER`）；
-    /// 退出作用域（含提前返回或 panic 展开）时自动恢复外层嵌套深度。
     pub fn with_opaque_surface<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let guard = OpaqueSurfaceScopeGuard {
             prev_depth: self.opaque_surface_depth,
@@ -592,7 +536,6 @@ impl<'a> UiCanvas<'a> {
         apply_opaque_surface_flag_to(prim, self.opaque_surface_depth > 0);
     }
 
-    /// 压入容器圆角几何上下文作用域（基准未缩放圆角在此按 `corner_context` 缩放一次，与 `clip_stack` 正交）。
     pub fn push_container_corner(
         &mut self,
         rect: Rect,
@@ -603,18 +546,15 @@ impl<'a> UiCanvas<'a> {
         scope
     }
 
-    /// 弹出最内层容器圆角几何上下文作用域。
     pub fn pop_container_corner(&mut self) -> Option<ContainerCornerScope> {
         self.container_stack.pop()
     }
 
-    /// 返回当前最内层容器圆角几何上下文作用域（若存在）。
     #[must_use]
     pub fn current_container_corner(&self) -> Option<ContainerCornerScope> {
         self.container_stack.last().copied()
     }
 
-    /// 在对称 closure 作用域内压入容器圆角几何上下文，退出时自动弹出（与 `clip_stack` 正交）。
     pub fn with_container_corner<R>(
         &mut self,
         rect: Rect,
@@ -625,7 +565,6 @@ impl<'a> UiCanvas<'a> {
         f(&mut guard)
     }
 
-    /// 压入容器圆角几何上下文并返回 RAII 守卫，守卫析构时自动弹出对应作用域。
     #[must_use]
     pub fn container_corner_guard<'g>(
         &'g mut self,
@@ -636,7 +575,6 @@ impl<'a> UiCanvas<'a> {
         CanvasContainerCornerGuard { canvas: self }
     }
 
-    /// 基于当前最内层容器圆角作用域推导子矩形的向内同心圆角；无激活作用域时回退至普通角色缩放。
     #[must_use]
     pub fn resolve_concentric_inner(
         &self,
@@ -651,23 +589,19 @@ impl<'a> UiCanvas<'a> {
         }
     }
 
-    /// 登记一个领域无关自绘语义区域（零布局节点增量、零 GPU 图元开销）。
     pub fn register_semantic_region(&mut self, region: unbound_app::SemanticRegion) {
         self.semantic_regions.push(region);
     }
 
-    /// 只读访问本帧已登记的自绘语义区域列表。
     #[must_use]
     pub fn semantic_regions(&self) -> &[unbound_app::SemanticRegion] {
         &self.semantic_regions
     }
 
-    /// 绘制实心圆角矩形（自动遵循当前 [`CornerContext`]）。
     pub fn rect(&mut self, rect: Rect, radius: f32, fill: Token) {
         self.rect_radii(rect, [radius; 4], fill);
     }
 
-    /// 绘制四角独立圆角实心矩形（`[TL, TR, BR, BL]`，自动遵循当前 [`CornerContext`]）。
     pub fn rect_radii(&mut self, rect: Rect, radii: [f32; 4], fill: Token) {
         let z = self.alloc_depth();
         let mut prim = surface_radii(rect, radii, fill, z);
@@ -677,8 +611,6 @@ impl<'a> UiCanvas<'a> {
         self.primitives.push(prim);
     }
 
-    /// 绘制显式向内同心实心矩形：单次结算（先缩放 `R_outer` 再扣逻辑 `gap`，保留 `effective_n()`，
-    /// 绝不二次缩放、绝不复用 `CORNER_EXEMPT`）。
     pub fn concentric_rect(&mut self, rect: Rect, fallback_base_radii: [f32; 4], fill: Token) {
         let resolved = self.resolve_concentric_inner(rect, fallback_base_radii);
         let z = self.alloc_depth();
@@ -689,7 +621,6 @@ impl<'a> UiCanvas<'a> {
         self.primitives.push(prim);
     }
 
-    /// 绘制带显式超椭圆指数 `corner_n` 的实心圆角矩形（豁免全局圆角覆盖，供对比实验使用）。
     pub fn rect_with_corner_n(&mut self, rect: Rect, radius: f32, corner_n: f32, fill: Token) {
         let z = self.alloc_depth();
         let mut prim = surface(rect, radius, fill, z)
@@ -700,12 +631,10 @@ impl<'a> UiCanvas<'a> {
         self.primitives.push(prim);
     }
 
-    /// 绘制带不透明度的实心圆角矩形（用于淡入/淡出过渡，自动遵循当前 [`CornerContext`]）。
     pub fn rect_alpha(&mut self, rect: Rect, radius: f32, fill: Token, opacity: f32) {
         self.rect_radii_alpha(rect, [radius; 4], fill, opacity);
     }
 
-    /// 绘制带不透明度的四角独立圆角实心矩形（`[TL, TR, BR, BL]`，自动遵循当前 [`CornerContext`]）。
     pub fn rect_radii_alpha(&mut self, rect: Rect, radii: [f32; 4], fill: Token, opacity: f32) {
         let alpha = opacity.clamp(0.0, 1.0);
         if alpha <= 0.0 || rect.size.x <= 0.0 || rect.size.y <= 0.0 {
@@ -720,7 +649,6 @@ impl<'a> UiCanvas<'a> {
         self.primitives.push(prim);
     }
 
-    /// 绘制带边框的圆角矩形（自动遵循当前 [`CornerContext`]）。
     pub fn outlined(
         &mut self,
         rect: Rect,
@@ -737,7 +665,6 @@ impl<'a> UiCanvas<'a> {
         self.primitives.push(prim);
     }
 
-    /// 绘制带显式超椭圆指数 `corner_n` 的描边圆角矩形（豁免全局圆角覆盖，供对比实验使用）。
     pub fn outlined_with_corner_n(
         &mut self,
         rect: Rect,
@@ -756,7 +683,6 @@ impl<'a> UiCanvas<'a> {
         self.primitives.push(prim);
     }
 
-    /// 绘制带不透明度的描边圆角矩形（用于浮层淡入/淡出自定义外观，自动遵循当前 [`CornerContext`]）。
     pub fn outlined_alpha(
         &mut self,
         rect: Rect,
@@ -779,13 +705,11 @@ impl<'a> UiCanvas<'a> {
         self.primitives.push(prim);
     }
 
-    /// 只读访问本帧收集到的应用内亚克力/毛玻璃背板请求。
     #[must_use]
     pub fn backdrops(&self) -> &[BackdropRequest] {
         &self.backdrops
     }
 
-    /// 手动提交一条应用内亚克力/毛玻璃背板请求（深度自动对齐当前画布层级并应用当前 [`CornerContext`]）。
     pub fn push_backdrop(&mut self, mut request: BackdropRequest) {
         request.corner_radii = self
             .corner_context
@@ -797,7 +721,6 @@ impl<'a> UiCanvas<'a> {
         self.backdrops.push(request);
     }
 
-    /// 在指定逻辑矩形内绘制已上传到外部 Bindless 槽位的 RGBA 图像。
     pub fn image(&mut self, rect: Rect, slot: u32, radius: f32, opacity: f32) {
         let alpha = opacity.clamp(0.0, 1.0);
         if alpha <= 0.0 || rect.size.x <= 0.0 || rect.size.y <= 0.0 {
@@ -835,14 +758,12 @@ impl<'a> UiCanvas<'a> {
         self.primitives.push(prim);
     }
 
-    /// 向当前画布追加一条 64B GPU 双纹理对比差值参数并返回其索引（ADR-0144）。
     pub fn push_compare_diff_params(&mut self, params: GpuCompareDiffParams) -> u32 {
         let idx = u32::try_from(self.compare_diff_params.len()).unwrap_or(u32::MAX);
         self.compare_diff_params.push(params);
         idx
     }
 
-    /// 在指定逻辑矩形内以零拷贝双 Bindless 槽位绘制视觉对比差值图像（ADR-0144）。
     pub fn image_with_compare_diff(
         &mut self,
         rect: Rect,
@@ -895,7 +816,6 @@ impl<'a> UiCanvas<'a> {
         self.primitives.push(prim);
     }
 
-    /// 在 Paint-only 路径绘制子视口卷帘分隔线与手柄，不触发布局重排（零 Taffy reflow）。
     pub fn wipe_overlay(
         &mut self,
         node: u64,
@@ -927,11 +847,6 @@ impl<'a> UiCanvas<'a> {
         solved
     }
 
-    /// 在指定逻辑矩形内挂载一个领域无关的外部 GPU 视口容器。
-    ///
-    /// 自动解析已提交的 Bindless 纹理槽位（未绑定时渲染占位表面），并向宿主登记本帧的
-    /// 离屏视口尺寸与布局同步请求；配合 [`crate::UnboundApp::register_viewport_pass_factory`]
-    /// 即可在简化门面下完成外部 GPU 渲染目标的零拷贝合成。
     pub fn custom_viewport(&mut self, rect: Rect, desc: &unbound_widgets::CustomViewportDesc<'_>) {
         let valid_rect = rect.origin.x.is_finite()
             && rect.origin.y.is_finite()
@@ -1001,15 +916,10 @@ impl<'a> UiCanvas<'a> {
         });
     }
 
-    /// 在指定矩形内以统一图标管线绘制任意 [`IconSource`]（默认使用单色前景色 `color`）。
-    ///
-    /// 若传入持续动画类型的 [`IconSource::Animated`]，本入口仅自动注册帧保活需求而不会自动推进
-    /// `progress` 相位；调用方需自行随帧传入更新后的相位，或改用 [`Self::animated_icon`] 获取自驱相位。
     pub fn icon(&mut self, rect: Rect, source: &IconSource, color: Token) {
         self.icon_with_options(rect, source, IconRenderOptions::new(color));
     }
 
-    /// 在指定矩形内以完整 [`IconRenderOptions`] 绘制任意 [`IconSource`]（支持 8 大主流图标形态）。
     pub fn icon_with_options(
         &mut self,
         rect: Rect,
@@ -1060,7 +970,6 @@ impl<'a> UiCanvas<'a> {
         self.next_depth = max_z.saturating_add(1);
     }
 
-    /// 复用上一帧的连续文本 Arena 缓冲区（清空长度但保留容量，实现稳态 0 per-string 分配）。
     #[must_use]
     pub fn with_text_arena_bufs(
         mut self,
@@ -1074,7 +983,6 @@ impl<'a> UiCanvas<'a> {
         self
     }
 
-    /// 取出本帧的连续文本 Arena 缓冲区供下一帧复用。
     #[must_use]
     pub fn take_text_arena_bufs(&mut self) -> (String, Vec<TextHitSpan>) {
         (
@@ -1083,7 +991,6 @@ impl<'a> UiCanvas<'a> {
         )
     }
 
-    /// 导出本帧裁剪节点的逻辑 AABB 列表（无文本命中区间时返回空 `Vec`，零多余分配）。
     #[must_use]
     pub fn clip_aabbs(&self) -> Vec<[f32; 4]> {
         if self.text_spans.is_empty() {
@@ -1093,25 +1000,21 @@ impl<'a> UiCanvas<'a> {
         }
     }
 
-    /// 清空本帧已记录的文本 Arena 内容并保留底层容量。
     pub fn clear_text_arena(&mut self) {
         self.text_arena.clear();
         self.text_spans.clear();
     }
 
-    /// 返回本帧已记录的文本命中区间列表。
     #[must_use]
     pub fn text_spans(&self) -> &[TextHitSpan] {
         &self.text_spans
     }
 
-    /// 返回本帧连续文本 Arena 的底层字符串缓冲。
     #[must_use]
     pub fn text_arena(&self) -> &str {
         &self.text_arena
     }
 
-    /// 按顶层优先与裁剪可见性查询给定逻辑坐标命中的未截断文本原文。
     #[must_use]
     pub fn text_hit_test(&self, pos: Vec2) -> Option<&str> {
         let mut best: Option<&TextHitSpan> = None;
@@ -1125,7 +1028,6 @@ impl<'a> UiCanvas<'a> {
                     if pos.x < min_x || pos.x > max_x || pos.y < min_y || pos.y > max_y {
                         continue;
                     }
-                    // 若文本整体落在裁剪矩形之外，视为不可见。
                     let rect_max = span.rect.max();
                     if rect_max.x <= min_x
                         || span.rect.origin.x >= max_x
@@ -1163,7 +1065,6 @@ impl<'a> UiCanvas<'a> {
         });
     }
 
-    /// 在指定起点绘制单行文本。
     pub fn text(&mut self, origin: Vec2, content: &str, font_size: f32, color: Token) {
         let quads = self.text.shape_line(content, origin, font_size, self.scale);
         if quads.is_empty() {
@@ -1201,12 +1102,10 @@ impl<'a> UiCanvas<'a> {
         }
     }
 
-    /// 在给定矩形内绘制垂直居中、超宽自动尾省略的单行文本。
     pub fn text_elided(&mut self, rect: Rect, content: &str, font_size: f32, color: Token) {
         self.text_elided_alpha(rect, content, font_size, color, 1.0);
     }
 
-    /// 在给定矩形内绘制带不透明度的垂直居中尾省略单行文本。
     pub fn text_elided_alpha(
         &mut self,
         rect: Rect,
@@ -1233,11 +1132,9 @@ impl<'a> UiCanvas<'a> {
             prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, alpha);
             apply_opaque_surface_flag_to(prim, opaque_surface);
         }
-        // 截断文本始终记录完整未截断原文，确保右键复制得到完整内容。
         self.record_text_span(rect, clip, z, content);
     }
 
-    /// 直接提交任意 `unbound-widgets` 控件产出的 `WidgetOutput`（自动解析延迟图标指令并重映射 payload、裁剪节点与深度）。
     pub fn widget(&mut self, mut output: WidgetOutput) {
         if !output.icons.is_empty() || output.overlays.iter().any(|ov| !ov.icons.is_empty()) {
             let scale = self.scale;
@@ -1288,7 +1185,6 @@ impl<'a> UiCanvas<'a> {
             .flatten();
         for mut clip_node in output.clips {
             self.apply_corner_to_clip_node(&mut clip_node);
-            // 若画布外层已压入裁剪栈，则对局部裁剪节点的硬裁剪 AABB 求交，防止越出外层裁剪区。
             if let Some(outer) = parent_aabb {
                 clip_node.aabb_clip = [
                     clip_node.aabb_clip[0].max(outer[0]),
@@ -1337,7 +1233,6 @@ impl<'a> UiCanvas<'a> {
         }
         self.next_depth = max_z.saturating_add(1);
 
-        // 浮层表面脱离外层裁剪栈并按自身相对深度抬升到当前最顶层，同时保留亚克力背板请求。
         for overlay in output.overlays {
             let ov_payload_offset = self.payloads.len() as u32;
             self.payloads.extend(overlay.payloads);
@@ -1408,10 +1303,6 @@ impl<'a> UiCanvas<'a> {
         }
     }
 
-    /// 将当前画布收集到的图元、载荷、裁剪、背板请求与外部 GPU 视口条目打包供 `Application` 适配器使用。
-    ///
-    /// 外部 GPU 视口由适配器改交 `ViewBuilder::custom_viewport_with_layout` 托管以参与完整的
-    /// 离屏目标同步、槽位回写与输入仲裁，因此此处剔除画布内联占位图元以避免重复绘制。
     pub(crate) fn into_widget_output(
         self,
     ) -> (
@@ -1450,7 +1341,6 @@ impl<'a> UiCanvas<'a> {
         )
     }
 
-    /// 将当前画布收集到的内容打包为 `LayerTier::TopMost` 顶层浮层 [`WidgetOutput`]（供 `draw_scale_osd` 自定义外观使用）。
     pub(crate) fn into_topmost_overlay_output(self, key: u64, bounds: Rect) -> WidgetOutput {
         let mut overlay = OverlaySurface::tooltip(key, bounds).with_clip_to_bounds(false);
         let min_z = self
@@ -1481,7 +1371,6 @@ impl<'a> UiCanvas<'a> {
         out
     }
 
-    /// 一行式排版并发射任意实现 [`UiWidget`] 的标准控件（自动接管 `TextCtx` 与图元提交）。
     pub fn emit_widget<W: UiWidget>(
         &mut self,
         node_id: u64,
@@ -1521,7 +1410,6 @@ impl<'a> UiCanvas<'a> {
         self.widget(output);
     }
 
-    /// 便捷发射加载环（`SpinnerDesc::spinning()` 自动消费全局同相 `spinner_phase` 并保活，`reduced_motion` 下切静态帧，ADR-0107）。
     pub fn spinner(&mut self, desc: &unbound_widgets::SpinnerDesc, control: ControlState) {
         if desc.is_spinning() {
             let mut resolved = desc.clone();
@@ -1537,7 +1425,6 @@ impl<'a> UiCanvas<'a> {
         }
     }
 
-    /// 便捷发射单块柔和流光骨架屏（自动消费窗口级同相 `shimmer_phase` 并在动画期自动保活，`reduced_motion` 自动静态帧）。
     pub fn skeleton(&mut self, rect: Rect, desc: SkeletonDesc) {
         let mut resolved = desc;
         resolved.rect = rect;
@@ -1551,11 +1438,6 @@ impl<'a> UiCanvas<'a> {
         self.widget(output);
     }
 
-    /// 便捷发射由 [`LoadingTierPolicy`] 与 [`LoadingGateState`] 驱动的分级加载占位视图。
-    ///
-    /// - `PendingDelay` 静默期不绘制占位图元、不置位连续动画保活，仅登记精确离散唤醒延迟；
-    /// - `Visible` / `Revealing` 阶段自动注入全局同相 `shimmer_phase` 并按 `needs_continuous_animation` 自动保活；
-    /// - `reduced_motion == true` 自动切为静态帧且不触发连续保活。
     pub fn loading_placeholder(
         &mut self,
         rect: Rect,
@@ -1581,7 +1463,6 @@ impl<'a> UiCanvas<'a> {
         self.widget(output);
     }
 
-    /// 便捷发射进度指示器（不确定态自动推进扫描相位并保活，`reduced_motion` 下切静态帧，ADR-0107）。
     pub fn progress(&mut self, desc: &unbound_widgets::ProgressDesc) {
         let mut state = unbound_widgets::ProgressState::new();
         if let Some(value) = desc.value {
@@ -1597,14 +1478,12 @@ impl<'a> UiCanvas<'a> {
         self.widget(unbound_widgets::emit_progress(desc, &state));
     }
 
-    /// 便捷发射动态矢量图标（持续循环预设自动推进相位并保活，`reduced_motion` 下切静态帧，ADR-0107）。
     pub fn animated_icon(
         &mut self,
         node_id: u64,
         desc: &unbound_widgets::AnimatedIconDesc,
         control: ControlState,
     ) {
-        // 静态图标且非减弱动效路径无需克隆描述符，直接零拷贝借用发射。
         if !self.reduced_motion && !desc.is_continuous_animation() {
             self.widget(unbound_widgets::emit_animated_icon(node_id, desc, control));
             return;
@@ -1622,7 +1501,6 @@ impl<'a> UiCanvas<'a> {
         ));
     }
 
-    /// 便捷发射高性能终端日志视图（自动裁剪至 `desc.rect` 并完成文本塑形与图元提交）。
     pub fn terminal_view(
         &mut self,
         node_id: u64,
@@ -1635,7 +1513,6 @@ impl<'a> UiCanvas<'a> {
         self.pop_clip();
     }
 
-    /// 便捷发射语法高亮只读代码块（自动裁剪至 `desc.rect` 并完成文本塑形与图元提交）。
     pub fn code_block(
         &mut self,
         node_id: u64,
@@ -1648,19 +1525,10 @@ impl<'a> UiCanvas<'a> {
         self.pop_clip();
     }
 
-    /// 构造供 `unbound-widgets` 控件发射函数使用的 [`TextCtx`]。
     pub fn text_ctx(&mut self) -> TextCtx<'_> {
         self.text.text_ctx(self.scale)
     }
 
-    /// 访问底层 [`TextSystem`]，便于传给 `unbound_widgets::*_with_shaper` 回调。
-    ///
-    /// 若画布通过 [`Self::with_shared_atlases`] 构造，请优先使用 [`Self::text_ctx`]、
-    /// [`Self::shape_line`] 或 [`Self::try_text_system_mut`]。
-    ///
-    /// # Panics
-    ///
-    /// 当画布绑定共享 `TextEngine` / `GlyphCache` 而非独立 `TextSystem` 时触发 panic。
     pub fn text_system_mut(&mut self) -> &mut TextSystem {
         match &mut self.text {
             CanvasText::System(sys) => sys,
@@ -1672,7 +1540,6 @@ impl<'a> UiCanvas<'a> {
         }
     }
 
-    /// 尝试访问底层 [`TextSystem`]；当画布绑定共享图集后端时返回 `None`。
     #[must_use]
     pub fn try_text_system_mut(&mut self) -> Option<&mut TextSystem> {
         match &mut self.text {
@@ -1681,7 +1548,6 @@ impl<'a> UiCanvas<'a> {
         }
     }
 
-    /// 将单行文本塑形为逻辑像素空间中的字形四边形列表（兼容独立与共享图集后端）。
     pub fn shape_line(
         &mut self,
         text: &str,
@@ -1692,7 +1558,6 @@ impl<'a> UiCanvas<'a> {
         self.text.shape_line(text, origin, font_size, scale)
     }
 
-    /// 当前 DPI 逻辑缩放因子。
     #[must_use]
     pub const fn scale(&self) -> f32 {
         self.scale
@@ -1745,7 +1610,6 @@ mod tests {
         let mut icon_atlas = IconAtlas::new();
         icon_atlas.begin_frame(1);
         let mut canvas = UiCanvas::new(&mut text, &mut icon_atlas, 1.0);
-        // 先在画布上压入一个外层裁剪区，验证子控件局部裁剪索引会按偏移重映射并与外层求交。
         canvas.push_clip(Rect::new(0.0, 0.0, 800.0, 600.0));
 
         let mut output = WidgetOutput::default();
@@ -1760,7 +1624,6 @@ mod tests {
         canvas.widget(output);
         canvas.pop_clip();
 
-        // 随后压入右侧内容区裁剪，确认不会覆盖前面控件的局部裁剪节点。
         canvas.push_clip(Rect::new(300.0, 0.0, 500.0, 600.0));
 
         assert_eq!(canvas.clips.len(), 3);
@@ -1825,7 +1688,6 @@ mod tests {
             assert_eq!(canvas.primitives.len(), 2);
         }
 
-        // 调用方共享 `IconAtlas` 必须收到两枚图标的待上传切片，杜绝私有图集静默丢弃。
         let uploads = icon_atlas.take_pending_uploads();
         assert!(
             uploads.len() >= 2,
@@ -1908,7 +1770,6 @@ mod semantic_region_tests {
         let mut atlas = IconAtlas::new();
         atlas.begin_frame(1);
 
-        // 1. 常规模式：icon_with_options 与 widget 均保留 RGBA8 原彩 PrimType::Image。
         let mut normal_canvas = UiCanvas::new(&mut text, &mut atlas, 1.0);
         normal_canvas.icon_with_options(
             Rect::new(0.0, 0.0, 20.0, 20.0),
@@ -1940,7 +1801,6 @@ mod semantic_region_tests {
             "normal UiCanvas::widget must emit PrimType::Image for FluentColorIcon"
         );
 
-        // 2. 高对比度模式：自动降级为 R8 PrimType::Glyph + Token::TEXT_PRIMARY。
         let mut hc_canvas = UiCanvas::new(&mut text, &mut atlas, 1.0).with_high_contrast(true);
         hc_canvas.icon_with_options(
             Rect::new(0.0, 0.0, 20.0, 20.0),
@@ -1996,7 +1856,6 @@ mod animation_keepalive_tests {
         let mut atlas = IconAtlas::new();
         let rect = Rect::new(0.0, 0.0, 32.0, 32.0);
 
-        // Normal motion: spinning spinner, indeterminate progress, and continuous animated icon all request keepalive.
         let mut c1 = UiCanvas::new(&mut text, &mut atlas, 1.0).with_animation_context(0.3, false);
         c1.spinner(&SpinnerDesc::spinning(rect), ControlState::default());
         assert!(c1.animation_requested());
@@ -2024,7 +1883,6 @@ mod animation_keepalive_tests {
         );
         assert!(c4.animation_requested());
 
-        // Reduced motion: none of them request continuous animation keepalive.
         let mut r1 = UiCanvas::new(&mut text, &mut atlas, 1.0).with_animation_context(0.3, true);
         r1.spinner(&SpinnerDesc::spinning(rect), ControlState::default());
         r1.progress(&ProgressDesc::new(Rect::new(0.0, 0.0, 120.0, 6.0)).indeterminate());
@@ -2049,7 +1907,6 @@ mod animation_keepalive_tests {
         }
 
         fn draw(&mut self, ctx: &AppContext, _canvas: &mut UiCanvas<'_>) {
-            // Unchanged `&AppContext` signature supports draw-time animation keepalive via interior mutability.
             ctx.request_animation_frame();
         }
     }
@@ -2077,7 +1934,6 @@ mod animation_keepalive_tests {
         let mut atlas = IconAtlas::new();
         let rect = Rect::new(0.0, 0.0, 240.0, 120.0);
 
-        // 1. 正常动效下：skeleton 自动消费全局同相 shimmer_phase 并自动保活。
         let mut c1 = UiCanvas::new(&mut text, &mut atlas, 1.0)
             .with_animation_context(f64::from(SKELETON_PERIOD) * 0.25, false);
         assert!((c1.shimmer_phase() - 0.25).abs() < 1e-4);
@@ -2086,7 +1942,6 @@ mod animation_keepalive_tests {
         assert_eq!(c1.primitives.len(), 1);
         assert_eq!(c1.payloads.len(), 1);
 
-        // 2. reduced_motion 下：skeleton 回退为静态单图元且不请求连续保活。
         let mut c2 = UiCanvas::new(&mut text, &mut atlas, 1.0).with_animation_context(0.4, true);
         assert_eq!(c2.shimmer_phase(), 0.0);
         c2.skeleton(rect, SkeletonDesc::new(Rect::ZERO).animated());
@@ -2094,7 +1949,6 @@ mod animation_keepalive_tests {
         assert_eq!(c2.primitives.len(), 1);
         assert!(c2.payloads.is_empty());
 
-        // 3. loading_placeholder：PendingDelay 阶段 0-FPS（无连续保活，仅记录离散唤醒）。
         let policy = LoadingTierPolicy::tiered_spinner_to_skeleton(
             200,
             600,
@@ -2107,7 +1961,6 @@ mod animation_keepalive_tests {
         assert_eq!(c3.discrete_wake_in(), Some(Duration::from_millis(200)));
         assert!(c3.primitives.is_empty());
 
-        // 4. 越过 T1 后进入 Visible 阶段：自动保活并输出 Spinner 图元。
         let _ = gate.tick(0.25, MotionPolicy::normal());
         let mut c4 = UiCanvas::new(&mut text, &mut atlas, 1.0).with_animation_context(0.25, false);
         c4.loading_placeholder(rect, LoadingPlaceholder::new(Rect::ZERO), &policy, &gate);
@@ -2159,7 +2012,6 @@ mod animation_keepalive_tests {
         let mut atlas = IconAtlas::new();
         let rect = Rect::new(12.0, 24.0, 200.0, 80.0);
 
-        // 1. 直接传入 radius <= 0.0 时不写入有限 rounded_clip_0，保持哨兵。
         let mut canvas = UiCanvas::new(&mut text, &mut atlas, 1.0);
         canvas.push_rounded_clip_with_corner_n(rect, 0.0, 2.0);
         canvas.push_rounded_clip_with_corner_n(rect, -4.0, 2.0);
@@ -2171,7 +2023,6 @@ mod animation_keepalive_tests {
         assert_ne!(canvas.clips[2].radii_0, [0; 4]);
         assert_eq!(canvas.clips[2].rounded_clip_0, [112.0, 64.0, 100.0, 40.0]);
 
-        // 2. 在 CornerPreset::Sharp 与 CornerRadiusScale::None 下通过 push_rounded_clip 压栈同样保持哨兵。
         let zero_modes = [
             CornerContext::new(CornerSettings {
                 preset: CornerPreset::Sharp,
@@ -2204,13 +2055,11 @@ mod animation_keepalive_tests {
         let mut atlas = IconAtlas::new();
         let rect = Rect::new(16.0, 32.0, 240.0, 96.0);
 
-        // 1. 极小正值（1e-9）经 f16 打包下溢归零时，必须维持 NOOP_ROUNDED_CLIP 哨兵。
         let mut canvas = UiCanvas::new(&mut text, &mut atlas, 1.0);
         canvas.push_rounded_clip_with_corner_n(rect, 1.0e-9, 2.0);
         assert_eq!(canvas.clips[0].radii_0, [0; 4]);
         assert_eq!(canvas.clips[0].rounded_clip_0, UiCanvas::NOOP_ROUNDED_CLIP);
 
-        // 2. 标准 CssRound 模式下 8px 非零圆角保留有限裁剪矩形与精确半径。
         let mut round_canvas = UiCanvas::new(&mut text, &mut atlas, 1.0).with_corner_context(
             CornerContext::new(CornerSettings {
                 preset: CornerPreset::CssRound,
@@ -2265,12 +2114,10 @@ mod animation_keepalive_tests {
             (((prim.prim_type_and_flags >> 16) as u16) & flag_bit) != 0
         };
 
-        // 1. 作用域外不置位。
         assert!(!canvas.in_opaque_surface_scope());
         canvas.rect(Rect::new(0.0, 0.0, 100.0, 40.0), 4.0, Token::SURFACE);
         assert!(!has_opaque_flag(&canvas.primitives[0]));
 
-        // 2. 进入外层作用域、嵌套内层作用域并逐层退出恢复。
         canvas.with_opaque_surface(|c| {
             assert!(c.in_opaque_surface_scope());
             c.rect(Rect::new(0.0, 44.0, 100.0, 40.0), 4.0, Token::CARD_BG);
@@ -2284,7 +2131,6 @@ mod animation_keepalive_tests {
                     1.0,
                 );
 
-                // 保留 OPAQUE_SURFACE 以便混合「直接色填充 + 主题令牌边框/阴影」图元正确读取不透明 LUT。
                 let mut direct_fill =
                     surface(Rect::new(0.0, 132.0, 40.0, 20.0), 0.0, Token::NONE, 20);
                 direct_fill.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
@@ -2304,22 +2150,20 @@ mod animation_keepalive_tests {
                 out.primitives.push(direct_border);
                 inner.widget(out);
             });
-            // 内层退出后外层仍处于作用域内。
             assert!(c.in_opaque_surface_scope());
             c.rect(Rect::new(0.0, 160.0, 100.0, 40.0), 4.0, Token::SURFACE);
         });
 
-        // 3. 外层退出后准确恢复至非作用域状态。
         assert!(!canvas.in_opaque_surface_scope());
         canvas.rect(Rect::new(0.0, 204.0, 100.0, 40.0), 4.0, Token::SURFACE);
 
-        assert!(!has_opaque_flag(&canvas.primitives[0])); // 作用域外
-        assert!(has_opaque_flag(&canvas.primitives[1])); // 外层 rect
-        assert!(has_opaque_flag(&canvas.primitives[2])); // 内层 outlined
-        assert!(has_opaque_flag(&canvas.primitives[3])); // DIRECT_RGBA_FILL 保留标志位
-        assert!(has_opaque_flag(&canvas.primitives[4])); // DIRECT_RGBA_BORDER 保留标志位
-        assert!(has_opaque_flag(&canvas.primitives[5])); // 内层退出后外层 rect
-        assert!(!has_opaque_flag(&canvas.primitives[6])); // 外层退出后 rect
+        assert!(!has_opaque_flag(&canvas.primitives[0]));
+        assert!(has_opaque_flag(&canvas.primitives[1]));
+        assert!(has_opaque_flag(&canvas.primitives[2]));
+        assert!(has_opaque_flag(&canvas.primitives[3]));
+        assert!(has_opaque_flag(&canvas.primitives[4]));
+        assert!(has_opaque_flag(&canvas.primitives[5]));
+        assert!(!has_opaque_flag(&canvas.primitives[6]));
     }
 
     #[test]

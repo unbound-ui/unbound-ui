@@ -1,16 +1,3 @@
-//! L2 无头集成测试：通过真实指针坐标流验证 `WorkspaceDelegate` 与 `WorkspaceWindowShell`。
-//!
-//! 严格经由 `pointer_move -> pointer_down -> pointer_move -> pointer_up`、`wheel` 与 `frame(dt)`
-//! 驱动，严禁手工构造 `AppEvent::Drag` 绕过命中测试。
-//! 覆盖：
-//! 1. 仅实现 2 个必填方法的最小 `WorkspaceDelegate`；
-//! 2. 壳层融合热区严格互补（Tab 卡片独占、悬停 `×` 禁用起拖、空白标题拖动带、双击最大化/还原）；
-//! 3. 分屏自动退回各窗格内嵌标签栏 + 同窗 `ContentId` 跨组/分屏零重建；
-//! 4. 6 级 Z 序遮挡屏蔽（`WindowContentOverlay` 与模态框屏蔽底层分屏/标签拖拽，且不遮挡 L4 控制钮）；
-//! 5. 窄分屏标签最小宽度钳制（`100..=240dp`）+ 横向滚轮滚动 + 右侧溢出下拉清单；
-//! 6. 沉浸顶栏折叠状态机（`700ms` 停顿 + `500ms` 淡出 + 顶边滑出 + 拖拽/分屏强制展开）；
-//! 7. 嵌套工作台自动级联 `top_inset` 与按深度递进主题视觉 Token。
-
 use std::sync::{Arc, Mutex};
 
 use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
@@ -32,8 +19,6 @@ use unbound_workspace::{
     WorkspacePolicy,
 };
 
-/// 仅实现 `tab_meta` 与 `render_content` 两个必填方法的最小 `WorkspaceDelegate`，
-/// 用于编译期验证其余所有扩展方法均具备默认实现。
 struct MinimalDelegate;
 
 impl WorkspaceDelegate for MinimalDelegate {
@@ -57,13 +42,10 @@ impl WorkspaceDelegate for MinimalDelegate {
     }
 }
 
-/// 观测到的内容挂载作用域记录：`Arc<Mutex<Vec<(ContentId, 最终键, top_inset, 嵌套深度)>>>`。
 type MountObservationLog = Arc<Mutex<Vec<(ContentId, u64, f32, usize)>>>;
 
-/// 生命周期事件记录句柄。
 type LifecycleEventLog = Arc<Mutex<Vec<WorkspaceLifecycleEvent>>>;
 
-/// 带关闭拦截、生命周期日志与挂载作用域观测的测试用 `WorkspaceDelegate`。
 struct RecordingDelegate {
     next_id: u64,
     cancel_close_for: Option<ContentId>,
@@ -93,7 +75,6 @@ impl WorkspaceDelegate for RecordingDelegate {
         ctx: &WorkspaceContentRenderContext,
         ui: &mut ViewBuilder<'_>,
     ) {
-        // 记录本帧在作用域内解析出的最终节点键、top_inset 与嵌套深度，验证同窗零重建。
         let effective_leaf_key = ui.scoped_key(0xBEEF_u64);
         self.observed_mount_keys.lock().expect("lock").push((
             content_id,
@@ -132,7 +113,6 @@ impl WorkspaceDelegate for RecordingDelegate {
     }
 }
 
-/// 使用 `RefCell` 包装可变外壳与代理的真实无头运行宿主，完整走通 `AppRuntime::frame` 管线。
 struct RefCellShellApp {
     shell: std::cell::RefCell<WorkspaceWindowShell>,
     delegate: std::cell::RefCell<RecordingDelegate>,
@@ -225,7 +205,6 @@ fn real_pointer_flow_verifies_fused_shell_hotzone_complementarity() {
         .clone();
     assert!(rt.app().shell.borrow().is_shell_fused());
 
-    // 1. 悬停并拖动第 1 张标签的 `×` 关闭钮：严格禁止 Tab 起拖，且不得触发窗口拖动。
     let close_rect = fused_layout.tab_strip.close_rects[0].expect("close rect");
     let close_center = close_rect.center();
     rt.pointer_move(close_center);
@@ -249,7 +228,6 @@ fn real_pointer_flow_verifies_fused_shell_hotzone_complementarity() {
     );
     rt.frame(1.0 / 60.0);
 
-    // 2. 在第 2 张 Tab 卡片非关闭钮主体区域起拖：独占自身区域并启动 Tab 拖拽，不得触发窗口拖动。
     let tab2_rect = fused_layout.tab_strip.tab_rects[1];
     let tab2_body = Vec2::new(tab2_rect.origin.x + 24.0, tab2_rect.center().y);
     rt.pointer_move(tab2_body);
@@ -273,8 +251,6 @@ fn real_pointer_flow_verifies_fused_shell_hotzone_complementarity() {
     );
     rt.frame(1.0 / 60.0);
 
-    // 3. 空白标题拖动区（严格位于标签条右侧与控制钮左侧之间）：
-    //    单击按压触发窗口拖动，双击触发最大化/还原。
     let drag_center = fused_layout.drag_strip_rect.center();
     assert!(fused_layout.tab_strip.occupied_right_x <= fused_layout.drag_strip_rect.origin.x + 0.5);
     assert!(
@@ -291,7 +267,6 @@ fn real_pointer_flow_verifies_fused_shell_hotzone_complementarity() {
     assert!(rt.app().shell.borrow().active_tab_drag().is_none());
     rt.pointer_up(drag_center, PointerButton::Left);
 
-    // 推进 0.6s 清除上一次双击计数窗口，随后执行真实双击空白标题区。
     rt.frame(0.6);
     rt.pointer_move(drag_center);
     rt.pointer_down(drag_center, PointerButton::Left);
@@ -306,7 +281,6 @@ fn real_pointer_flow_verifies_fused_shell_hotzone_complementarity() {
         "double-clicking blank title drag strip must emit ToggleMaximize, got {cmds_double:?}"
     );
 
-    // 4. 真实点击 `×` 关闭钮：先测试 `before_close` 拦截取消，再放行并触发 `Closed` 生命周期事件。
     rt.app().delegate.borrow_mut().cancel_close_for = Some(ContentId::new(1));
     rt.frame(0.6);
     rt.pointer_move(close_center);
@@ -367,13 +341,11 @@ fn real_pointer_flow_verifies_6_level_z_blocking_and_content_id_zero_rebuild() {
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
     rt.frame(0.0);
 
-    // 1. 分屏后自动退回非融合态，且验证 6 级 Z 序严格递增。
     assert!(!rt.app().shell.borrow().is_shell_fused());
     for pair in WorkspaceZLayer::ALL.windows(2) {
         assert!(pair[0].z_base() < pair[1].z_base());
     }
 
-    // 记录分屏前 ContentId(10) 在 group_a 中的实际挂载键。
     let mount_key_before = observed_mounts
         .lock()
         .expect("lock")
@@ -382,7 +354,6 @@ fn real_pointer_flow_verifies_6_level_z_blocking_and_content_id_zero_rebuild() {
         .expect("content 10 mounted")
         .1;
 
-    // 2. 激活 L3 WindowContentOverlay：验证底层分屏分隔条拖动被屏蔽，而 L4 最大化控制钮仍可点击。
     rt.app()
         .shell
         .borrow_mut()
@@ -395,7 +366,6 @@ fn real_pointer_flow_verifies_6_level_z_blocking_and_content_id_zero_rebuild() {
     let spacer_key = split_key ^ 0x5350_4C54_5F47u64;
     let spacer_center = rt.widget_rect(spacer_key).expect("spacer").center();
 
-    // 尝试用真实指针坐标流拖动分隔条至 x=700。
     rt.pointer_move(spacer_center);
     rt.pointer_down(spacer_center, PointerButton::Left);
     rt.pointer_move(Vec2::new(700.0, spacer_center.y));
@@ -411,7 +381,6 @@ fn real_pointer_flow_verifies_6_level_z_blocking_and_content_id_zero_rebuild() {
         "WindowContentOverlay must block underlying split divider drag"
     );
 
-    // 点击右上角 L4 最大化按钮（TITLE_BAR_MAXIMIZE_ID）：L3 不得遮挡 L4 控制钮。
     let max_btn_rect = rt
         .widget_rect(TITLE_BAR_MAXIMIZE_ID)
         .expect("maximize button rect");
@@ -425,12 +394,10 @@ fn real_pointer_flow_verifies_6_level_z_blocking_and_content_id_zero_rebuild() {
         "L4 TitleBar maximize button must remain clickable above L3 WindowContentOverlay"
     );
 
-    // 按 Esc 沿四级取消链关闭 L3 WindowContentOverlay。
     rt.key(AppKey::Escape, true, Modifiers::default());
     rt.frame(1.0 / 60.0);
     assert!(!rt.app().shell.borrow().is_window_content_overlay_active());
 
-    // 3. 将 ContentId(10) 从 group_a 跨组迁移至 group_b：同窗 `ContentId` 挂载键必须 100% 恒定（零重建）。
     observed_mounts.lock().expect("lock").clear();
     rt.app()
         .shell
@@ -473,7 +440,6 @@ fn real_pointer_flow_verifies_narrow_overflow_menu_and_wheel_scroll() {
     ws.activate_tab(root_group, slots[0]).expect("activate 0");
 
     let (app, _, _) = RefCellShellApp::new(ws, WorkspaceShellConfig::default());
-    // 窄视口 460px，6 个标签按 100dp 最小宽度钳制必然溢出。
     let mut rt = AppRuntime::new(app, Vec2::new(460.0, 500.0));
     rt.frame(0.0);
 
@@ -496,7 +462,6 @@ fn real_pointer_flow_verifies_narrow_overflow_menu_and_wheel_scroll() {
         .expect("scroll right button must exist in narrow strip");
     assert!(layout.tab_strip.scroll_left_button_rect.is_some());
 
-    // 1. 真实点击 `>` 滚动按钮横向步进滚动标签栏。
     rt.pointer_move(scroll_right_rect.center());
     rt.pointer_down(scroll_right_rect.center(), PointerButton::Left);
     rt.pointer_up(scroll_right_rect.center(), PointerButton::Left);
@@ -507,7 +472,6 @@ fn real_pointer_flow_verifies_narrow_overflow_menu_and_wheel_scroll() {
         "clicking scroll right button must advance horizontal scroll offset"
     );
 
-    // 2. 真实滚轮事件继续横向滚动标签栏。
     let strip_pos = layout.tab_strip.viewport_rect.center();
     rt.wheel(strip_pos, Vec2::new(0.0, -3.0));
     rt.frame(1.0 / 60.0);
@@ -516,7 +480,6 @@ fn real_pointer_flow_verifies_narrow_overflow_menu_and_wheel_scroll() {
         "wheel scroll on overflowing tab strip must advance horizontal scroll offset"
     );
 
-    // 3. 真实点击左端常驻「搜索/选择标签页」下拉按钮弹出紧凑 TabActionsFlyout，再点击第 6 个标签项激活。
     rt.pointer_move(list_rect.center());
     rt.pointer_down(list_rect.center(), PointerButton::Left);
     rt.pointer_up(list_rect.center(), PointerButton::Left);
@@ -528,7 +491,6 @@ fn real_pointer_flow_verifies_narrow_overflow_menu_and_wheel_scroll() {
 
     let base_key = rt.app().shell.borrow().config().base_key;
     let last_slot = slots[5];
-    // 第 0 行为可折叠分组标题 `Open tabs`，6 个打开标签依次位于行索引 1..=6。
     let last_item_key = tab_actions_flyout_item_node(base_key, 6);
     rt.dispatch(unbound_app::AppEvent::Click {
         node: last_item_key,
@@ -553,7 +515,6 @@ fn real_pointer_flow_verifies_narrow_overflow_menu_and_wheel_scroll() {
 
 #[test]
 fn real_pointer_flow_verifies_chrome_collapse_and_cascading_nested_top_inset() {
-    // 构造深度 0 -> 深度 1 -> 深度 2 的嵌套工作台。
     let inner_d2_group = WorkspaceNodeId::new(202);
     let inner_d1_group = WorkspaceNodeId::new(201);
     let nested_d2 = LayoutNode::TabGroup(TabGroupNode::new(
@@ -590,7 +551,6 @@ fn real_pointer_flow_verifies_chrome_collapse_and_cascading_nested_top_inset() {
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 700.0));
     rt.frame(0.0);
 
-    // 1. 验证嵌套工作台级联 `top_inset` 与按深度递进主题视觉 Token。
     {
         let shell = rt.app().shell.borrow();
         let inset_d0 = shell.rendered_top_inset(root_group).expect("d0 inset");
@@ -611,8 +571,6 @@ fn real_pointer_flow_verifies_chrome_collapse_and_cascading_nested_top_inset() {
         assert_eq!(m2.border_token, Token::WORKSPACE_NESTED_BORDER_2);
     }
 
-    // 2. 验证单窗格 `allow_chrome_collapse` 沉浸顶栏状态机：
-    //    指针移出顶栏 -> 700ms 停顿 -> 500ms 淡出 -> 折叠；悬停顶边滑出；拖拽/分屏强制展开。
     rt.pointer_move(Vec2::new(400.0, 320.0));
     rt.tick(0.016);
     rt.frame(0.0);
@@ -639,7 +597,6 @@ fn real_pointer_flow_verifies_chrome_collapse_and_cascading_nested_top_inset() {
         ChromeCollapsePhase::Collapsed
     );
 
-    // 悬停顶边（y = 3dp <= 6dp）滑出展开。
     rt.pointer_move(Vec2::new(400.0, 3.0));
     rt.tick(0.200);
     rt.frame(0.0);
@@ -648,7 +605,6 @@ fn real_pointer_flow_verifies_chrome_collapse_and_cascading_nested_top_inset() {
         ChromeCollapsePhase::Expanded
     );
 
-    // 再次折叠后，进入拖拽停靠期必须强制立即展开。
     rt.pointer_move(Vec2::new(400.0, 320.0));
     rt.tick(0.016);
     rt.tick(1.300);
@@ -668,7 +624,6 @@ fn real_pointer_flow_verifies_chrome_collapse_and_cascading_nested_top_inset() {
         ChromeCollapsePhase::Expanded
     );
 
-    // 结束拖拽再次折叠后，分屏必须自动强制展开。
     rt.app()
         .shell
         .borrow_mut()
@@ -831,7 +786,6 @@ fn horizontal_add_dropdown_hooks_fallback_and_switcher_pill_toggle() {
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
     rt.frame(0.0);
 
-    // 1. 验证 show_workspace_switcher_pill = false 释放左侧保留区，且 + | v 与 drag_strip 零交集。
     let fused_layout = rt
         .app()
         .shell
@@ -866,7 +820,6 @@ fn horizontal_add_dropdown_hooks_fallback_and_switcher_pill_toggle() {
         "dropdown button must not overlap drag strip"
     );
 
-    // 2. add_tab_menu_items 为空时，点击 `+` 回退调用 create_default_content() 新建标签。
     let add_center = add_rect.center();
     rt.pointer_move(add_center);
     rt.pointer_down(add_center, PointerButton::Left);
@@ -889,7 +842,6 @@ fn horizontal_add_dropdown_hooks_fallback_and_switcher_pill_toggle() {
         2
     );
 
-    // 3. 启用 add_tab_menu_items：点击 `+` 弹出 BottomStart 锚定菜单并回调 on_add_tab_menu_action。
     rt.app().delegate.borrow_mut().provide_add_menu = true;
     let fused_layout = rt
         .app()
@@ -940,7 +892,6 @@ fn horizontal_add_dropdown_hooks_fallback_and_switcher_pill_toggle() {
         assert_eq!(recorded.add_tab_actions[0].1.group_id, root_group);
     }
 
-    // 4. 点击 `+ | v` 下拉钮：弹出 BottomStart 锚定菜单并回调 on_add_dropdown_action。
     rt.frame(1.0 / 60.0);
     let drop_rect = rt
         .app()
@@ -1094,7 +1045,6 @@ fn fused_and_split_embedded_tabs_render_widget_icon_and_fluent_icon_fallback() {
     let mut rt = AppRuntime::new(app, Vec2::new(1100.0, 640.0));
     rt.frame(0.0);
 
-    // 1. 融合态：前 3 个含图标标签均发射前置 16×16 图标图元，第 4 个无图标标签不发射。
     let fused_layout = rt
         .app()
         .shell
@@ -1121,7 +1071,6 @@ fn fused_and_split_embedded_tabs_render_widget_icon_and_fluent_icon_fallback() {
         "plain fused tab without icon must not render a 16px leading icon"
     );
 
-    // 2. 分屏内嵌态：拆分为左右两窗格后，内嵌标签栏同样完整渲染前置图标。
     let (right_group, _, _) = rt
         .app()
         .shell
@@ -1225,7 +1174,6 @@ fn tab_card_and_close_button_hover_press_states_are_independent_and_close_blocks
         active_card_rect.center().y,
     );
 
-    // 1. 静息态：无悬停/按压态残留。
     assert!(!has_card_token(
         &rt.scene().primitives,
         inactive_card_rect,
@@ -1237,7 +1185,6 @@ fn tab_card_and_close_button_hover_press_states_are_independent_and_close_blocks
         Token::HOVER
     ));
 
-    // 2. 悬停非激活标签本体：仅该卡片呈 NAV_HOVER，关闭钮与兄弟卡片不串扰。
     rt.pointer_move(inactive_body_pt);
     rt.frame(1.0 / 60.0);
     assert!(has_card_token(
@@ -1256,7 +1203,6 @@ fn tab_card_and_close_button_hover_press_states_are_independent_and_close_blocks
         Token::HOVER
     ));
 
-    // 3. 按下非激活标签本体：仅该卡片呈 PRESSED，关闭钮不串扰；松手清除按压态。
     rt.pointer_down(inactive_body_pt, PointerButton::Left);
     rt.frame(1.0 / 60.0);
     assert!(has_card_token(
@@ -1277,7 +1223,6 @@ fn tab_card_and_close_button_hover_press_states_are_independent_and_close_blocks
         Token::PRESSED
     ));
 
-    // 重新激活 slot1 以便继续验证激活卡片与非激活关闭钮。
     rt.app()
         .shell
         .borrow_mut()
@@ -1286,7 +1231,6 @@ fn tab_card_and_close_button_hover_press_states_are_independent_and_close_blocks
         .expect("reactivate slot 1");
     rt.frame(1.0 / 60.0);
 
-    // 4. 悬停激活标签本体：激活卡片保持 CHROME_SURFACE，关闭钮不误亮。
     rt.pointer_move(active_body_pt);
     rt.frame(1.0 / 60.0);
     assert!(has_card_token(
@@ -1300,7 +1244,6 @@ fn tab_card_and_close_button_hover_press_states_are_independent_and_close_blocks
         Token::HOVER
     ));
 
-    // 5. 悬停与按下非激活标签关闭按钮：仅关闭钮亮 HOVER/PRESSED，底层卡片不串扰且拖动绝不起拖。
     let close_pt = inactive_close_rect.center();
     rt.pointer_move(close_pt);
     rt.frame(1.0 / 60.0);
@@ -1342,7 +1285,6 @@ fn tab_card_and_close_button_hover_press_states_are_independent_and_close_blocks
     );
     rt.frame(1.0 / 60.0);
 
-    // 6. 单击关闭按钮：正常关闭 slot2。
     rt.pointer_move(close_pt);
     rt.pointer_down(close_pt, PointerButton::Left);
     rt.pointer_up(close_pt, PointerButton::Left);
@@ -1360,7 +1302,6 @@ fn tab_card_and_close_button_hover_press_states_are_independent_and_close_blocks
         2
     );
 
-    // 7. 分屏内嵌态：同样验证单标签卡片与关闭钮独立悬停/按压态。
     let (_right_group, _, _) = rt
         .app()
         .shell

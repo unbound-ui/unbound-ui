@@ -1,5 +1,3 @@
-//! 统一 `Flyout` 自适应测量、虚拟列表高频过滤、亚克力合批、四级避让防震荡与滚动条 Z 序门禁测试。
-
 use core::cell::Cell;
 
 use unbound_abi::{Dim, RawNodeDesc};
@@ -117,7 +115,6 @@ impl Application for FlyoutTestApp {
                 node: FILTER_TRIGGER_KEY,
                 ..
             } => {
-                // 模拟高频过滤骤缩至 3 行，并在 reduce() 内本地夹紧 scroll_y 以消除额外重建帧。
                 state.virtual_total_rows = 3;
                 if let Some(scroll_key) = state.virtual_scroll_key.get() {
                     let row_height = 32.0;
@@ -141,7 +138,6 @@ impl Application for FlyoutTestApp {
             );
         }
 
-        // 锚点按钮默认置于顶部 (40, 40, 120, 32)，支持测试按需覆写坐标。
         let anchor_rect = state
             .side_anchor_rect
             .unwrap_or_else(|| Rect::new(40.0, 40.0, 120.0, 32.0));
@@ -449,7 +445,6 @@ impl Application for FlyoutTestApp {
                         row_desc.min_height = Dim::px(0.0);
 
                         let row_node = body.container(TWO_COL_ROW_KEY, row_desc, |row| {
-                            // 左栏固定导航（4 项 × 40px = 160px 自然高度，禁止收缩）。
                             let mut left_desc =
                                 RawNodeDesc::container().column().width(Dim::px(160.0));
                             left_desc.flex_shrink = 0.0;
@@ -463,7 +458,6 @@ impl Application for FlyoutTestApp {
                             });
                             state.two_col_left_node.set(Some(left_node));
 
-                            // 右栏自适应滚动容器（12 项 × 36px = 432px，高于左栏 160px）。
                             row.scroll_view(
                                 TWO_COL_RIGHT_SCROLL_KEY,
                                 ScrollViewConfig::vertical()
@@ -534,7 +528,6 @@ fn single_frame_anchored_flyout_fast_path_has_zero_subtree_relayout() {
     runtime.invalidate();
     let _ = runtime.frame(0.016);
 
-    // 空间充足，应走无压缩快路径：0 次二次局部 Taffy 求解。
     assert_eq!(runtime.flyout_subtree_relayout_count(), 0);
     let entry = runtime
         .overlays()
@@ -543,7 +536,6 @@ fn single_frame_anchored_flyout_fast_path_has_zero_subtree_relayout() {
         .iter()
         .find(|e| e.node == FLYOUT_A_KEY)
         .expect("flyout entry registered");
-    // 首帧即精确落在锚点 (40, 40, 120, 32) 下方，无 1 帧滞后。
     assert!(entry.bounds.origin.y >= 72.0);
     assert!((entry.bounds.width() - 240.0).abs() <= 1.0);
 }
@@ -558,7 +550,6 @@ fn single_frame_anchored_flyout_shrink_path_runs_exactly_one_subtree_relayout_an
     runtime.invalidate();
     let _ = runtime.frame(0.016);
 
-    // 内容高度远超可用高度，应仅触发 1 次局部子树重排，且不压住底部排除区 (y >= 420 - 8 = 412)。
     assert_eq!(runtime.flyout_subtree_relayout_count(), 1);
     let entry = runtime
         .overlays()
@@ -573,7 +564,6 @@ fn single_frame_anchored_flyout_shrink_path_runs_exactly_one_subtree_relayout_an
         entry.bounds.max().y
     );
 
-    // 验证滚动条宿主矩形横向严格贴齐 Flyout 外框最右缘。
     let body_scroll = runtime
         .scroll_areas()
         .iter()
@@ -589,7 +579,6 @@ fn adaptive_flyout_grows_with_content_and_clamps_with_fixed_header_footer_and_ri
     let mut runtime = AppRuntime::new(FlyoutTestApp, Vec2::new(800.0, 500.0));
     runtime.state_mut().mode = FlyoutTestMode::SingleAnchored;
 
-    // 1. 内容少时贴身收缩，零二次子树重排。
     runtime.state_mut().long_items = 2;
     runtime.state_mut().with_bottom_exclusion = false;
     runtime.invalidate();
@@ -605,7 +594,6 @@ fn adaptive_flyout_grows_with_content_and_clamps_with_fixed_header_footer_and_ri
         .bounds
         .height();
 
-    // 2. 内容增多且未触达视口上限时自然生长，仍保持零二次子树重排。
     runtime.state_mut().long_items = 5;
     runtime.invalidate();
     let _ = runtime.frame(0.016);
@@ -624,7 +612,6 @@ fn adaptive_flyout_grows_with_content_and_clamps_with_fixed_header_footer_and_ri
         "expected flyout to grow with content: small={small_height}, medium={medium_height}"
     );
 
-    // 3. 触达底部排除区安全上限时仅执行 1 次局部子树重排，固定 Header/Footer 并启用贴右缘滚动条。
     runtime.state_mut().long_items = 28;
     runtime.state_mut().with_bottom_exclusion = true;
     runtime.invalidate();
@@ -669,12 +656,10 @@ fn adaptive_flyout_grows_with_content_and_clamps_with_fixed_header_footer_and_ri
         .expect("flyout body scroll area");
     let host_rect = body_scroll.scrollbar_host_rect.expect("host rect");
 
-    // Header 固定在顶部、Footer 固定在底部，主体滚动视口严格夹在两者之间。
     assert!(header_rect.origin.y >= clamped_bounds.origin.y - 0.5);
     assert!(header_rect.max().y <= body_scroll.viewport.origin.y + 1.0);
     assert!(body_scroll.viewport.max().y <= footer_rect.origin.y + 1.0);
     assert!(footer_rect.max().y <= clamped_bounds.max().y + 0.5);
-    // 滚动生效且滚动条宿主右缘严格贴齐 Flyout 最右缘。
     assert!(body_scroll.content_size.y > body_scroll.viewport.height());
     assert!((host_rect.max().x - clamped_bounds.max().x).abs() <= 1.0);
 }
@@ -687,7 +672,6 @@ fn virtual_fixed_row_ten_thousand_items_bounds_emitted_rows_and_clamps_filter_sh
     runtime.state_mut().virtual_total_rows = 10_000;
     runtime.invalidate();
     let _ = runtime.frame(0.016);
-    // 再跑一帧使首帧尺寸估算与实际世界矩形完全收敛。
     runtime.invalidate();
     let _ = runtime.frame(0.016);
 
@@ -701,7 +685,6 @@ fn virtual_fixed_row_ten_thousand_items_bounds_emitted_rows_and_clamps_filter_sh
 
     let (first_initial, end_initial, _) = runtime.state().last_virtual_window.get();
     let emitted_initial = end_initial.saturating_sub(first_initial);
-    // 320dp 高度、32dp 行高下，可见窗口槽位上界约为 10 + 1 = 11 行，绝不随 10,000 行线性增长。
     assert!(
         emitted_initial > 0 && emitted_initial <= 16,
         "expected bounded visible rows for 10,000-item list, got {emitted_initial}"
@@ -712,7 +695,6 @@ fn virtual_fixed_row_ten_thousand_items_bounds_emitted_rows_and_clamps_filter_sh
         runtime.scene().primitives.len()
     );
 
-    // 滚动至深处第 5,000 行附近，验证可见窗口保持常量上界。
     runtime
         .context()
         .set_scroll_offset(scroll_key, Vec2::new(0.0, 160_000.0));
@@ -725,7 +707,6 @@ fn virtual_fixed_row_ten_thousand_items_bounds_emitted_rows_and_clamps_filter_sh
     );
     assert!(end_deep.saturating_sub(first_deep) <= 16);
 
-    // 派发过滤事件触发 reduce() 将列表骤缩至 3 行并本地夹紧 scroll_y，断言零额外 force_rebuild。
     let _ = runtime.dispatch(AppEvent::Click {
         node: FILTER_TRIGGER_KEY,
         pos: Vec2::ZERO,
@@ -776,7 +757,6 @@ fn nested_flyouts_exceeding_max_backdrop_tiers_and_native_popup_degrade_material
     runtime.invalidate();
     let _ = runtime.frame(0.016);
 
-    // 超过 MAX_FLYOUT_BACKDROP_TIERS (4) 的第 5 层必须自动降级跳过模糊 Pass。
     assert_eq!(
         runtime.last_frame_split_z_tiers(),
         MAX_FLYOUT_BACKDROP_TIERS
@@ -791,27 +771,22 @@ fn nested_flyouts_exceeding_max_backdrop_tiers_and_native_popup_degrade_material
     );
     assert_eq!(stats.composite_count as usize, MAX_FLYOUT_BACKDROP_TIERS);
 
-    // 仅声明 `prefer_native_popup(true)` 但仍在主窗口 GPU 管线内联绘制时，
-    // 不得被静态降级，必须继承全局 Acrylic 并发射应用内亚克力后景请求（连续两帧均成立）。
     runtime.state_mut().mode = FlyoutTestMode::NativePopupSingle;
     runtime.invalidate();
     let _ = runtime.frame(0.016);
     assert_eq!(runtime.last_frame_split_z_tiers(), 1);
     assert_eq!(runtime.scene().backdrops.len(), 1);
-    // 次帧在 `sync_native_popups` 已运行后仍留在主窗内联绘制，继续保持亚克力模糊。
     runtime.invalidate();
     let _ = runtime.frame(0.016);
     assert_eq!(runtime.last_frame_split_z_tiers(), 1);
     assert_eq!(runtime.scene().backdrops.len(), 1);
 
-    // 仅当浮层真正脱离主窗口进入独立 OS 原生子窗渲染时，才自动降级为半透明底板（0 个模糊请求）。
     let _ = runtime.set_native_popup_detached_render(FLYOUT_A_KEY, true);
     assert!(runtime.is_native_popup_detached_render(FLYOUT_A_KEY));
     let _ = runtime.frame(0.016);
     assert_eq!(runtime.last_frame_split_z_tiers(), 0);
     assert!(runtime.scene().backdrops.is_empty());
 
-    // 解除独立原生子窗渲染回到主窗内联绘制后，自动恢复应用内亚克力。
     let _ = runtime.set_native_popup_detached_render(FLYOUT_A_KEY, false);
     assert!(!runtime.is_native_popup_detached_render(FLYOUT_A_KEY));
     let _ = runtime.frame(0.016);
@@ -826,7 +801,6 @@ fn flyout_material_routing_covers_drag_resize_and_explicit_override_precedence()
         .context_mut()
         .set_surface_style(SurfaceStyle::Acrylic);
 
-    // 1. 声明拖拽/缩放过渡帧时自动降级为半透明底板（0 个模糊请求）。
     runtime.state_mut().mode = FlyoutTestMode::MaterialRoutingSingle {
         prefer_native_popup: false,
         dragging_or_resizing: true,
@@ -837,7 +811,6 @@ fn flyout_material_routing_covers_drag_resize_and_explicit_override_precedence()
     assert_eq!(runtime.last_frame_split_z_tiers(), 0);
     assert!(runtime.scene().backdrops.is_empty());
 
-    // 2. 运行时视口活跃缩放周期同样自动降级；退出缩放后恢复亚克力。
     runtime.state_mut().mode = FlyoutTestMode::MaterialRoutingSingle {
         prefer_native_popup: true,
         dragging_or_resizing: false,
@@ -854,8 +827,6 @@ fn flyout_material_routing_covers_drag_resize_and_explicit_override_precedence()
     assert_eq!(runtime.last_frame_split_z_tiers(), 1);
     assert_eq!(runtime.scene().backdrops.len(), 1);
 
-    // 3. 显式 `surface_override` 保持最高优先级：即使同时处于独立原生子窗与拖拽缩放帧，
-    // 显式指定 Acrylic 仍发射后景模糊请求。
     runtime.state_mut().mode = FlyoutTestMode::MaterialRoutingSingle {
         prefer_native_popup: true,
         dragging_or_resizing: true,
@@ -868,7 +839,6 @@ fn flyout_material_routing_covers_drag_resize_and_explicit_override_precedence()
     assert_eq!(runtime.last_frame_split_z_tiers(), 1);
     assert_eq!(runtime.scene().backdrops.len(), 1);
 
-    // 4. 主窗内联亚克力环境下显式指定 Solid 同样以显式覆盖为准（0 个模糊请求）。
     let _ = runtime.set_native_popup_detached_render(FLYOUT_A_KEY, false);
     runtime.set_viewport_resizing(false);
     runtime.state_mut().mode = FlyoutTestMode::MaterialRoutingSingle {
@@ -894,8 +864,6 @@ fn avoidance_session_jitter_100_frames_has_at_most_one_transition() {
     .with_min_size(Vec2::new(120.0, 80.0))
     .with_shrink_axes(AvoidanceShrinkAxes::Horizontal);
 
-    // 在临界视口宽度 200dp 附近以 ±1dp 连续抖动 100 帧（1600ms，远超 200ms 冷却时间），
-    // 非对称升级余量（20dp）必须彻底抑制来回震荡。
     for frame in 0..100u64 {
         let width = if frame % 2 == 0 { 199.0 } else { 201.0 };
         let cfg = AvoidanceLayoutConfig::new(Rect::new(0.0, 0.0, width, 400.0));
@@ -953,12 +921,10 @@ fn cross_layer_exclusion_zone_shrinks_popup_safe_area_without_displacing_chrome(
     let solved_chrome = out.solution.get(10).expect("chrome item");
     let solved_popup = out.solution.get(20).expect("popup item");
 
-    // 底层 Chrome 绝对不能被上层 Popup 推挤。
     assert_eq!(solved_chrome.resolved_rect, chrome_rect);
     assert_eq!(solved_chrome.offset, Vec2::ZERO);
     assert!(!solved_chrome.displaced);
 
-    // 上层 Popup 必须避开跨层排除区与底层 Chrome。
     assert!(
         solved_popup.resolved_rect.max().y <= 512.5,
         "popup bottom {} intruded into bottom exclusion zone (512.0)",
@@ -978,7 +944,6 @@ fn exclusive_group_flyouts_auto_dismiss_previous_peer_and_dispatch_event() {
     let _ = runtime.frame(0.016);
     assert!(runtime.overlays().stack().contains(FLYOUT_A_KEY));
 
-    // 同组打开 B：应自动关闭 A 并派发 OverlayDismissed { node: FLYOUT_A_KEY }。
     runtime.state_mut().mode = FlyoutTestMode::ExclusivePair {
         open_a: true,
         open_b: true,
@@ -999,7 +964,6 @@ fn non_overlapping_sibling_flyouts_batch_into_single_split_z_tier() {
     let _ = runtime.frame(0.016);
     assert_eq!(runtime.last_frame_split_z_tiers(), 1);
 
-    // 切换为重叠同级 Flyout 时，必须拆分为 2 个独立 split_z 分段。
     runtime.state_mut().mode = FlyoutTestMode::OverlappingSiblings;
     runtime.invalidate();
     let _ = runtime.frame(0.016);
@@ -1071,7 +1035,6 @@ fn stacked_flyouts_keep_top_scrollbar_z_strictly_above_both_backdrops_and_right_
         bottom_backdrop.z
     );
 
-    // 验证实际发射至 GPU 的顶层滚动条图元 Z 序严格高于底层与顶层浮层底板。
     let has_top_scrollbar_primitive = runtime.scene().primitives.iter().any(|prim| {
         let right_x = prim.local_pos[0] + prim.size[0];
         prim.depth_u16() > top_backdrop.z
@@ -1090,7 +1053,6 @@ fn stacked_flyouts_keep_top_scrollbar_z_strictly_above_both_backdrops_and_right_
 
 #[test]
 fn adaptive_auto_flyout_both_axis_shrinks_without_scrollbars_and_activates_per_overflow_axis() {
-    // 1. 短且窄内容：宽/高均紧贴内容收缩且双向均不显示滚动条。
     let mut runtime = AppRuntime::new(FlyoutTestApp, Vec2::new(800.0, 600.0));
     runtime.state_mut().mode = FlyoutTestMode::AdaptiveAutoAxis;
     runtime.state_mut().adaptive_scroll_axis = ScrollAxis::Both;
@@ -1151,7 +1113,6 @@ fn adaptive_auto_flyout_both_axis_shrinks_without_scrollbars_and_activates_per_o
         "narrow content must not render horizontal scrollbar thumb"
     );
 
-    // 2. 仅纵向溢出（超高但窄）：高度受安全区钳制，仅激活纵向滚动条，横向仍不溢出。
     let mut tall_rt = AppRuntime::new(FlyoutTestApp, Vec2::new(800.0, 320.0));
     tall_rt.state_mut().mode = FlyoutTestMode::AdaptiveAutoAxis;
     tall_rt.state_mut().adaptive_scroll_axis = ScrollAxis::Both;
@@ -1206,7 +1167,6 @@ fn adaptive_auto_flyout_both_axis_shrinks_without_scrollbars_and_activates_per_o
         "narrow tall overflow must not activate horizontal scrollbar thumb"
     );
 
-    // 3. 仅横向溢出（极窄视口 + 超宽子项，但高度很短）：宽度受安全区钳制，仅激活横向滚动条，不截断丢失内容。
     let mut wide_rt = AppRuntime::new(FlyoutTestApp, Vec2::new(260.0, 500.0));
     wide_rt.state_mut().mode = FlyoutTestMode::AdaptiveAutoAxis;
     wide_rt.state_mut().adaptive_scroll_axis = ScrollAxis::Both;
@@ -1266,7 +1226,6 @@ fn adaptive_auto_flyout_both_axis_shrinks_without_scrollbars_and_activates_per_o
         "short wide overflow must not activate vertical scrollbar thumb"
     );
 
-    // 4. 双向同时溢出（极窄且极矮视口 + 超宽超高内容）：宽/高均受安全区钳制，双向滚动条同时激活。
     let mut both_rt = AppRuntime::new(FlyoutTestApp, Vec2::new(260.0, 240.0));
     both_rt.state_mut().mode = FlyoutTestMode::AdaptiveAutoAxis;
     both_rt.state_mut().adaptive_scroll_axis = ScrollAxis::Both;
@@ -1346,7 +1305,6 @@ fn adaptive_auto_flyout_horizontal_only_axis_propagates_and_activates_horizontal
 
 #[test]
 fn two_column_flyout_scroll_none_with_adaptive_scroll_view_expands_then_clamps_in_two_passes() {
-    // 1. 空间充足视口：Pass 1 自然撑开至 max(左栏 160px, 右栏 432px)，零二次子树重排，右栏无溢出且无滚动条。
     let mut ample_rt = AppRuntime::new(FlyoutTestApp, Vec2::new(800.0, 700.0));
     ample_rt.state_mut().mode = FlyoutTestMode::TwoColumnAdaptiveNone;
     ample_rt.state_mut().long_items = 12;
@@ -1424,7 +1382,6 @@ fn two_column_flyout_scroll_none_with_adaptive_scroll_view_expands_then_clamps_i
         "right column must not activate vertical scrollbar in ample viewport"
     );
 
-    // 2. 空间受限视口：触发 Pass 2 局部子树重排，收缩至可用空间并激活右栏垂直滚动条，同时左栏不坍缩。
     let mut tight_rt = AppRuntime::new(FlyoutTestApp, Vec2::new(800.0, 320.0));
     tight_rt.state_mut().mode = FlyoutTestMode::TwoColumnAdaptiveNone;
     tight_rt.state_mut().long_items = 12;
@@ -1499,7 +1456,6 @@ fn two_column_flyout_scroll_none_with_adaptive_scroll_view_expands_then_clamps_i
 
 #[test]
 fn anchored_side_flyout_horizontal_shrink_relayouts_once_and_wraps_vertical_text() {
-    // 1. 宽裕视口下 RightStart 全宽展开，零二次子树重排，作为基线测量文本自然高度。
     let mut ample_rt = AppRuntime::new(FlyoutTestApp, Vec2::new(900.0, 500.0));
     ample_rt.state_mut().mode = FlyoutTestMode::HorizontalAnchoredShrink { wrapped_text: true };
     ample_rt.state_mut().side_anchor_rect = Some(Rect::new(40.0, 60.0, 40.0, 32.0));
@@ -1528,8 +1484,6 @@ fn anchored_side_flyout_horizontal_shrink_relayouts_once_and_wraps_vertical_text
         .expect("ample text in world")
         .world_rect;
 
-    // 2. 窄视口下锚点偏左：左侧可用 ~108px、右侧可用 ~212px，均小于自然宽度（约 420px），
-    //    右侧 >= min_w(120) -> 收缩至右侧可用宽度并触发恰好 1 次局部子树重排，默认 Vertical 轴下文本折行增高。
     let mut tight_rt = AppRuntime::new(FlyoutTestApp, Vec2::new(400.0, 500.0));
     tight_rt.state_mut().mode = FlyoutTestMode::HorizontalAnchoredShrink { wrapped_text: true };
     tight_rt.state_mut().side_anchor_rect = Some(Rect::new(120.0, 60.0, 40.0, 32.0));
@@ -1603,8 +1557,6 @@ fn anchored_side_flyout_horizontal_shrink_relayouts_once_and_wraps_vertical_text
 
 #[test]
 fn anchored_side_flyout_horizontal_shrink_honors_explicit_horizontal_and_both_scroll_axes() {
-    // 1. LeftStart 锚定 + 显式 ScrollAxis::Horizontal：两侧均不足自然宽 420，左侧 224 > 右侧 116 且 >= 120，
-    //    在左侧收缩贴边、仅触发 1 次局部重排并激活横向滚动条（不激活纵向滚动条）。
     let mut horiz_rt = AppRuntime::new(FlyoutTestApp, Vec2::new(400.0, 420.0));
     horiz_rt.state_mut().mode = FlyoutTestMode::HorizontalAnchoredShrink {
         wrapped_text: false,
@@ -1659,8 +1611,6 @@ fn anchored_side_flyout_horizontal_shrink_honors_explicit_horizontal_and_both_sc
         "explicit Horizontal axis must not activate vertical scrollbar thumb"
     );
 
-    // 2. RightStart 锚定 + 显式 ScrollAxis::Both（超宽且超高内容）：
-    //    横向与纵向同时收缩、仅触发 1 次局部重排，双向滚动条同时激活。
     let mut both_rt = AppRuntime::new(FlyoutTestApp, Vec2::new(400.0, 260.0));
     both_rt.state_mut().mode = FlyoutTestMode::HorizontalAnchoredShrink {
         wrapped_text: false,
@@ -1828,7 +1778,6 @@ fn native_popup_dismissed_suppresses_anchor_reopen_within_window() {
     let child_pos = child_rect.center();
     let other_pos = other_rect.center();
 
-    // 1. 原生弹窗关闭后 250ms 窗口内再次点击锚点本体：吸收按下并抑制抬起，不重开。
     let _ = rt.notify_native_popup_dismissed(POPUP_KEY);
     let _ = rt.frame(0.08);
     assert!(!rt.state().open);
@@ -1842,7 +1791,6 @@ fn native_popup_dismissed_suppresses_anchor_reopen_within_window() {
     );
     assert!(!rt.state().open);
 
-    // 2. 原生弹窗关闭后 250ms 窗口内点击锚点子树节点：同样吸收，不重开。
     rt.state_mut().open = true;
     rt.invalidate();
     let _ = rt.frame(0.016);
@@ -1859,7 +1807,6 @@ fn native_popup_dismissed_suppresses_anchor_reopen_within_window() {
     );
     assert!(!rt.state().open);
 
-    // 3. 原生弹窗关闭后 250ms 窗口内点击其他无关控件：严禁误吞，立即正常响应。
     rt.state_mut().open = true;
     rt.invalidate();
     let _ = rt.frame(0.016);
@@ -1875,7 +1822,6 @@ fn native_popup_dismissed_suppresses_anchor_reopen_within_window() {
         "unrelated control click within 250ms window must NOT be swallowed"
     );
 
-    // 4. 超过 250ms 抑制窗口后再次点击锚点：正常放行并重新打开浮层。
     rt.state_mut().open = true;
     rt.invalidate();
     let _ = rt.frame(0.016);
@@ -1997,7 +1943,6 @@ fn flyout_header_with_close_and_header_bar_with_close_render_icon_only_and_dismi
         }
     }
 
-    // 1. `header_with_close`：渲染 28x28 `×` 图标按钮（无障碍语义为 Button / "Close"），点击即关闭。
     let mut rt = AppRuntime::new(HeaderCloseApp, Vec2::new(640.0, 420.0));
     let _ = rt.frame(0.016);
     let close_rect = rt
@@ -2014,7 +1959,6 @@ fn flyout_header_with_close_and_header_bar_with_close_render_icon_only_and_dismi
         .expect("close icon button must expose a11y node");
     assert_eq!(close_a11y.role, Role::Button);
     assert_eq!(close_a11y.label, "Close");
-    // 确认未额外挂载可见的 "Close" 文本节点，仅保留图标按钮自身。
     assert!(
         rt.semantics()
             .iter()
@@ -2032,7 +1976,6 @@ fn flyout_header_with_close_and_header_bar_with_close_render_icon_only_and_dismi
     assert!(!rt.state().open);
     assert!(!rt.overlays().stack().contains(FLYOUT_KEY));
 
-    // 2. `header_bar_with_close`：自定义左侧内容 + 右侧标准 28x28 `×` 关闭图标按钮，点击即关闭。
     rt.state_mut().mode = HeaderMode::BarWithClose;
     rt.state_mut().open = true;
     rt.invalidate();
@@ -2050,7 +1993,6 @@ fn flyout_header_with_close_and_header_bar_with_close_render_icon_only_and_dismi
     assert_eq!(rt.state().close_clicks, 2);
     assert!(!rt.state().open);
 
-    // 3. 无标题轻菜单：不挂载任何关闭按钮。
     rt.state_mut().mode = HeaderMode::Headerless;
     rt.state_mut().open = true;
     rt.invalidate();
@@ -2068,7 +2010,6 @@ fn non_modal_flyout_auto_focuses_on_open_degrades_escape_and_restores_trigger_fo
     use unbound_widgets::overlay::OverlayKind;
     use unbound_widgets::{ButtonDesc, TextInputDesc};
 
-    // 1. 校验 `FlyoutDesc::auto_focus_on_open` 默认策略与显式覆写优先级。
     assert!(FlyoutDesc::anchored(1, Placement::BottomStart).auto_focus_on_open);
     assert!(
         FlyoutDesc::anchored(1, Placement::BottomStart)
@@ -2231,7 +2172,6 @@ fn non_modal_flyout_auto_focuses_on_open_degrades_escape_and_restores_trigger_fo
     let mut rt = AppRuntime::new(AutoFocusApp, Vec2::new(640.0, 420.0));
     let _ = rt.frame(0.016);
 
-    // 2. 非模态 Popover 含可聚焦子节点：打开首帧自动入焦至首个子节点，Esc 退栈并归还焦点给触发按钮。
     rt.focus_node(Some(TRIGGER_KEY));
     let _ = rt.frame(0.016);
     assert_eq!(rt.context().focused_raw(), Some(TRIGGER_KEY));
@@ -2257,7 +2197,6 @@ fn non_modal_flyout_auto_focuses_on_open_degrades_escape_and_restores_trigger_fo
         "Escape dismissal must restore focus to trigger button via ReturnFocusEntry"
     );
 
-    // 3. 非模态 Popover 无可聚焦子节点：打开首帧落于浮层容器本身，Esc 退栈并归还触发按钮焦点。
     rt.state_mut().case = FocusCase::PopoverEmpty;
     rt.state_mut().open = true;
     rt.invalidate();
@@ -2274,7 +2213,6 @@ fn non_modal_flyout_auto_focuses_on_open_degrades_escape_and_restores_trigger_fo
     assert!(!rt.state().open);
     assert_eq!(rt.context().focused_raw(), Some(TRIGGER_KEY));
 
-    // 4. Popover 内含文本输入框且处于 IME 组合态：首次 Esc 取消 IME 组合态不关浮层，二次 Esc 退栈并还焦。
     rt.state_mut().case = FocusCase::PopoverWithInput;
     rt.state_mut().open = true;
     rt.invalidate();
@@ -2306,7 +2244,6 @@ fn non_modal_flyout_auto_focuses_on_open_degrades_escape_and_restores_trigger_fo
     assert!(!rt.state().open, "second Escape must dismiss Popover");
     assert_eq!(rt.context().focused_raw(), Some(TRIGGER_KEY));
 
-    // 5. Tooltip 与 WindowOverlay 默认不抢焦，焦点保留在触发按钮上。
     for non_focusing_case in [FocusCase::Tooltip, FocusCase::WindowOverlay] {
         rt.state_mut().case = non_focusing_case;
         rt.state_mut().open = true;
@@ -2420,8 +2357,6 @@ fn input_attached_dropdowns_and_non_stealing_flyout_preserve_input_focus() {
     let mut rt = AppRuntime::new(InputAttachedApp, Vec2::new(720.0, 480.0));
     let _ = rt.frame(0.016);
 
-    // 1. SearchBox 聚焦期间打开附着型候选 Popover（`.with_auto_focus_on_open(false)`）：
-    //    不抢占 SearchBox 焦点，继续键入正常生效，按 Esc 退栈后仍保持聚焦在 SearchBox。
     rt.focus_node(Some(SEARCH_KEY));
     let _ = rt.text("rust");
     let _ = rt.frame(0.016);
@@ -2441,7 +2376,6 @@ fn input_attached_dropdowns_and_non_stealing_flyout_preserve_input_focus() {
     let _ = rt.frame(0.016);
     assert_eq!(rt.search_box_value(SEARCH_KEY).as_deref(), Some("rust ui"));
 
-    // 首次 Esc 遵循三段降级：先由非空 SearchBox 消费清空输入文本，不关闭附着浮层。
     let (_, consumed_clear) =
         rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     let _ = rt.frame(0.016);
@@ -2453,7 +2387,6 @@ fn input_attached_dropdowns_and_non_stealing_flyout_preserve_input_focus() {
     );
     assert_eq!(rt.context().focused_raw(), Some(SEARCH_KEY));
 
-    // 切换焦点至普通 Combobox 后按 Esc：直接退栈关闭附着浮层并保持原焦点不被抢占。
     rt.focus_node(Some(COMBO_KEY));
     let _ = rt.frame(0.016);
     assert_eq!(rt.context().focused_raw(), Some(COMBO_KEY));
@@ -2462,10 +2395,8 @@ fn input_attached_dropdowns_and_non_stealing_flyout_preserve_input_focus() {
     let _ = rt.frame(0.016);
     assert!(consumed_dismiss);
     assert!(!rt.state().attached_open);
-    // 附着浮层退栈后经 `ReturnFocusEntry` 归还至打开前的锚定输入框 `SEARCH_KEY`。
     assert_eq!(rt.context().focused_raw(), Some(SEARCH_KEY));
 
-    // 2. Combobox 与 AddressBar 挂载并保持各自输入焦点不被意外抢占。
     rt.focus_node(Some(COMBO_KEY));
     let _ = rt.frame(0.016);
     assert_eq!(rt.context().focused_raw(), Some(COMBO_KEY));
@@ -2539,7 +2470,6 @@ fn flyout_three_tier_viewport_height_contract() {
         }
     }
 
-    // 1. 短内容 + 高窗（1920x1080）：紧贴内容自然高度，不虚撑留白，不激活滚动条。
     let mut tall_rt = AppRuntime::new(TierApp, Vec2::new(1920.0, 1080.0));
     tall_rt.state_mut().row_count = 3;
     tall_rt.invalidate();
@@ -2577,7 +2507,6 @@ fn flyout_three_tier_viewport_height_contract() {
         "short content must not activate vertical scrollbar thumb"
     );
 
-    // 2. 长内容 + 高窗（1920x1080）：突破旧 600dp 经验上限伸展至安全区并激活按需滚动条。
     tall_rt.state_mut().row_count = 40;
     tall_rt.invalidate();
     let _ = tall_rt.frame(0.016);
@@ -2617,7 +2546,6 @@ fn flyout_three_tier_viewport_height_contract() {
         "long content exceeding safe viewport must activate vertical scrollbar thumb"
     );
 
-    // 3. 长内容 + 矮窗（1280x360）：严格钳制在安全区内零溢出，并自动激活按需滚动条。
     let mut short_rt = AppRuntime::new(TierApp, Vec2::new(1280.0, 360.0));
     short_rt.state_mut().row_count = 40;
     short_rt.invalidate();
@@ -2675,7 +2603,6 @@ fn flyout_floating_defaults_to_adaptive_height_without_silent_fixed_cap() {
         }
 
         fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
-            // 仅提供位置与宽度：高度自动保持 Auto 无显式上限。
             let desc = FlyoutDesc::floating(Vec2::new(40.0, 40.0), 280.0)
                 .with_padding(FlyoutPadding::Comfortable)
                 .with_scroll(FlyoutScrollBody::scrollable(ScrollPersistence::Ephemeral));
@@ -2790,8 +2717,6 @@ fn flyout_body_virtual_first_frame_uses_safe_viewport_instead_of_360dp_cap() {
         }
     }
 
-    // 1920x1080 视口下，若首帧仍被硬编码 360dp 截断则仅渲染 ~13 行（360/32 + overscan）；
-    // 修复后按安全区高度（1064dp）估算，首帧可见切片行数必然显著高于 25 行。
     let mut rt = AppRuntime::new(VirtualFirstFrameApp, Vec2::new(1920.0, 1080.0));
     let _ = rt.frame(0.016);
     let visible_rows = rt.state().first_frame_visible_count.get();
@@ -2829,13 +2754,11 @@ fn flyout_anchored_exclusion_zone_has_no_double_safe_margin_subtraction() {
 
         fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
             let (anchor_rect, placement) = if state.top_bar {
-                // 顶部 48dp 贴边排除区（gap=6dp -> 顶安全边界应为 54.0，而非双重扣减后的 62.0）。
                 ui.register_avoidance_exclusion_zone(
                     ExclusionZone::new(Rect::new(0.0, 0.0, 1280.0, 48.0)).with_gap(6.0),
                 );
                 (Rect::new(40.0, 650.0, 120.0, 32.0), Placement::TopStart)
             } else {
-                // 底部 60dp 贴边排除区（y=660..720，gap=8dp -> 底安全边界应为 652.0，而非双重扣减后的 644.0）。
                 ui.register_avoidance_exclusion_zone(
                     ExclusionZone::new(Rect::new(0.0, 660.0, 1280.0, 60.0)).with_gap(8.0),
                 );
@@ -2874,7 +2797,6 @@ fn flyout_anchored_exclusion_zone_has_no_double_safe_margin_subtraction() {
         }
     }
 
-    // 1. 底部贴边排除区场景：底边精准贴齐 652.0（660 - 8），绝不再额外扣减 8dp 至 644.0。
     let mut rt = AppRuntime::new(ExclMarginApp, Vec2::new(1280.0, 720.0));
     rt.state_mut().top_bar = false;
     rt.invalidate();
@@ -2894,7 +2816,6 @@ fn flyout_anchored_exclusion_zone_has_no_double_safe_margin_subtraction() {
         bottom_bounds.max().y
     );
 
-    // 2. 顶部贴边排除区场景：顶边精准贴齐 54.0（48 + 6），绝不再额外扣减 8dp 至 62.0。
     rt.state_mut().top_bar = true;
     rt.invalidate();
     let _ = rt.frame(0.016);

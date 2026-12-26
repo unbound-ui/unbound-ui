@@ -1,16 +1,3 @@
-//! 浏览器式实时 Tab 拆窗拖出、标签栏 `0ms` 实时合入与内容区延迟预览状态机（ADR-0054 / ADR-0067）。
-//!
-//! 本模块零 GPU、零平台依赖，将工作区标签与整窗拖拽建模为混合停靠双态状态机：
-//! - [`LiveTabDragPhase::AttachedInTabStrip`]：标签位于某个窗口的可见标签栏内，主轴拖动 `0ms` 实时重排；
-//! - [`LiveTabDragPhase::DetachedLiveWindow`]：偏离超过脱离阈值（默认 `36dp`）瞬间拆出为
-//!   独立真窗口（嵌套工作台自动经 `Workspace::from_detached_slot` 拆去外层壳）并锚定光标跟随；
-//!   拖入任意嵌套层级可见标签栏 `±8dp` 磁吸带（深度优先）时拥有 `0ms` 绝对优先权，立即清除内容区预览并实时合入/重排；
-//!   悬停目标窗内容区四象限或按住 `Alt` 嵌套时，经 `80ms` 防掠过迟滞与 `12dp` 退出滞回带仅更新
-//!   `hover_indicator: Option<LiveDockIndicator>` 延迟预览态，不提前改写目标窗 `Workspace` 树、不隐藏被拖窗口，
-//!   并透出半透明跟随信号（`PREVIEW_DRAGGED_WINDOW_ALPHA = 0.65`）；
-//! - 仅在最终 `commit` 且目标窗 `accepts_dock_drop` 二次校验通过时才执行延迟原子分屏/嵌套并记 1 条撤销，
-//!   `Esc` 取消或移出预览区时零改树、撤销栈洁净。
-
 use std::collections::HashSet;
 use std::fmt;
 
@@ -34,41 +21,27 @@ use crate::tree::{
 use crate::undo::TopologyChangeKind;
 use crate::workspace::Workspace;
 
-/// 默认标签栏即时吸回上下磁吸容差（单位：dp）。
 pub const DEFAULT_TAB_REATTACH_MARGIN_DP: f64 = 8.0;
 
-/// 实时试停期间内容区四象限分屏与 `Alt` 嵌套的默认退出滞回带宽度（单位：dp）。
 pub const DEFAULT_LIVE_DOCK_EXIT_HYSTERESIS_DP: f64 = 12.0;
 
-/// 内容区四象限分屏与 `Alt` 嵌套悬停预览的默认防掠过迟滞时长（单位：毫秒）。
 pub const DEFAULT_LIVE_DOCK_DWELL_MS: u64 = 80;
 
-/// 内容区悬停预览期间被拖拽窗口的推荐半透明跟随不透明度（`0.65`）。
 pub const PREVIEW_DRAGGED_WINDOW_ALPHA: f32 = 0.65;
 
-/// 参与浏览器式实时拆窗/吸回会话的单个窗口状态。
 #[derive(Clone, Debug)]
 pub struct LiveWindowEntry {
-    /// 窗口唯一标识。
     pub window_id: WindowId,
-    /// 可选原生平台窗口句柄（如 Win32 `HWND`），用于与外部 OS Z 序探测表关联。
     pub native_handle: Option<isize>,
-    /// 是否为主窗口。
     pub is_main_window: bool,
-    /// 窗口当前在统一逻辑坐标系下的外框矩形（dp）。
     pub bounds: LayoutRect,
-    /// 窗口常规（非最大化）尺寸与位置（dp）；源窗最大化拆出新窗时继承此尺寸。
     pub normal_bounds: LayoutRect,
-    /// 窗口当前工作区实例。
     pub workspace: Workspace,
-    /// 窗口布局度量（标签栏高度与嵌套内缩）。
     pub metrics: SnapshotLayoutMetrics,
-    /// 当前窗口是否接受停靠落点（默认为 `true`；为 `false` 时作为实体拒收窗阻断穿透）。
     pub accepts_dock_drop: bool,
 }
 
 impl LiveWindowEntry {
-    /// 构造常规窗口条目（默认 `normal_bounds == bounds`，`native_handle == None`，`accepts_dock_drop == true`）。
     #[must_use]
     pub fn new(
         window_id: WindowId,
@@ -89,114 +62,78 @@ impl LiveWindowEntry {
         }
     }
 
-    /// 显式设置当前窗口是否接受停靠落点（`false` 时不触发实时试停靠且阻断后方窗穿透）。
     #[must_use]
     pub const fn with_accepts_dock_drop(mut self, accepts_dock_drop: bool) -> Self {
         self.accepts_dock_drop = accepts_dock_drop;
         self
     }
 
-    /// 显式绑定原生平台窗口句柄（如 Win32 `HWND`）。
     #[must_use]
     pub const fn with_native_handle(mut self, native_handle: Option<isize>) -> Self {
         self.native_handle = native_handle;
         self
     }
 
-    /// 显式指定常规尺寸（适用于最大化源窗还原拆出场景）。
     #[must_use]
     pub fn with_normal_bounds(mut self, normal_bounds: LayoutRect) -> Self {
         self.normal_bounds = normal_bounds;
         self
     }
 
-    /// 计算该窗口当前是否仅含唯一顶层普通标签（单标签窗口拖动时直接移动整窗）。
     #[must_use]
     pub fn is_single_tab_window(&self) -> bool {
         self.workspace.root().top_level_slot_count() == 1
     }
 }
 
-/// 拆出真窗悬停至其他窗格内容区边缘、中心或按住 `Alt` 时的停靠落点描述。
 #[derive(Clone, Debug, PartialEq)]
 pub struct LiveDockIndicator {
-    /// 目标窗口标识。
     pub target_window_id: WindowId,
-    /// 命中的目标标签组标识。
     pub target_group_id: NodeId,
-    /// 停靠候选（内容区四向分屏 `EdgeSplit`、标签栏插入 `TabBarInsert` 或 `Alt` 嵌套 `Nest`）。
     pub candidate: DockCandidate,
-    /// 目标窗口内对应热区或预期落点矩形（统一逻辑坐标系 dp）。
     pub indicator_rect: LayoutRect,
-    /// 是否为 `Alt` 嵌套指示。
     pub is_nest: bool,
 }
 
-/// 浏览器式实时 Tab 拖拽当前所处阶段。
 #[derive(Clone, Debug, PartialEq)]
 pub enum LiveTabDragPhase {
-    /// 贴附在某个窗口的可见标签栏内，水平或垂直拖动实时重排。
     AttachedInTabStrip {
-        /// 当前所在窗口标识。
         window_id: WindowId,
-        /// 当前所在标签组标识（支持外层与内层嵌套标签栏）。
         group_id: NodeId,
-        /// 当前被拖动的标签槽位标识。
         slot_id: SlotId,
-        /// 当前插入槽位索引。
         insert_index: usize,
-        /// 当前标签栏逻辑矩形（用于脱离阈值与滞回计算）。
         tab_bar_rect: LayoutRect,
-        /// 当前所在标签栏是否为垂直标签栏（决定主轴镜像方向）。
         is_vertical: bool,
     },
-    /// 已拆出为 100% 不透明独立真窗口（或正在拖动单标签整窗），锚定光标实时跟随或在目标窗实时试停。
     DetachedLiveWindow {
-        /// 当前跟随光标移动的真窗口标识（试停期间可能处于隐藏态）。
         live_window_id: WindowId,
-        /// 该真窗口内承载被拖标签的标签组标识。
         group_id: NodeId,
-        /// 当前被拖动的标签槽位标识。
         slot_id: SlotId,
-        /// 真窗口当前外框逻辑矩形（dp）。
         window_bounds: LayoutRect,
-        /// 是否为临时拆出的新窗口（`false` 表示拖动原有的单标签窗口本身）。
         is_ephemeral_window: bool,
-        /// 当前在目标窗口内容区激活的实时停靠落点描述（四象限分屏 / `Alt` 嵌套）。
         hover_indicator: Option<LiveDockIndicator>,
     },
 }
 
-/// 启动浏览器式实时 Tab 拖拽的初始化参数。
 #[derive(Clone, Debug)]
 pub struct LiveTabDragStartParams {
-    /// 发起拖拽的源窗口标识。
     pub source_window: WindowId,
-    /// 被拖拽标签槽位标识。
     pub slot_id: SlotId,
-    /// 指针按下时的统一逻辑坐标（dp）。
     pub press_cursor: Point2D,
-    /// 是否按住 `Ctrl`（复制语义；单例自动退化为移动）。
     pub duplicate_requested: bool,
-    /// 该标签是否为不可复制的全局单例。
     pub is_singleton: bool,
-    /// 供新建拆出窗口分配的起始窗口 ID（单调递增避免冲突）。
     pub next_window_id: u64,
 }
 
-/// 单步指针移动、提交或取消后产出给运行器/测试宿主执行的结构化动作。
 #[derive(Clone, Debug, PartialEq)]
 pub enum LiveTabDragAction {
-    /// 本帧无结构性或坐标变更。
     None,
-    /// 在标签栏内完成水平或垂直实时重排。
     ReorderedInTabStrip {
         window_id: WindowId,
         group_id: NodeId,
         slot_id: SlotId,
         insert_index: usize,
     },
-    /// 超过脱离阈值瞬间拆出为真实独立窗口（无需等待松手）。
     DetachedToNewLiveWindow {
         source_window: WindowId,
         new_window_id: WindowId,
@@ -207,19 +144,16 @@ pub enum LiveTabDragAction {
         duplicated: bool,
         singleton_degraded: bool,
     },
-    /// 拖动原单标签窗口进入实时整窗跟随态（不新建重复窗口）。
     StartedSingleTabWindowMove {
         window_id: WindowId,
         window_bounds: LayoutRect,
         slot_id: SlotId,
     },
-    /// 独立真窗口实时跟随光标移动（或已在目标窗内进入无预览实时试停态）。
     MovedLiveWindow {
         window_id: WindowId,
         new_bounds: LayoutRect,
         indicator: Option<LiveDockIndicator>,
     },
-    /// 拖动真窗进入目标窗口标签栏磁吸带瞬间无缝吸回，并在试停期隐藏原窗口待最终提交/取消收敛。
     ReattachedToTabStrip {
         destroyed_window_id: WindowId,
         target_window_id: WindowId,
@@ -228,12 +162,10 @@ pub enum LiveTabDragAction {
         insert_index: usize,
         target_tab_bar_rect: LayoutRect,
     },
-    /// 正常松手落定（窗口或标签已处于最终真实态）。
     CommittedInPlace {
         active_window_id: WindowId,
         slot_id: SlotId,
     },
-    /// 在内容区四象限分屏或 `Alt` 嵌套试停激活时松手：固化目标窗布局并统一销毁临时真窗。
     CommittedEdgeOrNestDock {
         destroyed_window_id: WindowId,
         target_window_id: WindowId,
@@ -241,34 +173,22 @@ pub enum LiveTabDragAction {
         candidate: DockCandidate,
         slot_id: SlotId,
     },
-    /// 取消或系统中断：原子回滚全部窗口拓扑至起拖前快照，并销毁全部临时拆出窗口。
     RolledBack {
         restored_window_ids: Vec<WindowId>,
         destroyed_temp_windows: Vec<WindowId>,
     },
 }
 
-/// 单步推进后的返回结果。
 #[derive(Clone, Debug)]
 pub struct LiveTabDragStep {
-    /// 本步触发的动作。
     pub action: LiveTabDragAction,
-    /// 本步后所处阶段（`commit` 或 `cancel` 后为 `None`）。
     pub phase: Option<LiveTabDragPhase>,
-    /// 本步产生的工作区生命周期事件（供宿主零孤儿同步页面状态）。
     pub lifecycle_events: Vec<WorkspaceLifecycleEvent>,
-    /// 本步进入试停隐藏保护态（隐藏而不销毁）的窗口标识列表。
     pub hidden_windows: Vec<WindowId>,
-    /// 本步从试停隐藏态复显回自由空间的窗口标识列表。
     pub shown_windows: Vec<WindowId>,
-    /// 本步提交后应由宿主权威销毁回收的隐藏窗口标识列表（默认为空）。
     pub destroyed_windows: Vec<WindowId>,
-    /// 本步提交时由 `Ctrl` 复制产生的 `(占位 ContentId, 源 ContentId)` 映射表，供壳层经 `CloneProvider` 回填真实克隆 ID。
     pub cloned_content_origins: Vec<(ContentId, ContentId)>,
-    /// 本步是否已处于或刚刚触发目标窗口真实 `Workspace` 实时试停改树（如整窗拖入标签栏）。
     pub live_dock_applied: bool,
-    /// 本步是否处于内容区延迟停靠预览态，供宿主将被拖窗口设为半透明跟随（`alpha = 0.65`）；
-    /// 离开预览区、合入标签栏、`commit` 或 `cancel` 时自动回落为 `false`（复原 `1.0`）。
     pub dim_dragged_window: bool,
 }
 
@@ -291,14 +211,12 @@ impl LiveTabDragStep {
         }
     }
 
-    /// 返回本步是否需要将当前被拖拽窗口设为半透明跟随（`alpha = 0.65`）。
     #[must_use]
     pub const fn should_dim_dragged_window(&self) -> bool {
         self.dim_dragged_window
     }
 }
 
-/// 浏览器式实时 Tab 拖拽启动或执行错误。
 #[derive(Clone, Debug, PartialEq)]
 pub enum LiveTabDragError {
     WindowNotFound(WindowId),
@@ -328,8 +246,6 @@ impl From<WorkspaceError> for LiveTabDragError {
     }
 }
 
-/// 冻结目标窗口快照后的单次热区探测结果。
-/// 整窗拖入目标窗标签栏磁吸带时的内部合入参数包。
 struct WholeWindowTabBarDockInput {
     live_window_id: WindowId,
     group_id: NodeId,
@@ -355,13 +271,11 @@ enum FrozenHoverHit {
     ContentDock(LiveDockIndicator),
 }
 
-/// 起拖前保存的单窗快照，用于 `Esc`/右键/系统中断原子回滚与最终原子撤销压栈。
 #[derive(Clone, Debug)]
 struct BaselineWindowState {
     entry: LiveWindowEntry,
 }
 
-/// 进入目标窗口时冻结的热区基准快照与移入前目标工作区备份。
 #[derive(Clone, Debug)]
 struct FrozenTargetState {
     window_id: WindowId,
@@ -370,14 +284,12 @@ struct FrozenTargetState {
     pre_dock_workspace: Workspace,
 }
 
-/// 正在等待防掠过迟滞（默认 `80ms`）的停靠候选。
 #[derive(Clone, Debug)]
 struct PendingDwellState {
     indicator: LiveDockIndicator,
     entered_at_ms: u64,
 }
 
-/// 当前已实时写入目标窗口的停靠状态。
 #[derive(Clone, Debug)]
 struct ActiveLiveDockState {
     indicator: LiveDockIndicator,
@@ -386,41 +298,29 @@ struct ActiveLiveDockState {
     undo_kind: TopologyChangeKind,
 }
 
-/// 若拆出的独立窗由 `TabSlotKind::Nested` 拆包而来，保留外层元信息以便重新合入其他窗时完整打包。
 #[derive(Clone, Debug)]
 struct UnwrappedNestedMeta {
     original_slot_id: SlotId,
     custom_title: Option<String>,
 }
 
-/// 从活窗克隆出的待合入载荷（不破坏原活窗以便移出复显）。
 enum DetachedDockPayload {
     SingleSlot(TabSlot),
     ColorGroup(TabColorGroup, Vec<TabSlot>),
-    /// 单组多标签整窗载荷：拖入标签栏/中心按序展平，拖入边缘形成独立分屏组。
     TabGroup(TabGroupNode),
-    /// 含分屏子树整窗载荷：拖入边缘保留完整分屏子树，拖入标签栏/中心包装为嵌套工作台。
     SplitSubtree(LayoutNode),
 }
 
-/// 慢拖成组/入组双标签预览快照（供 UI 层同时高亮框住被拖标签与目标标签）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct GroupMergePreview {
-    /// 当前窗口标识。
     pub window_id: WindowId,
-    /// 当前标签组标识。
     pub group_id: NodeId,
-    /// 被拖拽的标签槽位标识。
     pub dragged_slot_id: SlotId,
-    /// 被悬停的目标标签槽位标识。
     pub target_slot_id: SlotId,
-    /// 拖入已有组时为 `Some(已有组 ID)`；未分组互拖新建组时为 `None`。
     pub existing_color_group: Option<ColorGroupId>,
-    /// 预览高亮使用的语义颜色（已有组取该组颜色，新建组取按现有组数循环的预设色）。
     pub preview_color: TabGroupColor,
 }
 
-/// 按当前标签组内既有色彩组数量生成下一个默认标题与循环预设色。
 fn next_default_color_group_style(existing_count: usize) -> (String, TabGroupColor) {
     let presets = TabGroupColor::presets();
     (
@@ -429,7 +329,6 @@ fn next_default_color_group_style(existing_count: usize) -> (String, TabGroupCol
     )
 }
 
-/// 进入同组标签栏拖拽时冻结的卡片几何基准，用于慢拖成组无阻塞协同判定。
 #[derive(Clone, Debug)]
 struct SlowDragStripBaseline {
     window_id: WindowId,
@@ -438,80 +337,42 @@ struct SlowDragStripBaseline {
     is_vertical: bool,
 }
 
-/// 浏览器式实时 Tab 拆窗、即时吸回与无预览实时试停状态机。
-///
-/// 持有参与拖拽的全部窗口工作区与几何矩形（按 Z 序从顶到底排列），在单次按住鼠标期间
-/// 支持无限次 `AttachedInTabStrip ↔ DetachedLiveWindow` 与跨窗内容区四象限分屏/`Alt` 嵌套试停往返，
-/// 并在任意时刻支持原子无损回滚。
 #[derive(Clone, Debug)]
 pub struct LiveTabDragSession {
     policy: DragPolicy,
-    /// 当前可见活跃窗口列表（索引 0 为最顶层 Z 序）。
     windows: Vec<LiveWindowEntry>,
-    /// 起拖瞬间的完整多窗快照（用于原子回滚与最终原子撤销压栈）。
     baseline_windows: Vec<BaselineWindowState>,
-    /// 本次会话期间动态创建过的临时拆出窗口 ID 集合。
     ephemeral_windows: Vec<WindowId>,
-    /// 试停期处于隐藏保护态的窗口（临时拆出窗或单标签源窗，绝不在试停期销毁）。
     hidden_windows: Vec<LiveWindowEntry>,
-    /// 光标相对当前被拖标签卡片左上角的原始点击偏移（dp）。
     grab_offset_in_tab: Point2D,
-    /// 光标相对拆出真窗口左上角的锚定偏移（dp）。
     grab_offset_in_window: Point2D,
-    /// 起拖按下点（用于单标签窗口位移阈值判定）。
     press_cursor: Point2D,
-    /// 当前所处阶段。
     phase: Option<LiveTabDragPhase>,
-    /// 是否请求 `Ctrl` 复制。
     duplicate_requested: bool,
-    /// 被拖标签是否为不可复制的全局单例。
     is_singleton: bool,
-    /// 是否已经执行过 `Ctrl` 克隆（避免反复拆合多次克隆）。
     duplicate_performed: bool,
-    /// 下一个可分配的新窗口 ID。
     next_window_id: u64,
-    /// 下一个可分配的克隆内容/槽位 ID（若需纯逻辑克隆）。
     next_cloned_id: u64,
-    /// 本次会话 `Ctrl` 复制产生的 `(占位 ContentId, 源 ContentId)` 映射记录。
     cloned_content_origins: Vec<(ContentId, ContentId)>,
-    /// 若本次拖拽的是整个标签色彩组标题头，记录当前窗口内对应的色彩组 ID。
     dragged_color_group: Option<ColorGroupId>,
-    /// 若当前拆出的独立窗由 `TabSlotKind::Nested` 拆包而来，记录外层元信息。
     unwrapped_nested_meta: Option<UnwrappedNestedMeta>,
-    /// 外部注入的当前帧 OS 顶层窗口 Z 序命中约束。
     os_topmost_hint: OsTopmostWindowHint,
-    /// 内容区四象限分屏与 `Alt` 嵌套防掠过迟滞时长（毫秒，默认 `80`）。
     live_dock_dwell_ms: u64,
-    /// 实时试停退出滞回带宽度（dp，默认 `12.0`）。
     live_dock_exit_hysteresis_dp: f64,
-    /// 进入目标窗口时冻结的热区基准快照与移入前目标工作区备份。
     frozen_target: Option<FrozenTargetState>,
-    /// 正在等待防掠过迟滞的停靠候选。
     pending_dwell: Option<PendingDwellState>,
-    /// 当前已实时写入目标窗口的停靠状态（仅用于整窗拖拽命中标签栏的 `0ms` 实时试停）。
     active_live_dock: Option<ActiveLiveDockState>,
-    /// 当前在目标窗口内容区激活的纯悬停延迟预览落点（不提前改树、不隐藏被拖窗口）。
     active_content_preview: Option<LiveDockIndicator>,
-    /// 上一帧的 `alt_held` 状态，用于修饰键切换时立即解除旧候选滞回。
     last_alt_held: bool,
-    /// 是否由整窗标题栏拖拽发起（ADR-0067，启用多形态整窗打包与标签栏实时试停回滚）。
     whole_window_drag: bool,
-    /// 同组单标签拖拽期间协同运行的慢拖成组状态机（不阻塞 `0ms` 实时重排，停留满 `400ms` 触发成组）。
     slow_drag_group: Option<SlowDragGroupStateMachine>,
-    /// 当前所在标签组的冻结卡片几何基准（避免 `0ms` 重排后目标卡片位移重置慢拖计时）。
     slow_drag_strip_baseline: Option<SlowDragStripBaseline>,
-    /// 最近一次 `commit` 提交产生的慢拖状态机结算结果（供宿主消费而无需维护第二份状态机）。
     last_slow_drag_outcome: Option<SlowDragDropOutcome>,
-    /// 最近一次 `commit` 通过 `FormNewColorGroup` 新建的色彩组标识（供宿主弹出编辑器）。
     last_created_color_group_id: Option<ColorGroupId>,
-    /// 最近一次更新时的指针全局逻辑坐标（用于提交时判定是否在目标窗内取消未生效的 `Alt` 嵌套）。
     last_cursor: Point2D,
 }
 
 impl LiveTabDragSession {
-    /// 启动一次浏览器式实时 Tab 拖拽会话。
-    ///
-    /// `windows_top_to_bottom` 按真实 OS Z 序从顶到底传入。
     pub fn begin(
         windows_top_to_bottom: Vec<LiveWindowEntry>,
         params: LiveTabDragStartParams,
@@ -605,9 +466,6 @@ impl LiveTabDragSession {
             })
         };
 
-        // 仅当拖动唯一顶层槽位时按单标签整窗移动路径相对窗口原点计算抓握偏移；
-        // 若窗口顶层仅 1 个含多个叶子标签的嵌套工作台且拖动的是其内层子标签，
-        // 需与 `update_attached` 判定语义对齐，沿用标签卡片局部抓握偏移。
         let is_dragging_unique_top_level_slot = matches!(
             source_entry.workspace.root(),
             LayoutNode::TabGroup(g) if g.id == source_group_id && g.slots.len() == 1
@@ -685,7 +543,6 @@ impl LiveTabDragSession {
         })
     }
 
-    /// 启动整组标签色彩组（`TabColorGroup`）实时重排、拆窗与跨窗/同窗停靠会话。
     pub fn begin_color_group(
         windows_top_to_bottom: Vec<LiveWindowEntry>,
         source_window: WindowId,
@@ -736,13 +593,6 @@ impl LiveTabDragSession {
         Ok(session)
     }
 
-    /// 启动整窗标题栏实时停靠会话（ADR-0067）。
-    ///
-    /// 直接进入 [`LiveTabDragPhase::DetachedLiveWindow`] 阶段（`is_ephemeral_window = false`），
-    /// 复用冻结 `BaselineHitSnapshot`、`12dp` 退出滞回带、试停期隐藏复用与多形态整窗打包规则：
-    /// - 单标签窗口：拆包为普通标签；
-    /// - 单组多标签窗口：拖入标签栏或中心按序展平，拖入边缘成独立分屏组；
-    /// - 含分屏子树窗口：拖入边缘保留完整分屏子树，拖入标签栏或中心包装为嵌套工作台。
     pub fn begin_whole_window(
         mut windows_top_to_bottom: Vec<LiveWindowEntry>,
         source_window: WindowId,
@@ -785,7 +635,6 @@ impl LiveTabDragSession {
             })
             .collect();
 
-        // 若源窗处于最大化（宽于常规外框），按水平点击比例锚定至常规尺寸；否则保持精确局部偏移。
         let grab_offset_x = if source_entry.bounds.width > source_entry.normal_bounds.width + 1.0
             && source_entry.bounds.width > 0.0
         {
@@ -864,14 +713,12 @@ impl LiveTabDragSession {
         })
     }
 
-    /// 配置实时试停内容区四象限分屏与 `Alt` 嵌套的防掠过迟滞时长（毫秒）。
     #[must_use]
     pub const fn with_live_dock_dwell_ms(mut self, dwell_ms: u64) -> Self {
         self.live_dock_dwell_ms = dwell_ms;
         self
     }
 
-    /// 配置实时试停退出滞回带宽度（dp，自动下限钳制为 `0.0`）。
     #[must_use]
     pub fn with_live_dock_exit_hysteresis_dp(mut self, margin_dp: f64) -> Self {
         self.live_dock_exit_hysteresis_dp = if margin_dp.is_finite() {
@@ -882,66 +729,55 @@ impl LiveTabDragSession {
         self
     }
 
-    /// 设置外部 OS 顶层窗口 Z 序命中约束。
     pub fn set_os_topmost_hint(&mut self, hint: OsTopmostWindowHint) {
         self.os_topmost_hint = hint;
     }
 
-    /// 返回当前外部 OS 顶层窗口 Z 序命中约束。
     #[must_use]
     pub const fn os_topmost_hint(&self) -> OsTopmostWindowHint {
         self.os_topmost_hint
     }
 
-    /// 返回当前拖拽阶段。
     #[must_use]
     pub fn phase(&self) -> Option<&LiveTabDragPhase> {
         self.phase.as_ref()
     }
 
-    /// 返回当前全部可见活跃窗口（按 Z 序从顶到底）。
     #[must_use]
     pub fn windows(&self) -> &[LiveWindowEntry] {
         &self.windows
     }
 
-    /// 按窗口标识查找当前可见窗口条目。
     #[must_use]
     pub fn window(&self, id: WindowId) -> Option<&LiveWindowEntry> {
         self.windows.iter().find(|w| w.window_id == id)
     }
 
-    /// 按窗口标识查找处于试停隐藏保护态的窗口条目（含其完整基线工作区快照）。
     #[must_use]
     pub fn hidden_window(&self, id: WindowId) -> Option<&LiveWindowEntry> {
         self.hidden_windows.iter().find(|h| h.window_id == id)
     }
 
-    /// 返回当前处于试停隐藏保护态的所有窗口标识列表。
     #[must_use]
     pub fn hidden_window_ids(&self) -> Vec<WindowId> {
         self.hidden_windows.iter().map(|h| h.window_id).collect()
     }
 
-    /// 判断指定窗口是否正处于试停隐藏保护态（未销毁）。
     #[must_use]
     pub fn is_window_hidden(&self, id: WindowId) -> bool {
         self.hidden_windows.iter().any(|h| h.window_id == id)
     }
 
-    /// 判断指定窗口是否为本次拖拽会话动态创建的阶段 1 临时活窗。
     #[must_use]
     pub fn is_ephemeral_window(&self, id: WindowId) -> bool {
         self.ephemeral_windows.contains(&id)
     }
 
-    /// 返回本次拖拽会话创建过的全部阶段 1 临时活窗 ID 列表。
     #[must_use]
     pub fn ephemeral_window_ids(&self) -> &[WindowId] {
         &self.ephemeral_windows
     }
 
-    /// 查询会话内指定窗口（含可见窗与试停隐藏保护窗）当前绑定的平台原生句柄。
     #[must_use]
     pub fn window_native_handle(&self, id: WindowId) -> Option<isize> {
         self.windows
@@ -951,11 +787,6 @@ impl LiveTabDragSession {
             .and_then(|w| w.native_handle)
     }
 
-    /// 在活跃拖拽会话期间动态绑定或更新指定窗口（特别是阶段 1 临时活窗）的平台原生句柄。
-    ///
-    /// 同步更新可见窗口、试停隐藏保护窗口与基线快照中的句柄字段，避免实时 OS Z 序探测
-    /// 命中未登记句柄的临时活窗自身而误触发 `OccludedOrExternal`。
-    /// 当目标窗口存在于当前会话中时返回 `true`，否则返回 `false`。
     pub fn set_window_native_handle(
         &mut self,
         window_id: WindowId,
@@ -983,19 +814,16 @@ impl LiveTabDragSession {
         found
     }
 
-    /// 返回当前已实时写入目标窗口的试停落点描述（若存在）。
     #[must_use]
     pub fn active_live_dock_target(&self) -> Option<&LiveDockIndicator> {
         self.active_live_dock.as_ref().map(|a| &a.indicator)
     }
 
-    /// 返回当前在目标窗口内容区激活的纯悬停延迟预览落点描述（若存在）。
     #[must_use]
     pub fn active_content_preview(&self) -> Option<&LiveDockIndicator> {
         self.active_content_preview.as_ref()
     }
 
-    /// 返回当前活跃的停靠指示（优先返回内容区延迟预览，其次返回整窗标签栏实时试停指示）。
     #[must_use]
     pub fn hover_indicator(&self) -> Option<&LiveDockIndicator> {
         self.active_content_preview
@@ -1003,39 +831,31 @@ impl LiveTabDragSession {
             .or_else(|| self.active_live_dock.as_ref().map(|a| &a.indicator))
     }
 
-    /// 返回当前是否处于内容区延迟停靠预览态，供宿主将被拖窗口设为半透明跟随（`alpha = 0.65`）。
-    ///
-    /// 离开预览区、合入标签栏、`commit` 或 `cancel` 后均返回 `false`，宿主应幂等复原 `alpha = 1.0`。
     #[must_use]
     pub const fn should_dim_dragged_window(&self) -> bool {
         self.active_content_preview.is_some()
     }
 
-    /// 返回当前正在等待防掠过迟滞的候选落点描述（若存在）。
     #[must_use]
     pub fn pending_dwell_target(&self) -> Option<&LiveDockIndicator> {
         self.pending_dwell.as_ref().map(|p| &p.indicator)
     }
 
-    /// 返回当前锁定目标窗口时冻结的热区基准快照（若存在）。
     #[must_use]
     pub fn frozen_target_snapshot(&self) -> Option<&BaselineHitSnapshot> {
         self.frozen_target.as_ref().map(|f| &f.snapshot)
     }
 
-    /// 返回当前生效策略。
     #[must_use]
     pub const fn policy(&self) -> &DragPolicy {
         &self.policy
     }
 
-    /// 返回当前会话是否为整窗标题栏拖拽模式（由 [`Self::begin_whole_window`] 启动）。
     #[must_use]
     pub const fn is_whole_window_drag(&self) -> bool {
         self.whole_window_drag
     }
 
-    /// 返回当前同组标签拖拽协同运行中的慢拖成组意图（若处于 `AttachedInTabStrip` 且已命中相邻标签）。
     #[must_use]
     pub fn slow_drag_group_intent(&self) -> Option<SlowDragGroupIntent> {
         self.slow_drag_group
@@ -1043,7 +863,6 @@ impl LiveTabDragSession {
             .and_then(SlowDragGroupStateMachine::current_intent)
     }
 
-    /// 返回当前慢拖成组/入组双标签预览快照（拖入已有组取该组色，未分组新建组取按现有组数循环的预设色）。
     #[must_use]
     pub fn slow_drag_group_preview(&self) -> Option<GroupMergePreview> {
         let sm = self.slow_drag_group.as_ref()?;
@@ -1090,7 +909,6 @@ impl LiveTabDragSession {
         })
     }
 
-    /// 返回当前距离未分组慢拖成组 `400ms` 阈值武装还剩余的毫秒数（未计时返回 `None`，已武装返回 `Some(0)`）。
     #[must_use]
     pub fn slow_drag_remaining_dwell_ms(&self, now_ms: u64) -> Option<u64> {
         self.slow_drag_group
@@ -1098,29 +916,21 @@ impl LiveTabDragSession {
             .and_then(|sm| sm.remaining_dwell_ms(now_ms))
     }
 
-    /// 返回最近一次 [`Self::commit`] 提交时由慢拖状态机结算出的结果。
     #[must_use]
     pub const fn last_slow_drag_outcome(&self) -> Option<SlowDragDropOutcome> {
         self.last_slow_drag_outcome
     }
 
-    /// 返回最近一次 [`Self::commit`] 提交通过新建色彩组产生的组标识（供宿主弹出组编辑器）。
     #[must_use]
     pub const fn last_created_color_group_id(&self) -> Option<ColorGroupId> {
         self.last_created_color_group_id
     }
 
-    /// 返回拆出真窗口的光标锚定偏移（dp）。
     #[must_use]
     pub const fn grab_offset_in_window(&self) -> Point2D {
         self.grab_offset_in_window
     }
 
-    /// 实时更新指针位置、修饰键、可注入单调毫秒时间戳与外部 OS 顶层窗口命中约束。
-    ///
-    /// - 标签栏重排与 `±8dp` 吸回保持 `0ms` 即时响应；
-    /// - 内容区全域四向分屏与 `Alt` 嵌套严格遵守 `live_dock_dwell_ms`（默认 `80ms`）防掠过迟滞；
-    /// - 命中 `OsTopmostWindowHint::OccludedOrExternal` 时立即短路退出试停，绝不穿透第三方窗口。
     pub fn update_with_context(
         &mut self,
         cursor: Point2D,
@@ -1133,7 +943,6 @@ impl LiveTabDragSession {
         self.update_internal(cursor, ctrl_held, alt_held, now_ms, false)
     }
 
-    /// 实时更新指针位置与修饰键（兼容无外部时钟入参的即时调用，沿用当前 `os_topmost_hint`）。
     pub fn update(
         &mut self,
         cursor: Point2D,
@@ -1230,7 +1039,6 @@ impl LiveTabDragSession {
                 })
                 .unwrap_or(false);
 
-        // 单标签窗口（非复制模式）：位移超过起拖阈值直接作为整窗进入 DetachedLiveWindow 跟随移动。
         if is_single_tab_window && !(self.duplicate_requested && !self.is_singleton) {
             let dist = ((cursor.x - self.press_cursor.x).powi(2)
                 + (cursor.y - self.press_cursor.y).powi(2))
@@ -1280,7 +1088,6 @@ impl LiveTabDragSession {
         };
         let snapshot = capture_window_snapshot(&self.windows[win_idx]);
 
-        // 优先检测同窗内其他 TabGroup 的标签栏（含 ±8dp 磁吸带），0ms 直接迁入且不污染撤销栈。
         if !alt_held && !tab_bar_rect.contains(cursor) {
             let margin = self.policy.tab_reattach_margin.max(0.0);
             let mut other_groups: Vec<&GroupHitSnapshot> = snapshot
@@ -1352,7 +1159,6 @@ impl LiveTabDragSession {
             }
         }
 
-        // 主轴镜像计算脱离阈值：水平栏检测垂直偏离，垂直栏检测横向偏离（默认 36dp）。
         let should_tear_out = if is_vertical {
             let horizontal_dist = horizontal_distance_from_rect(cursor.x, tab_bar_rect);
             let vertical_out = cursor.y < tab_bar_rect.y - self.policy.tab_tear_out_threshold
@@ -1371,7 +1177,6 @@ impl LiveTabDragSession {
             return self.detach_to_new_live_window(window_id, slot_id, cursor);
         }
 
-        // 仍在标签栏及滞回带内：按主轴方向 0ms 实时重排目标索引。
         let target_index = snapshot
             .groups
             .iter()
@@ -1512,8 +1317,6 @@ impl LiveTabDragSession {
             s.collect_content_ids(&mut content_ids);
         }
 
-        // 若此前单标签非临时源窗因吸回目标窗标签栏而停泊在隐藏保护区，再次拖出时优先复显原窗
-        // 以保持 OS 鼠标捕获（SetCapture）归属与视觉隐身幂等复原，绝不新建临时窗遗弃源窗。
         let restored_hidden = if !do_duplicate {
             self.hidden_windows
                 .iter()
@@ -1589,8 +1392,6 @@ impl LiveTabDragSession {
             } else {
                 self.unwrapped_nested_meta = None;
             }
-            // 统一复用 Workspace::from_detached_slot：自动拆去外层 Nested 壳并校验树不变量，
-            // 消除硬编码 NodeId(1) 碰撞；归一化失败显式返回 Err。
             let ws = Workspace::from_detached_slot(new_window_id, only_slot, source_policy)?;
             let focused_gid = ws.focused_group_id();
             let active_sid = ws
@@ -1627,7 +1428,6 @@ impl LiveTabDragSession {
 
         let mut hidden_windows = Vec::new();
         if source_became_empty {
-            // 单标签/单组源窗在试停期移入隐藏保护区（不销毁、不发不可逆 Closed 事件）。
             let src_entry = self.windows.remove(src_idx);
             self.hidden_windows.push(src_entry);
             hidden_windows.push(source_window_id);
@@ -1675,12 +1475,10 @@ impl LiveTabDragSession {
         now_ms: u64,
         immediate_dwell: bool,
     ) -> Result<LiveTabDragStep, LiveTabDragError> {
-        // 1. 更新当前被拖真窗口（可能在可见列表或在试停隐藏列表中）的锚定外框位置。
         let new_bounds = self.update_live_window_bounds(live_window_id, cursor)?;
         let mut hidden_windows = Vec::new();
         let mut shown_windows = Vec::new();
 
-        // 2. OS 顶层窗口短路：命中第三方窗口或桌面空白时直接退回自由空间，绝不穿透自有窗口。
         if self.os_topmost_hint == OsTopmostWindowHint::OccludedOrExternal {
             self.revert_active_live_dock(&mut shown_windows);
             self.active_content_preview = None;
@@ -1708,8 +1506,6 @@ impl LiveTabDragSession {
             return Ok(step);
         }
 
-        // 3. 若当前已激活目标窗实时试停（整窗标签栏）或内容区延迟预览，
-        // 优先校验任意嵌套层级标签栏 0ms 绝对防抢占，其次校验 12dp 退出滞回带。
         if let Some(active) = self.active_live_dock.clone() {
             let target_accepts = self
                 .windows
@@ -1723,7 +1519,6 @@ impl LiveTabDragSession {
                     OsTopmostWindowHint::OccludedOrExternal => false,
                 };
             if os_allows_active {
-                // 任意嵌套层级标签栏磁吸带 0ms 绝对优先响应。
                 if !alt_held
                     && let Some(FrozenHoverHit::ReattachTabStrip {
                         target_window_id,
@@ -1816,7 +1611,6 @@ impl LiveTabDragSession {
                     return Ok(step);
                 }
 
-                // 修饰键未切换且仍在冻结热区的 12dp 退出滞回包络内：保持当前实时停靠零振荡。
                 if alt_held == self.last_alt_held
                     && self.is_cursor_within_active_hysteresis(&active.indicator, cursor)
                 {
@@ -1856,8 +1650,6 @@ impl LiveTabDragSession {
                     OsTopmostWindowHint::OccludedOrExternal => false,
                 };
             if os_allows_preview {
-                // 任意嵌套层级标签栏磁吸带（按深度优先）拥有 0ms 绝对优先权：
-                // 指针滑入即刻清除内容区预览并切入实时合入/重排，不被外层分屏滞回抢占。
                 if !alt_held
                     && let Some(FrozenHoverHit::ReattachTabStrip {
                         target_window_id,
@@ -1898,7 +1690,6 @@ impl LiveTabDragSession {
                     );
                 }
 
-                // 修饰键未切换且仍在冻结热区的 12dp 退出滞回包络内：保持纯悬停预览零振荡、不改树。
                 if alt_held == self.last_alt_held
                     && self.is_cursor_within_active_hysteresis(&preview, cursor)
                 {
@@ -1927,7 +1718,6 @@ impl LiveTabDragSession {
             }
         }
 
-        // 4. 查找命中的目标窗口（遵守 os_topmost_hint 约束）。
         let Some(target_window_id) =
             self.find_hover_target_window(live_window_id, cursor, alt_held)
         else {
@@ -1957,7 +1747,6 @@ impl LiveTabDragSession {
             return Ok(step);
         };
 
-        // 5. 若首次进入该目标窗或切换了目标窗，先无损恢复原目标窗并清空预览，再冻结新目标窗基准快照。
         if self
             .frozen_target
             .as_ref()
@@ -1969,7 +1758,6 @@ impl LiveTabDragSession {
             self.freeze_target_window(target_window_id)?;
         }
 
-        // 6. 基于冻结的 BaselineHitSnapshot 判定标签栏磁吸带（0ms 实时合入）或内容区延迟预览（80ms dwell）。
         match self.probe_frozen_target(cursor, alt_held) {
             Some(FrozenHoverHit::ReattachTabStrip {
                 target_window_id,
@@ -2010,7 +1798,6 @@ impl LiveTabDragSession {
                 Ok(step)
             }
             Some(FrozenHoverHit::ContentDock(raw_indicator)) => {
-                // 若此前处于整窗标签栏实时试停态，滑入内容区后先无损恢复目标窗并复显被拖窗口。
                 self.revert_active_live_dock(&mut shown_windows);
 
                 if self
@@ -2043,7 +1830,6 @@ impl LiveTabDragSession {
                     return Ok(step);
                 }
 
-                // 判定 80ms 防掠过迟滞是否就绪。
                 let dwell_satisfied = if immediate_dwell || self.live_dock_dwell_ms == 0 {
                     true
                 } else if let Some(pending) = &self.pending_dwell {
@@ -2057,7 +1843,6 @@ impl LiveTabDragSession {
                 };
 
                 if dwell_satisfied {
-                    // 仅更新纯悬停预览态，严禁提前改写目标窗 Workspace 树或隐藏被拖窗口。
                     self.pending_dwell = None;
                     self.active_content_preview = Some(raw_indicator.clone());
                     let next_phase = LiveTabDragPhase::DetachedLiveWindow {
@@ -2082,7 +1867,6 @@ impl LiveTabDragSession {
                     step.dim_dragged_window = true;
                     Ok(step)
                 } else {
-                    // 未满 80ms：清空旧的内容区预览，记录新候选计时。
                     self.active_content_preview = None;
                     let should_reset_timer = self
                         .pending_dwell
@@ -2208,8 +1992,6 @@ impl LiveTabDragSession {
                 .find(|w| w.window_id == target_wid && w.accepts_dock_drop && matches_window(w))
                 .map(|w| w.window_id),
             OsTopmostWindowHint::Unconstrained => {
-                // 优先按顶到底序检查物理矩形覆盖光标的实体窗：若顶层实体窗拒收停靠，
-                // 立即短路返回 None，绝不穿透命中其后方的正常窗口。
                 if let Some(top_opaque) = self
                     .windows
                     .iter()
@@ -2477,7 +2259,6 @@ impl LiveTabDragSession {
         Ok(DetachedDockPayload::SingleSlot(slot))
     }
 
-    /// 整窗拖入目标窗标签栏磁吸带时，立即执行 `0ms` 实时合入并返回更新后的拖拽步进结果。
     fn apply_whole_window_tab_bar_live_dock(
         &mut self,
         mut input: WholeWindowTabBarDockInput,
@@ -2534,7 +2315,6 @@ impl LiveTabDragSession {
     ) -> Result<Vec<WorkspaceLifecycleEvent>, LiveTabDragError> {
         let payload = self.extract_payload_from_live_window(live_window_id, slot_id)?;
 
-        // 先恢复目标窗到冻结移入前快照，保证多次切换停靠边时目标窗状态完全干净无残留。
         if let Some(frozen) = &self.frozen_target
             && frozen.window_id == indicator.target_window_id
             && let Some(target_win) = self
@@ -2770,7 +2550,6 @@ impl LiveTabDragSession {
             }
         };
 
-        // 实时试停期间隐藏临时窗或单标签源窗（绝不销毁），移出时可瞬时复显。
         if let Some(live_idx) = self
             .windows
             .iter()
@@ -2830,7 +2609,6 @@ impl LiveTabDragSession {
     ) -> Result<LiveTabDragStep, LiveTabDragError> {
         let payload = self.extract_payload_from_live_window(live_window_id, slot_id)?;
 
-        // 将活窗移入隐藏保护区（单标签源窗与临时窗均不发不可逆 Closed 事件），待 commit/cancel 统一收敛。
         let mut hidden_windows = Vec::new();
         if let Some(live_idx) = self
             .windows
@@ -2955,13 +2733,6 @@ impl LiveTabDragSession {
         Ok(step)
     }
 
-    /// 正常松手提交当前拖拽会话。
-    ///
-    /// 试停期间不压入撤销栈；仅在此处对产生拓扑变化的目标窗口压入恰好 1 条原子撤销记录，
-    /// 并在清空内部隐藏集合前将所有仍处于隐藏态且非最终激活窗的窗口权威导出至
-    /// [`LiveTabDragStep::destroyed_windows`]。
-    /// 动态更新会话中指定窗口的停靠准入状态；若当前正处于该窗口的实时试停态或悬停态
-    /// 且准入翻转为 `false`，立即回退试停拓扑、清除悬停指示并复显拆出活窗，避免指针静止期间残留误停靠。
     pub fn set_window_accepts_dock_drop(
         &mut self,
         window_id: WindowId,
@@ -3048,14 +2819,7 @@ impl LiveTabDragSession {
         None
     }
 
-    /// 正常松手提交当前拖拽会话。
-    ///
-    /// - 存在活跃内容区延迟预览（`EdgeSplit` / `Nest`）时，先二次校验目标窗 `accepts_dock_drop`，
-    ///   通过后在此处原子写入目标窗布局树并回收被吞并窗口；若失效则安全降级为 `CommittedInPlace`；
-    /// - 仅对产生拓扑变化的目标窗口压入恰好 1 条原子撤销记录。
     pub fn commit(&mut self) -> Result<LiveTabDragStep, LiveTabDragError> {
-        // 提交前二次校验：若当前活跃实时试停的目标窗已切入禁入态，强制回退试停并复显拆出活窗，
-        // 降级为独立窗口提交，绝不误合并进拒收窗口。
         let mut reverted_shown_windows = Vec::new();
         if let Some(active) = self.active_live_dock.as_ref() {
             let target_accepts = self
@@ -3074,7 +2838,6 @@ impl LiveTabDragSession {
             }
         }
 
-        // 若存在活跃内容区延迟预览，先二次校验目标窗 `accepts_dock_drop`，再延迟执行原子分屏/嵌套写入。
         let mut commit_lifecycle_events = Vec::new();
         if let Some(preview) = self.active_content_preview.take() {
             let target_accepts = self
@@ -3233,7 +2996,6 @@ impl LiveTabDragSession {
         }
     }
 
-    /// 若目标窗口的布局树与起拖前基线相比发生了拓扑变化，压入恰好 1 条原子撤销快照。
     fn record_commit_topology_undo(
         &mut self,
         target_window_id: WindowId,
@@ -3262,7 +3024,6 @@ impl LiveTabDragSession {
         }
     }
 
-    /// 取消或异常中断（`Esc` / 右键 / `WM_CAPTURECHANGED` / 锁屏）：完整原子回滚至起拖前快照。
     pub fn cancel(&mut self) -> LiveTabDragStep {
         let _ = self.phase.take();
         self.frozen_target = None;
@@ -3332,7 +3093,6 @@ impl LiveTabDragSession {
         }
     }
 
-    /// 为指定标签组重建慢拖成组状态机与冻结卡片几何基准。
     fn reset_slow_drag_for_group(
         &mut self,
         window_id: WindowId,
@@ -3383,7 +3143,6 @@ impl LiveTabDragSession {
         });
     }
 
-    /// 在同组 `0ms` 实时重排后无阻塞推进慢拖成组状态机：仅当光标持续停留在相邻非固定标签中心满 `400ms` 时武装。
     fn update_slow_drag_group_in_strip(
         &mut self,
         window_id: WindowId,
@@ -3559,18 +3318,13 @@ fn edge_split_indicator_rect(content: LayoutRect, edge: DockEdge) -> LayoutRect 
     }
 }
 
-/// 标签撕出独立窗口时的默认相对源窗口缩放比例。
 pub const DEFAULT_TEAR_OUT_SIZE_RATIO: f32 = 0.85;
 
-/// 标签撕出独立窗口时的默认最小逻辑尺寸（宽 × 高，单位：dp）。
 pub const DEFAULT_TEAR_OUT_MIN_SIZE: (f32, f32) = (480.0, 360.0);
 
-/// 标签撕出独立窗口时的尺寸计算规格。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TearOutWindowSizeSpec {
-    /// 相对源窗口尺寸的缩放比例（非有限或非正值时回退为 `1.0`）。
     pub ratio: f32,
-    /// 撕出独立窗口允许的最小逻辑尺寸 `(width, height)`。
     pub min_size: (f32, f32),
 }
 
@@ -3584,27 +3338,17 @@ impl Default for TearOutWindowSizeSpec {
 }
 
 impl TearOutWindowSizeSpec {
-    /// 构造撕出独立窗口尺寸计算规格。
     #[must_use]
     pub const fn new(ratio: f32, min_size: (f32, f32)) -> Self {
         Self { ratio, min_size }
     }
 
-    /// 按当前规格、源窗口尺寸与目标显示器工作区计算撕出窗口的逻辑尺寸。
     #[must_use]
     pub fn compute(self, source_window_size: (f32, f32), work_area: WorkAreaRect) -> (f32, f32) {
         compute_tear_out_window_size(source_window_size, work_area, self.min_size, self.ratio)
     }
 }
 
-/// 按源窗口比例计算撕出独立窗口尺寸，并安全钳制到显示器工作区与最小尺寸范围内。
-///
-/// 边界处理规则：
-/// - `ratio` 为 `NaN`、无穷大或非正值时回退为 `1.0`；
-/// - `min_size` 分量为 `NaN`、无穷大或非正值时清洗为 `1.0`；
-/// - `source_window_size` 分量为 `NaN`、无穷大或非正值时回退至对应最小尺寸；
-/// - 当显示器工作区有效（宽或高 `> 0`）且工作区本身小于 `min_size`（极小工作区）时，
-///   优先保证结果不超过工作区尺寸，避免窗口溢出屏幕或触发 `clamp` 异常。
 #[must_use]
 pub fn compute_tear_out_window_size(
     source_window_size: (f32, f32),
@@ -3719,7 +3463,6 @@ mod tests {
         )
         .unwrap();
 
-        // 1. 滞回带内（距标签栏底 136 仅 20dp <= 36dp）：保持 AttachedInTabStrip，绝不拆窗。
         let step_hyst = session
             .update(Point2D::new(600.0, 156.0), false, false)
             .unwrap();
@@ -3729,7 +3472,6 @@ mod tests {
         ));
         assert_eq!(session.windows().len(), 2);
 
-        // 2. 垂直偏离超过 36dp（y = 180，距 136 为 44dp）：立刻拆出为真实独立窗口！
         let step_detach = session
             .update(Point2D::new(600.0, 180.0), false, false)
             .unwrap();
@@ -3743,7 +3485,6 @@ mod tests {
                 assert!(!duplicated);
                 assert_eq!(new_window_bounds.width, 900.0);
                 assert_eq!(new_window_bounds.height, 600.0);
-                // 光标锚定：窗口 y = cursor.y - grab_offset_in_tab.y = 180 - 18 = 162
                 assert!((new_window_bounds.y - 162.0).abs() < 0.01);
                 new_window_id
             }
@@ -3751,7 +3492,6 @@ mod tests {
         };
         assert_eq!(session.windows().len(), 3);
 
-        // 3. 拖到窗口 B 标签栏磁吸带（y = 115，在 [92, 144] 内）：立刻无缝吸回并销毁临时真窗！
         let step_reattach_b = session
             .update(Point2D::new(1250.0, 115.0), false, false)
             .unwrap();
@@ -3774,7 +3514,6 @@ mod tests {
             2
         );
 
-        // 4. 在滞回带内（y = 160，距标签栏底 136 为 24dp <= 36dp）：不抽搐拆窗。
         let step_stay = session
             .update(Point2D::new(1250.0, 160.0), false, false)
             .unwrap();
@@ -3783,7 +3522,6 @@ mod tests {
             Some(LiveTabDragPhase::AttachedInTabStrip { window_id, .. }) if window_id == WindowId::new(2)
         ));
 
-        // 5. 再次拉出超过 36dp -> 再次拆出真窗 -> 拖回原窗口 A 标签栏吸回 -> 松手提交！
         let step_detach2 = session
             .update(Point2D::new(1250.0, 190.0), false, false)
             .unwrap();
@@ -3829,7 +3567,6 @@ mod tests {
         )
         .unwrap();
 
-        // 拖动单标签窗口直接移动原窗（绝不新建重复窗口）
         let move_step = session
             .update(Point2D::new(250.0, 200.0), false, false)
             .unwrap();
@@ -3839,7 +3576,6 @@ mod tests {
         ));
         assert_eq!(session.windows().len(), 2);
 
-        // 拖入窗口 B 标签栏：立刻吸回合并且原单标签窗口消失
         let reattach = session
             .update(Point2D::new(1150.0, 118.0), false, false)
             .unwrap();
@@ -3926,11 +3662,9 @@ mod tests {
         )
         .unwrap();
 
-        // 拆出真窗
         let _ = session
             .update(Point2D::new(500.0, 120.0), false, false)
             .unwrap();
-        // 拖到窗口 B 内容区右边缘（x = 1660, y = 300）
         let edge_step = session
             .update(Point2D::new(1660.0, 300.0), false, false)
             .unwrap();
@@ -4020,7 +3754,6 @@ mod tests {
             }
             other => panic!("expected DetachedToNewLiveWindow, got {:?}", other),
         }
-        // 源窗口保留 2 个原标签，新真窗持有克隆标签
         assert_eq!(
             session
                 .window(WindowId::new(1))
@@ -4071,7 +3804,6 @@ mod tests {
         )
         .unwrap();
 
-        // Drag directly across to the right group's tab bar (x = 760 is near the second tab of right group [500..1000]).
         let step = session
             .update(Point2D::new(760.0, 18.0), false, false)
             .unwrap();
@@ -4099,7 +3831,6 @@ mod tests {
             other => panic!("expected direct cross-group tab bar merge, got {other:?}"),
         }
 
-        // Still a single window with 3 tabs in the right group and 1 tab remaining in the left group.
         assert_eq!(session.windows().len(), 1);
         let ws_after = &session.window(WindowId::new(1)).unwrap().workspace;
         assert_eq!(
@@ -4146,7 +3877,6 @@ mod tests {
         )
         .unwrap();
 
-        // Detach into an ephemeral live window first.
         let detached = session
             .update(Point2D::new(450.0, 240.0), false, false)
             .unwrap();
@@ -4155,7 +3885,6 @@ mod tests {
             LiveTabDragAction::DetachedToNewLiveWindow { .. }
         ));
 
-        // Approach 6dp above Window B's tab bar (y = 100 - 6 = 94, within +-8dp magnetic snap band).
         let snapped = session
             .update(Point2D::new(1250.0, 94.0), false, false)
             .unwrap();
@@ -4214,7 +3943,6 @@ mod tests {
         )
         .unwrap();
 
-        // 1. 垂直栏内纵向拖动（y = 120.0）直接通过真实标签顺序重排反馈位置（无 2px 插入线）。
         let reordered = session
             .update(Point2D::new(100.0, 120.0), false, false)
             .unwrap();
@@ -4223,7 +3951,6 @@ mod tests {
             LiveTabDragAction::ReorderedInTabStrip { .. }
         ));
 
-        // 2. 横向偏离 20dp（<= 36dp）保持贴附态滞回带。
         let hyster = session
             .update(Point2D::new(260.0, 120.0), false, false)
             .unwrap();
@@ -4236,7 +3963,6 @@ mod tests {
         ));
         let _ = hyster;
 
-        // 3. 横向偏离超过 36dp（240 + 40 = 280）立即拆窗为独立真窗。
         let detached = session
             .update(Point2D::new(280.0, 120.0), false, false)
             .unwrap();
@@ -4245,7 +3971,6 @@ mod tests {
             LiveTabDragAction::DetachedToNewLiveWindow { .. }
         ));
 
-        // 4. 拖回垂直栏右缘 +6dp（246dp，在 ±8dp 磁吸带内）立即吸回。
         let reattached = session
             .update(Point2D::new(246.0, 80.0), false, false)
             .unwrap();
@@ -4291,7 +4016,6 @@ mod tests {
         let _ = session
             .update(Point2D::new(320.0, 100.0), false, false)
             .unwrap();
-        // 拖向同窗右侧内容区边缘（x = 1170, y = 400）触发 EdgeSplit(Right)。
         let hovered = session
             .update(Point2D::new(1170.0, 400.0), false, false)
             .unwrap();
@@ -4350,7 +4074,6 @@ mod tests {
         )
         .unwrap();
 
-        // 横向拉出 > 36dp 整组拆窗为独立真窗（含 2 个标签与色彩组）。
         let detached = session
             .update(Point2D::new(300.0, 80.0), false, false)
             .unwrap();
@@ -4368,7 +4091,6 @@ mod tests {
             2
         );
 
-        // 拖向原窗右侧边缘停靠成独立分屏窗格。
         let _ = session
             .update(Point2D::new(1170.0, 400.0), false, false)
             .unwrap();
@@ -4388,11 +4110,9 @@ mod tests {
         let size = compute_tear_out_window_size((1200.0, 800.0), work_area, (480.0, 360.0), 0.75);
         assert_eq!(size, (900.0, 600.0));
 
-        // 缩放后低于最小尺寸时，抬升至 min_size。
         let small = compute_tear_out_window_size((500.0, 400.0), work_area, (480.0, 360.0), 0.5);
         assert_eq!(small, (480.0, 360.0));
 
-        // 超过工作区时，钳制到工作区边界。
         let oversized =
             compute_tear_out_window_size((2400.0, 1500.0), work_area, (480.0, 360.0), 0.9);
         assert_eq!(oversized, (1920.0, 1040.0));
@@ -4403,13 +4123,11 @@ mod tests {
 
     #[test]
     fn compute_tear_out_window_size_handles_nan_negative_and_tiny_work_area() {
-        // 极小工作区（小于 min_size）必须钳制到工作区大小而不触发 panic。
         let tiny_work_area = WorkAreaRect::new(0, 0, 320, 240);
         let tiny_size =
             compute_tear_out_window_size((1200.0, 800.0), tiny_work_area, (480.0, 360.0), 0.8);
         assert_eq!(tiny_size, (320.0, 240.0));
 
-        // NaN、负值、无穷大输入均应安全清洗为有限正值。
         let normal_work_area = WorkAreaRect::new(-1920, 0, 1920, 1080);
         let sanitized = compute_tear_out_window_size(
             (f32::NAN, -200.0),
@@ -4419,12 +4137,10 @@ mod tests {
         );
         assert_eq!(sanitized, (1.0, 1.0));
 
-        // 负比例回退为 1.0，超大源窗口溢出时钳制到工作区。
         let overflowed =
             compute_tear_out_window_size((f32::MAX, 600.0), normal_work_area, (480.0, 360.0), -0.5);
         assert_eq!(overflowed, (1920.0, 600.0));
 
-        // 无效工作区（非正宽高）时回落到 min_size 下限约束。
         let invalid_work_area = WorkAreaRect::new(0, 0, 0, -100);
         let fallback =
             compute_tear_out_window_size((1000.0, 200.0), invalid_work_area, (480.0, 360.0), 0.8);
@@ -4434,7 +4150,6 @@ mod tests {
     #[test]
     fn detach_nested_split_with_node_id_1_unwraps_cleanly_and_cross_window_docks_without_collision()
     {
-        // 源窗口内放一个常规标签 + 一个内部含 NodeId(1)/SlotId(1) 的分屏嵌套工作台。
         let mut ws_a = Workspace::new(
             WindowId::new(1),
             true,
@@ -4463,7 +4178,6 @@ mod tests {
             None,
         )
         .expect("attach nested desk into source window");
-        // 故意构造一个内部也显式包含 NodeId(1)/SlotId(1) 的嵌套槽位，验证拆窗解包零碰撞。
         let mut raw_tree = ws_a.root().clone();
         if let LayoutNode::TabGroup(g) = &mut raw_tree {
             g.slots.push(TabSlot::nested(
@@ -4489,7 +4203,6 @@ mod tests {
             Workspace::from_tree(WindowId::new(1), true, raw_tree, WorkspacePolicy::default())
                 .expect("valid ws_a");
 
-        // 目标窗口 B 也包含初始 NodeId(1)/SlotId(1)。
         let (win_b, _) = make_window(2, false, LayoutRect::new(1000.0, 0.0, 800.0, 600.0), &[100]);
         let win_a = LiveWindowEntry::new(
             WindowId::new(1),
@@ -4513,7 +4226,6 @@ mod tests {
         )
         .expect("begin nested detach session");
 
-        // 拖出超过 36dp -> 自动调用 from_detached_slot 拆去外层 Nested 壳，新窗根为 Split。
         let detached = session
             .update_with_context(
                 Point2D::new(700.0, 140.0),
@@ -4542,7 +4254,6 @@ mod tests {
         assert_eq!(new_ws.root().max_nesting_depth(), 0);
         assert_eq!(new_ws.total_leaf_tab_count(), 2);
 
-        // 再拖入窗口 B 的标签栏（0ms 即时吸回）：跨窗自动重映射所有内部 ID，零冲突保留全部 ContentId。
         let reattached = session
             .update_with_context(
                 Point2D::new(1200.0, 18.0),
@@ -4587,7 +4298,6 @@ mod tests {
         )
         .expect("begin session");
 
-        // 拆出独立真窗。
         let _ = session
             .update_with_context(
                 Point2D::new(500.0, 140.0),
@@ -4605,8 +4315,6 @@ mod tests {
             .root()
             .clone();
 
-        // 窗口 B 内容区 x in [900, 1700], y in [36, 600]（800x564，u_threshold = 12/564 ≈ 0.02128）。
-        // 在右侧象限 (1620, 318) 驻留 80ms 仅激活右分屏纯悬停预览，目标窗树保持不变且不隐身。
         let _ = session
             .update_with_context(
                 Point2D::new(1620.0, 318.0),
@@ -4637,8 +4345,6 @@ mod tests {
             &orig_b_root
         );
 
-        // 在 Right/Top 对角线（u_right == u_top，取 y = 177 => u_top = 0.25，对应 x = 1500）
-        // 附近往返跨斜边抖动（x = 1492 => u_right = 0.26, u_cur - u_min = 0.01 <= 0.02128）：零振荡！
         for round in 0..20u64 {
             let x = if round % 2 == 0 { 1492.0 } else { 1508.0 };
             let step = session
@@ -4672,8 +4378,6 @@ mod tests {
             );
         }
 
-        // 越过 12dp 斜边滞回带进入 Top 象限（x = 1460 => u_right = 0.30, u_top = 0.25, 差 0.05 > 0.02128）
-        // 后立即退出原右分屏预览并进入 Top 象限 80ms 防掠过等待，随后切换为上分屏预览。
         let exited = session
             .update_with_context(
                 Point2D::new(1460.0, 177.0),
@@ -4724,8 +4428,6 @@ mod tests {
             &orig_b_root
         );
 
-        // 从 Top 分屏向上拖入窗口 B 标签栏 ±8dp 磁吸带（y = 42 <= 36 + 8）：
-        // 标签栏磁吸带严格优先于内容区斜边滞回，0ms 立即吸回标签栏！
         let reattached = session
             .update_with_context(
                 Point2D::new(1300.0, 42.0),
@@ -4778,7 +4480,6 @@ mod tests {
             other => panic!("expected DetachedToNewLiveWindow, got {other:?}"),
         };
 
-        // 1. 掠过窗口 B 左边缘（t=100, 140, 179ms 均 < 80ms）：目标窗树纹丝不动，临时窗可见。
         for &ts in &[100u64, 140, 179] {
             let step = session
                 .update_with_context(
@@ -4802,7 +4503,6 @@ mod tests {
             assert!(!session.is_window_hidden(temp_wid));
         }
 
-        // 2. t=180ms（满 80ms）：仅激活左分屏纯悬停预览并置位半透明信号，不改树、不隐藏临时窗。
         let live_step = session
             .update_with_context(
                 Point2D::new(940.0, 300.0),
@@ -4836,7 +4536,6 @@ mod tests {
             LayoutNode::TabGroup(_)
         ));
 
-        // 3. 同一时间戳移至窗口 B 标签栏：0ms 即时清除预览并吸回标签栏，复原半透明信号。
         let tab_reattach = session
             .update_with_context(
                 Point2D::new(1100.0, 18.0),
@@ -4898,7 +4597,6 @@ mod tests {
             other => panic!("expected DetachedToNewLiveWindow, got {other:?}"),
         };
 
-        // 1. 移入窗口 B 上边缘 80ms：仅产生上分屏纯悬停预览，目标窗树零改动、临时窗不隐藏。
         let _ = session
             .update_with_context(
                 Point2D::new(1150.0, 60.0),
@@ -4946,7 +4644,6 @@ mod tests {
             0
         );
 
-        // 2. 移出窗口 B 回自由空间：清空预览与半透明信号，临时窗全程可见且窗口 B 零改动。
         let free_step = session
             .update_with_context(
                 Point2D::new(750.0, 300.0),
@@ -4969,7 +4666,6 @@ mod tests {
             &orig_b_root
         );
 
-        // 3. 移入窗口 C 内容区中心（80ms）：产生四向分屏预览而非中心合入，不提前改树。
         let _ = session
             .update_with_context(
                 Point2D::new(1950.0, 300.0),
@@ -5008,7 +4704,6 @@ mod tests {
             &orig_c_root
         );
 
-        // 4. 在窗口 C 内按住 Alt 切换为嵌套预览（80ms），仍不提前改树。
         let _ = session
             .update_with_context(
                 Point2D::new(1950.0, 300.0),
@@ -5046,7 +4741,6 @@ mod tests {
                 .root(),
             &orig_c_root
         );
-        // 试停全程撤销栈零污染。
         assert_eq!(
             session
                 .window(WindowId::new(1))
@@ -5075,7 +4769,6 @@ mod tests {
             0
         );
 
-        // 5. Esc 取消：A/B/C 全部像素级拓扑复原，临时窗被列入 destroyed_temp_windows。
         let cancelled = session.cancel();
         assert!(matches!(
             cancelled.action,
@@ -5101,7 +4794,6 @@ mod tests {
             &orig_c_root
         );
 
-        // 6. 另起会话实时分屏后最终 commit：仅记 1 条原子撤销，一步可撤销。
         let mut session2 = LiveTabDragSession::begin(
             vec![win_a, win_b],
             LiveTabDragStartParams {
@@ -5191,7 +4883,6 @@ mod tests {
         )
         .expect("begin single tab main drag");
 
-        // 位移超过起拖阈值进入单标签整窗移动态。
         let started = session
             .update_with_context(
                 Point2D::new(200.0, 120.0),
@@ -5207,7 +4898,6 @@ mod tests {
                 if window_id == WindowId::new(1)
         ));
 
-        // 拖入副窗右边缘满 80ms：仅产生内容区预览并置位半透明跟随，不隐身主窗、不改副窗树、不发 Closed 事件。
         let _ = session
             .update_with_context(
                 Point2D::new(1660.0, 300.0),
@@ -5253,7 +4943,6 @@ mod tests {
                 .any(|e| matches!(e, WorkspaceLifecycleEvent::Closed { .. }))
         );
 
-        // 移出副窗：清空预览与半透明信号，主窗保持可见，副窗零改动。
         let exited = session
             .update_with_context(
                 Point2D::new(500.0, 300.0),
@@ -5276,7 +4965,6 @@ mod tests {
             &sec_orig_root
         );
 
-        // 取消拖拽：主窗与副窗全部完整恢复。
         let cancelled = session.cancel();
         assert!(matches!(
             cancelled.action,
@@ -5299,7 +4987,6 @@ mod tests {
     fn os_topmost_external_window_short_circuits_live_dock_and_locks_topmost_app_window() {
         let (win_src, slots_src) =
             make_window(1, true, LayoutRect::new(0.0, 0.0, 600.0, 600.0), &[10, 20]);
-        // 窗口 A(2) 与窗口 B(3) 完全重叠，且 A 在列表更靠前。
         let (win_a, _) = make_window(2, false, LayoutRect::new(700.0, 0.0, 800.0, 600.0), &[30]);
         let (win_b, _) = make_window(3, false, LayoutRect::new(700.0, 0.0, 800.0, 600.0), &[40]);
         let orig_b_root = win_b.workspace.root().clone();
@@ -5336,7 +5023,6 @@ mod tests {
             other => panic!("expected DetachedToNewLiveWindow, got {other:?}"),
         };
 
-        // OS Z 序锁定窗口 B(3)：尽管 A(2) 在列表前面，内容区预览精准锁定 B(3) 且两窗均不提前改树。
         let _ = session
             .update_with_context(
                 Point2D::new(1460.0, 300.0),
@@ -5383,7 +5069,6 @@ mod tests {
         ));
         assert!(session.window(temp_wid).is_some());
 
-        // 第三方外部窗口遮挡：立即短路清空预览与半透明信号，绝不穿透到 A(2) 或 B(3)。
         let occluded = session
             .update_with_context(
                 Point2D::new(1460.0, 300.0),
@@ -5411,7 +5096,6 @@ mod tests {
     fn drag_policy_live_dock_dwell_ms_defaults_to_80_and_supports_zero_latency_content_dock() {
         assert_eq!(DragPolicy::default().live_dock_dwell_ms, 80);
 
-        // 1. 默认 80ms：内容区未满 80ms 不改树，满 80ms 才实时改树；标签栏始终 0ms 即时改树。
         let (win_src_default, slots_src_default) =
             make_window(1, true, LayoutRect::new(0.0, 0.0, 600.0, 600.0), &[10, 20]);
         let (win_dst_default, _) = make_window(
@@ -5434,7 +5118,6 @@ mod tests {
         )
         .expect("begin default dwell");
 
-        // 拖出拆窗。
         let _ = default_session
             .update_with_context(
                 Point2D::new(350.0, 140.0),
@@ -5445,7 +5128,6 @@ mod tests {
             )
             .expect("detach");
 
-        // 进入目标窗右边缘内容区：0ms 与 79ms 尚未触发分屏，满 80ms 立即改树。
         let s0 = default_session
             .update_with_context(
                 Point2D::new(1460.0, 300.0),
@@ -5487,7 +5169,6 @@ mod tests {
             LayoutNode::TabGroup(_)
         ));
 
-        // 移入目标窗标签栏 ±8dp 磁吸带：无论 live_dock_dwell_ms=80，0ms 立即吸回改树。
         let reattached = default_session
             .update_with_context(
                 Point2D::new(760.0, 18.0),
@@ -5505,7 +5186,6 @@ mod tests {
             } if target_window_id == WindowId::new(2)
         ));
 
-        // 2. 配置 live_dock_dwell_ms = 0：内容区四边分屏在 0ms 首帧即刻实时改树。
         let (win_src_zero, slots_src_zero) = make_window(
             11,
             true,
@@ -5605,7 +5285,6 @@ mod tests {
             }) if *live_window_id == WindowId::new(1)
         ));
 
-        // 拖入目标窗标签栏：0ms 即时拆包为普通标签，源窗隐藏复用，撤销栈零污染。
         let docked = session
             .update_with_context(
                 Point2D::new(760.0, 18.0),
@@ -5636,7 +5315,6 @@ mod tests {
         );
         assert_eq!(dst_ws.undo_stack().undo_len(), 0);
 
-        // 停留在标签栏外 10dp（12dp 退出滞回带内，y = -10.0）：保持试停不闪烁。
         let within_hysteresis = session
             .update_with_context(
                 Point2D::new(760.0, -10.0),
@@ -5649,7 +5327,6 @@ mod tests {
         assert!(within_hysteresis.live_dock_applied);
         assert!(session.is_window_hidden(WindowId::new(1)));
 
-        // 移出超过 12dp（y = -15.0）：目标窗无损还原，源窗瞬时复显。
         let exited = session
             .update_with_context(
                 Point2D::new(760.0, -15.0),
@@ -5671,7 +5348,6 @@ mod tests {
             &orig_dst_root
         );
 
-        // 重新拖入标签栏并松手提交：目标窗恰记 1 条原子撤销。
         let _ = session
             .update_with_context(
                 Point2D::new(1400.0, 18.0),
@@ -5710,7 +5386,6 @@ mod tests {
         let src_orig_root = src_win.workspace.root().clone();
         let dst_orig_root = dst_win.workspace.root().clone();
 
-        // 场景 A：单标签基线源窗整窗拖入目标窗标签条触发 ReattachedToTabStrip 后 commit。
         let mut session = LiveTabDragSession::begin(
             vec![src_win.clone(), dst_win.clone()],
             LiveTabDragStartParams {
@@ -5802,7 +5477,6 @@ mod tests {
             1
         );
 
-        // 场景 B：同一场景下执行 cancel，原基线源窗完整复显、拓扑无损回滚且 destroyed_windows 为空。
         let mut session_cancel = LiveTabDragSession::begin(
             vec![src_win, dst_win],
             LiveTabDragStartParams {
@@ -5932,7 +5606,6 @@ mod tests {
                 }
             };
 
-        // 场景 A：临时拆出窗经复吸到目标窗标签条再提交，destroyed_windows 权威导出该临时窗。
         let mut closed_history = ClosedTabHistory::default();
         let mut session = LiveTabDragSession::begin(
             vec![src_win.clone(), dst_win.clone()],
@@ -6036,7 +5709,6 @@ mod tests {
             1
         );
 
-        // 场景 B：临时拆出窗经复吸后取消，拓扑无损回滚且 TopologyUndoStack 与 ClosedTabHistory 零污染。
         let mut cancel_history = ClosedTabHistory::default();
         let mut session_cancel = LiveTabDragSession::begin(
             vec![src_win, dst_win],
@@ -6244,7 +5916,6 @@ mod tests {
         )
         .expect("begin whole multi-tab");
 
-        // 1. 拖入目标窗标签栏前端（0ms）：3 个标签按序展平合入，保留色彩组，源窗隐藏复用。
         let bar_dock = session
             .update_with_context(
                 Point2D::new(720.0, 18.0),
@@ -6279,7 +5950,6 @@ mod tests {
         );
         assert_eq!(dst_ws.undo_stack().undo_len(), 0);
 
-        // 2. 移入内容区中心（越过标签栏 12dp 滞回带并满 80ms）：先无损回退标签栏试停并复显源窗，再仅产四向分屏预览。
         let enter_center = session
             .update_with_context(
                 Point2D::new(1100.0, 320.0),
@@ -6318,7 +5988,6 @@ mod tests {
             &orig_dst_root
         );
 
-        // 3. 移入内容区右边缘（满 80ms）：仅更新右分屏预览，目标窗仍未改树。
         let _ = session
             .update_with_context(
                 Point2D::new(1460.0, 320.0),
@@ -6358,7 +6027,6 @@ mod tests {
             &orig_dst_root
         );
 
-        // 4. 取消回滚：预览期源窗未隐身，目标窗与源窗 100% 原子复原，撤销栈零污染。
         let cancelled = session.cancel();
         assert!(!cancelled.dim_dragged_window);
         assert!(cancelled.shown_windows.is_empty());
@@ -6423,7 +6091,6 @@ mod tests {
         )
         .expect("begin whole split window");
 
-        // 1. 拖入目标窗右边缘（满 80ms）：仅产右分屏预览，不改目标窗树、不隐身源窗。
         let _ = session
             .update_with_context(
                 Point2D::new(1460.0, 300.0),
@@ -6464,7 +6131,6 @@ mod tests {
             &orig_dst_root
         );
 
-        // 2. 第三方应用窗口遮挡：立即短路清空预览与半透明信号，目标窗零改动。
         let occluded = session
             .update_with_context(
                 Point2D::new(1460.0, 300.0),
@@ -6486,7 +6152,6 @@ mod tests {
             &orig_dst_root
         );
 
-        // 3. 拖入目标窗标签栏（0ms）：含分屏整窗包装为 1 个嵌套工作台槽位插入。
         let bar_nested = session
             .update_with_context(
                 Point2D::new(760.0, 18.0),
@@ -6519,7 +6184,6 @@ mod tests {
                 .any(|s| matches!(s.kind, TabSlotKind::Nested(ref sub) if matches!(sub.as_ref(), LayoutNode::Split(_))))
         );
 
-        // 4. 拖入目标窗内容区中心（未按 Alt，满 80ms）：回退标签栏试停并复显源窗，仅产四象限分屏预览。
         let enter_center = session
             .update_with_context(
                 Point2D::new(1100.0, 320.0),
@@ -6558,7 +6222,6 @@ mod tests {
             &orig_dst_root
         );
 
-        // 4b. 在内容区中心按住 Alt（满 80ms）：仅产嵌套预览，不提前改树。
         let _ = session
             .update_with_context(
                 Point2D::new(1100.0, 320.0),
@@ -6596,7 +6259,6 @@ mod tests {
             &orig_dst_root
         );
 
-        // 5. 取消回滚：全多窗拓扑与可见性 100% 原子复原，撤销栈零污染。
         let cancelled = session.cancel();
         assert!(!cancelled.dim_dragged_window);
         assert!(cancelled.shown_windows.is_empty());
@@ -6653,8 +6315,6 @@ mod tests {
         )
         .expect("begin same group drag");
 
-        // 3 个标签均匀平分 600dp：slots[0] 占 [0,200]，slots[1] 占 [200,400]（中间 50% 为 [250,350]），slots[2] 占 [400,600]。
-        // 1. t=0ms 拖至 slots[1] 中间 50% 热区 (x=260)：0ms 立即完成重排到索引 1，绝不被慢拖状态机阻塞！
         let step1 = session
             .update_with_context(
                 Point2D::new(260.0, 18.0),
@@ -6685,7 +6345,6 @@ mod tests {
             Some(SlowDragGroupIntent::Reorder { .. })
         ));
 
-        // 2. t=100ms 继续快速拖至 slots[2] 中心 (x=510)：0ms 立即重排到末尾，未触发成组。
         let step2 = session
             .update_with_context(
                 Point2D::new(510.0, 18.0),
@@ -6716,7 +6375,6 @@ mod tests {
             Some(SlowDragGroupIntent::Reorder { .. })
         ));
 
-        // 3. 在 slots[2] 中心停留至 t=499ms（399ms）：仍未满 400ms，不触发成组预览。
         let _ = session
             .update_with_context(
                 Point2D::new(510.0, 18.0),
@@ -6733,7 +6391,6 @@ mod tests {
         ));
         assert_eq!(session.slow_drag_group_preview(), None);
 
-        // 4. 在 slots[2] 中心停留至 t=500ms（满 400ms）：触发 GroupPreview。
         let _ = session
             .update_with_context(
                 Point2D::new(510.0, 18.0),
@@ -6763,7 +6420,6 @@ mod tests {
             })
         );
 
-        // 5. 松手提交：自动形成色彩组包含 slots[0] 与 slots[2]，且撤销栈恰记 1 条原子撤销。
         let _ = session.commit().expect("commit slow drag group");
         let ws = &session.window(WindowId::new(1)).expect("win").workspace;
         let group = ws.root().find_group(gid).expect("group");
@@ -6790,7 +6446,6 @@ mod tests {
         assert_eq!(group.find_slot(slots[1]).expect("s1").color_group_id, None);
         assert_eq!(ws.undo_stack().undo_len(), 1);
 
-        // 6. 验证取消路径：停留满 400ms 后 cancel，完整回滚无色彩组且撤销栈为 0。
         let (win2, slots2) = make_window(
             1,
             true,
@@ -6845,7 +6500,6 @@ mod tests {
 
     #[test]
     fn slow_drag_join_and_leave_existing_color_group_bypass_dwell_and_cycle_new_group_style() {
-        // 1. 拖入已有 Green 组：0ms 免 dwell 即时产生该组色双 Tab 预览，松手入组且不误报新建组 ID。
         let (mut win, slots) = make_window(
             1,
             true,
@@ -6915,7 +6569,6 @@ mod tests {
             Some(existing_cg)
         );
 
-        // 2. 拖出已有组：0ms 免 dwell 立即产生 LeaveGroup，松手脱离原组。
         let (mut win_leave, lslots) = make_window(
             1,
             true,
@@ -6982,7 +6635,6 @@ mod tests {
             None
         );
 
-        // 3. 已有 1 个色彩组时，未分组互拖满 400ms 新建组应自动分配 presets()[1] 与 "Group 2"。
         let (mut win_cycle, cslots) = make_window(
             1,
             true,
@@ -7096,7 +6748,6 @@ mod tests {
             .expect("inner sub-tab card rect")
             .rect;
 
-        // 按在内层第二个子标签卡片内部 (12, 8) 处，确保与窗口原点偏移明显不同。
         let press_cursor = Point2D::new(inner_card.x + 12.0, inner_card.y + 8.0);
         assert!((press_cursor.x - entry.bounds.x - 12.0).abs() > 20.0);
         assert!((press_cursor.y - entry.bounds.y - 8.0).abs() > 10.0);
@@ -7118,7 +6769,6 @@ mod tests {
         assert!((session.grab_offset_in_window().x - 12.0).abs() < 1e-6);
         assert!((session.grab_offset_in_window().y - 8.0).abs() < 1e-6);
 
-        // 拖出内层标签栏后应拆出新临时窗，而非按单标签整窗移动。
         let step = session
             .update(
                 Point2D::new(inner_card.x + 12.0, inner_card.bottom() + 120.0),
@@ -7159,7 +6809,6 @@ mod tests {
         assert!((session.grab_offset_in_window().x - 150.0).abs() < 1e-6);
         assert!((session.grab_offset_in_window().y - 18.0).abs() < 1e-6);
 
-        // 拖动唯一顶层槽位超过起拖阈值后仍应走单标签整窗移动路径。
         let step = session
             .update(
                 Point2D::new(press_cursor.x + 40.0, press_cursor.y + 30.0),
@@ -7200,7 +6849,6 @@ mod tests {
         assert_eq!(session.window_native_handle(WindowId::new(1)), Some(0x1001));
         assert!(!session.is_ephemeral_window(WindowId::new(1)));
 
-        // 拖出阈值拆出阶段 1 临时活窗，初始原生句柄为空。
         let detach_step = session
             .update(Point2D::new(80.0, 180.0), false, false)
             .expect("detach to ephemeral window");
@@ -7212,7 +6860,6 @@ mod tests {
         assert_eq!(session.ephemeral_window_ids(), &[temp_id]);
         assert_eq!(session.window_native_handle(temp_id), None);
 
-        // 动态绑定临时活窗原生句柄。
         assert!(session.set_window_native_handle(temp_id, Some(0x9001)));
         assert_eq!(session.window_native_handle(temp_id), Some(0x9001));
         assert_eq!(
@@ -7220,7 +6867,6 @@ mod tests {
             Some(0x9001)
         );
 
-        // 吸回源窗标签栏后临时窗进入隐藏保护区，已绑定句柄仍保持可查询与可更新。
         let reattach_step = session
             .update(Point2D::new(120.0, 18.0), false, false)
             .expect("reattach into source tab strip");
@@ -7244,7 +6890,6 @@ mod tests {
 
     #[test]
     fn nested_tab_bar_0ms_overrides_outer_content_preview_and_reattaches_without_preemption() {
-        // 构造目标窗：左侧普通外层窗格 + 右侧含激活 Nested 标签组的窗格（嵌套深度 1）。
         let inner_group_id = NodeId::new(20);
         let inner_slot_1 = SlotId::new(21);
         let inner_slot_2 = SlotId::new(22);
@@ -7320,7 +6965,6 @@ mod tests {
         )
         .expect("begin session");
 
-        // 1. 拖出拆窗。
         let detached = session
             .update_with_context(
                 Point2D::new(450.0, 140.0),
@@ -7335,7 +6979,6 @@ mod tests {
             other => panic!("expected DetachedToNewLiveWindow, got {other:?}"),
         };
 
-        // 2. 在外层左侧 pane 内容区右缘悬停满 80ms：仅产生预览，不提前改树、不隐身。
         let _ = session
             .update_with_context(
                 Point2D::new(1280.0, 300.0),
@@ -7375,8 +7018,6 @@ mod tests {
             &orig_target_root
         );
 
-        // 3. 同一时间戳（0ms）滑入右侧内部嵌套标签组的 tab_bar_rect ±8dp：
-        // 立即清除外层预览与半透明信号，0ms 实时合入内部嵌套标签组，绝不被外层分屏抢占！
         let inner_bar_cursor = Point2D::new(
             inner_tab_bar.x + inner_tab_bar.width * 0.5,
             inner_tab_bar.y + inner_tab_bar.height * 0.5,
@@ -7418,7 +7059,6 @@ mod tests {
      {
         assert!((PREVIEW_DRAGGED_WINDOW_ALPHA - 0.65).abs() < f32::EPSILON);
 
-        // A. 单标签拆窗覆盖四向 EdgeSplit（Left/Right/Top/Bottom）+ Alt Nest，预览期零改树、commit 原子写入。
         let cases = [
             (Point2D::new(940.0, 318.0), false, Some(DockEdge::Left)),
             (Point2D::new(1660.0, 318.0), false, Some(DockEdge::Right)),
@@ -7523,7 +7163,6 @@ mod tests {
             }
         }
 
-        // B. 整窗多标签组拖拽：内容区右分屏预览后 commit 形成独立分屏组并回收源窗。
         let (mut win_multi, multi_slots) = make_window(
             1,
             false,
@@ -7589,7 +7228,6 @@ mod tests {
         assert_eq!(dst_m_ws.root().collect_top_level_group_ids().len(), 2);
         assert_eq!(dst_m_ws.undo_stack().undo_len(), 1);
 
-        // C. 整窗分屏子树拖拽：右分屏 commit 保留 3 个顶层组，Alt Nest commit 包装为嵌套工作台。
         for alt_held in [false, true] {
             let (mut win_split, _) = make_window(
                 1,
@@ -7655,7 +7293,6 @@ mod tests {
         let (win_b, _) = make_window(2, false, LayoutRect::new(900.0, 0.0, 800.0, 600.0), &[30]);
         let orig_b_root = win_b.workspace.root().clone();
 
-        // 1. 预览激活后目标窗 accepts_dock_drop 翻转为 false -> 立即清空预览，commit 安全降级 CommittedInPlace。
         let mut session = LiveTabDragSession::begin(
             vec![win_a.clone(), win_b.clone()],
             LiveTabDragStartParams {
@@ -7721,7 +7358,6 @@ mod tests {
         assert_eq!(ws_b.root(), &orig_b_root);
         assert_eq!(ws_b.undo_stack().undo_len(), 0);
 
-        // 2. 整窗预览后 Esc cancel：零改树、零脏撤销、复原半透明信号。
         let mut session_cancel = LiveTabDragSession::begin_whole_window(
             vec![win_b, win_a],
             WindowId::new(1),

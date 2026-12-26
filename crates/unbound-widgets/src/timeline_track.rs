@@ -1,4 +1,3 @@
-//! TimelineTrack / DopeSheet 多轨道关键帧与播放头拖拽标尺。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -15,52 +14,36 @@ use crate::{ControlState, PointerPhase, WidgetOutput};
 const MAX_TRACKS: usize = 3;
 const MAX_KEYFRAMES: usize = 6;
 
-/// 单个关键帧标记 `(轨道索引, 时间秒数)`。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Keyframe {
-    /// 轨道索引 `0..3`。
     pub track: usize,
-    /// 时间（秒）。
     pub time: f32,
 }
 
-/// [`TimelineTrackDesc`] 的交互状态。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TimelineTrackState {
-    /// 播放头位置（秒）。
     pub playhead: f32,
-    /// 总时长（秒）。
     pub duration: f32,
-    /// 关键帧列表。
     pub keyframes: Vec<Keyframe>,
 }
 
 impl TimelineTrackState {
-    /// 将播放头拖拽到 `t`（夹紧至 `0.0..=duration`）。
     pub fn scrub(&mut self, t: f32) {
         self.playhead = t.clamp(0.0, self.duration.max(0.01));
     }
 }
 
-/// [`TimelineTrack`] 的描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TimelineTrackDesc {
-    /// 边界矩形。
     pub rect: Rect,
-    /// 播放头时间（秒）。
     pub playhead: f32,
-    /// 总时长（秒）。
     pub duration: f32,
-    /// 关键帧标记列表。
     pub keyframes: Vec<Keyframe>,
-    /// 无障碍标签。
     pub label: String,
-    /// 基础 z-index。
     pub z: u16,
 }
 
 impl TimelineTrackDesc {
-    /// 创建时间轴轨道描述符。
     #[must_use]
     pub fn new(rect: Rect, playhead: f32, duration: f32, keyframes: Vec<Keyframe>) -> Self {
         Self {
@@ -74,19 +57,16 @@ impl TimelineTrackDesc {
     }
 }
 
-/// 时间轴关键帧标记的确定性子节点 ID（`0..6`）。
 #[must_use]
 pub const fn timeline_keyframe_node(node: u64, index: usize) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0xF00 + index as u64)
 }
 
-/// 时间轴播放头拖拽手柄的确定性子节点 ID。
 #[must_use]
 pub const fn timeline_playhead_node(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xF10
 }
 
-/// 输出结构稳定的摄影表（1 个背景 + 3 条轨道 + 6 个关键帧菱形 + 1 个播放头 + 1 个焦点环 = 12 个图元）。
 #[must_use]
 pub fn emit_timeline_track(
     node: u64,

@@ -1,17 +1,3 @@
-//! 统一重置与清理门面层（Layer 2）。
-//!
-//! 在 `unbound-ui` 门面层聚合 Layer 0（[`unbound_settings_core::maintenance`]）与
-//! Layer 1（[`unbound_settings::reset`]）的全部公共契约，并提供：
-//! - [`DefaultResetBridge`]：预注册框架内置目标（[`builtin_framework_reset_targets`]），
-//!   支持宿主应用通过 [`DefaultResetBridge::register_target`] / [`DefaultResetBridge::register_handler`]
-//!   注册自定义业务目标与处理器，并可按需绑定框架真实运行时组件（[`PromptDecisionStore`]、
-//!   [`PopupSizeStore`]、[`ReorderLayoutStore`] 与 `unbound-gpu` 管线缓存守卫回调）；
-//! - [`handle_settings_reset_event`]：将 [`SettingsEvent`] 中的统一重置事件便捷派发至任意 [`ResetBridge`]；
-//! - [`write_pending_reset_plan`] / [`claim_pending_reset_plan`]：原子写与冷启动原子认领
-//!   [`PendingResetPlan`]，防止异常重启死循环；
-//! - [`write_last_reset_report`] / [`take_last_reset_report`]：原子写与一次性消费
-//!   [`ResetExecutionReport`]，供重启后 UI 回显成败明细。
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
@@ -43,25 +29,12 @@ pub use unbound_settings_core::maintenance::{
 
 use crate::settings::persistence::write_bytes_atomic;
 
-/// 宿主自定义目标或内置运行时目标处理器回调签名。
 pub type ResetTargetHandler = Box<dyn FnMut(&mut SettingsStore) -> ResetTargetStatus + Send + Sync>;
 
-/// 可选目标字节估算回调签名。
 pub type ResetEstimateCallback = Box<dyn Fn(&str) -> Option<u64> + Send + Sync>;
 
-/// 原子认领临时文件单调计数器，避免同进程并发认领冲突。
 static CLAIM_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// 框架默认统一重置与清理桥接器（Layer 2，实现 [`ResetBridge`]）。
-///
-/// 内置预注册 [`builtin_framework_reset_targets`]：
-/// - `unbound.settings.all` 委托给 [`execute_settings_all_target`]；
-/// - `unbound.app.prompt_decisions.generic` 仅清理 `GenericList` 与未注册旧键（ADR-0092）；
-/// - `unbound.app.prompt_decisions.dedicated` 仅在显式请求时清理 `DedicatedControl`（ADR-0092）；
-/// - `unbound.gpu.pipeline_cache` 走 `InvalidateAndSkipFlush` 阶段，调用
-///   [`invalidate_pipeline_cache_with_guard`] 或宿主绑定的设备失效回调，阻断退出回写竞态；
-/// - 其余框架目标与宿主自定义目标通过 [`Self::register_handler`] 按需挂载真实运行时清理逻辑，
-///   未绑定运行时句柄的内置目标显式返回 [`ResetTargetStatus::Skipped`]。
 pub struct DefaultResetBridge {
     registry: ResetTargetRegistry,
     handlers: BTreeMap<String, ResetTargetHandler>,
@@ -82,7 +55,6 @@ impl Default for DefaultResetBridge {
 }
 
 impl DefaultResetBridge {
-    /// 创建预注册全部框架内置目标描述符的 [`DefaultResetBridge`]。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -99,10 +71,6 @@ impl DefaultResetBridge {
         }
     }
 
-    /// 绑定框架共享的 [`PromptDecisionStore`] 与对应的 [`PromptDecisionRegistry`]。
-    ///
-    /// - `unbound.app.prompt_decisions.generic` 严格仅清理 `GenericList` 与未注册旧键；
-    /// - `unbound.app.prompt_decisions.dedicated` 严格仅清理 `DedicatedControl`（仅在显式请求时执行）。
     pub fn bind_prompt_decisions(
         &mut self,
         store: Arc<Mutex<PromptDecisionStore>>,
@@ -113,21 +81,16 @@ impl DefaultResetBridge {
         self
     }
 
-    /// 绑定框架共享的 [`PopupSizeStore`]（对应 `unbound.app.popup_sizes.persistent`）。
     pub fn bind_popup_sizes(&mut self, store: Arc<Mutex<PopupSizeStore>>) -> &mut Self {
         self.popup_sizes = Some(store);
         self
     }
 
-    /// 绑定框架共享的 [`ReorderLayoutStore`]（对应 `unbound.app.reorder_layout`）。
     pub fn bind_reorder_layouts(&mut self, store: Arc<Mutex<ReorderLayoutStore>>) -> &mut Self {
         self.reorder_layouts = Some(store);
         self
     }
 
-    /// 绑定 `unbound-gpu` 管线缓存作废回调（对应 `unbound.gpu.pipeline_cache`）。
-    ///
-    /// 宿主应用通常在此回调内调用 `device.invalidate_pipeline_cache_and_skip_flush()`。
     pub fn bind_pipeline_cache_invalidator<F>(&mut self, invalidator: F) -> &mut Self
     where
         F: FnMut() -> io::Result<bool> + Send + Sync + 'static,
@@ -136,9 +99,6 @@ impl DefaultResetBridge {
         self
     }
 
-    /// 直接绑定 `unbound-gpu` 的写盘互斥锁、跳过退出回写原子标志与可选磁盘路径。
-    ///
-    /// 执行时自动委托 [`invalidate_pipeline_cache_with_guard`]，确保与退出回写路径零竞态。
     pub fn bind_pipeline_cache_guard(
         &mut self,
         save_lock: Arc<Mutex<()>>,
@@ -150,14 +110,10 @@ impl DefaultResetBridge {
         })
     }
 
-    /// 注册或覆写自定义重置/清理目标描述符。
     pub fn register_target(&mut self, target: ResetTarget) -> Option<ResetTarget> {
         self.registry.register(target)
     }
 
-    /// 为指定目标 ID 注册或覆写运行时执行处理器。
-    ///
-    /// 若目标已注册在 [`ResetTargetRegistry`] 中，执行时将优先调用自定义处理器。
     pub fn register_handler(
         &mut self,
         target_id: impl Into<String>,
@@ -166,13 +122,11 @@ impl DefaultResetBridge {
         self.handlers.insert(target_id.into(), handler)
     }
 
-    /// 为指定目标设置静态字节估算值（不会阻塞设置页首帧）。
     pub fn set_estimated_bytes(&mut self, target_id: impl Into<String>, bytes: u64) -> &mut Self {
         self.estimated_bytes.insert(target_id.into(), bytes);
         self
     }
 
-    /// 设置可选动态字节估算回调。
     pub fn set_estimate_callback<F>(&mut self, callback: F) -> &mut Self
     where
         F: Fn(&str) -> Option<u64> + Send + Sync + 'static,
@@ -181,13 +135,11 @@ impl DefaultResetBridge {
         self
     }
 
-    /// 覆写生成 [`PendingResetPlan`] 时使用的当前时间戳（主要用于确定性单元测试）。
     pub fn set_now_unix_ms_override(&mut self, now_ms: Option<i64>) -> &mut Self {
         self.now_ms_override = now_ms;
         self
     }
 
-    /// 将当前目标注册表与静态字节估算值同步至 [`ResetRuntimeState`]。
     pub fn sync_to_state(&self, state: &mut ResetRuntimeState) {
         state.registry = self.registry.clone();
         state.estimated_bytes = self.estimated_bytes.clone();
@@ -358,13 +310,6 @@ impl ResetBridge for DefaultResetBridge {
     }
 }
 
-/// 将 [`SettingsEvent`] 中的统一重置事件便捷派发至 [`ResetBridge`]。
-///
-/// - `ResetPresetRequested` / `ResetTargetsRequested`：若展开计划包含破坏性目标，
-///   自动拉起二次确认弹窗；否则立即执行并把结果通过 `ResetTargetsExecuted` 回写至 `view_state`。
-/// - `ResetTargetsConfirmed`：校验不可恢复确认门禁（未勾选时保持弹窗打开且不执行）；
-///   通过门禁后关闭弹窗、执行目标并将报告与可选 [`PendingResetPlan`] 回写至 `view_state`。
-/// - 其他非重置事件返回 `false`，由调用方继续交由常规 [`apply_event`] 处理。
 pub fn handle_settings_reset_event<B: ResetBridge>(
     bridge: &mut B,
     event: &SettingsEvent,
@@ -419,7 +364,6 @@ pub fn handle_settings_reset_event<B: ResetBridge>(
                 && pending.requires_irreversible_ack
                 && !pending.irreversible_acked
             {
-                // 安全门禁：未勾选「我已知晓此操作不可恢复」前严禁执行并保持弹窗打开。
                 return true;
             }
             view_state.reset_runtime.sync_from_bridge(bridge);
@@ -437,10 +381,6 @@ pub fn handle_settings_reset_event<B: ResetBridge>(
     }
 }
 
-/// 将 [`PendingResetPlan`] 原子写入目标 JSON 文件（先校验契约，再经临时文件 + `sync_all` + `rename`）。
-///
-/// # Errors
-/// 计划校验失败、JSON 序列化失败或底层文件写入失败时返回 [`io::Error`]。
 pub fn write_pending_reset_plan(path: &Path, plan: &PendingResetPlan) -> io::Result<()> {
     plan.validate()
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))?;
@@ -449,31 +389,18 @@ pub fn write_pending_reset_plan(path: &Path, plan: &PendingResetPlan) -> io::Res
     write_bytes_atomic(path, json.as_bytes())
 }
 
-/// 在冷启动阶段原子认领并移除 [`PendingResetPlan`] 文件。
-///
-/// 执行契约：
-/// 1. 直接将目标文件原子重命名为同目录唯一 `.claimed` 文件（无 TOCTOU 竞争）；
-/// 2. 读取内容后立即删除认领文件，确保即便后续清理崩溃也不会陷入重启死循环；
-/// 3. 文件不存在、读取失败、JSON 损坏或 `schema_version` 校验失败时均安全降级返回 `None` 并完成清理。
 #[must_use]
 pub fn claim_pending_reset_plan(path: &Path) -> Option<PendingResetPlan> {
     let raw = claim_and_read_file_text(path)?;
     PendingResetPlan::from_json_str(&raw).ok()
 }
 
-/// 将 [`ResetExecutionReport`] 原子写入目标 JSON 文件（经临时文件 + `sync_all` + `rename`）。
-///
-/// # Errors
-/// JSON 序列化失败或底层文件写入失败时返回 [`io::Error`]。
 pub fn write_last_reset_report(path: &Path, report: &ResetExecutionReport) -> io::Result<()> {
     let json = serde_json::to_string_pretty(report)
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
     write_bytes_atomic(path, json.as_bytes())
 }
 
-/// 原子读取并一次性消费删除 `last-reset-report` JSON 文件（供重启后 UI 一次性回显）。
-///
-/// 文件不存在、读取失败或 JSON 损坏时安全降级返回 `None` 并确保文件已被清理。
 #[must_use]
 pub fn take_last_reset_report(path: &Path) -> Option<ResetExecutionReport> {
     let raw = claim_and_read_file_text(path)?;
@@ -582,7 +509,6 @@ mod tests {
 
         let mut store = SettingsStore::new();
 
-        // HardReset 预设默认不得清理 DedicatedControl，仅清理 GenericList 与未注册旧键。
         let (hard_report, _pending) = bridge.execute_preset(ResetPreset::HardReset, &mut store);
         assert!(hard_report.outcomes.iter().any(|o| {
             o.target_id == RESET_TARGET_PROMPT_DECISIONS_GENERIC
@@ -604,7 +530,6 @@ mod tests {
             );
         }
 
-        // 仅在显式请求 DedicatedControl 目标时才允许清理。
         let dedicated_outcome =
             bridge.execute_target(RESET_TARGET_PROMPT_DECISIONS_DEDICATED, &mut store);
         assert_eq!(dedicated_outcome.status, ResetTargetStatus::Succeeded);
@@ -642,7 +567,6 @@ mod tests {
         assert!(skip_flush.load(std::sync::atomic::Ordering::Acquire));
         assert!(!cache_path.exists());
 
-        // 模拟退出路径尝试回写旧内存缓存：必须被守卫阻断且磁盘文件不被重建。
         let flushed = flush_pipeline_cache_blob_with_guard(
             &save_lock,
             &skip_flush,
@@ -734,7 +658,6 @@ mod tests {
         assert_eq!(pending_plan.target_ids, vec!["host.db.main".to_owned()]);
         assert!(pending_plan.reset_boot_sentinel);
 
-        // 再次重置时 settings.all 应已全部处于默认值并返回 Skipped。
         let second = bridge.execute_target(RESET_TARGET_SETTINGS_ALL, &mut store);
         assert!(matches!(second.status, ResetTargetStatus::Skipped { .. }));
         let _ = ResetLevel::All;
@@ -757,7 +680,6 @@ mod tests {
             builtin: false,
         });
 
-        // 安全预设应立即执行且不弹出确认框。
         let handled = handle_settings_reset_event(
             &mut bridge,
             &SettingsEvent::ResetPresetRequested(ResetPreset::Safe),
@@ -768,7 +690,6 @@ mod tests {
         assert!(view_state.active_modal.is_none());
         assert!(view_state.reset_runtime.last_report.is_some());
 
-        // 破坏性目标请求应拉起确认弹窗，且在未勾选不可恢复确认前阻止执行。
         let handled = handle_settings_reset_event(
             &mut bridge,
             &SettingsEvent::ResetTargetsRequested(vec!["host.db.main".to_owned()]),
@@ -792,7 +713,6 @@ mod tests {
         );
         assert!(view_state.reset_runtime.last_pending_plan.is_none());
 
-        // 勾选不可恢复确认后允许执行并生成 PendingResetPlan。
         view_state
             .reset_runtime
             .pending_confirmation
@@ -828,19 +748,15 @@ mod tests {
         write_pending_reset_plan(&plan_path, &plan).expect("write pending reset plan");
         assert!(plan_path.exists());
 
-        // 首次冷启动认领返回计划并立即移除哨兵文件。
         let claimed = claim_pending_reset_plan(&plan_path);
         assert_eq!(claimed, Some(plan));
         assert!(!plan_path.exists());
-        // 二次认领必须返回 None，彻底防止重启死循环。
         assert_eq!(claim_pending_reset_plan(&plan_path), None);
 
-        // 损坏 JSON 必须安全降级为 None 并清理文件。
         std::fs::write(&plan_path, "{broken json").expect("write corrupt plan");
         assert_eq!(claim_pending_reset_plan(&plan_path), None);
         assert!(!plan_path.exists());
 
-        // 高版本 schema_version 同样安全降级并清理文件。
         std::fs::write(
             &plan_path,
             r#"{"schema_version":999,"created_at_unix_ms":1,"target_ids":["host.db.main"],"reset_boot_sentinel":true}"#,
@@ -877,12 +793,10 @@ mod tests {
         write_last_reset_report(&report_path, &report).expect("write last reset report");
         assert!(report_path.exists());
 
-        // 一次性消费：首次返回完整报告，二次返回 None 且文件已删除。
         assert_eq!(take_last_reset_report(&report_path), Some(report));
         assert!(!report_path.exists());
         assert_eq!(take_last_reset_report(&report_path), None);
 
-        // 损坏 JSON 安全降级并清理文件。
         std::fs::write(&report_path, "not-valid-json").expect("write corrupt report");
         assert_eq!(take_last_reset_report(&report_path), None);
         assert!(!report_path.exists());

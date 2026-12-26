@@ -1,5 +1,3 @@
-//! ADR-0107 动画保活、控件 `tick` 协议与 `FramePacer` 节拍唤醒回归测试（L1/L2）。
-
 use std::time::{Duration, Instant};
 
 use unbound_app::{
@@ -57,7 +55,6 @@ fn settings_update_hero_checking_keeps_animating_without_pointer_and_stops_on_re
         "checking SettingsUpdateHero must keep animations active without mouse input"
     );
 
-    // 虚拟时钟推进无鼠标输入时，旋转图标与不确定进度条均持续产生图元变更。
     let _ = rt.tick_with_clock(0.05, 0.05);
     let second = rt.frame(0.0);
     assert!(
@@ -69,7 +66,6 @@ fn settings_update_hero_checking_keeps_animating_without_pointer_and_stops_on_re
         "keepalive must remain true across paint-only animation frames"
     );
 
-    // 开启 reduced_motion 后停止保活并切回静止帧。
     rt.set_reduced_motion(true);
     let _ = rt.tick_with_clock(0.05, 0.05);
     let _ = rt.frame(0.0);
@@ -192,13 +188,11 @@ fn frame_pacer_schedules_paced_wake_and_zero_wake_when_suspended() {
     pacer.on_present(t0);
     pacer.set_animating(true);
 
-    // 活跃可见态：next_wake 应落在未来节拍点，而非即时忙等。
     let wake = pacer
         .next_wake(t0)
         .expect("active animating pacer must return paced next_wake");
     assert!(wake > t0, "paced wake must sleep until frame interval");
 
-    // 窗口被完全遮挡或最小化（Suspended）时：零唤醒。
     pacer.set_occluded(true);
     assert!(pacer.is_suspended());
     assert!(

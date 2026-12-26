@@ -1,6 +1,3 @@
-//! 统一时钟抽象：直接复用 [`unbound_headless::clock`] 的确定性虚拟时钟与墙钟实现，
-//! 确保 `unbound-headless` 与 `unbound-app` 共享同一 [`TestClock`] 单一真相源。
-
 pub use unbound_headless::clock::{
     ClockAdvanceReport, ClockMode, TestClock, VIRTUAL_FRAME_DT_SECS,
 };
@@ -54,7 +51,6 @@ mod tests {
     #[test]
     fn headless_test_app_drives_unscaled_spring_and_tween_to_deterministic_convergence() {
         let mut app = TestApp::new((1280.0, 720.0));
-        // 模拟游戏暂停（time_scale = 0.0）：暂停菜单弹簧与 HUD 过渡按非缩放时间收敛，游戏内弹簧冻结。
         app.clock_mut().set_time_scale(0.0);
 
         let mut animator = Animator::new();
@@ -93,10 +89,8 @@ mod tests {
         assert!(pause_tween.is_settled());
         assert_eq!(pause_tween.value(), 1.0);
         assert_eq!(animator.value(2, Channel::Opacity), None);
-        // 游戏内缩放动画在 time_scale = 0.0 期间保持冻结在初始值。
         assert_eq!(animator.value(1, Channel::TranslateY), Some(0.0));
 
-        // 恢复 time_scale = 1.0 后，游戏内缩放动画在无头时钟驱动下确定性收敛。
         app.clock_mut().set_time_scale(1.0);
         let resume = app.advance_until_settled_split(240, |scaled_dt, unscaled_dt| {
             animator.step_delta(AnimDelta::new(scaled_dt, unscaled_dt));

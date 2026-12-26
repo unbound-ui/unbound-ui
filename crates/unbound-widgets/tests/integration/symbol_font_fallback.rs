@@ -1,9 +1,3 @@
-//! 命令栏、应用栏、日历选择器与评分控件的符号字体回退与 24 态契约测试。
-//!
-//! 通过 [`unbound_text::SymbolFontPolicy::Disabled`] 在任意无头宿主上强制走统一矢量回退路径，
-//! 验证上述控件在无符号字体环境下零 panic、发射正确的 [`FluentIcon`] 延迟图标指令，
-//! 并在经 [`IconEmitContext`] 解析后保持跨 24 种 [`ControlState`] 的图元数量恒定不变量。
-
 use unbound_gpu::data::PrimType;
 use unbound_icons::IconAtlas;
 use unbound_math::Rect;
@@ -21,7 +15,6 @@ use unbound_widgets::{
     WidgetOutput, emit_calendar_view, emit_rating, render_rating_with_text,
 };
 
-/// 构造无头测试用的文本上下文。
 fn with_test_ctx<F, R>(f: F) -> R
 where
     F: FnOnce(&mut TextCtx<'_>) -> R,
@@ -38,7 +31,6 @@ where
     f(&mut text_ctx)
 }
 
-/// 生成 24 种交互态组合（3 指针阶段 × 2 聚焦 × 2 禁用 × 2 选中）。
 fn all_control_states() -> Vec<ControlState> {
     let mut states = Vec::with_capacity(24);
     for phase in [
@@ -63,7 +55,6 @@ fn all_control_states() -> Vec<ControlState> {
     states
 }
 
-/// 校验所有引用载荷的图元（字形、图像、曲线）索引均未越界。
 fn assert_payload_indices_in_bounds(out: &WidgetOutput) {
     for prim in &out.primitives {
         if matches!(
@@ -95,7 +86,6 @@ fn command_bar_falls_back_to_save_folder_open_ellipsis_when_symbol_font_disabled
         let mut disabled =
             emit_canonical_command_bar_fixture(rect, FixtureState::disabled(), text_ctx, 100);
 
-        // Save + FolderOpen + Ellipsis 三枚延迟矢量图标指令，外加 1 枚竖向分隔线图元。
         assert_eq!(normal.output.icons.len(), 3);
         assert_eq!(disabled.output.icons.len(), 3);
         assert_eq!(
@@ -251,7 +241,6 @@ fn calendar_date_picker_falls_back_to_calendar_icon_and_keeps_24_state_invariant
         let mut atlas = IconAtlas::new();
         let mut icon_ctx = IconEmitContext::new(&mut atlas, 1.0);
 
-        // 1. 禁用符号字体路径：验证回退 FluentIcon::Calendar 与 24 态恒定图元数。
         text_ctx
             .engine
             .set_symbol_font_policy(SymbolFontPolicy::Disabled);
@@ -288,7 +277,6 @@ fn calendar_date_picker_falls_back_to_calendar_icon_and_keeps_24_state_invariant
             "CalendarDatePicker 24-state primitive count drifted under Disabled policy: {disabled_policy_counts:?}"
         );
 
-        // 2. 默认 Auto 策略路径：无论宿主是否安装符号字体，24 态图元数均必须恒定且载荷索引有效。
         text_ctx
             .engine
             .set_symbol_font_policy(SymbolFontPolicy::Auto);
@@ -326,8 +314,6 @@ fn rating_emits_star_vectors_and_keeps_24_state_invariant() {
             let mut direct = emit_rating(1, &desc, control);
             let mut with_text = render_rating_with_text(1, &desc, control, text_ctx);
 
-            // 3.5 分在 allow_half=true 下产生 4 枚实心星 + 1 枚空心星延迟图标指令，
-            // 外加底板 1 枚基础图元（焦点框由声明式 FocusVisualSpec 承担）。
             assert_eq!(direct.primitives.len(), 1);
             assert_eq!(with_text.primitives.len(), 1);
             assert_eq!(direct.icons.len(), 5);
@@ -380,12 +366,8 @@ fn calendar_view_falls_back_to_chevron_icons_and_keeps_24_state_invariant() {
         let mut atlas = IconAtlas::new();
         let mut icon_ctx = IconEmitContext::new(&mut atlas, 1.0);
 
-        // 固定非字形基数：外框 2 + 头部分隔线 1 + 标题底板 1 + 上下翻页按钮底板 2 +
-        // 42 格 × 3 恒定层（126）= 132（外框与单元格焦点均由声明式 FocusVisualSpec 承担）。
         let expected_base_non_glyph = 132;
 
-        // 1. 强制回退路径（Disabled）：上下翻页按钮回退至 FluentIcon::ChevronUp / ChevronDown，
-        //    无缺字、载荷索引有效且 24 态图元数量恒定。
         text_ctx
             .engine
             .set_symbol_font_policy(SymbolFontPolicy::Disabled);
@@ -427,8 +409,6 @@ fn calendar_view_falls_back_to_chevron_icons_and_keeps_24_state_invariant() {
             "CalendarView 24-state primitive count drifted under Disabled policy: {disabled_policy_counts:?}"
         );
 
-        // 2. 系统路径（Auto）：若宿主提供符号字体则走原生字形，否则无缝回退统一矢量图标，
-        //    且双路径下均无缺字、载荷合法、24 态图元数量恒定。
         text_ctx
             .engine
             .set_symbol_font_policy(SymbolFontPolicy::Auto);

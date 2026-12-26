@@ -1,11 +1,3 @@
-//! 文件拖放区（FileDropZone）：操作系统拖拽反馈与路径传递。
-//!
-//! 引擎从不关心文件来自何处。操作系统拖拽以携带 [`PayloadArena`] 载荷 ID 的 [`DragOver`] 形式到达；
-//! 本控件仅回答两个问题——“指针是否悬停在我上方”以及“我收到了哪些路径”——
-//! 因此从资源管理器拖入的文件与在应用内部拖拽的文件走完全相同的路径。
-//!
-//! 路径以 `Vec<PathBuf>` 跨越控件边界，而非作为动作载荷：
-//! 一次拖放一百个文件也不会占用撤销历史。
 
 use std::path::PathBuf;
 
@@ -29,41 +21,24 @@ use crate::{
     WidgetReduceCtx, WidgetReduceOutcome,
 };
 
-/// 虚线轮廓的内边距。
 pub const DROP_INSET: f32 = 8.0;
-/// 单段虚线长度。
 pub const DROP_DASH: f32 = 10.0;
-/// 虚线之间的间隔。
 pub const DROP_GAP: f32 = 7.0;
-/// 拖放区圆角半径。
-///
-/// 对齐 WinUI `OverlayCornerRadius = 8`：拖放区是容器级浮层表面，
-/// 与已校准的卡片容器同档。
 pub const DROP_RADIUS: f32 = 8.0;
 
-/// 文件拖放区的纯描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct FileDropDesc {
-    /// 区域矩形。
     pub rect: Rect,
-    /// 无障碍标签。
     pub label: String,
-    /// 区域内显示的提示文案。
     pub hint: String,
-    /// 是否允许单次拖放多个文件。
     pub accept_multiple: bool,
-    /// 区域是否禁用交互。
     pub disabled: bool,
-    /// 绘制顺序键。
     pub z: u16,
-    /// 投放目标稳定标识（用于 [`DragGuardSession`] 切换防抖与自落判定）。
     pub target_id: DropTargetId,
-    /// 落点风险与安全分级（默认 [`DropSafetyClass::Reversible`]）。
     pub safety: DropSafetyClass,
 }
 
 impl FileDropDesc {
-    /// 创建可接收多个文件的拖放区。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -78,21 +53,18 @@ impl FileDropDesc {
         }
     }
 
-    /// 指定投放目标稳定标识。
     #[must_use]
     pub const fn with_target_id(mut self, target_id: DropTargetId) -> Self {
         self.target_id = target_id;
         self
     }
 
-    /// 指定投放区安全分级（如回收站或覆盖区设为 [`DropSafetyClass::Destructive`]）。
     #[must_use]
     pub const fn with_safety(mut self, safety: DropSafetyClass) -> Self {
         self.safety = safety;
         self
     }
 
-    /// 基于统一只读 [`DragPayloadSummary`] 判定当前文件拖放区对载荷的语义兼容性（零磁盘 I/O）。
     #[must_use]
     pub fn evaluate_drag_acceptance(&self, summary: &DragPayloadSummary) -> DropAcceptance {
         if self.disabled {
@@ -161,7 +133,6 @@ impl DropTarget for FileDropDesc {
     }
 }
 
-/// 拖放区的实时状态。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileDropState {
     hovered: bool,
@@ -170,36 +141,26 @@ pub struct FileDropState {
 }
 
 impl FileDropState {
-    /// 闲置状态的拖放区。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 是否有兼容的拖拽悬停在区域上方。
     #[must_use]
     pub fn is_hovered(&self) -> bool {
         self.hovered
     }
 
-    /// 是否处于全局兼容数据拖拽触发的阶段 1 主动引导高亮态。
     #[must_use]
     pub const fn is_standby(&self) -> bool {
         self.standby
     }
 
-    /// 当前悬停的载荷（若有）。
     #[must_use]
     pub fn payload(&self) -> Option<u64> {
         self.payload
     }
 
-    /// 消费单一事实源 [`GlobalDragState`] 同步阶段 1 主动引导高亮态（零磁盘 I/O）。
-    ///
-    /// - 仅当全局处于 `ActiveDragKind::DataDrag`（含 `DragGuardPhase::Arming`）且未被模态阻断、
-    ///   且载荷满足 `Compatible` / `Optimistic` 时自动亮起引导高亮态；
-    /// - 已知不兼容或非 `DataDrag`（标签/窗口/分屏/框选/重排）期间强制保持静默；
-    /// - 返回引导高亮态是否发生变化。
     pub fn sync_global_drag_state(
         &mut self,
         desc: &FileDropDesc,
@@ -221,9 +182,6 @@ impl FileDropState {
         changed
     }
 
-    /// 根据操作系统拖拽更新悬停状态。
-    ///
-    /// 返回区域视觉状态是否发生变化。
     pub fn drag_over(
         &mut self,
         node: u64,
@@ -248,9 +206,6 @@ impl FileDropState {
         changed
     }
 
-    /// 完成拖拽，返回待传递的文件列表。
-    ///
-    /// 单文件区域会截断列表而非拒绝拖放：第一条路径是用户最先抓取的文件，这是最符合直觉的选择。
     pub fn drop_files(
         &mut self,
         desc: &FileDropDesc,
@@ -272,7 +227,6 @@ impl FileDropState {
         Some(paths)
     }
 
-    /// 拖拽已离开区域或窗口。
     pub fn leave(&mut self) -> bool {
         let changed = self.hovered || self.payload.is_some();
         self.hovered = false;
@@ -280,7 +234,6 @@ impl FileDropState {
         changed
     }
 
-    /// 通过统一 [`DropTarget`] 协议与 [`DragGuardSession`] 执行防误触投放协商，并同步更新悬停态。
     pub fn negotiate_with_guard(
         &mut self,
         desc: &FileDropDesc,
@@ -301,7 +254,6 @@ impl FileDropState {
         response
     }
 
-    /// 凭 [`DragGuardSession::evaluate_release`] 签发的 [`DropCommitGrant`] 执行受门禁保护的文件提交。
     #[must_use]
     pub fn commit_with_grant(
         &mut self,
@@ -321,7 +273,6 @@ impl FileDropState {
     }
 }
 
-/// 使用线段图元绘制的虚线矩形。
 fn dash_rect(rect: Rect, mut out: impl FnMut(Rect, PrimType)) {
     let step = DROP_DASH + DROP_GAP;
     let mut x = rect.origin.x;
@@ -343,7 +294,6 @@ fn dash_rect(rect: Rect, mut out: impl FnMut(Rect, PrimType)) {
     }
 }
 
-/// 发射区域框架、虚线轮廓与语义节点。
 #[must_use]
 pub fn emit_file_drop(
     node: u64,
@@ -356,8 +306,6 @@ pub fn emit_file_drop(
     let mut primitives = Vec::new();
     let mut payloads = Vec::with_capacity(glyphs.len());
 
-    // 接受态（携带兼容载荷的拖拽悬停）点亮 `PRIMARY_SOFT`；
-    // 全局数据拖拽阶段 1 引导态（`state.standby`）抬升至 `HOVER` 并点亮强调色虚线边框与文案。
     let accept = state.hovered;
     let standby = !accept && state.standby;
     let fill = if control.disabled {
@@ -372,7 +320,6 @@ pub fn emit_file_drop(
     primitives.push(surface(rect, DROP_RADIUS, fill, desc.z));
 
     let inner = rect.inflate(-DROP_INSET);
-    // 默认描边对齐 WinUI `ControlStrokeColorDefault`（CONTROL_STROKE），接受态/引导态/聚焦态转强调色。
     let mark = if control.disabled {
         Token::CONTROL_DISABLED_BORDER
     } else if accept || standby || control.focused {
@@ -394,7 +341,6 @@ pub fn emit_file_drop(
         ));
     });
 
-    // 简单的“托盘”图标：两段描边加一个圆点，无需字体。
     let cx = rect.center().x;
     let cy = rect.center().y - 6.0;
     for (dx, width) in [(-8.0, 16.0), (-5.0, 1.0)] {
@@ -458,7 +404,6 @@ pub fn emit_file_drop(
     }
 }
 
-/// 拖拽悬停的点坐标，供测试与应用命中测试使用。
 #[must_use]
 pub fn drop_point(rect: Rect) -> Vec2 {
     rect.center()
@@ -694,7 +639,6 @@ mod tests {
             ..GlobalDragState::new()
         };
 
-        // 1. Arming 态单文件拖拽：兼容立即亮起 standby，虚线描边切为 PRIMARY 且图元数恒定。
         let single_file = make_drag(
             DragPayloadSummary::from_files([DragPathEntry::file(r"Z:\a.png")]),
             DragGuardPhase::Arming,
@@ -707,7 +651,6 @@ mod tests {
         assert_eq!(standby_out.primitives[0].fill_token_or_uv, u32::from(Token::HOVER.raw()));
         assert_eq!(standby_out.primitives[1].fill_token_or_uv, u32::from(Token::PRIMARY.raw()));
 
-        // 2. OS 异步探测未完成前（Optimistic）自动亮起引导高亮态。
         let pending_drag = make_drag(
             DragPayloadSummary::from_files([DragPathEntry::unknown(r"Z:\pending")])
                 .with_probe_pending(true),
@@ -720,7 +663,6 @@ mod tests {
         state.sync_global_drag_state(&single_desc, &pending_drag, false);
         assert!(state.is_standby());
 
-        // 3. 多选对单文件 FileDrop 已知不兼容保持静默，对多文件 FileDrop 兼容亮起。
         let multi_files = make_drag(
             DragPayloadSummary::from_files([
                 DragPathEntry::file(r"Z:\a.png"),
@@ -733,7 +675,6 @@ mod tests {
         assert!(state.sync_global_drag_state(&multi_desc, &multi_files, false));
         assert!(state.is_standby());
 
-        // 4. 非文件载荷与模态阻断保持静默。
         let custom_drag = make_drag(
             DragPayloadSummary::new().with_custom_namespace("app.asset/material"),
             DragGuardPhase::Armed,
@@ -743,7 +684,6 @@ mod tests {
         state.sync_global_drag_state(&multi_desc, &single_file, true);
         assert!(!state.is_standby());
 
-        // 5. 非 DataDrag（TabDrag / WindowDrag / SplitResizeDrag / MarqueeSelect / ItemReorder）绝对静默。
         for non_data_kind in [
             ActiveDragKind::TabDrag {
                 source_window: WindowId::new(0),

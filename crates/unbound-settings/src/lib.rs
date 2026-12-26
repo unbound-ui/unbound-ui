@@ -1,12 +1,3 @@
-//! 模块化设置系统 UI 与单轨视图引擎（Layer 1，零磁盘 I/O，ADR-0062）。
-//!
-//! 唯一配置真相源统一收口至 [`unbound_settings_core::SettingsStore`]，本 crate 提供：
-//! - 声明式装配入口（[`builder::SettingsSystemBuilder`] / [`builder::SettingsSystem`]）；
-//! - 纯 UI 瞬态与运行期视图状态、强类型事件流与归约器（[`event`]）；
-//! - 模块注册、三段式侧栏单源投影与扩展契约（[`module`]）；
-//! - 多语种全局检索索引（[`search`]）、侧栏可重排（[`reorder`]）与 Release Notes 净化（[`release_notes`]）；
-//! - 按职责拆分的声明式设置视图模块集（[`view`]）。
-
 pub mod bridges;
 pub mod builder;
 pub mod contract;

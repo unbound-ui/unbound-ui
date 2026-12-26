@@ -1,21 +1,3 @@
-//! 跨平台操作系统首选语言（System Locale）只读探测模块。
-//!
-//! 遵循「纯逻辑层 + 原生平台后端层」分层范式（零外部第三方 crate、零磁盘 I/O）：
-//! * 最高优先级支持 `UNBOUND_LOCALE` 环境变量覆写（用于测试与排障，支持单标签或
-//!   冒号/逗号/分号分隔的偏好列表）；
-//! * Windows：优先调用 `GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, ...)` 获取有序
-//!   UI 语言列表，失败或结果为空时回退至 `GetUserDefaultLocaleName`；
-//! * Unix：按 `LC_ALL` > `LC_MESSAGES` > `LANG` 优先级读取环境变量，并展开冒号分隔的
-//!   `LANGUAGE` 偏好列表；
-//! * 其他平台或全部探测失败时返回空列表。
-
-/// 将原始区域字符串规范化为标准 BCP-47 语言标签。
-///
-/// 处理规则：
-/// 1. 去除首尾空白，并剥离 `.encoding`（如 `.UTF-8`）与 `@modifier`（如 `@euro`）；
-/// 2. 过滤空串以及 POSIX 默认占位符 `C` / `POSIX`（不区分大小写）；
-/// 3. 将下划线 `_` 转换为连字符 `-`，按 BCP-47 规则规范各子标签大小写：
-///    主语言小写（`zh`）、4 字母脚本首字母大写（`Hans`/`Hant`）、2 字母或 3 数字地区大写（`CN`/`TW`/`419`）。
 #[must_use]
 pub fn normalize_locale_tag(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
@@ -23,7 +5,6 @@ pub fn normalize_locale_tag(raw: &str) -> Option<String> {
         return None;
     }
 
-    // 剥离编码后缀（`.UTF-8`）与修饰符（`@euro`）。
     let base = match trimmed.find(['.', '@']) {
         Some(idx) => trimmed.get(..idx).unwrap_or(trimmed).trim(),
         None => trimmed,
@@ -75,10 +56,6 @@ pub fn normalize_locale_tag(raw: &str) -> Option<String> {
     }
 }
 
-/// 按 POSIX 区域环境变量优先级解析有序、去重的首选语言标签列表。
-///
-/// 优先级顺序为 `LC_ALL` > `LC_MESSAGES` > `LANG`，随后展开冒号分隔的 `LANGUAGE`
-/// 偏好列表；所有条目均经 [`normalize_locale_tag`] 规范化并去重保序（按 ASCII 忽略大小写判重）。
 #[must_use]
 pub fn parse_posix_locale_env(
     lc_all: Option<&str>,
@@ -102,7 +79,6 @@ pub fn parse_posix_locale_env(
     out
 }
 
-/// 解析 `UNBOUND_LOCALE` 覆写字符串（支持单标签或冒号/逗号/分号分隔的多标签列表）。
 fn parse_override_locales(raw: &str) -> Vec<String> {
     let mut out = Vec::new();
     for item in raw.split([':', ',', ';']) {
@@ -113,7 +89,6 @@ fn parse_override_locales(raw: &str) -> Vec<String> {
     out
 }
 
-/// 向偏好列表追加语言标签，按 ASCII 忽略大小写去重保序。
 fn push_unique_locale(out: &mut Vec<String>, tag: String) {
     if !out
         .iter()
@@ -123,7 +98,6 @@ fn push_unique_locale(out: &mut Vec<String>, tag: String) {
     }
 }
 
-/// 解析 Win32 `MULTI_SZ` 双 NUL 结尾 UTF-16 语言列表并规范化、去重保序。
 #[cfg(any(windows, test))]
 fn parse_win32_multi_sz(buf: &[u16]) -> Vec<String> {
     let mut out = Vec::new();
@@ -139,10 +113,6 @@ fn parse_win32_multi_sz(buf: &[u16]) -> Vec<String> {
     out
 }
 
-/// 查询当前操作系统的有序首选语言标签列表（已按 BCP-47 规范化并去重）。
-///
-/// 若设置了有效的 `UNBOUND_LOCALE` 环境变量，则优先返回该覆写列表；
-/// 否则查询原生操作系统 API 或 POSIX 环境变量。
 #[must_use]
 pub fn system_preferred_locales() -> Vec<String> {
     if let Ok(raw) = std::env::var("UNBOUND_LOCALE") {
@@ -166,7 +136,6 @@ pub fn system_preferred_locales() -> Vec<String> {
     }
 }
 
-/// 查询当前操作系统的第一首选语言标签（等价于 [`system_preferred_locales`] 的首元素）。
 #[must_use]
 pub fn system_locale_tag() -> Option<String> {
     system_preferred_locales().into_iter().next()
@@ -394,7 +363,6 @@ mod tests {
             wide.push(0);
         }
         wide.push(0);
-        // 追加尾随垃圾以验证遇到双 NUL 时立即停止解析。
         wide.extend("ko-KR".encode_utf16());
         wide.push(0);
 

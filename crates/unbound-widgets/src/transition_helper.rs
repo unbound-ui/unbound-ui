@@ -1,7 +1,3 @@
-//! 过渡动画编排预览原语（`TransitionHelper`）。
-//!
-//! 对齐 WCT Labs `TransitionHelper`：可视化展示源态、目标态与按 `progress` 插值的中间态卡片
-//! 以及运动轨迹线，并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,38 +10,24 @@ use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 状态节点卡片圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const NODE_RADIUS: f32 = 4.0;
-/// 容器内边距（逻辑像素）。
 const PANEL_PADDING: f32 = 8.0;
-/// 状态卡片宽度（逻辑像素）。
 const NODE_WIDTH: f32 = 44.0;
-/// 状态卡片高度（逻辑像素）。
 const NODE_HEIGHT: f32 = 28.0;
-/// 标签字号（逻辑像素）。
 const LABEL_FONT_SIZE: f32 = 11.0;
 
-/// 过渡动画编排预览原语描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TransitionHelperDesc {
-    /// 容器外框矩形。
     pub rect: Rect,
-    /// 源状态标签。
     pub source_label: String,
-    /// 目标状态标签。
     pub target_label: String,
-    /// 过渡插值进度（`0.0..=1.0`）。
     pub progress: f32,
-    /// 无障碍名称。
     pub label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl TransitionHelperDesc {
-    /// 创建过渡动画编排预览原语描述符。
     #[must_use]
     pub fn new(rect: Rect, source_label: impl Into<String>, target_label: impl Into<String>) -> Self {
         Self {
@@ -58,21 +40,18 @@ impl TransitionHelperDesc {
         }
     }
 
-    /// 设置过渡插值进度（自动钳制到 `0.0..=1.0`）。
     #[must_use]
     pub fn with_progress(mut self, progress: f32) -> Self {
         self.progress = progress.clamp(0.0, 1.0);
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 求解 `(source_rect, active_rect, target_rect)` 三态矩形。
     #[must_use]
     pub fn state_rects(&self) -> (Rect, Rect, Rect) {
         let inner_x = self.rect.origin.x + PANEL_PADDING;
@@ -91,19 +70,16 @@ impl TransitionHelperDesc {
         )
     }
 
-    /// 与 WCT Labs `TransitionHelper` 对齐的默认样例描述符（进度 `0.5`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "From", "To").with_progress(0.5)
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射过渡动画编排预览图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_transition_helper(
     node: u64,
@@ -113,7 +89,6 @@ pub fn emit_transition_helper(
     emit_transition_helper_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射过渡动画编排预览图元，并通过外部字形塑形回调绘制源/目标标签。
 #[must_use]
 pub fn emit_transition_helper_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -193,7 +168,6 @@ pub fn emit_transition_helper_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Glyph
     let mid_z = base_z.saturating_add(2);
     let text_z = base_z.saturating_add(3);
 
-    // 源到目标的运动轨迹引导线。
     let track_y = src_rect.origin.y + src_rect.height() * 0.5;
     curve_stroke(
         [src_rect.origin.x + src_rect.width(), track_y],

@@ -1,7 +1,3 @@
-//! 等比缩放视图盒（`Viewbox`）。
-//!
-//! 对齐 WinUI 3 `Viewbox`：根据 `ViewboxStretch` 缩放模式将内容按原始尺寸、
-//! 拉伸填满、等比适应或等比裁剪填满的方式居中呈现于容器内。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,44 +10,29 @@ use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 视图盒外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 内部缩放内容块圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const CONTENT_RADIUS: f32 = 4.0;
-/// 内容标签字号。
 const LABEL_FONT_SIZE: f32 = 12.0;
 
-/// 视图盒内容缩放策略。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ViewboxStretch {
-    /// 保持内容原始尺寸不缩放。
     None,
-    /// 沿水平与垂直方向独立拉伸以填满容器。
     Fill,
-    /// 保持纵横比缩放，使内容完整落入容器内。
     #[default]
     Uniform,
-    /// 保持纵横比缩放，使内容完全覆盖容器（允许单轴超出）。
     UniformToFill,
 }
 
-/// 等比缩放视图盒描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ViewboxDesc {
-    /// 视图盒外框矩形。
     pub rect: Rect,
-    /// 内容的固有逻辑尺寸。
     pub content_size: Vec2,
-    /// 内容缩放策略。
     pub stretch: ViewboxStretch,
-    /// 内容区展示标签。
     pub label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl ViewboxDesc {
-    /// 创建等比缩放视图盒描述符。
     #[must_use]
     pub fn new(rect: Rect, content_size: Vec2) -> Self {
         Self {
@@ -63,28 +44,24 @@ impl ViewboxDesc {
         }
     }
 
-    /// 设置缩放模式。
     #[must_use]
     pub fn with_stretch(mut self, stretch: ViewboxStretch) -> Self {
         self.stretch = stretch;
         self
     }
 
-    /// 设置内容标签文本。
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（90×36 固有内容，Uniform 等比缩放）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, Vec2::new(90.0, 36.0))
@@ -93,7 +70,6 @@ impl ViewboxDesc {
     }
 }
 
-/// 纯数学求解视图盒内容缩放并居中后的目标矩形。
 #[must_use]
 pub fn solve_viewbox_content_rect(desc: &ViewboxDesc) -> Rect {
     let cw = desc.content_size.x;
@@ -131,18 +107,15 @@ pub fn solve_viewbox_content_rect(desc: &ViewboxDesc) -> Rect {
     )
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射视图盒图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_viewbox(node: u64, desc: &ViewboxDesc, state: ControlState) -> WidgetOutput {
     emit_viewbox_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射视图盒图元，并通过外部字形塑形回调绘制内容标签。
 #[must_use]
 pub fn emit_viewbox_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

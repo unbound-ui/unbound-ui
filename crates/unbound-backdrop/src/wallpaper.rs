@@ -1,19 +1,14 @@
-//! 桌面壁纸读取：路径解析、解码缓存与主屏逻辑尺寸。
-
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
 use crate::rgba_image::{RgbaImage, decode_image};
 
-/// 显式指定自绘云母壁纸路径的环境变量名（Linux 三级回退的第一级）。
 pub const WALLPAPER_ENV_VAR: &str = "UNBOUND_WALLPAPER_PATH";
 
-/// Linux / WSLg 未注入主屏几何时的默认主屏物理尺寸（1080p）。
 #[cfg(not(target_os = "windows"))]
 const DEFAULT_NON_WINDOWS_PRIMARY_SCREEN: (u32, u32) = (1920, 1080);
 
-/// 内置程序化渐变底图的稳定来源指纹。
 #[cfg(not(target_os = "windows"))]
 const PROCEDURAL_WALLPAPER_STAMP: WallpaperStamp = WallpaperStamp {
     path_hash: 0x554E_424F_554E_4431,
@@ -22,7 +17,6 @@ const PROCEDURAL_WALLPAPER_STAMP: WallpaperStamp = WallpaperStamp {
     len: 1280 * 720 * 4,
 };
 
-/// 外部窗口宿主（如 Wayland `wl_output`）注入的主屏物理尺寸与缩放因子。
 #[derive(Copy, Clone, Debug, PartialEq)]
 struct PrimaryScreenMetrics {
     width: u32,
@@ -32,9 +26,6 @@ struct PrimaryScreenMetrics {
 
 static PRIMARY_SCREEN_OVERRIDE: OnceLock<Mutex<Option<PrimaryScreenMetrics>>> = OnceLock::new();
 
-/// 注入主屏物理尺寸与缩放因子（供 Wayland `wl_output` 等跨平台窗口宿主回填）。
-///
-/// 传入无效尺寸或非正缩放时忽略更新；调用 [`clear_primary_screen_metrics`] 可恢复默认行为。
 pub fn set_primary_screen_metrics(physical_width: u32, physical_height: u32, scale: f32) {
     if physical_width == 0 || physical_height == 0 || !scale.is_finite() || scale <= 0.0 {
         return;
@@ -49,7 +40,6 @@ pub fn set_primary_screen_metrics(physical_width: u32, physical_height: u32, sca
     }
 }
 
-/// 清除外部注入的主屏几何覆盖，回退至平台默认查询或内置默认尺寸。
 pub fn clear_primary_screen_metrics() {
     let lock = PRIMARY_SCREEN_OVERRIDE.get_or_init(|| Mutex::new(None));
     if let Ok(mut guard) = lock.lock() {
@@ -62,8 +52,6 @@ fn injected_primary_screen_metrics() -> Option<PrimaryScreenMetrics> {
     lock.lock().ok().and_then(|guard| *guard)
 }
 
-/// 已解码并降采样后的壁纸。按「文件修改时间 + 大小 + 目标最大边长」失效，
-/// 避免反复解码 4K JPEG，同时确保全局缓存仅常驻降采样结果而不滞留全分辨率原图。
 struct CachedWallpaper {
     path: PathBuf,
     modified: SystemTime,
@@ -75,9 +63,6 @@ struct CachedWallpaper {
 static CACHE: OnceLock<Mutex<Option<CachedWallpaper>>> = OnceLock::new();
 static PROCEDURAL_FALLBACK: OnceLock<Arc<RgbaImage>> = OnceLock::new();
 
-/// 主动清空壁纸解码缓存，立即释放常驻壁纸像素内存。
-///
-/// 切换为纯色背景或无云母后景时调用，避免降采样壁纸继续滞留 RSS。
 pub fn clear_wallpaper_cache() {
     if let Some(cache) = CACHE.get() {
         if let Ok(mut guard) = cache.lock() {
@@ -93,21 +78,13 @@ fn cached_wallpaper_dimensions() -> Option<(u32, u32)> {
     guard.as_ref().map(|entry| entry.image.dimensions())
 }
 
-/// Linux 壁纸三级回退的解析来源。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WallpaperSourceKind {
-    /// 第一级：由 `UNBOUND_WALLPAPER_PATH` 环境变量显式指定的文件。
     EnvVar(PathBuf),
-    /// 第二级：从 GNOME / KDE 桌面配置读取到的壁纸文件。
     DesktopConfig(PathBuf),
-    /// 第三级：无可用桌面壁纸文件时使用的内置程序化渐变底图。
     ProceduralFallback,
 }
 
-/// 按三级优先级解析壁纸来源（纯逻辑接缝，便于无头测试）：
-/// 1. 环境变量路径（存在且为文件）；
-/// 2. 桌面环境配置路径（存在且为文件）；
-/// 3. 内置程序化渐变底图。
 #[must_use]
 pub fn resolve_wallpaper_source_with<F>(
     env_candidate: Option<PathBuf>,
@@ -130,7 +107,6 @@ where
     WallpaperSourceKind::ProceduralFallback
 }
 
-/// 解析 GNOME `gsettings` 返回的 `picture-uri` / `picture-uri-dark` 文本为本地路径。
 #[must_use]
 pub fn parse_gnome_picture_uri(raw: &str) -> Option<PathBuf> {
     let trimmed = raw.trim().trim_matches('\'').trim_matches('"').trim();
@@ -146,7 +122,6 @@ pub fn parse_gnome_picture_uri(raw: &str) -> Option<PathBuf> {
     (path.is_absolute() || is_posix_abs).then_some(path)
 }
 
-/// 解析 KDE Plasma `plasma-org.kde.plasma.desktop-appletsrc` 中的 `Image=` 壁纸路径。
 #[must_use]
 pub fn parse_kde_wallpaper_config(content: &str) -> Option<PathBuf> {
     for line in content.lines() {
@@ -202,10 +177,6 @@ fn hex_nibble(byte: u8) -> Option<u8> {
     }
 }
 
-/// 生成并缓存内置的轻量程序化柔和渐变底图（1280×720）。
-///
-/// 采用多瓣柔和色彩渐变（冷蓝、青蓝与暖紫光晕），在经过 `sigma = 16.0` 的云母磨砂
-/// 与主题明度压缩后，仍保留清晰的明暗层次与色相过渡，确保 WSLg 无壁纸环境开箱可用。
 #[must_use]
 pub fn procedural_fallback_wallpaper() -> Arc<RgbaImage> {
     Arc::clone(PROCEDURAL_FALLBACK.get_or_init(|| {
@@ -218,27 +189,23 @@ pub fn procedural_fallback_wallpaper() -> Arc<RgbaImage> {
             let v = y as f32 * inv_h;
             for x in 0..W {
                 let u = x as f32 * inv_w;
-                // 基底斜向冷色调渐变
                 let diag = (u * 0.65 + v * 0.35).clamp(0.0, 1.0);
                 let mut r = 24.0 + 48.0 * diag;
                 let mut g = 46.0 + 72.0 * (1.0 - v * 0.5);
                 let mut b = 98.0 + 96.0 * (1.0 - diag * 0.4);
 
-                // 左上青蓝主光晕
                 let d1 = (u - 0.28).powi(2) * 1.4 + (v - 0.32).powi(2) * 2.2;
                 let lobe1 = (-d1 * 4.5).exp();
                 r += 36.0 * lobe1;
                 g += 118.0 * lobe1;
                 b += 132.0 * lobe1;
 
-                // 右下暖紫/玫红辅光晕，拉出跨屏幕色相与明度带宽
                 let d2 = (u - 0.76).powi(2) * 1.6 + (v - 0.68).powi(2) * 2.0;
                 let lobe2 = (-d2 * 4.0).exp();
                 r += 148.0 * lobe2;
                 g += 44.0 * lobe2;
                 b += 108.0 * lobe2;
 
-                // 顶部柔和亮带
                 let d3 = (u - 0.55).powi(2) * 2.2 + (v - 0.16).powi(2) * 3.5;
                 let lobe3 = (-d3 * 5.0).exp();
                 r += 64.0 * lobe3;
@@ -263,7 +230,6 @@ pub fn procedural_fallback_wallpaper() -> Arc<RgbaImage> {
 
 #[cfg(not(target_os = "windows"))]
 fn linux_desktop_wallpaper_path() -> Option<PathBuf> {
-    // 1. GNOME（先深色再默认）
     for key in ["picture-uri-dark", "picture-uri"] {
         if let Ok(output) = std::process::Command::new("gsettings")
             .args(["get", "org.gnome.desktop.background", key])
@@ -281,7 +247,6 @@ fn linux_desktop_wallpaper_path() -> Option<PathBuf> {
         }
     }
 
-    // 2. KDE Plasma
     let config_home = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
@@ -302,10 +267,6 @@ fn linux_desktop_wallpaper_path() -> Option<PathBuf> {
     None
 }
 
-/// 当前桌面壁纸的静态文件路径。
-///
-/// Windows 读取系统壁纸注册/SPI 路径；Linux 按 `UNBOUND_WALLPAPER_PATH` → GNOME/KDE
-/// 桌面配置顺序探测。返回 `None` 时，Linux 在 [`load_wallpaper`] 中自动回退至内置程序化渐变底图。
 #[must_use]
 pub fn wallpaper_path() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
@@ -328,17 +289,13 @@ pub fn wallpaper_path() -> Option<PathBuf> {
     }
 }
 
-/// 壁纸查询上下文：可选携带目标窗口句柄与显示器句柄，用于多屏独立壁纸与虚拟桌面壁纸解析。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct WallpaperQuery {
-    /// 目标窗口原生句柄（Windows 下为 `HWND` 指针值；用于查询所在虚拟桌面 GUID 与显示器）。
     pub hwnd: Option<isize>,
-    /// 目标显示器原生句柄（Windows 下为 `HMONITOR` 指针值；优先于 `hwnd` 自动推导）。
     pub monitor_handle: Option<isize>,
 }
 
 impl WallpaperQuery {
-    /// 按目标窗口原生句柄构造壁纸查询。
     #[must_use]
     pub const fn for_window(hwnd: isize) -> Self {
         Self {
@@ -347,7 +304,6 @@ impl WallpaperQuery {
         }
     }
 
-    /// 附加目标显示器原生句柄。
     #[must_use]
     pub const fn with_monitor(mut self, monitor_handle: isize) -> Self {
         self.monitor_handle = Some(monitor_handle);
@@ -355,37 +311,23 @@ impl WallpaperQuery {
     }
 }
 
-/// 解析出的桌面壁纸内容（静态图片路径或系统纯色背景）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WallpaperContent {
-    /// 本地静态壁纸文件路径。
     ImagePath(PathBuf),
-    /// 系统纯色桌面背景（sRGB8 RGBA）。
     SolidColor([u8; 4]),
 }
 
-/// 系统桌面壁纸契合方式（对应 Windows `IDesktopWallpaper::GetPosition()` 的
-/// `DESKTOP_WALLPAPER_POSITION`）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum WallpaperPosition {
-    /// 居中（`DWPOS_CENTER = 0`）。
     Center,
-    /// 平铺（`DWPOS_TILE = 1`）。
     Tile,
-    /// 拉伸（`DWPOS_STRETCH = 2`）。
     Stretch,
-    /// 适应（`DWPOS_FIT = 3`）。
     Fit,
-    /// 填充（`DWPOS_FILL = 4`，默认契合方式）。
     #[default]
     Fill,
-    /// 跨屏（`DWPOS_SPAN = 5`；单屏渲染器可按跨屏虚拟桌面裁切或回退至填充）。
     Span,
 }
 
-/// 将 Win32 `DESKTOP_WALLPAPER_POSITION` 原始整数值映射为 [`WallpaperPosition`]。
-///
-/// 未知取值安全回退至 [`WallpaperPosition::Fill`]。
 #[must_use]
 pub const fn wallpaper_position_from_dwpos(raw: i32) -> WallpaperPosition {
     match raw {
@@ -399,44 +341,22 @@ pub const fn wallpaper_position_from_dwpos(raw: i32) -> WallpaperPosition {
     }
 }
 
-/// Windows 单台显示器经 `IDesktopWallpaper` 查询得到的壁纸条目（纯逻辑接缝输入）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DesktopMonitorWallpaper {
-    /// 该显示器矩形是否与目标窗口/显示器精确匹配。
     pub rect_matches: bool,
-    /// `IDesktopWallpaper::GetWallpaper` 返回的原始路径文本：
-    /// `None` 表示 COM 查询失败，`Some("")` 表示该显示器明确处于纯色背景模式。
     pub wallpaper_path: Option<String>,
 }
 
-/// Windows 壁纸解析链路的纯逻辑输入快照（与 Win32 COM / 注册表解耦，供跨平台单测覆盖）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WindowsWallpaperResolutionInput {
-    /// 虚拟桌面注册表 `Wallpaper` 键值（空串或缺失均视为未设置独立壁纸）。
     pub virtual_desktop_wallpaper: Option<String>,
-    /// `IDesktopWallpaper` 枚举到的各显示器壁纸条目（COM 不可用时为空）。
     pub desktop_monitors: Vec<DesktopMonitorWallpaper>,
-    /// `IDesktopWallpaper::GetBackgroundColor()` 解析出的纯色背景（sRGB8 RGBA）。
     pub background_color: Option<[u8; 4]>,
-    /// `IDesktopWallpaper::GetPosition()` 映射出的系统壁纸契合方式。
     pub position: WallpaperPosition,
-    /// `SPI_GETDESKWALLPAPER` 返回的传统壁纸路径。
     pub spi_wallpaper_path: Option<PathBuf>,
-    /// `%APPDATA%\Microsoft\Windows\Themes\TranscodedWallpaper` 残留转码壁纸路径。
     pub transcoded_wallpaper_path: Option<PathBuf>,
 }
 
-/// Windows 壁纸解析纯逻辑决策函数：
-///
-/// 1. 优先采用非空且文件存在的虚拟桌面独立壁纸；为空或缺失时正常回退至 `IDesktopWallpaper`；
-/// 2. 在 `IDesktopWallpaper` 条目中，若目标显示器精确匹配（`rect_matches == true`）：
-///    - 返回有效文件路径时直接采用该图片；
-///    - 返回空串 `""` 时**直接短路返回 `WallpaperContent::SolidColor`**，严禁穿透读取
-///      `SPI_GETDESKWALLPAPER` 或残留 `TranscodedWallpaper`；
-/// 3. 若未匹配到具体目标显示器，优先取首个有效显示器图片；若所有成功返回的显示器均为
-///    空串 `""`，同样短路返回 `WallpaperContent::SolidColor`；
-/// 4. 仅在 `IDesktopWallpaper` 不可用或未得出明确结论时，才回退至
-///    `SPI_GETDESKWALLPAPER` → `TranscodedWallpaper` → `background_color`。
 #[must_use]
 pub fn resolve_windows_wallpaper_content<F>(
     input: &WindowsWallpaperResolutionInput,
@@ -508,20 +428,14 @@ where
     input.background_color.map(WallpaperContent::SolidColor)
 }
 
-/// 面向具体窗口/显示器解析出的桌面壁纸与屏幕几何结果。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedWallpaper {
-    /// 壁纸内容（图片路径或纯色背景）。
     pub content: WallpaperContent,
-    /// 系统桌面壁纸契合方式（Windows 来自 `IDesktopWallpaper::GetPosition()`，其他平台默认 `Fill`）。
     pub position: WallpaperPosition,
-    /// 目标显示器旋转后的真实物理像素矩形（未知时为 `None`）。
     pub monitor_rect: Option<crate::plan::PixelRect>,
-    /// 窗口所在虚拟桌面 GUID 字符串（仅 Windows 虚拟桌面模式可用）。
     pub virtual_desktop_id: Option<String>,
 }
 
-/// 将 Windows `GUID` 四段字段格式化为注册表键使用的 `{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}` 大写形式。
 #[must_use]
 pub fn format_guid_braced(data1: u32, data2: u16, data3: u16, data4: [u8; 8]) -> String {
     format!(
@@ -540,7 +454,6 @@ pub fn format_guid_braced(data1: u32, data2: u16, data3: u16, data4: [u8; 8]) ->
     )
 }
 
-/// 将 Win32 `COLORREF`（`0x00BBGGRR`）转换为 sRGB8 RGBA。
 #[must_use]
 pub const fn colorref_to_rgba8(colorref: u32) -> [u8; 4] {
     let r = (colorref & 0xFF) as u8;
@@ -549,7 +462,6 @@ pub const fn colorref_to_rgba8(colorref: u32) -> [u8; 4] {
     [r, g, b, 255]
 }
 
-/// 按窗口/显示器上下文解析当前桌面壁纸（支持 Windows 多屏独立壁纸、虚拟桌面独立壁纸与显示器旋转几何）。
 #[must_use]
 pub fn resolve_wallpaper(query: WallpaperQuery) -> Option<ResolvedWallpaper> {
     #[cfg(target_os = "windows")]
@@ -569,7 +481,6 @@ pub fn resolve_wallpaper(query: WallpaperQuery) -> Option<ResolvedWallpaper> {
     }
 }
 
-/// 读取指定窗口/显示器上下文对应的壁纸源指纹。
 #[must_use]
 pub fn wallpaper_stamp_for_query(query: WallpaperQuery) -> Option<WallpaperStamp> {
     use std::hash::{Hash, Hasher};
@@ -625,11 +536,6 @@ pub fn wallpaper_stamp_for_query(query: WallpaperQuery) -> Option<WallpaperStamp
     }
 }
 
-/// 按窗口/显示器上下文读取并解码壁纸图像，并按 `max_dim` 在加载接缝内完成降采样
-/// （纯色背景主动清空壁纸缓存并生成紧凑纯色图像）。
-///
-/// # Errors
-/// Windows 下壁纸路径不可用、读盘失败或图像解码失败时返回可读错误文本。
 pub fn load_wallpaper_for_query(
     query: WallpaperQuery,
     max_dim: u32,
@@ -680,23 +586,14 @@ pub fn load_wallpaper_for_query(
     }
 }
 
-/// 壁纸源指纹：路径、修改时间与文件大小。
-///
-/// 只用于判断“是否需要重新生成”，不参与纹理内容。幻灯片或动态壁纸拿不到静态
-/// 文件时为 `None`，此时与另一个 `None` 视为同一来源。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct WallpaperStamp {
-    /// 路径哈希。
     pub path_hash: u64,
-    /// 修改时间（Unix 纪元秒）。
     pub modified_secs: u64,
-    /// 修改时间（纳秒部分）。
     pub modified_nanos: u32,
-    /// 文件字节数。
     pub len: u64,
 }
 
-/// 读取当前壁纸源指纹；Linux 无静态壁纸文件时返回稳定的内置渐变底图指纹。
 #[must_use]
 pub fn wallpaper_stamp() -> Option<WallpaperStamp> {
     use std::hash::{Hash, Hasher};
@@ -724,7 +621,6 @@ pub fn wallpaper_stamp() -> Option<WallpaperStamp> {
     })
 }
 
-/// 按最长边不超过 `max_dim` 的约束原地降采样图像；消费原图以确保全分辨率缓冲立即释放。
 fn downsample_to_max_dim(image: RgbaImage, max_dim: u32) -> RgbaImage {
     let limit = max_dim.max(1);
     let (width, height) = image.dimensions();
@@ -747,22 +643,12 @@ fn procedural_fallback_for_max_dim(max_dim: u32) -> Arc<RgbaImage> {
     if longest <= limit || width == 0 || height == 0 {
         return fallback;
     }
-    // 直接基于引用缩放，避免先整图 clone 3.68 MB RGBA8 缓冲再立刻丢弃。
     let ratio = f64::from(limit) / f64::from(longest);
     let target_width = ((f64::from(width) * ratio).round() as u32).clamp(1, limit);
     let target_height = ((f64::from(height) * ratio).round() as u32).clamp(1, limit);
     Arc::new(fallback.resize_triangle(target_width, target_height))
 }
 
-/// 读取并解码当前壁纸，在加载接缝内按 `max_dim` 降采样后缓存（命中缓存时零成本返回）。
-///
-/// 解码与降采样在锁外进行：4K 壁纸在 debug 构建下可达数百毫秒，不能阻塞同时到达的
-/// 第二个请求（主题切换与窗口缩放可能并发触发重建）；全分辨率原图在降采样返回后立即释放，
-/// 全局缓存仅常驻降采样结果。
-/// 在非 Windows 平台，若壁纸文件缺失或解码失败，自动回退至内置程序化柔和渐变底图。
-///
-/// # Errors
-/// Windows 下路径不可用、读盘失败或图像解码失败时返回可读的错误文本。
 pub fn load_wallpaper(max_dim: u32) -> Result<(Arc<RgbaImage>, SystemTime, u64), String> {
     let max_dim = max_dim.max(1);
     let Some(path) = wallpaper_path() else {
@@ -839,10 +725,8 @@ fn load_wallpaper_from_path(
     let downsampled = {
         let bytes = std::fs::read(path)
             .map_err(|error| format!("reading wallpaper [{}] failed: {error}", path.display()))?;
-        // `TranscodedWallpaper` 等文件没有扩展名，按内容嗅探格式。
         let decoded = decode_image(&bytes)
             .map_err(|error| format!("decoding wallpaper [{}] failed: {error}", path.display()))?;
-        // 先释放原始编码字节，再消费全分辨率像素执行降采样，避免双份峰值滞留。
         drop(bytes);
         downsample_to_max_dim(decoded, max_dim)
     };
@@ -861,10 +745,6 @@ fn load_wallpaper_from_path(
     Ok((Arc::clone(&entry.image), modified, len))
 }
 
-/// 主屏在屏幕坐标系中的物理矩形。
-///
-/// 主屏原点固定为 `(0, 0)`；返回的是物理像素，与 `WM_MOVE` / `ClientToScreen`
-/// 使用的坐标系一致，可直接和窗口客户区矩形求交。
 #[must_use]
 pub fn primary_screen_rect() -> Option<crate::plan::PixelRect> {
     if let Some(metrics) = injected_primary_screen_metrics() {
@@ -891,9 +771,6 @@ pub fn primary_screen_rect() -> Option<crate::plan::PixelRect> {
     }
 }
 
-/// 系统 DPI 缩放（`1.0` 对应 96 DPI）。
-///
-/// 主屏逻辑构图随缩放变化；自绘纹理把该值纳入失效条件。
 #[must_use]
 pub fn primary_screen_scale() -> f32 {
     if let Some(metrics) = injected_primary_screen_metrics() {
@@ -913,10 +790,6 @@ pub fn primary_screen_scale() -> f32 {
     }
 }
 
-/// 主屏逻辑尺寸（按系统 DPI 归一化，不含每窗口缩放）。
-///
-/// Mica 的壁纸取样以**主屏**为参照：Win11 的云母同样只跟随主屏壁纸，
-/// 多屏时副屏窗口不会为各自壁纸重新取样。
 #[must_use]
 pub fn primary_screen_logical_size() -> Option<(u32, u32)> {
     if let Some(metrics) = injected_primary_screen_metrics() {
@@ -1086,7 +959,6 @@ fn windows_resolve_wallpaper_in_sta(query: WallpaperQuery) -> Option<ResolvedWal
     };
     use windows::core::{PCWSTR, PWSTR};
 
-    // 1. 解析目标显示器物理矩形（Windows 旋转 90°/270° 后 `rcMonitor` 自动反映真实物理宽高）。
     let target_hwnd = query
         .hwnd
         .filter(|&h| h != 0)
@@ -1123,7 +995,6 @@ fn windows_resolve_wallpaper_in_sta(query: WallpaperQuery) -> Option<ResolvedWal
         })
         .or_else(primary_screen_rect);
 
-    // 2. 尝试读取虚拟桌面独立壁纸（`IVirtualDesktopManager::GetWindowDesktopId`）。
     let mut virtual_desktop_id: Option<String> = None;
     let mut virtual_desktop_wallpaper: Option<String> = None;
     if let Some(hwnd) = target_hwnd {
@@ -1143,7 +1014,6 @@ fn windows_resolve_wallpaper_in_sta(query: WallpaperQuery) -> Option<ResolvedWal
         }
     }
 
-    // 3. 通过 `IDesktopWallpaper` 采集壁纸契合方式、系统纯色背景及多显示器独立壁纸条目。
     let mut position = WallpaperPosition::Fill;
     let mut background_color: Option<[u8; 4]> = None;
     let mut desktop_monitors = Vec::new();
@@ -1199,8 +1069,6 @@ fn windows_resolve_wallpaper_in_sta(query: WallpaperQuery) -> Option<ResolvedWal
         }
     }
 
-    // 4. 先走纯逻辑主链路（虚拟桌面 → IDesktopWallpaper 多屏与纯色短路），
-    //    仅在未命中明确结论时再查询传统 SPI / TranscodedWallpaper 兜底。
     let mut input = WindowsWallpaperResolutionInput {
         virtual_desktop_wallpaper,
         desktop_monitors,
@@ -1251,20 +1119,17 @@ mod tests {
         let env_p = PathBuf::from("/tmp/env-wall.png");
         let desk_p = PathBuf::from("/tmp/desk-wall.jpg");
 
-        // 1. 环境变量存在且有效时优先命中
         assert_eq!(
             resolve_wallpaper_source_with(Some(env_p.clone()), Some(desk_p.clone()), |_| true),
             WallpaperSourceKind::EnvVar(env_p.clone())
         );
 
-        // 2. 环境变量文件不存在时回退至桌面配置
         assert_eq!(
             resolve_wallpaper_source_with(Some(env_p.clone()), Some(desk_p.clone()), |p| p
                 == desk_p),
             WallpaperSourceKind::DesktopConfig(desk_p.clone())
         );
 
-        // 3. 均不可用时回退至内置程序化渐变底图
         assert_eq!(
             resolve_wallpaper_source_with(Some(env_p), Some(desk_p), |_| false),
             WallpaperSourceKind::ProceduralFallback
@@ -1342,7 +1207,6 @@ mod tests {
             [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88],
         );
         assert_eq!(guid, "{12345678-9ABC-DEF0-1122-334455667788}");
-        // COLORREF 格式为 0x00BBGGRR
         assert_eq!(colorref_to_rgba8(0x00_AA_55_11), [0x11, 0x55, 0xAA, 255]);
         let query = WallpaperQuery::for_window(42).with_monitor(99);
         assert_eq!(query.hwnd, Some(42));
@@ -1447,7 +1311,6 @@ mod tests {
             Some(WallpaperContent::ImagePath(vd_path))
         );
 
-        // 未指定目标显示器且所有返回路径均为空串时同样短路为纯色，不穿透残留转码壁纸
         let solid = [0x44, 0x55, 0x66, 0xFF];
         let input_all_empty = WindowsWallpaperResolutionInput {
             virtual_desktop_wallpaper: None,
@@ -1465,7 +1328,6 @@ mod tests {
             Some(WallpaperContent::SolidColor(solid))
         );
 
-        // IDesktopWallpaper COM 不可用时回退至 TranscodedWallpaper
         let transcoded = PathBuf::from("C:\\Users\\demo\\TranscodedWallpaper");
         let input_com_failed = WindowsWallpaperResolutionInput {
             virtual_desktop_wallpaper: None,
@@ -1483,19 +1345,16 @@ mod tests {
 
     #[test]
     fn downsample_to_max_dim_shrinks_2k_and_4k_inputs_within_limit() {
-        // 2560×1440 横屏 2K 壁纸降采样至 max_dim = 640
         let img_2k = RgbaImage::from_pixel(2560, 1440, [48, 96, 160, 255]);
         let small_2k = downsample_to_max_dim(img_2k, DEFAULT_MAX_WIDTH);
         assert_eq!(small_2k.dimensions(), (640, 360));
         assert!(small_2k.width() <= DEFAULT_MAX_WIDTH && small_2k.height() <= DEFAULT_MAX_WIDTH);
 
-        // 3840×2160 横屏 4K 壁纸降采样至 max_dim = 640
         let img_4k = RgbaImage::from_pixel(3840, 2160, [120, 60, 180, 255]);
         let small_4k = downsample_to_max_dim(img_4k, DEFAULT_MAX_WIDTH);
         assert_eq!(small_4k.dimensions(), (640, 360));
         assert!(small_4k.width() <= DEFAULT_MAX_WIDTH && small_4k.height() <= DEFAULT_MAX_WIDTH);
 
-        // 1440×2560 竖屏壁纸按最长边等比约束
         let img_portrait = RgbaImage::from_pixel(1440, 2560, [32, 128, 96, 255]);
         let small_portrait = downsample_to_max_dim(img_portrait, DEFAULT_MAX_WIDTH);
         assert_eq!(small_portrait.dimensions(), (360, 640));
@@ -1504,12 +1363,10 @@ mod tests {
                 && small_portrait.height() <= DEFAULT_MAX_WIDTH
         );
 
-        // 小于 max_dim 的图像保持原尺寸，不放大
         let small_input = RgbaImage::from_pixel(320, 180, [10, 20, 30, 255]);
         let kept = downsample_to_max_dim(small_input, DEFAULT_MAX_WIDTH);
         assert_eq!(kept.dimensions(), (320, 180));
 
-        // max_dim = 0 安全钳位至 1，避免产生零尺寸纹理
         let clamped_input = RgbaImage::from_pixel(16, 16, [255, 255, 255, 255]);
         let clamped = downsample_to_max_dim(clamped_input, 0);
         assert_eq!(clamped.dimensions(), (1, 1));
@@ -1539,22 +1396,18 @@ mod tests {
             clear_wallpaper_cache();
             assert_eq!(cached_wallpaper_dimensions(), None);
 
-            // 首次按 max_dim = 640 加载：返回图与全局缓存均须严格 ≤ 640
             let (first, ..) = load_wallpaper_from_path(&temp_path, DEFAULT_MAX_WIDTH)?;
             assert_eq!(first.dimensions(), (640, 360));
             assert!(first.width() <= DEFAULT_MAX_WIDTH && first.height() <= DEFAULT_MAX_WIDTH);
             assert_eq!(cached_wallpaper_dimensions(), Some((640, 360)));
 
-            // 相同 max_dim 再次加载：命中同一 Arc 缓存实例
             let (second, ..) = load_wallpaper_from_path(&temp_path, DEFAULT_MAX_WIDTH)?;
             assert!(Arc::ptr_eq(&first, &second));
 
-            // 变更 max_dim：缓存按新尺寸刷新，不滞留旧条目
             let (smaller, ..) = load_wallpaper_from_path(&temp_path, 320)?;
             assert_eq!(smaller.dimensions(), (320, 180));
             assert_eq!(cached_wallpaper_dimensions(), Some((320, 180)));
 
-            // 主动释放缓存：全局缓存归零
             clear_wallpaper_cache();
             assert_eq!(cached_wallpaper_dimensions(), None);
             Ok(())

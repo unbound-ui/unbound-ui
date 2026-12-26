@@ -1,22 +1,8 @@
-//! 多显示器工作区零死区物理像素拓扑求解器与 X11 多屏工作区/DPI 纯逻辑解析。
-//!
-//! 本模块零平台依赖，所有坐标运算均在 64 位物理像素坐标系中完成，
-//! 彻底规避混合 DPI 多屏环境下逻辑边缘换算造成的缝隙、重叠与溢出问题：
-//! * [`solve_window_topology`]：在 `⋃ work_area_i`（严格零死区）内按单屏优先、
-//!   单屏放不下时在多屏最大轴对齐内接矩形集合中按优先容纳目标（或最大可用面积）
-//!   且最贴近参考锚点的原则择优，结合物理 min/max 约束返回合法外框与归属屏 `scale_factor`；
-//! * [`maximal_work_area_rects`] 与 [`is_rect_contained_in_work_areas`]：精确枚举
-//!   工作区并集的最大轴对齐合法内接矩形并校验零死区包含关系；
-//! * [`compute_x11_monitor_work_area`]、[`parse_xft_dpi_from_resource_manager`] 与
-//!   [`resolve_x11_scale_factor`]：为 Linux X11 `enumerate_monitors` 提供跨平台可单测的
-//!   `_NET_WORKAREA` 交集、`_NET_WM_STRUT_PARTIAL` 面板扣除与真实 DPI 缩放因子解析。
-
 use std::cmp::Reverse;
 
 use crate::floating::MonitorBounds;
 use crate::window::ScreenRect;
 
-/// 内部 64 位半开物理矩形 `[left, right) × [top, bottom)`。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct Rect64 {
     left: i64,
@@ -110,41 +96,27 @@ impl Rect64 {
     }
 }
 
-/// 拓扑求解参考物理锚点的语义。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TopologyAnchorKind {
-    /// 参考点表示期望窗口外框的物理中心点（默认）。
     #[default]
     Center,
-    /// 参考点表示期望窗口外框的物理左上角坐标。
     TopLeft,
 }
 
-/// 多屏工作区物理像素拓扑求解请求。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct TopologySolveRequest {
-    /// 期望窗口外框物理像素宽度（`0` 将被规范化为至少 `1`）。
     pub desired_width: u32,
-    /// 期望窗口外框物理像素高度（`0` 将被规范化为至少 `1`）。
     pub desired_height: u32,
-    /// 参考物理锚点 X 坐标。
     pub anchor_x: i32,
-    /// 参考物理锚点 Y 坐标。
     pub anchor_y: i32,
-    /// 参考锚点语义（默认中心点锚定）。
     pub anchor_kind: TopologyAnchorKind,
-    /// 物理像素最小宽度下限（`None` 表示仅保底 `1` 像素）。
     pub min_width: Option<u32>,
-    /// 物理像素最小高度下限（`None` 表示仅保底 `1` 像素）。
     pub min_height: Option<u32>,
-    /// 物理像素最大宽度上限（`None` 表示仅受可用工作区限制）。
     pub max_width: Option<u32>,
-    /// 物理像素最大高度上限（`None` 表示仅受可用工作区限制）。
     pub max_height: Option<u32>,
 }
 
 impl TopologySolveRequest {
-    /// 构造以 `(anchor_x, anchor_y)` 为物理中心点的求解请求。
     #[must_use]
     pub const fn centered(
         desired_width: u32,
@@ -165,7 +137,6 @@ impl TopologySolveRequest {
         }
     }
 
-    /// 构造以 `(anchor_x, anchor_y)` 为物理左上角的求解请求。
     #[must_use]
     pub const fn top_left(
         desired_width: u32,
@@ -186,7 +157,6 @@ impl TopologySolveRequest {
         }
     }
 
-    /// 设置物理像素最小尺寸下限。
     #[must_use]
     pub const fn with_min_size(mut self, min_width: u32, min_height: u32) -> Self {
         self.min_width = Some(min_width);
@@ -194,7 +164,6 @@ impl TopologySolveRequest {
         self
     }
 
-    /// 设置物理像素最大尺寸上限。
     #[must_use]
     pub const fn with_max_size(mut self, max_width: u32, max_height: u32) -> Self {
         self.max_width = Some(max_width);
@@ -203,22 +172,15 @@ impl TopologySolveRequest {
     }
 }
 
-/// 多屏工作区物理像素拓扑求解结果。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct TopologySolveResult {
-    /// 最终合法物理外框矩形（100% 包含于 `⋃ work_area_i`，宽和高均至少为 `1`）。
     pub outer_rect: ScreenRect,
-    /// 目标归属显示器的 DPI 缩放因子（始终为有限正数，无效时回退 `1.0`）。
     pub scale_factor: f64,
-    /// 目标归属显示器在输入 `monitors` 切片中的索引。
     pub monitor_index: usize,
-    /// 最终外框是否跨越多个显示器工作区（`false` 表示完全落入单屏工作区）。
     pub spans_multiple_monitors: bool,
-    /// 最终外框尺寸是否因工作区边界或 min/max 约束偏离了原始期望尺寸。
     pub size_clamped: bool,
 }
 
-/// 计算两个物理屏幕矩形的交集；无重叠或任一为空时返回 `None`。
 #[must_use]
 pub fn rect_intersection(a: ScreenRect, b: ScreenRect) -> Option<ScreenRect> {
     let ra = Rect64::from_screen_rect(a)?;
@@ -226,7 +188,6 @@ pub fn rect_intersection(a: ScreenRect, b: ScreenRect) -> Option<ScreenRect> {
     ra.intersection(rb).map(Rect64::to_screen_rect)
 }
 
-/// 规范化显示器缩放因子，避免 `NaN`、无穷大或非正值污染计算。
 #[must_use]
 fn sanitize_scale_factor(scale: f64) -> f64 {
     if scale.is_finite() && scale > 0.0 {
@@ -236,7 +197,6 @@ fn sanitize_scale_factor(scale: f64) -> f64 {
     }
 }
 
-/// 计算点 `(px, py)` 到矩形 `rect` 边界的平方欧氏距离（点在矩形内时为 `0`）。
 fn point_to_rect_dist_sq(px: i64, py: i64, rect: Rect64) -> u128 {
     let max_x = rect.right - 1;
     let max_y = rect.bottom - 1;
@@ -259,12 +219,6 @@ fn point_to_rect_dist_sq(px: i64, py: i64, rect: Rect64) -> u128 {
     (dx128 * dx128 + dy128 * dy128) as u128
 }
 
-/// 在给定显示器切片中定位参考物理锚点的当前归属屏索引。
-///
-/// 优先级：
-/// 1. `work_area` 精确包含锚点（并列时优先主屏）；
-/// 2. `monitor_rect` 精确包含锚点（如锚点落在任务栏上，并列时优先主屏）；
-/// 3. 距 `work_area` 最近的显示器（距离相同时优先主屏）。
 fn select_anchor_monitor_index(
     valid_monitors: &[(usize, MonitorBounds, Rect64)],
     anchor_x: i64,
@@ -301,10 +255,6 @@ fn select_anchor_monitor_index(
         .map_or(0, |(idx, _, _)| *idx)
 }
 
-/// 根据最终外框判定目标归属显示器索引。
-///
-/// 优先选择与 `outer_rect` 工作区交集面积最大的显示器；并列时优先包含外框中心点、
-/// 再优先主屏、最后按输入顺序稳定决胜。
 fn select_owner_monitor_for_rect(
     valid_monitors: &[(usize, MonitorBounds, Rect64)],
     rect: Rect64,
@@ -332,7 +282,6 @@ fn select_owner_monitor_for_rect(
     }
 }
 
-/// 在合法容器矩形 `container` 内按目标尺寸与参考锚点落位，并计算与锚点的平方距离。
 fn place_in_container(
     container: Rect64,
     target_w: u64,
@@ -364,7 +313,6 @@ fn place_in_container(
 
     let dist_sq = match anchor_kind {
         TopologyAnchorKind::Center => {
-            // 使用 2 倍坐标避免奇数尺寸整除截断误差。
             let dx = i128::from(placed.left) + i128::from(placed.right) - 2 * i128::from(anchor_x);
             let dy = i128::from(placed.top) + i128::from(placed.bottom) - 2 * i128::from(anchor_y);
             (dx * dx + dy * dy) as u128
@@ -379,7 +327,6 @@ fn place_in_container(
     (placed, dist_sq)
 }
 
-/// 基于坐标压缩网格，精确枚举工作区并集 `⋃ work_area_i` 的所有最大轴对齐合法内接矩形。
 fn compute_maximal_rects_64(work_areas: &[Rect64]) -> Vec<Rect64> {
     if work_areas.is_empty() {
         return Vec::new();
@@ -450,7 +397,6 @@ fn compute_maximal_rects_64(work_areas: &[Rect64]) -> Vec<Rect64> {
                 right_col += 1;
             }
 
-            // 若下一行在 [left_col..=right_col] 全部被覆盖，则当前矩形可继续向下扩展，非极大。
             let extendable_down =
                 r + 1 < rows && (left_col..=right_col).all(|k| covered[(r + 1) * cols + k]);
             if extendable_down {
@@ -473,7 +419,6 @@ fn compute_maximal_rects_64(work_areas: &[Rect64]) -> Vec<Rect64> {
     maximal
 }
 
-/// 枚举给定显示器列表的 `work_area` 并集所形成的所有最大轴对齐合法内接矩形（零死区）。
 #[must_use]
 pub fn maximal_work_area_rects(monitors: &[MonitorBounds]) -> Vec<ScreenRect> {
     let work_areas: Vec<Rect64> = monitors
@@ -486,7 +431,6 @@ pub fn maximal_work_area_rects(monitors: &[MonitorBounds]) -> Vec<ScreenRect> {
         .collect()
 }
 
-/// 精确判定物理矩形 `rect` 是否 100% 完全包含于 `monitors` 的工作区并集 `⋃ work_area_i`（零死区）。
 #[must_use]
 pub fn is_rect_contained_in_work_areas(rect: ScreenRect, monitors: &[MonitorBounds]) -> bool {
     let Some(target) = Rect64::from_screen_rect(rect) else {
@@ -534,16 +478,6 @@ pub fn is_rect_contained_in_work_areas(rect: ScreenRect, monitors: &[MonitorBoun
     true
 }
 
-/// 在物理像素坐标系下求解完全落入多屏工作区并集（零死区）的窗口目标外框与归属屏缩放因子。
-///
-/// 求解策略：
-/// 1. 结合物理像素 `min_width`/`min_height` 与 `max_width`/`max_height` 规范化目标尺寸；
-/// 2. 定位参考锚点的当前归属屏：若该单屏 `work_area` 可完整容纳目标尺寸，优先在该单屏内就近落位；
-/// 3. 若当前单屏无法容纳，则在多屏 `work_area` 并集的最大轴对齐合法内接矩形集合中，
-///    按「优先完整容纳目标尺寸 → 优先满足最小尺寸 → 最大可用面积 → 最贴近参考物理锚点 → 优先不跨屏」
-///    的顺序确定性择优；
-/// 4. 保证输出矩形 100% 包含于 `⋃ work_area_i`（零死区）且宽、高均至少为 `1`；
-/// 5. 若输入无任何有效非空 `work_area`，返回 `None`。
 #[must_use]
 pub fn solve_window_topology(
     monitors: &[MonitorBounds],
@@ -575,7 +509,6 @@ pub fn solve_window_topology(
     let anchor_x = i64::from(request.anchor_x);
     let anchor_y = i64::from(request.anchor_y);
 
-    // 1. 单屏优先：若当前归属屏单屏工作区即可完整容纳目标尺寸，直接在该屏就近落位。
     let anchor_mon_idx = select_anchor_monitor_index(&valid_monitors, anchor_x, anchor_y);
     if let Some(&(idx, mon, wa)) = valid_monitors
         .iter()
@@ -603,7 +536,6 @@ pub fn solve_window_topology(
         }
     }
 
-    // 2. 单屏放不下：枚举多屏 work_area 并集的最大轴对齐合法内接矩形并择优。
     let work_areas: Vec<Rect64> = valid_monitors.iter().map(|(_, _, wa)| *wa).collect();
     let maximal_rects = compute_maximal_rects_64(&work_areas);
 
@@ -664,37 +596,23 @@ pub fn solve_window_topology(
     })
 }
 
-/// X11 EWMH `_NET_WM_STRUT_PARTIAL`（12 项）或 `_NET_WM_STRUT`（4 项）面板边缘占用描述。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct X11StrutPartial {
-    /// 根窗左边缘保留宽度（像素）。
     pub left: u32,
-    /// 根窗右边缘保留宽度（像素）。
     pub right: u32,
-    /// 根窗上边缘保留高度（像素）。
     pub top: u32,
-    /// 根窗下边缘保留高度（像素）。
     pub bottom: u32,
-    /// 左边缘保留带的起始 Y 坐标（闭区间）。
     pub left_start_y: u32,
-    /// 左边缘保留带的结束 Y 坐标（闭区间）。
     pub left_end_y: u32,
-    /// 右边缘保留带的起始 Y 坐标（闭区间）。
     pub right_start_y: u32,
-    /// 右边缘保留带的结束 Y 坐标（闭区间）。
     pub right_end_y: u32,
-    /// 上边缘保留带的起始 X 坐标（闭区间）。
     pub top_start_x: u32,
-    /// 上边缘保留带的结束 X 坐标（闭区间）。
     pub top_end_x: u32,
-    /// 下边缘保留带的起始 X 坐标（闭区间）。
     pub bottom_start_x: u32,
-    /// 下边缘保留带的结束 X 坐标（闭区间）。
     pub bottom_end_x: u32,
 }
 
 impl X11StrutPartial {
-    /// 从 X11 `CARDINAL` 属性值解析 `_NET_WM_STRUT_PARTIAL`（>=12 项）或 `_NET_WM_STRUT`（>=4 项）。
     #[must_use]
     pub fn from_cardinals(values: &[u32], root_width: u32, root_height: u32) -> Option<Self> {
         if values.len() < 4 || root_width == 0 || root_height == 0 {
@@ -743,7 +661,6 @@ impl X11StrutPartial {
     }
 }
 
-/// 将 X11 面板/任务栏 strut 占用从指定显示器工作区中安全扣除（不会导致空矩形）。
 fn apply_x11_struts(
     work_area: Rect64,
     struts: &[X11StrutPartial],
@@ -818,12 +735,6 @@ fn apply_x11_struts(
     }
 }
 
-/// 计算 X11 单个显示器的真实可用工作区。
-///
-/// - **主显示器**：将全局 `_NET_WORKAREA` 与主屏 `bounds` 求交（避免多屏拼接时主屏工作区越界），
-///   并叠加 `_NET_WM_STRUT_PARTIAL` / `_NET_WM_STRUT` 面板扣除；
-/// - **非主显示器**：优先按各窗口 `_NET_WM_STRUT_PARTIAL` / `_NET_WM_STRUT` 精确扣除该屏上的
-///   面板/Dock 区域；若窗口管理器未暴露 strut 列表但提供了全局 `_NET_WORKAREA`，则与 `bounds` 求交回退。
 #[must_use]
 pub fn compute_x11_monitor_work_area(
     bounds: ScreenRect,
@@ -858,7 +769,6 @@ pub fn compute_x11_monitor_work_area(
     final_wa.to_screen_rect()
 }
 
-/// 从 X11 根窗口 `RESOURCE_MANAGER` 属性文本中解析 `Xft.dpi` 数值。
 #[must_use]
 pub fn parse_xft_dpi_from_resource_manager(xresources: &str) -> Option<f64> {
     let mut parsed: Option<f64> = None;
@@ -873,7 +783,6 @@ pub fn parse_xft_dpi_from_resource_manager(xresources: &str) -> Option<f64> {
         if key.trim().eq_ignore_ascii_case("Xft.dpi") {
             if let Ok(dpi) = value.trim().parse::<f64>() {
                 if dpi.is_finite() && dpi > 0.0 {
-                    // Xresources 后出现的同名键覆盖先前值。
                     parsed = Some(dpi);
                 }
             }
@@ -882,13 +791,6 @@ pub fn parse_xft_dpi_from_resource_manager(xresources: &str) -> Option<f64> {
     parsed
 }
 
-/// 综合 `Xft.dpi`、缩放环境变量与 XRandR 物理尺寸解析 X11 显示器 `scale_factor`。
-///
-/// 解析优先级：
-/// 1. X11 `RESOURCE_MANAGER` 中的 `Xft.dpi`（`dpi / 96.0`）；
-/// 2. 桌面缩放环境变量（如 `GDK_SCALE` / `QT_SCALE_FACTOR`）；
-/// 3. XRandR 物理像素与毫米尺寸推导的 DPI（要求物理尺寸 `>= 50mm` 以过滤虚拟/异常 EDID）；
-/// 4. 保底回退 `1.0`。
 #[must_use]
 pub fn resolve_x11_scale_factor(
     xresources: Option<&str>,
@@ -980,7 +882,6 @@ mod tests {
             mon((1920, 0, 1920, 1080), (1920, 0, 1920, 1040), 1.0, false),
         ];
 
-        // 单屏可容纳时优先留在当前归属屏内，不跨屏。
         let single_req = TopologySolveRequest::centered(1000, 700, 1850, 520);
         let single_res = solve_window_topology(&monitors, single_req).expect("single solve");
         assert!(!single_res.spans_multiple_monitors);
@@ -991,7 +892,6 @@ mod tests {
             &monitors
         ));
 
-        // 超过单屏宽度但在双屏并集内可容纳时，跨屏落位并贴近锚点。
         let span_req = TopologySolveRequest::centered(2800, 900, 1900, 520);
         let span_res = solve_window_topology(&monitors, span_req).expect("span solve");
         assert!(span_res.spans_multiple_monitors);
@@ -1009,7 +909,6 @@ mod tests {
             mon((0, 0, 1920, 1080), (0, 40, 1920, 1040), 1.0, true),
             mon((0, 1080, 1920, 1080), (0, 1080, 1920, 1040), 1.5, false),
         ];
-        // 上屏 [0, 1920) x [40, 1080)，下屏 [0, 1920) x [1080, 2120) 无缝衔接，总高 2080。
         let req = TopologySolveRequest::centered(1600, 1800, 960, 1100);
         let res = solve_window_topology(&monitors, req).expect("vertical solve");
 
@@ -1017,14 +916,12 @@ mod tests {
         assert!(!res.size_clamped);
         assert_eq!(res.outer_rect, ScreenRect::new(160, 200, 1600, 1800));
         assert!(is_rect_contained_in_work_areas(res.outer_rect, &monitors));
-        // 交集面积：上屏 1080-200=880 行，下屏 2000-1080=920 行 → 归属下屏（1.5x）。
         assert_eq!(res.monitor_index, 1);
         assert!((res.scale_factor - 1.5).abs() < 1e-6);
     }
 
     #[test]
     fn l_shaped_layout_avoids_dead_zone_strictly() {
-        // 左屏：1920x1040，右屏：1920x2120；左下 [0, 1920) x [1040, 2120) 为 L 型死区。
         let monitors = [
             mon((0, 0, 1920, 1080), (0, 0, 1920, 1040), 1.0, true),
             mon((1920, 0, 1920, 2160), (1920, 0, 1920, 2120), 1.5, false),
@@ -1035,7 +932,6 @@ mod tests {
         assert!(maximal.contains(&ScreenRect::new(0, 0, 3840, 1040)));
         assert!(maximal.contains(&ScreenRect::new(1920, 0, 1920, 2120)));
 
-        // 1) 需要高 1800 的窗口，锚点在左屏：左屏放不下，必须迁移至右屏而非跨入死区。
         let tall_req = TopologySolveRequest::centered(1600, 1800, 960, 520);
         let tall_res = solve_window_topology(&monitors, tall_req).expect("tall solve");
         assert_eq!(tall_res.monitor_index, 1);
@@ -1049,7 +945,6 @@ mod tests {
             &monitors
         ));
 
-        // 2) 需要宽 3000 高 900 的窗口：应选上方通廊 [0, 3840) x [0, 1040)，零死区。
         let wide_req = TopologySolveRequest::centered(3000, 900, 1800, 500);
         let wide_res = solve_window_topology(&monitors, wide_req).expect("wide solve");
         assert!(wide_res.spans_multiple_monitors);
@@ -1062,7 +957,6 @@ mod tests {
             &monitors
         ));
 
-        // 3) 超大 3000x1800 窗口：任何合法矩形均无法完整容纳，按最大可用面积选右屏 1920x1800。
         let huge_req = TopologySolveRequest::centered(3000, 1800, 1800, 900);
         let huge_res = solve_window_topology(&monitors, huge_req).expect("huge solve");
         assert!(huge_res.size_clamped);
@@ -1076,13 +970,11 @@ mod tests {
 
     #[test]
     fn negative_coordinate_secondary_monitor_and_mixed_dpi_physical_continuity() {
-        // 左侧负坐标 4K 150% 副屏 [-3840, 0) x [0, 2120) 与右侧主屏 [0, 1920) x [0, 1040) @ 100%。
         let monitors = [
             mon((0, 0, 1920, 1080), (0, 0, 1920, 1040), 1.0, true),
             mon((-3840, 0, 3840, 2160), (-3840, 0, 3840, 2120), 1.5, false),
         ];
 
-        // 锚点落在负坐标副屏内，物理像素无缝落位并正确返回 1.5x。
         let neg_req = TopologySolveRequest::centered(2400, 1600, -1920, 1060);
         let neg_res = solve_window_topology(&monitors, neg_req).expect("neg solve");
         assert_eq!(neg_res.monitor_index, 1);
@@ -1093,7 +985,6 @@ mod tests {
             &monitors
         ));
 
-        // 跨越 x=0 混合 DPI 物理接缝的宽窗口（宽 4500 高 900）：全程物理像素无缝覆盖。
         let cross_req = TopologySolveRequest::centered(4500, 900, -200, 500);
         let cross_res = solve_window_topology(&monitors, cross_req).expect("cross dpi solve");
         assert!(cross_res.spans_multiple_monitors);
@@ -1112,13 +1003,11 @@ mod tests {
     fn min_max_clamping_and_zero_dimension_safety() {
         let monitors = [mon((0, 0, 1920, 1080), (0, 0, 1920, 1040), 1.0, true)];
 
-        // 期望尺寸为 0 时应用 min_size 下限且不退化为空矩形。
         let min_req = TopologySolveRequest::top_left(0, 0, 100, 100).with_min_size(640, 400);
         let min_res = solve_window_topology(&monitors, min_req).expect("min clamp");
         assert_eq!(min_res.outer_rect, ScreenRect::new(100, 100, 640, 400));
         assert!(min_res.size_clamped);
 
-        // 超过 max_size 时钳制到 max_size。
         let max_req = TopologySolveRequest::centered(1800, 1000, 960, 520)
             .with_min_size(640, 400)
             .with_max_size(1200, 800);
@@ -1127,7 +1016,6 @@ mod tests {
         assert_eq!(max_res.outer_rect.height, 800);
         assert!(max_res.size_clamped);
 
-        // max_size 小于 min_size 时优先保证约束区间非空（min 生效），不崩溃也不越界。
         let inverted_req = TopologySolveRequest {
             desired_width: 700,
             desired_height: 500,
@@ -1147,7 +1035,6 @@ mod tests {
             &monitors
         ));
 
-        // 当工作区本身小于 min_size 时，严格钳制至工作区边界，绝不越界或产生 0 尺寸。
         let tiny_monitors = [mon((0, 0, 400, 300), (0, 0, 400, 300), 1.0, true)];
         let tiny_req = TopologySolveRequest::centered(800, 600, 200, 150).with_min_size(640, 400);
         let tiny_res = solve_window_topology(&tiny_monitors, tiny_req).expect("tiny clamp");
@@ -1160,12 +1047,10 @@ mod tests {
 
     #[test]
     fn anchor_proximity_selects_closer_candidate_on_equal_fit() {
-        // 左右两块独立大屏中间有 100px 物理间隙（非连通），均能容纳 1200x800。
         let monitors = [
             mon((0, 0, 1600, 1000), (0, 0, 1600, 1000), 1.0, true),
             mon((1700, 0, 1600, 1000), (1700, 0, 1600, 1000), 2.0, false),
         ];
-        // 锚点落在间隙内偏向右侧副屏（x=1680，距左屏 80px，距右屏 20px）。
         let req = TopologySolveRequest::centered(1200, 800, 1680, 500);
         let res = solve_window_topology(&monitors, req).expect("gap proximity solve");
         assert_eq!(res.monitor_index, 1);
@@ -1188,10 +1073,8 @@ mod tests {
         let root_h = 1080;
         let primary_bounds = ScreenRect::new(0, 0, 1920, 1080);
         let secondary_bounds = ScreenRect::new(1920, 0, 1920, 1080);
-        // 全局 _NET_WORKAREA 覆盖整张 3840 宽桌面且扣除顶部 32px 面板。
         let global_wa = Some(ScreenRect::new(0, 32, 3840, 1048));
 
-        // 仅主屏顶部有 32px 面板，仅副屏底部有 48px Dock。
         let primary_top_strut = X11StrutPartial::from_cardinals(
             &[0, 0, 32, 0, 0, 0, 0, 0, 0, 1919, 0, 0],
             root_w,
@@ -1206,12 +1089,10 @@ mod tests {
         .expect("secondary strut");
         let struts = [primary_top_strut, secondary_bottom_strut];
 
-        // 主屏工作区必须与主屏 bounds 求交（宽度为 1920 而非 3840），顶部扣 32px。
         let primary_wa =
             compute_x11_monitor_work_area(primary_bounds, true, global_wa, &struts, root_w, root_h);
         assert_eq!(primary_wa, ScreenRect::new(0, 32, 1920, 1048));
 
-        // 副屏工作区精确扣除自身底部 48px Dock，且不被主屏顶部面板误伤。
         let secondary_wa = compute_x11_monitor_work_area(
             secondary_bounds,
             false,
@@ -1222,7 +1103,6 @@ mod tests {
         );
         assert_eq!(secondary_wa, ScreenRect::new(1920, 0, 1920, 1032));
 
-        // 当 WM 未暴露 strut 列表时，非主屏回退至与全局 _NET_WORKAREA 求交。
         let secondary_fallback =
             compute_x11_monitor_work_area(secondary_bounds, false, global_wa, &[], root_w, root_h);
         assert_eq!(secondary_fallback, ScreenRect::new(1920, 32, 1920, 1048));
@@ -1237,20 +1117,16 @@ mod tests {
                 < 1e-6
         );
 
-        // Xft.dpi 缺失时回退环境变量。
         assert!(
             (resolve_x11_scale_factor(None, Some("1.75"), 1920, 1080, 508, 286) - 1.75).abs()
                 < 1e-6
         );
 
-        // Xft.dpi 与环境变量均缺失时使用 XRandR 物理尺寸推导（3840x2160 @ 508x286mm ≈ 192 DPI = 2.0x）。
         let randr_scale = resolve_x11_scale_factor(None, None, 3840, 2160, 508, 286);
         assert!((randr_scale - 2.0).abs() < 0.02);
 
-        // 无效毫米尺寸（0mm）安全回退 1.0。
         assert!((resolve_x11_scale_factor(None, None, 1920, 1080, 0, 0) - 1.0).abs() < 1e-6);
 
-        // rect_intersection 基础校验。
         assert_eq!(
             rect_intersection(
                 ScreenRect::new(0, 0, 1920, 1080),

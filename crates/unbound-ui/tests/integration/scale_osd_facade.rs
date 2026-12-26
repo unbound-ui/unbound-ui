@@ -1,6 +1,3 @@
-//! `unbound-ui` 门面 `ScaleOsdConfig` 开关、9 宫格 `RectAnchor` 定位、运行期 `AppContext`
-//! 控制方法、自定义 `UnboundApp::draw_scale_osd` 钩子与 L3 离屏像素回归测试（ADR-0081 / #1009）。
-
 use std::sync::{Arc, Mutex};
 
 use unbound_app::prelude::*;
@@ -55,7 +52,6 @@ impl UnboundApp for FacadeScaleOsdApp {
     }
 
     fn draw(&mut self, ctx: &AppContext, canvas: &mut UiCanvas<'_>) {
-        // 绘制高对比背景条纹，便于 L3 亚克力模糊与纯色回退产生可观测的像素差异。
         let vp = ctx.viewport();
         canvas.rect(vp, 0.0, Token::SURFACE);
         let stripe_w = (vp.size.x * 0.25).max(1.0);
@@ -175,7 +171,6 @@ fn default_app_config_enables_centered_acrylic_scale_osd() {
 
 #[test]
 fn app_config_disabled_and_nine_grid_rect_anchors() {
-    // 1. AppConfig.scale_osd = ScaleOsdConfig::disabled() 关闭浮层。
     let disabled_cfg = AppConfig {
         scale_osd: ScaleOsdConfig::disabled(),
         ..AppConfig::default()
@@ -199,7 +194,6 @@ fn app_config_disabled_and_nine_grid_rect_anchors() {
             .any(|b| b.node == MANAGED_SCALE_OSD_KEY)
     );
 
-    // 2. 9 宫格 RectAnchor 位置覆盖：验证每个锚点都落入对应象限/边缘。
     let anchors = [
         RectAnchor::TopLeft,
         RectAnchor::TopCenter,
@@ -278,33 +272,27 @@ fn runtime_scale_osd_controls_and_silent_sync_via_app_context() {
         let _ = rt.frame(0.0);
     };
 
-    // 1. 静默缩放：更新 ui_scale 但不唤醒 ScaleOsd。
     run_action(&mut rt, PendingAction::SetScaleSilent(1.5));
     assert!((rt.context().ui_scale - 1.5).abs() < 1e-4);
     assert!(!rt.context().is_scale_osd_visible());
 
-    // 2. 显式 set_ui_scale：唤醒 ScaleOsd。
     run_action(&mut rt, PendingAction::SetScale(1.75));
     assert!((rt.context().ui_scale - 1.75).abs() < 1e-4);
     assert!(rt.context().is_scale_osd_visible());
 
-    // 3. dismiss_scale_osd：立即收起。
     run_action(&mut rt, PendingAction::DismissOsd);
     assert!(!rt.context().is_scale_osd_visible());
 
-    // 4. step_ui_scale：按档位步进并唤醒。
     run_action(&mut rt, PendingAction::StepScale(1));
     assert!((rt.context().ui_scale - 2.0).abs() < 1e-4);
     assert!(rt.context().is_scale_osd_visible());
 
-    // 5. 运行期 set_scale_osd_config 覆盖锚点。
     run_action(
         &mut rt,
         PendingAction::SetOsdConfig(ScaleOsdConfig::default().with_anchor(RectAnchor::TopRight)),
     );
     assert_eq!(rt.context().scale_osd_config().anchor, RectAnchor::TopRight);
 
-    // 6. 运行期 set_scale_osd_enabled(false) 立即隐藏并阻止后续唤醒。
     run_action(&mut rt, PendingAction::SetOsdEnabled(false));
     assert!(!rt.context().scale_osd_enabled());
     assert!(!rt.context().is_scale_osd_visible());
@@ -332,7 +320,6 @@ fn custom_draw_scale_osd_takeover_preserves_managed_lifecycle_and_actions() {
         assert!(st.custom_draw_calls >= 1);
         assert_eq!(st.last_frame.map(|f| f.percentage), Some(125));
     }
-    // 自定义接管返回 true 时不提交框架默认亚克力背板。
     assert!(
         !report
             .backdrops
@@ -341,7 +328,6 @@ fn custom_draw_scale_osd_takeover_preserves_managed_lifecycle_and_actions() {
         "custom draw_scale_osd returning true must suppress default ScaleOsd acrylic emission"
     );
 
-    // 依然无缝复用框架托管的悬停保活与 + / - / 复位点击动作。
     let frame = rt.context().scale_osd_frame().expect("ScaleOsd visible");
     rt.pointer_move(frame.pill_rect.center());
     assert!(rt.context().scale_osd_state().is_hovered());
@@ -410,7 +396,6 @@ mod offscreen_l3 {
             .context_mut()
             .set_theme_transition_millis(0);
 
-        // 1. 深色主题：无 OSD 基线 vs 开启应用内亚克力 OSD。
         harness.runtime_mut().set_theme(ThemeKind::Dark);
         let dark_base = harness.render_frame(0.0).expect("render dark baseline");
 
@@ -433,7 +418,6 @@ mod offscreen_l3 {
             "dark acrylic ScaleOsd must contain non-uniform pill/icon/text detail"
         );
 
-        // 2. 深色主题关闭透明效果：回退纯色底板，像素应与亚克力显著区分。
         harness
             .runtime_mut()
             .context_mut()
@@ -449,7 +433,6 @@ mod offscreen_l3 {
             "disabling transparency must switch ScaleOsd from in-app acrylic to solid fallback"
         );
 
-        // 3. 浅色主题：恢复透明并切换 Light，渲染结果应与深色显著不同。
         harness
             .runtime_mut()
             .context_mut()
@@ -461,7 +444,6 @@ mod offscreen_l3 {
             "light theme ScaleOsd must differ clearly from dark theme"
         );
 
-        // 4. 高对比度主题：自动回退不透明高对比底板且清晰可辨。
         harness.runtime_mut().set_theme(ThemeKind::HighContrast);
         let hc_osd = harness.render_frame(0.0).expect("render high-contrast OSD");
         assert!(
@@ -473,7 +455,6 @@ mod offscreen_l3 {
             "high-contrast ScaleOsd must differ from light acrylic"
         );
 
-        // 5. 自定义 draw_scale_osd 接管：切换 takeover_osd=true 后胶囊区像素明显改变。
         harness.runtime_mut().set_theme(ThemeKind::Dark);
         shared.lock().expect("shared state lock").takeover_osd = true;
         harness.runtime_mut().invalidate();
@@ -494,7 +475,6 @@ mod offscreen_l3 {
         harness.runtime_mut().set_reduced_motion(true);
         harness.runtime_mut().set_theme(ThemeKind::Dark);
 
-        // 1. ui_scale = 1.0（先切到 1.25 再回到 1.0 以触发 100% OSD 显示）。
         let _ = harness.runtime_mut().context_mut().set_ui_scale(1.25);
         let _ = harness.runtime_mut().context_mut().set_ui_scale(1.0);
         let img_1x = harness.render_frame(0.0).expect("render 1.0x OSD");
@@ -506,7 +486,6 @@ mod offscreen_l3 {
         let px_1x =
             pill_physical_rect(&frame_1x, harness.runtime_mut().context().effective_scale());
 
-        // 2. ui_scale = 2.0：反缩放后物理宽高应与 1.0x 保持恒定（216x52）。
         let _ = harness.runtime_mut().context_mut().set_ui_scale(2.0);
         let img_2x = harness.render_frame(0.0).expect("render 2.0x OSD");
         let frame_2x = harness

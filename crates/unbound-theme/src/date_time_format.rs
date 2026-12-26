@@ -1,19 +1,4 @@
-//! lang-allow: 多语种日期时间格式本地化月名、星期名与上午下午标签
-//! 四维正交日期时间显示格式模型、系统格式快照与全语种统一格式器。
-//!
-//! 本模块位于 `unbound-theme` 公共底层 crate，保持零第三方时间库依赖、零平台 API 依赖与
-//! 零磁盘 I/O（ADR-0062），向 `unbound-app`、`unbound-settings`、`unbound-widgets`、
-//! `unbound-updater-ui` 及下游桌面应用提供单一事实源：
-//! - [`DateTimeFormatSettings`]：四维正交纯数据设置模型（区域格式策略、11 个日期预设、
-//!   12/24 小时制、秒数显隐），全部支持 `#[serde(default)]` 向后兼容反序列化；
-//! - [`SystemDateTimeFormat`]：由上层从 `unbound-platform` 注入的操作系统原生格式快照；
-//! - [`ResolvedDateTimeFormat`]：结合用户设置、应用语种与系统快照解析出的生效格式及
-//!   确定性 `u64` 指纹（供 `MemoContextStamp` 实现 O(1) 缓存失效）；
-//! - [`CalendarDate`] / [`WallTime`] / [`DateTimeParts`]：轻量纯值日期时间类型、
-//!   Howard Hinnant 公历星期计算与零切片 RFC3339/ISO-8601 解析器；
-//! - [`DateTimeFormatter`]：穷尽覆盖 [`Locale`] 全部 7 个变体的统一日期时间格式器；
-//! - [`global_date_time_format`] / [`set_global_date_time_format`]：镜像 `locale.rs` 的
-//!   全局生效格式读写接口。
+// lang-allow: 多语种日期时间格式本地化月名、星期名与上午下午标签
 
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,27 +8,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::Locale;
 
-// ---------------------------------------------------------------------------
-// 四维正交设置模型
-// ---------------------------------------------------------------------------
-
-/// 日期与时间格式的区域解析策略。
-///
-/// 控制月份名、星期名、AM/PM 本地化语言，以及各格式维度设为 `System` 时的解析基线。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DateTimeRegionPolicy {
-    /// 跟随操作系统原生区域与自定义格式快照（默认）。
     #[default]
     FollowSystem,
-    /// 跟随当前激活的应用显示语言习惯。
     FollowAppLanguage,
 }
 
 impl DateTimeRegionPolicy {
-    /// 全部区域格式策略列表（供设置页下拉选项遍历）。
     pub const ALL: [Self; 2] = [Self::FollowSystem, Self::FollowAppLanguage];
 
-    /// 返回策略在 [`Self::ALL`] 中的稳定索引。
     #[must_use]
     pub const fn index(self) -> usize {
         match self {
@@ -52,7 +26,6 @@ impl DateTimeRegionPolicy {
         }
     }
 
-    /// 按索引还原 [`DateTimeRegionPolicy`]，越界时回退至默认 [`Self::FollowSystem`]。
     #[must_use]
     pub const fn from_index(index: usize) -> Self {
         match index {
@@ -62,36 +35,23 @@ impl DateTimeRegionPolicy {
     }
 }
 
-/// 日期显示格式预设（共 11 个预设）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DateFormatPreference {
-    /// 跟随区域策略解析（`FollowSystem` 走 OS 快照，`FollowAppLanguage` 走应用语种习惯，默认）。
     #[default]
     System,
-    /// ISO 8601 标准格式（`YYYY-MM-DD`，如 `2026-12-16`）。
     Iso8601,
-    /// 年/月/日斜杠格式（`YYYY/MM/DD`，如 `2026/12/16`）。
     YmdSlash,
-    /// 年.月.日点号格式（`YYYY.MM.DD`，如 `2026.12.16`）。
     YmdDot,
-    /// 月/日/年斜杠格式（`MM/DD/YYYY`，如 `12/16/2026`）。
     MdySlash,
-    /// 日/月/年斜杠格式（`DD/MM/YYYY`，如 `16/12/2026`）。
     DmySlash,
-    /// 日.月.年点号格式（`DD.MM.YYYY`，如 `16.12.2026`）。
     DmyDot,
-    /// 日-月-年短横线格式（`DD-MM-YYYY`，如 `16-12-2026`）。
     DmyDash,
-    /// 本地化紧凑短日期（随生效语种区域习惯展示）。
     LocalizedShort,
-    /// 本地化中日期（含本地化月名缩写，如 `Dec 16, 2026` / `2026年12月16日`）。
     LocalizedMedium,
-    /// 本地化长日期（含本地化完整星期与月名，如 `Wednesday, December 16, 2026`）。
     LocalizedLong,
 }
 
 impl DateFormatPreference {
-    /// 全部 11 个日期格式预设列表（供设置页遍历与矩阵测试）。
     pub const ALL: [Self; 11] = [
         Self::System,
         Self::Iso8601,
@@ -106,7 +66,6 @@ impl DateFormatPreference {
         Self::LocalizedLong,
     ];
 
-    /// 返回预设在 [`Self::ALL`] 中的稳定索引。
     #[must_use]
     pub const fn index(self) -> usize {
         match self {
@@ -124,7 +83,6 @@ impl DateFormatPreference {
         }
     }
 
-    /// 按索引还原 [`DateFormatPreference`]，越界时回退至默认 [`Self::System`]。
     #[must_use]
     pub const fn from_index(index: usize) -> Self {
         match index {
@@ -143,23 +101,17 @@ impl DateFormatPreference {
     }
 }
 
-/// 时间小时制偏好。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TimeClockPreference {
-    /// 跟随区域策略解析（默认）。
     #[default]
     System,
-    /// 强制 24 小时制（如 `14:30`）。
     Hour24,
-    /// 强制 12 小时制（如 `2:30 PM` / `下午2:30`）。
     Hour12,
 }
 
 impl TimeClockPreference {
-    /// 全部小时制选项列表。
     pub const ALL: [Self; 3] = [Self::System, Self::Hour24, Self::Hour12];
 
-    /// 返回选项在 [`Self::ALL`] 中的稳定索引。
     #[must_use]
     pub const fn index(self) -> usize {
         match self {
@@ -169,7 +121,6 @@ impl TimeClockPreference {
         }
     }
 
-    /// 按索引还原 [`TimeClockPreference`]，越界时回退至默认 [`Self::System`]。
     #[must_use]
     pub const fn from_index(index: usize) -> Self {
         match index {
@@ -180,23 +131,17 @@ impl TimeClockPreference {
     }
 }
 
-/// 时间秒数显示偏好。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TimeSecondsPreference {
-    /// 跟随区域策略解析（默认）。
     #[default]
     System,
-    /// 始终显示秒数（如 `14:30:05`）。
     Show,
-    /// 始终隐藏秒数（如 `14:30`）。
     Hide,
 }
 
 impl TimeSecondsPreference {
-    /// 全部秒数显示选项列表。
     pub const ALL: [Self; 3] = [Self::System, Self::Show, Self::Hide];
 
-    /// 返回选项在 [`Self::ALL`] 中的稳定索引。
     #[must_use]
     pub const fn index(self) -> usize {
         match self {
@@ -206,7 +151,6 @@ impl TimeSecondsPreference {
         }
     }
 
-    /// 按索引还原 [`TimeSecondsPreference`]，越界时回退至默认 [`Self::System`]。
     #[must_use]
     pub const fn from_index(index: usize) -> Self {
         match index {
@@ -217,78 +161,42 @@ impl TimeSecondsPreference {
     }
 }
 
-/// 调用方在特定 UI 场景下对秒数显隐的局部覆写策略。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SecondsOverride {
-    /// 遵循用户的全局秒数显示偏好（默认）。
     #[default]
     FollowPreference,
-    /// 强制显示秒数（如实时日志时间戳、精确时钟）。
     ForceShow,
-    /// 强制隐藏秒数（如紧凑型时间徽标或列表副标题）。
     ForceHide,
 }
 
-/// 四维正交日期与时间显示格式设置（纯数据、无损向后兼容序列化）。
-///
-/// 正交优先级规则：
-/// - `date_format`、`clock_format`、`seconds_display` 任一维度显式选定非 `System` 值时，
-///   立即覆写对应维度的输出；
-/// - 仅当某维度为 `System` 时，才由 `region_policy` 驱动解析基线。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DateTimeFormatSettings {
-    /// 区域格式解析策略（跟随系统 / 跟随应用语言）。
     pub region_policy: DateTimeRegionPolicy,
-    /// 日期显示格式预设（11 预设）。
     pub date_format: DateFormatPreference,
-    /// 时间 12/24 小时制偏好。
     pub clock_format: TimeClockPreference,
-    /// 秒数显隐偏好。
     pub seconds_display: TimeSecondsPreference,
 }
 
-// ---------------------------------------------------------------------------
-// 系统格式快照与已解析格式
-// ---------------------------------------------------------------------------
-
-/// 日期中「年、月、日」三部分的排列顺序。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DateComponentOrder {
-    /// 年-月-日（如 `2026-12-16`，ISO / 中日韩习惯）。
     #[default]
     YearMonthDay,
-    /// 月/日/年（如 `12/16/2026`，美国习惯）。
     MonthDayYear,
-    /// 日.月.年 / 日/月/年（如 `16.12.2026`，德法欧陆习惯）。
     DayMonthYear,
 }
 
-/// 操作系统原生日期与时间格式的结构化只读快照。
-///
-/// 由 `unbound-platform` 在平台层零磁盘 I/O 探测后经运行时注入 `unbound-theme`，
-/// 确保 `unbound-theme` 保持零平台依赖。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SystemDateTimeFormat {
-    /// 系统源区域标签（如 `"en-US"`、`"zh-CN"`、`"de-DE"`），为空时视为未知。
     pub locale_tag: String,
-    /// 系统短日期的年月日排列顺序。
     pub date_order: DateComponentOrder,
-    /// 系统短日期分隔符（如 `"/"`、`"-"`、`"."`）。
     pub date_separator: String,
-    /// 系统短日期月/日字段是否默认补零（`01` 对比 `1`）。
     pub zero_pad_date: bool,
-    /// 系统短日期是否使用 4 位完整年份（`true` 为 `YYYY`，`false` 为 `YY`）。
     pub four_digit_year: bool,
-    /// 系统原始短日期模式串（可选，用于诊断与预览来源说明）。
     pub short_date_pattern: Option<String>,
-    /// 系统原始长日期模式串（可选，用于诊断与预览来源说明）。
     pub long_date_pattern: Option<String>,
-    /// 系统默认是否采用 24 小时制。
     pub use_24_hour: bool,
-    /// 系统默认时间格式是否包含秒数。
     pub show_seconds: bool,
-    /// 系统默认小时字段是否补零（24 小时制通常补零，12 小时制通常不补零）。
     pub zero_pad_hour: bool,
 }
 
@@ -299,7 +207,6 @@ impl Default for SystemDateTimeFormat {
 }
 
 impl SystemDateTimeFormat {
-    /// 按内置 [`Locale`] 的典型区域习惯构造默认系统格式快照。
     #[must_use]
     pub fn from_locale(locale: Locale) -> Self {
         match locale {
@@ -390,13 +297,11 @@ impl SystemDateTimeFormat {
         }
     }
 
-    /// 将快照中的 `locale_tag` 映射为最匹配的内置 [`Locale`]（无法识别时回退至 [`Locale::EnUs`]）。
     #[must_use]
     pub fn resolved_locale(&self) -> Locale {
         Locale::from_tag(&self.locale_tag)
     }
 
-    /// 计算该系统快照的确定性 64 位 FNV-1a 指纹。
     #[must_use]
     pub fn fingerprint(&self) -> u64 {
         let mut hasher = Fnv1a64::new();
@@ -418,7 +323,6 @@ impl SystemDateTimeFormat {
     }
 }
 
-/// 已解析生效的日期与时间格式状态（含预计算的确定性 `u64` 指纹）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedDateTimeFormat {
     settings: DateTimeFormatSettings,
@@ -439,7 +343,6 @@ impl Default for ResolvedDateTimeFormat {
 }
 
 impl ResolvedDateTimeFormat {
-    /// 结合用户四维设置、当前激活的应用语种与操作系统格式快照，解析最终生效格式。
     #[must_use]
     pub fn resolve(
         settings: DateTimeFormatSettings,
@@ -489,7 +392,6 @@ impl ResolvedDateTimeFormat {
         }
     }
 
-    /// 便捷构造函数：直接按指定 [`Locale`] 的区域习惯构造生效格式。
     #[must_use]
     pub fn from_locale(locale: Locale) -> Self {
         let settings = DateTimeFormatSettings {
@@ -499,49 +401,41 @@ impl ResolvedDateTimeFormat {
         Self::resolve(settings, locale, SystemDateTimeFormat::from_locale(locale))
     }
 
-    /// 返回用户原始四维格式设置。
     #[must_use]
     pub const fn settings(&self) -> DateTimeFormatSettings {
         self.settings
     }
 
-    /// 返回当前生效的本地化语种（决定月名、星期名、AM/PM 与本地化日期文案）。
     #[must_use]
     pub const fn effective_locale(&self) -> Locale {
         self.effective_locale
     }
 
-    /// 返回注入的操作系统原生格式快照。
     #[must_use]
     pub const fn system_snapshot(&self) -> &SystemDateTimeFormat {
         &self.system_snapshot
     }
 
-    /// 返回实际用于 `System` 维度解析的基线快照。
     #[must_use]
     pub const fn baseline_snapshot(&self) -> &SystemDateTimeFormat {
         &self.baseline
     }
 
-    /// 当前生效时间制式是否为 24 小时制。
     #[must_use]
     pub const fn use_24_hour(&self) -> bool {
         self.use_24_hour
     }
 
-    /// 当前生效时间格式的小时部分是否补零。
     #[must_use]
     pub const fn zero_pad_hour(&self) -> bool {
         self.zero_pad_hour
     }
 
-    /// 当前默认配置下是否显示秒数。
     #[must_use]
     pub const fn show_seconds(&self) -> bool {
         self.show_seconds
     }
 
-    /// 结合场景级 [`SecondsOverride`] 解析最终是否应显示秒数。
     #[must_use]
     pub const fn effective_show_seconds(&self, seconds_override: SecondsOverride) -> bool {
         match seconds_override {
@@ -551,7 +445,6 @@ impl ResolvedDateTimeFormat {
         }
     }
 
-    /// 推导当前生效日期格式对应的年月日排列顺序（可供日期滚轮等控件自动排布列序）。
     #[must_use]
     pub const fn date_order(&self) -> DateComponentOrder {
         match self.settings.date_format {
@@ -571,20 +464,17 @@ impl ResolvedDateTimeFormat {
         }
     }
 
-    /// 返回确定性 64 位指纹；任一影响显示的维度或系统快照变化均产出不同指纹。
     #[must_use]
     pub const fn fingerprint(&self) -> u64 {
         self.fingerprint
     }
 
-    /// 基于当前生效状态构造对应的 [`DateTimeFormatter`]。
     #[must_use]
     pub fn formatter(&self) -> DateTimeFormatter {
         DateTimeFormatter::new(self.clone())
     }
 }
 
-/// 返回指定语种默认的年月日排列顺序。
 #[must_use]
 const fn locale_default_date_order(locale: Locale) -> DateComponentOrder {
     match locale {
@@ -596,7 +486,6 @@ const fn locale_default_date_order(locale: Locale) -> DateComponentOrder {
     }
 }
 
-/// 确定性 64 位 FNV-1a 哈希器（跨版本、跨进程恒定）。
 struct Fnv1a64 {
     state: u64,
 }
@@ -648,7 +537,6 @@ impl Fnv1a64 {
     }
 }
 
-/// 计算 [`ResolvedDateTimeFormat`] 的确定性 `u64` 指纹。
 fn compute_resolved_fingerprint(
     settings: DateTimeFormatSettings,
     effective_locale: Locale,
@@ -672,32 +560,19 @@ fn compute_resolved_fingerprint(
     hasher.finish()
 }
 
-// ---------------------------------------------------------------------------
-// 轻量纯值日期时间类型、公历星期计算与零切片 RFC3339/ISO-8601 解析器
-// ---------------------------------------------------------------------------
-
-/// 星期枚举（星期日为 0，与公历常见索引一致）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
 pub enum Weekday {
-    /// 星期日。
     Sunday = 0,
-    /// 星期一。
     Monday = 1,
-    /// 星期二。
     Tuesday = 2,
-    /// 星期三。
     Wednesday = 3,
-    /// 星期四。
     Thursday = 4,
-    /// 星期五。
     Friday = 5,
-    /// 星期六。
     Saturday = 6,
 }
 
 impl Weekday {
-    /// 全部 7 个星期枚举值（自星期日起）。
     pub const ALL: [Self; 7] = [
         Self::Sunday,
         Self::Monday,
@@ -708,13 +583,11 @@ impl Weekday {
         Self::Saturday,
     ];
 
-    /// 返回自星期日起算的 `0..=6` 稳定索引。
     #[must_use]
     pub const fn index_sun0(self) -> usize {
         self as usize
     }
 
-    /// 从 `0..=6`（星期日为 0）还原 [`Weekday`]，越界自动取模收敛。
     #[must_use]
     pub const fn from_sun0(index: u8) -> Self {
         match index % 7 {
@@ -729,19 +602,14 @@ impl Weekday {
     }
 }
 
-/// 轻量纯值公历日期（年、月、日）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct CalendarDate {
-    /// 公历年份（支持任意 `i32` 公历年份）。
     pub year: i32,
-    /// 月份（`1..=12`）。
     pub month: u8,
-    /// 日期（`1..=31`）。
     pub day: u8,
 }
 
 impl CalendarDate {
-    /// 校验年月日合法性后构造 [`CalendarDate`]；非法日期返回 `None`。
     #[must_use]
     pub const fn new(year: i32, month: u8, day: u8) -> Option<Self> {
         let candidate = Self { year, month, day };
@@ -752,13 +620,11 @@ impl CalendarDate {
         }
     }
 
-    /// 判断指定公历年份是否为闰年（含世纪年规则：`400` 倍数为闰年，其余 `100` 倍数为平年）。
     #[must_use]
     pub const fn is_leap_year(year: i32) -> bool {
         (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
     }
 
-    /// 返回指定公历年月的当月总天数；月份不在 `1..=12` 范围内返回 `0`。
     #[must_use]
     pub const fn days_in_month(year: i32, month: u8) -> u8 {
         match month {
@@ -775,30 +641,25 @@ impl CalendarDate {
         }
     }
 
-    /// 检查当前日期是否为合法公历日期。
     #[must_use]
     pub const fn is_valid(self) -> bool {
         let max_day = Self::days_in_month(self.year, self.month);
         max_day > 0 && self.day >= 1 && self.day <= max_day
     }
 
-    /// 使用 Howard Hinnant 公历序日算法计算当前日期相对 Unix 纪元 `1970-01-01` 的天数偏移。
     #[must_use]
     pub const fn days_since_unix_epoch(self) -> i64 {
         days_from_civil(self.year, self.month, self.day)
     }
 
-    /// 计算当前公历日期对应的星期（基于 Howard Hinnant 算法，正确覆盖闰年与世纪年）。
     #[must_use]
     pub const fn weekday(self) -> Weekday {
-        // 1970-01-01 为星期四（索引 4）。
         let days = self.days_since_unix_epoch();
         let sun0 = (days + 4).rem_euclid(7) as u8;
         Weekday::from_sun0(sun0)
     }
 }
 
-/// Howard Hinnant 公历序日算法：将合法公历年月日转换为相对 `1970-01-01` 的有符号天数。
 #[must_use]
 const fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
     let y = year as i64 - if month <= 2 { 1 } else { 0 };
@@ -810,19 +671,14 @@ const fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// 轻量纯值挂钟时间（时、分、秒）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct WallTime {
-    /// 小时（`0..=23`）。
     pub hour: u8,
-    /// 分钟（`0..=59`）。
     pub minute: u8,
-    /// 秒数（`0..=59`）。
     pub second: u8,
 }
 
 impl WallTime {
-    /// 校验时分秒合法性后构造 [`WallTime`]；越界返回 `None`。
     #[must_use]
     pub const fn new(hour: u8, minute: u8, second: u8) -> Option<Self> {
         let candidate = Self {
@@ -837,30 +693,24 @@ impl WallTime {
         }
     }
 
-    /// 检查当前挂钟时间是否合法（`hour <= 23`、`minute <= 59`、`second <= 59`）。
     #[must_use]
     pub const fn is_valid(self) -> bool {
         self.hour <= 23 && self.minute <= 59 && self.second <= 59
     }
 }
 
-/// 轻量纯值日期与时间组合。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct DateTimeParts {
-    /// 日期部分。
     pub date: CalendarDate,
-    /// 时间部分。
     pub time: WallTime,
 }
 
 impl DateTimeParts {
-    /// 由日期与时间构造 [`DateTimeParts`]。
     #[must_use]
     pub const fn new(date: CalendarDate, time: WallTime) -> Self {
         Self { date, time }
     }
 
-    /// 校验并由年月日时分秒构造 [`DateTimeParts`]；任一字段非法返回 `None`。
     #[must_use]
     pub const fn from_ymd_hms(
         year: i32,
@@ -879,7 +729,6 @@ impl DateTimeParts {
         Some(Self { date, time })
     }
 
-    /// 按 UTC 解释当前日期时间并换算为 Unix 秒级时间戳。
     #[must_use]
     pub const fn to_unix_secs_utc(self) -> i64 {
         self.date.days_since_unix_epoch() * 86_400
@@ -889,17 +738,13 @@ impl DateTimeParts {
     }
 }
 
-/// RFC3339 / ISO-8601 解析结果（保留解析出的日期时间及可选时区偏移秒数）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ParsedRfc3339 {
-    /// 解析出的日期与挂钟时间（保持输入串中的原时区壁钟值）。
     pub parts: DateTimeParts,
-    /// 可选时区偏移（相对 UTC 的有符号秒数，如 `Z` 为 `Some(0)`，`+08:00` 为 `Some(28800)`）。
     pub offset_secs: Option<i32>,
 }
 
 impl ParsedRfc3339 {
-    /// 当输入串包含显式时区偏移（`Z` 或 `±HH:MM`）时，换算为对应的 UTC Unix 秒级时间戳。
     #[must_use]
     pub const fn unix_secs(self) -> Option<i64> {
         let Some(offset) = self.offset_secs else {
@@ -909,7 +754,6 @@ impl ParsedRfc3339 {
     }
 }
 
-/// 零字符串切片、零 panic 的只读字节游标（用于解析 RFC3339 / ISO-8601）。
 struct ByteCursor<'a> {
     rem: &'a [u8],
 }
@@ -956,7 +800,6 @@ impl<'a> ByteCursor<'a> {
     }
 }
 
-/// 从字节游标读取并校验 `YYYY-MM-DD` 日期部分。
 fn parse_date_from_cursor(cursor: &mut ByteCursor<'_>) -> Option<CalendarDate> {
     let year = cursor.take_digits_u32(4)? as i32;
     cursor.expect_byte(b'-')?;
@@ -966,7 +809,6 @@ fn parse_date_from_cursor(cursor: &mut ByteCursor<'_>) -> Option<CalendarDate> {
     CalendarDate::new(year, month, day)
 }
 
-/// 解析纯 ISO-8601 日期字符串（`YYYY-MM-DD`，允许首尾空白），零字符串切片且零 panic。
 #[must_use]
 pub fn parse_iso8601_date(input: &str) -> Option<CalendarDate> {
     let mut cursor = ByteCursor::new(input.trim());
@@ -974,13 +816,6 @@ pub fn parse_iso8601_date(input: &str) -> Option<CalendarDate> {
     if cursor.is_empty() { Some(date) } else { None }
 }
 
-/// 解析 RFC3339 / ISO-8601 日期时间字符串，零字符串切片且零 panic。
-///
-/// 支持：
-/// - `YYYY-MM-DDTHH:MM:SSZ`、`YYYY-MM-DDtHH:MM:SSz`、`YYYY-MM-DD HH:MM:SS+08:00`；
-/// - 可选秒数（`YYYY-MM-DDTHH:MMZ` 默认秒为 `0`）；
-/// - 可选小数秒（如 `.123`、`.123456789`，至少 1 位 ASCII 数字）；
-/// - 可选时区偏移（`Z`/`z`、`±HH:MM` 或 `±HHMM`；缺省时 `offset_secs` 为 `None`）。
 #[must_use]
 pub fn parse_rfc3339(input: &str) -> Option<ParsedRfc3339> {
     let mut cursor = ByteCursor::new(input.trim());
@@ -1004,7 +839,6 @@ pub fn parse_rfc3339(input: &str) -> Option<ParsedRfc3339> {
 
     let time = WallTime::new(hour, minute, second)?;
 
-    // 跳过可选小数秒部分（小数点后至少需包含 1 位 ASCII 数字）。
     if cursor.peek() == Some(b'.') {
         let _ = cursor.next_byte();
         let mut frac_digits = 0usize;
@@ -1051,10 +885,6 @@ pub fn parse_rfc3339(input: &str) -> Option<ParsedRfc3339> {
         offset_secs,
     })
 }
-
-// ---------------------------------------------------------------------------
-// 全 7 语种本地化数据表与统一格式器
-// ---------------------------------------------------------------------------
 
 const MONTHS_SHORT_EN: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -1189,7 +1019,6 @@ const WEEKDAYS_LONG_FR: [&str; 7] = [
     "dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi",
 ];
 
-/// 返回指定语种与月份（`1..=12`，越界时饱和截断）的本地化短月名。
 #[must_use]
 pub const fn month_short_name(locale: Locale, month: u8) -> &'static str {
     let idx = month_to_index(month);
@@ -1202,7 +1031,6 @@ pub const fn month_short_name(locale: Locale, month: u8) -> &'static str {
     }
 }
 
-/// 返回指定语种与月份（`1..=12`，越界时饱和截断）的本地化长月名。
 #[must_use]
 pub const fn month_long_name(locale: Locale, month: u8) -> &'static str {
     let idx = month_to_index(month);
@@ -1216,7 +1044,6 @@ pub const fn month_long_name(locale: Locale, month: u8) -> &'static str {
     }
 }
 
-/// 返回指定语种与星期的本地化短星期名。
 #[must_use]
 pub const fn weekday_short_name(locale: Locale, weekday: Weekday) -> &'static str {
     let idx = weekday.index_sun0();
@@ -1231,7 +1058,6 @@ pub const fn weekday_short_name(locale: Locale, weekday: Weekday) -> &'static st
     }
 }
 
-/// 返回指定语种与星期的本地化长星期名。
 #[must_use]
 pub const fn weekday_long_name(locale: Locale, weekday: Weekday) -> &'static str {
     let idx = weekday.index_sun0();
@@ -1245,7 +1071,6 @@ pub const fn weekday_long_name(locale: Locale, weekday: Weekday) -> &'static str
     }
 }
 
-/// 返回指定语种的本地化 `(AM, PM)` 标签对。
 #[must_use]
 pub const fn am_pm_labels(locale: Locale) -> (&'static str, &'static str) {
     match locale {
@@ -1267,32 +1092,27 @@ const fn month_to_index(month: u8) -> usize {
     }
 }
 
-/// 全语种统一日期与时间格式器（零外部依赖、覆盖 [`Locale`] 全部 7 个变体）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DateTimeFormatter {
     resolved: ResolvedDateTimeFormat,
 }
 
 impl DateTimeFormatter {
-    /// 基于已解析的 [`ResolvedDateTimeFormat`] 创建格式器。
     #[must_use]
     pub const fn new(resolved: ResolvedDateTimeFormat) -> Self {
         Self { resolved }
     }
 
-    /// 读取全局当前生效格式并创建格式器。
     #[must_use]
     pub fn from_global() -> Self {
         Self::new(global_date_time_format())
     }
 
-    /// 返回当前格式器持有的已解析格式状态。
     #[must_use]
     pub const fn resolved(&self) -> &ResolvedDateTimeFormat {
         &self.resolved
     }
 
-    /// 格式化日期为人类可读字符串。
     #[must_use]
     pub fn format_date(&self, date: CalendarDate) -> String {
         let locale = self.resolved.effective_locale;
@@ -1362,7 +1182,6 @@ impl DateTimeFormatter {
         }
     }
 
-    /// 格式化挂钟时间为人类可读字符串（支持场景级 [`SecondsOverride`]）。
     #[must_use]
     pub fn format_time(&self, time: WallTime, seconds_override: SecondsOverride) -> String {
         let show_seconds = self.resolved.effective_show_seconds(seconds_override);
@@ -1389,7 +1208,6 @@ impl DateTimeFormatter {
         let (am, pm) = am_pm_labels(locale);
         let period = if is_pm { pm } else { am };
 
-        // 单次预分配写入最终字符串，避免 12 小时制格式化产生二次临时 String 分配。
         let mut out = String::with_capacity(16);
         match locale {
             Locale::ZhCn | Locale::ZhTw | Locale::JaJp => {
@@ -1431,7 +1249,6 @@ impl DateTimeFormatter {
         out
     }
 
-    /// 格式化完整日期与时间。
     #[must_use]
     pub fn format_date_time(
         &self,
@@ -1443,7 +1260,6 @@ impl DateTimeFormatter {
         format!("{date_str} {time_str}")
     }
 
-    /// 格式化日期区间；若起止日期相同，仅输出单日格式。
     #[must_use]
     pub fn format_date_range(&self, start: CalendarDate, end: CalendarDate) -> String {
         let start_str = self.format_date(start);
@@ -1455,7 +1271,6 @@ impl DateTimeFormatter {
     }
 }
 
-/// 向目标缓冲写入 `HH:MM` 或 `HH:MM:SS` 时钟数字部分（零额外堆分配）。
 #[inline]
 fn write_clock_digits(
     out: &mut String,
@@ -1475,7 +1290,6 @@ fn write_clock_digits(
     }
 }
 
-/// 零堆分配 4 位年份格式化适配器（负年份保留前导负号并对绝对值补零至 4 位，如 `-1` -> `"-0001"`）。
 #[derive(Copy, Clone)]
 struct Year4(i32);
 
@@ -1489,13 +1303,11 @@ impl std::fmt::Display for Year4 {
     }
 }
 
-/// 构造零堆分配 4 位年份格式化适配器。
 #[inline]
 const fn format_year_4(year: i32) -> Year4 {
     Year4(year)
 }
 
-/// 按系统基线快照格式化数字短日期（分隔符为空时安全回退至 `"-"`，单次预分配零中间 String）。
 fn format_date_with_snapshot(date: CalendarDate, snapshot: &SystemDateTimeFormat) -> String {
     let sep = if snapshot.date_separator.is_empty() {
         "-"
@@ -1545,7 +1357,6 @@ fn format_date_with_snapshot(date: CalendarDate, snapshot: &SystemDateTimeFormat
     out
 }
 
-/// 按指定语种格式化本地化紧凑短日期。
 fn format_localized_short_date(date: CalendarDate, locale: Locale) -> String {
     let yy = date.year.rem_euclid(100);
     let y4 = format_year_4(date.year);
@@ -1559,7 +1370,6 @@ fn format_localized_short_date(date: CalendarDate, locale: Locale) -> String {
     }
 }
 
-/// 按指定语种格式化本地化中日期（含月名缩写或汉字年月日）。
 fn format_localized_medium_date(date: CalendarDate, locale: Locale) -> String {
     let month_short = month_short_name(locale, date.month);
     let y4 = format_year_4(date.year);
@@ -1574,7 +1384,6 @@ fn format_localized_medium_date(date: CalendarDate, locale: Locale) -> String {
     }
 }
 
-/// 按指定语种格式化本地化长日期（含完整星期名与月名）。
 fn format_localized_long_date(date: CalendarDate, locale: Locale) -> String {
     let weekday_long = weekday_long_name(locale, date.weekday());
     let month_long = month_long_name(locale, date.month);
@@ -1590,10 +1399,6 @@ fn format_localized_long_date(date: CalendarDate, locale: Locale) -> String {
     }
 }
 
-// ---------------------------------------------------------------------------
-// 全局生效格式状态（镜像 locale.rs 范式）
-// ---------------------------------------------------------------------------
-
 static GLOBAL_DATE_TIME_FORMAT: OnceLock<RwLock<ResolvedDateTimeFormat>> = OnceLock::new();
 static GLOBAL_DATE_TIME_FORMAT_INITIALIZED: AtomicBool = AtomicBool::new(false);
 
@@ -1601,13 +1406,11 @@ fn global_store() -> &'static RwLock<ResolvedDateTimeFormat> {
     GLOBAL_DATE_TIME_FORMAT.get_or_init(|| RwLock::new(ResolvedDateTimeFormat::default()))
 }
 
-/// 返回全局日期时间格式是否已通过 [`set_global_date_time_format`] 显式同步初始化。
 #[must_use]
 pub fn is_global_date_time_format_initialized() -> bool {
     GLOBAL_DATE_TIME_FORMAT_INITIALIZED.load(Ordering::Acquire)
 }
 
-/// 获取全局当前生效的已解析日期时间格式状态。
 #[must_use]
 pub fn global_date_time_format() -> ResolvedDateTimeFormat {
     global_store()
@@ -1616,7 +1419,6 @@ pub fn global_date_time_format() -> ResolvedDateTimeFormat {
         .clone()
 }
 
-/// 更新全局当前生效的已解析日期时间格式状态。
 pub fn set_global_date_time_format(resolved: ResolvedDateTimeFormat) {
     let mut guard = global_store()
         .write()
@@ -1625,7 +1427,6 @@ pub fn set_global_date_time_format(resolved: ResolvedDateTimeFormat) {
     GLOBAL_DATE_TIME_FORMAT_INITIALIZED.store(true, Ordering::Release);
 }
 
-/// 快速获取全局当前生效日期时间格式的确定性 `u64` 指纹。
 #[must_use]
 pub fn global_date_time_format_fingerprint() -> u64 {
     global_store()
@@ -1633,10 +1434,6 @@ pub fn global_date_time_format_fingerprint() -> u64 {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .fingerprint()
 }
-
-// ---------------------------------------------------------------------------
-// 单元测试
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
@@ -1724,7 +1521,6 @@ mod tests {
 
     #[test]
     fn orthogonal_override_precedence() {
-        // 系统为 en-US（12 小时制、不显示秒、MDY），应用语言为 zh-CN（24 小时制、YMD）。
         let sys_en = SystemDateTimeFormat::from_locale(Locale::EnUs);
         let settings = DateTimeFormatSettings {
             region_policy: DateTimeRegionPolicy::FollowSystem,
@@ -1743,7 +1539,6 @@ mod tests {
             "14:30:05"
         );
 
-        // 切换为 FollowAppLanguage 且其余为 System 时，应按 zh-CN 习惯解析（24h、YMD、中文文案）。
         let follow_app = DateTimeFormatSettings {
             region_policy: DateTimeRegionPolicy::FollowAppLanguage,
             date_format: DateFormatPreference::System,
@@ -2068,7 +1863,6 @@ mod tests {
         assert_eq!(naive.offset_secs, None);
         assert_eq!(naive.unix_secs(), None);
 
-        // 非法或畸形输入必须返回 None，严禁 panic。
         for malformed in [
             "",
             "2026-12-16T",

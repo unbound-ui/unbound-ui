@@ -1,6 +1,3 @@
-//! 常驻/半常驻非阻断悬浮面（[`FloatingSurfaceDesc`] / [`ViewBuilder::floating_surface`]）、
-//! 三档语义内边距（[`OverlayPaddingPreset`]）与动效契约挂点（[`OverlayMotionKind`]）集成契约测试（ADR-0126）。
-
 use unbound_app::flyout::{FlyoutAvoidanceConfig, FlyoutDesc, FlyoutExtent, FlyoutPadding};
 use unbound_app::idle_auto_hide::{IdleAutoHideConfig, IdleAutoHideController, IdleAutoHidePhase};
 use unbound_app::prelude::*;
@@ -106,7 +103,6 @@ fn floating_surface_preserves_host_and_island_managed_tooltips_and_does_not_stea
     let mut rt = AppRuntime::new(TooltipAndFocusApp, Vec2::new(800.0, 600.0));
     rt.frame(1.0 / 60.0);
 
-    // 1. 先让宿主按钮获得焦点，再挂载 FloatingSurface：严禁抢占焦点。
     rt.pointer_down(Vec2::new(100.0, 218.0), PointerButton::Left);
     rt.pointer_up(Vec2::new(100.0, 218.0), PointerButton::Left);
     assert_eq!(rt.focus().focused(), Some(FocusId::new(HOST_BTN)));
@@ -124,7 +120,6 @@ fn floating_surface_preserves_host_and_island_managed_tooltips_and_does_not_stea
         "opening FloatingSurface must not steal focus from host control"
     );
 
-    // 2. 悬停宿主按钮：非阻断悬浮面绝不抑制宿主窗口托管 Tooltip。
     rt.pointer_move(Vec2::new(100.0, 218.0));
     let _ = rt.tick_with_clock(0.1, 0.45);
     assert_eq!(
@@ -133,7 +128,6 @@ fn floating_surface_preserves_host_and_island_managed_tooltips_and_does_not_stea
         "host button managed tooltip must trigger while FloatingSurface is mounted"
     );
 
-    // 3. 悬停浮岛内部按钮：浮岛内部托管 Tooltip 同样正常触发。
     let island_btn_rect = rt
         .widget_rect(ISLAND_BTN)
         .expect("island button must lay out");
@@ -145,7 +139,6 @@ fn floating_surface_preserves_host_and_island_managed_tooltips_and_does_not_stea
         "island internal button managed tooltip must trigger normally"
     );
 
-    // 4. 点击外部空白区与按下 Escape：均不得关闭常驻非阻断悬浮面。
     rt.pointer_down(Vec2::new(700.0, 500.0), PointerButton::Left);
     rt.pointer_up(Vec2::new(700.0, 500.0), PointerButton::Left);
     rt.key(AppKey::Escape, true, Modifiers::default());
@@ -155,7 +148,6 @@ fn floating_surface_preserves_host_and_island_managed_tooltips_and_does_not_stea
         "FloatingSurface must not light-dismiss on outside click or Escape"
     );
 
-    // 5. 叠开阻断型 Popover 后：宿主按钮 Tooltip 应被抑制，而 Popover 子树内按钮 Tooltip 仍允许。
     rt.state_mut().show_popover = true;
     rt.invalidate();
     rt.frame(1.0 / 60.0);
@@ -223,7 +215,6 @@ impl Application for ScrollWheelApp {
             },
         );
 
-        // 非阻断悬浮工具条覆盖在滚动视口左上角区域。
         let desc = FloatingSurfaceDesc::row(Vec2::new(40.0, 40.0))
             .with_width(FlyoutExtent::Fixed(220.0))
             .with_height(FlyoutExtent::Fixed(48.0));
@@ -247,7 +238,6 @@ fn floating_surface_does_not_block_sibling_or_underlying_scroll_area_wheel() {
     let mut rt = AppRuntime::new(ScrollWheelApp, Vec2::new(800.0, 600.0));
     rt.frame(1.0 / 60.0);
 
-    // 1. 悬浮面外部区域滚轮：兄弟滚动区正常滚动。
     rt.wheel(Vec2::new(450.0, 300.0), Vec2::new(0.0, -2.0));
     let offset_after_outside = rt.with_state::<ScrollState, _>(SCROLL_KEY, |s| s.offset().y);
     assert!(
@@ -255,7 +245,6 @@ fn floating_surface_does_not_block_sibling_or_underlying_scroll_area_wheel() {
         "sibling scroll area must scroll outside FloatingSurface, got {offset_after_outside}"
     );
 
-    // 2. 指针位于非滚动 FloatingSurface 上方时滚轮：同样不得截断底层常规滚动区。
     let island_btn_rect = rt
         .widget_rect(ISLAND_BTN)
         .expect("floating surface button must lay out");
@@ -266,7 +255,6 @@ fn floating_surface_does_not_block_sibling_or_underlying_scroll_area_wheel() {
         "non-scrolling FloatingSurface must not block underlying scroll area wheel: before={offset_after_outside}, after={offset_after_over_island}"
     );
 
-    // 3. 打开阻断型 Modal 后：背景滚动区滚轮必须被阻断。
     rt.state_mut().show_modal = true;
     rt.invalidate();
     rt.frame(1.0 / 60.0);
@@ -340,7 +328,6 @@ fn floating_surface_composes_surface_chrome_avoidance_and_idle_auto_hide() {
     rt.context_mut().motion_policy.reduced_motion = true;
     rt.frame(1.0 / 60.0);
 
-    // 1. Acrylic 下经 SurfaceChrome::overlay 发射后景模糊请求，且受 AvoidanceSession 避让移出排除区。
     let acrylic_backdrops = collect_backdrops(&rt.scene().backdrops, 1.0);
     assert!(
         !acrylic_backdrops.is_empty(),
@@ -360,7 +347,6 @@ fn floating_surface_composes_surface_chrome_avoidance_and_idle_auto_hide() {
         "FloatingSurface with AvoidanceSession must shift clear of exclusion zone: {resolved_bounds:?}"
     );
 
-    // 2. 切换至 SurfaceStyle::Solid 后，SurfaceChrome::overlay 自动关闭后景模糊。
     rt.context_mut().set_surface_style(SurfaceStyle::Solid);
     rt.frame(1.0 / 60.0);
     let solid_backdrops = collect_backdrops(&rt.scene().backdrops, 1.0);
@@ -369,7 +355,6 @@ fn floating_surface_composes_surface_chrome_avoidance_and_idle_auto_hide() {
         "FloatingSurface must respond to global SurfaceStyle::Solid by disabling backdrop blur"
     );
 
-    // 3. IdleAutoHideController 进入 Hidden 态后，悬浮面完全卸载且零命中区。
     let _ = rt
         .state_mut()
         .idle
@@ -385,7 +370,6 @@ fn floating_surface_composes_surface_chrome_avoidance_and_idle_auto_hide() {
         "hidden FloatingSurface must unmount its subtree and emit zero hit regions"
     );
 
-    // 4. 唤醒 IdleAutoHideController 后，悬浮面重新挂载可见。
     rt.state_mut()
         .idle
         .reset_idle_timer(unbound_anim::MotionPolicy::reduced());
@@ -409,7 +393,6 @@ fn floating_surface_applies_idle_opacity_during_fade_out() {
     rt.invalidate();
     rt.frame(1.0 / 60.0);
 
-    // 进入 FadingOut 中间帧（0.0 < opacity < 1.0）
     let policy = unbound_anim::MotionPolicy::normal();
     let _ = rt.state_mut().idle.tick(0.15, policy);
     let _ = rt.state_mut().idle.tick(0.10, policy);

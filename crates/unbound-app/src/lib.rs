@@ -1,23 +1,3 @@
-//! 应用运行时：面向所有应用的统一事件循环模型。
-//!
-//! 运行时统一接管了过去需要在每个应用外壳中手动复制的模块：
-//!
-//!
-//! * [`Application`] 契约 —— `init`、`reduce`、`view`；
-//! * 每帧重建并与上一帧 diff 的 [`SceneCollector`]，使渲染器仅接收
-//!   上传计划而非整套场景；
-//!
-//! * 经由真实 [`Router`] 的指针路由，包括悬停、按下、点击、双击与拖拽转换；
-//!
-//! * 经由 [`FocusManager`] 的键盘焦点策略；
-//! * 脏标志机制，使无变更帧可完全跳过重建。
-//!
-//! 运行时刻意保持无头（headless）：它产出图元、命中区域与语义树，
-//! 从不直接创建窗口或交换链。窗口化外壳向其输入窗口事件并上传 [`FrameReport`]；
-//! 测试则向其输入合成事件并对同一份报告进行断言。因此 showcase 外壳与
-//! `runtime_headless.rs` 演练的是完全相同的代码路径。
-//!
-
 pub use accesskit::{Live, Role, Toggled};
 pub use unbound_a11y::{
     A11yAction, A11yActions, SemanticIntent, SemanticRegion, SemanticRegionSpace,
@@ -298,11 +278,6 @@ pub use unbound_widgets::{
     infer_vertical_transition,
 };
 
-/// 派生 Win11 面包屑页头第 `index` 个父级段的确定性交互节点键。
-///
-/// 配合 [`ViewBuilder::win11_breadcrumb_header`] 使用：应用在 `reduce` 中监听
-/// `AppEvent::Click { node, .. }` 并比对 `win11_breadcrumb_segment_key(header_key, idx)`
-/// 即可识别用户点击了哪一层父级路径。
 #[must_use]
 pub fn win11_breadcrumb_segment_key(header_key: impl KeyDiscriminator, index: usize) -> u64 {
     mix_key(
@@ -608,7 +583,6 @@ pub use window_geometry_debouncer::{DEFAULT_GEOMETRY_DEBOUNCE_MS, WindowGeometry
 
 pub use unbound_widgets::{LayerTierOverflowRecord, RedactionConfig, RedactionMode};
 
-// --- C1 核心应用模块物理拆分装配 ---
 mod context;
 mod core_types;
 mod runtime;

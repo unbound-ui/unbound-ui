@@ -1,7 +1,3 @@
-//! 经典滚动视图容器（`ScrollViewer`）。
-//!
-//! 对齐 WinUI 3 `ScrollViewer`：默认提供透明无边框视口容器（可经 `show_card_chrome` 按需开启
-//! `CARD_BG`/`CARD_BORDER` 卡片态）、内部滚动内容行以及右侧经典垂直滚动轨道与滑块，并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode};
@@ -14,40 +10,25 @@ use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器与滚动条圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const CONTAINER_RADIUS: f32 = 4.0;
-/// 容器内边距（逻辑像素）。
 const CONTAINER_PADDING: f32 = 6.0;
-/// 右侧滚动轨道宽度（逻辑像素）。
 const SCROLLBAR_TRACK_WIDTH: f32 = 8.0;
-/// 内容区与滚动轨道之间的间距（逻辑像素）。
 const SCROLLBAR_GAP: f32 = 6.0;
-/// 滚动滑块最小高度（逻辑像素）。
 const MIN_THUMB_HEIGHT: f32 = 24.0;
-/// 条目文本字号（逻辑像素）。
 const ITEM_FONT_SIZE: f32 = 13.0;
-/// 默认单行高度（逻辑像素）。
 const DEFAULT_ROW_HEIGHT: f32 = 26.0;
-/// 条目行间距（逻辑像素）。
 const ROW_GAP: f32 = 4.0;
 
-/// 经典滚动视图容器描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScrollViewerDesc {
-    /// 容器外框矩形。
     pub rect: Rect,
-    /// 可滚动内容行列表。
     pub items: Vec<String>,
-    /// 垂直滚动进度比例（`0.0..=1.0`）。
     pub scroll_ratio: f32,
-    /// 是否显式绘制卡片底板与外边框（默认 `false`，保持纯滚动容器透明无边框）。
     pub show_card_chrome: bool,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl ScrollViewerDesc {
-    /// 创建经典滚动视图容器描述符。
     #[must_use]
     pub fn new(rect: Rect, items: Vec<String>) -> Self {
         Self {
@@ -59,28 +40,24 @@ impl ScrollViewerDesc {
         }
     }
 
-    /// 设置是否显式绘制卡片底板与外边框（默认 `false`）。
     #[must_use]
     pub const fn with_card_chrome(mut self, show: bool) -> Self {
         self.show_card_chrome = show;
         self
     }
 
-    /// 设置垂直滚动进度比例（自动钳制到 `0.0..=1.0`）。
     #[must_use]
     pub fn with_scroll_ratio(mut self, scroll_ratio: f32) -> Self {
         self.scroll_ratio = scroll_ratio.clamp(0.0, 1.0);
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（4 行内容，初始滚动比例 `0.0`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(
@@ -96,18 +73,15 @@ impl ScrollViewerDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 解析滚动容器在默认透明态与 `show_card_chrome` 卡片态下的 `(背景令牌, 边框令牌, 描边宽度)`。
 pub(crate) fn scroll_card_chrome_tokens(
     show_card_chrome: bool,
     state: ControlState,
 ) -> (Token, Token, f32) {
     if !show_card_chrome {
-        // 纯滚动容器默认透明无边框，保留外框图元槽位以维持 24 态恒定图元数。
         return (Token::NONE, Token::NONE, 0.0);
     }
     let disabled = state.disabled;
@@ -130,13 +104,11 @@ pub(crate) fn scroll_card_chrome_tokens(
     (bg, border, 1.0)
 }
 
-/// 发射经典滚动视图容器图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_scroll_viewer(node: u64, desc: &ScrollViewerDesc, state: ControlState) -> WidgetOutput {
     emit_scroll_viewer_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射经典滚动视图容器图元，并通过外部字形塑形回调绘制内容行文本。
 #[must_use]
 pub fn emit_scroll_viewer_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

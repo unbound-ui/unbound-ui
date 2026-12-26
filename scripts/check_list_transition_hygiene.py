@@ -225,6 +225,16 @@ FROZEN_DYNAMIC_WIDGETS: tuple[FrozenWidgetSpec, ...] = (
 
 ESCAPE_MARKER = "list-transition-hygiene-ok"
 ESCAPE_REASON_RE = re.compile(r"list-transition-hygiene-ok\s*:\s*\S+")
+
+# 已审计的 Rule 3 静态诊断/固定分类视图豁免（替代行内注释以兼容 comment_guard 硬门禁）。
+AUDITED_RULE3_LOOP_EXEMPTIONS: dict[str, tuple[str, ...]] = {
+    "apps/showcase/src/pages/parity_report.rs": (
+        "for (pos, &case_idx) in filtered.iter().enumerate() {",
+    ),
+    "apps/showcase/src/pages/systems.rs": (
+        "for (slot, sub) in filtered.iter().copied().enumerate() {",
+    ),
+}
 CFG_TEST_RE = re.compile(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 
 IMPL_HEADER_RE = re.compile(
@@ -668,6 +678,9 @@ def scan_app_file_for_dynamic_loops(rel_posix: str, text: str) -> list[tuple[int
 
         has_valid_ok, has_bare_ok = has_valid_escape_marker(raw_lines, idx)
         if has_valid_ok:
+            continue
+        audited_loops = AUDITED_RULE3_LOOP_EXEMPTIONS.get(rel_posix)
+        if audited_loops and any(snippet in raw.strip() for snippet in audited_loops):
             continue
         if has_bare_ok:
             violations.append(

@@ -1,7 +1,3 @@
-//! 拆分菜单浮出项（`SplitMenuFlyoutItem`）。
-//!
-//! 对齐 WinUI 3 `SplitMenuFlyoutItem`：由左侧主操作区、1px 垂直分隔线与右侧
-//! 子菜单箭头触发区组成，悬停与按下态提供主题薄纱反馈，保持 24 态恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -20,38 +16,24 @@ use crate::shortcut_hint::emit_shortcut_hint_with_shaper;
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 菜单项圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const ITEM_RADIUS: f32 = 4.0;
-/// 垂直分隔线圆角半径。
 const DIVIDER_RADIUS: f32 = 0.0;
-/// 右侧子菜单触发区默认宽度（逻辑像素）。
 const TRIGGER_WIDTH: f32 = 32.0;
-/// 垂直分隔线宽度（逻辑像素）。
 const DIVIDER_WIDTH: f32 = 1.0;
-/// 主操作区左侧文字内边距（逻辑像素）。
 const LABEL_PADDING_X: f32 = 12.0;
-/// 标签字号（逻辑像素）。
 const LABEL_FONT_SIZE: f32 = 14.0;
-/// 子菜单箭头描边线宽（逻辑像素）。
 const ARROW_STROKE_WIDTH: f32 = 1.5;
 
-/// 拆分菜单浮出项描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SplitMenuFlyoutItemDesc {
-    /// 菜单项外框矩形。
     pub rect: Rect,
-    /// 主操作区文本标签。
     pub label: String,
-    /// 主操作区右侧、竖分隔线左侧的可选快捷键提示规格。
     pub shortcut: Option<ShortcutDisplaySpec>,
-    /// 可选多行统一右侧快捷键列宽（`Some(w)` 时按统一列左对齐起绘，`None` 回退单行右对齐）。
     pub shortcut_column_width: Option<f32>,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl SplitMenuFlyoutItemDesc {
-    /// 创建拆分菜单浮出项描述符。
     #[must_use]
     pub fn new(rect: Rect, label: impl Into<String>) -> Self {
         Self {
@@ -63,40 +45,34 @@ impl SplitMenuFlyoutItemDesc {
         }
     }
 
-    /// 附加右侧可选快捷键提示规格（位于主区右侧、竖分隔线左侧）。
     #[must_use]
     pub fn with_shortcut(mut self, shortcut: ShortcutDisplaySpec) -> Self {
         self.shortcut = (!shortcut.is_empty()).then_some(shortcut);
         self
     }
 
-    /// 通过字符串解析附加右侧可选快捷键提示。
     #[must_use]
     pub fn with_shortcut_str(mut self, raw: &str) -> Self {
         self.shortcut = parse_shortcut_str(raw).ok().filter(|spec| !spec.is_empty());
         self
     }
 
-    /// 设置多行容器共享的右侧快捷键统一列宽（`Some(w)` 时左对齐至统一列起点）。
     #[must_use]
     pub const fn with_shortcut_column_width(mut self, width: Option<f32>) -> Self {
         self.shortcut_column_width = width;
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 计算右侧子菜单箭头触发区的实际宽度。
     fn trigger_width(&self) -> f32 {
         TRIGGER_WIDTH.min((self.rect.width() * 0.35).max(0.0))
     }
 
-    /// 计算左侧主操作区矩形。
     #[must_use]
     pub fn main_rect(&self) -> Rect {
         let trigger_w = self.trigger_width();
@@ -104,7 +80,6 @@ impl SplitMenuFlyoutItemDesc {
         Rect::new(self.rect.origin.x, self.rect.origin.y, main_w, self.rect.height())
     }
 
-    /// 计算中间垂直分隔线矩形。
     #[must_use]
     pub fn divider_rect(&self) -> Rect {
         let main = self.main_rect();
@@ -117,7 +92,6 @@ impl SplitMenuFlyoutItemDesc {
         )
     }
 
-    /// 计算右侧子菜单箭头触发区矩形。
     #[must_use]
     pub fn trigger_rect(&self) -> Rect {
         let trigger_w = self.trigger_width();
@@ -129,19 +103,16 @@ impl SplitMenuFlyoutItemDesc {
         )
     }
 
-    /// 构造标准对等展示示例（标签 `"Export"`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "Export")
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射拆分菜单浮出项图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_split_menu_flyout_item(
     node: u64,
@@ -151,7 +122,6 @@ pub fn emit_split_menu_flyout_item(
     emit_split_menu_flyout_item_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射拆分菜单浮出项图元，并通过外部字形塑形回调绘制主操作标签。
 #[must_use]
 pub fn emit_split_menu_flyout_item_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -298,7 +268,6 @@ pub fn emit_split_menu_flyout_item_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<
         payloads.extend(hint_out.payloads);
     }
 
-    // 右侧子菜单向右折线箭头（`>`）。
     let acx = trigger_rect.origin.x + trigger_rect.width() * 0.5;
     let acy = trigger_rect.origin.y + trigger_rect.height() * 0.5;
     let arrow_dx = 3.0;
@@ -410,7 +379,6 @@ mod tests {
         let with_sc_out = emit_split_menu_flyout_item(1, &desc, ControlState::default());
         let with_sc_idle = with_sc_out.primitives.len();
         assert!(with_sc_idle > base_count);
-        // 菜单快捷键默认采用 Plain 纯弱文本，不额外追加键帽 RoundedRect 底板。
         let base_rr = emit_split_menu_flyout_item(
             1,
             &SplitMenuFlyoutItemDesc::default_parity(Rect::new(0.0, 0.0, 260.0, 36.0)),

@@ -1,8 +1,3 @@
-//! `unbound-icons`：统一图标数据模型、物理像素矢量光栅化管线与隔离 LRU 图标图集（ADR-0078）。
-//!
-//! 本 crate 保持纯 CPU、零 GPU 依赖，可跨平台无头单测，供 `unbound-widgets`、
-//! `unbound-app` 与 `unbound-ui` 共同消费。
-
 pub mod atlas;
 pub mod duotone;
 pub mod fluent;
@@ -120,7 +115,6 @@ mod tests {
             }
         }
 
-        // 专项校验 DuotonePreset::Star 双层语义着色（Secondary 外框 + ICON_ACCENT 星心，零硬编码色）
         let star = DuotonePreset::Star.to_layered_source();
         assert_eq!(star.layers.len(), 2);
         assert_eq!(star.layers[0].color, IconLayerColor::Secondary);
@@ -159,7 +153,6 @@ mod tests {
                 "{icon:?} must use canonical 20x20 viewBox"
             );
 
-            // 预算守卫：每项 <= 6 个图形元素、1..=2 个渐变。
             let shape_count = ["<path", "<rect", "<circle", "<ellipse", "<polygon", "<line"]
                 .iter()
                 .map(|tag| svg.matches(tag).count())
@@ -175,7 +168,6 @@ mod tests {
                 "{icon:?} gradient count {gradient_count} must be in 1..=2"
             );
 
-            // 全量 RGBA8 光栅化非空 Alpha 像素验证。
             for dim in [20u32, 32u32] {
                 let rgba = rasterize_svg_rgba8(svg, dim, dim)
                     .unwrap_or_else(|| panic!("{icon:?} failed RGBA8 rasterization at {dim}px"));
@@ -187,7 +179,6 @@ mod tests {
                 );
             }
 
-            // 编译期穷举绑定的 fallback_fluent() 也必须可无损光栅化。
             let fb_svg = icon.fallback_fluent().to_svg(IconVariant::Regular);
             let fb_mask = rasterize_svg_r8(&fb_svg, 20, 20)
                 .unwrap_or_else(|| panic!("{icon:?} fallback {:?} failed", icon.fallback_fluent()));
@@ -242,7 +233,6 @@ mod tests {
 
     #[test]
     fn node_level_split_semantic_svg_handles_group_inheritance_and_three_slots() {
-        // 1. `<g fill="currentColor">` 祖先继承：左侧矩形继承 primary，右侧矩形显式覆写 accent。
         let inherited_svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><g fill="currentColor"><rect x="2" y="2" width="6" height="16"/><rect x="12" y="2" width="6" height="16" fill="var(--accent-color)"/></g></svg>"#;
         let layers = split_semantic_svg_layers(inherited_svg);
         assert!(layers.secondary.is_none());
@@ -251,13 +241,11 @@ mod tests {
         let a_mask = rasterize_svg_r8(&layers.accent, 20, 20).expect("accent raster");
         let px_at = |mask: &[u8], x: usize, y: usize| mask[(y + 1) * 22 + (x + 1)];
 
-        // 左侧中心 (5, 10) 只出现在 primary；右侧中心 (15, 10) 只出现在 accent（不得被祖先 <g> 误删）。
         assert!(px_at(&p_mask, 5, 10) > 200);
         assert_eq!(px_at(&p_mask, 15, 10), 0);
         assert!(px_at(&a_mask, 15, 10) > 200);
         assert_eq!(px_at(&a_mask, 5, 10), 0);
 
-        // 2. 3 语义槽（primary / accent / secondary）+ 祖先描边继承，映射到 DuotoneLayer(0..=2)。
         let tri_slot_svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><g fill="none" stroke="currentColor" stroke-width="2"><line x1="2" y1="4" x2="18" y2="4"/><line x1="2" y1="10" x2="18" y2="10" stroke="var(--accent-color)"/><line x1="2" y1="16" x2="18" y2="16" stroke="var(--secondary-color)"/></g></svg>"#;
         let tri = split_semantic_svg_layers(tri_slot_svg);
         let secondary_svg = tri
@@ -292,7 +280,6 @@ mod tests {
         }
         assert_eq!(atlas.stats().r8_entries, 3);
 
-        // 3. 内联 style 同时包含主色填充与强调色描边。
         let style_svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect x="4" y="4" width="12" height="12" style="fill: currentColor; stroke: var(--accent-color); stroke-width: 2"/></svg>"#;
         let styled = split_semantic_svg_layers(style_svg);
         let sp = rasterize_svg_r8(&styled.primary, 20, 20).expect("style primary");
@@ -304,7 +291,6 @@ mod tests {
 
     #[test]
     fn unpremultiply_and_alpha_bleeding_preserve_zero_alpha_halo_free() {
-        // 3x3 图像：中心像素为纯白预乘，周围全透明。
         let mut straight = vec![0u8; 3 * 3 * 4];
         let pm = [200u8, 100, 50, 200];
         let mut center = [0u8; 4];
@@ -314,7 +300,6 @@ mod tests {
         straight[4 * 4..4 * 4 + 4].copy_from_slice(&center);
 
         apply_alpha_bleeding_1pass(&mut straight, 3, 3);
-        // 邻接透明像素应继承中心 RGB 且保持 alpha == 0。
         assert_eq!(straight[0], 255);
         assert_eq!(straight[3], 0);
     }
@@ -337,7 +322,6 @@ mod tests {
         );
         assert_eq!(atlas.stats().rasterizations, 1);
 
-        // 再次命中（模拟切换主题/Accent）不得触发重光栅化。
         atlas.begin_frame(2);
         let slot2 = atlas
             .get_or_insert_r8(key_r8, || panic!("should not reraster on cache hit"))
@@ -594,20 +578,17 @@ mod tests {
 
     #[test]
     fn raster_and_svg_parsers_harden_malformed_inputs_and_overflow_bounds() {
-        // Malformed tags with stray `/` must not trigger an infinite loop in attribute parsing.
         let stray_slash_svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path / d="M2 2H18V18H2Z" /=1 fill="currentColor" / /></svg>"#;
         let split = split_semantic_svg_layers(stray_slash_svg);
         assert!(split.primary.contains("M2 2H18V18H2Z"));
         assert!(split.secondary.is_none());
 
-        // SVGs with NUL bytes or out-of-range dimensions safely return None.
         assert!(rasterize_svg_r8("<svg>\0</svg>", 20, 20).is_none());
         assert!(rasterize_svg_r8(r#"<svg viewBox="0 0 20 20"/>"#, 0, 20).is_none());
         assert!(
             rasterize_svg_r8(r#"<svg viewBox="0 0 20 20"/>"#, MAX_ICON_ATLAS_DIM + 1, 20).is_none()
         );
 
-        // PathIconSource sanitizes non-finite viewBox, non-finite stroke width, and control/XML-unsafe chars.
         let bad_path = PathIconSource {
             data: std::borrow::Cow::Borrowed("M0 0\"<script>\x01Z"),
             view_box: unbound_math::Rect::new(f32::NAN, f32::INFINITY, f32::NAN, -5.0),
@@ -622,7 +603,6 @@ mod tests {
         assert!(!svg.contains("<script>") && !svg.contains('\x01'));
         assert!(svg.contains(r#"viewBox="0 0 1 1""#));
 
-        // Extreme dimensions and truncated pixel buffers return empty without panicking.
         assert!(pack_r8_with_padding(&[], u32::MAX, 1).is_empty());
         assert!(pack_rgba_alpha_mask_padded(&[], u32::MAX, 1).is_empty());
         assert!(pack_rgba_straight_padded_bleed(&[], u32::MAX, 1).is_empty());
@@ -631,7 +611,6 @@ mod tests {
         assert!(resize_rgba8_bilinear(&[255u8; 4], 4, 4, 2, 2).is_empty());
         assert!(resize_rgba8_bilinear(&[255u8; 4], 4, 4, 4, 4).is_empty());
 
-        // Opacity and animation progress guard against NaN propagation.
         let opts = IconRenderOptions::default().with_opacity(f32::NAN);
         assert_eq!(opts.opacity, 1.0);
         let layer = IconLayer::new(

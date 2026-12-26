@@ -1,5 +1,4 @@
-//! Showcase 全量双语（en-US / zh-CN）切换回归门禁测试（#174）。
-//! lang-allow: bilingual i18n regression gate tests; Chinese is expected zh-CN output
+// lang-allow: bilingual i18n regression gate tests; Chinese is expected zh-CN output
 
 use unbound_a11y::Semantics;
 use unbound_app::Locale;
@@ -75,7 +74,6 @@ fn all_knob_specs_and_example_headers_translate_to_chinese() {
     let mut total_examples = 0usize;
     let mut total_knobs = 0usize;
 
-    // 保留不翻译的数字、代码标识、字形样本或拼音检索词选项。
     let untranslatable_options: &[&str] = &[
         "0.05x",
         "0.25x",
@@ -247,7 +245,6 @@ fn all_knob_specs_and_example_headers_translate_to_chinese() {
         total_knobs >= 100,
         "预期覆盖全部公共 KnobSpec 旋钮（实际 {total_knobs}）"
     );
-    // 抽检方向选项确保 Top/Bottom/Left/Right 翻译正确
     assert_eq!(KnobSpec::localized_option("Top", Locale::ZhCn), "上方");
     assert_eq!(KnobSpec::localized_option("Bottom", Locale::ZhCn), "下方");
     assert_eq!(KnobSpec::localized_option("Left", Locale::ZhCn), "左侧");
@@ -259,7 +256,6 @@ fn shell_chrome_editor_menu_and_window_captions_translate_to_chinese() {
     let mut app = GalleryApp::new();
     app.rebuild(VIEWPORT, Interaction::default());
 
-    // 1. 英文模式下右键打开搜索框上下文菜单
     let search_pos = app.layout.search.center();
     app.open_editor_menu(Target::Search, search_pos, true);
     app.rebuild(VIEWPORT, Interaction::default());
@@ -271,7 +267,6 @@ fn shell_chrome_editor_menu_and_window_captions_translate_to_chinese() {
         assert_eq!(node.label, expected);
     }
 
-    // 2. 切换至简体中文后，编辑器右键菜单与窗口控制按钮无障碍标签均切换为中文
     app.state.set_locale(Locale::ZhCn);
     app.rebuild(VIEWPORT, Interaction::default());
     for (idx, expected) in [(0u8, "剪切"), (1, "复制"), (2, "粘贴"), (4, "全选")] {
@@ -301,7 +296,6 @@ fn shell_chrome_editor_menu_and_window_captions_translate_to_chinese() {
     assert_eq!(max_label, "最大化窗口");
     assert_eq!(close_label, "关闭窗口");
 
-    // 最大化状态下恢复标签切为“向下还原”
     app.set_window_maximized(true);
     app.state.bump();
     app.rebuild(VIEWPORT, Interaction::default());
@@ -318,7 +312,6 @@ fn eleven_demo_pages_switch_semantics_to_chinese() {
     let mut app = GalleryApp::new();
     app.state.set_locale(Locale::ZhCn);
 
-    // 验证 11 个已双语化页面均可在 ZhCn 下无崩溃完整构建，且交互控件语义已切为中文
     let pages_with_expected_cjk_labels: &[(PageId, &str)] = &[
         (PageId::Backdrop, "材质"),
         (PageId::Viewport, "无限画布视口"),
@@ -348,7 +341,6 @@ fn eleven_demo_pages_switch_semantics_to_chinese() {
         );
     }
 
-    // 其余展示型页面同样需在 ZhCn 下正常渲染（含旋钮中文切换）
     for page in [
         PageId::Colors,
         PageId::Typography,

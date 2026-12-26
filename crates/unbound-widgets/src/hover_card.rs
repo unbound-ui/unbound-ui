@@ -1,8 +1,3 @@
-//! 富文本悬停卡片（HoverCard）与空状态（EmptyState）。
-//!
-//! 提示条（Tooltip）仅展示信息且穿透指针事件；悬停卡片则是其可交互的兄弟组件：
-//! 指针可以移*入*卡片内部并操作其中内容。这改变了计时模型——离开触发器不再立即隐藏卡片，
-//! 而是启动宽限期，仅当指针同时离开触发器与卡片后才到期隐藏。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -16,38 +11,24 @@ use crate::primitive::surface;
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::{ControlState, WidgetOutput};
 
-/// 指针必须在触发器上停留的时长。
 pub const HOVER_CARD_DELAY_MS: f32 = 500.0;
-/// 指针同时离开两个区域后卡片继续保留的时长。
 pub const HOVER_CARD_GRACE_MS: f32 = 150.0;
-/// 卡片圆角半径。对齐 WinUI `OverlayCornerRadius = 8`（Flyout/TeachingTip）。
 pub const HOVER_CARD_RADIUS: f32 = 8.0;
 
-/// 悬停卡片描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct HoverCardDesc {
-    /// 触发器矩形。
     pub anchor: Rect,
-    /// 卡片需保持在内的视口。
     pub viewport: Rect,
-    /// 测量后的卡片尺寸。
     pub size: Vec2,
-    /// 卡片首选停靠方向。
     pub placement: Placement,
-    /// 显示前的延迟时长。
     pub delay_ms: f32,
-    /// 指针离开后的宽限期。
     pub grace_ms: f32,
-    /// 圆角半径。
     pub radius: f32,
-    /// 绘制顺序键。
     pub z: u16,
-    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
     pub surface_override: Option<SurfaceOverride>,
 }
 
 impl HoverCardDesc {
-    /// 创建位于触发器下方的悬停卡片。
     #[must_use]
     pub fn new(anchor: Rect, viewport: Rect, size: Vec2) -> Self {
         Self {
@@ -63,21 +44,18 @@ impl HoverCardDesc {
         }
     }
 
-    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
     #[must_use]
     pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
         self.surface_override = Some(surface_override);
         self
     }
 
-    /// 将卡片放置到另一侧。
     #[must_use]
     pub fn with_placement(mut self, placement: Placement) -> Self {
         self.placement = placement;
         self
     }
 
-    /// 放置后的卡片矩形（经 [`place_adaptive_popup`] 按视口安全区自适应翻转与收缩）。
     #[must_use]
     pub fn rect(&self) -> Rect {
         let min_size = Vec2::new(self.size.x.min(120.0), self.size.y.min(64.0));
@@ -93,7 +71,6 @@ impl HoverCardDesc {
     }
 }
 
-/// 单个悬停卡片的打开/关闭计时状态。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HoverCardState {
     visible: bool,
@@ -109,15 +86,11 @@ impl HoverCardState {
         Self::default()
     }
 
-    /// 卡片当前是否显示。
     #[must_use]
     pub const fn visible(&self) -> bool {
         self.visible
     }
 
-    /// 推进一帧。
-    ///
-    /// `hovered` 为指针下的触发器节点，`over_card` 表示指针是否在卡片内。返回可见性是否发生变化。
     pub fn update(
         &mut self,
         desc: &HoverCardDesc,
@@ -132,7 +105,6 @@ impl HoverCardState {
         match hovered {
             Some(node) => {
                 if self.anchor != Some(node) {
-                    // 切换到不同触发器会重新开始延迟并隐藏前一张卡片：其内容已不再适用。
                     self.anchor = Some(node);
                     self.visible = false;
                     self.hide_at = None;
@@ -174,7 +146,6 @@ impl HoverCardState {
         self.visible != was
     }
 
-    /// 立即隐藏。
     pub fn hide(&mut self) {
         self.visible = false;
         self.anchor = None;
@@ -183,7 +154,6 @@ impl HoverCardState {
     }
 }
 
-/// 发射悬停卡片。输出**确实**携带命中区域：卡片可交互，这正是它与提示条的区别。
 #[must_use]
 pub fn emit_hover_card(
     node: u64,
@@ -228,28 +198,19 @@ pub fn emit_hover_card(
     )
 }
 
-/// 空状态的图标直径。
 pub const EMPTY_ICON: f32 = 48.0;
-/// 操作按钮尺寸。
 pub const EMPTY_ACTION_SIZE: (f32, f32) = (120.0, 32.0);
 
-/// 居中空列表占位符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct EmptyStateDesc {
-    /// 占位符在其中居中的区域。
     pub rect: Rect,
-    /// 主标题。
     pub title: String,
-    /// 辅助说明文案。
     pub message: String,
-    /// 可选行动号召按钮文案。
     pub action_label: Option<String>,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl EmptyStateDesc {
-    /// 创建带标题的空状态。
     #[must_use]
     pub fn new(rect: Rect, title: impl Into<String>) -> Self {
         Self {
@@ -261,21 +222,18 @@ impl EmptyStateDesc {
         }
     }
 
-    /// 附加辅助说明文案。
     #[must_use]
     pub fn with_message(mut self, message: impl Into<String>) -> Self {
         self.message = message.into();
         self
     }
 
-    /// 附加行动号召按钮。
     #[must_use]
     pub fn with_action(mut self, label: impl Into<String>) -> Self {
         self.action_label = Some(label.into());
         self
     }
 
-    /// 用于居中计算的内容块高度。
     fn content_height(&self) -> f32 {
         let mut height = EMPTY_ICON + 12.0 + 24.0;
         if !self.message.is_empty() {
@@ -287,12 +245,10 @@ impl EmptyStateDesc {
         height
     }
 
-    /// 居中内容块的顶部坐标。
     fn content_top(&self) -> f32 {
         self.rect.origin.y + (self.rect.size.y - self.content_height()).max(0.0) * 0.5
     }
 
-    /// 图标正方形区域。
     #[must_use]
     pub fn icon_rect(&self) -> Rect {
         Rect::new(
@@ -303,7 +259,6 @@ impl EmptyStateDesc {
         )
     }
 
-    /// 主标题区域。
     #[must_use]
     pub fn title_rect(&self) -> Rect {
         Rect::new(
@@ -314,7 +269,6 @@ impl EmptyStateDesc {
         )
     }
 
-    /// 辅助说明文案区域。
     #[must_use]
     pub fn message_rect(&self) -> Rect {
         Rect::new(
@@ -325,7 +279,6 @@ impl EmptyStateDesc {
         )
     }
 
-    /// 行动号召按钮区域（若存在）。
     #[must_use]
     pub fn action_rect(&self) -> Option<Rect> {
         self.action_label.as_ref().map(|_| {
@@ -344,16 +297,12 @@ impl EmptyStateDesc {
     }
 }
 
-/// 单个空状态的发射结果。
 #[derive(Clone, Debug)]
 pub struct EmptyStateOutput {
-    /// 图标、字形与操作按钮表面。
     pub output: WidgetOutput,
-    /// 操作按钮命中区域（若存在）。
     pub action: Option<HitRegion>,
 }
 
-/// 发射居中空状态。
 #[must_use]
 pub fn emit_empty_state(
     node: u64,
@@ -392,7 +341,6 @@ pub fn emit_empty_state(
     let action = desc.action_rect();
     let mut focus_visual = None;
     if let Some(action) = action {
-        // 空状态行动按钮沿用 WinUI `ControlCornerRadius = 4`。
         primitives.push(surface(action, 4.0, Token::PRIMARY_SOFT, desc.z + 1));
         focus_visual = control
             .focus_visible
@@ -462,7 +410,6 @@ mod tests {
         let mut state = HoverCardState::new();
         state.update(&desc, Some(7), false, 500.0);
         assert!(state.visible());
-        // 指针离开触发器并进入卡片内部。
         state.update(&desc, None, true, 16.0);
         assert!(!state.update(&desc, None, true, 500.0));
         assert!(state.visible());
@@ -500,7 +447,6 @@ mod tests {
         assert!(output.overlays[0].surface_chrome.is_some());
         let mut collector = crate::SceneCollector::new(0);
         collector.push(9, output);
-        // 亚克力浮层底板（顶部 1px 浮雕高光线已在 #2277 移除）。
         assert_eq!(collector.primitives.len(), 1);
         assert_eq!(collector.backdrops.len(), 1);
     }

@@ -1,5 +1,3 @@
-//! SVG Path 解析器与二次降阶的集成测试（S5.6）。
-
 use unbound_math::Vec2;
 use unbound_vector::{SvgPathCache, parse_svg_path};
 
@@ -44,10 +42,8 @@ fn svg_path_cache_evicts_least_recently_used_entry_at_capacity() {
     cache.get_or_parse(path_b, 0.25).unwrap();
     assert_eq!(cache.len(), 2);
 
-    // 重新访问 path_a，使 path_b 成为最久未使用（LRU）条目。
     cache.get_or_parse(path_a, 0.25).unwrap();
 
-    // 插入 path_c 应淘汰 path_b 并保留 path_a 与 path_c。
     cache.get_or_parse(path_c, 0.25).unwrap();
     assert_eq!(cache.len(), 2);
     assert!(cache.contains(path_a, 0.25));

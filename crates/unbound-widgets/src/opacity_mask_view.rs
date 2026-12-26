@@ -1,7 +1,3 @@
-//! 不透明度遮罩视图容器（`OpacityMaskView`）。
-//!
-//! 对齐 WCT Labs `OpacityMaskView`：在内容卡片之上叠加线性透明度遮罩渐变条，
-//! 并展示内容标签，在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,32 +10,21 @@ use crate::primitive::{glyphs as emit_glyphs, gradient_surface, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 内部遮罩内容槽圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const INNER_RADIUS: f32 = 4.0;
-/// 容器内边距（逻辑像素）。
 const PANEL_PADDING: f32 = 8.0;
-/// 内容标签字号（逻辑像素）。
 const LABEL_FONT_SIZE: f32 = 13.0;
 
-/// 不透明度遮罩视图容器描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct OpacityMaskViewDesc {
-    /// 容器外框矩形。
     pub rect: Rect,
-    /// 遮罩承载的内容标签文本。
     pub content_label: String,
-    /// 遮罩不透明度强度（`0.0..=1.0`）。
     pub mask_opacity: f32,
-    /// 无障碍名称。
     pub label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl OpacityMaskViewDesc {
-    /// 创建不透明度遮罩视图容器描述符。
     #[must_use]
     pub fn new(rect: Rect, content_label: impl Into<String>) -> Self {
         Self {
@@ -51,21 +36,18 @@ impl OpacityMaskViewDesc {
         }
     }
 
-    /// 设置遮罩不透明度强度（自动钳制到 `0.0..=1.0`）。
     #[must_use]
     pub fn with_mask_opacity(mut self, mask_opacity: f32) -> Self {
         self.mask_opacity = mask_opacity.clamp(0.0, 1.0);
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 计算内部内容槽矩形。
     #[must_use]
     pub fn inner_rect(&self) -> Rect {
         Rect::new(
@@ -76,19 +58,16 @@ impl OpacityMaskViewDesc {
         )
     }
 
-    /// 与 WCT Labs `OpacityMaskView` 对齐的默认样例描述符（`"Masked Content"`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "Masked Content").with_mask_opacity(0.85)
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射不透明度遮罩视图容器图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_opacity_mask_view(
     node: u64,
@@ -98,7 +77,6 @@ pub fn emit_opacity_mask_view(
     emit_opacity_mask_view_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射不透明度遮罩视图容器图元，并通过外部字形塑形回调绘制内容标签。
 #[must_use]
 pub fn emit_opacity_mask_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -154,7 +132,6 @@ pub fn emit_opacity_mask_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Glyph
         base_z,
     ));
 
-    // 水平线性透明度遮罩渐变条（左实右透）。
     let mask_end_u = desc.mask_opacity.clamp(0.2, 1.0);
     gradient_surface(
         inner,

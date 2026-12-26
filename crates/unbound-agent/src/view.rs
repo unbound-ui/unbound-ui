@@ -1,5 +1,3 @@
-//! Agent 看到的界面：语义树的只读投影。
-
 use std::ops::ControlFlow;
 
 use accesskit::Role;
@@ -10,76 +8,49 @@ use unbound_math::{Rect, Vec2};
 
 use crate::query::NodeQuery;
 
-/// 单个语义节点的快照。
-///
-/// 这是 Agent 实际消费的数据形状：纯值、可序列化、不含引擎内部类型。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeSnapshot {
-    /// 节点标识。
     pub id: u64,
-    /// 语义角色（`Button`、`ComboBox`、`Label` …）。
     pub role: String,
-    /// 可读名称。
     pub label: String,
-    /// 补充说明。
     pub description: String,
-    /// 当前值。
     pub value: String,
-    /// 屏幕矩形 `[左, 上, 右, 下]`。
     pub bounds: [f32; 4],
-    /// 是否禁用。
     pub disabled: bool,
-    /// 是否选中。
     pub selected: bool,
-    /// 展开态。
     pub expanded: Option<bool>,
-    /// 是否可聚焦。
     pub focusable: bool,
-    /// 层级。
     pub level: u32,
-    /// 可用动作名。
     pub actions: Vec<String>,
-    /// 语义路径（自根节点起）。
     pub path: String,
-    /// 直接子节点标识。
     pub children: Vec<u64>,
 }
 
-/// 语义树快照。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TreeSnapshot {
-    /// 根节点标识。
     pub root: u64,
-    /// 节点列表，按视觉顺序（深度优先前序）。
     pub nodes: Vec<NodeSnapshot>,
 }
 
 impl TreeSnapshot {
-    /// 按标识查找节点。
     #[must_use]
     pub fn node(&self, id: u64) -> Option<&NodeSnapshot> {
         self.nodes.iter().find(|node| node.id == id)
     }
 
-    /// 节点总数。
     #[must_use]
     pub fn len(&self) -> usize {
         self.nodes.len()
     }
 
-    /// 是否为空。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty()
     }
 }
 
-/// Agent 看到的界面。
-///
-/// 它是语义树与命中区域的**只读投影**，不持有所有权，也不做任何转换——
-/// 看到的就是屏幕阅读器看到的那棵树。
 pub struct AgentView<'a> {
     semantics: &'a Semantics,
     regions: &'a [HitRegion],
@@ -88,7 +59,6 @@ pub struct AgentView<'a> {
 }
 
 impl<'a> AgentView<'a> {
-    /// 构造视图。
     #[must_use]
     pub fn new(
         semantics: &'a Semantics,
@@ -104,61 +74,46 @@ impl<'a> AgentView<'a> {
         }
     }
 
-    /// 底层语义树。
     #[must_use]
     pub fn semantics(&self) -> &'a Semantics {
         self.semantics
     }
 
-    /// 命中区域。
     #[must_use]
     pub fn regions(&self) -> &'a [HitRegion] {
         self.regions
     }
 
-    /// 当前焦点节点。
     #[must_use]
     pub fn focus(&self) -> u64 {
         self.focus
     }
 
-    /// 视口尺寸（逻辑像素）。
     #[must_use]
     pub fn viewport(&self) -> Vec2 {
         self.viewport
     }
 
-    /// 节点详情。
     #[must_use]
     pub fn node(&self, id: u64) -> Option<&'a A11yNode> {
         self.semantics.get(id)
     }
 
-    /// 节点的语义路径（`Window "…"/Group "…"/Button "…"`）。
     #[must_use]
     pub fn path(&self, id: u64) -> String {
         self.semantics.path(id)
     }
 
-    /// 节点的屏幕矩形。
     #[must_use]
     pub fn bounds(&self, id: u64) -> Option<Rect> {
         self.semantics.get(id).map(|node| node.bounds)
     }
 
-    /// 节点中心点。
-    ///
-    /// 这是**唯一**允许出现坐标的地方：坐标由节点矩形算出，用于注入合成事件。
-    /// 对外接口一律以节点标识寻址。
     #[must_use]
     pub fn center(&self, id: u64) -> Option<Vec2> {
         self.bounds(id).map(|rect| rect.center())
     }
 
-    /// 流式深度优先前序遍历（带已访问集合防环），支持提前短路退出。
-    ///
-    /// - `require_node == true` 时仅访问在 `semantics` 中真实存在的节点；
-    /// - `require_node == false` 时与 [`Self::tree_order`] 保持一致，即使节点表缺失也会产出节点 ID。
     fn visit_preorder<F>(&self, root: u64, require_node: bool, mut visit: F)
     where
         F: FnMut(u64, Option<&'a A11yNode>) -> ControlFlow<()>,
@@ -171,21 +126,18 @@ impl<'a> AgentView<'a> {
                 continue;
             }
             if !seen.insert(current) {
-                // 已访问过：说明出现环，停止深入。
                 continue;
             }
             if visit(current, node).is_break() {
                 return;
             }
             let children = self.semantics.children_of(current);
-            // 逆序压栈，保证弹出顺序与子节点顺序一致。
             for child in children.iter().rev() {
                 stack.push(*child);
             }
         }
     }
 
-    /// 将查询中的空间锚点前置解析一次；锚点缺失返回 `Err(())` 以便调用方直接返回空集。
     fn resolve_relative_anchor(
         &self,
         query: &NodeQuery,
@@ -199,7 +151,6 @@ impl<'a> AgentView<'a> {
         }
     }
 
-    /// 流式遍历所有满足 `query` 的节点，支持提前短路退出且避免构造全量候选 `Vec`。
     fn visit_matches<F>(&self, query: &NodeQuery, mut on_match: F)
     where
         F: FnMut(u64) -> ControlFlow<()>,
@@ -224,11 +175,6 @@ impl<'a> AgentView<'a> {
         });
     }
 
-    /// 按视觉顺序（深度优先前序）列出全部节点标识。
-    ///
-    /// 遍历带**已访问集合**：语义树若因外部数据错乱而成环，输出长度依然有界。
-    /// 这条保证是刻意保留的最后一道防线——Agent 框架与宿主同进程，一次无界的
-    /// 收集就足以把整机拖死。
     #[must_use]
     pub fn tree_order(&self) -> Vec<u64> {
         let mut out = Vec::with_capacity(self.semantics.len());
@@ -239,10 +185,6 @@ impl<'a> AgentView<'a> {
         out
     }
 
-    /// 按条件查找节点，返回**全部**匹配项。
-    ///
-    /// 返回全部匹配而非第一个，是刻意的设计：Agent 拿到候选列表与各自的
-    /// 语义路径后自行消歧，比框架替它猜一个更可靠。
     #[must_use]
     pub fn query(&self, query: &NodeQuery) -> Vec<u64> {
         let mut out = if query.limit > 0 {
@@ -261,14 +203,8 @@ impl<'a> AgentView<'a> {
         out
     }
 
-    /// 查找唯一匹配的节点。
-    ///
-    /// 命中零个或多个都返回 `None`——歧义必须由调用方显式消解，
-    /// 而不是让框架替它挑一个。
     #[must_use]
     pub fn find_unique(&self, query: &NodeQuery) -> Option<u64> {
-        // 若显式设置 `limit == 1`，保持与原先 `self.query(query)` 相同的语义：
-        // 至多收集 1 个即停止并返回该命中。
         let mut found = None;
         let mut ambiguous = false;
         self.visit_matches(query, |id| {
@@ -286,12 +222,10 @@ impl<'a> AgentView<'a> {
         if ambiguous { None } else { found }
     }
 
-    /// 判断是否存在至少一个匹配 `query` 的节点（零结果集分配，首命中即短路）。
     pub(crate) fn exists(&self, query: &NodeQuery) -> bool {
         self.find_first(query).is_some()
     }
 
-    /// Returns the first node matching `query` without allocating a result `Vec`.
     pub(crate) fn find_first(&self, query: &NodeQuery) -> Option<u64> {
         let mut hit = None;
         self.visit_matches(query, |id| {
@@ -301,12 +235,10 @@ impl<'a> AgentView<'a> {
         hit
     }
 
-    /// Counts matching nodes (respecting `query.limit`) without allocating a result `Vec`.
     pub(crate) fn count_matches(&self, query: &NodeQuery) -> usize {
         self.count_and_first_match(query).0
     }
 
-    /// Counts matching nodes and records the first matched ID without allocating a result `Vec`.
     pub(crate) fn count_and_first_match(&self, query: &NodeQuery) -> (usize, Option<u64>) {
         let mut count = 0usize;
         let mut first = None;
@@ -324,7 +256,6 @@ impl<'a> AgentView<'a> {
         (count, first)
     }
 
-    /// Visits every live node in visual preorder together with its child slice in a single pass.
     pub(crate) fn visit_semantics_entries<F>(&self, mut on_entry: F)
     where
         F: FnMut(u64, &'a A11yNode, &'a [u64]),
@@ -337,7 +268,6 @@ impl<'a> AgentView<'a> {
         });
     }
 
-    /// 统计 `label` 包含 `needle` 的节点总数（零临时字符串与 `Vec` 分配）。
     pub(crate) fn count_label_contains(&self, needle: &str) -> usize {
         let mut count = 0usize;
         self.visit_preorder(self.semantics.root(), true, |_, node| {
@@ -351,23 +281,16 @@ impl<'a> AgentView<'a> {
         count
     }
 
-    /// 导出整棵语义树快照。
     #[must_use]
     pub fn to_tree(&self) -> TreeSnapshot {
         self.snapshot(self.semantics.root())
     }
 
-    /// 导出以 `id` 为根的子树快照。
     #[must_use]
     pub fn subtree(&self, id: u64) -> TreeSnapshot {
         self.snapshot(id)
     }
 
-    /// 生成快照。
-    ///
-    /// 遍历带已访问集合，成环的语义树不会让快照无限膨胀；路径在 DFS 过程中
-    /// 增量拼接并复用已格式化的角色名，深树（> 64 层）或父指针异常时自动回退至
-    /// [`Semantics::path`] 以确保输出逐字节一致。
     fn snapshot(&self, root: u64) -> TreeSnapshot {
         const MAX_SEMANTIC_PATH_DEPTH: usize = 64;
 
@@ -469,13 +392,6 @@ impl<'a> AgentView<'a> {
         TreeSnapshot { root, nodes }
     }
 
-    /// 列出树中所有文本内容。
-    ///
-    /// Agent 常需要「界面上都写了什么」这一整体印象——逐个节点翻找既慢又容易
-    /// 漏掉嵌套在容器里的说明文字。
-    ///
-    /// 节点的**名称与当前值都会列出**：只给其一，Agent 就得靠猜。例如读数类
-    /// 数据的名称是「显存读数」、值是「12.4 GB」，两者都是界面上真实存在的信息。
     #[must_use]
     pub fn all_text(&self) -> Vec<(u64, String)> {
         let mut out = Vec::new();
@@ -493,7 +409,6 @@ impl<'a> AgentView<'a> {
         out
     }
 
-    /// 判断某个角色是否出现在树中。
     #[must_use]
     pub fn has_role(&self, role: Role) -> bool {
         let mut found = false;
@@ -583,7 +498,6 @@ mod tests {
             1,
             make_node(Role::Window, "Root", "", Rect::new(0.0, 0.0, 800.0, 600.0)),
         );
-        // 构造超过 64 层的深树（72 层），覆盖增量路径拼接与 >64 层 `...` 截断回退路径。
         for depth in 2..=72u64 {
             let label = if depth % 3 == 0 {
                 String::new()
@@ -614,7 +528,6 @@ mod tests {
             );
         }
 
-        // 子树快照（从第 10 层起步）同样必须与 `Semantics::path` 逐字节一致。
         let sub = view.subtree(10);
         assert_eq!(sub.len(), 63);
         for snap in &sub.nodes {

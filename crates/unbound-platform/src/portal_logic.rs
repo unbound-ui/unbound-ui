@@ -1,21 +1,14 @@
-//! `xdg-desktop-portal` 协议解析与外观快照纯逻辑（跨平台编译，无 D-Bus 即可单测）。
-
 use std::path::PathBuf;
 
-/// `org.freedesktop.appearance` 的 `color-scheme` 枚举值。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum PortalColorScheme {
-    /// 未指定偏好（值 `0` 或未知值）。
     #[default]
     NoPreference,
-    /// 偏好深色主题（值 `1`）。
     PreferDark,
-    /// 偏好浅色主题（值 `2`）。
     PreferLight,
 }
 
 impl PortalColorScheme {
-    /// 转换为布尔深色标志（`NoPreference` 返回 `None`）。
     #[must_use]
     pub const fn is_dark(self) -> Option<bool> {
         match self {
@@ -26,7 +19,6 @@ impl PortalColorScheme {
     }
 }
 
-/// 解析 `org.freedesktop.portal.Settings` 返回的 `color-scheme` 无符号整数。
 #[must_use]
 pub const fn parse_portal_color_scheme(raw: u32) -> PortalColorScheme {
     match raw {
@@ -36,9 +28,6 @@ pub const fn parse_portal_color_scheme(raw: u32) -> PortalColorScheme {
     }
 }
 
-/// 解析 `org.freedesktop.portal.Settings` 返回的 `accent-color` `(f64, f64, f64)` 浮点 RGB。
-///
-/// 任一分量非有限值或超出 `[0.0, 1.0]` 区间时返回 `None`，避免畸形 portal 响应污染主题。
 #[must_use]
 pub fn parse_portal_accent_color(r: f64, g: f64, b: f64) -> Option<[u8; 4]> {
     for c in [r, g, b] {
@@ -50,18 +39,12 @@ pub fn parse_portal_accent_color(r: f64, g: f64, b: f64) -> Option<[u8; 4]> {
     Some([to_u8(r), to_u8(g), to_u8(b), 255])
 }
 
-/// `xdg-desktop-portal` 文件选择器过滤器项。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PortalFileFilter {
-    /// 过滤器显示名称，例如 `"PNG Image (*.png)"`。
     pub name: String,
-    /// `(规则类型, 通配模式)` 列表；类型 `0` 表示 glob 通配符。
     pub patterns: Vec<(u32, String)>,
 }
 
-/// 将 [`crate::FileDialogConfig::filters`] 转换为 `xdg-desktop-portal` `FileChooser` 过滤器列表。
-///
-/// 支持分号分隔的多模式字符串（如 `"*.png;*.jpg"`），跳过空白模式。
 #[must_use]
 pub fn convert_dialog_filters(filters: &[(String, String)]) -> Vec<PortalFileFilter> {
     filters
@@ -85,7 +68,6 @@ pub fn convert_dialog_filters(filters: &[(String, String)]) -> Vec<PortalFileFil
         .collect()
 }
 
-/// 十六进制 ASCII 字符转半字节值。
 const fn hex_nibble(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
@@ -95,7 +77,6 @@ const fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-/// 对 URI 路径段执行百分号解码（支持空格 `%20` 与多字节 UTF-8 中文路径）。
 #[must_use]
 pub fn percent_decode_bytes(input: &str) -> Vec<u8> {
     let bytes = input.as_bytes();
@@ -115,10 +96,8 @@ pub fn percent_decode_bytes(input: &str) -> Vec<u8> {
     out
 }
 
-/// 单条 `file://` URI 的最大字节长度上限，防止恶意超长路径触发过度分配。
 const MAX_FILE_URI_BYTES: usize = 32 * 1024;
 
-/// 将 `file://` URI 解码为本地文件系统路径；非本地 URI、超长 URI、含内嵌 NUL 或空路径返回 `None`。
 #[must_use]
 pub fn decode_file_uri(uri: &str) -> Option<PathBuf> {
     let trimmed = uri.trim();
@@ -135,7 +114,6 @@ pub fn decode_file_uri(uri: &str) -> Option<PathBuf> {
     } else if rest.starts_with('/') {
         rest
     } else {
-        // 非本机主机名的远程 file:// URI 不作为本地路径处理
         return None;
     };
     let decoded_bytes = percent_decode_bytes(path_part);
@@ -146,12 +124,9 @@ pub fn decode_file_uri(uri: &str) -> Option<PathBuf> {
     Some(PathBuf::from(decoded))
 }
 
-/// Linux 桌面外观缓存快照（由后台 D-Bus 线程刷新，UI 线程零阻塞读取）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct LinuxAppearanceSnapshot {
-    /// 系统深色模式偏好（`None` 表示未知或无偏好）。
     pub dark_mode: Option<bool>,
-    /// 系统强调色不透明 sRGB8（`None` 表示未配置或无 portal）。
     pub accent_srgb8: Option<[u8; 4]>,
 }
 
@@ -199,7 +174,6 @@ mod tests {
         );
         assert_eq!(decode_file_uri("https://example.com/a.png"), None);
         assert_eq!(decode_file_uri("file://remote-host/share/a.txt"), None);
-        // 含内嵌 NUL 或超长 URI 必须被拒绝。
         assert_eq!(decode_file_uri("file:///tmp/bad%00name.txt"), None);
         let huge = format!("file:///{}", "a".repeat(MAX_FILE_URI_BYTES + 16));
         assert_eq!(decode_file_uri(&huge), None);

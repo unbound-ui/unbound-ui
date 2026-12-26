@@ -1,8 +1,3 @@
-//! AppBarButton / AppBarToggleButton / AppBarSeparator：命令栏内部的原语。
-//!
-//! 三者共享同一套 Fluent 度量：32px 方形槽位、4px 圆角、透明底，
-//! 悬停时铺 `ControlFillColorSecondary`，按下铺 `ControlFillColorTertiary`。
-//! 切换按钮额外在底部画一条强调色指示条；分隔线是纯装饰元素，不参与交互。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -17,36 +12,23 @@ use unbound_anim::{EnterDelayToken, IconMotionOverride};
 use crate::shell::{WidgetIcon, push_widget_icon_command_with_motion, widget_icon_motion_action};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 命令栏按钮标准边长。
 pub const APP_BAR_ITEM_SIZE: f32 = 32.0;
-/// 命令栏按钮图标光学尺寸。对齐 WinUI `AppBarButtonContentHeight = 16`。
 pub const APP_BAR_ICON_SIZE: f32 = 16.0;
-/// 命令栏按钮圆角。
 pub const APP_BAR_RADIUS: f32 = 4.0;
-/// 分隔线厚度。
 pub const APP_BAR_SEPARATOR_THICKNESS: f32 = 1.0;
 
-/// 命令栏普通按钮描述符：图标槽位 + 紧凑标签。
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppBarButtonDesc {
-    /// 控件矩形。
     pub rect: Rect,
-    /// 无障碍标签。
     pub label: String,
-    /// 可选统一图标槽位（默认 [`WidgetIcon::None`]）。
     pub icon: WidgetIcon,
-    /// 圆角半径。
     pub radius: f32,
-    /// 禁用交互。
     pub disabled: bool,
-    /// 绘制顺序键。
     pub z: u16,
-    /// 图标交互微动效覆写模式（默认 [`IconMotionOverride::Default`]）。
     pub icon_motion: IconMotionOverride,
 }
 
 impl AppBarButtonDesc {
-    /// 创建命令栏按钮。
     #[must_use]
     pub fn new(rect: Rect, label: impl Into<String>) -> Self {
         Self {
@@ -60,21 +42,18 @@ impl AppBarButtonDesc {
         }
     }
 
-    /// 附加统一图标（支持单色、双色预设与多色图标）。
     #[must_use]
     pub fn with_icon(mut self, icon: impl Into<WidgetIcon>) -> Self {
         self.icon = icon.into();
         self
     }
 
-    /// 设置为禁用状态。
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 覆写图标交互微动效模式（默认 [`IconMotionOverride::Default`]）。
     #[must_use]
     pub const fn with_icon_motion(mut self, icon_motion: IconMotionOverride) -> Self {
         self.icon_motion = icon_motion;
@@ -82,29 +61,19 @@ impl AppBarButtonDesc {
     }
 }
 
-/// 命令栏切换按钮描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppBarToggleButtonDesc {
-    /// 控件矩形。
     pub rect: Rect,
-    /// 无障碍标签。
     pub label: String,
-    /// 是否处于选中态。
     pub checked: bool,
-    /// 可选统一图标槽位（默认 [`WidgetIcon::None`]）。
     pub icon: WidgetIcon,
-    /// 圆角半径。
     pub radius: f32,
-    /// 禁用交互。
     pub disabled: bool,
-    /// 绘制顺序键。
     pub z: u16,
-    /// 图标交互微动效覆写模式（默认 [`IconMotionOverride::Default`]）。
     pub icon_motion: IconMotionOverride,
 }
 
 impl AppBarToggleButtonDesc {
-    /// 创建命令栏切换按钮。
     #[must_use]
     pub fn new(rect: Rect, label: impl Into<String>, checked: bool) -> Self {
         Self {
@@ -119,28 +88,24 @@ impl AppBarToggleButtonDesc {
         }
     }
 
-    /// 附加统一图标（支持单色、双色预设与多色图标）。
     #[must_use]
     pub fn with_icon(mut self, icon: impl Into<WidgetIcon>) -> Self {
         self.icon = icon.into();
         self
     }
 
-    /// 设置为选中状态。
     #[must_use]
     pub fn checked(mut self, checked: bool) -> Self {
         self.checked = checked;
         self
     }
 
-    /// 设置为禁用状态。
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 覆写图标交互微动效模式（默认 [`IconMotionOverride::Default`]）。
     #[must_use]
     pub const fn with_icon_motion(mut self, icon_motion: IconMotionOverride) -> Self {
         self.icon_motion = icon_motion;
@@ -148,26 +113,20 @@ impl AppBarToggleButtonDesc {
     }
 }
 
-/// 命令栏分隔线描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppBarSeparatorDesc {
-    /// 分隔线所占矩形；实际线条会居中并吸附到像素网格。
     pub rect: Rect,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl AppBarSeparatorDesc {
-    /// 创建竖直分隔线。
     #[must_use]
     pub fn vertical(rect: Rect) -> Self {
         Self { rect, z: 729 }
     }
 
-    /// 实际绘制的一像素线条矩形。
     #[must_use]
     pub fn line_rect(&self) -> Rect {
-        // WinUI 3 AppBarSeparator 默认上下各留 8px 内缩（40px 槽位内实际竖线高 24px）。
         let inset_y = if self.rect.height() > 16.0 { 8.0 } else { 0.0 };
         Rect::new(
             (self.rect.origin.x + (self.rect.width() - APP_BAR_SEPARATOR_THICKNESS) * 0.5).round(),
@@ -178,7 +137,6 @@ impl AppBarSeparatorDesc {
     }
 }
 
-/// 输出命令栏普通按钮。
 #[must_use]
 pub fn emit_app_bar_button(
     node: u64,
@@ -261,7 +219,6 @@ pub fn emit_app_bar_button(
     }
 }
 
-/// 输出命令栏切换按钮。
 #[must_use]
 pub fn emit_app_bar_toggle_button(
     node: u64,
@@ -376,7 +333,6 @@ pub fn emit_app_bar_toggle_button(
     }
 }
 
-/// 输出命令栏分隔线（纯装饰，无命中区域）。
 #[must_use]
 pub fn emit_app_bar_separator(desc: &AppBarSeparatorDesc) -> WidgetOutput {
     WidgetOutput {
@@ -385,7 +341,6 @@ pub fn emit_app_bar_separator(desc: &AppBarSeparatorDesc) -> WidgetOutput {
     }
 }
 
-/// 命令栏按钮的共享底色：禁用透明、按下压深、悬停提亮。
 fn app_bar_fill(phase: PointerPhase, disabled: bool) -> Token {
     if disabled {
         Token::NONE

@@ -1,5 +1,3 @@
-//! 双模路径导航地址栏（`AddressBar`）：
-//! 外部 `← → ↑ ↻` 导航按钮簇 + 一体化面包屑/原位文本编辑双模地址框 + 右侧可折叠内联搜索框。
 
 use std::ops::Deref;
 
@@ -48,100 +46,55 @@ use unbound_anim::{EnterDelayToken, IconMotionOverride};
 
 const LAYER: unbound_input::HitLayer = unbound_input::HitLayer::Flow;
 
-/// 地址栏标准高度（对齐 Win11 Fluent 胶囊尺度 `36px`，落在原生 `34–36px` 区间）。
 pub const ADDRESS_BAR_HEIGHT: f32 = 36.0;
-/// 地址栏、面包屑与内联搜索框默认正文基准字号（`14px`，对齐 Win11 `font_size::BODY`）。
 pub const ADDRESS_BAR_FONT_SIZE: f32 = unbound_theme::typography::font_size::BODY;
-/// 外部导航按钮宽度（`34px`，落在 Win11 `32–34px` 区间）。
 const NAV_BUTTON_WIDTH: f32 = 34.0;
-/// 外部导航按钮高度（`32px`）。
 const NAV_BUTTON_HEIGHT: f32 = 32.0;
-/// 外部导航按钮净间距（`5px`，落在 `4–6px` 区间，中心距 `39px ≥ 38px`）。
 const NAV_BUTTON_GAP: f32 = 5.0;
-/// 外部导航按钮组与主地址框之间的呼吸间距（`10px`，落在 `8–12px` 区间）。
 const NAV_TO_ADDRESS_GAP: f32 = 10.0;
-/// 主地址框与右侧内联搜索框之间的水平间距（`8px`）。
 const SECTION_GAP: f32 = 8.0;
-/// 传统描边地址框与搜索框圆角（`4px`）。
 const BAR_RADIUS: f32 = 4.0;
-/// Windows 11 无描边胶囊地址框与搜索框圆角（`6px`）。
 const PILL_BAR_RADIUS: f32 = 6.0;
-/// 内部按钮与分段胶囊圆角（`4px`）。
 const INNER_RADIUS: f32 = 4.0;
-/// 地址框左侧根图标尺寸（`16×16px`）。
 const ROOT_ICON_SIZE: f32 = 16.0;
-/// 面包屑末段右侧保留的最小空白点击编辑触发区宽度（`36px`）。
 const MIN_EDIT_TRIGGER_WIDTH: f32 = 36.0;
-/// 溢出折叠按钮（`«`）宽度（`24px`）。
 const OVERFLOW_BUTTON_WIDTH: f32 = 24.0;
-/// 根图标右侧分隔箭头（`›`）宽度（`14px`）。
 const ROOT_CHEVRON_WIDTH: f32 = 14.0;
-/// 分段右侧子目录展开箭头（`›`）宽度（`18px`）。
 const CHEVRON_WIDTH: f32 = 18.0;
-/// 地址栏默认深度键（与 `TreeViewDesc` 对齐，确保绘制在容器 `BoxSurface` 背景之上）。
 const DEFAULT_ADDRESS_BAR_Z: u16 = 450;
-/// 启用搜索框时，低于该总宽则自动折叠为图标按钮。
 const SEARCH_COLLAPSE_THRESHOLD: f32 = 420.0;
-/// 编辑态主地址框右侧清除按钮（`×`）尺寸（`22×22px`）。
 const EDIT_CLEAR_SIZE: f32 = 22.0;
-/// 历史/补全下拉浮层单行高度（`32px`，适配 `14px` 正文字号）。
 const DROPDOWN_ROW_HEIGHT: f32 = 32.0;
-/// 历史/补全下拉浮层内边距（`4px`）。
 const DROPDOWN_PADDING: f32 = 4.0;
-/// 历史/补全下拉浮层与地址框之间的垂直间距（`4px`）。
 const DROPDOWN_GAP: f32 = 4.0;
-/// 无显式视口时的历史记录默认回退展示条目数（有视口时由 `place_adaptive_popup` 按窗口高度自适应）。
 const DROPDOWN_FALLBACK_HISTORY_ITEMS: usize = 32;
-/// 面包屑子目录/命名空间下拉浮层最小宽度（`220px`）。
 const BREADCRUMB_DROPDOWN_MIN_WIDTH: f32 = 220.0;
-/// 面包屑子目录/命名空间下拉浮层最大宽度（`300px`）。
 const BREADCRUMB_DROPDOWN_MAX_WIDTH: f32 = 300.0;
-/// 面包屑下拉内嵌瞬态搜索框高度（`30px`；默认隐藏时不占行高）。
 const BREADCRUMB_DROPDOWN_SEARCH_HEIGHT: f32 = 30.0;
-/// 面包屑下拉内嵌瞬态搜索框与条目列表之间的垂直间距（`4px`）。
 const BREADCRUMB_DROPDOWN_SEARCH_GAP: f32 = 4.0;
-/// 面包屑下拉内嵌瞬态搜索框占位提示文案。
 const BREADCRUMB_DROPDOWN_SEARCH_PLACEHOLDER: &str = "Filter folders...";
-/// 面包屑下拉搜索无匹配结果时的默认空状态提示文案。
 const BREADCRUMB_DROPDOWN_NO_MATCH_LABEL: &str = "No matches";
-/// Optical size (logical px) of an optional trailing icon inside a breadcrumb segment.
 const SEGMENT_TRAILING_ICON_SIZE: f32 = 12.0;
-/// Horizontal gap between segment label text and its optional trailing icon.
 const SEGMENT_TRAILING_ICON_GAP: f32 = 4.0;
-/// Optical size (logical px) of leading icons inside address bar dropdown rows.
 const DROPDOWN_ICON_SIZE: f32 = 16.0;
-/// Horizontal gap between dropdown icons and row text.
 const DROPDOWN_ICON_GAP: f32 = 6.0;
-/// Optical size (logical px) of trailing icons inside address bar dropdown rows.
 const DROPDOWN_TRAILING_ICON_SIZE: f32 = 12.0;
 
-/// Breadcrumb path segment descriptor.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PathSegment {
-    /// Display label for the segment.
     pub label: String,
-    /// Canonical path represented by this segment.
     pub path: String,
-    /// Optional built-in icon (commonly used for the root segment).
     pub icon: Option<FluentIcon>,
-    /// Unified icon slot (takes precedence over `icon`).
     pub widget_icon: WidgetIcon,
-    /// Whether this segment has children (controls visibility of the `>` chevron).
     pub has_subfolders: bool,
-    /// Per-segment label opacity (`0.0..=1.0`, default `1.0`).
     pub opacity: f32,
-    /// Optional trailing status icon with optional semantic color token.
     pub trailing_icon: Option<(FluentIcon, Option<Token>)>,
-    /// 分段前置图标右下角的可选叠标图标及语义颜色令牌。
     pub icon_badge: Option<(FluentIcon, Option<Token>)>,
-    /// 分段胶囊外缘的可选 `1.5px` 圆角高亮描边颜色令牌。
     pub border_highlight: Option<Token>,
-    /// 分段胶囊背景叠加的可选低透明度语义微底色令牌。
     pub tint_fill: Option<Token>,
 }
 
 impl PathSegment {
-    /// Create a breadcrumb segment with `has_subfolders = true` and `opacity = 1.0`.
     #[must_use]
     pub fn new(label: impl Into<String>, path: impl Into<String>) -> Self {
         Self {
@@ -158,21 +111,18 @@ impl PathSegment {
         }
     }
 
-    /// 设置该分段的可选图标。
     #[must_use]
     pub fn with_icon(mut self, icon: FluentIcon) -> Self {
         self.icon = Some(icon);
         self
     }
 
-    /// 设置该分段的统一图标（支持内置矢量或外部彩色纹理）。
     #[must_use]
     pub fn with_widget_icon(mut self, icon: WidgetIcon) -> Self {
         self.widget_icon = icon;
         self
     }
 
-    /// 解析该分段实际生效的图标：优先返回 `widget_icon`，其次回退至 `icon`。
     #[must_use]
     pub fn effective_icon(&self) -> WidgetIcon {
         match &self.widget_icon {
@@ -184,42 +134,36 @@ impl PathSegment {
         }
     }
 
-    /// Configure whether this segment has children (controls `>` chevron visibility).
     #[must_use]
     pub fn with_subfolders(mut self, has_subfolders: bool) -> Self {
         self.has_subfolders = has_subfolders;
         self
     }
 
-    /// Configure per-segment label opacity (`0.0..=1.0`).
     #[must_use]
     pub fn with_opacity(mut self, opacity: f32) -> Self {
         self.opacity = opacity.clamp(0.0, 1.0);
         self
     }
 
-    /// Configure an optional trailing icon and color override for this segment.
     #[must_use]
     pub const fn with_trailing_icon(mut self, icon: Option<(FluentIcon, Option<Token>)>) -> Self {
         self.trailing_icon = icon;
         self
     }
 
-    /// 配置分段前置图标右下角的可选叠标图标与颜色令牌。
     #[must_use]
     pub const fn with_icon_badge(mut self, badge: Option<(FluentIcon, Option<Token>)>) -> Self {
         self.icon_badge = badge;
         self
     }
 
-    /// 配置分段胶囊外缘的可选高亮描边颜色令牌。
     #[must_use]
     pub const fn with_border_highlight(mut self, border: Option<Token>) -> Self {
         self.border_highlight = border;
         self
     }
 
-    /// 配置分段胶囊背景叠加的可选低透明度语义微底色令牌。
     #[must_use]
     pub const fn with_tint_fill(mut self, tint: Option<Token>) -> Self {
         self.tint_fill = tint;
@@ -241,51 +185,33 @@ impl AsRef<str> for PathSegment {
     }
 }
 
-/// 地址栏下拉浮层条目来源模式。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AddressBarDropdownMode {
-    /// 最近访问的历史路径列表。
     History,
-    /// 路径前缀自动补全建议列表。
     Completion,
 }
 
-/// 面包屑内置子目录/命名空间下拉浮层的触发锚点。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BreadcrumbDropdownAnchor {
-    /// 根图标右侧分隔箭头（`›`）。
     Root,
-    /// 第 `index` 个面包屑分段右侧的子目录展开箭头（`›`）。
     Segment(usize),
-    /// 面包屑前段溢出折叠按钮（`«`）。
     Overflow,
 }
 
-/// Structured row item for address bar breadcrumb, completion, and history dropdowns.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BreadcrumbDropdownItem {
-    /// Display label text.
     pub label: String,
-    /// Canonical target path submitted when activated.
     pub path: String,
-    /// Whether this item represents the active direct child segment.
     pub is_current: bool,
-    /// Optional leading 16px widget icon (defaults to [`WidgetIcon::None`]).
     pub widget_icon: WidgetIcon,
-    /// Per-item content opacity (`0.0..=1.0`, default `1.0`) applied to leading icon and label.
     pub opacity: f32,
-    /// Optional bottom-right overlay badge rendered over the leading icon at full opacity (`1.0`).
     pub icon_badge: Option<(FluentIcon, Option<Token>)>,
-    /// Optional trailing status icon with optional semantic color token.
     pub trailing_icon: Option<(FluentIcon, Option<Token>)>,
-    /// 下拉条目外缘的可选 `1.5px` 圆角高亮描边颜色令牌。
     pub border_highlight: Option<Token>,
-    /// 下拉条目背景叠加的可选低透明度语义微底色令牌。
     pub tint_fill: Option<Token>,
 }
 
 impl BreadcrumbDropdownItem {
-    /// Construct a dropdown item with default opacity `1.0` and no icons or badges.
     #[must_use]
     pub fn new(label: impl Into<String>, path: impl Into<String>) -> Self {
         Self {
@@ -301,49 +227,42 @@ impl BreadcrumbDropdownItem {
         }
     }
 
-    /// Mark whether this item is the current direct child segment.
     #[must_use]
     pub fn with_current(mut self, is_current: bool) -> Self {
         self.is_current = is_current;
         self
     }
 
-    /// Configure the leading 16px widget icon.
     #[must_use]
     pub fn with_widget_icon(mut self, icon: WidgetIcon) -> Self {
         self.widget_icon = icon;
         self
     }
 
-    /// Configure per-item content opacity (`0.0..=1.0`) for the leading icon and label text.
     #[must_use]
     pub fn with_opacity(mut self, opacity: f32) -> Self {
         self.opacity = opacity.clamp(0.0, 1.0);
         self
     }
 
-    /// Configure an optional bottom-right overlay badge for the leading icon.
     #[must_use]
     pub const fn with_icon_badge(mut self, badge: Option<(FluentIcon, Option<Token>)>) -> Self {
         self.icon_badge = badge;
         self
     }
 
-    /// Configure an optional trailing icon and color override on the right side of the row.
     #[must_use]
     pub const fn with_trailing_icon(mut self, icon: Option<(FluentIcon, Option<Token>)>) -> Self {
         self.trailing_icon = icon;
         self
     }
 
-    /// 配置下拉条目外缘的可选高亮描边颜色令牌。
     #[must_use]
     pub const fn with_border_highlight(mut self, border: Option<Token>) -> Self {
         self.border_highlight = border;
         self
     }
 
-    /// 配置下拉条目背景叠加的可选低透明度语义微底色令牌。
     #[must_use]
     pub const fn with_tint_fill(mut self, tint: Option<Token>) -> Self {
         self.tint_fill = tint;
@@ -351,59 +270,36 @@ impl BreadcrumbDropdownItem {
     }
 }
 
-/// 经由 [`SearchMatcher`] 过滤与相关性排序后的面包屑下拉条目。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedBreadcrumbDropdownItem {
-    /// 在 `AddressBarDesc::breadcrumb_dropdown_items` 中的原始条目索引（点击/回车必须回传此索引）。
     pub original_index: usize,
-    /// 原始条目的克隆数据。
     pub item: BreadcrumbDropdownItem,
-    /// 命中的 `label` 半开字符高亮区间 `[start_char, end_char)`（供 [`build_highlight_spans`] 消费）。
     pub label_char_ranges: Vec<(usize, usize)>,
-    /// 相关性综合得分（未过滤时为 `0`，按原始顺序展示）。
     pub score: u32,
 }
 
-/// 双模地址栏离散交互事件。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AddressBarEvent {
-    /// 点击外部后退按钮（`←`）。
     NavigateBack,
-    /// 点击外部前进按钮（`→`）。
     NavigateForward,
-    /// 点击外部向上一级按钮（`↑`）。
     NavigateUp,
-    /// 点击外部刷新按钮（`↻`）。
     Refresh,
-    /// 点击根图标右侧分隔箭头（`›`），请求在指定锚点矩形弹出顶级目录菜单。
     RootChevronDropdown { anchor_rect: [i32; 4] },
-    /// 点击指定面包屑分段，跳转到对应路径。
     SegmentClicked { index: usize, path: String },
-    /// 点击面包屑 `›` 箭头或 `«` 溢出按钮，请求在指定锚点矩形弹出菜单。
     SubfolderMenuRequested {
         index: usize,
         path: String,
         anchor_rect: [i32; 4],
     },
-    /// 在原位编辑态按 `Enter` 提交路径文本。
     PathSubmitted(String),
-    /// 取消原位路径编辑并恢复面包屑态。
     EditCancelled,
-    /// 在编辑态点击右侧清除按钮（`×`）清空了编辑缓冲。
     EditCleared,
-    /// 点击历史下拉按钮展开/收起（或在非编辑态按 `Esc` 收起）历史下拉浮层。
     HistoryDropdownToggled(bool),
-    /// 在历史下拉浮层中点击或按 `Enter` 选中了历史路径。
     HistorySelected { index: usize, path: String },
-    /// 删除了单条内存 MRU 历史路径（由 `Shift+Delete` 或点击历史行删除按钮触发，由宿主负责持久化同步）。
     HistoryDeleted { index: usize, path: String },
-    /// 在编辑态按 `Tab`（或点击补全建议项）接受了路径前缀自动补全建议。
     CompletionAccepted(String),
-    /// 右侧内联搜索框内容发生变化。
     SearchChanged(String),
-    /// 在右侧内联搜索框中按 `Enter` 提交搜索。
     SearchSubmitted(String),
-    /// 在内置面包屑子目录/命名空间下拉浮层中点击或按 `Enter` 选中了目标项。
     BreadcrumbDropdownItemSelected {
         anchor: BreadcrumbDropdownAnchor,
         index: usize,
@@ -411,60 +307,36 @@ pub enum AddressBarEvent {
     },
 }
 
-/// 地址栏精确命中区域类型。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AddressBarHitKind {
-    /// 外部后退按钮（`←`）。
     NavBack,
-    /// 外部前进按钮（`→`）。
     NavForward,
-    /// 外部向上一级按钮（`↑`）。
     NavUp,
-    /// 外部刷新按钮（`↻`）。
     Refresh,
-    /// 根图标右侧分隔箭头（`›`）。
     RootChevron,
-    /// 面包屑前段溢出折叠按钮（`«`）。
     OverflowButton,
-    /// 第 `index` 个面包屑分段标签热区。
     Segment(usize),
-    /// 第 `index` 个面包屑分段右侧 `›` 子目录箭头热区。
     SegmentChevron(usize),
-    /// 末段右侧空白编辑触发区（或编辑态文本框主体）。
     EditTrigger,
-    /// 编辑态主地址框右侧清除按钮（`×`）。
     EditClear,
-    /// 主地址框最右侧历史下拉箭头按钮（`⌄`）。
     HistoryDropdownButton,
-    /// 历史/补全下拉浮层中的第 `index` 行条目。
     DropdownItem(usize),
-    /// 历史下拉浮层中第 `index` 行右侧的单条删除按钮（`×`）。
     DropdownHistoryDelete(usize),
-    /// 面包屑子目录/命名空间下拉浮层中的第 `index` 行条目（原始索引）。
     BreadcrumbDropdownItem(usize),
-    /// 面包屑下拉浮层顶部的内嵌瞬态搜索框。
     BreadcrumbDropdownSearchBox,
-    /// 右侧内联搜索框主体。
     SearchBox,
-    /// 右侧内联搜索框清除按钮（`×`）。
     SearchClear,
 }
 
-/// 单个可见面包屑分段的排版矩形。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SegmentLayout {
-    /// Original index inside `desc.segments`.
     pub index: usize,
-    /// Full clickable segment button rect.
     pub label_rect: Rect,
-    /// Optional trailing status icon rect inside `label_rect`.
     pub trailing_icon_rect: Option<Rect>,
-    /// Optional `>` subfolder chevron rect (present when `has_subfolders == true`).
     pub chevron_rect: Option<Rect>,
 }
 
 impl SegmentLayout {
-    /// Return the text-only region inside `label_rect`, excluding `trailing_icon_rect` if present.
     #[must_use]
     pub fn text_rect(&self) -> Rect {
         if let Some(ti) = self.trailing_icon_rect {
@@ -481,21 +353,13 @@ impl SegmentLayout {
     }
 }
 
-/// Inner content layout for a single address bar dropdown row.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DropdownRowContentLayout {
-    /// Leading 16px icon slot (allocated whenever the dropdown list contains at least one icon).
     pub icon_rect: Option<Rect>,
-    /// Horizontal region available for the row label text.
     pub text_rect: Rect,
-    /// Optional right-aligned trailing icon slot.
     pub trailing_icon_rect: Option<Rect>,
 }
 
-/// Compute leading icon, text, and trailing icon slots for an address bar dropdown row.
-///
-/// When `reserve_leading_icon` is `false`, the original 8px left inset is preserved with zero
-/// extra leading whitespace.
 #[must_use]
 pub fn compute_dropdown_row_content_layout(
     row_rect: Rect,
@@ -547,101 +411,62 @@ pub fn compute_dropdown_row_content_layout(
     }
 }
 
-/// 地址栏三段式确定性几何布局（供绘制器与命中测试共用）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct AddressBarLayout {
-    /// 后退按钮矩形。
     pub back_rect: Option<Rect>,
-    /// 前进按钮矩形。
     pub forward_rect: Option<Rect>,
-    /// 向上按钮矩形。
     pub up_rect: Option<Rect>,
-    /// 刷新按钮矩形。
     pub refresh_rect: Option<Rect>,
-    /// 一体化双模主地址框矩形。
     pub address_rect: Rect,
-    /// 左侧 `16×16` 根图标矩形。
     pub root_icon_rect: Rect,
-    /// 根图标右侧与首个分段之间的分隔箭头（`›`）矩形。
     pub root_chevron_rect: Option<Rect>,
-    /// 被折叠的前段数量（大于 0 时渲染 `«` 按钮）。
     pub overflow_count: usize,
-    /// `«` 溢出按钮矩形。
     pub overflow_rect: Option<Rect>,
-    /// 可见面包屑分段列表。
     pub segments: Vec<SegmentLayout>,
-    /// 末段右侧空白编辑触发区矩形。
     pub edit_trigger_rect: Rect,
-    /// 编辑态主地址框右侧清除 `×` 按钮矩形。
     pub edit_clear_rect: Option<Rect>,
-    /// 主地址框右侧历史下拉箭头 `⌄` 按钮矩形（仅历史路径非空时分配）。
     pub history_dropdown_rect: Option<Rect>,
-    /// 可选右侧内联搜索框矩形。
     pub search_rect: Option<Rect>,
-    /// 搜索框是否因窄窗折叠为图标按钮。
     pub search_collapsed: bool,
-    /// 搜索框放大镜图标矩形。
     pub search_icon_rect: Option<Rect>,
-    /// 搜索框清除 `×` 按钮矩形。
     pub search_clear_rect: Option<Rect>,
 }
 
-/// 地址栏历史/补全下拉浮层确定性几何布局。
 #[derive(Clone, Debug, PartialEq)]
 pub struct AddressBarDropdownLayout {
-    /// 当前浮层展示模式（历史路径或自动补全建议）。
     pub mode: AddressBarDropdownMode,
-    /// 浮层整体容器矩形（锚定于 `address_rect` 正下方）。
     pub popup_rect: Rect,
-    /// 自适应定位最终选定的落位方向（供滑出动效推导接入锚点边）。
     pub chosen_placement: crate::overlay::Placement,
-    /// 每个可见条目的行矩形列表（索引与源列表前缀一一对应）。
     pub item_rects: Vec<Rect>,
 }
 
-/// 面包屑内置子目录/命名空间下拉浮层的确定性几何布局。
 #[derive(Clone, Debug, PartialEq)]
 pub struct BreadcrumbDropdownLayout {
-    /// 触发该浮层的锚点（根箭头、分段箭头或溢出按钮）。
     pub anchor: BreadcrumbDropdownAnchor,
-    /// 浮层整体容器矩形（锚定于对应箭头正下方）。
     pub popup_rect: Rect,
-    /// 自适应定位最终选定的落位方向（供滑出动效推导接入锚点边）。
     pub chosen_placement: crate::overlay::Placement,
-    /// 当前可见窗口在当前列表中的起始偏移。
     pub scroll_offset: usize,
-    /// 可见行列表：`(原始条目索引, 行矩形)`。
     pub visible_items: Vec<(usize, Rect)>,
-    /// 条目为空或搜索无匹配时用于绘制空态提示文本的矩形。
     pub empty_rect: Option<Rect>,
-    /// 顶部内嵌瞬态搜索框矩形（搜索框默认隐藏时为 `None`，占 `0` 高度）。
     pub search_box_rect: Option<Rect>,
-    /// 底部 Footer 区域矩形（不含 1px 分隔线；`breadcrumb_dropdown_footer` 未启用时为 `None`）。
     pub footer_rect: Option<Rect>,
 }
 
-/// 地址栏与内联搜索框容器视觉风格。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum AddressBarChromeStyle {
-    /// Windows 11 风格无外描边半透明圆角胶囊填充（默认）。
     #[default]
     BorderlessPill,
-    /// 传统 1px 外描边输入框风格。
     Outlined,
 }
 
-/// 内联搜索框放大镜图标置放位置。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SearchIconPlacement {
-    /// 图标置放于搜索框右侧（与 Windows 11 资源管理器一致，默认）。
     #[default]
     Right,
-    /// 图标置放于搜索框左侧。
     Left,
 }
 
 impl AddressBarLayout {
-    /// 计算编辑态主地址框内部可用的文本显示与输入区域（自动避让左侧根图标、右侧清除 `×` 与历史下拉按钮）。
     #[must_use]
     pub fn edit_text_rect(&self, show_clear: bool) -> Rect {
         let left_x = self.root_icon_rect.max().x + 6.0;
@@ -661,7 +486,6 @@ impl AddressBarLayout {
         )
     }
 
-    /// 根据当前描述符与编辑/展开状态计算历史或补全下拉浮层的确定性几何布局。
     #[must_use]
     pub fn compute_dropdown_layout(
         &self,
@@ -673,7 +497,6 @@ impl AddressBarLayout {
         self.compute_dropdown_layout_for_count(desc, mode, items.len(), dropdown_open)
     }
 
-    /// 根据显式条目模式与数量计算历史或补全下拉浮层的确定性几何布局（适配内存 MRU 历史删改）。
     #[must_use]
     pub fn compute_dropdown_layout_for_count(
         &self,
@@ -735,7 +558,6 @@ impl AddressBarLayout {
         })
     }
 
-    /// 根据当前展开的面包屑锚点与滚动偏移，计算内置子目录/命名空间下拉浮层的确定性几何布局。
     #[must_use]
     pub fn compute_breadcrumb_dropdown_layout(
         &self,
@@ -754,7 +576,6 @@ impl AddressBarLayout {
         )
     }
 
-    /// 结合完整 [`AddressBarState`]（含内嵌搜索框展开态与过滤排序结果）计算面包屑下拉浮层几何布局。
     #[must_use]
     pub fn compute_breadcrumb_dropdown_layout_for_state(
         &self,
@@ -951,11 +772,6 @@ impl AddressBarLayout {
         })
     }
 
-    /// 为地址栏面包屑子目录/命名空间下拉浮层生成基于真实布局几何的 Overlay-aware FLIP 快照。
-    ///
-    /// - 关闭态返回 `None`（由运行时 `clear_scope()` 即时清场）；
-    /// - 切换面包屑分段时变更 `dataset_epoch` 执行 0ms 瞬切；
-    /// - 条目稳定键采用 `(segment_key, normalized_path)` 哈希，严禁视觉下标。
     #[must_use]
     pub fn breadcrumb_dropdown_overlay_transition_snapshot(
         &self,
@@ -1042,11 +858,6 @@ impl AddressBarLayout {
         ))
     }
 
-    /// 为地址栏历史记录与编辑自动补全下拉浮层生成基于真实布局几何的 Overlay-aware FLIP 快照。
-    ///
-    /// - 关闭态或空列表返回 `None`（由运行时 `clear_scope()` 即时清场）；
-    /// - 历史模式与补全模式使用不同 `dataset_epoch`，模式切换执行 0ms 瞬切；
-    /// - 条目稳定键采用规范化路径哈希，严禁视觉下标。
     #[must_use]
     pub fn dropdown_overlay_transition_snapshot(
         &self,
@@ -1116,9 +927,6 @@ impl AddressBarLayout {
         ))
     }
 
-    /// 计算非折叠内联搜索框内部可用的文本显示与输入区域。
-    ///
-    /// 自动适配放大镜图标位于左侧或右侧、以及清除 `×` 按钮显隐时的边界留白。
     #[must_use]
     pub fn search_text_rect(&self, show_clear: bool) -> Option<Rect> {
         let sr = self.search_rect?;
@@ -1155,7 +963,6 @@ impl AddressBarLayout {
     }
 }
 
-/// 双模地址栏描述符（平时显示分段路径面包屑，点击空白或按下 `Ctrl+L` / `Alt+D` 切换为完整路径编辑框）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct AddressBarDesc {
     pub rect: Rect,
@@ -1168,43 +975,26 @@ pub struct AddressBarDesc {
     pub show_refresh: bool,
     pub show_search: bool,
     pub search_placeholder: String,
-    /// 容器视觉风格（默认 [`AddressBarChromeStyle::BorderlessPill`]）。
     pub chrome_style: AddressBarChromeStyle,
-    /// 搜索框放大镜图标置放位置（默认 [`SearchIconPlacement::Right`]）。
     pub search_icon_placement: SearchIconPlacement,
-    /// Recent history paths (plain string API, backward-compatible).
     pub history_paths: Vec<String>,
-    /// Optional structured history dropdown items with icon, opacity, badge, and trailing icon.
     pub history_items: Vec<BreadcrumbDropdownItem>,
-    /// Path prefix completion suggestions (plain string API, backward-compatible).
     pub completion_suggestions: Vec<String>,
-    /// Optional structured completion dropdown items with icon, opacity, badge, and trailing icon.
     pub completion_items: Vec<BreadcrumbDropdownItem>,
-    /// 可选单条行内自动补全建议槽位（支持次级色幽灵后缀展示与 `Tab` 接受）。
     pub completion_hint: Option<String>,
-    /// 面包屑内置子目录/命名空间下拉浮层当前展示条目列表。
     pub breadcrumb_dropdown_items: Vec<BreadcrumbDropdownItem>,
-    /// 面包屑内置下拉浮层无子项时的空态提示文案（默认 `"No subfolders"`）。
     pub breadcrumb_dropdown_empty_label: String,
-    /// 路径联想与搜索匹配器配置（支持拼音、双拼与多字段加权）。
     pub search_config: SearchConfig,
-    /// 是否将提交的路径记录到内存 MRU 历史（隐私开关，默认 `true`）。
     pub record_history: bool,
-    /// 主地址栏路径建议数据源（本地匹配或外部异步路径枚举）。
     pub path_source: SearchSource,
     pub z: u16,
-    /// 可选逻辑视口矩形（提供后内置下拉浮层自动执行视口边界钳制与贴底向上翻转）。
     pub viewport: Option<Rect>,
-    /// 可选历史/补全下拉浮层底部 Footer（运行时传 `None` 或 `visible: false` 即可隐藏）。
     pub dropdown_footer: Option<InputDropdownFooter>,
-    /// 可选面包屑下拉浮层底部 Footer（与编辑态 `dropdown_footer` 独立解耦；传 `None` 或 `visible: false` 隐藏）。
     pub breadcrumb_dropdown_footer: Option<InputDropdownFooter>,
-    /// 可选的地址栏下拉浮层局部表面材质覆写（ADR-0085；默认 `None`，跟随全局 `SurfaceStyle`）。
     pub surface_override: Option<SurfaceOverride>,
 }
 
 impl AddressBarDesc {
-    /// 从字符串分段列表构建地址栏描述符（保持既有调用点向后兼容）。
     #[must_use]
     pub fn new(rect: Rect, segments: Vec<String>) -> Self {
         let mut path_segments = Vec::with_capacity(segments.len());
@@ -1253,7 +1043,6 @@ impl AddressBarDesc {
         }
     }
 
-    /// 使用结构化 [`PathSegment`] 列表与完整路径构造地址栏描述符。
     #[must_use]
     pub fn with_path_segments(
         rect: Rect,
@@ -1292,14 +1081,12 @@ impl AddressBarDesc {
         }
     }
 
-    /// 显式锁定地址栏下拉浮层的表面材质覆写（ADR-0085）。
     #[must_use]
     pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
         self.surface_override = Some(surface_override);
         self
     }
 
-    /// 配置后退、前进与向上导航按钮的可用状态。
     #[must_use]
     pub fn with_nav_state(
         mut self,
@@ -1313,21 +1100,18 @@ impl AddressBarDesc {
         self
     }
 
-    /// 控制是否显示外部导航按钮簇（后退/前进/向上）。
     #[must_use]
     pub fn with_nav_buttons(mut self, show: bool) -> Self {
         self.show_nav_buttons = show;
         self
     }
 
-    /// 控制是否显示外部刷新按钮。
     #[must_use]
     pub fn with_refresh(mut self, show: bool) -> Self {
         self.show_refresh = show;
         self
     }
 
-    /// 启用右侧内联搜索框并设置动态占位文本。
     #[must_use]
     pub fn with_search(mut self, placeholder: impl Into<String>) -> Self {
         self.show_search = true;
@@ -1335,35 +1119,30 @@ impl AddressBarDesc {
         self
     }
 
-    /// 隐藏右侧内联搜索框。
     #[must_use]
     pub fn without_search(mut self) -> Self {
         self.show_search = false;
         self
     }
 
-    /// 设置地址栏与搜索框容器视觉风格。
     #[must_use]
     pub fn with_chrome_style(mut self, style: AddressBarChromeStyle) -> Self {
         self.chrome_style = style;
         self
     }
 
-    /// 配置历史/补全下拉浮层底部 Footer（运行时传 `visible: false` 即可动态关闭）。
     #[must_use]
     pub fn with_dropdown_footer(mut self, footer: InputDropdownFooter) -> Self {
         self.dropdown_footer = Some(footer);
         self
     }
 
-    /// 配置面包屑下拉浮层底部 Footer（与编辑态 `dropdown_footer` 独立解耦；传 `visible: false` 可动态隐藏）。
     #[must_use]
     pub fn with_breadcrumb_dropdown_footer(mut self, footer: InputDropdownFooter) -> Self {
         self.breadcrumb_dropdown_footer = Some(footer);
         self
     }
 
-    /// 返回面包屑下拉浮层当前应展示的空状态提示文案（过滤无匹配时展示独立无匹配文案）。
     #[must_use]
     pub fn effective_breadcrumb_dropdown_empty_label(&self, filtering: bool) -> &str {
         if filtering && !self.breadcrumb_dropdown_items.is_empty() {
@@ -1373,14 +1152,12 @@ impl AddressBarDesc {
         }
     }
 
-    /// 设置内联搜索框放大镜图标的置放位置（左侧或右侧）。
     #[must_use]
     pub fn with_search_icon_placement(mut self, placement: SearchIconPlacement) -> Self {
         self.search_icon_placement = placement;
         self
     }
 
-    /// Set recent history paths as plain strings (backward-compatible).
     #[must_use]
     pub fn with_history_paths(mut self, history_paths: Vec<String>) -> Self {
         self.history_paths = history_paths;
@@ -1388,7 +1165,6 @@ impl AddressBarDesc {
         self
     }
 
-    /// Set structured history dropdown items with optional icons, opacity, and badges.
     #[must_use]
     pub fn with_history_items(mut self, items: Vec<BreadcrumbDropdownItem>) -> Self {
         self.history_paths = items.iter().map(|item| item.path.clone()).collect();
@@ -1396,7 +1172,6 @@ impl AddressBarDesc {
         self
     }
 
-    /// Set completion suggestions as plain strings (backward-compatible).
     #[must_use]
     pub fn with_completion_suggestions(mut self, suggestions: Vec<String>) -> Self {
         self.completion_suggestions = suggestions;
@@ -1404,7 +1179,6 @@ impl AddressBarDesc {
         self
     }
 
-    /// Set structured completion dropdown items with optional icons, opacity, and badges.
     #[must_use]
     pub fn with_completion_items(mut self, items: Vec<BreadcrumbDropdownItem>) -> Self {
         self.completion_suggestions = items.iter().map(|item| item.path.clone()).collect();
@@ -1412,7 +1186,6 @@ impl AddressBarDesc {
         self
     }
 
-    /// Return the structured dropdown items for `mode` if configured.
     #[must_use]
     pub fn active_dropdown_structured_items(
         &self,
@@ -1429,7 +1202,6 @@ impl AddressBarDesc {
         }
     }
 
-    /// 设置行内路径前缀自动补全建议槽位（用于幽灵后缀展示与 `Tab` 接受）。
     #[must_use]
     pub fn with_completion_hint(mut self, hint: impl Into<String>) -> Self {
         let hint = hint.into();
@@ -1437,23 +1209,18 @@ impl AddressBarDesc {
         self
     }
 
-    /// 设置面包屑内置子目录/命名空间下拉浮层的条目列表。
     #[must_use]
     pub fn with_breadcrumb_dropdown_items(mut self, items: Vec<BreadcrumbDropdownItem>) -> Self {
         self.breadcrumb_dropdown_items = items;
         self
     }
 
-    /// 设置面包屑内置下拉浮层为空时的本地化提示文案。
     #[must_use]
     pub fn with_breadcrumb_dropdown_empty_label(mut self, label: impl Into<String>) -> Self {
         self.breadcrumb_dropdown_empty_label = label.into();
         self
     }
 
-    /// 解析当前应展示在下拉浮层中的条目模式与只读切片。
-    ///
-    /// 编辑态下若 `completion_suggestions` 非空则优先展示补全建议，否则回退展示 `history_paths`。
     #[must_use]
     pub fn active_dropdown_items(
         &self,
@@ -1471,7 +1238,6 @@ impl AddressBarDesc {
         }
     }
 
-    /// 计算编辑态下可紧接当前输入展示的自动补全幽灵后缀（优先取 `completion_hint`，其次取 `completion_suggestions` 首项）。
     #[must_use]
     pub fn inline_completion_suffix<'a>(&'a self, current_text: &str) -> Option<&'a str> {
         if current_text.is_empty() {
@@ -1488,35 +1254,30 @@ impl AddressBarDesc {
         unbound_text::strip_prefix_ignore_ascii_case(candidate, current_text)
     }
 
-    /// 设置绘制深度键。
     #[must_use]
     pub fn with_z(mut self, z: u16) -> Self {
         self.z = z;
         self
     }
 
-    /// 设置路径联想与搜索匹配器配置。
     #[must_use]
     pub const fn with_search_config(mut self, config: SearchConfig) -> Self {
         self.search_config = config;
         self
     }
 
-    /// 设置是否将提交的路径记录到内存 MRU 历史（隐私开关）。
     #[must_use]
     pub const fn with_record_history(mut self, record: bool) -> Self {
         self.record_history = record;
         self
     }
 
-    /// 设置主地址栏路径建议数据源（本地匹配或外部异步路径枚举）。
     #[must_use]
     pub const fn with_path_source(mut self, source: SearchSource) -> Self {
         self.path_source = source;
         self
     }
 
-    /// 构建主地址栏路径编辑与联想下拉所复用的 [`SearchBoxDesc`]（启用 `CompletionMode::InlineGhost`）。
     #[must_use]
     pub fn path_search_desc(&self, layout: &AddressBarLayout) -> SearchBoxDesc {
         let mut items: Vec<SearchItem> = self
@@ -1543,7 +1304,6 @@ impl AddressBarDesc {
             .with_z(self.z)
     }
 
-    /// 构建右侧内联搜索框所复用的 [`SearchBoxDesc`]（`SearchBoxMode::InlineFilter`）。
     #[must_use]
     pub fn inline_search_desc(&self, layout: &AddressBarLayout) -> Option<SearchBoxDesc> {
         let sr = layout.search_rect?;
@@ -1560,14 +1320,12 @@ impl AddressBarDesc {
         )
     }
 
-    /// 设置视口逻辑矩形，使内置下拉浮层自动执行边界钳制与底部翻转。
     #[must_use]
     pub const fn with_viewport(mut self, viewport: Rect) -> Self {
         self.viewport = Some(viewport);
         self
     }
 
-    /// 解析地址栏左侧根图标：优先取首个分段的 [`PathSegment::effective_icon`]，未配置时回退 [`FluentIcon::Folder`]。
     #[must_use]
     pub fn root_icon(&self) -> WidgetIcon {
         match self.segments.first().map(PathSegment::effective_icon) {
@@ -1576,7 +1334,6 @@ impl AddressBarDesc {
         }
     }
 
-    /// 完整路径字符串（优先返回显式 `full_path`，否则以 `/` 连接分段）。
     #[must_use]
     pub fn full_path(&self) -> String {
         if !self.full_path.is_empty() {
@@ -1594,11 +1351,6 @@ impl AddressBarDesc {
     }
 }
 
-/// 估算面包屑分段标签在 `ADDRESS_BAR_FONT_SIZE`（`14px`）下的自然逻辑像素宽度。
-///
-/// 不施加固定像素上限，由 `compute_layout` 根据地址栏实际剩余空间按需折叠前段或裁切末段，
-/// 避免地址栏存在充足空余空间时过早触发省略号；同时细分宽/窄 ASCII 与 CJK 字符宽度，
-/// 防止大写或长中文目录名因估算偏小而被渲染层误截断。
 #[must_use]
 fn estimate_segment_label_width(label: &str) -> f32 {
     let text_w: f32 = label
@@ -1637,7 +1389,6 @@ fn estimate_segment_label_width(label: &str) -> f32 {
     (text_w + 16.0).max(32.0)
 }
 
-/// 计算地址栏三段式确定性几何布局。
 #[must_use]
 pub fn compute_layout(desc: &AddressBarDesc) -> AddressBarLayout {
     let r = desc.rect;
@@ -1698,7 +1449,6 @@ pub fn compute_layout(desc: &AddressBarDesc) -> AddressBarLayout {
             let clear_y = sr.origin.y + (sr.size.y - clear_s) * 0.5;
             match desc.search_icon_placement {
                 SearchIconPlacement::Right => {
-                    // Windows 11 资源管理器风格：放大镜位于搜索框最右侧，清除按钮紧靠放大镜左侧
                     let icon_x = (sr.max().x - icon_s - 8.0).max(sr.origin.x);
                     let ir = Rect::new(icon_x, icon_y, icon_s, icon_s);
                     let clear_x = (ir.origin.x - clear_s - 2.0).max(sr.origin.x + 4.0);
@@ -1750,7 +1500,6 @@ pub fn compute_layout(desc: &AddressBarDesc) -> AddressBarLayout {
 
     let inner_y = address_rect.origin.y + 3.0;
     let inner_h = (address_rect.size.y - 6.0).max(16.0);
-    // 对齐 Win11 资源管理器：移除地址框尾部常驻冗余下拉箭头，历史浮层通过进入编辑态或显式调用展开。
     let history_dropdown_rect: Option<Rect> = None;
     let clear_s = EDIT_CLEAR_SIZE
         .min(address_rect.size.y)
@@ -1764,7 +1513,6 @@ pub fn compute_layout(desc: &AddressBarDesc) -> AddressBarLayout {
     let right_content_edge =
         history_dropdown_rect.map_or(address_rect.max().x, |hr| hr.origin.x - 2.0);
 
-    // 根图标后置 `›` 分隔符，使面包屑呈现 `[图标] > 分段1 > 分段2 >`
     let root_chevron_rect = if !desc.segments.is_empty()
         && root_icon_rect.max().x + 2.0 + ROOT_CHEVRON_WIDTH <= right_content_edge
     {
@@ -1781,8 +1529,6 @@ pub fn compute_layout(desc: &AddressBarDesc) -> AddressBarLayout {
         root_chevron_rect.map_or(root_icon_rect.max().x + 4.0, |rc| rc.max().x + 2.0);
     let available_total = (right_content_edge - content_start_x - MIN_EDIT_TRIGGER_WIDTH).max(0.0);
 
-    // 预估每段所需自然宽度（标签 + 可选尾图标及右边距 + 可选 `›` 箭头），
-    // 不施加固定像素上限，仅在超出地址栏实际剩余空间时按序折叠前段或裁切末段。
     let seg_widths: Vec<(f32, f32)> = desc
         .segments
         .iter()
@@ -1891,16 +1637,11 @@ pub fn compute_layout(desc: &AddressBarDesc) -> AddressBarLayout {
     }
 }
 
-/// 地址栏单次键盘事件处理结果（保留剪贴板复制/剪切载荷与粘贴请求信号）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AddressBarKeyOutcome {
-    /// 该按键是否已被地址栏消费。
     pub handled: bool,
-    /// 需要写入系统剪贴板的复制文本（`Ctrl+C`）。
     pub copied: Option<String>,
-    /// 需要写入系统剪贴板的剪切文本（`Ctrl+X`）。
     pub cut: Option<String>,
-    /// 是否请求宿主读取系统剪贴板并回传 [`TextInputEvent::Paste`]（`Ctrl+V`）。
     pub paste_requested: bool,
 }
 
@@ -1928,97 +1669,60 @@ impl AddressBarKeyOutcome {
     }
 }
 
-/// 当前正在进行指针文本拖选的地址栏子输入框目标。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AddressBarPointerDragTarget {
-    /// 主路径全文本编辑框。
     EditPath,
-    /// 右侧内联搜索框。
     InlineSearch,
 }
 
-/// 双模地址栏交互状态（底层复用 [`SearchBoxState`] 驱动路径联想、MRU 历史与内联搜索）。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AddressBarState {
-    /// 是否处于全路径文本编辑模式。
     pub editing: bool,
-    /// 编辑缓冲区内容（与 `edit_core.text()` 同步，保持向后兼容）。
     pub edit_buffer: String,
-    /// 历史后退栈。
     pub back_stack: Vec<Vec<String>>,
-    /// 历史前进栈。
     pub forward_stack: Vec<Vec<String>>,
-    /// 全路径原位编辑核心（与 `path_search.edit` 保持同步，兼容外部读取）。
     pub edit_core: TextEditState,
-    /// 右侧内联搜索框编辑核心（与 `inline_search.edit` 保持同步，兼容外部读取）。
     pub search_core: TextEditState,
-    /// 右侧内联搜索框是否处于聚焦态。
     pub search_focused: bool,
-    /// 待宿主消费的离散交互事件队列。
     pub pending_events: Vec<AddressBarEvent>,
-    /// 缓存的后退可用状态。
     pub can_go_back: bool,
-    /// 缓存的前进可用状态。
     pub can_go_forward: bool,
-    /// 缓存的向上一级可用状态。
     pub can_go_up: bool,
-    /// 历史/补全下拉浮层是否处于展开状态。
     pub dropdown_open: bool,
-    /// 历史/补全下拉浮层当前键盘高亮条目索引。
     pub dropdown_highlighted: Option<usize>,
-    /// 面包屑内置子目录/命名空间下拉浮层当前展开的锚点。
     pub breadcrumb_dropdown_anchor: Option<BreadcrumbDropdownAnchor>,
-    /// 面包屑内置下拉浮层当前键盘高亮的原始条目索引。
     pub breadcrumb_dropdown_highlighted: Option<usize>,
-    /// 面包屑内置下拉浮层的垂直滚动条目偏移。
     pub breadcrumb_dropdown_scroll: usize,
-    /// 面包屑下拉顶部内嵌瞬态搜索框是否处于展开态（默认 `false`，不占行高）。
     pub breadcrumb_dropdown_search_open: bool,
-    /// 面包屑下拉内嵌瞬态搜索框文本编辑核心（基于 [`TextEditState`] 隔离 IME 组合态）。
     pub breadcrumb_dropdown_search_core: TextEditState,
-    /// 面包屑下拉 Footer 键盘图标触发的零闪烁二级快捷键悬停浮层状态机（与编辑态 `dropdown_shortcut_popover` 独立）。
     pub breadcrumb_dropdown_shortcut_popover: NestedHoverPopoverState,
-    /// 最近一次布局计算得到的面包屑下拉 Footer 键盘图标按钮矩形。
     pub breadcrumb_dropdown_footer_keyboard_rect: Rect,
-    /// 当前指针悬停的子热区（用于高亮对应按钮或分段）。
     pub hovered_hit: Option<AddressBarHitKind>,
-    /// 当前指针按下的子热区（用于高亮对应按钮或分段的按压态）。
     pub pressed_hit: Option<AddressBarHitKind>,
-    /// 主地址栏路径编辑、联想过滤、幽灵补全、`query_seq` 防乱序与 MRU 历史状态机。
     pub path_search: SearchBoxState,
-    /// 右侧内联搜索框复用 [`SearchBoxState`] 状态机。
     pub inline_search: SearchBoxState,
-    /// Q9 智能 `Enter` 标记：用户是否已通过方向键或指针主动选中建议项。
     pub user_selected_suggestion: bool,
-    /// 下拉 Footer 右侧键盘图标触发的零闪烁二级快捷键悬停浮层状态机。
     pub dropdown_shortcut_popover: NestedHoverPopoverState,
-    /// 最近一次布局计算得到的下拉 Footer 键盘图标按钮矩形。
     pub dropdown_footer_keyboard_rect: Rect,
-    /// 最近一次从 `desc.history_paths` 同步的历史快照（避免重复覆写内存删除结果）。
     last_desc_history: Vec<String>,
-    /// 当前正在进行的指针文本拖选目标（松开指针或退出编辑/失焦后重置为 `None`）。
     active_pointer_drag: Option<AddressBarPointerDragTarget>,
 }
 
 impl AddressBarState {
-    /// 创建默认地址栏状态。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 取出并清空待处理的地址栏交互事件。
     pub fn drain_events(&mut self) -> Vec<AddressBarEvent> {
         std::mem::take(&mut self.pending_events)
     }
 
-    /// 返回主地址栏当前查询序列号（用于外部异步路径枚举结果防乱序覆盖）。
     #[must_use]
     pub const fn query_seq(&self) -> u64 {
         self.path_search.query_seq
     }
 
-    /// 应用外部异步路径枚举补全结果；若 `seq < self.query_seq()` 则视为过期乱序回包并丢弃。
     pub fn apply_async_completions(&mut self, seq: u64, suggestions: Vec<String>) -> bool {
         let items: Vec<SearchItem> = suggestions
             .into_iter()
@@ -2027,19 +1731,16 @@ impl AddressBarState {
         self.apply_async_search_items(seq, items)
     }
 
-    /// 应用外部异步路径枚举 [`SearchItem`] 列表；若 `seq < self.query_seq()` 则视为过期乱序回包并丢弃。
     pub fn apply_async_search_items(&mut self, seq: u64, items: Vec<SearchItem>) -> bool {
         if !self.path_search.apply_external_results(seq, items) {
             return false;
         }
-        // 异步结果到达不自动抢占 Enter，保持 Q9 智能提交语义：未主动选择仍优先提交原输入文本。
         self.path_search.highlighted_index = None;
         self.dropdown_highlighted = None;
         self.user_selected_suggestion = false;
         true
     }
 
-    /// 写入一条内存态 MRU 历史路径（去重并置顶，框架层零磁盘 I/O）。
     pub fn push_history(&mut self, path: impl Into<String>) {
         let path = path.into();
         let trimmed = path.trim().to_owned();
@@ -2048,13 +1749,11 @@ impl AddressBarState {
         }
     }
 
-    /// 返回当前内存态 MRU 历史条目只读切片。
     #[must_use]
     pub fn history_entries(&self) -> &[SearchHistoryEntry] {
         &self.path_search.history
     }
 
-    /// 按下标删除单条内存态 MRU 历史并派发 [`AddressBarEvent::HistoryDeleted`]。
     pub fn delete_history_at(&mut self, desc: &AddressBarDesc, index: usize) -> bool {
         self.sync_history_from_desc(desc);
         let Some(entry) = self.path_search.history.get(index).cloned() else {
@@ -2084,7 +1783,6 @@ impl AddressBarState {
         true
     }
 
-    /// 清空全部内存态 MRU 历史记录。
     pub fn clear_history(&mut self) {
         self.path_search.clear_history();
         self.dropdown_highlighted = None;
@@ -2168,7 +1866,6 @@ impl AddressBarState {
         }
     }
 
-    /// 解析当前下拉浮层应展示的条目列表（复用 [`SearchBoxState`] 与 [`SearchMatcher`]，含匹配高亮区间）。
     pub fn resolve_dropdown_items(
         &mut self,
         desc: &AddressBarDesc,
@@ -2239,7 +1936,6 @@ impl AddressBarState {
         (Some(AddressBarDropdownMode::History), items)
     }
 
-    /// 计算编辑态 `CompletionMode::InlineGhost` 幽灵补全后缀（复用 `SearchBoxState::inline_ghost_suffix`）。
     #[must_use]
     pub fn inline_ghost_suffix(&mut self, desc: &AddressBarDesc) -> Option<String> {
         if !self.editing {
@@ -2254,7 +1950,6 @@ impl AddressBarState {
         })
     }
 
-    /// 返回当前活动编辑缓冲区文本（兼容仅写入 `edit_buffer` 的既有调用点）。
     #[must_use]
     pub fn current_edit_text(&self) -> &str {
         if self.edit_core.text().is_empty() && !self.edit_buffer.is_empty() {
@@ -2264,7 +1959,6 @@ impl AddressBarState {
         }
     }
 
-    /// 切换进入全路径编辑态并全选路径文本（同时打开下拉浮层以便有历史/补全条目时立即展示）。
     pub fn begin_edit(&mut self, current_path: &str) {
         self.editing = true;
         self.user_selected_suggestion = false;
@@ -2281,7 +1975,6 @@ impl AddressBarState {
         self.sync_path_to_legacy();
     }
 
-    /// 清空编辑态路径缓冲并派发 [`AddressBarEvent::EditCleared`]。
     pub fn clear_edit(&mut self) -> bool {
         self.sync_legacy_to_path();
         if !self.editing || self.current_edit_text().is_empty() {
@@ -2297,7 +1990,6 @@ impl AddressBarState {
         true
     }
 
-    /// 显式展开历史路径下拉浮层并发射 [`AddressBarEvent::HistoryDropdownToggled`]。
     pub fn open_history_dropdown(&mut self, desc: &AddressBarDesc) -> bool {
         self.sync_history_from_desc(desc);
         if self.path_search.history.is_empty() {
@@ -2315,7 +2007,6 @@ impl AddressBarState {
         true
     }
 
-    /// 收起当前展开的历史或补全下拉浮层，并同步关闭二级快捷键悬停浮层。
     pub fn close_dropdown(&mut self) -> bool {
         if !self.dropdown_open && !self.path_search.open && !self.dropdown_shortcut_popover.open {
             return false;
@@ -2330,7 +2021,6 @@ impl AddressBarState {
         true
     }
 
-    /// 推进面包屑下拉 Footer 二级快捷键悬停浮层状态机，返回二级浮层可见性是否变化。
     pub fn update_breadcrumb_dropdown_hover(
         &mut self,
         desc: &AddressBarDesc,
@@ -2367,7 +2057,6 @@ impl AddressBarState {
             .update_pointer(pos, now_ms)
     }
 
-    /// 推进历史/补全与面包屑下拉 Footer 二级快捷键悬停浮层状态机，返回二级浮层可见性是否变化。
     pub fn update_dropdown_hover(&mut self, desc: &AddressBarDesc, pos: Vec2, now_ms: u64) -> bool {
         let bdd_changed = self.update_breadcrumb_dropdown_hover(desc, pos, now_ms);
         let Some(footer) = desc
@@ -2417,14 +2106,12 @@ impl AddressBarState {
         self.dropdown_shortcut_popover.update_pointer(pos, now_ms) || bdd_changed
     }
 
-    /// 推进二级快捷键悬停浮层宽限期超时关闭检查，超时关闭时返回 `true`。
     pub fn tick_dropdown_hover(&mut self, now_ms: u64) -> bool {
         let edit_tick = self.dropdown_shortcut_popover.tick(now_ms);
         let bdd_tick = self.breadcrumb_dropdown_shortcut_popover.tick(now_ms);
         edit_tick || bdd_tick
     }
 
-    /// 判断点 `pos` 是否命中地址栏当前展开的一级下拉浮层、面包屑下拉浮层或二级快捷键浮层（含安全桥接区）。
     #[must_use]
     pub fn owns_popup_point(&self, desc: &AddressBarDesc, pos: Vec2) -> bool {
         if self.dropdown_shortcut_popover.open && self.dropdown_shortcut_popover.contains_point(pos)
@@ -2463,7 +2150,6 @@ impl AddressBarState {
         false
     }
 
-    /// 外部点击一步关闭全部浮层并退出编辑态（含 Light-Dismiss 防重开时间戳记录）。
     pub fn outside_dismiss(&mut self, now_ms: u64) -> bool {
         let was_active = self.editing
             || self.search_focused
@@ -2498,19 +2184,16 @@ impl AddressBarState {
         was_active
     }
 
-    /// 返回面包屑内置子目录/命名空间下拉浮层是否处于展开状态。
     #[must_use]
     pub fn is_breadcrumb_dropdown_open(&self) -> bool {
         self.breadcrumb_dropdown_anchor.is_some()
     }
 
-    /// 返回面包屑下拉内嵌瞬态搜索框当前是否处于展开态。
     #[must_use]
     pub const fn is_breadcrumb_dropdown_search_open(&self) -> bool {
         self.breadcrumb_dropdown_search_open
     }
 
-    /// 返回面包屑下拉当前是否处于非空查询过滤态。
     #[must_use]
     pub fn is_breadcrumb_dropdown_filtering(&self) -> bool {
         self.breadcrumb_dropdown_search_open
@@ -2521,17 +2204,11 @@ impl AddressBarState {
                 .is_empty()
     }
 
-    /// 返回面包屑下拉内嵌搜索框当前查询文本。
     #[must_use]
     pub fn breadcrumb_dropdown_search_query(&self) -> &str {
         self.breadcrumb_dropdown_search_core.text()
     }
 
-    /// 按当前面包屑下拉瞬态搜索词解析过滤、相关性排序与高亮区间后的条目列表。
-    ///
-    /// * 当搜索框隐藏或查询为空时，按原始顺序全量返回（`score == 0`、`label_char_ranges` 为空）；
-    /// * 当查询非空时，复用 [`SearchMatcher`]（跟随全局拼音/双拼配置）过滤并按相关性降序排序，
-    ///   同时保留每个条目在 `desc.breadcrumb_dropdown_items` 中的原始 `original_index`。
     #[must_use]
     pub fn resolve_breadcrumb_dropdown_items(
         &self,
@@ -2580,7 +2257,6 @@ impl AddressBarState {
         hits
     }
 
-    /// 清空并重新隐藏面包屑下拉内嵌搜索框，恢复全量列表与初始滚动位置。
     fn hide_breadcrumb_dropdown_search(&mut self) {
         self.breadcrumb_dropdown_search_open = false;
         self.breadcrumb_dropdown_search_core = TextEditState::new();
@@ -2588,7 +2264,6 @@ impl AddressBarState {
         self.breadcrumb_dropdown_scroll = 0;
     }
 
-    /// 搜索词变化后同步重置滚动位置并将键盘高亮对齐至最佳匹配条目。
     fn sync_breadcrumb_dropdown_after_query_change(&mut self, desc: &AddressBarDesc) {
         self.breadcrumb_dropdown_scroll = 0;
         if self.is_breadcrumb_dropdown_filtering() {
@@ -2599,7 +2274,6 @@ impl AddressBarState {
         }
     }
 
-    /// 显式打开指定锚点的面包屑内置下拉浮层（默认隐藏搜索框，并重置高亮、滚动与瞬态搜索词）。
     pub fn open_breadcrumb_dropdown(&mut self, anchor: BreadcrumbDropdownAnchor) {
         self.close_dropdown();
         self.search_focused = false;
@@ -2613,7 +2287,6 @@ impl AddressBarState {
         self.breadcrumb_dropdown_footer_keyboard_rect = Rect::ZERO;
     }
 
-    /// 收起当前展开的面包屑内置下拉浮层（自动清空瞬态搜索词、隐藏搜索框并关闭二级快捷键浮层）。
     pub fn close_breadcrumb_dropdown(&mut self) -> bool {
         if self.breadcrumb_dropdown_anchor.is_none()
             && !self.breadcrumb_dropdown_search_open
@@ -2631,7 +2304,6 @@ impl AddressBarState {
         true
     }
 
-    /// 处理面包屑内置下拉浮层的滚轮滚动事件（指针位于浮层内且列表超长时消费）。
     pub fn handle_wheel(&mut self, desc: &AddressBarDesc, point: Vec2, delta_y: f32) -> bool {
         let layout = compute_layout(desc);
         let Some(dd) = layout.compute_breadcrumb_dropdown_layout_for_state(desc, self) else {
@@ -2684,7 +2356,6 @@ impl AddressBarState {
         true
     }
 
-    /// 解析当前 `Tab` 或末尾 `ArrowRight` 按键应接受的路径前缀自动补全目标。
     #[must_use]
     pub fn resolve_completion(&self, desc: &AddressBarDesc) -> Option<String> {
         if !self.editing {
@@ -2714,7 +2385,6 @@ impl AddressBarState {
         None
     }
 
-    /// 接受当前路径前缀自动补全建议，写回编辑缓冲并派发 [`AddressBarEvent::CompletionAccepted`]。
     pub fn accept_completion(&mut self, desc: &AddressBarDesc) -> bool {
         let Some(accepted) = self.resolve_completion(desc) else {
             return false;
@@ -2777,7 +2447,6 @@ impl AddressBarState {
         true
     }
 
-    /// 提交编辑路径、发射 [`AddressBarEvent::PathSubmitted`] 并解析为分段列表。
     pub fn commit_edit(&mut self) -> Vec<String> {
         self.active_pointer_drag = None;
         self.editing = false;
@@ -2805,7 +2474,6 @@ impl AddressBarState {
         segs
     }
 
-    /// 取消全路径编辑并恢复面包屑态，发射 [`AddressBarEvent::EditCancelled`]。
     pub fn cancel_edit(&mut self) {
         self.active_pointer_drag = None;
         if self.editing {
@@ -2822,7 +2490,6 @@ impl AddressBarState {
         }
     }
 
-    /// 失焦处理：若正在编辑路径则取消编辑；同时取消搜索框聚焦并收起全部下拉浮层。
     pub fn handle_blur(&mut self) {
         self.active_pointer_drag = None;
         self.cancel_edit();
@@ -2840,7 +2507,6 @@ impl AddressBarState {
         self.close_breadcrumb_dropdown();
     }
 
-    /// 清空右侧内联搜索框内容并发射 `SearchChanged("")`。
     pub fn clear_search(&mut self) -> bool {
         self.sync_legacy_to_inline();
         if self.inline_search.edit.text().is_empty() {
@@ -2883,7 +2549,6 @@ impl AddressBarState {
         }
     }
 
-    /// 处理指针移动事件：更新悬停热区，并在下拉展开时驱动 1.5px 死区隔离的高亮追踪（同步设置主动选中标记）。
     pub fn handle_pointer_move(&mut self, desc: &AddressBarDesc, pos: Vec2) -> bool {
         self.sync_history_from_desc(desc);
         let hit = self.hit_test(desc, pos);
@@ -2914,7 +2579,6 @@ impl AddressBarState {
         false
     }
 
-    /// 对指定坐标执行精确命中测试。
     #[must_use]
     pub fn hit_test(&self, desc: &AddressBarDesc, point: Vec2) -> Option<AddressBarHitKind> {
         let layout = compute_layout(desc);
@@ -3019,12 +2683,10 @@ impl AddressBarState {
         None
     }
 
-    /// 处理指针左键点击事件（纯状态机，返回是否消费该点击）。
     pub fn handle_click(&mut self, desc: &AddressBarDesc, point: Vec2) -> bool {
         self.handle_click_at(desc, point, 0)
     }
 
-    /// 带毫秒时间戳的指针左键点击事件处理（供内联搜索框 Light-Dismiss 防抖判断使用）。
     pub fn handle_click_at(&mut self, desc: &AddressBarDesc, point: Vec2, now_ms: u64) -> bool {
         self.can_go_back = desc.can_go_back;
         self.can_go_forward = desc.can_go_forward;
@@ -3240,7 +2902,6 @@ impl AddressBarState {
                 self.close_dropdown();
                 self.close_breadcrumb_dropdown();
                 if was_editing {
-                    // 从路径编辑态直接切到内联搜索框时，不应被旧的外部关闭防抖窗口拦住。
                     self.inline_search.last_outside_dismiss_ms = None;
                 }
                 if let Some(sb_desc) = desc.inline_search_desc(&layout) {
@@ -3255,7 +2916,6 @@ impl AddressBarState {
                 true
             }
             None => {
-                // 外部点击：点击地址栏本体与下拉之外一步收起下拉并退出编辑态
                 let was_active = self.editing
                     || self.search_focused
                     || self.dropdown_open
@@ -3266,12 +2926,10 @@ impl AddressBarState {
         }
     }
 
-    /// 处理键盘快捷键与文本编辑按键（含 `Ctrl+L`、`Alt+D`、`Tab`、末尾 `ArrowRight`、`Shift+Delete`、智能 `Enter`、`Esc`）。
     pub fn handle_key(&mut self, desc: &AddressBarDesc, chord: KeyChord) -> bool {
         self.handle_key_with_outcome(desc, chord).handled
     }
 
-    /// 处理统一命令系统的地址栏与文本编辑命令（`ADDRESS_BAR_*`、`FIND_OPEN`、`TEXT_*`）。
     pub fn handle_command(
         &mut self,
         desc: &AddressBarDesc,
@@ -3385,7 +3043,6 @@ impl AddressBarState {
         AddressBarKeyOutcome::default()
     }
 
-    /// 处理基础键盘导航与文本编辑按键，并返回完整结果。
     pub fn handle_key_with_outcome(
         &mut self,
         desc: &AddressBarDesc,
@@ -3424,11 +3081,9 @@ impl AddressBarState {
                 }
 
                 KeyName::Named("Enter") => {
-                    // 严格遵守 ADR-0011：IME 组合态绝不提交路径。
                     if self.edit_core.preedit().is_some() || self.path_search.is_composing() {
                         return AddressBarKeyOutcome::default();
                     }
-                    // Q9 智能 Enter：仅当用户主动通过方向键/指针选中建议项时才提交高亮条目，否则提交原输入文本。
                     if self.user_selected_suggestion && self.dropdown_open {
                         if let Some(idx) = self.dropdown_highlighted {
                             let (mode, items) = self.resolve_dropdown_items(desc);
@@ -3466,9 +3121,6 @@ impl AddressBarState {
                     return AddressBarKeyOutcome::from_handled(true);
                 }
                 KeyName::Named("Escape") => {
-                    // 两段式 Esc 退栈（对齐 ADR-0064 SearchBox）：
-                    // 1) 若当前存在可见的候选/历史下拉窗口，第 1 下 Esc 仅关闭下拉并保留编辑态与文本；
-                    // 2) 下拉已关闭（或无可见条目）时，第 2 下 Esc 才取消编辑并回到面包屑态。
                     if self.dropdown_open && self.active_dropdown_info(desc).is_some() {
                         self.close_dropdown();
                         self.pending_events
@@ -3501,7 +3153,6 @@ impl AddressBarState {
                     );
                 }
                 KeyName::Named("Enter") => {
-                    // 严格遵守 ADR-0011 / ADR-0064：IME 预编辑组合态绝不提交选中条目。
                     if self.breadcrumb_dropdown_search_core.preedit().is_some() {
                         return AddressBarKeyOutcome::default();
                     }
@@ -3532,10 +3183,6 @@ impl AddressBarState {
                     );
                 }
                 KeyName::Named("Escape") => {
-                    // 严格执行两段退栈（兼顾 ADR-0064 IME 取消优先级）：
-                    // 0) IME 组合态先取消预编辑；
-                    // 1) 搜索框已展开或有词时先清空并隐藏搜索框、恢复全量列表；
-                    // 2) 搜索框已隐藏时关闭面包屑下拉浮层。
                     if self.breadcrumb_dropdown_search_core.preedit().is_some() {
                         let _ = reduce_text_input(
                             &TextInputDesc::new(Rect::ZERO),
@@ -3672,13 +3319,11 @@ impl AddressBarState {
         AddressBarKeyOutcome::default()
     }
 
-    /// 返回当前是否正在对编辑框或内联搜索框进行指针文本拖选。
     #[must_use]
     pub const fn is_pointer_dragging_text(&self) -> bool {
         self.active_pointer_drag.is_some()
     }
 
-    /// 带真实文本宽度测量回调的指针按下文本选区入口（支持单击定位、Shift 扩选、双击选词、三击全选与拖拽起点）。
     pub fn handle_pointer_down_with_measure<F>(
         &mut self,
         desc: &AddressBarDesc,
@@ -3749,7 +3394,6 @@ impl AddressBarState {
         false
     }
 
-    /// 带真实文本宽度测量回调的指针拖拽选区更新入口。
     pub fn handle_pointer_drag_with_measure<F>(
         &mut self,
         desc: &AddressBarDesc,
@@ -3796,7 +3440,6 @@ impl AddressBarState {
         }
     }
 
-    /// 结束当前指针文本拖选并派发 [`TextInputEvent::PointerUp`]。
     pub fn handle_pointer_up(&mut self) -> bool {
         let Some(target) = self.active_pointer_drag.take() else {
             return false;
@@ -3825,7 +3468,6 @@ impl AddressBarState {
         true
     }
 
-    /// 无字形测量器时的指针按下文本选区便捷封装（基于 `ADDRESS_BAR_FONT_SIZE` 估算中英文混合宽度）。
     pub fn handle_pointer_down(
         &mut self,
         desc: &AddressBarDesc,
@@ -3839,14 +3481,12 @@ impl AddressBarState {
         })
     }
 
-    /// 无字形测量器时的指针拖拽选区便捷封装（基于 `ADDRESS_BAR_FONT_SIZE` 估算中英文混合宽度）。
     pub fn handle_pointer_drag(&mut self, desc: &AddressBarDesc, point: Vec2) -> bool {
         self.handle_pointer_drag_with_measure(desc, point, |s| {
             estimate_address_bar_text_width(s, ADDRESS_BAR_FONT_SIZE)
         })
     }
 
-    /// 将完整文本输入事件（含 IME 预编辑/提交/取消、剪贴板粘贴/复制）分发至当前激活的 [`SearchBoxState`]。
     pub fn handle_text_event(
         &mut self,
         desc: &AddressBarDesc,
@@ -3862,7 +3502,6 @@ impl AddressBarState {
                 &SearchBoxEvent::Text(event.clone()),
             );
             if outcome.query_changed {
-                // 查询变更时重置主动选择状态（Q9），并清除自动预选高亮。
                 self.user_selected_suggestion = false;
                 self.path_search.highlighted_index = None;
                 self.path_search.open = true;
@@ -3936,7 +3575,6 @@ impl AddressBarState {
     }
 }
 
-/// 为地址栏子热区生成确定性子节点键。
 #[must_use]
 pub const fn address_bar_sub_node(node: u64, kind: AddressBarHitKind) -> u64 {
     let salt: u64 = match kind {
@@ -3961,8 +3599,6 @@ pub const fn address_bar_sub_node(node: u64, kind: AddressBarHitKind) -> u64 {
     node ^ salt
 }
 
-/// 判断给定命中节点键是否归属于当前地址栏主体或其任意子热区（含历史/补全与面包屑下拉浮层条目）。
-/// 将命中的地址栏子热区节点键反解为对应的面包屑分段下标（O(1) 常量盐值反解）。
 #[must_use]
 pub const fn resolve_address_bar_segment_hit(
     root_node: u64,
@@ -3976,7 +3612,6 @@ pub const fn resolve_address_bar_segment_hit(
     None
 }
 
-/// 将命中的地址栏子热区节点键反解为 [`AddressBarHitKind`]（供右键菜单等宿主交互直接复用）。
 #[must_use]
 pub const fn resolve_address_bar_sub_node(
     root_node: u64,
@@ -4018,13 +3653,11 @@ pub const fn resolve_address_bar_sub_node(
     }
 }
 
-/// 为地址栏历史/自动补全下拉浮层派生稳定浮层表面键（ADR-0060）。
 #[must_use]
 pub const fn address_bar_dropdown_overlay_key(root_node: u64) -> u64 {
     root_node ^ 0x4142_4F56_0001
 }
 
-/// 为地址栏面包屑子目录/命名空间下拉浮层派生稳定浮层表面键（ADR-0060）。
 #[must_use]
 pub const fn address_bar_breadcrumb_dropdown_overlay_key(root_node: u64) -> u64 {
     root_node ^ 0x4142_4F56_0002
@@ -4113,7 +3746,6 @@ fn dropdown_history_delete_rect(row_rect: Rect) -> Rect {
     )
 }
 
-/// 为地址栏下拉匹配条目构建 [`RichTextLineDesc`]（复用 [`SearchBox`](crate::search_box) 语义主色高亮）。
 #[must_use]
 pub fn build_dropdown_row_rich_text(
     rect: Rect,
@@ -4124,7 +3756,6 @@ pub fn build_dropdown_row_rich_text(
     build_search_row_rich_text(rect, resolved, font_size, z)
 }
 
-/// 为面包屑下拉匹配条目构建 [`RichTextLineDesc`]（通过 [`build_highlight_spans`] 标记匹配字符区间）。
 #[must_use]
 pub fn build_breadcrumb_dropdown_row_rich_text(
     rect: Rect,
@@ -4155,7 +3786,6 @@ fn rect_to_i32(r: Rect) -> [i32; 4] {
     ]
 }
 
-/// 计算下拉 Footer 右侧键盘快捷键图标按钮矩形。
 fn compute_footer_keyboard_rect(footer_rect: Rect) -> Rect {
     let btn = INPUT_DROPDOWN_KEYBOARD_BUTTON_SIZE;
     Rect::new(
@@ -4166,7 +3796,6 @@ fn compute_footer_keyboard_rect(footer_rect: Rect) -> Rect {
     )
 }
 
-/// 若指定二级快捷键悬停浮层处于打开态则关闭并清零键盘图标热区，返回可见性是否变化。
 fn close_hover_popover_if_open(
     popover: &mut NestedHoverPopoverState,
     keyboard_rect: &mut Rect,
@@ -4180,7 +3809,6 @@ fn close_hover_popover_if_open(
     }
 }
 
-/// 估算尾部空白字符的总水平步进宽度，避免仅发射非空字形的 shaper 丢失段尾空格间距。
 fn trailing_whitespace_advance(trailing_ws: &str, font_size: f32) -> f32 {
     let space_w = (font_size * 0.32).max(4.0);
     trailing_ws
@@ -4197,7 +3825,6 @@ fn trailing_whitespace_advance(trailing_ws: &str, font_size: f32) -> f32 {
         .sum()
 }
 
-/// 通过调用方提供的文本塑形回调测量单行文本步进宽度（含尾随空白宽度保护与空 shaper 回退）。
 fn measure_text_advance_with_shaper<F>(shape: &mut F, text: &str, font_size: f32) -> f32
 where
     F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>,
@@ -4220,7 +3847,6 @@ where
     base_w + trailing_w
 }
 
-/// 基于字号估算中英文混合文本宽度（供无字形测量器场景的指针偏移命中）。
 fn estimate_address_bar_text_width(text: &str, font_size: f32) -> f32 {
     let narrow = (font_size * 0.56).max(6.0);
     let wide = (font_size * 0.96).max(narrow);
@@ -4229,7 +3855,6 @@ fn estimate_address_bar_text_width(text: &str, font_size: f32) -> f32 {
         .sum()
 }
 
-/// 根据相对文本起点的水平坐标按字符中点吸附至最近的 UTF-8 字符边界字节偏移。
 fn byte_offset_for_x<F>(text: &str, local_x: f32, mut measure_width: F) -> usize
 where
     F: FnMut(&str) -> f32,
@@ -4287,12 +3912,9 @@ fn chord_to_text_event(chord: KeyChord) -> Option<TextInputEvent> {
     }
 }
 
-/// 地址栏编辑态与内联搜索框的已测量文本视觉信息（光标、选区与 IME 预编辑下划线）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AddressBarTextVisual {
-    /// 主地址栏编辑态光标、选区与 IME 几何信息（仅 `state.editing == true` 时生效）。
     pub edit_visual: TextInputVisual,
-    /// 右侧内联搜索框光标、选区与 IME 几何信息（仅 `state.search_focused == true` 且非折叠时生效）。
     pub search_visual: TextInputVisual,
 }
 
@@ -4311,10 +3933,6 @@ impl Default for AddressBarTextVisual {
     }
 }
 
-/// 根据编辑核心状态与文本测量回调计算光标竖线、选区高亮矩形与 IME 预编辑下划线矩形。
-///
-/// 兼容旧签名，默认按常亮相位（`caret_blink_visible = true`）计算光标可见性；
-/// 运行时驱动闪烁请调用 [`compute_text_edit_visual_with_blink`]。
 #[must_use]
 pub fn compute_text_edit_visual<F>(
     edit: &TextEditState,
@@ -4328,7 +3946,6 @@ where
     compute_text_edit_visual_with_blink(edit, text_rect, active, true, measure_width)
 }
 
-/// 根据编辑核心状态、当前闪烁相位与文本测量回调计算光标竖线、选区高亮矩形与 IME 预编辑下划线矩形。
 #[must_use]
 pub fn compute_text_edit_visual_with_blink<F>(
     edit: &TextEditState,
@@ -4382,7 +3999,6 @@ where
     }
 }
 
-/// 发射编辑态选区高亮矩形（槽位恒定，通过不透明度切换显隐）。
 fn push_selection_overlay(
     visual: &TextInputVisual,
     active: bool,
@@ -4412,7 +4028,6 @@ fn push_selection_overlay(
     primitives.push(selection);
 }
 
-/// 发射编辑态光标竖线与 IME 预编辑下划线（槽位恒定，通过不透明度切换显隐）。
 fn push_caret_and_preedit_overlays(
     visual: &TextInputVisual,
     active: bool,
@@ -4459,7 +4074,6 @@ fn push_caret_and_preedit_overlays(
     primitives.push(preedit);
 }
 
-/// Emit a clipped address bar text layer with full-opacity (`1.0`) primary glyphs.
 #[must_use]
 pub fn emit_address_bar_text_layer(
     primary_glyphs: &[GlyphQuad],
@@ -4481,7 +4095,6 @@ pub fn emit_address_bar_text_layer(
     )
 }
 
-/// Emit a clipped address bar text layer with per-run primary glyph opacities.
 #[must_use]
 pub fn emit_address_bar_text_layer_with_runs(
     primary_runs: &[(&[GlyphQuad], f32)],
@@ -4542,7 +4155,6 @@ pub fn emit_address_bar_text_layer_with_runs(
     }
 }
 
-/// Emit address bar dropdown text overlay with uniform full opacity (`1.0`).
 #[must_use]
 pub fn emit_address_bar_dropdown_text_overlay(
     overlay_key: u64,
@@ -4561,7 +4173,6 @@ pub fn emit_address_bar_dropdown_text_overlay(
     )
 }
 
-/// Emit address bar dropdown text overlay with per-row glyph opacities.
 #[must_use]
 pub fn emit_address_bar_dropdown_text_overlay_runs(
     overlay_key: u64,
@@ -4578,7 +4189,6 @@ pub fn emit_address_bar_dropdown_text_overlay_runs(
     )
 }
 
-/// 携带自适应落位方向发射地址栏下拉浮层条目文本层，与底板浮层按同键同步滑出动效。
 #[must_use]
 pub fn emit_address_bar_dropdown_text_overlay_runs_with_placement(
     overlay_key: u64,
@@ -4616,7 +4226,6 @@ pub fn emit_address_bar_dropdown_text_overlay_runs_with_placement(
     out
 }
 
-/// 发射地址栏历史/补全下拉浮层的条目文本裁剪层。
 #[must_use]
 pub fn emit_address_bar_dropdown_text_layer(
     dropdown_glyphs: &[GlyphQuad],
@@ -4643,7 +4252,6 @@ pub fn emit_address_bar_dropdown_text_layer(
     }
 }
 
-/// 发射双模复合地址栏（外部导航按钮簇 + 一体化双模地址框 + 可选内联搜索框，严格保持 24 态恒定图元数）。
 #[must_use]
 pub fn emit_address_bar(
     node: u64,
@@ -4663,10 +4271,6 @@ pub fn emit_address_bar(
     )
 }
 
-/// 发射双模复合地址栏外框、导航按钮、图标、子热区与无障碍节点（不含文本与光标/选区/IME 占位图元）。
-///
-/// 适用于宿主在独立 `push_clip` 裁剪层中通过 [`emit_address_bar_text_layer`] 发射文本与编辑叠加层的场景，
-/// 避免在底层外框中重复发射不可见的占位图元。
 #[must_use]
 pub fn emit_address_bar_chrome(
     node: u64,
@@ -4677,8 +4281,6 @@ pub fn emit_address_bar_chrome(
     emit_address_bar_chrome_with_shaper(node, desc, state, control, |_, _, _| Vec::new())
 }
 
-/// 发射双模复合地址栏外框、导航按钮、图标、子热区与无障碍节点，
-/// 并通过 `shape` 回调为下拉 Footer 辅助说明与二级快捷键浮层塑形真实文本字形。
 #[must_use]
 pub fn emit_address_bar_chrome_with_shaper<F>(
     node: u64,
@@ -4704,7 +4306,6 @@ where
     )
 }
 
-/// 发射双模复合地址栏，支持区分主文本与次级色占位文本字形，以及编辑态/搜索框的光标、选区与 IME 预编辑下划线。
 #[must_use]
 pub fn emit_address_bar_with_visual(
     node: u64,
@@ -4727,7 +4328,6 @@ pub fn emit_address_bar_with_visual(
     )
 }
 
-/// 发射双模复合地址栏，并在展开历史/补全下拉浮层时一并绘制条目文本字形。
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn emit_address_bar_with_dropdown(
@@ -4753,7 +4353,6 @@ pub fn emit_address_bar_with_dropdown(
     )
 }
 
-/// 发射双模复合地址栏与下拉浮层，并通过 `shape` 回调为 Footer 说明文案与二级快捷键浮层塑形真实文本字形。
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn emit_address_bar_with_dropdown_and_shaper<F>(
@@ -4807,7 +4406,6 @@ where
     let mut payloads = Vec::with_capacity(total_glyphs);
     let mut icons = Vec::with_capacity(10 + layout.segments.len());
 
-    // 1. 左段：外部 4 枚导航按钮槽位（后退/前进/向上/刷新，位于地址框之外）
     let nav_slots: [(Option<Rect>, AddressBarHitKind, bool); 4] = [
         (
             layout.back_rect,
@@ -4827,7 +4425,6 @@ where
             continue;
         };
         let active = !control.disabled && enabled;
-        // 仅在 `pressed_hit` / `hovered_hit` 精确命中对应按钮时才高亮，避免空白悬停误高亮后退按钮
         let is_pressed = active
             && (state.pressed_hit == Some(kind)
                 || (state.hovered_hit == Some(kind) && control.phase == PointerPhase::Pressed));
@@ -4853,7 +4450,6 @@ where
             _ => None,
         };
         if let Some(icon) = nav_icon {
-            // 四枚导航按钮统一锁定 16px 光学尺寸居中绘制，彻底杜绝 Refresh 图标被放大至 32×32 容器尺寸。
             let nav_slot = match kind {
                 AddressBarHitKind::NavBack => 1,
                 AddressBarHitKind::NavForward => 2,
@@ -4883,7 +4479,6 @@ where
         }
     }
 
-    // 2. 中段：一体化双模地址框
     let addr_r = layout.address_rect;
     let is_borderless_pill = desc.chrome_style == AddressBarChromeStyle::BorderlessPill;
     let bar_radius = if is_borderless_pill {
@@ -4891,7 +4486,6 @@ where
     } else {
         BAR_RADIUS
     };
-    // 悬停或按压地址框内部任意子热区时，外框/胶囊底色保持悬停高亮不闪烁
     let addr_sub_active = matches!(
         state.hovered_hit,
         Some(
@@ -4945,8 +4539,6 @@ where
         z,
     ));
 
-    // 聚焦/编辑态底部 2px 强调线（图元始终存在，通过透明度切换保证 24 态图元数恒定）
-    // 聚焦右侧内联搜索框且非编辑态时，左侧地址栏强调线熄灭。
     primitives.push(focus_underline(
         addr_r,
         bar_radius,
@@ -4958,7 +4550,6 @@ where
         },
     ));
 
-    // 左侧固定 16×16 根目录/驱动器图标（支持彩色外部纹理或单色矢量回退）
     let root_icon = desc.root_icon();
     let root_icon_color = if control.disabled {
         Token::TEXT_DISABLED
@@ -4987,7 +4578,6 @@ where
         }
     }
 
-    // 根图标后置 `›` 分隔箭头（支持独立悬停/按压与展开态反馈；编辑态置透明以保持图元数恒定）
     if let Some(rc_r) = layout.root_chevron_rect {
         let rc_open = !state.editing
             && state.breadcrumb_dropdown_anchor == Some(BreadcrumbDropdownAnchor::Root);
@@ -5038,7 +4628,6 @@ where
         );
     }
 
-    // 溢出折叠 `«` 按钮（编辑态置透明以保持图元数恒定）
     if let Some(ov_r) = layout.overflow_rect {
         let ov_fill = if state.editing || control.disabled {
             Token::NONE
@@ -5086,7 +4675,6 @@ where
         );
     }
 
-    // 面包屑分段胶囊与条件性 `›` 展开箭头（常态透明，悬停/按下呈现圆角高亮；编辑态隐藏但保持图元数恒定）
     for seg in &layout.segments {
         let seg_kind = AddressBarHitKind::Segment(seg.index);
         let seg_desc = desc.segments.get(seg.index);
@@ -5222,7 +4810,6 @@ where
         }
     }
 
-    // 编辑态右侧清除 `×` 按钮（图元槽位恒定，非编辑态或缓冲为空时置透明以保持 24 态图元数恒定）
     if let Some(clear_r) = layout.edit_clear_rect {
         let show_edit_clear =
             !control.disabled && state.editing && !state.current_edit_text().is_empty();
@@ -5267,7 +4854,6 @@ where
         );
     }
 
-    // 主地址框最右侧历史下拉箭头 `⌄` 按钮（仅历史路径非空时绘制）
     if let Some(hd_r) = layout.history_dropdown_rect {
         let active = !control.disabled;
         let hd_fill = if !active {
@@ -5312,7 +4898,6 @@ where
         );
     }
 
-    // 3. 右段：可选可折叠内联搜索框
     if let Some(sr) = layout.search_rect {
         let search_sub_active = matches!(
             state.hovered_hit,
@@ -5418,7 +5003,6 @@ where
         }
     }
 
-    // 4. 编辑态/搜索框选区高亮、主文本与次级占位文本字形、光标与 IME 预编辑下划线
     if emit_text_overlays {
         let edit_active = state.editing && !control.disabled;
         let search_active = layout.search_rect.is_some()
@@ -5512,7 +5096,6 @@ where
         ..Default::default()
     };
 
-    // 按 #1121 混合模型发射外层自聚焦 FocusScope，并在内部按编辑/展开态声明子 FocusNode 的 TextInputMode。
     out.begin_focus_scope(
         FocusScope::new(ScopeId::from_raw(node))
             .with_self_focusable(true)
@@ -5520,7 +5103,6 @@ where
             .with_shortcut_context(unbound_input::commands::builtin_contexts::ADDRESS_BAR),
     );
 
-    // 注册独立子热区（便于输入路由器精确命中各按钮、分段与搜索框）
     if !control.disabled {
         for (slot_rect, kind, enabled, label) in [
             (
@@ -5713,7 +5295,6 @@ where
                 )
                 .with_motion(crate::overlay::OverlayMotionKind::PopupSlide)
                 .with_placement(bdd.chosen_placement);
-            // 浮层底板命中遮挡：防止点击条目间隙或内边距时事件穿透到底层常规流控件。
             overlay.hits.push(
                 HitRegion::new(overlay_key, LAYER, 0, bdd.popup_rect)
                     .with_cursor(CursorKind::Default),
@@ -5725,7 +5306,6 @@ where
                 Vec::new()
             };
 
-            // 顶部内嵌瞬态搜索框（默认隐藏为 None 不占行高；展开时显式声明 TextInputMode::Active）。
             if let Some(sb_r) = bdd.search_box_rect {
                 overlay.primitives.push(outlined(
                     sb_r,
@@ -6161,8 +5741,6 @@ where
                             && control.phase == PointerPhase::Pressed);
                     let is_selected = state.dropdown_highlighted == Some(idx);
                     let is_hovered = state.hovered_hit == Some(item_kind);
-                    // 复用 InputDropdown 统一 Fluent 2 样式（4px 胶囊 + 恒定单槽位左侧 3px 选中指示条，
-                    // 纯悬停仅铺浅底不点亮竖条），并在结构化条目显式携带前置/尾随图标或叠标时按行布局发射图标。
                     emit_input_dropdown_row_highlight_with_indicator(
                         &mut overlay,
                         row_r,
@@ -6495,7 +6073,6 @@ mod tests {
             ]
         );
 
-        // 窄宽下自动将前段折叠为 `«` 溢出按钮
         let mut narrow = desc.clone();
         narrow.rect = Rect::new(0.0, 0.0, 320.0, ADDRESS_BAR_HEIGHT);
         narrow.show_search = false;
@@ -6515,7 +6092,6 @@ mod tests {
         let layout = compute_layout(&desc);
         let mut state = AddressBarState::new();
 
-        // 点击末段右侧空白区切入编辑态并全选完整路径
         assert!(state.handle_click(&desc, layout.edit_trigger_rect.center()));
         assert!(state.editing);
         assert_eq!(state.edit_core.text(), "C:/Workspace/Assets/Shaders");
@@ -6524,12 +6100,10 @@ mod tests {
             Some("C:/Workspace/Assets/Shaders")
         );
 
-        // Esc 取消编辑
         assert!(state.handle_key(&desc, KeyChord::named("Escape")));
         assert!(!state.editing);
         assert_eq!(state.drain_events(), vec![AddressBarEvent::EditCancelled]);
 
-        // ADDRESS_BAR_FOCUS 切入编辑态，输入新路径后按 Enter 提交
         assert!(
             state
                 .handle_command(
@@ -6628,7 +6202,6 @@ mod tests {
         let icon_r = layout.search_icon_rect.expect("search icon rect");
         let clear_r = layout.search_clear_rect.expect("search clear rect");
 
-        // 默认搜索放大镜置放于搜索框右侧，清除按钮位于放大镜左侧
         assert!(
             icon_r.origin.x > sr.center().x && icon_r.max().x <= sr.max().x,
             "default search icon must be on the right side of search box"
@@ -6645,7 +6218,6 @@ mod tests {
             "search text rect must fit to the left of clear button"
         );
 
-        // 默认无外描边胶囊填充：地址框与搜索框填充 PILL_INPUT_FILL 且无描边（border = NONE, width = 0）
         let state = AddressBarState::new();
         let out = emit_address_bar(1, &desc, &state, ControlState::default(), &[]);
         let addr_prim = out
@@ -6680,7 +6252,6 @@ mod tests {
         );
         assert_eq!(search_prim.border_width, 0);
 
-        // 显式切换为 Outlined 模式后恢复 1px 描边
         let outlined_desc = desc
             .clone()
             .with_chrome_style(AddressBarChromeStyle::Outlined);
@@ -6725,7 +6296,6 @@ mod tests {
             "search text region [{text_left}, {text_right}] must fit inside search_rect"
         );
 
-        // 折叠态下图标居中且不分配清除按钮
         let mut narrow = desc.clone();
         narrow.rect = Rect::new(0.0, 0.0, 360.0, ADDRESS_BAR_HEIGHT);
         let narrow_layout = compute_layout(&narrow);
@@ -6754,7 +6324,6 @@ mod tests {
 
     #[test]
     fn cjk_segment_expands_beyond_legacy_220px_cap_when_bar_has_room() {
-        // 使用 Unicode 转义构造 CJK 目录名，满足代码语言守卫同时覆盖宽字符估算
         let cjk_short = "\u{6B64}\u{7535}\u{8111}";
         let ascii_short = "abc";
         let cjk_long = "\u{672C}\u{5730}\u{78C1}\u{76D8}\u{5DE5}\u{4F5C}\u{533A}\u{8D44}\u{6E90}\u{7BA1}\u{7406}\u{5668}\u{957F}\u{76EE}\u{5F55}\u{540D}\u{79F0}\u{6D4B}\u{8BD5}\u{7528}\u{4F8B}";
@@ -6826,7 +6395,6 @@ mod tests {
             "mixed CJK+ASCII album folder must not truncate at 220px"
         );
 
-        // 窄地址栏场景：前段按序折叠进溢出按钮，末段裁切至剩余可用空间且保留右侧编辑触发区
         let narrow_desc = AddressBarDesc::with_path_segments(
             Rect::new(0.0, 0.0, 420.0, ADDRESS_BAR_HEIGHT),
             mixed_long,
@@ -6902,7 +6470,6 @@ mod tests {
             ..ControlState::default()
         };
 
-        // hovered_hit == None 且控件整体处于 Hovered 时：NavBack 不得被误高亮，且所有分段常态透明
         let out = emit_address_bar(1, &desc, &state, hovered_control, &[]);
         let back_r = layout.back_rect.expect("back rect");
         let back_bg = out
@@ -6936,7 +6503,6 @@ mod tests {
             "unhovered breadcrumb segment must be transparent"
         );
 
-        // 精确悬停在 NavBack 或 Segment(0) 时应呈现 Token::HOVER，按下时呈现 Token::PRESSED
         state.hovered_hit = Some(AddressBarHitKind::NavBack);
         let out_back_hover = emit_address_bar(1, &desc, &state, hovered_control, &[]);
         let back_bg_hover = out_back_hover
@@ -6986,7 +6552,6 @@ mod tests {
             240.0,
             layout.address_rect.size.y,
         );
-        // 刚进入编辑态时全选路径，验证选区高亮矩形发射
         let sel_visual = compute_text_edit_visual(&state.edit_core, edit_r, true, |s| {
             s.chars().count() as f32 * 8.0
         });
@@ -7012,7 +6577,6 @@ mod tests {
             "active edit selection must emit visible Token::SELECTION overlay"
         );
 
-        // 触发 IME 预编辑态以验证预编辑下划线发射
         let _ = state.handle_text_event(
             &desc,
             &TextInputEvent::ImePreedit {
@@ -7130,7 +6694,6 @@ mod tests {
             "RootChevron must register a deterministic sub HitRegion"
         );
 
-        // 关闭前面点击打开的下拉菜单，再校验纯悬停态表面令牌（下拉展开时应呈现按下态）。
         state.close_breadcrumb_dropdown();
         state.hovered_hit = Some(AddressBarHitKind::RootChevron);
         let out_hover = emit_address_bar(1, &desc, &state, ControlState::default(), &[]);
@@ -7145,7 +6708,6 @@ mod tests {
             .expect("root chevron hover surface");
         assert_eq!(rc_hover.fill_token_or_uv, u32::from(Token::HOVER.raw()));
 
-        // 悬停子热区时地址框外边框保持 OUTLINE_STRONG 不闪烁
         let addr_border = out_hover
             .primitives
             .iter()
@@ -7270,7 +6832,6 @@ mod tests {
         assert_eq!(disabled_cmd.options.size, Some(ROOT_ICON_SIZE));
         assert!(disabled_cmd.options.disabled);
 
-        // 回归校验：四枚导航按钮（ArrowLeft / ArrowRight / ArrowUp / Refresh）均严格使用 16.0px 光学尺寸。
         for nav_icon in [
             FluentIcon::ArrowLeft,
             FluentIcon::ArrowRight,
@@ -7297,7 +6858,6 @@ mod tests {
         let clear_r = layout.edit_clear_rect.expect("edit clear rect");
         let clear_sub = address_bar_sub_node(1, AddressBarHitKind::EditClear);
 
-        // 非编辑态：不命中清除按钮，也不注册 EditClear 子热区
         let mut state = AddressBarState::new();
         assert_ne!(
             state.hit_test(&desc, clear_r.center()),
@@ -7309,7 +6869,6 @@ mod tests {
             "EditClear sub-control must not be registered outside edit mode"
         );
 
-        // 进入编辑态：注册独立子热区并支持悬停/按压反馈
         state.begin_edit(&desc.full_path());
         assert_eq!(
             state.hit_test(&desc, clear_r.center()),
@@ -7342,14 +6901,12 @@ mod tests {
             u32::from(Token::PRESSED.raw())
         );
 
-        // 点击清除按钮：清空编辑缓冲、保持编辑态并派发 EditCleared
         assert!(state.handle_click(&desc, clear_r.center()));
         assert!(state.editing);
         assert!(state.edit_core.text().is_empty());
         assert!(state.edit_buffer.is_empty());
         assert_eq!(state.drain_events(), vec![AddressBarEvent::EditCleared]);
 
-        // 清空后不再命中清除按钮，也不再注册其子热区
         assert_eq!(
             state.hit_test(&desc, clear_r.center()),
             Some(AddressBarHitKind::EditTrigger)
@@ -7373,7 +6930,6 @@ mod tests {
         );
 
         let mut state = AddressBarState::new();
-        // 显式展开历史浮层
         assert!(state.open_history_dropdown(&desc));
         assert!(state.dropdown_open);
         assert_eq!(
@@ -7388,7 +6944,6 @@ mod tests {
         assert_eq!(dd.item_rects.len(), 3);
         assert!(dd.popup_rect.origin.y > layout.address_rect.max().y);
 
-        // 验证浮层通道（ADR-0060）图元与子热区注册
         let out = emit_address_bar(1, &desc, &state, ControlState::default(), &[]);
         assert_eq!(
             out.overlays.len(),
@@ -7411,7 +6966,6 @@ mod tests {
             );
         }
 
-        // 键盘上下选择循环并按 Enter 提交
         assert!(state.handle_key(&desc, KeyChord::named("ArrowDown")));
         assert_eq!(state.dropdown_highlighted, Some(0));
         assert!(state.handle_key(&desc, KeyChord::named("ArrowDown")));
@@ -7430,7 +6984,6 @@ mod tests {
             }]
         );
 
-        // 进入编辑态自动展示历史浮层，并支持直接点击条目提交
         assert!(
             state
                 .handle_command(
@@ -7461,7 +7014,6 @@ mod tests {
             }]
         );
 
-        // 非编辑态再次展开历史浮层，按 Esc 收起
         assert!(state.open_history_dropdown(&desc));
         let _ = state.drain_events();
         assert!(state.handle_key(&desc, KeyChord::named("Escape")));
@@ -7498,7 +7050,6 @@ mod tests {
             Some(AddressBarDropdownMode::Completion)
         );
 
-        // 下移选中第 2 条补全建议并按 Tab 接受
         assert!(state.handle_key(&desc, KeyChord::named("ArrowDown")));
         assert!(state.handle_key(&desc, KeyChord::named("ArrowDown")));
         assert_eq!(state.dropdown_highlighted, Some(1));
@@ -7512,7 +7063,6 @@ mod tests {
             )]
         );
 
-        // 点击补全列表首项同样派发 CompletionAccepted
         let layout = compute_layout(&desc);
         let dd = layout
             .compute_dropdown_layout(&desc, state.editing, state.dropdown_open)
@@ -7527,7 +7077,6 @@ mod tests {
             )]
         );
 
-        // 仅配置单条 completion_hint 时，Tab 也可直接接受补全
         let hint_desc = sample_desc().with_completion_hint("D:/Work/Notes");
         let mut hint_state = AddressBarState::new();
         hint_state.begin_edit("D:/Work/");
@@ -7540,7 +7089,6 @@ mod tests {
             )]
         );
 
-        // 无可用补全建议时，Tab 不消费按键且不派发事件
         let empty_desc = sample_desc();
         let mut empty_state = AddressBarState::new();
         empty_state.begin_edit("C:/");
@@ -7658,7 +7206,6 @@ mod tests {
         let layout = compute_layout(&desc);
         let mut state = AddressBarState::new();
 
-        // 点击末段右侧箭头可展开内置面包屑下拉浮层
         let last_chev = layout
             .segments
             .last()
@@ -7671,7 +7218,6 @@ mod tests {
         );
         let _ = state.drain_events();
 
-        // 布局与滚轮滚动（320px 矮视口下自适应收缩，不再硬截断固定 10 项）
         let bdd = layout
             .compute_breadcrumb_dropdown_layout(
                 &desc,
@@ -7685,11 +7231,9 @@ mod tests {
         assert!(state.handle_wheel(&desc, bdd.popup_rect.center(), -1.0));
         assert_eq!(state.breadcrumb_dropdown_scroll, 1);
 
-        // 子热区归属辅助 API 能识别条目节点
         let item_sub = address_bar_sub_node(99, AddressBarHitKind::BreadcrumbDropdownItem(2));
         assert!(address_bar_owns_node(99, item_sub, &desc, &state));
 
-        // 键盘上下移动 + Enter 选中并发射事件后关闭浮层
         assert!(state.handle_key(&desc, KeyChord::named("ArrowDown")));
         assert_eq!(state.breadcrumb_dropdown_highlighted, Some(0));
         assert!(state.handle_key(&desc, KeyChord::named("ArrowDown")));
@@ -7718,7 +7262,6 @@ mod tests {
         let mut state = AddressBarState::new();
         let rc = layout.root_chevron_rect.expect("root chevron");
 
-        // 首次点击展开并触发 RootChevronDropdown
         assert!(state.handle_click(&desc, rc.center()));
         assert_eq!(
             state.breadcrumb_dropdown_anchor,
@@ -7736,7 +7279,6 @@ mod tests {
         assert!(bdd.visible_items.is_empty());
         assert!(bdd.empty_rect.is_some());
 
-        // 再次点击同一箭头收起，不重复发射请求事件
         assert!(state.handle_click(&desc, rc.center()));
         assert_eq!(state.breadcrumb_dropdown_anchor, None);
         assert!(state.drain_events().is_empty());
@@ -7766,7 +7308,6 @@ mod tests {
         let seq1 = state.query_seq();
         assert!(seq1 >= 1);
 
-        // 本地 SearchMatcher 匹配高亮区间与幽灵后缀
         let (mode, resolved) = state.resolve_dropdown_items(&desc);
         assert_eq!(mode, Some(AddressBarDropdownMode::Completion));
         assert_eq!(resolved.len(), 2);
@@ -7780,7 +7321,6 @@ mod tests {
         assert_eq!(rich.text, "C:/Workspace/Assets/Shaders");
         assert_eq!(state.inline_ghost_suffix(&desc).as_deref(), Some("haders"));
 
-        // 末尾 ArrowRight 接受 InlineGhost 幽灵补全
         assert!(state.handle_key(&desc, KeyChord::named("ArrowRight")));
         assert_eq!(state.edit_core.text(), "C:/Workspace/Assets/Shaders");
         assert_eq!(
@@ -7790,7 +7330,6 @@ mod tests {
             )]
         );
 
-        // 异步路径枚举乱序防护：过期 seq 被丢弃，最新 seq 被接受
         let seq_latest = state.query_seq();
         assert!(!state.apply_async_completions(seq_latest - 1, vec!["C:/Stale".to_owned()]));
         assert!(state.apply_async_completions(seq_latest, vec!["C:/Fresh/Path".to_owned()]));
@@ -7805,7 +7344,6 @@ mod tests {
         ]);
         let mut state = AddressBarState::new();
 
-        // 1. 未主动选择建议项时，Enter 优先提交原输入文本
         state.begin_edit("C:/Workspace/Assets/S");
         assert!(!state.user_selected_suggestion);
         assert!(state.handle_key(&desc, KeyChord::named("Enter")));
@@ -7817,7 +7355,6 @@ mod tests {
             )]
         );
 
-        // 2. 方向键主动选择后再次输入文本会重置选择标记，Enter 仍提交原文本
         state.begin_edit("C:/Workspace/Assets/S");
         assert!(state.handle_key(&desc, KeyChord::named("ArrowDown")));
         assert!(state.user_selected_suggestion);
@@ -7831,7 +7368,6 @@ mod tests {
             )]
         );
 
-        // 3. 主动选择第 2 项后按 Enter，提交高亮建议项
         state.begin_edit("C:/Workspace/Assets/S");
         assert!(state.handle_key(&desc, KeyChord::named("ArrowDown")));
         assert!(state.handle_key(&desc, KeyChord::named("ArrowDown")));
@@ -7845,7 +7381,6 @@ mod tests {
             )]
         );
 
-        // 4. 外部点击一步退出编辑态并收起下拉
         state.begin_edit("C:/Workspace");
         assert!(state.editing && state.dropdown_open);
         assert!(state.handle_click(&desc, Vec2::new(950.0, 400.0)));
@@ -7866,7 +7401,6 @@ mod tests {
         let layout = compute_layout(&desc);
         let mut state = AddressBarState::new();
 
-        // 展开历史浮层并通过 Shift+Delete 删除第 2 条高亮历史
         assert!(state.open_history_dropdown(&desc));
         let _ = state.drain_events();
         assert!(state.handle_key(&desc, KeyChord::named("ArrowDown")));
@@ -7891,7 +7425,6 @@ mod tests {
         );
         assert_eq!(state.history_entries().len(), 2);
 
-        // 点击剩余首行右侧单条删除按钮（×）
         let dd = layout
             .compute_dropdown_layout_for_count(
                 &desc,
@@ -7938,7 +7471,6 @@ mod tests {
         assert!(state.editing);
         assert!(state.dropdown_open);
 
-        // 先计算一次键盘热区并悬停，弹出二级快捷键浮层。
         let _ = state.update_dropdown_hover(&desc, Vec2::new(0.0, 0.0), 1000);
         let kb_center = state.dropdown_footer_keyboard_rect.center();
         assert!(!state.dropdown_footer_keyboard_rect.is_empty());
@@ -7948,13 +7480,11 @@ mod tests {
             state.owns_popup_point(&desc, state.dropdown_shortcut_popover.popover_rect.center())
         );
 
-        // 发射场景时应同时产出 Layer 1 下拉与 Layer 2 nested_popover。
         let out = emit_address_bar_chrome(88, &desc, &state, ControlState::default());
         assert_eq!(out.overlays.len(), 2);
         assert_eq!(out.overlays[0].nested_level, 0);
         assert_eq!(out.overlays[1].nested_level, 1);
 
-        // 外部点击 outside_dismiss 必须一步关闭编辑态、一级下拉与二级快捷键浮层。
         assert!(state.outside_dismiss(1100));
         assert!(!state.editing);
         assert!(!state.dropdown_open);
@@ -8143,12 +7673,10 @@ mod tests {
         assert!(!state.editing);
         assert!(!state.search_focused);
 
-        // `handle_click` 内部传入 now_ms = 0，不应被先前 outside_dismiss(5000) 永久锁死。
         assert!(state.handle_click(&desc, search_center));
         assert!(state.search_focused);
         assert!(state.inline_search.focused);
 
-        // 搜索框聚焦后再次 outside_dismiss，再经 handle_click_at 也能重新打开。
         assert!(state.outside_dismiss(5000));
         assert!(!state.search_focused);
         assert!(state.handle_click_at(&desc, search_center, 5500));
@@ -8167,7 +7695,6 @@ mod tests {
         let layout = compute_layout(&desc);
         let fixed_measure = |s: &str| s.chars().count() as f32 * 10.0;
 
-        // 编辑态：单击定位、Shift 扩选、拖拽选区、双击选词、三击全选。
         let mut state = AddressBarState::new();
         state.begin_edit("alpha beta gamma");
         let edit_rect = layout.edit_text_rect(true);
@@ -8194,7 +7721,6 @@ mod tests {
         assert!(state.handle_pointer_up());
         assert!(!state.is_pointer_dragging_text());
 
-        // Shift+单击扩展选区。
         assert!(state.handle_pointer_down_with_measure(
             &desc,
             Vec2::new(edit_rect.origin.x + 100.0, edit_y),
@@ -8205,7 +7731,6 @@ mod tests {
         ));
         assert_eq!(state.edit_core.selected_text(), Some("pha beta"));
 
-        // 双击选中单词 "beta"。
         assert!(state.handle_pointer_down_with_measure(
             &desc,
             Vec2::new(edit_rect.origin.x + 75.0, edit_y),
@@ -8216,7 +7741,6 @@ mod tests {
         ));
         assert_eq!(state.edit_core.selected_text(), Some("beta"));
 
-        // 三击全选。
         assert!(state.handle_pointer_down_with_measure(
             &desc,
             Vec2::new(edit_rect.origin.x + 75.0, edit_y),
@@ -8227,7 +7751,6 @@ mod tests {
         ));
         assert_eq!(state.edit_core.selected_text(), Some("alpha beta gamma"));
 
-        // 内联搜索框：单击定位、拖拽选区、Shift 扩选、双击选词、三击全选。
         let search_center = layout.search_rect.expect("search rect").center();
         assert!(state.handle_click_at(&desc, search_center, 200));
         assert!(state.search_focused);
@@ -8329,7 +7852,6 @@ mod tests {
         assert_eq!(out_x.cut.as_deref(), Some("C:/Docs/Report"));
         assert_eq!(state.current_edit_text(), "");
 
-        // 切换到内联搜索框验证同样完整保留剪贴板结果。
         let layout = compute_layout(&desc);
         let search_center = layout.search_rect.expect("search rect").center();
         assert!(state.handle_click_at(&desc, search_center, 300));
@@ -8371,7 +7893,6 @@ mod tests {
         state.open_breadcrumb_dropdown(BreadcrumbDropdownAnchor::Root);
         let _ = state.handle_text_event(&desc, &TextInputEvent::Insert("Beta".to_owned()));
 
-        // 模拟仅对非空白字符发射 8px 宽字形的 shaper，验证尾随空格仍保留步进宽度。
         let fixed_shaper = |text: &str, origin: Vec2, size: f32| -> Vec<GlyphQuad> {
             let mut quads = Vec::new();
             let mut x = origin.x;
@@ -8404,7 +7925,6 @@ mod tests {
             .find(|ov| ov.key == address_bar_breadcrumb_dropdown_overlay_key(0xAB01))
             .expect("breadcrumb dropdown overlay");
 
-        // 1. 过滤匹配段必须发射 Token::PRIMARY_SOFT 背景胶囊图元。
         let primary_soft_capsules: Vec<_> = overlay
             .primitives
             .iter()
@@ -8414,7 +7934,6 @@ mod tests {
             !primary_soft_capsules.is_empty(),
             "filtered breadcrumb row must emit PRIMARY_SOFT highlight capsule"
         );
-        // 2. "Alpha " 段尾随空格必须保留间距，使 "Beta" 的胶囊起点大于 "Alpha" 非空字形右边界（5 * 8 = 40px）。
         let layout = compute_layout(&desc);
         let bdd = layout
             .compute_breadcrumb_dropdown_layout_for_state(&desc, &state)
@@ -8427,7 +7946,6 @@ mod tests {
             "trailing whitespace in preceding span must advance cursor_x before highlighted span"
         );
 
-        // 3. 超长目录名在过滤态下必须被截断，所有字形与高亮胶囊不得越出 text_rect 右边界。
         let mut long_state = AddressBarState::new();
         long_state.open_breadcrumb_dropdown(BreadcrumbDropdownAnchor::Root);
         let _ = long_state.handle_text_event(&desc, &TextInputEvent::Insert("Alpha".to_owned()));
@@ -8478,7 +7996,6 @@ mod tests {
                 .collect()
         };
 
-        // 1. 选区态：应发射非透明 Token::SELECTION 选区矩形。
         let mut sel_state = AddressBarState::new();
         sel_state.open_breadcrumb_dropdown(BreadcrumbDropdownAnchor::Root);
         let _ = sel_state.handle_text_event(&desc, &TextInputEvent::Insert("Doc".to_owned()));
@@ -8505,7 +8022,6 @@ mod tests {
             "breadcrumb search box must emit visible selection rect"
         );
 
-        // 2. IME 预编辑态：应发射非透明 Token::PREEDIT_UNDERLINE 下划线与光标竖线。
         let mut ime_state = AddressBarState::new();
         ime_state.open_breadcrumb_dropdown(BreadcrumbDropdownAnchor::Root);
         let _ = ime_state.handle_text_event(
@@ -8570,7 +8086,6 @@ mod tests {
 
         let layout = compute_layout(&desc);
 
-        // 1. 面包屑下拉：关闭态返回 None；展开态使用 (segment_key, path) 稳定键，切换分段变更 dataset_epoch
         let mut state = AddressBarState::new();
         assert!(
             layout
@@ -8584,7 +8099,6 @@ mod tests {
         assert_eq!(bdd_seg0.snapshot.items.len(), 3);
         let key_beta_seg0 = bdd_seg0.snapshot.items[1].key;
 
-        // 同分段过滤后 Beta 移到第 0 位，业务键与 dataset_epoch 严格保持一致
         state.breadcrumb_dropdown_search_open = true;
         state.breadcrumb_dropdown_search_core = crate::text_input::TextEditState::with_text("beta");
         let bdd_seg0_filtered = layout
@@ -8594,7 +8108,6 @@ mod tests {
         assert_eq!(bdd_seg0_filtered.snapshot.items.len(), 1);
         assert_eq!(bdd_seg0_filtered.snapshot.items[0].key, key_beta_seg0);
 
-        // 切换到 Segment(1)：dataset_epoch 与条目键均变更
         state.breadcrumb_dropdown_anchor = Some(BreadcrumbDropdownAnchor::Segment(1));
         state.breadcrumb_dropdown_search_open = false;
         state.breadcrumb_dropdown_search_core = crate::text_input::TextEditState::new();
@@ -8604,7 +8117,6 @@ mod tests {
         assert_ne!(bdd_seg1.dataset_epoch, bdd_seg0.dataset_epoch);
         assert_ne!(bdd_seg1.snapshot.items[1].key, key_beta_seg0);
 
-        // 2. 历史 vs 编辑补全：不同 dataset_epoch，且路径规范化后键保持稳定
         state.breadcrumb_dropdown_anchor = None;
         state.dropdown_open = true;
         state.editing = false;
@@ -8614,7 +8126,6 @@ mod tests {
         assert_eq!(hist_snap.snapshot.items.len(), 2);
         let docs_key = hist_snap.snapshot.items[1].key;
 
-        // 删除第一条历史后，第二条路径即使带末尾斜杠仍生成相同稳定业务键
         desc.history_paths = vec!["/workspace/docs/".to_owned()];
         let hist_after_delete = layout
             .dropdown_overlay_transition_snapshot(0xAA01, &desc, &state)
@@ -8623,7 +8134,6 @@ mod tests {
         assert_eq!(hist_after_delete.snapshot.items.len(), 1);
         assert_eq!(hist_after_delete.snapshot.items[0].key, docs_key);
 
-        // 切换到编辑自动补全模式：dataset_epoch 变更
         state.editing = true;
         let comp_snap = layout
             .dropdown_overlay_transition_snapshot(0xAA01, &desc, &state)
@@ -8653,7 +8163,6 @@ mod tests {
             (count, bar.opacity())
         };
 
-        // 1. 右侧内联搜索框聚焦且非编辑态：左侧强调线透明度为 0.0
         let mut search_state = AddressBarState::new();
         search_state.search_focused = true;
         search_state.inline_search.focused = true;
@@ -8665,20 +8174,17 @@ mod tests {
         let (cnt_search, op_search) = find_left_underline_opacity(&search_state, focused);
         assert_eq!(op_search, 0.0);
 
-        // 2. 本体聚焦且搜索框未聚焦：左侧强调线透明度为 1.0
         let idle_state = AddressBarState::new();
         let (cnt_addr, op_addr) = find_left_underline_opacity(&idle_state, focused);
         assert_eq!(op_addr, 1.0);
         assert_eq!(cnt_search, cnt_addr);
 
-        // 3. 编辑态：左侧强调线透明度为 1.0
         let mut edit_state = AddressBarState::new();
         edit_state.begin_edit(&desc.full_path());
         let (cnt_edit, op_edit) = find_left_underline_opacity(&edit_state, ControlState::default());
         assert_eq!(op_edit, 1.0);
         assert_eq!(cnt_edit, cnt_addr);
 
-        // 4. 禁用态：左侧强调线透明度为 0.0
         let disabled = ControlState {
             disabled: true,
             focused: true,
@@ -8691,7 +8197,6 @@ mod tests {
 
     #[test]
     fn editing_two_stage_escape_closes_dropdown_before_cancelling_edit() {
-        // 历史下拉场景
         let hist_desc = sample_desc().with_history_paths(vec![
             "C:/Workspace".to_owned(),
             "D:/Projects".to_owned(),
@@ -8701,7 +8206,6 @@ mod tests {
         assert!(state.editing);
         assert!(state.dropdown_open);
 
-        // 第 1 下 Esc：仅关闭下拉，保留编辑态与已输入文本
         assert!(state.handle_key(&hist_desc, KeyChord::named("Escape")));
         assert!(!state.dropdown_open);
         assert!(state.editing);
@@ -8711,13 +8215,11 @@ mod tests {
             vec![AddressBarEvent::HistoryDropdownToggled(false)]
         );
 
-        // 第 2 下 Esc：退出编辑态回到面包屑态
         assert!(state.handle_key(&hist_desc, KeyChord::named("Escape")));
         assert!(!state.editing);
         assert!(!state.dropdown_open);
         assert_eq!(state.drain_events(), vec![AddressBarEvent::EditCancelled]);
 
-        // 补全候选场景
         let comp_desc = sample_desc().with_completion_suggestions(vec![
             "C:/Workspace/Assets/Shaders".to_owned(),
             "C:/Workspace/Assets/Scripts".to_owned(),

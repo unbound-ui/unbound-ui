@@ -1,10 +1,3 @@
-//! 子树级声明式记忆化缓存（`ViewBuilder::memo`）。
-//!
-//! 当某棵子树的逻辑世代号 `generation`、环境上下文指纹（[`MemoContextStamp`]）与
-//! 交互状态指纹（[`MemoInteractionStamp`]）均未变化时，跳过用户 `build` 闭包，
-//! 直接复用已对账的 `UiWorld` 节点并重放 `seen_keys`、`declared_children`、
-//! `PendingWidget`、`WidgetStateStore` 保活键及可克隆侧表，将稳态重建开销降至 O(1) 边界检查。
-
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -18,71 +11,40 @@ use crate::key_scope::KeyScope;
 use crate::state_store::WidgetStateStore;
 use crate::{PendingWidget, ViewContext};
 
-/// 子树记忆化缓存统计指标（用于单元测试与 DevTools 诊断）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct MemoStats {
-    /// 累计缓存命中次数。
     pub hits: u64,
-    /// 累计缓存未命中次数（包含因非纯副作用回退而触发的重建）。
     pub misses: u64,
-    /// 累计因非纯副作用或重复键冲突而放弃缓存的次数。
     pub bails: u64,
-    /// 累计帧末因未再被访问而淘汰的条目数。
     pub evictions: u64,
-    /// 最近一帧内的命中次数。
     pub hits_last_frame: u32,
-    /// 最近一帧内的未命中次数。
     pub misses_last_frame: u32,
-    /// 最近一帧内的回退次数。
     pub bails_last_frame: u32,
-    /// 当前驻留在缓存中的条目总数。
     pub cached_entries: usize,
 }
 
-/// 影响子树构建结果的环境上下文指纹。
-///
-/// 任一字段变化都会令既有缓存条目失效并触发子树重建；`ViewContext::force` 单独在命中前拦截，
-/// 不参与静态相等比对，以免首帧 `force = true` 写入的条目在次帧 `force = false` 误判失配。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct MemoContextStamp {
-    /// 当前父布局节点。
     pub parent: NodeId,
-    /// 当前布局嵌套深度。
     pub depth: u16,
-    /// 当前绘制基准 Z 偏移。
     pub z_base: u16,
-    /// 当前分层键作用域。
     pub key_scope: KeyScope,
-    /// 是否处于工具提示浮层作用域。
     pub in_tooltip_overlay: bool,
-    /// 当前激活主题。
     pub theme: ThemeKind,
-    /// 主题过渡剩余时长位模式（`f32::to_bits`）。
     pub theme_transition_remaining_bits: u32,
-    /// 当前激活语言区域。
     pub locale: Locale,
-    /// 当前阅读布局方向（LTR / RTL）。
     pub direction: LayoutDirection,
-    /// 当前生效日期时间格式指纹（ADR-0130，设置或系统 `"intl"` 热刷新时自动触发缓存失效）。
     pub date_time_format_fingerprint: u64,
-    /// 当前有效缩放因子位模式（`f32::to_bits`）。
     pub effective_scale_bits: u32,
-    /// 当前全局字体缩放因子位模式（`f32::to_bits`）。
     pub font_scale_bits: u32,
-    /// 窗口是否处于激活聚焦状态。
     pub window_focused: bool,
-    /// 窗口是否处于最大化状态。
     pub window_maximized: bool,
-    /// 窗口是否处于系统真全屏状态。
     pub window_fullscreen: bool,
-    /// 系统原生后景材质是否激活。
     pub backdrop_active: bool,
-    /// 全局拖拽状态单调递增世代号（起拖、载荷更新、探盘回填、悬停变化、结束与取消均自动失效缓存）。
     pub drag_generation: u64,
 }
 
 impl MemoContextStamp {
-    /// 从当前构建器位置与 [`ViewContext`] 采样环境指纹。
     #[must_use]
     pub fn capture(
         parent: NodeId,
@@ -114,27 +76,16 @@ impl MemoContextStamp {
     }
 }
 
-/// 子树记忆化的交互状态指纹。
-///
-/// 通过 O(1) 哈希成员查询判断当前悬停、按下、焦点或托管工具提示锚点是否落入子树键集。
-/// 只要录制时或当前帧存在任意活跃交互命中该子树，即按缓存未命中处理以确保自定义闭包中
-/// 基于 `is_hovered` / `is_focused` 的分支 100% 实时准确；其余未交互子树保持 O(1) 命中。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct MemoInteractionStamp {
-    /// 命中子树内的当前悬停节点键（含同层祖先悬停冒泡）。
     pub hovered: Option<u64>,
-    /// 命中子树内的当前按下节点键。
     pub pressed: Option<u64>,
-    /// 命中子树内的当前焦点节点键。
     pub focused: Option<u64>,
-    /// 命中子树内焦点时的焦点环可见状态。
     pub focus_visible: bool,
-    /// 命中子树内的当前激活托管工具提示锚点键。
     pub active_tooltip_anchor: Option<u64>,
 }
 
 impl MemoInteractionStamp {
-    /// 以 O(1) 查询当前交互键是否落入 `subtree_key_set`。
     #[must_use]
     pub fn capture(
         ctx: &ViewContext,
@@ -172,7 +123,6 @@ impl MemoInteractionStamp {
         }
     }
 
-    /// 该交互指纹是否包含任意活跃交互目标。
     #[must_use]
     pub const fn has_active_interaction(&self) -> bool {
         self.hovered.is_some()
@@ -182,53 +132,32 @@ impl MemoInteractionStamp {
     }
 }
 
-/// 单个 `ViewBuilder::memo` 边界对应的缓存快照。
 #[derive(Clone, Debug)]
 pub struct MemoEntry {
-    /// 调用方传入的逻辑世代号。
     pub generation: u64,
-    /// 录制时的环境上下文指纹。
     pub context_stamp: MemoContextStamp,
-    /// 录制时的交互状态指纹。
     pub interaction_stamp: MemoInteractionStamp,
-    /// 该条目是否可安全复用（若检测到非纯副作用则为 `false`）。
     pub cacheable: bool,
-    /// 本记忆化块直接挂接到 `parent` 下的根级子节点列表（用于 ADR-0066 `declared_children` 重放）。
     pub root_nodes: Vec<NodeId>,
-    /// 本记忆化子树内所有有效节点键（用于 `seen_keys` 回填以防消失节点回收误删）。
     pub subtree_keys: Vec<u64>,
-    /// 与 `subtree_keys` 等价的哈希集合（用于 O(1) 交互归属判定）。
     pub subtree_key_set: FxHashSet<u64>,
-    /// 录制期间产出的 `PendingWidget` 切片。
     pub pending_widgets: Vec<PendingWidget>,
-    /// 录制期间在 [`WidgetStateStore`] 中触及的状态键（命中时调用 `retain_key` 保活）。
     pub retained_state_keys: Vec<u64>,
-    /// 录制期间声明的语义标注意图增量。
     pub semantic_intents: Vec<(u64, SemanticIntent)>,
-    /// 录制期间上报的逻辑语义子区增量。
     pub semantic_regions: Vec<(Option<NodeId>, SemanticRegion)>,
-    /// 录制期间绑定的局部快捷键上下文增量。
     pub scope_shortcut_contexts: Vec<(ScopeId, String)>,
-    /// 录制期间登记的托管工具提示锚点增量。
     pub managed_tooltip_anchors: Vec<(u64, u64)>,
-    /// 录制期间登记的标题栏插槽护盾键增量。
     pub title_bar_slot_shields: Vec<u64>,
-    /// 嵌套在本记忆化块内部的直接或间接子 `memo` 键（外层命中时同步刷新其存活帧号）。
     pub child_memo_keys: Vec<u64>,
-    /// 最近一次被访问（命中或重建）的帧序号，用于帧末淘汰。
     pub last_seen_frame: u64,
 }
 
-/// 记忆化捕获栈帧：记录当前激活的 `memo` 键与确定性匿名节点序号。
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct MemoStackFrame {
-    /// 当前作用域生效的记忆化键。
     pub memo_key: u64,
-    /// 用于将 `key == 0` 临时节点提升为确定性持久键的局部递增序号。
     pub local_seq: u64,
 }
 
-/// 嵌套捕获共享的增量日志缓冲（仅在 `memo_depth > 0` 时写入，归零后清空并保留容量）。
 #[derive(Default, Debug)]
 struct MemoCaptureLog {
     seen_keys: Vec<u64>,
@@ -262,7 +191,6 @@ impl MemoCaptureLog {
     }
 }
 
-/// 单次 `memo` 捕获开始时的增量日志偏移快照。
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct MemoCaptureMark {
     seen_keys_len: usize,
@@ -273,14 +201,12 @@ pub(crate) struct MemoCaptureMark {
     title_bar_slot_shields_len: usize,
 }
 
-/// 供 `ViewBuilder::with_error_boundary` 在 panic 回滚时恢复捕获栈的快照。
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct MemoUnwindState {
     stack_len: usize,
     capture_mark: MemoCaptureMark,
 }
 
-/// 命中重放所需的运行时可变引用打包结构（避免过长参数列表与借用冲突）。
 pub(crate) struct MemoReplayTargets<'a> {
     pub parent: NodeId,
     pub seen_keys: &'a mut FxHashSet<u64>,
@@ -294,7 +220,6 @@ pub(crate) struct MemoReplayTargets<'a> {
     pub title_bar_slot_shields: &'a mut FxHashSet<u64>,
 }
 
-/// 完成一次纯净 `memo` 捕获时提交的元数据与载荷。
 pub(crate) struct MemoCaptureCommit {
     pub effective_memo_key: u64,
     pub generation: u64,
@@ -305,7 +230,6 @@ pub(crate) struct MemoCaptureCommit {
     pub semantic_regions: Vec<(Option<NodeId>, SemanticRegion)>,
 }
 
-/// 运行时持有的子树记忆化缓存表。
 #[derive(Default, Debug)]
 pub struct ViewMemoCache {
     entries: FxHashMap<u64, MemoEntry>,
@@ -317,13 +241,11 @@ pub struct ViewMemoCache {
 }
 
 impl ViewMemoCache {
-    /// 创建空的记忆化缓存。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 返回当前缓存统计快照（包含实时 `cached_entries`）。
     #[must_use]
     pub fn stats(&self) -> MemoStats {
         let mut snapshot = self.stats;
@@ -331,19 +253,16 @@ impl ViewMemoCache {
         snapshot
     }
 
-    /// 当前缓存中的条目数量。
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
-    /// 缓存是否为空。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    /// 清空全部缓存条目与帧内临时状态（保留累计统计计数）。
     pub fn clear(&mut self) {
         self.entries.clear();
         self.seen_this_pass.clear();
@@ -351,7 +270,6 @@ impl ViewMemoCache {
         self.capture.clear();
     }
 
-    /// 开始新一帧的记忆化统计周期。
     pub(crate) fn begin_frame(&mut self, frame_index: u64) {
         self.current_frame = frame_index;
         self.stats.hits_last_frame = 0;
@@ -359,41 +277,35 @@ impl ViewMemoCache {
         self.stats.bails_last_frame = 0;
     }
 
-    /// 开始单次收敛趟的视图构建（清空本趟已见键与捕获栈）。
     pub(crate) fn begin_pass(&mut self) {
         self.seen_this_pass.clear();
         self.stack.clear();
         self.capture.clear();
     }
 
-    /// 当前是否处于至少一层 `memo` 捕获作用域内（`memo_depth > 0`）。
     #[must_use]
     #[inline]
     pub(crate) fn is_capturing(&self) -> bool {
         !self.stack.is_empty()
     }
 
-    /// 访问栈顶捕获帧，用于为 `key == 0` 节点派生确定性局部键。
     #[inline]
     pub(crate) fn top_frame_mut(&mut self) -> Option<&mut MemoStackFrame> {
         self.stack.last_mut()
     }
 
-    /// 同一构建趟内该 `memo` 键是否已被访问过。
     #[must_use]
     #[inline]
     pub(crate) fn seen_in_pass(&self, effective_memo_key: u64) -> bool {
         self.seen_this_pass.contains(&effective_memo_key)
     }
 
-    /// 按键只读查询既有缓存条目。
     #[must_use]
     #[inline]
     pub(crate) fn get(&self, effective_memo_key: u64) -> Option<&MemoEntry> {
         self.entries.get(&effective_memo_key)
     }
 
-    /// 记录捕获期间对账出的有效节点键（仅在 `memo_depth > 0` 时生效）。
     #[inline]
     pub(crate) fn record_seen_key(&mut self, key: u64) {
         if !self.stack.is_empty() {
@@ -401,7 +313,6 @@ impl ViewMemoCache {
         }
     }
 
-    /// 记录捕获期间声明的语义意图（仅在 `memo_depth > 0` 时生效）。
     #[inline]
     pub(crate) fn record_semantic_intent(&mut self, key: u64, intent: &SemanticIntent) {
         if !self.stack.is_empty() {
@@ -409,7 +320,6 @@ impl ViewMemoCache {
         }
     }
 
-    /// 记录捕获期间绑定的快捷键上下文（仅在 `memo_depth > 0` 时生效）。
     #[inline]
     pub(crate) fn record_scope_shortcut_context(&mut self, scope: ScopeId, context: &str) {
         if !self.stack.is_empty() {
@@ -419,7 +329,6 @@ impl ViewMemoCache {
         }
     }
 
-    /// 记录捕获期间登记的托管工具提示锚点（仅在 `memo_depth > 0` 时生效）。
     #[inline]
     pub(crate) fn record_managed_tooltip_anchor(&mut self, anchor: u64, delay_ms: u64) {
         if !self.stack.is_empty() {
@@ -429,7 +338,6 @@ impl ViewMemoCache {
         }
     }
 
-    /// 记录捕获期间登记的标题栏插槽护盾键（仅在 `memo_depth > 0` 时生效）。
     #[inline]
     pub(crate) fn record_title_bar_slot_shield(&mut self, key: u64) {
         if !self.stack.is_empty() {
@@ -437,7 +345,6 @@ impl ViewMemoCache {
         }
     }
 
-    /// 捕获当前展开栈状态，供 `with_error_boundary` 在 panic 回滚时恢复。
     #[must_use]
     pub(crate) fn capture_unwind_state(&self) -> MemoUnwindState {
         MemoUnwindState {
@@ -446,7 +353,6 @@ impl ViewMemoCache {
         }
     }
 
-    /// 恢复 `with_error_boundary` 捕获的栈与日志状态。
     pub(crate) fn restore_unwind_state(&mut self, state: MemoUnwindState) {
         self.stack.truncate(state.stack_len);
         if self.stack.is_empty() {
@@ -456,7 +362,6 @@ impl ViewMemoCache {
         }
     }
 
-    /// 压入新的 `memo` 捕获帧并返回当前增量日志起点。
     pub(crate) fn begin_capture(&mut self, effective_memo_key: u64) -> MemoCaptureMark {
         let mark = self.current_capture_mark();
         self.stack.push(MemoStackFrame {
@@ -466,7 +371,6 @@ impl ViewMemoCache {
         mark
     }
 
-    /// 命中缓存后执行全量重放、统计计数与外层嵌套捕获传播。
     pub(crate) fn replay_hit(
         &mut self,
         effective_memo_key: u64,
@@ -549,7 +453,6 @@ impl ViewMemoCache {
         true
     }
 
-    /// 结束一次纯净捕获，写入新的 [`MemoEntry`] 并更新统计。
     pub(crate) fn finish_capture(
         &mut self,
         mark: MemoCaptureMark,
@@ -642,7 +545,6 @@ impl ViewMemoCache {
         self.stats.misses_last_frame = self.stats.misses_last_frame.saturating_add(1);
     }
 
-    /// 结束一次因非纯副作用或键冲突而放弃缓存的捕获。
     pub(crate) fn finish_bail(&mut self, effective_memo_key: u64, remove_existing_entry: bool) {
         let _ = self.stack.pop();
         if remove_existing_entry {
@@ -658,7 +560,6 @@ impl ViewMemoCache {
         self.stats.bails_last_frame = self.stats.bails_last_frame.saturating_add(1);
     }
 
-    /// 帧末淘汰本帧未被访问到的过期缓存条目，返回淘汰数量。
     pub fn evict_unseen(&mut self, current_frame: u64) -> usize {
         let before = self.entries.len();
         self.entries

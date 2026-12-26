@@ -1,5 +1,3 @@
-//! L2 无头集成测试：正交可重排卡片容器原语、`SettingsCardGroup::reorderable`、抓手槽位与稳定业务 ID 键盘排序（ADR-0122 / #1662）。
-
 use unbound_app::prelude::*;
 use unbound_app::{
     ActiveDragKind, AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags,
@@ -186,7 +184,6 @@ fn pointer_drag_reorder_commits_with_overlay_ghost_insertion_line_and_item_reord
         TestRule::new("rule-b", "Beta", false),
         TestRule::new("rule-c", "Gamma", true),
     ];
-    // 预先展开第一张卡片并保留草稿内容，验证拖起展开卡时不丢失草稿、且抓手点击不误折叠卡片。
     rules[0].expanded = true;
     rules[0].draft_note = "unsaved-mirror-draft".to_owned();
 
@@ -208,11 +205,9 @@ fn pointer_drag_reorder_commits_with_overlay_ghost_insertion_line_and_item_reord
     rt.pointer_move(start);
     rt.pointer_down(start, PointerButton::Left);
     let _ = rt.frame(0.016);
-    // 按下抓手尚未越过 5dp 阈值，不加锁且不折叠已展开卡片。
     assert_eq!(rt.active_drag_kind(), ActiveDragKind::None);
     assert!(rt.state().rules[0].expanded);
 
-    // 拖到第三张卡片底部下方，越过阈值进入 ItemReorder 锁并渲染顶层 Overlay 幽灵条与 2px 插入线。
     let target_pos = Vec2::new(start.x, wrap_c.origin.y + wrap_c.size.y - 4.0);
     rt.pointer_move(target_pos);
     let _ = rt.frame(0.016);
@@ -235,9 +230,7 @@ fn pointer_drag_reorder_commits_with_overlay_ghost_insertion_line_and_item_reord
         "2px accent insertion line must be mounted while dragging"
     );
 
-    // 推进单调时钟跨越 LayoutReorder 120ms 意图时长门控后释放提交。
     let _ = rt.frame(0.15);
-    // 释放完成重排：顺序更新、锁释放、展开草稿保留且 LiveRegion 播报新位置。
     rt.pointer_up(target_pos, PointerButton::Left);
     let _ = rt.frame(0.016);
     assert_eq!(rt.active_drag_kind(), ActiveDragKind::None);
@@ -271,7 +264,6 @@ fn pointer_drag_cancel_rolls_back_without_mutating_order() {
     let _ = rt.frame(0.016);
     assert!(rt.active_drag_kind().is_item_reorder());
 
-    // Esc 取消拖拽：释放 ItemReorder 锁并完整保留原始顺序。
     rt.key(AppKey::Escape, true, Modifiers::default());
     let _ = rt.frame(0.016);
     assert_eq!(rt.active_drag_kind(), ActiveDragKind::None);
@@ -304,7 +296,6 @@ fn keyboard_ctrl_shift_reorder_and_rebound_keymap_anchor_stable_id_focus_and_liv
         ..Default::default()
     };
 
-    // Ctrl+Shift+Down: Alpha 0 -> 1，焦点始终锚定在 handle_a。
     rt.key(AppKey::Down, true, ctrl_shift);
     let _ = rt.frame(0.016);
     assert_eq!(rule_order(&rt), vec!["rule-b", "rule-a", "rule-c"]);
@@ -314,7 +305,6 @@ fn keyboard_ctrl_shift_reorder_and_rebound_keymap_anchor_stable_id_focus_and_liv
         Some("Moved Alpha to position 2 of 3")
     );
 
-    // Ctrl+Shift+End: Alpha 1 -> 2。
     rt.key(AppKey::End, true, ctrl_shift);
     let _ = rt.frame(0.016);
     assert_eq!(rule_order(&rt), vec!["rule-b", "rule-c", "rule-a"]);
@@ -324,7 +314,6 @@ fn keyboard_ctrl_shift_reorder_and_rebound_keymap_anchor_stable_id_focus_and_liv
         Some("Moved Alpha to position 3 of 3")
     );
 
-    // Ctrl+Shift+Home: Alpha 2 -> 0。
     rt.key(AppKey::Home, true, ctrl_shift);
     let _ = rt.frame(0.016);
     assert_eq!(rule_order(&rt), vec!["rule-a", "rule-b", "rule-c"]);
@@ -334,7 +323,6 @@ fn keyboard_ctrl_shift_reorder_and_rebound_keymap_anchor_stable_id_focus_and_liv
         Some("Moved Alpha to position 1 of 3")
     );
 
-    // 动态重绑定 REORDER_MOVE_DOWN 为 Alt+Shift+J：旧键 Ctrl+Shift+Down 失效，新键立即生效。
     assert!(rt.apply_keymap_override(
         CommandId::new(builtin_commands::REORDER_MOVE_DOWN),
         InputSequence::single(InputChord::character('j').with_alt().with_shift()),
@@ -384,7 +372,6 @@ fn handle_space_pickup_move_drop_and_escape_rollback() {
     rt.focus_node(Some(handle_b));
     let _ = rt.frame(0.016);
 
-    // Space 拾起 Beta -> ArrowDown 移至底部 -> Escape 取消回滚到位置 2。
     rt.key(AppKey::Space, true, Modifiers::default());
     let _ = rt.frame(0.016);
     assert_eq!(rt.state().controller.keyboard_grabbed_item_id(), Some(id_b));
@@ -400,7 +387,6 @@ fn handle_space_pickup_move_drop_and_escape_rollback() {
     assert_eq!(rule_order(&rt), vec!["rule-a", "rule-b", "rule-c"]);
     assert_eq!(rt.focus().focused().map(FocusId::raw), Some(handle_b));
 
-    // Space 拾起 -> ArrowUp 移至顶部 -> Space 放下提交。
     rt.key(AppKey::Space, true, Modifiers::default());
     let _ = rt.frame(0.016);
     rt.key(AppKey::Up, true, Modifiers::default());
@@ -435,7 +421,6 @@ fn keyboard_reorder_triggers_bring_into_view_inside_scroll_area() {
     let initial_scroll = rt.context().scroll_offset(SCROLL_KEY);
     assert!(initial_scroll.y < 1.0);
 
-    // Ctrl+Shift+End 将第 0 项直接移至第 10 项（视口之外），自动 BringIntoView 应向下滚动。
     rt.key(
         AppKey::End,
         true,
@@ -483,15 +468,12 @@ fn left_59px_baseline_handle_slot_17px_and_3px_card_gap_contract() {
         .widget_rect(reorder_handle_key(LIST_KEY, id_2))
         .expect("handle_2 rect");
 
-    // 1. 相邻卡片外框间距严格为 3px（SETTINGS_CARD_STACK_GAP）。
     let gap = wrap_2.origin.y - (wrap_1.origin.y + wrap_1.size.y);
     assert!(
         (gap - REORDER_CARD_STACK_GAP).abs() <= 0.5,
         "expected 3px card gap, got {gap}"
     );
 
-    // 2. 带图标与无图标卡片的抓手槽位均对齐 dx = 17px（+ 1px 外框描边 = 18px）且尺寸为 24×20px，
-    //    保证两者正文均严格落在 59px 左基线。
     let dx_1 = handle_1.origin.x - wrap_1.origin.x;
     let dx_2 = handle_2.origin.x - wrap_2.origin.x;
     assert!(

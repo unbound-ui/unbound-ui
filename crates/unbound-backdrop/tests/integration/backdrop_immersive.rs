@@ -1,8 +1,3 @@
-//! 沉浸式后景实验档与逐档门槛的模型层测试。
-//!
-//! 这些用例把「哪一档在什么来源与能力下可选、不可选时说什么原因」钉死在模型层。
-//! 展台按钮的禁用态直接取自 [`selectable`]，因此这里的结论就是界面的结论。
-
 use unbound_backdrop::{
     BackdropCapabilities, BackdropSource, IMMERSIVE_BACKDROP_MIN_BUILD, MaterialKind,
     UnavailableReason, has_self_drawn_variant, native_available, selectable, unavailable_reason,
@@ -77,7 +72,6 @@ fn the_native_source_disables_tiers_the_machine_cannot_host() {
 
 #[test]
 fn the_auto_source_keeps_self_drawn_fallbacks_alive_but_hides_the_rest() {
-    // 构建号低于原生门槛，自动来源只能靠自绘变体兜底。
     let caps = capabilities(Some(19045), true);
     for material in [MaterialKind::Mica, MaterialKind::MicaAlt] {
         assert!(

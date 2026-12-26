@@ -1,11 +1,3 @@
-//! 五项布局检查器。
-//!
-//! 每条规则都是 [`Frame`] 的纯函数，因此仅凭二进制快照即可复现任何失败。
-//! 诊断信息携带节点 ID、*构建节点的源码行*（`#[track_caller]`）、
-//! 父节点链、实际矩形与语义路径——即文档中的“结构化 JSON 错误栈”——
-//! 使 Agent 能直接定位到问题组件。
-//!
-
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use core::fmt::Write as _;
@@ -15,22 +7,14 @@ use unbound_math::Rect;
 
 use crate::frame::{Frame, NodeKind, SourceLoc};
 
-/// 违反了哪项不变量。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Rule {
-    /// `AssertNoNaNOrInf`
     NoNaNOrInf,
-    /// `AssertTextNotClipped`
     TextNotClipped,
-    /// `AssertInteractiveTargetSize`
     InteractiveTargetSize,
-    /// `AssertNoUnintendedSiblingOverlap`
     NoSiblingOverlap,
-    /// `AssertViewportContainment`
     ViewportContainment,
-    /// `AssertTextNotOverflowParent`
     TextOverflow,
-    /// `AssertTextContrast`
     TextContrast,
 }
 
@@ -45,7 +29,6 @@ impl Rule {
         Self::TextContrast,
     ];
 
-    /// 文档中该断言的名称。
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
@@ -60,7 +43,6 @@ impl Rule {
     }
 }
 
-/// 单条失败的断言。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Diagnostic {
     pub rule: Rule,
@@ -68,14 +50,11 @@ pub struct Diagnostic {
     pub loc: SourceLoc,
     pub path: String,
     pub rect: Rect,
-    /// 从根节点到当前节点的链条，便于查看父级约束。
     pub chain: Vec<u64>,
     pub message: String,
 }
 
 impl Diagnostic {
-    /// 结构化单行 JSON。手写序列化使测试框架无需额外序列化依赖，
-    /// 且输出稳定便于 diff 比对。
     #[must_use]
     pub fn to_json(&self) -> String {
         let mut out = String::with_capacity(256);
@@ -83,7 +62,6 @@ impl Diagnostic {
         out
     }
 
-    /// 直接写入现有字符串缓冲区，避免 [`crate::Report::to_json`] 热路径逐条分配临时 `String`。
     pub(crate) fn write_json(&self, out: &mut String) {
         out.push('{');
         let _ = write!(out, "\"rule\":\"{}\"", self.rule.name());
@@ -154,8 +132,6 @@ struct SweepEntry<'a> {
     node: &'a crate::frame::NodeSnapshot,
 }
 
-/// 运行全部检查器。诊断结果按 `(rule, node)` 排序以确保输出确定性。
-///
 #[must_use]
 pub fn check(frame: &Frame) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
@@ -190,7 +166,6 @@ fn push_snapshot(
     });
 }
 
-/// 1. Disallow `NaN`, `inf`, and negative extents.
 fn check_node_finite(
     frame: &Frame,
     node: &crate::frame::NodeSnapshot,
@@ -254,7 +229,6 @@ fn check_node_finite(
     }
 }
 
-/// 2, 3, 5, 6. Kind-specific checks fused into a single match per node.
 fn check_node_kind(
     frame: &Frame,
     node: &crate::frame::NodeSnapshot,
@@ -342,7 +316,6 @@ fn check_node_kind(
     }
 }
 
-/// 4. Non-overlay siblings must not overlap; sweep-line on X using a reusable scratch buffer.
 fn check_node_siblings<'a>(
     frame: &'a Frame,
     parent: &crate::frame::NodeSnapshot,
@@ -431,7 +404,6 @@ fn check_node_siblings<'a>(
                 continue;
             }
             let overlap_y = a_max_y.min(b.max_y) - a_min_y.max(b.min_y);
-            // Sub-pixel touching is rounding error, not a layout defect.
             if overlap_y > 0.5 {
                 push_snapshot(
                     frame,
@@ -448,7 +420,6 @@ fn check_node_siblings<'a>(
     }
 }
 
-/// 7. Declared text colors must meet WCAG 2.1 contrast (4.5:1).
 fn check_node_contrast(
     frame: &Frame,
     node: &crate::frame::NodeSnapshot,
@@ -474,7 +445,6 @@ fn check_node_contrast(
     }
 }
 
-/// WCAG 2.1 relative luminance for opaque sRGB colors via precomputed 256-entry LUT.
 fn relative_luminance(color: [u8; 3]) -> f32 {
     static SRGB_TO_LINEAR: OnceLock<[f32; 256]> = OnceLock::new();
     let lut = SRGB_TO_LINEAR.get_or_init(|| {
@@ -662,7 +632,6 @@ mod tests {
         b.close();
         b.close();
         let frame = b.build();
-        // 100×100 被裁剪至 40×40 后仍大于 24×24。
         assert!(check(&frame).is_empty());
     }
 
@@ -690,7 +659,6 @@ mod tests {
         b.open(NodeKind::Container, rect(0.0, 0.0, 400.0, 200.0), "Scroll");
         b.set_scrollable(true);
         b.set_clip(rect(0.0, 0.0, 400.0, 200.0));
-        // 完全滚出可视区（visible = 0×0），即使标记 occluded 也不应误报。
         b.open(
             NodeKind::Interactive {
                 min_size: NodeKind::DEFAULT_MIN_SIZE,
@@ -700,7 +668,6 @@ mod tests {
             "OffscreenRow",
         );
         b.close();
-        // 底部局部露边（visible = 200×7），但自身布局尺寸 200×40 达标，不应误报。
         b.open(
             NodeKind::Interactive {
                 min_size: NodeKind::DEFAULT_MIN_SIZE,
@@ -975,7 +942,6 @@ mod tests {
     #[test]
     fn same_column_grid_overlap_and_subpixel_touch_are_classified_accurately() {
         let mut b = root();
-        // Two non-overlapping cells in the same column, plus a 0.5px sub-pixel touch.
         b.open(NodeKind::Container, rect(0.0, 0.0, 40.0, 40.0), "Col0Row0");
         b.close();
         b.open(
@@ -984,14 +950,12 @@ mod tests {
             "Col0Touch",
         );
         b.close();
-        // One real vertical overlap in the same column (10px overlap).
         let overlap_id = b.open(
             NodeKind::Container,
             rect(0.0, 69.5, 40.0, 40.0),
             "Col0Overlap",
         );
         b.close();
-        // Another column separated on X, plus a degenerate hairline sibling.
         b.open(NodeKind::Container, rect(40.0, 0.0, 40.0, 40.0), "Col1Row0");
         b.close();
         b.open(NodeKind::Container, rect(0.0, 0.0, 0.5, 40.0), "Hairline");

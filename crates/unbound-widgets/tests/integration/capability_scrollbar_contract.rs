@@ -1,17 +1,3 @@
-//! 参数化按需叠加滚动条契约测试（ADR-0031 / #187）。
-//!
-//! 遍历 [`WidgetCatalogId::ALL`] 中全部声明了
-//! [`OverflowStrategy::OverlayScrollbarVertical`] 或
-//! [`OverflowStrategy::OverlayScrollbarBoth`] 的目录组件（外加独立模块 `VirtualGrid`），
-//! 对每个组件构造「未溢出」与「溢出」双场景并强制校验：
-//!
-//! 1. **未溢出**：0 滚动条图元、0 滚动条轨道/滑块命中区；
-//! 2. **溢出**：必须产出可见滚动条滑块图元（`opacity > 0` 且尺寸大于 0），
-//!    并同时注册轨道（`scrollbar_track_node`）与滑块（`scrollbar_thumb_node`）命中区；
-//! 3. **防漏守卫**：若未来在 `canonical.rs` 新增任何 `OverlayScrollbar*` 目录组件却未补入
-//!    本文件的双态契约夹具，测试立即显式 panic 提醒；同时显式断言 `TabView`
-//!    （`TabStripButtons`）与 `Form`（`ExternalScrollView`）不在滚动条集合中。
-
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::HitRegion;
 use unbound_math::{Rect, Vec2};
@@ -38,17 +24,12 @@ use unbound_widgets::virtual_grid::{
 use unbound_widgets::{ControlState, FluentIcon, OverflowStrategy, TextCtx, WidgetCatalogId};
 use unbound_world::TreeRow;
 
-/// 单次滚动条契约探测的观测快照。
 struct ScrollbarProbe {
-    /// 发射出的全部图元。
     primitives: Vec<GpuPrimitiveInstance>,
-    /// 发射出的全部子命中区（含轨道/滑块命中区）。
     hits: Vec<HitRegion>,
-    /// 允许出现滚动条命中区的合法容器矩形。
     container_rect: Rect,
 }
 
-/// 校验「未溢出 = 0 滚动条图元与 0 滚动条命中区；溢出 = 可见滑块图元 + 轨道/滑块命中区」。
 fn assert_dual_state_scrollbar_contract(
     label: &str,
     owner_node: u64,
@@ -63,7 +44,6 @@ fn assert_dual_state_scrollbar_contract(
         "{label}: non-overflow state must emit 0 scrollbar primitives"
     );
 
-    // 1. 未溢出场景：所有相关轴均不得出现任何轨道或滑块命中区。
     for &axis in axes {
         let thumb_node = scrollbar_thumb_node(owner_node, axis);
         let track_node = scrollbar_track_node(owner_node, axis);
@@ -76,8 +56,6 @@ fn assert_dual_state_scrollbar_contract(
         );
     }
 
-    // 2. 溢出场景：至少增加 2 * axes.len() 个滚动条图元，且每个轴必须同时具备轨道与滑块命中区，
-    //    并在滑块命中区附近存在可见（opacity > 0、正尺寸）的滑块图元。
     assert!(
         overflow.primitives.len() >= non_overflow.primitives.len() + min_overflow_extra_prims
             || overflow.primitives.len() >= axes.len() * 2,
@@ -243,7 +221,6 @@ fn probe_navigation_view(owner_node: u64) -> (ScrollbarProbe, ScrollbarProbe) {
         ScrollbarProbe {
             primitives: short_out.output.primitives,
             hits: short_out.output.sub_hits.to_vec(),
-            // 对齐 WinUI 3：NavigationView 滚动条宿主铺满窗格宽度（右缘贴齐 pane 外缘）。
             container_rect: short_out
                 .layout
                 .overlay_rect
@@ -549,7 +526,6 @@ fn all_overlay_scrollbar_catalog_widgets_satisfy_dual_state_contract() {
         "catalog must contain overlay-scrollbar widgets"
     );
 
-    // 显式排除走翻页按钮或外层 ScrollView 的控件。
     assert_eq!(
         WidgetCatalogId::TabView.capabilities().overflow,
         OverflowStrategy::TabStripButtons

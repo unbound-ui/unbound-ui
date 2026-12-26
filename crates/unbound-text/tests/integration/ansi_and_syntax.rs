@@ -1,13 +1,3 @@
-//! ANSI SGR 解析器、52 语言增量语法高亮引擎与 `SpanColor` 塑形缓存不变性集成测试。
-//!
-//! 按等价类划分、边界值、畸形输入兜底与大文件性能回归原则覆盖：
-//! 1. ANSI SGR 快路径、16 标准/高亮前后景色、256 色立方体与灰阶、24-bit TrueColor（分号与 ISO 冒号变体）、
-//!    属性位与独立复位、跨行样式持久化、畸形/未闭合序列、4 KiB OSC 长度护栏、非 SGR 序列剥离、
-//!    UTF-8 多字节字符交错与 `ansi_spans_to_text_spans` 反色互换及空隙补齐；
-//! 2. 全部 52 种 `SyntaxLanguage` 标签/扩展名解析与展示名非空、跨行嵌套/非嵌套块注释与多行字符串、
-//!    JSON 键与字符串值区分、Diff 语法、四大着色器语言内置类型与关键字、`SyntaxHighlightCache` 万行级增量收敛；
-//! 3. `SpanColor` 转换、`is_transparent()` 与 `TextEngine::shape_rich` 纯颜色变更缓存命中不变性。
-
 use std::time::Instant;
 
 use unbound_text::ansi::{
@@ -22,10 +12,6 @@ use unbound_text::syntax::{
 };
 use unbound_text::{SpanColor, TextEngine, TextSpan, TextStyle};
 use unbound_theme::Token;
-
-// ============================================================================
-// 一、ANSI SGR 解析器与控制序列剥离回归测试
-// ============================================================================
 
 #[test]
 fn ansi_plain_text_fast_path_returns_zero_spans_and_exact_text() {
@@ -42,7 +28,6 @@ fn ansi_plain_text_fast_path_returns_zero_spans_and_exact_text() {
 
 #[test]
 fn ansi_all_16_standard_and_bright_fg_and_bg_colors() {
-    // 覆盖标准前景 30..=37、高亮前景 90..=97、标准背景 40..=47、高亮背景 100..=107。
     for idx in 0u8..8 {
         let fg_std = format!("\x1b[{}mA\x1b[0m", 30 + idx);
         let parsed = parse_ansi_single_line(&fg_std);
@@ -86,7 +71,6 @@ fn ansi_all_16_standard_and_bright_fg_and_bg_colors() {
 
 #[test]
 fn ansi_256_color_cube_and_grayscale_decoding() {
-    // 边界检查：0..=15 为主题 16 色，16 为立方体黑，231 为立方体白，232 与 255 为灰阶两端。
     assert_eq!(
         ansi_256_to_span_color(0),
         SpanColor::Token(Token::ansi16(0))
@@ -147,7 +131,6 @@ fn ansi_truecolor_semicolon_and_iso_colon_variants() {
 
 #[test]
 fn ansi_attributes_individual_resets_and_empty_reset() {
-    // 一次性开启全部 6 个属性位，再逐一使用 22/23/24/27/29 精确关闭，最后用空 `\x1b[m` 全量复位。
     let raw = "\x1b[1;2;3;4;7;9mALL\x1b[22mNO_BD\x1b[23mNO_I\x1b[24mNO_U\x1b[27mNO_INV\x1b[29mNONE\x1b[1;31mRED\x1b[mPLAIN";
     let line = parse_ansi_single_line(raw);
     assert_eq!(line.plain, "ALLNO_BDNO_INO_UNO_INVNONEREDPLAIN");
@@ -178,7 +161,6 @@ fn ansi_attributes_individual_resets_and_empty_reset() {
     let s4 = line.spans[4].style;
     assert!(!s4.is_inverse() && s4.is_strikethrough());
 
-    // `NONE` 段落所有属性复位为默认，不产生 span；第 5 个 span 对应 `RED`。
     assert_eq!(line.plain.get(line.spans[5].range.clone()), Some("RED"));
     assert_eq!(
         line.spans[5].style.fg,
@@ -194,7 +176,6 @@ fn ansi_cross_line_state_persistence_carries_and_resets() {
     assert_eq!(l1.plain, "line one");
     assert!(!state.is_default());
 
-    // 无 ESC 的后续行依然走快路径，但继承跨行状态并生成整行 span。
     let l2 = parse_ansi_line("line two plain", &mut state);
     assert_eq!(l2.plain, "line two plain");
     assert_eq!(l2.spans.len(), 1);
@@ -214,7 +195,6 @@ fn ansi_cross_line_state_persistence_carries_and_resets() {
 
 #[test]
 fn ansi_malformed_osc_4kib_guard_cursor_strip_and_utf8_interleaving() {
-    // 1. 未闭合 CSI / 孤立 ESC / DCS 序列不得 panic 且安全收敛。
     let malformed = "pre\x1b[38;2;255mid\x1bP12345unterminated";
     let parsed_malformed = parse_ansi_single_line(malformed);
     assert!(parsed_malformed.plain.starts_with("pre"));
@@ -222,7 +202,6 @@ fn ansi_malformed_osc_4kib_guard_cursor_strip_and_utf8_interleaving() {
     let trailing_esc = parse_ansi_single_line("abc\x1b");
     assert_eq!(trailing_esc.plain, "abc");
 
-    // 2. 4 KiB OSC 长度护栏：超长未闭合 OSC 必须在 4096 字节处截断恢复，保留后续正常文本。
     let mut huge_osc = String::from("\x1b]0;");
     huge_osc.push_str(&"x".repeat(4200));
     huge_osc.push_str("AFTER");
@@ -230,14 +209,12 @@ fn ansi_malformed_osc_4kib_guard_cursor_strip_and_utf8_interleaving() {
     assert!(guarded.plain.ends_with("AFTER"));
     assert!(guarded.plain.len() < 200);
 
-    // 3. 非 SGR 光标控制序列剥离（\x1b[2K、\x1b[1A、\x1b[?25l）。
     let cursor_raw = "\x1b[2K\x1b[1A\x1b[?25lclean\x1b[?25h";
     assert_eq!(strip_ansi(cursor_raw), "clean");
     let cursor_parsed = parse_ansi_single_line(cursor_raw);
     assert_eq!(cursor_parsed.plain, "clean");
     assert!(cursor_parsed.spans.is_empty());
 
-    // 4. 多字节 UTF-8 字符（希腊字母/emoji/符号）与 ESC 序列交错时字节区间必须严格落在字符边界上。
     let utf8_raw = "\u{03B1}\u{03B2}\x1b[32m\u{1F680}\u{2713}\x1b[0m\u{03C9}";
     let utf8_parsed = parse_ansi_single_line(utf8_raw);
     assert_eq!(
@@ -259,7 +236,6 @@ fn ansi_spans_to_text_spans_handles_inverse_swap_and_gap_filling() {
     let default_fg = SpanColor::Token(Token::CODE_TEXT);
     let text_spans = ansi_spans_to_text_spans(parsed.plain.len(), &parsed.spans, &base, default_fg);
 
-    // 连续覆盖 0..plain.len()，无空洞无重叠。
     assert_eq!(text_spans.len(), 5);
     let mut cursor = 0usize;
     for ts in &text_spans {
@@ -269,7 +245,6 @@ fn ansi_spans_to_text_spans_handles_inverse_swap_and_gap_filling() {
     }
     assert_eq!(cursor, parsed.plain.len());
 
-    // 第一处反色（仅指定 fg=ANSI_RED，未指定 bg）：前景切为 CODE_BG，背景切为 ANSI_RED。
     assert_eq!(parsed.plain.get(text_spans[1].range.clone()), Some("INV"));
     assert_eq!(text_spans[1].color, SpanColor::Token(Token::CODE_BG));
     assert_eq!(
@@ -277,7 +252,6 @@ fn ansi_spans_to_text_spans_handles_inverse_swap_and_gap_filling() {
         Some(SpanColor::Token(Token::ANSI_RED))
     );
 
-    // 第二处反色（同时指定 fg=ANSI_GREEN, bg=ANSI_BLUE）：前景与背景精确互换。
     assert_eq!(parsed.plain.get(text_spans[3].range.clone()), Some("BOTH"));
     assert_eq!(text_spans[3].color, SpanColor::Token(Token::ANSI_BLUE));
     assert_eq!(
@@ -285,13 +259,8 @@ fn ansi_spans_to_text_spans_handles_inverse_swap_and_gap_filling() {
         Some(SpanColor::Token(Token::ANSI_GREEN))
     );
 
-    // 空文本返回空列表。
     assert!(ansi_spans_to_text_spans(0, &[], &base, default_fg).is_empty());
 }
-
-// ============================================================================
-// 二、52 语言语法高亮引擎与增量缓存回归测试
-// ============================================================================
 
 #[test]
 fn syntax_all_52_languages_resolve_tags_extensions_and_display_names() {
@@ -362,7 +331,6 @@ fn syntax_all_52_languages_resolve_tags_extensions_and_display_names() {
 
 #[test]
 fn syntax_multiline_stateful_constructs_across_languages() {
-    // 1. Rust 嵌套块注释 `/* /* ... */ */` 与原始字符串 `r##"..."##`。
     let rust_lines = [
         "/* level 1 /* level 2",
         "still level 2 */ back to level 1",
@@ -394,7 +362,6 @@ fn syntax_multiline_stateful_constructs_across_languages() {
     assert_eq!(st5.mode, MODE_NORMAL);
     assert!(s4.iter().any(|s| s.token == SyntaxToken::Number));
 
-    // 2. 非嵌套 C / HLSL / GLSL 块注释：内层 `/*` 不增加深度，遇到首个 `*/` 即结束。
     for lang in [
         SyntaxLanguage::C,
         SyntaxLanguage::Hlsl,
@@ -409,7 +376,6 @@ fn syntax_multiline_stateful_constructs_across_languages() {
         assert!(end_spans.iter().any(|s| s.token == SyntaxToken::Type));
     }
 
-    // 3. Python 三引号多行字符串 `"""..."""`。
     st = LineHighlightState::default();
     let (_, py1) = highlight_line_stateful(SyntaxLanguage::Python, "doc = \"\"\"first line", st);
     assert_eq!(py1.mode, MODE_MULTILINE_STRING);
@@ -419,7 +385,6 @@ fn syntax_multiline_stateful_constructs_across_languages() {
     let (_, py3) = highlight_line_stateful(SyntaxLanguage::Python, "end\"\"\"", py2);
     assert_eq!(py3.mode, MODE_NORMAL);
 
-    // 4. HTML 多行注释 `<!-- ... -->`。
     let (_, html1) = highlight_line_stateful(
         SyntaxLanguage::Html,
         "<!-- start",
@@ -431,7 +396,6 @@ fn syntax_multiline_stateful_constructs_across_languages() {
     let (_, html3) = highlight_line_stateful(SyntaxLanguage::Html, "end --> <p>", html2);
     assert_eq!(html3.mode, MODE_NORMAL);
 
-    // 5. Lua 多行注释 `--[[ ... ]]`。
     let (_, lua1) = highlight_line_stateful(
         SyntaxLanguage::Lua,
         "--[[ block",
@@ -441,7 +405,6 @@ fn syntax_multiline_stateful_constructs_across_languages() {
     let (_, lua2) = highlight_line_stateful(SyntaxLanguage::Lua, "end ]] local a = 1", lua1);
     assert_eq!(lua2.mode, MODE_NORMAL);
 
-    // 6. PowerShell 块注释 `<# ... #>`。
     let (_, ps1) = highlight_line_stateful(
         SyntaxLanguage::PowerShell,
         "<# comment",
@@ -454,7 +417,6 @@ fn syntax_multiline_stateful_constructs_across_languages() {
 
 #[test]
 fn syntax_json_diff_and_four_shader_builtins() {
-    // 1. JSON：键为 `Attribute`，字符串值为 `String`，数值为 `Number`，布尔为 `Constant`。
     let json_line = "  \"name\": \"unbound\", \"count\": 42, \"ok\": true";
     let (json_spans, _) = highlight_line_stateful(
         SyntaxLanguage::Json,
@@ -474,7 +436,6 @@ fn syntax_json_diff_and_four_shader_builtins() {
     assert!(json_spans.iter().any(|s| s.token == SyntaxToken::Number));
     assert!(json_spans.iter().any(|s| s.token == SyntaxToken::Constant));
 
-    // 2. Diff：`+` / `-` / `@@` 精确分类。
     let (d_add, _) = highlight_line_stateful(
         SyntaxLanguage::Diff,
         "+added line",
@@ -494,7 +455,6 @@ fn syntax_json_diff_and_four_shader_builtins() {
     assert_eq!(d_del[0].token, SyntaxToken::DiffDel);
     assert_eq!(d_hunk[0].token, SyntaxToken::DiffHunk);
 
-    // 3. 四大着色器语言（HLSL / GLSL / WGSL / MSL）内置类型与关键字识别。
     let shader_cases = [
         (
             SyntaxLanguage::Hlsl,
@@ -537,7 +497,6 @@ fn syntax_highlight_cache_10k_lines_incremental_convergence_and_perf_bound() {
     let mut cache = SyntaxHighlightCache::new(SyntaxLanguage::Rust);
     let mut spans: Vec<SyntaxSpan> = Vec::new();
 
-    // 1. 仅高亮底部可见窗口（10_460..10_500），验证零分配状态推进与性能上界。
     let start = Instant::now();
     for idx in 10_460..10_500 {
         cache.highlight_visible_line(&lines, idx, &mut spans);
@@ -550,7 +509,6 @@ fn syntax_highlight_cache_10k_lines_incremental_convergence_and_perf_bound() {
         "10,500-line state advance + visible window highlight took {elapsed_ms}ms"
     );
 
-    // 2. 在第 100 行插入未闭合块注释 `/*` 并从第 100 行失效：后续行应全部变为 Comment。
     lines[100] = "/* open unclosed block comment".to_owned();
     cache.invalidate_from_line(100);
     cache.highlight_visible_line(&lines, 10_499, &mut spans);
@@ -558,7 +516,6 @@ fn syntax_highlight_cache_10k_lines_incremental_convergence_and_perf_bound() {
     assert_eq!(spans[0].token, SyntaxToken::Comment);
     assert_eq!(cache.line_state(10_499).mode, MODE_BLOCK_COMMENT);
 
-    // 3. 在第 101 行闭合 `*/` 并从第 101 行失效：第 102 行及尾部应干净收敛回正常代码。
     lines[101] = "close block comment */".to_owned();
     cache.invalidate_from_line(101);
     cache.highlight_visible_line(&lines, 102, &mut spans);
@@ -569,7 +526,6 @@ fn syntax_highlight_cache_10k_lines_incremental_convergence_and_perf_bound() {
     assert_eq!(cache.line_state(10_499).mode, MODE_NORMAL);
     assert!(spans.iter().any(|s| s.token == SyntaxToken::ControlFlow));
 
-    // 验证 `advance_line_state` 与 `highlight_line_stateful` 在 HLSL 上严格一致。
     let hlsl_sample = ["/* hlsl block", "end */ float4 pos = float4(0.0);"];
     let mut st_a = LineHighlightState::default();
     let mut st_b = LineHighlightState::default();
@@ -580,10 +536,6 @@ fn syntax_highlight_cache_10k_lines_incremental_convergence_and_perf_bound() {
         assert_eq!(st_a, st_b);
     }
 }
-
-// ============================================================================
-// 三、`SpanColor` 与 `TextEngine::shape_rich` 缓存不变性回归测试
-// ============================================================================
 
 #[test]
 fn span_color_conversions_transparency_and_shape_rich_cache_invariance() {
@@ -598,7 +550,6 @@ fn span_color_conversions_transparency_and_shape_rich_cache_invariance() {
     assert!(SpanColor::Token(Token::NONE).is_transparent());
     assert!(SpanColor::Rgba([10, 20, 30, 0]).is_transparent());
 
-    // 纯颜色/装饰变更不得破坏 `TextEngine::shape_rich` 塑形缓存命中。
     let mut engine = TextEngine::new();
     let base = TextStyle::monospace(13.0);
     let text = "fn render_frame(dt: f32) -> bool";

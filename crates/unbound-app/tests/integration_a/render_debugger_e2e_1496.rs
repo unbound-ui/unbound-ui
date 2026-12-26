@@ -1,17 +1,3 @@
-//! Spec `#1496`（ADR-0116）独立黑盒端到端测试与回归护栏套件。
-//!
-//! 严格按公开契约与用户可观测行为验证四大高价值回归矩阵：
-//! 1. 端到端 GPU + `RenderCaptureStore` + MCP/控制面贯通（`TelemetryMode::Off` 单帧唤醒回归静止、
-//!    `<= 8 KiB` 摘要、事件分页、图元分页、扣除 `last_host_offset` 的物理像素历史、私有 `0700`/`0600`
-//!    落盘读回与统计值、跨帧 Diff、`render_set_diagnostic_mode` 实时主视口生效）；
-//! 2. 确定性错误码与安全边界（`WINDOW_NOT_RENDERABLE`、`CAPTURE_EXPIRED` 附存活 `captureIds`、
-//!    `CAPTURE_WINDOW_MISMATCH`、`CAPTURE_ABORTED_RESIZE`、`CAPTURE_ABORTED_DEVICE_LOST`、
-//!    `CrossDeviceHttp` 禁止 `png_path`、旧 `perf_capture_frame` 三端入口与 `PerformanceSubView::FrameCapture` 彻底清退）；
-//! 3. 双层 `(device_epoch, surface_epoch)` 与 128 MiB LRU 硬顶（Resize 取消在飞且保留历史快照打标
-//!    `viewport_resized_since_capture == true`、`DeviceLost` 强作废全库、F12 `pin` 仅豁免 TTL 不豁免 128 MiB 硬顶）；
-//! 4. F12 `Frame` 面板交互与键盘守卫回归（不激活 `DevToolsPerf`、`Up/Down/H/Enter` 不误隐藏宿主元素、
-//!    全局互斥 `DevToolsPickMode` 与分层 `Escape`、三档断点 `>=960` / `640..960` / `<640` 零崩溃）。
-
 use std::time::{Duration, Instant};
 
 use unbound_abi::{Dim, Edges, RawNodeDesc};
@@ -230,7 +216,6 @@ mod mcp_e2e {
         serde_json::from_str(text).expect("parse MCP tool JSON payload")
     }
 
-    /// 将真实离屏 Vulkan [`Renderer`] 桥接到公开 [`ScopedHostHooks`] 契约。
     struct LiveGpuHarnessHooks<'a> {
         renderer: Option<&'a mut Renderer>,
         renderability_override: Option<WindowRenderability>,
@@ -333,7 +318,6 @@ mod mcp_e2e {
         }
     }
 
-    /// 矩阵 1：在 `TelemetryMode::Off` 下打通真实 Lavapipe GPU + `RenderCaptureStore` + MCP 全链路。
     #[test]
     fn e2e_1496_gpu_store_mcp_full_pipeline_under_telemetry_off() {
         let Some(mut harness) = try_init_harness(960, 600) else {
@@ -391,7 +375,6 @@ mod mcp_e2e {
         let client = thread::spawn(move || {
             let _guard = StopOnDrop(stop_bg);
 
-            // 1. TelemetryMode::Off 下通过 MCP 触发 TimingOnly：恰好单帧唤醒且摘要 <= 8 KiB。
             let before_wake = wakeups_bg.load(Ordering::SeqCst);
             let resp_timing = mcp_tools_call(
                 &addr_bg,
@@ -425,8 +408,6 @@ mod mcp_e2e {
                 "TimingOnly capture must trigger exactly one single-frame redraw wakeup"
             );
 
-            // 2. 切入左侧停靠 DevTools（产生非零 last_host_offset.x）并增加一个宿主按钮，
-            //    再通过 MCP 触发 Inspect 抓帧（默认 includeDevtools=false）。
             dock_req_bg.store(true, Ordering::SeqCst);
             while !dock_ack_bg.load(Ordering::SeqCst) {
                 thread::sleep(Duration::from_millis(5));
@@ -473,7 +454,6 @@ mod mcp_e2e {
                 "Inspect capture must trigger exactly one single-frame redraw wakeup"
             );
 
-            // 3. render_list_events 分页遍历，核验 offset/limit/hasMore 语义。
             let page1 = mcp_tool_json(&mcp_tools_call(
                 &addr_bg,
                 &token_bg,
@@ -503,7 +483,6 @@ mod mcp_e2e {
                 );
             }
 
-            // 4. render_inspect_event：查找 ui_pass 并校验管线状态、资源与图元分页（limit <= 50）。
             let all_events = mcp_tool_json(&mcp_tools_call(
                 &addr_bg,
                 &token_bg,
@@ -538,7 +517,6 @@ mod mcp_e2e {
                 .expect("primitive page items");
             assert!(!prim_items.is_empty() && prim_items.len() <= 3);
 
-            // 5. render_pixel_history：验证左侧停靠产生的非零 hostOffsetPx 自动扣除与越界报错。
             let pix_ok = mcp_tool_json(&mcp_tools_call(
                 &addr_bg,
                 &token_bg,
@@ -561,7 +539,6 @@ mod mcp_e2e {
                 "expected at least one UiPrimitive entry covering host content pixel: {pix_ok}"
             );
 
-            // 越界宿主物理坐标（等于 hostViewportExtent.x）必须返回 PIXEL_OUT_OF_BOUNDS。
             let host_w = pix_ok["hostViewportExtent"][0]
                 .as_u64()
                 .expect("hostViewportExtent.x");
@@ -576,7 +553,6 @@ mod mcp_e2e {
             let pix_oob_err = mcp_tool_json(&pix_oob_resp);
             assert_eq!(pix_oob_err["code"], ERR_CODE_PIXEL_OUT_OF_BOUNDS);
 
-            // 6. render_readback_target：默认 png_path 落盘私有目录（0700/0600）+ 像素统计 + inline_png + stats_only。
             let rb_path = mcp_tool_json(&mcp_tools_call(
                 &addr_bg,
                 &token_bg,
@@ -645,7 +621,6 @@ mod mcp_e2e {
             assert_eq!(rb_stats["stats"]["sha256"].as_str(), Some(sha_path));
             assert!(rb_stats["pngPath"].is_null());
 
-            // 7. render_diff_captures：对比 TimingOnly 与 Inspect（带新增按钮），验证增量统计。
             let diff = mcp_tool_json(&mcp_tools_call(
                 &addr_bg,
                 &token_bg,
@@ -667,7 +642,6 @@ mod mcp_e2e {
                 "adding extra host button must increase total primitives: {diff}"
             );
 
-            // 8. render_set_diagnostic_mode：切换实时主视口 Overdraw 并验证真实像素变化，再切回 Normal。
             let diag_on = mcp_tool_json(&mcp_tools_call(
                 &addr_bg,
                 &token_bg,
@@ -716,7 +690,6 @@ mod mcp_e2e {
                 toggle_extra_applied.store(true, Ordering::SeqCst);
             }
             if diag_frame_requested.swap(false, Ordering::SeqCst) {
-                // 关闭 F12 面板以验证 MCP live_viewport 诊断模式在 F12 关闭时依然生效（回归护栏）。
                 if harness.runtime().inspector().enabled() {
                     harness.key_tap(AppKey::F(12), Modifiers::default());
                 }
@@ -742,7 +715,6 @@ mod mcp_e2e {
                 handle.drain_with_hooks(rt, 1, None, Some(&mut hooks), None);
             }
 
-            // 仅在状态机发出一次性 redraw 请求时渲染恰好 1 帧，随后回归静止态。
             if harness
                 .runtime_mut()
                 .render_captures_mut()
@@ -784,7 +756,6 @@ mod mcp_e2e {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// 矩阵 2a：`WINDOW_NOT_RENDERABLE`、`CAPTURE_EXPIRED`（附存活 `captureIds`）与 `CAPTURE_WINDOW_MISMATCH`。
     #[test]
     fn e2e_1496_error_codes_not_renderable_expired_mismatch() {
         let dir = unique_temp_dir("err-codes");
@@ -856,7 +827,6 @@ mod mcp_e2e {
             Arc::clone(&stop),
         );
 
-        // 1. WINDOW_NOT_RENDERABLE（最小化窗快败）。
         let not_rend = mcp_tools_call(
             &addr,
             &token,
@@ -870,7 +840,6 @@ mod mcp_e2e {
             ERR_CODE_WINDOW_NOT_RENDERABLE
         );
 
-        // 2. 在 Win 1 与 Win 2 各自抓一帧，验证 CAPTURE_WINDOW_MISMATCH（显式传错窗与跨窗 Diff）。
         let cap1 = mcp_tool_json(&mcp_tools_call(
             &addr,
             &token,
@@ -914,7 +883,6 @@ mod mcp_e2e {
             ERR_CODE_CAPTURE_WINDOW_MISMATCH
         );
 
-        // 3. CAPTURE_EXPIRED：查询不存在/已过期 captureId 时严禁静默回退，必须附带存活 activeCaptureIds。
         let expired_resp = mcp_tools_call(
             &addr,
             &token,
@@ -943,7 +911,6 @@ mod mcp_e2e {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// 矩阵 2b：真实 GPU 在飞任务遇 Resize -> `CAPTURE_ABORTED_RESIZE`；遇 `DeviceLost` -> `CAPTURE_ABORTED_DEVICE_LOST`。
     #[test]
     fn e2e_1496_error_codes_aborted_resize_and_device_lost() {
         let Some(mut harness) = try_init_harness(640, 480) else {
@@ -979,7 +946,6 @@ mod mcp_e2e {
         let client = thread::spawn(move || {
             let _guard = StopOnDrop(stop_bg);
 
-            // 第 1 阶段：触发实时 GPU 抓帧，在飞期间由宿主触发 resize_target -> CAPTURE_ABORTED_RESIZE。
             phase_bg.store(1, Ordering::SeqCst);
             let resize_resp = mcp_tools_call(
                 &addr_bg,
@@ -994,7 +960,6 @@ mod mcp_e2e {
                 ERR_CODE_CAPTURE_ABORTED_RESIZE
             );
 
-            // 第 2 阶段：再次触发实时 GPU 抓帧，在飞期间由宿主触发 simulate_device_lost_recovery -> CAPTURE_ABORTED_DEVICE_LOST。
             phase_bg.store(2, Ordering::SeqCst);
             let lost_resp = mcp_tools_call(
                 &addr_bg,
@@ -1045,7 +1010,6 @@ mod mcp_e2e {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// 矩阵 2c：`CrossDeviceHttp` 禁用 `png_path` 与旧 `perf_capture_frame` 三端 + UI 枚举彻底清退。
     #[test]
     fn e2e_1496_cross_device_http_blocks_png_path_and_legacy_entry_removed() {
         let dir = unique_temp_dir("cross-device-legacy");
@@ -1078,8 +1042,6 @@ mod mcp_e2e {
             }
         });
 
-        // 1. 验证旧 perf_capture_frame 三端入口与 PerformanceSubView::FrameCapture 彻底清退。
-        //    (a) MCP tools/list 包含全部 8 个 render_*，不包含 perf_capture_frame。
         let (st, list_body) = http_request(
             &addr,
             "POST",
@@ -1115,7 +1077,6 @@ mod mcp_e2e {
             );
         }
 
-        //    (b) REST POST /perf/capture-frame 返回 404。
         let (legacy_rest_st, _) =
             http_request(&addr, "POST", "/perf/capture-frame", &token, Some("{}"));
         assert_eq!(
@@ -1123,7 +1084,6 @@ mod mcp_e2e {
             "legacy REST POST /perf/capture-frame must return 404"
         );
 
-        //    (c) CLI `ctl perf capture-frame` 拒绝执行。
         let cli_args = vec![
             "--addr".to_owned(),
             addr.clone(),
@@ -1137,8 +1097,6 @@ mod mcp_e2e {
             "legacy CLI `ctl perf capture-frame` must be deleted"
         );
 
-        //    (d) PerformanceSubView::ALL 仅保留 Timeline 与 MemoryVram，无 FrameCapture；
-        //        DevToolsNavigateRequest 拒绝 perfView="frameCapture" 并接受 panel="frame"。
         assert_eq!(PerformanceSubView::ALL.len(), 2);
         assert!(
             PerformanceSubView::ALL
@@ -1157,7 +1115,6 @@ mod mcp_e2e {
         assert_eq!(nav_ok.event_id, Some(2));
         assert_eq!(nav_ok.pixel, Some([10, 20]));
 
-        // 2. CrossDeviceHttp 模式默认禁止 png_path（MCP + REST 均拦截），允许 stats_only 与 inline_png。
         let cap = mcp_tool_json(&mcp_tools_call(
             &addr,
             &token,
@@ -1221,7 +1178,6 @@ mod mcp_e2e {
     }
 }
 
-/// 矩阵 3a：真实 GPU 下验证双层 Epoch（Resize 保留历史并打标 `viewport_resized_since_capture`，`DeviceLost` 强作废全库）。
 #[test]
 fn e2e_1496_dual_layer_epoch_real_gpu_resize_preserves_and_device_lost_purges() {
     let Some(mut harness) = try_init_harness(640, 480) else {
@@ -1229,7 +1185,6 @@ fn e2e_1496_dual_layer_epoch_real_gpu_resize_preserves_and_device_lost_purges() 
     };
     let _ = harness.render_frame(1.0 / 60.0).expect("initial frame");
 
-    // 1. 通过 F12 动作抓第 1 帧（epoch = (0, 0)）。
     harness.runtime_mut().dispatch_devtools_action(
         DevToolsAction::FrameTriggerCapture(CaptureMode::Inspect),
         Vec2::new(640.0, 480.0),
@@ -1248,7 +1203,6 @@ fn e2e_1496_dual_layer_epoch_real_gpu_resize_preserves_and_device_lost_purges() 
     assert!(!entry_a.result.capture.viewport_resized_since_capture);
     let epoch_before = harness.runtime().render_captures().epoch();
 
-    // 2. 触发窗口 Resize：surface_epoch 递增，历史快照 cid_a 必须保留且打标 viewport_resized_since_capture == true。
     harness
         .resize_target(800, 540)
         .expect("resize offscreen target");
@@ -1268,7 +1222,6 @@ fn e2e_1496_dual_layer_epoch_real_gpu_resize_preserves_and_device_lost_purges() 
         "preserved capture must be flagged viewport_resized_since_capture == true"
     );
 
-    // 3. 触发 DeviceLost 恢复：device_epoch 递增，清空全部历史快照并安全释放离屏纹理，访问 cid_a 返回 CAPTURE_EXPIRED。
     harness
         .simulate_device_lost_recovery()
         .expect("simulate device lost recovery");
@@ -1295,7 +1248,6 @@ fn e2e_1496_dual_layer_epoch_real_gpu_resize_preserves_and_device_lost_purges() 
     );
 }
 
-/// 矩阵 3b：F12 `pin` 仅豁免 300s TTL，绝不豁免 128 MiB 显存硬顶（非选中优先驱逐，极端全 pinned 仍保证 96 MiB 4K 帧可落库），且淘汰自动删盘。
 #[test]
 fn e2e_1496_store_lru_ttl_and_pin_never_bypasses_128mib_cap() {
     let mib: u64 = 1024 * 1024;
@@ -1303,7 +1255,6 @@ fn e2e_1496_store_lru_ttl_and_pin_never_bypasses_128mib_cap() {
     let epoch = DualLayerEpoch::new(0, 0);
     let t0 = Instant::now();
 
-    // 1. 写入两条 60 MiB 帧并 pin cid1；推进时间超过 300s TTL -> cid1 存活、cid2 过期。
     let cid1 = store.insert_capture(
         synthetic_capture_result(1, CaptureMode::Inspect, 60 * mib, epoch),
         false,
@@ -1343,7 +1294,6 @@ fn e2e_1496_store_lru_ttl_and_pin_never_bypasses_128mib_cap() {
         "private export file must be removed when capture expires"
     );
 
-    // 2. cid1(pinned, 60 MiB) + cid3(unpinned, 50 MiB) = 110 MiB；插入 cid4(40 MiB) 触发 128 MiB 硬顶 -> 非选中 cid3 优先驱逐。
     let cid3 = store.insert_capture(
         synthetic_capture_result(3, CaptureMode::Inspect, 50 * mib, epoch),
         false,
@@ -1371,8 +1321,6 @@ fn e2e_1496_store_lru_ttl_and_pin_never_bypasses_128mib_cap() {
     assert!(store.peek(cid4).is_some());
     assert!(store.total_bytes() <= MAX_BYTES);
 
-    // 3. 将 cid1(60 MiB) 与 cid4(40 MiB) 全部 pin，再插入 4K 单帧上限 cid5(96 MiB)：
-    //    pin 绝不豁免 128 MiB 硬顶，必须淘汰旧 pinned 帧以确保 cid5 必定可落库不死锁。
     store
         .set_pinned(cid4, true, t_after_ttl, None)
         .expect("pin cid4");
@@ -1396,7 +1344,6 @@ fn e2e_1496_store_lru_ttl_and_pin_never_bypasses_128mib_cap() {
     assert_eq!(store.len(), 1);
 }
 
-/// 矩阵 4a：F12 `Frame` 面板激活不开启 `DevToolsPerf`、`Up/Down/H/Enter` 跨面板键盘守卫、互斥 `DevToolsPickMode` 与分层 `Escape`。
 #[test]
 fn e2e_1496_f12_frame_panel_telemetry_isolation_and_keyboard_guard() {
     let vp = Vec2::new(1200.0, 760.0);
@@ -1404,7 +1351,6 @@ fn e2e_1496_f12_frame_panel_telemetry_isolation_and_keyboard_guard() {
         return;
     };
 
-    // 1. 打开 F12 并聚焦 DevTools 面板，切入 Frame：TelemetryConsumer::DevToolsPerf 必须保持关闭。
     harness.key_tap(AppKey::F(12), Modifiers::default());
     let _ = harness
         .render_frame(1.0 / 60.0)
@@ -1426,8 +1372,6 @@ fn e2e_1496_f12_frame_panel_telemetry_isolation_and_keyboard_guard() {
         "Frame panel must NEVER activate TelemetryConsumer::DevToolsPerf"
     );
 
-    // 2. 在 Elements 选中 PRIMARY_BTN_KEY，随后切入 Frame / Vram / Console / Performance 依次按 Up / Down / H / Enter：
-    //    绝不可误隐藏宿主元素；且在 Vram / Console / Performance 下绝不可篡改 Elements 选中项。
     harness
         .runtime_mut()
         .dispatch_devtools_action(DevToolsAction::SelectPanel(DevToolsPanel::Elements), vp);
@@ -1478,7 +1422,6 @@ fn e2e_1496_f12_frame_panel_telemetry_isolation_and_keyboard_guard() {
         }
     }
 
-    // 3. 全局互斥 DevToolsPickMode::{Off, Element, Pixel} 与完整 3 层 Escape 退栈。
     harness
         .runtime_mut()
         .dispatch_devtools_action(DevToolsAction::SelectPanel(DevToolsPanel::Frame), vp);
@@ -1506,7 +1449,6 @@ fn e2e_1496_f12_frame_panel_telemetry_isolation_and_keyboard_guard() {
         DevToolsPickMode::Pixel
     );
 
-    // 预设已选像素 + 聚焦搜索框，验证分层退栈：搜索焦点 -> PickMode::Pixel -> 锁定像素 -> 永不关 F12。
     harness
         .runtime_mut()
         .inspector_mut()
@@ -1579,7 +1521,6 @@ fn e2e_1496_f12_frame_panel_telemetry_isolation_and_keyboard_guard() {
     );
 }
 
-/// 矩阵 4b：F12 `Frame` 面板三档断点（`>=960` / `640..960` / `<640` 含 `<420` 通道条折叠）Docked + Undocked 零崩溃。
 #[test]
 fn e2e_1496_f12_frame_panel_three_breakpoints_zero_crash() {
     let Some(mut harness) = try_init_harness(1280, 760) else {
@@ -1646,10 +1587,6 @@ fn e2e_1496_f12_frame_panel_three_breakpoints_zero_crash() {
     }
 }
 
-/// 回归测试（P0-1 / P1-1 / P1-4）：
-/// 1. 连续触发超过 4 槽上限的真实 `Inspect` 抓帧，淘汰条目的离屏 RT 纹理须先进入 `pending_gpu_destroy`，
-///    并在下一帧安全边界自动 `wait_all_in_flight_and_unbind_preview` 后刷空销毁（零 UAF / 零 VRAM 泄漏）；
-/// 2. `StoredRenderCapture` 须保留真实的 `node_spans` 快照供 Pixel History 反查。
 #[test]
 fn e2e_1496_pending_gpu_destroy_deferred_reclaim_and_real_node_spans() {
     use unbound_app::render_capture_store::{RenderCaptureRequest, WindowRenderability};
@@ -1687,7 +1624,6 @@ fn e2e_1496_pending_gpu_destroy_deferred_reclaim_and_real_node_spans() {
         ids.push(cid);
     }
 
-    // 第 5 次落库会淘汰第 1 帧，其 GPU RT 纹理必须进入延迟销毁队列等待下一安全帧边界刷空。
     assert_eq!(harness.runtime().render_captures().len(), 4);
     assert!(
         harness
@@ -1697,7 +1633,6 @@ fn e2e_1496_pending_gpu_destroy_deferred_reclaim_and_real_node_spans() {
         "evicted Inspect capture with GPU RT textures must enter pending_gpu_destroy"
     );
 
-    // 下一帧进入安全边界后必须自动刷空全部延迟销毁纹理。
     let _ = harness
         .render_frame(1.0 / 60.0)
         .expect("render safe boundary flush frame");
@@ -1709,7 +1644,6 @@ fn e2e_1496_pending_gpu_destroy_deferred_reclaim_and_real_node_spans() {
         "safe frame boundary must flush pending_gpu_destroy to zero"
     );
 
-    // 校验最新捕获条目携带真实的 `node_spans` 快照。
     let latest_id = *ids.last().expect("latest id");
     let stored = harness
         .runtime()
@@ -1722,8 +1656,6 @@ fn e2e_1496_pending_gpu_destroy_deferred_reclaim_and_real_node_spans() {
     );
 }
 
-/// 回归测试（P1-1）：`Capturing` 状态遭遇异常中止时须立即回退至 `Idle` 并向全部等待者广播错误，
-/// 后续新抓帧请求可正常进入 `Armed` 并完成，绝不永久卡死状态机。
 #[test]
 fn e2e_1496_capturing_abort_returns_to_idle_and_unblocks_next_capture() {
     use unbound_app::render_capture_store::{RenderCaptureRequest, WindowRenderability};
@@ -1755,7 +1687,6 @@ fn e2e_1496_capturing_abort_returns_to_idle_and_unblocks_next_capture() {
         .expect_err("waiter must receive abort error");
     assert_eq!(err, RenderCaptureError::CaptureAbortedResize);
 
-    // 状态机已回退至 Idle，新抓帧可重新 Armed 并进入 Capturing。
     let _outcome2 = store
         .request_capture(
             RenderCaptureRequest {

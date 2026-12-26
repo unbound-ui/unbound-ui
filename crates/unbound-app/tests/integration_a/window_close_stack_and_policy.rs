@@ -1,10 +1,3 @@
-//! 窗口关闭栈溢出防线与 `WindowCommand::RequestClose` 全策略回归测试：
-//! - 校验 `WindowContext<A>` 栈尺寸不随 `A::State` 线性膨胀；
-//! - 在 256 KiB 极小栈线程中构造 64 KiB 大状态应用并完成多窗注册、销毁与主窗级联销毁；
-//! - 校验标题栏关闭按钮与 `WindowCommand::RequestClose` 在 `ExitOnLastWindow` /
-//!   `HideToTray` / `Custom` 三策略下的单窗与多窗无头端到端闭环；
-//! - 校验 `AppEvent::CloseRequested` 回调内再次推入 `WindowCommand::RequestClose` 的同帧防循环重入护栏。
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -76,19 +69,12 @@ impl Application for LargeStateApp {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CloseBehavior {
-    /// 返回 `Propagation::Bubble` 且不发任何窗口命令。
     BubbleNoCommand,
-    /// 返回 `Propagation::Stop` 拦截默认关窗。
     StopIntercept,
-    /// 返回 `Propagation::Bubble` 并自行发出 `WindowCommand::SetVisible(false)`。
     BubbleHideVisibleFalse,
-    /// 返回 `Propagation::Bubble` 并自行发出 `WindowCommand::HideAfterCleanPresent`。
     BubbleHideAfterCleanPresent,
-    /// 返回 `Propagation::Bubble` 并主动发出 `WindowCommand::Close` 强制硬关窗。
     BubbleExplicitHardClose,
-    /// 在 `CloseRequested` 回调中重入推入 `WindowCommand::RequestClose`，并返回 `Propagation::Stop`。
     ReentrantRequestCloseStop,
-    /// 在 `CloseRequested` 回调中重入推入 `WindowCommand::RequestClose`，并返回 `Propagation::Bubble`。
     ReentrantRequestCloseBubble,
 }
 
@@ -283,7 +269,6 @@ fn window_context_size_is_independent_of_app_state_and_closes_on_256k_stack() {
         "WindowContext<LargeStateApp> must stay well below 64 KiB (got {large_ctx_size})"
     );
 
-    // 复现 Windows 默认 1 MiB 主线程栈上限：完整构造、注册 3 个 64 KiB 大状态窗口并级联关闭。
     let full_handle = std::thread::Builder::new()
         .name("win-default-stack-lifecycle".to_string())
         .stack_size(WINDOWS_DEFAULT_STACK_BYTES)
@@ -340,7 +325,6 @@ fn exit_on_last_window_request_close_covers_bubble_stop_and_self_hide_multi_and_
         WindowClosePolicy::ExitOnLastWindow
     );
 
-    // 1. Bubble 且未发命令：默认兜底自动关闭窗口（多窗 + 单窗）。
     {
         let (mut coord, main_id, close_requests) = new_multi_coordinator(
             WindowClosePolicy::ExitOnLastWindow,
@@ -374,7 +358,6 @@ fn exit_on_last_window_request_close_covers_bubble_stop_and_self_hide_multi_and_
         assert_eq!(runner.runtime().state().close_requests, 1);
     }
 
-    // 2. Stop：应用成功拦截，窗口保持存活（多窗 + 单窗）。
     {
         let (mut coord, main_id, _) = new_multi_coordinator(
             WindowClosePolicy::ExitOnLastWindow,
@@ -418,7 +401,6 @@ fn exit_on_last_window_request_close_covers_bubble_stop_and_self_hide_multi_and_
         assert_eq!(runner.runtime().state().close_requests, 1);
     }
 
-    // 3. Bubble 但自行发出 SetVisible(false)：不触发默认关窗兜底（多窗 + 单窗有托盘保活）。
     {
         let (mut coord, main_id, _) = new_multi_coordinator(
             WindowClosePolicy::ExitOnLastWindow,
@@ -468,7 +450,6 @@ fn exit_on_last_window_request_close_covers_bubble_stop_and_self_hide_multi_and_
         assert_eq!(runner.runtime().state().close_requests, 1);
     }
 
-    // 4. Bubble 但自行发出 HideAfterCleanPresent：不触发默认关窗兜底（多窗 + 单窗）。
     {
         let (mut coord, main_id, _) = new_multi_coordinator(
             WindowClosePolicy::ExitOnLastWindow,
@@ -519,7 +500,6 @@ fn exit_on_last_window_request_close_covers_bubble_stop_and_self_hide_multi_and_
 
 #[test]
 fn hide_to_tray_request_close_hides_with_live_tray_and_exits_without_tray_multi_and_single() {
-    // 1. 有存活托盘：RequestClose 隐藏窗口而非销毁（多窗 + 单窗）。
     {
         let (mut coord, main_id, _) = new_multi_coordinator(
             WindowClosePolicy::HideToTray,
@@ -559,7 +539,6 @@ fn hide_to_tray_request_close_hides_with_live_tray_and_exits_without_tray_multi_
         assert_eq!(runner.runtime().state().close_requests, 0);
     }
 
-    // 2. 无存活托盘：安全关闭防僵尸（多窗 + 单窗）。
     {
         let (mut coord, main_id, close_requests) = new_multi_coordinator(
             WindowClosePolicy::HideToTray,
@@ -598,7 +577,6 @@ fn hide_to_tray_request_close_hides_with_live_tray_and_exits_without_tray_multi_
 
 #[test]
 fn custom_policy_request_close_requires_explicit_close_multi_and_single() {
-    // 1. Custom 策略下未发 WindowCommand::Close（即使返回 Bubble）：不自动关窗（多窗 + 单窗）。
     {
         let (mut coord, main_id, _) = new_multi_coordinator(
             WindowClosePolicy::Custom,
@@ -641,12 +619,10 @@ fn custom_policy_request_close_requires_explicit_close_multi_and_single() {
         assert!(runner.residency().is_visible());
         assert_eq!(runner.runtime().state().close_requests, 1);
 
-        // 原生关闭请求无头路径同样保持一致，不自动退出。
         assert!(!runner.handle_close_requested_headless(&mut state));
         assert_eq!(runner.runtime().state().close_requests, 2);
     }
 
-    // 2. Custom 策略下应用主动发出 WindowCommand::Close：执行强制硬关窗（多窗 + 单窗）。
     {
         let (mut coord, main_id, close_requests) = new_multi_coordinator(
             WindowClosePolicy::Custom,
@@ -683,7 +659,6 @@ fn custom_policy_request_close_requires_explicit_close_multi_and_single() {
 
 #[test]
 fn title_bar_close_button_click_honors_close_policies_end_to_end() {
-    // HideToTray + 存活托盘：点击标题栏关闭按钮应通过 RequestClose 隐藏到托盘而非销毁窗口。
     {
         let (mut coord, main_id, _) = new_multi_coordinator(
             WindowClosePolicy::HideToTray,
@@ -723,7 +698,6 @@ fn title_bar_close_button_click_honors_close_policies_end_to_end() {
         );
     }
 
-    // Custom 未显式发 Close：点击标题栏关闭按钮派发 CloseRequested 且不自动关窗。
     {
         let (mut runner, mut state) = new_single_runner(
             WindowClosePolicy::Custom,
@@ -751,7 +725,6 @@ fn title_bar_close_button_click_honors_close_policies_end_to_end() {
 
 #[test]
 fn reentrant_request_close_in_close_requested_dispatches_once_without_looping() {
-    // 1. 回调重入推入 RequestClose + 返回 Propagation::Stop（多窗与单窗均只派发 1 次且保活）。
     {
         let (mut coord, main_id, _) = new_multi_coordinator(
             WindowClosePolicy::ExitOnLastWindow,
@@ -779,7 +752,6 @@ fn reentrant_request_close_in_close_requested_dispatches_once_without_looping() 
             1
         );
 
-        // 原生关闭请求路径同样只派发 1 次且不死循环。
         assert!(!coord.dispatch_close_requested(main_id));
         assert_eq!(
             coord
@@ -809,7 +781,6 @@ fn reentrant_request_close_in_close_requested_dispatches_once_without_looping() 
         assert_eq!(runner.runtime().state().close_requests, 2);
     }
 
-    // 2. 回调重入推入 RequestClose + 返回 Propagation::Bubble（ExitOnLastWindow：只派发 1 次并兜底关窗）。
     {
         let (mut coord, main_id, close_requests) = new_multi_coordinator(
             WindowClosePolicy::ExitOnLastWindow,
@@ -852,7 +823,6 @@ fn reentrant_request_close_in_close_requested_dispatches_once_without_looping() 
         assert_eq!(native_runner.runtime().state().close_requests, 1);
     }
 
-    // 3. 回调重入推入 RequestClose + 返回 Propagation::Bubble（Custom：只派发 1 次且不自动关窗）。
     {
         let (mut coord, main_id, _) = new_multi_coordinator(
             WindowClosePolicy::Custom,
@@ -894,7 +864,6 @@ fn reentrant_request_close_in_close_requested_dispatches_once_without_looping() 
         assert_eq!(runner.runtime().state().close_requests, 1);
     }
 
-    // 4. 同帧队列中连续推入两条 RequestClose：同帧仅派发 1 次 CloseRequested。
     {
         let (mut coord, main_id, _) = new_multi_coordinator(
             WindowClosePolicy::ExitOnLastWindow,
@@ -954,8 +923,6 @@ fn hide_to_tray_multi_visible_windows_closes_aux_then_hides_last_primary() {
     assert!(coord.has_live_tray());
     assert_eq!(coord.visible_window_count(), 2);
 
-    // 存在 2 个可见窗口时向副窗推入 RequestClose（应用返回 Bubble 未手写处理）：
-    // 应关闭并销毁副窗（移出注册表），主窗保持可见。
     coord
         .registry_mut()
         .get_mut(aux_id)
@@ -970,7 +937,6 @@ fn hide_to_tray_multi_visible_windows_closes_aux_then_hides_last_primary() {
     assert_eq!(coord.visible_window_count(), 1);
     assert_eq!(close_requests.load(Ordering::SeqCst), 1);
 
-    // 再向唯一剩余的可见主窗推入 RequestClose：应隐藏到托盘而非销毁。
     coord
         .registry_mut()
         .get_mut(main_id)
@@ -988,10 +954,6 @@ fn hide_to_tray_multi_visible_windows_closes_aux_then_hides_last_primary() {
     assert!(main_ctx.is_suspended());
     assert_eq!(close_requests.load(Ordering::SeqCst), 1);
 }
-
-// ---------------------------------------------------------------------------
-// 进程级退出原语 `WindowCommand::ExitApp` 与 `Application::on_app_exit` L2 集成测试
-// ---------------------------------------------------------------------------
 
 struct ExitHookTraceApp {
     label: String,
@@ -1151,7 +1113,6 @@ fn exit_app_from_primary_skips_hide_to_tray_closes_all_windows_and_runs_hooks_in
         assert!(order[..2].contains(&"ghost".to_owned()));
     }
 
-    // 销毁协调器不应重复触发 on_app_exit。
     drop(coord);
     assert_eq!(exit_order.lock().expect("lock exit_order").len(), 3);
 }
@@ -1216,7 +1177,6 @@ fn natural_close_last_standard_window_invokes_on_app_exit_before_destroy() {
     let (mut coord, main_id, aux_id, _ghost_id, exit_order, _close_requests) =
         new_exit_trace_multi_coordinator(false);
 
-    // 关闭副标准窗时仍有主标准窗存活：不应触发进程级 on_app_exit。
     coord
         .registry_mut()
         .get_mut(aux_id)
@@ -1231,7 +1191,6 @@ fn natural_close_last_standard_window_invokes_on_app_exit_before_destroy() {
         "closing a non-last standard window must not trigger on_app_exit"
     );
 
-    // 关闭最后一个标准窗（主窗）时：先对剩余浮窗触发 on_app_exit，再对主窗触发 on_app_exit，随后级联销毁。
     coord
         .registry_mut()
         .get_mut(main_id)
@@ -1347,7 +1306,6 @@ fn nested_exit_app_in_request_close_preserves_closed_ids_and_aborts_trailing_com
             .runtime
             .context_mut();
         ctx.push_window_command(WindowCommand::RequestClose);
-        // 紧跟在 RequestClose 之后的同帧命令须因嵌套 exit_app() 提前中止，不得再入队建窗。
         ctx.open_window(WindowConfig::default().with_title("Must Not Open After Nested ExitApp"));
     }
 

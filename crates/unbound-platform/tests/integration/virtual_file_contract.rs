@@ -1,5 +1,3 @@
-//! 虚拟文件 CVE-2019-0887 安全矩阵、原子落盘与 Windows 真实 STA COM `IDataObject` 集成测试。
-
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -18,7 +16,6 @@ use unbound_platform::{
     write_stream_atomic_part,
 };
 
-/// 构造测试专用唯一临时目录，并在离开作用域时清理（自动解除只读位）。
 struct TestTempDir {
     path: PathBuf,
 }
@@ -69,7 +66,6 @@ impl Drop for TestTempDir {
     }
 }
 
-/// 构造标准 Win32 `FILEGROUPDESCRIPTORW` 二进制载荷。
 type FgdWEntry<'a> = (&'a str, u32, u32, Option<u64>, Option<SystemTime>);
 
 fn encode_fgd_w(entries: &[FgdWEntry<'_>]) -> Vec<u8> {
@@ -102,7 +98,6 @@ fn encode_fgd_w(entries: &[FgdWEntry<'_>]) -> Vec<u8> {
     out
 }
 
-/// 构造标准 Win32 `FILEGROUPDESCRIPTORA` 二进制载荷。
 fn encode_fgd_a(entries: &[(&str, u32, u32, Option<u64>)]) -> Vec<u8> {
     const ENTRY_LEN: usize = 332;
     let mut out = Vec::with_capacity(4 + entries.len() * ENTRY_LEN);
@@ -127,13 +122,11 @@ fn encode_fgd_a(entries: &[(&str, u32, u32, Option<u64>)]) -> Vec<u8> {
 
 #[test]
 fn cve_2019_0887_sanitize_virtual_relative_path_exhaustive_attack_matrix() {
-    // 1. 空路径。
     assert_eq!(
         sanitize_virtual_relative_path(""),
         Err(VirtualFileError::EmptyPath)
     );
 
-    // 2. 绝对路径 / 根路径（含 NT 对象管理器前缀）。
     for raw in [
         "/etc/passwd",
         r"\Windows\System32\cmd.exe",
@@ -149,7 +142,6 @@ fn cve_2019_0887_sanitize_virtual_relative_path_exhaustive_attack_matrix() {
         );
     }
 
-    // 3. 盘符前缀（绝对或盘符相对路径）。
     for raw in ["C:", r"C:\evil.txt", "c:relative.txt", "Z:/subdir/a.bin"] {
         assert!(
             matches!(
@@ -160,7 +152,6 @@ fn cve_2019_0887_sanitize_virtual_relative_path_exhaustive_attack_matrix() {
         );
     }
 
-    // 4. UNC 与 Win32 设备命名空间前缀。
     for raw in [
         r"\\server\share\payload.exe",
         "//server/share/payload.exe",
@@ -177,7 +168,6 @@ fn cve_2019_0887_sanitize_virtual_relative_path_exhaustive_attack_matrix() {
         );
     }
 
-    // 5. `.` / `..` 穿越与混合分隔符。
     for raw in [
         ".",
         "..",
@@ -197,7 +187,6 @@ fn cve_2019_0887_sanitize_virtual_relative_path_exhaustive_attack_matrix() {
         );
     }
 
-    // 6. 空路径段（连续分隔符或尾随分隔符）。
     for raw in ["a//b.txt", r"a\\b.txt", "a/", r"a\"] {
         assert!(
             matches!(
@@ -208,7 +197,6 @@ fn cve_2019_0887_sanitize_virtual_relative_path_exhaustive_attack_matrix() {
         );
     }
 
-    // 7. NTFS Alternate Data Stream 冒号注入。
     for raw in [
         "readme.txt:Zone.Identifier",
         "dir/file.txt:$DATA",
@@ -223,7 +211,6 @@ fn cve_2019_0887_sanitize_virtual_relative_path_exhaustive_attack_matrix() {
         );
     }
 
-    // 8. 控制字符（< 0x20，含 NUL/TAB/LF/CR/0x1F）。
     for raw in [
         "a\0b.txt",
         "a\x01b.txt",
@@ -241,7 +228,6 @@ fn cve_2019_0887_sanitize_virtual_relative_path_exhaustive_attack_matrix() {
         );
     }
 
-    // 9. Win32 非法文件名字符。
     for ch in ['<', '>', '"', '|', '?', '*'] {
         let raw = format!("folder/bad{ch}name.txt");
         assert_eq!(
@@ -254,7 +240,6 @@ fn cve_2019_0887_sanitize_virtual_relative_path_exhaustive_attack_matrix() {
         );
     }
 
-    // 10. Win32 保留设备名全覆盖（含大小写、扩展名、嵌套路径及上标数字变体）。
     let mut reserved = vec![
         "CON".to_string(),
         "PRN".to_string(),
@@ -284,7 +269,6 @@ fn cve_2019_0887_sanitize_virtual_relative_path_exhaustive_attack_matrix() {
         );
     }
 
-    // 11. 尾随点或空格。
     for raw in ["file.", "file..", "file ", "dir /file.txt", "dir./file.txt"] {
         assert!(
             matches!(
@@ -295,7 +279,6 @@ fn cve_2019_0887_sanitize_virtual_relative_path_exhaustive_attack_matrix() {
         );
     }
 
-    // 12. 合法相对路径与非保留形似名必须放行并标准化组件。
     assert_eq!(
         sanitize_virtual_relative_path(r"archive\nested/report_2026.pdf").unwrap(),
         PathBuf::from("archive")
@@ -322,7 +305,6 @@ fn target_containment_blocks_parent_traversal_and_symlink_escape() {
     let dest = TestTempDir::new("contain-dest");
     let outside = TestTempDir::new("contain-outside");
 
-    // 含 `..` 的未净化相对路径必须被直接拦截。
     assert!(matches!(
         resolve_contained_target_path(dest.path(), Path::new("../escape.txt")),
         Err(VirtualFileError::PathTraversalSegment(_))
@@ -332,12 +314,10 @@ fn target_containment_blocks_parent_traversal_and_symlink_escape() {
         Err(VirtualFileError::PathTraversalSegment(_))
     ));
 
-    // 正常嵌套路径必须解析到 dest_dir 内部。
     let safe = resolve_contained_target_path(dest.path(), Path::new("nested/dir/ok.txt")).unwrap();
     let canon_dest = fs::canonicalize(dest.path()).unwrap();
     assert!(safe.starts_with(&canon_dest));
 
-    // 若当前平台允许创建目录符号链接，则验证中间 symlink 逃逸被强制拒绝。
     let link_path = dest.path().join("escape_link");
     #[cfg(unix)]
     let link_created = std::os::unix::fs::symlink(outside.path(), &link_path).is_ok();
@@ -390,7 +370,6 @@ fn descriptor_parsing_hglobal_truncation_and_atomic_part_cancellation() {
     assert_eq!(parsed_w[1].last_write_time, Some(ts));
     assert_eq!(parsed_w[1].lindex, 1);
 
-    // ANSI 描述符回退解析与恶意路径拦截。
     let fgd_a = encode_fgd_a(&[("plain.bin", FD_FILESIZE, 0, Some(4))]);
     let parsed_a = parse_file_group_descriptor_a(&fgd_a).unwrap();
     assert_eq!(parsed_a.len(), 1);
@@ -407,12 +386,10 @@ fn descriptor_parsing_hglobal_truncation_and_atomic_part_cancellation() {
         Err(VirtualFileError::AlternateDataStream(_))
     ));
 
-    // HGLOBAL 堆粒度填充截断。
     assert_eq!(truncate_hglobal_bytes(b"hello\0\0\0", Some(5)), b"hello");
     assert_eq!(truncate_hglobal_bytes(b"abc", Some(99)), b"abc");
     assert_eq!(truncate_hglobal_bytes(b"abc", None), b"abc");
 
-    // 原子 .part 写入、中途取消清理 .part 残片与有界批次落盘（含空目录、嵌套目录、只读属性）。
     let dest = TestTempDir::new("atomic-part");
     let cancel = Arc::new(AtomicBool::new(false));
 
@@ -470,7 +447,6 @@ fn descriptor_parsing_hglobal_truncation_and_atomic_part_cancellation() {
         "cancelled .part residue must be removed"
     );
 
-    // 完整有界批次落盘：空目录 + 嵌套文件 + 进度事件校验。
     let ok_cancel = AtomicBool::new(false);
     let (tx, rx) = mpsc::sync_channel(32);
     let items = vec![
@@ -558,7 +534,6 @@ mod win32_sta_com_virtual_files {
         }
     }
 
-    /// 模拟分块慢速 COM `IStream`（每次 `Read` 仅返回小块并可选休眠，便于稳定触发中途取消）。
     #[implement(IStream)]
     struct ChunkedSlowStream {
         data: Vec<u8>,
@@ -830,11 +805,10 @@ mod win32_sta_com_virtual_files {
             assert_ne!(cf_fgd_w, 0);
             assert_ne!(cf_contents, 0);
 
-            // 1. 端到端流式提取：分块慢速 TYMED_ISTREAM + 超长填充 TYMED_HGLOBAL 截断 + 空目录 + 嵌套子目录。
             let stream_payload: Vec<u8> = (0..18_000).map(|i| (i % 251) as u8).collect();
             let exact_hglobal = b"exact-13-byte".to_vec();
             let mut padded_hglobal = exact_hglobal.clone();
-            padded_hglobal.extend_from_slice(&[0xEE; 51]); // 模拟 Win32 堆粒度对齐填充
+            padded_hglobal.extend_from_slice(&[0xEE; 51]);
 
             let fgd_bytes = encode_fgd_w(&[
                 (
@@ -887,7 +861,6 @@ mod win32_sta_com_virtual_files {
                     .expect("stream_data_object_on_current_sta must succeed");
 
             assert_eq!(written.len(), 3);
-            // 目录条目必须跳过 CFSTR_FILECONTENTS，仅 2 个文件项触发 GetData(FileContents)。
             assert_eq!(req_count.load(Ordering::Acquire), 2);
             assert!(dest.path().join("empty_folder").is_dir());
 
@@ -906,7 +879,6 @@ mod win32_sta_com_virtual_files {
                     .is_some_and(|e| e.status == VirtualFileTransferStatus::Completed)
             );
 
-            // 2. 恶意 ../ 与 NTFS ADS 描述符必须在提取阶段即刻拒绝且零 FileContents 调用。
             for malicious_name in [r"..\escape.txt", "safe.txt:Zone.Identifier"] {
                 let mal_reqs = Arc::new(AtomicUsize::new(0));
                 let mal_obj: IDataObject = MockVirtualFileDataObject {
@@ -957,7 +929,6 @@ mod win32_sta_com_virtual_files {
             let cf_fgd_w = register_cf(CFSTR_FILEDESCRIPTORW_NAME);
             let cf_contents = register_cf(CFSTR_FILECONTENTS_NAME);
 
-            // 构造 256 KiB 分块慢流（每次 4 KiB 休眠 5ms），由进度回调在首个分块到达后立刻取消。
             let big_payload = vec![0x5A; 256 * 1024];
             let data_obj: IDataObject = MockVirtualFileDataObject {
                 cf_fgd_w,
@@ -989,7 +960,6 @@ mod win32_sta_com_virtual_files {
             )
             .expect("spawn marshaled STA virtual file worker");
 
-            // 等待至少一个进度事件或短延时后触发取消，并泵送 STA 消息循环（CoMarshalInterface 跨套间调用需要）。
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             let mut cancelled = false;
             while !session.is_finished() && std::time::Instant::now() < deadline {
@@ -997,7 +967,6 @@ mod win32_sta_com_virtual_files {
                     session.cancel();
                     cancelled = true;
                 }
-                // 泵送当前 STA 线程的 COM 代理消息，防止跨套间封送调用阻塞。
                 unsafe {
                     use windows::Win32::UI::WindowsAndMessaging::{
                         DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,

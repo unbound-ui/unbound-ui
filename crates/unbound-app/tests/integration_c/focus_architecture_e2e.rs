@@ -1,17 +1,3 @@
-//! 桌面级焦点架构端到端回归测试矩阵（#1134）。
-//!
-//! 覆盖以下 7 项核心架构不变量：
-//! 1. `Tab`/`Shift+Tab` 严格过滤修饰键（`Ctrl+Tab` 不被误吞）与 Step 4 强制消费短路；
-//! 2. `F6`/`Shift+F6` 模态内强隔离与非模态 Landmark 自适应（`>= 2` 环切消费，`<= 1` 放行 Step 5）；
-//! 3. `FocusScope` `Once` + `RovingPolicy` 方向键漫游与 4 级失焦回退（含 `FocusCause::Fallback` 焦点环继承）；
-//! 4. 纯文本控件、密码框（`ime_allowed: false` 但保持单键快捷键保护）与复合控件编辑态下的 `TextInputMode`、
-//!    `InputArbiter` 6 级优先级、`FocusScope` 祖先链局部快捷键自动匹配与 `Esc` 三段逐层降级；
-//! 5. 模态外部指针点击防穿透、轻关闭浮层外部指针默认吸收与 `pass_through_outside_pointer: true` 透传、
-//!    声明式卸载与锚点裁剪自动恢复焦点与焦点环；
-//! 6. `set_window_focused(false)` 失活保留逻辑焦点、隐藏焦点环、暂停 IME 与关闭轻关闭浮层，
-//!    重激活恢复而不伪造 `FocusCause::Keyboard`；
-//! 7. DevTools 停靠/独立窗焦点互斥（无双焦点）与 `unbound-a11y::Semantics` 单向只读同步（不自主回退 `root`）。
-
 use accesskit::Role;
 use unbound_a11y::{A11yNode, Semantics};
 use unbound_app::{
@@ -28,10 +14,6 @@ use unbound_widgets::overlay::OverlayEntry;
 use unbound_widgets::{
     AddressBarDesc, AddressBarState, ButtonDesc, PasswordBoxDesc, TextInputDesc,
 };
-
-// ============================================================================
-// 1. Tab / Shift+Tab 修饰键严格过滤与 Step 4 强制消费短路
-// ============================================================================
 
 #[test]
 fn tab_filters_modifiers_and_short_circuits_step_4() {
@@ -90,7 +72,6 @@ fn tab_filters_modifiers_and_short_circuits_step_4() {
     );
     let _ = rt.frame(0.0);
 
-    // 裸 Tab 由 Step 4 焦点导航消费并强制短路，绝不落入 Step 5 同键快捷键或 Step 6 兜底广播。
     let _ = rt.key(AppKey::Tab, true, Modifiers::default());
     assert_eq!(rt.context().focused_raw(), Some(BTN_A));
     assert!(rt.focus().focus_visual(FocusId::new(BTN_A)).show_focus_ring);
@@ -100,7 +81,6 @@ fn tab_filters_modifiers_and_short_circuits_step_4() {
     assert_eq!(rt.context().focused_raw(), Some(BTN_B));
     assert!(rt.application().commands.is_empty());
 
-    // Shift+Tab 反向导航回 BTN_A。
     let shift = Modifiers {
         shift: true,
         ..Modifiers::default()
@@ -108,7 +88,6 @@ fn tab_filters_modifiers_and_short_circuits_step_4() {
     let _ = rt.key(AppKey::Tab, true, shift);
     assert_eq!(rt.context().focused_raw(), Some(BTN_A));
 
-    // Ctrl+Tab 必须严格跳过 Step 4，交由 Step 5 快捷键系统命中，不改变当前焦点。
     let ctrl = Modifiers {
         ctrl: true,
         ..Modifiers::default()
@@ -117,10 +96,6 @@ fn tab_filters_modifiers_and_short_circuits_step_4() {
     assert_eq!(rt.context().focused_raw(), Some(BTN_A));
     assert_eq!(rt.application().commands, vec![CMD_CTRL_TAB.to_owned()]);
 }
-
-// ============================================================================
-// 2. F6 / Shift+F6 非模态 Landmark 自适应与模态内强隔离
-// ============================================================================
 
 #[test]
 fn f6_cycles_landmarks_when_at_least_two_and_passes_through_when_at_most_one() {
@@ -179,7 +154,6 @@ fn f6_cycles_landmarks_when_at_least_two_and_passes_through_when_at_most_one() {
     );
     let _ = rt.frame(0.0);
 
-    // 存在 >= 2 个 Landmark 时，F6 / Shift+F6 环切并消费，绝不触发 Step 5 快捷键。
     rt.focus_node(Some(BTN_A));
     let _ = rt.key(AppKey::F(6), true, Modifiers::default());
     assert_eq!(rt.context().focused_raw(), Some(BTN_B));
@@ -193,7 +167,6 @@ fn f6_cycles_landmarks_when_at_least_two_and_passes_through_when_at_most_one() {
     assert_eq!(rt.context().focused_raw(), Some(BTN_A));
     assert!(rt.application().commands.is_empty());
 
-    // 仅剩 <= 1 个 Landmark 时，F6 放行至 Step 5 快捷键。
     rt.application_mut().show_second_landmark = false;
     rt.invalidate();
     let _ = rt.frame(0.016);
@@ -254,7 +227,6 @@ fn f6_is_strictly_isolated_inside_active_modal_trap() {
     let _ = rt.frame(0.016);
     assert_eq!(rt.context().focused_raw(), Some(MODAL_BTN));
 
-    // 模态激活时按 F6 / Shift+F6 绝不能穿透到背景 Landmark。
     let _ = rt.key(AppKey::F(6), true, Modifiers::default());
     assert_eq!(rt.context().focused_raw(), Some(MODAL_BTN));
     let shift = Modifiers {
@@ -264,10 +236,6 @@ fn f6_is_strictly_isolated_inside_active_modal_trap() {
     let _ = rt.key(AppKey::F(6), true, shift);
     assert_eq!(rt.context().focused_raw(), Some(MODAL_BTN));
 }
-
-// ============================================================================
-// 3. FocusScope Once + RovingPolicy 方向键漫游与 4 级失焦回退
-// ============================================================================
 
 #[test]
 fn roving_once_scope_arrow_navigation_and_four_level_fallback() {
@@ -332,7 +300,6 @@ fn roving_once_scope_arrow_navigation_and_four_level_fallback() {
     );
     let _ = rt.frame(0.0);
 
-    // 键盘 Tab 进入 OUTSIDE_BEFORE，再 Tab 一次进入 Once 工具栏首项 TOOL_A。
     let _ = rt.key(AppKey::Tab, true, Modifiers::default());
     assert_eq!(rt.context().focused_raw(), Some(OUTSIDE_BEFORE));
     let _ = rt.key(AppKey::Tab, true, Modifiers::default());
@@ -343,13 +310,11 @@ fn roving_once_scope_arrow_navigation_and_four_level_fallback() {
             .show_focus_ring
     );
 
-    // 右方向键漫游到 TOOL_B；此时 Tab 应一次性离开整个 Once 域落到 OUTSIDE_AFTER。
     let _ = rt.key(AppKey::Right, true, Modifiers::default());
     assert_eq!(rt.context().focused_raw(), Some(TOOL_B));
     let _ = rt.key(AppKey::Tab, true, Modifiers::default());
     assert_eq!(rt.context().focused_raw(), Some(OUTSIDE_AFTER));
 
-    // Shift+Tab 返回 Once 域时应记住上次聚焦项 TOOL_B。
     let shift = Modifiers {
         shift: true,
         ..Modifiers::default()
@@ -357,7 +322,6 @@ fn roving_once_scope_arrow_navigation_and_four_level_fallback() {
     let _ = rt.key(AppKey::Tab, true, shift);
     assert_eq!(rt.context().focused_raw(), Some(TOOL_B));
 
-    // 卸载当前聚焦节点 TOOL_B → 1 级回退至同域后兄弟 TOOL_C，且继承键盘焦点环可见性。
     rt.application_mut().show_b = false;
     rt.invalidate();
     let _ = rt.frame(0.016);
@@ -368,7 +332,6 @@ fn roving_once_scope_arrow_navigation_and_four_level_fallback() {
             .show_focus_ring
     );
 
-    // 卸载 TOOL_C → 1 级回退至同域前兄弟 TOOL_A。
     rt.application_mut().show_c = false;
     rt.invalidate();
     let _ = rt.frame(0.032);
@@ -379,7 +342,6 @@ fn roving_once_scope_arrow_navigation_and_four_level_fallback() {
             .show_focus_ring
     );
 
-    // 卸载工具栏内最后一个节点 TOOL_A → 3 级沿祖先链回退到根作用域存活节点并继承焦点环。
     rt.application_mut().show_a = false;
     rt.invalidate();
     let _ = rt.frame(0.048);
@@ -394,10 +356,6 @@ fn roving_once_scope_arrow_navigation_and_four_level_fallback() {
             .show_focus_ring
     );
 }
-
-// ============================================================================
-// 4. TextInputMode、PasswordBox、6 级 InputArbiter、作用域局部快捷键与 Esc 三段降级
-// ============================================================================
 
 #[test]
 fn text_input_password_box_and_composite_edit_mode_protection() {
@@ -450,7 +408,6 @@ fn text_input_password_box_and_composite_edit_mode_protection() {
     );
     let _ = rt.frame(0.0);
 
-    // 纯文本输入框：TextInputMode::Active { ime_allowed: true }，阻止裸单键快捷键。
     rt.focus_node(Some(TEXT_K));
     assert!(matches!(
         rt.scene()
@@ -466,7 +423,6 @@ fn text_input_password_box_and_composite_edit_mode_protection() {
     let _ = rt.key(AppKey::Character('k'), true, Modifiers::default());
     assert!(rt.application().commands.is_empty());
 
-    // 密码框：TextInputMode::Active { ime_allowed: false }，禁用 IME 但仍保护裸单键快捷键。
     rt.focus_node(Some(PWD_K));
     assert!(matches!(
         rt.scene().focus_tree().text_input_mode(FocusId::new(PWD_K)),
@@ -480,7 +436,6 @@ fn text_input_password_box_and_composite_edit_mode_protection() {
     let _ = rt.key(AppKey::Character('k'), true, Modifiers::default());
     assert!(rt.application().commands.is_empty());
 
-    // 复合控件 AddressBar：非编辑态允许单键快捷键，切入编辑态后受 TextInputMode 保护。
     rt.focus_node(Some(ADDR_K));
     assert!(!rt.context().is_text_input_active());
     let _ = rt.key(AppKey::Character('k'), true, Modifiers::default());
@@ -496,7 +451,6 @@ fn text_input_password_box_and_composite_edit_mode_protection() {
     let _ = rt.key(AppKey::Character('k'), true, Modifiers::default());
     assert_eq!(rt.application().commands.len(), 1);
 
-    // 验证 InputArbiter 十级统一路由管线确定性全序（EngineTransient > ModalTrap > ImeCapture > OverlaySession > WidgetCommand > FocusedControl > ScopeCapture > NavOrRoving > ShortcutScope > AppFallback）。
     let routing_snap = build_key_routing_snapshot(
         false,
         false,
@@ -619,12 +573,10 @@ fn scoped_shortcut_matches_focus_scope_ancestors_inner_to_outer() {
         ..Modifiers::default()
     };
 
-    // 聚焦内层节点时，祖先链由内向外优先命中 editor 上下文。
     rt.focus_node(Some(INNER_BTN));
     let _ = rt.key(AppKey::Character('s'), true, ctrl);
     assert_eq!(rt.application().commands, vec![CMD_INNER.to_owned()]);
 
-    // 聚焦外层节点时，命中 workspace 上下文。
     rt.focus_node(Some(OUTER_BTN));
     let _ = rt.key(AppKey::Character('s'), true, ctrl);
     assert_eq!(
@@ -690,7 +642,6 @@ fn escape_three_stage_downgrade_ime_then_edit_then_overlay() {
     let mut rt = AppRuntime::new(EscDowngradeApp::default(), Vec2::new(800.0, 600.0));
     let _ = rt.frame(0.0);
 
-    // 打开一个可 Esc 关闭的轻关闭浮层，并让 AddressBar 处于编辑态 + IME preedit 态。
     rt.open_overlay(OverlayEntry::popover(
         POPOVER_NODE,
         unbound_widgets::overlay::OverlayAnchor::Mounted(
@@ -715,7 +666,6 @@ fn escape_three_stage_downgrade_ime_then_edit_then_overlay() {
     assert!(rt.context().is_ime_composing());
     assert!(rt.overlays().stack().contains(POPOVER_NODE));
 
-    // 第 1 段 Esc：仅取消 IME preedit，不退出编辑态，也不关闭浮层。
     let _ = rt.key(AppKey::Escape, true, Modifiers::default());
     assert!(!rt.context().is_ime_composing());
     assert!(
@@ -726,7 +676,6 @@ fn escape_three_stage_downgrade_ime_then_edit_then_overlay() {
     );
     assert!(rt.overlays().stack().contains(POPOVER_NODE));
 
-    // 第 2 段 Esc：由聚焦控件退出编辑态并消费，仍不关闭浮层。
     let _ = rt.key(AppKey::Escape, true, Modifiers::default());
     assert!(
         !rt.context()
@@ -736,15 +685,10 @@ fn escape_three_stage_downgrade_ime_then_edit_then_overlay() {
     );
     assert!(rt.overlays().stack().contains(POPOVER_NODE));
 
-    // 第 3 段 Esc：浮层未被前两层截获，最终关闭轻关闭浮层。
     let _ = rt.key(AppKey::Escape, true, Modifiers::default());
     assert!(!rt.overlays().stack().contains(POPOVER_NODE));
     assert_eq!(rt.application().dismissed, vec![POPOVER_NODE]);
 }
-
-// ============================================================================
-// 5. 模态外部指针防穿透、轻关闭外部指针吸收/透传、声明式卸载与锚点裁剪恢复
-// ============================================================================
 
 #[test]
 fn modal_blocks_outside_pointer_and_light_dismiss_absorbs_or_passes_through() {
@@ -790,7 +734,6 @@ fn modal_blocks_outside_pointer_and_light_dismiss_absorbs_or_passes_through() {
     let mut rt = AppRuntime::new(PointerOverlayApp::default(), Vec2::new(800.0, 600.0));
     let _ = rt.frame(0.0);
 
-    // 定位背景按钮中心坐标用于点击测试。
     let bg_rect = rt
         .scene()
         .semantics
@@ -803,7 +746,6 @@ fn modal_blocks_outside_pointer_and_light_dismiss_absorbs_or_passes_through() {
     );
     let overlay_rect = Rect::new(500.0, 400.0, 200.0, 120.0);
 
-    // 5a. 模态浮层外部点击防穿透：不关闭模态且背景按钮不触发点击。
     rt.open_overlay(OverlayEntry::modal(
         MODAL_NODE,
         overlay_rect,
@@ -815,7 +757,6 @@ fn modal_blocks_outside_pointer_and_light_dismiss_absorbs_or_passes_through() {
     assert!(rt.application().clicks.is_empty());
     assert!(rt.close_overlay(MODAL_NODE));
 
-    // 5b. 轻关闭浮层默认吸收外部点击（pass_through_outside_pointer: false）。
     rt.open_overlay(OverlayEntry::popover(
         POPOVER_ABSORB,
         unbound_widgets::overlay::OverlayAnchor::Mounted(
@@ -828,7 +769,6 @@ fn modal_blocks_outside_pointer_and_light_dismiss_absorbs_or_passes_through() {
     assert!(!rt.overlays().stack().contains(POPOVER_ABSORB));
     assert!(rt.application().clicks.is_empty());
 
-    // 5c. 显式开启 pass_through_outside_pointer: true 时，外部点击关闭浮层并透传触发背景按钮。
     let mut pass_entry = OverlayEntry::popover(
         POPOVER_PASS,
         unbound_widgets::overlay::OverlayAnchor::Mounted(
@@ -926,7 +866,6 @@ fn assert_topmost_overlay_pushed_before_modal_remains_clickable(
         other => panic!("[{label}] unexpected non-TopMost overlay kind: {other:?}"),
     };
 
-    // 顶层 TopMost 浮层先于 Modal 入栈：虽然栈序在 Modal 之前，但有效 Z 序（LayerTier::TopMost）更高。
     rt.open_overlay(topmost_entry);
     rt.open_overlay(OverlayEntry::modal(
         MODAL_NODE,
@@ -938,15 +877,12 @@ fn assert_topmost_overlay_pushed_before_modal_remains_clickable(
     let _ = rt.pointer_up(topmost_btn_center, PointerButton::Left);
     let expected_clicks: Vec<u64> =
         if matches!(kind, unbound_widgets::overlay::OverlayKind::Tooltip) {
-            // Tooltip 为非交互式纯穿透顶层提示：点击触发轻关闭并回落至模态遮罩拦截底层。
             assert!(
                 !rt.overlays().stack().contains(TOPMOST_NODE),
                 "[{label}] non-interactive Tooltip must light-dismiss on pointer down"
             );
             Vec::new()
         } else {
-            // 按 ADR-0147/0150，Toast 与 HoverPreview 归属 GlobalNotice（严格低于 ModalStack），
-            // Modal 激活态下受模态屏障阻断，不得穿透触发点击事件。
             Vec::new()
         };
     assert_eq!(
@@ -955,7 +891,6 @@ fn assert_topmost_overlay_pushed_before_modal_remains_clickable(
         "[{label}] GlobalNotice/Tooltip overlay pushed before Modal must be blocked by active modal barrier"
     );
 
-    // 点击 Modal 外部底层非模态背景按钮仍须被模态遮罩拦截。
     let _ = rt.pointer_down(bg_center, PointerButton::Left);
     let _ = rt.pointer_up(bg_center, PointerButton::Left);
     assert_eq!(
@@ -981,7 +916,6 @@ fn toast_pushed_before_modal_remains_clickable_while_background_is_blocked() {
 fn all_topmost_overlay_kinds_pushed_before_modal_remain_clickable_while_background_is_blocked() {
     use unbound_widgets::overlay::OverlayKind;
 
-    // 穷举所有 OverlayKind，确保任何归属 LayerTier::TopMost 的变体均纳入有效 Z 序命中契约矩阵。
     let all_kinds = [
         OverlayKind::FloatingChrome,
         OverlayKind::WindowOverlay,
@@ -1085,7 +1019,6 @@ fn declarative_overlay_unmount_and_anchor_clip_restore_focus_and_ring() {
     );
     let _ = rt.frame(0.0);
 
-    // 键盘聚焦 TRIGGER_BTN，使焦点环可见。
     let _ = rt.key(AppKey::Tab, true, Modifiers::default());
     assert_eq!(rt.context().focused_raw(), Some(TRIGGER_BTN));
     assert!(
@@ -1094,13 +1027,11 @@ fn declarative_overlay_unmount_and_anchor_clip_restore_focus_and_ring() {
             .show_focus_ring
     );
 
-    // 声明式挂载模态：焦点进入 MODAL_BTN。
     rt.application_mut().show_modal = true;
     rt.invalidate();
     let _ = rt.frame(0.016);
     assert_eq!(rt.context().focused_raw(), Some(MODAL_BTN));
 
-    // 声明式卸载模态：自动恢复原焦点 TRIGGER_BTN 与原焦点环可见性。
     rt.application_mut().show_modal = false;
     rt.invalidate();
     let _ = rt.frame(0.032);
@@ -1111,7 +1042,6 @@ fn declarative_overlay_unmount_and_anchor_clip_restore_focus_and_ring() {
             .show_focus_ring
     );
 
-    // 声明式挂载带锚点轻关闭浮层，随后将锚点标记为裁剪（anchor_clipped: true），应自动收敛并维持焦点与焦点环。
     rt.application_mut().show_popover = true;
     rt.invalidate();
     let _ = rt.frame(0.048);
@@ -1128,10 +1058,6 @@ fn declarative_overlay_unmount_and_anchor_clip_restore_focus_and_ring() {
             .show_focus_ring
     );
 }
-
-// ============================================================================
-// 6. 窗口失活保留逻辑焦点、隐藏焦点环、暂停 IME、关闭轻关闭浮层，重激活恢复
-// ============================================================================
 
 #[test]
 fn window_deactivation_preserves_focus_hides_ring_pauses_ime_and_dismisses_light_overlay() {
@@ -1170,7 +1096,6 @@ fn window_deactivation_preserves_focus_hides_ring_pauses_ime_and_dismisses_light
     let mut rt = AppRuntime::new(WindowFocusApp::default(), Vec2::new(800.0, 600.0));
     let _ = rt.frame(0.0);
 
-    // 先以非键盘焦点（Programmatic，焦点环不可见）聚焦输入框并开启 IME preedit 与轻关闭浮层。
     rt.focus_node(Some(INPUT_K));
     assert!(
         !rt.focus()
@@ -1194,7 +1119,6 @@ fn window_deactivation_preserves_focus_hides_ring_pauses_ime_and_dismisses_light
     assert!(rt.context().is_ime_composing());
     assert!(rt.overlays().stack().contains(POPOVER_K));
 
-    // 窗口失活：保留逻辑焦点、暂停 IME preedit、隐藏焦点环、关闭轻关闭浮层。
     let _ = rt.set_window_focused(false);
     assert_eq!(rt.context().focused_raw(), Some(INPUT_K));
     assert!(!rt.focus().window_active());
@@ -1207,7 +1131,6 @@ fn window_deactivation_preserves_focus_hides_ring_pauses_ime_and_dismisses_light
     assert!(!rt.overlays().stack().contains(POPOVER_K));
     assert_eq!(rt.application().dismissed, vec![POPOVER_K]);
 
-    // 窗口重激活：恢复窗口激活态与逻辑焦点，但绝不伪造 FocusCause::Keyboard 强行亮起焦点环。
     let _ = rt.set_window_focused(true);
     assert_eq!(rt.context().focused_raw(), Some(INPUT_K));
     assert!(rt.focus().window_active());
@@ -1217,7 +1140,6 @@ fn window_deactivation_preserves_focus_hides_ring_pauses_ime_and_dismisses_light
             .show_focus_ring
     );
 
-    // 若失活前是由键盘导航激活的焦点环，失活时隐藏，重激活后按原状态恢复。
     let _ = rt.key(AppKey::Tab, true, Modifiers::default());
     assert!(
         rt.focus()
@@ -1237,10 +1159,6 @@ fn window_deactivation_preserves_focus_hides_ring_pauses_ime_and_dismisses_light
             .show_focus_ring
     );
 }
-
-// ============================================================================
-// 7. DevTools 停靠/独立窗焦点互斥与 unbound-a11y::Semantics 单向只读同步
-// ============================================================================
 
 #[test]
 fn devtools_docked_and_undocked_focus_mutual_exclusion() {
@@ -1274,13 +1192,11 @@ fn devtools_docked_and_undocked_focus_mutual_exclusion() {
     rt.focus_node(Some(HOST_BTN));
     assert_eq!(rt.context().focused_raw(), Some(HOST_BTN));
 
-    // 开启停靠模式 DevTools，并在刷新帧后点击停靠面板区域：DevTools 与宿主共享单一 FocusManager，绝无双焦点。
     let opened = rt.toggle_devtools();
     assert!(opened);
     assert!(rt.inspector().devtools().dock.is_docked());
     let _ = rt.frame(0.016);
 
-    // 点击停靠在右侧的 DevTools 面板（宽 1280 的右边缘内侧），触发停靠面板夺焦。
     let docked_pos = Vec2::new(1220.0, 120.0);
     let _ = rt.pointer_down(docked_pos, PointerButton::Left);
     let _ = rt.pointer_up(docked_pos, PointerButton::Left);
@@ -1291,14 +1207,12 @@ fn devtools_docked_and_undocked_focus_mutual_exclusion() {
         "docked DevTools focus must mutually exclude the host button"
     );
 
-    // 切换至独立窗模式：宿主窗与独立 DevTools 窗各自维护独立 FocusManager 与窗口激活态。
     rt.devtools_state_mut().dock = DevToolsDockSide::Undocked;
     rt.invalidate();
     let _ = rt.frame(0.032);
     rt.focus_node(Some(HOST_BTN));
     assert_eq!(rt.context().focused_raw(), Some(HOST_BTN));
 
-    // 独立 DevTools 窗口失活不影响宿主窗口激活态与逻辑焦点。
     rt.set_devtools_undocked_window_focused(false);
     assert!(!rt.is_devtools_undocked_ime_allowed());
     assert!(rt.focus().window_active());
@@ -1326,11 +1240,9 @@ fn a11y_semantics_syncs_unidirectionally_without_autonomous_root_fallback() {
     );
     semantics.set_children(ROOT, &[CHILD_A, CHILD_B]);
 
-    // 同步当前逻辑焦点到 CHILD_A。
     semantics.sync_focus(Some(CHILD_A), true);
     assert_eq!(semantics.focus(), CHILD_A);
 
-    // 移除 CHILD_A 时 Semantics 绝不自主回退到 ROOT，等待 FocusManager 单向同步。
     semantics.remove(CHILD_A);
     assert_eq!(
         semantics.focus(),
@@ -1338,11 +1250,9 @@ fn a11y_semantics_syncs_unidirectionally_without_autonomous_root_fallback() {
         "Semantics::remove must not autonomously fall back focus to root"
     );
 
-    // FocusManager 经 4 级回退选出 CHILD_B 后，单向同步至 Semantics。
     semantics.sync_focus(Some(CHILD_B), true);
     assert_eq!(semantics.focus(), CHILD_B);
 
-    // 窗口失活时语义焦点同步回落至 ROOT；窗口重激活时恢复至 CHILD_B。
     semantics.sync_focus(Some(CHILD_B), false);
     assert_eq!(semantics.focus(), ROOT);
     semantics.sync_focus(Some(CHILD_B), true);
@@ -1351,7 +1261,6 @@ fn a11y_semantics_syncs_unidirectionally_without_autonomous_root_fallback() {
 
 #[test]
 fn focus_cause_variants_cover_keyboard_pointer_programmatic_restoration_and_fallback() {
-    // 端到端守卫：确认核心焦点原因变体均对外稳定导出，且不再存在旧 TextEntry 变体。
     let causes = [
         FocusCause::Keyboard,
         FocusCause::Pointer,
@@ -1419,8 +1328,6 @@ fn text_edit_protected_key_returns_unconsumed_so_host_emits_text_without_trigger
     rt.focus_node(Some(INPUT_K));
     assert!(rt.context().is_text_input_active());
 
-    // 文本编辑态按普通可打印字符 'a' 与空格：必须返回 consumed == false 以放行原生窗口补发 AppEvent::Text，
-    // 同时严格阻断同键全局与作用域快捷键。
     let (_flags_a, consumed_a) =
         rt.key_with_repeat_consumed(AppKey::Character('a'), true, Modifiers::default(), false);
     assert!(
@@ -1435,7 +1342,6 @@ fn text_edit_protected_key_returns_unconsumed_so_host_emits_text_without_trigger
     );
     assert!(rt.application().commands.is_empty());
 
-    // 模拟平台层紧随其后补发文本输入，验证文本完整写入。
     let _ = rt.text("a ");
     assert_eq!(rt.text_input_value(INPUT_K).as_deref(), Some("a "));
 }
@@ -1475,7 +1381,6 @@ fn unmasked_modal_trap_blocks_outside_pointer_down_to_mounted_widgets() {
     let mut rt = AppRuntime::new(UnmaskedModalApp, Vec2::new(800.0, 600.0));
     let _ = rt.frame(0.0);
 
-    // 仅压入模态陷阱（不通过 OverlayStack 全屏遮罩拦截），聚焦模态内按钮。
     rt.focus_node(Some(MODAL_BTN));
     rt.open_overlay(OverlayEntry::modal(
         MODAL_SCOPE,
@@ -1496,15 +1401,10 @@ fn unmasked_modal_trap_blocks_outside_pointer_down_to_mounted_widgets() {
         outside_rect.origin.y + outside_rect.size.y * 0.5,
     );
 
-    // 即使跳过遮罩直接点击模态外输入框，模态陷阱仍阻止焦点切换与 mounted_widgets 的 PointerDown 投递。
     let _ = rt.pointer_down(outside_pos, PointerButton::Left);
     let _ = rt.pointer_up(outside_pos, PointerButton::Left);
     assert_eq!(rt.context().focused_raw(), Some(MODAL_BTN));
 }
-
-// ============================================================================
-// 8. 焦点视觉模态门控、滚动裁剪、container_dyn 可聚焦与设置卡片键盘接入 (#1334)
-// ============================================================================
 
 #[test]
 fn control_state_splits_logical_focus_and_focus_visible_and_pointer_resets_visual() {
@@ -1544,7 +1444,6 @@ fn control_state_splits_logical_focus_and_focus_visible_and_pointer_resets_visua
     let mut rt = AppRuntime::new(ModalityApp::default(), Vec2::new(800.0, 600.0));
     let _ = rt.frame(0.0);
 
-    // 1. 鼠标点击文本输入框：逻辑焦点为 true，focus_visible 必须为 false。
     let input_rect = rt
         .widget_rect(INPUT_KEY)
         .expect("text input must be laid out");
@@ -1570,7 +1469,6 @@ fn control_state_splits_logical_focus_and_focus_visible_and_pointer_resets_visua
         "pointer-focused text input must keep focus_visible == false"
     );
 
-    // 2. 键盘 Tab 切到按钮：focused == true 且 focus_visible == true。
     let _ = rt.key(AppKey::Tab, true, Modifiers::default());
     let _ = rt.frame(0.032);
     assert_eq!(rt.context().focused_raw(), Some(BTN_KEY));
@@ -1584,7 +1482,6 @@ fn control_state_splits_logical_focus_and_focus_visible_and_pointer_resets_visua
         "keyboard Tab must activate focus_visible == true"
     );
 
-    // 3. 鼠标点击同一个已聚焦按钮：逻辑焦点保留，focus_visible 必须立即复位为 false。
     let btn_rect = rt.widget_rect(BTN_KEY).expect("button must be laid out");
     let btn_center = Vec2::new(
         btn_rect.origin.x + btn_rect.size.x * 0.5,
@@ -1605,7 +1502,6 @@ fn control_state_splits_logical_focus_and_focus_visible_and_pointer_resets_visua
         "pointer clicking the already-focused control must immediately hide focus_visible"
     );
 
-    // 4. 键盘再次 Tab 激活 focus_visible，随后点击空白处立即失焦且隐藏 focus_visible。
     let _ = rt.key(AppKey::Tab, true, Modifiers::default());
     let _ = rt.frame(0.064);
     assert!(rt.context().focus_visual(INPUT_KEY).show_focus_ring);
@@ -1660,14 +1556,12 @@ fn container_dyn_focusable_registers_focus_node_adorner_and_keyboard_activation(
     let mut rt = AppRuntime::new(FocusableContainerApp::default(), Vec2::new(800.0, 600.0));
     let _ = rt.frame(0.0);
 
-    // 初始未聚焦：FocusTree 中已注册该容器，但无双层 Focus Adorner 图元。
     assert!(
         rt.scene().focus_tree().is_focusable(FocusId::new(CARD_KEY)),
         "container_dyn with NodeFlags::FOCUSABLE must register a FocusNode"
     );
     assert!(rt.scene().focus_adorner_span(CARD_KEY).is_none());
 
-    // Tab 抵达后：生成双层 Focus Adorner（外层 2px + 内层 1px）。
     let _ = rt.key(AppKey::Tab, true, Modifiers::default());
     let _ = rt.frame(0.016);
     assert_eq!(rt.context().focused_raw(), Some(CARD_KEY));
@@ -1679,7 +1573,6 @@ fn container_dyn_focusable_registers_focus_node_adorner_and_keyboard_activation(
     assert_eq!(adorner.len(), 2);
     assert!(adorner[0].opacity() > 0.5 && adorner[1].opacity() > 0.5);
 
-    // Enter 与 Space 均激活点击回调。
     let _ = rt.key(AppKey::Enter, true, Modifiers::default());
     let _ = rt.key(AppKey::Space, true, Modifiers::default());
     assert_eq!(rt.application().clicks, vec![CARD_KEY, CARD_KEY]);
@@ -1711,7 +1604,6 @@ fn scroll_viewport_clips_focus_adorner_while_layout_clip_escapes() {
 
         fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
             view.column(10_920, |col| {
-                // 普通布局裁剪容器（NodeFlags::CLIP）
                 let layout_clip = RawNodeDesc::container()
                     .width(Dim::px(220.0))
                     .height(Dim::px(56.0))
@@ -1725,7 +1617,6 @@ fn scroll_viewport_clips_focus_adorner_while_layout_clip_escapes() {
                     inner.container(LAYOUT_CLIP_CARD, card, |_| {});
                 });
 
-                // 滚动视口容器（ScrollScopeBegin -> ClipKind::ScrollViewport）
                 let scroll_host = RawNodeDesc::container()
                     .width(Dim::px(220.0))
                     .height(Dim::px(100.0));
@@ -1746,7 +1637,6 @@ fn scroll_viewport_clips_focus_adorner_while_layout_clip_escapes() {
     let mut rt = AppRuntime::new(ClipFocusApp, Vec2::new(800.0, 600.0));
     let _ = rt.frame(0.0);
 
-    // Tab 1 -> 聚焦在普通 NodeFlags::CLIP 容器内的卡片：Focus Adorner 逃逸布局裁剪（clip_idx == CLIP_NONE）。
     let _ = rt.key(AppKey::Tab, true, Modifiers::default());
     let _ = rt.frame(0.016);
     assert_eq!(rt.context().focused_raw(), Some(LAYOUT_CLIP_CARD));
@@ -1760,7 +1650,6 @@ fn scroll_viewport_clips_focus_adorner_while_layout_clip_escapes() {
         "Focus Adorner inside plain ClipKind::Layout container must escape layout clip"
     );
 
-    // Tab 2 -> 聚焦在 ScrollView 内的卡片：Focus Adorner 绑定到 ScrollViewport 裁剪槽（clip_idx != CLIP_NONE）。
     let _ = rt.key(AppKey::Tab, true, Modifiers::default());
     let _ = rt.frame(0.032);
     assert_eq!(rt.context().focused_raw(), Some(SCROLL_CLIP_CARD));
@@ -1854,7 +1743,6 @@ fn settings_expander_sidebar_and_drill_in_card_keyboard_focus_and_activation() {
     let mut rt = AppRuntime::new(SettingsFocusApp, Vec2::new(800.0, 600.0));
     let _ = rt.frame(0.0);
 
-    // 1. Tab -> 侧边栏项，按 Enter 激活。
     let _ = rt.key(AppKey::Tab, true, Modifiers::default());
     let _ = rt.frame(0.016);
     assert_eq!(rt.context().focused_raw(), Some(SIDEBAR_ITEM));
@@ -1862,7 +1750,6 @@ fn settings_expander_sidebar_and_drill_in_card_keyboard_focus_and_activation() {
     let _ = rt.key(AppKey::Enter, true, Modifiers::default());
     assert_eq!(rt.state().sidebar_clicks, 1);
 
-    // 2. Tab -> SettingsExpander 全宽 Header，生成双层焦点框，按 Space 展开、按 Enter 折叠。
     let _ = rt.key(AppKey::Tab, true, Modifiers::default());
     let _ = rt.frame(0.032);
     assert_eq!(rt.context().focused_raw(), Some(EXPANDER_KEY));
@@ -1885,12 +1772,10 @@ fn settings_expander_sidebar_and_drill_in_card_keyboard_focus_and_activation() {
         "Enter on SettingsExpander header must collapse"
     );
 
-    // 3. Tab -> Header 右侧内嵌的独立交互控件紧随其后作为独立 Tab 停点。
     let _ = rt.key(AppKey::Tab, true, Modifiers::default());
     let _ = rt.frame(0.080);
     assert_eq!(rt.context().focused_raw(), Some(HEADER_CTRL_BTN));
 
-    // 4. Tab -> 下钻卡片，按 Enter 触发下钻点击。
     let _ = rt.key(AppKey::Tab, true, Modifiers::default());
     let _ = rt.frame(0.096);
     assert_eq!(rt.context().focused_raw(), Some(DRILL_CARD_KEY));
@@ -1945,7 +1830,6 @@ fn overlay_close_restores_focus_visibility_strictly_by_input_modality() {
     let mut rt = AppRuntime::new(OverlayRestoreApp, Vec2::new(800.0, 600.0));
     let _ = rt.frame(0.0);
 
-    // 路径 A：鼠标聚焦触发器 -> 打开浮层 -> 关闭浮层 -> 焦点恢复回触发器且 focus_visible == false。
     let trig_rect = rt.widget_rect(TRIGGER_KEY).expect("trigger laid out");
     let trig_center = Vec2::new(
         trig_rect.origin.x + trig_rect.size.x * 0.5,
@@ -1975,7 +1859,6 @@ fn overlay_close_restores_focus_visibility_strictly_by_input_modality() {
         "mouse-opened overlay closed must keep focus_visible == false"
     );
 
-    // 路径 B：键盘聚焦触发器 -> 打开浮层 -> Escape 键盘关闭 -> 焦点恢复回触发器且 focus_visible == true。
     let _ = rt.key(AppKey::Tab, true, Modifiers::default());
     let _ = rt.frame(0.064);
     assert_eq!(rt.context().focused_raw(), Some(TRIGGER_KEY));
@@ -1999,7 +1882,6 @@ fn overlay_close_restores_focus_visibility_strictly_by_input_modality() {
         "keyboard-opened overlay closed by Escape must restore focus_visible == true"
     );
 
-    // 路径 C：键盘聚焦触发器 -> 打开浮层 -> 鼠标点击外部关闭 -> 不残留焦点框（focus_visible == false）。
     *rt.state_mut() = true;
     rt.open_overlay(
         OverlayEntry::menu(
@@ -2019,17 +1901,12 @@ fn overlay_close_restores_focus_visibility_strictly_by_input_modality() {
     );
 }
 
-// ============================================================================
-// 8. L2/L3 焦点视觉、分层裁剪、贴边轻推与 ZBand 隔离全链路回归矩阵（#1336）
-// ============================================================================
-
 #[test]
 fn focus_visual_dual_layer_theme_accent_isolation_and_pointer_reset_e2e() {
     use unbound_gpu::data::{GpuPrimitiveInstance, PrimFlags, PrimType, SubElement};
     use unbound_math::color::Color;
     use unbound_theme::{ThemeKind, ThemeSet, Token};
 
-    // 1. 深/浅主题叠加鲜明系统强调色时，Win11 双层高对比度黑白焦点令牌绝不被强调色覆写。
     let vivid_accent = Color::from_srgb8(217, 51, 26, 255);
     let themed = ThemeSet::default_set().with_system_accent(vivid_accent);
 
@@ -2059,7 +1936,6 @@ fn focus_visual_dual_layer_theme_accent_isolation_and_pointer_reset_e2e() {
     );
     assert_ne!(light.color(Token::PRIMARY), light.color(Token::FOCUS_RING));
 
-    // 2. Tab 键盘聚焦发射双层 Focus Adorner，鼠标点击立即隐藏并复位 focus_visible。
     const BTN_KEY: u64 = 10_961;
     struct SingleBtnApp;
     impl Application for SingleBtnApp {
@@ -2173,7 +2049,6 @@ fn focus_visual_text_input_no_outer_ring_and_composite_slider_bounds_e2e() {
     let mut rt = AppRuntime::new(ControlsApp, Vec2::new(800.0, 600.0));
     let _ = rt.frame(0.0);
 
-    // 1. 文本输入家族：键盘聚焦仅显示光标与底部 2px 强调条，不发射外围双层 Focus Adorner。
     let _ = rt.key(AppKey::Tab, true, Modifiers::default());
     let _ = rt.frame(0.016);
     assert_eq!(rt.context().focused_raw(), Some(INPUT_KEY));
@@ -2182,7 +2057,6 @@ fn focus_visual_text_input_no_outer_ring_and_composite_slider_bounds_e2e() {
         "TextInput must not emit outer Focus Adorner"
     );
 
-    // 2. Switch / Checkbox / Slider：发射双层 Focus Adorner，且外框完整包围整控边界。
     for (key, name) in [
         (SWITCH_KEY, "Switch"),
         (CHECKBOX_KEY, "Checkbox"),
@@ -2238,7 +2112,6 @@ fn focus_adorner_layout_clip_escape_scroll_nudge_and_overlay_zband_isolation_e2e
                 .height(Dim::px(360.0))
                 .gap(16.0);
             view.container(10_980, root, |col| {
-                // 1. 贴边布局裁剪容器（ClipKind::Layout）：内部 Select 紧贴容器边缘，Focus Adorner 须逃逸裁剪。
                 let clip_box = RawNodeDesc::container()
                     .column()
                     .width(Dim::px(220.0))
@@ -2251,7 +2124,6 @@ fn focus_adorner_layout_clip_escape_scroll_nudge_and_overlay_zband_isolation_e2e
                     );
                 });
 
-                // 2. 滚动视口容器（ClipKind::ScrollViewport）：贴顶按钮触发轻推并继承滚动裁剪，滚出视口即被裁剪。
                 let scroll_box = RawNodeDesc::container()
                     .column()
                     .width(Dim::px(260.0))
@@ -2274,7 +2146,6 @@ fn focus_adorner_layout_clip_escape_scroll_nudge_and_overlay_zband_isolation_e2e
     let mut rt = AppRuntime::new(ClipZBandApp, Vec2::new(640.0, 480.0));
     let _ = rt.frame(0.0);
 
-    // 1. 聚焦贴边布局裁剪容器内的 Select：Focus Adorner 逃逸 ClipKind::Layout（clip_idx == CLIP_NONE）。
     let _ = rt.key(AppKey::Tab, true, Modifiers::default());
     let _ = rt.frame(0.016);
     assert_eq!(rt.context().focused_raw(), Some(FLUSH_SELECT_KEY));
@@ -2288,7 +2159,6 @@ fn focus_adorner_layout_clip_escape_scroll_nudge_and_overlay_zband_isolation_e2e
         "Focus Adorner must escape non-scroll ClipKind::Layout"
     );
 
-    // 2. 打开 Popup 浮层时，Flow 层 Focus Adorner 的 Z 值仍严格封顶在 LayerTier::Flow 内，绝不穿透 Popup/Modal。
     rt.open_overlay(
         OverlayEntry::menu(
             POPUP_SCOPE_KEY,
@@ -2314,7 +2184,6 @@ fn focus_adorner_layout_clip_escape_scroll_nudge_and_overlay_zband_isolation_e2e
     let _ = rt.key(AppKey::Escape, true, Modifiers::default());
     let _ = rt.frame(0.048);
 
-    // 3. Tab 至滚动视口顶部贴边按钮：继承滚动视口裁剪（clip_idx != CLIP_NONE）并贴边轻推保持外框不越出视口顶沿。
     let _ = rt.key(AppKey::Tab, true, Modifiers::default());
     let _ = rt.frame(0.064);
     assert_eq!(rt.context().focused_raw(), Some(SCROLL_TOP_BTN));

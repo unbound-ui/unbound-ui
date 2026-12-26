@@ -1,7 +1,3 @@
-//! 条件切换呈现器（`SwitchPresenter`）。
-//!
-//! 对齐 Windows Community Toolkit 8.2 `SwitchPresenter`：根据当前 `value` 在一组
-//! [`SwitchCase`] 分支中匹配并呈现对应的内容视图，未命中时回退至默认分支。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,22 +10,16 @@ use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器圆角半径。
 const SURFACE_RADIUS: f32 = 6.0;
-/// 标题字号。
 const CONTENT_FONT_SIZE: f32 = 13.0;
 
-/// 单个条件分支。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SwitchCase {
-    /// 匹配键值。
     pub value: String,
-    /// 命中该分支时展示的文本内容。
     pub content: String,
 }
 
 impl SwitchCase {
-    /// 创建条件分支。
     #[must_use]
     pub fn new(value: impl Into<String>, content: impl Into<String>) -> Self {
         Self {
@@ -39,25 +29,17 @@ impl SwitchCase {
     }
 }
 
-/// 条件切换呈现器的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SwitchPresenterDesc {
-    /// 外框矩形。
     pub rect: Rect,
-    /// 当前激活的匹配值。
     pub active_value: String,
-    /// 候选分支列表。
     pub cases: Vec<SwitchCase>,
-    /// 未命中任何分支时的默认回退文本。
     pub default_content: String,
-    /// 无障碍名称。
     pub label: String,
-    /// 绘制深度。
     pub z: f32,
 }
 
 impl SwitchPresenterDesc {
-    /// 创建条件切换呈现器描述符。
     #[must_use]
     pub fn new(rect: Rect, active_value: impl Into<String>, cases: Vec<SwitchCase>) -> Self {
         Self {
@@ -70,14 +52,12 @@ impl SwitchPresenterDesc {
         }
     }
 
-    /// 设置默认回退文本。
     #[must_use]
     pub fn with_default_content(mut self, content: impl Into<String>) -> Self {
         self.default_content = content.into();
         self
     }
 
-    /// 解析当前应呈现的内容文本。
     #[must_use]
     pub fn resolved_content(&self) -> &str {
         self.cases
@@ -86,7 +66,6 @@ impl SwitchPresenterDesc {
             .map_or(self.default_content.as_str(), |c| c.content.as_str())
     }
 
-    /// 与 WinUI 3 WCT `SwitchPresenter` 1:1 像素对齐的默认样例描述符。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(
@@ -101,12 +80,10 @@ impl SwitchPresenterDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射条件切换呈现器图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_switch_presenter(
     node: u64,
@@ -116,7 +93,6 @@ pub fn emit_switch_presenter(
     emit_switch_presenter_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射条件切换呈现器图元，并通过外部字形塑形回调绘制命中分支的文本。
 #[must_use]
 pub fn emit_switch_presenter_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

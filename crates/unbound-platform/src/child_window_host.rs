@@ -1,54 +1,24 @@
-//! 安全区嵌入式原生子窗口宿主、主窗焦点与中文 IME 让渡状态机及 Airspace 避让协同。
-//!
-//! 为 WebView2 子窗口直显模式与离屏焦点输入提供平台层支撑：
-//!
-//! * **安全区子窗口宿主（[`ChildWindowHost`]）**：按逻辑或物理像素矩形严格裁剪至舞台安全区
-//!   （自动避开顶部融合标题栏、右上角触发区与底部导航栏），支持即时显隐切换、父窗口尺寸与
-//!   DPI 联动，以及销毁 / `Drop` 时的零窗口句柄泄漏保证；
-//! * **焦点与中文 IME 让渡（[`ChildFocusYieldState`]）**：当嵌入式子窗口持焦时，主窗口消息循环
-//!   主动让渡键盘消息与全部 `WM_IME_*` 输入法消息，失焦、切回画布或子窗口隐藏/销毁后恢复；
-//! * **Airspace 避让协同（[`ChildAirspaceCoordinator`]）**：与既有 [`PopupHostRegistry`] 协同，
-//!   在存在活跃子窗口时强制原生弹出窗置顶（`WS_EX_TOPMOST` / `HWND_TOPMOST`）、产出置顶重申动作，
-//!   并按策略支持重叠期临时挂起与恢复，消除原生子窗口 Airspace 遮挡残留。
-
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::popup_host::{PopupHostEntry, PopupHostRegistry, PopupSyncAction, PopupWindowConfig};
 use crate::window::{PlatformError, ScreenRect};
 use crate::windows::WindowId;
 
-/// Win32 嵌入式子窗口样式位常量（独立于目标平台暴露，便于跨平台无头单测验证）。
 pub mod child_window_style_bits {
-    /// 子窗口主样式（`WS_CHILD`）。
     pub const WS_CHILD: u32 = 0x4000_0000;
-    /// 裁剪子窗口区域以减少重绘闪烁（`WS_CLIPCHILDREN`）。
     pub const WS_CLIPCHILDREN: u32 = 0x0200_0000;
-    /// 裁剪同级兄弟子窗口（`WS_CLIPSIBLINGS`）。
     pub const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
-    /// 初始可见样式（`WS_VISIBLE`）。
     pub const WS_VISIBLE: u32 = 0x1000_0000;
-    /// 禁止向父窗口发送 `WM_PARENTNOTIFY`（`WS_EX_NOPARENTNOTIFY`）。
     pub const WS_EX_NOPARENTNOTIFY: u32 = 0x0000_0004;
-    /// 保持窗口当前尺寸（`SWP_NOSIZE`）。
     pub const SWP_NOSIZE: u32 = 0x0001;
-    /// 保持窗口当前位置（`SWP_NOMOVE`）。
     pub const SWP_NOMOVE: u32 = 0x0002;
-    /// 保持窗口当前 Z 序（`SWP_NOZORDER`）。
     pub const SWP_NOZORDER: u32 = 0x0004;
-    /// 不激活或抢占窗口焦点（`SWP_NOACTIVATE`）。
     pub const SWP_NOACTIVATE: u32 = 0x0010;
-    /// 刷新窗口样式缓存与非客户区框架（`SWP_FRAMECHANGED`）。
     pub const SWP_FRAMECHANGED: u32 = 0x0020;
-    /// 事后补加父窗口样式位后刷新 Win32 样式缓存所需的 `SetWindowPos` 标志组合。
     pub const PARENT_STYLE_REFRESH_SWP_FLAGS: u32 =
         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED;
 }
 
-/// 计算为父窗口补加 `WS_CLIPCHILDREN` 后的目标样式位。
-///
-/// 若原样式尚未包含 `WS_CLIPCHILDREN`，返回叠加后的新样式位（调用方须随即携带
-/// [`child_window_style_bits::PARENT_STYLE_REFRESH_SWP_FLAGS`] 调用 `SetWindowPos` 刷新样式缓存）；
-/// 若已包含则返回 `None` 表示无需变更。
 #[must_use]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const fn resolve_parent_clip_children_style_update(current_style: u32) -> Option<u32> {
@@ -59,35 +29,27 @@ pub(crate) const fn resolve_parent_clip_children_style_update(current_style: u32
     }
 }
 
-/// 嵌入式子窗口唯一逻辑标识。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ChildWindowId(pub u64);
 
 static NEXT_CHILD_WINDOW_ID: AtomicU64 = AtomicU64::new(1);
 
 impl ChildWindowId {
-    /// 分配一个进程内单调递增的子窗口逻辑 ID。
     #[must_use]
     pub fn next() -> Self {
         Self(NEXT_CHILD_WINDOW_ID.fetch_add(1, Ordering::Relaxed))
     }
 }
 
-/// 相对父窗口客户区原点的物理像素矩形。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChildWindowRect {
-    /// 相对父窗口客户区左上角的物理 X 偏移。
     pub x: i32,
-    /// 相对父窗口客户区左上角的物理 Y 偏移。
     pub y: i32,
-    /// 物理像素宽度。
     pub width: u32,
-    /// 物理像素高度。
     pub height: u32,
 }
 
 impl ChildWindowRect {
-    /// 构造一个相对父窗口客户区的物理像素矩形。
     #[must_use]
     pub const fn new(x: i32, y: i32, width: u32, height: u32) -> Self {
         Self {
@@ -98,7 +60,6 @@ impl ChildWindowRect {
         }
     }
 
-    /// 构造一个空矩形（宽高为 0）。
     #[must_use]
     pub const fn empty() -> Self {
         Self {
@@ -109,19 +70,16 @@ impl ChildWindowRect {
         }
     }
 
-    /// 按逻辑像素与 DPI 缩放因子换算为客户区物理像素矩形。
     #[must_use]
     pub fn from_logical(x: f64, y: f64, width: f64, height: f64, scale_factor: f64) -> Self {
         logical_rect_to_physical(x, y, width, height, scale_factor)
     }
 
-    /// 判断矩形是否为空（宽度或高度为 `0`）。
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.width == 0 || self.height == 0
     }
 
-    /// 结合父窗口客户区屏幕原点，换算为全局屏幕物理矩形。
     #[must_use]
     pub const fn to_screen_rect(&self, parent_client_origin: (i32, i32)) -> ScreenRect {
         ScreenRect::new(
@@ -132,7 +90,6 @@ impl ChildWindowRect {
         )
     }
 
-    /// 判断两个客户区矩形是否存在非空交集。
     #[must_use]
     pub const fn intersects(&self, other: &Self) -> bool {
         if self.is_empty() || other.is_empty() {
@@ -152,7 +109,6 @@ impl ChildWindowRect {
     }
 }
 
-/// 将逻辑像素矩形按有效缩放因子换算为物理像素矩形（负宽高自动钳制为 `0`）。
 #[must_use]
 pub fn logical_rect_to_physical(
     x: f64,
@@ -193,23 +149,16 @@ pub fn logical_rect_to_physical(
     ChildWindowRect::new(px_x, px_y, px_w, px_h)
 }
 
-/// 舞台安全区四周保留边距（用于避开顶部融合标题栏、右上角触发区与底部导航栏）。
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct SafeAreaInsets {
-    /// 顶部保留边距（例如融合标题栏高度）。
     pub top: f64,
-    /// 右侧保留边距（例如右上角触发区或右侧工具栏宽度）。
     pub right: f64,
-    /// 底部保留边距（例如底部导航栏高度）。
     pub bottom: f64,
-    /// 左侧保留边距（例如左侧导航栏宽度）。
     pub left: f64,
-    /// 是否以物理像素表示；为 `false` 时按逻辑像素并在换算时乘以 `scale_factor`。
     pub is_physical: bool,
 }
 
 impl SafeAreaInsets {
-    /// 构造以逻辑像素计量的舞台安全区边距。
     #[must_use]
     pub const fn logical(top: f64, right: f64, bottom: f64, left: f64) -> Self {
         Self {
@@ -221,7 +170,6 @@ impl SafeAreaInsets {
         }
     }
 
-    /// 构造以物理像素计量的舞台安全区边距。
     #[must_use]
     pub const fn physical(top: u32, right: u32, bottom: u32, left: u32) -> Self {
         Self {
@@ -233,7 +181,6 @@ impl SafeAreaInsets {
         }
     }
 
-    /// 结合父窗口客户区物理尺寸与 DPI 缩放因子，计算最终舞台安全区物理矩形。
     #[must_use]
     pub fn resolve_safe_area(
         &self,
@@ -288,9 +235,6 @@ impl SafeAreaInsets {
     }
 }
 
-/// 将期望的子窗口客户区矩形严格裁剪至舞台安全区之内（取几何交集）。
-///
-/// 当期望矩形与安全区无交集或任一矩形为空时，返回 [`ChildWindowRect::empty()`]。
 #[must_use]
 pub fn clip_rect_to_safe_area(
     desired: ChildWindowRect,
@@ -327,43 +271,27 @@ pub fn clip_rect_to_safe_area(
     )
 }
 
-/// 原生弹出窗与活跃子窗口重叠时的 Airspace 避让策略。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum ChildAirspacePolicy {
-    /// 默认策略：原生 `WS_POPUP` 强制置顶（`WS_EX_TOPMOST` / `HWND_TOPMOST`）浮于子窗口之上，
-    /// 子窗口保持可见，同时每次子窗口更新时重申弹出窗置顶 Z 序。
     #[default]
     FloatPopupTopmost,
-    /// 严格避让策略：除强制弹出窗置顶外，当存在与子窗口区域重叠的活跃弹出窗时临时隐藏子窗口，
-    /// 弹出窗全部关闭或移出重叠区后自动恢复显示。
     SuspendChildOnOverlap,
 }
 
-/// 创建 [`ChildWindowHost`] 所需的完整配置。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ChildWindowConfig {
-    /// 所属父窗口逻辑 ID。
     pub parent_window: WindowId,
-    /// 父窗口原生句柄（Win32 下为 `HWND` 整数值；无头或非 Windows 下可为 `0`）。
     pub parent_hwnd: isize,
-    /// 父窗口当前客户区物理宽度。
     pub parent_width: u32,
-    /// 父窗口当前客户区物理高度。
     pub parent_height: u32,
-    /// 父窗口当前 DPI 缩放因子（`1.0` 对应 96 DPI）。
     pub scale_factor: f64,
-    /// 舞台安全区保留边距。
     pub safe_area_insets: SafeAreaInsets,
-    /// 期望的子窗口客户区物理矩形（将自动裁剪至安全区内）。
     pub desired_rect: ChildWindowRect,
-    /// 创建后是否立即显示。
     pub visible: bool,
-    /// 与原生弹出窗协同的 Airspace 避让策略。
     pub airspace_policy: ChildAirspacePolicy,
 }
 
 impl ChildWindowConfig {
-    /// 构造默认子窗口配置（初始可见、采用 `FloatPopupTopmost` 策略）。
     #[must_use]
     pub const fn new(
         parent_window: WindowId,
@@ -385,35 +313,30 @@ impl ChildWindowConfig {
         }
     }
 
-    /// 设置 DPI 缩放因子。
     #[must_use]
     pub const fn with_scale_factor(mut self, scale_factor: f64) -> Self {
         self.scale_factor = scale_factor;
         self
     }
 
-    /// 设置舞台安全区边距。
     #[must_use]
     pub const fn with_safe_area_insets(mut self, insets: SafeAreaInsets) -> Self {
         self.safe_area_insets = insets;
         self
     }
 
-    /// 设置初始可见性。
     #[must_use]
     pub const fn with_visible(mut self, visible: bool) -> Self {
         self.visible = visible;
         self
     }
 
-    /// 设置 Airspace 避让策略。
     #[must_use]
     pub const fn with_airspace_policy(mut self, policy: ChildAirspacePolicy) -> Self {
         self.airspace_policy = policy;
         self
     }
 
-    /// 计算对应的 Win32 子窗口基础样式位（恒含 `WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS`）。
     #[must_use]
     pub const fn win32_style_bits(&self, initially_visible: bool) -> u32 {
         let mut bits = child_window_style_bits::WS_CHILD
@@ -425,16 +348,13 @@ impl ChildWindowConfig {
         bits
     }
 
-    /// 计算对应的 Win32 扩展窗口样式位（`WS_EX_NOPARENTNOTIFY`）。
     #[must_use]
     pub const fn win32_ex_style_bits(&self) -> u32 {
         child_window_style_bits::WS_EX_NOPARENTNOTIFY
     }
 }
 
-/// 底层子窗口原生操作接缝（供 Win32 原生后端与跨平台无头测试桩共同实现）。
 pub trait ChildWindowOps {
-    /// 创建子窗口并返回原生句柄值（非零表示有效句柄）。
     fn create_child(
         &mut self,
         parent_hwnd: isize,
@@ -444,20 +364,15 @@ pub trait ChildWindowOps {
         ex_style_bits: u32,
     ) -> Result<isize, PlatformError>;
 
-    /// 更新子窗口客户区几何矩形（不改变焦点与 Z 序）。
     fn set_bounds(&mut self, child_hwnd: isize, rect: ChildWindowRect);
 
-    /// 立即切换子窗口可见性（`false` 时立刻隐藏）。
     fn set_visible(&mut self, child_hwnd: isize, visible: bool);
 
-    /// 销毁子窗口并释放系统句柄。
     fn destroy_child(&mut self, child_hwnd: isize);
 
-    /// 将键盘焦点归还至父窗口（子窗口隐藏或销毁时调用）。
     fn restore_parent_focus(&mut self, parent_hwnd: isize);
 }
 
-/// 跨平台默认子窗口操作实现：Windows 下调用真实 Win32 API，非 Windows 下为安全无头空实现。
 #[derive(Debug, Default)]
 pub struct PlatformChildWindowOps {
     #[cfg(not(windows))]
@@ -465,7 +380,6 @@ pub struct PlatformChildWindowOps {
 }
 
 impl PlatformChildWindowOps {
-    /// 创建当前平台默认的子窗口操作后端。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -564,13 +478,11 @@ mod win32_child {
         Ok(hinstance)
     }
 
-    // 编译期校验跨平台样式刷新标志常量与 Win32 绑定常量完全一致。
     const _: () = assert!(
         (SWP_NOMOVE.0 | SWP_NOSIZE.0 | SWP_NOZORDER.0 | SWP_NOACTIVATE.0 | SWP_FRAMECHANGED.0)
             == super::child_window_style_bits::PARENT_STYLE_REFRESH_SWP_FLAGS
     );
 
-    /// 确保父窗口具备 `WS_CLIPCHILDREN` 样式，避免父窗口绘制覆盖嵌入式子窗口表面。
     fn ensure_parent_clip_children(parent_hwnd: HWND) {
         // SAFETY: 仅在父窗口句柄有效时读写其基础样式位，补加 `WS_CLIPCHILDREN` 后立即通过
         // `SetWindowPos(..., SWP_FRAMECHANGED)` 刷新 Win32 样式缓存。
@@ -711,7 +623,6 @@ mod win32_child {
         }
     }
 
-    /// 重申指定原生弹出窗位于 `HWND_TOPMOST` Z 序顶部且不抢占焦点，消除子窗口 Airspace 遮挡。
     pub fn raise_native_popup_topmost(popup_hwnd: isize) {
         if popup_hwnd == 0 {
             return;
@@ -734,7 +645,6 @@ mod win32_child {
     }
 }
 
-/// 跨平台重申原生弹出窗位于子窗口之上的辅助入口（Windows 调用 `SetWindowPos(HWND_TOPMOST)`）。
 pub fn raise_native_popup_topmost(popup_hwnd: isize) {
     #[cfg(windows)]
     {
@@ -746,7 +656,6 @@ pub fn raise_native_popup_topmost(popup_hwnd: isize) {
     }
 }
 
-/// 可观测的无头子窗口操作记录（供单测与集成测试验证显隐、几何更新与零句柄泄漏）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum MockChildWindowEvent {
     Created {
@@ -773,7 +682,6 @@ pub enum MockChildWindowEvent {
     },
 }
 
-/// 零依赖内存子窗口后端桩：精确跟踪存活句柄集合与全部调用轨迹。
 #[derive(Clone, Debug)]
 pub struct MockChildWindowOps {
     next_hwnd: isize,
@@ -788,7 +696,6 @@ impl Default for MockChildWindowOps {
 }
 
 impl MockChildWindowOps {
-    /// 创建新的内存子窗口后端桩。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -798,19 +705,16 @@ impl MockChildWindowOps {
         }
     }
 
-    /// 返回当前尚未销毁的活跃句柄数量（销毁后应恒为 `0`）。
     #[must_use]
     pub fn live_handle_count(&self) -> usize {
         self.live_handles.len()
     }
 
-    /// 返回当前存活句柄切片。
     #[must_use]
     pub fn live_handles(&self) -> &[isize] {
         &self.live_handles
     }
 
-    /// 返回按时间顺序记录的全部后端操作事件。
     #[must_use]
     pub fn events(&self) -> &[MockChildWindowEvent] {
         &self.events
@@ -868,26 +772,22 @@ impl ChildWindowOps for MockChildWindowOps {
     }
 }
 
-/// 共享句柄计数器测试桩：用于在 `ChildWindowHost` 离开作用域执行 `Drop` 后验证零句柄泄漏。
 #[derive(Clone, Debug, Default)]
 pub struct SharedMockChildWindowOps {
     inner: std::rc::Rc<std::cell::RefCell<MockChildWindowOps>>,
 }
 
 impl SharedMockChildWindowOps {
-    /// 创建可共享观测的测试桩实例。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 查询当前未释放的子窗口句柄数量。
     #[must_use]
     pub fn live_handle_count(&self) -> usize {
         self.inner.borrow().live_handle_count()
     }
 
-    /// 复制并返回当前记录的全部操作事件。
     #[must_use]
     pub fn snapshot_events(&self) -> Vec<MockChildWindowEvent> {
         self.inner.borrow().events().to_vec()
@@ -925,10 +825,6 @@ impl ChildWindowOps for SharedMockChildWindowOps {
     }
 }
 
-/// 嵌入式安全区原生子窗口宿主。
-///
-/// 负责维护子窗口生命周期、舞台安全区裁剪、父窗口尺寸与 DPI 联动、即时显隐控制，
-/// 并在 `destroy()` 或 `Drop` 时无条件释放底层窗口句柄，保证零泄漏。
 #[derive(Debug)]
 pub struct ChildWindowHost<O: ChildWindowOps = PlatformChildWindowOps> {
     id: ChildWindowId,
@@ -950,14 +846,12 @@ pub struct ChildWindowHost<O: ChildWindowOps = PlatformChildWindowOps> {
 }
 
 impl ChildWindowHost<PlatformChildWindowOps> {
-    /// 使用当前平台默认后端创建安全区子窗口宿主。
     pub fn create(config: ChildWindowConfig) -> Result<Self, PlatformError> {
         Self::create_with_ops(config, PlatformChildWindowOps::new())
     }
 }
 
 impl<O: ChildWindowOps> ChildWindowHost<O> {
-    /// 使用指定子窗口后端创建安全区子窗口宿主（支持无头单测与集成测试注入桩）。
     pub fn create_with_ops(config: ChildWindowConfig, mut ops: O) -> Result<Self, PlatformError> {
         let scale_factor = if config.scale_factor.is_finite() && config.scale_factor > 0.0 {
             config.scale_factor
@@ -1002,25 +896,21 @@ impl<O: ChildWindowOps> ChildWindowHost<O> {
         })
     }
 
-    /// 返回子窗口逻辑 ID。
     #[must_use]
     pub const fn id(&self) -> ChildWindowId {
         self.id
     }
 
-    /// 返回所属父窗口逻辑 ID。
     #[must_use]
     pub const fn parent_window(&self) -> WindowId {
         self.parent_window
     }
 
-    /// 返回父窗口原生句柄值。
     #[must_use]
     pub const fn parent_hwnd(&self) -> isize {
         self.parent_hwnd
     }
 
-    /// 返回当前有效的子窗口原生句柄；销毁后返回 `None`。
     #[must_use]
     pub const fn hwnd(&self) -> Option<isize> {
         if self.destroyed || self.child_hwnd == 0 {
@@ -1030,79 +920,66 @@ impl<O: ChildWindowOps> ChildWindowHost<O> {
         }
     }
 
-    /// 是否已经销毁。
     #[must_use]
     pub const fn is_destroyed(&self) -> bool {
         self.destroyed
     }
 
-    /// 调用方请求的显隐意图。
     #[must_use]
     pub const fn is_requested_visible(&self) -> bool {
         self.requested_visible
     }
 
-    /// 当前是否处于 Airspace 重叠临时挂起态。
     #[must_use]
     pub const fn is_airspace_suppressed(&self) -> bool {
         self.airspace_suppressed
     }
 
-    /// 子窗口当前实际可见状态（未销毁、请求可见、未被 Airspace 挂起且裁剪后矩形非空）。
     #[must_use]
     pub const fn is_visible(&self) -> bool {
         !self.destroyed && self.effective_visible
     }
 
-    /// 返回当前父窗口客户区物理尺寸。
     #[must_use]
     pub const fn parent_size(&self) -> (u32, u32) {
         self.parent_size
     }
 
-    /// 返回当前生效的 DPI 缩放因子。
     #[must_use]
     pub const fn scale_factor(&self) -> f64 {
         self.scale_factor
     }
 
-    /// 返回调用方期望的客户区物理矩形。
     #[must_use]
     pub const fn desired_rect(&self) -> ChildWindowRect {
         self.desired_rect
     }
 
-    /// 返回当前计算出的舞台安全区物理矩形。
     #[must_use]
     pub const fn safe_area_rect(&self) -> ChildWindowRect {
         self.safe_area_rect
     }
 
-    /// 返回严格裁剪至安全区内的最终子窗口客户区物理矩形。
     #[must_use]
     pub const fn clipped_rect(&self) -> ChildWindowRect {
         self.clipped_rect
     }
 
-    /// 返回与原生弹出窗协同的 Airspace 策略。
     #[must_use]
     pub const fn airspace_policy(&self) -> ChildAirspacePolicy {
         self.airspace_policy
     }
 
-    /// 结合父窗口客户区屏幕原点，返回当前裁剪后子窗口的全局屏幕矩形。
     #[must_use]
     pub const fn screen_rect(&self, parent_client_origin: (i32, i32)) -> ScreenRect {
         self.clipped_rect.to_screen_rect(parent_client_origin)
     }
 
-    /// 读取底层后端操作引用（便于测试检视）。
     #[must_use]
     pub const fn ops(&self) -> &O {
         &self.ops
     }
 
-    /// 更新期望的物理像素矩形，并立即按当前安全区重新裁剪与同步。
     pub fn set_desired_rect(&mut self, desired_rect: ChildWindowRect) {
         if self.destroyed {
             return;
@@ -1111,13 +988,11 @@ impl<O: ChildWindowOps> ChildWindowHost<O> {
         self.recompute_layout_and_sync();
     }
 
-    /// 按逻辑像素矩形更新期望区域（使用当前 `scale_factor` 换算为物理像素并裁剪至安全区）。
     pub fn set_desired_logical_rect(&mut self, x: f64, y: f64, width: f64, height: f64) {
         let physical = logical_rect_to_physical(x, y, width, height, self.scale_factor);
         self.set_desired_rect(physical);
     }
 
-    /// 更新舞台安全区保留边距，并重新裁剪子窗口矩形。
     pub fn set_safe_area_insets(&mut self, insets: SafeAreaInsets) {
         if self.destroyed {
             return;
@@ -1126,7 +1001,6 @@ impl<O: ChildWindowOps> ChildWindowHost<O> {
         self.recompute_layout_and_sync();
     }
 
-    /// 响应父窗口尺寸或 DPI 变化，重算安全区并联动更新子窗口裁剪矩形与可见态。
     pub fn on_parent_resized(&mut self, parent_width: u32, parent_height: u32, scale_factor: f64) {
         if self.destroyed {
             return;
@@ -1138,7 +1012,6 @@ impl<O: ChildWindowOps> ChildWindowHost<O> {
         self.recompute_layout_and_sync();
     }
 
-    /// 立即切换子窗口显隐状态：`visible = false` 立即隐藏底层子窗口句柄。
     pub fn set_visible(&mut self, visible: bool) {
         if self.destroyed {
             return;
@@ -1147,7 +1020,6 @@ impl<O: ChildWindowOps> ChildWindowHost<O> {
         self.sync_effective_visibility();
     }
 
-    /// 由 Airspace 协同器设置临时挂起态：挂起时立即隐藏子窗口，解除后按原显隐意图恢复。
     pub fn set_airspace_suppressed(&mut self, suppressed: bool) {
         if self.destroyed {
             return;
@@ -1156,14 +1028,12 @@ impl<O: ChildWindowOps> ChildWindowHost<O> {
         self.sync_effective_visibility();
     }
 
-    /// 主动将键盘焦点归还至父窗口（通常在子窗口隐藏、失焦或切回画布时调用）。
     pub fn restore_parent_focus(&mut self) {
         if !self.destroyed {
             self.ops.restore_parent_focus(self.parent_hwnd);
         }
     }
 
-    /// 销毁子窗口并释放原生句柄（幂等，重复调用安全无副作用）。
     pub fn destroy(&mut self) {
         if self.destroyed {
             return;
@@ -1218,55 +1088,35 @@ impl<O: ChildWindowOps> Drop for ChildWindowHost<O> {
     }
 }
 
-// ============================================================================
-// 主窗口焦点与中文 IME (`WM_IME_*`) 让渡状态机
-// ============================================================================
-
-/// 键盘与 IME 焦点的当前归属方。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum FocusOwner {
-    /// 主窗口画布持焦，常规快捷键、文本输入与主窗 IME 生效。
     #[default]
     Parent,
-    /// 指定嵌入式子窗口持焦，主窗口主动让渡键盘与 `WM_IME_*` 消息。
     Child(ChildWindowId),
 }
 
-/// 主窗口消息循环收到的输入消息分类。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum MainWindowMessageKind {
-    /// 键盘按键消息（`WM_KEYDOWN` / `WM_KEYUP` / `WM_SYSKEYDOWN` / `WM_SYSKEYUP`）。
     KeyInput,
-    /// 字符消息（`WM_CHAR` / `WM_SYSCHAR` / `WM_DEADCHAR` / `WM_SYSDEADCHAR`）。
     CharInput,
-    /// 输入法消息（全部 `WM_IME_*`）。
     Ime,
-    /// 其他非键盘/非 IME 消息。
     Other,
 }
 
-/// 主窗口消息处理处置结论。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum MessageDisposition {
-    /// 由主窗口正常消费并派发至应用画布。
     HandleInParent,
-    /// 主动让渡给持焦子窗口（透传 `DefWindowProcW`，主窗口绝不吞噬或产出画布输入事件）。
     YieldToChild,
 }
 
-/// 焦点状态迁移结果。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct FocusYieldTransition {
-    /// 迁移前的焦点归属。
     pub previous: FocusOwner,
-    /// 迁移后的焦点归属。
     pub current: FocusOwner,
-    /// 是否需要调用底层 `SetFocus(parent_hwnd)` 将原生焦点主动归还父窗口。
     pub should_restore_parent_focus: bool,
 }
 
 impl FocusYieldTransition {
-    /// 焦点归属是否实际发生了变化。
     #[must_use]
     pub const fn changed(&self) -> bool {
         !matches!(
@@ -1279,28 +1129,19 @@ impl FocusYieldTransition {
     }
 }
 
-/// 判定给定 Win32 消息号是否为 `WM_IME_*` 输入法消息。
 #[must_use]
 pub const fn is_win32_ime_message(msg: u32) -> bool {
-    // Win32 标准常量：
-    // WM_IME_STARTCOMPOSITION = 0x010D, WM_IME_ENDCOMPOSITION = 0x010E, WM_IME_COMPOSITION = 0x010F
-    // WM_IME_SETCONTEXT = 0x0281 ..= WM_IME_CHAR = 0x0286, WM_IME_REQUEST = 0x0288
-    // WM_IME_KEYDOWN = 0x0290, WM_IME_KEYUP = 0x0291
     matches!(
         msg,
         0x010D..=0x010F | 0x0281..=0x0286 | 0x0288 | 0x0290..=0x0291
     )
 }
 
-/// 判定给定 Win32 消息号是否为键盘或字符输入消息。
 #[must_use]
 pub const fn is_win32_keyboard_message(msg: u32) -> bool {
-    // WM_KEYDOWN = 0x0100, WM_KEYUP = 0x0101, WM_CHAR = 0x0102, WM_DEADCHAR = 0x0103
-    // WM_SYSKEYDOWN = 0x0104, WM_SYSKEYUP = 0x0105, WM_SYSCHAR = 0x0106, WM_SYSDEADCHAR = 0x0107
     matches!(msg, 0x0100..=0x0107)
 }
 
-/// 将 Win32 消息号映射为 [`MainWindowMessageKind`]。
 #[must_use]
 pub const fn classify_win32_message_kind(msg: u32) -> MainWindowMessageKind {
     if is_win32_ime_message(msg) {
@@ -1314,20 +1155,17 @@ pub const fn classify_win32_message_kind(msg: u32) -> MainWindowMessageKind {
     }
 }
 
-/// 快捷纯逻辑判定：当子窗口持焦让渡态激活时，主窗口是否应让渡该 Win32 消息。
 #[must_use]
 pub const fn should_yield_parent_message_to_child(child_focus_yielded: bool, msg: u32) -> bool {
     child_focus_yielded && (is_win32_keyboard_message(msg) || is_win32_ime_message(msg))
 }
 
-/// 主窗口与嵌入式子窗口之间的焦点与 IME 让渡状态机。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChildFocusYieldState {
     owner: FocusOwner,
 }
 
 impl ChildFocusYieldState {
-    /// 创建默认由主窗口持焦的让渡状态机。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -1335,19 +1173,16 @@ impl ChildFocusYieldState {
         }
     }
 
-    /// 返回当前焦点归属方。
     #[must_use]
     pub const fn owner(&self) -> FocusOwner {
         self.owner
     }
 
-    /// 当前是否正处于向嵌入式子窗口让渡焦点与 IME 的状态。
     #[must_use]
     pub const fn is_yielded_to_child(&self) -> bool {
         matches!(self.owner, FocusOwner::Child(_))
     }
 
-    /// 查询当前持焦的子窗口 ID（若主窗口持焦则返回 `None`）。
     #[must_use]
     pub const fn focused_child(&self) -> Option<ChildWindowId> {
         match self.owner {
@@ -1356,7 +1191,6 @@ impl ChildFocusYieldState {
         }
     }
 
-    /// 嵌入式子窗口获得焦点：主窗口进入键盘与 `WM_IME_*` 让渡态。
     pub fn on_child_focus_gained(&mut self, child_id: ChildWindowId) -> FocusYieldTransition {
         let previous = self.owner;
         self.owner = FocusOwner::Child(child_id);
@@ -1367,7 +1201,6 @@ impl ChildFocusYieldState {
         }
     }
 
-    /// 嵌入式子窗口失去焦点：若其正是当前持焦子窗口，则归还主窗口常规输入路径。
     pub fn on_child_focus_lost(&mut self, child_id: ChildWindowId) -> FocusYieldTransition {
         let previous = self.owner;
         if self.owner == FocusOwner::Child(child_id) {
@@ -1380,7 +1213,6 @@ impl ChildFocusYieldState {
         }
     }
 
-    /// 用户切回主窗口画布（主窗口收到 `WM_SETFOCUS` 或点击主画布）：立即恢复主窗口快捷键与 IME。
     pub fn on_parent_focus_gained(&mut self) -> FocusYieldTransition {
         let previous = self.owner;
         self.owner = FocusOwner::Parent;
@@ -1391,7 +1223,6 @@ impl ChildFocusYieldState {
         }
     }
 
-    /// 指定子窗口被隐藏或销毁：若该子窗口当前持焦，则撤销让渡并要求恢复父窗口原生焦点。
     pub fn on_child_hidden_or_destroyed(
         &mut self,
         child_id: ChildWindowId,
@@ -1410,7 +1241,6 @@ impl ChildFocusYieldState {
         }
     }
 
-    /// 判定主窗口消息循环对指定输入消息的处置策略。
     #[must_use]
     pub const fn classify_parent_message(&self, kind: MainWindowMessageKind) -> MessageDisposition {
         match (self.owner, kind) {
@@ -1424,58 +1254,38 @@ impl ChildFocusYieldState {
         }
     }
 
-    /// 直接按 Win32 消息号判定主窗口消息循环的处置策略。
     #[must_use]
     pub const fn classify_win32_message(&self, msg: u32) -> MessageDisposition {
         self.classify_parent_message(classify_win32_message_kind(msg))
     }
 }
 
-// ============================================================================
-// 与 `PopupHostRegistry` 的 Airspace 避让协同
-// ============================================================================
-
-/// 活跃子窗口快照（供 [`ChildAirspaceCoordinator`] 在无借用冲突下计算避让计划）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ActiveChildSnapshot {
-    /// 子窗口逻辑 ID。
     pub id: ChildWindowId,
-    /// 所属父窗口逻辑 ID。
     pub parent_window: WindowId,
-    /// 子窗口当前在屏幕坐标系中的裁剪物理矩形。
     pub screen_rect: ScreenRect,
-    /// 调用方是否请求其可见（含当前被 Airspace 临时挂起的子窗口，以便弹出窗关闭后恢复）。
     pub active_or_suspended: bool,
-    /// Airspace 避让策略。
     pub policy: ChildAirspacePolicy,
 }
 
-/// 面向平台执行层的 Airspace 避让同步动作。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum AirspaceSyncAction {
-    /// 强制重申原生弹出窗置顶（`HWND_TOPMOST` + `SWP_NOACTIVATE`），确保浮于子窗口之上。
     RaisePopupTopmost { popup_id: u64, window_id: WindowId },
-    /// 临时挂起隐藏与弹出窗重叠的子窗口（仅在 `SuspendChildOnOverlap` 策略下产出）。
     SuspendChild { child_id: ChildWindowId },
-    /// 解除子窗口的 Airspace 临时挂起态，恢复原显隐状态。
     ResumeChild { child_id: ChildWindowId },
 }
 
-/// 单轮 Airspace 协同计算出的确定性避让计划。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AirspaceCoordinationPlan {
-    /// 本轮与活跃子窗口存在交互关联（需保持置顶）的弹出窗条目列表。
     pub elevated_popups: Vec<PopupHostEntry>,
-    /// 本轮需要执行的 Airspace 同步动作列表。
     pub actions: Vec<AirspaceSyncAction>,
 }
 
-/// `ChildWindowHost` 与 [`PopupHostRegistry`] 的 Airspace 避让协同器。
 #[derive(Copy, Clone, Debug, Default)]
 pub struct ChildAirspaceCoordinator;
 
 impl ChildAirspaceCoordinator {
-    /// 在存在活跃子窗口时同步原生弹出窗：自动强制 `topmost = true`，防止弹出窗落入子窗口下方。
     pub fn sync_popup_with_children(
         registry: &mut PopupHostRegistry,
         popup_id: u64,
@@ -1485,15 +1295,6 @@ impl ChildAirspaceCoordinator {
         registry.sync_popup_above_child_windows(popup_id, config, owner_has_active_child)
     }
 
-    /// 综合当前归属父窗口的全部活跃弹出窗与子窗口快照，生成确定性 Airspace 避让计划。
-    ///
-    /// 规则：
-    /// 1. 若存在任何活跃子窗口，归属同一父窗口的全部原生弹出窗均产出 `RaisePopupTopmost`，
-    ///    确保弹出窗稳定浮于 `WS_CHILD` 表面之上；
-    /// 2. 对采用 [`ChildAirspacePolicy::SuspendChildOnOverlap`] 的子窗口，若存在与其屏幕矩形相交的
-    ///    活跃弹出窗则产出 `SuspendChild`，否则产出 `ResumeChild` 以消除遮挡残留；
-    /// 3. 对采用 [`ChildAirspacePolicy::FloatPopupTopmost`] 的子窗口，始终确保产出 `ResumeChild`
-    ///    （不额外隐藏子窗口，由置顶原生弹出窗安全覆盖）。
     #[must_use]
     pub fn plan_for_owner(
         registry: &PopupHostRegistry,
@@ -1509,7 +1310,6 @@ impl ChildAirspaceCoordinator {
             .collect();
 
         if owner_children.is_empty() {
-            // 无活跃子窗口时无需提升弹出窗，但若调用方传入了待恢复的挂起子窗口仍需解除挂起。
             for child in children.iter().filter(|c| c.parent_window == owner) {
                 if !child.active_or_suspended {
                     plan.actions
@@ -1552,7 +1352,6 @@ impl ChildAirspaceCoordinator {
         plan
     }
 
-    /// 将 [`AirspaceCoordinationPlan`] 中针对子窗口的挂起/恢复动作直接应用到宿主实例。
     pub fn apply_to_host<O: ChildWindowOps>(
         host: &mut ChildWindowHost<O>,
         plan: &AirspaceCoordinationPlan,
@@ -1578,16 +1377,13 @@ mod tests {
 
     #[test]
     fn safe_area_insets_clip_desired_rect_and_scale_with_dpi() {
-        // 1920x1080 物理窗口，1.5x DPI，顶部标题栏 40lp(60px)、右侧触发区 48lp(72px)、底部导航 56lp(84px)
         let insets = SafeAreaInsets::logical(40.0, 48.0, 56.0, 0.0);
         let safe = insets.resolve_safe_area(1920, 1080, 1.5);
         assert_eq!(safe, ChildWindowRect::new(0, 60, 1848, 936));
 
-        // 期望铺满整个窗口 -> 严格裁剪至安全区
         let full = ChildWindowRect::new(0, 0, 1920, 1080);
         assert_eq!(clip_rect_to_safe_area(full, safe), safe);
 
-        // 期望落入顶部标题栏内且与安全区无交集 -> 空矩形
         let in_title_bar = ChildWindowRect::new(100, 0, 400, 50);
         assert_eq!(
             clip_rect_to_safe_area(in_title_bar, safe),
@@ -1614,23 +1410,19 @@ mod tests {
             assert!(host.is_visible());
             assert_eq!(host.clipped_rect(), ChildWindowRect::new(0, 44, 1216, 628));
 
-            // 立即隐藏
             host.set_visible(false);
             assert!(!host.is_visible());
 
-            // 恢复显示并随父窗口缩小联动裁剪
             host.set_visible(true);
             assert!(host.is_visible());
             host.on_parent_resized(800, 600, 1.0);
             assert_eq!(host.clipped_rect(), ChildWindowRect::new(0, 44, 736, 508));
 
-            // 父窗口缩小至安全区归零 -> 自动隐藏
             host.on_parent_resized(40, 40, 1.0);
             assert!(host.clipped_rect().is_empty());
             assert!(!host.is_visible());
         }
 
-        // 离开作用域自动 Drop 销毁，零句柄泄漏
         assert_eq!(shared.live_handle_count(), 0);
     }
 
@@ -1639,32 +1431,21 @@ mod tests {
         let mut focus = ChildFocusYieldState::new();
         let child = ChildWindowId(42);
 
-        // 初始主窗口持焦：键盘与 IME 均在主窗口处理
         assert_eq!(focus.owner(), FocusOwner::Parent);
         assert_eq!(
-            focus.classify_win32_message(0x0100), // WM_KEYDOWN
+            focus.classify_win32_message(0x0100),
             MessageDisposition::HandleInParent
         );
         assert_eq!(
-            focus.classify_win32_message(0x010F), // WM_IME_COMPOSITION
+            focus.classify_win32_message(0x010F),
             MessageDisposition::HandleInParent
         );
 
-        // 子窗口持焦：键盘与全部 WM_IME_* 均让渡给子窗口
         let gained = focus.on_child_focus_gained(child);
         assert!(gained.changed());
         assert!(focus.is_yielded_to_child());
         for msg in [
-            0x0100, // WM_KEYDOWN
-            0x0101, // WM_KEYUP
-            0x0102, // WM_CHAR
-            0x0104, // WM_SYSKEYDOWN
-            0x010D, // WM_IME_STARTCOMPOSITION
-            0x010E, // WM_IME_ENDCOMPOSITION
-            0x010F, // WM_IME_COMPOSITION
-            0x0281, // WM_IME_SETCONTEXT
-            0x0282, // WM_IME_NOTIFY
-            0x0288, // WM_IME_REQUEST
+            0x0100, 0x0101, 0x0102, 0x0104, 0x010D, 0x010E, 0x010F, 0x0281, 0x0282, 0x0288,
         ] {
             assert_eq!(
                 focus.classify_win32_message(msg),
@@ -1673,7 +1454,6 @@ mod tests {
             );
         }
 
-        // 子窗口隐藏或销毁 -> 自动恢复主窗口焦点并要求原生归还焦点
         let hidden = focus.on_child_hidden_or_destroyed(child);
         assert!(hidden.should_restore_parent_focus);
         assert_eq!(focus.owner(), FocusOwner::Parent);

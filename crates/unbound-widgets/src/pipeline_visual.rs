@@ -1,8 +1,3 @@
-//! 组合视觉管线预览原语（`PipelineVisual`）。
-//!
-//! 对齐 Windows Community Toolkit 8.2 `PipelineVisual`：
-//! 将多阶段着色器/合成节点（如 `Source -> Blur -> Blend`）以水平链路图呈现，
-//! 并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -15,47 +10,33 @@ use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 管线节点圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const NODE_RADIUS: f32 = 4.0;
-/// 容器内边距（逻辑像素）。
 const PANEL_PADDING: f32 = 8.0;
-/// 节点间连线间隙（逻辑像素）。
 const LINK_GAP: f32 = 12.0;
-/// 节点标签字号（逻辑像素）。
 const STAGE_FONT_SIZE: f32 = 11.0;
 
-/// 视觉管线中的单个处理阶段节点。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PipelineStage {
-    /// 阶段名称。
     pub name: String,
 }
 
 impl PipelineStage {
-    /// 创建一个视觉管线阶段节点。
     #[must_use]
     pub fn new(name: impl Into<String>) -> Self {
         Self { name: name.into() }
     }
 }
 
-/// 组合视觉管线预览原语描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PipelineVisualDesc {
-    /// 管线预览外框矩形。
     pub rect: Rect,
-    /// 管线阶段节点列表。
     pub stages: Vec<PipelineStage>,
-    /// 无障碍名称。
     pub label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl PipelineVisualDesc {
-    /// 创建组合视觉管线预览原语描述符。
     #[must_use]
     pub fn new(rect: Rect, stages: Vec<PipelineStage>) -> Self {
         Self {
@@ -66,14 +47,12 @@ impl PipelineVisualDesc {
         }
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 求解各阶段节点的矩形布局列表。
     #[must_use]
     pub fn stage_rects(&self) -> Vec<Rect> {
         let count = self.stages.len();
@@ -94,7 +73,6 @@ impl PipelineVisualDesc {
             .collect()
     }
 
-    /// 与 WCT 8.2 `PipelineVisual` 对齐的默认样例描述符（`["Source", "Blur", "Blend"]`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(
@@ -108,12 +86,10 @@ impl PipelineVisualDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射组合视觉管线预览原语图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_pipeline_visual(
     node: u64,
@@ -123,7 +99,6 @@ pub fn emit_pipeline_visual(
     emit_pipeline_visual_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射组合视觉管线预览原语图元，并通过外部字形塑形回调绘制各阶段名称。
 #[must_use]
 pub fn emit_pipeline_visual_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

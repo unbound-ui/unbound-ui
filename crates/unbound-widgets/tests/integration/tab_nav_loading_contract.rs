@@ -1,13 +1,3 @@
-//! 标签页、导航视图双轨转场、方向推导、`MotionPolicy` 与加载门控跨组件回归契约测试。
-//!
-//! 覆盖工单 `#1423`、`#1425` 与 `#1427` 的核心不变量：
-//! 1. `PageTransitionState` 三态模式（`DualSlide` / `SingleEnter` / `CrossFade`）与退场不可渲染安全降级；
-//! 2. Top 左右 / Left 上下导航与水平/垂直标签页方向自适应推导；
-//! 3. `MotionPolicy`（`speed_scale` 与 `reduced_motion` 0ms 瞬切）对转场、导航、标签、骨架与加载环的统一治理；
-//! 4. 全部 6 种通用 `SkeletonPreset` 几何布局、边界裁剪与外围 live region 无障碍契约；
-//! 5. 无骨架预设时默认回退为解析矢量 `Spinner`（`PrimType::Arc`，恒定 2 图元）；
-//! 6. `LoadingGateState` 防闪烁时间窗（延迟显现、最短停留、就绪衔接与收敛静止零开销）。
-
 use accesskit::{Live, Role};
 use unbound_anim::MotionPolicy;
 use unbound_gpu::data::PrimType;
@@ -32,7 +22,6 @@ use unbound_widgets::tabs::{TabsDesc, TabsState};
 
 #[test]
 fn dual_slide_single_enter_and_cross_fade_transition_modes() {
-    // 1. DualSlide：入场页从右侧滑入，退场页向左反方向微移并快速淡出。
     let mut dual = PageTransitionState::new(1).with_mode(TransitionMode::DualSlide);
     dual.navigate_with_mode(
         2,
@@ -54,7 +43,6 @@ fn dual_slide_single_enter_and_cross_fade_transition_modes() {
     assert!(out_tf.active && out_tf.offset_x < 0.0);
     assert!(out_tf.opacity < 1.0);
 
-    // 动画收敛后自动清理退场槽位并回到静止单位变换。
     assert!(!dual.tick(1.0));
     assert!(!dual.is_animating());
     let settled = dual.current_frame();
@@ -62,7 +50,6 @@ fn dual_slide_single_enter_and_cross_fade_transition_modes() {
     assert_eq!(settled.outgoing, None);
     assert_eq!(settled.incoming, PageTransitionTransform::identity());
 
-    // 2. DualSlide 在退场页不可渲染时必须安全降级为 SingleEnter。
     let mut degraded = PageTransitionState::new(10).with_mode(TransitionMode::DualSlide);
     degraded.navigate_with_mode(
         20,
@@ -76,7 +63,6 @@ fn dual_slide_single_enter_and_cross_fade_transition_modes() {
     assert_eq!(deg_frame.outgoing, None);
     assert!(deg_frame.incoming.active && deg_frame.incoming.offset_x > 0.0);
 
-    // 3. DualSlide 动画中途退场页变为不可渲染时立即降级并移除退场层。
     let mut mid_degrade = PageTransitionState::new(30).with_mode(TransitionMode::DualSlide);
     mid_degrade.navigate_with_mode(
         31,
@@ -89,7 +75,6 @@ fn dual_slide_single_enter_and_cross_fade_transition_modes() {
     assert_eq!(mid_degrade.effective_mode(), TransitionMode::SingleEnter);
     assert_eq!(mid_degrade.current_frame().outgoing_route_id, None);
 
-    // 4. 默认 SingleEnter：无需显式指定模式，仅构建入场页、无退场槽位且垂直位移收紧为 20dp。
     assert_eq!(TransitionMode::default(), TransitionMode::SingleEnter);
     let mut single = PageTransitionState::new(40);
     assert_eq!(single.mode(), TransitionMode::SingleEnter);
@@ -101,7 +86,6 @@ fn dual_slide_single_enter_and_cross_fade_transition_modes() {
     assert_eq!(single_frame.outgoing, None);
     assert!((single_frame.incoming.offset_y - 20.0).abs() < 1e-4);
 
-    // 5. CrossFade：原地淡入淡出，无空间位移。
     let mut fade = PageTransitionState::new(50).with_mode(TransitionMode::CrossFade);
     fade.navigate_with_mode(
         51,
@@ -124,7 +108,6 @@ fn dual_slide_single_enter_and_cross_fade_transition_modes() {
 
 #[test]
 fn top_horizontal_and_left_vertical_direction_inference() {
-    // 基础轴向方向推导。
     assert_eq!(
         infer_horizontal_transition(None, 0),
         NavigationTransitionInfo::Entrance
@@ -154,7 +137,6 @@ fn top_horizontal_and_left_vertical_direction_inference() {
         NavigationTransitionInfo::Entrance
     );
 
-    // 水平 TabsDesc 按索引与稳定 ID 推导左右方向。
     let tabs = TabsDesc::new(
         Rect::new(0.0, 0.0, 480.0, 36.0),
         &["Overview", "Console", "Settings"],
@@ -182,7 +164,6 @@ fn top_horizontal_and_left_vertical_direction_inference() {
         NavigationTransitionInfo::Suppress
     );
 
-    // NavigationView：Top 模式左右推导，Left 模式上下推导，跨层级与 Settings 页脚微升。
     let items = vec![
         NavigationViewMenuItem::item(NavigationViewItem::new(1, "Home")),
         NavigationViewMenuItem::item(NavigationViewItem::new(2, "Library").with_children(vec![
@@ -223,7 +204,6 @@ fn top_horizontal_and_left_vertical_direction_inference() {
 
 #[test]
 fn motion_policy_speed_scale_and_reduced_motion_alignment() {
-    // 1. PageTransitionState：2x 加速前进更快，reduced_motion 0ms 瞬切。
     let mut normal_pt = PageTransitionState::new(1);
     let mut fast_pt = PageTransitionState::new(1).with_policy(MotionPolicy::new(false, 2.0));
     normal_pt.navigate(2, NavigationTransitionInfo::SlideFromRight);
@@ -241,7 +221,6 @@ fn motion_policy_speed_scale_and_reduced_motion_alignment() {
     assert_eq!(reduced_pt.progress(), 1.0);
     assert_eq!(reduced_pt.current_frame().outgoing_route_id, None);
 
-    // 2. TabsState：2x 加速推进弹簧，reduced_motion 立即吸附。
     let tabs_desc = TabsDesc::new(Rect::new(0.0, 0.0, 480.0, 36.0), &["A", "B", "C"]);
     let mut normal_tabs = TabsState::new(0);
     normal_tabs.snap(&tabs_desc);
@@ -261,7 +240,6 @@ fn motion_policy_speed_scale_and_reduced_motion_alignment() {
     reduced_tabs.sync(&tabs_desc);
     assert!(!reduced_tabs.is_animating());
 
-    // 3. NavigationViewState：reduced_motion 单步瞬切至紧凑宽度并静止。
     let nav_desc = NavigationViewDesc::new(
         Rect::new(0.0, 0.0, 1280.0, 720.0),
         vec![
@@ -280,7 +258,6 @@ fn motion_policy_speed_scale_and_reduced_motion_alignment() {
         nav_desc.compact_pane_length
     );
 
-    // 4. SkeletonState 与 SpinnerState：reduced_motion 停止请求连续帧且骨架降级为静态块。
     let mut sk = SkeletonState::new();
     assert!(sk.tick_with_policy(0.05, true, MotionPolicy::normal()));
     assert!(!sk.tick_with_policy(0.05, true, MotionPolicy::reduced()));
@@ -329,12 +306,10 @@ fn six_skeleton_presets_and_analytic_spinner_fallback_contract() {
             assert!(block.rect.origin.y >= bounds.origin.y - 1e-3);
             assert!(block.rect.max().x <= bounds.max().x + 1e-3);
             assert!(block.rect.max().y <= bounds.max().y + 1e-3);
-            // 单个装饰骨架块不得暴露独立无障碍节点。
             let single_out = block.render_with_policy(&sk_state, MotionPolicy::normal());
             assert!(single_out.a11y.is_none());
         }
 
-        // 外围 LoadingPlaceholder 必须暴露单一 Role::Status + Live::Polite + busy 语义节点。
         let out = LoadingPlaceholder::new(bounds)
             .with_preset(preset.clone())
             .with_label("Loading items")
@@ -348,7 +323,6 @@ fn six_skeleton_presets_and_analytic_spinner_fallback_contract() {
         assert_eq!(a11y.value, "busy");
     }
 
-    // SettingsCards 预设默认遵守 69px 卡高 + 3px 间距几何契约。
     let settings_preset = SkeletonPreset::settings_cards(3);
     assert_eq!(
         settings_preset,
@@ -359,7 +333,6 @@ fn six_skeleton_presets_and_analytic_spinner_fallback_contract() {
         }
     );
 
-    // 无骨架预设时默认回退为解析矢量 Spinner（恒定 2 个 PrimType::Arc 圆弧图元）。
     let fallback_out = LoadingPlaceholder::new(bounds)
         .with_label("Fetching data")
         .render(&sk_state, &sp_state, true, MotionPolicy::normal());
@@ -368,7 +341,6 @@ fn six_skeleton_presets_and_analytic_spinner_fallback_contract() {
         assert_eq!(prim.prim_type(), PrimType::Arc);
     }
 
-    // 直接调用 emit_spinner 同样恒定输出 2 个 PrimType::Arc 图元。
     let direct_spinner = emit_spinner(
         &SpinnerDesc::new(Rect::new(0.0, 0.0, 32.0, 32.0), 0.25),
         ControlState::default(),
@@ -385,7 +357,6 @@ fn loading_gate_anti_flicker_window_and_reduced_motion_contract() {
     assert_eq!(default_cfg.delay_ms, DEFAULT_LOADING_DELAY_MS);
     assert_eq!(default_cfg.min_visible_ms, DEFAULT_LOADING_MIN_VISIBLE_MS);
 
-    // 1. 快速加载（< 250ms 延迟窗内完成）：永不显现占位符，直接回到 Ready 防止瞬闪。
     let mut fast_gate = LoadingGateState::loading(default_cfg);
     assert_eq!(fast_gate.phase(), LoadingGatePhase::PendingDelay);
     assert!(!fast_gate.show_placeholder());
@@ -399,7 +370,6 @@ fn loading_gate_anti_flicker_window_and_reduced_motion_contract() {
     assert!(fast_gate.content_ready());
     assert!(!fast_gate.is_animating(MotionPolicy::normal()));
 
-    // 2. 慢速加载：跨越 250ms 后显现，提前就绪受 200ms 最短停留保护，满后平滑 Revealing -> Ready。
     let mut slow_gate = LoadingGateState::loading(
         LoadingGateConfig::default().with_reveal_mode(LoadingRevealMode::Entrance),
     );
@@ -408,20 +378,17 @@ fn loading_gate_anti_flicker_window_and_reduced_motion_contract() {
     assert!(slow_gate.show_placeholder());
     assert!(!slow_gate.content_ready());
 
-    // 仅显现 10ms 时数据就绪，必须继续保持 Visible 直到满足 200ms 最短停留。
     slow_gate.set_loading_with_policy(false, MotionPolicy::normal());
     assert_eq!(slow_gate.phase(), LoadingGatePhase::Visible);
     assert!(slow_gate.tick(0.10, MotionPolicy::normal()));
     assert_eq!(slow_gate.phase(), LoadingGatePhase::Visible);
 
-    // 满 200ms 后进入 Revealing：content_ready 立即置 true，Entrance 产生正向 Y 微升位移。
     assert!(slow_gate.tick(0.12, MotionPolicy::normal()));
     assert_eq!(slow_gate.phase(), LoadingGatePhase::Revealing);
     assert!(slow_gate.content_ready());
     assert!(slow_gate.content_offset_y(MotionPolicy::normal()) > 0.0);
     assert!(slow_gate.placeholder_opacity() < 1.0);
 
-    // 推进至收敛后进入 Ready，停止请求连续帧（0% CPU/GPU）。
     assert!(!slow_gate.tick(1.0, MotionPolicy::normal()));
     assert_eq!(slow_gate.phase(), LoadingGatePhase::Ready);
     assert!(!slow_gate.show_placeholder());
@@ -429,7 +396,6 @@ fn loading_gate_anti_flicker_window_and_reduced_motion_contract() {
     assert!(!slow_gate.is_animating(MotionPolicy::normal()));
     assert!(!slow_gate.tick(0.016, MotionPolicy::normal()));
 
-    // 3. 减弱动效模式下跳过 Revealing 过渡，直接瞬切至 Ready。
     let mut reduced_gate = LoadingGateState::loading(LoadingGateConfig::immediate());
     assert_eq!(reduced_gate.phase(), LoadingGatePhase::Visible);
     let _ = reduced_gate.tick(0.25, MotionPolicy::reduced());
@@ -466,7 +432,6 @@ fn twelve_collection_and_header_descs_derive_skeleton_contract() {
         }
     }
 
-    // 显式声明 SKELETON_CONTRACT = Structured 的 UiWidget 集合容器。
     assert_eq!(ListBoxDesc::SKELETON_CONTRACT, SkeletonContract::Structured);
     assert_eq!(
         VirtualGridDesc::SKELETON_CONTRACT,
@@ -493,7 +458,6 @@ fn twelve_collection_and_header_descs_derive_skeleton_contract() {
             ColumnHeaderSpec::new("Size", 100.0).right_aligned(),
         ],
     );
-    // ColumnHeaderBarDesc 默认 show_header = false，供下游保留真实列头复用。
     match header.derive_skeleton(normal_vp) {
         SkeletonPreset::Table {
             columns,
@@ -605,7 +569,6 @@ fn twelve_collection_and_header_descs_derive_skeleton_contract() {
             !normal_blocks.is_empty(),
             "{name} must emit at least one skeleton block in normal viewport"
         );
-        // O(Viewport) 图元数量上限保护。
         assert!(
             normal_blocks.len() <= 256,
             "{name} emitted too many skeleton blocks: {}",

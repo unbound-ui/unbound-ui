@@ -1,9 +1,3 @@
-//! 滚动视图与独立按需叠加滚动条集成测试：拾取、轨道翻页、滑块拖拽与裁剪/变换。
-//!
-//! 滚动视图是输出被拆分的控件：其自身图元（滚动条）不受任何裁剪，
-//! 而所有**子**图元必须使用输出的裁剪与变换。独立叠加滚动条（`emit_scrollbar`）
-//! 则完全不接管裁剪与变换，供任意复合组件直接挂载。
-
 use unbound_headless::driver::TestApp;
 use unbound_input::Router;
 use unbound_math::{Rect, Vec2};
@@ -56,7 +50,6 @@ fn the_scrollbar_thumb_is_pickable_and_draggable() {
     app.install(vec![thumb.clone()], unbound_a11y::Semantics::new(90));
     assert_eq!(app.click(thumb.bounds.center()).clicked(), Some(thumb.node));
 
-    // 按下滑块开始拖拽；向下移动会滚动内容。
     let start = thumb.bounds.center().y;
     state.begin_drag(ScrollbarAxis::Vertical, start);
     state.drag_to(&desc, start + 40.0);
@@ -120,7 +113,6 @@ fn controls_inside_scroll_view_inherit_clip_and_transform() {
     state.jump_to(&desc, Vec2::new(0.0, 420.0));
     let scroll = emit_scroll_view(90, &desc, &state, tab());
 
-    // 可见按钮位于内容空间 y = 460，输入框位于 y = 100。
     let button = ButtonWidget {
         node: 700,
         desc: ButtonDesc::new(Rect::new(20.0, 460.0, 120.0, 36.0), "Save"),
@@ -161,14 +153,12 @@ fn controls_inside_scroll_view_inherit_clip_and_transform() {
         );
     }
 
-    // 可见按钮在其屏幕位置仍可被拾取。
     let visible = Vec2::new(80.0, 460.0 - 420.0 + 18.0);
     assert_eq!(
         unbound_input::pick(&collector.regions, visible).map(|region| region.node),
         Some(button.key())
     );
 
-    // 滚出视口上方的输入框会坍缩为空区域，无法再被拾取。
     let outside = Vec2::new(80.0, 100.0 - 420.0);
     assert_eq!(
         unbound_input::pick(&collector.regions, outside).map(|region| region.node),
@@ -210,15 +200,12 @@ fn scroll_into_view_targets_the_nearest_edge() {
     let desc = desc();
     let mut state = ScrollState::new();
 
-    // 完全位于视口下方的子元素：使其底边与视口对齐。
     assert!(state.scroll_into_view(&desc, Rect::new(20.0, 460.0, 120.0, 36.0)));
     assert_eq!(state.target().y, 460.0 + 36.0 - desc.rect.height());
 
-    // 完全位于视口上方的子元素：使其顶边与视口对齐。
     assert!(state.scroll_into_view(&desc, Rect::new(20.0, 50.0, 120.0, 36.0)));
     assert_eq!(state.target().y, 50.0);
 
-    // 已可见的子元素：目标不移动。
     assert!(!state.scroll_into_view(&desc, Rect::new(20.0, 100.0, 120.0, 20.0)));
     assert_eq!(state.target().y, 50.0);
 }
@@ -232,7 +219,6 @@ fn a_fling_projects_the_release_velocity_into_the_target() {
     assert_eq!(state.offset().y, 0.0, "only the target moves");
     assert!(state.is_animating());
 
-    // 猛烈甩动最终精确停在内容末尾。
     state.fling(&desc, Vec2::new(0.0, 1_000_000.0));
     assert_eq!(state.target().y, desc.max_offset().y);
 
@@ -285,12 +271,10 @@ fn overlay_scrollbar_mounts_without_clip_or_transform_and_routes_thumb_and_track
     let mut collector = SceneCollector::new(1);
     out.push_into(&mut collector, owner);
 
-    // 独立叠加滚动条不推入额外裁剪与变换。
     assert!(collector.clips.is_empty());
     assert!(collector.transforms.is_empty(), "no extra transform pushed");
     assert_eq!(collector.regions.len(), 2, "thumb hit + track hit");
 
-    // 点击滑块区域优先命中滑块节点；点击滑块下方轨道命中轨道节点并触发翻页。
     assert_eq!(
         unbound_input::pick(&collector.regions, thumb.center()).map(|r| r.node),
         Some(scrollbar_thumb_node(owner, ScrollbarAxis::Vertical))
@@ -306,7 +290,6 @@ fn overlay_scrollbar_mounts_without_clip_or_transform_and_routes_thumb_and_track
         .expect("clicking track outside thumb pages down");
     assert_eq!(paged, viewport.height());
 
-    // 拖拽滑块走完完整行程恰好抵达最大偏移量。
     let travel = track.height() - thumb.height();
     let dragged = bar.offset_for_drag(0.0, thumb.center().y, thumb.center().y + travel);
     assert!((dragged - bar.max_offset()).abs() < 1e-3);
@@ -316,11 +299,9 @@ fn overlay_scrollbar_mounts_without_clip_or_transform_and_routes_thumb_and_track
 fn overlay_scrollbar_enforces_win11_auto_hidden_and_always_expanded_contracts() {
     let viewport = Rect::new(0.0, 0.0, 300.0, 200.0);
 
-    // 1. 不溢出 = 0 图元、0 命中区。
     let no_overflow = emit_scrollbar(600, &ScrollBarDesc::vertical(viewport, 200.0, 0.0));
     assert!(no_overflow.is_empty());
 
-    // 2. Auto 溢出静止态 = 轨道胶囊透明（保持稳定槽位）+ 贴右缘 2px 半透明细指示条 + 2 个命中区。
     let idle = emit_scrollbar(600, &ScrollBarDesc::vertical(viewport, 800.0, 0.0));
     let idle_track = idle.track_rect.expect("idle track rect");
     assert_eq!(idle.output.primitives.len(), 2);
@@ -339,7 +320,6 @@ fn overlay_scrollbar_enforces_win11_auto_hidden_and_always_expanded_contracts() 
     assert!((idle.output.primitives[1].opacity() - SCROLLBAR_IDLE_OPACITY).abs() < 0.02);
     assert_eq!(idle.hits.len(), 2);
 
-    // 3. Auto 溢出悬停 / 拖拽与 AlwaysExpanded = 6px 粗滑块 + 半透明轨道胶囊。
     let mut hovered = ScrollBarDesc::vertical(viewport, 800.0, 120.0);
     hovered.hovered = true;
     let mut always = ScrollBarDesc::vertical(viewport, 800.0, 120.0);
@@ -356,7 +336,6 @@ fn overlay_scrollbar_enforces_win11_auto_hidden_and_always_expanded_contracts() 
         assert_eq!(out.hits.len(), 2);
     }
 
-    // 4. Hidden 即使溢出且悬停也始终 0 图元、0 命中区。
     let mut hidden = ScrollBarDesc::vertical(viewport, 800.0, 120.0);
     hidden.visibility = ScrollBarVisibility::Hidden;
     hidden.hovered = true;
@@ -372,12 +351,10 @@ fn dragging_thumb_under_dynamic_content_size_has_zero_drift_and_no_bottom_bounce
     let initial_track = initial_desc.track_rect(false);
     let initial_thumb = initial_desc.thumb_rect(state.offset(), false);
 
-    // 在滑块内偏移 8px 处起拖（非中心抓点）。
     let grab_offset = 8.0_f32.min(initial_thumb.height() * 0.5);
     let start_pointer = initial_thumb.origin.y + grab_offset;
     state.begin_drag_with_desc(&initial_desc, ScrollbarAxis::Vertical, start_pointer);
 
-    // 拖拽途中连续 200 次动态变更 content_size，验证中段不跳动、底端恒定 100% 无回弹。
     for step in 0..200_u32 {
         let content_h = match step % 4 {
             0 => 800.0 + f32::from((step % 17) as u16) * 40.0,
@@ -388,7 +365,6 @@ fn dragging_thumb_under_dynamic_content_size_has_zero_drift_and_no_bottom_bounce
         let dynamic_desc = ScrollViewDesc::new(viewport, Vec2::new(400.0, content_h));
         let track = dynamic_desc.track_rect(false);
 
-        // 中段位置：滑块抓取点必须紧跟指针，不因历史 start_offset 产生漂移或跳动。
         let mid_pointer = track.origin.y + track.height() * 0.45;
         state.drag_to(&dynamic_desc, mid_pointer);
         let thumb_now = dynamic_desc.thumb_rect(state.offset(), false);
@@ -401,7 +377,6 @@ fn dragging_thumb_under_dynamic_content_size_has_zero_drift_and_no_bottom_bounce
             thumb_now.origin.y
         );
 
-        // 拖至轨道最底端：无论内容尺寸如何剧烈波动，均恒定收敛至 100% 最大偏移，无贴底回弹。
         state.drag_to(&dynamic_desc, track.max().y);
         assert!(
             (state.offset().y - dynamic_desc.max_offset().y).abs() < 1e-2,
@@ -411,7 +386,6 @@ fn dragging_thumb_under_dynamic_content_size_has_zero_drift_and_no_bottom_bounce
         );
     }
 
-    // 经历 200 次内容尺寸突变后回拖至起点：必须精确回归 0.0，零累计漂移。
     let final_desc = ScrollViewDesc::new(viewport, Vec2::new(400.0, 12_000.0));
     state.drag_to(&final_desc, initial_track.origin.y + grab_offset);
     assert!(
@@ -430,12 +404,10 @@ fn logical_scrollbar_survives_200_dynamic_changes_with_zero_drift_and_no_bottom_
     let initial_top = bar.thumb_top_px();
     let grab_offset = 9.0_f64;
 
-    // 命中滑块内部：记录精确 grab_offset_in_thumb，不跳变当前比例。
     let ratio_on_press = bar.begin_drag(initial_top + grab_offset);
     assert!((ratio_on_press - 0.25).abs() < 1e-12);
     assert!(bar.is_dragging());
 
-    // 连续 200 次动态变更 viewport_fraction（含触发 min_thumb_px 钳制）与 track_length_px。
     for step in 0..200_u32 {
         let track_len = 120.0 + f64::from((step * 37) % 1280);
         let viewport_frac = match step % 5 {
@@ -447,7 +419,6 @@ fn logical_scrollbar_survives_200_dynamic_changes_with_zero_drift_and_no_bottom_
         };
         bar.set_metrics(track_len, viewport_frac);
 
-        // 中段拖拽：滑块起点与期望位置精确一致（误差 < 1e-12）。
         let mid_pointer = track_len * 0.5;
         let _ = bar.drag_to(mid_pointer);
         let thumb_size = bar.thumb_size_px();
@@ -460,13 +431,11 @@ fn logical_scrollbar_survives_200_dynamic_changes_with_zero_drift_and_no_bottom_
             bar.thumb_top_px()
         );
 
-        // 拖至轨道底端：恒定收敛至 1.0，无贴底回弹。
         let bottom_ratio = bar.drag_to(track_len);
         assert_eq!(bottom_ratio, 1.0, "step={step}: bottom drag must stay 1.0");
         assert_eq!(bar.scroll_ratio, 1.0);
     }
 
-    // 200 次动态变更后回拖至起点：误差严格 < 1e-12，零累计漂移。
     bar.set_metrics(600.0, 0.05);
     let back_to_start = bar.drag_to(grab_offset);
     assert!(
@@ -476,7 +445,6 @@ fn logical_scrollbar_survives_200_dynamic_changes_with_zero_drift_and_no_bottom_
     bar.end_drag();
     assert!(!bar.is_dragging());
 
-    // 水平轴屏幕坐标指针映射同样遵循绝对轨道比例。
     let viewport = Rect::new(20.0, 40.0, 500.0, 200.0);
     let h_desc = LogicalScrollBarDesc::horizontal(viewport, 0.0, 0.05).with_min_thumb_px(30.0);
     let h_track = h_desc.track_rect();
@@ -498,18 +466,15 @@ fn logical_scrollbar_track_click_centers_thumb_and_jumps_immediately() {
     use unbound_widgets::scroll::{LogicalScrollBarDesc, LogicalScrollbar};
 
     let mut bar = LogicalScrollbar::new(400.0, 40.0, 0.1);
-    // 滑块位于 [0.0, 40.0]，点击轨道空白处 pointer = 220.0 应居中抓取并立即跳转。
     let jumped = bar.begin_drag(220.0);
     let expected = (220.0 - 20.0) / 360.0;
     assert!((jumped - expected).abs() < 1e-12);
     assert!((bar.scroll_ratio - expected).abs() < 1e-12);
     assert!(bar.is_dragging());
 
-    // 继续拖拽时保持居中抓取点，拖至底端精确到 1.0。
     assert_eq!(bar.drag_to(400.0), 1.0);
     bar.end_drag();
 
-    // 通过描述符的屏幕坐标接口在垂直与水平双轴验证空白轨道点击居中跳转。
     let viewport = Rect::new(10.0, 20.0, 300.0, 200.0);
     let v_desc = LogicalScrollBarDesc::vertical(viewport, 0.0, 0.2).with_min_thumb_px(30.0);
     let v_track = v_desc.track_rect();
@@ -532,7 +497,6 @@ fn logical_scrollbar_track_click_centers_thumb_and_jumps_immediately() {
 fn logical_scrollbar_handles_non_finite_out_of_bounds_and_degenerate_tracks() {
     use unbound_widgets::scroll::LogicalScrollbar;
 
-    // 1. 非有限值与越界输入均安全钳制，绝不产生 NaN。
     let mut bad = LogicalScrollbar::new(f64::NAN, f64::NAN, f64::NAN);
     assert_eq!(bad.track_length_px, 0.0);
     assert_eq!(bad.thumb_size_px(), 0.0);
@@ -552,7 +516,6 @@ fn logical_scrollbar_handles_non_finite_out_of_bounds_and_degenerate_tracks() {
     let before_nan = bad.scroll_ratio;
     assert_eq!(bad.drag_to(f64::NAN), before_nan);
 
-    // 2. track_usable <= 0.0 退化情形（min_thumb_px >= track_length_px 或 viewport_fraction >= 1.0）。
     let mut degenerate = LogicalScrollbar::new(24.0, 30.0, 0.05);
     assert_eq!(degenerate.thumb_size_px(), 24.0);
     assert_eq!(degenerate.track_usable_px(), 0.0);
@@ -564,7 +527,6 @@ fn logical_scrollbar_handles_non_finite_out_of_bounds_and_degenerate_tracks() {
     assert_eq!(no_overflow.track_usable_px(), 0.0);
     assert_eq!(no_overflow.drag_to(200.0), 0.0);
 
-    // 3. f64 高精度边界保留（f32 会在此处坍缩丢失精度）。
     let mut hi_prec = LogicalScrollbar::new(1000.0, 30.0, 1e-9);
     let near_zero = 1e-12_f64;
     hi_prec.set_scroll_ratio(near_zero);
@@ -581,17 +543,14 @@ fn logical_scrollbar_emitter_reuses_win11_visual_and_hit_contract_on_both_axes()
 
     let viewport = Rect::new(0.0, 0.0, 320.0, 240.0);
 
-    // 未溢出（viewport_fraction >= 1.0）= 0 图元、0 命中区。
     let fit = LogicalScrollBarDesc::vertical(viewport, 0.0, 1.0);
     assert!(emit_logical_scrollbar(800, &fit).is_empty());
 
-    // Hidden 模式 = 0 图元、0 命中区。
     let mut hidden = LogicalScrollBarDesc::vertical(viewport, 0.5, 0.1);
     hidden.visibility = ScrollBarVisibility::Hidden;
     hidden.hovered = true;
     assert!(emit_logical_scrollbar(800, &hidden).is_empty());
 
-    // Auto 静止态：固定 2 图元槽位（透明轨道胶囊 + 2px 细指示条）+ 2 命中区 + 遵循 min_thumb_px。
     let v_idle_desc = LogicalScrollBarDesc::vertical(viewport, 0.5, 1e-6).with_min_thumb_px(36.0);
     let v_idle = emit_logical_scrollbar(800, &v_idle_desc);
     assert_eq!(v_idle.output.primitives.len(), 2);
@@ -613,7 +572,6 @@ fn logical_scrollbar_emitter_reuses_win11_visual_and_hit_contract_on_both_axes()
     let v_thumb = v_idle.thumb_rect.expect("vertical logical thumb rect");
     assert!((v_thumb.height() - 36.0).abs() < 1e-3);
 
-    // 悬停/展开态在水平轴上呈现 6px 粗滑块与半透明轨道胶囊。
     let mut h_exp_desc =
         LogicalScrollBarDesc::horizontal(viewport, 0.25, 0.1).with_min_thumb_px(30.0);
     h_exp_desc.hovered = true;

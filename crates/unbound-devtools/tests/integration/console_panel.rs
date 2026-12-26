@@ -1,5 +1,3 @@
-//! `DevToolsPanel::Console` 纯 UI 发射器回归测试。
-
 use std::sync::Arc;
 use unbound_devtools::{
     ConsoleLevel, ConsoleSource, ConsoleSourceFilter, DevToolsConsoleEntry, DevToolsConsoleStats,
@@ -18,15 +16,10 @@ use unbound_text::ansi::parse_ansi_single_line;
 use unbound_theme::Token;
 use unbound_widgets::scroll::ScrollPersistence;
 
-// ============================================================================
-// 三、`DevToolsPanel::Console` 纯 UI 发射器回归测试
-// ============================================================================
-
 #[test]
 fn devtools_panel_console_keys_roundtrip_and_bilingual_strings() {
     assert!(DevToolsPanel::ALL.contains(&DevToolsPanel::Console));
 
-    // 1. 验证 `KIND_CONSOLE_ROW` 与全部 `STATIC_CONSOLE_*` 热区键编解码往返。
     let static_cases: [(u64, DevToolsHitTarget); 17] = [
         (
             devtools_console_clear_key(),
@@ -114,7 +107,6 @@ fn devtools_panel_console_keys_roundtrip_and_bilingual_strings() {
         );
     }
 
-    // 2. 双语 `DevToolsStrings`（en-US / zh-CN）Console 相关文案全量非空且有本地化差异。
     let en = &DevToolsStrings::for_locale(Locale::EnUs);
     let zh = &DevToolsStrings::for_locale(Locale::ZhCn);
     for s in [en, zh] {
@@ -189,7 +181,6 @@ fn devtools_console_emit_5k_entries_virtualization_and_unread_badges() {
     state.open = true;
     state.active_panel = DevToolsPanel::Console;
 
-    // 1. 独立 Console 抽屉在 5,000 条日志下必须满足 O(visible) 虚拟化上界。
     let standalone = emit_console_panel_standalone(
         Rect::new(0.0, 0.0, 800.0, 320.0),
         &snapshot,
@@ -210,7 +201,6 @@ fn devtools_console_emit_5k_entries_virtualization_and_unread_badges() {
                 && s.persistence == ScrollPersistence::Ephemeral)
     );
 
-    // 2. 完整 DevTools 面板切回 Elements 时验证 Console Tab 未读 Error / Warn 徽标颜色发射。
     state.active_panel = DevToolsPanel::Elements;
 
     let base_out = emit_devtools_panel(&snapshot, &state);

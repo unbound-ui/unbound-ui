@@ -1,56 +1,32 @@
-//! 家族分发式有状态单行语法词法分析器与零分配状态推进器。
-//!
-//! [`highlight_line_into`] 与 [`advance_line_state`] 共享同一套状态转移逻辑：
-//! 当输出缓冲为 `None` 时零堆分配地跳过输出，仅计算跨行 [`LineHighlightState`]，
-//! 保证滚动缓存推进与可见行分词结果 100% 一致。
-
 use super::language::SyntaxLanguage;
 use super::tables::{LanguageSpec, LexerFamily, spec_for, table_contains};
 use super::theme::{SyntaxSpan, SyntaxToken};
 
-/// 跨行状态模式：正常代码态。
 pub const MODE_NORMAL: u8 = 0;
-/// 跨行状态模式：块注释（`/* ... */`、`<# ... #>`、`{- ... -}`、`--[[ ... ]]`）。
 pub const MODE_BLOCK_COMMENT: u8 = 1;
-/// 跨行状态模式：多行字符串（三引号 `"""`/`'''` 或模板反引号）。
 pub const MODE_MULTILINE_STRING: u8 = 2;
-/// 跨行状态模式：原始字符串（Rust `r#"..."#` 或 Lua `[==[...]==]`）。
 pub const MODE_RAW_STRING: u8 = 3;
-/// 跨行状态模式：HTML/XML 注释（`<!-- ... -->`）。
 pub const MODE_MARKUP_COMMENT: u8 = 4;
-/// 跨行状态模式：跨行 HTML/XML 标签内部。
 pub const MODE_MARKUP_TAG: u8 = 5;
-/// 跨行状态模式：Markdown 围栏代码块内部。
 pub const MODE_FENCE_BODY: u8 = 6;
 
-/// 标志位：三引号字符串（`"""` 或 `'''`）。
 const FLAG_TRIPLE_QUOTE: u8 = 1 << 0;
-/// 标志位：字符串支持反斜杠转义。
 const FLAG_ESCAPE_AWARE: u8 = 1 << 2;
-/// 标志位：PowerShell 块注释 `<# ... #>`。
 const FLAG_PS_COMMENT: u8 = 1 << 3;
-/// 标志位：Haskell 块注释 `{- ... -}`。
 const FLAG_HS_COMMENT: u8 = 1 << 4;
-/// 标志位：Lua 长括号块注释 `--[=[ ... ]=]`。
 const FLAG_LUA_COMMENT: u8 = 1 << 5;
 
-/// 跨行传递的 4 字节紧凑词法状态（100,000 行仅占 400 KiB）。
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct LineHighlightState {
-    /// 当前词法模式（`MODE_*` 常量）。
     pub mode: u8,
-    /// 嵌套深度（Rust/Swift/Kotlin/Scala/WGSL/Haskell 块注释）或定界符数量（`r###"` 的 `#` 数 / Lua `[==[` 的 `=` 数）。
     pub depth_or_count: u8,
-    /// 起始引号或定界符字节（如 `b'"'`、`b'\''`、`b'`'`、`b'~'`）。
     pub delim: u8,
-    /// 细粒度属性位掩码。
     pub flags: u8,
 }
 
 const _: () = assert!(core::mem::size_of::<LineHighlightState>() == 4);
 
-/// 以有状态方式高亮单行，返回 `(片段列表, 下一行入口状态)`。
 #[must_use]
 pub fn highlight_line_stateful(
     lang: SyntaxLanguage,
@@ -62,7 +38,6 @@ pub fn highlight_line_stateful(
     (out, next)
 }
 
-/// 复用调用方 `Vec<SyntaxSpan>` 高亮单行并返回下一行入口状态。
 pub fn highlight_line_into(
     lang: SyntaxLanguage,
     line: &str,
@@ -73,7 +48,6 @@ pub fn highlight_line_into(
     lex_line_internal(lang, line, state, Some(out))
 }
 
-/// 零堆分配状态推进器：仅计算单行结束后的 [`LineHighlightState`]，供大文件增量缓存预扫描使用。
 #[must_use]
 pub fn advance_line_state(
     lang: SyntaxLanguage,
@@ -83,7 +57,6 @@ pub fn advance_line_state(
     lex_line_internal(lang, line, state, None)
 }
 
-/// 发射单个片段并自动合并相邻同类令牌；当 `out` 为 `None` 时零开销空操作。
 #[inline]
 fn emit(out: &mut Option<&mut Vec<SyntaxSpan>>, start: usize, end: usize, token: SyntaxToken) {
     if end <= start {
@@ -113,7 +86,6 @@ fn is_ident_continue(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-/// 沿 UTF-8 字符边界安全步进一个字符。
 #[inline]
 fn next_utf8_index(bytes: &[u8], idx: usize) -> usize {
     let mut i = idx + 1;
@@ -123,7 +95,6 @@ fn next_utf8_index(bytes: &[u8], idx: usize) -> usize {
     i
 }
 
-/// 内部统一词法分发入口。
 fn lex_line_internal(
     lang: SyntaxLanguage,
     line: &str,
@@ -155,7 +126,6 @@ fn lex_line_internal(
     }
 }
 
-/// 通用代码词法器（覆盖 C-Family、Shader、Hash-Script 与 Dash/Semicolon 四大主流家族）。
 fn lex_code_family(
     lang: SyntaxLanguage,
     spec: &LanguageSpec,
@@ -167,12 +137,10 @@ fn lex_code_family(
     let len = bytes.len();
     let mut i = 0usize;
 
-    // 1. 续接跨行状态（块注释 / 多行字符串 / 原始字符串）
     if state.mode != MODE_NORMAL {
         i = resume_code_state(spec, bytes, 0, &mut state, out);
     }
 
-    // 2. Batch 行首 REM / :: 注释与 C/Shader 预处理指令快判
     if i == 0 && state.mode == MODE_NORMAL {
         let mut ws = 0usize;
         while ws < len && (bytes[ws] == b' ' || bytes[ws] == b'\t') {
@@ -198,7 +166,6 @@ fn lex_code_family(
                 return state;
             }
         }
-        // Rust 外部/内部属性行 `#[...]` 或 `#![...]`
         if lang == SyntaxLanguage::Rust && ws + 1 < len && bytes[ws] == b'#' {
             let is_attr = bytes[ws + 1] == b'['
                 || (ws + 2 < len && bytes[ws + 1] == b'!' && bytes[ws + 2] == b'[');
@@ -215,7 +182,6 @@ fn lex_code_family(
     while i < len {
         let b = bytes[i];
 
-        // 空白字符批量吸收
         if b == b' ' || b == b'\t' || b == b'\r' {
             let start = i;
             i += 1;
@@ -226,7 +192,6 @@ fn lex_code_family(
             continue;
         }
 
-        // C-style `//` 行注释与 `/*` 块注释
         if spec.slash_comments && b == b'/' && i + 1 < len {
             if bytes[i + 1] == b'/' {
                 emit(out, i, len, SyntaxToken::Comment);
@@ -246,7 +211,6 @@ fn lex_code_family(
             }
         }
 
-        // PowerShell `<# ... #>` 块注释
         if spec.powershell_block_comments && b == b'<' && i + 1 < len && bytes[i + 1] == b'#' {
             state = LineHighlightState {
                 mode: MODE_BLOCK_COMMENT,
@@ -260,7 +224,6 @@ fn lex_code_family(
             continue;
         }
 
-        // Haskell `{- ... -}` 嵌套块注释
         if spec.haskell_block_comments && b == b'{' && i + 1 < len && bytes[i + 1] == b'-' {
             state = LineHighlightState {
                 mode: MODE_BLOCK_COMMENT,
@@ -274,7 +237,6 @@ fn lex_code_family(
             continue;
         }
 
-        // `--` 注释（SQL / Lua / Haskell，含 Lua `--[=[ ... ]=]` 长括号块注释）
         if spec.dash_comments && b == b'-' && i + 1 < len && bytes[i + 1] == b'-' {
             if spec.lua_long_brackets {
                 if let Some((eq_count, body_start)) = match_lua_long_open(bytes, i + 2) {
@@ -294,19 +256,16 @@ fn lex_code_family(
             return state;
         }
 
-        // `#` 行注释（脚本 / YAML / TOML / Makefile / Dockerfile / PHP）
         if spec.hash_comments && b == b'#' {
             emit(out, i, len, SyntaxToken::Comment);
             return state;
         }
 
-        // `;` 行注释（Assembly / SPIR-V ASM）
         if spec.semi_comments && b == b';' {
             emit(out, i, len, SyntaxToken::Comment);
             return state;
         }
 
-        // Rust 原始字符串 `r"..."` / `r#"..."#` / `br#"..."#`
         if spec.rust_raw_strings && (b == b'r' || b == b'b') {
             if let Some((hashes, body_start)) = match_rust_raw_open(bytes, i) {
                 state = LineHighlightState {
@@ -322,7 +281,6 @@ fn lex_code_family(
             }
         }
 
-        // Lua 长括号原始字符串 `[==[ ... ]==]`
         if spec.lua_long_brackets && b == b'[' {
             if let Some((eq_count, body_start)) = match_lua_long_open(bytes, i) {
                 state = LineHighlightState {
@@ -338,7 +296,6 @@ fn lex_code_family(
             }
         }
 
-        // 三引号多行字符串 `"""` 或 `'''`
         if spec.triple_quotes
             && (b == b'"' || b == b'\'')
             && i + 2 < len
@@ -357,7 +314,6 @@ fn lex_code_family(
             continue;
         }
 
-        // 反引号模板/原始字符串（JS / TS / Go / Shell）
         if spec.backtick_strings && b == b'`' {
             let escape_aware = lang != SyntaxLanguage::Go;
             state = LineHighlightState {
@@ -372,7 +328,6 @@ fn lex_code_family(
             continue;
         }
 
-        // 单行双引号字符串
         if b == b'"' {
             let start = i;
             i = scan_single_line_string(bytes, i + 1, b'"', true);
@@ -380,7 +335,6 @@ fn lex_code_family(
             continue;
         }
 
-        // 单引号字符/字符串（Rust 中 `'a` 生命周期不是字符串）
         if b == b'\'' {
             if lang == SyntaxLanguage::Rust {
                 if let Some(end) = match_rust_char_literal(bytes, i) {
@@ -388,7 +342,6 @@ fn lex_code_family(
                     i = end;
                     continue;
                 }
-                // Rust 生命周期 `'a` / `'static`
                 if i + 1 < len && is_ident_start(bytes[i + 1]) {
                     let start = i;
                     i += 2;
@@ -408,7 +361,6 @@ fn lex_code_family(
             continue;
         }
 
-        // `@decorator` / `@vertex` / `@interface` 属性注解
         if spec.at_attributes && b == b'@' && i + 1 < len && is_ident_start(bytes[i + 1]) {
             let start = i;
             i += 2;
@@ -419,7 +371,6 @@ fn lex_code_family(
             continue;
         }
 
-        // `$var` / `${var}` / `$(VAR)` 变量（Shell / PowerShell / PHP / Perl / Makefile / CMake）
         if spec.dollar_vars && b == b'$' && i + 1 < len {
             let start = i;
             if bytes[i + 1] == b'{' || bytes[i + 1] == b'(' {
@@ -444,7 +395,6 @@ fn lex_code_family(
             }
         }
 
-        // SPIR-V `%id` SSA 值标识符
         if spec.spirv_ssa && b == b'%' && i + 1 < len && is_ident_continue(bytes[i + 1]) {
             let start = i;
             i += 2;
@@ -455,7 +405,6 @@ fn lex_code_family(
             continue;
         }
 
-        // 数值字面量（十六进制 / 二进制 / 八进制 / 浮点 / 科学计数法）
         if b.is_ascii_digit() {
             let start = i;
             i = scan_number(bytes, i);
@@ -463,7 +412,6 @@ fn lex_code_family(
             continue;
         }
 
-        // 标识符、关键字、控制流、类型、常量、宏或函数调用
         if is_ident_start(b) {
             let start = i;
             i += 1;
@@ -479,7 +427,6 @@ fn lex_code_family(
             continue;
         }
 
-        // 运算符与标点
         if matches!(
             b,
             b'(' | b')' | b'{' | b'}' | b'[' | b']' | b';' | b',' | b'.' | b':'
@@ -519,7 +466,6 @@ fn lex_code_family(
             continue;
         }
 
-        // 非 ASCII UTF-8 字符安全推进
         let start = i;
         i = next_utf8_index(bytes, i);
         emit(out, start, i, SyntaxToken::Plain);
@@ -528,7 +474,6 @@ fn lex_code_family(
     state
 }
 
-/// 续接代码类语言的跨行状态，返回续接结束后的字节位置。
 fn resume_code_state(
     spec: &LanguageSpec,
     bytes: &[u8],
@@ -572,7 +517,6 @@ fn resume_code_state(
     }
 }
 
-/// 按声明式静态表与前瞻符号分类标识符。
 fn classify_identifier(
     lang: SyntaxLanguage,
     spec: &LanguageSpec,
@@ -593,12 +537,10 @@ fn classify_identifier(
         return SyntaxToken::Constant;
     }
 
-    // Rust 宏调用 `foo!`
     if lang == SyntaxLanguage::Rust && after < bytes.len() && bytes[after] == b'!' {
         return SyntaxToken::Macro;
     }
 
-    // YAML / TOML 键名识别（标识符后紧跟 `:` 或 `=`）
     if matches!(lang, SyntaxLanguage::Yaml | SyntaxLanguage::Toml) {
         let mut k = after;
         while k < bytes.len() && bytes[k] == b' ' {
@@ -612,7 +554,6 @@ fn classify_identifier(
         }
     }
 
-    // 函数调用前瞻 `ident(`
     let mut k = after;
     while k < bytes.len() && bytes[k] == b' ' {
         k += 1;
@@ -621,7 +562,6 @@ fn classify_identifier(
         return SyntaxToken::Function;
     }
 
-    // PascalCase 启发式识别用户自定义类型（如 `MyStruct` / `VecDeque`）
     if word.len() >= 2 {
         let wb = word.as_bytes();
         if wb[0].is_ascii_uppercase() && wb[1..].iter().any(u8::is_ascii_lowercase) {
@@ -835,7 +775,6 @@ fn scan_single_line_string(bytes: &[u8], mut i: usize, quote: u8, escape_aware: 
     len
 }
 
-/// 匹配 Rust 字符字面量 `'a'`、`'\n'`、`'\x7F'`、`'\u{1F600}'`，避免误伤 `'static` 生命周期。
 fn match_rust_char_literal(bytes: &[u8], start: usize) -> Option<usize> {
     let len = bytes.len();
     let i = start + 1;
@@ -860,7 +799,6 @@ fn match_rust_char_literal(bytes: &[u8], start: usize) -> Option<usize> {
     }
 }
 
-/// 扫描整数、十六进制、二进制、八进制与浮点数（含 `_` 分隔符与类型后缀）。
 fn scan_number(bytes: &[u8], start: usize) -> usize {
     let len = bytes.len();
     let mut i = start;
@@ -916,7 +854,6 @@ fn scan_number(bytes: &[u8], start: usize) -> usize {
     i
 }
 
-/// HTML / XML 词法器（支持跨行 `<!-- ... -->` 注释与跨行 `<tag attr="val">`）。
 fn lex_markup_line(
     line: &str,
     mut state: LineHighlightState,
@@ -1017,7 +954,6 @@ fn lex_markup_line(
     state
 }
 
-/// CSS / SCSS 词法器（支持 `/* ... */` 块注释、`@at-rule`、`#hex` 颜色与属性/数值）。
 fn lex_css_line(
     line: &str,
     mut state: LineHighlightState,
@@ -1121,7 +1057,6 @@ fn lex_css_line(
     state
 }
 
-/// LaTeX 词法器（`\command`、`%` 注释与 `$...$` 行内数学）。
 fn lex_latex_line(line: &str, out: &mut Option<&mut Vec<SyntaxSpan>>) -> LineHighlightState {
     let bytes = line.as_bytes();
     let len = bytes.len();
@@ -1169,7 +1104,6 @@ fn lex_latex_line(line: &str, out: &mut Option<&mut Vec<SyntaxSpan>>) -> LineHig
     LineHighlightState::default()
 }
 
-/// Markdown 词法器（支持跨行围栏代码块、标题、引用、行内代码与链接）。
 fn lex_markdown_line(
     line: &str,
     mut state: LineHighlightState,
@@ -1229,7 +1163,6 @@ fn lex_markdown_line(
     state
 }
 
-/// JSON / JSONC 词法器（冒号前瞻区分对象键名与字符串值）。
 fn lex_json_line(
     line: &str,
     mut state: LineHighlightState,
@@ -1316,7 +1249,6 @@ fn lex_json_line(
     state
 }
 
-/// INI / `.env` 配置词法器（`[section]`、`key=value` 与 `;`/`#` 注释）。
 fn lex_ini_line(line: &str, out: &mut Option<&mut Vec<SyntaxSpan>>) -> LineHighlightState {
     let bytes = line.as_bytes();
     let len = bytes.len();
@@ -1349,7 +1281,6 @@ fn lex_ini_line(line: &str, out: &mut Option<&mut Vec<SyntaxSpan>>) -> LineHighl
     LineHighlightState::default()
 }
 
-/// Unified Diff 词法器（行首 `+` / `-` / `@@` / `diff --git`）。
 fn lex_diff_line(line: &str, out: &mut Option<&mut Vec<SyntaxSpan>>) -> LineHighlightState {
     let tok = if line.starts_with("@@")
         || line.starts_with("diff ")
@@ -1369,7 +1300,6 @@ fn lex_diff_line(line: &str, out: &mut Option<&mut Vec<SyntaxSpan>>) -> LineHigh
     LineHighlightState::default()
 }
 
-/// 日志词法器（识别级别徽章、时间戳与数值）。
 fn lex_log_line(line: &str, out: &mut Option<&mut Vec<SyntaxSpan>>) -> LineHighlightState {
     let bytes = line.as_bytes();
     let len = bytes.len();
@@ -1419,7 +1349,6 @@ fn lex_log_line(line: &str, out: &mut Option<&mut Vec<SyntaxSpan>>) -> LineHighl
     LineHighlightState::default()
 }
 
-/// CSV / TSV 词法器（按列交替着色并正确处理引号字段）。
 fn lex_csv_line(line: &str, out: &mut Option<&mut Vec<SyntaxSpan>>) -> LineHighlightState {
     const COL_TOKENS: [SyntaxToken; 4] = [
         SyntaxToken::Plain,
@@ -1455,7 +1384,6 @@ fn lex_csv_line(line: &str, out: &mut Option<&mut Vec<SyntaxSpan>>) -> LineHighl
     LineHighlightState::default()
 }
 
-/// Hex Dump 词法器（区分偏移地址 `00000000:`、十六进制字节与右侧 ASCII 栏）。
 fn lex_hex_line(line: &str, out: &mut Option<&mut Vec<SyntaxSpan>>) -> LineHighlightState {
     let bytes = line.as_bytes();
     let len = bytes.len();

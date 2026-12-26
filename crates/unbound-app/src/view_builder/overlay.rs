@@ -1,5 +1,3 @@
-//! `ViewBuilder` 的 `overlay` 域方法实现。
-
 use crate::ContextMenuSpec;
 use crate::KeyDiscriminator;
 use crate::PendingWidget;
@@ -26,17 +24,11 @@ use unbound_world::NodeDebugMeta;
 use unbound_world::NodeId;
 
 impl<'a> ViewBuilder<'a> {
-    /// 只读访问当前浮层管理器（供外部设置系统等扩展 crate 查询浮层状态）。
     #[must_use]
     pub fn overlays(&self) -> &OverlayManager {
         self.overlays
     }
 
-    /// 声明全窗覆盖层顶栏原语（零跳变复用主标题栏高度、空白拖拽区与系统三键）。
-    ///
-    /// 默认继承当前生效主标题栏高度（`self.ctx.title_bar_height()`，未注册时回退至
-    /// [`unbound_widgets::TITLE_BAR_HEIGHT`]），采用透明背景、无底边线，并以高 Z 序
-    /// （`WorkspaceZLayer::TitleBarControls.z_base()` = 704）登记主标题栏绑定。
     #[track_caller]
     pub fn title_bar_overlay(&mut self, height: Option<f32>) -> NodeId {
         let current_frame_height = self
@@ -128,8 +120,6 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 声明式原生 Overlay-aware FLIP 通道作用域：将内部多波浮层输出按 `overlay_key` 统一归组，
-    /// 在祖先容器带变换时正确合成 `overlay_motion` 与单行 FLIP 变换，并在退场 Ghost 重放时严格保留浮层裁切边界。
     #[track_caller]
     pub fn overlay_layout_transition_group(
         &mut self,
@@ -165,10 +155,6 @@ impl<'a> ViewBuilder<'a> {
         });
     }
 
-    /// 统一声明式覆盖层入口（`#2238` / `#2247`）。
-    ///
-    /// 根据 [`unbound_abi::LayerSpec`] 计算单一真值 [`unbound_abi::PackedZ`]；
-    /// 调试模式下深度越界直接触发断言，发布模式下安全钳制至本档上界。
     #[track_caller]
     pub fn overlay(
         &mut self,
@@ -187,12 +173,6 @@ impl<'a> ViewBuilder<'a> {
         self.container(key, desc, |ui| ui.with_owner_scope(effective_key, build))
     }
 
-    /// 统一单容器外部 GPU 视口，支持在同一布局容器内挂载任意覆盖层子控件。
-    ///
-    /// 容器本身负责承载离屏 GPU 表面与命中边界（自动以祖先 `InteractiveHit` 深度上限为
-    /// 保底下限并在当前 `LayerTier` 内封顶），同时将同 `LayerTier` 内的 `overlay` 子树绘制与命中
-    /// 顺序相对抬升至视口表面之上并严格封顶于当前 `LayerTier` 上界，确保上层 HUD 按钮与控件
-    /// 恒定高于视口表面且绝不跨带压过更高层级。
     #[track_caller]
     pub fn custom_viewport_with_overlay(
         &mut self,
@@ -241,7 +221,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 将自定义视口同 `LayerTier` 内的叠加子控件提升至 `vp_abs_z` 之上，并严格封顶于当前 `LayerTier` 上界。
     fn lift_custom_viewport_overlay_z(&mut self, start_idx: usize, vp_abs_z: u16) {
         let vp_band = z_band_for_base(self.z_base);
         let band_max = vp_band.max();
@@ -252,7 +231,6 @@ impl<'a> ViewBuilder<'a> {
                 continue;
             }
             let z_base = entry.z_base;
-            // 同步抬升浮层域内 `depth_z`，确保紧致原子包络下的文本与交互控件同样严格高于自定义视口。
             let min_depth_z = control_floor.saturating_sub(z_base).saturating_sub(1);
             if entry.depth_z < min_depth_z {
                 entry.depth_z = min_depth_z;
@@ -335,8 +313,6 @@ impl<'a> ViewBuilder<'a> {
         }
     }
 
-    /// 沿 `parent_overlay` 祖先链自顶向下迭代计算有效 Z 基准（最多 16 层防环），
-    /// 确保嵌套浮层严格满足 `child_z > parent_z`，且模态内子浮层归入同代 `OwnedPopup`。
     #[must_use]
     pub(crate) fn effective_overlay_z(
         entries: &[unbound_widgets::overlay::OverlayEntry],
@@ -394,8 +370,6 @@ impl<'a> ViewBuilder<'a> {
         }
     }
 
-    /// 解析节点键对应的强类型 [`unbound_widgets::overlay::OverlayAnchor`]：
-    /// 已挂载时返回 `Mounted`，否则回退为 `SelfKey`。
     #[inline]
     #[must_use]
     pub fn overlay_anchor(&self, key: u64) -> unbound_widgets::overlay::OverlayAnchor {
@@ -405,9 +379,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 统一浮层宿主上下文接缝（`#2609`）：
-    /// 强制以 `world.root()` 为宿主挂载带 `PORTAL_ROOT` 与合法 `PackedZ` 深度的浮层根容器，
-    /// 集中保存与恢复父节点、基准深度、树深度、工具提示层标记、归属作用域与延迟重排区间。
     #[expect(
         clippy::too_many_arguments,
         reason = "overlay host context seam requires key, container desc, depth, and deferred layout flag"
@@ -458,7 +429,6 @@ impl<'a> ViewBuilder<'a> {
         overlay_node
     }
 
-    /// 声明式统一浮层容器：接入 [`OverlayManager`] Z 序、焦点陷阱、外部点击与 `Esc` 关闭以及锚点裁剪。
     #[track_caller]
     pub fn overlay_layer(
         &mut self,
@@ -543,7 +513,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明窗口级内容覆盖层（支持 `BelowTitleBar` 避让标题栏与 `FullWindow` 全窗沉浸模式）。
     #[track_caller]
     pub fn window_content_overlay(
         &mut self,
@@ -624,7 +593,6 @@ impl<'a> ViewBuilder<'a> {
         Some(overlay_node)
     }
 
-    /// 声明式右键上下文菜单浮层：打开时自动定位并交由 [`OverlayManager`] 管理。
     pub fn context_menu(
         &mut self,
         key: u64,
@@ -642,8 +610,6 @@ impl<'a> ViewBuilder<'a> {
             anchor_key,
             placed_desc.rect,
         );
-        // 指针定点右键菜单按点击坐标 `state.anchor` 定位，`state.target` 仅为语义目标元数据而非几何附着锚点；
-        // 清除 `entry.anchor` 避免右键命中悬停瞬态子节点后，指针移入菜单导致子节点卸载时被 `prune_anchors` 误裁。
         entry.lifecycle_anchor = None;
         let menu_state = state.menu.clone();
         let session_token = state.session_token;
@@ -669,10 +635,6 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 为模态层按 ADR-0060 [`unbound_abi::LayerTier::ModalStack`] 分配绘制基准 Z 序。
-    ///
-    /// 同一帧存在多层嵌套模态框时按声明顺序步进 `1000`（严格高于内部控件最大局部 Z 偏移，
-    /// 避免下层模态框的图标或按钮穿透上层模态遮罩与卡片底板），并钳制在 `LayerTier::MODAL_STACK_MAX` 之内。
     pub(crate) fn resolve_modal_z_index(&self, effective_key: u64) -> u16 {
         let mut modal_count = 0usize;
         let mut found_idx = None;
@@ -685,13 +647,10 @@ impl<'a> ViewBuilder<'a> {
                 modal_count += 1;
             }
         }
-        // 未登记到 `OverlayManager` 的兜底模态容器自动排在现有已入栈模态层之上，
-        // 避免与下层 `StandardModal` 发生 Z 序碰撞。
         let modal_idx = found_idx.unwrap_or(modal_count);
         Self::resolve_layer_tier_z(unbound_widgets::overlay::OverlayKind::Modal, modal_idx)
     }
 
-    /// 声明全屏遮罩居中模态弹窗容器（自动开启 `LayerTier::ModalStack` 浮层、`SCRIM` 命中遮罩与 `Escape` 轻闭）。
     #[track_caller]
     pub fn modal_scrim(
         &mut self,
@@ -786,7 +745,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明局部加载锁定遮罩快捷方式（`active == false` 时静止零开销，走 Tier 2 直写与全局同步相位）。
     #[track_caller]
     pub fn loading_overlay(
         &mut self,

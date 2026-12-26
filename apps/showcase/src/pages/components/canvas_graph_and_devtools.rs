@@ -1,5 +1,4 @@
-//! `canvas_graph_and_devtools` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
-//! lang-allow: bilingual showcase labels and widget API snippets
+// lang-allow: bilingual showcase labels and widget API snippets
 
 use crate::demo_i18n::DemoLocaleExt as _;
 use std::sync::Arc;
@@ -126,23 +125,14 @@ const KNOBS_TERMINAL_VIEW: &[KnobSpec] = &[
     KnobSpec::toggle("Disabled", false),
 ];
 
-/// `CustomViewport` 旋钮索引：自定义 Pass 色板预设（Aurora / Sunset / Emerald / Mono）。
 pub const CUSTOM_VP_KNOB_PALETTE: usize = 0;
-/// `CustomViewport` 旋钮索引：抗锯齿多重采样档位（4x / 1x）。
 pub const CUSTOM_VP_KNOB_MSAA: usize = 1;
-/// `CustomViewport` 旋钮索引：离屏渲染分辨率倍率。
 pub const CUSTOM_VP_KNOB_RENDER_SCALE: usize = 2;
-/// `CustomViewport` 旋钮索引：开启动画（默认关闭以严格遵守 0-FPS 休眠契约）。
 pub const CUSTOM_VP_KNOB_ANIMATE: usize = 3;
-/// `CustomViewport` 旋钮索引：透明清屏合成开关。
 pub const CUSTOM_VP_KNOB_TRANSPARENT_BG: usize = 4;
-/// `CustomViewport` 旋钮索引：指针交互开关。
 pub const CUSTOM_VP_KNOB_INTERACTIVE: usize = 5;
-/// `CustomViewport` 旋钮索引：禁用态开关。
 pub const CUSTOM_VP_KNOB_DISABLED: usize = 6;
-/// `CustomViewport` 旋钮索引：视口不透明度。
 pub const CUSTOM_VP_KNOB_OPACITY: usize = 7;
-/// `CustomViewport` 旋钮索引：视口边框宽度。
 pub const CUSTOM_VP_KNOB_BORDER_WIDTH: usize = 8;
 
 const KNOBS_CUSTOM_VIEWPORT: &[KnobSpec] = &[
@@ -188,7 +178,6 @@ const KNOBS_MAGNIFIER: &[KnobSpec] = &[
     KnobSpec::toggle("Disabled", false),
 ];
 
-/// 将字节偏移安全折算为 `(0-based 行号, 当前行光标前的文本切片)`。
 fn cursor_line_and_prefix(text: &str, byte_offset: usize) -> (usize, &str) {
     let mut clamped = byte_offset.min(text.len());
     while clamped > 0 && !text.is_char_boundary(clamped) {
@@ -200,7 +189,6 @@ fn cursor_line_and_prefix(text: &str, byte_offset: usize) -> (usize, &str) {
     (line_idx, before.get(line_start..).unwrap_or(""))
 }
 
-/// 返回该分类下各组件的专属属性旋钮；未覆盖时返回 `None` 走默认回退。
 #[must_use]
 pub const fn knobs_for(id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
     match id {
@@ -226,7 +214,6 @@ pub const fn knobs_for(id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
     }
 }
 
-/// 返回该分类下各组件的真实 API 示例代码；未覆盖时返回 `None` 走默认回退。
 #[must_use]
 pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
     match id {
@@ -373,7 +360,6 @@ let out = emit_magnifier_with_shaper(node, &desc, state, shaper);"#,
     }
 }
 
-/// 渲染该分类下组件的真实交互舞台；已处理返回 `true`，否则返回 `false` 走默认回退。
 pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
     if !matches!(
         id,

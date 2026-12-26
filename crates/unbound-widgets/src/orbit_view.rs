@@ -1,7 +1,3 @@
-//! OrbitView：环绕式布局视图。
-//!
-//! 中心轴周围均匀分布固定数量的节点，节点落在一条描边圆环上。
-//! 选中节点只改变填充令牌，不影响节点数量与位置。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,30 +10,20 @@ use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 节点直径。
 pub const ORBIT_NODE_SIZE: f32 = 28.0;
-/// 节点距中心的比例。
 pub const ORBIT_RADIUS_RATIO: f32 = 0.78;
 
-/// 环绕布局描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct OrbitViewDesc {
-    /// 控件矩形。
     pub rect: Rect,
-    /// 环绕节点数量。
     pub nodes: usize,
-    /// 当前选中节点。
     pub selected: Option<usize>,
-    /// 无障碍标签。
     pub label: String,
-    /// 禁用交互。
     pub disabled: bool,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl OrbitViewDesc {
-    /// 创建六个环绕节点。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -50,34 +36,29 @@ impl OrbitViewDesc {
         }
     }
 
-    /// 设置节点数量（至少 1）。
     #[must_use]
     pub fn with_nodes(mut self, nodes: usize) -> Self {
         self.nodes = nodes.max(1);
         self
     }
 
-    /// 设置选中节点。
     #[must_use]
     pub fn selected(mut self, index: usize) -> Self {
         self.selected = Some(index);
         self
     }
 
-    /// 设置为禁用状态。
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 环绕半径。
     #[must_use]
     pub fn orbit_radius(&self) -> f32 {
         self.rect.width().min(self.rect.height()) * 0.5 * ORBIT_RADIUS_RATIO
     }
 
-    /// 第 `index` 个节点的圆心。
     #[must_use]
     pub fn node_center(&self, index: usize) -> unbound_math::Vec2 {
         let count = self.nodes.max(1);
@@ -89,7 +70,6 @@ impl OrbitViewDesc {
         )
     }
 
-    /// 第 `index` 个节点的矩形。
     #[must_use]
     pub fn node_rect(&self, index: usize) -> Rect {
         let center = self.node_center(index);
@@ -102,7 +82,6 @@ impl OrbitViewDesc {
     }
 }
 
-/// 输出环绕布局的图元、命中区域与语义节点。
 #[must_use]
 pub fn emit_orbit_view(
     node: u64,

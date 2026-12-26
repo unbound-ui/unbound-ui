@@ -1,10 +1,7 @@
-//! 布局、画布与 GPU 打包共用的 2D 向量/点类型。
-
 use core::ops::{Add, AddAssign, Div, Mul, Neg, Sub, SubAssign};
 
 use bytemuck::{Pod, Zeroable};
 
-/// `f32` 精度的 2D 点或向量。
 #[repr(C)]
 #[derive(
     Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable, serde::Serialize, serde::Deserialize,
@@ -38,7 +35,6 @@ impl Vec2 {
         self.x * rhs.x + self.y * rhs.y
     }
 
-    /// 2D 叉积（等价于 3D 叉积的 z 分量）。
     #[inline]
     #[must_use]
     pub fn cross(self, rhs: Self) -> f32 {
@@ -58,7 +54,6 @@ impl Vec2 {
         if len_sq.is_finite() {
             len_sq.sqrt()
         } else if self.is_finite() {
-            // 极大有限分量平方超过 f32::MAX 时回退 hypot 避免无谓溢出为 Inf。
             self.x.hypot(self.y)
         } else {
             len_sq.sqrt()
@@ -79,7 +74,6 @@ impl Vec2 {
         if !self.is_finite() {
             return Self::ZERO;
         }
-        // 大幅值有限向量（如 1e30）平方溢出时先按最大绝对分量归一化再求单位向量。
         let max_abs = self.x.abs().max(self.y.abs());
         if max_abs > 0.0 && max_abs.is_finite() {
             let scaled = self / max_abs;
@@ -97,7 +91,6 @@ impl Vec2 {
         Self::new(-self.y, self.x)
     }
 
-    /// 通过 `cos`/`sin` 旋转向量，无需构造矩阵。
     #[inline]
     #[must_use]
     pub fn rotate(self, cos: f32, sin: f32) -> Self {
@@ -116,7 +109,6 @@ impl Vec2 {
         Self::new(self.x.max(rhs.x), self.y.max(rhs.y))
     }
 
-    /// 逐分量钳制在 `[min, max]` 区间内。
     #[inline]
     #[must_use]
     pub fn clamp(self, min: Self, max: Self) -> Self {
@@ -276,7 +268,6 @@ mod tests {
             assert_eq!(n, Vec2::ZERO);
         }
 
-        // 大幅值有限向量平方超过 f32::MAX，length() 与 normalized() 均应保持有限且精确。
         let huge = Vec2::new(3.0e30, 4.0e30);
         let len = huge.length();
         assert!(len.is_finite());

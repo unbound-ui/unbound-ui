@@ -1,15 +1,3 @@
-//! 双路径视频表面上传管线、设备能力画像与纯 CPU 参考色彩转换。
-//!
-//! 管线按平台与驱动能力自动分档：
-//! * **Tier 1（[`VideoUploadTier::ExternalMemoryZeroCopy`]）**：Windows 下且驱动启用
-//!   `VK_KHR_external_memory_win32` 时，通过 `VkExternalMemoryImageCreateInfo` +
-//!   `VkImportMemoryWin32HandleInfoKHR` + `VkMemoryDedicatedAllocateInfo` 将 D3D11/D3D12
-//!   DXGI 共享句柄零拷贝导入为只读多平面 `VkImage`，直接由 `video_convert.comp` 采样转换；
-//! * **Tier 2（[`VideoUploadTier::AsyncStaging`]）**：跨平台通用路径，使用按
-//!   `frames_in_flight` 切分的持久映射 `HostVisible` 异步 Staging 环形池与独立命令缓冲 +
-//!   Vulkan Timeline Semaphore 推进上传与转换，严禁逐帧调用 `end_single_time` / `vkQueueWaitIdle`；
-//! * **Headless（[`VideoUploadTier::HeadlessStub`]）**：无 GPU 环境下的能力占位。
-
 #![allow(unsafe_op_in_unsafe_fn)]
 
 use std::collections::HashMap;
@@ -29,72 +17,53 @@ use crate::inspector::{
 use crate::pipeline::{ExternalTextureSlots, Pipelines};
 use crate::staging_policy::{AdaptiveStagingTracker, StagingDecision, StagingShrinkPolicy};
 
-/// 视频异步 Staging 槽位最小常驻保底容量（2 MiB）。
 const VIDEO_STAGING_MIN_RESIDENT_BYTES: u64 = 2 << 20;
 
-/// 默认 HDR 峰值亮度（单位：nits）。
 pub const DEFAULT_HDR_PEAK_NITS: f32 = 1000.0;
-/// SDR 参考白亮度（ITU-R BT.2408 基准 203 nits）。
 pub const SDR_REFERENCE_WHITE_NITS: f32 = 203.0;
 
-/// 视频帧上传路径层级。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum VideoUploadTier {
-    /// Tier 1：Windows DXGI / D3D11/D3D12 外部显存句柄零拷贝导入。
     ExternalMemoryZeroCopy,
-    /// Tier 2：多槽持久映射异步 Staging 环形池 + Timeline Semaphore 零阻塞上传。
     AsyncStaging,
-    /// 无头 / 无 GPU 占位模式。
     HeadlessStub,
 }
 
-/// 视频像素格式支持位掩码（覆盖 NV12 / P010 / I420）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct VideoFormatMask(u32);
 
 impl VideoFormatMask {
-    /// 空掩码。
     pub const NONE: Self = Self(0);
-    /// 支持 8-bit 半平面 NV12。
     pub const NV12: Self = Self(1 << 0);
-    /// 支持 10-bit 高位对齐半平面 P010。
     pub const P010: Self = Self(1 << 1);
-    /// 支持 8-bit 三平面 I420。
     pub const I420: Self = Self(1 << 2);
-    /// 支持全部内置视频像素格式（NV12 | P010 | I420）。
     pub const ALL: Self = Self(Self::NV12.0 | Self::P010.0 | Self::I420.0);
 
-    /// 返回底层位掩码数值。
     #[must_use]
     pub const fn bits(self) -> u32 {
         self.0
     }
 
-    /// 从原始位掩码构造格式掩码（仅保留已定义位）。
     #[must_use]
     pub const fn from_bits(bits: u32) -> Self {
         Self(bits & Self::ALL.0)
     }
 
-    /// 判断掩码是否为空。
     #[must_use]
     pub const fn is_empty(self) -> bool {
         self.0 == 0
     }
 
-    /// 判断是否包含另一组格式掩码。
     #[must_use]
     pub const fn contains(self, other: Self) -> bool {
         (self.0 & other.0) == other.0
     }
 
-    /// 合并两组格式掩码。
     #[must_use]
     pub const fn union(self, other: Self) -> Self {
         Self((self.0 | other.0) & Self::ALL.0)
     }
 
-    /// 将单个 [`VideoPixelFormat`] 转换为对应格式掩码位。
     #[must_use]
     pub const fn from_format(format: VideoPixelFormat) -> Self {
         match format {
@@ -104,30 +73,22 @@ impl VideoFormatMask {
         }
     }
 
-    /// 查询当前掩码是否支持指定像素格式。
     #[must_use]
     pub const fn supports(self, format: VideoPixelFormat) -> bool {
         self.contains(Self::from_format(format))
     }
 }
 
-/// 当前 GPU 设备的视频帧上传能力画像。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct VideoUploadCapabilities {
-    /// 当前默认激活的视频上传层级。
     pub active_tier: VideoUploadTier,
-    /// 逻辑设备是否已启用 `VK_KHR_external_memory_win32`。
     pub external_memory_win32: bool,
-    /// 当前着色器管线支持的源像素格式掩码。
     pub supported_formats: VideoFormatMask,
-    /// Tier 2 异步 Staging 环形缓冲槽位数量。
     pub async_staging_ring_slots: usize,
-    /// 可供视频表面绑定的最大 Bindless 外部纹理槽位数。
     pub max_bindless_video_slots: usize,
 }
 
 impl VideoUploadCapabilities {
-    /// 构造无头 / 无 GPU 环境下的占位能力画像。
     #[must_use]
     pub const fn headless_stub() -> Self {
         Self {
@@ -139,7 +100,6 @@ impl VideoUploadCapabilities {
         }
     }
 
-    /// 根据设备扩展协商结果与在飞帧槽位数构造能力画像。
     #[must_use]
     pub const fn from_device_extensions(has_win32_ext: bool, ring_slots: usize) -> Self {
         let active_tier = if has_win32_ext {
@@ -158,33 +118,22 @@ impl VideoUploadCapabilities {
     }
 }
 
-/// `video_convert.comp` 的 32 字节 Push Constant 布局。
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct VideoConvertPush {
-    /// 目标视频宽度（像素）。
     pub width: u32,
-    /// 目标视频高度（像素）。
     pub height: u32,
-    /// 像素格式编码：`0 = NV12`，`1 = P010`，`2 = I420`。
     pub format: u32,
-    /// 色彩矩阵编码：`0 = BT.601`，`1 = BT.709`，`2 = BT.2020`。
     pub color_matrix: u32,
-    /// 色彩量化范围编码：`0 = Limited`，`1 = Full`。
     pub color_range: u32,
-    /// 光电传递函数编码：`0 = SDR`，`1 = PQ`，`2 = HLG`。
     pub transfer_fn: u32,
-    /// HDR 峰值亮度（单位：nits，默认 `1000.0`）。
     pub hdr_peak_nits: f32,
-    /// 保留对齐填充字。
     pub _pad: u32,
 }
 
 impl VideoConvertPush {
-    /// Push Constant 字节大小（严格 32 字节）。
     pub const SIZE: u32 = core::mem::size_of::<Self>() as u32;
 
-    /// 从视频帧载荷与目标 HDR 峰值亮度构造 Push Constant。
     #[must_use]
     pub fn from_payload(frame: &VideoFramePayload, hdr_peak_nits: f32) -> Self {
         Self {
@@ -204,24 +153,16 @@ impl VideoConvertPush {
     }
 }
 
-/// 单帧视频上传并转换为外部 Bindless RGBA8 纹理后的结果摘要。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct VideoFrameUploadResult {
-    /// 目标 Bindless 外部纹理槽位（`48..304`）。
     pub slot: u32,
-    /// 视频帧宽度（像素）。
     pub width: u32,
-    /// 视频帧高度（像素）。
     pub height: u32,
-    /// 源视频像素格式。
     pub format: VideoPixelFormat,
-    /// 本次上传实际执行的路径层级。
     pub tier_used: VideoUploadTier,
-    /// 本视频表面估算占用的显存字节数（源平面 + 目标 RGBA8）。
     pub vram_bytes: u64,
 }
 
-/// 将上游 `VideoExternalHandleKind` 映射为 `inspector::ExternalMemoryHandleKind`。
 #[must_use]
 pub const fn map_external_handle_kind(kind: VideoExternalHandleKind) -> ExternalMemoryHandleKind {
     match kind {
@@ -234,7 +175,6 @@ pub const fn map_external_handle_kind(kind: VideoExternalHandleKind) -> External
     }
 }
 
-/// 返回多平面视频格式对应的 Vulkan 外部共享图像格式。
 #[must_use]
 pub const fn external_multiplanar_vk_format(format: VideoPixelFormat) -> vk::Format {
     match format {
@@ -244,7 +184,6 @@ pub const fn external_multiplanar_vk_format(format: VideoPixelFormat) -> vk::For
     }
 }
 
-/// 根据视频帧几何、格式与外部句柄构造 `inspector::ExternalImageDesc`。
 #[must_use]
 pub fn build_external_image_desc(
     width: u32,
@@ -276,10 +215,6 @@ pub fn build_external_image_desc(
     }
 }
 
-/// 根据设备能力与帧存储类型推导上传层级（含 Tier 1 → Tier 2 平滑降级判定）。
-///
-/// # Errors
-/// 当帧载荷校验失败，或外部句柄不可导入且缺少 `fallback_cpu` 时返回 [`GpuError::InvalidArgument`]。
 pub fn resolve_upload_tier(
     capabilities: VideoUploadCapabilities,
     frame: &VideoFramePayload,
@@ -329,7 +264,6 @@ pub fn resolve_upload_tier(
     }
 }
 
-/// 纯 CPU 异步 Staging 环形槽位调度器（按 Timeline Semaphore 值追踪槽位复用，便于无 GPU 单测）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StagingRingScheduler {
     slot_timelines: Vec<u64>,
@@ -337,7 +271,6 @@ pub struct StagingRingScheduler {
 }
 
 impl StagingRingScheduler {
-    /// 创建包含 `slot_count` 个槽位的异步环形调度器（至少 1 槽）。
     #[must_use]
     pub fn new(slot_count: usize) -> Self {
         let count = slot_count.max(1);
@@ -347,13 +280,11 @@ impl StagingRingScheduler {
         }
     }
 
-    /// 环形槽位总数。
     #[must_use]
     pub fn slot_count(&self) -> usize {
         self.slot_timelines.len()
     }
 
-    /// 选取下一个环形槽位，并返回复用前需等待的 Timeline 值（若该槽位已退役则为 `None`）。
     pub fn acquire(&mut self, completed_timeline: u64) -> (usize, Option<u64>) {
         let slot = self.cursor % self.slot_timelines.len();
         self.cursor = self.cursor.wrapping_add(1);
@@ -362,23 +293,19 @@ impl StagingRingScheduler {
         (slot, wait_value)
     }
 
-    /// 记录指定槽位刚刚提交的 Timeline 信号值。
     pub fn mark_submitted(&mut self, slot: usize, signal_timeline: u64) {
         let idx = slot % self.slot_timelines.len();
         self.slot_timelines[idx] = signal_timeline;
     }
 
-    /// 查询指定槽位最近一次提交的 Timeline 信号值。
     #[must_use]
     pub fn slot_timeline(&self, slot: usize) -> u64 {
         self.slot_timelines[slot % self.slot_timelines.len()]
     }
 }
 
-/// 面向视频表面与临时外部导入图像的按帧代次延迟销毁队列。
 pub type VideoDeferredDestroyQueue<T> = crate::deferred_destroy::DeferredDestroyQueue<T>;
 
-/// 单个托管视频图像资源（用于源多平面纹理或目标 RGBA8 纹理）。
 #[derive(Debug)]
 struct VideoImage {
     image: vk::Image,
@@ -388,7 +315,6 @@ struct VideoImage {
     width: u32,
     height: u32,
     format: vk::Format,
-    /// 驱动实际分配的设备本地显存字节数（`requirements.size`）。
     allocation_bytes: u64,
 }
 
@@ -490,7 +416,6 @@ impl VideoImage {
     }
 }
 
-/// Tier 1 Windows 外部共享显存零拷贝导入的临时源视频图像。
 #[cfg(windows)]
 #[derive(Debug)]
 struct ImportedExternalVideoImage {
@@ -510,7 +435,6 @@ impl ImportedExternalVideoImage {
     }
 }
 
-/// 单个视频表面持有的目标 RGBA8 外部纹理与可复用源平面纹理集合。
 #[derive(Debug)]
 struct VideoSurface {
     width: u32,
@@ -518,7 +442,6 @@ struct VideoSurface {
     format: VideoPixelFormat,
     target_rgba: VideoImage,
     source_planes: Vec<VideoImage>,
-    /// 每次成功上传或转码有效视频帧时单调递增的内容代次（同分辨率连续播放时严格递增）。
     content_generation: u64,
 }
 
@@ -540,13 +463,13 @@ impl VideoSurface {
     }
 }
 
-/// 推入延迟销毁队列的视频 GPU 资源枚举。
 #[derive(Debug)]
 enum VideoDeferredResource {
-    /// 尺寸变化或原地替换时退役的旧视频表面（槽位仍由新表面持有，不解绑也不归还）。
     Surface(VideoSurface),
-    /// 销毁视频表面时退役的资源（围栏退役后按 `unbind → destroy → release` 顺序回收槽位）。
-    SurfaceWithSlot { slot: u32, surface: VideoSurface },
+    SurfaceWithSlot {
+        slot: u32,
+        surface: VideoSurface,
+    },
     #[cfg(windows)]
     Imported(ImportedExternalVideoImage),
 }
@@ -561,7 +484,6 @@ impl VideoDeferredResource {
     }
 }
 
-/// 异步 Staging 环形池中的单个提交槽位。
 #[derive(Debug)]
 struct AsyncStagingSlot {
     command_buffer: vk::CommandBuffer,
@@ -570,26 +492,16 @@ struct AsyncStagingSlot {
     staging_tracker: AdaptiveStagingTracker,
 }
 
-/// Tier 2 多槽持久映射异步 Staging 环形池与 Compute 提交执行器。
-///
-/// 每个槽位拥有独立的命令缓冲区、描述符集与按需弹性扩缩容的持久映射 `HostVisible` 暂存缓冲；
-/// 单帧 `>= 32 MiB` 超大帧走一次性临时缓冲并在对应 Timeline 退役后延迟销毁；
-/// 提交时通过 [`Gpu::timeline`] 异步推进，严禁调用 `end_single_time` 或 `vkQueueWaitIdle`。
 #[derive(Debug)]
 pub struct VideoAsyncStagingRing {
     command_pool: vk::CommandPool,
     descriptor_pool: vk::DescriptorPool,
     slots: Vec<AsyncStagingSlot>,
     scheduler: StagingRingScheduler,
-    /// 等待对应 Timeline 信号值退役后销毁的旧 Staging 或一次性临时缓冲。
     deferred_staging: Vec<(u64, Buffer)>,
 }
 
 impl VideoAsyncStagingRing {
-    /// 为当前设备创建按 `frames_in_flight` 切分的异步视频上传环形池。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 命令池、描述符池或描述符集创建错误。
     pub fn new(gpu: &Gpu, pipelines: &Pipelines) -> Result<Self, GpuError> {
         let slot_count = (gpu.frames_in_flight() as usize).max(2);
         // SAFETY: 在有效设备上顺序创建命令池、描述符池、命令缓冲与描述符集，失败即回滚。
@@ -673,13 +585,11 @@ impl VideoAsyncStagingRing {
         }
     }
 
-    /// 环形池槽位总数。
     #[must_use]
     pub fn slot_count(&self) -> usize {
         self.slots.len()
     }
 
-    /// 获取下一个可安全复用的环形槽位（仅在全部在飞槽位均未退役时按 Timeline 值等待该槽位）。
     fn acquire_ready_slot(&mut self, gpu: &Gpu) -> Result<usize, GpuError> {
         // SAFETY: 读取设备共享时间线信号量的当前硬件完成值。
         let completed = unsafe {
@@ -695,8 +605,6 @@ impl VideoAsyncStagingRing {
         Ok(slot_idx)
     }
 
-    /// 按自适应策略确保目标槽位拥有合适的 Staging 缓冲区；
-    /// 若单帧达到 `>= 32 MiB` 阈值，则返回一次性临时缓冲 `Some(Buffer)` 由调用方提交后推入延迟队列。
     fn ensure_slot_staging(
         &mut self,
         gpu: &Gpu,
@@ -739,7 +647,6 @@ impl VideoAsyncStagingRing {
         }
     }
 
-    /// 回收已完成 Timeline 信号的延迟销毁 Staging 缓冲，并推进已退役槽位的空闲帧缩容。
     pub fn reclaim_deferred(&mut self, gpu: &Gpu) {
         // SAFETY: 读取共享时间线信号量当前完成值。
         let completed = unsafe {
@@ -769,7 +676,6 @@ impl VideoAsyncStagingRing {
         }
     }
 
-    /// 当前所有视频异步 Staging 槽位与延迟销毁队列持有的缓冲总字节数。
     #[must_use]
     pub fn staging_bytes(&self) -> u64 {
         let resident = self.slots.iter().fold(0u64, |acc, slot| {
@@ -782,7 +688,6 @@ impl VideoAsyncStagingRing {
         resident.saturating_add(deferred)
     }
 
-    /// 主动裁剪超过保底水位的视频 Staging 槽位缓冲，返回计划回收的字节数。
     pub fn trim_staging(&mut self, gpu: &Gpu) -> u64 {
         // SAFETY: 读取共享时间线信号量当前完成值。
         let completed = unsafe {
@@ -809,7 +714,6 @@ impl VideoAsyncStagingRing {
         reclaimed
     }
 
-    /// 更新指定槽位描述符集的 3 个源平面采样器与 1 个输出存储图像绑定。
     unsafe fn update_descriptor_set(
         gpu: &Gpu,
         pipelines: &Pipelines,
@@ -858,7 +762,6 @@ impl VideoAsyncStagingRing {
         gpu.device.update_descriptor_sets(&writes, &[]);
     }
 
-    /// 执行 Tier 2 异步 Staging 上传 + `video_convert.comp` 转换并提交至图形队列（不阻塞等待队列空闲）。
     #[allow(clippy::too_many_arguments)]
     fn submit_cpu_planes_convert(
         &mut self,
@@ -878,7 +781,6 @@ impl VideoAsyncStagingRing {
             )));
         }
 
-        // 计算各平面紧凑打包后的 Staging 缓冲偏移（16 字节对齐）。
         let mut plane_offsets = [0u64; 3];
         let mut plane_row_bytes = [0usize; 3];
         let mut total_bytes = 0u64;
@@ -903,7 +805,6 @@ impl VideoAsyncStagingRing {
         let slot_idx = self.acquire_ready_slot(gpu)?;
         let mut oneshot_buf = self.ensure_slot_staging(gpu, slot_idx, total_bytes)?;
 
-        // 将源平面像素写入当前槽位 Staging 缓冲或一次性临时缓冲（支持任意行步长对齐）。
         let write_result: Result<(), GpuError> = (|| {
             let staging = if let Some(ref tmp) = oneshot_buf {
                 tmp
@@ -1007,7 +908,6 @@ impl VideoAsyncStagingRing {
                 )
                 .map_err(GpuError::from)?;
 
-            // 1. 源平面图像转换至 TRANSFER_DST_OPTIMAL。
             let mut to_transfer = Vec::with_capacity(plane_count);
             for plane_img in source_planes.iter() {
                 let (src_stage, src_access) = if plane_img.layout == vk::ImageLayout::UNDEFINED {
@@ -1033,7 +933,6 @@ impl VideoAsyncStagingRing {
                 &vk::DependencyInfo::default().image_memory_barriers(&to_transfer),
             );
 
-            // 2. 从 Staging 缓冲异步拷贝至各源平面图像。
             for (i, plane_img) in source_planes.iter_mut().enumerate() {
                 let region = vk::BufferImageCopy::default()
                     .buffer_offset(plane_offsets[i])
@@ -1062,7 +961,6 @@ impl VideoAsyncStagingRing {
                 plane_img.layout = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
             }
 
-            // 3. 源平面转换至 SHADER_READ_ONLY_OPTIMAL，同时将目标 RGBA8 转换至 GENERAL。
             let mut pre_compute = Vec::with_capacity(plane_count + 1);
             for plane_img in source_planes.iter_mut() {
                 pre_compute.push(video_image_barrier(
@@ -1099,7 +997,6 @@ impl VideoAsyncStagingRing {
                 &vk::DependencyInfo::default().image_memory_barriers(&pre_compute),
             );
 
-            // 4. 调度 video_convert.comp 计算着色器执行 YUV/HDR → sRGB RGBA8 转换。
             device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipelines.video_convert);
             device.cmd_bind_descriptor_sets(
                 cmd,
@@ -1123,7 +1020,6 @@ impl VideoAsyncStagingRing {
                 1,
             );
 
-            // 5. 将目标 RGBA8 转换至 SHADER_READ_ONLY_OPTIMAL 供 uber.frag 采样。
             let post_compute = [video_image_barrier(
                 target_rgba.image,
                 vk::ImageLayout::GENERAL,
@@ -1171,7 +1067,6 @@ impl VideoAsyncStagingRing {
         Ok(())
     }
 
-    /// 执行 Tier 1 零拷贝外部图像直接采样 + `video_convert.comp` 异步转换提交。
     #[cfg(windows)]
     fn submit_imported_planes_convert(
         &mut self,
@@ -1304,10 +1199,6 @@ impl VideoAsyncStagingRing {
         Ok(())
     }
 
-    /// 销毁环形池持有的全部 Staging 缓冲、描述符池与命令池。
-    ///
-    /// # Safety
-    /// 调用方须确保设备处于空闲状态。
     pub unsafe fn destroy(&mut self, gpu: &Gpu) {
         for (_, buf) in self.deferred_staging.drain(..) {
             gpu.destroy_buffer(&buf);
@@ -1324,15 +1215,12 @@ impl VideoAsyncStagingRing {
     }
 }
 
-/// 渲染器内部视频表面管理器（统一管理 Tier 1 零拷贝导入、Tier 2 异步 Staging 环与延迟销毁）。
 #[derive(Debug)]
 pub(crate) struct VideoSurfaceManager {
     ring: VideoAsyncStagingRing,
     surfaces: HashMap<u32, VideoSurface>,
-    /// 全局单调递增的视频帧内容代次计数器（避免同分辨率复写与槽位复用引发 ABA 误判）。
     next_content_generation: u64,
     deferred_destroys: VideoDeferredDestroyQueue<VideoDeferredResource>,
-    /// 设备丢失恢复后将视频上传强制降级为安全的 Tier 2 异步 Staging，禁止再次尝试 Win32 外部显存零拷贝导入。
     external_zero_copy_demoted: bool,
 }
 
@@ -1348,13 +1236,11 @@ impl VideoSurfaceManager {
         })
     }
 
-    /// 分配下一个非零且严格递增的视频帧内容代次。
     fn next_generation(&mut self) -> u64 {
         self.next_content_generation = self.next_content_generation.wrapping_add(1).max(1);
         self.next_content_generation
     }
 
-    /// 查询指定视频表面槽位当前的内容代次；槽位非活跃视频表面时返回 `None`。
     #[must_use]
     pub(crate) fn slot_generation(&self, slot: u32) -> Option<u64> {
         self.surfaces
@@ -1362,12 +1248,10 @@ impl VideoSurfaceManager {
             .map(|surface| surface.content_generation)
     }
 
-    /// 在运行期发生 GPU 设备丢失后将当前渲染器降级为纯 Tier 2 异步 Staging 路径。
     pub(crate) fn demote_to_async_staging(&mut self) {
         self.external_zero_copy_demoted = true;
     }
 
-    /// 返回是否已因运行期设备丢失将外部显存零拷贝路径降级为 Tier 2。
     #[must_use]
     pub(crate) const fn is_external_zero_copy_demoted(&self) -> bool {
         self.external_zero_copy_demoted
@@ -1377,7 +1261,6 @@ impl VideoSurfaceManager {
         self.surfaces.contains_key(&slot)
     }
 
-    /// 查询已绑定视频表面槽位的目标 RGBA8 图像视图与像素尺寸（供零拷贝 GPU 模糊复用）。
     #[must_use]
     pub(crate) fn slot_view_and_size(&self, slot: u32) -> Option<(vk::ImageView, u32, u32)> {
         self.surfaces
@@ -1390,7 +1273,6 @@ impl VideoSurfaceManager {
         self.deferred_destroys.len()
     }
 
-    /// 上传一帧视频并转换为目标 Bindless 外部 RGBA8 纹理槽。
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn upload_video_frame(
         &mut self,
@@ -1431,7 +1313,6 @@ impl VideoSurfaceManager {
             }
         };
 
-        // 确保目标 RGBA8 表面存在且尺寸与格式匹配；尺寸变化时重建并将旧资源推入延迟销毁队列。
         let needs_new_surface = self.surfaces.get(&slot).is_none_or(|s| {
             s.width != frame.width || s.height != frame.height || s.format != frame.format
         });
@@ -1562,7 +1443,6 @@ impl VideoSurfaceManager {
         })
     }
 
-    /// Tier 2 路径：按需创建源多平面 `VkImage` 并通过异步 Staging 环提交转换。
     fn upload_via_async_staging(
         &mut self,
         gpu: &Gpu,
@@ -1593,7 +1473,6 @@ impl VideoSurfaceManager {
         )
     }
 
-    /// Tier 1 路径：在 Windows 且启用 `VK_KHR_external_memory_win32` 时零拷贝导入 DXGI 共享句柄。
     #[cfg(windows)]
     #[allow(clippy::too_many_arguments)]
     fn try_upload_via_win32_zero_copy(
@@ -1633,7 +1512,6 @@ impl VideoSurfaceManager {
             &mut surface.target_rgba,
         );
         if submit_result.is_ok() {
-            // 零拷贝导入图像在当前帧渲染前提交至计算管线，须多保留一帧待本帧围栏退役。
             self.deferred_destroys.defer(
                 current_frame,
                 frames_in_flight.saturating_add(1),
@@ -1647,7 +1525,6 @@ impl VideoSurfaceManager {
         }
     }
 
-    /// 非 Windows 平台不支持 Win32 NT 共享句柄导入，返回结构化错误以触发上层 Tier 2 回退。
     #[cfg(not(windows))]
     #[allow(clippy::too_many_arguments)]
     fn try_upload_via_win32_zero_copy(
@@ -1665,8 +1542,6 @@ impl VideoSurfaceManager {
         ))
     }
 
-    /// 解绑并延迟销毁指定视频表面槽位。
-    /// 将指定视频表面连同其 Bindless 槽位推入延迟销毁队列，待在飞帧围栏退役后按序解绑、销毁并归还槽位。
     pub(crate) fn destroy_video_surface(
         &mut self,
         current_frame: u64,
@@ -1691,9 +1566,6 @@ impl VideoSurfaceManager {
         Ok(())
     }
 
-    /// 在渲染帧围栏退役后回收所有已安全退役的视频资源与异步 Staging 缓冲。
-    ///
-    /// 携带槽位的退役表面严格按 `unbind_external_texture` → `destroy` → `external_slots.release` 顺序执行。
     pub(crate) fn reclaim_deferred(
         &mut self,
         gpu: &Gpu,
@@ -1717,13 +1589,11 @@ impl VideoSurfaceManager {
         self.ring.reclaim_deferred(gpu);
     }
 
-    /// 返回当前活跃的视频表面数量。
     #[must_use]
     pub(crate) fn active_surface_count(&self) -> usize {
         self.surfaces.len()
     }
 
-    /// 枚举当前所有活跃视频表面只读信息与延迟销毁字节数。
     #[must_use]
     pub(crate) fn surface_infos(&self) -> (Vec<VideoSurfaceInfo>, u64) {
         let mut infos: Vec<VideoSurfaceInfo> = self
@@ -1760,7 +1630,6 @@ impl VideoSurfaceManager {
         (infos, deferred)
     }
 
-    /// 返回视频异步 Staging 环当前处于延迟销毁队列中的 Staging 字节数。
     #[must_use]
     pub(crate) fn deferred_staging_bytes(&self) -> u64 {
         self.ring
@@ -1769,7 +1638,6 @@ impl VideoSurfaceManager {
             .fold(0u64, |acc, (_, buf)| acc.saturating_add(buf.size))
     }
 
-    /// 返回当前活跃及延迟销毁队列中所有视频表面占用的显存总字节数。
     #[must_use]
     pub(crate) fn vram_bytes(&self) -> u64 {
         let active = self.surfaces.values().fold(0u64, |acc, surface| {
@@ -1787,21 +1655,15 @@ impl VideoSurfaceManager {
         active.saturating_add(deferred)
     }
 
-    /// 返回视频异步 Staging 环当前占用的宿主可见缓冲总字节数。
     #[must_use]
     pub(crate) fn staging_bytes(&self) -> u64 {
         self.ring.staging_bytes()
     }
 
-    /// 主动裁剪超过保底水位的视频 Staging 缓冲，返回计划回收的字节数。
     pub(crate) fn trim_staging(&mut self, gpu: &Gpu) -> u64 {
         self.ring.trim_staging(gpu)
     }
 
-    /// 销毁全部活跃与延迟销毁的视频表面以及异步 Staging 环。
-    ///
-    /// # Safety
-    /// 调用方须确保设备处于空闲状态。
     pub(crate) unsafe fn destroy(&mut self, gpu: &Gpu) {
         for (_, surface) in self.surfaces.drain() {
             surface.destroy(gpu);
@@ -1813,7 +1675,6 @@ impl VideoSurfaceManager {
     }
 }
 
-/// 返回 Tier 2 各源平面对应的 Vulkan 格式。
 fn source_plane_vk_formats(format: VideoPixelFormat) -> &'static [vk::Format] {
     match format {
         VideoPixelFormat::Nv12 => &[vk::Format::R8_UNORM, vk::Format::R8G8_UNORM],
@@ -1826,7 +1687,6 @@ fn source_plane_vk_formats(format: VideoPixelFormat) -> &'static [vk::Format] {
     }
 }
 
-/// 按需创建 Tier 2 源多平面 `VkImage`。
 fn ensure_source_plane_images(
     gpu: &Gpu,
     width: u32,
@@ -1874,7 +1734,6 @@ fn ensure_source_plane_images(
     Ok(())
 }
 
-/// Windows 平台 Tier 1 零拷贝导入 D3D11/D3D12 DXGI 外部显存句柄为只读多平面 `VkImage`。
 #[cfg(windows)]
 fn import_win32_external_video_image(
     gpu: &Gpu,
@@ -1938,7 +1797,6 @@ fn import_win32_external_video_image(
     }
 }
 
-/// 构造视频图像同步屏障。
 #[allow(clippy::too_many_arguments)]
 fn video_image_barrier(
     image: vk::Image,
@@ -1971,10 +1829,6 @@ const fn align_up_u64(value: u64, align: u64) -> u64 {
     let rem = value % a;
     if rem == 0 { value } else { value + (a - rem) }
 }
-
-// ---------------------------------------------------------------------------
-// 纯 CPU 参考色彩转换实现（数学公式与 `shaders/video_convert.comp` 严格一致）
-// ---------------------------------------------------------------------------
 
 #[inline]
 fn pq_eotf_ch(e: f32) -> f32 {
@@ -2038,10 +1892,6 @@ fn linear_to_srgb_ch_cpu(c: f32) -> f32 {
     }
 }
 
-/// 纯 CPU 单像素 YUV/HDR 至 sRGB 编码 RGBA8 转换（与 `video_convert.comp` 数学完全一致）。
-///
-/// `y_norm`、`u_norm`、`v_norm` 为归一化采样值（范围 `[0.0, 1.0]`），
-/// 其中 `P010` 按 `R16_UNORM` 高位对齐 10-bit 约定解包。
 #[must_use]
 pub fn convert_yuv_pixel_cpu(
     format: VideoPixelFormat,
@@ -2060,7 +1910,6 @@ pub fn convert_yuv_pixel_cpu(
     )
 }
 
-/// 支持自定义 HDR 峰值亮度的纯 CPU 单像素转换参考实现。
 #[must_use]
 pub fn convert_yuv_pixel_cpu_with_peak(
     format: VideoPixelFormat,
@@ -2175,10 +2024,6 @@ pub fn convert_yuv_pixel_cpu_with_peak(
     ]
 }
 
-/// 将完整 [`VideoFramePayload`] 在 CPU 上转换为紧凑 sRGB 编码 RGBA8 字节数组。
-///
-/// # Errors
-/// 当帧载荷校验失败，或外部句柄载荷不含 `fallback_cpu` 平面数据时返回 [`GpuError::InvalidArgument`]。
 pub fn convert_video_frame_cpu(frame: &VideoFramePayload) -> Result<Vec<u8>, GpuError> {
     frame
         .validate()
@@ -2249,7 +2094,6 @@ pub fn convert_video_frame_cpu(frame: &VideoFramePayload) -> Result<Vec<u8>, Gpu
     Ok(out)
 }
 
-/// 单个视频表面的只读显存元信息。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct VideoSurfaceInfo {
     pub bindless_slot: u32,
@@ -2268,7 +2112,6 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    /// 将非线性 RGB 编码为指定矩阵与量化范围的归一化 `(y_norm, u_norm, v_norm)`（用于测试真值合成）。
     fn encode_rgb_to_yuv_norm(
         format: VideoPixelFormat,
         color_space: VideoColorSpace,
@@ -2300,7 +2143,6 @@ mod tests {
                         (512.0 + cr * 1023.0).round().clamp(0.0, 1023.0) as u16,
                     ),
                 };
-                // P010 将 10-bit 样本高位对齐存放在 16-bit UNORM 中。
                 (
                     f32::from(y10 << 6) / 65535.0,
                     f32::from(u10 << 6) / 65535.0,
@@ -2329,7 +2171,6 @@ mod tests {
         }
     }
 
-    /// SMPTE ST 2084（PQ）逆 EOTF，用于构造指定绝对亮度的 HDR 测试样本。
     fn pq_oetf(linear_nits: f32) -> f32 {
         const M1: f32 = 2610.0 / 16384.0;
         const M2: f32 = 2523.0 / 32.0;
@@ -2373,7 +2214,6 @@ mod tests {
         ];
         let ranges = [VideoColorRange::Limited, VideoColorRange::Full];
 
-        // 覆盖纯黑、中灰、纯白与纯红/绿/蓝彩条。
         let samples = [
             ([0.0f32, 0.0, 0.0], [0u8, 0, 0]),
             ([0.5, 0.5, 0.5], [128, 128, 128]),
@@ -2392,7 +2232,6 @@ mod tests {
                             encode_rgb_to_yuv_norm(format, cs, rgb_in[0], rgb_in[1], rgb_in[2]);
                         let out = convert_yuv_pixel_cpu(format, cs, yn, un, vn);
                         assert_eq!(out[3], 255);
-                        // 8-bit 量化误差不超过 3 LSB；中灰无二次 sRGB 伽马偏移（若错误施加二次编码会偏至 ~188）。
                         for ch in 0..3 {
                             let diff = out[ch].abs_diff(expected[ch]);
                             assert!(
@@ -2416,13 +2255,11 @@ mod tests {
             for range in [VideoColorRange::Limited, VideoColorRange::Full] {
                 let cs = VideoColorSpace::new(VideoColorMatrix::Bt2020, range, transfer);
 
-                // 纯黑映射为 0。
                 let (yb, ub, vb) =
                     encode_rgb_to_yuv_norm(VideoPixelFormat::P010, cs, 0.0, 0.0, 0.0);
                 let black = convert_yuv_pixel_cpu(VideoPixelFormat::P010, cs, yb, ub, vb);
                 assert_eq!(black, [0, 0, 0, 255]);
 
-                // 1000 nits 峰值白经 Reinhard 扩展平滑压缩后应逼近 255 且保持灰阶中性。
                 let peak_sig = match transfer {
                     VideoTransferFunction::Pq => pq_oetf(1000.0),
                     VideoTransferFunction::Hlg => 1.0,
@@ -2443,7 +2280,6 @@ mod tests {
                 assert!(peak_out[0].abs_diff(peak_out[1]) <= 1);
                 assert!(peak_out[1].abs_diff(peak_out[2]) <= 1);
 
-                // 中等亮度（PQ 100 nits / HLG 0.5 信号）应单调介于纯黑与峰值白之间，且非二次伽马压暗。
                 let mid_sig = match transfer {
                     VideoTransferFunction::Pq => pq_oetf(100.0),
                     VideoTransferFunction::Hlg => 0.5,
@@ -2459,7 +2295,6 @@ mod tests {
                 assert!(mid_out[0].abs_diff(mid_out[1]) <= 1);
                 assert!(mid_out[1].abs_diff(mid_out[2]) <= 1);
 
-                // BT.2020 纯红彩条经色域映射与压缩后仍以红通道为主导。
                 let (yr, ur, vr) =
                     encode_rgb_to_yuv_norm(VideoPixelFormat::P010, cs, peak_sig, 0.0, 0.0);
                 let red_out = convert_yuv_pixel_cpu(VideoPixelFormat::P010, cs, yr, ur, vr);
@@ -2471,7 +2306,6 @@ mod tests {
     #[test]
     fn convert_video_frame_cpu_supports_nv12_p010_and_i420_payloads() {
         let cs = VideoColorSpace::bt709_limited();
-        // NV12 2×2 纯白（Limited Y=235, Cb=128, Cr=128）。
         let nv12 = VideoFramePayload::from_nv12(2, 2, cs, 0, vec![235, 235, 235, 235, 128, 128])
             .expect("valid nv12");
         let rgba_nv12 = convert_video_frame_cpu(&nv12).expect("convert nv12");
@@ -2480,7 +2314,6 @@ mod tests {
             assert_eq!(px, [255, 255, 255, 255]);
         }
 
-        // P010 2×2 纯白（Limited Y=940<<6, Cb=512<<6, Cr=512<<6）。
         let y16 = (940u16 << 6).to_le_bytes();
         let c16 = (512u16 << 6).to_le_bytes();
         let mut p010_bytes = Vec::new();
@@ -2495,7 +2328,6 @@ mod tests {
             assert_eq!(px, [255, 255, 255, 255]);
         }
 
-        // I420 2×2 纯黑（Limited Y=16, U=128, V=128）。
         let i420 = VideoFramePayload::from_i420(2, 2, cs, 33_333, vec![16, 16, 16, 16, 128, 128])
             .expect("valid i420");
         let rgba_i420 = convert_video_frame_cpu(&i420).expect("convert i420");
@@ -2553,7 +2385,6 @@ mod tests {
             },
         ];
 
-        // 1. 驱动不支持 Win32 外部显存扩展，但带有 fallback_cpu：无缝降级至 Tier 2 AsyncStaging。
         let frame_with_fallback = VideoFramePayload {
             width: 2,
             height: 2,
@@ -2577,7 +2408,6 @@ mod tests {
             VideoUploadTier::AsyncStaging
         );
 
-        // 2. 句柄无效且带有 fallback_cpu：即使声明支持扩展，也应回退至 Tier 2 而非报错。
         let invalid_handle_with_fallback = VideoFramePayload {
             width: 2,
             height: 2,
@@ -2602,7 +2432,6 @@ mod tests {
             VideoUploadTier::AsyncStaging
         );
 
-        // 3. 句柄无效且无 fallback_cpu：返回结构化 GpuError::InvalidArgument。
         let invalid_handle_no_fallback = VideoFramePayload {
             width: 2,
             height: 2,
@@ -2631,17 +2460,14 @@ mod tests {
         let mut ring = StagingRingScheduler::new(2);
         assert_eq!(ring.slot_count(), 2);
 
-        // 前两次获取槽位 0 与槽位 1，均无需等待。
         assert_eq!(ring.acquire(0), (0, None));
         ring.mark_submitted(0, 10);
         assert_eq!(ring.acquire(0), (1, None));
         ring.mark_submitted(1, 20);
 
-        // 回绕至槽位 0，此时 GPU 仅完成到 5，必须等待 10。
         assert_eq!(ring.acquire(5), (0, Some(10)));
         ring.mark_submitted(0, 30);
 
-        // 下一次回绕至槽位 1，若 GPU 已完成到 25，则无需等待即可零阻塞复用。
         assert_eq!(ring.acquire(25), (1, None));
         assert_eq!(ring.slot_timeline(0), 30);
     }

@@ -1,35 +1,20 @@
-//! 复合子键透明路由、双模 `RovingActivation` 与 `WidgetIntent` 目标解析（ADR-0108）。
-//!
-//! 本模块封装无状态纯函数，便于直接单测验证：
-//! - `resolve_mounted_widget_route`：将聚焦子键或子热区键透明映射至宿主 `mounted_widgets`
-//!   并携带精确 `active_sub_key`；
-//! - `evaluate_roving_follow_focus`：在 `RovingActivation::FollowFocus` 移焦后产出目标选中决策；
-//! - `resolve_intent_click_target`：将 `WidgetIntent` 统一桥接至 `select_action` /
-//!   `segmented_action` / `bind_action` / `Click` 目标键；
-//! - `is_path_picker_browse_activation_key`：统一识别 `Enter` 与 `AppKey::Space`（修复空格匹配缺陷）。
-
 use unbound_input::{FocusChanged, FocusTree, RovingActivation, ScopeId};
 use unbound_widgets::{WidgetIntent, WidgetReduceCtx};
 
 use crate::{AppKey, Modifiers};
 
-/// 复合控件透明路由解析结果：宿主挂载键与可选子焦点/子热区键。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MountedWidgetRoute {
-    /// 宿主在 `mounted_widgets` 中的主挂载键。
     pub host_key: u64,
-    /// 若触发键为宿主内部子焦点或子热区键，则携带该真实子键；否则为 `None`。
     pub active_sub_key: Option<u64>,
 }
 
 impl MountedWidgetRoute {
-    /// 构造传递给 [`unbound_widgets::UiWidget::reduce`] 的只读路由上下文。
     #[must_use]
     pub const fn to_reduce_ctx(self, is_key_repeat: bool) -> WidgetReduceCtx {
         self.to_reduce_ctx_with_modifiers(is_key_repeat, unbound_widgets::PointerModifiers::NONE)
     }
 
-    /// 构造携带当前键盘/指针修饰键快照的 [`WidgetReduceCtx`]。
     #[must_use]
     pub const fn to_reduce_ctx_with_modifiers(
         self,
@@ -46,7 +31,6 @@ impl MountedWidgetRoute {
     }
 }
 
-/// 纯函数：将原始触发键解析为已挂载宿主控件路由 `(host_key, active_sub_key)`。
 #[must_use]
 pub fn resolve_mounted_widget_route(
     raw_key: u64,
@@ -68,18 +52,12 @@ pub fn resolve_mounted_widget_route(
     }
 }
 
-/// 双模 `RovingActivation::FollowFocus` 移焦后的同帧选中决策。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RovingFollowDecision {
-    /// 移焦后的目标节点键。
     pub target_key: u64,
-    /// 目标节点在所属漫游作用域有序条目列表中的索引（用于 `WidgetIntent::SelectIndex`）。
     pub item_index: Option<usize>,
 }
 
-/// 纯函数：判断一次漫游移焦是否属于 `RovingActivation::FollowFocus` 并解析目标索引。
-///
-/// `RovingActivation::ManualActivate` 仅移焦等待显式 `Enter`/`Space`，本函数返回 `None`。
 #[must_use]
 pub fn evaluate_roving_follow_focus(
     tree: &FocusTree,
@@ -99,20 +77,14 @@ pub fn evaluate_roving_follow_focus(
     })
 }
 
-/// `WidgetIntent` 桥接目标键解析时的宿主控件类型提示。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum IntentHostKind {
-    /// 通用或自定义控件。
     Generic,
-    /// `SelectDesc` 下拉选择框（`SelectIndex(idx)` 映射到 `select_option_key(host, idx)`）。
     Select,
-    /// `SegmentedDesc` 分段选择控件（`SelectIndex(idx)` 映射到 `segmented_slot_node(host, idx)`）。
     Segmented,
-    /// `TabsDesc` 标签栏控件（`SelectIndex(idx)` 映射到 `tab_item_node(host, idx)`）。
     Tabs,
 }
 
-/// 纯函数：根据宿主类型与语义意图解析应派发 `AppEvent::Click`（及 `bind_action` 提取）的目标节点键。
 #[must_use]
 pub fn resolve_intent_click_target(
     host_key: u64,
@@ -135,7 +107,6 @@ pub fn resolve_intent_click_target(
     }
 }
 
-/// 纯函数：判断按键是否为托管 `PathPicker` 浏览按钮的激活键（修复 `AppKey::Character(' ')` 误判为 `AppKey::Space`）。
 #[must_use]
 pub const fn is_path_picker_browse_activation_key(key: AppKey, modifiers: Modifiers) -> bool {
     !modifiers.ctrl

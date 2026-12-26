@@ -1,14 +1,3 @@
-//! 独立可复用的通用快捷键提示悬停弹窗组件（`ShortcutHintPopover`）。
-//!
-//! 严格遵循 ADR-0101 / ADR-0123 / ADR-0126 / ADR-0127：
-//! * 支持独立一级弹层（[`OverlaySurface::popover`]）与嵌套二级弹层（[`OverlaySurface::nested_popover`]）双模式；
-//! * 复用 [`NestedHoverPopoverState`] 零闪烁桥接走廊与 `120ms` 关闭宽限期；
-//! * 底板唯一走 [`SurfaceChrome::overlay`]，圆角锁定 [`ACRYLIC_OVERLAY_RADIUS`]（`8.0 dp`），
-//!   锚点定位统一经 [`place_adaptive_popup`] 自适应翻转与视口钳制（无硬编码经验高度上限）；
-//! * 三段式排版：可选标题（`12px` 中粗 `Token::TEXT_PRIMARY`）→ 自动折行说明文案 `description`
-//!   （`12px` 常规 `Token::TEXT_SECONDARY`）+ `1px` `Token::DIVIDER` 与 `6px` 间距 → 左文右键帽快捷键行；
-//! * 同时提供 `TextCtx` 实测路径与外部 `shaper` 回调路径，避免双轨重复实现。
-
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_anim::{EnterDelayToken, IconMotionOverride};
@@ -40,51 +29,31 @@ use crate::surface_chrome::SurfaceChrome;
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, OverlaySurface, WidgetOutput};
 
-/// 快捷键提示悬停弹窗内边距（逻辑像素）。
 pub const SHORTCUT_HINT_POPOVER_PADDING: f32 = 10.0;
-/// 快捷键行高（逻辑像素）。
 pub const SHORTCUT_HINT_POPOVER_ROW_HEIGHT: f32 = 28.0;
-/// 可选标题栏高度（逻辑像素）。
 pub const SHORTCUT_HINT_POPOVER_TITLE_HEIGHT: f32 = 22.0;
-/// 标题字号（逻辑像素）。
 pub const SHORTCUT_HINT_POPOVER_TITLE_FONT_SIZE: f32 = 12.0;
-/// 说明文案与动作名称字号（逻辑像素）。
 pub const SHORTCUT_HINT_POPOVER_BODY_FONT_SIZE: f32 = 12.0;
-/// 说明文案单行折行行高（逻辑像素）。
 pub const SHORTCUT_HINT_POPOVER_DESCRIPTION_LINE_HEIGHT: f32 = 17.0;
-/// 说明文案下方分隔线高度（逻辑像素）。
 pub const SHORTCUT_HINT_POPOVER_DIVIDER_HEIGHT: f32 = 1.0;
-/// 说明文案与分隔线/快捷键行之间的垂直间距（逻辑像素）。
 pub const SHORTCUT_HINT_POPOVER_DIVIDER_GAP: f32 = 6.0;
-/// 快捷键行内动作名称与右侧键帽之间的最小水平间距（逻辑像素）。
 pub const SHORTCUT_HINT_POPOVER_ROW_GAP: f32 = 16.0;
-/// 弹窗最小宽度下限（逻辑像素）。
 pub const SHORTCUT_HINT_POPOVER_MIN_WIDTH: f32 = 220.0;
-/// 弹窗最大宽度上限（逻辑像素，实际受视口宽度扣减安全边距进一步钳制）。
 pub const SHORTCUT_HINT_POPOVER_MAX_WIDTH: f32 = 420.0;
-/// 嵌套二级弹窗海拔阴影半径（逻辑像素）。
 pub const SHORTCUT_HINT_POPOVER_NESTED_SHADOW: f32 = 16.0;
-/// 触发按钮图标尺寸（逻辑像素）。
 pub const SHORTCUT_HINT_POPOVER_TRIGGER_ICON_SIZE: f32 = 16.0;
-/// 触发按钮悬停底板圆角半径（逻辑像素）。
 pub const SHORTCUT_HINT_POPOVER_TRIGGER_RADIUS: f32 = 4.0;
 
-/// 快捷键提示弹窗状态机（直接复用 [`NestedHoverPopoverState`] 零闪烁桥接走廊与 `120ms` 宽限期）。
 pub type ShortcutHintPopoverState = NestedHoverPopoverState;
 
-/// 快捷键提示弹窗中的单条快捷键说明项。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShortcutHintItem {
-    /// 左侧动作名称。
     pub label: String,
-    /// 组合键字符串表示（如 `"Ctrl+L"`、`"Up / Down"`）。
     pub chord: String,
-    /// 可选拆解后的键帽标签序列；为空时自动按 `'+'` 拆分 `chord`。
     pub keys: Vec<String>,
 }
 
 impl ShortcutHintItem {
-    /// 创建单条快捷键说明项，并自动按 `'+'` 拆分 `chord` 为键帽序列。
     #[must_use]
     pub fn new(label: impl Into<String>, chord: impl Into<String>) -> Self {
         let chord = chord.into();
@@ -96,14 +65,12 @@ impl ShortcutHintItem {
         }
     }
 
-    /// 显式覆写键帽标签序列。
     #[must_use]
     pub fn with_keys(mut self, keys: Vec<String>) -> Self {
         self.keys = keys;
         self
     }
 
-    /// 返回用于渲染键帽的有效键名列表。
     #[must_use]
     pub fn resolved_keys(&self) -> Vec<String> {
         if !self.keys.is_empty() {
@@ -112,7 +79,6 @@ impl ShortcutHintItem {
         split_chord_keys(&self.chord)
     }
 
-    /// 解析为统一 [`ShortcutDisplaySpec`]（优先解析 `chord`，失败时回退按 `resolved_keys()` 组装）。
     #[must_use]
     pub fn display_spec(&self) -> Option<ShortcutDisplaySpec> {
         if !self.chord.trim().is_empty()
@@ -164,35 +130,22 @@ fn split_chord_keys(chord: &str) -> Vec<String> {
     }
 }
 
-/// 通用快捷键提示悬停弹窗描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShortcutHintPopoverDesc {
-    /// 触发图标按钮在逻辑坐标系中的锚点矩形。
     pub trigger_rect: Rect,
-    /// 当前窗口视口矩形（用于防溢出翻转与钳制）。
     pub viewport_rect: Rect,
-    /// 可选顶部标题（`12px` 中粗、`Token::TEXT_PRIMARY`）。
     pub title: Option<String>,
-    /// 可选说明文案（`12px` 常规、`Token::TEXT_SECONDARY`，按弹窗内宽自动折行）。
     pub description: Option<String>,
-    /// 快捷键说明条目列表。
     pub items: Vec<ShortcutHintItem>,
-    /// 首选弹出方位（默认 [`Placement::TopEnd`]）。
     pub placement: Placement,
-    /// 键帽尺寸档位（默认 [`KbdSize::Xs`]）。
     pub kbd_size: KbdSize,
-    /// 键帽视觉变体（默认 [`KbdVariant::Plain`]）。
     pub kbd_variant: KbdVariant,
-    /// 触发按钮图标（默认 [`FluentIcon::Keyboard`]）。
     pub trigger_icon: FluentIcon,
-    /// 是否作为嵌套二级浮层发射（`false` 走 [`OverlaySurface::popover`]，`true` 走 [`OverlaySurface::nested_popover`]）。
     pub nested: bool,
-    /// 触发按钮与弹窗的无障碍名称。
     pub accessible_name: String,
 }
 
 impl ShortcutHintPopoverDesc {
-    /// 创建默认配置的通用快捷键提示悬停弹窗描述符。
     #[must_use]
     pub fn new(trigger_rect: Rect, viewport_rect: Rect) -> Self {
         Self {
@@ -210,84 +163,72 @@ impl ShortcutHintPopoverDesc {
         }
     }
 
-    /// 设置弹窗顶部可选标题。
     #[must_use]
     pub fn with_title(mut self, title: impl Into<String>) -> Self {
         self.title = Some(title.into());
         self
     }
 
-    /// 设置弹窗顶部可选标题（`Option` 形式）。
     #[must_use]
     pub fn with_title_opt(mut self, title: Option<String>) -> Self {
         self.title = title;
         self
     }
 
-    /// 设置弹窗说明文案（自动折行展示于标题与快捷键行之间）。
     #[must_use]
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
         self
     }
 
-    /// 设置弹窗说明文案（`Option` 形式）。
     #[must_use]
     pub fn with_description_opt(mut self, description: Option<String>) -> Self {
         self.description = description;
         self
     }
 
-    /// 设置快捷键说明条目列表。
     #[must_use]
     pub fn with_items(mut self, items: Vec<ShortcutHintItem>) -> Self {
         self.items = items;
         self
     }
 
-    /// 设置首选弹出方位。
     #[must_use]
     pub const fn with_placement(mut self, placement: Placement) -> Self {
         self.placement = placement;
         self
     }
 
-    /// 设置键帽尺寸档位。
     #[must_use]
     pub const fn with_kbd_size(mut self, size: KbdSize) -> Self {
         self.kbd_size = size;
         self
     }
 
-    /// 设置键帽视觉变体。
     #[must_use]
     pub const fn with_kbd_variant(mut self, variant: KbdVariant) -> Self {
         self.kbd_variant = variant;
         self
     }
 
-    /// 设置触发按钮图标。
     #[must_use]
     pub const fn with_trigger_icon(mut self, icon: FluentIcon) -> Self {
         self.trigger_icon = icon;
         self
     }
 
-    /// 设置是否以嵌套二级浮层模式发射。
     #[must_use]
     pub const fn with_nested(mut self, nested: bool) -> Self {
         self.nested = nested;
         self
     }
 
-    /// 设置触发按钮与弹窗的无障碍名称。
     #[must_use]
     pub fn with_accessible_name(mut self, name: impl Into<String>) -> Self {
         self.accessible_name = name.into();
         self
     }
 
-    /// 判断当前弹窗是否存在任何可展示内容。
     #[must_use]
     pub fn has_content(&self) -> bool {
         !self.items.is_empty()
@@ -299,37 +240,23 @@ impl ShortcutHintPopoverDesc {
     }
 }
 
-/// 单条快捷键行的确定性几何布局。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShortcutHintPopoverRowLayout {
-    /// 整行内容区域。
     pub row_rect: Rect,
-    /// 左侧动作名称安全区域（保证与右侧键帽留出最小间距、绝不重叠）。
     pub label_rect: Rect,
-    /// 右侧快捷键提示矩形。
     pub hint_rect: Rect,
-    /// 实测（或估算）的快捷键提示宽度。
     pub hint_width: f32,
 }
 
-/// 快捷键提示悬停弹窗的确定性三段式几何布局结果。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShortcutHintPopoverLayout {
-    /// 经 [`place_adaptive_popup`] 定位与钳制后的弹窗外框矩形。
     pub popover_rect: Rect,
-    /// 最终生效的弹出方位。
     pub chosen_placement: Placement,
-    /// 弹窗内部可用内容宽度（`popover_rect.width() - padding * 2`）。
     pub inner_width: f32,
-    /// 可选标题矩形。
     pub title_rect: Option<Rect>,
-    /// 按弹窗内宽自动折行后的说明文案行序列。
     pub description_lines: Vec<String>,
-    /// 可选说明文案整体包围矩形。
     pub description_rect: Option<Rect>,
-    /// 说明文案与快捷键列表之间的 `1px` 分隔线矩形。
     pub divider_rect: Option<Rect>,
-    /// 逐行快捷键布局结果。
     pub rows: Vec<ShortcutHintPopoverRowLayout>,
 }
 
@@ -348,19 +275,16 @@ impl ShortcutHintPopoverLayout {
     }
 }
 
-/// 生成独立 `ShortcutHintPopover` 浮层唯一键。
 #[must_use]
 pub const fn shortcut_hint_popover_overlay_key(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x5348_5001
 }
 
-/// 无 `TextCtx` 时的 CJK-aware 回退测宽估算器。
 #[must_use]
 pub(crate) fn estimate_popover_text_width(text: &str, font_size: f32) -> f32 {
     estimate_text_width(text, font_size * 0.58, font_size * 1.02)
 }
 
-/// 按 `max_width` 与测宽回调将说明文案安全折行（支持显式换行、CJK 单字断点与英文单词边界断点，无字节切片）。
 fn wrap_text_lines<M: FnMut(&str, f32, u16) -> f32>(
     text: &str,
     max_width: f32,
@@ -494,7 +418,6 @@ fn push_char_wrapped_token<M: FnMut(&str, f32, u16) -> f32>(
     }
 }
 
-/// 按 `max_width` 安全截断单行文本并附加省略号（UTF-8 字符边界安全，用于极窄视口下防止标签与键帽重叠）。
 pub(crate) fn ellipsize_text_with_measurer<M: FnMut(&str, f32, u16) -> f32>(
     text: &str,
     max_width: f32,
@@ -529,7 +452,6 @@ pub(crate) fn ellipsize_text_with_measurer<M: FnMut(&str, f32, u16) -> f32>(
     out
 }
 
-/// 计算通用快捷键提示悬停弹窗的确定性三段式布局（支持可选 [`TextCtx`] 实测或 CJK-aware 回退估算）。
 #[must_use]
 pub fn compute_shortcut_hint_popover_layout(
     desc: &ShortcutHintPopoverDesc,
@@ -542,7 +464,6 @@ pub fn compute_shortcut_hint_popover_layout(
     )
 }
 
-/// 通过外部字形塑形回调实测字形宽度，计算通用快捷键提示悬停弹窗的确定性三段式布局。
 #[must_use]
 pub fn compute_shortcut_hint_popover_layout_with_shaper<F>(
     desc: &ShortcutHintPopoverDesc,
@@ -927,7 +848,6 @@ where
             .with_cursor(CursorKind::Default),
     );
 
-    // 1. 可选标题（12px 中粗 / Token::TEXT_PRIMARY）。
     if let (Some(title_rect), Some(title)) = (
         layout.title_rect,
         desc.title
@@ -954,7 +874,6 @@ where
         }
     }
 
-    // 2. 可选自动折行说明文案（12px 常规 / Token::TEXT_SECONDARY）+ 1px 分隔线。
     if let Some(desc_rect) = layout.description_rect {
         for (line_idx, line) in layout.description_lines.iter().enumerate() {
             if line.is_empty() {
@@ -992,7 +911,6 @@ where
             .push(surface(div_rect, 0.0, Token::DIVIDER, 2));
     }
 
-    // 3. 快捷键行（左动作说明 Token::TEXT_PRIMARY + 右侧列左对齐 Plain 快捷键）。
     for (idx, (item, row)) in desc.items.iter().zip(layout.rows.iter()).enumerate() {
         if !item.label.is_empty() && row.label_rect.width() > 0.0 {
             let label_glyphs = shape_ellipsized_line(
@@ -1178,7 +1096,6 @@ where
     out
 }
 
-/// 发射独立的通用快捷键提示触发图标按钮与悬停弹窗（`TextCtx` 实测路径）。
 #[must_use]
 pub fn emit_shortcut_hint_popover_with_text_ctx(
     node: u64,
@@ -1195,7 +1112,6 @@ pub fn emit_shortcut_hint_popover_with_text_ctx(
     )
 }
 
-/// 发射独立的通用快捷键提示触发图标按钮与悬停弹窗（外部 `shaper` 回调路径）。
 #[must_use]
 pub fn emit_shortcut_hint_popover_with_shaper<F>(
     node: u64,
@@ -1209,8 +1125,6 @@ where
     emit_shortcut_hint_popover_inner(node, desc, state, None, Some(&mut shape))
 }
 
-/// 将触发图标按钮发射至既有宿主 [`OverlaySurface`]（例如 [`crate::InputDropdownFooter`]），
-/// 并在展开态向 `out.overlays` 发射快捷键提示弹窗（消除宿主双轨重复实现）。
 pub fn emit_shortcut_hint_popover_into_overlay_with_shaper<F>(
     trigger_key: u64,
     popover_key: u64,
@@ -1267,11 +1181,6 @@ pub fn emit_shortcut_hint_popover_into_overlay_with_shaper<F>(
     }
 }
 
-/// 将快捷键提示触发图标按钮内嵌发射至既有宿主 [`WidgetOutput`]（`TextCtx` 实测路径，供 [`crate::MenuDesc`] 页脚复用），
-/// 并在展开态向 `out.overlays` 推入 [`OverlaySurface::nested_popover`]（或一级 `popover`）。
-///
-/// 触发按钮底板固定保留 1 个圆角矩形槽位（悬停或展开填 [`Token::HOVER`]，休眠填 [`Token::NONE`]），
-/// 确保状态切换不改变宿主一级图元数量（`stable_shape` 24 态契约）。
 #[expect(
     clippy::too_many_arguments,
     reason = "embedded trigger and nested shortcut popover emitter targeting WidgetOutput"
@@ -1484,8 +1393,6 @@ mod tests {
 
     #[test]
     fn narrowed_horizontal_placement_recomputes_height_after_description_rewrap() {
-        // 触发器位于水平居中的视口中，左右可用宽度均小于 desired_w，迫使 place_adaptive_popup 缩窄宽度；
-        // 重折行后的 description_lines 增多时，popover_rect 高度必须同步扩大以完整容纳所有底部快捷键行。
         let trigger = Rect::new(256.0, 300.0, 28.0, 28.0);
         let viewport = Rect::new(0.0, 0.0, 540.0, 720.0);
         let desc = ShortcutHintPopoverDesc::new(trigger, viewport)

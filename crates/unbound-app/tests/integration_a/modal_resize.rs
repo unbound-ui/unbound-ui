@@ -1,5 +1,3 @@
-//! `StandardModal` 八向对称可拖拽调尺寸、子树热区保护、视口钳制分离与双击复位集成回归测试（#1590）。
-
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ModalPlacement,
     ModalSizePreset, PopupMaxSizePolicy, ResizableSpec, ResizeEdges, ResizeHandle,
@@ -115,7 +113,6 @@ fn centered_modal_symmetric_eight_way_resize_preserves_center_and_preview_commit
     assert!((initial_rect.center().x - expected_center.x).abs() <= 0.5);
     assert!((initial_rect.center().y - expected_center.y).abs() <= 0.5);
 
-    // 1. 拖拽右边 +40px：对称扩展宽度 +80px，中心点保持不变；拖拽中仅 Preview 不落库不置脏标。
     let right_handle_pt = Vec2::new(initial_rect.max().x - 2.0, initial_rect.center().y);
     let right_drag_to = Vec2::new(right_handle_pt.x + 40.0, right_handle_pt.y);
 
@@ -147,11 +144,9 @@ fn centered_modal_symmetric_eight_way_resize_preserves_center_and_preview_commit
         "center must stay invariant during drag: got {:?}",
         preview_rect.center()
     );
-    // Preview vs Commit 隔离：释放前不得写入持久化快照或置位脏标。
     assert!(!rt.is_persisted_popup_sizes_dirty());
     assert!(rt.export_persisted_ui_state().popup_sizes.is_empty());
 
-    // 释放指针提交。
     let _ = rt.pointer_up(right_drag_to, PointerButton::Left);
     let _ = rt.frame(1.0 / 60.0);
     assert!(!rt.is_popup_resizing());
@@ -177,45 +172,37 @@ fn centered_modal_symmetric_eight_way_resize_preserves_center_and_preview_commit
     );
     assert_eq!(saved.height, None);
 
-    // 2. 覆盖剩余方向（左上角、右上角、左下角、右下角、左边、上边、下边）对称缩放且中心点不变。
     let cases: [(Vec2, Vec2, Vec2); 7] = [
-        // TopLeft (-20, -15) => (+40, +30)
         (
             Vec2::new(0.0, 0.0),
             Vec2::new(-20.0, -15.0),
             Vec2::new(40.0, 30.0),
         ),
-        // TopRight (-10, +10) => (-20, -20)
         (
             Vec2::new(1.0, 0.0),
             Vec2::new(-10.0, 10.0),
             Vec2::new(-20.0, -20.0),
         ),
-        // BottomLeft (+15, +20) => (-30, +40)
         (
             Vec2::new(0.0, 1.0),
             Vec2::new(15.0, 20.0),
             Vec2::new(-30.0, 40.0),
         ),
-        // BottomRight (+10, -10) => (+20, -20)
         (
             Vec2::new(1.0, 1.0),
             Vec2::new(10.0, -10.0),
             Vec2::new(20.0, -20.0),
         ),
-        // Left (-15, 0) => (+30, 0)
         (
             Vec2::new(0.0, 0.5),
             Vec2::new(-15.0, 0.0),
             Vec2::new(30.0, 0.0),
         ),
-        // Top (0, -10) => (0, +20)
         (
             Vec2::new(0.5, 0.0),
             Vec2::new(0.0, -10.0),
             Vec2::new(0.0, 20.0),
         ),
-        // Bottom (0, +10) => (0, +20)
         (
             Vec2::new(0.5, 1.0),
             Vec2::new(0.0, 10.0),
@@ -287,7 +274,6 @@ fn drag_handle_locks_cursor_degrades_acrylic_and_never_triggers_scrim_dismiss() 
     let _ = rt.frame(1.0 / 60.0);
     let _ = rt.frame(1.0 / 60.0);
 
-    // SurfaceRole::Dialog 在 Acrylic 下亦保持零模糊实底卡片。
     assert!(
         rt.scene().backdrops.is_empty(),
         "modal using SurfaceRole::Dialog must emit zero backdrop blur when idle"
@@ -305,7 +291,6 @@ fn drag_handle_locks_cursor_degrades_acrylic_and_never_triggers_scrim_dismiss() 
     let _ = rt.pointer_down(br_pt, PointerButton::Left);
     let _ = rt.frame(1.0 / 60.0);
 
-    // 指针滑出卡片边界到遮罩区：Resize 光标仍锁定，且保持零背板模糊。
     let far_out = Vec2::new(br_pt.x + 60.0, br_pt.y + 40.0);
     let _ = rt.pointer_move(far_out);
     let _ = rt.frame(1.0 / 60.0);
@@ -319,7 +304,6 @@ fn drag_handle_locks_cursor_degrades_acrylic_and_never_triggers_scrim_dismiss() 
         "modal must remain zero backdrop blur while resizing"
     );
 
-    // 释放指针后未误触遮罩点击。
     let _ = rt.pointer_up(far_out, PointerButton::Left);
     let _ = rt.frame(1.0 / 60.0);
     assert!(
@@ -332,7 +316,6 @@ fn drag_handle_locks_cursor_degrades_acrylic_and_never_triggers_scrim_dismiss() 
         "dragging resize handle must never trigger scrim click dismiss"
     );
 
-    // 明确点击遮罩外侧区域仍正常触发 scrim 点击。
     let scrim_pt = Vec2::new(10.0, 10.0);
     let _ = rt.pointer_move(scrim_pt);
     let _ = rt.pointer_down(scrim_pt, PointerButton::Left);
@@ -361,7 +344,6 @@ fn temporary_viewport_shrink_clamps_effective_size_without_polluting_desired_siz
     let desired_h = desired_rect.height();
     assert!(desired_w > 650.0 && desired_h > 480.0);
 
-    // 主窗口临时缩小至 500×360：有效尺寸钳制至 viewport - 32px（468×328）。
     rt.resize(Vec2::new(500.0, 360.0));
     let _ = rt.frame(1.0 / 60.0);
     let _ = rt.frame(1.0 / 60.0);
@@ -377,7 +359,6 @@ fn temporary_viewport_shrink_clamps_effective_size_without_polluting_desired_siz
         clamped_rect.height()
     );
 
-    // 持久化快照中的 desired_size 绝不被视口临时钳制污染。
     let saved_during_shrink = rt
         .export_persisted_ui_state()
         .popup_sizes
@@ -395,7 +376,6 @@ fn temporary_viewport_shrink_clamps_effective_size_without_polluting_desired_siz
             .is_some_and(|h| (h - desired_h).abs() <= 1.0)
     );
 
-    // 主窗口恢复大尺寸后，模态框自动恢复用户提交的 desired_size。
     rt.resize(large_vp);
     let _ = rt.frame(1.0 / 60.0);
     let _ = rt.frame(1.0 / 60.0);
@@ -424,7 +404,6 @@ fn double_click_edge_resets_default_size_and_marks_persistent_dirty() {
     assert!(rt.take_persisted_popup_sizes_dirty());
     assert!(!rt.is_persisted_popup_sizes_dirty());
 
-    // 在新右边缘双击复位默认尺寸。
     let new_right_pt = Vec2::new(enlarged_rect.max().x - 2.0, enlarged_rect.center().y);
     let _ = rt.pointer_move(new_right_pt);
     let _ = rt.frame(1.0 / 60.0);
@@ -507,7 +486,6 @@ fn docked_right_modal_resizes_single_edge_from_free_side_and_ephemeral_resets_on
     let init = rt.widget_rect(MODAL_CARD_KEY).expect("docked right layout");
     assert!((init.max().x - (viewport.x - 16.0)).abs() <= 0.5);
 
-    // 拖拽自由左侧边向左 -40px：SingleEdge 模式宽度增加 +40px，右侧依然贴边在 viewport.x - 16。
     let left_pt = Vec2::new(init.origin.x + 2.0, init.center().y);
     drag_modal_handle(&mut rt, left_pt, Vec2::new(left_pt.x - 40.0, left_pt.y));
 
@@ -522,7 +500,6 @@ fn docked_right_modal_resizes_single_edge_from_free_side_and_ephemeral_resets_on
     );
     assert!((resized.max().x - (viewport.x - 16.0)).abs() <= 0.5);
 
-    // 关闭再重开：`Ephemeral` 作用域自动清理，恢复默认宽度。
     *rt.state_mut() = false;
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
@@ -597,7 +574,6 @@ fn zero_displacement_tap_on_shrunk_modal_edge_does_not_overwrite_desired_size() 
     let _ = rt.frame(1.0 / 60.0);
     let _ = rt.frame(1.0 / 60.0);
 
-    // 先拖拽放大并提交持久化 desired_size。
     let initial = rt
         .widget_rect(MODAL_CARD_KEY)
         .expect("initial modal layout");
@@ -610,7 +586,6 @@ fn zero_displacement_tap_on_shrunk_modal_edge_does_not_overwrite_desired_size() 
     assert!(rt.take_persisted_popup_sizes_dirty());
     assert!(!rt.is_persisted_popup_sizes_dirty());
 
-    // 临时缩小主窗口，使当帧 effective_size 严格小于 desired_size。
     rt.resize(Vec2::new(500.0, 420.0));
     let _ = rt.frame(1.0 / 60.0);
     let _ = rt.frame(1.0 / 60.0);
@@ -620,7 +595,6 @@ fn zero_displacement_tap_on_shrunk_modal_edge_does_not_overwrite_desired_size() 
         "expected shrunk width < desired_before.width: shrunk={shrunk:?}, desired={desired_before:?}"
     );
 
-    // 在缩小态轻点边缘（按下 -> 零位移 Move -> 释放），不得将 effective_size 误提交覆写 desired_size。
     let tap_pt = Vec2::new(shrunk.max().x - 2.0, shrunk.center().y);
     let _ = rt.pointer_move(tap_pt);
     let _ = rt.frame(1.0 / 60.0);
@@ -647,7 +621,6 @@ fn zero_displacement_tap_on_shrunk_modal_edge_does_not_overwrite_desired_size() 
         "zero-displacement tap must not mark persistent popup sizes dirty"
     );
 
-    // 恢复大视口后应还原原始 desired_size。
     rt.resize(viewport);
     let _ = rt.frame(1.0 / 60.0);
     let _ = rt.frame(1.0 / 60.0);
@@ -683,7 +656,6 @@ fn unmounting_modal_mid_resize_drag_cancels_session_and_clears_cursor_and_native
     assert!(rt.is_native_popup_sync_suppressed());
     assert_eq!(rt.context().cursor, CursorKind::ResizeEastWest);
 
-    // 拖拽途中外部状态直接卸载模态框：帧重建后必须自动取消会话并解除光标与原生窗抑制。
     *rt.state_mut() = false;
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
@@ -801,14 +773,12 @@ fn resizable_modal_preserves_adaptive_scroll_view_after_vertical_resize() {
     let _ = rt.frame(1.0 / 60.0);
 
     let initial_card = rt.widget_rect(MODAL_CARD_KEY).expect("initial modal card");
-    // 长列表在默认态即受安全区高度封顶。
     assert!(
         initial_card.height() <= viewport.y - 32.0 + 0.5,
         "initial long modal must cap within safe area: got {}",
         initial_card.height()
     );
 
-    // 向上拖拽底边缩小模态框高度（显式锁定高度轴），验证拖拽后依然保留 `adaptive_scroll_view_with` 纵向滚动。
     let bottom_pt = Vec2::new(initial_card.center().x, initial_card.max().y - 2.0);
     drag_content_fit_modal(
         &mut rt,
@@ -824,7 +794,6 @@ fn resizable_modal_preserves_adaptive_scroll_view_after_vertical_resize() {
         resized_card.height()
     );
 
-    // 在模态框正文中心派发向下滚轮事件：必须被内部 `adaptive_scroll_view_with` 消费，且首行位移向上移动。
     let first_item_before = rt
         .widget_rect(MODAL_BODY_KEY + 100)
         .expect("first list item rect before scroll");
@@ -847,7 +816,6 @@ fn resizable_modal_preserves_adaptive_scroll_view_after_vertical_resize() {
 
 #[test]
 fn resizable_modal_content_fit_caps_short_content_and_clamps_long_content_without_dead_zone() {
-    // 1. 短内容采用默认 `ContentFit { breathing_room: (64, 48) }`：大幅外拖后严格收敛于 content_fit + breathing_room。
     let short_spec =
         ResizableSpec::new(UiStateScope::Session("modal/content-fit-short".to_owned()))
             .with_min_size(Vec2::new(280.0, 160.0));
@@ -887,7 +855,6 @@ fn resizable_modal_content_fit_caps_short_content_and_clamps_long_content_withou
         expected_max_h
     );
 
-    // 2. 长列表（自然高度 > viewport.y - 32）采用默认 `ContentFit`：高度上限贴合安全区且超限回拖零死区。
     let long_spec = ResizableSpec::new(UiStateScope::Session("modal/content-fit-long".to_owned()))
         .with_min_size(Vec2::new(280.0, 200.0));
     let long_vp = Vec2::new(1000.0, 560.0);
@@ -902,7 +869,6 @@ fn resizable_modal_content_fit_caps_short_content_and_clamps_long_content_withou
     let init_long = long_rt
         .widget_rect(MODAL_CARD_KEY)
         .expect("long modal initial rect");
-    // 先拖矮至约 328dp。
     let bottom_pt = Vec2::new(init_long.center().x, init_long.max().y - 2.0);
     drag_content_fit_modal(
         &mut long_rt,
@@ -914,7 +880,6 @@ fn resizable_modal_content_fit_caps_short_content_and_clamps_long_content_withou
         .expect("long modal shrunk rect");
     assert!(shrunk.height() < safe_h - 100.0);
 
-    // 从底边大幅向外拖超安全区，再立即向内回拖 40px（对称模式应立减约 80px，零回拖死区）。
     let drag_start = Vec2::new(shrunk.center().x, shrunk.max().y - 2.0);
     let overshoot = Vec2::new(drag_start.x, drag_start.y + 300.0);
     let _ = long_rt.pointer_move(drag_start);
@@ -936,7 +901,6 @@ fn resizable_modal_content_fit_caps_short_content_and_clamps_long_content_withou
     let _ = long_rt.pointer_up(overshoot, PointerButton::Left);
     let _ = long_rt.frame(1.0 / 60.0);
 
-    // 提交后紧接反向回拖 30px：若未将 overshoot 脏值落库，则高度立即从 safe_h 减少约 60px（零死区）。
     let cap_bottom = Vec2::new(at_cap.center().x, at_cap.max().y - 2.0);
     drag_content_fit_modal(
         &mut long_rt,
@@ -971,7 +935,6 @@ fn resizable_modal_single_axis_width_drag_keeps_height_adaptive_and_syncs_handle
 
     let default_rect = rt.widget_rect(MODAL_CARD_KEY).expect("default modal rect");
 
-    // 1. 仅向右拖拽右边缘拉宽（+140px => 对称加宽 +280px）：折行减少，高度同帧自动变矮，且 height 保持 None。
     let right_pt = Vec2::new(default_rect.max().x - 2.0, default_rect.center().y);
     drag_content_fit_modal(&mut rt, right_pt, Vec2::new(right_pt.x + 140.0, right_pt.y));
 
@@ -1002,7 +965,6 @@ fn resizable_modal_single_axis_width_drag_keeps_height_adaptive_and_syncs_handle
         "horizontal-only drag must keep height unlocked (None)"
     );
 
-    // 验证 8 向热区与最终渲染矩形边缘严丝合缝（零热区漂移）。
     for handle in ResizeHandle::ALL {
         let h_rect = rt
             .widget_rect(handle.handle_node_key(MODAL_KEY))
@@ -1037,7 +999,6 @@ fn resizable_modal_single_axis_width_drag_keeps_height_adaptive_and_syncs_handle
         widened
     );
 
-    // 2. 向内拉窄右边缘：折行增多，高度自动重新长高。
     let widened_right = Vec2::new(widened.max().x - 2.0, widened.center().y);
     drag_content_fit_modal(
         &mut rt,
@@ -1053,7 +1014,6 @@ fn resizable_modal_single_axis_width_drag_keeps_height_adaptive_and_syncs_handle
         narrowed.height()
     );
 
-    // 3. 双击右边缘一键清除双轴恢复默认自适应。
     let narrowed_right = Vec2::new(narrowed.max().x - 2.0, narrowed.center().y);
     let _ = rt.pointer_move(narrowed_right);
     let _ = rt.frame(1.0 / 60.0);
@@ -1072,7 +1032,6 @@ fn resizable_modal_single_axis_width_drag_keeps_height_adaptive_and_syncs_handle
 
 #[test]
 fn resizable_modal_ignores_exclusion_zones_and_zero_jump_when_default_below_min_size() {
-    // 1. 底层存在非模态左侧工具条 ExclusionZone 时，居中 StandardModal 仍保持整窗对称居中与整窗安全区上限。
     let spec = ResizableSpec::new(UiStateScope::Session("modal/ignore-exclusion".to_owned()))
         .with_min_size(Vec2::new(360.0, 260.0))
         .with_max_size_policy(PopupMaxSizePolicy::SafeArea);
@@ -1099,7 +1058,6 @@ fn resizable_modal_ignores_exclusion_zones_and_zero_jump_when_default_below_min_
         max_card.width()
     );
 
-    // 2. 在窄视口（默认渲染尺寸 < spec.min_size）下起手拖拽零跳变。
     let narrow_spec = ResizableSpec::new(UiStateScope::Session("modal/zero-jump".to_owned()))
         .with_min_size(Vec2::new(420.0, 300.0))
         .with_max_size_policy(PopupMaxSizePolicy::SafeArea);

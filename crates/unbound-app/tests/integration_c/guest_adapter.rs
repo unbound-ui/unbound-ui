@@ -1,23 +1,14 @@
-//! 通过真实运行时驱动的 guest 托管应用测试。
-//!
-//! guest 构建标题与每项一行可点击行；适配器将每行转为按钮。
-//! 点击行必须在 guest 中 reduce 绑定的动作并以新状态重绘该行——
-//! 这正是将 UBMF guest 托管为普通 [`Application`] 的全部意义。
-//!
-
 use app_guest::vtable;
 use unbound_abi::action::{ActionKind, RawAction};
 use unbound_app::{AppEvent, AppRuntime, DirtyFlags, GuestAppAdapter};
 use unbound_host::GuestHost;
 use unbound_math::Vec2;
 
-/// 适配器为第一行分配的键（`RawNodeId` 从 1 开始）。
 const FIRST_ROW: u64 = 3;
 
 fn adapter() -> GuestAppAdapter {
     let mut host = GuestHost::new();
     host.mount_vtable(vtable()).expect("the guest mounts");
-    // 示例初始为空；点击一次创建 "item 1"。
     host.reduce(&RawAction::new(ActionKind::Press, 0))
         .expect("the guest reduces a press");
     GuestAppAdapter::new(host)

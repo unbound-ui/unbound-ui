@@ -1,32 +1,17 @@
-//! Windows 运行时系统图标按需提取器（ADR-0078）。
-//!
-//! 合规与安全红线：
-//! - 仅在 Windows 运行时调用公开 Win32 API（`SHGetStockIconInfo` / `SHGetFileInfoW`）
-//!   按需获取直通 Alpha RGBA8 像素并驻留进程内存图集；
-//! - 严禁持久化落盘、严禁静态提取或随安装包分发任何操作系统图标资产；
-//! - 所有 `HICON` / `HBITMAP` / `HDC` 句柄均在返回前确定性释放，零资源泄漏；
-//! - 非 Windows 平台始终返回 `None`，由上层优雅降级至确定性 `FluentIcon` 矢量回退。
-
 use unbound_icons::SystemIconKind;
 
-/// 运行时提取的直通 Alpha RGBA8 系统图标像素缓冲。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SystemIconPixels {
-    /// 图像宽度（px）。
     pub width: u32,
-    /// 图像高度（px）。
     pub height: u32,
-    /// 直通 Alpha RGBA8 像素数组（长度 `width * height * 4`）。
     pub rgba: Vec<u8>,
 }
 
-/// 当前运行平台是否原生支持运行时系统图标提取。
 #[must_use]
 pub const fn system_icons_available() -> bool {
     cfg!(windows)
 }
 
-/// 按需提取平台原生系统图标（Windows 走 Win32 Shell API，非 Windows 恒返回 `None`）。
 #[must_use]
 pub fn extract_system_icon_rgba(
     kind: &SystemIconKind,
@@ -221,7 +206,6 @@ mod win32_impl {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                     biWidth: w as i32,
-                    // 负高度表示 top-down 扫描行，避免上下颠倒。
                     biHeight: -(h as i32),
                     biPlanes: 1,
                     biBitCount: 32,
@@ -245,7 +229,6 @@ mod win32_impl {
                 )
             };
 
-            // 若 32bpp 彩色位图未携带有效 Alpha，尝试通过 `hbm_mask` 补全不透明通道。
             let has_alpha = bgra.chunks_exact(4).any(|p| p[3] != 0);
             if scanlines > 0 && !has_alpha && !hbm_mask.is_invalid() {
                 let mut mask_bgra = vec![0u8; (w as usize) * (h as usize) * 4];
@@ -263,7 +246,6 @@ mod win32_impl {
                 };
                 if mask_lines > 0 {
                     for (px, mpx) in bgra.chunks_exact_mut(4).zip(mask_bgra.chunks_exact(4)) {
-                        // Mask 位图中黑色（0）代表前景不透明，白色（255）代表透明背景。
                         px[3] = if mpx[0] == 0 { 255 } else { 0 };
                     }
                 }
@@ -276,7 +258,6 @@ mod win32_impl {
                 return None;
             }
 
-            // BGRA → RGBA。
             for px in bgra.chunks_exact_mut(4) {
                 px.swap(0, 2);
             }

@@ -1,7 +1,3 @@
-//! CommandBarFlyout：文本选中或右键时弹出的迷你图标工具条。
-//!
-//! 浮层由一串等宽图标槽位、一条竖向分隔线与右侧「更多」按钮组成。
-//! 槽位数量由描述符固定，悬停与按下只切换填充令牌。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -15,30 +11,20 @@ use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 浮层圆角。
 pub const COMMAND_BAR_FLYOUT_RADIUS: f32 = 8.0;
-/// 图标槽位边长。
 pub const COMMAND_BAR_FLYOUT_ITEM: f32 = 32.0;
 
-/// 迷你工具条浮层描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommandBarFlyoutDesc {
-    /// 浮层矩形。
     pub rect: Rect,
-    /// 左侧图标槽位数量（至少 1）。
     pub items: usize,
-    /// 是否绘制右侧「更多」按钮。
     pub show_more: bool,
-    /// 圆角半径。
     pub radius: f32,
-    /// 禁用交互。
     pub disabled: bool,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl CommandBarFlyoutDesc {
-    /// 创建包含四个图标槽位的浮层。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -51,28 +37,24 @@ impl CommandBarFlyoutDesc {
         }
     }
 
-    /// 设置图标槽位数量。
     #[must_use]
     pub fn with_items(mut self, items: usize) -> Self {
         self.items = items.max(1);
         self
     }
 
-    /// 隐藏「更多」按钮。
     #[must_use]
     pub fn without_more(mut self) -> Self {
         self.show_more = false;
         self
     }
 
-    /// 设置为禁用状态。
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 第 `index` 个图标槽位的矩形。
     #[must_use]
     pub fn item_rect(&self, index: usize) -> Rect {
         let pad = 4.0;
@@ -95,7 +77,6 @@ impl CommandBarFlyoutDesc {
         Rect::new(x, self.rect.origin.y + pad, w, height)
     }
 
-    /// 右侧「更多」按钮矩形。
     #[must_use]
     pub fn more_rect(&self) -> Rect {
         let pad = 4.0;
@@ -108,7 +89,6 @@ impl CommandBarFlyoutDesc {
         )
     }
 
-    /// 竖向分隔线矩形。
     #[must_use]
     pub fn divider_rect(&self) -> Rect {
         let more = self.more_rect();
@@ -121,7 +101,6 @@ impl CommandBarFlyoutDesc {
     }
 }
 
-/// 输出迷你工具条浮层的图元、命中区域与语义节点。
 #[must_use]
 pub fn emit_command_bar_flyout(
     node: u64,
@@ -161,7 +140,6 @@ pub fn emit_command_bar_flyout(
 
     let divider = desc.divider_rect();
     let more = desc.more_rect();
-    // 窄容器下若项区域侵占右侧分隔线或「更多」按钮，隐藏溢出项以禁止重叠。
     let item_right_limit = if desc.show_more {
         divider.origin.x - 2.0
     } else {

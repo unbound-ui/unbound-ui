@@ -1,7 +1,3 @@
-//! 标签页栏：水平滚动的标签页行，带动画选中指示器与 Win11 壳层卡片融合形态。
-//!
-//! 标签页栏仅持有标识与几何信息，从不持有内容。每个标签页由单独调用输出，
-//! 以便关闭按钮拥有独立的命中区域，且调用方可在标签页内放置任意标签字形四边形。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -37,164 +33,119 @@ use crate::{ControlState, PointerPhase, WidgetOutput};
 use unbound_input::KeyName;
 use crate::ergonomics::{TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome};
 
-/// 单个标签页的默认宽度（逻辑像素）。
-///
-/// 落在 WinUI `TabViewItemMinWidth = 100` 与 `TabViewItemMaxWidth = 240` 之间。
 pub const TAB_WIDTH: f32 = 140.0;
 
-/// 自适应模式下单个标签页的最小宽度（WinUI `TabViewItemMinWidth = 100`）。
 pub const TAB_MIN_WIDTH: f32 = 140.0;
 
-/// 自适应模式下单个标签页的最大宽度（WinUI `TabViewItemMaxWidth = 240`）。
 pub const TAB_MAX_WIDTH: f32 = 240.0;
 
-/// 标签页栏默认高度（对齐 Win11 融合标题栏 `48px`：`38px` 标签卡片 + `10px` 顶部留白）。
 pub const TAB_STRIP_HEIGHT: f32 = 48.0;
 
-/// 标准小组件标签（WinUI 3 `SelectorBar` 风格）悬停柔底圆角半径（6px）。
 pub const TAB_STANDARD_CORNER_RADIUS: f32 = 6.0;
 
-/// 标准小组件标签（WinUI 3 `SelectorBar` 风格）居中圆头短胶囊指示条高度（3px）。
 pub const TAB_STANDARD_INDICATOR_HEIGHT: f32 = 3.0;
 
-/// 标准小组件标签短胶囊指示条最小宽度（16px）。
 pub const TAB_STANDARD_INDICATOR_MIN_WIDTH: f32 = 16.0;
 
-/// 标准小组件标签短胶囊指示条最大宽度（24px）。
 pub const TAB_STANDARD_INDICATOR_MAX_WIDTH: f32 = 24.0;
 
-/// 标准小组件标签短胶囊指示条相对标签宽度的比例。
 const TAB_STANDARD_INDICATOR_WIDTH_RATIO: f32 = 0.34;
 
-/// 标准小组件标签短胶囊指示条圆角半径（全圆头：`3.0 / 2 = 1.5`）。
 pub const TAB_STANDARD_INDICATOR_RADIUS: f32 = TAB_STANDARD_INDICATOR_HEIGHT * 0.5;
 
-/// 标准小组件标签短胶囊指示条距控件底边的留白（1px）。
 const TAB_STANDARD_INDICATOR_BOTTOM_INSET: f32 = 1.0;
 
-/// 壳层融合态选中标签顶部圆角半径（对齐 WinUI `OverlayCornerRadius = 8`）。
 pub const TAB_SHELL_CORNER_RADIUS: f32 = SHELL_CHROME_CORNER_RADIUS;
 
-/// 壳层融合态标签卡片高度（对齐 Win11 原生 `36–38px` 尺度，取 `38px`）。
 pub const TAB_SHELL_ITEM_HEIGHT: f32 = SHELL_CHROME_ITEM_HEIGHT;
 
-/// 壳层融合态顶部留白（`48px` 融合标题栏减去 `38px` 标签卡片高度 = `10px`）。
 pub const TAB_SHELL_TOP_INSET: f32 = SHELL_CHROME_TOP_INSET;
 
-/// 壳层融合态首个标签左侧留白（不小于外凹圆角半径 `8px`，防止首标签左外凹角被左边界裁切）。
 pub const TAB_SHELL_LEFT_INSET: f32 = SHELL_CHROME_LEFT_INSET;
 
-/// 关闭按钮图标宽度（对齐 Win11 标签页 `12px` 关闭叉号尺度）。
 pub const TAB_CLOSE: f32 = SHELL_CHROME_CLOSE_GLYPH_SIZE;
 
-/// 壳层融合态关闭按钮独立命中盒边长（24×24，内部居中 12×12 关闭叉号图标）。
 pub const TAB_CLOSE_HIT_SIZE: f32 = SHELL_CHROME_CLOSE_HIT_SIZE;
 
-/// 壳层融合态“+”新增按钮宽度（32×28，圆角 4px）。
 pub const TAB_ADD_WIDTH: f32 = 32.0;
 
-/// 壳层融合态“+”新增按钮高度。
 pub const TAB_ADD_HEIGHT: f32 = 28.0;
 
-/// 壳层融合态“+”新增按钮与末标签之间的水平间距。
 pub const TAB_ADD_GAP: f32 = 4.0;
 
-/// Windows Terminal 风格 `+ | v` 组合按钮右侧下拉菜单按钮宽度（24×28）。
 pub const TAB_ADD_DROPDOWN_WIDTH: f32 = 24.0;
 
-/// 标签栏最左侧常驻「全部标签列表」下拉按钮宽度（28×28，对齐 ADR-0148）。
 pub const TAB_LIST_BUTTON_WIDTH: f32 = 28.0;
 
-/// 标签栏溢出态可视区两侧 `<` / `>` 横向滚动按钮宽度（24×28，对齐 ADR-0148）。
 pub const TAB_SCROLL_BUTTON_WIDTH: f32 = 24.0;
 
-/// Windows Terminal 风格 `+ | v` 组合按钮中间垂直分隔线宽度（1px）。
 pub const TAB_ADD_SPLIT_DIVIDER_W: f32 = TAB_STRIP_ACTION_DIVIDER_W;
 
-/// `+ | v` 组合按钮中间垂直分隔线左右两侧各自的呼吸间隙（2px）。
 pub const TAB_ADD_SPLIT_DIVIDER_GAP: f32 = TAB_STRIP_ACTION_DIVIDER_GAP;
 
-/// 派生单个标签页主体的确定性子热区键。
 #[must_use]
 pub const fn tab_item_node(tabs_key: u64, index: usize) -> u64 {
     tabs_key ^ 0x5441_4249_0000_0000u64 ^ (index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15u64) ^ 1
 }
 
-/// 派生单个标签页关闭按钮（`×`）的确定性子热区键。
 #[must_use]
 pub const fn tab_close_node(tabs_key: u64, index: usize) -> u64 {
     tabs_key ^ 0x5441_4243_0000_0000u64 ^ (index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15u64) ^ 2
 }
 
-/// 派生标签栏末尾新建按钮（`+`）的确定性子热区键。
 #[must_use]
 pub const fn tab_add_node(tabs_key: u64) -> u64 {
     tabs_key ^ 0x5441_4241_0000_0000u64 ^ 0x5441_42FFu64
 }
 
-/// 派生标签栏末尾 `+ | v` 组合按钮右侧下拉菜单按钮的确定性子热区键。
 #[must_use]
 pub const fn tab_add_dropdown_node(tabs_key: u64) -> u64 {
     tabs_key ^ 0x5441_4244_0000_0000u64 ^ 0x5441_42FEu64
 }
 
-/// 派生标签栏前置扩展动作按钮（[`TabStripAction::IconButton`]）的确定性子热区键。
 #[must_use]
 pub const fn tab_leading_action_node(tabs_key: u64, action_id: u64) -> u64 {
     tabs_key ^ 0x5441_424C_0000_0000u64 ^ action_id.wrapping_mul(0x9E37_79B9_7F4A_7C15u64) ^ 3
 }
 
-/// 派生标签栏尾随扩展动作按钮（[`TabStripAction::IconButton`]）的确定性子热区键。
 #[must_use]
 pub const fn tab_trailing_action_node(tabs_key: u64, action_id: u64) -> u64 {
     tabs_key ^ 0x5441_4254_0000_0000u64 ^ action_id.wrapping_mul(0x9E37_79B9_7F4A_7C15u64) ^ 4
 }
 
-/// 派生标签栏最左端常驻「全部标签列表」下拉按钮的确定性子热区键（遵循 ADR-0165 派生规范）。
 #[must_use]
 pub const fn tab_list_dropdown_node(tabs_key: u64) -> u64 {
     unbound_input::derive_item_id(unbound_input::FocusId::new(tabs_key), 0x5441_424C_0001u64).raw()
 }
 
-/// 派生标签栏溢出态左侧 `<` 横向滚动按钮的确定性子热区键（遵循 ADR-0165 派生规范）。
 #[must_use]
 pub const fn tab_scroll_left_node(tabs_key: u64) -> u64 {
     unbound_input::derive_item_id(unbound_input::FocusId::new(tabs_key), 0x5441_4253_0001u64).raw()
 }
 
-/// 派生标签栏溢出态右侧 `>` 横向滚动按钮的确定性子热区键（遵循 ADR-0165 派生规范）。
 #[must_use]
 pub const fn tab_scroll_right_node(tabs_key: u64) -> u64 {
     unbound_input::derive_item_id(unbound_input::FocusId::new(tabs_key), 0x5441_4253_0002u64).raw()
 }
 
-/// `TabView` 视觉风格变体。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TabViewStyle {
-    /// 标准底部指示条风格（向后兼容既有调用与默认差分）。
     #[default]
     Standard,
-    /// Win11 壳层卡片融合风格：顶部圆角卡片与下方表面无缝衔接，无底部蓝条。
     ShellChrome,
 }
 
-/// 标签宽度分配策略。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum TabWidthMode {
-    /// 固定宽度（兼容既有 `tab_width`）。
     #[default]
     Fixed,
-    /// Win11 自适应宽：在 `[min_width, max_width]` 之间随容器宽度弹性缩放。
     Adaptive {
-        /// 单个标签压缩下限（触底后开启水平溢出滚动）。
         min_width: f32,
-        /// 单个标签展开上限。
         max_width: f32,
     },
 }
 
 impl TabWidthMode {
-    /// Win11 标准自适应宽度范围（`100..=240px`）。
     #[must_use]
     pub const fn adaptive_default() -> Self {
         Self::Adaptive {
@@ -204,131 +155,78 @@ impl TabWidthMode {
     }
 }
 
-/// 标签页拖出主窗边界触发独立副窗撕裂的默认逻辑像素阈值。
 pub const TAB_TEAR_OFF_THRESHOLD: f32 = 36.0;
 
-/// `TabView` 交互事件。
 #[derive(Clone, Debug, PartialEq)]
 pub enum TabViewEvent {
-    /// 选中了某个标签页。
     Selected {
-        /// 标签页稳定标识。
         id: u64,
-        /// 标签页索引。
         index: usize,
     },
-    /// 点击关闭按钮请求关闭某个标签页。
     CloseRequested {
-        /// 标签页稳定标识。
         id: u64,
-        /// 标签页索引。
         index: usize,
     },
-    /// 点击“+”按钮请求新建标签页。
     AddClicked,
-    /// 点击 `+ | v` 组合按钮右侧的下拉菜单按钮。
     AddDropdownClicked {
-        /// 下拉按钮自身的逻辑锚点矩形（供宿主对齐弹出菜单）。
         anchor: Rect,
     },
-    /// 点击标签栏最左端常驻「全部标签列表」下拉按钮。
     TabListDropdownClicked {
-        /// 左端下拉按钮自身的逻辑锚点矩形（供宿主对齐弹出全部标签列表浮层）。
         anchor: Rect,
     },
-    /// 点击溢出态左侧 `<` 滚动按钮并向左步进滚动。
     ScrollLeftClicked,
-    /// 点击溢出态右侧 `>` 滚动按钮并向右步进滚动。
     ScrollRightClicked,
-    /// 点击标签栏前置或尾随扩展动作按钮（[`TabStripAction::IconButton`]）。
     ActionClicked {
-        /// 动作稳定标识（对应 [`TabStripAction::IconButton::id`]）。
         id: u64,
-        /// 动作按钮自身的逻辑锚点矩形（供宿主对齐弹出菜单或浮层）。
         anchor: Rect,
     },
-    /// 在某个标签页上请求右键上下文菜单。
     ContextMenuRequested {
-        /// 标签页稳定标识。
         id: u64,
-        /// 标签页索引。
         index: usize,
-        /// 触发菜单的屏幕逻辑坐标。
         screen_pos: [i32; 2],
     },
-    /// 在标签栏内拖拽重排标签页顺序。
     Reordered {
-        /// 标签页稳定标识。
         id: u64,
-        /// 拖拽前索引。
         from_index: usize,
-        /// 拖拽后索引。
         to_index: usize,
     },
-    /// 标签页拖拽指针首次越过 `36dp` 脱离阈值（或窗口边界）瞬间即时触发，供调用方启动实时撕出。
     TearOffThresholdCrossed {
-        /// 标签页稳定标识。
         id: u64,
-        /// 标签页当前索引。
         index: usize,
-        /// 越过脱离阈值瞬间的窗口局部逻辑坐标。
         pos_logical: Vec2,
     },
-    /// 标签页拖出主窗边界或撕裂阈值并释放，请求创建独立原生副窗（向后兼容旧交互）。
     TearOffRequested {
-        /// 标签页稳定标识。
         id: u64,
-        /// 标签页索引。
         index: usize,
-        /// 释放时的屏幕物理坐标（已按 DPI 换算）。
         screen_pos: [i32; 2],
     },
 }
 
-/// 单个标签页拖拽与离窗撕裂会话状态。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TabDragSession {
-    /// 被拖拽标签页的稳定标识。
     pub id: u64,
-    /// 按下时的原始索引。
     pub origin_index: usize,
-    /// 当前重排目标索引。
     pub current_index: usize,
-    /// 按下时的窗口局部逻辑坐标。
     pub press_pos: Vec2,
-    /// 最近一次移动时的窗口局部逻辑坐标。
     pub current_pos: Vec2,
-    /// 当前是否已超出标签栏离窗阈值（处于可撕裂状态）。
     pub detached: bool,
 }
 
-/// 单个标签页。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TabItem {
-    /// 稳定标识，同时用作该标签页的节点 ID。
     pub id: u64,
-    /// 可见标题。
     pub title: String,
-    /// 可选前置 Fluent 图标。
     pub icon: Option<FluentIcon>,
-    /// 统一前置图标槽（支持内置矢量与外部彩色纹理，优先于 `icon`）。
     pub widget_icon: WidgetIcon,
-    /// 该标签页是否带有关闭按钮。
     pub closable: bool,
-    /// 是否为固定标签页（固定标签不展示关闭按钮）。
     pub pinned: bool,
-    /// Optional hover tooltip text.
     pub tooltip: Option<String>,
-    /// Per-tab content opacity (`0.0..=1.0`, default `1.0`) applied to leading icon and title.
     pub opacity: f32,
-    /// Optional bottom-right overlay badge rendered over the leading icon at full opacity (`1.0`).
     pub icon_badge: Option<(FluentIcon, Option<Token>)>,
-    /// 标签卡片外缘的可选 `1.5px` 语义高亮描边颜色令牌。
     pub border_highlight: Option<Token>,
 }
 
 impl TabItem {
-    /// Create a closable tab with default opacity `1.0` and no icon badge.
     #[must_use]
     pub fn new(id: u64, title: impl Into<String>) -> Self {
         Self {
@@ -345,28 +243,24 @@ impl TabItem {
         }
     }
 
-    /// 设为不带关闭按钮。
     #[must_use]
     pub fn fixed(mut self) -> Self {
         self.closable = false;
         self
     }
 
-    /// 设置标签页前置图标。
     #[must_use]
     pub fn with_icon(mut self, icon: FluentIcon) -> Self {
         self.icon = Some(icon);
         self
     }
 
-    /// 设置标签页统一前置图标（支持内置矢量或外部彩色纹理）。
     #[must_use]
     pub fn with_widget_icon(mut self, icon: WidgetIcon) -> Self {
         self.widget_icon = icon;
         self
     }
 
-    /// 解析标签页实际生效的前置图标：优先返回 `widget_icon`，其次回退至 `icon`。
     #[must_use]
     pub fn effective_icon(&self) -> WidgetIcon {
         match &self.widget_icon {
@@ -378,7 +272,6 @@ impl TabItem {
         }
     }
 
-    /// 标记为固定标签页（同时隐藏关闭按钮）。
     #[must_use]
     pub fn pinned(mut self) -> Self {
         self.pinned = true;
@@ -386,28 +279,24 @@ impl TabItem {
         self
     }
 
-    /// Set optional hover tooltip text.
     #[must_use]
     pub fn with_tooltip(mut self, tooltip: impl Into<String>) -> Self {
         self.tooltip = Some(tooltip.into());
         self
     }
 
-    /// Configure per-tab content opacity (`0.0..=1.0`) for the leading icon and title.
     #[must_use]
     pub fn with_opacity(mut self, opacity: f32) -> Self {
         self.opacity = opacity.clamp(0.0, 1.0);
         self
     }
 
-    /// Configure an optional bottom-right overlay badge for the leading icon.
     #[must_use]
     pub const fn with_icon_badge(mut self, badge: Option<(FluentIcon, Option<Token>)>) -> Self {
         self.icon_badge = badge;
         self
     }
 
-    /// 配置标签卡片外缘的可选语义高亮描边颜色令牌。
     #[must_use]
     pub const fn with_border_highlight(mut self, border: Option<Token>) -> Self {
         self.border_highlight = border;
@@ -415,45 +304,27 @@ impl TabItem {
     }
 }
 
-/// 标签页栏的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TabsDesc {
-    /// 标签页栏矩形。
     pub rect: Rect,
-    /// 从左到右排列的标签页列表。
     pub items: Vec<TabItem>,
-    /// 是否为每个标签页显示关闭按钮。
     pub closable: bool,
-    /// 是否显示末尾的“+”按钮。
     pub addable: bool,
-    /// 是否在“+”按钮右侧附带 Windows Terminal 风格下拉菜单按钮（组成 `+ | v` 组合按钮，默认 `false`）。
     pub add_dropdown: bool,
-    /// 单个标签页的固定宽度（在 [`TabWidthMode::Fixed`] 下生效）。
     pub tab_width: f32,
-    /// 视觉风格变体（默认 [`TabViewStyle::Standard`]）。
     pub style: TabViewStyle,
-    /// 标签宽度分配策略（默认 [`TabWidthMode::Fixed`]）。
     pub width_mode: TabWidthMode,
-    /// 在 [`TabViewStyle::ShellChrome`] 模式下是否为激活标签页绘制 1px 外描边（默认 `false`，对齐 Win11 无描边平滑表面衔接）。
     pub shell_active_border: bool,
-    /// 在 [`TabViewStyle::ShellChrome`] 模式下是否启用「无底部横带」独立浮起选中标签模式（默认 `false`，保持既有 attached 融合衔接）。
     pub shell_detached_chrome: bool,
-    /// 在 [`TabViewStyle::ShellChrome`] 模式下是否绘制底部 `1px` 分隔线（默认 `false`，消除局部断头底线；覆盖 attached 与 detached 模式）。
     pub shell_bottom_divider: bool,
-    /// 可选前置声明式操作项列表（渲染于首标签左侧）。
     pub leading_actions: Vec<TabStripAction>,
-    /// 可选尾随声明式操作项列表（紧随末标签之后；为空时由 `addable` / `add_dropdown` 自动合成）。
     pub trailing_actions: Vec<TabStripAction>,
-    /// 是否在标签栏最左端显示常驻 `28px` 全部标签列表下拉按钮（`FluentIcon::ChevronDown`，默认 `false`）。
     pub show_tab_list_button: bool,
-    /// 标签栏溢出时是否在可视区两侧显示 `24px` `<` / `>` 横向滚动按钮（默认 `false`）。
     pub show_overflow_scroll_buttons: bool,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl TabsDesc {
-    /// 使用指定标题列表创建标签页栏。
     #[must_use]
     pub fn new(rect: Rect, titles: &[&str]) -> Self {
         Self {
@@ -480,49 +351,42 @@ impl TabsDesc {
         }
     }
 
-    /// 使用显式标签页标识与标题。
     #[must_use]
     pub fn with_items(mut self, items: Vec<TabItem>) -> Self {
         self.items = items;
         self
     }
 
-    /// 显示或隐藏末尾的“+”按钮。
     #[must_use]
     pub fn with_addable(mut self, addable: bool) -> Self {
         self.addable = addable;
         self
     }
 
-    /// 启用或关闭 `+ | v` 组合按钮右侧的下拉菜单槽位（仅在 `addable == true` 时生效，默认 `false`）。
     #[must_use]
     pub fn with_add_dropdown(mut self, enabled: bool) -> Self {
         self.add_dropdown = enabled;
         self
     }
 
-    /// 覆盖标签页固定宽度。
     #[must_use]
     pub fn with_tab_width(mut self, width: f32) -> Self {
         self.tab_width = width.max(24.0);
         self
     }
 
-    /// 设置视觉风格变体。
     #[must_use]
     pub fn with_style(mut self, style: TabViewStyle) -> Self {
         self.style = style;
         self
     }
 
-    /// 设置标签宽度分配策略。
     #[must_use]
     pub fn with_width_mode(mut self, width_mode: TabWidthMode) -> Self {
         self.width_mode = width_mode;
         self
     }
 
-    /// 按统一的 [`TabSizingSettings`] 同步标签宽度分配模式与尺寸约束。
     #[must_use]
     pub fn with_tab_sizing(self, sizing: TabSizingSettings) -> Self {
         let s = sizing.sanitized();
@@ -537,62 +401,48 @@ impl TabsDesc {
         }
     }
 
-    /// 控制 [`TabViewStyle::ShellChrome`] 激活标签页是否绘制 1px 外描边（默认 `false`，无描边无缝融合）。
     #[must_use]
     pub fn with_shell_active_border(mut self, enabled: bool) -> Self {
         self.shell_active_border = enabled;
         self
     }
 
-    /// 控制 [`TabViewStyle::ShellChrome`] 是否启用「无底部横带」独立浮起选中标签模式（默认 `false`，保持既有 attached 融合衔接）。
-    ///
-    /// 启用后选中标签取消底部外凹圆角并采用与窗口底色清晰区分的浮起表面色；
-    /// 底部 1px 分隔线仍由 [`Self::shell_bottom_divider`] 独立控制（默认 `false` 隐藏）。
     #[must_use]
     pub fn with_shell_detached_chrome(mut self, enabled: bool) -> Self {
         self.shell_detached_chrome = enabled;
         self
     }
 
-    /// 控制 [`TabViewStyle::ShellChrome`] 是否绘制底部 `1px` 分隔线（默认 `false`，覆盖 attached 与 detached 模式）。
-    ///
-    /// 隐藏底线时仍保留 `emit_tabs_strip` 的 3 图元槽位（将双线段 `opacity` 置为 `0.0`），
-    /// 以守住 24 态恒定图元数与 `ADR-0132` 透明占位图元豁免。
     #[must_use]
     pub fn with_shell_bottom_divider(mut self, enabled: bool) -> Self {
         self.shell_bottom_divider = enabled;
         self
     }
 
-    /// 配置标签栏前置操作项列表（渲染于首标签左侧）。
     #[must_use]
     pub fn with_leading_actions(mut self, actions: Vec<TabStripAction>) -> Self {
         self.leading_actions = actions;
         self
     }
 
-    /// 配置标签栏尾随操作项列表（为空时自动回退至 `addable` / `add_dropdown` 合成项）。
     #[must_use]
     pub fn with_trailing_actions(mut self, actions: Vec<TabStripAction>) -> Self {
         self.trailing_actions = actions;
         self
     }
 
-    /// 启用或隐藏最左端常驻 `28px` 全部标签列表下拉按钮（`FluentIcon::ChevronDown`，对齐 ADR-0148）。
     #[must_use]
     pub fn with_show_tab_list_button(mut self, enabled: bool) -> Self {
         self.show_tab_list_button = enabled;
         self
     }
 
-    /// 启用或关闭溢出态两侧 `24px` `<` / `>` 横向滚动按钮（对齐 ADR-0148）。
     #[must_use]
     pub fn with_overflow_scroll_buttons(mut self, enabled: bool) -> Self {
         self.show_overflow_scroll_buttons = enabled;
         self
     }
 
-    /// 解析当前实际生效的尾随操作项列表：当 `trailing_actions` 为空时由 `addable` / `add_dropdown` 自动合成。
     #[must_use]
     pub fn effective_trailing_actions(&self) -> Vec<TabStripAction> {
         if !self.trailing_actions.is_empty() {
@@ -612,27 +462,22 @@ impl TabsDesc {
         }
     }
 
-    /// 标签页数量。
     #[must_use]
     pub fn count(&self) -> usize {
         self.items.len()
     }
 
-    /// 按稳定 [`TabItem::id`] 查找标签页当前索引。
     #[must_use]
     pub fn tab_index_by_id(&self, id: u64) -> Option<usize> {
         self.items.iter().position(|item| item.id == id)
     }
 
-    /// 按稳定 [`TabItem::id`] 查询单项锚点节点键（兼容既有 [`tab_item_node`] 按索引派生键）。
     #[must_use]
     pub fn tab_anchor_node(&self, tabs_key: u64, id: u64) -> Option<u64> {
         let index = self.tab_index_by_id(id)?;
         Some(tab_item_node(tabs_key, index))
     }
 
-    /// 按稳定 [`TabItem::id`] 查询裁剪至标签栏可视范围后的单项锚点矩形；
-    /// 若标签不存在或被滚动完全裁出可视区则返回 `None`。
     #[must_use]
     pub fn tab_anchor_rect(&self, id: u64, scroll: f32) -> Option<Rect> {
         let index = self.tab_index_by_id(id)?;
@@ -640,7 +485,6 @@ impl TabsDesc {
         (rect.size.x > 0.0 && rect.size.y > 0.0).then_some(rect)
     }
 
-    /// 壳层融合态首标签左侧留白；存在最左侧下拉入口时收紧至 `2px` 避免左侧留白过大，标准态恒为 0。
     #[must_use]
     pub(crate) fn shell_left_inset(&self) -> f32 {
         match self.style {
@@ -655,7 +499,6 @@ impl TabsDesc {
         }
     }
 
-    /// 计算单个水平操作项占用宽度（含 `Separator` 两侧各 `2px` 呼吸间隙）。
     #[must_use]
     fn horizontal_action_width(&self, action: &TabStripAction) -> f32 {
         match action {
@@ -671,7 +514,6 @@ impl TabsDesc {
         }
     }
 
-    /// 计算一组水平操作项（不含外侧 `TAB_ADD_GAP`）的紧凑总宽度。
     #[must_use]
     fn actions_span_width(&self, actions: &[TabStripAction]) -> f32 {
         let mut total = 0.0_f32;
@@ -688,7 +530,6 @@ impl TabsDesc {
         total
     }
 
-    /// 前置操作项组总占用宽度（含与首标签之间的 `TAB_ADD_GAP`）。
     #[must_use]
     pub(crate) fn leading_cluster_width(&self) -> f32 {
         if self.leading_actions.is_empty() {
@@ -697,7 +538,6 @@ impl TabsDesc {
         self.actions_span_width(&self.leading_actions) + TAB_ADD_GAP
     }
 
-    /// 末尾操作项组总占用宽度（含 `+` / `| v` 与自定义尾随动作）。
     #[must_use]
     pub(crate) fn add_cluster_width(&self) -> f32 {
         let actions = self.effective_trailing_actions();
@@ -711,7 +551,6 @@ impl TabsDesc {
         }
     }
 
-    /// 最左端常驻下拉按钮槽位总宽度（含与右侧元素之间的 `TAB_ADD_GAP`）。
     #[must_use]
     pub(crate) fn tab_list_slot_width(&self) -> f32 {
         if self.show_tab_list_button {
@@ -721,7 +560,6 @@ impl TabsDesc {
         }
     }
 
-    /// 非溢出态下全部壳层装饰与操作按钮（左留白、左下拉、前置/尾随动作）的总占用宽度。
     #[must_use]
     pub fn chrome_overhead_width(&self) -> f32 {
         self.shell_left_inset()
@@ -730,9 +568,6 @@ impl TabsDesc {
             + self.add_cluster_width()
     }
 
-    /// 当前全部标签页按展开上限（或固定宽度）完整排布时的理想总宽度（含壳层装饰与操作按钮，不含溢出滚动按钮）。
-    ///
-    /// 供融合标题栏等宿主容器作为唯一真相源计算标签条宽度，避免调用方手算常量导致宽度漂移。
     #[must_use]
     pub fn ideal_width(&self) -> f32 {
         let ideal_tab_w = match self.width_mode {
@@ -745,13 +580,11 @@ impl TabsDesc {
         self.chrome_overhead_width() + (self.count() as f32) * ideal_tab_w
     }
 
-    /// 不含溢出滚动按钮时的基础标签条可用宽度。
     #[must_use]
     fn base_strip_width(&self) -> f32 {
         (self.rect.size.x - self.chrome_overhead_width()).max(0.0)
     }
 
-    /// 在给定可用宽度下按当前宽度模式计算单标签宽度。
     #[must_use]
     fn tab_width_for_avail(&self, avail_width: f32) -> f32 {
         match self.width_mode {
@@ -772,7 +605,6 @@ impl TabsDesc {
         }
     }
 
-    /// 当前是否应显示溢出态左右 `<` / `>` 滚动按钮（需开启开关、标签实际溢出且宽度足够容纳两枚按钮）。
     #[must_use]
     pub fn overflow_scroll_buttons_active(&self) -> bool {
         if !self.show_overflow_scroll_buttons || self.count() == 0 {
@@ -787,7 +619,6 @@ impl TabsDesc {
         self.count() as f32 * base_tab_w - base_w > 0.5
     }
 
-    /// 溢出态单侧滚动按钮槽位占用宽度（含 `TAB_ADD_GAP`）。
     #[must_use]
     fn scroll_button_slot_width(&self) -> f32 {
         if self.overflow_scroll_buttons_active() {
@@ -797,7 +628,6 @@ impl TabsDesc {
         }
     }
 
-    /// 标签条可视区起点相对 `self.rect.origin.x` 的左偏移。
     #[must_use]
     fn strip_left_offset(&self) -> f32 {
         self.shell_left_inset()
@@ -806,26 +636,22 @@ impl TabsDesc {
             + self.scroll_button_slot_width()
     }
 
-    /// 不含左侧外凹留白、左端下拉、前置操作项、溢出滚动按钮与尾随操作项的标签页可用宽度。
     #[must_use]
     pub fn strip_width(&self) -> f32 {
         (self.base_strip_width() - self.scroll_button_slot_width() * 2.0).max(0.0)
     }
 
-    /// 当前宽度模式下实际生效的单标签宽度。
     #[must_use]
     pub fn effective_tab_width(&self) -> f32 {
         self.tab_width_for_avail(self.strip_width())
     }
 
-    /// 单次点击 `<` / `>` 按钮的水平步进滚动像素。
     #[must_use]
     pub fn scroll_step(&self) -> f32 {
         let strip = self.strip_width().max(80.0);
         (self.effective_tab_width() * 1.5).max(80.0).min(strip)
     }
 
-    /// 最左端常驻「全部标签列表」下拉按钮逻辑矩形（未开启时返回 `None`）。
     #[must_use]
     pub fn tab_list_button_rect(&self) -> Option<Rect> {
         if !self.show_tab_list_button {
@@ -840,7 +666,6 @@ impl TabsDesc {
         ))
     }
 
-    /// 溢出态左侧 `<` 滚动按钮逻辑矩形（未溢出或未开启时返回 `None`）。
     #[must_use]
     pub fn scroll_left_button_rect(&self) -> Option<Rect> {
         if !self.overflow_scroll_buttons_active() {
@@ -854,7 +679,6 @@ impl TabsDesc {
         Some(Rect::new(x, y, TAB_SCROLL_BUTTON_WIDTH, h))
     }
 
-    /// 溢出态右侧 `>` 滚动按钮逻辑矩形（未溢出或未开启时返回 `None`）。
     #[must_use]
     pub fn scroll_right_button_rect(&self) -> Option<Rect> {
         if !self.overflow_scroll_buttons_active() {
@@ -865,22 +689,16 @@ impl TabsDesc {
         Some(Rect::new(x, y, TAB_SCROLL_BUTTON_WIDTH, h))
     }
 
-    /// 最后一个标签页右边缘齐平前可滚动的最大距离。
     #[must_use]
     pub fn max_scroll(&self) -> f32 {
         (self.count() as f32 * self.effective_tab_width() - self.strip_width()).max(0.0)
     }
 
-    /// 当前标签流是否超出可视宽度并进入水平溢出滚动。
     #[must_use]
     pub fn is_overflowing(&self) -> bool {
         self.max_scroll() > 0.5
     }
 
-    /// 壳层融合态上下留白 `(top_inset, bottom_inset)`；标准态恒为 `(0.0, 0.0)`。
-    ///
-    /// 默认 attached 模式仅保留顶部留白、底边齐平以与下方横带衔接；
-    /// `shell_detached_chrome` 无横带模式在底部留出间距，使浮起标签位于完整闭合的 1px 底边分隔线之上。
     fn shell_vertical_insets(&self) -> (f32, f32) {
         match self.style {
             TabViewStyle::Standard => (0.0, 0.0),
@@ -899,7 +717,6 @@ impl TabsDesc {
         }
     }
 
-    /// 给定滚动偏移下单个标签页的未裁剪矩形。
     #[must_use]
     pub fn raw_tab_rect(&self, index: usize, scroll: f32) -> Rect {
         let w = self.effective_tab_width();
@@ -913,7 +730,6 @@ impl TabsDesc {
         )
     }
 
-    /// 裁剪至标签页栏范围内的单个标签页可见矩形。
     #[must_use]
     pub fn tab_rect(&self, index: usize, scroll: f32) -> Rect {
         let raw = self.raw_tab_rect(index, scroll);
@@ -928,7 +744,6 @@ impl TabsDesc {
         raw.intersect(&strip)
     }
 
-    /// 单个标签页的前置 16×16 图标槽矩形（仅当该标签配置了图标且宽度足够时返回）。
     #[must_use]
     pub fn icon_rect(&self, index: usize, scroll: f32) -> Option<Rect> {
         let tab = self.items.get(index)?;
@@ -947,7 +762,6 @@ impl TabsDesc {
         ))
     }
 
-    /// 单个标签页标题文本的排版矩形（已避让前置图标与右侧关闭按钮）。
     #[must_use]
     pub fn label_rect(&self, index: usize, scroll: f32) -> Rect {
         let visible = self.tab_rect(index, scroll);
@@ -969,7 +783,6 @@ impl TabsDesc {
         Rect::new(x, visible.origin.y, w, visible.size.y)
     }
 
-    /// 单个标签页的关闭按钮矩形（若有）。
     #[must_use]
     pub fn close_rect(&self, index: usize, scroll: f32) -> Option<Rect> {
         let tab = self.items.get(index)?;
@@ -1004,7 +817,6 @@ impl TabsDesc {
         }
     }
 
-    /// 计算操作按钮垂直定位 `(y, height)`。
     #[must_use]
     fn action_vertical_band(&self) -> (f32, f32) {
         match self.style {
@@ -1019,7 +831,6 @@ impl TabsDesc {
         }
     }
 
-    /// 计算所有前置操作项的逻辑矩形列表。
     #[must_use]
     pub fn leading_action_rects(&self) -> Vec<(TabStripAction, Rect)> {
         if self.leading_actions.is_empty() {
@@ -1044,7 +855,6 @@ impl TabsDesc {
         out
     }
 
-    /// 考虑滚动偏移后的所有尾随操作项逻辑矩形列表（含 `addable`/`add_dropdown` 自动合成项）。
     #[must_use]
     pub fn trailing_action_rects_scrolled(&self, scroll: f32) -> Vec<(TabStripAction, Rect)> {
         let actions = self.effective_trailing_actions();
@@ -1090,7 +900,6 @@ impl TabsDesc {
         out
     }
 
-    /// 按动作标识查询前置或尾随自定义按钮的逻辑矩形。
     #[must_use]
     pub fn action_rect_scrolled(&self, action_id: u64, scroll: f32) -> Option<Rect> {
         self.leading_action_rects()
@@ -1102,16 +911,11 @@ impl TabsDesc {
             })
     }
 
-    /// 末尾的“+”按钮矩形（未滚动偏移）。
     #[must_use]
     pub fn add_rect(&self) -> Option<Rect> {
         self.add_rect_scrolled(0.0)
     }
 
-    /// 考虑滚动偏移后的“+”按钮矩形。
-    ///
-    /// 在 [`TabViewStyle::ShellChrome`] 下紧随最后一个标签之后 `4px` 间距，
-    /// 溢出时自动停靠于可视区右沿，不遮挡右侧下拉按钮与窗口控制按钮。
     #[must_use]
     pub fn add_rect_scrolled(&self, scroll: f32) -> Option<Rect> {
         self.trailing_action_rects_scrolled(scroll)
@@ -1120,13 +924,11 @@ impl TabsDesc {
             .find_map(|(action, rect)| matches!(action, TabStripAction::NewTab { .. }).then_some(rect))
     }
 
-    /// 末尾 `+ | v` 组合按钮右侧下拉菜单按钮矩形（未滚动偏移）。
     #[must_use]
     pub fn add_dropdown_rect(&self) -> Option<Rect> {
         self.add_dropdown_rect_scrolled(0.0)
     }
 
-    /// 考虑滚动偏移后的 `+ | v` 组合按钮右侧下拉菜单按钮矩形。
     #[must_use]
     pub fn add_dropdown_rect_scrolled(&self, scroll_offset: f32) -> Option<Rect> {
         self.trailing_action_rects_scrolled(scroll_offset)
@@ -1137,7 +939,6 @@ impl TabsDesc {
             })
     }
 
-    /// 命中测试：判断 `pos` 是否落在某个标签页的关闭按钮内。
     #[must_use]
     pub fn hit_test_close(&self, scroll: f32, pos: Vec2) -> Option<usize> {
         for index in 0..self.count() {
@@ -1150,21 +951,18 @@ impl TabsDesc {
         None
     }
 
-    /// 命中测试：判断 `pos` 是否落在“+”新增按钮内。
     #[must_use]
     pub fn hit_test_add(&self, scroll: f32, pos: Vec2) -> bool {
         self.add_rect_scrolled(scroll)
             .is_some_and(|rect| rect.contains_point(pos))
     }
 
-    /// 命中测试：判断 `pos` 是否落在 `+ | v` 组合按钮右侧的下拉菜单按钮内。
     #[must_use]
     pub fn hit_test_add_dropdown(&self, scroll: f32, pos: Vec2) -> bool {
         self.add_dropdown_rect_scrolled(scroll)
             .is_some_and(|rect| rect.contains_point(pos))
     }
 
-    /// 命中测试：判断 `pos` 是否落在某个可见标签页内。
     #[must_use]
     pub fn hit_test_tab(&self, scroll: f32, pos: Vec2) -> Option<usize> {
         for index in 0..self.count() {
@@ -1176,7 +974,6 @@ impl TabsDesc {
         None
     }
 
-    /// 命中测试：判断 `pos` 是否落在任意非标签控件区域（左端下拉、滚动箭头、关闭、新建与前后置操作按钮）。
     #[must_use]
     pub fn hit_test_non_tab_control(&self, scroll: f32, pos: Vec2) -> bool {
         self.tab_list_button_rect()
@@ -1199,10 +996,6 @@ impl TabsDesc {
                 })
     }
 
-    /// 根据新旧标签索引自动推导水平标签页切换转场方向。
-    ///
-    /// 首次呈现返回 [`NavigationTransitionInfo::Entrance`]，同页返回 [`NavigationTransitionInfo::Suppress`]，
-    /// 向右切返回 [`NavigationTransitionInfo::SlideFromRight`]，向左切返回 [`NavigationTransitionInfo::SlideFromLeft`]。
     #[must_use]
     pub const fn infer_transition(
         &self,
@@ -1212,7 +1005,6 @@ impl TabsDesc {
         infer_horizontal_transition(previous_index, next_index)
     }
 
-    /// 根据新旧标签稳定标识自动推导水平标签页切换转场方向。
     #[must_use]
     pub fn infer_transition_by_id(
         &self,
@@ -1233,7 +1025,6 @@ impl TabsDesc {
         }
     }
 
-    /// 处理左键点击：优先检测最左下拉、溢出滚动箭头、独立关闭按钮与“+”按钮，避免误触标签选中。
     pub fn handle_left_click(&self, state: &mut TabsState, pos: Vec2) -> Option<TabViewEvent> {
         if let Some(anchor) = self.tab_list_button_rect()
             && anchor.contains_point(pos)
@@ -1293,7 +1084,6 @@ impl TabsDesc {
         None
     }
 
-    /// 处理鼠标右键点击：命中标签时发射 [`TabViewEvent::ContextMenuRequested`]。
     #[must_use]
     pub fn handle_right_click(&self, state: &TabsState, pos: Vec2) -> Option<TabViewEvent> {
         let index = self.hit_test_tab(state.scroll_x, pos)?;
@@ -1305,10 +1095,6 @@ impl TabsDesc {
         })
     }
 
-    /// 判断给定局部逻辑坐标是否满足标签离窗撕裂条件。
-    ///
-    /// 当指针离开标签栏垂直/水平阈值 [`TabsState::tear_off_threshold`]，
-    /// 或超出宿主窗口逻辑边界 `window_bounds_logical` 时返回 `true`。
     #[must_use]
     pub fn should_tear_off(
         &self,
@@ -1326,7 +1112,6 @@ impl TabsDesc {
         outside_strip || outside_window
     }
 
-    /// 处理左键按下：若命中标签主体则启动拖拽/撕裂状态机并激活该标签。
     pub fn handle_pointer_press(&self, state: &mut TabsState, pos: Vec2) -> Option<TabViewEvent> {
         if let Some(anchor) = self.tab_list_button_rect()
             && anchor.contains_point(pos)
@@ -1394,8 +1179,6 @@ impl TabsDesc {
         None
     }
 
-    /// 处理拖拽移动：越过 `36dp` 脱离阈值瞬间即时发射 [`TabViewEvent::TearOffThresholdCrossed`]，
-    /// 未脱离时在标签栏内按水平中心线触发重排事件。
     pub fn handle_pointer_move(
         &self,
         state: &mut TabsState,
@@ -1438,7 +1221,6 @@ impl TabsDesc {
         None
     }
 
-    /// 处理左键释放：若超出离窗阈值或窗口边界，按多屏 DPI 换算屏幕物理坐标并发射 [`TabViewEvent::TearOffRequested`]。
     pub fn handle_pointer_release(
         &self,
         state: &mut TabsState,
@@ -1466,24 +1248,15 @@ impl TabsDesc {
     }
 }
 
-/// 标签页栏的实时状态。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TabsState {
-    /// 当前选中的标签页索引。
     pub active: usize,
-    /// 指示器左边缘的动画位置。
     pub indicator_x: Spring,
-    /// 指示器宽度的动画值。
     pub indicator_w: Spring,
-    /// 标签页栏的水平滚动偏移。
     pub scroll_x: f32,
-    /// 正在进行的标签页拖拽与离窗撕裂会话。
     pub dragging: Option<TabDragSession>,
-    /// 触发离窗撕裂的逻辑像素阈值（默认 [`TAB_TEAR_OFF_THRESHOLD`]）。
     pub tear_off_threshold: f32,
-    /// 全局动效治理策略（控制减弱动效瞬切与全局速率倍率）。
     motion_policy: MotionPolicy,
-    /// 弹簧是否已定位到静止目标。
     initialised: bool,
 }
 
@@ -1494,12 +1267,10 @@ impl Default for TabsState {
 }
 
 impl TabsState {
-    /// 创建选中指定标签页的状态。
     #[must_use]
     pub fn new(active: usize) -> Self {
         let mut indicator_x = Spring::new(unbound_anim::SpringPreset::Precise, 0.0);
         let mut indicator_w = Spring::new(unbound_anim::SpringPreset::Precise, 0.0);
-        // 像素坐标空间指示器弹簧采用亚像素静止阈值，避免在不可见残余误差上持续空转超过 1 秒。
         indicator_x.rest_threshold = 0.05;
         indicator_x.rest_velocity = 0.5;
         indicator_w.rest_threshold = 0.05;
@@ -1516,7 +1287,6 @@ impl TabsState {
         }
     }
 
-    /// 处理统一命令目录的标签页命令（保留原有点击/拖拽接口兼容）。
     pub fn handle_command(
         &mut self,
         id: &unbound_input::CommandId,
@@ -1556,13 +1326,11 @@ impl TabsState {
         }
     }
 
-    /// 夹紧到当前标签页数量的激活索引。
     #[must_use]
     pub fn active_index(&self, desc: &TabsDesc) -> usize {
         self.active.min(desc.count().saturating_sub(1))
     }
 
-    /// 激活标签页对应的静止指示器几何信息（WinUI 3 `SelectorBar` 居中短胶囊）。
     #[must_use]
     pub fn indicator_target(&self, desc: &TabsDesc) -> (f32, f32) {
         let index = self.active_index(desc);
@@ -1580,7 +1348,6 @@ impl TabsState {
         (pill_x, pill_w)
     }
 
-    /// 无动画直接将指示器放置到静止位置。
     pub fn snap(&mut self, desc: &TabsDesc) {
         let (x, width) = self.indicator_target(desc);
         self.indicator_x.snap_to(x);
@@ -1588,13 +1355,11 @@ impl TabsState {
         self.initialised = true;
     }
 
-    /// 返回当前生效的全局 [`MotionPolicy`]。
     #[must_use]
     pub const fn motion_policy(&self) -> MotionPolicy {
         self.motion_policy
     }
 
-    /// 设置全局 [`MotionPolicy`]；当 `Movement` 分类需瞬切时立即吸附指示器弹簧至目标值。
     pub fn set_motion_policy(&mut self, policy: MotionPolicy) {
         self.motion_policy = policy;
         if self
@@ -1608,10 +1373,6 @@ impl TabsState {
         }
     }
 
-    /// 将弹簧目标对准当前激活标签页。
-    ///
-    /// 每帧在 [`Self::advance`] 或 [`Self::advance_with_policy`] 之前调用一次；调用方读取
-    /// [`Self::is_animating`] 以决定是否需要下一帧。
     pub fn sync(&mut self, desc: &TabsDesc) {
         if !self.initialised
             || self
@@ -1626,15 +1387,10 @@ impl TabsState {
         self.indicator_w.set_target(width);
     }
 
-    /// 推进弹簧物理步进 `dt` 秒（遵循内部 [`MotionPolicy`]），返回是否仍在运动。
     pub fn advance(&mut self, dt: f32) -> bool {
         self.advance_with_policy(dt, self.motion_policy)
     }
 
-    /// 在显式传入的 [`MotionPolicy`] 约束下推进指示器弹簧 `dt` 秒，返回是否仍在运动。
-    ///
-    /// 当 `policy.reduced_motion == true` 时单步瞬切至终态并返回 `false`；
-    /// 否则按 `policy.speed_scale` 等比缩放步进时长。
     pub fn advance_with_policy(&mut self, dt: f32, policy: MotionPolicy) -> bool {
         let moving_x = self
             .indicator_x
@@ -1645,13 +1401,11 @@ impl TabsState {
         moving_x || moving_w
     }
 
-    /// 指示器是否仍在运动。
     #[must_use]
     pub fn is_animating(&self) -> bool {
         !self.indicator_x.is_settled() || !self.indicator_w.is_settled()
     }
 
-    /// 动画中的指示器矩形（WinUI 3 `SelectorBar` 居中圆头短胶囊，高 3px、距底 1px）。
     #[must_use]
     pub fn indicator_rect(&self, desc: &TabsDesc) -> Rect {
         Rect::new(
@@ -1664,7 +1418,6 @@ impl TabsState {
         )
     }
 
-    /// 激活标签页并滚动使其可见，返回选中项是否变化。
     pub fn activate(&mut self, desc: &TabsDesc, index: usize) -> bool {
         if index >= desc.count() || index == self.active_index(desc) {
             return false;
@@ -1674,7 +1427,6 @@ impl TabsState {
         true
     }
 
-    /// 滚动使指定标签页完全可见。
     pub fn reveal(&mut self, desc: &TabsDesc, index: usize) {
         let tab_w = desc.effective_tab_width();
         let left = index as f32 * tab_w;
@@ -1688,7 +1440,6 @@ impl TabsState {
         self.scroll_x = self.scroll_x.clamp(0.0, desc.max_scroll());
     }
 
-    /// 按滚轮增量滚动。
     pub fn scroll_by(&mut self, desc: &TabsDesc, delta: f32) -> bool {
         let next = (self.scroll_x + delta).clamp(0.0, desc.max_scroll());
         let changed = (next - self.scroll_x).abs() > 1e-4;
@@ -1697,20 +1448,14 @@ impl TabsState {
     }
 }
 
-/// 聚焦后的标签页栏可识别的按键。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TabsKey {
-    /// 选择上一个标签页（循环）。
     Left,
-    /// 选择下一个标签页（循环）。
     Right,
-    /// 选择第一个标签页。
     Home,
-    /// 选择最后一个标签页。
     End,
 }
 
-/// 将单次按键归约为下一个激活索引。
 #[must_use]
 pub fn reduce_tabs_key(desc: &TabsDesc, active: usize, key: TabsKey) -> usize {
     let count = desc.count();
@@ -1725,58 +1470,39 @@ pub fn reduce_tabs_key(desc: &TabsDesc, active: usize, key: TabsKey) -> usize {
     }
 }
 
-/// 标签页栏绘制所用的颜色槽位。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TabsTokens {
-    /// 标签页栏背景。
     pub strip: Token,
-    /// 标签页栏细分隔线。
     pub border: Token,
-    /// 空闲标签页。
     pub tab: Token,
-    /// 悬停标签页。
     pub tab_hover: Token,
-    /// 激活标签页。
     pub tab_active: Token,
-    /// 空闲标签页文本。
     pub tab_text: Token,
-    /// 激活标签页文本。
     pub tab_text_active: Token,
-    /// 选中指示器。
     pub indicator: Token,
-    /// 关闭图标。
     pub close: Token,
-    /// 悬停状态的关闭图标。
     pub close_hover: Token,
-    /// 键盘焦点环。
     pub focus_ring: Token,
 }
 
 impl TabsTokens {
-    /// 标准配色集。
     #[must_use]
     pub fn standard() -> Self {
         Self {
-            // `TabViewBackground` 保持透明以遵守单一底板所有权（保留背景图元槽位以守住 24 态恒定图元数）。
             strip: Token::NONE,
-            // `TabViewBorderBrush` = CardStrokeColorDefault。
             border: Token::CARD_BORDER,
             tab: Token::NONE,
-            // `TabViewItemHeaderBackgroundPointerOver` = LayerOnMicaBaseAltFillColorSecondary。
             tab_hover: Token::NAV_HOVER,
-            // WinUI 3 `SelectorBar` 静息激活态不铺底块，依靠文本对比与居中短胶囊表达选中。
             tab_active: Token::NONE,
             tab_text: Token::TEXT_SECONDARY,
             tab_text_active: Token::TEXT_PRIMARY,
             indicator: Token::PRIMARY,
-            // `TabViewItemHeaderCloseButtonForeground` = TextFillColorPrimary。
             close: Token::TEXT_PRIMARY,
             close_hover: Token::TEXT_PRIMARY,
             focus_ring: Token::FOCUS_RING,
         }
     }
 
-    /// Win11 壳层融合态配色集（激活标签与底部外凹圆角共享半透明云母叠加层 [`Token::CHROME_SURFACE`]）。
     #[must_use]
     pub fn shell_chrome() -> Self {
         let shared = ShellChromeTabTokens::attached();
@@ -1792,7 +1518,6 @@ impl TabsTokens {
         }
     }
 
-    /// Win11 壳层融合态「无底部横带」独立浮起配色集（激活标签采用与窗口底色 [`Token::SURFACE`] 明确区分的 [`Token::SURFACE_RAISED`]）。
     #[must_use]
     pub fn shell_chrome_detached() -> Self {
         let shared = ShellChromeTabTokens::detached();
@@ -1802,7 +1527,6 @@ impl TabsTokens {
         }
     }
 
-    /// 按 [`TabsDesc`] 的视觉样式与无横带模式解析默认配色集。
     #[must_use]
     pub fn for_desc(desc: &TabsDesc) -> Self {
         match desc.style {
@@ -1815,14 +1539,12 @@ impl TabsTokens {
     }
 }
 
-/// 输出标签页栏背景、细分隔线与动画指示器。
 #[must_use]
 pub fn emit_tabs_strip(desc: &TabsDesc, state: &TabsState, tokens: TabsTokens) -> WidgetOutput {
     let mut primitives = Vec::with_capacity(3);
     match desc.style {
         TabViewStyle::Standard => {
             primitives.push(surface(desc.rect, 0.0, tokens.strip, desc.z));
-            // WinUI 3 `SelectorBar` 风格不绘制通栏灰底线；保留透明占位图元以守住 3 图元 `stable_shape`。
             let line = Rect::new(
                 desc.rect.origin.x,
                 desc.rect.max().y - 1.0,
@@ -1843,7 +1565,6 @@ pub fn emit_tabs_strip(desc: &TabsDesc, state: &TabsState, tokens: TabsTokens) -
             bottom_line.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(desc.z, 0.0);
             primitives.push(bottom_line);
             if desc.count() > 0 {
-                // 抬升至 `desc.z + 1`，避免被同 Z 序 `emit_tab` 悬停或自定义底板覆盖（#2171）。
                 primitives.push(surface(
                     state.indicator_rect(desc),
                     TAB_STANDARD_INDICATOR_RADIUS,
@@ -1853,13 +1574,7 @@ pub fn emit_tabs_strip(desc: &TabsDesc, state: &TabsState, tokens: TabsTokens) -
             }
         }
         TabViewStyle::ShellChrome => {
-            // 壳层融合态底板透明以透出 TitleBarChrome 的 HEADER_BG。
             primitives.push(surface(desc.rect, 0.0, Token::NONE, desc.z));
-            // 底部 1px 分隔线（默认 `shell_bottom_divider == false` 隐藏以消除局部断头底线，
-            // 同时严格保留双 `PrimType::Line` 占位槽位并将 `opacity` 置为 `0.0`，
-            // 守住 3 图元 `stable_shape` 门禁与 `ADR-0132` 透明占位图元豁免）：
-            // - 显式启用 `shell_bottom_divider` 时，attached 模式绕过当前选中标签底边与左右外凹圆角，
-            //   `shell_detached_chrome` 无横带模式完整闭合底边 1px 分隔线。
             let y = desc.rect.max().y - 1.0;
             let flare_r = TAB_SHELL_CORNER_RADIUS;
             let (left_w, right_x, right_w) = if desc.shell_detached_chrome || desc.count() == 0 {
@@ -1920,7 +1635,6 @@ pub fn emit_tabs_strip(desc: &TabsDesc, state: &TabsState, tokens: TabsTokens) -
     }
 }
 
-/// 输出单个标签页。
 #[must_use]
 pub fn emit_tab(
     desc: &TabsDesc,
@@ -1976,7 +1690,6 @@ pub fn emit_tab(
                 hover_fill: tokens.tab_hover,
                 ..ShellChromeTabTokens::attached()
             };
-            // 1. 标签卡片底板（共享 ShellChrome 视觉内核：attached 顶圆角 8px + 底直角 0px；detached 四角 8px）。
             primitives.push(emit_shell_chrome_tab_card_surface(
                 rect,
                 active,
@@ -1988,7 +1701,6 @@ pub fn emit_tab(
                 desc.z,
                 1.0,
             ));
-            // 2~4. 选中态顶/左/右 1px CARD_BORDER 描边（无底边），非选中态透明度 0 保持图元数恒定。
             let border_opacity = if active && desc.shell_active_border {
                 1.0
             } else {
@@ -2050,7 +1762,6 @@ pub fn emit_tab(
                 GpuPrimitiveInstance::pack_z_opacity(desc.z, border_opacity);
             primitives.push(right_border);
 
-            // 5. 相邻非选中标签之间的 1px × 16px DIVIDER 竖线（紧邻选中或悬停标签时隐藏）。
             let active_idx = state.active_index(desc);
             let show_divider = !active
                 && control.phase == PointerPhase::Idle
@@ -2064,7 +1775,6 @@ pub fn emit_tab(
                 1.0,
             ));
 
-            // 6~7. 左右底部外凹圆角（始终发射以保持 24 态图元数恒定，非激活态与无横带模式不透明度置 0）。
             primitives.extend(emit_shell_chrome_concave_flares(
                 rect,
                 active && !detached,
@@ -2077,8 +1787,6 @@ pub fn emit_tab(
         }
     };
 
-    // 标签动态高亮选框采用纯外扩 PrimType::Stroke（ADR-0084），不内侵标签内容区；
-    // 无高亮时保持透明槽位以维持图元数恒定。
     let (highlight_token, highlight_opacity) = match item.border_highlight {
         Some(highlight) => (highlight, 1.0),
         None => (Token::NONE, 0.0),
@@ -2168,10 +1876,6 @@ pub fn emit_tab(
     }
 }
 
-/// 输出单个标签页的关闭按钮。
-///
-/// 关闭按钮拥有独立节点，使点击“×”不会被误判为点击标签页，
-/// 且辅助技术可以单独播报。
 #[must_use]
 pub fn emit_tab_close(
     node: u64,
@@ -2235,7 +1939,6 @@ pub fn emit_tab_close(
     }
 }
 
-/// 输出末尾的“+”按钮（按给定水平滚动偏移定位，复用共享 4px 全圆角图标按钮原语）。
 #[must_use]
 fn emit_tabs_add_scrolled(
     node: u64,
@@ -2265,7 +1968,6 @@ fn emit_tabs_add_scrolled(
     })
 }
 
-/// 输出末尾的“+”按钮。
 #[must_use]
 pub fn emit_tabs_add(
     node: u64,
@@ -2276,7 +1978,6 @@ pub fn emit_tabs_add(
     emit_tabs_add_scrolled(node, desc, 0.0, control, tokens)
 }
 
-/// 输出 `+ | v` 组合按钮的 `1px` 垂直细分隔线（两侧各留 `2px` 呼吸间隙）与右侧 4px 全圆角下拉菜单按钮。
 #[must_use]
 pub fn emit_tabs_add_dropdown(
     node: u64,
@@ -2317,7 +2018,6 @@ pub fn emit_tabs_add_dropdown(
     btn_out
 }
 
-/// 发射单个水平标签栏声明式操作项（含前置/尾随 `NewTab` / `TabListDropdown` / `Separator` / `IconButton`）。
 #[expect(clippy::too_many_arguments)]
 fn emit_horizontal_tab_strip_action(
     tabs_node: u64,
@@ -2456,7 +2156,6 @@ fn emit_horizontal_tab_strip_action(
     }
 }
 
-/// 构造水平标签栏的声明式 [`FocusScope`]（`TabNavigationMode::Once` + 水平循环 `ManualActivate` 漫游）。
 #[must_use]
 pub const fn tabs_focus_scope(node: u64) -> FocusScope {
     FocusScope::new(ScopeId::from_raw(node))
@@ -2467,10 +2166,6 @@ pub const fn tabs_focus_scope(node: u64) -> FocusScope {
         )
 }
 
-/// 使用调用方提供的通用子部件与扩展动作 [`ControlState`] 解析函数发射完整标签页栏。
-///
-/// 支持 `leading_actions` / `trailing_actions` 全量声明式动作项（并在 `trailing_actions` 为空时
-/// 自动兼容 `addable` / `add_dropdown` 旧开关与既有节点键）。
 #[must_use]
 pub fn emit_tabs_with_action_control_states(
     node: u64,
@@ -2721,9 +2416,6 @@ pub fn emit_tabs_with_action_control_states(
 
     out.end_focus_scope();
 
-    // 顶层标签栏兜底热区置于子热区之下（`z - 1`），避免抢占子标签、关闭按钮或操作按钮的命中。
-    // `ShellChrome` 模式下仅收缩至实际内容包围盒（左缘至最右侧标签/操作按钮右缘），
-    // 右侧视觉空白不再发射 `CONTROL_LAYER` 兜底热区，从而天然透传给底层 `TITLE_BAR_DRAG_ID`。
     let fallback_hit_rect = match desc.style {
         TabViewStyle::Standard => Some(desc.rect),
         TabViewStyle::ShellChrome => {
@@ -2746,7 +2438,6 @@ pub fn emit_tabs_with_action_control_states(
     out
 }
 
-/// 使用调用方提供的独立子部件 [`ControlState`] 解析函数发射完整标签页栏（支持 `+ | v` 独立下拉按钮态）。
 #[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn emit_tabs_with_split_add_control_states(
@@ -2784,11 +2475,6 @@ pub fn emit_tabs_with_split_add_control_states(
     )
 }
 
-/// 使用调用方提供的独立子部件 [`ControlState`] 解析函数发射完整标签页栏。
-///
-/// 合并各标签页、关闭按钮与新建按钮的输出时统一通过 [`WidgetOutput::append_child_primitives`]
-/// 重定位 `extra_payload_idx`，并为每个可见标签页、关闭按钮（更高 `z` 序）与新建按钮注册独立
-/// `sub_hits` / `sub_a11y` / `sub_focus_order`。
 #[must_use]
 pub fn emit_tabs_with_control_states(
     node: u64,
@@ -2816,7 +2502,6 @@ pub fn emit_tabs_with_control_states(
 }
 
 impl TabsDesc {
-    /// 创建无 Rect 的标签页栏描述符。
     #[must_use]
     pub fn titles(titles: &[&str]) -> Self {
         Self::new(Rect::ZERO, titles)
@@ -2911,13 +2596,11 @@ impl UiWidget for TabsDesc {
                     WidgetReduceOutcome::ignored()
                 }
             }
-            // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
             WidgetInputEvent::KeyDown(chord) => {
                 let count = desc.count();
                 if count == 0 || chord.ctrl || chord.alt || chord.meta {
                     return WidgetReduceOutcome::ignored();
                 }
-                // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
                 let next = match chord.key {
                     KeyName::Named("Space") | KeyName::Char(' ') => ctx
                         .active_sub_key
@@ -2997,7 +2680,6 @@ mod tests {
         let state = TabsState::new(0);
         let tokens = TabsTokens::standard();
 
-        // 默认 ShellChrome 激活标签页无外描边（三段边线透明度为 0）
         let active_out = emit_tab(&desc, &state, 0, ControlState::default(), &[], tokens);
         for border_prim in &active_out.primitives[1..=3] {
             assert_eq!(
@@ -3007,7 +2689,6 @@ mod tests {
             );
         }
 
-        // 显式启用 shell_active_border(true) 时恢复 1px 外描边，且图元数恒定
         let bordered_desc = desc.clone().with_shell_active_border(true);
         let bordered_out = emit_tab(
             &bordered_desc,
@@ -3025,7 +2706,6 @@ mod tests {
             );
         }
 
-        // ShellChrome 新建 `+` 按钮统一复用 4px 全圆角共享原语与 FluentIcon::Plus
         let add_out = emit_tabs_add(99, &desc, ControlState::default(), tokens);
         assert_eq!(add_out.primitives.len(), 1);
         assert_eq!(add_out.primitives[0].radii(), [TAB_STRIP_ACTION_RADIUS; 4]);
@@ -3045,7 +2725,6 @@ mod tests {
     #[test]
     fn a_tab_past_the_strip_is_clipped_away() {
         let desc = desc();
-        // 300 px 宽，140 px 标签页：标签页 2 从 280 开始，可见 20 px。
         let third = desc.tab_rect(2, 0.0);
         assert_eq!(third.origin.x, 280.0);
         assert_eq!(third.size.x, 20.0);
@@ -3244,7 +2923,6 @@ mod tests {
 
     #[test]
     fn adaptive_width_clamps_between_min_and_max_and_triggers_overflow() {
-        // 宽容器：2 个标签上限夹紧至 240px，首标签留出左侧外凹留白，且 `+` 按钮紧随末标签流末端。
         let wide = shell_desc(800.0, 2);
         assert_eq!(wide.effective_tab_width(), TAB_MAX_WIDTH);
         assert!(!wide.is_overflowing());
@@ -3257,12 +2935,10 @@ mod tests {
         assert_eq!(add.size.x, TAB_ADD_WIDTH);
         assert_eq!(add.size.y, TAB_ADD_HEIGHT);
 
-        // 中等容器：4 个标签按 strip_width 等分压缩至 (644 - 8 - 36) / 4 = 150px。
         let medium = shell_desc(636.0 + TAB_SHELL_LEFT_INSET, 4);
         assert_eq!(medium.effective_tab_width(), 150.0);
         assert!(!medium.is_overflowing());
 
-        // 窄容器：6 个标签触底 140px 并开启水平溢出滚动，`+` 按钮停靠可视区右沿。
         let narrow = shell_desc(436.0 + TAB_SHELL_LEFT_INSET, 6);
         assert_eq!(narrow.effective_tab_width(), TAB_MIN_WIDTH);
         assert!(narrow.is_overflowing());
@@ -3312,13 +2988,11 @@ mod tests {
         let state = TabsState::new(1);
         let tokens = TabsTokens::shell_chrome();
 
-        // 默认隐藏底线时仍保留 3 图元槽位且双线段 opacity 归零。
         let strip = emit_tabs_strip(&desc, &state, tokens);
         assert_eq!(strip.primitives.len(), 3);
         assert_eq!(strip.primitives[1].opacity(), 0.0);
         assert_eq!(strip.primitives[2].opacity(), 0.0);
 
-        // 显式启用 shell_bottom_divider(true) 后恢复底线，并避让左右外凹圆角区域。
         let divided_desc = desc.clone().with_shell_bottom_divider(true);
         let divided_strip = emit_tabs_strip(&divided_desc, &state, tokens);
         assert_eq!(divided_strip.primitives.len(), 3);
@@ -3339,7 +3013,6 @@ mod tests {
             active_tab.primitives[0].fill_token_or_uv,
             u32::from(Token::CHROME_SURFACE.raw())
         );
-        // 左右外凹圆角图元位于索引 5、6，激活态不透明度为 1.0。
         assert_eq!(
             active_tab.primitives[5].prim_type(),
             PrimType::ConcaveCorner
@@ -3350,18 +3023,15 @@ mod tests {
         );
         assert_eq!(active_tab.primitives[5].opacity(), 1.0);
         assert_eq!(active_tab.primitives[6].opacity(), 1.0);
-        // 顶/左/右描边透明度为 1.0，右侧非选中分隔线透明度为 0.0。
         assert_eq!(active_tab.primitives[1].opacity(), 1.0);
         assert_eq!(active_tab.primitives[2].opacity(), 1.0);
         assert_eq!(active_tab.primitives[3].opacity(), 1.0);
         assert_eq!(active_tab.primitives[4].opacity(), 0.0);
 
-        // 非选中标签 0 紧邻选中标签 1，分隔线应自动隐藏。
         let adjacent_inactive = emit_tab(&desc, &state, 0, ControlState::default(), &[], tokens);
         assert_eq!(adjacent_inactive.primitives[1].opacity(), 0.0);
         assert_eq!(adjacent_inactive.primitives[4].opacity(), 0.0);
 
-        // 两个连续非选中标签（active=2 时标签 0 与标签 1 之间）应显示 1px × 16px 分隔竖线。
         let state_last = TabsState::new(2);
         let non_adjacent = emit_tab(&desc, &state_last, 0, ControlState::default(), &[], tokens);
         assert_eq!(non_adjacent.primitives[4].opacity(), 1.0);
@@ -3382,7 +3052,6 @@ mod tests {
         assert_eq!(close_rect.size.x, TAB_CLOSE_HIT_SIZE);
         assert_eq!(close_rect.size.y, TAB_CLOSE_HIT_SIZE);
 
-        // 点击标签 1 的关闭按钮：发射 CloseRequested 且不得误触选中标签 1。
         let close_evt = desc.handle_left_click(&mut state, close_rect.center());
         assert_eq!(
             close_evt,
@@ -3390,20 +3059,17 @@ mod tests {
         );
         assert_eq!(state.active, 0);
 
-        // 点击标签 1 标题区：切换激活至标签 1。
         let label_center = desc.label_rect(1, 0.0).center();
         let select_evt = desc.handle_left_click(&mut state, label_center);
         assert_eq!(select_evt, Some(TabViewEvent::Selected { id: 2, index: 1 }));
         assert_eq!(state.active, 1);
 
-        // 点击 `+` 按钮：发射 AddClicked。
         let add_center = desc.add_rect().expect("addable").center();
         assert_eq!(
             desc.handle_left_click(&mut state, add_center),
             Some(TabViewEvent::AddClicked)
         );
 
-        // 右键点击标签 0：发射 ContextMenuRequested。
         let tab0_center = desc.tab_rect(0, 0.0).center();
         let right_pos = Vec2::new(tab0_center.x + 2.4, tab0_center.y);
         assert_eq!(
@@ -3535,7 +3201,6 @@ mod tests {
         let close_rects: Vec<Rect> = (0..3).filter_map(|i| desc.close_rect(i, 0.0)).collect();
         assert_eq!(close_rects.len(), 3);
 
-        // 校验所有含载荷图元的索引均不越界且无重复覆盖（每个含载荷图元独占自己的载荷槽）。
         let mut seen_payload_indices = std::collections::HashSet::new();
         let mut close_curve_count = 0usize;
         let mut glyph_count = 0usize;
@@ -3571,7 +3236,6 @@ mod tests {
                 }
             }
         }
-        // 3 个标签页各含 2 条关闭叉号斜线（共 6 条）、多标签字形，以及 1 个内置图标 + 1 个外部纹理图标指令。
         assert_eq!(
             close_curve_count, 6,
             "expected 6 close curves across 3 tabs"
@@ -3593,7 +3257,6 @@ mod tests {
             "expected external texture 52 draw command"
         );
 
-        // 校验子热区注册：3 个标签主体 + 3 个关闭按钮（更高 z 序）+ 1 个新建按钮。
         let item_hit_0 = out
             .sub_hits
             .iter()
@@ -3638,7 +3301,6 @@ mod tests {
         );
         let mut state = TabsState::new(0);
 
-        // 1) 在标签栏内部水平拖拽重排：Tab A -> index 1
         let tab0_center = desc.tab_rect(0, 0.0).center();
         let press_ev = desc.handle_pointer_press(&mut state, tab0_center);
         assert!(matches!(
@@ -3659,12 +3321,10 @@ mod tests {
                 ..
             })
         ));
-        // 回到标签栏内释放不应触发撕裂。
         let drop_inside =
             desc.handle_pointer_release(&mut state, tab1_center, (100, 50), Some((1200, 900)), 1.5);
         assert!(drop_inside.is_none());
 
-        // 2) 拖出 36dp 脱离阈值瞬间即时触发 TearOffThresholdCrossed；释放时仍保留 TearOffRequested 兼容。
         let press_ev2 = desc.handle_pointer_press(&mut state, tab0_center);
         assert!(press_ev2.is_some());
         let outside_pos = Vec2::new(220.0, 120.0);
@@ -3809,7 +3469,6 @@ mod tests {
             &[],
             TabsTokens::standard(),
         );
-        // 底板不向内描边，高亮以纯外扩 PrimType::Stroke 绘制于标签外侧且图元数恒定。
         assert_eq!(std_out.primitives[0].border_width, 0);
         assert_eq!(std_out.primitives.len(), std_plain.primitives.len());
         let std_outline = std_out
@@ -3910,7 +3569,6 @@ mod tests {
             regions
         };
 
-        // 1) ShellChrome 含 `+ | v` 组合按钮：兜底热区止于 `v` 右缘，右侧空白透传给 TITLE_BAR_DRAG_ID。
         let desc_split = TabsDesc::new(Rect::new(40.0, 0.0, 720.0, TAB_STRIP_HEIGHT), &[])
             .with_items(vec![TabItem::new(1, "Alpha"), TabItem::new(2, "Beta")])
             .with_addable(true)
@@ -3964,7 +3622,6 @@ mod tests {
             Some(TITLE_BAR_DRAG_ID)
         );
 
-        // 2) ShellChrome 仅 `+` 按钮（无下拉）：兜底热区止于 `+` 右缘，右侧空白透传。
         let desc_add = desc_split.clone().with_add_dropdown(false);
         let out_add = emit_tabs_with_split_add_control_states(
             tabs_key,
@@ -3989,7 +3646,6 @@ mod tests {
             Some(TITLE_BAR_DRAG_ID)
         );
 
-        // 3) ShellChrome 无 `+` 按钮：兜底热区止于最后一个标签右缘，右侧空白透传。
         let desc_no_add = desc_add.clone().with_addable(false);
         let out_no_add = emit_tabs_with_split_add_control_states(
             tabs_key,
@@ -4014,7 +3670,6 @@ mod tests {
             Some(TITLE_BAR_DRAG_ID)
         );
 
-        // 4) ShellChrome 0 标签且无 `+` 按钮：不发射兜底热区，整条区域透传给 TITLE_BAR_DRAG_ID。
         let desc_empty = TabsDesc::new(Rect::new(40.0, 0.0, 720.0, TAB_STRIP_HEIGHT), &[])
             .with_addable(false)
             .with_style(TabViewStyle::ShellChrome);
@@ -4126,7 +3781,6 @@ mod tests {
             Some(TabViewEvent::Selected { index: 1, .. })
         ));
 
-        // 恰好停留在 36dp 阈值边界上（40 + 36 = 76）：不触发脱离事件。
         let at_edge = Vec2::new(tab1_center.x, desc.rect.max().y + TAB_TEAR_OFF_THRESHOLD);
         assert_eq!(
             desc.handle_pointer_move(&mut state, at_edge, win_bounds),
@@ -4134,7 +3788,6 @@ mod tests {
         );
         assert!(state.dragging.is_some_and(|d| !d.detached));
 
-        // 越过 36dp 脱离阈值（40 + 36.5 = 76.5）：瞬间即时发射 TearOffThresholdCrossed。
         let crossed = Vec2::new(
             tab1_center.x,
             desc.rect.max().y + TAB_TEAR_OFF_THRESHOLD + 0.5,
@@ -4149,14 +3802,12 @@ mod tests {
         );
         assert!(state.dragging.is_some_and(|d| d.detached));
 
-        // 持续在阈值外移动不得重复刷屏发射 TearOffThresholdCrossed。
         let further = Vec2::new(tab1_center.x + 12.0, crossed.y + 24.0);
         assert_eq!(
             desc.handle_pointer_move(&mut state, further, win_bounds),
             None
         );
 
-        // 拖回阈值内后再次越过阈值，应再次触发 TearOffThresholdCrossed。
         assert_eq!(
             desc.handle_pointer_move(&mut state, tab1_center, win_bounds),
             None
@@ -4171,7 +3822,6 @@ mod tests {
             })
         );
 
-        // 松手时仍保持 TearOffRequested 兼容事件。
         assert_eq!(
             desc.handle_pointer_release(&mut state, crossed, (0, 0), Some((800, 600)), 1.0),
             Some(TabViewEvent::TearOffRequested {
@@ -4253,7 +3903,6 @@ mod tests {
 
     #[test]
     fn tabs_desc_stable_id_anchor_node_and_clipped_rect_queries() {
-        // 标准水平标签栏：稳定 ID 锚点键兼容既有按索引派生键，重排后自动跟随新位置。
         let std_desc = TabsDesc::new(Rect::new(10.0, 20.0, 300.0, 36.0), &[])
             .with_tab_width(140.0)
             .with_items(vec![
@@ -4270,7 +3919,6 @@ mod tests {
         );
         assert_eq!(std_desc.tab_anchor_node(tabs_key, 999), None);
 
-        // 第三个标签起始 X = 10 + 280 = 290，总宽 140 在 310 右边界处裁剪为 20px 可见宽度。
         let gamma_clipped = std_desc
             .tab_anchor_rect(303, 0.0)
             .expect("partially visible tab");
@@ -4279,10 +3927,8 @@ mod tests {
         assert!((gamma_clipped.origin.y - 20.0).abs() < 1e-4);
         assert!((gamma_clipped.size.y - 36.0).abs() < 1e-4);
 
-        // 向右滚动 160px 后，首个标签完全滚出可视区返回 None。
         assert_eq!(std_desc.tab_anchor_rect(101, 160.0), None);
 
-        // 重排后稳定 ID 锚点键与矩形随之更新到新索引。
         let reordered = TabsDesc::new(Rect::new(10.0, 20.0, 300.0, 36.0), &[])
             .with_tab_width(140.0)
             .with_items(vec![
@@ -4299,7 +3945,6 @@ mod tests {
             Some(Rect::new(10.0, 20.0, 140.0, 36.0))
         );
 
-        // ShellChrome 融合态：计入左侧外凹留白、顶部留白与末尾新建按钮宽度裁剪。
         let shell_desc = TabsDesc::new(Rect::new(0.0, 0.0, 260.0, TAB_STRIP_HEIGHT), &[])
             .with_style(TabViewStyle::ShellChrome)
             .with_addable(true)
@@ -4319,7 +3964,6 @@ mod tests {
         assert!((one_rect.origin.x - TAB_SHELL_LEFT_INSET).abs() < 1e-4);
         assert!((one_rect.origin.y - TAB_SHELL_TOP_INSET).abs() < 1e-4);
         assert!((one_rect.size.y - TAB_SHELL_ITEM_HEIGHT).abs() < 1e-4);
-        // strip_width = 260 - 8 - (4 + 32) = 216; 第三标签起点 8 + 240 = 248 已超出可视区右沿 224。
         assert_eq!(shell_desc.tab_anchor_rect(33, 0.0), None);
     }
 
@@ -4333,8 +3977,6 @@ mod tests {
         let detached_desc = attached_desc.clone().with_shell_detached_chrome(true);
         let state = TabsState::new(1);
 
-        // 1) 默认隐藏底线时，attached 与 detached 均保持 3 图元槽位且双线段 opacity 归零；
-        //    显式启用 shell_bottom_divider(true) 后 detached 完整闭合 1px 底线。
         assert!(!attached_desc.shell_bottom_divider);
         assert!(!detached_desc.shell_bottom_divider);
         let attached_strip = emit_tabs_strip(&attached_desc, &state, TabsTokens::shell_chrome());
@@ -4368,7 +4010,6 @@ mod tests {
         assert_eq!(divided_detached_strip.primitives[2].size[0], 0.0);
         assert_eq!(divided_detached_strip.primitives[2].opacity(), 0.0);
 
-        // 2) 选中标签四角圆角独立浮起于底边分隔线之上，左右外凹圆角图元保留槽位但透明度与填充归零。
         let attached_tab = emit_tab(
             &attached_desc,
             &state,
@@ -4418,7 +4059,6 @@ mod tests {
             u32::from(Token::NONE.raw())
         );
 
-        // 3) 即使调用方直接传入 TabsTokens::shell_chrome()，无横带模式也会自动避开 CHROME_SURFACE 并落位 SURFACE_RAISED。
         let fallback_tab = emit_tab(
             &detached_desc,
             &state,
@@ -4438,7 +4078,6 @@ mod tests {
         let desc = shell_desc(600.0, 3).with_shell_detached_chrome(true);
         let tokens = TabsTokens::for_desc(&desc);
 
-        // 24 态（3 PointerPhase × 2 focused × 2 disabled × 2 active/inactive）图元数恒定。
         let mut counts = Vec::with_capacity(24);
         for active_idx in [0usize, 1usize] {
             let state = TabsState::new(active_idx);
@@ -4465,7 +4104,6 @@ mod tests {
         assert_eq!(counts.len(), 24);
         assert!(counts.windows(2).all(|w| w[0] == w[1]), "{counts:?}");
 
-        // 命中交互：关闭按钮独立命中、标签点击切换选中、+ 按钮点击触发 AddClicked。
         let mut state = TabsState::new(0);
         let close_rect = desc.close_rect(1, 0.0).expect("detached tab 1 close rect");
         assert_eq!(
@@ -4491,7 +4129,6 @@ mod tests {
             Some(TabViewEvent::AddClicked)
         );
 
-        // 高层组合发射函数自动解析 detached 配色并维持收缩后的兜底热区。
         let mut engine = unbound_text::TextEngine::new();
         let mut cache = unbound_text::GlyphCache::new();
         let mut text_ctx = crate::ergonomics::TextCtx {
@@ -4584,7 +4221,6 @@ mod tests {
             .action_rect_scrolled(LIST_ACTION_ID, 0.0)
             .expect("leading action rect");
 
-        // `+ | v` 竖线左右各留 2px 呼吸间隙（合计 5px）。
         assert_eq!(
             drop_r.origin.x - add_r.max().x,
             TAB_ADD_SPLIT_DIVIDER_GAP * 2.0 + TAB_ADD_SPLIT_DIVIDER_W
@@ -4592,7 +4228,6 @@ mod tests {
         assert!(panel_r.origin.x > drop_r.max().x);
         assert!(list_r.max().x < desc.tab_rect(0, 0.0).origin.x);
 
-        // 所有扩展动作均注册确定性子热区且保持全四角 4px 圆角。
         let leading_key = tab_leading_action_node(tabs_key, LIST_ACTION_ID);
         let trailing_key = tab_trailing_action_node(tabs_key, PANEL_ACTION_ID);
         for key in [
@@ -4615,7 +4250,6 @@ mod tests {
             );
         }
 
-        // 点击前置与尾随扩展按钮均准确派发 ActionClicked 及锚点矩形。
         let mut click_state = TabsState::new(0);
         assert_eq!(
             desc.handle_left_click(&mut click_state, list_r.center()),
@@ -4724,7 +4358,6 @@ mod tests {
             caret_blink_visible: true,
         };
 
-        // 纯文字不可关闭 Standard 标签保持居中对齐。
         let mut text_only =
             TabsDesc::new(Rect::new(0.0, 0.0, 240.0, 36.0), &["A"]).with_tab_width(240.0);
         text_only.closable = false;
@@ -4750,7 +4383,6 @@ mod tests {
             "text-only Standard tab must stay centered, got x={plain_glyph_x} in {label_r_plain:?}"
         );
 
-        // 含关闭按钮的 Standard 标签文字改为左对齐。
         let mut closable =
             TabsDesc::new(Rect::new(0.0, 0.0, 240.0, 36.0), &["A"]).with_tab_width(240.0);
         closable.closable = true;
@@ -4776,7 +4408,6 @@ mod tests {
             label_r_close.origin.x
         );
 
-        // 含前置图标且不可关闭的 Standard 标签文字也改为左对齐。
         let mut with_icon =
             TabsDesc::new(Rect::new(0.0, 0.0, 240.0, 36.0), &["A"]).with_tab_width(240.0);
         with_icon.closable = false;
@@ -4817,7 +4448,6 @@ mod tests {
             .with_show_tab_list_button(true)
             .with_overflow_scroll_buttons(true);
 
-        // 左端常驻 28px 下拉按钮。
         let list_r = desc
             .tab_list_button_rect()
             .expect("tab_list_button_rect must exist when show_tab_list_button is true");
@@ -4837,7 +4467,6 @@ mod tests {
         assert!(list_r.max().x < left_r.origin.x);
         assert!(left_r.max().x < right_r.origin.x);
 
-        // 节点键互不冲突（ADR-0165 derive_item_id）。
         let k_list = tab_list_dropdown_node(77);
         let k_left = tab_scroll_left_node(77);
         let k_right = tab_scroll_right_node(77);
@@ -4846,13 +4475,11 @@ mod tests {
         assert_ne!(k_left, k_right);
         assert_ne!(k_list, tab_add_dropdown_node(77));
 
-        // 点击左端下拉按钮派发 TabListDropdownClicked；点击右滚动箭头步进滚动；再点左滚动箭头回滚。
         let mut st = TabsState::new(0);
         assert_eq!(
             desc.handle_left_click(&mut st, list_r.center()),
             Some(TabViewEvent::TabListDropdownClicked { anchor: list_r })
         );
-        // scroll_x == 0 时左箭头处于边界禁用态，不滚动。
         assert_eq!(desc.handle_left_click(&mut st, left_r.center()), None);
         assert_eq!(st.scroll_x, 0.0);
 
@@ -4872,7 +4499,6 @@ mod tests {
             "left scroll button must decrease scroll_x"
         );
 
-        // 未溢出时不显示左右滚动按钮，仅保留最左端下拉按钮。
         let short_desc = TabsDesc::new(Rect::new(0.0, 0.0, 600.0, 48.0), &["Home", "Docs"])
             .with_style(TabViewStyle::ShellChrome)
             .with_width_mode(TabWidthMode::adaptive_default())
@@ -4883,7 +4509,6 @@ mod tests {
         assert!(short_desc.scroll_left_button_rect().is_none());
         assert!(short_desc.scroll_right_button_rect().is_none());
 
-        // 发射图元数在边界禁用态与可滚态保持恒定（24 态 Stable Shape）。
         let mut engine = unbound_text::TextEngine::new();
         let mut cache = unbound_text::GlyphCache::new();
         let mut text_ctx = crate::ergonomics::TextCtx {
@@ -4963,11 +4588,9 @@ mod tests {
         let tab1_r = desc.tab_rect(1, 0.0);
         let ctx = WidgetReduceCtx::new(77);
 
-        // 指针移入左侧下拉按钮区域不得误判 hover 到 tab 0。
         assert_eq!(desc.hit_test_tab(0.0, list_r.center()), None);
         assert!(desc.hit_test_non_tab_control(0.0, list_r.center()));
 
-        // 当前激活 tab 为 1 时，PointerDown 点击左侧下拉按钮不得改为 0，也不得发出 SelectIndex(0)。
         let mut st = TabsState::new(1);
         let outcome = desc.reduce(
             &mut st,
@@ -4984,7 +4607,6 @@ mod tests {
         assert_eq!(outcome.intent, None);
         assert_eq!(st.active_index(&desc), 1);
 
-        // 真实点击 tab 0 与 tab 1 时仍准确激活对应索引。
         let sel0 = desc.reduce(
             &mut st,
             desc.rect,
@@ -5013,7 +4635,6 @@ mod tests {
         assert_eq!(sel1.intent, Some(WidgetIntent::SelectIndex(1)));
         assert_eq!(st.active_index(&desc), 1);
 
-        // 溢出态下点击左/右滚动箭头同样不得误激活 tab 0。
         let titles: Vec<String> = (1..=12).map(|i| format!("Tab {i}")).collect();
         let title_refs: Vec<&str> = titles.iter().map(String::as_str).collect();
         let overflow_desc = TabsDesc::new(Rect::new(0.0, 0.0, 520.0, 48.0), &title_refs)
@@ -5046,7 +4667,6 @@ mod tests {
             assert_eq!(overflow_st.active_index(&overflow_desc), 2);
         }
 
-        // handle_pointer_move 使用 strip_left_offset()：在 tab 0 内右移小幅距离不误重排至 tab 1。
         let mut drag_st = TabsState::new(0);
         let press_pos = Vec2::new(tab0_r.origin.x + 8.0, tab0_r.center().y);
         assert!(matches!(
@@ -5066,7 +4686,6 @@ mod tests {
             TabItem::new(3, "Gamma"),
         ];
 
-        // 默认自适应设置：容器宽度精确等于 ideal_width() 时，每张标签恰好等于 max_width 且零溢出。
         let adaptive_sizing = TabSizingSettings::default();
         let mut adaptive = TabsDesc::new(Rect::ZERO, &[])
             .with_items(items.clone())
@@ -5076,7 +4695,6 @@ mod tests {
             .with_add_dropdown(true)
             .with_show_tab_list_button(true)
             .with_overflow_scroll_buttons(true);
-        // 2.0 (left inset) + 32.0 (tab list) + (4.0 + 32.0 + 5.0 + 24.0) (add split) = 99.0
         assert!((adaptive.chrome_overhead_width() - 99.0).abs() < 1e-4);
         let ideal_adaptive = adaptive.ideal_width();
         assert!((ideal_adaptive - (99.0 + 3.0 * TAB_MAX_WIDTH)).abs() < 1e-4);
@@ -5084,7 +4702,6 @@ mod tests {
         assert!((adaptive.effective_tab_width() - TAB_MAX_WIDTH).abs() < 1e-4);
         assert!(!adaptive.overflow_scroll_buttons_active());
 
-        // 固定宽度设置：with_tab_sizing 同步至 Fixed + clamped_fixed_width，ideal_width 同样无挤压。
         let fixed_sizing = TabSizingSettings {
             mode: TabWidthModePreference::Fixed,
             fixed_width: 168.0,

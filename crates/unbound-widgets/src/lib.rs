@@ -1,21 +1,3 @@
-//! 标准控件库：所有组件共同遵循的语义词汇表。
-//!
-//! 本 crate 位于引擎能力层与应用程序层之间。它负责*控件*语义——纯描述符、
-//! 派生自输入路由器的视觉状态与场景发射——但不涉及窗口管理、布局求解或应用状态。
-//!
-//! 本 crate 中的所有控件均遵守三条原则：
-//!
-//! 1. **禁止交互布尔标志。** 控件绝不存储“我是否悬停”。[`ControlState::resolve`]
-//!    每帧从 [`unbound_input::Router`] 派生交互阶段，因此指针在捕获状态下离开控件时仍保持*按下*。
-//! 2. **无闭包、无类型擦除。** 控件是纯数据结构体加纯函数，将 `(descriptor, state)`
-//!    转换为图元、命中区域与语义节点。
-//! 3. **颜色皆为令牌，绝非字面量。** 控件仅引用 [`unbound_theme::Token`] 槽位；
-//!    具体颜色由主题决定。因此切换主题绝不会重新上传任何图元。
-//!
-//! [`app-guest`](../../app_guest) 仍仅依赖 [`unbound_abi`]，因此客体应用无需引入引擎即可宿主这些控件。
-
-// 基础设施模块：场景差分、图元打包辅助工具与默认标题栏描述符。它们没有独立的
-// `emit_*` 发射器，不属于业务组件，因此不纳入展示目录。
 pub mod avoidance;
 pub mod canonical;
 pub mod catalog;
@@ -179,7 +161,6 @@ pub use slot_fixture::{
     emit_canonical_title_bar_fixture, emit_canonical_tree_fixture, remap_token_to_disabled,
 };
 
-/// WinUI 3 控件禁用态统一不透明度（`0.36`）。
 pub const WINUI_DISABLED_OPACITY: f32 = 0.36;
 
 pub use unbound_math::RectAnchor;
@@ -451,11 +432,6 @@ pub use workspace_spaces_flyout::{
     workspace_spaces_flyout_scroll_node,
 };
 
-/// 声明所有业务组件模块并派生穷举目录。
-///
-/// 该宏是组件词汇表的单一事实来源：它同时生成 `pub mod` 声明*和* [`WidgetCatalogId`] 枚举。
-/// 由于该枚举未标记 `#[non_exhaustive]`，下游每次对它的 `match`（稳定形状探针、展示覆盖率门禁）
-/// 都必须列出所有变体——在此添加模块而未接入这些匹配分支将触发编译错误（`E0004`），而非静默遗漏。
 macro_rules! define_widget_catalog {
     (
         modules: [ $( $module:ident ),+ $(,)? ],
@@ -463,25 +439,20 @@ macro_rules! define_widget_catalog {
     ) => {
         $( pub mod $module; )+
 
-        /// 每个业务组件或子组件表面对应一个变体。
         #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
         pub enum WidgetCatalogId {
             $( $variant, )+
         }
 
         impl WidgetCatalogId {
-            /// 按声明顺序列出的所有组件。
             pub const ALL: &'static [Self] = &[ $( Self::$variant ),+ ];
-            /// 业务组件总数。
             pub const COUNT: usize = Self::ALL.len();
 
-            /// 实现该组件的源码模块名。
             #[must_use]
             pub const fn module_name(self) -> &'static str {
                 match self { $( Self::$variant => stringify!($cat_module), )+ }
             }
 
-            /// [`Self::ALL`] 中位于 `index` 处的组件。
             #[must_use]
             pub const fn from_index(index: usize) -> Self {
                 Self::ALL[index]
@@ -963,10 +934,6 @@ define_widget_catalog! {
     ],
 }
 
-/// 证明组件确实通过真实发射器生成，而非手绘矩形伪造。
-///
-/// 构造函数为 `pub(crate)`：只有 `unbound-widgets` 自身能通过目录探针运行真实发射器并铸造见证。
-/// 应用程序无法伪造该见证，因此返回见证的展示分支可确定已调用真实组件。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct WidgetShowcaseWitness {
     id: WidgetCatalogId,
@@ -977,7 +944,6 @@ impl WidgetShowcaseWitness {
         Self { id }
     }
 
-    /// 此见证所证明已发射的组件。
     #[must_use]
     pub const fn id(self) -> WidgetCatalogId {
         self.id
@@ -1038,9 +1004,7 @@ pub use selectable_text::{
     emit_selectable_text, hit_test_selectable_lines, inject_selection_highlights,
     notice_selectable_lines, render_selectable_text, selection_line_rects, word_range_at,
 };
-/// [`GenericDataTableDesc`] 的通用虚拟化数据表别名。
 pub type DataTableDesc = GenericDataTableDesc;
-/// [`GenericDataTableState`] 的通用虚拟化数据表状态别名。
 pub type DataTableState = GenericDataTableState;
 pub use inline_editable_text::{
     BlurBehavior, EditTrigger, InlineEditEvent, InlineEditableTextDesc, InlineEditableTextState,
@@ -1321,12 +1285,9 @@ pub use chart::{
     SeriesKind, TOOLTIP_SIZE, emit_chart,
 };
 pub use checkbox::{CheckState, CheckboxDesc, CheckboxTokens};
-/// 控件局部缩放倍率的最小安全下限。
 pub const WIDGET_ZOOM_MIN: f32 = 0.5;
-/// 控件局部缩放倍率的最大安全上限。
 pub const WIDGET_ZOOM_MAX: f32 = 3.0;
 
-/// 归一化控件局部缩放倍率：非有限值回退 `1.0`，其余钳制到 `0.5..=3.0`。
 #[must_use]
 pub fn sanitize_widget_zoom(zoom: f32) -> f32 {
     if zoom.is_finite() {
@@ -1991,7 +1952,6 @@ pub use viewbox::{
 };
 pub use web_view_2::{WebView2Desc, emit_web_view_2, emit_web_view_2_with_shaper};
 
-// 扩展控件（P1 / P2）：WinUI 3 官方核心控件与 Community Toolkit 选补控件。
 pub use annotated_scroll_bar::{AnnotatedScrollBarDesc, emit_annotated_scroll_bar};
 pub use app_bar::{
     AppBarButtonDesc, AppBarSeparatorDesc, AppBarToggleButtonDesc, emit_app_bar_button,
@@ -2039,84 +1999,41 @@ pub use viewport_stage::{
     paint_wipe_overlay,
 };
 
-// ---------------------------------------------------------------------------
-// WinUI 3 规范名类型别名（扩展期）
-//
-// 目录枚举已统一使用 WinUI 3 官方规范名；下列别名保留为公开 API 的官方入口，
-// 让差分器、展台与后续工单可以直接用规范名书写描述符类型，底层描述符类型名
-// 继续沿用历史模块命名。
-// ---------------------------------------------------------------------------
-
-/// WinUI 3 `CheckBox` 的规范名别名。
 pub type CheckBoxDesc = CheckboxDesc;
-/// WinUI 3 `ToggleSwitch` 的规范名别名。
 pub type ToggleSwitchDesc = SwitchDesc;
-/// WinUI 3 `ToggleSwitch` 布局别名。
 pub type ToggleSwitchLayout = SwitchLayout;
-/// WinUI 3 `ToggleSwitch` 令牌别名。
 pub type ToggleSwitchTokens = SwitchTokens;
-/// WinUI 3 `ComboBox`（不可编辑下拉）的规范名别名。
 pub type ComboBoxDesc = SelectDesc;
-/// WinUI 3 `ComboBox` 状态别名。
 pub type ComboBoxState = SelectState;
-/// WinUI 3 `ComboBox (IsEditable = true)` 的规范名别名。
 pub type ComboBoxEditableDesc = ComboboxDesc;
-/// WinUI 3 `TextBox` 的规范名别名。
 pub type TextBoxDesc = TextInputDesc;
-/// WinUI 3 `TextBox (AcceptsReturn = true)` 的规范名别名。
 pub type TextBoxAreaDesc = TextAreaDesc;
-/// WinUI 3 `RadioButton` 的规范名别名。
 pub type RadioButtonDesc = RadioDesc;
-/// WinUI 3 `NumberBox` 的规范名别名。
 pub type NumberBoxDesc = NumberInputDesc;
-/// WinUI 3 `AutoSuggestBox` 的规范名别名。
 pub type AutoSuggestBoxDesc = AutoCompleteDesc;
-/// WinUI 3 `RichTextBlock` 的规范名别名。
 pub type RichTextBlockDesc = RichTextDesc;
-/// WinUI 3 `ProgressBar` 的规范名别名。
 pub type ProgressBarDesc = ProgressDesc;
-/// WinUI 3 `ProgressRing` 的规范名别名。
 pub type ProgressRingDesc = SpinnerDesc;
-/// WinUI 3 `InfoBar` 的规范名别名。
 pub type InfoBarDesc = AlertDesc;
-/// WinUI 3 `InfoBadge` 的规范名别名。
 pub type InfoBadgeDesc = BadgeDesc;
-/// WinUI 3 `ToolTip` 的规范名别名。
 pub type ToolTipDesc = TooltipDesc;
-/// WinUI 3 `CommandBar` 的规范名别名。
 pub type CommandBarDesc = ToolbarDesc;
-/// WinUI 3 `TabView` 的规范名别名。
 pub type TabViewDesc = TabsDesc;
-/// WinUI 3 `BreadcrumbBar` 的规范名别名。
 pub type BreadcrumbBarDesc = BreadcrumbDesc;
-/// WinUI 3 `SelectorBar` 的规范名别名。
 pub type SelectorBarDesc = SegmentedDesc;
-/// WinUI 3 `PipsPager` 的规范名别名。
 pub type PipsPagerDesc = PaginationDesc;
-/// WinUI 3 `Expander` 的规范名别名。
 pub type ExpanderDesc = CollapsibleDesc;
-/// WinUI 3 `SplitView` 的规范名别名。
 pub type SplitViewDesc = DrawerDesc;
-/// WinUI 3 `FlipView` 的规范名别名。
 pub type FlipViewDesc = CarouselDesc;
-/// WinUI 3 `PersonPicture` 的规范名别名。
 pub type PersonPictureDesc = AvatarDesc;
-/// WinUI 3 `StackPanel` 的规范名别名。
 pub type StackPanelDesc = StackDesc;
-/// WinUI 3 `ContentDialog` 的规范名别名。
 pub type ContentDialogDesc = ModalDesc;
-/// WinUI 3 `Flyout` 的规范名别名。
 pub type FlyoutDesc = PopoverDesc;
-/// WinUI 3 `MenuFlyout` 的规范名别名。
 pub type MenuFlyoutDesc = MenuDesc;
-/// WinUI 3 `CalendarView` 的规范名别名。
 pub type CalendarViewDesc = DatePickerDesc;
-/// WinUI 3 `Border` 的规范名别名。
 pub type BorderDesc = CardDesc;
 
-/// Community Toolkit `TableView` 的规范名别名。
 pub type TableViewDesc = TableDesc;
-/// Community Toolkit `TokenizingTextBox` 的规范名别名。
 pub type TokenizingTextBoxDesc = TagInputDesc;
 pub use corner_preview::{
     CORNER_PREVIEW_FRAME_RADIUS, CORNER_PREVIEW_HEIGHT, CORNER_PREVIEW_HERO_BASE_RADIUS,
@@ -2158,58 +2075,32 @@ pub use theme_mode_toggle::{
     THEME_MODE_TOGGLE_PILL_PADDING_X, THEME_MODE_TOGGLE_RADIUS, ThemeModeToggleDesc,
     emit_theme_mode_toggle,
 };
-/// Community Toolkit `WrapPanel` 的规范名别名。
 pub type WrapPanelDesc = WrapDesc;
-/// Community Toolkit `StaggeredPanel` 的规范名别名。
 pub type StaggeredPanelDesc = MasonryDesc;
-/// Community Toolkit `Shimmer` 的规范名别名。
 pub type ShimmerDesc = SkeletonDesc;
-/// Community Toolkit `ColorPalette` 的规范名别名。
 pub type ColorPaletteDesc = ColorSwatchDesc;
-/// Community Toolkit `GridSplitter` 的规范名别名。
 pub type GridSplitterDesc = SplitPaneDesc;
 
-/// 无头控件会话渲染使用的默认视口。
 pub const DEFAULT_VIEWPORT: (f32, f32) = (1280.0, 720.0);
 
-/// 指针相对于控件的位置阶段。
-///
-/// 这是控件唯一需要的指针维度。焦点是另一个正交维度（[`ControlState::focused`]）：
-/// 通过键盘到达的按钮即使在鼠标悬停于别处时也必须显示焦点环。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PointerPhase {
-    /// 指针不在控件上方。
     #[default]
     Idle,
-    /// 指针位于控件上方。
     Hovered,
-    /// 指针位于控件上方且按键按下。
     Pressed,
 }
 
-/// 单帧内控件的视觉状态。
-///
-/// 每个字段均为派生值而非存储状态：[`ControlState::resolve`] 与
-/// [`ControlState::resolve_with_focus_visible`] 是引擎使用的构造函数。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ControlState {
-    /// 指针相对于控件的位置阶段。
     pub phase: PointerPhase,
-    /// 控件是否持有逻辑焦点（驱动文本插入符、聚焦底色与底部强调条）。
     pub focused: bool,
-    /// 控件是否处于键盘焦点视觉激活态（仅键盘导航激活，驱动外围双层高对比度焦点框）。
     pub focus_visible: bool,
-    /// 控件是否禁用交互。
     pub disabled: bool,
-    /// 控件是否处于开启（切换）状态。
     pub selected: bool,
 }
 
 impl ControlState {
-    /// 从指针路由器与焦点槽位派生控件状态。
-    ///
-    /// 禁用控件绝不显示指针阶段：它不是交互目标，因此指针不可能悬停其上。
-    /// 当未单独提供输入模态时，`focus_visible` 默认跟随 `focused`。
     #[must_use]
     pub fn resolve(
         node_key: u64,
@@ -2221,7 +2112,6 @@ impl ControlState {
         Self::resolve_with_focus_visible(node_key, router, focused_key, true, disabled, selected)
     }
 
-    /// 从指针路由器、逻辑焦点槽位与键盘焦点可见性标志派生控件状态。
     #[must_use]
     pub fn resolve_with_focus_visible(
         node_key: u64,
@@ -2250,8 +2140,6 @@ impl ControlState {
         }
     }
 
-    /// 依据 [`FocusVisualPolicy`] 解析控件状态：策略仅控制 `focus_visible`（焦点环显现），
-    /// 绝不影响 `selected`（选中外框）语义（ADR-0124）。
     #[must_use]
     pub fn resolve_with_focus_policy(
         node_key: u64,
@@ -2278,25 +2166,18 @@ impl ControlState {
     }
 }
 
-/// Win11 双层高对比度焦点框外层主描边宽度（逻辑像素）。
 pub const FOCUS_ADORNER_OUTER_STROKE_WIDTH: f32 = 2.0;
-/// Win11 双层高对比度焦点框内层反色衬边宽度（逻辑像素）。
 pub const FOCUS_ADORNER_INNER_STROKE_WIDTH: f32 = 1.0;
 
-/// Win11 焦点视觉框的外扩边距档位（对应 WinUI 3 `FocusVisualMargin`）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum FocusVisualMargin {
-    /// 标准控件外扩：四边统一外扩 `3px`（WinUI 3 `FocusVisualMargin="-3"`）。
     #[default]
     Standard,
-    /// 图文复合控件外扩：水平外扩 `7px`、垂直外扩 `3px`（WinUI 3 `FocusVisualMargin="-7,-3,-7,-3"`）。
     Composite,
-    /// 滑块控件外扩：水平外扩 `7px`、垂直 `0px`（WinUI 3 `FocusVisualMargin="-7,0,-7,0"`）。
     Slider,
 }
 
 impl FocusVisualMargin {
-    /// 返回默认外框度量下当前档位对应的 `(horizontal_outset, vertical_outset)` 逻辑像素外扩量。
     #[must_use]
     pub const fn outset(self) -> (f32, f32) {
         match self {
@@ -2306,10 +2187,6 @@ impl FocusVisualMargin {
         }
     }
 
-    /// 结合全局 [`OutlineMetrics`] 计算双层焦点环的实际 `(horizontal_outset, vertical_outset)` 外扩量（ADR-0124）。
-    ///
-    /// 外扩量随焦点环双层线宽之和（`focus_ring_outer_width + focus_ring_inner_width`）与
-    /// 全局外扩贴合间距（`outset_gap`）同步伸缩，确保焦点环内沿始终位于控件外边界外侧且零布局重排。
     #[must_use]
     pub fn outset_with_metrics(self, metrics: OutlineMetrics) -> (f32, f32) {
         let stroke_total =
@@ -2327,26 +2204,15 @@ impl FocusVisualMargin {
     }
 }
 
-/// 声明式焦点视觉规格。
-///
-/// 控件在 [`WidgetOutput::focus_visual`] 中上报此规格，由 [`SceneCollector`] 在独立
-/// Focus Adorner Pass 中统一渲染 Win11 双层高对比度焦点框（外层 2px [`unbound_theme::Token::FOCUS_RING`] +
-/// 内层 1px [`unbound_theme::Token::FOCUS_RING_INNER`]），并自动执行布局裁剪逃逸、滚动视口裁剪、贴边轻推与
-/// `LayerTier` 顶槽隔离。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct FocusVisualSpec {
-    /// 焦点视觉包围的目标语义矩形（与控件图元处于同一局部坐标系）。
     pub rect: Rect,
-    /// 控件基准圆角半径（逻辑像素，无外框复合控件默认按 `4.0` 传入）。
     pub base_radius: f32,
-    /// Win11 外扩边距档位。
     pub margin: FocusVisualMargin,
-    /// 是否启用双层高对比度焦点框（`true` 绘制外层 2px + 内层 1px；`false` 仅绘制外层 2px）。
     pub double_layer: bool,
 }
 
 impl FocusVisualSpec {
-    /// 以标准外扩档位与双层高对比度模式创建焦点视觉规格。
     #[must_use]
     pub const fn new(rect: Rect, base_radius: f32) -> Self {
         Self {
@@ -2357,13 +2223,11 @@ impl FocusVisualSpec {
         }
     }
 
-    /// 创建标准档位（`Standard(-3)`）的双层焦点视觉规格。
     #[must_use]
     pub const fn standard(rect: Rect, base_radius: f32) -> Self {
         Self::new(rect, base_radius)
     }
 
-    /// 创建复合控件档位（`Composite(-7, -3)`）的双层焦点视觉规格。
     #[must_use]
     pub const fn composite(rect: Rect, base_radius: f32) -> Self {
         Self {
@@ -2374,7 +2238,6 @@ impl FocusVisualSpec {
         }
     }
 
-    /// 创建滑块档位（`Slider(-7, 0)`）的双层焦点视觉规格。
     #[must_use]
     pub const fn slider(rect: Rect, base_radius: f32) -> Self {
         Self {
@@ -2385,30 +2248,23 @@ impl FocusVisualSpec {
         }
     }
 
-    /// 指定外扩边距档位。
     #[must_use]
     pub const fn with_margin(mut self, margin: FocusVisualMargin) -> Self {
         self.margin = margin;
         self
     }
 
-    /// 配置是否启用双层高对比度焦点框。
     #[must_use]
     pub const fn with_double_layer(mut self, double_layer: bool) -> Self {
         self.double_layer = double_layer;
         self
     }
 
-    /// 按默认外框度量与默认圆角上下文推导双层焦点环同心圆角 `(r_inner, r_outer)`。
     #[must_use]
     pub fn concentric_radii(&self) -> (f32, f32) {
         self.concentric_radii_with(OutlineMetrics::default(), CornerContext::default())
     }
 
-    /// 结合全局 [`OutlineMetrics`] 与 [`CornerContext`] 推导双层焦点环同心圆角 `(r_inner, r_outer)`（ADR-0124）：
-    /// - 当内层圆角为 `0.0` 或处于直角模式（`CornerPreset::Sharp` / `CornerRadiusScale::None`）时强制返回 `(0.0, 0.0)`；
-    /// - 否则先经 `corner` 缩放内层半径，再按 `scaled_inner + outset_y` 推导外层半径，
-    ///   并令 `r_inner = (r_outer - metrics.focus_ring_outer_width).max(0.0)` 确保双层描边无缝贴合。
     #[must_use]
     pub fn concentric_radii_with(
         &self,
@@ -2431,7 +2287,6 @@ impl FocusVisualSpec {
         (r_inner, r_outer)
     }
 
-    /// 直接从 [`ThemeState`] 读取外框度量并结合 [`CornerContext`] 推导双层焦点环同心圆角 `(r_inner, r_outer)`。
     #[must_use]
     pub fn concentric_radii_from_theme(
         &self,
@@ -2442,59 +2297,33 @@ impl FocusVisualSpec {
     }
 }
 
-/// 场景收集器裁剪作用域的语义类别。
-///
-/// Focus Adorner 图元逃逸普通布局裁剪（[`Self::Layout`]），但严格服从最近的祖先
-/// 滚动视口裁剪（[`Self::ScrollViewport`]），防止滚出可视区的控件产生幽灵焦点框。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ClipKind {
-    /// 普通布局容器裁剪（如卡片、行容器 `NodeFlags::CLIP`），焦点装饰层可逃逸。
     #[default]
     Layout,
-    /// 滚动视口裁剪（`ScrollView` / `VirtualViewport`），焦点装饰层必须严格服从。
     ScrollViewport,
 }
 
-/// 控件输出缓冲中的声明式焦点树发射指令。
-///
-/// 由 [`WidgetOutput`] 与 [`OverlaySurface`] 携带，并在 [`SceneCollector`] 收集阶段
-/// 按声明顺序回放写入 [`unbound_input::FocusTree`]。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum FocusEmit {
-    /// 打开一个子 [`unbound_input::FocusScope`]。
     BeginScope(FocusScope),
-    /// 关闭当前栈顶 [`unbound_input::FocusScope`]。
     EndScope,
-    /// 追加一个 [`unbound_input::FocusNode`]。
     Node(FocusNode),
 }
 
-/// 控件描述符：决定控件场景的纯数据。
-///
-/// 该 trait 使同一个测试工具（[`WidgetHarness`]）能驱动任意控件：
-/// 描述符只需回答“我在哪里”和“在此状态下我长什么样”，别无其他。
 pub trait WidgetDesc {
-    /// 控件的交互矩形。
     fn rect(&self) -> Rect;
 
-    /// 控件实例的稳定标识。
-    ///
-    /// 该标识必须在重建后保持不变：路由器捕获它，焦点槽位指向它，语义树也以它为键。
     fn key(&self) -> u64;
 
-    /// 控件是否禁用交互。
     fn disabled(&self) -> bool {
         false
     }
 
-    /// 控件是否处于开启（切换）状态。
     fn selected(&self) -> bool {
         false
     }
 
-    /// 为给定状态发射控件的场景输出。
-    ///
-    /// `glyphs` 携带控件绘制的已排版文本；发射器可调整其位置，但绝不重新排版。
     fn emit(&self, state: ControlState, glyphs: &mut [GlyphQuad]) -> WidgetOutput;
 }
 
@@ -2511,7 +2340,6 @@ mod tests {
     use unbound_input::{HitRegion, PointerConfig};
     use unbound_math::Vec2;
 
-    /// 创建一个包含归属于 `node` 的正方形命中区域的路由器。
     fn router_with(node: u64) -> Router {
         let mut router = Router::new(PointerConfig::default());
         router.set_regions(vec![HitRegion::new(
@@ -2539,7 +2367,6 @@ mod tests {
     fn a_captured_pointer_stays_pressed_after_it_leaves() {
         let mut router = router_with(7);
         router.pointer_down(Vec2::new(10.0, 10.0), 0.0);
-        // 指针已被捕获，因此移出区域不得结束按下状态。
         router.pointer_move(Vec2::new(500.0, 500.0));
         let state = ControlState::resolve(7, &router, None, false, false);
         assert_eq!(state.phase, PointerPhase::Pressed);
@@ -2562,7 +2389,6 @@ mod tests {
         assert_eq!(state.phase, PointerPhase::Hovered);
         assert!(state.focused);
 
-        // 焦点落在其他控件上时不影响指针阶段。
         let state = ControlState::resolve(7, &router, Some(9), false, false);
         assert_eq!(state.phase, PointerPhase::Hovered);
         assert!(!state.focused);

@@ -1,10 +1,3 @@
-//! 托管外部纹理生命周期管理器。
-//!
-//! 负责外部 Bindless 槽位（`48..304`）上由渲染器全权托管的纹理（支持 `Rgba8Unorm`、
-//! `Rgba16Float`、`R32Float` 与多级 Mipmap 链）的创建、像素上传与原地覆写、
-//! 采样器热切换、零拷贝模糊输出存储槽位分配、Win32 导入纹理托管以及基于
-//! [`DeferredDestroyQueue`] 的安全延迟销毁。
-
 use std::collections::HashMap;
 
 use ash::vk;
@@ -19,26 +12,18 @@ use crate::pipeline::{
 };
 use crate::staging_policy::{AdaptiveStagingTracker, StagingDecision, StagingShrinkPolicy};
 
-/// 每个在飞帧槽位持久化外部纹理 Staging 缓冲区的最小常驻保底容量（512 KiB）。
 const DEFAULT_EXTERNAL_STAGING_MIN_RESIDENT_BYTES: u64 = 512 << 10;
 
-/// 托管外部纹理的像素格式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ExternalTextureFormat {
-    /// 8 位无符号归一化 RGBA（每像素 4 字节，对应 `VK_FORMAT_R8G8B8A8_UNORM`）。
     #[default]
     Rgba8Unorm,
-    /// 8 位无符号归一化 BGRA（每像素 4 字节，对应 `VK_FORMAT_B8G8R8A8_UNORM`，
-    /// 直接承接 Windows WGC / D3D11 默认 BGRA 纹理而无需额外通道重排）。
     Bgra8Unorm,
-    /// 16 位半精度浮点 HDR RGBA（每像素 8 字节，对应 `VK_FORMAT_R16G16B16A16_SFLOAT`）。
     Rgba16Float,
-    /// 32 位单精度浮点单通道（每像素 4 字节，对应 `VK_FORMAT_R32_SFLOAT`）。
     R32Float,
 }
 
 impl ExternalTextureFormat {
-    /// 返回单个像素占用的字节数（`Rgba8Unorm`/`Bgra8Unorm`/`R32Float` = 4、`Rgba16Float` = 8）。
     #[must_use]
     pub const fn bytes_per_pixel(self) -> usize {
         match self {
@@ -47,7 +32,6 @@ impl ExternalTextureFormat {
         }
     }
 
-    /// 返回对应的 Vulkan `VkFormat` 枚举。
     #[must_use]
     pub const fn vk_format(self) -> vk::Format {
         match self {
@@ -58,7 +42,6 @@ impl ExternalTextureFormat {
         }
     }
 
-    /// 从 Vulkan `VkFormat` 反向映射为受支持的 [`ExternalTextureFormat`]。
     #[must_use]
     pub const fn from_vk_format(format: vk::Format) -> Option<Self> {
         match format {
@@ -70,34 +53,24 @@ impl ExternalTextureFormat {
         }
     }
 
-    /// 该格式是否天然处于线性色彩/数值空间（无需 `srgb_to_linear` 解码）。
     #[must_use]
     pub const fn is_linear(self) -> bool {
         !matches!(self, Self::Rgba8Unorm | Self::Bgra8Unorm)
     }
 }
 
-/// 渲染器托管的外部纹理描述。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ManagedExternalTextureDesc {
-    /// 纹理宽度（像素，必须大于 0）。
     pub width: u32,
-    /// 纹理高度（像素，必须大于 0）。
     pub height: u32,
-    /// 标记 `Rgba8Unorm` 源像素语义是否为 sRGB（由片元着色器统一执行单次 `srgb_to_linear` 解码）。
     pub srgb: bool,
-    /// 纹理像素格式（默认 [`ExternalTextureFormat::Rgba8Unorm`]）。
     pub format: ExternalTextureFormat,
-    /// Mipmap 层级总数（默认 `1`）。
     pub mip_levels: u32,
-    /// 纹理采样过滤模式（默认线性过滤）。
     pub filter: ExternalTextureFilter,
-    /// 纹理 UV 寻址模式（默认边缘钳制，可切换为 `Repeat` 零缝隙平铺）。
     pub address_mode: TextureAddressMode,
 }
 
 impl ManagedExternalTextureDesc {
-    /// 构造外部 RGBA8 纹理描述（默认线性过滤、边缘钳制、单 Mip）。
     #[must_use]
     pub const fn new(width: u32, height: u32, srgb: bool) -> Self {
         Self {
@@ -111,7 +84,6 @@ impl ManagedExternalTextureDesc {
         }
     }
 
-    /// 构造外部 BGRA8 纹理描述（默认线性过滤、边缘钳制、单 Mip，适配 Windows WGC / D3D11）。
     #[must_use]
     pub const fn new_bgra8(width: u32, height: u32, srgb: bool) -> Self {
         Self {
@@ -125,7 +97,6 @@ impl ManagedExternalTextureDesc {
         }
     }
 
-    /// 按指定像素格式构造外部纹理描述（默认线性过滤、边缘钳制、单 Mip）。
     #[must_use]
     pub const fn new_with_format(width: u32, height: u32, format: ExternalTextureFormat) -> Self {
         Self {
@@ -139,35 +110,30 @@ impl ManagedExternalTextureDesc {
         }
     }
 
-    /// 设置外部纹理像素格式。
     #[must_use]
     pub const fn with_format(mut self, format: ExternalTextureFormat) -> Self {
         self.format = format;
         self
     }
 
-    /// 设置外部纹理 Mipmap 层级总数。
     #[must_use]
     pub const fn with_mip_levels(mut self, mip_levels: u32) -> Self {
         self.mip_levels = mip_levels;
         self
     }
 
-    /// 设置外部纹理采样过滤模式。
     #[must_use]
     pub const fn with_filter(mut self, filter: ExternalTextureFilter) -> Self {
         self.filter = filter;
         self
     }
 
-    /// 设置外部纹理 UV 寻址模式。
     #[must_use]
     pub const fn with_address_mode(mut self, address_mode: TextureAddressMode) -> Self {
         self.address_mode = address_mode;
         self
     }
 
-    /// 返回给定基础尺寸允许的最大 Mipmap 层级数（`0` 表示基础尺寸非法）。
     #[must_use]
     pub const fn max_mip_levels(width: u32, height: u32) -> u32 {
         if width == 0 || height == 0 {
@@ -177,7 +143,6 @@ impl ManagedExternalTextureDesc {
         32 - max_dim.leading_zeros()
     }
 
-    /// 计算第 `level` 级 Mipmap 的像素尺寸 `(w, h)`；若层级越界或基础尺寸为 0 则返回 `None`。
     #[must_use]
     pub const fn mip_extent(self, level: u32) -> Option<(u32, u32)> {
         if self.width == 0 || self.height == 0 || level >= self.mip_levels {
@@ -189,10 +154,6 @@ impl ManagedExternalTextureDesc {
         Some((if w == 0 { 1 } else { w }, if h == 0 { 1 } else { h }))
     }
 
-    /// 计算单个 Mipmap 层级期望的字节长度。
-    ///
-    /// # Errors
-    /// 当尺寸非法、层级越界或乘法溢出时返回 [`GpuError::InvalidArgument`]。
     pub fn expected_mip_byte_len(self, level: u32) -> Result<usize, GpuError> {
         let Some((w, h)) = self.mip_extent(level) else {
             return Err(GpuError::InvalidArgument(format!(
@@ -212,10 +173,6 @@ impl ManagedExternalTextureDesc {
             })
     }
 
-    /// 计算该描述（含完整 Mipmap 链）对应的像素总字节长度，并校验尺寸与 Mip 层数合法性。
-    ///
-    /// # Errors
-    /// 当宽高为 0、`mip_levels` 非法或字节总数溢出时返回 [`GpuError::InvalidArgument`]。
     pub fn expected_byte_len(self) -> Result<usize, GpuError> {
         if self.width == 0 || self.height == 0 {
             return Err(GpuError::InvalidArgument(format!(
@@ -243,10 +200,6 @@ impl ManagedExternalTextureDesc {
         Ok(total)
     }
 
-    /// 校验紧凑像素缓冲区长度（含全部 Mipmap 层）与纹理描述是否严格匹配。
-    ///
-    /// # Errors
-    /// 当尺寸/Mip 非法或 `data.len()` 与期望字节数不一致时返回 [`GpuError::InvalidArgument`]。
     pub fn validate_bytes(self, data: &[u8]) -> Result<usize, GpuError> {
         let expected = self.expected_byte_len()?;
         if data.len() != expected {
@@ -262,10 +215,6 @@ impl ManagedExternalTextureDesc {
         Ok(expected)
     }
 
-    /// 校验 RGBA8 像素切片长度与纹理描述是否严格匹配。
-    ///
-    /// # Errors
-    /// 当格式非 `Rgba8Unorm`、尺寸非法或字节数不匹配时返回 [`GpuError::InvalidArgument`]。
     pub fn validate_rgba(self, rgba: &[u8]) -> Result<usize, GpuError> {
         if self.format != ExternalTextureFormat::Rgba8Unorm {
             return Err(GpuError::InvalidArgument(format!(
@@ -276,10 +225,6 @@ impl ManagedExternalTextureDesc {
         self.validate_bytes(rgba)
     }
 
-    /// 校验 BGRA8 像素切片长度与纹理描述是否严格匹配。
-    ///
-    /// # Errors
-    /// 当格式非 `Bgra8Unorm`、尺寸非法或字节数不匹配时返回 [`GpuError::InvalidArgument`]。
     pub fn validate_bgra(self, bgra: &[u8]) -> Result<usize, GpuError> {
         if self.format != ExternalTextureFormat::Bgra8Unorm {
             return Err(GpuError::InvalidArgument(format!(
@@ -290,10 +235,6 @@ impl ManagedExternalTextureDesc {
         self.validate_bytes(bgra)
     }
 
-    /// 将多级 Mipmap 切片组校验并打包为紧凑缓冲区。
-    ///
-    /// # Errors
-    /// 当 `mips.len() != self.mip_levels` 或任一 Mip 长度不匹配时返回 [`GpuError::InvalidArgument`]。
     pub fn pack_mip_slices(self, mips: &[&[u8]]) -> Result<Vec<u8>, GpuError> {
         let total = self.expected_byte_len()?;
         if mips.len() != self.mip_levels as usize {
@@ -317,10 +258,6 @@ impl ManagedExternalTextureDesc {
         Ok(packed)
     }
 
-    /// 计算该描述（含像素格式与全部 Mipmap 层级）对应的总像素字节数（饱和运算，不溢出）。
-    ///
-    /// 当宽高或 `mip_levels` 为 `0` 时返回 `0`；若 `mip_levels` 超出最大合法层级，则按
-    /// [`Self::max_mip_levels`] 钳位。
     #[must_use]
     pub const fn total_bytes(self) -> u64 {
         if self.width == 0 || self.height == 0 || self.mip_levels == 0 {
@@ -348,18 +285,12 @@ impl ManagedExternalTextureDesc {
         total
     }
 
-    /// 返回该纹理对应的 Vulkan 像素格式。
     #[must_use]
     pub const fn vk_format(self) -> vk::Format {
         self.format.vk_format()
     }
 }
 
-/// 根据物理设备对目标像素格式的线性过滤能力解析实际生效的采样过滤模式。
-///
-/// 当请求 [`ExternalTextureFilter::Linear`] 但物理设备对该浮点格式不支持
-/// `VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR` 时，安全降级为
-/// [`ExternalTextureFilter::Nearest`]，避免触发 Vulkan Validation 报错。
 #[must_use]
 pub const fn resolve_effective_filter(
     format: ExternalTextureFormat,
@@ -375,7 +306,6 @@ pub const fn resolve_effective_filter(
     }
 }
 
-/// 查询物理设备是否支持指定外部纹理格式的线性过滤采样。
 #[must_use]
 const fn supports_linear_filter(gpu: &Gpu, format: ExternalTextureFormat) -> bool {
     match format {
@@ -385,7 +315,6 @@ const fn supports_linear_filter(gpu: &Gpu, format: ExternalTextureFormat) -> boo
     }
 }
 
-/// 渲染器托管的单个外部纹理及其底层 Vulkan 资源。
 #[derive(Debug)]
 struct ManagedExternalTexture {
     desc: ManagedExternalTextureDesc,
@@ -393,19 +322,12 @@ struct ManagedExternalTexture {
     alloc: crate::suballocator::SubAllocation<vk::DeviceMemory>,
     view: vk::ImageView,
     storage_capable: bool,
-    /// 当前底层图像布局（新建为 `UNDEFINED`，帧初异步拷贝完成后转为 `SHADER_READ_ONLY_OPTIMAL`）。
     layout: vk::ImageLayout,
-    /// 驱动实际分配的设备本地显存字节数（`requirements.size`）。
     allocation_bytes: u64,
-    /// 可选语义调试标签（由带标签上传入口写入，不破坏 `ManagedExternalTextureDesc` 的 `Copy` 约束）。
     debug_label: Option<String>,
 }
 
 impl ManagedExternalTexture {
-    /// 释放纹理视图、图像与子分配显存。
-    ///
-    /// # Safety
-    /// 调用方须确保已无在飞命令缓冲区引用该纹理。
     unsafe fn destroy(self, gpu: &Gpu) {
         // SAFETY: 调用方保证已无在飞命令缓冲区引用该纹理。
         unsafe {
@@ -416,7 +338,6 @@ impl ManagedExternalTexture {
     }
 }
 
-/// 待在帧初命令缓冲区中录制的非阻塞外部导入纹理布局过渡记录。
 #[derive(Copy, Clone, Debug)]
 struct PendingImportedTransition {
     image: vk::Image,
@@ -425,7 +346,6 @@ struct PendingImportedTransition {
     array_layers: u32,
 }
 
-/// 托管的 Win32 零拷贝导入外部纹理资源包装（供延迟销毁队列回收，支持共享堆引用计数释放）。
 #[derive(Debug)]
 struct OwnedImportedTexture {
     imported: ImportedExternalTexture,
@@ -433,8 +353,6 @@ struct OwnedImportedTexture {
 }
 
 impl OwnedImportedTexture {
-    /// # Safety
-    /// 调用方须确保已无在飞命令缓冲区引用该导入纹理。
     unsafe fn destroy(self, gpu: &Gpu, heap_cache: &mut ExternalHeapCache) {
         // SAFETY: 调用方保证已无在飞命令缓冲区引用该导入纹理。
         unsafe {
@@ -451,7 +369,6 @@ impl OwnedImportedTexture {
     }
 }
 
-/// 构造覆盖全部 Mipmap 层级的颜色图像内存屏障。
 #[expect(
     clippy::too_many_arguments,
     reason = "Maps 1-to-1 to Vulkan image barrier parameters"
@@ -482,7 +399,6 @@ fn external_image_barrier(
         )
 }
 
-/// 创建托管外部纹理的底层 Vulkan 图像、显存与图像视图。
 fn create_managed_external_image(
     gpu: &Gpu,
     desc: ManagedExternalTextureDesc,
@@ -495,7 +411,6 @@ fn create_managed_external_image(
     )
 }
 
-/// 创建支持计算存储写入的托管外部纹理。
 fn create_managed_external_storage_image(
     gpu: &Gpu,
     desc: ManagedExternalTextureDesc,
@@ -597,7 +512,6 @@ fn create_managed_external_image_with_usage(
     }
 }
 
-/// 排队等待在帧初主命令缓冲区录制的异步外部纹理像素上传任务。
 #[derive(Debug)]
 struct PendingExternalUpload {
     slot: u32,
@@ -605,7 +519,6 @@ struct PendingExternalUpload {
     data: Vec<u8>,
 }
 
-/// 单个在飞帧槽位独占的持久化外部纹理 Staging 缓冲与自适应缩容状态。
 #[derive(Debug)]
 struct ExternalStagingSlot {
     buffer: Option<Buffer>,
@@ -625,7 +538,6 @@ impl ExternalStagingSlot {
     }
 }
 
-/// 为指定外部纹理描述构建覆盖全部 Mipmap 层级的 `VkBufferImageCopy` 区域列表。
 fn build_mip_copy_regions(
     desc: ManagedExternalTextureDesc,
     base_offset: u64,
@@ -663,7 +575,6 @@ fn build_mip_copy_regions(
     Ok(regions)
 }
 
-/// 将 RGBA8 像素上传命令直接录制到启动合并批次中（零中间 `queue_wait_idle`）。
 #[allow(dead_code)]
 pub(crate) fn record_upload_rgba8_to_image(
     gpu: &Gpu,
@@ -777,7 +688,6 @@ pub(crate) fn record_upload_rgba8_to_image(
     Ok(())
 }
 
-/// 托管外部纹理子管理器：维护活跃纹理表、Win32 导入纹理表、帧初异步 Staging 环与延迟销毁队列。
 #[derive(Debug)]
 pub(crate) struct ExternalTextureManager {
     managed: HashMap<u32, ManagedExternalTexture>,
@@ -787,15 +697,10 @@ pub(crate) struct ExternalTextureManager {
     deferred_destroys: DeferredDestroyQueue<(u32, ManagedExternalTexture)>,
     deferred_imported_destroys: DeferredDestroyQueue<(u32, OwnedImportedTexture)>,
     pending_imported_transitions: Vec<PendingImportedTransition>,
-    /// 按 `frames_in_flight` 分槽隔离的持久化异步 Staging 环（懒分配显存）。
     staging_slots: Vec<ExternalStagingSlot>,
-    /// 待在帧初主命令缓冲区批量录制的外部纹理像素上传队列。
     pending_uploads: Vec<PendingExternalUpload>,
-    /// 因扩容/缩容/一次性大图退役的旧 Staging 缓冲延迟销毁队列。
     deferred_staging: DeferredDestroyQueue<Buffer>,
-    /// 同步阻塞上传计数（帧初异步化后恒为 0）。
     sync_upload_count: u64,
-    /// 已通过帧初主命令缓冲区异步录制的外部纹理上传累计次数。
     async_upload_count: u64,
 }
 
@@ -806,13 +711,11 @@ impl Default for ExternalTextureManager {
 }
 
 impl ExternalTextureManager {
-    /// 创建空的托管外部纹理管理器（默认 2 个在飞帧 Staging 槽位，懒分配显存）。
     #[must_use]
     pub(crate) fn new() -> Self {
         Self::new_with_frames(2)
     }
 
-    /// 按在飞帧数创建托管外部纹理管理器（各槽位 Staging 缓冲按需懒分配）。
     #[must_use]
     pub(crate) fn new_with_frames(frames_in_flight: usize) -> Self {
         let slot_count = frames_in_flight.max(1);
@@ -836,25 +739,21 @@ impl ExternalTextureManager {
         }
     }
 
-    /// 返回当前排队待在帧初录制的外部纹理上传任务数量。
     #[must_use]
     pub(crate) fn pending_upload_count(&self) -> usize {
         self.pending_uploads.len()
     }
 
-    /// 返回同步阻塞上传次数（异步化后恒为 0）。
     #[must_use]
     pub(crate) const fn sync_upload_count(&self) -> u64 {
         self.sync_upload_count
     }
 
-    /// 返回通过帧初主命令缓冲区异步录制的外部纹理上传累计次数。
     #[must_use]
     pub(crate) const fn async_upload_count(&self) -> u64 {
         self.async_upload_count
     }
 
-    /// 返回外部纹理异步 Staging 环及延迟销毁队列占用的宿主可见总字节数。
     #[must_use]
     pub(crate) fn staging_bytes(&self) -> u64 {
         let active = self
@@ -865,7 +764,6 @@ impl ExternalTextureManager {
         active.saturating_add(self.deferred_staging_bytes())
     }
 
-    /// 返回处于延迟销毁队列等待围栏退役的外部纹理 Staging 缓冲字节数。
     #[must_use]
     pub(crate) fn deferred_staging_bytes(&self) -> u64 {
         self.deferred_staging
@@ -873,7 +771,6 @@ impl ExternalTextureManager {
             .fold(0u64, |acc, buf| acc.saturating_add(buf.size))
     }
 
-    /// 将像素上传任务推入帧初异步队列；若同一槽位已有未录制任务则原地覆写合批。
     fn enqueue_upload(&mut self, slot: u32, desc: ManagedExternalTextureDesc, data: Vec<u8>) {
         if let Some(existing) = self.pending_uploads.iter_mut().find(|u| u.slot == slot) {
             existing.desc = desc;
@@ -890,7 +787,6 @@ impl ExternalTextureManager {
         self.next_generation
     }
 
-    /// 查询指定外部纹理槽位当前的单调递增代次（消除句柄值复用 ABA 风险）。
     #[must_use]
     pub(crate) fn slot_generation(&self, slot: u32) -> Option<u64> {
         if self.contains(slot) {
@@ -900,13 +796,11 @@ impl ExternalTextureManager {
         }
     }
 
-    /// 检查 `slot` 是否属于当前托管或导入的外部纹理。
     #[must_use]
     pub(crate) fn contains(&self, slot: u32) -> bool {
         self.managed.contains_key(&slot) || self.imported.contains_key(&slot)
     }
 
-    /// 登记通过 Win32 零拷贝导入的外部纹理资源，使其随槽位释放与渲染器销毁自动回收。
     #[cfg_attr(
         not(windows),
         expect(dead_code, reason = "only used by Win32 external image import")
@@ -923,7 +817,6 @@ impl ExternalTextureManager {
         self.bump_slot_generation(slot);
     }
 
-    /// 登记非阻塞导入的外部纹理，并将初始 `UNDEFINED -> SHADER_READ_ONLY_OPTIMAL` 屏障推入帧初录制队列。
     #[cfg_attr(
         not(windows),
         expect(
@@ -957,7 +850,6 @@ impl ExternalTextureManager {
         self.bump_slot_generation(slot);
     }
 
-    /// 将所有新导入但尚未完成初始布局过渡的外部纹理屏障批量录制至帧初命令缓冲区（零阻塞同步）。
     pub(crate) fn record_pending_transitions(&mut self, gpu: &Gpu, cmd: vk::CommandBuffer) {
         if self.pending_imported_transitions.is_empty() {
             return;
@@ -996,13 +888,11 @@ impl ExternalTextureManager {
         }
     }
 
-    /// 查询指定外部槽位对应的托管纹理描述；若槽位未托管则返回 `None`。
     #[must_use]
     pub(crate) fn desc(&self, slot: u32) -> Option<ManagedExternalTextureDesc> {
         self.managed.get(&slot).map(|tex| tex.desc)
     }
 
-    /// 查询指定托管外部纹理的图像视图。
     #[must_use]
     pub(crate) fn slot_view(&self, slot: u32) -> Option<vk::ImageView> {
         self.managed
@@ -1011,7 +901,6 @@ impl ExternalTextureManager {
             .or_else(|| self.imported.get(&slot).map(|imp| imp.imported.view))
     }
 
-    /// 查询指定托管外部纹理的底层图像句柄与图像视图。
     #[must_use]
     pub(crate) fn slot_image_and_view(&self, slot: u32) -> Option<(vk::Image, vk::ImageView)> {
         self.managed
@@ -1024,7 +913,6 @@ impl ExternalTextureManager {
             })
     }
 
-    /// 当前处于延迟销毁队列中等待在飞帧退役的托管外部纹理数量。
     #[must_use]
     pub(crate) fn pending_destroys(&self) -> usize {
         self.deferred_destroys.len() + self.deferred_imported_destroys.len()
@@ -1034,7 +922,6 @@ impl ExternalTextureManager {
         self.managed.len() + self.imported.len()
     }
 
-    /// 枚举当前所有活跃托管外部纹理及延迟销毁队列字节数。
     #[must_use]
     pub(crate) fn entry_infos(&self) -> (Vec<ExternalTextureEntryInfo>, u64) {
         let mut entries: Vec<ExternalTextureEntryInfo> = self
@@ -1056,7 +943,6 @@ impl ExternalTextureManager {
         (entries, deferred)
     }
 
-    /// 当前活跃及延迟销毁队列中所有托管外部纹理占用的显存总字节数。
     #[must_use]
     pub(crate) fn vram_bytes(&self) -> u64 {
         let active = self
@@ -1069,7 +955,6 @@ impl ExternalTextureManager {
         active.saturating_add(deferred)
     }
 
-    /// 上传通用格式像素数据（支持 `Rgba8Unorm`/`Bgra8Unorm`/`Rgba16Float`/`R32Float` 与多级 Mipmap 链）并托管槽位。
     pub(crate) fn upload_texture(
         &mut self,
         gpu: &Gpu,
@@ -1081,7 +966,6 @@ impl ExternalTextureManager {
         self.upload_texture_labeled(gpu, pipelines, external_slots, desc, data, None)
     }
 
-    /// 上传通用格式像素数据并附加可选语义调试标签（空字符串归一化为 `None`）。
     pub(crate) fn upload_texture_labeled(
         &mut self,
         gpu: &Gpu,
@@ -1123,12 +1007,10 @@ impl ExternalTextureManager {
             .map(str::to_owned);
         self.managed.insert(slot, texture);
         self.bump_slot_generation(slot);
-        // 像素拷贝推入帧初异步队列，由 `record_pending_uploads` 统一经 Staging 环录制，零同步阻塞。
         self.enqueue_upload(slot, desc, data.to_vec());
         Ok(slot)
     }
 
-    /// 上传 RGBA8 像素并由管理器全权托管该外部 Bindless 纹理槽。
     pub(crate) fn upload_rgba8(
         &mut self,
         gpu: &Gpu,
@@ -1141,7 +1023,6 @@ impl ExternalTextureManager {
         self.upload_texture(gpu, pipelines, external_slots, desc, rgba)
     }
 
-    /// 上传 BGRA8 像素并由管理器全权托管该外部 Bindless 纹理槽。
     pub(crate) fn upload_bgra8(
         &mut self,
         gpu: &Gpu,
@@ -1154,7 +1035,6 @@ impl ExternalTextureManager {
         self.upload_texture(gpu, pipelines, external_slots, desc, bgra)
     }
 
-    /// 动态切换已托管外部纹理槽的采样过滤与 UV 寻址模式（零像素重传）。
     pub(crate) fn set_sampler(
         &mut self,
         gpu: &Gpu,
@@ -1190,7 +1070,6 @@ impl ExternalTextureManager {
         )))
     }
 
-    /// 对已托管外部纹理槽执行同尺寸/同格式/同 Mip 数的原地像素覆写（排入帧初异步 Staging 队列）。
     pub(crate) fn update_texture(
         &mut self,
         _gpu: &Gpu,
@@ -1213,7 +1092,6 @@ impl ExternalTextureManager {
         Ok(())
     }
 
-    /// 对已托管外部纹理槽按逐级 Mipmap 切片执行原地像素覆写（排入帧初异步 Staging 队列）。
     pub(crate) fn update_texture_mips(
         &mut self,
         _gpu: &Gpu,
@@ -1236,7 +1114,6 @@ impl ExternalTextureManager {
         Ok(())
     }
 
-    /// 对已托管外部 RGBA8 纹理槽执行同尺寸原地像素覆写（排入帧初异步 Staging 队列）。
     pub(crate) fn update_rgba8(
         &mut self,
         gpu: &Gpu,
@@ -1257,7 +1134,6 @@ impl ExternalTextureManager {
         self.update_texture(gpu, slot, rgba)
     }
 
-    /// 对已托管外部 BGRA8 纹理槽执行同尺寸原地像素覆写（排入帧初异步 Staging 队列）。
     pub(crate) fn update_bgra8(
         &mut self,
         gpu: &Gpu,
@@ -1278,11 +1154,6 @@ impl ExternalTextureManager {
         self.update_texture(gpu, slot, bgra)
     }
 
-    /// 将托管或导入外部纹理连同其 Bindless 槽位推入延迟销毁队列。
-    ///
-    /// 本方法不立即覆写描述符也不提前归还槽位，留待 [`Self::reclaim_deferred`] 在对应在飞帧
-    /// 围栏退役后严格按 `unbind_external_texture` → `destroy` → `external_slots.release` 顺序执行，
-    /// 防止触发 `VUID-vkUpdateDescriptorSets-None-03047` 或在飞帧采样到复用槽位的 `UNDEFINED` 图像。
     pub(crate) fn destroy_texture(
         &mut self,
         frame_index: u64,
@@ -1314,9 +1185,6 @@ impl ExternalTextureManager {
         )))
     }
 
-    /// 复用同尺寸可存储模糊输出槽位，或分配新的托管外部存储纹理槽位。
-    ///
-    /// 返回 `(dst_slot, dst_newly_created)`。
     pub(crate) fn ensure_blur_output_slot(
         &mut self,
         gpu: &Gpu,
@@ -1339,7 +1207,6 @@ impl ExternalTextureManager {
         Ok((slot, true))
     }
 
-    /// 分配支持计算存储写入的托管外部模糊输出纹理并绑定至新 Bindless 槽位。
     fn allocate_blur_output_slot(
         &mut self,
         gpu: &Gpu,
@@ -1373,8 +1240,6 @@ impl ExternalTextureManager {
         Ok(slot)
     }
 
-    /// 将当前排队的所有外部纹理像素上传任务写入 `frame_slot` 对应的持久化异步 Staging 环，
-    /// 并录制非阻塞屏障转换与 `vkCmdCopyBufferToImage` 命令（零 `end_single_time` 同步等待）。
     pub(crate) fn record_pending_uploads(
         &mut self,
         gpu: &Gpu,
@@ -1392,7 +1257,6 @@ impl ExternalTextureManager {
         )
     }
 
-    /// 使用一次性延迟回收 Staging 缓冲将排队中的外部纹理像素上传录制到外部命令缓冲区（供非主帧读回路径复用，零 `end_single_time`）。
     pub(crate) fn record_pending_uploads_oneshot(
         &mut self,
         gpu: &Gpu,
@@ -1420,7 +1284,6 @@ impl ExternalTextureManager {
             .optimal_buffer_copy_offset_alignment
             .max(16);
 
-        // 先计算存活上传任务的偏移排布与总 Staging 字节数，确保扩容失败时不丢失批次。
         let mut plan: Vec<(usize, u64, Vec<vk::BufferImageCopy>)> =
             Vec::with_capacity(self.pending_uploads.len());
         let mut total_bytes = 0u64;
@@ -1635,11 +1498,6 @@ impl ExternalTextureManager {
         Ok(())
     }
 
-    /// 回收已完成全部在飞帧引用的延迟销毁外部纹理与 Staging 缓冲，并在持续低水位时弹性缩容。
-    ///
-    /// 当延迟销毁纹理的在飞帧围栏退役后，严格按
-    /// `unbind_external_texture` → `destroy` → `external_slots.release` 顺序执行，
-    /// 确保不会触发 `VUID-vkUpdateDescriptorSets-None-03047`。
     #[expect(
         clippy::too_many_arguments,
         reason = "deferred reclamation requires device, pipelines, slot allocator, heap cache, and frame generation metadata"
@@ -1700,10 +1558,6 @@ impl ExternalTextureManager {
         }
     }
 
-    /// 销毁全部存活及延迟销毁队列中的托管外部纹理与异步 Staging 缓冲。
-    ///
-    /// # Safety
-    /// 调用方须确保设备已空闲且引用这些视图的描述符集已销毁。
     pub(crate) unsafe fn destroy(&mut self, gpu: &Gpu, heap_cache: &mut ExternalHeapCache) {
         self.slot_generations.clear();
         self.pending_imported_transitions.clear();
@@ -1740,7 +1594,6 @@ impl ExternalTextureManager {
     }
 }
 
-/// 单个托管外部纹理的只读显存元信息。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ExternalTextureEntryInfo {
     pub slot: u32,
@@ -1770,11 +1623,9 @@ mod tests {
         assert_eq!(linear.validate_rgba(&[0u8; 48]).unwrap(), 48);
 
         let srgb = ManagedExternalTextureDesc::new(2, 2, true);
-        // 统一使用 R8G8B8A8_UNORM，由片元着色器统一执行单次 srgb_to_linear 解码。
         assert_eq!(srgb.vk_format(), vk::Format::R8G8B8A8_UNORM);
         assert_eq!(srgb.expected_byte_len().unwrap(), 16);
 
-        // 0 宽高必须返回 InvalidArgument。
         assert!(matches!(
             ManagedExternalTextureDesc::new(0, 4, false).validate_rgba(&[]),
             Err(GpuError::InvalidArgument(_))
@@ -1784,7 +1635,6 @@ mod tests {
             Err(GpuError::InvalidArgument(_))
         ));
 
-        // 字节长度不足或超出均必须返回 InvalidArgument。
         assert!(matches!(
             linear.validate_rgba(&[0u8; 47]),
             Err(GpuError::InvalidArgument(_))
@@ -1794,7 +1644,6 @@ mod tests {
             Err(GpuError::InvalidArgument(_))
         ));
 
-        // 极大尺寸触发乘法溢出时也必须安全返回 InvalidArgument。
         assert!(matches!(
             ManagedExternalTextureDesc::new(u32::MAX, u32::MAX, false).expected_byte_len(),
             Err(GpuError::InvalidArgument(_))
@@ -1808,7 +1657,6 @@ mod tests {
                 .with_mip_levels(3);
         assert_eq!(hdr.vk_format(), vk::Format::R16G16B16A16_SFLOAT);
         assert!(hdr.format.is_linear());
-        // 4x4*8 (128) + 2x2*8 (32) + 1x1*8 (8) = 168 字节
         assert_eq!(hdr.expected_byte_len().unwrap(), 168);
         assert_eq!(hdr.mip_extent(0), Some((4, 4)));
         assert_eq!(hdr.mip_extent(1), Some((2, 2)));
@@ -1819,10 +1667,8 @@ mod tests {
             ManagedExternalTextureDesc::new_with_format(4, 2, ExternalTextureFormat::R32Float)
                 .with_mip_levels(3);
         assert_eq!(r32f.vk_format(), vk::Format::R32_SFLOAT);
-        // 4x2*4 (32) + 2x1*4 (8) + 1x1*4 (4) = 44 字节
         assert_eq!(r32f.expected_byte_len().unwrap(), 44);
 
-        // 超过最大层级数或 0 级均返回 InvalidArgument。
         assert!(matches!(
             hdr.with_mip_levels(4).expected_byte_len(),
             Err(GpuError::InvalidArgument(_))
@@ -1848,14 +1694,11 @@ mod tests {
 
     #[test]
     fn managed_external_desc_total_bytes_covers_formats_and_mip_chains() {
-        // Rgba8Unorm 单层与多级 Mipmap。
         let rgba8_single = ManagedExternalTextureDesc::new(4, 3, false);
         assert_eq!(rgba8_single.total_bytes(), 48);
         let rgba8_mips = ManagedExternalTextureDesc::new(4, 4, false).with_mip_levels(3);
-        // 4x4*4 (64) + 2x2*4 (16) + 1x1*4 (4) = 84 字节
         assert_eq!(rgba8_mips.total_bytes(), 84);
 
-        // Rgba16Float 8K 单层与多级 Mipmap。
         let hdr_8k = ManagedExternalTextureDesc::new_with_format(
             7680,
             4320,
@@ -1865,20 +1708,16 @@ mod tests {
         let hdr_mips =
             ManagedExternalTextureDesc::new_with_format(4, 4, ExternalTextureFormat::Rgba16Float)
                 .with_mip_levels(3);
-        // 4x4*8 (128) + 2x2*8 (32) + 1x1*8 (8) = 168 字节
         assert_eq!(hdr_mips.total_bytes(), 168);
 
-        // R32Float 单层与多级 Mipmap。
         let r32f_single =
             ManagedExternalTextureDesc::new_with_format(16, 8, ExternalTextureFormat::R32Float);
         assert_eq!(r32f_single.total_bytes(), 512);
         let r32f_mips =
             ManagedExternalTextureDesc::new_with_format(4, 2, ExternalTextureFormat::R32Float)
                 .with_mip_levels(3);
-        // 4x2*4 (32) + 2x1*4 (8) + 1x1*4 (4) = 44 字节
         assert_eq!(r32f_mips.total_bytes(), 44);
 
-        // 非法零尺寸或零 Mip 返回 0；越界 Mip 层数按最大合法层级钳位。
         assert_eq!(
             ManagedExternalTextureDesc::new(0, 4, false).total_bytes(),
             0
@@ -1893,7 +1732,6 @@ mod tests {
 
     #[test]
     fn resolve_effective_filter_downgrades_unsupported_float_linear() {
-        // 不支持线性过滤时，浮点格式 Linear 请求必须安全降级为 Nearest。
         assert_eq!(
             resolve_effective_filter(
                 ExternalTextureFormat::R32Float,
@@ -1911,7 +1749,6 @@ mod tests {
             ExternalTextureFilter::Nearest
         );
 
-        // 支持线性过滤时，保留 Linear 请求。
         assert_eq!(
             resolve_effective_filter(
                 ExternalTextureFormat::R32Float,
@@ -1929,7 +1766,6 @@ mod tests {
             ExternalTextureFilter::Linear
         );
 
-        // 显式请求 Nearest 时保持 Nearest；Rgba8Unorm 保留请求值。
         assert_eq!(
             resolve_effective_filter(
                 ExternalTextureFormat::R32Float,

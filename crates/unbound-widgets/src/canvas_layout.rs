@@ -1,7 +1,3 @@
-//! 自由定位画布布局（`CanvasLayout`）。
-//!
-//! 对齐 WCT Labs `CanvasLayout`：按显式 `(x, y, width, height)` 局部坐标摆放子项卡片，
-//! 并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,30 +10,20 @@ use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 画布外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 子项卡片圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const ITEM_RADIUS: f32 = 4.0;
-/// 卡片文本字号（逻辑像素）。
 const ITEM_FONT_SIZE: f32 = 12.0;
 
-/// 自由定位画布中的单个子项卡片。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CanvasLayoutItem {
-    /// 相对画布左上角的水平偏移（逻辑像素）。
     pub x: f32,
-    /// 相对画布左上角的垂直偏移（逻辑像素）。
     pub y: f32,
-    /// 卡片宽度（逻辑像素）。
     pub width: f32,
-    /// 卡片高度（逻辑像素）。
     pub height: f32,
-    /// 卡片展示标签。
     pub label: String,
 }
 
 impl CanvasLayoutItem {
-    /// 创建一个自由定位子项卡片。
     #[must_use]
     pub fn new(x: f32, y: f32, width: f32, height: f32, label: impl Into<String>) -> Self {
         Self {
@@ -49,7 +35,6 @@ impl CanvasLayoutItem {
         }
     }
 
-    /// 转换为相对于画布外框的绝对矩形。
     #[must_use]
     pub fn resolved_rect(&self, container: Rect) -> Rect {
         Rect::new(
@@ -61,21 +46,15 @@ impl CanvasLayoutItem {
     }
 }
 
-/// 自由定位画布布局的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CanvasLayoutDesc {
-    /// 画布外框矩形。
     pub rect: Rect,
-    /// 子项卡片列表。
     pub items: Vec<CanvasLayoutItem>,
-    /// 无障碍名称。
     pub label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl CanvasLayoutDesc {
-    /// 创建指定外框与子项列表的自由定位画布描述符。
     #[must_use]
     pub fn new(rect: Rect, items: Vec<CanvasLayoutItem>) -> Self {
         Self {
@@ -86,14 +65,12 @@ impl CanvasLayoutDesc {
         }
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 与 WCT Labs `CanvasLayout` 对齐的默认样例描述符（2 张自由定位卡片）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(
@@ -106,12 +83,10 @@ impl CanvasLayoutDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射自由定位画布布局图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_canvas_layout(
     node: u64,
@@ -121,7 +96,6 @@ pub fn emit_canvas_layout(
     emit_canvas_layout_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射自由定位画布布局图元，并通过外部字形塑形回调绘制各卡片标签。
 #[must_use]
 pub fn emit_canvas_layout_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

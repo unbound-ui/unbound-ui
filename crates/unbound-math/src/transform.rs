@@ -1,20 +1,8 @@
-//! 独立动画通道使用的 2D 仿射变换。
-//!
-//! 该变换从不进入 Taffy：它存储在 `transforms_bda` 中，
-//! 并在布局**之后**应用。矩阵按顶点着色器期望的相同 2×3 布局存储。
-//!
-
 use bytemuck::{Pod, Zeroable};
 
 use crate::rect::Rect;
 use crate::vec2::Vec2;
 
-/// 列主序 2×3 仿射矩阵：
-///
-/// ```text
-/// | m00 m01 tx |     x' = m00*x + m01*y + tx
-/// | m10 m11 ty |     y' = m10*x + m11*y + ty
-/// ```
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct Affine2 {
@@ -82,14 +70,10 @@ impl Affine2 {
         }
     }
 
-    /// 绕枢轴缩放，再绕同一枢轴旋转，最后平移。
-    /// 这正是动画通道为原地缩放/旋转卡片生成的复合变换。
-    ///
     #[inline]
     #[must_use]
     pub fn around(pivot: Vec2, scale: Vec2, radians: f32, translate: Vec2) -> Self {
         let (sin, cos) = radians.sin_cos();
-        // 直接展开 R * S（对角缩放矩阵），避免构造两个临时矩阵并做完整 2x3 乘法。
         let m00 = cos * scale.x;
         let m10 = sin * scale.x;
         let m01 = -sin * scale.y;
@@ -104,7 +88,6 @@ impl Affine2 {
         }
     }
 
-    /// `self * rhs`——先应用 `rhs`，再应用 `self`。
     #[must_use]
     pub fn then(&self, rhs: &Self) -> Self {
         Self {
@@ -123,14 +106,11 @@ impl Affine2 {
         self.m00 * self.m11 - self.m01 * self.m10
     }
 
-    /// 逆变换。奇异矩阵返回 `None`，以便调用方回退到未变换路径，
-    /// 而非产生 `NaN`。
     #[must_use]
     pub fn inverse(&self) -> Option<Self> {
         if !self.is_finite() {
             return None;
         }
-        // 使用 f64 计算行列式，避免高缩放或病态矩阵下的中间溢出与相消误差。
         let det =
             f64::from(self.m00) * f64::from(self.m11) - f64::from(self.m01) * f64::from(self.m10);
         if det.abs() < 1e-12 || !det.is_finite() {
@@ -174,8 +154,6 @@ impl Affine2 {
         )
     }
 
-    /// 近似均匀缩放（两轴缩放的几何平均值）——用于判断亚像素动画
-    /// 何时必须绕过像素对齐。
     #[inline]
     #[must_use]
     pub fn max_scale(&self) -> f32 {
@@ -211,14 +189,12 @@ impl Affine2 {
             && self.ty.is_finite()
     }
 
-    /// `rect` 变换后的轴对齐包围盒。
     #[inline]
     #[must_use]
     pub fn transform_rect_bounds(&self, rect: &Rect) -> Rect {
         if !self.is_finite() || !rect.is_finite() {
             return Rect::ZERO;
         }
-        // 仿射包围盒闭式公式：仅需 1 次原点变换 + 2 条边向量，避免 4 角重复乘加。
         let p0 = self.apply(rect.origin);
         let ex_x = self.m00 * rect.size.x;
         let ex_y = self.m10 * rect.size.x;
@@ -297,13 +273,11 @@ mod tests {
 
     #[test]
     fn non_finite_and_overflow_transforms_fail_safely() {
-        // 平移分量非有限时 inverse 必须返回 None，而非带 NaN/Inf 的 Some。
         let bad_tx = Affine2::translation(Vec2::new(f32::NAN, 0.0));
         assert!(bad_tx.inverse().is_none());
         let inf_ty = Affine2::translation(Vec2::new(0.0, f32::INFINITY));
         assert!(inf_ty.inverse().is_none());
 
-        // 极小行列式叠加极大平移导致逆平移溢出时必须返回 None。
         let overflow_inv = Affine2 {
             m00: 1e-5,
             m10: 0.0,
@@ -314,11 +288,9 @@ mod tests {
         };
         assert!(overflow_inv.inverse().is_none());
 
-        // 超大缩放的 max_scale 不应因平方溢出返回 Inf。
         let huge_scale = Affine2::scale(Vec2::new(3.0e30, 4.0e30));
         assert!((huge_scale.max_scale() - 4.0e30).abs() < 1e25);
 
-        // 非有限矩阵或矩形求包围盒回退为 Rect::ZERO。
         let valid_rect = Rect::new(0.0, 0.0, 10.0, 10.0);
         assert_eq!(bad_tx.transform_rect_bounds(&valid_rect), Rect::ZERO);
         assert_eq!(

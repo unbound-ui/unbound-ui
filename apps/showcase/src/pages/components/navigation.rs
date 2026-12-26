@@ -1,5 +1,4 @@
-//! `navigation` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
-//! lang-allow: bilingual showcase labels and widget API snippets
+// lang-allow: bilingual showcase labels and widget API snippets
 
 use crate::demo_i18n::DemoLocaleExt as _;
 use accesskit::Role;
@@ -120,7 +119,6 @@ const KNOBS_STEP_BAR_WIZARD: &[KnobSpec] = &[
     KnobSpec::segmented("Steps", &["3 Steps", "4 Steps"], 0),
 ];
 
-/// 返回该分类下各组件的专属属性旋钮；未覆盖时返回 `None` 走默认回退。
 #[must_use]
 pub const fn knobs_for(id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
     match id {
@@ -138,7 +136,6 @@ pub const fn knobs_for(id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
     }
 }
 
-/// 返回该分类下各组件的真实 API 示例代码；未覆盖时返回 `None` 走默认回退。
 #[must_use]
 pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
     match id {
@@ -176,7 +173,6 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
     }
 }
 
-/// 绘制组件卡片标题与状态摘要，并返回舞台矩形、主节点 ID 与基础控件状态。
 fn begin_stage(
     ctx: &mut DemoCtx<'_, '_>,
     id: WidgetCatalogId,
@@ -221,12 +217,10 @@ fn begin_stage(
     (stage, node, state)
 }
 
-/// 将分段旋钮的浮点索引安全转换为 `usize`。
 fn knob_index(ctx: &DemoCtx<'_, '_>, index: usize) -> usize {
     ctx.knob(index).round().max(0.0) as usize
 }
 
-/// 将转场旋钮索引映射为 [`TransitionMode`] 及可读标签。
 fn transition_mode_from_knob(index: usize) -> (TransitionMode, &'static str) {
     match index {
         1 => (TransitionMode::DualSlide, "DualSlide"),
@@ -235,7 +229,6 @@ fn transition_mode_from_knob(index: usize) -> (TransitionMode, &'static str) {
     }
 }
 
-/// 将挂载策略旋钮索引映射为 [`MountPolicy`] 及可读标签。
 fn mount_policy_from_knob(index: usize) -> (MountPolicy, &'static str) {
     match index {
         1 => (MountPolicy::Eager, "Eager"),
@@ -244,7 +237,6 @@ fn mount_policy_from_knob(index: usize) -> (MountPolicy, &'static str) {
     }
 }
 
-/// 返回转场方向枚举的简洁英文标识。
 const fn transition_info_label(info: NavigationTransitionInfo) -> &'static str {
     match info {
         NavigationTransitionInfo::SlideFromRight => "SlideFromRight",
@@ -258,7 +250,6 @@ const fn transition_info_label(info: NavigationTransitionInfo) -> &'static str {
     }
 }
 
-/// 在舞台下方绘制结构化内容或状态预览卡片，充分利用扩容后的舞台高度。
 fn draw_detail_card(
     ctx: &mut DemoCtx<'_, '_>,
     rect: Rect,
@@ -347,7 +338,6 @@ fn draw_detail_card(
     }
 }
 
-/// 渲染该分类下组件的真实交互舞台；已处理返回 `true`，否则返回 `false` 走默认回退。
 pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
     match id {
         WidgetCatalogId::NavigationView => {
@@ -485,7 +475,6 @@ fn render_navigation_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     }
     ctx.canvas.widget_output(id, node, &nav_out.output);
 
-    // 构造真实内容切换宿主描述符，按 Top / Left 窗格模式推导方向并展示保活策略。
     let prev_item_id = if page_idx > 0 {
         Some(demo_ids[page_idx - 1])
     } else {
@@ -506,7 +495,6 @@ fn render_navigation_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     };
     let dir_summary = format!("{} ({axis_label})", transition_info_label(inferred_dir));
 
-    // 在非覆盖遮挡状态下，于主内容区渲染当前选中导航项对应的真实内容卡片。
     let overlay_blocking = nav_out.layout.is_overlay && nav_state.is_pane_open;
     let content_r = nav_out.layout.content_inner_rect;
     if !overlay_blocking && content_r.size.x >= 140.0 && content_r.size.y >= 72.0 {
@@ -551,7 +539,6 @@ fn render_navigation_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     }
 }
 
-/// 计算 `TabView` 演示页标签标题对应的托管快照缓存键（供 `navigation.rs` 与 `shell.rs` 共用）。
 #[must_use]
 pub(crate) fn tab_hover_preview_cache_key(tab_title: &str) -> unbound_app::SnapshotCacheKey {
     let mut h: u64 = 0x5348_5441_4200_0000 ^ 0xcbf2_9ce4_8422_2325;
@@ -661,7 +648,6 @@ fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
         },
     );
 
-    // 将内部子节点键映射为稳定的 `Target::Demo` 部件号，供 hover 与点击路由。
     for hit in &mut out.sub_hits {
         if hit.node == add_raw {
             hit.node = add_part;
@@ -772,8 +758,6 @@ fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
         Some(tip),
     );
 
-    // 真实活内容标签悬停预览交互闭环（ADR-0133）：
-    // 注册每个标签主节点及关闭按钮子节点，确保移至 × 按钮不闪烁、移入预览卡保活。
     let hover_preview_enabled = ctx.knob_on(7) && !state.disabled;
     let card_node = ctx.part(250);
     ctx.state
@@ -1278,7 +1262,6 @@ fn render_pips_pager(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
             } else if total_pages > slots.len() {
                 Some("...".to_owned())
             } else {
-                // 总页数不超过可见槽位数时，隐藏多余槽位且不绘制占位省略号。
                 None
             };
             if let Some(label) = txt {
@@ -1357,7 +1340,6 @@ fn render_address_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     let header_status = format!("{mode_tag} · {}/{}", history_pos + 1, history_len);
     let (stage, node, state) = begin_stage(ctx, id, Some(&header_status));
 
-    // 与 `state.rs` 中的点击命中宽度 `620.0` 严格对齐。
     let ab_r = Rect::new(
         stage.origin.x,
         stage.origin.y,
@@ -1396,7 +1378,6 @@ fn render_address_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     let mut ab_control = state;
     ab_control.focused = focused || editing;
 
-    // 严格复用组件真实 `compute_layout`，避免硬编码坐标压住刷新键与溢出符号。
     let layout = compute_layout(&desc);
     let mut primary_glyphs = Vec::new();
     let mut placeholder_glyphs = Vec::new();
@@ -1461,7 +1442,6 @@ fn render_address_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     );
     ctx.canvas.widget_output(id, node, &out);
 
-    // 在地址栏下方绘制清晰的状态栏与操作引导卡片。
     let status_y = ab_r.max().y + 14.0;
     let status_h = (stage.max().y - status_y).max(0.0);
     let status_r = Rect::new(stage.origin.x, status_y, ab_r.size.x, status_h);
@@ -1475,7 +1455,6 @@ fn render_address_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
         let inner_w = (status_r.size.x - pad * 2.0).max(40.0);
         let mut y = status_r.origin.y + 12.0;
 
-        // 顶部行：当前完整路径 + 模式徽标（面包屑模式 / 编辑模式）。
         let badge_w = 104.0_f32.min(inner_w * 0.35);
         let badge_r = Rect::new(inner_x + inner_w - badge_w, y - 1.0, badge_w, 20.0);
         let (badge_bg, badge_border, badge_fg) = if editing {
@@ -1628,7 +1607,6 @@ fn render_title_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     });
     ctx.canvas.widget_output(id, node, &out);
 
-    // 在真实标题栏上方叠加拖拽区与最小化/最大化/关闭三键的点击热区，实现即时状态反馈。
     let cap_w = 46.0_f32.min(bar_rect.size.x * 0.16);
     let close_r = Rect::new(bar_rect.max().x - cap_w, bar_rect.origin.y, cap_w, bar_h);
     let max_r = Rect::new(close_r.origin.x - cap_w, bar_rect.origin.y, cap_w, bar_h);
@@ -1650,7 +1628,6 @@ fn render_title_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     ctx.control(72, max_r, Role::Button, "Maximize Window", maximized);
     ctx.control(73, close_r, Role::Button, "Close Window", false);
 
-    // 紧贴标题栏下方绘制模拟应用窗口内容区，底部留出独立窗口直达按钮。
     let body_y = bar_rect.max().y + 8.0;
     let body_h = (stage.max().y - body_y - 36.0).max(40.0);
     let body_r = Rect::new(stage.origin.x, body_y, stage.size.x, body_h);
@@ -1745,7 +1722,6 @@ fn render_step_bar_wizard(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     });
     ctx.canvas.widget_output(id, node, &out);
 
-    // 当舞台高度充裕时，在向导容器下方绘制步骤进度条与完成度摘要。
     let summary_y = wizard_r.max().y + 12.0;
     let summary_h = (stage.max().y - summary_y).max(0.0);
     if summary_h >= 56.0 && stage.size.x >= 160.0 {

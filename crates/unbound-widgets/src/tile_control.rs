@@ -1,7 +1,3 @@
-//! 平铺纹理与视差背景瓦片控件（`TileControl`）。
-//!
-//! 对齐 Windows Community Toolkit `TileControl`：按固定瓦片尺寸在容器内平铺交替纹理块，
-//! 支持偏移量并叠加居中标签铭牌，在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,38 +10,24 @@ use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 居中标签铭牌圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const LABEL_RADIUS: f32 = 4.0;
-/// 瓦片方块直角圆角半径。
 const TILE_RADIUS: f32 = 0.0;
-/// 容器内边距（逻辑像素）。
 const PANEL_PADDING: f32 = 4.0;
-/// 默认瓦片边长（逻辑像素）。
 const DEFAULT_TILE_SIZE: f32 = 24.0;
-/// 标签字号（逻辑像素）。
 const LABEL_FONT_SIZE: f32 = 12.0;
 
-/// 平铺纹理瓦片控件描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TileControlDesc {
-    /// 控件外框矩形。
     pub rect: Rect,
-    /// 居中展示标签文本。
     pub label: String,
-    /// 单个瓦片的边长（逻辑像素）。
     pub tile_size: f32,
-    /// 水平视差偏移（逻辑像素）。
     pub offset_x: f32,
-    /// 垂直视差偏移（逻辑像素）。
     pub offset_y: f32,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl TileControlDesc {
-    /// 创建平铺纹理瓦片控件描述符。
     #[must_use]
     pub fn new(rect: Rect, label: impl Into<String>) -> Self {
         Self {
@@ -58,14 +40,12 @@ impl TileControlDesc {
         }
     }
 
-    /// 设置单个瓦片边长（最小钳制为 `8.0`）。
     #[must_use]
     pub fn with_tile_size(mut self, tile_size: f32) -> Self {
         self.tile_size = tile_size.max(8.0);
         self
     }
 
-    /// 设置视差偏移量。
     #[must_use]
     pub fn with_offset(mut self, offset_x: f32, offset_y: f32) -> Self {
         self.offset_x = offset_x;
@@ -73,32 +53,27 @@ impl TileControlDesc {
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（适配 `200x84`，`tile_size = 24.0`，标签 `"Tiled Surface"`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "Tiled Surface").with_tile_size(DEFAULT_TILE_SIZE)
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射平铺纹理瓦片控件图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_tile_control(node: u64, desc: &TileControlDesc, state: ControlState) -> WidgetOutput {
     emit_tile_control_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射平铺纹理瓦片控件图元，并通过外部字形塑形回调绘制居中标签。
 #[must_use]
 pub fn emit_tile_control_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

@@ -1,10 +1,4 @@
-//! lang-allow: 拼音检索与搜索框测试样本
-//! SearchBox 公开 API 验收集成测试套件（Spec #555 / Ticket #558）。
-//!
-//! 本测试严格依据 `unbound_widgets` 公开契约编写，覆盖四段式 `Escape` 与 IME 阻断、
-//! 键盘导航与跳项、`CompletionMode` 补全与 `AutoHidden` 键入即搜、指针 1.5px 死区与
-//! 400ms 防重开守卫、自定义提交/多选/校验/MRU 历史、以及异步 `query_seq` 防竞态与
-//! `emit_search_box` 浮层/滚动/虚拟化/ARIA 不变量。
+// lang-allow: 拼音检索与搜索框测试样本
 
 use accesskit::Role;
 use unbound_math::{Rect, Vec2};
@@ -75,10 +69,6 @@ fn sample_items() -> Vec<SearchItem> {
     ]
 }
 
-// ============================================================================
-// 1. 四段式 Escape 与 IME 组合态阻断（Q7, Q16）
-// ============================================================================
-
 #[test]
 fn ime_preedit_blocks_enter_submission_and_keeps_dropdown_open() {
     let desc = SearchBoxDesc::new(base_rect())
@@ -113,7 +103,6 @@ fn ime_preedit_blocks_enter_submission_and_keeps_dropdown_open() {
 
     assert!(state.is_composing());
 
-    // IME 组合态期间按 Enter 绝不触发提交，也不关闭弹窗。
     let enter_out: SearchBoxOutcome =
         reduce_search_box(&desc, &mut state, &key(SearchBoxKey::Enter));
     assert_eq!(enter_out.submitted, None);
@@ -131,7 +120,6 @@ fn four_stage_escape_progresses_strictly_with_and_without_ime() {
         .with_items(sample_items());
     let mut state = SearchBoxState::new();
 
-    // 场景 A：存在 IME 组合态时，严格按 ImeCancel -> QueryCleared -> DropdownClosed -> Blurred 推进。
     reduce_search_box(
         &desc,
         &mut state,
@@ -164,7 +152,6 @@ fn four_stage_escape_progresses_strictly_with_and_without_ime() {
     let esc2 = reduce_search_box(&desc, &mut state, &key(SearchBoxKey::Escape));
     assert_eq!(esc2.escape_stage, Some(SearchBoxEscapeStage::QueryCleared));
     assert_eq!(state.query(), "");
-    // 清空查询后弹窗仍保持展开，且保留焦点。
     let out_after_clear = emit_default(&desc, &mut state);
     assert!(!out_after_clear.overlays.is_empty());
 
@@ -179,12 +166,10 @@ fn four_stage_escape_progresses_strictly_with_and_without_ime() {
     let esc4 = reduce_search_box(&desc, &mut state, &key(SearchBoxKey::Escape));
     assert_eq!(esc4.escape_stage, Some(SearchBoxEscapeStage::Blurred));
 
-    // 负向边界：已失焦后再次按 Escape 不应继续触发阶段。
     let esc5 = reduce_search_box(&desc, &mut state, &key(SearchBoxKey::Escape));
     assert_eq!(esc5.escape_stage, None);
     assert!(!esc5.handled);
 
-    // 场景 B：无 IME 组合态时，第一次 Escape 直接从 QueryCleared 起步。
     reduce_search_box(
         &desc,
         &mut state,
@@ -218,10 +203,6 @@ fn four_stage_escape_progresses_strictly_with_and_without_ime() {
     );
 }
 
-// ============================================================================
-// 2. 键盘导航、跳禁用/分组、翻页与 Home/End（Q7）
-// ============================================================================
-
 #[test]
 fn arrow_and_ctrl_np_navigation_skips_headers_separators_and_disabled_with_wrap() {
     let items = vec![
@@ -248,7 +229,6 @@ fn arrow_and_ctrl_np_navigation_skips_headers_separators_and_disabled_with_wrap(
         &SearchBoxEvent::ClickTrigger { now_ms: 120 },
     );
 
-    // 从第一条可选索引 1 向下导航，应跳过索引 2（Separator）和索引 3（disabled），落到索引 4。
     let down1 = reduce_search_box(&desc, &mut state, &key(SearchBoxKey::ArrowDown));
     assert_eq!(down1.scroll_into_index, Some(4));
     assert_eq!(state.highlighted_index, Some(4));
@@ -257,17 +237,14 @@ fn arrow_and_ctrl_np_navigation_skips_headers_separators_and_disabled_with_wrap(
     assert_eq!(down2.scroll_into_index, Some(5));
     assert_eq!(state.highlighted_index, Some(5));
 
-    // 尾部向下环绕，应跳过索引 0（GroupHeader）回到索引 1。
     let wrap_down = reduce_search_box(&desc, &mut state, &key(SearchBoxKey::ArrowDown));
     assert_eq!(wrap_down.scroll_into_index, Some(1));
     assert_eq!(state.highlighted_index, Some(1));
 
-    // 头部向上环绕，应回到索引 5。
     let wrap_up = reduce_search_box(&desc, &mut state, &key(SearchBoxKey::ArrowUp));
     assert_eq!(wrap_up.scroll_into_index, Some(5));
     assert_eq!(state.highlighted_index, Some(5));
 
-    // Ctrl+P 向上并跳过禁用与分隔符。
     let ctrl_p1 = reduce_search_box(
         &desc,
         &mut state,
@@ -281,7 +258,6 @@ fn arrow_and_ctrl_np_navigation_skips_headers_separators_and_disabled_with_wrap(
     );
     assert_eq!(ctrl_p2.scroll_into_index, Some(1));
 
-    // Ctrl+N 向下并跳过分隔符与禁用项。
     let ctrl_n = reduce_search_box(
         &desc,
         &mut state,
@@ -289,7 +265,6 @@ fn arrow_and_ctrl_np_navigation_skips_headers_separators_and_disabled_with_wrap(
     );
     assert_eq!(ctrl_n.scroll_into_index, Some(4));
 
-    // 负向边界：当所有项均为不可选（GroupHeader/Separator/disabled）时，导航安全返回 None。
     let non_selectable_desc = SearchBoxDesc::new(base_rect())
         .with_mode(SearchBoxMode::DropdownSuggest)
         .with_items(vec![
@@ -340,13 +315,11 @@ fn page_down_and_page_up_clamp_without_wrapping() {
     };
     assert!(first_jump > 0 && first_jump < 19);
 
-    // 连续 PageDown 应截断在末项 19，绝不环绕回 0。
     for _ in 0..10 {
         reduce_search_box(&desc, &mut state, &key(SearchBoxKey::PageDown));
     }
     assert_eq!(state.highlighted_index, Some(19));
 
-    // 连续 PageUp 应截断在首项 0，绝不环绕回 19。
     for _ in 0..10 {
         reduce_search_box(&desc, &mut state, &key(SearchBoxKey::PageUp));
     }
@@ -381,12 +354,10 @@ fn home_end_moves_text_caret_while_alt_home_end_jumps_list_bounds() {
         &SearchBoxEvent::Text(TextInputEvent::Insert("alpha".to_owned())),
     );
 
-    // 先将列表高亮移到第 2 项（索引 1）。
     reduce_search_box(&desc, &mut state, &key(SearchBoxKey::ArrowDown));
     let saved_highlight = state.highlighted_index;
     assert_eq!(saved_highlight, Some(1));
 
-    // 聚焦且有文本时，普通 Home/End 移动文本光标而不抢占列表高亮。
     let home_out = reduce_search_box(&desc, &mut state, &key(SearchBoxKey::Home));
     assert_eq!(state.highlighted_index, saved_highlight);
     assert_eq!(home_out.scroll_into_index, None);
@@ -395,7 +366,6 @@ fn home_end_moves_text_caret_while_alt_home_end_jumps_list_bounds() {
     assert_eq!(state.highlighted_index, saved_highlight);
     assert_eq!(end_out.scroll_into_index, None);
 
-    // 验证 Home + Insert("X") + End + Insert("Y") 确实移动了文本光标。
     reduce_search_box(&desc, &mut state, &key(SearchBoxKey::Home));
     reduce_search_box(
         &desc,
@@ -412,7 +382,6 @@ fn home_end_moves_text_caret_while_alt_home_end_jumps_list_bounds() {
     );
     assert_eq!(state.query(), "XalphaY");
 
-    // 恢复匹配查询以测试 Alt+End / Alt+Home 列表首尾跳转。
     reduce_search_box(&desc, &mut state, &SearchBoxEvent::ClickClear);
     reduce_search_box(
         &desc,
@@ -437,10 +406,6 @@ fn home_end_moves_text_caret_while_alt_home_end_jumps_list_bounds() {
     assert_eq!(state.highlighted_index, Some(0));
 }
 
-// ============================================================================
-// 3. CompletionMode 补全与 AutoHidden 键入即搜（Q3, Q8）
-// ============================================================================
-
 #[test]
 fn completion_modes_none_tab_fill_and_inline_ghost_behave_accurately() {
     let items = vec![
@@ -448,7 +413,6 @@ fn completion_modes_none_tab_fill_and_inline_ghost_behave_accurately() {
         SearchItem::new("apricot", "apricot"),
     ];
 
-    // CompletionMode::None：Tab 不修改文本，也不产生 ghost 后缀。
     let none_desc = SearchBoxDesc::new(base_rect())
         .with_mode(SearchBoxMode::DropdownSuggest)
         .with_completion(CompletionMode::None)
@@ -475,7 +439,6 @@ fn completion_modes_none_tab_fill_and_inline_ghost_behave_accurately() {
     assert!(!tab_none.query_changed);
     assert_eq!(tab_none.submitted, None);
 
-    // CompletionMode::TabFill：Tab 回填高亮项但不提交。
     let tab_desc = SearchBoxDesc::new(base_rect())
         .with_mode(SearchBoxMode::DropdownSuggest)
         .with_completion(CompletionMode::TabFill)
@@ -502,7 +465,6 @@ fn completion_modes_none_tab_fill_and_inline_ghost_behave_accurately() {
     assert_eq!(tab_fill.submitted, None);
     assert_eq!(tab_fill.custom_submitted, None);
 
-    // CompletionMode::InlineGhost：返回后缀，光标非末尾时 ArrowRight 不接受，末尾时 ArrowRight 与 Tab 均接受。
     let ghost_desc = SearchBoxDesc::new(base_rect())
         .with_mode(SearchBoxMode::DropdownSuggest)
         .with_completion(CompletionMode::InlineGhost)
@@ -528,7 +490,6 @@ fn completion_modes_none_tab_fill_and_inline_ghost_behave_accurately() {
         Some("ple")
     );
 
-    // 负向边界：光标左移后不再处于末尾，ArrowRight 仅移动光标而不接受补全。
     reduce_search_box(
         &ghost_desc,
         &mut ghost_state,
@@ -542,7 +503,6 @@ fn completion_modes_none_tab_fill_and_inline_ghost_behave_accurately() {
     assert_eq!(ghost_state.query(), "ap");
     assert!(!mid_right.query_changed);
 
-    // 此时光标已回到末尾，再次按 ArrowRight 接受 inline ghost 补全。
     let end_right = reduce_search_box(
         &ghost_desc,
         &mut ghost_state,
@@ -570,10 +530,6 @@ fn auto_hidden_expands_on_type_to_search_char() {
     assert_eq!(state.query(), "a");
 }
 
-// ============================================================================
-// 4. 指针 1.5px 死区与 400ms 防重开守卫（Q3, Q16）
-// ============================================================================
-
 #[test]
 fn pointer_move_deadzone_prevents_micro_jitter_from_stealing_keyboard_highlight() {
     let desc = SearchBoxDesc::new(base_rect())
@@ -597,7 +553,6 @@ fn pointer_move_deadzone_prevents_micro_jitter_from_stealing_keyboard_highlight(
         &SearchBoxEvent::ClickTrigger { now_ms: 120 },
     );
 
-    // 先建立指针基线位置。
     reduce_search_box(
         &desc,
         &mut state,
@@ -608,12 +563,10 @@ fn pointer_move_deadzone_prevents_micro_jitter_from_stealing_keyboard_highlight(
     );
     assert_eq!(state.highlighted_index, Some(0));
 
-    // 通过键盘向下导航两次到达索引 2。
     reduce_search_box(&desc, &mut state, &key(SearchBoxKey::ArrowDown));
     reduce_search_box(&desc, &mut state, &key(SearchBoxKey::ArrowDown));
     assert_eq!(state.highlighted_index, Some(2));
 
-    // 微小位移（0.8px < 1.5px 死区）不得抢占键盘高亮。
     reduce_search_box(
         &desc,
         &mut state,
@@ -624,7 +577,6 @@ fn pointer_move_deadzone_prevents_micro_jitter_from_stealing_keyboard_highlight(
     );
     assert_eq!(state.highlighted_index, Some(2));
 
-    // 位移达到 >= 1.5px 后切回指针模态并更新高亮。
     reduce_search_box(
         &desc,
         &mut state,
@@ -643,7 +595,6 @@ fn outside_dismiss_400ms_guard_blocks_early_reopen_and_allows_after_threshold() 
         .with_items(sample_items());
     let mut state = SearchBoxState::new();
 
-    // 首次点击触发器展开弹窗。
     reduce_search_box(
         &desc,
         &mut state,
@@ -651,7 +602,6 @@ fn outside_dismiss_400ms_guard_blocks_early_reopen_and_allows_after_threshold() 
     );
     assert!(!emit_default(&desc, &mut state).overlays.is_empty());
 
-    // 外部点击关闭弹窗。
     reduce_search_box(
         &desc,
         &mut state,
@@ -659,7 +609,6 @@ fn outside_dismiss_400ms_guard_blocks_early_reopen_and_allows_after_threshold() 
     );
     assert!(emit_default(&desc, &mut state).overlays.is_empty());
 
-    // 400ms 守卫期内（1200ms）再次点击触发器不得重开弹窗。
     reduce_search_box(
         &desc,
         &mut state,
@@ -667,7 +616,6 @@ fn outside_dismiss_400ms_guard_blocks_early_reopen_and_allows_after_threshold() 
     );
     assert!(emit_default(&desc, &mut state).overlays.is_empty());
 
-    // 超过 400ms（1500ms）后允许重开弹窗。
     reduce_search_box(
         &desc,
         &mut state,
@@ -675,10 +623,6 @@ fn outside_dismiss_400ms_guard_blocks_early_reopen_and_allows_after_threshold() 
     );
     assert!(!emit_default(&desc, &mut state).overlays.is_empty());
 }
-
-// ============================================================================
-// 5. 自定义项提交、多选、校验、MRU 历史与 Shift+Delete（Q2, Q3, Q13）
-// ============================================================================
 
 #[test]
 fn custom_input_submission_and_validation_banner_rendering() {
@@ -704,7 +648,6 @@ fn custom_input_submission_and_validation_banner_rendering() {
         &SearchBoxEvent::Text(TextInputEvent::Insert("mango".to_owned())),
     );
 
-    // 无精确匹配且 allow_custom_input = true 时，应包含 CustomAdd 项。
     let resolved = state.resolve_items(&base_desc);
     assert!(
         resolved
@@ -712,12 +655,10 @@ fn custom_input_submission_and_validation_banner_rendering() {
             .any(|entry| entry.item.kind == SearchItemKind::CustomAdd)
     );
 
-    // 按 Enter 触发 custom_submitted。
     let custom_out = reduce_search_box(&base_desc, &mut state, &key(SearchBoxKey::Enter));
     assert_eq!(custom_out.custom_submitted.as_deref(), Some("mango"));
     assert_eq!(custom_out.submitted, None);
 
-    // 负向用例：allow_custom_input = false 时不生成 CustomAdd，也不触发 custom_submitted。
     let strict_desc = SearchBoxDesc::new(base_rect())
         .with_mode(SearchBoxMode::DropdownSuggest)
         .with_allow_custom_input(false)
@@ -743,7 +684,6 @@ fn custom_input_submission_and_validation_banner_rendering() {
         reduce_search_box(&strict_desc, &mut strict_state, &key(SearchBoxKey::Enter));
     assert_eq!(strict_enter.custom_submitted, None);
 
-    // 校验错误横幅发射：带 validation_error 时应发射校验区域与传入的 validation_glyphs。
     let err_desc = base_desc.with_validation_error(Some("Query must be valid".to_owned()));
     assert!(err_desc.validation_banner_rect().height() > 0.0);
     let dummy_glyph = GlyphQuad {
@@ -803,7 +743,6 @@ fn multiple_selection_toggles_and_tracks_selected_ids() {
 
 #[test]
 fn mru_history_recording_respects_flag_and_supports_shift_delete_and_click_delete() {
-    // record_history = true 时写入 MRU，并可通过 Shift+Delete 与 ClickDeleteHistory 删除。
     let desc = SearchBoxDesc::new(base_rect())
         .with_mode(SearchBoxMode::DropdownSuggest)
         .with_record_history(true)
@@ -829,7 +768,6 @@ fn mru_history_recording_respects_flag_and_supports_shift_delete_and_click_delet
     assert!(resolved.iter().any(|r| r.item.id == "save"));
     assert!(resolved.iter().any(|r| r.item.id == "open"));
 
-    // ClickDeleteHistory 删除指定历史记录。
     let del_click = reduce_search_box(
         &desc,
         &mut state,
@@ -839,7 +777,6 @@ fn mru_history_recording_respects_flag_and_supports_shift_delete_and_click_delet
     );
     assert_eq!(del_click.history_deleted.as_deref(), Some("open"));
 
-    // Shift+Delete 删除当前高亮的历史记录（此时索引 0 为剩余历史 "save"）。
     let shift_del = reduce_search_box(
         &desc,
         &mut state,
@@ -847,7 +784,6 @@ fn mru_history_recording_respects_flag_and_supports_shift_delete_and_click_delet
     );
     assert!(shift_del.history_deleted.is_some());
 
-    // 显式清空与负向用例：record_history = false 时提交不记录历史。
     state.clear_history();
     let no_hist_desc = SearchBoxDesc::new(base_rect())
         .with_mode(SearchBoxMode::DropdownSuggest)
@@ -872,10 +808,6 @@ fn mru_history_recording_respects_flag_and_supports_shift_delete_and_click_delet
     );
     assert_eq!(shift_del_empty.history_deleted, None);
 }
-
-// ============================================================================
-// 6. 异步 query_seq 防竞态与 emit_search_box 浮层/滚动/虚拟化/ARIA（Q11, Q16）
-// ============================================================================
 
 #[test]
 fn external_results_reject_stale_query_seq_and_accept_latest() {
@@ -904,7 +836,6 @@ fn external_results_reject_stale_query_seq_and_accept_latest() {
     let latest_seq = state.query_seq;
     assert!(latest_seq > stale_seq);
 
-    // 旧序列号必须被丢弃并返回 false。
     let rejected =
         state.apply_external_results(stale_seq, vec![SearchItem::new("stale_id", "Stale Result")]);
     assert!(!rejected);
@@ -915,7 +846,6 @@ fn external_results_reject_stale_query_seq_and_accept_latest() {
             .all(|r| r.item.id != "stale_id")
     );
 
-    // 最新序列号返回 true 并更新结果。
     let accepted = state.apply_external_results(
         latest_seq,
         vec![SearchItem::new("fresh_id", "Fresh Result")],
@@ -931,7 +861,6 @@ fn external_results_reject_stale_query_seq_and_accept_latest() {
 
 #[test]
 fn emit_dropdown_emits_popover_overlay_combobox_aria_and_virtualized_scroll() {
-    // 场景 A：短内容在充裕视口下紧贴内容自然高度（Non-Necessary-No-Scrollbar），不激活溢出滚动条。
     let small_desc = SearchBoxDesc::new(base_rect())
         .with_mode(SearchBoxMode::DropdownSuggest)
         .with_row_height(32.0)
@@ -964,7 +893,6 @@ fn emit_dropdown_emits_popover_overlay_combobox_aria_and_virtualized_scroll() {
         .any(|area| area.content_size.y > area.viewport.size.y);
     assert!(!overflows_vertically);
 
-    // 场景 B：注入 10,000 条结果时，注册 Ephemeral ScrollableArea 且仅发射视口切片行节点。
     let large_items: Vec<SearchItem> = (0..10_000)
         .map(|i| SearchItem::new(format!("row_{i}"), format!("Entry {i}")))
         .collect();
@@ -991,15 +919,10 @@ fn emit_dropdown_emits_popover_overlay_combobox_aria_and_virtualized_scroll() {
     assert!(scroll.content_size.y > scroll.viewport.size.y);
 
     let overlay = &large_out.overlays[0];
-    // 视口切片虚拟化生效：单帧发射的浮层命中热区与无障碍节点数远小于 10,000。
     assert!(overlay.hits.len() < 100);
     assert!(overlay.a11y.len() < 100);
     assert!(overlay.primitives.len() < 500);
 }
-
-// ============================================================================
-// 7. 补充契约：窄幅折叠、拼音检索与富文本行构造
-// ============================================================================
 
 #[test]
 fn responsive_collapse_width_pinyin_matching_and_rich_text_row_builder() {
@@ -1011,7 +934,6 @@ fn responsive_collapse_width_pinyin_matching_and_rich_text_row_builder() {
         SearchBoxDesc::new(Rect::new(0.0, 0.0, 260.0, 36.0)).with_collapse_below_width(Some(180.0));
     assert!(!wide_desc.is_collapsed_width());
 
-    // 拼音检索测试样本。
     let pinyin_desc = SearchBoxDesc::new(base_rect())
         .with_search_config(SearchConfig::default())
         .with_items(vec![
@@ -1054,7 +976,6 @@ fn adaptive_popup_height_expands_without_hard_cap_and_anchors_acrylic_flush_scro
         &SearchBoxEvent::ClickTrigger { now_ms: 20 },
     );
 
-    // 高视口（800px）下 18 行（576 + 8 = 584px）完整展开，无需滚动溢出且具备亚克力背板与外框贴右锚定。
     let tall_out = emit_default(&desc, &mut state);
     assert_eq!(tall_out.overlays.len(), 1);
     let tall_overlay = &tall_out.overlays[0];
@@ -1070,7 +991,6 @@ fn adaptive_popup_height_expands_without_hard_cap_and_anchors_acrylic_flush_scro
             <= tall_out.scroll_areas[0].viewport.height() + 1e-3
     );
 
-    // 矮视口（280px）下自动收缩至安全视口内并触发垂直溢出。
     let visual = SearchBoxVisual::default();
     let short_out = emit_search_box(
         NODE_ID,
@@ -1134,7 +1054,6 @@ fn dropdown_selection_indicator_uses_constant_slot_and_10px_content_inset() {
             .any(|p| p.fill_token_or_uv == u32::from(Token::NAV_SELECTED.raw()))
     );
 
-    // 验证前置图标左缘距行左缘为 10px（与 x+2..5 的 3px 指示条留有 5px 呼吸间距）。
     let row_origin_x = ov0.primitives[0].local_pos[0];
     let first_icon_x = ov0.icons[0].rect.origin.x;
     assert!(
@@ -1144,7 +1063,6 @@ fn dropdown_selection_indicator_uses_constant_slot_and_10px_content_inset() {
         first_icon_x
     );
 
-    // 切换高亮到下一项后，图元总数严格恒定（Stable Shape）。
     reduce_search_box(&desc, &mut state, &key(SearchBoxKey::ArrowDown));
     let out_moved = emit_default(&desc, &mut state);
     assert_eq!(out_moved.overlays[0].primitives.len(), prim_count_initial);

@@ -1,8 +1,3 @@
-//! UI 线程侧一等公民 `render_*` 渲染管线调试命令执行器（ADR-0116 / #1502）。
-//!
-//! 严格消费每窗独占的 [`crate::render_capture_store::RenderCaptureStore`]，
-//! 与 F12 `Frame` 面板共享单一事实源，并遵守 ADR-0103 空闲零重绘与隐私/权限防线。
-
 use std::collections::BTreeMap;
 use std::sync::mpsc;
 use std::time::Instant;
@@ -35,7 +30,6 @@ use super::render_protocol::{
     downsample_rgba8_to_max_dim, gpu_availability_str,
 };
 
-/// 格式化 [`PassEventKind`] 为稳定协议字符串。
 #[must_use]
 pub(crate) const fn pass_event_kind_str(kind: &PassEventKind) -> &'static str {
     match kind {
@@ -56,7 +50,6 @@ pub(crate) const fn pass_event_kind_str(kind: &PassEventKind) -> &'static str {
     }
 }
 
-/// 格式化 [`RtAnchorKind`] 为稳定协议字符串。
 #[must_use]
 pub(crate) fn rt_anchor_kind_str(anchor: &RtAnchorKind) -> String {
     match anchor {
@@ -76,7 +69,6 @@ pub(crate) fn rt_anchor_kind_str(anchor: &RtAnchorKind) -> String {
     }
 }
 
-/// 格式化 [`PixelRejectReason`] 为稳定协议字符串。
 #[must_use]
 const fn pixel_reject_reason_str(reason: PixelRejectReason) -> &'static str {
     match reason {
@@ -88,7 +80,6 @@ const fn pixel_reject_reason_str(reason: PixelRejectReason) -> &'static str {
     }
 }
 
-/// 收集抓帧条目的顶层诊断告警列表。
 #[must_use]
 fn collect_capture_warnings(entry: &StoredRenderCapture) -> Vec<String> {
     let cap = &entry.result.capture;
@@ -117,7 +108,6 @@ fn collect_capture_warnings(entry: &StoredRenderCapture) -> Vec<String> {
     warnings
 }
 
-/// 将 [`PassEventNode`] 转换为协议摘要 DTO。
 #[must_use]
 fn event_to_summary_dto(ev: &PassEventNode) -> RenderEventSummaryDto {
     RenderEventSummaryDto {
@@ -134,7 +124,6 @@ fn event_to_summary_dto(ev: &PassEventNode) -> RenderEventSummaryDto {
     }
 }
 
-/// 从已落库条目构建严格满足 `<= 8 KiB` 预算的阶段一摘要响应。
 #[must_use]
 pub(crate) fn build_capture_summary(
     window_id: u64,
@@ -179,7 +168,6 @@ pub(crate) fn build_capture_summary(
     summary
 }
 
-/// 解析窗口当前可渲染性（优先使用宿主钩子，未提供时从 `AppRuntime` 推导）。
 fn resolve_renderability<A: Application>(
     runtime: &AppRuntime<A>,
     hooks: Option<&dyn ScopedHostHooks<A>>,
@@ -202,7 +190,6 @@ fn resolve_renderability<A: Application>(
     }
 }
 
-/// 执行阶段一 `render_capture`（遵守 ADR-0103：绝不修改 `TelemetryMode` 或阻塞 UI 主线程）。
 pub(crate) fn execute_render_capture<A: Application>(
     runtime: &mut AppRuntime<A>,
     window_id: u64,
@@ -240,7 +227,6 @@ pub(crate) fn execute_render_capture<A: Application>(
 
     if has_live_gpu {
         if outcome.needs_redraw {
-            // 仅触发一次性单帧重绘唤醒，严禁修改 TelemetryMode 或置 keep_animating（ADR-0103）。
             runtime.invalidate_paint();
         }
         return BridgeResponse::RenderCapturePending {
@@ -250,8 +236,6 @@ pub(crate) fn execute_render_capture<A: Application>(
         };
     }
 
-    // 无 GPU（L2 无头环境）诚实降级：立即落库 `GpuMetricAvailability::Unavailable` 快照，
-    // 并填充单条 CPU 侧 UI Pass 事件节点（`gpu_ms: None`）以支持无头端到端事件检视。
     let host_offset = runtime.last_host_offset();
     let host_prim_count = runtime.host_primitive_count();
     let extent = (
@@ -310,7 +294,6 @@ pub(crate) fn execute_render_capture<A: Application>(
     execute_render_capture_summary(runtime, window_id, capture_id)
 }
 
-/// 按 `capture_id` 读取已落库抓帧的 `<= 8 KiB` 阶段一摘要。
 pub(crate) fn execute_render_capture_summary<A: Application>(
     runtime: &mut AppRuntime<A>,
     window_id: u64,
@@ -329,7 +312,6 @@ pub(crate) fn execute_render_capture_summary<A: Application>(
     }
 }
 
-/// 执行 `render_list_captures`（列举当前窗口所有存活抓帧条目及显存/TTL/Epoch 状态）。
 pub(crate) fn execute_render_list_captures<A: Application>(
     runtime: &mut AppRuntime<A>,
     window_id: u64,
@@ -366,7 +348,6 @@ pub(crate) fn execute_render_list_captures<A: Application>(
     }))
 }
 
-/// 执行 `render_list_events`（分页查询事件树，单页硬上限 `200` 条）。
 pub(crate) fn execute_render_list_events<A: Application>(
     runtime: &mut AppRuntime<A>,
     window_id: u64,
@@ -435,7 +416,6 @@ pub(crate) fn execute_render_list_events<A: Application>(
     }))
 }
 
-/// 执行 `render_inspect_event`（管线/绑定/资源/告警与可选图元分页，单页硬上限 `50` 条）。
 pub(crate) fn execute_render_inspect_event<A: Application>(
     runtime: &mut AppRuntime<A>,
     window_id: u64,
@@ -625,7 +605,6 @@ pub(crate) fn execute_render_inspect_event<A: Application>(
     }))
 }
 
-/// 将 [`PixelHistoryEntry`] 转换为协议 DTO。
 #[must_use]
 fn pixel_entry_to_dto(entry: &PixelHistoryEntry) -> RenderPixelHistoryEntryDto {
     match &entry.kind {
@@ -681,7 +660,6 @@ fn pixel_entry_to_dto(entry: &PixelHistoryEntry) -> RenderPixelHistoryEntryDto {
     }
 }
 
-/// 执行 `render_pixel_history`（宿主内容物理像素坐标系，自动扣除 `last_host_offset`，硬上限 `128` 条）。
 pub(crate) fn execute_render_pixel_history<A: Application>(
     runtime: &mut AppRuntime<A>,
     window_id: u64,
@@ -744,7 +722,6 @@ pub(crate) fn execute_render_pixel_history<A: Application>(
             }
         }
     } else if let Some(frozen) = entry.result.capture.frozen_scene.as_ref() {
-        // 无 GPU 路径下按冻结场景图元 AABB 确定性粗筛命中列表（便于 L2 无头端到端验证）。
         let logical_x = (scene_x as f32 + 0.5) / scale;
         let logical_y = (scene_y as f32 + 0.5) / scale;
         let fallback_event_id = entry
@@ -808,7 +785,6 @@ pub(crate) fn execute_render_pixel_history<A: Application>(
     }))
 }
 
-/// 将 `D32_SFLOAT` 深度数组线性映射为灰度 RGBA8 以便编码为可视化 PNG。
 pub(crate) fn depth_f32_to_grayscale_rgba8(depths: &[f32]) -> Vec<u8> {
     let mut out = Vec::with_capacity(depths.len().saturating_mul(4));
     for &d in depths {
@@ -822,7 +798,6 @@ pub(crate) fn depth_f32_to_grayscale_rgba8(depths: &[f32]) -> Vec<u8> {
     out
 }
 
-/// 执行 `render_readback_target`（默认 `png_path` 写私有目录 + 统计，`inline_png` 限 `maxDim <= 512`）。
 pub(crate) fn execute_render_readback_target<A: Application>(
     runtime: &mut AppRuntime<A>,
     window_id: u64,
@@ -975,7 +950,6 @@ pub(crate) fn execute_render_readback_target<A: Application>(
                         "color".to_owned()
                     }
                 });
-            // 文件名完全由服务端生成，严禁接受任何客户端路径输入。
             let file_name = format!("capture-{}-{snap_tag}.png", request.capture_id);
             let path = match runtime
                 .render_captures_mut()
@@ -1039,7 +1013,6 @@ pub(crate) fn execute_render_readback_target<A: Application>(
     }
 }
 
-/// 聚合单帧内按 `(name, kind)` 分组的 Pass 统计，用于 `render_diff_captures`。
 #[derive(Default)]
 struct PassAgg {
     kind: String,
@@ -1073,14 +1046,12 @@ fn aggregate_passes(events: &[PassEventNode]) -> BTreeMap<String, PassAgg> {
     map
 }
 
-/// 执行 `render_diff_captures`（对比两 `captureId` 的管线结构、耗时、图元与 Indirect 实发数）。
 pub(crate) fn execute_render_diff_captures<A: Application>(
     runtime: &mut AppRuntime<A>,
     window_id: u64,
     request: RenderDiffCapturesRequest,
 ) -> BridgeResponse {
     let now = Instant::now();
-    // 先校验并续租两个 captureId（若任一过期立即返回 CAPTURE_EXPIRED + activeCaptureIds）。
     if let Err(err) =
         runtime
             .render_captures_mut()
@@ -1232,7 +1203,6 @@ pub(crate) fn execute_render_diff_captures<A: Application>(
     }))
 }
 
-/// 执行 `render_set_diagnostic_mode`（切换窗口实时主视口或冻结画布诊断视图模式）。
 pub(crate) fn execute_render_set_diagnostic_mode<A: Application>(
     runtime: &mut AppRuntime<A>,
     window_id: u64,
@@ -1290,7 +1260,6 @@ pub(crate) fn execute_render_set_diagnostic_mode<A: Application>(
     }))
 }
 
-/// 查询指定窗口 `RenderCaptureStore` 是否持有给定 `capture_id`（只读，用于多窗路由校验）。
 pub(crate) fn execute_render_has_capture<A: Application>(
     runtime: &AppRuntime<A>,
     capture_id: u64,

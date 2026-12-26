@@ -1,9 +1,3 @@
-//! 原生 Win32 无障碍适配器（AccessKit + UI Automation 桥接）。
-//!
-//! [`super::a11y_bridge`] 定义引擎侧契约；本模块负责将其与 Win32 窗口生命周期对接。
-//! 适配器在窗口显示前创建，每个脏帧发布一条增量 `TreeUpdate`，并将入站
-//! `ActionRequest` 排入通道由事件循环排空。
-
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -15,10 +9,8 @@ use super::a11y_bridge::{A11yBridge, A11yRequest, A11yTransport, engine_action};
 #[cfg(windows)]
 use super::uia_win32::UiaProvider;
 
-/// Win32 UIA 初始激活占位根节点 ID，与运行时语义根 `ROOT(1)` 对齐，确保首次真实更新无缝覆写树根。
 pub const WIN32_INITIAL_ROOT_NODE_ID: u64 = 1;
 
-/// 构造与运行时语义根 `ROOT(1)` 对齐的 Win32 UIA 初始激活占位树。
 #[cfg_attr(not(any(windows, test)), expect(dead_code))]
 #[must_use]
 pub(crate) fn initial_placeholder_tree() -> TreeUpdate {
@@ -32,9 +24,6 @@ pub(crate) fn initial_placeholder_tree() -> TreeUpdate {
     }
 }
 
-/// 防回归护栏：若目标 UIA 树尚未完成根初始化但上游发来 `tree: None` 增量更新，
-/// 自动补齐与 `ROOT(1)` 对齐的 `TreeInfo`（并确保根节点存在于 `nodes`），
-/// 杜绝 `accesskit_consumer::Tree::new` 触发进程级 panic；调用后标记树已完成初始化。
 #[cfg_attr(not(any(windows, test)), expect(dead_code))]
 pub(crate) fn ensure_initial_tree_info(update: &mut TreeUpdate, tree_initialized: &AtomicBool) {
     if tree_initialized.load(Ordering::Acquire) {
@@ -54,25 +43,17 @@ pub(crate) fn ensure_initial_tree_info(update: &mut TreeUpdate, tree_initialized
     tree_initialized.store(true, Ordering::Release);
 }
 
-/// Win32 侧无障碍更新传输缓冲。
-///
-/// 传输的终点就是系统的 UI Automation 出口：语义增量在这里跨越边界。
-/// 增量只有一条通道——`Semantics::take_update` 每次只产出一份，
-/// 两个出口各拿一份的话，先拿的那个会把另一个饿死。
 #[derive(Default)]
 struct Win32A11yTransport {
-    /// 系统的 UI Automation 出口。
     #[cfg(windows)]
     uia: Option<UiaProvider>,
 }
 
 impl Win32A11yTransport {
-    /// 建立传输缓冲，并把系统动作请求接到同一条通道上。
     fn new(hwnd: isize, sender: &Sender<ActionRequest>) -> Self {
         #[cfg(windows)]
         {
             use std::ffi::c_void;
-            // 句柄由调用方（窗口创建处）保证有效；`HWND` 只是它的薄包装。
             let handle = accesskit_windows::HWND(hwnd as *mut c_void);
             Self {
                 uia: UiaProvider::new(handle, sender.clone()),
@@ -85,7 +66,6 @@ impl Win32A11yTransport {
         }
     }
 
-    /// 仅当 Windows UIA 适配器处于活跃态且真正准备消费更新时才求值闭包。
     #[cfg(windows)]
     fn send_if_active(&mut self, update: impl FnOnce() -> Option<TreeUpdate>) -> bool {
         self.uia
@@ -107,8 +87,6 @@ impl A11yTransport for Win32A11yTransport {
     fn wants_update(&self) -> bool {
         #[cfg(windows)]
         {
-            // 辅助技术接入之前不要动语义树：那时的更新会被 Windows 丢弃，
-            // 而取走它就再也拿不回来了——等接入时本该给出完整树。
             self.uia.as_ref().is_some_and(UiaProvider::is_activated)
         }
         #[cfg(not(windows))]
@@ -118,9 +96,7 @@ impl A11yTransport for Win32A11yTransport {
     }
 }
 
-/// 原生 Win32 窗口的无障碍适配器。
 pub struct Win32A11y {
-    /// 关联的原生窗口句柄。单独保存一份，使只读查询无需可变借用传输层。
     hwnd: isize,
     bridge: A11yBridge<Win32A11yTransport>,
     sender: Sender<ActionRequest>,
@@ -129,10 +105,6 @@ pub struct Win32A11y {
 }
 
 impl Win32A11y {
-    /// 为指定 `hwnd` 创建 Win32 无障碍适配器。
-    ///
-    /// 必须在窗口**显示之前**调用：UIA 出口靠窗口子类化接住 `WM_GETOBJECT`，
-    /// 错过这个时机就再也装不上了。
     #[must_use]
     pub fn new(hwnd: isize) -> Self {
         let (sender, requests) = channel();
@@ -147,24 +119,20 @@ impl Win32A11y {
         }
     }
 
-    /// 返回关联的原生窗口句柄。
     #[must_use]
     pub fn hwnd(&self) -> isize {
         self.hwnd
     }
 
-    /// 获取用于从系统回调注入动作请求的发送端。
     #[must_use]
     pub fn request_sender(&self) -> Sender<ActionRequest> {
         self.sender.clone()
     }
 
-    /// 启用或停用无障碍更新发布。
     pub fn set_active(&mut self, active: bool) {
         self.bridge.set_enabled(active);
     }
 
-    /// 若有辅助技术正在监听，则发布待处理的语义增量。
     pub fn publish(&mut self, semantics: &mut Semantics) -> bool {
         if semantics.pending() == 0 {
             return false;
@@ -172,10 +140,6 @@ impl Win32A11y {
         self.publish_with(|| semantics.take_update())
     }
 
-    /// 通过闭包惰性构建并发布语义树增量。
-    ///
-    /// 闭包是**惰性**的：传输层与底层 `SubclassingAdapter::update_if_active`
-    /// 真正准备消费时才会调用闭包，避免未消费前提前摘走首次 `tree: Some(...)`。
     pub fn publish_with(&mut self, update: impl FnOnce() -> Option<TreeUpdate>) -> bool {
         if !self.bridge.enabled() {
             return false;
@@ -202,7 +166,6 @@ impl Win32A11y {
         }
     }
 
-    /// 排空自上一帧以来入队的动作请求。
     #[must_use]
     pub fn drain_requests(&mut self) -> Vec<A11yRequest> {
         let mut out = Vec::new();
@@ -223,7 +186,6 @@ impl Win32A11y {
         out
     }
 
-    /// 跨越边界的更新总次数。
     #[must_use]
     pub fn published(&self) -> u64 {
         self.published
@@ -249,7 +211,6 @@ mod tests {
         assert_eq!(placeholder.nodes[0].0, NodeId(WIN32_INITIAL_ROOT_NODE_ID));
         assert_eq!(placeholder.nodes[0].1.role(), Role::Window);
 
-        // 首次真实语义更新以 ROOT(1) 下发时，根 ID 完全一致，可直接覆写树根且无孤立节点。
         let mut semantics = Semantics::new(WIN32_INITIAL_ROOT_NODE_ID);
         semantics.begin_frame(WIN32_INITIAL_ROOT_NODE_ID);
         semantics.upsert(
@@ -281,7 +242,6 @@ mod tests {
             focus: NodeId(42),
         };
 
-        // 尚未建树但收到 tree: None 时必须补齐 TreeInfo 与根节点，并将初始化标记置为 true。
         let initialized = AtomicBool::new(false);
         let mut guarded = incremental.clone();
         ensure_initial_tree_info(&mut guarded, &initialized);
@@ -295,7 +255,6 @@ mod tests {
         }));
         assert!(guarded.nodes.iter().any(|(id, _)| *id == NodeId(42)));
 
-        // 已经建树后的正常增量更新必须原样保留 tree: None。
         let mut passthrough = incremental;
         ensure_initial_tree_info(&mut passthrough, &initialized);
         assert!(passthrough.tree.is_none());

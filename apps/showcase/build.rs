@@ -1,7 +1,3 @@
-//! `showcase` 构建脚本：在 Windows 目标上为可执行文件嵌入品牌图标与 `VERSIONINFO` 资源。
-//!
-//! 严格使用纯标准库，不引入额外构建依赖，确保跨平台与离线环境均可零阻断编译。
-
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,7 +9,6 @@ fn main() {
     println!("cargo:rerun-if-changed=../../assets/icons/unbound-ui.svg");
     println!("cargo:rerun-if-env-changed=RELEASE_VERSION");
 
-    // 优先使用发版流水线注入的 RELEASE_VERSION，避免修改根 Cargo.toml 击穿工作区编译缓存。
     let version = env::var("RELEASE_VERSION")
         .ok()
         .map(|raw| raw.trim().trim_start_matches(['v', 'V']).to_string())

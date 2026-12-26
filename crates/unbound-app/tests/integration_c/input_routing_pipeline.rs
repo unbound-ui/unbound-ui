@@ -1,5 +1,3 @@
-//! 统一输入路由四级单向有序仲裁管线与 `AppEvent::Text` 兜底过滤集成测试（ADR-0163）。
-
 use unbound_app::{
     AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, Modifiers,
     ViewBuilder,
@@ -29,7 +27,6 @@ fn ten_stage_routing_pipeline_enforces_strict_precedence() {
         ]
     );
 
-    // 第 1 级：EngineTransient 抢占其余所有阶段并阻断兜底。
     let all_active = InputRoutingSnapshot {
         engine_transient_active: true,
         modal_trap_active: true,
@@ -52,7 +49,6 @@ fn ten_stage_routing_pipeline_enforces_strict_precedence() {
     assert!(transient_plan.blocks_app_fallback);
     assert!(transient_plan.blocks_text_fallback);
 
-    // 第 2 级：ModalTrap 自动捕获 Tab / Esc，阻断穿透至 IME、浮层或作用域快捷键。
     let modal_top = InputRoutingSnapshot {
         engine_transient_active: false,
         ..all_active
@@ -65,7 +61,6 @@ fn ten_stage_routing_pipeline_enforces_strict_precedence() {
         InputRoutingStage::ModalTrap
     );
 
-    // 第 3 级：无模态时 ImeCapture 抢占 OverlaySession。
     let ime_top = InputRoutingSnapshot {
         modal_trap_active: false,
         ..modal_top
@@ -79,7 +74,6 @@ fn ten_stage_routing_pipeline_enforces_strict_precedence() {
         InputRoutingStage::ImeCapture
     );
 
-    // 第 4 级：无 IME 时 OverlaySession 优先拦截 Tab 与可轻退 Esc。
     let overlay_only = InputRoutingSnapshot {
         ime_preedit_active: false,
         ..ime_top
@@ -92,7 +86,6 @@ fn ten_stage_routing_pipeline_enforces_strict_precedence() {
     assert_eq!(overlay_esc.primary, InputRoutingStage::OverlaySession);
     assert!(!overlay_esc.allows_stage(InputRoutingStage::FocusedControl));
 
-    // 第 5–10 级：WidgetCommand / FocusedControl / ScopeCapture / NavOrRoving / ShortcutScope / AppFallback 全序矩阵。
     let text_focus = InputRoutingSnapshot {
         text_input_focused: true,
         shortcut_scope_active: true,
@@ -136,7 +129,6 @@ fn ten_stage_routing_pipeline_enforces_strict_precedence() {
     assert!(!fallback_plan.blocks_app_fallback);
     assert!(!fallback_plan.blocks_text_fallback);
 
-    // AppEvent::Text 兜底过滤纯函数契约。
     assert!(InputRoutingPipeline::should_deliver_text_to_app_fallback(
         false
     ));
@@ -144,7 +136,6 @@ fn ten_stage_routing_pipeline_enforces_strict_precedence() {
         true
     ));
 
-    // plan_wheel 严格优先级（Q3=A）：遮挡先于 CONSUME_WHEEL，Ctrl+滚轮跳过 ScrollTarget，边界仅 Contain 或模态硬停。
     let wheel_occluded = InputRoutingPipeline::plan_wheel(&WheelRoutingSnapshot {
         top_hit_has_wheel_policy: true,
         top_hit_occluded: true,
@@ -171,7 +162,6 @@ fn ten_stage_routing_pipeline_enforces_strict_precedence() {
     assert!(WheelBoundaryPolicy::new(true, false).should_hard_stop());
     assert!(WheelBoundaryPolicy::new(false, true).should_hard_stop());
 
-    // 与 AppKey/Modifiers 分类桥接一致。
     let bare = Modifiers::default();
     let ctrl = Modifiers {
         ctrl: true,
@@ -255,13 +245,11 @@ fn app_event_text_enters_app_fallback_only_when_not_consumed_by_focused_widget()
     let mut rt = AppRuntime::new(FallbackApp, Vec2::new(640.0, 480.0));
     let _ = rt.frame(0.0);
 
-    // 1. 无焦点控件时，AppEvent::Text 未被消费，应进入应用兜底且 is_widget_consumed() == false。
     rt.focus_node(None);
     let _ = rt.text("x");
     assert_eq!(rt.state().fallback_texts, vec!["x".to_owned()]);
     assert_eq!(rt.state().observed_consumed_flags, vec![false]);
 
-    // 2. 聚焦 TextInputDesc 时，AppEvent::Text 被控件消费，不应再穿透至应用兜底。
     rt.focus_node(Some(TEXT_INPUT_KEY));
     let _ = rt.text("a");
     assert_eq!(rt.state().fallback_texts, vec!["x".to_owned()]);
@@ -400,7 +388,6 @@ fn non_blocking_window_content_overlay_delivers_space_arrow_enter_to_app() {
 
     let mut rt = AppRuntime::new(OverlayKeyApp, Vec2::new(640.0, 480.0));
     let _ = rt.frame(0.0);
-    // 焦点仍停留在被遮挡工作区项上时，非阻断 WindowOverlay 不应触发 OverlaySession 吞没方向键、Enter 与 Space。
     rt.focus_node(Some(WORKSPACE_ITEM_KEY));
     let _ = rt.frame(1.0 / 60.0);
 

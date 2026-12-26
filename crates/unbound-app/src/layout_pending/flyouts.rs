@@ -1,19 +1,3 @@
-//! 统一 `Flyout` 单帧自适应测量落位、声明式排除区实时解析与非重叠同级 `split_z` 合批阶段。
-//!
-//! 在 `layout_pending` 首趟 Taffy 求解结束之后、图元发射循环开始之前运行：
-//! 1. 先实时解析本帧声明式 [`crate::flyout::FrameExclusionZoneDecl`]（绑定 `NodeKey` 的条目直接读取
-//!    Taffy 刚算出的 `world_rect`，零帧滞后），无条件刷新 `AvoidanceSession` 帧级排除区；
-//! 2. 基于首趟自然测量尺寸、内部滚动区未裁切内容尺寸与扣除跨层 `ExclusionZone` 的 `effective_safe`，
-//!    统一求解当帧唯一 [`crate::resizable_popup::ResolvedResizeBounds`]；对仅锁定单轴的 `Flyout`
-//!    以显式 `effective_safe` 可用空间执行局部子树重排，保持未锁轴自适应跟随折行变化；
-//! 3. 对配置了 `avoidance` 的自由定位 `Flyout` 使用尊重节点 `safe_margin` 的安全视口（不对贴边
-//!    `ExclusionZone` 双重扣减）调用 `AvoidanceSession::solve`，传入真实 `dt_sec` 与
-//!    `motion_policy.reduced_motion`，并在 `out.animating == true` 时调度重绘唤醒；
-//! 4. 对判定为 `AutoSuspended` 的浮层归零其边界并返回整棵子树 `NodeId`，在图元发射阶段彻底跳过
-//!    图元、命中区、滚动区与焦点注册；
-//! 5. 对存活的 `Anchored` / `Floating` 浮层执行无压缩平移或单次局部子树重排，完成非重叠同级
-//!    `split_z` 合批与材质降级，并基于最终矩形发射 8 向缩放热区与唯一边界记录。
-
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_abi::Dim;
 use unbound_math::{Rect, Vec2};
@@ -41,7 +25,6 @@ use crate::resizable_popup::{
 };
 use crate::{AppRuntime, Application, DirtyFlags, PendingWidget, WidgetSpec};
 
-/// 单个存活 `Flyout` 在首趟测量与单轴预重排后的中间状态。
 struct PreparedFlyout {
     effective_safe: Rect,
     content_fit: Vec2,
@@ -52,10 +35,6 @@ struct PreparedFlyout {
 }
 
 impl<A: Application> AppRuntime<A> {
-    /// 在 Taffy 首趟布局求解后实时解析本帧声明式排除区，并无条件刷新 `AvoidanceSession` 帧级存储。
-    ///
-    /// 当本帧未声明任何排除区时，同样会清空上一帧的帧级排除区（且不影响持久命令式排除区），
-    /// 彻底消除障碍消失后的幽灵残留与 `NodeKey` 绑定排除区的 1 帧滞后。
     #[inline(never)]
     pub(super) fn resolve_frame_avoidance_exclusion_zones(&mut self) {
         let decls = core::mem::take(&mut self.pending_frame_exclusion_zones);
@@ -84,9 +63,6 @@ impl<A: Application> AppRuntime<A> {
         self.avoidance_session.set_frame_exclusion_zones(resolved);
     }
 
-    /// 单帧自适应落位与非重叠同级 `Flyout` `split_z` 合批主入口。
-    ///
-    /// 返回因 `AutoSuspended` 而被挂起的浮层子树全部 `NodeId` 集合，供后续图元发射循环彻底跳过。
     #[inline(never)]
     pub(super) fn resolve_adaptive_flyouts_and_batch_split_z(
         &mut self,
@@ -109,7 +85,6 @@ impl<A: Application> AppRuntime<A> {
         let viewport_rect = Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y);
         let runtime_resizing = self.avoidance_session.is_resizing();
 
-        // 筛选本帧在浮层栈与世界树中均存活的 Flyout。
         let mut surviving = Vec::with_capacity(placements.len());
         let mut surviving_flyout_keys: FxHashSet<u64> = FxHashSet::default();
         for p in placements {
@@ -120,7 +95,6 @@ impl<A: Application> AppRuntime<A> {
                 surviving.push(p);
             }
         }
-        // 筛选仅经由声明式 `ViewBuilder::overlay_layer` 登记、且尚未纳入 `Flyout` 通道的存活浮层。
         let mut declarative_surviving: Vec<(u64, NodeId, OverlayKind, Option<u64>, Rect)> =
             Vec::new();
         if !declarative_overlay_nodes.is_empty() {
@@ -164,9 +138,6 @@ impl<A: Application> AppRuntime<A> {
             return FxHashSet::default();
         }
 
-        // 第一阶段：基于首趟自然测量尺寸计算 `content_fit`、`effective_safe` 与初始 `ResolvedResizeBounds`；
-        // 对仅锁定单轴的可缩放 Flyout 执行带显式 `effective_safe` 可用空间的局部子树重排，
-        // 使未锁轴随文本折行与内容变化自动伸缩。
         let mut prepared: Vec<PreparedFlyout> = Vec::with_capacity(surviving.len());
         for p in &surviving {
             let measured_rect = self
@@ -181,7 +152,6 @@ impl<A: Application> AppRuntime<A> {
             let excl_safe = self
                 .avoidance_session
                 .compute_safe_viewport(viewport_rect, margin);
-            // 与基础 `margin` 内缩视口取交集，确保已由排除区扣减的边界不再被二次扣减 `safe_margin`。
             let effective_safe = merge_safe_viewport_with_margin(viewport_rect, excl_safe, margin);
             let content_fit =
                 measure_flyout_content_fit(&self.world, &self.pending, p, measured_size);
@@ -273,7 +243,6 @@ impl<A: Application> AppRuntime<A> {
             });
         }
 
-        // 第二阶段：若存在配置了 `avoidance` 的自由定位 Flyout，统一经由视口级 `AvoidanceSession` 求解。
         let mut avoidance_rects: FxHashMap<u64, Rect> = FxHashMap::default();
         let mut suspended_keys: FxHashSet<u64> = FxHashSet::default();
         let mut avoidance_items: Vec<AvoidanceItem> = Vec::new();
@@ -308,8 +277,6 @@ impl<A: Application> AppRuntime<A> {
         }
 
         if !avoidance_items.is_empty() {
-            // 直接按节点声明的 `safe_margin` 内缩主视口作为 `safe_area`，
-            // 不再预先调用 `compute_safe_viewport` 裁剪 `ExclusionZone`，避免与求解器内部注入形成双重扣减。
             let safe_area = inset_viewport(
                 viewport_rect,
                 effective_safe_margin.unwrap_or(DEFAULT_FLYOUT_SAFE_MARGIN),
@@ -344,7 +311,6 @@ impl<A: Application> AppRuntime<A> {
             self.has_active_avoidance_animations = false;
         }
 
-        // 第三阶段：最终落位、按需局部子树重排、回写唯一 `ResolvedResizeBounds` 与合批准备。
         let mut suspended_nodes: FxHashSet<NodeId> = FxHashSet::default();
         let mut active_surviving: Vec<(
             &PendingFlyoutPlacement,
@@ -355,7 +321,6 @@ impl<A: Application> AppRuntime<A> {
 
         for (p, prep) in surviving.iter().zip(prepared.iter()) {
             if suspended_keys.contains(&p.overlay_key) {
-                // `AutoSuspended` 真隐藏：归零子树边界与浮层命中区，登记整棵子树以跳过全部发射。
                 zero_and_collect_subtree(&mut self.world, p.overlay_node, &mut suspended_nodes);
                 let _ = self.overlays.set_entry_bounds(p.overlay_key, Rect::ZERO);
                 continue;
@@ -419,11 +384,9 @@ impl<A: Application> AppRuntime<A> {
                 || (placed_rect.height() - prep.current_node_size.y).abs() > 0.5;
 
             if !needs_relayout {
-                // 快路径：目标尺寸与当前子树一致，仅原地平移子树，零二次 Taffy 求解。
                 let delta = placed_rect.origin - current_rect.origin;
                 translate_subtree(&mut self.world, p.overlay_node, delta);
             } else {
-                // 重排路径：将根节点约束为最终目标尺寸并调用一次局部子树重排，不重排主界面。
                 if let Some(mut desc) = self.world.get(p.overlay_node).map(|n| n.desc) {
                     let final_w = placed_rect.width().max(1.0);
                     let final_h = placed_rect.height().max(1.0);
@@ -456,16 +419,12 @@ impl<A: Application> AppRuntime<A> {
                     self.flyout_subtree_relayout_count.saturating_add(1);
             }
 
-            // 同步回写 OverlayEntry.bounds，保证后续轻关闭命中与原生越界弹窗检测精确一致。
             let final_rect = self
                 .world
                 .get(p.overlay_node)
                 .map_or(placed_rect, |n| n.world_rect);
             let _ = self.overlays.set_entry_bounds(p.overlay_key, final_rect);
 
-            // 细化当帧唯一真值 `ResolvedResizeBounds`：
-            // 当处于默认态（无用户期望尺寸）时，以经过避让后的真实 `final_rect.size` 作为默认渲染尺寸，
-            // 确保 `effective_min` 向下兼容默认避让压缩尺寸，彻底消除起手拖拽跳变。
             let final_bounds = p.resizable.as_ref().map(|spec| {
                 let b = if !prep.has_user_desired {
                     spec.resolve_bounds(prep.content_fit, final_rect.size, prep.effective_safe.size)
@@ -497,9 +456,6 @@ impl<A: Application> AppRuntime<A> {
             active_surviving.push((p, final_rect, chosen_anchored_placement, final_bounds));
         }
 
-        // 由单一深度模块 `LayerAllocator` 执行唯一一次后序拓扑分配，同步派生 `packed_z` 与 4 段毛玻璃预算。
-        // 按 `OverlayStack` 实际栈序统一登记 `flyout_simple` 与声明式 `overlay_layer`，
-        // 消除双源 Z 分配分叉并保持 `packed_z` / `dismiss_rank` 与浮层栈序完全一致。
         let stack_order: FxHashMap<u64, usize> = self
             .overlays
             .stack()
@@ -570,7 +526,6 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
         }
-        // 将已登记的 `Select` 弹层一并纳入同一 `LayerAllocator`，基于隐式 `owner_key` 自动派生严格高于宿主的 `PackedZ`。
         let mut seeded_modal_owners: FxHashSet<u64> = FxHashSet::default();
         for select_popup in &self.active_select_popups {
             if let Some(owner) = select_popup.owner_key
@@ -604,8 +559,6 @@ impl<A: Application> AppRuntime<A> {
                 .with_backdrop(true),
             );
         }
-        // 严守 ADR-0150：控件自有几何/选项/悬停数据载体保留在原字段中，外部轻退已收拢至 `OverlayManager::dismiss_outside_targets`，
-        // 此处仅将其与 `window_content_overlay` 的 Z 深度分配统一登记进单一 `LayerAllocator`，并在分配后回填。
         let mut extra_allocated_keys: Vec<u64> = Vec::new();
         for bar in &self.active_address_bars {
             if bar.active && bar.dropdown_rect != Rect::ZERO {
@@ -707,7 +660,6 @@ impl<A: Application> AppRuntime<A> {
                 self.detached_native_popup_overlays.contains(&p.overlay_key);
             let is_dragging =
                 p.is_dragging_or_resizing || self.is_popup_resizing_node(p.overlay_key);
-            // 毛玻璃 4 段预算完全由 `LayerAllocator::arbitrate_backdrop_tiers` 单源裁决。
             let effective_tier_rank = if plan_entry.backdrop_degraded {
                 unbound_gpu::MAX_BACKDROP_TIERS
             } else {
@@ -740,7 +692,6 @@ impl<A: Application> AppRuntime<A> {
                 );
             }
 
-            // 挂载可拖拽调尺寸边/角热区，并将 hit_owners 归属到浮层根节点保证 Light-Dismiss 子树保护。
             if p.kind != OverlayKind::Tooltip
                 && let (Some(spec), Some(bounds)) = (&p.resizable, *final_bounds)
             {
@@ -756,7 +707,6 @@ impl<A: Application> AppRuntime<A> {
                         DEFAULT_RESIZE_CORNER_SIZE_DP,
                     ) {
                         let handle_key = handle.handle_node_key(p.overlay_key);
-                        // 浮层域原子 Z 包络内拖拽热区：经由单一真相源 `ZResolver` 解析（边 +60、角 +62）。
                         let handle_z = u32::from(ZResolver::resolve_resize_handle(
                             final_batched_z,
                             handle.is_corner(),
@@ -783,7 +733,6 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // 同步回填声明式 `overlay_layer` 的最终 `PackedZ`（保留其子节点自身的 `surface_override`）。
         for (overlay_key, overlay_node, _, _, _) in &declarative_surviving {
             let Some(plan_entry) = layer_plan.get(*overlay_key) else {
                 continue;
@@ -798,7 +747,6 @@ impl<A: Application> AppRuntime<A> {
             node_batch_map.insert(*overlay_node, (final_batched_z, None));
         }
 
-        // 同步回填 `Select` 弹层的最终 `PackedZ` 与毛玻璃降级裁决。
         for select_popup in &mut self.active_select_popups {
             let Some(plan_entry) = layer_plan.get(select_popup.popup_key) else {
                 continue;
@@ -820,7 +768,6 @@ impl<A: Application> AppRuntime<A> {
             node_batch_map.insert(select_popup.popup_node, (final_z, Some(resolved_override)));
         }
 
-        // 同步回填 `active_address_bars`、`active_search_boxes` 与 `window_content_overlay` 的最终 `PackedZ` 与毛玻璃降级裁决。
         if !extra_allocated_keys.is_empty() {
             let mut key_batch_map: FxHashMap<u64, (u16, Option<Option<SurfaceOverride>>)> =
                 FxHashMap::default();
@@ -855,8 +802,6 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // 自顶向下展开每个浮层根节点的深度上下文映射（嵌套浮层根保留自身更高层级），
-        // 将逐条目 32 层父链启发式回溯收敛为 O(1) 查表。
         type OverlayBatchEntry = (u16, Option<Option<SurfaceOverride>>);
         let mut expanded_batch_map: FxHashMap<NodeId, OverlayBatchEntry> = node_batch_map.clone();
         let mut propagate_stack: Vec<(NodeId, OverlayBatchEntry)> = node_batch_map
@@ -878,7 +823,6 @@ impl<A: Application> AppRuntime<A> {
             if suspended_nodes.contains(&entry.node) {
                 continue;
             }
-            // `Select` 等弹层的 `PopupSlideScopeBegin` 挂在宿主节点上，需优先按 `panel_key` 直接只读查表同步 `z_base`。
             if let WidgetSpec::PopupSlideScopeBegin {
                 panel_key,
                 panel_rect,
@@ -898,8 +842,6 @@ impl<A: Application> AppRuntime<A> {
             else {
                 continue;
             };
-            // `BoxSurface`、`BoxOutline` 与 `InteractiveHit` 仅存相对偏移 `local_z_offset`，
-            // 在发射阶段由 `ZResolver` 结合此处更新后的最终 `entry.z_base` 统一解析，无需手工重基准补丁。
             let prev_z_base = entry.z_base;
             entry.z_base = batched_z;
             if let WidgetSpec::SurfaceChrome(chrome) = &mut entry.spec {
@@ -924,7 +866,6 @@ impl<A: Application> AppRuntime<A> {
         suspended_nodes
     }
 
-    /// 估算 `Flyout` 在未手动缩放时的默认落位渲染尺寸（用于构建 `ResolvedResizeBounds::min`）。
     fn estimate_default_rendered_size(
         &self,
         p: &PendingFlyoutPlacement,
@@ -974,7 +915,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 优先从本帧最新布局树读取锚点矩形，消除上一帧缓存导致的 1 帧滞后。
     pub(super) fn resolve_live_anchor_rect(&self, anchor_key: u64) -> Option<Rect> {
         if let Some(&anchor_node) = self.node_keys.get(&anchor_key) {
             if let Some(node) = self.world.get(anchor_node) {
@@ -997,7 +937,6 @@ impl<A: Application> AppRuntime<A> {
     }
 }
 
-/// 清洗浮层安全边距，非有限或负值回退默认安全边距。
 #[inline]
 fn sanitize_margin(raw: f32) -> f32 {
     if raw.is_finite() && raw >= 0.0 {
@@ -1007,11 +946,6 @@ fn sanitize_margin(raw: f32) -> f32 {
     }
 }
 
-/// 结合首趟自然测量尺寸与内部 `ScrollableArea` / 虚拟滚动未裁切内容尺寸，计算真实 `content_fit`。
-///
-/// 对存在固定默认宽度或折行文本的浮层，水平基准取 `default_measured_size.x.max(unclipped_scroll_w)`，
-/// 垂直基准取 `default_measured_size.y.max(unclipped_scroll_h)`，既防止无折行长段撑爆整屏，
-/// 又保证长列表可识别完整未裁切高度并平滑贴合安全区上限。
 fn measure_flyout_content_fit(
     world: &UiWorld,
     pending: &[PendingWidget],
@@ -1027,7 +961,6 @@ fn measure_flyout_content_fit(
     )
 }
 
-/// 为仅锁定单轴的 `Flyout` 覆写根节点布局样式：锁定轴写为 `Dim::px`，未锁轴保留默认自适应并以 `effective_safe` 封顶。
 fn apply_single_axis_relayout_desc(
     world: &mut UiWorld,
     overlay_node: NodeId,
@@ -1086,7 +1019,6 @@ fn apply_single_axis_relayout_desc(
     world.set_desc(overlay_node, desc);
 }
 
-/// 按给定边缘留白内缩主视口（确保内缩量不超过视口半宽/半高，绝不产出负尺寸）。
 fn inset_viewport(viewport: Rect, margin: f32) -> Rect {
     let m = if margin.is_finite() && margin > 0.0 {
         margin
@@ -1105,8 +1037,6 @@ fn inset_viewport(viewport: Rect, margin: f32) -> Rect {
     )
 }
 
-/// 在不修改 `place_adaptive_popup` 纯函数签名的前提下，将自定义 `gap` 相对 `POPUP_GAP` 的差值
-/// 折算至锚点边缘，保证最终落位精确遵守 `FlyoutPlacement::Anchored { gap }`。
 fn adjust_anchor_for_gap(anchor: Rect, placement: Placement, gap: f32) -> Rect {
     let extra = gap - POPUP_GAP;
     if !extra.is_finite() || extra.abs() <= 1e-3 {
@@ -1137,8 +1067,6 @@ fn adjust_anchor_for_gap(anchor: Rect, placement: Placement, gap: f32) -> Rect {
     }
 }
 
-/// 将 `AvoidanceSession::compute_safe_viewport` 已扣除贴边排除区的安全视口与基础 `margin`
-/// 内缩视口取交集，保证无排除区边仅扣减一次 `margin`，已由排除区扣减的边不再二次扣减。
 fn merge_safe_viewport_with_margin(viewport: Rect, excl_safe: Rect, margin: f32) -> Rect {
     let base_safe = inset_viewport(viewport, margin);
     let left = excl_safe.origin.x.max(base_safe.origin.x);
@@ -1148,7 +1076,6 @@ fn merge_safe_viewport_with_margin(viewport: Rect, excl_safe: Rect, margin: f32)
     Rect::new(left, top, (right - left).max(0.0), (bottom - top).max(0.0))
 }
 
-/// 将自由定位矩形钳制在已扣减安全边距与排除区的安全视口内。
 fn clamp_floating_to_safe(rect: Rect, safe: Rect) -> Rect {
     let w = rect.width().min(safe.width()).max(1.0);
     let h = rect.height().min(safe.height()).max(1.0);
@@ -1159,7 +1086,6 @@ fn clamp_floating_to_safe(rect: Rect, safe: Rect) -> Rect {
     Rect::new(x, y, w, h)
 }
 
-/// 归零挂起浮层整棵子树全部节点的矩形，并将所有节点 `NodeId` 收集至 `out`。
 fn zero_and_collect_subtree(world: &mut UiWorld, root: NodeId, out: &mut FxHashSet<NodeId>) {
     let mut stack = vec![root];
     while let Some(id) = stack.pop() {

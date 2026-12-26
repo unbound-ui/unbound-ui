@@ -1,5 +1,4 @@
-//! 设计指南：统一图标系统专题页（`PageId::Icons`），覆盖全部 8 大主流图标形态与平台/协议边界（ADR-0078）。
-//! lang-allow: bilingual showcase page copy; Chinese is the zh-CN half
+// lang-allow: bilingual showcase page copy; Chinese is the zh-CN half
 
 use crate::demo_i18n::DemoLocaleExt as _;
 use std::sync::Arc;
@@ -25,10 +24,8 @@ use unbound_theme::Token;
 use unbound_widgets::shell::icon_motion_action;
 use unbound_widgets::{AppBarButtonDesc, IconMotionBinding, emit_app_bar_button};
 
-/// `PageId::Icons`「Icon Motion（图标交互微动效）」专题卡片索引（ADR-0134）。
 pub const ICON_MOTION_SECTION: usize = 10;
 
-/// Icon Motion 专题区交互部件 ID（供 `ShowcaseShell::click_demo` 与 `icons.rs` 共享）。
 pub const PART_M2_EXPANDER: u16 = 10;
 pub const PART_BENCH_PASSWORD_EYE: u16 = 20;
 pub const PART_BENCH_SORT: u16 = 21;
@@ -50,7 +47,6 @@ pub const PART_TIER_B_EXTRA_BASE: u16 = 220;
 pub const PART_DUOTONE_MOTION_BASE: u16 = 250;
 pub const PART_CUSTOM_RIG: u16 = 270;
 
-/// 根据专题区 4 个旋钮构造实时生效的 `MotionPolicy`（支持 `1.0x / 0.25x / 0.05x` 慢放与分类开关）。
 #[must_use]
 pub fn icon_motion_policy_from_knobs(knobs: &[f32]) -> MotionPolicy {
     let speed_idx = knobs.first().copied().unwrap_or(0.0).round() as usize;
@@ -82,7 +78,6 @@ pub const ICONS_INFO: PageInfo = PageInfo {
 };
 
 pub const ICONS_EXAMPLES: &[ExampleDef] = &[
-    // 1. 内置语义矢量图标（FluentIcon）
     ExampleDef::new(
         "1. Built-in Semantic Vector (FluentIcon)",
         "MIT-licensed Fluent UI System Icons rasterized at physical pixels into isolated R8 atlas layers (56..64). Zero blurriness across 100%-250% DPI and 0 CPU re-rasterizations on theme switches.",
@@ -104,7 +99,6 @@ canvas.icon(rect, &src, opts);"#,
         DemoKind::Icons { section: 0 },
     )
     .with_height(320.0),
-    // 2. SVG 矢量图标（Monochrome / Multicolor / SemanticTokens）
     ExampleDef::new(
         "2. SVG Vector (Monochrome, Multicolor & SemanticTokens)",
         "Pure-Rust resvg + tiny-skia physical-pixel rasterization. Monochrome uses R8 semantic tinting; Multicolor uses straight-alpha RGBA8 + 1-pass alpha bleeding (0 dark halo); SemanticTokens splits currentColor & var(--accent-color) into 2 R8 layers.",
@@ -123,7 +117,6 @@ let sem = IconSource::Svg(SvgIconSource::semantic_static(
         DemoKind::Icons { section: 1 },
     )
     .with_height(250.0),
-    // 3. 任意矢量路径图标（PathIconSource）
     ExampleDef::new(
         "3. Vector Path (PathIconSource)",
         "Zero-XML SVG path data (d + viewBox + Fill / Stroke / FillAndStroke). Ideal for custom brand marks, CAD tools, and WinUI 3 PathIcon parity.",
@@ -142,7 +135,6 @@ canvas.icon(rect, &IconSource::Path(path), opts);"#,
         DemoKind::Icons { section: 2 },
     )
     .with_height(230.0),
-    // 4. 字体与符号图标（SymbolIcon & FontIcon）
     ExampleDef::new(
         "4. Font & Symbol Icons (Segoe Fluent Icons + Fallback)",
         "WinUI 3 SymbolIcon & FontIcon support Windows runtime Segoe Fluent Icons / Segoe MDL2 Assets (never bundled for licensing compliance) with deterministic FluentIcon fallback on Linux/macOS — zero tofu boxes.",
@@ -163,7 +155,6 @@ let font = IconSource::Font(
         DemoKind::Icons { section: 3 },
     )
     .with_height(240.0),
-    // 5. 位图与图像图标（BitmapIcon & ImageIcon）
     ExampleDef::new(
         "5. Bitmap & Image Icons (Monochrome Mask vs Full Color)",
         "BitmapIcon supports WinUI 3 ShowAsMonochrome (extracting alpha into R8 atlas for semantic tinting), while ImageIcon always preserves full sRGB color with Nearest 1:1 sampling.",
@@ -183,7 +174,6 @@ let color = IconSource::Image(
         DemoKind::Icons { section: 4 },
     )
     .with_height(240.0),
-    // 6. 分层 / 双色语义图标（Win11 资源管理器风格 DuotonePreset）
     ExampleDef::new(
         "6. Layered & Duotone Icons (Win11 Explorer Menu Style)",
         "100% legal MIT 2-layer R8 masks (Foreground + Accent) replicating Windows 11 File Explorer View menu aesthetics. Switching Accent or Theme triggers 0 CPU re-rasterizations.",
@@ -202,7 +192,6 @@ canvas.icon(rect, &src, opts);
         DemoKind::Icons { section: 5 },
     )
     .with_height(330.0),
-    // 7. 平台原生运行时系统图标（Windows Win32 Shell）
     ExampleDef::new(
         "7. Platform Runtime System Icons (Windows Shell API)",
         "On Windows, SHGetStockIconInfo and SHGetFileInfoW extract real OS icons at runtime (100% compliant, zero Microsoft assets bundled). Non-Windows platforms deterministically fall back to FluentIcon.",
@@ -221,7 +210,6 @@ let rust_file = IconSource::System(
         DemoKind::Icons { section: 6 },
     )
     .with_height(260.0),
-    // 8. 动态 / 状态矢量图标（AnimatedIconSource）
     ExampleDef::new(
         "8. Animated & Stateful Icons (Reduced Motion Ready)",
         "7 built-in analytic vector animation presets with zero atlas churn at 120Hz. Respects OS Reduced Motion by snapping cleanly to static keyframes.",
@@ -241,7 +229,6 @@ let opts = IconRenderOptions::new(Token::ACCENT)
         DemoKind::Icons { section: 7 },
     )
     .with_height(250.0),
-    // 9. Fluent Color 彩色图标库（44 项全展示，按 Settings / Files & Workspace 分类）
     ExampleDef::new(
         "9. Fluent Color Icon Library (44 Multicolor Icons)",
         "44 MIT multicolor gradient icons across Settings (21) and Files & Workspace (23). Rasterized into RGBA8 atlas layers with alpha bleeding; switches deterministically to monochrome R8 FluentIcon glyphs under High Contrast.",
@@ -266,7 +253,6 @@ canvas.icon(rect, &src, opts);"#,
         DemoKind::Icons { section: 8 },
     )
     .with_height(640.0),
-    // 10. 命令栏与查看器双色预设全集（46 项全展示 + 真实命令栏控件预览）
     ExampleDef::new(
         "10. Command Bar & Viewer Duotone Presets (46 Dual-Layer R8)",
         "Complete 46-preset dual-layer R8 duotone library spanning Layout & Panes (8), Command Bar (20), and Viewer & Media (18), paired with live AppBarButton controls. Accent/theme switches trigger 0 CPU re-rasterizations.",
@@ -295,7 +281,6 @@ canvas.control_output(node, &out);"#,
         DemoKind::Icons { section: 9 },
     )
     .with_height(740.0),
-    // 11. Icon Motion（图标交互微动效：M0-M4 克制矩阵、Tier A 预设族、扩编 Tier B Rig、双色动效与自定义 Rig）
     ExampleDef::new(
         "11. Icon Motion (Tier A Profiles, Expanded Tier B Rigs, Duotone & CustomIconRig)",
         "Interactive showcase of icon micro-interactions: restraint matrix, motion profiles (Spin/Turn/Nudge/Flip/Wiggle/Bounce/Pulse), upgraded Sort & 18 featured multi-part rigs (out of 26 built-in), first-class DuotonePreset motion, CustomIconRig builder (keyframes + opacity_mul), 50-row virtual table concurrency preview, and redraw overlay.",
@@ -335,7 +320,6 @@ fn pick_accent_token(idx: usize) -> Token {
     }
 }
 
-/// 生成 32×32 程序化彩色徽标 RGBA8 像素，供 BitmapIcon / ImageIcon 实时演示（零外部文件依赖）。
 fn sample_badge_rgba() -> (u32, u32, Arc<[u8]>) {
     let w = 32u32;
     let h = 32u32;
@@ -348,7 +332,6 @@ fn sample_badge_rgba() -> (u32, u32, Arc<[u8]>) {
             let i = ((y * w + x) * 4) as usize;
             if dist <= 13.5 {
                 let aa = (13.5 - dist).clamp(0.0, 1.0);
-                // 中心菱形高光 + 渐变底色。
                 let in_star = dx.abs() + dy.abs() <= 6.5;
                 if in_star {
                     px[i] = 255;
@@ -367,7 +350,6 @@ fn sample_badge_rgba() -> (u32, u32, Arc<[u8]>) {
     (w, h, Arc::from(px))
 }
 
-/// 渲染 `PageId::Icons` 全部 10 个交互式专题卡片。
 pub fn draw_icons(ctx: &mut DemoCtx<'_, '_>, section: u8) {
     ctx.canvas.begin_icon_frame_if_standalone();
     match section {
@@ -465,7 +447,6 @@ fn draw_section_fluent(ctx: &mut DemoCtx<'_, '_>) {
         .with_size(size)
         .with_disabled(disabled);
 
-    // ADR-0129 Direct-Rect FLIP：以图标名称为稳定键对账分类切换后的网格布局。
     let mut flip_snapshot =
         crate::list_transitions::new_grid_snapshot(area.size, ctx.state.content_scroll);
     let mut item_keys: Vec<u64> = Vec::with_capacity(icons.len());
@@ -957,7 +938,6 @@ fn draw_section_duotone(ctx: &mut DemoCtx<'_, '_>) {
         );
     }
 
-    // 右侧展示全部 8 个双色预设卡片 + 零重光栅化实时计数。
     let right_x = menu_card.max().x + 16.0;
     let right_w = (area.max().x - right_x).max(180.0);
     let cols = 4usize;
@@ -1200,7 +1180,6 @@ fn draw_section_fluent_color(ctx: &mut DemoCtx<'_, '_>) {
         .with_size(size)
         .with_disabled(disabled);
 
-    // ADR-0129 Direct-Rect FLIP：以彩色图标名称为稳定键对账分类过滤后的网格。
     let mut flip_snapshot =
         crate::list_transitions::new_grid_snapshot(area.size, ctx.state.content_scroll);
     let mut item_keys: Vec<u64> = Vec::with_capacity(icons.len());
@@ -1317,7 +1296,6 @@ fn draw_section_duotone_catalog(ctx: &mut DemoCtx<'_, '_>) {
 
     let area = ctx.rect;
 
-    // 顶部真实命令栏预览条：直接使用 AppBarButtonDesc::with_icon(DuotonePreset::...) 发射真实控件。
     let bar_rect = Rect::new(area.origin.x, area.origin.y + 4.0, area.width(), 44.0);
     ctx.canvas.rect(
         bar_rect,
@@ -1360,7 +1338,6 @@ fn draw_section_duotone_catalog(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas.control_output(node, &out);
     }
 
-    // 下方完整双色预设网格（全选时展示全部 46 项）。
     let grid_top = bar_rect.max().y + 12.0;
     let cols = 8usize;
     let gap = 8.0;
@@ -1371,7 +1348,6 @@ fn draw_section_duotone_catalog(ctx: &mut DemoCtx<'_, '_>) {
         .with_size(22.0)
         .with_disabled(disabled);
 
-    // ADR-0129 Direct-Rect FLIP：以双色预设名称为稳定键对账分类过滤后的网格。
     let mut flip_snapshot =
         crate::list_transitions::new_grid_snapshot(area.size, ctx.state.content_scroll);
     let mut item_keys: Vec<u64> = Vec::with_capacity(presets.len());
@@ -1458,7 +1434,6 @@ fn draw_section_duotone_catalog(ctx: &mut DemoCtx<'_, '_>) {
     );
 }
 
-/// 使用 `CustomIconRig` 链式 Builder 编排的高表现力 3 层自定义信标图标样例（多段关键帧 + 动态 `opacity_mul`）。
 fn custom_showcase_beacon_rig() -> CustomIconRig {
     let frame_path = PathIconSource::new(
         "M10 2.4 L16.6 6.2 L16.6 13.8 L10 17.6 L3.4 13.8 L3.4 6.2 Z",
@@ -1555,9 +1530,6 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
     let x = rect.origin.x + 8.0;
     let w = (rect.size.x - 16.0).max(200.0);
 
-    // -----------------------------------------------------------------------
-    // 1. M0–M4 五级克制并排对照条（含实体图标与禁用态零动效对照）
-    // -----------------------------------------------------------------------
     let p1 = Rect::new(x, y, w, 134.0);
     ctx.canvas
         .rect(p1, 8.0, pal.surface, pal.card_border, 1.0, 0.0);
@@ -1741,9 +1713,6 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
 
     y += p1.size.y + 10.0;
 
-    // -----------------------------------------------------------------------
-    // 2. Tier A 预设族、强化排序与扩编 Tier B Rig、一等双色动效与 CustomIconRig 专题墙
-    // -----------------------------------------------------------------------
     let p2 = Rect::new(x, y, w, 516.0);
     ctx.canvas
         .rect(p2, 8.0, pal.surface, pal.card_border, 1.0, 0.0);
@@ -1767,7 +1736,6 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         AlignY::Center,
     );
 
-    // Row 2A: Tier A 通用动作预设族（旋转/轻推/翻转/摇摆/弹性/脉冲）
     ctx.canvas.text(
         "Tier A Profiles (Spin / QuarterTurn / HalfTurn / Nudge / Flip / Wiggle / Bounce / PulseScale):",
         Rect::new(
@@ -1900,7 +1868,6 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         );
     }
 
-    // Row 2B: 强化排序与扩编 Tier B 多部件刚体 Rig（2 行 × 9 项，0 重光栅化）
     ctx.canvas.text(
         "Tier B Expanded Multi-Part Rigs (Upgraded Sort + Filter/Sliders/Lock/Shield/Zoom/Volume/Sparkles/Transfer/Pin/Cut/Layers):",
         Rect::new(
@@ -2085,7 +2052,6 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         );
     }
 
-    // Row 2C: 一等 DuotonePreset 双色动效 + CustomIconRig 链式 Builder 样例（多段关键帧 + opacity_mul）
     ctx.canvas.text(
         "First-Class DuotonePreset Motion (IconSource::Duotone) & CustomIconRig Builder (Keyframes + opacity_mul):",
         Rect::new(
@@ -2199,7 +2165,6 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         );
     }
 
-    // Featured CustomIconRig card (chained Builder + multi-segment keyframes + opacity_mul)
     {
         let card = Rect::new(custom_x, duo_y, custom_w, duo_h);
         let node = ctx.control(
@@ -2287,7 +2252,6 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         );
     }
 
-    // Row 2D: Tier C (3 Analytic Vector Rigs: PasswordBox Eye, Copy->Check, Rating Star) + Tier A Fallback
     ctx.canvas.text(
         "Tier C (3 Analytic Vector Morphs · Stable Shape) & Tier A (Whole-Icon Affine Fallback):",
         Rect::new(
@@ -2305,7 +2269,6 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
     let tc_y = p2.origin.y + 412.0;
     let tc_h = 90.0;
 
-    // 2B-1: PasswordBox Eye/EyeOff benchmark
     {
         let card = Rect::new(p2.origin.x + 12.0, tc_y, tc_w, tc_h);
         ctx.canvas
@@ -2400,7 +2363,6 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         );
     }
 
-    // 2B-2: CopyButton Copy -> Check benchmark
     {
         let card = Rect::new(p2.origin.x + 12.0 + (tc_w + 8.0), tc_y, tc_w, tc_h);
         let node = ctx.control(
@@ -2484,7 +2446,6 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         );
     }
 
-    // 2B-3: Rating Star benchmark
     {
         let card = Rect::new(p2.origin.x + 12.0 + 2.0 * (tc_w + 8.0), tc_y, tc_w, tc_h);
         ctx.canvas
@@ -2562,7 +2523,6 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         );
     }
 
-    // 2B-4: Tier A automatic fallback
     {
         let card = Rect::new(p2.origin.x + 12.0 + 3.0 * (tc_w + 8.0), tc_y, tc_w, tc_h);
         ctx.canvas
@@ -2638,9 +2598,6 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
 
     y += p2.size.y + 10.0;
 
-    // -----------------------------------------------------------------------
-    // 3. 高密度 50 行虚拟列表/表格防扫过压测区（M0 前置 + M1 行尾 + M3 列头 + 并发 <= 4）
-    // -----------------------------------------------------------------------
     let p3 = Rect::new(x, y, w, 396.0);
     ctx.canvas
         .rect(p3, 8.0, pal.surface, pal.card_border, 1.0, 0.0);
@@ -2656,7 +2613,6 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         AlignY::Center,
     );
 
-    // Live concurrency telemetry badge (verifying <= MAX_CONCURRENT_HOVER_ICONS)
     let badge_ok = st.active_hover_count <= MAX_CONCURRENT_HOVER_ICONS;
     let badge_r = Rect::new(p3.max().x - 230.0, p3.origin.y + 6.0, 218.0, 22.0);
     ctx.canvas.rect(
@@ -2683,7 +2639,6 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         AlignY::Center,
     );
 
-    // Sortable Column Header Bar (M3 Sort dual arrows)
     let hdr_r = Rect::new(
         p3.origin.x + 12.0,
         p3.origin.y + 34.0,
@@ -2763,7 +2718,6 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         AlignY::Center,
     );
 
-    // 50 Virtual Rows (10 visible at a time, offset 0..=40)
     let visible_rows = 10_usize;
     let total_rows = 50_usize;
     let offset = st.table_offset.min(total_rows - visible_rows);
@@ -2797,7 +2751,6 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
             0.0,
             0.0,
         );
-        // Leading entity icon: M0 HARD-LOCKED (no motion binding!)
         let lead_r = Rect::new(rr.origin.x + 8.0, rr.origin.y + 4.0, 18.0, 18.0);
         ctx.canvas.icon(
             lead_r,
@@ -2839,7 +2792,6 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
             AlignY::Center,
         );
 
-        // Trailing action button: M1 HARD-CAPPED + EnterDelayToken::Intent (40ms)
         let act_r = Rect::new(rr.max().x - 32.0, rr.origin.y + 2.0, 24.0, 22.0);
         let act_node = ctx.control(
             PART_TABLE_ROW_ACTION_BASE + row_idx as u16,
@@ -2878,7 +2830,6 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         }
     }
 
-    // Window pagination footer for the 50 virtual rows
     let foot_y = p3.max().y - 34.0;
     ctx.canvas.text(
         &format!(
@@ -2911,9 +2862,6 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
 
     y += p3.size.y + 10.0;
 
-    // -----------------------------------------------------------------------
-    // 4. reduced_motion & Decorative / Movement 分类开关即时切换条
-    // -----------------------------------------------------------------------
     let p4 = Rect::new(x, y, w, 108.0);
     ctx.canvas
         .rect(p4, 8.0, pal.surface, pal.card_border, 1.0, 0.0);
@@ -3031,9 +2979,6 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
 
     y += p4.size.y + 10.0;
 
-    // -----------------------------------------------------------------------
-    // 5. F12 GPU Damage 脏区可视化开关与 0-FPS 休眠核验
-    // -----------------------------------------------------------------------
     let p5 = Rect::new(x, y, w, 108.0);
     ctx.canvas
         .rect(p5, 8.0, pal.surface, pal.card_border, 1.0, 0.0);
@@ -3175,7 +3120,6 @@ mod tests {
         assert_eq!(settings_count, 21);
         assert_eq!(files_count, 23);
 
-        // 正常模式：44 项彩色图标均发射 RGBA8 Image 图元。
         let (_scene_normal, images_normal, _glyphs_normal) =
             render_icons_section(8, &[0.0, 2.0, 0.0, 0.0], false);
         assert_eq!(
@@ -3183,7 +3127,6 @@ mod tests {
             "all 44 FluentColorIcon items should emit RGBA8 Image primitives in normal mode"
         );
 
-        // 展区旋钮开启高对比度：自动回退单色 R8 Glyph，RGBA8 Image 图元归零。
         let (_scene_hc_knob, images_hc_knob, glyphs_hc_knob) =
             render_icons_section(8, &[0.0, 2.0, 1.0, 0.0], false);
         assert_eq!(
@@ -3195,7 +3138,6 @@ mod tests {
             "High Contrast toggle must emit monochrome R8 Glyph fallbacks"
         );
 
-        // 宿主 ThemeKind::HighContrast 透传同样生效。
         let (_scene_hc_host, images_hc_host, glyphs_hc_host) =
             render_icons_section(8, &[0.0, 2.0, 0.0, 0.0], true);
         assert_eq!(
@@ -3219,7 +3161,6 @@ mod tests {
             "section 9 should emit live command bar and duotone grid primitives"
         );
 
-        // 禁用态 + 高对比度组合可确定性渲染且不崩溃。
         let (_scene_hc_disabled, _images_hc, glyphs_hc_disabled) =
             render_icons_section(9, &[0.0, 0.0, 1.0, 1.0], false);
         assert!(glyphs_hc_disabled >= 47);
@@ -3236,7 +3177,6 @@ mod tests {
         assert!(!policy_reduced.category(MotionCategory::Decorative).enabled);
         assert!(policy_reduced.category(MotionCategory::Movement).enabled);
 
-        // 验证新契约：1.2s ActiveSpin、双通道弹簧 StateMorph 与非对称悬停/按压延迟。
         assert!(matches!(
             SemanticIconMotion::ActiveSpin.default_spec(),
             unbound_anim::IconMotionSpec::AmbientLoop {
@@ -3269,7 +3209,6 @@ mod tests {
             }
         ));
 
-        // 验证自定义 CustomIconRig Builder 样例具备 3 层、400ms Expressive 时长建议、首尾归零恒等与动态 opacity_mul 调制。
         let beacon = custom_showcase_beacon_rig();
         assert_eq!(beacon.layers().len(), 3);
         assert_eq!(beacon.preferred_duration(), Some(DurationToken::Expressive));

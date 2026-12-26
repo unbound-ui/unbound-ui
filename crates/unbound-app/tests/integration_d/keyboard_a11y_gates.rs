@@ -1,8 +1,3 @@
-//! `#1487` `[8/8]` 统一键盘语义与无障碍 6 条 CI 硬门禁集成测试。
-//!
-//! 全部基于真实 [`KeyboardA11yHarness`]（薄封装 [`HeadlessTestHarness`](unbound_app::HeadlessTestHarness)）
-//! 驱动完整帧循环，验证 ADR-0108 / ADR-0109 确立的 6 条硬门禁不变量。
-
 use unbound_abi::{Dim, Edges, RawNodeDesc};
 use unbound_app::{
     AppContext, AppEvent, AppKey, Application, DirtyFlags, EventOutcome, KeyboardA11yHarness,
@@ -18,8 +13,6 @@ use unbound_widgets::{
     ScrollableArea, SelectDesc, SwitchDesc, TextInputDesc, overlay::OverlayEntry,
 };
 
-/// 门禁 1：`Tab`/`Shift+Tab` 全覆盖无死循环、无焦点丢失；
-/// 键盘移焦 `focus_visible == true`，指针点击后 `focus_visible == false`。
 #[test]
 fn gate_1_tab_traversal_and_focus_visible_modality() {
     const ROOT: u64 = 910_000;
@@ -69,7 +62,6 @@ fn gate_1_tab_traversal_and_focus_visible_modality() {
     let _ = h.settle_frame();
 
     let expected_order = [BTN, CHK, SW, LINK];
-    // 正向 Tab 完整遍历两轮，确认全覆盖、无死循环、无焦点丢失且 focus_visible == true。
     for round in 0..2 {
         for &target in &expected_order {
             let (_, consumed) = h.tab();
@@ -79,7 +71,6 @@ fn gate_1_tab_traversal_and_focus_visible_modality() {
         }
     }
 
-    // 反向 Shift+Tab 从 LINK 逐个回退至 BTN，确认逆序完全对称且 focus_visible == true。
     for &target in [SW, CHK, BTN, LINK].iter() {
         let (_, consumed) = h.shift_tab();
         assert!(consumed, "Shift+Tab must be consumed");
@@ -87,20 +78,16 @@ fn gate_1_tab_traversal_and_focus_visible_modality() {
         h.assert_focus_visible(true);
     }
 
-    // 指针点击控件后，逻辑焦点迁移且 focus_visible 必须收敛为 false。
     let _ = h.click_node(CHK);
     let _ = h.settle_frame();
     h.assert_focused(Some(CHK));
     h.assert_focus_visible(false);
 
-    // 再次按下 Tab，焦点环恢复可见。
     let _ = h.tab();
     h.assert_focused(Some(SW));
     h.assert_focus_visible(true);
 }
 
-/// 门禁 2：`Space` 按压视觉态 → 同节点 `KeyUp` 单次激活且无幽灵空格；
-/// `Esc` / 移焦 / 失焦 / 切窗取消绝不误触。
 #[test]
 fn gate_2_space_pressed_session_single_activation_no_ghost_space_and_cancellations() {
     const ROOT: u64 = 920_000;
@@ -160,7 +147,6 @@ fn gate_2_space_pressed_session_single_activation_no_ghost_space_and_cancellatio
     let _ = h.tab();
     h.assert_focused(Some(BTN_A));
 
-    // Space KeyDown 进入按压会话，不触发点击；连发 repeat 与紧随 Text(" ") 均不产生幽灵空格或重复触发。
     let (_, down_consumed) = h.key_down(AppKey::Space, bare);
     assert!(down_consumed, "Space KeyDown on Button must be consumed");
     assert!(
@@ -183,13 +169,11 @@ fn gate_2_space_pressed_session_single_activation_no_ghost_space_and_cancellatio
         "Ghost space text event must be suppressed during PressedKeySession"
     );
 
-    // 同节点 Space KeyUp 合成唯一一次 Click 并清空按压会话。
     let (_, up_consumed) = h.key_up(AppKey::Space, bare);
     assert!(up_consumed, "Space KeyUp on same node must be consumed");
     assert_eq!(h.state().clicks, vec![BTN_A]);
     assert!(h.pressed_key_session().is_none());
 
-    // 取消路径 1：Esc 取消。
     let _ = h.key_down(AppKey::Space, bare);
     assert!(h.pressed_key_session().is_some());
     let _ = h.key_down(AppKey::Escape, bare);
@@ -200,7 +184,6 @@ fn gate_2_space_pressed_session_single_activation_no_ghost_space_and_cancellatio
     let _ = h.key_up(AppKey::Space, bare);
     assert_eq!(h.state().clicks, vec![BTN_A]);
 
-    // 取消路径 2：Tab 移焦取消。
     let _ = h.key_down(AppKey::Space, bare);
     assert!(h.pressed_key_session().is_some());
     let _ = h.tab();
@@ -212,14 +195,12 @@ fn gate_2_space_pressed_session_single_activation_no_ghost_space_and_cancellatio
     let _ = h.key_up(AppKey::Space, bare);
     assert_eq!(h.state().clicks, vec![BTN_A]);
 
-    // 取消路径 3：失焦取消。
     let _ = h.key_down(AppKey::Space, bare);
     assert!(h.pressed_key_session().is_some());
     h.runtime_mut().focus_node(None);
     let _ = h.key_up(AppKey::Space, bare);
     assert_eq!(h.state().clicks, vec![BTN_A]);
 
-    // 取消路径 4：切窗失活取消。
     h.runtime_mut().focus_node(Some(BTN_A));
     let _ = h.key_down(AppKey::Space, bare);
     assert!(h.pressed_key_session().is_some());
@@ -232,8 +213,6 @@ fn gate_2_space_pressed_session_single_activation_no_ghost_space_and_cancellatio
     assert_eq!(h.state().clicks, vec![BTN_A]);
 }
 
-/// 门禁 3：`StrongModal` 禁 `Esc` 零穿透；
-/// `Destructive` 弹窗 `CancelSafe` 裸 `Enter` 零误删且首帧惯性抑制生效。
 #[test]
 fn gate_3_strong_modal_escape_and_destructive_cancel_safe_first_frame_guard() {
     const ROOT: u64 = 930_000;
@@ -322,7 +301,6 @@ fn gate_3_strong_modal_escape_and_destructive_cancel_safe_first_frame_guard() {
 
     let bare = Modifiers::default();
     let mut h = KeyboardA11yHarness::new(Gate3App, 640, 480);
-    // 入栈首帧：StrongModal 吞没 Esc 零穿透，同时首帧惯性抑制阻断裸 Enter。
     let _ = h.step_frame(0.0);
 
     let (_, esc_consumed) = h.key_down(AppKey::Escape, bare);
@@ -332,7 +310,6 @@ fn gate_3_strong_modal_escape_and_destructive_cancel_safe_first_frame_guard() {
         "Escape must not penetrate StrongModal to lower Popover"
     );
 
-    // 即使焦点不在按钮上，入栈首帧的裸 Enter 也必须被惯性抑制。
     h.runtime_mut().focus_node(None);
     let _ = h.key_down(AppKey::Enter, bare);
     assert!(
@@ -341,7 +318,6 @@ fn gate_3_strong_modal_escape_and_destructive_cancel_safe_first_frame_guard() {
     );
     let _ = h.key_up(AppKey::Enter, bare);
 
-    // 推进至下一帧后，裸 Enter 落入 CancelSafe 默认动作，绝不触发高危 CONFIRM_KEY。
     let _ = h.settle_frame();
     h.runtime_mut().focus_node(None);
     let (_, enter_consumed) = h.key_down(AppKey::Enter, bare);
@@ -356,13 +332,10 @@ fn gate_3_strong_modal_escape_and_destructive_cancel_safe_first_frame_guard() {
     );
     let _ = h.key_up(AppKey::Enter, bare);
 
-    // 连发 repeat=true 绝不再次触发默认动作。
     let _ = h.key_down_repeat(AppKey::Enter, bare);
     assert_eq!(h.state().clicks, vec![CANCEL_KEY]);
 }
 
-/// 门禁 4：嵌套 `ScrollableArea` + `sticky_insets` 自动 `BringIntoView`（含 `FocusVisualMargin`）
-/// 以及指针点击不触发自动滚动突跳。
 #[test]
 fn gate_4_nested_scroll_bring_into_view_with_sticky_insets_and_no_pointer_jump() {
     const ROOT: u64 = 940_000;
@@ -405,7 +378,6 @@ fn gate_4_nested_scroll_bring_into_view_with_sticky_insets_and_no_pointer_jump()
         }
 
         fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
-            // 外层滚动区：高度 260，顶部 sticky 24、底部 sticky 12，内容总高 1200。
             let mut outer = ScrollableArea::vertical(
                 OUTER_SCROLL,
                 Rect::new(0.0, 0.0, 420.0, 260.0),
@@ -420,7 +392,6 @@ fn gate_4_nested_scroll_bring_into_view_with_sticky_insets_and_no_pointer_jump()
             };
             ui.register_scroll_area(outer);
 
-            // 内层滚动区位于外层滚动内容 y=220 处（扣除 outer_offset.y），高度 160，sticky top=16/bottom=8。
             let inner_top = 220.0 - state.outer_offset.y;
             let mut inner = ScrollableArea::vertical(
                 INNER_SCROLL,
@@ -441,7 +412,6 @@ fn gate_4_nested_scroll_bring_into_view_with_sticky_insets_and_no_pointer_jump()
                     .width(Dim::px(420.0))
                     .height(Dim::px(260.0));
                 col.container(OUTER_SCROLL, outer_desc, |outer_ui| {
-                    // 靠近外层底边半露按钮（用于验证指针点击不触发自动滚动突跳）。
                     let near_desc = RawNodeDesc::container()
                         .absolute()
                         .inset(Edges {
@@ -458,7 +428,6 @@ fn gate_4_nested_scroll_bring_into_view_with_sticky_insets_and_no_pointer_jump()
                         ButtonDesc::new(Rect::new(0.0, 0.0, 140.0, 32.0), "Near Edge"),
                     );
 
-                    // 内层滚动容器。
                     let inner_desc = RawNodeDesc::container()
                         .absolute()
                         .inset(Edges {
@@ -470,7 +439,6 @@ fn gate_4_nested_scroll_bring_into_view_with_sticky_insets_and_no_pointer_jump()
                         .width(Dim::px(360.0))
                         .height(Dim::px(160.0));
                     outer_ui.container(INNER_SCROLL, inner_desc, |inner_ui| {
-                        // 位于内层深处的远端按钮（超出内外双层视口）。
                         let far_desc = RawNodeDesc::container()
                             .absolute()
                             .inset(Edges {
@@ -495,7 +463,6 @@ fn gate_4_nested_scroll_bring_into_view_with_sticky_insets_and_no_pointer_jump()
     let mut h = KeyboardA11yHarness::new(Gate4App, 640, 480);
     let _ = h.settle_frame();
 
-    // 1. 指针点击边界半露按钮：绝对不得触发自动 BringIntoView 突跳。
     let _ = h.click(Vec2::new(60.0, 244.0));
     let _ = h.settle_frame();
     assert_eq!(
@@ -505,7 +472,6 @@ fn gate_4_nested_scroll_bring_into_view_with_sticky_insets_and_no_pointer_jump()
     );
     assert_eq!(h.state().inner_offset, Vec2::ZERO);
 
-    // 2. 通过键盘 Tab 将焦点移入嵌套深处 FAR_BTN，推进两帧让内外双层滚动收敛。
     let _ = h.tab();
     h.assert_focused(Some(FAR_BTN));
     let _ = h.settle_frame();
@@ -522,8 +488,6 @@ fn gate_4_nested_scroll_bring_into_view_with_sticky_insets_and_no_pointer_jump()
     h.assert_visible_in_scroll_areas(FAR_BTN, &[INNER_SCROLL, OUTER_SCROLL]);
 }
 
-/// 门禁 5：AccessKit `TreeUpdate.focus` / `active_descendant` 与 `FocusManager` 同帧一致；
-/// 活动模态背景子树不可达，外部 `A11yAction::Click` 无法击穿模态。
 #[test]
 fn gate_5_a11y_same_frame_consistency_modal_pruning_and_action_gating() {
     const ROOT: u64 = 950_000;
@@ -594,7 +558,6 @@ fn gate_5_a11y_same_frame_consistency_modal_pruning_and_action_gating() {
     let mut h = KeyboardA11yHarness::new(Gate5App, 640, 480);
     let _ = h.settle_frame();
 
-    // 1. 无模态时：Tab 聚焦至 BG_BTN，TreeUpdate.focus 与 FocusManager 同帧一致且 BG_BTN 可达。
     let _ = h.tab();
     let _ = h.settle_frame();
     h.assert_focused(Some(BG_BTN));
@@ -603,7 +566,6 @@ fn gate_5_a11y_same_frame_consistency_modal_pruning_and_action_gating() {
         .expect("expected initial TreeUpdate");
     h.assert_a11y_node_reachable(&u1, BG_BTN);
 
-    // 2. 聚焦 Select 并按 Enter 展开 + Down 导航，验证 ActiveDescendant 与 AccessKit 同帧一致。
     let _ = h.tab();
     h.assert_focused(Some(SELECT_KEY));
     let _ = h.enter();
@@ -618,7 +580,6 @@ fn gate_5_a11y_same_frame_consistency_modal_pruning_and_action_gating() {
     let _ = h.escape();
     let _ = h.settle_frame();
 
-    // 3. 打开模态：TreeUpdate 裁剪背景子树，外部 A11yAction::Click 无法击穿模态。
     h.runtime_mut().state_mut().modal_open = true;
     h.runtime_mut().invalidate();
     let _ = h.settle_frame();
@@ -634,7 +595,6 @@ fn gate_5_a11y_same_frame_consistency_modal_pruning_and_action_gating() {
         "A11yAction::Click must not penetrate active modal to background node"
     );
 
-    // 4. 模态内按钮可被外部 A11yAction::Click 正常激活，并关闭模态恢复背景子树。
     let _ = h.a11y_click(MODAL_BTN);
     assert_eq!(h.state().clicks, vec![MODAL_BTN]);
     let _ = h.settle_frame();
@@ -644,8 +604,6 @@ fn gate_5_a11y_same_frame_consistency_modal_pruning_and_action_gating() {
     h.assert_a11y_node_reachable(&u_restored, BG_BTN);
 }
 
-/// 门禁 6：`IME` 组合态与 `TextInputMode::Active` 下单键热键与 `TypeToFilter` 零劫持，
-/// 且 `AddressBar` 非编辑态不误报文本输入态。
 #[test]
 fn gate_6_ime_and_text_input_protection_and_address_bar_mode() {
     const ROOT_SCOPE: u64 = 960_000;
@@ -714,7 +672,6 @@ fn gate_6_ime_and_text_input_protection_and_address_bar_mode() {
     );
     let _ = h.settle_frame();
 
-    // 1. TextInput 聚焦态（TextInputMode::Active）：单键热键 'r' 与 TYPE_TO_FILTER 均零劫持。
     h.runtime_mut().focus_node(Some(TEXT_KEY));
     assert!(matches!(
         h.runtime()
@@ -736,7 +693,6 @@ fn gate_6_ime_and_text_input_protection_and_address_bar_mode() {
         "TYPE_TO_FILTER must not hijack active TextInput"
     );
 
-    // 2. IME 组合态（ime_preedit_active == true）：即使焦点切换，单键热键与 TYPE_TO_FILTER 同样零劫持。
     let _ = h.ime_preedit("ni", Some((0, 2)));
     assert!(h.runtime().ime_preedit_active());
     let _ = h.key_tap(AppKey::Character('r'), bare);
@@ -751,7 +707,6 @@ fn gate_6_ime_and_text_input_protection_and_address_bar_mode() {
     let _ = h.ime_cancel();
     assert!(!h.runtime().ime_preedit_active());
 
-    // 3. AddressBar 非编辑面包屑态：绝不误报 TextInputMode::Active，TYPE_TO_FILTER 正常让渡。
     h.runtime_mut().focus_node(Some(ADDR_KEY));
     assert_eq!(
         h.runtime()

@@ -1,9 +1,3 @@
-//! 小型、可复用的展厅控件。
-//!
-//! 它们并非第二套控件框架：每个函数都是基于 [`Canvas`] 的纯渲染器。
-//! 标识、悬停、按压与焦点均由调用方传入，与最初按钮确立的契约完全一致。
-//!
-
 use accesskit::Role;
 use unbound_input::CursorKind;
 use unbound_input::{HitLayer, HitRegion};
@@ -32,30 +26,16 @@ use unbound_widgets::{ControlState, WidgetCatalogId};
 use crate::canvas::{AlignX, AlignY, Canvas, Visual, quads_bounds};
 use crate::target::Target;
 
-/// 按钮的视觉权重。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ButtonVariant {
     Primary,
     Secondary,
     Subtle,
     Icon,
-    /// 高饱和度首屏表面上的主行动号召按钮。
-    ///
-    /// 蓝色渐变背景上的实心蓝色按钮几乎没有对比度，因此主操作采用带品牌色标签的
-    /// 纯白胶囊，次操作采用带细边框的深色半透明胶囊。
-    ///
-    ///
     OnHero,
-    /// 首屏表面上的次要行动号召按钮。
     OnHeroSecondary,
 }
 
-/// 展厅按钮。返回其实际绘制的视觉状态。
-///
-/// 控件本身位于引擎层：外壳仅提供几何信息、塑形后的标签以及各变体的颜色槽位，
-/// 从而使五种状态和焦点环均来自 [`emit_button_with_tokens`]，而非第二套手绘实现。
-///
-///
 pub fn button(
     canvas: &mut Canvas<'_>,
     node: u64,
@@ -81,9 +61,6 @@ pub fn button(
     let output = emit_button_with_tokens(node, &desc, state, button_tokens(variant), &mut quads);
     canvas.widget_output(WidgetCatalogId::Button, node, &output);
     if !enabled {
-        // 引擎会丢弃禁用按钮的命中区域；展厅则像手绘版本那样，
-        // 让禁用按钮继续吸收点击。
-        //
         canvas.control(
             node,
             rect,
@@ -98,10 +75,6 @@ pub fn button(
     visual_of(state)
 }
 
-/// 用作载体的引擎变体。
-///
-/// 颜色槽位是显式传入的，因此载体从不决定调色板；它仅用于保持描述符可读。
-///
 fn carrier_variant(variant: ButtonVariant) -> EngineButtonVariant {
     match variant {
         ButtonVariant::Primary => EngineButtonVariant::Primary,
@@ -112,10 +85,6 @@ fn carrier_variant(variant: ButtonVariant) -> EngineButtonVariant {
     }
 }
 
-/// 各展厅变体绘制时使用的颜色槽位。
-///
-/// 标准变体（`Primary` / `Secondary` / `Subtle` / `Icon`）直接委托给引擎权威源
-/// [`EngineButtonVariant::tokens`]，避免展厅胶水与框架令牌漂移；仅首屏渐变专用变体保留局部覆写。
 fn button_tokens(variant: ButtonVariant) -> ButtonTokens {
     let focus_ring = Token::FOCUS_RING;
     match variant {
@@ -146,11 +115,6 @@ fn button_tokens(variant: ButtonVariant) -> ButtonTokens {
     }
 }
 
-/// 带标签和开关的行。
-///
-/// 控件本身位于引擎层（[`unbound_widgets::switch`]）：
-/// 外壳仅提供行几何信息与塑形后的标签。
-///
 pub fn toggle_switch(
     canvas: &mut Canvas<'_>,
     node: u64,
@@ -180,7 +144,6 @@ pub fn toggle_switch(
     visual_of(state)
 }
 
-/// 将控件状态转换为外壳自身的视觉词汇。
 fn visual_of(state: ControlState) -> Visual {
     if state.disabled {
         return Visual::Disabled;
@@ -192,7 +155,6 @@ fn visual_of(state: ControlState) -> Visual {
     }
 }
 
-/// 复选框行。
 pub fn checkbox(
     canvas: &mut Canvas<'_>,
     node: u64,
@@ -225,7 +187,6 @@ pub fn checkbox(
     visual_of(state)
 }
 
-/// 单选按钮行。
 pub fn radio(
     canvas: &mut Canvas<'_>,
     node: u64,
@@ -250,7 +211,6 @@ pub fn radio(
     visual_of(state)
 }
 
-/// 水平滑块。`value` 位于 `[min, max]` 区间内。
 pub fn slider(
     canvas: &mut Canvas<'_>,
     node: u64,
@@ -268,11 +228,6 @@ pub fn slider(
     visual_of(state)
 }
 
-/// 分段胶囊控件。
-///
-/// 各槽位构成均匀网格，高亮区域四边各内缩两像素，使标签绝不触碰边框：
-/// 43 px 的槽位可容纳 `"100%"`，并在两侧保留七像素的呼吸空间。
-///
 pub fn segmented(
     canvas: &mut Canvas<'_>,
     ids: &[u64],
@@ -308,7 +263,6 @@ pub fn segmented(
             (slot_rect.size.x - 8.0).max(1.0),
             slot_rect.size.y,
         );
-        // 窄槽内强制按槽宽尾省略并施加单槽裁剪，防止相邻槽位文字溢出重叠。
         canvas.begin_clip(slot_rect);
         canvas.text_elided(
             labels[index],
@@ -323,26 +277,17 @@ pub fn segmented(
     }
 }
 
-/// 单个分段槽位的扩展配置（支持逐槽禁用、自定义字号与无障碍覆盖）。
 pub struct SegmentedSlot<'a> {
-    /// 槽位节点键。
     pub node: u64,
-    /// 槽位显示标签。
     pub label: &'a str,
-    /// 该槽位是否禁用交互。
     pub disabled: bool,
-    /// 可选自定义无障碍标签（`None` 时沿用 `label`）。
     pub a11y_label: Option<&'a str>,
-    /// 可选自定义无障碍角色（`None` 时沿用分段控件默认 `Role::Tab`）。
     pub a11y_role: Option<Role>,
-    /// 可选单槽字号覆盖（`None` 时沿用整组默认字号）。
     pub font_size: Option<f32>,
-    /// 可选标签排布矩形与水平对齐方式（`None` 时居中排布于整个槽位）。
     pub label_box: Option<(Rect, AlignX)>,
 }
 
 impl<'a> SegmentedSlot<'a> {
-    /// 构造标准启用态分段槽位。
     #[must_use]
     pub const fn new(node: u64, label: &'a str) -> Self {
         Self {
@@ -357,11 +302,6 @@ impl<'a> SegmentedSlot<'a> {
     }
 }
 
-/// 渲染支持逐槽禁用、自定义宽列与无障碍覆盖的 `unbound-widgets` 分段控件。
-///
-/// 统一经 [`emit_segmented_frame`] 与 [`emit_segmented_segment`] 消费
-/// [`SegmentedTokens::standard`]（选中背景 `Token::PRIMARY`、选中文字 `Token::ON_PRIMARY`），
-/// 并返回每个槽位实际布局矩形供调用方叠加附加徽标或说明文本。
 pub fn segmented_slots(
     canvas: &mut Canvas<'_>,
     rect: Rect,
@@ -399,8 +339,6 @@ pub fn segmented_slots(
         );
         let mut output = emit_segmented_segment(slot.node, &desc, index, state, &quads, tokens);
         if slot.disabled && output.hit.is_none() {
-            // 为禁用槽位保留被动命中包围盒（指针不呈手型且语义标记 disabled），
-            // 便于无头回归测试定位并验证点击禁用项不产生状态变化。
             output.hit = Some(
                 HitRegion::new(slot.node, HitLayer::Flow, u32::from(desc.z), seg_rect)
                     .with_cursor(CursorKind::Default),
@@ -420,10 +358,6 @@ pub fn segmented_slots(
     segment_rects
 }
 
-/// 紧凑型下拉选择触发器（用于标题栏语言选择与窗口缩放大小下拉框）。
-///
-/// 复用引擎层的 [`emit_select_with_glyphs`]，在所有指针状态下发射恒定数量的图元
-/// （背景表面 + 边框 + 两条箭头曲线段 + 字形 + 焦点环），保证悬停仅产生局部切片修补。
 pub fn select_trigger(
     canvas: &mut Canvas<'_>,
     node: u64,
@@ -452,16 +386,10 @@ pub fn select_trigger(
     visual_of(state)
 }
 
-/// 标题栏下拉菜单的行高（绘制与无障碍语义节点共用，避免两处魔数漂移）。
 pub const MENU_ROW_HEIGHT: f32 = 30.0;
 
-/// 下拉菜单容器的内部临时节点标识（高位标签避开 `target.rs` 的 1..=26，子热区会重映射回真实 `Target`）。
 const DROPDOWN_MENU_NODE: u64 = 97u64 << 56;
 
-/// 标题栏锚定下拉菜单浮层（基于 [`MenuDesc`] 与 [`emit_menu_with_rows`]，绘制在 Portal 层级 2）。
-///
-/// `panel` 由调用方经 `shell::dropdown_panel_rect` 统一求解，使绘制几何与无障碍语义节点
-/// 共用同一份面板矩形，避免两处重复推导而产生漂移。
 pub fn dropdown_menu(
     canvas: &mut Canvas<'_>,
     panel: Rect,
@@ -521,7 +449,6 @@ pub fn dropdown_menu(
         &render_rows,
     );
 
-    // 将菜单项子热区、无障碍节点与焦点序重映射回展厅自身的稳定 `Target` 标识。
     let mut key_map: rustc_hash::FxHashMap<u64, (u64, bool)> = rustc_hash::FxHashMap::default();
     for (idx, &(_, target)) in options.iter().enumerate() {
         key_map.insert(
@@ -548,16 +475,13 @@ pub fn dropdown_menu(
             }
         }
     }
-    // 外壳自身管理面板外点击关闭逻辑，避免菜单底板容器热区干扰 `target::decode`。
     output.hit = None;
     output.a11y = None;
-    // 确保顶栏与字体下拉菜单统一落入官方 `LayerTier::TransientPopup` 深度区间。
     canvas.with_z_floor(unbound_abi::LayerTier::TRANSIENT_POPUP_BASE, |c| {
         c.widget_output(WidgetCatalogId::MenuFlyout, 0, &output);
     });
 }
 
-/// 顶栏面包屑路径条（基于 [`BreadcrumbDesc`]、[`emit_crumb`] 与 [`emit_crumb_separator`]）。
 pub fn breadcrumb(canvas: &mut Canvas<'_>, rect: Rect, labels: &[&str]) {
     if labels.is_empty() || rect.size.x <= 8.0 {
         return;
@@ -589,7 +513,6 @@ pub fn breadcrumb(canvas: &mut Canvas<'_>, rect: Rect, labels: &[&str]) {
                 AlignY::Center,
             );
             let mut out = emit_crumb(&desc, slot, ControlState::default(), &quads, tokens);
-            // 顶栏面包屑当前为只读路径提示，不注册额外交互热区或覆盖根节点语义。
             out.hit = None;
             out.a11y = None;
             out.focusable = false;
@@ -602,7 +525,6 @@ pub fn breadcrumb(canvas: &mut Canvas<'_>, rect: Rect, labels: &[&str]) {
     }
 }
 
-/// 导航行：选中胶囊、标签以及可选的尾部提示。
 pub fn nav_row(
     canvas: &mut Canvas<'_>,
     node: u64,
@@ -614,10 +536,6 @@ pub fn nav_row(
     let start = canvas.span_start();
     let palette = *canvas.palette;
     let visual = canvas.visual(node, false);
-    // 无论处于何种状态，该行始终绘制两个图元——背景与强调条。
-    // 空闲时背景槽位采用导航窗格自身的颜色，强调条淡出，
-    // 因此两种状态都不会改变该行所拥有的图元数量。
-    //
     let background = if selected {
         palette.nav_selected
     } else if visual.is_hovered() {
@@ -666,7 +584,6 @@ pub fn nav_row(
     canvas.record_span(node, start);
 }
 
-/// 测量运行态语义圆点标签的渲染宽度（6px 圆点 + 6px 间距 + 文本宽度）。
 #[must_use]
 pub fn measure_status_dot_label(canvas: &mut Canvas<'_>, label: &str, size: f32) -> f32 {
     let font_size = size.max(12.0);
@@ -674,9 +591,6 @@ pub fn measure_status_dot_label(canvas: &mut Canvas<'_>, label: &str, size: f32)
     6.0 + 6.0 + measured.x
 }
 
-/// 运行态语义圆点 + 纯文本标签（6px 语义圆点 + `>= 12.0px` 纯文本，供 Pass/Fail/Live 等运行态使用）。
-///
-/// 返回实际占用的矩形区域，便于调用方推进水平游标。
 pub fn status_dot_label(
     canvas: &mut Canvas<'_>,
     rect: Rect,
@@ -691,7 +605,6 @@ pub fn status_dot_label(
     let width = measure_status_dot_label(canvas, label, font_size);
     let actual_rect = Rect::new(rect.origin.x, rect.origin.y, width, rect.size.y);
     let dot_y = rect.origin.y + (rect.size.y - dot_size) * 0.5;
-    // 6px 直径语义圆点使用半径 3.0（满圆半宽），严禁套用彩色胶囊外框。
     canvas.rect(
         Rect::new(rect.origin.x, dot_y, dot_size, dot_size),
         3.0,
@@ -722,7 +635,6 @@ pub use unbound_widgets::shell::{
     AppBrandBadgeDesc, FeatureCardDesc, HeroBackdropDesc, IconButtonDesc,
 };
 
-/// 将图标居中绘制在 `rect` 中。
 pub fn icon(canvas: &mut Canvas<'_>, kind: Icon, rect: Rect, color: u16, _background: u16) {
     let optical_size = rect.width().min(rect.height()).max(1.0);
     let options = unbound_icons::IconRenderOptions::new(Token::new(color)).with_z(canvas.z());
@@ -740,7 +652,6 @@ pub fn icon(canvas: &mut Canvas<'_>, kind: Icon, rect: Rect, color: u16, _backgr
     );
 }
 
-/// 应用品牌徽标（基于 [`AppBrandBadgeDesc`] 与 [`emit_brand_badge`]）。
 pub fn brand_badge(canvas: &mut Canvas<'_>, rect: Rect, letter: &str) {
     let mut desc = AppBrandBadgeDesc::new(letter).size(rect.size.x).radius(8.0);
     desc.rect = rect;
@@ -749,7 +660,6 @@ pub fn brand_badge(canvas: &mut Canvas<'_>, rect: Rect, letter: &str) {
     canvas.control_output(0, &output);
 }
 
-/// 展厅特性入口卡片（基于 [`FeatureCardDesc`] 与 [`emit_feature_card`]，统一 T0 中性图标底座与 8px 圆角）。
 #[allow(clippy::too_many_arguments)]
 pub fn feature_card(
     canvas: &mut Canvas<'_>,
@@ -791,7 +701,6 @@ pub fn feature_card(
     canvas.record_span(node, start);
 }
 
-/// 可点击的图标按钮（基于 [`IconButtonDesc`] 与 [`emit_icon_button`]）。
 pub fn icon_button(
     canvas: &mut Canvas<'_>,
     node: u64,
@@ -811,13 +720,11 @@ pub fn icon_button(
     canvas.record_span(node, start);
 }
 
-/// 字形序列的图元计数，供遥测页面使用。
 #[must_use]
 pub fn glyph_count(quads: &[unbound_text::GlyphQuad]) -> usize {
     quads_bounds(quads).map_or(0, |_| quads.len())
 }
 
-/// 演示部件标识辅助函数。
 #[must_use]
 pub fn demo_id(page: u8, card: u8, part: u16) -> u64 {
     crate::target::id(Target::Demo(page, card, part))

@@ -1,23 +1,10 @@
-//! 与 Flexbox 布局解耦的纯视觉 2D 变换（`RenderTransform`）。
-//!
-//! 修改节点的 [`RenderTransform`] 仅标记绘制与变换上传脏状态，
-//! 绝不触发 `taffy` 布局重排，供高频 HUD 动画、血条、伤害飘字与 3D 挂点使用。
-
 use unbound_math::{Affine2, Rect, Vec2};
 
-/// 节点纯视觉 2D 变换：平移、缩放、旋转与归一化锚点。
-///
-/// 底层通过 [`unbound_math::Affine2::around`] 合成列主序 2×3 仿射矩阵，
-/// 变换顺序为：围绕锚点缩放 → 围绕同一锚点旋转 → 叠加平移。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct RenderTransform {
-    /// 逻辑像素平移量（在缩放与旋转之后应用）。
     pub translation: Vec2,
-    /// X/Y 轴缩放倍率，默认 `(1.0, 1.0)`。
     pub scale: Vec2,
-    /// 绕锚点旋转的弧度角，默认 `0.0`。
     pub rotation: f32,
-    /// 节点包围盒内的归一化锚点坐标，默认 `(0.5, 0.5)`（中心点）。
     pub anchor: Vec2,
 }
 
@@ -28,7 +15,6 @@ impl Default for RenderTransform {
 }
 
 impl RenderTransform {
-    /// 恒等视觉变换（无平移、无缩放、无旋转、中心锚点）。
     pub const IDENTITY: Self = Self {
         translation: Vec2::ZERO,
         scale: Vec2::new(1.0, 1.0),
@@ -36,7 +22,6 @@ impl RenderTransform {
         anchor: Vec2::new(0.5, 0.5),
     };
 
-    /// 以完整参数构造 [`RenderTransform`]。
     #[inline]
     #[must_use]
     pub const fn new(translation: Vec2, scale: Vec2, rotation: f32, anchor: Vec2) -> Self {
@@ -48,7 +33,6 @@ impl RenderTransform {
         }
     }
 
-    /// 构造仅包含平移的视觉变换。
     #[inline]
     #[must_use]
     pub const fn from_translation(translation: Vec2) -> Self {
@@ -58,7 +42,6 @@ impl RenderTransform {
         }
     }
 
-    /// 构造仅包含缩放的视觉变换（默认中心锚点）。
     #[inline]
     #[must_use]
     pub const fn from_scale(scale: Vec2) -> Self {
@@ -68,7 +51,6 @@ impl RenderTransform {
         }
     }
 
-    /// 构造仅包含旋转（弧度）的视觉变换（默认中心锚点）。
     #[inline]
     #[must_use]
     pub const fn from_rotation(rotation: f32) -> Self {
@@ -78,7 +60,6 @@ impl RenderTransform {
         }
     }
 
-    /// 设置平移量并返回新变换。
     #[inline]
     #[must_use]
     pub const fn with_translation(mut self, translation: Vec2) -> Self {
@@ -86,7 +67,6 @@ impl RenderTransform {
         self
     }
 
-    /// 设置缩放倍率并返回新变换。
     #[inline]
     #[must_use]
     pub const fn with_scale(mut self, scale: Vec2) -> Self {
@@ -94,7 +74,6 @@ impl RenderTransform {
         self
     }
 
-    /// 设置旋转弧度并返回新变换。
     #[inline]
     #[must_use]
     pub const fn with_rotation(mut self, rotation: f32) -> Self {
@@ -102,7 +81,6 @@ impl RenderTransform {
         self
     }
 
-    /// 设置归一化锚点并返回新变换。
     #[inline]
     #[must_use]
     pub const fn with_anchor(mut self, anchor: Vec2) -> Self {
@@ -110,7 +88,6 @@ impl RenderTransform {
         self
     }
 
-    /// 判断是否等效于恒等变换（无平移、缩放为 `1.0`、旋转为 `0.0`）。
     #[inline]
     #[must_use]
     pub fn is_identity(&self) -> bool {
@@ -121,7 +98,6 @@ impl RenderTransform {
             && self.rotation == 0.0
     }
 
-    /// 判断所有浮点分量是否均为有限值。
     #[inline]
     #[must_use]
     pub fn is_finite(&self) -> bool {
@@ -134,7 +110,6 @@ impl RenderTransform {
             && self.anchor.y.is_finite()
     }
 
-    /// 清洗非有限浮点分量：平移与旋转回退至 `0.0`，缩放回退至 `1.0`，锚点回退至 `0.5`。
     #[inline]
     #[must_use]
     pub fn sanitized(self) -> Self {
@@ -183,7 +158,6 @@ impl RenderTransform {
         }
     }
 
-    /// 按位精确比较两个变换是否一致（含 `-0.0` 与 `NaN` 规整比较）。
     #[inline]
     #[must_use]
     pub(crate) fn eq_bits(&self, other: &Self) -> bool {
@@ -196,7 +170,6 @@ impl RenderTransform {
             && self.anchor.y.to_bits() == other.anchor.y.to_bits()
     }
 
-    /// 以节点世界矩形 `rect` 计算锚点并合成底层 [`Affine2`] 矩阵。
     #[inline]
     #[must_use]
     pub fn to_affine(&self, rect: Rect) -> Affine2 {
@@ -220,7 +193,6 @@ impl RenderTransform {
         }
     }
 
-    /// 返回节点矩形经本视觉变换后的轴对齐世界包围盒。
     #[inline]
     #[must_use]
     pub fn transform_rect(&self, rect: Rect) -> Rect {
@@ -257,7 +229,6 @@ mod tests {
         );
         assert_eq!(rt.to_affine(rect), expected);
 
-        // 锚点自身仅受平移影响，不受绕锚点缩放与旋转位移。
         let moved_pivot = rt.to_affine(rect).apply(expected_pivot);
         assert!((moved_pivot.x - (expected_pivot.x + 12.0)).abs() < 1e-4);
         assert!((moved_pivot.y - (expected_pivot.y - 8.0)).abs() < 1e-4);

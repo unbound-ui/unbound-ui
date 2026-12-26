@@ -1,13 +1,3 @@
-//! 外部拖拽后台限时异步类型探测、0-ms 语义预览与托管 HUD 状态模块。
-//!
-//! 严格遵循主线程零同步磁盘 I/O 红线（ADR-0056）：
-//! - `DragEnter` 收到本地 `CF_HDROP` 路径列表后，0-ms 首帧仅基于路径字符串提取首项文件名与余项计数，
-//!   立即分配单调递增的 `generation_id` 并投递后台线程执行限时批量 `std::fs::symlink_metadata`；
-//! - 后台探测严格受上限 `32` 项与总预算 `150ms` 约束，不穿透符号链接/断链，超时或超上限条目归类为未知项目；
-//! - 过期世代在探测循环与回写前自动丢弃；完成后写入纯内存快照（暴露非阻塞 `try_lock` 读取接口供宿主/协商层零阻塞消费）
-//!   并调用 [`WakeHandle::wake`] 唤醒主事件循环刷新 HUD 精确语义；
-//! - 极速 Drop 竞态下主线程绝不回退同步 `is_dir()` / `metadata()`，复用或启动异步探测任务完成后提供延迟校验结果。
-
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,20 +11,14 @@ use unbound_workspace::{DragEntryKind, DropEffect};
 
 use crate::splash::WakeHandle;
 
-/// 后台异步 `symlink_metadata` 探测单次最大条目上限（单批 ≤ 32 条）。
 pub const EXTERNAL_DRAG_PROBE_MAX_ITEMS: usize = 32;
 
-/// 拖拽预览胶囊的窗内/窗外双轨渲染载体（ADR-0126 / #1930）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DragHudCarrier {
-    /// 光标位于主窗视口内：走主窗内联浮层（`LayerTier::TopMost` + `NodeFlags::POINTER_THROUGH`），
-    /// 通过 `SurfaceChrome::overlay` 生成真实应用内两 Pass `BackdropRequest::acrylic` 毛玻璃模糊。
     InWindowOverlay,
-    /// 光标跨窗拖出至主窗视口外：回退至 `GhostPurpose::DragProxy` 透明幽灵窗（`SurfaceStyle::Translucent` 降级）。
     GhostDragProxy,
 }
 
-/// 根据光标逻辑坐标与主窗视口尺寸裁决拖拽预览载体（视口内走内联亚克力浮层，越界走幽灵窗降级）。
 #[must_use]
 pub fn resolve_drag_hud_carrier(cursor: Option<Vec2>, viewport: Vec2) -> DragHudCarrier {
     let Some(pos) = cursor else {
@@ -52,52 +36,34 @@ pub fn resolve_drag_hud_carrier(cursor: Option<Vec2>, viewport: Vec2) -> DragHud
     }
 }
 
-/// 后台异步 `symlink_metadata` 探测单次总时间预算（150ms）。
 pub const EXTERNAL_DRAG_PROBE_BUDGET: Duration = Duration::from_millis(150);
 
-/// 托管外部拖拽 HUD 在场景收集器中的稳定保留节点键。
 pub const MANAGED_EXTERNAL_DRAG_HUD_KEY: u64 = 0xD2A6_E700_0000_0001;
 
-/// URL 摘要提取最大 UTF-8 字节数。
 const URL_SUMMARY_MAX_BYTES: usize = 48;
 
-/// 纯文本首行预览最大 UTF-8 字节数。
 const TEXT_PREVIEW_MAX_BYTES: usize = 48;
 
-/// 单个本地路径的异步探测结果条目。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExternalPathProbeEntry {
-    /// 原始本地路径。
     pub path: PathBuf,
-    /// 探测得到的路径类型。
     pub kind: DragEntryKind,
 }
 
-/// 单次外部拖拽会话的纯内存异步探测快照。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExternalDragProbeSnapshot {
-    /// 单调递增的拖拽会话世代号。
     pub generation_id: u64,
-    /// 本次拖拽包含的路径总数。
     pub total_count: usize,
-    /// 首个路径的文件/目录名（纯字符串解析，零磁盘 I/O）。
     pub primary_name: Option<String>,
-    /// 各路径的分类结果列表。
     pub entries: Vec<ExternalPathProbeEntry>,
-    /// 已判定为目录的数量。
     pub directory_count: usize,
-    /// 已判定为文件的数量。
     pub file_count: usize,
-    /// 符号链接、超时、超上限或失败归类的未知项目数量。
     pub unknown_count: usize,
-    /// 后台异步探测是否已完成。
     pub completed: bool,
-    /// 是否触发了 150ms 时间预算或 32 项上限截断。
     pub timed_out: bool,
 }
 
 impl ExternalDragProbeSnapshot {
-    /// 构造 0-ms 首帧零 I/O 初始快照（`completed = false`）。
     #[must_use]
     pub fn pending(generation_id: u64, paths: &[PathBuf]) -> Self {
         let primary_name = paths.first().and_then(|p| extract_path_display_name(p));
@@ -121,7 +87,6 @@ impl ExternalDragProbeSnapshot {
         }
     }
 
-    /// 将当前快照映射为 [`ExternalDropHint::LocalFiles`] 供拖拽 HUD 渲染。
     #[must_use]
     pub fn to_drop_hint(&self) -> ExternalDropHint {
         ExternalDropHint::LocalFiles {
@@ -134,7 +99,6 @@ impl ExternalDragProbeSnapshot {
         }
     }
 
-    /// 查询指定路径在当前快照中的分类结果（未命中时返回 [`DragEntryKind::Unknown`]）。
     #[must_use]
     pub fn kind_of(&self, path: &Path) -> DragEntryKind {
         self.entries
@@ -144,14 +108,10 @@ impl ExternalDragProbeSnapshot {
     }
 }
 
-/// 极速 Drop 竞态下，后台异步探测完成后产出的延迟校验结果。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeferredExternalDropValidation {
-    /// 对应的拖拽世代号。
     pub generation_id: u64,
-    /// 投放时的原始路径列表。
     pub paths: Vec<PathBuf>,
-    /// 已完成的异步类型探测快照。
     pub snapshot: ExternalDragProbeSnapshot,
 }
 
@@ -163,7 +123,6 @@ struct ExternalDragProbeState {
     completed_drop: Option<DeferredExternalDropValidation>,
 }
 
-/// 外部拖拽异步探测的只读/非阻塞消费句柄（供宿主或同步协议协商层经 `try_lock` 零阻塞读取）。
 #[derive(Clone, Debug)]
 pub struct ExternalDragProbeHandle {
     active_generation: Arc<AtomicU64>,
@@ -171,19 +130,16 @@ pub struct ExternalDragProbeHandle {
 }
 
 impl ExternalDragProbeHandle {
-    /// 返回当前活跃的单调世代号。
     #[must_use]
     pub fn active_generation(&self) -> u64 {
         self.active_generation.load(Ordering::Acquire)
     }
 
-    /// 非阻塞读取最新探测快照（锁竞争时立即返回 `None`，绝不阻塞主线程或 OS 同步回调）。
     #[must_use]
     pub fn try_snapshot(&self) -> Option<ExternalDragProbeSnapshot> {
         self.inner.try_lock().ok()?.snapshot.clone()
     }
 
-    /// 非阻塞读取指定世代号的探测快照（世代不匹配或锁竞争时返回 `None`）。
     #[must_use]
     pub fn try_snapshot_for_generation(
         &self,
@@ -197,7 +153,6 @@ impl ExternalDragProbeHandle {
             .cloned()
     }
 
-    /// 非阻塞取出极速 Drop 延迟校验完成的最新结果（取出后清空槽位）。
     #[must_use]
     pub fn try_take_completed_drop(&self) -> Option<DeferredExternalDropValidation> {
         let mut guard = self.inner.try_lock().ok()?;
@@ -205,7 +160,6 @@ impl ExternalDragProbeHandle {
     }
 }
 
-/// 外部拖拽后台限时异步类型探测调度器。
 #[derive(Debug)]
 pub struct ExternalDragProbeCoordinator {
     handle: ExternalDragProbeHandle,
@@ -215,7 +169,6 @@ pub struct ExternalDragProbeCoordinator {
 }
 
 impl ExternalDragProbeCoordinator {
-    /// 使用默认上限（32 项、150ms）与指定 [`WakeHandle`] 创建探测调度器。
     #[must_use]
     pub fn new(wake: WakeHandle) -> Self {
         Self::with_limits(
@@ -225,7 +178,6 @@ impl ExternalDragProbeCoordinator {
         )
     }
 
-    /// 使用自定义条目上限与时间预算创建探测调度器（便于测试限时截断行为）。
     #[must_use]
     pub fn with_limits(wake: WakeHandle, max_items: usize, budget: Duration) -> Self {
         Self {
@@ -239,21 +191,15 @@ impl ExternalDragProbeCoordinator {
         }
     }
 
-    /// 返回可克隆的非阻塞读取句柄。
     #[must_use]
     pub fn handle(&self) -> ExternalDragProbeHandle {
         self.handle.clone()
     }
 
-    /// 绑定或更新主循环 [`WakeHandle`]。
     pub fn set_wake_handle(&mut self, wake: WakeHandle) {
         self.wake = wake;
     }
 
-    /// 在 `DragEnter` / `DragOver` 阶段启动或复用后台异步探测，0-ms 零 I/O 返回当前快照。
-    ///
-    /// 当 `paths` 为空（例如 Linux 悬停阶段尚未解析路径列表）时直接安全降级：
-    /// 取消旧世代、不创建后台线程且不访问磁盘，立即返回已完成的空快照。
     pub fn begin_hover(&mut self, paths: &[PathBuf]) -> ExternalDragProbeSnapshot {
         if paths.is_empty() {
             self.cancel();
@@ -279,8 +225,6 @@ impl ExternalDragProbeCoordinator {
         self.spawn_generation(paths, false)
     }
 
-    /// 在 `Drop` 阶段消费探测结果：若当前世代已完成则零 I/O 立即返回；
-    /// 若仍在探测或为极速直落 Drop，则挂起延迟校验并在后台完成后经 [`WakeHandle::wake`] 通知，主线程零阻塞。
     pub fn on_drop(&mut self, paths: &[PathBuf]) -> Option<ExternalDragProbeSnapshot> {
         if paths.is_empty() {
             return None;
@@ -294,18 +238,15 @@ impl ExternalDragProbeCoordinator {
                         guard.completed_drop = None;
                         return Some(done);
                     }
-                    // 后台任务仍在执行：标记为待校验 Drop，待其完成自动写入 `completed_drop` 并唤醒主循环。
                     guard.pending_drop_generation = Some(existing.generation_id);
                     return None;
                 }
             }
         }
-        // 极速直落 Drop（尚未经历悬停或路径集合已变化）：启动新世代并在后台完成后产出延迟校验结果。
         let _ = self.spawn_generation(paths, true);
         None
     }
 
-    /// 取消当前悬停探测并递增世代号，使所有在途后台任务结果自动作废。
     pub fn cancel(&mut self) {
         self.handle.active_generation.fetch_add(1, Ordering::AcqRel);
         if let Ok(mut guard) = self.handle.inner.try_lock() {
@@ -377,7 +318,6 @@ impl ExternalDragProbeCoordinator {
             });
 
         if spawn_result.is_err() {
-            // 线程创建失败时保持纯未知条目并标记完成，绝不在主线程同步访问磁盘。
             let mut fallback = initial.clone();
             fallback.completed = true;
             fallback.timed_out = true;
@@ -402,9 +342,6 @@ impl ExternalDragProbeCoordinator {
     }
 }
 
-/// 在后台线程中按条目上限、时间预算与单调世代号执行限时 `symlink_metadata` 探测。
-///
-/// 若在执行期间世代已过期，直接中止并返回 `None`。
 fn probe_paths_bounded(
     paths: &[PathBuf],
     generation_id: u64,
@@ -463,7 +400,6 @@ fn probe_paths_bounded(
     })
 }
 
-/// 仅通过 `std::fs::symlink_metadata` 判定路径类型（严禁穿透符号链接或断链）。
 fn classify_path_no_follow(path: &Path) -> DragEntryKind {
     match std::fs::symlink_metadata(path) {
         Ok(meta) => {
@@ -482,7 +418,6 @@ fn classify_path_no_follow(path: &Path) -> DragEntryKind {
     }
 }
 
-/// 仅基于路径字符串提取展示用文件名或目录名（零磁盘 I/O）。
 #[must_use]
 pub fn extract_path_display_name(path: &Path) -> Option<String> {
     if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
@@ -504,7 +439,6 @@ pub fn extract_path_display_name(path: &Path) -> Option<String> {
     }
 }
 
-/// 从 URL 字符串中安全提取域名或紧凑链接摘要（零裸切片、UTF-8 字节安全）。
 #[must_use]
 pub fn extract_url_summary(raw_url: &str) -> String {
     let first_line = raw_url
@@ -536,12 +470,6 @@ pub fn extract_url_summary(raw_url: &str) -> String {
     }
 }
 
-/// 根据平台层 [`PlatformDragPayload`] 与可选异步探测快照构造 0-ms 语义 [`ExternalDropHint`]。
-///
-/// 绝不执行任何同步磁盘 I/O：
-/// - 本地文件优先消费匹配的异步探测快照，否则返回 `probing = true` 的首项文件名 + 余项计数；
-/// - 虚拟文件直接读取 `PlatformVirtualFileDescriptor::is_directory` 零 I/O 位；
-/// - 图片、URL、纯文本均直接基于内存载荷生成精确语义预览。
 #[must_use]
 pub fn build_external_drop_hint_from_payload(
     payload: &PlatformDragPayload,
@@ -619,40 +547,24 @@ pub fn build_external_drop_hint_from_payload(
     ExternalDropHint::ElevatedGenericImport
 }
 
-/// 外部拖入托管 HUD 的宿主覆写结果。
-///
-/// 允许宿主在 `Application::override_external_drag_hud` 中按业务落点覆写目标区域文案、
-/// 拒绝原因、操作效果，或在完全自绘场景下抑制框架默认托管 HUD。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExternalDragHudOverride {
-    /// 可选覆写目标容器/区域名称（如当前悬停的目录或输入区域名）。
     pub target_label: Option<String>,
-    /// 可选覆写拒绝原因（非空时 HUD 切换为禁止态配色并展示原因）。
     pub reject_reason: Option<String>,
-    /// 可选覆写操作效果（`None` 时沿用事件协商效果）。
     pub effect: Option<DropEffect>,
-    /// 为 `true` 时抑制框架默认托管外部拖拽 HUD。
     pub suppress_default_hud: bool,
 }
 
-/// 外部拖入托管 HUD 渲染前提供给宿主覆写钩子的只读上下文快照。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExternalDragHudContext<'a> {
-    /// 当前窗口客户区内的光标逻辑位置（若有）。
     pub cursor: Option<Vec2>,
-    /// 当前活跃的外部拖拽载荷。
     pub payload: &'a PlatformDragPayload,
-    /// 框架基于载荷与异步探测状态构造的语义提示。
     pub hint: &'a ExternalDropHint,
-    /// 当前协商出的默认拖拽效果。
     pub effect: DropEffect,
-    /// 是否处于管理员提权 `WM_DROPFILES` 悬停兼容模式。
     pub elevated_mode: bool,
-    /// 当前可用的非阻塞异步探测快照（若有）。
     pub probe_snapshot: Option<&'a ExternalDragProbeSnapshot>,
 }
 
-/// 运行时内部维护的外部拖入托管 HUD 活跃会话状态。
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ManagedExternalDragHudState {
     pub payload: PlatformDragPayload,
@@ -748,7 +660,6 @@ mod tests {
         let mut coord = ExternalDragProbeCoordinator::new(wake);
         let handle = coord.handle();
 
-        // 0-ms 首帧：立即返回 probing = true，包含首项名称且无分类误判。
         let initial = coord.begin_hover(&paths);
         assert!(!initial.completed);
         assert_eq!(initial.primary_name.as_deref(), Some("docs"));
@@ -794,7 +705,6 @@ mod tests {
             paths.push(p);
         }
 
-        // 1. max_items = 2：超出上限的 4 项归类为 Unknown。
         let (wake, _) = make_counting_wake();
         let mut coord = ExternalDragProbeCoordinator::with_limits(wake, 2, Duration::from_secs(1));
         let handle = coord.handle();
@@ -804,7 +714,6 @@ mod tests {
         assert_eq!(done.file_count, 2);
         assert_eq!(done.unknown_count, 4);
 
-        // 2. budget = 0ms：全部条目受预算约束归类为 Unknown。
         let (wake_zero, _) = make_counting_wake();
         let mut coord_zero =
             ExternalDragProbeCoordinator::with_limits(wake_zero, 64, Duration::ZERO);
@@ -831,7 +740,6 @@ mod tests {
         let mut coord = ExternalDragProbeCoordinator::new(wake);
         let handle = coord.handle();
 
-        // 未经历悬停直接触发极速 Drop：主线程立即返回 None（零阻塞），由后台完成后唤醒。
         let immediate = coord.on_drop(&paths);
         assert!(immediate.is_none());
 
@@ -883,7 +791,6 @@ mod tests {
 
     #[test]
     fn payload_hint_builder_handles_virtual_files_text_url_image_and_elevated() {
-        // VirtualFiles 零 I/O is_directory 位。
         let vf_payload = PlatformDragPayload {
             virtual_files: vec![
                 PlatformVirtualFileDescriptor {
@@ -911,7 +818,6 @@ mod tests {
             }
         );
 
-        // Image 尺寸与标签。
         let img_payload = PlatformDragPayload {
             image: Some(PlatformImagePayload {
                 width: 800,
@@ -930,7 +836,6 @@ mod tests {
             }
         );
 
-        // URL 域名/链接摘要。
         let url_payload = PlatformDragPayload::from_url(
             "https://docs.example.org/very/long/path/that/exceeds/forty/eight/bytes/section",
         );
@@ -941,7 +846,6 @@ mod tests {
             }
         );
 
-        // Text 首行安全截断。
         let text_payload = PlatformDragPayload::from_text("\n  Hello world line 1  \nline 2");
         assert_eq!(
             build_external_drop_hint_from_payload(&text_payload, None),
@@ -950,7 +854,6 @@ mod tests {
             }
         );
 
-        // 空载荷回退 ElevatedGenericImport。
         assert_eq!(
             build_external_drop_hint_from_payload(&PlatformDragPayload::default(), None),
             ExternalDropHint::ElevatedGenericImport
@@ -973,7 +876,6 @@ mod tests {
         let mut coord = ExternalDragProbeCoordinator::new(wake);
         let handle = coord.handle();
 
-        // 相同路径批次再次悬停应命中签名去重，保持同一世代号不重复派发。
         let s1 = coord.begin_hover(&paths);
         let s1_dup = coord.begin_hover(&paths);
         assert_eq!(s1.generation_id, s1_dup.generation_id);
@@ -984,7 +886,6 @@ mod tests {
         assert_eq!(done.file_count + done.unknown_count, 35);
         assert!(done.unknown_count >= 3);
 
-        // 空悬停路径列表安全降级：不 panic、不启线程、立即完成并清理旧快照。
         let empty = coord.begin_hover(&[]);
         assert!(empty.completed);
         assert!(!empty.timed_out);

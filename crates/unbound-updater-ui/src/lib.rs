@@ -1,8 +1,3 @@
-//! `unbound-updater-ui` —— `unbound-ui` 设置中心（`unbound-settings`）与
-//! `unbound-updater` 纯引擎之间的薄桥接层（`AppUpdaterRuntime` / `UpdateSettingsBridge`）。
-//!
-//! 本 crate 重导出 `unbound-updater` 全部公开类型，便于宿主应用一站式接入更新引擎与设置中心。
-
 pub mod i18n;
 pub mod network_client;
 pub mod runtime;

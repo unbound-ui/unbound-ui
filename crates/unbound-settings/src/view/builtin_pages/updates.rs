@@ -1,5 +1,3 @@
-//! 应用更新内置模块（通道选择、自动检查、下载进度卡、变更日志、手动链接与离线安装包）。
-
 use unbound_abi::{Align, Dim, RawNodeDesc};
 use unbound_app::settings::{SettingsIconSlot, SettingsPage, SettingsUpdateHero};
 use unbound_app::{ViewBuilder, mix_key};
@@ -41,7 +39,6 @@ fn format_bytes_human(bytes: u64) -> String {
     }
 }
 
-/// 根据已下载字节、总字节与当前速率计算紧凑 ETA 字符串（纯 ASCII 单位，未知时返回 `"--"`）。
 fn format_eta_human(downloaded_bytes: u64, total_bytes: Option<u64>, bytes_per_sec: u64) -> String {
     let Some(total) = total_bytes else {
         return "--".to_owned();
@@ -64,7 +61,6 @@ fn format_eta_human(downloaded_bytes: u64, total_bytes: Option<u64>, bytes_per_s
     }
 }
 
-/// 按槽位索引提取手动下载非空链接（`0 = mirror_url`, `1 = direct_url`, `2 = release_page_url`）。
 pub(crate) fn resolve_download_link_slot(links: &UpdateDownloadLinks, slot: u32) -> Option<String> {
     let raw = match slot {
         0 => links.mirror_url.as_deref(),
@@ -76,7 +72,6 @@ pub(crate) fn resolve_download_link_slot(links: &UpdateDownloadLinks, slot: u32)
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-/// 解析本地离线安装包路径与可选 SHA-256 输入（优先读取视图草稿缓冲，回退状态持久化字段）。
 pub(crate) fn resolve_local_package_inputs(
     _store: &SettingsStore,
     view_state: &SettingsViewState,
@@ -95,12 +90,10 @@ pub(crate) fn resolve_local_package_inputs(
     (raw_path.to_owned(), sha)
 }
 
-/// 将增量省流百分比格式化为语义化 i18n 文案（如「增量省流 38%」/「Saved 38%」）。
 pub(crate) fn format_saved_percent_label(strings: &SettingsStrings, saved_percent: u8) -> String {
     format!("{} {saved_percent}%", strings.updates_delta_saved_label)
 }
 
-/// 在 UI 层将上游英文 `downloading [<file>]` 状态映射为本地化文案（保持上游纯英文门禁）。
 pub(crate) fn localize_stage_detail(raw: &str, strings: &SettingsStrings) -> String {
     let trimmed = raw.trim();
     if trimmed.eq_ignore_ascii_case("downloading") {
@@ -119,7 +112,6 @@ pub(crate) fn localize_stage_detail(raw: &str, strings: &SettingsStrings) -> Str
     trimmed.to_owned()
 }
 
-/// 格式化下载源展示标签；当 `active_source_count > 1` 时清晰展示多源并发态与主导源。
 pub(crate) fn format_active_source_label(
     strings: &SettingsStrings,
     active_mirror_name: Option<&str>,
@@ -401,7 +393,6 @@ fn render_updates_more_options_section(
     );
 }
 
-/// 渲染「更新（Updates）」内置模块（Win11 无框 `96px` Hero → 条件态详情块 → 「更多选项」分节 → 默认折叠本地包与手动下载 → 页脚插槽）。
 #[expect(clippy::too_many_arguments)]
 pub(super) fn render_updates_module(
     page: &mut SettingsPage<'_, '_>,
@@ -421,7 +412,6 @@ pub(super) fn render_updates_module(
     let is_read_only = upd.install_capability == UpdateInstallCapability::ManagedReadOnly
         || matches!(upd.phase, UpdatePhaseState::ExternallyManaged { .. });
 
-    // 1. 顶部 Win11 更新页无框 Hero 状态横幅（96×96px 状态大图标 + 18px/14px 居中状态 + 全状态纯文案强调色 Md 主按钮 + 零跳动）。
     let (hero_icon_slot, hero_title) = match &upd.phase {
         UpdatePhaseState::Idle => (
             SettingsIconSlot::fluent(FluentIcon::Sync),
@@ -594,8 +584,6 @@ pub(super) fn render_updates_module(
                 | UpdatePhaseState::Available { .. }
         );
 
-    // 区块 1：无框 96px Hero + 14px 底距直连条件态详情块（或在无条件详情块时直连「更多选项」分节）。
-    // 外层 SettingsPage 已锁定 32px 跨节节奏。
     page.custom_block(mix_key(mod_key, 0x05), |top_band| {
         if let Some(ev) = primary_event {
             top_band.unscoped(|ui| {
@@ -643,7 +631,6 @@ pub(super) fn render_updates_module(
                 _ => {}
             },
             |extras| {
-                // 只读 / 外部受管权限提示。
                 if is_read_only {
                     let hint = match &upd.phase {
                         UpdatePhaseState::ExternallyManaged { manager_hint }
@@ -656,7 +643,6 @@ pub(super) fn render_updates_module(
                     extras.text_muted(mix_key(mod_key, 0x1A), hint, typography::font_size::CAPTION);
                 }
 
-                // ReadyToRestart UAC 提权提示。
                 if let UpdatePhaseState::ReadyToRestart {
                     target_version,
                     requires_elevation,
@@ -679,7 +665,6 @@ pub(super) fn render_updates_module(
         );
 
         if has_conditional_detail {
-            // 1.1 本地手动导入未校验远端哈希提示横幅（AlertDesc Warning InfoBar）。
             if has_local_unverified_warning {
                 let mut alert_layout = RawNodeDesc::container()
                     .width(Dim::percent(100.0))
@@ -698,7 +683,6 @@ pub(super) fn render_updates_module(
                 );
             }
 
-            // 1.2 独立下载进度状态卡（Downloading / Paused）。
             match &upd.phase {
                 UpdatePhaseState::Downloading {
                     target_version,
@@ -754,7 +738,6 @@ pub(super) fn render_updates_module(
                 _ => {}
             }
 
-            // 1.3 失败态错误卡组（AlertDesc InfoBar + 规范收编的网络设置标准设置卡操作位，消除裸飘小按钮）。
             if let UpdatePhaseState::Failed {
                 summary,
                 diagnostic_detail,
@@ -835,7 +818,6 @@ pub(super) fn render_updates_module(
                 });
             }
 
-            // 1.4 发现新版本时的增量收益展示 + 默认折叠的脱敏 Release Notes。
             if let UpdatePhaseState::Available {
                 target_version,
                 published_date,
@@ -868,7 +850,6 @@ pub(super) fn render_updates_module(
                     )
                 };
 
-                // 渲染前二次防呆净化器（纯内存确定性过滤）。
                 let allowed_repo = upd.allowed_release_repo.as_deref();
                 let sanitized_groups = if !release_notes.is_empty() {
                     sanitize_release_notes_groups(release_notes, allowed_repo)
@@ -948,7 +929,6 @@ pub(super) fn render_updates_module(
                 });
             }
         } else {
-            // 无条件态详情块时，Hero（14px 底距）直接衔接「更多选项（More options）」分节。
             top_band.settings_page_with_width(
                 mix_key(mod_key, 0x3F),
                 max_content_width,
@@ -959,19 +939,16 @@ pub(super) fn render_updates_module(
         }
     });
 
-    // 区块 2（当存在条件态详情块时，以 32px 跨节距衔接）：Win11「更多选项（More options）」分节。
     if has_conditional_detail {
         render_updates_more_options_section(page, mod_key, view_state, strings);
     }
 
-    // 宿主扩展选项插槽始终位于外层 32px SettingsPage 上，避免落入 top_band 零间距列。
     hooks.render_slot(
         page,
         SettingsExtensionSlot::ModuleExtraOptions(BuiltinSettingsModule::Updates),
         store,
     );
 
-    // 区块 3（32px 跨节距）：「手动下载链接」与默认折叠的「从本地安装包更新」同级 SettingsExpander 卡片组（3px 同节卡距）。
     let (effective_path, expected_sha256) = resolve_local_package_inputs(store, view_state);
     let install_disabled = is_busy || is_read_only || effective_path.is_empty();
     let show_manual_download =
@@ -1061,7 +1038,6 @@ pub(super) fn render_updates_module(
             });
         }
 
-        // 默认折叠的「从本地安装包更新」SettingsExpander（合规 FolderOpen 图标、59px/45px 标准边距、ButtonSize::Md）。
         group.custom_row(mix_key(mod_key, 0x282), |row| {
             row.unscoped(|ui| {
                 ui.bind_action(
@@ -1162,7 +1138,6 @@ pub(super) fn render_updates_module(
         });
     });
 
-    // 区块 4：未启用 Storage 时自动回落承载统一重置入口（严格单入口）。
     if registry.reset_cleanup_host_module()
         == Some(crate::module::SettingsModuleId::Builtin(
             BuiltinSettingsModule::Updates,
@@ -1171,7 +1146,6 @@ pub(super) fn render_updates_module(
         super::storage::render_reset_cleanup_section(page, mod_key, view_state, strings, locale);
     }
 
-    // 区块 5：宿主底部扩展插槽。
     hooks.render_slot(
         page,
         SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Updates),

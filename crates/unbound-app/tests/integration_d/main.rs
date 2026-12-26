@@ -1,8 +1,3 @@
-//! Sharded `unbound-app` integration test binary (`integration_d`).
-//!
-//! Split from the monolithic 80k-line `integration` binary into 4 balanced shards
-//! to avoid 16 GiB Linux OOMs during rustc codegen while keeping link count minimal.
-
 mod a11y_full_pipeline;
 mod adr0061_framework_contract;
 mod browser_live_tab_drag;

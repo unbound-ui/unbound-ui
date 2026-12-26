@@ -1,9 +1,3 @@
-//! 统一网络代理与文件下载客户端（`UnifiedDownloadClient`）。
-//!
-//! 供外部宿主应用（如 `unbound-engine-hub`）在拉取远端清单、下载游戏/Demo 资源包或普通 HTTP 请求时，
-//! 直接复用 `unbound-ui` 内置「设置 -> 网络与代理」的代理模式、绕过列表、超时、镜像路由与并发策略，
-//! 避免业务层各自维护 `reqwest` 客户端或重复实现代理/断点续传逻辑。
-
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -21,10 +15,6 @@ use unbound_updater::{
 
 use crate::runtime::{AppUpdaterRuntime, UpdateSettingsBridge};
 
-/// 从 `SettingsStore` 的内置网络分节直接构造 [`SharedNetworkProfile`]。
-///
-/// 适用于尚未创建 [`AppUpdaterRuntime`]、但希望直接读取「设置 -> 网络与代理」配置构建统一客户端的场景；
-/// 若未显式配置自定义镜像规则，自动保留 `SharedNetworkProfile::default()` 的内置镜像池。
 #[must_use]
 pub fn network_profile_from_settings_store(store: &SettingsStore) -> SharedNetworkProfile {
     let section = &store.builtin().network;
@@ -115,17 +105,12 @@ pub fn network_profile_from_settings_store(store: &SettingsStore) -> SharedNetwo
     profile
 }
 
-/// 面向宿主应用的统一 HTTP 与断点续传下载客户端。
-///
-/// 内部复用 [`MirrorHttpClient`] 与进程级镜像竞速缓存，自动继承框架设置中心的代理、超时、
-/// 镜像重写规则与自适应并发下载策略。
 #[derive(Debug, Clone)]
 pub struct UnifiedDownloadClient {
     client: MirrorHttpClient,
 }
 
 impl UnifiedDownloadClient {
-    /// 从显式 [`SharedNetworkProfile`] 构造统一客户端。
     pub fn from_profile(
         profile: SharedNetworkProfile,
         user_agent: impl Into<String>,
@@ -135,7 +120,6 @@ impl UnifiedDownloadClient {
         Ok(Self { client })
     }
 
-    /// 从 [`SettingsStore`] 当前生效的网络与代理设置构造统一客户端。
     pub fn from_settings_store(
         store: &SettingsStore,
         user_agent: impl Into<String>,
@@ -144,29 +128,24 @@ impl UnifiedDownloadClient {
         Self::from_profile(profile, user_agent)
     }
 
-    /// 从正在运行的 [`AppUpdaterRuntime`] 构造共享同一网络档案与 User-Agent 的统一客户端。
     pub fn from_runtime(runtime: &AppUpdaterRuntime) -> UpdaterResult<Self> {
         Self::from_profile(runtime.active_profile(), runtime.config().user_agent())
     }
 
-    /// 从 [`UpdateSettingsBridge`] 构造共享同一网络档案与 User-Agent 的统一客户端。
     pub fn from_bridge(bridge: &UpdateSettingsBridge) -> UpdaterResult<Self> {
         Self::from_runtime(bridge.runtime())
     }
 
-    /// 访问底层 [`MirrorHttpClient`] 以执行更精细的请求或诊断操作。
     #[must_use]
     pub const fn client(&self) -> &MirrorHttpClient {
         &self.client
     }
 
-    /// 返回当前客户端绑定的 [`SharedNetworkProfile`]。
     #[must_use]
     pub fn profile(&self) -> &SharedNetworkProfile {
         self.client.profile()
     }
 
-    /// 拉取远程二进制载荷（自动遵循框架代理配置，可选启用镜像池重写）。
     pub fn fetch_bytes(
         &self,
         url: &str,
@@ -180,7 +159,6 @@ impl UnifiedDownloadClient {
         self.client.get_bytes(url, &options, None)
     }
 
-    /// 拉取并按 UTF-8 解码远程文本（适用于 JSON 清单、Release 元数据或索引文件）。
     pub fn fetch_text(&self, url: &str, allow_mirror: bool) -> UpdaterResult<String> {
         let response = self.fetch_bytes(url, allow_mirror)?;
         String::from_utf8(response.bytes).map_err(|err| {
@@ -191,7 +169,6 @@ impl UnifiedDownloadClient {
         })
     }
 
-    /// 执行磁盘断点续传下载（自动应用代理、镜像回退、自适应并发与可选 SHA-256 校验）。
     pub fn download_to_file(
         &self,
         url: &str,

@@ -1,5 +1,3 @@
-//! `#1714` `[4/5]` 设置侧边栏跨区排序分组、单源持久化、右键菜单 CRUD、内联重命名与镜像规则列表排序单元测试。
-
 use unbound_app::{
     AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, Modifiers,
     PersistedUiStateSnapshot, UiStateScope, ViewBuilder,
@@ -132,7 +130,6 @@ fn settings_view_config_defaults_allow_reorder_and_deterministic_persist_key() {
         UiStateScope::Persistent(PersistKey::new(SETTINGS_SIDEBAR_FOOTER_LAYOUT_PERSIST_KEY))
     );
 
-    // 显式覆写 PersistKey 与关闭逃生舱。
     let overridden = SettingsViewConfig::default()
         .with_sidebar_persist_key("custom/settings/sidebar")
         .with_allow_sidebar_reorder(false)
@@ -164,14 +161,12 @@ fn cross_zone_reorder_preserves_registry_baseline_and_resets_cleanly() {
     let store = SettingsStore::default();
     let rev_before = store.revision();
 
-    // 默认无覆盖层时严格等于 ADR-0079 三段式基线投影。
     let baseline = {
         let store = ctx.state_store();
         project_settings_sidebar_for_store(&store, &registry, &cfg)
     };
     assert_eq!(baseline, registry.project_sidebar(cfg.locale));
 
-    // 将 System 分区的 updates 跨区拖拽到 Experience 分区 appearance 之前。
     assert!(SettingsSidebarReorderOps::move_main_node(
         &ctx,
         &registry,
@@ -195,18 +190,15 @@ fn cross_zone_reorder_preserves_registry_baseline_and_resets_cleanly() {
     assert_eq!(flat_ids.first().map(String::as_str), Some("updates"));
     assert_eq!(flat_ids.get(1).map(String::as_str), Some("appearance"));
 
-    // 单一真源验证：SettingsStore 零变更，且 PersistedUiStateSnapshot::reorder_layouts 仅包含该键。
     assert_eq!(store.revision(), rev_before);
     assert!(!store.is_dirty());
     let persisted = ctx.state_store().reorder_layouts().export_persisted();
     assert!(persisted.contains_key(&PersistKey::new(SETTINGS_SIDEBAR_LAYOUT_PERSIST_KEY)));
 
-    // 确认脏标与版本号已递增。
     assert!(ctx.state_store().reorder_layouts().is_persistent_dirty());
     let rev_after_move = ctx.state_store().reorder_layouts().persistent_revision();
     assert!(rev_after_move >= 1);
 
-    // 一键恢复默认排序回到 ADR-0079 三段式基线，且递增版本号。
     let mut view_state = SettingsViewState::default();
     assert!(SettingsSidebarReorderOps::reset_to_default(
         &ctx,
@@ -230,7 +222,6 @@ fn separator_and_single_level_collapsible_group_crud_and_lossless_ungroup() {
     let ctx = AppContext::new(Vec2::new(1280.0, 800.0));
     let strings = SettingsStrings::EN;
 
-    // 1. 插入自定义分隔线并校验投影出现 SidebarEntry::UserSeparator。
     let sep_id = SettingsSidebarReorderOps::insert_separator_adjacent(
         &ctx,
         &registry,
@@ -250,7 +241,6 @@ fn separator_and_single_level_collapsible_group_crud_and_lossless_ungroup() {
             .any(|e| matches!(e, SidebarEntry::UserSeparator { id } if id == &sep_id))
     );
 
-    // 2. 删除自定义分隔线。
     assert!(SettingsSidebarReorderOps::delete_separator(
         &ctx, &registry, &cfg, &sep_id
     ));
@@ -265,7 +255,6 @@ fn separator_and_single_level_collapsible_group_crud_and_lossless_ungroup() {
             .any(|e| matches!(e, SidebarEntry::UserSeparator { .. }))
     );
 
-    // 3. 新建单层可折叠分组并拖入 2 个模块。
     let grp_id = SettingsSidebarReorderOps::create_group(
         &ctx,
         &registry,
@@ -297,7 +286,6 @@ fn separator_and_single_level_collapsible_group_crud_and_lossless_ungroup() {
     });
     assert_eq!(grp_entry, Some(("New Group".to_owned(), false, 2)));
 
-    // 4. 折叠分组与重命名分组。
     assert_eq!(
         SettingsSidebarReorderOps::toggle_group_collapsed(&ctx, &registry, &cfg, &grp_id),
         Some(true)
@@ -320,7 +308,6 @@ fn separator_and_single_level_collapsible_group_crud_and_lossless_ungroup() {
     });
     assert_eq!(grp_after, Some(("Visuals".to_owned(), true)));
 
-    // 5. 解散分组：全部子项无损退回原位，零模块丢失。
     let before_count = proj_collapsed.flatten_main_items().len();
     assert!(SettingsSidebarReorderOps::ungroup(
         &ctx, &registry, &cfg, &grp_id
@@ -351,7 +338,6 @@ fn hard_depth_cap_blocks_nested_groups_on_commit_and_hydration() {
     let cfg = SettingsViewConfig::default();
     let ctx = AppContext::new(Vec2::new(1280.0, 800.0));
 
-    // 构造非法 2 层嵌套分组（user_grp:1 内嵌套 user_grp:2），模拟外部快照注入。
     let mut illegal_overlay = ReorderLayoutOverlay::new();
     illegal_overlay.nodes = vec![ReorderNode::UserGroup {
         id: "user_grp:1".to_owned(),
@@ -379,11 +365,9 @@ fn hard_depth_cap_blocks_nested_groups_on_commit_and_hydration() {
         .reorder_layouts_mut()
         .hydrate_persisted(&snapshot.reorder_layouts);
 
-    // 水合不置脏标、不递增版本号。
     assert!(!ctx.state_store().reorder_layouts().is_persistent_dirty());
     assert_eq!(ctx.state_store().reorder_layouts().persistent_revision(), 0);
 
-    // 投影时必须自动拍平至 1 层，绝不允许 2 层嵌套，且子项零丢失。
     let proj = {
         let store = ctx.state_store();
         project_settings_sidebar_for_store(&store, &registry, &cfg)
@@ -423,7 +407,6 @@ fn inline_rename_enter_commits_and_esc_cancels() {
     )
     .expect("create group");
 
-    // 开启内联重命名并修改草稿，按 Esc 取消恢复原名。
     SettingsSidebarReorderOps::begin_inline_rename(
         &ctx,
         &mut view_state,
@@ -448,7 +431,6 @@ fn inline_rename_enter_commits_and_esc_cancels() {
     assert_eq!(esc_out, crate::SettingsKeyOutcome::Consumed);
     assert!(view_state.sidebar_reorder.renaming_group.is_none());
 
-    // 再次开启内联重命名并按 Enter 提交。
     SettingsSidebarReorderOps::begin_inline_rename(
         &ctx,
         &mut view_state,
@@ -508,7 +490,6 @@ fn footer_stays_anchored_and_only_supports_internal_swap() {
         .collect();
     assert_eq!(before_footer, vec!["about", "help"]);
 
-    // 聚焦底部第二项（help），执行 REORDER_MOVE_UP 内部互换。
     let help_key = nav_key_for_module(&registry, &SettingsModuleId::Custom("help".to_owned()));
     rt.focus_node(Some(help_key));
     let mut view_state = rt.state().view_state.clone();
@@ -538,7 +519,6 @@ fn footer_stays_anchored_and_only_supports_internal_swap() {
         .map(|f| f.module_id.id_str())
         .collect();
     assert_eq!(after_footer, vec!["help", "about"]);
-    // 底栏模块绝不会混入主滚动区。
     assert!(
         !after
             .flatten_main_items()
@@ -563,7 +543,6 @@ fn keyboard_reorder_commands_move_sidebar_and_mirror_rules_with_focus_follow() {
     let mut settings = SettingsStore::default();
     let mut view_state = rt.state().view_state.clone();
 
-    // 1. 侧栏模块键盘下移与置底，焦点跟随被移动模块。
     let app_key = nav_key_for_module(
         &registry,
         &SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
@@ -600,7 +579,6 @@ fn keyboard_reorder_commands_move_sidebar_and_mirror_rules_with_focus_follow() {
         .collect();
     assert_eq!(ids_down.get(1).map(String::as_str), Some("appearance"));
 
-    // 置底后 appearance 位于主列表末尾。
     let bottom_out = SettingsSidebarReorderOps::handle_reorder_command(
         rt.context(),
         &mut view_state,
@@ -627,7 +605,6 @@ fn keyboard_reorder_commands_move_sidebar_and_mirror_rules_with_focus_follow() {
         Some("appearance".to_owned())
     );
 
-    // 2. 镜像规则列表键盘置顶：焦点在第 3 项（id="m3", idx=2），发射 MirrorRuleReordered { from: 2, to: 0 } 且焦点跟随至稳定 ID 键。
     let m3_key = settings_mirror_rule_expander_key_for_id("m3");
     rt.focus_node(Some(m3_key));
     assert!(SettingsSidebarReorderOps::is_reorderable_item_focused(
@@ -698,7 +675,6 @@ fn pointer_drag_preview_esc_rollback_has_zero_dirty_and_commit_persists() {
         .last_item_rects
         .insert(bg_key, bg_rect);
 
-    // 1. 拖拽超 4dp 进入 Preview，随后 Esc 回滚：零脏标、零版本号递增。
     let start = Vec2::new(app_rect.center().x, app_rect.center().y);
     let drop_below_bg = Vec2::new(bg_rect.center().x, bg_rect.origin.y + bg_rect.size.y - 2.0);
     let _ = SettingsActionDecoder::handle_reorder_pointer_down(
@@ -758,7 +734,6 @@ fn pointer_drag_preview_esc_rollback_has_zero_dirty_and_commit_persists() {
         0
     );
 
-    // 2. 再次拖拽并抬起：唯一 Commit 点置脏标并提交新顺序。
     let _ = SettingsActionDecoder::handle_reorder_pointer_down(
         app_key,
         start,
@@ -801,7 +776,6 @@ fn pointer_drag_preview_esc_rollback_has_zero_dirty_and_commit_persists() {
         1
     );
 
-    // 3. 写回 view_state 并重新渲染一帧验证无崩溃且新顺序生效。
     rt.state_mut().view_state = view_state;
     rt.frame(0.016);
     let proj = {
@@ -823,7 +797,6 @@ fn context_menu_crud_and_opt_out_escape_hatch() {
     let ctx = AppContext::new(Vec2::new(1280.0, 800.0));
     let mut view_state = SettingsViewState::default();
 
-    // 关闭逃生舱：右键菜单不打开。
     let disabled_cfg = SettingsViewConfig::default().with_allow_sidebar_reorder(false);
     assert!(!SettingsSidebarReorderOps::open_context_menu(
         &mut view_state,
@@ -836,7 +809,6 @@ fn context_menu_crud_and_opt_out_escape_hatch() {
         &disabled_cfg,
     ));
 
-    // 默认开启：右键菜单包含新建分组、插入分隔线与恢复默认排序。
     let enabled_cfg = SettingsViewConfig::default();
     assert!(SettingsSidebarReorderOps::open_context_menu(
         &mut view_state,
@@ -853,7 +825,6 @@ fn context_menu_crud_and_opt_out_escape_hatch() {
         .expect("menu desc");
     assert!(!menu_desc.items.is_empty());
 
-    // 执行“新建分组”动作自动进入内联重命名模式。
     let outcome = SettingsSidebarReorderOps::apply_context_menu_action(
         &ctx,
         &mut view_state,
@@ -865,7 +836,6 @@ fn context_menu_crud_and_opt_out_escape_hatch() {
     assert!(view_state.sidebar_reorder.renaming_group.is_some());
     assert!(!view_state.sidebar_reorder.context_menu.is_open());
 
-    // 校验 user_sep / group key 确定性不冲突。
     assert_ne!(
         settings_sidebar_group_key("user_grp:1"),
         settings_sidebar_user_sep_key("user_sep:1")
@@ -903,8 +873,6 @@ fn sync_text_inputs_propagates_non_default_config_to_inline_rename() {
         SETTINGS_SIDEBAR_RENAME_INPUT_KEY,
         "Blocked Rename".to_owned(),
     );
-    // 清除首次聚焦标志并模拟失焦：当传入 allow_sidebar_reorder = false 的非默认配置时，
-    // 失焦自动提交必须遵从宿主 config 而不是静默回退 SettingsViewConfig::default()（true）。
     if let Some(rename) = view_state.sidebar_reorder.renaming_group.as_mut() {
         rename.needs_focus_and_select_all = false;
     }

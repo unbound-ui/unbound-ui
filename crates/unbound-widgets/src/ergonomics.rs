@@ -1,11 +1,3 @@
-//! 声明式构建器、[`TextCtx`] 自动文本排版与 [`UiWidget`] trait。
-//!
-//! 本模块将 Unbound UI 零分配扁平 POD 描述符（`*Desc`）桥接到 `unbound-app` 的双遍布局与文本排版管线：
-//! 1. **无 Rect 构造函数与无前缀构建方法**（`ButtonDesc::label("Save").variant(...)`、
-//!    `SliderDesc::range(0.0, 100.0, 42.0)`、`TextInputDesc::text("hello")` 等）。
-//! 2. **[`TextCtx`]** 用于将单行或对齐的控件标签测量并排版为 [`GlyphQuad`]。
-//! 3. **[`UiWidget`]** trait，为所有控件描述符与 [`WidgetCatalogId`] 统一实现。
-
 use unbound_input::KeyName;
 use unbound_math::{Rect, Vec2, clamp_safe_f64};
 use unbound_text::GlyphQuad;
@@ -95,51 +87,31 @@ use crate::tree_table::{
 use crate::virtual_masonry::{VirtualMasonryDesc, VirtualMasonryState, emit_virtual_masonry};
 use crate::{ControlState, WidgetCatalogId, WidgetOutput};
 
-/// 边界矩形内的水平文本对齐方式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum AlignX {
-    /// 靠前（左）边缘对齐。
     #[default]
     Left,
-    /// 水平居中。
     Center,
-    /// 靠后（右）边缘对齐。
     Right,
 }
 
-/// 边界矩形内的垂直文本对齐方式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum AlignY {
-    /// 靠上边缘对齐。
     Top,
-    /// 垂直居中。
     #[default]
     Middle,
-    /// 靠下边缘对齐。
     Bottom,
 }
 
-/// 传递给 [`UiWidget`] 方法的文本排版与字形光栅化上下文。
 pub struct TextCtx<'a> {
-    /// 共享文本排版引擎。
     pub engine: &'a mut unbound_text::TextEngine,
-    /// 共享字形光栅化与图集缓存。
     pub cache: &'a mut unbound_text::GlyphCache,
-    /// 当前帧 / 图集时钟。
     pub atlas_clock: u64,
-    /// 每逻辑像素对应的物理纹素光栅化缩放比（`os_scale * ui_scale`，默认 `1.0`）。
-    ///
-    /// 对齐 `Showcase::Labels` 与 `uber.vert` 的位图字形契约：
-    /// 文本按 `size * raster_scale` 与物理起点 `origin * raster_scale` 整形及光栅化，
-    /// 再将产出的 [`GlyphQuad`] 矩形除以 `raster_scale` 还原回逻辑坐标系，
-    /// 使 GPU 顶点着色器乘回 `scale` 后严格实现「1 图集纹素 = 1 物理屏幕像素」。
     pub raster_scale: f32,
-    /// 当前帧聚焦输入控件的光标闪烁相位是否可见（`true` 表示常亮或处于亮半周期）。
     pub caret_blink_visible: bool,
 }
 
 impl TextCtx<'_> {
-    /// 返回钳制在安全正数区间 `[0.5, 6.0]` 内的物理光栅化缩放因子（支持高 DPI 叠加 300% UI 缩放）。
     #[must_use]
     pub fn effective_raster_scale(&self) -> f32 {
         if self.raster_scale.is_finite() && self.raster_scale > 0.0 {
@@ -149,7 +121,6 @@ impl TextCtx<'_> {
         }
     }
 
-    /// 按 `size` 与 `weight` 测量单行文本（返回逻辑像素尺寸）。
     pub fn measure_line(&mut self, text: &str, size: f32, weight: u16) -> Vec2 {
         if text.is_empty() {
             return Vec2::new(0.0, size * 1.35);
@@ -164,7 +135,6 @@ impl TextCtx<'_> {
         )
     }
 
-    /// 将单行文本按 `max_width` 截断并以省略号收尾，防止超长文本越界覆盖相邻列或装饰图元。
     pub fn ellipsize_line(&mut self, text: &str, size: f32, weight: u16, max_width: f32) -> String {
         if !max_width.is_finite() || max_width <= 0.0 || text.is_empty() {
             return String::new();
@@ -193,7 +163,6 @@ impl TextCtx<'_> {
         out
     }
 
-    /// 先按 `rect.width()` 对单行文本做省略截断，再在 `rect` 内对齐排版并光栅化。
     pub fn shape_line_ellipsized(
         &mut self,
         text: &str,
@@ -210,7 +179,6 @@ impl TextCtx<'_> {
         self.shape_line(&fitted, rect, size, weight, align_x, align_y)
     }
 
-    /// 在 `rect` 内对齐排版并按物理缩放因子光栅化单行文本（返回逻辑像素坐标系的 [`GlyphQuad`]）。
     pub fn shape_line(
         &mut self,
         text: &str,
@@ -223,7 +191,6 @@ impl TextCtx<'_> {
         self.shape_line_styled(text, rect, size, weight, None, align_x, align_y)
     }
 
-    /// 在 `rect` 内按等宽字体对齐排版并光栅化单行文本（供行号槽、十六进制列等对齐场景使用）。
     pub fn shape_line_monospace(
         &mut self,
         text: &str,
@@ -244,8 +211,6 @@ impl TextCtx<'_> {
         )
     }
 
-    /// 与 [`Self::shape_line`] 相同，但允许显式指定字体族（例如 WinUI 的
-    /// 「Segoe UI Variable Text」光学尺寸）。
     #[allow(clippy::too_many_arguments)]
     pub fn shape_line_styled(
         &mut self,
@@ -268,9 +233,6 @@ impl TextCtx<'_> {
             Some(shaped) => shaped,
             None => self.engine.shape(text, &style),
         };
-        // XAML 的 `TextBlock` 在测量时把文本宽度向上取整到整像素，其
-        // ContentPresenter 再按该期望宽度居中；直接用浮点宽度会让居中
-        // 起点系统地偏右零点几像素。
         let logical_w = (shaped.width / scale).ceil();
         let logical_h = (shaped.height / scale).max(size);
         let x = match align_x {
@@ -283,10 +245,6 @@ impl TextCtx<'_> {
         };
         let y = match align_y {
             AlignY::Top => rect.origin.y,
-            // WinUI 的 ContentPresenter 以字体自然行高居中，而本引擎按
-            // `font_size * 1.4` 的行盒居中，偏差随字号线性放大（14px 约 1.5–2px，
-            // 20px 约 3px，28px 约 4px）；符号字体无顶部 internalLeading 虚高，
-            // 保持固定 1px 偏移。
             AlignY::Middle => {
                 let is_symbol = family.is_some_and(|f| {
                     f.eq_ignore_ascii_case("Segoe Fluent Icons")
@@ -319,7 +277,6 @@ impl TextCtx<'_> {
         quads
     }
 
-    /// Measure a single rich text line with styled [`unbound_text::TextSpan`] runs (in logical pixels).
     pub fn measure_rich_line(
         &mut self,
         text: &str,
@@ -329,7 +286,6 @@ impl TextCtx<'_> {
         self.measure_rich_line_wrapped(text, base, spans, None)
     }
 
-    /// 测量支持可选 `max_width`（逻辑像素）自动换行的富文本尺寸（返回逻辑像素宽高）。
     pub fn measure_rich_line_wrapped(
         &mut self,
         text: &str,
@@ -371,7 +327,6 @@ impl TextCtx<'_> {
         Vec2::new(shaped.width / scale, (shaped.height / scale).max(min_h))
     }
 
-    /// 将 [`crate::rich_text_line::RichTextLineDesc`] 塑形并光栅化为按片段着色的字形与装饰矩形。
     pub fn shape_rich_line(
         &mut self,
         desc: &crate::rich_text_line::RichTextLineDesc,
@@ -383,7 +338,6 @@ impl TextCtx<'_> {
         (quads, decs)
     }
 
-    /// 与 [`Self::shape_rich_line`] 相同，额外返回底层 [`unbound_text::ShapedText`] 供编辑器覆盖层精确查表。
     pub(crate) fn shape_rich_line_with_shaped(
         &mut self,
         desc: &crate::rich_text_line::RichTextLineDesc,
@@ -502,7 +456,6 @@ impl TextCtx<'_> {
                     });
                 }
             } else {
-                // 多行折行态：按物理行索引拆分为逐行装饰条带，避免跨行 span 拉出整段大矩形。
                 let mut line_bounds: Vec<(usize, f32, f32)> = Vec::new();
                 for g in &shaped.glyphs {
                     if !span.range.contains(&(g.cluster as usize)) {
@@ -559,24 +512,16 @@ impl TextCtx<'_> {
         (colored_quads, decorations, Some(shaped))
     }
 
-    /// 返回当前平台与策略下解析出的可用符号字体族名称；不可用或被禁用时返回 `None`。
     #[must_use]
     pub fn symbol_font_family(&self) -> Option<&str> {
         self.engine.symbol_font_family()
     }
 
-    /// 当前上下文是否存在可用的系统符号字体。
     #[must_use]
     pub fn has_symbol_font(&self) -> bool {
         self.engine.has_symbol_font()
     }
 
-    /// 使用平台可用符号字体在 `rect` 内精确居中塑形并光栅化单个符号字形。
-    ///
-    /// - 当 `glyph` 为空、`size`/`rect` 尺寸非正或符号字体不可用（含测试禁用）时返回 `None`，
-    ///   由调用方回退到 [`unbound_icons::FluentIcon`] 解析统一矢量图标；
-    /// - 以 `line_height == font_size` 结合 [`unbound_text::TextEngine::measure`] 居中，
-    ///   避免正文 `AlignY::Middle` 的 `-1.0` 行盒偏移影响符号垂直居中。
     pub fn shape_symbol_glyph(
         &mut self,
         glyph: &str,
@@ -631,95 +576,58 @@ impl TextCtx<'_> {
     }
 }
 
-/// 在冒泡到应用程序前提供给 [`UiWidget::reduce`] 的高层输入事件。
 #[derive(Clone, Debug, PartialEq)]
 pub enum WidgetInputEvent {
-    /// 指针按键在屏幕坐标 `pos` 按下（附带 `button`、`click_count` 与 `shift` 修饰键状态）。
     PointerDown {
-        /// 屏幕空间指针位置。
         pos: Vec2,
-        /// 触发按下的鼠标按键。
         button: unbound_input::PointerButton,
-        /// 连击次数（`1`、`2`、`3`）。
         click_count: u8,
-        /// 按下时是否按住 Shift 键（用于选区扩展）。
         shift: bool,
     },
-    /// 指针移动至屏幕坐标 `pos`（悬停追踪，未按下按键）。
     PointerMove {
-        /// 屏幕空间指针位置。
         pos: Vec2,
     },
-    /// 指针拖拽至屏幕坐标 `pos`。
     PointerDrag {
-        /// 屏幕空间指针位置。
         pos: Vec2,
     },
-    /// 指针在屏幕坐标 `pos` 释放。
     PointerUp {
-        /// 屏幕空间指针位置。
         pos: Vec2,
-        /// 释放的鼠标按键。
         button: unbound_input::PointerButton,
     },
-    /// 指针捕获被系统或运行时取消（如 `WM_CAPTURECHANGED`、窗口失焦或主动取消拖拽）。
     PointerCancel,
-    /// 鼠标滚轮增量。
     Wheel {
-        /// 滚动增量。
         delta: Vec2,
     },
-    /// 提交的文本 / 字符输入。
     TextInput(String),
-    /// 输入法预编辑更新（替换组合区间）。
     ImePreedit {
-        /// 组合文本。
         text: String,
-        /// 组合文本内的光标字节偏移。
         cursor: Option<usize>,
     },
-    /// 输入法提交。
     ImeCommit(String),
-    /// 取消输入法组合。
     ImeCancel,
-    /// 聚焦时按下的组合键。
     KeyDown(unbound_input::KeyChord),
-    /// 聚焦时释放的组合键。
     KeyUp(unbound_input::KeyChord),
-    /// 剪贴板粘贴文本（由宿主读取系统剪贴板后派发）。
     Paste(String),
-    /// 由统一快捷键管线命中并优先路由至聚焦控件的语义命令（ADR-0119）。
-    ///
-    /// 未处理该变体的控件默认忽略并返回未消费状态，由运行时自动回落至 Step 3 原始 `KeyDown`
-    /// 与 Step 5 应用级 `AppEvent::Command`。
     Command {
-        /// 命中的稳定语义命令标识。
         id: unbound_input::CommandId,
-        /// 触发该命令的快捷键阶段。
         phase: unbound_input::TriggerPhase,
     },
 }
 
-/// 声明式控件按时间步进后的状态变更与保活结果（ADR-0107）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct WidgetTickOutcome {
-    /// 本次步进是否改变了视觉绘制结果（需重绘）。
     pub repaint: bool,
-    /// 本次步进是否改变了固有尺寸或几何布局（需重排）。
     pub relayout: bool,
-    /// 控件是否仍需在后续帧继续接收 `tick` 步进。
     pub keep_animating: bool,
 }
 
 impl WidgetTickOutcome {
-    /// 无变更且无需后续动画保活的静止结果。
     pub const IDLE: Self = Self {
         repaint: false,
         relayout: false,
         keep_animating: false,
     };
 
-    /// 仅触发一次重绘并结束保活（如 `reduced_motion` 切回静止帧）。
     #[must_use]
     pub const fn repaint_once() -> Self {
         Self {
@@ -729,7 +637,6 @@ impl WidgetTickOutcome {
         }
     }
 
-    /// 触发纯绘制刷新并继续在后续帧保活推进。
     #[must_use]
     pub const fn repaint_and_continue() -> Self {
         Self {
@@ -739,7 +646,6 @@ impl WidgetTickOutcome {
         }
     }
 
-    /// 触发重排重绘并继续在后续帧保活推进。
     #[must_use]
     pub const fn relayout_and_continue() -> Self {
         Self {
@@ -749,28 +655,21 @@ impl WidgetTickOutcome {
         }
     }
 
-    /// 本次步进是否产生了视觉或布局变更。
     #[must_use]
     pub const fn is_dirty(self) -> bool {
         self.repaint || self.relayout
     }
 }
 
-/// 指针与键盘交互共享的轻量修饰键状态快照（ADR-0141）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct PointerModifiers {
-    /// Shift 键是否按下。
     pub shift: bool,
-    /// Ctrl 键是否按下。
     pub ctrl: bool,
-    /// Alt 键是否按下。
     pub alt: bool,
-    /// Meta（Win / Command）键是否按下。
     pub meta: bool,
 }
 
 impl PointerModifiers {
-    /// 无修饰键按下的常量快照。
     pub const NONE: Self = Self {
         shift: false,
         ctrl: false,
@@ -778,30 +677,22 @@ impl PointerModifiers {
         meta: false,
     };
 
-    /// 判断当前是否没有任何修饰键按下。
     #[must_use]
     pub const fn is_empty(self) -> bool {
         !self.shift && !self.ctrl && !self.alt && !self.meta
     }
 }
 
-/// 传递给 [`UiWidget::reduce`] 的只读路由与输入上下文。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WidgetReduceCtx {
-    /// 当前挂载宿主控件的稳定键。
     pub host_key: u64,
-    /// 若事件源于复合控件内部子焦点或子热区，则携带该子节点的稳定键。
     pub active_sub_key: Option<u64>,
-    /// 当前键盘事件是否属于操作系统按键连发（`repeat`）。
     pub is_key_repeat: bool,
-    /// 当前事件的单调时间戳（毫秒），供重排守卫等时钟驱动状态机消费。
     pub now_ms: u64,
-    /// 当前事件派发时的全局修饰键状态（由运行时从 `current_modifiers` 注入，惠及全部指针与命令事件）。
     pub modifiers: PointerModifiers,
 }
 
 impl WidgetReduceCtx {
-    /// 构造仅指定宿主控件键的上下文。
     #[must_use]
     pub const fn new(host_key: u64) -> Self {
         Self {
@@ -813,28 +704,24 @@ impl WidgetReduceCtx {
         }
     }
 
-    /// 指定当前命中的复合控件子键。
     #[must_use]
     pub const fn with_sub_key(mut self, sub_key: Option<u64>) -> Self {
         self.active_sub_key = sub_key;
         self
     }
 
-    /// 标记当前按键事件是否为系统连发。
     #[must_use]
     pub const fn with_key_repeat(mut self, is_key_repeat: bool) -> Self {
         self.is_key_repeat = is_key_repeat;
         self
     }
 
-    /// 指定当前事件的单调时间戳（毫秒）。
     #[must_use]
     pub const fn with_now_ms(mut self, now_ms: u64) -> Self {
         self.now_ms = now_ms;
         self
     }
 
-    /// 注入当前事件派发时的全局修饰键快照。
     #[must_use]
     pub const fn with_modifiers(mut self, modifiers: PointerModifiers) -> Self {
         self.modifiers = modifiers;
@@ -842,63 +729,43 @@ impl WidgetReduceCtx {
     }
 }
 
-/// 控件在 [`UiWidget::reduce`] 中产出的单向语义意图，供运行时同源桥接业务绑定或标准事件。
 #[derive(Clone, Debug, PartialEq)]
 pub enum WidgetIntent {
-    /// 离散激活意图（可选携带复合控件内部被激活的子键）。
-    Activate {
-        /// 被激活的子控件键；`None` 表示宿主控件本身。
-        sub_key: Option<u64>,
-    },
-    /// 离散索引选择变更（如 `Select`、`Segmented`、`Pivot`、`Tabs`、`RadioButtons`）。
+    Activate { sub_key: Option<u64> },
     SelectIndex(usize),
-    /// 布尔开关或勾选状态切换（如 `Checkbox`、`Switch`、`ToggleButton`）。
     Toggle(bool),
-    /// 连续数值变更（如 `Slider`、`NumberInput`）。
     ValueChanged(f32),
-    /// 折叠或展开状态变更（如 `SettingsExpander`、`Expander`）。
     Expanded(bool),
-    /// 控件通过统一命令系统请求将文本写入系统剪贴板（如 `TEXT_COPY` / `TEXT_CUT`）。
     ClipboardCopy(String),
 }
 
-/// 控件对单次输入事件的三态消费档位，在类型层面排除“未消费但强吸收”的非法组合。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
 pub enum WidgetEventHandling {
-    /// 未消费该输入事件，允许后续默认激活或冒泡。
     #[default]
     Ignored,
-    /// 观测态消费：控件已处理并更新自身状态，但仍允许宿主观测该事件及后续合成点击。
     Observed,
-    /// 强吸收消费：控件以自闭环方式独占本次指针手势，阻止穿透至宿主 `app.reduce`。
     Absorbed,
 }
 
 impl WidgetEventHandling {
-    /// 是否消费了该输入事件（[`Self::Observed`] 或 [`Self::Absorbed`]）。
     #[must_use]
     pub const fn is_consumed(self) -> bool {
         !matches!(self, Self::Ignored)
     }
 
-    /// 是否强吸收本次指针手势（仅 [`Self::Absorbed`]）。
     #[must_use]
     pub const fn absorbs_gesture(self) -> bool {
         matches!(self, Self::Absorbed)
     }
 }
 
-/// [`UiWidget::reduce`] 的归约结果，统一表达三态消费语义与可选单向语义意图。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WidgetReduceOutcome {
-    /// 当前控件对该输入事件的三态消费档位。
     pub handling: WidgetEventHandling,
-    /// 控件产出的可选单向语义意图。
     pub intent: Option<WidgetIntent>,
 }
 
 impl WidgetReduceOutcome {
-    /// 表示事件已以观测态消费且无额外语义意图。
     #[must_use]
     pub const fn observed() -> Self {
         Self {
@@ -907,13 +774,11 @@ impl WidgetReduceOutcome {
         }
     }
 
-    /// 表示事件已消费且无额外语义意图（等价于 [`Self::observed`]）。
     #[must_use]
     pub const fn consumed() -> Self {
         Self::observed()
     }
 
-    /// 表示事件已由控件自闭环强吸收，阻止本次指针手势穿透至宿主 `app.reduce`。
     #[must_use]
     pub const fn absorbed() -> Self {
         Self {
@@ -922,7 +787,6 @@ impl WidgetReduceOutcome {
         }
     }
 
-    /// 表示事件未被消费且无语义意图。
     #[must_use]
     pub const fn ignored() -> Self {
         Self {
@@ -931,7 +795,6 @@ impl WidgetReduceOutcome {
         }
     }
 
-    /// 表示事件已以观测态消费并附带指定语义意图。
     #[must_use]
     pub const fn with_intent(intent: WidgetIntent) -> Self {
         Self {
@@ -940,7 +803,6 @@ impl WidgetReduceOutcome {
         }
     }
 
-    /// 按既有布尔消费语义构造结果（`true` 对应观测态消费、`false` 对应忽略）。
     #[must_use]
     pub const fn from_consumed(consumed: bool) -> Self {
         if consumed {
@@ -950,103 +812,67 @@ impl WidgetReduceOutcome {
         }
     }
 
-    /// 当前结果是否消费了该输入事件（[`WidgetEventHandling::Observed`] 或 [`WidgetEventHandling::Absorbed`]）。
     #[must_use]
     pub const fn is_consumed(&self) -> bool {
         self.handling.is_consumed()
     }
 
-    /// 当前结果是否强吸收本次指针手势（仅 [`WidgetEventHandling::Absorbed`]）。
     #[must_use]
     pub const fn absorbs_gesture(&self) -> bool {
         self.handling.absorbs_gesture()
     }
 }
 
-/// 声明式控件焦点角色契约（编译期强制每个 [`UiWidget`] 显式声明）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FocusContract {
-    /// 纯装饰或只读展示控件，绝不静默补发裸 `FocusNode`。
     Decorative,
-    /// 叶子级可激活控件（按钮、复选框、开关、超链接等）。
     LeafAction {
-        /// 键盘激活策略。
         activation: unbound_input::ActivationPolicy,
     },
-    /// 文本输入控件。
     TextInput {
-        /// 是否允许 IME 组合输入。
         ime_allowed: bool,
     },
-    /// 一维或二维漫游焦点组（选项卡、单选组、工具栏、分段控制器等）。
     RovingGroup {
-        /// 方向键响应轴向。
         orientation: unbound_input::RovingOrientation,
-        /// 移焦时是否自动激活/选中。
         activation: unbound_input::RovingActivation,
     },
-    /// 虚拟化集合控件（容器单 `FocusNode` + 逻辑 `ActiveDescendant`）。
     VirtualCollection {
-        /// 虚拟集合拓扑形态（列表或网格）。
         kind: unbound_input::VirtualCollectionKind,
     },
-    /// 层级树控件。
     TreeView,
-    /// 浮层宿主（弹窗、下拉菜单、气泡、命令面板等）。
     OverlayHost,
-    /// 独占视图（代码编辑器、终端、画布、3D 视口等）。
     ExclusiveView {
-        /// 宿主声明的按键捕获策略。
         capture: unbound_input::KeyCapturePolicy,
     },
-    /// 复合自定义控件（须显式说明原因，避免无策略兜底）。
     CompositeCustom {
-        /// 自定义焦点行为原因说明。
         reason: &'static str,
     },
 }
 
-/// 统一的声明式控件契约，涵盖自动布局测量、文本排版、状态归约、时间步进与图元发射。
 pub trait UiWidget: Clone + core::fmt::Debug + Send + Sync + 'static {
-    /// 存储在 `WidgetStateStore` 中的持久化控件状态。
     type State: Default + Send + Sync + 'static;
 
-    /// 控件显式声明的焦点角色契约（严禁提供默认值，编译期强制全仓显式标注）。
     const FOCUS_CONTRACT: FocusContract;
 
-    /// 控件在骨架屏投影作用域中的契约声明（默认 `AutoRedact`，避免叶子原子控件机械补写）。
     const SKELETON_CONTRACT: crate::skeleton::SkeletonContract =
         crate::skeleton::SkeletonContract::AutoRedact;
 
-    /// 首次挂载控件键时构造初始状态。
     fn initial_state(&self) -> Self::State {
         Self::State::default()
     }
 
-    /// 当控件键已存在于状态池中时，将外部描述符的最新受控值同步进局部状态。
     fn sync_state(&self, _state: &mut Self::State) {}
 
-    /// 使用 `text_ctx` 进行真实字体测量，计算控件的自然（固有）尺寸。
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2;
 
-    /// 声明该控件是否接受指定鼠标按键的 `PointerDown` / `PointerUp` / `PointerDrag` 输入。
-    ///
-    /// 常规挂载控件默认仅响应 `PointerButton::Left`（非左键默认隔离，ADR-0087）；
-    /// 需要显式处理中键、右键或侧键的控件可覆写此方法声明接管。
     fn accepts_pointer_button(&self, button: unbound_input::PointerButton) -> bool {
         button == unbound_input::PointerButton::Left
     }
 
-    /// 声明该控件在指针按下捕获期间是否属于直接操纵/拖拽型交互控件（如滑块、进度条、
-    /// 分栏拖拽条、取色器、数值拖动、文本选区、可重排容器等）。
-    ///
-    /// 返回 `true` 时，运行时在其持有指针捕获期间将屏蔽鼠标长按（`TriggerPhase::Hold`）
-    /// 与鼠标拖拽（`TriggerPhase::Drag`）快捷键抢占，防止拖住或按住不动时捕获被意外取消。
     fn claims_pointer_drag(&self) -> bool {
         false
     }
 
-    /// 在持久化状态上归约控件级输入事件，返回消费状态与可选语义意图。
     fn reduce(
         &self,
         _state: &mut Self::State,
@@ -1057,10 +883,6 @@ pub trait UiWidget: Clone + core::fmt::Debug + Send + Sync + 'static {
         WidgetReduceOutcome::ignored()
     }
 
-    /// 按时间步长 `dt`（秒）与全局动效策略推进控件内部动画状态（默认空实现，保持零破坏）。
-    ///
-    /// 运行时在挂载探测阶段可能传入 `dt == 0.0` 查询 `keep_animating` 活跃性，
-    /// 此时不应修改相位但应如实返回是否需要持续保活。
     fn tick(
         &self,
         _state: &mut Self::State,
@@ -1070,14 +892,10 @@ pub trait UiWidget: Clone + core::fmt::Debug + Send + Sync + 'static {
         WidgetTickOutcome::IDLE
     }
 
-    /// 声明该控件在当前配置下是否满足 CPU Tier 2 原语槽位直写契约（ADR-0107）。
-    ///
-    /// 仅当控件满足「恒定图元数 + 恒定载荷数 + 纯视觉自驱推进（无布局/浮层/热区结构变化）」时返回 `true`。
     fn supports_tier2_direct_patch(&self) -> bool {
         false
     }
 
-    /// 返回本帧声明式 FLIP 布局过渡快照（非集合/表格/树/搜索控件默认返回 `None`）。
     fn layout_transition_snapshot(
         &self,
         _rect: Rect,
@@ -1086,7 +904,6 @@ pub trait UiWidget: Clone + core::fmt::Debug + Send + Sync + 'static {
         None
     }
 
-    /// 将已布局的图元、载荷、命中区域与无障碍节点发射到 `rect` 中。
     fn emit_laid_out(
         &self,
         node: u64,
@@ -1097,12 +914,7 @@ pub trait UiWidget: Clone + core::fmt::Debug + Send + Sync + 'static {
     ) -> WidgetOutput;
 }
 
-// ============================================================================
-// 无 Rect 构造函数与无前缀构建方法
-// ============================================================================
-
 impl ButtonDesc {
-    /// 创建带 `label` 的无 Rect 按钮描述符（默认无重阴影、6px 圆角、13px 字号）。
     #[must_use]
     pub fn label(label: impl Into<String>) -> Self {
         Self::new(Rect::ZERO, label)
@@ -1111,28 +923,24 @@ impl ButtonDesc {
             .with_font_size(13.0)
     }
 
-    /// 设置按钮视觉变体。
     #[must_use]
     pub fn variant(mut self, variant: ButtonVariant) -> Self {
         self.variant = variant;
         self
     }
 
-    /// 设置按钮标准尺寸。
     #[must_use]
     pub fn size(mut self, size: ButtonSize) -> Self {
         self.size = size;
         self
     }
 
-    /// 设置加载指示器状态。
     #[must_use]
     pub fn loading(mut self, loading: bool) -> Self {
         self.loading = loading;
         self
     }
 
-    /// 设置原生矢量图标（[`unbound_icons::FluentIcon`]）。
     #[must_use]
     pub fn shell_icon(self, icon: unbound_icons::FluentIcon) -> Self {
         self.with_widget_icon(crate::shell::WidgetIcon::fluent(icon))
@@ -1140,19 +948,16 @@ impl ButtonDesc {
 }
 
 impl CheckboxDesc {
-    /// 创建带 `label` 与 `checked` 状态的无 Rect 复选框。
     #[must_use]
     pub fn labeled(label: impl Into<String>, checked: bool) -> Self {
         Self::new(Rect::ZERO, label).with_checked(checked)
     }
 
-    /// 设置选中状态。
     #[must_use]
     pub fn checked(self, checked: bool) -> Self {
         self.with_checked(checked)
     }
 
-    /// 设置三态勾选位置。
     #[must_use]
     pub fn state(self, state: CheckState) -> Self {
         self.with_state(state)
@@ -1160,13 +965,11 @@ impl CheckboxDesc {
 }
 
 impl SwitchDesc {
-    /// 创建 `on` 状态的无 Rect 开关（默认无可见文本标签，避免占位字样挤压设置行）。
     #[must_use]
     pub fn on(on: bool) -> Self {
         Self::new(Rect::ZERO, "").with_on(on)
     }
 
-    /// 创建带标签与 `on` 状态的无 Rect 开关。
     #[must_use]
     pub fn labeled(label: impl Into<String>, on: bool) -> Self {
         Self::new(Rect::ZERO, label).with_on(on)
@@ -1174,26 +977,22 @@ impl SwitchDesc {
 }
 
 impl SliderDesc {
-    /// 创建带 `min`、`max` 与初始 `value` 的无 Rect 滑块。
     #[must_use]
     pub fn range(min: f32, max: f32, value: f32) -> Self {
         Self::new(Rect::ZERO, "Slider", value, min, max)
     }
 
-    /// 设置无障碍标签。
     #[must_use]
     pub fn label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self
     }
 
-    /// 设置量化步长。
     #[must_use]
     pub fn step(self, step: f32) -> Self {
         self.with_step(step)
     }
 
-    /// 设置滑块方向。
     #[must_use]
     pub fn orientation(self, orientation: Orientation) -> Self {
         self.with_orientation(orientation)
@@ -1201,10 +1000,6 @@ impl SliderDesc {
 }
 
 impl TextInputDesc {
-    /// 创建以 `initial_text` 初始化的无 Rect 文本输入框。
-    ///
-    /// 当 `initial_text` 非空时作为显式受控值同步到缓冲区；传空串时保持非受控空输入框，
-    /// 允许用户自由键入而不会被每帧清空。
     #[must_use]
     pub fn text(initial_text: impl Into<String>) -> Self {
         let text = initial_text.into();
@@ -1215,20 +1010,17 @@ impl TextInputDesc {
         desc
     }
 
-    /// 设置占位文本。
     #[must_use]
     pub fn placeholder(self, placeholder: impl Into<String>) -> Self {
         self.with_placeholder(placeholder)
     }
 
-    /// 设置无障碍标签（永不写入文本缓冲区）。
     #[deprecated(note = "use with_accessible_name() for accessibility labels")]
     #[must_use]
     pub fn label(self, label: impl Into<String>) -> Self {
         self.with_accessible_name(label)
     }
 
-    /// 设置文本水平对齐方式（例如窄页码输入框使用 [`AlignX::Center`]）。
     #[must_use]
     pub const fn text_align(self, align: AlignX) -> Self {
         self.with_text_align(align)
@@ -1236,7 +1028,6 @@ impl TextInputDesc {
 }
 
 impl SelectDesc {
-    /// 创建带 `options` 的无 Rect 下拉选择框。
     #[must_use]
     pub fn options(options: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
         Self::new(
@@ -1248,13 +1039,11 @@ impl SelectDesc {
         )
     }
 
-    /// 设置占位文本。
     #[must_use]
     pub fn placeholder(self, placeholder: impl Into<String>) -> Self {
         self.with_placeholder(placeholder)
     }
 
-    /// 预选指定索引的选项。
     #[must_use]
     pub fn selected(mut self, index: usize) -> Self {
         self.initial_selection = Some(index);
@@ -1263,7 +1052,6 @@ impl SelectDesc {
 }
 
 impl TableDesc {
-    /// 创建带 `columns` 的无 Rect 表格。
     #[must_use]
     pub fn columns(columns: Vec<ColumnSpec>) -> Self {
         Self::new(Rect::ZERO, columns)
@@ -1271,48 +1059,41 @@ impl TableDesc {
 }
 
 impl BadgeDesc {
-    /// 创建带 `text` 的无 Rect 胶囊徽标。
     #[must_use]
     pub fn label(text: impl Into<String>) -> Self {
         Self::new(Rect::ZERO, text)
     }
 
-    /// 切换为主强调色胶囊样式（`ACCENT` 底 + `ON_ACCENT` 文本）。
     #[must_use]
     pub fn primary(mut self) -> Self {
         self.variant = crate::badge::BadgeVariant::Primary;
         self
     }
 
-    /// 切换为成功语义胶囊样式（`SUCCESS_SOFT` 底 + `SUCCESS` 文本）。
     #[must_use]
     pub fn success(mut self) -> Self {
         self.variant = crate::badge::BadgeVariant::Success;
         self
     }
 
-    /// 切换为警告语义胶囊样式（`WARNING_SOFT` 底 + `WARNING` 文本）。
     #[must_use]
     pub fn warning(mut self) -> Self {
         self.variant = crate::badge::BadgeVariant::Warning;
         self
     }
 
-    /// 切换为危险/错误语义胶囊样式（`ERROR_SOFT` 底 + `ERROR` 文本）。
     #[must_use]
     pub fn error(mut self) -> Self {
         self.variant = crate::badge::BadgeVariant::Error;
         self
     }
 
-    /// 切换为中性语义胶囊样式（`SURFACE_SUNKEN` 底 + `TEXT_SECONDARY` 文本）。
     #[must_use]
     pub fn neutral(mut self) -> Self {
         self.variant = crate::badge::BadgeVariant::Neutral;
         self
     }
 
-    /// 设置是否显示前置状态圆点。
     #[must_use]
     pub fn dot(mut self, enabled: bool) -> Self {
         self.dot = enabled;
@@ -1321,7 +1102,6 @@ impl BadgeDesc {
 }
 
 impl AlertDesc {
-    /// 创建带 `severity`、`title` 与 `message` 的无 Rect 行内提示横幅。
     #[must_use]
     pub fn message(
         severity: Severity,
@@ -1333,13 +1113,11 @@ impl AlertDesc {
 }
 
 impl ProgressDesc {
-    /// 创建进度为 `value`（`0.0..=1.0`）的无 Rect 线性进度条。
     #[must_use]
     pub fn bar(value: f32) -> Self {
         Self::new(Rect::ZERO).value(value)
     }
 
-    /// 创建进度为 `value`（`0.0..=1.0`）的无 Rect 环形进度条。
     #[must_use]
     pub fn ring(value: f32) -> Self {
         Self::circular(Rect::ZERO).value(value)
@@ -1347,16 +1125,11 @@ impl ProgressDesc {
 }
 
 impl DividerDesc {
-    /// 创建无 Rect 水平分隔线。
     #[must_use]
     pub fn rule() -> Self {
         Self::horizontal(Rect::ZERO)
     }
 }
-
-// ============================================================================
-// UiWidget 实现
-// ============================================================================
 
 impl UiWidget for ButtonDesc {
     type State = crate::spinner::SpinnerState;
@@ -1389,18 +1162,12 @@ impl UiWidget for ButtonDesc {
         event: &WidgetInputEvent,
         _ctx: &WidgetReduceCtx,
     ) -> WidgetReduceOutcome {
-        let consumed = {
-            // 按下按钮即吞掉事件：按钮是离散交互控件，按压绝不能再冒泡给祖先。
-            // 例如标题栏里的按钮若不吞掉按压，就会冒泡到标题栏根容器，连带拖走整个窗口。
-            matches!(event, WidgetInputEvent::PointerDown { .. })
-        };
+        let consumed = { matches!(event, WidgetInputEvent::PointerDown { .. }) };
         WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let measured = text_ctx.measure_line(&self.label, self.font_size, 400);
-        // WinUI `ButtonPadding = 11,5,11,6`：标准按钮的文本区两侧各让出 11px；
-        // 纯图标按钮（无文案且无下拉箭头）采用 16px 紧凑水平内边距以支持 32–38px 方正热区。
         let pure_icon =
             self.variant == ButtonVariant::Icon && self.label.is_empty() && !self.dropdown_chevron;
         let pad_x = if pure_icon {
@@ -1468,7 +1235,6 @@ impl UiWidget for ButtonDesc {
             desc.loading_phase = state.phase();
         }
         let has_widget_icon = desc.effective_widget_icon() != crate::shell::WidgetIcon::None;
-        // 加载态或预留加载槽时同样存在前置图元，必须开启内容组居中以保证 Spinner 与文字间距恒定。
         desc.centre_label =
             has_widget_icon || desc.dropdown_chevron || desc.loading || desc.reserve_loading_slot;
         let icon_extra = if has_widget_icon {
@@ -1545,13 +1311,11 @@ impl UiWidget for CheckboxDesc {
 
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         if self.label.trim().is_empty() {
-            // 无标签纯勾选框按方框本身尺寸收缩，避免在窄列居中裁剪容器中被 120px 最小宽挤出可视区。
             let w = self.box_size.max(self.rect.width());
             let h = self.box_size.max(self.rect.height());
             return Vec2::new(w, h);
         }
         let measured = text_ctx.measure_line(&self.label, 14.0, 400);
-        // WinUI：MinWidth 120、MinHeight 32、方框列 20 + 右边距 8。
         let w = (self.gap + measured.x + 8.0)
             .max(self.rect.width())
             .max(self.box_size)
@@ -1604,8 +1368,6 @@ impl UiWidget for CheckboxDesc {
             AlignX::Left,
             AlignY::Middle,
         );
-        // WinUI 复选框的标签行盒比标准 32px 行更高 1px：参考截图的墨迹顶端
-        // 比按钮/输入框再高 1px，这里补齐剩余偏移。
         for quad in &mut glyphs {
             quad.rect.origin.y -= 1.0;
         }
@@ -1713,7 +1475,6 @@ impl UiWidget for SwitchDesc {
             .map(|s| text_ctx.measure_line(s, 14.0, 400).x)
             .fold(0.0_f32, f32::max);
         let (w, h) = match self.layout {
-            // Header 排版：标签独占一行，轨道与可选状态文案在下一行左对齐（含左右 1px 抗锯齿安全留白）。
             SwitchLayout::Header => {
                 let track_row_w = self.track_size.0
                     + crate::switch::SWITCH_TRACK_BLEED * 2.0
@@ -1734,7 +1495,6 @@ impl UiWidget for SwitchDesc {
                         .max(self.rect.height()),
                 )
             }
-            // Row 排版：标签在左、可选状态文案紧邻轨道左侧（gap = 12px）；轨道含左右各 1px 抗锯齿留白（>= 42×22px 安全区）。
             SwitchLayout::Row => {
                 let mut total_w = self.track_size.0 + crate::switch::SWITCH_TRACK_BLEED * 2.0;
                 if state_label_w > 0.0 {
@@ -1783,8 +1543,6 @@ impl UiWidget for SwitchDesc {
         desc.rect = rect;
         desc.on = *state;
         control.selected = desc.on;
-        // Win11 设置行是「文字在左、可选状态文案在轨道左侧 12px、开关在右」；
-        // WinUI 模板的 Header 排版则是「标题在上、开关在左下」。
         let state_text = desc.active_state_label().filter(|s| !s.is_empty());
         let show_visual_label = desc.has_visible_label();
         let mut glyphs = Vec::new();
@@ -1917,8 +1675,6 @@ impl UiWidget for SliderDesc {
         };
         match self.orientation {
             Orientation::Horizontal => {
-                // 无标签滑块与按钮、输入框共享 32px 标准交互行高；
-                // 非空标签滑块扩展至 44px（顶部 16px 标签区 + 4px 间距 + 底部 24px 轨道与拇指区），避免标签与拇指重叠。
                 let min_height = if self.label.is_empty() {
                     unbound_theme::typography::geometry::INPUT_HEIGHT
                 } else {
@@ -1932,7 +1688,6 @@ impl UiWidget for SliderDesc {
                 Vec2::new(width, self.rect.height().max(min_height))
             }
             Orientation::Vertical => {
-                // 垂直滑块返回窄高固有尺寸；非空标签时额外在顶部叠加标签区高度。
                 let min_width = unbound_theme::typography::geometry::INPUT_HEIGHT
                     .max(self.thumb_size)
                     .max(label_w);
@@ -2006,7 +1761,6 @@ impl UiWidget for SliderDesc {
     }
 }
 
-/// 将字节偏移向下夹紧到 `text` 的合法 UTF-8 字符边界。
 fn floor_char_boundary(text: &str, byte_offset: usize) -> usize {
     let mut idx = byte_offset.min(text.len());
     while idx > 0 && !text.is_char_boundary(idx) {
@@ -2015,7 +1769,6 @@ fn floor_char_boundary(text: &str, byte_offset: usize) -> usize {
     idx
 }
 
-/// 将原始缓冲区字节偏移映射为展示文本（含密码掩码 `•`）对应的前缀切片。
 pub(crate) fn display_prefix_for_byte_offset<'a>(
     raw_text: &str,
     display_text: &'a str,
@@ -2029,7 +1782,6 @@ pub(crate) fn display_prefix_for_byte_offset<'a>(
     }
 }
 
-/// 在归约阶段使用字符宽估算值同步单行编辑态的 `scroll_x`，确保光标保持在可见视口内。
 pub(crate) fn sync_edit_scroll_estimate(
     state: &mut TextEditState,
     viewport_width: f32,
@@ -2046,7 +1798,6 @@ pub(crate) fn sync_edit_scroll_estimate(
     );
 }
 
-/// 根据指针横坐标估算单行文本输入框内的最近 UTF-8 字符边界字节偏移（计入水平滚动偏移 `scroll_x`）。
 fn text_input_pointer_byte_offset(desc: &TextInputDesc, state: &TextEditState, pos: Vec2) -> usize {
     let text_r = desc.text_content_rect_for(!state.text().is_empty(), desc.disabled);
     let approx_char_w = (desc.font_size * 0.56).max(6.0);
@@ -2103,7 +1854,6 @@ impl UiWidget for TextInputDesc {
         };
         Vec2::new(
             width,
-            // WinUI `TextBox` 与 `ComboBox` 同高：32px。
             self.rect
                 .height()
                 .max(unbound_theme::typography::geometry::INPUT_HEIGHT),
@@ -2122,8 +1872,6 @@ impl UiWidget for TextInputDesc {
                 return WidgetReduceOutcome::ignored();
             }
             if self.read_only {
-                // 只读输入框仍需吞掉按压：命中它即代表用户想在其中选择/复制文本，
-                // 绝不能让事件继续冒泡到标题栏根容器触发窗口拖拽。
                 return WidgetReduceOutcome::from_consumed(matches!(
                     event,
                     WidgetInputEvent::PointerDown { .. }
@@ -2132,8 +1880,6 @@ impl UiWidget for TextInputDesc {
             let mut desc = self.clone();
             desc.rect = rect;
             match event {
-                // 按下输入框时：若命中可清除输入框右侧清除按钮则清空内容；
-                // 否则按点击位置估算字符索引，支持单击定位、双击选词、三击全选，并吞掉事件防止触发标题栏拖拽。
                 WidgetInputEvent::PointerDown {
                     pos, click_count, ..
                 } => {
@@ -2141,7 +1887,6 @@ impl UiWidget for TextInputDesc {
                         && !state.text().is_empty()
                         && desc.clear_rect().contains_point(*pos)
                     {
-                        // 复用「全选 + 退格」既有编辑通路清空内容，使清除动作同样进入撤销历史。
                         state.select_all();
                         let outcome = reduce_text_input(&desc, state, &TextInputEvent::Backspace);
                         state.set_scroll_x(0.0);
@@ -2260,7 +2005,6 @@ impl UiWidget for TextInputDesc {
                     }
                     false
                 }
-                // shortcut-gate: allow: L0 原生文本编辑与光标退格
                 WidgetInputEvent::KeyDown(chord) => {
                     let ev = match chord.key {
                         KeyName::Named("Backspace") => {
@@ -2455,9 +2199,6 @@ impl UiWidget for SelectDesc {
     }
 
     fn sync_state(&self, state: &mut Self::State) {
-        // 受控控件：描述符里的 `initial_selection` 是选中项的唯一真源。
-        // 应用侧改了值（例如下拉列表里选了另一项）之后，框架每帧把它同步回局部状态，
-        // 收起态的输入框才会立刻显示新值，而不必等控件被重新挂载。
         if let Some(selected) = self.initial_selection {
             if state.selected != Some(selected) {
                 state.selected = Some(selected);
@@ -2480,7 +2221,6 @@ impl UiWidget for SelectDesc {
         };
         Vec2::new(
             width,
-            // Win11 的下拉框与输入框同高（32px），不是 34px。
             self.rect
                 .height()
                 .max(unbound_theme::typography::geometry::INPUT_HEIGHT),
@@ -2496,10 +2236,6 @@ impl UiWidget for SelectDesc {
     ) -> WidgetReduceOutcome {
         match event {
             WidgetInputEvent::PointerDown { .. } => {
-                // 只负责开合：真正的选项切换发生在应用渲染的下拉列表里。
-                // 旧实现在按下时顺手把选中项跳到下一项，于是「点一下输入框」
-                // 会悄悄改掉用户的设置——这既不是 WinUI 的行为，也没法承载
-                // 「打开列表 → 选中某一项 → 应用变更」这条标准链路。
                 state.toggle();
                 WidgetReduceOutcome::consumed()
             }
@@ -2543,7 +2279,6 @@ impl UiWidget for SelectDesc {
                                 .highlighted
                                 .is_some_and(|idx| self.option_disabled(idx))
                             {
-                                // 当前高亮项被禁用：保持弹窗展开，不修改选中态，不派发提交。
                                 WidgetReduceOutcome::consumed()
                             } else {
                                 state.close();
@@ -2603,12 +2338,10 @@ impl UiWidget for SelectDesc {
                     }
                 }
             }
-            // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
             WidgetInputEvent::KeyDown(chord) => {
                 if chord.ctrl || chord.alt || chord.meta {
                     return WidgetReduceOutcome::ignored();
                 }
-                // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
                 match chord.key {
                     KeyName::Named("Space") | KeyName::Char(' ') => {
                         if state.open {
@@ -2618,7 +2351,6 @@ impl UiWidget for SelectDesc {
                                 .highlighted
                                 .is_some_and(|idx| self.option_disabled(idx))
                             {
-                                // 当前高亮项被禁用：保持弹窗展开，不修改选中态，不派发提交。
                                 WidgetReduceOutcome::consumed()
                             } else {
                                 state.close();
@@ -2789,12 +2521,10 @@ impl UiWidget for TableDesc {
                     _ => WidgetReduceOutcome::ignored(),
                 }
             }
-            // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
             WidgetInputEvent::KeyDown(chord) => {
                 if chord.ctrl || chord.alt || chord.meta {
                     return WidgetReduceOutcome::ignored();
                 }
-                // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
                 match chord.key {
                     KeyName::Named("Space") | KeyName::Char(' ') => {
                         let active = current.unwrap_or(0).min(total_rows - 1);
@@ -2880,7 +2610,6 @@ impl UiWidget for TableDesc {
                         1 => format!("{} KB", (r + 1) * 12),
                         _ => format!("Col {}", c_idx + 1),
                     };
-                    // `ColumnSpec.align` 是 table 模块的枚举，需映射到本模块文本排版用的 AlignX。
                     let align_x = match col.align {
                         crate::table::AlignX::End => AlignX::Right,
                         crate::table::AlignX::Center => AlignX::Center,
@@ -3080,7 +2809,6 @@ fn dual_line_notice_lines(
     }
 }
 
-/// Attaches text-selection highlight primitives and text-input focus metadata to a notice widget output.
 pub fn attach_notice_selection_highlights(
     node: u64,
     output: &mut WidgetOutput,
@@ -3099,8 +2827,6 @@ pub fn attach_notice_selection_highlights(
     if let Some(range) = selection.selection_range() {
         let rects = crate::selectable_text::selection_line_rects(full_text, lines, range, text_ctx);
         if !rects.is_empty() {
-            // 浮层类通知（如 Toast 经 OverlaySurface::toast 发射）需将选区高亮注入同一浮层，
-            // 防止滞留在 LayerTier::Flow 被顶层亚克力背板遮挡。
             if output.primitives.is_empty()
                 && let Some(overlay) = output.overlays.first_mut()
             {
@@ -3566,13 +3292,11 @@ impl UiWidget for DataGridDesc {
                         _ => false,
                     }
                 }
-                // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
                 WidgetInputEvent::KeyDown(chord) => {
                     if chord.ctrl || chord.alt || chord.meta {
                         return WidgetReduceOutcome::ignored();
                     }
                     let cols = self.visible_cols().max(1);
-                    // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
                     match chord.key {
                         KeyName::Named("Space") | KeyName::Char(' ') => {
                             let linear = state
@@ -3656,7 +3380,6 @@ fn push_code_editor_token_quads(
     }
 }
 
-/// 将按字符列区间描述的 [`CodeHighlightSpan`] 列表规范化（排序、钳制、去重叠）并转换为 UTF-8 字节区间。
 fn normalize_code_highlight_spans(
     line: &str,
     raw_spans: &[crate::code_editor::CodeHighlightSpan],
@@ -3683,7 +3406,6 @@ fn normalize_code_highlight_spans(
     out
 }
 
-/// 收集单行代码的词法高亮字节区间与语义颜色令牌。
 fn collect_code_line_token_ranges(
     prehighlighted_spans: Option<&[crate::code_editor::CodeHighlightSpan]>,
     highlighter: Option<&crate::code_editor::CodeHighlightProvider>,
@@ -3717,8 +3439,6 @@ fn collect_code_line_token_ranges(
     out
 }
 
-/// 将代码行中的制表符按固定列宽（[`CODE_EDITOR_TAB_WIDTH`]）展开为空格，
-/// 并同步映射高亮字节区间与原字节到展开字节的映射表，使整行连续等宽塑形与光标列坐标系保持一致。
 fn expand_code_line_tabs_for_rich(
     line: &str,
     token_ranges: &[(core::ops::Range<usize>, unbound_theme::Token)],
@@ -3767,7 +3487,6 @@ fn expand_code_line_tabs_for_rich(
     (expanded, spans, byte_map)
 }
 
-/// 在已塑形单行的字形簇序列中查表计算指定字节偏移处的逻辑 X 偏移（相对行起点）。
 fn shaped_x_at_byte(shaped: &unbound_text::ShapedText, byte_offset: usize, scale: f32) -> f32 {
     if byte_offset == 0 {
         return 0.0;
@@ -3808,7 +3527,6 @@ fn shaped_x_at_byte(shaped: &unbound_text::ShapedText, byte_offset: usize, scale
     total_w.max(last_right)
 }
 
-/// 光标行活动 IME 预编辑内联拼接参数。
 #[derive(Copy, Clone)]
 struct ImeInlinePreedit<'a> {
     split_byte: usize,
@@ -3816,7 +3534,6 @@ struct ImeInlinePreedit<'a> {
     cursor: Option<(usize, usize)>,
 }
 
-/// 按已切片好的词法高亮字节区间对单个视觉子行执行等宽 `shape_rich` 塑形，并返回实测列 X 查找表。
 #[expect(clippy::too_many_arguments)]
 fn shape_code_subline_from_ranges(
     text_ctx: &mut TextCtx<'_>,
@@ -3905,7 +3622,6 @@ fn shape_code_subline_from_ranges(
     }
 }
 
-/// 对整行高亮代码采用等宽字体单次连续 `shape_rich` 塑形，并返回该行实测列 X 查找表供覆盖层对齐。
 #[expect(clippy::too_many_arguments)]
 fn shape_highlighted_code_line(
     text_ctx: &mut TextCtx<'_>,
@@ -4028,7 +3744,6 @@ fn shape_highlighted_code_line(
         };
     };
 
-    // 优先提取单字节 ASCII 字形的实测步进作为单列基准，保证行尾选区与括号框宽一致。
     let col_advance = shaped
         .glyphs
         .iter()
@@ -4197,8 +3912,6 @@ impl UiWidget for CodeEditorDesc {
             state.scroll_x = 0.0;
         }
         if use_prehighlighted {
-            // 只读外部预高亮可见切片快速路径：免除整窗 `lines.join("\n")` 重拼与词法高亮缓存全量失效，
-            // 且在软换行开启时仍一致锁定 `scroll_x = 0.0`。
             if !state.source.is_empty() {
                 state.source.clear();
             }
@@ -4263,15 +3976,12 @@ impl UiWidget for CodeEditorDesc {
                     },
                 );
             } else if self.search_matches_explicit {
-                // 同代际下仅在宿主显式通过 `with_search_matches` 传入外部查找高亮时同步，不干扰内部 `state.find()`。
                 if state.search_matches != self.search_matches {
                     state.search_matches = self.search_matches.clone();
                 }
                 state.active_match = self.active_match;
             }
         } else if self.read_only && !self.lines.is_empty() {
-            // 仅在持续只读且从未产生本地编辑时，允许外部通过替换 `lines` 切换展示源码；
-            // 若刚从可编辑态切入只读态或已有本地编辑（`revision > 0`），严格保持缓冲、滚动、光标与选区连续。
             if prev_read_only && state.revision == 0 {
                 let unchanged = state
                     .source
@@ -4317,7 +4027,6 @@ impl UiWidget for CodeEditorDesc {
                 state.active_match = self.active_match;
             }
         }
-        // 软换行开启且描述符已有有效宽度时在 `sync_state` 预热主缓存，保障静帧零重建。
         if let Some(strategy) = self.wrap_mode.strategy()
             && self.rect.width().is_finite()
             && self.rect.width() > 0.0
@@ -4545,7 +4254,6 @@ impl UiWidget for CodeEditorDesc {
                         _ => false,
                     }
                 }
-                // shortcut-gate: allow: L0 代码编辑器原生文本编辑与光标移动
                 WidgetInputEvent::KeyDown(chord) => match chord.key {
                     KeyName::Named("ArrowLeft") => {
                         state.move_left(chord.shift);
@@ -4749,7 +4457,6 @@ impl UiWidget for CodeEditorDesc {
                 &owned_layout
             };
 
-            // 光标行若存在活动 `ime_preedit`，在临时虚拟行上局部重折行且不污染主缓存。
             let ime_virtual: Option<(VirtualImeWrap, SoftWrapImeOverride)> = desc
                 .ime_preedit
                 .as_deref()
@@ -4900,7 +4607,6 @@ impl UiWidget for CodeEditorDesc {
                     continue;
                 }
 
-                // 仅在逻辑行首条视觉子行绘制行号，折行续行行号槽留空（`None`）。
                 if sub_idx == 0
                     && let Some(display_num) = desc.display_line_number(logical_line)
                 {
@@ -4925,7 +4631,6 @@ impl UiWidget for CodeEditorDesc {
                     );
                 }
 
-                // 每个可见逻辑行仅计算一次词法高亮，按子行字节区间切片复用。
                 let needs_tokens = cached_line_tokens
                     .as_ref()
                     .is_none_or(|(li, _)| *li != logical_line);
@@ -5028,7 +4733,6 @@ impl UiWidget for CodeEditorDesc {
             total_lines,
         );
 
-        // 仅切片当前视口内可见行（O(视口行数)，禁止整文档 collect）。
         let visible_lines: Vec<&str> = if use_state_source {
             if state.source.is_empty() {
                 if first_line == 0 {
@@ -5066,7 +4770,6 @@ impl UiWidget for CodeEditorDesc {
             if y + line_h < rect.origin.y || y > rect.max().y {
                 continue;
             }
-            // 行号槽数字（支持 `start_line` 与 `line_numbers` 续行留空，统一走等宽塑形）。
             if let Some(display_num) = desc.display_line_number(line_idx) {
                 let num_r = Rect::new(
                     rect.origin.x + clip_inset,
@@ -5104,7 +4807,6 @@ impl UiWidget for CodeEditorDesc {
             } else {
                 state.highlight_cache.line_state(line_idx)
             };
-            // 光标行若存在活动 IME 预编辑文本，则在光标列处内联拼接后整行连续等宽塑形。
             let ime_inline = if line_idx == desc.cursor_line {
                 desc.ime_preedit
                     .as_deref()
@@ -5643,7 +5345,6 @@ impl UiWidget for TreeTableDesc {
             WidgetInputEvent::Command { id, .. } => {
                 WidgetReduceOutcome::from_consumed(state.handle_command(id, &self.rows))
             }
-            // shortcut-gate: allow: Space 无对应 CommandId，保持树表空格切换展开态
             WidgetInputEvent::KeyDown(chord) if chord.key == KeyName::Char(' ') => {
                 WidgetReduceOutcome::from_consumed(state.handle_key("Space", &self.rows))
             }
@@ -5856,7 +5557,6 @@ impl UiWidget for VirtualMasonryDesc {
     }
 }
 
-/// 将终端检索命中字节区间叠加到 [`unbound_text::TextSpan`] 背景高亮上（保留原有 ANSI 前景色与样式）。
 fn apply_terminal_search_highlight(
     spans: Vec<unbound_text::TextSpan>,
     matches: &[std::ops::Range<usize>],
@@ -5900,7 +5600,6 @@ fn apply_terminal_search_highlight(
     out
 }
 
-/// 计算终端行内 `col` 字符位置所在的词边界（用于双击选词）。
 fn terminal_word_bounds_at_char(text: &str, col: usize) -> (usize, usize) {
     let chars: Vec<char> = text.chars().collect();
     if chars.is_empty() {
@@ -5922,7 +5621,6 @@ fn terminal_word_bounds_at_char(text: &str, col: usize) -> (usize, usize) {
     (start, end)
 }
 
-/// 将指针坐标换算为终端可见 `(row, char_col)` 位置。
 fn terminal_hit_row_col(
     desc: &TerminalViewDesc,
     state: &TerminalViewState,
@@ -6114,7 +5812,6 @@ impl UiWidget for TerminalViewDesc {
                         _ => false,
                     }
                 }
-                // shortcut-gate: allow: L0 终端视图历史滚动与键盘交互
                 WidgetInputEvent::KeyDown(chord) => {
                     if row_count == 0 {
                         return WidgetReduceOutcome::ignored();
@@ -6431,8 +6128,6 @@ impl UiWidget for TooltipDesc {
         if desc.label.is_empty() {
             return desc.render_with_glyphs(node, 0, control, &[]).0;
         }
-        // 对齐 Win11 Fluent ToolTip：12px 正文、左对齐、按最大内容宽度自动换行，
-        // 并应用 WinUI 3 非对称内边距（左/右 9、上 6、下 8）。
         let scale = text_ctx.effective_raster_scale();
         let max_content_w = desc.max_content_width();
         let mut style = unbound_text::TextStyle::sized(TOOLTIP_FONT_SIZE * scale);
@@ -6540,10 +6235,7 @@ impl UiWidget for AddressBarDesc {
                     }
                     out.handled
                 }
-                // shortcut-gate: allow: L0 地址栏原生文本编辑与控制键
                 WidgetInputEvent::KeyDown(chord) => {
-                    // 普通可打印字符统一由 `WidgetInputEvent::TextInput` 插入（保留 Shift 大小写与符号），
-                    // `KeyDown` 仅处理导航与基础编辑控制键，避免 `KeyChord` 归一化小写。
                     if matches!(chord.key, KeyName::Char(_))
                         && !chord.ctrl
                         && !chord.alt
@@ -6606,7 +6298,6 @@ impl UiWidget for AddressBarDesc {
             let show_edit_clear = !control.disabled && !edit_text.is_empty();
             let edit_r = layout.edit_text_rect(show_edit_clear);
             let edit_w = edit_r.size.x;
-            // 活动编辑态保留未省略原文并按 `scroll_x` 平移起点，确保字形与光标/选区坐标严格一致。
             let scroll_x = state.edit_core.scroll_x();
             let scrolled_edit_r = Rect::new(
                 edit_r.origin.x - scroll_x,
@@ -6702,7 +6393,6 @@ impl UiWidget for AddressBarDesc {
                 let search_w = text_r.size.x;
                 if search_w > 0.0 && !display.is_empty() {
                     if state.search_focused && !is_placeholder {
-                        // 搜索聚焦输入态保留未省略原文并按 `scroll_x` 平移，避免与光标/选区错位。
                         let scroll_x = state.search_core.scroll_x();
                         let scrolled_r = Rect::new(
                             text_r.origin.x - scroll_x,
@@ -7808,12 +7498,10 @@ impl UiWidget for SegmentedDesc {
                     WidgetReduceOutcome::ignored()
                 }
             }
-            // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
             WidgetInputEvent::KeyDown(chord) => {
                 if chord.ctrl || chord.alt || chord.meta {
                     return WidgetReduceOutcome::ignored();
                 }
-                // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
                 let next = match chord.key {
                     KeyName::Named("Space") | KeyName::Char(' ') => ctx
                         .active_sub_key
@@ -8054,11 +7742,8 @@ impl UiWidget for BannerDesc {
     }
 }
 
-/// `shape_rich_line` 与 `measure_rich_line` 共享的帧间塑形缓存容量（仅缓存与图集页无关的 `ShapedText`）。
 const RICH_LINE_SHAPE_CACHE_CAPACITY: usize = 256;
 
-/// 将可选折行最大宽度量化为 1/4 像素整数键（与 `unbound-text` 一致），
-/// 防止宽屏与窄侧边栏在同一文本下互串折行缓存。
 #[inline]
 fn quantize_max_width(max_width: Option<f32>) -> Option<u32> {
     max_width
@@ -8212,7 +7897,6 @@ mod tests {
         assert!(ctx.shape_symbol_glyph("", rect, 24.0).is_none());
         assert!(ctx.shape_symbol_glyph("\u{E71D}", rect, 0.0).is_none());
 
-        // 即使启用 Force 策略，空字形也必须直接返回 None。
         ctx.engine
             .set_symbol_font_policy(SymbolFontPolicy::Force("NonExistentSymbolFont"));
         assert_eq!(ctx.symbol_font_family(), Some("NonExistentSymbolFont"));
@@ -8271,7 +7955,6 @@ mod tests {
         };
 
         let rect = Rect::new(0.0, 0.0, 480.0, 100.0);
-        // 空列表且未设占位文本时，不应再输出硬编码示例字形
         let empty = TerminalViewDesc::new(rect);
         let empty_out = empty.emit_laid_out(
             20,
@@ -8290,7 +7973,6 @@ mod tests {
         );
         assert!(ph_out.primitives.len() > empty_out.primitives.len());
 
-        // 滚动偏移应平滑钳制并切出后续可见行
         let lines: Vec<String> = (1..=30).map(|i| format!("line-{i}")).collect();
         let populated = TerminalViewDesc::new(rect).with_lines(lines);
         let mut st = TerminalViewState::new();
@@ -8360,23 +8042,19 @@ mod tests {
             caret_blink_visible: true,
         };
 
-        // 显式传入窄宽度时，intrinsic_size 必须尊重 rect.width()，不得强抬至 160.0。
         let narrow = TextInputDesc::new(Rect::new(0.0, 0.0, 52.0, 28.0))
             .with_accessible_name("Page number")
             .with_text_align(AlignX::Center);
         let narrow_size = narrow.intrinsic_size(&mut ctx);
         assert!((narrow_size.x - 52.0).abs() < 1e-4);
 
-        // 未指定宽度时仍保持 160.0 的默认下限，不误伤常规输入框。
         let default_input = TextInputDesc::text("12");
         let default_size = default_input.intrinsic_size(&mut ctx);
         assert!(default_size.x >= 160.0);
 
-        // 窄框居中排版：字形和空态光标应落在窄内边距区间内且居中。
         let rect = Rect::new(0.0, 0.0, 52.0, 28.0);
         let empty_state = TextEditState::new();
         let out = narrow.emit_laid_out(40, rect, ControlState::default(), &empty_state, &mut ctx);
-        // primitives[3] 为光标槽位，空态居中时位于中心 x = 26.0。
         assert!((out.primitives[3].local_pos[0] - 26.0).abs() < 0.5);
     }
 
@@ -8429,7 +8107,6 @@ mod tests {
         let mut state = desc.initial_state();
         assert_eq!(state.selected, 0);
 
-        // 点击禁用槽位 1：必须被拦截且不改变状态。
         let clicked_disabled = desc
             .reduce(
                 &mut state,
@@ -8446,7 +8123,6 @@ mod tests {
         assert!(!clicked_disabled);
         assert_eq!(state.selected, 0);
 
-        // 点击可用槽位 2：准确切换。
         let clicked_enabled = desc
             .reduce(
                 &mut state,
@@ -8463,7 +8139,6 @@ mod tests {
         assert!(clicked_enabled);
         assert_eq!(state.selected, 2);
 
-        // sync_state 应同步外部变更并清理禁用槽位悬停态。
         state.hovered_slot = Some(1);
         let updated = desc.with_selected(0);
         updated.sync_state(&mut state);
@@ -8488,12 +8163,10 @@ mod tests {
         let mut state = desc_three.initial_state();
         assert_eq!(state.page, 1);
 
-        // 外部变更 current_page 后 sync_state 必须同步。
         let desc_page3 = PaginationDesc::new(rect, 3, 3);
         desc_page3.sync_state(&mut state);
         assert_eq!(state.page, 3);
 
-        // 3 页模式不得在 4..7 空槽位渲染鬼影省略号；对比 20 页带省略号模式，字形图元数应明显更少。
         let out_three =
             desc_page3.emit_laid_out(50, rect, ControlState::default(), &state, &mut ctx);
         let desc_twenty = PaginationDesc::new(rect, 20, 10);
@@ -8501,7 +8174,6 @@ mod tests {
         let out_twenty =
             desc_twenty.emit_laid_out(51, rect, ControlState::default(), &state_twenty, &mut ctx);
         assert!(out_three.primitives.len() < out_twenty.primitives.len());
-        // 3 页模式下点击槽位 2（页码 2）应使用统一 gap 命中并切换到第 2 页。
         let slot2_center = desc_page3.slot_rect(2).center();
         let changed = desc_page3
             .reduce(
@@ -8613,7 +8285,6 @@ mod tests {
         let out_bare =
             bare_named.emit_laid_out(11, rect, ControlState::default(), &true, &mut text_ctx);
 
-        // 仅绘制状态词 "On" 字形 + 轨道/旋钮（2 个基础图元），不发射左侧标题字形
         assert_eq!(
             out_hidden.primitives.len(),
             out_bare.primitives.len(),
@@ -8631,7 +8302,6 @@ mod tests {
         assert_eq!(a11y_bare.role, accesskit::Role::Switch);
         assert_eq!(a11y_bare.label, "Background Sync");
 
-        // 无状态词且隐藏标签时，仅发射轨道与旋钮（2 个图元，0 个字形）
         let track_only = SwitchDesc::labeled("Only Track", false).with_hidden_label();
         let track_only_size = track_only.intrinsic_size(&mut text_ctx);
         let expected_track_w = track_only.track_size.0 + crate::switch::SWITCH_TRACK_BLEED * 2.0;
@@ -8674,7 +8344,6 @@ mod tests {
         let narrow_wrap = text_ctx.measure_rich_line_wrapped(long_text, &base, &spans, Some(160.0));
         let single_line_again = text_ctx.measure_rich_line(long_text, &base, &spans);
 
-        // 窄容器必须折行且高度显著大于单行，宽容器与单行不得被窄容器缓存污染。
         assert!(
             narrow_wrap.y > single_line.y * 1.5,
             "narrow wrapped rich text must be taller than single line: narrow={narrow_wrap:?}, single={single_line:?}"
@@ -8751,7 +8420,6 @@ mod tests {
             "highlighted Rust line must emit multiple token color buckets, got {}",
             buckets.len()
         );
-        // 收集所有字形并按 X 排序，验证连续等宽塑形下不存在剧烈重叠或异常大断层。
         let mut xs: Vec<(f32, f32)> = buckets
             .iter()
             .flat_map(|(_, quads)| quads.iter().map(|q| (q.rect.origin.x, q.rect.size.x)))
@@ -8798,7 +8466,6 @@ mod tests {
         assert!(!state.has_pending_submit());
         assert_eq!(state.text(), "prefix/sub/file.txt");
 
-        // 带 Ctrl 修饰的 Enter 不触发默认单行提交。
         let mut ctrl_enter = unbound_input::KeyChord::named("Enter");
         ctrl_enter.ctrl = true;
         assert!(
@@ -8849,7 +8516,6 @@ mod tests {
         assert_eq!(WidgetReduceOutcome::from_consumed(true), observed);
         assert_eq!(WidgetReduceOutcome::from_consumed(false), ignored);
 
-        // 穷尽匹配三态枚举，确保“未消费但强吸收”非法组合在类型层面不可表达。
         for handling in [
             WidgetEventHandling::Ignored,
             WidgetEventHandling::Observed,
@@ -8882,7 +8548,6 @@ mod tests {
         };
         let ctx = WidgetReduceCtx::default();
 
-        // 1. StandardCard（copyable: true）命中 5 类子按钮、正文区与留白/边框均返回 absorbed()。
         let long_body = "Detailed diagnostic output line ".repeat(12);
         let entry = crate::notice::NoticeEntry::standard_card(1, "Build finished", long_body)
             .with_copyable(true)
@@ -8913,7 +8578,6 @@ mod tests {
             );
             assert!(state.expanded);
             let _ = entry.reduce(&mut state, rect, &pointer_up(expand_rect.center()), &ctx);
-            // 恢复收起态以继续测其他按钮与留白。
             state.expanded = false;
         }
 
@@ -8954,7 +8618,6 @@ mod tests {
             let _ = entry.reduce(&mut state, rect, &pointer_up(close_rect.center()), &ctx);
         }
 
-        // 正文划词区与卡片左上留白/边框均返回 absorbed()，卡片外返回 ignored()。
         assert_eq!(
             entry.reduce(
                 &mut state,
@@ -8975,7 +8638,6 @@ mod tests {
             WidgetReduceOutcome::ignored()
         );
 
-        // 2. 不可复制卡片（copyable: false）与 CompactPill 在非退场态同样全卡吸收。
         let non_copyable =
             crate::notice::NoticeEntry::standard_card(2, "Saved", "All changes saved")
                 .with_copyable(false);
@@ -8999,7 +8661,6 @@ mod tests {
             WidgetReduceOutcome::absorbed()
         );
 
-        // 3. 退场态（is_dismissing() == true）对按钮与卡片留白一律返回 ignored() 放行底层。
         let mut dismissing = entry.clone();
         dismissing.lifecycle = crate::notice::NoticeLifecycle::Dismissing;
         assert!(dismissing.is_dismissing());
@@ -9032,7 +8693,6 @@ mod tests {
         };
         let ctx = WidgetReduceCtx::default();
 
-        // ReadOnlyInputDesc 的内置复制按钮通过 PointerDown 自闭环完成，必须返回 absorbed()。
         let ro_rect = Rect::new(0.0, 0.0, 260.0, 32.0);
         let ro_desc = crate::copy_button::ReadOnlyInputDesc::new(ro_rect, "token-12345");
         let mut ro_state = ro_desc.initial_state();
@@ -9044,7 +8704,6 @@ mod tests {
         );
         assert_eq!(ro_outcome, WidgetReduceOutcome::absorbed());
 
-        // 观测态控件（ButtonDesc / SliderDesc / SelectDesc / TabsDesc）必须维持 absorbs_gesture() == false。
         let btn_rect = Rect::new(0.0, 0.0, 100.0, 32.0);
         let btn = ButtonDesc::new(btn_rect, "Run");
         let mut btn_state = btn.initial_state();

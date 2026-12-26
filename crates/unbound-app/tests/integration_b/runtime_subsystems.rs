@@ -1,7 +1,3 @@
-//! P1 运行时子系统行为测试：局部状态池及其生命周期钩子、定时器、
-//! 跨线程结果、快捷键映射以及滚轮 / 右键菜单路径。
-//!
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -46,7 +42,6 @@ impl Application for SubsystemApp {
     type State = Probe;
 
     fn init(&mut self, ctx: &mut AppContext) -> Self::State {
-        // `init` 中调度的定时器也必须正常触发，不可被丢弃。
         ctx.set_timeout(Duration::from_millis(100), |token| AppEvent::Timer {
             token,
         });
@@ -203,8 +198,6 @@ fn a_background_task_is_reduced_without_polling_the_loop_by_hand() {
 
     for _ in 0..200 {
         runtime.frame(0.016);
-        // `AppContext::spawn` 先向通道投递事件再调用 `waker.wake()`，
-        // 主线程可能在后台线程执行 `wake()` 之前就先消费掉事件，需同时等待两者完成。
         if runtime.state().async_hits == 1 && woke.load(Ordering::SeqCst) >= 1 {
             break;
         }
@@ -278,7 +271,6 @@ fn a_skipped_frame_does_not_unmount_anything() {
     runtime.frame(0.0);
     assert_eq!(runtime.state().mounted, vec![STATE_KEY]);
 
-    // 未发生任何变更，因此视图不重建且该键保持挂载。
     runtime.frame(0.0);
     assert!(runtime.state().unmounted.is_empty());
 }
@@ -296,8 +288,6 @@ fn runtime_text_render_backend_switching_and_invalidation() {
         .is_available();
 
     if cosmic_available {
-        // Windows 默认后端为 DirectWrite，切换至 Cosmic 触发位图级失效；
-        // 非 Windows 默认后端本就是 Cosmic，重复应用无变更，改切相位档位验证位图级失效。
         #[cfg(windows)]
         {
             assert_eq!(tier, unbound_text::InvalidationTier::Bitmap);
@@ -319,8 +309,6 @@ fn runtime_text_render_backend_switching_and_invalidation() {
             unbound_text::RasterBackend::Cosmic
         );
     } else {
-        // 未编入 backend-swash（如 Windows 默认单 crate 构建）时，请求 Cosmic 应回退维持
-        // DirectWrite 且 settings 与 report 保持单源一致，再切相位档位验证位图级失效。
         assert_eq!(tier, unbound_text::InvalidationTier::Bitmap);
         let report = runtime.text_render_report();
         assert_eq!(report.backend, unbound_text::RasterBackend::DirectWrite);
@@ -394,7 +382,6 @@ fn set_motion_speed_scale_updates_all_categories_and_decorative_shared_phase() {
         );
     }
 
-    // 仅关闭 Decorative 时，共享 shimmer/spinner 相位停止推进；独立调速 2.0x 时按分类倍速推进。
     let mut rt = runtime();
     let base_shimmer = rt.shimmer_phase();
     let base_spinner = rt.spinner_phase();
@@ -446,7 +433,6 @@ fn scrolling_category_replaces_smooth_scrolling_in_app_context_and_scroll_state(
     let mut ctx = AppContext::new(Vec2::new(400.0, 300.0));
     ctx.apply_motion_settings(&settings);
 
-    // 关闭 Scrolling 时，ScrollState 立即瞬切至目标位置。
     let desc = unbound_widgets::ScrollViewDesc::new(
         unbound_math::Rect::new(0.0, 0.0, 200.0, 200.0),
         Vec2::new(200.0, 1000.0),
@@ -459,7 +445,6 @@ fn scrolling_category_replaces_smooth_scrolling_in_app_context_and_scroll_state(
         "scrolling disabled should snap immediately"
     );
 
-    // 同策略下 Movement 与 SurfaceFade 仍保持平滑动画。
     let mut pane = unbound_anim::CollapsiblePaneAnimator::settled(0.0);
     pane.expand();
     let _ = pane.step(0.016, ctx.motion_policy);
@@ -481,7 +466,6 @@ fn runtime_subsystems_four_category_isolation() {
         AccentBrand, ProductPreset, ReducedMotionMode, ThemeKind, ThemeSet, ThemeTransitionConfig,
     };
 
-    // 1. 仅关闭 Movement：折叠面板瞬切，而 ThemeTransitionDriver / ManagedScaleOsd / IdleAutoHideController 保持过渡。
     let mut no_movement = unbound_theme::MotionSettings {
         reduced_motion: ReducedMotionMode::AlwaysOff,
         ..Default::default()
@@ -534,7 +518,6 @@ fn runtime_subsystems_four_category_isolation() {
     assert!(idle.opacity() > 0.0 && idle.opacity() < 1.0);
     let _ = MotionCategory::Movement;
 
-    // 2. 仅关闭 SurfaceFade：ThemeTransitionDriver / ManagedScaleOsd / IdleAutoHideController 全部瞬切，而 Movement 保持平滑。
     let mut no_fade = unbound_theme::MotionSettings {
         reduced_motion: ReducedMotionMode::AlwaysOff,
         ..Default::default()

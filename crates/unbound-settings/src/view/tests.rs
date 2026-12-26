@@ -41,7 +41,6 @@ fn decoder_maps_core_actions_into_typed_settings_events() {
     let mut view_state = SettingsViewState::new();
     let registry = SettingsRegistry::with_default_modules();
 
-    // 切换主题。
     let ev = SettingsActionDecoder::decode(
         encode_action_key(KIND_THEME_PREF, 2),
         &state,
@@ -54,7 +53,6 @@ fn decoder_maps_core_actions_into_typed_settings_events() {
     }
     assert_eq!(store_theme_preference(&state), ThemePreference::Dark);
 
-    // 表面材质与后景材质。
     let ev = SettingsActionDecoder::decode(
         encode_action_key(KIND_SURFACE_STYLE, 3),
         &state,
@@ -76,7 +74,6 @@ fn decoder_maps_core_actions_into_typed_settings_events() {
         Some(SettingsEvent::BackdropChanged(BackdropPreference::Acrylic))
     );
 
-    // 强调色品牌预设、48 色色板与自定义 Hex。
     let ev = SettingsActionDecoder::decode(
         encode_action_key(KIND_ACCENT_BRAND, 1),
         &state,
@@ -135,7 +132,6 @@ fn decoder_maps_core_actions_into_typed_settings_events() {
         "Apply"
     );
 
-    // 背景模式、24 色纯色与契合方式。
     let ev = SettingsActionDecoder::decode(
         encode_action_key(KIND_BG_MODE, 2),
         &state,
@@ -168,7 +164,6 @@ fn decoder_maps_core_actions_into_typed_settings_events() {
         Some(SettingsEvent::BackgroundChanged(ref bg)) if bg.fit == BackgroundFit::Fit
     ));
 
-    // 缩放、语言、动效与重置。
     assert_eq!(
         SettingsActionDecoder::decode(
             encode_action_key(KIND_UI_SCALE_PRESET, 2),
@@ -229,7 +224,6 @@ fn decoder_maps_core_actions_into_typed_settings_events() {
         )))
     );
 
-    // 模块导航与搜索命中跳转。
     let ev = SettingsActionDecoder::decode(
         encode_action_key(KIND_NAV_MODULE, 3),
         &state,
@@ -300,7 +294,6 @@ fn builtin_settings_modules_use_semantic_containers_and_update_hero_template() {
         }
     }
 
-    // 1. Appearance: SettingsCardGroup (3px gap) + 69px standard card
     let mut rt = AppRuntime::new(
         BuiltinSettingsTestApp {
             module: BuiltinSettingsModule::Appearance,
@@ -332,7 +325,6 @@ fn builtin_settings_modules_use_semantic_containers_and_update_hero_template() {
         .unwrap();
     assert_eq!(surface_row.desc.min_height, Dim::px(69.0));
 
-    // 2. Updates: SettingsUpdateHero (96×96 icon + 14px bottom gap) + Checking 态 293×3px 进度条与零跳动
     let mut rt_upd = AppRuntime::new(
         BuiltinSettingsTestApp {
             module: BuiltinSettingsModule::Updates,
@@ -358,7 +350,6 @@ fn builtin_settings_modules_use_semantic_containers_and_update_hero_template() {
     assert_eq!(idle_hero_rect.size, checking_hero_rect.size);
     assert_eq!(idle_btn_rect, checking_btn_rect);
 
-    // Win11 更新页节奏：Hero 底距 14px → 「更多选项」分节标题（8px 下距 + 3px 同节卡距）→ 32px 跨节距 → 本地包折叠卡。
     let hero_row_rect = rt_upd
         .widget_rect(unbound_app::mix_key(hero_key, 0x4e20_0001))
         .unwrap();
@@ -381,7 +372,6 @@ fn builtin_settings_modules_use_semantic_containers_and_update_hero_template() {
         "More options section bottom to offline/manual expander group top must be 32px: more_sec={more_sec_rect:?}, offline={offline_group_rect:?}"
     );
 
-    // 更新偏好自动检查开关卡最小高 70px
     let auto_check_row = rt_upd
         .world()
         .get(
@@ -440,7 +430,6 @@ fn updates_and_network_views_render_progress_card_infobar_manual_links_and_local
     );
     let upd_mod = unbound_app::mix_key(ROOT_KEY, 0x09da_7e00);
 
-    // 1. Downloading: Pause primary + Cancel secondary + standalone progress card + local package picker.
     rt.state_mut().1.updates_runtime.active_delta = Some(UpdateDeltaSummary {
         download_bytes: 12_000_000,
         full_package_bytes: 60_000_000,
@@ -471,7 +460,6 @@ fn updates_and_network_views_render_progress_card_infobar_manual_links_and_local
         rt.widget_rect(unbound_app::mix_key(upd_mod, 0x18))
             .is_some()
     );
-    // 「从本地安装包更新」默认折叠：仅显示 SettingsExpander 头卡，内部控件隐藏。
     assert!(
         rt.widget_rect(super::SETTINGS_EXPANDER_LOCAL_PACKAGE_KEY)
             .is_some()
@@ -481,7 +469,6 @@ fn updates_and_network_views_render_progress_card_infobar_manual_links_and_local
             .is_none()
     );
 
-    // 展开「从本地安装包更新」后渲染路径选择器、SHA-256 输入框与 ButtonSize::Md（32px）主按钮。
     rt.state_mut().1.updates_runtime.local_package_expanded = true;
     rt.request_full_rebuild();
     let _ = rt.frame(0.008);
@@ -504,7 +491,6 @@ fn updates_and_network_views_render_progress_card_infobar_manual_links_and_local
         unbound_widgets::ButtonSize::Md.height()
     );
 
-    // 2. Paused: Resume primary + Cancel secondary + standalone progress card.
     rt.state_mut().1.updates_runtime.phase = UpdatePhaseState::Paused {
         target_version: "2.0.0".to_owned(),
         downloaded_bytes: 6_000_000,
@@ -527,7 +513,6 @@ fn updates_and_network_views_render_progress_card_infobar_manual_links_and_local
             .is_some()
     );
 
-    // 3. Failed (can_resume = true): Resume primary + Retry check secondary + AlertDesc InfoBar + auto-expanded manual download.
     rt.state_mut().1.updates_runtime.download_links = UpdateDownloadLinks {
         mirror_url: Some("https://mirror.example/app.zip".to_owned()),
         direct_url: Some("https://github.com/org/repo/releases/download/v2.0.0/app.zip".to_owned()),
@@ -585,7 +570,6 @@ fn updates_and_network_views_render_progress_card_infobar_manual_links_and_local
             .is_some()
     );
 
-    // 4. ReadyToRestart + LocalUnverified renders warning AlertDesc.
     rt.state_mut().1.updates_runtime.staged_verification_level =
         UpdateVerificationLevel::LocalUnverified;
     rt.state_mut().1.updates_runtime.phase = UpdatePhaseState::ReadyToRestart {
@@ -599,7 +583,6 @@ fn updates_and_network_views_render_progress_card_infobar_manual_links_and_local
             .is_some()
     );
 
-    // 4b. ManagedReadOnly 权限形态下，auto_download 与 apply_on_exit 开关禁用并显示受管说明，不绑定点击动作。
     let k_auto_dl = encode_action_key(super::KIND_UPDATE_AUTO_DOWNLOAD, 0);
     let k_apply_exit = encode_action_key(super::KIND_UPDATE_APPLY_ON_EXIT, 0);
     assert!(
@@ -629,7 +612,6 @@ fn updates_and_network_views_render_progress_card_infobar_manual_links_and_local
         "Updates page must surface updates_auto_download_label in semantics"
     );
 
-    // 5. Network module renders Restore built-in presets button.
     let mut rt_net = AppRuntime::new(
         UpdatesUiTestApp {
             module: BuiltinSettingsModule::Network,
@@ -768,7 +750,6 @@ fn mirror_rules_render_as_compound_settings_expanders_with_zero_overlap_across_v
         let mut rt = AppRuntime::new(NetworkMirrorTestApp, viewport);
         let _ = rt.frame(0.0);
 
-        // 1. 折叠态：头卡存在、核心内联控件（徽标 + 测速 + 启用开关）存在且与文本列零重叠，子行未渲染。
         let hdr0_node = rt
             .world()
             .get(rt.world().find_key(exp0_key).unwrap())
@@ -801,7 +782,6 @@ fn mirror_rules_render_as_compound_settings_expanders_with_zero_overlap_across_v
             probe_rect.origin.x + probe_rect.size.x,
             switch_rect.origin.x
         );
-        // 头卡核心控件（测速按钮 + 启用开关）须在卡片边界内且与文本列零重叠（水平并排或窄窗折行）。
         for (label, ctrl_rect) in [("probe", probe_rect), ("switch", switch_rect)] {
             let no_horiz_overlap =
                 text_col_rect.origin.x + text_col_rect.size.x <= ctrl_rect.origin.x + 0.5;
@@ -826,7 +806,6 @@ fn mirror_rules_render_as_compound_settings_expanders_with_zero_overlap_across_v
             );
         }
         if viewport.x < 440.0 {
-            // <640px 窄窗下头卡控件须响应式折行至文本列下方且与文本列纵向零重叠、水平不越界。
             let deferred_ctrl_rect = rt
                 .widget_rect(unbound_app::mix_key(exp0_key, 0x5E77_0008))
                 .expect("narrow viewport (<640px) must wrap header controls into deferred row");
@@ -858,7 +837,6 @@ fn mirror_rules_render_as_compound_settings_expanders_with_zero_overlap_across_v
             rt.widget_rect(encode_action_key(super::KIND_MIRROR_TOGGLE_ENABLED, 0))
                 .is_some()
         );
-        // 折叠态不渲染展开子行与子行内控件。
         assert!(
             rt.widget_rect(unbound_app::mix_key(row0_key, 0x10))
                 .is_none()
@@ -870,7 +848,6 @@ fn mirror_rules_render_as_compound_settings_expanders_with_zero_overlap_across_v
             .is_none()
         );
 
-        // 相邻两条规则折叠卡组间距为 3px（SETTINGS_CARD_STACK_GAP）。
         let group_node = rt
             .world()
             .get(
@@ -882,7 +859,6 @@ fn mirror_rules_render_as_compound_settings_expanders_with_zero_overlap_across_v
         assert_eq!(group_node.desc.gap_row, 3.0);
         assert!(rt.widget_rect(exp1_key).is_some());
 
-        // 2. 通过解码器切换规则 0 展开态并重绘，验证 5 条标准 50px / dx=59px / right=45px 子行。
         let (state, view_state, registry) = rt.state_mut();
         let decoded = super::SettingsActionDecoder::decode(exp0_key, state, view_state, registry);
         assert!(decoded.is_none());
@@ -1036,7 +1012,6 @@ fn non_root_key_scope_path_picker_browse_clicks_decode_settings_actions() {
         }
     }
 
-    // 1. 背景模块图片路径选择器在非根 KeyScope 内渲染，点击浏览按钮应命中 SettingsActionDecoder。
     let mut bg_rt = AppRuntime::new(
         ScopedSettingsApp {
             module: BuiltinSettingsModule::Background,
@@ -1059,7 +1034,6 @@ fn non_root_key_scope_path_picker_browse_clicks_decode_settings_actions() {
         vec![SettingsEvent::BrowsePictureRequested]
     );
 
-    // 2. 更新模块本地安装包路径选择器在非根 KeyScope 内渲染，点击浏览按钮应命中 SettingsActionDecoder。
     let mut upd_rt = AppRuntime::new(
         ScopedSettingsApp {
             module: BuiltinSettingsModule::Updates,
@@ -1213,7 +1187,6 @@ fn dual_viewport_settings_path_picker_layout_and_clip_invariants() {
     for viewport in [Vec2::new(640.0, 900.0), Vec2::new(1280.0, 900.0)] {
         for (module, bg_mode, picker_key, label) in cases {
             let mut rt = AppRuntime::new(DualViewportSettingsApp { module, bg_mode }, viewport);
-            // 运行两帧以完成 PathPicker 宽窄态布局回写与文本裁剪节点提交。
             let _ = rt.frame(0.0);
             let _ = rt.frame(1.0 / 60.0);
 
@@ -1379,7 +1352,6 @@ fn composite_full_page_search_badge_and_dropdown_decode_not_truncated() {
     use unbound_math::Vec2;
     use unbound_widgets::input_dropdown_row_node;
 
-    // 构造纯复合模块注册表（各复合模块自身 items 为空，依赖动态聚合内置模块设置项）
     let mut registry = SettingsRegistry::empty();
     registry.register_module(SettingsModuleDescriptor::composite(
         "visuals",
@@ -1495,7 +1467,6 @@ fn composite_full_page_search_badge_and_dropdown_decode_not_truncated() {
         "expected sidebar hit badge `{expected_badge}` without truncation"
     );
 
-    // 验证下拉点击解码对超过 DEFAULT_SETTINGS_MAX_SEARCH_RESULTS 索引的条目仍能正确命中
     let deep_idx = all_hits.len() - 1;
     assert!(deep_idx >= DEFAULT_SETTINGS_MAX_SEARCH_RESULTS);
     let mut decode_view_state = SettingsViewState {
@@ -1556,7 +1527,6 @@ fn composite_appearance_and_background_dual_hex_inputs_do_not_clobber_each_other
     };
 
     let ctx = AppContext::new(Vec2::new(1280.0, 800.0));
-    // 第 1 帧：强调色为 #0078D4，用户输入背景纯色 #112233
     ctx.set_text_input_value(SETTINGS_ACCENT_HEX_INPUT_KEY, "#0078D4");
     ctx.set_text_input_value(SETTINGS_BG_HEX_INPUT_KEY, "#112233");
     SettingsActionDecoder::sync_text_inputs(
@@ -1568,7 +1538,6 @@ fn composite_appearance_and_background_dual_hex_inputs_do_not_clobber_each_other
     assert_eq!(view_state.hex_input, "#0078D4");
     assert_eq!(view_state.bg_hex_input, "#112233");
 
-    // 第 2 帧：用户再次修改背景纯色为 #445566，强调色输入框保持不变
     ctx.set_text_input_value(SETTINGS_BG_HEX_INPUT_KEY, "#445566");
     SettingsActionDecoder::sync_text_inputs(
         &ctx,
@@ -1579,7 +1548,6 @@ fn composite_appearance_and_background_dual_hex_inputs_do_not_clobber_each_other
     assert_eq!(view_state.hex_input, "#0078D4");
     assert_eq!(view_state.bg_hex_input, "#445566");
 
-    // 第 3 帧：用户点击背景“应用”按钮，sync_text_inputs 后 decode 必须应用 #445566 而非强调色
     SettingsActionDecoder::sync_text_inputs(
         &ctx,
         &mut view_state,
@@ -1602,7 +1570,6 @@ fn composite_appearance_and_background_dual_hex_inputs_do_not_clobber_each_other
     assert_eq!(view_state.hex_input, "#0078D4");
     assert_eq!(view_state.bg_hex_input, "#445566");
 
-    // 同步验证点击强调色“应用”按钮只读取 hex_input，且不覆写 bg_hex_input
     let accent_ev = SettingsActionDecoder::decode(
         encode_action_key(KIND_ACCENT_HEX_APPLY, 0),
         &state,
@@ -1658,7 +1625,6 @@ fn settings_system_builder_wires_store_hooks_extension_slots_and_subscriptions()
         })
         .build();
 
-    // 默认初始化后保持洁净态，写入扩展命名空间与内置事件均走同一 SettingsStore。
     assert!(!system.store().is_dirty());
     let rev0 = system.store().revision();
     let _ = ns.update(system.store_mut(), |p| {
@@ -1675,7 +1641,6 @@ fn settings_system_builder_wires_store_hooks_extension_slots_and_subscriptions()
         ThemePreference::Dark
     );
 
-    // 验证 SettingsRenderHooks 与 SettingsExtensionSlot 直连同一 SettingsStore。
     struct StoreReadingHooks {
         ns: Namespace<CustomPluginPrefs>,
         saw_slot_greeting: bool,
@@ -1865,7 +1830,6 @@ fn declarative_form_auto_renders_custom_module_and_syncs_by_revision() {
 
     let (mut store, registry, mut view_state) = system.into_parts();
 
-    // 1. 验证 store.revision() 增量同步：首次同步返回 true，版本未变跳过返回 false，修改后再次返回 true。
     let ctx = AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
     assert!(super::sync_declarative_controls_from_store(
         &ctx,
@@ -1891,7 +1855,6 @@ fn declarative_form_auto_renders_custom_module_and_syncs_by_revision() {
         &mut view_state
     ));
 
-    // 外部变更递增 revision 后重新投影。
     let _ = store.set_value("lab.enable_gpu", Value::Bool(true));
     assert!(super::sync_declarative_controls_from_store(
         &ctx,
@@ -1903,7 +1866,6 @@ fn declarative_form_auto_renders_custom_module_and_syncs_by_revision() {
         Some(true)
     );
 
-    // 2. 用户编辑声明式控件写回 SettingsStore（递增 revision 并产生事件）。
     let rev_before = store.revision();
     ctx.set_text_input_value(
         super::declarative_control_key("lab.endpoint"),
@@ -1925,7 +1887,6 @@ fn declarative_form_auto_renders_custom_module_and_syncs_by_revision() {
         Some(Value::String("https://updated.invalid".to_owned()))
     );
 
-    // 3. 无头渲染自定义模块：无需手写钩子或魔数键，自动渲染声明式卡片、控件与非默认指示。
     struct DeclarativeApp {
         store: SettingsStore,
         registry: SettingsRegistry,
@@ -2025,7 +1986,6 @@ fn unified_search_matches_chinese_quanpin_shuangpin_and_initials() {
         .register_definition(def)
         .build();
 
-    // 1. 中文全拼匹配（gengxin -> 更新）。
     let quanpin_hits = system.search("gengxin", Locale::ZhCn, 16);
     assert!(
         quanpin_hits
@@ -2034,7 +1994,6 @@ fn unified_search_matches_chinese_quanpin_shuangpin_and_initials() {
         "quanpin query 'gengxin' must match Chinese setting title"
     );
 
-    // 2. 中文首字母匹配（gxtd -> 更新通道）。
     let initials_hits = system.search("gxtd", Locale::ZhCn, 16);
     assert!(
         initials_hits
@@ -2043,7 +2002,6 @@ fn unified_search_matches_chinese_quanpin_shuangpin_and_initials() {
         "initials query 'gxtd' must match Chinese setting title"
     );
 
-    // 3. 小鹤双拼匹配（ggxb -> 更新）。
     let xiaohe_hits =
         system.search_with_shuangpin_scheme("ggxb", Locale::ZhCn, ShuangpinScheme::Xiaohe, 16);
     assert!(
@@ -2053,7 +2011,6 @@ fn unified_search_matches_chinese_quanpin_shuangpin_and_initials() {
         "Xiaohe shuangpin query 'ggxb' must match Chinese setting title"
     );
 
-    // 4. 微软双拼匹配（ggxn -> 更新）。
     let ms_hits =
         system.search_with_shuangpin_scheme("ggxn", Locale::ZhCn, ShuangpinScheme::Microsoft, 16);
     assert!(
@@ -2270,7 +2227,6 @@ fn page_footer_action_slot_respects_config_and_decodes_actions() {
         }
     }
 
-    // 默认页尾动作区仅开启脏态徽章与本页重置，隐藏全局导入/导出/全部重置。
     let mut rt_default = AppRuntime::new(
         FooterApp {
             store,
@@ -2312,7 +2268,6 @@ fn page_footer_action_slot_respects_config_and_decodes_actions() {
             .is_none()
     );
 
-    // 显式开启 all() 时全部 5 项均渲染。
     let mut rt_all = AppRuntime::new(
         FooterApp {
             store: make_dirty_store(),
@@ -2354,7 +2309,6 @@ fn page_footer_action_slot_respects_config_and_decodes_actions() {
             .is_some()
     );
 
-    // 宿主隐藏页尾动作区配置生效。
     let mut rt_hidden = AppRuntime::new(
         FooterApp {
             store: make_dirty_store(),
@@ -2438,7 +2392,6 @@ fn three_tier_reset_and_confirmation_dialogs_work_end_to_end() {
     let registry = SettingsRegistry::with_default_modules();
     let mut view_state = SettingsViewState::new();
 
-    // 修改两项 lab 设置和一项 appearance 设置。
     let _ = store.set_value("lab.alpha", Value::Bool(true));
     let _ = store.set_value("lab.beta", Value::Bool(true));
     apply_event(
@@ -2449,7 +2402,6 @@ fn three_tier_reset_and_confirmation_dialogs_work_end_to_end() {
     assert!(store.is_modified_from_default("lab.alpha"));
     assert!(store.is_modified_from_default("lab.beta"));
 
-    // 1. 单项重置（Item）。
     let item_reset_ev = SettingsActionDecoder::decode(
         super::declarative_item_reset_key("lab.alpha"),
         &store,
@@ -2468,7 +2420,6 @@ fn three_tier_reset_and_confirmation_dialogs_work_end_to_end() {
     assert!(!store.is_modified_from_default("lab.alpha"));
     assert!(store.is_modified_from_default("lab.beta"));
 
-    // 2. 本页重置（Domain，经二次确认弹窗）。
     apply_event(
         &mut store,
         &mut view_state,
@@ -2492,7 +2443,6 @@ fn three_tier_reset_and_confirmation_dialogs_work_end_to_end() {
     assert_eq!(store_theme_preference(&store), ThemePreference::Dark);
     assert!(view_state.active_modal.is_none());
 
-    // 3. 全部重置（All，经二次确认弹窗）。
     apply_event(
         &mut store,
         &mut view_state,
@@ -2548,7 +2498,6 @@ fn soft_restart_three_state_banner_transitions_and_renders() {
         crate::SoftRestartBannerState::Hidden
     );
 
-    // 变更 SoftRestart 项 -> PendingChanges { count: 1 }。
     apply_event(
         &mut store,
         &mut view_state,
@@ -2562,7 +2511,6 @@ fn soft_restart_three_state_banner_transitions_and_renders() {
         crate::SoftRestartBannerState::PendingChanges { count: 1 }
     );
 
-    // 渲染提交栏并验证按钮节点存在。
     struct BannerApp {
         store: SettingsStore,
         registry: SettingsRegistry,
@@ -2629,7 +2577,6 @@ fn soft_restart_three_state_banner_transitions_and_renders() {
             .is_some()
     );
 
-    // 点击「稍后」-> RestartDeferred { count: 1 }。
     let later_ev = SettingsActionDecoder::decode(
         super::SETTINGS_SOFT_RESTART_LATER_KEY,
         &store,
@@ -2645,7 +2592,6 @@ fn soft_restart_three_state_banner_transitions_and_renders() {
         crate::SoftRestartBannerState::RestartDeferred { count: 1 }
     );
 
-    // 撤销更改 -> 恢复默认值并回到 Hidden。
     apply_event(
         &mut store,
         &mut view_state,
@@ -2660,7 +2606,6 @@ fn soft_restart_three_state_banner_transitions_and_renders() {
         Some(Value::Bool(false))
     );
 
-    // 再次修改并完成应用 -> Applied -> 再次确认关闭回 Hidden。
     apply_event(
         &mut store,
         &mut view_state,
@@ -2741,7 +2686,6 @@ fn unknown_fields_first_time_alert_dialog_renders_once_and_acknowledges() {
         }
     }
 
-    // 首次渲染应挂载未知字段标准告警弹窗。
     let mut rt_first = AppRuntime::new(
         OverlayApp {
             store: make_unknown_store(),
@@ -2763,7 +2707,6 @@ fn unknown_fields_first_time_alert_dialog_renders_once_and_acknowledges() {
             .is_some()
     );
 
-    // 点击「Keep and continue」确认后不再重复弹出。
     let ack_ev = SettingsActionDecoder::decode(
         super::SETTINGS_UNKNOWN_FIELDS_ACK_KEY,
         &store,
@@ -2947,7 +2890,6 @@ fn soft_restart_banner_geometry_contained_in_narrow_and_regular_viewports() {
     };
 
     for viewport_width in [640.0_f32, 1000.0_f32] {
-        // 1. PendingChanges (2 items, expanded)
         let (store_pending, vs_pending) = make_two_pending();
         let mut rt_pending = AppRuntime::new(
             BannerGeomApp {
@@ -2970,7 +2912,6 @@ fn soft_restart_banner_geometry_contained_in_narrow_and_regular_viewports() {
             &format!("PendingChanges@{viewport_width}px"),
         );
 
-        // 2. RestartDeferred (2 items, expanded)
         let (mut store_deferred, mut vs_deferred) = make_two_pending();
         apply_event(
             &mut store_deferred,
@@ -2997,7 +2938,6 @@ fn soft_restart_banner_geometry_contained_in_narrow_and_regular_viewports() {
             &format!("RestartDeferred@{viewport_width}px"),
         );
 
-        // 3. Applied
         let (mut store_applied, mut vs_applied) = make_two_pending();
         apply_event(
             &mut store_applied,
@@ -3116,7 +3056,6 @@ fn soft_restart_banner_tiered_details_sensitive_redaction_and_toggle() {
 
     let registry = SettingsRegistry::with_default_modules();
 
-    // 1 item: sensitive=true -> redacted as •••• → •••• without leaking secret text.
     let mut store_secret = make_store();
     let mut vs_secret = SettingsViewState::new();
     apply_event(
@@ -3148,7 +3087,6 @@ fn soft_restart_banner_tiered_details_sensitive_redaction_and_toggle() {
             .is_none()
     );
 
-    // 1-item Toggle inline summary ("Off → On").
     let mut store_single = make_store();
     let mut vs_single = SettingsViewState::new();
     apply_event(
@@ -3172,7 +3110,6 @@ fn soft_restart_banner_tiered_details_sensitive_redaction_and_toggle() {
     assert!(rt_single.semantics().contains_text("Hardware Decode"));
     assert!(rt_single.semantics().contains_text("Off → On"));
 
-    // 2 items (Toggle + Select): collapsed by default, expanded via SoftRestartDetailsToggled.
     let make_two = || {
         let mut s = make_store();
         let mut vs = SettingsViewState::new();
@@ -3219,7 +3156,6 @@ fn soft_restart_banner_tiered_details_sensitive_redaction_and_toggle() {
     );
     assert!(!rt_collapsed.semantics().contains_text("Automatic → Vulkan"));
 
-    // Decode toggle key -> SoftRestartDetailsToggled -> expanded shows both items.
     let (mut store_expanded, mut vs_expanded) = make_two();
     let toggle_ev = SettingsActionDecoder::decode(
         super::SETTINGS_SOFT_RESTART_DETAILS_TOGGLE_KEY,
@@ -3252,7 +3188,6 @@ fn soft_restart_banner_tiered_details_sensitive_redaction_and_toggle() {
             .contains_text("Renderer Backend: Automatic → Vulkan")
     );
 
-    // Defer restart -> details remain viewable in RestartDeferred state.
     let (mut store_deferred, mut vs_deferred) = make_two();
     apply_event(
         &mut store_deferred,
@@ -3368,7 +3303,6 @@ fn settings_view_zh_cn_renders_localized_banner_header_and_dialogs() {
     );
     let _ = rt.frame(0.016);
 
-    // Banner & Header action slot must render ZhCn strings with zero hardcoded English.
     for expected in [
         zh.soft_restart_badge_required,
         zh.soft_restart_btn_revert,
@@ -3402,7 +3336,6 @@ fn settings_view_zh_cn_renders_localized_banner_header_and_dialogs() {
         );
     }
 
-    // Confirmation dialog (Reset all) renders ZhCn title and buttons.
     let store_modal = make_dirty_store();
     vs.open_reset_all_confirm();
     let mut rt_modal = AppRuntime::new(
@@ -3482,7 +3415,6 @@ fn minimal_sticky_header_purity_and_scroll_ownership_across_six_states() {
         expected: ExpectedHeaderKind,
         label: &str,
     ) {
-        // 1. 严禁存在滚动区外固定横幅容器 0xc017_ba11 / 0xc017_ba12。
         assert!(
             world.find_key(mix_key(root_key, 0xc017_ba11)).is_none(),
             "[{label}] forbidden banner_wrap (0xc017_ba11) must not exist"
@@ -3492,7 +3424,6 @@ fn minimal_sticky_header_purity_and_scroll_ownership_across_six_states() {
             "[{label}] forbidden banner_wrap inner (0xc017_ba12) must not exist"
         );
 
-        // 2. 冻结头容器 0xc017_a001 必须存在，且其子树内绝不包含任何迁出元素。
         let header_wrap = world
             .find_key(mix_key(root_key, 0xc017_a001))
             .unwrap_or_else(|| panic!("[{label}] header_wrap (0xc017_a001) must exist"));
@@ -3517,7 +3448,6 @@ fn minimal_sticky_header_purity_and_scroll_ownership_across_six_states() {
             }
         }
 
-        // 3. 冻结头内部子树严格纯净：仅含单行大标题或「返回按钮 + 面包屑」。
         let header_row = world
             .find_key(mix_key(root_key, 0x4ead_0001))
             .unwrap_or_else(|| panic!("[{label}] header row (0x4ead_0001) must exist"));
@@ -3543,7 +3473,6 @@ fn minimal_sticky_header_purity_and_scroll_ownership_across_six_states() {
                     0,
                     "[{label}] single title node must have zero children"
                 );
-                // 宽屏侧栏承载搜索框（#2871）后，右侧 header_wrap 子树节点数恒为 4：header_wrap -> readable_column -> header_row -> title_text。
                 assert_eq!(
                     collect_subtree(world, header_wrap).len(),
                     4,
@@ -3725,8 +3654,6 @@ fn minimal_sticky_header_purity_and_scroll_ownership_across_six_states() {
         s
     }
 
-    /// 复用 `unbound_app::testing::assert_scroll_shifts_nodes_visually` 校验冻结头与
-    /// 滚动区目标节点的屏幕坐标位移，并补充断言 `ScrollChanged` 事件偏移与运行时一致。
     fn assert_scroll_shifts_nodes_visually(
         rt: &mut AppRuntime<MinimalHeaderTestApp>,
         header_wrap_key: u64,
@@ -3764,9 +3691,6 @@ fn minimal_sticky_header_purity_and_scroll_ownership_across_six_states() {
     let search_summary_key = mix_key(ROOT_KEY, 0x5ea2_c010);
     let viewport = Vec2::new(1280.0, 420.0);
 
-    // 1. 默认态：极简单行大标题，空态 SoftRestart::Hidden 与空 PageTopBanner 零占位，
-    //    默认页尾仅呈现本页重置（无脏态徽章、无导入导出/全局重置），
-    //    预览卡与页尾均位于滚动容器内且屏幕 Y 坐标随滚动精确上移，冻结头位于滚动视口上方且绝对静止。
     let mut rt_default = AppRuntime::new(
         MinimalHeaderTestApp {
             store: SettingsStore::default(),
@@ -3846,7 +3770,6 @@ fn minimal_sticky_header_purity_and_scroll_ownership_across_six_states() {
         "default",
     );
 
-    // 2. 脏态（store.is_dirty() == true）：脏态徽章与本页重置均位于滚动容器底部并随滚动上移，冻结头零污染。
     let mut dirty_store = SettingsStore::default();
     let mut dirty_vs = SettingsViewState::new();
     apply_event(
@@ -3887,7 +3810,6 @@ fn minimal_sticky_header_purity_and_scroll_ownership_across_six_states() {
         "dirty",
     );
 
-    // 3. SoftRestart::Pending 态 + 宿主 PageTopBanner：两者均位于滚动区首部并随滚动偏移同步位移。
     let mut rt_soft = AppRuntime::new(
         MinimalHeaderTestApp {
             store: make_store_with_soft_restart(true),
@@ -3926,7 +3848,6 @@ fn minimal_sticky_header_purity_and_scroll_ownership_across_six_states() {
         "soft_restart_pending",
     );
 
-    // 4. 含 module_subtitle 态：描述文字严格位于滚动区首部（在 PageTopBanner 之后、首张卡片之前），冻结头零副标题。
     let mut rt_sub = AppRuntime::new(
         MinimalHeaderTestApp {
             store: SettingsStore::default(),
@@ -3977,7 +3898,6 @@ fn minimal_sticky_header_purity_and_scroll_ownership_across_six_states() {
         "module_subtitle",
     );
 
-    // 5. 二级子页态：冻结头仅含「返回按钮 + 面包屑」，零描述文字与操作槽，子页正文位于滚动区内并随滚动上移。
     let mut subpage_vs = SettingsViewState::new();
     subpage_vs.subpage_stack.push("detail".to_owned());
     let mut rt_subpage = AppRuntime::new(
@@ -4013,8 +3933,6 @@ fn minimal_sticky_header_purity_and_scroll_ownership_across_six_states() {
         "subpage",
     );
 
-    // 6. 全页搜索态：与顶层模块页共享同一极简冻结大标题容器（零高度跳变），
-    //    SoftRestart / PageTopBanner / 搜索命中摘要均位于搜索滚动容器内部并随滚动同步位移。
     let mut search_vs = SettingsViewState::new();
     search_vs.search_query = "a".to_owned();
     let mut rt_search = AppRuntime::new(
@@ -4121,7 +4039,6 @@ fn reusable_backup_and_reset_section_renders_in_scroll_and_decodes_events() {
             EventOutcome::new(DirtyFlags::NONE)
         }
         fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
-            // 同时启用 SettingsPageFooterActionsConfig::all() 与可复用备份重置卡片组，验证两者零节点键冲突。
             let cfg = super::SettingsViewConfig::new(Locale::EnUs)
                 .with_page_footer_actions(super::SettingsPageFooterActionsConfig::all());
             let mut vs = state.0.clone();
@@ -4331,7 +4248,6 @@ fn settings_list_flip_search_shortcuts_and_mirror_rules_render_cleanly() {
 
     let registry = SettingsRegistry::with_default_modules();
 
-    // 1. 全页搜索结果列表过滤：验证 ViewBuilder::list_with_config 渲染无冲突。
     let mut vs_search = SettingsViewState::new();
     vs_search.search_query = "theme".to_owned();
     let mut rt_search = AppRuntime::new(
@@ -4344,7 +4260,6 @@ fn settings_list_flip_search_shortcuts_and_mirror_rules_render_cleanly() {
     );
     let _ = rt_search.frame(0.016);
 
-    // 2. 快捷键页面过滤：切至 Shortcuts 页并带过滤词验证 ViewBuilder::list_with_config。
     let mut vs_shortcuts = SettingsViewState::new();
     vs_shortcuts.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Shortcuts);
     vs_shortcuts.shortcuts_runtime.enabled = true;
@@ -4360,7 +4275,6 @@ fn settings_list_flip_search_shortcuts_and_mirror_rules_render_cleanly() {
     );
     let _ = rt_shortcuts.frame(0.016);
 
-    // 3. 网络镜像源列表：切至 Network 页验证非拖拽期 ViewBuilder::list_with_config 与抓手共存。
     let mut vs_net = SettingsViewState::new();
     vs_net.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Network);
     let mut rt_net = AppRuntime::new(
@@ -4429,7 +4343,6 @@ fn settings_content_scroll_isolated_per_route_and_ephemeral() {
     );
     let _ = rt.frame(0.0);
 
-    // 1. 初始页（Appearance）向下滚动并确认持久化策略为 Ephemeral。
     let appearance_route = rt.state().1.current_route_id();
     let (appearance_scroll_id, appearance_persist) =
         cfg.resolve_content_scroll_target(appearance_route);
@@ -4451,7 +4364,6 @@ fn settings_content_scroll_isolated_per_route_and_ephemeral() {
         "Appearance must scroll down before switching, got {saved_appearance_y}"
     );
 
-    // 2. 切换至另一顶层模块（Network）：不得继承 Appearance 的滚动偏移，必须从顶部开始。
     rt.state_mut().1.navigate_to(
         SettingsModuleId::Builtin(BuiltinSettingsModule::Network),
         None,
@@ -4467,7 +4379,6 @@ fn settings_content_scroll_isolated_per_route_and_ephemeral() {
         "Switching to Network must start at top (0.0), got {network_y}"
     );
 
-    // 3. 在同一 Tab 存活期内切回 Appearance：自动恢复此前自己的滚动位置。
     rt.state_mut().1.navigate_to(
         SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
         None,
@@ -4480,7 +4391,6 @@ fn settings_content_scroll_isolated_per_route_and_ephemeral() {
         "Returning to Appearance in same tab must restore {saved_appearance_y}, got {restored_appearance_y}"
     );
 
-    // 4. 钻入二级子页：从顶部开始；弹出返回父页：恢复父页位置。
     rt.state_mut().1.push_subpage("detail");
     rt.invalidate();
     let _ = rt.frame(0.0);
@@ -4502,7 +4412,6 @@ fn settings_content_scroll_isolated_per_route_and_ephemeral() {
         "Popping back to parent page must restore {saved_appearance_y}, got {after_pop_y}"
     );
 
-    // 5. 全页搜索查询词变化时派发独立滚动 ID，确保新结果从顶部开始。
     let (q1_id, q1_persist) = cfg.resolve_search_results_scroll_target("proxy");
     let (q2_id, q2_persist) = cfg.resolve_search_results_scroll_target("font");
     assert_eq!(q1_persist, ScrollPersistence::Ephemeral);
@@ -4532,7 +4441,6 @@ fn settings_search_bar_config_and_external_docking_preserve_key_and_overlay() {
     use unbound_math::Vec2;
     use unbound_widgets::{InputDropdownState, ScrollPersistence, input_dropdown_scroll_node};
 
-    // 1. 默认 show_search_bar 为 true，with_search_bar(false) 正确关闭。
     let default_cfg = SettingsViewConfig::new(Locale::EnUs);
     assert!(default_cfg.show_search_bar);
     let hidden_cfg = SettingsViewConfig::new(Locale::EnUs).with_search_bar(false);
@@ -4567,7 +4475,6 @@ fn settings_search_bar_config_and_external_docking_preserve_key_and_overlay() {
             let mut hooks = NoopSettingsHooks;
             let cfg = SettingsViewConfig::new(Locale::EnUs).with_search_bar(!state.docked_external);
             if state.docked_external {
-                // 模拟带有 NodeFlags::CLIP 的融合标题栏 center 容器。
                 let header_desc = RawNodeDesc::container()
                     .row()
                     .width(Dim::percent(100.0))
@@ -4601,7 +4508,6 @@ fn settings_search_bar_config_and_external_docking_preserve_key_and_overlay() {
     let mut rt = AppRuntime::new(DockApp, Vec2::new(1280.0, 800.0));
     let _ = rt.frame(0.0);
 
-    // 2. 页内态：默认挂载 SETTINGS_SEARCH_INPUT_KEY，无查询时不挂载下拉浮层。
     assert!(
         rt.context()
             .widget_rect(SETTINGS_SEARCH_INPUT_KEY)
@@ -4615,7 +4521,6 @@ fn settings_search_bar_config_and_external_docking_preserve_key_and_overlay() {
         "empty search query must not render SETTINGS_SEARCH_DROPDOWN_KEY"
     );
 
-    // Tab 聚焦侧栏搜索框并输入查询词（宽屏下搜索框位于侧边栏标题下方，首次 Tab 即聚焦）。
     let _ = rt.key(AppKey::Tab, true, Modifiers::default());
     assert_eq!(rt.context().focused_raw(), Some(SETTINGS_SEARCH_INPUT_KEY));
     rt.context_mut()
@@ -4631,8 +4536,6 @@ fn settings_search_bar_config_and_external_docking_preserve_key_and_overlay() {
     rt.state_mut().view_state = vs;
     assert!(rt.state().view_state.search_dropdown_open);
 
-    // 3. 切换为外部停靠态（show_search_bar=false + 标题栏 CLIP 容器挂载 settings_search_bar）：
-    //    焦点、文本值、搜索框键与联想下拉键均保持一致，且下拉以独立浮层输出不受 CLIP 裁剪。
     rt.state_mut().docked_external = true;
     rt.invalidate();
     let _ = rt.frame(0.0);
@@ -4679,7 +4582,6 @@ fn settings_search_bar_config_and_external_docking_preserve_key_and_overlay() {
         "docked search bar with query and open flag must mount SETTINGS_SEARCH_DROPDOWN_KEY"
     );
 
-    // 4. 再切回页内态：焦点与搜索文本仍保持不丢失。
     rt.state_mut().docked_external = false;
     rt.invalidate();
     let _ = rt.frame(0.0);
@@ -4824,7 +4726,6 @@ fn settings_search_bar_sidebar_placement_single_instance_and_alignment() {
             .count()
     };
 
-    // 1. 宽屏侧栏态（1280x800，show_sidebar=true）：仅挂载 1 次，左缘严格对齐 12px，占满侧栏净宽 (260 - 24 = 236px)。
     let mut rt_wide = AppRuntime::new(
         PlacementApp {
             show_sidebar: true,
@@ -4855,7 +4756,6 @@ fn settings_search_bar_sidebar_placement_single_instance_and_alignment() {
         wide_rect.width()
     );
 
-    // 2. 窄屏抽屉关闭态（720x800，show_sidebar=true，nav_drawer_open=false）：仅挂载 1 次，回退至内容区。
     let mut rt_narrow_closed = AppRuntime::new(
         PlacementApp {
             show_sidebar: true,
@@ -4879,7 +4779,6 @@ fn settings_search_bar_sidebar_placement_single_instance_and_alignment() {
         narrow_rect.origin.x
     );
 
-    // 3. 窄屏抽屉展开态（720x800，show_sidebar=true，nav_drawer_open=true）：抽屉内严禁重复挂载，全树仍严格为 1 次。
     let mut rt_narrow_open = AppRuntime::new(
         PlacementApp {
             show_sidebar: true,
@@ -4894,7 +4793,6 @@ fn settings_search_bar_sidebar_placement_single_instance_and_alignment() {
         "narrow open-drawer mode must not duplicate SETTINGS_SEARCH_INPUT_KEY inside drawer"
     );
 
-    // 4. 无侧栏态（1280x800，show_sidebar=false）：仅挂载 1 次，回退至内容区。
     let mut rt_no_sidebar = AppRuntime::new(
         PlacementApp {
             show_sidebar: false,
@@ -5017,7 +4915,6 @@ fn network_advanced_expander_auto_expands_on_search_highlight() {
     let mut rt = AppRuntime::new(NetApp, Vec2::new(1280.0, 900.0));
     let _ = rt.frame(0.0);
 
-    // 默认折叠高级设置/档案管理，但连通性自检 AlertDesc 正常渲染且处于高优先级位置。
     assert!(
         rt.context()
             .widget_rect(super::SETTINGS_EXPANDER_NETWORK_ADVANCED_KEY)
@@ -5029,7 +4926,6 @@ fn network_advanced_expander_auto_expands_on_search_highlight() {
             .is_none()
     );
 
-    // 命中 network.profile_mode 搜索高亮时自动展开并呈现档案来源选择器。
     rt.state_mut().1.highlighted_item_id = Some("network.profile_mode".to_owned());
     rt.request_full_rebuild();
     let _ = rt.frame(0.016);

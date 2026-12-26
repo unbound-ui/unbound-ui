@@ -1,7 +1,3 @@
-//! 颜色选择下拉按钮（`ColorPickerButton`）。
-//!
-//! 对齐 Windows Community Toolkit 8.2 `ColorPickerButton`：
-//! 以标准按钮外框承载左侧颜色色块与右侧下拉指示箭头，并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -15,32 +11,21 @@ use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 按钮与色块圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const BUTTON_RADIUS: f32 = 4.0;
-/// 按钮内边距（逻辑像素）。
 const BUTTON_PADDING: f32 = 6.0;
-/// 左侧色块宽度（逻辑像素）。
 const SWATCH_WIDTH: f32 = 34.0;
-/// 下拉箭头区域宽度（逻辑像素）。
 const CHEVRON_AREA_WIDTH: f32 = 20.0;
-/// 辅助文本字号（逻辑像素）。
 const LABEL_FONT_SIZE: f32 = 12.0;
 
-/// 颜色选择下拉按钮的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColorPickerButtonDesc {
-    /// 按钮外框矩形。
     pub rect: Rect,
-    /// 当前选中颜色的十六进制表示（如 `"#0078D4"`）。
     pub selected_color_hex: String,
-    /// 可选无障碍与附加标签。
     pub label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl ColorPickerButtonDesc {
-    /// 创建指定外框与初始颜色值的颜色选择按钮描述符。
     #[must_use]
     pub fn new(rect: Rect, selected_color_hex: impl Into<String>) -> Self {
         Self {
@@ -51,33 +36,28 @@ impl ColorPickerButtonDesc {
         }
     }
 
-    /// 设置附加展示文本。
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 与 WinUI 3 WCT `ColorPickerButton` 对齐的默认样例描述符（默认 `"#0078D4"`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "#0078D4")
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 精确解析十六进制颜色字符串为 sRGB RGBA8（支持 `#RGB`、`RGB`、`#RRGGBB`、`RRGGBB`、`#RRGGBBAA`、`RRGGBBAA`）。
 fn parse_hex_rgba8(text: &str) -> Option<[u8; 4]> {
     let digits = text.trim().trim_start_matches('#');
     let nibble = |c: u8| match c {
@@ -105,7 +85,6 @@ fn parse_hex_rgba8(text: &str) -> Option<[u8; 4]> {
     }
 }
 
-/// 发射颜色选择按钮图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_color_picker_button(
     node: u64,
@@ -115,7 +94,6 @@ pub fn emit_color_picker_button(
     emit_color_picker_button_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射颜色选择按钮图元，并通过外部字形塑形回调绘制可选附加文本。
 #[must_use]
 pub fn emit_color_picker_button_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -201,7 +179,6 @@ pub fn emit_color_picker_button_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Gly
         0.0,
         layer_z,
     );
-    // 非禁用态优先按 selected_color_hex 填充真实颜色；解析失败回退 Token::PRIMARY。
     if !disabled {
         if let Some(rgba) = parse_hex_rgba8(&desc.selected_color_hex) {
             swatch_prim.fill_token_or_uv = pack_rgba8(rgba);
@@ -219,7 +196,6 @@ pub fn emit_color_picker_button_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Gly
         emit_glyphs(&quads, text_color, glyph_z, &mut primitives, &mut payloads);
     }
 
-    // 右侧向下展开箭头（两条退化二次贝塞尔直线段）。
     let chevron_cx = (desc.rect.origin.x + desc.rect.width() - CHEVRON_AREA_WIDTH * 0.5 - 2.0)
         .max(swatch_rect.origin.x + swatch_w);
     let chevron_cy = desc.rect.origin.y + desc.rect.height() * 0.5;

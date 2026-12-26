@@ -1,40 +1,22 @@
-//! 两帧之间的差异，表现为上传计划（Diff）与自动物理像素脏区推导（ADR-0107）。
-//!
-//! UI 帧从应用状态重建，因此每帧都拥有*完整*场景。全部重新上传会造成浪费：
-//! 悬停仅重绘单个控件，而一个控件在数千个图元的场景中仅占少数几个图元。
-//!
-//! [`diff_primitives`] 回答渲染器唯一关心的问题——“图元池中哪些字节范围已过期？”——
-//! 当切片补丁无法修复图元池时则拒绝使用补丁，从而确保渲染器始终拥有正确的回退方案。
-//! [`diff_primitives_with_damage`] 在此基础上自动推导变化图元与载荷在物理像素空间的
-//! 最小外包脏区 [`DamageRect`]，供 GPU 侧 Swapchain Damage Ring 与 `cull.comp` 剔除使用。
-
 use unbound_gpu::damage::DamageRect;
 use unbound_gpu::data::{
     CLIP_NONE, GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform, TRANSFORM_INDEX_MASK,
 };
 
-/// 逻辑世界块边长，与 `shaders/common.glsl` 中的 `CHUNK_SIZE` 严格镜像。
 const CHUNK_SIZE: f32 = 4096.0;
 
-/// 物理像素抗锯齿与像素网格对齐保守出血余量（与 `cull.comp` 2px 守卫对称）。
 const DAMAGE_AA_BLEED_PX: f32 = 2.0;
 
-/// 图元池中发生变化的单个切片，以 `[start, end)` 图元索引表示。
 pub type Range = (u32, u32);
 
-/// 两帧之间的变化类型。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SceneDiff {
-    /// 无任何变化：无需上传。
     Identical,
-    /// 仅图元*内容*发生变化，渲染器可精确修补这些切片并保留图元池其余部分。
     Ranges(Vec<Range>),
-    /// 帧结构发生变化——图元数量改变，或变换/裁剪/载荷表改变——切片补丁无法修复。
     Whole,
 }
 
 impl SceneDiff {
-    /// 对于包含 `primitives` 个图元的帧，此差异将通过总线传输的字节数。
     #[must_use]
     pub fn bytes(&self, primitives: usize) -> u32 {
         let stride = core::mem::size_of::<GpuPrimitiveInstance>();
@@ -48,15 +30,11 @@ impl SceneDiff {
         }
     }
 
-    /// 渲染器是否需要推进上传代数。
-    ///
-    /// 切片补丁无需推进：图元池版本号不变，仅更新部分内容。其余情况均需推进。
     #[must_use]
     pub fn bumps_generation(&self) -> bool {
         matches!(self, Self::Whole)
     }
 
-    /// 需要修补的范围列表，或空切片。
     #[must_use]
     pub fn ranges(&self) -> &[Range] {
         match self {
@@ -66,25 +44,12 @@ impl SceneDiff {
     }
 }
 
-/// 结合图元池增量上传计划与自动物理像素脏区的差分结果（ADR-0107）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SceneDiffWithDamage {
-    /// 图元池增量上传计划。
     pub diff: SceneDiff,
-    /// 自动推导出的物理像素脏区并集：
-    /// - `None`：发生全帧结构变更或无法精确局部化，须回退全帧 `LOAD_OP_CLEAR`；
-    /// - `Some(DamageRect::EMPTY)`：像素内容无变化；
-    /// - `Some(rect)`：变化图元旧/新几何并集裁剪至视口后的物理像素脏区。
     pub damage: Option<DamageRect>,
 }
 
-/// 计算两个图元列表之间的差异。
-///
-/// `structure_changed` 表示图元*索引指向*的表（变换、裁剪、载荷）是否发生变化。
-/// 补丁仅写入图元本身，因此即使图元数量未变，表结构变化也会使整个图元池失效。
-///
-/// 仅当补丁成本低于重新上传整个场景时才值得使用：超过半数图元变化时直接整帧重传，
-/// 因为驱动遍历补丁列表的耗时将高于直接拷贝字节。
 #[must_use]
 pub fn diff_primitives(
     previous: &[GpuPrimitiveInstance],
@@ -126,13 +91,6 @@ pub fn diff_primitives(
     SceneDiff::Ranges(ranges)
 }
 
-/// 计算单个 UI 图元在物理像素空间中的保守外包脏区矩形（与 `cull.comp` 严格镜像）。
-///
-/// 完整纳入：
-/// 1. 图元阴影外扩（`shadow_blur * 3.0`）；
-/// 2. 仿射变换 `transforms[transform_idx & TRANSFORM_INDEX_MASK]` 对四角点的线性映射与平移；
-/// 3. 裁剪节点 `clips[clip_idx].aabb_clip` 局部空间求交；
-/// 4. 2px 物理像素抗锯齿外扩出血与视口 `(viewport_width, viewport_height)` 钳制。
 #[must_use]
 pub fn primitive_physical_damage_rect(
     prim: &GpuPrimitiveInstance,
@@ -177,7 +135,6 @@ pub fn primitive_physical_damage_rect(
     let mut aabb_max_x = f32::NEG_INFINITY;
     let mut aabb_max_y = f32::NEG_INFINITY;
     for (cx, cy) in corners {
-        // `GpuTransform::linear` 为列主序 `[m00, m10, m01, m11]`，与 GLSL `mat2` 一致。
         let tx = transform.linear[0] * cx + transform.linear[2] * cy + transform.translation[0];
         let ty = transform.linear[1] * cx + transform.linear[3] * cy + transform.translation[1];
         aabb_min_x = aabb_min_x.min(tx);
@@ -194,7 +151,6 @@ pub fn primitive_physical_damage_rect(
         return DamageRect::EMPTY;
     }
 
-    // 与裁剪节点 `aabb_clip` 在 chunk 局部空间求交。
     if prim.clip_idx != CLIP_NONE
         && let Some(clip) = clips.get(prim.clip_idx as usize)
     {
@@ -228,14 +184,6 @@ pub fn primitive_physical_damage_rect(
     DamageRect::new(rx0, ry0, rx1, ry1).clamp_to_extent(viewport_width, viewport_height)
 }
 
-/// 对比前后帧图元、载荷表与双帧变换表，同时产出增量上传计划 [`SceneDiff`] 与物理像素脏区 [`DamageRect`]。
-///
-/// - 当 `structure_changed` 为真、或图元数量 / 载荷表长度变化时，返回 `damage: None` 触发全帧安全回退；
-/// - 若图元数量与载荷表长度恒定且无结构性变化，即使上传策略因微场景半数以上变更选择 [`SceneDiff::Whole`]，
-///   仍精确推导局部脏区 `Some(damage)`，不无故退化为全屏重绘；
-/// - 对每对 `(old, new)` 校验 `old != new || payload_changed || prev_xform(old) != curr_xform(new)`，
-///   分别基于 `previous_transforms` 与 `current_transforms` 计算 `old_rect.union(new_rect)`
-///   （自动涵盖四角点仿射外扩 AABB、阴影外扩、裁剪求交与 2px 物理 AA 出血），彻底消除变换与归零末帧残影。
 #[expect(clippy::too_many_arguments)]
 #[must_use]
 pub fn diff_primitives_with_damage(
@@ -330,7 +278,6 @@ mod tests {
     use super::*;
     use unbound_gpu::data::{BlendMode, PrimFlags, PrimType, SubElement};
 
-    /// 生成 `count` 个互不相同的图元列表，以便区分单个图元的变更。
     fn frame(count: usize) -> Vec<GpuPrimitiveInstance> {
         (0..count)
             .map(|index| GpuPrimitiveInstance {
@@ -387,12 +334,10 @@ mod tests {
 
     #[test]
     fn a_hover_patches_only_its_own_primitives() {
-        // 同屏 100 个控件，每个包含 8 个图元。
         const CONTROLS: usize = 100;
         const PER_CONTROL: usize = 8;
         let previous = frame(CONTROLS * PER_CONTROL);
         let mut current = previous.clone();
-        // 第 5 个控件发生变化：连续 8 个图元。
         let first = 4 * PER_CONTROL;
         for prim in &mut current[first..first + PER_CONTROL] {
             prim.local_pos[1] += 1.0;
@@ -451,7 +396,6 @@ mod tests {
 
     #[test]
     fn a_changed_transform_table_uploads_the_whole_frame() {
-        // 图元列表完全相同，但变换表中的某个索引含义已变，若打补丁则会绘制旧几何。
         let previous = frame(100);
         let current = previous.clone();
         assert_eq!(diff_primitives(&previous, &current, true), SceneDiff::Whole);
@@ -461,7 +405,6 @@ mod tests {
     fn a_patch_that_costs_more_than_half_the_frame_gives_up() {
         let previous = frame(100);
         let mut current = previous.clone();
-        // 100 个图元中有 60 个发生变化：补丁列表开销高于其节省的拷贝量。
         for prim in &mut current[..60] {
             prim.local_pos[1] += 1.0;
         }
@@ -473,7 +416,6 @@ mod tests {
 
     #[test]
     fn damage_derivation_includes_shadow_aa_bleed_transform_and_clip() {
-        // 2x DPI + 4px 阴影（外扩 12px 逻辑）+ 2px 物理 AA 出血 + 裁剪求交。
         let transforms = [
             GpuTransform::IDENTITY,
             GpuTransform {
@@ -490,10 +432,6 @@ mod tests {
             make_rect_prim(60.0, 60.0, 20.0, 20.0, 4.0, 1, 0),
         ];
         let mut curr = prev.clone();
-        // 仅修改第 3 个图元（向右移动 10px 逻辑）：
-        // old 变换后 [70, 80]..[90, 100]，加 shadow*3=12 -> [58, 68]..[102, 112]，均在 clip [50..150] 内；
-        // new 变换后 [80, 80]..[100, 100]，加 shadow*3=12 -> [68, 68]..[112, 112]；
-        // 并集逻辑 [58, 68]..[112, 112]，乘 2x DPI -> [116, 136]..[224, 224]，加 2px AA -> [114, 134]..[226, 226]。
         curr[2].local_pos[0] = 70.0;
 
         let res = diff_primitives_with_damage(
@@ -512,7 +450,6 @@ mod tests {
         assert_eq!(res.diff, SceneDiff::Ranges(vec![(2, 3)]));
         assert_eq!(res.damage, Some(DamageRect::new(114, 134, 226, 226)));
 
-        // 当图元变化且被 clip 完全裁切至可见区域时，脏区不会越出 clip + 2px AA。
         prev[2] = make_rect_prim(140.0, 140.0, 30.0, 30.0, 0.0, 0, 0);
         curr[2] = make_rect_prim(142.0, 140.0, 30.0, 30.0, 0.0, 0, 0);
         let clipped = diff_primitives_with_damage(
@@ -533,7 +470,6 @@ mod tests {
 
     #[test]
     fn damage_derivation_detects_arc_payload_only_rotation() {
-        // 模拟 SpinnerDesc / SyncSpin：图元本身未变，仅 GpuPayload 角度变化。
         let mut arc_prim = make_rect_prim(40.0, 50.0, 32.0, 32.0, 0.0, 0, CLIP_NONE);
         arc_prim.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
             PrimType::Arc,
@@ -605,7 +541,6 @@ mod tests {
             ),
         ];
 
-        // 1. 平移帧：图元本身未变，仅变换表项 1 从 tx=0 移至 tx=12。
         let prev_t_move = [
             GpuTransform::IDENTITY,
             GpuTransform::from_affine(Affine2::translation(Vec2::new(0.0, 0.0))),
@@ -634,7 +569,6 @@ mod tests {
             primitive_physical_damage_rect(&base[3], &curr_t_move, &[], 1.0, 1920, 1080);
         assert_eq!(move_res.damage, Some(expected_old.union(expected_new)));
 
-        // 2. 旋转帧：绕中心旋转 45° 外扩 AABB（四角点仿射外扩）。
         let pivot = Vec2::new(110.0, 110.0);
         let curr_t_rot = [
             GpuTransform::IDENTITY,
@@ -666,7 +600,6 @@ mod tests {
             "45-deg rotated 20x20 rect must expand AABB"
         );
 
-        // 3. 归零收敛末帧：transform_idx 从 `1 | ANIMATED` 复位为 `0`，新表缩回仅含 IDENTITY。
         let prev_prims = base.clone();
         base[3].transform_idx = 0;
         let reset_t = [GpuTransform::IDENTITY];
@@ -689,7 +622,6 @@ mod tests {
         let reset_new = primitive_physical_damage_rect(&base[3], &reset_t, &[], 1.0, 1920, 1080);
         assert_eq!(reset_res.damage, Some(reset_old.union(reset_new)));
 
-        // 4. 微场景（仅 2 个图元且 1 个变化，dirty*2 >= total 触发 SceneDiff::Whole）仍保留局部脏区而非退化 None。
         let micro_prev = vec![
             make_rect_prim(0.0, 0.0, 20.0, 20.0, 0.0, 0, CLIP_NONE),
             make_rect_prim(

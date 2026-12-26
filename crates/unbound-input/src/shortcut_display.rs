@@ -1,13 +1,3 @@
-//! 快捷键统一展示方言、安全字符串解析器、展示中间表示（IR）与无障碍播报生成。
-//!
-//! 本模块实现 `ADR-0064` 定义的纯数据与语义层能力，零渲染依赖：
-//! * [`KeyDisplayDialect`]：显式可注入的平台方言（`Windows` / `MacOs` / `Linux` / `CompactSymbols`），
-//!   彻底消除 `Meta` 与 `Win` 分裂；
-//! * [`parse_shortcut_str`]：防 panic、禁止 `Box::leak` 的安全字符串解析器，支持 `' / '` 备选分支、
-//!   `,` 多步连击、`+` 组合键（含 `Ctrl++`）及 `mouse-*` / `wheel-*` 与 `:ActionLabel` 后缀；
-//! * [`ShortcutDisplaySpec`]：统一展示 IR，支持从 [`InputChord`]、[`InputSequence`]、
-//!   [`EffectiveBinding`] 与 [`CommandRegistry`] 构建，并生成可读的英文读屏描述与纯文本。
-
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use std::fmt;
@@ -20,22 +10,15 @@ use crate::shortcut::{
     WheelDirection,
 };
 
-/// 字符串解析最大允许字节长度，防止恶意超长输入。
 const MAX_SHORTCUT_STR_BYTES: usize = 512;
 
-/// 单个未知自定义键名最大允许字符数。
 const MAX_UNKNOWN_KEY_CHARS: usize = 24;
 
-/// 按键显示方言。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum KeyDisplayDialect {
-    /// Windows 桌面风格（`Ctrl`、`Alt`、`Shift`、`Win`）。
     Windows,
-    /// macOS 桌面风格（`Ctrl`、`Opt`、`Shift`、`Cmd`）。
     MacOs,
-    /// Linux 桌面风格（`Ctrl`、`Alt`、`Shift`、`Super`）。
     Linux,
-    /// 紧凑符号风格（`⌃`、`⌥`、`⇧`、`⌘`、`↑`、`⎋` 等，隐藏 `+` 连接符）。
     CompactSymbols,
 }
 
@@ -46,7 +29,6 @@ impl Default for KeyDisplayDialect {
 }
 
 impl KeyDisplayDialect {
-    /// 返回当前编译目标平台的默认显示方言。
     #[must_use]
     pub const fn host_default() -> Self {
         if cfg!(target_os = "macos") {
@@ -58,13 +40,11 @@ impl KeyDisplayDialect {
         }
     }
 
-    /// 是否为紧凑符号方言。
     #[must_use]
     pub const fn is_compact(self) -> bool {
         matches!(self, Self::CompactSymbols)
     }
 
-    /// 格式化独立修饰键的显示文案。
     #[must_use]
     pub const fn modifier_label(self, modifier: ModifierKey) -> &'static str {
         match (self, modifier) {
@@ -84,7 +64,6 @@ impl KeyDisplayDialect {
         }
     }
 
-    /// 格式化独立修饰键的英文读屏完整名称。
     #[must_use]
     pub const fn modifier_a11y_label(self, modifier: ModifierKey) -> &'static str {
         match (self, modifier) {
@@ -98,7 +77,6 @@ impl KeyDisplayDialect {
         }
     }
 
-    /// 格式化鼠标按键的纯文本短名。
     #[must_use]
     pub fn mouse_button_label(self, button: MouseButton) -> String {
         match button {
@@ -111,7 +89,6 @@ impl KeyDisplayDialect {
         }
     }
 
-    /// 格式化鼠标按键的英文读屏名称。
     #[must_use]
     pub fn mouse_button_a11y_label(self, button: MouseButton) -> String {
         match button {
@@ -124,7 +101,6 @@ impl KeyDisplayDialect {
         }
     }
 
-    /// 格式化滚轮方向的纯文本短名。
     #[must_use]
     pub const fn wheel_direction_label(self, direction: WheelDirection) -> &'static str {
         match (self, direction) {
@@ -139,7 +115,6 @@ impl KeyDisplayDialect {
         }
     }
 
-    /// 格式化滚轮方向的英文读屏名称。
     #[must_use]
     pub const fn wheel_direction_a11y_label(self, direction: WheelDirection) -> &'static str {
         match direction {
@@ -151,7 +126,6 @@ impl KeyDisplayDialect {
     }
 }
 
-/// 将任意键名字符串按指定方言规范化为统一展示标签（如 `"ctrl"` -> `"Ctrl"`、`"escape"` -> `"Esc"`/`"⎋"`）。
 #[must_use]
 pub fn normalize_key_label(raw: &str, dialect: KeyDisplayDialect) -> String {
     let trimmed = raw.trim();
@@ -279,7 +253,6 @@ pub fn normalize_key_label(raw: &str, dialect: KeyDisplayDialect) -> String {
     }
 }
 
-/// 将任意键名规范化为无障碍英文完整名称。
 fn key_a11y_label(canonical: &str, dialect: KeyDisplayDialect) -> String {
     match canonical.to_ascii_lowercase().as_str() {
         "ctrl" | "control" => dialect.modifier_a11y_label(ModifierKey::Ctrl).to_owned(),
@@ -311,17 +284,13 @@ fn key_a11y_label(canonical: &str, dialect: KeyDisplayDialect) -> String {
     }
 }
 
-/// 单个键帽展示令牌 IR（区分键盘、鼠标按键与滚轮方向）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum KeyCapTokenIr {
-    /// 键盘按键（存规范化标准键名，如 `"Ctrl"`、`"Meta"`、`"ArrowUp"`、`"P"`）。
     Keyboard(String),
-    /// 鼠标按键微图元及可选动作标签（如 `mouse-left:Drag`）。
     Mouse {
         button: MouseButton,
         action_label: Option<String>,
     },
-    /// 滚轮方向微图元及可选动作标签（如 `wheel-up:Zoom`）。
     Wheel {
         direction: WheelDirection,
         action_label: Option<String>,
@@ -329,7 +298,6 @@ pub enum KeyCapTokenIr {
 }
 
 impl KeyCapTokenIr {
-    /// 按指定方言格式化键帽展示文案。
     #[must_use]
     pub fn display_label(&self, dialect: KeyDisplayDialect) -> String {
         match self {
@@ -351,7 +319,6 @@ impl KeyCapTokenIr {
         }
     }
 
-    /// 按指定方言生成英文读屏描述。
     #[must_use]
     pub fn a11y_label(&self, dialect: KeyDisplayDialect) -> String {
         match self {
@@ -379,15 +346,12 @@ impl KeyCapTokenIr {
     }
 }
 
-/// 单步和弦展示 IR（同一时刻按下的修饰键与主键集合）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ShortcutStepIr {
-    /// 按展示顺序排列的键帽令牌列表。
     pub tokens: Vec<KeyCapTokenIr>,
 }
 
 impl ShortcutStepIr {
-    /// 从 [`InputChord`] 构建单步展示 IR。
     #[must_use]
     pub fn from_chord(chord: InputChord) -> Self {
         let mut tokens = Vec::with_capacity(5);
@@ -432,7 +396,6 @@ impl ShortcutStepIr {
         Self { tokens }
     }
 
-    /// 格式化单步的纯文本展示。
     #[must_use]
     pub fn plain_text(&self, dialect: KeyDisplayDialect) -> String {
         let sep = if dialect.is_compact() { "" } else { "+" };
@@ -444,7 +407,6 @@ impl ShortcutStepIr {
         parts.join(sep)
     }
 
-    /// 生成单步的英文读屏描述。
     #[must_use]
     pub fn a11y_label(&self, dialect: KeyDisplayDialect) -> String {
         let parts: Vec<String> = self.tokens.iter().map(|t| t.a11y_label(dialect)).collect();
@@ -452,15 +414,12 @@ impl ShortcutStepIr {
     }
 }
 
-/// 单条备选快捷键分支 IR（支持单步或多步连击序列）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ShortcutBranchIr {
-    /// 组成该分支的有序连击步骤。
     pub steps: Vec<ShortcutStepIr>,
 }
 
 impl ShortcutBranchIr {
-    /// 从 [`InputSequence`] 构建分支 IR。
     #[must_use]
     pub fn from_sequence(sequence: &InputSequence) -> Self {
         let steps = sequence
@@ -472,14 +431,12 @@ impl ShortcutBranchIr {
         Self { steps }
     }
 
-    /// 格式化整条分支的纯文本展示（多步用 `", "` 连接）。
     #[must_use]
     pub fn plain_text(&self, dialect: KeyDisplayDialect) -> String {
         let parts: Vec<String> = self.steps.iter().map(|s| s.plain_text(dialect)).collect();
         parts.join(", ")
     }
 
-    /// 生成整条分支的英文读屏描述（多步用 `", then "` 连接）。
     #[must_use]
     pub fn a11y_label(&self, dialect: KeyDisplayDialect) -> String {
         let parts: Vec<String> = self.steps.iter().map(|s| s.a11y_label(dialect)).collect();
@@ -487,23 +444,18 @@ impl ShortcutBranchIr {
     }
 }
 
-/// 快捷键完整展示规格 IR（支持备选分支、连击序列、鼠标滚轮与触发时机）。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ShortcutDisplaySpec {
-    /// 备选快捷键分支列表（主绑定在索引 0，其余为 `' / '` 备选）。
     pub branches: Vec<ShortcutBranchIr>,
-    /// 可选触发时机（`None` 或 `Some(TriggerPhase::Press)` 不显示额外徽章）。
     pub phase: Option<TriggerPhase>,
 }
 
 impl ShortcutDisplaySpec {
-    /// 从分支集合与触发时机构建展示规格。
     #[must_use]
     pub fn from_branches(branches: Vec<ShortcutBranchIr>, phase: Option<TriggerPhase>) -> Self {
         Self { branches, phase }
     }
 
-    /// 从单个 [`InputChord`] 构建展示规格。
     #[must_use]
     pub fn from_chord(chord: InputChord) -> Self {
         Self {
@@ -514,7 +466,6 @@ impl ShortcutDisplaySpec {
         }
     }
 
-    /// 从 [`InputSequence`] 构建展示规格。
     #[must_use]
     pub fn from_sequence(sequence: &InputSequence) -> Self {
         if sequence.is_empty() {
@@ -526,7 +477,6 @@ impl ShortcutDisplaySpec {
         }
     }
 
-    /// 从 [`EffectiveBinding`] 构建展示规格（若命令已解绑则返回 `None`）。
     #[must_use]
     pub fn from_effective_binding(binding: &EffectiveBinding) -> Option<Self> {
         let seq = binding.sequence.as_ref()?;
@@ -540,14 +490,12 @@ impl ShortcutDisplaySpec {
         })
     }
 
-    /// 附加或替换触发时机。
     #[must_use]
     pub const fn with_phase(mut self, phase: Option<TriggerPhase>) -> Self {
         self.phase = phase;
         self
     }
 
-    /// 仅保留主绑定分支（用于窄容器降级裁掉备选分支）。
     #[must_use]
     pub fn primary_only(&self) -> Self {
         Self {
@@ -556,13 +504,11 @@ impl ShortcutDisplaySpec {
         }
     }
 
-    /// 是否不包含任何有效按键步骤。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.branches.is_empty() || self.branches.iter().all(|b| b.steps.is_empty())
     }
 
-    /// 返回需要展示的非默认触发时机短标签（`Press` 返回 `None`）。
     #[must_use]
     pub const fn non_default_phase_badge(&self) -> Option<&'static str> {
         match self.phase {
@@ -582,7 +528,6 @@ impl ShortcutDisplaySpec {
         }
     }
 
-    /// 返回触发时机的英文读屏名称。
     #[must_use]
     pub const fn phase_a11y_label(&self) -> Option<&'static str> {
         match self.phase {
@@ -602,7 +547,6 @@ impl ShortcutDisplaySpec {
         }
     }
 
-    /// 按指定方言生成纯文本展示（如 `"Ctrl+Shift+P"`、`"⌃⇧P"`、`"Enter / Space"`）。
     #[must_use]
     pub fn plain_text(&self, dialect: KeyDisplayDialect) -> String {
         if self.is_empty() {
@@ -620,7 +564,6 @@ impl ShortcutDisplaySpec {
         }
     }
 
-    /// 按指定方言生成完整英文读屏描述（如 `"Control + Shift + P"`、`"Control + K, then Control + S"`）。
     #[must_use]
     pub fn a11y_label(&self, dialect: KeyDisplayDialect) -> String {
         if self.is_empty() {
@@ -639,22 +582,14 @@ impl ShortcutDisplaySpec {
     }
 }
 
-/// 快捷键字符串解析错误。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShortcutParseError {
-    /// 输入为空或仅包含空白字符。
     Empty,
-    /// 输入超过最大长度限制。
     TooLong { len: usize, max: usize },
-    /// 存在空的备选分支（如 `"Ctrl+S / "`）。
     EmptyBranch,
-    /// 存在空的连击步骤（如 `"Ctrl+K, "`）。
     EmptyStep,
-    /// 存在空的键帽令牌（如 `"Ctrl+"`）。
     EmptyToken,
-    /// 鼠标或滚轮动作标签为空（如 `"mouse-left:"`）。
     EmptyActionLabel,
-    /// 非法或不可接受的键帽令牌。
     InvalidToken(String),
 }
 
@@ -676,17 +611,6 @@ impl fmt::Display for ShortcutParseError {
 
 impl std::error::Error for ShortcutParseError {}
 
-/// 安全解析快捷键展示字符串（无 panic、绝不调用 `Box::leak`）。
-///
-/// 支持语法：
-/// - `' / '` 分隔的备选分支（如 `"Enter / Space"`）；
-/// - `,` 分隔的多步连击序列（如 `"Ctrl+K, Ctrl+S"`，同时安全保留 `Ctrl+,`）；
-/// - `+` 分隔的组合键（如 `"Ctrl+Shift+P"`、`Ctrl++`）；
-/// - 鼠标与滚轮语法及可选 `:ActionLabel` 后缀（如 `mouse-left:Drag`、`wheel-up:Zoom`）。
-///
-/// # Errors
-///
-/// 当输入为空、超长、包含空分支/空步骤/空令牌或包含非法控制字符时返回 [`ShortcutParseError`]。
 pub fn parse_shortcut_str(raw: &str) -> Result<ShortcutDisplaySpec, ShortcutParseError> {
     if raw.len() > MAX_SHORTCUT_STR_BYTES {
         return Err(ShortcutParseError::TooLong {
@@ -722,7 +646,6 @@ pub fn parse_shortcut_str(raw: &str) -> Result<ShortcutDisplaySpec, ShortcutPars
     })
 }
 
-/// 将单条分支按 `,` 拆分为连击步骤，同时保留 `Ctrl+,` 中的逗号主键。
 fn split_sequence_steps(branch: &str) -> Result<Vec<&str>, ShortcutParseError> {
     let mut steps = Vec::new();
     let mut start = 0usize;
@@ -730,8 +653,6 @@ fn split_sequence_steps(branch: &str) -> Result<Vec<&str>, ShortcutParseError> {
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i] == b',' {
-            // 若逗号紧跟在 `+` 之后（如 `Ctrl+,`），且后面没有更多非空白字符或后续紧接结束，
-            // 则视为逗号主键而非连击分隔符。
             let preceded_by_plus = i > 0 && bytes[..i].ends_with(b"+");
             let rest_empty = branch.get(i + 1..).unwrap_or("").trim().is_empty();
             if preceded_by_plus && rest_empty {
@@ -757,7 +678,6 @@ fn split_sequence_steps(branch: &str) -> Result<Vec<&str>, ShortcutParseError> {
     Ok(steps)
 }
 
-/// 解析单步和弦中的 `+` 分隔键帽列表，正确处理 `+` 与 `Ctrl++`。
 fn parse_step_tokens(step: &str) -> Result<Vec<KeyCapTokenIr>, ShortcutParseError> {
     let trimmed = step.trim();
     if trimmed.is_empty() {
@@ -802,7 +722,6 @@ fn parse_step_tokens(step: &str) -> Result<Vec<KeyCapTokenIr>, ShortcutParseErro
     Ok(tokens)
 }
 
-/// 解析单个键帽令牌（键盘键、鼠标按键或滚轮方向）。
 fn parse_single_token(raw: &str) -> Result<KeyCapTokenIr, ShortcutParseError> {
     let tok = raw.trim();
     if tok.is_empty() {
@@ -812,7 +731,6 @@ fn parse_single_token(raw: &str) -> Result<KeyCapTokenIr, ShortcutParseError> {
         return Err(ShortcutParseError::InvalidToken(tok.to_owned()));
     }
 
-    // 检查鼠标与滚轮前缀（含可选 `:ActionLabel` 后缀）。
     let (head, action_label) = match tok.split_once(':') {
         Some((prefix, action)) if is_mouse_or_wheel_prefix(prefix) => {
             let action_trimmed = action.trim();
@@ -889,7 +807,6 @@ fn parse_single_token(raw: &str) -> Result<KeyCapTokenIr, ShortcutParseError> {
         return Ok(KeyCapTokenIr::Keyboard(canonical));
     }
 
-    // 仅允许受控字符集的有限长度未知键名，禁止任意长文本或 `Box::leak`。
     let char_count = tok.chars().count();
     if char_count <= MAX_UNKNOWN_KEY_CHARS
         && tok

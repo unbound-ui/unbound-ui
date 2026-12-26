@@ -1,8 +1,3 @@
-//! L2/L3 端到端集成测试：多窗虚拟桌面测试宿主（[`VirtualDesktopHarness`]）、
-//! 多屏 DPI 协调、分屏中线拖拽与磁吸、Tab 拖拽 `Alt` 嵌套与滚轮/方向键层级切换、
-//! 浏览器式实时拆窗与建窗、副窗即时回靠与空副窗回收、
-//! `VirtualPlatformDnD` 跨权限/遮挡/中断回滚，以及 L3 虚拟桌面 Z 序合成图与手势取证包。
-
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -32,7 +27,6 @@ const SPACER_KEY: u64 = SPLIT_KEY ^ 0x5350_4C54_5F47u64;
 const PRIMARY_BTN_KEY: u64 = 40510;
 const TARGET_BTN_KEY: u64 = 40511;
 
-/// 通用虚拟桌面测试应用：支持按窗口标题区分视觉按钮，并记录按键/滚轮事件。
 struct DesktopProbeApp {
     label: String,
     primary_variant: bool,
@@ -117,7 +111,6 @@ fn desktop_probe_factory(_id: PlatformWindowId, cfg: &WindowConfig) -> DesktopPr
     }
 }
 
-/// 受控分屏测试应用，用于在虚拟桌面宿主中验证中线拖拽与等分磁吸。
 struct ControlledSplitApp {
     initial_ratio: f32,
     shared_ratio: Arc<Mutex<f32>>,
@@ -232,7 +225,6 @@ fn multi_monitor_window_lifecycle_tokens_roles_and_empty_secondary_recycle() {
         "primary window on 1.0x monitor must have effective_scale=1.0"
     );
 
-    // 在左侧负坐标 1.5x HiDPI 辅屏创建副窗并验证 WindowLaunchToken 配对。
     let sec_cfg = WindowConfig {
         title: "Secondary".to_owned(),
         width: 600,
@@ -255,7 +247,6 @@ fn multi_monitor_window_lifecycle_tokens_roles_and_empty_secondary_recycle() {
         "secondary window on 1.5x monitor must sync os_scale=1.5"
     );
 
-    // 生成浮岛、TearOutPreview 与 DragProxy 幽灵窗并校验角色与用途路由。
     let island_id = harness.spawn_floating_island("Island", ScreenRect::new(200, 200, 240, 120));
     let tear_out_id = harness.spawn_ghost_window(
         GhostPurpose::Custom(77),
@@ -286,7 +277,6 @@ fn multi_monitor_window_lifecycle_tokens_roles_and_empty_secondary_recycle() {
         vec![hud_id]
     );
 
-    // 验证诊断快照中的 Z 序：Standard -> FloatingIsland -> TearOutPreview -> DragProxy。
     let snap = harness.drag_snapshot();
     let z_of = |id: PlatformWindowId| {
         snap.windows
@@ -300,7 +290,6 @@ fn multi_monitor_window_lifecycle_tokens_roles_and_empty_secondary_recycle() {
     assert!(z_of(island_id) < z_of(tear_out_id));
     assert!(z_of(tear_out_id) < z_of(hud_id));
 
-    // 空副窗延迟回收：禁止回收主窗，预约回收空副窗并在帧尾安全移除。
     assert!(!harness.schedule_empty_secondary_close(harness.primary_window_id()));
     assert!(harness.schedule_empty_secondary_close(sec_id));
     let _ = harness.step_frame(1.0 / 60.0);
@@ -333,7 +322,6 @@ fn split_pane_divider_staged_gesture_drag_and_snap_to_center() {
         .expect("split pane spacer rect");
     let start = spacer.center();
 
-    // 开启有状态手势并平滑拖动分隔条至距中线 8px 处（<= 12px 磁吸阈值）。
     let begin = harness
         .gesture_begin(SemanticAnchorTarget::raw_window_point(
             primary_id.0,
@@ -352,7 +340,6 @@ fn split_pane_divider_staged_gesture_drag_and_snap_to_center() {
     assert_eq!(moved.frames_stepped, 6);
     assert!(commit_log.lock().expect("lock").is_empty());
 
-    // 松手提交后吸附至等分 0.50。
     let _ = harness.gesture_commit().expect("commit divider drag");
     let _ = harness.step_frame(1.0 / 60.0);
     let final_ratio = *shared_ratio.lock().expect("lock");
@@ -368,7 +355,6 @@ fn tab_drag_alt_nest_wheel_arrow_levels_and_staged_evidence_bundle() {
     let _ = harness.step_frame(0.0);
     let primary_id = harness.primary_window_id();
 
-    // 构造含 2 层嵌套的工作区并联动 WorkspaceDragCoordinator。
     let (mut ws, top_slots) = make_workspace(primary_id.0, true, &[1, 2]);
     let root_gid = ws.focused_group_id();
     let (_nested_slot, inner_gid) = ws
@@ -391,7 +377,6 @@ fn tab_drag_alt_nest_wheel_arrow_levels_and_staged_evidence_bundle() {
     );
     let mut coord = WorkspaceDragCoordinator::new();
 
-    // 阶段 1：开启分阶段手势并记录首阶段取证。
     let begin = harness
         .gesture_begin(SemanticAnchorTarget::node(PRIMARY_BTN_KEY))
         .expect("begin tab gesture");
@@ -428,7 +413,6 @@ fn tab_drag_alt_nest_wheel_arrow_levels_and_staged_evidence_bundle() {
     harness.sync_live_tab_drag_phase(coord.live_tab_drag_phase());
     let _ = harness.capture_stage("begin").expect("capture begin");
 
-    // 阶段 2：按住 Alt 进入实时嵌套试停并中途采样，验证不结束手势。
     let modded = harness
         .gesture_modifier(Modifiers {
             alt: true,
@@ -457,7 +441,6 @@ fn tab_drag_alt_nest_wheel_arrow_levels_and_staged_evidence_bundle() {
     assert!(mid_status.snapshot.modifiers.alt);
     let _ = harness.capture_stage("alt_nest").expect("capture alt_nest");
 
-    // 阶段 3：拖拽期间转发滚轮与方向键并落盘取证。
     let _ = harness
         .gesture_wheel(0.0, 120.0)
         .expect("wheel up during drag");
@@ -467,7 +450,6 @@ fn tab_drag_alt_nest_wheel_arrow_levels_and_staged_evidence_bundle() {
     harness.sync_live_tab_drag_phase(coord.live_tab_drag_phase());
     let _ = harness.capture_stage("level_up").expect("capture level_up");
 
-    // 校验真实按键与滚轮均穿透至 AppRuntime。
     assert!(!harness.primary_runtime().state().wheels.is_empty());
     assert!(
         harness
@@ -478,7 +460,6 @@ fn tab_drag_alt_nest_wheel_arrow_levels_and_staged_evidence_bundle() {
             .any(|(k, pressed, _)| *k == AppKey::Left && *pressed)
     );
 
-    // 提交手势并落盘 L2 取证包 JSON。
     let _ = coord.commit_live_tab_drag();
     let _ = harness.gesture_commit().expect("commit tab gesture");
     assert!(!harness.gesture_manager().is_active());
@@ -548,7 +529,6 @@ fn tear_out_outside_window_spawns_live_window_without_preview_ghost() {
         )
         .expect("begin live tab drag");
 
-    // 使用窗外相对坐标拖至主窗右侧自由空间，立即拆出 100% 不透明独立真窗。
     let moved = harness
         .gesture_move(
             SemanticAnchorTarget::outside_window(primary_id.0, 180.0, 0.0),
@@ -639,7 +619,6 @@ fn whole_window_live_dock_merges_without_500ms_delay_and_recycles_empty_secondar
         )
         .expect("begin live whole window drag");
 
-    // 拖入主窗标签栏：0ms 即时试停合入，无需 500ms 悬停延迟。
     let step = coord
         .update_live_tab_drag_at(
             Point2D::new(300.0, 18.0),
@@ -675,7 +654,6 @@ fn virtual_dnd_cross_privilege_uipi_occlusion_and_interrupt_rollback() {
     let _ = harness.step_frame(0.0);
     let primary_id = harness.primary_window_id();
 
-    // 1. Medium IL 默认策略为 NativeOleDropTarget；切换 High IL 降级为 ElevatedWmDropFilesFallback。
     assert_eq!(
         harness.virtual_dnd().inbound_drop_strategy(),
         InboundDropStrategy::NativeOleDropTarget
@@ -688,7 +666,6 @@ fn virtual_dnd_cross_privilege_uipi_occlusion_and_interrupt_rollback() {
         InboundDropStrategy::ElevatedWmDropFilesFallback
     );
 
-    // 2. 切回 Medium IL 模拟跨权限拖向 High IL 第三方遮挡窗，校验诊断快照反映 UIPI 阻断。
     harness.virtual_dnd().set_process_privilege(
         ProcessElevationLevel::Standard,
         ProcessIntegrityLevel::Medium,
@@ -723,7 +700,6 @@ fn virtual_dnd_cross_privilege_uipi_occlusion_and_interrupt_rollback() {
         Some("uipiElevationBlocked")
     );
 
-    // 3. 模拟外部进程文件拖入事件注入与排空消费。
     let payload = PlatformDragPayload::from_files(vec![PathBuf::from("/tmp/asset.png")]);
     harness.virtual_dnd().inject_external_enter(
         primary_id.0 as isize,
@@ -742,7 +718,6 @@ fn virtual_dnd_cross_privilege_uipi_occlusion_and_interrupt_rollback() {
     assert!(matches!(drained[0], VirtualExternalDropEvent::Enter { .. }));
     assert!(matches!(drained[1], VirtualExternalDropEvent::Drop { .. }));
 
-    // 4. 系统级异常中断分流与回滚：FileData 在 Alt+Tab 时保持存活，Tab 切至外部进程时取消回滚。
     harness
         .virtual_dnd()
         .inject_interrupt(PlatformDragInterrupt::AltTab {
@@ -765,7 +740,6 @@ fn virtual_dnd_cross_privilege_uipi_occlusion_and_interrupt_rollback() {
         .drain_and_evaluate_interrupts(PlatformDragCategory::Tab);
     assert!(action.should_cancel());
 
-    // 触发取消回滚后手势会话清理、左键释放。
     let _ = harness
         .gesture_cancel()
         .expect("cancel gesture on interrupt");
@@ -800,9 +774,7 @@ mod l3_virtual_desktop {
             ],
         );
 
-        // 未被上层幽灵窗覆盖的角像素严格保持下层主窗蓝色。
         assert_eq!(out.pixel(0, 0), [20, 60, 220, 255]);
-        // 被上层半透明幽灵窗覆盖的中心像素发生确定性混合（红色通道显著抬升）。
         let blended = out.pixel(1, 1);
         assert!(blended[0] > 110 && blended[0] < 150, "got {blended:?}");
         assert!(blended[2] > 90 && blended[2] < 130, "got {blended:?}");
@@ -838,7 +810,6 @@ mod l3_virtual_desktop {
         });
         let _ = harness.step_frame(0.0);
 
-        // 单窗离屏渲染验证：主窗与副窗均为非纯色有效渲染。
         let main_img = harness
             .render_window(primary_id)
             .expect("render main window");
@@ -851,7 +822,6 @@ mod l3_virtual_desktop {
         assert_eq!((sec_img.width, sec_img.height), (320, 260));
         assert!(!sec_img.region_is_uniform(Rect::new(0.0, 0.0, 320.0, 260.0)));
 
-        // 阶段 1：基线全景合成图（仅主窗 + 副窗）。
         let _ = harness.capture_stage("baseline").expect("capture baseline");
         let baseline_img = harness
             .evidence_bundle()
@@ -861,7 +831,6 @@ mod l3_virtual_desktop {
             .expect("baseline composite image");
         assert_eq!((baseline_img.width, baseline_img.height), (740, 300));
 
-        // 生成覆盖在主窗之上的 TearOutPreview 与 DragProxy 幽灵窗。
         let tear_out_id = harness.spawn_ghost_window(
             GhostPurpose::Custom(77),
             "TearOut",
@@ -874,7 +843,6 @@ mod l3_virtual_desktop {
         );
         let _ = harness.step_frame(1.0 / 60.0);
 
-        // 阶段 2：含幽灵窗的全景合成图，校验 Z 序元数据与重叠区像素差分。
         let _ = harness
             .capture_stage("with_ghosts")
             .expect("capture with_ghosts");
@@ -913,7 +881,6 @@ mod l3_virtual_desktop {
             "ghost window overlay region must produce measurable pixel diff, got {diff_ratio}"
         );
 
-        // 落盘手势取证包并校验 PNG 魔数与 JSON 完整性。
         let out_dir = unique_temp_dir("l3_evidence");
         let written = harness
             .dump_evidence_bundle(&out_dir)
@@ -977,8 +944,6 @@ mod l3_virtual_desktop {
         let _ = harness.step_frame(0.0);
         harness.coordinator_mut().set_window_os_scale(win_b, 1.5);
 
-        // Unified virtual desktop physical pixel hit-test on win_b (1.5x DPI):
-        // (2170 - 2020) / 1.5 = 100.0, (300 - 150) / 1.5 = 100.0
         let (hit_id, hit_local) = harness
             .coordinator()
             .hit_test_window_physical(2170, 300, None)
@@ -987,7 +952,6 @@ mod l3_virtual_desktop {
         assert!((hit_local.x - 100.0).abs() < 1.0);
         assert!((hit_local.y - 100.0).abs() < 1.0);
 
-        // Inter-window gap returns None and does NOT trigger OLE.
         assert!(
             harness
                 .coordinator()
@@ -1038,7 +1002,6 @@ mod l3_virtual_desktop {
         );
         assert!(session.should_handoff_to_external_ole());
 
-        // Cross-window hover wake increments wake count on win_b.
         let wakes_before = harness.coordinator().cross_drag_wake_count();
         assert!(
             harness

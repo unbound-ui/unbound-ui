@@ -1,11 +1,3 @@
-//! 内置全局设置搜索引擎。
-//!
-//! 面向 [`SettingsRegistry`] 中的全部已注册模块（内置单模块、原生复合模块与自定义扩展）及全部设置项，
-//! 统一接入 [`unbound_text::search::SearchMatcher`]，提供多字段加权评分、多词空格分词 `AND` 匹配、
-//! 全已注册语种兜底、全拼、6 套双拼、全拼/双拼首字母、连接符容错与短字段模糊子序列检索，
-//! 并实时跟随全局拼音配置（[`unbound_text::pinyin::global_pinyin_epoch`]）变更，
-//! 按相关度得分降序、再按模块注册顺序稳定返回命中结果。
-
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashSet};
 use std::sync::OnceLock;
@@ -26,10 +18,8 @@ use super::module::{
     SettingsRegistry, builtin_module_descriptor_ref,
 };
 
-/// Maximum number of Unicode scalar values retained from a raw search query.
 pub const MAX_SEARCH_QUERY_CHARS: usize = 128;
 
-/// Maximum number of whitespace-separated tokens evaluated per search query.
 pub const MAX_SEARCH_QUERY_TOKENS: usize = 16;
 
 fn builtin_schema_defaults() -> &'static SettingSchemaRegistry {
@@ -37,8 +27,6 @@ fn builtin_schema_defaults() -> &'static SettingSchemaRegistry {
     DEFAULTS.get_or_init(SettingSchemaRegistry::with_builtin_defaults)
 }
 
-/// Sanitizes abnormal search input: strips control characters, caps char count and token count
-/// without byte-slicing `&str`, and returns `Cow::Borrowed` on the common clean fast path.
 fn sanitize_search_query(query: &str) -> Cow<'_, str> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
@@ -92,7 +80,6 @@ fn sanitize_search_query(query: &str) -> Cow<'_, str> {
     }
 }
 
-/// Zero-allocation ASCII fast-path substring check against a pre-lowercased needle.
 fn contains_ascii_case_insensitive(haystack: &str, needle_lower_ascii: &str) -> bool {
     let h = haystack.as_bytes();
     let n = needle_lower_ascii.as_bytes();
@@ -141,57 +128,34 @@ fn compute_title_bonus<'a>(
     best_title_bonus
 }
 
-/// 标题字段权重（当前界面语种）。
 const WEIGHT_TITLE_PRIMARY: u32 = 120;
-/// 标题字段权重（其他已注册语种）。
 const WEIGHT_TITLE_ALT: u32 = 110;
-/// 多语种关键词字段权重。
 const WEIGHT_KEYWORD: u32 = 60;
-/// 描述字段权重（当前界面语种）。
 const WEIGHT_DESC_PRIMARY: u32 = 35;
-/// 描述字段权重（其他已注册语种）。
 const WEIGHT_DESC_ALT: u32 = 28;
-/// 模块标题字段权重（当前界面语种）。
 const WEIGHT_MODULE_TITLE_PRIMARY: u32 = 22;
-/// 模块标题字段权重（其他已注册语种或复合所含内置模块标题）。
 const WEIGHT_MODULE_TITLE_ALT: u32 = 20;
-/// 设置项稳定 ID 字段权重。
 const WEIGHT_ITEM_ID: u32 = 15;
-/// 完整查询短语精确命中标题的额外加分。
 const BONUS_FULL_QUERY_TITLE_EXACT: u32 = 80_000;
-/// 完整查询短语前缀命中标题的额外加分。
 const BONUS_FULL_QUERY_TITLE_PREFIX: u32 = 40_000;
-/// 完整查询短语子串命中标题的额外加分。
 const BONUS_FULL_QUERY_TITLE_CONTAINS: u32 = 20_000;
 
-/// 全局设置搜索单条命中结果。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SettingsSearchHit {
-    /// 命中项所属模块标识（复合模块聚合命中归属至该复合模块入口）。
     pub module_id: SettingsModuleId,
-    /// 可选所属子页面标识（用于钻入跳转）。
     pub subpage_id: Option<String>,
-    /// 可选所属折叠卡或分节标识（命中时自动展开父 `SettingsExpander`）。
     pub section_id: Option<String>,
-    /// 命中项归属表面（主设置中心页面或外部独立弹窗）。
     pub surface: SettingSurface,
-    /// 命中设置项的稳定唯一键。
     pub item_id: String,
-    /// 按当前语种解析后的设置项标题。
     pub title: String,
-    /// 按当前语种解析后的设置项说明。
     pub description: String,
-    /// 按当前语种解析后的所属模块标题。
     pub module_title: String,
-    /// 综合相关性得分（越高越靠前）。
     pub score: u32,
 }
 
-/// 全局设置搜索引擎无状态入口。
 #[derive(Copy, Clone, Debug, Default)]
 pub struct SettingsSearchIndex;
 
-/// 单次全局设置检索的查询与匹配器上下文。
 struct SearchQueryContext<'a> {
     locale: Locale,
     trimmed_query: &'a str,
@@ -201,7 +165,6 @@ struct SearchQueryContext<'a> {
     core_pinyin_matcher: Option<PinyinMatcher>,
 }
 
-/// 将标准 [`Locale`] 转换为规范 BCP-47 语种标签字符串。
 #[must_use]
 pub const fn locale_to_bcp47(locale: Locale) -> &'static str {
     match locale {
@@ -215,7 +178,6 @@ pub const fn locale_to_bcp47(locale: Locale) -> &'static str {
     }
 }
 
-/// 从 [`SettingsStore`] 的 `input_and_search` 段构建 [`PinyinSearchConfig`]。
 #[must_use]
 pub fn pinyin_config_from_store(store: &SettingsStore) -> PinyinSearchConfig {
     let sec = &store.builtin().input_and_search;
@@ -227,7 +189,6 @@ pub fn pinyin_config_from_store(store: &SettingsStore) -> PinyinSearchConfig {
     }
 }
 
-/// 将 `unbound-settings-core` 双拼方案枚举映射至 `unbound-text` 双拼方案枚举。
 pub const fn core_shuangpin_to_text(
     scheme: CoreShuangpinScheme,
 ) -> unbound_text::pinyin::ShuangpinScheme {
@@ -241,7 +202,6 @@ pub const fn core_shuangpin_to_text(
     }
 }
 
-/// 将字符串模块标识解析为 [`SettingsModuleId`]（优先匹配内置模块，否则归为自定义模块）。
 pub(crate) fn resolve_module_id_from_str(module_id: &str) -> SettingsModuleId {
     if let Some(builtin) = BuiltinSettingsModule::ALL
         .into_iter()
@@ -254,15 +214,6 @@ pub(crate) fn resolve_module_id_from_str(module_id: &str) -> SettingsModuleId {
 }
 
 impl SettingsSearchIndex {
-    /// 在 `registry` 中检索与 `query` 匹配的设置项。
-    ///
-    /// 规则：
-    /// 1. 若 `registry.search_enabled()` 为 `false`、`max_results == 0` 或查询为空白，返回空列表；
-    /// 2. 委托 [`SearchMatcher`] 执行多字段加权与空白分词 `AND` 匹配，默认实时跟随全局拼音配置
-    ///    （支持中文原文、全拼、6 套双拼、首字母、连接符容错及短标识字段模糊子序列）；
-    /// 3. 无论当前 `locale` 为何语种，全部已注册语种的标题、描述、模块标题与关键词均参与检索；
-    /// 4. 复合模块自动聚合所含全部内置模块的设置项与动态弹窗决策，并将其命中归属至该复合模块入口；
-    /// 5. 结果按 `score` 降序、再按模块注册顺序与模块内项顺序稳定排序，并截断至 `max_results`。
     #[must_use]
     pub fn search(
         registry: &SettingsRegistry,
@@ -273,9 +224,6 @@ impl SettingsSearchIndex {
         Self::search_with_config(registry, query, locale, max_results, SearchConfig::new())
     }
 
-    /// 使用指定 [`SearchConfig`] 在 `registry` 中检索与 `query` 匹配的设置项（默认隐藏未激活的条件模块）。
-    ///
-    /// 当 `config.pinyin` 为 `None` 时，每次检索实时读取全局拼音配置，不残留旧双拼方案缓存。
     #[must_use]
     pub fn search_with_config(
         registry: &SettingsRegistry,
@@ -296,10 +244,6 @@ impl SettingsSearchIndex {
         )
     }
 
-    /// 结合运行期 [`SettingsViewState`] 在 `registry` 中检索与 `query` 匹配的设置项。
-    ///
-    /// 当 `state.install_artifacts.is_available()` 为 `true` 时，条件内置模块「安装」及其动态产物列表
-    /// （含已知内置 7 语种文案与未知扩展产物的协议多语种文案）自动纳入跨语种全局搜索；不可用时完全过滤。
     #[must_use]
     pub fn search_for_state(
         registry: &SettingsRegistry,
@@ -318,7 +262,6 @@ impl SettingsSearchIndex {
         )
     }
 
-    /// 结合运行期 [`SettingsViewState`] 与指定 [`SearchConfig`] 在 `registry` 中检索设置项。
     #[must_use]
     pub fn search_for_state_with_config(
         registry: &SettingsRegistry,
@@ -340,8 +283,6 @@ impl SettingsSearchIndex {
         )
     }
 
-    /// 结合 [`SettingsStore`]（自动索引全部已注册 [`SettingDefinition`] 并应用 `input_and_search` 中的
-    /// 拼音/双拼配置）执行统一多入口检索。
     #[must_use]
     pub fn search_with_store(
         registry: &SettingsRegistry,
@@ -363,7 +304,6 @@ impl SettingsSearchIndex {
         )
     }
 
-    /// 使用显式 [`PinyinSearchConfig`] 结合 [`SettingsStore`] 执行统一检索（覆盖全拼、6 套双拼与首字母）。
     #[must_use]
     pub fn search_with_pinyin_config(
         registry: &SettingsRegistry,
@@ -389,7 +329,6 @@ impl SettingsSearchIndex {
         )
     }
 
-    /// 便捷入口：使用指定 [`CoreShuangpinScheme`]（6 套主流双拼之一）结合 [`SettingsStore`] 执行检索。
     #[must_use]
     pub fn search_with_shuangpin_scheme(
         registry: &SettingsRegistry,
@@ -417,8 +356,6 @@ impl SettingsSearchIndex {
         )
     }
 
-    /// 直接对 [`SettingSchemaRegistry`] 中的声明式 [`SettingDefinition`]（含 `SettingsPage` 与 `ExternalPopup`）
-    /// 执行纯内存拼音/双拼/首字母检索。
     #[must_use]
     pub fn search_definitions(
         schema: &SettingSchemaRegistry,
@@ -493,7 +430,6 @@ impl SettingsSearchIndex {
             let mod_title_primary = module.title_for(locale);
             let mut next_item_idx = 0usize;
 
-            // 复合模块：按声明顺序聚合所含内置模块的全部设置项，并归属至当前复合模块入口。
             if let SettingsModuleKind::Composite { builtins } = &module.kind {
                 let explicit_ids: BTreeSet<&str> = module
                     .items
@@ -547,7 +483,6 @@ impl SettingsSearchIndex {
                 }
             }
 
-            // 当前模块自身注册的设置项（单内置模块内置项、自定义模块项或复合模块额外扩展项）。
             for item in &module.items {
                 let item_idx = next_item_idx;
                 next_item_idx += 1;
@@ -574,7 +509,6 @@ impl SettingsSearchIndex {
                 }
             }
 
-            // 「提示与行为」模块存在（含被聚合进复合模块）时，动态将宿主已注册的 PromptDescriptor 纳入全局搜索。
             if module
                 .kind
                 .contains_builtin(BuiltinSettingsModule::PromptsAndBehavior)
@@ -615,7 +549,6 @@ impl SettingsSearchIndex {
                 }
             }
 
-            // 「安装」条件内置模块激活时，动态将全部安装产物描述符（含未来未知扩展产物）纳入跨语种全局搜索。
             if module
                 .kind
                 .contains_builtin(BuiltinSettingsModule::Installation)
@@ -690,8 +623,6 @@ impl SettingsSearchIndex {
                     if !module_visible {
                         continue;
                     }
-                    // 框架内置默认 Schema 定义已在上方通过 `builtin_module_descriptor_ref` 索引，避免重复命中；
-                    // 宿主通过 `register_definition` 附加到内置页面的自定义项照常参与全局检索。
                     if let Some(b) = builtin
                         && !builtin_module_descriptor_ref(b).items.is_empty()
                         && builtin_defaults.get(&def.id).is_some()
@@ -725,10 +656,6 @@ impl SettingsSearchIndex {
     }
 }
 
-/// 将运行期探测到的 [`InstallArtifactDescriptor`] 投影为可搜索的 [`SettingsItemMeta`]。
-///
-/// 已知内置产物优先复用 7 语种原生文案，未来未知扩展产物直接索引协议下发的多语种 `LocalizedText`
-/// 及 `id`，确保任意界面语种下均可跨语种检索。
 fn install_artifact_to_item_meta(
     artifact: &InstallArtifactDescriptor,
     module_id: SettingsModuleId,
@@ -758,7 +685,6 @@ fn install_artifact_to_item_meta(
     }
 }
 
-/// 将已注册 [`PromptDescriptor`] 投影为可搜索的 [`SettingsItemMeta`]。
 fn prompt_descriptor_to_item_meta(
     desc: &PromptDescriptor,
     module_id: SettingsModuleId,
@@ -782,12 +708,6 @@ fn prompt_descriptor_to_item_meta(
     }
 }
 
-/// 计算单个设置项对查询的相关度得分；任一分词未命中则返回 `None`。
-///
-/// 第一阶段使用关闭离散子序列回退的 [`SearchMatcher`] 在全部字段（全语种标题、关键词、全语种模块标题、
-/// ID、全语种描述）上执行精确、连续子串、连接符容错、全拼、6 套双拼与首字母匹配；
-/// 仅当第一阶段未命中且配置启用了模糊子序列时，在短标识字段（标题、关键词、模块标题、ID）上执行
-/// 模糊子序列回退，避免长描述句子产生跨词噪声误命中。
 fn score_item(
     item: &SettingsItemMeta,
     module_title: &LocalizedText,
@@ -849,7 +769,6 @@ fn score_item(
 
     let mut total_score = base_score;
 
-    // 整句短语直接命中任一已注册语种标题时给予额外排序加权，确保精确标题短语稳定排在多词分散命中之上。
     let best_title_bonus =
         compute_title_bonus(item.title.all_texts(), ctx.full_query_lower.as_str());
     total_score = total_score.saturating_add(best_title_bonus);
@@ -857,7 +776,6 @@ fn score_item(
     Some(total_score)
 }
 
-/// 结合 `SettingsStore::schema()` 解析命中项的 `section_id` 与 [`SettingSurface`]。
 fn resolve_hit_surface(
     store: Option<&SettingsStore>,
     item_id: &str,
@@ -881,7 +799,6 @@ fn resolve_hit_surface(
     )
 }
 
-/// 使用 `unbound-settings-core::pinyin::PinyinMatcher` 对多字段执行空白分词 `AND` 加权匹配。
 fn score_fields_with_core_pinyin(
     fields: &[SearchField<'_>],
     query: &str,
@@ -906,7 +823,6 @@ fn score_fields_with_core_pinyin(
     has_token.then_some(sum)
 }
 
-/// 使用 `unbound-settings-core::pinyin::PinyinMatcher` 检索单条声明式 [`SettingDefinition`]。
 fn score_definition(
     def: &SettingDefinition,
     registry: Option<&SettingsRegistry>,
@@ -919,7 +835,6 @@ fn score_definition(
     let title_primary = def.title.resolve_tag(bcp47);
     let desc_primary = def.description.resolve_tag(bcp47);
 
-    // Borrow module title during scoring; defer all owned clones until after a match succeeds.
     let module_title_str: &str = match &def.surface {
         SettingSurface::SettingsPage { module_id, .. } => registry
             .and_then(|reg| reg.modules().iter().find(|m| m.id.id_str() == module_id))
@@ -1016,10 +931,8 @@ mod tests {
         BuiltinSettingsModule, SettingsItemMeta, SettingsModuleId, SettingsRegistry,
     };
 
-    /// 串行化修改全局拼音配置的测试互斥锁，防止并发测试互相干扰。
     static GLOBAL_PINYIN_LOCK: Mutex<()> = Mutex::new(());
 
-    /// RAII 守卫：确保测试退出（含 panic）后恢复原全局拼音配置。
     struct GlobalPinyinGuard {
         prev: PinyinConfig,
     }
@@ -1042,7 +955,6 @@ mod tests {
     fn full_pinyin_initials_and_exact_ranking_match_chinese_settings() {
         let registry = SettingsRegistry::with_default_modules();
 
-        // 精确中文标题 > 全拼 > 简拼首字母，得分严格单调递减。
         let direct = SettingsSearchIndex::search(&registry, "应用主题", Locale::ZhCn, 10); // lang-ok: 中文拼音检索测试样本
         let full_py = SettingsSearchIndex::search(&registry, "yingyongzhuti", Locale::ZhCn, 10);
         let initials = SettingsSearchIndex::search(&registry, "yyzt", Locale::ZhCn, 10);
@@ -1066,7 +978,6 @@ mod tests {
             initials[0].score
         );
 
-        // 英文界面下同样支持中文全拼与简拼首字母兜底检索。
         let cross_locale =
             SettingsSearchIndex::search(&registry, "biaomiancaizhi", Locale::EnUs, 10);
         assert!(!cross_locale.is_empty());
@@ -1076,7 +987,6 @@ mod tests {
         assert!(!cross_initials.is_empty());
         assert_eq!(cross_initials[0].item_id, "appearance.surface_style");
 
-        // 多词组合 AND 检索：模块分类全拼 + 设置项标题全拼、中文全拼 + 英文关键词混排。
         let multi_py = SettingsSearchIndex::search(&registry, "waiguan zhuti", Locale::ZhCn, 10);
         assert!(!multi_py.is_empty());
         assert_eq!(multi_py[0].item_id, "appearance.theme");
@@ -1089,7 +999,6 @@ mod tests {
     #[test]
     fn all_six_shuangpin_schemes_match_chinese_settings() {
         let mut registry = SettingsRegistry::with_default_modules();
-        // 注入含零声母与 üe 韵母的自定义设置项，完整区分微软/搜狗与其他 4 套双拼方案。
         registry.register_extra_items(
             BuiltinSettingsModule::Appearance,
             vec![SettingsItemMeta {
@@ -1103,7 +1012,6 @@ mod tests {
             }],
         );
 
-        // 1. 内置设置项「表面材质」（biao mian cai zhi）覆盖 6 套双拼方案。
         for (scheme, code) in [
             (ShuangpinScheme::Xiaohe, "bnmmcdvi"),
             (ShuangpinScheme::Natural, "bcmmclvi"),
@@ -1122,7 +1030,6 @@ mod tests {
             );
         }
 
-        // 2. 自定义设置项「安全策略」（an quan ce lve）区分零声母与 üe 键位。
         for (scheme, code) in [
             (ShuangpinScheme::Xiaohe, "anqrcelt"),
             (ShuangpinScheme::Natural, "anqrcelt"),
@@ -1150,7 +1057,6 @@ mod tests {
         let _guard = GlobalPinyinGuard::new();
         let registry = SettingsRegistry::with_default_modules();
 
-        // 切到小鹤双拼：「应用主题」小鹤编码为 ykysvuti，紫光编码 yyyhuuti 不应命中。
         set_global_pinyin_config(PinyinConfig::new().with_scheme(ShuangpinScheme::Xiaohe));
         let epoch_xiaohe = global_pinyin_epoch();
 
@@ -1165,7 +1071,6 @@ mod tests {
             "Ziguang code must not match under Xiaohe scheme, got: {stale_ziguang:?}"
         );
 
-        // 运行时切换全局双拼方案为紫光双拼：epoch 递增，紫光编码立即命中且旧小鹤编码立刻失效。
         set_global_shuangpin_scheme(ShuangpinScheme::Ziguang);
         let epoch_ziguang = global_pinyin_epoch();
         assert!(epoch_ziguang > epoch_xiaohe);
@@ -1186,7 +1091,6 @@ mod tests {
     fn separator_tolerance_fuzzy_subsequence_and_empty_boundaries() {
         let mut registry = SettingsRegistry::with_default_modules();
 
-        // 连接符容错：省略下划线仍可命中 `appearance.surface_style`。
         let sep_hits = SettingsSearchIndex::search(&registry, "surfacestyle", Locale::EnUs, 10);
         assert!(
             sep_hits
@@ -1195,14 +1099,12 @@ mod tests {
             "separator-stripped query should match appearance.surface_style, got: {sep_hits:?}"
         );
 
-        // 短标识字段模糊子序列：`apptm` 命中 `App theme`。
         let fuzzy_hits = SettingsSearchIndex::search(&registry, "apptm", Locale::EnUs, 10);
         assert!(
             fuzzy_hits.iter().any(|h| h.item_id == "appearance.theme"),
             "short-field fuzzy subsequence should match appearance.theme, got: {fuzzy_hits:?}"
         );
 
-        // 空查询、纯空白、max_results == 0 与禁用搜索边界均返回空集。
         assert!(SettingsSearchIndex::search(&registry, "", Locale::ZhCn, 10).is_empty());
         assert!(SettingsSearchIndex::search(&registry, "  \t\n ", Locale::EnUs, 10).is_empty());
         assert!(SettingsSearchIndex::search(&registry, "zhuti", Locale::ZhCn, 0).is_empty());
@@ -1218,7 +1120,6 @@ mod tests {
         let registry = SettingsRegistry::with_default_modules();
         let store = SettingsStore::new();
 
-        // Control-only query produces no hits and does not panic.
         assert!(
             SettingsSearchIndex::search_with_store(
                 &registry,
@@ -1231,7 +1132,6 @@ mod tests {
             .is_empty()
         );
 
-        // Embedded control characters are stripped while keeping valid search terms intact.
         let cleaned = sanitize_search_query("theme\0\x1b");
         assert_eq!(cleaned.as_ref(), "theme");
         let hits = SettingsSearchIndex::search_with_store(
@@ -1244,7 +1144,6 @@ mod tests {
         );
         assert!(hits.iter().any(|h| h.item_id == "appearance.theme"));
 
-        // Oversized multi-byte UTF-8 input is truncated cleanly on char boundaries.
         let long_utf8 = "a\u{1F600}".repeat(MAX_SEARCH_QUERY_CHARS + 50);
         let truncated = sanitize_search_query(&long_utf8);
         assert!(truncated.chars().count() <= MAX_SEARCH_QUERY_CHARS);
@@ -1257,7 +1156,6 @@ mod tests {
             10,
         );
 
-        // Excessive whitespace-separated tokens are capped to MAX_SEARCH_QUERY_TOKENS.
         let many_tokens = vec!["theme"; MAX_SEARCH_QUERY_TOKENS * 4].join(" ");
         let capped = sanitize_search_query(&many_tokens);
         assert!(capped.split_whitespace().count() <= MAX_SEARCH_QUERY_TOKENS);
@@ -1285,7 +1183,6 @@ mod tests {
         let mut store = SettingsStore::new();
         let mut view_state = SettingsViewState::default();
 
-        // Font scale: NaN / Inf / out-of-range must sanitize cleanly.
         for (bad_scale, expected) in [
             (f32::NAN, 1.0),
             (f32::INFINITY, 1.0),
@@ -1303,7 +1200,6 @@ mod tests {
             assert!((loaded.font_scale - expected).abs() < 1e-6);
         }
 
-        // Motion animation_speed: NaN / Inf / out-of-range must sanitize cleanly.
         for (bad_speed, expected) in [
             (f32::NAN, 1.0),
             (f32::INFINITY, 1.0),
@@ -1321,7 +1217,6 @@ mod tests {
             assert!((loaded.animation_speed - expected).abs() < 1e-6);
         }
 
-        // InputAndSearchChanged wheel_scroll_multiplier: NaN / Inf / out-of-range.
         for (bad_mult, expected) in [
             (f32::NAN, 1.0),
             (f32::INFINITY, 1.0),
@@ -1341,7 +1236,6 @@ mod tests {
             assert!((actual - expected).abs() < 1e-6);
         }
 
-        // tick_focus_pulse must ignore NaN / negative / Inf dt without clearing highlight.
         view_state.highlighted_item_id = Some("appearance.theme".to_owned());
         view_state.arm_focus_pulse("appearance.theme");
         for bad_dt in [f32::NAN, -0.5, f32::NEG_INFINITY, f32::INFINITY] {

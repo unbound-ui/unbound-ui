@@ -1,13 +1,3 @@
-//! 切片 1（布局容器与文本编辑）基准控件几何与渲染契约代码级测试守护。
-//!
-//! 依据 ADR 0016 与 Spec #79，本测试套件覆盖切片 1 全部 6 个基准控件：
-//! 1. `RichEditBox`：剥离顶部格式工具栏，还原为纯净编辑区域，校准尺寸 (240×96)、边框与内边距；
-//! 2. `SwipeControl`：normal 态对齐为静态未滑动列表行，checked 态展现滑出删除动作，修正底板画刷；
-//! 3. `StackPanel`：接入标准 `Row 1`、`Row 2`、`Row 3` 插桩并对齐 8px 垂直项间距；
-//! 4. `ScrollView`：接入标准 3 行纯文本插桩并校准 220×80 视口与滚动槽位；
-//! 5. `Card`：对齐 240×88 固有尺寸、8px 圆角、1px 微描边与 2px 海拔微阴影（禁用态抑制）；
-//! 6. `Border`：对齐 200×64 固有尺寸、8px 圆角、1px 微描边与 0px 阴影。
-
 use accesskit::Role;
 use unbound_gpu::data::PrimType;
 use unbound_math::{Rect, Vec2};
@@ -23,7 +13,6 @@ use unbound_widgets::{
     RichEditBoxDesc, TextCtx, WidgetOutput, emit_rich_edit_box, primitive,
 };
 
-/// 构造供纯代码级测试使用的测量上下文。
 fn with_test_ctx<F, R>(f: F) -> R
 where
     F: FnOnce(&mut TextCtx<'_>) -> R,
@@ -39,10 +28,6 @@ where
     };
     f(&mut text_ctx)
 }
-
-// ---------------------------------------------------------------------------
-// 1. RichEditBox 纯净化与契约守护
-// ---------------------------------------------------------------------------
 
 #[test]
 fn rich_edit_box_canonical_geometry_and_padding() {
@@ -83,7 +68,6 @@ fn rich_edit_box_token_transitions_and_constant_primitive_count() {
     let rect = Rect::new(0.0, 0.0, 240.0, 96.0);
     let desc = RichEditBoxDesc::new(rect, "RichEditBox");
 
-    // 1. 静止态
     let idle_out = emit_rich_edit_box(1, &desc, ControlState::default(), &mut []);
     assert_eq!(
         idle_out.primitives[0].fill_token_or_uv as u16,
@@ -94,7 +78,6 @@ fn rich_edit_box_token_transitions_and_constant_primitive_count() {
         Token::CONTROL_STROKE.raw()
     );
 
-    // 2. 悬停态
     let hover_state = ControlState {
         phase: PointerPhase::Hovered,
         ..ControlState::default()
@@ -105,7 +88,6 @@ fn rich_edit_box_token_transitions_and_constant_primitive_count() {
         Token::INPUT_BORDER_HOVER.raw()
     );
 
-    // 3. 聚焦态
     let focus_state = ControlState {
         focused: true,
         ..ControlState::default()
@@ -116,7 +98,6 @@ fn rich_edit_box_token_transitions_and_constant_primitive_count() {
         Token::FOCUS_RING.raw()
     );
 
-    // 4. 禁用态
     let disabled_state = ControlState {
         disabled: true,
         ..ControlState::default()
@@ -137,7 +118,6 @@ fn rich_edit_box_token_transitions_and_constant_primitive_count() {
         "a11y node disabled"
     );
 
-    // 5. 跨状态常数图元校验（无内置格式按钮增删）
     for phase in [
         PointerPhase::Idle,
         PointerPhase::Hovered,
@@ -235,7 +215,6 @@ fn rich_edit_box_catalog_pure_and_composite_variants_conformance() {
     let mut shaper =
         |_text: &str, _origin: Vec2, _size: f32| -> Vec<unbound_text::GlyphQuad> { Vec::new() };
 
-    // 1. variant 0 为纯净 WinUI 3 基准富文本编辑框
     let pure_out = emit_widget_with_shaper(
         WidgetCatalogId::RichEditBox,
         1,
@@ -249,7 +228,6 @@ fn rich_edit_box_catalog_pure_and_composite_variants_conformance() {
     );
     assert!(pure_out.primitives.len() <= 3);
 
-    // 2. variant 1 为展台专属高级复合富文本编辑器（带 [B][I][U] 格式工具栏，满足 Spec 用户故事 5）
     let composite_out = emit_widget_with_shaper(
         WidgetCatalogId::RichEditBox,
         1,
@@ -267,17 +245,12 @@ fn rich_edit_box_catalog_pure_and_composite_variants_conformance() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 2. SwipeControl 状态机与静态/滑开渲染契约
-// ---------------------------------------------------------------------------
-
 #[test]
 fn swipe_control_normal_state_is_static_full_width_card() {
     let swipe_w = 260.0;
     let swipe_h = 48.0;
     let swipe_rect = Rect::new(0.0, 0.0, swipe_w, swipe_h);
 
-    // normal 态：整卡未滑开，占满 260px 全宽，表面为 CARD_BG，边框为 CARD_BORDER
     let mut out = WidgetOutput::default();
     out.primitives.push(primitive::outlined(
         swipe_rect,
@@ -320,10 +293,8 @@ fn swipe_control_checked_state_exposes_action_slot_and_narrows_content() {
     );
 
     let mut out = WidgetOutput::default();
-    // 1. 右侧展开的动作槽底板（PRIMARY）
     out.primitives
         .push(primitive::surface(action_rect, 0.0, Token::PRIMARY, 700));
-    // 2. 内容卡片收缩为 196px
     out.primitives.push(primitive::outlined(
         content_rect,
         8.0,
@@ -368,10 +339,6 @@ fn swipe_control_disabled_state_downgrades_tokens() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 3. StackPanel 垂直堆叠插桩与项间距契约
-// ---------------------------------------------------------------------------
-
 #[test]
 fn stack_panel_canonical_rows_and_spacing() {
     with_test_ctx(|text_ctx| {
@@ -388,14 +355,11 @@ fn stack_panel_canonical_rows_and_spacing() {
         assert_eq!(CANONICAL_ROW_ITEMS.len(), 3);
         assert_eq!(fixture.total_size.x, 200.0);
 
-        // WinUI 3 的 14px 正文行盒为 19px；3 行 + 2 个 8px 间距 = 73px。
-        // 回归锁定 19px：回退到 20px 会让第三行相对参考截图整体下移 2px。
         assert_eq!(
             fixture.total_size.y, 73.0,
             "StackPanel 3 rows with 8px spacing measure 73px"
         );
 
-        // 各行等间距排列
         let row0 = fixture.row_rects[0];
         let row1 = fixture.row_rects[1];
         let row2 = fixture.row_rects[2];
@@ -403,7 +367,6 @@ fn stack_panel_canonical_rows_and_spacing() {
         assert_eq!(row1.origin.y - row0.max().y, STANDARD_STACK_SPACING);
         assert_eq!(row2.origin.y - row1.max().y, STANDARD_STACK_SPACING);
 
-        // 正常态文本令牌
         for p in &fixture.output.primitives {
             if matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor) {
                 assert_eq!(p.fill_token_or_uv as u16, Token::TEXT_PRIMARY.raw());
@@ -437,10 +400,6 @@ fn stack_panel_disabled_propagates_to_all_rows() {
     });
 }
 
-// ---------------------------------------------------------------------------
-// 4. ScrollView 视口与标准插桩契约
-// ---------------------------------------------------------------------------
-
 #[test]
 fn scroll_view_viewport_and_rows_fixture() {
     with_test_ctx(|text_ctx| {
@@ -456,7 +415,6 @@ fn scroll_view_viewport_and_rows_fixture() {
             702,
         );
 
-        // 3 行 19px 行盒 + 2 个 6px 间距 = 69px <= 80px 视口
         assert_eq!(rows_fixture.total_size.y, 69.0);
         assert_eq!(
             rows_fixture.row_rects[0].height(),
@@ -469,7 +427,6 @@ fn scroll_view_viewport_and_rows_fixture() {
         let scroll_state = ScrollState::default();
         let scroll_out = emit_scroll_view(1, &desc, &scroll_state, ControlState::default()).output;
 
-        // 内容完全在 80px 视口内部，垂直滚动条处于自动隐藏状态
         assert!(
             scroll_out.primitives.is_empty(),
             "auto scrollbar stays hidden when content fits within viewport"
@@ -482,17 +439,12 @@ fn scroll_view_viewport_and_rows_fixture() {
     });
 }
 
-// ---------------------------------------------------------------------------
-// 5. Card 与 Border 几何、微描边与阴影契约
-// ---------------------------------------------------------------------------
-
 #[test]
 fn card_container_geometry_micro_border_and_elevation() {
     let card_w = 240.0;
     let card_h = 88.0;
     let card_r = Rect::new(0.0, 0.0, card_w, card_h);
 
-    // 1. 常规态：包含 2px 海拔微阴影、CARD_BG 表面、1px CARD_BORDER 微描边
     let mut out = WidgetOutput::default();
     out.primitives.push(primitive::instance(
         card_r,
@@ -535,7 +487,6 @@ fn card_container_geometry_micro_border_and_elevation() {
         Token::CARD_BORDER.raw()
     );
 
-    // 2. 禁用态：阴影抑制、表面与描边变灰
     let mut disabled_out = WidgetOutput::default();
     disabled_out.primitives.push(primitive::surface(
         card_r,

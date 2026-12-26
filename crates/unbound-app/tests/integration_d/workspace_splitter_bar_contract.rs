@@ -1,5 +1,3 @@
-//! `WorkspaceWindowShell` N 路分屏 `SplitterBar` 与 `VerticalTabStrip` 调宽分割条端到端契约测试。
-
 use std::cell::RefCell;
 
 use accesskit::Role;
@@ -110,7 +108,6 @@ fn workspace_n_way_split_uses_splitter_bar_with_a11y_snap_and_double_click_reset
         .borrow()
         .multi_split_gutter_node_key(split_id, 1);
 
-    // 1. 验证热区宽度为 SPLIT_HANDLE(8px)、光标为 ResizeEastWest、发射 Role::Splitter（含数值范围与 Increment/Decrement）。
     let gutter0_rect = rt.widget_rect(gutter0_key).expect("gutter 0 rect");
     assert!(
         (gutter0_rect.width() - SPLIT_HANDLE).abs() < 1e-3,
@@ -135,7 +132,6 @@ fn workspace_n_way_split_uses_splitter_bar_with_a11y_snap_and_double_click_reset
     rt.pointer_move(g0_center);
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.cursor(), CursorKind::ResizeEastWest);
-    // 悬停高亮应绘制 2px Token::PRIMARY。
     assert!(
         rt.host_primitives()
             .iter()
@@ -151,15 +147,12 @@ fn workspace_n_way_split_uses_splitter_bar_with_a11y_snap_and_double_click_reset
         }
     };
 
-    // 2. 拖离等分位再拖回磁吸区（<= 16px）触发磁吸 3px 高亮与相邻两栏等分对齐。
     rt.pointer_down(g0_center, PointerButton::Left);
     rt.pointer_move(Vec2::new(g0_center.x + 80.0, g0_center.y));
     rt.frame(1.0 / 60.0);
     let w_moved = read_weights(&rt);
     assert!(w_moved[0] > w_moved[1] + 0.05);
 
-    // 初始 3 路权重为 [0.5, 0.25, 0.25]，相邻两栏等分位为 0.375（相对起点偏移 -0.125 * usable_extent）。
-    // 拖至距离等分位 6px 处（落入 SPLIT_HANDLE * 2.0 = 16px 磁吸阈值）。
     let usable_w = 1000.0 - 2.0 * SPLIT_HANDLE;
     let equal_x = g0_center.x - 0.125 * usable_w;
     rt.pointer_move(Vec2::new(equal_x + 6.0, g0_center.y));
@@ -177,7 +170,6 @@ fn workspace_n_way_split_uses_splitter_bar_with_a11y_snap_and_double_click_reset
         "snapped N-way SplitterBar must render 3px Token::PRIMARY"
     );
 
-    // 拖离并松手，保持非等分状态以测试双击等分复位。
     let far_pos = Vec2::new(g0_center.x + 90.0, g0_center.y);
     rt.pointer_move(far_pos);
     rt.pointer_up(far_pos, PointerButton::Left);
@@ -186,7 +178,6 @@ fn workspace_n_way_split_uses_splitter_bar_with_a11y_snap_and_double_click_reset
     assert!(w_unequal[0] > w_unequal[1] + 0.05);
     let col2_before_reset = w_unequal[2];
 
-    // 3. 双击第 1 根分隔条：相邻前两栏精确等分复位，第 3 栏权重纹丝不动。
     let gutter0_after = rt.widget_rect(gutter0_key).expect("gutter 0 rect").center();
     rt.pointer_move(gutter0_after);
     rt.pointer_down(gutter0_after, PointerButton::Left);
@@ -260,7 +251,6 @@ fn workspace_vertical_tab_strip_splitter_hover_drag_double_click_reset_and_a11y(
     let group_key = rt.app().shell.borrow().group_node_key(g1);
     let resize_key = vertical_tab_resize_edge_node(group_key);
 
-    // 1. 验证垂直标签栏右边缘调宽手柄发射 Role::Splitter（范围 160..=360dp）与 ResizeEastWest 光标。
     let a11y = rt
         .semantics()
         .get(resize_key)
@@ -287,7 +277,6 @@ fn workspace_vertical_tab_strip_splitter_hover_drag_double_click_reset_and_a11y(
         .clamped_vertical_strip_width_dp();
     assert!((initial_w - VERTICAL_STRIP_DEFAULT_WIDTH).abs() < 1e-3);
 
-    // 指针移至右边缘 8px 热区中心，应切换为 ResizeEastWest 光标并显露 2px Token::PRIMARY 高亮。
     let edge_pt = Vec2::new(initial_w - SPLIT_HANDLE * 0.5, 220.0);
     rt.pointer_move(edge_pt);
     rt.frame(1.0 / 60.0);
@@ -300,7 +289,6 @@ fn workspace_vertical_tab_strip_splitter_hover_drag_double_click_reset_and_a11y(
         "hovered vertical tab strip resize edge must reveal 2px Token::PRIMARY"
     );
 
-    // 2. 拖拽加宽 +60dp -> 宽度变为 300dp。
     rt.pointer_down(edge_pt, PointerButton::Left);
     let dragged_pt = Vec2::new(edge_pt.x + 60.0, edge_pt.y);
     rt.pointer_move(dragged_pt);
@@ -318,7 +306,6 @@ fn workspace_vertical_tab_strip_splitter_hover_drag_double_click_reset_and_a11y(
         "expected vertical strip width ~300dp, got {widened_w}"
     );
 
-    // 3. 双击右边缘调宽热区 -> 立即复位回默认宽度 240dp。
     let new_edge_pt = Vec2::new(widened_w - SPLIT_HANDLE * 0.5, 220.0);
     rt.pointer_move(new_edge_pt);
     rt.pointer_down(new_edge_pt, PointerButton::Left);
@@ -357,7 +344,6 @@ fn vertical_tab_strip_resize_edge_supports_focus_ring_keyboard_a11y_and_drag_arb
     let group_key = rt.app().shell.borrow().group_node_key(g1);
     let resize_key = vertical_tab_resize_edge_node(group_key);
 
-    // 1. 聚焦垂直标签栏右边缘分割条后，验证键盘方向键微调、Shift 粗调与 A11y Increment/Decrement。
     rt.a11y(resize_key, A11yAction::Focus, None);
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.focus().focused(), Some(FocusId::new(resize_key)));
@@ -425,7 +411,6 @@ fn vertical_tab_strip_resize_edge_supports_focus_ring_keyboard_a11y_and_drag_arb
         "A11yAction::Decrement should restore vertical strip to {base_w}, got {after_dec}"
     );
 
-    // 2. 验证拖拽启动接入 drag_coordinator 仲裁，失焦时回滚宽度并释放仲裁器。
     let edge_pt = Vec2::new(base_w - SPLIT_HANDLE * 0.5, 220.0);
     rt.pointer_move(edge_pt);
     rt.pointer_down(edge_pt, PointerButton::Left);

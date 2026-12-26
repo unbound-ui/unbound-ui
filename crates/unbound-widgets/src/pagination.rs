@@ -1,4 +1,3 @@
-//! 分页控件：页码按钮、省略号折叠、每页条数选择器与跳转。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -12,49 +11,32 @@ use crate::primitive::{glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 数字分页栏可见页码槽位上限。
 pub const PAGINATION_MAX_PAGE_SLOTS: usize = 7;
-/// 数字分页栏槽位间距（对齐 WinUI `PagerControl` 的 `StackLayout.Spacing = 5`）。
 pub const PAGINATION_SLOT_GAP: f32 = 5.0;
-/// 数字分页栏外框内边距。
 pub const PAGINATION_SLOT_PAD: f32 = 4.0;
-/// 数字分页栏总槽位数（上一页 + 7 个页码/省略号槽位 + 下一页）。
 pub const PAGINATION_TOTAL_SLOTS: usize = PAGINATION_MAX_PAGE_SLOTS + 2;
 const MAX_PAGE_SLOTS: usize = PAGINATION_MAX_PAGE_SLOTS;
-/// 圆点分页最多同时显示的圆点数量。
 const MAX_PIPS: usize = 7;
 
-/// 分页外观。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PaginationStyle {
-    /// 数字页码按钮 + 上一页 / 下一页。
     #[default]
     Numbers,
-    /// `PipsPager` 形态的纯圆点指示器：选中圆点放大，其余为小圆点。
     Dots,
 }
 
-/// [`Pagination`] 分页栏的描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PaginationDesc {
-    /// 边界矩形。
     pub rect: Rect,
-    /// 总页数（>= 1）。
     pub total_pages: usize,
-    /// 当前激活页码（从 1 开始）。
     pub current_page: usize,
-    /// 每页条数（作为元数据显示）。
     pub page_size: usize,
-    /// 无障碍标签。
     pub label: String,
-    /// 外观形态。
     pub style: PaginationStyle,
-    /// 基础 z-index。
     pub z: u16,
 }
 
 impl PaginationDesc {
-    /// 创建分页描述符。
     #[must_use]
     pub fn new(rect: Rect, total_pages: usize, current_page: usize) -> Self {
         let total = total_pages.max(1);
@@ -69,27 +51,23 @@ impl PaginationDesc {
         }
     }
 
-    /// 设置每页条数。
     #[must_use]
     pub fn with_page_size(mut self, page_size: usize) -> Self {
         self.page_size = page_size.max(1);
         self
     }
 
-    /// 设置外观形态。
     #[must_use]
     pub fn with_style(mut self, style: PaginationStyle) -> Self {
         self.style = style;
         self
     }
 
-    /// 切换为纯圆点形态（WinUI `PipsPager`）。
     #[must_use]
     pub fn dots(self) -> Self {
         self.with_style(PaginationStyle::Dots)
     }
 
-    /// 计算 7 个可见页码槽位（`Some(page)` 为页码，`None` 为省略号）。
     #[must_use]
     pub fn visible_slots(&self) -> [Option<usize>; MAX_PAGE_SLOTS] {
         let total = self.total_pages.max(1);
@@ -125,7 +103,6 @@ impl PaginationDesc {
         out
     }
 
-    /// 计算数字分页栏第 `idx` 个槽位（`0..PAGINATION_TOTAL_SLOTS`）的边界矩形。
     #[must_use]
     pub fn slot_rect(&self, idx: usize) -> Rect {
         let slot_w = ((self.rect.width()
@@ -139,7 +116,6 @@ impl PaginationDesc {
         Rect::new(x, self.rect.origin.y + PAGINATION_SLOT_PAD, slot_w, slot_h)
     }
 
-    /// 判断数字分页栏第 `idx` 个槽位是否可见（当 `total_pages <= 7` 时隐藏多余空槽位）。
     #[must_use]
     pub const fn is_slot_visible(&self, idx: usize) -> bool {
         if idx == 0 || idx + 1 == PAGINATION_TOTAL_SLOTS {
@@ -152,39 +128,32 @@ impl PaginationDesc {
     }
 }
 
-/// 上一页按钮的确定性子节点 ID。
 #[must_use]
 pub const fn pagination_prev_node(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x200
 }
 
-/// 下一页按钮的确定性子节点 ID。
 #[must_use]
 pub const fn pagination_next_node(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x201
 }
 
-/// 指定页码按钮（从 1 开始）的确定性子节点 ID。
 #[must_use]
 pub const fn pagination_page_node(node: u64, page: usize) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x300 + page as u64)
 }
 
-/// 分页导航的交互状态。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PaginationState {
-    /// 当前页码（从 1 开始）。
     pub page: usize,
 }
 
 impl PaginationState {
-    /// 在指定 `page` 处创建状态。
     #[must_use]
     pub fn new(page: usize) -> Self {
         Self { page: page.max(1) }
     }
 
-    /// 跳转到 `page`，夹紧至 `1..=total_pages`。
     pub fn go_to(&mut self, page: usize, total_pages: usize) -> bool {
         let next = page.clamp(1, total_pages.max(1));
         if next != self.page {
@@ -195,18 +164,15 @@ impl PaginationState {
         }
     }
 
-    /// 前进一页。
     pub fn next(&mut self, total_pages: usize) -> bool {
         self.go_to(self.page.saturating_add(1), total_pages)
     }
 
-    /// 后退一页。
     pub fn prev(&mut self, total_pages: usize) -> bool {
         self.go_to(self.page.saturating_sub(1), total_pages)
     }
 }
 
-/// 输出分页控件：`Numbers` 绘制数字页码栏，`Dots` 绘制纯圆点指示器。
 #[must_use]
 pub fn emit_pagination(
     node: u64,
@@ -220,8 +186,6 @@ pub fn emit_pagination(
     }
 }
 
-/// 输出结构稳定的数字分页栏
-/// （1 个容器 + 9 个槽位按钮 + 9 条选中下划线 + 1 个焦点环 = 20 个图元）。
 fn emit_number_pager(
     node: u64,
     desc: &PaginationDesc,
@@ -241,7 +205,6 @@ fn emit_number_pager(
     };
     primitives.push(outlined(
         desc.rect,
-        // WinUI `ControlCornerRadius = 4`。
         4.0,
         Token::SURFACE_SUNKEN,
         border,
@@ -261,7 +224,6 @@ fn emit_number_pager(
         } else {
             slots[idx - 1] == Some(desc.current_page)
         };
-        // `PagerControl` 的页码按钮是透明底，选中态只靠底部的 2px 强调色下划线表达。
         let fill = if hovered {
             Token::SURFACE_RAISED
         } else {
@@ -269,7 +231,6 @@ fn emit_number_pager(
         };
         let mut inst = outlined(
             r,
-            // WinUI `ControlCornerRadius = 4`。
             4.0,
             fill,
             Token::CARD_BORDER,
@@ -282,7 +243,6 @@ fn emit_number_pager(
         }
         primitives.push(inst);
 
-        // `NumberPanelCurrentPageIndicator`：高 2、圆角 1 的强调色下划线。
         let underline = Rect::new(r.origin.x, r.max().y - 2.0, r.width(), 2.0);
         let mut indicator = surface(underline, 1.0, Token::PRIMARY, desc.z + 2);
         if !(active && visible) {
@@ -360,10 +320,6 @@ fn emit_number_pager(
     out
 }
 
-/// 输出纯圆点形态的分页指示器（WinUI `PipsPager`）。
-///
-/// 可见圆点最多 [`MAX_PIPS`] 个并围绕当前页居中；选中圆点直径 10px，
-/// 其余为 6px。图元数量只取决于可见圆点数，与交互状态无关。
 fn emit_dot_pager(node: u64, desc: &PaginationDesc, state: ControlState) -> WidgetOutput {
     let total_pages = desc.total_pages.max(1);
     let visible = total_pages.min(MAX_PIPS);
@@ -387,7 +343,6 @@ fn emit_dot_pager(node: u64, desc: &PaginationDesc, state: ControlState) -> Widg
     let mut primitives = Vec::with_capacity(visible + 2);
     primitives.push(outlined(
         desc.rect,
-        // WinUI `ControlCornerRadius = 4`。
         4.0,
         Token::NONE,
         border,
@@ -462,7 +417,6 @@ mod tests {
         let desc = PaginationDesc::new(Rect::new(0.0, 0.0, 140.0, 24.0), 5, 3).dots();
         assert_eq!(desc.style, PaginationStyle::Dots);
         let output = emit_pagination(1, &desc, ControlState::default(), &[]);
-        // 容器 + 5 个圆点（焦点框由声明式 FocusVisualSpec 承担）。
         assert_eq!(output.primitives.len(), 6);
     }
 

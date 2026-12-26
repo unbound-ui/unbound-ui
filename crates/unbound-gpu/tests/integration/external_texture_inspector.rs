@@ -1,6 +1,3 @@
-//! HDR (`Rgba16Float`) / `R32Float` 外部纹理上传、多级 Mipmap 链、
-//! `GpuPayload` 24B 检视器着色参数及 Win32 外部导入错误契约测试。
-
 use unbound_gpu::data::{
     BlendMode, CLIP_NONE, ExternalTextureFilter, GpuPayload, GpuPrimitiveInstance, GpuTransform,
     IMAGE_FLAG_INSPECTOR_PARAMS, IMAGE_FLAG_LINEAR_INPUT, PassLayer, PrimFlags, PrimType,
@@ -76,7 +73,6 @@ fn render_and_sample_center(
     renderer.render(&scene).expect("render failed");
     let pixels = renderer.read_pixels().expect("pixel readback failed");
     let idx = ((120 * VIEWPORT_W + 160) * 4) as usize;
-    // 回读缓冲区为 BGRA8，转换为 RGBA8 便于断言。
     [
         pixels[idx + 2],
         pixels[idx + 1],
@@ -89,7 +85,6 @@ fn render_and_sample_center(
 fn hdr_and_r32f_mip_chain_byte_length_and_pack_validation() {
     let hdr = ManagedExternalTextureDesc::new_with_format(4, 4, ExternalTextureFormat::Rgba16Float)
         .with_mip_levels(3);
-    // 4x4*8 (128) + 2x2*8 (32) + 1x1*8 (8) = 168 bytes
     assert_eq!(hdr.expected_byte_len().unwrap(), 168);
     let mip0 = vec![0u8; 128];
     let mip1 = vec![1u8; 32];
@@ -100,7 +95,6 @@ fn hdr_and_r32f_mip_chain_byte_length_and_pack_validation() {
 
     let r32f = ManagedExternalTextureDesc::new_with_format(4, 2, ExternalTextureFormat::R32Float)
         .with_mip_levels(2);
-    // 4x2*4 (32) + 2x1*4 (8) = 40 bytes
     assert_eq!(r32f.expected_byte_len().unwrap(), 40);
 }
 
@@ -169,9 +163,6 @@ fn hdr_rgba16f_inspector_ev_gamma_channel_mask_and_mip_pixel_diff() {
         return;
     };
 
-    // 构造 4x4 Rgba16Float 纹理（2 级 Mipmap）：
-    // - Mip 0：线性偏红 HDR 值 [0.25, 0.05, 0.01, 1.0]
-    // - Mip 1：线性偏绿 HDR 值 [0.02, 0.25, 0.01, 1.0]
     let mip0_px = Color::new(0.25, 0.05, 0.01, 1.0).to_rgba16f();
     let mip1_px = Color::new(0.02, 0.25, 0.01, 1.0).to_rgba16f();
     let mip0_u16: Vec<[u16; 4]> = vec![mip0_px; 16];
@@ -187,7 +178,6 @@ fn hdr_rgba16f_inspector_ev_gamma_channel_mask_and_mip_pixel_diff() {
         .upload_external_texture_mips(desc, &[mip0_bytes, mip1_bytes])
         .expect("upload Rgba16Float with 2 mips failed");
 
-    // 1. 基准帧：EV=0, Gamma=1, Rgba, Mip=0
     let base_params = TextureInspectorParams {
         channel_mask: ChannelMask::Rgba,
         exposure: 0.0,
@@ -212,7 +202,6 @@ fn hdr_rgba16f_inspector_ev_gamma_channel_mask_and_mip_pixel_diff() {
         "Mip 0 should be red-dominant, got {base_px:?}"
     );
 
-    // 2. 曝光切换（EV +2.0，线性亮度 4x）
     let ev_params = TextureInspectorParams {
         exposure: 2.0,
         ..base_params
@@ -234,7 +223,6 @@ fn hdr_rgba16f_inspector_ev_gamma_channel_mask_and_mip_pixel_diff() {
         "EV +2.0 should brighten red channel: base={base_px:?}, ev={ev_px:?}"
     );
 
-    // 3. Gamma 切换（Gamma = 2.2，pow(0.25, 1/2.2) > 0.25）
     let gamma_params = TextureInspectorParams {
         gamma: 2.2,
         ..base_params
@@ -256,7 +244,6 @@ fn hdr_rgba16f_inspector_ev_gamma_channel_mask_and_mip_pixel_diff() {
         "Gamma=2.2 should brighten mid-tones: base={base_px:?}, gamma={gamma_px:?}"
     );
 
-    // 4. ChannelMask 切换为 Red（灰度广播 R=G=B）
     let mask_params = TextureInspectorParams {
         channel_mask: ChannelMask::Red,
         ..base_params
@@ -282,7 +269,6 @@ fn hdr_rgba16f_inspector_ev_gamma_channel_mask_and_mip_pixel_diff() {
         "ChannelMask::Red G should match R and exceed original G: base={base_px:?}, mask={mask_px:?}"
     );
 
-    // 5. Mip 切换至 Mip 1（由偏红切换为偏绿）
     let mip1_params = TextureInspectorParams {
         mip_level: 1.0,
         ..base_params
@@ -304,7 +290,6 @@ fn hdr_rgba16f_inspector_ev_gamma_channel_mask_and_mip_pixel_diff() {
         "Switching to Mip 1 should be green-dominant: base={base_px:?}, mip1={mip1_px:?}"
     );
 
-    // 6. R32Float 上传与 range_min..range_max 重映射校验
     let r32_vals = [15.0f32; 4];
     let r32_bytes: &[u8] = bytemuck::cast_slice(&r32_vals);
     let r32_desc =
@@ -331,7 +316,6 @@ fn hdr_rgba16f_inspector_ev_gamma_channel_mask_and_mip_pixel_diff() {
         ),
         6,
     );
-    // (15 - 10) / (20 - 10) = 0.5 -> sRGB ~188 (或线性 swapchain 下 ~128)
     assert!(
         r32_px[0] > 90 && r32_px[0] < 220,
         "R32Float normalized to 0.5 should be mid-gray: {r32_px:?}"
@@ -349,7 +333,6 @@ fn bgra8_external_texture_mounts_to_bindless_slot_and_swizzles_channels() {
         return;
     };
 
-    // BGRA8 像素字节序为 [B, G, R, A]：此处 [0, 0, 255, 255] 代表纯红色。
     let bgra_red: Vec<u8> = [0u8, 0, 255, 255].repeat(16);
     let desc = ManagedExternalTextureDesc::new_bgra8(4, 4, false)
         .with_filter(ExternalTextureFilter::Nearest);
@@ -375,7 +358,6 @@ fn bgra8_external_texture_mounts_to_bindless_slot_and_swizzles_channels() {
         "Bgra8Unorm [B=0,G=0,R=255,A=255] must sample as pure red in RGBA, got {red_px:?}"
     );
 
-    // 原地更新为 BGRA8 纯蓝 [255, 0, 0, 255]，验证通道映射随原地更新生效。
     let bgra_blue: Vec<u8> = [255u8, 0, 0, 255].repeat(16);
     renderer
         .update_external_bgra8(slot, &bgra_blue)
@@ -414,7 +396,6 @@ fn device_luid_and_win32_sync_capabilities_probe_and_fallback_errors() {
         return;
     };
 
-    // 查询 deviceLUID 与 Win32 同步扩展能力在任意平台均不得 panic。
     let luid = renderer.device_luid();
     let sync_caps = renderer.win32_external_sync_capabilities();
 
@@ -432,7 +413,6 @@ fn device_luid_and_win32_sync_capabilities_probe_and_fallback_errors() {
     }
     #[cfg(windows)]
     {
-        // Windows 软光栅可能返回 None，物理 WDDM GPU 返回 Some(non-zero)。
         if let Some(id) = luid {
             assert_ne!(id.as_u64(), 0);
         }
@@ -614,7 +594,6 @@ fn video_surface_content_generation_increments_per_frame_at_same_resolution() {
         }
     };
 
-    // 第 1 帧：4x4 NV12，分配新视频表面槽位。
     let f1 = make_nv12(4, 4, 60, 0);
     let r1 = renderer
         .upload_video_frame(None, &f1)
@@ -634,7 +613,6 @@ fn video_surface_content_generation_increments_per_frame_at_same_resolution() {
     assert!(gen1 > 0);
     assert_eq!(video_res1.generation, gen1);
 
-    // 第 2 帧：同分辨率 4x4 连续播放，代次必须严格递增。
     let f2 = make_nv12(4, 4, 140, 16_667);
     let r2 = renderer
         .upload_video_frame(Some(slot), &f2)
@@ -655,7 +633,6 @@ fn video_surface_content_generation_increments_per_frame_at_same_resolution() {
     );
     assert_eq!(video_res2.generation, gen2);
 
-    // 第 3 帧：分辨率变更至 8x4，代次仍保持严格递增。
     let f3 = make_nv12(8, 4, 210, 33_333);
     let r3 = renderer
         .upload_video_frame(Some(slot), &f3)
@@ -676,7 +653,6 @@ fn video_surface_content_generation_increments_per_frame_at_same_resolution() {
     );
     assert_eq!(video_res3.generation, gen3);
 
-    // 非法帧上传失败时不得虚增代次。
     let invalid_frame = VideoFramePayload {
         width: 0,
         height: 4,
@@ -695,7 +671,6 @@ fn video_surface_content_generation_increments_per_frame_at_same_resolution() {
     );
     assert_eq!(renderer.vram_resource_generation(source), Some(gen3));
 
-    // 销毁视频表面后代次查询必须立即返回 None。
     renderer
         .destroy_video_surface(slot)
         .expect("destroy video surface failed");

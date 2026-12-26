@@ -1,8 +1,3 @@
-//! 用户私有运行时目录与实例发现清单管理。
-//!
-//! 每个启用控制面网关的进程会在用户私有运行时目录下写入一份以 `<app>-<pid>.json`
-//! 命名的实例发现清单，并在进程优雅退出时清理；客户端发现时会过滤并清理已失效 PID 的陈旧清单。
-
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -11,38 +6,24 @@ use serde::{Deserialize, Serialize};
 
 use super::protocol::WindowSummary;
 
-/// 实例发现清单内容。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstanceManifest {
-    /// 宿主进程 PID。
     pub pid: u32,
-    /// 应用名称（如 `showcase`）。
     pub app_name: String,
-    /// 可执行文件路径。
     pub executable: String,
-    /// 回环 TCP 监听地址（`127.0.0.1:<port>`；纯本地 IPC 模式下为空串）。
     #[serde(default)]
     pub addr: String,
-    /// 本地无端口 IPC 端点（Unix `.sock` 路径或 Windows `\\.\pipe\...`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ipc_endpoint: Option<String>,
-    /// Bearer 鉴权令牌（仅当前用户可读；若启用 `--no-auth` 则为 `None`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
-    /// 是否显式关闭鉴权。
     pub no_auth: bool,
-    /// 是否以无头后台模式运行。
     pub headless: bool,
-    /// 启动时间戳（Unix 毫秒）。
     pub started_at_ms: u64,
-    /// 当前窗口摘要列表。
     pub windows: Vec<WindowSummary>,
 }
 
-/// 解析用户私有运行时实例清单目录。
-///
-/// 优先级：`override_dir` > `UNBOUND_RUNTIME_DIR` > 平台用户私有目录。
 pub fn resolve_instances_dir(override_dir: Option<&Path>) -> PathBuf {
     let base = if let Some(dir) = override_dir {
         dir.to_path_buf()
@@ -128,14 +109,12 @@ fn reject_if_symlink(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// 构造指定应用的发现清单文件路径。
 #[must_use]
 pub fn manifest_path(instances_dir: &Path, app_name: &str, pid: u32) -> PathBuf {
     let stem = sanitize_manifest_stem(app_name);
     instances_dir.join(format!("{stem}-{pid}.json"))
 }
 
-/// 确保实例目录存在并设置仅当前用户可访问权限（Unix 下为 `0700`）。
 pub fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
     reject_if_symlink(dir)?;
     fs::create_dir_all(dir)?;
@@ -148,7 +127,6 @@ pub fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// 将实例发现清单原子写入磁盘，并限制文件权限为仅当前用户可读（Unix 下为 `0600`）。
 pub fn write_manifest(
     instances_dir: &Path,
     manifest: &InstanceManifest,
@@ -196,12 +174,10 @@ pub fn write_manifest(
     Ok(path)
 }
 
-/// 移除实例发现清单。
 pub fn remove_manifest(path: &Path) {
     let _ = fs::remove_file(path);
 }
 
-/// 判断进程 PID 是否仍然存活（用于清理已崩溃进程的陈旧发现清单）。
 #[must_use]
 pub fn is_pid_alive(pid: u32) -> bool {
     if pid == 0 {
@@ -251,19 +227,14 @@ pub fn is_pid_alive(pid: u32) -> bool {
     }
 }
 
-/// 轻量回环端口探活：用于识别已被强杀、端口已关闭或因 OS PID 复用产生的陈旧清单。
 #[must_use]
 pub fn is_endpoint_reachable(addr: &str) -> bool {
     let Ok(sock_addr) = addr.parse::<std::net::SocketAddr>() else {
         return false;
     };
-    // 本机回环内核 TCP 握手在端口存活时通常 <1ms 完成；
-    // Windows 对已关闭端口会重试 SYN 约 1-2s（短超时下表现为 TimedOut 而非立即 ConnectionRefused），
-    // 因此超时未连通同样视为陈旧端点。
     std::net::TcpStream::connect_timeout(&sock_addr, std::time::Duration::from_millis(150)).is_ok()
 }
 
-/// 列举当前活跃的实例发现清单（自动过滤并删除已死进程的陈旧清单）。
 pub fn list_active_manifests(
     instances_dir: &Path,
     app_filter: Option<&str>,
@@ -325,7 +296,6 @@ pub fn list_active_manifests(
     manifests
 }
 
-/// 按应用名与可选 PID 查找唯一匹配实例，并返回其清单文件路径。
 pub fn select_manifest_with_path(
     instances_dir: &Path,
     app_name: Option<&str>,
@@ -362,7 +332,6 @@ pub fn select_manifest_with_path(
     Ok((m, p))
 }
 
-/// 按应用名与可选 PID 查找唯一匹配实例。
 pub fn select_manifest(
     instances_dir: &Path,
     app_name: Option<&str>,

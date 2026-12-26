@@ -1,5 +1,3 @@
-//! 工作区与标签页内置模块（会话恢复、多标签关闭确认、标签尺寸、垂直标签页、预览与欢迎页）。
-
 use unbound_app::mix_key;
 use unbound_app::settings::{SettingsIconSlot, SettingsPage};
 use unbound_icons::FluentIcon;
@@ -48,7 +46,6 @@ pub(super) fn render_workspace_module(
     let ws = &store.builtin().workspace;
 
     page.card_group(mix_key(mod_key, 0x10), |group| {
-        // 1. 启动时恢复上次会话
         let ws_restore = ws.clone();
         group.card_highlighted(
             mix_key(mod_key, 0x101),
@@ -71,7 +68,6 @@ pub(super) fn render_workspace_module(
             },
         );
 
-        // 2. 多标签关闭确认
         let ws_confirm = ws.clone();
         group.card_highlighted(
             mix_key(mod_key, 0x102),
@@ -94,7 +90,6 @@ pub(super) fn render_workspace_module(
             },
         );
 
-        // 3. 最近标签上限
         let ws_recent = ws.clone();
         group.card_highlighted(
             mix_key(mod_key, 0x103),
@@ -125,7 +120,6 @@ pub(super) fn render_workspace_module(
             },
         );
 
-        // 4. 水平标签最小/最大宽度
         let ws_min_w = ws.clone();
         group.card_highlighted(
             mix_key(mod_key, 0x104),
@@ -186,7 +180,6 @@ pub(super) fn render_workspace_module(
     });
 
     page.card_group(mix_key(mod_key, 0x20), |group| {
-        // 5. 垂直标签页开关、固定与宽度
         let ws_vtab = ws.clone();
         group.card_highlighted(
             mix_key(mod_key, 0x106),
@@ -313,7 +306,6 @@ pub(super) fn render_workspace_module(
             },
         );
 
-        // 6. 悬停/实时预览
         let ws_hover = ws.clone();
         group.card_highlighted(
             mix_key(mod_key, 0x109),
@@ -358,7 +350,6 @@ pub(super) fn render_workspace_module(
             },
         );
 
-        // 7. 首启欢迎页与 PagePersistencePolicy
         let ws_welcome = ws.clone();
         group.card_highlighted(
             mix_key(mod_key, 0x10B),

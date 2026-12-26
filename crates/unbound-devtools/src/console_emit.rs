@@ -1,13 +1,3 @@
-//! DevTools `Console` 顶层面板的 Direct-Rect 纯函数发射器。
-//!
-//! 职责：
-//! * 发射 Console 二级子工具条（Clear、Level 过滤胶囊、Source 过滤胶囊、搜索过滤框、
-//!   Follow-tail、Wrap、Timestamps、Copy All）；
-//! * 以严格 O(visible_rows) 虚拟化方式发射 ANSI 彩色日志视口，复用 `unbound_text::ansi`
-//!   预解析片段，并通过 `primitive::glyphs_colored` 与 `primitive::surface_colored`
-//!   同时支持 16 色主题语义令牌与 256/TrueColor 直接 RGBA8 渲染；
-//! * 提供 [`emit_console_panel_standalone`] 供 `unbound-ui` 轻量 F12 底部控制台抽屉直接复用。
-
 use std::sync::Arc;
 
 use super::list_transitions::{apply_flip_rect_offset, console_row_stable_key};
@@ -46,20 +36,15 @@ use super::{
     devtools_console_timestamps_key, devtools_console_wrap_key, devtools_panel_key,
 };
 
-/// Console 面板二级工具条高度（宽屏单行 32px；窄屏 `< 560px` 自动双行 60px）。
 pub const CONSOLE_SUB_TOOLBAR_HEIGHT: f32 = 32.0;
-/// Console 窄屏双行二级工具条高度（逻辑像素）。
 pub(super) const CONSOLE_SUB_TOOLBAR_COMPACT_HEIGHT: f32 = 60.0;
-/// Console 宽/窄工具条切换阈值（逻辑像素）。
 pub(super) const CONSOLE_SUB_TOOLBAR_WIDE_THRESHOLD: f32 = 560.0;
-/// Console 日志视口单行固定行高（与 `TerminalView` 保持一致）。
 pub const CONSOLE_ROW_HEIGHT: f32 = TERMINAL_LINE_HEIGHT;
 
 const CONSOLE_FONT_SIZE: f32 = 12.0;
 const CONSOLE_VPAD: f32 = 6.0;
 const CONSOLE_HPAD: f32 = 8.0;
 
-/// 按当前可用宽度计算 Console 二级工具条高度。
 #[must_use]
 pub(super) fn console_sub_toolbar_height(panel_width: f32) -> f32 {
     if panel_width < CONSOLE_SUB_TOOLBAR_WIDE_THRESHOLD {
@@ -69,7 +54,6 @@ pub(super) fn console_sub_toolbar_height(panel_width: f32) -> f32 {
     }
 }
 
-/// 按 CJK 双宽感知估算将单条日志正文折分为若干视觉行字节区间 `(byte_start, byte_end)`。
 #[must_use]
 fn wrap_console_text_ranges(text: &str, max_width: f32) -> Vec<(usize, usize)> {
     if text.is_empty() {
@@ -93,7 +77,6 @@ fn wrap_console_text_ranges(text: &str, max_width: f32) -> Vec<(usize, usize)> {
     ranges
 }
 
-/// 计算单条日志在给定视口宽度与折行配置下的逻辑行数（CJK 双宽感知）。
 #[must_use]
 fn entry_visual_line_count(entry: &DevToolsConsoleEntry, max_width: f32, wrap: bool) -> usize {
     if !wrap || entry.plain_text.is_empty() {
@@ -116,7 +99,6 @@ fn entry_visual_line_count(entry: &DevToolsConsoleEntry, max_width: f32, wrap: b
     lines
 }
 
-/// 计算当前过滤后日志列表的总内容高度（逻辑像素）。
 #[must_use]
 pub fn compute_console_content_height(
     entries: &[Arc<DevToolsConsoleEntry>],
@@ -148,7 +130,6 @@ pub fn compute_console_content_height(
     }
 }
 
-/// 发射 Console 面板二级子工具条。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_console_sub_toolbar(
     bar_rect: &Rect,
@@ -211,7 +192,6 @@ pub(super) fn emit_console_sub_toolbar(
     let mut cur_x = row1_rect.origin.x + pad_x;
     let right_limit = row1_rect.max().x - pad_x;
 
-    // 1. 清空按钮（Clear）。
     let clear_key = devtools_console_clear_key();
     let clear_w = 24.0;
     if cur_x + clear_w <= right_limit {
@@ -231,7 +211,6 @@ pub(super) fn emit_console_sub_toolbar(
         cur_x += clear_w + gap;
     }
 
-    // 2. 级别过滤胶囊（E / W / I / D / T），纳入水平 Roving 导航作用域。
     emitter.focus_payload.begin_scope(
         unbound_input::FocusScope::new(super::DEVTOOLS_CONSOLE_CHIPS_SCOPE_ID).with_roving(
             unbound_input::RovingPolicy::Linear {
@@ -263,7 +242,6 @@ pub(super) fn emit_console_sub_toolbar(
         let chip_desc = ButtonDesc::new(rect, &label)
             .with_variant(ButtonVariant::Secondary)
             .with_radius(4.0);
-        // 激活态采用克制柔底 + 中性微描边，去除高饱和彩色外框以降低工具条视觉噪声。
         let tokens = if active {
             match level {
                 ConsoleLevel::Error => {
@@ -327,7 +305,6 @@ pub(super) fn emit_console_sub_toolbar(
     }
     emitter.focus_payload.end_scope();
 
-    // 3. 右侧控制开关组：Copy All / Timestamps / Wrap / Follow-tail。
     let mut rx = right_limit;
     let right_toggles: [(u64, FluentIcon, bool, &'static str); 4] = [
         (
@@ -377,7 +354,6 @@ pub(super) fn emit_console_sub_toolbar(
         rx -= gap;
     }
 
-    // 4. 第二行（或宽屏中段）：来源过滤胶囊 + 搜索框。
     let (mut sx, sy, s_limit) = if two_rows {
         (
             row2_rect.origin.x + pad_x,
@@ -436,7 +412,6 @@ pub(super) fn emit_console_sub_toolbar(
     }
     emitter.focus_payload.end_scope();
 
-    // 5. 搜索过滤框（占据剩余空间）。
     let search_w = (s_limit - sx).max(0.0);
     if search_w >= 64.0 {
         let search_key = devtools_console_search_box_key();
@@ -517,7 +492,6 @@ pub(super) fn emit_console_sub_toolbar(
     }
 }
 
-/// 构建 Console 过滤日志视口的 ADR-0129 FLIP 布局快照（使用单调 `entry.seq` 作为稳定业务键）。
 pub(crate) fn build_console_layout_snapshot(
     panel_rect: Rect,
     snapshot: &DevToolsSnapshot,
@@ -638,7 +612,6 @@ pub(crate) fn build_console_layout_snapshot(
     })
 }
 
-/// 发射 Console 虚拟化 ANSI 日志视口，返回内容总高度（逻辑像素）。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_console_workspace(
     viewport_rect: &Rect,
@@ -655,7 +628,6 @@ pub(super) fn emit_console_workspace(
 
     let strings = &DevToolsStrings::for_locale(state.locale);
 
-    // 1. 过滤当前可见日志引用列表（搜索词在循环外仅小写化一次）。
     let query_lower = state.console_search_query_lower();
     let filtered: Vec<&DevToolsConsoleEntry> = snapshot
         .console_entries
@@ -733,8 +705,6 @@ pub(super) fn emit_console_workspace(
     };
     let text_w = (viewport_rect.size.x - CONSOLE_HPAD * 2.0 - prefix_w).max(60.0);
 
-    // 2. O(visible_rows) 虚拟化切片：非折行模式 O(1) 定位，折行模式按行高累计前缀。
-
     if !state.console_wrap_lines {
         let content_height = filtered.len() as f32 * CONSOLE_ROW_HEIGHT + CONSOLE_VPAD * 2.0;
         let max_scroll = (content_height - viewport_rect.size.y).max(0.0);
@@ -784,7 +754,6 @@ pub(super) fn emit_console_workspace(
         return content_height;
     }
 
-    // 折行模式：统计每条记录折行数，仅发射与视口相交的行。
     let mut row_heights: Vec<f32> = Vec::with_capacity(filtered.len());
     let mut total_h = CONSOLE_VPAD * 2.0;
     for entry in &filtered {
@@ -836,7 +805,6 @@ pub(super) fn emit_console_workspace(
     total_h
 }
 
-/// 发射单行非折行 ANSI 日志记录。
 #[allow(clippy::too_many_arguments)]
 fn emit_console_row(
     filtered_idx: usize,
@@ -882,7 +850,6 @@ fn emit_console_row(
     );
 }
 
-/// 发射自动折行模式的日志记录（按 `max_chars` 切分多视觉行，保留纯文本可读性）。
 #[allow(clippy::too_many_arguments)]
 fn emit_console_row_wrapped(
     filtered_idx: usize,
@@ -966,7 +933,6 @@ fn emit_console_row_wrapped(
     }
 }
 
-/// 发射单条日志行的语义底色、左侧状态色条、时间戳、级别徽标与命中热区。
 #[allow(clippy::too_many_arguments)]
 fn emit_console_row_chrome(
     filtered_idx: usize,
@@ -1009,7 +975,6 @@ fn emit_console_row_chrome(
         ));
     }
 
-    // 底部 1px 轻分隔线。
     out.primitives.push(surface(
         Rect::new(
             row_rect.origin.x,
@@ -1090,7 +1055,6 @@ fn emit_console_row_chrome(
     );
 }
 
-/// 按预解析 `AnsiSpan` 列表在单行内分段发射彩色字形与可选 ANSI 背景块。
 #[allow(clippy::too_many_arguments)]
 fn emit_ansi_spans_single_line(
     plain: &str,
@@ -1253,7 +1217,6 @@ fn emit_ansi_spans_single_line(
     }
 }
 
-/// 返回日志级别对应的默认前景色令牌。
 #[must_use]
 const fn level_default_fg(level: ConsoleLevel) -> SpanColor {
     match level {
@@ -1265,7 +1228,6 @@ const fn level_default_fg(level: ConsoleLevel) -> SpanColor {
     }
 }
 
-/// 通过原生 `Button` 发射紧凑图标开关按钮。
 #[expect(clippy::too_many_arguments)]
 fn emit_small_icon_btn(
     out: &mut WidgetOutput,
@@ -1325,7 +1287,6 @@ fn emit_small_icon_btn(
     );
 }
 
-/// 独立发射轻量 Console 抽屉（无 `Elements`/`Performance` 顶栏依赖，供 `unbound-ui` F12 底部抽屉复用）。
 #[must_use]
 pub fn emit_console_panel_standalone<F>(
     panel_rect: Rect,
@@ -1414,7 +1375,6 @@ where
     let mut emitter = SpanTextEmitter::with_shaper(None, &mut shaper);
     let mut tooltip_targets: Vec<(u64, Rect, &'static str)> = Vec::new();
 
-    // 标题条：Console 标签 + 关闭按钮。
     out.primitives
         .push(surface(header_rect, 0.0, Token::SURFACE_RAISED, z_chrome));
     let strings = &DevToolsStrings::for_locale(state.locale);

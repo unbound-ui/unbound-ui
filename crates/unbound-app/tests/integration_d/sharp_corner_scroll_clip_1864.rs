@@ -1,8 +1,3 @@
-//! Issue #1864 `unbound-app` 集成回归测试：
-//! 1. `ClipScopeBegin` 在 f16 下溢极小正圆角与零圆角下不写入有限 `rounded_clip_0`；
-//! 2. DevTools 左侧停靠平移宿主场景时，有限圆角裁剪槽随 `host_offset` 平移，
-//!    而 `NOOP_ROUNDED_CLIP` 无操作哨兵保持 `[0.0, 0.0, 1.0e9, 1.0e9]` 绝不漂移。
-
 use unbound_abi::{NodeFlags, RawNodeDesc};
 use unbound_app::{AppContext, AppEvent, AppRuntime, Application, EventOutcome, ViewBuilder};
 use unbound_devtools::DevToolsDockSide;
@@ -35,7 +30,6 @@ impl Application for ClipSentinelProbeApp {
             ROOT_KEY,
             RawNodeDesc::container().size(800.0, 600.0),
             |ui| {
-                // 1. 极小正值 1e-9（f16 打包下溢归零）裁剪容器：必须保持 NOOP_ROUNDED_CLIP。
                 ui.container(
                     UNDERFLOW_CLIP_KEY,
                     RawNodeDesc::container()
@@ -50,7 +44,6 @@ impl Application for ClipSentinelProbeApp {
                         );
                     },
                 );
-                // 2. 零半径裁剪容器：必须保持 NOOP_ROUNDED_CLIP。
                 ui.container(
                     ZERO_CLIP_KEY,
                     RawNodeDesc::container()
@@ -65,7 +58,6 @@ impl Application for ClipSentinelProbeApp {
                         );
                     },
                 );
-                // 3. 常规 8px 圆角裁剪容器：应保留有限 rounded_clip_0 并随左停靠平移。
                 ui.container(
                     ROUNDED_CLIP_KEY,
                     RawNodeDesc::container()
@@ -90,7 +82,6 @@ fn clip_scope_underflow_and_devtools_left_dock_preserve_noop_rounded_clip_sentin
     let mut rt = AppRuntime::new(ClipSentinelProbeApp, Vec2::new(1200.0, 720.0));
     rt.frame(0.0);
 
-    // 1. 无 DevTools 偏移基线：所有零半径（含 f16 下溢）裁剪节点均严格保持 NOOP_ROUNDED_CLIP。
     let base_clips = rt.scene().clips.clone();
     assert!(
         base_clips.len() >= 3,
@@ -123,7 +114,6 @@ fn clip_scope_underflow_and_devtools_left_dock_preserve_noop_rounded_clip_sentin
     assert!(saw_noop, "expected at least one zero-radius clip node");
     let base_cx = base_finite_center_x.expect("expected one finite rounded clip node");
 
-    // 2. 开启 DevTools 并左停靠，使宿主内容产生正 host_offset.x。
     rt.toggle_devtools();
     rt.devtools_state_mut().dock = DevToolsDockSide::Left;
     rt.frame(0.016);
@@ -138,7 +128,6 @@ fn clip_scope_underflow_and_devtools_left_dock_preserve_noop_rounded_clip_sentin
     let mut shifted_finite_matches = 0usize;
     for clip in &rt.scene().clips {
         if clip.radii_0 == [0; 4] {
-            // 无操作哨兵的中心坐标必须恒为 [0.0, 0.0]，绝不被加上 host_offset。
             assert_eq!(
                 clip.rounded_clip_0, NOOP_ROUNDED_CLIP,
                 "left-docked DevTools must not drift NOOP_ROUNDED_CLIP slot 0"

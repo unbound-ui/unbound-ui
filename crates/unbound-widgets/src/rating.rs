@@ -1,4 +1,3 @@
-//! 星级评分控件，支持整星/半星精度与只读模式。
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yNode};
@@ -13,39 +12,26 @@ use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, IconDrawCommand, IconMotionBinding, PointerPhase, TextCtx, WidgetOutput};
 
 const MAX_STARS: usize = 5;
-/// 实心星形符号字体码点（WinUI 3 `SolidStar` `U+E735`）。
 pub const RATING_STAR_FILLED_GLYPH: &str = "\u{E735}";
-/// 空心星形符号字体码点（WinUI 3 `OutlineStar` `U+E734`）。
 pub const RATING_STAR_OUTLINE_GLYPH: &str = "\u{E734}";
 
-/// [`RatingDesc`] 的交互状态。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RatingState {
-    /// 当前评分（`0.0..=5.0`，步进 `0.5` 或 `1.0`）。
     pub value: f32,
-    /// 悬停时的预览分值。
     pub hover_value: Option<f32>,
 }
 
-/// [`Rating`] 的描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct RatingDesc {
-    /// 边界矩形。
     pub rect: Rect,
-    /// 当前评分（`0.0..=5.0`）。
     pub value: f32,
-    /// 是否允许半星步进。
     pub allow_half: bool,
-    /// 只读展示模式。
     pub read_only: bool,
-    /// 无障碍标签。
     pub label: String,
-    /// 基础 z-index。
     pub z: u16,
 }
 
 impl RatingDesc {
-    /// 创建星级评分描述符。
     #[must_use]
     pub fn new(rect: Rect, value: f32) -> Self {
         Self {
@@ -59,15 +45,11 @@ impl RatingDesc {
     }
 }
 
-/// 输出结构稳定的 5 星评分控件（使用 [`FluentIcon::StarFilled`] / [`FluentIcon::Star`] 矢量星形，
-/// 跨全部交互态保持图元数恒定）。
 #[must_use]
 pub fn emit_rating(node: u64, desc: &RatingDesc, state: ControlState) -> WidgetOutput {
     emit_rating_inner(node, desc, state, None)
 }
 
-/// 输出结构稳定的 5 星评分控件，优先使用平台感知符号字体（`U+E735` / `U+E734`），
-/// 当无可用符号字体时自动回退 [`FluentIcon::StarFilled`] / [`FluentIcon::Star`] 矢量星形。
 #[must_use]
 pub fn render_rating_with_text(
     node: u64,
@@ -89,26 +71,24 @@ fn emit_rating_inner(
     let mut icons = Vec::with_capacity(MAX_STARS);
 
     let hovered = state.phase == PointerPhase::Hovered;
-    // WinUI RatingControl 自身无实心面板，只在悬停时叠 SubtleFillColorSecondary。
     primitives.push(outlined(
         desc.rect,
-        4.0, // ControlCornerRadius = 4
+        4.0,
         if hovered {
             Token::HOVER
         } else {
-            Token::CARD_BG // CardBackgroundFillColorDefault
+            Token::CARD_BG
         },
         if state.focused {
             Token::FOCUS_RING
         } else {
-            Token::CARD_BORDER // CardStrokeColorDefault
+            Token::CARD_BORDER
         },
         1.0,
         0.0,
         desc.z,
     ));
 
-    // RatingControlItemSpacing = 8；ActualRatingFontSize = 32 / 2 = 16。
     let gap = 8.0;
     let sz = ((desc.rect.width() - gap * (MAX_STARS + 1) as f32) / MAX_STARS as f32)
         .min(desc.rect.height() - 8.0)
@@ -116,21 +96,20 @@ fn emit_rating_inner(
     let y = desc.rect.origin.y + (desc.rect.height() - sz) * 0.5;
     for i in 0..MAX_STARS {
         let r = Rect::new(desc.rect.origin.x + gap + i as f32 * (sz + gap), y, sz, sz);
-        // 是否实心星仅由分值与半星配置决定，确保跨 24 种交互态图元数恒定。
         let filled = desc.value >= i as f32 + 1.0
             || (desc.allow_half && desc.value >= i as f32 + 0.5);
         let star_tok = if state.disabled {
             if desc.value >= i as f32 + 0.5 {
-                Token::TEXT_DISABLED // RatingControlDisabledSelectedForeground = TextFillColorDisabled
+                Token::TEXT_DISABLED
             } else {
                 Token::DISABLED
             }
         } else if desc.value >= i as f32 + 1.0 {
-            Token::PRIMARY // RatingControlSelectedForeground = AccentFillColorDefault
+            Token::PRIMARY
         } else if desc.allow_half && desc.value >= i as f32 + 0.5 {
-            Token::PRIMARY_SOFT // 半星沿用强调色，WinUI 以同一画刷裁剪 50%
+            Token::PRIMARY_SOFT
         } else {
-            Token::TEXT_SECONDARY // RatingControlUnselectedForeground = TextFillColorSecondary
+            Token::TEXT_SECONDARY
         };
         let glyph = if filled {
             RATING_STAR_FILLED_GLYPH
@@ -224,7 +203,6 @@ mod tests {
     fn rating_stars_bind_m3_star_pop_and_suppress_when_disabled_or_read_only() {
         let desc = RatingDesc::new(Rect::new(0.0, 0.0, 140.0, 32.0), 3.0);
 
-        // 正常态：5 颗星绑定 M3 专属槽位（过冲硬钳制 <= 8%），且 FluentIcon::Star / StarFilled 命中 StarPop Rig。
         let normal = emit_rating(1, &desc, ControlState::default());
         assert_eq!(normal.icons.len(), MAX_STARS);
         assert!(IconMotionTier::M3.limits().max_overshoot <= 0.08 + 1e-6);
@@ -243,7 +221,6 @@ mod tests {
             assert_eq!(binding.state_target, Some(if i < 3 { 1.0 } else { 0.0 }));
         }
 
-        // 禁用态：全部星星强制归零 M0。
         let disabled = emit_rating(
             1,
             &desc,
@@ -258,7 +235,6 @@ mod tests {
             assert_eq!(binding.max_tier(), IconMotionTier::M0);
         }
 
-        // 只读态：本体交互强制归零 M0。
         let mut ro_desc = desc.clone();
         ro_desc.read_only = true;
         let read_only = emit_rating(1, &ro_desc, ControlState::default());
@@ -268,7 +244,6 @@ mod tests {
             assert_eq!(binding.max_tier(), IconMotionTier::M0);
         }
 
-        // reduced_motion 下 StarPop 瞬切静息态，且解析图元数跨态恒定。
         assert_eq!(
             AnimatedIconSource::new(AnimatedIconPreset::StarPop, 0.5).effective_progress(true),
             0.0

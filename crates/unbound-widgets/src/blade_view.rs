@@ -1,7 +1,3 @@
-//! BladeView：水平展开的多级刀片面板（Azure 门户风格）。
-//!
-//! 每片刀片由一个面板底与一条标题条组成，刀片之间以细分隔线隔开。
-//! 活动刀片用强调浅色标题条标记；图元数量只取决于刀片数量。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,32 +10,21 @@ use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 刀片间距。
 pub const BLADE_GAP: f32 = 6.0;
-/// 标题条高度。
 pub const BLADE_HEADER_HEIGHT: f32 = 30.0;
-/// 刀片圆角。
 pub const BLADE_RADIUS: f32 = 6.0;
 
-/// 多级刀片面板描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct BladeViewDesc {
-    /// 控件矩形。
     pub rect: Rect,
-    /// 刀片数量（至少 1）。
     pub blades: usize,
-    /// 活动刀片索引。
     pub active: usize,
-    /// 无障碍标签。
     pub label: String,
-    /// 禁用交互。
     pub disabled: bool,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl BladeViewDesc {
-    /// 创建三片刀片的面板。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -52,7 +37,6 @@ impl BladeViewDesc {
         }
     }
 
-    /// 设置刀片数量。
     #[must_use]
     pub fn with_blades(mut self, blades: usize) -> Self {
         self.blades = blades.max(1);
@@ -60,21 +44,18 @@ impl BladeViewDesc {
         self
     }
 
-    /// 设置活动刀片。
     #[must_use]
     pub fn active(mut self, index: usize) -> Self {
         self.active = index.min(self.blades.saturating_sub(1));
         self
     }
 
-    /// 设置为禁用状态。
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 第 `index` 片刀片的矩形。
     #[must_use]
     pub fn blade_rect(&self, index: usize) -> Option<Rect> {
         if index >= self.blades {
@@ -90,7 +71,6 @@ impl BladeViewDesc {
         ))
     }
 
-    /// 第 `index` 片刀片的标题条矩形。
     #[must_use]
     pub fn header_rect(&self, index: usize) -> Option<Rect> {
         self.blade_rect(index).map(|blade| {
@@ -104,7 +84,6 @@ impl BladeViewDesc {
     }
 }
 
-/// 输出多级刀片面板的图元、命中区域与语义节点。
 #[must_use]
 pub fn emit_blade_view(
     node: u64,
@@ -160,7 +139,6 @@ pub fn emit_blade_view(
         }
     }
 
-    // 刀片之间的细分隔线始终到达：数量固定为 blade - 1。
     for index in 0..desc.blades.saturating_sub(1) {
         if let Some(blade) = desc.blade_rect(index) {
             primitives.push(surface(

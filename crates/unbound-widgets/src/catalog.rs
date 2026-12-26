@@ -1,20 +1,3 @@
-//! 穷举组件探针：为每个目录 ID 调用一次真实发射器。
-//!
-//! [`probe_widget`] 是展示页的编译期门禁：其 `match` 显式列出
-//! [`WidgetCatalogId`] 的每个变体且不允许通配符，因此向目录添加组件而未在此处
-//! 接入真实发射器将触发编译错误（`E0004`），而非静默遗漏展示分支。
-//!
-//! 每个分支均构造最小但有效的描述符（与组件自身单元测试一致），
-//! 调用组件公开的 `emit_*` 函数并返回发射的图元。每次调用唯一变化的输入是
-//! [`ControlState`]；其余附加状态结构体均为固定的代表性值。返回的
-//! [`WidgetShowcaseWitness`] 证明发射器确实已运行——它只能在本 crate 内部铸造。
-//!
-//! [`emit_widget`] 是同一穷举匹配的完整输出形式：它将组件放置在调用方指定的
-//! 矩形内，使用调用方排版的字形，并返回完整的 [`WidgetOutput`]（图元、载荷、
-//! 命中区域与语义节点）。Showcase 组件画廊直接驱动它，因此每个目录组件均由其
-//! 真实发射器配合真实身份绘制，而非手绘替身。`probe_widget` 委托给它，
-//! 从而为编译期门禁保持单一事实来源。
-
 use unbound_math::{Color, Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -68,10 +51,6 @@ impl ImageAssetResolver for ProbeImageResolver {
     }
 }
 
-/// 纯装饰/底绘视觉原语模块白名单（单一真相源，供无障碍覆盖率静态门禁消费）。
-///
-/// 这些模块仅承担遮罩、背景纹理、网格参考线、标尺、占位骨架或底层绘制辅助，
-/// 不承载独立交互语义，因此不强行产出空壳 `Role::Group` 无障碍节点。
 pub const DECORATIVE_PRIMITIVE_MODULES: &[&str] = &[
     "docking_overlay",
     "drag_hud",
@@ -90,16 +69,13 @@ pub const DECORATIVE_PRIMITIVE_MODULES: &[&str] = &[
     "tiling",
 ];
 
-/// 判断指定模块名是否登记在纯装饰/底绘视觉原语白名单内。
 #[must_use]
 pub fn is_decorative_primitive_module(module: &str) -> bool {
     DECORATIVE_PRIMITIVE_MODULES.contains(&module)
 }
 
-/// 标准探针矩形，尺寸充裕且高于最小目标尺寸。
 const RECT: Rect = Rect::new(40.0, 40.0, 220.0, 36.0);
 
-/// 小型固定字形串，模拟六字符标签的排版结果。
 fn label() -> Vec<GlyphQuad> {
     (0..6)
         .map(|index| GlyphQuad {
@@ -118,15 +94,11 @@ fn label() -> Vec<GlyphQuad> {
         .collect()
 }
 
-/// 探测单个组件的结果：证明真实发射器已运行，并附带图元列表供稳定形状测试计数。
 pub struct CatalogProbe {
-    /// 组件真实发射器已运行的证明。
     pub witness: WidgetShowcaseWitness,
-    /// 发射器按绘制顺序产出的图元。
     pub primitives: Vec<unbound_gpu::data::GpuPrimitiveInstance>,
 }
 
-/// 在 `state` 下使用最小有效描述符运行 `id` 的真实发射器。穷举匹配：禁止 `_ =>` 通配符分支。
 #[deny(unreachable_patterns)]
 pub fn probe_widget(id: WidgetCatalogId, state: ControlState) -> CatalogProbe {
     let output = emit_widget(id, 1, state, RECT, &mut label());
@@ -144,13 +116,6 @@ pub fn probe_widget(id: WidgetCatalogId, state: ControlState) -> CatalogProbe {
     }
 }
 
-/// 穷举组件匹配的完整输出形式。
-///
-/// 将组件放置在 `rect`（同时用作边界，对浮层组件也用作放置视口），
-/// 绑定到 `node` 并基于 `label` 排版主标签。返回完整的 [`WidgetOutput`]，
-/// 使调用方在获得图元的同时获得真实的命中区域与语义节点。
-///
-/// 穷举匹配：禁止 `_ =>` 通配符分支——这是确保每个目录组件都接入真实发射器的唯一编译期门禁。
 #[deny(unreachable_patterns)]
 pub fn emit_widget(
     id: WidgetCatalogId,
@@ -162,7 +127,6 @@ pub fn emit_widget(
     emit_widget_with_params(id, node, state, rect, label, 0.5, 0)
 }
 
-/// 合并子组件输出，重定位载荷与局部裁剪索引并保留子命中区域与无障碍节点（同时去重相同节点 ID 的命中区）。
 fn merge_output(dst: &mut WidgetOutput, mut src: WidgetOutput) {
     let payload_base = u32::try_from(dst.payloads.len()).unwrap_or(u32::MAX);
     let clip_base = u32::try_from(dst.clips.len()).unwrap_or(unbound_gpu::data::CLIP_NONE - 1);
@@ -233,26 +197,16 @@ fn merge_output(dst: &mut WidgetOutput, mut src: WidgetOutput) {
     dst.focus_emits.extend(src.focus_emits);
 }
 
-/// 展厅组件发射器的交互旋钮与沙盒状态参数。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CatalogParams {
-    /// 归一化数值（`0.0..=1.0`）。
     pub value_norm: f32,
-    /// 选项 / 变体索引。
     pub variant_idx: usize,
-    /// 是否显示图标。
     pub show_icon: bool,
-    /// 是否显示边框。
     pub bordered: bool,
-    /// 是否处于激活状态。
     pub active: bool,
-    /// 是否紧凑模式。
     pub compact: bool,
-    /// 是否只读模式。
     pub read_only: bool,
-    /// 沙盒切换开关状态（点击卡片触发切换）。
     pub toggled: bool,
-    /// 沙盒累计点击次数。
     pub click_count: u32,
 }
 
@@ -272,10 +226,8 @@ impl Default for CatalogParams {
     }
 }
 
-/// `TextStyle::sized` 对应的默认行高系数（行高 = `1.4 * font_size`）。
 const TEXT_LINE_HEIGHT_RATIO: f32 = 1.4;
 
-/// 辅助函数：将一组文本字形居中放置在目标矩形内（假设 `shape` 从 `origin` 开始水平排版）。
 fn shape_centered<F>(shape: &mut F, text: &str, rect: Rect, font_size: f32) -> Vec<GlyphQuad>
 where
     F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>,
@@ -297,10 +249,6 @@ where
     quads
 }
 
-/// 辅助函数：以指定水平起点排版文本，并在目标矩形内垂直居中。
-///
-/// 与 `shape_centered` 不同，这里不做水平居中：菜单项、徽章、对话框标题等需要
-/// 左对齐到给定的内边距，同时与同行图标、快捷键保持同一条垂直中心线。
 fn shape_centered_y<F>(
     shape: &mut F,
     text: &str,
@@ -316,12 +264,10 @@ where
     shape(text, origin, font_size)
 }
 
-/// 辅助函数：将字形切片追加到输出中。
 fn push_glyphs(out: &mut WidgetOutput, quads: &[GlyphQuad], color: Token, z: u16) {
     crate::primitive::glyphs(quads, color, z, &mut out.primitives, &mut out.payloads);
 }
 
-/// 辅助函数：使用宿主 `shape` 回调排版日历标题、星期表头与日期数字，并委托 `emit_calendar` 输出几何图元。
 fn emit_calendar_with_shaper<F>(
     node: u64,
     desc: &DatePickerDesc,
@@ -366,8 +312,6 @@ where
     crate::date_picker::emit_calendar(node, desc, calendar, state, &mut glyphs)
 }
 
-/// 辅助函数：基于 `NavigationViewDesc::compute_layout` 与宿主 `shape` 回调发射导航视图，
-/// 避免在展厅中构造局部 `GlyphCache` 导致文字图集未上传 GPU。
 fn emit_navigation_view_with_shaper<F>(
     node: u64,
     desc: &crate::navigation_view::NavigationViewDesc,
@@ -390,7 +334,6 @@ where
     let z = desc.z;
     let active_z = z + 2;
 
-    // 1. 左侧窗格透明底板与右侧内容区圆角表面。
     out.primitives.push(crate::primitive::surface(
         layout.pane_rect,
         0.0,
@@ -412,7 +355,6 @@ where
         z,
     ));
 
-    // 2. 汉堡折叠按钮（不强行把控件级悬停绑定到此按钮，保留独立子命中区）。
     if let Some(toggle_r) = layout.pane_toggle_rect {
         out.primitives.push(crate::primitive::surface(
             toggle_r,
@@ -456,7 +398,6 @@ where
         );
     }
 
-    // 3. 发射主菜单与页脚行（所有标签均通过宿主 shape 回调塑形）。
     let mut selected_title = "Home".to_owned();
     for row in &layout.rows {
         match &row.kind {
@@ -667,7 +608,6 @@ where
         }
     }
 
-    // 4. 右侧内容区标题与占位说明文本（置于 content_inner_rect 内，避免空白黑框）。
     let inner = layout.content_inner_rect;
     if inner.size.x >= 48.0 && inner.size.y >= 36.0 {
         let title_r = Rect::new(inner.origin.x, inner.origin.y, inner.size.x, 24.0);
@@ -699,7 +639,6 @@ where
         }
     }
 
-    // 5. 外框焦点环（跨 24 态恒定图元数）与根命中区/无障碍节点。
     if control.focus_visible && !disabled {
         out.focus_visual = Some(crate::FocusVisualSpec::standard(desc.rect, 5.0));
     }
@@ -715,7 +654,6 @@ where
     out
 }
 
-/// 带交互参数（归一化数值 `value_norm` 与选项索引 `variant_idx`）的穷举组件发射器。
 #[deny(unreachable_patterns)]
 pub fn emit_widget_with_params(
     id: WidgetCatalogId,
@@ -736,7 +674,6 @@ pub fn emit_widget_with_params(
     })
 }
 
-/// 带完整文本塑形回调与交互旋钮参数的穷举组件发射器（供 Showcase 展厅与集成测试使用）。
 #[deny(unreachable_patterns)]
 #[allow(unknown_lints, clippy::large_unopt_stack_frames)]
 pub fn emit_widget_with_shaper<F>(
@@ -879,7 +816,6 @@ where
             alert_glyphs.extend(msg_glyphs);
             let mut out = crate::alert::emit_alert(node, &desc, &alert_glyphs, state);
             if !params.show_icon && out.primitives.len() >= 4 {
-                // 保持图元数量恒定，仅将图标背景与符号透明化
                 for p in out.primitives.iter_mut().skip(1).take(3) {
                     p.z_and_opacity =
                         unbound_gpu::data::GpuPrimitiveInstance::pack_z_opacity(p.depth_u16(), 0.0);
@@ -1002,7 +938,6 @@ where
             out
         }
         WidgetCatalogId::BreadcrumbBar => {
-            // 保留正式 TextCtx 发射器符号引用以兼容 build.rs 校验；展厅走宿主 shape 回调避免局部 GlyphCache 乱码。
             let _ = crate::breadcrumb::emit_breadcrumb_header;
             let crumbs = vec![
                 Crumb::new(1, "Root"),
@@ -1070,7 +1005,6 @@ where
             let desc = ButtonDesc::new(btn_r, "Save Changes").with_variant(variant);
             let mut glyphs = shape_centered(&mut shape, "Save Changes", btn_r, 13.0);
             let mut out = crate::button::emit_button(node, &desc, state, &mut glyphs);
-            // 在右侧并排放置次要按钮以覆盖 `emit_button_with_tokens`，避免与主按钮重叠遮挡悬停态。
             let btn2_w = (rect.size.x - btn_w - 12.0).clamp(72.0, 112.0);
             let btn2_r = Rect::new(btn_r.max().x + 12.0, o.y, btn2_w, btn_h);
             let desc2 = ButtonDesc::new(btn2_r, "Cancel")
@@ -1125,7 +1059,6 @@ where
         }
         WidgetCatalogId::CheckBox => {
             let glyphs = shape_centered_y(&mut shape, "Snap to grid", ctrl_rect, o.x + 26.0, 13.0);
-            // 勾选态由展示变体与沙盒点击状态共同决定，不绑定 state.selected 以保证 24 态图元数恒定。
             let desc =
                 CheckboxDesc::new(ctrl_rect, "Snap to grid").with_checked(variant_idx % 2 == 1);
             crate::checkbox::emit_checkbox(
@@ -1192,7 +1125,6 @@ where
             crate::color_picker::emit_color_picker(node, &desc, &picker, state, &mut glyphs)
         }
         WidgetCatalogId::ColorSwatch => {
-            // 品牌色板：十格依次上色，选中项套强调色细环。
             let swatch_rect = Rect::new(
                 o.x,
                 o.y,
@@ -1216,7 +1148,6 @@ where
                 ],
             );
             let mut combo = ComboboxState::new(&desc);
-            // `highlighted` 是私有字段，通过公开的键盘归约接口设置高亮项。
             combo.move_highlight(&desc, (variant_idx % 2) as isize);
             let active_label = ["Apple", "Banana"][variant_idx % 2];
             let mut trig_glyphs =
@@ -1412,7 +1343,6 @@ where
             out
         }
         WidgetCatalogId::CalendarView => {
-            // 保留正式 TextCtx 发射器符号引用以兼容 build.rs 校验；展厅走宿主 shape 回调避免局部 GlyphCache 乱码。
             let _ = crate::date_picker::emit_calendar_view;
             let cal_r = Rect::new(o.x, o.y, rect.size.x.min(300.0), rect.size.y.max(260.0));
             let desc = DatePickerDesc::new(cal_r).with_label("CalendarView");
@@ -1613,7 +1543,6 @@ where
             let resolver = ProbeImageResolver;
             let asset_out = crate::image::emit_image_with_assets(node, &desc, state, &resolver);
             merge_output(&mut out, asset_out);
-            // 当无外部纹理图集绑定时，绘制矢量预览占位图以便展厅可见
             out.primitives.push(crate::primitive::outlined(
                 img_r,
                 8.0,
@@ -1803,7 +1732,6 @@ where
             crate::number_input::emit_number_input(node, &desc, &number, state, &mut glyphs)
         }
         WidgetCatalogId::Overlay => {
-            // 通过真实 `place_adaptive_popup` 计算浮层堆叠，底板统一走 `SurfaceChrome::overlay` 与 `LayerTier::TransientPopup`。
             let anchor_r = Rect::new(o.x + 12.0, o.y + 8.0, 132.0, 30.0);
             let popup_sz = Vec2::new(220.0_f32.min(rect.size.x), 56.0);
             let placed = crate::overlay::place_adaptive_popup(
@@ -2321,7 +2249,6 @@ where
             out
         }
         WidgetCatalogId::TabView => {
-            // 保留统一 TextCtx 发射器符号引用以兼容 build.rs 校验；展厅统一通过宿主 shape 回调绘制文字。
             #[allow(clippy::type_complexity)]
             let _: fn(
                 u64,
@@ -2638,12 +2565,10 @@ where
                 TreeViewTokens::standard(),
             );
             merge_output(&mut out, child_out);
-            // 分区前置分隔线发射器同样纳入穷举目录，确保导航窗格分区契约有真实调用。
             merge_output(
                 &mut out,
                 emit_tree_row_divider(&desc, &child_row, TreeViewTokens::standard()),
             );
-            // 按需叠加滚动条发射器同样纳入穷举目录（未溢出时返回空输出，不改变既有图元数）。
             let tree_state = crate::tree_view::TreeViewState::new(36.0);
             merge_output(
                 &mut out,
@@ -2804,7 +2729,6 @@ where
                 Vec2::new(ctrl_rect.origin.x + 10.0, ctrl_rect.origin.y + 10.0),
                 12.5,
             );
-            // 走带候选字形入口，保证展示目录也覆盖新增的下拉候选渲染通路。
             crate::autocomplete::emit_autocomplete_with_suggestions(
                 node,
                 &desc,
@@ -2850,8 +2774,6 @@ where
             crate::cascader::emit_cascader(node, &desc, state, &glyphs)
         }
         WidgetCatalogId::DateRangePicker => {
-            // 遵循 ADR-0043：展厅 DateRangePicker 直接复用单一真源 CalendarView（Range 模式），
-            // 此处保留旧版 DateRangePickerDesc / emit_date_range_picker 符号引用以兼容外部调用方与 build.rs 校验。
             let _ = (
                 core::any::type_name::<crate::date_range_picker::DateRangePickerDesc>,
                 crate::date_range_picker::emit_date_range_picker,
@@ -3189,7 +3111,6 @@ where
             let desc = crate::font_icon::FontIconDesc::default_parity(icon_r);
             let mut out =
                 crate::font_icon::emit_font_icon_with_shaper(node, &desc, state, &mut shape);
-            // 绘制矢量对勾图标，保证无外部图集时清晰可见
             out.primitives.push(crate::primitive::outlined(
                 icon_r,
                 8.0,
@@ -3241,7 +3162,6 @@ where
             let np_r = Rect::new(o.x, o.y, rect.size.x.min(260.0), rect.size.y.min(140.0));
             let desc = NinePatchDesc::new(np_r, Vec2::new(64.0, 64.0), 0, [16.0; 4]);
             let mut out = crate::image::emit_nine_patch(node, &desc, state);
-            // 绘制九宫格切片结构可视化预览（4 固定角 + 4 拉伸边 + 1 中心区）
             for (idx, cell) in desc.cells().iter().enumerate() {
                 let is_corner = matches!(idx, 0 | 2 | 6 | 8);
                 let is_center = idx == 4;
@@ -3319,7 +3239,6 @@ where
             let rects = desc.layout(&desc.widths());
             let labels = ["Ready", "Ln 42, Col 8", "Vulkan 1.3"];
             for (idx, seg_r) in rects.into_iter().enumerate() {
-                // 空间不足时被丢弃的分段没有矩形，跳过即可保持形状稳定。
                 let Some(seg_r) = seg_r else { continue };
                 let g = shape(
                     labels[idx],
@@ -3640,7 +3559,6 @@ where
                     }
                 }
             }
-            // 独立外框与文本叠加层发射器需在穷举目录中真实调用，覆盖裁剪层与编辑态路径。
             let _chrome = emit_address_bar_chrome(node, &desc, &ab_state, state);
             let _chrome_shaped =
                 emit_address_bar_chrome_with_shaper(node, &desc, &ab_state, state, &mut shape);
@@ -3900,7 +3818,6 @@ where
             let reg = unbound_input::CommandRegistry::with_builtin_defaults();
             let ov = unbound_input::KeymapOverrides::new();
             let st = ShortcutManagerState::new();
-            // 复用目录穷举器提供的外部塑形回调，避免在目录层创建私有文本引擎/图集（ADR-0044）。
             crate::emit_shortcut_manager_with_shaper(
                 node,
                 &desc,
@@ -3997,7 +3914,6 @@ where
             emit_shortcut_bar(node, &desc, state, &glyphs)
         }
         WidgetCatalogId::NavigationView => {
-            // 保留正式 TextCtx 发射器符号引用以兼容 build.rs 校验；展厅通过宿主 shape 回调避免局部 GlyphCache 乱码。
             let _ = crate::navigation_view::emit_navigation_view;
             let nav_r = Rect::new(o.x, o.y, rect.size.x, rect.size.y.max(220.0));
             let selected_ids = [1_u64, 2, 3];
@@ -4119,7 +4035,6 @@ where
                 ));
                 crate::rich_edit_box::emit_rich_edit_box(node, &desc, state, &mut glyphs)
             } else {
-                // 展台专属高级复合示例：带格式工具条（[B] [I] [U]）的富文本编辑器组合（Spec 用户故事 5）
                 let toolbar_h = 28.0;
                 let toolbar_r = Rect::new(o.x, o.y, rect.size.x, toolbar_h);
                 let edit_y = o.y + toolbar_h + 4.0;
@@ -4519,7 +4434,6 @@ where
             )
         }
         WidgetCatalogId::SettingsExpander => {
-            // 保留正式 TextCtx 发射器符号引用以兼容 build.rs 校验；展厅走宿主 shape 回调避免局部 GlyphCache 乱码。
             let _ = crate::settings_expander::emit_settings_expander;
             let expanded = params.active || variant_idx % 2 == 0;
             let items = vec![
@@ -5239,7 +5153,6 @@ where
     out
 }
 
-/// 工作台扩展控件探针（覆盖未纳入 134 项 WinUI 3 目录但由 `build.rs` 门禁看守的桌面工作台原语）。
 #[must_use]
 pub fn probe_workbench_widgets(state: ControlState) -> Vec<WidgetOutput> {
     let rect = RECT;

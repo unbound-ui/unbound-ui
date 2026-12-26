@@ -1,10 +1,3 @@
-//! `PRIM_LINE + FLAG_NO_AA` 物理像素整数对齐与二值硬边离屏像素回归测试。
-//!
-//! 覆盖 `100% / 125% / 150% / 200%` 四档 DPI 缩放下：
-//! - 静止与动画态（置位 `TRANSFORM_ANIMATED_BIT` + 分数位移）的 `PRIM_LINE + FLAG_NO_AA`
-//!   均满足整数物理像素对齐、物理像素高度 `>= 1` 且与目标厚度一致、边缘零抗锯齿淡化；
-//! - 普通 `PRIM_ROUNDED_RECT`（含 `1px` 描边）在四档缩放下保持原有填充与边框非回归。
-
 use unbound_gpu::data::{
     BlendMode, CLIP_NONE, GpuPrimitiveInstance, GpuTransform, PassLayer, PrimFlags, PrimType,
     SubElement, TRANSFORM_ANIMATED_BIT,
@@ -21,13 +14,11 @@ const TOKEN_LINE: u32 = 10;
 const TOKEN_RECT_FILL: u32 = 11;
 const TOKEN_RECT_BORDER: u32 = 12;
 
-/// 高对比底色与线段颜色，确保抗锯齿淡化像素可被明确区分。
 const COLOR_BG: [u8; 4] = [32, 32, 32, 255];
 const COLOR_LINE: [u8; 4] = [235, 48, 48, 255];
 const COLOR_RECT_FILL: [u8; 4] = [43, 43, 43, 255];
 const COLOR_RECT_BORDER: [u8; 4] = [220, 220, 220, 255];
 
-/// 允许的 sRGB <-> 线性 f16 往返量化误差。
 const CHANNEL_TOLERANCE: u8 = 4;
 
 fn create_test_renderer() -> Option<Renderer> {
@@ -87,7 +78,6 @@ fn render_and_readback(
 
 fn sample_rgba(pixels: &[u8], x: u32, y: u32) -> [u8; 4] {
     let idx = ((y as usize) * (VIEWPORT_W as usize) + (x as usize)) * 4;
-    // Vulkan 离屏颜色附件为 BGRA8_SRGB。
     [
         pixels[idx + 2],
         pixels[idx + 1],
@@ -146,7 +136,6 @@ fn bordered_rect_prim(x: f32, y: f32, w: f32, h: f32) -> GpuPrimitiveInstance {
     }
 }
 
-/// 校验水平硬边线在指定列上的像素覆盖：必须连续占据精确 `expected_px_h` 行且行内像素全为纯硬边色、行外全为纯底色。
 fn assert_horizontal_hard_line(
     pixels: &[u8],
     dpi_scale: f32,
@@ -192,19 +181,16 @@ fn prim_line_no_aa_snaps_and_stays_hard_across_dpi_and_animation() {
     let scales = [1.0_f32, 1.25_f32, 1.5_f32, 2.0_f32];
 
     for (generation, dpi_scale) in (1_u64..).zip(scales) {
-        // 静止态：选取会落到分数物理像素的逻辑 Y（如 40.3），验证强制整数物理像素对齐。
         let static_y_logical = 40.3_f32;
         let static_x_logical = 20.0_f32;
         let line_w_logical = 120.0_f32;
         let expected_h_px = (1.0_f32 * dpi_scale + 0.5).floor().max(1.0) as u32;
         let expected_static_y = (static_y_logical * dpi_scale + 0.5).floor() as u32;
 
-        // 动画态：置位 `TRANSFORM_ANIMATED_BIT` 并施加分数垂直平移动画位移。
         let anim_base_y = 90.0_f32;
         let anim_dy = 0.37_f32;
         let expected_anim_y = ((anim_base_y + anim_dy) * dpi_scale + 0.5).floor() as u32;
 
-        // 极细线（0.25 逻辑像素）：验证物理像素高度下限 >= 1.0px 保证。
         let thin_y_logical = 140.4_f32;
         let expected_thin_y = (thin_y_logical * dpi_scale + 0.5).floor() as u32;
 
@@ -274,7 +260,6 @@ fn rounded_rect_border_rendering_remains_unregressed_across_dpi() {
 
         let pixels = render_and_readback(&mut renderer, dpi_scale, &prims, &transforms, generation);
 
-        // 矩形内部中心必须为纯填充色。
         let cx = ((rx + rw * 0.5) * dpi_scale).floor() as u32;
         let cy = ((ry + rh * 0.5) * dpi_scale).floor() as u32;
         let center_px = sample_rgba(&pixels, cx, cy);
@@ -283,7 +268,6 @@ fn rounded_rect_border_rendering_remains_unregressed_across_dpi() {
             "dpi={dpi_scale}: rounded rect interior at ({cx}, {cy}) expected {COLOR_RECT_FILL:?}, got {center_px:?}"
         );
 
-        // 矩形顶部边框像素必须可见且命中边框色。
         let top_y = (ry * dpi_scale + 0.5).floor() as u32;
         let top_px = sample_rgba(&pixels, cx, top_y);
         assert!(
@@ -291,7 +275,6 @@ fn rounded_rect_border_rendering_remains_unregressed_across_dpi() {
             "dpi={dpi_scale}: rounded rect top border at ({cx}, {top_y}) expected {COLOR_RECT_BORDER:?}, got {top_px:?}"
         );
 
-        // 矩形外部远端保持纯背景色。
         let out_px = sample_rgba(&pixels, 4, 4);
         assert!(
             color_matches(out_px, COLOR_BG),

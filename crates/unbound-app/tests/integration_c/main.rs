@@ -1,8 +1,3 @@
-//! Sharded `unbound-app` integration test binary (`integration_c`).
-//!
-//! Split from the monolithic 80k-line `integration` binary into 4 balanced shards
-//! to avoid 16 GiB Linux OOMs during rustc codegen while keeping link count minimal.
-
 mod atomic_window_bounds;
 mod compare_diff_binding;
 mod console_capture_and_devtools;

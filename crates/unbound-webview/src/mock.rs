@@ -1,11 +1,3 @@
-//! 全平台零外部依赖的离线测试桩 [`MockWebViewHost`]。
-//!
-//! 专为无公网、无真实 WebView2 Runtime 的无头单元测试与回归门禁设计，
-//! 支持异步建连（`Creating -> Active`）与命令排队冲刷、`on_wake` 唤醒回调、
-//! 脚本化注入导航结果（含真实 `http_status` / `web_error_status`）、虚拟主机目录映射、
-//! 鼠标与键盘输入转发、历史导航控制、双模式热切成功或失败回滚、非阻塞截屏与休眠、
-//! 进程崩溃熔断以及确定性 RGBA8 纹理帧与合法 PNG 截屏字节流。
-
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -27,24 +19,17 @@ use crate::validation::{
     validate_virtual_host_folder, validate_virtual_host_name,
 };
 
-/// `Creating` 阶段暂存命令队列硬上限，与 `WebView2Host` 保持一致以防止内存无界膨胀。
 const MAX_PENDING_COMMANDS: usize = 64;
 
-/// 脚本化注入的单次导航结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScriptedNavigationOutcome {
-    /// 导航是否成功。
     pub is_success: bool,
-    /// 可选 HTTP 状态码。
     pub http_status: Option<u16>,
-    /// 可选底层 Web 错误状态码（成功时为 `None`）。
     pub web_error_status: Option<u32>,
-    /// 可选页面标题；为 `None` 时自动生成确定性标题。
     pub title: Option<String>,
 }
 
 impl ScriptedNavigationOutcome {
-    /// 构造成功的脚本化导航结果。
     #[must_use]
     pub fn success(http_status: u16, title: impl Into<String>) -> Self {
         Self {
@@ -55,7 +40,6 @@ impl ScriptedNavigationOutcome {
         }
     }
 
-    /// 构造失败的脚本化导航结果。
     #[must_use]
     pub const fn failure(http_status: Option<u16>) -> Self {
         Self {
@@ -66,7 +50,6 @@ impl ScriptedNavigationOutcome {
         }
     }
 
-    /// 构造附带底层 `web_error_status` 的失败脚本化导航结果。
     #[must_use]
     pub const fn failure_with_error(
         http_status: Option<u16>,
@@ -81,7 +64,6 @@ impl ScriptedNavigationOutcome {
     }
 }
 
-/// 宿主处于 `Creating` 态期间入队暂存的待冲刷命令。
 #[derive(Debug, Clone)]
 enum PendingMockCommand {
     Navigate(String),
@@ -105,7 +87,6 @@ enum PendingMockCommand {
     CapturePreviewPng,
 }
 
-/// 全平台零依赖离线测试桩。
 pub struct MockWebViewHost {
     capabilities: WebViewCapabilities,
     render_mode: WebViewRenderMode,
@@ -120,19 +101,12 @@ pub struct MockWebViewHost {
     current_url: Option<String>,
     current_title: Option<String>,
     last_loaded_html: Option<String>,
-    /// 导航历史栈（用于验证 `go_back` / `go_forward`）。
     history: Vec<String>,
-    /// 当前在 `history` 中的游标索引。
     history_index: Option<usize>,
-    /// `stop()` 调用计数。
     stop_count: u64,
-    /// 实际生效的 `resize()` 应用次数（用于验证相同视口幂等短路）。
     resize_apply_count: u64,
-    /// 已注册的虚拟主机目录映射表。
     virtual_hosts: BTreeMap<String, (PathBuf, WebViewHostResourceAccessKind)>,
-    /// `Creating` 态期间暂存的待冲刷命令队列。
     pending_commands: VecDeque<PendingMockCommand>,
-    /// 模拟页面 DOM / 播放进度状态标识；零重载热切时保持不变，导航或重载时刷新。
     dom_state_token: u64,
     frame_generation: u64,
     pending_frame: Option<WebViewFrame>,
@@ -164,28 +138,14 @@ impl fmt::Debug for MockWebViewHost {
 }
 
 impl MockWebViewHost {
-    /// 使用完整默认能力集创建已就绪（`Active`）的 `MockWebViewHost`。
-    ///
-    /// # Errors
-    /// 当初始视口非法或初始 URL 非法时返回对应 [`WebViewError`]。
     pub fn new(options: WebViewCreateOptions) -> WebViewResult<Self> {
         Self::with_capabilities(options, WebViewCapabilities::full())
     }
 
-    /// 使用完整默认能力集创建处于异步初始化中（`Creating`）的 `MockWebViewHost`。
-    ///
-    /// 适用于测试 `Creating` 态期间命令入队与 [`Self::complete_creation`] 后的幂等冲刷。
-    ///
-    /// # Errors
-    /// 当初始视口非法或初始 URL 非法时返回对应 [`WebViewError`]。
     pub fn new_creating(options: WebViewCreateOptions) -> WebViewResult<Self> {
         Self::with_capabilities_creating(options, WebViewCapabilities::full())
     }
 
-    /// 使用自定义能力声明创建已就绪（`Active`）的 `MockWebViewHost`。
-    ///
-    /// # Errors
-    /// 当视口非法、能力不支持初始模式或初始 URL 非法时返回对应 [`WebViewError`]。
     pub fn with_capabilities(
         options: WebViewCreateOptions,
         capabilities: WebViewCapabilities,
@@ -197,10 +157,6 @@ impl MockWebViewHost {
         )
     }
 
-    /// 使用自定义能力声明创建处于 `Creating` 态的 `MockWebViewHost`。
-    ///
-    /// # Errors
-    /// 当视口非法、能力不支持初始模式或初始 URL 非法时返回对应 [`WebViewError`]。
     pub fn with_capabilities_creating(
         options: WebViewCreateOptions,
         capabilities: WebViewCapabilities,
@@ -213,10 +169,6 @@ impl MockWebViewHost {
         )
     }
 
-    /// 使用自定义能力声明与崩溃熔断阈值创建已就绪（`Active`）的 `MockWebViewHost`。
-    ///
-    /// # Errors
-    /// 当视口非法、能力不支持初始模式或初始 URL 非法时返回对应 [`WebViewError`]。
     pub fn with_capabilities_and_threshold(
         options: WebViewCreateOptions,
         capabilities: WebViewCapabilities,
@@ -246,7 +198,6 @@ impl MockWebViewHost {
             validate_navigation_url(initial_url)?;
         }
 
-        // 隐私模式强制隔离，不绑定常规 Profile 目录。
         let effective_profile_dir = if options.is_private {
             None
         } else {
@@ -303,7 +254,6 @@ impl MockWebViewHost {
         Ok(host)
     }
 
-    /// 将处于 `Creating` 态的测试桩推进至 `Active`，发射 `HostReady` 并按序冲刷暂存命令。
     pub fn complete_creation(&mut self) {
         if self.lifecycle_state != WebViewLifecycleState::Creating {
             return;
@@ -347,7 +297,6 @@ impl MockWebViewHost {
         }
     }
 
-    /// 模拟异步初始化失败：将 `Creating` 态测试桩切至 `Closed` 并派发 `HostCreationFailed`。
     pub fn fail_creation(&mut self, reason: impl Into<String>) {
         if self.lifecycle_state != WebViewLifecycleState::Creating {
             return;
@@ -361,27 +310,22 @@ impl MockWebViewHost {
         });
     }
 
-    /// 入队一次脚本化导航结果，供下一次 `navigate` 或 `reload` 消费。
     pub fn enqueue_navigation_outcome(&mut self, outcome: ScriptedNavigationOutcome) {
         self.scripted_navigations.push_back(outcome);
     }
 
-    /// 入队一次脚本化模式热切失败原因，用于验证热切失败时的安全回滚语义。
     pub fn enqueue_mode_switch_failure(&mut self, reason: impl Into<String>) {
         self.scripted_mode_switch_failures.push_back(reason.into());
     }
 
-    /// 入队一次脚本化 `TrySuspend` 结果（`Ok(false)` 表示页面阻止挂起，`Err` 表示底层调用失败）。
     pub fn enqueue_suspend_outcome(&mut self, outcome: Result<bool, String>) {
         self.scripted_suspend_outcomes.push_back(outcome);
     }
 
-    /// 入队一次脚本化截屏失败原因。
     pub fn enqueue_capture_failure(&mut self, reason: impl Into<String>) {
         self.scripted_capture_failures.push_back(reason.into());
     }
 
-    /// 模拟页面触发新窗口请求（已被宿主拦截），向事件队列派发 `NewWindowRequested`。
     pub fn inject_new_window_request(&mut self, url: impl Into<String>) {
         if self.lifecycle_state == WebViewLifecycleState::Closed {
             return;
@@ -389,7 +333,6 @@ impl MockWebViewHost {
         self.push_event(WebViewEvent::NewWindowRequested { url: url.into() });
     }
 
-    /// 模拟离屏捕获降级或 WGC 不可用上报，派发 `CaptureDegraded`。
     pub fn inject_capture_degraded(&mut self, reason: impl Into<String>) {
         if self.lifecycle_state == WebViewLifecycleState::Closed {
             return;
@@ -399,9 +342,6 @@ impl MockWebViewHost {
         });
     }
 
-    /// 脚本化注入一次 `ProcessFailed` 进程崩溃事件。
-    ///
-    /// 返回本次处理后的最新生命周期状态；当连续崩溃次数达到阈值（默认 3 次）时进入 `CircuitBroken`。
     pub fn inject_process_failure(&mut self, kind: ProcessFailureKind) -> WebViewLifecycleState {
         if self.lifecycle_state == WebViewLifecycleState::Closed {
             return WebViewLifecycleState::Closed;
@@ -416,7 +356,6 @@ impl MockWebViewHost {
                     consecutive_failures,
                     recovered: true,
                 });
-                // 自动恢复后重建页面状态并重新生成当前帧。
                 self.dom_state_token = self.dom_state_token.saturating_add(1);
                 self.refresh_frame_if_capturing();
             }
@@ -440,49 +379,41 @@ impl MockWebViewHost {
         self.lifecycle_state
     }
 
-    /// 返回当前模拟 DOM / 媒体状态令牌；零重载热切时该值必须保持不变。
     #[must_use]
     pub const fn dom_state_token(&self) -> u64 {
         self.dom_state_token
     }
 
-    /// 返回当前页面标题。
     #[must_use]
     pub fn current_title(&self) -> Option<&str> {
         self.current_title.as_deref()
     }
 
-    /// 返回最近一次通过 `navigate_to_html` 加载的内存 HTML 内容。
     #[must_use]
     pub fn last_loaded_html(&self) -> Option<&str> {
         self.last_loaded_html.as_deref()
     }
 
-    /// 返回当前有效视口规格。
     #[must_use]
     pub const fn viewport(&self) -> WebViewViewport {
         self.viewport
     }
 
-    /// 返回配置的离屏捕获回读策略。
     #[must_use]
     pub const fn capture_readback_policy(&self) -> CaptureReadbackPolicy {
         self.capture_readback_policy
     }
 
-    /// 返回实际生效的 `resize()` 次数（相同视口短路不会递增）。
     #[must_use]
     pub const fn resize_apply_count(&self) -> u64 {
         self.resize_apply_count
     }
 
-    /// 返回 `stop()` 调用次数。
     #[must_use]
     pub const fn stop_count(&self) -> u64 {
         self.stop_count
     }
 
-    /// 返回当前已注册的虚拟主机目录映射表。
     #[must_use]
     pub const fn virtual_host_mappings(
         &self,
@@ -490,19 +421,16 @@ impl MockWebViewHost {
         &self.virtual_hosts
     }
 
-    /// 返回 `Creating` 态期间尚在排队的命令数量。
     #[must_use]
     pub fn pending_command_count(&self) -> usize {
         self.pending_commands.len()
     }
 
-    /// 返回当前生效的常规 Profile 目录（隐私模式下恒为 `None`）。
     #[must_use]
     pub fn profile_dir(&self) -> Option<&Path> {
         self.profile_dir.as_deref()
     }
 
-    /// 返回当前是否正在执行离屏帧捕获（仅在活跃、可见且处于 `EmbeddedTexture` 模式时为 `true`）。
     #[must_use]
     pub const fn is_frame_capture_active(&self) -> bool {
         matches!(self.lifecycle_state, WebViewLifecycleState::Active)
@@ -510,29 +438,21 @@ impl MockWebViewHost {
             && matches!(self.render_mode, WebViewRenderMode::EmbeddedTexture)
     }
 
-    /// 返回已记录的全部鼠标输入转发历史。
     #[must_use]
     pub fn recorded_mouse_inputs(&self) -> &[WebViewMouseEvent] {
         &self.recorded_mouse_inputs
     }
 
-    /// 返回已记录的全部键盘输入转发历史。
     #[must_use]
     pub fn recorded_key_inputs(&self) -> &[WebViewKeyEvent] {
         &self.recorded_key_inputs
     }
 
-    /// 返回当前连续 `ProcessFailed` 崩溃计数。
     #[must_use]
     pub const fn consecutive_process_failures(&self) -> u32 {
         self.breaker.consecutive_failures()
     }
 
-    /// 模拟跨进程 `AcceleratorKeyPressed` 按键回调。
-    ///
-    /// 仅当宿主处于 [`WebViewLifecycleState::Active`] 且按键匹配纯 `F6` / `Shift+F6` 时
-    /// 派发 [`WebViewEvent::FocusEscapeRequested`] 并返回 `true`（表示已标记为已处理）；
-    /// 其他按键或非活跃生命周期状态返回 `false` 且不产生任何事件。
     pub fn simulate_accelerator_key(
         &mut self,
         virtual_key: u32,
@@ -567,7 +487,6 @@ impl MockWebViewHost {
         self.notify_wake();
     }
 
-    /// 向 `Creating` 暂存队列入队命令，并严守 `MAX_PENDING_COMMANDS` 有界上限。
     fn enqueue_pending_command(&mut self, cmd: PendingMockCommand) {
         if self.pending_commands.len() >= MAX_PENDING_COMMANDS {
             if let Some(evict_idx) = self.pending_commands.iter().position(|existing| {
@@ -581,7 +500,6 @@ impl MockWebViewHost {
         self.pending_commands.push_back(cmd);
     }
 
-    /// 校验宿主是否处于允许操作的非终态。
     fn ensure_operational(&self) -> WebViewResult<()> {
         match self.lifecycle_state {
             WebViewLifecycleState::Creating
@@ -594,7 +512,6 @@ impl MockWebViewHost {
         }
     }
 
-    /// 当处于离屏抓帧激活条件时，生成一帧新的确定性 RGBA8 纹理帧。
     fn refresh_frame_if_capturing(&mut self) {
         if !self.is_frame_capture_active() {
             self.pending_frame = None;
@@ -617,10 +534,8 @@ impl MockWebViewHost {
         self.notify_wake();
     }
 
-    /// 执行一次内部导航流程并派发对应事件。
     fn perform_navigation(&mut self, url: &str, record_history: bool) -> WebViewResult<()> {
         validate_navigation_url(url)?;
-        // 若处于休眠态发起新导航，自动唤醒至活跃态。
         if self.lifecycle_state == WebViewLifecycleState::Suspended {
             self.lifecycle_state = WebViewLifecycleState::Active;
             self.push_event(WebViewEvent::SuspendStateChanged { suspended: false });
@@ -833,7 +748,6 @@ impl WebViewHost for MockWebViewHost {
 
         let previous = self.render_mode;
         if let Some(reason) = self.scripted_mode_switch_failures.pop_front() {
-            // 严格遵守失败回滚契约：保持切换前的渲染模式并派发回滚事件。
             self.render_mode = previous;
             self.push_event(WebViewEvent::RenderModeSwitchRolledBack {
                 from: previous,
@@ -849,7 +763,6 @@ impl WebViewHost for MockWebViewHost {
         }
 
         self.render_mode = mode;
-        // 零重载热切不递增 `dom_state_token`，以表达 DOM 与播放进度完整保留。
         self.push_event(WebViewEvent::RenderModeChanged {
             from: previous,
             to: mode,
@@ -871,7 +784,6 @@ impl WebViewHost for MockWebViewHost {
             self.enqueue_pending_command(PendingMockCommand::Resize(viewport));
             return Ok(());
         }
-        // 相同 `(width, height, scale_factor)` 幂等短路，避免重复重建底层捕获池与缩放开销。
         if self.viewport == viewport {
             return Ok(());
         }
@@ -1030,7 +942,6 @@ impl WebViewHost for MockWebViewHost {
     }
 }
 
-/// 将渲染模式映射为错误报告使用的能力标识名称。
 const fn mode_capability_name(mode: WebViewRenderMode) -> &'static str {
     match mode {
         WebViewRenderMode::EmbeddedTexture => "embedded_texture",
@@ -1038,7 +949,6 @@ const fn mode_capability_name(mode: WebViewRenderMode) -> &'static str {
     }
 }
 
-/// 按 URL、帧代次与隐私标记生成非全黑、逐像素确定性的 RGBA8 测试纹理。
 fn synthesize_deterministic_rgba8(
     width: u32,
     height: u32,

@@ -1,15 +1,3 @@
-//! `TerminalView` / `ConsoleBuffer`、`CodeBlock` / `CodeEditor` / `MarkdownTextBlock`
-//! 与 `DevToolsPanel::Console` 纯 UI 发射器全链路回归测试。
-//!
-//! 覆盖：
-//! 1. `ConsoleBuffer` 双上限淘汰、单调 `seq` 与 `revision`、分流独立 `\r` 原地覆写隔离与 `\r\n` 换行；
-//! 2. `TerminalView` 50,000 行 O(1) 虚拟化发射上界（`< 2000` 图元）、`ScrollPersistence::Ephemeral`
-//!    与 `GpuClipNode` 裁剪注册、流/级别过滤、`SearchMatcher` 检索、`follow_tail` 暂停与恢复、选区与纯文本导出；
-//! 3. `CodeBlock` 多语言彩色字形发射（HLSL / GLSL / WGSL / Rust / JSON / Python）、`CodeEditorState`
-//!    编辑/撤销/重做增量高亮失效、`MarkdownTextBlock` 围栏代码块多语言高亮；
-//! 4. `DevToolsPanel::Console` 面板列表、热区键编解码往返、双语 `DevToolsStrings` 非空校验、
-//!    5,000 条日志 O(visible) 虚拟化上界与未读错误/警告徽标发射。
-
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -31,7 +19,6 @@ use unbound_widgets::terminal_view::{
 };
 use unbound_widgets::{AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent};
 
-/// 构造无头测试用的 `TextCtx`，保证 Windows 与 Linux 双后端一致运行。
 fn with_text_ctx<R>(f: impl FnOnce(&mut TextCtx<'_>) -> R) -> R {
     let mut engine = TextEngine::new();
     let mut cache = GlyphCache::new();
@@ -45,13 +32,8 @@ fn with_text_ctx<R>(f: impl FnOnce(&mut TextCtx<'_>) -> R) -> R {
     f(&mut text_ctx)
 }
 
-// ============================================================================
-// 一、`ConsoleBuffer` 与 `TerminalView` 回归测试
-// ============================================================================
-
 #[test]
 fn console_buffer_eviction_monotonic_seq_and_revision() {
-    // 1. 行数上限淘汰（max_lines = 4）。
     let mut by_lines = ConsoleBuffer::with_limits(4, 64 * 1024);
     let mut prev_rev = by_lines.revision();
     for i in 0..10 {
@@ -66,7 +48,6 @@ fn console_buffer_eviction_monotonic_seq_and_revision() {
     assert_eq!(by_lines.lines().front().expect("front").plain, "row-6");
     assert_eq!(by_lines.lines().back().expect("back").plain, "row-9");
 
-    // 2. 字节预算上限淘汰（max_bytes = 256）。
     let mut by_bytes = ConsoleBuffer::with_limits(100, 256);
     for i in 0..20 {
         by_bytes.push_line(
@@ -85,7 +66,6 @@ fn console_buffer_eviction_monotonic_seq_and_revision() {
 #[test]
 fn console_buffer_per_stream_cr_overwrite_isolation_and_crlf() {
     let mut buf = ConsoleBuffer::new();
-    // Stdout 输出进度条中途插入 Stderr 警告行，Stdout 后续 `\r` 绝不能覆写 Stderr 行。
     buf.push_chunk(LogStream::Stdout, LogLevel::Info, "10%");
     buf.push_chunk(LogStream::Stderr, LogLevel::Warn, "stderr warning\r\n");
     buf.push_chunk(LogStream::Stdout, LogLevel::Info, "\r50%\r100%\r\n");
@@ -130,7 +110,6 @@ fn terminal_view_50k_lines_o1_virtualization_clip_and_ephemeral_scroll() {
     let output =
         with_text_ctx(|ctx| desc.emit_laid_out(42, rect, ControlState::default(), &state, ctx));
 
-    // O(1) 虚拟化上界：50,000 行数据下仅发射视口可见行 + 越界行，总图元数必须远小于 2,000。
     assert!(
         output.primitives.len() < 2_000,
         "expected O(visible) primitives < 2000 for 50k lines, got {}",
@@ -146,7 +125,6 @@ fn terminal_view_50k_lines_o1_virtualization_clip_and_ephemeral_scroll() {
         ScrollPersistence::Ephemeral
     );
 
-    // 向下滚动再向上滚动验证 `follow_tail_active` 暂停与 `End` 键恢复。
     let _ = desc
         .reduce(
             &mut state,
@@ -207,15 +185,12 @@ fn terminal_view_filter_search_selection_and_plain_text_export() {
         .with_search_query("shader");
 
     let mut state = desc.initial_state();
-    // 过滤后应仅剩 Info/Warn/Error 且排除 System（共 3 行）。
     assert_eq!(state.visible_row_count(&desc), 3);
-    // `SearchMatcher` 应命中含 `"shader"` 的 2 行。
     assert_eq!(state.search_matches.len(), 2);
     assert_eq!(state.active_match, Some(0));
     assert_eq!(state.next_match(), Some(1));
     assert_eq!(state.prev_match(), Some(0));
 
-    // 选区导出与全量可见文本导出验证。
     state.selection = Some(((0, 5), (1, 11)));
     let selected = state
         .selected_text(&desc)
@@ -231,10 +206,6 @@ fn terminal_view_filter_search_selection_and_plain_text_export() {
     let exported = shared.export_plain_text(filter, "shader");
     assert_eq!(exported, "info shader compiled\nwarn shader fallback");
 }
-
-// ============================================================================
-// 二、`CodeBlock` / `CodeEditor` / `MarkdownTextBlock` 多语言高亮回归测试
-// ============================================================================
 
 #[test]
 fn code_block_multilanguage_emits_distinct_colored_glyphs() {
@@ -273,7 +244,6 @@ fn code_block_multilanguage_emits_distinct_colored_glyphs() {
             let state = desc.initial_state();
             let output = desc.emit_laid_out(100, rect, ControlState::default(), &state, ctx);
 
-            // 验证 `CodeBlock` 发射了多个不同颜色的字形图元（非单色）。
             let glyph_colors: HashSet<u32> = output
                 .primitives
                 .iter()
@@ -286,7 +256,6 @@ fn code_block_multilanguage_emits_distinct_colored_glyphs() {
                 glyph_colors.len()
             );
 
-            // 直接验证单行 `ColoredGlyphQuad` 携带多种 `SpanColor`。
             let first_line = source.lines().next().expect("non-empty sample");
             let (spans, _) = highlight_line_to_text_spans(
                 desc.syntax_language(),
@@ -318,7 +287,6 @@ fn code_editor_incremental_highlight_invalidation_on_edit_undo_redo() {
     editor.highlight_visible_line(2, &mut spans);
     assert!(spans.iter().any(|s| s.token == SyntaxToken::ControlFlow));
 
-    // 在第 1 行开头插入未闭合块注释 `/* `，第 2 行应立即失效并转为 Comment。
     editor.cursor_line = 1;
     editor.cursor_col = 0;
     assert!(editor.insert_text("/* "));
@@ -326,14 +294,12 @@ fn code_editor_incremental_highlight_invalidation_on_edit_undo_redo() {
     assert_eq!(spans.len(), 1);
     assert_eq!(spans[0].token, SyntaxToken::Comment);
 
-    // 连续退格删除 `/* `，第 2 行恢复为正常控制流高亮。
     assert!(editor.backspace());
     assert!(editor.backspace());
     assert!(editor.backspace());
     editor.highlight_visible_line(2, &mut spans);
     assert!(spans.iter().any(|s| s.token == SyntaxToken::ControlFlow));
 
-    // 撤销三次回到注释打开态，第 2 行再次变为 Comment。
     assert!(editor.undo());
     assert!(editor.undo());
     assert!(editor.undo());
@@ -341,7 +307,6 @@ fn code_editor_incremental_highlight_invalidation_on_edit_undo_redo() {
     assert_eq!(spans.len(), 1);
     assert_eq!(spans[0].token, SyntaxToken::Comment);
 
-    // 重做三次回到正常代码态。
     assert!(editor.redo());
     assert!(editor.redo());
     assert!(editor.redo());

@@ -1,5 +1,3 @@
-//! 网络与镜像加速内置模块（共享/独立档案、代理配置、连通性自检与可重排 URL 镜像规则）。
-
 use accesskit::{Live, Role};
 use unbound_a11y::SemanticIntent;
 use unbound_abi::{Align, Dim, Edges, RawNodeDesc};
@@ -46,7 +44,6 @@ pub(super) fn render_network_module(
     let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
     let net = &view_state.network_draft;
 
-    // 未保存修改提示条（草稿态：提供「保存并生效 / 放弃修改」按钮）。
     if net.is_dirty {
         page.custom_block(mix_key(mod_key, 0x00), |col| {
             let mut dirty_desc = RawNodeDesc::container()
@@ -107,9 +104,7 @@ pub(super) fn render_network_module(
         });
     }
 
-    // 高频核心配置卡片组：代理模式与状态 → 连通性自检 → 加速镜像源（低频超时与档案管理收纳至底部高级设置折叠区）。
     page.card_group(mix_key(mod_key, 0x057a_c401), |stack| {
-        // 1. 代理配置独立设置卡（自动/手动/直连、绕过列表与分层连通性自检，严格 3px 卡间间距与 59px 左基线）。
         stack.card_highlighted(
             mix_key(mod_key, 0x21),
             SettingsIconSlot::fluent(FluentIcon::Shield),
@@ -260,7 +255,6 @@ pub(super) fn render_network_module(
             ProxyMode::Direct => {}
         }
 
-        // 连通性自检入口（标题用名词短语，按钮用动词短语，左对齐统一 59px 基线）。
         stack.card(
             mix_key(mod_key, 0x28),
             SettingsIconSlot::fluent(FluentIcon::Radar),
@@ -280,7 +274,6 @@ pub(super) fn render_network_module(
             },
         );
 
-        // 分层连通性自检结果（统一使用 ui.alert 自动折行自适应高度，底层原始技术细节可复制）。
         if let Some(status_summary) = net
             .connectivity_status
             .as_deref()
@@ -308,8 +301,6 @@ pub(super) fn render_network_module(
             });
         }
 
-        // 1.5 下载加速独立设置卡（下载线程模式 + 手动固定线程数 / 智能自适应最大上限）。
-        // 第 1 张：下载线程模式（手动固定 / 智能自适应）。
         stack.card_highlighted(
             mix_key(mod_key, 0x2C),
             SettingsIconSlot::fluent(FluentIcon::Download),
@@ -342,7 +333,6 @@ pub(super) fn render_network_module(
             },
         );
 
-        // 第 2 张：按当前模式动态切换选项（手动固定线程数 / 自适应最大线程上限）。
         match net.download_concurrency_mode {
             DownloadConcurrencyMode::Manual => {
                 stack.card_highlighted(
@@ -431,7 +421,6 @@ pub(super) fn render_network_module(
             }
         }
 
-        // 2. 加速镜像源列表（独立设置卡 + Win11 标准复合 SettingsExpander + 正交可重排容器）。
         stack.custom_row(mix_key(mod_key, 0x2F), |col| {
             col.settings_card_group(mix_key(mod_key, 0x30), |group| {
                 group.full_width_card_highlighted(
@@ -740,7 +729,6 @@ pub(super) fn render_network_module(
                                         target_summary,
                                         expanded,
                                         |header_right| {
-                                            // 头卡右侧：状态圆点紧邻左侧延迟/不可达文本（6px 间距），其后留出 12px 防误触间距再排测速按钮与开关。
                                             header_right.row_center(
                                                 mix_key(row_key, 0x1),
                                                 12.0,
@@ -828,7 +816,6 @@ pub(super) fn render_network_module(
                                             );
                                         },
                                         |body| {
-                                            // 子行 1：规则概览（内置/自定义纯次级文本 + 完整匹配域名 + 详细测速/失败原因）。
                                             body.row(
                                                 mix_key(row_key, 0x10),
                                                 strings.network_mirror_overview_label,
@@ -847,7 +834,6 @@ pub(super) fn render_network_module(
                                                 },
                                             );
 
-                                            // 子行 2：规则名称输入框（50px 单字段标准行）。
                                             let name_input_key =
                                                 settings_mirror_rule_name_input_key(&rule.id);
                                             body.row(
@@ -866,7 +852,6 @@ pub(super) fn render_network_module(
                                                 },
                                             );
 
-                                            // 子行 3：匹配域名 / URL 前缀输入框（50px 单字段标准行）。
                                             let hosts_input_key =
                                                 settings_mirror_rule_hosts_input_key(&rule.id);
                                             body.row(
@@ -885,7 +870,6 @@ pub(super) fn render_network_module(
                                                 },
                                             );
 
-                                            // 子行 4：重写模式切换（PrefixWrap / HostReplace / PathTemplate）。
                                             let mode_options = vec![
                                                 strings.network_mirror_mode_prefix.to_owned(),
                                                 strings.network_mirror_mode_host.to_owned(),
@@ -939,7 +923,6 @@ pub(super) fn render_network_module(
                                                 },
                                             );
 
-                                            // 子行 5：目标地址或路径模板输入框（50px 单字段标准行）。
                                             let target_input_key =
                                                 settings_mirror_rule_target_input_key(&rule.id);
                                             let (target_label, target_desc, target_placeholder) =
@@ -971,7 +954,6 @@ pub(super) fn render_network_module(
                                                 },
                                             );
 
-                                            // 子行 6：纯内存实时改写预览条（有效态静默无胶囊，异常态由下方子行 7 AlertDesc 承载）。
                                             let sample_url = rule.sample_origin_url();
                                             let preview_res =
                                                 rule.preview_rewrite_checked(&sample_url);
@@ -988,7 +970,6 @@ pub(super) fn render_network_module(
                                                 |_, _| {},
                                             );
 
-                                            // 子行 7（按需）：结构化校验错误提示条。
                                             if let Err(validation_err) = rule.validate() {
                                                 body.custom_row(mix_key(row_key, 0x17), |row| {
                                                     row.alert(
@@ -1003,7 +984,6 @@ pub(super) fn render_network_module(
                                                 });
                                             }
 
-                                            // 子行 8：镜像绕过代理开关。
                                             let toggled_bypass =
                                                 mirror_rule_draft_event(net, idx, |r| {
                                                     r.bypass_proxy = !r.bypass_proxy;
@@ -1027,7 +1007,6 @@ pub(super) fn render_network_module(
                                                 },
                                             );
 
-                                            // 子行 9：失败回退原站开关。
                                             let toggled_fb =
                                                 mirror_rule_draft_event(net, idx, |r| {
                                                     r.fallback_to_origin = !r.fallback_to_origin;
@@ -1051,7 +1030,6 @@ pub(super) fn render_network_module(
                                                 },
                                             );
 
-                                            // 子行 10：删除操作（已彻底移除旧上移/下移按钮，排序统一由左侧抓手与键盘重排驱动）。
                                             let removed = mirror_draft_event(net, |rules| {
                                                 if idx < rules.len() {
                                                     rules.remove(idx);
@@ -1098,7 +1076,6 @@ pub(super) fn render_network_module(
                             });
                         },
                     );
-                    // 列表级无障碍 LiveRegion 节点：位置变更或取消时向 AccessKit 发布 Polite 播报。
                     let live_key = reorder_live_region_key(SETTINGS_MIRROR_RULES_LIST_KEY);
                     let live_text = reorder_ctrl.last_announcement.clone().unwrap_or_default();
                     let mut live_desc = RawNodeDesc::container()
@@ -1111,7 +1088,6 @@ pub(super) fn render_network_module(
                         SemanticIntent::new(Role::Status, live_text).with_live(Live::Polite),
                         |_| {},
                     );
-                    // 活跃指针拖拽态：在顶层 Overlay 发射 2px 强调色插入线与紧凑 44px 幽灵条。
                     if let Some(session) = reorder_ctrl.drag.as_ref().filter(|s| s.active) {
                         let list_rect = list_host
                             .widget_rect(SETTINGS_MIRROR_RULES_LIST_KEY)
@@ -1182,7 +1158,6 @@ pub(super) fn render_network_module(
         });
     });
 
-    // 3. 低频「高级设置 / 档案管理」独立分组（与上方镜像源区块拉开清晰的模块间距）。
     let advanced_expanded = view_state.is_section_expanded("network.advanced")
         || hl("network.profile_mode")
         || hl("network.timeout");
@@ -1196,7 +1171,6 @@ pub(super) fn render_network_module(
                     strings.network_advanced_desc,
                     advanced_expanded,
                     |body| {
-                        // 超时档位选择（5..=300 秒）。
                         body.row_highlighted(
                             mix_key(mod_key, 0x27),
                             strings.network_proxy_timeout_label,
@@ -1237,7 +1211,6 @@ pub(super) fn render_network_module(
                             },
                         );
 
-                        // 配置来源（共享档案 / 本应用独立覆盖）。
                         body.row_highlighted(
                             mix_key(mod_key, 0x11),
                             strings.network_profile_label,
@@ -1270,7 +1243,6 @@ pub(super) fn render_network_module(
                             },
                         );
 
-                        // 档案导入 / 导出操作。
                         body.custom_row(mix_key(mod_key, 0x12), |row| {
                             row.row_start(mix_key(mod_key, 0x13), 8.0, |btns| {
                                 btns.unscoped(|ui| {
@@ -1299,7 +1271,6 @@ pub(super) fn render_network_module(
         });
     });
 
-    // 4. 宿主选项扩展与底部扩展区块插槽。
     hooks.render_slot(
         page,
         SettingsExtensionSlot::ModuleExtraOptions(BuiltinSettingsModule::Network),

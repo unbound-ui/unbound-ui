@@ -1,15 +1,3 @@
-//! 检查视图窗口无关输入仲裁、无头焦点合流、轻量浮层键盘会话与热切换原子事务模块（ADR-0087/0108/0109）。
-//!
-//! 将停靠态（`Docked`）与独立原生窗（`Undocked`）共享的：
-//! 1. 无头 [`FocusPayload`] 回放与 `SubElement::FocusRing` Focus Adorner Pass；
-//! 2. Step 2.5 轻量 [`DevToolsOverlaySession`] 状态机（复用 `OverlayKeyboardSessionKind`、
-//!    `EscapePolicy`、首帧惯性抑制与 `Return-Focus` 单槽，独立于宿主 `self.overlays`/`UiWorld`）；
-//! 3. 窗口无关 Step 2–5 [`InputArbiter`] 键盘分发驱动器与确定性 6 级 `Esc` 退栈阶梯；
-//! 4. 4 个搜索/过滤框标准无头 `TextEditState` 编辑、选区、撤销重做与双态 IME `Preedit`/`Commit`/`Cancel`；
-//! 5. 停靠↔独立窗热切换原子清栈/焦点移交与切面板 `Return-Focus Stack` 剪枝；
-//!
-//! 统一收敛于本独立模块，最小化对 `devtools_host.rs` 与 `keyboard_dispatch/mod.rs` 的修改切面。
-
 use unbound_devtools::{
     DEVTOOLS_CONSOLE_LIST_FOCUS_ID, DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID,
     DEVTOOLS_ELEMENTS_BOX_MODEL_FOCUS_ID, DEVTOOLS_ELEMENTS_EVENTS_LIST_FOCUS_ID,
@@ -42,50 +30,31 @@ use crate::input_arbiter::InputArbiter;
 use crate::overlay_manager::OverlayKeyboardSessionKind;
 use crate::{AppKey, AppRuntime, Application, DirtyFlags, ImeUpdate, Modifiers};
 
-/// DevTools 当前承载窗口模式（用于参数化统一驱动停靠态与独立原生窗）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DevToolsSurfaceMode {
-    /// 停靠在宿主窗口内（共享宿主 `FocusTree` / `FocusManager`，图元合流至 `DEBUG_LAYER`）。
     Docked,
-    /// 独立原生窗口（使用 `AppRuntime.devtools_undocked_focus*` 无头真源，输出 `DevToolsUndockedFrame`）。
     Undocked,
 }
 
-/// DevTools Step 2.5 浮层键盘会话管理的弹出菜单与浮层类型。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DevToolsOverlayMenuKind {
-    /// Elements 右键上下文菜单。
     ElementsContextMenu,
-    /// Performance 右键上下文菜单。
     PerformanceContextMenu,
-    /// Console 右键上下文菜单。
     ConsoleContextMenu,
-    /// DevTools 外壳 `?` 快捷键速查浮层。
     ShortcutsOverlay,
-    /// 工具栏停靠方向下拉菜单。
     DockMenu,
-    /// 工具栏多窗口目标选择下拉菜单。
     TargetWindowMenu,
-    /// 顶栏末位 `+` 按钮弹出的面板显隐勾选菜单。
     PanelAddMenu,
-    /// VRAM 分类筛选下拉菜单。
     VramCategoryDropdown,
-    /// VRAM 排序字段下拉菜单。
     VramSortDropdown,
-    /// VRAM 通道选择下拉菜单。
     VramChannelDropdown,
-    /// VRAM 上下文菜单（资源行 / 纹理预览画布 / 属性卡）。
     VramContextMenu,
-    /// Frame 事件树级联右键菜单。
     FrameContextMenu,
-    /// 3D 爆炸视图 HUD 过滤弹出菜单。
     ExplodedFilterMenu,
-    /// 3D 爆炸视图 HUD 溢出弹出菜单。
     ExplodedOverflowMenu,
 }
 
 impl DevToolsOverlayMenuKind {
-    /// 推导复用的 [`OverlayKeyboardSessionKind`]。
     #[must_use]
     pub const fn session_kind(self) -> OverlayKeyboardSessionKind {
         match self {
@@ -106,7 +75,6 @@ impl DevToolsOverlayMenuKind {
         }
     }
 
-    /// 归属的 DevTools 顶层面板（`None` 表示全局外壳浮层/菜单）。
     #[must_use]
     pub const fn owner_panel(self) -> Option<DevToolsPanel> {
         match self {
@@ -127,36 +95,23 @@ impl DevToolsOverlayMenuKind {
         }
     }
 
-    /// 是否归属 3D 爆炸视图悬浮 HUD 弹出菜单（独立于 DevTools 停靠/独立窗状态，始终挂接主窗口）。
     #[must_use]
     pub const fn is_exploded_hud_menu(self) -> bool {
         matches!(self, Self::ExplodedFilterMenu | Self::ExplodedOverflowMenu)
     }
 }
 
-/// 轻量 DevTools Step 2.5 浮层键盘会话状态机（独立于宿主 `self.overlays` / `UiWorld`）。
-///
-/// 复用 `OverlayKeyboardSessionKind`、`EscapePolicy`、首帧惯性抑制（`opened_frame_id`）与
-/// `Return-Focus` 单槽契约，供停靠态与独立窗共享执行菜单导航、确认与退栈归还焦点。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DevToolsOverlaySession {
-    /// 当前活跃的弹出菜单类型。
     pub menu_kind: DevToolsOverlayMenuKind,
-    /// 复用的浮层键盘会话类型（`Menu` / `Select`）。
     pub session_kind: OverlayKeyboardSessionKind,
-    /// 复用的 `Escape` 处理策略（默认 `EscapePolicy::Dismiss`；`StrongModal` 时阻断穿透）。
     pub escape_policy: EscapePolicy,
-    /// 浮层打开时的运行时帧号（首帧惯性抑制：`current_frame_id <= opened_frame_id` 吞没 `Enter`/`Space`）。
     pub opened_frame_id: u64,
-    /// 浮层关闭后的焦点归还单槽（`Return-Focus`）。
     pub return_focus: Option<FocusId>,
-    /// 所属顶层面板（切面板时自动检测并剪枝）。
     pub owner_panel: Option<DevToolsPanel>,
-    /// 当前键盘高亮项逻辑下标（0-based）。
     pub highlighted_index: Option<usize>,
 }
 
-/// 关闭全部 DevTools 临时右键菜单与下拉浮层（热切换、切面板与关闭事务共享）。
 fn close_all_devtools_menus(dt: &mut unbound_devtools::DevToolsState) {
     dt.close_context_menu();
     dt.shortcuts_overlay_open = false;
@@ -170,7 +125,6 @@ fn close_all_devtools_menus(dt: &mut unbound_devtools::DevToolsState) {
     dt.frame.texture.channel_dropdown_open = false;
 }
 
-/// 探测 `DevToolsState` 当前顶层打开的弹出菜单或浮层类型（按优先级唯一确定）。
 fn detect_open_devtools_menu(
     dt: &unbound_devtools::DevToolsState,
 ) -> Option<DevToolsOverlayMenuKind> {
@@ -211,7 +165,6 @@ fn detect_open_devtools_menu(
     }
 }
 
-/// 判断给定 `FocusId` 在指定激活面板下是否依然有效（防跨面板悬空焦点）。
 const fn is_vram_hit_target(target: DevToolsHitTarget) -> bool {
     matches!(
         target,
@@ -349,7 +302,6 @@ fn is_devtools_focus_valid_for_panel(focus_id: FocusId, panel: DevToolsPanel) ->
     }
 }
 
-/// 在可用项掩码中查找下一个/上一个/首个/末个可用项下标。
 fn step_enabled_index(enabled: &[bool], current: Option<usize>, delta: isize) -> Option<usize> {
     let len = enabled.len();
     if len == 0 || !enabled.iter().any(|&ok| ok) {
@@ -376,12 +328,6 @@ fn step_enabled_index(enabled: &[bool], current: Option<usize>, delta: isize) ->
     Some(start)
 }
 
-/// 在面板合流边界消费 `#[must_use]` [`FocusPayload`]：
-/// 1. 按声明顺序回放 `focus_emits` 写入目标 [`FocusTree`]；
-/// 2. 对目标 [`FocusManager`] 执行 `reconcile` 对账；
-/// 3. 仅当当前聚焦节点归属 DevTools 且 `show_focus_ring == true`（`focus_visible` 激活）时，
-///    调用无头 [`unbound_widgets::build_focus_adorner_primitives`] 发射双层 `SubElement::FocusRing`；
-/// 4. 返回当前聚焦 DevTools 节点的逻辑矩形（供平台层同步 `set_ime_cursor_area`）。
 fn replay_focus_payload_and_emit_adorner(
     focus_payload: FocusPayload,
     focus_tree: &mut FocusTree,
@@ -461,7 +407,6 @@ pub(crate) fn replay_devtools_focus_and_emit_adorner(
     )
 }
 
-/// 在 `DEBUG_LAYER` 阶段为 `F9` 独立性能监测器回放 [`FocusPayload`] 并发射双层 `SubElement::FocusRing`。
 pub(crate) fn replay_perf_monitor_focus_and_emit_adorner(
     focus_payload: FocusPayload,
     focus_tree: &mut FocusTree,
@@ -480,7 +425,6 @@ pub(crate) fn replay_perf_monitor_focus_and_emit_adorner(
     )
 }
 
-/// 在 `DEBUG_LAYER` 阶段为 3D 爆炸视图双胶囊 HUD 回放 [`FocusPayload`] 并发射双层 `SubElement::FocusRing`。
 pub(crate) fn replay_exploded_hud_focus_and_emit_adorner(
     focus_payload: FocusPayload,
     focus_tree: &mut FocusTree,
@@ -500,13 +444,11 @@ pub(crate) fn replay_exploded_hud_focus_and_emit_adorner(
 }
 
 impl<A: Application> AppRuntime<A> {
-    /// 只读访问当前活跃的 DevTools Step 2.5 浮层键盘会话（供测试与诊断断言）。
     #[must_use]
     pub const fn devtools_overlay_session(&self) -> Option<&DevToolsOverlaySession> {
         self.devtools_overlay_session.as_ref()
     }
 
-    /// 覆写当前活跃 DevTools 浮层键盘会话的 [`EscapePolicy`]（用于验证 `StrongModal` 策略契约）。
     pub fn set_devtools_overlay_escape_policy(&mut self, policy: EscapePolicy) -> bool {
         self.sync_devtools_overlay_session();
         if let Some(session) = self.devtools_overlay_session.as_mut() {
@@ -517,7 +459,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 判断当前选中的 VRAM 资源是否为单通道 R8 格式（决定 `G`/`B`/`A` 通道下拉项是否禁用）。
     fn is_selected_vram_resource_r8(&self) -> bool {
         let Some(snap) = self.inspector.last_snapshot() else {
             return false;
@@ -541,7 +482,6 @@ impl<A: Application> AppRuntime<A> {
             .is_some_and(|r| unbound_gpu::vram_format_is_single_channel_r8(&r.format))
     }
 
-    /// 获取指定菜单的各项可用性掩码与初始高亮下标。
     fn devtools_menu_item_meta(
         &self,
         menu_kind: DevToolsOverlayMenuKind,
@@ -653,7 +593,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 将当前活跃 `DevToolsOverlaySession` 的高亮下标同步至 `DevToolsState` 渲染字段。
     fn sync_devtools_overlay_highlight(&mut self) {
         let Some(session) = self.devtools_overlay_session.as_ref() else {
             return;
@@ -720,11 +659,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 同步 `DevToolsState` 菜单开关状态至轻量 Step 2.5 [`DevToolsOverlaySession`] 单槽。
-    ///
-    /// 新菜单首次打开时登记 `opened_frame_id`（首帧惯性抑制）与 `return_focus` 单槽；
-    /// 菜单已关闭时清空会话；同菜单持续打开时保留原有 `opened_frame_id`、`return_focus` 与高亮游标。
-    /// 探测当前顶层打开的弹出菜单（包含 3D 爆炸视图 HUD 弹出菜单与 DevTools 面板菜单）。
     fn detect_open_overlay_menu(&self) -> Option<DevToolsOverlayMenuKind> {
         if self.exploded_view.is_active() {
             if self.exploded_view.hud.filter_menu_open {
@@ -797,7 +731,6 @@ impl<A: Application> AppRuntime<A> {
         self.sync_devtools_overlay_highlight();
     }
 
-    /// 归还 `DevToolsOverlaySession` 的 `Return-Focus` 单槽（若已失效则安全退回对应触发按钮或面板容器）。
     fn restore_devtools_overlay_return_focus(
         &mut self,
         menu_kind: DevToolsOverlayMenuKind,
@@ -835,8 +768,6 @@ impl<A: Application> AppRuntime<A> {
         self.set_devtools_focus(Some(target), FocusCause::Keyboard);
     }
 
-    /// 主窗口 Step 2.5：驱动 3D 爆炸视图 HUD 弹出菜单（Filter / Overflow）的 `DevToolsOverlaySession` 键盘导航与 `Esc` 退栈。
-    /// 独立于 `if docked` 门控，停靠态与独立窗模式下均 100% 可用。
     pub(crate) fn handle_exploded_hud_overlay_key(
         &mut self,
         key: AppKey,
@@ -865,7 +796,6 @@ impl<A: Application> AppRuntime<A> {
         self.handle_devtools_overlay_key(key, pressed, modifiers)
     }
 
-    /// Step 2.5：驱动轻量 [`DevToolsOverlaySession`] 键盘会话（方向键 / `Home` / `End` / `Enter` / `Space` / `Esc`）。
     fn handle_devtools_overlay_key(
         &mut self,
         key: AppKey,
@@ -922,7 +852,6 @@ impl<A: Application> AppRuntime<A> {
                     | AppKey::Escape
             );
         if !is_session_key {
-            // 活跃菜单展开期间拦截其余非导航/编辑/快捷键，严禁向 Step 3/4/5 穿透误改底层搜索框或面板状态。
             return Some((DirtyFlags::NONE, true));
         }
         if !pressed {
@@ -932,7 +861,6 @@ impl<A: Application> AppRuntime<A> {
         match key {
             AppKey::Escape => {
                 if matches!(session.escape_policy, EscapePolicy::StrongModal) {
-                    // StrongModal 强模态硬屏障：吞没 Esc，严禁关闭或向下穿透。
                     return Some((DirtyFlags::NONE, true));
                 }
                 if session.menu_kind.is_exploded_hud_menu() {
@@ -997,7 +925,6 @@ impl<A: Application> AppRuntime<A> {
                 Some((DirtyFlags::NONE, true))
             }
             AppKey::Down | AppKey::Up | AppKey::Home | AppKey::End => {
-                // 若二级级联子菜单处于展开态，方向键导航子菜单项而非根菜单项。
                 if let Some(parent_idx) = self
                     .inspector
                     .devtools()
@@ -1048,11 +975,9 @@ impl<A: Application> AppRuntime<A> {
                 Some((self.mark_devtools_paint(), true))
             }
             AppKey::Enter | AppKey::Space => {
-                // 首帧惯性抑制：呼出浮层当帧（current_frame_id <= opened_frame_id）吞没 Enter/Space，防误确认。
                 if self.frame_count <= session.opened_frame_id {
                     return Some((DirtyFlags::NONE, true));
                 }
-                // 若二级级联子菜单已展开且高亮有效子项，直接执行子菜单动作并关闭菜单归还焦点。
                 if let Some(parent_idx) = self
                     .inspector
                     .devtools()
@@ -1084,7 +1009,6 @@ impl<A: Application> AppRuntime<A> {
                 else {
                     return Some((DirtyFlags::NONE, true));
                 };
-                // 若根菜单高亮项拥有二级子菜单，Enter/Space 展开该子菜单并聚焦首项，而非关闭菜单。
                 if matches!(
                     session.menu_kind,
                     DevToolsOverlayMenuKind::ElementsContextMenu
@@ -1132,7 +1056,6 @@ impl<A: Application> AppRuntime<A> {
                             .map(|item| item.action);
                         if let Some(act) = action {
                             self.execute_devtools_context_action(act);
-                            // 若动作实际将焦点迁入搜索框或切换了顶层面板，保留动作/切换赋予的焦点，否则照常归还 Return-Focus。
                             if (matches!(act, unbound_devtools::DevToolsContextAction::FilterByTag)
                                 && self.devtools_focus_target() == Some(DEVTOOLS_SEARCH_FOCUS_ID))
                                 || self.inspector.devtools().active_panel != prev_panel
@@ -1154,7 +1077,6 @@ impl<A: Application> AppRuntime<A> {
                             ));
                             let now_docked = self.inspector.devtools().dock.is_docked();
                             if was_docked != now_docked {
-                                // 停靠↔独立窗热切换已执行原子焦点移交事务，不覆盖目标窗焦点。
                                 should_restore_focus = false;
                             }
                         } else {
@@ -1280,7 +1202,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 同步搜索框文本变更后的面板副作用（重置滚动条与 Elements 搜索匹配游标）。
     fn sync_devtools_search_side_effects(&mut self, text_fid: FocusId) {
         match text_fid {
             DEVTOOLS_SEARCH_FOCUS_ID => {
@@ -1314,7 +1235,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 将常规文本输入通过无头 `TextEditState` 归约至当前聚焦的 DevTools 搜索/过滤框。
     pub(crate) fn apply_devtools_text_insert(&mut self, text: &str) -> Option<DirtyFlags> {
         if !self.inspector.enabled() {
             return None;
@@ -1342,7 +1262,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 判断指定模式下的 DevTools 当前是否处于 IME 预编辑激活态。
     #[must_use]
     pub(crate) fn is_devtools_ime_preedit_active(&self, mode: DevToolsSurfaceMode) -> bool {
         let edit_has_preedit = self
@@ -1360,37 +1279,31 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 判断独立 DevTools 窗口当前是否处于 IME 预编辑激活态（供测试与诊断读取）。
     #[must_use]
     pub const fn is_devtools_undocked_ime_preedit_active(&self) -> bool {
         self.devtools_undocked_ime_preedit_active
     }
 
-    /// 获取停靠态 DevTools 当前聚焦节点的逻辑矩形（供主窗口 IME 光标区域同步）。
     #[must_use]
     pub const fn devtools_docked_focused_rect(&self) -> Option<Rect> {
         self.devtools_docked_focused_rect
     }
 
-    /// 只读借用独立 DevTools 窗口无头焦点管理器（供双态门禁与诊断断言）。
     #[must_use]
     pub const fn devtools_undocked_focus(&self) -> &FocusManager {
         &self.devtools_undocked_focus
     }
 
-    /// 只读借用独立 DevTools 窗口焦点树（供双态门禁与诊断断言）。
     #[must_use]
     pub const fn devtools_undocked_focus_tree(&self) -> &FocusTree {
         &self.devtools_undocked_focus_tree
     }
 
-    /// 返回当前生效模式（停靠态或独立窗）下的 DevTools 活跃焦点节点 ID。
     #[must_use]
     pub fn devtools_active_focus_id(&self) -> Option<FocusId> {
         self.devtools_focus_target()
     }
 
-    /// 返回当前生效模式（停靠态或独立窗）下 DevTools 的虚拟活动后代 `(host, descendant)`。
     #[must_use]
     pub fn devtools_active_descendant(&self) -> Option<(FocusId, FocusId)> {
         if self.inspector.devtools().dock.is_docked() {
@@ -1400,7 +1313,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 在当前生效模式（停靠态或独立窗）下更新虚拟容器的 `ActiveDescendant` 单源投影。
     pub(crate) fn set_devtools_active_descendant(&mut self, host: FocusId, descendant: FocusId) {
         if self.inspector.devtools().dock.is_docked() {
             let _ = self.focus.set_active_descendant(host, descendant);
@@ -1411,7 +1323,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 查询 Performance 当前选中图元关联的 UI 元素节点键（供 `Enter` 跳转与右键菜单共享）。
     pub(crate) fn perf_selected_primitive_node_key(&self) -> Option<u64> {
         let prim_idx = self.inspector.devtools().selected_capture_primitive?;
         self.inspector
@@ -1424,7 +1335,6 @@ impl<A: Application> AppRuntime<A> {
             .and_then(|p| p.node_key)
     }
 
-    /// 返回当前生效模式下 DevTools 对应 `FocusManager` 的 `focus_visible` 状态。
     #[must_use]
     pub fn devtools_focus_visible(&self) -> bool {
         if self.inspector.devtools().dock.is_docked() {
@@ -1434,7 +1344,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 返回当前活动 DevTools 焦点树只读引用（供集成门禁断言地标与容器级单 `FocusNode` 契约）。
     #[must_use]
     pub fn devtools_focus_tree(&self) -> &FocusTree {
         if self.inspector.devtools().dock.is_docked() {
@@ -1444,7 +1353,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 返回当前两端焦点管理器中归属 DevTools 的 `Return-Focus Stack` 残留条目总数。
     #[must_use]
     pub fn devtools_return_focus_residue_count(&self) -> usize {
         let docked_count = self
@@ -1457,7 +1365,6 @@ impl<A: Application> AppRuntime<A> {
         docked_count + undocked_count
     }
 
-    /// 测试辅助：向当前模式对应的焦点管理器压入一条归属 DevTools 作用域的 Return-Focus 记录。
     pub fn push_devtools_return_focus_for_test(&mut self) {
         if self.inspector.devtools().dock.is_docked() {
             self.focus.push_return_focus_for(DEVTOOLS_FOCUS_SCOPE_ID);
@@ -1467,13 +1374,11 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 测试辅助：以编程方式将当前模式焦点管理器聚焦到指定 DevTools 控件。
     pub fn focus_devtools_for_test(&mut self, id: FocusId) {
         self.set_devtools_focus(Some(id), FocusCause::Programmatic);
         let _ = self.mark_devtools_paint();
     }
 
-    /// 计算独立 DevTools 窗口当前聚焦文本输入框的物理像素光标区域（供 `set_ime_cursor_area` 使用）。
     #[must_use]
     pub fn devtools_undocked_ime_cursor_area(&self, scale: f32) -> Option<(i32, i32, u32, u32)> {
         if !self.is_devtools_undocked_ime_allowed() {
@@ -1495,7 +1400,6 @@ impl<A: Application> AppRuntime<A> {
         Some((x, y, w, h))
     }
 
-    /// 停靠态 DevTools 聚焦文本框时的 IME 事件消费（驱动无头 `TextEditState` Preedit/Commit/Cancel）。
     pub(crate) fn handle_docked_devtools_ime(&mut self, update: &ImeUpdate) -> Option<DirtyFlags> {
         if !self.inspector.enabled() || !self.inspector.devtools().dock.is_docked() {
             return None;
@@ -1555,7 +1459,6 @@ impl<A: Application> AppRuntime<A> {
         Some(self.mark_devtools_paint())
     }
 
-    /// 独立 DevTools 窗口完整 IME 事件消费（覆盖 `Enabled`/`Preedit`/`Commit`/`Disabled`，直驱 `TextEditState`）。
     pub(crate) fn handle_undocked_devtools_ime(
         &mut self,
         event: &unbound_platform::ImeEvent,
@@ -1633,10 +1536,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 停靠↔独立窗热切换原子事务：
-    /// 1. 清理旧窗口的 DevTools 焦点、两端的 `Return-Focus Stack` / `FocusTrap` 残留；
-    /// 2. 清理两端的 IME 预编辑与按压会话、关闭所有临时下拉/右键菜单并取消拖拽；
-    /// 3. 将焦点原子移交至目标窗口的 `DEVTOOLS_PANEL_FOCUS_ID` 并同步镜像字段。
     pub(crate) fn transition_devtools_dock_mode(
         &mut self,
         next_side: DevToolsDockSide,
@@ -1670,7 +1569,6 @@ impl<A: Application> AppRuntime<A> {
             return;
         }
 
-        // 关闭全部临时菜单、浮层会话与拖拽态，避免跨窗口残留。
         self.inspector.cancel_drags();
         self.vram_pan_last_pos = None;
         self.vram_pan_button = None;
@@ -1678,7 +1576,6 @@ impl<A: Application> AppRuntime<A> {
         close_all_devtools_menus(self.inspector.devtools_mut());
         self.devtools_overlay_session = None;
 
-        // 清空两端 IME 预编辑与按压会话。
         self.ctx.ime_preedit_active = false;
         self.devtools_undocked_ime_preedit_active = false;
         self.devtools_undocked_ime_preedit.clear();
@@ -1688,17 +1585,14 @@ impl<A: Application> AppRuntime<A> {
             .cancel_all_search_compositions();
         let _ = self.clear_pressed_key_session();
 
-        // 停靠与独立态互切意味着独立原生窗口及其无障碍适配器重建或销毁，重置独立语义树游标。
         self.reset_undocked_devtools_accessibility();
 
-        // 原子清栈：清理宿主中归属 DevTools 的恢复栈条目与独立窗全部恢复栈/陷阱。
         self.focus
             .retain_return_focus(|entry| entry.overlay_scope != DEVTOOLS_FOCUS_SCOPE_ID);
         self.devtools_undocked_focus.clear_return_focus_stack();
         self.devtools_undocked_focus.clear_traps();
 
         if was_docked && !now_docked {
-            // 停靠 → 独立窗：若宿主焦点位于 DevTools 域则先失焦，再将独立窗焦点原子移交至目标焦点。
             if self.focus.focused().is_some_and(is_devtools_focus_id) {
                 let _ = self.focus.blur();
                 self.sync_focus_context();
@@ -1708,7 +1602,6 @@ impl<A: Application> AppRuntime<A> {
             self.devtools_undocked_focus
                 .request_focus(handoff.target_focus, FocusCause::Programmatic);
         } else {
-            // 独立窗 → 停靠：清空独立窗焦点与焦点树，再将停靠态焦点原子移交至目标焦点。
             let _ = self.devtools_undocked_focus.blur();
             self.devtools_undocked_focus_tree.clear();
             self.devtools_undocked_focused_rect = None;
@@ -1719,9 +1612,6 @@ impl<A: Application> AppRuntime<A> {
         self.sync_devtools_focus_mirrors();
     }
 
-    /// 关闭或禁用 DevTools 时的统一清理事务：
-    /// 彻底清理两端 DevTools 焦点、`focused_rect`、IME 预编辑、临时菜单、浮层会话、拖拽态以及两端
-    /// `Return-Focus Stack` 与 `FocusTrap` 残留，杜绝关闭后悬空焦点或脏预编辑。
     pub(crate) fn cleanup_devtools_on_close(&mut self) {
         self.inspector.devtools_mut().inspect_intercept_mode = false;
         self.inspector.cancel_drags();
@@ -1757,18 +1647,15 @@ impl<A: Application> AppRuntime<A> {
         self.sync_devtools_focus_mirrors();
     }
 
-    /// 切换 DevTools 顶层面板后执行焦点防悬空迁移与 `Return-Focus Stack` / 浮层会话剪枝。
     pub(crate) fn on_devtools_panel_switched(&mut self) {
         let active_panel = self.inspector.devtools().active_panel;
         close_all_devtools_menus(self.inspector.devtools_mut());
         self.devtools_overlay_session = None;
 
-        // 清理两端失效的 DevTools 恢复栈条目，杜绝跨面板退栈指向已卸载控件。
         self.focus
             .retain_return_focus(|entry| entry.overlay_scope != DEVTOOLS_FOCUS_SCOPE_ID);
         self.devtools_undocked_focus.clear_return_focus_stack();
 
-        // 若当前焦点仍停留在不再可见的旧面板搜索框，则原子迁回面板主容器并清理残留组合态。
         let focused = self.devtools_focus_target();
         let still_valid =
             focused.is_none_or(|fid| is_devtools_focus_valid_for_panel(fid, active_panel));
@@ -1784,15 +1671,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 窗口无关的 Step 2–5 [`InputArbiter`] DevTools 键盘分发驱动器（停靠态与独立窗共用）。
-    ///
-    /// 落地确定性 6 级 `Esc` 退栈阶梯：
-    /// 1. Step 2：取消活跃 IME `Preedit`；
-    /// 2. Step 2 尾：取消活跃 `PressedKeySession`；
-    /// 3. Step 2.5：关闭顶层活跃 DevTools 菜单（[`DevToolsOverlaySession`]）并恢复 `Return-Focus`；
-    /// 4. Step 3/4：DevTools 搜索框有文本先清空、空文本失焦退回当前面板主容器；
-    /// 5. Step 5：退出 `Pick Mode`（或取消拖拽）；
-    /// 6. Step 5 兜底：退出 3D 爆炸视图。
     pub(crate) fn dispatch_devtools_key_via_arbiter(
         &mut self,
         mode: DevToolsSurfaceMode,
@@ -1814,7 +1692,6 @@ impl<A: Application> AppRuntime<A> {
         let panel_focused = focus_target.is_some();
         let devtools_owns_escape = mode == DevToolsSurfaceMode::Undocked || panel_focused;
 
-        // ── 第 1 级（Step 2）：IME 组合态独占保护（preedit 非空时严禁任何单键或快捷键抢吃）──
         if self.is_devtools_ime_preedit_active(mode)
             && InputArbiter::is_ime_exclusive_key(key, modifiers)
         {
@@ -1837,7 +1714,6 @@ impl<A: Application> AppRuntime<A> {
             return Some((DirtyFlags::NONE, true));
         }
 
-        // ── 第 2 级（Step 2 尾）：取消活跃键盘按压会话 ──
         if pressed
             && key == AppKey::Escape
             && devtools_owns_escape
@@ -1846,8 +1722,6 @@ impl<A: Application> AppRuntime<A> {
             return Some((self.mark_devtools_paint(), true));
         }
 
-        // ── 第 3 级（Step 2.5）：轻量 DevToolsOverlaySession（弹出菜单导航、确认与 Esc 退栈）──
-        // 3D 爆炸视图 HUD 弹出菜单归属主窗口，独立窗 DevTools 不越权消费。
         let exploded_menu_active = self.exploded_view.is_active()
             && (self.exploded_view.hud.filter_menu_open
                 || (self.exploded_view.hud.overflow_menu_open
@@ -1862,9 +1736,7 @@ impl<A: Application> AppRuntime<A> {
 
         let is_primary_mod = (modifiers.ctrl || modifiers.meta) && !modifiers.alt;
 
-        // ── 第 4 级（Step 3）：聚焦 DevTools 4 个无头 TextEditState 搜索/过滤框键位与文本输入保护 ──
         if let Some(text_fid) = focus_target.filter(|id| is_devtools_text_input_focus_id(*id)) {
-            // Tab / Shift+Tab / F6 / Shift+F6 放行至 Step 4 执行标准焦点导航，避免被单行搜索框困死。
             let is_framework_nav = InputArbiter::framework_tab_key(key, modifiers).is_some()
                 || InputArbiter::framework_f6_backwards(key, modifiers).is_some();
             if !is_framework_nav {
@@ -1874,7 +1746,6 @@ impl<A: Application> AppRuntime<A> {
                 if let Some(flags) = self.handle_devtools_text_input_key(text_fid, key, modifiers) {
                     return Some((flags, true));
                 }
-                // 文本编辑保护键返回 consumed=false 以便原生窗口层继续补发 Text 事件；全局功能键/修饰键组合放行至统一命令管线。
                 if InputArbiter::is_text_edit_protected_key(key, modifiers) {
                     return Some((DirtyFlags::NONE, false));
                 }
@@ -1882,9 +1753,6 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // ── Step 4：独立窗框架级焦点导航（Tab / F6 / Roving）──
-        // 停靠态下 Tab / F6 / Roving 由主窗口 keyboard_dispatch Step 4 统一处理，
-        // 以支持宿主应用与停靠 DevTools 之间的无缝焦点穿梭。
         if mode == DevToolsSurfaceMode::Undocked && pressed {
             if let Some(focus_key) = InputArbiter::framework_tab_key(key, modifiers) {
                 let changed = self
@@ -1924,7 +1792,6 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // 停靠态下 Tab / F6 交由主窗口 Step 4 处理，绝不提前拦截。
         if mode == DevToolsSurfaceMode::Docked
             && pressed
             && (InputArbiter::framework_tab_key(key, modifiers).is_some()
@@ -1933,8 +1800,6 @@ impl<A: Application> AppRuntime<A> {
             return None;
         }
 
-        // 停靠态下 DevTools 内部 Roving 作用域（详情子 Tab、Performance 子视图 Tab、Console 筛选芯片）
-        // 优先在面板导航键之前执行漫游，确保双态 Roving 行为 100% 一致。
         if mode == DevToolsSurfaceMode::Docked
             && pressed
             && panel_focused
@@ -1951,7 +1816,6 @@ impl<A: Application> AppRuntime<A> {
         let active_panel = self.inspector.devtools().active_panel;
         let no_ctrl_alt_meta = !modifiers.ctrl && !modifiers.alt && !modifiers.meta;
 
-        // ── Step 4（聚焦分割条微调）：方向键增减宽/高或分割比、Home/Enter 复位默认值 ──
         if pressed
             && panel_focused
             && no_ctrl_alt_meta
@@ -1972,7 +1836,6 @@ impl<A: Application> AppRuntime<A> {
             return Some((flags, true));
         }
 
-        // ── Step 4（聚焦控件激活）：Space / Enter 激活当前聚焦的子 Tab、伪状态、筛选芯片或按钮 ──
         if pressed
             && panel_focused
             && no_ctrl_alt_meta
@@ -1984,7 +1847,6 @@ impl<A: Application> AppRuntime<A> {
             return Some((flags, true));
         }
 
-        // ── Step 4（外壳 `?` 快捷键速查浮层与 `Shift+F10` / `ContextMenu` 右键菜单呼出）──
         if pressed && panel_focused && no_ctrl_alt_meta {
             let is_question = matches!(key, AppKey::Character('?'))
                 || (modifiers.shift && matches!(key, AppKey::Character('/')));
@@ -2004,7 +1866,6 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // ── Step 4（面板专属导航）：严格按 active_panel 隔离，严禁跨面板串扰 ──
         if pressed && panel_focused && no_ctrl_alt_meta {
             match active_panel {
                 DevToolsPanel::Elements => {
@@ -2089,13 +1950,10 @@ impl<A: Application> AppRuntime<A> {
                         _ => {}
                     }
                 }
-                DevToolsPanel::Vram => {
-                    // VRAM 面板严禁落入隐藏的 Elements 树方向键或 `H` 键隐藏逻辑。
-                }
+                DevToolsPanel::Vram => {}
             }
         }
 
-        // ── Step 4（VRAM 面板专属键位与上下文菜单：需支持 Alt+1 / Shift+F10 / PrimaryMod+Space）──
         if pressed
             && panel_focused
             && active_panel == DevToolsPanel::Vram
@@ -2104,7 +1962,6 @@ impl<A: Application> AppRuntime<A> {
             return Some((flags, true));
         }
 
-        // ── Step 5：DevTools 作用域统一命令与 Escape 兜底 ──
         if pressed && panel_focused {
             let matched = self.match_devtools_shortcut_commands(
                 key,
@@ -2203,7 +2060,6 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
 
-            // Performance 抓帧快捷键：PrimaryMod+Shift+F（严格限 Performance 面板激活）。
             if is_primary_mod
                 && modifiers.shift
                 && active_panel == DevToolsPanel::Performance
@@ -2216,7 +2072,6 @@ impl<A: Application> AppRuntime<A> {
                 ));
             }
 
-            // DevTools 外壳快捷键：PrimaryMod+[ / PrimaryMod+] 切换顶层面板。
             if is_primary_mod
                 && !modifiers.shift
                 && matches!(key, AppKey::Character('[') | AppKey::Character(']'))
@@ -2238,7 +2093,6 @@ impl<A: Application> AppRuntime<A> {
                 ));
             }
 
-            // PrimaryMod+E：仅 Performance 面板切换录制状态。
             if is_primary_mod
                 && !modifiers.shift
                 && active_panel == DevToolsPanel::Performance
@@ -2251,7 +2105,6 @@ impl<A: Application> AppRuntime<A> {
                 ));
             }
 
-            // PrimaryMod+F：跨平台聚焦当前面板搜索框（兜底未通过命令表触发的情形）。
             if is_primary_mod
                 && !modifiers.shift
                 && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'f'))
@@ -2276,7 +2129,6 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
 
-            // PrimaryMod+L：仅 Console 面板清空日志（兜底未通过命令表触发的情形）。
             if is_primary_mod
                 && !modifiers.shift
                 && active_panel == DevToolsPanel::Console
@@ -2289,7 +2141,6 @@ impl<A: Application> AppRuntime<A> {
                 ));
             }
 
-            // PrimaryMod+R：仅限 DevTools 聚焦且当前面板支持刷新（VRAM / Performance）时触发。
             if is_primary_mod
                 && !modifiers.shift
                 && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'r'))
@@ -2319,7 +2170,6 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // ── 第 5 级与第 6 级（Step 5 Escape 兜底）：先退出 Pick Mode / 取消拖拽 / 清除 Frame 锁定像素 / 关闭 VRAM 预览，再兜底退出 3D 爆炸视图 ──
         if pressed && key == AppKey::Escape && devtools_owns_escape {
             if self.inspector.devtools().pick_mode.is_active() {
                 self.inspector.devtools_mut().pick_mode = DevToolsPickMode::Off;
@@ -2344,7 +2194,6 @@ impl<A: Application> AppRuntime<A> {
                     true,
                 ));
             }
-            // BG-09: Escape 优先清除 VRAM 预览选中态，退回列表态并保留滚动位置。
             if active_panel == DevToolsPanel::Vram
                 && self.inspector.devtools().vram.selection.is_some()
             {
@@ -2363,7 +2212,6 @@ impl<A: Application> AppRuntime<A> {
         None
     }
 
-    /// 在给定 DevTools 上下文栈下通过统一 `ShortcutEngine` 匹配按压命令。
     pub(crate) fn match_devtools_shortcut_commands(
         &mut self,
         key: AppKey,
@@ -2385,7 +2233,6 @@ impl<A: Application> AppRuntime<A> {
             .collect()
     }
 
-    /// 处理聚焦于 DevTools 5 个搜索/过滤文本框之一时的编辑与提交键位（BG-02 已将 Frame 搜索框纳入统一 TextEditState）。
     fn handle_devtools_text_input_key(
         &mut self,
         text_fid: FocusId,
@@ -2404,7 +2251,6 @@ impl<A: Application> AppRuntime<A> {
 
         let desc = TextInputDesc::new(Rect::ZERO);
 
-        // 第 4 级 Esc：有文本先清空（保持焦点在搜索框），空文本再失焦退回当前面板主容器。
         if key == AppKey::Escape && !modifiers.ctrl && !modifiers.alt && !modifiers.meta {
             let has_text = self
                 .inspector
@@ -2426,7 +2272,6 @@ impl<A: Application> AppRuntime<A> {
             return Some(self.mark_devtools_paint());
         }
 
-        // Enter：Elements 搜索框有查询词时在匹配项间跳转，其余场景失焦退回面板主容器。
         if key == AppKey::Enter && !modifiers.ctrl && !modifiers.alt && !modifiers.meta {
             if text_fid == DEVTOOLS_SEARCH_FOCUS_ID {
                 let has_query = !self.inspector.devtools().search_query().trim().is_empty();
@@ -2445,7 +2290,6 @@ impl<A: Application> AppRuntime<A> {
             return Some(self.mark_devtools_paint());
         }
 
-        // 剪贴板粘贴（TEXT_PASTE 统一命令）。
         if matched
             .iter()
             .any(|id| id.as_str() == unbound_input::builtin_commands::TEXT_PASTE)
@@ -2469,7 +2313,6 @@ impl<A: Application> AppRuntime<A> {
             return Some(DirtyFlags::NONE);
         }
 
-        // 标准无头 TextEditState 键盘编辑映射（光标移动、选区、按词编辑、全选、复制/剪切、撤销/重做）。
         let text_event = match key {
             AppKey::Backspace if !modifiers.alt => {
                 if is_primary_mod {
@@ -2573,7 +2416,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// `Space`/`Enter` 激活当前聚焦的 DevTools 控件（子 Tab、伪状态、筛选芯片与工具栏按钮）。
     fn activate_devtools_focused_control(
         &mut self,
         focused_id: FocusId,
@@ -2656,7 +2498,6 @@ impl<A: Application> AppRuntime<A> {
         Some(self.handle_devtools_action(action, viewport))
     }
 
-    /// 键盘 `Shift+F10` / `ContextMenu` 呼出当前激活面板的右键上下文菜单（接入 `DevToolsOverlaySession`）。
     fn open_active_panel_context_menu_via_keyboard(
         &mut self,
         active_panel: DevToolsPanel,
@@ -2723,14 +2564,12 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// Elements 面板专属方向键、`Home`/`End`/`PageUp`/`PageDown`、`H` 键隐藏与事件列表导航（严格仅在 `Elements` 面板激活时调用）。
     fn handle_elements_panel_nav_key(
         &mut self,
         focus_target: Option<FocusId>,
         key: AppKey,
         modifiers: Modifiers,
     ) -> Option<DirtyFlags> {
-        // 1. Events & Health 事件列表容器级单焦点键盘导航。
         if focus_target == Some(DEVTOOLS_ELEMENTS_EVENTS_LIST_FOCUS_ID)
             && self.inspector.devtools().active_tab
                 == unbound_devtools::DevToolsTab::EventsAndHealth
@@ -2789,7 +2628,6 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // 2. Elements 节点树容器级导航（方向键 + Home/End/PageUp/PageDown + BringIntoView + ActiveDescendant）。
         let layout =
             unbound_devtools::compute_panel_layout(self.inspector.devtools(), self.full_viewport);
         let page_rows = ((layout.tree_rect.size.y / unbound_devtools::DEVTOOLS_TREE_ROW_HEIGHT)
@@ -2851,7 +2689,6 @@ impl<A: Application> AppRuntime<A> {
         None
     }
 
-    /// Performance 面板专属容器级单焦点键盘导航与 `Enter` 跳转（覆盖 Timeline / MemoryVram / FrameCapture Pass 与图元列表）。
     fn handle_performance_panel_nav_key(
         &mut self,
         key: AppKey,
@@ -2864,7 +2701,6 @@ impl<A: Application> AppRuntime<A> {
         let snapshot_opt = self.inspector.last_snapshot().cloned();
         let fc_opt = snapshot_opt.as_ref().and_then(|s| s.frame_capture.as_ref());
 
-        // 1. Enter 跳转：优先从选中的捕获图元跳至 Elements；否则在 MemoryVram 跳至 VRAM 检查器。
         if key == AppKey::Enter {
             if let Some(node_key) = self.perf_selected_primitive_node_key() {
                 return Some(self.handle_devtools_action(
@@ -2911,7 +2747,6 @@ impl<A: Application> AppRuntime<A> {
             return None;
         }
 
-        // 2. 方向键 / Home / End / PageUp / PageDown 容器级单焦点列表导航。
         if !matches!(
             key,
             AppKey::Up
@@ -2926,7 +2761,6 @@ impl<A: Application> AppRuntime<A> {
             return None;
         }
 
-        // 若存在捕获帧 Pass / 图元列表，优先在 Pass（Left/Right）与图元（Up/Down/Home/End/PageUp/PageDown）间导航。
         if let Some(fc) = fc_opt {
             if matches!(key, AppKey::Left | AppKey::Right) && !fc.passes.is_empty() {
                 let cur_pass = self.inspector.devtools().selected_capture_pass;
@@ -2981,7 +2815,6 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // 无 frame_capture 时，针对 Timeline / MemoryVram 列表条目移动逻辑游标并同步 BringIntoView + ActiveDescendant。
         let item_count = match self.inspector.devtools().active_perf_view {
             PerformanceSubView::Timeline => 6usize,
             PerformanceSubView::MemoryVram => DevToolsVramCategory::ALL.len(),
@@ -3009,7 +2842,6 @@ impl<A: Application> AppRuntime<A> {
         Some(self.mark_devtools_paint())
     }
 
-    /// Console 面板专属键盘行光标导航（`ActiveDescendant` + `BringIntoView`，严格仅在 `Console` 面板激活时调用）。
     fn handle_console_panel_nav_key(
         &mut self,
         key: AppKey,
@@ -3083,7 +2915,6 @@ impl<A: Application> AppRuntime<A> {
             dt.console_search_focused = false;
             dt.panel_has_focus = true;
 
-            // BringIntoView：将当前行光标滚动至可见视口，并在到达末行时恢复跟随底部。
             let row_top = next_idx as f32 * unbound_devtools::CONSOLE_ROW_HEIGHT;
             let row_bottom = row_top + unbound_devtools::CONSOLE_ROW_HEIGHT;
             let cur_y = if dt.console_follow_tail {
@@ -3114,7 +2945,6 @@ impl<A: Application> AppRuntime<A> {
         Some(self.mark_devtools_paint())
     }
 
-    /// 读取当前 DevTools 宿主或独立窗的最新修饰键快照。
     pub(crate) fn devtools_active_modifiers(&self) -> Modifiers {
         if self.inspector.devtools().dock.is_docked() {
             self.ctx.modifiers
@@ -3123,7 +2953,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 返回当前 DevTools 承载表面的有效视口尺寸（停靠态为宿主视口，独立窗为最近布局尺寸）。
     pub(crate) fn devtools_effective_viewport(&self) -> Vec2 {
         if self.inspector.devtools().dock.is_docked() {
             self.full_viewport
@@ -3134,7 +2963,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 解析当前 VRAM 面板的可见行序列（依赖 `inspector.last_snapshot()`）。
     fn vram_visible_rows_snapshot(&self) -> Vec<VramVisibleRowKind> {
         self.inspector
             .last_snapshot()
@@ -3142,10 +2970,6 @@ impl<A: Application> AppRuntime<A> {
             .unwrap_or_default()
     }
 
-    /// 将 `VramVisibleRowKind` 转换为可选中/可聚焦项 `VramSelection`。
-    ///
-    /// `EmptyCategory` 为不可选占位提示行返回 `None`；`UncapPage` 可被键盘焦点停靠并由
-    /// `Enter`/`Space` 触发全部子项展开。
     fn vram_row_kind_to_selection(kind: VramVisibleRowKind) -> Option<VramSelection> {
         match kind {
             VramVisibleRowKind::Category(cat) => Some(VramSelection::Category(cat)),
@@ -3162,13 +2986,11 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 查找可见行序列中首个可聚焦/可选行的下标（自动跳过 `EmptyCategory` 占位行）。
     fn first_vram_selectable_row_idx(rows: &[VramVisibleRowKind]) -> Option<usize> {
         rows.iter()
             .position(|row| Self::vram_row_kind_to_selection(*row).is_some())
     }
 
-    /// 按方向键/`Home`/`End`/`PageUp`/`PageDown` 在可见行中步进，自动跳过不可选的 `EmptyCategory` 占位行。
     fn step_vram_selectable_row(
         rows: &[VramVisibleRowKind],
         cur_idx: usize,
@@ -3220,7 +3042,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 在可见行序列中查找与当前 `selection` 匹配的下标。
     fn find_vram_selected_row_idx(
         rows: &[VramVisibleRowKind],
         selection: Option<VramSelection>,
@@ -3230,7 +3051,6 @@ impl<A: Application> AppRuntime<A> {
             .position(|row| Self::vram_row_kind_to_selection(*row) == Some(sel))
     }
 
-    /// 判断指定资源在当前快照中是否可导出 PNG（具有预览纹理句柄）。
     fn vram_resource_can_export_png(&self, resource_id: Option<u64>) -> bool {
         let Some(id) = resource_id else {
             return false;
@@ -3242,7 +3062,6 @@ impl<A: Application> AppRuntime<A> {
             .is_some_and(|r| r.previewable)
     }
 
-    /// 将 VRAM 左侧资源树/列表容器的 `ActiveDescendant` 同步至当前活动焦点管理器。
     pub(crate) fn sync_vram_active_descendant(&mut self) {
         let is_docked = self.inspector.devtools().dock.is_docked();
         let active_is_vram_list = self.inspector.enabled()
@@ -3280,7 +3099,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 布局后 `BringIntoView`：确保 VRAM 资源列表指定可见行完全落入当前滚动视口。
     pub(crate) fn ensure_vram_row_in_view(&mut self, row_idx: usize, total_rows: usize) {
         let viewport_h = self
             .inspector
@@ -3322,7 +3140,6 @@ impl<A: Application> AppRuntime<A> {
             .set_offset_unclamped(Vec2::new(0.0, next_y.clamp(0.0, max_scroll)));
     }
 
-    /// 统一构建并打开 VRAM 资源行上下文菜单（供指针右键与键盘 `Shift+F10`/`Menu` 共享）。
     fn open_vram_row_context_menu_with_anchor(
         &mut self,
         row_idx: usize,
@@ -3385,7 +3202,6 @@ impl<A: Application> AppRuntime<A> {
         self.mark_devtools_paint()
     }
 
-    /// 统一构建并打开 VRAM 纹理预览画布上下文菜单（供指针右键与键盘共享）。
     fn open_vram_preview_context_menu_with_anchor(
         &mut self,
         anchor: Vec2,
@@ -3402,7 +3218,6 @@ impl<A: Application> AppRuntime<A> {
         self.mark_devtools_paint()
     }
 
-    /// 统一构建并打开 VRAM 属性卡上下文菜单（供指针右键与键盘共享）。
     fn open_vram_props_context_menu_with_anchor(
         &mut self,
         anchor: Vec2,
@@ -3423,7 +3238,6 @@ impl<A: Application> AppRuntime<A> {
         self.mark_devtools_paint()
     }
 
-    /// 右键唤起 VRAM 资源行上下文菜单并接入 `DevToolsOverlaySession`。
     pub(crate) fn open_vram_row_context_menu_at(
         &mut self,
         row_idx: usize,
@@ -3450,17 +3264,14 @@ impl<A: Application> AppRuntime<A> {
         self.open_vram_row_context_menu_with_anchor(row_idx, kind, pos, Some(FocusCause::Pointer))
     }
 
-    /// 右键唤起 VRAM 纹理预览画布上下文菜单并接入 `DevToolsOverlaySession`。
     pub(crate) fn open_vram_preview_context_menu_at(&mut self, pos: Vec2) -> DirtyFlags {
         self.open_vram_preview_context_menu_with_anchor(pos, Some(FocusCause::Pointer))
     }
 
-    /// 右键唤起 VRAM 属性卡上下文菜单并接入 `DevToolsOverlaySession`。
     pub(crate) fn open_vram_props_context_menu_at(&mut self, pos: Vec2) -> DirtyFlags {
         self.open_vram_props_context_menu_with_anchor(pos, Some(FocusCause::Pointer))
     }
 
-    /// 键盘 `Shift+F10` / `Menu` 根据当前聚焦 VRAM 地标唤起对应上下文菜单。
     fn open_vram_context_menu_for_focus(&mut self) -> Option<DirtyFlags> {
         let focus = self.devtools_focus_target()?;
         let viewport = self.devtools_effective_viewport();
@@ -3499,7 +3310,6 @@ impl<A: Application> AppRuntime<A> {
         None
     }
 
-    /// 执行 VRAM 上下文菜单条目动作。
     pub(crate) fn execute_vram_context_action(
         &mut self,
         action: DevToolsContextAction,
@@ -3628,7 +3438,6 @@ impl<A: Application> AppRuntime<A> {
         self.sync_vram_active_descendant();
     }
 
-    /// VRAM 面板专属键盘分发（严格按当前聚焦地标路由，零跨面板/零误抢普通按钮 `Space`）。
     fn handle_vram_panel_key(
         &mut self,
         key: AppKey,
@@ -3637,7 +3446,6 @@ impl<A: Application> AppRuntime<A> {
     ) -> Option<DirtyFlags> {
         let focus = self.devtools_focus_target()?;
 
-        // Shift+F10 / ContextMenu 键盘唤起当前聚焦地标的上下文菜单。
         if InputArbiter::is_context_menu_key(key, modifiers) {
             return self.open_vram_context_menu_for_focus();
         }
@@ -3653,7 +3461,6 @@ impl<A: Application> AppRuntime<A> {
         None
     }
 
-    /// VRAM 左侧资源树/列表容器键盘导航（单 `FocusNode` + `ActiveDescendant` + `BringIntoView`）。
     fn handle_vram_list_key(
         &mut self,
         key: AppKey,
@@ -3670,7 +3477,6 @@ impl<A: Application> AppRuntime<A> {
             Self::find_vram_selected_row_idx(&rows, self.inspector.devtools().vram.selection)
                 .or_else(|| Self::first_vram_selectable_row_idx(&rows))?;
 
-        // PrimaryMod+Space：离散切换当前行多选（排除 UncapPage 操作行）。
         if is_primary_mod && !modifiers.shift && key == AppKey::Space {
             if let Some(sel) = Self::vram_row_kind_to_selection(rows[cur_idx])
                 && !matches!(sel, VramSelection::UncapPage(_))
@@ -3685,7 +3491,6 @@ impl<A: Application> AppRuntime<A> {
             return Some(DirtyFlags::NONE);
         }
 
-        // 方向键 / Home / End / PageUp / PageDown（自动跳过 EmptyCategory，支持停靠 UncapPage 与 Shift 连续多选）。
         if no_ctrl_alt_meta
             && matches!(
                 key,
@@ -3729,7 +3534,6 @@ impl<A: Application> AppRuntime<A> {
             return Some(self.mark_devtools_paint());
         }
 
-        // Tree 模式 Left / Right 与 Enter / Space 折展。
         if no_ctrl_alt_meta && !modifiers.shift {
             let is_tree = self.inspector.devtools().vram.view_mode == VramViewMode::Tree;
             match key {
@@ -3878,7 +3682,6 @@ impl<A: Application> AppRuntime<A> {
         None
     }
 
-    /// VRAM 纹理预览画布专属键盘交互（`ActivationPolicy::Custom`：仅聚焦画布时生效）。
     fn handle_vram_preview_canvas_key(
         &mut self,
         key: AppKey,
@@ -3887,7 +3690,6 @@ impl<A: Application> AppRuntime<A> {
         let viewport = self.devtools_effective_viewport();
         let no_ctrl_alt_meta = !modifiers.ctrl && !modifiers.alt && !modifiers.meta;
 
-        // Alt+1：1:1 原始像素缩放。
         if modifiers.alt
             && !modifiers.ctrl
             && !modifiers.meta
@@ -3904,11 +3706,9 @@ impl<A: Application> AppRuntime<A> {
         }
 
         match key {
-            // Space：仅在聚焦画布时切换冻结/解冻。
             AppKey::Space if !modifiers.shift => {
                 Some(self.handle_devtools_action(DevToolsAction::VramToggleFreeze, viewport))
             }
-            // + / =：放大。
             AppKey::Character('+') | AppKey::Character('=') => Some(self.handle_devtools_action(
                 DevToolsAction::VramPreviewZoomAt {
                     factor: 1.25,
@@ -3916,7 +3716,6 @@ impl<A: Application> AppRuntime<A> {
                 },
                 viewport,
             )),
-            // - / _：缩小。
             AppKey::Character('-') | AppKey::Character('_') => Some(self.handle_devtools_action(
                 DevToolsAction::VramPreviewZoomAt {
                     factor: 0.8,
@@ -3924,11 +3723,9 @@ impl<A: Application> AppRuntime<A> {
                 },
                 viewport,
             )),
-            // 0：复位适应视口。
             AppKey::Character('0') if !modifiers.shift => {
                 Some(self.handle_devtools_action(DevToolsAction::VramPreviewResetFit, viewport))
             }
-            // 1–5：切换 RGBA / R / G / B / A 通道。
             AppKey::Character('1') if !modifiers.shift => Some(self.handle_devtools_action(
                 DevToolsAction::VramSetChannelFilter(VramChannelFilter::Rgba),
                 viewport,
@@ -3949,15 +3746,12 @@ impl<A: Application> AppRuntime<A> {
                 DevToolsAction::VramSetChannelFilter(VramChannelFilter::Alpha),
                 viewport,
             )),
-            // B：切换透明棋盘格底纹。
             AppKey::Character(c) if !modifiers.shift && c.eq_ignore_ascii_case(&'b') => {
                 Some(self.handle_devtools_action(DevToolsAction::VramToggleCheckerboard, viewport))
             }
-            // O：切换图集/子项叠加框。
             AppKey::Character(c) if !modifiers.shift && c.eq_ignore_ascii_case(&'o') => {
                 Some(self.handle_devtools_action(DevToolsAction::VramToggleOverlayBounds, viewport))
             }
-            // 方向键：平移预览画布（Shift 加速）。
             AppKey::Left | AppKey::Right | AppKey::Up | AppKey::Down => {
                 let step = if modifiers.shift { 64.0 } else { 24.0 };
                 let delta = match key {

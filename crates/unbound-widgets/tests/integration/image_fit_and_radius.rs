@@ -1,8 +1,3 @@
-//! 图像控件的独立圆角半径、边框与九宫格（nine-patch）变体测试。
-//!
-//! 无 GPU：测试直接检查输出图元的打包圆角、边框令牌以及九宫格的九个 UV 切分单元格。
-//!
-
 use unbound_gpu::data::PrimType;
 use unbound_math::{Rect, Vec2, f16};
 use unbound_theme::Token;
@@ -84,7 +79,6 @@ fn a_nine_patch_emits_nine_uv_split_primitives() {
         assert_eq!(primitive.extra_payload_idx, index as u32);
     }
 
-    // 四角保持自然内边距；中间区域拉伸。
     let cells = desc.cells();
     assert_eq!(cells[0], Rect::new(10.0, 20.0, 10.0, 12.0));
     assert_eq!(
@@ -93,7 +87,6 @@ fn a_nine_patch_emits_nine_uv_split_primitives() {
     );
     assert_eq!(cells[8].max(), rect().max());
 
-    // UV 将纹理从 (0, 0) 平铺到 (1, 1)。
     assert_eq!(output.payloads[0].p0, [0.0, 0.0]);
     assert_eq!(output.payloads[0].p1, [10.0 / 60.0, 12.0 / 60.0]);
     assert_eq!(output.payloads[8].p1, [1.0, 1.0]);

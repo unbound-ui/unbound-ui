@@ -1,14 +1,3 @@
-//! 独立懒加载诊断视图管线（ADR-0116 / `#1498`）。
-//!
-//! 严格遵守物理隔离红线：
-//! - 常规 19 个着色器零字节修改；
-//! - 4 条诊断片元管线（`Overdraw`、`Wireframe`、`ClipBounds`、`OpaqueCore`）均挂在
-//!   `Pipelines::diagnostic: Option<DiagnosticPipelines>` 下，常规启动和 `Normal` 模式零编译、
-//!   零显存、零分支开销；
-//! - `Wireframe` 经片元着色器 `v_local + fwidth` 实现，不依赖 `fill_mode_non_solid` 硬件特性；
-//! - `OpaqueCore` 复用现有 `opaque_core.vert` 并解锁 `RGBA` 颜色写掩码以直出可视化热色；
-//! - `PassIsolation` 复用常规管线并在命令录制侧按 `pass_index` 过滤，无需额外着色器。
-
 #![allow(unsafe_op_in_unsafe_fn)]
 
 use std::collections::HashMap;
@@ -20,23 +9,14 @@ use crate::device::{Gpu, GpuError};
 use crate::pipeline::DEPTH_FORMAT;
 use crate::shader;
 
-/// 绑定到特定颜色附件格式的 4 条诊断图形管线句柄。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct DiagnosticPipelineSet {
-    /// Overdraw 加法热度图（`ONE / ONE` 混合，深度测试关闭以统计所有绘制覆盖）。
     pub overdraw: vk::Pipeline,
-    /// 片元 `v_local + fwidth` 线框描边（标准 alpha 混合，无需 `fill_mode_non_solid`）。
     pub wireframe: vk::Pipeline,
-    /// 读取 `pc.clips_bda` 的裁剪边界叠加视图（标准 alpha 混合）。
     pub clip_bounds: vk::Pipeline,
-    /// 复用 `opaque_core.vert` + 解锁 RGBA 写掩码的不透明核可视化管线。
     pub opaque_core: vk::Pipeline,
 }
 
-/// 懒编译的诊断视图管线容器，由 [`crate::pipeline::Pipelines`] 以 `Option<DiagnosticPipelines>` 持有。
-///
-/// 首次进入 `Overdraw` / `Wireframe` / `ClipBounds` / `OpaqueCore` 模式时才编译对应着色器模块与
-/// 颜色格式变体；`Normal` 与 `PassIsolation` 模式完全不触发编译。
 pub struct DiagnosticPipelines {
     uber_vert: vk::ShaderModule,
     opaque_core_vert: vk::ShaderModule,
@@ -55,10 +35,6 @@ impl core::fmt::Debug for DiagnosticPipelines {
     }
 }
 
-/// 判断给定诊断视图模式是否需要懒编译 [`DiagnosticPipelines`]。
-///
-/// - `Normal` 与 `PassIsolation` 复用常规管线，返回 `false`；
-/// - `Overdraw`、`Wireframe`、`ClipBounds`、`OpaqueCore` 返回 `true`。
 #[must_use]
 pub const fn mode_requires_diagnostic_pipelines(mode: DiagnosticViewMode) -> bool {
     matches!(
@@ -86,10 +62,6 @@ fn create_shader_module(
 }
 
 impl DiagnosticPipelines {
-    /// 创建诊断管线容器并加载 6 个着色器模块（2 个复用常规顶点着色器 + 4 个独立诊断片元着色器）。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 着色器模块或管线创建错误。
     pub fn new(
         gpu: &Gpu,
         graphics_layout: vk::PipelineLayout,
@@ -172,10 +144,6 @@ impl DiagnosticPipelines {
         Ok(this)
     }
 
-    /// 获取或按颜色附件格式懒编译 4 条诊断图形管线。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 管线编译错误。
     pub fn ensure_for_format(
         &mut self,
         gpu: &Gpu,
@@ -185,10 +153,6 @@ impl DiagnosticPipelines {
         self.ensure_for_target(gpu, graphics_layout, format, false)
     }
 
-    /// 获取或按颜色附件格式与 MRT 字形权重状态懒编译 4 条诊断图形管线。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 管线编译错误。
     pub fn ensure_for_target(
         &mut self,
         gpu: &Gpu,
@@ -220,16 +184,11 @@ impl DiagnosticPipelines {
         Ok(built)
     }
 
-    /// 返回当前已编译缓存的颜色附件格式数量。
     #[must_use]
     pub fn cached_format_count(&self) -> usize {
         self.by_format.len()
     }
 
-    /// 销毁全部诊断管线与着色器模块。
-    ///
-    /// # Safety
-    /// 调用前必须确保没有任何在飞命令缓冲区引用本结构体的管线句柄。
     pub unsafe fn destroy(&mut self, device: &ash::Device) {
         for (_, set) in self.by_format.drain() {
             for pipe in [
@@ -282,7 +241,6 @@ unsafe fn build_diagnostic_pipelines(
         uber_vert,
         overdraw_frag,
         color_format,
-        // Overdraw 热度图：关闭深度测试/写入，采用 ONE/ONE 加法累加片元覆盖次数。
         false,
         vk::BlendFactor::ONE,
         vk::BlendFactor::ONE,
@@ -335,7 +293,6 @@ unsafe fn build_diagnostic_pipelines(
         opaque_core_vert,
         opaque_core_frag,
         color_format,
-        // OpaqueCore 复用 opaque_core.vert，解锁 RGBA 写掩码并开启深度测试写入以还原真实遮挡核。
         true,
         vk::BlendFactor::SRC_ALPHA,
         vk::BlendFactor::ONE_MINUS_SRC_ALPHA,

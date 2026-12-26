@@ -1,8 +1,3 @@
-//! Windows 真机 WebView2 非阻塞异步内核、防假绿离屏捕获、虚拟主机相对资源、
-//! `resize` 幂等、弹窗拦截、零重载热切、非阻塞截屏/休眠与崩溃熔断冒烟测试。
-//!
-//! 仅在 `windows` 平台且启用 `webview2` feature 时编译执行。
-
 use std::cell::RefCell;
 use std::fs;
 use std::rc::Rc;
@@ -60,8 +55,6 @@ const VIRTUAL_HOST_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width
   <circle cx="48" cy="48" r="28" fill="#facc15" />
 </svg>"##;
 
-/// 计算帧中非黑、非白且具备明显色彩饱和度（`max(r,g,b) - min(r,g,b) >= 24`）像素占比，
-/// 用于拦截冷导航首帧纯白或黑屏假绿。
 fn colorful_pixel_ratio(frame: &WebViewFrame) -> (f64, bool, bool) {
     let total_pixels = (frame.width as usize).saturating_mul(frame.height as usize);
     if total_pixels == 0 || !frame.is_valid() {
@@ -217,7 +210,6 @@ fn windows_webview2_e2e_async_kernel_anti_false_green_virtual_host_and_controls(
     let wake_count = Arc::new(AtomicUsize::new(0));
     let wake_clone = Arc::clone(&wake_count);
 
-    // 1. 非阻塞创建：立即返回 Creating 态，绝不阻塞主线程，隐私模式不落盘常规目录。
     let t0 = Instant::now();
     let config = WebView2HostConfig::new(
         WebViewCreateOptions::default()
@@ -237,7 +229,6 @@ fn windows_webview2_e2e_async_kernel_anti_false_green_virtual_host_and_controls(
     assert!(host.is_muted());
     assert_eq!(host.render_mode(), WebViewRenderMode::EmbeddedTexture);
 
-    // 2. 在 Creating 态直接入队虚拟主机映射与导航，等待就绪后自动冲刷并加载相对 CSS/SVG。
     host.set_virtual_host_mapping(
         "smoke.local",
         &site_dir,
@@ -282,7 +273,6 @@ fn windows_webview2_e2e_async_kernel_anti_false_green_virtual_host_and_controls(
     );
     let _ = fs::remove_dir_all(&forbidden_profile_dir);
 
-    // 验证虚拟主机加载了相对 CSS 与相对 SVG 图片资源。
     let css_bg = eval_js(
         &mut host,
         "getComputedStyle(document.body).backgroundImage",
@@ -302,7 +292,6 @@ fn windows_webview2_e2e_async_kernel_anti_false_green_virtual_host_and_controls(
         "expected relative badge.svg image to load cleanly"
     );
 
-    // 3. 防假绿离屏帧断言：非纯黑、非纯白、且彩色像素占比 >= 40%。
     let (frame_before, ratio_before) =
         wait_for_colorful_frame(&mut host, 0.40, Duration::from_secs(10));
     assert!(frame_before.width > 0 && frame_before.height > 0);
@@ -318,7 +307,6 @@ fn windows_webview2_e2e_async_kernel_anti_false_green_virtual_host_and_controls(
         ratio_before * 100.0
     );
 
-    // 4. 验证 resize() 幂等短路与 scale_factor 变更同步。
     let count_before = host.resize_apply_count();
     host.resize(WebViewViewport::new(640, 360, 1.0))
         .expect("idempotent resize should succeed");
@@ -334,7 +322,6 @@ fn windows_webview2_e2e_async_kernel_anti_false_green_virtual_host_and_controls(
         .expect("repeated 1.25 resize should short-circuit");
     assert_eq!(host.resize_apply_count(), count_before + 1);
 
-    // 5. 验证鼠标与键盘输入端到端真实送达 DOM，以及 NewWindowRequested 弹窗拦截。
     host.send_mouse_input(WebViewMouseEvent::Move {
         x: 120.0,
         y: 80.0,
@@ -427,7 +414,6 @@ fn windows_webview2_e2e_async_kernel_anti_false_green_virtual_host_and_controls(
         "NewWindowRequested should be intercepted and reported"
     );
 
-    // 6. 记录 JS 会话 ID 与滚动位置，验证双向零重载热切保持 DOM 与滚动不丢失。
     let session_before = eval_js(&mut host, "window.__sessionId", Duration::from_secs(5));
     let _ = eval_js(
         &mut host,
@@ -480,7 +466,6 @@ fn windows_webview2_e2e_async_kernel_anti_false_green_virtual_host_and_controls(
     assert!(frame_after.width > 0 && frame_after.height > 0);
     assert!(ratio_after >= 0.40);
 
-    // 7. 验证非阻塞 CapturePreview(PNG) 通过事件回传合法 PNG 字节流。
     let _ = host.drain_events();
     host.capture_preview_png()
         .expect("non-blocking capture_preview_png should dispatch");
@@ -503,7 +488,6 @@ fn windows_webview2_e2e_async_kernel_anti_false_green_virtual_host_and_controls(
     assert_eq!(&preview.bytes[0..8], &WebViewPreviewPng::PNG_SIGNATURE);
     assert!(preview.bytes.len() > 64);
 
-    // 8. 验证非阻塞 TrySuspend 事件化完成与 Resume 恢复。
     let _ = host.drain_events();
     host.try_suspend()
         .expect("non-blocking try_suspend should dispatch");
@@ -529,7 +513,6 @@ fn windows_webview2_e2e_async_kernel_anti_false_green_virtual_host_and_controls(
         assert_eq!(host.lifecycle_state(), WebViewLifecycleState::Active);
     }
 
-    // 9. 验证清除虚拟主机映射与连续 3 次 ProcessFailed 触发熔断终态。
     host.clear_virtual_host_mapping("smoke.local")
         .expect("clear_virtual_host_mapping should succeed");
     let _ = fs::remove_dir_all(&site_dir);

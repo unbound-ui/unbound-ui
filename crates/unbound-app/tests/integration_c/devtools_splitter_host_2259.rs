@@ -1,5 +1,3 @@
-//! 工单 #2259：DevToolsHost 外边缘与内部分割条悬停高亮、拖拽高亮、双击复位及键盘/A11y 增量调节集成测试。
-
 use unbound_a11y::A11yAction;
 use unbound_app::{
     AppContext, AppEvent, AppKey, AppRuntime, Application, EventOutcome, Modifiers, ViewBuilder,
@@ -64,7 +62,6 @@ fn devtools_host_edge_resize_hover_drag_double_click_reset_and_keyboard_step() {
             .resize_handle_rect;
         let center = handle_rect.center();
 
-        // 1. 悬停热区接通 hovered_key。
         let _ = rt.pointer_move(center);
         assert_eq!(
             rt.devtools_state().hovered_key,
@@ -72,7 +69,6 @@ fn devtools_host_edge_resize_hover_drag_double_click_reset_and_keyboard_step() {
             "panel={panel:?}: hovering edge handle must populate hovered_key"
         );
 
-        // 2. 拖拽改变抽屉宽度，resizing 置 true，松手归零。
         let initial_w = rt.devtools_state().panel_size;
         let _ = rt.pointer_down(center, PointerButton::Left);
         assert!(rt.devtools_state().resizing);
@@ -84,7 +80,6 @@ fn devtools_host_edge_resize_hover_drag_double_click_reset_and_keyboard_step() {
         let _ = rt.pointer_up(Vec2::new(center.x - 80.0, center.y), PointerButton::Left);
         assert!(!rt.devtools_state().resizing);
 
-        // 3. 推进超过 350ms 后在最新热区上双击 -> 复位默认宽度。
         let _ = rt.frame(0.5);
         let new_center = rt
             .inspector()
@@ -103,7 +98,6 @@ fn devtools_host_edge_resize_hover_drag_double_click_reset_and_keyboard_step() {
             rt.devtools_state().panel_size
         );
 
-        // 4. 键盘方向键增减与 Home 复位 + A11y Increment/Decrement。
         rt.focus_devtools_for_test(FocusId::new(devtools_resize_handle_key()));
         let before_key = rt.devtools_state().panel_size;
         let _ = rt.key_with_repeat(AppKey::Left, true, Modifiers::default(), false);
@@ -128,7 +122,6 @@ fn devtools_host_edge_resize_hover_drag_double_click_reset_and_keyboard_step() {
         assert!((rt.devtools_state().panel_size - DEVTOOLS_DEFAULT_RIGHT_WIDTH).abs() < 1.0);
     }
 
-    // Bottom 停靠双击复位高度。
     let mut rt_bottom = new_runtime(DevToolsPanel::Elements, DevToolsDockSide::Bottom);
     rt_bottom.devtools_state_mut().panel_size = 400.0;
     let _ = rt_bottom.frame(0.5);
@@ -151,7 +144,6 @@ fn devtools_host_edge_resize_hover_drag_double_click_reset_and_keyboard_step() {
 
 #[test]
 fn devtools_host_internal_splitters_hover_drag_double_click_reset_and_keyboard() {
-    // 1. Elements 内部分割条
     {
         let mut rt = new_runtime(DevToolsPanel::Elements, DevToolsDockSide::Right);
         let center = rt
@@ -187,7 +179,6 @@ fn devtools_host_internal_splitters_hover_drag_double_click_reset_and_keyboard()
         assert!((rt.devtools_state().split_ratio - DEVTOOLS_DEFAULT_SPLIT_RATIO).abs() < 1e-4);
     }
 
-    // 2. VRAM 内部分割条（拖拽改 vram.split_ratio + 双击复位 + 键盘微调）
     {
         let mut rt = new_runtime(DevToolsPanel::Vram, DevToolsDockSide::Right);
         let center = rt
@@ -236,7 +227,6 @@ fn devtools_host_internal_splitters_hover_drag_double_click_reset_and_keyboard()
         );
     }
 
-    // 3. Frame 左右双分割条（宽屏）
     {
         let mut rt = new_runtime(DevToolsPanel::Frame, DevToolsDockSide::Right);
         rt.devtools_state_mut().panel_size = 980.0;
@@ -247,7 +237,6 @@ fn devtools_host_internal_splitters_hover_drag_double_click_reset_and_keyboard()
             .expect("frame layout missing")
             .clone();
 
-        // 左分割条拖拽与双击复位
         let left_c = fl.left_splitter_rect.center();
         let _ = rt.pointer_move(left_c);
         assert_eq!(
@@ -282,7 +271,6 @@ fn devtools_host_internal_splitters_hover_drag_double_click_reset_and_keyboard()
                 < 1e-4
         );
 
-        // 右分割条键盘微调与 A11y Increment/Decrement
         rt.focus_devtools_for_test(FocusId::new(devtools_frame_right_splitter_key()));
         let _ = rt.key_with_repeat(AppKey::Left, true, Modifiers::default(), false);
         assert!(

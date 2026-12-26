@@ -1,20 +1,3 @@
-//! Managed multi-anchor `NoticeHost` integration contract tests (`#1883`).
-//!
-//! Covers:
-//! - Six-anchor positioning (`TopCenter`, `BottomCenter`, four corners) and `OverlayKind::Toast`
-//!   non-blocking contract (`blocks_tooltips() == false`, `blocks_sibling_wheel() == false`,
-//!   non-focus-stealing, does not consume default `Esc`);
-//! - Per-frame `ExclusionZone` registration into `AvoidanceSession` for both Top System Stack
-//!   and transient stacks;
-//! - Auto-bridged TTL pause (`hovered || NoticeCopyState::has_selection() || !window_focused`);
-//! - `Active + Dismissing` exit animation keepalive and `reduced_motion` 0ms snap;
-//! - Overflow `"N more"` summary bar opening `StandardModal::drawer_right` backed by
-//!   `NotificationHistoryStore` (mark read, mark all read, clear all);
-//! - Left filter column (All / Error / Warning / Unread + live counts) linked with header actions
-//!   and independent non-shrinking `×N` merge badge slot (`#2791`);
-//! - `suppression_key` ("Don't show again") bridge into `PromptDecisionStore`;
-//! - Fluent 2 visual restraint (0 `BadgeDesc`, 0 `999.0` pill radius, `SurfaceChrome::overlay`).
-
 use core::time::Duration;
 use std::cell::RefCell;
 
@@ -109,7 +92,6 @@ impl Application for NoticeHostTestApp {
         drop(manager);
 
         if state.mount_avoidance_huds {
-            // Top-center movable HUD overlapping TopCenter SystemStack.
             let top_hud = FloatingSurfaceDesc::row(Vec2::new(420.0, 16.0)).with_avoidance(
                 FlyoutAvoidanceConfig {
                     priority: 10,
@@ -121,7 +103,6 @@ impl Application for NoticeHostTestApp {
                 hud.button(FLOATING_TOP_BTN_KEY, ButtonDesc::label("Top HUD"));
             });
 
-            // Bottom-right movable HUD overlapping BottomRight Transient stack.
             let corner_hud = FloatingSurfaceDesc::row(Vec2::new(720.0, 560.0)).with_avoidance(
                 FlyoutAvoidanceConfig {
                     priority: 10,
@@ -204,7 +185,6 @@ fn notice_host_six_anchors_non_blocking_and_zero_pill_radius() {
         assert!(rt.overlays().is_non_blocking_overlay(slot.overlay_key));
     }
 
-    // Verify relative geometry across the 6 anchors.
     let bounds_of = |anchor: RectAnchor| {
         out.slots
             .iter()
@@ -226,13 +206,11 @@ fn notice_host_six_anchors_non_blocking_and_zero_pill_radius() {
     assert!(bottom_left.origin.x < 40.0 && bottom_left.max().y > 640.0);
     assert!(bottom_right.max().x > 980.0 && bottom_right.max().y > 640.0);
 
-    // Pressing Escape must NOT dismiss OverlayKind::Toast notices.
     let _ = rt.key(AppKey::Escape, true, Modifiers::default());
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
     assert_eq!(rt.state().manager.borrow().len(), 6);
 
-    // Fluent 2 restraint: Acrylic emits SurfaceChrome::overlay backdrops; zero 999.0 pill radius.
     let acrylic_backdrops = collect_backdrops(&rt.scene().backdrops, 1.0);
     assert!(
         !acrylic_backdrops.is_empty(),
@@ -259,7 +237,6 @@ fn notice_host_six_anchors_non_blocking_and_zero_pill_radius() {
 #[test]
 fn notice_host_registers_exclusion_zones_for_system_stack_and_transient_slots() {
     let mut rt = AppRuntime::new(NoticeHostTestApp, Vec2::new(1024.0, 720.0));
-    // Spec #2830 默认关闭 register_avoidance；本契约测试验证显式开启避让注册时的排除区行为。
     assert!(
         !rt.state().config.register_avoidance,
         "NoticeHostConfig default should disable register_avoidance"
@@ -343,7 +320,6 @@ fn notice_host_auto_bridges_hover_selection_and_focus_pause_into_manager() {
     let item_key = notice_host_item_key(HOST_KEY, 20);
     let item_rect = rt.widget_rect(item_key).expect("notice item rect");
 
-    // 1. Hover over the notice card -> manager.hovered() == true -> TTL freezes.
     let center = Vec2::new(
         item_rect.origin.x + item_rect.width() * 0.5,
         item_rect.origin.y + item_rect.height() * 0.5,
@@ -368,7 +344,6 @@ fn notice_host_auto_bridges_hover_selection_and_focus_pause_into_manager() {
         );
     }
 
-    // 2. Move pointer outside -> unpaused -> TTL resumes.
     let _ = rt.pointer_move(Vec2::new(10.0, 10.0));
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
@@ -382,7 +357,6 @@ fn notice_host_auto_bridges_hover_selection_and_focus_pause_into_manager() {
         assert!(mgr.entry(20).unwrap().remaining.unwrap() < before);
     }
 
-    // 3. Active text selection via pointer drag -> selection_active pauses TTL even when not hovered.
     let drag_start = Vec2::new(item_rect.origin.x + 48.0, item_rect.origin.y + 18.0);
     let drag_end = Vec2::new(item_rect.origin.x + 150.0, item_rect.origin.y + 18.0);
     let _ = rt.pointer_move(drag_start);
@@ -406,7 +380,6 @@ fn notice_host_auto_bridges_hover_selection_and_focus_pause_into_manager() {
         assert_eq!(mgr.entry(20).unwrap().remaining, before);
     }
 
-    // Clear selection by clicking once without dragging, then moving pointer away.
     let _ = rt.pointer_move(drag_start);
     let _ = rt.pointer_down(drag_start, PointerButton::Left);
     let _ = rt.pointer_up(drag_start, PointerButton::Left);
@@ -416,7 +389,6 @@ fn notice_host_auto_bridges_hover_selection_and_focus_pause_into_manager() {
     assert!(!rt.state().manager.borrow().selection_active());
     assert!(!rt.state().manager.borrow().paused());
 
-    // 4. Window unfocused -> window_focused == false -> TTL freezes.
     rt.context_mut().window_focused = false;
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
@@ -430,7 +402,6 @@ fn notice_host_auto_bridges_hover_selection_and_focus_pause_into_manager() {
         assert_eq!(mgr.entry(20).unwrap().remaining, before);
     }
 
-    // Restore focus -> TTL resumes.
     rt.context_mut().window_focused = true;
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
@@ -452,7 +423,6 @@ fn notice_host_keeps_dismissing_alive_and_snaps_under_reduced_motion() {
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
 
-    // Dismiss with reduced_motion == false: entry stays Dismissing and remains mounted.
     {
         let mut mgr = rt.state().manager.borrow_mut();
         assert!(mgr.dismiss(30));
@@ -470,7 +440,6 @@ fn notice_host_keeps_dismissing_alive_and_snaps_under_reduced_motion() {
         "Dismissing notice must remain mounted during exit animation"
     );
 
-    // Tick past exit duration -> entry is removed and unmounted.
     {
         let mut mgr = rt.state().manager.borrow_mut();
         let tick = mgr.tick(Duration::from_millis(220));
@@ -480,7 +449,6 @@ fn notice_host_keeps_dismissing_alive_and_snaps_under_reduced_motion() {
     let _ = rt.frame(1.0 / 60.0);
     assert!(rt.world().find_key(item_30).is_none());
 
-    // Now enable reduced_motion == true -> dismissal snaps in 0ms.
     rt.context_mut().set_reduced_motion(true);
     {
         let mut mgr = rt.state().manager.borrow_mut();
@@ -517,7 +485,6 @@ fn notice_host_overflow_summary_opens_right_history_drawer_and_manages_history()
         mgr.set_reduced_motion(true);
         mgr.set_slot_max_visible(NoticeChannel::Transient, RectAnchor::BottomRight, 2);
 
-        // Archive two important notices into NotificationHistoryStore first.
         mgr.push(
             NoticeEntry::standard_card(100, "Disk Warning", "Low free space")
                 .with_anchor(RectAnchor::BottomRight)
@@ -534,7 +501,6 @@ fn notice_host_overflow_summary_opens_right_history_drawer_and_manages_history()
         assert_eq!(mgr.history().len(), 2);
         assert_eq!(mgr.history().unread_count(), 2);
 
-        // Push 4 active notices so hidden_count == 2 -> renders "2 more notifications" summary bar.
         for id in 200..204 {
             mgr.push(
                 NoticeEntry::standard_card(id, format!("Notice {id}"), "Active item")
@@ -554,7 +520,6 @@ fn notice_host_overflow_summary_opens_right_history_drawer_and_manages_history()
     );
     assert!(!rt.state().last_output.borrow().history_drawer_open);
 
-    // Click overflow summary bar -> opens StandardModal::drawer_right history drawer.
     click_widget(&mut rt, summary_key);
 
     assert!(
@@ -583,15 +548,12 @@ fn notice_host_overflow_summary_opens_right_history_drawer_and_manages_history()
             .is_some()
     );
 
-    // Mark entry 101 as read.
     click_widget(&mut rt, notice_host_history_item_read_key(HOST_KEY, 101));
     assert_eq!(rt.state().manager.borrow().history().unread_count(), 1);
 
-    // Mark all read.
     click_widget(&mut rt, notice_host_history_mark_all_key(HOST_KEY));
     assert_eq!(rt.state().manager.borrow().history().unread_count(), 0);
 
-    // Clear all history now requires a two-step confirmation (and supports undo).
     click_widget(&mut rt, notice_host_history_clear_key(HOST_KEY));
     assert_eq!(
         rt.state().manager.borrow().history().len(),
@@ -604,7 +566,6 @@ fn notice_host_overflow_summary_opens_right_history_drawer_and_manages_history()
     );
     assert!(rt.state().manager.borrow().history().is_empty());
 
-    // Undo restores the cleared snapshot.
     click_widget(
         &mut rt,
         unbound_app::notice_host::notice_host_history_clear_undo_key(HOST_KEY),
@@ -624,7 +585,6 @@ fn notice_host_history_drawer_filter_column_and_unclipped_merge_badge() {
         let mut mgr = rt.state().manager.borrow_mut();
         mgr.set_reduced_motion(true);
 
-        // Push a deduplicated Error notice with a very long multilingual title (repeat_count = 7).
         let long_title =
             "同步失败：远端渲染管线资源索引校验异常 / Very Long Multilingual Sync Error Title";
         for _ in 0..7 {
@@ -657,7 +617,6 @@ fn notice_host_history_drawer_filter_column_and_unclipped_merge_badge() {
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
 
-    // 1. All 4 filter presets mount and default filter is All.
     assert_eq!(
         rt.state().last_output.borrow().history_filter,
         NoticeHistoryFilterPreset::All
@@ -671,7 +630,6 @@ fn notice_host_history_drawer_filter_column_and_unclipped_merge_badge() {
         );
     }
 
-    // 2. Merge count badge mounts in an independent non-shrinking slot and stays inside row bounds.
     let row_rect = rt
         .widget_rect(notice_host_history_item_key(HOST_KEY, 901))
         .expect("history row 901 rect");
@@ -702,7 +660,6 @@ fn notice_host_history_drawer_filter_column_and_unclipped_merge_badge() {
         );
     }
 
-    // 3. Switch filter to Error -> only entry 901 mounts and event fires.
     click_widget(
         &mut rt,
         notice_host_history_filter_key(HOST_KEY, NoticeHistoryFilterPreset::Error),
@@ -733,7 +690,6 @@ fn notice_host_history_drawer_filter_column_and_unclipped_merge_badge() {
         }
     )));
 
-    // 4. Mark all read while filtered to Error -> only marks 901 read, leaving 902 unread.
     click_widget(&mut rt, notice_host_history_mark_all_key(HOST_KEY));
     {
         let mgr = rt.state().manager.borrow();
@@ -741,7 +697,6 @@ fn notice_host_history_drawer_filter_column_and_unclipped_merge_badge() {
         assert!(!mgr.history().get(902).unwrap().read);
     }
 
-    // 5. Clear all + confirm while filtered to Error -> only removes 901; Undo restores it.
     click_widget(&mut rt, notice_host_history_clear_key(HOST_KEY));
     click_widget(
         &mut rt,
@@ -758,7 +713,6 @@ fn notice_host_history_drawer_filter_column_and_unclipped_merge_badge() {
     assert_eq!(rt.state().manager.borrow().history().len(), 3);
     assert!(rt.state().manager.borrow().history().get(901).is_some());
 
-    // 6. Switch filter to Unread -> only entry 902 mounts.
     click_widget(
         &mut rt,
         notice_host_history_filter_key(HOST_KEY, NoticeHistoryFilterPreset::Unread),
@@ -1011,8 +965,6 @@ fn first_prim_y_and_opacity(rt: &AppRuntime<NoticeExitContractApp>, key: u64) ->
 
 #[test]
 fn notice_host_dismissing_bottom_right_and_top_right_slides_monotonically_without_jump_or_hit() {
-    // 1. BottomRight：3 条通知点击关闭最底项，首帧零跳变（即使 config.exit_duration != manager.exit_duration），
-    //    随后严格单调向下滑出，且退场期间零 HitRegion 拦截、不冻结兄弟 TTL。
     let mut rt = AppRuntime::new(NoticeExitContractApp, Vec2::new(1024.0, 720.0));
     rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
     rt.context_mut().set_reduced_motion(false);
@@ -1042,7 +994,6 @@ fn notice_host_dismissing_bottom_right_and_top_right_slides_monotonically_withou
     let (y_before, op_before) = first_prim_y_and_opacity(&rt, bottom_key);
     assert!((op_before - 1.0).abs() < 1e-2);
 
-    // 在最底通知正后方放置底层按钮，验证退场期间点击穿透至底层。
     rt.state_mut().underlying_btn_rect = bottom_rect;
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
@@ -1064,8 +1015,6 @@ fn notice_host_dismissing_bottom_right_and_top_right_slides_monotonically_withou
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
 
-    // 首帧退场：即使 config.exit_duration(360ms) != manager.exit_duration(180ms)，
-    // 仍严格满足 progress == 1.0, offset_y == 0.0，绝不向上弹跳或首帧跳变。
     assert_eq!(
         rt.state()
             .manager
@@ -1085,7 +1034,6 @@ fn notice_host_dismissing_bottom_right_and_top_right_slides_monotonically_withou
         "first dismissing frame must start at opacity 1.0, got {op_first}"
     );
 
-    // 退场期间指针停在原位并点击：不得计入 any_hovered，且点击直接穿透到底层按钮。
     let card_center = Vec2::new(
         bottom_rect.origin.x + bottom_rect.width() * 0.5,
         bottom_rect.origin.y + bottom_rect.height() * 0.5,
@@ -1104,7 +1052,6 @@ fn notice_host_dismissing_bottom_right_and_top_right_slides_monotonically_withou
         "dismissing notice must not intercept clicks from underlying button"
     );
 
-    // 推进 90ms（退场中点）：BottomRight 必须单调向下滑出（y_mid > y_before）并淡出。
     let _ = rt
         .state()
         .manager
@@ -1122,7 +1069,6 @@ fn notice_host_dismissing_bottom_right_and_top_right_slides_monotonically_withou
         "expected mid-fade opacity, got {op_mid}"
     );
 
-    // 2. TopRight 对称回归：关闭最顶项后首帧零跳变，随后严格单调向上滑出（y_mid < y_before）。
     let mut top_rt = AppRuntime::new(NoticeExitContractApp, Vec2::new(1024.0, 720.0));
     top_rt
         .context_mut()
@@ -1190,7 +1136,6 @@ fn notice_host_dismissing_bottom_right_and_top_right_slides_monotonically_withou
 
 #[test]
 fn notice_host_respects_categorized_motion_policy_and_syncs_suppress_and_custom_slot() {
-    // 1. 仅禁 Movement：原地纯淡出（offset_y == 0, opacity 降低）。
     let mut rt = AppRuntime::new(NoticeExitContractApp, Vec2::new(1024.0, 720.0));
     rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
     let no_move = unbound_anim::MotionPolicy::normal().with_category(
@@ -1223,7 +1168,6 @@ fn notice_host_respects_categorized_motion_policy_and_syncs_suppress_and_custom_
     assert!((y_mid_40 - y_before_40).abs() < 1e-2);
     assert!(op_mid_40 > 0.2 && op_mid_40 < 0.8);
 
-    // 2. 仅禁 SurfaceFade：保持 opacity == 1.0 滑出。
     let no_fade = unbound_anim::MotionPolicy::normal().with_category(
         unbound_anim::MotionCategory::SurfaceFade,
         unbound_anim::CategoryMotionPolicy::new(false, 1.0),
@@ -1253,7 +1197,6 @@ fn notice_host_respects_categorized_motion_policy_and_syncs_suppress_and_custom_
     assert!(y_mid_41 > y_before_41 + 4.0);
     assert!((op_mid_41 - 1.0).abs() < 1e-2);
 
-    // 3. 总开关关闭（enabled = false）：同步驱动 NoticeManager 走 0ms 瞬切。
     let disabled = unbound_anim::MotionPolicy::disabled();
     rt.set_motion_policy(disabled);
     {
@@ -1271,7 +1214,6 @@ fn notice_host_respects_categorized_motion_policy_and_syncs_suppress_and_custom_
         "motion_policy.enabled == false must snap dismissal in 0ms"
     );
 
-    // 4. custom_slot 与 suppress_row 在退场期同步偏移淡出且 suppress_row 禁用点击。
     let mut slot_rt = AppRuntime::new(NoticeExitContractApp, Vec2::new(1024.0, 720.0));
     slot_rt
         .context_mut()
@@ -1333,7 +1275,6 @@ fn notice_host_respects_categorized_motion_policy_and_syncs_suppress_and_custom_
         "custom_slot children must fade via opacity scope, got {slot_child_op_mid}"
     );
 
-    // 退场期间点击 suppress_row 原位：不得写入 PromptDecisionStore。
     let sup_center = Vec2::new(
         suppress_rect.origin.x + suppress_rect.width() * 0.5,
         suppress_rect.origin.y + suppress_rect.height() * 0.5,
@@ -1353,10 +1294,6 @@ fn notice_host_respects_categorized_motion_policy_and_syncs_suppress_and_custom_
         "clicking dismissing suppress_row must not record suppression"
     );
 }
-
-// ============================================================================
-// ADR-0150：指针手势强吸收、Z 序感知轻退与 Toast 不抢焦回归契约测试（#2290）
-// ============================================================================
 
 const ABSORB_HOST_KEY: u64 = 0x2290_0001;
 const ABSORB_ADDR_BAR_KEY: u64 = 0x2290_0002;
@@ -1487,12 +1424,10 @@ impl Application for GestureAbsorptionTestApp {
                 &state.address_bar_state,
             );
         }
-        // 放置在 TopCenter 通知下方以验证重叠拦截与退场放行。
         ui.button(
             ABSORB_UNDER_BTN_KEY,
             ButtonDesc::new(Rect::new(340.0, 20.0, 320.0, 56.0), "Underlying Button"),
         );
-        // 放置在远离通知区的独立按钮以验证取消/失焦后的常规点击恢复。
         ui.button(
             ABSORB_OUTSIDE_BTN_KEY,
             ButtonDesc::new(Rect::new(40.0, 520.0, 160.0, 36.0), "Outside Button"),
@@ -1552,7 +1487,6 @@ fn notice_host_overlap_absorbs_all_pointer_events_and_prevents_address_bar_click
     let entry = rt.state().manager.borrow().entry(101).unwrap().clone();
     let layout = layout_notice_card(&entry, card_rect, false);
 
-    // 1. 点击通知复制按钮：剪贴板生效，宿主零收到指针/点击事件，底层地址栏保持关闭。
     rt.state().recorded_events.borrow_mut().clear();
     rt.context_mut().clipboard_set("");
     let copy_pos = layout.copy_rect.expect("copy button rect").center();
@@ -1571,7 +1505,6 @@ fn notice_host_overlap_absorbs_all_pointer_events_and_prevents_address_bar_click
     );
     assert!(!rt.state().address_bar_state.editing);
 
-    // 2. 双击通知卡片留白区：宿主零收到 PointerDown/Up/Click/DoubleClick。
     rt.state().recorded_events.borrow_mut().clear();
     let blank_pos = Vec2::new(card_rect.origin.x + 8.0, card_rect.origin.y + 8.0);
     pointer_click_at(&mut rt, blank_pos);
@@ -1582,7 +1515,6 @@ fn notice_host_overlap_absorbs_all_pointer_events_and_prevents_address_bar_click
         rt.state().recorded_events.borrow()
     );
 
-    // 3. 点击通知动作按钮：动作回调触发且宿主零收到指针/点击事件。
     rt.state().recorded_events.borrow_mut().clear();
     let action_pos = layout.actions[0].rect.center();
     pointer_click_at(&mut rt, action_pos);
@@ -1602,7 +1534,6 @@ fn notice_host_overlap_absorbs_all_pointer_events_and_prevents_address_bar_click
         rt.state().recorded_events.borrow()
     );
 
-    // 4. 点击通知关闭按钮：通知关闭且宿主零收到指针/点击事件。
     rt.state().recorded_events.borrow_mut().clear();
     let close_pos = layout.close_rect.expect("close button rect").center();
     pointer_click_at(&mut rt, close_pos);
@@ -1626,7 +1557,6 @@ fn notice_host_click_preserves_focused_open_address_bar_and_higher_modal_dismiss
     rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
     rt.set_motion_policy(unbound_anim::MotionPolicy::disabled());
 
-    // 先将地址栏置为编辑展开态并获取键盘焦点。
     rt.state_mut().address_bar_state.editing = true;
     rt.state_mut().address_bar_state.dropdown_open = true;
     rt.state_mut().address_bar_state.edit_buffer = String::from("/Workspace/Projects");
@@ -1649,7 +1579,6 @@ fn notice_host_click_preserves_focused_open_address_bar_and_higher_modal_dismiss
     let _ = rt.frame(1.0 / 60.0);
     assert_eq!(rt.context().focused_raw(), Some(ABSORB_ADDR_BAR_KEY));
 
-    // 1. 点击重叠的 TopCenter 通知复制按钮：不失焦、不关闭地址栏下拉。
     rt.state().recorded_events.borrow_mut().clear();
     rt.context_mut().clipboard_set("");
     let top_item_key = notice_host_item_key(ABSORB_HOST_KEY, 201);
@@ -1682,7 +1611,6 @@ fn notice_host_click_preserves_focused_open_address_bar_and_higher_modal_dismiss
             .contains(&RecordedHostEvent::OverlayDismissed(ABSORB_ADDR_BAR_KEY))
     );
 
-    // 2. 点击非重叠的 BottomRight 通知复制按钮：同样不失焦、不关闭地址栏下拉。
     rt.state().recorded_events.borrow_mut().clear();
     rt.context_mut().clipboard_set("");
     let corner_item_key = notice_host_item_key(ABSORB_HOST_KEY, 202);
@@ -1709,8 +1637,6 @@ fn notice_host_click_preserves_focused_open_address_bar_and_higher_modal_dismiss
         "clicking non-overlapping Toast must not dismiss open AddressBar"
     );
 
-    // 3. 挂载更高 Z 档非 Toast 浮层（Modal）覆盖地址栏 bar_rect：
-    // 点击落在 bar_rect 几何投影内但命中 Modal 时，不得误判为 inside_bar == true，应轻退地址栏。
     rt.state().manager.borrow_mut().clear();
     rt.state_mut().mount_modal_over_address_bar = true;
     rt.invalidate();
@@ -1745,7 +1671,6 @@ fn notice_host_dismissing_card_passes_pointer_through_to_underlying_button() {
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
 
-    // 触发退场并推进至半程（is_dismissing() == true）。
     assert!(rt.state().manager.borrow_mut().dismiss(301));
     let _ = rt
         .state()
@@ -1762,7 +1687,6 @@ fn notice_host_dismissing_card_passes_pointer_through_to_underlying_button() {
             .is_some_and(NoticeEntry::is_dismissing)
     );
 
-    // 点击被退场通知覆盖的底层按钮：放行底层交互。
     rt.state().recorded_events.borrow_mut().clear();
     let btn_center = rt
         .widget_rect(ABSORB_UNDER_BTN_KEY)
@@ -1850,7 +1774,6 @@ fn pointer_gesture_absorption_resets_cleanly_on_cancel_and_window_focus_loss() {
         .expect("outside button rect")
         .center();
 
-    // 1. 按下强吸收通知后触发 cancel_pointer：吸收态彻底清零，随后点击普通按钮正常送达。
     let _ = rt.pointer_move(card_center);
     let _ = rt.pointer_down(card_center, PointerButton::Left);
     let _ = rt.cancel_pointer();
@@ -1865,7 +1788,6 @@ fn pointer_gesture_absorption_resets_cleanly_on_cancel_and_window_focus_loss() {
         rt.state().recorded_events.borrow()
     );
 
-    // 2. 按下强吸收通知后窗口失焦再复焦：吸收态彻底清零，随后点击普通按钮正常送达。
     let _ = rt.pointer_move(card_center);
     let _ = rt.pointer_down(card_center, PointerButton::Left);
     let _ = rt.set_window_focused(false);
@@ -1907,8 +1829,6 @@ fn pointer_gesture_absorption_preserves_left_gesture_across_concurrent_right_cli
         .expect("outside button rect")
         .center();
 
-    // 1. 左键按住强吸收通知期间，在通知上按下并抬起右键，随后左键拖拽并抬起：
-    //    左键吸收态不得被右键抹除，宿主零收到左键 Drag/Up/Click，底层 AddressBar 保持关闭。
     rt.state().recorded_events.borrow_mut().clear();
     let _ = rt.pointer_move(card_center);
     let _ = rt.pointer_down(card_center, PointerButton::Left);
@@ -1919,7 +1839,6 @@ fn pointer_gesture_absorption_preserves_left_gesture_across_concurrent_right_cli
     let _ = rt.pointer_up(card_center, PointerButton::Right);
     let _ = rt.frame(1.0 / 60.0);
 
-    // NoticeEntry 仅强吸收左键，右键事件本身可正常路由；清空右键记录后验证仍在进行的左键拖拽与抬起零泄漏。
     rt.state().recorded_events.borrow_mut().clear();
     let drag_end = Vec2::new(card_center.x + 24.0, card_center.y);
     let _ = rt.pointer_move(drag_end);
@@ -1934,12 +1853,9 @@ fn pointer_gesture_absorption_preserves_left_gesture_across_concurrent_right_cli
     );
     assert!(!rt.state().address_bar_state.editing);
 
-    // 若子场景 1 在可复制通知上的右键弹出了内置文本右键菜单，先按 Esc 关闭以隔离场景 2。
     let _ = rt.key(AppKey::Escape, true, Modifiers::default());
     let _ = rt.frame(0.25);
 
-    // 2. 在左键按住强吸收通知期间于外部普通按钮按下并抬起右键：
-    //    外部右键不得破坏左键活跃吸收态，随后左键抬起与合成 Click 仍零穿透至宿主。
     let _ = rt.pointer_move(card_center);
     let _ = rt.pointer_down(card_center, PointerButton::Left);
     let _ = rt.frame(1.0 / 60.0);
@@ -2040,8 +1956,6 @@ fn notice_host_toast_click_preserves_open_select_popup_and_active_search_box() {
     };
     let copy_pos = layout.copy_rect.expect("copy button rect").center();
 
-    // 1. 展开 Select 下拉弹层，再点击 OverlayKind::Toast 通知复制按钮：
-    //    Select 弹层必须保持展开，不被外部轻退。
     let select_rect = rt.widget_rect(GUARD_SELECT_KEY).expect("select rect");
     let select_click_pos = Vec2::new(select_rect.origin.x + 24.0, select_rect.center().y);
     let _ = rt.pointer_move(select_click_pos);
@@ -2060,8 +1974,6 @@ fn notice_host_toast_click_preserves_open_select_popup_and_active_search_box() {
         "clicking OverlayKind::Toast must not light-dismiss open Select popup"
     );
 
-    // 2. 点击空白区关闭 Select 后，聚焦并输入 SearchBox，再点击 Toast 通知复制按钮：
-    //    SearchBox 必须保持聚焦且输入内容完整保留。
     pointer_click_at(&mut rt, Vec2::new(900.0, 650.0));
     assert!(!rt.context().select_is_open(GUARD_SELECT_KEY));
 
@@ -2169,7 +2081,6 @@ fn notice_host_compact_pill_overflow_bar_and_suppress_row_absorb_without_clickth
         }
 
         fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
-            // 铺满视口的底层可点击按钮，确保所有锚点下的通知控件均与其几何重叠。
             ui.button(
                 COV_BG_BTN_KEY,
                 ButtonDesc::new(Rect::new(0.0, 0.0, 1024.0, 720.0), "Background"),
@@ -2195,7 +2106,6 @@ fn notice_host_compact_pill_overflow_bar_and_suppress_row_absorb_without_clickth
     rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
     rt.set_motion_policy(unbound_anim::MotionPolicy::disabled());
 
-    // 1. CompactPill 重叠点击：零穿透至底层铺满按钮。
     {
         let mut mgr = rt.state().manager.borrow_mut();
         mgr.push(NoticeEntry::compact_pill(801, "Saved").with_anchor(RectAnchor::BottomCenter));
@@ -2216,7 +2126,6 @@ fn notice_host_compact_pill_overflow_bar_and_suppress_row_absorb_without_clickth
         rt.state().recorded_events.borrow()
     );
 
-    // 2. 抑制行（NoticeHostActionButtonWidget）重叠点击：持久化抑制生效且零穿透。
     {
         let mut mgr = rt.state().manager.borrow_mut();
         mgr.push(
@@ -2249,7 +2158,6 @@ fn notice_host_compact_pill_overflow_bar_and_suppress_row_absorb_without_clickth
         rt.state().recorded_events.borrow()
     );
 
-    // 3. 溢出汇总条（NoticeOverflowBarWidget）重叠点击：打开历史抽屉且零穿透。
     {
         let mut mgr = rt.state().manager.borrow_mut();
         for i in 0..5u64 {

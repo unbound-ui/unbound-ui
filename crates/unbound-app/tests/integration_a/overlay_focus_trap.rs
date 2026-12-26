@@ -1,5 +1,3 @@
-//! OverlayManager（S5.2）与 FocusScope 漫游 tabindex（S5.1）集成测试。
-
 use unbound_app::{
     AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, FocusScope, Modifiers,
     RovingPolicy, ScopeId,
@@ -82,11 +80,9 @@ fn modal_traps_focus_and_escape_restores_trigger_focus() {
     let mut rt = AppRuntime::new(OverlayApp::default(), Vec2::new(800.0, 600.0));
     rt.frame(0.0);
 
-    // Tab 切换至 TRIGGER
     rt.key(AppKey::Tab, true, Modifiers::default());
     assert_eq!(rt.context().focused_raw(), Some(TRIGGER));
 
-    // 打开模态框，将焦点限制在 [MODAL_OK, MODAL_CANCEL]
     *rt.state_mut() = true;
     rt.frame(1.0 / 60.0);
     rt.open_overlay(OverlayEntry::modal(
@@ -97,13 +93,11 @@ fn modal_traps_focus_and_escape_restores_trigger_focus() {
     assert!(rt.overlays().is_modal_active());
     assert_eq!(rt.context().focused_raw(), Some(MODAL_OK));
 
-    // Tab 保持在模态框焦点陷阱内部
     rt.key(AppKey::Tab, true, Modifiers::default());
     assert_eq!(rt.context().focused_raw(), Some(MODAL_CANCEL));
     rt.key(AppKey::Tab, true, Modifiers::default());
     assert_eq!(rt.context().focused_raw(), Some(MODAL_OK));
 
-    // 按 Escape 关闭模态框并将焦点恢复至 TRIGGER
     rt.key(AppKey::Escape, true, Modifiers::default());
     assert!(!rt.overlays().is_modal_active());
     assert_eq!(rt.context().focused_raw(), Some(TRIGGER));
@@ -114,7 +108,6 @@ fn outside_click_dismisses_anchored_overlay_and_roving_arrows_navigate_group() {
     let mut rt = AppRuntime::new(OverlayApp::default(), Vec2::new(800.0, 600.0));
     rt.frame(0.0);
 
-    // 按两次 Tab -> TAB_A，再按右箭头 -> TAB_B -> TAB_C -> End/Home
     rt.key(AppKey::Tab, true, Modifiers::default());
     rt.key(AppKey::Tab, true, Modifiers::default());
     assert_eq!(rt.context().focused_raw(), Some(TAB_A));
@@ -125,7 +118,6 @@ fn outside_click_dismisses_anchored_overlay_and_roving_arrows_navigate_group() {
     rt.key(AppKey::Home, true, Modifiers::default());
     assert_eq!(rt.context().focused_raw(), Some(TAB_A));
 
-    // 打开锚定弹出框并点击外部以轻关闭
     rt.open_overlay(OverlayEntry::popover(
         POPOVER_NODE,
         unbound_widgets::overlay::OverlayAnchor::Mounted(
@@ -175,7 +167,6 @@ fn escape_and_outside_click_dispatch_overlay_dismissed_receipt() {
     let mut rt = AppRuntime::new(DismissReceiptApp::default(), Vec2::new(800.0, 600.0));
     rt.frame(0.0);
 
-    // 1. Escape 关闭浮层后应向应用派发 OverlayDismissed 回执。
     rt.open_overlay(OverlayEntry::modal(
         MODAL_NODE,
         Rect::new(180.0, 160.0, 300.0, 200.0),
@@ -185,7 +176,6 @@ fn escape_and_outside_click_dispatch_overlay_dismissed_receipt() {
     assert!(!rt.overlays().stack().contains(MODAL_NODE));
     assert_eq!(rt.app().dismissed, vec![MODAL_NODE]);
 
-    // 2. 点击浮层外部轻关闭后同样应派发 OverlayDismissed 回执。
     rt.open_overlay(OverlayEntry::popover(
         POPOVER_NODE,
         unbound_widgets::overlay::OverlayAnchor::Mounted(
@@ -267,18 +257,15 @@ fn context_menu_anchored_to_tab_sub_hit_survives_same_frame_prune_and_closes_on_
     laid.rect = tabs_rect;
     let tab_point = laid.label_rect(1, 0.0).center();
 
-    // 右键点击第二个标签页子热区并打开上下文菜单。
     rt.pointer_move(tab_point);
     rt.pointer_down(tab_point, PointerButton::Right);
     rt.pointer_up(tab_point, PointerButton::Right);
     assert!(rt.app().menu.is_open());
     assert_ne!(rt.app().menu.target, Some(TABS_KEY));
 
-    // 下一帧执行声明式浮层同步：锚点为子热区键，应经 hit_owners 折算宿主键后存活。
     rt.frame(1.0 / 60.0);
     assert!(rt.overlays().stack().contains(MENU_KEY));
 
-    // 按 Escape 关闭菜单：浮层移除且业务侧收到 OverlayDismissed 回执并清理打开态。
     rt.key(AppKey::Escape, true, Modifiers::default());
     assert!(!rt.overlays().stack().contains(MENU_KEY));
     assert!(!rt.app().menu.is_open());

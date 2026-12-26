@@ -1,13 +1,3 @@
-//! Chrome 风格可视化 UI DevTools L2 无头交互回归测试套件（Spec #613 / 工单 #665）。
-//!
-//! 仅验证外部可观测行为，覆盖全部架构红线：
-//! 1. 热键解耦：`F12` / `Ctrl+Shift+I` 独占 DevTools，`F9` 独占 `PerformanceMonitor`；
-//! 2. Pick 模式拾取与防穿透、零自拾取（含配对 `pointer_up` 吞噬）；
-//! 3. DevTools 抽屉面板完全阻断底层按钮点击与滚轮事件穿透；
-//! 4. 面板完整交互：搜索框焦点与键盘隔离、祖先路径保留与清空恢复、树折叠/展开/悬停/选中、
-//!    三详情 Tab 切换、源码位置复制、违规项点击跳转、渲染诊断叠层切换、停靠切换与拖拽调宽；
-//! 5. ADR-0071 零自激重绘：含几何违规节点并开启 DevTools 后，连续静置 5 帧保持 `DirtyFlags::NONE`。
-
 use unbound_abi::{Dim, Edges, NodeFlags, RawNodeDesc};
 use unbound_app::testing::{HeadlessTestHarness, InteractionDriver};
 use unbound_app::{
@@ -35,7 +25,6 @@ const RIGHT_PANEL_AREA_KEY: u64 = 1200;
 const RIGHT_BTN_KEY: u64 = 1201;
 const RIGHT_SCROLL_KEY: u64 = 1202;
 
-/// DevTools L2 回归测试共用应用状态。
 #[derive(Default)]
 struct DevToolsProbeState {
     left_clicks: u32,
@@ -45,7 +34,6 @@ struct DevToolsProbeState {
     received_texts: Vec<String>,
 }
 
-/// 构造包含左侧交互按钮、右侧可滚动区/按钮与可选几何违规节点的测试应用。
 struct DevToolsProbeApp {
     include_violation: bool,
 }
@@ -102,7 +90,6 @@ impl Application for DevToolsProbeApp {
                 .width(Dim::px(1280.0))
                 .height(Dim::px(800.0)),
             |root| {
-                // 左侧区域：嵌套分组 + 目标按钮 + 兄弟按钮 + 可选几何违规节点（6x6 触控目标过小）。
                 root.container(
                     LEFT_SECTION_KEY,
                     RawNodeDesc::container()
@@ -132,7 +119,6 @@ impl Application for DevToolsProbeApp {
                     },
                 );
 
-                // 右侧区域：刻意布置在默认右侧 DevTools 抽屉（宽度 380px，x >= 900）覆盖范围内。
                 root.container(
                     RIGHT_PANEL_AREA_KEY,
                     RawNodeDesc::container()
@@ -146,7 +132,6 @@ impl Application for DevToolsProbeApp {
                             RIGHT_BTN_KEY,
                             ButtonDesc::label("CoveredRightButton").variant(ButtonVariant::Primary),
                         );
-                        // 注册右侧瞬态可滚动区域（显式遵循 ADR-0062）。
                         right.register_scroll_area(ScrollableArea::vertical(
                             RIGHT_SCROLL_KEY,
                             Rect::new(920.0, 120.0, 320.0, 520.0),
@@ -160,7 +145,6 @@ impl Application for DevToolsProbeApp {
     }
 }
 
-/// 构造 `Ctrl+Shift` 修饰键组合。
 const fn ctrl_shift() -> Modifiers {
     Modifiers {
         ctrl: true,
@@ -170,7 +154,6 @@ const fn ctrl_shift() -> Modifiers {
     }
 }
 
-/// 在最近一帧 DevTools 快照中查找指定节点键对应的 `snapshot.nodes` 下标。
 fn devtools_node_index<A: Application>(rt: &AppRuntime<A>, node_key: u64) -> usize {
     rt.inspector()
         .last_snapshot()
@@ -181,7 +164,6 @@ fn devtools_node_index<A: Application>(rt: &AppRuntime<A>, node_key: u64) -> usi
         .unwrap_or_else(|| panic!("expected node key {node_key} in DevTools snapshot"))
 }
 
-/// 在当前帧的命中区域表中查找指定 DevTools 热区键的可点击中心点（自动避开裁剪区外侧）。
 fn devtools_hit_center<A: Application>(rt: &AppRuntime<A>, key: u64) -> Vec2 {
     let region = rt
         .router()
@@ -215,7 +197,6 @@ fn devtools_hotkeys_decoupled_from_performance_monitor() {
     assert!(!harness.runtime().inspector().enabled());
     assert!(!harness.runtime().is_performance_monitor_active());
 
-    // 1. F12 仅开启/关闭 DevTools，PerformanceMonitor 始终保持关闭。
     harness.key_tap(AppKey::F(12), Modifiers::default());
     harness.step_frames(1, 1.0 / 60.0);
     assert!(harness.runtime().inspector().enabled());
@@ -226,7 +207,6 @@ fn devtools_hotkeys_decoupled_from_performance_monitor() {
     assert!(!harness.runtime().inspector().enabled());
     assert!(!harness.runtime().is_performance_monitor_active());
 
-    // 2. Ctrl+Shift+I 可切换 DevTools，且同样不触发 PerformanceMonitor。
     harness.key_tap(AppKey::Character('i'), ctrl_shift());
     harness.step_frames(1, 1.0 / 60.0);
     assert!(harness.runtime().inspector().enabled());
@@ -237,7 +217,6 @@ fn devtools_hotkeys_decoupled_from_performance_monitor() {
     assert!(!harness.runtime().inspector().enabled());
     assert!(!harness.runtime().is_performance_monitor_active());
 
-    // 3. F9 仅开启/关闭 PerformanceMonitor，DevTools 始终保持关闭。
     harness.key_tap(
         AppKey::Character('o'),
         Modifiers {
@@ -274,13 +253,11 @@ fn devtools_pick_mode_selects_without_passthrough_or_self_pick() {
         .expect("target button rect must be laid out");
     let btn_center = btn_rect.center();
 
-    // Ctrl+Shift+C 自动打开 DevTools 并进入 Pick 模式。
     harness.key_tap(AppKey::Character('c'), ctrl_shift());
     harness.step_frames(1, 1.0 / 60.0);
     assert!(harness.runtime().inspector().enabled());
     assert!(harness.runtime().devtools_state().pick_mode.is_active());
 
-    // 1. 鼠标悬停到页面左侧按钮：inspector().picked() 必须命中该按钮。
     let _ = harness.runtime_mut().pointer_move(btn_center);
     harness.step_frames(1, 1.0 / 60.0);
     let picked = harness
@@ -290,7 +267,6 @@ fn devtools_pick_mode_selects_without_passthrough_or_self_pick() {
         .expect("pick mode hover must report target button");
     assert_eq!(picked.key, TARGET_BTN_KEY);
 
-    // 2. 鼠标悬停到右侧 DevTools 面板：严禁自拾取（不得命中 DEVTOOLS_KEY_BASE）。
     let panel_rect = harness
         .runtime()
         .devtools_state()
@@ -305,7 +281,6 @@ fn devtools_pick_mode_selects_without_passthrough_or_self_pick() {
         );
     }
 
-    // 3. 鼠标回到按钮并执行完整 pointer_down + pointer_up：锁定选中、退出 Pick 且底层零穿透。
     let _ = harness.runtime_mut().pointer_move(btn_center);
     let _ = harness
         .runtime_mut()
@@ -338,7 +313,6 @@ fn devtools_panel_blocks_click_and_wheel_passthrough() {
         .expect("right button rect must exist");
     let right_btn_center = right_btn_rect.center();
 
-    // 按 F12 打开右侧 DevTools 抽屉覆盖右侧按钮与可滚动容器。
     harness.key_tap(AppKey::F(12), Modifiers::default());
     harness.step_frames(1, 1.0 / 60.0);
 
@@ -353,7 +327,6 @@ fn devtools_panel_blocks_click_and_wheel_passthrough() {
 
     let scroll_before = harness.runtime().context().scroll_offset(RIGHT_SCROLL_KEY);
 
-    // 点击被面板覆盖的右侧按钮位置，并在右侧滚动区域上方滚动滚轮。
     harness.click(right_btn_center);
     let wheel_pos = Vec2::new(panel_rect.center().x, 300.0);
     harness.wheel(wheel_pos, Vec2::new(0.0, 120.0));
@@ -382,20 +355,16 @@ fn devtools_panel_tree_tabs_search_and_keyboard_isolation() {
     harness.runtime_mut().enable_debug_sanitizers(true);
     harness.step_frames(1, 1.0 / 60.0);
 
-    // 打开 DevTools 面板。
     harness.key_tap(AppKey::F(12), Modifiers::default());
     harness.step_frames(1, 1.0 / 60.0);
     assert!(harness.runtime().inspector().enabled());
 
-    // 确认初始违规体检已捕获 6x6 违规节点。
     assert!(
         !harness.runtime().inspector().violations().is_empty(),
         "6x6 interactive node must produce at least one violation"
     );
     let expected_violation_node = harness.runtime().inspector().violations()[0].node;
 
-    // 预先展开应用根节点 ROOT_KEY（其位于世界隐式根节点下方），再展开 LEFT_SECTION_KEY，
-    // 便于验证搜索过滤与清空搜索词后无损恢复展开态。
     if !harness
         .runtime()
         .devtools_state()
@@ -421,7 +390,6 @@ fn devtools_panel_tree_tabs_search_and_keyboard_isolation() {
         harness.step_frames(1, 1.0 / 60.0);
     }
 
-    // 1. 搜索框聚焦、文本过滤、祖先路径保留、Backspace/Esc 与键盘隔离。
     let search_pos = devtools_hit_center(harness.runtime(), devtools_search_box_key());
     harness.click(search_pos);
     harness.step_frames(1, 1.0 / 60.0);
@@ -469,7 +437,6 @@ fn devtools_panel_tree_tabs_search_and_keyboard_isolation() {
         );
     }
 
-    // 连续按 Backspace 清空搜索词，验证键盘不泄漏且清空后恢复原展开态。
     for _ in 0..6 {
         harness.key_tap(AppKey::Backspace, Modifiers::default());
     }
@@ -487,7 +454,6 @@ fn devtools_panel_tree_tabs_search_and_keyboard_isolation() {
         );
     }
 
-    // 按 Esc 退出搜索聚焦，不关闭 DevTools，也不泄漏给底层应用。
     harness.key_tap(AppKey::Escape, Modifiers::default());
     harness.step_frames(1, 1.0 / 60.0);
     assert!(!harness.runtime().devtools_state().search_focused);
@@ -495,7 +461,6 @@ fn devtools_panel_tree_tabs_search_and_keyboard_isolation() {
     assert_eq!(harness.runtime().state().received_keys.len(), keys_before);
     assert_eq!(harness.runtime().state().received_texts.len(), texts_before);
 
-    // 确认清空搜索词后，先展开 LEFT_SECTION_KEY（若默认仅展开根节点），再测试折叠/展开/悬停/选中。
     let section_idx = devtools_node_index(harness.runtime(), LEFT_SECTION_KEY);
     let section_toggle =
         devtools_hit_center(harness.runtime(), devtools_tree_toggle_key(section_idx));
@@ -517,7 +482,6 @@ fn devtools_panel_tree_tabs_search_and_keyboard_isolation() {
         "LEFT_SECTION_KEY must be expanded before collapse test"
     );
 
-    // 2. 点击树节点折叠/展开按钮，验证子行隐藏与恢复。
     let section_idx = devtools_node_index(harness.runtime(), LEFT_SECTION_KEY);
     let toggle_pos = devtools_hit_center(harness.runtime(), devtools_tree_toggle_key(section_idx));
     harness.click(toggle_pos);
@@ -541,7 +505,6 @@ fn devtools_panel_tree_tabs_search_and_keyboard_isolation() {
         );
     }
 
-    // 再次点击展开按钮恢复子节点可见。
     let section_idx = devtools_node_index(harness.runtime(), LEFT_SECTION_KEY);
     let toggle_pos = devtools_hit_center(harness.runtime(), devtools_tree_toggle_key(section_idx));
     harness.click(toggle_pos);
@@ -554,7 +517,6 @@ fn devtools_panel_tree_tabs_search_and_keyboard_isolation() {
             .contains(&LEFT_SECTION_KEY)
     );
 
-    // 悬停树行更新 hovered_tree_key，点击树行切换 selected_key。
     let target_idx = devtools_node_index(harness.runtime(), TARGET_BTN_KEY);
     let row_pos = devtools_hit_center(harness.runtime(), devtools_tree_row_key(target_idx));
     let _ = harness.runtime_mut().pointer_move(row_pos);
@@ -571,7 +533,6 @@ fn devtools_panel_tree_tabs_search_and_keyboard_isolation() {
         Some(TARGET_BTN_KEY)
     );
 
-    // 3. 依次点击 3 个详情 Tab 验证 active_tab 切换（已移除冗余的 Perf 子页签）。
     assert_eq!(DevToolsTab::ALL.len(), 3);
     for tab in [
         DevToolsTab::A11y,
@@ -584,7 +545,6 @@ fn devtools_panel_tree_tabs_search_and_keyboard_isolation() {
         assert_eq!(harness.runtime().devtools_state().active_tab, tab);
     }
 
-    // 4. 在 StylesAndLayout 点击 CopySourceButton 验证 last_copied_source 与剪贴板写入非空定位。
     let copy_pos = devtools_hit_center(harness.runtime(), devtools_copy_source_key());
     harness.click(copy_pos);
     harness.step_frames(1, 1.0 / 60.0);
@@ -602,7 +562,6 @@ fn devtools_panel_tree_tabs_search_and_keyboard_isolation() {
         assert_eq!(clip, copied);
     }
 
-    // 5. 切到 EventsAndHealth 并点击违规项，验证选中节点跳转到对应违规节点。
     let events_tab_pos = devtools_hit_center(
         harness.runtime(),
         devtools_tab_key(DevToolsTab::EventsAndHealth),
@@ -617,7 +576,6 @@ fn devtools_panel_tree_tabs_search_and_keyboard_isolation() {
         Some(expected_violation_node)
     );
 
-    // 6. 点击 DockToggleButton 打开四态停靠下拉菜单，并通过菜单选项验证 Right <-> Bottom 切换。
     assert_eq!(
         harness.runtime().devtools_state().dock,
         DevToolsDockSide::Right
@@ -654,7 +612,6 @@ fn devtools_panel_tree_tabs_search_and_keyboard_isolation() {
         DevToolsDockSide::Right
     );
 
-    // 7. 拖拽 ResizeHandle 验证 panel_size 变化。
     let size_before = harness.runtime().devtools_state().panel_size;
     let handle_pos = devtools_hit_center(harness.runtime(), devtools_resize_handle_key());
     let drag_target = Vec2::new(handle_pos.x - 64.0, handle_pos.y);
@@ -673,7 +630,6 @@ fn devtools_zero_self_triggered_redraw_even_with_violations() {
     rt.enable_debug_sanitizers(true);
     let _ = rt.frame(0.0);
 
-    // 按 F12 打开 DevTools 并渲染稳定帧。
     rt.key_tap(AppKey::F(12), Modifiers::default());
     let _ = rt.frame(1.0 / 60.0);
     let _ = rt.frame(1.0 / 60.0);
@@ -684,7 +640,6 @@ fn devtools_zero_self_triggered_redraw_even_with_violations() {
         "violation must be present to verify static highlight does not self-trigger redraws"
     );
 
-    // 连续静置 5 帧，断言零自激重绘（ADR-0071）。
     for idx in 0..5 {
         let tick_dirty = rt.tick(1.0 / 60.0);
         assert_eq!(
@@ -715,7 +670,6 @@ fn devtools_policy_gates_hotkeys_and_shift_right_click_inspect() {
         ..Modifiers::default()
     };
 
-    // 默认策略为 Enabled：Shift+右键直接开启 DevTools 并锁定命中节点。
     assert_eq!(rt.devtools_policy(), unbound_app::DevToolsPolicy::Enabled);
     let btn_rect = rt.widget_rect(TARGET_BTN_KEY).expect("target button rect");
     let center = btn_rect.center();
@@ -732,7 +686,6 @@ fn devtools_policy_gates_hotkeys_and_shift_right_click_inspect() {
         "Shift+RightClick must directly select element under cursor"
     );
 
-    // 切换为 Disabled：自动关闭 DevTools 且 F12 / Ctrl+Shift+C / Shift+右键均失效。
     rt.set_devtools_policy(unbound_app::DevToolsPolicy::Disabled);
     assert!(!rt.inspector().enabled());
     rt.key_tap(AppKey::F(12), Modifiers::default());
@@ -743,7 +696,6 @@ fn devtools_policy_gates_hotkeys_and_shift_right_click_inspect() {
     rt.pointer_down(center, PointerButton::Right);
     assert!(!rt.inspector().enabled());
 
-    // 切换为 HotkeyOnly：仅保留热键直达，不向普通上下文菜单注入项，也不拦截 Shift+右键。
     rt.set_devtools_policy(unbound_app::DevToolsPolicy::HotkeyOnly);
     assert!(!rt.devtools_policy().injects_context_menu_item());
     assert!(!rt.devtools_policy().allows_shift_right_click());
@@ -767,7 +719,6 @@ fn devtools_breadcrumb_and_copy_summary_work_end_to_end() {
     assert_eq!(picked, Some(TARGET_BTN_KEY));
     let _ = rt.frame(1.0 / 60.0);
 
-    // 点击 CopySummaryButton：写入紧凑诊断摘要并回填 last_copied_summary。
     let summary_hit = devtools_hit_center(&rt, unbound_devtools::devtools_copy_summary_key());
     rt.pointer_down(summary_hit, PointerButton::Left);
     rt.pointer_up(summary_hit, PointerButton::Left);
@@ -780,7 +731,6 @@ fn devtools_breadcrumb_and_copy_summary_work_end_to_end() {
     assert!(summary.contains("rect="));
     assert!(summary.contains("primitives="));
 
-    // 底栏必须产出祖先面包屑热区，点击根面包屑可将选中切换到根节点。
     let root_crumb = devtools_hit_center(&rt, unbound_devtools::devtools_breadcrumb_node_key(0));
     rt.pointer_down(root_crumb, PointerButton::Left);
     rt.pointer_up(root_crumb, PointerButton::Left);
@@ -864,7 +814,6 @@ fn devtools_resize_and_splitter_cursors_stay_stable_across_redraw_frames() {
     let mut rt = AppRuntime::new(DevToolsProbeApp::new(false), viewport);
     let _ = rt.frame(0.0);
 
-    // 1. 先将鼠标移至带 `CursorKind::Pointer` 的宿主交互按钮，模拟用户从宿主区进入面板前状态。
     let btn_rect = rt
         .widget_rect(TARGET_BTN_KEY)
         .expect("TARGET_BTN_KEY must have a layout rect");
@@ -877,12 +826,9 @@ fn devtools_resize_and_splitter_cursors_stay_stable_across_redraw_frames() {
         "hovering host interactive button must resolve to Pointer"
     );
 
-    // 2. 开启 DevTools（默认右侧停靠），渲染一帧以生成面板全部热区。
     assert!(rt.toggle_devtools());
     let _ = rt.frame(1.0 / 60.0);
 
-    // 3. 移入外边缘调宽手柄，连续执行多轮重绘帧（每帧触发 router.set_regions + sync_router_context），
-    //    断言每帧前后光标均稳定为 ResizeEastWest，绝不闪回宿主按钮的 Pointer。
     let resize_pos = devtools_hit_center(&rt, devtools_resize_handle_key());
     rt.pointer_move(resize_pos);
     assert_eq!(rt.cursor(), CursorKind::ResizeEastWest);
@@ -893,12 +839,10 @@ fn devtools_resize_and_splitter_cursors_stay_stable_across_redraw_frames() {
             CursorKind::ResizeEastWest,
             "resize handle cursor flickered on frame {step}"
         );
-        // 模拟在手柄上微动 0.5px 触发下一轮移动与重绘。
         rt.pointer_move(Vec2::new(resize_pos.x, resize_pos.y + (step as f32) * 0.5));
         assert_eq!(rt.cursor(), CursorKind::ResizeEastWest);
     }
 
-    // 4. 移入内部树/详情分隔条，连续多轮重绘断言始终稳定为 ResizeNorthSouth。
     let splitter_pos = devtools_hit_center(&rt, devtools_splitter_handle_key());
     rt.pointer_move(splitter_pos);
     assert_eq!(rt.cursor(), CursorKind::ResizeNorthSouth);
@@ -911,7 +855,6 @@ fn devtools_resize_and_splitter_cursors_stay_stable_across_redraw_frames() {
         );
     }
 
-    // 5. 移入面板空白区（底层右侧按钮在其正下方），连续重绘断言稳定为 Default，不被底层 Pointer 穿透。
     let layout = compute_panel_layout(rt.devtools_state(), viewport);
     let blank_pos = Vec2::new(
         layout.detail_rect.origin.x + layout.detail_rect.size.x - 12.0,
@@ -928,7 +871,6 @@ fn devtools_resize_and_splitter_cursors_stay_stable_across_redraw_frames() {
         );
     }
 
-    // 6. 开启 Pick 模式并将鼠标移到画布按钮上，连续多帧断言稳定为 Crosshair。
     let pick_btn = devtools_hit_center(&rt, devtools_pick_button_key());
     rt.pointer_down(pick_btn, PointerButton::Left);
     rt.pointer_up(pick_btn, PointerButton::Left);
@@ -1025,7 +967,6 @@ fn devtools_semantic_meta_bilingual_i18n_tree_path_and_track_caller_source_loc()
     rt.devtools_state_mut().selected_key = Some(GRID_KEY);
     let _ = rt.frame(0.0);
 
-    // 1. 英文环境下校验 Locale、本地化 display_name、tree_path 与 #[track_caller] 源码位置。
     assert_eq!(rt.devtools_state().locale, Locale::EnUs);
     let snap_en = rt.inspector().last_snapshot().expect("en-US snapshot");
     let grid_en = snap_en
@@ -1059,7 +1000,6 @@ fn devtools_semantic_meta_bilingual_i18n_tree_path_and_track_caller_source_loc()
         detail_en.source_loc
     );
 
-    // 2. 热切换至 zh-CN 后，DevToolsState::locale 与 Elements 树节点名立即中文化。
     let _ = rt.set_locale("zh-CN");
     let _ = rt.frame(1.0 / 60.0);
     assert_eq!(rt.devtools_state().locale, Locale::ZhCn);
@@ -1084,7 +1024,6 @@ fn devtools_semantic_meta_bilingual_i18n_tree_path_and_track_caller_source_loc()
     );
 }
 
-/// 构造用于选区复制与右键菜单 L2 测试的三层语义化节点测试应用。
 struct DevToolsUxProbeApp;
 
 const UX_ROOT_KEY: u64 = 9101;
@@ -1168,7 +1107,6 @@ impl Application for DevToolsUxProbeApp {
     }
 }
 
-/// 构造 `Ctrl` 单修饰键。
 const fn ctrl_only() -> Modifiers {
     Modifiers {
         ctrl: true,
@@ -1178,7 +1116,6 @@ const fn ctrl_only() -> Modifiers {
     }
 }
 
-/// 辅助：在当前打开的 DevTools 右键菜单中按动作枚举查找条目下标并左键点击。
 fn click_devtools_menu_action<A: Application>(
     rt: &mut AppRuntime<A>,
     action: unbound_devtools::DevToolsContextAction,
@@ -1208,7 +1145,6 @@ fn devtools_detail_text_drag_double_click_and_ctrl_c_copy() {
     let _ = rt.frame(0.0);
     let _ = rt.frame(1.0 / 60.0);
 
-    // 定位 Styles -> Identity 区中文本为 "ContentGrid" 的可选中跨度。
     let span = rt
         .devtools_state()
         .selectable_spans
@@ -1217,14 +1153,12 @@ fn devtools_detail_text_drag_double_click_and_ctrl_c_copy() {
         .cloned()
         .expect("expected ContentGrid selectable span in Identity section");
 
-    // 悬停详情文本跨度必须呈现标准 I-beam（CursorKind::Text）光标。
     let mid_y = span.rect.center().y;
     let start_x = span.rect.origin.x + span.char_xs[0] + 0.5;
     let end_x = span.rect.origin.x + span.char_xs[7] - 0.5;
     rt.pointer_move(Vec2::new(start_x, mid_y));
     assert_eq!(rt.cursor(), CursorKind::Text);
 
-    // 1. 鼠标拖选前 7 个字符（"Content"）并按 Ctrl+C 复制到 MemoryClipboard。
     rt.pointer_down(Vec2::new(start_x, mid_y), PointerButton::Left);
     rt.pointer_move(Vec2::new(end_x, mid_y));
     rt.pointer_up(Vec2::new(end_x, mid_y), PointerButton::Left);
@@ -1248,7 +1182,6 @@ fn devtools_detail_text_drag_double_click_and_ctrl_c_copy() {
         "copying must trigger transient copy feedback badge"
     );
 
-    // 2. 在 350ms 内双击同一跨度触发全选并 Ctrl+C 复制整段文本 "ContentGrid"。
     let dbl_pos = Vec2::new(span.rect.origin.x + span.char_xs[2], mid_y);
     rt.pointer_down(dbl_pos, PointerButton::Left);
     rt.pointer_up(dbl_pos, PointerButton::Left);
@@ -1278,7 +1211,6 @@ fn devtools_tree_context_menu_isolated_and_all_actions_work() {
     let mut rt = AppRuntime::new(DevToolsUxProbeApp, Vec2::new(1280.0, 800.0));
     assert!(rt.toggle_devtools());
     let _ = rt.frame(0.0);
-    // 展开所有祖先以便 FileBrowser 行在 Elements 树中可见。
     if let Some(snap) = rt.inspector().last_snapshot().cloned() {
         rt.devtools_state_mut().expand_recursively(&snap, 0);
     }
@@ -1291,7 +1223,6 @@ fn devtools_tree_context_menu_isolated_and_all_actions_work() {
         rt.pointer_up(row_pos, PointerButton::Right);
         let _ = rt.frame(1.0 / 60.0);
         assert!(rt.devtools_state().context_menu.open);
-        // 严禁向宿主上下文菜单泄漏，也不得包含 ADR-0074 的 "Inspect Element"。
         assert!(
             !rt.has_active_context_menu(),
             "DevTools right-click must never leak into host active_context_menus"
@@ -1306,7 +1237,6 @@ fn devtools_tree_context_menu_isolated_and_all_actions_work() {
         );
     };
 
-    // 1. CopyDisplayName
     open_browser_menu(&mut rt);
     click_devtools_menu_action(&mut rt, DevToolsContextAction::CopyDisplayName);
     assert_eq!(
@@ -1315,12 +1245,10 @@ fn devtools_tree_context_menu_isolated_and_all_actions_work() {
     );
     assert!(!rt.devtools_state().context_menu.open);
 
-    // 2. CopySemanticId
     open_browser_menu(&mut rt);
     click_devtools_menu_action(&mut rt, DevToolsContextAction::CopySemanticId);
     assert_eq!(rt.context().clipboard_get().as_deref(), Some("FileBrowser"));
 
-    // 3. CopyTreePath
     open_browser_menu(&mut rt);
     click_devtools_menu_action(&mut rt, DevToolsContextAction::CopyTreePath);
     let copied_path = rt
@@ -1329,7 +1257,6 @@ fn devtools_tree_context_menu_isolated_and_all_actions_work() {
         .expect("CopyTreePath must write clipboard");
     assert!(copied_path.ends_with("WindowRoot > FileBrowser"));
 
-    // 4. CopyNodeKey / CopySourceLocation / CopyNodeSummary
     open_browser_menu(&mut rt);
     click_devtools_menu_action(&mut rt, DevToolsContextAction::CopyNodeKey);
     assert_eq!(
@@ -1353,7 +1280,6 @@ fn devtools_tree_context_menu_isolated_and_all_actions_work() {
         .expect("CopyNodeSummary must write clipboard");
     assert!(copied_summary.contains("rect="));
 
-    // 5. TreeAction(CollapseSubtree) -> TreeAction(ExpandSubtree)（Elements 树已迁移至统一 TreeView 级联菜单）
     open_browser_menu(&mut rt);
     click_devtools_menu_action(
         &mut rt,
@@ -1370,18 +1296,15 @@ fn devtools_tree_context_menu_isolated_and_all_actions_work() {
     assert!(rt.devtools_state().expanded_keys.contains(&UX_BROWSER_KEY));
     assert!(rt.devtools_state().expanded_keys.contains(&UX_GRID_KEY));
 
-    // 6. ToggleBoxModel
     let box_before = rt.devtools_state().show_box_model;
     open_browser_menu(&mut rt);
     click_devtools_menu_action(&mut rt, DevToolsContextAction::ToggleBoxModel);
     assert_eq!(rt.devtools_state().show_box_model, !box_before);
 
-    // 7. SelectParent（FileBrowser 的父节点为 WindowRoot）
     open_browser_menu(&mut rt);
     click_devtools_menu_action(&mut rt, DevToolsContextAction::SelectParent);
     assert_eq!(rt.devtools_state().selected_key, Some(UX_ROOT_KEY));
 
-    // 8. FilterByTag（FileBrowser 的 role_name 为 Region）
     open_browser_menu(&mut rt);
     click_devtools_menu_action(&mut rt, DevToolsContextAction::FilterByTag);
     assert_eq!(rt.devtools_state().search_query(), "Region");
@@ -1410,7 +1333,6 @@ fn devtools_detail_span_context_menu_copy_value_property_and_selection() {
             .expect("expected ContentGrid span")
     };
 
-    // 1. 右键属性行 -> CopyValue
     let span = find_sem_span(&rt);
     let pos = devtools_hit_center(&rt, devtools_selectable_span_key(span.id));
     rt.pointer_down(pos, PointerButton::Right);
@@ -1421,7 +1343,6 @@ fn devtools_detail_span_context_menu_copy_value_property_and_selection() {
     click_devtools_menu_action(&mut rt, DevToolsContextAction::CopyValue);
     assert_eq!(rt.context().clipboard_get().as_deref(), Some("ContentGrid"));
 
-    // 2. 右键属性行 -> CopyProperty
     let span = find_sem_span(&rt);
     let pos = devtools_hit_center(&rt, devtools_selectable_span_key(span.id));
     rt.pointer_down(pos, PointerButton::Right);
@@ -1433,7 +1354,6 @@ fn devtools_detail_span_context_menu_copy_value_property_and_selection() {
         Some("Semantic ID: ContentGrid")
     );
 
-    // 3. 先拖选 "Content"，再右键 -> CopySelection
     let span = find_sem_span(&rt);
     let mid_y = span.rect.center().y;
     let start_x = span.rect.origin.x + span.char_xs[0] + 0.5;
@@ -1474,7 +1394,6 @@ fn devtools_context_menu_tracks_zh_cn_locale_and_closes_on_escape_or_outside_cli
     let _ = rt.frame(1.0 / 60.0);
     assert!(rt.devtools_state().context_menu.open);
 
-    // 校验右键菜单文案已同步中文化。
     let zh = DevToolsStrings::for_locale(Locale::ZhCn);
     let copy_item = rt
         .devtools_state()
@@ -1485,13 +1404,11 @@ fn devtools_context_menu_tracks_zh_cn_locale_and_closes_on_escape_or_outside_cli
         .expect("CopyDisplayName item");
     assert_eq!(copy_item.label, zh.menu_copy_display_name);
 
-    // 1. 按 Escape 关闭右键菜单，且 DevTools 保持打开。
     rt.key_tap(AppKey::Escape, Modifiers::default());
     let _ = rt.frame(1.0 / 60.0);
     assert!(!rt.devtools_state().context_menu.open);
     assert!(rt.inspector().enabled());
 
-    // 2. 再次打开菜单后点击菜单外部区域（例如页面左侧按钮处）：关闭菜单并消费事件不误触底层按钮。
     let row_pos = devtools_hit_center(&rt, devtools_tree_row_key(browser_idx));
     rt.pointer_down(row_pos, PointerButton::Right);
     rt.pointer_up(row_pos, PointerButton::Right);
@@ -1520,7 +1437,6 @@ fn devtools_top_level_viewport_split_right_bottom_left_and_undocked_restore() {
     assert_eq!(rt.context().viewport, Vec2::new(1280.0, 800.0));
     assert_eq!(rt.full_viewport(), Vec2::new(1280.0, 800.0));
 
-    // 1. 默认右侧停靠：宿主内容视口宽度被顶层切分收缩，高度保持 800。
     rt.key_tap(AppKey::F(12), Modifiers::default());
     let _ = rt.frame(1.0 / 60.0);
     let right_vp = rt.devtools_content_viewport();
@@ -1532,7 +1448,6 @@ fn devtools_top_level_viewport_split_right_bottom_left_and_undocked_restore() {
     assert_eq!(right_vp.size.y, 800.0);
     assert_eq!(rt.context().viewport, right_vp.size);
 
-    // 2. 切换到底部停靠：宿主宽度恢复 1280，高度收缩。
     let full_vp = rt.full_viewport();
     rt.devtools_state_mut().apply_action(
         unbound_devtools::DevToolsAction::SetDockSide(DevToolsDockSide::Bottom),
@@ -1548,7 +1463,6 @@ fn devtools_top_level_viewport_split_right_bottom_left_and_undocked_restore() {
     );
     assert_eq!(rt.context().viewport, bottom_vp.size);
 
-    // 3. 切换到左侧停靠：宿主视口 origin.x > 0，宿主图元与热区向右平移 +origin.x，点击宿主按钮仍精准命中。
     let full_vp = rt.full_viewport();
     rt.devtools_state_mut().apply_action(
         unbound_devtools::DevToolsAction::SetDockSide(DevToolsDockSide::Left),
@@ -1579,7 +1493,6 @@ fn devtools_top_level_viewport_split_right_bottom_left_and_undocked_restore() {
         "clicking shifted host button under Left dock must reach host app"
     );
 
-    // 4. 切换到 Undocked 独立窗口模式：宿主恢复完整视口，且宿主路由器不再含面板热区。
     let full_vp = rt.full_viewport();
     rt.devtools_state_mut().apply_action(
         unbound_devtools::DevToolsAction::SetDockSide(DevToolsDockSide::Undocked),
@@ -1636,7 +1549,6 @@ fn devtools_undocked_window_render_and_event_bridge_roundtrip() {
         "undocked DevTools renderer must emit panel primitives"
     );
 
-    // 向独立 DevTools 窗口发送 CloseRequested：仅关闭 DevTools，不破坏宿主状态。
     let changed = rt.handle_undocked_devtools_window_event(
         &unbound_platform::PlatformEvent::CloseRequested,
         dt_vp,
@@ -1657,7 +1569,6 @@ fn devtools_keyboard_navigation_search_cycling_hide_and_forced_pseudo_states() {
     }
     let _ = rt.frame(1.0 / 60.0);
 
-    // 聚焦面板并验证方向键树导航（Down / Up）。
     let target_idx = devtools_node_index(&rt, TARGET_BTN_KEY);
     let row_pos = devtools_hit_center(&rt, devtools_tree_row_key(target_idx));
     rt.pointer_down(row_pos, PointerButton::Left);
@@ -1682,7 +1593,6 @@ fn devtools_keyboard_navigation_search_cycling_hide_and_forced_pseudo_states() {
         "ArrowUp must move selection back to target button"
     );
 
-    // 按 H 键隐藏选中节点，并验证图元数量减少；再按 H 键恢复。
     let prims_before_hide = rt.scene().primitives.len();
     rt.key_tap(AppKey::Character('h'), Modifiers::default());
     let _ = rt.frame(1.0 / 60.0);
@@ -1695,7 +1605,6 @@ fn devtools_keyboard_navigation_search_cycling_hide_and_forced_pseudo_states() {
     let _ = rt.frame(1.0 / 60.0);
     assert!(!rt.devtools_state().is_node_hidden(TARGET_BTN_KEY));
 
-    // 强制伪状态覆写（:hover / :active / :focus / :disabled）实时驱动 effective_control_state。
     rt.devtools_state_mut()
         .toggle_forced_state(TARGET_BTN_KEY, PseudoStateKind::Hover);
     let hovered_state = rt.effective_control_state(TARGET_BTN_KEY, false, false);
@@ -1717,7 +1626,6 @@ fn devtools_keyboard_navigation_search_cycling_hide_and_forced_pseudo_states() {
     assert!(disabled_state.disabled);
     assert_eq!(disabled_state.phase, PointerPhase::Idle);
 
-    // Ctrl+F 聚焦搜索框，输入过滤词并按 Enter / Shift+Enter 在匹配间跳转。
     rt.key_tap(AppKey::Character('f'), ctrl_only());
     assert!(rt.devtools_state().search_focused);
     rt.text("Button");
@@ -1727,7 +1635,6 @@ fn devtools_keyboard_navigation_search_cycling_hide_and_forced_pseudo_states() {
     let _ = rt.frame(1.0 / 60.0);
     assert!(rt.devtools_state().selected_key.is_some());
 
-    // 校验性能环形历史与事件录制暂停/清空。
     assert!(
         !rt.devtools_state()
             .perf_stats
@@ -1769,7 +1676,6 @@ fn devtools_layout_snapshot_roundtrip_persists_dock_size_tab_and_overlays() {
     assert!(restored.show_hit_regions);
     assert!(!restored.show_health_overlay);
 
-    // 校验 AppContext 镜像同步一致。
     let ctx_snap = rt.context().devtools_layout_snapshot();
     assert_eq!(ctx_snap, restored);
 }
@@ -1784,7 +1690,6 @@ fn devtools_docked_toolbar_hover_updates_key_deduplicates_redraws_and_clears_on_
     let _ = rt.frame(1.0 / 60.0);
     assert_eq!(rt.devtools_state().hovered_key, None);
 
-    // 1. 指针首次移入顶栏 Pick 按钮：更新 hovered_key 并触发重绘。
     let pick_pos = devtools_hit_center(&rt, devtools_pick_button_key());
     let first_dirty = rt.pointer_move(pick_pos);
     assert_ne!(
@@ -1798,7 +1703,6 @@ fn devtools_docked_toolbar_hover_updates_key_deduplicates_redraws_and_clears_on_
     );
     let _ = rt.frame(1.0 / 60.0);
 
-    // 2. 在同一按钮热区内微动：不产生冗余重绘，hovered_key 保持不变。
     let stay_dirty = rt.pointer_move(Vec2::new(pick_pos.x + 1.0, pick_pos.y));
     assert_eq!(
         stay_dirty,
@@ -1810,7 +1714,6 @@ fn devtools_docked_toolbar_hover_updates_key_deduplicates_redraws_and_clears_on_
         Some(devtools_pick_button_key())
     );
 
-    // 3. 移入另一顶栏按钮（Close）：切换到新的 hovered_key 并触发重绘。
     let close_pos = devtools_hit_center(&rt, devtools_close_button_key());
     let switch_dirty = rt.pointer_move(close_pos);
     assert_ne!(
@@ -1824,7 +1727,6 @@ fn devtools_docked_toolbar_hover_updates_key_deduplicates_redraws_and_clears_on_
     );
     let _ = rt.frame(1.0 / 60.0);
 
-    // 4. 指针移出 DevTools 面板回到宿主区域：清空 hovered_key。
     let _ = rt.pointer_move(Vec2::new(40.0, 40.0));
     assert_eq!(
         rt.devtools_state().hovered_key,
@@ -1850,7 +1752,6 @@ fn devtools_undocked_frame_with_icons_resolves_icons_and_uploads_icon_atlas() {
     let mut icon_atlas = unbound_icons::IconAtlas::new();
     let dt_vp = Vec2::new(960.0, 640.0);
 
-    // 1. 首帧独立窗口渲染：必须解析 DevTools 矢量图标并产生图标图集纹理上传。
     icon_atlas.begin_frame(1);
     let frame1 = rt.render_undocked_devtools_frame_with_icons(
         dt_vp,
@@ -1882,7 +1783,6 @@ fn devtools_undocked_frame_with_icons_resolves_icons_and_uploads_icon_atlas() {
         "undocked IconAtlas must populate R8 icon entries on first frame, got {stats_after_first:?}"
     );
 
-    // 2. 第二帧复用同一 IconAtlas：命中缓存且零重复光栅化。
     icon_atlas.begin_frame(2);
     let frame2 = rt.render_undocked_devtools_frame_with_icons(
         dt_vp,
@@ -1902,7 +1802,6 @@ fn devtools_undocked_frame_with_icons_resolves_icons_and_uploads_icon_atlas() {
         "second undocked frame must not re-rasterize unchanged DevTools icons"
     );
 
-    // 3. 独立窗口失焦时清空 hovered_key。
     rt.devtools_state_mut().hovered_key = Some(devtools_dock_toggle_key());
     let changed = rt.handle_undocked_devtools_window_event(
         &unbound_platform::PlatformEvent::Focused(false),
@@ -1922,7 +1821,6 @@ fn devtools_events_tab_toggles_rendering_overlays() {
     assert!(harness.runtime().devtools_state().open);
     assert_eq!(DevToolsTab::ALL.len(), 3);
 
-    // 切换至 EventsAndHealth 详情页签。
     let events_tab_pos = devtools_hit_center(
         harness.runtime(),
         devtools_tab_key(DevToolsTab::EventsAndHealth),
@@ -1934,7 +1832,6 @@ fn devtools_events_tab_toggles_rendering_overlays() {
         DevToolsTab::EventsAndHealth
     );
 
-    // 滚动详情区到底部以确保 Rendering Overlays 复选开关组完全可见。
     harness
         .runtime_mut()
         .devtools_state_mut()
@@ -1946,7 +1843,6 @@ fn devtools_events_tab_toggles_rendering_overlays() {
     assert!(!harness.runtime().devtools_state().show_hit_regions);
     assert!(harness.runtime().devtools_state().show_violations);
 
-    // 依次点击布局边界、命中热区与几何体检叠层复选框并验证状态切换。
     let bounds_pos = devtools_hit_center(harness.runtime(), devtools_toggle_layout_bounds_key());
     harness.click(bounds_pos);
     harness.step_frames(1, 1.0 / 60.0);
@@ -1974,14 +1870,12 @@ fn devtools_non_pick_mode_does_not_pick_or_highlight_on_page_hover() {
         .expect("target button rect must be laid out");
     let btn_center = btn_rect.center();
 
-    // 1. 按 F12 打开 DevTools（默认处于 Elements 面板且未开启拾取模式）。
     harness.key_tap(AppKey::F(12), Modifiers::default());
     harness.step_frames(1, 1.0 / 60.0);
     assert!(harness.runtime().inspector().enabled());
     assert!(!harness.runtime().devtools_state().pick_mode.is_active());
     assert_eq!(harness.runtime().devtools_state().selected_key, None);
 
-    // 2. 在页面按钮上悬停移动并推进多帧：不得触发页面拾取、不得填充 hovered_node_key 或 selected。
     let _ = harness.runtime_mut().pointer_move(btn_center);
     harness.step_frames(2, 1.0 / 60.0);
     assert!(
@@ -1999,7 +1893,6 @@ fn devtools_non_pick_mode_does_not_pick_or_highlight_on_page_hover() {
         "non-pick mode must not populate snapshot.selected on page hover"
     );
 
-    // 3. 点击工具栏拾取按钮开启元素拾取模式：悬停按钮应命中预览，且点击前不篡改 selected。
     let pick_btn_pos = devtools_hit_center(
         harness.runtime(),
         unbound_devtools::devtools_pick_button_key(),
@@ -2022,7 +1915,6 @@ fn devtools_non_pick_mode_does_not_pick_or_highlight_on_page_hover() {
     assert_eq!(snap_on.hovered_node_key, Some(TARGET_BTN_KEY));
     assert!(snap_on.selected.is_none());
 
-    // 4. 再次点击工具栏拾取按钮关闭拾取模式：拾取缓存必须立刻清空，后续移回页面仍不得拾取。
     harness.click(pick_btn_pos);
     harness.step_frames(1, 1.0 / 60.0);
     assert!(!harness.runtime().devtools_state().pick_mode.is_active());

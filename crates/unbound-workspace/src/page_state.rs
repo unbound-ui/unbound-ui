@@ -1,41 +1,21 @@
-//! 泛型零拷贝 COW 跨窗页面状态交接存储与备用池原语。
-//!
-//! 在标签跨窗格、跨窗口迁移或关闭暂存期间，宿主可将页面状态以 `Arc<T>` 存入
-//! [`PageStateStore`]：
-//! - 读访问与跨窗交接仅递增 `Arc` 引用计数（零深拷贝）；
-//! - 修改时通过 [`PageStateStore::make_mut`] 或 [`PageStateEntry::make_mut`] 触发写时复制（COW）；
-//! - 全程采用显式 `u64` 逻辑毫秒时间戳驱动 TTL 过期回收与按类型/全局上限淘汰最旧条目，
-//!   不依赖 `std::time::Instant`，确保单元测试完全确定且零抖动。
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::id::{ContentId, WindowId};
 
-/// 全局备用池默认容量上限。
 pub const DEFAULT_SPARE_POOL_LIMIT: usize = 64;
 
-/// 页面状态默认逻辑 TTL（5 分钟，单位：毫秒）。
 pub const DEFAULT_PAGE_STATE_TTL_MS: u64 = 5 * 60 * 1000;
 
-/// 存储在 [`PageStateStore`] 中的单条页面状态记录。
 #[derive(Debug)]
 pub struct PageStateEntry<T> {
-    /// 页面业务内容唯一标识。
     pub content_id: ContentId,
-    /// 可选页面类型键（用于按类型实施独立的备用池上限）。
     pub page_kind: Option<String>,
-    /// 当前归属窗口标识（处于游离备用池时为 `None`）。
     pub owner_window: Option<WindowId>,
-    /// 基于 `Arc<T>` 的零拷贝共享/COW 状态载荷。
     pub state: Arc<T>,
-    /// 累计跨窗转移次数。
     pub transfer_count: u64,
-    /// 创建或最近一次写入的逻辑时间戳（毫秒）。
     pub updated_at_ms: u64,
-    /// 最近一次访问或交接的逻辑时间戳（毫秒）。
     pub last_accessed_ms: u64,
-    /// 单调递增逻辑序号，用于相同毫秒时间戳下确定性判定最旧条目。
     sequence: u64,
 }
 
@@ -55,15 +35,11 @@ impl<T> Clone for PageStateEntry<T> {
 }
 
 impl<T> PageStateEntry<T> {
-    /// 获取底层 `Arc<T>` 的零拷贝克隆。
     #[must_use]
     pub fn state_arc(&self) -> Arc<T> {
         Arc::clone(&self.state)
     }
 
-    /// 以写时复制（COW）方式获取状态的可变引用。
-    ///
-    /// 当 `Arc` 引用计数为 `1` 时零拷贝原地返回可变引用；若存在其他共享持有者，则仅在此时克隆 `T`。
     pub fn make_mut(&mut self) -> &mut T
     where
         T: Clone,
@@ -72,7 +48,6 @@ impl<T> PageStateEntry<T> {
     }
 }
 
-/// 泛型零拷贝 COW 跨窗页面状态交接存储与备用池。
 #[derive(Debug)]
 pub struct PageStateStore<T> {
     entries: HashMap<ContentId, PageStateEntry<T>>,
@@ -88,7 +63,6 @@ impl<T> Default for PageStateStore<T> {
 }
 
 impl<T> PageStateStore<T> {
-    /// 使用指定的全局备用池上限创建页面状态存储。
     #[must_use]
     pub fn new(spare_pool_limit: usize) -> Self {
         Self {
@@ -99,53 +73,43 @@ impl<T> PageStateStore<T> {
         }
     }
 
-    /// 链式配置某个页面类型的独立备用池上限。
     #[must_use]
     pub fn with_kind_limit(mut self, page_kind: impl Into<String>, limit: usize) -> Self {
         self.set_kind_limit(page_kind, limit);
         self
     }
 
-    /// 设置或更新某个页面类型的独立备用池上限，并立即按需淘汰该类型最旧条目。
     pub fn set_kind_limit(&mut self, page_kind: impl Into<String>, limit: usize) {
         let kind = page_kind.into();
         self.per_kind_limits.insert(kind.clone(), limit);
         self.evict_kind_overflow(&kind, None);
     }
 
-    /// 返回当前全局备用池上限。
     #[must_use]
     pub const fn spare_pool_limit(&self) -> usize {
         self.spare_pool_limit
     }
 
-    /// 更新全局备用池上限，并立即按需淘汰最旧条目。
     pub fn set_spare_pool_limit(&mut self, limit: usize) {
         self.spare_pool_limit = limit;
         self.evict_global_overflow(None);
     }
 
-    /// 返回当前存储的条目总数。
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
-    /// 判断当前存储是否为空。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    /// 判断是否包含指定内容标识的状态。
     #[must_use]
     pub fn contains(&self, content_id: ContentId) -> bool {
         self.entries.contains_key(&content_id)
     }
 
-    /// 插入或覆盖一条未区分类型的页面状态记录，返回被替换的旧状态（若存在）。
-    ///
-    /// 插入后若超出全局 `spare_pool_limit`，将自动淘汰最旧的条目。
     pub fn insert(
         &mut self,
         content_id: ContentId,
@@ -156,9 +120,6 @@ impl<T> PageStateStore<T> {
         self.insert_internal(content_id, None, state, owner_window, now_ms)
     }
 
-    /// 插入或覆盖一条带有逻辑类型键的页面状态记录，返回被替换的旧状态（若存在）。
-    ///
-    /// 插入后若超出该类型的 `kind_limit` 或全局 `spare_pool_limit`，将自动淘汰对应范围内最旧的条目。
     pub fn insert_with_kind(
         &mut self,
         content_id: ContentId,
@@ -176,7 +137,6 @@ impl<T> PageStateStore<T> {
         )
     }
 
-    /// 零拷贝获取指定页面的状态共享句柄。
     #[must_use]
     pub fn get(&self, content_id: ContentId) -> Option<Arc<T>> {
         self.entries
@@ -184,13 +144,11 @@ impl<T> PageStateStore<T> {
             .map(|entry| Arc::clone(&entry.state))
     }
 
-    /// 获取指定页面的完整元数据条目引用。
     #[must_use]
     pub fn get_entry(&self, content_id: ContentId) -> Option<&PageStateEntry<T>> {
         self.entries.get(&content_id)
     }
 
-    /// 刷新指定条目的最近访问时间戳（使其在 TTL 与最旧淘汰中保持活跃）。
     pub fn touch(&mut self, content_id: ContentId, now_ms: u64) -> bool {
         let seq = self.alloc_sequence();
         if let Some(entry) = self.entries.get_mut(&content_id) {
@@ -202,7 +160,6 @@ impl<T> PageStateStore<T> {
         }
     }
 
-    /// 以写时复制（COW）方式获取指定页面状态的可变引用，并刷新最近访问与更新时间。
     pub fn make_mut(&mut self, content_id: ContentId, now_ms: u64) -> Option<&mut T>
     where
         T: Clone,
@@ -215,12 +172,10 @@ impl<T> PageStateStore<T> {
         Some(Arc::make_mut(&mut entry.state))
     }
 
-    /// 从存储中取出并移除指定页面的状态记录。
     pub fn take(&mut self, content_id: ContentId) -> Option<PageStateEntry<T>> {
         self.entries.remove(&content_id)
     }
 
-    /// 将指定页面状态交接至目标窗口，递增跨窗转移计数并刷新访问时间，返回零拷贝 `Arc<T>`。
     pub fn transfer_to_window(
         &mut self,
         content_id: ContentId,
@@ -236,7 +191,6 @@ impl<T> PageStateStore<T> {
         Some(Arc::clone(&entry.state))
     }
 
-    /// 查询指定页面状态的累计跨窗转移次数。
     #[must_use]
     pub fn transfer_count(&self, content_id: ContentId) -> Option<u64> {
         self.entries
@@ -244,10 +198,6 @@ impl<T> PageStateStore<T> {
             .map(|entry| entry.transfer_count)
     }
 
-    /// 按显式逻辑时间戳与 TTL 淘汰全部过期条目，返回已淘汰的 `ContentId` 列表（按 ID 升序）。
-    ///
-    /// 当 `now_ms.saturating_sub(entry.last_accessed_ms) >= ttl_ms` 时视为过期；
-    /// 若 `now_ms < entry.last_accessed_ms`（时钟回拨），饱和减法结果为 `0`，在 `ttl_ms > 0` 时不会误淘汰。
     pub fn evict_expired(&mut self, now_ms: u64, ttl_ms: u64) -> Vec<ContentId> {
         let mut expired: Vec<ContentId> = self
             .entries
@@ -263,7 +213,6 @@ impl<T> PageStateStore<T> {
         expired
     }
 
-    /// 清空存储中的全部页面状态。
     pub fn clear(&mut self) {
         self.entries.clear();
     }
@@ -400,13 +349,11 @@ mod tests {
                 .is_none()
         );
 
-        // 读取返回同一份 Arc 指针（零拷贝复用）。
         let Some(fetched) = store.get(id) else {
             panic!("expected stored page state");
         };
         assert!(Arc::ptr_eq(&original, &fetched));
 
-        // 存在外部共享引用时，make_mut 触发写时复制，不影响旧快照。
         let mutable = store.make_mut(id, 200);
         assert!(mutable.is_some());
         if let Some(state) = mutable {
@@ -475,17 +422,14 @@ mod tests {
         store.insert(ContentId::new(2), Arc::new(20u32), None, 2000);
         store.insert(ContentId::new(3), Arc::new(30u32), None, 4000);
 
-        // 刷新 id=1 的访问时间，使其免于在 t=5000 被回收。
         assert!(store.touch(ContentId::new(1), 4500));
 
-        // ttl=3000，在 t=5000 时仅 id=2（5000 - 2000 >= 3000）过期。
         let evicted = store.evict_expired(5000, 3000);
         assert_eq!(evicted, vec![ContentId::new(2)]);
         assert!(store.contains(ContentId::new(1)));
         assert!(!store.contains(ContentId::new(2)));
         assert!(store.contains(ContentId::new(3)));
 
-        // 时钟回拨（now_ms < last_accessed_ms）不应误淘汰有效条目。
         let evicted_rewind = store.evict_expired(100, 3000);
         assert!(evicted_rewind.is_empty());
         assert_eq!(store.len(), 2);
@@ -497,17 +441,14 @@ mod tests {
 
         store.insert_with_kind(ContentId::new(1), "inspector", Arc::new(1u32), None, 100);
         store.insert_with_kind(ContentId::new(2), "inspector", Arc::new(2u32), None, 200);
-        // 触发同类型上限（2），淘汰最旧的 id=1。
         store.insert_with_kind(ContentId::new(3), "inspector", Arc::new(3u32), None, 300);
         assert!(!store.contains(ContentId::new(1)));
         assert!(store.contains(ContentId::new(2)));
         assert!(store.contains(ContentId::new(3)));
 
-        // 插入另一类型达到全局上限 3。
         store.insert_with_kind(ContentId::new(4), "editor", Arc::new(4u32), None, 400);
         assert_eq!(store.len(), 3);
 
-        // 再插入一条触发全局上限（3），淘汰全局最旧的 id=2。
         store.insert_with_kind(ContentId::new(5), "editor", Arc::new(5u32), None, 500);
         assert_eq!(store.len(), 3);
         assert!(!store.contains(ContentId::new(2)));

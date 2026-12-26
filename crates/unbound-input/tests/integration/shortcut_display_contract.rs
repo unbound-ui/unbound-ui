@@ -1,5 +1,3 @@
-//! ADR-0064 统一快捷键展示 IR、安全解析器、方言、命令联动与读屏契约测试（L1）。
-
 use unbound_input::{
     CommandId, CommandMeta, CommandRegistry, DefaultBinding, InputChord, InputKey, InputSequence,
     KeyCapTokenIr, KeyDisplayDialect, KeymapOverrides, MouseButton, ShortcutDisplaySpec,
@@ -8,7 +6,6 @@ use unbound_input::{
 
 #[test]
 fn q3_dialect_unifies_meta_and_differentiates_platforms() {
-    // 同一输入和弦：Meta + Shift + ArrowUp
     let chord = InputChord::named("ArrowUp").with_meta().with_shift();
     let spec = ShortcutDisplaySpec::from_chord(chord);
 
@@ -17,7 +14,6 @@ fn q3_dialect_unifies_meta_and_differentiates_platforms() {
     let mac = spec.plain_text(KeyDisplayDialect::MacOs);
     let compact = spec.plain_text(KeyDisplayDialect::CompactSymbols);
 
-    // 彻底消除 Meta 分裂：任何方言均不得再暴露裸 "Meta"
     for rendered in [&win, &linux, &mac, &compact] {
         assert!(
             !rendered.contains("Meta"),
@@ -25,7 +21,6 @@ fn q3_dialect_unifies_meta_and_differentiates_platforms() {
         );
     }
 
-    // Windows: Win + Shift + Up
     assert!(win.contains("Win"), "Windows should use Win: {win}");
     assert!(win.contains("Shift"), "Windows should use Shift: {win}");
     assert!(
@@ -37,7 +32,6 @@ fn q3_dialect_unifies_meta_and_differentiates_platforms() {
         "Windows full mode should join with '+': {win}"
     );
 
-    // Linux: Super + Shift + Up
     assert!(linux.contains("Super"), "Linux should use Super: {linux}");
     assert!(linux.contains("Shift"), "Linux should use Shift: {linux}");
     assert!(
@@ -45,7 +39,6 @@ fn q3_dialect_unifies_meta_and_differentiates_platforms() {
         "Linux should shorten ArrowUp to Up: {linux}"
     );
 
-    // MacOs 与 CompactSymbols 使用苹果/紧凑符号且不混入 Win/Super
     assert!(
         !mac.contains("Win") && !mac.contains("Super"),
         "MacOs must not contain Win/Super: {mac}"
@@ -62,7 +55,6 @@ fn q3_dialect_unifies_meta_and_differentiates_platforms() {
 
 #[test]
 fn q2_safe_parser_handles_valid_chords_sequences_branches_and_pointer_tokens() {
-    // 1. 正常组合键 Ctrl+Shift+P
     let normal = parse_shortcut_str("Ctrl+Shift+P").expect("Ctrl+Shift+P should parse");
     assert_eq!(normal.branches.len(), 1);
     assert_eq!(normal.branches[0].steps.len(), 1);
@@ -75,7 +67,6 @@ fn q2_safe_parser_handles_valid_chords_sequences_branches_and_pointer_tokens() {
         ]
     );
 
-    // 2. 加号作为主键：Ctrl++ 与 Shift++
     let ctrl_plus = parse_shortcut_str("Ctrl++").expect("Ctrl++ should parse");
     assert_eq!(
         ctrl_plus.branches[0].steps[0].tokens,
@@ -93,7 +84,6 @@ fn q2_safe_parser_handles_valid_chords_sequences_branches_and_pointer_tokens() {
         ]
     );
 
-    // 3. 逗号作为主键 Ctrl+, vs 两步连击序列 Ctrl+K, Ctrl+S
     let ctrl_comma = parse_shortcut_str("Ctrl+,").expect("Ctrl+, should parse as single chord");
     assert_eq!(ctrl_comma.branches.len(), 1);
     assert_eq!(ctrl_comma.branches[0].steps.len(), 1);
@@ -123,7 +113,6 @@ fn q2_safe_parser_handles_valid_chords_sequences_branches_and_pointer_tokens() {
         ]
     );
 
-    // 4. 备选分支 'Space / Enter' 与 'Ctrl+Shift+P / Cmd+Shift+P'
     let alt_keys = parse_shortcut_str("Space / Enter").expect("Space / Enter should parse");
     assert_eq!(alt_keys.branches.len(), 2);
     assert_eq!(
@@ -145,7 +134,6 @@ fn q2_safe_parser_handles_valid_chords_sequences_branches_and_pointer_tokens() {
         KeyCapTokenIr::Keyboard("Meta".to_owned())
     );
 
-    // 5. 鼠标与滚轮混合及动作后缀
     let drag = parse_shortcut_str("mouse-left:Drag").expect("mouse-left:Drag should parse");
     assert_eq!(
         drag.branches[0].steps[0].tokens,
@@ -253,7 +241,6 @@ fn q2_safe_parser_rejects_malformed_inputs_without_panicking() {
         "oversized input must fail with TooLong without panic"
     );
 
-    // 其他未知或畸形组合绝不 panic
     for weird in ["///", ",,,", "+++", "Ctrl+++Shift", "mouse-unknown:Foo"] {
         let _ = parse_shortcut_str(weird);
     }
@@ -272,7 +259,6 @@ fn q12_command_registry_display_spec_tracks_overrides_and_unbind() {
 
     let mut overrides = KeymapOverrides::new();
 
-    // 默认绑定
     let default_spec = registry
         .display_spec_for(&cmd_id, &overrides)
         .expect("default binding should produce ShortcutDisplaySpec");
@@ -284,7 +270,6 @@ fn q12_command_registry_display_spec_tracks_overrides_and_unbind() {
         "unexpected default spec text: {default_text}"
     );
 
-    // 覆盖改键为两步连击 + Hold 阶段
     let new_seq = InputSequence::from_chords([
         InputChord::character('k').with_ctrl(),
         InputChord::character('s').with_ctrl(),
@@ -300,14 +285,12 @@ fn q12_command_registry_display_spec_tracks_overrides_and_unbind() {
     );
     assert_eq!(rebound_spec.phase, Some(TriggerPhase::Hold));
 
-    // 解绑后应返回 None
     overrides.unbind(cmd_id.clone());
     assert!(
         registry.display_spec_for(&cmd_id, &overrides).is_none(),
         "unbound command must return None from display_spec_for"
     );
 
-    // 恢复默认后再次返回默认规格
     overrides.reset_command(&cmd_id);
     let restored = registry
         .display_spec_for(&cmd_id, &overrides)
@@ -320,7 +303,6 @@ fn q12_command_registry_display_spec_tracks_overrides_and_unbind() {
 
 #[test]
 fn q13_compact_symbols_a11y_label_remains_full_readable_english() {
-    // 组合：键盘修饰键 + 序列 + 鼠标动作 + Hold 触发阶段
     let seq = InputSequence::from_chords([
         InputChord::character('k').with_ctrl().with_shift(),
         InputChord::new(InputKey::Mouse(MouseButton::Left)),
@@ -330,7 +312,6 @@ fn q13_compact_symbols_a11y_label_remains_full_readable_english() {
     let compact_visual = spec.plain_text(KeyDisplayDialect::CompactSymbols);
     let compact_a11y = spec.a11y_label(KeyDisplayDialect::CompactSymbols);
 
-    // 视觉输出为紧凑符号，但无障碍朗读不得直接输出裸符号
     assert!(
         compact_visual.contains('⌃') && compact_visual.contains('⇧'),
         "compact visual should contain compact symbols: {compact_visual}"
@@ -363,7 +344,6 @@ fn q13_compact_symbols_a11y_label_remains_full_readable_english() {
         "a11y_label should include Hold phase: {compact_a11y}"
     );
 
-    // 带动作标签的鼠标拖拽：mouse-left:Drag
     let drag_spec = parse_shortcut_str("mouse-left:Drag").expect("mouse-left:Drag should parse");
     let drag_a11y = drag_spec.a11y_label(KeyDisplayDialect::CompactSymbols);
     assert!(

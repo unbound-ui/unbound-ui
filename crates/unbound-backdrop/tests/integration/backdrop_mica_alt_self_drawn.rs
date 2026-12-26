@@ -1,27 +1,13 @@
-//! 自绘路线的云母变体：纹理规格、请求失效与统计不变量。
-//!
-//! 这套测试把「自绘 + 云母变体」这条路径钉死成可观测的事实：
-//!
-//! - 纹理规格必须携带**实际生效**材质，回退到标准云母时不能残留不可用材质；
-//! - 材质进入请求相等性判断，换变体必须使旧纹理失效；
-//! - 统计接缝覆盖云母变体，且它与标准云母共享磨砂锚点、只有色调更深。
-//!
-//! 统计断言走真实的生成配方（铺满取样 → 降采样 → 屏幕锚定磨砂 → 材质色调），
-//! 不是另算一套近似。
-
 use unbound_backdrop::{
     BackdropInputs, BackdropPlan, BackdropSelection, BackdropSource, DEFAULT_MAX_WIDTH,
     DEFAULT_SIGMA, MaterialKind, MicaRequest, PixelRect, RgbaImage, StatisticsRequest,
     WallpaperTexture, texture_statistics,
 };
 
-/// 主屏物理矩形。
 const SCREEN: PixelRect = PixelRect::new(0, 0, 1920, 1080);
 
-/// 客户区物理矩形：落在主屏之内。
 const WINDOW: PixelRect = PixelRect::new(480, 270, 960, 540);
 
-/// 造一份自绘计划输入。
 fn inputs(material: MaterialKind, source: BackdropSource) -> BackdropInputs {
     BackdropInputs {
         selection: BackdropSelection::new(material, source),
@@ -39,7 +25,6 @@ fn inputs(material: MaterialKind, source: BackdropSource) -> BackdropInputs {
     }
 }
 
-/// 一张确定性的彩色渐变壁纸：有低频构图与色偏，适合度量色调差异。
 fn gradient_wallpaper(width: u32, height: u32) -> RgbaImage {
     RgbaImage::from_fn(width, height, |x, y| {
         let fx = f64::from(x) / f64::from(width);
@@ -50,7 +35,6 @@ fn gradient_wallpaper(width: u32, height: u32) -> RgbaImage {
     })
 }
 
-/// 固定尺寸的纹理规格。
 fn texture(material: MaterialKind) -> WallpaperTexture {
     WallpaperTexture {
         width: 1920,
@@ -65,7 +49,6 @@ fn texture(material: MaterialKind) -> WallpaperTexture {
     }
 }
 
-/// 统计给定材质下的纹理指标。
 fn statistics(
     wallpaper: &RgbaImage,
     material: MaterialKind,
@@ -81,7 +64,6 @@ fn statistics(
     .expect("the wallpaper must render")
 }
 
-/// 自绘计划给出的纹理规格携带实际生效材质。
 #[test]
 fn the_self_drawn_texture_carries_the_effective_material() {
     let mica = BackdropPlan::derive(inputs(MaterialKind::Mica, BackdropSource::SelfDrawn));
@@ -101,7 +83,6 @@ fn the_self_drawn_texture_carries_the_effective_material() {
     );
 }
 
-/// 没有自绘变体的材质回退到标准云母时，纹理规格也必须换成标准云母。
 #[test]
 fn a_fallback_texture_uses_the_material_that_actually_wins() {
     let mut weak = inputs(MaterialKind::Acrylic, BackdropSource::SelfDrawn);
@@ -118,7 +99,6 @@ fn a_fallback_texture_uses_the_material_that_actually_wins() {
     );
 }
 
-/// 材质参与请求相等性：换变体即失效，同材质同参数可复用。
 #[test]
 fn a_material_switch_invalidates_the_texture_request() {
     let standard = MicaRequest::from_texture(&texture(MaterialKind::Mica), None);
@@ -142,7 +122,6 @@ fn a_material_switch_invalidates_the_texture_request() {
         "the material comparison must be symmetric"
     );
 
-    // 默认请求就是标准云母。
     assert_eq!(
         MicaRequest::new(1920, 1080, true).material,
         MaterialKind::Mica,
@@ -150,7 +129,6 @@ fn a_material_switch_invalidates_the_texture_request() {
     );
 }
 
-/// 统计接缝覆盖云母变体：更深的明度带宽与更低的对比度，色相仍保真。
 #[test]
 fn the_mica_variant_passes_the_statistics_invariants() {
     let wallpaper = gradient_wallpaper(1920, 1080);
@@ -186,7 +164,6 @@ fn the_mica_variant_passes_the_statistics_invariants() {
     );
 }
 
-/// 两种材质在统计上必须可区分：换材质不能产出同一张纹理。
 #[test]
 fn the_two_materials_are_statistically_distinct() {
     let wallpaper = gradient_wallpaper(1920, 1080);
@@ -198,7 +175,6 @@ fn the_two_materials_are_statistically_distinct() {
     );
 }
 
-/// 统计接缝在壁纸分辨率变化时仍然稳定，变体也不例外。
 #[test]
 fn the_variant_statistics_stay_stable_across_wallpaper_resolutions() {
     let baseline = statistics(&gradient_wallpaper(1920, 1080), MaterialKind::MicaAlt);

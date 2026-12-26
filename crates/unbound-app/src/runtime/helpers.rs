@@ -1,5 +1,3 @@
-//! 运行时图标解析、滚动条几何、屏幕脏矩形与 VRAM 回读辅助函数。
-
 use crate::assets::ExternalTextureHandle;
 use crate::state_store::WidgetStateStore;
 use unbound_math::Rect;
@@ -8,7 +6,6 @@ use unbound_widgets::ControlState;
 use unbound_widgets::SceneCollector;
 use unbound_widgets::WidgetOutput;
 
-/// 将平台 `HMONITOR` 有符号句柄归一化为无符号显示器标识（`0` 视为无有效显示器）。
 #[inline]
 pub(crate) const fn normalize_monitor_id(monitor_id: isize) -> Option<u64> {
     if monitor_id == 0 {
@@ -18,7 +15,6 @@ pub(crate) const fn normalize_monitor_id(monitor_id: isize) -> Option<u64> {
     }
 }
 
-/// 在 Windows 上根据有效 `HWND` 只读查询所在显示器句柄 `HMONITOR`。
 #[cfg(windows)]
 pub(crate) fn query_win32_monitor_id(hwnd: isize) -> Option<u64> {
     if hwnd == 0 {
@@ -34,7 +30,6 @@ pub(crate) fn query_win32_monitor_id(hwnd: isize) -> Option<u64> {
     normalize_monitor_id(hmon)
 }
 
-/// 从平台原生窗口提取 Windows `HWND` 与所在显示器 `HMONITOR` 标识（非 Windows 恒为 `(None, None)`）。
 #[must_use]
 pub(crate) fn extract_platform_window_handles(
     window: &unbound_platform::NativeWindow,
@@ -58,9 +53,6 @@ pub(crate) fn extract_platform_window_handles(
     }
 }
 
-/// 使用共享 [`unbound_icons::IconAtlas`]、系统符号字体塑形器与原生系统图标提取回调，
-/// 统一解析 [`WidgetOutput`] 自身及其所有 [`unbound_widgets::OverlaySurface`] 的延迟图标指令（ADR-0078）。
-/// 侧边导航栏统一图标槽控件（支持 `FluentColorIcon` / `DuotonePreset` / `FluentIcon`）。
 #[derive(Clone, Debug)]
 pub(crate) struct NavSidebarIconWidget {
     pub(crate) icon: unbound_widgets::WidgetIcon,
@@ -148,7 +140,6 @@ pub(crate) fn resolve_widget_output_icons(
     icon_ctx.resolve_widget_output(output, transforms);
 }
 
-/// 解析延迟图标指令后将 [`WidgetOutput`] 推入 [`SceneCollector`]。
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn push_resolved_widget_output(
     collector: &mut SceneCollector,
@@ -175,7 +166,6 @@ pub(crate) fn push_resolved_widget_output(
     collector.push(key, output);
 }
 
-/// 解析延迟图标指令后以显式归属键将 [`WidgetOutput`] 推入 [`SceneCollector`]。
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn push_resolved_widget_output_with_owner(
     collector: &mut SceneCollector,
@@ -203,9 +193,6 @@ pub(crate) fn push_resolved_widget_output_with_owner(
     collector.push_with_owner(span_key, owner_key, output);
 }
 
-/// 将 [`unbound_widgets::WidgetIcon`] 中的外部纹理逻辑句柄解析为
-/// [`crate::assets::AssetHub`] 已上传的 GPU Bindless 纹理槽位；
-/// 若句柄尚未驻留或已释放，则安全降级为 [`unbound_widgets::WidgetIcon::None`]，避免绑定无效纹理槽。
 #[must_use]
 pub fn resolve_widget_icon(
     asset_hub: &crate::assets::AssetHub,
@@ -221,7 +208,6 @@ pub fn resolve_widget_icon(
     }
 }
 
-/// 递归解析菜单项及其子菜单中的外部纹理图标句柄。
 pub(crate) fn resolve_menu_item_icons(
     asset_hub: &crate::assets::AssetHub,
     items: &mut [unbound_widgets::MenuItem],
@@ -234,7 +220,6 @@ pub(crate) fn resolve_menu_item_icons(
     }
 }
 
-/// 解析顶部横向快捷操作按钮列表中的外部资产图标引用。
 pub(crate) fn resolve_quick_action_icons(
     asset_hub: &crate::assets::AssetHub,
     actions: &mut [unbound_widgets::MenuQuickAction],
@@ -244,7 +229,6 @@ pub(crate) fn resolve_quick_action_icons(
     }
 }
 
-/// 为上下文菜单顶部横向快捷操作栏推导各按钮指针交互阶段。
 pub(crate) fn context_menu_quick_action_phases(
     desc: &unbound_widgets::MenuDesc,
     panel_key: u64,
@@ -270,7 +254,6 @@ pub(crate) fn context_menu_quick_action_phases(
         .collect()
 }
 
-/// 为单层上下文菜单或级联子菜单面板推导各行指针交互阶段。
 pub(crate) fn context_menu_row_phases(
     desc: &unbound_widgets::MenuDesc,
     panel_key: u64,
@@ -299,7 +282,6 @@ pub(crate) fn context_menu_row_phases(
         .collect()
 }
 
-/// 查询指定滚动区域在给定坐标轴上的可见滚动条描述符（隐藏或未溢出时返回 `None`）。
 pub(crate) fn visible_scrollbar_desc_for(
     scroll_areas: &[unbound_widgets::ScrollableArea],
     widget_state: &WidgetStateStore,
@@ -322,7 +304,6 @@ pub(crate) fn visible_scrollbar_desc_for(
     bar.is_visible().then_some(bar)
 }
 
-/// 判断给定滚动区域的垂直或水平滚动条轨道/滑块当前是否被指针悬停。
 pub(crate) fn scrollbar_is_hovered(
     scroll_areas: &[unbound_widgets::ScrollableArea],
     widget_state: &WidgetStateStore,
@@ -363,7 +344,6 @@ pub(crate) fn scrollbar_is_hovered(
     false
 }
 
-/// 查询指定滚动区域在给定坐标轴上的可见滚动条轨道矩形。
 pub(crate) fn scrollbar_track_rect_for(
     scroll_areas: &[unbound_widgets::ScrollableArea],
     widget_state: &WidgetStateStore,
@@ -373,7 +353,6 @@ pub(crate) fn scrollbar_track_rect_for(
     visible_scrollbar_desc_for(scroll_areas, widget_state, key, axis).map(|bar| bar.track_rect())
 }
 
-/// 查询指定滚动区域在给定坐标轴上的可见滚动条滑块命中矩形。
 pub(crate) fn scrollbar_thumb_rect_for(
     scroll_areas: &[unbound_widgets::ScrollableArea],
     widget_state: &WidgetStateStore,
@@ -383,13 +362,6 @@ pub(crate) fn scrollbar_thumb_rect_for(
     visible_scrollbar_desc_for(scroll_areas, widget_state, key, axis).map(|bar| bar.thumb_rect())
 }
 
-/// Rasterizes a composed [`unbound_widgets::DragSnapshotComposite`] into a device-local
-/// [`unbound_gpu::SharedSnapshotTexture`] with transparent `RGBA(0, 0, 0, 0)` clear
-/// and right/bottom alpha feathering when the content exceeds the safe envelope.
-///
-/// # Errors
-/// Returns [`unbound_gpu::GpuError`] if GPU allocation or offscreen rendering fails.
-/// 计算单个图元在物理像素空间中的最小包围脏区矩形。
 pub(crate) fn primitive_screen_damage_rect(
     prim: &unbound_gpu::GpuPrimitiveInstance,
     transforms: &[unbound_gpu::GpuTransform],
@@ -454,11 +426,6 @@ pub fn rasterize_drag_snapshot_composite(
     )
 }
 
-/// 从单条显存资源摘要与当前通道过滤构建只读纹理回读请求与代际号。
-///
-/// 统一复用 `unbound_gpu::vram_format_needs_linear_source` 判定线性采样标志，
-/// 确保 `R8G8B8A8_UNORM` / `BC7_UNORM_BLOCK` 不跳过软件 `srgb_to_linear`，
-/// 而 `*_SRGB` / HDR 浮点 / 单通道 `R8_*` 正确置位 `linear_source = true`。
 pub(crate) fn build_vram_readback_request_for_resource(
     res: &unbound_gpu::vram_inventory::VramResourceSummary,
     channel: unbound_devtools::VramChannelFilter,

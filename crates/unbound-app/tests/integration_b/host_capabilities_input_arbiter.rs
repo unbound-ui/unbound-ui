@@ -1,6 +1,3 @@
-//! 宿主能力矩阵（`HostCapabilities`）输入仲裁、非调试右键收口、缩放/快捷键分层
-//! 与 `DesktopApp` 视口级局部输入直通域（`input_passthrough`）无头集成测试（#2915）。
-
 use unbound_abi::{Dim, RawNodeDesc};
 use unbound_app::prelude::TextStyle;
 use unbound_app::{
@@ -170,7 +167,6 @@ impl Application for MixedDesktopPassthroughApp {
                 .width(Dim::px(860.0))
                 .height(Dim::px(500.0)),
             move |root| {
-                // 左侧：普通 DesktopApp 编辑器面板（无直通标记）。
                 root.focus_scope(
                     FocusScope::new(ScopeId::from_raw(LANDMARK_A_SCOPE)).with_landmark(true),
                     |panel| {
@@ -196,7 +192,6 @@ impl Application for MixedDesktopPassthroughApp {
                     },
                 );
 
-                // 右侧：显式标记局部输入直通域的嵌入视口区域。
                 root.input_passthrough_scope(ScopeId::from_raw(VIEWPORT_SCOPE_KEY), |vp| {
                     vp.container(
                         VIEWPORT_CONTAINER_KEY,
@@ -247,7 +242,6 @@ fn bare_surface_blocks_plain_text_right_click_but_preserves_editable_and_selecta
     );
     let _ = rt.frame(0.016);
 
-    // 1. 普通只读文本右键：不弹出复制兜底菜单，也不弹出 DevTools 系统菜单。
     let plain_rect = rt.widget_rect(PLAIN_TEXT_KEY).expect("plain text rect");
     click_at(&mut rt, plain_rect.center(), PointerButton::Right);
     assert!(
@@ -255,7 +249,6 @@ fn bare_surface_blocks_plain_text_right_click_but_preserves_editable_and_selecta
         "BareSurface plain read-only text must not open built-in copy fallback menu"
     );
 
-    // 2. 显式可编辑输入控件右键：保留标准编辑菜单（Cut / Copy / Paste / Select All）。
     let input_rect = rt.widget_rect(EDITABLE_INPUT_KEY).expect("text input rect");
     click_at(&mut rt, input_rect.center(), PointerButton::Right);
     let select_all_rect = rt
@@ -274,7 +267,6 @@ fn bare_surface_blocks_plain_text_right_click_but_preserves_editable_and_selecta
         Some("hello editable")
     );
 
-    // 3. 显式 opt-in 可选文本区域右键：保留 Selectable 菜单（Copy / Select All）。
     let selectable_rect = rt
         .widget_rect(SELECTABLE_TEXT_KEY)
         .expect("selectable text rect");
@@ -302,14 +294,12 @@ fn bare_surface_disables_scale_osd_and_desktop_commands_and_passes_through_unfoc
     );
     let _ = rt.frame(0.016);
 
-    // 1. ScaleOsd、跨窗停靠与外部拖拽 HUD 默认关闭。
     assert!(!rt.context().scale_osd_config().enabled);
     assert!(!rt.context().scale_osd_config().ctrl_wheel_zoom);
     assert!(!rt.dock_drop_enabled());
     assert!(!rt.runtime_accepts_dock_drop());
     assert!(rt.active_managed_external_drag_hud_spec().is_none());
 
-    // 显式开启跨窗停靠时应放行停靠准入。
     let rt_dock = AppRuntime::with_host_capabilities(
         BareSurfaceTestApp,
         Vec2::new(640.0, 520.0),
@@ -318,7 +308,6 @@ fn bare_surface_disables_scale_osd_and_desktop_commands_and_passes_through_unfoc
     assert!(rt_dock.dock_drop_enabled());
     assert!(rt_dock.runtime_accepts_dock_drop());
 
-    // 2. Ctrl+滚轮不触发 UI 缩放，直接透传给应用。
     let ctrl_mods = Modifiers {
         ctrl: true,
         ..Modifiers::default()
@@ -333,7 +322,6 @@ fn bare_surface_disables_scale_osd_and_desktop_commands_and_passes_through_unfoc
     assert_eq!(rt.state().received_wheels, 1);
     rt.set_modifiers(Modifiers::default());
 
-    // 3. 无 UI 焦点时，VIEW_ZOOM_*、Ctrl+F、Ctrl+Shift+P、F6、Tab 均不抢占，100% 透传给宿主。
     let probes = [
         (AppKey::Character('='), ctrl_mods),
         (AppKey::Character('f'), ctrl_mods),
@@ -362,7 +350,6 @@ fn bare_surface_disables_scale_osd_and_desktop_commands_and_passes_through_unfoc
     assert_eq!(rt.state().received_keys.len(), probes.len());
     assert!(rt.context().focused_raw().is_none());
 
-    // 4. 聚焦到显式输入控件后，WidgetContext 快捷键（Ctrl+A / Ctrl+C）按需激活。
     let input_rect = rt.widget_rect(EDITABLE_INPUT_KEY).expect("text input rect");
     click_at(&mut rt, input_rect.center(), PointerButton::Left);
     assert_eq!(rt.context().focused_raw(), Some(EDITABLE_INPUT_KEY));
@@ -401,17 +388,14 @@ fn desktop_app_local_input_passthrough_scope_isolates_viewport_from_outside_pane
         ..Modifiers::default()
     };
 
-    // ── A. 外部普通面板：保留完整 DesktopApp 交互 ──
     click_at(&mut rt, panel_text_rect.center(), PointerButton::Right);
     assert!(
         rt.builtin_text_context_menu_item_rect(0).is_some(),
         "DesktopApp panel outside passthrough must keep plain-text copy context menu"
     );
-    // 关闭上下文菜单。
     let _ = rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     let _ = rt.frame(0.016);
 
-    // 外部面板 Ctrl+滚轮可正常缩放。
     rt.pointer_move(panel_btn_rect.center());
     rt.set_modifiers(ctrl_mods);
     let (_, panel_wheel_consumed) = rt.wheel_consumed(panel_btn_rect.center(), Vec2::new(0.0, 1.0));
@@ -427,7 +411,6 @@ fn desktop_app_local_input_passthrough_scope_isolates_viewport_from_outside_pane
         ..Modifiers::default()
     };
 
-    // 外部面板聚焦后，Ctrl+Shift+P 触发 DesktopShell `PALETTE_TOGGLE` 命令，Ctrl+= 触发缩放。
     click_at(&mut rt, panel_btn_rect.center(), PointerButton::Left);
     rt.state_mut().received_commands.clear();
     let (_, palette_consumed) =
@@ -446,19 +429,15 @@ fn desktop_app_local_input_passthrough_scope_isolates_viewport_from_outside_pane
             .contains(&CommandId::new(builtin_commands::VIEW_ZOOM_IN))
     );
 
-    // ── B. 视口级局部输入直通域：命中或聚焦时切入 BareSurface 规则 ──
-    // 点击直通域非聚焦文本区以释放外部面板焦点，并将指针停留在直通域内。
     click_at(&mut rt, vp_text_rect.center(), PointerButton::Left);
     assert!(rt.context().focused_raw().is_none());
 
-    // B1. 直通域内普通只读文本右键被屏蔽，无兜底复制与系统菜单。
     click_at(&mut rt, vp_text_rect.center(), PointerButton::Right);
     assert!(
         rt.builtin_text_context_menu_item_rect(0).is_none(),
         "Plain read-only text inside input_passthrough_scope must block fallback context menu"
     );
 
-    // B2. 直通域内显式输入控件与可选文本保留编辑/复制右键菜单。
     click_at(&mut rt, vp_input_rect.center(), PointerButton::Right);
     assert!(
         rt.builtin_text_context_menu_item_rect(3).is_some(),
@@ -475,7 +454,6 @@ fn desktop_app_local_input_passthrough_scope_isolates_viewport_from_outside_pane
     let _ = rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     let _ = rt.frame(0.016);
 
-    // B3. 直通域内 Ctrl+滚轮不缩放，透传给应用。
     click_at(&mut rt, vp_text_rect.center(), PointerButton::Left);
     rt.set_modifiers(ctrl_mods);
     let wheels_before = rt.state().received_wheels;
@@ -488,7 +466,6 @@ fn desktop_app_local_input_passthrough_scope_isolates_viewport_from_outside_pane
     assert_eq!(rt.state().received_wheels, wheels_before + 1);
     rt.set_modifiers(Modifiers::default());
 
-    // B4. 指针悬停在直通域且无焦点时，Ctrl+Shift+P / Ctrl+= / F6 / Tab 均不触发 DesktopShell 命令或抢焦。
     rt.state_mut().received_commands.clear();
     rt.state_mut().received_keys.clear();
     for (key, mods) in [
@@ -507,8 +484,6 @@ fn desktop_app_local_input_passthrough_scope_isolates_viewport_from_outside_pane
     assert!((rt.context().ui_scale() - 1.0).abs() < f32::EPSILON);
     assert_eq!(rt.state().received_keys.len(), 4);
 
-    // B5. 聚焦直通域内显式输入控件后，WidgetContext 快捷键（Ctrl+A / Ctrl+C）按需激活，
-    // 但 DesktopShell 命令（Ctrl+Shift+P）依然屏蔽。
     click_at(&mut rt, vp_input_rect.center(), PointerButton::Left);
     assert_eq!(rt.context().focused_raw(), Some(VIEWPORT_INPUT_KEY));
     rt.state_mut().received_commands.clear();

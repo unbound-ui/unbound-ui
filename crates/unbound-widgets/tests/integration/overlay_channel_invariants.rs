@@ -1,5 +1,3 @@
-//! ADR-0060 / ADR-0147 统一浮层通道（`OverlaySurface`）与 8 档 `LayerTier` 不变量守卫测试。
-
 use unbound_abi::{LayerTier, PORTAL_Z_BASE};
 use unbound_gpu::data::{CLIP_NONE, GpuClipNode, GpuPrimitiveInstance, GpuTransform};
 use unbound_input::{HitLayer, HitRegion};
@@ -111,7 +109,6 @@ fn overlay_surface_escapes_clip_elevates_z_portal_hit_opacity_transform_and_back
     out.overlays.push(ov);
     collector.push(42, out);
 
-    // 二次发射同键文本层，必须复用相同基准 Z。
     let mut text_ov = OverlaySurface::menu(overlay_key, popup_rect);
     text_ov.primitives.push(GpuPrimitiveInstance {
         local_pos: [20.0, 40.0],
@@ -141,13 +138,10 @@ fn overlay_surface_escapes_clip_elevates_z_portal_hit_opacity_transform_and_back
         bg.depth_u16() + 2,
         "shared overlay_key must reuse identical base Z"
     );
-    // 屏幕空间平移生效且不绑定父级 transform_idx（避免缩放扭曲）
     assert_eq!(bg.transform_idx, 0);
     assert!((bg.local_pos[0] - 25.0).abs() < 1e-3);
     assert!((bg.local_pos[1] - 55.0).abs() < 1e-3);
-    // 继承祖先不透明度
     assert!((bg.opacity() - 0.5).abs() < 0.02);
-    // 裁剪逃逸：不能落回 tiny_ancestor_clip（index 0）
     assert_ne!(bg.clip_idx, 0);
     assert_ne!(bg.clip_idx, CLIP_NONE);
     let self_clip = collector.clips[bg.clip_idx as usize];
@@ -155,13 +149,11 @@ fn overlay_surface_escapes_clip_elevates_z_portal_hit_opacity_transform_and_back
         (self_clip.aabb_clip[2] - 205.0).abs() < 1e-3,
         "self clip must cover full translated popup width"
     );
-    // 命中层强制抬升至 PORTAL_LAYER 且保留完整弹窗矩形
     assert_eq!(collector.regions.len(), 1);
     let hit = &collector.regions[0];
     assert_eq!(hit.layer, HitLayer::TransientPopup);
     assert!(hit.z >= u32::from(LayerTier::TRANSIENT_POPUP_BASE));
     assert!((hit.bounds.width() - 180.0).abs() < 1e-3);
-    // 背板切分点同步
     assert_eq!(collector.backdrops.len(), 1);
     assert_eq!(collector.backdrops[0].z, bg.depth_u16());
 }
@@ -183,7 +175,6 @@ fn address_bar_dropdowns_emit_in_popup_band_and_flip_at_viewport_bottom() {
     let mut state = AddressBarState::new();
     state.breadcrumb_dropdown_anchor = Some(BreadcrumbDropdownAnchor::Root);
 
-    // 贴近窗口底部时自动向上翻转，确保不掉出视口
     let layout = compute_address_bar_layout(&desc);
     let bdd = layout
         .compute_breadcrumb_dropdown_layout(
@@ -203,7 +194,6 @@ fn address_bar_dropdowns_emit_in_popup_band_and_flip_at_viewport_bottom() {
         "dropdown near viewport bottom must flip above address bar"
     );
 
-    // 归属判定兼容浮层底板键
     assert!(address_bar_owns_node(
         100,
         address_bar_breadcrumb_dropdown_overlay_key(100),
@@ -211,7 +201,6 @@ fn address_bar_dropdowns_emit_in_popup_band_and_flip_at_viewport_bottom() {
         &state
     ));
 
-    // 通过 SceneCollector 收集后，浮层图元 Z 严格高于 Button (703) 与 Image (690)
     let mut collector = SceneCollector::new(1);
     collector.push_clip(
         GpuClipNode::from_aabb([20.0, 550.0, 520.0, 582.0]),
@@ -271,7 +260,6 @@ fn address_bar_dropdowns_emit_in_popup_band_and_flip_at_viewport_bottom() {
         "dropdown hits must be elevated to PORTAL_LAYER"
     );
 
-    // 历史下拉浮层键同样纳入归属判定
     let mut hist_state = AddressBarState::new();
     hist_state.dropdown_open = true;
     assert!(address_bar_owns_node(
@@ -291,7 +279,6 @@ fn all_migrated_popup_widgets_emit_above_flow_band_and_escape_ancestor_clip() {
         Rect::new(0.0, 0.0, 10.0, 10.0),
     );
 
-    // 1. Toolbar overflow menu
     let tb_desc = ToolbarDesc::new(
         Rect::new(0.0, 0.0, 120.0, 36.0),
         vec![
@@ -310,7 +297,6 @@ fn all_migrated_popup_widgets_emit_above_flow_band_and_escape_ancestor_clip() {
     assert_eq!(tb_out.overlays.len(), 1);
     collector.push(200, tb_out);
 
-    // 2. Combobox popup
     let cb_desc = ComboboxDesc::new(
         Rect::new(0.0, 40.0, 180.0, 32.0),
         vec![ComboItem::new("png", "PNG"), ComboItem::new("jpg", "JPEG")],
@@ -327,7 +313,6 @@ fn all_migrated_popup_widgets_emit_above_flow_band_and_escape_ancestor_clip() {
     assert_eq!(cb_out.overlays.len(), 1);
     collector.push(201, cb_out);
 
-    // 3. PresetNumberInput popup
     let pni_desc = PresetNumberInputDesc::new(
         Rect::new(0.0, 120.0, 140.0, 30.0),
         0.0,
@@ -341,7 +326,6 @@ fn all_migrated_popup_widgets_emit_above_flow_band_and_escape_ancestor_clip() {
     assert_eq!(pni_out.overlays.len(), 1);
     collector.push(202, pni_out);
 
-    // 4. HoverCard
     let hc_desc = HoverCardDesc::new(
         Rect::new(100.0, 100.0, 80.0, 28.0),
         viewport,
@@ -351,7 +335,6 @@ fn all_migrated_popup_widgets_emit_above_flow_band_and_escape_ancestor_clip() {
     assert_eq!(hc_out.overlays.len(), 1);
     collector.push(203, hc_out);
 
-    // 5. AlertDialog (Modal band)
     let ad_desc = AlertDialogDesc::new(Rect::new(200.0, 150.0, 400.0, 200.0), "Confirm")
         .with_message("Proceed?");
     let ad_out = emit_alert_dialog(204, viewport, &ad_desc, &[], ControlState::default()).output;
@@ -547,7 +530,6 @@ fn perf_monitor_media_preview_and_legacy_shadow_widgets_converge_to_surface_chro
         ..SurfaceContext::default()
     };
 
-    // 1. PerformanceMonitor 浮层（Compact / Standard）走 SurfaceChrome::overlay + Island 海拔，Flat 归零阴影、高对比度 0 背板。
     let snap = PerformanceSnapshot::catalog_preview();
     let perf_desc = PerformanceMonitorDesc::floating(
         viewport,
@@ -587,7 +569,6 @@ fn perf_monitor_media_preview_and_legacy_shadow_widgets_converge_to_surface_chro
     perf_hc.push(9101, perf_out);
     assert!(perf_hc.backdrops.is_empty());
 
-    // 2. PerfStatusBarItem 悬停详情浮层经 SurfaceChrome::overlay + Island 解析，不再手写独立 BackdropRequest。
     let status_desc = PerfStatusBarItemDesc::new(snap)
         .with_rect(Rect::new(1120.0, 692.0, 120.0, 24.0))
         .with_viewport(viewport)
@@ -613,7 +594,6 @@ fn perf_monitor_media_preview_and_legacy_shadow_widgets_converge_to_surface_chro
     status_collector.push(9102, status_out);
     assert_eq!(status_collector.backdrops.len(), 1);
 
-    // 3. AnnotatedScrollBar 悬停预览外框统一为 8.0dp 圆角 + SurfaceChrome::overlay。
     let asb_desc = AnnotatedScrollBarDesc::new(Rect::new(200.0, 40.0, 24.0, 240.0)).preview(0.5);
     let asb_out = emit_annotated_scroll_bar(9103, &asb_desc, ControlState::default(), &mut []);
     assert_eq!(asb_out.surfaces.len(), 1);
@@ -626,7 +606,6 @@ fn perf_monitor_media_preview_and_legacy_shadow_widgets_converge_to_surface_chro
         OverlayElevationTier::Tooltip.shadow_radius()
     );
 
-    // 4. MediaTransportControls 控制条与缩略图预览槽位均收敛至 SurfaceChrome::panel（兼容常规流 `< PORTAL_Z_BASE`）。
     let mtc_desc = MediaTransportControlsDesc::new(Rect::new(40.0, 560.0, 640.0, 88.0));
     let mut mtc_state = MediaTransportControlsState::new(120.0);
     mtc_state
@@ -644,7 +623,6 @@ fn perf_monitor_media_preview_and_legacy_shadow_widgets_converge_to_surface_chro
     mtc_flat.push(9104, mtc_out);
     assert!(mtc_flat.backdrops.is_empty());
 
-    // 5. Button、Minimap 与 PixelInspector 均彻底消除 PrimType::Shadow。
     let btn_desc = ButtonDesc::label("Action").with_shadow(6.0);
     let btn_out = emit_button(9105, &btn_desc, ControlState::default(), &mut []);
     assert!(

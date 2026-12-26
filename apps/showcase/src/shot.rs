@@ -1,25 +1,14 @@
-//! 展厅与一致性校验共用的 PNG 读写。
-//!
-//! 渲染器回读的像素是 **BGRA**（交换链格式），而 PNG 容器使用 **RGBA**；
-//! 写出时统一在此交换通道，读取时忽略 alpha 差异只保留直通 RGBA，
-//! 使差分器、热力图与人工查看共享同一份解码结果。
-
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
 
-/// 解码后的 RGBA8 图像。
 pub struct Image {
-    /// 像素宽度。
     pub width: u32,
-    /// 像素高度。
     pub height: u32,
-    /// 行优先 RGBA 字节，长度 = `width * height * 4`。
     pub rgba: Vec<u8>,
 }
 
 impl Image {
-    /// 读取某个像素的 RGB（忽略 alpha）。
     #[must_use]
     pub fn rgb(&self, x: u32, y: u32) -> [u8; 3] {
         let index = ((y * self.width + x) * 4) as usize;
@@ -27,7 +16,6 @@ impl Image {
     }
 }
 
-/// 把渲染器回读的 BGRA 像素写成 PNG，必要时创建父目录。
 pub fn write_bgra_png(path: &str, width: u32, height: u32, bgra: &[u8]) -> Result<(), String> {
     if let Some(parent) = Path::new(path).parent() {
         if !parent.as_os_str().is_empty() {
@@ -49,7 +37,6 @@ pub fn write_bgra_png(path: &str, width: u32, height: u32, bgra: &[u8]) -> Resul
         .map_err(|error| error.to_string())
 }
 
-/// 把已是 RGBA 的像素写成 PNG（热力图等 CPU 生成图）。
 pub fn write_rgba_png(path: &str, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
     if let Some(parent) = Path::new(path).parent() {
         if !parent.as_os_str().is_empty() {
@@ -67,7 +54,6 @@ pub fn write_rgba_png(path: &str, width: u32, height: u32, rgba: &[u8]) -> Resul
         .map_err(|error| error.to_string())
 }
 
-/// 解码任意 PNG 为 RGBA8。
 pub fn read_rgba_png(path: &Path) -> Result<Image, String> {
     let file = File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
     let decoder = png::Decoder::new(std::io::BufReader::new(file));

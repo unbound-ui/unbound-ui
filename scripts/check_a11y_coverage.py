@@ -85,6 +85,7 @@ NON_INTERACTIVE_EMPTY_LABEL_ROLES = frozenset(
 )
 
 ESCAPE_EMPTY_LABEL_MARKER = "a11y-empty-label-ok"
+DELEGATED_A11Y_EMITTERS = ("emit_splitter_bar",)
 
 # 匹配 `A11yNode::new(<role>, <label>, <bounds>)` 调用（允许跨行）
 A11Y_NEW_RE = re.compile(
@@ -252,8 +253,10 @@ def main() -> int:
 
         checked_widget_modules += 1
 
-        # 规则 1：所有非装饰白名单控件模块必须在生产代码中产出无障碍语义节点
-        if "A11yNode" not in combined_prod:
+        # 规则 1：所有非装饰白名单控件模块必须在生产代码中产出无障碍语义节点（或委托已含语义节点的共享原语发射器）
+        if "A11yNode" not in combined_prod and not any(
+            emitter in combined_prod for emitter in DELEGATED_A11Y_EMITTERS
+        ):
             rel_list = ", ".join(str(p.relative_to(ROOT)) for p in files)
             violations.append(
                 f"ERROR: widget module `{mod_name}` ({rel_list}) does not emit any `A11yNode` in production code.\n"

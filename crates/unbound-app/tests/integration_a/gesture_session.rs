@@ -1,5 +1,3 @@
-//! L1/L2 集成测试：有状态手势会话状态机、语义锚点解析、确定性虚拟时钟、租约超时与物理抢占。
-
 use unbound_app::{
     AppEvent, AppKey, Application, ClockMode, DirtyFlags, DragDiagnosticsSnapshot, EventOutcome,
     GestureCancelReason, GesturePointerButton, GestureSessionError, HeadlessTestHarness, Modifiers,
@@ -128,7 +126,6 @@ impl Application for GestureProbeApp {
 
 fn new_harness() -> HeadlessTestHarness<GestureProbeApp> {
     let mut harness = HeadlessTestHarness::new(GestureProbeApp, 800, 600);
-    // 先构建首帧以生成语义树与真实命中区域。
     let _ = harness.step_frame(0.0);
     harness
 }
@@ -137,7 +134,6 @@ fn new_harness() -> HeadlessTestHarness<GestureProbeApp> {
 fn staged_gesture_full_lifecycle_routes_through_app_runtime_and_preserves_transient_state() {
     let mut harness = new_harness();
 
-    // 1. Begin：在源节点中心按下左键。
     let begin = harness
         .gesture_begin(SemanticAnchorTarget::node(SOURCE_NODE))
         .expect("begin gesture on source node");
@@ -149,7 +145,6 @@ fn staged_gesture_full_lifecycle_routes_through_app_runtime_and_preserves_transi
         Some(SOURCE_NODE)
     );
 
-    // 2. Move：平滑移动至目标节点右侧边缘锚点，应真实触发 DragStart 与 Drag。
     let moved = harness
         .gesture_move(
             SemanticAnchorTarget::node_anchor(TARGET_NODE, SemanticAnchor::RightEdge),
@@ -162,7 +157,6 @@ fn staged_gesture_full_lifecycle_routes_through_app_runtime_and_preserves_transi
     assert!(!harness.runtime().state().drag_moves.is_empty());
     assert!(harness.runtime().state().transient_preview_active);
 
-    // 3. Hover：按确定性虚拟时钟推进 500ms（30 帧），不松手、不 sleep。
     let ticks_before_hover = harness.runtime().state().tick_count;
     let hovered = harness.gesture_hover(500).expect("hover 500ms");
     assert_eq!(hovered.frames_stepped, 30);
@@ -172,7 +166,6 @@ fn staged_gesture_full_lifecycle_routes_through_app_runtime_and_preserves_transi
     );
     assert!(harness.runtime().state().transient_preview_active);
 
-    // 4. Modifier + Key + Wheel：切换 Alt 修饰键、发 Tab 按键与滚轮增量。
     let modded = harness
         .gesture_modifier(Modifiers {
             alt: true,
@@ -198,7 +191,6 @@ fn staged_gesture_full_lifecycle_routes_through_app_runtime_and_preserves_transi
         .expect("wheel during gesture");
     assert!(!harness.runtime().state().wheels.is_empty());
 
-    // 5. Status 与 drag_snapshot：严格只读采样，不结束手势也不推进帧或抹掉瞬态预览。
     let ticks_before_status = harness.runtime().state().tick_count;
     let ups_before_status = harness.runtime().state().pointer_ups.len();
     let status = harness.gesture_status();
@@ -217,7 +209,6 @@ fn staged_gesture_full_lifecycle_routes_through_app_runtime_and_preserves_transi
     assert!(snap.hit_local.is_some());
     assert!(snap.modifiers.alt);
 
-    // 6. Commit：释放指针并提交，结束会话。
     let committed = harness.gesture_commit().expect("commit gesture");
     assert_eq!(committed.action, "commit");
     assert!(!harness.gesture_manager().is_active());
@@ -236,7 +227,6 @@ fn semantic_anchor_resolution_and_outside_window_routing() {
         .expect("target node in semantics")
         .bounds;
 
-    // 校验所有语义锚点落点均位于目标节点矩形内部。
     for anchor in [
         SemanticAnchor::Center,
         SemanticAnchor::LeftEdge,
@@ -255,7 +245,6 @@ fn semantic_anchor_resolution_and_outside_window_routing() {
         );
     }
 
-    // 开启手势并拖拽至窗外相对落点，验证诊断快照中 hit_window 为 None。
     let _ = harness
         .gesture_begin(SemanticAnchorTarget::node(SOURCE_NODE))
         .expect("begin gesture");
@@ -266,7 +255,6 @@ fn semantic_anchor_resolution_and_outside_window_routing() {
     assert_eq!(outside.snapshot.hit_window, None);
     assert_eq!(outside.snapshot.hit_local, None);
 
-    // 再切回显式调试原始窗口坐标。
     let raw = harness
         .gesture_move(SemanticAnchorTarget::raw_window_point(1, 120.0, 64.0), 2)
         .expect("move to raw window point");
@@ -303,10 +291,8 @@ fn lease_timeout_automatically_rolls_back_and_blocks_stale_actions() {
         .expect("begin gesture");
     let sid = begin.session_id.expect("session id");
 
-    // 外部推进虚拟时钟超过 1s 租约上限。
     let _ = harness.advance_ms(1_200);
 
-    // 继续尝试移动应触发租约超时自动回滚并返回 LeaseExpired。
     let err = harness
         .gesture_move(SemanticAnchorTarget::node(TARGET_NODE), 2)
         .expect_err("stale session should fail with LeaseExpired");
@@ -347,7 +333,6 @@ fn reentrant_begin_safely_rolls_back_orphan_session_with_unique_id() {
         .expect("first begin");
     let first_id = first.session_id.expect("first session id");
 
-    // 未关闭第一会话时直接开启第二会话：旧孤儿会话应被自动安全回滚。
     let second = harness
         .gesture_begin(SemanticAnchorTarget::node(TARGET_NODE))
         .expect("second begin");
@@ -369,7 +354,6 @@ fn reentrant_begin_safely_rolls_back_orphan_session_with_unique_id() {
 fn physical_pointer_and_escape_preempt_active_gesture() {
     let mut harness = new_harness();
 
-    // 1. 物理鼠标按下抢占取消。
     let first = harness
         .gesture_begin(SemanticAnchorTarget::node(SOURCE_NODE))
         .expect("begin first");
@@ -381,7 +365,6 @@ fn physical_pointer_and_escape_preempt_active_gesture() {
     assert_eq!(term.reason, GestureCancelReason::HumanPointerPreempt);
     assert!(!harness.gesture_manager().is_active());
 
-    // 2. 非 Escape 物理键不抢占；物理 Escape 键立即抢占取消。
     let second = harness
         .gesture_begin(SemanticAnchorTarget::node(SOURCE_NODE))
         .expect("begin second");

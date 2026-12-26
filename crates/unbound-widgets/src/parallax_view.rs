@@ -1,7 +1,3 @@
-//! 视差滚动容器（`ParallaxView`）。
-//!
-//! 对齐 WinUI 3 `ParallaxView`：以固定偏移快照形式呈现背景装饰层与前景内容层的视差层级，
-//! 并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,32 +10,21 @@ use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 背景色块与前景卡片圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const LAYER_RADIUS: f32 = 4.0;
-/// 容器内边距（逻辑像素）。
 const PANEL_PADDING: f32 = 10.0;
-/// 前景标题字号（逻辑像素）。
 const TITLE_FONT_SIZE: f32 = 14.0;
 
-/// 视差滚动容器描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParallaxViewDesc {
-    /// 容器外框矩形。
     pub rect: Rect,
-    /// 前景内容标题。
     pub title: String,
-    /// 背景层水平视差偏移量（逻辑像素）。
     pub shift_x: f32,
-    /// 背景层垂直视差偏移量（逻辑像素）。
     pub shift_y: f32,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl ParallaxViewDesc {
-    /// 创建视差滚动容器描述符。
     #[must_use]
     pub fn new(rect: Rect, title: impl Into<String>) -> Self {
         Self {
@@ -51,7 +36,6 @@ impl ParallaxViewDesc {
         }
     }
 
-    /// 设置背景层固定视差偏移快照。
     #[must_use]
     pub fn with_shift(mut self, shift_x: f32, shift_y: f32) -> Self {
         self.shift_x = shift_x;
@@ -59,26 +43,22 @@ impl ParallaxViewDesc {
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（`"Parallax Foreground"`，固定偏移 `12.0 / 8.0`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "Parallax Foreground").with_shift(12.0, 8.0)
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射视差滚动容器图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_parallax_view(
     node: u64,
@@ -88,7 +68,6 @@ pub fn emit_parallax_view(
     emit_parallax_view_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射视差滚动容器图元，并通过外部字形塑形回调绘制前景标题文本。
 #[must_use]
 pub fn emit_parallax_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -169,7 +148,6 @@ pub fn emit_parallax_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad
     let tile_w = (desc.rect.width() * 0.42).max(24.0);
     let tile_h = (desc.rect.height() * 0.36).max(20.0);
 
-    // 远景视差装饰层（按固定偏移快照排版）。
     let back_a = Rect::new(
         desc.rect.origin.x + PANEL_PADDING + sx.max(0.0),
         desc.rect.origin.y + PANEL_PADDING + sy.max(0.0),
@@ -187,7 +165,6 @@ pub fn emit_parallax_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad
     primitives.push(surface(back_a, LAYER_RADIUS, back_tile_primary, bg_z));
     primitives.push(surface(back_b, LAYER_RADIUS, back_tile_secondary, bg_z));
 
-    // 前景内容卡片层。
     let fg_margin_x = 18.0;
     let fg_margin_y = 22.0;
     let fg_rect = Rect::new(

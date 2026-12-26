@@ -1,18 +1,3 @@
-//! 工作区窗口外壳（[`WorkspaceWindowShell`]）。
-//!
-//! 整合 [`unbound_workspace::Workspace`] 与 [`WorkspaceDelegate`]，提供开箱即用的窗口级工作区外壳：
-//! - 可配置单窗格壳层融合（单 `TabGroup` 融进标题栏，分屏自动退回各窗格内嵌标签栏）；
-//! - 单窗格沉浸顶栏折叠 `allow_chrome_collapse`（悬停顶边滑出、`700ms` 停顿 + `500ms` 淡出、
-//!   拖拽停靠期强制展开、分屏自动展开）；
-//! - 嵌套工作台渲染自动级联传递 `top_inset` 避让外层标题栏、按深度递进主题视觉 Token、
-//!   并强制所有节点 `min_size = 0 + NodeFlags::CLIP`；
-//! - 窄分屏标签栏最小宽度钳制（`100..=240dp`）+ 横向滚轮滚动 + 右侧溢出下拉清单；
-//! - 同窗内始终以 `ContentId` 作为稳定挂载键实现跨组/分屏零重建；
-//! - 当前聚焦窗格提供轻量视觉高亮；
-//! - 固化 6 级窗口标准 Z 序插槽（`工作区窗格 < 融合标签条 < DockingOverlay <
-//!   WindowContentOverlay < TitleBar L1 控制钮 < 模态弹窗/菜单/Tooltip`），
-//!   内容覆盖层或模态框激活时自动屏蔽底层分屏与标签拖拽。
-
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -104,35 +89,26 @@ use crate::{
     EventOutcome, MountPolicy, NavigationAxis, TimerToken, TransitionMode, ViewBuilder, mix_key,
 };
 
-/// 工作区窗口外壳默认基础节点键（避开 `ROOT` 与标题栏保留键段）。
 pub const WORKSPACE_SHELL_BASE_KEY: u64 = 0x5753_5348_0000_0000;
 
-/// `L3 WindowContentOverlay` 拦截层默认节点键。
 pub const WORKSPACE_CONTENT_OVERLAY_NODE_KEY: u64 =
     WORKSPACE_SHELL_BASE_KEY ^ 0x0000_0000_0000_00A1;
 
-/// 最大化窗口在多窗标题栏拖动时触发自动还原的指针位移阈值（4 dp）。
 pub const MAXIMIZED_DRAG_RESTORE_THRESHOLD_DP: f64 = 4.0;
 
-/// 多窗标题栏空白区拖拽的智能分流结论（#587, Q2）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MultiWindowTitleBarDragMode {
-    /// 仅存单个工作区窗口（`live_window_count <= 1`）：走 OS 原生移动，保留系统 Snap Layout。
     OsNativeMove,
-    /// 存在 2 个及以上存活工作区窗口（`live_window_count >= 2`）：
-    /// 统一走框架 100% 不透明整窗停靠拖拽（废除 0.55 半透明与 500ms 悬停延迟）。
     WholeWindowDockDrag,
 }
 
 impl MultiWindowTitleBarDragMode {
-    /// 是否启用框架软件整窗停靠拖拽（`true`）而非 OS 原生移动（`false`）。
     #[must_use]
     pub const fn uses_software_drag(self) -> bool {
         matches!(self, Self::WholeWindowDockDrag)
     }
 }
 
-/// 按当前存活工作区窗口总数决定标题栏空白区拖动的分流策略（#587, Q2）。
 #[must_use]
 pub const fn resolve_title_bar_drag_mode(live_window_count: usize) -> MultiWindowTitleBarDragMode {
     if live_window_count <= 1 {
@@ -142,19 +118,12 @@ pub const fn resolve_title_bar_drag_mode(live_window_count: usize) -> MultiWindo
     }
 }
 
-/// 最大化窗口多窗拖动越过阈值自动还原后的窗口矩形与光标锚定偏移（#587, Q7）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MaximizedDragRestoreBounds {
-    /// 还原后的窗口外框矩形（尺寸取自 `normal_bounds`，位置按水平点击比例锚定）。
     pub restored_bounds: LayoutRect,
-    /// 光标相对还原后窗口左上角的抓握偏移（dp）。
     pub grab_offset: Point2D,
 }
 
-/// 计算最大化窗口在多窗拖动时的自动还原矩形与抓握偏移（#587, Q7）。
-///
-/// 当指针自 `press_cursor` 移动欧氏距离达到 [`MAXIMIZED_DRAG_RESTORE_THRESHOLD_DP`]（`4dp`）时，
-/// 自动还原为 `normal_bounds` 尺寸并保持点击点在最大化标题栏中的水平比例锚定到 `current_cursor`。
 #[must_use]
 pub fn compute_maximized_drag_restore(
     maximized_bounds: LayoutRect,
@@ -188,125 +157,71 @@ pub fn compute_maximized_drag_restore(
     })
 }
 
-/// 右键菜单「移至新窗口」触发的待宿主建窗请求。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewWindowMenuRequest {
-    /// 来源窗口标识。
     pub source_window: WorkspaceWindowId,
-    /// 来源标签组标识。
     pub source_group: WorkspaceNodeId,
-    /// 待迁出的主槽位标识（整组迁移时为组内首个槽位）。
     pub slot_id: SlotId,
-    /// 递归收集的叶子内容标识列表（整组迁移时按原顺序汇聚全组内容）。
     pub content_ids: Vec<ContentId>,
-    /// 若为整组色彩组迁移，携带源色彩组标识；单标签迁移为 `None`。
     pub color_group_id: Option<ColorGroupId>,
-    /// 若为整组色彩组迁移，按原顺序携带组内全部槽位标识；单标签迁移为空。
     pub group_slot_ids: Vec<SlotId>,
 }
 
-/// 壳层实时标签拖拽调度模式：决定单窗直通还是上抛至多窗宿主统一调度。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum WorkspaceShellDragBridgeMode {
-    /// 单窗独立运行模式（默认）：壳层内部直通单窗 [`unbound_workspace::LiveTabDragSession`]，
-    /// 支持水平/垂直标签实时重排、慢拖成组与单窗内实时分屏。
     #[default]
     StandaloneSingleWindow,
-    /// 多窗宿主托管模式：壳层通过 [`WorkspaceShellDragCommand`] 将起拖、推进、提交与取消事件
-    /// 上抛至多窗运行期，由宿主汇聚全量 [`LiveWindowEntry`]、注入屏幕坐标与 OS Z 序、
-    /// 调用 `sync_live_tab_drag_step_to_multi_window` 并回写各窗 `Workspace`。
     MultiWindowHostBridge,
 }
 
-/// 壳层向多窗运行期上抛的实时标签拖拽桥接指令。
 #[derive(Clone, Debug, PartialEq)]
 pub enum WorkspaceShellDragCommand {
-    /// 发起实时标签或色彩组拖拽。
     Begin {
-        /// 发起拖拽的源窗口标识。
         source_window: WorkspaceWindowId,
-        /// 发起拖拽的源标签组标识。
         source_group: WorkspaceNodeId,
-        /// 被拖拽的标签槽位标识（整组色彩组拖拽时为组内首个槽位）。
         slot_id: SlotId,
-        /// 若为整组色彩组拖拽，携带色彩组标识；普通单标签拖拽为 `None`。
         color_group_id: Option<ColorGroupId>,
-        /// 是否为不可复制的全局单例标签。
         is_singleton: bool,
-        /// 指针按下时的窗口局部逻辑坐标（dp）。
         press_cursor_local: Point2D,
-        /// 越过起拖阈值时的窗口局部逻辑坐标（dp）。
         current_cursor_local: Point2D,
-        /// 当前修饰键状态（`Ctrl` 复制 / `Alt` 嵌套）。
         modifiers: WorkspaceDragModifiers,
-        /// 单调时间戳（毫秒）。
         now_ms: u64,
-        /// 源窗口真实有效缩放因子（`scale_factor`）。
         scale_factor: f32,
     },
-    /// 推进活跃实时标签拖拽（指针移动、修饰键切换或帧时钟驻留推进）。
     Update {
-        /// 源窗口标识。
         source_window: WorkspaceWindowId,
-        /// 当前指针窗口局部逻辑坐标（dp）。
         cursor_local: Point2D,
-        /// 当前修饰键状态。
         modifiers: WorkspaceDragModifiers,
-        /// 单调时间戳（毫秒）。
         now_ms: u64,
-        /// 源窗口真实有效缩放因子（`scale_factor`）。
         scale_factor: f32,
     },
-    /// 正常松手提交实时标签拖拽。
     Commit {
-        /// 源窗口标识。
         source_window: WorkspaceWindowId,
     },
-    /// 主动取消或系统中断回滚实时标签拖拽。
     Cancel {
-        /// 源窗口标识。
         source_window: WorkspaceWindowId,
-        /// 取消或中断原因。
         reason: DragCancelReason,
     },
 }
 
-/// 工作区窗口外壳配置。
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkspaceShellConfig {
-    /// 是否允许单窗格模式下启用标题栏与标签栏壳层融合（同时受 `WorkspacePolicy::shell_fusion` 约束）。
     pub enable_shell_fusion: bool,
-    /// 是否允许单窗格沉浸顶栏自动折叠（默认 `false`；开启后执行 700ms 停顿 + 500ms 淡出）。
     pub allow_chrome_collapse: bool,
-    /// 沉浸顶栏折叠状态机时序配置。
     pub chrome_collapse: ChromeCollapseConfig,
-    /// 单窗格壳层融合标题栏高度（默认 `48.0dp`）。
     pub fused_title_bar_height: f32,
-    /// 分屏/非融合态标准标题栏高度（默认 `32.0dp`）。
     pub split_title_bar_height: f32,
-    /// 分屏或嵌套窗格内嵌标签栏高度（默认 `36.0dp`）。
     pub embedded_tab_bar_height: f32,
-    /// 右上角系统窗口控制按钮组配置。
     pub caption_buttons: WindowCaptionButtons,
-    /// 标签页宽度策略配置（自适应 `100..=240dp` 或固定宽度 `fixed_width`）。
     pub tab_sizing: TabSizingSettings,
-    /// 是否在标签栏末尾显示 `+` 新建标签按钮。
     pub allow_add_tab: bool,
-    /// 是否在标签栏 `+` 按钮右侧显示 `| v` 附属下拉按钮（默认 `false`；同时受 `allow_add_tab` 门控）。
     pub show_add_dropdown: bool,
-    /// 是否在水平与垂直标签栏显示综合 Tab 管理器下拉入口按钮（默认 `true`；隐藏后仍保留 `TAB_SEARCH` 快捷键呼出）。
     pub show_tab_list_button: bool,
-    /// 是否在顶栏左上角显示「命名工作区切换胶囊」（默认 `true`；为 `false` 时释放融合顶栏左侧保留宽度）。
     pub show_workspace_switcher_pill: bool,
-    /// 壳层内部派生节点键的根前缀。
     pub base_key: u64,
-    /// 触发 Tab 起拖所需的最小指针位移阈值（默认 `5.0dp`）。
     pub tab_drag_threshold_dp: f32,
-    /// 标签页内容区默认边距档位（默认 [`TabContentInset::Standard`]；代理可按页覆写为 `Flush`）。
     pub default_content_inset: TabContentInset,
-    /// 标签页内容切换默认转场模式（默认 [`TransitionMode::SingleEnter`]）。
     pub content_transition_mode: TransitionMode,
-    /// 标签页内容默认挂载与作用域冻结保活策略（默认 `LazyKeepAlive { max_cached: None }`）。
     pub content_mount_policy: MountPolicy,
 }
 
@@ -334,48 +249,30 @@ impl Default for WorkspaceShellConfig {
     }
 }
 
-/// 标签起拖追踪会话（由真实指针坐标流驱动，受 `×` 关闭钮与遮挡层严格门控）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShellTabDragSession {
-    /// 来源标签组标识。
     pub group_id: WorkspaceNodeId,
-    /// 被拖拽标签槽位标识（若为整组拖拽则为该组首槽位）。
     pub slot_id: SlotId,
-    /// 若本次拖拽源自色彩组标题头，携带被拖拽色彩组标识（支持整组重排/拆窗/四边停靠）。
     pub color_group_id: Option<ColorGroupId>,
-    /// 本次拖拽是否从垂直标签栏发起（用于主轴镜像：纵向重排 + 横向 36dp 拆窗）。
     pub is_vertical: bool,
-    /// 按下起点逻辑坐标。
     pub press_pos: Vec2,
-    /// 当前指针逻辑坐标。
     pub current_pos: Vec2,
-    /// 是否已跨过起拖位移阈值并正式进入拖拽态。
     pub dragging: bool,
 }
 
-/// 单次事件经 [`WorkspaceWindowShell::handle_event`] 处理后的结构化回执。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorkspaceShellEventOutcome {
-    /// 本次事件是否已被外壳消费。
     pub handled: bool,
-    /// 需要通知运行时刷新的脏标记。
     pub dirty: DirtyFlags,
-    /// 若触发了尾标签关闭整窗策略（`LastTabPolicy::CloseWindow`），标记请求帧尾关窗。
     pub close_window_requested: bool,
-    /// 若按 `Esc` 触发了四级取消链，返回实际执行的取消步骤。
     pub esc_step: Option<EscCancelStep>,
-    /// 若在浮层点击「Manage workspaces」，标记请求打开工作空间管理面板。
     pub manage_workspaces_requested: bool,
-    /// 若在浮层点击「Other workspaces」中的外部空间标签，携带跨空间跳转请求。
     pub cross_space_jump: Option<CrossSpaceJumpRequest>,
-    /// 若目标命名工作空间已在其他窗口打开，返回应聚焦的窗口标识（单活防双写）。
     pub focus_existing_window: Option<WorkspaceWindowId>,
-    /// 若在工作空间浮层请求在独立新窗口打开某空间，携带目标工作空间标识。
     pub open_space_in_new_window: Option<WorkspaceSpaceId>,
 }
 
 impl WorkspaceShellEventOutcome {
-    /// 转换为 [`EventOutcome`]：若外壳已消费该事件则停止继续向标题栏冒泡。
     #[must_use]
     pub fn into_event_outcome(self) -> EventOutcome {
         if self.handled {
@@ -386,7 +283,6 @@ impl WorkspaceShellEventOutcome {
     }
 }
 
-/// 缓存的分屏提交记录（供 `SplitPane` 回调在下一轮 `handle_event` 或 `render` 同步至 `Workspace`）。
 #[derive(Clone, Copy, Debug)]
 struct PendingSplitCommit {
     split_id: WorkspaceNodeId,
@@ -394,7 +290,6 @@ struct PendingSplitCommit {
     new_first_ratio: f64,
 }
 
-/// N 路分屏（`N >= 3`）相邻分隔条拖动状态。
 #[derive(Clone, Debug)]
 struct MultiSplitGutterDrag {
     split_id: WorkspaceNodeId,
@@ -406,7 +301,6 @@ struct MultiSplitGutterDrag {
     snapped: bool,
 }
 
-/// 色彩组标题头「重命名与配色」轻量气泡状态。
 #[derive(Clone, Debug)]
 struct ColorGroupEditorState {
     group_id: WorkspaceNodeId,
@@ -416,10 +310,8 @@ struct ColorGroupEditorState {
     selected_color: TabGroupColor,
 }
 
-/// 窗口顶层左上角「命名工作区切换药丸」的固定紧凑宽度（与 `TabActions` 按钮并列）。
 const WORKSPACE_SWITCHER_PILL_WIDTH: f32 = 88.0;
 
-/// 窗口顶层 Chrome 紧凑交互入口控件（用于窗口级工作区切换药丸与多窗格水平顶层 `TabActions` 按钮）。
 #[derive(Clone, Debug)]
 struct WindowChromeEntryWidget {
     label: String,
@@ -491,7 +383,6 @@ impl UiWidget for WindowChromeEntryWidget {
     }
 }
 
-/// 内置工作区窗口外壳。
 pub struct WorkspaceWindowShell {
     workspace: Workspace,
     config: WorkspaceShellConfig,
@@ -499,19 +390,13 @@ pub struct WorkspaceWindowShell {
     window_content_overlay_active: bool,
     modal_active: bool,
     docking_overlay_active: bool,
-    /// 目标窗 L2 分屏预览叠加层 `120ms` 矩形插值与淡入淡出动效状态机。
     docking_preview_motion: WorkspaceDockingPreviewMotionState,
-    /// 上次步进 L2 分屏预览动效时的全局时钟（秒），独立于 `last_clock_secs`，
-    /// 避免 `handle_event` 先更新 `last_clock_secs` 导致同帧 `render_with_overlay` 算出 `0.0` 步长。
     last_docking_preview_clock_secs: Option<f64>,
-    /// 按当前全局圆角上下文解析的 `CornerRole::Overlay` 逻辑圆角半径（供 L2 分屏预览动态缩放）。
     overlay_corner_radius: f32,
-    /// 当前是否处于禁止停靠悬停态（驱动 `CursorKind::NotAllowed` 光标覆写，不渲染半透明红框）。
     dock_forbid_cursor_active: bool,
     hover_preview_suppressed_override: bool,
     overflow_menu_group: Option<WorkspaceNodeId>,
     tab_scroll_offsets: FxHashMap<WorkspaceNodeId, f32>,
-    /// 各标签组上次渲染时的激活槽位快照（用于检测激活切换并自动将激活标签滚入可视区）。
     last_active_slots: FxHashMap<WorkspaceNodeId, Option<SlotId>>,
     last_pointer_pos: Option<Vec2>,
     last_clock_secs: Option<f64>,
@@ -521,106 +406,58 @@ pub struct WorkspaceWindowShell {
     current_modifiers: WorkspaceDragModifiers,
     hovered_close_slot: Option<(WorkspaceNodeId, SlotId)>,
     tab_drag: Option<ShellTabDragSession>,
-    /// 内置或跨窗共享的工作区拖拽协调器。
     drag_coordinator: Arc<Mutex<WorkspaceDragCoordinator>>,
-    /// 内置关闭标签与嵌套工作台历史栈（支持 `Ctrl+Shift+T` 还原）。
     closed_history: ClosedTabHistory,
-    /// 实时拖拽期间的嵌套层级步进索引（`0` 为最深活跃层，滚轮上/↑ 递增，>72dp 位移自动复位）。
     live_drag_nest_level_step: usize,
-    /// 实时拖拽嵌套层级步进的光标锚点（用于 `72dp` 复位判定）。
     live_drag_nest_anchor: Option<Vec2>,
-    /// 当前被拖槽位起拖时是否处于固定（Pinned）状态。
     live_drag_slot_pinned: bool,
-    /// 当前被拖槽位是否全部为不可复制的单例内容。
     live_drag_slot_singleton: bool,
-    /// 当前被拖槽位起拖时的叶子内容 ID 列表（供 `Ctrl+Drop` 委托克隆与解固事件补发）。
     live_drag_source_contents: Vec<ContentId>,
-    /// 最近一次实时停靠状态机产出的单步结果（供宿主与测试观测）。
     last_live_drag_step: Option<LiveTabDragStep>,
-    /// 右键菜单「移至新窗口」产生的待宿主建窗请求队列。
     pending_new_window_menu_requests: Vec<NewWindowMenuRequest>,
-    /// N 路分屏（`N >= 3`）当前正在拖动的分隔条会话。
     multi_split_gutter_drag: Option<MultiSplitGutterDrag>,
-    /// 本帧已渲染 N 路分屏（`N >= 3`）容器外框与轴向快照。
     multi_split_bounds: FxHashMap<WorkspaceNodeId, (Rect, bool)>,
-    /// 本帧已渲染标签条的逻辑矩形快照（供滚轮与溢出清单定位使用）。
     strip_rects: FxHashMap<WorkspaceNodeId, Rect>,
-    /// 本帧已渲染融合标题栏的互补热区快照（供查询与测试断言使用）。
     last_fused_layout: Option<FusedTitleBarLayout>,
-    /// 融合标题栏可选自适应内联槽位配置（如页面级搜索框动态停靠顶栏）。
     inline_slot_spec: Option<TitleBarInlineSlotSpec>,
-    /// 上一帧融合标题栏内联槽位是否已停靠（用于迟滞双阈值判定）。
     last_inline_slot_docked: bool,
-    /// 本帧级联传递给每个标签组/嵌套工作台的 `top_inset` 快照。
     rendered_top_insets: FxHashMap<WorkspaceNodeId, f32>,
-    /// 本帧记录的每个嵌套深度使用的主题表面与边框令牌快照。
     rendered_depth_tokens: FxHashMap<WorkspaceNodeId, NestedFrameMetrics>,
-    /// 受控 `SplitPane` 松手提交队列（线程安全轻量槽，在 `handle_event` / `render` 同步提交事务）。
     pending_split_commits: Arc<Mutex<Vec<PendingSplitCommit>>>,
-    /// 当前打开的标准标签或色彩组右键菜单单会话控制器。
     context_menu: ShellContextMenuSession,
-    /// 当前打开的色彩组「重命名与配色」气泡编辑状态。
     color_group_editor: Option<ColorGroupEditorState>,
-    /// 上一帧渲染的色彩组编辑气泡边界矩形（用于点击弹窗外部自动关闭并阻断焦点穿透）。
     last_color_group_editor_rect: Option<Rect>,
-    /// 垂直标签栏折叠态 `120ms` 展开 / `200ms` 收起防抖与弹窗锁定状态机。
     vertical_hover_state: VerticalTabStripHoverState,
-    /// 垂直标签栏当前指针悬停的标签槽位 ID。
     hovered_vertical_slot_id: Option<u64>,
-    /// 垂直标签栏当前指针是否悬停在 `+ New Tab` 按钮上。
     hovered_vertical_add_button: bool,
-    /// 当前指针悬停的标签栏子热区节点键（覆盖标签卡片、`×` 关闭按钮及 `+` / `v` / 溢出动作钮）。
     hovered_tab_strip_node: Option<u64>,
-    /// 当前指针按下的标签栏子热区节点键（覆盖标签卡片、`×` 关闭按钮及 `+` / `v` / 溢出动作钮）。
     pressed_tab_strip_node: Option<u64>,
-    /// 垂直标签栏当前指针是否悬停在右上角固定/取消固定图钉按钮上。
     hovered_vertical_pin_button: bool,
-    /// 垂直标签栏当前指针悬停的色彩组 ID。
     hovered_vertical_color_group_id: Option<u64>,
-    /// 垂直标签栏当前指针是否悬停在右边缘调宽分割条上。
     hovered_vertical_resize_edge: bool,
-    /// 慢拖静止悬停 `400ms` 定时唤醒句柄 `(timer_token, deadline_ms)`。
     slow_drag_dwell_timer: Option<(TimerToken, u64)>,
-    /// 慢拖成组/入组双标签预览目标，在水平与垂直标签栏为拖拽与目标双标签绘制 `2px` 组色边框。
     group_merge_preview: Option<WorkspaceGroupMergePreview>,
-    /// 当前壳层是否使用深色主题色盘（确保标签色彩组与 9 色编辑气泡 1:1 对齐）。
     dark_mode: bool,
-    /// 垂直标签栏右边缘调宽拖拽状态 `(start_x, start_width_dp)`。
     vertical_resize_drag: Option<(f32, f32)>,
-    /// 本帧已渲染的垂直标签栏布局快照。
     last_vertical_strip_layout: Option<VerticalTabStripLayout>,
     add_button_anchors: FxHashMap<WorkspaceNodeId, (Rect, Placement)>,
     add_dropdown_anchors: FxHashMap<WorkspaceNodeId, (Rect, Placement)>,
-    /// 左上角「标签操作与跨空间搜索」浮层状态机。
     tab_actions_flyout: TabActionsFlyoutState,
-    /// 外部命名工作空间的跨空间标签数据源（供「Other workspaces」检索与跳转）。
     external_space_tabs: Vec<ExternalSpaceTabEntry>,
-    /// 最近一次渲染的左上角触发按钮锚点矩形（供 `Ctrl+Shift+A` 锚定定位）。
     last_tab_actions_anchor_rect: Option<Rect>,
-    /// 进程级命名工作空间管理器（单活追踪、三态休眠 LRU 机与零磁盘 I/O 快照协议）。
     space_manager: WorkspaceSpaceManager,
-    /// 三态休眠工作区切换产生的待宿主消费生命周期迁移事件队列。
     space_lifecycle_transitions: Vec<WorkspaceLifecycleTransition>,
-    /// 左上角「命名工作空间切换与管理」浮层状态机。
     workspace_spaces_flyout: WorkspaceSpacesFlyoutState,
-    /// 按 `SlotId` 维护的当前空间业务页轻快照。
     content_snapshots: BTreeMap<SlotId, String>,
-    /// 当前进程中存活的工作区窗口总数（用于自动切换 OS 原生移动与多窗软件拖拽）。
     live_window_count: usize,
-    /// 已触发视图错误边界隔离的业务页故障表：`ContentId -> 简洁错误摘要`。
     faulted_contents: FxHashMap<ContentId, String>,
-    /// 壳层实时标签拖拽调度模式（单窗直通 vs 多窗宿主事件桥）。
     drag_bridge_mode: WorkspaceShellDragBridgeMode,
-    /// 多窗宿主模式下待运行期消费的壳层实时拖拽指令队列。
     pending_drag_commands: Vec<WorkspaceShellDragCommand>,
-    /// 单窗独立运行模式下由 `LiveTabDragSession` 实时拆出并在松手时落定的新窗口快照队列。
     detached_live_windows: Vec<LiveWindowEntry>,
-    /// 当前窗口真实有效缩放因子（由 `AppContext::effective_scale()` 注入，杜绝 `1.0` 硬编码）。
     window_scale_factor: f32,
 }
 
 impl WorkspaceWindowShell {
-    /// 使用指定工作区与外壳配置创建 [`WorkspaceWindowShell`]。
     #[must_use]
     pub fn new(workspace: Workspace, config: WorkspaceShellConfig) -> Self {
         let chrome_collapse = ChromeCollapseState::new(config.chrome_collapse);
@@ -700,63 +537,52 @@ impl WorkspaceWindowShell {
         }
     }
 
-    /// 查询当前是否处于垂直标签栏模式。
     #[must_use]
     pub const fn is_vertical_tabs(&self) -> bool {
         self.workspace.policy().vertical_tabs
     }
 
-    /// 显式设置垂直标签栏模式。
     pub fn set_vertical_tabs(&mut self, vertical: bool) {
         self.workspace.policy_mut().vertical_tabs = vertical;
     }
 
-    /// 查询当前是否存在打开中的右键菜单。
     #[must_use]
     pub const fn has_open_context_menu(&self) -> bool {
         self.context_menu.is_open()
     }
 
-    /// 只读访问当前上下文菜单底层 [`ContextMenuState`]（包含锚定矩形与期望弹出方向）。
     #[must_use]
     pub const fn context_menu_state(&self) -> &ContextMenuState {
         self.context_menu.state()
     }
 
-    /// 查询当前是否存在打开中的色彩组编辑气泡。
     #[must_use]
     pub const fn has_open_color_group_editor(&self) -> bool {
         self.color_group_editor.is_some()
     }
 
-    /// 返回标签与色彩组右键菜单使用的稳定组件键。
     #[must_use]
     pub const fn context_menu_key(&self) -> u64 {
         mix_key(self.config.base_key, 0x4354_584D)
     }
 
-    /// 查询当前壳层是否使用深色模式色彩组色盘。
     #[must_use]
     pub const fn is_dark_mode(&self) -> bool {
         self.dark_mode
     }
 
-    /// 设置当前壳层的深浅色模式（同步对齐标签栏组色、慢拖预览环与 9 色编辑气泡）。
     pub fn set_dark_mode(&mut self, dark_mode: bool) {
         self.dark_mode = dark_mode;
     }
 
-    /// 更新当前窗口壳层的标签页宽度策略（自适应 / 固定宽度，自动清洗至合法范围）。
     pub fn set_tab_sizing(&mut self, tab_sizing: TabSizingSettings) {
         self.config.tab_sizing = tab_sizing.sanitized();
     }
 
-    /// 更新目标窗 L2 分屏预览叠加层目标（由多窗宿主按目标窗本地逻辑坐标分发，或单窗模式自驱）。
     pub fn set_docking_preview_target(&mut self, spec: Option<WorkspaceDockingPreviewSpec>) {
         self.set_docking_preview_target_with_policy(spec, MotionPolicy::normal());
     }
 
-    /// 更新目标窗 L2 分屏预览叠加层目标，显式传入完整五分类 [`MotionPolicy`]（ADR-0123 / ADR-0161）。
     pub fn set_docking_preview_target_with_policy(
         &mut self,
         spec: Option<WorkspaceDockingPreviewSpec>,
@@ -766,10 +592,6 @@ impl WorkspaceWindowShell {
         self.docking_preview_motion.set_target(spec, policy);
     }
 
-    /// 查询当前激活的 L2 分屏预览叠加层状态 `(local_rect, is_nest, opacity)`。
-    ///
-    /// 目标预览被清空时立即返回 `None`；已激活目标但尚未推进首帧淡入动画时，
-    /// 仍返回目标几何与 `is_nest`（不透明度取当前渲染态或 `0.0`）。
     #[must_use]
     pub fn active_docking_preview_spec(&self) -> Option<(Rect, bool, f32)> {
         let target = self.docking_preview_motion.active_target_spec()?;
@@ -780,19 +602,16 @@ impl WorkspaceWindowShell {
         }
     }
 
-    /// 返回窗口顶层左上角「命名工作区切换药丸」的唯一稳定节点键（每窗唯一，分屏零重复）。
     #[must_use]
     pub const fn workspace_switcher_pill_key(&self) -> u64 {
         mix_key(self.config.base_key, 0x5753_5049)
     }
 
-    /// 返回当前慢拖 `400ms` 成组/入组双标签预览目标。
     #[must_use]
     pub const fn group_merge_preview(&self) -> Option<WorkspaceGroupMergePreview> {
         self.group_merge_preview
     }
 
-    /// 返回当前活跃拖拽会话距离慢拖 `400ms` 阈值武装还剩余的毫秒数（未计时返回 `None`，已武装返回 `Some(0)`）。
     #[must_use]
     pub fn slow_drag_remaining_dwell_ms(&self) -> Option<u64> {
         if !self.tab_drag.is_some_and(|s| s.dragging) {
@@ -804,55 +623,46 @@ impl WorkspaceWindowShell {
             .and_then(|coord| coord.slow_drag_remaining_dwell_ms(self.clock_ms))
     }
 
-    /// 返回色彩组「重命名与配色」气泡浮层使用的稳定组件键（对齐 `ColorGroupEditorPopoverWidget`）。
     #[must_use]
     pub const fn color_group_editor_popover_key(&self) -> u64 {
         workspace_color_group_editor_overlay_node(self.config.base_key)
     }
 
-    /// 返回色彩组编辑气泡名称输入框的稳定节点键。
     #[must_use]
     pub const fn color_group_editor_input_key(&self) -> u64 {
         workspace_color_group_editor_input_node(self.config.base_key)
     }
 
-    /// 返回色彩组编辑气泡第 `index`（`0..9`）号色块的稳定节点键。
     #[must_use]
     pub const fn color_group_editor_swatch_key(&self, index: usize) -> u64 {
         workspace_color_group_editor_swatch_node(self.config.base_key, index)
     }
 
-    /// 返回色彩组编辑气泡「New tab in group」按钮的稳定节点键。
     #[must_use]
     pub const fn color_group_editor_new_tab_key(&self) -> u64 {
         workspace_color_group_editor_new_tab_node(self.config.base_key)
     }
 
-    /// 返回色彩组编辑气泡「Ungroup」按钮的稳定节点键。
     #[must_use]
     pub const fn color_group_editor_ungroup_key(&self) -> u64 {
         workspace_color_group_editor_ungroup_node(self.config.base_key)
     }
 
-    /// 返回色彩组编辑气泡「Close group tabs」按钮的稳定节点键。
     #[must_use]
     pub const fn color_group_editor_close_group_key(&self) -> u64 {
         workspace_color_group_editor_close_group_node(self.config.base_key)
     }
 
-    /// 返回色彩组编辑气泡「Move group to new window」按钮的稳定节点键。
     #[must_use]
     pub const fn color_group_editor_move_to_new_window_key(&self) -> u64 {
         workspace_color_group_editor_move_to_new_window_node(self.config.base_key)
     }
 
-    /// 返回色彩组编辑气泡「Delete group」按钮的稳定节点键。
     #[must_use]
     pub const fn color_group_editor_delete_group_key(&self) -> u64 {
         workspace_color_group_editor_delete_group_node(self.config.base_key)
     }
 
-    /// 判定给定节点键是否属于当前色彩组编辑气泡浮层（含外壳、输入框、色板与全部动作项）。
     #[must_use]
     pub fn is_color_group_editor_node(&self, node: u64) -> bool {
         node == self.color_group_editor_popover_key()
@@ -861,7 +671,6 @@ impl WorkspaceWindowShell {
             || ColorGroupEditorAction::from_node_key(self.config.base_key, node).is_some()
     }
 
-    /// 链式绑定外部共享的 [`WorkspaceDragCoordinator`]（用于多窗口协同拖拽）。
     #[must_use]
     pub fn with_shared_drag_coordinator(
         mut self,
@@ -871,7 +680,6 @@ impl WorkspaceWindowShell {
         self
     }
 
-    /// 替换当前外壳绑定的 [`WorkspaceDragCoordinator`]。
     pub fn set_shared_drag_coordinator(
         &mut self,
         coordinator: Arc<Mutex<WorkspaceDragCoordinator>>,
@@ -879,61 +687,50 @@ impl WorkspaceWindowShell {
         self.drag_coordinator = coordinator;
     }
 
-    /// 获取当前外壳绑定的 [`WorkspaceDragCoordinator`] 共享句柄。
     #[must_use]
     pub fn drag_coordinator(&self) -> &Arc<Mutex<WorkspaceDragCoordinator>> {
         &self.drag_coordinator
     }
 
-    /// 获取内置关闭历史栈只读引用。
     #[must_use]
     pub const fn closed_history(&self) -> &ClosedTabHistory {
         &self.closed_history
     }
 
-    /// 获取内置关闭历史栈可变引用。
     pub fn closed_history_mut(&mut self) -> &mut ClosedTabHistory {
         &mut self.closed_history
     }
 
-    /// 查询当前顶层渲染中的拖拽反馈胶囊规格（工作区实时拖拽已按 ADR-0067 废除 HUD，恒为 `None`）。
     #[must_use]
     pub const fn active_drag_hud(&self) -> Option<&DragFeedbackHudSpec> {
         None
     }
 
-    /// 兼容保留的外部拖拽反馈胶囊同步接口（工作区壳层不再渲染 `DragFeedbackHud`）。
     pub fn set_active_drag_hud(&mut self, _spec: Option<DragFeedbackHudSpec>, _rect: Option<Rect>) {
     }
 
-    /// 设置壳层实时标签拖拽模式（单窗直通或上抛至多窗宿主事件桥）。
     pub fn set_drag_bridge_mode(&mut self, mode: WorkspaceShellDragBridgeMode) {
         self.drag_bridge_mode = mode;
     }
 
-    /// 查询当前壳层实时标签拖拽调度模式。
     #[must_use]
     pub const fn drag_bridge_mode(&self) -> WorkspaceShellDragBridgeMode {
         self.drag_bridge_mode
     }
 
-    /// 取出并清空多窗宿主模式下壳层上抛的实时标签拖拽指令队列。
     pub fn drain_drag_commands(&mut self) -> Vec<WorkspaceShellDragCommand> {
         core::mem::take(&mut self.pending_drag_commands)
     }
 
-    /// 只读查看当前待多窗宿主消费的实时标签拖拽指令队列。
     #[must_use]
     pub fn pending_drag_commands(&self) -> &[WorkspaceShellDragCommand] {
         &self.pending_drag_commands
     }
 
-    /// 取出并清空单窗模式下由 `LiveTabDragSession` 拆出并在松手时落定的新窗口快照队列。
     pub fn drain_detached_live_windows(&mut self) -> Vec<LiveWindowEntry> {
         core::mem::take(&mut self.detached_live_windows)
     }
 
-    /// 显式设置当前窗口真实有效缩放因子（非有限或非正数时回落为 `1.0`）。
     pub fn set_window_scale_factor(&mut self, scale_factor: f32) {
         self.window_scale_factor = if scale_factor.is_finite() && scale_factor > 0.0 {
             scale_factor.clamp(0.5, 4.0)
@@ -942,13 +739,11 @@ impl WorkspaceWindowShell {
         };
     }
 
-    /// 查询当前窗口记录的真实有效缩放因子。
     #[must_use]
     pub const fn window_scale_factor(&self) -> f32 {
         self.window_scale_factor
     }
 
-    /// 构造供 [`unbound_workspace::LiveTabDragSession`] 使用的完整 [`LiveWindowEntry`]。
     #[must_use]
     pub fn build_live_window_entry(
         &self,
@@ -967,29 +762,24 @@ impl WorkspaceWindowShell {
         .with_native_handle(native_handle)
     }
 
-    /// 由多窗宿主在每步实时拖拽、提交或回滚后将最新 `Workspace` 与禁止态光标回写至本窗口壳。
     pub fn sync_workspace_from_live_drag(&mut self, workspace: Workspace, forbid_cursor: bool) {
         self.workspace = workspace;
         self.dock_forbid_cursor_active = forbid_cursor;
     }
 
-    /// 只读查询最近一次实时停靠状态机产出的单步结果。
     #[must_use]
     pub fn last_live_drag_step(&self) -> Option<&LiveTabDragStep> {
         self.last_live_drag_step.as_ref()
     }
 
-    /// 取出最近一次实时停靠状态机产出的单步结果。
     pub fn take_last_live_drag_step(&mut self) -> Option<LiveTabDragStep> {
         self.last_live_drag_step.take()
     }
 
-    /// 取出右键菜单「移至新窗口」产生的待宿主建窗请求队列。
     pub fn drain_new_window_menu_requests(&mut self) -> Vec<NewWindowMenuRequest> {
         core::mem::take(&mut self.pending_new_window_menu_requests)
     }
 
-    /// 派生 N 路分屏（`N >= 3`）第 `divider_index` 根分隔条热区的确定性节点键。
     #[must_use]
     pub fn multi_split_gutter_node_key(
         &self,
@@ -1002,13 +792,11 @@ impl WorkspaceWindowShell {
         )
     }
 
-    /// 查询左上角「标签操作与跨空间搜索」浮层是否处于打开态。
     #[must_use]
     pub const fn is_tab_actions_flyout_open(&self) -> bool {
         self.tab_actions_flyout.open
     }
 
-    /// 打开左上角「标签操作与跨空间搜索」浮层并聚焦搜索框。
     pub fn open_tab_actions_flyout(&mut self) {
         self.overflow_menu_group = None;
         let _ = self
@@ -1018,13 +806,11 @@ impl WorkspaceWindowShell {
         self.tab_actions_flyout.open_and_focus();
     }
 
-    /// 关闭左上角「标签操作与跨空间搜索」浮层，并同步刷新垂直侧栏的浮层锁定态。
     pub fn close_tab_actions_flyout(&mut self) {
         self.tab_actions_flyout.close();
         self.vertical_hover_state.locked_by_overlay = self.is_vertical_hover_locked();
     }
 
-    /// 切换左上角「标签操作与跨空间搜索」浮层显隐。
     pub fn toggle_tab_actions_flyout(&mut self) {
         if self.tab_actions_flyout.open {
             self.close_tab_actions_flyout();
@@ -1033,59 +819,49 @@ impl WorkspaceWindowShell {
         }
     }
 
-    /// 只读访问浮层交互状态（供测试与诊断）。
     #[must_use]
     pub const fn tab_actions_flyout_state(&self) -> &TabActionsFlyoutState {
         &self.tab_actions_flyout
     }
 
-    /// 可变访问浮层交互状态（供测试驱动 IME/输入）。
     pub fn tab_actions_flyout_state_mut(&mut self) -> &mut TabActionsFlyoutState {
         &mut self.tab_actions_flyout
     }
 
-    /// 设置「Other workspaces」跨空间标签数据源。
     pub fn set_external_space_tabs(&mut self, tabs: Vec<ExternalSpaceTabEntry>) {
         self.external_space_tabs = tabs;
     }
 
-    /// 读取当前配置的「Other workspaces」跨空间标签数据源。
     #[must_use]
     pub fn external_space_tabs(&self) -> &[ExternalSpaceTabEntry] {
         &self.external_space_tabs
     }
 
-    /// 返回浮层 `OverlaySurface` 节点键。
     #[must_use]
     pub const fn tab_actions_flyout_overlay_key(&self) -> u64 {
         tab_actions_flyout_overlay_node(self.config.base_key)
     }
 
-    /// 获取进程级命名工作空间管理器的只读引用。
     #[must_use]
     pub const fn space_manager(&self) -> &WorkspaceSpaceManager {
         &self.space_manager
     }
 
-    /// 获取进程级命名工作空间管理器的可变引用。
     pub fn space_manager_mut(&mut self) -> &mut WorkspaceSpaceManager {
         &mut self.space_manager
     }
 
-    /// 查询当前窗口正在承载的命名工作空间标识。
     #[must_use]
     pub fn active_space_id(&self) -> Option<WorkspaceSpaceId> {
         self.space_manager
             .space_for_window(self.workspace.window_id())
     }
 
-    /// 查询左上角「命名工作空间切换与管理」浮层是否处于打开状态。
     #[must_use]
     pub const fn is_workspace_spaces_flyout_open(&self) -> bool {
         self.workspace_spaces_flyout.open
     }
 
-    /// 打开左上角「命名工作空间切换与管理」浮层（同时收起其他互斥浮层）。
     pub fn open_workspace_spaces_flyout(&mut self) {
         self.close_tab_actions_flyout();
         self.overflow_menu_group = None;
@@ -1096,12 +872,10 @@ impl WorkspaceWindowShell {
         self.workspace_spaces_flyout.open();
     }
 
-    /// 关闭左上角「命名工作空间切换与管理」浮层。
     pub fn close_workspace_spaces_flyout(&mut self) {
         self.workspace_spaces_flyout.close();
     }
 
-    /// 切换左上角「命名工作空间切换与管理」浮层显隐。
     pub fn toggle_workspace_spaces_flyout(&mut self) {
         if self.workspace_spaces_flyout.open {
             self.close_workspace_spaces_flyout();
@@ -1110,24 +884,20 @@ impl WorkspaceWindowShell {
         }
     }
 
-    /// 获取工作空间管理浮层状态机只读引用。
     #[must_use]
     pub const fn workspace_spaces_flyout_state(&self) -> &WorkspaceSpacesFlyoutState {
         &self.workspace_spaces_flyout
     }
 
-    /// 获取工作空间管理浮层状态机可变引用。
     pub fn workspace_spaces_flyout_state_mut(&mut self) -> &mut WorkspaceSpacesFlyoutState {
         &mut self.workspace_spaces_flyout
     }
 
-    /// 获取工作空间管理浮层 `OverlaySurface` 的节点键。
     #[must_use]
     pub const fn workspace_spaces_flyout_overlay_key(&self) -> u64 {
         workspace_spaces_flyout_overlay_node(self.config.base_key)
     }
 
-    /// 查询指定命名工作区当前的三态休眠生命周期状态。
     #[must_use]
     pub fn space_hibernation_state(
         &self,
@@ -1136,14 +906,12 @@ impl WorkspaceWindowShell {
         self.space_manager.hibernation_state(space_id)
     }
 
-    /// 取出并清空三态工作区切换期间记录的全部生命周期迁移事件（供宿主释放重资源或审计）。
     pub fn drain_space_lifecycle_transitions(&mut self) -> Vec<WorkspaceLifecycleTransition> {
         let mut drained = std::mem::take(&mut self.space_lifecycle_transitions);
         drained.extend(self.space_manager.drain_lifecycle_transitions());
         drained
     }
 
-    /// 挂起当前窗口承载的工作区（例如副窗关闭时释放单活锁并转入 `WarmSuspended`）。
     pub fn suspend_active_space(&mut self) -> Result<WorkspaceSpaceId, WorkspaceSpaceError> {
         let space_id = self.space_manager.suspend_window_space(
             &self.workspace,
@@ -1155,10 +923,6 @@ impl WorkspaceWindowShell {
         Ok(space_id)
     }
 
-    /// 单窗原地热切换至目标命名工作空间（自动保存旧空间快照、触发三态休眠迁移钩子并隔离 `ClosedTabHistory`）。
-    ///
-    /// 若目标空间已在另一窗口打开，返回 `Ok(Some(existing_window_id))` 以供聚焦，绝不双写；
-    /// 切走后的后台工作区不再被壳层布局或渲染（零帧后台渲染）。
     pub fn switch_space_in_place(
         &mut self,
         target_space_id: WorkspaceSpaceId,
@@ -1198,7 +962,6 @@ impl WorkspaceWindowShell {
         }
     }
 
-    /// 在独立新窗口打开目标命名工作空间（若已打开则返回 `FocusExistingWindow`，否则派发唤醒/懒激活钩子）。
     pub fn open_space_in_new_window(
         &mut self,
         target_space_id: WorkspaceSpaceId,
@@ -1292,7 +1055,6 @@ impl WorkspaceWindowShell {
         false
     }
 
-    /// 从内置 [`ClosedTabHistory`] 弹出最新关闭条目并还原到当前工作区（对应 `Ctrl+Shift+T`）。
     pub fn reopen_last_closed<D: WorkspaceDelegate>(&mut self, delegate: &mut D) -> bool {
         let Some(entry) = self.closed_history.pop_latest() else {
             return false;
@@ -1399,35 +1161,29 @@ impl WorkspaceWindowShell {
         }
     }
 
-    /// 获取底层工作区只读引用。
     #[must_use]
     pub const fn workspace(&self) -> &Workspace {
         &self.workspace
     }
 
-    /// 获取底层工作区可变引用。
     pub fn workspace_mut(&mut self) -> &mut Workspace {
         &mut self.workspace
     }
 
-    /// 获取外壳配置只读引用。
     #[must_use]
     pub const fn config(&self) -> &WorkspaceShellConfig {
         &self.config
     }
 
-    /// 获取外壳配置可变引用。
     pub fn config_mut(&mut self) -> &mut WorkspaceShellConfig {
         &mut self.config
     }
 
-    /// 基于 `ContentId` 生成同窗内恒定不变的稳定挂载键，保证跨组/分屏迁移时零重建。
     #[must_use]
     pub const fn stable_content_mount_key(content_id: ContentId) -> u64 {
         0x5753_434D_0000_0000u64 ^ content_id.raw().wrapping_mul(0x9E37_79B9_7F4A_7C15u64)
     }
 
-    /// 返回指定业务页故障降级占位卡片上「Retry」按钮的稳定节点键。
     #[must_use]
     pub const fn content_fault_retry_key(&self, content_id: ContentId) -> u64 {
         mix_key(
@@ -1436,23 +1192,19 @@ impl WorkspaceWindowShell {
         )
     }
 
-    /// 查询指定业务页是否处于视图错误边界隔离态，若已故障则返回错误摘要。
     #[must_use]
     pub fn faulted_content_summary(&self, content_id: ContentId) -> Option<&str> {
         self.faulted_contents.get(&content_id).map(String::as_str)
     }
 
-    /// 将指定业务页标记为已故障并记录错误摘要，后续帧将直接渲染降级占位卡片。
     pub fn mark_content_faulted(&mut self, content_id: ContentId, summary: impl Into<String>) {
         self.faulted_contents.insert(content_id, summary.into());
     }
 
-    /// 清除指定业务页的故障隔离状态以便重试渲染；若先前存在故障记录则返回 `true`。
     pub fn clear_content_fault(&mut self, content_id: ContentId) -> bool {
         self.faulted_contents.remove(&content_id).is_some()
     }
 
-    /// 返回当前所有处于视图错误边界隔离态的业务页标识列表（按 `ContentId` 升序排列）。
     #[must_use]
     pub fn faulted_content_ids(&self) -> Vec<ContentId> {
         let mut ids: Vec<ContentId> = self.faulted_contents.keys().copied().collect();
@@ -1460,58 +1212,46 @@ impl WorkspaceWindowShell {
         ids
     }
 
-    /// 派生指定标签组在壳层中的确定性组键。
     #[must_use]
     pub fn group_node_key(&self, group_id: WorkspaceNodeId) -> u64 {
         mix_key(self.config.base_key ^ 0x4752_5000, group_id.raw())
     }
 
-    /// 派生指定分屏节点在壳层中的确定性容器键。
     #[must_use]
     pub fn split_node_key(&self, split_id: WorkspaceNodeId) -> u64 {
         mix_key(self.config.base_key ^ 0x5350_4C00, split_id.raw())
     }
 
-    /// 派生指定标签组内标签栏控件的确定性节点键。
     #[must_use]
     pub fn tab_strip_node_key(&self, group_id: WorkspaceNodeId) -> u64 {
         mix_key(self.group_node_key(group_id), 0x5441_4253)
     }
 
-    /// 派生指定标签组溢出下拉清单浮层的确定性节点键。
     #[must_use]
     pub fn overflow_popup_node_key(&self, group_id: WorkspaceNodeId) -> u64 {
         mix_key(self.group_node_key(group_id), 0x4F56_464C)
     }
 
-    /// 判断当前工作区是否处于多窗格分屏状态。
     #[must_use]
     pub fn is_split(&self) -> bool {
         matches!(self.workspace.root(), LayoutNode::Split(_))
     }
 
-    /// 判断当前是否处于单窗格壳层融合模式。
-    ///
-    /// 当且仅当配置与策略均开启 `shell_fusion` 且工作区顶层为单个 `TabGroup` 时返回 `true`；
-    /// 一旦分屏，自动退回标准标题栏 + 各窗格内嵌标签栏。
     #[must_use]
     pub fn is_shell_fused(&self) -> bool {
         self.config.enable_shell_fusion && self.workspace.policy().shell_fusion && !self.is_split()
     }
 
-    /// 获取沉浸式单窗格顶栏折叠状态机只读引用。
     #[must_use]
     pub const fn chrome_collapse_state(&self) -> &ChromeCollapseState {
         &self.chrome_collapse
     }
 
-    /// 查询 `L3 WindowContentOverlay` 当前是否处于激活态。
     #[must_use]
     pub const fn is_window_content_overlay_active(&self) -> bool {
         self.window_content_overlay_active
     }
 
-    /// 打开或关闭 `L3 WindowContentOverlay`；激活时立即取消进行中的底层 Tab 拖拽。
     pub fn set_window_content_overlay_active(&mut self, active: bool) {
         self.window_content_overlay_active = active;
         if active {
@@ -1520,13 +1260,11 @@ impl WorkspaceWindowShell {
         }
     }
 
-    /// 查询外部模态框遮挡开关状态。
     #[must_use]
     pub const fn is_modal_active(&self) -> bool {
         self.modal_active
     }
 
-    /// 同步外部模态框激活态；激活时立即屏蔽底层分屏与标签拖拽。
     pub fn set_modal_active(&mut self, active: bool) {
         self.modal_active = active;
         if active {
@@ -1535,13 +1273,11 @@ impl WorkspaceWindowShell {
         }
     }
 
-    /// 查询 `L2 DockingOverlay` 当前是否处于激活态。
     #[must_use]
     pub const fn is_docking_overlay_active(&self) -> bool {
         self.docking_overlay_active
     }
 
-    /// 设置 `L2 DockingOverlay` 激活态；拖拽停靠期自动强制展开沉浸顶栏。
     pub fn set_docking_overlay_active(&mut self, active: bool) {
         self.docking_overlay_active = active;
         if active {
@@ -1549,12 +1285,10 @@ impl WorkspaceWindowShell {
         }
     }
 
-    /// 设置禁止停靠悬停光标态（无预览实时停靠模式下以 `CursorKind::NotAllowed` 替代半透明红框）。
     pub fn set_dock_forbid_cursor(&mut self, forbidden: bool) {
         self.dock_forbid_cursor_active = forbidden;
     }
 
-    /// 读取当前工作区停靠禁止态覆写光标（允许态返回 `None`）。
     #[must_use]
     pub const fn dock_cursor_override(&self) -> Option<CursorKind> {
         if self.dock_forbid_cursor_active {
@@ -1564,13 +1298,11 @@ impl WorkspaceWindowShell {
         }
     }
 
-    /// 当前是否存在上层内容覆盖层或模态框正在屏蔽底层工作区（分屏分隔条与标签页）交互。
     #[must_use]
     pub fn is_underlying_interaction_blocked(&self) -> bool {
         self.window_content_overlay_active || self.modal_active
     }
 
-    /// 拖拽或右键菜单打开期间对外暴露的降噪状态：为 `true` 时自动暂停悬停预览与试听（ADR-0147）。
     #[must_use]
     pub fn is_hover_preview_suppressed(&self) -> bool {
         self.hover_preview_suppressed_override
@@ -1579,12 +1311,10 @@ impl WorkspaceWindowShell {
             || self.tab_drag.is_some_and(|session| session.dragging)
     }
 
-    /// 同步外部拖拽协调器的降噪抑制状态。
     pub fn set_hover_preview_suppressed(&mut self, suppressed: bool) {
         self.hover_preview_suppressed_override = suppressed;
     }
 
-    /// 按当前存活工作区窗口总数返回空白标题区按压拖动的实时分流策略（ADR-0054 / ADR-0067）。
     #[must_use]
     pub const fn title_bar_drag_action(&self) -> TitleBarDragAction {
         if self.live_window_count <= 1 {
@@ -1594,9 +1324,6 @@ impl WorkspaceWindowShell {
         }
     }
 
-    /// 按当前存活工作区窗口总数返回多窗标题栏智能分流模式（#587, Q2）：
-    /// - `<= 1` 窗：[`MultiWindowTitleBarDragMode::OsNativeMove`]（`software_drag = false`）
-    /// - `>= 2` 窗：[`MultiWindowTitleBarDragMode::WholeWindowDockDrag`]（`software_drag = true`）
     #[must_use]
     pub const fn title_bar_drag_mode_for_window_count(
         &self,
@@ -1605,24 +1332,20 @@ impl WorkspaceWindowShell {
         resolve_title_bar_drag_mode(live_window_count)
     }
 
-    /// 同步当前进程中存活的工作区窗口总数（`>= 2` 时标题栏自动启用软件拖拽接管）。
     pub fn set_live_window_count(&mut self, live_window_count: usize) {
         self.live_window_count = live_window_count.max(1);
     }
 
-    /// 返回当前记录的存活工作区窗口总数。
     #[must_use]
     pub const fn live_window_count(&self) -> usize {
         self.live_window_count
     }
 
-    /// 返回当前窗口总数下标题栏是否应启用软件拖拽接管。
     #[must_use]
     pub const fn uses_software_drag(&self) -> bool {
         resolve_title_bar_drag_mode(self.live_window_count).uses_software_drag()
     }
 
-    /// 导出当前窗口的冻结快照布局指标，供多窗协调器统一仲裁。
     #[must_use]
     pub fn snapshot_layout_metrics(&self) -> SnapshotLayoutMetrics {
         let fused = self.is_shell_fused();
@@ -1683,7 +1406,6 @@ impl WorkspaceWindowShell {
         }
     }
 
-    /// 导出当前窗口的冻结快照描述，供 [`crate::WorkspaceDragCoordinator`] 统一仲裁多窗停靠。
     #[must_use]
     pub fn window_snapshot_descriptor(&self, bounds: LayoutRect) -> WorkspaceWindowDescriptor {
         WorkspaceWindowDescriptor::new(
@@ -1695,31 +1417,26 @@ impl WorkspaceWindowShell {
         )
     }
 
-    /// 构造供实时停靠状态机 [`LiveTabDragSession`] 使用的 [`LiveWindowEntry`]。
     #[must_use]
     pub fn live_window_entry(&self, bounds: LayoutRect) -> LiveWindowEntry {
         self.window_snapshot_descriptor(bounds).into_live_entry()
     }
 
-    /// 获取当前正在进行的 Tab 拖拽会话（仅用于状态查询与测试验证）。
     #[must_use]
     pub const fn active_tab_drag(&self) -> Option<ShellTabDragSession> {
         self.tab_drag
     }
 
-    /// 获取当前悬停在 `×` 关闭按钮上的 `(group_id, slot_id)`。
     #[must_use]
     pub const fn hovered_close_slot(&self) -> Option<(WorkspaceNodeId, SlotId)> {
         self.hovered_close_slot
     }
 
-    /// 获取当前打开溢出下拉清单的标签组标识。
     #[must_use]
     pub const fn open_overflow_menu_group(&self) -> Option<WorkspaceNodeId> {
         self.overflow_menu_group
     }
 
-    /// 获取指定标签组当前的横向滚动偏移（dp）。
     #[must_use]
     pub fn tab_scroll_offset(&self, group_id: WorkspaceNodeId) -> f32 {
         self.tab_scroll_offsets
@@ -1728,13 +1445,11 @@ impl WorkspaceWindowShell {
             .unwrap_or(0.0)
     }
 
-    /// 获取上一帧融合标题栏的互补热区布局快照。
     #[must_use]
     pub fn last_fused_layout(&self) -> Option<&FusedTitleBarLayout> {
         self.last_fused_layout.as_ref()
     }
 
-    /// 配置融合标题栏可选自适应内联槽位（传入 `None` 时关闭并立即回落为纯拖动带）。
     pub fn set_title_bar_inline_slot_spec(&mut self, spec: Option<TitleBarInlineSlotSpec>) {
         if spec.is_none() {
             self.last_inline_slot_docked = false;
@@ -1742,7 +1457,6 @@ impl WorkspaceWindowShell {
         self.inline_slot_spec = spec;
     }
 
-    /// 返回上一帧融合标题栏内联槽位矩形（未停靠或未启用时返回 `None`）。
     #[must_use]
     pub fn title_bar_inline_slot_rect(&self) -> Option<Rect> {
         self.last_fused_layout
@@ -1750,37 +1464,31 @@ impl WorkspaceWindowShell {
             .and_then(|layout| layout.inline_slot_rect)
     }
 
-    /// 返回上一帧融合标题栏内联槽位是否处于停靠状态。
     #[must_use]
     pub const fn is_title_bar_inline_slot_docked(&self) -> bool {
         self.last_inline_slot_docked
     }
 
-    /// 获取最近一帧窗口级垂直标签栏布局快照。
     #[must_use]
     pub fn last_vertical_strip_layout(&self) -> Option<&VerticalTabStripLayout> {
         self.last_vertical_strip_layout.as_ref()
     }
 
-    /// 当前是否处于折叠垂直栏悬停亚克力浮层展开态。
     #[must_use]
     pub const fn is_vertical_hover_flyout_open(&self) -> bool {
         self.vertical_hover_state.flyout_open
     }
 
-    /// 获取折叠垂直栏 `120ms` 展开 / `200ms` 收起与锁定防抖状态机快照。
     #[must_use]
     pub const fn vertical_hover_state(&self) -> VerticalTabStripHoverState {
         self.vertical_hover_state
     }
 
-    /// 当前折叠垂直栏悬停亚克力浮层是否已完成 `120ms` 展开并处于稳态。
     #[must_use]
     pub const fn is_vertical_hover_flyout_steady(&self) -> bool {
         self.vertical_hover_state.is_expand_steady()
     }
 
-    /// 判断当前是否有右键菜单、浮层、色彩组编辑气泡或拖拽会话锁定垂直栏悬停展开态。
     #[must_use]
     pub const fn is_vertical_hover_locked(&self) -> bool {
         self.context_menu.is_open()
@@ -1811,7 +1519,6 @@ impl WorkspaceWindowShell {
         pos.x >= 0.0 && pos.x <= hit_w && pos.y >= top_y && pos.y <= self.last_viewport.height()
     }
 
-    /// 按帧推进未固定垂直标签栏的 `120ms` 悬停展开 / `200ms` 移出收起状态机。
     pub fn advance_vertical_hover(&mut self, dt_ms: f32) -> bool {
         if !self.workspace.policy().vertical_tabs || self.workspace.policy().vertical_strip_pinned {
             if self.vertical_hover_state.flyout_open {
@@ -1828,20 +1535,17 @@ impl WorkspaceWindowShell {
             .advance(dt_ms, pointer_inside, locked)
     }
 
-    /// 一键切换垂直/水平标签栏布局。
     pub fn toggle_vertical_tabs(&mut self) -> bool {
         self.vertical_hover_state.force_close();
         let _ = self.finish_vertical_resize_drag();
         self.workspace.toggle_vertical_tabs()
     }
 
-    /// 切换垂直标签栏固定展开/折叠窄条状态。
     pub fn toggle_vertical_strip_pinned(&mut self) -> bool {
         self.vertical_hover_state.force_close();
         self.workspace.toggle_vertical_strip_pinned()
     }
 
-    /// 分发并执行标准 [`WorkspaceCommand`]（当前优先覆盖垂直标签栏与固定态切换）。
     pub fn execute_command<D: WorkspaceDelegate>(
         &mut self,
         command: &WorkspaceCommand,
@@ -1861,19 +1565,16 @@ impl WorkspaceWindowShell {
         }
     }
 
-    /// 查询上一帧级联传递给指定标签组的 `top_inset`（dp）。
     #[must_use]
     pub fn rendered_top_inset(&self, group_id: WorkspaceNodeId) -> Option<f32> {
         self.rendered_top_insets.get(&group_id).copied()
     }
 
-    /// 查询上一帧为指定标签组解析的嵌套视觉度量（含深度与递进主题 Token）。
     #[must_use]
     pub fn rendered_depth_metrics(&self, group_id: WorkspaceNodeId) -> Option<NestedFrameMetrics> {
         self.rendered_depth_tokens.get(&group_id).copied()
     }
 
-    /// 将队列中待提交的受控分屏权重回写到 `Workspace`（单次原子事务）。
     pub fn flush_pending_split_commits(&mut self) -> bool {
         let commits: Vec<PendingSplitCommit> = {
             let mut guard = self
@@ -1907,7 +1608,6 @@ impl WorkspaceWindowShell {
         changed
     }
 
-    /// 处理应用事件，驱动沉浸顶栏状态机、热区互补交互、滚轮滚动、溢出菜单、`Esc` 取消链与遮挡屏蔽。
     pub fn handle_event<D: WorkspaceDelegate>(
         &mut self,
         event: &AppEvent,
@@ -1919,7 +1619,6 @@ impl WorkspaceWindowShell {
             outcome.dirty |= DirtyFlags::LAYOUT;
         }
 
-        // 每次事件前同步检查分屏自动展开不变量。
         if self.is_split() && self.chrome_collapse.phase() != ChromeCollapsePhase::Expanded {
             self.chrome_collapse.force_expand();
             outcome.dirty |= DirtyFlags::LAYOUT;
@@ -2136,8 +1835,6 @@ impl WorkspaceWindowShell {
                 button: PointerButton::Right,
                 ..
             } => {
-                // 右键上下文菜单统一收口至 `AppEvent::ContextMenu`（右键释放阶段）；
-                // 右键按下仅在活跃拖拽态下取消拖拽，避免按下与松开双入口。
                 if self.tab_drag.is_some()
                     || self.docking_overlay_active
                     || self.multi_split_gutter_drag.is_some()
@@ -2182,7 +1879,6 @@ impl WorkspaceWindowShell {
                 ..
             } => {
                 self.last_pointer_pos = Some(*pos);
-                // 组编辑弹窗打开时，左键点击弹窗外部任意位置立即提交并关闭弹窗，消费事件阻止焦点穿透至编辑器。
                 if self.color_group_editor.is_some() {
                     let in_popover = self
                         .last_color_group_editor_rect
@@ -2208,7 +1904,6 @@ impl WorkspaceWindowShell {
                     return outcome;
                 };
 
-                // L3 内容覆盖层或 L5 模态框激活时，强制阻断底层工作区 Tab 起拖与切换。
                 if self.is_underlying_interaction_blocked() {
                     let cleared_pressed = self.pressed_tab_strip_node.take().is_some();
                     let cleared_hovered = self.hovered_tab_strip_node.take().is_some();
@@ -2230,7 +1925,6 @@ impl WorkspaceWindowShell {
                     outcome.dirty |= DirtyFlags::PAINT;
                 }
 
-                // 命中 N 路分屏（`N >= 3`）相邻分隔条热区：双击等分复位，单击启动可拖拽分隔条调整。
                 if let Some((split_id, divider_index)) =
                     self.resolve_multi_split_gutter_node(hit_node)
                 {
@@ -2280,7 +1974,6 @@ impl WorkspaceWindowShell {
                     }
                 }
 
-                // 命中垂直标签栏右边缘调宽手柄（160..=360dp）：双击复位默认宽度，单击启动拖拽。
                 if self.workspace.policy().vertical_tabs
                     && self.workspace.policy().vertical_strip_pinned
                 {
@@ -2317,7 +2010,6 @@ impl WorkspaceWindowShell {
                     }
                 }
 
-                // 命中 `×` 关闭钮：明确禁止 Tab 起拖，等待 Click 触发关闭。
                 if let Some((group_id, slot_id)) = self.resolve_close_node(hit_node) {
                     self.hovered_close_slot = Some((group_id, slot_id));
                     self.tab_drag = None;
@@ -2325,7 +2017,6 @@ impl WorkspaceWindowShell {
                     return outcome;
                 }
 
-                // 命中色彩组标题头药丸：记录整组拖拽会话（未跨阈值单击仍触发折叠切换，跨阈值后整组重排/拆窗/停靠）。
                 if let Some((group_id, cg_id)) = self.resolve_color_group_header_node(hit_node)
                     && let Some(first_slot) = self
                         .workspace
@@ -2348,8 +2039,6 @@ impl WorkspaceWindowShell {
                     return outcome;
                 }
 
-                // 命中 Tab 卡片主体：仅记录潜在起拖起点，延迟至无拖拽单击（Click）时再切换激活，
-                // 避免起拖未激活标签时瞬间切走当前展开的嵌套工作台导致无法向其拖入。
                 if let Some((group_id, slot_id)) = self.resolve_tab_card_node(hit_node) {
                     let is_vertical = self.workspace.policy().vertical_tabs
                         && group_id == self.workspace.focused_group_id();
@@ -2410,7 +2099,6 @@ impl WorkspaceWindowShell {
                 }
             }
             AppEvent::Click { node, .. } => {
-                // 优先处理页级错误边界占位卡片上的「Retry」按钮点击：清除故障隔离并触发重绘。
                 if !self.faulted_contents.is_empty() {
                     let matched_content = self
                         .faulted_contents
@@ -2425,7 +2113,6 @@ impl WorkspaceWindowShell {
                     }
                 }
 
-                // 优先处理 L5 色彩组「重命名与 9 色配色」内联气泡交互。
                 if self.color_group_editor.is_some() {
                     let input_key = self.color_group_editor_input_key();
                     if let Some(action) =
@@ -2453,7 +2140,6 @@ impl WorkspaceWindowShell {
                                 }
                                 ColorGroupEditorAction::CloseGroupTabs
                                 | ColorGroupEditorAction::DeleteGroup => {
-                                    // 当前无独立已保存组库，`DeleteGroup` 与 `CloseGroupTabs` 均安全关闭组内全部标签页并移除组定义。
                                     self.close_color_group_for_editor(
                                         editor.group_id,
                                         editor.color_group_id,
@@ -2496,7 +2182,6 @@ impl WorkspaceWindowShell {
                     }
                 }
 
-                // 优先处理左上角「标签操作与跨空间搜索」浮层点击。
                 if self.tab_actions_flyout.open {
                     let flyout_base = self.config.base_key;
                     if *node
@@ -2591,7 +2276,6 @@ impl WorkspaceWindowShell {
                                 let gid = WorkspaceNodeId::new(entry.group_id);
                                 let sid = SlotId::new(entry.slot_id);
                                 self.close_tab_internal(gid, sid, delegate, &mut outcome);
-                                // 保持浮层打开并即时刷新列表，同时校正可能越界的高亮索引。
                                 let updated_rows = self.build_tab_flyout_rows(delegate);
                                 if let Some(h) = self.tab_actions_flyout.highlighted_row {
                                     if updated_rows.is_empty() {
@@ -2623,7 +2307,6 @@ impl WorkspaceWindowShell {
                     }
                 }
 
-                // 优先处理左上角「命名工作空间切换与管理」浮层点击。
                 if self.workspace_spaces_flyout.open {
                     let flyout_base = self.config.base_key;
                     if *node == workspace_spaces_flyout_new_space_node(flyout_base) {
@@ -2715,7 +2398,6 @@ impl WorkspaceWindowShell {
                     }
                 }
 
-                // 优先处理 L5 溢出下拉清单条目点击。
                 if let Some((group_id, slot_id)) = self.resolve_overflow_item_node(*node) {
                     if self.workspace.activate_tab(group_id, slot_id).is_ok() {
                         self.scroll_tab_into_view(group_id, slot_id);
@@ -2726,12 +2408,10 @@ impl WorkspaceWindowShell {
                     return outcome;
                 }
 
-                // L3/L5 激活时忽略底层标签栏点击。
                 if self.is_underlying_interaction_blocked() {
                     return outcome;
                 }
 
-                // 点击窗口顶层左上角「命名工作区切换药丸」：打开/关闭工作区管理浮层。
                 if *node == self.workspace_switcher_pill_key() {
                     self.toggle_workspace_spaces_flyout();
                     outcome.handled = true;
@@ -2739,7 +2419,6 @@ impl WorkspaceWindowShell {
                     return outcome;
                 }
 
-                // 点击垂直标签栏固定/折叠切换钮。
                 if self.workspace.policy().vertical_tabs {
                     let v_group_key = self.group_node_key(self.workspace.focused_group_id());
                     if *node == vertical_tab_pin_toggle_node(v_group_key) {
@@ -2750,7 +2429,6 @@ impl WorkspaceWindowShell {
                     }
                 }
 
-                // 点击水平或垂直标签栏常驻 Tab 管理器下拉入口按钮：锚定按钮矩形展开/收起完整综合浮层。
                 if let Some(group_id) = self.resolve_overflow_button_node(*node) {
                     let same_group = self.tab_actions_flyout.open
                         && self.tab_actions_flyout.tab_list_group_id == Some(group_id.raw());
@@ -2778,7 +2456,6 @@ impl WorkspaceWindowShell {
                     return outcome;
                 }
 
-                // 点击溢出态 `<` 横向滚动按钮：向左步进一个标签宽度。
                 if let Some(group_id) = self.resolve_scroll_left_button_node(*node) {
                     if let Some(layout) = self.compute_strip_layout_for_group(group_id, delegate) {
                         let next_scroll = layout.step_scroll_left();
@@ -2789,7 +2466,6 @@ impl WorkspaceWindowShell {
                     return outcome;
                 }
 
-                // 点击溢出态 `>` 横向滚动按钮：向右步进一个标签宽度。
                 if let Some(group_id) = self.resolve_scroll_right_button_node(*node) {
                     if let Some(layout) = self.compute_strip_layout_for_group(group_id, delegate) {
                         let next_scroll = layout.step_scroll_right();
@@ -2800,7 +2476,6 @@ impl WorkspaceWindowShell {
                     return outcome;
                 }
 
-                // 点击色彩组标题行右侧 `+` 按钮：在组内新建默认标签页。
                 if let Some((group_id, cg_id)) = self.resolve_color_group_add_node(*node) {
                     if let Some(new_cid) = delegate.create_default_content()
                         && let Ok(new_slot_id) = self.workspace.add_tab(group_id, new_cid, false)
@@ -2814,7 +2489,6 @@ impl WorkspaceWindowShell {
                     return outcome;
                 }
 
-                // 点击色彩组标题行右侧 `✎` 编辑按钮：立即弹出内联重命名与 9 色色板气泡。
                 if let Some((group_id, cg_id)) = self.resolve_color_group_edit_node(*node) {
                     let anchor_pos = self.last_pointer_pos.unwrap_or(Vec2::new(64.0, 64.0));
                     if self.open_color_group_editor_for(group_id, cg_id, anchor_pos) {
@@ -2824,7 +2498,6 @@ impl WorkspaceWindowShell {
                     return outcome;
                 }
 
-                // 点击标签色彩组胶囊头：切换组折叠态（允许折叠包含激活标签的组）。
                 if let Some((group_id, cg_id)) = self.resolve_color_group_header_node(*node) {
                     if self
                         .workspace
@@ -2837,7 +2510,6 @@ impl WorkspaceWindowShell {
                     return outcome;
                 }
 
-                // 点击 `+` 新建标签按钮：宿主返回非空菜单项时弹出锚定菜单，为空时回退调用 delegate.create_default_content()。
                 if let Some(group_id) = self.resolve_add_button_node(*node) {
                     if self.context_menu.is_open_for_anchor(*node) {
                         let _ = self
@@ -2882,7 +2554,6 @@ impl WorkspaceWindowShell {
                     return outcome;
                 }
 
-                // 点击 `+ | v` 附属下拉按钮：向宿主请求下拉菜单项并在非空时弹出锚定菜单。
                 if let Some(group_id) = self.resolve_add_dropdown_button_node(*node) {
                     if self.context_menu.is_open_for_anchor(*node) {
                         let _ = self
@@ -2923,14 +2594,12 @@ impl WorkspaceWindowShell {
                     return outcome;
                 }
 
-                // 点击 `×` 关闭钮：经 `before_close` -> `close_tab` -> `ClosedTabHistory` -> `on_lifecycle_event` 闭环。
                 if let Some((group_id, slot_id)) = self.resolve_close_node(*node) {
                     self.close_tab_internal(group_id, slot_id, delegate, &mut outcome);
                     outcome.handled = true;
                     return outcome;
                 }
 
-                // 点击 Tab 卡片主体：切换激活标签并聚焦窗格。
                 if let Some((group_id, slot_id)) = self.resolve_tab_card_node(*node) {
                     if self.workspace.activate_tab(group_id, slot_id).is_ok() {
                         outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
@@ -3056,7 +2725,6 @@ impl WorkspaceWindowShell {
                 if self.is_underlying_interaction_blocked() {
                     return outcome;
                 }
-                // 活跃 Tab 拖拽中滚轮步进嵌套层级并吞掉背景滚动。
                 if let Some(session) = self.tab_drag
                     && session.dragging
                 {
@@ -3242,8 +2910,6 @@ impl WorkspaceWindowShell {
                         }
                         AppKey::Space if !self.tab_actions_flyout.search.is_composing() => {
                             let rows = self.build_tab_flyout_rows(delegate);
-                            // 仅在用户通过方向键显式高亮分组标题行时切换折叠；
-                            // 其余情况放行给搜索输入框正常输入空格。
                             let explicit_section_header = self
                                 .tab_actions_flyout
                                 .highlighted_row
@@ -3358,7 +3024,6 @@ impl WorkspaceWindowShell {
                     }
                 }
 
-                // 色彩组「重命名与配色」气泡键盘编辑处理（Enter 提交、Backspace/Delete 删除、Ctrl+A 全选）。
                 if *pressed {
                     if let Some(editor) = self.color_group_editor.as_mut() {
                         if editor.title_edit.is_editing() {
@@ -3394,7 +3059,6 @@ impl WorkspaceWindowShell {
                     }
                 }
 
-                // 垂直标签栏右边缘分割条聚焦时的键盘方向键微调、端点跳转与复位。
                 if *pressed
                     && !self.is_underlying_interaction_blocked()
                     && self.workspace.policy().vertical_tabs
@@ -3437,7 +3101,6 @@ impl WorkspaceWindowShell {
                     }
                 }
 
-                // 活跃 Tab 拖拽中的方向键层级步进与修饰键（Ctrl/Alt）实时刷新。
                 if let Some(session) = self.tab_drag
                     && session.dragging
                 {
@@ -3610,20 +3273,14 @@ impl WorkspaceWindowShell {
             _ => {}
         }
 
-        // 静默读取一次 ctx 以保持签名一致并便于后续扩展窗口命令协同。
         let _ = ctx.window_focused;
         outcome
     }
 
-    /// 渲染完整工作区窗口外壳（无自定义 `WindowContentOverlay` 内容时的便捷入口）。
     pub fn render<D: WorkspaceDelegate>(&mut self, ui: &mut ViewBuilder<'_>, delegate: &mut D) {
         self.render_with_overlay(ui, delegate, |_| {});
     }
 
-    /// 渲染完整工作区窗口外壳，并在 `L3 WindowContentOverlay` 激活时通过 `render_overlay` 绘制全窗覆盖内容。
-    ///
-    /// 严格按照 6 级标准 Z 序插槽发射：
-    /// `L0 WorkspacePane < L1 FusedTabStrip < L2 DockingOverlay < L3 WindowContentOverlay < L4 TitleBarControls < L5 ModalPopup`。
     pub fn render_with_overlay<D: WorkspaceDelegate>(
         &mut self,
         ui: &mut ViewBuilder<'_>,
@@ -3645,7 +3302,6 @@ impl WorkspaceWindowShell {
         self.add_button_anchors.clear();
         self.add_dropdown_anchors.clear();
 
-        // 同步强制展开不变量（分屏 / 拖拽停靠期）。
         if self.is_split()
             || self.docking_overlay_active
             || self.tab_drag.is_some_and(|s| s.dragging)
@@ -3680,10 +3336,8 @@ impl WorkspaceWindowShell {
         } else {
             1.0
         };
-        // 将当前自绘标题栏有效高度同步至 DevTools 右侧抽屉顶部避让，保护右上角窗口控制按钮。
         ui.set_devtools_top_inset(effective_bar_h);
 
-        // 根外壳容器：强制 `min_size = 0 + CLIP`。
         let mut shell_desc = RawNodeDesc::container()
             .column()
             .width(Dim::percent(100.0))
@@ -3696,7 +3350,6 @@ impl WorkspaceWindowShell {
         }
 
         let shell_root_key = self.config.base_key;
-        // 实时停靠直接原地修改真实工作区树，绝不渲染 predicted_layout 伪树或半透明预览框。
         let root_tree = self.workspace.root().clone();
         let zoomed_group = self.workspace.zoomed_group_id();
 
@@ -3717,7 +3370,6 @@ impl WorkspaceWindowShell {
         ui.container(shell_root_key, shell_desc, |root_ui| {
             if vertical_tabs {
                 if fused {
-                    // 单窗格垂直栏融合态：左侧全高垂直栏（左上角预留菜单/工作空间槽位），右侧顶部为拖动区 + 窗口控制钮。
                     let mut split_row_desc = RawNodeDesc::container()
                         .row()
                         .width(Dim::percent(100.0))
@@ -3953,7 +3605,6 @@ impl WorkspaceWindowShell {
                         },
                     );
                 } else {
-                    // 多窗格 N 路分屏垂直栏态：顶部标准标题栏，下方左侧垂直栏展示聚焦/主窗格，其余窗格保持紧凑水平条。
                     let active_cid = self.active_focused_content_id();
                     let title = delegate.window_title(active_cid);
                     let mut tb_desc = TitleBarDesc::new(title);
@@ -4154,9 +3805,6 @@ impl WorkspaceWindowShell {
                     );
                 }
             } else {
-                // ----------------------------------------------------------------
-                // L1 + L4：顶栏（单窗格壳层融合 或 分屏标准标题栏）
-                // ----------------------------------------------------------------
                 if fused {
                     if let LayoutNode::TabGroup(root_group) = &root_tree {
                         let group_key = self.group_node_key(root_group.id);
@@ -4232,7 +3880,6 @@ impl WorkspaceWindowShell {
                         self.last_fused_layout = Some(fused_layout);
                         self.strip_rects.insert(root_group.id, bar_rect);
 
-                        // 注册标题栏冒泡兜底：双击空白拖动带触发 `ToggleMaximize`，按压拖动按多窗态切换原生或软件拖拽。
                         root_ui.register_title_bar_binding_with_meta(
                             TITLE_BAR_DRAG_ID,
                             caption.minimize_id,
@@ -4253,7 +3900,6 @@ impl WorkspaceWindowShell {
                         fused_bar_desc.flex_shrink = 0.0;
 
                         root_ui.container(TITLE_BAR_DRAG_ID, fused_bar_desc, |bar| {
-                            // L1 融合标签条 + 严格互补的空白拖动区。
                             let mut strip_widget = WorkspaceTabStripWidget::fused(
                                 group_key,
                                 items,
@@ -4282,7 +3928,6 @@ impl WorkspaceWindowShell {
                                 .height(Dim::px(effective_bar_h));
                             bar.add_with_layout(strip_key, strip_layout_desc, strip_widget);
 
-                            // 窗口顶层左上角「命名工作区切换药丸」（每窗唯一，受 show_workspace_switcher_pill 控制）。
                             if effective_bar_h > 1.0 && self.config.show_workspace_switcher_pill {
                                 let pill_h = 24.0_f32.min((effective_bar_h - 4.0).max(16.0));
                                 let pill_y = (effective_bar_h - pill_h) * 0.5;
@@ -4293,7 +3938,6 @@ impl WorkspaceWindowShell {
                                 );
                             }
 
-                            // L4 系统窗口控制按钮组（贴齐右上角，始终位于 L3 内容覆盖层之上）。
                             if effective_bar_h > 1.0 {
                                 let caption_w = caption.total_width();
                                 let caption_desc =
@@ -4318,7 +3962,6 @@ impl WorkspaceWindowShell {
                         });
                     }
                 } else {
-                    // 非融合态（多窗格分屏或配置关闭融合）：退回标准标题栏，各窗格自带内嵌标签栏。
                     let active_cid = self.active_focused_content_id();
                     let title = delegate.window_title(active_cid);
                     let mut tb_desc = TitleBarDesc::new(title);
@@ -4343,9 +3986,6 @@ impl WorkspaceWindowShell {
                     }
                 }
 
-                // ----------------------------------------------------------------
-                // L0：工作区内容主体（递归渲染 LayoutNode，强制 min_size = 0 + CLIP）
-                // ----------------------------------------------------------------
                 let body_rect = Rect::new(
                     0.0,
                     effective_bar_h,
@@ -4363,7 +4003,6 @@ impl WorkspaceWindowShell {
                 body_desc.flex_shrink = 1.0;
 
                 root_ui.container(mix_key(shell_root_key, 0x424F_4459), body_desc, |body_ui| {
-                    // 若存在 Pane Zoom 放大态，仅全幅渲染该目标标签组。
                     if let Some(zoom_id) = zoomed_group {
                         if let Some(group) = root_tree.find_group(zoom_id) {
                             let depth = root_tree.group_nesting_depth(zoom_id).unwrap_or(0);
@@ -4393,10 +4032,6 @@ impl WorkspaceWindowShell {
                 });
             }
 
-            // ----------------------------------------------------------------
-            // L2：Fluent 2 分屏预览叠加层（严格在目标窗自身 `WorkspaceZLayer::DockingOverlay`，
-            //     z = 620 绘制；绝不新建独立原生浮窗，遵循 ADR-0132 单表面所有权）。
-            // ----------------------------------------------------------------
             let _ = self
                 .docking_preview_motion
                 .step(preview_dt_secs, root_ui.ctx.motion_policy);
@@ -4429,9 +4064,6 @@ impl WorkspaceWindowShell {
                 );
             }
 
-            // ----------------------------------------------------------------
-            // L3：WindowContentOverlay（位于 L0/L1/L2 之上、L4 窗口控制钮之下）
-            // ----------------------------------------------------------------
             if self.window_content_overlay_active {
                 let top_inset = effective_bar_h.clamp(0.0, viewport.height().max(0.0));
                 let overlay_rect = Rect::new(
@@ -4473,9 +4105,6 @@ impl WorkspaceWindowShell {
                 );
             }
 
-            // ----------------------------------------------------------------
-            // L5：窄分屏标签溢出下拉清单浮层（挂载于 OverlayManager 顶层）
-            // ----------------------------------------------------------------
             if let Some(ov_group_id) = self.overflow_menu_group {
                 if let Some(group) = root_tree.find_group(ov_group_id) {
                     let group_key = self.group_node_key(ov_group_id);
@@ -4537,9 +4166,6 @@ impl WorkspaceWindowShell {
                 }
             }
 
-            // ----------------------------------------------------------------
-            // L5：标准标签与色彩组标题头右键上下文菜单（复用 ViewBuilder::context_menu）
-            // ----------------------------------------------------------------
             if self.context_menu.is_open() {
                 if self.context_menu.is_target_valid(&self.workspace) {
                     let menu_key = self.context_menu_key();
@@ -4557,9 +4183,6 @@ impl WorkspaceWindowShell {
                 }
             }
 
-            // ----------------------------------------------------------------
-            // L5：Edge 风格色彩组内联编辑气泡（名称输入 + 9 色真实组色板 + Ungroup / Close Group）
-            // ----------------------------------------------------------------
             if let Some(editor) = self.color_group_editor.clone() {
                 let anchor_rect = Rect::new(editor.anchor_pos.x, editor.anchor_pos.y, 1.0, 1.0);
                 let selected_idx = TabGroupColor::presets()
@@ -4595,9 +4218,6 @@ impl WorkspaceWindowShell {
                 self.last_color_group_editor_rect = None;
             }
 
-            // ----------------------------------------------------------------
-            // L5：左上角「标签操作与跨空间搜索」浮层（OverlaySurface::popover + 亚克力）
-            // ----------------------------------------------------------------
             if self.tab_actions_flyout.open {
                 let anchor_rect = self
                     .tab_actions_flyout
@@ -4632,9 +4252,6 @@ impl WorkspaceWindowShell {
                 );
             }
 
-            // ----------------------------------------------------------------
-            // L5：左上角「命名工作空间切换与管理」浮层（OverlaySurface::popover + 亚克力）
-            // ----------------------------------------------------------------
             if self.workspace_spaces_flyout.open {
                 let anchor_rect = self
                     .tab_actions_flyout
@@ -4662,8 +4279,6 @@ impl WorkspaceWindowShell {
                     spaces_widget,
                 );
             }
-
-            // 工作区实时拖拽已按 ADR-0067 全面废除壳内 DragFeedbackHud 与 TearOutPreview 渲染。
         });
     }
 
@@ -4747,7 +4362,6 @@ impl WorkspaceWindowShell {
         let max_ratio = self.workspace.policy().max_split_ratio as f32;
         let min_extent = self.workspace.policy().min_pane_extent as f32;
 
-        // 2 路分屏直接使用受控 `SplitPane`；3 路及以上展平分屏递归等权/按权重排布并强制 `min_size = 0 + CLIP`。
         if split.children.len() == 2 {
             let ratio = split.weights.first().copied().unwrap_or(0.5) as f32;
             let axis = if is_horizontal {
@@ -4838,7 +4452,6 @@ impl WorkspaceWindowShell {
             return;
         }
 
-        // N 路展平分屏（N >= 3）：在每对相邻子窗格 `(i, i + 1)` 之间真实发射可拖拽分隔条热区，并回写 `commit_split_weights`。
         self.multi_split_bounds
             .insert(split.id, (bounds, is_horizontal));
         let mut container_desc = if is_horizontal {
@@ -4910,7 +4523,6 @@ impl WorkspaceWindowShell {
                     );
                 });
 
-                // 在相邻子窗格 `(idx, idx + 1)` 之间直接使用官方 `SplitterBar` 控件。
                 if idx + 1 < child_count {
                     cursor += SPLIT_HANDLE;
                     let gutter_key = self.multi_split_gutter_node_key(split.id, idx);
@@ -5027,7 +4639,6 @@ impl WorkspaceWindowShell {
         );
         ui.focus_scope(group_scope, |scope_ui| {
             scope_ui.container(group_key, pane_desc, |pane_ui| {
-                // 窗格背景与聚焦轻量高亮边框（按嵌套深度递进主题 Token）。
                 let frame_desc = RawNodeDesc::container()
                     .absolute()
                     .inset(Edges::all(0.0))
@@ -5039,7 +4650,6 @@ impl WorkspaceWindowShell {
                     WorkspacePaneFrameWidget::new(depth, is_focused).with_split(is_split),
                 );
 
-                // 非融合态：发射窗格内嵌标签栏（支持 100..=240dp 钳制、横向滚动与右侧溢出清单）。
                 if !omit_horizontal_strip {
                     let items = self.build_tab_items_with_assets(
                         group,
@@ -5125,7 +4735,6 @@ impl WorkspaceWindowShell {
                     bounds.width().max(1.0),
                     (bounds.height() - own_header_h).max(1.0),
                 );
-                // 窗格内容区：显式定高避免 `height: 100%` 嵌套子树在 `CLIP` 下塌陷为 0px，并严格保持 `min_size = 0 + CLIP`。
                 let mut content_desc = RawNodeDesc::container()
                     .column()
                     .width(Dim::percent(100.0))
@@ -5174,9 +4783,6 @@ impl WorkspaceWindowShell {
                             let group_id = group.id;
                             let default_inset = self.config.default_content_inset;
                             let mut newly_faulted: Vec<(ContentId, String)> = Vec::new();
-                            // 关键不变量：外层接入方向自适应 `content_transition_host` 驱动双轨转场与
-                            // `ScopedFreeze` 作用域保活；内部仍脱离父级键作用域直接以 `ContentId`
-                            // 派生稳定根作用域挂载，保证同窗跨组/分屏迁移时 100% 零重建。
                             pane_ui.container(
                                 mix_key(group_key, 0x434F_4E54),
                                 content_desc,
@@ -5276,7 +4882,6 @@ impl WorkspaceWindowShell {
                             }
                         }
                         TabSlotKind::Nested(sub_tree) => {
-                            // 嵌套工作台：自动递增深度并级联传递累计 `top_inset` 避让外层标题栏。
                             pane_ui.container(
                                 mix_key(group_key, 0x4E45_5354),
                                 content_desc,
@@ -5300,7 +4905,6 @@ impl WorkspaceWindowShell {
         });
     }
 
-    /// 渲染页级错误边界降级占位卡片（展示错误摘要与可点击的「Retry」按钮）。
     fn render_content_fault_placeholder(
         ui: &mut ViewBuilder<'_>,
         content_id: ContentId,
@@ -5491,7 +5095,6 @@ impl WorkspaceWindowShell {
         }
     }
 
-    /// 向当前帧 `ViewBuilder` 注册所有可关闭标签页卡片与关闭按钮的指针目标上下文（覆盖水平与垂直标签栏）。
     fn register_closable_tab_pointer_targets<D: WorkspaceDelegate>(
         &self,
         ui: &mut ViewBuilder<'_>,
@@ -5733,7 +5336,6 @@ impl WorkspaceWindowShell {
         None
     }
 
-    /// 打开指定色彩组的内联重命名与 9 色色板编辑气泡。
     pub fn open_color_group_editor_for(
         &mut self,
         group_id: WorkspaceNodeId,
@@ -5762,7 +5364,6 @@ impl WorkspaceWindowShell {
         true
     }
 
-    /// 从单一权威源 `LiveTabDragSession` 镜像慢拖成组/入组双标签预览态，单窗与多窗桥接模式一致。
     fn sync_slow_drag_group_preview(&mut self) -> bool {
         let prev_preview = self.group_merge_preview;
         let next_preview = self
@@ -5779,7 +5380,6 @@ impl WorkspaceWindowShell {
         self.group_merge_preview != prev_preview
     }
 
-    /// 依据 `LiveTabDragSession::slow_drag_remaining_dwell_ms` 向宿主调度静止悬停 `400ms` 唤醒定时器。
     fn schedule_slow_drag_dwell_wake(&mut self, ctx: &mut AppContext) {
         let Some(remaining_ms) = self.slow_drag_remaining_dwell_ms() else {
             self.cancel_slow_drag_dwell_wake(ctx);
@@ -5803,14 +5403,12 @@ impl WorkspaceWindowShell {
         self.slow_drag_dwell_timer = Some((token, target_deadline));
     }
 
-    /// 取消尚未触发的慢拖静止悬停唤醒定时器。
     fn cancel_slow_drag_dwell_wake(&mut self, ctx: &mut AppContext) {
         if let Some((token, _)) = self.slow_drag_dwell_timer.take() {
             ctx.cancel_timer(token);
         }
     }
 
-    /// 复用既有策略安全关闭色彩组内全部标签页并移除组定义。
     fn close_color_group_for_editor<D: WorkspaceDelegate>(
         &mut self,
         group_id: WorkspaceNodeId,
@@ -5866,7 +5464,6 @@ impl WorkspaceWindowShell {
         }
     }
 
-    /// 将指定色彩组作为整组（单条请求）入队至 `pending_new_window_menu_requests` 以移动到新窗口。
     fn enqueue_move_color_group_to_new_window(
         &mut self,
         group_id: WorkspaceNodeId,
@@ -6335,7 +5932,6 @@ impl WorkspaceWindowShell {
         }
         self.last_live_drag_step = step;
 
-        // 单一事实源：直接消费 `LiveTabDragSession` 结算出的新建色彩组 ID，禁止二次改树覆盖。
         if let Some(new_cg_id) = created_color_group_id {
             let target_group_id = self
                 .workspace
@@ -6368,11 +5964,9 @@ impl WorkspaceWindowShell {
         self.live_drag_slot_pinned = false;
         self.live_drag_slot_singleton = false;
         if let Some((_, start_w)) = self.vertical_resize_drag.take() {
-            // 失焦/取消时立即回滚垂直标签栏宽度。
             self.workspace.set_vertical_strip_width_dp(start_w);
         }
         if let Some(gutter) = self.multi_split_gutter_drag.take() {
-            // 失焦/取消时立即回滚 N 路分屏权重。
             if let Some(split) = self.workspace.root().find_split(gutter.split_id) {
                 if gutter.divider_index + 1 < split.weights.len()
                     && gutter.divider_index < gutter.baseline_weights.len()
@@ -7351,7 +6945,6 @@ mod tests {
         let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
         let group_key = shell.group_node_key(gid);
 
-        // 1. 右键按下不打开菜单，仅在统一 ContextMenu 阶段打开并执行 Pin tab
         let card0 = workspace_tab_card_node(group_key, slots[0].raw());
         let rdown_only = AppEvent::PointerDown {
             pos: Vec2::new(40.0, 20.0),
@@ -7390,7 +6983,6 @@ mod tests {
                 .pinned
         );
 
-        // 2. 再次右键标签 1 执行 Unpin tab
         let _ = shell.handle_event(&rdown, &mut ctx, &mut delegate);
         let unpin_path =
             find_menu_path(shell.context_menu.items(), "Unpin tab").expect("Unpin tab path");
@@ -7413,7 +7005,6 @@ mod tests {
                 .pinned
         );
 
-        // 3. 通过 Add to group -> New group 为标签 2 创建色彩组
         let card1 = workspace_tab_card_node(group_key, slots[1].raw());
         let _ = shell.handle_event(
             &AppEvent::ContextMenu {
@@ -7440,7 +7031,6 @@ mod tests {
             Some(group.color_groups[0].id)
         );
 
-        // 4. 触发宿主扩展项
         let _ = shell.handle_event(
             &AppEvent::ContextMenu {
                 node: card1,
@@ -7464,7 +7054,6 @@ mod tests {
             vec![("host.pin_note".to_owned(), slots[1])]
         );
 
-        // 5. Close other tabs（仅保留锚点标签）
         let _ = shell.handle_event(
             &AppEvent::ContextMenu {
                 node: card1,
@@ -7503,7 +7092,6 @@ mod tests {
         let group_key = shell.group_node_key(gid);
         let header_node = workspace_color_group_header_node(group_key, cg_id.raw());
 
-        // 1. 右键色彩组标题头 -> Rename & recolor 打开气泡，ColorSwatch 换色 + Text/Enter 改名
         let rdown = AppEvent::ContextMenu {
             node: header_node,
             pos: Vec2::new(20.0, 20.0),
@@ -7524,7 +7112,6 @@ mod tests {
         );
         assert!(shell.has_open_color_group_editor());
 
-        // 点击第 5 个预设色块（Red）
         let red_idx = TabGroupColor::presets()
             .iter()
             .position(|c| *c == TabGroupColor::Red)
@@ -7550,7 +7137,6 @@ mod tests {
             TabGroupColor::Red
         );
 
-        // 输入新名称并按 Enter 提交
         let _ = shell.handle_event(
             &AppEvent::Text {
                 text: "Release".to_owned(),
@@ -7580,7 +7166,6 @@ mod tests {
             "Release"
         );
 
-        // 2. Collapse -> Expand -> Ungroup
         let _ = shell.handle_event(&rdown, &mut ctx, &mut delegate);
         let collapse_path =
             find_menu_path(shell.context_menu.items(), "Collapse").expect("Collapse");
@@ -7623,7 +7208,6 @@ mod tests {
                 .is_empty()
         );
 
-        // 3. Toggle vertical tabs via unified command (`TAB_TOGGLE_VERTICAL`, default Ctrl+Shift+,)
         assert!(!shell.is_vertical_tabs());
         let _ = shell.handle_event(
             &AppEvent::Command {
@@ -7649,7 +7233,6 @@ mod tests {
         assert!(!shell.is_vertical_tabs());
         assert!(shell.workspace().policy().vertical_strip_pinned);
 
-        // 1. 右键点击水平标签栏空白区：打开菜单并切换至垂直标签栏
         let open_res = shell.handle_event(
             &AppEvent::ContextMenu {
                 node: strip_key,
@@ -7679,7 +7262,6 @@ mod tests {
         assert!(shell.is_vertical_tabs());
         assert!(!shell.has_open_context_menu());
 
-        // 2. 垂直模式下右键标签栏空白区：菜单包含 Pin vertical tabs 并可切换固定/折叠态
         let _ = shell.handle_event(
             &AppEvent::ContextMenu {
                 node: strip_key,
@@ -7703,7 +7285,6 @@ mod tests {
         );
         assert!(!shell.workspace().policy().vertical_strip_pinned);
 
-        // 3. 右键单窗格融合标题栏空白拖拽区：切回水平标签栏
         let _ = shell.handle_event(
             &AppEvent::ContextMenu {
                 node: TITLE_BAR_DRAG_ID,
@@ -7744,12 +7325,12 @@ mod tests {
             titles.insert(ContentId::new(101), "Alpha Overview".to_owned());
             titles.insert(
                 ContentId::new(102),
-                "系统设置" /* lang-ok: pinyin test */
+                "系统设置" // lang-ok: pinyin test
                     .to_owned(),
             );
             titles.insert(
                 ContentId::new(103),
-                "调试控制台" /* lang-ok: pinyin test */
+                "调试控制台" // lang-ok: pinyin test
                     .to_owned(),
             );
             Self {
@@ -7801,7 +7382,6 @@ mod tests {
         let mut delegate = FlyoutTestDelegate::new(false);
         let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
 
-        // 1. 水平融合模式通过统一命令 `TAB_SEARCH`（默认 Ctrl+Shift+A）打开与关闭浮层。
         let shortcut = AppEvent::Command {
             id: CommandId::new(builtin_commands::TAB_SEARCH),
             target: None,
@@ -7815,7 +7395,6 @@ mod tests {
         assert!(out.handled);
         assert!(!shell.is_tab_actions_flyout_open());
 
-        // 2. 垂直栏模式下 `Ctrl+Shift+A` 同样可切换浮层显隐。
         shell.set_vertical_tabs(true);
         let out = shell.handle_event(&shortcut, &mut ctx, &mut delegate);
         assert!(out.handled);
@@ -7832,7 +7411,6 @@ mod tests {
         let mut delegate = FlyoutTestDelegate::new(false);
         let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
 
-        // 关闭第三个标签（「调试控制台」），使其进入 ClosedTabHistory。
         let close_btn = workspace_tab_close_node(shell.group_node_key(gid), slots[2].raw());
         let out = shell.handle_event(
             &AppEvent::Click {
@@ -7856,7 +7434,6 @@ mod tests {
             2
         );
 
-        // 打开浮层并用拼音首字母「tiao」过滤，命中「调试控制台」（Recently closed）。
         shell.open_tab_actions_flyout();
         let out = shell.handle_event(
             &AppEvent::Text {
@@ -7874,11 +7451,10 @@ mod tests {
             .expect("recently closed row should match pinyin query");
         assert_eq!(
             rows[closed_idx].title,
-            "调试控制台" /* lang-ok: pinyin test */
+            "调试控制台" // lang-ok: pinyin test
         );
         assert!(!rows[closed_idx].title_char_ranges.is_empty());
 
-        // 点击该最近关闭条目，直接从 ClosedTabHistory 恢复到工作区。
         let item_node = tab_actions_flyout_item_node(shell.config.base_key, closed_idx);
         let out = shell.handle_event(
             &AppEvent::Click {
@@ -7910,7 +7486,6 @@ mod tests {
         let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
         let base_key = shell.config.base_key;
 
-        // 1. can_organize_tabs == false 时不执行整理，且不显示该项。
         let mut delegate_no_org = FlyoutTestDelegate::new(false);
         shell.open_tab_actions_flyout();
         let org_node = tab_actions_flyout_action_node(base_key, TabActionsTopAction::OrganizeTabs);
@@ -7925,7 +7500,6 @@ mod tests {
         );
         assert!(delegate_no_org.organized_groups.is_empty());
 
-        // 2. can_organize_tabs == true 时触发 delegate.organize_tabs。
         let mut delegate_org = FlyoutTestDelegate::new(true);
         shell.open_tab_actions_flyout();
         let out = shell.handle_event(
@@ -7940,7 +7514,6 @@ mod tests {
         assert!(out.handled);
         assert_eq!(delegate_org.organized_groups, vec![gid]);
 
-        // 3. 点击 Manage workspaces 发出管理面板请求。
         shell.open_tab_actions_flyout();
         let manage_node =
             tab_actions_flyout_action_node(base_key, TabActionsTopAction::ManageWorkspaces);
@@ -7956,7 +7529,6 @@ mod tests {
         assert!(out.handled);
         assert!(out.manage_workspaces_requested);
 
-        // 4. 配置 external_space_tabs 后点击「Other workspaces」条目触发跨空间跳转请求。
         shell.set_external_space_tabs(vec![ExternalSpaceTabEntry {
             space_id: "space-beta".to_owned(),
             space_name: "Beta Workspace".to_owned(),
@@ -8036,26 +7608,22 @@ mod tests {
             modifiers: Modifiers::default(),
         };
 
-        // ① 取消 IME 组合态
         let out1 = shell.handle_event(&esc, &mut ctx, &mut delegate);
         assert!(out1.handled);
         assert!(!shell.tab_actions_flyout_state().search.is_composing());
         assert_eq!(shell.tab_actions_flyout_state().search.query(), "Alpha");
         assert!(shell.is_tab_actions_flyout_open());
 
-        // ② 清空查询
         let out2 = shell.handle_event(&esc, &mut ctx, &mut delegate);
         assert!(out2.handled);
         assert!(shell.tab_actions_flyout_state().search.query().is_empty());
         assert!(shell.is_tab_actions_flyout_open());
 
-        // ③ 收起下拉标记
         let out3 = shell.handle_event(&esc, &mut ctx, &mut delegate);
         assert!(out3.handled);
         assert!(!shell.tab_actions_flyout_state().search.open);
         assert!(shell.is_tab_actions_flyout_open());
 
-        // ④ 失焦并关闭浮层
         let out4 = shell.handle_event(&esc, &mut ctx, &mut delegate);
         assert!(out4.handled);
         assert_eq!(out4.esc_step, Some(EscCancelStep::CloseTopPopup));
@@ -8072,7 +7640,6 @@ mod tests {
         let strip_rect = Rect::new(0.0, 0.0, 800.0, 36.0);
         shell.strip_rects.insert(gid, strip_rect);
 
-        // 1. 默认开启时水平与垂直布局均分配入口按钮槽位。
         let h_on = shell
             .compute_strip_layout_for_group(gid, &delegate)
             .expect("horizontal layout");
@@ -8095,7 +7662,6 @@ mod tests {
         );
         assert!(v_on.tab_list_button_rect.is_some());
 
-        // 2. 关闭 show_tab_list_button 后双端均释放入口槽位，但快捷键仍可呼出完整面板。
         shell.config_mut().show_tab_list_button = false;
         let v_off = VerticalTabStripLayout::compute(
             v_rect,
@@ -8134,7 +7700,6 @@ mod tests {
         let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
         let group_key = shell.group_node_key(gid);
 
-        // 1. 水平入口按钮点击：打开完整综合浮层并精确锚定，再次点击同锚点收起。
         let h_rect = Rect::new(0.0, 0.0, 800.0, 36.0);
         shell.strip_rects.insert(gid, h_rect);
         let h_layout = shell
@@ -8175,7 +7740,6 @@ mod tests {
         assert!(out.handled);
         assert!(!shell.is_tab_actions_flyout_open());
 
-        // 2. 垂直展开态入口按钮点击锚定与再点收起。
         shell.set_vertical_tabs(true);
         let v_expanded_rect = Rect::new(0.0, 0.0, 220.0, 500.0);
         shell.strip_rects.insert(gid, v_expanded_rect);
@@ -8224,7 +7788,6 @@ mod tests {
         assert!(out.handled);
         assert!(!shell.is_tab_actions_flyout_open());
 
-        // 3. 垂直 48dp 折叠态点击：锚定居中 28×28 按钮并置 locked_by_overlay = true，再点收起。
         if shell.workspace.policy().vertical_strip_pinned {
             shell.toggle_vertical_strip_pinned();
         }
@@ -8288,11 +7851,9 @@ mod tests {
         let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
         let base_key = shell.config.base_key;
 
-        // 固定第一个标签，验证行内关闭保护。
         let _ = shell.workspace.set_tab_pinned(gid, slots[0], true);
         shell.open_tab_actions_flyout();
 
-        // 1. 点击分组标题切换折叠/展开。
         let open_header_node =
             tab_actions_flyout_section_node(base_key, TabFlyoutSection::OpenTabs);
         let out = shell.handle_event(
@@ -8312,7 +7873,6 @@ mod tests {
         );
         assert!(shell.is_tab_actions_flyout_open());
 
-        // 2. 键盘 Space 与 Enter 在 SectionHeader 上均可切换折叠。
         let rows_collapsed = shell.build_tab_flyout_rows(&delegate);
         assert_eq!(rows_collapsed.len(), 1);
         shell.tab_actions_flyout_state_mut().highlighted_row = Some(0);
@@ -8347,7 +7907,6 @@ mod tests {
                 .tab_actions_flyout_state()
                 .is_section_collapsed(TabFlyoutSection::OpenTabs)
         );
-        // 再次展开以便测试行内关闭。
         shell
             .tab_actions_flyout_state_mut()
             .toggle_section(TabFlyoutSection::OpenTabs);
@@ -8362,7 +7921,6 @@ mod tests {
             .position(|r| matches!(&r.kind, TabFlyoutRowKind::OpenTab(e) if !e.pinned))
             .expect("non-pinned open tab row");
 
-        // 3. 固定标签不可通过行内 × 关闭。
         let pinned_close_node = tab_actions_flyout_item_close_node(base_key, pinned_idx);
         let _ = shell.handle_event(
             &AppEvent::Click {
@@ -8384,7 +7942,6 @@ mod tests {
             3
         );
 
-        // 4. 非固定标签点击行内 × 后关闭该标签，且浮层保持打开并即时刷新列表。
         let close_node = tab_actions_flyout_item_close_node(base_key, non_pinned_idx);
         let out_close = shell.handle_event(
             &AppEvent::Click {
@@ -8425,7 +7982,6 @@ mod tests {
         let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
         let base_key = shell.config.base_key;
 
-        // 关闭默认空间的第二个标签，写入默认空间的 ClosedTabHistory。
         let close_btn = workspace_tab_close_node(shell.group_node_key(gid), slots[1].raw());
         let out = shell.handle_event(
             &AppEvent::Click {
@@ -8439,7 +7995,6 @@ mod tests {
         assert!(out.handled);
         assert_eq!(shell.closed_history().len(), 1);
 
-        // 打开 TabActionsFlyout 并点击 Manage workspaces -> 自动打开 WorkspaceSpacesFlyout。
         shell.open_tab_actions_flyout();
         let manage_node =
             tab_actions_flyout_action_node(base_key, TabActionsTopAction::ManageWorkspaces);
@@ -8457,7 +8012,6 @@ mod tests {
         assert!(!shell.is_tab_actions_flyout_open());
         assert!(shell.is_workspace_spaces_flyout_open());
 
-        // 点击 New workspace，选中图标与颜色，然后保存创建新工作空间。
         let new_btn = workspace_spaces_flyout_new_space_node(base_key);
         let out = shell.handle_event(
             &AppEvent::Click {
@@ -8517,7 +8071,6 @@ mod tests {
             TabGroupColor::Orange
         );
 
-        // 点击新创建的空间行：原地热切换，历史栈被隔离清空。
         let item_node = workspace_spaces_flyout_item_node(base_key, created_id.raw());
         let out = shell.handle_event(
             &AppEvent::Click {
@@ -8533,7 +8086,6 @@ mod tests {
         assert_eq!(shell.active_space_id(), Some(created_id));
         assert_eq!(shell.closed_history().len(), 0);
 
-        // 切回默认空间，恢复其 1 条关闭历史。
         let default_id = shell.space_manager().default_space_id();
         let switch_back = shell
             .switch_space_in_place(default_id)
@@ -8561,7 +8113,6 @@ mod tests {
             )
             .expect("create second space");
 
-        // 在副窗口 42 中打开 second_id。
         let opened = shell
             .open_space_in_new_window(second_id, WorkspaceWindowId::new(42))
             .expect("open in window 42");
@@ -8570,7 +8121,6 @@ mod tests {
             OpenSpaceInNewWindowOutcome::Opened { space_id, .. } if space_id == second_id
         ));
 
-        // 浮层中点击该空间：返回 focus_existing_window = Some(WindowId(42))，不切换当前窗。
         shell.open_workspace_spaces_flyout();
         let item_node = workspace_spaces_flyout_item_node(base_key, second_id.raw());
         let out = shell.handle_event(
@@ -8694,7 +8244,6 @@ mod tests {
             Vec2::new(1280.0, 800.0),
         );
 
-        // 第 1 帧：bad_cid 触发 Panic 被隔离，good_cid 兄弟分屏正常渲染。
         let _ = rt.frame(0.016);
         assert_eq!(
             rt.app().shell.faulted_content_summary(bad_cid),
@@ -8704,7 +8253,6 @@ mod tests {
         assert!(rt.app().delegate.rendered_healthy.contains(&good_cid));
         assert!(!rt.app().delegate.rendered_healthy.contains(&bad_cid));
 
-        // 解除故障源，但未点击重试前仍保持降级占位态，不再调用业务 render_content。
         rt.application_mut().delegate.panic_on_cid = None;
         rt.application_mut().delegate.rendered_healthy.clear();
         rt.invalidate();
@@ -8716,7 +8264,6 @@ mod tests {
         assert!(!rt.app().delegate.rendered_healthy.contains(&bad_cid));
         assert!(rt.app().delegate.rendered_healthy.contains(&good_cid));
 
-        // 点击「Retry」按钮后清除故障态，下一帧恢复正常渲染。
         let _ = rt.dispatch(AppEvent::Click {
             node: retry_key,
             pos: Vec2::new(100.0, 100.0),
@@ -8763,7 +8310,6 @@ mod tests {
         shell.set_vertical_tabs(true);
         shell.workspace_mut().policy_mut().vertical_strip_pinned = false;
 
-        // 1. 指针移入 48dp 窄图标条：未满 120ms 不展开，满 120ms 展开亚克力浮层。
         let _ = shell.handle_event(
             &AppEvent::PointerMove {
                 pos: Vec2::new(20.0, 80.0),
@@ -8778,7 +8324,6 @@ mod tests {
         assert!(shell.advance_vertical_hover(25.0));
         assert!(shell.is_vertical_hover_flyout_open());
 
-        // 2. 打开浮层（TabActionsFlyout）后指针移出：保持锁定绝不塌陷。
         shell.open_tab_actions_flyout();
         assert!(shell.is_vertical_hover_locked());
         let _ = shell.handle_event(
@@ -8792,7 +8337,6 @@ mod tests {
         let _ = shell.advance_vertical_hover(500.0);
         assert!(shell.is_vertical_hover_flyout_open());
 
-        // 3. 关闭浮层后指针仍在外部：未满 200ms 保持展开，满 200ms 自动收起。
         shell.close_tab_actions_flyout();
         assert!(!shell.is_vertical_hover_locked());
         let _ = shell.advance_vertical_hover(150.0);
@@ -8800,7 +8344,6 @@ mod tests {
         let _ = shell.advance_vertical_hover(60.0);
         assert!(!shell.is_vertical_hover_flyout_open());
 
-        // 4. 垂直标签栏 Wheel 与 ScrollChanged 事件正常驱动纵向滚动。
         let strip_rect = Rect::new(0.0, 0.0, 220.0, 400.0);
         shell.strip_rects.insert(gid, strip_rect);
         let group = shell.workspace().root().find_group(gid).expect("group");
@@ -8853,7 +8396,6 @@ mod tests {
         let s1_rect = v_layout.tab_rects[1];
         shell.last_vertical_strip_layout = Some(v_layout);
 
-        // 按下 slots[0] 并拖动到 slots[1] 中间 50% 区域。
         let card0 = workspace_tab_card_node(shell.group_node_key(gid), slots[0].raw());
         let start_pos = Vec2::new(
             s0_rect.origin.x + 40.0,
@@ -8883,7 +8425,6 @@ mod tests {
             &mut ctx,
             &mut delegate,
         );
-        // 刚进入中心区未满 400ms：尚无成组色环预览，但应已上报剩余等待毫秒数。
         assert!(shell.group_merge_preview().is_none());
         assert!(
             shell
@@ -8891,7 +8432,6 @@ mod tests {
                 .is_some_and(|ms| ms > 0)
         );
 
-        // 推进 450ms：进入双标签成组预览态（色环与预设组色 1:1 对齐）。
         ctx.time = 1.45;
         let _ = shell.handle_event(&AppEvent::Tick { dt: 0.45 }, &mut ctx, &mut delegate);
         let preview = shell
@@ -8905,7 +8445,6 @@ mod tests {
         );
         assert_eq!(shell.slow_drag_remaining_dwell_ms(), Some(0));
 
-        // 松手自动建组并立即弹出内联命名与 9 色编辑气泡。
         let _ = shell.handle_event(
             &AppEvent::PointerUp {
                 pos: target_center,
@@ -8928,7 +8467,6 @@ mod tests {
             Some(cg_id)
         );
 
-        // 点击气泡内 Ungroup 按钮解散分组并关闭气泡。
         let _ = shell.handle_event(
             &AppEvent::Click {
                 node: shell.color_group_editor_ungroup_key(),
@@ -9008,7 +8546,6 @@ mod tests {
                 .any(|c| matches!(c, WorkspaceShellDragCommand::Begin { .. }))
         );
 
-        // 模拟多窗宿主接管 LiveTabDragSession 并推进至 450ms 武装双标签预览。
         {
             let mut coord = shared_coord.lock().expect("coord lock");
             let params = LiveTabDragStartParams {
@@ -9038,7 +8575,6 @@ mod tests {
             );
         }
 
-        // 在 MultiWindowHostBridge 模式下 PointerMove / Tick 必须镜像双标签预览，严禁短路跳过。
         ctx.time = 1.45;
         let _ = shell.handle_event(
             &AppEvent::PointerMove {
@@ -9112,7 +8648,6 @@ mod tests {
         assert!(rem > 0 && rem <= 400);
         assert!(shell.slow_drag_dwell_timer.is_some());
 
-        // 模拟定时器到期唤醒（鼠标完全静止无新 PointerMove）。
         ctx.time = 2.0 + (rem as f64) / 1000.0;
         let tick_out = shell.handle_event(
             &AppEvent::Tick {
@@ -9135,7 +8670,6 @@ mod tests {
         let mut delegate = FlyoutTestDelegate::new(false);
         let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
 
-        // 1. NewTabInGroup
         let (mut shell, gid, slots) = make_shell_with_tabs(2);
         let cg_id = shell
             .workspace_mut()
@@ -9156,7 +8690,6 @@ mod tests {
         assert_eq!(g.slots.len(), 3);
         assert_eq!(g.color_group_slot_ids(cg_id).len(), 2);
 
-        // 2. MoveGroupToNewWindow
         assert!(shell.open_color_group_editor_for(gid, cg_id, Vec2::new(60.0, 60.0)));
         let _ = shell.handle_event(
             &AppEvent::Click {
@@ -9174,7 +8707,6 @@ mod tests {
         assert_eq!(reqs[0].group_slot_ids.len(), 2);
         assert_eq!(reqs[0].content_ids.len(), 2);
 
-        // 3. Ungroup
         assert!(shell.open_color_group_editor_for(gid, cg_id, Vec2::new(60.0, 60.0)));
         let _ = shell.handle_event(
             &AppEvent::Click {
@@ -9190,7 +8722,6 @@ mod tests {
         assert!(g.color_groups.is_empty());
         assert_eq!(g.slots.len(), 3);
 
-        // 4. CloseGroupTabs
         let cg_close = shell
             .workspace_mut()
             .create_color_group(gid, &[slots[0]], "Temp", TabGroupColor::Green)
@@ -9210,7 +8741,6 @@ mod tests {
         assert!(g.color_groups.is_empty());
         assert_eq!(g.slots.len(), 2);
 
-        // 5. DeleteGroup
         let cg_del = shell
             .workspace_mut()
             .create_color_group(gid, &[slots[1]], "Trash", TabGroupColor::Red)
@@ -9238,7 +8768,6 @@ mod tests {
         let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
         let group_key = shell.group_node_key(gid);
 
-        // 1. 右键新建色彩组自动弹出编辑气泡。
         let mut out = WorkspaceShellEventOutcome::default();
         shell.execute_context_action(
             ShellContextAction::AddToNewColorGroup {
@@ -9257,7 +8786,6 @@ mod tests {
             .color_groups[0]
             .id;
 
-        // 关闭气泡后点击组头右侧 `+` 按钮：在色彩组内新建默认标签页。
         shell.color_group_editor = None;
         let add_node = workspace_color_group_add_node(group_key, cg_id.raw());
         let res = shell.handle_event(
@@ -9279,7 +8807,6 @@ mod tests {
             .len();
         assert_eq!(member_count, 2);
 
-        // 点击组头右侧 `✎` 编辑按钮：重新打开内联编辑气泡。
         let edit_node = workspace_color_group_edit_node(group_key, cg_id.raw());
         let res = shell.handle_event(
             &AppEvent::Click {
@@ -9301,7 +8828,6 @@ mod tests {
         let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
         let default_id = shell.space_manager().default_space_id();
 
-        // 点击窗口顶层左上角工作区药丸切换 WorkspaceSpacesFlyout 显隐。
         let pill_key = shell.workspace_switcher_pill_key();
         let out = shell.handle_event(
             &AppEvent::Click {
@@ -9315,7 +8841,6 @@ mod tests {
         assert!(out.handled);
         assert!(shell.is_workspace_spaces_flyout_open());
 
-        // 创建新工作区并切换：旧空间进入 WarmSuspended，新空间自 ColdSnapshot 懒激活。
         let ws2_id = shell
             .space_manager_mut()
             .create_space_with_default_tab(
@@ -9478,7 +9003,6 @@ mod tests {
         let close1 = workspace_tab_close_node(group_key, slots[1].raw());
         let add_btn = workspace_tab_add_node(group_key);
 
-        // 1. 悬停非激活标签卡片：记录悬停节点并标脏重绘。
         let out = shell.handle_event(
             &AppEvent::PointerMove {
                 pos: Vec2::new(180.0, 20.0),
@@ -9490,7 +9014,6 @@ mod tests {
         assert_eq!(shell.hovered_tab_strip_node, Some(card1));
         assert!(out.dirty.contains(DirtyFlags::PAINT));
 
-        // 2. 按下非激活标签卡片：记录按压节点并开启潜在拖拽会话。
         let out = shell.handle_event(
             &AppEvent::PointerDown {
                 pos: Vec2::new(180.0, 20.0),
@@ -9505,7 +9028,6 @@ mod tests {
         assert!(shell.tab_drag.is_some());
         assert!(out.dirty.contains(DirtyFlags::PAINT));
 
-        // 3. 松开左键：清除按压态。
         let out = shell.handle_event(
             &AppEvent::PointerUp {
                 pos: Vec2::new(180.0, 20.0),
@@ -9518,7 +9040,6 @@ mod tests {
         assert_eq!(shell.pressed_tab_strip_node, None);
         assert!(out.dirty.contains(DirtyFlags::PAINT));
 
-        // 4. 移动并按下关闭按钮：独立跟踪关闭钮悬停/按压态，且绝不启动 tab_drag。
         let _ = shell.handle_event(
             &AppEvent::PointerMove {
                 pos: Vec2::new(220.0, 20.0),
@@ -9544,14 +9065,12 @@ mod tests {
         assert!(shell.tab_drag.is_none());
         assert!(out.dirty.contains(DirtyFlags::PAINT));
 
-        // 5. 失焦 / PointerCancel 清除残留悬停与按压态。
         let out = shell.handle_event(&AppEvent::WindowFocused(false), &mut ctx, &mut delegate);
         assert_eq!(shell.hovered_tab_strip_node, None);
         assert_eq!(shell.pressed_tab_strip_node, None);
         assert_eq!(shell.hovered_close_slot(), None);
         assert!(out.dirty.contains(DirtyFlags::PAINT));
 
-        // 6. 动作按钮（+）继续正常记录悬停与按压态，DragEnd 亦会清理按压态。
         let _ = shell.handle_event(
             &AppEvent::PointerMove {
                 pos: Vec2::new(300.0, 20.0),
@@ -9660,7 +9179,6 @@ mod tests {
             assert!(found, "激活标签 `{label}` 必须在语义树中可见且带选中态");
         };
 
-        // 1. 首次渲染：第 16 个激活标签位于溢出区，壳层自动将其滚入可视区。
         rt.invalidate();
         let _ = rt.frame(0.016);
         let layout_end = rt.app().shell.last_fused_layout().expect("fused layout");
@@ -9669,7 +9187,6 @@ mod tests {
         assert!(layout_end.tab_strip.tab_rects[15].size.x >= 99.0);
         assert_active_tab_in_semantics(&rt, "Tab 16");
 
-        // 2. 切回第 1 个标签：壳层自动回卷至 0.0，确保首项完整可见。
         rt.state_mut().activate = Some((gid, slots[0]));
         rt.state_mut().manual_scroll = None;
         rt.invalidate();
@@ -9679,14 +9196,12 @@ mod tests {
         assert!(layout_start.tab_strip.tab_rects[0].size.x >= 99.0);
         assert_active_tab_in_semantics(&rt, "Tab 1");
 
-        // 3. 激活标签未变化时，用户手动滚轮滚动偏移应被保留，不被渲染回拉。
         rt.state_mut().activate = None;
         rt.state_mut().manual_scroll = Some((gid, 120.0));
         rt.invalidate();
         let _ = rt.frame(0.016);
         assert!((rt.app().shell.tab_scroll_offset(gid) - 120.0).abs() < 0.5);
 
-        // 4. 切换到第 13 个标签（索引 12）：自动滚入可视区。
         rt.state_mut().activate = Some((gid, slots[12]));
         rt.state_mut().manual_scroll = None;
         rt.invalidate();
@@ -9704,7 +9219,6 @@ mod tests {
         let mut delegate = FlyoutTestDelegate::new(false);
         let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
 
-        // 1. 打开浮层后不按方向键直接输入 Space：不得折叠 Open tabs，也不得吞掉按键事件。
         shell.open_tab_actions_flyout();
         assert!(shell.tab_actions_flyout_state().open);
         assert_eq!(shell.tab_actions_flyout_state().highlighted_row, None);
@@ -9724,7 +9238,6 @@ mod tests {
                 .is_section_collapsed(TabFlyoutSection::OpenTabs)
         );
 
-        // 2. 显式按 Down 移到分组标题行（row 0）后按 Space：应切换折叠并消费按键。
         let down_out = shell.handle_event(
             &AppEvent::Key {
                 key: AppKey::Down,

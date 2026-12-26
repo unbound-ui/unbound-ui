@@ -1,13 +1,3 @@
-//! 控件命中路由、零私有图集与窄宽布局防回归门禁测试（ADR-0044）。
-//!
-//! 覆盖以下六项无头契约守卫：
-//! 1. `catalog.rs` 源码静态门禁：禁止私自构造局部 `GlyphCache::new(` 或 `TextEngine::new(`；
-//! 2. `PivotDesc::reduce` 坐标一致性：描述符 `rect` 为 `Rect::ZERO` 时，必须基于布局 `rect` 命中标签；
-//! 3. `Pivot` 指示条与焦点环几何对齐：`indicator_rect` 水平边界不超出 `item.inflate(-2.0)`；
-//! 4. `NavigationView` 滚出视口热区裁剪：溢出主菜单项的 `sub_hits` 与点击判定均受 `menu_viewport_rect` 裁剪，不得抢占页脚；
-//! 5. `AddressBar` 刷新图标与窄宽保护：刷新图标须采用开口弧线曲线而非遗留闭合圆环，极窄宽度下 `root_icon_rect` 不溢出 `address_rect`；
-//! 6. 复合水平组件窄宽防重叠：`CommandBarFlyout`、`MenuBar`、`ShortcutBar` 在窄宽下无越界或重叠。
-
 use unbound_gpu::data::PrimType;
 use unbound_icons::{ICON_R8_BASE_LAYER, ICON_R8_MAX_PAGES, IconAtlas};
 use unbound_math::Rect;
@@ -27,7 +17,6 @@ use unbound_widgets::{
     ControlState, FluentIcon, IconEmitContext, IconSource, TextCtx, UiWidget, WidgetInputEvent,
 };
 
-/// 剥离 Rust 单行注释与块注释，返回当前行剩余的代码片段（用于静态门禁扫描）。
 fn strip_rust_comments(line: &str, in_block_comment: &mut bool) -> String {
     let bytes = line.as_bytes();
     let mut i = 0;
@@ -90,7 +79,6 @@ fn pivot_reduce_uses_laid_out_rect_instead_of_zero_desc_rect() {
     let mut reference = desc.clone();
     reference.rect = laid_out;
 
-    // 点击第 2 个标签（索引 1）。
     let tab1_pos = reference.item_rect(1).center();
     let changed_to_1 = desc
         .reduce(
@@ -111,7 +99,6 @@ fn pivot_reduce_uses_laid_out_rect_instead_of_zero_desc_rect() {
     );
     assert_eq!(state.selected, 1);
 
-    // 点击第 3 个标签（索引 2）。
     let tab2_pos = reference.item_rect(2).center();
     let changed_to_2 = desc
         .reduce(
@@ -193,7 +180,6 @@ fn navigation_view_clips_scrolled_out_menu_hits_against_footer() {
 
     let mut state = NavigationViewState::from_desc(&desc);
     state.set_animations_enabled(false, &desc);
-    // 施加非整数行高的滚动偏移，使底部主菜单行跨过 `menu_viewport_rect` 下沿并侵入页脚区域。
     state.scroll_offset = 18.0;
 
     let layout = desc.compute_layout(&state);
@@ -215,7 +201,6 @@ fn navigation_view_clips_scrolled_out_menu_hits_against_footer() {
     let emitted =
         emit_navigation_view(owner_node, &desc, ControlState::default(), &state, &mut ctx);
 
-    // 1. 所有主菜单子热区必须严格受 `menu_viewport_rect` 纵向裁剪。
     for id in 1..=main_item_count {
         let row_node = navigation_view_row_node(owner_node, id);
         if let Some(hit) = emitted.output.sub_hits.iter().find(|h| h.node == row_node) {
@@ -234,7 +219,6 @@ fn navigation_view_clips_scrolled_out_menu_hits_against_footer() {
         }
     }
 
-    // 2. 点击页脚条目区域（即便位于被滚出视口主菜单行原始矩形覆盖的顶部边缘）必须命中页脚而非主菜单。
     let footer_row = layout
         .rows
         .iter()
@@ -252,7 +236,6 @@ fn navigation_view_clips_scrolled_out_menu_hits_against_footer() {
 
 #[test]
 fn address_bar_refresh_icon_uses_open_arc_and_narrow_root_icon_stays_inside() {
-    // 1. 刷新图标必须通过统一图标管线发射 16px `FluentIcon::Refresh` 延迟指令，禁止遗留闭合描边圆环（PrimType::RoundedRect）。
     let desc = AddressBarDesc::new(
         Rect::new(0.0, 0.0, 480.0, 36.0),
         vec!["Users".to_owned(), "Documents".to_owned()],
@@ -284,7 +267,6 @@ fn address_bar_refresh_icon_uses_open_arc_and_narrow_root_icon_stays_inside() {
             continue;
         }
         if prim.prim_type() == PrimType::RoundedRect {
-            // 跳过按钮背景表面本身，检测内部遗留的 11x11 闭合描边圆环。
             let is_inner_ring = prim.size[0] < refresh_r.width() - 1.0
                 && prim.size[1] < refresh_r.height() - 1.0
                 && prim.border_width() > 0.0
@@ -320,7 +302,6 @@ fn address_bar_refresh_icon_uses_open_arc_and_narrow_root_icon_stays_inside() {
         "AddressBar refresh icon must lock 16px optical size"
     );
 
-    // 经 `IconEmitContext::resolve_widget_output` 解析到真实 `IconAtlas` 后，验证 R8 Glyph 图元尺寸与居中对齐。
     let mut atlas = IconAtlas::new();
     atlas.begin_frame(1);
     IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(
@@ -369,7 +350,6 @@ fn address_bar_refresh_icon_uses_open_arc_and_narrow_root_icon_stays_inside() {
         refresh_r.center()
     );
 
-    // 2. 极窄宽度下 `root_icon_rect` 不得溢出 `address_rect`。
     for width in [160.0_f32, 120.0, 80.0, 40.0, 20.0] {
         for show_nav in [true, false] {
             let narrow = AddressBarDesc::new(
@@ -400,7 +380,6 @@ fn address_bar_refresh_icon_uses_open_arc_and_narrow_root_icon_stays_inside() {
 
 #[test]
 fn narrow_horizontal_composite_widgets_never_overflow_or_overlap() {
-    // 1. CommandBarFlyout 窄宽防越界与防重叠。
     let flyout = CommandBarFlyoutDesc::new(Rect::new(10.0, 10.0, 110.0, 40.0)).with_items(4);
     let divider = flyout.divider_rect();
     let more = flyout.more_rect();
@@ -439,7 +418,6 @@ fn narrow_horizontal_composite_widgets_never_overflow_or_overlap() {
         }
     }
 
-    // 2. MenuBar 窄宽防越界与防重叠。
     let menubar = MenuBarDesc::new(
         Rect::new(0.0, 0.0, 120.0, MENUBAR_HEIGHT),
         vec![
@@ -472,7 +450,6 @@ fn narrow_horizontal_composite_widgets_never_overflow_or_overlap() {
         }
     }
 
-    // 3. ShortcutBar 窄宽防越界与防重叠。
     let shortcut_rect = Rect::new(0.0, 0.0, 160.0, 32.0);
     let shortcut_desc = ShortcutBarDesc::new(
         shortcut_rect,

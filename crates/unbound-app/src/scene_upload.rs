@@ -1,20 +1,9 @@
-//! 场景上传：把逻辑像素的场景收集器转换为 GPU 上传描述。
-//!
-//! 窗口路径与离屏路径**必须**走同一份转换。若两边各写一份，产出的画面
-//! 就会有系统性差异——离屏断言会拿窗口里永远不会出现的像素去对账。
-//! 因此这段转换属于框架，而不是某个外壳的私有逻辑。
-
 use unbound_gpu::data::PassLayer;
 use unbound_gpu::frame::BackdropRequest;
 use unbound_gpu::{Camera, Renderer, SceneUpload};
 use unbound_theme::{AcrylicPreset, AcrylicRecipe, Palette, ThemeKind, Token};
 use unbound_widgets::BackdropRequest as WidgetBackdrop;
 
-/// 按当前主题与透明效果开关收集需要应用内亚克力的浮层请求，并换算为物理像素（ADR-0067）。
-///
-/// 控件侧的矩形是逻辑像素；GPU 侧的背板矩形是物理像素，两者相差一个 `effective_scale`。
-/// 当处于高对比度主题、透明效果关闭或预设为 [`AcrylicPreset::Solid`] 且未显式覆写物理参数时，
-/// 该请求会被跳过，交由前景纯色回退底板承接。
 #[must_use]
 pub fn collect_backdrops_for_theme(
     backdrops: &[WidgetBackdrop],
@@ -32,14 +21,13 @@ pub fn collect_backdrops_for_theme(
                 || b.noise_opacity.is_some()
                 || b.saturation.is_some();
             let recipe = AcrylicRecipe::resolve(theme, b.preset, tint_token, transparency_enabled);
-            if recipe.is_none() && !has_override {
-                // 高对比度、关闭透明效果或 Solid 预设跳过 GPU 模糊 Pass。
-                if !transparency_enabled
+            if recipe.is_none()
+                && !has_override
+                && (!transparency_enabled
                     || matches!(theme, ThemeKind::HighContrast)
-                    || matches!(b.preset, AcrylicPreset::Solid)
-                {
-                    return None;
-                }
+                    || matches!(b.preset, AcrylicPreset::Solid))
+            {
+                return None;
             }
             let (tint_color, luminosity_opacity, noise_opacity, saturation) = match recipe {
                 Some(r) => (
@@ -84,8 +72,6 @@ pub fn collect_backdrops_for_theme(
             })
         })
         .collect::<Vec<_>>();
-    // 单源预算仲裁（ADR-0147 / #2361）：`MAX_BACKDROP_TIERS = 4` 仅在 `LayerAllocator` 执行降级仲裁；
-    // 上传阶段不再静默截断丢弃高层请求，仅以 `debug_assert!` 与告警暴露上游超限。
     let mut distinct_pos_z: Vec<u16> = collected
         .iter()
         .map(|req| req.split_z)
@@ -110,7 +96,6 @@ pub fn collect_backdrops_for_theme(
     collected
 }
 
-/// 收集需要模糊背景的浮层请求，并换算为物理像素（默认使用 Win11 深色主题与开启透明效果）。
 #[must_use]
 pub fn collect_backdrops(
     backdrops: &[WidgetBackdrop],
@@ -125,9 +110,6 @@ pub fn collect_backdrops(
     )
 }
 
-/// 将场景收集器中的本帧 64B 扩展 HDR 检视参数同步至 GPU 渲染器。
-///
-/// 无扩展检视参数时显式清空渲染器槽位，确保前一帧的检视参数不会跨帧残留。
 pub fn sync_scene_inspector_params(
     renderer: &mut Renderer,
     scene: &unbound_widgets::SceneCollector,
@@ -139,9 +121,6 @@ pub fn sync_scene_inspector_params(
     }
 }
 
-/// 将本帧 64B GPU 双纹理对比差值参数表同步至 GPU 渲染器（ADR-0144）。
-///
-/// 无对比参数时显式清空渲染器槽位，确保前一帧的对比参数不会跨帧残留。
 pub fn sync_scene_compare_diff_params(
     renderer: &mut Renderer,
     params: &[unbound_gpu::GpuCompareDiffParams],
@@ -153,10 +132,6 @@ pub fn sync_scene_compare_diff_params(
     }
 }
 
-/// 由场景收集器构造 GPU 上传描述。
-///
-/// `backdrops` 由调用方持有：[`SceneUpload`] 借用它，因此它不能是本函数
-/// 内部的临时值——否则返回值会指向已经销毁的内存。
 #[must_use]
 pub fn scene_upload<'a>(
     scene: &'a unbound_widgets::SceneCollector,
@@ -177,11 +152,6 @@ pub fn scene_upload<'a>(
     )
 }
 
-/// 由场景收集器与可选画布相机构造双相机分层 GPU 上传描述。
-///
-/// 当 `scene.canvas_primitive_count > 0` 时，`primitives[0..canvas_primitive_count]`
-/// 将通过 `PassLayer::Canvas` 通道使用 `canvas_camera`（若为 `None` 则回退至 `camera`）渲染，
-/// 其余图元与 `OverlaySurface` 继续通过 `PassLayer::Ui` 使用 `camera` 渲染。
 #[must_use]
 pub fn scene_upload_with_canvas_camera<'a>(
     scene: &'a unbound_widgets::SceneCollector,
@@ -230,7 +200,6 @@ mod tests {
         assert_eq!(req.radius, 36.0);
         assert_eq!(req.corner_radii, [12.0, 12.0, 12.0, 12.0]);
         assert_eq!(req.split_z, 1100);
-        // 对齐 #2320 (OPT-4) 暗色瞬态亚克力 luminosity_opacity = 0.58。
         assert!((req.luminosity_opacity - 0.58).abs() < 1e-6);
         assert!(req.noise_opacity > 0.0);
     }
@@ -299,7 +268,6 @@ mod tests {
                 .expect("acrylic backdrop request")
             })
             .collect();
-        // 超出 MAX_BACKDROP_TIERS 的未仲裁请求必须在上传边界触发 debug_assert! 而非静默截断。
         let _ = collect_backdrops(&widget_reqs, 1.0);
     }
 }

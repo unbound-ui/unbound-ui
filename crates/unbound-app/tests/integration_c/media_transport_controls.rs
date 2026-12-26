@@ -118,7 +118,6 @@ impl Application for StandaloneProgressApp {
 fn capability_modes_trim_parts_and_emit_waveform_in_headless_tree() {
     let rect = Rect::new(0.0, 0.0, 640.0, MEDIA_TRANSPORT_FULL_HEIGHT);
 
-    // 1. Video 模式：完整发射全部 11 个子部件。
     let video_desc = MediaTransportControlsDesc::new(rect).with_mode(MediaTransportMode::Video);
     assert!(video_desc.effective_step_buttons());
     assert!(video_desc.effective_volume());
@@ -152,7 +151,6 @@ fn capability_modes_trim_parts_and_emit_waveform_in_headless_tree() {
         );
     }
 
-    // 2. Audio 模式：隐藏逐帧/步进与音轨切换，支持内嵌波形底轨插槽。
     let audio_no_wave = MediaTransportControlsDesc::new(rect)
         .with_mode(MediaTransportMode::Audio)
         .with_waveform(false);
@@ -178,7 +176,6 @@ fn capability_modes_trim_parts_and_emit_waveform_in_headless_tree() {
         Vec2::new(800.0, 200.0),
     );
     let audio_frame = audio_rt.frame(0.0);
-    // 启用波形插槽后应发射波形底轨 + 8 个峰值柱图元。
     assert!(
         audio_frame.primitives >= audio_no_wave_frame.primitives + 9,
         "Audio waveform slot should emit background and peak bars ({} vs {})",
@@ -212,7 +209,6 @@ fn capability_modes_trim_parts_and_emit_waveform_in_headless_tree() {
         );
     }
 
-    // 3. AnimatedImage 模式：隐藏音量、音轨与视频抽帧预览，保留播停、逐帧、倍速、循环。
     let anim_desc =
         MediaTransportControlsDesc::new(rect).with_mode(MediaTransportMode::AnimatedImage);
     assert!(anim_desc.effective_step_buttons());
@@ -256,24 +252,20 @@ fn capability_modes_trim_parts_and_emit_waveform_in_headless_tree() {
 fn dynamic_aspect_ratio_preview_contain_layout_has_no_crop_or_letterbox() {
     let max_box = Vec2::new(160.0, 120.0);
 
-    // 竖屏 9:16（1080x1920）
     let portrait = compute_contain_preview_size(Vec2::new(1080.0, 1920.0), max_box);
     assert!((portrait.y - 120.0).abs() < 1e-3);
     assert!((portrait.x - 67.5).abs() < 1e-3);
     assert!((portrait.x / portrait.y - 1080.0 / 1920.0).abs() < 1e-4);
 
-    // 超宽 21:9（2520x1080）
     let ultrawide = compute_contain_preview_size(Vec2::new(2520.0, 1080.0), max_box);
     assert!((ultrawide.x - 160.0).abs() < 1e-3);
     assert!((ultrawide.y - (160.0 * 1080.0 / 2520.0)).abs() < 1e-2);
     assert!((ultrawide.x / ultrawide.y - 2520.0 / 1080.0).abs() < 1e-4);
 
-    // 正方形 1:1（500x500）
     let square = compute_contain_preview_size(Vec2::new(500.0, 500.0), max_box);
     assert!((square.x - 120.0).abs() < 1e-3);
     assert!((square.y - 120.0).abs() < 1e-3);
 
-    // 在无头进度条中验证动态尺寸（竖屏 9:16）确实影响发射出的预览浮窗，而非写死 16:9。
     let bar_rect = Rect::new(0.0, 0.0, 400.0, 24.0);
     let viewport = Rect::new(0.0, 0.0, 400.0, 240.0);
     let desc = MediaProgressBarDesc::new(bar_rect)
@@ -292,7 +284,6 @@ fn dynamic_aspect_ratio_preview_contain_layout_has_no_crop_or_letterbox() {
     );
     let idle_prims = harness.step_frame(1.0 / 60.0).primitives;
 
-    // 悬停到进度条左边缘附近（x = 12.0），触发预览浮窗发射与视口左边界夹紧。
     harness.runtime_mut().pointer_move(Vec2::new(12.0, 12.0));
     let hover_prims = harness.step_frame(1.0 / 60.0).primitives;
     assert!(
@@ -307,7 +298,6 @@ fn dynamic_aspect_ratio_preview_contain_layout_has_no_crop_or_letterbox() {
         .expect("hover_ratio should be populated");
     assert!((0.0..0.05).contains(&hover_ratio));
 
-    // 验证直接发射函数在竖屏 9:16 下的预览槽位图元尺寸与动态 Contain 尺寸一致。
     let mut direct_state = MediaProgressBarState::new(100.0);
     direct_state.update_hover(200.0, desc.track_rect(true));
     let preview_rect = direct_state
@@ -320,7 +310,6 @@ fn dynamic_aspect_ratio_preview_contain_layout_has_no_crop_or_letterbox() {
     assert!((preview_rect.size.x - 67.5).abs() < 1e-3);
     assert!((preview_rect.size.y - 120.0).abs() < 1e-3);
 
-    // 验证 AnimatedImage 模式下不发射视频抽帧预览浮窗。
     let anim_desc = MediaTransportControlsDesc::new(Rect::new(0.0, 0.0, 640.0, 88.0))
         .with_mode(MediaTransportMode::AnimatedImage)
         .with_preview_size(max_box)
@@ -356,7 +345,6 @@ fn headless_widget_tree_hover_seek_click_routing_and_auto_hide_keep_alive() {
         HeadlessTestHarness::new(MediaControlsApp::new(desc.clone(), 100.0), 800, 200);
     let _ = harness.step_frame(1.0 / 60.0);
 
-    // 1. 悬停在进度条 75% 位置：触发 hover_ratio 信号与悬停保活。
     let p_track = MediaProgressBarDesc::new(layout.progress_bar).track_rect(true);
     let hover_x = p_track.origin.x + p_track.size.x * 0.75;
     let hover_y = layout.progress_bar.center().y;
@@ -376,14 +364,12 @@ fn headless_widget_tree_hover_seek_click_routing_and_auto_hide_keep_alive() {
             .should_keep_alive(&desc)
     );
 
-    // 推进超过空闲延迟 500ms（1.0s）：由于悬停保活生效，auto_hide 应保持 Visible。
     harness.runtime_mut().tick(1.0);
     assert_eq!(
         harness.runtime().state().auto_hide.phase(),
         IdleAutoHidePhase::Visible
     );
 
-    // 2. 点击进度条 25% 位置：验证 seek_ratio 与 Click 子部件路由。
     let click_x = p_track.origin.x + p_track.size.x * 0.25;
     harness.click(Vec2::new(click_x, hover_y));
     let _ = harness.step_frame(1.0 / 60.0);
@@ -401,7 +387,6 @@ fn headless_widget_tree_hover_seek_click_routing_and_auto_hide_keep_alive() {
         ))
     );
 
-    // 3. 拖拽进度条至 60%：验证拖拽提交。
     let drag_to_x = p_track.origin.x + p_track.size.x * 0.60;
     harness.drag(
         Vec2::new(click_x, hover_y),
@@ -416,7 +401,6 @@ fn headless_widget_tree_hover_seek_click_routing_and_auto_hide_keep_alive() {
         .expect("seek_ratio after drag");
     assert!((dragged_seek - 0.60).abs() < 1e-2, "got {dragged_seek}");
 
-    // 4. 点击 PlayPause / StepForward / VolumeToggle / PlaybackRate / AudioTrack / RepeatMode / Fullscreen。
     harness.click(layout.play_pause.center());
     assert!(
         harness
@@ -492,7 +476,6 @@ fn headless_widget_tree_hover_seek_click_routing_and_auto_hide_keep_alive() {
             .fullscreen
     );
 
-    // 5. 指针离开控制条区域后，悬停保活解除，tick 超过阈值后自动隐藏至 Hidden，且避让占位保留。
     harness.runtime_mut().pointer_move(Vec2::new(750.0, 180.0));
     let _ = harness.step_frame(1.0 / 60.0);
     assert!(
@@ -510,7 +493,6 @@ fn headless_widget_tree_hover_seek_click_routing_and_auto_hide_keep_alive() {
         IdleAutoHidePhase::Hidden
     );
 
-    // 验证避让边界元数据：即使处于 hidden=true，keeps_footprint_when_hidden 仍让同层可移动元素避让。
     let cfg = AvoidanceLayoutConfig::new(Rect::new(0.0, 0.0, 800.0, 200.0));
     let mtc_avoid = desc.avoidance_item(CONTROLS_KEY, rect, true);
     let sibling = AvoidanceItem::movable(

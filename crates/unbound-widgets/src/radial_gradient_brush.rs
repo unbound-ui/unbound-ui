@@ -1,7 +1,3 @@
-//! 径向渐变画刷预览原语（`RadialGradientBrush`）。
-//!
-//! 对齐 WCT `RadialGradientBrush`：以中心偏移与同心色标环呈现径向渐变画刷配置，
-//! 并在 24 态下维持恒定图元数。
 
 use std::f32::consts::TAU;
 
@@ -16,26 +12,18 @@ use crate::primitive::{arc_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 内部画布与中心点圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const INNER_RADIUS: f32 = 4.0;
-/// 容器内边距（逻辑像素）。
 const PANEL_PADDING: f32 = 6.0;
-/// 标签字号（逻辑像素）。
 const LABEL_FONT_SIZE: f32 = 11.0;
 
-/// 径向渐变色标定义。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RadialGradientStop {
-    /// 色标归一化半径位置（`0.0..=1.0`）。
     pub offset: f32,
-    /// 色标主题令牌。
     pub token: Token,
 }
 
 impl RadialGradientStop {
-    /// 创建一个径向渐变色标。
     #[must_use]
     pub fn new(offset: f32, token: Token) -> Self {
         Self {
@@ -45,25 +33,17 @@ impl RadialGradientStop {
     }
 }
 
-/// 径向渐变画刷预览原语描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct RadialGradientBrushDesc {
-    /// 预览外框矩形。
     pub rect: Rect,
-    /// 径向中心归一化水平偏移（`0.0..=1.0`）。
     pub center_x: f32,
-    /// 径向中心归一化垂直偏移（`0.0..=1.0`）。
     pub center_y: f32,
-    /// 色标列表。
     pub stops: Vec<RadialGradientStop>,
-    /// 无障碍与展示名称。
     pub label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl RadialGradientBrushDesc {
-    /// 创建径向渐变画刷预览描述符。
     #[must_use]
     pub fn new(rect: Rect, stops: Vec<RadialGradientStop>) -> Self {
         Self {
@@ -76,7 +56,6 @@ impl RadialGradientBrushDesc {
         }
     }
 
-    /// 设置径向中心归一化坐标。
     #[must_use]
     pub fn with_center(mut self, center_x: f32, center_y: f32) -> Self {
         self.center_x = center_x.clamp(0.0, 1.0);
@@ -84,14 +63,12 @@ impl RadialGradientBrushDesc {
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 计算径向中心在容器坐标系内的绝对坐标。
     #[must_use]
     pub fn resolved_center(&self) -> Vec2 {
         let inner_x = self.rect.origin.x + PANEL_PADDING;
@@ -104,7 +81,6 @@ impl RadialGradientBrushDesc {
         )
     }
 
-    /// 与 WCT `RadialGradientBrush` 对齐的默认样例描述符。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(
@@ -119,12 +95,10 @@ impl RadialGradientBrushDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射径向渐变画刷预览图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_radial_gradient_brush(
     node: u64,
@@ -134,7 +108,6 @@ pub fn emit_radial_gradient_brush(
     emit_radial_gradient_brush_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射径向渐变画刷预览图元，并通过外部字形塑形回调绘制标签文本。
 #[must_use]
 pub fn emit_radial_gradient_brush_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -228,7 +201,6 @@ pub fn emit_radial_gradient_brush_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<G
         );
     }
 
-    // 径向中心标记点。
     primitives.push(surface(
         Rect::new(center.x - 4.0, center.y - 4.0, 8.0, 8.0),
         INNER_RADIUS,

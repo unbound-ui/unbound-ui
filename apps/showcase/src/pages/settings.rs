@@ -1,15 +1,4 @@
-//! 模块化 Win11 统一声明式设置系统演示页（基于 `unbound_ui::settings::SettingsController` 与 `unbound_settings`）。
-//! lang-allow: bilingual settings module metadata; Chinese is the zh-CN half
-//!
-//! 展示下游桌面应用如何零样板接入三层统一设置架构：
-//! - 通过 [`SettingsSystemBuilder::standard_desktop`] + [`SettingsController`] + [`InMemorySettingsPersistence`] 驱动标准桌面预设与统一状态防抖落盘；
-//! - 注入四大零重依赖纯内存沙箱伪后端（`InMemoryShortcutsBridge`、`InMemoryDiagnosticsBridge`、
-//!   `InMemoryMcpSettingsBridge`、`InMemorySystemIntegrationBridge`），在展厅完整开放全部标准预设可选内置模块隔离沙箱；
-//! - 示范声明式自定义业务模块 `"showcase_custom"`（通过 [`SettingDefinition`] 注册 Toggle / Select / SoftRestart Slider，
-//!   由声明式表单渲染器自动渲染与 `revision` 双向同步，零手写胶水）；
-//! - 示范外部弹窗表面设置项（[`SettingSurface::ExternalPopup`]），全局搜索命中后响应
-//!   [`SettingsNavigationIntent::OpenExternalPopup`] 并打开高亮轻量演示浮层；
-//! - 向 `general` 复合页内 `Appearance` 分节注入 Showcase 专属扩展行插槽（Pixel Snap 与 Live FPS HUD），并在 `Diagnostics` 页脚演示扩展槽。
+// lang-allow: bilingual settings module metadata; Chinese is the zh-CN half
 
 use std::sync::Arc;
 
@@ -47,60 +36,41 @@ use crate::pages::{ExampleDef, PageInfo};
 use crate::state::{GalleryState, ZOOM_STEPS};
 use crate::updater::ShowcaseUpdater;
 
-/// 声明式自定义示例模块的稳定标识符。
 pub const SHOWCASE_CUSTOM_MODULE_ID: &str = "showcase_custom";
-/// 声明式自定义示例项：遥测数据采集开关（`ControlSpec::Toggle`）。
 pub const SHOWCASE_SETTING_TELEMETRY_OPT_IN: &str = "showcase_custom.telemetry_opt_in";
-/// 声明式自定义示例项：卡片密度枚举选择（`ControlSpec::Select`）。
 pub const SHOWCASE_SETTING_CARD_DENSITY: &str = "showcase_custom.card_density";
-/// 声明式自定义示例项：后台工作线程数（`ControlSpec::Slider` + `SettingEffectLevel::SoftRestart`）。
 pub const SHOWCASE_SETTING_WORKER_THREADS: &str = "showcase_custom.worker_threads";
 
-/// 外部弹窗表面演示 ID（供 [`SettingSurface::ExternalPopup`] 与全局搜索导航意图演示）。
 pub const SHOWCASE_EXTERNAL_POPUP_SURFACE_ID: &str = "showcase.quick_inspector";
-/// 归属外部弹窗表面的声明式设置项 ID。
 pub const SHOWCASE_SETTING_QUICK_INSPECTOR_OVERLAY: &str = "showcase_popup.quick_inspector_overlay";
 
-/// 设置视图顶层容器的稳定节点键。
 const SETTINGS_VIEW_ROOT_KEY: u64 = 0x5348_5345_5454_0001;
-/// 设置页面绝对定位外框节点键。
 const SETTINGS_VIEW_HOST_KEY: u64 = 0x5348_5345_5454_0002;
 
-/// 内置 `Appearance` 模块扩展行插槽：像素对齐开关动作键。
 pub const ACTION_EXTRA_PIXEL_SNAP: u64 = 0x5348_5345_5454_1001;
-/// 内置 `Appearance` 模块扩展行插槽：实时帧率 HUD 浮窗开关动作键。
 pub const ACTION_EXTRA_HUD_OVERLAY: u64 = 0x5348_5345_5454_1002;
-/// 外部弹窗表面演示浮层：关闭按钮动作键。
 pub const ACTION_EXTERNAL_POPUP_CLOSE: u64 = 0x5348_5345_5454_3001;
-/// 外部弹窗表面演示浮层：切换演示项开关动作键。
 pub const ACTION_EXTERNAL_POPUP_TOGGLE: u64 = 0x5348_5345_5454_3002;
 
-/// 外部弹窗表面演示浮层的瞬态状态（由 `SettingsNavigationIntent::OpenExternalPopup` 驱动打开）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExternalPopupDemoState {
-    /// 演示浮层当前是否处于打开状态。
     pub open: bool,
-    /// 最近命中的外部弹窗表面 ID。
     pub surface_id: String,
-    /// 最近命中并高亮的设置项 ID。
     pub highlighted_item_id: String,
 }
 
 impl ExternalPopupDemoState {
-    /// 打开并高亮目标外部弹窗表面与设置项。
     pub fn open_for(&mut self, surface_id: impl Into<String>, item_id: impl Into<String>) {
         self.open = true;
         self.surface_id = surface_id.into();
         self.highlighted_item_id = item_id.into();
     }
 
-    /// 关闭外部弹窗演示浮层。
     pub fn close(&mut self) {
         self.open = false;
     }
 }
 
-/// 设置页静态元数据。
 pub const SETTINGS_INFO: PageInfo = PageInfo {
     title: "Settings",
     short: "Settings",
@@ -114,10 +84,8 @@ pub const SETTINGS_INFO: PageInfo = PageInfo {
     keywords: "settings personalization theme accent backdrop background scale font language motion shortcuts diagnostics mcp storage workspace custom module declarative external popup",
 };
 
-/// 设置页改由 `ViewBuilder::settings_system` 声明式渲染，不再使用旧版静态示例卡片列表。
 pub const SETTINGS_EXAMPLES: &[ExampleDef] = &[];
 
-/// 构造展厅声明式自定义模块与外部弹窗表面的全部 [`SettingDefinition`] 描述符。
 #[must_use]
 pub fn build_showcase_declarative_definitions() -> Vec<SettingDefinition> {
     vec![
@@ -226,16 +194,12 @@ pub fn build_showcase_declarative_definitions() -> Vec<SettingDefinition> {
     ]
 }
 
-/// 构建 Showcase 专属的 [`SettingsRegistry`]：
-/// 采用标准桌面设置预设（`StandardDesktopCapabilities::all()`），追加 1 个声明式自定义模块 `"showcase_custom"`，
-/// 并向聚合于 `general` 复合页的内置 `Appearance` 模块注入可搜索的扩展行元数据。
 #[must_use]
 pub fn build_showcase_settings_registry() -> SettingsRegistry {
     let mut capabilities = StandardDesktopCapabilities::all();
     capabilities.input_and_search = false;
     let mut registry = SettingsRegistry::with_standard_desktop_preset(&capabilities);
 
-    // 向内置 Appearance 模块注入可搜索扩展行插槽元数据（标准桌面预设下自动归入 general 复合页）。
     registry.register_extra_items(
         BuiltinSettingsModule::Appearance,
         vec![
@@ -280,7 +244,6 @@ pub fn build_showcase_settings_registry() -> SettingsRegistry {
         ],
     );
 
-    // 在中部 App 分区注册扁平声明式自定义模块，完整演练 Experience -> App -> System 三段式无分组头侧栏。
     let custom_module_id = SettingsModuleId::Custom(SHOWCASE_CUSTOM_MODULE_ID.to_owned());
     registry.register_module(SettingsModuleDescriptor::new(
         custom_module_id,
@@ -295,9 +258,6 @@ pub fn build_showcase_settings_registry() -> SettingsRegistry {
     registry
 }
 
-/// 构建 Showcase 统一设置控制器：
-/// 使用 [`SettingsSystemBuilder::standard_desktop`] 装配标准桌面预设（默认首屏 `general` 复合页）、
-/// 声明式自定义模块与 `ExternalPopup` 设置项，绑定纯内存隔离持久化后端，并注入四大零重依赖纯内存沙箱 Bridge。
 #[must_use]
 pub fn build_showcase_settings_controller() -> SettingsController {
     let mut builder = SettingsSystemBuilder::new()
@@ -315,7 +275,6 @@ pub fn build_showcase_settings_controller() -> SettingsController {
     *controller.registry_mut() = registry;
     *controller.view_state_mut() = view_state;
 
-    // 注入四大纯内存沙箱伪后端，完整开放 Shortcuts / Diagnostics / Mcp / SystemAndPermissions 模块隔离沙箱。
     controller
         .with_shortcuts_bridge(Arc::new(InMemoryShortcutsBridge::new()))
         .with_diagnostics_bridge(Arc::new(InMemoryDiagnosticsBridge::new()))
@@ -589,7 +548,6 @@ impl SettingsRenderHooks for ShowcaseSettingsHooks {
     }
 }
 
-/// 在 Showcase 主内容视口内使用 `ViewBuilder::settings_system` 声明式渲染完整设置页。
 pub fn render_settings_page(
     view: &mut ViewBuilder<'_>,
     content_rect: Rect,
@@ -651,12 +609,10 @@ pub fn render_settings_page(
     });
 }
 
-/// 根据 `SettingsStore` 中的主题偏好与当前 `system_dark` 同步 Showcase 实际生效的三态主题。
 pub fn sync_theme_from_preference(state: &mut GalleryState) {
     state.theme = store_effective_theme_kind(state.settings_controller.store(), state.system_dark);
 }
 
-/// 将线性 sRGB 颜色转换为窗口亚克力后景使用的 ARGB8 tint 色值。
 fn color_to_acrylic_tint_argb(color: Color) -> u32 {
     let r = (unbound_math::color::linear_to_srgb(color.r.clamp(0.0, 1.0)) * 255.0).round() as u32;
     let g = (unbound_math::color::linear_to_srgb(color.g.clamp(0.0, 1.0)) * 255.0).round() as u32;
@@ -664,7 +620,6 @@ fn color_to_acrylic_tint_argb(color: Color) -> u32 {
     (0xCCu32 << 24) | ((r & 0xFF) << 16) | ((g & 0xFF) << 8) | (b & 0xFF)
 }
 
-/// 查找与给定缩放比例最接近的 `ZOOM_STEPS` 索引。
 #[must_use]
 pub fn nearest_zoom_step(scale: f32) -> usize {
     ZOOM_STEPS
@@ -679,7 +634,6 @@ pub fn nearest_zoom_step(scale: f32) -> usize {
         .map_or(0, |(idx, _)| idx)
 }
 
-/// 将设置系统后景偏好映射为 Showcase 的 `MaterialKind`。
 #[must_use]
 pub const fn map_backdrop_material(kind: BackdropPreference) -> MaterialKind {
     match kind {
@@ -691,9 +645,6 @@ pub const fn map_backdrop_material(kind: BackdropPreference) -> MaterialKind {
     }
 }
 
-/// 按分层背景叠加规则解析 Showcase 实际应激活的后景材质与窗口后景枚举：
-/// 高对比度、系统关闭透明，或上层内容不透明度达 `1.0` 完全遮挡底层时无损挂起为 `None`；
-/// 半透明上层内容（`opacity < 1.0`）保留底层窗口后景实现双层叠加。
 #[must_use]
 pub fn resolve_showcase_effective_backdrop(
     store: &SettingsStore,
@@ -722,7 +673,6 @@ pub fn resolve_showcase_effective_backdrop(
     )
 }
 
-/// 根据当前 [`SettingsStore`]、解析后主题与系统透明开关，同步 Showcase 与 [`AppContext`] 的实际生效后景。
 pub fn sync_effective_backdrop_to_showcase(state: &mut GalleryState, ctx: &mut AppContext) {
     let resolved_theme =
         store_effective_theme_kind(state.settings_controller.store(), state.system_dark);
@@ -740,7 +690,6 @@ pub fn sync_effective_backdrop_to_showcase(state: &mut GalleryState, ctx: &mut A
     ctx.set_transparency_enabled(state.system_transparency_enabled);
 }
 
-/// 将 [`SettingsStore`] 的全部核心偏好同步至 Showcase 壳层镜像字段与 [`AppContext`]。
 pub fn sync_showcase_shell_from_store(state: &mut GalleryState, ctx: &mut AppContext) {
     state
         .settings_controller
@@ -780,7 +729,6 @@ pub fn sync_showcase_shell_from_store(state: &mut GalleryState, ctx: &mut AppCon
     sync_effective_backdrop_to_showcase(state, ctx);
 }
 
-/// 将单条 [`SettingsEvent`] 同步应用至 [`SettingsController`]、[`AppContext`] 与 Showcase 壳层状态。
 pub fn apply_settings_event_to_showcase(
     state: &mut GalleryState,
     event: &SettingsEvent,
@@ -799,7 +747,6 @@ pub fn apply_settings_event_to_showcase(
         );
     }
 
-    // 消费待处理的统一导航意图（例如全局搜索命中 ExternalPopup）。
     if let Some(SettingsNavigationIntent::OpenExternalPopup {
         surface_id,
         item_id,
@@ -850,7 +797,6 @@ pub fn apply_settings_event_to_showcase(
     state.bump();
 }
 
-/// 同步设置视图内文本输入（搜索框、Hex、代理、本地包路径）与全部声明式控件输入回 [`SettingsStore`]。
 pub fn sync_settings_text_inputs(ctx: &AppContext, state: &mut GalleryState) -> bool {
     let prev_query = state.settings_controller.view_state().search_query.clone();
     let prev_hex = state.settings_controller.view_state().hex_input.clone();
@@ -920,18 +866,13 @@ pub fn sync_settings_text_inputs(ctx: &AppContext, state: &mut GalleryState) -> 
     changed
 }
 
-/// 设置页交互事件分发结果。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingsClickOutcome {
-    /// 目标节点不属于设置页控件。
     NotHandled,
-    /// 已在设置页或更新桥接器内部消费完成。
     Handled,
-    /// 需要由宿主壳层执行的受控系统边界动作（剪贴板、外部链接、本地包选择、重启退出等）。
     HostAction(BridgeHostAction),
 }
 
-/// 处理设置页内的滑块与颜色选择器连续拖拽交互（仅解码可拖拽控件键，避免拖拽误触开关）。
 pub fn handle_settings_drag(
     node: u64,
     state: &mut GalleryState,
@@ -945,7 +886,6 @@ pub fn handle_settings_drag(
     handle_settings_click(node, state, ctx, updater, install_artifacts)
 }
 
-/// 统一处理设置页内所有节点点击（含 Showcase 扩展开关、外部弹窗演示、内置与声明式设置动作）。
 pub fn handle_settings_click(
     node: u64,
     state: &mut GalleryState,
@@ -1011,7 +951,6 @@ pub fn handle_settings_click(
         return SettingsClickOutcome::NotHandled;
     };
 
-    // 检查是否产生了 ExternalPopup 导航意图。
     if let Some(SettingsNavigationIntent::OpenExternalPopup {
         surface_id,
         item_id,
@@ -1023,7 +962,6 @@ pub fn handle_settings_click(
         state.external_popup_demo.open_for(surface_id, item_id);
     }
 
-    // 路由统一重置与清理事件至纯内存演示桥接器。
     {
         let (store, view_state, _) = state.settings_controller.parts_mut();
         if unbound_ui::reset::handle_settings_reset_event(
@@ -1038,7 +976,6 @@ pub fn handle_settings_click(
         }
     }
 
-    // 路由安装产物事件。
     let install_outcome = {
         let (_, view_state, _) = state.settings_controller.parts_mut();
         install_artifacts.handle_event(&event, view_state)
@@ -1048,7 +985,6 @@ pub fn handle_settings_click(
         return SettingsClickOutcome::Handled;
     }
 
-    // 路由自更新与共享网络档案事件。
     let updater_outcome = {
         let (store, view_state, _) = state.settings_controller.parts_mut();
         updater.handle_settings_event(&event, store, view_state)
@@ -1092,7 +1028,6 @@ pub fn handle_settings_click(
     }
 }
 
-/// 将主题偏好写回 `SettingsController` 并同步到 Showcase 状态。
 pub fn set_showcase_theme_preference(state: &mut GalleryState, preference: ThemePreference) {
     state.settings_controller.handle_settings_event(
         &SettingsEvent::ThemeChanged(preference),
@@ -1101,7 +1036,6 @@ pub fn set_showcase_theme_preference(state: &mut GalleryState, preference: Theme
     sync_theme_from_preference(state);
 }
 
-/// 读取当前 `SettingsStore` 中的主题偏好。
 #[must_use]
 pub fn current_theme_preference(state: &GalleryState) -> ThemePreference {
     store_theme_preference(state.settings_controller.store())
@@ -1168,12 +1102,10 @@ mod tests {
         let mut ctx = AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
         ctx.theme = ThemeKind::Dark;
 
-        // 1. FollowDesktop 下正常启用后景。
         sync_effective_backdrop_to_showcase(&mut state, &mut ctx);
         assert_eq!(state.backdrop_selection.material, MaterialKind::Acrylic);
         assert_eq!(ctx.backdrop(), Some(WindowBackdropMaterial::Acrylic));
 
-        // 2. 切换至全部 4 种自定义背景模式时，BackgroundChanged 必须挂起后景且保留持久化偏好。
         for mode in [
             BackgroundMode::Picture,
             BackgroundMode::SolidColor,
@@ -1201,7 +1133,6 @@ mod tests {
             );
         }
 
-        // 3. 切回 FollowDesktop 时无损恢复 Acrylic。
         let mut back_bg = store_background_settings(state.settings_controller.store());
         back_bg.mode = BackgroundMode::None;
         let ev = SettingsEvent::BackgroundChanged(back_bg);
@@ -1209,7 +1140,6 @@ mod tests {
         assert_eq!(state.backdrop_selection.material, MaterialKind::Acrylic);
         assert_eq!(ctx.backdrop(), Some(WindowBackdropMaterial::Acrylic));
 
-        // 4. 高对比度或系统关闭透明时均挂起为 None。
         let (mat_hc, win_hc) = resolve_showcase_effective_backdrop(
             state.settings_controller.store(),
             ThemeKind::HighContrast,
@@ -1238,7 +1168,6 @@ mod tests {
         assert!((state.backdrop_strength - 0.42).abs() < 1e-6);
         assert!((ctx.backdrop_strength() - 0.42).abs() < 1e-6);
 
-        // 非有限与越界值应经统一入口规范化。
         let nan_ev = SettingsEvent::BackdropStrengthChanged(f32::NAN);
         apply_settings_event_to_showcase(&mut state, &nan_ev, &mut ctx);
         assert!((state.backdrop_strength - 1.0).abs() < 1e-6);
@@ -1254,7 +1183,6 @@ mod tests {
             unbound_installer_bridge::InstallArtifactsConfig::new(),
         );
 
-        // 非拖拽型开关不得在 Drag 事件中误触发状态翻转。
         let prev_pixel_snap = state.pixel_snap;
         assert_eq!(
             handle_settings_drag(
@@ -1268,7 +1196,6 @@ mod tests {
         );
         assert_eq!(state.pixel_snap, prev_pixel_snap);
 
-        // 后景强度滑块拖拽经通用设置页分发更新状态与上下文。
         state
             .settings_controller
             .view_state_mut()
@@ -1286,7 +1213,6 @@ mod tests {
         assert!((state.backdrop_strength - 0.35).abs() < 1e-6);
         assert!((ctx.backdrop_strength() - 0.35).abs() < 1e-6);
 
-        // 圆角超椭圆指数滑块同样走统一拖拽通道。
         state
             .settings_controller
             .view_state_mut()
@@ -1315,8 +1241,6 @@ mod tests {
 
         let controller = build_showcase_settings_controller();
 
-        // 1. 验证英文与中文下均投影为扁平三段侧栏（无静态分组头，且可见顶层项数遵守 <= 12 硬上限）：
-        //    Experience(2 项) -> Separator -> App(5 可选通用 + Showcase Demo) -> Separator -> System(4 项，Installation 条件隐藏)。
         assert!(
             !controller
                 .registry()
@@ -1343,7 +1267,6 @@ mod tests {
                 "flat sidebar must never emit static SidebarEntry::Header"
             );
 
-            // 顶部 Experience 2 项：general 复合页 -> Language。
             let exp_ids: Vec<_> = projection.entries[..2]
                 .iter()
                 .map(|entry| match entry {
@@ -1359,7 +1282,6 @@ mod tests {
                 ]
             );
 
-            // 自动分隔线 + App 区 5 个可选通用模块 + 声明式自定义模块 + 自动分隔线。
             assert_eq!(projection.entries[2], SidebarEntry::Separator);
             let app_optional_ids: Vec<_> = projection.entries[3..8]
                 .iter()
@@ -1387,7 +1309,6 @@ mod tests {
             ));
             assert_eq!(projection.entries[9], SidebarEntry::Separator);
 
-            // 末尾 System 4 项（Network -> PromptsAndBehavior -> Diagnostics -> Updates；Installation 默认隐藏）。
             let sys_ids: Vec<_> = projection.entries[10..14]
                 .iter()
                 .map(|entry| match entry {
@@ -1406,7 +1327,6 @@ mod tests {
             );
         }
 
-        // 2. 验证声明式自定义模块开关与 SoftRestart 项经 SettingsController 零胶水闭环。
         let mut state = GalleryState::default();
         let mut ctx = AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
         let mut updater = ShowcaseUpdater::new_default();
@@ -1438,7 +1358,6 @@ mod tests {
             Some(json!(false))
         );
 
-        // 修改 SoftRestart 项应自动标记 pending_soft_restart。
         let soft_ev = SettingsEvent::DeclarativeValueChanged {
             key: SHOWCASE_SETTING_WORKER_THREADS.to_owned(),
             value: json!(8),
@@ -1455,7 +1374,6 @@ mod tests {
         let mut state = GalleryState::default();
         let mut ctx = AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
 
-        // 1. 修改外框宽度、外扩贴合间距与焦点显示策略并同步至 AppContext。
         for ev in [
             SettingsEvent::OutlinePrimaryWidthChanged(3.5),
             SettingsEvent::OutlineOutsetGapChanged(2.5),
@@ -1467,14 +1385,12 @@ mod tests {
         assert!((ctx.outline_metrics().outset_gap - 2.5).abs() < 1e-4);
         assert_eq!(ctx.focus_visual_policy(), FocusVisualPolicy::Always);
 
-        // 2. 重置 Appearance 模块后，AppContext 内的外框度量与焦点策略必须同步清零回默认值。
         let reset_appearance =
             SettingsEvent::ResetRequested(Some(BuiltinSettingsModule::Appearance));
         apply_settings_event_to_showcase(&mut state, &reset_appearance, &mut ctx);
         assert_eq!(ctx.outline_metrics(), OutlineMetrics::default());
         assert_eq!(ctx.focus_visual_policy(), FocusVisualPolicy::Auto);
 
-        // 3. 再次修改后执行全局重置，同样必须同步回默认值。
         for ev in [
             SettingsEvent::OutlinePrimaryWidthChanged(1.25),
             SettingsEvent::OutlineOutsetGapChanged(1.5),
@@ -1496,7 +1412,6 @@ mod tests {
         let mut state = GalleryState::default();
         let mut ctx = AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
 
-        // 1. 先显式切到具体语种，确认 locale_tag 被同步为该语种。
         let zh_ev = SettingsEvent::LocaleChanged("zh-CN".to_owned());
         apply_settings_event_to_showcase(&mut state, &zh_ev, &mut ctx);
         assert_eq!(
@@ -1506,7 +1421,6 @@ mod tests {
         assert_eq!(state.locale, Locale::ZhCn);
         assert_eq!(ctx.locale(), Locale::ZhCn);
 
-        // 2. 选择「跟随系统」（"auto"）后，运行时生效语种按系统解析，但设置态必须保留 "auto"。
         let auto_ev = SettingsEvent::LocaleChanged(unbound_app::AUTO_LOCALE_TAG.to_owned());
         apply_settings_event_to_showcase(&mut state, &auto_ev, &mut ctx);
         let expected_system = Locale::from_system();
@@ -1517,7 +1431,6 @@ mod tests {
         assert_eq!(state.locale, expected_system);
         assert_eq!(ctx.locale(), expected_system);
 
-        // 3. 切回非默认语种后执行全局重置，locale_tag 同样必须恢复并保持为 "auto"。
         let ja_ev = SettingsEvent::LocaleChanged("ja-JP".to_owned());
         apply_settings_event_to_showcase(&mut state, &ja_ev, &mut ctx);
         assert_eq!(
@@ -1544,7 +1457,6 @@ mod tests {
         };
         use unbound_settings::{InstallArtifactStatus, SidebarEntry};
 
-        // 1. 默认开发态/便携态：`Installation` 条件内置模块自动隐藏，不污染侧栏。
         let mut state = GalleryState::default();
         let default_proj = state
             .settings_controller
@@ -1561,7 +1473,6 @@ mod tests {
             "Installation module must stay hidden in dev/portable mode"
         );
 
-        // 2. 注入模拟安装态桥接器后自动激活，并通过统一 handle_settings_click 闭环切换产物。
         let bridge =
             InstallArtifactsSandboxBackend::new(InstallArtifactsSandboxPreset::PerUser, false)
                 .into_bridge();
@@ -1679,7 +1590,6 @@ mod tests {
                 restart_hits_cb.fetch_add(1, Ordering::SeqCst);
             })));
 
-        // 修改 SoftRestart 项后触发待重启态，再执行 Revert 应精确回退至基线 4。
         apply_settings_event_to_showcase(
             &mut state,
             &SettingsEvent::DeclarativeValueChanged {
@@ -1712,7 +1622,6 @@ mod tests {
             Some(json!(4))
         );
 
-        // 再次修改并在中/英文下渲染带软重启横幅的设置页，验证布局不变量无溢出。
         struct ShowcaseSoftRestartApp {
             gallery: GalleryState,
         }
@@ -1750,7 +1659,6 @@ mod tests {
             assert_headless_layout_invariants(&rt);
         }
 
-        // 触发 SoftRestartRequested：自动 flush + 调用宿主回调 + 透传至 Showcase SoftRestartApplied。
         apply_settings_event_to_showcase(
             &mut state,
             &SettingsEvent::DeclarativeValueChanged {

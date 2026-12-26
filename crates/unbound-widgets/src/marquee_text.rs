@@ -1,7 +1,3 @@
-//! 跑马灯滚动文本（`MarqueeText`）。
-//!
-//! 对齐 WCT `MarqueeText`：以固定容器承载水平滚动偏移文本，支持速度与偏移配置，
-//! 并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,32 +10,21 @@ use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const BAR_RADIUS: f32 = 4.0;
-/// 水平内边距（逻辑像素）。
 const BAR_PADDING_X: f32 = 10.0;
-/// 跑马灯文本字号（逻辑像素）。
 const TEXT_FONT_SIZE: f32 = 13.0;
 
-/// 跑马灯滚动文本的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct MarqueeTextDesc {
-    /// 容器外框矩形。
     pub rect: Rect,
-    /// 滚动展示文本。
     pub text: String,
-    /// 当前水平滚动偏移量（逻辑像素，非负）。
     pub offset_px: f32,
-    /// 滚动速度（逻辑像素/秒）。
     pub speed_px_per_sec: f32,
-    /// 无障碍名称。
     pub label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl MarqueeTextDesc {
-    /// 创建跑马灯滚动文本描述符。
     #[must_use]
     pub fn new(rect: Rect, text: impl Into<String>) -> Self {
         Self {
@@ -52,28 +37,24 @@ impl MarqueeTextDesc {
         }
     }
 
-    /// 设置当前水平滚动偏移量。
     #[must_use]
     pub fn with_offset_px(mut self, offset_px: f32) -> Self {
         self.offset_px = offset_px.max(0.0);
         self
     }
 
-    /// 设置滚动速度（逻辑像素/秒）。
     #[must_use]
     pub fn with_speed(mut self, speed_px_per_sec: f32) -> Self {
         self.speed_px_per_sec = speed_px_per_sec.max(0.0);
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 计算应用水平偏移后的文本绘制起点。
     #[must_use]
     pub fn text_origin(&self) -> Vec2 {
         Vec2::new(
@@ -82,7 +63,6 @@ impl MarqueeTextDesc {
         )
     }
 
-    /// 与 WCT `MarqueeText` 对齐的默认样例描述符。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "Now Playing — Unbound UI")
@@ -91,18 +71,15 @@ impl MarqueeTextDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射跑马灯滚动文本图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_marquee_text(node: u64, desc: &MarqueeTextDesc, state: ControlState) -> WidgetOutput {
     emit_marquee_text_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射跑马灯滚动文本图元，并通过外部字形塑形回调绘制跑马灯文本。
 #[must_use]
 pub fn emit_marquee_text_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

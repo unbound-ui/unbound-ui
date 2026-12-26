@@ -1,10 +1,3 @@
-//! 全量弹层控件与模态框三档视口几何契约测试矩阵（#1576 / ADR-0106）。
-//!
-//! 统一验证以下三档视口与内容组合：
-//! 1. **短内容 + 高窗（`1920×1080`）**：紧贴内容自然高度收缩，不虚撑留白，不激活溢出滚动条；
-//! 2. **长内容 + 高窗（`1920×1080`）**：突破旧经验高度上限（`> 600dp`）随视口安全区自然伸展；
-//! 3. **长内容 + 矮窗（`1280×360`）**：严格钳制在视口安全区内零溢出，并触发按需滚动或压缩保护。
-
 use unbound_math::{Rect, Vec2};
 use unbound_text::{GlyphCache, TextEngine};
 use unbound_widgets::calendar_date_picker::{
@@ -56,7 +49,6 @@ fn assert_within_viewport(rect: Rect, viewport: Rect, label: &str) {
 fn input_dropdown_three_tier_viewport_contract() {
     let anchor = Rect::new(80.0, 48.0, 320.0, 32.0);
 
-    // 1. 短内容 + 高窗：紧贴内容自然高，无溢出滚动。
     let short_items: Vec<InputDropdownItem> = (0..3)
         .map(|i| InputDropdownItem::new(format!("id_{i}"), format!("Item {i}")))
         .collect();
@@ -80,7 +72,6 @@ fn input_dropdown_three_tier_viewport_contract() {
             .any(|area| area.content_size.y > area.viewport.size.y + 0.5)
     );
 
-    // 2. 长内容 + 高窗：突破旧 340dp / 8 行上限，伸展至 > 600dp。
     let long_items: Vec<InputDropdownItem> = (0..30)
         .map(|i| InputDropdownItem::new(format!("id_{i}"), format!("Item {i}")))
         .collect();
@@ -93,7 +84,6 @@ fn input_dropdown_three_tier_viewport_contract() {
     );
     assert_within_viewport(tall_layout.popup_rect, TALL_VIEWPORT, "input_dropdown_tall");
 
-    // 3. 长内容 + 矮窗：严格钳制在安全区内并激活 Ephemeral 滚动条。
     let short_vp_desc = InputDropdownDesc::new(anchor, SHORT_VIEWPORT).with_items(long_items);
     let mut short_vp_state = InputDropdownState {
         open: true,
@@ -120,11 +110,9 @@ fn command_palette_three_tier_viewport_contract() {
         .map(|i| Command::new(i + 1, format!("Command {i}"), "General"))
         .collect();
 
-    // 默认不再受 8 行硬上限限制。
     let base = CommandPaletteDesc::new(Rect::new(0.0, 0.0, 560.0, 400.0));
     assert_eq!(base.max_rows, usize::MAX);
 
-    // 1. 短内容 + 高窗：紧贴内容自然高，无溢出滚动。
     let mut short_state = CommandPaletteState::new(short_cmds);
     short_state.open();
     let short_desc = base.adaptive_in_viewport(short_state.results().len(), TALL_VIEWPORT);
@@ -140,7 +128,6 @@ fn command_palette_three_tier_viewport_contract() {
             .any(|area| area.content_size.y > area.viewport.size.y + 0.5)
     );
 
-    // 2. 长内容 + 高窗：突破旧 360dp / 8 行上限，伸展至 > 600dp。
     let mut long_state = CommandPaletteState::new(long_cmds);
     long_state.open();
     let tall_desc = base.adaptive_in_viewport(long_state.results().len(), TALL_VIEWPORT);
@@ -152,7 +139,6 @@ fn command_palette_three_tier_viewport_contract() {
     assert!(long_state.visible_results(&tall_desc).len() > 8);
     assert_within_viewport(tall_desc.rect, TALL_VIEWPORT, "command_palette_tall");
 
-    // 3. 长内容 + 矮窗：严格钳制在安全区内并激活 Ephemeral 滚动条。
     let short_vp_desc = base.adaptive_in_viewport(long_state.results().len(), SHORT_VIEWPORT);
     assert_within_viewport(
         short_vp_desc.rect,
@@ -180,7 +166,6 @@ fn search_box_three_tier_viewport_contract() {
         .map(|i| SearchItem::new(format!("l_{i}"), format!("Result {i}")))
         .collect();
 
-    // 1. 短内容 + 高窗：紧贴内容自然高，无溢出滚动。
     let short_desc = SearchBoxDesc::new(anchor)
         .with_mode(SearchBoxMode::DropdownSuggest)
         .with_items(short_items);
@@ -214,7 +199,6 @@ fn search_box_three_tier_viewport_contract() {
             .any(|area| area.content_size.y > area.viewport.size.y + 0.5)
     );
 
-    // 2. 长内容 + 高窗：突破旧 320dp 上限，伸展至 > 600dp。
     let long_desc = SearchBoxDesc::new(anchor)
         .with_mode(SearchBoxMode::DropdownSuggest)
         .with_items(long_items);
@@ -245,7 +229,6 @@ fn search_box_three_tier_viewport_contract() {
     );
     assert_within_viewport(tall_popup, TALL_VIEWPORT, "search_box_tall");
 
-    // 3. 长内容 + 矮窗：严格钳制在安全区内并激活 Ephemeral 滚动条。
     let mut short_vp_state = SearchBoxState::new();
     reduce_search_box(
         &long_desc,
@@ -277,7 +260,6 @@ fn search_box_three_tier_viewport_contract() {
 fn popover_and_hover_card_three_tier_viewport_contract() {
     let anchor = Rect::new(120.0, 48.0, 120.0, 32.0);
 
-    // Popover: 短内容高窗、长内容高窗（> 600dp）、长内容矮窗压缩不溢出。
     let pop_short = PopoverDesc::new(anchor, TALL_VIEWPORT, Vec2::new(260.0, 140.0)).rect();
     assert!((pop_short.height() - 140.0).abs() < 0.5);
     assert_within_viewport(pop_short, TALL_VIEWPORT, "popover_short");
@@ -290,7 +272,6 @@ fn popover_and_hover_card_three_tier_viewport_contract() {
     assert_within_viewport(pop_short_vp, SHORT_VIEWPORT, "popover_short_vp");
     assert!(pop_short_vp.height() <= SHORT_VIEWPORT.height() - TOOLTIP_VIEWPORT_MARGIN * 2.0 + 0.5);
 
-    // HoverCard: 同三档视口契约。
     let hc_short = HoverCardDesc::new(anchor, TALL_VIEWPORT, Vec2::new(280.0, 150.0))
         .with_placement(Placement::BottomStart)
         .rect();
@@ -314,7 +295,6 @@ fn toolbar_overflow_menu_three_tier_viewport_contract() {
             .collect()
     };
 
-    // 1. 短溢出列表 + 高窗：紧贴自然高且无溢出滚动。
     let short_desc = ToolbarDesc::new(Rect::new(20.0, 16.0, 160.0, 40.0), make_items(6))
         .with_viewport(TALL_VIEWPORT);
     let short_layout = short_desc.layout();
@@ -337,7 +317,6 @@ fn toolbar_overflow_menu_three_tier_viewport_contract() {
             .any(|area| area.content_size.y > area.viewport.size.y + 0.5)
     );
 
-    // 2. 长溢出列表 + 高窗：突破 600dp 自然伸展。
     let tall_desc = ToolbarDesc::new(Rect::new(20.0, 16.0, 160.0, 40.0), make_items(30))
         .with_viewport(TALL_VIEWPORT);
     let tall_layout = tall_desc.layout();
@@ -354,7 +333,6 @@ fn toolbar_overflow_menu_three_tier_viewport_contract() {
     );
     assert_within_viewport(tall_out.overlays[0].bounds, TALL_VIEWPORT, "toolbar_tall");
 
-    // 3. 长溢出列表 + 矮窗：钳制于安全区内并激活 Ephemeral 滚动条。
     let short_vp_desc = ToolbarDesc::new(Rect::new(20.0, 16.0, 160.0, 40.0), make_items(30))
         .with_viewport(SHORT_VIEWPORT);
     let short_vp_layout = short_vp_desc.layout();
@@ -398,7 +376,6 @@ fn navigation_view_overflow_and_submenu_three_tier_viewport_contract() {
             .collect()
     };
 
-    // 1. 短溢出列表 + 高窗：紧贴内容无溢出滚动。
     let short_desc = NavigationViewDesc::new(Rect::new(0.0, 0.0, 420.0, 1080.0), make_nav_items(5))
         .pane_display_mode(NavigationViewPaneDisplayMode::Top);
     let short_state = NavigationViewState {
@@ -425,7 +402,6 @@ fn navigation_view_overflow_and_submenu_three_tier_viewport_contract() {
             .any(|area| area.content_size.y > area.viewport.size.y + 0.5)
     );
 
-    // 2. 长溢出列表 + 高窗：突破 600dp 自然伸展。
     let tall_desc = NavigationViewDesc::new(Rect::new(0.0, 0.0, 420.0, 1080.0), make_nav_items(26))
         .pane_display_mode(NavigationViewPaneDisplayMode::Top);
     let tall_out = emit_navigation_view(
@@ -445,7 +421,6 @@ fn navigation_view_overflow_and_submenu_three_tier_viewport_contract() {
     );
     assert_within_viewport(tall_popup, tall_desc.rect, "nav_overflow_tall");
 
-    // 3. 长溢出列表 + 矮窗：钳制于安全区内并激活 Ephemeral 滚动条。
     let short_vp_desc =
         NavigationViewDesc::new(Rect::new(0.0, 0.0, 420.0, 360.0), make_nav_items(26))
             .pane_display_mode(NavigationViewPaneDisplayMode::Top);
@@ -485,7 +460,6 @@ fn shortcut_bar_overflow_drawer_three_tier_viewport_contract() {
         ..ShortcutBarState::default()
     };
 
-    // 1. 短溢出抽屉 + 高窗：紧贴内容无溢出滚动。
     let short_desc = ShortcutBarDesc::new(Rect::new(0.0, 1044.0, 220.0, 36.0), make_entries(5))
         .with_viewport(TALL_VIEWPORT);
     let short_out =
@@ -503,7 +477,6 @@ fn shortcut_bar_overflow_drawer_three_tier_viewport_contract() {
             .any(|area| area.content_size.y > area.viewport.size.y + 0.5)
     );
 
-    // 2. 长溢出抽屉 + 高窗：突破 600dp 自然伸展。
     let tall_desc = ShortcutBarDesc::new(Rect::new(0.0, 1044.0, 220.0, 36.0), make_entries(30))
         .with_viewport(TALL_VIEWPORT);
     let tall_out =
@@ -515,7 +488,6 @@ fn shortcut_bar_overflow_drawer_three_tier_viewport_contract() {
     );
     assert_within_viewport(tall_out.overlays[0].bounds, TALL_VIEWPORT, "shortcut_tall");
 
-    // 3. 长溢出抽屉 + 矮窗：钳制于安全区内并激活 Ephemeral 滚动条。
     let short_vp_desc = ShortcutBarDesc::new(Rect::new(0.0, 324.0, 220.0, 36.0), make_entries(30))
         .with_viewport(SHORT_VIEWPORT);
     let short_vp_out = emit_shortcut_bar_with_state(
@@ -538,14 +510,12 @@ fn shortcut_bar_overflow_drawer_three_tier_viewport_contract() {
 
 #[test]
 fn calendar_date_picker_preserves_intrinsic_height_and_clamps_in_short_viewport() {
-    // 高窗下保持固有 6x7 月历高度 280dp，不虚撑。
     let tall_desc = CalendarDatePickerDesc::new(Rect::new(80.0, 80.0, 200.0, 32.0))
         .with_viewport(TALL_VIEWPORT);
     let tall_panel = tall_desc.panel_rect();
     assert!((tall_panel.height() - CALENDAR_DATE_PICKER_PANEL_HEIGHT).abs() < 0.5);
     assert_within_viewport(tall_panel, TALL_VIEWPORT, "calendar_tall");
 
-    // 矮窗贴中/贴底时经 place_adaptive_popup 自动翻转并压缩至安全区内零溢出。
     let short_desc = CalendarDatePickerDesc::new(Rect::new(80.0, 170.0, 200.0, 32.0))
         .with_viewport(SHORT_VIEWPORT);
     let short_panel = short_desc.panel_rect();
@@ -566,20 +536,17 @@ fn modal_size_preset_width_presets_and_adaptive_height_contract() {
         assert_eq!(preset.preset_width(), Some(expected_w));
         assert!(preset.is_adaptive_height());
 
-        // 1. 短内容 + 高窗：宽度按预设，高度紧贴 220dp。
         let short_rect = preset.resolve_adaptive_rect(TALL_VIEWPORT, 220.0);
         assert!((short_rect.width() - expected_w).abs() < 0.5);
         assert!((short_rect.height() - 220.0).abs() < 0.5);
         assert_within_viewport(short_rect, TALL_VIEWPORT, "modal_short");
 
-        // 2. 长内容 + 高窗：高度突破 600dp 伸展至 900dp（上限 vp_h - 32）。
         let tall_rect = preset.resolve_adaptive_rect(TALL_VIEWPORT, 900.0);
         assert!((tall_rect.width() - expected_w).abs() < 0.5);
         assert!(tall_rect.height() > 600.0);
         assert!((tall_rect.height() - 900.0).abs() < 0.5);
         assert_within_viewport(tall_rect, TALL_VIEWPORT, "modal_tall");
 
-        // 3. 长内容 + 矮窗：高度严格钳制在 vp_h - 32 = 328dp 内。
         let short_vp_rect = preset.resolve_adaptive_rect(SHORT_VIEWPORT, 900.0);
         assert!(
             (short_vp_rect.height() - (SHORT_VIEWPORT.height() - MODAL_VIEWPORT_INSET)).abs() < 0.5
@@ -587,7 +554,6 @@ fn modal_size_preset_width_presets_and_adaptive_height_contract() {
         assert_within_viewport(short_vp_rect, SHORT_VIEWPORT, "modal_short_vp");
     }
 
-    // Full 保持近全屏 92% x 90% 语义。
     assert_eq!(ModalSizePreset::Full.preset_width(), None);
     assert!(!ModalSizePreset::Full.is_adaptive_height());
     let full_rect = ModalSizePreset::Full.resolve_adaptive_rect(TALL_VIEWPORT, 200.0);
@@ -704,7 +670,6 @@ fn date_picker_family_and_input_overflow_surface_chrome_contract() {
         NumberPreset, PresetNumberInputDesc, emit_preset_number_popup,
     };
 
-    // 1. AutoSuggestBox 建议下拉（OverlaySurface + Menu 阴影阶梯）。
     let ac_desc = AutoCompleteDesc::new(Rect::new(20.0, 20.0, 240.0, 32.0), "un", 2)
         .with_suggestions(vec!["Unbound".to_owned(), "Unity".to_owned()], true);
     let ac_out =
@@ -718,7 +683,6 @@ fn date_picker_family_and_input_overflow_surface_chrome_contract() {
         "AutoSuggestBox",
     );
 
-    // 2. CalendarDatePicker 展开面板（OverlaySurface + Flyout 阴影阶梯）。
     let cdp_desc = CalendarDatePickerDesc::new(Rect::new(20.0, 20.0, 220.0, 32.0))
         .with_viewport(TALL_VIEWPORT);
     let mut cdp_state = CalendarDatePickerState::new();
@@ -734,7 +698,6 @@ fn date_picker_family_and_input_overflow_surface_chrome_contract() {
         "CalendarDatePicker",
     );
 
-    // 3. DatePicker 兼容日历面板（WidgetOutput::surfaces + Flyout 阴影阶梯）。
     let dp_state = CalendarState::new(
         NaiveDate::new(2024, 3, 15).expect("valid date"),
         CalendarSelectionMode::Single,
@@ -753,7 +716,6 @@ fn date_picker_family_and_input_overflow_surface_chrome_contract() {
         "DatePicker",
     );
 
-    // 4. DatePickerWheel 展开滚轮面板（WidgetOutput::surfaces + Flyout 阴影阶梯）。
     let dpw_desc = DatePickerWheelDesc::new(Rect::new(20.0, 20.0, 240.0, 32.0));
     let mut dpw_state = DatePickerWheelState::new(2024, 3, 15);
     dpw_state.open = true;
@@ -766,7 +728,6 @@ fn date_picker_family_and_input_overflow_surface_chrome_contract() {
         "DatePickerWheel",
     );
 
-    // 5. DateRangePicker 双面板浮层（WidgetOutput::surfaces + Flyout 阴影阶梯）。
     let drp_desc = DateRangePickerDesc::new(Rect::new(20.0, 20.0, 320.0, 220.0), None);
     let drp_out = emit_date_range_picker(5, &drp_desc, ControlState::default(), &[]);
     assert_eq!(drp_out.surfaces.len(), 1);
@@ -776,7 +737,6 @@ fn date_picker_family_and_input_overflow_surface_chrome_contract() {
         "DateRangePicker",
     );
 
-    // 6. PresetNumberInput 预设下拉菜单（OverlaySurface + Menu 阴影阶梯）。
     let pni_desc = PresetNumberInputDesc::new(
         Rect::new(20.0, 20.0, 180.0, 32.0),
         0.0,
@@ -797,7 +757,6 @@ fn date_picker_family_and_input_overflow_surface_chrome_contract() {
         "PresetNumberInput",
     );
 
-    // 7. ShortcutBar 溢出抽屉（OverlaySurface + Menu 阴影阶梯）。
     let sb_entries: Vec<ShortcutEntry> = (0..6)
         .map(|i| ShortcutEntry::new(format!("act.{i}"), format!("Action {i}"), "Ctrl+K"))
         .collect();
@@ -818,7 +777,6 @@ fn date_picker_family_and_input_overflow_surface_chrome_contract() {
         "ShortcutBar",
     );
 
-    // 8. Toolbar 溢出菜单（OverlaySurface + Menu 阴影阶梯）。
     let tb_items: Vec<ToolbarItem> = (0..8)
         .map(|i| ToolbarItem::button(i as u64 + 1, format!("Tool {i}")))
         .collect();

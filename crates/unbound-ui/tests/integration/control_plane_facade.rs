@@ -1,8 +1,3 @@
-//! `unbound-ui` 门面控制面默认策略、双轨扩展契约与端到端网关往返集成测试。
-//!
-//! 常规配置与双轨路由测试不依赖 `control-plane` 特性，确保 `cargo test --no-default-features`
-//! 同样能够干净编译并验证公开契约；真实回环网关端到端测试通过 `#[cfg(feature = "control-plane")]` 门控。
-
 use serde_json::{Value, json};
 use unbound_ui::canvas::UiCanvas;
 use unbound_ui::desktop::{
@@ -220,7 +215,6 @@ fn collect_app_control_commands_includes_builtins_and_custom_commands() {
         .expect("must include app.clear_canvas");
     assert_eq!(clear_spec.risk, CommandRisk::Destructive);
 
-    // 即使应用未覆写任何控制面钩子，也必须默认暴露两个内置自定义控件协议命令
     let minimal_specs = collect_app_control_commands(&MinimalFacadeApp);
     assert_eq!(minimal_specs.len(), 2);
     assert_eq!(minimal_specs[0].name, CONTROL_INSPECT_COMMAND);
@@ -231,7 +225,6 @@ fn collect_app_control_commands_includes_builtins_and_custom_commands() {
 fn dispatch_app_control_command_routes_builtins_custom_and_error_boundaries() {
     let mut app = TestFacadeApp::new();
 
-    // 1. 内置只读自省 app.control.inspect
     let initial = dispatch_app_control_command(&mut app, CONTROL_INSPECT_COMMAND, Value::Null)
         .expect("app.control.inspect should succeed");
     let controls = initial.as_array().expect("inspect returns JSON array");
@@ -241,7 +234,6 @@ fn dispatch_app_control_command_routes_builtins_custom_and_error_boundaries() {
     assert_eq!(controls[0]["state"]["zoom"], json!(1.0));
     assert_eq!(controls[0]["state"]["activeLayer"], json!("default"));
 
-    // 2. 内置动作路由 app.control.action（snake_case `control_id`）
     let zoom_out = dispatch_app_control_command(
         &mut app,
         CONTROL_ACTION_COMMAND,
@@ -254,7 +246,6 @@ fn dispatch_app_control_command_routes_builtins_custom_and_error_boundaries() {
     .expect("snake_case control_id action should succeed");
     assert_eq!(zoom_out["zoom"], json!(2.5));
 
-    // 3. 内置动作路由 app.control.action（camelCase `controlId`）
     let layer_out = dispatch_app_control_command(
         &mut app,
         CONTROL_ACTION_COMMAND,
@@ -267,13 +258,11 @@ fn dispatch_app_control_command_routes_builtins_custom_and_error_boundaries() {
     .expect("camelCase controlId action should succeed");
     assert_eq!(layer_out["activeLayer"], json!("annotations"));
 
-    // 4. 自省快照反映最新状态
     let updated = dispatch_app_control_command(&mut app, CONTROL_INSPECT_COMMAND, Value::Null)
         .expect("updated inspect should succeed");
     assert_eq!(updated[0]["state"]["zoom"], json!(2.5));
     assert_eq!(updated[0]["state"]["activeLayer"], json!("annotations"));
 
-    // 5. 自定义业务命令路由
     let export_out =
         dispatch_app_control_command(&mut app, "app.export_scene", json!({ "format": "svg" }))
             .expect("app.export_scene should succeed");
@@ -287,7 +276,6 @@ fn dispatch_app_control_command_routes_builtins_custom_and_error_boundaries() {
     assert_eq!(app.zoom, 1.0);
     assert_eq!(app.active_layer, "default");
 
-    // 6. 异常与边界校验：未知命令、未知控件、未知动作、缺失或空白必填参数
     let err_unknown_cmd =
         dispatch_app_control_command(&mut app, "app.nonexistent", Value::Null).unwrap_err();
     assert!(
@@ -417,7 +405,6 @@ fn control_indicator_visibility_respects_enabled_flag_and_ttl_boundary() {
     let base = Instant::now();
     let t0 = base + Duration::from_secs(10);
 
-    // 开关关闭时无论是否有活动均恒为 false
     assert!(!is_control_indicator_visible(false, None, t0));
     assert!(!is_control_indicator_visible(false, Some(t0), t0));
     assert!(!is_control_indicator_visible(
@@ -426,10 +413,8 @@ fn control_indicator_visibility_respects_enabled_flag_and_ttl_boundary() {
         t0 + Duration::from_millis(1)
     ));
 
-    // 无最近外部控制面活动时恒为 false
     assert!(!is_control_indicator_visible(true, None, t0));
 
-    // 刚触发（now == t0）与 TTL 边界前 1ms 保持显示
     assert!(is_control_indicator_visible(true, Some(t0), t0));
     assert!(is_control_indicator_visible(
         true,
@@ -437,7 +422,6 @@ fn control_indicator_visibility_respects_enabled_flag_and_ttl_boundary() {
         t0 + CONTROL_INDICATOR_TTL - Duration::from_millis(1)
     ));
 
-    // 恰好达到 TTL 与超过 TTL 后自动隐去
     assert!(!is_control_indicator_visible(
         true,
         Some(t0),
@@ -449,7 +433,6 @@ fn control_indicator_visibility_respects_enabled_flag_and_ttl_boundary() {
         t0 + CONTROL_INDICATOR_TTL + Duration::from_millis(1)
     ));
 
-    // 时钟倒退（now < t0）时饱和处理且绝不 panic
     assert!(is_control_indicator_visible(true, Some(t0), base));
 }
 
@@ -596,7 +579,6 @@ mod gateway_e2e {
             }
         });
 
-        // 1. GET /commands 暴露内置控件双轨命令与应用自定义业务命令
         let (st, cmds_body) = raw_http_request(&addr, "GET", "/commands", &auth, None);
         assert_eq!(st, 200, "GET /commands failed: {cmds_body}");
         let cmds: Value = serde_json::from_str(&cmds_body).expect("commands json");
@@ -613,7 +595,6 @@ mod gateway_e2e {
             );
         }
 
-        // 2. POST /mcp (tools/list) 暴露上述全部工具并携带 inputSchema
         let (st, list_body) = raw_http_request(
             &addr,
             "POST",
@@ -642,7 +623,6 @@ mod gateway_e2e {
             );
         }
 
-        // 3. POST /mcp (tools/call) 调用 app.control.inspect 读取初始控件状态
         let (st, inspect_body) = raw_http_request(
             &addr,
             "POST",
@@ -661,7 +641,6 @@ mod gateway_e2e {
         );
         assert_eq!(inspect_payload["result"][0]["state"]["zoom"], json!(1.0));
 
-        // 4. POST /mcp (tools/call) 调用 app.control.action（带参数修改缩放与无嵌套参数重置）
         let (st, zoom_body) = raw_http_request(
             &addr,
             "POST",
@@ -679,7 +658,6 @@ mod gateway_e2e {
         assert_eq!(zoom_payload["ok"], json!(true));
         assert_eq!(zoom_payload["result"]["zoom"], json!(3.0));
 
-        // 再次调用 app.control.inspect 验证主线程状态已持久化更新
         let (st, inspect_after_zoom) = raw_http_request(
             &addr,
             "POST",
@@ -693,7 +671,6 @@ mod gateway_e2e {
         let after_zoom_payload = parse_mcp_tool_payload(&inspect_after_zoom);
         assert_eq!(after_zoom_payload["result"][0]["state"]["zoom"], json!(3.0));
 
-        // 直接传递顶层 control_id + action 调用无额外参数的 reset_view
         let (st, reset_body) = raw_http_request(
             &addr,
             "POST",
@@ -711,7 +688,6 @@ mod gateway_e2e {
         assert_eq!(reset_payload["ok"], json!(true));
         assert_eq!(reset_payload["result"]["zoom"], json!(1.0));
 
-        // 5. POST /mcp (tools/call) 调用自定义业务命令 app.export_scene
         let (st, export_body) = raw_http_request(
             &addr,
             "POST",
@@ -728,7 +704,6 @@ mod gateway_e2e {
         assert_eq!(export_payload["result"]["format"], json!("webp"));
         assert_eq!(export_payload["result"]["count"], json!(1));
 
-        // 6. 未知控件 ID 经 MCP 调用时返回工具错误（isError: true）
         let (st, err_body) = raw_http_request(
             &addr,
             "POST",

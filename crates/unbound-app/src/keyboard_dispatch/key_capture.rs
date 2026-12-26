@@ -1,45 +1,23 @@
-//! Step 3.5 `KeyCapturePolicy` 作用域按键让渡契约（ADR-0108）。
-//!
-//! 在 Step 3（聚焦控件消费与冒泡）未消费之后、Step 4（框架导航与激活）及
-//! Step 5（作用域/全局快捷键）之前，沿当前焦点所属的祖先 `FocusScope` 链由内向外
-//! 检查 `key_capture: KeyCapturePolicy`：
-//! - `CAPTURE_TAB`：`Tab` / `Shift+Tab`（不含 `Ctrl`/`Alt`/`Meta`）；
-//! - `CAPTURE_ARROWS`：方向键（不含 `Ctrl`/`Alt`/`Meta`）；
-//! - `CAPTURE_SPACE`：裸 `Space`；
-//! - `TYPE_TO_FILTER`：严格门控于 `TextInputMode::None`、`!ime_preedit_active`
-//!   且无 `Ctrl`/`Alt`/`Meta` 的可打印字符；
-//! - `CAPTURE_PAGE_KEYS`：`Home` / `End` / `PageUp` / `PageDown`（受非文本输入与非 IME 门控）。
-
 use unbound_input::{FocusId, FocusTree, KeyCapturePolicy, ScopeId};
 
 use crate::input_arbiter::InputArbiter;
 use crate::{AppKey, Modifiers};
 
-/// Step 3.5 命中的按键捕获类别。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum KeyCaptureMatch {
-    /// 命中 `KeyCapturePolicy::CAPTURE_TAB`。
     Tab,
-    /// 命中 `KeyCapturePolicy::CAPTURE_ARROWS`。
     Arrows,
-    /// 命中 `KeyCapturePolicy::CAPTURE_SPACE`。
     Space,
-    /// 命中 `KeyCapturePolicy::TYPE_TO_FILTER`。
     TypeToFilter,
-    /// 命中 `KeyCapturePolicy::CAPTURE_PAGE_KEYS`。
     PageKeys,
 }
 
-/// Step 3.5 作用域按键让渡命中目标。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct KeyCaptureTarget {
-    /// 声明该捕获策略的最近祖先 `FocusScope` 标识。
     pub scope_id: ScopeId,
-    /// 命中的捕获策略类别。
     pub matched: KeyCaptureMatch,
 }
 
-/// 纯函数：判断给定 `KeyCapturePolicy` 在当前输入态下是否匹配本次按键。
 #[must_use]
 pub const fn matches_key_capture_policy(
     policy: KeyCapturePolicy,
@@ -100,10 +78,6 @@ pub const fn matches_key_capture_policy(
     None
 }
 
-/// 纯函数：沿当前焦点（或活跃模态/根作用域）的祖先 `FocusScope` 链由内向外解析 Step 3.5 让渡目标。
-///
-/// 若存在活跃模态陷阱 `modal_scope`，遍历在检查完 `modal_scope` 自身后立即止步，
-/// 严禁模态背后的外层作用域截获按键。
 #[must_use]
 pub fn resolve_step35_key_capture(
     tree: &FocusTree,
@@ -136,7 +110,6 @@ pub fn resolve_step35_key_capture(
         return None;
     }
 
-    // 无逻辑焦点时，按模态边界检查顶层模态作用域或窗口根作用域。
     let fallback_scope = modal_scope.unwrap_or(ScopeId::ROOT);
     let scope = tree.scope(fallback_scope)?;
     if !scope.enabled {
@@ -301,7 +274,6 @@ mod tests {
             Some(KeyCaptureMatch::TypeToFilter)
         );
 
-        // TextInputMode::Active 严禁触发 TYPE_TO_FILTER。
         assert_eq!(
             matches_key_capture_policy(
                 KeyCapturePolicy::TYPE_TO_FILTER,
@@ -312,7 +284,6 @@ mod tests {
             ),
             None
         );
-        // IME 组合预编辑态严禁触发 TYPE_TO_FILTER。
         assert_eq!(
             matches_key_capture_policy(
                 KeyCapturePolicy::TYPE_TO_FILTER,
@@ -323,7 +294,6 @@ mod tests {
             ),
             None
         );
-        // Ctrl/Alt/Meta 组合快捷键严禁触发 TYPE_TO_FILTER。
         for mods in [ctrl, alt, meta] {
             assert_eq!(
                 matches_key_capture_policy(
@@ -336,7 +306,6 @@ mod tests {
                 None
             );
         }
-        // Space / 控制字符不触发 TYPE_TO_FILTER。
         assert_eq!(
             matches_key_capture_policy(
                 KeyCapturePolicy::TYPE_TO_FILTER,
@@ -380,7 +349,6 @@ mod tests {
 
         let bare = Modifiers::default();
 
-        // 内层作用域优先命中 CAPTURE_ARROWS。
         assert_eq!(
             resolve_step35_key_capture(&tree, Some(item), None, AppKey::Down, bare, false, false),
             Some(KeyCaptureTarget {
@@ -389,7 +357,6 @@ mod tests {
             })
         );
 
-        // 无模态陷阱时可向外穿透命中 outer 的 CAPTURE_SPACE。
         assert_eq!(
             resolve_step35_key_capture(&tree, Some(item), None, AppKey::Space, bare, false, false),
             Some(KeyCaptureTarget {
@@ -398,7 +365,6 @@ mod tests {
             })
         );
 
-        // 存在模态陷阱 `modal` 时严禁穿透至外层 `outer`。
         assert_eq!(
             resolve_step35_key_capture(
                 &tree,
@@ -420,7 +386,6 @@ mod tests {
             | KeyCapturePolicy::CAPTURE_ARROWS
             | KeyCapturePolicy::CAPTURE_SPACE;
 
-        // 文本输入激活态下，Space 与方向键必须放行，仅 Tab 保持捕获。
         assert_eq!(
             matches_key_capture_policy(all_capture, AppKey::Space, bare, true, false),
             None
@@ -434,7 +399,6 @@ mod tests {
             Some(KeyCaptureMatch::Tab)
         );
 
-        // IME 预编辑态下，Space 与方向键同样必须放行。
         assert_eq!(
             matches_key_capture_policy(all_capture, AppKey::Space, bare, false, true),
             None

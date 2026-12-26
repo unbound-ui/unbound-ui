@@ -1,4 +1,3 @@
-//! 自动补全 / 提及输入框（AutoComplete / MentionInput），支持前缀、拼音/双拼过滤与建议浮层指示。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -19,32 +18,22 @@ use unbound_input::KeyName;
 use unbound_math::Vec2;
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
 
-/// 单条自动补全匹配结果（含综合得分与 UTF-8 字符高亮区间）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AutoCompleteMatch<'a> {
-    /// 命中的候选文本切片。
     pub text: &'a str,
-    /// 候选在原始输入切片中的下标。
     pub index: usize,
-    /// [`SearchMatcher`] 计算的综合匹配得分（空查询时为 `0`）。
     pub score: u32,
-    /// 候选文本中命中的字符半开区间 `[start_char, end_char)` 列表。
     pub char_ranges: Vec<(usize, usize)>,
 }
 
-/// [`AutoCompleteDesc`] 的交互状态。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AutoCompleteState {
-    /// 当前查询文本。
     pub query: String,
-    /// 当前高亮的建议项索引。
     pub highlighted: usize,
-    /// 建议列表是否展开。
     pub open: bool,
 }
 
 impl AutoCompleteState {
-    /// 按 `query` 使用 [`SearchMatcher`] 对 `candidates` 进行中文/全拼/双拼/模糊过滤与排序。
     #[must_use]
     pub fn filter<'a>(&self, candidates: &'a [String]) -> Vec<&'a str> {
         self.filter_with_highlights(candidates)
@@ -53,7 +42,6 @@ impl AutoCompleteState {
             .collect()
     }
 
-    /// 按 `query` 使用默认 [`SearchConfig`] 过滤 `candidates`，返回带得分与高亮区间的匹配列表。
     #[must_use]
     pub fn filter_with_highlights<'a>(
         &self,
@@ -62,7 +50,6 @@ impl AutoCompleteState {
         self.filter_with_config(candidates, SearchConfig::new())
     }
 
-    /// 按 `query` 与指定 [`SearchConfig`] 过滤 `candidates`，返回带得分与高亮区间的匹配列表。
     #[must_use]
     pub fn filter_with_config<'a>(
         &self,
@@ -108,62 +95,41 @@ impl AutoCompleteState {
     }
 }
 
-/// 自动补全建议项的确定性子节点 ID。
 #[must_use]
 pub const fn autocomplete_option_node(node: u64, index: usize) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0xB00 + index as u64)
 }
 
-/// [`AutoComplete`] 描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct AutoCompleteDesc {
-    /// 边界矩形。
     pub rect: Rect,
-    /// 当前输入值。
     pub value: String,
-    /// 匹配的建议数量。
     pub suggestion_count: usize,
-    /// `open` 为 true 时渲染的可选建议标签。
     pub suggestions: Vec<String>,
-    /// 建议浮层是否展开。
     pub open: bool,
-    /// 建议列表单行高度（dp，默认 `26.0`）。
     pub row_height: f32,
-    /// 建议列表纵向滚动偏移（dp）。
     pub scroll_offset_y: f32,
-    /// 可选窗口视口矩形（用于自适应向上翻转与防越界钳制）。
     pub viewport: Option<Rect>,
-    /// 无障碍标签。
     pub label: String,
-    /// 基础 z-index。
     pub z: u16,
 }
 
-/// 自动补全下拉浮层的确定性真实几何布局（供渲染、命中测试与 FLIP 快照共享单一事实源）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct AutoCompletePopupLayout {
-    /// 弹出浮层外框矩形。
     pub popup_rect: Rect,
-    /// 自适应定位最终选定的落位方向（含向上翻转）。
     pub chosen_placement: crate::overlay::Placement,
-    /// 列表内容可视视口矩形。
     pub list_viewport: Rect,
-    /// 单行高度（dp）。
     pub row_height: f32,
-    /// 钳制后的纵向滚动偏移（dp）。
     pub scroll_y: f32,
-    /// 全部可见/可渲染条目的 `(建议下标, 屏幕行矩形)` 列表。
     pub visible_rows: Vec<(usize, Rect)>,
 }
 
-/// 自动补全建议下拉浮层的确定性表面键。
 #[must_use]
 pub const fn autocomplete_overlay_key(node: u64) -> u64 {
     node ^ 0x4143_4F56_0001u64
 }
 
 impl AutoCompleteDesc {
-    /// 计算自动补全下拉浮层的确定性真实几何布局（含自适应向上翻转与滚动偏移）。
     #[must_use]
     pub fn compute_popup_layout(
         &self,
@@ -239,7 +205,6 @@ impl AutoCompleteDesc {
         })
     }
 
-    /// 使用显式稳定业务键并基于真实弹出布局几何生成自动补全 FLIP 布局过渡快照。
     #[must_use]
     pub fn layout_transition_snapshot_with_keys(
         &self,
@@ -251,7 +216,6 @@ impl AutoCompleteDesc {
         sized.layout_transition_snapshot_for_viewport(suggestion_keys, sized.viewport)
     }
 
-    /// 基于真实弹出布局几何（含向上翻转与滚动偏移）生成自动补全 FLIP 布局过渡快照。
     #[must_use]
     pub fn layout_transition_snapshot_for_viewport(
         &self,
@@ -313,7 +277,6 @@ impl AutoCompleteDesc {
         }
     }
 
-    /// 基于稳定建议文本键生成自动补全下拉建议列表的声明式 FLIP 布局过渡快照。
     #[must_use]
     pub fn layout_transition_snapshot(
         &self,
@@ -322,7 +285,6 @@ impl AutoCompleteDesc {
         self.layout_transition_snapshot_with_keys(&[], row_height)
     }
 
-    /// 生成供原生 Overlay-aware FLIP 通道消费的自动补全浮层布局过渡快照。
     #[must_use]
     pub fn overlay_layout_transition_snapshot(
         &self,
@@ -341,7 +303,6 @@ impl AutoCompleteDesc {
         ))
     }
 
-    /// 创建自动补全描述符。
     #[must_use]
     pub fn new(rect: Rect, value: impl Into<String>, suggestion_count: usize) -> Self {
         Self {
@@ -358,28 +319,24 @@ impl AutoCompleteDesc {
         }
     }
 
-    /// 设置建议列表单行高度（dp）。
     #[must_use]
     pub const fn with_row_height(mut self, row_height: f32) -> Self {
         self.row_height = row_height.max(1.0);
         self
     }
 
-    /// 设置建议列表纵向滚动偏移（dp）。
     #[must_use]
     pub const fn with_scroll_offset_y(mut self, offset: f32) -> Self {
         self.scroll_offset_y = offset.max(0.0);
         self
     }
 
-    /// 设置窗口视口矩形（用于建议浮层自适应向上翻转与防越界钳制）。
     #[must_use]
     pub const fn with_viewport(mut self, viewport: Rect) -> Self {
         self.viewport = Some(viewport);
         self
     }
 
-    /// 附加建议标签与展开状态。
     #[must_use]
     pub fn with_suggestions(mut self, suggestions: Vec<String>, open: bool) -> Self {
         self.suggestion_count = suggestions.len();
@@ -389,7 +346,6 @@ impl AutoCompleteDesc {
     }
 }
 
-/// 发射固定形状的自动补全输入框（1 输入框 + 1 建议徽标 + 1 焦点环 = 3 个图元）。
 #[must_use]
 pub fn emit_autocomplete(
     node: u64,
@@ -400,7 +356,6 @@ pub fn emit_autocomplete(
     emit_autocomplete_with_suggestions(node, desc, state, None, label_glyphs, &[])
 }
 
-/// 发射带下拉候选文本字形与高亮索引的自动补全输入框。
 #[must_use]
 pub fn emit_autocomplete_with_suggestions(
     node: u64,
@@ -414,28 +369,21 @@ pub fn emit_autocomplete_with_suggestions(
     let mut payloads = Vec::with_capacity(label_glyphs.len());
 
     let hovered = state.phase == PointerPhase::Hovered;
-    // WinUI AutoSuggestBox 沿用 TextBox 模板：MinHeight = TextControlThemeMinHeight = 32，
-    // CornerRadius = ControlCornerRadius = 4。
     primitives.push(outlined(
         desc.rect,
         4.0,
         if state.disabled {
-            // TextControlBackgroundDisabled = ControlFillColorDisabled。
             Token::CONTROL_DISABLED_BG
         } else if hovered {
-            // TextControlBackgroundPointerOver = ControlFillColorSecondary。
             Token::CONTROL_HOVER
         } else {
-            // TextControlBackground = ControlFillColorDefault。
             Token::CONTROL_FILL
         },
         if state.disabled {
             Token::CONTROL_DISABLED_BORDER
         } else if state.focused {
-            // TextControlBorderBrushFocused = ControlStrongStrokeColorDefault。
             Token::OUTLINE_STRONG
         } else {
-            // TextControlBorderBrush = TextControlElevationBorderBrush。
             Token::CONTROL_STROKE
         },
         1.0,
@@ -509,7 +457,6 @@ pub fn emit_autocomplete_with_suggestions(
     {
         let popup_r = layout.popup_rect;
         let overlay_key = autocomplete_overlay_key(node);
-        // AutoSuggestBoxSuggestionsList 使用 OverlayCornerRadius = 8 与 Menu 阴影阶梯。
         let chrome = SurfaceChrome::overlay(popup_r, 0)
             .with_node(overlay_key)
             .with_radius(8.0)
@@ -529,7 +476,6 @@ pub fn emit_autocomplete_with_suggestions(
             let row_fill = if is_highlighted {
                 Token::NAV_SELECTED
             } else {
-                // ListViewItem 的静息底色是透明，让浮层底色透出来。
                 Token::NONE
             };
             let row_radii = concentric_inner_radii(
@@ -580,7 +526,6 @@ pub fn emit_autocomplete_with_suggestions(
 }
 
 impl AutoCompleteDesc {
-    /// 创建无 Rect 的自动补全输入框描述符。
     #[must_use]
     pub fn input(value: impl Into<String>, suggestions: Vec<String>) -> Self {
         let count = suggestions.len();
@@ -620,7 +565,6 @@ impl UiWidget for AutoCompleteDesc {
     }
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
-        // AutoSuggestBox 与 NumberBox / TextBox 共用 32px 标准行高。
         Vec2::new(
             self.rect.width().max(180.0),
             self.rect
@@ -687,7 +631,6 @@ impl UiWidget for AutoCompleteDesc {
                     }
                     _ => false,
                 },
-                // shortcut-gate: allow: L0 文本编辑态自动补全退格与候选导航
                 WidgetInputEvent::KeyDown(chord) => match chord.key {
                     KeyName::Named("Backspace") => {
                         state.query.pop();
@@ -819,14 +762,12 @@ mod tests {
             vec!["Unbound Editor", "My Unbound Plugin"]
         );
 
-        // 全拼首字母匹配中文候选并返回高亮区间
         st.query = "zsq".to_owned();
         let hits = st.filter_with_highlights(&candidates);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].text, "着色器"); // lang-ok: pinyin/shuangpin matching sample
         assert_eq!(hits[0].char_ranges, vec![(0, 3)]);
 
-        // 小鹤双拼匹配中文候选
         st.query = "cdviqq".to_owned();
         let sp_hits = st.filter_with_config(
             &candidates,
@@ -860,7 +801,6 @@ mod tests {
             chrome.elevation_shadow,
             OverlayElevationTier::Menu.shadow_radius()
         );
-        // 每行固定 1 个底板 + 1 个恒定槽位左侧选中指示条（2 行 × 2 = 4）。
         assert_eq!(ov.primitives.len(), 4);
         assert_eq!(
             unbound_math::f16::unpack_radii(ov.primitives[0].corner_radii),
@@ -882,7 +822,6 @@ mod tests {
         );
         assert_eq!(ov.primitives[3].opacity(), 0.0);
 
-        // 验证四档 SurfaceStyle 解析（顶部 1px 浮雕高光线已在 #2277 移除）。
         let acrylic = chrome.resolve(crate::SurfaceContext::default().with_supports_backdrop(true));
         assert!(acrylic.backdrop.is_some());
         assert_eq!(acrylic.primitives.len(), 1);

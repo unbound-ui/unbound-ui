@@ -1,8 +1,3 @@
-//! 位图图标（`BitmapIcon`）。
-//!
-//! 对齐 WinUI 3 `BitmapIcon`：通过统一图标渲染管线发射 [`IconDrawCommand`]，
-//! 支持单色 Alpha Mask（`monochrome: true`）与原彩光栅（`monochrome: false`）双路径，
-//! 在 24 态下保持恒定图元与图标指令数。
 
 use std::sync::Arc;
 
@@ -18,35 +13,23 @@ use crate::primitive::surface;
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 图标槽位圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const ICON_RADIUS: f32 = 4.0;
-/// 默认内联 4×4 RGBA8 栅格像素数据（四角透明、中心四色象限，便于区分单色遮罩与原彩模式）。
 const DEFAULT_BITMAP_RGBA_4X4: [u8; 64] = [
-    // 第 0 行：透明、蓝、青、透明
     0, 0, 0, 0, 32, 128, 240, 255, 16, 180, 168, 255, 0, 0, 0, 0,
-    // 第 1 行：蓝、蓝、青、青
     32, 128, 240, 255, 64, 156, 255, 255, 24, 200, 148, 255, 16, 180, 168, 255,
-    // 第 2 行：橙、橙、紫、紫
     240, 140, 32, 255, 255, 172, 64, 255, 164, 96, 240, 255, 136, 72, 224, 255,
-    // 第 3 行：透明、橙、紫、透明
     0, 0, 0, 0, 240, 140, 32, 255, 136, 72, 224, 255, 0, 0, 0, 0,
 ];
 
-/// 位图图标描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct BitmapIconDesc {
-    /// 图标外框矩形。
     pub rect: Rect,
-    /// 是否以单色主题前景色渲染（`ShowAsMonochrome`）。
     pub monochrome: bool,
-    /// 可选真实位图数据源（供统一图标渲染管线消费）。
     pub source: Option<BitmapIconSource>,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl BitmapIconDesc {
-    /// 创建位图图标描述符（默认单色模式）。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -57,7 +40,6 @@ impl BitmapIconDesc {
         }
     }
 
-    /// 从统一图标源 [`BitmapIconSource`] 创建位图图标描述符。
     #[must_use]
     pub fn from_source(rect: Rect, source: BitmapIconSource) -> Self {
         let monochrome = source.show_as_monochrome;
@@ -69,33 +51,28 @@ impl BitmapIconDesc {
         }
     }
 
-    /// 设置单色渲染开关。
     #[must_use]
     pub fn with_monochrome(mut self, monochrome: bool) -> Self {
         self.monochrome = monochrome;
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（单色模式 `monochrome: true`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect).with_monochrome(true)
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 构造默认确定性 4×4 RGBA8 位图数据源。
 fn default_bitmap_source(monochrome: bool) -> BitmapIconSource {
     BitmapIconSource {
         data: IconImageData::InlineRgba {
@@ -107,7 +84,6 @@ fn default_bitmap_source(monochrome: bool) -> BitmapIconSource {
     }
 }
 
-/// 发射位图图标图元与延迟图标绘制指令。
 #[must_use]
 pub fn emit_bitmap_icon(node: u64, desc: &BitmapIconDesc, state: ControlState) -> WidgetOutput {
     let base_z = z_to_u16(desc.z);

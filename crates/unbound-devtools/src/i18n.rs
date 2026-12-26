@@ -1,14 +1,8 @@
-//! lang-allow: built-in DevTools i18n strings
-//! DevTools 面板内置 7 语种（`en-US` / `zh-CN` / `zh-TW` / `ja-JP` / `ko-KR` / `de-DE` / `fr-FR`）本地化文案表。
-//!
-//! 词条单一真相源位于 `crates/unbound-devtools/locales/*.toml`，由 `build.rs` 调用
-//! `unbound-i18n-codegen` 在编译期校验 7 语种完整性与占位符对齐，并生成至 `OUT_DIR`。
-//! 面板语言统一使用 [`unbound_i18n::Locale`]，取消原有 `zh-TW -> zh-CN` 压平逻辑。
+// lang-allow: built-in DevTools i18n strings
 
 include!(concat!(env!("OUT_DIR"), "/i18n_generated.rs"));
 
 impl DevToolsStrings {
-    /// 将通用 [`unbound_widgets::TreeContextMenuLabel`] 映射为当前语言的菜单文案。
     #[must_use]
     pub fn tree_context_menu_label(&self, label: unbound_widgets::TreeContextMenuLabel) -> String {
         use unbound_widgets::TreeContextMenuLabel;
@@ -52,7 +46,6 @@ mod tests {
         let de = DevToolsStrings::for_locale(Locale::DeDe);
         let fr = DevToolsStrings::for_locale(Locale::FrFr);
 
-        // 所有 7 语种关键字段均非空
         for locale in Locale::ALL {
             let s = DevToolsStrings::for_locale(locale);
             assert!(!s.pick.is_empty(), "empty pick for {locale:?}");
@@ -67,7 +60,6 @@ mod tests {
             );
         }
 
-        // 严禁 zh-TW 压平为 zh-CN
         assert_ne!(zh_tw.panel_performance, zh_cn.panel_performance);
         assert_ne!(zh_tw.close, zh_cn.close);
         assert_ne!(ja.close, en.close);

@@ -1,9 +1,3 @@
-//! 声明式弹窗决策核心模型、元数据注册表与纯内存零 I/O 存储（ADR-0092）。
-//!
-//! 本模块定义在 `unbound-app` 中，由 `unbound-settings` 与 `unbound-ui` 门面层统一重导出，
-//! 确保标准确认弹窗（[`crate::StandardAlertDialog`]）与模块化设置系统共享同一套类型且零循环依赖。
-//! 严格遵循 ADR-0062 状态持久化红线：本模块不包含任何磁盘 I/O，`serde` 仅用于宿主侧自行落盘与还原。
-
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -11,101 +5,74 @@ use serde::{Deserialize, Serialize};
 
 use crate::i18n::Locale;
 
-/// 框架预置的主窗口关闭行为单一真相源（SSOT）决策键。
 pub const PROMPT_ID_WINDOW_CLOSE: &str = "unbound.window.close";
 
-/// 主窗口关闭行为合法动作：退出应用。
 pub const PROMPT_ACTION_WINDOW_CLOSE_EXIT: &str = "exit";
 
-/// 主窗口关闭行为合法动作：最小化到系统托盘。
 pub const PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY: &str = "minimize_to_tray";
 
-/// 界面层“每次询问”语义哨兵值（存储层中对应移除该键而非写入该哨兵）。
 pub const PROMPT_ACTION_ASK: &str = "ask";
 
-/// 弹窗“不再提示”抑制作用域。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PromptSuppressionScope {
-    /// 持久记忆：支持 `serde` 跨重启保留，在设置页可见、可改选、可撤销。
     #[default]
     Persistent,
-    /// 仅本次会话内存瞬态：绝不参与 `serde` 序列化落盘。
     SessionOnly,
-    /// 高危/不可逆操作强制禁止抑制：弹窗层强制隐藏“不再提示”勾选框，存储层拒绝写入。
     NeverSuppress,
 }
 
 impl PromptSuppressionScope {
-    /// 是否允许用户勾选“不再提示”并记住决策。
     #[must_use]
     pub const fn allows_suppression(self) -> bool {
         !matches!(self, Self::NeverSuppress)
     }
 
-    /// 是否为持久跨重启作用域。
     #[must_use]
     pub const fn is_persistent(self) -> bool {
         matches!(self, Self::Persistent)
     }
 
-    /// 是否为仅本次会话瞬态作用域。
     #[must_use]
     pub const fn is_session_only(self) -> bool {
         matches!(self, Self::SessionOnly)
     }
 
-    /// 是否为强制禁止抑制的高危作用域。
     #[must_use]
     pub const fn is_never_suppress(self) -> bool {
         matches!(self, Self::NeverSuppress)
     }
 }
 
-/// 弹窗决策在设置页中的展示归位策略。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PromptDisplayPlacement {
-    /// 展示在「已记忆弹窗决策」通用列表中，计入通用列表统计并受「清空全部决策」管理。
     #[default]
     GenericList,
-    /// 归位到专有控制项（如「窗口与调试行为」分节的关闭主窗口下拉菜单），
-    /// 不在通用列表中重复展示，且绝不受「清空全部决策」影响（所见即所清）。
     DedicatedControl,
 }
 
 impl PromptDisplayPlacement {
-    /// 是否归属于通用决策列表。
     #[must_use]
     pub const fn is_generic_list(self) -> bool {
         matches!(self, Self::GenericList)
     }
 
-    /// 是否归属于专有控制项。
     #[must_use]
     pub const fn is_dedicated_control(self) -> bool {
         matches!(self, Self::DedicatedControl)
     }
 }
 
-/// 弹窗决策写入或校验失败时的错误类型。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PromptDecisionError {
-    /// 决策键标识为空或仅含空白。
     EmptyPromptId,
-    /// 动作标识为空或仅含空白。
     EmptyAction {
-        /// 目标决策键。
         prompt_id: String,
     },
-    /// 目标决策键的作用域为 [`PromptSuppressionScope::NeverSuppress`]，强制拒绝写入。
     NeverSuppress {
-        /// 被拒绝的决策键。
         prompt_id: String,
     },
-    /// 目标动作不在已注册描述符的合法动作列表中。
     InvalidAction {
-        /// 目标决策键。
         prompt_id: String,
-        /// 非法动作标识。
         action_id: String,
     },
 }
@@ -136,19 +103,14 @@ impl fmt::Display for PromptDecisionError {
 
 impl std::error::Error for PromptDecisionError {}
 
-/// 弹窗决策的单个合法动作选项（中英双语标签）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PromptActionOption {
-    /// 稳定的动作标识（如 `"exit"`、`"minimize_to_tray"`）。
     pub action_id: String,
-    /// 英文展示标签。
     pub label_en: String,
-    /// 简体中文展示标签。
     pub label_zh: String,
 }
 
 impl PromptActionOption {
-    /// 创建弹窗动作选项。
     #[must_use]
     pub fn new(
         action_id: impl Into<String>,
@@ -162,7 +124,6 @@ impl PromptActionOption {
         }
     }
 
-    /// 按当前语言区域返回动作展示标签。
     #[must_use]
     pub fn label_for(&self, locale: Locale) -> &str {
         if locale.is_zh() {
@@ -173,32 +134,21 @@ impl PromptActionOption {
     }
 }
 
-/// 弹窗决策的声明式元数据描述符。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PromptDescriptor {
-    /// 全局稳定的决策键（建议采用反向域名/命名空间形式，如 `"unbound.window.close"`）。
     pub prompt_id: String,
-    /// 英文标题。
     pub title_en: String,
-    /// 简体中文标题。
     pub title_zh: String,
-    /// 英文说明文案。
     pub description_en: String,
-    /// 简体中文说明文案。
     pub description_zh: String,
-    /// 允许记住的合法动作列表。
     pub actions: Vec<PromptActionOption>,
-    /// 抑制作用域（`Persistent` / `SessionOnly` / `NeverSuppress`）。
     pub scope: PromptSuppressionScope,
-    /// 设置页展示归位（`GenericList` / `DedicatedControl`）。
     pub placement: PromptDisplayPlacement,
-    /// 附加双语搜索关键词（供设置全局搜索引擎索引）。
     #[serde(default)]
     pub keywords: Vec<String>,
 }
 
 impl PromptDescriptor {
-    /// 创建带稳定键与双语标题的弹窗描述符（默认 `Persistent` + `GenericList`）。
     #[must_use]
     pub fn new(
         prompt_id: impl Into<String>,
@@ -218,7 +168,6 @@ impl PromptDescriptor {
         }
     }
 
-    /// 设置中英双语说明文案。
     #[must_use]
     pub fn description(mut self, en: impl Into<String>, zh: impl Into<String>) -> Self {
         self.description_en = en.into();
@@ -226,7 +175,6 @@ impl PromptDescriptor {
         self
     }
 
-    /// 追加单个合法动作选项。
     #[must_use]
     pub fn action(
         mut self,
@@ -239,35 +187,30 @@ impl PromptDescriptor {
         self
     }
 
-    /// 批量设置合法动作选项列表。
     #[must_use]
     pub fn actions(mut self, actions: impl IntoIterator<Item = PromptActionOption>) -> Self {
         self.actions = actions.into_iter().collect();
         self
     }
 
-    /// 设置抑制作用域。
     #[must_use]
     pub const fn scope(mut self, scope: PromptSuppressionScope) -> Self {
         self.scope = scope;
         self
     }
 
-    /// 设置在设置页中的展示归位。
     #[must_use]
     pub const fn placement(mut self, placement: PromptDisplayPlacement) -> Self {
         self.placement = placement;
         self
     }
 
-    /// 设置额外双语搜索关键词。
     #[must_use]
     pub fn keywords(mut self, keywords: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.keywords = keywords.into_iter().map(Into::into).collect();
         self
     }
 
-    /// 按语言区域返回标题。
     #[must_use]
     pub fn title_for(&self, locale: Locale) -> &str {
         if locale.is_zh() {
@@ -277,7 +220,6 @@ impl PromptDescriptor {
         }
     }
 
-    /// 按语言区域返回说明文案。
     #[must_use]
     pub fn description_for(&self, locale: Locale) -> &str {
         if locale.is_zh() {
@@ -287,29 +229,22 @@ impl PromptDescriptor {
         }
     }
 
-    /// 按动作标识查找已注册的合法动作选项。
     #[must_use]
     pub fn find_action(&self, action_id: &str) -> Option<&PromptActionOption> {
         self.actions.iter().find(|opt| opt.action_id == action_id)
     }
 
-    /// 判断 `action_id` 是否属于该描述符的合法动作集合。
     #[must_use]
     pub fn supports_action(&self, action_id: &str) -> bool {
         self.find_action(action_id).is_some()
     }
 
-    /// 判断该弹窗是否允许“不再提示”抑制。
     #[must_use]
     pub const fn allows_suppression(&self) -> bool {
         self.scope.allows_suppression()
     }
 }
 
-/// 构造框架预置的主窗口关闭行为弹窗描述符（`PROMPT_ID_WINDOW_CLOSE`）。
-///
-/// 归位标记为 [`PromptDisplayPlacement::DedicatedControl`]，由设置页专有下拉项管理，
-/// 不在通用“已记忆弹窗决策”列表中重复展示，也不受“清空全部决策”影响。
 #[must_use]
 pub fn window_close_prompt_descriptor() -> PromptDescriptor {
     let en = app_dialog_strings::AppDialogStrings::for_locale(Locale::EnUs);
@@ -349,10 +284,6 @@ pub fn window_close_prompt_descriptor() -> PromptDescriptor {
     ])
 }
 
-/// 弹窗决策元数据注册表。
-///
-/// 按确定性注册顺序维护所有已声明的 [`PromptDescriptor`]，默认预置
-/// [`PROMPT_ID_WINDOW_CLOSE`]（[`PromptDisplayPlacement::DedicatedControl`]）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PromptDecisionRegistry {
     descriptors: Vec<PromptDescriptor>,
@@ -365,7 +296,6 @@ impl Default for PromptDecisionRegistry {
 }
 
 impl PromptDecisionRegistry {
-    /// 创建空白注册表（不含预置项，适用于隔离测试或完全自定义场景）。
     #[must_use]
     pub const fn empty() -> Self {
         Self {
@@ -373,7 +303,6 @@ impl PromptDecisionRegistry {
         }
     }
 
-    /// 创建包含框架内置预置描述符（含 `unbound.window.close`）的默认注册表。
     #[must_use]
     pub fn with_builtins() -> Self {
         let mut reg = Self::empty();
@@ -381,7 +310,6 @@ impl PromptDecisionRegistry {
         reg
     }
 
-    /// 注册或按相同 `prompt_id` 原地更新一条描述符。
     pub fn register(&mut self, descriptor: PromptDescriptor) -> &mut Self {
         if let Some(existing) = self
             .descriptors
@@ -395,7 +323,6 @@ impl PromptDecisionRegistry {
         self
     }
 
-    /// 注销指定 `prompt_id` 的描述符并返回原值。
     pub fn unregister(&mut self, prompt_id: &str) -> Option<PromptDescriptor> {
         let idx = self
             .descriptors
@@ -404,7 +331,6 @@ impl PromptDecisionRegistry {
         Some(self.descriptors.remove(idx))
     }
 
-    /// 查询指定 `prompt_id` 的描述符。
     #[must_use]
     pub fn get(&self, prompt_id: &str) -> Option<&PromptDescriptor> {
         self.descriptors
@@ -412,80 +338,58 @@ impl PromptDecisionRegistry {
             .find(|item| item.prompt_id == prompt_id)
     }
 
-    /// 判断 `prompt_id` 是否已在注册表中声明。
     #[must_use]
     pub fn contains(&self, prompt_id: &str) -> bool {
         self.get(prompt_id).is_some()
     }
 
-    /// 返回按注册顺序排列的全部描述符切片。
     #[must_use]
     pub fn descriptors(&self) -> &[PromptDescriptor] {
         &self.descriptors
     }
 
-    /// 遍历全部已注册描述符。
     pub fn iter(&self) -> std::slice::Iter<'_, PromptDescriptor> {
         self.descriptors.iter()
     }
 
-    /// 解析 `prompt_id` 的设置页展示归位。
-    ///
-    /// 未注册的残留旧键统一归类为 [`PromptDisplayPlacement::GenericList`]，
-    /// 以便用户在通用列表中可见并安全清理。
     #[must_use]
     pub fn placement_of(&self, prompt_id: &str) -> PromptDisplayPlacement {
         self.get(prompt_id)
             .map_or(PromptDisplayPlacement::GenericList, |desc| desc.placement)
     }
 
-    /// 查询已注册 `prompt_id` 的抑制作用域。
     #[must_use]
     pub fn scope_of(&self, prompt_id: &str) -> Option<PromptSuppressionScope> {
         self.get(prompt_id).map(|desc| desc.scope)
     }
 
-    /// 注册表是否为空。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.descriptors.is_empty()
     }
 
-    /// 已注册描述符数量。
     #[must_use]
     pub fn len(&self) -> usize {
         self.descriptors.len()
     }
 }
 
-/// 单条已记忆弹窗决策的只读快照视图。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PromptDecisionRecord {
-    /// 决策键。
     pub prompt_id: String,
-    /// 已记住的动作标识。
     pub action_id: String,
-    /// 实际生效的存储作用域（`Persistent` 或 `SessionOnly`）。
     pub scope: PromptSuppressionScope,
 }
 
-/// 纯内存、零磁盘 I/O 的弹窗决策存储（ADR-0062 / ADR-0092）。
-///
-/// * `persistent` 映射参与 `serde` 序列化，供宿主应用跨重启保存；
-/// * `session_only` 映射带有 `#[serde(skip)]`，绝不参与序列化落盘；
-/// * 对 [`PromptSuppressionScope::NeverSuppress`] 的写入一律拒绝且不改变任何状态。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PromptDecisionStore {
-    /// 持久记忆条目（`prompt_id -> action_id`），参与 `serde` 序列化。
     #[serde(default)]
     persistent: BTreeMap<String, String>,
-    /// 仅本次会话瞬态条目（`prompt_id -> action_id`），绝不参与 `serde` 序列化。
     #[serde(skip)]
     session_only: BTreeMap<String, String>,
 }
 
 impl PromptDecisionStore {
-    /// 创建空的纯内存弹窗决策存储。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -494,7 +398,6 @@ impl PromptDecisionStore {
         }
     }
 
-    /// 查询已记住的动作标识（无记录返回 `None`，表示“每次询问”）。
     #[must_use]
     pub fn get(&self, prompt_id: &str) -> Option<&str> {
         self.session_only
@@ -503,7 +406,6 @@ impl PromptDecisionStore {
             .map(String::as_str)
     }
 
-    /// 查询已记住条目的实际存储作用域。
     #[must_use]
     pub fn scope_of(&self, prompt_id: &str) -> Option<PromptSuppressionScope> {
         if self.session_only.contains_key(prompt_id) {
@@ -515,40 +417,31 @@ impl PromptDecisionStore {
         }
     }
 
-    /// 判断指定 `prompt_id` 是否已记住某个动作。
     #[must_use]
     pub fn contains(&self, prompt_id: &str) -> bool {
         self.get(prompt_id).is_some()
     }
 
-    /// 返回持久化条目映射的只读引用。
     #[must_use]
     pub const fn persistent_entries(&self) -> &BTreeMap<String, String> {
         &self.persistent
     }
 
-    /// 返回会话瞬态条目映射的只读引用。
     #[must_use]
     pub const fn session_only_entries(&self) -> &BTreeMap<String, String> {
         &self.session_only
     }
 
-    /// 当前存储是否不含任何已记忆决策（含持久与会话瞬态）。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.persistent.is_empty() && self.session_only.is_empty()
     }
 
-    /// 当前已记忆决策总数（含持久与会话瞬态）。
     #[must_use]
     pub fn len(&self) -> usize {
         self.persistent.len() + self.session_only.len()
     }
 
-    /// 按显式作用域写入一条决策记忆。
-    ///
-    /// * `NeverSuppress` 会返回 [`PromptDecisionError::NeverSuppress`] 且保持存储状态不变；
-    /// * 同一 `prompt_id` 切换作用域时会自动清理另一作用域中的旧记录，避免遮蔽冲突。
     pub fn remember_with_scope(
         &mut self,
         prompt_id: impl Into<String>,
@@ -580,11 +473,6 @@ impl PromptDecisionStore {
         }
     }
 
-    /// 结合 [`PromptDecisionRegistry`] 校验作用域与合法动作后写入决策记忆。
-    ///
-    /// * 若 `prompt_id` 已注册且作用域为 `NeverSuppress`，拒绝写入且不改变状态；
-    /// * 若 `prompt_id` 已注册且声明了非空 `actions` 列表，仅放行列表中的合法动作；
-    /// * 若 `prompt_id` 未注册，默认按 [`PromptSuppressionScope::Persistent`] 写入。
     pub fn remember(
         &mut self,
         registry: &PromptDecisionRegistry,
@@ -618,14 +506,12 @@ impl PromptDecisionStore {
         }
     }
 
-    /// 移除指定 `prompt_id` 的决策记忆（恢复为“每次询问”或清理未注册残留旧键）。
     pub fn forget(&mut self, prompt_id: &str) -> Option<String> {
         let removed_session = self.session_only.remove(prompt_id);
         let removed_persistent = self.persistent.remove(prompt_id);
         removed_session.or(removed_persistent)
     }
 
-    /// 枚举当前存储中的全部决策记录（按 `prompt_id` 字典序确定性排列）。
     #[must_use]
     pub fn all_entries(&self) -> Vec<PromptDecisionRecord> {
         let mut records = Vec::with_capacity(self.len());
@@ -647,9 +533,6 @@ impl PromptDecisionStore {
         records
     }
 
-    /// 枚举归属于设置页「已记忆弹窗决策」通用列表的条目（含 `GenericList` 已注册项及未注册残留旧键）。
-    ///
-    /// 严格排除标记为 [`PromptDisplayPlacement::DedicatedControl`] 的专有控制项（如 `unbound.window.close`）。
     #[must_use]
     pub fn generic_list_entries(
         &self,
@@ -661,7 +544,6 @@ impl PromptDecisionStore {
             .collect()
     }
 
-    /// 统计通用列表中可见的已记忆决策数量（不含 `DedicatedControl` 条目）。
     #[must_use]
     pub fn generic_list_count(&self, registry: &PromptDecisionRegistry) -> usize {
         self.persistent
@@ -675,10 +557,6 @@ impl PromptDecisionStore {
                 .count()
     }
 
-    /// 执行“所见即所清”：仅清空通用列表（`GenericList`）条目及未注册残留旧键，
-    /// 绝不误清标记为 [`PromptDisplayPlacement::DedicatedControl`] 的专有控制项。
-    ///
-    /// 返回本次清除的条目总数。
     pub fn clear_generic_list(&mut self, registry: &PromptDecisionRegistry) -> usize {
         let before = self.len();
         self.persistent
@@ -688,7 +566,6 @@ impl PromptDecisionStore {
         before.saturating_sub(self.len())
     }
 
-    /// 枚举存储中存在但当前 `registry` 未注册的残留旧键（按 `prompt_id` 字典序排列）。
     #[must_use]
     pub fn unregistered_entries(
         &self,
@@ -700,24 +577,20 @@ impl PromptDecisionStore {
             .collect()
     }
 
-    /// 清空全部会话瞬态条目，保留持久条目。
     pub fn clear_session_only(&mut self) {
         self.session_only.clear();
     }
 
-    /// 清空全部条目（含持久与专有控制项；设置页“清空全部决策”按钮应使用 [`Self::clear_generic_list`]）。
     pub fn clear_all(&mut self) {
         self.persistent.clear();
         self.session_only.clear();
     }
 
-    /// 读取主窗口关闭行为单一真相源（`PROMPT_ID_WINDOW_CLOSE`），无记录返回 `None`（每次询问）。
     #[must_use]
     pub fn window_close_action(&self) -> Option<&str> {
         self.get(PROMPT_ID_WINDOW_CLOSE)
     }
 
-    /// 更新主窗口关闭行为单一真相源（`None` 或 `Some("ask")` 表示恢复为“每次询问”）。
     pub fn set_window_close_action(
         &mut self,
         action_id: Option<&str>,
@@ -743,7 +616,6 @@ impl PromptDecisionStore {
     }
 }
 
-/// 标准三按钮关闭主窗口确认弹窗的本地化静态文案集。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WindowCloseDialogCopy {
     pub title: &'static str,
@@ -759,7 +631,6 @@ mod app_dialog_strings {
     include!(concat!(env!("OUT_DIR"), "/i18n_generated.rs"));
 }
 
-/// 按语言区域返回标准关窗确认弹窗文案（单一真相源位于 `locales/*.toml`）。
 #[must_use]
 pub(crate) const fn window_close_dialog_copy(locale: Locale) -> WindowCloseDialogCopy {
     let strings = app_dialog_strings::AppDialogStrings::for_locale(locale);
@@ -822,15 +693,12 @@ mod tests {
         let reg = sample_registry();
         let mut store = PromptDecisionStore::new();
 
-        // Persistent 写入成功。
         store
             .remember(&reg, "app.confirm.export", "overwrite")
             .expect("persistent prompt should be remembered");
-        // SessionOnly 写入成功。
         store
             .remember(&reg, "app.session.large_paste", "paste")
             .expect("session-only prompt should be remembered");
-        // NeverSuppress 必须被拒绝且不污染存储。
         let err = store
             .remember(&reg, "app.danger.delete_workspace", "delete")
             .expect_err("never-suppress prompt must be rejected");
@@ -843,7 +711,6 @@ mod tests {
         assert!(!store.contains("app.danger.delete_workspace"));
         assert_eq!(store.len(), 2);
 
-        // 直接按作用域写入 NeverSuppress 同样必须拒绝且不改变状态。
         let direct_err = store
             .remember_with_scope(
                 "custom.irreversible",
@@ -859,7 +726,6 @@ mod tests {
         );
         assert_eq!(store.len(), 2);
 
-        // serde 往返：仅 Persistent 保留，SessionOnly 绝不落盘。
         let json = serde_json::to_string(&store).expect("store must serialize");
         assert!(json.contains("app.confirm.export"));
         assert!(!json.contains("app.session.large_paste"));
@@ -905,7 +771,6 @@ mod tests {
             )
             .expect("legacy orphan prompt should save");
 
-        // 通用列表计数应为 3（不含 DedicatedControl 的 unbound.window.close）。
         assert_eq!(store.generic_list_count(&reg), 3);
         let generic_entries = store.generic_list_entries(&reg);
         let generic_ids: Vec<&str> = generic_entries
@@ -921,7 +786,6 @@ mod tests {
             ]
         );
 
-        // “所见即所清”只清空通用列表与未注册残留键，绝不误清 unbound.window.close。
         let cleared = store.clear_generic_list(&reg);
         assert_eq!(cleared, 3);
         assert_eq!(store.generic_list_count(&reg), 0);
@@ -950,7 +814,6 @@ mod tests {
         assert_eq!(orphans[0].prompt_id, "legacy.plugin.confirm");
         assert_eq!(orphans[0].action_id, "ok");
 
-        // 单项清除残留旧键。
         assert_eq!(store.forget("legacy.plugin.confirm").as_deref(), Some("ok"));
         assert!(store.unregistered_entries(&reg).is_empty());
         assert_eq!(

@@ -1,9 +1,3 @@
-//! 骨架屏占位符、通用结构化骨架预设与防闪烁加载门控状态机。
-//!
-//! 骨架屏故意*不是*加载转圈：它镜像即将到达内容的形状，使数据加载完成时布局不会跳动。
-//! 单个骨架块本身纯属装饰性——不输出独立语义节点；外围加载占位容器统一通过
-//! `Role::Status` + `Live::Polite` + `busy` 语义向辅助技术播报加载状态。
-//! 未指定骨架预设时，外围加载占位容器自动回退为解析矢量 `primitive::arc_stroke` 实现的 [`SpinnerDesc`]。
 
 use accesskit::{Live, Role};
 use unbound_a11y::A11yNode;
@@ -18,51 +12,32 @@ use crate::primitive::surface;
 use crate::spinner::{SpinnerDesc, SpinnerState};
 use crate::{ControlState, WidgetOutput};
 
-/// 扫光宽度占骨架宽度的比例（保留供 [`SkeletonDesc::shimmer_rect`] 向后兼容）。
 pub const SKELETON_SHIMMER: f32 = 0.32;
-/// 骨架屏物理像素扫光带宽（逻辑像素，对齐 Fluent 2 统一波前）。
 pub const SKELETON_SHIMMER_BAND_PX: f32 = 220.0;
-/// 骨架屏默认物理波前参考跨度（逻辑像素）。
 pub const SKELETON_DEFAULT_WAVE_SPAN_PX: f32 = 960.0;
-/// 默认速度下的扫光周期（秒，含尾部约 16% 静息缓冲）。
 pub const SKELETON_PERIOD: f32 = 1.8;
-/// 单周期内有效扫光占空比（`t ∈ (0.84, 1.0)` 处于纯 `SKELETON_BASE` 尾部静息态）。
 pub const SKELETON_ACTIVE_DUTY: f32 = 0.84;
-/// 骨架屏对称钟形包络指数（柔和收窄高光芯部、拉宽羽化过渡翼）。
 pub const SKELETON_SHIMMER_EXPONENT: f32 = 1.25;
-/// 加载门控默认延迟显现阈值（毫秒）：短于该时长的加载不显示占位符以防瞬闪。
 pub const DEFAULT_LOADING_DELAY_MS: u32 = 250;
-/// 加载门控默认最短停留时长（毫秒）：占位符显现后至少保留该时长以防瞬闪。
 pub const DEFAULT_LOADING_MIN_VISIBLE_MS: u32 = 200;
-/// 就绪 `Entrance` 微升入场的起始垂直位移（逻辑像素）。
 pub const LOADING_ENTRANCE_OFFSET_Y: f32 = 12.0;
 
-/// 单个骨架块描述符。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkeletonDesc {
-    /// 骨架块矩形。
     pub rect: Rect,
-    /// 圆角半径；默认使用较小的块级圆角。
     pub radius: f32,
-    /// 是否启用扫光动画。
     pub animated: bool,
-    /// 可选外部注入的全局同步扫光相位 `[0.0, 1.0)`；为 `None` 时回退消费 [`SkeletonState::phase`]。
     pub shared_phase: Option<f32>,
-    /// 可选外部注入的物理波前跨度（逻辑像素）；为 `None` 时默认使用 [`SKELETON_DEFAULT_WAVE_SPAN_PX`]。
     pub wave_span_px: Option<f32>,
-    /// 可选外部注入的物理波前起点 X 坐标（逻辑像素）；为 `None` 时默认以 `0.0` 为全局起点。
     pub wave_origin_x: Option<f32>,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl SkeletonDesc {
-    /// 创建静态骨架块。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
             rect,
-            // 块级圆角对齐 WinUI `ControlCornerRadius = 4`。
             radius: 4.0,
             animated: false,
             shared_phase: None,
@@ -72,21 +47,18 @@ impl SkeletonDesc {
         }
     }
 
-    /// 启用扫光动画。
     #[must_use]
     pub fn animated(mut self) -> Self {
         self.animated = true;
         self
     }
 
-    /// 注入外部统一全局扫光相位（如 `ShimmerClock`），使同屏多块骨架保持同相扫光。
     #[must_use]
     pub fn with_shared_phase(mut self, phase: Option<f32>) -> Self {
         self.shared_phase = phase.map(|p| if p.is_finite() { p.rem_euclid(1.0) } else { 0.0 });
         self
     }
 
-    /// 注入物理统一波前跨度（逻辑像素，自动钳制不小于 [`SKELETON_SHIMMER_BAND_PX`]）。
     #[must_use]
     pub fn with_wave_span(mut self, span_px: Option<f32>) -> Self {
         self.wave_span_px = span_px
@@ -95,7 +67,6 @@ impl SkeletonDesc {
         self
     }
 
-    /// 注入容器对齐的物理统一波前起点与跨度（逻辑像素，跨度自动钳制不小于 [`SKELETON_SHIMMER_BAND_PX`]）。
     #[must_use]
     pub fn with_wave_bounds(mut self, origin_x: f32, span_px: f32) -> Self {
         self.wave_origin_x = origin_x.is_finite().then_some(origin_x);
@@ -104,7 +75,6 @@ impl SkeletonDesc {
         self
     }
 
-    /// 指定圆角半径。
     #[must_use]
     pub fn with_radius(mut self, radius: f32) -> Self {
         self.radius = if radius.is_finite() {
@@ -115,14 +85,12 @@ impl SkeletonDesc {
         self
     }
 
-    /// 指定绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: u16) -> Self {
         self.z = z;
         self
     }
 
-    /// 计算在 `phase` 相位下往返于两端之间的扫光带矩形。
     #[must_use]
     pub fn shimmer_rect(&self, phase: f32) -> Rect {
         let width = (self.rect.size.x * SKELETON_SHIMMER)
@@ -143,12 +111,6 @@ impl SkeletonDesc {
         )
     }
 
-    /// 在给定 [`MotionPolicy`] 下输出骨架块。
-    ///
-    /// - 动效启用时发射单个带 [`PrimFlags::GRADIENT_LINEAR`] 与对称钟形包络
-    ///   （`GRADIENT_FLAG_MIRRORED`）的圆角矩形图元与 1 条渐变载荷，跨帧图元数与载荷数恒定，
-    ///   兼容 Tier 2 直接补丁通道且天然沿圆角精确裁切；
-    /// - 当 `policy.reduced_motion == true` 或 `self.animated == false` 时，回退为 1 个静态底色块。
     #[must_use]
     pub fn render_with_policy(&self, state: &SkeletonState, policy: MotionPolicy) -> WidgetOutput {
         let show_shimmer = self.animated && !policy.should_snap_for(MotionCategory::Decorative, false);
@@ -162,7 +124,6 @@ impl SkeletonDesc {
                 )],
                 payloads: Vec::new(),
                 hit: None,
-                // 装饰性控件：由外围实时区域（live region）负责播报。
                 a11y: None,
                 focusable: false,
                 ..Default::default()
@@ -175,8 +136,6 @@ impl SkeletonDesc {
         } else {
             0.0
         };
-        // Fluent 2 纯水平 0° 物理像素统一波前：跨任意宽高比保持恒定逻辑像素带宽与等速移动，
-        // 尾部约 16% 处于静息缓冲（光带完全位于跨度右侧外，呈现纯 SKELETON_BASE 避免循环突跳）。
         let band_px = SKELETON_SHIMMER_BAND_PX;
         let span_px = self
             .wave_span_px
@@ -189,7 +148,6 @@ impl SkeletonDesc {
             && self.rect.origin.x.is_finite()
             && self.rect.origin.x >= span_px
         {
-            // 超宽屏独立骨架块超出默认跨度时按跨度平移对齐，确保右侧区域仍可见等速扫光。
             (self.rect.origin.x / span_px).floor() * span_px
         } else {
             0.0
@@ -221,7 +179,6 @@ impl SkeletonDesc {
             primitives: vec![prim],
             payloads: vec![payload],
             hit: None,
-            // 装饰性控件：由外围实时区域（live region）负责播报。
             a11y: None,
             focusable: false,
             ..Default::default()
@@ -229,26 +186,22 @@ impl SkeletonDesc {
     }
 }
 
-/// 单个骨架块的动画时钟，统一消费 [`MotionPolicy`]。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SkeletonState {
     phase: f32,
 }
 
 impl SkeletonState {
-    /// 创建初始相位为 `0.0` 的骨架动画状态。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 当前扫光相位。
     #[must_use]
     pub fn phase(&self) -> f32 {
         self.phase
     }
 
-    /// 直接设置相位（用于恢复或捕获帧）。
     pub fn set_phase(&mut self, phase: f32) {
         self.phase = if phase.is_finite() {
             phase.rem_euclid(1.0)
@@ -257,7 +210,6 @@ impl SkeletonState {
         };
     }
 
-    /// 在给定 [`MotionPolicy`] 下按 `MotionCategory::Decorative` 推进扫光相位；禁用装饰动画或减弱动效时返回 `false` 停止 Tier 2 连续保活。
     pub fn tick_with_policy(&mut self, dt: f32, animated: bool, policy: MotionPolicy) -> bool {
         if !animated || policy.should_snap_for(MotionCategory::Decorative, false) {
             return false;
@@ -271,23 +223,18 @@ impl SkeletonState {
     }
 }
 
-/// 单个自定义骨架块规范（坐标相对于外围容器左上角原点）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkeletonBlockSpec {
-    /// 相对容器原点的矩形。
     pub rect: Rect,
-    /// 圆角半径。
     pub radius: f32,
 }
 
 impl SkeletonBlockSpec {
-    /// 创建自定义骨架块规范（默认圆角 `4.0`）。
     #[must_use]
     pub const fn new(rect: Rect) -> Self {
         Self { rect, radius: 4.0 }
     }
 
-    /// 指定圆角半径。
     #[must_use]
     pub fn with_radius(mut self, radius: f32) -> Self {
         self.radius = if radius.is_finite() {
@@ -299,43 +246,28 @@ impl SkeletonBlockSpec {
     }
 }
 
-/// 控件在骨架屏投影作用域中的契约声明。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SkeletonContract {
-    /// 默认自动红框投影（适用于叶子原子控件与常规组件，零机械补写成本）。
     AutoRedact,
-    /// 跳过骨架投影，保持原样渲染（如固定表头或静态装饰框）。
     Skip,
-    /// 仅按控件自身包围盒生成单个骨架占位块。
     RedactBounds,
-    /// 递归红框投影子元素。
     RedactChildren,
-    /// 结构化数据容器（应同步实现 [`SkeletonDerivable`] 提供 O(Viewport) 几何骨架）。
     Structured,
-    /// 自定义骨架行为（须显式附带理由说明）。
     Custom {
-        /// 自定义骨架行为的原因说明。
         reason: &'static str,
     },
 }
 
-/// 几何骨架推导时传入的视口上下文。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkeletonViewport {
-    /// 视口宽度（逻辑像素）。
     pub width: f32,
-    /// 视口高度（逻辑像素）。
     pub height: f32,
-    /// 可选单行高度覆写（逻辑像素）。
     pub row_height_override: Option<f32>,
-    /// 可选预估行数提示。
     pub estimated_rows: Option<usize>,
-    /// 可选是否渲染表头占位覆写（保留真实表头栏时传 `Some(false)`）。
     pub show_header: Option<bool>,
 }
 
 impl SkeletonViewport {
-    /// 使用给定视口宽高构造默认上下文。
     #[must_use]
     pub const fn new(width: f32, height: f32) -> Self {
         Self {
@@ -347,21 +279,18 @@ impl SkeletonViewport {
         }
     }
 
-    /// 覆写行高（逻辑像素）。
     #[must_use]
     pub const fn with_row_height_override(mut self, row_height: f32) -> Self {
         self.row_height_override = Some(row_height);
         self
     }
 
-    /// 设置预估行数提示。
     #[must_use]
     pub const fn with_estimated_rows(mut self, rows: usize) -> Self {
         self.estimated_rows = Some(rows);
         self
     }
 
-    /// 覆写是否显示表头占位。
     #[must_use]
     pub const fn with_show_header(mut self, show_header: bool) -> Self {
         self.show_header = Some(show_header);
@@ -369,185 +298,119 @@ impl SkeletonViewport {
     }
 }
 
-/// 从控件几何描述符自动推导视口级结构化骨架预设的统一契约。
 pub trait SkeletonDerivable {
-    /// 根据当前视口上下文推导对应的 [`SkeletonPreset`]。
     fn derive_skeleton(&self, viewport: SkeletonViewport) -> SkeletonPreset;
 }
 
-/// 表格单列在骨架屏行体中的占位形态提示。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ColumnSkeletonHint {
-    /// 图标占位加左对齐文本条（常用于名称/文件列）。
     IconAndLabel,
-    /// 左对齐文本条（常用于类型、路径等常规列）。
     #[default]
     TextLeft,
-    /// 右对齐文本条（常用于数值、大小等右对齐列）。
     TextRight,
-    /// 紧凑圆角徽章占位（常用于状态、标签列）。
     Badge,
-    /// 隐藏列：不在骨架屏中渲染占位块且不占用列宽偏移。
     Hidden,
 }
 
-/// 结构化表格骨架屏的单列宽度与占位形态规范。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkeletonColumnSpec {
-    /// 列宽（逻辑像素；非正或非有限值将被忽略）。
     pub width: f32,
-    /// 该列在行体中的占位形态提示。
     pub hint: ColumnSkeletonHint,
 }
 
 impl SkeletonColumnSpec {
-    /// 构造指定宽度与占位形态的列规范。
     #[must_use]
     pub const fn new(width: f32, hint: ColumnSkeletonHint) -> Self {
         Self { width, hint }
     }
 
-    /// 构造带图标与左侧文本的列规范。
     #[must_use]
     pub const fn icon_and_label(width: f32) -> Self {
         Self::new(width, ColumnSkeletonHint::IconAndLabel)
     }
 
-    /// 构造左对齐文本列规范。
     #[must_use]
     pub const fn text_left(width: f32) -> Self {
         Self::new(width, ColumnSkeletonHint::TextLeft)
     }
 
-    /// 构造右对齐文本列规范。
     #[must_use]
     pub const fn text_right(width: f32) -> Self {
         Self::new(width, ColumnSkeletonHint::TextRight)
     }
 
-    /// 构造徽章列规范。
     #[must_use]
     pub const fn badge(width: f32) -> Self {
         Self::new(width, ColumnSkeletonHint::Badge)
     }
 
-    /// 构造隐藏列规范。
     #[must_use]
     pub const fn hidden() -> Self {
         Self::new(0.0, ColumnSkeletonHint::Hidden)
     }
 }
 
-/// 100% 通用的结构化骨架屏布局预设（不含任何下游宿主业务概念）。
 #[derive(Clone, Debug, PartialEq)]
 pub enum SkeletonPreset {
-    /// 通用列表骨架：行首可选圆形图标占位 + 主副两行文本占位。
     List {
-        /// 列表行数；为 `0` 时按容器高度自动估算（至少 1 行）。
         rows: usize,
-        /// 单行高度（逻辑像素，默认 `48.0`）。
         row_height: f32,
-        /// 行间距（逻辑像素，默认 `8.0`）。
         gap: f32,
-        /// 是否显示行首图标占位。
         show_leading: bool,
     },
-    /// 通用卡片网格骨架：多列等宽卡片（媒体区 + 两行标题占位）。
     CardGrid {
-        /// 网格列数（至少 1）。
         columns: usize,
-        /// 卡片总数；为 `0` 时按容器高度与列数自动估算。
         count: usize,
-        /// 单张卡片高度（逻辑像素，默认 `168.0`）。
         card_height: f32,
-        /// 网格横纵间距（逻辑像素，默认 `12.0`）。
         gap: f32,
     },
-    /// 通用横向紧凑磁贴网格骨架：多列等宽磁贴（左侧方形图标占位 + 右侧主/副两行文本占位）。
     TileGrid {
-        /// 网格列数（至少 1）。
         columns: usize,
-        /// 磁贴总数；为 `0` 时按容器高度与列数自动估算。
         count: usize,
-        /// 单张磁贴高度（逻辑像素，默认 `56.0`）。
         tile_height: f32,
-        /// 网格横纵间距（逻辑像素，默认 `10.0`）。
         gap: f32,
-        /// 左侧方形图标占位尺寸（逻辑像素，默认 `32.0`）。
         leading_size: f32,
     },
-    /// 通用设置卡片堆栈骨架：默认 69px 卡片高度 + 3px 卡片间距，对齐 Win11 设置卡片几何。
     SettingsCards {
-        /// 卡片数量；为 `0` 时按容器高度自动估算（至少 1 张）。
         count: usize,
-        /// 单张卡片高度（逻辑像素，默认 `69.0`）。
         card_height: f32,
-        /// 卡片垂直间距（逻辑像素，默认 `3.0`）。
         gap: f32,
     },
-    /// 通用主从分栏详情骨架：左侧列表栏 + 右侧标题/内容详情区。
     DetailSplit {
-        /// 左侧分栏宽度占比（钳制在 `[0.2, 0.55]`，默认 `0.34`）。
         left_ratio: f32,
-        /// 左右分栏间距（逻辑像素，默认 `16.0`）。
         gap: f32,
-        /// 左侧列表行数（默认 `5`）。
         list_rows: usize,
-        /// 右侧正文行数（默认 `4`）。
         detail_lines: usize,
     },
-    /// 通用段落文本块骨架：多行自然递减宽度的文本行占位。
     TextBlock {
-        /// 文本行数（至少 1，默认 `4`）。
         lines: usize,
-        /// 单行高度（逻辑像素，默认 `14.0`）。
         line_height: f32,
-        /// 行间距（逻辑像素，默认 `10.0`）。
         gap: f32,
     },
-    /// 结构化表格骨架：支持列宽对齐、可选前置复选框槽位与真实表头保留（`show_header: false`）。
     Table {
-        /// 有序列规范列表（按顺序累加列宽并对齐渲染占位块）。
         columns: Vec<SkeletonColumnSpec>,
-        /// 表头占位高度（逻辑像素，默认 `32.0`）。
         header_height: f32,
-        /// 单行数据高度（逻辑像素，默认 `32.0`）。
         row_height: f32,
-        /// 前置复选框列宽（逻辑像素；为 `0.0` 时不预留）。
         leading_checkbox_width: f32,
-        /// 是否渲染表头占位行（保留真实 `ColumnHeaderBar` 时应设为 `false`）。
         show_header: bool,
-        /// 行垂直间距（逻辑像素，默认 `0.0`）。
         gap: f32,
     },
-    /// 结构化树形视图骨架：按视口高度与层级缩进生成确定性树行占位。
     Tree {
-        /// 树行数；为 `0` 时按容器高度自动估算（至少 1 行）。
         rows: usize,
-        /// 单行高度（逻辑像素，默认 `28.0`）。
         row_height: f32,
-        /// 每层缩进宽度（逻辑像素，默认 `16.0`）。
         indent_px: f32,
-        /// 行垂直间距（逻辑像素，默认 `4.0`）。
         gap: f32,
     },
-    /// 结构化属性网格骨架：左侧固定标签列 + 右侧值列。
     PropertyGrid {
-        /// 属性行数；为 `0` 时按容器高度自动估算（至少 1 行）。
         rows: usize,
-        /// 左侧标签列宽度（逻辑像素）。
         label_width: f32,
-        /// 单行高度（逻辑像素，默认 `28.0`）。
         row_height: f32,
-        /// 行垂直间距（逻辑像素，默认 `6.0`）。
         gap: f32,
     },
-    /// 自定义结构化骨架块集合。
     Custom(Vec<SkeletonBlockSpec>),
 }
 
 impl SkeletonPreset {
-    /// 构造默认参数的列表骨架预设。
     #[must_use]
     pub const fn list(rows: usize) -> Self {
         Self::List {
@@ -558,7 +421,6 @@ impl SkeletonPreset {
         }
     }
 
-    /// 构造默认参数的卡片网格骨架预设。
     #[must_use]
     pub const fn card_grid(columns: usize, count: usize) -> Self {
         Self::CardGrid {
@@ -569,7 +431,6 @@ impl SkeletonPreset {
         }
     }
 
-    /// 构造默认参数的横向紧凑磁贴网格骨架预设。
     #[must_use]
     pub const fn tile_grid(columns: usize, count: usize) -> Self {
         Self::TileGrid {
@@ -581,7 +442,6 @@ impl SkeletonPreset {
         }
     }
 
-    /// 构造默认参数的设置卡片骨架预设（69px 卡高 + 3px 间距）。
     #[must_use]
     pub const fn settings_cards(count: usize) -> Self {
         Self::SettingsCards {
@@ -591,7 +451,6 @@ impl SkeletonPreset {
         }
     }
 
-    /// 构造默认参数的主从分栏详情骨架预设。
     #[must_use]
     pub const fn detail_split() -> Self {
         Self::DetailSplit {
@@ -602,7 +461,6 @@ impl SkeletonPreset {
         }
     }
 
-    /// 构造默认参数的段落文本骨架预设。
     #[must_use]
     pub const fn text_block(lines: usize) -> Self {
         Self::TextBlock {
@@ -612,7 +470,6 @@ impl SkeletonPreset {
         }
     }
 
-    /// 构造默认参数的结构化表格骨架预设（含表头占位，无前置复选框）。
     #[must_use]
     pub const fn table(columns: Vec<SkeletonColumnSpec>) -> Self {
         Self::Table {
@@ -625,7 +482,6 @@ impl SkeletonPreset {
         }
     }
 
-    /// 构造默认参数的结构化树形视图骨架预设。
     #[must_use]
     pub const fn tree(rows: usize) -> Self {
         Self::Tree {
@@ -636,7 +492,6 @@ impl SkeletonPreset {
         }
     }
 
-    /// 构造默认参数的结构化属性网格骨架预设。
     #[must_use]
     pub const fn property_grid(rows: usize, label_width: f32) -> Self {
         Self::PropertyGrid {
@@ -647,15 +502,11 @@ impl SkeletonPreset {
         }
     }
 
-    /// 构造自定义骨架块预设。
     #[must_use]
     pub const fn custom(blocks: Vec<SkeletonBlockSpec>) -> Self {
         Self::Custom(blocks)
     }
 
-    /// 将骨架预设在给定 `bounds` 内展开为具体装饰性 [`SkeletonDesc`] 列表。
-    ///
-    /// 所有输出的骨架块均严格裁剪在 `bounds` 内；若容器宽高非正或非有限值则返回空列表。
     #[must_use]
     pub fn layout(&self, bounds: Rect, animated: bool, z: u16) -> Vec<SkeletonDesc> {
         if !bounds.origin.x.is_finite()
@@ -811,7 +662,6 @@ impl SkeletonPreset {
                 }
             }
         }
-        // 为容器内所有骨架块统一注入容器级物理波前原点与跨度，保证跨块等速同相扫过。
         let wave_span = bounds.width().max(SKELETON_SHIMMER_BAND_PX);
         for block in &mut blocks {
             *block = block.with_wave_bounds(bounds.origin.x, wave_span);
@@ -820,7 +670,6 @@ impl SkeletonPreset {
     }
 }
 
-/// 将候选块裁剪至容器边界内并推入列表。
 fn push_clipped_block(
     bounds: Rect,
     candidate: Rect,
@@ -1217,7 +1066,6 @@ fn layout_detail_split(
     }
 
     if right_w >= 32.0 {
-        // 右侧主标题 + 详情摘要块 + 正文多行占位。
         let title_h = 20.0_f32.min(bounds.height() * 0.16);
         push_clipped_block(
             bounds,
@@ -1650,18 +1498,14 @@ fn sanitize_non_negative(value: f32, fallback: f32) -> f32 {
     }
 }
 
-/// 加载就绪后从占位符衔接至真实内容的过渡方式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum LoadingRevealMode {
-    /// 微升入场加淡入（消费 `MotionToken::PageEntrance`）。
     #[default]
     Entrance,
-    /// 纯交叉淡入淡出（消费 `MotionToken::OverlayEnter`）。
     CrossFade,
 }
 
 impl LoadingRevealMode {
-    /// 返回该过渡方式对应的 [`MotionToken`]。
     #[must_use]
     pub const fn motion_token(self) -> MotionToken {
         match self {
@@ -1671,38 +1515,26 @@ impl LoadingRevealMode {
     }
 }
 
-/// 分级加载门控当前所处的视觉层级（T1 初始占位 vs T2 慢加载升级占位）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum LoadingTier {
-    /// 第一级可见占位（T1）。
     #[default]
     Initial,
-    /// 第二级慢加载升级占位（T2）。
     Escalated,
 }
 
-/// 加载占位视觉策略（声明加载期应展示的占位形态）。
 #[derive(Clone, Debug, PartialEq)]
 pub enum LoadingVisualStrategy {
-    /// 解析矢量加载环（[`SpinnerDesc`]）。
     Spinner,
-    /// 结构化骨架屏预设（[`SkeletonPreset`]）。
     Skeleton(SkeletonPreset),
-    /// 宿主自定义占位视图（由调用方自行绘制）。
     Custom,
-    /// 分级升级策略：T1 展示 `initial`，自 T1 显现后超过 `escalate_after_ms`（到达 T2）自动升级为 `slow`。
     Escalating {
-        /// T1 阶段初始视觉策略。
         initial: Box<LoadingVisualStrategy>,
-        /// T2 阶段慢加载升级视觉策略。
         slow: Box<LoadingVisualStrategy>,
-        /// 自 T1 显现起算升级至 T2 的等待时长（毫秒）。
         escalate_after_ms: u32,
     },
 }
 
 impl LoadingVisualStrategy {
-    /// 构造由 T1 初始形态升级至 T2 慢加载形态的策略。
     #[must_use]
     pub fn escalating(initial: Self, slow: Self, escalate_after_ms: u32) -> Self {
         Self::Escalating {
@@ -1712,7 +1544,6 @@ impl LoadingVisualStrategy {
         }
     }
 
-    /// 返回该视觉策略内建的 T1 -> T2 升级等待时长（毫秒）；非升级策略返回 `None`。
     #[must_use]
     pub const fn escalate_after_ms(&self) -> Option<u32> {
         match self {
@@ -1723,7 +1554,6 @@ impl LoadingVisualStrategy {
         }
     }
 
-    /// 按当前 [`LoadingTier`] 解析实际应呈现的叶子视觉策略。
     #[must_use]
     pub fn active_for_tier(&self, tier: LoadingTier) -> &Self {
         match self {
@@ -1736,23 +1566,16 @@ impl LoadingVisualStrategy {
     }
 }
 
-/// 分级加载策略：统一声明静默防闪烁延迟（T1）、慢加载升级窗（T2）、共享最短停留预算与视觉策略。
 #[derive(Clone, Debug, PartialEq)]
 pub struct LoadingTierPolicy {
-    /// T1 延迟显现阈值（毫秒）；`0` 表示立即进入第一级可见态。
     pub delay_ms: u32,
-    /// T1 与 T2 共享的单次最短停留时长（毫秒），自首次显现（T1）起算。
     pub min_visible_ms: u32,
-    /// 可选 T2 升级等待时长（毫秒，自 T1 首次显现起算）；`None` 表示单级不升级。
     pub escalate_after_ms: Option<u32>,
-    /// 就绪后从占位符衔接至真实内容的过渡方式。
     pub reveal_mode: LoadingRevealMode,
-    /// 视觉呈现策略。
     pub visual: LoadingVisualStrategy,
 }
 
 impl LoadingTierPolicy {
-    /// 静默等待 `delay_ms` 后展示解析矢量 `Spinner`（单级不升级）。
     #[must_use]
     pub fn silent_then_spinner(delay_ms: u32) -> Self {
         Self {
@@ -1764,7 +1587,6 @@ impl LoadingTierPolicy {
         }
     }
 
-    /// 静默等待 `delay_ms` 后展示结构化骨架屏（单级不升级）。
     #[must_use]
     pub fn silent_then_skeleton(delay_ms: u32, preset: SkeletonPreset) -> Self {
         Self {
@@ -1776,9 +1598,6 @@ impl LoadingTierPolicy {
         }
     }
 
-    /// 三段分级加载：静默至 `t1_ms` 显示 `Spinner`，持续至 `t2_ms`（自加载起点计）升级为结构化骨架屏。
-    ///
-    /// 若 `t2_ms <= t1_ms`，则 T1 显现瞬间即处于 T2 骨架屏层级（`escalate_after_ms = 0`）。
     #[must_use]
     pub fn tiered_spinner_to_skeleton(t1_ms: u32, t2_ms: u32, preset: SkeletonPreset) -> Self {
         let escalate_after_ms = t2_ms.saturating_sub(t1_ms);
@@ -1795,19 +1614,16 @@ impl LoadingTierPolicy {
         }
     }
 
-    /// 零延迟立即展示 `Spinner`。
     #[must_use]
     pub fn immediate_spinner() -> Self {
         Self::silent_then_spinner(0)
     }
 
-    /// 零延迟立即展示结构化骨架屏。
     #[must_use]
     pub fn immediate_skeleton(preset: SkeletonPreset) -> Self {
         Self::silent_then_skeleton(0, preset)
     }
 
-    /// 继承全局 [`unbound_theme::LoadingFeedbackPolicy`] 静默等待后展示解析矢量 `Spinner`。
     #[must_use]
     pub fn from_policy_spinner(policy: unbound_theme::LoadingFeedbackPolicy) -> Self {
         let normalized = policy.normalized();
@@ -1815,7 +1631,6 @@ impl LoadingTierPolicy {
             .with_min_visible_ms(normalized.min_visible_ms)
     }
 
-    /// 继承全局 [`unbound_theme::LoadingFeedbackPolicy`] 静默等待后展示结构化骨架屏。
     #[must_use]
     pub fn from_policy_skeleton(
         policy: unbound_theme::LoadingFeedbackPolicy,
@@ -1826,7 +1641,6 @@ impl LoadingTierPolicy {
             .with_min_visible_ms(normalized.min_visible_ms)
     }
 
-    /// 将当前分级策略的静默延迟与最短停留时间同步为指定 [`unbound_theme::LoadingFeedbackPolicy`]。
     #[must_use]
     pub const fn with_feedback_policy(
         mut self,
@@ -1838,21 +1652,18 @@ impl LoadingTierPolicy {
         self
     }
 
-    /// 设置 T1 与 T2 共享的单次最短停留时长（毫秒）。
     #[must_use]
     pub const fn with_min_visible_ms(mut self, min_visible_ms: u32) -> Self {
         self.min_visible_ms = min_visible_ms;
         self
     }
 
-    /// 设置就绪后的衔接过渡模式。
     #[must_use]
     pub const fn with_reveal_mode(mut self, reveal_mode: LoadingRevealMode) -> Self {
         self.reveal_mode = reveal_mode;
         self
     }
 
-    /// 导出对应的纯值 [`LoadingGateConfig`]（供 [`LoadingGateState`] 消费）。
     #[must_use]
     pub fn gate_config(&self) -> LoadingGateConfig {
         let escalate = self.escalate_after_ms.or_else(|| self.visual.escalate_after_ms());
@@ -1864,24 +1675,17 @@ impl LoadingTierPolicy {
         }
     }
 
-    /// 解析给定 [`LoadingTier`] 下应呈现的视觉策略。
     #[must_use]
     pub fn active_visual(&self, tier: LoadingTier) -> &LoadingVisualStrategy {
         self.visual.active_for_tier(tier)
     }
 }
 
-/// 防闪烁加载门控配置。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct LoadingGateConfig {
-    /// 延迟显现阈值（毫秒）；`0` 表示立即显示占位符。
     pub delay_ms: u32,
-    /// 占位符显现后的最短停留时长（毫秒）；`0` 表示不强制最短停留。
-    /// 在 T1 与 T2 之间共享单次预算（自首次显现即 T1 起算）。
     pub min_visible_ms: u32,
-    /// 可选 T2 慢加载升级等待时长（毫秒，自 T1 首次显现起算）；`None` 表示不启用分级升级。
     pub escalate_after_ms: Option<u32>,
-    /// 就绪后从占位符衔接至真实内容的过渡方式。
     pub reveal_mode: LoadingRevealMode,
 }
 
@@ -1897,7 +1701,6 @@ impl Default for LoadingGateConfig {
 }
 
 impl LoadingGateConfig {
-    /// 创建立即显示占位符（`delay_ms = 0`）的门控配置。
     #[must_use]
     pub const fn immediate() -> Self {
         Self {
@@ -1908,7 +1711,6 @@ impl LoadingGateConfig {
         }
     }
 
-    /// 从运行时全局 [`unbound_theme::LoadingFeedbackPolicy`] 构建防闪烁加载门控配置。
     #[must_use]
     pub const fn from_policy(policy: unbound_theme::LoadingFeedbackPolicy) -> Self {
         let normalized = policy.normalized();
@@ -1920,34 +1722,29 @@ impl LoadingGateConfig {
         }
     }
 
-    /// 从 [`LoadingTierPolicy`] 提取对应的门控时间窗配置。
     #[must_use]
     pub fn from_tier_policy(policy: &LoadingTierPolicy) -> Self {
         policy.gate_config()
     }
 
-    /// 设置延迟显现阈值（毫秒）。
     #[must_use]
     pub const fn with_delay_ms(mut self, delay_ms: u32) -> Self {
         self.delay_ms = delay_ms;
         self
     }
 
-    /// 设置占位符最短停留时长（毫秒，T1 与 T2 共享单次预算）。
     #[must_use]
     pub const fn with_min_visible_ms(mut self, min_visible_ms: u32) -> Self {
         self.min_visible_ms = min_visible_ms;
         self
     }
 
-    /// 设置 T1 -> T2 升级等待时长（毫秒，自 T1 首次显现起算）。
     #[must_use]
     pub const fn with_escalate_after_ms(mut self, escalate_after_ms: Option<u32>) -> Self {
         self.escalate_after_ms = escalate_after_ms;
         self
     }
 
-    /// 设置就绪后的衔接过渡模式。
     #[must_use]
     pub const fn with_reveal_mode(mut self, reveal_mode: LoadingRevealMode) -> Self {
         self.reveal_mode = reveal_mode;
@@ -1967,26 +1764,14 @@ impl LoadingGateConfig {
     }
 }
 
-/// 防闪烁加载门控状态机所处的生命周期阶段。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum LoadingGatePhase {
-    /// 非加载态或就绪过渡已完全收敛，真实内容完全可见。
     Ready,
-    /// 加载中但尚未达到 `delay_ms` 阈值，暂不展示占位符以避免瞬闪。
     PendingDelay,
-    /// 占位符已显现，并受 `min_visible_ms` 最短停留保护。
     Visible,
-    /// 数据已就绪，正在执行从占位符到真实内容的平滑衔接过渡。
     Revealing,
 }
 
-/// 内置防闪烁加载门控状态机。
-///
-/// 统一治理静默延迟显现（T1，默认 `250ms`，支持 `0ms` 立即显现）、慢加载分级升级（T2）、
-/// 跨 T1/T2 共享单次最短停留防闪烁（默认 `200ms`）、
-/// 离散 0-FPS 精确单次唤醒（[`Self::next_discrete_wake_ms`]）与连续动效分离
-/// （[`Self::needs_continuous_animation`]），以及就绪后消费 `unbound-anim`
-/// [`MotionToken`] / [`MotionPolicy`] 的平滑衔接过渡。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LoadingGateState {
     config: LoadingGateConfig,
@@ -2007,13 +1792,11 @@ impl Default for LoadingGateState {
 }
 
 impl LoadingGateState {
-    /// 创建默认配置、初始处于 [`LoadingGatePhase::Ready`] 的加载门控状态机。
     #[must_use]
     pub fn new() -> Self {
         Self::with_config(LoadingGateConfig::default())
     }
 
-    /// 使用指定配置创建初始处于 [`LoadingGatePhase::Ready`] 的加载门控状态机。
     #[must_use]
     pub fn with_config(config: LoadingGateConfig) -> Self {
         Self {
@@ -2029,13 +1812,11 @@ impl LoadingGateState {
         }
     }
 
-    /// 基于 [`LoadingTierPolicy`] 创建初始处于 [`LoadingGatePhase::Ready`] 的加载门控状态机。
     #[must_use]
     pub fn from_tier_policy(policy: &LoadingTierPolicy) -> Self {
         Self::with_config(policy.gate_config())
     }
 
-    /// 创建初始即处于加载中的门控状态机（当 `delay_ms == 0` 时立即进入 `Visible`）。
     #[must_use]
     pub fn loading(config: LoadingGateConfig) -> Self {
         let mut state = Self::with_config(config);
@@ -2050,19 +1831,16 @@ impl LoadingGateState {
         state
     }
 
-    /// 基于 [`LoadingTierPolicy`] 创建初始即处于加载中的门控状态机。
     #[must_use]
     pub fn loading_with_tier_policy(policy: &LoadingTierPolicy) -> Self {
         Self::loading(policy.gate_config())
     }
 
-    /// 返回当前门控配置。
     #[must_use]
     pub const fn config(&self) -> LoadingGateConfig {
         self.config
     }
 
-    /// 更新门控配置。
     pub fn set_config(&mut self, config: LoadingGateConfig) {
         self.config = config;
         if self.phase == LoadingGatePhase::PendingDelay && self.config.delay_ms == 0 {
@@ -2076,7 +1854,6 @@ impl LoadingGateState {
         }
     }
 
-    /// 更新加载信号并在 [`MotionPolicy`] 下立即处理揭示过渡瞬切。
     pub fn set_loading_with_policy(&mut self, loading: bool, policy: MotionPolicy) {
         if self.loading == loading {
             return;
@@ -2096,7 +1873,6 @@ impl LoadingGateState {
             return;
         }
 
-        // 加载结束：若仍在延迟期内（从未展示占位符），直接就绪避免无谓闪烁。
         match self.phase {
             LoadingGatePhase::PendingDelay => {
                 self.phase = LoadingGatePhase::Ready;
@@ -2114,31 +1890,26 @@ impl LoadingGateState {
         }
     }
 
-    /// 原始加载输入信号是否为 `true`。
     #[must_use]
     pub const fn is_loading(&self) -> bool {
         self.loading
     }
 
-    /// 当前门控生命周期阶段。
     #[must_use]
     pub const fn phase(&self) -> LoadingGatePhase {
         self.phase
     }
 
-    /// 当前可见占位所处的分级层级（T1 [`LoadingTier::Initial`] 或 T2 [`LoadingTier::Escalated`]）。
     #[must_use]
     pub const fn tier(&self) -> LoadingTier {
         self.tier
     }
 
-    /// 是否已升级至 T2 慢加载层级。
     #[must_use]
     pub const fn is_escalated(&self) -> bool {
         matches!(self.tier, LoadingTier::Escalated)
     }
 
-    /// 外围无障碍容器是否应播报 `busy` 状态（`PendingDelay` 与 `Visible` 阶段为 `true`）。
     #[must_use]
     pub const fn is_busy(&self) -> bool {
         matches!(
@@ -2147,7 +1918,6 @@ impl LoadingGateState {
         )
     }
 
-    /// 当前帧是否应绘制加载占位符（骨架屏或 Spinner 回退）。
     #[must_use]
     pub fn show_placeholder(&self) -> bool {
         match self.phase {
@@ -2157,7 +1927,6 @@ impl LoadingGateState {
         }
     }
 
-    /// 真实内容是否已就绪可挂载与恢复持久化滚动偏移（`Revealing` 与 `Ready` 阶段为 `true`）。
     #[must_use]
     pub const fn content_ready(&self) -> bool {
         matches!(
@@ -2166,7 +1935,6 @@ impl LoadingGateState {
         )
     }
 
-    /// 真实内容当前不透明度 `[0.0, 1.0]`。
     #[must_use]
     pub fn content_opacity(&self) -> f32 {
         match self.phase {
@@ -2176,7 +1944,6 @@ impl LoadingGateState {
         }
     }
 
-    /// 占位符当前不透明度 `[0.0, 1.0]`。
     #[must_use]
     pub fn placeholder_opacity(&self) -> f32 {
         match self.phase {
@@ -2186,7 +1953,6 @@ impl LoadingGateState {
         }
     }
 
-    /// 真实内容在 `Entrance` 衔接过渡期的垂直位移偏移（逻辑像素）；`CrossFade` 或禁用 `Movement` 下恒为 `0.0`。
     #[must_use]
     pub fn content_offset_y(&self, policy: MotionPolicy) -> f32 {
         if policy.should_snap_for(MotionCategory::Movement, false)
@@ -2198,23 +1964,16 @@ impl LoadingGateState {
         (1.0 - self.reveal_tween.value()).clamp(0.0, 1.0) * LOADING_ENTRANCE_OFFSET_Y
     }
 
-    /// 内部骨架扫光动画状态。
     #[must_use]
     pub const fn skeleton_state(&self) -> &SkeletonState {
         &self.skeleton
     }
 
-    /// 内部回退加载环动画状态。
     #[must_use]
     pub const fn spinner_state(&self) -> &SpinnerState {
         &self.spinner
     }
 
-    /// 返回下一次离散时间阈值的精确剩余等待毫秒数（供运行时以 `AnimationDemand::After` 实现 0-FPS 单次唤醒）。
-    ///
-    /// - `PendingDelay` 阶段：返回距离 T1 显现的精确剩余毫秒数；
-    /// - `Visible` 阶段：返回距离 T1 -> T2 升级或（数据已就绪时）距离 `min_visible_ms` 满期的最近剩余毫秒数；
-    /// - `Ready`、`Revealing` 或无待触发离散阈值时返回 `None`。
     #[must_use]
     pub fn next_discrete_wake_ms(&self) -> Option<u32> {
         const EPS_SECS: f32 = 1e-6;
@@ -2249,10 +2008,6 @@ impl LoadingGateState {
         }
     }
 
-    /// 判断当前门控是否需要连续 60fps 帧循环动画。
-    ///
-    /// 仅在 `Visible` 且允许装饰动效，或未收敛 `Revealing` 且允许对应揭示分类动效时为 `true`；
-    /// `PendingDelay`、`Ready` 与分类被抑制时恒为 `false`（绝不空转）。
     #[must_use]
     pub fn needs_continuous_animation(&self, policy: MotionPolicy) -> bool {
         match self.phase {
@@ -2265,13 +2020,11 @@ impl LoadingGateState {
         }
     }
 
-    /// 判断当前门控在给定 [`MotionPolicy`] 下是否仍存在活跃动画或待触发离散计时。
     #[must_use]
     pub fn is_animating(&self, policy: MotionPolicy) -> bool {
         self.needs_continuous_animation(policy) || self.next_discrete_wake_ms().is_some()
     }
 
-    /// 在给定 [`MotionPolicy`] 下推进 `dt` 秒；若仍存在活跃动画或待触发计时则返回 `true`，收敛或休眠后返回 `false`。
     pub fn tick(&mut self, dt: f32, policy: MotionPolicy) -> bool {
         let clean_dt = if dt.is_finite() && dt > 0.0 { dt } else { 0.0 };
 
@@ -2370,32 +2123,18 @@ impl LoadingGateState {
     }
 }
 
-/// 外围加载占位容器配置与发射入口。
-///
-/// - 当 `preset` 为 `Some(...)` 时发射结构化骨架块，且仅在外围容器输出 `Role::Status` + `Live::Polite`
-///   （以及忙时 `busy` 语义），绝不将单个装饰矩形暴露为独立无障碍节点；
-/// - 当 `preset` 为 `None` 时自动回退为居中解析矢量 `primitive::arc_stroke` 实现的 [`SpinnerDesc`]，
-///   严格保持恒定 2 图元输出。
 #[derive(Clone, Debug, PartialEq)]
 pub struct LoadingPlaceholder {
-    /// 容器边界矩形。
     pub rect: Rect,
-    /// 可选结构化骨架预设；为 `None` 时默认回退为解析矢量 `Spinner`。
     pub preset: Option<SkeletonPreset>,
-    /// 是否启用扫光/旋转动画（受 `MotionPolicy::reduced_motion` 约束）。
     pub animated: bool,
-    /// 可选外部注入的全局同步扫光相位 `[0.0, 1.0)`。
     pub shared_phase: Option<f32>,
-    /// 容器附加不透明度乘子 `[0.0, 1.0]`。
     pub opacity: f32,
-    /// 外围实时区域无障碍标签（默认 `"Loading"`）。
     pub label: String,
-    /// 基础绘制顺序键。
     pub z: u16,
 }
 
 impl LoadingPlaceholder {
-    /// 创建默认回退为 `Spinner` 的加载占位容器配置。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -2409,35 +2148,30 @@ impl LoadingPlaceholder {
         }
     }
 
-    /// 指定结构化骨架预设。
     #[must_use]
     pub fn with_preset(mut self, preset: SkeletonPreset) -> Self {
         self.preset = Some(preset);
         self
     }
 
-    /// 指定可选骨架预设（`None` 时回退为解析矢量 `Spinner`）。
     #[must_use]
     pub fn with_optional_preset(mut self, preset: Option<SkeletonPreset>) -> Self {
         self.preset = preset;
         self
     }
 
-    /// 设置是否启用占位动画。
     #[must_use]
     pub const fn with_animated(mut self, animated: bool) -> Self {
         self.animated = animated;
         self
     }
 
-    /// 注入外部统一全局扫光相位（如 `ShimmerClock`）。
     #[must_use]
     pub fn with_shared_phase(mut self, phase: Option<f32>) -> Self {
         self.shared_phase = phase.map(|p| if p.is_finite() { p.rem_euclid(1.0) } else { 0.0 });
         self
     }
 
-    /// 设置整体不透明度乘子。
     #[must_use]
     pub fn with_opacity(mut self, opacity: f32) -> Self {
         self.opacity = if opacity.is_finite() {
@@ -2448,21 +2182,18 @@ impl LoadingPlaceholder {
         self
     }
 
-    /// 设置外围实时区域无障碍播报标签。
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: u16) -> Self {
         self.z = z;
         self
     }
 
-    /// 基于 [`LoadingGateState`] 发射外围加载占位容器（骨架预设或 `Spinner` 回退）。
     #[must_use]
     pub fn render_for_gate(&self, gate: &LoadingGateState, policy: MotionPolicy) -> WidgetOutput {
         let effective_opacity = self.opacity.clamp(0.0, 1.0) * gate.placeholder_opacity();
@@ -2475,7 +2206,6 @@ impl LoadingPlaceholder {
         )
     }
 
-    /// 按 [`LoadingTierPolicy`] 与 [`LoadingGateState`] 当前层级（T1/T2）发射对应的占位形态。
     #[must_use]
     pub fn render_for_tier_policy(
         &self,
@@ -2511,7 +2241,6 @@ impl LoadingPlaceholder {
         }
     }
 
-    /// 发射结构化骨架预设或解析矢量 `Spinner` 默认回退，并附着外围 `Live::Polite` / `busy` 无障碍节点。
     #[must_use]
     pub fn render(
         &self,
@@ -2533,7 +2262,6 @@ impl LoadingPlaceholder {
         }
 
         let Some(preset) = &self.preset else {
-            // 未指定骨架预设时，回退至解析矢量 `primitive::arc_stroke` 实现的居中 Spinner（恒定 2 图元）。
             let spin_sz = self.rect.width().min(self.rect.height()).clamp(16.0, 32.0);
             let spin_rect = Rect::new(
                 self.rect.origin.x + (self.rect.width() - spin_sz) * 0.5,
@@ -2646,7 +2374,6 @@ mod tests {
         assert_eq!(output0.payloads[0].p1[1], 0.0);
         assert_eq!(output0.payloads[0].p2[1], SKELETON_SHIMMER_EXPONENT);
 
-        // 推进相位后图元与载荷数量保持恒定（兼容 Tier 2），仅扫光坐标平移。
         assert!(state.tick_with_policy(SKELETON_PERIOD * 0.4, true, MotionPolicy::normal()));
         let output1 = desc()
             .animated()
@@ -2655,7 +2382,6 @@ mod tests {
         assert_eq!(output1.payloads.len(), 1);
         assert!(output1.payloads[0].p0[0] > output0.payloads[0].p0[0]);
 
-        // 外部注入 shared_phase 应覆盖内部 SkeletonState::phase。
         let shared = desc()
             .animated()
             .with_shared_phase(Some(0.75))
@@ -2751,7 +2477,6 @@ mod tests {
                     block.rect,
                     bounds
                 );
-                // 单个装饰矩形不暴露独立无障碍节点。
                 let single = block.render_with_policy(&sk_state, MotionPolicy::normal());
                 assert!(single.a11y.is_none());
             }
@@ -2774,7 +2499,6 @@ mod tests {
             assert_eq!(a11y.value, "busy");
             assert!(a11y.tags.iter().any(|tag| tag == "busy"));
 
-            // 减弱动效下扫光降级为静态占位块（每块 1 图元、0 载荷）。
             let reduced_out = container.render(&sk_state, &sp_state, true, MotionPolicy::reduced());
             assert_eq!(reduced_out.primitives.len(), blocks.len());
             assert!(reduced_out.payloads.is_empty());
@@ -2801,7 +2525,6 @@ mod tests {
         let gate = LoadingGateState::loading(LoadingGateConfig::immediate());
         let out = placeholder.render_for_gate(&gate, MotionPolicy::normal());
 
-        // 未指定骨架预设时回退至恒定 2 个解析 `PRIM_ARC` 图元的 Spinner。
         assert_eq!(out.primitives.len(), 2);
         assert_eq!(out.payloads.len(), 2);
         for prim in &out.primitives {
@@ -2829,12 +2552,10 @@ mod tests {
         assert!(!gate.content_ready());
         assert!(gate.is_busy());
 
-        // 150ms < 250ms 延迟阈值：占位符仍未显现。
         assert!(gate.tick(0.15, MotionPolicy::normal()));
         assert_eq!(gate.phase(), LoadingGatePhase::PendingDelay);
         assert!(!gate.show_placeholder());
 
-        // 在延迟期内完成加载：直接回到 Ready，绝不闪现占位符，且停止请求连续帧。
         gate.set_loading_with_policy(false, MotionPolicy::normal());
         assert_eq!(gate.phase(), LoadingGatePhase::Ready);
         assert!(!gate.show_placeholder());
@@ -2865,37 +2586,31 @@ mod tests {
                 .with_reveal_mode(LoadingRevealMode::Entrance),
         );
 
-        // 跨越 250ms 延迟阈值进入 Visible。
         assert!(gate.tick(0.25, policy));
         assert_eq!(gate.phase(), LoadingGatePhase::Visible);
         assert!(gate.show_placeholder());
         assert!(!gate.content_ready());
 
-        // 仅展示 50ms 时数据就绪，必须受 200ms 最短停留保护继续停留在 Visible。
         assert!(gate.tick(0.05, policy));
         gate.set_loading_with_policy(false, MotionPolicy::normal());
         assert_eq!(gate.phase(), LoadingGatePhase::Visible);
         assert!(!gate.content_ready());
 
-        // 再推进 100ms（累计 150ms < 200ms），仍保持 Visible。
         assert!(gate.tick(0.10, policy));
         assert_eq!(gate.phase(), LoadingGatePhase::Visible);
         assert!(!gate.content_ready());
 
-        // 再推进 50ms（达到 200ms），进入 Revealing 并拉高 content_ready。
         assert!(gate.tick(0.05, policy));
         assert_eq!(gate.phase(), LoadingGatePhase::Revealing);
         assert!(gate.content_ready());
         assert!(!gate.is_busy());
 
-        // 过渡中途应存在平滑不透明度与微升位移。
         assert!(gate.tick(0.10, policy));
         assert_eq!(gate.phase(), LoadingGatePhase::Revealing);
         assert!(gate.content_opacity() > 0.0 && gate.content_opacity() < 1.0);
         assert!(gate.placeholder_opacity() > 0.0 && gate.placeholder_opacity() < 1.0);
         assert!(gate.content_offset_y(policy) > 0.0);
 
-        // 推进至超过 PageEntrance (220ms) 后收敛至 Ready 并停止连续帧。
         assert!(!gate.tick(0.20, policy));
         assert_eq!(gate.phase(), LoadingGatePhase::Ready);
         assert!(gate.content_ready());
@@ -2916,13 +2631,11 @@ mod tests {
         );
         assert_eq!(gate.phase(), LoadingGatePhase::Visible);
 
-        // 在减弱动效下，一旦满足最短停留且仍在加载中，静态占位符停止请求连续帧。
         assert!(!gate.tick(0.20, reduced));
         assert_eq!(gate.phase(), LoadingGatePhase::Visible);
         assert_eq!(gate.skeleton_state().phase(), 0.0);
         assert_eq!(gate.spinner_state().phase(), 0.0);
 
-        // 数据就绪时 0ms 瞬切至 Ready，无位移与过渡帧。
         gate.set_loading_with_policy(false, reduced);
         assert_eq!(gate.phase(), LoadingGatePhase::Ready);
         assert!(gate.content_ready());
@@ -2940,19 +2653,16 @@ mod tests {
                 .with_min_visible_ms(400);
         let mut gate = LoadingGateState::loading_with_tier_policy(&tier_policy);
 
-        // 静默延迟期：不请求连续 60fps 动画，但精确报告 200ms 离散唤醒。
         assert_eq!(gate.phase(), LoadingGatePhase::PendingDelay);
         assert_eq!(gate.tier(), LoadingTier::Initial);
         assert!(!gate.needs_continuous_animation(policy));
         assert_eq!(gate.next_discrete_wake_ms(), Some(200));
 
-        // 推进 80ms：仍处静默期，剩余 120ms。
         assert!(gate.tick(0.08, policy));
         assert_eq!(gate.phase(), LoadingGatePhase::PendingDelay);
         assert!(!gate.needs_continuous_animation(policy));
         assert_eq!(gate.next_discrete_wake_ms(), Some(120));
 
-        // 再推进 120ms：进入 T1（Spinner），剩余 T2 升级等待 500ms（700 - 200）。
         assert!(gate.tick(0.12, policy));
         assert_eq!(gate.phase(), LoadingGatePhase::Visible);
         assert_eq!(gate.tier(), LoadingTier::Initial);
@@ -2964,7 +2674,6 @@ mod tests {
             &LoadingVisualStrategy::Spinner
         );
 
-        // 推进 500ms 到达 T2（累计可见 500ms >= 400ms 共享 min_visible_ms）：升级为骨架屏。
         assert!(gate.tick(0.50, policy));
         assert_eq!(gate.phase(), LoadingGatePhase::Visible);
         assert_eq!(gate.tier(), LoadingTier::Escalated);
@@ -2975,13 +2684,11 @@ mod tests {
             LoadingVisualStrategy::Skeleton(_)
         ));
 
-        // 由于 T1 已累计满足 400ms 共享 min_visible_ms 预算，T2 刚升级后数据就绪可直接 Revealing，不再二次罚等。
         gate.set_loading_with_policy(false, MotionPolicy::normal());
         assert_eq!(gate.phase(), LoadingGatePhase::Revealing);
         assert!(gate.content_ready());
         assert!(gate.needs_continuous_animation(policy));
 
-        // 收敛后彻底归零。
         assert!(!gate.tick(1.0, policy));
         assert_eq!(gate.phase(), LoadingGatePhase::Ready);
         assert!(!gate.needs_continuous_animation(policy));
@@ -2996,24 +2703,20 @@ mod tests {
                 .with_min_visible_ms(200);
         let mut gate = LoadingGateState::loading_with_tier_policy(&tier_policy);
 
-        // 减弱动效下全程不请求连续帧，但 T1/T2 离散唤醒计时精确有效。
         assert!(!gate.needs_continuous_animation(reduced));
         assert_eq!(gate.next_discrete_wake_ms(), Some(150));
 
-        // 到达 T1：仍为静态帧，离散唤醒指向 T2（300ms 后）。
         assert!(gate.tick(0.15, reduced));
         assert_eq!(gate.phase(), LoadingGatePhase::Visible);
         assert_eq!(gate.tier(), LoadingTier::Initial);
         assert!(!gate.needs_continuous_animation(reduced));
         assert_eq!(gate.next_discrete_wake_ms(), Some(300));
 
-        // 在 T1 显现 50ms 时数据就绪（< 200ms 共享 min_visible_ms），离散唤醒取较早的 min_visible 剩余 150ms。
         assert!(gate.tick(0.05, reduced));
         gate.set_loading_with_policy(false, reduced);
         assert_eq!(gate.phase(), LoadingGatePhase::Visible);
         assert_eq!(gate.next_discrete_wake_ms(), Some(150));
 
-        // 推进 150ms 满 min_visible_ms：减弱动效下 0ms 瞬切至 Ready，无 Revealing 帧。
         assert!(!gate.tick(0.15, reduced));
         assert_eq!(gate.phase(), LoadingGatePhase::Ready);
         assert!(gate.content_ready());
@@ -3030,12 +2733,10 @@ mod tests {
         let mut gate = LoadingGateState::loading_with_tier_policy(&tier_policy);
         let placeholder = LoadingPlaceholder::new(bounds).with_shared_phase(Some(0.25));
 
-        // T1：Spinner（2 个 PrimType::Arc）。
         let t1_out = placeholder.render_for_tier_policy(&tier_policy, &gate, policy);
         assert_eq!(t1_out.primitives.len(), 2);
         assert!(t1_out.primitives.iter().all(|p| p.prim_type() == PrimType::Arc));
 
-        // 推进 300ms 升级至 T2：SkeletonPreset::list(2)（每个块 1 图元 + 1 对称流光载荷）。
         assert!(gate.tick(0.30, policy));
         assert_eq!(gate.tier(), LoadingTier::Escalated);
         let t2_out = placeholder.render_for_tier_policy(&tier_policy, &gate, policy);
@@ -3122,7 +2823,6 @@ mod tests {
         assert!((physical_starts[0] - physical_starts[1]).abs() < 1e-2);
         assert!((physical_starts[1] - physical_starts[2]).abs() < 1e-2);
 
-        // 尾部静息缓冲期（t >= SKELETON_ACTIVE_DUTY）：光带完全移出容器右侧，p0.x >= 1.0 呈现纯底色。
         let tail_block = SkeletonDesc::new(Rect::new(100.0, 20.0, 200.0, 16.0))
             .animated()
             .with_shared_phase(Some(SKELETON_ACTIVE_DUTY + 0.08))
@@ -3151,7 +2851,6 @@ mod tests {
         );
 
         let tile_blocks = tile_preset.layout(bounds, true, 400);
-        // 6 张磁贴 ×（左侧方形图标 + 右侧主副两行文本）= 18 个骨架块。
         assert_eq!(tile_blocks.len(), 18);
         for block in &tile_blocks {
             assert!(bounds.inflate(0.01).contains_rect(&block.rect));
@@ -3164,7 +2863,6 @@ mod tests {
             );
         }
 
-        // CardGrid 媒体块与 DetailSplit 主图块均应使用合规 8.0 圆角（清除历史 6.0）。
         let card_blocks = SkeletonPreset::card_grid(3, 3).layout(bounds, true, 400);
         assert!(card_blocks.iter().any(|b| (b.radius - 8.0).abs() < 1e-3));
         assert!(card_blocks.iter().all(|b| (b.radius - 6.0).abs() > 1e-3));
@@ -3233,26 +2931,22 @@ mod tests {
             assert_eq!(block.wave_span_px, Some(bounds.width()));
         }
 
-        // First body row without header starts at bounds.origin.y (header row omitted).
         let min_y_no_header = body_blocks
             .iter()
             .map(|b| b.rect.origin.y)
             .fold(f32::INFINITY, f32::min);
         assert!(min_y_no_header < bounds.origin.y + 32.0);
 
-        // First body row with leading checkbox sits inside [bounds.origin.x, bounds.origin.x + 32.0].
         let has_cb = body_blocks
             .iter()
             .any(|b| b.rect.origin.x >= bounds.origin.x && b.rect.origin.x + b.rect.width() <= bounds.origin.x + 32.0);
         assert!(has_cb);
 
-        // Hidden column produces zero gap: IconAndLabel starts right after checkbox width (42.0 + pad).
         let has_first_col_after_cb = body_blocks
             .iter()
             .any(|b| (b.rect.origin.x - (bounds.origin.x + 32.0 + 8.0)).abs() < 0.5);
         assert!(has_first_col_after_cb);
 
-        // NaN / zero / negative dimensions do not panic and stay empty or bounded.
         let nan_preset = SkeletonPreset::Table {
             columns: vec![SkeletonColumnSpec::new(f32::NAN, ColumnSkeletonHint::TextLeft)],
             header_height: f32::INFINITY,
@@ -3273,7 +2967,6 @@ mod tests {
 
         let tree_blocks = SkeletonPreset::tree(10_000).layout(bounds, true, 400);
         assert!(!tree_blocks.is_empty());
-        // O(Viewport): 120px tall / (28 + 4) <= 4 rows, at most 2 blocks per row.
         assert!(tree_blocks.len() <= 8);
         for block in &tree_blocks {
             assert!(bounds.inflate(0.01).contains_rect(&block.rect));
@@ -3281,7 +2974,6 @@ mod tests {
 
         let prop_blocks = SkeletonPreset::property_grid(10_000, 110.0).layout(bounds, false, 400);
         assert!(!prop_blocks.is_empty());
-        // O(Viewport): 120px tall / (28 + 6) <= 4 rows, 2 blocks per row.
         assert!(prop_blocks.len() <= 8);
         for block in &prop_blocks {
             assert!(bounds.inflate(0.01).contains_rect(&block.rect));

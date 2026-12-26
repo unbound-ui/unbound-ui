@@ -1,7 +1,3 @@
-//! 语义缩放视图（`SemanticZoom`）。
-//!
-//! 对齐 WinUI 3 `SemanticZoom`：支持放大态（分组头 + 条目列表）与缩小态（分组概览瓦片）
-//! 两种语义层级切换，并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,50 +10,32 @@ use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 内部卡片圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const ITEM_RADIUS: f32 = 4.0;
-/// 容器内边距（逻辑像素）。
 const PANEL_PADDING: f32 = 8.0;
-/// 元素间距（逻辑像素）。
 const ITEM_GAP: f32 = 4.0;
-/// 放大态分组头高度（逻辑像素）。
 const HEADER_HEIGHT: f32 = 28.0;
-/// 分组头文本字号（逻辑像素）。
 const HEADER_FONT_SIZE: f32 = 14.0;
-/// 列表条目文本字号（逻辑像素）。
 const ITEM_FONT_SIZE: f32 = 13.0;
-/// 默认单行条目高度（逻辑像素）。
 const DEFAULT_ROW_HEIGHT: f32 = 28.0;
 
-/// 语义缩放当前视图模式。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SemanticZoomView {
-    /// 放大态：展示分组头与详细条目列表。
     #[default]
     ZoomedIn,
-    /// 缩小态：展示聚合后的分组概览瓦片。
     ZoomedOut,
 }
 
-/// 语义缩放视图描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SemanticZoomDesc {
-    /// 容器外框矩形。
     pub rect: Rect,
-    /// 分组标题文本。
     pub group_header: String,
-    /// 分组内的条目列表。
     pub items: Vec<String>,
-    /// 当前缩放视图模式。
     pub view: SemanticZoomView,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl SemanticZoomDesc {
-    /// 创建语义缩放视图描述符。
     #[must_use]
     pub fn new(rect: Rect, group_header: impl Into<String>, items: Vec<String>) -> Self {
         Self {
@@ -69,21 +47,18 @@ impl SemanticZoomDesc {
         }
     }
 
-    /// 设置当前缩放视图模式。
     #[must_use]
     pub fn with_view(mut self, view: SemanticZoomView) -> Self {
         self.view = view;
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（`"Group A"`，2 个条目，默认 `ZoomedIn`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(
@@ -95,12 +70,10 @@ impl SemanticZoomDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射语义缩放视图图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_semantic_zoom(
     node: u64,
@@ -110,7 +83,6 @@ pub fn emit_semantic_zoom(
     emit_semantic_zoom_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射语义缩放视图图元，并通过外部字形塑形回调绘制分组头与条目文本。
 #[must_use]
 pub fn emit_semantic_zoom_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

@@ -1,16 +1,3 @@
-//! 统一声明式设置系统 Layer 0 纯内存核心引擎（`unbound-settings-core`）。
-//!
-//! 严格遵循 ADR-0062（零磁盘 I/O）与零 UI/GPU/平台重依赖原则，仅依赖轻量序列化库，
-//! 供无头服务、CLI 工具、测试与上层 UI 设置中心共享同一配置真相源：
-//! - [`store::SettingsStore`]：强类型 15 大内置模块 + [`store::Namespace`] 类型化扩展命名空间 + `dirty`/`revision` + 变更订阅；
-//! - [`schema::SettingDefinition`]：声明式 Schema、类型与范围钳制、多语种文案、生效级别与多入口表面；
-//! - [`migration::MigrationPipeline`]：顶层 `schema_version` 有序迁移管线与高版本拒写保护；
-//! - [`unknown::UnknownFieldsReport`]：未知字段扫描、首次告警与无损保真回写；
-//! - [`reset::ResetRegistry`]：单项/按域/全量三档重置与 [`reset::DeadKeyGuard`] 死配置键守卫；
-//! - [`maintenance::ResetTargetRegistry`]：正交统一重置/清理目标注册表、风险分层、执行阶段排序与跨重启 [`maintenance::PendingResetPlan`] 契约；
-//! - [`redaction`]：敏感字段脱敏导出与安全导入；
-//! - [`pinyin::PinyinMatcher`]：纯内存英文/中文/全拼/6 套主流双拼/首字母检索匹配引擎。
-
 pub mod i18n;
 pub mod maintenance;
 pub mod migration;

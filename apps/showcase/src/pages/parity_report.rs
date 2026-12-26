@@ -1,11 +1,4 @@
-//! WinUI 3 像素对照检视台（Parity Inspector，ADR 0036）：
-//! lang-allow: bilingual page metadata; Chinese is the zh-CN half
-//!
-//! 采用左列表 + 右舞台的主从式（Master-Detail）布局：
-//! - 顶部汇总条 + 状态筛选胶囊（存在失败/无效项时默认聚焦失败项）+ Theme/Backdrop/排序过滤；
-//! - 左侧紧凑用例列表（支持滚轮与 `↑`/`↓` 键盘切换）；
-//! - 右侧大尺寸检视舞台：支持一键切换并排（Side-by-Side）、卷帘（Curtain，鼠标悬停跟随 +
-//!   点击锁定分界线）与叠加（Overlay，本框架/热力图切换与比例调节），并支持 `1x / 2x / 4x` 缩放。
+// lang-allow: bilingual page metadata; Chinese is the zh-CN half
 
 use std::path::{Path, PathBuf};
 
@@ -42,79 +35,46 @@ pub const PARITY_EXAMPLES: &[ExampleDef] = &[ExampleDef::new(
 )
 .with_height(640.0)];
 
-/// 差分产物目录（与 `--parity-run` 的默认输出一致）。
 const REPORT_DIR: &str = "target/parity";
-/// 旧版参考截图的回退目录（报告尚未打包参考图时使用）。
 const REFERENCE_FALLBACK: &str = "tools/winui-reference/captures";
 
-// ============================================================================
-// 交互部件 ID 空间（统一走 Target::Demo(PageId::Parity, 0, part)）
-// ============================================================================
-
-/// 刷新报告按钮。
 pub const REFRESH_PART: u16 = 9_000;
-/// 状态筛选胶囊基址（`0..=5`：All / Issues / Fail / Invalid / Exempt / Pass）。
 pub const STATUS_FILTER_BASE: u16 = 9_010;
-/// 循环切换 Theme 筛选（All -> Light -> Dark）。
 pub const THEME_FILTER_PART: u16 = 9_020;
-/// 循环切换 Backdrop 筛选（All -> Solid -> Mica -> Acrylic）。
 pub const BACKDROP_FILTER_PART: u16 = 9_021;
-/// 切换排序模式（Severity+ΔE ↓ / Name ↑）。
 pub const SORT_MODE_PART: u16 = 9_022;
-/// 重置全部筛选条件。
 pub const RESET_FILTER_PART: u16 = 9_023;
-/// 切换是否仅查看禁用态（Disabled）对比。
 pub const DISABLED_TOGGLE_PART: u16 = 9_024;
-/// 视图模式切换基址（`0` = SideBySide、`1` = Curtain、`2` = Overlay）。
 pub const VIEW_MODE_BASE: u16 = 9_030;
-/// 缩放档位切换基址（`0` = 1x、`1` = 2x、`2` = 4x）。
 pub const ZOOM_BASE: u16 = 9_040;
-/// 卷帘对比画布热区（悬停跟随分界线，点击锁定/解锁）。
 pub const CURTAIN_STAGE_PART: u16 = 9_050;
-/// 卷帘锁定开关按钮。
 pub const CURTAIN_LOCK_PART: u16 = 9_051;
-/// 卷帘自动快速往返扫描开关按钮。
 pub const CURTAIN_AUTO_PART: u16 = 9_052;
-/// 卷帘扫描方向切换按钮（左右 / 上下）。
 pub const CURTAIN_DIR_PART: u16 = 9_053;
-/// 叠加模式源切换（`0` = unbound-ui、`1` = ROI ΔE 热力图）。
 pub const OVERLAY_SOURCE_BASE: u16 = 9_060;
-/// 叠加模式混合比例基址（`0` = 25%、`1` = 50%、`2` = 75%、`3` = 100%）。
 pub const OVERLAY_SPLIT_BASE: u16 = 9_065;
-/// 左侧用例列表行点击基址（`CASE_ROW_BASE + filtered_index`）。
 pub const CASE_ROW_BASE: u16 = 1_000;
 
-/// 顶部摘要与筛选工具条总高度。
 const TOOLBAR_HEIGHT: f32 = 96.0;
 const TOOLBAR_GAP: f32 = 12.0;
 const SPLIT_GAP: f32 = 12.0;
 const LIST_PAD: f32 = 8.0;
 const LIST_ROW_H: f32 = 52.0;
 const LIST_ROW_GAP: f32 = 6.0;
-/// 左侧用例列表可视滚动条轨道宽度。
 const LIST_SCROLLBAR_W: f32 = 6.0;
-/// 滚动条轨道右侧距列表卡片内边缘的距离。
 const LIST_SCROLLBAR_INSET_RIGHT: f32 = 5.0;
-/// 列表行右侧与滚动条轨道之间的水平间距。
 const LIST_SCROLLBAR_GAP: f32 = 5.0;
-/// 左侧列表滚动条滑块最小高度。
 const LIST_SCROLLBAR_MIN_THUMB: f32 = 24.0;
 
-/// 左侧用例列表可视滚动条几何信息，供绘制与指针拖拽/轨道点击共用。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ParityListScrollbar {
-    /// 可见滚动轨道矩形。
     pub track: Rect,
-    /// 扩大后的指针命中热区（更易抓取且停留在列表面板内）。
     pub hit_rect: Rect,
-    /// 滑块高度。
     pub thumb_h: f32,
-    /// 最大合法纵向滚动偏移。
     pub max_scroll: f32,
 }
 
 impl ParityListScrollbar {
-    /// 根据当前滚动偏移返回滑块顶部 Y 坐标。
     #[must_use]
     pub fn thumb_top(&self, scroll: f32) -> f32 {
         let t = if self.max_scroll > 0.0 {
@@ -125,7 +85,6 @@ impl ParityListScrollbar {
         self.track.origin.y + (self.track.size.y - self.thumb_h) * t
     }
 
-    /// 根据当前滚动偏移返回滑块绘制矩形。
     #[must_use]
     pub fn thumb_rect(&self, scroll: f32) -> Rect {
         Rect::new(
@@ -136,7 +95,6 @@ impl ParityListScrollbar {
         )
     }
 
-    /// 根据滑块顶部 Y 坐标反算钳位后的滚动偏移。
     #[must_use]
     pub fn scroll_for(&self, thumb_top: f32) -> f32 {
         let span = (self.track.size.y - self.thumb_h).max(1.0);
@@ -145,7 +103,6 @@ impl ParityListScrollbar {
     }
 }
 
-/// 计算给定数量用例在左侧列表中的内容总高度。
 #[must_use]
 pub fn list_content_height(case_count: usize) -> f32 {
     if case_count == 0 {
@@ -155,19 +112,16 @@ pub fn list_content_height(case_count: usize) -> f32 {
     }
 }
 
-/// 计算左侧列表扣除上下内边距后的可视高度。
 #[must_use]
 pub fn list_viewport_height(pane: Rect) -> f32 {
     (pane.size.y - LIST_PAD * 2.0).max(0.0)
 }
 
-/// 计算左侧列表最大合法纵向滚动距离。
 #[must_use]
 pub fn list_max_scroll(pane: Rect, case_count: usize) -> f32 {
     (list_content_height(case_count) - list_viewport_height(pane)).max(0.0)
 }
 
-/// 计算左侧用例列表可视滚动条几何信息；内容未溢出时返回 `None`。
 #[must_use]
 pub fn list_scrollbar_geometry(pane: Rect, case_count: usize) -> Option<ParityListScrollbar> {
     let viewport_h = list_viewport_height(pane);
@@ -197,22 +151,16 @@ pub fn list_scrollbar_geometry(pane: Rect, case_count: usize) -> Option<ParityLi
     })
 }
 
-/// 兼容布局树调用：返回检视台在给定容器下的最小推荐高度。
 #[must_use]
 pub fn stage_height(_case_count: usize, _stage_width: f32) -> f32 {
     640.0
 }
 
-/// 单个用例的四态结论，与差分器的 `pass` / `exempt` / `fail` / `invalid` 一一对应。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParityStatus {
-    /// 四重门禁全部通过。
     Pass,
-    /// 内容有效但至少一门禁未通过。
     Fail,
-    /// 采集或渲染内容无效，不计入通过率。
     Invalid,
-    /// 几何与整体颜色已对齐，仅剩已登记豁免理由的已知差异（不限于抗锯齿）。
     Exempt,
 }
 
@@ -222,13 +170,11 @@ impl ParityStatus {
             "pass" => Some(Self::Pass),
             "fail" => Some(Self::Fail),
             "invalid" => Some(Self::Invalid),
-            // "known-aa" 为 ADR 0028 之前的旧称，读旧报告时兼容。
             "exempt" | "known-aa" => Some(Self::Exempt),
             _ => None,
         }
     }
 
-    /// 严重度排序权重：未通过最靠前，其次无效、豁免、通过。
     #[must_use]
     pub const fn severity_rank(self) -> u8 {
         match self {
@@ -240,12 +186,10 @@ impl ParityStatus {
     }
 }
 
-/// 状态筛选模式。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ParityStatusFilter {
     #[default]
     All,
-    /// 失败与无效合集（报告存在问题项时默认激活，零滚动直达需修复项）。
     Issues,
     Fail,
     Invalid,
@@ -289,7 +233,6 @@ impl ParityStatusFilter {
     }
 }
 
-/// 主题维度筛选。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ParityThemeFilter {
     #[default]
@@ -318,7 +261,6 @@ impl ParityThemeFilter {
     }
 }
 
-/// 后景维度筛选。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ParityBackdropFilter {
     #[default]
@@ -350,13 +292,10 @@ impl ParityBackdropFilter {
     }
 }
 
-/// 用例排序方式。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ParitySortMode {
-    /// 先按状态严重度，再按 `mean ΔE` 降序。
     #[default]
     SeverityThenDeDesc,
-    /// 按用例名升序。
     NameAsc,
 }
 
@@ -370,15 +309,11 @@ impl ParitySortMode {
     }
 }
 
-/// 检视舞台对比视图模式。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ParityViewMode {
-    /// 三栏并排（WinUI 3 参考 / unbound-ui / ROI ΔE 热力图）。
     SideBySide,
-    /// 卷帘滑块对比（鼠标移动实时跟随分界线，点击锁定/解锁）。
     #[default]
     Curtain,
-    /// 叠层对比（WinUI 3 参考与 unbound-ui 或 ΔE 热力图同轴比对）。
     Overlay,
 }
 
@@ -394,43 +329,27 @@ impl ParityViewMode {
     }
 }
 
-/// 像素对照检视台的交互状态。
 #[derive(Clone, Debug)]
 pub struct ParityInspectorState {
     pub status_filter: ParityStatusFilter,
     pub theme_filter: ParityThemeFilter,
     pub backdrop_filter: ParityBackdropFilter,
     pub sort_mode: ParitySortMode,
-    /// 当前选中的用例名（在筛选或刷新时尽量维持同一用例）。
     pub selected_case: Option<String>,
     pub view_mode: ParityViewMode,
-    /// 仅查看禁用态对比开关（开启时仅显示 `disabled` 用例，关闭时隐藏 `disabled` 使列表减半）。
     pub show_disabled: bool,
-    /// 卷帘分界线归一化位置（`0.02..=0.98`）。
     pub curtain_ratio: f32,
-    /// 为 `true` 时冻结卷帘分界线，不再随鼠标移动变化。
     pub curtain_locked: bool,
-    /// 为 `true` 时开启卷帘自动快速往返扫描。
     pub curtain_auto_sweep: bool,
-    /// 为 `true` 时卷帘方向为上下（垂直），否则为左右（水平）。
     pub curtain_vertical: bool,
-    /// 自动往返扫描方向（`+1.0` 或 `-1.0`）。
     pub curtain_sweep_dir: f32,
-    /// 叠加模式下为 `true` 时叠加热力图，为 `false` 时叠加本框架渲染。
     pub overlay_show_heatmap: bool,
-    /// 叠加模式下的对比剖分/显现比例（0.25 / 0.50 / 0.75 / 1.0）。
     pub overlay_split: f32,
-    /// 检视缩放档位（1 / 2 / 4）。
     pub zoom: u8,
-    /// 左侧列表独立垂直滚动偏移。
     pub list_scroll: f32,
-    /// 是否已根据当前报告完成首次自动聚焦（有失败项默认切到 `Issues`）。
     pub initialized_for_report: bool,
-    /// 最近一帧卷帘画布的逻辑矩形，用于 `pointer_move` 实时跟随。
     pub curtain_stage_rect: core::cell::Cell<Option<Rect>>,
-    /// 最近一帧左侧用例列表视口矩形，用于滚轮独立滚动。
     pub list_pane_rect: core::cell::Cell<Option<Rect>>,
-    /// 最近一帧左侧用例列表滚动条几何信息，用于拖拽与轨道点击跳转。
     pub list_scrollbar: core::cell::Cell<Option<ParityListScrollbar>>,
 }
 
@@ -462,7 +381,6 @@ impl Default for ParityInspectorState {
 }
 
 impl ParityInspectorState {
-    /// 首次载入报告或刷新后自动聚焦：存在失败或无效用例时默认切到 `Issues`。
     pub fn auto_focus_for_report(&mut self, report: &ParityReport) {
         if !self.initialized_for_report {
             self.status_filter = if report.failed + report.invalid > 0 {
@@ -474,7 +392,6 @@ impl ParityInspectorState {
         }
     }
 
-    /// 重置全部过滤条件为默认态。
     pub fn reset_filters(&mut self) {
         self.status_filter = ParityStatusFilter::All;
         self.theme_filter = ParityThemeFilter::All;
@@ -483,7 +400,6 @@ impl ParityInspectorState {
         self.list_scroll = 0.0;
     }
 
-    /// 当前是否激活了任意非默认过滤条件。
     #[must_use]
     pub fn has_active_filters(&self) -> bool {
         self.status_filter != ParityStatusFilter::All
@@ -492,7 +408,6 @@ impl ParityInspectorState {
             || self.show_disabled
     }
 
-    /// 根据指针坐标更新卷帘分界线（仅在卷帘模式、未锁定且未开启自动扫描时生效）。
     pub fn scrub_curtain(&mut self, pointer: Vec2) -> bool {
         if self.view_mode != ParityViewMode::Curtain
             || self.curtain_locked
@@ -519,7 +434,6 @@ impl ParityInspectorState {
         false
     }
 
-    /// 推进卷帘自动快速往返扫描动画。
     pub fn tick_curtain(&mut self, dt: f32) -> bool {
         if self.view_mode != ParityViewMode::Curtain
             || !self.curtain_auto_sweep
@@ -543,7 +457,6 @@ impl ParityInspectorState {
         true
     }
 
-    /// 键盘上下移动当前选中用例。
     pub fn step_selection(&mut self, report: &ParityReport, query: &str, delta: isize) -> bool {
         let filtered = filtered_case_indices(report, self, query);
         if filtered.is_empty() {
@@ -583,7 +496,6 @@ impl ParityInspectorState {
     }
 }
 
-/// 单个对照用例。
 #[derive(Debug)]
 pub struct ParityCase {
     pub name: String,
@@ -597,33 +509,25 @@ pub struct ParityCase {
     pub over_limit_ratio: f32,
     pub intrinsic_matches: bool,
     pub cache_hit: bool,
-    /// 本框架包围盒相对参考包围盒的逐边差值。
     pub bbox_delta: [i64; 4],
     pub status: ParityStatus,
-    /// 参考 / 本框架 / 热力图三张纹理。
     pub images: [Option<AssetId>; 3],
-    /// 三张 PNG 的内容指纹；刷新时逐张比对，未变的直接复用旧纹理，避免图集持续膨胀。
     pub image_keys: [u64; 3],
 }
 
-/// 已载入的对照报告。
 #[derive(Debug)]
 pub struct ParityReport {
     pub cases: Vec<ParityCase>,
     pub passed: usize,
     pub failed: usize,
     pub invalid: usize,
-    /// 已登记豁免的用例数。
     pub exempt: usize,
     pub cache_hits: usize,
-    /// 载入失败原因；为 `Some` 时页面显示空态说明。
     pub error: Option<String>,
-    /// 空态里给出的下一步命令，随运行形态（仓库内 / 独立分发）切换。
     pub hint: String,
 }
 
 impl ParityReport {
-    /// 读取 `report.json` 并提交全部截图进行异步解码。
     #[must_use]
     pub fn load(hub: &mut AssetHub, previous: Option<&Self>) -> Self {
         let hint = next_step_hint();
@@ -722,7 +626,6 @@ impl ParityReport {
     }
 }
 
-/// 按当前筛选条件与排序规则返回命中的用例索引列表。
 #[must_use]
 pub fn filtered_case_indices(
     report: &ParityReport,
@@ -784,7 +687,6 @@ pub fn filtered_case_indices(
     indices
 }
 
-/// 空态里给出的下一步命令。
 fn next_step_hint() -> String {
     if Path::new("justfile").is_file() {
         if Path::new(REFERENCE_FALLBACK).is_dir() {
@@ -861,12 +763,10 @@ fn parity_node(part: u16) -> u64 {
     target::id(Target::Demo(PageId::Parity.index() as u8, 0, part))
 }
 
-/// 兼容 `DemoKind::ParityReport` 分派入口。
 pub fn report(ctx: &mut DemoCtx<'_, '_>) {
     draw_inspector(ctx.canvas, ctx.state, ctx.rect);
 }
 
-/// 渲染主从式像素对照检视台（脱离 `ExampleCard` 外框）。
 pub fn draw_inspector(canvas: &mut Canvas<'_>, state: &GalleryState, rect: Rect) {
     let zh = state.locale.is_zh();
     state.parity_inspector.curtain_stage_rect.set(None);
@@ -918,11 +818,9 @@ pub fn draw_inspector(canvas: &mut Canvas<'_>, state: &GalleryState, rect: Rect)
     let inspector = &state.parity_inspector;
     let filtered = filtered_case_indices(report, inspector, state.search.text());
 
-    // 1. 顶部摘要与筛选工具条
     let toolbar = Rect::new(rect.origin.x, rect.origin.y, rect.size.x, TOOLBAR_HEIGHT);
     draw_toolbar(canvas, state, report, toolbar, filtered.len(), zh);
 
-    // 2. 主从分栏主体（左侧紧凑用例列表 + 右侧大尺寸检视舞台）
     let body_top = toolbar.max().y + TOOLBAR_GAP;
     let body_h = (rect.max().y - body_top).max(120.0);
     let left_w = (rect.size.x * 0.30)
@@ -953,7 +851,6 @@ fn draw_toolbar(
     let inspector = &state.parity_inspector;
     canvas.rect(rect, 8.0, palette.card_bg, palette.card_border, 1.0, 0.0);
 
-    // 第一行：汇总进度 + 刷新按钮
     let ratio = (report.passed + report.exempt) as f32 / report.cases.len().max(1) as f32;
     let summary_text = if zh {
         format!(
@@ -1010,7 +907,6 @@ fn draw_toolbar(
         true,
     );
 
-    // 第二行：状态筛选胶囊 + Theme / Backdrop / Sort / Reset
     let row_y = rect.origin.y + 52.0;
     let mut x = rect.origin.x + 14.0;
     let status_pills = [
@@ -1086,7 +982,6 @@ fn draw_toolbar(
         x += w + 6.0;
     }
 
-    // 右侧多维筛选与排序胶囊
     let theme_label = match inspector.theme_filter {
         ParityThemeFilter::All => {
             if zh {
@@ -1216,7 +1111,6 @@ fn draw_toolbar(
     }
 }
 
-/// 绘制克制筛选按钮（`4px` 圆角柔底 + 激活态底部 `2px` 强调指示条，替代 `13px` 实心大药丸）。
 fn draw_filter_pill(canvas: &mut Canvas<'_>, rect: Rect, node: u64, label: &str, active: bool) {
     let palette = *canvas.palette;
     let visual = canvas.visual(node, active);
@@ -1322,7 +1216,6 @@ fn draw_master_list(
     };
     canvas.begin_clip(inner);
     let mut y = inner.origin.y - scroll;
-    // list-transition-hygiene-ok: 离线对比报告诊断页静态用例列表，仅用于人工巡检不启用 FLIP
     for (pos, &case_idx) in filtered.iter().enumerate() {
         let row = Rect::new(inner.origin.x, y, row_w, LIST_ROW_H);
         y += LIST_ROW_H + LIST_ROW_GAP;
@@ -1470,7 +1363,6 @@ fn draw_detail_stage(
     };
     let case = &report.cases[case_idx];
 
-    // 头部：用例标题 + 状态徽章 + 四门禁读数
     let title = if case.control.is_empty() {
         case.name.clone()
     } else {
@@ -1532,7 +1424,6 @@ fn draw_detail_stage(
         AlignY::Center,
     );
 
-    // 视图控制条：并排 / 卷帘 / 叠加 + 缩放 + 模式专属快捷开关
     let ctrl_y = rect.origin.y + 62.0;
     let mut cx = rect.origin.x + 16.0;
     let modes = [
@@ -1564,7 +1455,6 @@ fn draw_detail_stage(
         cx += w + 6.0;
     }
 
-    // 右侧缩放档位 1x / 2x / 4x
     let mut rx = rect.max().x - 16.0;
     for &(idx, z, label) in [(2u16, 4u8, "4x"), (1u16, 2u8, "2x"), (0u16, 1u8, "1x")].iter() {
         let w = 34.0;
@@ -1579,7 +1469,6 @@ fn draw_detail_stage(
         rx -= 4.0;
     }
 
-    // 模式专属操作胶囊（卷帘锁定 / 叠加源与比例）
     match inspector.view_mode {
         ParityViewMode::Curtain => {
             let lock_label = if inspector.curtain_locked {
@@ -1666,7 +1555,6 @@ fn draw_detail_stage(
         ParityViewMode::SideBySide => {}
     }
 
-    // 主对比舞台区域
     let stage = Rect::new(
         rect.origin.x + 16.0,
         ctrl_y + 38.0,
@@ -1793,7 +1681,6 @@ fn draw_curtain_view(
     } else {
         let split_x = frame.origin.x + frame.size.x * ratio;
 
-        // 左侧裁剪区：WinUI 3 参考图
         let left_clip = Rect::new(
             frame.origin.x,
             frame.origin.y,
@@ -1804,7 +1691,6 @@ fn draw_curtain_view(
         draw_zoomed_asset(canvas, state, frame, case.images[0], zoom, 300);
         canvas.end_clip();
 
-        // 右侧裁剪区：unbound-ui 本框架渲染
         let right_clip = Rect::new(
             split_x,
             frame.origin.y,
@@ -1815,7 +1701,6 @@ fn draw_curtain_view(
         draw_zoomed_asset(canvas, state, frame, case.images[1], zoom, 301);
         canvas.end_clip();
 
-        // 分界线与中央抓手胶囊
         canvas.rect(
             Rect::new(split_x - 1.0, frame.origin.y, 2.0, frame.size.y),
             0.0,
@@ -1841,7 +1726,6 @@ fn draw_curtain_view(
         );
     }
 
-    // 左右角标（中性 4px 细边衬底 + 语义圆点标签）
     let ref_label = if zh { "WinUI 3 参考" } else { "WinUI 3 ref" };
     let ref_w = widgets::measure_status_dot_label(canvas, ref_label, 12.0) + 14.0;
     let ref_plate = Rect::new(frame.origin.x + 10.0, frame.origin.y + 10.0, ref_w, 22.0);
@@ -1941,10 +1825,8 @@ fn draw_overlay_view(
     canvas.rect(frame, 8.0, palette.stage_bg, palette.stage_grid, 1.0, 0.0);
 
     let zoom = f32::from(inspector.zoom.max(1));
-    // 底图：WinUI 3 参考图
     draw_zoomed_asset(canvas, state, frame, case.images[0], zoom, 400);
 
-    // 叠层：按 overlay_split 控制可见区域，支持本框架图或 ROI ΔE2000 热力图同轴比对
     let overlay_asset = if inspector.overlay_show_heatmap {
         case.images[2]
     } else {
@@ -2133,10 +2015,6 @@ fn draw_empty_card(
         );
     }
 }
-
-// ============================================================================
-// 宽松 JSON 读取：报告由本项目的 `png_diff` 生成，字段固定，无需完整解析器。
-// ============================================================================
 
 fn find_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     let needle = format!("\"{key}\":");

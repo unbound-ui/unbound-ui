@@ -1,7 +1,3 @@
-//! 命令面板（CommandPalette）：基于 [`SearchBoxState`] 与 [`SearchMatcher`] 的带排序命令搜索面板。
-//!
-//! 排序是 `(query, command, recency)` 的纯函数，支持中文、全拼、双拼、多词 `AND` 与连接符容错，
-//! 并返回每条命令标题的高亮字符区间；`recency` 仅作为匹配平局加权，绝不会提升不匹配项。
 
 use accesskit::Role;
 use rustc_hash::FxHashMap;
@@ -30,90 +26,60 @@ use crate::text_input::{
 };
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 默认行高。对齐 WinUI `MenuFlyoutThemeMinHeight = 32`（建议行与菜单行同档）。
 pub const COMMAND_ROW: f32 = 32.0;
 
-/// 搜索框高度。对齐 WinUI `TextControlThemeMinHeight = 32`（AutoSuggestBox / TextBox）。
 pub const COMMAND_INPUT: f32 = 32.0;
 
-/// 无匹配结果时的最小空态内容区高度（避免面板缩成孤立的 32px 输入框）。
 pub const COMMAND_EMPTY_STATE_HEIGHT: f32 = 48.0;
 
-/// 无匹配结果且携带空态双操作按钮时的推荐空态内容区高度。
 pub const COMMAND_EMPTY_WITH_ACTIONS_HEIGHT: f32 = 96.0;
 
-/// 命令分组头行高（逻辑像素）。
 pub const COMMAND_GROUP_HEADER_HEIGHT: f32 = 24.0;
 
-/// 空态主动作（清空筛选）稳定命中标识。
 pub const COMMAND_PALETTE_EMPTY_PRIMARY_ACTION_ID: u64 = 0x4350_454D_5054_5901;
 
-/// 空态次动作（打开快捷键/重置引导）稳定命中标识。
 pub const COMMAND_PALETTE_EMPTY_SECONDARY_ACTION_ID: u64 = 0x4350_454D_5054_5902;
 
-/// 推导空态主动作按钮的稳定子控件节点键。
 #[must_use]
 pub const fn command_palette_empty_primary_node(panel_key: u64) -> u64 {
     panel_key.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ COMMAND_PALETTE_EMPTY_PRIMARY_ACTION_ID
 }
 
-/// 推导空态次动作按钮的稳定子控件节点键。
 #[must_use]
 pub const fn command_palette_empty_secondary_node(panel_key: u64) -> u64 {
     panel_key.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ COMMAND_PALETTE_EMPTY_SECONDARY_ACTION_ID
 }
 
-/// 命令面板列表可视化行条目（区分非交互分组头与可导航命令项）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommandPaletteDisplayRow {
-    /// 非交互分组头（`↑/↓` 键盘导航自动跳过）。
     GroupHeader {
-        /// 分组显示标题。
         label: String,
-        /// 该分组下的命令条目数。
         count: usize,
     },
-    /// 可导航命令项。
     Command {
-        /// 在 `CommandPaletteState::commands` 中的下标。
         command_index: usize,
-        /// 在 `CommandPaletteState::results()` 中的顺序下标（对应 `state.selected`）。
         result_index: usize,
     },
 }
 
-/// 面板（浮层）圆角。对齐 WinUI `OverlayCornerRadius = 8`（FlyoutPresenter）。
 const PALETTE_RADIUS: f32 = 8.0;
-/// 搜索框圆角。对齐 WinUI `ControlCornerRadius = 4`。
 const INPUT_RADIUS: f32 = 4.0;
-/// 结果行圆角。对齐 WinUI `ListViewItemCornerRadius = 4` / `ControlCornerRadius = 4`。
 const ROW_RADIUS: f32 = 4.0;
 
-/// 面板中的单条命令。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Command {
-    /// 稳定标识。
     pub id: u64,
-    /// 列表中显示的标签。
     pub title: String,
-    /// 分组标题。
     pub group: String,
-    /// 参与匹配但不显示的额外关键词。
     pub keywords: Vec<String>,
-    /// 显示在右侧的快捷键提示（兼容保留，推荐使用 `shortcut_spec`）。
     pub shortcut: Option<String>,
-    /// 结构化快捷键展示规格 IR（保留完整序列与触发时机）。
     pub shortcut_spec: Option<ShortcutDisplaySpec>,
-    /// 关联的语义命令标识（用于与命令目录同步）。
     pub command_id: Option<CommandId>,
-    /// 命令当前是否可执行（默认 `true`）。
     pub enabled: bool,
-    /// 命令被禁用时的可读原因说明（供无障碍描述与宿主提示消费）。
     pub disabled_reason: Option<String>,
 }
 
 impl Command {
-    /// 创建带标题与分组的命令。
     #[must_use]
     pub fn new(id: u64, title: impl Into<String>, group: impl Into<String>) -> Self {
         Self {
@@ -129,14 +95,12 @@ impl Command {
         }
     }
 
-    /// 设置命令是否可执行。
     #[must_use]
     pub const fn with_enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
     }
 
-    /// 标记命令为禁用并附带可读原因说明。
     #[must_use]
     pub fn with_disabled_reason(mut self, reason: impl Into<String>) -> Self {
         self.enabled = false;
@@ -144,14 +108,12 @@ impl Command {
         self
     }
 
-    /// 添加隐藏搜索关键词。
     #[must_use]
     pub fn with_keywords(mut self, keywords: &[&str]) -> Self {
         self.keywords = keywords.iter().map(|word| (*word).to_owned()).collect();
         self
     }
 
-    /// 添加快捷键提示字符串（自动解析为结构化 [`ShortcutDisplaySpec`]）。
     #[must_use]
     pub fn with_shortcut(mut self, shortcut: impl Into<String>) -> Self {
         let raw = shortcut.into();
@@ -160,7 +122,6 @@ impl Command {
         self
     }
 
-    /// 添加结构化快捷键展示规格 IR。
     #[must_use]
     pub fn with_shortcut_spec(mut self, spec: ShortcutDisplaySpec) -> Self {
         if spec.is_empty() {
@@ -173,7 +134,6 @@ impl Command {
         self
     }
 
-    /// 获取当前生效的结构化快捷键展示规格（优先 `shortcut_spec`，回退解析 `shortcut`）。
     #[must_use]
     pub fn effective_shortcut_spec(&self) -> Option<ShortcutDisplaySpec> {
         if let Some(spec) = self.shortcut_spec.as_ref().filter(|s| !s.is_empty()) {
@@ -185,7 +145,6 @@ impl Command {
         None
     }
 
-    /// 从中心化命令目录元数据构造命令条目。
     #[must_use]
     pub fn from_meta(meta: &CommandMeta, shortcut: Option<String>) -> Self {
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -210,7 +169,6 @@ impl Command {
         }
     }
 
-    /// 从中心化命令目录元数据与结构化 [`EffectiveBinding`] 构造命令条目（保留完整序列与触发时机）。
     #[must_use]
     pub fn from_meta_with_binding(
         meta: &CommandMeta,
@@ -237,40 +195,24 @@ impl Command {
     }
 }
 
-/// 命令面板的纯描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommandPaletteDesc {
-    /// 面板矩形。
     pub rect: Rect,
-    /// 查询为空时显示的占位文本。
     pub placeholder: String,
-    /// 无匹配结果时显示的空态提示文本（`BG-CP-01`）。
     pub empty_label: String,
-    /// 行高。
     pub row_height: f32,
-    /// 单次最多显示的行数（默认 `usize::MAX`，随面板与视口安全区自适应展开，无硬编码行数上限）。
     pub max_rows: usize,
-    /// 绘制顺序键。
     pub z: u16,
-    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
     pub surface_override: Option<SurfaceOverride>,
-    /// 是否在结果列表中展示分组头（`#2786`）。
     pub show_group_headers: bool,
-    /// 空查询下「最近使用」分组头本地化文案。
     pub recent_group_label: Option<String>,
-    /// 未指定分组时的默认分组头本地化文案。
     pub all_group_label: Option<String>,
-    /// 空态主动作按钮文案（如「清空筛选」）。
     pub empty_primary_action: Option<String>,
-    /// 空态次动作按钮文案（如「键盘快捷键」或重置引导动作）。
     pub empty_secondary_action: Option<String>,
-    /// 命令被禁用但未显式提供 `disabled_reason` 时的默认原因提示文案。
     pub disabled_fallback_reason: Option<String>,
 }
 
 impl CommandPaletteDesc {
-    /// 生成命令面板结果列表的声明式 FLIP 布局过渡快照（基于 [`Command::id`] 稳定业务键，
-    /// 在实时模糊搜索与权重重排时开箱即用）。
     #[must_use]
     pub fn layout_transition_snapshot(
         &self,
@@ -306,7 +248,6 @@ impl CommandPaletteDesc {
         }
     }
 
-    /// 创建指定尺寸的命令面板。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -326,14 +267,12 @@ impl CommandPaletteDesc {
         }
     }
 
-    /// 开启或关闭结果列表分组头展示。
     #[must_use]
     pub const fn with_group_headers(mut self, show: bool) -> Self {
         self.show_group_headers = show;
         self
     }
 
-    /// 配置「最近使用」与默认分组头的本地化文案。
     #[must_use]
     pub fn with_group_labels(
         mut self,
@@ -345,7 +284,6 @@ impl CommandPaletteDesc {
         self
     }
 
-    /// 配置无匹配空态下的双按钮操作区文案（主动作如「清空筛选」，次动作如「键盘快捷键」）。
     #[must_use]
     pub fn with_empty_actions(
         mut self,
@@ -357,14 +295,12 @@ impl CommandPaletteDesc {
         self
     }
 
-    /// 配置禁用命令在缺失显式 `disabled_reason` 时的回退提示文案。
     #[must_use]
     pub fn with_disabled_fallback_reason(mut self, reason: impl Into<String>) -> Self {
         self.disabled_fallback_reason = Some(reason.into());
         self
     }
 
-    /// 结合当前状态（含分组头与空态双按钮高度）自适应计算居中顶部命令面板矩形。
     #[must_use]
     pub fn resolve_adaptive_rect_for_state(
         &self,
@@ -385,26 +321,18 @@ impl CommandPaletteDesc {
         Rect::new(x, y, w, h)
     }
 
-    /// 覆写无匹配结果时的空态提示文案。
     #[must_use]
     pub fn with_empty_label(mut self, label: impl Into<String>) -> Self {
         self.empty_label = label.into();
         self
     }
 
-    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
     #[must_use]
     pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
         self.surface_override = Some(surface_override);
         self
     }
 
-    /// 依据条目数、单行高度与窗口视口安全区自适应计算居中顶部命令面板矩形（无固定像素或行数上限）。
-    ///
-    /// - 无匹配结果（`item_count == 0`）时保留最小空态高度，确保空态文案可见而非缩成孤立输入框；
-    /// - 短内容时紧贴实际行数自然高度收缩，不留多余空白；
-    /// - 长内容在高视口下突破旧经验上限，持续伸展直至视口安全区最大可用高度；
-    /// - 矮视口下严格钳制在视口安全区内零溢出。
     #[must_use]
     pub fn resolve_adaptive_rect(
         width: f32,
@@ -431,7 +359,6 @@ impl CommandPaletteDesc {
         Rect::new(x, y, w, h)
     }
 
-    /// 返回依据当前结果数量与窗口视口安全区自适应伸缩后的面板描述符副本。
     #[must_use]
     pub fn adaptive_in_viewport(&self, item_count: usize, viewport: Rect) -> Self {
         let mut out = self.clone();
@@ -439,7 +366,6 @@ impl CommandPaletteDesc {
         out
     }
 
-    /// 搜索框矩形。
     #[must_use]
     pub fn input_rect(&self) -> Rect {
         Rect::new(
@@ -450,13 +376,11 @@ impl CommandPaletteDesc {
         )
     }
 
-    /// 命令面板列表瞬态滚动区域的稳定标识（ADR-0062）。
     #[must_use]
     pub const fn scroll_area_id(&self) -> u64 {
         0x434D_5041_0001u64 ^ (self.z as u64)
     }
 
-    /// 搜索框下方的列表矩形。
     #[must_use]
     pub fn list_rect(&self) -> Rect {
         let input = self.input_rect();
@@ -468,7 +392,6 @@ impl CommandPaletteDesc {
         )
     }
 
-    /// 第 n 个可见结果的矩形。
     #[must_use]
     pub fn row_rect(&self, index: usize) -> Rect {
         let list = self.list_rect();
@@ -482,27 +405,18 @@ impl CommandPaletteDesc {
     }
 }
 
-/// 命令与查询的匹配程度（保留公开兼容枚举）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MatchKind {
-    /// 不匹配。
     None,
-    /// 字符按顺序出现，中间存在间隔。
     Subsequence,
-    /// 查询字符串作为子串出现在标题或关键词中。
     Substring,
-    /// 标题或关键词以查询字符串开头。
     Prefix,
 }
 
-/// 带高亮区间的命令匹配结果。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandMatch {
-    /// 命中的命令在 `CommandPaletteState::commands` 中的下标。
     pub index: usize,
-    /// [`SearchMatcher`] 综合得分（含 `recency` 加权）。
     pub score: u32,
-    /// 命令标题命中的字符高亮半开区间 `[start_char, end_char)` 列表。
     pub title_char_ranges: Vec<(usize, usize)>,
 }
 
@@ -536,9 +450,6 @@ fn match_command_with_config(
     Some((outcome.score, title_ranges))
 }
 
-/// 基于 [`SearchMatcher`] 对单条命令与查询进行评分（支持中文/全拼/双拼与 `recency` 加权）。
-///
-/// 无匹配时返回 `None`。
 #[must_use]
 pub fn score_command(query: &str, command: &Command, recency: u32) -> Option<i32> {
     let matcher = SearchMatcher::new();
@@ -546,27 +457,18 @@ pub fn score_command(query: &str, command: &Command, recency: u32) -> Option<i32
     Some(score.min(i32::MAX as u32) as i32)
 }
 
-/// 命令面板的实时状态。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommandPaletteState {
-    /// 面板是否可见。
     pub open: bool,
-    /// 内嵌通用搜索框状态（持有 `TextEditState`、IME 组合态与查询缓存）。
     pub search: SearchBoxState,
-    /// 当前高亮结果的索引。
     pub selected: usize,
-    /// 命令结果列表纵向滚动偏移（逻辑像素）。
     pub scroll_y: f32,
-    /// 面板已知的所有命令。
     pub commands: Vec<Command>,
-    /// 使用计数；数值越大表示越近期使用。
     recency: FxHashMap<u64, u32>,
-    /// 单调递增的使用计数器。
     tick: u32,
 }
 
 impl CommandPaletteState {
-    /// 基于给定命令列表创建关闭状态的面板。
     #[must_use]
     pub fn new(commands: Vec<Command>) -> Self {
         Self {
@@ -580,31 +482,26 @@ impl CommandPaletteState {
         }
     }
 
-    /// 返回当前查询文本。
     #[must_use]
     pub fn query(&self) -> &str {
         self.search.query()
     }
 
-    /// 只读访问底层单行文本编辑器状态（含 IME 组合区间与光标选区）。
     #[must_use]
     pub const fn editor(&self) -> &TextEditState {
         &self.search.edit
     }
 
-    /// 可变访问底层单行文本编辑器状态。
     pub fn editor_mut(&mut self) -> &mut TextEditState {
         self.search.cache.invalidate();
         &mut self.search.edit
     }
 
-    /// 当前是否处于输入法组合态。
     #[must_use]
     pub const fn is_composing(&self) -> bool {
         self.search.is_composing()
     }
 
-    /// 归约输入法/文本编辑事件，并在文本变更时重置高亮索引与失效查询缓存。
     pub fn reduce_text(&mut self, event: TextInputEvent) -> TextInputOutcome {
         let outcome = reduce_text_input(
             &TextInputDesc::new(Rect::ZERO),
@@ -619,7 +516,6 @@ impl CommandPaletteState {
         outcome
     }
 
-    /// 清空查询并显示面板。
     pub fn open(&mut self) {
         self.open = true;
         self.search.open = true;
@@ -630,7 +526,6 @@ impl CommandPaletteState {
         self.scroll_y = 0.0;
     }
 
-    /// 显示面板并保留当前查询与滚动状态（按需由宿主调用，避免无条件清空用户输入）。
     pub fn open_preserving_query(&mut self) {
         self.open = true;
         self.search.open = true;
@@ -645,14 +540,12 @@ impl CommandPaletteState {
         }
     }
 
-    /// 隐藏面板。
     pub fn close(&mut self) {
         self.open = false;
         self.search.open = false;
         self.search.focused = false;
     }
 
-    /// 从中心化命令目录与当前增量覆盖表构建命令面板状态（保留结构化 `EffectiveBinding`）。
     #[must_use]
     pub fn from_registry(registry: &CommandRegistry, overrides: &KeymapOverrides) -> Self {
         let effective = registry.resolve_effective_bindings(overrides);
@@ -667,7 +560,6 @@ impl CommandPaletteState {
         Self::new(commands)
     }
 
-    /// 根据最新命令目录与覆盖表实时同步所有命令的快捷键展示规格。
     pub fn sync_shortcuts(&mut self, registry: &CommandRegistry, overrides: &KeymapOverrides) {
         let effective = registry.resolve_effective_bindings(overrides);
         for cmd in &mut self.commands {
@@ -680,7 +572,6 @@ impl CommandPaletteState {
         }
     }
 
-    /// 替换查询并重置高亮索引。
     pub fn set_query(&mut self, query: impl Into<String>) {
         self.search.edit = TextEditState::with_text(query);
         self.search.cache.invalidate();
@@ -688,13 +579,11 @@ impl CommandPaletteState {
         self.scroll_y = 0.0;
     }
 
-    /// 使用默认 [`SearchConfig`] 返回带得分与标题高亮区间的匹配命令列表。
     #[must_use]
     pub fn results_with_highlights(&self) -> Vec<CommandMatch> {
         self.results_with_config(SearchConfig::new())
     }
 
-    /// 使用指定 [`SearchConfig`] 返回带得分与标题高亮区间的匹配命令列表。
     #[must_use]
     pub fn results_with_config(&self, config: SearchConfig) -> Vec<CommandMatch> {
         let matcher = SearchMatcher::with_config(config);
@@ -731,7 +620,6 @@ impl CommandPaletteState {
             .collect()
     }
 
-    /// 匹配结果的索引列表，最佳匹配在前。
     #[must_use]
     pub fn results(&self) -> Vec<usize> {
         self.results_with_highlights()
@@ -740,7 +628,6 @@ impl CommandPaletteState {
             .collect()
     }
 
-    /// 当前高亮的命令（若有）。
     #[must_use]
     pub fn selected_command(&self) -> Option<&Command> {
         let results = self.results();
@@ -749,7 +636,6 @@ impl CommandPaletteState {
             .and_then(|index| self.commands.get(*index))
     }
 
-    /// 移动高亮并在结果列表首尾循环。
     pub fn move_selection(&mut self, delta: isize) -> bool {
         let count = self.results().len();
         if count == 0 {
@@ -761,13 +647,11 @@ impl CommandPaletteState {
         changed
     }
 
-    /// 记录某条命令被调用：将其设为最近使用。
     pub fn record_use(&mut self, id: u64) {
         self.tick = self.tick.saturating_add(1);
         self.recency.insert(id, self.tick);
     }
 
-    /// 构造带分组头的完整可视化行序列（`↑/↓` 仍严格按 `Command` 的 `result_index` 导航，自动跳过分组头）。
     #[must_use]
     pub fn display_rows(&self, desc: &CommandPaletteDesc) -> Vec<CommandPaletteDisplayRow> {
         let results = self.results();
@@ -840,7 +724,6 @@ impl CommandPaletteState {
         rows
     }
 
-    /// 计算当前列表内容总高度（含分组头高度或空态双按钮操作区高度）。
     #[must_use]
     pub fn total_display_height(&self, desc: &CommandPaletteDesc) -> f32 {
         let row_h = desc.row_height.max(1.0);
@@ -862,7 +745,6 @@ impl CommandPaletteState {
             .sum()
     }
 
-    /// 按当前滚动偏移返回可见可视化行及其对应屏幕矩形。
     #[must_use]
     pub fn visible_display_rows(
         &self,
@@ -920,13 +802,11 @@ impl CommandPaletteState {
         out
     }
 
-    /// 获取命令的近期使用排名。
     #[must_use]
     pub fn recency(&self, id: u64) -> u32 {
         self.recency.get(&id).copied().unwrap_or(0)
     }
 
-    /// 计算列表在当前面板高度下的最大可滚动纵向偏移（逻辑像素）。
     #[must_use]
     pub fn max_scroll_y(&self, desc: &CommandPaletteDesc) -> f32 {
         let row_h = desc.row_height.max(1.0);
@@ -935,7 +815,6 @@ impl CommandPaletteState {
         (total_h - list_h).max(0.0)
     }
 
-    /// 按增量滚动命令结果列表并自动钳制在有效范围内，偏移变化时返回 `true`。
     pub fn scroll_by(&mut self, desc: &CommandPaletteDesc, delta_y: f32) -> bool {
         if !delta_y.is_finite() {
             return false;
@@ -955,7 +834,6 @@ impl CommandPaletteState {
         }
     }
 
-    /// 同步绝对纵向滚动偏移并自动钳制在有效范围内。
     pub fn set_scroll_y(&mut self, desc: &CommandPaletteDesc, scroll_y: f32) {
         let max_scroll = self.max_scroll_y(desc);
         self.scroll_y = if scroll_y.is_finite() {
@@ -965,7 +843,6 @@ impl CommandPaletteState {
         };
     }
 
-    /// 调整 `scroll_y` 以确保当前高亮项完整落入可见列表视口内。
     pub fn ensure_selected_visible(&mut self, desc: &CommandPaletteDesc) -> bool {
         let total = self.results().len();
         let row_h = desc.row_height.max(1.0);
@@ -997,7 +874,6 @@ impl CommandPaletteState {
         changed
     }
 
-    /// 移动高亮并立即同步 `scroll_y` 确保目标项在当前面板视口内可见。
     pub fn move_selection_in_viewport(&mut self, desc: &CommandPaletteDesc, delta: isize) -> bool {
         let moved = self.move_selection(delta);
         if moved {
@@ -1006,7 +882,6 @@ impl CommandPaletteState {
         moved
     }
 
-    /// 计算当前滚动视口对应的首条可见结果在 `self.results()` 中的起始索引。
     #[must_use]
     pub fn first_visible_row(&self, desc: &CommandPaletteDesc) -> usize {
         let total = self.results().len();
@@ -1030,7 +905,6 @@ impl CommandPaletteState {
         ((clamped / row_h).floor().max(0.0) as usize).min(total.saturating_sub(cap))
     }
 
-    /// 按顺序返回列表视口当前可容纳的结果切片（结合 `scroll_y`、`desc.max_rows` 与列表区可用高度）。
     #[must_use]
     pub fn visible_results(&self, desc: &CommandPaletteDesc) -> Vec<usize> {
         let results = self.results();
@@ -1056,10 +930,6 @@ impl CommandPaletteState {
         results.into_iter().skip(start).take(cap).collect()
     }
 
-    /// 计算当前过滤全集（`self.results()`）的右侧快捷键共享列宽（`KbdSize::Sm` + `KbdVariant::Plain`）。
-    ///
-    /// 基于完整过滤集而非 `visible_results` 视口切片求最大值，确保上下滚动时快捷键列宽稳定不抖动；
-    /// 帧级循环可先调用一次本方法，再经 [`emit_command_row_with_text_ctx_aligned`] 下传至各可见行以避免逐行重复测宽。
     #[must_use]
     pub fn shortcut_column_width(&self, text_ctx: Option<&mut TextCtx<'_>>) -> f32 {
         let dialect = KeyDisplayDialect::host_default();
@@ -1078,37 +948,25 @@ impl CommandPaletteState {
     }
 }
 
-/// 命令面板绘制使用的颜色槽位。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CommandPaletteTokens {
-    /// 面板表面背景色。
     pub surface: Token,
-    /// 面板边框色。
     pub border: Token,
-    /// 搜索框背景色。
     pub input: Token,
-    /// 闲置行背景色。
     pub row: Token,
-    /// 高亮行背景色。
     pub row_selected: Token,
-    /// 标题文字颜色。
     pub text: Token,
-    /// 高亮行标题文字颜色。
     pub text_selected: Token,
-    /// 分组与快捷键提示文字颜色。
     pub hint: Token,
-    /// 键盘焦点环颜色。
     pub focus_ring: Token,
 }
 
 impl CommandPaletteTokens {
-    /// 标准配色方案（面板底板与描边由 `SurfaceChrome::overlay` 统一解析，此处保留回退令牌兼容旧字段）。
     #[must_use]
     pub fn standard() -> Self {
         Self {
             surface: Token::ACRYLIC_FALLBACK,
             border: Token::OUTLINE,
-            // 搜索框底色对齐 WinUI `ControlFillColorDefault`（AutoSuggestBox）。
             input: Token::CONTROL_FILL,
             row: Token::NONE,
             row_selected: Token::NAV_SELECTED,
@@ -1120,7 +978,6 @@ impl CommandPaletteTokens {
     }
 }
 
-/// 发射面板外壳：经由 `SurfaceChrome::overlay` 解析的表面底板、搜索框与聚焦强调条。
 #[must_use]
 pub fn emit_command_palette(
     desc: &CommandPaletteDesc,
@@ -1128,16 +985,13 @@ pub fn emit_command_palette(
     tokens: CommandPaletteTokens,
 ) -> WidgetOutput {
     let mut primitives = Vec::with_capacity(3);
-    // 面板底板统一经 `SurfaceChrome::overlay` 解析（圆角 `OverlayCornerRadius = 8`）。
     let panel_chrome = SurfaceChrome::overlay(desc.rect, desc.z)
         .with_radius(PALETTE_RADIUS)
         .with_elevation(OverlayElevationTier::Flyout)
         .with_override_opt(desc.surface_override);
     let content_z = desc.z.saturating_add(1);
     let input = desc.input_rect();
-    // 搜索框圆角 `ControlCornerRadius = 4`，底色 `ControlFillColorDefault`。
     primitives.push(surface(input, INPUT_RADIUS, tokens.input, content_z));
-    // 描边 `ControlStrokeColorDefault`：1px（`TextControlBorderThemeThickness = 1`）。
     primitives.push(outlined(
         input,
         INPUT_RADIUS,
@@ -1147,8 +1001,6 @@ pub fn emit_command_palette(
         0.0,
         content_z,
     ));
-    // 聚焦态底部 2px 强调条（`TextControlBorderThemeThicknessFocused = 1,1,1,2`）。
-    // 图元始终存在，用不透明度表达“面板打开即有焦点”，保证图元数恒定。
     primitives.push(focus_underline(
         input,
         INPUT_RADIUS,
@@ -1183,7 +1035,6 @@ pub fn emit_command_palette(
     .with_surface(panel_chrome)
 }
 
-/// 发射单条结果行。
 #[must_use]
 pub fn emit_command_row(
     desc: &CommandPaletteDesc,
@@ -1213,13 +1064,10 @@ pub fn emit_command_row(
     let fill = if highlighted {
         tokens.row_selected
     } else if !disabled && control.phase == PointerPhase::Hovered {
-        // 建议行悬停底色对齐 WinUI `ListViewItemBackgroundPointerOver`
-        // （`SubtleFillColorSecondary`，即 HOVER 令牌）。
         Token::HOVER
     } else {
         tokens.row
     };
-    // 行圆角 `ControlCornerRadius = 4`。
     primitives.push(outlined(
         rect,
         ROW_RADIUS,
@@ -1229,7 +1077,6 @@ pub fn emit_command_row(
         0.0,
         desc.z,
     ));
-    // 高亮标记槽位始终存在，通过共享原语恒定发射 1 个 3×16px 胶囊图元，保证各状态图元数恒定。
     push_selection_indicator(
         &mut primitives,
         rect,
@@ -1293,11 +1140,6 @@ pub fn emit_command_row(
     }
 }
 
-/// 发射单条命令面板结果行，并自动执行窄空间仲裁、主文案省略 `…` 与 `ShortcutHint`（`Plain` + 共享列左对齐）渲染。
-///
-/// 内部按完整过滤集 `state.results()` 计算共享快捷键列宽以杜绝滚动抖动；
-/// 若在同一帧循环绘制多行，建议先调用 [`CommandPaletteState::shortcut_column_width`] 单次测宽，
-/// 再传给 [`emit_command_row_with_text_ctx_aligned`] 避免逐行重复测宽。
 #[must_use]
 pub fn emit_command_row_with_text_ctx(
     desc: &CommandPaletteDesc,
@@ -1321,11 +1163,6 @@ pub fn emit_command_row_with_text_ctx(
     )
 }
 
-/// 使用外部帧级预计算的共享快捷键列宽发射单条命令面板结果行。
-///
-/// - `aligned_shortcut_col_w`: 推荐由 [`CommandPaletteState::shortcut_column_width`] 基于过滤全集单次测得；
-///   传入 `Some(w)`（且 `w > 0.0`）时复用该列宽左对齐，避免逐行重复测宽与滚动列宽抖动；
-///   传入 `None` 时回退为单行右对齐。
 #[must_use]
 #[expect(clippy::too_many_arguments)]
 pub fn emit_command_row_with_text_ctx_aligned(
@@ -1462,7 +1299,6 @@ pub fn emit_command_row_with_text_ctx_aligned(
     out
 }
 
-/// 在指定矩形位置发射单条命令结果行（供分组布局与自定义视口复用）。
 #[must_use]
 #[expect(clippy::too_many_arguments)]
 pub fn emit_command_row_at_rect(
@@ -1576,7 +1412,6 @@ pub fn emit_command_row_at_rect(
     }
 }
 
-/// 在指定矩形位置发射带文本测量、窄空间仲裁与富禁用原因胶囊的单条命令结果行。
 #[must_use]
 #[expect(clippy::too_many_arguments)]
 pub fn emit_command_row_at_rect_with_text_ctx(
@@ -1720,7 +1555,6 @@ pub fn emit_command_row_at_rect_with_text_ctx(
     out
 }
 
-/// 发射命令面板非交互分组头（`Role::Heading`，不抢占焦点，键盘导航自动跳过）。
 #[must_use]
 pub fn emit_command_group_header(
     desc: &CommandPaletteDesc,
@@ -1763,7 +1597,6 @@ pub fn emit_command_group_header(
     }
 }
 
-/// 发射命令面板空态提示与双按钮操作区（主动作如清空筛选，次动作如键盘快捷键/引导动作）。
 #[must_use]
 pub fn emit_command_palette_empty_state(
     desc: &CommandPaletteDesc,
@@ -2206,7 +2039,6 @@ mod tests {
         assert_eq!(out.surfaces.len(), 1);
         assert_eq!(out.surfaces[0].role, crate::SurfaceRole::Overlay);
 
-        // Acrylic：产出 Transient 档模糊请求
         let mut acrylic = crate::SceneCollector::new(0);
         acrylic.set_surface_context(crate::SurfaceContext::default().with_supports_backdrop(true));
         acrylic.push(11, out.clone());
@@ -2216,7 +2048,6 @@ mod tests {
             unbound_theme::AcrylicPreset::Transient
         );
 
-        // Flat：关闭模糊且阴影归零
         let mut flat = crate::SceneCollector::new(0);
         flat.set_surface_context(crate::SurfaceContext {
             theme: unbound_theme::ThemeKind::Dark,
@@ -2230,7 +2061,6 @@ mod tests {
         assert_eq!(flat.primitives[0].shadow_blur, 0);
         assert_eq!(flat.primitives[0].opacity(), 1.0);
 
-        // SurfaceOverride::Style(Solid)：局部锁定纯色不产出模糊
         let locked_desc =
             desc.with_surface_override(SurfaceOverride::Style(crate::SurfaceStyle::Solid));
         let locked = emit_command_palette(&locked_desc, &st, CommandPaletteTokens::standard());
@@ -2256,7 +2086,6 @@ mod tests {
         let row1 = emit_command_row(&desc, &st, 1, ControlState::default(), &[], &[], tokens);
         assert_eq!(row0.primitives.len(), row1.primitives.len());
 
-        // Highlighted row: NAV_SELECTED bg + 3x16 RoundedRect PRIMARY pill at x+2.0
         assert_eq!(row0.primitives[0].fill_token_or_uv, u32::from(Token::NAV_SELECTED.raw()));
         let ind0 = row0.primitives[1];
         assert_eq!(ind0.prim_type(), PrimType::RoundedRect);
@@ -2265,7 +2094,6 @@ mod tests {
         assert!((ind0.size[1] - 16.0).abs() < 0.01);
         assert!((ind0.opacity() - 1.0).abs() < 0.01);
 
-        // Pressed highlighted row shrinks pill to 10px
         let row0_pressed = emit_command_row(
             &desc,
             &st,
@@ -2280,7 +2108,6 @@ mod tests {
         );
         assert!((row0_pressed.primitives[1].size[1] - 10.0).abs() < 0.01);
 
-        // Unhighlighted hovered row: HOVER bg + hidden indicator (opacity 0.0)
         let row1_hover = emit_command_row(
             &desc,
             &st,
@@ -2386,7 +2213,6 @@ mod tests {
             .with_empty_actions("Clear filter", "Keyboard Shortcuts")
             .with_disabled_fallback_reason("Unavailable");
 
-        // 1. 空查询下置顶「Recent」分组头，其余命令按 `group` 分组，且 `↑/↓` 自动跳过分组头。
         let rows = st.display_rows(&desc);
         assert!(matches!(
             rows.first(),
@@ -2407,7 +2233,6 @@ mod tests {
         assert!(st.move_selection(1));
         assert_eq!(st.selected, 1);
 
-        // 2. 分组头与空态双按钮操作区均正确发射无障碍语义与独立点击区域。
         let mut engine = unbound_text::TextEngine::new();
         let mut cache = unbound_text::GlyphCache::new();
         let mut text_ctx = TextCtx {
@@ -2431,7 +2256,6 @@ mod tests {
         assert!(!header_out.focusable);
         assert_eq!(header_out.a11y.expect("header a11y").role, Role::Heading);
 
-        // 3. 禁用命令展示富禁用原因且保留 `Role::ListBoxOption` 语义。
         let disabled_idx = st
             .results()
             .iter()
@@ -2455,7 +2279,6 @@ mod tests {
         assert!(disabled_a11y.disabled);
         assert!(disabled_a11y.description.contains("No active document"));
 
-        // 4. 无匹配查询时，空态双按钮操作区渲染两个可点击 `Role::Button` 控件。
         st.set_query("zzz_no_match");
         let empty_desc = desc.clone();
         let empty_rect =

@@ -1,15 +1,3 @@
-//! 声明式 FLIP 集合布局过渡（`layout_transition_scope` / `layout_transition_item`）离屏运行时契约集成测试。
-//!
-//! 覆盖工单 `#1827` 全部运行时验收标准：
-//! 1. 排序/尺寸变化触发 FLIP 时注入非恒等 `GpuTransform`，后续过渡帧严格走 CPU Tier 1 ZeroLayout
-//!    （`DirtyFlags::PAINT`、`last_frame_ran_layout() == false`），且与 `ViewBuilder::memo` 命中子树 100% 兼容；
-//! 2. 退场项使用只读 Ghost 图元快照（`120ms Accelerate`、`1.0 → 0.94` 缩窄淡出），绝不拦截指针命中、
-//!    播完即刻彻底释放零残留；新增项（`0.94 → 1.0` 缩放淡入）与视口外滑入项（主轴 `±28dp` 滑入淡入）行为准确；
-//! 3. 滚动偏移变化、`dataset_epoch` 变更、`suppressed == true`、首次挂载、容器 Resize、`MotionPolicy::reduced()`
-//!    与关闭 `MotionCategory::LayoutTransition` 均 0ms 瞬切同步基线不误播 FLIP；
-//! 4. 超 96 项截断上限 `MAX_ANIMATED_ITEMS = 96` 生效，动画收敛后下一帧严格 `DirtyFlags::NONE`
-//!    且 `has_active_animations() == false`。
-
 use std::cell::Cell;
 
 use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
@@ -154,13 +142,11 @@ fn reorder_and_size_flip_uses_tier1_zero_layout_and_memo_compatible() {
         true,
     );
 
-    // 首帧挂载：不误播 FLIP，建立基线与 memo 缓存。
     let _ = rt.frame(1.0 / 60.0);
     assert!(!rt.has_active_animations());
     assert!(!rt.has_active_layout_transitions());
     assert_eq!(rt.state().memo_builds.get(), 3);
 
-    // 第 2 帧：反转顺序并同时改变条目 10 的宽/高以验证位置 + 非等比尺寸 FLIP。
     rt.state_mut().items = vec![
         DemoItem::new(30, 200.0, 40.0),
         DemoItem::new(20, 200.0, 40.0),
@@ -197,7 +183,6 @@ fn reorder_and_size_flip_uses_tier1_zero_layout_and_memo_compatible() {
 
     let memo_builds_after_reorder = rt.state().memo_builds.get();
 
-    // 后续过渡帧：严格走 CPU Tier 1 ZeroLayout（不跑 Taffy 重排）且 100% 命中 ViewBuilder::memo。
     let _ = rt.frame(0.05);
     assert!(rt.has_active_animations());
     assert!(
@@ -214,7 +199,6 @@ fn reorder_and_size_flip_uses_tier1_zero_layout_and_memo_compatible() {
         "all 3 memoized item subtrees must hit cache on FLIP transition frame"
     );
 
-    // 推进至收敛帧（总计 > 180ms）。
     for _ in 0..12 {
         let _ = rt.frame(0.02);
         assert!(
@@ -229,7 +213,6 @@ fn reorder_and_size_flip_uses_tier1_zero_layout_and_memo_compatible() {
     assert!(!rt.has_active_layout_transitions());
     assert_eq!(rt.dirty(), DirtyFlags::NONE);
 
-    // 收敛后下一帧：严格静止 DirtyFlags::NONE 且无活跃动画。
     let _ = rt.frame(1.0 / 60.0);
     assert_eq!(rt.dirty(), DirtyFlags::NONE);
     assert!(!rt.has_active_animations());
@@ -238,17 +221,15 @@ fn reorder_and_size_flip_uses_tier1_zero_layout_and_memo_compatible() {
 
 #[test]
 fn exit_ghost_fades_without_hit_pollution_and_enter_new_vs_offscreen_distinction() {
-    // 显式视口高度 120dp，使第 3 项（y = 240..280）在首帧处于视口外。
     let config =
         LayoutTransitionConfig::new().with_viewport_local_rect(Rect::new(0.0, 0.0, 400.0, 120.0));
     let items = vec![
-        DemoItem::new(1, 200.0, 40.0),  // y = 0..40 (visible)
-        DemoItem::new(2, 200.0, 200.0), // y = 40..240 (visible)
-        DemoItem::new(3, 200.0, 40.0),  // y = 240..280 (offscreen)
+        DemoItem::new(1, 200.0, 40.0),
+        DemoItem::new(2, 200.0, 200.0),
+        DemoItem::new(3, 200.0, 40.0),
     ];
     let mut rt = make_runtime(items, config, false);
 
-    // Frame 1: 基线建立，且条目 1 命中有效。
     let _ = rt.frame(1.0 / 60.0);
     assert!(!rt.has_active_animations());
     let hit_before = rt.router().pick(Vec2::new(50.0, 20.0)).map(|h| h.node);
@@ -258,17 +239,14 @@ fn exit_ghost_fades_without_hit_pollution_and_enter_new_vs_offscreen_distinction
         "item 1 should be hittable before removal"
     );
 
-    // Frame 2: 移除条目 1（转为只读 Ghost 退场）、条目 3 移入视口顶部（视口外滑入）、新增条目 4（轻缩放淡入）。
     rt.state_mut().items = vec![
-        DemoItem::new(3, 200.0, 40.0), // y = 0..40 (was offscreen -> now visible)
-        DemoItem::new(4, 200.0, 40.0), // y = 40..80 (brand new)
-        DemoItem::new(2, 200.0, 200.0), // y = 80..280
+        DemoItem::new(3, 200.0, 40.0),
+        DemoItem::new(4, 200.0, 40.0),
+        DemoItem::new(2, 200.0, 200.0),
     ];
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
 
-    // 1) 退场 Ghost 活跃于 y=0..40，但绝不拦截指针命中（y=20 处条目 3 正从 +28dp 滑入，应返回 None）；
-    //    同时验证实时条目 3 在滑入位置 y=35（28..40 独占区）处正常可命中。
     assert_eq!(rt.active_layout_transition_ghost_count(SCOPE_KEY), 1);
     let hit_at_ghost = rt.router().pick(Vec2::new(50.0, 20.0)).map(|h| h.node);
     assert_eq!(
@@ -282,7 +260,6 @@ fn exit_ghost_fades_without_hit_pollution_and_enter_new_vs_offscreen_distinction
         "live item 3 shifted by +28dp should be hittable at y=35"
     );
 
-    // 2) 视口外滑入项（条目 3）：主轴 +28dp 滑入 + 淡入。
     assert_eq!(
         rt.layout_transition_item_kind(SCOPE_KEY, 3),
         Some(LayoutTransitionKind::EnterOffscreen)
@@ -293,7 +270,6 @@ fn exit_ghost_fades_without_hit_pollution_and_enter_new_vs_offscreen_distinction
     assert!((tr3.offset_y - OFFSCREEN_SLIDE_DISTANCE_DP).abs() < 1e-2);
     assert!((tr3.opacity - 0.0).abs() < 1e-3);
 
-    // 3) 真实新增项（条目 4）：0.94 → 1.0 轻缩放 + 淡入。
     assert_eq!(
         rt.layout_transition_item_kind(SCOPE_KEY, 4),
         Some(LayoutTransitionKind::EnterNew)
@@ -305,16 +281,13 @@ fn exit_ghost_fades_without_hit_pollution_and_enter_new_vs_offscreen_distinction
     assert!((tr4.scale_y - ENTER_INITIAL_SCALE).abs() < 1e-3);
     assert!((tr4.opacity - 0.0).abs() < 1e-3);
 
-    // 推进 60ms（退场中段）：Ghost 仍在渲染。
     let _ = rt.frame(0.06);
     assert_eq!(rt.active_layout_transition_ghost_count(SCOPE_KEY), 1);
     assert!(!rt.last_frame_ran_layout());
 
-    // 推进 70ms（累计 130ms > 120ms 退场时长）：Ghost 彻底释放，无残留。
     let _ = rt.frame(0.07);
     assert_eq!(rt.active_layout_transition_ghost_count(SCOPE_KEY), 0);
 
-    // 继续推进至全部入场完成（累计 200ms > 180ms）。
     let _ = rt.frame(0.07);
     assert!(!rt.has_active_animations());
     assert_eq!(rt.dirty(), DirtyFlags::NONE);
@@ -332,7 +305,6 @@ fn suppression_scroll_epoch_suppressed_resize_and_policy_snap_in_0ms() {
     let _ = rt.frame(1.0 / 60.0);
     assert!(!rt.has_active_animations());
 
-    // 1. 滚动偏移变更：0ms 瞬切同步基线，不误播 FLIP。
     rt.state_mut().config = rt.state().config.with_scroll_offset(Vec2::new(0.0, 120.0));
     rt.state_mut().items = reversed_items.clone();
     rt.invalidate();
@@ -342,7 +314,6 @@ fn suppression_scroll_epoch_suppressed_resize_and_policy_snap_in_0ms() {
         "scroll offset change must suppress FLIP"
     );
 
-    // 2. dataset_epoch 变更：0ms 瞬切同步基线。
     rt.state_mut().config = rt.state().config.with_dataset_epoch(2);
     rt.state_mut().items = base_items.clone();
     rt.invalidate();
@@ -352,7 +323,6 @@ fn suppression_scroll_epoch_suppressed_resize_and_policy_snap_in_0ms() {
         "dataset_epoch change must suppress FLIP"
     );
 
-    // 3. suppressed == true：0ms 瞬切同步基线。
     rt.state_mut().config = rt.state().config.with_suppressed(true);
     rt.state_mut().items = reversed_items.clone();
     rt.invalidate();
@@ -363,7 +333,6 @@ fn suppression_scroll_epoch_suppressed_resize_and_policy_snap_in_0ms() {
     );
     rt.state_mut().config = rt.state().config.with_suppressed(false);
 
-    // 4. 容器 Resize：0ms 瞬切同步基线。
     let _ = rt.dispatch(AppEvent::Resize {
         size: Vec2::new(600.0, 400.0),
     });
@@ -375,7 +344,6 @@ fn suppression_scroll_epoch_suppressed_resize_and_policy_snap_in_0ms() {
         "container resize must suppress FLIP"
     );
 
-    // 5. reduced_motion == true：0ms 瞬切。
     rt.set_motion_policy(MotionPolicy::reduced());
     rt.state_mut().items = reversed_items.clone();
     rt.invalidate();
@@ -385,7 +353,6 @@ fn suppression_scroll_epoch_suppressed_resize_and_policy_snap_in_0ms() {
         "reduced_motion must snap FLIP in 0ms"
     );
 
-    // 6. 关闭 MotionCategory::LayoutTransition 分类：0ms 瞬切。
     let mut cats = [CategoryMotionPolicy::normal(); 5];
     cats[MotionCategory::LayoutTransition.index()].enabled = false;
     rt.set_motion_policy(MotionPolicy::with_categories(true, false, 1.0, cats));
@@ -411,7 +378,6 @@ fn max_animated_items_96_truncates_and_converges_to_zero_dirty() {
     let _ = rt.frame(1.0 / 60.0);
     assert!(!rt.has_active_animations());
 
-    // 反转全部 120 项，触发超预算截断。
     let mut reversed = items;
     reversed.reverse();
     rt.state_mut().items = reversed;
@@ -425,7 +391,6 @@ fn max_animated_items_96_truncates_and_converges_to_zero_dirty() {
         "active animated items must be capped at MAX_ANIMATED_ITEMS (96)"
     );
 
-    // 推进至完全收敛。
     for _ in 0..15 {
         let _ = rt.frame(0.02);
         if !rt.has_active_animations() {
@@ -435,7 +400,6 @@ fn max_animated_items_96_truncates_and_converges_to_zero_dirty() {
     assert!(!rt.has_active_animations());
     assert_eq!(rt.dirty(), DirtyFlags::NONE);
 
-    // 下一静止帧严格 DirtyFlags::NONE。
     let _ = rt.frame(1.0 / 60.0);
     assert_eq!(rt.dirty(), DirtyFlags::NONE);
     assert!(!rt.has_active_animations());
@@ -498,7 +462,6 @@ impl Application for AutoHeightScrollApp {
     }
 
     fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
-        // 关键：不指定固定 height（默认 Dim::AUTO），过滤增删条目会导致容器主轴高度变化。
         let build_list = |ui: &mut ViewBuilder<'_>| {
             let scope_desc = RawNodeDesc::container()
                 .column()
@@ -561,12 +524,9 @@ fn auto_height_and_scroll_scope_filter_animates_flip_and_ghost_while_resize_snap
         );
         rt.set_motion_policy(MotionPolicy::normal());
 
-        // Frame 1: 首帧建立基线（height: auto，内容总高 160dp）。
         let _ = rt.frame(1.0 / 60.0);
         assert!(!rt.has_active_layout_transitions());
 
-        // Frame 2: 过滤删除 1 和 3 并反转保留项（高度由 160dp 缩至 80dp）。
-        // height: auto / ScrollScope 内容区主轴高度随过滤变化，严禁误判 Resize！
         rt.state_mut().items = vec![DemoItem::new(4, 320.0, 40.0), DemoItem::new(2, 320.0, 40.0)];
         rt.invalidate();
         let _ = rt.frame(1.0 / 60.0);
@@ -588,7 +548,6 @@ fn auto_height_and_scroll_scope_filter_animates_flip_and_ghost_while_resize_snap
             "auto-height filter FLIP must inject non-identity GpuTransform"
         );
 
-        // Frame 3: 模拟侧栏推挤导致交叉轴宽度变更（360 -> 280）：必须 0ms 瞬切抑制。
         rt.state_mut().list_width = 280.0;
         rt.state_mut().items = vec![DemoItem::new(2, 260.0, 40.0), DemoItem::new(4, 260.0, 40.0)];
         rt.invalidate();
@@ -598,7 +557,6 @@ fn auto_height_and_scroll_scope_filter_animates_flip_and_ghost_while_resize_snap
             "cross-axis sidebar push must snap FLIP at 0ms (scroll={in_scroll_scope})"
         );
 
-        // Frame 4: 窗口 Resize 事件：必须 0ms 瞬切抑制。
         let _ = rt.resize(Vec2::new(520.0, 420.0));
         rt.state_mut().items = vec![DemoItem::new(4, 260.0, 40.0), DemoItem::new(2, 260.0, 40.0)];
         rt.invalidate();
@@ -621,7 +579,6 @@ fn disabled_exit_short_circuits_ghost_capture_while_preserving_reorder_flip() {
     let mut rt = make_runtime(items, config, false);
     let _ = rt.frame(1.0 / 60.0);
 
-    // 移除条目 1：enable_exit == false 应跳过 Ghost 采集且退场 Ghost 数为 0，但条目 2/3 仍正常上移 FLIP。
     rt.state_mut().items = vec![DemoItem::new(2, 200.0, 40.0), DemoItem::new(3, 200.0, 40.0)];
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
@@ -715,7 +672,6 @@ fn settings_expander_first_expand_avoids_full_height_jump_and_suppresses_enclosi
     let mut rt = AppRuntime::new(ExpanderInFlipApp, Vec2::new(480.0, 720.0));
     rt.set_motion_policy(MotionPolicy::normal());
 
-    // Frame 0: 初始折叠基线。
     let _ = rt.frame(1.0 / 60.0);
     let collapsed_h = rt
         .widget_rect(EXPANDER_ITEM_A)
@@ -725,8 +681,6 @@ fn settings_expander_first_expand_avoids_full_height_jump_and_suppresses_enclosi
     assert!(collapsed_h > 30.0 && collapsed_h < 100.0);
     assert!(!rt.has_active_layout_transitions());
 
-    // Frame 1: 首次展开（此时 measured_body_height == 0.0）。
-    // 首帧高度绝不可直接跳变至全展高度，且外层 FLIP 必须被互斥抑制（零活跃项、零 scale_y 拉伸）。
     rt.state_mut().expanded_a = true;
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
@@ -749,7 +703,6 @@ fn settings_expander_first_expand_avoids_full_height_jump_and_suppresses_enclosi
         "enclosing LayoutTransitionScope must remain suppressed during expander frame 1"
     );
 
-    // 推进整个 180ms 展开过程：高度单调递增（绝不回弹骤缩），且全程（含最终收敛帧）外层 FLIP 保持抑制。
     let mut prev_h = frame1_h;
     for step_idx in 0..20 {
         let _ = rt.frame(0.016);
@@ -776,7 +729,6 @@ fn settings_expander_first_expand_avoids_full_height_jump_and_suppresses_enclosi
     assert!(!rt.has_active_animations());
     assert!(!rt.has_active_layout_transitions());
 
-    // 展开完全收敛后执行列表重排：外层 FLIP 必须恢复正常纯位移过渡（无 scale_y 拉伸）。
     rt.state_mut().order = vec![EXPANDER_ITEM_B, EXPANDER_ITEM_A];
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
@@ -789,14 +741,12 @@ fn settings_expander_first_expand_avoids_full_height_jump_and_suppresses_enclosi
         2
     );
     for tx in &rt.scene().transforms {
-        // Pure translation FLIP: m00 (scale_x) == 1.0, m11 (scale_y) == 1.0
         assert!(
             (tx.linear[0] - 1.0).abs() < 1e-4 && (tx.linear[3] - 1.0).abs() < 1e-4,
             "default FLIP reorder must not apply non-uniform scale distortion: {tx:?}"
         );
     }
 
-    // 收敛后再折叠，确认折叠全过程同样不触发外层 FLIP。
     for _ in 0..20 {
         let _ = rt.frame(0.016);
     }
@@ -828,10 +778,6 @@ fn settings_expander_first_expand_avoids_full_height_jump_and_suppresses_enclosi
         "expander must return to collapsed height: expected={collapsed_h}, got={final_h}"
     );
 }
-
-// ============================================================================
-// #2087: 原生 Overlay-aware FLIP 通道、ViewBuilder::list* 与升级版 virtual_list* 契约测试
-// ============================================================================
 
 const OVERLAY_SCOPE_KEY: u64 = 0x2087_A001;
 const OVERLAY_SURFACE_KEY: u64 = 0x2087_A002;
@@ -875,8 +821,6 @@ impl Application for MultiWaveOverlayApp {
     }
 
     fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
-        // 外层祖先容器携带非恒等平移 + 缩放变换：验证 push_overlay_surface 强置 transform_idx = 0 后
-        // 原生 Overlay-aware FLIP 通道仍能准确合成 overlay_motion + 单行 FLIP 位移且不叠加祖先缩放。
         let mut ancestor_desc = RawNodeDesc::container()
             .width(Dim::px(400.0))
             .height(Dim::px(400.0));
@@ -896,7 +840,6 @@ impl Application for MultiWaveOverlayApp {
                 let local_r = Rect::new(0.0, idx as f32 * row_h, state.clip_rect.width(), row_h);
                 items.push(unbound_anim::LayoutItemSnapshot::new(id, local_r, true));
 
-                // Wave 1：行高亮底板图元（使用 color 编码不同条目以供验证）。
                 let bg_rect = Rect::new(
                     list_origin.x + local_r.origin.x,
                     list_origin.y + local_r.origin.y,
@@ -911,7 +854,6 @@ impl Application for MultiWaveOverlayApp {
                 );
                 wave1_prims.push(bg);
 
-                // Wave 2：同浮层第二波覆盖文字/图标图元（模拟 AddressBar 拆分发射）。
                 let text_rect =
                     Rect::new(bg_rect.origin.x + 12.0, bg_rect.origin.y + 8.0, 120.0, 16.0);
                 let txt = unbound_widgets::primitive::surface(
@@ -992,7 +934,6 @@ fn overlay_flip_channel_groups_multi_wave_overlays_under_ancestor_transform_with
     );
     rt.set_motion_policy(MotionPolicy::normal());
 
-    // Frame 1（展开首帧）：overlay_motion 独占进场，FLIP 强制 0ms 静默基线。
     let _ = rt.frame(1.0 / 60.0);
     assert!(
         rt.has_active_overlay_motions(),
@@ -1004,14 +945,12 @@ fn overlay_flip_channel_groups_multi_wave_overlays_under_ancestor_transform_with
         0
     );
 
-    // 推进 30ms（overlay_motion 仍在滑入中段），使基线在非零透明度下稳定采样。
     let _ = rt.frame(0.03);
     assert!(
         rt.has_active_overlay_motions(),
         "overlay_motion should still be mid-slide at 30ms"
     );
 
-    // Frame 3：过滤删除条目 101 并反转 103/102 顺序（同时叠加 overlay_motion 与单行 FLIP + Ghost 退场）。
     rt.state_mut().item_ids = vec![103, 102];
     rt.invalidate();
     let _ = rt.frame(0.016);
@@ -1038,15 +977,12 @@ fn overlay_flip_channel_groups_multi_wave_overlays_under_ancestor_transform_with
         .iter()
         .filter(|p| p.depth_u16() >= overlay_z)
         .collect();
-    // 2 个在场条目 * 2 波 + 1 个退场 Ghost * 2 波 = 6 个浮层图元。
     assert_eq!(
         overlay_prims.len(),
         6,
         "expected 4 live primitives (2 waves x 2 items) + 2 exiting ghost primitives (2 waves x 1 item)"
     );
 
-    // 验证两波中移动项（103，z=overlay_z+2 与 overlay_z+4）均注入了非零 FLIP transform_idx，
-    // 且合成矩阵无祖先 1.25x 缩放扭曲（m00 == 1.0, m11 == 1.0）。
     let moved_live_tx_indices: Vec<u32> = overlay_prims[..4]
         .iter()
         .filter(|p| p.transform_idx != 0)
@@ -1072,11 +1008,7 @@ fn overlay_flip_channel_groups_multi_wave_overlays_under_ancestor_transform_with
         live_tx.translation[1]
     );
 
-    // 验证两波退场 Ghost（尾部 2 个图元）均绑定有效浮层 clip_idx，且裁剪矩形严格落在投影后的浮层边界内。
-    let ancestor_delta = Vec2::new(
-        40.0 * 1.25 + 80.0 - 40.0, // 90.0
-        60.0 * 1.25 + 40.0 - 60.0, // 55.0
-    );
+    let ancestor_delta = Vec2::new(40.0 * 1.25 + 80.0 - 40.0, 60.0 * 1.25 + 40.0 - 60.0);
     let projected_clip = rt.state().clip_rect.translate(ancestor_delta);
     for ghost_p in &overlay_prims[4..] {
         assert_ne!(
@@ -1099,7 +1031,6 @@ fn overlay_flip_channel_groups_multi_wave_overlays_under_ancestor_transform_with
         );
     }
 
-    // 验证 dataset_epoch 变更执行 0ms 瞬切（不残留活跃项与 Ghost）。
     rt.state_mut().dataset_epoch = 1;
     rt.state_mut().item_ids = vec![102, 103];
     rt.invalidate();
@@ -1110,7 +1041,6 @@ fn overlay_flip_channel_groups_multi_wave_overlays_under_ancestor_transform_with
         0
     );
 
-    // 再次触发 FLIP 后立即关闭浮层：验证关闭即时清场（零残留补间与 Ghost）。
     rt.state_mut().item_ids = vec![103];
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
@@ -1234,14 +1164,12 @@ fn declarative_list_and_list_with_config_animate_vertical_horizontal_flow_and_re
         );
         rt.set_motion_policy(MotionPolicy::normal());
 
-        // 首帧挂载建立基线，0ms 无活跃过渡。
         let _ = rt.frame(1.0 / 60.0);
         assert!(
             !rt.has_active_layout_transitions(),
             "{label}: mount frame must not animate"
         );
 
-        // 过滤移除条目 1 并重排剩余项：必须触发平滑 FLIP 与 Ghost 退场。
         rt.state_mut().items = vec![
             DemoItem::new(4, 140.0, 36.0),
             DemoItem::new(3, 140.0, 36.0),
@@ -1267,7 +1195,6 @@ fn declarative_list_and_list_with_config_animate_vertical_horizontal_flow_and_re
             "{label}: FLIP must inject non-identity GpuTransform"
         );
 
-        // reduced_motion：必须 0ms 瞬切。
         rt.set_motion_policy(MotionPolicy::reduced());
         rt.state_mut().items = vec![DemoItem::new(3, 140.0, 36.0), DemoItem::new(4, 140.0, 36.0)];
         rt.invalidate();
@@ -1277,7 +1204,6 @@ fn declarative_list_and_list_with_config_animate_vertical_horizontal_flow_and_re
             "{label}: reduced_motion must snap in 0ms"
         );
 
-        // 关闭 LayoutTransition 分类：必须 0ms 瞬切。
         let mut cats = [CategoryMotionPolicy::normal(); 5];
         cats[MotionCategory::LayoutTransition.index()].enabled = false;
         rt.set_motion_policy(MotionPolicy::with_categories(true, false, 1.0, cats));
@@ -1382,15 +1308,12 @@ fn upgraded_virtual_list_and_virtual_list_fixed_animate_flip_with_stable_item_ke
         );
         rt.set_motion_policy(MotionPolicy::normal());
 
-        // Frame 1：首帧建立基线。
         let _ = rt.frame(1.0 / 60.0);
         assert!(
             !rt.has_active_layout_transitions(),
             "{label}: mount frame must not animate"
         );
 
-        // Frame 2：过滤删除条目 10 并交换条目 11 与 13（同时缩短 total_height）：
-        // 必须按稳定业务键触发 FLIP 位移与 Ghost 退场，严禁因 total_height 收缩误判 Resize。
         let mut filtered: Vec<u64> = (11u64..26).collect();
         filtered.swap(0, 2);
         rt.state_mut().item_ids = filtered;
@@ -1412,7 +1335,6 @@ fn upgraded_virtual_list_and_virtual_list_fixed_animate_flip_with_stable_item_ke
             "{label}: removed visible business key 10 must emit exiting Ghost"
         );
 
-        // Frame 3：滚动作用于虚拟列表时必须 0ms 抑制 FLIP。
         rt.with_state::<unbound_widgets::ScrollState, _>(VLIST_SCOPE_KEY, |st| {
             let desc = unbound_widgets::ScrollViewDesc::new(
                 Rect::new(0.0, 0.0, 400.0, 240.0),

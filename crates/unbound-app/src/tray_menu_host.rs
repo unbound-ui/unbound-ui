@@ -1,5 +1,3 @@
-//! 自绘 Fluent 托盘上下文菜单宿主、声明式菜单树映射、DPI 屏内避让定位与交互状态机。
-
 use unbound_gpu::atlas::{AtlasKind, AtlasUpload};
 use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance};
 use unbound_icons::{FluentIcon, IconAtlas, IconAtlasFormat};
@@ -26,52 +24,33 @@ use unbound_widgets::{
 
 use crate::tray::ManagedTrayHost;
 
-/// 自绘托盘菜单最小逻辑宽度（dp）。
 const TRAY_MENU_MIN_WIDTH: f32 = 180.0;
-/// 自绘托盘菜单最大逻辑宽度（dp）。
 const TRAY_MENU_MAX_WIDTH: f32 = 360.0;
-/// 自绘托盘菜单相对任务栏/锚点边缘的呼吸间距（dp）。
 const TRAY_MENU_ANCHOR_GAP_DP: f32 = 6.0;
-/// 子菜单展开态顶部合成返回头所占行数（第 0 行为返回项，第 1 行为分隔线）。
 const SUBMENU_HEADER_ROWS: usize = 2;
-/// 菜单面板在图元发射器中的确定性节点键。
 const TRAY_MENU_NODE_KEY: u64 = 0x5452_4159_4D45_4E55;
-/// 菜单锚点虚拟节点键。
 const TRAY_MENU_ANCHOR_KEY: u64 = 0x5452_4159_414E_4348;
 
-/// 最近一次托盘上下文菜单呈现的实际结果。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TrayMenuPresentationOutcome {
-    /// 宿主成功认领并通过自绘 Fluent 菜单呈现。
     Custom,
-    /// 因退票、认领超时或策略降级，回退至平台原生常规菜单。
     NativeFallback,
-    /// 主线程心跳停滞，0ms 短路直弹平台原生急救菜单。
     NativeRescue,
 }
 
-/// 宿主尝试呈现单条 [`TrayCustomMenuRequest`] 的执行结果。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum TrayCustomMenuPresentResult {
-    /// 成功认领并打开自绘菜单，返回计算得到的屏幕物理像素弹窗矩形。
-    PresentedCustom {
-        /// 自绘弹窗在虚拟桌面中的物理像素矩形。
-        popup_rect: ScreenRect,
-    },
-    /// 认领时票据已超时或被更新的请求作废，静默放弃且绝不打开自绘窗。
+    PresentedCustom { popup_rect: ScreenRect },
     SupersededOrTimedOut,
-    /// 弹窗表面或渲染准备失败，已立即退票回退至原生菜单（0ms 回退）。
     RejectedToNative,
 }
 
-/// 与 [`MenuItem`] 树同构的旁路命令索引节点。
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TrayMappedNode {
     command_id: Option<TrayMenuId>,
     children: Vec<TrayMappedNode>,
 }
 
-/// 由 [`TrayMenuModel`] 转换得到的控件菜单树及任意层级命令反查表。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrayMappedMenu {
     items: Vec<MenuItem>,
@@ -79,16 +58,11 @@ pub struct TrayMappedMenu {
 }
 
 impl TrayMappedMenu {
-    /// 返回转换后的顶层 [`MenuItem`] 列表。
     #[must_use]
     pub fn items(&self) -> &[MenuItem] {
         &self.items
     }
 
-    /// 根据当前打开的子菜单路径 `path` 与行索引 `index` 反查对应的 [`TrayMenuId`]。
-    ///
-    /// - 顶层菜单传入 `path = &[]`；
-    /// - 任意层级嵌套子菜单传入从根开始的索引路径 `path` 与当前层级行索引 `index`。
     #[must_use]
     pub fn resolve_command_id(&self, path: &[usize], index: usize) -> Option<TrayMenuId> {
         let mut level: &[TrayMappedNode] = &self.nodes;
@@ -98,11 +72,6 @@ impl TrayMappedMenu {
         level.get(index)?.command_id
     }
 
-    /// 估算顶层菜单在给定缩放比下的合理逻辑尺寸（dp）。
-    ///
-    /// 高度严格依据 [`CONTEXT_MENU_ITEM_HEIGHT`]、[`MENU_SEPARATOR_HEIGHT`] 与
-    /// [`MENU_PANEL_PADDING`] 求和；宽度结合标签、快捷键与子菜单箭头估算并钳制在
-    /// `180.0..=360.0` 之间。
     #[must_use]
     pub fn measure_logical_size(&self, scale_factor: f32) -> Vec2 {
         let _ = normalize_scale(scale_factor);
@@ -110,7 +79,6 @@ impl TrayMappedMenu {
     }
 }
 
-/// 将托盘菜单节点可选图标 [`TrayMenuIcon`] 转换为自绘菜单控件 [`WidgetIcon`]。
 fn map_tray_menu_icon(icon: Option<&TrayMenuIcon>) -> WidgetIcon {
     match icon {
         Some(TrayMenuIcon::Fluent(fluent)) => WidgetIcon::fluent(*fluent),
@@ -129,7 +97,6 @@ fn map_tray_menu_icon(icon: Option<&TrayMenuIcon>) -> WidgetIcon {
     }
 }
 
-/// 递归将 [`TrayMenuNode`] 列表映射为 [`MenuItem`] 与命令反查节点列表。
 fn map_nodes(nodes: &[TrayMenuNode]) -> (Vec<MenuItem>, Vec<TrayMappedNode>) {
     let mut items = Vec::with_capacity(nodes.len());
     let mut mapped = Vec::with_capacity(nodes.len());
@@ -237,14 +204,12 @@ fn map_nodes(nodes: &[TrayMenuNode]) -> (Vec<MenuItem>, Vec<TrayMappedNode>) {
     (items, mapped)
 }
 
-/// 将声明式 [`TrayMenuModel`] 完整映射为自绘菜单树 [`TrayMappedMenu`]。
 #[must_use]
 pub fn build_tray_menu_tree(model: &TrayMenuModel) -> TrayMappedMenu {
     let (items, nodes) = map_nodes(&model.items);
     TrayMappedMenu { items, nodes }
 }
 
-/// 计算给定 [`MenuItem`] 列表对应的逻辑菜单尺寸（dp）。
 fn measure_items_logical_size(items: &[MenuItem]) -> Vec2 {
     let width = measure_menu_width(items, TRAY_MENU_MIN_WIDTH, TRAY_MENU_MAX_WIDTH);
     let mut rows_height = 0.0;
@@ -265,7 +230,6 @@ fn measure_items_logical_size(items: &[MenuItem]) -> Vec2 {
     Vec2::new(width, total_height)
 }
 
-/// 将托盘菜单外观主题模式与主程序当前 [`ThemeKind`] 解析为实际生效的 [`ThemeKind`]。
 #[must_use]
 pub const fn resolve_tray_theme_kind(mode: TrayThemeMode, app_theme: ThemeKind) -> ThemeKind {
     match mode {
@@ -276,12 +240,6 @@ pub const fn resolve_tray_theme_kind(mode: TrayThemeMode, app_theme: ThemeKind) 
     }
 }
 
-/// 将主程序 [`SurfaceContext`] 与托盘主题模式安全收敛为独立浮岛托盘菜单专用 [`SurfaceContext`]。
-///
-/// - 独立浮岛托盘窗无 DWM 后景模糊，将 [`SurfaceStyle::Acrylic`] 与 [`SurfaceStyle::Translucent`]
-///   收敛为 [`SurfaceStyle::Solid`]（100% 不透明 `ACRYLIC_FALLBACK` + `1px FLYOUT_STROKE`），杜绝透底；
-/// - 保留 [`SurfaceStyle::Flat`]（扁平无阴影 + `CARD_BORDER`）；
-/// - 处于 [`ThemeKind::HighContrast`] 或系统关闭透明效果（`!system_transparency_enabled`）时强制收敛为 [`SurfaceStyle::Solid`]。
 #[must_use]
 pub const fn resolve_tray_surface_context(
     app_surface_ctx: SurfaceContext,
@@ -309,7 +267,6 @@ pub const fn resolve_tray_surface_context(
     }
 }
 
-/// 同步已打开自绘托盘菜单的主题与表面上下文，返回是否需要标记脏并唤醒预热窗重绘。
 pub(crate) fn sync_open_tray_menu_appearance_state(
     tray_menu_host: &mut TrayCustomMenuHost,
     last_surface_ctx: Option<SurfaceContext>,
@@ -333,7 +290,6 @@ pub(crate) fn sync_open_tray_menu_appearance_state(
 
 const MAX_TRAY_MENU_POPUP_EXTENT_PX: u32 = 16_384;
 
-/// 归一化显示器 DPI 缩放因子（非有限或越界时回退至 `1.0`）。
 #[inline]
 fn normalize_scale(scale_factor: f32) -> f32 {
     if scale_factor.is_finite() && scale_factor > 0.25 && scale_factor <= 16.0 {
@@ -355,11 +311,6 @@ fn sanitize_logical_extent_to_px(logical: f32, scale: f32) -> u32 {
     scaled.min(f64::from(MAX_TRAY_MENU_POPUP_EXTENT_PX)) as u32
 }
 
-/// 按显示器 DPI 与工作区几何计算自绘托盘菜单在屏幕物理坐标系中的弹出矩形。
-///
-/// - 优先以 `anchor.icon_rect` 作为锚点，根据图标相对工作区的方位自动向工作区内侧展开；
-/// - 若无 `icon_rect` 则退回 `anchor.cursor_pos`；
-/// - 若提供非空 `anchor.work_area`，最终矩形严格裁剪在工作区内部（不越界、不遮挡任务栏，兼容多屏负坐标）。
 #[must_use]
 pub fn compute_tray_menu_popup_rect(anchor: &TrayMenuAnchor, logical_size: Vec2) -> ScreenRect {
     let scale = normalize_scale(anchor.scale_factor);
@@ -392,10 +343,8 @@ pub fn compute_tray_menu_popup_rect(anchor: &TrayMenuAnchor, logical_size: Vec2)
 
             let initial_x = icon_cx - pw / 2;
             let initial_y = if icon_y >= wa_bottom || icon_cy >= wa_mid_y {
-                // 图标位于底部任务栏或工作区下半部：留出呼吸间距向上展开。
                 icon_y.min(wa_bottom) - ph - gap
             } else {
-                // 图标位于顶部任务栏或工作区上半部：留出呼吸间距向下展开。
                 (icon_y + icon_h).max(wa_top) + gap
             };
             (initial_x, initial_y)
@@ -430,24 +379,16 @@ pub fn compute_tray_menu_popup_rect(anchor: &TrayMenuAnchor, logical_size: Vec2)
     ScreenRect::new(clamped_x, clamped_y, popup_w, popup_h)
 }
 
-/// 自绘托盘菜单单帧渲染载荷，供窗口运行器上传至预热弹窗 Surface。
 #[derive(Clone, Debug)]
 pub struct TrayMenuRenderFrame {
-    /// 待提交的 GPU 图元实例列表。
     pub primitives: Vec<GpuPrimitiveInstance>,
-    /// 待提交的辅助载荷列表。
     pub payloads: Vec<GpuPayload>,
-    /// 本帧新光栅化的字形图集上传批次。
     pub atlas_uploads: Vec<AtlasUpload>,
-    /// 当前面板的逻辑尺寸（dp）。
     pub logical_size: Vec2,
-    /// 当前面板的 DPI 缩放因子。
     pub scale_factor: f32,
-    /// 当前菜单外观主题模式。
     pub theme: TrayThemeMode,
 }
 
-/// 活跃自绘托盘菜单会话状态。
 #[derive(Clone, Debug)]
 struct ActiveTrayMenuSession {
     tray_id: TrayId,
@@ -459,12 +400,10 @@ struct ActiveTrayMenuSession {
     popup_rect: ScreenRect,
     theme: TrayThemeMode,
     scale_factor: f32,
-    /// 子菜单展开态下顶部「返回上一级」行是否处于悬停状态。
     back_row_hovered: bool,
 }
 
 impl ActiveTrayMenuSession {
-    /// 获取当前已展开子菜单所属父级条目的标题（用于渲染顶部返回头）。
     fn current_parent_label(&self) -> Option<&str> {
         let mut level: &[MenuItem] = &self.menu_desc.items;
         let mut label: Option<&str> = None;
@@ -476,10 +415,6 @@ impl ActiveTrayMenuSession {
         label
     }
 
-    /// 构造当前聚焦层级（顶层或最内层已展开子菜单）对应的 [`MenuDesc`]，便于渲染与命中测试。
-    ///
-    /// - 独立自绘弹窗禁用内嵌 Dual-Kawase 亚克力半透明叠色（`backdrop_blur = 0.0`），确保底板 100% 不透明无透底；
-    /// - 子菜单按实际条目高度精确收缩，并在顶部合成可点击的「‹ 父级标题」返回行与分隔线。
     fn current_level_desc(&self) -> MenuDesc {
         if self.context_state.menu.open_path.is_empty() {
             self.menu_desc.clone()
@@ -499,7 +434,6 @@ impl ActiveTrayMenuSession {
         }
     }
 
-    /// 仅计算当前活动层级逻辑尺寸，避免为弹窗几何计算克隆整棵 `MenuDesc` 树。
     fn current_level_logical_size(&self) -> Vec2 {
         if self.context_state.menu.open_path.is_empty() {
             self.menu_desc.rect.size
@@ -508,16 +442,12 @@ impl ActiveTrayMenuSession {
         }
     }
 
-    /// 依据当前活动层级尺寸重新计算屏幕物理像素弹窗矩形，确保子菜单增减条目后精确适配高度。
     fn recompute_popup_rect(&mut self) {
         let size = self.current_level_logical_size();
         self.popup_rect = compute_tray_menu_popup_rect(&self.anchor, size);
     }
 }
 
-/// 自绘 Fluent 托盘上下文菜单宿主状态机。
-///
-/// 统一协调预热隐藏弹窗生命周期、认领票据互斥仲裁、指针与键盘交互归约及首帧图元发射。
 #[derive(Clone, Debug, Default)]
 pub struct TrayCustomMenuHost {
     session: Option<ActiveTrayMenuSession>,
@@ -528,13 +458,11 @@ pub struct TrayCustomMenuHost {
 }
 
 impl TrayCustomMenuHost {
-    /// 创建处于关闭态的自绘托盘菜单宿主。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 判断当前是否应当惰性预热隐藏托盘菜单原生窗。
     #[must_use]
     pub const fn should_prewarm(&self, has_live_tray: bool, supports_custom_menu: bool) -> bool {
         has_live_tray
@@ -543,7 +471,6 @@ impl TrayCustomMenuHost {
             && !self.prewarm_requested
     }
 
-    /// 构造预热隐藏托盘菜单窗的极轻量配置（默认不可见、无边框、预乘透明、置顶且跳过任务栏）。
     #[must_use]
     pub fn prewarm_window_config() -> WindowConfig {
         WindowConfig {
@@ -572,32 +499,27 @@ impl TrayCustomMenuHost {
         }
     }
 
-    /// 标记预热建窗请求已发出并记录配对令牌。
     pub fn mark_prewarm_requested(&mut self, token: WindowLaunchToken) {
         self.prewarm_requested = true;
         self.prewarm_launch_token = Some(token);
     }
 
-    /// 返回当前等待匹配的预热建窗令牌（若有）。
     #[must_use]
     pub const fn prewarm_launch_token(&self) -> Option<WindowLaunchToken> {
         self.prewarm_launch_token
     }
 
-    /// 返回是否已发出预热建窗请求但尚未绑定原生窗。
     #[must_use]
     pub const fn is_prewarm_pending(&self) -> bool {
         self.prewarm_requested && self.prewarmed_window_id.is_none()
     }
 
-    /// 绑定已创建完成的预热托盘菜单原生窗口标识。
     pub fn bind_prewarmed_window(&mut self, window_id: WindowId) {
         self.prewarmed_window_id = Some(window_id);
         self.prewarm_requested = false;
         self.prewarm_launch_token = None;
     }
 
-    /// 若关闭的窗口正是预热托盘菜单窗，则解绑并自动关闭当前活动会话。
     pub fn unbind_prewarmed_window(&mut self, window_id: WindowId) -> bool {
         if self.prewarmed_window_id == Some(window_id) {
             self.prewarmed_window_id = None;
@@ -610,25 +532,16 @@ impl TrayCustomMenuHost {
         }
     }
 
-    /// 返回已绑定的预热托盘菜单窗标识（若有）。
     #[must_use]
     pub const fn prewarmed_window_id(&self) -> Option<WindowId> {
         self.prewarmed_window_id
     }
 
-    /// 判断给定窗口标识是否为本宿主绑定的托盘菜单窗。
     #[must_use]
     pub fn is_prewarmed_window(&self, window_id: WindowId) -> bool {
         self.prewarmed_window_id == Some(window_id)
     }
 
-    /// 处理一条来自托盘后端的 [`TrayCustomMenuRequest`]。
-    ///
-    /// 执行严格四步协议：
-    /// 1. 映射菜单树、估算逻辑尺寸并计算 DPI 屏内避让物理矩形；
-    /// 2. 执行 `prepare_surface`；若失败立即调用 `host.reject_custom_menu`（0ms 原生回退）；
-    /// 3. 调用 `host.claim_custom_menu`；若返回 `false`（已超时或被新请求作废）静默放弃，绝不打开自绘窗；
-    /// 4. 认领成功后打开会话并记录 [`TrayMenuPresentationOutcome::Custom`]。
     pub fn present_request(
         &mut self,
         host: &ManagedTrayHost,
@@ -679,7 +592,6 @@ impl TrayCustomMenuHost {
         TrayCustomMenuPresentResult::PresentedCustom { popup_rect }
     }
 
-    /// 归约托盘菜单窗内的指针移动（仅更新悬停高亮，不因路过子菜单项而劫持替换整个菜单），返回视觉状态是否变化。
     pub fn handle_pointer_move(&mut self, logical_pos: Vec2) -> bool {
         let Some(session) = self.session.as_mut() else {
             return false;
@@ -723,7 +635,6 @@ impl TrayCustomMenuHost {
             || session.back_row_hovered != prev_back_hovered
     }
 
-    /// 指针离开托盘菜单窗时清空悬停高亮，返回视觉状态是否变化。
     pub fn handle_pointer_leave(&mut self) -> bool {
         let Some(session) = self.session.as_mut() else {
             return false;
@@ -734,12 +645,6 @@ impl TrayCustomMenuHost {
         changed
     }
 
-    /// 归约托盘菜单窗内的鼠标左键点击。
-    ///
-    /// - 子菜单展开态点击顶部返回行（第 0 行）时逐级收起子菜单并返回上一级；
-    /// - 命中可选叶子命令项时立即关闭会话、通过 `host.dispatch_custom_menu_command` 派发命令并返回 `Some(TrayMenuId)`；
-    /// - 命中带子菜单的条目时展开子菜单并保持打开；
-    /// - 点击面板外区域时立即关闭会话并返回 `None`。
     pub fn handle_pointer_click(
         &mut self,
         host: &ManagedTrayHost,
@@ -794,12 +699,6 @@ impl TrayCustomMenuHost {
         command_id
     }
 
-    /// 归约托盘菜单窗内的键盘导航与激活按键。
-    ///
-    /// - `Up` / `Down`：跳过分隔线与禁用项循环高亮；
-    /// - `Right`：展开当前高亮项的子菜单并自动高亮首个可选项；
-    /// - `Left` / `Escape`：逐级收起子菜单，若已在顶层则关闭整个菜单；
-    /// - `Enter`：若高亮项含子菜单则展开子菜单，否则关闭会话并派发命令。
     pub fn handle_key(&mut self, host: &ManagedTrayHost, key: ContextKey) -> Option<TrayMenuId> {
         let session = self.session.as_mut()?;
         session.back_row_hovered = false;
@@ -834,12 +733,10 @@ impl TrayCustomMenuHost {
         }
     }
 
-    /// 弹窗失焦时立即关闭当前活动自绘菜单会话。
     pub fn handle_focus_lost(&mut self) -> bool {
         self.dismiss()
     }
 
-    /// 主动关闭当前活动自绘菜单会话；若原本处于打开态则返回 `true`。
     pub fn dismiss(&mut self) -> bool {
         if let Some(mut session) = self.session.take() {
             session.context_state.close(ContextClose::ClickOutside);
@@ -849,49 +746,41 @@ impl TrayCustomMenuHost {
         }
     }
 
-    /// 返回自绘菜单当前是否处于打开状态。
     #[must_use]
     pub const fn is_open(&self) -> bool {
         self.session.is_some()
     }
 
-    /// 返回当前活动菜单所属的托盘实例标识。
     #[must_use]
     pub fn active_tray_id(&self) -> Option<TrayId> {
         self.session.as_ref().map(|s| s.tray_id)
     }
 
-    /// 返回当前活动菜单对应的认领票据标识。
     #[must_use]
     pub fn active_request_id(&self) -> Option<TrayMenuRequestId> {
         self.session.as_ref().map(|s| s.request_id)
     }
 
-    /// 返回当前活动菜单的屏幕物理像素弹窗矩形。
     #[must_use]
     pub fn active_popup_rect(&self) -> Option<ScreenRect> {
         self.session.as_ref().map(|s| s.popup_rect)
     }
 
-    /// 返回当前活动菜单的顶层描述符只读引用。
     #[must_use]
     pub fn active_desc(&self) -> Option<&MenuDesc> {
         self.session.as_ref().map(|s| &s.menu_desc)
     }
 
-    /// 返回当前活动菜单的上下文状态机只读引用。
     #[must_use]
     pub fn active_state(&self) -> Option<&ContextMenuState> {
         self.session.as_ref().map(|s| &s.context_state)
     }
 
-    /// 返回当前活动菜单的主题模式。
     #[must_use]
     pub fn active_theme(&self) -> Option<TrayThemeMode> {
         self.session.as_ref().map(|s| s.theme)
     }
 
-    /// 同步更新当前活动菜单会话的外观主题模式；若会话处于打开态且主题发生变化则返回 `true`。
     pub fn sync_theme(&mut self, theme: TrayThemeMode) -> bool {
         let Some(session) = self.session.as_mut() else {
             return false;
@@ -904,22 +793,16 @@ impl TrayCustomMenuHost {
         }
     }
 
-    /// 返回当前活动菜单生效的 DPI 缩放因子。
     #[must_use]
     pub fn active_scale_factor(&self) -> Option<f32> {
         self.session.as_ref().map(|s| s.scale_factor)
     }
 
-    /// 返回最近一次菜单呈现结果记录。
     #[must_use]
     pub const fn last_outcome(&self) -> Option<TrayMenuPresentationOutcome> {
         self.last_outcome
     }
 
-    /// 为指定 [`MenuDesc`] 与 [`ContextMenuState`] 生成一帧 GPU 图元、底板与图标/字形上传计划。
-    ///
-    /// 该纯构建辅助无需已打开的活动会话，供运行器在 `present_request` 的 `prepare_surface` 闭包中
-    /// （即 `claim_custom_menu` 之前）完成首帧预渲染与失败退票判定。
     #[expect(clippy::too_many_arguments)]
     pub fn build_render_frame_for(
         level_desc: &MenuDesc,
@@ -964,7 +847,6 @@ impl TrayCustomMenuHost {
         let scale_factor = normalize_scale(scale_factor);
         let tray_surface_ctx = resolve_tray_surface_context(surface_ctx, theme);
         let high_contrast = tray_surface_ctx.theme == ThemeKind::HighContrast;
-        // 显式透传收敛后的托盘表面风格（`Solid` 或 `Flat`），避免 `menu.rs` 在 `backdrop_blur <= 0.0` 时将 `Flat` 覆盖回 `Solid`。
         let effective_desc = if level_desc.surface_override.is_none() {
             level_desc
                 .clone()
@@ -974,7 +856,6 @@ impl TrayCustomMenuHost {
         };
 
         let mut level_state = context_state.menu.clone();
-        // `level_desc` 已经切片到当前活动层级，发射时将 `open_path` 置空并将高亮索引偏移过合成返回头。
         level_state.open_path.clear();
         level_state.highlighted = level_state.highlighted.map(|idx| idx + header_rows);
 
@@ -1020,7 +901,6 @@ impl TrayCustomMenuHost {
             &mut text_ctx,
         );
 
-        // 推进独立 `IconAtlas` 帧时钟并解析菜单项前导图标、勾选/单选与子菜单指示器延迟图标流。
         icon_atlas.begin_frame(atlas_clock);
         let mut tray_transforms = vec![unbound_gpu::GpuTransform::IDENTITY];
         crate::resolve_widget_output_icons(
@@ -1033,8 +913,6 @@ impl TrayCustomMenuHost {
             high_contrast,
         );
 
-        // 解析 `output.surfaces` 底板并前置至图元列表头部（与 `SceneCollector::push_with_owner` 一致）；
-        // 独立浮岛弹窗维持零外扩几何，强制清空阴影避免透明窗边缘硬裁切出半截阴影脏边。
         if !output.surfaces.is_empty() {
             let mut surface_primitives = Vec::with_capacity(output.surfaces.len() * 2);
             for mut chrome in output.surfaces.drain(..) {
@@ -1101,7 +979,6 @@ impl TrayCustomMenuHost {
         }
     }
 
-    /// 使用 [`emit_menu_with_text_ctx`] 与 `unbound_text` / `unbound_icons` 为当前活动菜单生成一帧 GPU 图元与图集上传计划。
     pub fn build_render_frame(
         &self,
         surface_ctx: SurfaceContext,
@@ -1132,7 +1009,6 @@ impl TrayCustomMenuHost {
         ))
     }
 
-    /// 便捷入口：发射当前活动菜单的 GPU 图元与图集上传批次（委托至 [`Self::build_render_frame`]）。
     pub fn emit_active_menu_primitives(
         &self,
         surface_ctx: SurfaceContext,
@@ -1151,25 +1027,17 @@ impl TrayCustomMenuHost {
     }
 }
 
-/// 兜底系统托盘的标准脱困与诊断动作（替代侵入式原生卡死弹窗，由独立零锁托盘线程随时响应）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TrayRescueAction {
-    /// 正常重启应用。
     RestartNormal,
-    /// 隔离当前异常页面后重启。
     RestartIsolateActivePage,
-    /// 以安全模式重启（跳过非必要插件/恢复页）。
     RestartSafeMode,
-    /// 打开崩溃与诊断日志目录。
     OpenCrashDirectory,
-    /// 一键导出完整诊断包。
     ExportDiagnosticBundle,
-    /// 退出应用。
     Quit,
 }
 
 impl TrayRescueAction {
-    /// 返回稳定的托盘菜单项 ID 字符串。
     #[must_use]
     pub const fn menu_id(self) -> &'static str {
         match self {
@@ -1182,7 +1050,6 @@ impl TrayRescueAction {
         }
     }
 
-    /// 从托盘菜单项 ID 反向解析脱困动作。
     #[must_use]
     pub fn from_menu_id(id: &str) -> Option<Self> {
         match id {
@@ -1197,7 +1064,6 @@ impl TrayRescueAction {
     }
 }
 
-/// 按指定 [`unbound_i18n::Locale`] 构造兜底系统托盘的标准脱困与诊断菜单项列表（全 7 语种）。
 #[must_use]
 pub(crate) fn build_standard_rescue_tray_menu_for_locale(
     locale: unbound_i18n::Locale,
@@ -1228,7 +1094,6 @@ pub(crate) fn build_standard_rescue_tray_menu_for_locale(
     ]
 }
 
-/// 构造兜底系统托盘的标准脱困与诊断菜单项列表（中/英双语兼容入口）。
 #[must_use]
 pub fn build_standard_rescue_tray_menu(is_zh: bool) -> Vec<(TrayRescueAction, &'static str)> {
     let locale = if is_zh {
@@ -1305,7 +1170,6 @@ mod tests {
     fn compute_popup_rect_clamps_within_bottom_top_and_negative_monitors() {
         let size = Vec2::new(220.0, 140.0);
 
-        // 右下角任务栏 + 1.5x DPI
         let bottom_anchor = TrayMenuAnchor::new((1850, 1060))
             .with_icon_rect(ScreenRect::new(1820, 1044, 32, 32))
             .with_work_area(ScreenRect::new(0, 0, 1920, 1040))
@@ -1316,7 +1180,6 @@ mod tests {
         assert!(bottom_rect.x + bottom_rect.width as i32 <= 1920);
         assert!(bottom_rect.y + bottom_rect.height as i32 <= 1040);
 
-        // 顶部任务栏
         let top_anchor = TrayMenuAnchor::new((1800, 20))
             .with_icon_rect(ScreenRect::new(1784, 4, 32, 32))
             .with_work_area(ScreenRect::new(0, 48, 1920, 1032))
@@ -1325,7 +1188,6 @@ mod tests {
         assert!(top_rect.y >= 48);
         assert!(top_rect.y + top_rect.height as i32 <= 1080);
 
-        // 左侧负坐标副屏
         let neg_anchor = TrayMenuAnchor::new((-100, 1050))
             .with_icon_rect(ScreenRect::new(-120, 1044, 32, 32))
             .with_work_area(ScreenRect::new(-1920, 0, 1920, 1040))
@@ -1377,7 +1239,6 @@ mod tests {
             Some(TrayMenuPresentationOutcome::Custom)
         );
 
-        // Down -> "Show" -> Down -> "Mode" -> Right -> 进入子菜单首项 "Light" -> Down -> "Dark" -> Enter 派发 12
         assert_eq!(custom_host.handle_key(&tray_host, ContextKey::Down), None);
         assert_eq!(custom_host.handle_key(&tray_host, ContextKey::Down), None);
         assert_eq!(custom_host.handle_key(&tray_host, ContextKey::Right), None);
@@ -1429,7 +1290,6 @@ mod tests {
         ));
         let top_rect = custom_host.active_popup_rect().expect("top popup_rect");
 
-        // Down -> "Show", Down -> "Profiles", Right -> 展开 6 项子菜单，高度必须增长且仍在工作区内
         assert_eq!(custom_host.handle_key(&tray_host, ContextKey::Down), None);
         assert_eq!(custom_host.handle_key(&tray_host, ContextKey::Down), None);
         assert_eq!(custom_host.handle_key(&tray_host, ContextKey::Right), None);
@@ -1438,7 +1298,6 @@ mod tests {
         assert!(sub_rect.y >= 0);
         assert!(sub_rect.y + sub_rect.height as i32 <= 1040);
 
-        // 子菜单首项已被高亮；移至面板外应清空高亮为 None
         assert_eq!(
             custom_host.active_state().and_then(|s| s.menu.highlighted),
             Some(0)
@@ -1449,14 +1308,12 @@ mod tests {
             None
         );
 
-        // 第 0 行为合成返回头：悬停返回头不应误高亮子菜单第 0 项
         let back_header_y = MENU_PANEL_PADDING + CONTEXT_MENU_ITEM_HEIGHT * 0.5;
         assert!(custom_host.handle_pointer_move(Vec2::new(24.0, back_header_y)));
         assert_eq!(
             custom_host.active_state().and_then(|s| s.menu.highlighted),
             None
         );
-        // 移至子菜单真实首项 "Default"（位于返回头 + 分隔线 + 顶边距之后）
         let first_sub_item_y = MENU_PANEL_PADDING
             + CONTEXT_MENU_ITEM_HEIGHT
             + MENU_SEPARATOR_HEIGHT
@@ -1466,7 +1323,6 @@ mod tests {
             custom_host.active_state().and_then(|s| s.menu.highlighted),
             Some(0)
         );
-        // 第 2 个真实项为分隔线，移入后高亮清空
         let sub_separator_y = MENU_PANEL_PADDING
             + CONTEXT_MENU_ITEM_HEIGHT * 2.0
             + MENU_SEPARATOR_HEIGHT
@@ -1477,7 +1333,6 @@ mod tests {
             None
         );
 
-        // 点击顶部返回头应平滑收起子菜单并恢复至顶层尺寸
         assert_eq!(
             custom_host.handle_pointer_click(&tray_host, Vec2::new(24.0, back_header_y)),
             None
@@ -1529,16 +1384,13 @@ mod tests {
             outcome,
             TrayCustomMenuPresentResult::PresentedCustom { .. }
         ));
-        // 顶层菜单必须禁用半透明亚克力叠色（backdrop_blur == 0.0）防止桌面透底
         assert_eq!(
             custom_host.active_desc().expect("top desc").backdrop_blur(),
             0.0
         );
         let top_rect = custom_host.active_popup_rect().expect("top rect");
-        // 任务栏上方保留呼吸间距（不紧贴 1040）
         assert!(top_rect.y + (top_rect.height as i32) < 1040);
 
-        // 鼠标路过第 2 项 "Appearance"（子菜单）：只高亮，绝不劫持展开子菜单
         let submenu_row_center = custom_host
             .active_desc()
             .expect("top desc")
@@ -1558,14 +1410,12 @@ mod tests {
             Some(2)
         );
 
-        // 鼠标离开菜单后高亮清空
         assert!(custom_host.handle_pointer_leave());
         assert_eq!(
             custom_host.active_state().and_then(|s| s.menu.highlighted),
             None
         );
 
-        // 点击 "Appearance" 展开 3 项子菜单：高度必须严格小于 8 项顶层菜单（杜绝底部大片空白）
         assert_eq!(
             custom_host.handle_pointer_click(&tray_host, submenu_row_center),
             None
@@ -1612,7 +1462,6 @@ mod tests {
             TrayCustomMenuPresentResult::PresentedCustom { .. }
         ));
 
-        // 模拟主窗口已经提前光栅化并消费了相同字符与图标的图集更新
         let _main_frame = custom_host
             .build_render_frame(
                 surface_ctx,
@@ -1636,7 +1485,6 @@ mod tests {
             "shared main cache already holds glyphs so no new uploads would be emitted"
         );
 
-        // 独立托盘字形缓存必须仍为所有字形产出非空图集上传，杜绝托盘窗缺字
         let tray_frame = custom_host
             .build_render_frame(
                 surface_ctx,
@@ -1734,7 +1582,6 @@ mod tests {
         let mut glyph_cache = unbound_text::GlyphCache::new();
         let mut icon_atlas = unbound_icons::IconAtlas::new();
 
-        // Acrylic 与 Translucent 在独立托盘浮岛窗下均安全收敛为 Solid（ACRYLIC_FALLBACK + FLYOUT_STROKE，无越界阴影）
         for style in [
             SurfaceStyle::Acrylic,
             SurfaceStyle::Translucent,
@@ -1776,7 +1623,6 @@ mod tests {
             );
         }
 
-        // 主程序为 Flat 时保留 Flat（CARD_BORDER + 100% 不透明 + 无阴影）
         let flat_ctx = SurfaceContext {
             theme: ThemeKind::Dark,
             style: SurfaceStyle::Flat,
@@ -1808,7 +1654,6 @@ mod tests {
         assert_eq!(flat_base.shadow_blur, 0);
         assert!((flat_base.opacity() - 1.0).abs() < 1e-3);
 
-        // HighContrast 或关闭系统透明时自动收敛为 Solid（FLYOUT_STROKE）
         for (ctx, mode) in [
             (
                 SurfaceContext {
@@ -1875,7 +1720,6 @@ mod tests {
             )
             .expect("icon tray frame");
 
-        // IconAtlas 使用 40+ 层（RGBA8 基址 40、R8 基址 56），验证图集上传与图标图元均已产出
         assert!(
             frame.atlas_uploads.iter().any(|u| u.layer >= 40),
             "icon atlas uploads (layer >= 40) must be merged into TrayMenuRenderFrame.atlas_uploads"

@@ -1,11 +1,4 @@
 // lang-allow: bilingual Chinese search index and i18n copy contract test
-//! Spec #1755（ADR-0124）独立黑盒契约与回归测试：`unbound-settings` 外观「外框与焦点」面板与双语搜索。
-//!
-//! 仅通过 `unbound-settings` 公开 API 验证：
-//! 1. 状态归约（主宽度/外扩间距超界与非有限值钳制、策略切换与 `Never -> Auto` 规范化、
-//!    `Appearance` 模块级重置恢复默认且不影响其他模块、JSON 缺省兼容与同步至 `AppContext`）；
-//! 2. 中英文双语搜索命中（“外框”“选框”“焦点环”“贴合间距”“outline”“focus ring”“outset gap”等）；
-//! 3. 外观设置 UI 卡片在默认态与自定义态下构建与展开渲染无 panic，且呈现准确实时读数。
 
 use unbound_app::i18n::Locale;
 use unbound_app::{
@@ -114,7 +107,6 @@ fn outline_focus_reduction_clamps_bounds_switches_policy_resets_module_and_syncs
     let mut vs = SettingsViewState::default();
     vs.network_draft.proxy.timeout_secs = 42;
 
-    // 1. 合法区间内归约。
     apply_event(
         &mut state,
         &mut vs,
@@ -137,7 +129,6 @@ fn outline_focus_reduction_clamps_bounds_switches_policy_resets_module_and_syncs
         FocusVisualPolicy::Always
     );
 
-    // 2. 超界与非有限值钳制/回退。
     for (input, expected) in [
         (0.2_f32, 1.0_f32),
         (9.0, 4.0),
@@ -165,7 +156,6 @@ fn outline_focus_reduction_clamps_bounds_switches_policy_resets_module_and_syncs
         assert_eq!(store_outline_focus_settings(&state).outset_gap, expected);
     }
 
-    // 3. 焦点显示策略切换与 Never -> Auto 规范化。
     apply_event(
         &mut state,
         &mut SettingsViewState::default(),
@@ -185,7 +175,6 @@ fn outline_focus_reduction_clamps_bounds_switches_policy_resets_module_and_syncs
         FocusVisualPolicy::Always
     );
 
-    // 4. 同步至 AppContext 后 ThemeState 度量与策略严格一致。
     apply_event(
         &mut state,
         &mut vs,
@@ -206,7 +195,6 @@ fn outline_focus_reduction_clamps_bounds_switches_policy_resets_module_and_syncs
     assert_eq!(metrics.focus_ring_inner_width, 2.0);
     assert_eq!(ctx.focus_visual_policy(), FocusVisualPolicy::Always);
 
-    // 5. Appearance 模块重置必须恢复 outline_focus 默认值，且不影响 Network 模块。
     apply_event(
         &mut state,
         &mut SettingsViewState::default(),
@@ -218,7 +206,6 @@ fn outline_focus_reduction_clamps_bounds_switches_policy_resets_module_and_syncs
     );
     assert_eq!(vs.network_draft.proxy.timeout_secs, 42);
 
-    // 6. 旧版 JSON 缺省反序列化向后兼容。
     let legacy = SettingsStore::from_json_value_with_migrations(
         serde_json::json!({}),
         &MigrationPipeline::new(unbound_settings_core::CURRENT_SCHEMA_VERSION),
@@ -271,7 +258,6 @@ fn outline_focus_bilingual_search_hits_chinese_and_english_terms() {
 
 #[test]
 fn outline_focus_card_builds_independently_and_displays_live_readouts_without_panic() {
-    // 1. 默认预设态：3 个独立下拉挂载，自定义滑条默认收起。
     for locale in [Locale::ZhCn, Locale::EnUs] {
         let rt_preset = render_outline_settings(locale, SettingsStore::default(), false);
         assert!(
@@ -306,7 +292,6 @@ fn outline_focus_card_builds_independently_and_displays_live_readouts_without_pa
         );
     }
 
-    // 2. 粘性自定义态（1.0px / 0.0px / Auto）：两滑条展开，读数包含 1.00px、0.75px、1.00 / 0.50px、0.00px。
     for locale in [Locale::ZhCn, Locale::EnUs] {
         let rt = render_outline_settings(locale, SettingsStore::default(), true);
         assert!(
@@ -332,7 +317,6 @@ fn outline_focus_card_builds_independently_and_displays_live_readouts_without_pa
         );
     }
 
-    // 3. 非预设值态（2.25px / 1.50px / Always）：即使粘性标志为 false，滑条也必须自动展开并展示实时读数。
     let mut custom = SettingsStore::default();
     let mut custom_vs = SettingsViewState::default();
     apply_event(

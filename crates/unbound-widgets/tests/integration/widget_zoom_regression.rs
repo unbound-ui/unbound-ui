@@ -1,5 +1,3 @@
-//! 七类文本/代码/富文本控件局部缩放、行高派生、终端滚动上限与 Markdown 折行高度回归测试。
-
 use unbound_math::Rect;
 use unbound_widgets::{
     BlockKind, CodeBlockDesc, CodeEditorDesc, HexDataSource, HexViewDesc, HexViewLayout,
@@ -49,7 +47,6 @@ fn code_editor_zoom_clamp_geometry_and_line_height_derivation() {
     let base = CodeEditorDesc::new(rect, 100, 0);
     assert_approx(base.effective_zoom(), 1.0, "CodeEditor default zoom");
 
-    // 非有限值回退 1.0，越界钳制 0.5..=3.0。
     assert_approx(
         CodeEditorDesc::new(rect, 100, 0)
             .with_zoom(f32::NAN)
@@ -86,7 +83,6 @@ fn code_editor_zoom_clamp_geometry_and_line_height_derivation() {
         "CodeEditor max clamp",
     );
 
-    // 2.0x 放大后字号、行高、padding、gutter、radius 等比增长且无行重叠。
     let zoomed = CodeEditorDesc::new(rect, 100, 0).with_zoom(2.0);
     assert_approx(
         zoomed.effective_font_size(),
@@ -123,7 +119,6 @@ fn code_editor_zoom_clamp_geometry_and_line_height_derivation() {
         "CodeEditor gutter width must grow proportionally at 2x"
     );
 
-    // with_font_size(24.0) 自动派生 line_height > 24.0；显式 with_line_height(36.0) 保留显式值。
     let auto_lh = CodeEditorDesc::new(rect, 100, 0).with_font_size(24.0);
     assert!(
         auto_lh.line_height > 24.0 && auto_lh.effective_line_height_unclamped() > 24.0,
@@ -325,7 +320,6 @@ fn terminal_view_zoom_line_height_and_scroll_by_follow_tail() {
         "TerminalView explicit line_height preserved",
     );
 
-    // 验证 TerminalViewState::scroll_by 在 2.0x 下按实际行高计算滚动上限与贴底判定（不与旧硬编码 20.0 漂移）。
     let total_lines = 50usize;
     let viewport_h = 400.0_f32;
     let lh_1x = base.effective_line_height(rect);
@@ -345,7 +339,6 @@ fn terminal_view_zoom_line_height_and_scroll_by_follow_tail() {
         st_2x.follow_tail_active,
         "2x scrolled to bottom must follow tail"
     );
-    // 2.0x 下总内容高度约 50 * 40 + 2 * pad_2x = 2000+，远高于 1.0x 的 ~1000，滚动上限必须远大于 1.0x。
     assert!(
         st_2x.scroll_y > st_1x.scroll_y + 900.0,
         "2x max scroll ({:.2}) must reflect zoomed line height rather than hardcoded 20px (1x={:.2})",
@@ -353,13 +346,11 @@ fn terminal_view_zoom_line_height_and_scroll_by_follow_tail() {
         st_1x.scroll_y
     );
 
-    // 向上滚离底部超过半行高，follow_tail_active 必须变为 false。
     st_2x.scroll_by(-(lh_2x * 2.0), total_lines, lh_2x, viewport_h);
     assert!(
         !st_2x.follow_tail_active,
         "scrolling up away from bottom at 2x must disengage follow_tail_active"
     );
-    // 再滚回底部，follow_tail_active 恢复为 true。
     st_2x.scroll_by(lh_2x * 3.0, total_lines, lh_2x, viewport_h);
     assert!(
         st_2x.follow_tail_active,
@@ -595,7 +586,6 @@ fn markdown_text_block_zoom_clamp_and_width_aware_estimated_height() {
         "Markdown radius 2x",
     );
 
-    // MarkdownBlock::estimated_height_for_width 随 zoom 增大且在窄宽度下因折行给出更高估算高度。
     let long_para = MarkdownBlock::Paragraph {
         inlines: vec![MarkdownInline::Text(
             "A sufficiently long markdown paragraph that must wrap onto multiple lines when placed inside a narrow container width.".to_owned(),
@@ -615,7 +605,6 @@ fn markdown_text_block_zoom_clamp_and_width_aware_estimated_height() {
         "2x zoom in narrow container ({h_narrow_2x:.2}) must grow more than 2x due to extra wrapping (1x={h_narrow_1x:.2})"
     );
 
-    // 验证整体 layout 在 2.0x 下无相邻块重叠且内容总高严格增大。
     let state = MarkdownTextBlockState::from_markdown(
         "# Heading Title\n\nLong paragraph text for layout check under zoom scaling.\n\n> Quoted block\n\n- First item\n- Second item\n\n```rust\nlet x = 42;\n```",
     );

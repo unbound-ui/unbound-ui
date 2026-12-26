@@ -1,7 +1,3 @@
-//! 非选择列表容器（`ItemsControl`）。
-//!
-//! 对齐 WinUI 3 `ItemsControl`：以简洁的圆角卡片容器承载一组不可选条目行，
-//! 并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,32 +10,21 @@ use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const CONTAINER_RADIUS: f32 = 4.0;
-/// 列表行内圆角半径（对齐直角行条 `0.0`）。
 const ROW_RADIUS: f32 = 0.0;
-/// 容器内边距（逻辑像素）。
 const CONTAINER_PADDING: f32 = 4.0;
-/// 条目文本水平缩进（逻辑像素）。
 const ROW_TEXT_INSET: f32 = 10.0;
-/// 条目文本字号（逻辑像素）。
 const ITEM_FONT_SIZE: f32 = 14.0;
-/// 默认单行高度（逻辑像素）。
 const DEFAULT_ROW_HEIGHT: f32 = 30.0;
 
-/// 非选择列表容器描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ItemsControlDesc {
-    /// 容器外框矩形。
     pub rect: Rect,
-    /// 条目文本列表。
     pub items: Vec<String>,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl ItemsControlDesc {
-    /// 创建非选择列表容器描述符。
     #[must_use]
     pub fn new(rect: Rect, items: Vec<String>) -> Self {
         Self {
@@ -49,14 +34,12 @@ impl ItemsControlDesc {
         }
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（3 行不可选条目）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(
@@ -70,12 +53,10 @@ impl ItemsControlDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射非选择列表容器图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_items_control(
     node: u64,
@@ -85,7 +66,6 @@ pub fn emit_items_control(
     emit_items_control_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射非选择列表容器图元，并通过外部字形塑形回调绘制条目文本。
 #[must_use]
 pub fn emit_items_control_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

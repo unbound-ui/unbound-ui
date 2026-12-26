@@ -1,7 +1,3 @@
-//! SwipeControl：列表项左右滑动露出操作按钮的容器。
-//!
-//! 内容行覆盖在左右两个操作槽之上；槽位始终输出，仅以令牌区分「已露出 / 未露出」。
-//! 因此滑动过程中图元数量恒定，渲染器只需修补填充色。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,44 +10,29 @@ use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 滑动操作槽宽度上限。
 pub const SWIPE_ACTION_WIDTH: f32 = 96.0;
-/// 内容行圆角。
 pub const SWIPE_RADIUS: f32 = 8.0;
 
-/// 当前露出的操作方向。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SwipeSide {
-    /// 左右操作槽都未露出。
     #[default]
     Closed,
-    /// 左侧操作槽露出。
     Left,
-    /// 右侧操作槽露出。
     Right,
 }
 
-/// 滑动容器描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SwipeControlDesc {
-    /// 控件矩形。
     pub rect: Rect,
-    /// 左侧操作标签；`None` 表示没有左侧操作。
     pub left_label: Option<String>,
-    /// 右侧操作标签；`None` 表示没有右侧操作。
     pub right_label: Option<String>,
-    /// 当前露出的方向。
     pub side: SwipeSide,
-    /// 圆角半径。
     pub radius: f32,
-    /// 禁用交互。
     pub disabled: bool,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl SwipeControlDesc {
-    /// 创建左右各有一个操作槽的滑动容器。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -65,35 +46,30 @@ impl SwipeControlDesc {
         }
     }
 
-    /// 只保留左侧操作。
     #[must_use]
     pub fn with_left(mut self, label: impl Into<String>) -> Self {
         self.left_label = Some(label.into());
         self
     }
 
-    /// 只保留右侧操作。
     #[must_use]
     pub fn with_right(mut self, label: impl Into<String>) -> Self {
         self.right_label = Some(label.into());
         self
     }
 
-    /// 设置当前露出的方向。
     #[must_use]
     pub fn side(mut self, side: SwipeSide) -> Self {
         self.side = side;
         self
     }
 
-    /// 设置为禁用状态。
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 左侧操作槽矩形。
     #[must_use]
     pub fn left_rect(&self) -> Rect {
         let width = SWIPE_ACTION_WIDTH.min(self.rect.width() * 0.5);
@@ -105,7 +81,6 @@ impl SwipeControlDesc {
         )
     }
 
-    /// 右侧操作槽矩形。
     #[must_use]
     pub fn right_rect(&self) -> Rect {
         let width = SWIPE_ACTION_WIDTH.min(self.rect.width() * 0.5);
@@ -117,7 +92,6 @@ impl SwipeControlDesc {
         )
     }
 
-    /// 内容行矩形：按露出方向向反方向平移半个槽位。
     #[must_use]
     pub fn content_rect(&self) -> Rect {
         let offset = match self.side {
@@ -134,7 +108,6 @@ impl SwipeControlDesc {
     }
 }
 
-/// 输出滑动容器的图元、命中区域与语义节点。
 #[must_use]
 pub fn emit_swipe_control(
     node: u64,

@@ -1,6 +1,3 @@
-//! 工单 #2259：DevTools 全部 5 类面板外边缘拖拽柄与 3 类面板内部分割条统一迁移至
-//! `emit_splitter_bar` 的契约集成测试。
-
 use unbound_devtools::{
     DevToolsDockSide, DevToolsPanel, DevToolsSnapshot, DevToolsState, compute_frame_panel_layout,
     devtools_frame_left_splitter_key, devtools_frame_right_splitter_key,
@@ -82,7 +79,6 @@ fn all_five_panels_emit_unified_8px_edge_resize_splitter_with_alignment_hover_dr
                 DevToolsDockSide::Undocked => unreachable!(),
             };
 
-            // 验证热区注册在 DEBUG_LAYER 且光标正确、无重复发射。
             let hits: Vec<_> = idle_out
                 .output
                 .sub_hits
@@ -98,7 +94,6 @@ fn all_five_panels_emit_unified_8px_edge_resize_splitter_with_alignment_hover_dr
             assert_eq!(hits[0].cursor, Some(expected_cursor));
             assert_eq!(hits[0].bounds, handle_rect);
 
-            // 验证贴边对齐、无抓手（仅 1 条 1px DIVIDER 细线）。
             let idle_prims =
                 find_divider_primitives_in_rect(&idle_out.output.primitives, handle_rect);
             let line = idle_prims
@@ -131,7 +126,6 @@ fn all_five_panels_emit_unified_8px_edge_resize_splitter_with_alignment_hover_dr
                 }
                 DevToolsDockSide::Undocked => unreachable!(),
             }
-            // 无抓手圆点（SplitGripStyle::None）。
             assert!(
                 !idle_prims
                     .iter()
@@ -139,7 +133,6 @@ fn all_five_panels_emit_unified_8px_edge_resize_splitter_with_alignment_hover_dr
                 "panel={panel:?} dock={dock:?}: edge handle must not draw grip dots"
             );
 
-            // 验证 Role::Splitter 无障碍元数据与 Increment/Decrement 动作。
             let (_, a11y) = idle_out
                 .output
                 .sub_a11y
@@ -155,7 +148,6 @@ fn all_five_panels_emit_unified_8px_edge_resize_splitter_with_alignment_hover_dr
             assert!(a11y.actions.iter().any(|a| format!("{a:?}") == "Increment"));
             assert!(a11y.actions.iter().any(|a| format!("{a:?}") == "Decrement"));
 
-            // 验证 hovered_key 实时触发 2px PRIMARY 高亮，且总图元数恒定（ADR-0132）。
             let mut hovered_state = state.clone();
             hovered_state.hovered_key = Some(resize_key);
             let hovered_out = emit_devtools_panel(&snap, &hovered_state);
@@ -182,7 +174,6 @@ fn all_five_panels_emit_unified_8px_edge_resize_splitter_with_alignment_hover_dr
                 DevToolsDockSide::Undocked => unreachable!(),
             }
 
-            // 验证 resizing 拖拽态同样触发 2px PRIMARY 高亮且恒定图元数。
             let mut drag_state = state;
             drag_state.resizing = true;
             let drag_out = emit_devtools_panel(&snap, &drag_state);
@@ -201,7 +192,6 @@ fn all_five_panels_emit_unified_8px_edge_resize_splitter_with_alignment_hover_dr
             );
         }
 
-        // Undocked 模式下不应发射外边缘拖拽柄。
         let mut undocked = DevToolsState::new();
         undocked.open = true;
         undocked.active_panel = panel;
@@ -225,7 +215,6 @@ fn internal_splitters_for_elements_vram_and_frame_use_8px_center_dots_and_a11y()
         ..Default::default()
     };
 
-    // 1. Elements（Right 停靠 -> 水平分割条；Bottom 停靠 -> 竖直分割条）
     for dock in [DevToolsDockSide::Right, DevToolsDockSide::Bottom] {
         let mut state = DevToolsState::new();
         state.open = true;
@@ -295,7 +284,6 @@ fn internal_splitters_for_elements_vram_and_frame_use_8px_center_dots_and_a11y()
         );
     }
 
-    // 2. VRAM（宽屏左右分栏 + 窄屏上下分栏）
     for (panel_size, expect_vertical_bar) in [(900.0_f32, true), (420.0_f32, false)] {
         let mut state = DevToolsState::new();
         state.open = true;
@@ -330,7 +318,6 @@ fn internal_splitters_for_elements_vram_and_frame_use_8px_center_dots_and_a11y()
         assert!(a11y.actions.iter().any(|a| format!("{a:?}") == "Decrement"));
     }
 
-    // 3. Frame（宽屏双分割条：左 Event/Canvas + 右 Canvas/Inspector）
     let mut frame_state = DevToolsState::new();
     frame_state.open = true;
     frame_state.active_panel = DevToolsPanel::Frame;

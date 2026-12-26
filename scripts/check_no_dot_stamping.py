@@ -33,6 +33,10 @@ CURVE_MATH_MARKERS = (
     "RING_SEGMENTS",
 )
 ESCAPE_MARKER = "dot-stamp-ok"
+AUDITED_LOOP_EXEMPTIONS: dict[str, tuple[str, ...]] = {
+    # 径向直线刻度而非圆弧折线逼近
+    "crates/unbound-widgets/src/radial_gauge.rs": ("for index in 0..INNER_TICKS",),
+}
 
 
 def extract_loop_body(lines: list[str], start_idx: int) -> str:
@@ -52,6 +56,8 @@ def extract_loop_body(lines: list[str], start_idx: int) -> str:
 
 
 def scan_file(path: pathlib.Path) -> list[tuple[int, str]]:
+    rel_posix = path.relative_to(ROOT).as_posix()
+    audited_snippets = AUDITED_LOOP_EXEMPTIONS.get(rel_posix, ())
     text = path.read_text(encoding="utf-8", errors="ignore")
     lines = text.splitlines()
     violations: list[tuple[int, str]] = []
@@ -63,6 +69,8 @@ def scan_file(path: pathlib.Path) -> list[tuple[int, str]]:
         if in_tests:
             continue
         if not LOOP_RE.search(line):
+            continue
+        if any(snippet in stripped for snippet in audited_snippets):
             continue
         body = extract_loop_body(lines, idx)
         if ESCAPE_MARKER in body:

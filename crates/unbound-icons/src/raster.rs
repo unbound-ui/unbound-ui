@@ -1,10 +1,3 @@
-//! 物理像素矢量光栅化管线：基于 `resvg` + `tiny-skia`（ADR-0078）。
-//!
-//! 契约要点：
-//! - 单色与双色图层光栅化后提取 `px[3]` 覆盖率写入带 `1px` 透明 padding 的 R8 缓冲区；
-//! - 多色 SVG 与彩色位图执行精确整数反预乘（Straight Alpha）与单趟 8-邻域 Alpha Bleeding，
-//!   在深色背景动画 `BILINEAR` 采样下严格保证零黑边。
-
 use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::io::Cursor;
@@ -14,23 +7,15 @@ use resvg::usvg;
 
 use crate::types::{FillRule, LineCap, LineJoin, PathIconSource, PathPaint};
 
-/// 图标图集允许的单边最大物理像素尺寸（超出部分应走外部纹理槽位）。
 pub const MAX_ICON_ATLAS_DIM: u32 = 512;
 
-/// 单份图标 SVG 输入允许的最大字节数（1 MiB），防止恶意超长 SVG 造成解析 DoS。
 const MAX_SVG_INPUT_BYTES: usize = 1024 * 1024;
-/// SVG 语义拆层允许的最大元素嵌套深度，防止极端深层嵌套耗尽堆内存。
 const MAX_SVG_NESTING_DEPTH: usize = 128;
-/// 图标 PNG 压缩输入允许的最大字节数（16 MiB）。
 const MAX_ICON_PNG_INPUT_BYTES: usize = 16 * 1024 * 1024;
-/// 图标 PNG 允许的最大单边尺寸（4096px）。
 const MAX_ICON_PNG_DIM: u32 = 4096;
-/// 图标 PNG 允许的最大像素总数（16M 像素）。
 const MAX_ICON_PNG_PIXELS: usize = 16_000_000;
-/// 图标 PNG 解码输出缓冲最大字节数（64 MiB）。
 const MAX_ICON_PNG_DECODE_BYTES: usize = 64 * 1024 * 1024;
 
-/// 按逻辑边长与窗口缩放倍率计算精确物理像素尺寸（钳制至 `1..=512`）。
 #[must_use]
 pub fn physical_icon_size(logical: f32, scale_factor: f32) -> u32 {
     if !logical.is_finite() || !scale_factor.is_finite() {
@@ -40,7 +25,6 @@ pub fn physical_icon_size(logical: f32, scale_factor: f32) -> u32 {
     (px as u32).clamp(1, MAX_ICON_ATLAS_DIM)
 }
 
-/// 稳定 64-bit FNV-1a 哈希（用于跨帧确定性图标缓存键，不依赖随机 HashState）。
 #[must_use]
 pub fn hash_bytes_fnv1a64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -51,7 +35,6 @@ pub fn hash_bytes_fnv1a64(bytes: &[u8]) -> u64 {
     hash
 }
 
-/// 在已有 64-bit FNV-1a 哈希值上继续混入字节序列。
 #[must_use]
 pub fn hash_extend_fnv1a64(mut hash: u64, bytes: &[u8]) -> u64 {
     for &b in bytes {
@@ -61,7 +44,6 @@ pub fn hash_extend_fnv1a64(mut hash: u64, bytes: &[u8]) -> u64 {
     hash
 }
 
-/// 将 `tiny-skia` 输出的预乘 RGBA8 精确反预乘为 `unbound-gpu` 要求的直通 Alpha RGBA8。
 pub fn unpremultiply_rgba8(pm: &[u8], out: &mut [u8]) {
     for (src, dst) in pm.chunks_exact(4).zip(out.chunks_exact_mut(4)) {
         let a = src[3];
@@ -80,9 +62,6 @@ pub fn unpremultiply_rgba8(pm: &[u8], out: &mut [u8]) {
     }
 }
 
-/// 单趟 8-邻域 Alpha Bleeding：将非透明边缘像素 RGB 外扩至相邻 `a == 0` 透明像素（保持 `a = 0`）。
-///
-/// 用于防止动画期 `BILINEAR` 采样跨透明边缘插值出 `[0,0,0]` 黑晕。
 pub fn apply_alpha_bleeding_1pass(rgba: &mut [u8], width: u32, height: u32) {
     let w = width as usize;
     let h = height as usize;
@@ -92,7 +71,6 @@ pub fn apply_alpha_bleeding_1pass(rgba: &mut [u8], width: u32, height: u32) {
     if w == 0 || h == 0 || rgba.len() < total_bytes {
         return;
     }
-    // 快路径：全不透明或全透明图像无需拷贝快照与边缘扩散。
     let mut has_transparent = false;
     let mut has_opaque = false;
     for px in rgba[..total_bytes].chunks_exact(4) {
@@ -148,7 +126,6 @@ pub fn apply_alpha_bleeding_1pass(rgba: &mut [u8], width: u32, height: u32) {
     }
 }
 
-/// 将内部紧凑 R8 覆盖率图打包为四周带 `1px` 透明边界（`0x00`）的上传缓冲。
 #[must_use]
 pub fn pack_r8_with_padding(alpha: &[u8], phys_w: u32, phys_h: u32) -> Vec<u8> {
     let Some(pw_u32) = phys_w.checked_add(2) else {
@@ -178,7 +155,6 @@ pub fn pack_r8_with_padding(alpha: &[u8], phys_w: u32, phys_h: u32) -> Vec<u8> {
     padded
 }
 
-/// 从直通或预乘 RGBA8 像素中提取 Alpha 通道，并打包为带 `1px` 透明边界的 R8 上传缓冲。
 #[must_use]
 pub fn pack_rgba_alpha_mask_padded(rgba: &[u8], phys_w: u32, phys_h: u32) -> Vec<u8> {
     let Some(pw_u32) = phys_w.checked_add(2) else {
@@ -207,7 +183,6 @@ pub fn pack_rgba_alpha_mask_padded(rgba: &[u8], phys_w: u32, phys_h: u32) -> Vec
     padded
 }
 
-/// 将直通 RGBA8 像素打包为四周带 `1px` 边界的上传缓冲并执行单趟 Alpha Bleeding。
 #[must_use]
 pub fn pack_rgba_straight_padded_bleed(straight_rgba: &[u8], phys_w: u32, phys_h: u32) -> Vec<u8> {
     let Some(pw) = phys_w.checked_add(2) else {
@@ -241,7 +216,6 @@ pub fn pack_rgba_straight_padded_bleed(straight_rgba: &[u8], phys_w: u32, phys_h
     padded
 }
 
-/// 将 SVG 文本光栅化到物理像素 `tiny-skia::Pixmap`（等比居中适应 `phys_w × phys_h`）。
 fn rasterize_svg_pixmap(svg: &str, phys_w: u32, phys_h: u32) -> Option<tiny_skia::Pixmap> {
     if phys_w == 0
         || phys_h == 0
@@ -278,7 +252,6 @@ fn rasterize_svg_pixmap(svg: &str, phys_w: u32, phys_h: u32) -> Option<tiny_skia
     Some(pixmap)
 }
 
-/// 将单色 SVG 光栅化为带 `1px` 透明边界的 R8 覆盖率掩码（尺寸 `(phys_w+2) × (phys_h+2)`）。
 #[must_use]
 pub fn rasterize_svg_r8(svg: &str, phys_w: u32, phys_h: u32) -> Option<Vec<u8>> {
     if phys_w == 0
@@ -290,7 +263,6 @@ pub fn rasterize_svg_r8(svg: &str, phys_w: u32, phys_h: u32) -> Option<Vec<u8>> 
     {
         return None;
     }
-    // 将 currentColor 统一替换为纯白，确保 resvg 产出完整不透明覆盖率。
     let normalized;
     let svg_src = if svg.contains("currentColor") {
         normalized = svg.replace("currentColor", "#ffffff");
@@ -302,7 +274,6 @@ pub fn rasterize_svg_r8(svg: &str, phys_w: u32, phys_h: u32) -> Option<Vec<u8>> 
     Some(pack_rgba_alpha_mask_padded(pixmap.data(), phys_w, phys_h))
 }
 
-/// 将多色 SVG 光栅化为带 `1px` Bleeding 边界的直通 RGBA8 缓冲（尺寸 `(phys_w+2) × (phys_h+2) × 4`）。
 #[must_use]
 pub fn rasterize_svg_rgba8(svg: &str, phys_w: u32, phys_h: u32) -> Option<Vec<u8>> {
     let pixmap = rasterize_svg_pixmap(svg, phys_w, phys_h)?;
@@ -311,7 +282,6 @@ pub fn rasterize_svg_rgba8(svg: &str, phys_w: u32, phys_h: u32) -> Option<Vec<u8
     let w = phys_w as usize;
     let h = phys_h as usize;
     let row_bytes = w * 4;
-    // 直接按行反预乘写入带 1px padding 的目标缓冲，省去中间 straight RGBA8 整图分配。
     let mut padded = vec![0u8; (pw as usize) * (ph as usize) * 4];
     let pm = pixmap.data();
     for y in 0..h {
@@ -326,14 +296,12 @@ pub fn rasterize_svg_rgba8(svg: &str, phys_w: u32, phys_h: u32) -> Option<Vec<u8
     Some(padded)
 }
 
-/// 将 `PathIconSource` 组装为标准最小 SVG 并光栅化为带 `1px` 边界的 R8 覆盖率掩码。
 #[must_use]
 pub fn rasterize_path_r8(path: &PathIconSource, phys_w: u32, phys_h: u32) -> Option<Vec<u8>> {
     let svg = path_source_to_svg(path);
     rasterize_svg_r8(&svg, phys_w, phys_h)
 }
 
-/// 将 `PathIconSource` 转换为最小无 XML 冗余的纯白 `<svg>` 文本。
 #[must_use]
 pub fn path_source_to_svg(path: &PathIconSource) -> String {
     let vb = path.view_box;
@@ -377,7 +345,6 @@ pub fn path_source_to_svg(path: &PathIconSource) -> String {
         out,
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{vb_x} {vb_y} {vb_w} {vb_h}"><path d=""#
     );
-    // 快路径：标准路径不含控制字符或 XML 转义敏感字符时直接追加。
     let needs_sanitize = path
         .data
         .bytes()
@@ -442,15 +409,10 @@ pub fn path_source_to_svg(path: &PathIconSource) -> String {
     out
 }
 
-/// 多语义 SVG 拆层结果（最多 3 个语义槽，分别对应 `IconRasterMode::DuotoneLayer(0..=2)`）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SemanticSvgLayers {
-    /// 第 0 槽：主色图层（`currentColor` / `var(--icon-primary)` / `var(--primary-color)`）。
     pub primary: String,
-    /// 第 1 槽：强调色图层（`var(--accent-color)` / `accentColor` / `var(--icon-accent)`）。
     pub accent: String,
-    /// 第 2 槽（可选）：次级辅助色图层（`var(--secondary-color)` / `secondaryColor` / `var(--icon-secondary)`）。
-    /// 仅当输入 SVG 中至少有一个图形节点解析到次级语义槽时为 `Some(...)`。
     pub secondary: Option<String>,
 }
 
@@ -526,7 +488,6 @@ fn is_passthrough_defs_tag(tag: &str) -> bool {
     matches!(tag, "defs" | "clipPath" | "mask" | "style")
 }
 
-/// 解析单个 XML 开始/自闭合标签中的属性列表，返回 `(name, quote, raw_value)`。
 #[expect(
     clippy::string_slice,
     reason = "XML attribute parser only slices at verified ASCII whitespace, '=', '/', and quote byte offsets"
@@ -558,7 +519,7 @@ fn parse_xml_attributes_into<'a>(attr_str: &'a str, attrs: &mut Vec<(&'a str, ch
             }
             continue;
         }
-        i += 1; // skip '='
+        i += 1;
         while i < len && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
@@ -591,7 +552,6 @@ fn parse_xml_attributes_into<'a>(attr_str: &'a str, attrs: &mut Vec<(&'a str, ch
     }
 }
 
-/// 解析内联 `style="..."`，抽取 `fill`/`stroke` 并返回剔除这两项后的剩余样式字符串。
 fn split_inline_style(style: &str) -> (PaintKind, PaintKind, String) {
     let mut fill = PaintKind::Inherit;
     let mut stroke = PaintKind::Inherit;
@@ -663,7 +623,6 @@ fn build_semantic_layer_svg(svg: &str, target: SemanticSlot) -> (String, bool) {
             out.push_str(&svg[pos..lt]);
         }
 
-        // 注释 `<!-- ... -->`
         if svg[lt..].starts_with("<!--") {
             if let Some(end_rel) = svg[lt + 4..].find("-->") {
                 let end = lt + 4 + end_rel + 3;
@@ -675,7 +634,6 @@ fn build_semantic_layer_svg(svg: &str, target: SemanticSlot) -> (String, bool) {
             break;
         }
 
-        // 处理指令 `<? ... ?>` 或声明 `<! ... >`
         if svg[lt..].starts_with("<?") || svg[lt..].starts_with("<!") {
             if let Some(gt_rel) = svg[lt..].find('>') {
                 let end = lt + gt_rel + 1;
@@ -687,7 +645,6 @@ fn build_semantic_layer_svg(svg: &str, target: SemanticSlot) -> (String, bool) {
             break;
         }
 
-        // 查找标签结束 `>`（忽略引号内部）
         let mut gt = lt + 1;
         let mut in_quote: Option<u8> = None;
         while gt < len {
@@ -752,7 +709,6 @@ fn build_semantic_layer_svg(svg: &str, target: SemanticSlot) -> (String, bool) {
             continue;
         }
 
-        // SVG 规范：根元素默认填充为实体（归入 Primary），默认无描边。
         let parent = stack.last().copied().unwrap_or(InheritedPaint {
             fill: PaintKind::Other,
             stroke: PaintKind::None,
@@ -782,7 +738,6 @@ fn build_semantic_layer_svg(svg: &str, target: SemanticSlot) -> (String, bool) {
             }
         }
 
-        // CSS 内联 style 优先级高于同元素 presentation 属性。
         let local_fill = resolve_paint(style_fill, attr_fill);
         let local_stroke = resolve_paint(style_stroke, attr_stroke);
         let effective = InheritedPaint {
@@ -826,7 +781,6 @@ fn build_semantic_layer_svg(svg: &str, target: SemanticSlot) -> (String, bool) {
                 out.push('>');
             }
         } else {
-            // 容器节点（如 <svg>/<g>）剥离颜色属性避免误屏蔽子元素，保留其余所有布局/变换/线宽属性。
             out.push('<');
             out.push_str(tag);
             for &(name, quote, ref val) in &filtered_attrs {
@@ -848,8 +802,6 @@ fn build_semantic_layer_svg(svg: &str, target: SemanticSlot) -> (String, bool) {
     (out, matched_any)
 }
 
-/// 属性/节点级多语义 SVG 拆层：正确处理 `<g fill="currentColor">` 等祖先属性继承，
-/// 并支持最多 3 个语义槽（`primary` / `accent` / 可选 `secondary`，对应 `DuotoneLayer(0..=2)`）。
 #[must_use]
 pub fn split_semantic_svg_layers(svg: &str) -> SemanticSvgLayers {
     let (primary, _) = build_semantic_layer_svg(svg, SemanticSlot::Primary);
@@ -862,7 +814,6 @@ pub fn split_semantic_svg_layers(svg: &str) -> SemanticSvgLayers {
     }
 }
 
-/// 解码 PNG 字节流为直通 Alpha RGBA8 像素数据。
 #[must_use]
 pub fn decode_png_rgba8(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     if bytes.is_empty() || bytes.len() > MAX_ICON_PNG_INPUT_BYTES {
@@ -932,7 +883,6 @@ pub fn decode_png_rgba8(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     Some((w, h, rgba))
 }
 
-/// 对直通 RGBA8 位图做简单高质量双线性缩放至目标物理尺寸（供 `BitmapIcon`/`ImageIcon` 按 DPI 入图集）。
 #[must_use]
 pub fn resize_rgba8_bilinear(
     src: &[u8],
@@ -968,7 +918,6 @@ pub fn resize_rgba8_bilinear(
     let max_y = (src_h - 1) as f32;
     const INV_255: f32 = 1.0 / 255.0;
 
-    // 预计算水平方向双线性采样点与权重，避免内层循环按像素重复计算浮点坐标。
     let x_taps: Vec<(usize, usize, f32)> = (0..dw)
         .map(|x| {
             let fx = ((x as f32 + 0.5) * scale_x - 0.5).clamp(0.0, max_x);
@@ -992,7 +941,6 @@ pub fn resize_rgba8_bilinear(
             let sample = |sx: usize, sy: usize| -> [f32; 4] {
                 let i = (sy * sw + sx) * 4;
                 let a = f32::from(src[i + 3]) * INV_255;
-                // 在预乘空间插值，防止透明边缘混入脏色。
                 [
                     f32::from(src[i]) * a,
                     f32::from(src[i + 1]) * a,
@@ -1034,7 +982,6 @@ mod tests {
 
     #[test]
     fn svg_rasterizer_and_splitter_reject_oversized_and_deeply_nested_inputs() {
-        // 超过 1 MiB 上限的 SVG 必须被快速拒绝。
         let mut huge_svg = String::with_capacity(MAX_SVG_INPUT_BYTES + 128);
         huge_svg.push_str(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">"#);
         while huge_svg.len() <= MAX_SVG_INPUT_BYTES {
@@ -1047,7 +994,6 @@ mod tests {
         assert!(layers.primary.is_empty());
         assert!(layers.secondary.is_none());
 
-        // 超过最大嵌套深度的 SVG 在语义拆层时必须安全中止而非无界增长。
         let mut deep_svg = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg">"#);
         for _ in 0..=MAX_SVG_NESTING_DEPTH {
             deep_svg.push_str("<g>");
@@ -1063,7 +1009,6 @@ mod tests {
 
     #[test]
     fn decode_png_rgba8_rejects_decompression_bomb_header() {
-        // 构造合法 PNG 签名与 65535x65535 IHDR，验证在分配像素缓冲前即被拒绝。
         fn crc32(bytes: &[u8]) -> u32 {
             let mut crc: u32 = 0xFFFF_FFFF;
             for &b in bytes {

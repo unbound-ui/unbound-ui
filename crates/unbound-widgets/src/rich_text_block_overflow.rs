@@ -1,7 +1,3 @@
-//! 富文本溢出列容器（`RichTextBlockOverflow`）。
-//!
-//! 对齐 WinUI 3 `RichTextBlockOverflow`：承接主 `RichTextBlock` 溢出的文本流，
-//! 以双列排版方式呈现主列与溢出列，保持 24 态恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,34 +10,22 @@ use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 内部文本列圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const COLUMN_RADIUS: f32 = 4.0;
-/// 外框内边距（逻辑像素）。
 const PANEL_PADDING: f32 = 8.0;
-/// 列内水平文字留白（逻辑像素）。
 const COLUMN_TEXT_INSET: f32 = 8.0;
-/// 列文本字号（对齐 WinUI `Body = 14.0`）。
 const COLUMN_FONT_SIZE: f32 = 14.0;
 
-/// 富文本溢出列描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct RichTextBlockOverflowDesc {
-    /// 容器外框矩形。
     pub rect: Rect,
-    /// 主列（左列）文本。
     pub primary_text: String,
-    /// 溢出列（右列）文本。
     pub overflow_text: String,
-    /// 主列与溢出列之间的水平间距（逻辑像素）。
     pub gap: f32,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl RichTextBlockOverflowDesc {
-    /// 创建富文本溢出列描述符。
     #[must_use]
     pub fn new(
         rect: Rect,
@@ -57,21 +41,18 @@ impl RichTextBlockOverflowDesc {
         }
     }
 
-    /// 设置双列之间的水平间距。
     #[must_use]
     pub fn with_gap(mut self, gap: f32) -> Self {
         self.gap = gap.max(0.0);
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 计算主列与溢出列的布局矩形。
     #[must_use]
     pub fn column_rects(&self) -> (Rect, Rect) {
         let gap = self.gap.max(0.0);
@@ -86,19 +67,16 @@ impl RichTextBlockOverflowDesc {
         (left, right)
     }
 
-    /// 构造标准对等展示示例（左列 `"Column 1 flow"`，右列 `"Overflow column"`，间距 `8.0`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "Column 1 flow", "Overflow column").with_gap(8.0)
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射富文本溢出列图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_rich_text_block_overflow(
     node: u64,
@@ -108,7 +86,6 @@ pub fn emit_rich_text_block_overflow(
     emit_rich_text_block_overflow_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射富文本溢出列图元，并通过外部字形塑形回调绘制双列文本。
 #[must_use]
 pub fn emit_rich_text_block_overflow_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

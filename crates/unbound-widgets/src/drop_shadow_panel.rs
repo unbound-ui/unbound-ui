@@ -1,7 +1,3 @@
-//! 投影面板容器（`DropShadowPanel`）。
-//!
-//! 对齐 WCT `DropShadowPanel`：提供可配置模糊半径与 X/Y 偏移的投影层及前景卡片，
-//! 并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,34 +10,22 @@ use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 前景卡片与投影圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 卡片内缩留白（逻辑像素）。
 const SHADOW_INSET: f32 = 8.0;
-/// 卡片文本字号（逻辑像素）。
 const LABEL_FONT_SIZE: f32 = 13.0;
 
-/// 投影面板容器的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DropShadowPanelDesc {
-    /// 容器外框矩形。
     pub rect: Rect,
-    /// 阴影模糊半径（逻辑像素）。
     pub blur_radius: f32,
-    /// 阴影水平偏移量（逻辑像素）。
     pub offset_x: f32,
-    /// 阴影垂直偏移量（逻辑像素）。
     pub offset_y: f32,
-    /// 内部卡片展示文本。
     pub content_label: String,
-    /// 无障碍名称。
     pub label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl DropShadowPanelDesc {
-    /// 创建投影面板容器描述符。
     #[must_use]
     pub fn new(rect: Rect, content_label: impl Into<String>) -> Self {
         Self {
@@ -55,14 +39,12 @@ impl DropShadowPanelDesc {
         }
     }
 
-    /// 设置阴影模糊半径。
     #[must_use]
     pub const fn with_blur_radius(mut self, blur_radius: f32) -> Self {
         self.blur_radius = blur_radius;
         self
     }
 
-    /// 设置阴影水平与垂直偏移量。
     #[must_use]
     pub const fn with_offset(mut self, offset_x: f32, offset_y: f32) -> Self {
         self.offset_x = offset_x;
@@ -70,14 +52,12 @@ impl DropShadowPanelDesc {
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 计算前景卡片矩形与偏移后的投影底层矩形。
     #[must_use]
     pub fn card_and_shadow_rects(&self) -> (Rect, Rect) {
         let card = Rect::new(
@@ -95,7 +75,6 @@ impl DropShadowPanelDesc {
         (card, shadow)
     }
 
-    /// 与 WCT `DropShadowPanel` 对齐的默认样例描述符（`"DropShadow"`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "DropShadow")
@@ -104,12 +83,10 @@ impl DropShadowPanelDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射投影面板容器图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_drop_shadow_panel(
     node: u64,
@@ -119,7 +96,6 @@ pub fn emit_drop_shadow_panel(
     emit_drop_shadow_panel_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射投影面板容器图元，并通过外部字形塑形回调绘制卡片文本。
 #[must_use]
 pub fn emit_drop_shadow_panel_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -173,7 +149,6 @@ pub fn emit_drop_shadow_panel_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Glyph
     let mut primitives = Vec::with_capacity(3);
     let mut payloads = Vec::new();
 
-    // 偏移投影底层与前景卡片。
     primitives.push(surface(shadow_rect, PANEL_RADIUS, shadow_token, base_z));
     primitives.push(outlined(
         card_rect,

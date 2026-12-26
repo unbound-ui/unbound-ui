@@ -1,65 +1,39 @@
-//! 不可选中文本与卡片的右键复制分层反查与内置菜单组合（ADR-0073）。
-//!
-//! 职责边界：
-//! - 维护内置文本右键菜单稳定语义标识（`builtin.copy_text` / `builtin.select_all`）与能力分档；
-//! - 在不改动 `CONTROL_LAYER` `HitRegion` 的前提下，基于 `unbound_a11y::Semantics` 实现
-//!   「叶子裸文本 > 语义控件（排除 `"Card"`/`"Border"` 等纯占位名）> 容器直属非交互文本聚合」反查；
-//! - 严格过滤密码/敏感字段、`copyable:false` 与空矩形，允许 `disabled: true` 只读文字复制；
-//! - 经 [`MenuComposer`] 声明式装配 `Selectable`（复制+全选）与 `CopyOnly`（仅复制）两档菜单。
-
 use accesskit::Role;
 use unbound_a11y::{A11yNode, Semantics};
 use unbound_devtools::DevToolsStrings;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::{MenuComposer, MenuContribution, MenuItem, MenuSection};
 
-/// 内置文本右键菜单「Cut」项稳定语义标识。
 pub const BUILTIN_CUT_TEXT_MENU_ID: &str = "builtin.cut_text";
-/// 内置文本右键菜单「Copy」项稳定语义标识（ADR-0073）。
 pub const BUILTIN_COPY_TEXT_MENU_ID: &str = "builtin.copy_text";
-/// 内置文本右键菜单「Paste」项稳定语义标识。
 pub const BUILTIN_PASTE_TEXT_MENU_ID: &str = "builtin.paste_text";
-/// 内置文本右键菜单「Select All」项稳定语义标识（ADR-0073）。
 pub const BUILTIN_SELECT_ALL_MENU_ID: &str = "builtin.select_all";
-/// `TextHitSpan::clip_idx` 表示无裁剪节点的哨兵值（与 `unbound_gpu::CLIP_NONE` 对齐）。
 pub const TEXT_CLIP_NONE: u32 = u32::MAX;
 
-/// 单帧内已绘制文本的连续 Arena 命中区间（稳态零 per-string 堆分配）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextHitSpan {
-    /// 文本在逻辑坐标空间中的包围盒。
     pub rect: Rect,
-    /// 绘制时的裁剪节点索引（`TEXT_CLIP_NONE` 表示无裁剪）。
     pub clip_idx: u32,
-    /// 绘制深度 Z 序（数值越大越靠前）。
     pub z: u16,
-    /// 在 `text_arena` 中的 UTF-8 字节起始偏移。
     pub start: usize,
-    /// 在 `text_arena` 中的 UTF-8 字节结束偏移（开区间）。
     pub end: usize,
 }
 
 impl TextHitSpan {
-    /// 返回该命中区间对应的 UTF-8 字节范围。
     #[must_use]
     pub const fn byte_range(&self) -> core::ops::Range<usize> {
         self.start..self.end
     }
 }
 
-/// 帧间复用容量的连续文本 Arena 快照（由 `UiCanvas` 产出并交还 `AppRuntime` 供右键复制反查）。
 #[derive(Debug, Default, Clone)]
 pub struct FrameTextArena {
-    /// 连续存储的未截断 UTF-8 原文缓冲。
     pub text: String,
-    /// 与 `text` 偏移一一对应的命中区间列表。
     pub spans: Vec<TextHitSpan>,
-    /// 对应帧的裁剪节点逻辑 AABB 列表（`[min_x, min_y, max_x, max_y]`）。
     pub clip_aabbs: Vec<[f32; 4]>,
 }
 
 impl FrameTextArena {
-    /// 创建空的文本 Arena 容器。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -69,14 +43,12 @@ impl FrameTextArena {
         }
     }
 
-    /// 清空当前帧内容但保留底层容量，维持稳态零堆分配。
     pub fn clear(&mut self) {
         self.text.clear();
         self.spans.clear();
         self.clip_aabbs.clear();
     }
 
-    /// 取出文本与区间缓冲区供下一帧 `UiCanvas::with_text_arena_bufs` 复用。
     #[must_use]
     pub fn take_bufs(&mut self) -> (String, Vec<TextHitSpan>) {
         (
@@ -85,7 +57,6 @@ impl FrameTextArena {
         )
     }
 
-    /// 接收本帧 `UiCanvas` 产出的连续文本 Arena 缓冲区与裁剪 AABB 列表（覆盖替换）。
     pub fn replace_from_bufs(
         &mut self,
         text: String,
@@ -97,10 +68,6 @@ impl FrameTextArena {
         self.clip_aabbs = clip_aabbs;
     }
 
-    /// 在当前帧已有数据基础上共存追加文本 Arena 缓冲区，并对 `clip_idx` 做基址偏移重映射。
-    ///
-    /// 若当前 Arena 为空则直接接管输入缓冲以保持零拷贝快速路径；若非空则追加并重映射
-    /// `start`/`end` 与 `clip_idx`，越界或溢出时降级为 `TEXT_CLIP_NONE`。
     pub fn extend_from_bufs(
         &mut self,
         text: String,
@@ -132,7 +99,6 @@ impl FrameTextArena {
         }
     }
 
-    /// 追加单条裁剪 AABB 并返回其索引（对尾部连续相同矩形做 O(1) 去重）。
     pub fn push_clip_aabb(&mut self, aabb: [f32; 4]) -> u32 {
         if let Some(last) = self.clip_aabbs.last()
             && *last == aabb
@@ -151,7 +117,6 @@ impl FrameTextArena {
         idx
     }
 
-    /// 追加单条未截断文本命中区间（与 `view.set_frame_text_arena` 共存，绝不清空覆盖）。
     pub fn push_span(&mut self, rect: Rect, clip_idx: u32, z: u16, text: &str) {
         if text.is_empty() || rect.width() <= 0.0 || rect.height() <= 0.0 {
             return;
@@ -174,13 +139,11 @@ impl FrameTextArena {
         });
     }
 
-    /// 判断当前帧是否未记录任何文本命中区间。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.spans.is_empty()
     }
 
-    /// 按顶层 Z 序优先与裁剪可见性查询给定逻辑坐标命中的未截断文本原文。
     #[must_use]
     pub fn hit_test(&self, pos: Vec2) -> Option<&str> {
         let mut best: Option<&TextHitSpan> = None;
@@ -217,29 +180,21 @@ impl FrameTextArena {
     }
 }
 
-/// 内置文本右键菜单语义分组。
 const BUILTIN_TEXT_MENU_SECTION: MenuSection = MenuSection::new("builtin.text", 0);
 
-/// 内置文本右键菜单能力分档。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BuiltinTextContextMenuMode {
-    /// 显式可编辑输入控件：显示剪切、复制、粘贴与全选。
     Editable,
-    /// 既有 6 类可选中文本控件：显示复制与全选，维持选区优先复制。
     Selectable,
-    /// 不可选中静态文本与卡片聚合：仅显示复制，隐藏无效的全选按钮。
     CopyOnly,
-    /// 无可复制文本或命中敏感/禁复制节点时的系统组兜底：不含复制/全选，仅由 `emit_context_menu` 注入尾部系统组。
     SystemOnly,
 }
 
-/// 声明式装配内置文本右键菜单所需的上下文。
 pub(crate) struct BuiltinTextMenuCtx<'a> {
     pub mode: BuiltinTextContextMenuMode,
     pub strings: &'a DevToolsStrings,
 }
 
-/// 经 ADR-0073 [`MenuComposer`] 装配内置文本右键菜单条目。
 #[must_use]
 pub(crate) fn compose_builtin_text_menu_items(
     mode: BuiltinTextContextMenuMode,
@@ -311,7 +266,6 @@ pub(crate) fn compose_builtin_text_menu_items(
     composer.compose(&ctx)
 }
 
-/// 判断语义标签是否为纯占位容器名（不应单独作为复制结果）。
 #[must_use]
 pub(crate) fn is_placeholder_semantic_label(label: &str) -> bool {
     let trimmed = label.trim();
@@ -336,7 +290,6 @@ pub(crate) fn is_placeholder_semantic_label(label: &str) -> bool {
     )
 }
 
-/// 判断无障碍角色是否属于交互式控件（容器聚合时跳过，不跨层吞并按钮/输入框文案）。
 #[must_use]
 pub(crate) const fn is_interactive_role(role: Role) -> bool {
     matches!(
@@ -360,13 +313,11 @@ pub(crate) const fn is_interactive_role(role: Role) -> bool {
     )
 }
 
-/// 判断无障碍节点是否为叶子裸文本角色（`A11yNode::static_text` 映射到 `Role::Label`）。
 #[must_use]
 pub(crate) const fn is_leaf_text_role(role: Role) -> bool {
     matches!(role, Role::Label | Role::Paragraph)
 }
 
-/// 判断无障碍节点是否属于密码/敏感或显式禁止复制节点。
 #[must_use]
 pub(crate) fn is_sensitive_a11y_node(node: &A11yNode) -> bool {
     node.role == Role::PasswordInput
@@ -376,7 +327,6 @@ pub(crate) fn is_sensitive_a11y_node(node: &A11yNode) -> bool {
             .any(|tag| tag == "password" || tag == "sensitive" || tag == "copyable:false")
 }
 
-/// 判断无障碍节点是否为展开项头部（仅聚合自身三字段，不递归展开区子项）。
 #[must_use]
 fn is_expander_node(node: &A11yNode) -> bool {
     node.expanded.is_some()
@@ -386,7 +336,6 @@ fn is_expander_node(node: &A11yNode) -> bool {
             .any(|tag| tag == "settings-expander" || tag == "SettingsExpander")
 }
 
-/// 按 `label → description → value` 顺序以 `\n` 去重拼接非空字段。
 #[must_use]
 pub(crate) fn join_unique_fields(label: &str, description: &str, value: &str) -> Option<String> {
     let mut parts: Vec<&str> = Vec::with_capacity(3);
@@ -406,7 +355,6 @@ pub(crate) fn join_unique_fields(label: &str, description: &str, value: &str) ->
     }
 }
 
-/// 提取单个非占位语义节点自身的可复制文本。
 #[must_use]
 fn node_own_copy_text(node: &A11yNode) -> Option<String> {
     if is_sensitive_a11y_node(node) {
@@ -420,13 +368,11 @@ fn node_own_copy_text(node: &A11yNode) -> Option<String> {
     join_unique_fields(label, &node.description, &node.value)
 }
 
-/// 判断节点几何是否非空且包含给定锚点。
 #[inline]
 fn node_contains_anchor(node: &A11yNode, pos: Vec2) -> bool {
     node.bounds.size.x > 0.0 && node.bounds.size.y > 0.0 && node.bounds.contains_point(pos)
 }
 
-/// 聚合容器直属非交互子节点文本（仅 1 层，不跨层吞并按钮/输入框等交互子控件）。
 #[must_use]
 fn aggregate_direct_non_interactive_text(
     semantics: &Semantics,
@@ -457,26 +403,18 @@ fn aggregate_direct_non_interactive_text(
     }
 }
 
-/// 在给定锚点与命中节点键上执行分层几何反查（仅覆盖优先级 2–4，优先级 1 由调用方先行判断）。
-///
-/// 优先级：
-/// 1. 叶子裸文本（`Label` / `StaticText` / `Paragraph`）；
-/// 2. 语义控件/节点（排除 `"Card"` / `"Border"` 等纯占位名；`SettingsExpander` 仅聚头部三字段）；
-/// 3. 容器直属非交互文本聚合（1 层，不吞并交互子控件）。
 #[must_use]
 pub(crate) fn resolve_a11y_copy_text(
     semantics: &Semantics,
     start_key: u64,
     pos: Vec2,
 ) -> Option<(u64, String)> {
-    // 若直接命中的节点自身是敏感节点，禁止向其复制或穿透泄露。
     if let Some(hit) = semantics.get(start_key) {
         if is_sensitive_a11y_node(hit) {
             return None;
         }
     }
 
-    // 优先检查命中的叶子裸文本及其子节点（允许右键落在包裹容器内但点在裸文本上）。
     let mut best_leaf: Option<(u64, i32, f32, String)> = None;
     let mut candidates = vec![start_key];
     candidates.extend_from_slice(semantics.children_of(start_key));
@@ -505,7 +443,6 @@ pub(crate) fn resolve_a11y_copy_text(
         return Some((id, text));
     }
 
-    // 回退至命中节点自身及祖先链：先语义控件三字段，再容器直属非交互文本聚合。
     let mut cur = Some(start_key);
     let mut depth = 0usize;
     while let Some(id) = cur {
@@ -628,7 +565,6 @@ mod tests {
         sem.upsert(23, btn);
         sem.set_children(20, &[21, 22, 23]);
 
-        // 点击卡片空白区时，仅聚合直属非交互文本，不吞并 Button。
         let hit = resolve_a11y_copy_text(&sem, 20, Vec2::new(190.0, 80.0));
         assert_eq!(
             hit,
@@ -732,7 +668,6 @@ mod tests {
             arena.hit_test(Vec2::new(20.0, 120.0)),
             Some("EmittedInline")
         );
-        // 相同 clip 尾部 O(1) 去重不重复扩容。
         assert_eq!(arena.push_clip_aabb([0.0, 100.0, 200.0, 140.0]), clip_idx);
         assert_eq!(arena.clip_aabbs.len(), 3);
     }

@@ -1,5 +1,3 @@
-//! `ScaleOsd` 运行时托管生命周期、交互闭环、`Ctrl+滚轮` 画布优先仲裁与多窗独立性集成测试（ADR-0081 / #1008）。
-
 use unbound_app::prelude::*;
 use unbound_app::{
     AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome,
@@ -79,7 +77,6 @@ impl Application for ScaleOsdTestApp {
     }
 
     fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
-        // 可选交互式自定义 GPU 视口（位于左上 300x300 区域）。
         if state.show_custom_viewport {
             let desc = CustomViewportDesc::new(ViewportId::new(1))
                 .with_size(Vec2::new(300.0, 300.0))
@@ -88,7 +85,6 @@ impl Application for ScaleOsdTestApp {
             return;
         }
         if state.consume_canvas_wheel {
-            // 左侧画布区域（用于测试 Ctrl+滚轮 消费优先仲裁），与右侧普通区域无重叠。
             view.button(
                 CANVAS_KEY,
                 ButtonDesc::new(Rect::new(20.0, 20.0, 300.0, 300.0), "Canvas"),
@@ -98,7 +94,6 @@ impl Application for ScaleOsdTestApp {
                 ButtonDesc::new(Rect::new(400.0, 20.0, 560.0, 540.0), "Background Action"),
             );
         } else {
-            // 全宽业务按钮（覆盖窗口外部点击与中心胶囊后方区域）。
             view.button(
                 BG_BUTTON_KEY,
                 ButtonDesc::new(
@@ -115,7 +110,6 @@ impl Application for ScaleOsdTestApp {
         frame: &ScaleOsdFrame,
         _view: &mut ViewBuilder<'_>,
     ) -> bool {
-        // 记录回调被触发次数通过返回值与 state 无关，这里直接返回配置值。
         let _ = frame.formatted_percentage();
         self.custom_draw_takeover
     }
@@ -132,7 +126,6 @@ fn silent_sync_same_value_and_boundary_wake_semantics() {
     let mut rt = new_runtime(ScaleOsdTestApp::default());
     rt.set_reduced_motion(true);
 
-    // 1. 冷启动静默同步：更新缩放比与视口，但不唤醒 ScaleOsd。
     let silent = rt.context_mut().set_ui_scale_silent(1.5);
     assert!((silent - 1.5).abs() < 1e-4);
     assert!(!rt.context().is_scale_osd_visible());
@@ -150,12 +143,10 @@ fn silent_sync_same_value_and_boundary_wake_semantics() {
         "silent sync must not emit ScaleOsd semantic node"
     );
 
-    // 2. 传入相同缩放值不无故闪现。
     let same = rt.context_mut().set_ui_scale(1.5);
     assert!((same - 1.5).abs() < 1e-4);
     assert!(!rt.context().is_scale_osd_visible());
 
-    // 3. 缩放值实际变更时唤醒 ScaleOsd，并自动发射 OverlaySurface、背板与语义播报。
     let changed = rt.context_mut().set_ui_scale(1.75);
     assert!((changed - 1.75).abs() < 1e-4);
     assert!(rt.context().is_scale_osd_visible());
@@ -174,7 +165,6 @@ fn silent_sync_same_value_and_boundary_wake_semantics() {
         .expect("visible ScaleOsd should publish a11y status node");
     assert_eq!(sem.value, "175%");
 
-    // 4. 撞击 100% 下限边界与 350% 上限边界时，step_ui_scale 仍唤醒浮层。
     let _ = rt.context_mut().set_ui_scale_silent(1.0);
     rt.context_mut().dismiss_scale_osd();
     assert!(!rt.context().is_scale_osd_visible());
@@ -205,16 +195,13 @@ fn auto_fade_out_1600ms_and_reduced_motion_behavior() {
     assert!(rt.context().is_scale_osd_visible());
     assert!(rt.context().is_scale_osd_animating());
 
-    // 淡入至 1.0 不透明度。
     let _ = rt.frame(0.15);
     assert!((rt.context().scale_osd_opacity() - 1.0).abs() < 1e-4);
     assert!(rt.context().is_scale_osd_visible());
 
-    // 推进剩余主倒计时至 1.6s 到期，进入平滑淡出阶段。
     let _ = rt.frame(1.46);
     assert!(rt.context().is_scale_osd_visible());
     assert!(rt.context().is_scale_osd_animating());
-    // 再推进一半淡出时长，不透明度处于 (0, 1) 之间。
     let _ = rt.frame(0.11);
     let mid_opacity = rt.context().scale_osd_opacity();
     assert!(
@@ -222,13 +209,11 @@ fn auto_fade_out_1600ms_and_reduced_motion_behavior() {
         "expected smooth fade-out opacity between 0 and 1, got {mid_opacity}"
     );
 
-    // 淡出完成后彻底隐藏并停止动画保活。
     let _ = rt.frame(0.2);
     assert!(!rt.context().is_scale_osd_visible());
     assert!(!rt.context().is_scale_osd_animating());
     assert_eq!(rt.context().scale_osd_opacity(), 0.0);
 
-    // 减弱动画模式：瞬间 1.0，1.6s 后瞬间隐藏。
     rt.set_reduced_motion(true);
     let _ = rt.context_mut().set_ui_scale(1.5);
     assert!((rt.context().scale_osd_opacity() - 1.0).abs() < 1e-4);
@@ -246,7 +231,6 @@ fn hover_pauses_countdown_800ms_exit_and_window_blur_resumes() {
     let _ = rt.frame(0.0);
     let frame = rt.context().scale_osd_frame().expect("ScaleOsd visible");
 
-    // 指针移入胶囊：暂停倒计时且停止动画保活。
     rt.pointer_move(frame.pill_rect.center());
     assert!(rt.context().scale_osd_state().is_hovered());
     assert!(!rt.context().is_scale_osd_animating());
@@ -258,7 +242,6 @@ fn hover_pauses_countdown_800ms_exit_and_window_blur_resumes() {
         paused_remaining
     );
 
-    // 指针移出胶囊：切入 800ms 短倒计时。
     rt.pointer_move(Vec2::new(5.0, 5.0));
     assert!(!rt.context().scale_osd_state().is_hovered());
     assert_eq!(rt.context().scale_osd_state().remaining_ms(), 800);
@@ -268,7 +251,6 @@ fn hover_pauses_countdown_800ms_exit_and_window_blur_resumes() {
     let _ = rt.frame(0.35);
     assert!(!rt.context().is_scale_osd_visible());
 
-    // 再次唤醒并悬停后触发窗口失焦：立即解除悬停并恢复倒计时。
     let _ = rt.context_mut().set_ui_scale(1.5);
     let _ = rt.frame(0.0);
     let frame = rt.context().scale_osd_frame().expect("ScaleOsd visible");
@@ -291,14 +273,12 @@ fn pill_buttons_adjust_scale_and_consume_clicks_while_outside_click_passes_throu
     let _ = rt.frame(0.0);
     let frame = rt.context().scale_osd_frame().expect("ScaleOsd visible");
 
-    // 1. 点击 `+` 按钮：放大一档至 150%，且不透传到背景按钮。
     let clicks_before = rt.state().bg_clicks;
     rt.pointer_down(frame.zoom_in_rect.center(), PointerButton::Left);
     rt.pointer_up(frame.zoom_in_rect.center(), PointerButton::Left);
     assert!((rt.context().ui_scale - 1.5).abs() < 1e-4);
     assert_eq!(rt.state().bg_clicks, clicks_before);
 
-    // 2. 点击 `-` 按钮：缩小一档回 125%，不透传。
     let _ = rt.frame(0.0);
     let frame = rt.context().scale_osd_frame().expect("ScaleOsd visible");
     rt.pointer_down(frame.zoom_out_rect.center(), PointerButton::Left);
@@ -306,7 +286,6 @@ fn pill_buttons_adjust_scale_and_consume_clicks_while_outside_click_passes_throu
     assert!((rt.context().ui_scale - 1.25).abs() < 1e-4);
     assert_eq!(rt.state().bg_clicks, clicks_before);
 
-    // 3. 点击中央复位区：恢复 100%，不透传。
     let _ = rt.frame(0.0);
     let frame = rt.context().scale_osd_frame().expect("ScaleOsd visible");
     rt.pointer_down(frame.reset_rect.center(), PointerButton::Left);
@@ -314,7 +293,6 @@ fn pill_buttons_adjust_scale_and_consume_clicks_while_outside_click_passes_throu
     assert!((rt.context().ui_scale - 1.0).abs() < 1e-4);
     assert_eq!(rt.state().bg_clicks, clicks_before);
 
-    // 4. 在 100% 时点击外部业务区域：业务按钮正常收到点击，同时 ScaleOsd 立即收起。
     let outside = Vec2::new(40.0, 40.0);
     rt.pointer_down(outside, PointerButton::Left);
     rt.pointer_up(outside, PointerButton::Left);
@@ -334,7 +312,6 @@ fn escape_dismisses_scale_osd_without_breaking_modal_priority() {
     let mut rt = new_runtime(ScaleOsdTestApp::default());
     rt.set_reduced_motion(true);
 
-    // 无模态时按 Esc 立即关闭 ScaleOsd。
     let _ = rt.context_mut().set_ui_scale(1.5);
     assert!(rt.context().is_scale_osd_visible());
     let (_, consumed) =
@@ -342,7 +319,6 @@ fn escape_dismisses_scale_osd_without_breaking_modal_priority() {
     assert!(consumed);
     assert!(!rt.context().is_scale_osd_visible());
 
-    // 同时存在模态浮层与 ScaleOsd 时：首按 Esc 先关模态，次按 Esc 再关 ScaleOsd。
     let _ = rt.context_mut().set_ui_scale(1.75);
     let _ = rt.open_overlay(OverlayEntry::modal(
         MODAL_OVERLAY_KEY,
@@ -376,7 +352,6 @@ fn ctrl_wheel_canvas_and_3d_viewport_priority_and_config_toggle() {
         ..Modifiers::default()
     };
 
-    // 1. 画布消费 Ctrl+滚轮：优先由画布处理，不触发全局 UI 缩放与 ScaleOsd。
     let mut rt_canvas = new_runtime(ScaleOsdTestApp {
         consume_canvas_wheel: true,
         ..Default::default()
@@ -387,7 +362,6 @@ fn ctrl_wheel_canvas_and_3d_viewport_priority_and_config_toggle() {
     assert!((rt_canvas.context().ui_scale - 1.0).abs() < 1e-4);
     assert!(!rt_canvas.context().is_scale_osd_visible());
 
-    // 2. 交互式自定义 GPU 视口消费 Ctrl+滚轮：不触发全局 UI 缩放与 ScaleOsd。
     let mut rt_vp = new_runtime(ScaleOsdTestApp {
         show_custom_viewport: true,
         ..Default::default()
@@ -402,12 +376,10 @@ fn ctrl_wheel_canvas_and_3d_viewport_priority_and_config_toggle() {
         "interactive custom viewport must receive wheel event"
     );
 
-    // 3. 普通区域未消费 Ctrl+滚轮：回落全局 UI 缩放并唤醒 ScaleOsd。
     let _ = rt_canvas.wheel(Vec2::new(800.0, 450.0), Vec2::new(0.0, 1.0));
     assert!((rt_canvas.context().ui_scale - 1.25).abs() < 1e-4);
     assert!(rt_canvas.context().is_scale_osd_visible());
 
-    // 4. 关闭 ctrl_wheel_zoom 配置后：普通区域 Ctrl+滚轮不再缩放全局 UI。
     rt_canvas.context_mut().dismiss_scale_osd();
     rt_canvas
         .context_mut()
@@ -416,7 +388,6 @@ fn ctrl_wheel_canvas_and_3d_viewport_priority_and_config_toggle() {
     assert!((rt_canvas.context().ui_scale - 1.25).abs() < 1e-4);
     assert!(!rt_canvas.context().is_scale_osd_visible());
 
-    // 5. ScaleOsdConfig::disabled() 同步关闭 ctrl_wheel_zoom：普通区域 Ctrl+滚轮不再缩放全局 UI 也不唤醒浮层。
     rt_canvas
         .context_mut()
         .set_scale_osd_config(ScaleOsdConfig::disabled());
@@ -428,7 +399,6 @@ fn ctrl_wheel_canvas_and_3d_viewport_priority_and_config_toggle() {
 
 #[test]
 fn multi_window_independence_disable_switch_fallback_and_custom_draw_hook() {
-    // 1. 多窗独立性：窗口 1 缩放唤醒浮层不影响窗口 2。
     let mut win1 = new_runtime(ScaleOsdTestApp::default());
     let mut win2 = new_runtime(ScaleOsdTestApp::default());
     let _ = win1.context_mut().step_ui_scale(1);
@@ -437,7 +407,6 @@ fn multi_window_independence_disable_switch_fallback_and_custom_draw_hook() {
     assert!(!win2.context().is_scale_osd_visible());
     assert!((win2.context().ui_scale - 1.0).abs() < 1e-4);
 
-    // 2. 禁用开关：立即隐藏并阻止后续缩放唤醒。
     win1.context_mut().set_scale_osd_enabled(false);
     assert!(!win1.context().scale_osd_enabled());
     assert!(!win1.context().is_scale_osd_visible());
@@ -445,7 +414,6 @@ fn multi_window_independence_disable_switch_fallback_and_custom_draw_hook() {
     assert!((win1.context().ui_scale - 1.5).abs() < 1e-4);
     assert!(!win1.context().is_scale_osd_visible());
 
-    // 3. 关闭透明效果与高对比度主题：回退纯色底板（不提交亚克力 BackdropRequest）。
     win2.context_mut().set_transparency_enabled(false);
     win2.context_mut()
         .set_scale_osd_config(ScaleOsdConfig::default().with_anchor(RectAnchor::BottomRight));
@@ -463,7 +431,6 @@ fn multi_window_independence_disable_switch_fallback_and_custom_draw_hook() {
         "solid fallback ScaleOsd must still render and publish a11y status"
     );
 
-    // 4. 自定义外观渲染钩子：返回 true 时接管绘制并跳过默认 emit_scale_osd。
     let mut custom_rt = new_runtime(ScaleOsdTestApp {
         custom_draw_takeover: true,
         ..Default::default()
@@ -487,7 +454,6 @@ fn scale_osd_pill_button_click_dispatches_ui_scale_changed_and_preserves_hover()
     let _ = rt.context_mut().set_ui_scale(1.25);
     let _ = rt.frame(0.0);
 
-    // 1. 点击 `+`：缩放升至 1.50，派发 AppEvent::UiScaleChanged { scale: 1.50 }，且换算后指针仍保持悬停。
     let frame_125 = rt.context().scale_osd_frame().expect("OSD visible at 125%");
     let plus_pt = frame_125.zoom_in_rect.center();
     let _ = rt.pointer_move(plus_pt);
@@ -501,7 +467,6 @@ fn scale_osd_pill_button_click_dispatches_ui_scale_changed_and_preserves_hover()
         "hover must stay active after pill zoom-in rescales pointer coordinates"
     );
 
-    // 2. 点击复位区：缩放回到 1.00，派发 AppEvent::UiScaleChanged { scale: 1.0 }。
     let frame_150 = rt.context().scale_osd_frame().expect("OSD visible at 150%");
     let reset_pt = frame_150.reset_rect.center();
     let _ = rt.pointer_move(reset_pt);
@@ -511,7 +476,6 @@ fn scale_osd_pill_button_click_dispatches_ui_scale_changed_and_preserves_hover()
     assert_eq!(rt.state().scale_changed_events.len(), 2);
     assert!((rt.state().scale_changed_events[1] - 1.0).abs() < 1e-4);
 
-    // 3. 在 100% 下点击禁用的 `-`：缩放不变且不得派发多余的 UiScaleChanged 事件。
     let frame_100 = rt.context().scale_osd_frame().expect("OSD visible at 100%");
     let minus_pt = frame_100.zoom_out_rect.center();
     let _ = rt.pointer_move(minus_pt);

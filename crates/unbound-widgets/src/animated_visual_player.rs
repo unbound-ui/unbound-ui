@@ -1,7 +1,3 @@
-//! 矢量动画播放器（`AnimatedVisualPlayer`）。
-//!
-//! 对齐 WinUI 3 `AnimatedVisualPlayer`：以 `CARD_BG`/`CARD_BORDER` 承载静止矢量首帧几何
-//! 与底部进度指示条，并在 24 态下维持恒定图元数。
 
 use std::f32::consts::TAU;
 
@@ -16,32 +12,21 @@ use crate::primitive::{arc_stroke, curve_stroke, glyphs as emit_glyphs, outlined
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 内部进度条圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const BAR_RADIUS: f32 = 4.0;
-/// 容器内边距（逻辑像素）。
 const PANEL_PADDING: f32 = 8.0;
-/// 进度条高度（逻辑像素）。
 const PROGRESS_HEIGHT: f32 = 4.0;
-/// 标签字号（逻辑像素）。
 const LABEL_FONT_SIZE: f32 = 12.0;
 
-/// 矢量动画播放器描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnimatedVisualPlayerDesc {
-    /// 播放器外框矩形。
     pub rect: Rect,
-    /// 动画源展示标签。
     pub label: String,
-    /// 当前播放进度比例（`0.0..=1.0`）。
     pub progress: f32,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl AnimatedVisualPlayerDesc {
-    /// 创建矢量动画播放器描述符。
     #[must_use]
     pub fn new(rect: Rect, label: impl Into<String>) -> Self {
         Self {
@@ -52,33 +37,28 @@ impl AnimatedVisualPlayerDesc {
         }
     }
 
-    /// 设置动画播放进度（自动钳制到 `0.0..=1.0`）。
     #[must_use]
     pub fn with_progress(mut self, progress: f32) -> Self {
         self.progress = progress.clamp(0.0, 1.0);
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（`"Lottie Frame"`，进度 `25%`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "Lottie Frame").with_progress(0.25)
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射矢量动画播放器图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_animated_visual_player(
     node: u64,
@@ -88,7 +68,6 @@ pub fn emit_animated_visual_player(
     emit_animated_visual_player_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射矢量动画播放器图元，并通过外部字形塑形回调绘制动画源标签。
 #[must_use]
 pub fn emit_animated_visual_player_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -161,7 +140,6 @@ pub fn emit_animated_visual_player_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<
     let layer_z = base_z.saturating_add(1);
     let glyph_z = base_z.saturating_add(2);
 
-    // 静止矢量首帧几何：外圆弧 + 内交叉矢量折线。
     arc_stroke(
         [cx, cy],
         radius,

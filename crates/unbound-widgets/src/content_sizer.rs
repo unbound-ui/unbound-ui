@@ -1,7 +1,3 @@
-//! 内容调尺寸手柄（`ContentSizer`）。
-//!
-//! 对齐 Windows Community Toolkit 8.2 `ContentSizer`：附着在任意目标元素边缘，
-//! 通过拖拽实时调节目标容器的宽/高（支持 `orientation` 与 `is_drag_inverted`）。
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode};
@@ -14,36 +10,23 @@ use crate::property_sizer::SizerOrientation;
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 手柄胶囊圆角半径。
 const THUMB_RADIUS: f32 = 2.0;
-/// 手柄胶囊默认粗细（逻辑像素）。
 const THUMB_THICKNESS: f32 = 4.0;
-/// 手柄胶囊默认长度（逻辑像素）。
 const THUMB_LENGTH: f32 = 24.0;
 
-/// 内容调尺寸手柄的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContentSizerDesc {
-    /// 手柄命中与绘制矩形。
     pub rect: Rect,
-    /// 方向（默认垂直条，调节目标元素宽度）。
     pub orientation: SizerOrientation,
-    /// 当前目标元素尺寸（逻辑像素）。
     pub target_extent: f32,
-    /// 最小允许尺寸。
     pub min_extent: f32,
-    /// 最大允许尺寸。
     pub max_extent: f32,
-    /// 是否反转拖拽方向。
     pub is_drag_inverted: bool,
-    /// 无障碍名称。
     pub label: String,
-    /// 绘制深度。
     pub z: f32,
 }
 
 impl ContentSizerDesc {
-    /// 创建内容调尺寸手柄描述符。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -58,14 +41,12 @@ impl ContentSizerDesc {
         }
     }
 
-    /// 设置手柄方向。
     #[must_use]
     pub const fn with_orientation(mut self, orientation: SizerOrientation) -> Self {
         self.orientation = orientation;
         self
     }
 
-    /// 设置目标尺寸及上下界。
     #[must_use]
     pub const fn with_extent_bounds(mut self, target: f32, min: f32, max: f32) -> Self {
         self.target_extent = target;
@@ -74,33 +55,28 @@ impl ContentSizerDesc {
         self
     }
 
-    /// 设置是否反转拖拽方向。
     #[must_use]
     pub const fn with_drag_inverted(mut self, inverted: bool) -> Self {
         self.is_drag_inverted = inverted;
         self
     }
 
-    /// 根据拖拽增量计算新的目标尺寸。
     #[must_use]
     pub fn resized_extent(&self, delta: f32) -> f32 {
         let signed = if self.is_drag_inverted { -delta } else { delta };
         (self.target_extent + signed).clamp(self.min_extent, self.max_extent)
     }
 
-    /// 与 WinUI 3 WCT `ContentSizer` 1:1 像素对齐的默认样例描述符。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect).with_orientation(SizerOrientation::Vertical)
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射内容调尺寸手柄图元。
 #[must_use]
 pub fn emit_content_sizer(
     node: u64,

@@ -1,13 +1,3 @@
-//! 理论极限空壳探针（ADR-0092）：最小化原生窗口 / 无头离屏 Vulkan 设备初始化与首帧清屏呈现基准。
-//!
-//! 用途：
-//! * 在云端热机与真机上测算目标硬件/驱动的「OS 进程创建 + Vulkan 设备/交换链 + 首帧清屏 Present」
-//!   物理理论下限，为框架及自举展台的启动追速提供客观标尺；
-//! * Windows 桌面环境下默认创建极简原生 Win32 窗口（零框架/事件循环样板）并通过 `Swapchain`
-//!   完成首帧清屏呈现；
-//! * Linux 或显式传入 `--headless` 时自动走无头离屏 Vulkan 图像清屏并等待围栏完成，兼容无头软光栅环境；
-//! * 结束时向 stdout 输出与 `StartupTrace` 对齐的单行 JSON 里程碑。
-
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::fmt::Write as _;
@@ -19,7 +9,6 @@ use unbound_gpu::{Gpu, GpuConfig, GpuError, MemoryKind, TestGpuMode};
 #[cfg(windows)]
 use unbound_gpu::{PresentConfig, Surface, Swapchain};
 
-/// 命令行运行配置。
 #[derive(Clone, Copy, Debug)]
 struct ProbeArgs {
     headless: bool,
@@ -39,7 +28,6 @@ impl Default for ProbeArgs {
     }
 }
 
-/// 解析空壳探针命令行参数。
 fn parse_args() -> ProbeArgs {
     let mut cfg = ProbeArgs::default();
     let mut iter = std::env::args().skip(1);
@@ -73,14 +61,12 @@ fn parse_args() -> ProbeArgs {
     cfg
 }
 
-/// 将时长换算为保留三位小数的毫秒值。
 #[inline]
 fn to_ms(d: Duration) -> f64 {
     let raw = d.as_secs_f64() * 1_000.0;
     (raw * 1_000.0).round() / 1_000.0
 }
 
-/// 进程启动锚定计时器（t=0 为操作系统进程真实创建时间）。
 struct ProbeClock {
     base_offset: Duration,
     anchor: Instant,
@@ -104,7 +90,6 @@ impl ProbeClock {
     }
 }
 
-/// 查询操作系统进程创建时间至今的偏移量。
 fn query_process_start_offset() -> Option<Duration> {
     #[cfg(windows)]
     {
@@ -191,7 +176,6 @@ fn query_process_start_offset() -> Option<Duration> {
     }
 }
 
-/// 将 JSON 字符串值中的特殊字符进行最小安全转义。
 fn escape_json_str(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
@@ -210,7 +194,6 @@ fn escape_json_str(input: &str) -> String {
     out
 }
 
-/// 提取 Vulkan 物理设备可读名称。
 fn gpu_device_name(gpu: &Gpu) -> String {
     let raw = &gpu.properties.device_name;
     let len = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
@@ -218,7 +201,6 @@ fn gpu_device_name(gpu: &Gpu) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// 探针输出汇总结构。
 struct ProbeOutcome {
     mode: &'static str,
     device_name: String,
@@ -254,7 +236,6 @@ impl ProbeOutcome {
     }
 }
 
-/// 无头离屏清屏路径：创建 Vulkan 设备与离屏图像，执行单次清屏提交并等待围栏完成。
 fn run_headless_probe(
     args: ProbeArgs,
     clock: &mut ProbeClock,
@@ -456,7 +437,6 @@ fn run_headless_probe(
     })
 }
 
-/// Windows 最小原生窗口 + Vulkan 交换链清屏呈现路径。
 #[cfg(windows)]
 fn run_win32_windowed_probe(
     args: ProbeArgs,

@@ -1,4 +1,3 @@
-//! 双面板日期范围选择器（DateRangePicker），支持预设范围与悬停预览。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -12,24 +11,17 @@ use crate::primitive::{glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, OverlayElevationTier, PointerPhase, SurfaceChrome, WidgetOutput};
 
-/// 弹出层圆角半径。对齐 WinUI `OverlayCornerRadius = 8`（FlyoutPresenter）。
 pub const DATE_RANGE_RADIUS: f32 = 8.0;
-/// 月份面板与预设胶囊的圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
 pub const DATE_RANGE_ITEM_RADIUS: f32 = 4.0;
-/// 弹出层阴影模糊半径。对应 WinUI `FlyoutPresenter.IsDefaultShadowEnabled = True`。
 pub const DATE_RANGE_SHADOW: f32 = 24.0;
 
-/// 闭区间 `[start, end]` 日期范围。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct DateRange {
-    /// 起始日期。
     pub start: NaiveDate,
-    /// 结束日期。
     pub end: NaiveDate,
 }
 
 impl DateRange {
-    /// 归一化 `[a, b]`，确保 `start <= end`。
     #[must_use]
     pub fn ordered(a: NaiveDate, b: NaiveDate) -> Self {
         if (a.year, a.month, a.day) <= (b.year, b.month, b.day) {
@@ -40,17 +32,13 @@ impl DateRange {
     }
 }
 
-/// [`DateRangePickerDesc`] 的交互状态。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DateRangePickerState {
-    /// 若两端点均已选择，则为已选范围。
     pub range: Option<DateRange>,
-    /// 选择第二个端点时的进行中锚点日期。
     pub pending_start: Option<NaiveDate>,
 }
 
 impl DateRangePickerState {
-    /// 处理点击 `date`：首次点击设置 `pending_start`，第二次点击设置 `range`。
     pub fn pick(&mut self, date: NaiveDate) {
         if let Some(start) = self.pending_start.take() {
             self.range = Some(DateRange::ordered(start, date));
@@ -60,21 +48,15 @@ impl DateRangePickerState {
     }
 }
 
-/// 双月 [`DateRangePicker`] 描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DateRangePickerDesc {
-    /// 边界矩形。
     pub rect: Rect,
-    /// 已选日期范围。
     pub range: Option<DateRange>,
-    /// 无障碍标签。
     pub label: String,
-    /// 基础 z-index。
     pub z: u16,
 }
 
 impl DateRangePickerDesc {
-    /// 创建日期范围选择器描述符。
     #[must_use]
     pub fn new(rect: Rect, range: Option<DateRange>) -> Self {
         Self {
@@ -86,19 +68,16 @@ impl DateRangePickerDesc {
     }
 }
 
-/// 日期范围预设胶囊（`0..3`）的确定性子节点 ID。
 #[must_use]
 pub const fn date_range_preset_node(node: u64, index: usize) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x600 + index as u64)
 }
 
-/// 日期范围月份面板（`0..2`）的确定性子节点 ID。
 #[must_use]
 pub const fn date_range_panel_node(node: u64, panel: usize) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x610 + panel as u64)
 }
 
-/// 发射双面板日期范围选择器（外框底板经 `SurfaceChrome::overlay` 提交，内部含 3 预设胶囊 + 2 月份面板 + 1 范围高亮）。
 #[must_use]
 pub fn emit_date_range_picker(
     node: u64,
@@ -110,7 +89,6 @@ pub fn emit_date_range_picker(
     let mut payloads = Vec::with_capacity(label_glyphs.len());
 
     let hovered = state.phase == PointerPhase::Hovered;
-    // WinUI 浮层外框统一走 SurfaceChrome::overlay 与 Flyout 海拔阴影阶梯。
     let mut chrome = SurfaceChrome::overlay(desc.rect, desc.z)
         .with_node(node)
         .with_radius(DATE_RANGE_RADIUS)

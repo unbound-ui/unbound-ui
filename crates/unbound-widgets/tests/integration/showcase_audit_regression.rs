@@ -1,11 +1,3 @@
-//! Showcase 全面诊断与核心控件修复的回归契约测试。
-//!
-//! 覆盖：
-//! 1. `TagInput` 标签芯片关闭按钮右侧留白对称性（`TAG_CLOSE_RIGHT_INSET`）。
-//! 2. `OverlaySurface::append_child_primitives` 的载荷偏移与裁剪节点重定位。
-//! 3. `SearchBox` 下拉列表多行富文本载荷索引不重叠、不越界，且列表行受 `list_viewport` 裁剪不覆盖底部栏。
-//! 4. `CalendarDatePicker` 展开态通过 `UiWidget::emit_laid_out` 渲染真实日历视图并支持点击归约。
-
 use std::collections::HashSet;
 
 use unbound_gpu::data::{GpuPayload, PrimType, SubElement};

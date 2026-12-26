@@ -1,9 +1,3 @@
-//! 组合框（ComboBox）：文本触发器加可过滤弹出列表。
-//!
-//! 输入会使用 [`SearchMatcher`] 过滤列表（支持中文/全拼/双拼与排序）而非直接替换文本，
-//! 超限下拉列表接入 [`ScrollableArea`]（[`ScrollPersistence::Ephemeral`]）滚动。
-//! 若当前高亮行在过滤后仍存在则予以保留，否则回退到首条匹配项。
-//! `Enter` 确认提交，`Escape` 关闭，弹出列表使用与其他浮层相同的锚定定位助手，因此绝不会超出视口。
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yNode};
@@ -32,21 +26,15 @@ use crate::text_input::{
 use crate::{ControlState, WidgetOutput};
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome};
 
-/// 单个选项。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ComboItem {
-    /// 回传给应用程序的稳定值。
     pub value: String,
-    /// 列表与触发器中显示的文本。
     pub label: String,
-    /// 该选项是否不可选择。
     pub disabled: bool,
-    /// 选项被禁用时的原因说明（供悬停提示使用）。
     pub disabled_reason: Option<String>,
 }
 
 impl ComboItem {
-    /// 创建可选择的选项。
     #[must_use]
     pub fn new(value: impl Into<String>, label: impl Into<String>) -> Self {
         Self {
@@ -57,14 +45,12 @@ impl ComboItem {
         }
     }
 
-    /// 将选项标记为禁用。
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 将选项标记为禁用并附加原因说明。
     #[must_use]
     pub fn with_disabled_reason(mut self, reason: impl Into<String>) -> Self {
         self.disabled = true;
@@ -72,62 +58,40 @@ impl ComboItem {
         self
     }
 
-    /// 读取选项的禁用原因说明。
     #[must_use]
     pub fn disabled_reason(&self) -> Option<&str> {
         self.disabled_reason.as_deref()
     }
 }
 
-/// 弹出列表单行高度。对齐 WinUI `ComboBoxItemThemePadding = 11,5,11,7` 下的约 32px 行高。
 pub const COMBO_ROW: f32 = 32.0;
-/// 弹出列表垂直内边距（与 [`COMBO_ROW_INSET`] 保持对称 `4.0`，消除不对称圆角间隙）。
 pub const COMBO_PADDING: f32 = 4.0;
-/// 触发器圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
 pub const COMBO_RADIUS: f32 = 4.0;
-/// 通用组合框触发器最小固有宽度（与 [`crate::select::SELECT_MIN_WIDTH`] 共享 `140px`，ADR-0142）。
 pub const COMBO_MIN_WIDTH: f32 = crate::select::SELECT_MIN_WIDTH;
-/// 通用组合框触发器最大固有宽度（与 [`crate::select::SELECT_MAX_WIDTH`] 共享 `260px`，ADR-0142）。
 pub const COMBO_MAX_WIDTH: f32 = crate::select::SELECT_MAX_WIDTH;
-/// 组合框触发器文本水平 chrome 开销（左内边距 12px + 右侧箭头安全区 28px = 40px）。
 pub const COMBO_TRIGGER_CHROME_X: f32 = crate::select::SELECT_TRIGGER_CHROME_X;
-/// 组合框弹出列表水平 chrome 开销（左右文本内边距 24px + 8px 呼吸余量 = 32px）。
 pub const COMBO_POPUP_CHROME_X: f32 = 32.0;
 
-/// 弹出层圆角半径。对齐 WinUI `OverlayCornerRadius = 8`。
 const COMBO_POPUP_RADIUS: f32 = 8.0;
 
-/// 弹出列表项左右内缩（与 [`COMBO_PADDING`] 保持对称 `4.0`，对齐向内同心圆角几何）。
 const COMBO_ROW_INSET: f32 = 4.0;
 
-/// 弹出列表项非贴角回退基准圆角（`CornerRole::ItemSelected = 4.0`）。
 const COMBO_ITEM_RADIUS: f32 = 4.0;
 
-/// 组合框的纯描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ComboboxDesc {
-    /// 触发器矩形。
     pub rect: Rect,
-    /// 无障碍标签。
     pub label: String,
-    /// 未选中任何选项时显示的占位文本。
     pub placeholder: String,
-    /// 按模型顺序排列的全部选项。
     pub items: Vec<ComboItem>,
-    /// 可选弹出列表最大可见行数上限；为 `None` 时默认按窗口可用高度自适应全展开。
     pub max_visible: Option<usize>,
-    /// 触发器是否禁用交互。
     pub disabled: bool,
-    /// 绘制顺序键。
     pub z: u16,
-    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
     pub surface_override: Option<SurfaceOverride>,
-    /// 可选外部逻辑视口矩形；声明式运行时会自动注入当前窗口真实视口，供弹出列表贴底翻转判定。
     pub viewport: Option<Rect>,
 }
 
 impl ComboboxDesc {
-    /// 基于 `items` 创建组合框。
     #[must_use]
     pub fn new(rect: Rect, items: Vec<ComboItem>) -> Self {
         Self {
@@ -143,35 +107,30 @@ impl ComboboxDesc {
         }
     }
 
-    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
     #[must_use]
     pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
         self.surface_override = Some(surface_override);
         self
     }
 
-    /// 显式指定用于弹出列表自适应定位与贴底翻转判定的逻辑视口矩形。
     #[must_use]
     pub const fn with_viewport(mut self, viewport: Rect) -> Self {
         self.viewport = Some(viewport);
         self
     }
 
-    /// 显式设置弹出列表最多同时显示的可见行数（兼容调用方显式上限配置）。
     #[must_use]
     pub const fn max_visible(mut self, max_visible: usize) -> Self {
         self.max_visible = Some(max_visible);
         self
     }
 
-    /// 显式设置触发器宽度（描述符显式宽度，优先级高于内置 `FitLongestClamped` 策略）。
     #[must_use]
     pub const fn with_width(mut self, width: f32) -> Self {
         self.rect.size.x = width;
         self
     }
 
-    /// 触发器文本可用矩形（扣除左侧 12px 内边距与右侧 28px 下拉箭头区，防止长文本压盖箭头）。
     #[must_use]
     pub fn text_rect(&self) -> Rect {
         Rect::new(
@@ -182,7 +141,6 @@ impl ComboboxDesc {
         )
     }
 
-    /// 使用真实文本测量遍历全部选项标签，返回最长选项文本的逻辑宽度。
     #[must_use]
     pub fn measure_longest_option_width(
         &self,
@@ -194,7 +152,6 @@ impl ComboboxDesc {
             .fold(0.0_f32, f32::max)
     }
 
-    /// 使用真实文本测量遍历全部选项标签与占位文本，返回触发器候选显示文本的最大逻辑宽度。
     #[must_use]
     pub fn measure_longest_display_width(
         &self,
@@ -208,9 +165,6 @@ impl ComboboxDesc {
             .fold(0.0_f32, f32::max)
     }
 
-    /// 计算解耦后的弹出列表宽度：`max(trigger_w, longest_option_measured + popup_chrome_x).min(viewport_safe_w)`。
-    ///
-    /// 当 `measured_option_width <= 0.0`（无 `TextCtx` 纯几何路径）时退化为 `trigger_w.min(viewport_safe_w)`。
     #[must_use]
     pub fn resolved_popup_width(&self, measured_option_width: f32, viewport: Rect) -> f32 {
         let trigger_w = self.rect.size.x.max(0.0);
@@ -228,8 +182,6 @@ impl ComboboxDesc {
         }
     }
 
-    /// 根据弹层宽度与视口右安全边距决定水平对齐方向：
-    /// 弹层宽于触发器且向右延展会越界时，优先右缘对齐触发器向左延展（[`Placement::BottomEnd`]）。
     #[must_use]
     pub fn popup_placement_for_width(&self, popup_width: f32, viewport: Rect) -> Placement {
         let safe_right = viewport.max().x - TOOLTIP_VIEWPORT_MARGIN;
@@ -240,13 +192,11 @@ impl ComboboxDesc {
         }
     }
 
-    /// 当前选项数量对应的弹出列表自然尺寸（无 `TextCtx` 纯几何兼容入口）。
     #[must_use]
     pub fn popup_size(&self) -> Vec2 {
         self.popup_size_with_measured_width(0.0)
     }
 
-    /// 当前选项数量对应的弹出列表自然尺寸，并传入最长选项实测文本宽度。
     #[must_use]
     pub fn popup_size_with_measured_width(&self, measured_option_width: f32) -> Vec2 {
         let count = match self.max_visible {
@@ -265,13 +215,11 @@ impl ComboboxDesc {
         )
     }
 
-    /// 按窗口可用高度自适应放置弹出列表（无 `TextCtx` 纯几何兼容入口）。
     #[must_use]
     pub fn placed_popup(&self, viewport: Rect) -> PlacedPopup {
         self.placed_popup_with_measured_width(viewport, 0.0)
     }
 
-    /// 按窗口可用高度自适应放置弹出列表，并传入最长选项实测文本宽度以解耦弹层宽度与靠右防越界。
     #[must_use]
     pub fn placed_popup_with_measured_width(
         &self,
@@ -292,7 +240,6 @@ impl ComboboxDesc {
         )
     }
 
-    /// 使用 [`crate::ergonomics::TextCtx`] 实时测量最长选项宽度并放置弹出列表。
     #[must_use]
     pub fn placed_popup_with_text_ctx(
         &self,
@@ -303,13 +250,11 @@ impl ComboboxDesc {
         self.placed_popup_with_measured_width(viewport, measured)
     }
 
-    /// 按窗口可用高度自适应放置弹出列表，并约束在 `viewport` 安全边距内（无 `TextCtx` 兼容入口）。
     #[must_use]
     pub fn popup_rect(&self, viewport: Rect) -> Rect {
         self.placed_popup(viewport).rect
     }
 
-    /// 传入最长选项实测文本宽度并计算最终约束在视口安全边距内的弹出列表矩形。
     #[must_use]
     pub fn popup_rect_with_measured_width(
         &self,
@@ -320,7 +265,6 @@ impl ComboboxDesc {
             .rect
     }
 
-    /// 使用 [`crate::ergonomics::TextCtx`] 实时测量并计算最终弹出列表矩形。
     #[must_use]
     pub fn popup_rect_with_text_ctx(
         &self,
@@ -330,7 +274,6 @@ impl ComboboxDesc {
         self.placed_popup_with_text_ctx(viewport, text_ctx).rect
     }
 
-    /// 计算组合框弹出列表的确定性真实几何布局（含自适应向上翻转与滚动偏移）。
     #[must_use]
     pub fn compute_popup_layout(
         &self,
@@ -370,7 +313,6 @@ impl ComboboxDesc {
         })
     }
 
-    /// 使用 [`crate::ergonomics::TextCtx`] 实时测量选项宽度并计算组合框弹出列表几何布局。
     #[must_use]
     pub fn compute_popup_layout_with_text_ctx(
         &self,
@@ -411,9 +353,6 @@ impl ComboboxDesc {
         })
     }
 
-    /// 基于真实弹出布局几何（含向上翻转与滚动偏移）生成组合框 FLIP 布局过渡快照。
-    ///
-    /// 条目键基于 [`ComboItem::value`]（为空回退 `label`）确定性哈希，严禁视觉下标。
     #[must_use]
     pub fn layout_transition_snapshot(
         &self,
@@ -474,7 +413,6 @@ impl ComboboxDesc {
         }
     }
 
-    /// 生成供原生 Overlay-aware FLIP 通道消费的组合框浮层布局过渡快照。
     #[must_use]
     pub fn overlay_layout_transition_snapshot(
         &self,
@@ -495,30 +433,21 @@ impl ComboboxDesc {
     }
 }
 
-/// 组合框弹出列表的确定性浮层键。
 #[must_use]
 pub const fn combobox_overlay_key(node: u64) -> u64 {
     node ^ 0x4342_4F56_0001u64
 }
 
-/// 组合框弹出列表真实几何布局结果（供渲染与 FLIP 快照共享单一事实源）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ComboboxPopupLayout {
-    /// 弹出列表外框矩形。
     pub popup_rect: Rect,
-    /// 自适应定位最终选定的落位方向。
     pub chosen_placement: Placement,
-    /// 列表内容可视滚动视口矩形。
     pub list_viewport: Rect,
-    /// 钳制后的纵向滚动偏移（dp）。
     pub scroll_y: f32,
-    /// 当前可见起始行下标（含）。
     pub first_visible: usize,
-    /// 当前可见结束行下标（不含）。
     pub last_visible: usize,
 }
 
-/// 组合框消费的按键。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComboboxKey {
     Down,
@@ -530,18 +459,13 @@ pub enum ComboboxKey {
     Tab,
 }
 
-/// 按键处理结果。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ComboboxOutcome {
-    /// 按键已被消费。
     pub handled: bool,
-    /// 应用程序应采用的选中选项索引。
     pub committed: Option<usize>,
-    /// 弹出列表应关闭。
     pub closed: bool,
 }
 
-/// 组合框的实时状态。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ComboboxState {
     query: TextEditState,
@@ -551,7 +475,6 @@ pub struct ComboboxState {
     highlighted: Option<usize>,
     selected: Option<usize>,
     scroll_offset_y: f32,
-    /// 最近一次布局记录的列表视口高度（`max_visible: None` 时用于矮视口滚动范围计算）。
     last_list_viewport_height: Option<f32>,
 }
 
@@ -571,7 +494,6 @@ impl Default for ComboboxState {
 }
 
 impl ComboboxState {
-    /// 创建空组合框，所有选项初始均可见。
     #[must_use]
     pub fn new(desc: &ComboboxDesc) -> Self {
         Self {
@@ -586,31 +508,26 @@ impl ComboboxState {
         }
     }
 
-    /// 弹出列表是否展开。
     #[must_use]
     pub fn is_open(&self) -> bool {
         self.open
     }
 
-    /// 当前过滤文本。
     #[must_use]
     pub fn query(&self) -> &str {
         self.query.text()
     }
 
-    /// 行内过滤编辑器。
     #[must_use]
     pub fn editor(&self) -> &TextEditState {
         &self.query
     }
 
-    /// 通过当前过滤的选项（模型索引列表）。
     #[must_use]
     pub fn filtered(&self) -> &[usize] {
         &self.filtered
     }
 
-    /// 返回指定模型索引的高亮字符区间（无高亮时返回空切片）。
     #[must_use]
     pub fn char_ranges_for(&self, item_index: usize) -> &[(usize, usize)] {
         self.highlight_ranges
@@ -619,36 +536,30 @@ impl ComboboxState {
             .map_or(&[], |(_, ranges)| ranges.as_slice())
     }
 
-    /// 当前高亮选项（模型索引）。
     #[must_use]
     pub fn highlighted(&self) -> Option<usize> {
         self.highlighted
     }
 
-    /// 已提交选项（模型索引）。
     #[must_use]
     pub fn selected(&self) -> Option<usize> {
         self.selected
     }
 
-    /// 当前下拉列表垂直滚动偏移量（逻辑像素）。
     #[must_use]
     pub const fn scroll_offset_y(&self) -> f32 {
         self.scroll_offset_y
     }
 
-    /// 设置下拉列表垂直滚动偏移量（自动钳制在合法内容范围内）。
     pub fn set_scroll_offset_y(&mut self, desc: &ComboboxDesc, offset: f32) {
         let max_scroll = self.max_scroll_offset(desc);
         self.scroll_offset_y = offset.clamp(0.0, max_scroll);
     }
 
-    /// 记录最近一次弹出列表的实际视口高度（供自适应高度下的滚轮与键盘滚动复用）。
     pub fn set_list_viewport_height(&mut self, height: f32) {
         self.last_list_viewport_height = (height.is_finite() && height > 0.0).then_some(height);
     }
 
-    /// 按像素增量滚动下拉列表。
     pub fn scroll_by(&mut self, desc: &ComboboxDesc, delta_y: f32) {
         self.set_scroll_offset_y(desc, self.scroll_offset_y + delta_y);
     }
@@ -688,7 +599,6 @@ impl ComboboxState {
         self.scroll_offset_y = self.scroll_offset_y.clamp(0.0, max_scroll);
     }
 
-    /// 已提交的值。
     #[must_use]
     pub fn selected_value<'a>(&self, desc: &'a ComboboxDesc) -> Option<&'a str> {
         self.selected
@@ -696,7 +606,6 @@ impl ComboboxState {
             .map(|item| item.value.as_str())
     }
 
-    /// 触发器显示的文本。
     #[must_use]
     pub fn display_text(&self, desc: &ComboboxDesc) -> String {
         self.selected
@@ -705,12 +614,10 @@ impl ComboboxState {
             .unwrap_or_else(|| self.query.text().to_owned())
     }
 
-    /// 切换弹出列表展开/关闭，不改变过滤文本。
     pub fn set_open(&mut self, open: bool) {
         self.open = open;
     }
 
-    /// 打开弹出列表并定位到已提交选项（保留当前过滤文本并跳过禁用项）。
     pub fn open(&mut self, desc: &ComboboxDesc) {
         self.open = true;
         self.refilter_with(desc);
@@ -726,18 +633,15 @@ impl ComboboxState {
         self.ensure_highlighted_visible(desc);
     }
 
-    /// 关闭弹出列表。
     pub fn close(&mut self) {
         self.open = false;
     }
 
-    /// 替换过滤文本并重新过滤。
     pub fn set_query(&mut self, desc: &ComboboxDesc, text: impl Into<String>) {
         self.query = TextEditState::with_text(text);
         self.refilter_with(desc);
     }
 
-    /// 归约行内过滤框文本/IME 输入事件并在文本变更时自动重过滤。
     pub fn reduce_query_text(
         &mut self,
         desc: &ComboboxDesc,
@@ -750,12 +654,10 @@ impl ComboboxState {
         outcome
     }
 
-    /// 使用默认 [`SearchConfig`] 的 [`SearchMatcher`] 重新过滤并排序选项。
     pub fn refilter_with(&mut self, desc: &ComboboxDesc) {
         self.refilter_with_config(desc, SearchConfig::new());
     }
 
-    /// 使用指定 [`SearchConfig`] 的 [`SearchMatcher`] 重新过滤并排序选项（支持中文/全拼/双拼）。
     pub fn refilter_with_config(&mut self, desc: &ComboboxDesc, config: SearchConfig) {
         let trimmed = self.query.text().trim();
         if trimmed.is_empty() {
@@ -802,7 +704,6 @@ impl ComboboxState {
         self.ensure_highlighted_visible(desc);
     }
 
-    /// 按整行移动高亮，跳过禁用选项并在首尾循环。
     pub fn move_highlight(&mut self, desc: &ComboboxDesc, delta: isize) -> bool {
         if self.filtered.is_empty() {
             return false;
@@ -828,7 +729,6 @@ impl ComboboxState {
         false
     }
 
-    /// 提交当前高亮的选项。
     pub fn accept(&mut self, desc: &ComboboxDesc) -> Option<usize> {
         let index = self.highlighted?;
         if desc.items.get(index).is_some_and(|item| item.disabled) {
@@ -840,7 +740,6 @@ impl ComboboxState {
         Some(index)
     }
 
-    /// 归约导航按键。
     pub fn key(&mut self, desc: &ComboboxDesc, key: ComboboxKey) -> ComboboxOutcome {
         match key {
             ComboboxKey::Down => {
@@ -956,7 +855,6 @@ impl ComboboxState {
     }
 }
 
-/// 发射触发器。
 #[must_use]
 pub fn emit_combobox_trigger(
     node: u64,
@@ -970,16 +868,12 @@ pub fn emit_combobox_trigger(
     let mut payloads = Vec::with_capacity(glyphs.len());
 
     let fill = if control.disabled {
-        // ComboBoxBackgroundDisabled = ControlFillColorDisabled。
         Token::CONTROL_DISABLED_BG
     } else if control.phase == crate::PointerPhase::Pressed {
-        // ComboBoxBackgroundPressed = ControlFillColorTertiary。
         Token::CONTROL_PRESSED
     } else if state.open || control.phase == crate::PointerPhase::Hovered {
-        // ComboBoxBackgroundPointerOver = ControlFillColorSecondary（暗色提亮、浅色变暗）。
         Token::CONTROL_HOVER
     } else {
-        // ComboBoxBackground = ControlFillColorDefault。
         Token::CONTROL_FILL
     };
     primitives.push(surface(rect, COMBO_RADIUS, fill, desc.z));
@@ -990,10 +884,8 @@ pub fn emit_combobox_trigger(
         if control.disabled {
             Token::CONTROL_DISABLED_BORDER
         } else if control.focus_visible {
-            // 仅键盘焦点可见时使用强描边，鼠标展开态保持柔和 `CONTROL_STROKE`。
             Token::OUTLINE_STRONG
         } else {
-            // ComboBoxBorderBrush = ControlElevationBorderBrush。
             Token::CONTROL_STROKE
         },
         1.0,
@@ -1001,8 +893,6 @@ pub fn emit_combobox_trigger(
         desc.z,
     ));
 
-    // 使用共享包围盒的对称曲线描边绘制向下展开箭头。
-    // WinUI 的下拉图标是 12×12、Margin 右 14px，故中心在右沿内 20px。
     let center = Vec2::new(rect.max().x - 20.0, rect.center().y);
     chevron_down_strokes(
         center,
@@ -1112,20 +1002,15 @@ pub fn emit_combobox_trigger(
     out
 }
 
-/// 组合框模态作用域派生盐值（替代手写 XOR 魔数）。
 const COMBOBOX_MODAL_SCOPE_SALT: u64 = 0x0001_0001;
-/// 组合框下拉作用域派生盐值（替代手写 XOR 魔数）。
 const COMBOBOX_DROPDOWN_SCOPE_SALT: u64 = 0x0001_0002;
-/// 组合框内部输入节点派生盐值（替代手写 XOR 魔数）。
 const COMBOBOX_INPUT_NODE_SALT: u64 = 0x0001_0003;
 
-/// 生成 [`ComboboxDesc`] 展开过滤/编辑态下内部输入节点的确定性焦点键。
 #[must_use]
 pub const fn combobox_input_node(node: u64) -> u64 {
     derive_focus_id(FocusId::new(node), COMBOBOX_INPUT_NODE_SALT).raw()
 }
 
-/// 发射弹出列表。浮层条目由调用方持有；超限时自动接入 [`ScrollableArea`]（[`ScrollPersistence::Ephemeral`]）。
 #[must_use]
 pub fn emit_combobox_popup(
     desc: &ComboboxDesc,
@@ -1137,7 +1022,6 @@ pub fn emit_combobox_popup(
     emit_combobox_popup_with_placement(desc, state, popup, Placement::BottomStart, hovered, glyphs)
 }
 
-/// 携带自适应落位方向发射组合框弹出列表，供运行时按翻转方向镜像滑出动效。
 #[must_use]
 pub fn emit_combobox_popup_with_placement(
     desc: &ComboboxDesc,
@@ -1286,13 +1170,11 @@ pub fn emit_combobox_popup_with_placement(
 }
 
 impl ComboboxDesc {
-    /// 创建无 Rect 的可搜索组合框描述符。
     #[must_use]
     pub fn options(items: Vec<crate::combobox::ComboItem>) -> Self {
         Self::new(Rect::ZERO, items)
     }
 
-    /// 设置占位文本。
     #[must_use]
     pub fn with_placeholder(mut self, placeholder: impl Into<String>) -> Self {
         self.placeholder = placeholder.into();
@@ -1641,7 +1523,6 @@ mod tests {
         assert_eq!(output.overlays[0].a11y[0].1.role, Role::ListBox);
         let mut collector = crate::SceneCollector::new(0);
         collector.push(1, output);
-        // 面板底板（顶部 1px 浮雕高光线已在 #2277 移除）+ 每个可见选项行（底板 + 恒定指示条槽位）。
         assert_eq!(collector.primitives.len(), 1 + state.filtered().len() * 2);
         assert_eq!(collector.backdrops.len(), 1);
     }
@@ -1743,7 +1624,6 @@ mod tests {
             &mut [],
         );
 
-        // 24 态图元数恒定
         assert_eq!(idle.primitives.len(), hovered.primitives.len());
         assert_eq!(idle.primitives.len(), pressed.primitives.len());
         assert_eq!(idle.primitives.len(), disabled.primitives.len());
@@ -1797,7 +1677,6 @@ mod tests {
         let mut open_state = ComboboxState::new(&d);
         open_state.open = true;
 
-        // 鼠标点击展开态保持柔和 CONTROL_STROKE，不误亮深色强边框。
         let mouse_open = emit_combobox_trigger(
             1,
             &d,
@@ -1815,7 +1694,6 @@ mod tests {
         );
         assert!(mouse_open.focus_visual.is_none());
 
-        // 键盘焦点可见态（focus_visible=true）切换强描边与焦点环。
         let closed_state = ComboboxState::new(&d);
         let kb_focused = emit_combobox_trigger(
             1,
@@ -1853,7 +1731,6 @@ mod tests {
             OverlayElevationTier::Menu.shadow_radius()
         );
 
-        // 列表内项圆角统一为 `4.0dp`（不再是历史 `3.0dp`）。
         let item_prim = ov
             .primitives
             .iter()
@@ -1865,7 +1742,6 @@ mod tests {
     #[test]
     fn combobox_layout_transition_snapshot_uses_stable_keys_flip_up_and_scroll() {
         let viewport = Rect::new(0.0, 0.0, 640.0, 260.0);
-        // 放置在视口底部触发向上翻转
         let mut d = ComboboxDesc::new(
             Rect::new(20.0, 210.0, 240.0, 34.0),
             vec![
@@ -1893,7 +1769,6 @@ mod tests {
         assert!((ov.snapshot.scroll_offset.y - COMBO_ROW).abs() < 1e-3);
         let key_gamma = ov.snapshot.items[2].key;
 
-        // 实时过滤后 Gamma 排到第 0 位，业务键保持严格稳定
         s.set_query(&d, "gam");
         let ov_filtered = d
             .overlay_layout_transition_snapshot(0xC001, &s, viewport)
@@ -1928,7 +1803,6 @@ mod tests {
         state.open(&desc);
         let popup = Rect::new(10.0, 50.0, 200.0, 4.0 * COMBO_ROW + COMBO_PADDING * 2.0);
 
-        // 1. 无持久 selected 时，指示条与 NAV_SELECTED 回退锚定到键盘 highlighted(0)，纯 hover(2) 仅铺 HOVER。
         let fallback_out = emit_combobox_popup(&desc, &state, popup, Some(2), &mut []);
         let prims = &fallback_out.overlays[0].primitives;
         assert_eq!(prims.len(), state.filtered().len() * 2);
@@ -1940,12 +1814,9 @@ mod tests {
         assert!((prims[1].opacity() - 1.0).abs() < 0.01);
         assert!((prims[1].size[0] - 3.0).abs() < 1e-4);
         assert!((prims[1].size[1] - 16.0).abs() < 1e-4);
-        // 纯 hover 行（index 2 -> prims[4], prims[5]）：仅 HOVER 底色，不亮竖条
         assert_eq!(prims[4].fill_token_or_uv, u32::from(Token::HOVER.raw()));
         assert_eq!(prims[5].opacity(), 0.0);
 
-        // 2. 确认选中第 0 项后重新展开并键盘移动到第 1 项：
-        // 指示条与 NAV_SELECTED 必须锚定在持久 selected(0)，临时 highlighted(1) 仅铺 HOVER 且不亮竖条。
         let _ = state.key(&desc, ComboboxKey::Enter);
         assert_eq!(state.selected(), Some(0));
         state.set_query(&desc, "");
@@ -1956,13 +1827,10 @@ mod tests {
         let split_out = emit_combobox_popup(&desc, &state, popup, Some(2), &mut []);
         let sp = &split_out.overlays[0].primitives;
         assert_eq!(sp.len(), state.filtered().len() * 2);
-        // 持久选中项 0：NAV_SELECTED + 可见指示条
         assert_eq!(sp[0].fill_token_or_uv, u32::from(Token::NAV_SELECTED.raw()));
         assert!((sp[1].opacity() - 1.0).abs() < 0.01);
-        // 键盘临时高亮项 1：仅 HOVER 底色，指示条隐藏
         assert_eq!(sp[2].fill_token_or_uv, u32::from(Token::HOVER.raw()));
         assert_eq!(sp[3].opacity(), 0.0);
-        // 纯鼠标悬停项 2：仅 HOVER 底色，指示条隐藏
         assert_eq!(sp[4].fill_token_or_uv, u32::from(Token::HOVER.raw()));
         assert_eq!(sp[5].opacity(), 0.0);
     }

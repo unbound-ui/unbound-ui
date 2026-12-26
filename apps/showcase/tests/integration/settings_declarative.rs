@@ -1,10 +1,3 @@
-//! 展厅统一声明式设置中心集成测试（#1981）：
-//! - 验证 7 大新增内置模块（Workspace、InputAndSearch、Storage、Shortcuts、Diagnostics、Mcp、SystemAndPermissions）
-//!   与 4 大纯内存沙箱伪后端在展厅设置中心全部激活可用；
-//! - 验证声明式自定义模块（Toggle / Select / SoftRestart Slider）的 `store.revision()` 双向同步与软重启工作流；
-//! - 验证 `SettingSurface::ExternalPopup` 全局搜索命中、`SettingsNavigationIntent::OpenExternalPopup`
-//!   与展厅轻量浮层的开合及持久化写入闭环。
-
 use serde_json::json;
 use showcase::pages::PageId;
 use showcase::pages::settings::{
@@ -32,13 +25,11 @@ fn showcase_exposes_all_seven_new_builtin_modules_and_four_sandbox_bridges() {
     let controller = &state.settings_controller;
     let vs = controller.view_state();
 
-    // 1. 四大纯内存沙箱伪后端已激活对应条件内置模块。
     assert!(vs.shortcuts_runtime.enabled);
     assert!(vs.diagnostics_runtime.enabled);
     assert!(vs.mcp_runtime.enabled);
     assert!(vs.system_integration_runtime.enabled);
 
-    // 2. 标准桌面预设默认激活 general 复合页，且统一重置严格单入口挂载于 Storage。
     assert!(controller.registry().is_standard_desktop_preset());
     assert_eq!(
         vs.active_module,
@@ -49,7 +40,6 @@ fn showcase_exposes_all_seven_new_builtin_modules_and_four_sandbox_bridges() {
         Some(SettingsModuleId::Builtin(BuiltinSettingsModule::Storage))
     );
 
-    // 3. 全部 7 大可选内置模块均出现在侧栏投影中。
     let projection = controller
         .registry()
         .project_sidebar_for_state(Locale::EnUs, vs);
@@ -65,7 +55,6 @@ fn showcase_exposes_all_seven_new_builtin_modules_and_four_sandbox_bridges() {
         })
         .collect();
 
-    // Showcase 预设主动收敛 InputAndSearch 以遵守扁平侧栏 <= 12 项硬上限（#2630）。
     for required in [
         BuiltinSettingsModule::Workspace,
         BuiltinSettingsModule::Storage,
@@ -80,7 +69,6 @@ fn showcase_exposes_all_seven_new_builtin_modules_and_four_sandbox_bridges() {
         );
     }
 
-    // 4. 注入 Appearance 的可扩展行在标准桌面预设下归属 general 复合页并可被搜索命中。
     let pixel_hits = SettingsSearchIndex::search_with_store(
         controller.registry(),
         controller.store(),
@@ -107,7 +95,6 @@ fn showcase_declarative_custom_module_revision_two_way_sync_and_soft_restart() {
     let install_artifacts =
         InstallArtifactsSettingsBridge::from_config(InstallArtifactsConfig::new());
 
-    // 1. 首次从 store.revision() 同步声明式控件到 AppContext，第二次同版本幂等跳过。
     {
         let (store, view_state, _) = state.settings_controller.parts_mut();
         assert!(sync_declarative_controls_from_store(
@@ -126,7 +113,6 @@ fn showcase_declarative_custom_module_revision_two_way_sync_and_soft_restart() {
         Some(4.0)
     );
 
-    // 2. Toggle 控件通过统一 handle_settings_click 零胶水写入 SettingsStore。
     let toggle_key = declarative_toggle_key(SHOWCASE_SETTING_TELEMETRY_OPT_IN);
     assert_eq!(
         handle_settings_click(
@@ -146,7 +132,6 @@ fn showcase_declarative_custom_module_revision_two_way_sync_and_soft_restart() {
         Some(json!(false))
     );
 
-    // 3. Select 控件写入合法枚举值并持久化至 SettingsStore。
     apply_settings_event_to_showcase(
         &mut state,
         &SettingsEvent::DeclarativeValueChanged {
@@ -163,7 +148,6 @@ fn showcase_declarative_custom_module_revision_two_way_sync_and_soft_restart() {
         Some(json!("compact"))
     );
 
-    // 4. Slider（SoftRestart 项）通过 AppContext 双向回写 SettingsStore，并激活 SoftRestart 待重启标记。
     assert!(!state.settings_controller.store().requires_soft_restart());
     ctx.set_slider_value(
         declarative_control_key(SHOWCASE_SETTING_WORKER_THREADS),
@@ -179,7 +163,6 @@ fn showcase_declarative_custom_module_revision_two_way_sync_and_soft_restart() {
     );
     assert!(state.settings_controller.store().requires_soft_restart());
 
-    // 5. 切入声明式自定义模块并在无头运行时渲染一帧，验证零 panic 完整渲染。
     let mut rt = AppRuntime::new(GalleryApp::new(), Vec2::new(1280.0, 800.0));
     rt.application_mut().state.active_page = PageId::Settings;
     rt.application_mut()
@@ -198,7 +181,6 @@ fn showcase_external_popup_search_intent_opens_and_toggles_demo_overlay() {
     let install_artifacts =
         InstallArtifactsSettingsBridge::from_config(InstallArtifactsConfig::new());
 
-    // 1. 全局搜索必须命中归属 ExternalPopup 表面的声明式设置项。
     let hits = SettingsSearchIndex::search_with_store(
         state.settings_controller.registry(),
         state.settings_controller.store(),
@@ -217,7 +199,6 @@ fn showcase_external_popup_search_intent_opens_and_toggles_demo_overlay() {
             if surface_id == SHOWCASE_EXTERNAL_POPUP_SURFACE_ID
     ));
 
-    // 2. 派发 OpenExternalPopup 导航意图后，展厅轻量演示浮层打开并高亮对应 item_id。
     assert!(!state.external_popup_demo.open);
     apply_settings_event_to_showcase(
         &mut state,
@@ -237,7 +218,6 @@ fn showcase_external_popup_search_intent_opens_and_toggles_demo_overlay() {
         SHOWCASE_SETTING_QUICK_INSPECTOR_OVERLAY
     );
 
-    // 3. 在浮层内切换开关应直接写回 SettingsStore，点击关闭按钮应收起浮层。
     assert_eq!(
         handle_settings_click(
             ACTION_EXTERNAL_POPUP_TOGGLE,

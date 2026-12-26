@@ -1,5 +1,3 @@
-//! `AppRuntime` 的 `scroll` 域实现。
-
 use crate::AppEvent;
 use crate::AppRuntime;
 use crate::Application;
@@ -21,20 +19,12 @@ use unbound_math::Rect;
 use unbound_math::Vec2;
 use unbound_world::NodeId;
 
-/// 滚轮与中键自动滚动共用的遮挡判定结果。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WheelOcclusion {
-    /// 是否被顶层边界、不透明覆盖层或 `PORTAL_LAYER` 遮挡。
     pub(crate) blocked: bool,
-    /// 目标滚动区是否位于 Portal / 活跃浮层子树内。
     pub(crate) in_portal: bool,
 }
 
-/// 物理滚动区（[`unbound_widgets::ScrollableArea`]）与虚拟逻辑视口（[`LogicalViewportArea`]）
-/// 统一适配接缝（ADR-0166）。
-///
-/// 两者共享稳定的 `area.id` 状态键，并在滚轮分发、拖拽查询、键盘翻页与自动 `BringIntoView`
-/// 中通过单一 `ScrollTarget` 列表按 `(layer, z)` 顺序统一派发。
 #[derive(Clone, Debug)]
 pub(crate) enum ScrollTarget {
     Physical(unbound_widgets::ScrollableArea),
@@ -42,7 +32,6 @@ pub(crate) enum ScrollTarget {
 }
 
 impl ScrollTarget {
-    /// 稳定滚动状态键（物理与逻辑均保留各自 `area.id` 不变）。
     #[inline]
     pub(crate) fn id(&self) -> u64 {
         match self {
@@ -51,7 +40,6 @@ impl ScrollTarget {
         }
     }
 
-    /// 视口屏幕裁剪矩形（逻辑像素）。
     #[inline]
     pub(crate) fn viewport(&self) -> Rect {
         match self {
@@ -60,7 +48,6 @@ impl ScrollTarget {
         }
     }
 
-    /// 统一滚动轴向视图。
     #[inline]
     pub(crate) fn axis(&self) -> unbound_widgets::ScrollAxis {
         match self {
@@ -74,7 +61,6 @@ impl ScrollTarget {
         }
     }
 
-    /// 命中层编码。
     #[inline]
     pub(crate) fn layer(&self) -> unbound_input::HitLayer {
         match self {
@@ -83,7 +69,6 @@ impl ScrollTarget {
         }
     }
 
-    /// 可选宿主世界树节点（供合成 `area.id` 沿父链反向查找）。
     #[inline]
     pub(crate) fn host_node(&self) -> Option<NodeId> {
         match self {
@@ -92,7 +77,6 @@ impl ScrollTarget {
         }
     }
 
-    /// 滚轮越界冒泡策略（`Auto` 继续冒泡，`Contain` 在边界硬停）。
     #[inline]
     pub(crate) fn overscroll_behavior(&self) -> unbound_widgets::OverscrollBehavior {
         match self {
@@ -101,7 +85,6 @@ impl ScrollTarget {
         }
     }
 
-    /// 滚动条可见性策略。
     #[inline]
     pub(crate) fn scrollbar_visibility(&self) -> unbound_widgets::ScrollBarVisibility {
         match self {
@@ -110,7 +93,6 @@ impl ScrollTarget {
         }
     }
 
-    /// 判断 `target` 是否为当前滚动目标任意启用轴的滑块或轨道命中热区。
     #[inline]
     pub(crate) fn matches_scrollbar_node(&self, target: u64) -> bool {
         let axis = self.axis();
@@ -139,7 +121,6 @@ impl ScrollTarget {
                         )))
     }
 
-    /// 查询该滚动目标当前是否处于滑块拖拽态。
     #[inline]
     pub(crate) fn is_scrollbar_dragging(&self, store: &crate::WidgetStateStore) -> bool {
         match self {
@@ -152,7 +133,6 @@ impl ScrollTarget {
         }
     }
 
-    /// 计算逻辑视口沿活动轴的最大可滚动像素距离（`f64` 精度；不可滚动或物理目标返回 `None`）。
     #[inline]
     pub(crate) fn logical_max_scroll_px(&self) -> Option<f64> {
         let Self::Logical(area) = self else {
@@ -176,7 +156,6 @@ impl ScrollTarget {
         (max_px.is_finite() && max_px > 0.0).then_some(max_px)
     }
 
-    /// 判断逻辑视口沿 `delta_px` 是否尚有可消费的滚动余量（用于 `overscroll_behavior` 链式冒泡）。
     #[inline]
     pub(crate) fn logical_can_scroll_delta(&self, delta_px: Vec2) -> bool {
         let Self::Logical(area) = self else {
@@ -201,7 +180,6 @@ impl ScrollTarget {
 }
 
 impl<A: Application> AppRuntime<A> {
-    /// 计算滚动目标节点在世界树中的祖先深度（根为 `0`，未挂载返回 `0`）。
     fn scroll_target_tree_depth(&self, area_id: u64, host_node: Option<NodeId>) -> u16 {
         let start = host_node
             .filter(|id| self.world.get(*id).is_some())
@@ -224,8 +202,6 @@ impl<A: Application> AppRuntime<A> {
         depth
     }
 
-    /// 将活跃的物理滚动区与虚拟逻辑视口合并为单一 `ScrollTarget` 列表，
-    /// 按 `(layer, tree_depth, z)` 自顶向下（先浮层/内层后代、后背景/外层祖先）排序。
     pub(crate) fn scroll_targets_top_to_bottom(&self) -> Vec<ScrollTarget> {
         let mut targets =
             Vec::with_capacity(self.scroll_areas.len() + self.logical_viewports.len());
@@ -260,8 +236,6 @@ impl<A: Application> AppRuntime<A> {
         });
         targets.into_iter().map(|t| t.5).collect()
     }
-    /// 依据当前帧 `pending` 中的 `ScrollScopeBegin` 实时读取 `ScrollState::offset()`（ADR-0057），
-    /// 供 DevTools 单一屏幕几何投影 [`inspector::NodeScreenGeometry`] 复用。
     pub(crate) fn collect_scroll_offsets(&self) -> FxHashMap<NodeId, Vec2> {
         let mut offsets: FxHashMap<NodeId, Vec2> = FxHashMap::default();
         let store = self.widget_state.borrow();
@@ -278,7 +252,6 @@ impl<A: Application> AppRuntime<A> {
         offsets
     }
 
-    /// 判断指定滚动区域的垂直或水平滚动条轨道/滑块当前是否被指针悬停。
     #[must_use]
     pub fn is_scrollbar_hovered(&self, key: u64) -> bool {
         let store = self.widget_state.borrow();
@@ -291,7 +264,6 @@ impl<A: Application> AppRuntime<A> {
         )
     }
 
-    /// 查询指定滚动区域在给定坐标轴上的可见滚动条轨道矩形（隐藏或未溢出时返回 `None`）。
     #[must_use]
     pub fn scrollbar_track_rect(
         &self,
@@ -302,7 +274,6 @@ impl<A: Application> AppRuntime<A> {
         scrollbar_track_rect_for(&self.scroll_areas, &store, key, axis)
     }
 
-    /// 查询指定滚动区域在给定坐标轴上的可见滚动条滑块命中矩形（隐藏或未溢出时返回 `None`）。
     #[must_use]
     pub fn scrollbar_thumb_rect(
         &self,
@@ -313,7 +284,6 @@ impl<A: Application> AppRuntime<A> {
         scrollbar_thumb_rect_for(&self.scroll_areas, &store, key, axis)
     }
 
-    /// 查询当前是否任意运行时托管的物理滚动区或虚拟视口正处于滚动条滑块拖拽态。
     #[must_use]
     pub fn is_any_scrollbar_dragging(&self) -> bool {
         let store = self.widget_state.borrow();
@@ -322,7 +292,6 @@ impl<A: Application> AppRuntime<A> {
             .any(|target| target.is_scrollbar_dragging(&store))
     }
 
-    /// 判断节点 `key`（或其祖先）是否显式声明 `NodeFlags::PORTAL_ROOT` 或归属活跃 `OverlayStack`。
     pub(crate) fn is_node_explicit_portal_or_overlay(&self, key: u64) -> bool {
         if key == 0 {
             return false;
@@ -353,7 +322,6 @@ impl<A: Application> AppRuntime<A> {
         false
     }
 
-    /// 判断节点 `area_id`（或其 `host_node`）是否位于 Portal / 活跃浮层子树内。
     pub(crate) fn is_scroll_area_in_portal(
         &self,
         area_id: u64,
@@ -385,11 +353,6 @@ impl<A: Application> AppRuntime<A> {
         false
     }
 
-    /// 唯一滚轮与中键自动滚动遮挡判定入口（同时支持 `area_id` 与 `host_node` 双键匹配）。
-    ///
-    /// 返回 `(blocked, in_portal)`：
-    /// - `blocked`: 是否被顶层 `STOP_WHEEL_BUBBLE` / 浮层边界、不透明窗口内容覆盖层或阻塞型浮层遮挡；
-    /// - `in_portal`: 目标滚动区是否位于 Portal / 活跃浮层子树内（用于边界处的模态滚轮隔离）。
     pub(crate) fn resolve_wheel_occlusion(
         &self,
         area_id: u64,
@@ -425,7 +388,6 @@ impl<A: Application> AppRuntime<A> {
             };
         }
         let overlay_blocks = self.window_content_overlay.blocks_workspace_wheel(pos);
-        // `PageChrome` 默认非阻塞，仅当节点显式带 `PORTAL_ROOT` 或归属 `OverlayStack` 时升级为阻塞。
         let has_portal_layer = overlay_blocks
             || self.router.regions().iter().any(|r| {
                 (r.layer.is_portal_blocking()
@@ -440,10 +402,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 判断目标滚动区域（或其 `host_node`）是否位于模态 Portal 边界内。
-    ///
-    /// 严格对齐 Q3=A：非模态浮层（Popover/Menu/Flyout）不因 `in_portal` 强制硬停，
-    /// 仅在 `ModalStack`、显式 `OverlayKind::Modal` 或 `NodeFlags::MODAL` 边界内硬停。
     pub(crate) fn is_scroll_target_modal_portal_boundary(
         &self,
         area_id: u64,
@@ -484,7 +442,6 @@ impl<A: Application> AppRuntime<A> {
         false
     }
 
-    /// 判断目标 `ScrollableArea` 在 `pos` 处是否被覆盖层或阻塞型浮层遮挡。
     pub(crate) fn is_scroll_area_blocked_by_overlay(
         &self,
         area: &unbound_widgets::ScrollableArea,
@@ -494,21 +451,17 @@ impl<A: Application> AppRuntime<A> {
             .blocked
     }
 
-    /// 获取当前帧所有活跃滚动区域的 `(scroll_key, viewport_rect, content_size, vertical)` 清单。
-    /// 返回本帧注册的全部可滚动区域（按绘制顺序排列）。
     #[must_use]
     pub fn scroll_areas(&self) -> &[unbound_widgets::ScrollableArea] {
         &self.scroll_areas
     }
 
-    /// 显式标记指定持久化滚动区异步内容已就绪，允许票据在下一帧立即落位。
     pub fn mark_scroll_content_ready(&mut self, key: &unbound_widgets::PersistKey) {
         self.scroll_persistence.mark_content_ready(key);
         self.force_rebuild = true;
         self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
     }
 
-    /// 按业务锚点覆写待恢复票据的目标偏移。
     pub fn override_pending_scroll_target(
         &mut self,
         key: &unbound_widgets::PersistKey,
@@ -519,7 +472,6 @@ impl<A: Application> AppRuntime<A> {
         self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
     }
 
-    /// 按逻辑锚点覆写虚拟视口待恢复票据的目标 `f64` 滚动比例。
     pub fn override_pending_logical_scroll_ratio(
         &mut self,
         key: &unbound_widgets::PersistKey,
@@ -530,13 +482,11 @@ impl<A: Application> AppRuntime<A> {
         self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
     }
 
-    /// 查询指定持久化键是否仍有尚未落位的延迟恢复票据。
     #[must_use]
     pub fn has_pending_scroll_restore(&self, key: &unbound_widgets::PersistKey) -> bool {
         self.scroll_persistence.has_pending_ticket(key)
     }
 
-    /// 兼容视图：以旧版四元组形式返回当前可滚动区域列表。
     #[must_use]
     pub fn scroll_regions(&self) -> Vec<(u64, Rect, Vec2, bool)> {
         self.scroll_areas
@@ -545,19 +495,16 @@ impl<A: Application> AppRuntime<A> {
             .collect()
     }
 
-    /// 查询当前是否处于浏览器风格鼠标中键自动滚动会话中。
     #[must_use]
     pub const fn is_auto_scrolling(&self) -> bool {
         self.auto_scroll.is_some()
     }
 
-    /// 查询当前自动滚动锚点坐标（未激活时返回 `None`）。
     #[must_use]
     pub fn auto_scroll_anchor(&self) -> Option<Vec2> {
         self.auto_scroll.map(|s| s.anchor)
     }
 
-    /// 配置指定滚动容器是否允许鼠标中键自动滚动（默认允许）。
     pub fn set_scroll_view_auto_scroll(&mut self, scroll_key: u64, enabled: bool) {
         if enabled {
             self.auto_scroll_disabled.remove(&scroll_key);
@@ -583,19 +530,16 @@ impl<A: Application> AppRuntime<A> {
         vel.length_squared() > 0.0
     }
 
-    /// 直接设置或更新运行时边缘自动滚动租约。
     pub fn set_edge_autoscroll(&mut self, lease: Option<EdgeAutoScrollLease>) {
         self.edge_autoscroll = lease;
         self.ctx.edge_autoscroll = lease;
         self.ctx.edge_autoscroll_request = None;
     }
 
-    /// 清除当前活跃的边缘自动滚动租约。
     pub fn clear_edge_autoscroll(&mut self) {
         self.set_edge_autoscroll(None);
     }
 
-    /// 查询当前活跃的边缘自动滚动租约。
     #[must_use]
     pub const fn edge_autoscroll(&self) -> Option<EdgeAutoScrollLease> {
         self.edge_autoscroll
@@ -850,7 +794,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 若任意物理滚动容器或虚拟视口正处于滑块拖拽态，立即推进拖拽并派发对应变更事件。
     pub(crate) fn try_drag_active_scrollbar(&mut self, position: Vec2) -> Option<DirtyFlags> {
         for target in self.scroll_targets_top_to_bottom() {
             match target {
@@ -918,14 +861,12 @@ impl<A: Application> AppRuntime<A> {
         None
     }
 
-    /// 判断目标节点键是否为活跃滚动条的滑块或轨道热区。
     pub(crate) fn is_scrollbar_target(&self, target: u64) -> bool {
         self.scroll_targets_top_to_bottom()
             .iter()
             .any(|scroll_target| scroll_target.matches_scrollbar_node(target))
     }
 
-    /// 收集节点 `target` 沿世界树祖先链自内向外经过的所有活跃 [`ScrollTarget`]（物理与逻辑统一）。
     pub(crate) fn ancestor_scroll_targets_inner_to_outer(&self, target: u64) -> Vec<ScrollTarget> {
         if self.scroll_areas.is_empty() && self.logical_viewports.is_empty() {
             return Vec::new();
@@ -972,7 +913,6 @@ impl<A: Application> AppRuntime<A> {
         result
     }
 
-    /// 收集节点 `target` 沿世界树祖先链自内向外经过的所有活跃 [`unbound_widgets::ScrollableArea`]。
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn ancestor_scroll_areas_inner_to_outer(
         &self,
@@ -987,8 +927,6 @@ impl<A: Application> AppRuntime<A> {
             .collect()
     }
 
-    /// Step 4 滚区键盘翻页：沿聚焦节点祖先链找到最近的可滚 [`ScrollTarget`]（物理或逻辑），
-    /// 执行 `PageUp`/`PageDown`/`Home`/`End`。
     pub(crate) fn try_scroll_nearest_ancestor(
         &mut self,
         action: keyboard_dispatch::ScrollPageAction,
@@ -997,7 +935,6 @@ impl<A: Application> AppRuntime<A> {
             let ancestors = self.ancestor_scroll_targets_inner_to_outer(focused_key);
             if ancestors.is_empty() {
                 let all = self.scroll_targets_top_to_bottom();
-                // 若聚焦节点不在特定滚区子树内，当仅存在单个可滚目标时保守回退；否则不误滚。
                 if all.len() == 1 { all } else { Vec::new() }
             } else {
                 ancestors

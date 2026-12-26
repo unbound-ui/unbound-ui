@@ -1,60 +1,32 @@
-//! 幽灵窗口与灵动岛浮窗策略、跨平台能力探测、多显示器工作区查询与纯逻辑防越界/贴边吸附。
-//!
-//! 本模块为 ADR 0039 提供平台无关的浮窗策略与纯 64 位安全定位算法：
-//! * [`WindowRole`] 与 [`FloatingWindowPolicy`] 定义窗口角色及 Win32 扩展样式位映射；
-//! * [`FloatingWindowCapabilities`] 描述当前后端对无激活、置顶、跳过任务栏、穿透与全局定位的支持度；
-//! * [`all_monitors`] 与 [`work_area_for_point`] 查询真实显示器边界、工作区与 DPI 缩放；
-//! * [`clamp_rect_to_work_area`]、[`place_cursor_monitor_avoid`]、[`place_anchor_rect_avoid`]、
-//!   [`solve_edge_snap`] 与 [`restore_from_relative_anchor`] 实现无头可单测的防越界与跨 DPI 锚点恢复。
-
 pub use crate::window::GhostPurpose;
 use crate::window::ScreenRect;
 
-/// 待同步到跨窗口目标 `NativeWindow` 的运行期热更新状态。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct FloatingLiveSync {
     pub visible: Option<bool>,
     pub topmost: Option<bool>,
     pub click_through: Option<bool>,
-    /// 可选保捕获视觉隐身开关（Win32 `WS_EX_LAYERED` + `alpha = 0` + 穿透，绝不调用 `SW_HIDE`）。
     pub visual_stealth: Option<bool>,
-    /// 可选保捕获窗口不透明度（`0..=255`，`255` 为 100% 不透明，例如 `0.65` 对应 `166`），
-    /// 与 `visual_stealth` 共用同一保捕获分层通道，绝不调用 `SW_HIDE`。
     pub visual_alpha: Option<u8>,
     pub outer_rect: Option<ScreenRect>,
-    /// 可选系统级真全屏切换目标。
     pub fullscreen: Option<bool>,
-    /// 同步后立即唤醒目标窗口重绘（即使显隐与外框均未变化，如已打开托盘菜单的外观/主题热更新）。
     pub request_redraw: bool,
 }
 
-/// 窗口在平台层的语义角色。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum WindowRole {
-    /// 标准应用窗口。
     #[default]
     Standard,
-    /// 幽灵透明覆盖层（默认无激活、置顶、跳过任务栏、鼠标穿透、不可拖拽）。
     Ghost,
-    /// 灵动岛浮窗宿主（默认无激活、置顶、跳过任务栏、接收点击、支持拖拽与贴边吸附）。
     FloatingIsland,
 }
 
-/// Win32 扩展窗口样式常量位（与平台无关，供跨平台单元测试复用）。
 pub const WIN32_WS_EX_TOPMOST: u32 = 0x0000_0008;
-/// Win32 鼠标穿透扩展样式位（`WS_EX_TRANSPARENT`）。
 pub const WIN32_WS_EX_TRANSPARENT: u32 = 0x0000_0020;
-/// Win32 工具窗跳过任务栏扩展样式位（`WS_EX_TOOLWINDOW`）。
 pub const WIN32_WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
-/// Win32 分层窗口扩展样式位（`WS_EX_LAYERED`，配合 `WS_EX_TRANSPARENT` 实现彻底穿透）。
 pub const WIN32_WS_EX_LAYERED: u32 = 0x0008_0000;
-/// Win32 无激活扩展样式位（`WS_EX_NOACTIVATE`）。
 pub const WIN32_WS_EX_NOACTIVATE: u32 = 0x0800_0000;
 
-/// 计算在已有 `GWL_EXSTYLE` 上切换 Win32 鼠标穿透后的新扩展样式位。
-///
-/// 启用穿透时同时置位 `WS_EX_LAYERED | WS_EX_TRANSPARENT`；关闭穿透时清除这两位，
-/// 与 [`FloatingWindowPolicy::win32_ex_style_bits`] 保持严格对称。
 #[must_use]
 pub const fn win32_click_through_ex_style(base_ex_style: u32, click_through: bool) -> u32 {
     let mask = WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT;
@@ -65,25 +37,17 @@ pub const fn win32_click_through_ex_style(base_ex_style: u32, click_through: boo
     }
 }
 
-/// 浮窗行为策略。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct FloatingWindowPolicy {
-    /// 显示或点击时不抢占前台激活态与键盘焦点（Win32 `WS_EX_NOACTIVATE`）。
     pub no_activate: bool,
-    /// 始终置于普通窗口之上（Win32 `WS_EX_TOPMOST`）。
     pub always_on_top: bool,
-    /// 不出现在任务栏与 Alt+Tab 切换器中（Win32 `WS_EX_TOOLWINDOW`）。
     pub skip_taskbar: bool,
-    /// 启用全窗口鼠标穿透（Win32 `WS_EX_LAYERED | WS_EX_TRANSPARENT` + `WM_NCHITTEST -> HTTRANSPARENT`）。
     pub click_through: bool,
-    /// 是否允许用户拖拽移动浮窗。
     pub draggable: bool,
-    /// 幽灵窗口用途标识（用于多窗口协调器按用途物理隔离不同幽灵窗）。
     pub ghost_purpose: Option<GhostPurpose>,
 }
 
 impl FloatingWindowPolicy {
-    /// 幽灵覆盖层默认策略：无激活、置顶、跳过任务栏、鼠标穿透、不可拖拽。
     #[must_use]
     pub const fn ghost_default() -> Self {
         Self {
@@ -96,7 +60,6 @@ impl FloatingWindowPolicy {
         }
     }
 
-    /// 构造带明确用途标识的幽灵覆盖层策略。
     #[must_use]
     pub const fn ghost_with_purpose(purpose: GhostPurpose) -> Self {
         Self {
@@ -105,20 +68,17 @@ impl FloatingWindowPolicy {
         }
     }
 
-    /// 跨屏拖拽代理幽灵窗默认策略。
     #[must_use]
     pub const fn drag_proxy_default() -> Self {
         Self::ghost_with_purpose(GhostPurpose::DragProxy)
     }
 
-    /// 为当前策略附加或覆盖幽灵窗用途标识。
     #[must_use]
     pub const fn with_ghost_purpose(mut self, purpose: GhostPurpose) -> Self {
         self.ghost_purpose = Some(purpose);
         self
     }
 
-    /// 灵动岛浮窗默认策略：无激活、置顶、跳过任务栏、不穿透、可拖拽。
     #[must_use]
     pub const fn floating_island_default() -> Self {
         Self {
@@ -131,7 +91,6 @@ impl FloatingWindowPolicy {
         }
     }
 
-    /// 根据窗口角色生成对应的默认浮窗策略。
     #[must_use]
     pub const fn for_role(role: WindowRole) -> Self {
         match role {
@@ -148,10 +107,6 @@ impl FloatingWindowPolicy {
         }
     }
 
-    /// 将策略映射为 Win32 扩展窗口样式位（`WS_EX_*`）。
-    ///
-    /// 启用 `click_through` 时同时包含 `WS_EX_LAYERED | WS_EX_TRANSPARENT`，
-    /// 确保在 Win32 合成器下稳定实现全窗口鼠标穿透。
     #[must_use]
     pub const fn win32_ex_style_bits(&self) -> u32 {
         let mut bits = 0u32;
@@ -171,23 +126,16 @@ impl FloatingWindowPolicy {
     }
 }
 
-/// 当前平台后端对浮窗原语的能力描述。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct FloatingWindowCapabilities {
-    /// 是否支持显示/点击不抢占焦点。
     pub supports_no_activate: bool,
-    /// 是否支持全局置顶。
     pub supports_topmost: bool,
-    /// 是否支持从任务栏与切换器隐藏。
     pub supports_skip_taskbar: bool,
-    /// 是否支持鼠标穿透切换。
     pub supports_click_through: bool,
-    /// 是否支持按屏幕全局坐标定位。
     pub supports_global_positioning: bool,
 }
 
 impl FloatingWindowCapabilities {
-    /// Win32 后端完整浮窗能力。
     #[must_use]
     pub const fn win32_full() -> Self {
         Self {
@@ -199,7 +147,6 @@ impl FloatingWindowCapabilities {
         }
     }
 
-    /// Linux X11 后端默认浮窗能力。
     #[must_use]
     pub const fn x11_default() -> Self {
         Self {
@@ -211,7 +158,6 @@ impl FloatingWindowCapabilities {
         }
     }
 
-    /// Linux Wayland `xdg_toplevel` 回退能力（支持输入穿透，不支持全局定位/置顶/跳过任务栏）。
     #[must_use]
     pub const fn wayland_xdg_fallback() -> Self {
         Self {
@@ -223,7 +169,6 @@ impl FloatingWindowCapabilities {
         }
     }
 
-    /// 探测当前运行平台对应的浮窗能力集合。
     #[must_use]
     pub fn current_platform() -> Self {
         #[cfg(windows)]
@@ -249,29 +194,19 @@ impl FloatingWindowCapabilities {
     }
 }
 
-/// 单个显示器的物理边界、工作区（扣除任务栏/Dock）与 DPI 缩放信息。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct MonitorWorkArea {
-    /// 显示器完整物理像素矩形。
     pub monitor_bounds: ScreenRect,
-    /// 扣除系统栏后的可用工作区物理像素矩形。
     pub work_area: ScreenRect,
-    /// 显示器 DPI 缩放因子（`1.0` 对应 96 DPI）。
     pub scale_factor: f64,
-    /// 是否为主显示器。
     pub is_primary: bool,
 }
 
-/// 单个显示器的完整物理边界（`rcMonitor`）、工作区（`rcWork`）与 DPI 缩放信息。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct MonitorBounds {
-    /// 显示器完整物理像素矩形（对应 Win32 `MONITORINFO.rcMonitor`，包含任务栏/Dock 区域）。
     pub monitor_rect: ScreenRect,
-    /// 扣除任务栏/Dock 后的可用工作区物理像素矩形（对应 Win32 `MONITORINFO.rcWork`）。
     pub work_area: ScreenRect,
-    /// 显示器有效 DPI 缩放因子（`1.0` 对应 96 DPI）。
     pub scale_factor: f64,
-    /// 是否为主显示器。
     pub is_primary: bool,
 }
 
@@ -298,7 +233,6 @@ impl From<MonitorBounds> for MonitorWorkArea {
 }
 
 impl MonitorBounds {
-    /// 判断全局物理坐标点 `(x, y)` 是否落在该显示器完整边界 `monitor_rect` 内（含任务栏区域）。
     #[must_use]
     pub const fn contains_physical_point(&self, x: i32, y: i32) -> bool {
         if self.monitor_rect.is_empty() {
@@ -313,7 +247,6 @@ impl MonitorBounds {
         px >= left && px < right && py >= top && py < bottom
     }
 
-    /// 判断全局物理坐标点 `(x, y)` 是否落在该显示器可用工作区 `work_area` 内（不含任务栏区域）。
     #[must_use]
     pub const fn work_area_contains_physical_point(&self, x: i32, y: i32) -> bool {
         if self.work_area.is_empty() {
@@ -328,7 +261,6 @@ impl MonitorBounds {
         px >= left && px < right && py >= top && py < bottom
     }
 
-    /// 返回按当前显示器 `scale_factor` 换算后的逻辑边界 `(left, top, right, bottom)`。
     #[must_use]
     pub fn logical_monitor_edges(&self) -> (f64, f64, f64, f64) {
         let scale = if self.scale_factor.is_finite() && self.scale_factor > 0.0 {
@@ -343,7 +275,6 @@ impl MonitorBounds {
         (left, top, right, bottom)
     }
 
-    /// 判断全局逻辑坐标点 `(x, y)` 是否落在该显示器完整逻辑边界内（含任务栏区域）。
     #[must_use]
     pub fn contains_logical_point(&self, x: f64, y: f64) -> bool {
         if self.monitor_rect.is_empty() || !x.is_finite() || !y.is_finite() {
@@ -354,44 +285,29 @@ impl MonitorBounds {
     }
 }
 
-/// 进入系统级真全屏前保存的常规窗口样式与外框快照，用于退出时无损还原。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Win32FullscreenSnapshot {
-    /// 全屏前的常规窗口样式（`GWL_STYLE`）。
     pub style: u32,
-    /// 全屏前的常规扩展样式（`GWL_EXSTYLE`）。
     pub ex_style: u32,
-    /// 全屏前窗口是否处于最大化状态。
     pub was_maximized: bool,
-    /// 全屏前的常规外框物理矩形（用于退出后无损恢复位置与尺寸）。
     pub outer_rect: ScreenRect,
 }
 
-/// 进入 Win32 系统级真全屏的目标样式与整屏矩形。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Win32FullscreenTransition {
-    /// 切换后的无边框样式（移除标题栏与可调边框位）。
     pub style: u32,
-    /// 切换后的扩展样式（移除窗口装饰边框位）。
     pub ex_style: u32,
-    /// 铺满目标显示器的完整物理矩形（`rcMonitor`）。
     pub target_rect: ScreenRect,
 }
 
-/// 退出 Win32 系统级真全屏时需要还原的样式、外框与最大化状态。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Win32FullscreenRestore {
-    /// 还原的常规窗口样式（`GWL_STYLE`）。
     pub style: u32,
-    /// 还原的常规扩展样式（`GWL_EXSTYLE`）。
     pub ex_style: u32,
-    /// 还原的常规外框物理矩形。
     pub outer_rect: ScreenRect,
-    /// 退出全屏后是否需要恢复最大化状态。
     pub was_maximized: bool,
 }
 
-/// 系统级真全屏切换状态机（纯逻辑，支持无头单元测试与 Win32 无损还原）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct FullscreenStateMachine {
     active: bool,
@@ -399,31 +315,20 @@ pub struct FullscreenStateMachine {
 }
 
 impl FullscreenStateMachine {
-    /// 进入真全屏时从 `GWL_STYLE` 剥离的标题栏与窗口边框样式位。
-    ///
-    /// 对应 `WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU`。
     pub const STRIP_STYLE_MASK: u32 =
         0x00C0_0000 | 0x0004_0000 | 0x0002_0000 | 0x0001_0000 | 0x0008_0000;
-    /// 进入真全屏时从 `GWL_EXSTYLE` 剥离的边缘装饰样式位。
-    ///
-    /// 对应 `WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE`。
     pub const STRIP_EX_STYLE_MASK: u32 = 0x0000_0001 | 0x0000_0100 | 0x0000_0200 | 0x0002_0000;
 
-    /// 当前是否处于系统级真全屏状态。
     #[must_use]
     pub const fn is_fullscreen(&self) -> bool {
         self.active
     }
 
-    /// 返回进入全屏前保存的常规窗口快照（若当前处于全屏态）。
     #[must_use]
     pub const fn saved_snapshot(&self) -> Option<Win32FullscreenSnapshot> {
         self.saved
     }
 
-    /// 进入真全屏：保存常规快照并计算无边框铺满 `monitor_rect` 的目标参数。
-    ///
-    /// 若当前已处于全屏态则返回 `None`（幂等操作，不会覆盖初次保存的常规快照）。
     pub fn enter(
         &mut self,
         snapshot: Win32FullscreenSnapshot,
@@ -441,9 +346,6 @@ impl FullscreenStateMachine {
         })
     }
 
-    /// 退出真全屏：清空全屏态并返回进入前保存的常规样式、外框与最大化状态。
-    ///
-    /// 若当前未处于全屏态则返回 `None`。
     pub fn exit(&mut self) -> Option<Win32FullscreenRestore> {
         if !self.active {
             return None;
@@ -459,7 +361,6 @@ impl FullscreenStateMachine {
     }
 }
 
-/// 屏幕贴边吸附的目标边缘。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SnapEdge {
     Left,
@@ -468,52 +369,38 @@ pub enum SnapEdge {
     Bottom,
 }
 
-/// 相对显示器工作区边缘的归一化锚点，用于跨 DPI 与多屏变化后恢复位置。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct RelativeMonitorAnchor {
-    /// 贴靠或最接近的工作区边缘。
     pub edge: SnapEdge,
-    /// 沿边缘可移动范围内的归一化偏移（`0.0..=1.0`）。
     pub normalized_offset: f64,
 }
 
-/// 边缘吸附求解结果。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct EdgeSnapResult {
-    /// 裁剪并吸附后的最终屏幕矩形。
     pub rect: ScreenRect,
-    /// 若触发了阈值内吸附，则为命中的边缘；否则为 `None`。
     pub snapped_edge: Option<SnapEdge>,
-    /// 对应的归一化相对锚点。
     pub anchor: RelativeMonitorAnchor,
 }
 
-/// 浮窗初始或动态摆放策略。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum FloatingPlacementStrategy {
-    /// 跟随鼠标光标并在越出显示器工作区时自动反向避让。
     CursorMonitorAvoid {
         cursor: (i32, i32),
         size: (u32, u32),
         offset: (i32, i32),
     },
-    /// 锚定到目标矩形上/下方并在越出工作区时自动翻转。
     AnchorRectAvoid {
         anchor: ScreenRect,
         size: (u32, u32),
         gap: i32,
         prefer_below: bool,
     },
-    /// 在指定吸附阈值内向工作区四边自动吸附。
     EdgeSnap {
         desired: ScreenRect,
         snap_threshold: i32,
     },
 }
 
-/// 将期望矩形安全裁剪到目标显示器工作区之内。
-///
-/// 全程使用 64 位有符号整数运算，保证最小 1×1 尺寸、负坐标辅屏兼容以及超大矩形安全收缩。
 #[must_use]
 pub fn clamp_rect_to_work_area(desired: ScreenRect, work_area: ScreenRect) -> ScreenRect {
     let req_w = desired.width.max(1);
@@ -551,7 +438,6 @@ pub fn clamp_rect_to_work_area(desired: ScreenRect, work_area: ScreenRect) -> Sc
     )
 }
 
-/// 依据鼠标位置与偏移放置浮窗；当右侧或底部越出工作区时自动翻转到光标另一侧。
 #[must_use]
 pub fn place_cursor_monitor_avoid(
     cursor: (i32, i32),
@@ -593,7 +479,6 @@ pub fn place_cursor_monitor_avoid(
     clamp_rect_to_work_area(candidate, work_area)
 }
 
-/// 依据锚点矩形与间隙放置浮窗；优先按 `prefer_below` 放在下方或上方，越界时自动翻转并裁剪。
 #[must_use]
 pub fn place_anchor_rect_avoid(
     anchor: ScreenRect,
@@ -655,7 +540,6 @@ pub fn place_anchor_rect_avoid(
     clamp_rect_to_work_area(candidate, work_area)
 }
 
-/// 求解浮窗相对工作区四边的吸附结果，并生成跨 DPI 可恢复的相对锚点。
 #[must_use]
 pub fn solve_edge_snap(
     desired: ScreenRect,
@@ -754,7 +638,6 @@ pub fn solve_edge_snap(
     }
 }
 
-/// 根据归一化锚点与目标工作区恢复浮窗屏幕矩形（支持不同分辨率与混合 DPI 屏幕）。
 #[must_use]
 pub fn restore_from_relative_anchor(
     size: (u32, u32),
@@ -811,7 +694,6 @@ pub fn restore_from_relative_anchor(
     clamp_rect_to_work_area(candidate, work_area)
 }
 
-/// 统一解析任意 [`FloatingPlacementStrategy`] 为工作区内的屏幕矩形。
 #[must_use]
 pub fn resolve_floating_placement(
     strategy: &FloatingPlacementStrategy,
@@ -836,7 +718,6 @@ pub fn resolve_floating_placement(
     }
 }
 
-/// 查询当前系统中所有可用显示器的物理边界、工作区与 DPI 缩放信息。
 #[must_use]
 pub fn all_monitors() -> Vec<MonitorWorkArea> {
     #[cfg(windows)]
@@ -856,7 +737,6 @@ pub fn all_monitors() -> Vec<MonitorWorkArea> {
     }
 }
 
-/// 枚举当前系统中所有可用显示器的完整边界（`rcMonitor`）与工作区（`rcWork`）。
 #[must_use]
 pub fn enumerate_monitors() -> Vec<MonitorBounds> {
     all_monitors()
@@ -865,10 +745,6 @@ pub fn enumerate_monitors() -> Vec<MonitorBounds> {
         .collect()
 }
 
-/// 在给定显示器列表中按全局物理坐标点 `(x, y)` 查询所属显示器（命中范围包含任务栏区域）。
-///
-/// 优先精确命中 `monitor_rect`；若点落在所有显示器之外，则回退至距 `monitor_rect` 最近的显示器
-/// （距离相同时优先主显示器）。
 #[must_use]
 pub fn monitor_for_physical_point_in(
     monitors: &[MonitorBounds],
@@ -911,10 +787,6 @@ pub fn monitor_for_physical_point_in(
     })
 }
 
-/// 在给定显示器列表中按全局逻辑坐标点 `(x, y)` 查询所属显示器（命中范围包含任务栏区域）。
-///
-/// 优先精确命中各显示器按其 `scale_factor` 换算后的完整逻辑边界；未命中时回退至最近显示器
-/// （距离相同时优先主显示器）。
 #[must_use]
 pub fn monitor_for_logical_point_in(
     monitors: &[MonitorBounds],
@@ -963,7 +835,6 @@ pub fn monitor_for_logical_point_in(
     })
 }
 
-/// 查询包含指定全局物理屏幕坐标点 `(x, y)` 的显示器完整边界与工作区（包含任务栏区域）。
 #[must_use]
 pub fn monitor_for_physical_point(x: i32, y: i32) -> Option<MonitorBounds> {
     #[cfg(windows)]
@@ -977,14 +848,12 @@ pub fn monitor_for_physical_point(x: i32, y: i32) -> Option<MonitorBounds> {
     }
 }
 
-/// 查询包含指定全局逻辑屏幕坐标点 `(x, y)` 的显示器完整边界与工作区（包含任务栏区域）。
 #[must_use]
 pub fn monitor_for_logical_point(x: f64, y: f64) -> Option<MonitorBounds> {
     let monitors = enumerate_monitors();
     monitor_for_logical_point_in(&monitors, x, y)
 }
 
-/// 查询包含指定全局屏幕坐标点 `(x, y)` 的显示器工作区；无精确命中时返回最近或主显示器。
 #[must_use]
 pub fn work_area_for_point(x: i32, y: i32) -> Option<MonitorWorkArea> {
     monitor_for_physical_point(x, y).map(MonitorWorkArea::from)
@@ -1001,7 +870,6 @@ pub(crate) mod win32_monitors {
     use ::windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use ::windows::core::BOOL;
 
-    /// Win32 主显示器标志位（对应 `MONITORINFOF_PRIMARY`）。
     const MONITORINFOF_PRIMARY_FLAG: u32 = 1;
 
     fn rect_to_screen_rect(rc: RECT) -> ScreenRect {
@@ -1341,21 +1209,17 @@ mod tests {
     fn clamp_rect_protects_zero_size_and_oversized_windows() {
         let work = ScreenRect::new(0, 0, 1920, 1040);
 
-        // 0×0 保护
         let zero = clamp_rect_to_work_area(ScreenRect::new(100, 100, 0, 0), work);
         assert_eq!(zero, ScreenRect::new(100, 100, 1, 1));
 
-        // 超大窗口被压缩至工作区尺寸并对齐左上角
         let oversized = clamp_rect_to_work_area(ScreenRect::new(-50, -30, 3000, 2000), work);
         assert_eq!(oversized, work);
     }
 
     #[test]
     fn clamp_and_avoid_handle_negative_coordinate_monitors_and_four_side_taskbars() {
-        // 负坐标辅屏 + 四周任务栏/Dock 留边（左 60、上 32、右 40、下 48）
         let neg_work = ScreenRect::new(-1920 + 60, 32, 1920 - 100, 1080 - 80);
 
-        // 右下角光标避让应自动向左、向上翻转
         let placed = place_cursor_monitor_avoid((-100, 1020), (200, 120), (16, 16), neg_work);
         assert_eq!(placed.width, 200);
         assert_eq!(placed.height, 120);
@@ -1374,18 +1238,15 @@ mod tests {
 
         let placed = place_anchor_rect_avoid(anchor_near_bottom, (220, 160), 8, true, work);
         assert_eq!(placed.x, 500);
-        // 下方空间不足，翻转到锚点上方：960 - 8 - 160 = 792
         assert_eq!(placed.y, 792);
 
         let anchor_near_top = ScreenRect::new(500, 60, 120, 32);
         let placed_below = place_anchor_rect_avoid(anchor_near_top, (220, 160), 8, false, work);
-        // 上方空间不足，翻转到锚点下方：60 + 32 + 8 = 100
         assert_eq!(placed_below.y, 100);
     }
 
     #[test]
     fn edge_snap_and_mixed_dpi_anchor_restoration() {
-        // 1080p 100% 缩放屏幕（含底部 40px 任务栏）
         let work_1080p = ScreenRect::new(0, 0, 1920, 1040);
         let desired = ScreenRect::new(1690, 500, 220, 48);
         let snap = solve_edge_snap(desired, work_1080p, 24);
@@ -1394,16 +1255,13 @@ mod tests {
         assert_eq!(snap.rect.y, 500);
         assert_eq!(snap.anchor.edge, SnapEdge::Right);
 
-        // 切换到 4K 200% 缩放负坐标屏幕（左 0、顶 0、宽 3840、高 2080）并放大尺寸恢复
         let work_4k = ScreenRect::new(-3840, 0, 3840, 2080);
         let restored = restore_from_relative_anchor((440, 96), snap.anchor, work_4k);
         assert_eq!(restored.x, -440);
         assert_eq!(restored.width, 440);
         assert_eq!(restored.height, 96);
-        // 垂直比例应大致保持在工作区中段
         assert!((restored.y - 1000).abs() <= 2);
 
-        // 通过统一策略分发接口验证 EdgeSnap 与 AnchorRectAvoid
         let via_dispatch = resolve_floating_placement(
             &FloatingPlacementStrategy::EdgeSnap {
                 desired: ScreenRect::new(10, 400, 200, 40),
@@ -1449,7 +1307,6 @@ mod tests {
 
     #[test]
     fn monitor_bounds_point_lookup_hits_taskbar_region_and_mixed_dpi_monitors() {
-        // 主屏 1920x1080（底部 48px 任务栏）与左侧负坐标 4K 200% 辅屏（顶部 40px 栏）
         let primary = MonitorBounds {
             monitor_rect: ScreenRect::new(0, 0, 1920, 1080),
             work_area: ScreenRect::new(0, 0, 1920, 1032),
@@ -1464,26 +1321,22 @@ mod tests {
         };
         let monitors = [primary, secondary];
 
-        // 命中主屏底部任务栏区域 (960, 1060)：不在 work_area，但在 monitor_rect 内
         assert!(!primary.work_area_contains_physical_point(960, 1060));
         assert!(primary.contains_physical_point(960, 1060));
         let hit_taskbar = monitor_for_physical_point_in(&monitors, 960, 1060).unwrap();
         assert_eq!(hit_taskbar, primary);
 
-        // 命中辅屏顶部任务栏区域 (-100, 16)
         assert!(!secondary.work_area_contains_physical_point(-100, 16));
         assert!(secondary.contains_physical_point(-100, 16));
         let hit_secondary = monitor_for_physical_point_in(&monitors, -100, 16).unwrap();
         assert_eq!(hit_secondary, secondary);
 
-        // 逻辑坐标查询：辅屏按 2.0 缩放后逻辑范围为 [-1920, 0) x [0, 1080)
         let logical_secondary = monitor_for_logical_point_in(&monitors, -500.0, 10.0).unwrap();
         assert_eq!(logical_secondary, secondary);
         let logical_primary_taskbar =
             monitor_for_logical_point_in(&monitors, 500.0, 1060.0).unwrap();
         assert_eq!(logical_primary_taskbar, primary);
 
-        // 越界坐标回退至最近显示器
         let nearest = monitor_for_physical_point_in(&monitors, 2500, 500).unwrap();
         assert_eq!(nearest, primary);
     }
@@ -1495,8 +1348,8 @@ mod tests {
         assert!(sm.exit().is_none());
 
         let snapshot = Win32FullscreenSnapshot {
-            style: 0x00CF_0000,    // WS_OVERLAPPEDWINDOW
-            ex_style: 0x0004_0100, // WS_EX_APPWINDOW | WS_EX_WINDOWEDGE
+            style: 0x00CF_0000,
+            ex_style: 0x0004_0100,
             was_maximized: true,
             outer_rect: ScreenRect::new(120, 80, 1280, 720),
         };
@@ -1512,7 +1365,6 @@ mod tests {
         );
         assert_eq!(sm.saved_snapshot(), Some(snapshot));
 
-        // 重复进入全屏应幂等返回 None，绝不覆盖原始快照
         let bogus_snapshot = Win32FullscreenSnapshot {
             style: 0,
             ex_style: 0,
@@ -1522,7 +1374,6 @@ mod tests {
         assert!(sm.enter(bogus_snapshot, monitor_rect).is_none());
         assert_eq!(sm.saved_snapshot(), Some(snapshot));
 
-        // 退出全屏应无损还原样式、外框与最大化状态
         let restore = sm.exit().unwrap();
         assert!(!sm.is_fullscreen());
         assert!(sm.saved_snapshot().is_none());
@@ -1531,7 +1382,6 @@ mod tests {
         assert_eq!(restore.outer_rect, snapshot.outer_rect);
         assert!(restore.was_maximized);
 
-        // 再次退出为幂等 None
         assert!(sm.exit().is_none());
     }
 }

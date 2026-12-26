@@ -130,6 +130,19 @@ SURFACE_CHROME_FILES: tuple[str, ...] = (
 
 ESCAPE_MARKER = "overlay-hygiene-ok"
 
+# 已审计的脚本侧豁免清单（替代原行内 `// overlay-hygiene-ok` 注释，兼容 comment_guard 硬门禁）。
+AUDITED_SNIPPET_EXEMPTIONS: dict[str, tuple[str, ...]] = {
+    "crates/unbound-widgets/src/scene_collector.rs": ("| PrimType::Shadow",),
+    "crates/unbound-widgets/src/shortcut_bar.rs": ("Token::SURFACE_RAISED,",),
+    "crates/unbound-widgets/src/workspace_chrome.rs": ("Token::OVERLAY_BG,",),
+    "crates/unbound-app/src/tests/mod.rs": (
+        ".all(|p| p.prim_type() != unbound_gpu::PrimType::Shadow),",
+    ),
+    "apps/showcase/tests/integration/backdrop.rs": (
+        ".all(|prim| prim.prim_type() != unbound_gpu::data::PrimType::Shadow),",
+    ),
+}
+
 CFG_TEST_RE = re.compile(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 LEGACY_Z_BASE_RE = re.compile(r"\bFLOATING_ACRYLIC_Z_BASE\b")
 MAGIC_Z_INDEX_RE = re.compile(
@@ -370,6 +383,10 @@ def scan_text(rel_posix: str, text: str) -> list[Violation]:
             continue
 
         if has_escape_marker(lines, idx):
+            continue
+
+        audited_snippets = AUDITED_SNIPPET_EXEMPTIONS.get(rel_posix)
+        if audited_snippets and any(snippet in stripped for snippet in audited_snippets):
             continue
 
         clean_lines_with_strings[idx] = code_with_strings

@@ -1,7 +1,3 @@
-//! 可视化嵌套条件规则构建器（`QueryBuilder`）与多维筛选器状态（`FilterPopupState`）。
-//!
-//! 提供规则 CRUD、嵌套 `AND`/`OR` 分组（[`QueryGroup`] / [`QueryBuilderState`]）、
-//! 通用字段求值匹配器（[`evaluate_rule`]）与无损状态序列化/反序列化。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -15,7 +11,6 @@ use crate::{ControlState, PointerPhase, WidgetOutput};
 
 const LAYER: unbound_input::HitLayer = unbound_input::HitLayer::Flow;
 
-/// 逻辑组合算子。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum QueryCombinator {
     #[default]
@@ -24,7 +19,6 @@ pub enum QueryCombinator {
 }
 
 impl QueryCombinator {
-    /// 切换逻辑组合算子（`AND <-> OR`）。
     #[must_use]
     pub const fn toggle(self) -> Self {
         match self {
@@ -33,7 +27,6 @@ impl QueryCombinator {
         }
     }
 
-    /// 序列化标签。
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -42,7 +35,6 @@ impl QueryCombinator {
         }
     }
 
-    /// 从字符串解析逻辑算子。
     #[must_use]
     pub fn from_label(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_uppercase().as_str() {
@@ -53,7 +45,6 @@ impl QueryCombinator {
     }
 }
 
-/// 单条查询过滤规则。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QueryRule {
     pub field: String,
@@ -76,10 +67,6 @@ impl QueryRule {
     }
 }
 
-/// 对单条规则执行纯 Rust 通用匹配求值。
-///
-/// 支持的运算符：`=`/`==`、`!=`、`contains`、`starts_with`、`ends_with`、`>`、`>=`、`<`、`<=`。
-/// 比较类运算符优先尝试按 `f64` 数值比较，解析失败时退回字典序字符串比较。
 #[must_use]
 pub fn evaluate_rule<'a, F>(rule: &QueryRule, lookup: &F) -> bool
 where
@@ -117,7 +104,6 @@ fn compare_values(actual: &str, expected: &str) -> std::cmp::Ordering {
     }
 }
 
-/// 支持嵌套 `AND`/`OR` 组合的规则分组。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct QueryGroup {
     pub combinator: QueryCombinator,
@@ -126,7 +112,6 @@ pub struct QueryGroup {
 }
 
 impl QueryGroup {
-    /// 创建空规则分组。
     #[must_use]
     pub const fn new(combinator: QueryCombinator) -> Self {
         Self {
@@ -136,7 +121,6 @@ impl QueryGroup {
         }
     }
 
-    /// 统计当前分组及所有嵌套子分组中的规则总数。
     #[must_use]
     pub fn total_rule_count(&self) -> usize {
         self.rules.len()
@@ -147,7 +131,6 @@ impl QueryGroup {
                 .sum::<usize>()
     }
 
-    /// 递归求值当前分组（空分组默认返回 `true`，即不施加过滤限制）。
     #[must_use]
     pub fn evaluate<'a, F>(&self, lookup: &F) -> bool
     where
@@ -225,15 +208,12 @@ fn unescape_token(s: &str) -> String {
     out
 }
 
-/// 可视化查询构建器交互状态机（管理规则 CRUD、嵌套分组、求值与持久化序列化）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct QueryBuilderState {
-    /// 根条件分组。
     pub root: QueryGroup,
 }
 
 impl QueryBuilderState {
-    /// 创建默认 `AND` 组合的空查询状态。
     #[must_use]
     pub fn new(combinator: QueryCombinator) -> Self {
         Self {
@@ -241,13 +221,11 @@ impl QueryBuilderState {
         }
     }
 
-    /// 在根分组追加一条规则并返回其索引。
     pub fn add_rule(&mut self, rule: QueryRule) -> usize {
         self.root.rules.push(rule);
         self.root.rules.len() - 1
     }
 
-    /// 删除根分组指定索引的规则。
     pub fn remove_rule(&mut self, index: usize) -> Option<QueryRule> {
         if index < self.root.rules.len() {
             Some(self.root.rules.remove(index))
@@ -256,7 +234,6 @@ impl QueryBuilderState {
         }
     }
 
-    /// 更新根分组指定规则的完整内容。
     pub fn update_rule(&mut self, index: usize, rule: QueryRule) -> bool {
         if let Some(slot) = self.root.rules.get_mut(index) {
             *slot = rule;
@@ -266,7 +243,6 @@ impl QueryBuilderState {
         }
     }
 
-    /// 修改指定规则的字段名。
     pub fn set_rule_field(&mut self, index: usize, field: impl Into<String>) -> bool {
         if let Some(slot) = self.root.rules.get_mut(index) {
             slot.field = field.into();
@@ -276,7 +252,6 @@ impl QueryBuilderState {
         }
     }
 
-    /// 修改指定规则的操作符。
     pub fn set_rule_operator(&mut self, index: usize, operator: impl Into<String>) -> bool {
         if let Some(slot) = self.root.rules.get_mut(index) {
             slot.operator = operator.into();
@@ -286,7 +261,6 @@ impl QueryBuilderState {
         }
     }
 
-    /// 修改指定规则的比较值。
     pub fn set_rule_value(&mut self, index: usize, value: impl Into<String>) -> bool {
         if let Some(slot) = self.root.rules.get_mut(index) {
             slot.value = value.into();
@@ -296,19 +270,16 @@ impl QueryBuilderState {
         }
     }
 
-    /// 切换根分组的 `AND` / `OR` 逻辑组合。
     pub fn toggle_combinator(&mut self) -> QueryCombinator {
         self.root.combinator = self.root.combinator.toggle();
         self.root.combinator
     }
 
-    /// 添加嵌套子分组并返回其索引。
     pub fn add_group(&mut self, group: QueryGroup) -> usize {
         self.root.groups.push(group);
         self.root.groups.len() - 1
     }
 
-    /// 移除指定嵌套子分组。
     pub fn remove_group(&mut self, index: usize) -> Option<QueryGroup> {
         if index < self.root.groups.len() {
             Some(self.root.groups.remove(index))
@@ -317,19 +288,16 @@ impl QueryBuilderState {
         }
     }
 
-    /// 清空全部规则与嵌套子分组。
     pub fn clear_all(&mut self) {
         self.root.rules.clear();
         self.root.groups.clear();
     }
 
-    /// 统计全部有效规则数量（含嵌套分组）。
     #[must_use]
     pub fn rule_count(&self) -> usize {
         self.root.total_rule_count()
     }
 
-    /// 对给定字段查询闭包执行完整嵌套条件求值。
     #[must_use]
     pub fn evaluate<'a, F>(&self, lookup: F) -> bool
     where
@@ -338,7 +306,6 @@ impl QueryBuilderState {
         self.root.evaluate(&lookup)
     }
 
-    /// 将当前嵌套查询条件无损序列化为可持久化文本格式。
     #[must_use]
     pub fn serialize(&self) -> String {
         let mut out = String::new();
@@ -346,7 +313,6 @@ impl QueryBuilderState {
         out
     }
 
-    /// 从 [`Self::serialize`] 生成的文本格式反序列化恢复状态。
     pub fn deserialize(input: &str) -> Result<Self, String> {
         let mut stack: Vec<QueryGroup> = Vec::new();
         let mut finished: Option<QueryGroup> = None;
@@ -395,7 +361,6 @@ impl QueryBuilderState {
         Ok(Self { root })
     }
 
-    /// 构造用于渲染的 [`QueryBuilderDesc`]。
     #[must_use]
     pub fn to_desc(&self, rect: Rect) -> QueryBuilderDesc {
         QueryBuilderDesc {
@@ -408,13 +373,11 @@ impl QueryBuilderState {
     }
 }
 
-/// 可视化查询构建器描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct QueryBuilderDesc {
     pub rect: Rect,
     pub combinator: QueryCombinator,
     pub rules: Vec<QueryRule>,
-    /// 嵌套子条件分组列表。
     pub groups: Vec<QueryGroup>,
     pub z: u16,
 }
@@ -431,14 +394,12 @@ impl QueryBuilderDesc {
         }
     }
 
-    /// 统计含嵌套分组在内的总规则数。
     #[must_use]
     pub fn total_rule_count(&self) -> usize {
         self.rules.len() + self.groups.iter().map(QueryGroup::total_rule_count).sum::<usize>()
     }
 }
 
-/// 发射查询构建器（保持 24 态恒定图元数）。
 #[must_use]
 pub fn emit_query_builder(
     node: u64,
@@ -458,11 +419,8 @@ pub fn emit_query_builder(
     } else {
         Token::CARD_BORDER
     };
-    // 容器是 WinUI 卡片/浮层：圆角 `OverlayCornerRadius = 8`、
-    // 填充 `CardBackgroundFillColorDefault`、描边 `CardStrokeColorDefault`。
     primitives.push(outlined(r, 8.0, Token::CARD_BG, outer_border, 1.0, 0.0, z));
 
-    // 顶部 AND/OR 切换胶囊
     let comb_r = Rect::new(r.origin.x + 12.0, r.origin.y + 10.0, 56.0, 24.0);
     let comb_fill = match desc.combinator {
         QueryCombinator::And => Token::PRIMARY_SOFT,
@@ -470,7 +428,6 @@ pub fn emit_query_builder(
     };
     primitives.push(outlined(
         comb_r,
-        // 控件圆角 `ControlCornerRadius = 4`。
         4.0,
         comb_fill,
         Token::PRIMARY,
@@ -482,7 +439,6 @@ pub fn emit_query_builder(
     for (idx, _rule) in desc.rules.iter().enumerate() {
         let y = r.origin.y + 42.0 + idx as f32 * 34.0;
         let row_r = Rect::new(r.origin.x + 12.0, y, (r.size.x - 24.0).max(40.0), 28.0);
-        // 规则行是文本控件外观：`ControlFillColorDefault` + `ControlStrokeColorDefault`。
         primitives.push(outlined(
             row_r,
             4.0,
@@ -526,7 +482,6 @@ pub fn emit_query_builder(
     }
 }
 
-/// 多维资产筛选器状态（跟踪选中扩展名、标签、最低评分与大小区间）。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FilterPopupState {
     pub selected_extensions: Vec<String>,
@@ -536,7 +491,6 @@ pub struct FilterPopupState {
 }
 
 impl FilterPopupState {
-    /// 当前已激活的过滤条件总数（用于工具栏徽章显示）。
     #[must_use]
     pub fn active_filter_count(&self) -> usize {
         let mut count = self.selected_extensions.len() + self.selected_tags.len();
@@ -549,7 +503,6 @@ impl FilterPopupState {
         count
     }
 
-    /// 一键清空所有过滤条件。
     pub fn clear_all(&mut self) {
         self.selected_extensions.clear();
         self.selected_tags.clear();
@@ -566,7 +519,6 @@ mod tests {
     #[test]
     fn query_builder_crud_nested_evaluation_and_clear_all() {
         let mut qb = QueryBuilderState::new(QueryCombinator::And);
-        // 空条件默认放行。
         assert!(qb.evaluate(|_| None));
 
         let i0 = qb.add_rule(QueryRule::new("vram_mb", ">=", "512"));
@@ -574,7 +526,6 @@ mod tests {
         assert_eq!(i0, 0);
         assert_eq!(i1, 1);
 
-        // 添加嵌套 OR 子分组：(usage == "RenderTarget" OR usage == "Storage")
         let mut sub = QueryGroup::new(QueryCombinator::Or);
         sub.rules.push(QueryRule::new("usage", "=", "RenderTarget"));
         sub.rules.push(QueryRule::new("usage", "=", "Storage"));
@@ -589,7 +540,6 @@ mod tests {
         };
         assert!(qb.evaluate(matching));
 
-        // 边界值：vram_mb 刚好等于 512 匹配 `>=`，511 不匹配。
         let boundary_ok = |field: &str| match field {
             "vram_mb" => Some("512"),
             "format" => Some("RGBA8"),
@@ -606,13 +556,11 @@ mod tests {
         };
         assert!(!qb.evaluate(boundary_fail));
 
-        // 修改规则操作符与删除规则。
         assert!(qb.set_rule_operator(0, "<"));
         assert!(qb.evaluate(boundary_fail));
         assert!(qb.remove_rule(1).is_some());
         assert_eq!(qb.rule_count(), 3);
 
-        // 清空所有规则与子分组。
         qb.clear_all();
         assert_eq!(qb.rule_count(), 0);
         assert!(qb.evaluate(|_| None));
@@ -642,7 +590,6 @@ mod tests {
         fp.clear_all();
         assert_eq!(fp.active_filter_count(), 0);
 
-        // 无头几何健康检查。
         let rect = Rect::new(20.0, 20.0, 420.0, 180.0);
         let desc = qb.to_desc(rect);
         let out = emit_query_builder(1, &desc, ControlState::default(), &[]);

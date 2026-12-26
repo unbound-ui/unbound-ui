@@ -1,5 +1,3 @@
-//! L2 headless integration tests for ADR-0084 layout-independent outline system (#1037).
-
 use unbound_abi::PORTAL_Z_BASE;
 use unbound_app::prelude::*;
 use unbound_gpu::{CLIP_NONE, GpuPrimitiveInstance, PrimFlags, PrimType, pack_rgba8};
@@ -46,10 +44,6 @@ fn find_fill_by_rgba(
             && p.fill_token_or_uv == packed
     })
 }
-
-// ---------------------------------------------------------------------------
-// 1. Layout invariance: toggling outline produces 0px change in layout rects.
-// ---------------------------------------------------------------------------
 
 #[derive(Default)]
 struct LayoutInvarianceState {
@@ -167,10 +161,6 @@ fn outline_toggling_preserves_node_and_child_layout_rects() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 2. Outset geometry & concentric radii (rounded + sharp corners + offset).
-// ---------------------------------------------------------------------------
-
 struct GeometryApp;
 
 const ROUNDED_KEY: u64 = 201;
@@ -223,7 +213,6 @@ fn outline_emits_pure_outset_geometry_and_concentric_radii() {
 
     let scene = harness.runtime().scene();
 
-    // Rounded node: expand = offset (1.5) + width (2.0) = 3.5.
     let rounded = find_stroke_by_rgba(&scene.primitives, [255, 100, 20, 255])
         .expect("rounded RGBA outline stroke must be emitted");
     assert!(approx_eq(rounded.local_pos[0], 16.5, 0.01));
@@ -240,7 +229,6 @@ fn outline_emits_pure_outset_geometry_and_concentric_radii() {
     );
     assert!(approx_eq(radii[3], 15.5, 0.05), "BL radius={}", radii[3]);
 
-    // Sharp-corner node: expand = 0.0 + 2.0 = 2.0, all radii remain 0.0.
     let sharp = find_stroke_by_token(&scene.primitives, Token::ACCENT)
         .expect("sharp token outline stroke must be emitted");
     assert!(approx_eq(sharp.local_pos[0], 178.0, 0.01));
@@ -250,10 +238,6 @@ fn outline_emits_pure_outset_geometry_and_concentric_radii() {
     assert!(approx_eq(sharp.border_width(), 2.0, 0.05));
     assert_eq!(sharp.radii(), [0.0; 4]);
 }
-
-// ---------------------------------------------------------------------------
-// 3. Z-order contract & Portal z_base inheritance.
-// ---------------------------------------------------------------------------
 
 struct ZOrderApp;
 
@@ -278,7 +262,6 @@ impl Application for ZOrderApp {
 
     fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
         ui.container(300, RawNodeDesc::container().size(640.0, 480.0), |ui| {
-            // Normal hover outline with a nested child box.
             ui.container(
                 301,
                 RawNodeDesc::container()
@@ -295,7 +278,6 @@ impl Application for ZOrderApp {
                 },
             );
 
-            // Elevated selected outline.
             ui.container(
                 303,
                 RawNodeDesc::container()
@@ -305,10 +287,8 @@ impl Application for ZOrderApp {
                 |_| {},
             );
 
-            // Interactive control (Button z = 703).
             ui.button(304, ButtonDesc::new(Rect::new(0.0, 0.0, 100.0, 32.0), "OK"));
 
-            // Portal inheriting z_base = PORTAL_Z_BASE (1000).
             ui.container(
                 305,
                 RawNodeDesc::container()
@@ -348,7 +328,6 @@ fn outline_z_order_respects_flow_subband_and_portal_z_base() {
     let portal_outline = find_stroke_by_rgba(&scene.primitives, PORTAL_OUTLINE_RGBA)
         .expect("portal outline primitive must exist");
 
-    // Control (Button) emits at z >= 700 in Flow band.
     let min_control_z = scene
         .primitives
         .iter()
@@ -388,10 +367,6 @@ fn outline_z_order_respects_flow_subband_and_portal_z_base() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 4. Clip boundary: escapes own NodeFlags::CLIP, clipped by ancestor ScrollView.
-// ---------------------------------------------------------------------------
-
 struct ClipBoundaryApp;
 
 const SCROLL_KEY: u64 = 400;
@@ -416,7 +391,6 @@ impl Application for ClipBoundaryApp {
 
     fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
         ui.container(399, RawNodeDesc::container().size(640.0, 480.0), |ui| {
-            // Node with its own NodeFlags::CLIP outside any scroll view.
             ui.container(
                 401,
                 RawNodeDesc::container()
@@ -435,7 +409,6 @@ impl Application for ClipBoundaryApp {
                 },
             );
 
-            // Ancestor ScrollView clipping a child node that also has NodeFlags::CLIP.
             ui.scroll_view(
                 SCROLL_KEY,
                 ScrollViewConfig::vertical().layout(RawNodeDesc::container().size(200.0, 120.0)),
@@ -476,7 +449,6 @@ fn outline_escapes_own_clip_but_respects_ancestor_scroll_view_clip() {
 
     let scene = harness.runtime().scene();
 
-    // Case A: Node's own NodeFlags::CLIP clips its child, NOT its own outline.
     let self_child = find_fill_by_rgba(&scene.primitives, SELF_CLIP_CHILD_RGBA)
         .expect("self-clipped child fill must exist");
     let self_outline = find_stroke_by_rgba(&scene.primitives, SELF_CLIP_OUTLINE_RGBA)
@@ -490,7 +462,6 @@ fn outline_escapes_own_clip_but_respects_ancestor_scroll_view_clip() {
         "outline must escape its own NodeFlags::CLIP scope"
     );
 
-    // Case B: Outline inside ancestor ScrollView IS clipped by ScrollView, not by item's own clip.
     let scroll_child = find_fill_by_rgba(&scene.primitives, SCROLL_ITEM_CHILD_RGBA)
         .expect("scroll item child fill must exist");
     let scroll_outline = find_stroke_by_rgba(&scene.primitives, SCROLL_ITEM_OUTLINE_RGBA)
@@ -517,10 +488,6 @@ fn outline_escapes_own_clip_but_respects_ancestor_scroll_view_clip() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// 4b. 声明式叶子控件（add_with_layout / widget）与 Pill 包装器的 BoxOutline 发射与零布局契约。
-// ---------------------------------------------------------------------------
-
 struct LeafOutlineApp;
 
 const LEAF_ADD_RGBA: [u8; 4] = [255, 110, 30, 255];
@@ -545,7 +512,6 @@ impl Application for LeafOutlineApp {
 
     fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
         ui.container(450, RawNodeDesc::container().size(640.0, 480.0), |ui| {
-            // 1. add_with_layout：纯外扩 + 同心圆角 + 普通层级（OUTLINE_Z_NORMAL = 692）。
             ui.add_with_layout(
                 451,
                 RawNodeDesc::container()
@@ -557,7 +523,6 @@ impl Application for LeafOutlineApp {
                 ButtonDesc::new(Rect::new(0.0, 0.0, 120.0, 36.0), "Apply"),
             );
 
-            // 2. widget：纯外扩 + 锐利直角 + 抬升层级（OUTLINE_Z_ELEVATED = 696）。
             ui.widget(
                 452,
                 RawNodeDesc::container()
@@ -569,7 +534,6 @@ impl Application for LeafOutlineApp {
                 WidgetSpec::Badge(BadgeDesc::new(Rect::new(0.0, 0.0, 96.0, 28.0), "Tag")),
             );
 
-            // 3. Portal 容器内的叶子控件继承 PORTAL_Z_BASE。
             ui.container(
                 453,
                 RawNodeDesc::container()
@@ -592,7 +556,6 @@ impl Application for LeafOutlineApp {
                 },
             );
 
-            // 4. 祖先 ScrollView 内的叶子控件外框受祖先视口裁剪。
             ui.scroll_view(
                 LEAF_SCROLL_KEY,
                 ScrollViewConfig::vertical().layout(
@@ -628,11 +591,9 @@ fn leaf_add_with_layout_and_widget_emit_outset_outline_and_z_order() {
 
     let scene = harness.runtime().scene();
 
-    // 校验 add_with_layout 发射的纯外扩同心圆角与 OUTLINE_Z_NORMAL（692）。
     let Some(add_outline) = find_stroke_by_rgba(&scene.primitives, LEAF_ADD_RGBA) else {
         panic!("add_with_layout must emit BoxOutline stroke");
     };
-    // expand = offset (1.5) + width (2.0) = 3.5。
     assert!(approx_eq(add_outline.local_pos[0], 20.5, 0.01));
     assert!(approx_eq(add_outline.local_pos[1], 28.5, 0.01));
     assert!(approx_eq(add_outline.size[0], 127.0, 0.01));
@@ -645,7 +606,6 @@ fn leaf_add_with_layout_and_widget_emit_outset_outline_and_z_order() {
     assert!(approx_eq(add_radii[2], 0.0, 0.01));
     assert!(approx_eq(add_radii[3], 15.5, 0.05));
 
-    // 校验 widget 发射的纯外扩锐利直角与 OUTLINE_Z_ELEVATED（696）。
     let Some(widget_outline) = find_stroke_by_rgba(&scene.primitives, LEAF_WIDGET_RGBA) else {
         panic!("widget must emit BoxOutline stroke");
     };
@@ -660,7 +620,6 @@ fn leaf_add_with_layout_and_widget_emit_outset_outline_and_z_order() {
         OUTLINE_Z_ELEVATED.as_u16_clamped()
     );
 
-    // 校验 Portal 内叶子控件继承 PORTAL_Z_BASE。
     let Some(portal_outline) = find_stroke_by_rgba(&scene.primitives, LEAF_PORTAL_RGBA) else {
         panic!("leaf inside Portal must emit BoxOutline stroke");
     };
@@ -673,7 +632,6 @@ fn leaf_add_with_layout_and_widget_emit_outset_outline_and_z_order() {
         portal_outline.depth_u16()
     );
 
-    // 校验祖先 ScrollView 裁剪叶子控件的 BoxOutline。
     let Some(scroll_outline) = find_stroke_by_rgba(&scene.primitives, LEAF_SCROLL_RGBA) else {
         panic!("leaf inside ScrollView must emit BoxOutline stroke");
     };
@@ -789,10 +747,6 @@ fn perf_status_bar_item_uses_outline_without_touching_layout_border() {
         "perf pill wrapper must emit BoxOutline stroke for non-NONE border token"
     );
 }
-
-// ---------------------------------------------------------------------------
-// 4c. 设置行（含带图标变体）、SettingsUpdateHero 与设置列表项卡片高亮切换零布局回归。
-// ---------------------------------------------------------------------------
 
 #[derive(Default)]
 struct SettingsHighlightState {
@@ -977,10 +931,6 @@ fn settings_containers_highlight_toggle_uses_outline_with_zero_relayout() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 5. L3 Offscreen GPU pixel-level verification gates (#1038).
-// ---------------------------------------------------------------------------
-
 #[cfg(feature = "offscreen-test")]
 mod offscreen_pixel_gates {
     use unbound_abi::PORTAL_Z_BASE;
@@ -1000,8 +950,6 @@ mod offscreen_pixel_gates {
             && actual[1].abs_diff(expected[1]) <= tol
             && actual[2].abs_diff(expected[2]) <= tol
     }
-
-    // 5a. Zero-gap adjacent cards have zero background leak at the shared seam.
 
     struct ZeroGapSeamApp;
 
@@ -1080,8 +1028,6 @@ mod offscreen_pixel_gates {
             );
         }
     }
-
-    // 5b. Selected outset outline renders all 4 sides over child content and adjacent card.
 
     struct SelectedOverAdjacentApp;
 
@@ -1162,9 +1108,7 @@ mod offscreen_pixel_gates {
             .render_frame(1.0 / 60.0)
             .expect("render selected outline frame");
 
-        // Card A interior stays pure child blue (outset outline does not encroach on content).
         harness.assert_pixel_near(70, 80, CHILD_BLUE, 8, "selected card interior");
-        // All 4 sides of the 4px outset outline around (20..120, 40..120).
         harness.assert_pixel_near(70, 38, SELECTED_RED, 8, "outline top edge");
         harness.assert_pixel_near(70, 122, SELECTED_RED, 8, "outline bottom edge");
         harness.assert_pixel_near(18, 80, SELECTED_RED, 8, "outline left edge");
@@ -1175,11 +1119,8 @@ mod offscreen_pixel_gates {
             8,
             "outline right edge over adjacent card",
         );
-        // Adjacent card interior remains untouched green.
         harness.assert_pixel_near(170, 80, ADJACENT_GREEN, 8, "adjacent card interior");
     }
-
-    // 5c. Elevated selected outline (+696) paints above adjacent normal hover outline (+692).
 
     struct ElevatedOverHoverApp;
 
@@ -1212,8 +1153,6 @@ mod offscreen_pixel_gates {
                             .row()
                             .gap(0.0),
                         |ui| {
-                            // Card A emitted FIRST with elevated selected outline (+696).
-                            // Top outset band: y = 34..38, x = 14..126.
                             ui.container(
                                 522,
                                 RawNodeDesc::container()
@@ -1225,8 +1164,6 @@ mod offscreen_pixel_gates {
                                     .outline_elevated(true),
                                 |_| {},
                             );
-                            // Card B emitted SECOND with normal hover outline (+692).
-                            // Top outset band: y = 34..38, x = 114..226 (overlaps Card A at x = 114..126).
                             ui.container(
                                 523,
                                 RawNodeDesc::container()
@@ -1260,8 +1197,6 @@ mod offscreen_pixel_gates {
             .render_frame(1.0 / 60.0)
             .expect("render elevated vs hover frame");
 
-        // Shared overlapping top-outline pixel (120, 36): Card A (+696) wins over Card B (+692)
-        // even though Card B is emitted later in tree order.
         harness.assert_pixel_near(
             120,
             36,
@@ -1269,11 +1204,8 @@ mod offscreen_pixel_gates {
             8,
             "elevated selected outline wins overlap over hover outline",
         );
-        // Non-overlapping hover outline pixel on Card B's top edge stays cyan.
         harness.assert_pixel_near(170, 36, HOVER_CYAN, 8, "hover outline outside overlap");
     }
-
-    // 5d. ScrollView clips outset outline; scrollbar (+740) and Portal overlay (1000+) stay above.
 
     struct ScrollClipAndLayeringApp;
 
@@ -1332,7 +1264,6 @@ mod offscreen_pixel_gates {
                         },
                     );
 
-                    // Higher-layer Portal overlay intersecting the scrolled card and its outline.
                     ui.container(
                         534,
                         RawNodeDesc::container()
@@ -1374,17 +1305,13 @@ mod offscreen_pixel_gates {
                 .expect("settle scrolled frame");
         }
 
-        // 1. Pixels strictly outside the ScrollView (above top y=60 and left of x=40)
-        // must remain pure dark background with zero red outline leak.
         harness.assert_pixel_near(70, 56, BG_DARK, 8, "no outline leak above ScrollView");
         harness.assert_pixel_near(37, 90, BG_DARK, 8, "no outline leak left of ScrollView");
 
-        // 2. Verify the selected card's bottom outline IS rendered inside the ScrollView at x=70.
         let outline_y = (62u32..178u32)
             .find(|&y| pixel_near(img.pixel(70, y), SELECTED_RED, 12))
             .expect("selected outline bottom edge must be visible inside ScrollView");
 
-        // 3. Where the Portal overlay (x=110..170, y=40..160) crosses the outline, Portal wins.
         if (42..158).contains(&outline_y) {
             harness.assert_pixel_near(
                 140,
@@ -1395,8 +1322,6 @@ mod offscreen_pixel_gates {
             );
         }
 
-        // 4. Scrollbar primitives (+740) stay strictly above elevated outline (+696),
-        // and the scrollbar thumb center must not be overwritten by the red outline.
         let scrollbar_prim = harness
             .runtime()
             .scene()

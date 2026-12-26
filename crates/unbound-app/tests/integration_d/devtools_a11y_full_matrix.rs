@@ -1,11 +1,3 @@
-//! 检查视图全矩阵无头 A11y 集成验收套件（#1608 / Spec #1601）。
-//!
-//! 基于无头 [`KeyboardA11yHarness`] 参数化验证全部框架级检查视图：
-//! - `Elements` / `Performance` / `VRAM` / `Console` × `Docked` / `Undocked` 双态 6 条硬门禁；
-//! - 跨平台 `PrimaryMod`（Windows/Linux `Ctrl` 与 macOS `Meta`/`Cmd`）快捷键对等映射；
-//! - 全面板零串扰与外壳 `?` 快捷键速查浮层 `DevToolsOverlaySession` 退栈及切面板剪枝；
-//! - `F9` 独立性能监测器与停靠/独立窗 DevTools 共存时的动态入环、穿透与零 `UiWorld` 污染。
-
 use unbound_abi::{Edges, NodeFlags, RawNodeDesc};
 use unbound_app::testing::{DevToolsHarnessMode, KeyboardA11yHarness};
 use unbound_app::{
@@ -82,7 +74,6 @@ fn new_harness() -> KeyboardA11yHarness<FullMatrixHostApp> {
     h
 }
 
-/// 在指定模式下的 DevTools 面板左上角派发一次鼠标左键点击（触发 `FocusCause::Pointer`）。
 fn pointer_click_devtools(
     h: &mut KeyboardA11yHarness<FullMatrixHostApp>,
     mode: DevToolsHarnessMode,
@@ -129,7 +120,6 @@ fn pointer_click_devtools(
     }
 }
 
-/// 断言双层 `SubElement::FocusRing` 存在、几何有效、Z 序落入 `DEVTOOLS_PANEL_Z_MAX - 1..=DEVTOOLS_PANEL_Z_MAX` 且外层包围内层。
 fn assert_valid_double_layer_focus_ring(
     rings: &[unbound_gpu::data::GpuPrimitiveInstance],
     ctx_label: &str,
@@ -175,7 +165,6 @@ fn assert_valid_double_layer_focus_ring(
     );
 }
 
-/// 全矩阵验收 1：4 面板 × `Docked`/`Undocked` 双态全量校验 6 条硬门禁（焦点环、指针零闪环、零 `UiWorld` 污染、IME 预编辑、热切换零残留）。
 #[test]
 fn matrix_four_panels_both_modes_six_hard_gates_and_zero_host_world_mutation() {
     for mode in [DevToolsHarnessMode::Docked, DevToolsHarnessMode::Undocked] {
@@ -201,7 +190,6 @@ fn matrix_four_panels_both_modes_six_hard_gates_and_zero_host_world_mutation() {
                 "{label}: selecting panel must not mutate host UiWorld"
             );
 
-            // 门禁 2：指针点击进入 DevTools 面板，绝不可闪出 FocusRing。
             pointer_click_devtools(&mut h, mode);
             let pointer_prims = h.render_devtools_primitives(mode, UNDOCKED_VP);
             let pointer_rings =
@@ -217,7 +205,6 @@ fn matrix_four_panels_both_modes_six_hard_gates_and_zero_host_world_mutation() {
                 "{label}: pointer click must emit zero FocusRing primitives"
             );
 
-            // 门禁 1：键盘 Tab 导航激活双层 SubElement::FocusRing。
             h.send_devtools_key_tap(mode, AppKey::Tab, Modifiers::default(), UNDOCKED_VP);
             let kb_prims = h.render_devtools_primitives(mode, UNDOCKED_VP);
             let kb_rings =
@@ -232,7 +219,6 @@ fn matrix_four_panels_both_modes_six_hard_gates_and_zero_host_world_mutation() {
             );
             assert_valid_double_layer_focus_ring(&kb_rings, &label);
 
-            // 再次指针点击必须立即熄灭键盘焦点环。
             pointer_click_devtools(&mut h, mode);
             let after_click_prims = h.render_devtools_primitives(mode, UNDOCKED_VP);
             let after_click_rings =
@@ -244,7 +230,6 @@ fn matrix_four_panels_both_modes_six_hard_gates_and_zero_host_world_mutation() {
                 "{label}: pointer click must extinguish active keyboard FocusRing"
             );
 
-            // 门禁 5：压入 Return-Focus 残留并热切换双态再切回，必须零残留且焦点原子移交至面板根。
             let other_mode = match mode {
                 DevToolsHarnessMode::Docked => DevToolsHarnessMode::Undocked,
                 DevToolsHarnessMode::Undocked => DevToolsHarnessMode::Docked,
@@ -279,7 +264,6 @@ fn matrix_four_panels_both_modes_six_hard_gates_and_zero_host_world_mutation() {
             );
         }
 
-        // 门禁 4：双态下验证全部 4 个搜索/过滤框 IME Preedit 零抢吃与 Commit 落盘。
         let search_cases = [
             (
                 "elements_search",
@@ -308,7 +292,6 @@ fn matrix_four_panels_both_modes_six_hard_gates_and_zero_host_world_mutation() {
         ];
         for (name, panel, focus_action, expected_fid) in search_cases {
             h.select_devtools_panel(panel);
-            // Styles 过滤框仅在已显式选中节点时渲染，测试 style_filter 前先选中首个节点。
             if name == "style_filter" {
                 let first_key = h
                     .runtime()
@@ -356,7 +339,6 @@ fn matrix_four_panels_both_modes_six_hard_gates_and_zero_host_world_mutation() {
                 "{mode:?}/{name}: IME Preedit must block H from mutating hidden nodes"
             );
 
-            // Esc 取消预编辑，不失焦搜索框。
             h.send_devtools_key_tap(mode, AppKey::Escape, Modifiers::default(), UNDOCKED_VP);
             assert_eq!(
                 h.runtime().devtools_active_focus_id(),
@@ -364,7 +346,6 @@ fn matrix_four_panels_both_modes_six_hard_gates_and_zero_host_world_mutation() {
                 "{mode:?}/{name}: Escape during Preedit must keep search box focused"
             );
 
-            // Commit 正常写入。
             h.send_devtools_ime_preedit(mode, "ok", UNDOCKED_VP);
             h.send_devtools_ime_commit(mode, "token", UNDOCKED_VP);
             assert!(
@@ -386,7 +367,6 @@ fn matrix_four_panels_both_modes_six_hard_gates_and_zero_host_world_mutation() {
     }
 }
 
-/// 全矩阵验收 2：跨平台 `PrimaryMod`（`Ctrl` 与 `Meta`/`Cmd`）在 `Docked`/`Undocked` 双态下行为完全对等。
 #[test]
 fn matrix_primary_mod_ctrl_and_meta_cross_platform_parity_both_modes() {
     let primary_mods = [
@@ -426,7 +406,6 @@ fn matrix_primary_mod_ctrl_and_meta_cross_platform_parity_both_modes() {
                 .dispatch_devtools_action(DevToolsAction::FocusSearch(false), vp);
             let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
 
-            // 1. PrimaryMod+] 向前循环全部顶层面板，PrimaryMod+[ 逆向归位。
             let start_panel = h.runtime().inspector().devtools().active_panel;
             let all_panels = DevToolsPanel::ALL;
             let start_idx = all_panels
@@ -453,8 +432,6 @@ fn matrix_primary_mod_ctrl_and_meta_cross_platform_parity_both_modes() {
                 "{mod_label}/{mode:?}: PrimaryMod+[ must cycle backward to {expected_prev:?}"
             );
 
-            // 2. ShortcutEngine 托管的 FIND_OPEN（平台主修饰键 PrimaryMod+F）按当前激活面板精确聚焦对应搜索框，
-            // 且 Performance 不串扰 Elements 搜索框。
             let platform_primary = Modifiers {
                 ctrl: !cfg!(target_os = "macos"),
                 meta: cfg!(target_os = "macos"),
@@ -494,7 +471,6 @@ fn matrix_primary_mod_ctrl_and_meta_cross_platform_parity_both_modes() {
                 }
             }
 
-            // 3. 搜索框内由 ShortcutEngine 托管的平台 PrimaryMod+A / PrimaryMod+Z / PrimaryMod+Shift+Z 全选与撤销重做。
             if primary == platform_primary {
                 h.select_devtools_panel(DevToolsPanel::Console);
                 h.runtime_mut()
@@ -536,7 +512,6 @@ fn matrix_primary_mod_ctrl_and_meta_cross_platform_parity_both_modes() {
                 );
             }
 
-            // 4. 停靠态焦点位于宿主窗口时，PrimaryMod+R 绝不可被 DevTools 抢吃。
             if mode == DevToolsHarnessMode::Docked {
                 h.click_node(CHILD_A_KEY);
                 h.settle_frame();
@@ -560,7 +535,6 @@ fn matrix_primary_mod_ctrl_and_meta_cross_platform_parity_both_modes() {
     }
 }
 
-/// 全矩阵验收 3：全面板零串扰与 `?` 快捷键速查浮层退栈及面板切换自动剪枝（双态全覆盖）。
 #[test]
 fn matrix_full_panel_zero_cross_bleed_and_shell_overlay_both_modes() {
     let ctrl = Modifiers {
@@ -589,7 +563,6 @@ fn matrix_full_panel_zero_cross_bleed_and_shell_overlay_both_modes() {
             h.select_devtools_panel(panel);
             let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
 
-            // 连续注入方向键、H、裸 R、1–5、B、O 与 PrimaryMod+R，断言零串扰 Elements 选中项与隐藏集。
             for (key, mods) in [
                 (AppKey::Down, Modifiers::default()),
                 (AppKey::Up, Modifiers::default()),
@@ -612,7 +585,6 @@ fn matrix_full_panel_zero_cross_bleed_and_shell_overlay_both_modes() {
                 "{label}: panel keys must not mutate hidden Elements hidden_nodes"
             );
 
-            // 按 `?` 打开外壳快捷键速查浮层，再按 `Esc` 关闭并清理会话。
             h.send_devtools_key_tap(
                 mode,
                 AppKey::Character('?'),
@@ -644,7 +616,6 @@ fn matrix_full_panel_zero_cross_bleed_and_shell_overlay_both_modes() {
             );
         }
 
-        // 打开 `?` 速查浮层后直接切面板，必须自动剪枝浮层会话与 Return-Focus 残留。
         h.select_devtools_panel(DevToolsPanel::Elements);
         let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
         h.send_devtools_key_tap(
@@ -681,13 +652,11 @@ fn matrix_full_panel_zero_cross_bleed_and_shell_overlay_both_modes() {
     }
 }
 
-/// 全矩阵验收 4：`F9` 独立性能监测器与停靠/独立窗 DevTools 共存时的动态入环、键盘操控、穿透与零 `UiWorld` 污染。
 #[test]
 fn matrix_f9_perf_monitor_coexistence_with_devtools_both_modes_and_zero_ui_world_mutation() {
     let mut h = new_harness();
     let baseline_nodes = h.host_world_node_count();
 
-    // 1. 先聚焦宿主控件 A，再同时开启 F9 独立性能监测器与停靠态 DevTools。
     h.tab();
     h.assert_focused(Some(CHILD_A_KEY));
 
@@ -714,7 +683,6 @@ fn matrix_f9_perf_monitor_coexistence_with_devtools_both_modes_and_zero_ui_world
         "coexisting F9 overlay + Docked DevTools must not mutate host UiWorld"
     );
 
-    // 2. 验证 F9 在 `!click_through` 时注册独立 `is_landmark = true` 单停点 Roving Scope。
     let scope = h
         .runtime()
         .focus_tree()
@@ -724,7 +692,6 @@ fn matrix_f9_perf_monitor_coexistence_with_devtools_both_modes_and_zero_ui_world
     assert_eq!(scope.navigation, TabNavigationMode::Once);
     assert!(scope.roving.is_some());
 
-    // 通过 F6 循环进入 F9 浮层（有限步内必达，证明多地标环无死循环）。
     let pause_btn = pause_button_key(MANAGED_PERF_MONITOR_KEY);
     let mut reached_f9 = false;
     for _ in 0..12 {
@@ -745,7 +712,6 @@ fn matrix_f9_perf_monitor_coexistence_with_devtools_both_modes_and_zero_ui_world
     );
     assert_valid_double_layer_focus_ring(&f9_rings, "F9 overlay with Docked DevTools");
 
-    // 3. 在 F9 浮层内通过键盘 Enter 切换暂停态，并按 Esc 归还宿主焦点且保持 F9 与 DevTools 开启。
     let paused_before = h.runtime().performance().monitor_state.paused;
     let _ = h.enter();
     h.settle_frame();
@@ -766,7 +732,6 @@ fn matrix_f9_perf_monitor_coexistence_with_devtools_both_modes_and_zero_ui_world
         "Escape inside F9 overlay must restore focus out of F9 overlay"
     );
 
-    // 4. 热切换 DevTools 至 Undocked 并切过全部 4 个面板，确认 F9 仍保持独立地标且零 UiWorld 污染。
     h.switch_devtools_mode(DevToolsHarnessMode::Undocked);
     for panel in FOUR_PANELS {
         h.select_devtools_panel(panel);
@@ -785,7 +750,6 @@ fn matrix_f9_perf_monitor_coexistence_with_devtools_both_modes_and_zero_ui_world
         "F9 landmark scope must remain active while DevTools is undocked"
     );
 
-    // 5. 开启 F9 `click_through = true`：必须发射零焦点节点，F6/Tab 完全穿透。
     h.runtime_mut().performance_mut().click_through = true;
     h.runtime_mut().request_full_rebuild();
     h.settle_frame();
@@ -806,14 +770,12 @@ fn matrix_f9_perf_monitor_coexistence_with_devtools_both_modes_and_zero_ui_world
         "toggling F9 click_through must not mutate host UiWorld"
     );
 }
-/// 全矩阵验收 5：3D 爆炸视图双胶囊 HUD 与 4 面板双态 DevTools 及 `F9` 浮层全矩阵共存验收。
 #[test]
 fn matrix_3d_exploded_view_hud_coexistence_with_devtools_and_f9_both_modes() {
     for mode in [DevToolsHarnessMode::Docked, DevToolsHarnessMode::Undocked] {
         let mut h = new_harness();
         let baseline_nodes = h.host_world_node_count();
 
-        // 同时开启 DevTools（双态）、F9 性能监测器与 3D 爆炸视图。
         h.open_devtools(mode);
         let (_, f9_consumed) = h.key_tap(
             AppKey::Character('o'),
@@ -833,7 +795,6 @@ fn matrix_3d_exploded_view_hud_coexistence_with_devtools_and_f9_both_modes() {
             "{mode:?}: enabling DevTools + F9 + 3D exploded view must not mutate host UiWorld"
         );
 
-        // 1. 聚焦 3D HUD 控件并验证双层 SubElement::FocusRing 位于 EXPLODED_HUD_Z_MAX-1..=EXPLODED_HUD_Z_MAX。
         let filter_btn_fid = FocusId::new(ExplodedHudControl::ToggleFilterMenu.key());
         let mut reached_hud = false;
         for _ in 0..16 {
@@ -871,7 +832,6 @@ fn matrix_3d_exploded_view_hud_coexistence_with_devtools_and_f9_both_modes() {
             );
         }
 
-        // 2. 在 3D HUD 作用域内用 `[` / `]` 微调层间距；打开 Filter 菜单并通过 Step 2.5 Esc 退栈而不退出爆炸视图。
         let spacing_before = h.runtime().exploded_view().camera.z_spacing;
         let _ = h.key_tap(AppKey::Character(']'), Modifiers::default());
         h.settle_frame();
@@ -893,7 +853,6 @@ fn matrix_3d_exploded_view_hud_coexistence_with_devtools_and_f9_both_modes() {
             "{mode:?}: 3D HUD Filter menu must activate DevToolsOverlaySession"
         );
 
-        // 第 3 级 Esc：仅关闭 Filter 菜单并保持 3D 爆炸视图开启。
         let _ = h.escape();
         h.settle_frame();
         assert!(
@@ -905,7 +864,6 @@ fn matrix_3d_exploded_view_hud_coexistence_with_devtools_and_f9_both_modes() {
             "{mode:?}: closing Filter menu via Escape must not prematurely exit 3D exploded view"
         );
 
-        // 3. 切入 Elements 搜索框后，裸 R 绝不可被 3D 视口抢吃，而是正常写入搜索框文本。
         h.select_devtools_panel(DevToolsPanel::Elements);
         let vp = h.runtime().context().viewport;
         h.runtime_mut()
@@ -918,7 +876,6 @@ fn matrix_3d_exploded_view_hud_coexistence_with_devtools_and_f9_both_modes() {
             "{mode:?}: bare 'r' while DevTools search box is focused must write to search input"
         );
 
-        // 4. 关闭 3D 爆炸视图并复核全程宿主 UiWorld 节点变更数为 0。
         h.runtime_mut().set_exploded_view_enabled(false);
         h.settle_frame();
         assert_eq!(

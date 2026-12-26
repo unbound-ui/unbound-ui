@@ -1,57 +1,34 @@
-//! 零侵入启动里程碑追踪与端到端性能观测契约（ADR-0092）。
-//!
-//! 本模块为框架及上层桌面应用提供统一的启动阶段打点能力：
-//!
-//! * 由环境变量 `UNBOUND_STARTUP_TRACE=1` 与 `UNBOUND_EXIT_AFTER_FIRST_PRESENT=1`
-//!   （并支持 CLI 旗标 `--startup-trace`、`--exit-after-first-present` 覆盖）控制；
-//! * 未启用时完全跳过操作系统进程时间查询、堆分配与日志输出，保持零运行时开销；
-//! * 启用时将时间零点 `t=0` 锚定到操作系统进程真实创建时间（Windows 通过
-//!   `GetProcessTimes`，Linux 通过 `/proc/self/stat` 与 `/proc/uptime` 换算），
-//!   覆盖操作系统加载器进入 `main` 之前的真实耗时；
-//! * 在首帧呈现与交互就绪节点输出机器可读的单行 JSON 里程碑，完整包含 8 项必选字段，
-//!   并提供可替换时钟源与输出写入器的高层测试接缝。
-
 use std::io::Write;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-/// 启用启动里程碑追踪的环境变量名。
 pub const ENV_STARTUP_TRACE: &str = "UNBOUND_STARTUP_TRACE";
 
-/// 启用首帧呈现后自动退出的环境变量名。
 pub const ENV_EXIT_AFTER_FIRST_PRESENT: &str = "UNBOUND_EXIT_AFTER_FIRST_PRESENT";
 
-/// 启用启动里程碑追踪的命令行旗标。
 pub const ARG_STARTUP_TRACE: &str = "--startup-trace";
 
-/// 启用首帧呈现后自动退出的命令行旗标。
 pub const ARG_EXIT_AFTER_FIRST_PRESENT: &str = "--exit-after-first-present";
 
-/// 启动追踪与自动退出开关配置。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct StartupTraceConfig {
-    /// 是否启用 `StartupTrace` 里程碑采集与 JSON 输出。
     pub enabled: bool,
-    /// 是否在首帧呈现完成后自动退出进程（用于自动化启动基准测试）。
     pub exit_after_first_present: bool,
 }
 
 impl StartupTraceConfig {
-    /// 从当前进程命令行参数与环境变量解析启动追踪配置（CLI 优先于环境变量）。
     #[must_use]
     pub fn from_env_and_args() -> Self {
         parse_startup_trace_config_from(std::env::args(), |key| std::env::var(key).ok())
     }
 
-    /// 仅从当前进程环境变量解析启动追踪配置。
     #[must_use]
     pub fn from_env() -> Self {
         parse_startup_trace_config_from(std::iter::empty::<&str>(), |key| std::env::var(key).ok())
     }
 }
 
-/// 判定布尔型环境变量或等号参数值（`1`/`true` 为真，`0`/`false` 为假）。
 fn parse_bool_flag(raw: &str) -> Option<bool> {
     let trimmed = raw.trim();
     if trimmed == "1" || trimmed.eq_ignore_ascii_case("true") {
@@ -63,9 +40,6 @@ fn parse_bool_flag(raw: &str) -> Option<bool> {
     }
 }
 
-/// 纯函数：依据命令行参数序列与环境变量查找闭包解析 [`StartupTraceConfig`]（CLI 优先于环境变量）。
-///
-/// 遇到 `--` 透传分隔符后停止解析后续参数，保留给业务层自行消费。
 #[must_use]
 pub fn parse_startup_trace_config_from<I, S, F>(args: I, mut env_lookup: F) -> StartupTraceConfig
 where
@@ -75,7 +49,6 @@ where
 {
     let mut cfg = StartupTraceConfig::default();
 
-    // 1. 先加载环境变量作为默认配置。
     if let Some(val) = env_lookup(ENV_STARTUP_TRACE)
         && let Some(parsed) = parse_bool_flag(&val)
     {
@@ -87,7 +60,6 @@ where
         cfg.exit_after_first_present = parsed;
     }
 
-    // 2. 再按顺序应用 CLI 旗标，CLI 严格覆盖环境变量。
     for raw_arg in args {
         let arg = raw_arg.as_ref();
         if arg == "--" {
@@ -111,7 +83,6 @@ where
     cfg
 }
 
-/// 判断单个参数是否为 `StartupTrace` 保留的框架旗标。
 #[must_use]
 fn is_startup_trace_arg(arg: &str) -> bool {
     arg == ARG_STARTUP_TRACE
@@ -120,7 +91,6 @@ fn is_startup_trace_arg(arg: &str) -> bool {
         || arg.starts_with("--exit-after-first-present=")
 }
 
-/// 纯函数：从参数序列中剥离 `StartupTrace` 保留旗标，遇到 `--` 后原样保留后续全部参数。
 #[must_use]
 pub fn strip_startup_trace_args<I, S>(args: I) -> Vec<String>
 where
@@ -147,56 +117,34 @@ where
     out
 }
 
-/// 启动生命周期的标准里程碑枚举。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StartupMilestone {
-    /// 进入 `main` 或运行时入口时刻。
     MainEntry,
-    /// 原生窗口创建完成时刻。
     WindowCreated,
-    /// Vulkan 图形设备与基础渲染管线就绪时刻。
     GpuReady,
-    /// 核心字体加载与文本引擎就绪时刻。
     TextReady,
-    /// 首帧 CPU 侧视图构建、布局、文本排版与命令录制完成时刻。
     FirstFrameCpu,
-    /// 首帧提交并完成呈现时刻。
     FirstPresent,
-    /// 首帧后交互就绪（窗口可见且进入事件循环可响应输入）时刻。
     InteractiveReady,
 }
 
-/// 机器可读的单行 JSON 启动里程碑报告契约（8 项必选字段）。
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StartupTraceReport {
-    /// 从 OS 进程创建到进入 `main` 入口的耗时（毫秒）。
     pub main_entry_ms: f64,
-    /// 从 OS 进程创建到原生窗口创建完成的耗时（毫秒）。
     pub window_created_ms: f64,
-    /// 从 OS 进程创建到 GPU 设备就绪的耗时（毫秒）。
     pub gpu_ready_ms: f64,
-    /// 从 OS 进程创建到文本子系统就绪的耗时（毫秒）。
     pub text_ready_ms: f64,
-    /// 从 OS 进程创建到首帧 CPU 侧准备完成的耗时（毫秒）。
     pub first_frame_cpu_ms: f64,
-    /// 从 OS 进程创建到首帧呈现完成的耗时（毫秒）。
     pub first_present_ms: f64,
-    /// 从 OS 进程创建到交互就绪的耗时（毫秒）。
     pub interactive_ready_ms: f64,
-    /// 本次启动是否命中磁盘持久化 `VkPipelineCache`。
     pub pipeline_cache_hit: bool,
 }
 
 impl StartupTraceReport {
-    /// 序列化为不含换行符的合法单行 JSON 字符串。
-    ///
-    /// # Errors
-    /// 透传 `serde_json` 序列化错误。
     pub fn to_json_line(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string(self)
     }
 
-    /// 校验全部 7 个时间里程碑均为有限非负数且满足单调非递减约束。
     #[must_use]
     pub fn is_monotonic_non_decreasing(&self) -> bool {
         let values = [
@@ -215,18 +163,12 @@ impl StartupTraceReport {
     }
 }
 
-/// 可替换的启动追踪时钟源抽象（用于 L1 确定性单测注入）。
 pub trait StartupClock {
-    /// 查询从操作系统进程真实创建时间到追踪器初始化时刻的偏移时长。
-    ///
-    /// 注意：仅当 `StartupTrace` 处于启用状态时才会调用此方法；禁用态绝不调用。
     fn process_start_offset(&self) -> Duration;
 
-    /// 查询自追踪器初始化以来的单调递增耗时。
     fn elapsed_since_init(&self) -> Duration;
 }
 
-/// 生产环境默认时钟源：结合 OS 进程创建时间与 `std::time::Instant` 单调时钟。
 #[derive(Clone, Copy, Debug)]
 pub struct SystemStartupClock {
     init_instant: Instant,
@@ -239,7 +181,6 @@ impl Default for SystemStartupClock {
 }
 
 impl SystemStartupClock {
-    /// 创建以当前时刻为单调锚点的系统时钟源。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -258,9 +199,6 @@ impl StartupClock for SystemStartupClock {
     }
 }
 
-/// 将 Windows `FILETIME`（100 纳秒为单位）的起止差值换算为 [`Duration`]。
-///
-/// 若系统时钟发生回拨导致 `now_100ns < creation_100ns`，钳制返回 `Duration::ZERO`。
 #[must_use]
 pub const fn windows_filetime_elapsed_duration(creation_100ns: u64, now_100ns: u64) -> Duration {
     let delta_100ns = now_100ns.saturating_sub(creation_100ns);
@@ -269,19 +207,13 @@ pub const fn windows_filetime_elapsed_duration(creation_100ns: u64, now_100ns: u
     Duration::new(secs, (rem_100ns as u32) * 100)
 }
 
-/// 从 Linux `/proc/self/stat` 文本中提取第 22 字段 `starttime`（单位：clock ticks）。
-///
-/// 按内核格式严格跳过进程名 `comm` 的最后一个右括号 `')'`，避免进程名含空格或括号时解析错位。
 #[must_use]
 pub fn parse_linux_proc_stat_starttime_ticks(stat_content: &str) -> Option<u64> {
     let rparen = stat_content.rfind(')')?;
     let after_comm = stat_content.get(rparen + 1..)?;
-    // 跳过 `pid (comm)` 后，首个字段是第 3 字段 `state`（索引 0），
-    // 因此第 22 字段 `starttime` 位于 `split_whitespace()` 的索引 19。
     after_comm.split_whitespace().nth(19)?.parse::<u64>().ok()
 }
 
-/// 从 Linux `/proc/uptime` 文本中提取首个浮点数（系统开机至今的秒数）。
 #[must_use]
 pub fn parse_linux_proc_uptime_secs(uptime_content: &str) -> Option<f64> {
     let first = uptime_content.split_whitespace().next()?;
@@ -293,9 +225,6 @@ pub fn parse_linux_proc_uptime_secs(uptime_content: &str) -> Option<f64> {
     }
 }
 
-/// 将 Linux 进程启动 ticks、系统运行秒数与 `CLK_TCK` 换算为进程已运行 [`Duration`]。
-///
-/// 当 `clk_tck == 0` 或数值无效时返回 `None`；当计算结果为负（时钟微抖动）时钳制为 `Duration::ZERO`。
 #[must_use]
 pub fn linux_process_elapsed_duration(
     starttime_ticks: u64,
@@ -313,7 +242,6 @@ pub fn linux_process_elapsed_duration(
     Some(Duration::from_secs_f64(elapsed_secs))
 }
 
-/// 查询当前操作系统进程自真实创建时刻至今的耗时。
 #[must_use]
 pub fn query_os_process_start_offset() -> Option<Duration> {
     #[cfg(windows)]
@@ -385,7 +313,6 @@ fn query_windows_process_start_offset() -> Option<Duration> {
 
 #[cfg(target_os = "linux")]
 fn query_linux_process_start_offset() -> Option<Duration> {
-    // Linux `_SC_CLK_TCK` 常量值为 2。
     const SC_CLK_TCK: i32 = 2;
 
     unsafe extern "C" {
@@ -405,7 +332,6 @@ fn query_linux_process_start_offset() -> Option<Duration> {
     linux_process_elapsed_duration(starttime_ticks, uptime_secs, clk_tck)
 }
 
-/// 将 [`Duration`] 转换为保留三位小数（微秒精度）的毫秒浮点数。
 #[inline]
 #[must_use]
 fn duration_to_rounded_ms(duration: Duration) -> f64 {
@@ -413,7 +339,6 @@ fn duration_to_rounded_ms(duration: Duration) -> f64 {
     (raw_ms * 1_000.0).round() / 1_000.0
 }
 
-/// 启用态内部状态，仅在 `StartupTraceConfig::enabled == true` 时构造。
 #[derive(Debug)]
 struct ActiveTrace<C: StartupClock> {
     clock: C,
@@ -473,7 +398,6 @@ impl<C: StartupClock> ActiveTrace<C> {
         ms
     }
 
-    /// 构造完整 8 字段里程碑报告，未显式打点的中间阶段承接前驱值以严格保证单调非递减。
     fn build_report(&self) -> StartupTraceReport {
         let floor = duration_to_rounded_ms(self.base_offset);
         let main_entry_ms = self.main_entry_ms.unwrap_or(floor).max(0.0);
@@ -512,10 +436,6 @@ impl<C: StartupClock> ActiveTrace<C> {
     }
 }
 
-/// 零侵入启动里程碑追踪器。
-///
-/// 当 [`StartupTraceConfig::enabled`] 为 `false` 时，内部不持有活跃状态，
-/// 不会执行任何 OS 进程时间查询或输出写入。
 #[derive(Debug)]
 pub struct StartupTrace<C: StartupClock = SystemStartupClock> {
     config: StartupTraceConfig,
@@ -523,7 +443,6 @@ pub struct StartupTrace<C: StartupClock = SystemStartupClock> {
 }
 
 impl StartupTrace<SystemStartupClock> {
-    /// 构造完全禁用的零开销追踪器。
     #[must_use]
     pub const fn disabled() -> Self {
         Self {
@@ -535,19 +454,16 @@ impl StartupTrace<SystemStartupClock> {
         }
     }
 
-    /// 按当前进程命令行参数与环境变量构造追踪器（未启用时不查询 OS 进程时间）。
     #[must_use]
     pub fn from_env_and_args() -> Self {
         Self::from_config(StartupTraceConfig::from_env_and_args())
     }
 
-    /// 仅按当前进程环境变量构造追踪器（未启用时不查询 OS 进程时间）。
     #[must_use]
     pub fn from_env() -> Self {
         Self::from_config(StartupTraceConfig::from_env())
     }
 
-    /// 按显式配置构造使用系统时钟的追踪器。
     #[must_use]
     pub fn from_config(config: StartupTraceConfig) -> Self {
         Self::from_config_with_clock_factory(config, SystemStartupClock::new)
@@ -555,7 +471,6 @@ impl StartupTrace<SystemStartupClock> {
 }
 
 impl<C: StartupClock> StartupTrace<C> {
-    /// 使用自定义时钟源工厂构造追踪器：仅当 `config.enabled == true` 时调用工厂与 OS 偏移查询。
     #[must_use]
     pub fn from_config_with_clock_factory<F>(config: StartupTraceConfig, clock_factory: F) -> Self
     where
@@ -569,82 +484,69 @@ impl<C: StartupClock> StartupTrace<C> {
         Self { config, active }
     }
 
-    /// 使用已构造的自定义时钟源初始化追踪器：仅当 `config.enabled == true` 时查询 `process_start_offset`。
     #[must_use]
     pub fn from_config_with_clock(config: StartupTraceConfig, clock: C) -> Self {
         Self::from_config_with_clock_factory(config, || clock)
     }
 
-    /// 返回当前生效配置。
     #[inline]
     #[must_use]
     pub const fn config(&self) -> StartupTraceConfig {
         self.config
     }
 
-    /// 当前追踪器是否处于启用状态。
     #[inline]
     #[must_use]
     pub const fn is_enabled(&self) -> bool {
         self.active.is_some()
     }
 
-    /// 当前是否请求在首帧呈现后自动退出进程。
     #[inline]
     #[must_use]
     pub const fn exit_after_first_present(&self) -> bool {
         self.config.exit_after_first_present
     }
 
-    /// 记录指定里程碑耗时（毫秒）；禁用态直接返回 `None` 且不访问时钟。
     #[inline]
     pub fn mark(&mut self, milestone: StartupMilestone) -> Option<f64> {
         self.active.as_mut().map(|active| active.mark(milestone))
     }
 
-    /// 记录进入 `main` 入口时刻。
     #[inline]
     pub fn mark_main_entry(&mut self) -> Option<f64> {
         self.mark(StartupMilestone::MainEntry)
     }
 
-    /// 记录原生窗口创建完成时刻。
     #[inline]
     pub fn mark_window_created(&mut self) -> Option<f64> {
         self.mark(StartupMilestone::WindowCreated)
     }
 
-    /// 记录 GPU 设备就绪时刻。
     #[inline]
     pub fn mark_gpu_ready(&mut self) -> Option<f64> {
         self.mark(StartupMilestone::GpuReady)
     }
 
-    /// 记录文本子系统就绪时刻。
     #[inline]
     pub fn mark_text_ready(&mut self) -> Option<f64> {
         self.mark(StartupMilestone::TextReady)
     }
 
-    /// 记录首帧 CPU 侧准备完成时刻。
     #[inline]
     pub fn mark_first_frame_cpu(&mut self) -> Option<f64> {
         self.mark(StartupMilestone::FirstFrameCpu)
     }
 
-    /// 记录首帧呈现完成时刻。
     #[inline]
     pub fn mark_first_present(&mut self) -> Option<f64> {
         self.mark(StartupMilestone::FirstPresent)
     }
 
-    /// 记录交互就绪时刻。
     #[inline]
     pub fn mark_interactive_ready(&mut self) -> Option<f64> {
         self.mark(StartupMilestone::InteractiveReady)
     }
 
-    /// 记录本次启动是否命中磁盘 `VkPipelineCache`；禁用态为空操作。
     #[inline]
     pub fn set_pipeline_cache_hit(&mut self, hit: bool) {
         if let Some(active) = self.active.as_mut() {
@@ -652,18 +554,11 @@ impl<C: StartupClock> StartupTrace<C> {
         }
     }
 
-    /// 生成当前里程碑快照报告；禁用态返回 `None`。
     #[must_use]
     pub fn report(&self) -> Option<StartupTraceReport> {
         self.active.as_ref().map(ActiveTrace::build_report)
     }
 
-    /// 将单行 JSON 里程碑写入指定输出流（含末尾换行）。
-    ///
-    /// 禁用态返回 `Ok(false)` 且不写入任何字节；启用态写入后返回 `Ok(true)`。
-    ///
-    /// # Errors
-    /// 当序列化或写入底层流失败时返回 I/O 错误。
     pub fn emit_to<W: Write + ?Sized>(&mut self, writer: &mut W) -> std::io::Result<bool> {
         let Some(active) = self.active.as_mut() else {
             return Ok(false);
@@ -677,10 +572,6 @@ impl<C: StartupClock> StartupTrace<C> {
         Ok(true)
     }
 
-    /// 仅在尚未输出过时向指定输出流写入一次单行 JSON 里程碑（幂等防重）。
-    ///
-    /// # Errors
-    /// 当序列化或写入底层流失败时返回 I/O 错误。
     pub fn emit_once_to<W: Write + ?Sized>(&mut self, writer: &mut W) -> std::io::Result<bool> {
         let Some(active) = self.active.as_ref() else {
             return Ok(false);
@@ -691,10 +582,6 @@ impl<C: StartupClock> StartupTrace<C> {
         self.emit_to(writer)
     }
 
-    /// 向标准错误输出（stderr）写入一次单行 JSON 里程碑。
-    ///
-    /// # Errors
-    /// 当写入 stderr 失败时返回 I/O 错误。
     pub fn emit_once_stderr(&mut self) -> std::io::Result<bool> {
         if !self.is_enabled() {
             return Ok(false);
@@ -712,7 +599,6 @@ mod tests {
 
     use super::*;
 
-    /// 测试用可控时钟源：记录所有调用次数并按脚本返回递增耗时。
     struct MockClock {
         offset: Duration,
         elapsed_ms: Rc<Cell<u64>>,
@@ -826,7 +712,6 @@ mod tests {
 
         let mut buf = Vec::new();
         assert!(trace.emit_once_to(&mut buf).expect("emit must succeed"));
-        // 再次调用 emit_once_to 必须幂等跳过。
         assert!(
             !trace
                 .emit_once_to(&mut buf)
@@ -889,7 +774,6 @@ mod tests {
         );
 
         trace.mark_main_entry();
-        // 模拟时钟回退与跳过中间阶段（如无头模式跳过 window_created）。
         elapsed_ms.set(4);
         trace.mark_gpu_ready();
         elapsed_ms.set(20);
@@ -914,7 +798,6 @@ mod tests {
             (ENV_EXIT_AFTER_FIRST_PRESENT, "true".to_owned()),
         ]);
 
-        // 仅环境变量生效。
         let from_env = parse_startup_trace_config_from(["app"], |k| env.get(k).cloned());
         assert_eq!(
             from_env,
@@ -924,7 +807,6 @@ mod tests {
             }
         );
 
-        // CLI 显式关闭覆写环境变量；`--` 后的参数不被框架消费。
         let overridden = parse_startup_trace_config_from(
             [
                 "app",
@@ -956,14 +838,12 @@ mod tests {
 
     #[test]
     fn windows_filetime_conversion_handles_normal_and_clock_skew() {
-        // 125.5 ms = 1_255_000 个 100ns 单位。
         let creation = 133_000_000_000_000_000u64;
         let now = creation + 1_255_000;
         assert_eq!(
             windows_filetime_elapsed_duration(creation, now),
             Duration::from_micros(125_500)
         );
-        // 回拨时钳制为 0。
         assert_eq!(
             windows_filetime_elapsed_duration(now, creation),
             Duration::ZERO
@@ -972,7 +852,6 @@ mod tests {
 
     #[test]
     fn linux_proc_stat_parsing_handles_spaces_and_parentheses_in_comm() {
-        // 构造带空格与嵌套括号的进程名，并令第 22 字段 starttime = 123456。
         let sample = "4242 (my (app) binary) S 1 4242 4242 0 -1 4194304 100 0 0 0 10 5 0 0 20 0 4 0 123456 999999 500";
         assert_eq!(parse_linux_proc_stat_starttime_ticks(sample), Some(123_456));
         assert_eq!(
@@ -980,13 +859,11 @@ mod tests {
             Some(1235.06)
         );
 
-        // 123456 / 100 = 1234.56s；1235.06 - 1234.56 = 0.50s = 500ms。
         let elapsed = linux_process_elapsed_duration(123_456, 1235.06, 100)
             .expect("valid linux timing must convert");
         let diff_ms = (elapsed.as_secs_f64() * 1000.0 - 500.0).abs();
         assert!(diff_ms < 0.01, "expected ~500ms, got {diff_ms}");
 
-        // 系统运行时间略小于启动时刻时钳制为 0。
         assert_eq!(
             linux_process_elapsed_duration(200_000, 100.0, 100),
             Some(Duration::ZERO)

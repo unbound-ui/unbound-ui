@@ -1,73 +1,33 @@
-//! 帧率节拍与呈现等待策略。
-//!
-//! 两项独立机制在此交汇：
-//!
-//! * **`VK_KHR_present_wait`** 允许 CPU 阻塞等待刚提交的图像**真正**开始
-//!   扫描输出。紧随该时间点采样输入队列可将输入到光子延迟保持在 1 帧
-//!   而非 3 帧。
-//! * **`VK_EXT_swapchain_maintenance1`** 提供
-//!   `VK_PRESENT_MODE_FIFO_LATEST_READY_EXT`：无陈旧帧排队的垂直同步，
-//!   确保每次“呈现”的都是最新图像。
-//!
-//! 节拍器本身是纯算术状态机（双预算模型 + 3 级优先级矩阵）：
-//!
-//! 1. **常规/动画预算（Base Cap）**：默认 [`FrameRateCap::MatchDisplay`] 对齐窗口当前所在显示器刷新率；
-//! 2. **主动交互预算（Interactive Cap）**：在主动交互及短尾窗口（默认 `150 ms`）内启用低延迟上限
-//!    （默认 [`InteractiveFrameRateCap::Unlimited`]），且永不低于当前常规预算；
-//! 3. **尾帧必达与 0-FPS 休眠**：通过 `pending_frame` 标记确保跨帧合并输入绝不丢失尾帧，
-//!    静止无动画且无待绘帧时事件循环彻底休眠（`0 FPS`）。
-
 use std::time::{Duration, Instant};
 
-/// 120 Hz，高频参考刷新间隔。
 pub const REFRESH_120: Duration = Duration::from_nanos(8_333_333);
 
-/// 60 Hz，默认兜底刷新间隔。
 pub const REFRESH_60: Duration = Duration::from_nanos(16_666_667);
 
-/// 显示器探测失败或驱动上报无效值时的兜底刷新率（Hz）。
 pub const DEFAULT_DISPLAY_REFRESH_HZ: f32 = 60.0;
 
-/// 显示器刷新率探测结果的合法下限（Hz），用于过滤虚拟/远程桌面驱动异常值。
 pub const MIN_DISPLAY_REFRESH_HZ: f32 = 24.0;
 
-/// 显示器刷新率探测结果的合法上限（Hz）。
 pub const MAX_DISPLAY_REFRESH_HZ: f32 = 1000.0;
 
-/// 引擎接受的最小非零帧率上限（FPS）。
 pub const MIN_FPS_LIMIT: u32 = 10;
 
-/// 显式开启失焦降频时的参考低帧率目标（10 Hz；ADR-0030 默认关闭失焦降频）。
 pub const IDLE_FPS_LIMIT: u32 = 10;
 
-/// 主动交互有界预设档位的参考上限（FPS，用于 `FollowInputWithCap` 预设与向后兼容）。
 pub const DEFAULT_INTERACTIVE_FPS_CAP: u32 = 240;
 
-/// 实测呈现 FPS 瞬时遥测上限（覆盖 1000–8000 Hz 高回报率外设与高刷显示器叠加）。
 const MAX_MEASURED_PRESENT_FPS: f32 = 8000.0;
 
-/// 主动交互结束后回落常规预算的默认短尾衰减时长（毫秒）。
 pub const DEFAULT_INTERACTIVE_TAIL_MS: u64 = 150;
 
-/// 高分辨率定时器可用时的自适应自旋提前量上限（400 µs）。
 pub const HIGH_RES_SPIN_LEAD_MAX: Duration = Duration::from_micros(400);
 
-/// 高分辨率定时器不可用时在精确帧截止时间之前提前唤醒系统休眠的回退时长（1200 µs）。
-///
-/// 当系统仅能提供毫秒级等待粒度（1–2 ms）时，提前唤醒并短自旋等待剩余间隙，
-/// 可避免实际帧率偏低；高分辨率定时器可用时改用自适应预算 `min(400 µs, interval / 10)`。
 pub const SPIN_LEAD: Duration = Duration::from_micros(1200);
 
-/// 不大于该阈值的间隔禁用自旋：亚毫秒级或 500 Hz+ 忙等待消耗的 CPU 高于其消除的抖动。
 const MIN_SPIN_INTERVAL: Duration = Duration::from_millis(2);
 
-/// 实测呈现 FPS 统计中判定为空闲休眠唤醒首帧的间隔阈值（秒）。
 const IDLE_WAKE_GAP_SECS: f32 = 0.25;
 
-/// 校验并钳制驱动上报的原始显示器刷新率（Hz）。
-///
-/// - 非有限值或 `<= 1.0 Hz`（Windows/X11/Wayland 驱动常用 `0` 或 `1` 表示未知）返回 `None`；
-/// - 其余正值钳制至 [`MIN_DISPLAY_REFRESH_HZ`]..=[`MAX_DISPLAY_REFRESH_HZ`]（`24.0..=1000.0 Hz`）。
 #[must_use]
 pub fn clamp_display_refresh_hz(raw_hz: f32) -> Option<f32> {
     if !raw_hz.is_finite() || raw_hz <= 1.0 {
@@ -76,7 +36,6 @@ pub fn clamp_display_refresh_hz(raw_hz: f32) -> Option<f32> {
     Some(raw_hz.clamp(MIN_DISPLAY_REFRESH_HZ, MAX_DISPLAY_REFRESH_HZ))
 }
 
-/// 解析可选的显示器刷新率探测值，非法或缺失时回退至 [`DEFAULT_DISPLAY_REFRESH_HZ`]（`60.0 Hz`）。
 #[must_use]
 pub fn resolve_display_refresh_hz(raw_hz: Option<f32>) -> f32 {
     raw_hz
@@ -84,7 +43,6 @@ pub fn resolve_display_refresh_hz(raw_hz: Option<f32>) -> f32 {
         .unwrap_or(DEFAULT_DISPLAY_REFRESH_HZ)
 }
 
-/// 将配置中的刷新间隔（`Duration`）换算为合法初始显示器刷新率（Hz），零值时回退至 `60.0 Hz`。
 #[must_use]
 pub fn initial_refresh_hz_from_interval(refresh: Duration) -> f32 {
     if refresh.is_zero() {
@@ -95,50 +53,32 @@ pub fn initial_refresh_hz_from_interval(refresh: Duration) -> f32 {
     }
 }
 
-/// 常规渲染与动画帧率上限策略（Base Cap）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum FrameRateCap {
-    /// 自动对齐窗口当前所在显示器刷新率（默认）。
     #[default]
     MatchDisplay,
-    /// 固定帧率上限（FPS，运行时钳制至不低于 [`MIN_FPS_LIMIT`]）。
     Fixed(u32),
-    /// 不设帧率上限。
     Unlimited,
 }
 
-/// 主动交互期间的低延迟帧率上限策略（Interactive Cap）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum InteractiveFrameRateCap {
-    /// 主动交互期间对齐当前显示器刷新率。
     MatchDisplay,
-    /// 跟随输入频率并设上限（运行时钳制至不低于 [`MIN_FPS_LIMIT`]）。
     FollowInputWithCap(u32),
-    /// 主动交互期间不设上限（默认）。
     #[default]
     Unlimited,
 }
 
-/// 统一帧率节拍与呈现同步配置。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FramePacingConfig {
-    /// 常规渲染与动画帧率上限（默认 [`FrameRateCap::MatchDisplay`]）。
     pub base_cap: FrameRateCap,
-    /// 是否在主动交互窗口内启用低延迟交互预算（默认 `true`）。
     pub low_latency_interaction: bool,
-    /// 主动交互期间的帧率上限（默认 [`InteractiveFrameRateCap::Unlimited`]）。
     pub interactive_cap: InteractiveFrameRateCap,
-    /// 主动交互结束后回落常规预算的短尾衰减时长（毫秒，默认 `150` ms）。
     pub interactive_tail_ms: u64,
-    /// 交换链呈现同步策略（默认 [`unbound_gpu::PresentSyncMode::Auto`]）。
     pub present_sync_mode: unbound_gpu::PresentSyncMode,
-    /// 窗口失焦且超过空闲宽限期后的可选目标帧率（FPS）；`None` 表示失焦可见时不降帧（ADR-0030）。
     pub unfocused_idle_fps: Option<u32>,
-    /// 窗口失焦后进入降频前的空闲宽限时长（毫秒，默认 `500` ms）。
     pub idle_grace_ms: u64,
-    /// 窗口被其他不透明窗口完全遮挡时是否挂起渲染（默认 `true`）。
     pub suspend_when_occluded: bool,
-    /// 窗口最小化时是否挂起渲染（默认 `true`）。
     pub suspend_when_minimized: bool,
 }
 
@@ -158,32 +98,19 @@ impl Default for FramePacingConfig {
     }
 }
 
-/// 只读帧率节拍遥测快照。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct FramePacingTelemetry {
-    /// 当前窗口所在显示器探测到的刷新率（Hz，已钳制至 `24.0..=1000.0`）。
     pub display_refresh_hz: f32,
-    /// 当前生效帧率上限（Hz）：`None` 表示无上限，`Some(0.0)` 表示 `Suspended` 0-FPS 挂起。
     pub effective_cap_hz: Option<f32>,
-    /// 当前节流状态。
     pub throttle_state: RenderThrottleState,
-    /// 上层请求的呈现同步策略。
     pub present_sync_mode: unbound_gpu::PresentSyncMode,
-    /// 交换链实际解析生效的呈现模式（初始化前为 `None`）。
     pub actual_present_mode: Option<unbound_gpu::PresentMode>,
-    /// 当前是否处于主动交互低延迟加速窗口内。
     pub interactive_boost_active: bool,
-    /// 实测呈现 FPS（基于真实呈现间隔的 EMA 平滑值；尚未有连续呈现帧时为 `0.0`）。
     pub measured_present_fps: f32,
-    /// 最近一次退役帧的整帧 GPU 耗时（毫秒）；硬件不支持时间戳或尚无新鲜样本时为 `None`。
     pub gpu_frame_ms: Option<f32>,
-    /// 最近一次退役帧中纹理模糊 Pass 的 GPU 耗时（毫秒）；未执行模糊 Pass 或不支持时为 `None`。
     pub gpu_blur_pass_ms: Option<f32>,
-    /// 硬件图形队列族是否支持 `TIMESTAMP_QUERY`。
     pub gpu_timestamp_supported: bool,
-    /// 单调递增的退役 GPU 样本序号；仅在活跃渲染提交且读回新鲜退役样本时递增。
     pub gpu_sample_seq: u64,
-    /// 最近一次活跃帧的 CPU 渲染耗时（毫秒）。
     pub cpu_frame_ms: f32,
 }
 
@@ -206,33 +133,20 @@ impl Default for FramePacingTelemetry {
     }
 }
 
-/// CPU 与显示器同步的方式。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum PresentSync {
-    /// 在 `vkWaitForPresentKHR` 上阻塞直至图像扫描输出。
-    ///
-    /// 这是低延迟路径：在真实呈现后立即采样输入队列，使响应能被紧接着的
-    /// 下一帧捕获。
     WaitForPresent,
-    /// 提交呈现后立即继续；由驱动决定图像何时显示。
-    ///
-    /// 当 `VK_KHR_present_wait` 不可用时使用。
     Immediate,
-    /// 窗口不可见：完全不执行任何渲染。
     Suspended,
 }
 
-/// 由设备扩展列表推导出的呈现策略。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub struct PresentWaitPolicy {
-    /// `VK_KHR_present_wait` 可用。
     pub has_present_wait: bool,
-    /// `VK_EXT_swapchain_maintenance1` 可用。
     pub has_maintenance1: bool,
 }
 
 impl PresentWaitPolicy {
-    /// 根据设备扩展列表构建呈现策略。
     #[must_use]
     pub fn from_extensions(extensions: &[String]) -> Self {
         let has = |name: &str| extensions.iter().any(|e| e == name);
@@ -242,9 +156,6 @@ impl PresentWaitPolicy {
         }
     }
 
-    /// 要使用的同步模式。
-    ///
-    /// 仅 `present_wait` 即可让 CPU 获知图像何时上屏，而 `maintenance1` 决定渲染器选取的呈现模式。
     #[must_use]
     pub const fn sync(&self) -> PresentSync {
         if self.has_present_wait {
@@ -254,14 +165,12 @@ impl PresentWaitPolicy {
         }
     }
 
-    /// 当 CPU 可以在呈现信号上阻塞时返回 `true`。
     #[must_use]
     pub const fn can_wait_for_present(&self) -> bool {
         self.has_present_wait
     }
 }
 
-/// 针对同一扩展列表的渲染器呈现策略。
 #[must_use]
 #[expect(deprecated)]
 pub fn renderer_present_config(
@@ -271,7 +180,6 @@ pub fn renderer_present_config(
     unbound_gpu::PresentConfig::from_capabilities(extensions, allow_tearing)
 }
 
-/// 按 [`unbound_gpu::PresentSyncMode`] 构建与平台节拍器一致的渲染器呈现策略。
 #[must_use]
 pub fn renderer_present_config_for_sync(
     extensions: &[String],
@@ -280,38 +188,26 @@ pub fn renderer_present_config_for_sync(
     unbound_gpu::PresentConfig::from_sync_mode(extensions, sync_mode)
 }
 
-/// 窗口遮挡与空闲节流状态。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum RenderThrottleState {
-    /// 窗口可见且处于活跃态，按完整目标刷新率运行。
     Active,
-    /// 窗口失焦且已超过空闲宽限期，降频至指定 FPS。
     ThrottledFps(u32),
-    /// 窗口最小化、隐藏或被完全遮挡，彻底暂停帧唤醒与 GPU 提交。
     Suspended,
 }
 
 impl RenderThrottleState {
-    /// 兼容别名：等同于 [`Self::Active`]。
     #[allow(non_upper_case_globals)]
     pub const FullSpeed: Self = Self::Active;
-    /// 兼容别名：等同于 [`Self::Suspended`]。
     #[allow(non_upper_case_globals)]
     pub const PausedZeroCost: Self = Self::Suspended;
 }
 
-/// 帧节流策略：控制活跃态、失焦空闲态与遮挡/最小化暂停行为。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct RenderThrottlePolicy {
-    /// 活跃态目标帧率（FPS；`0` 表示无限制）。
     pub active_fps: u32,
-    /// 失焦且超过空闲宽限期后的可选目标帧率（FPS）；`None` 表示失焦但仍可见时不降帧（ADR-0030）。
     pub unfocused_idle_fps: Option<u32>,
-    /// 窗口失焦后进入降频前的空闲宽限时长（毫秒）。
     pub idle_grace_ms: u64,
-    /// 窗口被其他不透明窗口完全遮挡时是否暂停渲染。
     pub suspend_when_occluded: bool,
-    /// 窗口最小化时是否暂停渲染。
     pub suspend_when_minimized: bool,
 }
 
@@ -372,61 +268,34 @@ fn max_cap_hz(a: Option<f32>, b: Option<f32>) -> Option<f32> {
     }
 }
 
-/// 双预算动态帧率节拍器，决定下一帧何时到期及是否允许进入渲染。
 #[derive(Copy, Clone, Debug)]
 pub struct FramePacer {
-    /// 帧率节拍与呈现同步策略配置。
     config: FramePacingConfig,
-    /// 当前窗口所在显示器探测到的刷新率（Hz，已钳制至 `24.0..=1000.0`）。
     display_refresh_hz: f32,
-    /// 上一帧呈现的节拍相位基准。
     last_present: Option<Instant>,
-    /// 上一次 `on_present` 时实际生效的帧间隔（用于检测模式/配置切换导致的间隔跳变）。
     last_effective_interval: Option<Duration>,
-    /// 存在尚未上屏的脏标/交互/重绘请求（保证尾帧必达、防止输入合并丢帧）。
     pending_frame: bool,
-    /// 窗口当前是否可见。
     visible: bool,
-    /// 应用是否处于连续动画保活状态。
-    ///
-    /// 静止页面将其设为 `false`；若同时 `pending_frame == false`，事件循环彻底休眠（`0 FPS`）。
     animating: bool,
-    /// 窗口当前是否拥有焦点。
     focused: bool,
-    /// 窗口当前是否被其他不透明窗口完全遮挡。
     occluded: bool,
-    /// 窗口当前是否处于最小化状态。
     minimized: bool,
-    /// 最近一次用户活动或显式唤醒时间戳（用于失焦空闲宽限期判断）。
     last_activity: Option<Instant>,
-    /// 最近一次主动交互时间戳（用于 150 ms 短尾低延迟窗口判断）。
     last_interaction: Option<Instant>,
-    /// 当前平台是否具备亚毫秒高分辨率等待定时器（决定自适应 `spin_lead` 档位）。
     high_res_timer_available: bool,
-    /// 交换链实际解析生效的呈现模式（仅供遥测只读透传）。
     actual_present_mode: Option<unbound_gpu::PresentMode>,
-    /// 上一次真实呈现时刻（用于计算实测呈现 FPS）。
     last_real_present: Option<Instant>,
-    /// 实测呈现 FPS（EMA 平滑值）。
     measured_present_fps: f32,
-    /// 最近一次退役帧的整帧 GPU 耗时（毫秒）。
     gpu_frame_ms: Option<f32>,
-    /// 最近一次退役帧的纹理模糊 Pass GPU 耗时（毫秒）。
     gpu_blur_pass_ms: Option<f32>,
-    /// 硬件图形队列族是否支持 `TIMESTAMP_QUERY`。
     gpu_timestamp_supported: bool,
-    /// 单调递增的退役 GPU 样本序号。
     gpu_sample_seq: u64,
-    /// 最近一次活跃帧的 CPU 渲染耗时（毫秒）。
     cpu_frame_ms: f32,
-    /// Monotonic origin timestamp used to compute millisecond timestamps for headroom tracking.
     headroom_origin: Instant,
-    /// Zero-allocation frame headroom and blur quality tier hysteresis monitor.
     headroom: crate::headroom::FrameHeadroomMonitor,
 }
 
 impl FramePacer {
-    /// 按给定 [`FramePacingConfig`] 与显示器刷新率创建双预算节拍器。
     #[must_use]
     pub fn with_config(config: FramePacingConfig, display_refresh_hz: f32) -> Self {
         Self {
@@ -456,7 +325,6 @@ impl FramePacer {
         }
     }
 
-    /// 按显式刷新间隔创建节拍器（固定上限或 `Duration::ZERO` 无上限）。
     #[must_use]
     pub fn new(interval: Duration) -> Self {
         let display_hz = hz_from_interval(interval).unwrap_or(DEFAULT_DISPLAY_REFRESH_HZ);
@@ -474,57 +342,47 @@ impl FramePacer {
         )
     }
 
-    /// 创建 120 Hz 节拍器。
     #[must_use]
     pub fn at_120_hz() -> Self {
         Self::new(REFRESH_120)
     }
 
-    /// 创建 60 Hz 节拍器。
     #[must_use]
     pub fn at_60_hz() -> Self {
         Self::new(REFRESH_60)
     }
 
-    /// 更新双预算帧率节拍配置。
     pub fn set_pacing_config(&mut self, config: FramePacingConfig) {
         self.config = config;
     }
 
-    /// 返回当前生效的双预算帧率节拍配置。
     #[must_use]
     pub const fn pacing_config(&self) -> FramePacingConfig {
         self.config
     }
 
-    /// 同步当前窗口所在显示器的实测刷新率（Hz），自动钳制至 `24.0..=1000.0 Hz`（无效值回退 `60.0 Hz`）。
     pub fn set_display_refresh_hz(&mut self, refresh_hz: f32) {
         self.display_refresh_hz = resolve_display_refresh_hz(Some(refresh_hz));
     }
 
-    /// 返回当前节拍器持有的显示器刷新率（Hz）。
     #[must_use]
     pub const fn display_refresh_hz(&self) -> f32 {
         self.display_refresh_hz
     }
 
-    /// 告知节拍器当前后端是否具备高分辨率等待定时器。
     pub fn set_high_res_timer_available(&mut self, available: bool) {
         self.high_res_timer_available = available;
     }
 
-    /// 当前是否已启用高分辨率定时器自适应自旋档位。
     #[must_use]
     pub const fn high_res_timer_available(&self) -> bool {
         self.high_res_timer_available
     }
 
-    /// 更新交换链实际解析生效的呈现模式（用于只读遥测快照）。
     pub fn set_actual_present_mode(&mut self, mode: Option<unbound_gpu::PresentMode>) {
         self.actual_present_mode = mode;
     }
 
-    /// 计算常规预算（Base Cap）对应的目标上限（Hz）；`None` 表示无上限。
     #[must_use]
     pub fn base_cap_hz(&self) -> Option<f32> {
         let raw = match self.config.base_cap {
@@ -541,7 +399,6 @@ impl FramePacer {
         }
     }
 
-    /// 返回常规预算对应的基础帧间隔。
     #[must_use]
     pub fn interval(&self) -> Duration {
         match self.base_cap_hz() {
@@ -550,10 +407,6 @@ impl FramePacer {
         }
     }
 
-    /// 设置固定帧率上限（FPS）。
-    ///
-    /// * `0` 表示**无限制**（[`FrameRateCap::Unlimited`]）；
-    /// * 其余值钳制到不低于 [`MIN_FPS_LIMIT`] 并设为 [`FrameRateCap::Fixed`]。
     pub fn set_fps_limit(&mut self, fps: u32) {
         self.config.base_cap = if fps == 0 {
             FrameRateCap::Unlimited
@@ -562,7 +415,6 @@ impl FramePacer {
         };
     }
 
-    /// 配置自适应空闲降频与遮挡暂停策略。
     pub fn set_throttle_policy(&mut self, policy: RenderThrottlePolicy) {
         self.set_fps_limit(policy.active_fps);
         self.config.unfocused_idle_fps = policy.unfocused_idle_fps;
@@ -571,7 +423,6 @@ impl FramePacer {
         self.config.suspend_when_minimized = policy.suspend_when_minimized;
     }
 
-    /// 返回与当前配置等价的节流策略视图。
     #[must_use]
     pub fn throttle_policy(&self) -> RenderThrottlePolicy {
         RenderThrottlePolicy {
@@ -583,9 +434,6 @@ impl FramePacer {
         }
     }
 
-    /// 更新窗口焦点状态。
-    ///
-    /// 窗口从失焦恢复焦点时清除上一帧相位，确保首帧零延迟绘制。
     pub fn set_focused(&mut self, focused: bool) {
         let regained = !self.focused && focused;
         self.focused = focused;
@@ -594,15 +442,11 @@ impl FramePacer {
         }
     }
 
-    /// 窗口当前是否拥有焦点。
     #[must_use]
     pub const fn is_focused(&self) -> bool {
         self.focused
     }
 
-    /// 更新窗口完全遮挡状态。
-    ///
-    /// 进入遮挡暂停时清除旧截止时间，解除遮挡时触发即时首帧重绘。
     pub fn set_occluded(&mut self, occluded: bool) {
         let changed = self.occluded != occluded;
         self.occluded = occluded;
@@ -611,15 +455,11 @@ impl FramePacer {
         }
     }
 
-    /// 窗口当前是否被完全遮挡。
     #[must_use]
     pub const fn is_occluded(&self) -> bool {
         self.occluded
     }
 
-    /// 更新窗口最小化状态。
-    ///
-    /// 进入最小化暂停时清除旧截止时间，从最小化恢复时触发即时首帧重绘。
     pub fn set_minimized(&mut self, minimized: bool) {
         let changed = self.minimized != minimized;
         self.minimized = minimized;
@@ -628,64 +468,49 @@ impl FramePacer {
         }
     }
 
-    /// 窗口当前是否处于最小化状态。
     #[must_use]
     pub const fn is_minimized(&self) -> bool {
         self.minimized
     }
 
-    /// 记录一次常规用户活动时间戳（仅刷新失焦宽限期，不触发交互加速，不置位 `pending_frame`）。
     pub fn note_activity(&mut self, now: Instant) {
         self.last_activity = Some(now);
     }
 
-    /// 标记存在待上屏脏内容（保证尾帧必达，不绕过节拍门控，也不延长失焦宽限期或交互加速窗）。
     pub fn note_dirty(&mut self) {
         self.pending_frame = true;
     }
 
-    /// 记录一次主动交互（拖拽、指针捕获/原始移动、滚轮/缩放、点击、按键含长按重复、文件拖放或应用显式声明）。
-    ///
-    /// 同时置位 `pending_frame = true` 并刷新 150 ms 交互低延迟短尾窗口，但仍受活跃上限门控约束。
     pub fn note_interaction(&mut self, now: Instant) {
         self.pending_frame = true;
         self.last_activity = Some(now);
         self.last_interaction = Some(now);
     }
 
-    /// 语义化请求一帧常规调度（用于跨线程唤醒、常规重绘请求与可见性恢复）。
-    ///
-    /// 置位 `pending_frame = true` 并刷新活跃时间戳，不绕过节拍门控；若窗口刚从空闲休眠唤醒且
-    /// 距上次呈现已满有效间隔，下一轮 `should_render(now)` 将立即返回 `true` 实现首帧零延迟。
     pub fn request_frame(&mut self, now: Instant) {
         self.pending_frame = true;
         self.last_activity = Some(now);
     }
 
-    /// 清除待绘帧标记（由事件循环在进入 `app.frame()` 前消费，防止 `SceneDiff::Identical` 短路时死循环）。
     pub fn clear_pending_frame(&mut self) {
         self.pending_frame = false;
     }
 
-    /// 当前是否存在待上屏的挂起帧。
     #[must_use]
     pub const fn pending_frame(&self) -> bool {
         self.pending_frame
     }
 
-    /// 当前是否存在需要调度的工作（连续动画或待绘脏帧）。
     #[must_use]
     pub const fn has_scheduled_work(&self) -> bool {
         self.animating || self.pending_frame
     }
 
-    /// 返回上一次呈现相位基准时间戳。
     #[must_use]
     pub const fn last_present(&self) -> Option<Instant> {
         self.last_present
     }
 
-    /// 当前时刻是否处于主动交互低延迟加速窗口内（仅在活跃态且开启 `low_latency_interaction` 时为 `true`）。
     #[must_use]
     pub fn is_interactive_boost_active(&self, now: Instant) -> bool {
         if !self.config.low_latency_interaction
@@ -698,7 +523,6 @@ impl FramePacer {
             .is_some_and(|last| now.saturating_duration_since(last) < tail)
     }
 
-    /// 当前是否处于彻底暂停状态（不可见、策略允许下的最小化或完全遮挡）。
     #[must_use]
     pub const fn is_suspended(&self) -> bool {
         !self.visible
@@ -706,7 +530,6 @@ impl FramePacer {
             || (self.occluded && self.config.suspend_when_occluded)
     }
 
-    /// 计算在时刻 `now` 的节流状态（严格执行 3 级优先级矩阵的第 1/2 级）。
     #[must_use]
     pub fn throttle_state(&self, now: Instant) -> RenderThrottleState {
         if self.is_suspended() {
@@ -729,13 +552,6 @@ impl FramePacer {
         }
     }
 
-    /// 计算在时刻 `now` 生效的帧率上限（Hz）。
-    ///
-    /// - `Suspended` → `Some(0.0)`；
-    /// - 失焦空闲降帧 → `Some(idle_fps)`（覆盖 Base 与 Interactive）；
-    /// - 活跃态 → Base Cap 与（若处于交互加速窗口内）Interactive Cap 取最大值（保证交互永不低于常规上限）；
-    /// - `StrictVSync` → 最终上限与 `display_refresh_hz` 取最小值；
-    /// - `Unlimited`（非 `StrictVSync`）→ `None`。
     #[must_use]
     pub fn effective_cap_hz(&self, now: Instant) -> Option<f32> {
         match self.throttle_state(now) {
@@ -762,7 +578,6 @@ impl FramePacer {
                         }
                         InteractiveFrameRateCap::Unlimited => None,
                     };
-                    // 不变量：主动交互预算永不低于当前常规预算。
                     max_cap_hz(raw_base, interactive_target)
                 } else {
                     raw_base
@@ -778,7 +593,6 @@ impl FramePacer {
         }
     }
 
-    /// 计算在时刻 `now` 实际生效的帧间隔；处于暂停状态时返回 `None`，无上限返回 `Some(Duration::ZERO)`。
     #[must_use]
     pub fn effective_interval(&self, now: Instant) -> Option<Duration> {
         match self.throttle_state(now) {
@@ -798,7 +612,6 @@ impl FramePacer {
         }
     }
 
-    /// 生成时刻 `now` 的只读帧率节拍遥测快照。
     #[must_use]
     pub fn telemetry(&self, now: Instant) -> FramePacingTelemetry {
         FramePacingTelemetry {
@@ -817,9 +630,6 @@ impl FramePacer {
         }
     }
 
-    /// 设置当前渲染设备是否支持 `TIMESTAMP_QUERY`。
-    ///
-    /// 当不支持时清空 GPU 耗时且不推进 `gpu_sample_seq`。
     pub fn set_gpu_timestamp_supported(&mut self, supported: bool) {
         self.gpu_timestamp_supported = supported;
         if !supported {
@@ -828,11 +638,6 @@ impl FramePacer {
         }
     }
 
-    /// Records CPU and optional fresh retired GPU timing for an active frame at `now`.
-    ///
-    /// - When hardware `TIMESTAMP_QUERY` is unsupported, `gpu_frame_ms` and `gpu_blur_pass_ms`
-    ///   stay `None` and `gpu_sample_seq` is never advanced.
-    /// - Updates the internal [`crate::headroom::FrameHeadroomMonitor`] using the active budget.
     pub fn record_active_frame_timing_at(
         &mut self,
         now: Instant,
@@ -880,11 +685,6 @@ impl FramePacer {
             });
     }
 
-    /// 记录一次真实活跃渲染提交的 CPU 耗时与（可选）新鲜退役 GPU 耗时样本。
-    ///
-    /// - 硬件不支持 `TIMESTAMP_QUERY` 时强制保持 `gpu_frame_ms` / `gpu_blur_pass_ms` 为 `None`，
-    ///   严禁用墙钟 `cpu_frame_ms` 替代或推进 `gpu_sample_seq`；
-    /// - 仅当 `gpu_timing` 的 `sample_seq` 严格大于当前序号时才覆盖 GPU 耗时并推进 `gpu_sample_seq`。
     pub fn record_active_frame_timing(
         &mut self,
         cpu_frame_ms: f32,
@@ -899,7 +699,6 @@ impl FramePacer {
         );
     }
 
-    /// Returns a read-only frame headroom snapshot evaluated at `now`.
     #[must_use]
     pub fn frame_headroom(&self, now: Instant) -> crate::headroom::FrameHeadroomSnapshot {
         let throttled_exempt = matches!(
@@ -926,7 +725,6 @@ impl FramePacer {
             .snapshot_at(now_ms, budget_ms, throttled_exempt)
     }
 
-    /// 当前常规帧率上限（整数 FPS；无限制时为 `0`）。
     #[must_use]
     pub fn fps_limit(&self) -> u32 {
         match self.base_cap_hz() {
@@ -935,40 +733,27 @@ impl FramePacer {
         }
     }
 
-    /// 告知节拍器应用是否仍处于连续动画状态。
-    ///
-    /// 当 `animating == false` 且 `pending_frame == false` 时，[`Self::next_deadline`] 返回 `None`，
-    /// 事件循环进入 `0 FPS` 休眠直至新事件到达。
     pub fn set_animating(&mut self, animating: bool) {
         self.animating = animating;
     }
 
-    /// 应用是否处于连续动画状态。
     #[must_use]
     pub const fn animating(&self) -> bool {
         self.animating
     }
 
-    /// 窗口变为可见或隐藏。
     pub fn set_visible(&mut self, visible: bool) {
         self.visible = visible;
         if !visible {
-            // 隐藏窗口绝不能保留过去的截止时间。
             self.last_present = None;
         }
     }
 
-    /// 窗口可见时返回 `true`。
     #[must_use]
     pub const fn is_visible(&self) -> bool {
         self.visible
     }
 
-    /// 计算给定有效帧间隔下的自适应自旋提前量。
-    ///
-    /// - 间隔 `<= 2 ms` 或无上限（`Duration::ZERO`）禁用自旋；
-    /// - 高分辨率定时器可用时取 `min(400 µs, interval / 10)`；
-    /// - 高分辨率定时器不可用时回退至 `1200 µs`（[`SPIN_LEAD`]）。
     #[must_use]
     pub fn spin_lead_for_interval(&self, interval: Duration) -> Duration {
         if interval <= MIN_SPIN_INTERVAL {
@@ -981,7 +766,6 @@ impl FramePacer {
         }
     }
 
-    /// 按当前有效帧间隔推进相位基准；间隔跳变时平滑重置为 `now`。
     fn advance_phase(&mut self, now: Instant) {
         let interval = self
             .effective_interval(now)
@@ -1000,12 +784,6 @@ impl FramePacer {
         });
     }
 
-    /// 记录一帧已完成呈现。
-    ///
-    /// 1. 清除 `pending_frame` 并更新实测呈现 FPS（EMA）；
-    /// 2. 当有效帧间隔在 `Base ↔ Interactive` 或配置变更导致**间隔跳变**时，平滑重置相位基准为 `now`，
-    ///    不跨模式累加旧相位；
-    /// 3. 稳态同间隔下从上一相位基准精确推进一个间隔（卡顿超过整帧时重置为 `now`）。
     pub fn on_present(&mut self, now: Instant) {
         self.pending_frame = false;
 
@@ -1025,16 +803,11 @@ impl FramePacer {
         self.advance_phase(now);
     }
 
-    /// 记录一帧因 `SceneDiff::Identical` 短路而跳过 GPU 呈现。
-    ///
-    /// 仅清除 `pending_frame` 并推进相位基准 `last_present`，避免动画态下主循环以 `wait == 0` 忙等；
-    /// 绝不更新 `last_real_present` 与 `measured_present_fps`，防止未呈现短路帧污染实测呈现 FPS。
     pub fn on_skipped_present(&mut self, now: Instant) {
         self.pending_frame = false;
         self.advance_phase(now);
     }
 
-    /// 若节拍器存在活跃工作（`animating || pending_frame`）且未挂起，返回下一帧到期的时刻。
     #[must_use]
     pub fn next_deadline(&self, now: Instant) -> Option<Instant> {
         if !self.has_scheduled_work() {
@@ -1047,7 +820,6 @@ impl FramePacer {
         Some((last + interval).max(now))
     }
 
-    /// 事件循环应当唤醒的时刻（`next_deadline` 提前自适应 `spin_lead`）。
     #[must_use]
     pub fn next_wake(&self, now: Instant) -> Option<Instant> {
         let interval = self.effective_interval(now)?;
@@ -1059,7 +831,6 @@ impl FramePacer {
         Some(deadline.checked_sub(lead).unwrap_or(now))
     }
 
-    /// 精确截止时间是否已足够接近、适合对该窗口执行短自旋等待。
     #[must_use]
     pub fn within_spin_lead(&self, now: Instant) -> bool {
         if !self.has_scheduled_work() {
@@ -1079,7 +850,6 @@ impl FramePacer {
         now < deadline && deadline.saturating_duration_since(now) <= lead
     }
 
-    /// 忙等待至精确截止时间并返回命中的瞬间（仅在 [`Self::within_spin_lead`] 为真时调用）。
     #[must_use]
     pub fn spin_to_deadline(&self) -> Instant {
         let Some(last) = self.last_present else {
@@ -1097,7 +867,6 @@ impl FramePacer {
         now
     }
 
-    /// 当存在活跃工作（`animating || pending_frame`）、未挂起且已到节拍时返回 `true`。
     #[must_use]
     pub fn should_render(&self, now: Instant) -> bool {
         if !self.has_scheduled_work() {
@@ -1107,16 +876,11 @@ impl FramePacer {
             return false;
         };
         match self.last_present {
-            // 尚未呈现过任何帧：立即绘制首帧。
             None => true,
             Some(last) => now.saturating_duration_since(last) >= interval,
         }
     }
 
-    /// 硬同步点即时调度：仅限用于窗口尺寸变化、Swapchain 重建首帧与 Win32 模态拖拽 live-paint。
-    ///
-    /// 常规输入、脏标与跨线程唤醒请使用 [`Self::note_dirty`] / [`Self::note_interaction`] /
-    /// [`Self::request_frame`]，禁止绕过节拍门控。
     pub fn request_immediate(&mut self, now: Instant) {
         self.pending_frame = true;
         self.last_activity = Some(now);
@@ -1131,11 +895,6 @@ impl FramePacer {
     }
 }
 
-/// 统一评估单窗口在当前事件循环迭代中是否允许进入渲染（供 Win32 / Wayland / X11 三端复用）。
-///
-/// - `redraw_requested` 收敛为 `pacer.request_frame(now)`，不再绕过节拍门控；
-/// - `app_wake_due`（离散定时器到期）仅标脏 `pacer.note_dirty()`，不再绕过节拍门控；
-/// - 最终严格由 `pacer.should_render(now)` 放行。
 #[must_use]
 pub fn evaluate_window_render_gate(
     pacer: &mut FramePacer,
@@ -1152,9 +911,6 @@ pub fn evaluate_window_render_gate(
     pacer.should_render(now)
 }
 
-/// 将来自应用上下文的帧率配置变更、主动交互声明与实际呈现模式同步至 `FramePacer`。
-///
-/// 若 `PresentSyncMode` 变更需要重建交换链，自动标记 `pacer.note_dirty()` 并返回 `true`。
 #[must_use]
 pub fn apply_frame_pacing_context_sync(
     pacer: &mut FramePacer,
@@ -1179,13 +935,6 @@ pub fn apply_frame_pacing_context_sync(
     needs_swapchain_recreate
 }
 
-/// 汇总多窗口异构刷新率节拍器与应用离散定时器的全局最早唤醒时刻。
-///
-/// - 仅纳入未挂起窗口的 `next_wake(now)`；
-/// - 当 `app_next_wake <= now`（离散定时器已到期但被 `should_render` 门控或全窗挂起暂未消费）时：
-///   - 若存在未挂起窗口的 `platform_deadline`（`app_wake_due` 已置位 `pending_frame`），
-///     直接服从 `platform_deadline`，杜绝 `wait == 0` 忙等；
-///   - 若全部窗口均处于 `Suspended`，忽略已过期定时器并返回 `None` 进入彻底休眠，待窗口恢复后消费。
 #[must_use]
 pub fn compute_global_next_wake<'a>(
     pacers: impl IntoIterator<Item = &'a FramePacer>,
@@ -1367,21 +1116,17 @@ mod tests {
     #[test]
     fn adaptive_spin_lead_respects_high_res_timer_and_high_refresh_cutoff() {
         let mut pacer = FramePacer::with_config(FramePacingConfig::default(), 60.0);
-        // 高分辨率定时器不可用：回退 1200 µs
         assert_eq!(pacer.spin_lead_for_interval(REFRESH_60), SPIN_LEAD);
-        // 高分辨率定时器可用：60 Hz（16.67 ms / 10 = 1.67 ms）钳制至 400 µs
         pacer.set_high_res_timer_available(true);
         assert_eq!(
             pacer.spin_lead_for_interval(REFRESH_60),
             HIGH_RES_SPIN_LEAD_MAX
         );
-        // 400 Hz（2.5 ms）：interval / 10 = 250 µs < 400 µs
         let interval_400hz = Duration::from_micros(2500);
         assert_eq!(
             pacer.spin_lead_for_interval(interval_400hz),
             Duration::from_micros(250)
         );
-        // <= 2 ms（500 Hz）与 Unlimited（0）禁用自旋
         assert_eq!(
             pacer.spin_lead_for_interval(Duration::from_millis(2)),
             Duration::ZERO
@@ -1410,23 +1155,19 @@ mod tests {
         assert_eq!(pacer.effective_cap_hz(t0), Some(60.0));
         assert!(!pacer.is_interactive_boost_active(t0));
 
-        // 主动交互默认进入 Unlimited 交互预算
         pacer.note_interaction(t0);
         assert!(pacer.is_interactive_boost_active(t0));
         assert_eq!(pacer.effective_cap_hz(t0), None);
         assert_eq!(pacer.effective_interval(t0), Some(Duration::ZERO));
 
-        // 149 ms 内仍维持无上限交互预算
         let t_tail = t0 + Duration::from_millis(149);
         assert!(pacer.is_interactive_boost_active(t_tail));
         assert_eq!(pacer.effective_cap_hz(t_tail), None);
 
-        // 150 ms 到期回落常规 60 Hz 预算
         let t_after = t0 + Duration::from_millis(150);
         assert!(!pacer.is_interactive_boost_active(t_after));
         assert_eq!(pacer.effective_cap_hz(t_after), Some(60.0));
 
-        // 关闭低延迟交互开关时，即使调用 note_interaction 也保持常规预算
         let mut cfg = pacer.pacing_config();
         cfg.low_latency_interaction = false;
         pacer.set_pacing_config(cfg);
@@ -1439,7 +1180,6 @@ mod tests {
     fn priority_matrix_enforces_suspended_unfocused_interactive_floor_and_strict_vsync() {
         let t0 = Instant::now();
 
-        // 1. 不变量：交互加速永不低于当前 Base Cap（300 Hz Base > 240 Hz Interactive）
         let mut pacer = FramePacer::with_config(
             FramePacingConfig {
                 base_cap: FrameRateCap::Fixed(300),
@@ -1453,18 +1193,15 @@ mod tests {
         pacer.note_interaction(t0);
         assert_eq!(pacer.effective_cap_hz(t0), Some(300.0));
 
-        // Base 为 Unlimited 时，交互期间仍为 Unlimited
         let mut cfg = pacer.pacing_config();
         cfg.base_cap = FrameRateCap::Unlimited;
         pacer.set_pacing_config(cfg);
         assert_eq!(pacer.effective_cap_hz(t0), None);
 
-        // 2. StrictVSync 硬件硬顶钳制至显示器刷新率（120 Hz）
         cfg.present_sync_mode = PresentSyncMode::StrictVSync;
         pacer.set_pacing_config(cfg);
         assert_eq!(pacer.effective_cap_hz(t0), Some(120.0));
 
-        // 3. Level 2 失焦空闲降帧覆盖 Base 与 Interactive
         cfg.present_sync_mode = PresentSyncMode::Auto;
         cfg.base_cap = FrameRateCap::MatchDisplay;
         pacer.set_pacing_config(cfg);
@@ -1477,7 +1214,6 @@ mod tests {
         assert_eq!(pacer.effective_cap_hz(t_idle), Some(15.0));
         assert!(!pacer.is_interactive_boost_active(t_idle));
 
-        // 4. Level 1 Suspended（0 FPS）覆盖全部
         pacer.set_occluded(true);
         assert_eq!(pacer.throttle_state(t_idle), RenderThrottleState::Suspended);
         assert_eq!(pacer.effective_cap_hz(t_idle), Some(0.0));
@@ -1496,19 +1232,16 @@ mod tests {
         pacer.set_animating(false);
         let t0 = Instant::now();
 
-        // 静止无待绘帧：0-FPS 休眠
         assert!(!pacer.should_render(t0));
         assert!(pacer.next_deadline(t0).is_none());
         assert!(pacer.next_wake(t0).is_none());
 
-        // 空闲首帧零延迟出帧
         pacer.note_interaction(t0);
         assert!(pacer.pending_frame());
         assert!(pacer.should_render(t0));
         pacer.on_present(t0);
         assert!(!pacer.pending_frame());
 
-        // 1000 Hz 拖拽输入在 240 Hz（4.167 ms）预算内跨帧合并，不击穿上限
         let mut rendered_frames = 1u32;
         for ms in 1..=100u64 {
             let now = t0 + Duration::from_millis(ms);
@@ -1518,13 +1251,11 @@ mod tests {
                 rendered_frames += 1;
             }
         }
-        // 100 ms 内 240 Hz 最多约 25 帧（远低于 100 帧的 1000 Hz 击穿）
         assert!(
             rendered_frames <= 26,
             "expected coalesced <= 26 frames in 100ms at 240Hz, got {rendered_frames}"
         );
 
-        // 停止输入前确保在帧间隔内有一笔未呈现尾输入，严格验证 next_deadline 返回 Some 且尾帧必达
         let mut t_last_input = t0 + Duration::from_millis(101);
         pacer.note_interaction(t_last_input);
         if pacer.should_render(t_last_input) {
@@ -1538,7 +1269,6 @@ mod tests {
             .expect("tail frame must schedule a wake deadline");
         assert!(pacer.should_render(tail_deadline));
         pacer.on_present(tail_deadline);
-        // 尾帧上屏后彻底回到 0-FPS 休眠
         assert!(!pacer.pending_frame());
         assert!(
             pacer
@@ -1557,16 +1287,13 @@ mod tests {
             60.0,
         );
         let t0 = Instant::now();
-        // Base 60 Hz 呈现一帧
         pacer.on_present(t0);
 
-        // 5 ms 后触发主动交互切入 240 Hz（4.167 ms），由于 5 ms >= 4.167 ms 立即到期
         let t_boost = t0 + Duration::from_millis(5);
         pacer.note_interaction(t_boost);
         assert!(pacer.should_render(t_boost));
         pacer.on_present(t_boost);
 
-        // 相位应重置为 t_boost（而非 t0 + 4.167 ms），因此下一截止时间约为 t_boost + 4.167 ms
         let next = pacer.next_deadline(t_boost).expect("boost deadline");
         let delta = next.duration_since(t_boost);
         let expected_240 = interval_from_hz(240.0);
@@ -1637,7 +1364,6 @@ mod tests {
         win_60.on_present(t0);
         win_144.on_present(t0);
 
-        // 2 ms 后：redraw_requested 与 app_wake_due 均不得击穿 60 Hz 或 144 Hz 门控
         let t_early = t0 + Duration::from_millis(2);
         assert!(!evaluate_window_render_gate(
             &mut win_60,
@@ -1654,12 +1380,10 @@ mod tests {
         assert!(win_60.pending_frame());
         assert!(win_144.pending_frame());
 
-        // 全局最小唤醒应选 144 Hz 窗口的 next_wake（更早）
         let global_wake =
             compute_global_next_wake([&win_60, &win_144], None, t_early).expect("global wake");
         assert_eq!(global_wake, win_144.next_wake(t_early).expect("144 wake"));
 
-        // 7 ms 后：144 Hz（6.94 ms）到期放行，60 Hz（16.67 ms）仍受门控阻塞
         let t_mid = t0 + Duration::from_millis(7);
         assert!(!evaluate_window_render_gate(
             &mut win_60,
@@ -1689,17 +1413,14 @@ mod tests {
         pacer.note_activity(t0);
         pacer.on_present(t0);
 
-        // 1. 活跃态按 120fps 推进
         assert_eq!(pacer.throttle_state(t0), RenderThrottleState::Active);
         let active_deadline = pacer.next_deadline(t0).expect("active deadline");
         assert!(active_deadline.duration_since(t0) <= Duration::from_millis(9));
 
-        // 2. 失焦但仍在 500ms 宽限期内：仍为 Active
         pacer.set_focused(false);
         let t_grace = t0 + Duration::from_millis(250);
         assert_eq!(pacer.throttle_state(t_grace), RenderThrottleState::Active);
 
-        // 3. 失焦超过 500ms 宽限期：降频至 10fps（100ms 间隔）
         let t_idle = t0 + Duration::from_millis(500);
         assert_eq!(
             pacer.throttle_state(t_idle),
@@ -1714,7 +1435,6 @@ mod tests {
             Duration::from_millis(100)
         );
 
-        // 4. 完全遮挡：彻底暂停，无定时唤醒
         let t_occ = t_idle + Duration::from_millis(20);
         pacer.set_occluded(true);
         assert_eq!(pacer.throttle_state(t_occ), RenderThrottleState::Suspended);
@@ -1722,7 +1442,6 @@ mod tests {
         assert!(pacer.next_deadline(t_occ).is_none());
         assert!(pacer.next_wake(t_occ).is_none());
 
-        // 5. 解除遮挡并重新获得焦点：立即恢复 Active 且首帧立即可渲染
         let t_recover = t_occ + Duration::from_millis(10);
         pacer.set_occluded(false);
         pacer.set_focused(true);
@@ -1744,14 +1463,12 @@ mod tests {
         assert!(!pacer.should_render(now + Duration::from_secs(1)));
         assert!(pacer.next_wake(now).is_none());
 
-        // 策略关闭最小化暂停时恢复正常渲染
         let mut policy = pacer.throttle_policy();
         policy.suspend_when_minimized = false;
         pacer.set_throttle_policy(policy);
         assert_eq!(pacer.throttle_state(now), RenderThrottleState::Active);
         assert!(pacer.should_render(now));
 
-        // 恢复最小化状态
         policy.suspend_when_minimized = true;
         pacer.set_throttle_policy(policy);
         pacer.set_minimized(false);
@@ -1811,14 +1528,12 @@ mod tests {
         pacer.on_present(t0);
         pacer.set_animating(false);
 
-        // 2 ms 后离散定时器到期，但未达 60 Hz 节拍门控；evaluate_window_render_gate 仅标脏 pending_frame。
         let t_early = t0 + Duration::from_millis(2);
         assert!(!evaluate_window_render_gate(
             &mut pacer, false, true, t_early
         ));
         assert!(pacer.pending_frame());
 
-        // 应用尚未消费定时器，app.next_wake() 仍返回过期时间戳 t_expired <= t_early。
         let t_expired = t0 + Duration::from_millis(1);
         let wake = compute_global_next_wake([&pacer], Some(t_expired), t_early)
             .expect("unsuspended window with pending_frame must schedule future frame wake");
@@ -1844,7 +1559,6 @@ mod tests {
             None,
             "all-suspended windows must return None even when app_next_wake is already expired"
         );
-        // 未来定时器在全窗挂起时同样不唤醒主循环，待外部事件恢复窗口后消费。
         assert_eq!(
             compute_global_next_wake([&pacer], Some(t_now + Duration::from_millis(10)), t_now),
             None
@@ -1857,7 +1571,6 @@ mod tests {
         pacer.set_animating(true);
         let t0 = Instant::now();
         pacer.on_present(t0);
-        // 再呈现一帧建立稳定的 60 FPS 实测基准。
         let t1 = t0 + Duration::from_micros(16_667);
         pacer.on_present(t1);
         let baseline_fps = pacer.telemetry(t1).measured_present_fps;
@@ -1866,12 +1579,10 @@ mod tests {
             "expected ~60 FPS baseline, got {baseline_fps}"
         );
 
-        // 随后一帧因 SceneDiff::Identical 短路：调用 on_skipped_present。
         let t2 = t1 + Duration::from_micros(16_667);
         assert!(pacer.should_render(t2));
         pacer.on_skipped_present(t2);
 
-        // 相位必须推进：同一时刻不再触发 should_render，next_wake 指向下一节拍（无 0ms 紧循环）。
         assert!(
             !pacer.should_render(t2),
             "on_skipped_present must advance phase so animating loop does not tight-spin"
@@ -1881,7 +1592,6 @@ mod tests {
             .expect("animating pacer schedules next tick");
         assert!(next_wake > t2);
 
-        // 实测呈现 FPS 绝不被短路帧污染。
         assert_eq!(
             pacer.telemetry(t2).measured_present_fps,
             baseline_fps,
@@ -1891,7 +1601,6 @@ mod tests {
 
     #[test]
     fn measured_present_fps_clamps_at_8000_and_default_unlimited_respects_strict_vsync() {
-        // 4000 Hz（250 µs 间隔）实测 FPS 绝不截断在旧的 2000 FPS 上限。
         let mut pacer = FramePacer::with_config(FramePacingConfig::default(), 60.0);
         let t0 = Instant::now();
         pacer.on_present(t0);
@@ -1903,7 +1612,6 @@ mod tests {
             "expected ~4000 FPS without 2000 clamp, got {fps_4k}"
         );
 
-        // 10000 Hz（100 µs 间隔 > 50 µs 下限）钳制至 8000.0 FPS。
         let mut fast = FramePacer::with_config(FramePacingConfig::default(), 60.0);
         fast.on_present(t0);
         let t_fast = t0 + Duration::from_micros(100);
@@ -1914,7 +1622,6 @@ mod tests {
             "expected clamp at 8000.0 FPS, got {fps_clamped}"
         );
 
-        // 默认 Unlimited 在 StrictVSync 下仍钳制到显示器刷新率。
         let mut vsync = FramePacer::with_config(
             FramePacingConfig {
                 present_sync_mode: PresentSyncMode::StrictVSync,
@@ -1956,7 +1663,6 @@ mod tests {
         assert_eq!(snap1.gpu_sample_seq, 1);
         assert!((snap1.cpu_frame_ms - 2.3).abs() < 1e-4);
 
-        // 重复或旧序号不得覆盖 GPU 耗时或推进序号，但 CPU 耗时仍应刷新。
         let stale = unbound_gpu::LightweightGpuTiming {
             frame_ms: 9.9,
             blur_pass_ms: None,
@@ -1970,12 +1676,10 @@ mod tests {
         assert_eq!(snap2.gpu_sample_seq, 1);
         assert!((snap2.cpu_frame_ms - 3.1).abs() < 1e-4);
 
-        // 短路呈现/空闲不得推进 gpu_sample_seq。
         pacer.on_skipped_present(t0 + Duration::from_millis(16));
         let snap_idle = pacer.telemetry(t0 + Duration::from_millis(16));
         assert_eq!(snap_idle.gpu_sample_seq, 1);
 
-        // 硬件不支持 TIMESTAMP_QUERY 时强制清为 None，严禁用 cpu_frame_ms 替代。
         pacer.record_active_frame_timing(8.0, Some(s1), false);
         let snap_unsupported = pacer.telemetry(t0 + Duration::from_millis(32));
         assert!(!snap_unsupported.gpu_timestamp_supported);
@@ -1999,7 +1703,6 @@ mod tests {
         assert_eq!(initial.bottleneck, crate::headroom::FrameBottleneck::None);
         assert!(!initial.throttled_exempt);
 
-        // Record 3 GPU-dominated over-budget samples -> downgrade High -> Medium.
         for i in 1..=3 {
             let now = t0 + Duration::from_millis(i * 100);
             let sample = unbound_gpu::LightweightGpuTiming {
@@ -2024,7 +1727,6 @@ mod tests {
         );
         assert_eq!(after_drop.recent_gpu_stutter_count, 3);
 
-        // Suspended frames are exempt and must not advance active_frame_seq.
         pacer.set_visible(false);
         let exempt_at = t0 + Duration::from_millis(400);
         pacer.record_active_frame_timing_at(exempt_at, 50.0, None, false);

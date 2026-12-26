@@ -1,11 +1,3 @@
-//! 工单 `#2013`（父 Spec `#2009` / ADR-0137）`unbound-ui` Facade 集成测试：
-//!
-//! 1. 验证 Facade `TextSystem::begin_frame` 每帧推进 `atlas_clock` 并同步至 `text_ctx(scale)`，
-//!    覆盖高缩放切档（`1.0x -> 2.0x -> 3.5x -> 4.0x`）；
-//! 2. 验证 Facade `AppContext::effective_scale()` 统一对齐 `[0.5, 4.0]` 且逻辑视口保底 `>= 1.0dp`；
-//! 3. 验证外部宿主通过 `unbound-ui` 根门面即可访问 `crash_guard`、`FrameFlightRecorder`、
-//!    `export_breadcrumbs_for_host` 与 `DeviceLostReport` 等崩溃诊断原语。
-
 use unbound_app::AppRuntime;
 use unbound_ui::app::crash::{
     FlightFramePhase, FrameFlightRecorder, FrameFlightSnapshot, capture_flight_snapshot,
@@ -67,7 +59,6 @@ fn facade_adapter_unifies_effective_scale_and_enforces_logical_viewport_floor() 
         "facade runtime effective_scale must cap at 4.0"
     );
 
-    // 物理像素缩至 2x2px 且处于 4.0x 有效缩放时，逻辑视口必须保持 >= 1.0dp 且绘制不 panic。
     let _ = rt.sync_physical_viewport(Vec2::new(2.0, 2.0), 2.0);
     let logical = rt.context().viewport;
     assert!(logical.x >= 1.0 && logical.y >= 1.0);

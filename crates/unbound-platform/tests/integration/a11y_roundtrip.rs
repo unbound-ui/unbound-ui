@@ -1,5 +1,3 @@
-//! 通过公共 API 测试无障碍桥接器的双向往返、帧级增量 Diff、DPI 出口换算与 Win32 显窗前挂载激活。
-
 use accesskit::{Action, TreeUpdate};
 use unbound_a11y::{A11yAction, A11yNode, Semantics};
 use unbound_math::Rect;
@@ -79,9 +77,7 @@ fn set_value_carries_the_text_and_unknown_actions_are_dropped() {
     );
 }
 
-/// 模拟 UI Automation：辅助技术接入之前不消费任何更新。
 struct DeafTransport {
-    /// 是否已接入。
     active: bool,
     updates: Vec<TreeUpdate>,
 }
@@ -105,11 +101,9 @@ fn a_deaf_transport_leaves_the_semantic_tree_untouched() {
     bridge.set_enabled(true);
     let mut tree = semantics();
 
-    // 没人听的时候，一次发布都不该发生——更重要的是，语义树不能被摘走。
     assert!(!bridge.publish(&mut tree));
     assert_eq!(bridge.transport_mut().updates.len(), 0);
 
-    // 接入之后，第一次发布必须是一棵**完整**的树。
     bridge.transport_mut().active = true;
     assert!(bridge.publish(&mut tree));
     let update = &bridge.transport_mut().updates[0];
@@ -127,7 +121,6 @@ fn a_deaf_transport_leaves_the_semantic_tree_untouched() {
 fn frame_diff_and_dpi_export_scale_bounds_and_fill_root_metadata() {
     let mut tree = Semantics::new(1);
 
-    // 第 1 帧：写入按钮与滑块并导出 2.0x DPI 完整树。
     tree.begin_frame(1);
     tree.upsert(
         10,
@@ -181,7 +174,6 @@ fn frame_diff_and_dpi_export_scale_bounds_and_fill_root_metadata() {
     assert!((btn_bounds.x1 - 220.0).abs() < 1e-3);
     assert!((btn_bounds.y1 - 100.0).abs() < 1e-3);
 
-    // 第 2 帧：内容与结构完全不变，增量导出必须返回 None。
     tree.begin_frame(1);
     tree.upsert(
         10,
@@ -211,7 +203,6 @@ fn frame_diff_and_dpi_export_scale_bounds_and_fill_root_metadata() {
         "identical frame must produce zero incremental update"
     );
 
-    // 第 3 帧：仅移除滑块 11，保留按钮 10，必须下发最小增量更新且裁剪 11。
     tree.begin_frame(1);
     tree.upsert(
         10,
@@ -234,7 +225,6 @@ fn frame_diff_and_dpi_export_scale_bounds_and_fill_root_metadata() {
     );
     assert!(tree.get(11).is_none(), "unvisited node 11 must be pruned");
 
-    // DPI 缩放因子变化时必须按新倍率重新导出物理边界。
     let rescaled = tree
         .take_accessibility_update(1.5, "Editor Window", (800.0, 600.0))
         .expect("scale factor change must re-emit physical bounds");
@@ -262,7 +252,6 @@ fn win32_subclassing_adapter_attaches_before_show_and_activates_on_wm_getobject(
     };
     use windows::core::w;
 
-    // 1. 创建隐藏态原生 Win32 窗口（显窗前 IsWindowVisible 为 false）。
     // SAFETY: 使用系统内置 STATIC 窗口类创建临时隐藏测试窗口，测试结束前显式销毁。
     let hwnd = unsafe {
         CreateWindowExW(
@@ -285,7 +274,6 @@ fn win32_subclassing_adapter_attaches_before_show_and_activates_on_wm_getobject(
     let (tx, _rx) = channel();
     let ak_hwnd = accesskit_windows::HWND(hwnd.0);
 
-    // 2. 显窗前挂载 SubclassingAdapter 必须成功，且初始保持惰性未激活。
     let mut provider = UiaProvider::new(ak_hwnd, tx.clone())
         .expect("UiaProvider::new must succeed before ShowWindow");
     assert!(
@@ -293,7 +281,6 @@ fn win32_subclassing_adapter_attaches_before_show_and_activates_on_wm_getobject(
         "provider must remain lazy before receiving WM_GETOBJECT"
     );
 
-    // 3. 模拟辅助技术发送 WM_GETOBJECT(UiaRootObjectId = -25)，必须触发惰性激活。
     const UIA_ROOT_OBJECT_ID: isize = -25;
     // SAFETY: 向当前线程创建的有效测试句柄同步投递 WM_GETOBJECT 探测消息。
     unsafe {
@@ -309,14 +296,12 @@ fn win32_subclassing_adapter_attaches_before_show_and_activates_on_wm_getobject(
         "WM_GETOBJECT(UiaRootObjectId) must activate SubclassingAdapter"
     );
 
-    // 4. 激活后推送首棵完整树更新应安全完成不崩溃。
     let mut tree = semantics();
     let update = tree
         .take_accessibility_update(1.0, "UIA Activation Probe", (320.0, 240.0))
         .expect("initial tree update must exist");
     provider.update(update);
 
-    // 5. 显窗后再次调用 UiaProvider::new 必须返回 None（验证显窗前挂载不变量）。
     // SAFETY: 仅展示临时测试窗口（不抢占焦点），随后即销毁。
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -326,7 +311,6 @@ fn win32_subclassing_adapter_attaches_before_show_and_activates_on_wm_getobject(
         "UiaProvider::new must reject an already visible window"
     );
 
-    // 先卸载子类化提供者再销毁窗口。
     drop(provider);
     // SAFETY: 销毁测试创建的临时原生窗口句柄。
     unsafe {
@@ -350,7 +334,6 @@ fn win32_uia_provider_tolerates_tree_none_and_repeated_recreation() {
 
     const UIA_ROOT_OBJECT_ID: isize = -25;
 
-    // 模拟独立 DevTools 窗口反复创建、激活、收到增量 tree: None、销毁的完整多轮生命周期。
     for round in 0..3_u64 {
         // SAFETY: 使用系统内置 STATIC 类创建隐藏测试窗口并在本轮结束前显式销毁。
         let hwnd = unsafe {
@@ -376,7 +359,6 @@ fn win32_uia_provider_tolerates_tree_none_and_repeated_recreation() {
         let mut provider =
             UiaProvider::new(ak_hwnd, tx).expect("UiaProvider::new must succeed before ShowWindow");
 
-        // 1. 激活前 update_if_active 必须严格惰性，不得提前执行闭包。
         let mut called_before_activation = false;
         assert!(
             !provider.update_if_active(|| {
@@ -390,7 +372,6 @@ fn win32_uia_provider_tolerates_tree_none_and_repeated_recreation() {
             "round {round}: closure must not be evaluated before activation"
         );
 
-        // 2. 触发 WM_GETOBJECT 激活：request_initial_tree 会返回 ROOT(1) 占位树完成建树。
         // SAFETY: 向当前线程创建的有效测试句柄同步投递 WM_GETOBJECT。
         unsafe {
             let _ = SendMessageW(
@@ -405,7 +386,6 @@ fn win32_uia_provider_tolerates_tree_none_and_repeated_recreation() {
             "round {round}: WM_GETOBJECT must activate UiaProvider"
         );
 
-        // 3. 激活后即便上游直接发来 tree: None 的增量更新，也绝不能触发 Tree::new panic。
         let stale_incremental = TreeUpdate {
             nodes: vec![(NodeId(1), Node::new(Role::Window))],
             tree: None,
@@ -414,10 +394,8 @@ fn win32_uia_provider_tolerates_tree_none_and_repeated_recreation() {
         };
         assert!(provider.update_if_active(|| Some(stale_incremental)));
 
-        // 4. 闭包返回 None 时必须安全跳过且返回 false。
         assert!(!provider.update_if_active(|| None));
 
-        // 5. 随后推送真实完整树与增量更新也应正常通过。
         let mut tree = semantics();
         let full = tree
             .take_accessibility_update(1.0, "UIA Recreate Probe", (320.0, 240.0))
@@ -467,7 +445,6 @@ fn win32_a11y_publish_with_is_lazy_before_activation_and_tolerates_tree_none() {
 
     let mut a11y = Win32A11y::new(hwnd.0 as isize);
 
-    // 激活前 publish_with 不得求值闭包，也不递增发布计数。
     let mut called = false;
     assert!(!a11y.publish_with(|| {
         called = true;
@@ -476,7 +453,6 @@ fn win32_a11y_publish_with_is_lazy_before_activation_and_tolerates_tree_none() {
     assert!(!called, "publish_with must be lazy before WM_GETOBJECT");
     assert_eq!(a11y.published(), 0);
 
-    // 触发 WM_GETOBJECT 激活。
     // SAFETY: 向当前线程创建的有效测试句柄同步投递 WM_GETOBJECT。
     unsafe {
         let _ = SendMessageW(
@@ -487,11 +463,9 @@ fn win32_a11y_publish_with_is_lazy_before_activation_and_tolerates_tree_none() {
         );
     }
 
-    // 激活后若闭包返回 None，不递增 published。
     assert!(!a11y.publish_with(|| None));
     assert_eq!(a11y.published(), 0);
 
-    // 激活后发送 tree: None 增量不 panic，且正确递增 published。
     let incremental = TreeUpdate {
         nodes: vec![(NodeId(1), Node::new(Role::Window))],
         tree: None,

@@ -1,12 +1,3 @@
-//! DevTools 三棵树（Elements / Frame / VRAM）与通用 `unbound-widgets::TreeView` 的桥接层。
-//!
-//! 统一封装：
-//! 1. Elements / Frame / VRAM 三棵树的 `TreeRow` 森林构造（无任何深度硬截断）；
-//! 2. `TreeViewState` 展开态同步、`reveal_node` 自动展开并滚动定位（含首帧 `pending_reveal` 延迟消费）；
-//! 3. 批量展开/折叠与「展开到指定深度」上下文菜单动作分发（强制 `snap_all_animations()` 守住 ADR-0071）；
-//! 4. 将 `unbound_widgets::build_tree_context_menu_items` 产出的原生级联 `MenuItem` 转换为
-//!    `DevToolsContextMenuItem`（支持二级子菜单）。
-
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::ops::{Deref, DerefMut};
 use unbound_gpu::{RenderFrameCapture, VramCategory};
@@ -26,7 +17,6 @@ use super::{
     DevToolsStrings, VramSelection, VramViewMode,
 };
 
-/// 对 `unbound_widgets::TreeViewState` 的轻量可克隆封装（供 `DevToolsState` 保持 `Clone + Debug` 语义）。
 #[derive(Debug)]
 pub struct DevToolsTreeState(pub unbound_widgets::TreeViewState);
 
@@ -65,7 +55,6 @@ impl DerefMut for DevToolsTreeState {
 }
 
 impl DevToolsTreeState {
-    /// 无动画同步展开键集合（适用于只读绘制前的局部克隆态）。
     pub fn sync_expanded(&mut self, expanded: &FxHashSet<u64>) {
         let stale: Vec<u64> = self
             .0
@@ -82,63 +71,50 @@ impl DevToolsTreeState {
         }
     }
 
-    /// 设置垂直滚动偏移（保留当前水平偏移，无动画瞬切）。
     pub fn set_scroll_offset(&mut self, y: f32) {
         let cur_x = self.0.scroll.offset().x;
         self.0.scroll.set_offset_unclamped(Vec2::new(cur_x, y));
     }
 
-    /// 计算并返回当前视口内的可见树行布局。
     pub fn visible_rows(&mut self, desc: &TreeViewDesc) -> Vec<unbound_widgets::TreeViewRow> {
         self.0.rows(desc)
     }
 }
 
-/// VRAM 树分类节点高位标签（稳定 `occurrence_key` 命名空间）。
 pub const VRAM_TREE_CAT_TAG: u64 = 0x1000_0000_0000_0000;
-/// VRAM 树资源节点高位标签（稳定 `occurrence_key` 命名空间）。
 pub const VRAM_TREE_RES_TAG: u64 = 0x2000_0000_0000_0000;
-/// VRAM 树图集子项节点高位标签（稳定 `occurrence_key` 命名空间）。
 pub const VRAM_TREE_SUB_TAG: u64 = 0x3000_0000_0000_0000;
-/// VRAM 树「显示全部」分页叶动作行高位标签。
 pub const VRAM_TREE_SHOW_ALL_TAG: u64 = 0x4000_0000_0000_0000;
-/// VRAM 树空分类占位行高位标签。
 pub const VRAM_TREE_EMPTY_TAG: u64 = 0x5000_0000_0000_0000;
 const VRAM_TREE_TAG_MASK: u64 = 0xF000_0000_0000_0000;
 const VRAM_TREE_PAYLOAD_MASK: u64 = 0x0FFF_FFFF_FFFF_FFFF;
 
-/// 编码 VRAM 分类节点的稳定 `TreeView` 出现键。
 #[must_use]
 pub const fn vram_tree_category_key(cat: VramCategory) -> u64 {
     VRAM_TREE_CAT_TAG | (cat.index() as u64)
 }
 
-/// 编码 VRAM 资源节点的稳定 `TreeView` 出现键。
 #[must_use]
 pub const fn vram_tree_resource_key(resource_id: u64) -> u64 {
     VRAM_TREE_RES_TAG | (resource_id & VRAM_TREE_PAYLOAD_MASK)
 }
 
-/// 编码 VRAM 图集子项节点的稳定 `TreeView` 出现键。
 #[must_use]
 pub const fn vram_tree_sub_item_key(resource_id: u64, sub_item_index: u32) -> u64 {
     VRAM_TREE_SUB_TAG
         | (((resource_id & 0x0FFF_FFFF) << 28) | ((sub_item_index as u64) & 0x0FFF_FFFF))
 }
 
-/// 编码 VRAM 分页「Show all」叶动作行的稳定 `TreeView` 出现键。
 #[must_use]
 pub const fn vram_tree_show_all_key(resource_id: u64) -> u64 {
     VRAM_TREE_SHOW_ALL_TAG | (resource_id & VRAM_TREE_PAYLOAD_MASK)
 }
 
-/// 编码 VRAM 空分类占位行的稳定 `TreeView` 出现键。
 #[must_use]
 pub const fn vram_tree_empty_category_key(cat: VramCategory) -> u64 {
     VRAM_TREE_EMPTY_TAG | (cat.index() as u64)
 }
 
-/// 将 `VramSelection` 映射为 VRAM 树的稳定 `occurrence_key`。
 #[must_use]
 pub const fn vram_selection_tree_key(sel: VramSelection) -> u64 {
     match sel {
@@ -152,23 +128,18 @@ pub const fn vram_selection_tree_key(sel: VramSelection) -> u64 {
     }
 }
 
-/// 供 `TreeViewState` 使用的只读树森林视图（根节点切片 + 子节点映射表）。
 #[derive(Clone, Debug, Default)]
 pub struct DevToolsTreeForest {
-    /// 顶层根节点列表（`depth == 0`）。
     pub roots: Vec<TreeRow>,
-    /// 父节点 `occurrence_key` 到直接子节点列表的映射。
     pub children: FxHashMap<u64, Vec<TreeRow>>,
 }
 
 impl DevToolsTreeForest {
-    /// 获取指定父节点的直接子节点列表。
     #[must_use]
     pub fn children_of(&self, parent_id: u64) -> Vec<TreeRow> {
         self.children.get(&parent_id).cloned().unwrap_or_default()
     }
 
-    /// 统计目标节点所在层级是否存在可展开/折叠的同级节点。
     #[must_use]
     pub fn has_expandable_siblings(&self, target_id: u64) -> bool {
         if self.roots.iter().any(|r| r.id == target_id) {
@@ -182,7 +153,6 @@ impl DevToolsTreeForest {
         false
     }
 
-    /// 计算全树最大深度（无截断上限）。
     #[must_use]
     pub fn max_depth(&self) -> u16 {
         let mut best = 0u16;
@@ -198,7 +168,6 @@ impl DevToolsTreeForest {
     }
 }
 
-/// 构造 Elements 面板标准 `TreeViewDesc`（`Dense 24px` + 水平滚动开启 + 缩进参考线）。
 #[must_use]
 pub fn elements_tree_desc(rect: Rect, _z: u16) -> TreeViewDesc {
     TreeViewDesc::new(rect)
@@ -208,7 +177,6 @@ pub fn elements_tree_desc(rect: Rect, _z: u16) -> TreeViewDesc {
         .with_selection_indicator(true)
 }
 
-/// 构造 Frame 面板标准 `TreeViewDesc`（`Dense 24px` + 水平滚动开启 + 缩进参考线）。
 #[must_use]
 pub fn frame_tree_desc(rect: Rect, _z: u16) -> TreeViewDesc {
     TreeViewDesc::new(rect)
@@ -218,7 +186,6 @@ pub fn frame_tree_desc(rect: Rect, _z: u16) -> TreeViewDesc {
         .with_selection_indicator(true)
 }
 
-/// 构造 VRAM 面板标准 `TreeViewDesc`（`Dense 24px` + 水平滚动开启 + 缩进参考线）。
 #[must_use]
 pub fn vram_tree_desc(rect: Rect, _z: u16) -> TreeViewDesc {
     TreeViewDesc::new(rect)
@@ -228,7 +195,6 @@ pub fn vram_tree_desc(rect: Rect, _z: u16) -> TreeViewDesc {
         .with_selection_indicator(true)
 }
 
-/// 将 `DevToolsSnapshot::nodes` 构建为无深度截断的 `DevToolsTreeForest`（支持搜索过滤保留祖先）。
 #[must_use]
 pub fn build_elements_tree_forest(
     snapshot: &DevToolsSnapshot,
@@ -248,7 +214,6 @@ pub fn build_elements_tree_forest(
         Some(vis.into_iter().collect())
     };
 
-    // 先收集每个父节点下的子节点索引，避免因过滤导致 `has_children` 失准。
     let mut raw_children: FxHashMap<u64, Vec<usize>> = FxHashMap::default();
     let mut root_indices: Vec<usize> = Vec::new();
     for (idx, node) in snapshot.nodes.iter().enumerate() {
@@ -299,7 +264,6 @@ pub fn build_elements_tree_forest(
     (forest, key_to_idx)
 }
 
-/// 将 `RenderFrameCapture::events` 构建为无深度截断的 `DevToolsTreeForest`（带循环保护）。
 #[must_use]
 pub fn build_frame_events_tree_forest(
     capture: &RenderFrameCapture,
@@ -339,7 +303,6 @@ pub fn build_frame_events_tree_forest(
         Some(keep)
     };
 
-    // 预计算无深度截断的真实深度（复用 visited 集合并记忆化，O(N) 且内置环路保护）。
     let mut depths: Vec<Option<u16>> = vec![None; capture.events.len()];
     let mut chain: Vec<usize> = Vec::new();
     for start_idx in 0..capture.events.len() {
@@ -370,7 +333,6 @@ pub fn build_frame_events_tree_forest(
                     break;
                 }
             } else {
-                // 父事件不在快照中但仍计入一层缩进，与原逐跳逻辑保持完全一致。
                 base_depth = 1;
                 break;
             }
@@ -430,8 +392,6 @@ pub fn build_frame_events_tree_forest(
     (forest, id_to_idx)
 }
 
-/// 将 VRAM 3 层可见结构（Category -> Resource -> SubItem / SubItemShowAll / EmptyCategory）
-/// 构建为 `DevToolsTreeForest` 及 `occurrence_key -> (visible_index, VramVisibleRow)` 映射。
 #[must_use]
 pub(crate) fn build_vram_tree_forest(
     snapshot: &DevToolsSnapshot,
@@ -457,8 +417,6 @@ pub(crate) fn build_vram_tree_forest(
     let mut forest = DevToolsTreeForest::default();
     let mut key_to_row: FxHashMap<u64, (usize, VramVisibleRow)> = FxHashMap::default();
 
-    // 为了让 `TreeViewState` 具备完整的 3 层折叠/展开结构，同时构造所有分类及其资源/子项节点。
-    // 当分类未展开时，仅需在 `children` 放入其资源节点，由 `TreeViewState` 自身的展开集合决定可见性。
     let mut expanded_all_probe = state.clone();
     for cat in VramCategory::ALL {
         expanded_all_probe.vram.expanded_categories.insert(cat);
@@ -474,7 +432,6 @@ pub(crate) fn build_vram_tree_forest(
     }
     let full_rows = build_visible_rows_with_subs(&ctx, &expanded_all_probe, strings);
 
-    // 建 vis_idx 查表（与 `VramRow(vis_idx)` 严格一致）
     let mut visible_key_to_vis_idx: FxHashMap<u64, usize> = FxHashMap::default();
     let mut vis_cur_cat: Option<VramCategory> = None;
     for (vis_idx, row) in visible_rows.iter().enumerate() {
@@ -556,7 +513,6 @@ pub(crate) fn build_vram_tree_forest(
     (forest, key_to_row, visible_rows)
 }
 
-/// 将单条 `VramVisibleRow` 转换为稳定的 `TreeView` `occurrence_key`。
 #[must_use]
 pub(crate) fn vram_visible_row_tree_key(
     inv: &unbound_gpu::GpuVramInventorySnapshot,
@@ -580,8 +536,6 @@ pub(crate) fn vram_visible_row_tree_key(
     }
 }
 
-/// 将 `unbound_widgets::build_tree_context_menu_items` 产出的原生级联 `MenuItem` 列表
-/// 转换为 `DevToolsContextMenuItem` 列表（保留分组分隔符与「展开到指定深度」二级子菜单）。
 #[must_use]
 pub fn tree_context_menu_items_to_devtools(
     items: Vec<MenuItem>,
@@ -624,7 +578,6 @@ pub fn tree_context_menu_items_to_devtools(
     out
 }
 
-/// 基于 `TreeContextMenuContext` 与当前语言构建标准树级联右键菜单项列表。
 #[must_use]
 pub fn build_devtools_tree_menu_items(
     ctx: TreeContextMenuContext,
@@ -636,9 +589,6 @@ pub fn build_devtools_tree_menu_items(
 }
 
 impl DevToolsState {
-    /// 判断三棵树当前是否存在进行中的补间动画（ADR-0071 静止零空转真源）。
-    ///
-    /// 仅当前激活面板对应的树允许请求续帧；批量操作与切面板后均为 `false`。
     #[must_use]
     pub fn is_animating(&self) -> bool {
         if !self.open {
@@ -655,14 +605,12 @@ impl DevToolsState {
         }
     }
 
-    /// 立即对齐并终止三棵树的全部进行中动画（切面板、关闭面板或批量展开折叠时调用，守住 ADR-0071）。
     pub fn snap_all_tree_animations(&mut self) {
         self.elements_tree.snap_all_animations();
         self.frame.events_tree.snap_all_animations();
         self.vram.resource_tree.snap_all_animations();
     }
 
-    /// 将当前帧快照同步至激活面板的 `TreeViewState`（重建扁平化行、消费 `pending_reveal` 延迟票据并同步滚动偏移）。
     pub fn prepare_trees_for_frame(&mut self, snapshot: &DevToolsSnapshot) {
         if !self.open {
             return;
@@ -700,12 +648,10 @@ impl DevToolsState {
         let _ = self.step_layout_transitions(snapshot, dt_secs, policy);
     }
 
-    /// 同步 Elements 树至 `self.elements_tree`，可选传入当前帧视口以消费 `pending_reveal`。
     pub fn sync_elements_tree(&mut self, snapshot: &DevToolsSnapshot, tree_rect: Option<Rect>) {
         let (forest, _key_to_idx) = build_elements_tree_forest(snapshot, self);
         let search_active = !self.search_query().trim().is_empty();
 
-        // 将 `expanded_keys`（及默认根节点展开规则）无动画同步至 `elements_tree`。
         for node in &snapshot.nodes {
             if node.has_children {
                 let should_expand = search_active || self.is_node_expanded(node);
@@ -719,7 +665,6 @@ impl DevToolsState {
             .rebuild(&forest.roots, |pid| forest.children_of(pid));
         self.elements_tree.snap_all_animations();
 
-        // 同步旧滚动状态（若宿主通过 `tree_scroll` 更新了滚动偏移）。
         let cur_tree_off = self.tree_scroll.offset();
         if !self.elements_tree.has_pending_reveal()
             && self.pending_elements_reveal.is_none()
@@ -728,7 +673,6 @@ impl DevToolsState {
             self.elements_tree.scroll.set_offset_unclamped(cur_tree_off);
         }
 
-        // 若有待定位节点，立即触发 `reveal_node`（支持 `viewport_height == 0.0` 延迟消费）。
         if let Some(target_key) = self.pending_elements_reveal.take() {
             let _ = self.elements_tree.reveal_node(
                 target_key,
@@ -739,7 +683,6 @@ impl DevToolsState {
             self.sync_expanded_keys_from_elements_tree(snapshot);
         }
 
-        // 若当前帧已知视口矩形，调用 `rows(&desc)` 消费 `pending_reveal` 并更新视口宽高与滚动钳制。
         if let Some(rect) = tree_rect
             && rect.size.x > 1.0
             && rect.size.y > 1.0
@@ -752,7 +695,6 @@ impl DevToolsState {
         }
     }
 
-    /// 选中并自动展开祖先、滚动定位至 Elements 树目标节点（支持首帧未布局场景 `pending_reveal`）。
     pub fn reveal_elements_node(&mut self, snapshot: &DevToolsSnapshot, node_key: u64) -> bool {
         self.expand_ancestors_of(node_key, &snapshot.nodes);
         let (forest, key_to_idx) = build_elements_tree_forest(snapshot, self);
@@ -785,7 +727,6 @@ impl DevToolsState {
         revealed
     }
 
-    /// 将 `elements_tree` 的展开集合反向同步至 `expanded_keys` 与 `initialized_roots`。
     fn sync_expanded_keys_from_elements_tree(&mut self, snapshot: &DevToolsSnapshot) {
         self.has_toggled_any = true;
         for node in &snapshot.nodes {
@@ -800,7 +741,6 @@ impl DevToolsState {
         }
     }
 
-    /// 在 Elements 树上执行通用 `TreeViewContextAction`（批量操作强制 `snap_all_animations()`）。
     pub fn apply_elements_tree_context_action(
         &mut self,
         snapshot: &DevToolsSnapshot,
@@ -825,7 +765,6 @@ impl DevToolsState {
         changed
     }
 
-    /// 同步 Frame 事件树至 `self.frame.events_tree`，并消费 `pending_reveal`。
     pub fn sync_frame_events_tree(
         &mut self,
         capture: &RenderFrameCapture,
@@ -835,7 +774,6 @@ impl DevToolsState {
             build_frame_events_tree_forest(capture, &self.frame.search_query);
         let search_active = !self.frame.search_query.trim().is_empty();
 
-        // Frame 事件树默认全展开，仅 `collapsed_event_ids` 内的父事件折叠。
         for ev in &capture.events {
             let key = u64::from(ev.event_id);
             if forest.children.contains_key(&key) {
@@ -884,9 +822,7 @@ impl DevToolsState {
         }
     }
 
-    /// 定位并自动展开祖先、滚动至 Frame 事件树目标事件（供「Locate in Frame」与键盘/点击定位使用）。
     pub fn reveal_frame_event(&mut self, capture: &RenderFrameCapture, event_id: u32) -> bool {
-        // 先展开所有祖先并移除 `collapsed_event_ids` 阻塞。
         let mut id_to_parent: FxHashMap<u32, Option<u32>> = FxHashMap::default();
         for ev in &capture.events {
             id_to_parent.insert(ev.event_id, ev.parent_id);
@@ -921,7 +857,6 @@ impl DevToolsState {
         revealed
     }
 
-    /// 将 `frame.events_tree` 的展开状态反向同步至 `collapsed_event_ids`。
     fn sync_collapsed_event_ids_from_frame_tree(
         &mut self,
         capture: &RenderFrameCapture,
@@ -939,7 +874,6 @@ impl DevToolsState {
         }
     }
 
-    /// 在 Frame 事件树上执行通用 `TreeViewContextAction`（强制 `snap_all_animations()`）。
     pub fn apply_frame_tree_context_action(
         &mut self,
         capture: &RenderFrameCapture,
@@ -962,7 +896,6 @@ impl DevToolsState {
         changed
     }
 
-    /// 针对 Frame 事件树行打开级联上下文菜单（含通用树展开折叠与「展开到指定深度」二级子菜单）。
     pub fn open_frame_event_context_menu(
         &mut self,
         capture: &RenderFrameCapture,
@@ -1015,7 +948,6 @@ impl DevToolsState {
         );
     }
 
-    /// 同步 VRAM 树至 `self.vram.resource_tree`，并消费 `pending_scroll_to_selection` / `pending_reveal`。
     pub fn sync_vram_tree(&mut self, snapshot: &DevToolsSnapshot, list_rect: Option<Rect>) {
         let Some(inv) = snapshot.vram_inventory.as_ref() else {
             return;
@@ -1080,7 +1012,6 @@ impl DevToolsState {
         }
     }
 
-    /// 将 `vram.resource_tree` 的展开状态反向同步至 `expanded_categories` 与 `expanded_pages`。
     fn sync_vram_expanded_from_tree(&mut self, inv: &unbound_gpu::GpuVramInventorySnapshot) {
         for cat in VramCategory::ALL {
             let ck = vram_tree_category_key(cat);
@@ -1101,7 +1032,6 @@ impl DevToolsState {
         }
     }
 
-    /// 在 VRAM 树上执行通用 `TreeViewContextAction`（强制 `snap_all_animations()`）。
     pub fn apply_vram_tree_context_action(
         &mut self,
         snapshot: &DevToolsSnapshot,
@@ -1137,13 +1067,11 @@ impl DevToolsState {
         changed
     }
 
-    /// 解码 VRAM 树出现键的类别标签（调试/测试辅助）。
     #[must_use]
     pub const fn vram_tree_key_tag(key: u64) -> u64 {
         key & VRAM_TREE_TAG_MASK
     }
 
-    /// 读取并重置指定滚动区域的二维滚动偏移（支持 Elements / Frame / VRAM 树双向滚动）。
     #[must_use]
     pub fn tree_scroll_offset_xy(&self, owner_key: u64) -> Option<Vec2> {
         if owner_key == super::devtools_tree_scroll_key() {
@@ -1157,7 +1085,6 @@ impl DevToolsState {
         }
     }
 
-    /// 写入指定树滚动区的水平滚动偏移，并同步镜像滚动状态。
     pub fn set_tree_scroll_offset_x(&mut self, owner_key: u64, next_x: f32, max_x: f32) -> bool {
         let clamped_x = if next_x.is_finite() {
             next_x.clamp(0.0, max_x.max(0.0))
@@ -1291,18 +1218,15 @@ mod tests {
             open: true,
             ..Default::default()
         };
-        // 展开全部 20 层
         assert!(state.apply_elements_tree_context_action(
             &snap,
             0,
             TreeViewContextAction::ExpandAll,
         ));
-        // ADR-0071：批量展开后必须静止零空转
         assert!(!state.is_animating());
 
         state.prepare_trees_for_frame(&snap);
         let out = emit_devtools_panel(&snap, &state);
-        // 100% is_devtools_key() + DEBUG_LAYER + Z 区间 + Ephemeral
         for hit in &out.output.sub_hits {
             assert!(
                 is_devtools_key(hit.node),
@@ -1328,7 +1252,6 @@ mod tests {
         for area in &out.output.scroll_areas {
             assert_eq!(area.persistence, ScrollPersistence::Ephemeral);
         }
-        // 20 层深树森林最大深度应为 19（无 12 层截断）
         let (forest, _) = build_elements_tree_forest(&snap, &state);
         assert_eq!(forest.max_depth(), 19);
     }
@@ -1349,7 +1272,6 @@ mod tests {
                 .iter()
                 .position(|item| item.has_submenu())
                 .expect("Expand to Depth submenu item must exist");
-            // 14 层树（max_depth = 13 > 10）：应含 1..=10 + deepest 项（共 11 项）
             let sub_len = state.context_menu.items[depth_idx].submenu.len();
             assert_eq!(
                 sub_len, 11,
@@ -1378,7 +1300,6 @@ mod tests {
             open: true,
             ..Default::default()
         };
-        // 全部折叠后触发 reveal 最深节点
         assert!(state.apply_elements_tree_context_action(
             &snap,
             0,
@@ -1386,12 +1307,10 @@ mod tests {
         ));
         let deepest_key = snap.nodes[19].key;
         state.reveal_elements_node(&snap, deepest_key);
-        // 首帧 viewport_height == 0 时写入 pending_elements_reveal，prepare_trees_for_frame 应消费之
         state.prepare_trees_for_frame(&snap);
         assert!(state.pending_elements_reveal.is_none());
         assert!(!state.is_animating());
 
-        // Frame 20 层深事件树同样无 16 层截断且支持 reveal_frame_event
         let cap = make_deep_frame_capture(20);
         let (forest, _) = build_frame_events_tree_forest(&cap, "");
         assert_eq!(forest.max_depth(), 19);

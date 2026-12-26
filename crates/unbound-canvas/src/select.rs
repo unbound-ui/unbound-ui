@@ -1,15 +1,3 @@
-//! 选择集、框选（Marquee）与变换控制柄。
-//!
-//! 画布从不向*组件*询问其位置：选择模型完全基于世界空间矩形工作，
-//! 这些矩形由调用方从空间索引中解析得到。这使得 20 px 图标、40 000 px 画框与多选分组
-//! 共用完全一致的手势代码，并保证每次指针交互都是 `(start bounds, pointer, modifiers)` 的纯函数。
-//!
-//!
-//!
-//! 此处所有状态均为瞬态：除非调用方在撤销栈上开启事务，否则不会发生任何 [`Selection`] 变更，
-//! 因此取消拖拽不会留下任何痕迹。
-//!
-
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use unbound_math::{Rect, RectAnchor, Vec2};
@@ -17,7 +5,6 @@ use unbound_math::{Rect, RectAnchor, Vec2};
 use crate::obb::{Obb, quad_intersects_rect};
 use crate::quadtree::LooseQuadtree;
 
-/// 改变手势语义的键盘修饰键状态。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Modifiers {
     pub shift: bool,
@@ -33,7 +20,6 @@ impl Modifiers {
     };
 }
 
-/// 八个缩放控制柄加上位于顶边上方的旋转控制柄。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Handle {
     NorthWest,
@@ -48,7 +34,6 @@ pub enum Handle {
 }
 
 impl Handle {
-    /// 按绘制顺序排列的所有控制柄。
     pub const ALL: [Self; 9] = [
         Self::NorthWest,
         Self::North,
@@ -61,7 +46,6 @@ impl Handle {
         Self::Rotate,
     ];
 
-    /// 当控制柄同时缩放双轴时返回 true。
     #[must_use]
     pub fn is_corner(self) -> bool {
         matches!(
@@ -70,7 +54,6 @@ impl Handle {
         )
     }
 
-    /// 将 8 方向缩放控制柄映射至通用九宫格锚点；旋转控制柄无对应锚点，返回 `None`。
     #[inline]
     #[must_use]
     pub const fn to_rect_anchor(&self) -> Option<RectAnchor> {
@@ -87,7 +70,6 @@ impl Handle {
         }
     }
 
-    /// 控制柄在 `bounds` 上对应的世界空间位置。
     #[must_use]
     pub fn position(self, bounds: Rect, rotate_offset: f32) -> Vec2 {
         let min = bounds.min();
@@ -106,8 +88,6 @@ impl Handle {
         }
     }
 
-    /// World-space position of this handle on an oriented bounding box rotated clockwise
-    /// by `rotation` radians around `bounds.center()`.
     #[must_use]
     pub fn position_rotated(self, bounds: Rect, rotation: f32, rotate_offset: f32) -> Vec2 {
         let unrotated = self.position(bounds, rotate_offset);
@@ -119,8 +99,6 @@ impl Handle {
         center + (unrotated - center).rotate(cos, sin)
     }
 
-    /// World-space corners `[NW, NE, SE, SW]` of an oriented bounding box rotated clockwise
-    /// by `rotation` radians around `bounds.center()`.
     #[must_use]
     pub fn obb_corners(bounds: Rect, rotation: f32) -> [Vec2; 4] {
         let min = bounds.min();
@@ -144,13 +122,11 @@ impl Handle {
         ]
     }
 
-    /// 查找 `point` 命中的控制柄（若有）。`radius` 单位为世界单位。
     #[must_use]
     pub fn hit(bounds: Rect, point: Vec2, radius: f32, rotate_offset: f32) -> Option<Self> {
         Self::hit_rotated(bounds, 0.0, point, radius, rotate_offset)
     }
 
-    /// Find the closest handle on an oriented bounding box hit by `point` within `radius`.
     #[must_use]
     pub fn hit_rotated(
         bounds: Rect,
@@ -193,18 +169,12 @@ impl Handle {
         best.map(|(_, handle)| handle)
     }
 
-    /// 仅沿单轴移动的控制柄返回 true。
     #[must_use]
     pub fn axis_locked(self) -> bool {
         matches!(self, Self::North | Self::South | Self::East | Self::West)
     }
 }
 
-/// 与顺序无关的已选实体 ID 集合。
-///
-/// 此处有序 `Vec` 优于哈希集合：选择集通常较小，迭代顺序必须对归约器 `Action` 日志保持确定性，
-/// 且成员测试只是连续内存上的二分查找。
-///
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Selection {
     ids: Vec<u32>,
@@ -231,7 +201,6 @@ impl Selection {
         self.ids.binary_search(&id).is_ok()
     }
 
-    /// 按升序排列的已选 ID 切片。
     #[must_use]
     pub fn ids(&self) -> &[u32] {
         &self.ids
@@ -241,7 +210,6 @@ impl Selection {
         self.ids.clear();
     }
 
-    /// 若不存在则添加。集合发生变更时返回 `true`。
     pub fn insert(&mut self, id: u32) -> bool {
         match self.ids.binary_search(&id) {
             Ok(_) => false,
@@ -252,7 +220,6 @@ impl Selection {
         }
     }
 
-    /// 若存在则移除。集合发生变更时返回 `true`。
     pub fn remove(&mut self, id: u32) -> bool {
         match self.ids.binary_search(&id) {
             Ok(pos) => {
@@ -263,7 +230,6 @@ impl Selection {
         }
     }
 
-    /// 翻转选中状态。若最终为选中状态则返回 `true`。
     pub fn toggle(&mut self, id: u32) -> bool {
         if self.remove(id) {
             false
@@ -273,7 +239,6 @@ impl Selection {
         }
     }
 
-    /// 替换整个选择集。
     pub fn set(&mut self, ids: &[u32]) {
         self.ids.clear();
         self.ids.extend_from_slice(ids);
@@ -281,7 +246,6 @@ impl Selection {
         self.ids.dedup();
     }
 
-    /// 通过 `lookup` 解析并计算所有已选实体的包围盒并集。
     #[must_use]
     pub fn bounds(&self, mut lookup: impl FnMut(u32) -> Option<Rect>) -> Option<Rect> {
         let mut acc: Option<Rect> = None;
@@ -295,7 +259,6 @@ impl Selection {
         acc
     }
 
-    /// 在指定组旋转角 `group_rotation` 下，通过 `lookup` 计算所有已选旋转实体的紧致组 OBB 边界。
     #[must_use]
     pub fn obb_bounds(
         &self,
@@ -306,33 +269,22 @@ impl Selection {
     }
 }
 
-/// 框选拖拽对现有选择集的作用模式。
-///
-/// 修饰键解析严格遵循 **`Alt(减选) > Ctrl(反选) > Shift(加选) > Replace`** 优先级，
-/// 与 `unbound-widgets::MarqueeMode` 保持一致。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SelectionMode {
-    /// 无修饰键：替换当前选择集。
     #[default]
     Replace,
-    /// `Shift`：向当前选择集追加命中项。
     Add,
-    /// `Alt`：从当前选择集中减去命中项。
     Subtract,
-    /// `Ctrl`：对命中项执行反选切换。
     Toggle,
 }
 
 impl SelectionMode {
-    /// 按严格优先级 **`Alt(减选) > Ctrl(反选) > Shift(加选) > Replace`**
-    /// 从修饰键状态推导框选模式。
     #[inline]
     #[must_use]
     pub const fn from(modifiers: Modifiers) -> Self {
         Self::from_modifiers(modifiers.alt, modifiers.ctrl, modifiers.shift)
     }
 
-    /// 按严格优先级 **`Alt > Ctrl > Shift > Replace`** 从实时布尔修饰键状态推导框选模式。
     #[inline]
     #[must_use]
     pub const fn from_modifiers(alt: bool, ctrl: bool, shift: bool) -> Self {
@@ -348,7 +300,6 @@ impl SelectionMode {
     }
 }
 
-/// 橡皮筋框选拖拽状态。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Marquee {
     pub origin: Vec2,
@@ -364,18 +315,15 @@ impl Marquee {
         }
     }
 
-    /// 更新自由角点坐标。
     pub fn drag_to(&mut self, point: Vec2) {
         self.current = point;
     }
 
-    /// 归一化矩形，保证宽高永不为负。
     #[must_use]
     pub fn rect(&self) -> Rect {
         Rect::from_points(self.origin, self.current)
     }
 
-    /// 当拖拽距离大到足以构成框选而非点击时返回 true。
     #[must_use]
     pub fn is_active(&self, threshold: f32) -> bool {
         if !self.origin.is_finite() || !self.current.is_finite() || !threshold.is_finite() {
@@ -385,10 +333,6 @@ impl Marquee {
         r.size.x.max(r.size.y) >= threshold
     }
 
-    /// 收集与框选带相交的实体，并按 `mode` 更新 `selection`。
-    ///
-    /// 候选集来自四叉树，因此在百万实体画布上也只需测试与框选带实际重叠的对象。
-    ///
     pub fn apply(&self, tree: &mut LooseQuadtree, mode: SelectionMode, selection: &mut Selection) {
         let band = self.rect();
         let mut hits = Vec::new();
@@ -396,8 +340,6 @@ impl Marquee {
         Self::apply_hits(&hits, mode, selection);
     }
 
-    /// 精确旋转 OBB 框选：先经四叉树 AABB 粗筛，再对每个候选实体执行 SAT 精确相交判定，
-    /// 避免旋转元素外接膨胀 AABB 的角落空隙被误框选。
     pub fn apply_obb(
         &self,
         tree: &mut LooseQuadtree,
@@ -412,7 +354,6 @@ impl Marquee {
         Self::apply_hits(&candidates, mode, selection);
     }
 
-    /// 精确旋转凸四边形框选：先经四叉树 AABB 粗筛，再对每个候选实体的世界空间四边形执行 SAT 判定。
     pub fn apply_quad(
         &self,
         tree: &mut LooseQuadtree,
@@ -450,10 +391,6 @@ impl Marquee {
     }
 }
 
-/// 控制柄拖拽产生的仿射变换修正量。
-///
-/// 该变换始终作用于被拖拽元素的*起始*矩形，因此 10 帧拖拽绝不会累积浮点误差：
-/// 每一帧都直接基于初始快照重新计算。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Transform2 {
     pub anchor: Vec2,
@@ -474,13 +411,11 @@ impl Default for Transform2 {
 }
 
 impl Transform2 {
-    /// 恒等变换，用于无移动的点击。
     #[must_use]
     pub fn identity() -> Self {
         Self::default()
     }
 
-    /// 当应用此变换不会产生任何改变时返回 true。
     #[must_use]
     pub fn is_identity(&self) -> bool {
         (self.scale.x - 1.0).abs() < 1e-6
@@ -489,21 +424,18 @@ impl Transform2 {
             && self.rotation.abs() < 1e-6
     }
 
-    /// 当 X 轴缩放因子为负（处于水平镜像翻转态）时返回 `true`。
     #[inline]
     #[must_use]
     pub fn is_flipped_x(&self) -> bool {
         self.scale.x < 0.0
     }
 
-    /// 当 Y 轴缩放因子为负（处于垂直镜像翻转态）时返回 `true`。
     #[inline]
     #[must_use]
     pub fn is_flipped_y(&self) -> bool {
         self.scale.y < 0.0
     }
 
-    /// 通过变换矩阵映射一个点。
     #[must_use]
     pub fn apply_point(&self, point: Vec2) -> Vec2 {
         let local = point - self.anchor;
@@ -519,7 +451,6 @@ impl Transform2 {
         )
     }
 
-    /// 映射一个矩形，取四个变换后角点的包围盒。
     #[must_use]
     pub fn apply_rect(&self, rect: Rect) -> Rect {
         let min = rect.min();
@@ -561,31 +492,23 @@ impl Transform2 {
     }
 }
 
-/// 进行中的缩放或旋转拖拽会话。
 #[derive(Copy, Clone, Debug)]
 pub struct HandleDrag {
     handle: Handle,
     start_bounds: Rect,
-    /// Initial clockwise OBB rotation in radians around `start_bounds.center()`.
     start_rotation: f32,
     start_pointer: Vec2,
-    /// 允许的最小尺寸（世界单位；文档中的 24 px 目标适用于命中区域，
-    /// 此处是防止矩形翻转的几何下限）。
     min_size: f32,
-    /// 旋转控制柄位于顶边上方的距离（世界单位）。
     rotate_offset: f32,
-    /// 是否允许拖过锚点后跨轴镜像翻转（产生负缩放因子）；默认为 `false` 以保持旧行为兼容。
     allow_flip: bool,
 }
 
 impl HandleDrag {
-    /// 在 `pointer` 处开始拖拽 `handle`。
     #[must_use]
     pub fn new(handle: Handle, start_bounds: Rect, pointer: Vec2, rotate_offset: f32) -> Self {
         Self::new_rotated(handle, start_bounds, 0.0, pointer, rotate_offset)
     }
 
-    /// Start dragging `handle` on an oriented bounding box with `start_rotation` radians.
     #[must_use]
     pub fn new_rotated(
         handle: Handle,
@@ -609,25 +532,21 @@ impl HandleDrag {
         }
     }
 
-    /// 配置是否允许拖过锚点时跨轴镜像翻转（默认 `false`）。
     #[must_use]
     pub fn with_allow_flip(mut self, allow_flip: bool) -> Self {
         self.allow_flip = allow_flip;
         self
     }
 
-    /// 返回当前是否启用跨轴镜像翻转模式。
     #[must_use]
     pub fn allow_flip(&self) -> bool {
         self.allow_flip
     }
 
-    /// 动态切换跨轴镜像翻转模式。
     pub fn set_allow_flip(&mut self, allow_flip: bool) {
         self.allow_flip = allow_flip;
     }
 
-    /// Initial OBB rotation angle in radians recorded when the drag started.
     #[must_use]
     pub fn start_rotation(&self) -> f32 {
         self.start_rotation
@@ -638,13 +557,6 @@ impl HandleDrag {
         self.handle
     }
 
-    /// 针对当前指针位置求解变换。
-    ///
-    /// 缩放比例为当前锚点到指针向量与拖拽起始时向量之比。
-    /// 这单个表达式同时覆盖常规情况（锚点在对边）与 Alt 情况（锚点在中心），无需特殊分支，
-    /// 且因始终基于起始快照重算而绝不累积误差。
-    ///
-    ///
     pub fn update(&mut self, pointer: Vec2, modifiers: Modifiers) -> Transform2 {
         if !pointer.is_finite() || !self.start_pointer.is_finite() || !self.start_bounds.is_finite()
         {
@@ -658,7 +570,6 @@ impl HandleDrag {
         let max = bounds.max();
         let centre = bounds.center();
 
-        // 固定锚点：对边/对角，或按住 Alt 时的中心点。
         let anchor = if modifiers.alt {
             centre
         } else {
@@ -687,8 +598,6 @@ impl HandleDrag {
         let start_vec = start_local - anchor;
         let now_vec = now_local - anchor;
         let mut scale = Vec2::ONE;
-        // 零跨度轴（细线）保持其缩放：没有可缩放的长度，除以零会污染变换。
-        //
         if start_vec.x.abs() > 1e-6 {
             let ratio = now_vec.x / start_vec.x;
             if ratio.is_finite() {
@@ -702,7 +611,6 @@ impl HandleDrag {
             }
         }
 
-        // 锁定单轴的控制柄不得将缩放泄漏到另一轴。
         match self.handle {
             Handle::East | Handle::West => scale.y = 1.0,
             Handle::North | Handle::South => scale.x = 1.0,
@@ -712,20 +620,16 @@ impl HandleDrag {
         let floor_x = self.min_size / bounds.size.x.max(self.min_size);
         let floor_y = self.min_size / bounds.size.y.max(self.min_size);
         if self.allow_flip {
-            // 允许跨轴镜像翻转：保留缩放符号，同时防止幅值塌缩至奇异零值。
             scale.x = clamp_scale_with_flip(scale.x, floor_x);
             scale.y = clamp_scale_with_flip(scale.y, floor_y);
             if modifiers.shift && self.handle.is_corner() {
-                // 等比缩放：取幅度更大的轴为主导，并各自保留 X/Y 的翻转符号。
                 let uniform = scale.x.abs().max(scale.y.abs());
                 scale = Vec2::new(scale.x.signum() * uniform, scale.y.signum() * uniform);
             }
         } else {
-            // 默认模式：拖过锚点时停在几何下限处，绝不翻转。
             scale.x = scale.x.max(floor_x);
             scale.y = scale.y.max(floor_y);
             if modifiers.shift && self.handle.is_corner() {
-                // 等比缩放：取指针移动幅度更大的轴为主导。
                 let uniform = scale.x.max(scale.y);
                 scale = Vec2::splat(uniform);
             }
@@ -750,7 +654,6 @@ impl HandleDrag {
         if !angle.is_finite() {
             return Transform2::identity();
         }
-        // 折叠到 (-π, π] 区间。
         while angle > core::f32::consts::PI {
             angle -= core::f32::consts::TAU;
         }
@@ -758,7 +661,6 @@ impl HandleDrag {
             angle += core::f32::consts::TAU;
         }
         if modifiers.shift {
-            // 以 15° 为步进吸附。
             let step = core::f32::consts::PI / 12.0;
             angle = (angle / step).round() * step;
         }
@@ -770,7 +672,6 @@ impl HandleDrag {
         }
     }
 
-    /// 当前指针位置对应的投影包围盒，用于绘制预览轮廓。
     #[must_use]
     pub fn preview(&self, pointer: Vec2, modifiers: Modifiers) -> Rect {
         let mut copy = *self;
@@ -778,14 +679,11 @@ impl HandleDrag {
             .apply_rect(self.start_bounds)
     }
 
-    /// 拖拽开始时记录的初始包围盒。
     #[must_use]
     pub fn start_bounds(&self) -> Rect {
         self.start_bounds
     }
 
-    /// 旋转控制柄位于顶边上方的距离，确保调用方用同一数值绘制与命中测试。
-    ///
     #[must_use]
     pub fn rotate_offset(&self) -> f32 {
         self.rotate_offset
@@ -911,7 +809,6 @@ mod tests {
     #[test]
     fn handle_hit_test_picks_the_nearest_grip() {
         let bounds = rect(0.0, 0.0, 100.0, 50.0);
-        // 距离东侧控制柄 2 px，距离东南角控制柄 30 px。
         let hit = Handle::hit(bounds, Vec2::new(98.0, 26.0), 6.0, 20.0);
         assert_eq!(hit, Some(Handle::East));
         assert_eq!(Handle::hit(bounds, Vec2::new(50.0, 25.0), 6.0, 20.0), None);
@@ -1001,7 +898,6 @@ mod tests {
             Vec2::new(centre.x, centre.y - 60.0),
             20.0,
         );
-        // 顺时针旋转四分之一圈（90°）。
         let t = drag.update(Vec2::new(centre.x + 60.0, centre.y), Modifiers::NONE);
         assert!(
             (t.rotation - core::f32::consts::FRAC_PI_2).abs() < 1e-3,
@@ -1045,7 +941,6 @@ mod tests {
 
     #[test]
     fn selection_mode_follows_modifiers() {
-        // 严格对齐 Alt(减选) > Ctrl(反选) > Shift(加选) > Replace 的 8 种组合真值表。
         assert_eq!(SelectionMode::from(Modifiers::NONE), SelectionMode::Replace);
         assert_eq!(
             SelectionMode::from(Modifiers {
@@ -1109,17 +1004,14 @@ mod tests {
         let angle = core::f32::consts::FRAC_PI_2;
         let rotate_offset = 20.0;
 
-        // Rotating 90 deg CW sends North (0, -50) to (+50, 0) relative to center.
         let north = Handle::North.position_rotated(bounds, angle, rotate_offset);
         assert!((north.x - (center.x + 50.0)).abs() < 1e-4);
         assert!((north.y - center.y).abs() < 1e-4);
 
-        // Rotate handle sits 20 px beyond North along the rotated local -Y axis.
         let rot = Handle::Rotate.position_rotated(bounds, angle, rotate_offset);
         assert!((rot.x - (center.x + 70.0)).abs() < 1e-4);
         assert!((rot.y - center.y).abs() < 1e-4);
 
-        // Hit-testing with rotation finds the rotated Rotate and SouthEast handles.
         assert_eq!(
             Handle::hit_rotated(
                 bounds,
@@ -1135,7 +1027,6 @@ mod tests {
             Handle::hit_rotated(bounds, angle, se + Vec2::new(-2.0, 2.0), 8.0, rotate_offset),
             Some(Handle::SouthEast)
         );
-        // Unrotated North position should no longer hit North after 90 deg rotation.
         let unrotated_north = Handle::North.position(bounds, rotate_offset);
         assert_ne!(
             Handle::hit_rotated(bounds, angle, unrotated_north, 8.0, rotate_offset),
@@ -1148,7 +1039,6 @@ mod tests {
         let bounds = rect(100.0, 100.0, 200.0, 100.0);
         let angle = core::f32::consts::FRAC_PI_2;
         let start = Handle::East.position_rotated(bounds, angle, 20.0);
-        // At 90 deg CW, local +X points toward world +Y.
         let mut drag = HandleDrag::new_rotated(Handle::East, bounds, angle, start, 20.0);
         assert!((drag.start_rotation() - angle).abs() < 1e-6);
         let tf = drag.update(start + Vec2::new(0.0, 100.0), Modifiers::NONE);
@@ -1160,7 +1050,6 @@ mod tests {
     fn handle_drag_allow_flip_mirrors_across_anchor_and_preserves_shift_signs() {
         let bounds = rect(0.0, 0.0, 100.0, 50.0);
 
-        // 单轴跨锚点水平镜像。
         let mut east = HandleDrag::new(Handle::East, bounds, Vec2::new(100.0, 25.0), 20.0)
             .with_allow_flip(true);
         assert!(east.allow_flip());
@@ -1173,11 +1062,9 @@ mod tests {
         assert!((mirrored_rect.min().x + 150.0).abs() < 1e-3);
         assert!((mirrored_rect.max().x - 0.0).abs() < 1e-3);
 
-        // 落在锚点正上方时不应塌缩为 0。
         let tf_zero = east.update(Vec2::new(-0.01, 25.0), Modifiers::NONE);
         assert!(tf_zero.scale.x <= -0.01 + 1e-6);
 
-        // 角点跨单轴 + Shift 等比缩放：幅度统一且保留 X 负号与 Y 正号。
         let mut se = HandleDrag::new(Handle::SouthEast, bounds, Vec2::new(100.0, 50.0), 20.0)
             .with_allow_flip(true);
         let tf_shift = se.update(
@@ -1198,7 +1085,6 @@ mod tests {
         tree.insert(1, obb.aabb(), 0);
 
         let mut selection = Selection::new();
-        // 落在旋转外接 AABB 左上角空隙中的框选带：粗筛命中但精确 SAT 剔除。
         let mut miss = Marquee::new(Vec2::new(-20.0, -20.0));
         miss.drag_to(Vec2::new(5.0, 5.0));
         miss.apply_obb(&mut tree, SelectionMode::Replace, &mut selection, |id| {
@@ -1206,7 +1092,6 @@ mod tests {
         });
         assert!(selection.is_empty());
 
-        // 与旋转 OBB 实际相交的框选带应选中实体 1。
         let mut hit = Marquee::new(Vec2::new(-20.0, 35.0));
         hit.drag_to(Vec2::new(0.0, 65.0));
         hit.apply_obb(&mut tree, SelectionMode::Replace, &mut selection, |id| {
@@ -1254,7 +1139,6 @@ mod tests {
         }
     }
 
-    /// 非有限指针、非有限/负值命中半径与非有限框选均应安全返回而不产生 NaN 变换。
     #[test]
     fn non_finite_inputs_and_negative_radius_return_safely() {
         let bounds = rect(10.0, 20.0, 100.0, 50.0);

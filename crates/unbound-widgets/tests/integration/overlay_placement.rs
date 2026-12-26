@@ -1,8 +1,3 @@
-//! 锚定弹窗与工具提示（Tooltip）绝不能超出窗口。
-//!
-//! 这是浮层契约中的定位部分：对于边缘或近边缘的任意锚点及任意请求方向，
-//! 生成的矩形必须完全包含在视口（或安全内缩视口）内。
-
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::overlay::{OverlayEntry, OverlayStack, PlacedPopup};
 use unbound_widgets::{
@@ -62,8 +57,6 @@ fn a_preferred_side_is_kept_when_it_fits() {
 
 #[test]
 fn flipping_only_happens_when_the_other_side_fits() {
-    // 高于上下可用空间的弹窗无法翻转，而是被平移回视口内。
-    //
     let anchor = Rect::new(400.0, 20.0, 100.0, 30.0);
     let size = Vec2::new(200.0, 700.0);
     let popup: Rect =
@@ -143,7 +136,6 @@ fn the_arrow_tip_sits_on_the_chosen_edge_and_points_at_the_anchor() {
     let size = Vec2::new(200.0, 160.0);
     let placed: PlacedPopup =
         place_adaptive_popup(anchor, size, size, viewport(), Placement::Bottom, 0.0);
-    // 下方空间不足，因此向上翻转，箭头位于底边。
     assert_eq!(placed.chosen_placement, Placement::Top);
     assert_eq!(placed.arrow_tip.y, placed.rect.max().y);
     assert_eq!(placed.arrow_tip.x, anchor.center().x);
@@ -237,7 +229,6 @@ fn tooltip_in_window_auto_flips_and_clamps_inside_safe_viewport() {
                 "TooltipDesc {placement:?} at {anchor:?} escaped safe viewport: {:?}",
                 desc.rect()
             );
-            // 气泡外壳经由 SurfaceChrome::overlay 统一材质通道发射；未传入字形时图元与载荷表均为空。
             let (out, _entry) = desc.render_with_glyphs(77, 0, ControlState::default(), &[]);
             assert_eq!(out.surfaces.len(), 1);
             assert!(out.primitives.is_empty());
@@ -245,7 +236,6 @@ fn tooltip_in_window_auto_flips_and_clamps_inside_safe_viewport() {
         }
     }
 
-    // 紧贴顶边请求 Top 时自动翻转至 Bottom
     let top_edge_anchor = Rect::new(560.0, 6.0, 96.0, 28.0);
     let top_desc = TooltipDesc::new(top_edge_anchor, vp, Vec2::new(180.0, 44.0))
         .with_label("Top flip")
@@ -255,7 +245,6 @@ fn tooltip_in_window_auto_flips_and_clamps_inside_safe_viewport() {
     assert_eq!(top_desc.chosen_placement(), Placement::Bottom);
     assert!(safe.contains_rect(&top_desc.rect()));
 
-    // 紧贴底边请求 Bottom 时自动翻转至 Top
     let bottom_edge_anchor = Rect::new(560.0, 686.0, 96.0, 28.0);
     let bottom_desc = TooltipDesc::new(bottom_edge_anchor, vp, Vec2::new(180.0, 44.0))
         .with_label("Bottom flip")
@@ -277,7 +266,6 @@ fn rich_tooltip_container_auto_flips_and_preserves_asymmetric_content_rect() {
     );
     let content_size = Vec2::new(220.0, 56.0);
 
-    // 紧贴窗口顶边时请求 Top 自动翻转为 Bottom，并保持 9/6/9/8 非对称内容内边距。
     let top_anchor = Rect::new(500.0, 4.0, 96.0, 28.0);
     let top_rich = TooltipDesc::rich(top_anchor, vp, content_size).with_placement(Placement::Top);
     let top_layout = top_rich.layout();
@@ -293,7 +281,6 @@ fn rich_tooltip_container_auto_flips_and_preserves_asymmetric_content_rect() {
         )
     );
 
-    // 紧贴窗口右侧与底部角落时始终钳制在安全视口内。
     let corner_anchor = Rect::new(1210.0, 686.0, 64.0, 28.0);
     for placement in [
         Placement::Top,

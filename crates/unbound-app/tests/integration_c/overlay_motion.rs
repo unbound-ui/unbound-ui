@@ -1,18 +1,3 @@
-//! 统一浮层滑出动效（`OverlayMotionRuntime` + `PopupSlide`）全链路无头集成与边界回归测试。
-//!
-//! 严格面向公开契约与用户可观测行为（基于 `HeadlessTestHarness` + `TestClock` + `SceneCollector`）：
-//! 1. 一级右键菜单（`depth == 0` 默认配置）首帧 0ms 瞬显，零变换、零裁剪、`!has_active_animations()`；
-//! 2. 右键二级及三级级联子菜单首帧触发 `SlideFromTop`、中帧仅 `DirtyFlags::PAINT` + `Tier1ZeroLayout`（零额外布局）、
-//!    `>= 150ms` 精确收敛归 `DirtyFlags::NONE`；同级快速切换不同二级子菜单新键从 `t = 0` 重播且旧键即刻清理；
-//! 3. 左键 `MenuDesc::with_motion(OverlayMotionKind::PopupSlide)` 开启根级滑出；
-//! 4. 全量 6 条下拉管线：`Select`、`Combobox` / `InputDropdown` / `SearchBox`、`Flyout(PopupSlide)`、
-//!    `AddressBar` 下拉、`settings::overflow_menu` 与 `WorkspaceShell` 浮层；
-//! 5. 贴底自适应翻转 `Placement::Top*` 镜像为 `SlideFromBottom`；`Flyout(Fade / None)` 不误触发位移裁剪；
-//! 6. 实时过滤与懒加载子菜单高度变化（同 `panel_key` 连续帧）绝不重播动画；
-//! 7. 动画中帧命中终态落位矩形不漂移；点击 / Escape / 外部轻关闭 0ms 瞬切并立即停表；
-//! 8. `MotionPolicy` 策略矩阵：`reduced_motion`、`Movement` 分类关闭、总开关关闭时 0ms 瞬切，
-//!    `SurfaceFade` 关闭但 `Movement` 开启时仍正常滑出。
-
 use unbound_anim::{CategoryMotionPolicy, MotionCategory, MotionPolicy};
 use unbound_app::prelude::*;
 use unbound_app::{
@@ -41,7 +26,6 @@ const ADDR_KEY: u64 = 0xE070;
 const OVERFLOW_TRIGGER_KEY: u64 = 0xE080;
 const WORKSPACE_FLYOUT_KEY: u64 = 0xE090;
 
-/// 从当前场景的变换表中提取所有非零垂直平移量 `ty`（用于验证 `SlideFromTop` 负偏移与 `SlideFromBottom` 正偏移）。
 fn non_zero_slide_tys<A: Application>(rt: &AppRuntime<A>) -> Vec<f32> {
     rt.scene()
         .transforms
@@ -52,7 +36,6 @@ fn non_zero_slide_tys<A: Application>(rt: &AppRuntime<A>) -> Vec<f32> {
         .collect()
 }
 
-/// 按公开 API `context_menu_level_rects` 计算指定层级与行索引的命中中心点。
 fn context_menu_row_center<A: Application>(
     rt: &AppRuntime<A>,
     menu_key: u64,
@@ -143,7 +126,6 @@ impl Application for ContextMenuMotionApp {
     }
 }
 
-/// 初始化并打开测试用上下文菜单状态，返回活跃会话令牌。
 fn open_context_menu_harness(
     harness: &mut HeadlessTestHarness<ContextMenuMotionApp>,
 ) -> unbound_widgets::SessionToken {
@@ -168,7 +150,6 @@ fn context_menu_root_is_instant_and_nested_submenus_slide_with_tier1_zero_layout
     let _ = open_context_menu_harness(&mut harness);
     let _ = harness.step_frame(0.0);
 
-    // 1. 默认一级右键菜单（depth == 0）首帧 0ms 瞬显：零滑出动画、零活跃动画、零垂直位移变换。
     assert!(!harness.runtime().has_active_overlay_motions());
     assert!(!harness.runtime().has_active_animations());
     assert!(
@@ -176,7 +157,6 @@ fn context_menu_root_is_instant_and_nested_submenus_slide_with_tier1_zero_layout
         "level-1 context menu default must not inject slide transform"
     );
 
-    // 2. 悬停一级菜单第 0 行（Branch A）-> 0ms 即时展开二级子菜单并启动 SlideFromTop。
     let _ = harness.runtime_mut().pointer_move(Vec2::new(100.0, 58.0));
     let _ = harness.step_frame(0.0);
     assert!(harness.runtime().has_active_overlay_motions());
@@ -187,7 +167,6 @@ fn context_menu_root_is_instant_and_nested_submenus_slide_with_tier1_zero_layout
         "level-2 submenu first frame should apply negative Y offset (SlideFromTop), got: {frame0_tys:?}"
     );
 
-    // 3. 中帧步进：严格仅标 DirtyFlags::PAINT（零 LAYOUT）且命中 Tier1ZeroLayout，毛玻璃透明度在 (0, 1)。
     let dirty_mid = harness.runtime_mut().tick(0.05);
     assert!(dirty_mid.contains(DirtyFlags::PAINT));
     assert!(!dirty_mid.contains(DirtyFlags::LAYOUT));
@@ -207,7 +186,6 @@ fn context_menu_root_is_instant_and_nested_submenus_slide_with_tier1_zero_layout
         "level-2 submenu mid-frame backdrop should modulate opacity"
     );
 
-    // 4. 悬停二级子菜单第 0 行（Deep Sub）-> 展开三级级联子菜单并从 t = 0 启动 SlideFromTop。
     assert_eq!(
         harness.runtime().context_menu_level_rects(MENU_KEY).len(),
         2,
@@ -228,7 +206,6 @@ fn context_menu_root_is_instant_and_nested_submenus_slide_with_tier1_zero_layout
         "level-3 submenu first frame should start with full negative offset, got: {sub3_tys:?}"
     );
 
-    // 5. 通过 TestClock 确定性推进 >= 150ms -> 全部子菜单精确收敛停表，继续 tick 归 DirtyFlags::NONE。
     let _ = harness.advance_ms(170);
     assert!(!harness.runtime().has_active_overlay_motions());
     assert!(!harness.runtime().has_active_animations());
@@ -246,7 +223,6 @@ fn context_menu_sibling_submenu_switch_replays_new_and_clears_old() {
     let _ = open_context_menu_harness(&mut harness);
     let _ = harness.step_frame(0.0);
 
-    // 打开二级子菜单 A（第 0 行），推进 80ms 至动画中段。
     let row0_center = context_menu_row_center(harness.runtime(), MENU_KEY, 0, 0);
     let row1_center = context_menu_row_center(harness.runtime(), MENU_KEY, 0, 1);
 
@@ -255,8 +231,6 @@ fn context_menu_sibling_submenu_switch_replays_new_and_clears_old() {
     let _ = harness.advance_ms(80);
     assert!(harness.runtime().has_active_overlay_motions());
 
-    // 快速切换悬停至同级二级子菜单 B（第 1 行）：
-    // 新键 B 必须从 t = 0 重播（满额位移），且旧键 A 当帧即刻清理。
     let _ = harness.runtime_mut().pointer_move(row1_center);
     let _ = harness.step_frame(0.0);
     assert!(harness.runtime().has_active_overlay_motions());
@@ -266,19 +240,15 @@ fn context_menu_sibling_submenu_switch_replays_new_and_clears_old() {
         "switching to sibling submenu B should start from t=0 full offset, got: {switch_tys:?}"
     );
 
-    // 推进 100ms（距 A 起播已 180ms > 150ms，但距 B 起播仅 100ms < 150ms）-> B 必须仍处于活跃态。
     let _ = harness.advance_ms(100);
     assert!(
         harness.runtime().has_active_overlay_motions(),
         "submenu B should still be animating after 100ms"
     );
 
-    // 再推进 60ms（累计 160ms > 150ms）-> 弹层滑出动效精确收敛。
     let _ = harness.advance_ms(60);
     assert!(!harness.runtime().has_active_overlay_motions());
 
-    // 悬停行自带 M1 子菜单箭头图标微动效（40ms Intent 防抖 + 150ms PopupSlide 时长 = 190ms），
-    // 继续推进 40ms（累计 200ms > 190ms）后整机所有动效彻底停表归 NONE。
     let _ = harness.advance_ms(40);
     assert!(!harness.runtime().has_active_animations());
     assert_eq!(harness.runtime_mut().tick(0.016), DirtyFlags::NONE);
@@ -361,7 +331,6 @@ impl Application for FlyoutMotionApp {
 
 #[test]
 fn flyout_popup_slide_flips_from_bottom_and_exempts_fade_and_none() {
-    // 1. 常规向下展开（anchor_y = 20）：SlideFromTop（负偏移），Tier 1 ZeroLayout，>= 150ms 收敛。
     let mut harness = HeadlessTestHarness::new(
         FlyoutMotionApp {
             open: true,
@@ -388,7 +357,6 @@ fn flyout_popup_slide_flips_from_bottom_and_exempts_fade_and_none() {
     assert!(!harness.runtime().has_active_overlay_motions());
     assert_eq!(harness.runtime_mut().tick(0.016), DirtyFlags::NONE);
 
-    // 2. 贴底自适应翻转（anchor_y = 270 / 320）：翻转至 Placement::Top* -> SlideFromBottom（正偏移）。
     let mut flipped = HeadlessTestHarness::new(
         FlyoutMotionApp {
             open: true,
@@ -406,7 +374,6 @@ fn flyout_popup_slide_flips_from_bottom_and_exempts_fade_and_none() {
         "bottom-flipped Flyout (Placement::Top*) should mirror to SlideFromBottom, got: {bottom_tys:?}"
     );
 
-    // 3. Flyout(None / Fade) 严禁误触发滑出位移与裁剪。
     for exempt in [OverlayMotionKind::None, OverlayMotionKind::Fade] {
         let mut h_exempt = HeadlessTestHarness::new(
             FlyoutMotionApp {
@@ -467,7 +434,6 @@ impl Application for SelectPositionedApp {
 
 #[test]
 fn select_popup_slides_down_and_flips_from_bottom_near_viewport_bottom() {
-    // 1. 常规顶置 Select -> 向下展开（SlideFromTop，负偏移）。
     let mut top_h = HeadlessTestHarness::new(
         SelectPositionedApp {
             anchor_y: 20.0,
@@ -501,7 +467,6 @@ fn select_popup_slides_down_and_flips_from_bottom_near_viewport_bottom() {
     let rep_mid = top_h.runtime_mut().frame(0.0);
     assert_eq!(rep_mid.cpu_redraw_tier, CpuRedrawTier::Tier1ZeroLayout);
 
-    // 2. 贴底 Select（anchor_y = 216 / 260）-> 自适应翻转至 Placement::TopStart -> SlideFromBottom（正偏移）。
     let mut bottom_h = HeadlessTestHarness::new(
         SelectPositionedApp {
             anchor_y: 216.0,
@@ -572,7 +537,6 @@ impl Application for ComboboxAndSearchApp {
     }
 }
 
-/// 包装 `InputDropdown` 供无头管线验证（涵盖常规向下与贴底翻转向上镜像）。
 #[derive(Clone, Debug)]
 struct InputDropdownWidget {
     anchor: Rect,
@@ -655,7 +619,6 @@ impl Application for InputDropdownApp {
 
 #[test]
 fn combobox_search_box_and_input_dropdown_slide_and_flip_from_bottom() {
-    // 1. Combobox 与 SearchBox 下拉管线滑出、Tier 1 ZeroLayout 与 Escape 瞬切关闭。
     let mut harness = HeadlessTestHarness::new(
         ComboboxAndSearchApp {
             combo_items: vec![
@@ -675,7 +638,6 @@ fn combobox_search_box_and_input_dropdown_slide_and_flip_from_bottom() {
     let _ = harness.step_frame(0.0);
     assert!(!harness.runtime().has_active_overlay_motions());
 
-    // 点击 Combobox 展开下拉 -> 激活滑出、中帧 Tier1ZeroLayout、>=150ms 收敛、Escape 瞬切。
     let combo_rect = harness
         .runtime()
         .widget_rect(COMBO_KEY)
@@ -701,7 +663,6 @@ fn combobox_search_box_and_input_dropdown_slide_and_flip_from_bottom() {
     let _ = harness.step_frame(0.0);
     assert!(!harness.runtime().has_active_overlay_motions());
 
-    // 点击 SearchBox 并键入触发建议下拉 -> 激活滑出、收敛、Escape 瞬切。
     let search_rect = harness
         .runtime()
         .widget_rect(SEARCH_KEY)
@@ -726,7 +687,6 @@ fn combobox_search_box_and_input_dropdown_slide_and_flip_from_bottom() {
     let _ = harness.step_frame(0.0);
     assert!(!harness.runtime().has_active_overlay_motions());
 
-    // 2. InputDropdown 常规向下与贴底翻转向上镜像（OverlaySurface 路径验证背板与滑出收敛）。
     let mut dd_down = HeadlessTestHarness::new(
         InputDropdownApp {
             anchor_y: 20.0,
@@ -798,8 +758,6 @@ impl Application for BottomComboboxApp {
 
 #[test]
 fn combobox_near_bottom_flips_to_top_start_and_slides_from_bottom() {
-    // 贴近 800x260 窗口底部的声明式 Combobox（不手动传入 viewport），
-    // 必须由运行时透传真实视口尺寸，触发 Placement::TopStart 翻转与 SlideFromBottom 正向滑入。
     let mut harness = HeadlessTestHarness::new(
         BottomComboboxApp {
             items: vec![
@@ -920,7 +878,6 @@ fn address_bar_dropdown_slides_and_converges_without_layout() {
     assert!(!harness.runtime().has_active_overlay_motions());
     assert_eq!(harness.runtime_mut().tick(0.016), DirtyFlags::NONE);
 
-    // 关闭下拉 -> 0ms 瞬切清理。
     harness.runtime_mut().state_mut().dropdown_open = false;
     harness.runtime_mut().invalidate();
     let _ = harness.step_frame(0.0);
@@ -999,7 +956,6 @@ impl Application for OverflowAndWorkspaceApp {
 
 #[test]
 fn settings_overflow_menu_and_workspace_shell_flyout_slide() {
-    // 1. settings::overflow_menu 常规向下滑出 + 收敛停表 + 关闭瞬切。
     let mut harness = HeadlessTestHarness::new(
         OverflowAndWorkspaceApp {
             overflow_open: true,
@@ -1033,7 +989,6 @@ fn settings_overflow_menu_and_workspace_shell_flyout_slide() {
     let _ = harness.advance_ms(120);
     assert!(!harness.runtime().has_active_overlay_motions());
 
-    // 2. settings::overflow_menu 贴底翻转 -> SlideFromBottom（正偏移）。
     let mut flipped = HeadlessTestHarness::new(
         OverflowAndWorkspaceApp {
             overflow_open: true,
@@ -1052,7 +1007,6 @@ fn settings_overflow_menu_and_workspace_shell_flyout_slide() {
         "bottom-flipped settings::overflow_menu should mirror to SlideFromBottom"
     );
 
-    // 3. WorkspaceShell 标签操作浮层（TabActionsFlyoutWidget）接入 PopupSlide 并收敛。
     let mut ws = HeadlessTestHarness::new(
         OverflowAndWorkspaceApp {
             overflow_open: false,
@@ -1074,7 +1028,6 @@ fn settings_overflow_menu_and_workspace_shell_flyout_slide() {
 
 #[test]
 fn live_filter_and_lazy_submenu_height_change_never_replays_animation() {
-    // Part A：SearchBox 实时过滤导致列表高度变化（同 panel_key 连续帧）绝不重播动画。
     let mut harness = HeadlessTestHarness::new(
         ComboboxAndSearchApp {
             combo_items: vec![ComboItem::new("a", "Alpha")],
@@ -1104,7 +1057,6 @@ fn live_filter_and_lazy_submenu_height_change_never_replays_animation() {
     let _ = harness.step_frame(0.0);
     assert!(harness.runtime().has_active_overlay_motions());
 
-    // 收敛后，继续键入过滤关键字导致条目数从 5 骤减至 1（高度大幅变化）-> 严禁重播动画。
     let _ = harness.advance_ms(170);
     assert!(!harness.runtime().has_active_overlay_motions());
     let _ = harness.runtime_mut().text(" GPU");
@@ -1114,7 +1066,6 @@ fn live_filter_and_lazy_submenu_height_change_never_replays_animation() {
         "live filtering panel height change must not replay entrance animation"
     );
 
-    // Part B：懒加载右键二级子菜单从 `Loading...` 占位回填真实多行条目（同 panel_key）绝不重播动画。
     let lazy_items = vec![
         MenuItem::action("Lazy Folder")
             .with_id("lazy_folder")
@@ -1133,7 +1084,6 @@ fn live_filter_and_lazy_submenu_height_change_never_replays_animation() {
     let _ = lazy_h.step_frame(0.0);
     assert!(lazy_h.runtime().has_active_overlay_motions());
 
-    // 收敛后回填真实 4 条子菜单项（高度从 1 行增至 4 行）-> 严禁重播动画。
     let _ = lazy_h.advance_ms(170);
     assert!(!lazy_h.runtime().has_active_overlay_motions());
     let patched = lazy_h.runtime_mut().state_mut().service.patch_submenu(
@@ -1160,8 +1110,6 @@ fn live_filter_and_lazy_submenu_height_change_never_replays_animation() {
 
 #[test]
 fn mid_frame_hit_testing_targets_settled_rect_without_drift() {
-    // 1. Select 下拉在首帧（视觉 offset.y == -12dp）时，最后一个选项的命中矩形必须恒定等于终态落位矩形，
-    //    点击其底边内侧 3px（若发生 -12dp 命中漂移必将落空）必须精确命中并完成选择。
     let mut harness = HeadlessTestHarness::new(
         SelectPositionedApp {
             anchor_y: 20.0,
@@ -1195,7 +1143,6 @@ fn mid_frame_hit_testing_targets_settled_rect_without_drift() {
             .any(|&ty| ty <= -11.5),
         "first frame should be at full -12dp visual offset"
     );
-    // 推进至中帧（视觉仍处于显著负向偏移），对比终态矩形恒定且真实点击底边内侧 3px 精准命中。
     let _ = harness.runtime_mut().tick(0.02);
     let _ = harness.runtime_mut().frame(0.0);
     assert!(harness.runtime().has_active_overlay_motions());
@@ -1213,7 +1160,6 @@ fn mid_frame_hit_testing_targets_settled_rect_without_drift() {
         "option layout rect must stay stationary during slide animation"
     );
 
-    // 点击最后一项终态矩形底部内侧 3px 处：必须精准命中并 0ms 瞬切关闭弹层。
     let bottom_edge_click = Vec2::new(mid_opt_bounds.center().x, mid_opt_bounds.max().y - 3.0);
     let _ = harness
         .runtime_mut()
@@ -1227,7 +1173,6 @@ fn mid_frame_hit_testing_targets_settled_rect_without_drift() {
         Some(last_opt_key),
         "mid-frame click near settled rect bottom edge must hit target option"
     );
-    // 关闭当帧：命中区域立即释放，同时允许只读 Ghost 在 <= 120ms 内平滑退场并精确停表。
     assert!(
         harness.runtime().has_active_overlay_motions(),
         "closing Select with PopupSlide should play readonly exit ghost"
@@ -1242,7 +1187,6 @@ fn mid_frame_hit_testing_targets_settled_rect_without_drift() {
 
 #[test]
 fn dismiss_by_click_escape_and_light_dismiss_releases_hit_and_converges_ghost() {
-    // 1. Escape 关闭当帧释放命中并触发退场 Ghost，<= 140ms 精确收敛停表。
     let mut h_esc = HeadlessTestHarness::new(
         SelectPositionedApp {
             anchor_y: 20.0,
@@ -1279,7 +1223,6 @@ fn dismiss_by_click_escape_and_light_dismiss_releases_hit_and_converges_ghost() 
     assert!(!h_esc.runtime().has_active_overlay_motions());
     assert_eq!(h_esc.runtime_mut().tick(0.016), DirtyFlags::NONE);
 
-    // 2. 外部轻关闭（Light-Dismiss）当帧释放命中并收敛停表。
     let mut h_light = HeadlessTestHarness::new(
         SelectPositionedApp {
             anchor_y: 20.0,
@@ -1320,7 +1263,6 @@ fn dismiss_by_click_escape_and_light_dismiss_releases_hit_and_converges_ghost() 
     assert!(!h_light.runtime().has_active_overlay_motions());
     assert_eq!(h_light.runtime_mut().tick(0.016), DirtyFlags::NONE);
 
-    // 3. 点击右键二级子菜单项当帧释放菜单并收敛停表。
     let mut h_menu = HeadlessTestHarness::new(
         ContextMenuMotionApp::nested_three_level(OverlayMotionKind::None),
         800,
@@ -1399,7 +1341,6 @@ fn motion_policy_snap_and_category_isolation_matrix() {
         );
     }
 
-    // 仅关闭 Movement、保留 SurfaceFade：正交退化位移与裁剪，但淡入仍活跃。
     let move_off_fade_on = MotionPolicy::normal().with_category(
         MotionCategory::Movement,
         CategoryMotionPolicy::new(false, 1.0),
@@ -1428,7 +1369,6 @@ fn motion_policy_snap_and_category_isolation_matrix() {
     let _ = h_fade_only.advance_ms(170);
     assert!(!h_fade_only.runtime().has_active_overlay_motions());
 
-    // SurfaceFade 关闭但 Movement 开启时，仍应正常滑出并收敛。
     let fade_off_move_on = MotionPolicy::normal().with_category(
         MotionCategory::SurfaceFade,
         CategoryMotionPolicy::new(false, 1.0),
@@ -1475,7 +1415,6 @@ fn flyout_close_replays_exit_ghost_on_paint_only_tier1_zero_layout_and_converges
     let settled_prims = harness.runtime().scene().primitives.len();
     let settled_backdrops = harness.runtime().scene().backdrops.len();
 
-    // 关闭 Flyout：活体与 HitRegion 当帧释放，只读 Ghost 开始退场重放且零新增 backdrop。
     *harness.runtime_mut().state_mut() = false;
     harness.runtime_mut().invalidate();
     let close_rep = harness.step_frame(0.0);
@@ -1498,7 +1437,6 @@ fn flyout_close_replays_exit_ghost_on_paint_only_tier1_zero_layout_and_converges
         "close frame must replay readonly exit ghost primitives"
     );
 
-    // 仅由 overlay_motion 活跃置位 DirtyFlags::PAINT 时，Paint 路径必须命中 Tier1ZeroLayout 并继续重放 Ghost。
     let dirty_mid = harness.runtime_mut().tick(0.05);
     assert!(dirty_mid.contains(DirtyFlags::PAINT));
     assert!(!dirty_mid.contains(DirtyFlags::LAYOUT));
@@ -1515,7 +1453,6 @@ fn flyout_close_replays_exit_ghost_on_paint_only_tier1_zero_layout_and_converges
         "exit ghost must never exceed MAX_BACKDROP_TIERS"
     );
 
-    // 推进至收敛 -> 停表为 DirtyFlags::NONE 且无残留 Ghost。
     let _ = harness.advance_ms(120);
     assert!(!harness.runtime().has_active_overlay_motions());
     assert!(!harness.runtime().has_active_animations());
@@ -1534,7 +1471,6 @@ fn flyout_rapid_open_close_reopen_reverses_and_respects_backdrop_budget() {
         800,
         320,
     );
-    // 连续快速开关 5 次（> MAX_BACKDROP_TIERS = 4），不得触发 tier 预算断言，且同键重开可平滑衔接。
     for _ in 0..5 {
         *harness.runtime_mut().state_mut() = true;
         harness.runtime_mut().invalidate();
@@ -1567,7 +1503,6 @@ fn submenu_close_exit_ghost_preserves_glyph_payload_uvs() {
     let _ = open_context_menu_harness(&mut harness);
     let _ = harness.step_frame(0.0);
 
-    // 悬停一级菜单第 0 行（Branch A）展开二级子菜单并推进至静息终态。
     let row0_center = context_menu_row_center(harness.runtime(), MENU_KEY, 0, 0);
     let row2_center = context_menu_row_center(harness.runtime(), MENU_KEY, 0, 2);
     let _ = harness.runtime_mut().pointer_move(row0_center);
@@ -1579,7 +1514,6 @@ fn submenu_close_exit_ghost_preserves_glyph_payload_uvs() {
     assert_eq!(level_rects.len(), 2, "level-2 submenu must be open");
     let sub_rect = level_rects[1];
 
-    // 记录二级子菜单在关闭前每个字形图元的精确位置与图集 UV 载荷。
     let mut expected_glyphs = Vec::new();
     {
         let scene = harness.runtime().scene();
@@ -1607,7 +1541,6 @@ fn submenu_close_exit_ghost_preserves_glyph_payload_uvs() {
         "open level-2 submenu must emit glyph primitives"
     );
 
-    // 移至一级菜单无子菜单的普通行（第 2 行）触发二级子菜单退场 Ghost 动画。
     let _ = harness.runtime_mut().pointer_move(row2_center);
     let _ = harness.step_frame(0.0);
     let _ = harness.runtime_mut().tick(0.03);
@@ -1706,7 +1639,6 @@ fn flyout_dropdown_close_exit_ghost_preserves_glyph_payload_uvs() {
         "open flyout dropdown must emit glyph primitives"
     );
 
-    // 关闭 Flyout 触发退场 Ghost 动画。
     *harness.runtime_mut().state_mut() = false;
     harness.runtime_mut().invalidate();
     let _ = harness.step_frame(0.0);

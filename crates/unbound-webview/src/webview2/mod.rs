@@ -1,18 +1,3 @@
-//! Windows 平台 `WebView2Host` 非阻塞异步双模式渲染宿主完整实现。
-//!
-//! 基于单 `CoreWebView2Environment` + 单 `ICoreWebView2CompositionController`：
-//! - 纯非阻塞异步状态机：构造立即返回 `Creating` 态句柄，期间收到的控制命令入队暂存并在
-//!   就绪后按序幂等冲刷；生产路径零嵌套消息泵（彻底移除 `pump_messages_until`），
-//!   每当事件、状态迁跃或新帧到达时触发零耦合 `on_wake` 回调唤醒主循环；
-//! - 默认离屏内置纹理模式：WinRT `ContainerVisual` + WGC (`CreateFromVisual` + `CreateFreeThreaded`)，
-//!   开启 `ID3D10Multithread` 多线程保护并排除 `DXGI_ADAPTER_FLAG_SOFTWARE` 软件驱动，
-//!   按 `CaptureReadbackPolicy` 保障 `take_latest_frame()` 稳定产出 RGBA8 帧；
-//! - 零重载双模式热切：通过 `put_RootVisualTarget` 与 `put_ParentWindow` 在离屏 Visual 与安全区子 `HWND`
-//!   之间实时互切，失败先回滚，采用 `SW_SHOWNOACTIVATE` 与外部父窗口 `WS_CLIPCHILDREN` 保护；
-//! - 完整覆盖 `NavigateToString`、虚拟主机目录映射、历史前进/后退/停止、`NewWindowRequested` 拦截、
-//!   鼠标与键盘输入转发、`SetRasterizationScale`、`SetIsMuted`、非阻塞事件化 `CapturePreview(PNG)` 与
-//!   `TrySuspend` / `Resume` 及 `ProcessFailed` 自动恢复与 3 次崩溃熔断终态。
-
 mod environment;
 mod wgc;
 
@@ -111,27 +96,16 @@ use self::environment::{
 pub use self::wgc::SharedTextureLease;
 use self::wgc::{CaptureMailbox, D3d11CaptureDevice, WgcCaptureSession};
 
-/// 供 `WebView2Host` 构造使用的 Windows 平台配置。
 #[derive(Debug, Clone)]
 pub struct WebView2HostConfig {
-    /// 平台无关的基础创建参数（初始 URL、模式、视口、隐私模式、Profile 目录、回读策略与唤醒回调）。
     pub options: WebViewCreateOptions,
-    /// 可选外部主窗口句柄（`HWND` 强转为 `isize`），仅用于 `ChildWindow` 挂载及模式热切；
-    /// `EmbeddedTexture` 模式固定由内部独立隐藏宿主窗口承载，避免外部渲染管线干扰。
     pub parent_hwnd: Option<isize>,
-    /// 可选外部安全区子窗口句柄（对接 `unbound-platform::ChildWindowHost`）；为空时自动创建内部子窗口。
     pub child_hwnd: Option<isize>,
-    /// 子窗口直显模式下的安全区矩形（像素）；为空时默认贴合 `(0, 0, width, height)`。
     pub child_safe_rect: Option<ChildWindowRect>,
-    /// `unbound-gpu` 物理设备导出的 Vulkan `deviceLUID`，用于校验 L1 共享纹理同卡导入。
     pub vulkan_device_luid: Option<[u8; 8]>,
-    /// Vulkan 逻辑设备是否已启用 `VK_KHR_external_memory_win32`。
     pub vulkan_supports_external_memory_win32: bool,
-    /// Vulkan 逻辑设备是否已启用 `VK_KHR_win32_keyed_mutex` 或 `VK_KHR_external_semaphore_win32`。
     pub vulkan_supports_win32_sync: bool,
-    /// 预留的外部异步操作超时配置（生产路径纯非阻塞，不再内部自旋等待）。
     pub operation_timeout: Duration,
-    /// 连续 `ProcessFailed` 熔断阈值（默认 3）。
     pub process_failure_threshold: u32,
 }
 
@@ -152,7 +126,6 @@ impl Default for WebView2HostConfig {
 }
 
 impl WebView2HostConfig {
-    /// 从基础 [`WebViewCreateOptions`] 构造默认 Windows 配置。
     #[must_use]
     pub fn new(options: WebViewCreateOptions) -> Self {
         Self {
@@ -161,7 +134,6 @@ impl WebView2HostConfig {
         }
     }
 
-    /// 绑定 `unbound-gpu` 物理设备的 LUID 与 Win32 外部显存同步能力，启用 L1 零拷贝判定。
     #[must_use]
     pub const fn with_vulkan_interop(
         mut self,
@@ -178,7 +150,6 @@ impl WebView2HostConfig {
         self
     }
 
-    /// 绑定外部主窗口与安全区子窗口句柄。
     #[must_use]
     pub const fn with_hwnds(mut self, parent_hwnd: isize, child_hwnd: Option<isize>) -> Self {
         self.parent_hwnd = Some(parent_hwnd);
@@ -186,7 +157,6 @@ impl WebView2HostConfig {
         self
     }
 
-    /// 设置子窗口模式下的安全区几何矩形。
     #[must_use]
     pub const fn with_child_safe_rect(mut self, rect: ChildWindowRect) -> Self {
         self.child_safe_rect = Some(rect);
@@ -194,10 +164,8 @@ impl WebView2HostConfig {
     }
 }
 
-/// `Creating` 阶段暂存命令队列硬上限，防止帧循环高频调用导致内存无界膨胀。
 const MAX_PENDING_COMMANDS: usize = 64;
 
-/// 宿主处于 `Creating` 态期间暂存的待冲刷命令。
 #[derive(Debug, Clone, PartialEq)]
 enum PendingCommand {
     Navigate(String),
@@ -221,11 +189,6 @@ enum PendingCommand {
     CapturePreviewPng,
 }
 
-/// `Creating` 期有界合并命令队列：
-/// - 状态类（`Resize` / `SetVisible` / `SetMuted` / `SetRenderMode`）按类别尾覆盖，仅保留最新值；
-/// - 导航类（`Navigate` / `NavigateToHtml`）仅保留最新目标且追加于队列尾部，确保严格位于
-///   所有前序 `SetVirtualHostMapping` 之后、不覆盖虚拟主机映射指令；
-/// - 达到硬上限时优先淘汰最早的非映射指令，严守有界内存护栏。
 struct PendingCommandQueue {
     commands: VecDeque<PendingCommand>,
     max_len: usize,
@@ -283,8 +246,6 @@ impl PendingCommandQueue {
         self.commands.push_back(cmd);
     }
 
-    /// 控制器异常重建时回填原 URL：若队列中已有更新的导航目标则不覆盖，
-    /// 否则插入到最后一个 `SetVirtualHostMapping` 之后（若无映射则置顶）。
     fn push_fallback_navigate(&mut self, url: String) {
         if self.commands.iter().any(|existing| {
             matches!(
@@ -324,7 +285,6 @@ impl PendingCommandQueue {
     }
 }
 
-/// 由 COM 事件回调与宿主方法共享的 STA 内部状态。
 struct CallbackState {
     events: Vec<WebViewEvent>,
     on_wake: Option<WebViewWakeCallback>,
@@ -352,20 +312,17 @@ impl CallbackState {
     }
 }
 
-/// 在 `RefMut<CallbackState>` 守卫释放后安全触发自定义唤醒回调，杜绝回调重入借用 panic。
 fn invoke_wake(wake: Option<WebViewWakeCallback>) {
     if let Some(on_wake) = wake {
         on_wake();
     }
 }
 
-/// 向共享回调状态追加单条事件，并在释放 `RefMut` 后触发 `on_wake`。
 fn push_event_and_wake(callback_state: &RefCell<CallbackState>, event: WebViewEvent) {
     let wake = callback_state.borrow_mut().push_event_deferred(event);
     invoke_wake(wake);
 }
 
-/// 已注册到 `ICoreWebView2` 与 `ICoreWebView2Controller` 的 COM 事件令牌，销毁旧 Controller 前必须逐一注销。
 #[derive(Default)]
 struct WebViewEventTokens {
     nav_starting: Option<i64>,
@@ -376,7 +333,6 @@ struct WebViewEventTokens {
     accelerator_key_pressed: Option<i64>,
 }
 
-/// 托管内部创建的 Win32 窗口句柄的 RAII 守卫，确保构造中途失败与 Drop 均零泄漏。
 struct OwnedHwnd {
     hwnd: HWND,
     owned: bool,
@@ -407,7 +363,6 @@ impl Drop for OwnedHwnd {
     }
 }
 
-/// 托管隐私模式临时 Profile 目录的 RAII 守卫，确保构造中途失败与 Drop 自动清理目录。
 struct EphemeralDirGuard(PathBuf);
 
 impl Drop for EphemeralDirGuard {
@@ -416,7 +371,6 @@ impl Drop for EphemeralDirGuard {
     }
 }
 
-/// 活动中的单个 `ICoreWebView2CompositionController` 句柄组。
 struct ActiveController {
     composition_controller: ICoreWebView2CompositionController,
     controller: ICoreWebView2Controller,
@@ -425,7 +379,6 @@ struct ActiveController {
 }
 
 impl ActiveController {
-    /// 先注销全部 COM 事件回调，再解绑 Visual 并关闭底层 Controller，防止陈旧回调污染状态。
     fn unregister_events_and_close(self) {
         // SAFETY: 所有 token 均由同一 ICoreWebView2 / Controller 实例注册，注销后立即关闭 Controller。
         unsafe {
@@ -453,7 +406,6 @@ impl ActiveController {
     }
 }
 
-/// Windows 非阻塞双模式 WebView2 宿主。
 pub struct WebView2Host {
     capabilities: WebViewCapabilities,
     render_mode: WebViewRenderMode,
@@ -472,7 +424,6 @@ pub struct WebView2Host {
     pending_commands: PendingCommandQueue,
     active: Option<ActiveController>,
     wgc_session: Option<WgcCaptureSession>,
-    /// 保持 WinRT `DispatcherQueueController` 在宿主生命周期内存活。
     _dispatcher_queue: Option<windows::System::DispatcherQueueController>,
     _compositor: Compositor,
     root_visual: ContainerVisual,
@@ -483,13 +434,9 @@ pub struct WebView2Host {
     child_dcomp_visual: IDCompositionVisual,
     d3d: D3d11CaptureDevice,
     environment: Option<ICoreWebView2Environment>,
-    /// 专用于 `EmbeddedTexture` 离屏合成的内部独立隐藏宿主窗口 RAII 守卫。
     offscreen_host_hwnd: OwnedHwnd,
-    /// 先于父窗口销毁的子窗口 RAII 守卫（用于 `ChildWindow` 挂载及模式热切）。
     child_hwnd: OwnedHwnd,
-    /// 晚于子窗口销毁的父窗口 RAII 守卫（仅用于 `ChildWindow` 挂载及模式热切）。
     parent_hwnd: OwnedHwnd,
-    /// 隐私模式下创建的临时隔离目录 RAII 守卫（在 Controller 与 Environment 释放后自动清理）。
     _ephemeral_private_dir: Option<EphemeralDirGuard>,
     capture_mailbox: Arc<Mutex<CaptureMailbox>>,
     frame_generation: Arc<AtomicU64>,
@@ -497,15 +444,6 @@ pub struct WebView2Host {
 }
 
 impl WebView2Host {
-    /// 非阻塞创建 Windows `WebView2Host` 实例。
-    ///
-    /// 调用立即返回处于 [`WebViewLifecycleState::Creating`] 态的宿主句柄，绝不阻塞调用线程；
-    /// 底层环境与控制器就绪后通过 `on_wake` 唤醒主循环并派发 [`WebViewEvent::HostReady`]，
-    /// 期间收到的导航、虚拟主机映射、缩放与可见性等命令会自动入队并在就绪后按序冲刷。
-    ///
-    /// # Errors
-    /// 当线程套间不兼容（如 MTA）、缺少 WebView2 Runtime、视口非法、初始 URL 非法
-    /// 或 WinRT/D3D11/COM 发起失败时返回对应 [`WebViewError`]。
     pub fn new(config: WebView2HostConfig) -> WebViewResult<Self> {
         if !config.options.viewport.is_valid() {
             return Err(WebViewError::InvalidViewport {
@@ -517,7 +455,6 @@ impl WebView2Host {
             validate_navigation_url(initial_url)?;
         }
 
-        // 严格校验 STA 套间模型，MTA 线程直接返回 ThreadApartmentMismatch。
         ensure_sta_initialized()?;
 
         if !detect_webview2_runtime_availability().is_ready() {
@@ -536,7 +473,6 @@ impl WebView2Host {
                 threadType: DQTYPE_THREAD_CURRENT,
                 apartmentType: DQTAT_COM_NONE,
             };
-            // 若当前线程已存在 DispatcherQueueController，忽略重复创建错误继续复用。
             CreateDispatcherQueueController(dq_opts).ok()
         };
 
@@ -764,7 +700,6 @@ impl WebView2Host {
         Ok(host)
     }
 
-    /// 返回当前实际生效的离屏捕获层级（L1 共享显存或 L2 CPU 回读）。
     #[must_use]
     pub fn active_capture_tier(&self) -> Option<OffscreenCaptureTier> {
         self.capture_mailbox
@@ -774,37 +709,31 @@ impl WebView2Host {
             .or_else(|| self.wgc_session.as_ref().map(|s| s.decision.tier))
     }
 
-    /// 返回当前 WGC 会话的 L1/L2 分级决策与降级诊断原因。
     #[must_use]
     pub fn capture_tier_decision(&self) -> Option<CaptureTierDecision> {
         self.wgc_session.as_ref().map(|s| s.decision)
     }
 
-    /// 返回当前 D3D11 捕获设备是否运行在非软件物理 GPU 硬件适配器上。
     #[must_use]
     pub const fn is_hardware_capture_adapter(&self) -> bool {
         self.d3d.is_hardware
     }
 
-    /// 返回实际生效的 `resize()` 应用次数（相同视口幂等短路不会递增）。
     #[must_use]
     pub const fn resize_apply_count(&self) -> u64 {
         self.resize_apply_count
     }
 
-    /// 返回当前有效视口规格。
     #[must_use]
     pub const fn viewport(&self) -> WebViewViewport {
         self.viewport
     }
 
-    /// 返回累计已完成的 `NavigationCompleted` 事件次数。
     #[must_use]
     pub fn navigation_completed_count(&self) -> u64 {
         self.callback_state.borrow().navigation_completed_count
     }
 
-    /// 获取最近一次 L1 共享纹理的 RAII 租约；持有租约期间底层 `NT HANDLE` 不会被提前关闭。
     #[must_use]
     pub fn latest_shared_texture_lease(&self) -> Option<SharedTextureLease> {
         self.capture_mailbox
@@ -813,13 +742,11 @@ impl WebView2Host {
             .and_then(|mb| mb.latest_shared_lease.clone())
     }
 
-    /// 查询最近一次 L1 共享纹理导出信息（仅在 L1 路径激活且捕获到有效帧后可用）。
     #[must_use]
     pub fn latest_shared_texture(&self) -> Option<SharedTextureExportInfo> {
         self.latest_shared_texture_lease().map(|lease| lease.info())
     }
 
-    /// 返回带生命周期守卫的 `ExternalImageDesc` 与 [`SharedTextureLease`]，确保导入期间句柄持续有效。
     #[must_use]
     pub fn latest_external_image_desc_with_lease(
         &self,
@@ -840,23 +767,17 @@ impl WebView2Host {
         Some((desc, lease))
     }
 
-    /// 将当前 L1 共享纹理导出信息转换为 `unbound-gpu::ExternalImageDesc`（`Bgra8Unorm`）。
     #[must_use]
     pub fn latest_external_image_desc(&self) -> Option<ExternalImageDesc> {
         self.latest_external_image_desc_with_lease()
             .map(|(desc, _lease)| desc)
     }
 
-    /// 查询当前是否处于 WGC 活跃抓帧状态。
     #[must_use]
     pub const fn is_frame_capture_active(&self) -> bool {
         self.wgc_session.is_some()
     }
 
-    /// 更新子窗口模式下的安全区矩形并立即同步位置。
-    ///
-    /// # Errors
-    /// 当宿主不可用或底层窗口更新失败时返回错误。
     pub fn set_child_safe_rect(&mut self, rect: ChildWindowRect) -> WebViewResult<()> {
         self.sync_callback_state();
         self.ensure_operational()?;
@@ -879,10 +800,6 @@ impl WebView2Host {
         Ok(())
     }
 
-    /// 在当前页面以非阻塞方式执行 JavaScript，完成后通过回调返回 JSON 编码结果。
-    ///
-    /// # Errors
-    /// 当宿主尚未就绪、已关闭、已熔断或底层 `ExecuteScript` 发起失败时返回错误。
     pub fn execute_script_async<F>(&mut self, script: &str, on_complete: F) -> WebViewResult<()>
     where
         F: FnOnce(WebViewResult<String>) + 'static,
@@ -927,13 +844,11 @@ impl WebView2Host {
         Ok(())
     }
 
-    /// 泵送 Win32 消息循环并同步最新回调状态（仅用于无头测试或显式主动轮询，绝不吞噬 `WM_QUIT`）。
     pub fn pump_messages(&mut self, duration: Duration) {
         pump_messages_for(duration);
         self.sync_callback_state();
     }
 
-    /// 模拟注入一次 `ProcessFailed` 裁决（供无头自动化验证 3 次熔断终态）。
     pub fn handle_process_failure(&mut self, kind: ProcessFailureKind) -> WebViewLifecycleState {
         let (decision, wake) = {
             let mut state = self.callback_state.borrow_mut();
@@ -985,7 +900,6 @@ impl WebView2Host {
         }
     }
 
-    /// 同步处理来自异步 COM 回调的就绪控制器、休眠结果、当前 URL、熔断停帧、自动重建与自动重载请求。
     fn sync_callback_state(&mut self) {
         let (
             pending_env,
@@ -1062,7 +976,6 @@ impl WebView2Host {
         }
     }
 
-    /// 装载异步就绪的 `ActiveController`，应用初始绑定/缩放/静音/WGC，发射 `HostReady` 并冲刷暂存命令队列。
     fn install_ready_controller(&mut self, ready_ctrl: ActiveController) {
         if let Some(old) = self.active.take() {
             old.unregister_events_and_close();
@@ -1124,7 +1037,6 @@ impl WebView2Host {
         }
     }
 
-    /// 处理异步 `TrySuspend` 完成回调并同步恢复或落定休眠态。
     fn finish_async_suspend(&mut self, outcome: Result<bool, String>) {
         let controller_opt = self.active.as_ref().map(|a| a.controller.clone());
         match outcome {
@@ -1244,7 +1156,6 @@ impl WebView2Host {
         }
     }
 
-    /// 将当前 `CompositionController` 绑定至目标模式对应的 Visual 与父窗口。
     fn bind_visual_for_mode(&self, mode: WebViewRenderMode) -> Result<(), windows_core::Error> {
         let Some(ref active) = self.active else {
             return Ok(());
@@ -1358,8 +1269,6 @@ impl WebView2Host {
         }
     }
 
-    /// 以纯非阻塞方式重建 `CompositionController`（用于 `BrowserProcessExited` 或 `DXGI_ERROR_DEVICE_REMOVED`）。
-    /// 若重建发起失败则回退至 `Closed` 并派发 `HostCreationFailed`，避免永久滞留 `Creating`。
     fn begin_async_controller_rebuild(
         &mut self,
         target_mode: WebViewRenderMode,
@@ -1687,7 +1596,6 @@ impl WebViewHost for WebView2Host {
                 if mode == WebViewRenderMode::EmbeddedTexture
                     && let Err(wgc_err) = self.start_wgc_if_needed()
                 {
-                    // 重启 WGC 失败则尝试安全回滚回原模式。
                     let _ = self.bind_visual_for_mode(previous);
                     self.render_mode = previous;
                     let reason = wgc_err.to_string();
@@ -1720,7 +1628,6 @@ impl WebViewHost for WebView2Host {
                 let hr = com_err.code().0;
                 let reason = format!("hot-switch COM error: {com_err}");
 
-                // 优先尝试安全回滚原模式；若遇设备丢失或回滚失败，再走非阻塞重建 Controller。
                 let rollback_ok = !is_device_removed_hresult(hr)
                     && self.bind_visual_for_mode(previous).is_ok()
                     && (previous != WebViewRenderMode::EmbeddedTexture
@@ -1744,7 +1651,6 @@ impl WebViewHost for WebView2Host {
                     });
                 }
 
-                // 严重 COM 异常或 DXGI_ERROR_DEVICE_REMOVED：触发非阻塞重建。
                 self.begin_async_controller_rebuild(mode)?;
                 push_event_and_wake(
                     &self.callback_state,
@@ -1772,7 +1678,6 @@ impl WebViewHost for WebView2Host {
             self.pending_commands.push(PendingCommand::Resize(viewport));
             return Ok(());
         }
-        // `(width, height, scale_factor)` 完全一致时幂等短路，避免无谓重建 WGC 捕获池与重排。
         if self.viewport == viewport {
             return Ok(());
         }
@@ -2101,7 +2006,6 @@ impl WebViewHost for WebView2Host {
             (wv3, active.controller.clone())
         };
 
-        // 休眠前隐藏可见性并停止 WGC 抓帧，满足 WebView2 TrySuspend 要求。
         self.stop_wgc();
         // SAFETY: controller 为当前 STA 线程持有的有效 COM 接口。
         unsafe {
@@ -2263,7 +2167,6 @@ impl WebViewHost for WebView2Host {
 
 impl Drop for WebView2Host {
     fn drop(&mut self) {
-        // 先停 WGC 并关闭 Controller，再由字段 RAII 守卫按声明顺序释放 child_hwnd、parent_hwnd 与临时目录。
         self.close();
     }
 }
@@ -2298,8 +2201,6 @@ unsafe extern "system" fn enum_webview_child_proc(hwnd: HWND, lparam: LPARAM) ->
     BOOL(1)
 }
 
-/// 在当前宿主窗口子树内递归查找 WebView2 实际承载键盘输入的 Chromium 子窗口句柄，
-/// 严格排除 `forbidden_parent` 以防键盘消息回投主窗口导致死循环。
 fn find_webview_input_hwnd(host_root: HWND, forbidden_parent: HWND) -> Option<HWND> {
     let mut search = InputHwndSearchState {
         forbidden_parent,
@@ -2327,8 +2228,6 @@ unsafe extern "system" fn internal_host_wnd_proc(
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-/// 准备或创建供 WebView2 绑定的离屏专用隐藏宿主窗口、父窗口与子窗口句柄；
-/// 外部 `parent_hwnd` 仅用于 `ChildWindow` 挂载及模式热切，并自动补齐 `WS_CLIPCHILDREN` + `SWP_FRAMECHANGED`。
 fn ensure_host_windows(
     parent_hwnd: Option<isize>,
     child_hwnd: Option<isize>,
@@ -2353,8 +2252,6 @@ fn ensure_host_windows(
     let w = i32::try_from(viewport.width).unwrap_or(1280).max(1);
     let h = i32::try_from(viewport.height).unwrap_or(720).max(1);
 
-    // 始终创建内部独立隐藏宿主窗口承载 `EmbeddedTexture` 的 CompositionController 与视觉树，
-    // 彻底隔离外部父窗口上的 Vulkan 交换链与 DWM 全客户区扩展玻璃。
     let offscreen_title = HSTRING::from("Unbound WebView2 Offscreen Host");
     // SAFETY: `class_name` 与 `offscreen_title` 在 `CreateWindowExW` 调用期间有效，
     // 返回句柄立即交由 `OwnedHwnd` 托管且保持隐藏态。
@@ -2381,7 +2278,6 @@ fn ensure_host_windows(
 
     let parent = if let Some(raw) = parent_hwnd {
         let hwnd = HWND(raw as *mut std::ffi::c_void);
-        // 挂载外部主窗口时确保具备 `WS_CLIPCHILDREN`，并通过 `SWP_FRAMECHANGED` 立即刷新样式缓存。
         // SAFETY: `hwnd` 为调用方传入的有效父窗口句柄，仅追加 `WS_CLIPCHILDREN` 样式位并通知 Win32 刷新。
         unsafe {
             let style = GetWindowLongW(hwnd, GWL_STYLE);
@@ -2455,7 +2351,6 @@ fn ensure_host_windows(
     Ok((offscreen_host, parent, child))
 }
 
-/// 发起非阻塞 `ICoreWebView2CompositionController` 异步创建并在完成回调中订阅全部事件。
 fn start_create_composition_controller_async(
     environment: &ICoreWebView2Environment,
     hwnd: HWND,
@@ -2574,14 +2469,11 @@ fn start_create_composition_controller_async(
     Ok(())
 }
 
-/// 订阅导航开始/完成（含真实 HTTP/Web 错误码）、标题变化、`NewWindowRequested` 拦截、
-/// `ProcessFailed` 熔断回调与 `AcceleratorKeyPressed` 跨进程 `F6` / `Shift+F6` 焦点逃生回调。
 fn subscribe_webview_events(
     controller: &ICoreWebView2Controller,
     webview: &ICoreWebView2,
     callback_state: Rc<RefCell<CallbackState>>,
 ) -> WebViewEventTokens {
-    // NavigationStarting
     let nav_start_state = Rc::clone(&callback_state);
     let nav_start_handler =
         NavigationStartingEventHandler::create(Box::new(move |_sender, args| {
@@ -2603,7 +2495,6 @@ fn subscribe_webview_events(
             Ok(())
         }));
 
-    // NavigationCompleted（透传真实 http_status 与 web_error_status）
     let nav_done_state = Rc::clone(&callback_state);
     let nav_done_handler =
         NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
@@ -2668,7 +2559,6 @@ fn subscribe_webview_events(
             Ok(())
         }));
 
-    // DocumentTitleChanged
     let title_state = Rc::clone(&callback_state);
     let title_handler = DocumentTitleChangedEventHandler::create(Box::new(move |sender, _args| {
         if let Some(wv) = sender {
@@ -2689,7 +2579,6 @@ fn subscribe_webview_events(
         Ok(())
     }));
 
-    // NewWindowRequested（拦截弹窗并上报目标 URL）
     let new_win_state = Rc::clone(&callback_state);
     let new_win_handler = NewWindowRequestedEventHandler::create(Box::new(move |_sender, args| {
         if let Some(args) = args {
@@ -2703,14 +2592,12 @@ fn subscribe_webview_events(
             } else {
                 String::new()
             };
-            // 明确拦截底层自动弹出独立窗口，交由上层决定处理方式。
             let _ = unsafe { args.SetHandled(true) };
             push_event_and_wake(&new_win_state, WebViewEvent::NewWindowRequested { url });
         }
         Ok(())
     }));
 
-    // ProcessFailed
     let fail_state = Rc::clone(&callback_state);
     let fail_handler = ProcessFailedEventHandler::create(Box::new(move |_sender, args| {
         let mut raw_kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
@@ -2756,7 +2643,6 @@ fn subscribe_webview_events(
         Ok(())
     }));
 
-    // AcceleratorKeyPressed：仅在 Active 态拦截纯 F6 / Shift+F6 焦点逃生，放行 Tab 与其他常规快捷键。
     let accel_state = Rc::clone(&callback_state);
     let accel_handler =
         AcceleratorKeyPressedEventHandler::create(Box::new(move |_sender, args| {
@@ -2855,7 +2741,6 @@ fn subscribe_webview_events(
     tokens
 }
 
-/// 从 `CreateStreamOnHGlobal` 创建的内存流完整读取字节切片。
 fn read_all_stream_bytes(stream: &IStream) -> WebViewResult<Vec<u8>> {
     // SAFETY: stream 为有效 COM IStream，循环读取严格限定在 buffer 剩余切片内。
     unsafe {

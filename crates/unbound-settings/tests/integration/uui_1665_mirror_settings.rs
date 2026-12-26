@@ -126,7 +126,6 @@ fn mirror_rules_remove_old_move_buttons_and_wire_reorderable_drag_and_keyboard()
     );
     let _ = rt.frame(0.0);
 
-    // 1. 验证每个规则卡片都在左侧 dx=17px 拥有正交重排抓手槽位，且旧上移/下移按钮键不存在。
     let h0 = reorder_handle_key(
         SETTINGS_MIRROR_RULES_LIST_KEY,
         mirror_rule_key_hash("rule-1"),
@@ -149,7 +148,6 @@ fn mirror_rules_remove_old_move_buttons_and_wire_reorderable_drag_and_keyboard()
     assert!(rt.widget_rect(encode_action_key(0x00A2, 1)).is_none());
     assert!(rt.widget_rect(encode_action_key(0x00A3, 0)).is_none());
 
-    // 2. 指针拖拽重排：将 rule-1 拖至 rule-3 下方。
     let start_pos = h0_rect.center();
     let end_pos = Vec2::new(h2_rect.center().x, h2_rect.max().y + 16.0);
     rt.dispatch(AppEvent::PointerDown {
@@ -193,7 +191,6 @@ fn mirror_rules_remove_old_move_buttons_and_wire_reorderable_drag_and_keyboard()
         .collect();
     assert_eq!(priorities_after_drag, vec![10, 20, 30]);
 
-    // 3. 键盘重排（ReorderableItem 命令）：将 rule-1 上移一位并验证焦点锚定与 LiveRegion 播报。
     let h1_after = reorder_handle_key(
         SETTINGS_MIRROR_RULES_LIST_KEY,
         mirror_rule_key_hash("rule-1"),
@@ -229,7 +226,6 @@ fn mirror_rules_preset_add_auto_expands_and_focuses_target_input() {
     );
     let _ = rt.frame(0.0);
 
-    // 选择预设列表中的第 1 项并触发解码。
     let presets = MirrorRuleView::multi_source_presets();
     assert!(presets.len() >= 6);
     rt.dispatch(AppEvent::Click {
@@ -253,7 +249,6 @@ fn mirror_rules_preset_add_auto_expands_and_focuses_target_input() {
         "newly added rule must auto-focus its target URL input"
     );
 
-    // 点击「+ 添加」自定义空白骨架，同样自动展开并聚焦新规则目标地址输入框。
     rt.dispatch(AppEvent::Click {
         node: encode_action_key(0x0098, 0),
         pos: Vec2::ZERO,
@@ -285,7 +280,6 @@ fn mirror_rules_multi_version_form_live_preview_esc_enter_and_save_blocking() {
     );
     let _ = rt.frame(0.0);
 
-    // 展开 rule-1 并同步输入框。
     let exp_key = settings_mirror_rule_expander_key_for_id("rule-1");
     rt.dispatch(AppEvent::Click {
         node: exp_key,
@@ -305,7 +299,6 @@ fn mirror_rules_multi_version_form_live_preview_esc_enter_and_save_blocking() {
             .is_some()
     );
 
-    // 在输入框聚焦时按 Esc / Enter 不得折叠外层 SettingsExpander。
     rt.context_mut().request_focus = Some((target_key, unbound_input::FocusCause::Keyboard));
     rt.dispatch(AppEvent::Key {
         key: AppKey::Escape,
@@ -325,7 +318,6 @@ fn mirror_rules_multi_version_form_live_preview_esc_enter_and_save_blocking() {
         "Esc/Enter inside expanded TextInput must not collapse SettingsExpander"
     );
 
-    // 修改规则名称、域名并切换到 PathTemplate，验证双向同步与实时预览。
     rt.context_mut()
         .set_text_input_value(name_key, "Custom PathTemplate Mirror");
     rt.context_mut()
@@ -359,7 +351,6 @@ fn mirror_rules_multi_version_form_live_preview_esc_enter_and_save_blocking() {
         "https://cdn.example.invalid/github.com/unbound-ui/unbound-ui/releases/download/v1.0.0/app.zip"
     );
 
-    // 清空已启用规则的目标地址：保存前必须拦截并记录结构化错误提示。
     rt.context_mut().set_text_input_value(target_key, "");
     rt.dispatch(AppEvent::Key {
         key: AppKey::Backspace,
@@ -389,7 +380,6 @@ fn mirror_rules_multi_version_form_live_preview_esc_enter_and_save_blocking() {
         assert!(view_state.network_save_error.is_some());
     }
 
-    // 禁用该草稿规则后，保存不再被拦截。
     {
         let (state, view_state, registry) = rt.state_mut();
         view_state.network_draft.mirror_rules[0].enabled = false;
@@ -414,7 +404,6 @@ fn mirror_rules_delete_and_undo_restore_roundtrip() {
     );
     let _ = rt.frame(0.0);
 
-    // 删除第 2 条规则（rule-2）。
     rt.dispatch(AppEvent::Click {
         node: encode_action_key(0x00A7, 1),
         pos: Vec2::ZERO,
@@ -430,7 +419,6 @@ fn mirror_rules_delete_and_undo_restore_roundtrip() {
         "Undo restore button must appear after deleting a mirror rule"
     );
 
-    // 点击撤销恢复按钮，rule-2 恢复至原位置并重新编号优先级。
     rt.dispatch(AppEvent::Click {
         node: SETTINGS_MIRROR_UNDO_REMOVE_KEY,
         pos: Vec2::ZERO,

@@ -1,14 +1,7 @@
-//! 编译期生成的全量汉字（U+4E00..=U+9FFF 基本汉字 20,992 字 + U+3400..=U+4DBF 扩展 A 区 6,592 字）
-//! lang-allow: 编译期生成的拼音字典，汉字是数据本身
-//! 与多音字静态拼音索引表。
-//!
-//! * 单字主音查询通过定长 `u16` 索引数组 `O(1)` 直查，零堆分配；
-//! * 多音字通过按码位升序排列的 `CJK_POLYPHONES` 二分查找返回全部合法读音切片。
+// lang-allow: 编译期生成的拼音字典，汉字是数据本身
 
-/// 无效或未收录音节哨兵索引。
 pub const INVALID_SYLLABLE: u16 = 0xFFFF;
 
-/// 现代汉语全部 412 个标准无声调音节（按字典序升序）。
 pub static SYLLABLE_STRS: [&str; 412] = [
     "a", "ai", "an", "ang", "ao", "ba", "bai", "ban", "bang", "bao", "bei", "ben", "beng", "bi",
     "bian", "biao", "bie", "bin", "bing", "bo", "bu", "ca", "cai", "can", "cang", "cao", "ce",
@@ -45,7 +38,6 @@ pub static SYLLABLE_STRS: [&str; 412] = [
     "zun", "zuo",
 ];
 
-/// 每个音节对应的静态读音切片（对 `lv`/`lve`/`nv`/`nve` 自动附带 `u` 拼写变体）。
 pub static SINGLE_SYLLABLE_READINGS: [&[&str]; 412] = [
     &["a"],
     &["ai"],
@@ -461,7 +453,6 @@ pub static SINGLE_SYLLABLE_READINGS: [&[&str]; 412] = [
     &["zuo"],
 ];
 
-/// 常见多音字全读音静态表（按字符 Unicode 码位升序排列，共 182 字）。
 pub static CJK_POLYPHONES: [(char, &[&str]); 182] = [
     ('了', &["le", "liao"]),
     ('亲', &["qin", "qing"]),
@@ -647,7 +638,6 @@ pub static CJK_POLYPHONES: [(char, &[&str]); 182] = [
     ('龟', &["gui", "jun", "qiu"]),
 ];
 
-/// Unicode CJK 基本汉字（`U+4E00..=U+9FFF`，共 20,992 字）主音节索引表。
 pub static CJK_UNIFIED_SYLLABLES: [u16; 20992] = [
     366, 69, 149, 255, 295, 348, 114, 340, 388, 286, 295, 348, 131, 20, 372, 201, 94, 39, 39, 399,
     260, 246, 301, 301, 264, 18, 365, 49, 71, 311, 36, 70, 264, 175, 70, 371, 175, 362, 18, 287,
@@ -1714,7 +1704,6 @@ pub static CJK_UNIFIED_SYLLABLES: [u16; 20992] = [
     360, 233, 192, 357, 361, 223, 340, 29,
 ];
 
-/// Unicode CJK 扩展 A 区汉字（`U+3400..=U+4DBF`，共 6,592 字）主音节索引表。
 pub static CJK_EXT_A_SYLLABLES: [u16; 6592] = [
     264, 327, 0xFFFF, 0xFFFF, 157, 346, 367, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 366, 0xFFFF,
     0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 352, 0xFFFF, 0xFFFF, 0xFFFF,

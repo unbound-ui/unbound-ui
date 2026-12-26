@@ -1,9 +1,3 @@
-//! 深度窗口后景控制模块（Window Backdrop Controller）。
-//!
-//! 内聚平台能力探测（构建号、强调色通道导出、预乘 Alpha 支持）、
-//! 双路径计划推导（原生与自绘）、系统写入互斥下发与去重（DWM 材质、Accent Policy、深色模式），
-//! 以及壁纸纹理生成与视图提交生命周期驱动。
-
 use unbound_backdrop::{
     BackdropInputs, BackdropPlan, BackdropSelection, BackdropSource, DEFAULT_ACRYLIC_TINT_ARGB,
     DEFAULT_BACKDROP_STRENGTH, FallbackReason, MaterialKind, PixelRect, sanitize_backdrop_strength,
@@ -17,7 +11,6 @@ use crate::appearance::{
 use crate::i18n::AppDialogStrings;
 use crate::{MicaBackdrop, ViewBuilder};
 
-/// 获取材质种类的界面中文名。
 #[must_use]
 pub const fn material_name_zh(material: MaterialKind) -> &'static str {
     let copy = AppDialogStrings::for_locale(Locale::ZhCn);
@@ -32,7 +25,6 @@ pub const fn material_name_zh(material: MaterialKind) -> &'static str {
     }
 }
 
-/// 获取回退原因的中文说明。
 #[must_use]
 pub fn fallback_reason_zh(reason: FallbackReason) -> String {
     let copy = AppDialogStrings::for_locale(Locale::ZhCn);
@@ -46,7 +38,6 @@ pub fn fallback_reason_zh(reason: FallbackReason) -> String {
     }
 }
 
-/// 将后景计划翻译为落点与回退说明（中文）。
 #[must_use]
 pub fn plan_summary_zh(plan: &BackdropPlan) -> String {
     let copy = AppDialogStrings::for_locale(Locale::ZhCn);
@@ -67,7 +58,6 @@ pub fn plan_summary_zh(plan: &BackdropPlan) -> String {
     }
 }
 
-/// 深度窗口后景控制器。
 #[derive(Debug)]
 pub struct WindowBackdropController {
     caps: AppearanceCaps,
@@ -87,13 +77,11 @@ impl Default for WindowBackdropController {
 }
 
 impl WindowBackdropController {
-    /// 创建后景控制器，自动探测当前宿主 Windows 构建号与 accent policy 导出。
     #[must_use]
     pub fn new() -> Self {
         Self::with_caps(AppearanceCaps::detect(false))
     }
 
-    /// 使用指定平台能力集创建后景控制器（供测试与离线模拟使用）。
     #[must_use]
     pub fn with_caps(caps: AppearanceCaps) -> Self {
         Self {
@@ -108,54 +96,45 @@ impl WindowBackdropController {
         }
     }
 
-    /// 设置表面合成是否支持预乘 Alpha。
     pub fn set_premultiplied_alpha(&mut self, supported: bool) {
         self.caps.premultiplied_alpha_supported = supported;
     }
 
-    /// 当前生效的平台能力快照。
     #[must_use]
     pub const fn caps(&self) -> AppearanceCaps {
         self.caps
     }
 
-    /// 设置自定义强调色色调（ARGB 格式）。
     pub fn set_accent_tint_argb(&mut self, argb: u32) {
         self.accent_tint_argb = argb;
     }
 
-    /// 当前配置的强调色色调。
     #[must_use]
     pub const fn accent_tint_argb(&self) -> u32 {
         self.accent_tint_argb
     }
 
-    /// 设置后景效果强度（`0.0..=1.0`，默认 `1.0`；非有限值自动回退 `1.0` 并钳制）。
     pub fn set_strength(&mut self, strength: f32) {
         let sanitized = sanitize_backdrop_strength(strength);
         self.strength = sanitized;
         self.appearance.set_backdrop_strength(sanitized);
     }
 
-    /// 当前配置的后景效果强度（`0.0..=1.0`）。
     #[must_use]
     pub const fn strength(&self) -> f32 {
         self.strength
     }
 
-    /// 设置顶层窗口激活态（默认 `true`；与客户区键盘焦点解耦）。
     pub fn set_window_active(&mut self, active: bool) {
         self.window_active = active;
         self.appearance.set_window_active(active);
     }
 
-    /// 当前顶层窗口激活态。
     #[must_use]
     pub const fn window_active(&self) -> bool {
         self.window_active
     }
 
-    /// 推导后景计划的唯一接缝（纯函数逻辑）。
     #[must_use]
     pub fn derive_plan(
         &self,
@@ -180,7 +159,6 @@ impl WindowBackdropController {
         })
     }
 
-    /// 刷新当前后景计划，返回计划是否发生变化。
     pub fn update_plan(
         &mut self,
         selection: BackdropSelection,
@@ -194,13 +172,11 @@ impl WindowBackdropController {
         changed
     }
 
-    /// 当前环境是否为深色模式。
     #[must_use]
     pub const fn dark(&self) -> bool {
         self.dark
     }
 
-    /// 材质种类快捷刷新：来源自动取 Auto。
     pub fn update_plan_for_material(
         &mut self,
         material: MaterialKind,
@@ -214,44 +190,35 @@ impl WindowBackdropController {
         )
     }
 
-    /// 最近一次推导的后景计划。
     #[must_use]
     pub const fn plan(&self) -> &BackdropPlan {
         &self.plan
     }
 
-    /// 当前计划是否需要引擎自绘壁纸纹理。
     #[must_use]
     pub fn needs_self_drawn(&self) -> bool {
         self.plan.material_kind != MaterialKind::None
             && self.plan.source == BackdropSource::SelfDrawn
     }
 
-    /// 壁纸背板生成与提交组件的不可变引用。
     #[must_use]
     pub const fn mica(&self) -> &MicaBackdrop {
         &self.mica
     }
 
-    /// 壁纸背板生成与提交组件的可变引用。
     pub fn mica_mut(&mut self) -> &mut MicaBackdrop {
         &mut self.mica
     }
 
-    /// 通知后景控制器桌面壁纸已失效（由 OS 事件驱动，零同步 I/O）。
     pub fn notify_wallpaper_invalidated(&mut self) {
         self.mica.notify_wallpaper_invalidated();
     }
 
-    /// 是否还需要后续帧才能完成云母呈现。
     #[must_use]
     pub fn needs_frame(&self) -> bool {
         self.mica.needs_frame()
     }
 
-    /// 将计划推导出的系统材质、强调色调及深色模式设置下发到原生 Win32 窗口。
-    ///
-    /// 内部借助 [`WindowAppearance`] 账本执行增量去重，相同取值不产生多余的 Win32 API 调用。
     pub fn apply_to_window(&mut self, hwnd: isize, dark: bool) -> AppearanceDiff {
         if hwnd == 0 {
             return AppearanceDiff {
@@ -270,7 +237,6 @@ impl WindowBackdropController {
         diff
     }
 
-    /// 快捷下发：按指定材质选择与明暗更新计划并立即下发到窗口。
     pub fn apply_material(
         &mut self,
         hwnd: isize,
@@ -281,7 +247,6 @@ impl WindowBackdropController {
         self.apply_to_window(hwnd, dark)
     }
 
-    /// 同步深色模式到原生窗口（内部自动按已下发值去重）。
     pub fn sync_dark_mode(&mut self, hwnd: isize, dark: bool) {
         if hwnd == 0 {
             return;
@@ -297,9 +262,6 @@ impl WindowBackdropController {
         }
     }
 
-    /// 视图阶段快捷驱动方法：更新计划、下发系统设置、同步自绘纹理并在整窗底层绘制。
-    ///
-    /// 返回 `(mica_visible, plan_changed)`。
     pub fn view_frame(
         &mut self,
         view: &mut ViewBuilder<'_>,
@@ -325,20 +287,17 @@ impl WindowBackdropController {
         (visible, plan_changed)
     }
 
-    /// 获取当前计划的落点与生效路径说明（中文）。
     #[must_use]
     pub fn summary_zh(&self) -> String {
         plan_summary_zh(&self.plan)
     }
 
-    /// 生成指定选择与明暗下的落点说明（中文）。
     #[must_use]
     pub fn destination_summary(&self, selection: BackdropSelection, dark: bool) -> String {
         let plan = self.derive_plan(selection, dark, None, false);
         plan_summary_zh(&plan)
     }
 
-    /// 静态辅助方法：快速推导给定选择、平台能力与明暗环境下的落点说明（中文）。
     #[must_use]
     pub fn explain_destination(
         selection: BackdropSelection,
@@ -445,7 +404,6 @@ mod tests {
         assert!((native_ctrl.plan().clear_alpha - 0.5).abs() < 1e-6);
         assert_eq!(native_ctrl.plan().self_drawn_opacity, 0.0);
 
-        // 触底 0.0：保留系统材质，clear_alpha 回到 1.0。
         native_ctrl.set_strength(0.0);
         assert!(native_ctrl.update_plan(selection, true, None));
         assert_eq!(native_ctrl.plan().clear_alpha, 1.0);
@@ -455,7 +413,6 @@ mod tests {
         );
         assert!(!native_ctrl.plan().root_background_transparent);
 
-        // 自绘路径：clear_alpha 保持 1.0，self_drawn_opacity 等于 strength。
         let self_caps = AppearanceCaps::new(None, false, false);
         let mut self_ctrl = WindowBackdropController::with_caps(self_caps);
         self_ctrl.set_strength(0.3);
@@ -470,7 +427,6 @@ mod tests {
         let mut ctrl = WindowBackdropController::with_caps(caps);
         assert!(ctrl.window_active());
 
-        // 自绘路径失活：self_drawn_opacity 归零且根背景恢复不透明。
         let self_sel = BackdropSelection::new(MaterialKind::Mica, BackdropSource::SelfDrawn);
         ctrl.set_strength(0.7);
         assert!(ctrl.update_plan(self_sel, true, None));
@@ -482,7 +438,6 @@ mod tests {
         assert_eq!(ctrl.plan().self_drawn_opacity, 0.0);
         assert!(!ctrl.plan().root_background_transparent);
 
-        // AccentTint 失活：保留 accent_tint 通道，clear_alpha 覆盖为 1.0。
         let accent_sel = BackdropSelection::new(MaterialKind::AcrylicTint, BackdropSource::Native);
         assert!(ctrl.update_plan(accent_sel, true, None));
         assert_eq!(ctrl.plan().accent_tint, Some(DEFAULT_ACRYLIC_TINT_ARGB));

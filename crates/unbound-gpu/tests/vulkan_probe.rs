@@ -1,8 +1,3 @@
-//! 环境探测：通过统一无头设备工厂检查本机 Vulkan 1.3 设备与特性。
-//!
-//! 接入 `try_headless_gpu` 与 `UNBOUND_TEST_GPU` / `UNBOUND_L3_REQUIRED` 门控：
-//! 无可用设备时本地显式跳过，设置 `UNBOUND_L3_REQUIRED=1` 时立即失败。
-
 use unbound_gpu::device::{gpu_test_guard, try_headless_gpu};
 
 #[test]

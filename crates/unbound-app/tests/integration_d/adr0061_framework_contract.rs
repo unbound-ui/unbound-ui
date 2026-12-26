@@ -1,14 +1,3 @@
-//! ADR-0061 应用框架层外部行为契约集成测试（工单 #515 / #516 / #517）。
-//!
-//! 基于 `AppRuntime` 无头运行时验证端到端外部契约与边界行为：
-//! - #515：`ViewBuilder::canvas_draw_list` 单节点发射 1000+ `SolidRectRgba` 与 `ExternalImage`，
-//!   断言 `UiWorld` / Taffy 节点数零增长、外部纹理句柄绑定与未注册句柄安全跳过；
-//! - #516：`ViewBuilder::scroll_view_with_visibility` 隐藏策略、自定义 `14px / 4px -> 10px` 滚动条
-//!   悬停/几何钩子、`intercept_track_click = true` 拦截空白滑道左键翻页但保留滑块拖拽、以及右键路由到指针事件；
-//! - #517：2 级与 3 级 `ContextMenu` 子菜单悬停展开、右侧贴边左翻转、叶子项点击触发
-//!   `AppEvent::ContextMenuAction` 与 `take_context_menu_activated_path` 并收起整链、同级切换关闭旧分支、
-//!   按 `Escape` 与点击外部关闭全部层级。
-
 use unbound_abi::RawNodeDesc;
 use unbound_app::{
     AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome,
@@ -23,10 +12,6 @@ use unbound_widgets::menu::{CONTEXT_MENU_ITEM_HEIGHT, MENU_PANEL_PADDING, MenuDe
 use unbound_widgets::scroll::{
     ScrollBarStyle, ScrollBarVisibility, ScrollbarAxis, scrollbar_thumb_node, scrollbar_track_node,
 };
-
-// ============================================================================
-// #515：ViewBuilder::canvas_draw_list 批绘制与外部纹理句柄绑定
-// ============================================================================
 
 const CANVAS_KEY: u64 = 0x5150_0001;
 const UNREGISTERED_TEXTURE_HANDLE: u64 = 999_999;
@@ -80,7 +65,6 @@ impl Application for CanvasBatchApp {
                     1.0,
                 ));
             }
-            // 未注册的外部纹理句柄必须被安全跳过，不得崩溃或绑定伪造槽位。
             commands.push(Draw2dCommand::external_image(
                 Rect::new(90.0, 10.0, 64.0, 64.0),
                 UNREGISTERED_TEXTURE_HANDLE,
@@ -100,14 +84,12 @@ fn canvas_draw_list_1000_plus_items_zero_taffy_growth_and_external_texture_bindi
     rt.frame(1.0 / 60.0);
     let baseline_world_nodes = rt.world().len();
 
-    // 注册并提交一张就绪外部纹理至 Bindless 槽位 77。
     let ready_handle = rt
         .asset_hub_mut()
         .upload_external_rgba8(8, 8, true, vec![255u8; 8 * 8 * 4]);
     rt.asset_hub_mut()
         .commit_external_texture_slot(ready_handle, Ok(77));
 
-    // 将单节点命令规模扩展到 1200 个实心矩形 + 2 个外部纹理（1 个就绪 + 1 个未注册）。
     {
         let st = rt.state_mut();
         st.solid_count = 1200;
@@ -117,14 +99,12 @@ fn canvas_draw_list_1000_plus_items_zero_taffy_growth_and_external_texture_bindi
     rt.invalidate();
     rt.frame(1.0 / 60.0);
 
-    // 1. Taffy / UiWorld 节点数必须零增长。
     assert_eq!(
         rt.world().len(),
         baseline_world_nodes,
         "expanding canvas_draw_list from 1 to 1202 commands must not allocate extra layout nodes"
     );
 
-    // 2. 场景中必须发射至少 1200 个直接 RGBA8 矩形图元。
     let scene = rt.scene();
     let direct_rgba_count = scene
         .primitives
@@ -139,7 +119,6 @@ fn canvas_draw_list_1000_plus_items_zero_taffy_growth_and_external_texture_bindi
         "all 1200 SolidRectRgba commands must be emitted into the scene"
     );
 
-    // 3. 仅已就绪的外部纹理发射 PrimType::Image 且槽位绑定为 77，未注册句柄被安全跳过。
     let image_prims: Vec<&GpuPrimitiveInstance> = scene
         .primitives
         .iter()
@@ -152,10 +131,6 @@ fn canvas_draw_list_1000_plus_items_zero_taffy_growth_and_external_texture_bindi
     );
     assert_eq!(image_prims[0].border_token_or_tex, 77);
 }
-
-// ============================================================================
-// #516：scroll_view_with_visibility 显隐、人机厚度、宿主钩子与右键路由
-// ============================================================================
 
 const SCROLL_KEY: u64 = 0x5160_0010;
 
@@ -229,7 +204,6 @@ impl Application for ScrollContractApp {
                 .visibility(state.visibility)
                 .style(state.style),
             |inner| {
-                // 填充远超视口高度的子内容，确保稳定溢出。
                 for idx in 0..24u64 {
                     inner.container(
                         0x5160_1000 + idx,
@@ -242,7 +216,6 @@ impl Application for ScrollContractApp {
     }
 }
 
-/// 在场景图元中定位与给定滑块命中矩形重叠且高度相近的可见滑块图元宽度。
 fn find_visible_thumb_width(primitives: &[GpuPrimitiveInstance], thumb_hit: Rect) -> Option<f32> {
     primitives
         .iter()
@@ -314,7 +287,6 @@ fn scroll_view_custom_style_hooks_intercept_track_click_thumb_drag_and_right_cli
     );
     rt.frame(1.0 / 60.0);
 
-    // 1. 静止态几何钩子校验：热区 14px，未悬停，可见滑块厚度约 4px。
     let track = rt
         .scrollbar_track_rect(SCROLL_KEY, ScrollbarAxis::Vertical)
         .expect("overflowing Auto scroll view must expose vertical track rect");
@@ -333,7 +305,6 @@ fn scroll_view_custom_style_hooks_intercept_track_click_thumb_drag_and_right_cli
         "expected idle thumb width ~4.0, got {idle_thumb_w}"
     );
 
-    // 2. 指针悬停到滚动条：is_scrollbar_hovered 变 true（含 AppContext 快照），滑块展开至 ~10px。
     let thumb_center = Vec2::new(
         thumb.origin.x + thumb.width() * 0.5,
         thumb.origin.y + thumb.height() * 0.5,
@@ -354,7 +325,6 @@ fn scroll_view_custom_style_hooks_intercept_track_click_thumb_drag_and_right_cli
     );
     assert!(expanded_thumb_w > idle_thumb_w);
 
-    // 3. intercept_track_click = true：左键点击滑块下方空白滑道不触发内部翻页。
     let blank_track_pos = Vec2::new(
         track.origin.x + track.width() * 0.5,
         (thumb.max().y + track.max().y) * 0.5,
@@ -371,7 +341,6 @@ fn scroll_view_custom_style_hooks_intercept_track_click_thumb_drag_and_right_cli
         "blank track left-click must not scroll when intercept_track_click is true"
     );
 
-    // 4. 右键点击空白滑道与滑块：均应正常路由到 AppEvent::PointerDown / PointerUp（Right）。
     rt.pointer_move(blank_track_pos);
     rt.pointer_down(blank_track_pos, PointerButton::Right);
     rt.pointer_up(blank_track_pos, PointerButton::Right);
@@ -416,12 +385,9 @@ fn scroll_view_custom_style_hooks_intercept_track_click_thumb_drag_and_right_cli
         rt.state().right_ups
     );
 
-    // 步骤 4 右键未消费 ContextMenu 事件，在 DevToolsAccessPolicy::AlwaysEnabled 默认策略下会打开 SystemOnly 兜底菜单，
-    // 先按 Escape 关闭该菜单，避免步骤 5 首次左键按下被用于关闭浮层。
     rt.key(AppKey::Escape, true, Modifiers::default());
     rt.frame(1.0 / 60.0);
 
-    // 5. 滑块左键拖拽在 intercept_track_click = true 下依然生效。
     rt.pointer_move(thumb_center);
     rt.pointer_down(thumb_center, PointerButton::Left);
     rt.pointer_move(Vec2::new(thumb_center.x, thumb_center.y + 60.0));
@@ -438,10 +404,6 @@ fn scroll_view_custom_style_hooks_intercept_track_click_thumb_drag_and_right_cli
     );
 }
 
-// ============================================================================
-// #517：级联右键子菜单（2 级与 3 级）无头端到端契约
-// ============================================================================
-
 const MENU_OWNER_KEY: u64 = 0x5170_0010;
 const MENU_TARGET_KEY: u64 = 0x5170_0011;
 
@@ -457,15 +419,12 @@ struct ContextMenuContractApp;
 impl ContextMenuContractApp {
     fn build_items() -> Vec<MenuItem> {
         vec![
-            // [0] 顶层叶子项
             MenuItem::action("Cut"),
-            // [1] 2 级 + 3 级嵌套分支
             MenuItem::action("Transform").with_submenu(vec![
                 MenuItem::action("Rotate 90"),
                 MenuItem::action("Align")
                     .with_submenu(vec![MenuItem::action("Left"), MenuItem::action("Center")]),
             ]),
-            // [2] 同级 2 级分支
             MenuItem::action("Export").with_submenu(vec![MenuItem::action("PNG")]),
         ]
     }
@@ -508,7 +467,6 @@ impl Application for ContextMenuContractApp {
     }
 
     fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
-        // 挂载右键菜单的宿主锚点容器，防止 OverlayManager 按未见锚点裁剪孤儿浮层。
         ui.container(
             MENU_TARGET_KEY,
             RawNodeDesc::container().size(800.0, 600.0),
@@ -520,7 +478,6 @@ impl Application for ContextMenuContractApp {
     }
 }
 
-/// 计算上下文菜单面板内第 `row_index` 行的中心点坐标。
 fn menu_row_center(panel_rect: Rect, row_index: usize) -> Vec2 {
     Vec2::new(
         panel_rect.origin.x + panel_rect.width() * 0.5,
@@ -546,7 +503,6 @@ fn context_menu_3_level_hover_expand_activate_leaf_and_collapse_chain() {
         "initially only root menu level is open"
     );
 
-    // 悬停顶层 [1] "Transform" -> 展开第 2 级子菜单。
     let row_transform = menu_row_center(levels_root[0], 1);
     rt.pointer_move(row_transform);
     rt.frame(1.0 / 60.0);
@@ -562,7 +518,6 @@ fn context_menu_3_level_hover_expand_activate_leaf_and_collapse_chain() {
         "level 1 submenu must expand to the right when space allows: {levels_2:?}"
     );
 
-    // 悬停第 2 级 [1, 1] "Align" -> 展开第 3 级子菜单。
     let row_align = menu_row_center(levels_2[1], 1);
     rt.pointer_move(row_align);
     rt.frame(1.0 / 60.0);
@@ -574,7 +529,6 @@ fn context_menu_3_level_hover_expand_activate_leaf_and_collapse_chain() {
     let levels_3 = rt.context_menu_level_rects(MENU_OWNER_KEY);
     assert_eq!(levels_3.len(), 3);
 
-    // 点击第 3 级叶子项 [1, 1, 1] "Center" -> 触发 ContextMenuAction 并收起整条菜单链。
     let leaf_center = menu_row_center(levels_3[2], 1);
     rt.pointer_move(leaf_center);
     rt.pointer_down(leaf_center, PointerButton::Left);
@@ -613,7 +567,6 @@ fn context_menu_submenu_flips_left_near_right_viewport_edge() {
     let levels_root = rt.context_menu_level_rects(MENU_OWNER_KEY);
     assert_eq!(levels_root.len(), 1);
 
-    // 悬停 [1] "Transform"，因右侧空间不足应自动向左翻转并留在视口内。
     rt.pointer_move(menu_row_center(levels_root[0], 1));
     rt.frame(1.0 / 60.0);
 
@@ -636,7 +589,6 @@ fn context_menu_hovering_sibling_closes_old_submenu_and_switches_branch() {
     rt.invalidate();
     rt.frame(1.0 / 60.0);
 
-    // 先展开到 3 级：[1] -> [1, 1]。
     let root_rect = rt.context_menu_level_rects(MENU_OWNER_KEY)[0];
     rt.pointer_move(menu_row_center(root_rect, 1));
     rt.frame(1.0 / 60.0);
@@ -645,7 +597,6 @@ fn context_menu_hovering_sibling_closes_old_submenu_and_switches_branch() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.context_menu_level_rects(MENU_OWNER_KEY).len(), 3);
 
-    // 移回顶层同级子菜单项 [2] "Export"：关闭旧 3 级分支并展开新 2 级分支。
     rt.pointer_move(menu_row_center(root_rect, 2));
     rt.frame(1.0 / 60.0);
     assert_eq!(
@@ -654,7 +605,6 @@ fn context_menu_hovering_sibling_closes_old_submenu_and_switches_branch() {
     );
     assert_eq!(rt.context_menu_level_rects(MENU_OWNER_KEY).len(), 2);
 
-    // 移回顶层叶子项 [0] "Cut"：关闭所有已展开子菜单，仅保留根菜单。
     rt.pointer_move(menu_row_center(root_rect, 0));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.context_menu_level_rects(MENU_OWNER_KEY).len(), 1);
@@ -669,7 +619,6 @@ fn context_menu_hovering_sibling_closes_old_submenu_and_switches_branch() {
 fn context_menu_escape_and_click_outside_dismiss_all_levels() {
     let mut rt = AppRuntime::new(ContextMenuContractApp, Vec2::new(800.0, 600.0));
 
-    // 场景 1：展开 3 级子菜单后按 Escape 关闭全部层级。
     rt.state_mut()
         .menu_state
         .open_at(Vec2::new(120.0, 120.0), MENU_TARGET_KEY, None);
@@ -689,7 +638,6 @@ fn context_menu_escape_and_click_outside_dismiss_all_levels() {
     assert!(rt.context_menu_level_rects(MENU_OWNER_KEY).is_empty());
     assert!(rt.context_menu_open_submenu_path(MENU_OWNER_KEY).is_none());
 
-    // 场景 2：重新展开 3 级子菜单后左键点击所有面板外部区域，关闭全部层级。
     rt.state_mut()
         .menu_state
         .open_at(Vec2::new(120.0, 120.0), MENU_TARGET_KEY, None);
@@ -713,10 +661,6 @@ fn context_menu_escape_and_click_outside_dismiss_all_levels() {
     assert!(rt.context_menu_level_rects(MENU_OWNER_KEY).is_empty());
     assert!(rt.context_menu_open_submenu_path(MENU_OWNER_KEY).is_none());
 }
-
-// ============================================================================
-// #541：CanvasDrawList 深层嵌套与浮层 Z 序防遮挡 + AssetImage 解析
-// ============================================================================
 
 const DEEP_ANCHOR_KEY: u64 = 0x5410_0001;
 const DEEP_MAIN_CANVAS_KEY: u64 = 0x5410_0002;
@@ -781,7 +725,6 @@ impl Application for DeepNestedCanvasApp {
             |_| {},
         );
 
-        // 主树 7 层带 .fill(...) 容器嵌套挂载 canvas_draw_list_with_layout
         build_nested_filled_containers(
             ui,
             0x5410_1000,
@@ -802,7 +745,6 @@ impl Application for DeepNestedCanvasApp {
             },
         );
 
-        // 浮层（OverlayEntry::popover）内 6 层带 .fill(...) 容器嵌套挂载 canvas_draw_list_with_layout
         ui.overlay_layer(
             DEEP_OVERLAY_KEY,
             unbound_widgets::overlay::OverlayEntry::popover(
@@ -967,7 +909,6 @@ impl Application for AssetImageCanvasApp {
                                 1.0,
                             ));
                         }
-                        // 未注册资产编号必须安全跳过，不得发射伪造图像图元。
                         commands.push(Draw2dCommand::asset_image(
                             Rect::new(80.0, 8.0, 32.0, 32.0),
                             u64::from(u32::MAX - 1),
@@ -1094,7 +1035,6 @@ impl Application for ScrollbarRegressionApp {
         view.register_scroll_area(area);
 
         if !state.synthesize_scrollbar {
-            // 模拟宿主自绘自定义滚动条热区（节点键并非标准 v_thumb/v_track）。
             view.collector().push_hit(unbound_input::HitRegion::new(
                 REG_CUSTOM_BAR_KEY,
                 unbound_input::hit::UI_LAYER,
@@ -1104,7 +1044,6 @@ impl Application for ScrollbarRegressionApp {
         }
 
         if state.overlay_open {
-            // 模拟模态浮层覆盖整个滚动视口与滚动条区域。
             view.collector().push_hit(unbound_input::HitRegion::new(
                 REG_PORTAL_KEY,
                 unbound_input::HitLayer::TransientPopup,
@@ -1150,7 +1089,6 @@ fn portal_overlay_blocks_underlying_scrollbar_drag_and_track_jump() {
         .scrollbar_thumb_rect(REG_SCROLL_KEY, ScrollbarAxis::Vertical)
         .expect("overflowing ScrollableArea must expose thumb rect");
 
-    // 1. 左键按在浮层覆盖的滑块坐标上，不得启动底层滚动条拖拽。
     rt.pointer_move(thumb.center());
     rt.pointer_down(thumb.center(), PointerButton::Left);
     assert!(
@@ -1164,7 +1102,6 @@ fn portal_overlay_blocks_underlying_scrollbar_drag_and_track_jump() {
     );
     rt.pointer_up(thumb.center(), PointerButton::Left);
 
-    // 2. 中键点击轨道下方也不得穿透跳转底层滚动条。
     let below = Vec2::new(track.center().x, track.max().y - 10.0);
     rt.pointer_down(below, PointerButton::Middle);
     rt.pointer_up(below, PointerButton::Middle);
@@ -1187,7 +1124,6 @@ fn scrollbar_drag_ignores_secondary_button_up_and_suppresses_spurious_drag_end_a
         .scrollbar_thumb_rect(REG_SCROLL_KEY, ScrollbarAxis::Vertical)
         .expect("thumb rect");
 
-    // 1. 左键拖拽滑块，中途按/松右键不得中止左键拖拽。
     rt.pointer_move(thumb.center());
     rt.pointer_down(thumb.center(), PointerButton::Left);
     assert!(rt.is_any_scrollbar_dragging());
@@ -1211,7 +1147,6 @@ fn scrollbar_drag_ignores_secondary_button_up_and_suppresses_spurious_drag_end_a
         "scrollbar drag must continue advancing after secondary button release"
     );
 
-    // 2. 释放左键后不泄漏孤儿 DragEnd 或 Click。
     rt.pointer_up(lower, PointerButton::Left);
     assert!(!rt.is_any_scrollbar_dragging());
     assert_eq!(
@@ -1224,7 +1159,6 @@ fn scrollbar_drag_ignores_secondary_button_up_and_suppresses_spurious_drag_end_a
         "scrollbar drag release must not leak AppEvent::Click"
     );
 
-    // 3. 点击空白轨道翻页并释放，也不得泄漏孤儿 AppEvent::Click。
     rt.frame(0.0);
     let above_thumb = Vec2::new(track.center().x, track.origin.y + 4.0);
     rt.pointer_move(above_thumb);
@@ -1305,7 +1239,6 @@ fn prerotated_bc7_portrait_asset_renders_upright_in_image_widget_and_draw_list()
     }
 
     let mut rt = AppRuntime::new(Bc7PortraitApp, Vec2::new(400.0, 320.0));
-    // 构造 128x256 竖图顺时针预旋转为 256x128 存储的 BC7 载荷
     let payload = CompressedTexturePayload::bc7_unorm(256, 128, vec![0u8; 256 * 128])
         .expect("valid bc7 payload")
         .with_pre_rotated_cw90(true)
@@ -1332,7 +1265,6 @@ fn prerotated_bc7_portrait_asset_renders_upright_in_image_widget_and_draw_list()
         "expected both ImageDesc and Draw2dCommand::AssetImage primitives"
     );
 
-    // 1. ImageDesc 必须按竖向逻辑尺寸 (128x256) 贴合 120x240 竖框，严禁压成横条，并置位 CCW90 标志
     let widget_prim = img_prims
         .iter()
         .find(|p| (p.local_pos[0] - 10.0).abs() < 1.0)
@@ -1353,7 +1285,6 @@ fn prerotated_bc7_portrait_asset_renders_upright_in_image_widget_and_draw_list()
         "portrait BC7 ImageDesc payload must carry IMAGE_FLAG_ROTATE_CCW90"
     );
 
-    // 2. Draw2dCommand::AssetImage 同样必须继承 IMAGE_FLAG_ROTATE_CCW90 标志
     let draw_list_prim = img_prims
         .iter()
         .find(|p| (p.local_pos[0] - 160.0).abs() < 1.0)

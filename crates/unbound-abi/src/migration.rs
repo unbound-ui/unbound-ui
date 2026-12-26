@@ -1,44 +1,14 @@
-//! 带版本与字段标签的状态迁移。
-//!
-//! [`crate::schema`] 中的 schema 哈希用于回答“内存布局是否相同”。当结果为否时，
-//! guest 仍需在重载后保留用户数据。单一的 `postcard` 二进制块无法做到这一点：
-//! 在末尾新增一个字段会改变后续所有字节偏移，且缺失字段与损坏数据无法区分。
-//!
-//! 此处的信封（envelope）格式是能同时解决这两个问题的最小封装：
-//!
-//!
-//!
-//! ```text
-//! "UBMF" | u16 version | u16 count | count × { u16 field_id, u32 len, len bytes }
-//! ```
-//!
-//! * 各字段由 guest 逐一编码（均使用 `postcard`），从而可独立增删字段。
-//! * [`migrate`] 会重排字段、丢弃未知字段，并用声明的默认值填充新字段。
-//! * 缺失**必需**字段将返回错误，而非静默清零——host 可据此回退到初始状态并给出提示。
-//! *
-//!
-//!
-//!
-//! 该格式刻意保持朴素：固定宽度的小端序头部与不透明负载，
-//! 使 host 侧工具无需链接 guest 即可解析。
-//!
-
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-/// 信封魔数，`UBMF`（"Unbound migration format"）。
 pub const MAGIC: [u8; 4] = *b"UBMF";
-/// 当前信封版本号。
 pub const ENVELOPE_VERSION: u16 = 1;
 const HEADER_LEN: usize = 8;
 const RECORD_HEADER_LEN: usize = 6;
 
-/// 单个已编码字段。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Field<'a> {
-    /// 稳定的字段 ID。
     pub id: u16,
-    /// 字段负载，对本 crate 不透明。
     pub bytes: &'a [u8],
 }
 
@@ -49,24 +19,15 @@ impl<'a> Field<'a> {
     }
 }
 
-/// 解码或迁移失败的原因。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MigrationError {
-    /// 信封长度小于头部声明的长度。
     Truncated,
-    /// 魔数与 [`MAGIC`] 不匹配。
     BadMagic,
-    /// 信封版本高于当前构建所能理解的版本。
     UnsupportedVersion(u16),
-    /// 同一字段 ID 出现了两次。
     DuplicateField(u16),
-    /// 最后一条记录之后仍有剩余字节。
     TrailingBytes,
-    /// 记录数量超出 `u16` 头部表示范围。
     TooManyFields,
-    /// 某条负载超出 `u32` 长度字段表示范围。
     FieldTooLarge,
-    /// 负载中缺少必需字段。
     MissingField(u16),
 }
 
@@ -89,11 +50,6 @@ impl core::fmt::Display for MigrationError {
 
 impl std::error::Error for MigrationError {}
 
-/// 将字段列表编码为信封格式。
-///
-/// # Errors
-/// 当负载无法由头部表示时，返回 [`MigrationError::TooManyFields`] 或
-/// [`MigrationError::FieldTooLarge`]。
 pub fn encode(fields: &[Field<'_>]) -> Result<Vec<u8>, MigrationError> {
     let count = u16::try_from(fields.len()).map_err(|_| MigrationError::TooManyFields)?;
     let total = fields.iter().try_fold(HEADER_LEN, |total, field| {
@@ -119,11 +75,6 @@ pub fn encode(fields: &[Field<'_>]) -> Result<Vec<u8>, MigrationError> {
     Ok(out)
 }
 
-/// 在不解析具体负载的前提下解码信封。
-///
-/// # Errors
-/// 当负载损坏、版本未知、字段 ID 重复或存在尾部多余字节时，返回 [`MigrationError`]。
-///
 pub fn decode(bytes: &[u8]) -> Result<Vec<Field<'_>>, MigrationError> {
     let mut fields = Vec::new();
     let mut seen_large = HashSet::new();
@@ -193,23 +144,18 @@ fn decode_into<'a>(
     Ok(())
 }
 
-/// 单个字段的期望形态。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct FieldSpec {
-    /// 稳定的字段 ID。
     pub id: u16,
-    /// ID 缺失时使用的默认负载；为 `None` 表示必需字段。
     pub default: Option<&'static [u8]>,
 }
 
 impl FieldSpec {
-    /// 负载中必须存在的字段。
     #[must_use]
     pub const fn required(id: u16) -> Self {
         Self { id, default: None }
     }
 
-    /// 允许缺失的字段；缺失时使用 `default`。
     #[must_use]
     pub const fn optional(id: u16, default: &'static [u8]) -> Self {
         Self {
@@ -219,26 +165,13 @@ impl FieldSpec {
     }
 }
 
-/// 迁移后的单个字段。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MigratedField<'a> {
-    /// 稳定的字段 ID。
     pub id: u16,
-    /// 字段负载。
     pub bytes: Cow<'a, [u8]>,
-    /// 该负载是否由 [`FieldSpec::default`] 提供。
     pub from_default: bool,
 }
 
-/// 按 `schema` 重排、丢弃并填充字段。
-///
-/// 未知 ID 会被丢弃，保留 schema 顺序，新字段取其默认值。
-/// 新版 guest 会对旧版 guest 导出的字节调用此函数。
-///
-///
-/// # Errors
-/// 缺少必需字段时返回 [`MigrationError::MissingField`]，
-/// 结构性错误同 [`decode`]。
 pub fn migrate<'a>(
     bytes: &'a [u8],
     schema: &[FieldSpec],
@@ -309,20 +242,9 @@ fn migrate_into<'a>(
     Ok(())
 }
 
-/// 列表头部长度，即 `u32` 元素计数。
 const LIST_HEADER_LEN: usize = 4;
-/// 单个元素 `u32` 信封长度字段的字节数。
 const ITEM_LENGTH_LEN: usize = 4;
 
-/// 将集合编码为 `u32 count | count × (u32 length | UBMF envelope)`。
-///
-/// 这种嵌套结构使 `Row` 变更开销极低：每个元素各自拥有带字段标签的信封，
-/// 因此向某一行新增字段不会移动其他行的字节偏移，解码器可独立迁移每一项。
-///
-///
-/// # Errors
-/// 透传编码器与 [`encode`] 返回的错误。
-///
 pub fn encode_list<T, F>(items: &[T], mut encode_item: F) -> Result<Vec<u8>, MigrationError>
 where
     F: FnMut(&T) -> Result<Vec<u8>, MigrationError>,
@@ -345,15 +267,6 @@ where
     Ok(out)
 }
 
-/// 解码并迁移由 [`encode_list`] 编码的列表。
-///
-/// 每一项均独立按 `item_schema` 迁移，因此新增字段会取默认值，
-/// 移除字段会被丢弃，且不影响相邻元素。
-///
-///
-/// # Errors
-/// 当列表被截断、存在尾部多余字节或任意元素迁移失败时，返回结构性 [`MigrationError`]。
-///
 pub fn migrate_list<T, F>(
     bytes: &[u8],
     item_schema: &[FieldSpec],
@@ -366,7 +279,6 @@ where
         return Err(MigrationError::Truncated);
     }
     let count = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
-    // 每个元素至少包含 4B 长度头 + 8B UBMF 信封头，超出物理上限时零分配直接拒绝。
     let max_possible = (bytes.len() - LIST_HEADER_LEN) / (ITEM_LENGTH_LEN + HEADER_LEN);
     if count > max_possible {
         return Err(MigrationError::Truncated);
@@ -498,14 +410,11 @@ mod tests {
     #[test]
     fn a_field_length_cannot_exceed_the_header() {
         let mut bytes = encode(&[]).unwrap();
-        // 一条声称拥有 0xFFFF_FFFF 字节负载的记录。
         bytes[6] = 1;
         bytes.extend_from_slice(&1u16.to_le_bytes());
         bytes.extend_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(decode(&bytes), Err(MigrationError::Truncated));
     }
-
-    // ---- 嵌套列表 ---------------------------------------------------
 
     #[derive(Debug, PartialEq)]
     struct Item {
@@ -589,7 +498,6 @@ mod tests {
             Err(MigrationError::Truncated)
         );
 
-        // 读取字节前绝不可轻信声明的超大计数。
         let mut lie = vec![0xFF, 0xFF, 0xFF, 0xFF];
         lie.extend_from_slice(&0u32.to_le_bytes());
         assert_eq!(
@@ -611,7 +519,6 @@ mod tests {
 
     #[test]
     fn oversized_claimed_field_count_is_rejected_immediately() {
-        // 仅 8 字节却声称含 u16::MAX 个字段，必须在预分配前即被拦截。
         let mut lie = Vec::new();
         lie.extend_from_slice(&MAGIC);
         lie.extend_from_slice(&ENVELOPE_VERSION.to_le_bytes());
@@ -649,7 +556,6 @@ mod tests {
             .collect();
         let encoded = encode(&fields).unwrap();
 
-        // Reorder in reverse, drop field 0, and add an optional field 99.
         let mut schema: Vec<FieldSpec> = (1u16..48).rev().map(FieldSpec::required).collect();
         schema.push(FieldSpec::optional(99, b"def"));
         let migrated = migrate(&encoded, &schema).unwrap();
@@ -661,7 +567,6 @@ mod tests {
         assert_eq!(migrated[47].bytes.as_ref(), b"def");
         assert!(migrated[47].from_default);
 
-        // Missing required field on the indexed path must still error.
         schema.push(FieldSpec::required(100));
         assert_eq!(
             migrate(&encoded, &schema),

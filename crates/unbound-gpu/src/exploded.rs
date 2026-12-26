@@ -1,12 +1,3 @@
-//! 爆炸视图（Exploded View）轻量真 3D 透视渲染数据契约与纯 CPU 辅助函数。
-//!
-//! 严格遵循 ADR-0093（不引入任何外部 3D 引擎/场景图依赖）与零扩容红线：
-//! - `GpuPrimitiveInstance`（64B）与 `PushConstants`（128B）字节布局保持零改动；
-//! - 3D 透视参数块 [`GpuExplodedViewParams`]（128B）经图形 Pass 空闲的 `scratch_bda`
-//!   与 `cull_exploded` 的 `scratch_bda4` 传入；
-//! - 层级侧表 `ExplodedLayerBuf`（每图元 `u32`：低 16 位 `layer_index`、高 16 位 `node_flags`）
-//!   按需懒分配，关闭爆炸视图时零分配、零编译、零开销。
-
 use ash::vk;
 use bytemuck::{Pod, Zeroable};
 use std::collections::BTreeSet;
@@ -17,73 +8,47 @@ use crate::data::{
     pack_rgba8,
 };
 
-/// 爆炸视图标志位：隐藏解析外阴影（跳过 3σ 外扩与阴影着色以消除密集分层黑晕）。
 pub const EXPLODED_FLAG_HIDE_SHADOWS: u32 = 1 << 0;
 
-/// 爆炸视图标志位：显式标记背面观察视角（翻转层内 `z16`/`sub`/`order` 次级排序键）。
 pub const EXPLODED_FLAG_BACK_FACE_VIEW: u32 = 1 << 1;
 
-/// 紧凑层级侧表高 16 位 `node_flags`：隐藏单个图元。
 pub const EXPLODED_NODE_FLAG_HIDDEN: u32 = 1 << 0;
 
-/// 128B 爆炸视图 3D 透视参数块（与 `shaders/common.slang` 中 `ExplodedViewParams` 按字节严格镜像）。
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct GpuExplodedViewParams {
-    /// 列主序 Reverse-Z 视图投影矩阵（将 `(rel_x, rel_y, z_world, 1.0)` 映射到 Vulkan 裁剪空间）。
     pub view_proj: [[f32; 4]; 4],
-    /// 相机在相机相对逻辑空间中的 3D 位置 `(x, y, z)`。
     pub cam_pos: [f32; 3],
-    /// 相邻逻辑层之间的 Z 轴间距（逻辑像素）。
     pub z_spacing: f32,
-    /// 法向距离 `dz` 量化到 16 位 `dist_key` 的缩放系数。
     pub dist_quant_scale: f32,
-    /// 标志位（[`EXPLODED_FLAG_HIDE_SHADOWS`]、[`EXPLODED_FLAG_BACK_FACE_VIEW`]）。
     pub flags: u32,
-    /// 可见层号闭区间下界（包含）。
     pub visible_layer_min: u32,
-    /// 可见层号闭区间上界（包含）。
     pub visible_layer_max: u32,
-    /// 独立紧凑层级侧表 `ExplodedLayerBuf` 的物理设备地址（BDA）。
     pub layer_table_bda: u64,
-    /// 层级侧表条目数（用于着色器越界保护）。
     pub layer_table_len: u32,
-    /// 当前 3D 段在层级侧表中的起始偏移（通常为 `0`）。
     pub prim_base_index: u32,
-    /// 16 字节对齐预留位。
     pub reserved: [u32; 4],
 }
 
 const _: () = assert!(core::mem::size_of::<GpuExplodedViewParams>() == 128);
 
 impl GpuExplodedViewParams {
-    /// 参数块字节大小（128B）。
     pub const STRIDE: usize = core::mem::size_of::<Self>();
 }
 
-/// 语义舞台暗场底板配色配置（由调用方从主题语义令牌解析后传入，严禁硬编码 RGB）。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ExplodedStageStyle {
-    /// 舞台暗场底板填充色（sRGB RGBA8，来自主题语义令牌）。
     pub fill_rgba: [u8; 4],
-    /// 可选透明指示网格/点阵颜色（alpha 为 0 时跳过网格绘制）。
     pub grid_rgba: [u8; 4],
-    /// 透明指示网格步长（逻辑像素，默认 `24.0`）。
     pub grid_spacing: f32,
 }
 
-/// 可选 `Layer Wireframe` 辅助层级边界框配置（默认关闭，全部使用语义颜色输入）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExplodedWireframeConfig {
-    /// 是否启用辅助层级线框（默认 `false`）。
     pub enabled: bool,
-    /// 普通非空层的线框颜色（sRGB RGBA8，来自主题语义令牌）。
     pub regular_rgba: [u8; 4],
-    /// `LayerTier` 切换边界层的强调线框颜色（sRGB RGBA8，来自主题语义令牌）。
     pub zband_boundary_rgba: [u8; 4],
-    /// 线框描边宽度（逻辑像素，默认 `1.0`）。
     pub stroke_width: f32,
-    /// 标记为 `LayerTier` 切换边界的层号列表（将使用 `zband_boundary_rgba` 加强对比）。
     pub zband_boundary_layers: Vec<u16>,
 }
 
@@ -99,40 +64,21 @@ impl Default for ExplodedWireframeConfig {
     }
 }
 
-/// 爆炸视图单帧渲染配置（通过 [`crate::Renderer::set_exploded_view`] 传入）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExplodedViewConfig {
-    /// Reverse-Z 3D 视图投影矩阵（列主序）。
     pub view_proj: [[f32; 4]; 4],
-    /// 相机在相机相对逻辑空间中的 3D 位置 `(x, y, z)`。
     pub cam_pos: [f32; 3],
-    /// 相邻逻辑层之间的 Z 轴间距（逻辑像素，`>= 0.0`）。
     pub z_spacing: f32,
-    /// 距离量化缩放因子（`<= 0.0` 时按本帧最大层深自动推导防饱和系数）。
     pub dist_quant_scale: f32,
-    /// 渲染标志位（如 [`EXPLODED_FLAG_HIDE_SHADOWS`]、[`EXPLODED_FLAG_BACK_FACE_VIEW`]）。
     pub flags: u32,
-    /// 可见层范围下界（包含，默认 `0`）。
     pub visible_layer_min: u32,
-    /// 可见层范围上界（包含，默认 `u32::MAX`）。
     pub visible_layer_max: u32,
-    /// 3D 爆炸段图元数量：`scene.primitives[0..exploded_3d_count]` 走 3D 爆炸段，
-    /// `scene.primitives[exploded_3d_count..]` 走 2D 屏幕叠加段（DevTools 抽屉/HUD/标签）。
-    /// 为 `None` 时全部 `scene.primitives` 均进入 3D 爆炸段。
     pub exploded_3d_count: Option<u32>,
-    /// 宿主内容视口（逻辑像素 `[x, y, width, height]`），用于设置 3D 段外扩整数物理像素 Scissor。
-    /// 为 `None` 时使用全窗口视口。
     pub host_content_vp: Option<[f32; 4]>,
-    /// 与 3D 段图元一一对应的紧凑层级侧表（低 16 位 `layer_index`，高 16 位 `node_flags`）。
-    /// 为空时由 CPU 对本帧 3D 段图元的 `z16` 去重排名自动填充作为保底回退。
     pub layer_table: Vec<u32>,
-    /// 与 `scene.backdrops` 一一对应的毛玻璃代理层号（为空时按 `split_z` 自动推导）。
     pub backdrop_layers: Vec<u16>,
-    /// 冻结 `CustomViewport` 离屏刷新（`true` 时跳过 `record_passes`，复采上一帧离屏纹理）。
     pub freeze_custom_viewports: bool,
-    /// 可选语义舞台暗场底板配置（由调用方提供语义颜色，零硬编码 RGB）。
     pub stage_style: Option<ExplodedStageStyle>,
-    /// 可选辅助层级线框配置（默认关闭，全部使用语义颜色输入）。
     pub wireframe: Option<ExplodedWireframeConfig>,
 }
 
@@ -162,14 +108,12 @@ impl Default for ExplodedViewConfig {
     }
 }
 
-/// 打包单条层级侧表项：低 16 位 `layer_index`、高 16 位 `node_flags`。
 #[inline]
 #[must_use]
 pub const fn pack_exploded_layer_entry(layer: u16, node_flags: u16) -> u32 {
     (layer as u32) | ((node_flags as u32) << 16)
 }
 
-/// 无树元数据时的保底回退：对 3D 段图元的 `z16` 去重排序并映射为稠密层号 `0..N`。
 #[must_use]
 pub fn build_fallback_layer_table(primitives: &[GpuPrimitiveInstance]) -> Vec<u32> {
     if primitives.is_empty() {
@@ -195,7 +139,6 @@ pub fn build_fallback_layer_table(primitives: &[GpuPrimitiveInstance]) -> Vec<u3
         .collect()
 }
 
-/// 解析本帧 3D 段层级侧表：优先采用调用方显式侧表，为空时走 `z16` 去重排名回退。
 pub(crate) fn resolve_layer_table_into(
     primitives: &[GpuPrimitiveInstance],
     explicit: &[u32],
@@ -232,7 +175,6 @@ pub(crate) fn resolve_layer_table_into(
     }
 }
 
-/// 自动推导不会令 16 位 `dist_key` 饱和的距离量化缩放系数。
 #[must_use]
 pub fn compute_auto_dist_quant_scale(cam_pos_z: f32, max_layer: u16, z_spacing: f32) -> f32 {
     let z_max = f32::from(max_layer) * z_spacing.max(0.0);
@@ -240,10 +182,6 @@ pub fn compute_auto_dist_quant_scale(cam_pos_z: f32, max_layer: u16, z_spacing: 
     (65_000.0 / max_dz.max(1.0)).clamp(1e-3, 1024.0)
 }
 
-/// 将宿主内容视口（逻辑像素）按外扩整数物理像素取整转换为硬件 `vk::Rect2D` Scissor。
-///
-/// 对 `min` 向下取整、对 `max` 向上取整并钳制到目标帧缓冲边界，防止 125%/150%/175%
-/// 分数 DPI 缩放下出现 1px 裁边或非法负/越界 Scissor。
 pub fn compute_host_scissor(
     host_content_vp: Option<[f32; 4]>,
     dpi_scale: f32,
@@ -279,7 +217,6 @@ pub fn compute_host_scissor(
     }
 }
 
-/// 将单条毛玻璃 [`BackdropRequest`] 降级转换为同层半透明 3D 圆角代理图元。
 #[must_use]
 pub fn degrade_backdrop_to_proxy(req: &BackdropRequest, dpi_scale: f32) -> GpuPrimitiveInstance {
     let scale = if dpi_scale.is_finite() && dpi_scale > 0.0 {
@@ -363,7 +300,6 @@ pub fn degrade_backdrop_to_proxy(req: &BackdropRequest, dpi_scale: f32) -> GpuPr
     .with_corner_n(corner_n)
 }
 
-/// 为毛玻璃代理图元推导其所在逻辑层号。
 #[must_use]
 pub fn resolve_backdrop_layer(
     req: &BackdropRequest,
@@ -387,7 +323,6 @@ pub fn resolve_backdrop_layer(
     best_layer
 }
 
-/// 生成语义舞台暗场底板图元（位于 `host_content_vp` 2D 最底层，零硬编码 RGB）。
 #[must_use]
 pub fn build_stage_primitives(
     style: &ExplodedStageStyle,
@@ -444,7 +379,7 @@ pub fn build_stage_primitives(
             line_width: 0.0,
             extra: packed_grid,
             flags: 0,
-            _reserved: [1, 0, 0], // grid_mode = 1 (点阵模式)
+            _reserved: [1, 0, 0],
         });
         let flags = PrimFlags::with_sub(SubElement::Content, PrimFlags::EMPTY).bits();
         prims.push(GpuPrimitiveInstance {
@@ -471,7 +406,6 @@ pub fn build_stage_primitives(
     (prims, payloads)
 }
 
-/// 为每个非空可见层生成可选 `Layer Wireframe` 3D 描边矩形图元（直接复用 `exploded_uber`）。
 #[must_use]
 pub fn build_layer_wireframes(
     wireframe: &ExplodedWireframeConfig,
@@ -583,7 +517,6 @@ fn vec3_normalize(v: [f32; 3]) -> [f32; 3] {
     }
 }
 
-/// 根据轨道相机参数计算相机 3D 位置（逻辑像素空间，+X 右、+Y 下、+Z 朝向正面观察者）。
 #[must_use]
 pub fn exploded_orbit_eye(
     target: [f32; 3],
@@ -602,7 +535,6 @@ pub fn exploded_orbit_eye(
     ]
 }
 
-/// 构造适配 Vulkan Reverse-Z（近平面 `1.0`、远平面 `0.0`、`+Y` 向下）的列主序透视 `view_proj` 矩阵。
 #[must_use]
 pub fn exploded_perspective_view_proj(
     eye: [f32; 3],
@@ -627,7 +559,6 @@ pub fn exploded_perspective_view_proj(
     let ty = -vec3_dot(d, eye);
     let tz = -vec3_dot(f, eye);
 
-    // 列主序存储：mat[col][row]。
     [
         [focal_x * r[0], focal_y * d[0], z_a * f[0], f[0]],
         [focal_x * r[1], focal_y * d[1], z_a * f[1], f[1]],
@@ -636,7 +567,6 @@ pub fn exploded_perspective_view_proj(
     ]
 }
 
-/// 构造适配 Vulkan Reverse-Z（近平面 `1.0`、远平面 `0.0`、`+Y` 向下）的列主序正交 `view_proj` 矩阵。
 #[must_use]
 pub fn exploded_ortho_view_proj(
     eye: [f32; 3],
@@ -724,8 +654,6 @@ mod tests {
 
     #[test]
     fn host_scissor_outward_rounds_under_fractional_dpi() {
-        // 125% 缩放下逻辑 [10.2, 20.2, 100.2, 80.2] -> 物理 [12.75..138.0, 25.25..125.5]
-        // 外扩取整应为 x=[12..138], y=[25..126]。
         let rect = compute_host_scissor(Some([10.2, 20.2, 100.2, 80.2]), 1.25, (300, 300));
         assert_eq!(rect.offset.x, 12);
         assert_eq!(rect.offset.y, 25);

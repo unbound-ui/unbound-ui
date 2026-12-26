@@ -1,14 +1,3 @@
-//! `unbound-ui` 门面层 `SettingsController` 软重启落盘、回调契约与启动基线回归集成测试。
-//!
-//! 验证：
-//! 1. `SettingsController::load_from_file` 与 `SettingsController::new` 在初始加载非默认 `SoftRestart`
-//!    配置后自动锚定启动基线，绝不误触发 `requires_soft_restart()`；
-//! 2. 收到 `SettingsEvent::SoftRestartRequested`（含经 `decode_and_handle_action` 解码）时，
-//!    `SettingsController` 先同步执行 `flush()` 将防抖队列中的脏数据落盘，再触发可选的
-//!    `on_soft_restart` 回调，并继续向调用方透传该事件；
-//! 3. `SettingsEvent::SoftRestartRevertRequested` 精确回退至非默认启动基线（而非出厂默认值），
-//!    并将回退后的快照调度落盘。
-
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -56,7 +45,6 @@ fn initial_load_anchors_non_default_soft_restart_baseline_without_banner() {
     let path = dir.join("settings.json");
     let _ = fs::remove_dir_all(&dir);
 
-    // 预先落盘一份包含非默认 SoftRestart 项（storage.data_root_mode = "portable"）的配置文件。
     let persistence = FileSettingsPersistence::new(&path);
     let mut seed_store = SettingsStore::new();
     let _ = seed_store
@@ -67,7 +55,6 @@ fn initial_load_anchors_non_default_soft_restart_baseline_without_banner() {
         .save_store(&seed_store)
         .expect("save seed settings file");
 
-    // 1. 通过 load_from_file 启动加载后，必须自动锚定启动基线且不触发虚假重启横幅。
     let (controller, _load_result) = SettingsController::load_from_file(
         FileSettingsPersistence::new(&path),
         &MigrationPipeline::default(),
@@ -84,7 +71,6 @@ fn initial_load_anchors_non_default_soft_restart_baseline_without_banner() {
     );
     assert!(controller.store().pending_soft_restart_changes().is_empty());
 
-    // 2. 通过 SettingsController::new 构造同样应自动锚定非默认启动基线。
     let mut mem_store = SettingsStore::new();
     mem_store.register_definition(worker_threads_def());
     let _ = mem_store
@@ -120,7 +106,6 @@ fn soft_restart_requested_flushes_debounced_writes_before_handler_and_preserves_
     let observed_for_cb = Arc::clone(&observed_in_callback);
     let count_for_cb = Arc::clone(&call_count);
 
-    // 设定超长防抖窗口，确保在未调用 flush() 前变更停留在防抖队列中尚未写入后端。
     let mut controller = SettingsController::with_config(
         SettingsStore::new(),
         Arc::clone(&backend) as Arc<dyn SettingsPersistenceBackend>,
@@ -143,7 +128,6 @@ fn soft_restart_requested_flushes_debounced_writes_before_handler_and_preserves_
         }
     });
 
-    // 修改 SoftRestart 项并以 Continuous 长防抖入队。
     controller.handle_settings_event(
         &SettingsEvent::DeclarativeValueChanged {
             key: "storage.data_root_mode".to_owned(),
@@ -159,7 +143,6 @@ fn soft_restart_requested_flushes_debounced_writes_before_handler_and_preserves_
         "debounced write should still be pending before SoftRestartRequested"
     );
 
-    // 模拟点击 Restart now：经 decode_and_handle_action 解码与分发。
     let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
     let decoded =
         controller.decode_and_handle_action(SETTINGS_SOFT_RESTART_NOW_KEY, &mut ctx, true, None);
@@ -189,7 +172,6 @@ fn soft_restart_requested_flushes_debounced_writes_before_handler_and_preserves_
         "flushed snapshot visible inside callback must contain the latest SoftRestart value"
     );
 
-    // 解绑回调后再次触发不应再递增调用次数。
     controller.set_soft_restart_handler(None);
     controller.handle_settings_event(&SettingsEvent::SoftRestartRequested, WriteUrgency::Discrete);
     assert_eq!(call_count.load(Ordering::SeqCst), 1);
@@ -215,7 +197,6 @@ fn soft_restart_revert_restores_non_default_boot_baseline_and_persists() {
     );
     assert!(!controller.store().requires_soft_restart());
 
-    // 运行期修改两个 SoftRestart 项至新值。
     controller.handle_settings_event(
         &SettingsEvent::DeclarativeValueChanged {
             key: "demo.worker_threads".to_owned(),
@@ -233,7 +214,6 @@ fn soft_restart_revert_restores_non_default_boot_baseline_and_persists() {
     assert!(controller.store().requires_soft_restart());
     assert_eq!(controller.store().pending_soft_restart_changes().len(), 2);
 
-    // 触发 SoftRestartRevertRequested：必须精确回退到启动基线（8 / "portable"），而非出厂默认值（4 / "standard"）。
     controller.handle_settings_event(
         &SettingsEvent::SoftRestartRevertRequested,
         WriteUrgency::Discrete,
@@ -249,7 +229,6 @@ fn soft_restart_revert_restores_non_default_boot_baseline_and_persists() {
         Some(json!("portable"))
     );
 
-    // 冲刷并校验落盘快照与基线完全一致。
     controller.flush().expect("flush reverted values");
     let latest = backend
         .latest_snapshot()

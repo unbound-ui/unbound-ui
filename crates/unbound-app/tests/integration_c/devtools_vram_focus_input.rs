@@ -1,16 +1,3 @@
-//! DevTools 显存视图（VRAM）三地标焦点体系与成体系键鼠交互闭环双态门禁（工单 #1604）。
-//!
-//! 参数化覆盖 `DevToolsHarnessMode::Docked` 与 `DevToolsHarnessMode::Undocked` 双模式：
-//! 1. 3 个 `F6` 地标分区（左栏资源树表、右上纹理预览画布、右下属性卡）与顶部工具栏 `FocusScope.roving`
-//!    单停点；纹理预览画布外扩 `FocusVisualMargin` 焦点环绝不遮挡纹理像素；
-//! 2. 左栏资源树表严守容器级单 `FocusNode` + `ActiveDescendant` + 布局后 `BringIntoView`，覆盖方向键 /
-//!    `Home`/`End`/`PageUp`/`PageDown`、Tree 模式左右键与 `Enter`/`Space` 折展、列表行双击折展、
-//!    `Shift` 连续多选与 `PrimaryMod` 离散多选；
-//! 3. 纹理预览画布 `ActivationPolicy::Custom`（仅聚焦画布时 `Space` 冻结/解冻，不误伤普通按钮）、中键与
-//!    左键拖拽平移、`+`/`-`/`0`/`Alt+1` 缩放复位、`1–5` 通道切换、`B`/`O`/方向键平移与 `PrimaryMod+R` 刷新；
-//! 4. 资源行、预览画布与属性卡右键及 `Shift+F10`/`ContextMenu` 上下文菜单接入 `DevToolsOverlaySession`，
-//!    且全程零宿主 `UiWorld` 污染。
-
 use unbound_abi::{Edges, NodeFlags, RawNodeDesc};
 use unbound_app::testing::{DevToolsHarnessMode, KeyboardA11yHarness};
 use unbound_app::{
@@ -423,14 +410,12 @@ fn focus_landmark_via_f6(
     h.runtime().devtools_active_focus_id() == Some(target)
 }
 
-/// 验收 1：三地标 `F6`/`Shift+F6` 循环、工具栏 `FocusScope.roving` 单停点、纹理预览画布外扩 `FocusRing` 零遮挡、零宿主 `UiWorld` 污染。
 #[test]
 fn vram_landmarks_f6_toolbar_roving_and_outward_preview_focus_ring_both_modes() {
     for mode in [DevToolsHarnessMode::Docked, DevToolsHarnessMode::Undocked] {
         let mut h = setup_vram_harness(mode, 2, 4);
         let baseline_world_len = h.runtime().world().len();
 
-        // 1. F6 必须可顺序循环到达全部 3 个 VRAM 地标。
         let mut visited = Vec::new();
         for _ in 0..6 {
             h.send_devtools_key_tap(mode, AppKey::F(6), Modifiers::default(), UNDOCKED_VP);
@@ -452,7 +437,6 @@ fn vram_landmarks_f6_toolbar_roving_and_outward_preview_focus_ring_both_modes() 
             "{mode:?}: F6 cycle must visit VRAM properties card landmark, visited={visited:?}"
         );
 
-        // Shift+F6 逆序同样可抵达三个地标。
         let shift = Modifiers {
             shift: true,
             ..Modifiers::default()
@@ -472,7 +456,6 @@ fn vram_landmarks_f6_toolbar_roving_and_outward_preview_focus_ring_both_modes() 
             "{mode:?}: Shift+F6 must cycle all 3 VRAM landmarks, visited={rev_visited:?}"
         );
 
-        // 2. 顶部工具栏声明为 `FocusScope.roving` 单停点：Tab 跳过同组其余按钮，Right 在组内游走。
         let tree_btn_fid = FocusId::new(devtools_vram_view_mode_key(VramViewMode::Tree));
         assert!(
             h.runtime()
@@ -481,7 +464,6 @@ fn vram_landmarks_f6_toolbar_roving_and_outward_preview_focus_ring_both_modes() 
                 .is_some_and(|s| s.roving.is_some()),
             "{mode:?}: VRAM toolbar scope must declare RovingPolicy"
         );
-        // 步进 Tab 直到进入工具栏 roving 组，验证 Right 在组内移动而 Tab 跳出整个工具栏组。
         let mut entered_toolbar = false;
         for _ in 0..24 {
             h.send_devtools_key_tap(mode, AppKey::Tab, Modifiers::default(), UNDOCKED_VP);
@@ -511,7 +493,6 @@ fn vram_landmarks_f6_toolbar_roving_and_outward_preview_focus_ring_both_modes() 
             Some(DEVTOOLS_VRAM_TOOLBAR_SCOPE_ID),
             "{mode:?}: roving target must stay inside VRAM toolbar scope"
         );
-        // 再按一次 Tab 必须离开工具栏 roving 作用域（单停点语义）。
         h.send_devtools_key_tap(mode, AppKey::Tab, Modifiers::default(), UNDOCKED_VP);
         let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
         let after_tab_out = h.runtime().devtools_active_focus_id().unwrap();
@@ -523,7 +504,6 @@ fn vram_landmarks_f6_toolbar_roving_and_outward_preview_focus_ring_both_modes() 
             "{mode:?}: Tab must exit VRAM roving toolbar in a single stop"
         );
 
-        // 3. 纹理预览画布键盘聚焦时发射外扩 `FocusVisualMargin::Standard` 焦点环（外框严格包住内框且不遮挡像素）。
         assert!(
             focus_landmark_via_f6(&mut h, mode, DEVTOOLS_VRAM_PREVIEW_CANVAS_FOCUS_ID),
             "{mode:?}: must focus preview canvas via F6"
@@ -554,7 +534,6 @@ fn vram_landmarks_f6_toolbar_roving_and_outward_preview_focus_ring_both_modes() 
             outer.size,
             inner.size
         );
-        // 校验外扩焦点环相对实际 preview_canvas_rect 严格向外包络，且内层 1px 衬边内沿不侵入纹理像素区。
         assert!(
             outer.local_pos[0] < preview_canvas_rect.origin.x
                 && outer.local_pos[1] < preview_canvas_rect.origin.y
@@ -584,14 +563,12 @@ fn vram_landmarks_f6_toolbar_roving_and_outward_preview_focus_ring_both_modes() 
     }
 }
 
-/// 验收 2：左栏容器级单 `FocusNode` + `ActiveDescendant` + `BringIntoView` + 折展 + 双击 + Shift/PrimaryMod 多选。
 #[test]
 fn vram_list_single_focus_node_active_descendant_navigation_expand_and_multi_select_both_modes() {
     for mode in [DevToolsHarnessMode::Docked, DevToolsHarnessMode::Undocked] {
         let mut h = setup_vram_harness(mode, 36, 4);
         let baseline_world_len = h.runtime().world().len();
 
-        // 1. 严守容器级单 FocusNode：存在列表容器节点，且绝不为每一可见行注册独立 FocusNode。
         assert!(
             h.runtime()
                 .devtools_focus_tree()
@@ -607,7 +584,6 @@ fn vram_list_single_focus_node_active_descendant_navigation_expand_and_multi_sel
             );
         }
 
-        // 2. 通过 F6 聚焦左栏列表容器并校验 ActiveDescendant 同步。
         assert!(focus_landmark_via_f6(
             &mut h,
             mode,
@@ -619,7 +595,6 @@ fn vram_list_single_focus_node_active_descendant_navigation_expand_and_multi_sel
             "{mode:?}: focusing VRAM list must publish ActiveDescendant on list container, got {initial_ad:?}"
         );
 
-        // 3. Home / Down / PageDown / End / PageUp 导航与布局后 BringIntoView。
         h.send_devtools_key_tap(mode, AppKey::Home, Modifiers::default(), UNDOCKED_VP);
         let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
         assert_eq!(
@@ -657,7 +632,6 @@ fn vram_list_single_focus_node_active_descendant_navigation_expand_and_multi_sel
             "{mode:?}: Home must BringIntoView back to top of VRAM list"
         );
 
-        // 4. Tree 模式 Left / Right 与 Enter / Space 折展（按 row 0 实际主分类断言）。
         let rows_before = resolve_vram_visible_rows(
             h.runtime().inspector().last_snapshot().unwrap(),
             h.runtime().devtools_state(),
@@ -677,7 +651,6 @@ fn vram_list_single_focus_node_active_descendant_navigation_expand_and_multi_sel
             "{mode:?}: first category {first_cat:?} starts expanded"
         );
 
-        // Left 折叠分类行。
         h.send_devtools_key_tap(mode, AppKey::Left, Modifiers::default(), UNDOCKED_VP);
         let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
         assert!(
@@ -694,7 +667,6 @@ fn vram_list_single_focus_node_active_descendant_navigation_expand_and_multi_sel
         );
         assert!(rows_collapsed.len() < rows_before.len());
 
-        // Right 展开分类行。
         h.send_devtools_key_tap(mode, AppKey::Right, Modifiers::default(), UNDOCKED_VP);
         let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
         assert!(
@@ -706,7 +678,6 @@ fn vram_list_single_focus_node_active_descendant_navigation_expand_and_multi_sel
             "{mode:?}: Right arrow on collapsed category must expand it"
         );
 
-        // Enter / Space 折展分类行（一次折叠，一次展开恢复）。
         h.send_devtools_key_tap(mode, AppKey::Enter, Modifiers::default(), UNDOCKED_VP);
         let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
         assert!(
@@ -728,7 +699,6 @@ fn vram_list_single_focus_node_active_descendant_navigation_expand_and_multi_sel
             "{mode:?}: Space on category row must toggle expand"
         );
 
-        // 5. Shift 连续多选与 PrimaryMod+Space 离散多选。
         let shift = Modifiers {
             shift: true,
             ..Modifiers::default()
@@ -755,7 +725,6 @@ fn vram_list_single_focus_node_active_descendant_navigation_expand_and_multi_sel
             "{mode:?}: PrimaryMod+Space must toggle discrete multi-selection"
         );
 
-        // 5b. 鼠标 Shift+Click 连续多选与 PrimaryMod+Click 离散多选（覆盖停靠态与独立窗修饰键读取）。
         h.send_devtools_key_tap(mode, AppKey::Home, Modifiers::default(), UNDOCKED_VP);
         let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
         let list_vp_origin = h
@@ -773,7 +742,6 @@ fn vram_list_single_focus_node_active_descendant_navigation_expand_and_multi_sel
                 list_vp_origin.y + (idx as f32 + 0.5) * VRAM_ROW_HEIGHT,
             )
         };
-        // 单击 row 0 确立锚点，再 Shift+Click row 2 选中 0..=2 共 3 行。
         send_pointer_click_with_modifiers_on_devtools(
             &mut h,
             mode,
@@ -795,7 +763,6 @@ fn vram_list_single_focus_node_active_descendant_navigation_expand_and_multi_sel
             "{mode:?}: mouse Shift+Click from row 0 to row 2 must select 3 contiguous rows, got {:?}",
             h.runtime().devtools_state().vram.multi_selection
         );
-        // PrimaryMod+Click row 4 离散追加第 4 项，再次 PrimaryMod+Click row 4 取消选中该项。
         send_pointer_click_with_modifiers_on_devtools(
             &mut h,
             mode,
@@ -825,7 +792,6 @@ fn vram_list_single_focus_node_active_descendant_navigation_expand_and_multi_sel
             h.runtime().devtools_state().vram.multi_selection
         );
 
-        // 6. 列表行双击折展（先释放修饰键并回到 row 0，再连续两次左键点击 row 0 分类行）。
         h.send_devtools_key_tap(mode, AppKey::Home, Modifiers::default(), UNDOCKED_VP);
         let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
         let vp = match mode {
@@ -868,13 +834,11 @@ fn vram_list_single_focus_node_active_descendant_navigation_expand_and_multi_sel
     }
 }
 
-/// 验收 3：预览画布 `ActivationPolicy::Custom`（仅聚焦画布时 `Space` 冻结/解冻）、中键/左键拖拽平移、缩放复位、通道与刷新。
 #[test]
 fn vram_preview_canvas_custom_space_pan_zoom_channels_and_refresh_both_modes() {
     for mode in [DevToolsHarnessMode::Docked, DevToolsHarnessMode::Undocked] {
         let mut h = setup_vram_harness(mode, 2, 4);
 
-        // 1. 确认预览画布声明 `ActivationPolicy::Custom`。
         let canvas_node = h
             .runtime()
             .devtools_focus_tree()
@@ -886,7 +850,6 @@ fn vram_preview_canvas_custom_space_pan_zoom_channels_and_refresh_both_modes() {
             "{mode:?}: VRAM preview canvas must declare ActivationPolicy::Custom"
         );
 
-        // 2. 非画布焦点（如工具栏按钮）按 Space 绝不可误触发冻结/解冻。
         assert!(focus_landmark_via_f6(
             &mut h,
             mode,
@@ -900,7 +863,6 @@ fn vram_preview_canvas_custom_space_pan_zoom_channels_and_refresh_both_modes() {
             "{mode:?}: Space outside preview canvas must NOT toggle vram.frozen"
         );
 
-        // 3. 聚焦纹理预览画布后：Space 切换冻结/解冻。
         assert!(focus_landmark_via_f6(
             &mut h,
             mode,
@@ -919,7 +881,6 @@ fn vram_preview_canvas_custom_space_pan_zoom_channels_and_refresh_both_modes() {
             "{mode:?}: second Space on focused preview canvas must unfreeze"
         );
 
-        // 4. `+` / `-` / `Alt+1` / `0` 缩放与复位。
         h.send_devtools_key_tap(
             mode,
             AppKey::Character('+'),
@@ -961,7 +922,6 @@ fn vram_preview_canvas_custom_space_pan_zoom_channels_and_refresh_both_modes() {
             "{mode:?}: 0 must reset preview to Fit"
         );
 
-        // 5. `1–5` 通道切换、`B` 棋盘格、`O` 叠加框、方向键平移。
         for (ch, expected) in [
             ('2', VramChannelFilter::Red),
             ('3', VramChannelFilter::Green),
@@ -1009,7 +969,6 @@ fn vram_preview_canvas_custom_space_pan_zoom_channels_and_refresh_both_modes() {
             "{mode:?}: arrow keys on preview canvas must pan"
         );
 
-        // 6. 中键与左键拖拽平移预览画布。
         let vp = match mode {
             DevToolsHarnessMode::Docked => Vec2::new(1280.0, 800.0),
             DevToolsHarnessMode::Undocked => UNDOCKED_VP,
@@ -1049,7 +1008,6 @@ fn vram_preview_canvas_custom_space_pan_zoom_channels_and_refresh_both_modes() {
             "{mode:?}: left-button drag on preview canvas must pan"
         );
 
-        // 6b. 鼠标滚轮在纹理预览画布上缩放（向上放大、向下缩小）。
         h.send_devtools_key_tap(
             mode,
             AppKey::Character('0'),
@@ -1073,7 +1031,6 @@ fn vram_preview_canvas_custom_space_pan_zoom_channels_and_refresh_both_modes() {
             "{mode:?}: wheel down on preview canvas must zoom out ({zoom_after_wheel_in} -> {zoom_after_wheel_out})"
         );
 
-        // 7. PrimaryMod+R 刷新快照。
         let primary = Modifiers {
             ctrl: true,
             ..Modifiers::default()
@@ -1087,7 +1044,6 @@ fn vram_preview_canvas_custom_space_pan_zoom_channels_and_refresh_both_modes() {
     }
 }
 
-/// 验收 4：资源行、预览画布与属性卡右键及 `Shift+F10`/`ContextMenu` 上下文菜单与 `DevToolsOverlaySession` 闭环。
 #[test]
 fn vram_context_menus_right_click_and_keyboard_overlay_session_both_modes() {
     for mode in [DevToolsHarnessMode::Docked, DevToolsHarnessMode::Undocked] {
@@ -1098,7 +1054,6 @@ fn vram_context_menus_right_click_and_keyboard_overlay_session_both_modes() {
             ..Modifiers::default()
         };
 
-        // 1. 左栏资源行：Shift+F10 唤起菜单 -> Esc 关闭并归还焦点至列表容器。
         assert!(focus_landmark_via_f6(
             &mut h,
             mode,
@@ -1123,7 +1078,6 @@ fn vram_context_menus_right_click_and_keyboard_overlay_session_both_modes() {
             "{mode:?}: Esc from VramRow context menu must return focus to VRAM list"
         );
 
-        // 2. 预览画布：AppKey::ContextMenu 唤起菜单 -> Down/Down/Enter 确认执行 VramToggleFreeze -> 菜单关闭。
         assert!(focus_landmark_via_f6(
             &mut h,
             mode,
@@ -1152,7 +1106,6 @@ fn vram_context_menus_right_click_and_keyboard_overlay_session_both_modes() {
                 "Undocked keyboard context menu anchor must use undocked viewport ({UNDOCKED_VP:?}): expected={expected_anchor:?} actual={actual_anchor:?}"
             );
         }
-        // 菜单项顺序：0=Fit, 1=1:1, 2=Freeze；从 0 下移两次到 2 后 Enter 确认。
         h.send_devtools_key_tap(mode, AppKey::Down, Modifiers::default(), UNDOCKED_VP);
         h.send_devtools_key_tap(mode, AppKey::Down, Modifiers::default(), UNDOCKED_VP);
         h.send_devtools_key_tap(mode, AppKey::Enter, Modifiers::default(), UNDOCKED_VP);
@@ -1163,7 +1116,6 @@ fn vram_context_menus_right_click_and_keyboard_overlay_session_both_modes() {
             "{mode:?}: confirming Freeze in preview context menu via Enter must toggle vram.frozen"
         );
 
-        // 3. 属性卡：Shift+F10 唤起菜单 -> Esc 退栈归还焦点至属性卡。
         assert!(focus_landmark_via_f6(
             &mut h,
             mode,
@@ -1188,7 +1140,6 @@ fn vram_context_menus_right_click_and_keyboard_overlay_session_both_modes() {
             "{mode:?}: Esc from props context menu must return focus to props card"
         );
 
-        // 4. 鼠标右键点击预览画布同样可唤起 VramPreviewCanvas 上下文菜单。
         let vp = match mode {
             DevToolsHarnessMode::Docked => Vec2::new(1280.0, 800.0),
             DevToolsHarnessMode::Undocked => UNDOCKED_VP,
@@ -1211,14 +1162,11 @@ fn vram_context_menus_right_click_and_keyboard_overlay_session_both_modes() {
             "{mode:?}: right-clicking preview canvas must open VramPreviewCanvas context menu"
         );
 
-        // 全程零宿主 UiWorld 污染。
         assert_eq!(h.runtime().world().len(), baseline_world_len);
-        // 收尾清理：关闭菜单。
         h.send_devtools_key_tap(mode, AppKey::Escape, Modifiers::default(), UNDOCKED_VP);
     }
 }
 
-/// 验收 5：树表键盘导航遇到 `EmptyCategory` 自动跳过不卡死，且可停靠 `UncapPage` 并经 `Enter`/`Space` 展开全部子项。
 #[test]
 fn vram_list_keyboard_navigation_skips_empty_category_and_activates_uncap_page_both_modes() {
     for mode in [DevToolsHarnessMode::Docked, DevToolsHarnessMode::Undocked] {
@@ -1226,7 +1174,6 @@ fn vram_list_keyboard_navigation_skips_empty_category_and_activates_uncap_page_b
         let mut h = setup_vram_harness(mode, 1, total_sub_items);
         {
             let dt = h.runtime_mut().devtools_state_mut();
-            // 展开一个无资源的空分类（产生 `EmptyCategory` 占位行）与含超软上限子项的图集页（产生 `UncapPage(1)` 行）。
             dt.vram
                 .expanded_categories
                 .insert(DevToolsVramCategory::TileAtlas);
@@ -1257,7 +1204,6 @@ fn vram_list_keyboard_navigation_skips_empty_category_and_activates_uncap_page_b
             .position(|r| matches!(r, VramVisibleRowKind::UncapPage(1)))
             .expect("expanded atlas page with >512 sub-items must emit UncapPage(1) row");
 
-        // 1. 从 EmptyCategory 前一行按 Down 必须跳过 EmptyCategory 到达下一可选行；再按 Up 必须跳过并返回前一行。
         let before_empty = match rows[empty_idx - 1] {
             VramVisibleRowKind::Category(cat) => VramSelection::Category(cat),
             other => {
@@ -1301,7 +1247,6 @@ fn vram_list_keyboard_navigation_skips_empty_category_and_activates_uncap_page_b
             "{mode:?}: Up across EmptyCategory must skip placeholder row back to previous category"
         );
 
-        // 2. 停靠到 UncapPage(1) 前一行，按 Down 必须聚焦并选中 UncapPage(1)，同步 ActiveDescendant。
         h.runtime_mut()
             .devtools_state_mut()
             .vram
@@ -1327,7 +1272,6 @@ fn vram_list_keyboard_navigation_skips_empty_category_and_activates_uncap_page_b
             "{mode:?}: focusing UncapPage(1) must sync ActiveDescendant to row {uncap_idx}"
         );
 
-        // 3. 按 Enter（在 Undocked 下用 Space）触发展开全部子项，并平滑落点到第 512 号新展出的子项。
         let activate_key = match mode {
             DevToolsHarnessMode::Docked => AppKey::Enter,
             DevToolsHarnessMode::Undocked => AppKey::Space,

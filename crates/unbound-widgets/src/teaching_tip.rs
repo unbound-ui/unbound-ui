@@ -1,7 +1,3 @@
-//! TeachingTip：带 Tail 尖角的引导气泡。
-//!
-//! 完整形态包含：圆角卡片、指向目标的小尖角、标题与正文、主 / 次操作按钮与右上角
-//! 关闭按钮。所有部件始终输出，关闭与禁用只通过令牌与命中区域表达，不改变图元数量。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -22,62 +18,37 @@ use crate::{ControlState, PointerPhase, WidgetOutput};
 const TEACHING_TIP_CONTENT_CLIP_IDX: u32 = 0;
 const TEACHING_TIP_CLOSE_ICON_SIZE: f32 = 12.0;
 
-/// 卡片圆角。对齐 WinUI `OverlayCornerRadius = 8`（TeachingTip 的 CornerRadius）。
 pub const TEACHING_TIP_RADIUS: f32 = 8.0;
-/// 尖角尺寸。
 pub const TEACHING_TIP_TAIL: f32 = 10.0;
-/// 操作按钮高度。
 pub const TEACHING_TIP_BUTTON_HEIGHT: f32 = 28.0;
-/// 关闭按钮边长。
 pub const TEACHING_TIP_CLOSE: f32 = 16.0;
-/// 引导气泡阴影模糊半径。对齐 WinUI 3 `FlyoutElevation`（24px 解析阴影）。
 pub const TEACHING_TIP_SHADOW: f32 = OverlayElevationTier::Flyout.shadow_radius();
-/// 引导气泡外描边厚度。对齐 WinUI 3 `SurfaceStroke`（1px 微描边）。
 pub const TEACHING_TIP_BORDER_WIDTH: f32 = 1.0;
 
-/// 尖角所在的边。
-///
-/// 尖角表示气泡指向目标的方向，因此 `Top` 意味着尖角位于卡片上沿、指向更上方。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TeachingTipTail {
-    /// 尖角居中于卡片上沿。
     #[default]
     Top,
-    /// 尖角居中于卡片下沿。
     Bottom,
-    /// 尖角居中于卡片左沿。
     Left,
-    /// 尖角居中于卡片右沿。
     Right,
 }
 
-/// 引导气泡描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TeachingTipDesc {
-    /// 卡片矩形（不含尖角）。
     pub rect: Rect,
-    /// 尖角所在的边。
     pub tail: TeachingTipTail,
-    /// 标题文本。
     pub title: String,
-    /// 正文文本。
     pub body: String,
-    /// 主操作按钮文本。
     pub primary_label: String,
-    /// 次操作按钮文本。
     pub secondary_label: Option<String>,
-    /// 是否显示关闭按钮。
     pub closable: bool,
-    /// 圆角半径。
     pub radius: f32,
-    /// 禁用交互。
     pub disabled: bool,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl TeachingTipDesc {
-    /// 创建带标题与正文的引导气泡。
     #[must_use]
     pub fn new(rect: Rect, title: impl Into<String>, body: impl Into<String>) -> Self {
         Self {
@@ -94,14 +65,12 @@ impl TeachingTipDesc {
         }
     }
 
-    /// 指定尖角方向。
     #[must_use]
     pub fn tail(mut self, tail: TeachingTipTail) -> Self {
         self.tail = tail;
         self
     }
 
-    /// 设置主 / 次操作按钮文本。
     #[must_use]
     pub fn with_actions(
         mut self,
@@ -113,21 +82,18 @@ impl TeachingTipDesc {
         self
     }
 
-    /// 隐藏关闭按钮。
     #[must_use]
     pub fn without_close(mut self) -> Self {
         self.closable = false;
         self
     }
 
-    /// 设置为禁用状态。
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 尖角矩形。
     #[must_use]
     pub fn tail_rect(&self) -> Rect {
         let half = TEACHING_TIP_TAIL * 0.5;
@@ -159,7 +125,6 @@ impl TeachingTipDesc {
         }
     }
 
-    /// 关闭按钮矩形。
     #[must_use]
     pub fn close_rect(&self) -> Rect {
         Rect::new(
@@ -170,7 +135,6 @@ impl TeachingTipDesc {
         )
     }
 
-    /// 主操作按钮矩形。
     #[must_use]
     pub fn primary_rect(&self) -> Rect {
         let width = 84.0_f32.min(self.rect.width() * 0.5);
@@ -182,7 +146,6 @@ impl TeachingTipDesc {
         )
     }
 
-    /// 次操作按钮矩形；没有次操作时返回零尺寸矩形。
     #[must_use]
     pub fn secondary_rect(&self) -> Rect {
         let primary = self.primary_rect();
@@ -200,7 +163,6 @@ impl TeachingTipDesc {
     }
 }
 
-/// 输出引导气泡的图元、命中区域与语义节点。
 #[must_use]
 pub fn emit_teaching_tip(
     node: u64,
@@ -216,7 +178,6 @@ pub fn emit_teaching_tip(
     let mut primitives = Vec::with_capacity(5 + text_glyphs.len());
     let mut payloads = Vec::with_capacity(text_glyphs.len());
 
-    // 1. 气泡卡片表面、1px 微描边与 24px 海拔阴影统一交由 `SurfaceChrome::overlay` 解析。
     let mut chrome = SurfaceChrome::overlay(rect, z)
         .with_node(node)
         .with_radius(desc.radius)
@@ -230,7 +191,6 @@ pub fn emit_teaching_tip(
     } else if hovered {
         chrome = chrome.with_border_token(Token::FOCUS_RING);
     }
-    // 2. 尖角底板同步经由 `SurfaceChrome::overlay` 解析，避免手写静态 `Token::OVERLAY_BG`。
     let tail_node = node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x7A11;
     let mut tail_chrome = SurfaceChrome::overlay(desc.tail_rect(), z + 1)
         .with_node(tail_node)
@@ -436,7 +396,6 @@ mod tests {
     fn a_tip_without_secondary_has_no_secondary_hit() {
         let d = TeachingTipDesc::new(Rect::new(0.0, 0.0, 300.0, 160.0), "Title", "Body");
         let output = emit_teaching_tip(1, &d, ControlState::default(), &mut []);
-        // 主按钮与关闭按钮各一个子命中区域。
         assert_eq!(output.sub_hits.len(), 2);
     }
 
@@ -496,7 +455,6 @@ mod tests {
                 .any(|p| p.fill_token_or_uv == u32::from(Token::OVERLAY_BG.raw()))
         );
 
-        // Acrylic：卡片与尖角均走统一材质通道并产生背板模糊请求与半透明底板。
         let mut acrylic = SceneCollector::default();
         acrylic.set_surface_context(SurfaceContext {
             theme: ThemeKind::Dark,
@@ -512,7 +470,6 @@ mod tests {
         assert!(!acrylic.backdrops.is_empty());
         assert!(acrylic.primitives[0].opacity() < 1.0);
 
-        // Translucent：无背板模糊请求，保留半透明底板。
         let mut translucent = SceneCollector::default();
         translucent.set_surface_context(SurfaceContext {
             theme: ThemeKind::Dark,
@@ -527,7 +484,6 @@ mod tests {
         assert!(translucent.backdrops.is_empty());
         assert!(translucent.primitives[0].opacity() < 1.0);
 
-        // Flat：无背板模糊请求，不透明且海拔阴影归零。
         let mut flat = SceneCollector::default();
         flat.set_surface_context(SurfaceContext {
             theme: ThemeKind::Dark,
@@ -543,7 +499,6 @@ mod tests {
         assert_eq!(flat.primitives[0].opacity(), 1.0);
         assert_eq!(flat.primitives[0].shadow_blur, 0);
 
-        // HighContrast 与关闭系统透明：均降级为无模糊不透明实色表面。
         for ctx in [
             SurfaceContext {
                 theme: ThemeKind::HighContrast,

@@ -1,8 +1,3 @@
-//! 单选按钮组的键盘行为与游走 Tab 索引测试。
-//!
-//! 组持有选中状态；方向键循环切换选中项，且仅选中项进入 Tab 顺序。
-//!
-
 use unbound_math::Rect;
 use unbound_widgets::ControlState;
 use unbound_widgets::radio::{

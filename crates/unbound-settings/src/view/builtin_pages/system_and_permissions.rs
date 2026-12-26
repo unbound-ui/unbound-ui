@@ -1,5 +1,3 @@
-//! 系统集成与权限条件内置模块（开机自启与静默托盘、重开欢迎页、应用能力权限授权/撤销/审计与隐私开关）。
-
 use unbound_app::mix_key;
 use unbound_app::settings::{SettingsIconSlot, SettingsPage};
 use unbound_icons::FluentIcon;
@@ -28,7 +26,6 @@ pub(super) fn render_system_and_permissions_module(
     let sys = &store.builtin().system_and_permissions;
     let rt = &view_state.system_integration_runtime;
 
-    // 1. 开机自启、静默托盘与重新打开欢迎页
     page.card_group(mix_key(mod_key, 0x10), |group| {
         let base_login = sys.clone();
         group.card_highlighted(
@@ -120,7 +117,6 @@ pub(super) fn render_system_and_permissions_module(
         );
     });
 
-    // 2. 通用应用能力权限管理子节（授权 / 撤销 / 审计）
     page.section_with_header(
         mix_key(mod_key, 0x20),
         strings.sys_section_permissions,
@@ -217,7 +213,6 @@ pub(super) fn render_system_and_permissions_module(
         },
     );
 
-    // 3. 通用隐私保护开关
     page.card_group(mix_key(mod_key, 0x30), |group| {
         let base_taskbar = sys.clone();
         group.card_highlighted(

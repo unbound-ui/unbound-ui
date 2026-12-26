@@ -1,8 +1,3 @@
-//! HeaderedContentControl：统一的「上方标题 + 下方内容」包装器。
-//!
-//! WinUI 的 `HeaderedContentControl` 把标题排版抽成公共能力，供 `ToggleSwitch`、
-//! `Slider`、`TextBox` 等控件复用。本模块既支持带外框与分隔线的分组样式，
-//! 也支持对齐 WinUI 3 默认无外框透明堆叠模式（`chrome = false`）。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -16,32 +11,21 @@ use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 标题条默认高度。
 pub const HEADERED_HEADER_HEIGHT: f32 = 28.0;
-/// 容器圆角。
 pub const HEADERED_RADIUS: f32 = 6.0;
 
-/// 带标题的内容包装器描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeaderedContentDesc {
-    /// 控件矩形。
     pub rect: Rect,
-    /// 标题文本。
     pub header: String,
-    /// 标题条高度。
     pub header_height: f32,
-    /// 圆角半径。
     pub radius: f32,
-    /// 是否绘制外框、标题底色与分隔线（WinUI 默认无外框透明堆叠时设为 `false`）。
     pub chrome: bool,
-    /// 禁用交互。
     pub disabled: bool,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl HeaderedContentDesc {
-    /// 创建带标题的容器。
     #[must_use]
     pub fn new(rect: Rect, header: impl Into<String>) -> Self {
         Self {
@@ -55,28 +39,24 @@ impl HeaderedContentDesc {
         }
     }
 
-    /// 设置标题条高度。
     #[must_use]
     pub fn with_header_height(mut self, height: f32) -> Self {
         self.header_height = height.max(0.0);
         self
     }
 
-    /// 控制是否绘制外框与标题背景装饰。
     #[must_use]
     pub fn with_chrome(mut self, chrome: bool) -> Self {
         self.chrome = chrome;
         self
     }
 
-    /// 设置为禁用状态。
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 标题条矩形。
     #[must_use]
     pub fn header_rect(&self) -> Rect {
         Rect::new(
@@ -87,7 +67,6 @@ impl HeaderedContentDesc {
         )
     }
 
-    /// 内容区矩形。
     #[must_use]
     pub fn content_rect(&self) -> Rect {
         let header = self.header_rect();
@@ -100,7 +79,6 @@ impl HeaderedContentDesc {
     }
 }
 
-/// 输出带标题容器的图元、命中区域与语义节点。
 #[must_use]
 pub fn emit_headered_content(
     node: u64,

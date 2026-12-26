@@ -1,13 +1,3 @@
-//! 两帧隔离异步区域截图闭环（`unbound-ui/unbound-ui#2394`）。
-//!
-//! 本模块实现无闪烁区域截图到系统剪贴板的完整状态机与纯函数辅助层：
-//! - 严格复用 `render_capture_store` 的 `include_devtools: false` 隔离异步捕获管线；
-//! - 绝不修改 ADR-0133 的零 CPU 回读悬停预览契约（`PostFrameRoiCaptureRequest`）；
-//! - 强制执行两帧无菜单入镜时序：Frame N 记录逻辑 ROI 并关闭菜单（不武装捕获）→
-//!   Frame N+1 菜单不再发射后才检查并发冲突并武装纯净隔离捕获；
-//! - 物理 ROI 在调用 `clamp_roi_physical` 前先拦截越界空矩形，避免静默裁出 1px 边条；
-//! - 显式校验 4 bpp 格式与剪贴板尺寸/体积上限，绝不静默缩放、截断或写黑帧。
-
 use std::fmt;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Instant;
@@ -24,24 +14,15 @@ use unbound_world::{NodeId, UiWorld};
 use crate::render_capture_store::{RenderCaptureError, RenderCaptureRequest, WindowRenderability};
 use crate::{AppRuntime, Application, DirtyFlags, inspector};
 
-/// 宿主右键菜单尾部系统组「复制截图」项注入策略。
-///
-/// 默认遵循 [`unbound_devtools::DevToolsPolicy`]（`FollowDevTools`），确保不破坏 ADR-0074 默认门控；
-/// 下游应用亦可通过 [`AppConfig::with_context_menu_screenshot_policy`] 或
-/// [`AppRuntime::set_context_menu_screenshot_policy`] 显式切换为 `Always` 或 `Disabled`。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ContextMenuScreenshotPolicy {
-    /// 默认跟随 [`unbound_devtools::DevToolsPolicy`]：仅在 `injects_context_menu_item()` 为 `true`（`Enabled`）时注入。
     #[default]
     FollowDevTools,
-    /// 无论 `DevToolsPolicy` 为何值，均在右键菜单尾部系统组注入「复制截图」。
     Always,
-    /// 永不向宿主右键菜单注入「复制截图」。
     Disabled,
 }
 
 impl ContextMenuScreenshotPolicy {
-    /// 结合当前 [`unbound_devtools::DevToolsPolicy`] 判断是否应向宿主右键菜单注入「复制截图」。
     #[must_use]
     pub const fn injects_context_menu_item(
         self,
@@ -55,39 +36,31 @@ impl ContextMenuScreenshotPolicy {
     }
 }
 
-/// 默认区域截图异步捕获超时时间（毫秒）。
 const DEFAULT_CLIPBOARD_SCREENSHOT_TIMEOUT_MS: u64 = 3000;
 
-/// 区域截图闭环错误类型（显式报告，绝不静默截断或写黑帧）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClipboardScreenshotError {
-    /// 目标矩形为空或已被祖先 `visible_clip` 完全裁空（已滚出视口）。
     EmptyOrClippedOut,
-    /// 指定节点在当前帧屏幕几何投影中不存在。
     NodeNotFound(String),
-    /// 换算后的物理 ROI 完全越界或宽高为 0（在 `clamp_roi_physical` 前拦截）。
-    OutOfBounds { roi: [u32; 4], extent: (u32, u32) },
-    /// 目标物理尺寸超出 `MAX_CLIPBOARD_IMAGE_DIMENSION`（8192 px）。
+    OutOfBounds {
+        roi: [u32; 4],
+        extent: (u32, u32),
+    },
     DimensionExceeded {
         width: u32,
         height: u32,
         max_dimension: u32,
     },
-    /// 像素字节长度与图像维度不匹配，或编码载荷超过 `MAX_CLIPBOARD_BYTES`（16 MiB）。
-    PayloadTooLarge { bytes: usize, limit: usize },
-    /// 不受支持的像素格式（例如非 4 bpp HDR 格式或深度附件）。
+    PayloadTooLarge {
+        bytes: usize,
+        limit: usize,
+    },
     UnsupportedFormat(String),
-    /// 窗口尺寸发生变化（`surface_epoch` 递增），在飞截图已中止。
     CaptureAbortedResize,
-    /// 图形设备丢失或窗口关闭（`device_epoch` 递增），在飞截图已中止。
     CaptureAbortedDeviceLost,
-    /// 异步捕获管线未返回有效的 `FinalColor` 纹理。
     MissingFinalColor,
-    /// 捕获结果代次令牌与请求武装时不一致，拒绝使用旧帧。
     EpochMismatch,
-    /// 捕获管线返回错误。
     CaptureFailed(String),
-    /// 剪贴板写入返回错误。
     ClipboardFailed(String),
 }
 
@@ -144,38 +117,23 @@ impl fmt::Display for ClipboardScreenshotError {
 
 impl std::error::Error for ClipboardScreenshotError {}
 
-/// 待处理剪贴板截图的两帧状态机阶段。
 #[derive(Debug)]
 pub enum ClipboardScreenshotStage {
-    /// Frame N：已解析逻辑 ROI、关闭菜单并请求重绘，本帧绝不武装 GPU 捕获。
     WaitingMenuDismiss,
-    /// Frame N+1：菜单已不再发射，可在空闲或兼容态武装 `include_devtools: false` 隔离捕获。
-    /// 若当前已武装 `include_devtools: true` 请求，则停留在此态延后至下一空闲帧。
     ReadyToArm,
-    /// 已武装单帧纯净隔离异步捕获，等待时间线轮询完成。
     WaitingReadback {
-        /// 接收捕获 ID 或中止错误的一次性通道接收端。
         rx: Receiver<Result<u64, RenderCaptureError>>,
     },
 }
 
-/// 挂起于 `AppRuntime` 上的区域截图槽位。
 #[derive(Debug)]
 pub struct PendingClipboardScreenshot {
-    /// 逻辑 ROI（宿主内容局部坐标系，已求 `screen_rect ∩ visible_clip`）。
     pub logical_roi: Rect,
-    /// 捕获触发时的目标 DPI 缩放倍率。
     pub raster_scale: f32,
-    /// 武装前/武装时的窗口双层代次令牌（用于 Resize / DeviceLost 失效校验）。
     pub armed_epoch: DualLayerEpoch,
-    /// 当前状态机阶段。
     pub stage: ClipboardScreenshotStage,
 }
 
-/// 校验并计算逻辑截图 ROI：`screen_rect ∩ visible_clip`。
-///
-/// 若 `clipped_out` 为 `true`、任一浮点分量非有限或交集为空矩形，立即快败返回
-/// [`ClipboardScreenshotError::EmptyOrClippedOut`]。
 pub fn resolve_logical_screenshot_roi(
     screen_rect: Rect,
     visible_clip: Option<Rect>,
@@ -198,11 +156,6 @@ pub fn resolve_logical_screenshot_roi(
     Ok(clipped)
 }
 
-/// 按 `raster_scale` 将逻辑 ROI 换算为物理像素 ROI `[x, y, w, h]`。
-///
-/// 在调用 [`clamp_roi_physical`] **之前**先拦截 `x >= src_w || y >= src_h || w == 0 || h == 0`
-/// 的越界或空矩形，防止 `clamp_roi_physical` 将其静默钳制为窗口边缘的 1px 条带；
-/// 同时拦截超过 `MAX_CLIPBOARD_IMAGE_DIMENSION`（8192 px）的目标尺寸。
 pub fn compute_physical_screenshot_roi(
     logical_roi: Rect,
     raster_scale: f32,
@@ -236,7 +189,6 @@ pub fn compute_physical_screenshot_roi(
     let w = x1.saturating_sub(x);
     let h = y1.saturating_sub(y);
 
-    // 必须在 clamp_roi_physical 之前拦截越界空矩形，避免静默裁出 1px 边条。
     if src_w == 0 || src_h == 0 || x >= src_w || y >= src_h || w == 0 || h == 0 {
         return Err(ClipboardScreenshotError::OutOfBounds {
             roi: [x, y, w, h],
@@ -262,7 +214,6 @@ pub fn compute_physical_screenshot_roi(
     Ok(clamped)
 }
 
-/// 将非负有限浮点值饱和转换为 `u32`。
 #[inline]
 fn float_to_u32_saturating(v: f32) -> u32 {
     if !v.is_finite() || v <= 0.0 {
@@ -274,10 +225,6 @@ fn float_to_u32_saturating(v: f32) -> u32 {
     }
 }
 
-/// 校验捕获纹理格式是否为受支持的 4 bpp RGBA/BGRA 颜色格式。
-///
-/// 返回 `Ok(true)` 表示需要执行 `BGRA -> RGBA` 通道交换，`Ok(false)` 表示已是 `RGBA8`；
-/// 深度纹理与非 4 bpp HDR 格式（如 `R16G16B16A16_SFLOAT`）显式拒绝。
 pub fn validate_supported_color_format(
     format: Format,
     is_depth: bool,
@@ -296,7 +243,6 @@ pub fn validate_supported_color_format(
     }
 }
 
-/// 原地将紧密打包的 4 bpp BGRA8 缓冲交换为 RGBA8。
 pub fn swap_bgra_to_rgba(bytes: &mut [u8]) -> Result<(), ClipboardScreenshotError> {
     if bytes.len() % 4 != 0 {
         return Err(ClipboardScreenshotError::UnsupportedFormat(format!(
@@ -310,7 +256,6 @@ pub fn swap_bgra_to_rgba(bytes: &mut [u8]) -> Result<(), ClipboardScreenshotErro
     Ok(())
 }
 
-/// 从紧密打包的 RGBA8 全帧字节流中按物理 ROI `[x, y, w, h]` 裁剪出紧密 RGBA8 区域。
 pub fn crop_rgba8_roi(
     full_rgba: &[u8],
     src_width: u32,
@@ -385,7 +330,6 @@ pub fn crop_rgba8_roi(
     Ok(cropped)
 }
 
-/// 将 `RenderCaptureError` 映射为明确的 [`ClipboardScreenshotError`]。
 fn map_capture_error(err: RenderCaptureError) -> ClipboardScreenshotError {
     match err {
         RenderCaptureError::CaptureAbortedResize => ClipboardScreenshotError::CaptureAbortedResize,
@@ -396,7 +340,6 @@ fn map_capture_error(err: RenderCaptureError) -> ClipboardScreenshotError {
     }
 }
 
-/// 将剪贴板写入错误字符串归类为 [`ClipboardScreenshotError`]，保留真实载荷字节数。
 fn map_clipboard_error(err: String, payload_bytes: usize) -> ClipboardScreenshotError {
     let lower = err.to_ascii_lowercase();
     if lower.contains("too large") || lower.contains("exceeds") || lower.contains("limit") {
@@ -409,7 +352,6 @@ fn map_clipboard_error(err: String, payload_bytes: usize) -> ClipboardScreenshot
     }
 }
 
-/// 校验双层代次变化并映射为对应的中止错误。
 fn epoch_change_error(armed: DualLayerEpoch, current: DualLayerEpoch) -> ClipboardScreenshotError {
     if current.device_epoch != armed.device_epoch {
         ClipboardScreenshotError::CaptureAbortedDeviceLost
@@ -418,7 +360,6 @@ fn epoch_change_error(armed: DualLayerEpoch, current: DualLayerEpoch) -> Clipboa
     }
 }
 
-/// 判断节点是否为整页大滚动视图或根滚动容器（严禁作为右键截图回退目标）。
 fn is_full_page_scroll_container(world: &UiWorld, id: NodeId, viewport: Vec2) -> bool {
     let data = world.node(id);
     let is_scroll = matches!(data.tag(), NodeTag::Scroll)
@@ -451,7 +392,6 @@ fn is_full_page_scroll_container(world: &UiWorld, id: NodeId, viewport: Vec2) ->
     })
 }
 
-/// 判断节点是否为明确的语义或控件容器边界（如 `Card` / `SettingsCard` / `Notice` / `InfoBar`）。
 fn is_semantic_or_control_container(world: &UiWorld, id: NodeId) -> bool {
     let Some(meta) = world.debug_meta(id) else {
         return false;
@@ -465,9 +405,6 @@ fn is_semantic_or_control_container(world: &UiWorld, id: NodeId) -> bool {
             .is_some_and(is_semantic_boundary_label)
 }
 
-/// 沿命中节点祖先链向上解析至首个语义/控件容器边界，严禁回退至窗口根容器或整页大滚动视图。
-///
-/// 若向上未找到合法容器边界（直接遇到窗口根或整页滚动视图），则停留在其下最后一个有效子块或命中节点自身。
 #[must_use]
 pub(crate) fn resolve_screenshot_target_node(
     world: &UiWorld,
@@ -496,11 +433,9 @@ pub(crate) fn resolve_screenshot_target_node(
         }
         cur = parent;
     }
-    // 防全屏溢出不变量：绝不回退至窗口根或整页滚动视图；若无语义容器边界，停留在命中节点自身。
     start_id
 }
 
-/// 判断语义标签或控件角色名是否匹配明确的语义/控件容器边界名称。
 fn is_semantic_boundary_label(name: &str) -> bool {
     matches!(
         name,
@@ -524,7 +459,6 @@ fn is_semantic_boundary_label(name: &str) -> bool {
     )
 }
 
-/// 判断语义节点是否为整页大面积容器（严禁作为右键截图回退目标）。
 fn is_full_page_semantics_rect(rect: Rect, viewport: Vec2) -> bool {
     let vp_area = (viewport.x * viewport.y).max(1.0);
     let node_area = (rect.size.x * rect.size.y).max(0.0);
@@ -535,12 +469,10 @@ fn is_full_page_semantics_rect(rect: Rect, viewport: Vec2) -> bool {
             && rect.size.y >= viewport.y * 0.85)
 }
 
-/// 判定逻辑矩形在给定可见裁剪框下是否已完全不可见。
 fn is_rect_clipped_out(screen_rect: Rect, visible_clip: Option<Rect>) -> bool {
     visible_clip.is_some_and(|clip| clip.is_empty() || screen_rect.intersect(&clip).is_empty())
 }
 
-/// 从 `DevToolsSnapshot` 提取指定 `key` 的 `(visible_clip, clipped_out)` 裁剪状态。
 fn snapshot_clip_state_for_key(
     snapshot: Option<&DevToolsSnapshot>,
     key: u64,
@@ -563,7 +495,6 @@ fn snapshot_clip_state_for_key(
     (visible_clip, is_rect_clipped_out(screen_rect, visible_clip))
 }
 
-/// 从 `DevToolsSnapshot` 或 `Semantics` 解析指定 `key` 的投影几何 `(screen_rect, visible_clip, clipped_out)`。
 fn resolve_projected_node_geometry_from_sources(
     snapshot: Option<&DevToolsSnapshot>,
     semantics: &unbound_a11y::Semantics,
@@ -600,12 +531,6 @@ fn resolve_projected_node_geometry_from_sources(
     Some((sem_node.bounds, None, false))
 }
 
-/// 面向右键菜单「复制截图」的非 `UiWorld` 节点几何解析：
-/// - 若 `node_key` 存在于 `Semantics` 中，严守根节点与整页大面积防全屏溢出守卫——
-///   被拒绝时**严禁**回退到未检查防溢出的 `DevToolsSnapshot` 几何。
-/// - 命中合法语义容器边界 `target_key` 后，优先从 `DevToolsSnapshot` 查找该 `target_key` 的
-///   `visible_clip` 与 `clipped_out`（无记录时按 `(None, false)` 兜底）。
-/// - 仅当 `node_key` 不在 `Semantics` 中时，才查询 `DevToolsSnapshot` 并同步执行防全屏溢出拦截。
 fn resolve_non_world_context_menu_screenshot_geometry(
     semantics: &unbound_a11y::Semantics,
     snapshot: Option<&DevToolsSnapshot>,
@@ -627,7 +552,6 @@ fn resolve_non_world_context_menu_screenshot_geometry(
     Some((screen_rect, visible_clip, clipped_out))
 }
 
-/// 在 `Semantics` 树中沿祖先链解析非 `UiWorld` 节点的截图容器边界 `(target_key, bounds)`（防全屏溢出）。
 fn resolve_semantics_screenshot_target(
     semantics: &unbound_a11y::Semantics,
     start_key: u64,
@@ -665,7 +589,6 @@ fn resolve_semantics_screenshot_target(
     Some((start_key, start_node.bounds))
 }
 
-/// 在 `Semantics` 树中按点击坐标寻找最小非空非根非整页节点，并解析至容器边界 `(target_key, bounds)`。
 fn resolve_semantics_screenshot_target_at(
     semantics: &unbound_a11y::Semantics,
     pos: Vec2,
@@ -695,13 +618,11 @@ fn resolve_semantics_screenshot_target_at(
 }
 
 impl<A: Application> AppRuntime<A> {
-    /// 返回当前生效的宿主右键菜单截图策略。
     #[must_use]
     pub const fn context_menu_screenshot_policy(&self) -> ContextMenuScreenshotPolicy {
         self.context_menu_screenshot_policy
     }
 
-    /// 设置宿主右键菜单截图策略（`FollowDevTools` / `Always` / `Disabled`）。
     pub fn set_context_menu_screenshot_policy(&mut self, policy: ContextMenuScreenshotPolicy) {
         let changed = self.context_menu_screenshot_policy != policy;
         self.context_menu_screenshot_policy = policy;
@@ -712,8 +633,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 从当前 `DevToolsSnapshot` / `selected_detail` / `Semantics` 解析非 `UiWorld` 投影树节点的
-    /// `(screen_rect, visible_clip, clipped_out)` 几何信息，供组件截图与右键截图回退使用。
     #[must_use]
     pub(crate) fn resolve_projected_node_screenshot_geometry(
         &self,
@@ -726,14 +645,12 @@ impl<A: Application> AppRuntime<A> {
         )
     }
 
-    /// 宿主右键菜单「复制截图」入口：按点击坐标拾取节点，沿祖先链解析至首个语义/控件容器边界后发起两帧纯净捕获。
     pub fn request_context_menu_screenshot_at(
         &mut self,
         pos: Vec2,
     ) -> Result<(), ClipboardScreenshotError> {
         let scroll_offsets = self.collect_scroll_offsets();
         let geometry = inspector::NodeScreenGeometry::compute(&self.world, &scroll_offsets);
-        // 菜单打开在右键坐标处时，当前帧热区仍包含菜单面板与菜单项；先剔除活跃上下文菜单热区再穿透拾取底层目标节点。
         let picked_key = if self.active_context_menus.is_empty() {
             self.inspector.pick_page_node_key(
                 &self.world,
@@ -821,9 +738,6 @@ impl<A: Application> AppRuntime<A> {
         Err(err)
     }
 
-    /// 发起基于逻辑矩形与可见裁剪框的两帧隔离异步区域截图。
-    ///
-    /// Frame N 仅校验裁剪非空、记录待处理槽位、关闭右键菜单并请求重绘，绝不武装 GPU 捕获。
     pub fn request_region_screenshot(
         &mut self,
         screen_rect: Rect,
@@ -832,7 +746,6 @@ impl<A: Application> AppRuntime<A> {
         self.request_region_screenshot_with_clip_state(screen_rect, visible_clip, false)
     }
 
-    /// 发起携带 `clipped_out` 标志的区域截图请求。
     pub fn request_region_screenshot_with_clip_state(
         &mut self,
         screen_rect: Rect,
@@ -862,7 +775,6 @@ impl<A: Application> AppRuntime<A> {
         Ok(())
     }
 
-    /// 基于当前帧 `NodeScreenGeometry` 对指定 `NodeId` 发起两帧隔离异步节点截图。
     pub fn request_node_screenshot(
         &mut self,
         node_id: NodeId,
@@ -881,19 +793,16 @@ impl<A: Application> AppRuntime<A> {
         )
     }
 
-    /// 当前是否存在待处理的区域截图任务。
     #[must_use]
     pub fn has_pending_clipboard_screenshot(&self) -> bool {
         self.pending_clipboard_screenshot.is_some()
     }
 
-    /// 只读查询当前挂起的区域截图槽位。
     #[must_use]
     pub fn pending_clipboard_screenshot(&self) -> Option<&PendingClipboardScreenshot> {
         self.pending_clipboard_screenshot.as_ref()
     }
 
-    /// 只读查询最近一次区域截图的结果状态（成功时为物理像素 `(width, height)`）。
     #[must_use]
     pub fn last_clipboard_screenshot_feedback(
         &self,
@@ -901,14 +810,10 @@ impl<A: Application> AppRuntime<A> {
         self.last_clipboard_screenshot_feedback.as_ref()
     }
 
-    /// 主动取消当前挂起的区域截图槽位。
     pub fn cancel_pending_clipboard_screenshot(&mut self) {
         self.pending_clipboard_screenshot = None;
     }
 
-    /// 推进两帧隔离截图状态机的武装前阶段（可在无头单测中直接调用）。
-    ///
-    /// 返回 `true` 表示本轮修改了状态或发起了捕获武装/中止。
     pub fn advance_clipboard_screenshot_state(
         &mut self,
         renderability: WindowRenderability,
@@ -918,7 +823,6 @@ impl<A: Application> AppRuntime<A> {
             return false;
         };
 
-        // 检查双层代次是否已变化（Resize / DeviceLost）。
         let current_epoch = self.render_captures.epoch();
         if current_epoch != pending.armed_epoch {
             let err = epoch_change_error(pending.armed_epoch, current_epoch);
@@ -928,7 +832,6 @@ impl<A: Application> AppRuntime<A> {
 
         match pending.stage {
             ClipboardScreenshotStage::WaitingMenuDismiss => {
-                // Frame N 收尾仅推进到 ReadyToArm，绝不在本帧武装捕获。
                 pending.stage = ClipboardScreenshotStage::ReadyToArm;
                 self.pending_clipboard_screenshot = Some(pending);
                 self.dirty |= DirtyFlags::PAINT;
@@ -936,7 +839,6 @@ impl<A: Application> AppRuntime<A> {
                 true
             }
             ClipboardScreenshotStage::ReadyToArm => {
-                // 若当前已武装含 DevTools 叠层的捕获请求，绝不合流，延后至下一空闲帧。
                 if self.render_captures.is_armed_with_devtools() {
                     self.pending_clipboard_screenshot = Some(pending);
                     self.dirty |= DirtyFlags::PAINT;
@@ -975,7 +877,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 轮询并收口挂起的区域截图任务（与 `poll_pending_frame_export` 同层调用）。
     pub fn poll_pending_clipboard_screenshot(
         &mut self,
         renderer: &mut unbound_gpu::Renderer,
@@ -1038,7 +939,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 校验代次与像素格式，裁剪物理 ROI 并写入剪贴板。
     fn finalize_clipboard_screenshot(
         &mut self,
         renderer: &mut unbound_gpu::Renderer,
@@ -1058,7 +958,6 @@ impl<A: Application> AppRuntime<A> {
         let Some(tex) = stored.result.rt_textures.first() else {
             return Err(ClipboardScreenshotError::MissingFinalColor);
         };
-        // BGRA -> RGBA 通道交换由下方 `readback_captured_texture_to_rgba8` 统一完成。
         validate_supported_color_format(tex.meta.format, tex.meta.is_depth)?;
         let roi = compute_physical_screenshot_roi(
             logical_roi,
@@ -1077,14 +976,12 @@ impl<A: Application> AppRuntime<A> {
         Ok((width, height))
     }
 
-    /// 关闭宿主内置文本右键菜单与 DevTools 右键菜单，避免入镜。
     fn dismiss_menus_for_screenshot(&mut self) {
         self.builtin_text_context_menu = None;
         self.active_context_menus.clear();
         self.inspector.devtools_mut().close_context_menu();
     }
 
-    /// 记录截图结果并向 DevTools toast 推送本地化提示。
     pub(crate) fn record_clipboard_screenshot_feedback(
         &mut self,
         result: Result<(u32, u32), ClipboardScreenshotError>,
@@ -1136,10 +1033,7 @@ mod tests {
     fn context_and_runtime_image_clipboard_round_trip() {
         let rt = make_runtime();
         let rgba: Vec<u8> = vec![
-            255, 0, 0, 255, // red
-            0, 255, 0, 255, // green
-            0, 0, 255, 255, // blue
-            255, 255, 255, 128, // white semi
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 128,
         ];
 
         assert_eq!(rt.try_clipboard_get_image_rgba(), Ok(None));
@@ -1150,7 +1044,6 @@ mod tests {
         );
         assert_eq!(rt.try_clipboard_get_image_rgba(), Ok(Some((2, 2, rgba))));
 
-        // 错误维度应显式返回错误。
         assert!(rt.try_clipboard_set_image_rgba(2, 2, &[1, 2, 3]).is_err());
         assert!(
             rt.context()
@@ -1216,7 +1109,6 @@ mod tests {
 
     #[test]
     fn compute_physical_roi_intercepts_out_of_bounds_before_clamping() {
-        // 完全越界必须报错，严禁被 clamp_roi_physical 静默钳成 1px 边条。
         let out_rect = Rect::new(200.0, 10.0, 40.0, 30.0);
         let err = compute_physical_screenshot_roi(out_rect, 2.0, (320, 240));
         assert_eq!(
@@ -1227,12 +1119,10 @@ mod tests {
             })
         );
 
-        // DPI 缩放下正确向上/向下取整并保留可见子集。
         let partial = Rect::new(10.25, 20.5, 50.0, 40.0);
         let ok = compute_physical_screenshot_roi(partial, 2.0, (320, 240));
         assert_eq!(ok, Ok([20, 41, 101, 80]));
 
-        // 尺寸超过 8192 px 必须显式报错。
         let huge = Rect::new(0.0, 0.0, 4200.0, 100.0);
         let err_dim = compute_physical_screenshot_roi(huge, 2.0, (10000, 10000));
         assert_eq!(
@@ -1263,7 +1153,6 @@ mod tests {
             validate_supported_color_format(Format::R8G8B8A8_UNORM, false),
             Ok(false)
         );
-        // 显式拒绝 HDR 8 bpp 与深度格式。
         assert!(matches!(
             validate_supported_color_format(Format::R16G16B16A16_SFLOAT, false),
             Err(ClipboardScreenshotError::UnsupportedFormat(_))
@@ -1273,10 +1162,9 @@ mod tests {
             Err(ClipboardScreenshotError::UnsupportedFormat(_))
         ));
 
-        // 3x2 BGRA 图，裁剪 [1, 1, 2, 1]。
         let mut src = vec![
-            0, 0, 0, 255, 1, 2, 3, 255, 4, 5, 6, 255, // row 0
-            7, 8, 9, 255, 10, 20, 30, 200, 40, 50, 60, 255, // row 1
+            0, 0, 0, 255, 1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 20, 30, 200, 40, 50, 60,
+            255,
         ];
         assert_eq!(swap_bgra_to_rgba(&mut src), Ok(()));
         let cropped = crop_rgba8_roi(&src, 3, 2, [1, 1, 2, 1]);
@@ -1290,7 +1178,6 @@ mod tests {
         let renderability = WindowRenderability::renderable(640, 480);
         let now = Instant::now();
 
-        // Frame N：发起请求绝不武装捕获。
         assert_eq!(rt.request_region_screenshot(rect, None), Ok(()));
         assert!(rt.has_pending_clipboard_screenshot());
         assert!(!rt.render_captures().is_armed());
@@ -1299,7 +1186,6 @@ mod tests {
             Some(ClipboardScreenshotStage::WaitingMenuDismiss)
         ));
 
-        // Frame N 结束推进到 ReadyToArm，仍不武装捕获。
         assert!(rt.advance_clipboard_screenshot_state(renderability, now));
         assert!(!rt.render_captures().is_armed());
         assert!(matches!(
@@ -1307,7 +1193,6 @@ mod tests {
             Some(ClipboardScreenshotStage::ReadyToArm)
         ));
 
-        // 模拟并发已武装 include_devtools: true 请求：必须延后，绝不合流。
         let dt_req = RenderCaptureRequest {
             mode: unbound_gpu::CaptureMode::Inspect,
             include_devtools: true,
@@ -1325,7 +1210,6 @@ mod tests {
             Some(ClipboardScreenshotStage::ReadyToArm)
         ));
 
-        // Resize 递增 surface_epoch，旧槽位必须显式中止。
         let _ = rt.render_captures_mut().on_surface_resized();
         assert!(rt.advance_clipboard_screenshot_state(renderability, now));
         assert!(!rt.has_pending_clipboard_screenshot());
@@ -1334,7 +1218,6 @@ mod tests {
             Some(&Err(ClipboardScreenshotError::CaptureAbortedResize))
         );
 
-        // 重新发起并在无冲突下完成两帧武装。
         assert_eq!(rt.request_region_screenshot(rect, None), Ok(()));
         assert!(rt.advance_clipboard_screenshot_state(renderability, now));
         assert!(rt.advance_clipboard_screenshot_state(renderability, now));
@@ -1391,7 +1274,6 @@ mod tests {
             ContextMenuScreenshotPolicy::default(),
             ContextMenuScreenshotPolicy::FollowDevTools
         );
-        // FollowDevTools 仅在 DevToolsPolicy::Enabled 时注入，严守 ADR-0074 默认门控。
         assert!(
             ContextMenuScreenshotPolicy::FollowDevTools
                 .injects_context_menu_item(DevToolsPolicy::Enabled)
@@ -1405,7 +1287,6 @@ mod tests {
                 .injects_context_menu_item(DevToolsPolicy::Disabled)
         );
 
-        // Always 在全部 DevToolsPolicy 态下均注入。
         for policy in [
             DevToolsPolicy::Enabled,
             DevToolsPolicy::HotkeyOnly,
@@ -1586,7 +1467,6 @@ mod tests {
             ..DevToolsSnapshot::default()
         };
 
-        // 即使 DevToolsSnapshot 中存在 root 与整页滚动容器，也严禁绕过防全屏溢出守卫。
         assert_eq!(
             resolve_non_world_context_menu_screenshot_geometry(&sem, Some(&snapshot), 1, viewport),
             None
@@ -1596,13 +1476,11 @@ mod tests {
             None
         );
 
-        // 命中合法语义容器边界时，必须保留 DevToolsSnapshot 的真实 visible_clip。
         assert_eq!(
             resolve_non_world_context_menu_screenshot_geometry(&sem, Some(&snapshot), 11, viewport),
             Some((card_rect, Some(partial_clip), false))
         );
 
-        // 若目标节点在 DevToolsSnapshot 中已被完全裁剪，clipped_out 必须为 true。
         let clipped_snapshot = DevToolsSnapshot {
             viewport,
             nodes: vec![make_node(10, card_rect, Some(offscreen_clip))],
@@ -1618,7 +1496,6 @@ mod tests {
             Some((card_rect, Some(offscreen_clip), true))
         );
 
-        // 若 DevToolsSnapshot 无该节点记录，按 (None, false) 兜底。
         assert_eq!(
             resolve_non_world_context_menu_screenshot_geometry(&sem, None, 11, viewport),
             Some((card_rect, None, false))

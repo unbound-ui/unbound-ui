@@ -1,5 +1,3 @@
-//! 集成测试：验证 `InlineBadgeStrip` 与 `DagTable` 的全部外部契约与不变量。
-
 use unbound_gpu::data::PrimType;
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -19,7 +17,6 @@ use unbound_widgets::{
     merge_passthrough_runs_into, recommended_lane_column_width,
 };
 
-/// 等宽模拟文本测量器（每字符 7.0 逻辑像素），提供稳定可重复的几何测试基线。
 fn mono_measure(text: &str) -> f32 {
     text.chars().count() as f32 * 7.0
 }
@@ -67,7 +64,6 @@ fn inline_badge_strip_elides_single_badge_at_140px_end_and_middle_without_bare_e
 #[test]
 fn inline_badge_strip_caps_at_45_percent_folds_by_priority_and_exposes_overflow_rect() {
     let container = Rect::new(20.0, 10.0, 400.0, 32.0);
-    // 45% * 400 = 180px；即使传入 > 0.45 也会被钳制在 0.45。
     let desc = InlineBadgeStripDesc::new(
         container,
         vec![
@@ -88,11 +84,9 @@ fn inline_badge_strip_caps_at_45_percent_folds_by_priority_and_exposes_overflow_
         layout.strip_budget
     );
 
-    // 最高优先级的条目（索引 1: "high-priority"）必须排在首位可见。
     assert!(!layout.visible.is_empty());
     assert_eq!(layout.visible[0].source_index, 1);
 
-    // 溢出 `+N` 胶囊必须存在，返回准确几何矩形与被隐藏条目索引。
     let overflow = layout.overflow.as_ref().expect("expected +N overflow pill");
     assert_eq!(overflow.count, overflow.hidden_indices.len());
     assert_eq!(overflow.label, format!("+{}", overflow.count));
@@ -101,7 +95,6 @@ fn inline_badge_strip_caps_at_45_percent_folds_by_priority_and_exposes_overflow_
     assert!(overflow.hidden_indices.contains(&0));
     assert!(layout.remaining_text_x >= container.origin.x + layout.total_width);
 
-    // 发射后应附带 `+N` 溢出子命中区以挂载 ToolTip / Flyout。
     let out = emit_inline_badge_strip(9001, &desc, &layout, &[], &[]);
     let overflow_key = inline_badge_overflow_node(9001);
     assert!(out.sub_hits.iter().any(|hit| hit.node == overflow_key));
@@ -109,7 +102,7 @@ fn inline_badge_strip_caps_at_45_percent_folds_by_priority_and_exposes_overflow_
 
 #[test]
 fn inline_badge_strip_never_degenerates_to_bare_ellipsis_under_narrow_budget() {
-    let container = Rect::new(0.0, 0.0, 120.0, 28.0); // 45% = 54px
+    let container = Rect::new(0.0, 0.0, 120.0, 28.0);
     let desc = InlineBadgeStripDesc::new(
         container,
         vec![
@@ -117,10 +110,9 @@ fn inline_badge_strip_never_degenerates_to_bare_ellipsis_under_narrow_budget() {
             InlineBadgeItem::new("extremely-long-label-beta").with_priority(5),
         ],
     )
-    .with_max_badge_width(24.0); // 减去 12px 内边距仅剩 12px，连 1 字符 + "..." (28px) 都放不下
+    .with_max_badge_width(24.0);
 
     let layout = measure_inline_badge_strip(&desc, mono_measure);
-    // 单枚无法保留至少 1 字符时不退化为 `"..."`，而是整批折叠为 `+2`。
     assert!(layout.visible.is_empty());
     let overflow = layout.overflow.expect("should fold into +2 capsule");
     assert_eq!(overflow.label, "+2");
@@ -170,7 +162,6 @@ fn dag_table_single_scroll_host_zero_misalignment_and_explicit_persistence() {
     let visible = state.visible_range(&desc, total_rows);
     assert!(!visible.is_empty());
 
-    // 同一行索引在冻结泳道列与各数据列中的 Y 坐标与行高完全一致（0px 错位）。
     for row_idx in visible.clone() {
         let lane_rect = desc.lane_cell_rect(row_idx, state.scroll_y_f64(), lane_w);
         let data0 = desc
@@ -185,7 +176,6 @@ fn dag_table_single_scroll_host_zero_misalignment_and_explicit_persistence() {
         assert_eq!(lane_rect.size.y, DAG_ROW_HEIGHT_BALANCED);
     }
 
-    // 发射输出中单滚动宿主必须显式携带 ADR-0062 `ScrollPersistence`。
     let layout_res = sample_dag_layout();
     let visible_rows: Vec<DagTableRow<'_>> = layout_res
         .rows
@@ -212,20 +202,14 @@ fn dag_table_single_scroll_host_zero_misalignment_and_explicit_persistence() {
     );
     assert_eq!(out.scroll_areas.len(), 1);
     assert_eq!(out.scroll_areas[0].persistence, persistence);
-    // 数据区强制 Solid 纯色底板，严禁 Mica / Acrylic。
     assert_eq!(out.surfaces.len(), 1);
     assert_eq!(
         out.surfaces[0].surface_override,
         Some(SurfaceOverride::Style(SurfaceStyle::Solid))
     );
 
-    // 真实半行滚动与吸顶裁剪硬断言：
-    // 视口主体高 120px（3.75 行）容纳 7 行数据，向下滚动非整行 delta_y = 13.5px 后：
-    // 1) 可见行屏幕 Y 坐标精确平移 `before_y - after_y == delta_y`；
-    // 2) 主体行装饰图元与单元格字形均绑定 `body_rect()` 裁剪节点；
-    // 3) 所有注册行 `HitRegion` 严格落于 `body_rect()` 内（绝不侵入固定表头或溢出表底）。
     let scroll_desc = DagTableDesc::new(
-        Rect::new(10.0, 20.0, 900.0, 152.0), // 表头 32px + 主体 120px
+        Rect::new(10.0, 20.0, 900.0, 152.0),
         vec![
             ColumnSpec::new("Summary", 420.0),
             ColumnSpec::new("Owner", 160.0),
@@ -293,7 +277,6 @@ fn dag_table_single_scroll_host_zero_misalignment_and_explicit_persistence() {
         ControlState::default(),
     );
 
-    // 验证行 1 在发射的 `HitRegion` 中同样精确平移 delta_y。
     let row1_key = dag_row_node(778, 1);
     let before_row1_hit = before_out
         .sub_hits
@@ -314,7 +297,6 @@ fn dag_table_single_scroll_host_zero_misalignment_and_explicit_persistence() {
         after_row1_hit.bounds.origin.y
     );
 
-    // 验证存在等于 `body_rect()` 的裁剪节点，且全部主体行装饰图元与单元格字形均绑定该裁剪节点。
     let expected_body_aabb = body.to_min_max_array();
     let body_clip_idx = after_out
         .clips
@@ -340,7 +322,6 @@ fn dag_table_single_scroll_host_zero_misalignment_and_explicit_persistence() {
         "expected visible row chrome primitives bound to body_clip_idx, got {clipped_row_chrome_count}"
     );
 
-    // 验证所有注册的行 `HitRegion` 严格落于 `body_rect()` 内且不侵入 `header_rect()`。
     let mut row_hit_count = 0usize;
     for row_idx in 0..layout_res.rows.len() {
         let key = dag_row_node(778, row_idx);
@@ -360,7 +341,6 @@ fn dag_table_single_scroll_host_zero_misalignment_and_explicit_persistence() {
         }
     }
     assert!(row_hit_count >= 4);
-    // 第 0 行经半行滚动后被裁剪为可见残片，顶边严格对齐 body.origin.y 且高度小于完整行高。
     let row0_hit = after_out
         .sub_hits
         .iter()
@@ -372,12 +352,10 @@ fn dag_table_single_scroll_host_zero_misalignment_and_explicit_persistence() {
 
 #[test]
 fn dag_table_lane_column_auto_cap_drag_resize_clipping_and_dual_density() {
-    // 宽视口（1200px）下 30 条泳道也必须封顶在 240px。
     assert_eq!(
         recommended_lane_column_width(30, DagTableDensity::Balanced, 1200.0),
         DAG_LANE_COLUMN_AUTO_MAX_WIDTH
     );
-    // 窄视口（450px）下必须封顶在 viewport / 3 = 150px。
     assert!(
         (recommended_lane_column_width(30, DagTableDensity::Balanced, 450.0) - 150.0).abs() < 0.01
     );
@@ -439,21 +417,18 @@ fn dag_table_lane_column_auto_cap_drag_resize_clipping_and_dual_density() {
         &[],
         ControlState::default(),
     );
-    // 必须生成第 0 列裁剪节点与列宽拖拽手柄子命中区。
     assert!(!out.clips.is_empty());
     assert!(
         out.sub_hits
             .iter()
             .any(|hit| hit.node == dag_lane_resize_node(808))
     );
-    // 泳道裁剪框宽度等于当前拖拽后的列宽 300px。
     let lane_clip = out.clips[0];
     assert!((lane_clip.aabb_clip[2] - lane_clip.aabb_clip[0] - 300.0).abs() < 0.01);
 }
 
 #[test]
 fn dag_table_merges_vertical_passthrough_runs_and_enforces_high_contrast_dual_encoding() {
-    // 构造 8 行连续直通竖线（lane 1）以验证纵向游程合并。
     let mut engine = DagLayoutEngine::new();
     let p0 = [DagNodeId(1), DagNodeId(99)];
     let mut nodes_storage = Vec::new();
@@ -487,10 +462,8 @@ fn dag_table_merges_vertical_passthrough_runs_and_enforces_high_contrast_dual_en
         .expect("lane 1 should have a merged passthrough run");
     assert_eq!(lane1_run.start_row, 1);
     assert_eq!(lane1_run.end_row, 8);
-    // 连续 8 行直通竖线被合并为 1 条游程。
     assert_eq!(runs.iter().filter(|r| r.lane == LaneIndex(1)).count(), 1);
 
-    // 验证常规线宽 2.0px 与高对比度 2.5px + 四种几何形态双编码（解析矢量原语）。
     let base_desc = DagTableDesc::new(
         Rect::new(0.0, 0.0, 800.0, 400.0),
         vec![ColumnSpec::new("Summary", 400.0)],
@@ -530,7 +503,6 @@ fn dag_table_merges_vertical_passthrough_runs_and_enforces_high_contrast_dual_en
         ControlState::default(),
     );
 
-    // 验证发射了解析矢量圆弧（HollowRing / DoubleRing）与解析贝塞尔曲线（ForkOut / MergeIn / Diamond）。
     assert!(
         hc_out
             .primitives
@@ -545,7 +517,6 @@ fn dag_table_merges_vertical_passthrough_runs_and_enforces_high_contrast_dual_en
             .any(|p| p.prim_type() == PrimType::Curve),
         "expected analytic Curve primitives for curves and Diamond"
     );
-    // 验证高对比度曲线载荷线宽为 2.5px。
     assert!(
         hc_out
             .payloads
@@ -624,7 +595,6 @@ fn dag_table_maintains_stable_shape_across_hover_and_selection_states() {
         ControlState::default(),
     );
 
-    // ADR-0107 Stable Shape：悬停、单选、多选切换绝不改变总图元数。
     assert_eq!(idle_out.primitives.len(), hovered_out.primitives.len());
     assert_eq!(idle_out.primitives.len(), selected_out.primitives.len());
     assert_eq!(idle_out.primitives.len(), multi_out.primitives.len());
@@ -641,7 +611,6 @@ fn dag_table_state_supports_single_and_extended_selection_and_all_six_events() {
     ];
     let mut state = DagTableState::new();
 
-    // 1. 单击 -> RowClicked + SelectionChanged
     let ev1 = state.click_row(&ids, 1, SelectionModifiers::NONE, SelectionMode::Extended);
     assert_eq!(
         ev1,
@@ -657,7 +626,6 @@ fn dag_table_state_supports_single_and_extended_selection_and_all_six_events() {
         ]
     );
 
-    // 2. Ctrl/Cmd + Click -> 叠加多选
     let ev2 = state.click_row(
         &ids,
         3,
@@ -672,7 +640,6 @@ fn dag_table_state_supports_single_and_extended_selection_and_all_six_events() {
         })
     );
 
-    // 3. Shift + Click -> 从 anchor (40) 到 1 (20) 区间连选
     let ev3 = state.click_row(&ids, 1, SelectionModifiers::SHIFT, SelectionMode::Extended);
     assert_eq!(
         ev3.last(),
@@ -682,7 +649,6 @@ fn dag_table_state_supports_single_and_extended_selection_and_all_six_events() {
         })
     );
 
-    // 4. Shift + ArrowDown -> 从焦点 1 移至 2，anchor 仍为 3，选区变为 [30, 40]
     let ev4 = state.move_focus(&ids, 1, true, SelectionMode::Extended);
     assert_eq!(
         ev4,
@@ -692,7 +658,6 @@ fn dag_table_state_supports_single_and_extended_selection_and_all_six_events() {
         }]
     );
 
-    // 5. Single 模式强制单选
     let ev_single = state.click_row(&ids, 4, SelectionModifiers::PRIMARY, SelectionMode::Single);
     assert_eq!(
         ev_single.last(),
@@ -702,7 +667,6 @@ fn dag_table_state_supports_single_and_extended_selection_and_all_six_events() {
         })
     );
 
-    // 6. RowDoubleClicked
     let ev_dbl = state.double_click_row(&ids, 2);
     assert_eq!(
         ev_dbl,
@@ -712,7 +676,6 @@ fn dag_table_state_supports_single_and_extended_selection_and_all_six_events() {
         })
     );
 
-    // 7. RowContextMenuRequested
     let ev_ctx = state.context_menu_row(&ids, 0, Vec2::new(120.0, 48.0), SelectionMode::Extended);
     assert_eq!(
         ev_ctx.last(),
@@ -723,7 +686,6 @@ fn dag_table_state_supports_single_and_extended_selection_and_all_six_events() {
         })
     );
 
-    // 8. RowHoverChanged
     assert_eq!(
         state.set_hovered(Some(DagNodeId(30))),
         Some(DagTableEvent::RowHoverChanged {
@@ -732,9 +694,8 @@ fn dag_table_state_supports_single_and_extended_selection_and_all_six_events() {
     );
     assert_eq!(state.set_hovered(Some(DagNodeId(30))), None);
 
-    // 9. ScrollNearEnd
     let desc = DagTableDesc::new(
-        Rect::new(0.0, 0.0, 600.0, 192.0), // 表头 32 + 主体 160（5 行）
+        Rect::new(0.0, 0.0, 600.0, 192.0),
         vec![ColumnSpec::new("Summary", 400.0)],
         ScrollPersistence::Ephemeral,
     )
@@ -748,7 +709,6 @@ fn dag_table_state_supports_single_and_extended_selection_and_all_six_events() {
             ..
         }) if remaining_rows <= 10
     ));
-    // 同一 total_rows 下重复滚动不刷屏。
     assert_eq!(state.scroll_by_f64(&desc, 100, 32.0), None);
 }
 
@@ -762,7 +722,6 @@ fn row_emphasis_exposes_distinct_visual_semantics_and_reexports_are_domain_agnos
     assert_eq!(RowEmphasis::Muted.text_token(), Token::TEXT_SECONDARY);
     assert!(RowEmphasis::Muted.text_opacity() < RowEmphasis::Normal.text_opacity());
 
-    // 核实重导出的 `DagEdgeSegment::TruncatedJump` 预留变体可用。
     let jump = DagEdgeSegment::TruncatedJump {
         lane: LaneIndex(0),
         color: LaneColorSlot(0),
@@ -819,7 +778,6 @@ fn dag_table_transparent_background_omits_solid_base_and_falls_back_in_high_cont
             .any(|s| s.surface_override == Some(SurfaceOverride::Style(SurfaceStyle::Translucent))),
         "transparent mode should emit SurfaceStyle::Translucent override"
     );
-    // 全屏表底与每行不透明底板均已省略，图元数应严格小于默认实底模式（至少少 1 + visible_rows）。
     let solid_out = emit_dag_table(
         2001,
         &solid_desc,
@@ -835,7 +793,6 @@ fn dag_table_transparent_background_omits_solid_base_and_falls_back_in_high_cont
         "transparent mode should omit full-rect surface and per-row opaque base fills"
     );
 
-    // 透底模式下仍保留 1px 表头底线与选中态指示条，且表头底色切换为半透明 `CHROME_SURFACE`。
     assert!(
         trans_out
             .primitives
@@ -844,7 +801,6 @@ fn dag_table_transparent_background_omits_solid_base_and_falls_back_in_high_cont
         "transparent mode header should use Token::CHROME_SURFACE"
     );
 
-    // 高对比度模式开启时，即使 `transparent_background = true` 也必须强制回退至实底。
     let hc_trans_desc = transparent_desc.with_high_contrast(true);
     let hc_trans_out = emit_dag_table(
         2001,
@@ -884,7 +840,6 @@ fn merge_passthrough_runs_into_matches_allocating_version_and_reuses_scratch() {
     let expected = merge_passthrough_runs(&rows);
     let mut scratch = DagPassthroughScratch::new();
     let mut actual = Vec::new();
-    // 连续复用两次，验证清空与残留状态隔离。
     merge_passthrough_runs_into(&rows, &mut scratch, &mut actual);
     assert_eq!(actual, expected);
 

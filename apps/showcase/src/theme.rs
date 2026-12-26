@@ -1,27 +1,15 @@
-//! 展台主题：直接沿用框架的 Windows 11 默认主题（含浅色、深色与高对比度三态）。
-//!
-//! 展台不再维护自己的 Material 色板——那会让「框架默认长什么样」和
-//! 「展台长什么样」分叉，演示反而掩盖了 Win11 的层次。这里只做一层薄适配：
-//! 把 `unbound_theme::ThemeSet::default_set()`（Win11 Fluent + 蓝色强调色）
-//! 打包成 GPU 查找表，供页面按 [`ThemeKind`]（`Light` / `Dark` / `HighContrast`）无损取用。
-//!
-//! 颜色仍以语义 token 表达，图元只携带 token 下标，因此切换主题不重传图元。
-
 use unbound_theme::{Palette, ThemeKind, ThemeLut, ThemeSet};
 
-/// 框架默认主题集（Windows 11 Fluent + 蓝色强调色）。
 #[must_use]
 pub fn theme_set() -> ThemeSet {
     ThemeSet::default_set()
 }
 
-/// 透传原生 [`ThemeKind`]（`Light` / `Dark` / `HighContrast`）。
 #[must_use]
 pub const fn kind(theme: ThemeKind) -> ThemeKind {
     theme
 }
 
-/// 将二元深浅色布尔标志映射为 [`ThemeKind`]。
 #[must_use]
 pub const fn from_dark(dark: bool) -> ThemeKind {
     if dark {
@@ -31,19 +19,16 @@ pub const fn from_dark(dark: bool) -> ThemeKind {
     }
 }
 
-/// 判断给定主题是否采用深色底板（`Dark` 与 `HighContrast` 均为深色底板）。
 #[must_use]
 pub const fn is_dark(theme: ThemeKind) -> bool {
     !matches!(theme, ThemeKind::Light)
 }
 
-/// 对应 [`ThemeKind`] 的调色板。
 #[must_use]
 pub fn palette(theme: ThemeKind) -> Palette {
     theme_set().palette(kind(theme)).clone()
 }
 
-/// 对应 [`ThemeKind`] 的 4 KiB 颜色查找表。
 #[must_use]
 pub fn lut(theme: ThemeKind) -> ThemeLut {
     ThemeLut::from_palette(&palette(theme))
@@ -75,12 +60,10 @@ mod tests {
         let light = lut(ThemeKind::Light);
         let dark = lut(ThemeKind::Dark);
         let high_contrast = lut(ThemeKind::HighContrast);
-        // Win11 `SolidBackgroundFillColorBase`：浅色 #F3F3F3，深色 #202020。
         let light_surface = light.color(Token::SURFACE).to_array();
         let dark_surface = dark.color(Token::SURFACE).to_array();
         assert!((srgb8(light_surface[0]) - 243.0).abs() < 1.0);
         assert!((srgb8(dark_surface[0]) - 32.0).abs() < 1.0);
-        // 高对比度主题须与常规深色/浅色区分，不得被有损折叠。
         assert_ne!(
             high_contrast.color(Token::SURFACE).to_array(),
             light_surface

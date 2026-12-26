@@ -1,9 +1,3 @@
-//! 工作区窗口外壳基础组件：6 级标准 Z 序、壳层融合热区互补布局、沉浸顶栏折叠状态机、
-//! 窄分屏标签溢出与级联 `top_inset` 渲染辅助。
-//!
-//! 本模块保持零平台与零 GPU 依赖，作为 `unbound-widgets` 基础设施模块（位于
-//! `ALLOWED_BARE_MODS`），供 `unbound-app::WorkspaceWindowShell` 及无头集成测试直接复用。
-
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode};
 use unbound_anim::{MotionCategory, MotionPolicy};
@@ -48,30 +42,15 @@ use crate::{
     WidgetInputEvent, WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
 };
 
-// ============================================================================
-// 1. 6 级窗口标准 Z 序插槽契约
-// ============================================================================
-
-/// L0：工作区窗格主体、分屏分隔条与内嵌标签栏的基准 Z 值。
 pub const WORKSPACE_Z_PANE: u16 = 200;
 
-/// L1：单窗格壳层融合标题栏标签条的基准 Z 值。
 pub const WORKSPACE_Z_FUSED_TAB_STRIP: u16 = 520;
 
-/// L2：停靠预览叠加层（`DockingOverlay`）的基准 Z 值。
 pub const WORKSPACE_Z_DOCKING_OVERLAY: u16 = 620;
 
-/// L4：窗口级全幅内容覆盖层（`WindowContentOverlay`）在 [`unbound_abi::LayerTier::PageChrome`] 内的命名偏移。
-///
-/// 偏移一个完整 `PAGE_CHROME_STRIDE`（`128`），严格高于常规 `PageChrome` 第 0 代槽位（`1024..=1151`），
-/// 同时为上层避让（`z + 128`）与 `ImmersiveStage` 留出充裕空间。
 pub const WORKSPACE_Z_WINDOW_CONTENT_OVERLAY_OFFSET: u16 =
     unbound_abi::LayerTier::PAGE_CHROME_STRIDE;
 
-/// L4：窗口级全幅内容覆盖层（`WindowContentOverlay`）的基准 Z 值。
-///
-/// 派生自 [`unbound_abi::LayerTier::PAGE_CHROME_BASE`] + [`WORKSPACE_Z_WINDOW_CONTENT_OVERLAY_OFFSET`]
-/// （`1024 + 128 = 1152`），彻底迁出 `1000..=1023` 哨兵间隙。
 pub const WORKSPACE_Z_WINDOW_CONTENT_OVERLAY: u16 =
     unbound_abi::LayerTier::PAGE_CHROME_BASE + WORKSPACE_Z_WINDOW_CONTENT_OVERLAY_OFFSET;
 
@@ -89,94 +68,61 @@ const _: () = {
     );
 };
 
-/// L4：标题栏 L1 系统控制按钮（最小化 / 最大化 / 关闭）的基准 Z 值（与 `TITLE_BAR_CAPTION_Z` 对齐）。
 pub const WORKSPACE_Z_TITLE_BAR_CONTROLS: u16 = TITLE_BAR_CAPTION_Z;
 
-/// L5：模态弹窗、右键菜单、溢出下拉清单与工具提示的基准 Z 值（对齐 `LayerTier::TransientPopup` 区间）。
 pub const WORKSPACE_Z_MODAL_POPUP: u16 = unbound_abi::LayerTier::TRANSIENT_POPUP_BASE + 6000;
 
-/// 窄分屏下标签栏单标签最小宽度钳制值（140dp）。
 pub const WORKSPACE_TAB_MIN_WIDTH: f32 = TAB_MIN_WIDTH;
 
-/// 标签栏单标签最大宽度钳制值（240dp）。
 pub const WORKSPACE_TAB_MAX_WIDTH: f32 = TAB_MAX_WIDTH;
 
-/// 固定标签（Pinned Tab）的最小/纯图标紧凑宽度（逻辑像素）。
 pub const WORKSPACE_PINNED_TAB_WIDTH: f32 = 56.0;
 
-/// 固定标签（Pinned Tab）带标题时的自适应最大宽度（逻辑像素）。
 const WORKSPACE_PINNED_TAB_MAX_WIDTH: f32 = 132.0;
 
-/// 固定标签区与普通标签区之间的垂直分隔线槽宽（含两侧留白，逻辑像素）。
 pub const WORKSPACE_PINNED_DIVIDER_GAP: f32 = 9.0;
 
-/// 水平标签条内色彩组胶囊头最小宽度（无标题纯色圆点胶囊，逻辑像素）。
 pub const WORKSPACE_COLOR_GROUP_HEADER_MIN_WIDTH: f32 = 24.0;
 
-/// 水平标签条内色彩组胶囊头最大宽度（带标题胶囊，逻辑像素，兼容 CJK 中文标题）。
 pub const WORKSPACE_COLOR_GROUP_HEADER_MAX_WIDTH: f32 = 168.0;
 
-/// 水平标签条内色彩组胶囊头右侧间距（逻辑像素）。
 pub const WORKSPACE_COLOR_GROUP_HEADER_GAP: f32 = 4.0;
 
-/// 展开态色彩组成员标签顶部组色提示条高度（逻辑像素）。
 pub const WORKSPACE_COLOR_GROUP_BAR_HEIGHT: f32 = 2.0;
 
-/// 溢出下拉清单触发按钮宽度（逻辑像素）。
 pub const WORKSPACE_OVERFLOW_BUTTON_WIDTH: f32 = 28.0;
 
-/// 溢出下拉清单触发按钮高度（逻辑像素）。
 pub const WORKSPACE_OVERFLOW_BUTTON_HEIGHT: f32 = 28.0;
 
-/// 左端常驻「搜索/选择标签页」下拉按钮宽度（逻辑像素）。
 pub const WORKSPACE_TAB_LIST_BUTTON_WIDTH: f32 = 28.0;
 
-/// 溢出态左右横向滚动 `<` / `>` 按钮宽度（逻辑像素，对齐 Windows Terminal 紧凑样式）。
 pub const WORKSPACE_SCROLL_BUTTON_WIDTH: f32 = 24.0;
 
-/// 融合态“+”新建标签按钮宽度（逻辑像素）。
 pub const WORKSPACE_ADD_BUTTON_WIDTH: f32 = 28.0;
 
-/// 水平标签栏尾随 `+ | v` 下拉菜单按钮宽度（逻辑像素，对齐 [`TAB_ADD_DROPDOWN_WIDTH`]）。
 pub const WORKSPACE_ADD_DROPDOWN_WIDTH: f32 = TAB_ADD_DROPDOWN_WIDTH;
 
-/// 标签条内按钮间距（逻辑像素）。
 pub const WORKSPACE_STRIP_BUTTON_GAP: f32 = 4.0;
 
-/// 沉浸式单窗格顶栏默认悬停顶边唤出厚度（逻辑像素）。
 pub const DEFAULT_CHROME_EDGE_TRIGGER_DP: f32 = 6.0;
 
-/// 沉浸式单窗格顶栏指针离开后的停顿时长（700ms）。
 pub const DEFAULT_CHROME_COLLAPSE_DWELL_MS: u64 = 700;
 
-/// 沉浸式单窗格顶栏停顿结束后的平滑淡出时长（500ms）。
 pub const DEFAULT_CHROME_COLLAPSE_FADE_MS: u64 = 500;
 
-/// 沉浸式单窗格顶栏悬停顶边滑出展开时长（160ms）。
 pub const DEFAULT_CHROME_SLIDE_IN_MS: u64 = 160;
 
-/// 窗口标准 6 级 Z 序插槽枚举。
-///
-/// 严格固化以下递增顺序：
-/// `WorkspacePane < FusedTabStrip < DockingOverlay < TitleBarControls < WindowContentOverlay < ModalPopup`。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum WorkspaceZLayer {
-    /// L0：工作区窗格、分屏分隔条与内嵌标签栏。
     WorkspacePane = 0,
-    /// L1：单窗格壳层融合标题栏标签条。
     FusedTabStrip = 1,
-    /// L2：停靠预览叠加层（`DockingOverlay`）。
     DockingOverlay = 2,
-    /// L3：标题栏 L1 系统控制钮（最小化 / 最大化 / 关闭）。
     TitleBarControls = 3,
-    /// L4：窗口级内容覆盖层（`WindowContentOverlay`，位于 `LayerTier::PageChrome` 合法区间）。
     WindowContentOverlay = 4,
-    /// L5：模态弹窗、上下文菜单、溢出清单与 Tooltip。
     ModalPopup = 5,
 }
 
 impl WorkspaceZLayer {
-    /// 全部 6 个标准 Z 序插槽（按从底到顶严格递增排列）。
     pub const ALL: [Self; 6] = [
         Self::WorkspacePane,
         Self::FusedTabStrip,
@@ -186,7 +132,6 @@ impl WorkspaceZLayer {
         Self::ModalPopup,
     ];
 
-    /// 返回该插槽对应的图元基准深度值。
     #[must_use]
     pub const fn z_base(self) -> u16 {
         match self {
@@ -199,11 +144,6 @@ impl WorkspaceZLayer {
         }
     }
 
-    /// 返回该插槽对应的命中测试层（`HitRegion::layer`）。
-    ///
-    /// `L0..=L4` 共享 `BUTTON_LAYER (1)` 并依靠严格递增的 `z_base` 仲裁，
-    /// 使 `L3 WindowContentOverlay (660)` 自然压住 `L0/L1` 且低于 `L4 TitleBarControls (704)`；
-    /// `L5 ModalPopup` 位于更高的 `layer = 2`，压住包括标题栏控制钮在内的全部下层。
     #[must_use]
     pub const fn hit_layer(self) -> unbound_input::HitLayer {
         match self {
@@ -213,27 +153,17 @@ impl WorkspaceZLayer {
         }
     }
 
-    /// 判断本层级激活时是否应当屏蔽底层工作区（分屏分隔条与标签页）交互。
     #[must_use]
     pub const fn blocks_workspace_interaction(self) -> bool {
         matches!(self, Self::WindowContentOverlay | Self::ModalPopup)
     }
 }
 
-// ============================================================================
-// 2. 沉浸式单窗格顶栏折叠状态机（700ms 停顿 + 500ms 淡出）
-// ============================================================================
-
-/// 沉浸式单窗格顶栏折叠配置。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChromeCollapseConfig {
-    /// 折叠态下指针悬停窗口顶边触发滑出的热区高度（dp，默认 `6.0`）。
     pub edge_trigger_height: f32,
-    /// 指针离开顶栏后的停顿保持时长（毫秒，默认 `700`）。
     pub dwell_ms: u64,
-    /// 停顿结束后淡出至完全折叠的过渡时长（毫秒，默认 `500`）。
     pub fade_out_ms: u64,
-    /// 从折叠态悬停顶边滑出的展开时长（毫秒，默认 `160`）。
     pub slide_in_ms: u64,
 }
 
@@ -248,38 +178,25 @@ impl Default for ChromeCollapseConfig {
     }
 }
 
-/// 沉浸式单窗格顶栏所处的生命周期阶段。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ChromeCollapsePhase {
-    /// 完全展开并可见（默认状态）。
     #[default]
     Expanded,
-    /// 指针已离开顶栏，正在执行 `700ms` 停顿倒计时。
     Holding,
-    /// 停顿结束，正在执行 `500ms` 淡出隐藏过渡。
     FadingOut,
-    /// 已完全折叠收起，仅保留顶边 `edge_trigger_height` 悬停唤出热区。
     Collapsed,
 }
 
-/// 沉浸式单窗格顶栏折叠状态机驱动上下文。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ChromeCollapseInput {
-    /// 当前是否允许单窗格顶栏折叠（来自策略或外壳配置）。
     pub allow_chrome_collapse: bool,
-    /// 工作区当前是否处于多窗格分屏状态（分屏时强制自动展开）。
     pub is_split: bool,
-    /// 当前是否处于拖拽或停靠预览期间（拖拽停靠期强制展开）。
     pub drag_docking_active: bool,
-    /// 当前是否有顶栏关联菜单/溢出清单打开（打开时保持展开）。
     pub popup_open: bool,
-    /// 当前指针逻辑坐标（未知时为 `None`）。
     pub pointer_pos: Option<Vec2>,
-    /// 顶栏完全展开时的高度（dp）。
     pub full_bar_height: f32,
 }
 
-/// 沉浸式单窗格顶栏折叠状态机。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChromeCollapseState {
     config: ChromeCollapseConfig,
@@ -296,7 +213,6 @@ impl Default for ChromeCollapseState {
 }
 
 impl ChromeCollapseState {
-    /// 使用指定配置构造默认处于展开态的状态机。
     #[must_use]
     pub const fn new(config: ChromeCollapseConfig) -> Self {
         Self {
@@ -308,54 +224,45 @@ impl ChromeCollapseState {
         }
     }
 
-    /// 获取当前配置。
     #[must_use]
     pub const fn config(&self) -> ChromeCollapseConfig {
         self.config
     }
 
-    /// 更新折叠配置。
     pub fn set_config(&mut self, config: ChromeCollapseConfig) {
         self.config = config;
     }
 
-    /// 返回当前所处阶段。
     #[must_use]
     pub const fn phase(&self) -> ChromeCollapsePhase {
         self.phase
     }
 
-    /// 返回当前阶段已累计毫秒数。
     #[must_use]
     pub const fn phase_elapsed_ms(&self) -> f32 {
         self.phase_elapsed_ms
     }
 
-    /// 返回当前顶栏视觉不透明度（`0.0..=1.0`）。
     #[must_use]
     pub const fn opacity(&self) -> f32 {
         self.opacity
     }
 
-    /// 返回当前顶栏滑出进度（`0.0` 为完全收起，`1.0` 为完全展开）。
     #[must_use]
     pub const fn slide_progress(&self) -> f32 {
         self.slide_progress
     }
 
-    /// 当前是否处于完全折叠态。
     #[must_use]
     pub const fn is_collapsed(&self) -> bool {
         matches!(self.phase, ChromeCollapsePhase::Collapsed)
     }
 
-    /// 计算当前应占用的可见高度（dp）。
     #[must_use]
     pub fn visible_height(&self, full_height: f32) -> f32 {
         full_height.max(0.0) * self.slide_progress.clamp(0.0, 1.0)
     }
 
-    /// 强制立即展开并重置计时器（用于分屏切换、拖拽停靠或用户唤出）。
     pub fn force_expand(&mut self) {
         self.phase = ChromeCollapsePhase::Expanded;
         self.phase_elapsed_ms = 0.0;
@@ -363,14 +270,10 @@ impl ChromeCollapseState {
         self.slide_progress = 1.0;
     }
 
-    /// 按帧步进状态机（`dt_ms` 为本帧经过的毫秒数）。
-    ///
-    /// 返回状态或视觉参数是否发生变化，供外层决定是否触发重绘。
     pub fn advance(&mut self, dt_ms: f32, input: ChromeCollapseInput) -> bool {
         let prev = *self;
         let dt = dt_ms.max(0.0);
 
-        // 策略关闭、进入分屏、拖拽停靠期或弹出菜单激活时，强制立即展开。
         if !input.allow_chrome_collapse
             || input.is_split
             || input.drag_docking_active
@@ -408,7 +311,6 @@ impl ChromeCollapseState {
                 }
             }
             ChromeCollapsePhase::Expanded => {
-                // 若仍在滑出过渡中，先推进到 1.0。
                 if self.slide_progress < 1.0 {
                     if self.config.slide_in_ms == 0 {
                         self.slide_progress = 1.0;
@@ -422,7 +324,6 @@ impl ChromeCollapseState {
                     self.opacity = 1.0;
                 }
 
-                // 指针离开顶栏区域后，进入 700ms 停顿计时阶段。
                 if !pointer_in_bar {
                     self.phase = ChromeCollapsePhase::Holding;
                     self.phase_elapsed_ms = 0.0;
@@ -473,51 +374,28 @@ impl ChromeCollapseState {
     }
 }
 
-// ============================================================================
-// 3. 壳层融合热区互补布局与窄分屏标签溢出几何
-// ============================================================================
-
-/// 工作区标签所属色彩组的紧凑展示元数据（供水平与垂直标签栏共用）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkspaceTabColorGroupTag {
-    /// 对应 `unbound_workspace::ColorGroupId` 的原始数值键。
     pub color_group_id: u64,
-    /// 分组展示标题（可为空，空时以纯色圆点胶囊展示）。
     pub title: String,
-    /// 分组在当前主题下的 RGBA8 语义色。
     pub rgba: [u8; 4],
-    /// 是否处于折叠态（折叠时隐藏组内成员卡片，仅保留分组胶囊头）。
     pub collapsed: bool,
 }
 
-/// Visual item descriptor for a single workspace tab in horizontal or vertical tab strips.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkspaceTabVisualItem {
-    /// Raw slot identifier corresponding to `unbound_workspace::SlotId`.
     pub slot_id: u64,
-    /// Display title of the tab.
     pub title: String,
-    /// Whether this tab is active.
     pub active: bool,
-    /// Whether this tab is pinned.
     pub pinned: bool,
-    /// Whether this tab shows a close button.
     pub closable: bool,
-    /// Whether this tab represents a nested workbench.
     pub is_nested: bool,
-    /// Whether this tab shows a dirty indicator dot.
     pub dirty: bool,
-    /// Optional compact text badge on the right side of the tab.
     pub badge: Option<String>,
-    /// Optional tab color group metadata.
     pub color_group: Option<WorkspaceTabColorGroupTag>,
-    /// Per-tab content opacity (`0.0..=1.0`, default `1.0`).
     pub opacity: f32,
-    /// 统一前置图标槽位（支持 `FluentIcon`、`FluentColorIcon`、`DuotonePreset` 等）。
     pub icon: WidgetIcon,
-    /// Optional overlay icon badge rendered at full relative opacity (`1.0`).
     pub icon_badge: Option<(FluentIcon, Option<Token>)>,
-    /// 标签卡片外缘的可选 `1.5px` 语义高亮描边颜色令牌。
     pub border_highlight: Option<Token>,
 }
 
@@ -542,7 +420,6 @@ impl Default for WorkspaceTabVisualItem {
 }
 
 impl WorkspaceTabVisualItem {
-    /// Construct a default closable workspace tab item (`opacity: 1.0`, `icon_badge: None`).
     #[must_use]
     pub fn new(slot_id: u64, title: impl Into<String>) -> Self {
         Self {
@@ -562,48 +439,41 @@ impl WorkspaceTabVisualItem {
         }
     }
 
-    /// 设置标签页统一前置图标（支持 `FluentIcon`、`FluentColorIcon`、`DuotonePreset`、`WidgetIcon` 等）。
     #[must_use]
     pub fn with_icon(mut self, icon: impl Into<WidgetIcon>) -> Self {
         self.icon = icon.into();
         self
     }
 
-    /// 返回当前标签页实际生效的前置图标。
     #[must_use]
     pub fn effective_icon(&self) -> WidgetIcon {
         self.icon.clone()
     }
 
-    /// Set optional compact text badge.
     #[must_use]
     pub fn with_badge(mut self, badge: Option<String>) -> Self {
         self.badge = badge;
         self
     }
 
-    /// Set optional tab color group metadata.
     #[must_use]
     pub fn with_color_group(mut self, color_group: Option<WorkspaceTabColorGroupTag>) -> Self {
         self.color_group = color_group;
         self
     }
 
-    /// Configure per-tab content opacity (`0.0..=1.0`).
     #[must_use]
     pub fn with_opacity(mut self, opacity: f32) -> Self {
         self.opacity = opacity.clamp(0.0, 1.0);
         self
     }
 
-    /// Configure an optional overlay icon badge rendered at full relative opacity.
     #[must_use]
     pub const fn with_icon_badge(mut self, badge: Option<(FluentIcon, Option<Token>)>) -> Self {
         self.icon_badge = badge;
         self
     }
 
-    /// 配置标签卡片外缘的可选语义高亮描边颜色令牌。
     #[must_use]
     pub const fn with_border_highlight(mut self, border: Option<Token>) -> Self {
         self.border_highlight = border;
@@ -611,11 +481,6 @@ impl WorkspaceTabVisualItem {
     }
 }
 
-/// 为未命名的嵌套工作台推导动态默认标题。
-///
-/// - 有非空首标签且 `total_leaf_count > 1`：返回 `format!("{} +{}", title, total_leaf_count - 1)`；
-/// - 有非空首标签且 `total_leaf_count <= 1`：返回首标签标题；
-/// - 无标题或仅空白字符：返回 `format!("Workbench · {}", total_leaf_count)`。
 #[must_use]
 pub fn format_unnamed_nested_title(
     first_leaf_title: Option<&str>,
@@ -629,61 +494,51 @@ pub fn format_unnamed_nested_title(
     }
 }
 
-/// 单个工作区标签的确定性子热区键派生函数（标签卡片主体）。
 #[must_use]
 pub const fn workspace_tab_card_node(group_key: u64, slot_id: u64) -> u64 {
     group_key ^ 0x5753_5443_0000_0000u64 ^ slot_id.wrapping_mul(0x9E37_79B9_7F4A_7C15u64) ^ 0x11
 }
 
-/// 单个工作区标签关闭按钮（`×`）的确定性子热区键派生函数。
 #[must_use]
 pub const fn workspace_tab_close_node(group_key: u64, slot_id: u64) -> u64 {
     group_key ^ 0x5753_5458_0000_0000u64 ^ slot_id.wrapping_mul(0x9E37_79B9_7F4A_7C15u64) ^ 0x22
 }
 
-/// 工作区标签栏左端常驻「搜索/选择标签页」下拉按钮的确定性节点键。
 #[must_use]
 pub const fn workspace_tab_list_node(group_key: u64) -> u64 {
     group_key ^ 0x5753_4F56_0000_0033u64
 }
 
-/// 工作区标签栏溢出态左侧 `<` 横向滚动按钮的确定性节点键。
 #[must_use]
 pub const fn workspace_tab_scroll_left_node(group_key: u64) -> u64 {
     group_key ^ 0x5753_534C_0000_0034u64
 }
 
-/// 工作区标签栏溢出态右侧 `>` 横向滚动按钮的确定性节点键。
 #[must_use]
 pub const fn workspace_tab_scroll_right_node(group_key: u64) -> u64 {
     group_key ^ 0x5753_5352_0000_0035u64
 }
 
-/// 兼容旧名：工作区标签栏「搜索/选择标签页」下拉按钮的确定性节点键。
 #[must_use]
 pub const fn workspace_tab_overflow_node(group_key: u64) -> u64 {
     workspace_tab_list_node(group_key)
 }
 
-/// 工作区标签栏末尾 `+` 新建标签按钮的确定性节点键。
 #[must_use]
 pub const fn workspace_tab_add_node(group_key: u64) -> u64 {
     group_key ^ 0x5753_4144_0000_0044u64
 }
 
-/// 工作区标签栏尾随 `+ | v` 下拉菜单按钮的确定性节点键（水平与垂直形态共用）。
 #[must_use]
 pub const fn workspace_tab_add_dropdown_node(group_key: u64) -> u64 {
     group_key ^ 0x5753_4452_0000_0045u64
 }
 
-/// 溢出下拉清单单个菜单项的确定性节点键。
 #[must_use]
 pub const fn workspace_overflow_item_node(group_key: u64, slot_id: u64) -> u64 {
     group_key ^ 0x5753_4F49_0000_0000u64 ^ slot_id.wrapping_mul(0x517C_C1B7_2722_0A95u64) ^ 0x55
 }
 
-/// 单个标签色彩组折叠胶囊头的确定性子热区键派生函数。
 #[must_use]
 pub const fn workspace_color_group_header_node(group_key: u64, color_group_id: u64) -> u64 {
     group_key
@@ -692,7 +547,6 @@ pub const fn workspace_color_group_header_node(group_key: u64, color_group_id: u
         ^ 0x66
 }
 
-/// 垂直标签栏色彩组标题头右侧「组内新建标签 (`+`)」按钮的确定性节点键。
 #[must_use]
 pub const fn workspace_color_group_add_node(group_key: u64, color_group_id: u64) -> u64 {
     group_key
@@ -701,7 +555,6 @@ pub const fn workspace_color_group_add_node(group_key: u64, color_group_id: u64)
         ^ 0x77
 }
 
-/// 垂直标签栏色彩组标题头右侧「编辑分组 (`✎`)」按钮的确定性节点键。
 #[must_use]
 pub const fn workspace_color_group_edit_node(group_key: u64, color_group_id: u64) -> u64 {
     group_key
@@ -710,35 +563,27 @@ pub const fn workspace_color_group_edit_node(group_key: u64, color_group_id: u64
         ^ 0x88
 }
 
-/// 色彩组内置 Fluent 2 语义色盘预设数量（9 色）。
 pub const WORKSPACE_COLOR_GROUP_PALETTE_LEN: usize = 9;
 
-/// 按 Edge / Fluent 2 双主题语义色盘返回第 `index` 个预设色（直接委托 `TabGroupColor::presets()` 单一事实源）。
 #[must_use]
 pub const fn workspace_color_group_preset_rgba(index: usize, dark_mode: bool) -> [u8; 4] {
     TabGroupColor::presets()[index % WORKSPACE_COLOR_GROUP_PALETTE_LEN].rgba(dark_mode)
 }
 
-/// 慢拖成组预览契约：同时标注被拖标签与目标标签，并以同一语义色绘制 `2px` 高亮边框。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorkspaceGroupMergePreview {
-    /// 正在拖拽的源标签槽位 ID。
     pub dragged_slot_id: u64,
-    /// 被悬停的目标标签槽位 ID。
     pub target_slot_id: u64,
-    /// 即将创建的新组色或目标已有组的 RGBA8 颜色。
     pub rgba: [u8; 4],
 }
 
 impl WorkspaceGroupMergePreview {
-    /// 判断指定槽位是否属于当前双 Tab 合并预览对象。
     #[must_use]
     pub const fn matches_slot(self, slot_id: u64) -> bool {
         self.dragged_slot_id == slot_id || self.target_slot_id == slot_id
     }
 }
 
-/// 返回第 `index` 个预设色的英文无障碍与展示名称。
 #[must_use]
 pub const fn workspace_color_group_preset_name(index: usize) -> &'static str {
     match index % WORKSPACE_COLOR_GROUP_PALETTE_LEN {
@@ -754,7 +599,6 @@ pub const fn workspace_color_group_preset_name(index: usize) -> &'static str {
     }
 }
 
-/// 根据色彩组药丸底色计算高对比度前景字色（浅色高明度药丸返回深炭黑，深色饱和药丸返回纯白）。
 #[must_use]
 pub fn workspace_color_group_contrast_fg(bg_rgba: [u8; 4]) -> [u8; 4] {
     let luma = 0.299 * f32::from(bg_rgba[0])
@@ -767,96 +611,55 @@ pub fn workspace_color_group_contrast_fg(bg_rgba: [u8; 4]) -> [u8; 4] {
     }
 }
 
-/// 水平标签条内单个色彩组胶囊头的布局结果。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColorGroupHeaderLayout {
-    /// 对应 `unbound_workspace::ColorGroupId` 的原始数值键。
     pub color_group_id: u64,
-    /// 分组展示标题（可为空）。
     pub title: String,
-    /// 分组在当前主题下的 RGBA8 语义色。
     pub rgba: [u8; 4],
-    /// 是否处于折叠态。
     pub collapsed: bool,
-    /// 组内是否包含当前激活标签（折叠态下用于在胶囊头上保留激活强调态）。
     pub contains_active: bool,
-    /// 组内成员标签总数。
     pub member_count: usize,
-    /// 组首成员在 `items` 切片中的起始下标。
     pub first_item_index: usize,
-    /// 分组胶囊头在视口内的可见裁剪矩形（不可见时宽或高为 0）。
     pub rect: Rect,
 }
 
-/// 标签条几何布局计算结果（融合态与分屏内嵌态共用）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkspaceTabStripLayout {
-    /// 标签条整体可用边界。
     pub bounds: Rect,
-    /// 标签卡片实际裁剪视口（扣除右侧溢出按钮与 `+` 按钮）。
     pub viewport_rect: Rect,
-    /// 当前生效的单标签宽度（遵循 [`TabSizingSettings`] 的 `Adaptive` 或 `Fixed` 策略）。
     pub effective_tab_width: f32,
-    /// 所有标签卡片排布后的总宽度。
     pub total_content_width: f32,
-    /// 最大可横向滚动偏移。
     pub max_scroll_x: f32,
-    /// 当前是否发生窄分屏横向溢出。
     pub is_overflowing: bool,
-    /// 钳制后的实际横向滚动偏移。
     pub scroll_x: f32,
-    /// 使当前激活标签完整落入可视区所需的横向滚动偏移（未溢出或已完全可见时等于 `scroll_x`）。
     pub active_reveal_scroll_x: f32,
-    /// 每个标签的可见裁剪卡片矩形（不可见或折叠隐藏时宽为 0）。
     pub tab_rects: Vec<Rect>,
-    /// 每个标签的独立 `×` 关闭钮矩形（无关闭钮或空间不足时为 `None`）。
     pub close_rects: Vec<Option<Rect>>,
-    /// 所有标签色彩组胶囊头的布局列表（按标签栏从左到右出现顺序排列）。
     pub color_group_headers: Vec<ColorGroupHeaderLayout>,
-    /// 展开态色彩组贯穿胶囊头与全部连续成员的连续 `2px` 顶部组色连线 `(rect, rgba)`。
     pub color_group_bars: Vec<(Rect, [u8; 4])>,
-    /// 最后一个固定标签与第一个普通标签之间的垂直分隔线矩形（无分区边界或不可见时为 `None`）。
     pub pinned_divider_rect: Option<Rect>,
-    /// 左端常驻「搜索/选择标签页」下拉按钮矩形（默认开启 `show_tab_list_button` 时存在）。
     pub tab_list_button_rect: Option<Rect>,
-    /// 溢出态左侧 `<` 横向滚动按钮矩形（仅在 `is_overflowing` 为真时存在）。
     pub scroll_left_button_rect: Option<Rect>,
-    /// 溢出态右侧 `>` 横向滚动按钮矩形（仅在 `is_overflowing` 为真时存在）。
     pub scroll_right_button_rect: Option<Rect>,
-    /// 兼容旧字段：现已合入 `tab_list_button_rect`（始终为 `None`）。
     pub overflow_button_rect: Option<Rect>,
-    /// 末尾 `+` 新建标签按钮矩形（仅在允许新建时存在）。
     pub add_button_rect: Option<Rect>,
-    /// 末尾 `+ | v` 下拉菜单按钮矩形（仅在允许新建且启用 `add_dropdown` 时存在）。
     pub add_dropdown_button_rect: Option<Rect>,
-    /// 标签条实际消耗的右边界 X 坐标（用于壳层融合态紧接其右侧排布标题栏空白拖动带）。
     pub occupied_right_x: f32,
 }
 
-/// 标签条热区命中测试结果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WorkspaceTabStripHit {
-    /// 命中第 `index` 个标签的 `×` 关闭按钮（严格禁止触发 Tab 起拖）。
     CloseButton { index: usize, slot_id: u64 },
-    /// 命中第 `index` 个标签卡片主体（允许点击切换或起拖）。
     TabCard { index: usize, slot_id: u64 },
-    /// 命中标签色彩组折叠胶囊头（单击切换折叠/展开）。
     ColorGroupHeader { color_group_id: u64 },
-    /// 命中左端常驻「搜索/选择标签页」下拉按钮。
     TabListButton,
-    /// 命中溢出态左侧 `<` 横向滚动按钮。
     ScrollLeftButton,
-    /// 命中溢出态右侧 `>` 横向滚动按钮。
     ScrollRightButton,
-    /// 命中右侧溢出下拉清单触发钮。
     OverflowButton,
-    /// 命中 `+` 新建标签按钮。
     AddButton,
-    /// 命中 `+ | v` 下拉菜单按钮。
     AddDropdownButton,
 }
 
-/// 判断字符是否为 CJK / 全角宽字符（按 13.5px 估算宽度）。
 fn is_wide_cjk_char(ch: char) -> bool {
     matches!(
         ch as u32,
@@ -873,16 +676,12 @@ fn is_wide_cjk_char(ch: char) -> bool {
     )
 }
 
-/// 按字符类型估算单行文本宽度（全角/CJK/宽字符按 13.5px，ASCII/窄字符按 7.2px）。
 fn estimate_cjk_aware_text_width(text: &str) -> f32 {
     text.chars()
         .map(|ch| if is_wide_cjk_char(ch) { 13.5 } else { 7.2 })
         .sum()
 }
 
-/// 估算固定标签（Pinned Tab）的自适应宽度：
-/// - 空标题（纯图标）保持 [`WORKSPACE_PINNED_TAB_WIDTH`]（56.0）；
-/// - 有标题时按「左内边距 + 图标（若有）+ CJK 感知标题估算宽度 + 右内边距」计算，钳制于 `[56.0, 132.0]`。
 fn estimate_pinned_tab_width(item: &WorkspaceTabVisualItem) -> f32 {
     let trimmed = item.title.trim();
     if trimmed.is_empty() {
@@ -900,7 +699,6 @@ fn estimate_pinned_tab_width(item: &WorkspaceTabVisualItem) -> f32 {
         .clamp(WORKSPACE_PINNED_TAB_WIDTH, WORKSPACE_PINNED_TAB_MAX_WIDTH)
 }
 
-/// 估算水平标签条内单个色彩组胶囊头的紧凑宽度（支持 CJK 中文标题）。
 fn estimate_color_group_header_width(title: &str, collapsed: bool, member_count: usize) -> f32 {
     let trimmed = title.trim();
     if trimmed.is_empty() {
@@ -919,7 +717,6 @@ fn estimate_color_group_header_width(title: &str, collapsed: bool, member_count:
     }
 }
 
-/// 连续色彩组扫描中间结构。
 struct ColorGroupRun<'a> {
     first_index: usize,
     tag: &'a WorkspaceTabColorGroupTag,
@@ -929,7 +726,6 @@ struct ColorGroupRun<'a> {
 }
 
 impl WorkspaceTabStripLayout {
-    /// 计算给定标签条矩形、条目与滚动偏移下的精确布局。
     #[must_use]
     #[expect(clippy::too_many_arguments)]
     pub fn compute(
@@ -978,7 +774,6 @@ impl WorkspaceTabStripLayout {
         let pinned_count = items.iter().filter(|item| item.pinned).count();
         let pinned_total_w: f32 = pinned_widths.iter().sum();
 
-        // 扫描连续的色彩组区块，记录组首下标、成员数、是否包含激活标签与胶囊头宽度。
         let mut color_runs: Vec<ColorGroupRun<'_>> = Vec::new();
         let mut idx = 0;
         while idx < count {
@@ -1019,7 +814,6 @@ impl WorkspaceTabStripLayout {
             idx += 1;
         }
 
-        // 折叠态色彩组内的非固定成员卡片宽度归零，不参与普通标签卡片宽度分配。
         let visible_regular_count = items
             .iter()
             .filter(|item| {
@@ -1040,7 +834,6 @@ impl WorkspaceTabStripLayout {
             0.0
         };
 
-        // 先判断是否在目标宽度下限下发生溢出（固定标签按标题自适应紧凑宽度计算）。
         let required_regular_min_w = match sizing.mode {
             TabWidthModePreference::Adaptive => min_w,
             TabWidthModePreference::Fixed => fixed_w,
@@ -1092,7 +885,6 @@ impl WorkspaceTabStripLayout {
         let max_scroll_x = (total_content_width - viewport_w).max(0.0);
         let clamped_scroll = scroll_x.clamp(0.0, max_scroll_x);
 
-        // 融合态（48dp -> 10px 顶留白）与分屏内嵌态（36dp -> 4px 紧凑顶留白）同源消费共享 ShellChrome 留白算法。
         let _ = fused_style;
         let top_inset = shell_chrome_attached_top_inset(bounds.size.y);
         let card_y = bounds.origin.y + top_inset;
@@ -1205,8 +997,6 @@ impl WorkspaceTabStripLayout {
             }
         }
 
-        // 非溢出时，右侧辅助按钮紧跟最后一张标签卡片，腾出右侧大片空白给标题栏拖动带；
-        // 溢出时，溢出下拉按钮与 `+` 按钮停靠于标签条可视区右沿。
         let btn_h = WORKSPACE_OVERFLOW_BUTTON_HEIGHT.min(card_h.max(1.0));
         let btn_y = card_y + (card_h - btn_h) * 0.5;
 
@@ -1269,7 +1059,6 @@ impl WorkspaceTabStripLayout {
 
         let occupied_right_x = cursor_x.min(bounds.max().x);
 
-        // 为每个展开态色彩组计算贯穿组头药丸与全部连续成员的连续无断口 `2px` 组色连线。
         let mut color_group_bars = Vec::with_capacity(color_group_headers.len());
         for header in &color_group_headers {
             if header.collapsed || header.member_count == 0 {
@@ -1326,7 +1115,6 @@ impl WorkspaceTabStripLayout {
         }
     }
 
-    /// 命中测试：关闭按钮 `×` 严格优先于 Tab 卡片主体，保证悬停/按下 `×` 绝不误触发 Tab 起拖。
     #[must_use]
     pub fn hit_test(
         &self,
@@ -1394,7 +1182,6 @@ impl WorkspaceTabStripLayout {
         None
     }
 
-    /// 将滚轮增量转换为新的合法水平滚动偏移（纵向滚轮自动折算为横向滚动）。
     #[must_use]
     pub fn apply_wheel_scroll(&self, wheel_delta: Vec2) -> f32 {
         if self.max_scroll_x <= 0.0 {
@@ -1408,26 +1195,22 @@ impl WorkspaceTabStripLayout {
         (self.scroll_x + primary * 40.0).clamp(0.0, self.max_scroll_x)
     }
 
-    /// 是否可向左滚动。
     #[must_use]
     pub fn can_scroll_left(&self) -> bool {
         self.is_overflowing && self.scroll_x > 0.5
     }
 
-    /// 是否可向右滚动。
     #[must_use]
     pub fn can_scroll_right(&self) -> bool {
         self.is_overflowing && self.scroll_x < self.max_scroll_x - 0.5
     }
 
-    /// 向左步进滚动一个标签宽度。
     #[must_use]
     pub fn step_scroll_left(&self) -> f32 {
         let step = self.effective_tab_width.max(40.0);
         (self.scroll_x - step).clamp(0.0, self.max_scroll_x)
     }
 
-    /// 向右步进滚动一个标签宽度。
     #[must_use]
     pub fn step_scroll_right(&self) -> f32 {
         let step = self.effective_tab_width.max(40.0);
@@ -1435,30 +1218,15 @@ impl WorkspaceTabStripLayout {
     }
 }
 
-/// 融合标题栏可选自适应内联槽位配置（如搜索框在空间充足时弹入顶栏、不足时回落页面）。
-///
-/// 采用单向测量与双阈值迟滞（hysteresis）：先独立计算 `tab_strip` 几何，再根据剩余净空裁决是否停靠，
-/// 避免内联槽位反向挤压标签宽度引发抖动或死循环。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TitleBarInlineSlotSpec {
-    /// 已停靠时维持在标题栏内所需的最小宽度（逻辑像素）。
     pub min_width: f32,
-    /// 期望宽度与进入标题栏时的基准宽度（逻辑像素）。
     pub preferred_width: f32,
-    /// 槽位高度（逻辑像素，自动钳制到标题栏高度以内）。
     pub height: f32,
-    /// 未停靠状态切入标题栏时的额外迟滞缓冲（逻辑像素），防止临界点反复跳变。
     pub enter_buffer: f32,
-    /// 槽位与左侧标签条占用右沿或右侧保留区左沿之间的最小水平间距（逻辑像素）。
     pub horizontal_gap: f32,
-    /// 系统窗口控制按钮组左侧的额外保留宽度（例如应用自绘工具图标区，逻辑像素）。
     pub right_reserved_width: f32,
-    /// 上一帧是否已停靠在标题栏中（用于迟滞双阈值裁决）。
     pub was_docked: bool,
-    /// 是否要求内联槽位严格相对整条融合标题栏水平居中。
-    ///
-    /// 开启后仅按整栏中轴两侧对称净空裁决停靠：入场阈值为 `min_width + enter_buffer`，
-    /// 停靠维持阈值为 `min_width`；无法满足对称居中净空时严格返回 `None`（绝不偏左或偏右夹逼）。
     pub center_in_bar: bool,
 }
 
@@ -1478,7 +1246,6 @@ impl Default for TitleBarInlineSlotSpec {
 }
 
 impl TitleBarInlineSlotSpec {
-    /// 创建带指定最小/期望宽度的自适应标题栏内联槽位配置。
     #[must_use]
     pub const fn new(min_width: f32, preferred_width: f32) -> Self {
         Self {
@@ -1493,42 +1260,36 @@ impl TitleBarInlineSlotSpec {
         }
     }
 
-    /// 设置槽位高度。
     #[must_use]
     pub const fn with_height(mut self, height: f32) -> Self {
         self.height = height;
         self
     }
 
-    /// 设置进入标题栏时的额外迟滞缓冲宽度。
     #[must_use]
     pub const fn with_enter_buffer(mut self, enter_buffer: f32) -> Self {
         self.enter_buffer = enter_buffer;
         self
     }
 
-    /// 设置槽位两侧最小水平间距。
     #[must_use]
     pub const fn with_horizontal_gap(mut self, horizontal_gap: f32) -> Self {
         self.horizontal_gap = horizontal_gap;
         self
     }
 
-    /// 设置窗口控制按钮组左侧的额外保留宽度。
     #[must_use]
     pub const fn with_right_reserved_width(mut self, right_reserved_width: f32) -> Self {
         self.right_reserved_width = right_reserved_width;
         self
     }
 
-    /// 设置上一帧的停靠状态以启用迟滞双阈值判定。
     #[must_use]
     pub const fn with_was_docked(mut self, was_docked: bool) -> Self {
         self.was_docked = was_docked;
         self
     }
 
-    /// 设置是否要求内联槽位严格相对整条融合标题栏水平居中。
     #[must_use]
     pub const fn with_center_in_bar(mut self, center_in_bar: bool) -> Self {
         self.center_in_bar = center_in_bar;
@@ -1536,28 +1297,15 @@ impl TitleBarInlineSlotSpec {
     }
 }
 
-/// 单窗格壳层融合标题栏的严格互补热区布局结果。
-///
-/// 不变量：
-/// - `tab_strip`（含每张 Tab 卡片、关闭钮、溢出钮、`+` 钮）、`drag_strip` 与 `caption_buttons`
-///   三者两两面积交集恒为 `0`（严格互补无重叠）；
-/// - `drag_strip` 仅占据「标签条占用右沿」至「窗口控制钮左沿」之间的空白带，
-///   在窗口足够宽时至少保留 [`TITLE_BAR_MIN_DRAG_WIDTH`]（48dp）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct FusedTitleBarLayout {
-    /// 整条融合标题栏包围盒。
     pub bar_rect: Rect,
-    /// 标签条布局详情。
     pub tab_strip: WorkspaceTabStripLayout,
-    /// 标题栏空白拖动区矩形（双击最大化/还原、单击拖动窗口）。
     pub drag_strip_rect: Rect,
-    /// 可选的自适应内联槽位矩形（空间不足或未启用时为 `None`）。
     pub inline_slot_rect: Option<Rect>,
-    /// 右侧系统窗口控制按钮组矩形。
     pub caption_buttons_rect: Rect,
 }
 
-/// 计算单窗格壳层融合标题栏的严格互补几何布局。
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn compute_fused_title_bar_layout(
@@ -1585,12 +1333,6 @@ pub fn compute_fused_title_bar_layout(
     )
 }
 
-/// 在已知左侧已占用右沿与右侧系统按钮宽的标题栏内，计算空白拖动区与可选内联槽位（含居中与双阈值迟滞）。
-///
-/// 不变量：
-/// - 仅读取调用方传入的 `left_occupied_right_x`，绝不反推或改动左侧标签条宽度；
-/// - 槽位停靠时仍保留至少 [`TITLE_BAR_MIN_DRAG_WIDTH`] 的连续空白拖动带；
-/// - 返回 `(drag_strip_rect, inline_slot_rect)`，供融合标签栏、独立 `TabsDesc` 与精简标题栏共享同一裁决真源。
 #[must_use]
 pub fn resolve_title_bar_inline_slot(
     bar_rect: Rect,
@@ -1693,12 +1435,6 @@ pub fn resolve_title_bar_inline_slot(
     }
 }
 
-/// 计算带可选自适应内联槽位（如顶栏搜索框）的单窗格壳层融合标题栏几何布局。
-///
-/// 不变量：
-/// - `tab_strip` 的计算完全独立于 `inline_slot_spec`，避免槽位进出引发标签宽度震荡；
-/// - `tab_strip`、`drag_strip_rect`、`inline_slot_rect` 与 `caption_buttons_rect` 两两面积交集恒为 `0`；
-/// - 槽位停靠时仍保留至少 [`TITLE_BAR_MIN_DRAG_WIDTH`] 的连续空白拖动带。
 #[must_use]
 #[expect(clippy::too_many_arguments)]
 pub fn compute_fused_title_bar_layout_with_inline_slot(
@@ -1722,7 +1458,6 @@ pub fn compute_fused_title_bar_layout_with_inline_slot(
         bar_rect.size.y,
     );
 
-    // 存在最左侧下拉入口时首标签已被右移，无需为外凹圆角保留 8px 留白，收紧至 4px。
     let min_left_inset = if show_tab_list_button {
         4.0
     } else {
@@ -1752,7 +1487,6 @@ pub fn compute_fused_title_bar_layout_with_inline_slot(
         show_tab_list_button,
     );
 
-    // 空白拖动带起始位置严格对齐标签条实际占用右沿。
     let drag_start_x = tab_strip
         .occupied_right_x
         .min(caption_buttons_rect.origin.x);
@@ -1768,31 +1502,18 @@ pub fn compute_fused_title_bar_layout_with_inline_slot(
     }
 }
 
-// ============================================================================
-// 4. 嵌套工作台渲染度量与级联 `top_inset`
-// ============================================================================
-
-/// 嵌套工作台单层级的视觉令牌与级联 `top_inset` 度量。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NestedFrameMetrics {
-    /// 当前嵌套深度（顶层为 `0`，第一层 `Nested` 为 `1`，上限受 `max_nesting_depth` 约束）。
     pub depth: usize,
-    /// 从外层壳层与祖先标签栏累计传入的顶部避让高度（dp）。
     pub inherited_top_inset: f32,
-    /// 当前层级自身标签条占用的高度（dp）。
     pub own_header_height: f32,
-    /// 向下传递给子内容或更深层嵌套工作台的累计 `top_inset`（dp）。
     pub child_top_inset: f32,
-    /// 按深度递进的背景表面令牌。
     pub surface_token: Token,
-    /// 按深度递进的边框令牌。
     pub border_token: Token,
-    /// 当前聚焦窗格轻量视觉高亮边框令牌。
     pub focus_border_token: Token,
 }
 
 impl NestedFrameMetrics {
-    /// 根据当前嵌套深度、外层传入的 `inherited_top_inset` 与本层头部高度推导级联度量。
     #[must_use]
     pub fn resolve(depth: usize, inherited_top_inset: f32, own_header_height: f32) -> Self {
         let inherited = inherited_top_inset.max(0.0);
@@ -1809,54 +1530,29 @@ impl NestedFrameMetrics {
     }
 }
 
-// ============================================================================
-// 5. 工作区外壳可挂载 `UiWidget` 实现（供 `WorkspaceWindowShell` 真实发射）
-// ============================================================================
-
-/// 工作区标签栏控件（支持融合态与内嵌态，发射严格互补的 Tab 卡片、`×` 关闭钮、
-/// 溢出触发钮、`+` 新建钮与融合态空白拖动区热区）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkspaceTabStripWidget {
-    /// 所属标签组键（用于派生确定性子热区键）。
     pub group_key: u64,
-    /// 标签条目列表。
     pub items: Vec<WorkspaceTabVisualItem>,
-    /// 当前横向滚动偏移。
     pub scroll_x: f32,
-    /// 标签宽度模式与尺寸约束配置（默认 [`TabSizingSettings::default`]）。
     pub tab_sizing: TabSizingSettings,
-    /// 是否显示 `+` 新建标签按钮。
     pub allow_add: bool,
-    /// 是否在 `+` 右侧显示 `| v` 下拉菜单按钮（默认 `false`）。
     pub add_dropdown: bool,
-    /// 是否显示左端常驻 Tab 管理器下拉入口按钮（默认 `true`）。
     pub show_tab_list_button: bool,
-    /// 是否处于单窗格壳层融合模式。
     pub fused_style: bool,
-    /// 融合态左侧预留宽度。
     pub left_reserved_width: f32,
-    /// 融合态右侧窗口控制钮预留宽度（仅融合态生效）。
     pub caption_reserved_width: f32,
-    /// 融合态空白拖动区归属的节点键（通常为 `TITLE_BAR_DRAG_ID`）。
     pub drag_hit_id: Option<u64>,
-    /// 所在 Z 序插槽（融合态为 `FusedTabStrip`，分屏内嵌态为 `WorkspacePane`）。
     pub z_layer: WorkspaceZLayer,
-    /// 整体视觉不透明度（由沉浸顶栏折叠状态机驱动）。
     pub opacity: f32,
-    /// 当前是否被上层 `WindowContentOverlay` 或模态框屏蔽底层交互。
     pub interaction_blocked: bool,
-    /// 慢拖成组 400ms 预览态的双标签与预分配组色契约（同时框住被拖与目标槽位）。
     pub group_merge_preview: Option<WorkspaceGroupMergePreview>,
-    /// 当前指针悬停的标签栏操作按钮节点键（供 `+` / `v` / 溢出按钮复用共享悬停态）。
     pub hovered_action_node: Option<u64>,
-    /// 当前指针按下的标签栏操作按钮节点键（供 `+` / `v` / 溢出按钮复用共享按压态）。
     pub pressed_action_node: Option<u64>,
-    /// 当前获得键盘可见焦点的标签栏操作按钮节点键。
     pub focused_action_node: Option<u64>,
 }
 
 impl WorkspaceTabStripWidget {
-    /// 创建默认配置的内嵌标签栏控件。
     #[must_use]
     pub fn embedded(group_key: u64, items: Vec<WorkspaceTabVisualItem>) -> Self {
         Self {
@@ -1881,7 +1577,6 @@ impl WorkspaceTabStripWidget {
         }
     }
 
-    /// 创建单窗格壳层融合标题栏标签条控件。
     #[must_use]
     pub fn fused(
         group_key: u64,
@@ -1911,21 +1606,18 @@ impl WorkspaceTabStripWidget {
         }
     }
 
-    /// 设置是否显示左端常驻 Tab 管理器下拉入口按钮（默认 `true`）。
     #[must_use]
     pub const fn with_show_tab_list_button(mut self, enabled: bool) -> Self {
         self.show_tab_list_button = enabled;
         self
     }
 
-    /// 设置是否在 `+` 新建按钮右侧显示 `| v` 下拉菜单按钮。
     #[must_use]
     pub const fn with_add_dropdown(mut self, enabled: bool) -> Self {
         self.add_dropdown = enabled;
         self
     }
 
-    /// 注入标签卡片、关闭按钮及操作按钮的悬停/按压/键盘焦点节点键，驱动五态交互反馈。
     #[must_use]
     pub const fn with_action_pointer_state(
         mut self,
@@ -1939,7 +1631,6 @@ impl WorkspaceTabStripWidget {
         self
     }
 
-    /// 注入标签栏任意子热区（标签卡片、`×` 关闭按钮及尾随动作按钮）的指针与焦点节点键。
     #[must_use]
     pub const fn with_pointer_state(
         self,
@@ -1950,7 +1641,6 @@ impl WorkspaceTabStripWidget {
         self.with_action_pointer_state(hovered_node, pressed_node, focused_node)
     }
 
-    /// 按子热区节点键解析当前指针交互阶段（阻塞态强制回落为 `Idle`）。
     #[must_use]
     fn node_pointer_phase(&self, target_key: u64) -> PointerPhase {
         if self.interaction_blocked {
@@ -1964,7 +1654,6 @@ impl WorkspaceTabStripWidget {
         }
     }
 
-    /// 按节点键解析当前标签栏操作按钮的五态 [`ControlState`]。
     #[must_use]
     fn action_control_state(&self, action_key: u64) -> ControlState {
         let phase = self.node_pointer_phase(action_key);
@@ -1978,7 +1667,6 @@ impl WorkspaceTabStripWidget {
         }
     }
 
-    /// 为未命名的嵌套工作台推导动态默认标题（转发至 [`format_unnamed_nested_title`]）。
     #[must_use]
     pub fn format_unnamed_nested_title(
         first_leaf_title: Option<&str>,
@@ -1988,7 +1676,6 @@ impl WorkspaceTabStripWidget {
     }
 }
 
-/// 在关闭按钮热区内绘制居中的 `×` 交叉几何字形（委托共享 `ShellChrome` 视觉内核）。
 #[cfg(test)]
 fn emit_tab_close_glyph(
     close_rect: Rect,
@@ -2003,7 +1690,6 @@ fn emit_tab_close_glyph(
     );
 }
 
-/// 在固定标签左侧绘制紧凑图钉几何标识（仅保留供单测几何验证使用）。
 #[cfg(test)]
 fn emit_tab_pin_glyph(
     origin_x: f32,
@@ -2042,7 +1728,6 @@ fn emit_tab_pin_glyph(
     }
 }
 
-/// 构造直接 RGBA8 填充的圆角矩形图元（经 `DIRECT_RGBA_FILL` 直传语义组色）。
 fn rgba_surface(
     rect: Rect,
     radius: f32,
@@ -2071,7 +1756,6 @@ fn rgba_surface(
     prim
 }
 
-/// 构造直接 RGBA8 填充与描边的圆角矩形图元（用于色彩组胶囊头）。
 fn rgba_outlined(
     rect: Rect,
     radius: f32,
@@ -2130,11 +1814,7 @@ impl UiWidget for WorkspaceTabStripWidget {
         _event: &WidgetInputEvent,
         _ctx: &WidgetReduceCtx,
     ) -> WidgetReduceOutcome {
-        let consumed = {
-            // 交互消费由 `WorkspaceWindowShell::handle_event` 按子热区精确判定，
-            // 避免此处无差别消费导致融合态空白拖动带无法冒泡至标题栏根容器。
-            false
-        };
+        let consumed = { false };
         WidgetReduceOutcome::from_consumed(consumed)
     }
 
@@ -2155,7 +1835,6 @@ impl UiWidget for WorkspaceTabStripWidget {
         let hit_layer = self.z_layer.hit_layer();
         let opacity = self.opacity.clamp(0.0, 1.0);
 
-        // 背景表面。
         let mut bg = surface(
             rect,
             0.0,
@@ -2198,7 +1877,6 @@ impl UiWidget for WorkspaceTabStripWidget {
             )
         };
 
-        // 融合态空白拖动区：仅占标签条右侧至窗口控制钮左侧的空白带，layer = 0 最低优先级。
         if let Some(drag_rect) = drag_strip_opt {
             if drag_rect.size.x > 0.0 && drag_rect.size.y > 0.0 && !self.interaction_blocked {
                 let drag_id = self.drag_hit_id.unwrap_or(node);
@@ -2222,7 +1900,6 @@ impl UiWidget for WorkspaceTabStripWidget {
         let text_z = base_z.saturating_add(30);
         let close_z = base_z.saturating_add(40);
 
-        // 渲染水平标签条内的 Edge 风格实心高对比度色彩组药丸头与折叠激活强调态。
         for header in &strip_layout.color_group_headers {
             let h_rect = header.rect;
             if h_rect.size.x <= 0.5 || h_rect.size.y <= 0.5 {
@@ -2237,7 +1914,6 @@ impl UiWidget for WorkspaceTabStripWidget {
                 header_z,
                 opacity,
             ));
-            // 展开态药丸右侧顶角与顶部 2px 连续组色条无缝衔接，形成 Edge 式连贯组帽。
             if !header.collapsed && h_rect.size.x > pill_radius {
                 let cap_w = pill_radius.min(h_rect.size.x);
                 let cap_h = (WORKSPACE_COLOR_GROUP_BAR_HEIGHT + 2.0).min(h_rect.size.y);
@@ -2250,7 +1926,6 @@ impl UiWidget for WorkspaceTabStripWidget {
                 ));
             }
 
-            // 折叠态包含激活标签时在药丸外缘叠加高对比度轮廓与 2px 底缘强调条。
             if header.collapsed && header.contains_active {
                 let mut ring = outlined(
                     h_rect,
@@ -2335,7 +2010,6 @@ impl UiWidget for WorkspaceTabStripWidget {
             }
         }
 
-        // 渲染展开态色彩组贯穿组头药丸至末成员的连续无断口 `2px` 顶部组色连线。
         for (bar_rect, bar_rgba) in &strip_layout.color_group_bars {
             out.primitives.push(rgba_surface(
                 *bar_rect,
@@ -2346,7 +2020,6 @@ impl UiWidget for WorkspaceTabStripWidget {
             ));
         }
 
-        // 逐项发射共享 ShellChrome 视觉语言的 Tab 卡片、外凹圆角、相邻竖线与独立 `×` 关闭钮热区。
         let chrome_tokens = ShellChromeTabTokens::attached();
         for (index, item) in self.items.iter().enumerate() {
             let card_rect = strip_layout.tab_rects[index];
@@ -2372,7 +2045,6 @@ impl UiWidget for WorkspaceTabStripWidget {
                 opacity,
             ));
 
-            // 相邻非激活标签间 1×16px DIVIDER 竖线（紧邻激活/悬停/按压标签或固定分隔线时透明占位）。
             let next_visible_idx =
                 ((index + 1)..self.items.len()).find(|&ni| strip_layout.tab_rects[ni].size.x > 0.5);
             let next_active_or_hot = next_visible_idx.is_some_and(|ni| {
@@ -2396,7 +2068,6 @@ impl UiWidget for WorkspaceTabStripWidget {
                 opacity,
             ));
 
-            // 激活标签底部左右 8px 解析外凹圆角（非激活态透明占位以维持 24 态图元数恒定）。
             out.primitives.extend(emit_shell_chrome_concave_flares(
                 card_rect,
                 item.active,
@@ -2405,7 +2076,6 @@ impl UiWidget for WorkspaceTabStripWidget {
                 opacity,
             ));
 
-            // 激活态且处于展开色彩组内时，在标签卡片外缘叠加极轻的组色融合轮廓与顶部衔接线，强化组归属与边界区分。
             if item.active
                 && let Some(ref cg) = item.color_group
                 && !cg.collapsed
@@ -2422,7 +2092,6 @@ impl UiWidget for WorkspaceTabStripWidget {
                 ));
             }
 
-            // 慢拖成组 400ms 双标签预览色环轮廓（同时框住被拖与目标槽位）。
             if let Some(preview) = self.group_merge_preview
                 && preview.matches_slot(item.slot_id)
             {
@@ -2437,7 +2106,6 @@ impl UiWidget for WorkspaceTabStripWidget {
                 ));
             }
 
-            // 非色彩组的嵌套工作台沿用顶部主题强调条；展开态色彩组改由下方连续 2px 整组连线统一绘制。
             if item.color_group.is_none() && item.is_nested && card_rect.size.x > 8.0 {
                 let mut nested_bar = surface(
                     Rect::new(
@@ -2455,8 +2123,6 @@ impl UiWidget for WorkspaceTabStripWidget {
                 out.primitives.push(nested_bar);
             }
 
-            // 左侧前置装饰槽：嵌套工作台图标 / 未保存修改圆点 / 16×16 WidgetIcon。
-            // 固定标签通过左侧独立分区、垂直分隔线及无关闭按钮表达固定语义，不再绘制冗余小图钉。
             let card_cy = card_rect.origin.y + card_rect.size.y * 0.5;
             let mut content_left = card_rect.origin.x + SHELL_CHROME_ICON_LEFT_INSET;
             let mut content_right = strip_layout.close_rects[index]
@@ -2495,7 +2161,6 @@ impl UiWidget for WorkspaceTabStripWidget {
                 content_left += 10.0;
             }
 
-            // 右侧紧凑角标（位于标题与关闭钮之间）。
             if let Some(badge_text) = item
                 .badge
                 .as_deref()
@@ -2543,7 +2208,6 @@ impl UiWidget for WorkspaceTabStripWidget {
                 shell_chrome_text_style(item.active, self.interaction_blocked, chrome_tokens);
             let item_opacity = (opacity * item.opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
 
-            // 前置 16×16 WidgetIcon 槽位（与 TabsDesc(ShellChrome) 同源渲染）。
             let mut icon_anchor_rect = None;
             if item.icon != WidgetIcon::None
                 && content_left + SHELL_CHROME_ICON_SIZE <= content_right
@@ -2593,7 +2257,6 @@ impl UiWidget for WorkspaceTabStripWidget {
                 }
             }
 
-            // Tab title label（共享 BODY 14.0px、激活 600 / 非激活 400 字重）。
             let label_rect = Rect::new(
                 content_left,
                 card_rect.origin.y,
@@ -2619,7 +2282,6 @@ impl UiWidget for WorkspaceTabStripWidget {
                 );
             }
 
-            // Tab 卡片独占自身热区（位于空白拖动带之上）。
             if !self.interaction_blocked {
                 out.sub_hits.push(
                     HitRegion::new(card_key, hit_layer, u32::from(card_z), card_rect)
@@ -2640,8 +2302,6 @@ impl UiWidget for WorkspaceTabStripWidget {
                     .with_position_in_set(index + 1, self.items.len()),
             ));
 
-            // 独立 `×` 关闭钮：热区 Z 值高于 Tab 卡片主体，保证悬停/按下 `×` 严格屏蔽 Tab 起拖；
-            // 复用共享 ShellChrome 4px 圆角五态悬停/按压底框与双交叉解析 `×` 字形。
             if let Some(close_rect) = strip_layout.close_rects[index] {
                 let close_key = workspace_tab_close_node(self.group_key, item.slot_id);
                 let close_phase = self.node_pointer_phase(close_key);
@@ -2683,7 +2343,6 @@ impl UiWidget for WorkspaceTabStripWidget {
             }
         }
 
-        // 最后一个固定标签与第一个普通标签之间的垂直分隔线（采用柔和的 Token::DIVIDER）。
         if let Some(div_rect) = strip_layout.pinned_divider_rect {
             let div_z = card_z.saturating_add(5);
             let mut div_prim = surface(div_rect, 0.5, Token::DIVIDER, div_z);
@@ -2691,7 +2350,6 @@ impl UiWidget for WorkspaceTabStripWidget {
             out.primitives.push(div_prim);
         }
 
-        // 左端常驻 Tab 管理器下拉入口按钮（统一使用单色 FluentIcon::ChevronDown，ADR-0148）。
         if let Some(tl_rect) = strip_layout.tab_list_button_rect {
             let tl_key = workspace_tab_list_node(self.group_key);
             let tl_z = base_z.saturating_add(35);
@@ -2720,7 +2378,6 @@ impl UiWidget for WorkspaceTabStripWidget {
             out.append_child_primitives(tl_out);
         }
 
-        // 溢出态左侧 `<` 横向滚动按钮（边界时置灰禁用但保留占位防抖动）。
         if let Some(sl_rect) = strip_layout.scroll_left_button_rect {
             let sl_key = workspace_tab_scroll_left_node(self.group_key);
             let sl_z = base_z.saturating_add(35);
@@ -2758,7 +2415,6 @@ impl UiWidget for WorkspaceTabStripWidget {
             out.append_child_primitives(sl_out);
         }
 
-        // 溢出态右侧 `>` 横向滚动按钮（边界时置灰禁用但保留占位防抖动）。
         if let Some(sr_rect) = strip_layout.scroll_right_button_rect {
             let sr_key = workspace_tab_scroll_right_node(self.group_key);
             let sr_z = base_z.saturating_add(35);
@@ -2796,7 +2452,6 @@ impl UiWidget for WorkspaceTabStripWidget {
             out.append_child_primitives(sr_out);
         }
 
-        // 末尾 `+` 新建标签按钮（常态无实框，复用共享 4px 全圆角图标按钮原语与 FluentIcon::Plus）。
         if let Some(add_rect) = strip_layout.add_button_rect {
             let add_key = workspace_tab_add_node(self.group_key);
             let add_z = base_z.saturating_add(30);
@@ -2825,7 +2480,6 @@ impl UiWidget for WorkspaceTabStripWidget {
             out.append_child_primitives(add_out);
         }
 
-        // 末尾 `+ | v` 分隔线与下拉菜单按钮（复用共享 4px 全圆角图标按钮原语与单色 FluentIcon::ChevronDown）。
         if let Some(drop_rect) = strip_layout.add_dropdown_button_rect {
             let drop_z = base_z.saturating_add(30);
             let div_h = TAB_STRIP_ACTION_DIVIDER_H.min(drop_rect.size.y);
@@ -2879,23 +2533,16 @@ impl UiWidget for WorkspaceTabStripWidget {
     }
 }
 
-/// 工作区窗格装饰外框控件：按嵌套深度应用递进背景与边框令牌，并在聚焦态提供轻量视觉高亮。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WorkspacePaneFrameWidget {
-    /// 嵌套深度（`0` 为顶层，`1..=3` 为递进嵌套深度）。
     pub nesting_depth: usize,
-    /// 当前窗格是否处于聚焦态。
     pub focused: bool,
-    /// 当前工作区是否处于多窗格分屏态（`depth == 0` 且为 `false` 时跳过面板底板，由内部页面独占底板，ADR-0132）。
     pub is_split: bool,
-    /// 图元基准深度。
     pub z: u16,
-    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
     pub surface_override: Option<SurfaceOverride>,
 }
 
 impl WorkspacePaneFrameWidget {
-    /// 构造工作区窗格装饰外框控件（默认单窗格；分屏态请显式链式调用 [`Self::with_split`]）。
     #[must_use]
     pub const fn new(nesting_depth: usize, focused: bool) -> Self {
         Self {
@@ -2907,14 +2554,12 @@ impl WorkspacePaneFrameWidget {
         }
     }
 
-    /// 声明当前窗格是否处于多窗格分屏布局中（ADR-0132）。
     #[must_use]
     pub const fn with_split(mut self, is_split: bool) -> Self {
         self.is_split = is_split;
         self
     }
 
-    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
     #[must_use]
     pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
         self.surface_override = Some(surface_override);
@@ -2945,9 +2590,6 @@ impl UiWidget for WorkspacePaneFrameWidget {
             return out;
         }
         let metrics = NestedFrameMetrics::resolve(self.nesting_depth, 0.0, 0.0);
-        // 单一底板所有权（ADR-0132）：`depth == 0` 且单窗格（非分屏）时跳过 `SurfaceChrome::panel`
-        // 全幅底板与 `AcrylicPreset::Pane` 模糊，由内部页面独占底板；仅在多窗格分屏或 `depth > 0`
-        // 嵌套时绘制区分层级的语义底板与静态恒宽 1.0px 结构边。
         if self.is_split || self.nesting_depth > 0 {
             let mut chrome = SurfaceChrome::panel(rect, self.z)
                 .with_node(node)
@@ -2960,7 +2602,6 @@ impl UiWidget for WorkspacePaneFrameWidget {
             }
             out.surfaces.push(chrome);
         }
-        // 动态聚焦选框仅在分屏或嵌套态显示，单窗格顶层透明占位以消除标签栏下沿贯穿蓝线并守住恒定图元数。
         let show_focus_outline = self.focused && (self.is_split || self.nesting_depth > 0);
         let outline_idx = out.primitives.len();
         out.primitives.push(outset_outline(
@@ -2982,37 +2623,22 @@ impl UiWidget for WorkspacePaneFrameWidget {
     }
 }
 
-/// Fluent 2 分屏预览叠加层四周内缩边距（逻辑像素）。
 pub const WORKSPACE_DOCK_PREVIEW_INSET_DP: f32 = 6.0;
 
-/// Fluent 2 分屏预览叠加层外描边厚度（逻辑像素）。
 pub const WORKSPACE_DOCK_PREVIEW_BORDER_WIDTH_DP: f32 = 2.0;
 
-/// Fluent 2 `Alt` 嵌套模式双层内描边相对外描边的额外内缩间距（逻辑像素）。
 pub const WORKSPACE_DOCK_PREVIEW_NEST_INNER_INSET_DP: f32 = 2.0;
 
-/// Fluent 2 分屏预览叠加层默认填充不透明度乘子（保证底层窗格内容可辨识）。
 pub const WORKSPACE_DOCK_PREVIEW_FILL_OPACITY_SCALE: f32 = 0.36;
 
-/// Fluent 2 分屏预览象限切换与淡入淡出过渡时长（`120ms`）。
 pub const WORKSPACE_DOCK_PREVIEW_MOTION_SECS: f32 = 0.120;
 
-/// 目标窗口本地逻辑坐标系下的 Fluent 2 分屏预览描述。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WorkspaceDockingPreviewSpec {
-    /// 预览目标矩形（目标窗口本地逻辑坐标 dp）。
     pub rect: Rect,
-    /// 是否为 `Alt` 嵌套停靠预览（`true` 时叠加双层内描边以区分四向 50% 分屏）。
     pub is_nest: bool,
 }
 
-/// Fluent 2 分屏预览叠加层动效状态机（`OverlayMotionKind::Fade` + `120ms` ease-out 矩形插值）。
-///
-/// 完整遵循五分类正交 [`MotionPolicy`]（ADR-0123 / ADR-0161）：
-/// - 透明度淡入淡出归属 [`MotionCategory::SurfaceFade`]；
-/// - 预览矩形象限切换 ease-out 插值归属 [`MotionCategory::Movement`]；
-/// - 单分类关闭时仅退化对应通道；`enabled == false`、`reduced_motion == true` 或双关时退化为 `0ms` 瞬切；
-/// - 离开预览区时平滑淡出并在 `opacity <= 0.001` 时自动复位几何缓存。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WorkspaceDockingPreviewMotionState {
     from_rect: Option<Rect>,
@@ -3025,13 +2651,11 @@ pub struct WorkspaceDockingPreviewMotionState {
 }
 
 impl WorkspaceDockingPreviewMotionState {
-    /// 解析当前 [`MotionPolicy`] 下的淡变通道叠层动效语义（严格归属 [`MotionCategory::SurfaceFade`]）。
     #[must_use]
     pub const fn resolved_motion(policy: MotionPolicy) -> ResolvedOverlayMotion {
         OverlayMotionKind::Fade.resolve(policy.should_snap_for(MotionCategory::SurfaceFade, false))
     }
 
-    /// 设置最新目标预览矩形；传 `None` 触发淡出（按五分类 [`MotionPolicy`] 门控）。
     pub fn set_target(
         &mut self,
         target: Option<WorkspaceDockingPreviewSpec>,
@@ -3082,8 +2706,6 @@ impl WorkspaceDockingPreviewMotionState {
         }
     }
 
-    /// 按帧步长与五分类 [`MotionPolicy`] 正交推进 `SurfaceFade` 淡变与 `Movement` 矩形插值；
-    /// 返回本帧是否仍在动画中。
     pub fn step(&mut self, dt_secs: f32, policy: MotionPolicy) -> bool {
         let snap_fade = policy.should_snap_for(MotionCategory::SurfaceFade, false);
         let snap_move = policy.should_snap_for(MotionCategory::Movement, false);
@@ -3123,7 +2745,6 @@ impl WorkspaceDockingPreviewMotionState {
             self.rect_elapsed_secs =
                 (self.rect_elapsed_secs + move_dt).min(WORKSPACE_DOCK_PREVIEW_MOTION_SECS);
             let t = (self.rect_elapsed_secs / WORKSPACE_DOCK_PREVIEW_MOTION_SECS).clamp(0.0, 1.0);
-            // 三次 ease-out 缓动曲线：`1 - (1 - t)^3`。
             let inv = 1.0 - t;
             let eased = 1.0 - inv * inv * inv;
             self.current_rect = Some(Rect::new(
@@ -3150,13 +2771,11 @@ impl WorkspaceDockingPreviewMotionState {
         rect_animating || opacity_animating
     }
 
-    /// 当前是否处于可见或淡出动画中。
     #[must_use]
     pub fn is_active(&self) -> bool {
         self.visible_target || self.opacity > 0.001
     }
 
-    /// 返回当前已激活的目标预览规格（不受尚未步进首帧淡入动画影响；目标清空后立即返回 `None`）。
     #[must_use]
     pub fn active_target_spec(&self) -> Option<WorkspaceDockingPreviewSpec> {
         if !self.visible_target {
@@ -3169,7 +2788,6 @@ impl WorkspaceDockingPreviewMotionState {
         })
     }
 
-    /// 返回当前帧用于渲染的 `(插值矩形, is_nest, 不透明度)`。
     #[must_use]
     pub fn current_render_state(&self) -> Option<(Rect, bool, f32)> {
         if self.opacity <= 0.001 {
@@ -3180,29 +2798,16 @@ impl WorkspaceDockingPreviewMotionState {
     }
 }
 
-/// `L2 DockingOverlay` Fluent 2 语义分屏预览卡片控件（严禁新建原生浮窗，零硬编码 RGB）。
-///
-/// 渲染规格：
-/// - 严格位于目标窗口自身 `WorkspaceZLayer::DockingOverlay`（`z = 620`）；
-/// - `Token::ACCENT_SOFT` 半透明填充 + `2.0dp` `Token::ACCENT` 外描边 + `CornerRole::Overlay`（`8.0dp`）圆角 + 四周 `6.0dp` 内缩；
-/// - `is_nest == true`（`Alt` 嵌套）在同色系基础上叠加 `2.0dp` 内缩双层内描边以区分四向 50% 分屏；
-/// - 全程不发射命中区（`out.hit = None`），绝不截获底层拖拽指针事件。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WorkspaceDockingPreviewWidget {
-    /// 目标窗口本地逻辑坐标下的预览矩形。
     pub preview_rect: Rect,
-    /// 是否为 `Alt` 嵌套模式。
     pub is_nest: bool,
-    /// 当前整体视觉不透明度（`0.0..=1.0`，由 [`WorkspaceDockingPreviewMotionState`] 驱动）。
     pub opacity: f32,
-    /// 圆角半径（默认 [`CornerRole::Overlay`] 基准圆角 `8.0dp`）。
     pub corner_radius: f32,
-    /// 入退场动效契约（固定为 [`OverlayMotionKind::Fade`]）。
     pub motion: OverlayMotionKind,
 }
 
 impl WorkspaceDockingPreviewWidget {
-    /// 以默认 `CornerRole::Overlay` 圆角与 `OverlayMotionKind::Fade` 构造预览控件。
     #[must_use]
     pub const fn new(preview_rect: Rect, is_nest: bool, opacity: f32) -> Self {
         Self {
@@ -3214,7 +2819,6 @@ impl WorkspaceDockingPreviewWidget {
         }
     }
 
-    /// 覆写按当前主题圆角上下文解析得到的 `CornerRole::Overlay` 圆角半径。
     #[must_use]
     pub const fn with_corner_radius(mut self, corner_radius: f32) -> Self {
         self.corner_radius = corner_radius;
@@ -3268,7 +2872,6 @@ impl UiWidget for WorkspaceDockingPreviewWidget {
             .min(card_rect.size.x * 0.5)
             .min(card_rect.size.y * 0.5);
 
-        // 1. 语义强调柔和填充（`Token::ACCENT_SOFT` + 半透明乘子，保持底层窗格内容清晰可读）。
         let mut fill = surface(card_rect, radius, Token::ACCENT_SOFT, base_z);
         fill.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
             base_z,
@@ -3276,7 +2879,6 @@ impl UiWidget for WorkspaceDockingPreviewWidget {
         );
         out.primitives.push(fill);
 
-        // 2. 外层 `2.0dp` 主题强调色描边（`Token::ACCENT`，零硬编码 RGB）。
         let stroke_z = base_z.saturating_add(1);
         let mut outer_stroke = outlined(
             card_rect,
@@ -3290,7 +2892,6 @@ impl UiWidget for WorkspaceDockingPreviewWidget {
         outer_stroke.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(stroke_z, opacity);
         out.primitives.push(outer_stroke);
 
-        // 3. `Alt` 嵌套模式叠加 `2.0dp` 内缩双层内描边，直观区分四向 50% 分屏。
         if self.is_nest {
             let inner_offset =
                 WORKSPACE_DOCK_PREVIEW_BORDER_WIDTH_DP + WORKSPACE_DOCK_PREVIEW_NEST_INNER_INSET_DP;
@@ -3325,14 +2926,8 @@ impl UiWidget for WorkspaceDockingPreviewWidget {
     }
 }
 
-/// `L3 WindowContentOverlay` 全幅覆盖拦截控件。
-///
-/// 位于 `L2 DockingOverlay (620)` 之上、`L4 TitleBarControls (704)` 之下：
-/// 发射全幅拦截命中区（`layer = BUTTON_LAYER, z = WORKSPACE_Z_WINDOW_CONTENT_OVERLAY`），
-/// 在不遮挡右上角系统窗口控制按钮的前提下，自动阻断底层分屏分隔条与标签页拖拽。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WorkspaceContentOverlayScrim {
-    /// 遮罩背景不透明度（`0.0..=1.0`，默认 `0.55`）。
     pub scrim_opacity: f32,
 }
 
@@ -3361,10 +2956,7 @@ impl UiWidget for WorkspaceContentOverlayScrim {
         event: &WidgetInputEvent,
         _ctx: &WidgetReduceCtx,
     ) -> WidgetReduceOutcome {
-        let consumed = {
-            // 消费指针按压，阻断事件穿透至底层分屏分隔条与标签条。
-            matches!(event, WidgetInputEvent::PointerDown { .. })
-        };
+        let consumed = { matches!(event, WidgetInputEvent::PointerDown { .. }) };
         WidgetReduceOutcome::from_consumed(consumed)
     }
 
@@ -3398,33 +2990,20 @@ impl UiWidget for WorkspaceContentOverlayScrim {
     }
 }
 
-// ============================================================================
-// 6. Edge 风格标签色彩组命名与 9 色选色编辑气泡控件
-// ============================================================================
-
-/// 标签色彩组编辑气泡宽度（dp）。
 pub const COLOR_GROUP_EDITOR_POPOVER_WIDTH: f32 = 248.0;
 
-/// 标签色彩组编辑气泡高度（dp，覆盖输入框 + 9 色双环色板 + 5 项 Edge 菜单与双分割线）。
 pub const COLOR_GROUP_EDITOR_POPOVER_HEIGHT: f32 = 268.0;
 
-/// 色彩组编辑浮层（Edge 风格组菜单）的声明式动作枚举。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ColorGroupEditorAction {
-    /// 在当前组内新建标签页。
     NewTabInGroup,
-    /// 取消组合（保留成员标签页，解散分组）。
     Ungroup,
-    /// 关闭分组内全部标签页。
     CloseGroupTabs,
-    /// 将整个分组移动到新窗口。
     MoveGroupToNewWindow,
-    /// 删除分组（移除分组及成员）。
     DeleteGroup,
 }
 
 impl ColorGroupEditorAction {
-    /// 返回全部 5 个菜单动作的 Edge 展示顺序。
     #[must_use]
     pub const fn all() -> [Self; 5] {
         [
@@ -3436,7 +3015,6 @@ impl ColorGroupEditorAction {
         ]
     }
 
-    /// 返回动作对应的确定性节点键。
     #[must_use]
     pub const fn node_key(self, base_key: u64) -> u64 {
         match self {
@@ -3450,7 +3028,6 @@ impl ColorGroupEditorAction {
         }
     }
 
-    /// 将命中的节点键反向解析为对应的菜单动作。
     #[must_use]
     pub const fn from_node_key(base_key: u64, node_key: u64) -> Option<Self> {
         if node_key == workspace_color_group_editor_new_tab_node(base_key) {
@@ -3468,7 +3045,6 @@ impl ColorGroupEditorAction {
         }
     }
 
-    /// 返回菜单动作的英文展示与无障碍标签。
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -3480,7 +3056,6 @@ impl ColorGroupEditorAction {
         }
     }
 
-    /// 返回菜单动作对应的单色 `FluentIcon` 矢量图标（遵循 ADR-0078 图标色彩红线）。
     #[must_use]
     pub const fn icon(self) -> FluentIcon {
         match self {
@@ -3493,81 +3068,61 @@ impl ColorGroupEditorAction {
     }
 }
 
-/// 生成色彩组编辑气泡 `OverlaySurface` 的确定性节点键。
 #[must_use]
 pub const fn workspace_color_group_editor_overlay_node(base_key: u64) -> u64 {
     base_key ^ 0x4347_454F_0000_0001u64
 }
 
-/// 生成色彩组编辑气泡名称输入框的确定性节点键。
 #[must_use]
 pub const fn workspace_color_group_editor_input_node(base_key: u64) -> u64 {
     base_key ^ 0x4347_4549_0000_0002u64
 }
 
-/// 生成色彩组编辑气泡第 `index` 个色块（`0..9`）的确定性节点键。
 #[must_use]
 pub const fn workspace_color_group_editor_swatch_node(base_key: u64, index: usize) -> u64 {
     base_key ^ 0x4347_4553_0000_0000u64 ^ (index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15u64)
 }
 
-/// 生成色彩组编辑气泡「取消分组（Ungroup）」动作行的确定性节点键。
 #[must_use]
 pub const fn workspace_color_group_editor_ungroup_node(base_key: u64) -> u64 {
     base_key ^ 0x4347_4555_0000_0003u64
 }
 
-/// 生成色彩组编辑气泡「关闭整组（Close group tabs）」动作行的确定性节点键。
 #[must_use]
 pub const fn workspace_color_group_editor_close_group_node(base_key: u64) -> u64 {
     base_key ^ 0x4347_4543_0000_0004u64
 }
 
-/// 生成色彩组编辑气泡「在组中新建标签页（New tab in group）」动作行的确定性节点键。
 #[must_use]
 pub const fn workspace_color_group_editor_new_tab_node(base_key: u64) -> u64 {
     base_key ^ 0x4347_454E_0000_0005u64
 }
 
-/// 生成色彩组编辑气泡「移动到新窗口（Move group to new window）」动作行的确定性节点键。
 #[must_use]
 pub const fn workspace_color_group_editor_move_to_new_window_node(base_key: u64) -> u64 {
     base_key ^ 0x4347_454D_0000_0006u64
 }
 
-/// 生成色彩组编辑气泡「删除组（Delete group）」动作行的确定性节点键。
 #[must_use]
 pub const fn workspace_color_group_editor_delete_group_node(base_key: u64) -> u64 {
     base_key ^ 0x4347_4544_0000_0007u64
 }
 
-/// 标签色彩组编辑气泡的精确布局几何。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColorGroupEditorPopoverGeometry {
-    /// 气泡整体包围盒。
     pub bounds: Rect,
-    /// 名称输入框区域矩形。
     pub input_rect: Rect,
-    /// 9 色 Fluent 语义色块矩形列表。
     pub swatch_rects: [Rect; WORKSPACE_COLOR_GROUP_PALETTE_LEN],
-    /// 色板下方 1px 分割线矩形。
     pub divider_rect: Rect,
-    /// 「New tab in group」操作按钮矩形。
     pub new_tab_rect: Rect,
-    /// 「Ungroup」操作按钮矩形。
     pub ungroup_rect: Rect,
-    /// 「Close group tabs」操作按钮矩形。
     pub close_group_rect: Rect,
-    /// 「Move group to new window」操作按钮矩形。
     pub move_to_new_window_rect: Rect,
-    /// 「Delete group」上方 1px 分割线矩形。
     pub delete_divider_rect: Rect,
-    /// 「Delete group」操作按钮矩形。
     pub delete_group_rect: Rect,
 }
 
 impl ColorGroupEditorPopoverGeometry {
-    /// 返回指定菜单动作对应的按钮热区矩形。
     #[must_use]
     pub const fn action_rect(&self, action: ColorGroupEditorAction) -> Rect {
         match action {
@@ -3580,25 +3135,17 @@ impl ColorGroupEditorPopoverGeometry {
     }
 }
 
-/// Edge 风格标签色彩组内联编辑气泡控件（名称输入 + 9 色双环色板 + 5 项组管理动作）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColorGroupEditorPopoverWidget {
-    /// 派生确定性子热区键的基准键。
     pub base_key: u64,
-    /// 锚点矩形（组头药丸或编辑按钮矩形）。
     pub anchor_rect: Rect,
-    /// 宿主窗口视口边界（用于防止气泡溢出屏幕）。
     pub viewport: Rect,
-    /// 当前编辑中的分组名称草稿。
     pub title_draft: String,
-    /// 当前选中的 9 色色盘索引（`0..9`）。
     pub selected_color_index: usize,
-    /// 当前主题是否为深色模式（决定 9 色色盘精确 RGB）。
     pub dark_mode: bool,
 }
 
 impl ColorGroupEditorPopoverWidget {
-    /// 构造默认色彩组编辑气泡控件。
     #[must_use]
     pub fn new(
         base_key: u64,
@@ -3618,7 +3165,6 @@ impl ColorGroupEditorPopoverWidget {
         }
     }
 
-    /// 计算气泡及其全部交互子区域的精确布局几何。
     #[must_use]
     pub fn compute_geometry(&self) -> ColorGroupEditorPopoverGeometry {
         let w = COLOR_GROUP_EDITOR_POPOVER_WIDTH;
@@ -3728,7 +3274,6 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
         let mut a11y = Vec::new();
         let mut focus_order = Vec::new();
 
-        // 0. 弹窗外壳背景命中区与浅色可见 1px 边框 + 柔和底部阴影分层，避免纯白弹窗融进白底编辑器。
         hits.push(HitRegion::new(
             overlay_key,
             HitLayer::TransientPopup,
@@ -3752,7 +3297,6 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
             1,
         ));
 
-        // 1. 名称输入区（聚焦态 1.5px 强调边框，保持编辑态清晰）。
         let input_key = workspace_color_group_editor_input_node(self.base_key);
         primitives.push(outlined(
             geom.input_rect,
@@ -3811,7 +3355,6 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
                 ])),
         ));
 
-        // 2. 9 色 Fluent 语义色块行（选中态采用 Edge 双环式：1.5px 外对比环 + 2px 底色隔环 + 内实心色圆）。
         for (idx, &swatch_r) in geom.swatch_rects.iter().enumerate() {
             let rgba = workspace_color_group_preset_rgba(idx, self.dark_mode);
             let sw_key = workspace_color_group_editor_swatch_node(self.base_key, idx);
@@ -3819,7 +3362,7 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
                 primitives.push(outlined(
                     swatch_r,
                     swatch_r.size.x * 0.5,
-                    Token::OVERLAY_BG, // overlay-hygiene-ok: 双环色块隔环底色，非浮层背景
+                    Token::OVERLAY_BG,
                     Token::TEXT_PRIMARY,
                     1.5,
                     0.0,
@@ -3855,7 +3398,6 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
             ));
         }
 
-        // 3. 分割线与 Edge 风格 5 项动作菜单（单色 FluentIcon，遵循 ADR-0078）。
         primitives.push(surface(geom.divider_rect, 0.0, Token::DIVIDER, 1));
         primitives.push(surface(geom.delete_divider_rect, 0.0, Token::DIVIDER, 1));
         for action in ColorGroupEditorAction::all() {
@@ -4012,7 +3554,6 @@ mod tests {
             138.0,
         );
 
-        // 标签条占用区、空白拖动带与窗口控制钮三者严格互补且无重叠。
         assert!(layout.tab_strip.occupied_right_x <= layout.drag_strip_rect.origin.x + 1e-4);
         assert!(layout.drag_strip_rect.max().x <= layout.caption_buttons_rect.origin.x + 1e-4);
         assert!(layout.drag_strip_rect.width() >= TITLE_BAR_MIN_DRAG_WIDTH);
@@ -4021,7 +3562,6 @@ mod tests {
             assert!(card.intersect(&layout.caption_buttons_rect).is_empty());
         }
 
-        // 悬停/命中 `×` 关闭钮返回 CloseButton，而非 TabCard。
         let close_rect = layout.tab_strip.close_rects[0].expect("close rect");
         assert_eq!(
             layout.tab_strip.hit_test(&items, close_rect.center()),
@@ -4044,27 +3584,22 @@ mod tests {
             full_bar_height: TITLE_BAR_FUSED_HEIGHT,
         };
 
-        // 指针离开顶栏 -> 进入 Holding。
         state.advance(16.0, base_input);
         assert_eq!(state.phase(), ChromeCollapsePhase::Holding);
         assert!((state.opacity() - 1.0).abs() < 1e-5);
 
-        // 停顿 600ms 仍保持展开。
         state.advance(600.0, base_input);
         assert_eq!(state.phase(), ChromeCollapsePhase::Holding);
         assert!((state.opacity() - 1.0).abs() < 1e-5);
 
-        // 再过 350ms（超出 700ms 停顿 250ms）-> 进入 FadingOut 中点（不透明度 0.5）。
         state.advance(350.0, base_input);
         assert_eq!(state.phase(), ChromeCollapsePhase::FadingOut);
         assert!((state.opacity() - 0.5).abs() < 0.02);
 
-        // 再过 250ms（满 500ms 淡出）-> 完全折叠。
         state.advance(250.0, base_input);
         assert_eq!(state.phase(), ChromeCollapsePhase::Collapsed);
         assert!((state.opacity() - 0.0).abs() < 1e-5);
 
-        // 悬停顶边（y <= 6dp）滑出展开。
         let edge_hover = ChromeCollapseInput {
             pointer_pos: Some(Vec2::new(300.0, 3.0)),
             ..base_input
@@ -4073,7 +3608,6 @@ mod tests {
         assert_eq!(state.phase(), ChromeCollapsePhase::Expanded);
         assert!((state.opacity() - 1.0).abs() < 1e-5);
 
-        // 再次折叠后，拖拽停靠期或分屏均强制立即展开。
         state.advance(16.0, base_input);
         state.advance(1300.0, base_input);
         assert!(state.is_collapsed());
@@ -4278,9 +3812,7 @@ mod tests {
             false,
             true,
         );
-        // 纯图标固定标签保持紧凑宽度 56.0。
         assert!((layout.tab_rects[0].size.x - WORKSPACE_PINNED_TAB_WIDTH).abs() < 1e-4);
-        // 带图标的中文固定标签 "启动台" 必须获得足以完整容纳 [图标 启动台] 的宽度且不超过 132.0。
         let cjk_w = layout.tab_rects[1].size.x;
         let required_cjk_w = SHELL_CHROME_ICON_LEFT_INSET
             + SHELL_CHROME_ICON_SIZE
@@ -4292,7 +3824,6 @@ mod tests {
             "expected CJK pinned tab width in [{required_cjk_w}, {WORKSPACE_PINNED_TAB_MAX_WIDTH}], got {cjk_w}"
         );
 
-        // 色彩组胶囊中文标题 "工作台"、"调试会话" 估算宽度必须足够容纳全文。
         let work_expanded = estimate_color_group_header_width("工作台", false, 2); // lang-ok: CJK width estimation test
         let debug_expanded = estimate_color_group_header_width("调试会话", false, 2); // lang-ok: CJK width estimation test
         let debug_collapsed = estimate_color_group_header_width("调试会话", true, 2); // lang-ok: CJK width estimation test
@@ -4378,7 +3909,6 @@ mod tests {
         assert_eq!(header.member_count, 2);
         assert_eq!(header.first_item_index, 0);
         assert!(header.rect.size.x >= WORKSPACE_COLOR_GROUP_HEADER_MIN_WIDTH);
-        // 展开态下组内两张成员卡片紧随分组胶囊头之后并拥有正宽度。
         assert!(expanded_layout.tab_rects[0].origin.x >= header.rect.max().x);
         assert!(expanded_layout.tab_rects[0].size.x >= WORKSPACE_TAB_MIN_WIDTH);
         assert!(expanded_layout.tab_rects[1].size.x >= WORKSPACE_TAB_MIN_WIDTH);
@@ -4395,7 +3925,6 @@ mod tests {
             })
         );
 
-        // 折叠态：隐藏组内成员卡片（宽为 0），保留分组头并标记 contains_active。
         let group_collapsed = WorkspaceTabColorGroupTag {
             color_group_id: 10,
             title: "Docs".to_owned(),
@@ -4431,7 +3960,6 @@ mod tests {
         assert!((collapsed_layout.tab_rects[1].size.x).abs() < 1e-5);
         assert!(collapsed_layout.close_rects[0].is_none());
         assert!(collapsed_layout.close_rects[1].is_none());
-        // 紧随折叠组之后的非分组标签应紧贴折叠胶囊头右侧排布。
         assert!(collapsed_layout.tab_rects[2].size.x >= WORKSPACE_TAB_MIN_WIDTH);
         assert!(
             (collapsed_layout.tab_rects[2].origin.x
@@ -4577,7 +4105,6 @@ mod tests {
         assert!((bar_rect.origin.x - header_x).abs() < 0.5);
         assert!((bar_rect.max().x - last_member_right).abs() < 0.5);
 
-        // 慢拖成组 400ms 双标签预览态应同时为被拖与目标槽位发射 2px 组色轮廓环。
         let mut widget = WorkspaceTabStripWidget::embedded(77, items);
         widget.group_merge_preview = Some(WorkspaceGroupMergePreview {
             dragged_slot_id: 2,
@@ -4605,7 +4132,6 @@ mod tests {
             2,
             "dual-tab group_merge_preview must emit 2px outline for both dragged and target tabs"
         );
-        // 核对两个预览框分别精准贴合槽位 2 与槽位 3 的卡片边界。
         let r2 = layout.tab_rects[1];
         let r3 = layout.tab_rects[2];
         assert!(
@@ -4686,7 +4212,6 @@ mod tests {
                 .iter()
                 .any(|h| h.node == workspace_color_group_editor_swatch_node(55, 8))
         );
-        // 核对全部 5 个 Edge 菜单动作节点键、热区、A11y 与反向解析。
         for action in ColorGroupEditorAction::all() {
             let key = action.node_key(55);
             assert_eq!(ColorGroupEditorAction::from_node_key(55, key), Some(action));
@@ -4697,7 +4222,6 @@ mod tests {
                     .any(|(nid, node)| *nid == key && node.label == action.label())
             );
         }
-        // 核对选中色块采用双环式（外环使用 Token::OVERLAY_BG 隔环 + 内缩实心色圆，无 6px 中心白点）。
         let selected_r = geom.swatch_rects[2];
         let outer_ring = ov.primitives.iter().find(|p| {
             (p.local_pos[0] - selected_r.origin.x).abs() < 0.01
@@ -4746,7 +4270,6 @@ mod tests {
             .emit_laid_out(62, rect, ControlState::default(), &(), &mut ctx);
         let metrics = NestedFrameMetrics::resolve(0, 0.0, 0.0);
 
-        // 面板主体保持恒定 1.0px 静态结构边。
         assert_eq!(idle.surfaces[0].border_width_override, Some(1.0));
         assert_eq!(focused.surfaces[0].border_width_override, Some(1.0));
         assert_eq!(idle.surfaces[0].border_override, Some(metrics.border_token));
@@ -4756,7 +4279,6 @@ mod tests {
         );
         assert_eq!(idle.primitives.len(), focused.primitives.len());
 
-        // 聚焦选框位于面板外侧，直角保持 0.0。
         let outline = focused.primitives[0];
         assert_eq!(outline.prim_type(), PrimType::Stroke);
         assert_eq!(
@@ -4786,7 +4308,6 @@ mod tests {
         };
         let rect = Rect::new(0.0, 0.0, 640.0, 480.0);
 
-        // 单窗格 depth == 0：不发射全幅面板底板，聚焦外扩选框透明占位（opacity = 0.0）消除顶层蓝线。
         let single_out = WorkspacePaneFrameWidget::new(0, true).emit_laid_out(
             90,
             rect,
@@ -4799,7 +4320,6 @@ mod tests {
         assert_eq!(single_out.primitives[0].prim_type(), PrimType::Stroke);
         assert_eq!(single_out.primitives[0].opacity(), 0.0);
 
-        // 嵌套 depth == 1 聚焦态（即便未显式分屏）：聚焦外扩选框应可见（opacity = 1.0）。
         let nested_focused = WorkspacePaneFrameWidget::new(1, true).emit_laid_out(
             92,
             rect,
@@ -4816,7 +4336,6 @@ mod tests {
         single_col.push(90, single_out);
         assert!(single_col.backdrops.is_empty());
 
-        // 嵌套 depth == 1（即便未显式标记分屏）：仍发射带层级语义底板与 1px 结构边的 Panel。
         let nested_out = WorkspacePaneFrameWidget::new(1, false).emit_laid_out(
             91,
             rect,
@@ -4866,7 +4385,6 @@ mod tests {
             ..TabSizingSettings::default()
         };
 
-        // 320dp 窄分屏：viewport_w = 320 - 32(+) - 32(overflow) = 256 >= 140，普通标签严格锁定 140dp。
         let layout = WorkspaceTabStripLayout::compute(
             Rect::new(0.0, 0.0, 360.0, 36.0),
             &items,
@@ -4886,7 +4404,6 @@ mod tests {
         assert!((layout.tab_rects[1].size.x - 140.0).abs() < 1e-4);
         assert!(layout.max_scroll_x > 0.0);
 
-        // 超窄视口（viewport_w < fixed_width）：普通标签钳制为 viewport_w，Pinned 保持自适应紧凑宽度。
         let ultra_narrow = WorkspaceTabStripLayout::compute(
             Rect::new(0.0, 0.0, 200.0, 36.0),
             &items,
@@ -4920,7 +4437,6 @@ mod tests {
         let viewport = Rect::new(0.0, 0.0, 800.0, 600.0);
         let half_right = Rect::new(400.0, 36.0, 400.0, 564.0);
 
-        // 四向 50% 分屏预览：Token::ACCENT_SOFT 填充 + 2.0dp Token::ACCENT 外描边，位于 L2 z=620。
         let split_widget = WorkspaceDockingPreviewWidget::new(half_right, false, 1.0);
         let split_out =
             split_widget.emit_laid_out(1, viewport, ControlState::default(), &(), &mut ctx);
@@ -4943,7 +4459,6 @@ mod tests {
             WorkspaceZLayer::DockingOverlay.z_base() + 1
         );
 
-        // `Alt` 嵌套模式：额外叠加 2.0dp 内缩双层内描边。
         let nest_widget = WorkspaceDockingPreviewWidget::new(half_right, true, 1.0);
         let nest_out =
             nest_widget.emit_laid_out(2, viewport, ControlState::default(), &(), &mut ctx);
@@ -4975,7 +4490,6 @@ mod tests {
             CategoryMotionPolicy::new(false, 1.0),
         );
 
-        // 常规动效：象限切换在 120ms 内 ease-out 插值并在满 120ms 收敛。
         let mut motion = WorkspaceDockingPreviewMotionState::default();
         motion.set_target(
             Some(WorkspaceDockingPreviewSpec {
@@ -5001,13 +4515,11 @@ mod tests {
         assert!(motion.step(0.060, normal));
         let (mid, is_nest, _) = motion.current_render_state().expect("mid interpolation");
         assert!(is_nest);
-        // ease-out 50% 时间点已过半程：`1 - 0.5^3 = 0.875`，400 * 0.875 = 350dp。
         assert!(mid.origin.x > 200.0 && mid.origin.x < 400.0);
         assert!(!motion.step(0.060, normal));
         let (end, _, _) = motion.current_render_state().expect("settled");
         assert!((end.origin.x - 400.0).abs() < 1e-3);
 
-        // 单关 Movement：透明度仍按 120ms 淡入淡出，但象限矩形 0ms 瞬切。
         let mut move_off = WorkspaceDockingPreviewMotionState::default();
         move_off.set_target(
             Some(WorkspaceDockingPreviewSpec {
@@ -5032,7 +4544,6 @@ mod tests {
             .expect("movement snapped immediately");
         assert!((mf_switch.origin.x - 400.0).abs() < 1e-4);
 
-        // 单关 SurfaceFade：透明度 0ms 瞬显/瞬隐，但可见态切换象限仍按 120ms 位移插值。
         let mut fade_off = WorkspaceDockingPreviewMotionState::default();
         assert_eq!(
             WorkspaceDockingPreviewMotionState::resolved_motion(no_fade).effective_kind,
@@ -5062,7 +4573,6 @@ mod tests {
         fade_off.set_target(None, no_fade);
         assert!(fade_off.current_render_state().is_none());
 
-        // reduced_motion = true：0ms 即时切换与瞬隐。
         let mut reduced = WorkspaceDockingPreviewMotionState::default();
         assert_eq!(
             WorkspaceDockingPreviewMotionState::resolved_motion(reduced_policy).effective_kind,
@@ -5109,7 +4619,6 @@ mod tests {
             caret_blink_visible: true,
         };
 
-        // 1. 内嵌工作区标签条遵循共享 ShellChrome 视觉：激活卡用 CHROME_SURFACE，非激活卡透明（Token::NONE）。
         let mut active_tab = WorkspaceTabVisualItem::new(1, "Active");
         active_tab.active = true;
         let tab_strip = WorkspaceTabStripWidget::embedded(
@@ -5146,7 +4655,6 @@ mod tests {
             "inactive tab card must not use guarded Token::SURFACE_RAISED"
         );
 
-        // 2. ColorGroupEditorPopoverWidget 浮层四态响应（Acrylic / Solid / Flat / HighContrast）。
         let widget = ColorGroupEditorPopoverWidget::new(
             56,
             Rect::new(40.0, 60.0, 100.0, 28.0),
@@ -5270,7 +4778,6 @@ mod tests {
                 < 1e-4
         );
 
-        // 严格守住标题栏三区零交集不变量（ADR-0050 / ADR-0067）。
         let tab_occupied = Rect::new(
             with.tab_strip.bounds.origin.x,
             bar_rect.origin.y,
@@ -5286,7 +4793,6 @@ mod tests {
             0.0
         );
 
-        // 命中测试精准返回 AddDropdownButton。
         let center = Vec2::new(
             drop_r.origin.x + drop_r.size.x * 0.5,
             drop_r.origin.y + drop_r.size.y * 0.5,
@@ -5320,7 +4826,6 @@ mod tests {
             caret_blink_visible: true,
         };
 
-        // 验证 24 态（idle/hover/pressed × focused × blocked × fused/embedded）下按钮图元数恒定且为 4px 全圆角单色 ChevronDown。
         let mut fused_prim_counts = Vec::new();
         for blocked in [false, true] {
             for focused in [None, Some(drop_key)] {
@@ -5476,14 +4981,12 @@ mod tests {
             .with_pointer_state(Some(second_close_key), Some(second_close_key), None)
             .emit_laid_out(1, bar_rect, ControlState::default(), &(), &mut ctx);
 
-        // 恒定图元数不变量：悬停/按压卡片与关闭钮均不得增删图元数量。
         let expected_prims = idle_out.primitives.len();
         assert_eq!(hover_card_out.primitives.len(), expected_prims);
         assert_eq!(press_card_out.primitives.len(), expected_prims);
         assert_eq!(hover_close_out.primitives.len(), expected_prims);
         assert_eq!(press_close_out.primitives.len(), expected_prims);
 
-        // 融合态底板 HEADER_BG、激活卡片 CHROME_SURFACE + [8,8,0,0] + 无默认边框 + 2 个可见外凹圆角。
         assert_eq!(
             idle_out.primitives[0].fill_token_or_uv,
             u32::from(Token::HEADER_BG.raw())
@@ -5512,7 +5015,6 @@ mod tests {
             "only active tab emits 2 visible concave flares"
         );
 
-        // 相邻非激活标签（2 与 3）之间应存在 1 条可见 1×16px DIVIDER 竖线。
         let visible_dividers = idle_out
             .primitives
             .iter()
@@ -5526,7 +5028,6 @@ mod tests {
             .count();
         assert_eq!(visible_dividers, 1);
 
-        // 前置 WidgetIcon 被正确渲染为 IconDrawCommand。
         assert!(idle_out.icons.iter().any(|ic| matches!(
             ic.source,
             IconSource::Fluent {
@@ -5542,7 +5043,6 @@ mod tests {
             }
         )));
 
-        // 非激活标签悬停态 NAV_HOVER、按压态 PRESSED。
         assert!(hover_card_out.primitives.iter().any(|p| {
             p.prim_type() == PrimType::RoundedRect
                 && p.fill_token_or_uv == u32::from(Token::NAV_HOVER.raw())
@@ -5552,7 +5052,6 @@ mod tests {
                 && p.fill_token_or_uv == u32::from(Token::PRESSED.raw())
         }));
 
-        // 关闭按钮悬停/按压态独立呈现 4px 圆角 HOVER/PRESSED 底框，不串扰标签卡片。
         assert!(hover_close_out.primitives.iter().any(|p| {
             p.prim_type() == PrimType::RoundedRect
                 && p.fill_token_or_uv == u32::from(Token::HOVER.raw())
@@ -5571,7 +5070,6 @@ mod tests {
                 && (p.size[0] - TAB_CLOSE_HIT_SIZE).abs() < 0.01
         }));
 
-        // 关闭按钮热区 Z 序严格高于标签卡片主体。
         let card_hit = idle_out
             .sub_hits
             .iter()
@@ -5584,7 +5082,6 @@ mod tests {
             .expect("tab close hit");
         assert!(close_hit.z > card_hit.z);
 
-        // 分屏内嵌态（36dp）：保留 SURFACE_SUNKEN 条底板 + 紧凑 4px 顶留白（32px 卡片高）+ 共享 ShellChrome 视觉。
         let embedded_rect = Rect::new(0.0, 0.0, 640.0, 36.0);
         let embedded_out = WorkspaceTabStripWidget::embedded(group_key, items).emit_laid_out(
             2,
@@ -5623,7 +5120,6 @@ mod tests {
         let bounds = Rect::new(0.0, 0.0, 640.0, 36.0);
         let sizing = TabSizingSettings::default();
 
-        // 1. 激活标签位于右侧溢出区：active_reveal_scroll_x 将其完整拉入可视区。
         let items_right = make_items(12);
         let initial = WorkspaceTabStripLayout::compute(
             bounds,
@@ -5652,7 +5148,6 @@ mod tests {
             (revealed_right.tab_rects[12].size.x - revealed_right.effective_tab_width).abs() < 0.5
         );
 
-        // 2. 切回首项标签（位于左侧溢出区）：active_reveal_scroll_x 回卷至 0.0。
         let items_left = make_items(0);
         let back_left = WorkspaceTabStripLayout::compute(
             bounds,
@@ -5744,7 +5239,6 @@ mod tests {
             Some(spec),
         );
 
-        // 单向测量不变量：内联槽位绝对不能反向改变标签条几何。
         assert_eq!(without.tab_strip, with_slot.tab_strip);
 
         let slot = with_slot
@@ -5787,7 +5281,6 @@ mod tests {
             0.0,
             138.0,
         );
-        // 构造恰好处于迟滞带内的窗口宽度（available = 210dp，介于 min_width=180 与 preferred+buffer=264 之间）。
         let occupied = base_layout.tab_strip.occupied_right_x;
         let caption_w = 138.0;
         let gap = 12.0;
@@ -5828,7 +5321,6 @@ mod tests {
             .expect("docked slot stays inside hysteresis band");
         assert!((slot.width() - 210.0).abs() < 0.5);
 
-        // 窄窗口（available < min_width）时即使上一帧已停靠也必须回落，并将空白全数归还拖动带。
         let narrow_bar = Rect::new(
             0.0,
             0.0,
@@ -5967,15 +5459,12 @@ mod tests {
             .with_horizontal_gap(gap)
             .with_center_in_bar(true);
 
-        // 1. 双阈值迟滞验证：入场阈值必须为 min_w + enter_buf = 344.0（而非 preferred_w + enter_buf = 504.0），
-        //    维持阈值为 min_w = 320.0。
         let left_limit = occupied + min_drag.max(gap);
         let make_bar_for_centered = |centered_w: f32| {
             let total_w = 2.0 * (left_limit + centered_w * 0.5);
             Rect::new(0.0, 0.0, total_w, TITLE_BAR_FUSED_HEIGHT)
         };
 
-        // 1a. centered_available = 330.0（介于 320 与 344 之间）：未停靠回落，已停靠维持。
         let bar_330 = make_bar_for_centered(330.0);
         let undocked_330 = compute_fused_title_bar_layout_with_inline_slot(
             bar_330,
@@ -6011,7 +5500,6 @@ mod tests {
         assert!((slot_330.width() - 330.0).abs() < 0.5);
         assert!((slot_330.center().x - bar_330.center().x).abs() < 0.5);
 
-        // 1b. centered_available = 350.0（>= 344.0 且远小于 preferred_w + enter_buf = 504.0）：允许入场。
         let bar_350 = make_bar_for_centered(350.0);
         let entered_350 = compute_fused_title_bar_layout_with_inline_slot(
             bar_350,
@@ -6031,7 +5519,6 @@ mod tests {
         assert!((slot_350.width() - 350.0).abs() < 0.5);
         assert!((slot_350.center().x - bar_350.center().x).abs() < 0.5);
 
-        // 1c. centered_available = 310.0（< min_w = 320.0）：即使已停靠也必须回落 None。
         let bar_310 = make_bar_for_centered(310.0);
         let dropped_310 = compute_fused_title_bar_layout_with_inline_slot(
             bar_310,
@@ -6047,8 +5534,6 @@ mod tests {
         );
         assert!(dropped_310.inline_slot_rect.is_none());
 
-        // 2. 非对称多标签挤压：左侧 3 个标签压低 left 半宽，虽然总净空仍够右贴合停靠，
-        //    但无法相对整栏居中（centered_available < 320px），必须严格回落 None。
         let many_tabs: Vec<WorkspaceTabVisualItem> = ["Downloads", "Settings", "Migration"]
             .into_iter()
             .enumerate()
@@ -6080,8 +5565,6 @@ mod tests {
             caption_w,
         );
         let many_left_limit = base_many.tab_strip.occupied_right_x + min_drag.max(gap);
-        // 构造 bar_center_x - many_left_limit = 120px（即 centered_available <= 240px < 320px），
-        // 同时总净空足够右贴合模式停靠（>= 320px）。
         let bar_asym = Rect::new(
             0.0,
             0.0,
@@ -6155,14 +5638,12 @@ mod tests {
                 < 1e-4
         );
 
-        // 隐藏入口按钮后，溢出 `<` / `>` 滚动按钮与边界禁用占位语义保持不变。
         assert!(hidden.is_overflowing);
         assert!(hidden.scroll_left_button_rect.is_some());
         assert!(hidden.scroll_right_button_rect.is_some());
         assert!(!hidden.can_scroll_left());
         assert!(hidden.can_scroll_right());
 
-        // 渲染断言：开启时左端入口绑定 workspace_tab_list_node 且使用单色 FluentIcon::ChevronDown。
         let mut engine = unbound_text::TextEngine::new();
         let mut cache = unbound_text::GlyphCache::new();
         let mut text_ctx = TextCtx {
@@ -6226,14 +5707,12 @@ mod tests {
             center_in_bar: true,
         };
 
-        // 左侧占用 343px（1 标签）：对称居中可用宽充足，允许停靠且严格居中、保留 >= 48px 拖动带。
         let (drag, slot) = resolve_title_bar_inline_slot(bar, 343.0, 138.0, Some(spec_undocked));
         let slot = slot.expect("centered slot must dock when left occupied edge is 343px");
         assert!(((slot.origin.x + slot.size.x * 0.5) - 720.0).abs() < 1e-3);
         assert!(drag.size.x >= TITLE_BAR_MIN_DRAG_WIDTH - 1e-3);
         assert!(slot.origin.x >= 343.0 + TITLE_BAR_MIN_DRAG_WIDTH - 1e-3);
 
-        // 左侧占用挤占至 580px：对称居中无法容纳 min_width，必须回落 None 且拖动带覆盖完整剩余区。
         let (fallback_drag, fallback_slot) =
             resolve_title_bar_inline_slot(bar, 580.0, 138.0, Some(spec_undocked));
         assert!(fallback_slot.is_none());

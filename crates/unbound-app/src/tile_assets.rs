@@ -1,14 +1,3 @@
-//! 应用侧 Bindless 固定格 RGBA8 瓦片图集池与操作队列管理。
-//!
-//! 封装 [`unbound_gpu::tile_atlas::TileAtlasAllocator`]，为画布/视口瓦片流式缓存提供：
-//!
-//! * 逻辑瓦片句柄 [`TileAtlasHandle`] 与生命周期状态 [`TileAtlasEntryState`]；
-//! * 供窗口运行器在帧初消费的 GPU 操作队列 [`TileAtlasOp`]（创建页、子区域上传/原地覆写、
-//!   冷页销毁）；
-//! * 基于 `vram_budget_bytes` 自动推导的最大页数上限、满页 LRU 原地淘汰与冷页按帧回收；
-//! * `vram_bytes()` / `page_count()` 实时显存与页数统计，以及扣除 `halo_px` 边距的精确
-//!   UV 解析 [`ResolvedTile`]。
-
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
@@ -43,15 +32,12 @@ fn hash_tile_rgba8(
     h.finish()
 }
 
-/// 默认固定格 RGBA8 瓦片图集显存预算上限（256 MiB）。
 pub const DEFAULT_TILE_ATLAS_VRAM_BUDGET_BYTES: u64 = 256 * 1024 * 1024;
 
-/// 瓦片图集池中单个瓦片的逻辑句柄。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TileAtlasHandle(pub u64);
 
 impl TileAtlasHandle {
-    /// 返回底层原始编号。
     #[inline]
     #[must_use]
     pub const fn raw(self) -> u64 {
@@ -59,110 +45,66 @@ impl TileAtlasHandle {
     }
 }
 
-/// 单个瓦片句柄的驻留生命周期状态。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum TileAtlasEntryState {
-    /// 已分配到指定页与格，但该页尚在等待 GPU 回写 Bindless 槽位。
     PendingPage {
-        /// 所属逻辑图集页编号。
         page_id: u32,
-        /// 页内固定格索引。
         cell_index: u32,
     },
-    /// 所属页已绑定有效外部 Bindless 槽位，可直接用于绘制采样。
     Ready {
-        /// 所属逻辑图集页编号。
         page_id: u32,
-        /// 页内固定格索引。
         cell_index: u32,
-        /// 绑定的外部 Bindless 槽位索引（`EXTERNAL_TEXTURE_BASE..`）。
         bindless_slot: u32,
     },
-    /// 因满页 LRU 淘汰或设备丢失恢复而失效（需重新上传）。
     Evicted,
-    /// 已由调用方主动释放。
     Released,
-    /// 所属图集页在 GPU 侧创建或绑定失败。
     Failed,
 }
 
-/// 供窗口运行器在每帧渲染前消费的瓦片图集 GPU 操作队列项。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TileAtlasOp {
-    /// 在 GPU 侧按给定布局创建一张新的固定格 RGBA8 瓦片图集页并绑定 1 个外部 Bindless 槽位。
     CreatePage {
-        /// 逻辑图集页编号。
         page_id: u32,
-        /// 图集页几何布局参数。
         layout: TileAtlasLayout,
-        /// 是否采用 sRGB 格式。
         srgb: bool,
-        /// 是否启用 `VK_IMAGE_USAGE_STORAGE_BIT` 以支持计算着色器外部 Blit 写入（普通采样页为 `false` 以保留 DCC）。
         enable_storage: bool,
     },
-    /// 向指定图集页的固定格写入或原地覆写 RGBA8 像素数据（零 `VkImage` 建删）。
     UploadCell {
-        /// 目标逻辑图集页编号。
         page_id: u32,
-        /// 页内固定格索引。
         cell_index: u32,
-        /// 物理格左上角 X 坐标（像素）。
         x: u32,
-        /// 物理格左上角 Y 坐标（像素）。
         y: u32,
-        /// 物理格宽度（像素，等于 `layout.cell_px()`）。
         width: u32,
-        /// 物理格高度（像素，等于 `layout.cell_px()`）。
         height: u32,
-        /// 紧凑 RGBA8 像素字节（长度精确等于 `width * height * 4`）。
         rgba: Vec<u8>,
     },
-    /// 通过统一轻量化采样着色器将外部显存纹理 GPU-to-GPU 直接写入指定图集格及 Halo（零 CPU 回读）。
     BlitCellFromExternal {
-        /// 目标逻辑图集页编号。
         page_id: u32,
-        /// 页内固定格索引。
         cell_index: u32,
-        /// 格内有效内容宽度（像素，钳制在 `1..=layout.tile_px`）。
         content_width: u32,
-        /// 格内有效内容高度（像素，钳制在 `1..=layout.tile_px`）。
         content_height: u32,
-        /// 外部共享显存图像描述。
         source: ExternalImageDesc,
     },
-    /// 显式驱逐指定 `heap_cache_key` 对应的外部共享显存缓存条目。
     EvictExternalHeaps {
-        /// 待驱逐的外部堆缓存键列表。
         keys: Vec<u64>,
     },
-    /// 销毁已超龄空置的冷图集页并延迟释放其外部 Bindless 槽位。
     DestroyPage {
-        /// 待销毁的逻辑图集页编号。
         page_id: u32,
     },
 }
 
-/// 已就绪瓦片的渲染采样解析结果（UV 已扣除 `halo_px` 内缩边距）。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ResolvedTile {
-    /// 所属逻辑图集页编号。
     pub page_id: u32,
-    /// 页内固定格索引。
     pub cell_index: u32,
-    /// 所属页绑定的外部 Bindless 槽位索引。
     pub bindless_slot: u32,
-    /// 扣除 `halo_px` 后的归一化 UV 矩形。
     pub uv: Rect,
-    /// 扣除 `halo_px` 后的归一化 UV 边界 `[u0, v0, u1, v1]`。
     pub uv_bounds: [f32; 4],
-    /// 瓦片有效内容逻辑尺寸（像素）。
     pub content_size: Vec2,
-    /// 当前瓦片布局默认是否启用 `halo_uv`（`halo_px > 0` 为 `true`，零 Halo 路线 C 为 `false` 走半纹素内缩）。
     pub halo_uv: bool,
 }
 
 impl ResolvedTile {
-    /// 转换为通用 [`ResolvedImage`] 供图元发射接口直接消费。
     #[inline]
     #[must_use]
     pub const fn to_resolved_image(self) -> ResolvedImage {
@@ -195,13 +137,10 @@ struct TileRecord {
     content_width: u32,
     content_height: u32,
     status: TileRecordStatus,
-    /// 指向 `TileAtlasAllocator` 内物理格的归属句柄（内容去重共享时多个逻辑句柄共享同一物理格句柄）。
     owner_handle: TileAtlasHandle,
-    /// 内容寻址去重哈希键（外部 Blit 瓦片无 CPU 像素时为 `None`）。
     content_key: Option<ContentHash128>,
 }
 
-/// 瓦片图集内容寻址去重物理槽项（引用计数 + 0-ref 延迟 LRU 时间戳）。
 #[derive(Clone, Debug)]
 struct TileContentEntry {
     owner_handle: TileAtlasHandle,
@@ -210,31 +149,18 @@ struct TileContentEntry {
     handles: Vec<TileAtlasHandle>,
 }
 
-/// 瓦片图集页内的只读 L2 装箱子项描述。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct TileAtlasPackingItem<'a> {
-    /// 瓦片逻辑句柄。
     pub handle: TileAtlasHandle,
-    /// 可选调试标签。
     pub label: Option<&'a str>,
-    /// 页内固定格索引。
     pub cell_index: u32,
-    /// 有效内容区左上角 X（像素）。
     pub x: u32,
-    /// 有效内容区左上角 Y（像素）。
     pub y: u32,
-    /// 有效内容宽度（像素）。
     pub content_width: u32,
-    /// 有效内容高度（像素）。
     pub content_height: u32,
-    /// 归一化 UV 边界 `[u0, v0, u1, v1]`。
     pub uv_bounds: [f32; 4],
 }
 
-/// 根据显存预算与单页字节数推导最大允许活跃页数（至少保留 1 页）。
-///
-/// 优先使用驱动回写的真实物理分配字节数（`driver_page_bytes`）；
-/// 无头模式或尚无驱动回写时安全回退至逻辑页字节估算 `layout.page_vram_bytes()`。
 #[inline]
 fn max_pages_for_budget(
     layout: TileAtlasLayout,
@@ -249,28 +175,19 @@ fn max_pages_for_budget(
     usize::try_from(count).unwrap_or(usize::MAX).max(1)
 }
 
-/// 应用侧 Bindless 固定格 RGBA8 瓦片图集池。
-///
-/// 统一管理逻辑句柄 [`TileAtlasHandle`]、操作队列 [`TileAtlasOp`]、显存预算与
-/// `vram_bytes()` / `page_count()` 统计。
 #[derive(Debug)]
 pub struct TileAtlasPool {
     allocator: TileAtlasAllocator<TileAtlasHandle>,
     vram_budget_bytes: u64,
     srgb: bool,
-    /// 是否已挂载真实 GPU 渲染器；无头模式下为 `false`，使用确定性模拟槽位。
     gpu_backed: bool,
     next_handle_id: u64,
     entries: FxHashMap<TileAtlasHandle, TileRecord>,
     labels: FxHashMap<TileAtlasHandle, Arc<str>>,
     page_slots: FxHashMap<u32, TilePageSlotState>,
-    /// 每页由 GPU 驱动回写的真实物理分配字节数（`vkGetImageMemoryRequirements::size`）。
     page_allocation_bytes: FxHashMap<u32, u64>,
-    /// 当前布局观测到的驱动真实单页分配字节上限（用于按真实显存推导 `max_pages_for_budget`）。
     observed_page_allocation_bytes: Option<u64>,
-    /// 每页创建时是否启用了 `VK_IMAGE_USAGE_STORAGE_BIT`（仅 Blit 目标页为 `true`）。
     page_storage_enabled: FxHashMap<u32, bool>,
-    /// CPU 上传路径新建页时默认是否附加 `STORAGE_BIT`（默认 `false` 以保留硬件 DCC）。
     default_storage_pages: bool,
     zero_ref_retain_frames: u64,
     content_cache: FxHashMap<ContentHash128, TileContentEntry>,
@@ -278,9 +195,7 @@ pub struct TileAtlasPool {
     pending_ops: Vec<TileAtlasOp>,
     evicted_handles: Vec<TileAtlasHandle>,
     eviction_count: u64,
-    /// 本池独立的单帧 CPU 字节上传预算节流器（默认 8 格/帧）。
     upload_budget: TileUploadBudgetThrottler,
-    /// 本池独立的单帧 GPU-to-GPU Blit 预算节流器（默认 64 格/帧）。
     gpu_blit_budget: TileUploadBudgetThrottler,
     dirty: bool,
 }
@@ -292,7 +207,6 @@ impl Default for TileAtlasPool {
 }
 
 impl TileAtlasPool {
-    /// 以指定预设页规格与默认显存预算（256 MiB）创建瓦片图集池。
     #[must_use]
     pub fn new(preset: TileAtlasPagePreset) -> Self {
         Self::with_layout(
@@ -302,7 +216,6 @@ impl TileAtlasPool {
         )
     }
 
-    /// 以自定义布局、显存预算（字节）与冷页保留帧数阈值创建瓦片图集池。
     #[must_use]
     pub fn with_layout(
         layout: TileAtlasLayout,
@@ -335,66 +248,53 @@ impl TileAtlasPool {
         }
     }
 
-    /// 构造期配置本池单帧 CPU 字节上传预算上限（下限自动钳制为 `1`）。
     #[must_use]
     pub fn with_upload_budget_per_frame(mut self, budget: usize) -> Self {
         self.upload_budget.set_budget_per_frame(budget);
         self
     }
 
-    /// 构造期配置本池单帧 GPU-to-GPU 采样写入预算上限（下限自动钳制为 `1`）。
     #[must_use]
     pub fn with_gpu_blit_budget_per_frame(mut self, budget: usize) -> Self {
         self.gpu_blit_budget.set_budget_per_frame(budget);
         self
     }
 
-    /// 动态调整本池单帧 CPU 字节上传预算上限（下限自动钳制为 `1`）。
     pub fn set_upload_budget_per_frame(&mut self, budget: usize) {
         self.upload_budget.set_budget_per_frame(budget);
     }
 
-    /// 动态调整本池单帧 GPU-to-GPU 采样写入预算上限（下限自动钳制为 `1`）。
     pub fn set_gpu_blit_budget_per_frame(&mut self, budget: usize) {
         self.gpu_blit_budget.set_budget_per_frame(budget);
     }
 
-    /// 只读访问本池的 CPU 字节上传预算节流器。
     #[inline]
     #[must_use]
     pub const fn upload_budget(&self) -> &TileUploadBudgetThrottler {
         &self.upload_budget
     }
 
-    /// 可变访问本池的 CPU 字节上传预算节流器。
     #[inline]
     pub fn upload_budget_mut(&mut self) -> &mut TileUploadBudgetThrottler {
         &mut self.upload_budget
     }
 
-    /// 只读访问本池的 GPU-to-GPU 采样写入预算节流器。
     #[inline]
     #[must_use]
     pub const fn gpu_blit_budget(&self) -> &TileUploadBudgetThrottler {
         &self.gpu_blit_budget
     }
 
-    /// 可变访问本池的 GPU-to-GPU 采样写入预算节流器。
     #[inline]
     pub fn gpu_blit_budget_mut(&mut self) -> &mut TileUploadBudgetThrottler {
         &mut self.gpu_blit_budget
     }
 
-    /// 在帧初重置本池 CPU 上传与 GPU Blit 两路预算计数器。
     pub fn begin_frame_budgets(&mut self) {
         self.upload_budget.begin_frame();
         self.gpu_blit_budget.begin_frame();
     }
 
-    /// 按指定页预设重新配置本图集池几何规格（如切换至 [`TileAtlasPagePreset::Thumbnail128`]）。
-    ///
-    /// 若新布局与当前布局相同则无操作；若布局变更，会发出既有活跃页的 [`TileAtlasOp::DestroyPage`]
-    /// 并将既有驻留句柄回退为 `Evicted`，按新规格重新推导最大活跃页数上限。
     pub fn reconfigure_preset(&mut self, preset: TileAtlasPagePreset) {
         let new_layout = preset.to_layout();
         if self.allocator.layout() == new_layout {
@@ -425,29 +325,18 @@ impl TileAtlasPool {
         self.dirty = true;
     }
 
-    /// 标记当前瓦片图集池是否已挂载真实 GPU 渲染器。
-    ///
-    /// 挂载真实 GPU 时新页在 [`Self::commit_page_slot`] 回写前保持 `PendingPage` 态；
-    /// 纯无头模式自动分配确定性模拟 Bindless 槽位。
     pub fn set_gpu_backed(&mut self, gpu_backed: bool) {
         self.gpu_backed = gpu_backed;
     }
 
-    /// 设置后续新建图集页是否使用 sRGB 格式。
     pub fn set_srgb(&mut self, srgb: bool) {
         self.srgb = srgb;
     }
 
-    /// 设置 CPU 字节上传路径新建图集页时默认是否附加 `VK_IMAGE_USAGE_STORAGE_BIT`（默认 `false`）。
     pub fn set_default_storage_pages(&mut self, enable_storage: bool) {
         self.default_storage_pages = enable_storage;
     }
 
-    /// 校验当前瓦片图集池布局搭配给定 `halo_uv` 与重建滤波模式是否满足零渗色采样契约。
-    ///
-    /// # Errors
-    /// 当 `halo_uv == true`、`filter == ExternalTextureFilter::Lanczos3` 且当前布局 `halo_px < 3` 时
-    /// 返回 [`GpuError::InvalidArgument`]。
     pub fn validate_sampling_filter(
         &self,
         halo_uv: bool,
@@ -458,21 +347,18 @@ impl TileAtlasPool {
             .validate_sampling_filter(halo_uv, filter)
     }
 
-    /// 查询当前新建图集页是否使用 sRGB 格式。
     #[inline]
     #[must_use]
     pub const fn is_srgb(&self) -> bool {
         self.srgb
     }
 
-    /// 返回当前图集页几何布局。
     #[inline]
     #[must_use]
     pub fn layout(&self) -> TileAtlasLayout {
         self.allocator.layout()
     }
 
-    /// 返回当前显存预算上限（字节）。
     #[inline]
     #[must_use]
     pub const fn vram_budget_bytes(&self) -> u64 {
@@ -500,19 +386,15 @@ impl TileAtlasPool {
         }
     }
 
-    /// 动态调整显存预算上限（字节）并同步更新最大允许活跃页数；
-    /// 若当前活跃页数超出新上限，立即按 LRU 主动驱逐多余页并生成 [`TileAtlasOp::DestroyPage`]。
     pub fn set_vram_budget_bytes(&mut self, budget_bytes: u64) {
         self.vram_budget_bytes = budget_bytes;
         self.sync_max_pages_for_current_budget();
     }
 
-    /// 动态调整冷页保留帧数阈值。
     pub fn set_cold_page_retain_frames(&mut self, frames: u64) {
         self.allocator.set_cold_page_retain_frames(frames);
     }
 
-    /// 动态调整去重瓦片 0-ref 延迟 LRU 保留帧数阈值（`0` 表示引用归零当即释放物理格）。
     pub fn set_zero_ref_retain_frames(&mut self, frames: u64) {
         self.zero_ref_retain_frames = frames;
         if frames == 0 {
@@ -520,14 +402,12 @@ impl TileAtlasPool {
         }
     }
 
-    /// 查询当前去重瓦片 0-ref 延迟 LRU 保留帧数阈值。
     #[inline]
     #[must_use]
     pub const fn zero_ref_retain_frames(&self) -> u64 {
         self.zero_ref_retain_frames
     }
 
-    /// 立即回收全部引用计数为 0 的去重瓦片物理格，返回回收的物理格数量。
     pub fn reclaim_zero_ref_tiles(&mut self) -> usize {
         let keys: Vec<ContentHash128> = self
             .content_cache
@@ -544,7 +424,6 @@ impl TileAtlasPool {
         count
     }
 
-    /// 查询指定瓦片句柄底层物理格当前的共享引用计数（未找到或已释放返回 `0`）。
     #[must_use]
     pub fn tile_ref_count(&self, handle: TileAtlasHandle) -> usize {
         let Some(record) = self.entries.get(&handle) else {
@@ -559,7 +438,6 @@ impl TileAtlasPool {
         }
     }
 
-    /// 为指定瓦片句柄设置或清除可读调试标签（供 VRAM 盘点 L2 视图展示）。
     pub fn set_tile_label(&mut self, handle: TileAtlasHandle, label: impl Into<Arc<str>>) {
         let label: Arc<str> = label.into();
         if label.is_empty() {
@@ -569,25 +447,16 @@ impl TileAtlasPool {
         }
     }
 
-    /// 查询指定瓦片句柄的可读调试标签。
     #[must_use]
     pub fn tile_label(&self, handle: TileAtlasHandle) -> Option<&str> {
         self.labels.get(&handle).map(AsRef::as_ref)
     }
 
-    /// 分配新句柄并上传一个满尺寸（`tile_px × tile_px` 内容 + `halo_px` 边距）RGBA8 瓦片。
-    ///
-    /// # Errors
-    /// 当像素字节长度不匹配或图集分配失败时返回 [`GpuError`]。
     pub fn upload_tile(&mut self, rgba: Vec<u8>) -> Result<TileAtlasHandle, GpuError> {
         let tile_px = self.allocator.layout().tile_px;
         self.upload_tile_with_content_size(tile_px, tile_px, rgba)
     }
 
-    /// 分配新句柄、附加调试标签并上传满尺寸 RGBA8 瓦片。
-    ///
-    /// # Errors
-    /// 当像素字节长度不匹配或图集分配失败时返回 [`GpuError`]。
     pub fn upload_tile_labeled(
         &mut self,
         label: impl Into<Arc<str>>,
@@ -598,10 +467,6 @@ impl TileAtlasPool {
         Ok(handle)
     }
 
-    /// 分配新句柄、附加调试标签并上传指定有效内容尺寸的 RGBA8 瓦片。
-    ///
-    /// # Errors
-    /// 当内容尺寸越界、像素字节长度不匹配或图集分配失败时返回 [`GpuError`]。
     pub fn upload_tile_with_content_size_labeled(
         &mut self,
         label: impl Into<Arc<str>>,
@@ -614,11 +479,6 @@ impl TileAtlasPool {
         Ok(handle)
     }
 
-    /// 分配新句柄并上传指定有效内容尺寸（`content_width <= tile_px`, `content_height <= tile_px`）
-    /// 的 RGBA8 瓦片（像素缓冲仍为完整 `cell_px × cell_px × 4` 含 Halo 数据）。
-    ///
-    /// # Errors
-    /// 当内容尺寸越界、像素字节长度不匹配或图集分配失败时返回 [`GpuError`]。
     fn alloc_handle_id(&mut self) -> TileAtlasHandle {
         let handle = TileAtlasHandle(self.next_handle_id);
         self.next_handle_id = self.next_handle_id.wrapping_add(1).max(1);
@@ -707,7 +567,6 @@ impl TileAtlasPool {
             &rgba,
         );
 
-        // 内容寻址去重命中：零额外物理格分配与零 GPU 上传，递增引用计数复用既有物理格。
         if let Some(existing_owner) = self
             .content_cache
             .get(&content_key)
@@ -764,12 +623,6 @@ impl TileAtlasPool {
         Ok(handle)
     }
 
-    /// 更新已有瓦片句柄的 RGBA8 像素内容；若该句柄曾被满页 LRU 淘汰，则重新分配并驻留；
-    /// 若该句柄与其他句柄共享物理格（`ref_count > 1`），自动触发写时脱离（COW）防踩踏。
-    ///
-    /// # Errors
-    /// 当句柄不存在、已释放、像素长度不匹配或图集分配失败时返回 [`GpuError`]。
-    /// 将指定逻辑句柄从旧的内容去重项解除绑定；若引用归零则同步清理缓存映射。
     fn detach_handle_from_content_key(
         &mut self,
         handle: TileAtlasHandle,
@@ -844,15 +697,12 @@ impl TileAtlasPool {
             &rgba,
         );
 
-        // 先只读判定原物理格是否仍被其他共享句柄持有；延后至分配成功后再扣减旧引用计数，
-        // 避免 `allocate_or_evict` 失败时破坏旧 `content_cache` 一致性。
         let can_reuse_old_owner = old_record.content_key.is_none_or(|old_key| {
             self.content_cache
                 .get(&old_key)
                 .is_none_or(|entry| !entry.handles.iter().any(|&h| h != handle))
         });
 
-        // 若新像素内容已在去重缓存中驻留，直接复用既有物理格并释放旧独占格。
         if let Some(existing_owner) = self
             .content_cache
             .get(&new_content_key)
@@ -914,7 +764,6 @@ impl TileAtlasPool {
             ));
         }
 
-        // 分配已成功且后续写入不可失败，此时再从旧去重项脱离，既防失败污染也避免淘汰误伤自身。
         self.detach_handle_from_content_key(handle, old_record.content_key);
         self.apply_alloc_outcome(
             handle,
@@ -938,10 +787,6 @@ impl TileAtlasPool {
         Ok(())
     }
 
-    /// 分配新句柄并入队一次外部显存纹理到满格图集的 GPU-to-GPU 采样写入任务（零 CPU 回读）。
-    ///
-    /// # Errors
-    /// 当外部图像描述非法或图集分配失败时返回 [`GpuError`]。
     pub fn blit_tile_from_external(
         &mut self,
         source: ExternalImageDesc,
@@ -950,10 +795,6 @@ impl TileAtlasPool {
         self.blit_tile_from_external_with_content_size(tile_px, tile_px, source)
     }
 
-    /// 分配新句柄并入队一次外部显存纹理到指定内容尺寸图集格的 GPU-to-GPU 采样写入任务。
-    ///
-    /// # Errors
-    /// 当内容尺寸越界、外部图像描述非法或图集分配失败时返回 [`GpuError`]。
     pub fn blit_tile_from_external_with_content_size(
         &mut self,
         content_width: u32,
@@ -996,10 +837,6 @@ impl TileAtlasPool {
         Ok(handle)
     }
 
-    /// 使用外部显存纹理 GPU-to-GPU 原地覆写已有瓦片句柄；若句柄曾被淘汰则重新分配驻留。
-    ///
-    /// # Errors
-    /// 当句柄不存在、已释放、外部图像描述非法或图集分配失败时返回 [`GpuError`]。
     pub fn update_tile_from_external(
         &mut self,
         handle: TileAtlasHandle,
@@ -1045,7 +882,6 @@ impl TileAtlasPool {
         )
     }
 
-    /// 判断指定页是否已启用 `STORAGE_BIT`，或仍在同帧 `pending_ops` 中等待创建（可原地升级）。
     fn page_accepts_external_blit_ref(
         page_storage_enabled: &FxHashMap<u32, bool>,
         pending_ops: &[TileAtlasOp],
@@ -1062,7 +898,6 @@ impl TileAtlasPool {
         })
     }
 
-    /// 入队显式驱逐外部共享显存缓存键的操作，供窗口运行器在帧初转发给 GPU 渲染器。
     pub fn evict_external_heaps(&mut self, keys: Vec<u64>) {
         if keys.is_empty() {
             return;
@@ -1103,8 +938,6 @@ impl TileAtlasPool {
             .copied()
             .unwrap_or(false)
         {
-            // 若该页仍在同帧待创建队列中尚未提交至 GPU，则原地升级为启用 STORAGE_BIT；
-            // 否则拒绝向已创建的非 Blit 普通采样页发起计算着色器外部 Blit，并同步清理分配器与淘汰状态。
             let mut upgraded_pending = false;
             for op in &mut self.pending_ops {
                 if let TileAtlasOp::CreatePage {
@@ -1231,7 +1064,6 @@ impl TileAtlasPool {
         Ok(())
     }
 
-    /// 刷新指定瓦片的 LRU 活跃度，返回该瓦片当前是否处于驻留状态。
     pub fn touch(&mut self, handle: TileAtlasHandle) -> bool {
         let Some(record) = self.entries.get(&handle) else {
             return false;
@@ -1242,7 +1074,6 @@ impl TileAtlasPool {
         self.allocator.touch(&record.owner_handle).is_some()
     }
 
-    /// 释放指定瓦片逻辑句柄；当共享物理格的引用计数归零后进入 0-ref 延迟 LRU 回收。
     pub fn release_tile(&mut self, handle: TileAtlasHandle) -> bool {
         let Some(record) = self.entries.get_mut(&handle) else {
             return false;
@@ -1278,8 +1109,6 @@ impl TileAtlasPool {
         true
     }
 
-    /// 推进一帧逻辑时钟、重置单帧上传/GPU Blit 预算、回收超龄 0-ref 去重物理格并回收超龄空置冷页，
-    /// 返回被回收的 `page_id` 列表。
     pub fn advance_frame(&mut self) -> Vec<u32> {
         self.begin_frame_budgets();
         let current_frame = self.allocator.advance_frame();
@@ -1313,9 +1142,6 @@ impl TileAtlasPool {
         reclaimed
     }
 
-    /// 忽略冷页保留帧数阈值，立即回收全部零占用空页并入队 [`TileAtlasOp::DestroyPage`]。
-    ///
-    /// 供显存收缩、退出看图或后台闲置清理路径调用，确保空 `VkImage` 页能通过延迟销毁归还驱动。
     pub fn reclaim_all_empty_pages(&mut self) -> Vec<u32> {
         let reclaimed = self.allocator.reclaim_all_empty_pages();
         for &page_id in &reclaimed {
@@ -1328,30 +1154,22 @@ impl TileAtlasPool {
         reclaimed
     }
 
-    /// 取出并清空当前累积的 GPU 操作列表。
     pub fn take_ops(&mut self) -> Vec<TileAtlasOp> {
         core::mem::take(&mut self.pending_ops)
     }
 
-    /// 取出并清空最近因满页 LRU 淘汰或预算缩容被逐出的瓦片句柄列表。
     pub fn take_evicted_handles(&mut self) -> Vec<TileAtlasHandle> {
         core::mem::take(&mut self.evicted_handles)
     }
 
-    /// 读取并清除脏标志（有新上传、淘汰、释放或槽位提交时为 `true`）。
     pub fn take_dirty(&mut self) -> bool {
         core::mem::take(&mut self.dirty)
     }
 
-    /// 由窗口运行器回写指定图集页的 GPU Bindless 槽位绑定结果。
     pub fn commit_page_slot(&mut self, page_id: u32, slot: Result<u32, String>) {
         self.commit_page_slot_with_allocation(page_id, slot, None);
     }
 
-    /// 由窗口运行器回写指定图集页的 GPU Bindless 槽位绑定结果与驱动真实显存分配字节数。
-    ///
-    /// 当 `allocation_bytes` 为 `Some(bytes)` 且 `bytes > 0` 时，持久化该页驱动真实分配字节，
-    /// 并按真实页显存重新计算 `max_pages` 上限（超预算时主动按 LRU 驱逐多余页）。
     pub fn commit_page_slot_with_allocation(
         &mut self,
         page_id: u32,
@@ -1400,7 +1218,6 @@ impl TileAtlasPool {
         self.dirty = true;
     }
 
-    /// 只读解析指定瓦片的 Bindless 槽位与扣除 `halo_px` 后的精确 UV 区域。
     #[must_use]
     pub fn resolve(&self, handle: TileAtlasHandle) -> Option<ResolvedTile> {
         let record = self.entries.get(&handle)?;
@@ -1429,7 +1246,6 @@ impl TileAtlasPool {
         })
     }
 
-    /// 导出指定 Bindless 槽位所属瓦片图集页的只读 L2 装箱子项列表。
     #[must_use]
     pub fn page_items_by_slot(&self, slot: u32) -> Vec<TileAtlasPackingItem<'_>> {
         let Some((&page_id, _)) = self
@@ -1440,8 +1256,6 @@ impl TileAtlasPool {
             return Vec::new();
         };
         let layout = self.allocator.layout();
-        // 按物理格所属 `owner_handle` 去重，避免共享同一物理格的多个逻辑句柄在 L2 视图重复叠加输出；
-        // 同组内确定性优先选择 `owner_handle` 自身，否则选择最小逻辑句柄 ID。
         let mut rep_by_owner: FxHashMap<TileAtlasHandle, (TileAtlasHandle, TileRecord)> =
             FxHashMap::default();
         for (&handle, &record) in &self.entries {
@@ -1493,7 +1307,6 @@ impl TileAtlasPool {
         items
     }
 
-    /// 查询单个瓦片句柄当前的生命周期状态。
     #[must_use]
     pub fn state(&self, handle: TileAtlasHandle) -> Option<TileAtlasEntryState> {
         let record = self.entries.get(&handle)?;
@@ -1523,8 +1336,6 @@ impl TileAtlasPool {
         }
     }
 
-    /// 在设备丢失或重建上下文时清空所有图集页、槽位映射与待发操作队列；
-    /// 既有驻留句柄回退为 `Evicted` 状态，以便调用方重新上传恢复。
     pub fn invalidate_all(&mut self) {
         self.allocator.clear();
         self.page_slots.clear();
@@ -1544,16 +1355,11 @@ impl TileAtlasPool {
         self.dirty = true;
     }
 
-    /// 查询指定活跃图集页已回写的驱动真实显存分配字节数（无头或未回写时返回 `None`）。
     #[must_use]
     pub fn page_allocation_bytes(&self, page_id: u32) -> Option<u64> {
         self.page_allocation_bytes.get(&page_id).copied()
     }
 
-    /// 当前所有活跃图集页占用的总显存字节数。
-    ///
-    /// 优先累加每页已回写的驱动真实 `allocation_bytes`；无头模式或尚未回写的新页
-    /// 安全回退至 `layout.page_vram_bytes()` 逻辑估算。
     #[must_use]
     pub fn vram_bytes(&self) -> u64 {
         let fallback_bytes = self.allocator.layout().page_vram_bytes();
@@ -1571,57 +1377,46 @@ impl TileAtlasPool {
             })
     }
 
-    /// 当前活跃图集页总数（每页仅占 1 个外部 Bindless 槽位）。
     #[inline]
     #[must_use]
     pub fn page_count(&self) -> usize {
         self.allocator.page_count()
     }
 
-    /// 当前活跃驻留的瓦片总数。
     #[inline]
     #[must_use]
     pub fn resident_tile_count(&self) -> usize {
         self.allocator.resident_count()
     }
 
-    /// 累计因满页上限触发的 LRU 原地淘汰次数。
     #[inline]
     #[must_use]
     pub const fn eviction_count(&self) -> u64 {
         self.eviction_count
     }
 
-    /// 当前显存预算下允许的最大活跃页数。
     #[inline]
     #[must_use]
     pub fn max_pages(&self) -> usize {
         self.allocator.max_pages()
     }
 
-    /// 当前逻辑帧号。
     #[inline]
     #[must_use]
     pub fn current_frame(&self) -> u64 {
         self.allocator.current_frame()
     }
 
-    /// 无头模式下为图集页分配确定性模拟外部 Bindless 槽位（`EXTERNAL_TEXTURE_BASE..`）。
     #[inline]
     fn fallback_page_slot(page_id: u32) -> u32 {
         EXTERNAL_TEXTURE_BASE + (page_id % EXTERNAL_TEXTURE_SLOTS)
     }
 }
 
-/// 默认单帧瓦片 CPU 字节上传预算（常规显存下的基线值）。
 pub const DEFAULT_TILE_UPLOAD_BUDGET_PER_FRAME: usize = 8;
 
-/// 默认单帧 GPU-to-GPU 外部采样写入预算（无 CPU 回读，单帧可安全批处理 64 格）。
 pub const DEFAULT_TILE_GPU_BLIT_BUDGET_PER_FRAME: usize = 64;
 
-/// 单帧瓦片上传预算节流器。
-///
-/// 用于控制每帧提交到 [`TileAtlasPool`] 的纹理上传数量，避免突发解码集中上传造成帧时间抖动。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct TileUploadBudgetThrottler {
     budget_per_frame: usize,
@@ -1635,7 +1430,6 @@ impl Default for TileUploadBudgetThrottler {
 }
 
 impl TileUploadBudgetThrottler {
-    /// 以指定单帧上传上限构造节流器（下限自动钳制为 `1`）。
     #[must_use]
     pub fn new(budget_per_frame: usize) -> Self {
         Self {
@@ -1644,26 +1438,22 @@ impl TileUploadBudgetThrottler {
         }
     }
 
-    /// 返回当前单帧上传预算上限。
     #[inline]
     #[must_use]
     pub const fn budget_per_frame(&self) -> usize {
         self.budget_per_frame
     }
 
-    /// 动态调整单帧上传预算上限（下限自动钳制为 `1`）。
     pub fn set_budget_per_frame(&mut self, budget: usize) {
         self.budget_per_frame = budget.max(1);
     }
 
-    /// 返回本帧已消耗的上传配额。
     #[inline]
     #[must_use]
     pub const fn uploaded_this_frame(&self) -> usize {
         self.uploaded_this_frame
     }
 
-    /// 返回本帧剩余可用的上传配额。
     #[inline]
     #[must_use]
     pub const fn remaining_this_frame(&self) -> usize {
@@ -1671,12 +1461,10 @@ impl TileUploadBudgetThrottler {
             .saturating_sub(self.uploaded_this_frame)
     }
 
-    /// 在每帧开始时重置本帧已上传计数。
     pub fn begin_frame(&mut self) {
         self.uploaded_this_frame = 0;
     }
 
-    /// 尝试消耗 1 次单帧上传配额；若已达预算上限则返回 `false`。
     pub fn try_consume(&mut self) -> bool {
         if self.uploaded_this_frame < self.budget_per_frame {
             self.uploaded_this_frame += 1;
@@ -1686,7 +1474,6 @@ impl TileUploadBudgetThrottler {
         }
     }
 
-    /// 尝试消耗最多 `count` 次单帧上传配额，返回实际获准的次数。
     pub fn try_consume_n(&mut self, count: usize) -> usize {
         let allowed = count.min(self.remaining_this_frame());
         self.uploaded_this_frame += allowed;
@@ -1694,10 +1481,6 @@ impl TileUploadBudgetThrottler {
     }
 }
 
-/// 将含 Halo 边距的瓦片像素钳边填充至图集物理格边长（如 `520×520×4`）。
-///
-/// 当源缓冲尺寸小于 `cell_px`（如图像右边缘/底边缘不足整格的残片瓦片）时，
-/// 对右/下越界像素自动复制源图像末列/末行像素，避免双线性采样渗入未定义透明黑边。
 #[must_use]
 pub fn fill_tile_cell_rgba8(pixels: &[u8], width: u32, height: u32, cell_px: u32) -> Vec<u8> {
     let src_w = width as usize;
@@ -1724,8 +1507,6 @@ pub fn fill_tile_cell_rgba8(pixels: &[u8], width: u32, height: u32, cell_px: u32
     output
 }
 
-/// 将无 Halo 的有效内容瓦片像素（`width × height`）按指定 `halo_px` 进行四周钳边扩展并填充至
-/// `(tile_px + 2 * halo_px)` 物理格边长。
 #[must_use]
 pub fn fill_tile_cell_with_halo_rgba8(
     pixels: &[u8],
@@ -1782,7 +1563,6 @@ mod tests {
         let _ = pool.take_ops();
         let _ = pool.take_dirty();
 
-        // 触摸 h0 使其比 h1 更热，缩容到 1 页后应驱逐 h1 与 h2 所在页。
         let _ = pool.advance_frame();
         assert!(pool.touch(h0));
 
@@ -1846,7 +1626,6 @@ mod tests {
         };
         assert_eq!(pool.state(h0), Some(TileAtlasEntryState::Evicted));
 
-        // 上层尚未消费 take_evicted_handles() 前重新上传 h0，应从待通知淘汰列表中去重。
         assert!(pool.update_tile(h0, bytes0).is_ok());
         assert!(pool.resolve(h0).is_some());
         assert_eq!(pool.take_evicted_handles(), vec![h1]);
@@ -1866,10 +1645,7 @@ mod tests {
         assert_eq!(throttler.remaining_this_frame(), 0);
 
         let src = [
-            10, 20, 30, 255, // (0,0)
-            40, 50, 60, 255, // (1,0)
-            70, 80, 90, 255, // (0,1)
-            100, 110, 120, 255, // (1,1)
+            10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255,
         ];
         let filled = fill_tile_cell_rgba8(&src, 2, 2, 4);
         assert_eq!(filled.len(), 4 * 4 * 4);
@@ -1878,9 +1654,7 @@ mod tests {
 
         let halo_filled = fill_tile_cell_with_halo_rgba8(&src, 2, 2, 2, 1);
         assert_eq!(halo_filled.len(), 4 * 4 * 4);
-        // 左上角 Halo (0,0) 应钳边复制源 (0,0)
         assert_eq!(&halo_filled[0..4], &[10, 20, 30, 255]);
-        // 右下角 Halo (3,3) 应钳边复制源 (1,1)
         assert_eq!(
             &halo_filled[corner_off..corner_off + 4],
             &[100, 110, 120, 255]
@@ -2008,7 +1782,6 @@ mod tests {
             0x7777,
             676 * 208 * 4,
         );
-        // 676x208 等比缩放到 128px 格内为 128x39。
         let h = pool
             .blit_tile_from_external_with_content_size(128, 39, desc)
             .expect("nonsquare external blit");
@@ -2041,7 +1814,6 @@ mod tests {
         let mut pool = TileAtlasPool::with_layout(layout, layout.page_vram_bytes() * 2, 0);
         let tile_bytes = vec![0xA5u8; layout.cell_byte_len()];
 
-        // 连续提交 3 份相同内容瓦片：仅分配 1 个物理格、仅发出 1 次 UploadCell。
         let h0 = pool.upload_tile(tile_bytes.clone()).expect("h0");
         let h1 = pool.upload_tile(tile_bytes.clone()).expect("h1");
         let h2 = pool.upload_tile(tile_bytes).expect("h2");
@@ -2059,7 +1831,6 @@ mod tests {
             .count();
         assert_eq!(upload_count, 1);
 
-        // 逐一释放，前两次保持物理格驻留，全部释放后物理格归零。
         assert!(pool.release_tile(h0));
         assert_eq!(pool.resident_tile_count(), 1);
         assert!(pool.release_tile(h1));
@@ -2081,7 +1852,6 @@ mod tests {
         let loc_before = pool.resolve(h0).expect("h0 resolved");
         assert_eq!(pool.resolve(h1), Some(loc_before));
 
-        // 对共享句柄 h1 执行 update_tile 必须触发 COW 分配独立物理格，h0 保持原格不变。
         pool.update_tile(h1, bytes_b).expect("cow update h1");
         let loc_h0 = pool.resolve(h0).expect("h0 still resolved");
         let loc_h1 = pool.resolve(h1).expect("h1 resolved on new cell");
@@ -2089,7 +1859,6 @@ mod tests {
         assert_ne!(loc_h1.cell_index, loc_h0.cell_index);
         assert_eq!(pool.resident_tile_count(), 2);
 
-        // 释放全部句柄后进入 2 帧延迟 LRU，2 帧后物理格归零。
         assert!(pool.release_tile(h0));
         assert!(pool.release_tile(h1));
         assert_eq!(pool.resident_tile_count(), 2);
@@ -2121,7 +1890,6 @@ mod tests {
         assert_eq!(items[0].handle, h0);
         assert_eq!(items[0].label, Some("tile://shared/0"));
 
-        // 释放原始 owner 后，共享物理格仍只输出 1 条且确定性切至剩余最小句柄 h1。
         assert!(pool.release_tile(h0));
         let items_after = pool.page_items_by_slot(slot);
         assert_eq!(items_after.len(), 1);
@@ -2142,7 +1910,6 @@ mod tests {
         let bytes_c = vec![0x33u8; layout.cell_byte_len()];
         let bytes_d = vec![0x44u8; layout.cell_byte_len()];
 
-        // 1. 共享物理格 COW 分配失败：旧 content_cache 引用计数与句柄集合必须完整保留。
         let h0 = pool.upload_tile(bytes_a.clone()).expect("h0");
         let h1 = pool.upload_tile(bytes_a).expect("h1");
         let loc_a = pool.resolve(h0).expect("h0 resolved");
@@ -2165,7 +1932,6 @@ mod tests {
         assert_eq!(pool.tile_ref_count(h1), 1);
         assert_eq!(pool.resolve(h1), Some(loc_a));
 
-        // 2. 独占物理格分配失败：旧 content_cache 条目不得被提前删除，后续相同内容仍可命中去重。
         let h2 = pool.upload_tile(bytes_c.clone()).expect("h2");
         let loc_c = pool.resolve(h2).expect("h2 resolved");
         let _ = pool.take_ops();
@@ -2190,7 +1956,6 @@ mod tests {
     fn driver_allocation_bytes_accounting_updates_vram_and_budget_with_headless_fallback() {
         let layout = TileAtlasLayout::custom(64, 0, 1).expect("1x1 tile layout");
         let logical_bytes = layout.page_vram_bytes();
-        // 逻辑估算下预算可容纳 3 页，但驱动真实对齐分配若每页多出 50%，预算仅容 2 页。
         let driver_bytes = logical_bytes + (logical_bytes / 2);
         let budget = logical_bytes * 3;
         let mut pool = TileAtlasPool::with_layout(layout, budget, 60);
@@ -2209,7 +1974,6 @@ mod tests {
             .upload_tile(vec![0x33u8; layout.cell_byte_len()])
             .expect("tile 2");
 
-        // CPU 普通上传页必须不附加 STORAGE_BIT。
         let ops = pool.take_ops();
         let create_pages: Vec<bool> = ops
             .iter()
@@ -2220,12 +1984,9 @@ mod tests {
             .collect();
         assert_eq!(create_pages, vec![false, false, false]);
 
-        // 未回写真实分配字节前，安全回退为逻辑估算字节。
         assert_eq!(pool.vram_bytes(), logical_bytes * 3);
         assert_eq!(pool.page_allocation_bytes(0), None);
 
-        // 回写 page 0 的真实驱动分配字节：vram_bytes 反映真实 + 未回写页逻辑回退，
-        // 且 max_pages 立即从 3 收紧为 2（主动驱逐最冷页 page 0? 注意 page 0 最冷，因此我们触摸 h0 后再回写）。
         assert!(pool.touch(h1));
         assert!(pool.touch(h2));
         pool.commit_page_slot_with_allocation(2, Ok(50), Some(driver_bytes));
@@ -2233,7 +1994,6 @@ mod tests {
         assert_eq!(pool.page_count(), 2);
         assert_eq!(pool.state(h0), Some(TileAtlasEntryState::Evicted));
         assert_eq!(pool.page_allocation_bytes(2), Some(driver_bytes));
-        // page 1 尚未回写（逻辑回退），page 2 已回写（driver_bytes）。
         assert_eq!(pool.vram_bytes(), logical_bytes + driver_bytes);
 
         pool.commit_page_slot_with_allocation(1, Ok(49), Some(driver_bytes));
@@ -2277,10 +2037,8 @@ mod tests {
     #[test]
     fn external_blit_rejects_committed_non_storage_page_without_dirty_eviction_or_zombie_slots() {
         let layout = TileAtlasLayout::custom(64, 0, 1).expect("1x1 tile layout");
-        // 预算仅允许 1 页，且每页仅 1 格，强制触发淘汰/拒绝边界。
         let mut pool = TileAtlasPool::with_layout(layout, layout.page_vram_bytes(), 60);
 
-        // 先通过 CPU 上传创建并提交（排空 pending_ops）非 STORAGE_BIT 页。
         let h0 = pool
             .upload_tile(vec![0x11u8; layout.cell_byte_len()])
             .expect("cpu tile h0");
@@ -2306,7 +2064,6 @@ mod tests {
         )
         .with_heap_cache_key(0x1701);
 
-        // 1. 新句柄发起外部 Blit：唯一已提交页无 STORAGE_BIT，必须拒绝且不得脏淘汰 h0 或残留僵尸槽位。
         let err = pool
             .blit_tile_from_external(ext_desc)
             .expect_err("must reject external blit when only non-storage page exists");
@@ -2320,7 +2077,6 @@ mod tests {
         assert_eq!(pool.allocator.resident_count(), 1);
         assert!(pool.take_ops().is_empty());
 
-        // 2. 已驻留于非 STORAGE_BIT 页的句柄调 update_tile_from_external：必须拒绝且保持原驻留完好。
         let err_resident = pool
             .update_tile_from_external(h0, ext_desc)
             .expect_err("must reject external update on committed non-storage page");
@@ -2332,8 +2088,6 @@ mod tests {
         assert_eq!(pool.resident_tile_count(), 1);
         assert_eq!(pool.allocator.resident_count(), 1);
 
-        // 3. 制造已淘汰句柄 h0（由 CPU 上传 h1 挤出），再对已 Evicted 句柄调 update_tile_from_external：
-        //    必须拒绝且不得脏淘汰 h1 或在分配器中残留僵尸槽位。
         let h1 = pool
             .upload_tile(vec![0x22u8; layout.cell_byte_len()])
             .expect("cpu tile h1 evicts h0");
@@ -2363,7 +2117,6 @@ mod tests {
     #[test]
     fn external_blit_routes_to_dedicated_storage_page_when_budget_allows() {
         let layout = TileAtlasLayout::custom(64, 0, 2).expect("2x2 tile layout");
-        // 允许 2 页：page 0 已提交为非 STORAGE_BIT 采样页（仍有空槽），外部 Blit 应自动开新页 page 1。
         let mut pool = TileAtlasPool::with_layout(layout, layout.page_vram_bytes() * 2, 60);
 
         let h_cpu = pool

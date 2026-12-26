@@ -1,5 +1,3 @@
-//! 跨平台无障碍适配器统一封装（收口 Windows UIA 与 Linux AT-SPI）。
-
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
@@ -13,28 +11,22 @@ use crate::backend::{Flow, PlatformApp};
 use crate::native_window::NativeWindow;
 use crate::window::PlatformState;
 
-/// 跨平台无障碍适配器：统一收口 Windows [`Win32A11y`] 与 Linux [`LinuxA11y`]。
 pub enum PlatformA11y {
-    /// Windows UI Automation 适配器。
     Win32(Win32A11y),
-    /// Linux AT-SPI（`accesskit_unix`）适配器。
     Linux(LinuxA11y),
 }
 
 impl PlatformA11y {
-    /// 为指定 Windows 窗口句柄创建适配器。
     #[must_use]
     pub fn for_win32(hwnd: isize) -> Self {
         Self::Win32(Win32A11y::new(hwnd))
     }
 
-    /// 为指定 Linux 顶层窗口创建独立的 AT-SPI 适配器（不用于非激活弹出窗）。
     #[must_use]
     pub fn for_linux(window_id: u64, wake: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
         Self::Linux(LinuxA11y::new(window_id, wake))
     }
 
-    /// 获取动作请求注入发送端。
     #[must_use]
     pub fn request_sender(&self) -> Sender<ActionRequest> {
         match self {
@@ -43,7 +35,6 @@ impl PlatformA11y {
         }
     }
 
-    /// 启用或停用无障碍更新发布。
     pub fn set_active(&mut self, active: bool) {
         match self {
             Self::Win32(a) => a.set_active(active),
@@ -51,21 +42,18 @@ impl PlatformA11y {
         }
     }
 
-    /// 同步顶层窗口焦点状态。
     pub fn set_focus(&mut self, focused: bool) {
         if let Self::Linux(a) = self {
             a.set_focus(focused);
         }
     }
 
-    /// 同步顶层窗口几何边界。
     pub fn set_window_bounds(&mut self, bounds: A11yWindowBounds) {
         if let Self::Linux(a) = self {
             a.set_window_bounds(bounds);
         }
     }
 
-    /// 发布语义树增量（惰性门禁：未激活时不消费）。
     pub fn publish(&mut self, semantics: &mut Semantics) -> bool {
         match self {
             Self::Win32(a) => a.publish(semantics),
@@ -73,7 +61,6 @@ impl PlatformA11y {
         }
     }
 
-    /// 通过惰性闭包发布语义树增量。
     pub fn publish_with(&mut self, update: impl FnOnce() -> Option<TreeUpdate>) -> bool {
         match self {
             Self::Win32(a) => a.publish_with(update),
@@ -81,7 +68,6 @@ impl PlatformA11y {
         }
     }
 
-    /// 排空来自辅助技术的动作请求。
     #[must_use]
     pub fn drain_requests(&mut self) -> Vec<A11yRequest> {
         match self {
@@ -90,7 +76,6 @@ impl PlatformA11y {
         }
     }
 
-    /// 已跨越边界发布的更新总次数。
     #[must_use]
     pub fn published(&self) -> u64 {
         match self {
@@ -100,7 +85,6 @@ impl PlatformA11y {
     }
 }
 
-/// 统一排空单个顶层窗口的入站无障碍动作并惰性发布出站语义增量。
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn pump_platform_a11y<A: PlatformApp>(
     app: &mut A,
@@ -147,7 +131,6 @@ mod tests {
         let pending_before = semantics.pending();
         assert!(pending_before > 0);
 
-        // 辅助技术未激活前，publish 与 publish_with 均不得消费首次快照
         assert!(!a11y.publish(&mut semantics));
         assert_eq!(semantics.pending(), pending_before);
 
@@ -186,7 +169,6 @@ mod tests {
         assert_eq!(second_reqs[0].action, A11yAction::SetValue);
         assert_eq!(second_reqs[0].value.as_deref(), Some("hello"));
 
-        // 关闭副窗释放其适配器不影响主窗继续接收动作
         drop(second_win);
         main_win.set_focus(true);
         main_win.set_window_bounds(A11yWindowBounds::new(0.0, 0.0, 1280.0, 800.0));

@@ -1,5 +1,3 @@
-//! 既有 8 大内置设置模块页面渲染器集合与共享实时预览组件。
-
 pub(super) mod appearance;
 pub(super) mod background;
 pub(super) mod diagnostics;
@@ -90,7 +88,6 @@ pub(super) fn build_preview_card_with_mode(
         .with_scrim_strength(bg.clamped_scrim_strength())
 }
 
-/// 构造实时同步当前设置状态的 Win11 桌面与窗口预览卡描述符。
 pub(super) fn build_preview_card(
     config: &SettingsViewConfig<'_>,
     store: &SettingsStore,
@@ -99,7 +96,6 @@ pub(super) fn build_preview_card(
     build_preview_card_with_mode(config, store, PreviewThemeMode::Single(resolved_theme))
 }
 
-/// 声明式渲染外观/背景顶部实时预览卡（供固定顶部吸顶区与宿主自定义设置壳复用）。
 pub fn render_settings_preview_card(
     col: &mut ViewBuilder<'_>,
     key: u64,
@@ -120,7 +116,6 @@ pub fn render_settings_preview_card(
     });
 }
 
-/// crate 内部声明式渲染单内置模块设置卡片（外部统一经 [`render_settings_view`] / `ViewBuilder::settings_system` 接入）。
 #[cfg(test)]
 pub(crate) fn render_builtin_module_cards(
     col: &mut ViewBuilder<'_>,
@@ -143,7 +138,6 @@ pub(crate) fn render_builtin_module_cards(
     );
 }
 
-/// crate 内部声明式渲染单内置模块设置卡片，并允许挂载 [`SettingsRenderHooks`] 语义扩展插槽。
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn render_builtin_module_cards_with_hooks(
     page: &mut SettingsPage<'_, '_>,
@@ -229,9 +223,6 @@ pub(crate) fn render_builtin_module_cards_with_hooks(
     }
 }
 
-/// 渲染外观模块 4 卡片横向单选主题预览选择器（严格顺序：深色 / 浅色 / 高对比 / 跟随系统，窄屏自动折行）。
-///
-/// 供内置外观模块（[`BuiltinSettingsModule::Appearance`]）与需要独立挂载主题预览选择器的下游设置页直接复用。
 pub fn render_theme_preview_card_selector(
     col: &mut ViewBuilder<'_>,
     mod_key: u64,
@@ -322,7 +313,6 @@ pub fn render_theme_preview_card_selector(
                     } else {
                         Token::CARD_BG
                     };
-                    // 保持静态 1px 结构边与恒定 8px 内边距，选中态以纯外扩 outline 表达（ADR-0084）。
                     let mut card_desc = RawNodeDesc::container()
                         .column()
                         .width(Dim::px(184.0))
@@ -364,7 +354,6 @@ pub fn render_theme_preview_card_selector(
                             .pointer_through();
                         footer_desc.flex_shrink = 0.0;
                         card.container(mix_key(card_key, 0x20), footer_desc, |footer| {
-                            // 标准 Win11 单选圆点（恒定节点树与恒宽 1px 外环，以颜色与透明度切换选中态，零 topology_dirty/layout_dirty）。
                             let (outer_fill, outer_border) = if selected {
                                 (Token::PRIMARY, Token::PRIMARY)
                             } else {

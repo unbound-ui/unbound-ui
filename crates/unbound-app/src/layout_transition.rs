@@ -1,25 +1,3 @@
-//! 运行时声明式 FLIP 集合布局过渡引擎、原生 Overlay-aware FLIP 通道与只读 Ghost 退场快照管理。
-//!
-//! 与 [`unbound_anim::LayoutTransitionState`] 分层协作：
-//! - 声明式边界：[`crate::ViewBuilder::list`] / [`crate::ViewBuilder::list_with_config`]、
-//!   [`crate::ViewBuilder::virtual_list`] / [`crate::ViewBuilder::virtual_list_fixed`] /
-//!   [`crate::ViewBuilder::virtual_list_fixed_with`]、底层 [`crate::ViewBuilder::layout_transition_scope`] /
-//!   [`crate::ViewBuilder::layout_transition_item`] 及 [`LayoutTransitionConfig`]；
-//! - 原生 Overlay-aware FLIP 通道：支持多波 `WidgetOutput::overlays` 按 `overlay_key` 与真实 `viewport_rect`
-//!   统一归组，在祖先容器存在变换且浮层表面重置 `transform_idx = 0` 时正确合成 `overlay_motion` 与单行 FLIP 变换，
-//!   并在 Ghost 捕获与重放时严格保留浮层列表 `clip_rect` 裁切边界；
-//! - 内置控件直连：[`unbound_widgets::UiWidget::layout_transition_snapshot`]、`emit_tree_view`、
-//!   `emit_command_palette` 与 `emit_column_header_bar` 共用同一运行时实例与抑制门控；
-//! - 采样与注入：在 `layout_pending` 完成 Taffy 布局求解之后、图元发射之前，
-//!   自动扣除所属 `ScrollScope` / `VirtualViewport` 滚动偏移得到容器局部坐标，
-//!   完成 `First / Last / Invert` 采样并在发射期向 `SceneCollector` 注入 `GpuTransform` + `Opacity`
-//!   （自动复用 ADR-0057 变换感知裁剪）；
-//! - 只读 Ghost 退场：仅在 `enable_exit == true` 且未禁用/未抑制时为条目复用缓冲区记录只读图元快照，
-//!   条目消失且非抑制态时在作用域尾以纯视觉图元重放（零 `UiWorld` 节点残留、零命中测试污染、
-//!   零 `WidgetStateStore` 滞留），播完即刻按基线在场键精准释放；
-//! - 零重排与停表：后续过渡帧严格走 CPU Tier 1 ZeroLayout（仅 `DirtyFlags::PAINT`），
-//!   100% 兼容 `ViewBuilder::memo`，收敛后严格停表并交回静止 `DirtyFlags::NONE`（ADR-0107）。
-
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
 use unbound_anim::{
@@ -37,26 +15,11 @@ use unbound_widgets::layout_transition::{
 };
 use unbound_widgets::{SceneCollector, WidgetOutput};
 
-/// 声明式统一列表原语（[`crate::ViewBuilder::list`] / [`crate::ViewBuilder::list_with_config`]）的容器排布模式。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum ListLayout {
-    /// 纵向堆叠列表（`column`，默认占满父容器宽度）。
-    Vertical {
-        /// 相邻条目间距（dp）。
-        gap: f32,
-    },
-    /// 横向排布列表（`row`，自动将默认 FLIP 主轴设为 `LayoutTransitionAxis::Horizontal`）。
-    Horizontal {
-        /// 相邻条目间距（dp）。
-        gap: f32,
-    },
-    /// 自动换行流式列表（`row` + `NodeFlags::WRAP`，默认占满父容器宽度）。
-    Flow {
-        /// 行间纵向间距（dp）。
-        row_gap: f32,
-        /// 列间横向间距（dp）。
-        column_gap: f32,
-    },
+    Vertical { gap: f32 },
+    Horizontal { gap: f32 },
+    Flow { row_gap: f32, column_gap: f32 },
 }
 
 impl Default for ListLayout {
@@ -66,19 +29,16 @@ impl Default for ListLayout {
 }
 
 impl ListLayout {
-    /// 构造纵向堆叠列表排布。
     #[must_use]
     pub const fn vertical(gap: f32) -> Self {
         Self::Vertical { gap }
     }
 
-    /// 构造横向排布列表。
     #[must_use]
     pub const fn horizontal(gap: f32) -> Self {
         Self::Horizontal { gap }
     }
 
-    /// 构造等间距自动换行流式列表排布。
     #[must_use]
     pub const fn flow(gap: f32) -> Self {
         Self::Flow {
@@ -87,7 +47,6 @@ impl ListLayout {
         }
     }
 
-    /// 构造独立行列间距的自动换行流式列表排布。
     #[must_use]
     pub const fn flow_xy(row_gap: f32, column_gap: f32) -> Self {
         Self::Flow {
@@ -96,7 +55,6 @@ impl ListLayout {
         }
     }
 
-    /// 将当前排布模式应用至既有容器描述符。
     #[must_use]
     pub fn apply_to_desc(self, mut desc: RawNodeDesc) -> RawNodeDesc {
         match self {
@@ -119,25 +77,19 @@ impl ListLayout {
     }
 }
 
-/// 声明式统一列表原语 [`crate::ViewBuilder::list_with_config`] 的布局与容器配置。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ListConfig {
-    /// 列表排布模式（纵向、横向或自动换行流式）。
     pub layout: ListLayout,
-    /// 可选的外层列表容器描述符覆写；为 `None` 时按 `layout` 推导默认容器描述符。
     pub container_desc: Option<RawNodeDesc>,
-    /// 可选的单项包裹容器描述符覆写；为 `None` 时按 `layout` 推导默认单项描述符。
     pub item_desc: Option<RawNodeDesc>,
 }
 
 impl ListConfig {
-    /// 构造默认纵向列表配置（`gap = 0.0`）。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 构造纵向堆叠列表配置。
     #[must_use]
     pub fn vertical(gap: f32) -> Self {
         Self {
@@ -147,7 +99,6 @@ impl ListConfig {
         }
     }
 
-    /// 构造横向排布列表配置。
     #[must_use]
     pub fn horizontal(gap: f32) -> Self {
         Self {
@@ -157,7 +108,6 @@ impl ListConfig {
         }
     }
 
-    /// 构造等间距自动换行流式列表配置。
     #[must_use]
     pub fn flow(gap: f32) -> Self {
         Self {
@@ -167,7 +117,6 @@ impl ListConfig {
         }
     }
 
-    /// 构造独立行列间距的自动换行流式列表配置。
     #[must_use]
     pub fn flow_xy(row_gap: f32, column_gap: f32) -> Self {
         Self {
@@ -177,21 +126,18 @@ impl ListConfig {
         }
     }
 
-    /// 覆写外层列表容器布局描述符（仍会自动应用 `layout` 方向/换行/间距约束）。
     #[must_use]
     pub fn with_container_desc(mut self, desc: RawNodeDesc) -> Self {
         self.container_desc = Some(desc);
         self
     }
 
-    /// 覆写单项包裹容器布局描述符。
     #[must_use]
     pub fn with_item_desc(mut self, desc: RawNodeDesc) -> Self {
         self.item_desc = Some(desc);
         self
     }
 
-    /// 推导最终生效的外层列表容器描述符。
     #[must_use]
     pub(crate) fn resolve_container_desc(&self) -> RawNodeDesc {
         if let Some(desc) = self.container_desc {
@@ -207,7 +153,6 @@ impl ListConfig {
         self.layout.apply_to_desc(base)
     }
 
-    /// 推导最终生效的单项包裹容器描述符。
     #[must_use]
     pub(crate) fn resolve_item_desc(&self) -> RawNodeDesc {
         if let Some(desc) = self.item_desc {
@@ -224,19 +169,12 @@ impl ListConfig {
     }
 }
 
-/// 声明式布局过渡作用域配置（用于 [`crate::ViewBuilder::layout_transition_scope`] 与 [`crate::ViewBuilder::list`]）。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct LayoutTransitionConfig {
-    /// 确定性数据集世代号；变更时（如切换目录、翻页、视图模式整体切换）自动 0ms 瞬切同步基线。
     pub dataset_epoch: u64,
-    /// 显式抑制标志；为 `true` 时（如手动拖拽排序、框选冻结、侧栏推挤、异步尺寸回填）0ms 瞬切同步基线并中止活跃过渡。
     pub suppressed: bool,
-    /// 底层 FLIP 状态机参数（主轴、96 项预算、`<= 30ms` 错峰、进退场开关等）。
     pub options: LayoutTransitionOptions,
-    /// 可选的显式容器局部视口矩形（供虚拟化容器指定可见区）；为 `None` 时自动从外层滚动裁剪区或作用域矩形推导。
     pub viewport_local_rect: Option<Rect>,
-    /// 可选的显式逻辑滚动偏移（供未使用 `ScrollScope` 的自管虚拟滚动容器传入，单位 dp）；
-    /// 为 `None` 时自动读取外层 `ScrollScope` 偏移。
     pub scroll_offset_override: Option<Vec2>,
 }
 
@@ -247,7 +185,6 @@ impl Default for LayoutTransitionConfig {
 }
 
 impl LayoutTransitionConfig {
-    /// 构造默认布局过渡配置（`dataset_epoch = 0`、`suppressed = false`、纵向主轴、96 项上限、零错峰）。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -268,21 +205,18 @@ impl LayoutTransitionConfig {
         }
     }
 
-    /// 设置数据集世代号（变更时自动 0ms 瞬切同步基线）。
     #[must_use]
     pub const fn with_dataset_epoch(mut self, dataset_epoch: u64) -> Self {
         self.dataset_epoch = dataset_epoch;
         self
     }
 
-    /// 设置显式抑制开关（`true` 时 0ms 瞬切同步基线）。
     #[must_use]
     pub const fn with_suppressed(mut self, suppressed: bool) -> Self {
         self.suppressed = suppressed;
         self
     }
 
-    /// 根据祖先过渡作用域（`ParentTransitionActive`）自动并入抑制标志，不影响 `reduced_motion` 或拖拽抢占。
     #[must_use]
     pub const fn with_parent_transition_active(mut self, active: bool) -> Self {
         if active {
@@ -291,21 +225,18 @@ impl LayoutTransitionConfig {
         self
     }
 
-    /// 设置布局主轴方向（决定视口外滑入 `±28dp` 方向）。
     #[must_use]
     pub const fn with_axis(mut self, axis: LayoutTransitionAxis) -> Self {
         self.options.axis = axis;
         self
     }
 
-    /// 设置单容器最大并发过渡条目数（硬钳制 `<= 96`）。
     #[must_use]
     pub const fn with_max_animated_items(mut self, max_animated_items: usize) -> Self {
         self.options.max_animated_items = max_animated_items;
         self
     }
 
-    /// 配置批量错峰参数（总延迟硬钳制 `<= 30ms`）。
     #[must_use]
     pub const fn with_stagger(mut self, step_secs: f32, max_secs: f32) -> Self {
         self.options.stagger_step_secs = step_secs;
@@ -313,7 +244,6 @@ impl LayoutTransitionConfig {
         self
     }
 
-    /// 配置是否启用入场与退场 Ghost 过渡。
     #[must_use]
     pub const fn with_enter_exit(mut self, enable_enter: bool, enable_exit: bool) -> Self {
         self.options.enable_enter = enable_enter;
@@ -321,28 +251,24 @@ impl LayoutTransitionConfig {
         self
     }
 
-    /// 配置是否启用非等比尺寸插值。
     #[must_use]
     pub const fn with_size_interpolation(mut self, enabled: bool) -> Self {
         self.options.enable_size_interpolation = enabled;
         self
     }
 
-    /// 配置视口外滑入距离（dp，默认 `28.0`）。
     #[must_use]
     pub const fn with_offscreen_slide_dp(mut self, dp: f32) -> Self {
         self.options.offscreen_slide_dp = dp;
         self
     }
 
-    /// 显式指定容器局部视口矩形。
     #[must_use]
     pub const fn with_viewport_local_rect(mut self, rect: Rect) -> Self {
         self.viewport_local_rect = Some(rect);
         self
     }
 
-    /// 显式传入容器滚动偏移（用于自管虚拟滚动容器扣除偏移并在滚动帧自动抑制）。
     #[must_use]
     pub const fn with_scroll_offset(mut self, offset: Vec2) -> Self {
         self.scroll_offset_override = Some(offset);
@@ -350,34 +276,23 @@ impl LayoutTransitionConfig {
     }
 }
 
-/// 浮层 FLIP 通道单波图元录制元数据（用于按 `overlay_key` 统一归组多波 `WidgetOutput::overlays`）。
 #[derive(Copy, Clone, Debug)]
 pub struct OverlayFlipWave {
-    /// 浮层表面稳定键（与 `OverlaySurface::key` 对齐）。
     pub overlay_key: u64,
-    /// 本波浮层图元在 `SceneCollector::primitives` 中的起始下标（含）。
     pub prims_start: usize,
-    /// 本波浮层图元在 `SceneCollector::primitives` 中的结束下标（不含）。
     pub prims_end: usize,
-    /// 本波浮层在未叠加祖先变换前的表面边界矩形（用于复现 `push_overlay_surface` 锚点投影位移）。
     pub overlay_bounds: Rect,
-    /// 本波浮层绑定的 `overlay_motion` 滑出入场采样（若本帧处于入场过渡中）。
     pub slide_sample: Option<PopupSlideSample>,
 }
 
-/// 浮层列表 FLIP 通道配置（封装数据集世代号、显式抑制开关与显式裁切边界）。
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct OverlayFlipOptions {
-    /// 确定性数据集世代号（切换面包屑分段或下拉模式时变更以执行 0ms 瞬切）。
     pub dataset_epoch: u64,
-    /// 显式抑制开关（为 `true` 时 0ms 瞬切同步基线并清空退场 Ghost）。
     pub suppressed: bool,
-    /// 可选的浮层列表内容裁切矩形（未变换坐标）；为 `None` 时默认使用 `snapshot.viewport_rect`。
     pub clip_rect: Option<Rect>,
 }
 
 impl OverlayFlipOptions {
-    /// 构造默认浮层 FLIP 配置。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -387,21 +302,18 @@ impl OverlayFlipOptions {
         }
     }
 
-    /// 设置数据集世代号（变更时 0ms 瞬切同步基线）。
     #[must_use]
     pub const fn with_dataset_epoch(mut self, dataset_epoch: u64) -> Self {
         self.dataset_epoch = dataset_epoch;
         self
     }
 
-    /// 设置显式抑制开关（`true` 时 0ms 瞬切同步基线）。
     #[must_use]
     pub const fn with_suppressed(mut self, suppressed: bool) -> Self {
         self.suppressed = suppressed;
         self
     }
 
-    /// 设置浮层列表内容裁切边界（用于 Ghost 与条目严格不溢出弹窗底板）。
     #[must_use]
     pub const fn with_clip_rect(mut self, clip_rect: Rect) -> Self {
         self.clip_rect = Some(clip_rect);
@@ -409,7 +321,6 @@ impl OverlayFlipOptions {
     }
 }
 
-/// 单个条目的只读纯视觉 Ghost 图元快照（零 `UiWorld` 节点、零 `HitRegion`、零 `WidgetStateStore`）。
 #[derive(Clone, Debug, Default)]
 struct GhostPrimitiveSnapshot {
     primitives: Vec<GpuPrimitiveInstance>,
@@ -418,7 +329,6 @@ struct GhostPrimitiveSnapshot {
     captured_world_rect: Rect,
 }
 
-/// 单个 `scope_key` 的运行时过渡状态与 Ghost 快照缓存。
 #[derive(Clone, Debug, Default)]
 struct ScopeRuntimeState {
     state: LayoutTransitionState,
@@ -427,7 +337,6 @@ struct ScopeRuntimeState {
     ghosts: FxHashMap<u64, GhostPrimitiveSnapshot>,
 }
 
-/// 窗口级 FLIP 布局过渡运行时管理器（挂载于 [`crate::AppRuntime`]）。
 #[derive(Clone, Debug, Default)]
 pub(crate) struct LayoutTransitionRuntime {
     scopes: FxHashMap<u64, ScopeRuntimeState>,
@@ -436,7 +345,6 @@ pub(crate) struct LayoutTransitionRuntime {
     overlay_waves: FxHashMap<u64, Vec<OverlayFlipWave>>,
 }
 
-/// 在 `SceneCollector::transforms` 中直接分配屏幕空间变换槽位（不叠加祖先变换栈，供浮层图元使用）。
 fn alloc_screen_space_transform(transforms: &mut Vec<GpuTransform>, affine: Affine2) -> u32 {
     if transforms.is_empty() {
         transforms.push(GpuTransform::IDENTITY);
@@ -446,7 +354,6 @@ fn alloc_screen_space_transform(transforms: &mut Vec<GpuTransform>, affine: Affi
     idx
 }
 
-/// 复现 `SceneCollector::push_overlay_surface` 对祖先变换的屏幕空间锚点平移投影（不含缩放扭曲）。
 fn compute_overlay_ancestor_delta(collector: &SceneCollector, overlay_bounds: Rect) -> Vec2 {
     if collector.active_transform_index() != 0 {
         let affine = collector.active_transform();
@@ -461,7 +368,6 @@ fn compute_overlay_ancestor_delta(collector: &SceneCollector, overlay_bounds: Re
     }
 }
 
-/// 判断单个 GPU 图元中心点是否落在目标矩形内（含 0.5dp 容差）。
 fn prim_in_rect(p: &GpuPrimitiveInstance, r: Rect) -> bool {
     let cx = (p.chunk_id[0] as f32) * 4096.0 + p.local_pos[0] + p.size[0] * 0.5;
     let cy = (p.chunk_id[1] as f32) * 4096.0 + p.local_pos[1] + p.size[1] * 0.5;
@@ -477,13 +383,11 @@ impl LayoutTransitionRuntime {
         Self::default()
     }
 
-    /// 返回当前任意作用域是否存在活跃过渡或退场 Ghost。
     #[must_use]
     pub(crate) fn has_active_animations(&self) -> bool {
         self.scopes.values().any(|s| s.state.is_animating())
     }
 
-    /// 返回指定作用域当前活跃重排/入场条目数。
     #[must_use]
     pub(crate) fn active_item_count(&self, scope_key: u64) -> usize {
         self.scopes
@@ -491,7 +395,6 @@ impl LayoutTransitionRuntime {
             .map_or(0, |s| s.state.active_item_count())
     }
 
-    /// 返回指定作用域当前活跃退场 Ghost 条目数。
     #[must_use]
     pub(crate) fn active_ghost_count(&self, scope_key: u64) -> usize {
         self.scopes
@@ -499,7 +402,6 @@ impl LayoutTransitionRuntime {
             .map_or(0, |s| s.state.exiting_item_count())
     }
 
-    /// 返回指定作用域本帧是否需要采集只读 Ghost 图元快照（供热路径短路）。
     #[must_use]
     pub(crate) fn should_capture_ghosts(&self, scope_key: u64) -> bool {
         self.scopes
@@ -507,7 +409,6 @@ impl LayoutTransitionRuntime {
             .is_some_and(|s| s.capture_ghosts_this_frame)
     }
 
-    /// 查询指定 `(scope_key, item_key)` 的当前帧 FLIP 视觉变换与不透明度。
     #[must_use]
     pub(crate) fn item_transform(
         &self,
@@ -519,7 +420,6 @@ impl LayoutTransitionRuntime {
             .and_then(|s| s.state.item_transform(item_key))
     }
 
-    /// 查询指定 `(scope_key, item_key)` 的当前过渡类型。
     #[must_use]
     pub(crate) fn item_transition_kind(
         &self,
@@ -531,13 +431,11 @@ impl LayoutTransitionRuntime {
             .and_then(|s| s.state.item_transition_kind(item_key))
     }
 
-    /// 立即清空指定作用域的活跃补间与 Ghost 快照（用于浮层关闭即时清场，杜绝重开残影）。
     pub(crate) fn clear_scope(&mut self, scope_key: u64) {
         self.scopes.remove(&scope_key);
         self.seen_scopes_scratch.remove(&scope_key);
     }
 
-    /// 在每帧 `advance(dt)` 推进全部活跃作用域，并在退场播完时按基线在场键精准裁剪 Ghost 快照。
     pub(crate) fn step(
         &mut self,
         dt_secs: f32,
@@ -554,8 +452,6 @@ impl LayoutTransitionRuntime {
             any_converged |= res.converged_this_frame;
             any_changed |= res.any_changed;
             if exiting_before > 0 && scope.state.exiting_item_count() < exiting_before {
-                // 退场 Ghost 播完时立即按基线在场键（与仍在退场键）精准释放已播完快照，
-                // 既不误清静止在场项快照，也不滞留已完成退场的 Ghost。
                 scope.ghosts.retain(|&k, _| {
                     scope.state.contains_baseline_key(k) || scope.state.is_exiting_key(k)
                 });
@@ -569,13 +465,11 @@ impl LayoutTransitionRuntime {
         }
     }
 
-    /// 开始本帧作用域对账（清空已见作用域集合与浮层多波录制表）。
     pub(crate) fn begin_reconcile_frame(&mut self) {
         self.seen_scopes_scratch.clear();
         self.overlay_waves.clear();
     }
 
-    /// 从即将推入 `SceneCollector` 的 `WidgetOutput` 中按 `overlay_key` 预提取浮层表面边界与滑出采样。
     #[must_use]
     pub(crate) fn inspect_widget_overlay(
         output: &WidgetOutput,
@@ -591,7 +485,6 @@ impl LayoutTransitionRuntime {
             .map(|ov| (ov.bounds, ov.slide_sample))
     }
 
-    /// 登记一波属于 `wave.overlay_key` 的浮层图元区间（供多波输出统一归组）。
     pub(crate) fn record_overlay_wave(&mut self, wave: OverlayFlipWave) {
         if wave.overlay_key == 0 || wave.prims_start >= wave.prims_end {
             return;
@@ -602,9 +495,6 @@ impl LayoutTransitionRuntime {
             .push(wave);
     }
 
-    /// 对账单个声明式作用域：复用 [`LayoutTransitionSuppressionGate`] 单一事实源检测抑制条件
-    /// （首帧、窗口/视口/交叉轴 Resize、滚动偏移变更、`dataset_epoch`、`suppressed`、
-    /// 手动拖拽重排、`reduced_motion` / 分类关闭）并驱动底层 FLIP 状态机。
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn reconcile_scope(
         &mut self,
@@ -637,7 +527,6 @@ impl LayoutTransitionRuntime {
             policy,
         });
 
-        // 当退场关闭、策略禁用（含 reduced_motion）或本帧处于外部抑制态时直接短路 Ghost 采集。
         scope.capture_ghosts_this_frame = config.options.enable_exit
             && !decision.policy_disabled
             && !decision.suppressed_non_mount;
@@ -647,7 +536,6 @@ impl LayoutTransitionRuntime {
             if !config.options.enable_exit || decision.policy_disabled {
                 scope.ghosts.clear();
             } else {
-                // 瞬切时清空所有退场 Ghost，防止旧数据/旧尺寸残影闪现。
                 let live_keys: FxHashSet<u64> = items.iter().map(|i| i.key).collect();
                 scope.ghosts.retain(|k, _| live_keys.contains(k));
             }
@@ -656,7 +544,6 @@ impl LayoutTransitionRuntime {
             if !config.options.enable_exit {
                 scope.ghosts.clear();
             } else {
-                // 保留在场条目与当前仍在退场的 Ghost 快照，彻底释放已收敛退场项。
                 let mut keep_keys: FxHashSet<u64> = items.iter().map(|i| i.key).collect();
                 for exiting in scope.state.exiting_items() {
                     keep_keys.insert(exiting.key);
@@ -666,7 +553,6 @@ impl LayoutTransitionRuntime {
         }
     }
 
-    /// 对账内置控件（`UiWidget` / `TreeView` / `CommandPalette` / `ColumnHeaderBar`）产出的 FLIP 快照。
     pub(crate) fn reconcile_widget_snapshot(
         &mut self,
         scope_key: u64,
@@ -692,7 +578,6 @@ impl LayoutTransitionRuntime {
         );
     }
 
-    /// 对账浮层下拉列表产出的 FLIP 快照（原生支持 `dataset_epoch` 瞬切、`suppressed` 与浮层高度自撑开）。
     pub(crate) fn reconcile_overlay_widget_snapshot(
         &mut self,
         scope_key: u64,
@@ -721,15 +606,11 @@ impl LayoutTransitionRuntime {
         );
     }
 
-    /// 帧末回收本帧未再挂载的作用域及其 Ghost 快照，确保零内存滞留。
     pub(crate) fn end_reconcile_frame(&mut self) {
         let seen = &self.seen_scopes_scratch;
         self.scopes.retain(|k, _| seen.contains(k));
     }
 
-    /// 发射期为作用域内单个条目记录只读纯视觉图元快照（自动剥离瞬态变换索引与裁剪索引，并还原基础不透明度）。
-    ///
-    /// 当作用域禁用退场、策略关闭或处于抑制态时直接短路零分配；正常采集中复用既有 `Vec` 容量。
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn capture_item_snapshot(
         &mut self,
@@ -773,7 +654,6 @@ impl LayoutTransitionRuntime {
         entry.captured_world_rect = item_world_rect;
     }
 
-    /// 取出本帧按 `overlay_key` 录制的多波浮层输出并执行原生 Overlay-aware FLIP 变换注入与裁切安全 Ghost 重放。
     pub(crate) fn apply_recorded_overlay_flip(
         &mut self,
         scope_key: u64,
@@ -795,12 +675,6 @@ impl LayoutTransitionRuntime {
         );
     }
 
-    /// 原生 Overlay-aware FLIP 通道：
-    /// 1. 按 `overlay_key` 与真实 `viewport_rect` 归组多波 `WidgetOutput::overlays`（例如底板行高亮与覆盖文本）；
-    /// 2. 兼容祖先容器变换下 `push_overlay_surface` 强置 `transform_idx = 0` 的场景，
-    ///    在屏幕空间正确叠加 `overlay_motion` 滑出位移与单行 FLIP 变换且不重复叠加祖先缩放；
-    /// 3. Ghost 捕获时还原至未变换基础坐标与基础不透明度，重放时严格绑定浮层列表 `clip_rect`（并与 `slide_clip_rect` 求交），
-    ///    杜绝退场项溢出弹窗底板。
     pub(crate) fn apply_overlay_snapshot_transforms_and_ghosts(
         &mut self,
         scope_key: u64,
@@ -1016,8 +890,6 @@ impl LayoutTransitionRuntime {
         }
     }
 
-    /// 在浮层作用域尾将活跃退场 Ghost 以纯视觉只读图元重放至 `SceneCollector`，
-    /// 严格绑定浮层列表 `clip_idx` 并在屏幕空间叠加 `overlay_motion` 与退场 FLIP 变换。
     fn emit_overlay_exiting_ghosts(
         &self,
         scope_key: u64,
@@ -1069,8 +941,6 @@ impl LayoutTransitionRuntime {
         }
     }
 
-    /// 为整体发射 `WidgetOutput` 的内置控件按快照条目矩形注入 FLIP `GpuTransform` / `Opacity`、
-    /// 按需采集 Ghost 快照，并在作用域尾重放退场 Ghost。
     pub(crate) fn apply_widget_snapshot_transforms_and_ghosts(
         &mut self,
         scope_key: u64,
@@ -1168,9 +1038,6 @@ impl LayoutTransitionRuntime {
         }
     }
 
-    /// 在作用域结束时将全部活跃退场 Ghost 以纯视觉只读图元重放至 `SceneCollector`。
-    ///
-    /// 严禁注册任何 `HitRegion`、`FocusNode` 或 `UiWorld` 节点，确保零命中测试污染。
     pub(crate) fn emit_exiting_ghosts(
         &self,
         scope_key: u64,

@@ -1,13 +1,3 @@
-//! 独立实时性能监测器组件（`PerformanceMonitor`，ADR-0071）。
-//!
-//! 面向所有下游应用与 Showcase 提供统一的只读性能快照（[`PerformanceSnapshot`]）与
-//! 多形态可视化组件（[`PerformanceMonitorDesc`] / [`PerformanceMonitorState`]）：
-//! - **Compact**：紧凑单行浮层胶囊（状态指示灯 + FPS/帧耗时 + 真实实时迷你柱状折线）；
-//! - **Standard**：标准浮层卡片（应用内亚克力底板、核心三组指标摘要、真实滚动曲线与预算参考线）；
-//! - **Expanded**：嵌入式完整详情面板（四联 KPI 卡片、可切换指标滚动曲线、CPU/GPU 阶段拆解条、
-//!   缓冲池/TLSF/图集水位与下游自定义指标区）。
-//!
-//! 本模块严格遵守单向分层边界：仅消费只读快照与纯值配置，绝不反向依赖 `unbound-app`。
 
 use crate::ergonomics::{AlignX, AlignY};
 use accesskit::Role;
@@ -50,17 +40,11 @@ pub use telemetry_types::{
     PerformanceRecordingSummary, RamLedger, TelemetryMode, VramLedgerSnapshot,
 };
 
-/// 默认滑动历史窗口容量（帧）。
 pub const DEFAULT_PERF_HISTORY_CAP: usize = 120;
-/// 默认单帧目标预算（毫秒，对应 60 FPS）。
 pub const DEFAULT_PERF_BUDGET_MS: f32 = 16.666_666;
-/// 浮层停靠默认外边距（逻辑像素）。
 pub const DEFAULT_PERF_MARGIN: f32 = 14.0;
-/// Compact 胶囊默认尺寸。
 pub const COMPACT_HUD_SIZE: Vec2 = Vec2::new(240.0, 36.0);
-/// Standard 浮层卡片默认尺寸（容纳顶栏、双栏 KPI、4 档指标标签、图表区、CPU/GPU 占比条与底栏，杜绝溢出）。
 pub const STANDARD_HUD_SIZE: Vec2 = Vec2::new(316.0, 304.0);
-/// Expanded 嵌入式面板默认最小尺寸。
 pub const EXPANDED_PANEL_MIN_SIZE: Vec2 = Vec2::new(520.0, 320.0);
 
 const LAYER: unbound_input::HitLayer = unbound_input::HitLayer::Flow;
@@ -72,49 +56,41 @@ const EXPAND_KEY_SALT: u64 = 0x5045_5246_0000_0005;
 const COPY_KEY_SALT: u64 = 0x5045_5246_0000_0006;
 const METRIC_TAB_KEY_BASE: u64 = 0x5045_5246_0000_0010;
 
-/// 派生「展开/收起（Compact ↔ Standard）」切换按钮的稳定子节点键。
 #[must_use]
 pub const fn toggle_button_key(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ TOGGLE_KEY_SALT
 }
 
-/// 派生「循环切换滚动曲线指标」按钮的稳定子节点键。
 #[must_use]
 pub const fn metric_button_key(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ METRIC_KEY_SALT
 }
 
-/// 派生「冻结/恢复采样」按钮的稳定子节点键。
 #[must_use]
 pub const fn pause_button_key(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ PAUSE_KEY_SALT
 }
 
-/// 派生「切换停靠角落」按钮的稳定子节点键。
 #[must_use]
 pub const fn corner_button_key(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ CORNER_KEY_SALT
 }
 
-/// 派生「展开/还原完整分析面板（Standard ↔ Expanded）」按钮的稳定子节点键。
 #[must_use]
 pub const fn expand_button_key(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ EXPAND_KEY_SALT
 }
 
-/// 派生「复制性能快照摘要」按钮的稳定子节点键。
 #[must_use]
 pub const fn copy_button_key(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ COPY_KEY_SALT
 }
 
-/// 派生第 `index` 个（`0..4`）指标分段标签的稳定子节点键。
 #[must_use]
 pub const fn metric_tab_key(node: u64, index: usize) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (METRIC_TAB_KEY_BASE + index as u64)
 }
 
-/// 判断给定节点键是否属于以 `node` 为根的 `PerformanceMonitor` 可聚焦子控件。
 #[must_use]
 pub const fn is_performance_monitor_focus_key(node: u64, key: u64) -> bool {
     key == toggle_button_key(node)
@@ -129,13 +105,11 @@ pub const fn is_performance_monitor_focus_key(node: u64, key: u64) -> bool {
         || key == metric_tab_key(node, 3)
 }
 
-/// 判断给定节点键是否属于以 `node` 为根的 `PerformanceMonitor` 浮层本体或其任一子控件。
 #[must_use]
 pub const fn is_performance_monitor_key(node: u64, key: u64) -> bool {
     key == node || is_performance_monitor_focus_key(node, key)
 }
 
-/// 构造 `PerformanceMonitor` 独立的地标漫游焦点作用域（`is_landmark = true` + 单停点 `Roving`）。
 #[must_use]
 const fn perf_monitor_focus_scope(node: u64) -> FocusScope {
     FocusScope::new(ScopeId::from_raw(node))
@@ -144,29 +118,21 @@ const fn perf_monitor_focus_scope(node: u64) -> FocusScope {
         .with_roving(RovingPolicy::linear(RovingOrientation::Both, true))
 }
 
-/// 构造 `PerformanceMonitor` 内部标准按钮/分段标签的焦点节点。
 #[must_use]
 const fn perf_monitor_button_focus_node(key: u64) -> FocusNode {
     FocusNode::new(FocusId::new(key)).with_activation(ActivationPolicy::Button)
 }
 
-/// 单帧 CPU 分阶段耗时（毫秒）。
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct CpuStageTiming {
-    /// 动画与定时器推进耗时。
     pub tick_ms: f32,
-    /// 声明式视图构建耗时。
     pub view_ms: f32,
-    /// 布局求解耗时。
     pub layout_ms: f32,
-    /// 场景 diff 与增量上传准备耗时。
     pub upload_ms: f32,
-    /// 命令提交与呈现调度耗时。
     pub render_ms: f32,
 }
 
 impl CpuStageTiming {
-    /// CPU 各阶段累计总耗时（毫秒）。
     #[must_use]
     pub fn total_ms(&self) -> f32 {
         (self.tick_ms.max(0.0)
@@ -178,7 +144,6 @@ impl CpuStageTiming {
     }
 }
 
-/// 单帧 GPU 分阶段增量耗时（毫秒）。
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct GpuStageTiming {
     pub scatter_ms: f32,
@@ -203,7 +168,6 @@ impl From<FrameTiming> for GpuStageTiming {
     }
 }
 
-/// 引擎内部缓冲池与图集水位快照（零新增 OS 依赖）。
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct ResourceWatermarks {
     pub pool_live_bytes: u32,
@@ -229,43 +193,28 @@ impl From<GpuMemoryWatermark> for ResourceWatermarks {
     }
 }
 
-/// 滑动历史窗口内的单帧采样点。
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct PerformanceFrameSample {
-    /// 本帧实际工作耗时（毫秒，不受按需重绘空闲休眠污染）。
     pub work_ms: f32,
-    /// 与上一呈现帧之间的时间间隔（毫秒）。
     pub interval_ms: f32,
-    /// 可选 GPU 总耗时（毫秒）。
     pub gpu_ms: Option<f32>,
-    /// 本帧上传至 GPU 的字节数。
     pub upload_bytes: u32,
-    /// 本帧绘制调用数。
     pub draw_calls: u32,
-    /// 本帧提交图元数。
     pub primitives: u32,
-    /// 本帧是否由按需重绘空闲休眠（`> 250 ms`）唤醒。
     pub is_idle_wake: bool,
 }
 
-/// 性能状态严重度分级（用于状态栏指示灯、徽章与浮层语义着色）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PerfSeverity {
-    /// 空闲/静止态（按需重绘未活跃或尚无采样）。
     #[default]
     Idle,
-    /// 健康态（帧耗时远低于预算）。
     Good,
-    /// 信息提示态（常规状态或轻度业务事件）。
     Info,
-    /// 警戒态（接近帧预算或业务指标出现警告）。
     Caution,
-    /// 严重告警态（超出帧预算或业务指标出现错误）。
     Critical,
 }
 
 impl PerfSeverity {
-    /// 返回严重度单调排序权重（`Idle = 0` .. `Critical = 4`）。
     #[must_use]
     pub const fn rank(&self) -> u8 {
         match self {
@@ -277,7 +226,6 @@ impl PerfSeverity {
         }
     }
 
-    /// 合并两个严重度并返回更高一级。
     #[must_use]
     pub const fn max_severity(self, other: Self) -> Self {
         if self.rank() >= other.rank() {
@@ -287,7 +235,6 @@ impl PerfSeverity {
         }
     }
 
-    /// 根据 [`PerformanceSnapshot`] 的空闲状态与帧预算占比派生严重度。
     #[must_use]
     pub fn from_snapshot(snapshot: &PerformanceSnapshot) -> Self {
         if snapshot.is_idle {
@@ -303,7 +250,6 @@ impl PerfSeverity {
         }
     }
 
-    /// 状态圆点语义色令牌（Fluent 2）。
     #[must_use]
     pub const fn dot_token(&self) -> Token {
         match self {
@@ -315,7 +261,6 @@ impl PerfSeverity {
         }
     }
 
-    /// 柔和底板语义色令牌（用于告警胶囊或徽章背景）。
     #[must_use]
     pub const fn soft_surface_token(&self) -> Token {
         match self {
@@ -327,7 +272,6 @@ impl PerfSeverity {
         }
     }
 
-    /// 描边语义色令牌（Fluent 2）。
     #[must_use]
     pub const fn border_token(&self) -> Token {
         match self {
@@ -339,7 +283,6 @@ impl PerfSeverity {
         }
     }
 
-    /// 文本语义色令牌（Fluent 2）。
     #[must_use]
     pub const fn text_token(&self) -> Token {
         match self {
@@ -352,20 +295,16 @@ impl PerfSeverity {
     }
 }
 
-/// 下游应用可追加注册的业务自定义指标项。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CustomMetric {
     pub label: String,
     pub value: String,
     pub detail: Option<String>,
-    /// 可选单条指标严重度（用于自动上浮状态栏严重度与浮层语义着色）。
     pub severity: Option<PerfSeverity>,
-    /// 可选逻辑分组标题（未指定时归入默认自定义指标分组）。
     pub group: Option<String>,
 }
 
 impl CustomMetric {
-    /// 创建一条自定义性能指标。
     #[must_use]
     pub fn new(label: impl Into<String>, value: impl Into<String>) -> Self {
         Self {
@@ -377,21 +316,18 @@ impl CustomMetric {
         }
     }
 
-    /// 追加可选补充说明。
     #[must_use]
     pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
         self
     }
 
-    /// 设置该条指标的独立严重度分级。
     #[must_use]
     pub const fn with_severity(mut self, severity: PerfSeverity) -> Self {
         self.severity = Some(severity);
         self
     }
 
-    /// 设置该条指标的逻辑分组标题。
     #[must_use]
     pub fn with_group(mut self, group: impl Into<String>) -> Self {
         self.group = Some(group.into());
@@ -399,46 +335,26 @@ impl CustomMetric {
     }
 }
 
-/// 运行时每帧汇总的只读性能快照（`GLOSSARY.md`：性能快照）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PerformanceSnapshot {
-    /// 平滑显示帧率（FPS）。
     pub fps: f32,
-    /// 滑动窗口内有效活跃帧的 1% Low 帧率（FPS）。
     pub fps_1_percent_low: f32,
-    /// 当前/节流显示帧工作耗时（毫秒）。
     pub frame_ms: f32,
-    /// 滑动窗口内有效帧平均工作耗时（毫秒）。
     pub frame_ms_avg: f32,
-    /// 滑动窗口内有效帧 P95 工作耗时（毫秒）。
     pub frame_ms_p95: f32,
-    /// 目标单帧预算（毫秒）。
     pub budget_ms: f32,
-    /// 窗口是否处于按需重绘静止状态。
     pub is_idle: bool,
-    /// 信息性展示：当前帧率上限（`0` 表示无限制）。
     pub fps_limit: u32,
-    /// CPU 分阶段耗时。
     pub cpu: CpuStageTiming,
-    /// 按需非阻塞 GPU 分阶段耗时；关闭或硬件不支持时为 `None`（界面显示 `N/A`）。
     pub gpu: Option<GpuStageTiming>,
-    /// 本帧提交的图元总数。
     pub submitted_primitives: u32,
-    /// 经视口剔除后的可见图元数。
     pub visible_primitives: u32,
-    /// 本帧字形实例数。
     pub glyph_count: u32,
-    /// 本帧绘制调用数。
     pub draw_calls: u32,
-    /// 本帧上传字节数。
     pub upload_bytes: u32,
-    /// 本帧是否走增量补丁路径（`false` 表示全量上传）。
     pub incremental_upload: bool,
-    /// 引擎内部缓冲池与图集水位。
     pub watermarks: ResourceWatermarks,
-    /// 滑动窗口帧历史（按时间升序，最多 120 帧）。
     pub history: Vec<PerformanceFrameSample>,
-    /// 下游应用注册的自定义指标。
     pub custom_metrics: Vec<CustomMetric>,
 }
 
@@ -469,25 +385,21 @@ impl Default for PerformanceSnapshot {
 }
 
 impl PerformanceSnapshot {
-    /// 计算真实帧预算占比（`0.0..`），绝不使用硬编码字面量。
     #[must_use]
     pub fn budget_ratio(&self) -> f32 {
         let budget = self.budget_ms.max(0.1);
         (self.frame_ms.max(0.0) / budget).clamp(0.0, 9.99)
     }
 
-    /// 计算真实帧预算百分比（例如 `42.5` 表示 `42.5%`）。
     #[must_use]
     pub fn budget_percent(&self) -> f32 {
         self.budget_ratio() * 100.0
     }
 
-    /// 供组件目录预览与文档测试使用的确定性真实样本快照。
     #[must_use]
     pub fn catalog_preview() -> Self {
         let mut history = Vec::with_capacity(48);
         for i in 0..48u32 {
-            // 确定性阶梯采样，模拟真实活跃工作负载波动。
             let work_ms = 3.2 + ((i * 7) % 11) as f32 * 0.35;
             history.push(PerformanceFrameSample {
                 work_ms,
@@ -543,7 +455,6 @@ impl PerformanceSnapshot {
         }
     }
 
-    /// 格式化便于复制与排障的纯文本性能快照摘要。
     #[must_use]
     pub fn format_summary(&self) -> String {
         let gpu = self
@@ -566,19 +477,14 @@ impl PerformanceSnapshot {
     }
 }
 
-/// 性能监测器展示形态。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PerformanceMonitorMode {
-    /// 紧凑单行浮层胶囊（FPS · ms · 迷你折线）。
     Compact,
-    /// 标准浮层卡片（三组摘要 + 滚动曲线 + 预算线）。
     #[default]
     Standard,
-    /// 嵌入式完整面板（KPI 卡片 + 滚动曲线 + CPU/GPU 阶段拆解 + 池水位 + 自定义指标）。
     Expanded,
 }
 
-/// 浮层停靠角落。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PerformanceMonitorCorner {
     TopLeft,
@@ -589,7 +495,6 @@ pub enum PerformanceMonitorCorner {
 }
 
 impl PerformanceMonitorCorner {
-    /// 按顺时针顺序轮换停靠角落，便于一键避让下方内容。
     #[must_use]
     pub const fn next(self) -> Self {
         match self {
@@ -613,7 +518,6 @@ impl From<PerformanceMonitorCorner> for RectAnchor {
     }
 }
 
-/// 滚动曲线当前展示的指标序列。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PerformanceChartMetric {
     #[default]
@@ -624,7 +528,6 @@ pub enum PerformanceChartMetric {
 }
 
 impl PerformanceChartMetric {
-    /// 全部四档指标顺序，供分段标签页直接渲染与索引。
     pub const ALL: [Self; 4] = [
         Self::FrameTimeMs,
         Self::GpuTimeMs,
@@ -632,7 +535,6 @@ impl PerformanceChartMetric {
         Self::DrawCalls,
     ];
 
-    /// 循环切换至下一个曲线指标。
     #[must_use]
     pub const fn next(self) -> Self {
         match self {
@@ -643,7 +545,6 @@ impl PerformanceChartMetric {
         }
     }
 
-    /// 返回指标英文短标签。
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -654,7 +555,6 @@ impl PerformanceChartMetric {
         }
     }
 
-    /// 返回用于四档分段标签页的紧凑标签。
     #[must_use]
     pub const fn short_label(self) -> &'static str {
         match self {
@@ -665,7 +565,6 @@ impl PerformanceChartMetric {
         }
     }
 
-    /// 从单个采样点提取对应数值。
     #[must_use]
     pub fn sample_value(self, sample: &PerformanceFrameSample) -> f32 {
         match self {
@@ -677,31 +576,22 @@ impl PerformanceChartMetric {
     }
 }
 
-/// 性能监测器子控件点击产生的语义动作。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum PerformanceMonitorAction {
-    /// 未命中任何子控件。
     None,
-    /// 展示形态已切换。
     ModeChanged(PerformanceMonitorMode),
-    /// 图表指标已切换。
     MetricChanged(PerformanceChartMetric),
-    /// 浮层停靠角落已轮换。
     CornerChanged(PerformanceMonitorCorner),
-    /// 采样冻结状态已切换。
     PausedChanged(bool),
-    /// 请求复制当前性能快照文本摘要。
     CopySnapshot,
 }
 
-/// 性能监测器运行时交互状态（瞬态诊断状态，不落盘，符合 ADR-0062）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PerformanceMonitorState {
     pub visible: bool,
     pub mode: PerformanceMonitorMode,
     pub corner: PerformanceMonitorCorner,
     pub metric: PerformanceChartMetric,
-    /// 是否冻结实时采样以便排查单帧尖峰。
     pub paused: bool,
 }
 
@@ -718,13 +608,11 @@ impl Default for PerformanceMonitorState {
 }
 
 impl PerformanceMonitorState {
-    /// 切换显隐并返回新状态。
     pub fn toggle_visible(&mut self) -> bool {
         self.visible = !self.visible;
         self.visible
     }
 
-    /// 在 Compact 胶囊与 Standard 浮层卡片之间切换。
     pub fn toggle_compact(&mut self) {
         self.mode = match self.mode {
             PerformanceMonitorMode::Compact => PerformanceMonitorMode::Standard,
@@ -734,7 +622,6 @@ impl PerformanceMonitorState {
         };
     }
 
-    /// 在 Standard 浮层与 Expanded 完整分析面板之间切换。
     pub fn toggle_expanded(&mut self) {
         self.mode = match self.mode {
             PerformanceMonitorMode::Expanded => PerformanceMonitorMode::Standard,
@@ -744,23 +631,19 @@ impl PerformanceMonitorState {
         };
     }
 
-    /// 切换采样冻结状态并返回新值。
     pub fn toggle_paused(&mut self) -> bool {
         self.paused = !self.paused;
         self.paused
     }
 
-    /// 顺时针切换浮层停靠角。
     pub fn cycle_corner(&mut self) {
         self.corner = self.corner.next();
     }
 
-    /// 切换滚动曲线指标。
     pub fn cycle_metric(&mut self) {
         self.metric = self.metric.next();
     }
 
-    /// 处理全部子部件点击事件并返回语义动作。
     pub fn handle_action(&mut self, base_node: u64, clicked_key: u64) -> PerformanceMonitorAction {
         if clicked_key == toggle_button_key(base_node) {
             self.toggle_compact();
@@ -794,13 +677,11 @@ impl PerformanceMonitorState {
         PerformanceMonitorAction::None
     }
 
-    /// 处理子部件点击事件；命中返回 `true`。
     pub fn handle_click(&mut self, base_node: u64, clicked_key: u64) -> bool {
         self.handle_action(base_node, clicked_key) != PerformanceMonitorAction::None
     }
 }
 
-/// 根据视口矩形、停靠角与形态计算浮层默认边界矩形。
 #[must_use]
 pub fn place_performance_monitor(
     viewport: Rect,
@@ -817,11 +698,6 @@ pub fn place_performance_monitor(
     )
 }
 
-/// 根据视口矩形、停靠角、形态与安全区内边距计算浮层默认边界矩形。
-///
-/// 顶部停靠（`TopLeft` / `TopRight`）会在 `margin` 基础上动态叠加 `safe_insets.top`，
-/// 避免覆盖自定义标题栏与系统三键；无自定义标题栏时传入 [`unbound_abi::Edges::ZERO`] 即退化为默认边距，
-/// 兼容 LTR 与 RTL 方向且不硬编码标题栏高度。
 #[must_use]
 pub fn place_performance_monitor_with_safe_insets(
     viewport: Rect,
@@ -855,7 +731,6 @@ pub fn place_performance_monitor_with_safe_insets(
     } else {
         0.0
     };
-    // 顶部停靠时若无有效 top_inset 则仍尊重侧边安全区，避免 RTL/LTR 下贴边侵入三键区。
     let use_side_insets = top_inset <= 0.0;
     let min_x = viewport.origin.x + margin + if use_side_insets { left_inset } else { 0.0 };
     let max_x = viewport.max().x - margin - if use_side_insets { right_inset } else { 0.0 };
@@ -878,7 +753,6 @@ pub fn place_performance_monitor_with_safe_insets(
     Rect::new(x, y, w, h)
 }
 
-/// 将任意性能浮层矩形夹紧在视口安全区内（含自定义标题栏顶部与侧边安全区）。
 #[must_use]
 pub fn clamp_performance_monitor_rect(
     rect: Rect,
@@ -915,31 +789,22 @@ pub fn clamp_performance_monitor_rect(
     Rect::new(x, y, rect.size.x, rect.size.y)
 }
 
-/// 性能监测器组件描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PerformanceMonitorDesc {
     pub rect: Rect,
     pub mode: PerformanceMonitorMode,
     pub metric: PerformanceChartMetric,
     pub snapshot: PerformanceSnapshot,
-    /// 底板材质预设；浮层默认 `AcrylicPreset::Transient`，嵌入式默认 `AcrylicPreset::Solid`。
     pub acrylic: AcrylicPreset,
-    /// 是否启用鼠标穿透（`true` 时不发射命中热区，仅作只读叠层）。
     pub click_through: bool,
-    /// 是否绘制目标帧预算参考线。
     pub show_budget_line: bool,
-    /// 当前是否处于冻结采样态（用于显示徽标与暂停/恢复图标）。
     pub paused: bool,
-    /// 当前悬停的子控件键（用于真实悬停微交互反馈）。
     pub hovered_sub_key: Option<u64>,
-    /// 当前按下的子控件键（用于真实按下微交互反馈）。
     pub pressed_sub_key: Option<u64>,
-    /// 绘制基准 Z 层级。
     pub z: u16,
 }
 
 impl PerformanceMonitorDesc {
-    /// 构造标准形态描述符。
     #[must_use]
     pub fn new(rect: Rect, snapshot: PerformanceSnapshot) -> Self {
         Self {
@@ -957,7 +822,6 @@ impl PerformanceMonitorDesc {
         }
     }
 
-    /// 按视口与停靠角构造浮层 HUD 描述符（默认应用内亚克力底板与 `PERF_MONITOR_Z_BASE`）。
     #[must_use]
     pub fn floating(
         viewport: Rect,
@@ -981,7 +845,6 @@ impl PerformanceMonitorDesc {
         }
     }
 
-    /// 构造嵌入式完整详情面板描述符（默认纯色 Fluent 卡片底板）。
     #[must_use]
     pub fn embedded(rect: Rect, snapshot: PerformanceSnapshot) -> Self {
         Self {
@@ -1058,7 +921,6 @@ impl PerformanceMonitorDesc {
         self
     }
 
-    /// 构造当前性能监测浮层对应的声明式表面材质（[`SurfaceChrome::overlay`] + [`OverlayElevationTier::Island`]）。
     #[must_use]
     pub fn surface_chrome(&self, node: u64) -> SurfaceChrome {
         let radius = if self.mode == PerformanceMonitorMode::Compact {
@@ -1076,7 +938,6 @@ impl PerformanceMonitorDesc {
         chrome
     }
 
-    /// 若当前配置需要实时应用内亚克力背板模糊，则返回经由 [`SurfaceChrome::overlay`] 解析的 [`BackdropRequest`]。
     #[must_use]
     pub fn backdrop_request(&self, node: u64) -> Option<BackdropRequest> {
         self.surface_chrome(node)
@@ -1085,7 +946,6 @@ impl PerformanceMonitorDesc {
     }
 }
 
-/// 将字节数格式化为紧凑易读的英文单位字符串。
 #[must_use]
 pub fn format_bytes_compact(bytes: u32) -> String {
     if bytes >= 1_048_576 {
@@ -1097,13 +957,11 @@ pub fn format_bytes_compact(bytes: u32) -> String {
     }
 }
 
-/// 根据帧预算占比与空闲状态返回语义状态颜色令牌。
 #[must_use]
 pub fn status_token(snapshot: &PerformanceSnapshot) -> Token {
     PerfSeverity::from_snapshot(snapshot).dot_token()
 }
 
-/// 不带字体塑形器的发射入口（适用于无头几何、热区与可访问性契约测试）。
 #[must_use]
 pub fn emit_performance_monitor(
     node: u64,
@@ -1113,7 +971,6 @@ pub fn emit_performance_monitor(
     emit_performance_monitor_with_shaper(node, desc, control, |_, _, _, _, _, _| Vec::new())
 }
 
-/// 完整发射性能监测器（含文本塑形、真实滚动曲线、预算线、CPU/GPU 拆解条与交互热区）。
 pub fn emit_performance_monitor_with_shaper<F>(
     node: u64,
     desc: &PerformanceMonitorDesc,
@@ -1130,7 +987,6 @@ where
     }
 
     let z = desc.z;
-    // 底板：嵌入式走标准 Fluent 卡片，浮层走应用内亚克力（Solid 时自动回退高可读纯色底板）。
     let border_token = match control.phase {
         PointerPhase::Hovered | PointerPhase::Pressed => Token::PRIMARY,
         PointerPhase::Idle => Token::CARD_BORDER,
@@ -1157,7 +1013,6 @@ where
             chrome = chrome.with_border_token(Token::PRIMARY);
         }
         out.surfaces.push(chrome);
-        // 恒定图元数外框描边，确保悬停/按下态具备清晰视觉反馈且满足 Stable Shape 契约。
         out.primitives.push(outlined(
             rect,
             radius,
@@ -1236,7 +1091,6 @@ fn emit_compact<T>(
     let z = desc.z;
     let snap = &desc.snapshot;
 
-    // 左侧状态圆点
     let dot_color = if desc.paused {
         Token::WARNING
     } else {
@@ -1284,7 +1138,6 @@ fn emit_compact<T>(
         z + 2,
     );
 
-    // 右侧解析矢量迷你折线（基于 `polyline_stroke`，平滑抗锯齿）
     emit_sparkline_curve(
         &mut out.primitives,
         &mut out.payloads,
@@ -1296,7 +1149,6 @@ fn emit_compact<T>(
         z + 2,
     );
 
-    // 最右侧幽灵展开图标按钮（Fluent 2 标准 `FluentIcon::Plus`，静止无硬框）
     let toggle_key = toggle_button_key(node);
     let compact_pressed = desc.pressed_sub_key == Some(toggle_key);
     let compact_hovered = desc.hovered_sub_key == Some(toggle_key);
@@ -1360,7 +1212,6 @@ fn emit_standard<T>(
     let pad = 12.0;
     let inner_w = (rect.size.x - pad * 2.0).max(120.0);
 
-    // 1. 顶栏：状态圆点 + 标题 + 预算徽标 + 四个可点击解析矢量图标按钮（Pause / Corner / Collapse / Expand）
     let header_y = rect.origin.y + 8.0;
     let dot_color = if desc.paused {
         Token::WARNING
@@ -1420,8 +1271,6 @@ fn emit_standard<T>(
         z + 2,
     );
 
-    // 五个 Fluent 2 幽灵工具按钮 + 标准 `FluentIcon`（Pause / Copy / Corner / Collapse / Expand），
-    // 静止态无硬框底板，悬停/按下/激活态消费语义令牌，24 态图元与图标数量恒定。
     let pause_icon = if desc.paused {
         FluentIcon::Play
     } else {
@@ -1489,7 +1338,6 @@ fn emit_standard<T>(
         ));
     }
 
-    // 2. 双栏核心 KPI 卡（FPS + Frame ms）
     let kpi_y = header_y + 26.0;
     let kpi_h = 50.0;
     let kpi_gap = 8.0;
@@ -1553,7 +1401,6 @@ fn emit_standard<T>(
         );
     }
 
-    // 3. 四档可点击指标分段标签（Frame ms / GPU ms / Upload / Draws）
     let tabs_y = kpi_y + kpi_h + 8.0;
     let tabs_h = 22.0;
     let tabs_track = Rect::new(rect.origin.x + pad, tabs_y, inner_w, tabs_h);
@@ -1617,7 +1464,6 @@ fn emit_standard<T>(
         );
     }
 
-    // 4. 底部锚定区：紧凑底栏 + CPU/GPU 图例与细圆角比例条（严格收在 `rect.max().y - pad` 内）
     let footer_h = 14.0;
     let footer_y = (rect.max().y - pad - footer_h).max(tabs_y + tabs_h + 4.0);
     let legend_h = 14.0;
@@ -1654,7 +1500,6 @@ fn emit_standard<T>(
         );
     }
 
-    // CPU / GPU 拆解：上方双端独立图例 + 下方细圆角双段比例条（永不溢出且 24 态图元数恒定）
     if cpu_bar_y >= tabs_y + tabs_h + 6.0 {
         let cpu_ms = snap.cpu.total_ms();
         let gpu_ms = snap.gpu.map_or(0.0, |g| g.total_ms);
@@ -1669,7 +1514,6 @@ fn emit_standard<T>(
         let dot_y = cpu_bar_y + (legend_h - dot_size) * 0.5;
         let half_w = ((inner_w - 8.0) * 0.5).max(40.0);
 
-        // 左侧图例：圆点 + CPU 耗时
         let left_dot = Rect::new(rect.origin.x + pad, dot_y, dot_size, dot_size);
         out.primitives
             .push(surface(left_dot, dot_size * 0.5, Token::PRIMARY, z + 2));
@@ -1691,7 +1535,6 @@ fn emit_standard<T>(
             z + 2,
         );
 
-        // 右侧图例：GPU 耗时 / N/A + 圆点
         let right_dot = Rect::new(rect.max().x - pad - dot_size, dot_y, dot_size, dot_size);
         out.primitives.push(surface(
             right_dot,
@@ -1720,7 +1563,6 @@ fn emit_standard<T>(
             z + 2,
         );
 
-        // 下方 7px 细圆角双段比例条（无内嵌文字，遵循 ADR-0127 克制配色）
         let bar_y = cpu_bar_y + legend_h + bar_gap;
         let bar_rect = Rect::new(rect.origin.x + pad, bar_y, inner_w, bar_h);
         out.primitives
@@ -1746,7 +1588,6 @@ fn emit_standard<T>(
         ));
     }
 
-    // 5. 严格受控的滚动图表区（绝不向下冲出卡片边框）
     let chart_top = tabs_y + tabs_h + 8.0;
     let chart_bottom = (cpu_bar_y - 6.0).min(rect.max().y - pad);
     let chart_h = chart_bottom - chart_top;
@@ -1774,7 +1615,6 @@ fn emit_standard<T>(
         );
     }
 
-    // 6. 交互热区、无障碍节点与动态焦点作用域（仅 `!click_through` 发射）
     if !desc.click_through {
         out.hit = Some(HitRegion::new(node, LAYER, u32::from(z), rect));
         out.focus_emits
@@ -1851,7 +1691,6 @@ fn emit_expanded<T>(
     let gap = 10.0;
     let inner_w = (rect.size.x - pad * 2.0).max(160.0);
 
-    // 顶部四联 KPI 卡片（全真实数值，无硬编码百分比）
     let card_cols = if inner_w >= 460.0 { 4 } else { 2 };
     let card_w = (inner_w - gap * (card_cols - 1) as f32) / card_cols as f32;
     let card_h = 62.0;
@@ -1977,7 +1816,6 @@ fn emit_expanded<T>(
     };
     let body_h = (rect.max().y - pad - custom_h - body_top).max(96.0);
 
-    // 左栏：真实滚动曲线 + 指标切换按钮
     let left_w = (inner_w * 0.56).max(160.0);
     let right_w = (inner_w - left_w - gap).max(120.0);
     let left_rect = Rect::new(rect.origin.x + pad, body_top, left_w, body_h);
@@ -2111,7 +1949,6 @@ fn emit_expanded<T>(
         z + 2,
     );
 
-    // 右栏：CPU / GPU 阶段拆解条 + 缓冲池/TLSF/图集水位
     out.primitives.push(outlined(
         right_rect,
         8.0,
@@ -2189,7 +2026,6 @@ fn emit_expanded<T>(
         ry += 22.0;
     }
 
-    // 引擎缓冲池 / TLSF / 图集水位摘要
     let wm = &snap.watermarks;
     let pool_text = format!(
         "Pool {} / {}",
@@ -2230,7 +2066,6 @@ fn emit_expanded<T>(
         );
     }
 
-    // 底部：下游自定义指标条
     if !snap.custom_metrics.is_empty() {
         let strip_y = body_top + body_h + 8.0;
         let count = snap.custom_metrics.len().min(4);

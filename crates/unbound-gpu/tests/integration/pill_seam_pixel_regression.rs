@@ -1,17 +1,3 @@
-//! 胶囊按钮多超椭圆曲率、多分数 DPI 与多全局圆角尺度离屏渲染无暗缝像素回归测试（Issue #2105）。
-//!
-//! 以 `38×32` 蓝色实心胶囊主按钮（基准圆角 `16.0`，`1px` 实心描边）在深色背景下的单图元
-//! `PrimType::RoundedRect` 渲染为基准，遍历：
-//! - `corner_n ∈ {2.0, 3.0, 4.5}`
-//! - `dpi_scale ∈ {1.0, 1.25, 1.5}`
-//! - `CornerRadiusScale::{Compact, Standard, Generous}`
-//!
-//! 共 27 组矩阵组合，采样四个圆角弧段上填充区与 1px 描边交界带像素，严格断言合成颜色位于
-//! 填充色与描边色之间、零深色背景透出（无暗缝、无色晕）。
-//!
-//! 同时保留旧「CPU 内缩 1px 填充 + 独立空心描边」双图元反模式的对照测试，确保像素采样
-//! 检测器能够真实捕获圆弧暗缝而非空壳断言。
-
 use unbound_gpu::data::{
     BlendMode, CLIP_NONE, GpuPrimitiveInstance, GpuTransform, PassLayer, PrimFlags, PrimType,
     SubElement,
@@ -27,22 +13,18 @@ const VIEWPORT_H: u32 = 192;
 const TOKEN_FILL: u32 = 20;
 const TOKEN_BORDER: u32 = 21;
 
-/// 典型后台迷你媒体条胶囊主按钮逻辑尺寸与基准圆角。
 const PILL_X: f32 = 24.0;
 const PILL_Y: f32 = 24.0;
 const PILL_W: f32 = 38.0;
 const PILL_H: f32 = 32.0;
 const PILL_BASE_RADIUS: f32 = 16.0;
 
-/// 深色背景、高饱和蓝填充与亮浅蓝实心描边，确保任何深色背景透出都能被通道下界立即捕获。
 const COLOR_BG: [u8; 4] = [12, 14, 18, 255];
 const COLOR_FILL: [u8; 4] = [0, 120, 212, 255];
 const COLOR_BORDER: [u8; 4] = [180, 224, 255, 255];
 
-/// 允许的 sRGB8 <-> 线性 f16 往返量化误差。
 const CHANNEL_TOLERANCE: u8 = 5;
 
-/// 线性 RGB 空间下像素到「填充色–描边色」线段的最大允许垂直距离。
 const MAX_LINEAR_LINE_DEVIATION: f32 = 0.035;
 
 fn create_test_renderer() -> Option<Renderer> {
@@ -95,7 +77,6 @@ fn render_and_readback(
 
 fn sample_rgba(pixels: &[u8], x: u32, y: u32) -> [u8; 4] {
     let idx = ((y as usize) * (VIEWPORT_W as usize) + (x as usize)) * 4;
-    // Vulkan 离屏颜色附件为 BGRA8_SRGB。
     [
         pixels[idx + 2],
         pixels[idx + 1],
@@ -127,7 +108,6 @@ fn rgb_to_linear(rgba: [u8; 4]) -> [f32; 3] {
     ]
 }
 
-/// 计算采样像素在线性 RGB 空间中到「`COLOR_FILL` -> `COLOR_BORDER`」闭线段的最短欧氏距离。
 fn distance_to_fill_border_segment(actual: [u8; 4]) -> f32 {
     let p = rgb_to_linear(actual);
     let a = rgb_to_linear(COLOR_FILL);
@@ -143,7 +123,6 @@ fn distance_to_fill_border_segment(actual: [u8; 4]) -> f32 {
     (dx * dx + dy * dy + dz * dz).sqrt()
 }
 
-/// 超椭圆圆角矩形有符号距离（用于定位圆弧内侧采样带，不参与期望色计算）。
 fn sd_superellipse_box(p_x: f32, p_y: f32, half_w: f32, half_h: f32, radius: f32, n: f32) -> f32 {
     let r = radius.min(half_w.min(half_h)).max(0.0);
     let qx = p_x.abs() - half_w + r;
@@ -158,7 +137,6 @@ fn sd_superellipse_box(p_x: f32, p_y: f32, half_w: f32, half_h: f32, radius: f32
     }
 }
 
-/// 构造单图元实心填充 + 1px 实心描边胶囊图元。
 fn single_prim_pill(radii: [f32; 4], corner_n: f32) -> GpuPrimitiveInstance {
     GpuPrimitiveInstance {
         chunk_id: [0, 0],
@@ -182,7 +160,6 @@ fn single_prim_pill(radii: [f32; 4], corner_n: f32) -> GpuPrimitiveInstance {
     .with_corner_n(corner_n)
 }
 
-/// 构造旧反模式（CPU 内缩 1px 填充 + 独立空心 1px 描边）双图元，仅用于负面对照验证。
 fn legacy_split_inset_pill(radii: [f32; 4], corner_n: f32) -> [GpuPrimitiveInstance; 2] {
     let inset_radii = radii.map(|r| (r - 1.0).max(0.0));
     let fill = GpuPrimitiveInstance {
@@ -230,7 +207,6 @@ fn legacy_split_inset_pill(radii: [f32; 4], corner_n: f32) -> [GpuPrimitiveInsta
     [fill, border]
 }
 
-/// 采样胶囊四个圆角弧段上位于外轮廓完全覆盖区（`self_alpha == 1.0`）的填充-描边交界带像素。
 fn collect_arc_seam_band_pixels(
     pixels: &[u8],
     dpi_scale: f32,
@@ -243,11 +219,8 @@ fn collect_arc_seam_band_pixels(
     let cy = PILL_Y + half_h;
     let r_clamped = effective_radius.min(half_w.min(half_h));
 
-    // 与顶点着色器一致的物理像素对齐线宽（单位：逻辑像素）。
     let snapped_bw = (1.0_f32 * dpi_scale + 0.5).floor().max(1.0) / dpi_scale;
-    // 外边缘抗锯齿半宽约 0.5 物理像素；留 0.85 物理像素余量确保采样点严格处于 self_alpha == 1.0 区域。
     let outer_margin = 0.85 / dpi_scale;
-    // 向内延伸覆盖完整描边与填充交界过渡带。
     let inner_limit = snapped_bw + 1.5 / dpi_scale;
 
     let x_min = (PILL_X * dpi_scale).floor().max(0.0) as u32;
@@ -267,7 +240,6 @@ fn collect_arc_seam_band_pixels(
             let lx = (px as f32 + 0.5) / dpi_scale;
             let dx = lx - cx;
 
-            // 仅筛选四个圆角弧段象限内的像素。
             if dx.abs() <= (half_w - r_clamped) || dy.abs() <= (half_h - r_clamped) {
                 continue;
             }
@@ -312,7 +284,6 @@ fn single_prim_pill_has_no_dark_seam_across_curvature_dpi_and_radius_scale() {
                 let pixels = render_and_readback(&mut renderer, dpi_scale, &[prim], generation);
                 generation += 1;
 
-                // 1. 胶囊中心必须为纯蓝色填充，外部远端必须为纯深色背景。
                 let center_x = ((PILL_X + PILL_W * 0.5) * dpi_scale).floor() as u32;
                 let center_y = ((PILL_Y + PILL_H * 0.5) * dpi_scale).floor() as u32;
                 let center_px = sample_rgba(&pixels, center_x, center_y);
@@ -326,7 +297,6 @@ fn single_prim_pill_has_no_dark_seam_across_curvature_dpi_and_radius_scale() {
                     "n={corner_n}, dpi={dpi_scale}, scale={radius_scale:?}: outside pixel expected bg {COLOR_BG:?}, got {bg_px:?}"
                 );
 
-                // 2. 采样四个圆角弧段上填充与 1px 描边交界带像素，验证无深色背景透出与无色晕。
                 let samples = collect_arc_seam_band_pixels(
                     &pixels,
                     dpi_scale,
@@ -400,7 +370,6 @@ fn legacy_split_inset_pill_exhibits_dark_seam_at_arc_boundary() {
         return;
     };
 
-    // 复现旧双图元内缩反模式最典型的暗缝场景：125% 分数缩放 + 超椭圆曲率 n=4.5。
     let corner_n = 4.5_f32;
     let dpi_scale = 1.25_f32;
     let ctx = CornerContext::new(CornerSettings {
@@ -421,7 +390,6 @@ fn legacy_split_inset_pill_exhibits_dark_seam_at_arc_boundary() {
         samples.len()
     );
 
-    // 旧双图元在交界带必定透出深色背景，导致蓝色通道显著跌破实心填充下界。
     let dark_seam_pixels = samples
         .iter()
         .filter(|&&(_, _, rgba)| rgba[2] < COLOR_FILL[2].saturating_sub(15))

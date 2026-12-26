@@ -1,10 +1,3 @@
-//! 稳定版本化的分屏停靠树序列化协议（[`DockTree`]）。
-//!
-//! 本模块为现有 [`LayoutNode`] 提供面向跨会话、跨工具与编辑器布局持久化的版本化封装：
-//! - 基于 `serde` 支持 JSON / RON 等自描述格式无损往返，并开启 `#[serde(deny_unknown_fields)]`；
-//! - 严格校验协议版本号、最大嵌套深度与分屏权重归一化不变量；
-//! - 提供容错恢复入口 [`DockTree::into_layout_node_tolerant`]，对异常权重与超限深度执行确定性兜底修复。
-
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -17,22 +10,17 @@ use crate::tree::{
     normalize_tree, validate_tree,
 };
 
-/// 当前稳定分屏停靠树协议版本号。
 pub const DOCK_TREE_SCHEMA_VERSION: u32 = 1;
 
-/// 默认允许的最大停靠树递归深度（与 [`MAX_LAYOUT_TREE_DEPTH`] 对齐）。
 pub const DEFAULT_DOCK_TREE_MAX_DEPTH: usize = MAX_LAYOUT_TREE_DEPTH;
 
 const fn default_schema_version() -> u32 {
     DOCK_TREE_SCHEMA_VERSION
 }
 
-/// 停靠树容错反序列化与兜底修复配置。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DockTreeSanitizeConfig {
-    /// 允许的最大结构深度（最小为 `1`）。
     pub max_depth: usize,
-    /// 非法权重替换前的最小有效权重下限。
     pub min_weight: f64,
 }
 
@@ -46,14 +34,12 @@ impl Default for DockTreeSanitizeConfig {
 }
 
 impl DockTreeSanitizeConfig {
-    /// 构造指定最大深度的容错配置。
     #[must_use]
     pub const fn with_max_depth(mut self, max_depth: usize) -> Self {
         self.max_depth = if max_depth == 0 { 1 } else { max_depth };
         self
     }
 
-    /// 构造指定最小有效权重下限的容错配置。
     #[must_use]
     pub fn with_min_weight(mut self, min_weight: f64) -> Self {
         if min_weight.is_finite() && min_weight > 0.0 {
@@ -63,19 +49,14 @@ impl DockTreeSanitizeConfig {
     }
 }
 
-/// 停靠树容错修复统计摘要。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DockTreeRepairSummary {
-    /// 重新归一化权重的分屏节点数量。
     pub normalized_splits: usize,
-    /// 被替换或钳制的非法权重项数量。
     pub clamped_invalid_weights: usize,
-    /// 因超过最大深度而被安全折叠的子树数量。
     pub flattened_depth_overflows: usize,
 }
 
 impl DockTreeRepairSummary {
-    /// 是否未触发任何兜底修复。
     #[must_use]
     pub const fn is_clean(&self) -> bool {
         self.normalized_splits == 0
@@ -84,56 +65,34 @@ impl DockTreeRepairSummary {
     }
 }
 
-/// 停靠树协议校验错误。
 #[derive(Debug, Clone, PartialEq)]
 pub enum DockTreeValidationError {
-    /// 协议版本号不受支持（`0` 或高于当前支持上限）。
     UnsupportedVersion {
-        /// 输入载荷中的版本号。
         found: u32,
-        /// 当前支持的最高版本号。
         max_supported: u32,
     },
-    /// 树结构递归深度超过上限。
     MaxDepthExceeded {
-        /// 触发越界时的深度。
         depth: usize,
-        /// 允许的最大深度。
         max_depth: usize,
     },
-    /// 分屏节点缺少子节点。
     EmptySplit {
-        /// 异常分屏节点 ID。
         node_id: NodeId,
     },
-    /// 分屏节点权重数组长度与子节点数量不一致。
     WeightCountMismatch {
-        /// 异常分屏节点 ID。
         node_id: NodeId,
-        /// 子节点数量。
         children: usize,
-        /// 权重数量。
         weights: usize,
     },
-    /// 分屏节点存在非有限或非正权重。
     InvalidWeight {
-        /// 异常分屏节点 ID。
         node_id: NodeId,
-        /// 异常权重索引。
         index: usize,
-        /// 异常权重值。
         weight: f64,
     },
-    /// 分屏节点权重总和偏离 `1.0` 超出容差。
     WeightsNotNormalized {
-        /// 异常分屏节点 ID。
         node_id: NodeId,
-        /// 实际权重总和。
         sum: f64,
     },
-    /// 容错修复后仍无法形成合法工作区树。
     EmptyResultAfterSanitize,
-    /// 底层工作区树不变量校验失败。
     WorkspaceInvalid(WorkspaceError),
 }
 
@@ -191,21 +150,15 @@ impl From<WorkspaceError> for DockTreeValidationError {
     }
 }
 
-/// 稳定版本化的分屏停靠树序列化协议信封。
-///
-/// 通过标准 `serde` 派生支持 JSON 与 RON 无损往返，禁止未知字段以保障协议演进可控。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DockTree {
-    /// 协议版本号（默认 [`DOCK_TREE_SCHEMA_VERSION`]）。
     #[serde(default = "default_schema_version")]
     pub version: u32,
-    /// 停靠布局树根节点。
     pub root: LayoutNode,
 }
 
 impl DockTree {
-    /// 使用当前协议版本号封装一棵 [`LayoutNode`]。
     #[must_use]
     pub const fn new(root: LayoutNode) -> Self {
         Self {
@@ -214,7 +167,6 @@ impl DockTree {
         }
     }
 
-    /// 校验并封装一棵 [`LayoutNode`] 为版本化 [`DockTree`]。
     pub fn from_layout_node(
         root: LayoutNode,
         max_depth: usize,
@@ -224,12 +176,10 @@ impl DockTree {
         Ok(tree)
     }
 
-    /// 按指定最大深度执行严格协议与拓扑不变量校验。
     pub fn validate(&self, max_depth: usize) -> Result<(), DockTreeValidationError> {
         self.validate_with_policy(max_depth, &WorkspacePolicy::default())
     }
 
-    /// 按指定最大深度与工作区策略执行严格校验。
     pub fn validate_with_policy(
         &self,
         max_depth: usize,
@@ -247,7 +197,6 @@ impl DockTree {
         Ok(())
     }
 
-    /// 严格校验并拆包为 [`LayoutNode`]。
     pub fn into_layout_node_strict(
         self,
         max_depth: usize,
@@ -256,7 +205,6 @@ impl DockTree {
         Ok(self.root)
     }
 
-    /// 容错拆包为合法 [`LayoutNode`]，自动对非法权重与超限深度执行确定性兜底修复。
     pub fn into_layout_node_tolerant(
         self,
         config: DockTreeSanitizeConfig,
@@ -264,7 +212,6 @@ impl DockTree {
         self.into_layout_node_tolerant_with_policy(config, &WorkspacePolicy::default())
     }
 
-    /// 使用自定义 [`WorkspacePolicy`] 执行容错拆包与兜底修复。
     pub fn into_layout_node_tolerant_with_policy(
         self,
         config: DockTreeSanitizeConfig,
@@ -286,7 +233,6 @@ impl DockTree {
         Ok((normalized, summary))
     }
 
-    /// 递归判断两棵 [`LayoutNode`] 是否拓扑等价（结构、方向、权重容差、槽位顺序与激活槽位一致）。
     #[must_use]
     pub fn topology_equivalent(a: &LayoutNode, b: &LayoutNode, weight_epsilon: f64) -> bool {
         topology_equivalent_inner(a, b, weight_epsilon.max(0.0), 0)
@@ -458,7 +404,6 @@ fn sanitize_weights(
 }
 
 fn flatten_overflow_subtree(node: LayoutNode, summary: &mut DockTreeRepairSummary) -> LayoutNode {
-    // 叶子节点本身无嵌套子树时无需折叠。
     if let LayoutNode::TabGroup(ref group) = node {
         let has_nested = group
             .slots
@@ -728,7 +673,6 @@ mod tests {
 
     #[test]
     fn dock_tree_rejects_excessive_depth_strictly_and_flattens_tolerantly() {
-        // 构造深度为 5 的嵌套分屏树（超过 max_depth = 2）。
         let mut node = LayoutNode::TabGroup(TabGroupNode::new(
             NodeId(1),
             vec![TabSlot::page(SlotId(1), ContentId(1))],
@@ -765,7 +709,6 @@ mod tests {
             .expect("tolerant depth cap must recover valid tree");
         assert!(summary.flattened_depth_overflows >= 1);
 
-        // 修复后的树在 max_depth = 2 下必须通过严格校验，且保留全部 6 个叶子页面内容。
         DockTree::from_layout_node(repaired.clone(), 2).expect("repaired tree passes strict check");
         let content_ids = repaired.collect_content_ids();
         assert_eq!(content_ids.len(), 6);

@@ -1,12 +1,3 @@
-//! 工单 #2136（ADR-0142）：通用控件族尺寸契约、Select/Combobox 实测宽与弹层解耦契约测试。
-//!
-//! 覆盖：
-//! - UTF-8 中英文混排实测宽度（废除 `s.len()` 字节数误判）与 `FitLongestClamped [140.0, 260.0]`；
-//! - 四层宽度优先级：显式窄宽不被 `.max()` 撑破，且触发器超宽省略不压盖右侧下拉箭头；
-//! - `SelectDesc` / `ComboboxDesc` 弹层宽度解耦与靠右触发右缘对齐防越界（同时兼容无 `TextCtx` 几何路径）；
-//! - 表单输入控件默认高度统一对齐 `INPUT_HEIGHT (32.0)`；
-//! - `Select` / `Combobox` / `Switch` / `TextInput` / `ReadOnlyInput` / `Slider` / `Button` 的 Zero Layout Shift 与尺寸契约。
-
 use unbound_gpu::data::PrimType;
 use unbound_math::Rect;
 use unbound_text::{GlyphCache, TextEngine};
@@ -52,9 +43,8 @@ fn max_glyph_right_x(out: &WidgetOutput) -> f32 {
 #[test]
 fn select_and_combobox_utf8_real_measure_beats_byte_length_and_clamps_range() {
     with_text_ctx(|ctx| {
-        // 6 个汉字 UTF-8 占 18 字节，但 17 个宽字母 "WWWWWWWWWWWWWWWWW" 仅 17 字节却视觉更宽。
         let cjk = "中文六个字哦"; // lang-ok: UTF-8 CJK visual width fixture (18 bytes)
-        let wide_ascii = "WWWWWWWWWWWWWWWWW"; // 17 bytes
+        let wide_ascii = "WWWWWWWWWWWWWWWWW";
         assert!(cjk.len() > wide_ascii.len());
 
         let cjk_w = ctx.measure_line(cjk, 14.0, 400).x;
@@ -83,7 +73,6 @@ fn select_and_combobox_utf8_real_measure_beats_byte_length_and_clamps_range() {
             "ComboboxDesc must pick visually widest option via real measurement"
         );
 
-        // FitLongestClamped [140.0, 260.0] 下限与上限钳制验证
         let short_select = SelectDesc::options(["A", "B"]);
         assert!((short_select.intrinsic_size(ctx).x - SELECT_MIN_WIDTH).abs() < 1e-3);
 
@@ -104,7 +93,6 @@ fn explicit_width_never_expanded_and_narrow_trigger_ellipsizes_before_chevron() 
     with_text_ctx(|ctx| {
         let long_opt = "Extremely Long Configuration Option Name That Must Ellipsize Cleanly";
 
-        // 1. 描述符显式窄宽不得被 intrinsic_size 的 .max() 撑破
         let narrow_select = SelectDesc::options([long_opt])
             .selected(0)
             .with_width(104.0);
@@ -126,7 +114,6 @@ fn explicit_width_never_expanded_and_narrow_trigger_ellipsizes_before_chevron() 
         let narrow_num = NumberInputDesc::new(Rect::new(0.0, 0.0, 84.0, 32.0), 0.0, 100.0);
         assert!((narrow_num.intrinsic_size(ctx).x - 84.0).abs() < 1e-3);
 
-        // 2. 窄触发器绘制超长文本必须省略截断，且字形右缘不得进入下拉箭头区（箭头左缘在 max_x - 24.0）
         let rect = Rect::new(40.0, 20.0, 104.0, INPUT_HEIGHT);
         let chevron_left_x = rect.max().x - 24.0;
 
@@ -167,7 +154,6 @@ fn select_and_combobox_popup_width_decoupled_and_right_aligned_near_edge() {
         let long_option =
             "Hardware Accelerated Compositor With Dynamic Frame Pacing And Adaptive Sync";
 
-        // 模拟设置页右侧 45px 处的 200px 触发器（右缘 = 800 - 45 = 755）
         let right_trigger = Rect::new(555.0, 120.0, 200.0, INPUT_HEIGHT);
         let select = SelectDesc::new(
             right_trigger,
@@ -189,7 +175,6 @@ fn select_and_combobox_popup_width_decoupled_and_right_aligned_near_edge() {
         assert!((sel_menu.rect.width() - expected_sel_w).abs() < 0.01);
         assert!(sel_menu.rect.origin.x >= viewport.origin.x + SELECT_POPUP_MARGIN - 0.01);
         assert!(sel_menu.rect.max().x <= viewport.max().x - SELECT_POPUP_MARGIN + 0.01);
-        // 向右延展越界时优先右缘对齐触发器向左延展
         assert!(
             (sel_menu.rect.max().x - right_trigger.max().x).abs() < 0.01,
             "Select popup near right edge ({}) should right-align with trigger ({})",
@@ -197,7 +182,6 @@ fn select_and_combobox_popup_width_decoupled_and_right_aligned_near_edge() {
             right_trigger.max().x
         );
 
-        // Combobox 同套解耦与靠右防越界契约
         let combo = ComboboxDesc::new(
             right_trigger,
             vec![
@@ -221,7 +205,6 @@ fn select_and_combobox_popup_width_decoupled_and_right_aligned_near_edge() {
             right_trigger.max().x
         );
 
-        // 极窄视口下弹层宽度严格受 viewport_safe_w 钳制
         let tiny_vp = Rect::new(0.0, 0.0, 280.0, 400.0);
         let tiny_sel_menu = select.menu_with_text_ctx(&sel_state, tiny_vp, ctx);
         assert!(tiny_sel_menu.rect.width() <= tiny_vp.width() - SELECT_POPUP_MARGIN * 2.0 + 0.01);
@@ -274,12 +257,10 @@ fn form_controls_share_input_height_32_and_stable_default_widths() {
 #[test]
 fn zero_layout_shift_across_select_combobox_switch_text_input_read_only_slider_and_button_sizing() {
     with_text_ctx(|ctx| {
-        // 1. Select：切换任意选中项前后宽度变化严格 0.0px
         let sel_a = SelectDesc::options(["On", "Unlimited (Keep Normal Cap)", "Auto"]).selected(0);
         let sel_b = SelectDesc::options(["On", "Unlimited (Keep Normal Cap)", "Auto"]).selected(1);
         assert!((sel_a.intrinsic_size(ctx).x - sel_b.intrinsic_size(ctx).x).abs() == 0.0);
 
-        // 2. Combobox：状态切换前后描述符固有宽度严格不变
         let combo = ComboboxDesc::options(vec![
             ComboItem::new("s", "Short"),
             ComboItem::new("l", "Longer Option Label"),
@@ -291,7 +272,6 @@ fn zero_layout_shift_across_select_combobox_switch_text_input_read_only_slider_a
         let w_after = combo.intrinsic_size(ctx).x;
         assert!((w_before - w_after).abs() == 0.0);
 
-        // 3. Switch：开/关切换前后宽度变化严格 0.0px
         let sw_off = SwitchDesc::new(Rect::ZERO, "")
             .with_state_labels("Enabled State", "Off")
             .with_on(false);
@@ -300,7 +280,6 @@ fn zero_layout_shift_across_select_combobox_switch_text_input_read_only_slider_a
             .with_on(true);
         assert!((sw_off.intrinsic_size(ctx).x - sw_on.intrinsic_size(ctx).x).abs() == 0.0);
 
-        // 4. TextInput：输入任意长度文本前后宽度变化严格 0.0px（固定 200.0）
         let ti_empty = TextInputDesc::text("");
         let ti_short = TextInputDesc::text("hi");
         let ti_long = TextInputDesc::text(
@@ -310,7 +289,6 @@ fn zero_layout_shift_across_select_combobox_switch_text_input_read_only_slider_a
         assert!((ti_short.intrinsic_size(ctx).x - TEXT_INPUT_DEFAULT_WIDTH).abs() == 0.0);
         assert!((ti_long.intrinsic_size(ctx).x - TEXT_INPUT_DEFAULT_WIDTH).abs() == 0.0);
 
-        // 5. ReadOnlyInput：值长短变化前后宽度变化严格 0.0px（固定 220.0）
         let ro_short = ReadOnlyInputDesc::new(Rect::ZERO, "v1");
         let ro_long = ReadOnlyInputDesc::new(
             Rect::ZERO,
@@ -319,13 +297,11 @@ fn zero_layout_shift_across_select_combobox_switch_text_input_read_only_slider_a
         assert!((ro_short.intrinsic_size(ctx).x - READ_ONLY_INPUT_DEFAULT_WIDTH).abs() == 0.0);
         assert!((ro_long.intrinsic_size(ctx).x - READ_ONLY_INPUT_DEFAULT_WIDTH).abs() == 0.0);
 
-        // 6. Slider：数值变化前后宽度变化严格 0.0px（固定 160.0）
         let sl_low = SliderDesc::new(Rect::ZERO, "", 0.0, 0.0, 100.0);
         let sl_high = SliderDesc::new(Rect::ZERO, "", 100.0, 0.0, 100.0);
         assert!((sl_low.intrinsic_size(ctx).x - SLIDER_DEFAULT_LENGTH).abs() == 0.0);
         assert!((sl_high.intrinsic_size(ctx).x - SLIDER_DEFAULT_LENGTH).abs() == 0.0);
 
-        // 7. Button：保持内容自适应 + 最小宽下限
         let btn_short = ButtonDesc::new(Rect::ZERO, "OK");
         let btn_long = ButtonDesc::new(Rect::ZERO, "Restore Default Configuration");
         assert!(btn_short.intrinsic_size(ctx).x >= 26.0);

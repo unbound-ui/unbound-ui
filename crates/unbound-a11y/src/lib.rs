@@ -1,23 +1,3 @@
-//! 增量无障碍语义树。
-//!
-//! AccessKit 是引擎**唯一**的语义输出，不存在第二套供 Agent 学习的
-//! 定制 AST：Windows UI Automation 消费的树与 Agent 自省的树完全一致，
-//! 这正是文档所要求的“双模赋能”。
-//!
-//! 核心约束在于**增量性**。拥有 10 万个节点的画布无法每帧重建一次
-//! `TreeUpdate`；AccessKit 契约规定每次更新仅携带新增或变更的节点。
-//! 因此本模块本质上是一个脏集合（dirty-set）：
-//!
-//! * 写入节点会将其标记为脏；
-//! * 修改子节点列表会将其**父节点**标记为脏（AccessKit 要求连同新的 `children`
-//!   向量重新发送父节点）；
-//! * 移除子树会记录其父节点，使移除操作对外可见；
-//! * 每次更新都会回显焦点（focus），因为协议对此有明确要求。
-//!
-//!
-//! [`Semantics::new`] 之后的首次更新为完整快照，此后均为增量更新。
-//!
-
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use accesskit::{
@@ -30,7 +10,6 @@ pub use accesskit::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_math::Rect;
 
-/// 语义节点可对外暴露的交互动作。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum A11yAction {
     Click,
@@ -54,7 +33,6 @@ pub enum A11yAction {
 }
 
 impl A11yAction {
-    /// 对应的 AccessKit 动作枚举。
     #[must_use]
     pub fn to_accesskit(self) -> Action {
         match self {
@@ -81,7 +59,6 @@ impl A11yAction {
         }
     }
 
-    /// 简短名称，用于无头测试框架（headless harness）的结构化错误输出。
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
@@ -109,7 +86,6 @@ impl A11yAction {
     }
 }
 
-/// [`A11yAction`] 的紧凑集合。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct A11yActions(u32);
 
@@ -141,7 +117,6 @@ impl A11yActions {
         self.0 == 0
     }
 
-    /// 按声明顺序迭代动作（顺序确定）。
     pub fn iter(self) -> impl Iterator<Item = A11yAction> {
         const ALL: [A11yAction; 18] = [
             A11yAction::Click,
@@ -185,62 +160,39 @@ impl FromIterator<A11yAction> for A11yActions {
     }
 }
 
-/// 单个语义节点。纯值类型，由调用方（reducer）持有所有权。
 #[derive(Clone, Debug, PartialEq)]
 pub struct A11yNode {
     pub role: Role,
     pub label: String,
     pub description: String,
     pub value: String,
-    /// 窗口内逻辑像素包围盒（与 `UiWorld` 坐标系一致）；在导出 AccessKit 更新时按 `scale_factor` 换算为窗口物理像素。
     pub bounds: Rect,
     pub disabled: bool,
     pub read_only: bool,
     pub selected: bool,
-    /// 三态切换状态（适用于复选框、开关、切换按钮等）。
     pub toggled: Option<Toggled>,
     pub live: Option<Live>,
-    /// 仅对可展开元素为 `Some`。
     pub expanded: Option<bool>,
     pub focusable: bool,
-    /// 标题层级或树深度；不适用时为 `0`。
     pub level: u32,
-    /// 数值控件当前值（滑块、进度条、数字输入框、评分等）。
     pub numeric_value: Option<f64>,
-    /// 数值控件最小边界。
     pub min_numeric_value: Option<f64>,
-    /// 数值控件最大边界。
     pub max_numeric_value: Option<f64>,
-    /// 数值控件步进增量。
     pub numeric_value_step: Option<f64>,
-    /// 文本输入控件的占位提示文本。
     pub placeholder: String,
-    /// 文本编辑器的当前选区/光标位置。
     pub text_selection: Option<TextSelection>,
-    /// 集合内 1-based 序号（如列表项、页签、单选按钮）。
     pub pos_in_set: Option<usize>,
-    /// 所属集合总条目数。
     pub size_of_set: Option<usize>,
-    /// 虚拟化复合容器当前活动后代节点键（遵循 ADR-0087 容器级单焦点约束）。
     pub active_descendant: Option<u64>,
-    /// 是否为模态对话框/抽屉。
     pub modal: bool,
-    /// 提供可读名称的关联节点键列表（`labelled_by`）。
     pub labelled_by: Vec<u64>,
-    /// 提供补充描述的关联节点键列表（`described_by`）。
     pub described_by: Vec<u64>,
-    /// 水平滚动当前偏移量。
     pub scroll_x: Option<f64>,
-    /// 垂直滚动当前偏移量。
     pub scroll_y: Option<f64>,
-    /// 水平滚动最大偏移量。
     pub scroll_x_max: Option<f64>,
-    /// 垂直滚动最大偏移量。
     pub scroll_y_max: Option<f64>,
     pub actions: A11yActions,
-    /// 逻辑叠放/绘制 Z 序（默认 `0`）。
     pub z_index: i32,
-    /// 领域无关自由标签列表（用于巡检、查询与诊断标注）。
     pub tags: Vec<String>,
 }
 
@@ -300,22 +252,11 @@ impl A11yNode {
         self
     }
 
-    /// 构造只读文本节点。
-    ///
-    /// 静态文本在语义树里**不是可有可无的装饰**：屏幕阅读器需要它朗读界面内容，
-    /// Agent 需要它读取界面上的数值与状态。一个缺失文本的界面，在这两者眼里
-    /// 都是空的——这正是「界面存在但 Agent 什么都看不到」的根因。
-    ///
-    /// 因此文本节点同样进入语义树：AccessKit 的 `Label` 角色即静态文本。
     #[must_use]
     pub fn static_text(text: impl Into<String>, bounds: Rect) -> Self {
         Self::new(Role::Label, text, bounds)
     }
 
-    /// 构造「名称 + 当前值」的只读数据节点。
-    ///
-    /// 例如显存占用这类读数：`label` 是「显存占用」，`value` 是「12.4 GB」。
-    /// 二者分开后，Agent 既能按名称定位，也能直接取到数值而不必解析文本。
     #[must_use]
     pub fn data(label: impl Into<String>, value: impl Into<String>, bounds: Rect) -> Self {
         let mut node = Self::new(Role::Label, label, bounds);
@@ -323,35 +264,30 @@ impl A11yNode {
         node
     }
 
-    /// 设置当前值（如开关的开关态、滑块的数值）。
     #[must_use]
     pub fn with_value(mut self, value: impl Into<String>) -> Self {
         self.value = value.into();
         self
     }
 
-    /// 设置补充说明（如占位提示、快捷键、度量单位）。
     #[must_use]
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
         self.description = description.into();
         self
     }
 
-    /// 设置选中态（如列表项、页签、单选按钮）。
     #[must_use]
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
         self
     }
 
-    /// 设置展开态（可折叠节点）。
     #[must_use]
     pub fn expanded(mut self, expanded: bool) -> Self {
         self.expanded = Some(expanded);
         self
     }
 
-    /// 设置层级（标题层级或树深度）。
     #[must_use]
     pub fn with_level(mut self, level: u32) -> Self {
         self.level = level;
@@ -372,63 +308,54 @@ impl A11yNode {
         self
     }
 
-    /// 设置只读态（与禁用态区分：只读节点仍可聚焦、选中与复制）。
     #[must_use]
     pub fn read_only(mut self, read_only: bool) -> Self {
         self.read_only = read_only;
         self
     }
 
-    /// 设置 AccessKit 实时区域播报级别（如 `Live::Polite`）。
     #[must_use]
     pub fn with_live(mut self, live: Live) -> Self {
         self.live = Some(live);
         self
     }
 
-    /// 设置逻辑叠放/绘制 Z 序。
     #[must_use]
     pub const fn with_z_index(mut self, z_index: i32) -> Self {
         self.z_index = z_index;
         self
     }
 
-    /// 追加单个领域无关诊断标签。
     #[must_use]
     pub fn with_tag(mut self, tag: impl Into<String>) -> Self {
         self.tags.push(tag.into());
         self
     }
 
-    /// 追加一组领域无关诊断标签。
     #[must_use]
     pub fn with_tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.tags.extend(tags.into_iter().map(Into::into));
         self
     }
 
-    /// 设置三态切换状态（复选框、开关、切换按钮）。
     #[must_use]
     pub const fn with_toggled(mut self, toggled: Toggled) -> Self {
         self.toggled = Some(toggled);
         self
     }
 
-    /// 设置可聚焦标志。
     #[must_use]
     pub const fn with_focusable(mut self, focusable: bool) -> Self {
         self.focusable = focusable;
         self
     }
 
-    /// 设置数值控件当前值。
     #[must_use]
     pub const fn with_numeric_value(mut self, value: f64) -> Self {
         self.numeric_value = Some(value);
         self
     }
 
-    /// 一次性设置数值控件的范围（最小值、最大值与可选步长）。
     #[must_use]
     pub const fn with_numeric_range(mut self, min: f64, max: f64, step: Option<f64>) -> Self {
         self.min_numeric_value = Some(min);
@@ -437,42 +364,36 @@ impl A11yNode {
         self
     }
 
-    /// 设置数值控件最小值。
     #[must_use]
     pub const fn with_min_numeric_value(mut self, min: f64) -> Self {
         self.min_numeric_value = Some(min);
         self
     }
 
-    /// 设置数值控件最大值。
     #[must_use]
     pub const fn with_max_numeric_value(mut self, max: f64) -> Self {
         self.max_numeric_value = Some(max);
         self
     }
 
-    /// 设置数值控件步进增量。
     #[must_use]
     pub const fn with_numeric_value_step(mut self, step: f64) -> Self {
         self.numeric_value_step = Some(step);
         self
     }
 
-    /// 设置文本输入占位提示。
     #[must_use]
     pub fn with_placeholder(mut self, placeholder: impl Into<String>) -> Self {
         self.placeholder = placeholder.into();
         self
     }
 
-    /// 设置文本选区/光标位置。
     #[must_use]
     pub const fn with_text_selection(mut self, selection: TextSelection) -> Self {
         self.text_selection = Some(selection);
         self
     }
 
-    /// 同时设置集合内 1-based 序号与集合总条目数。
     #[must_use]
     pub const fn with_position_in_set(mut self, pos: usize, size: usize) -> Self {
         self.pos_in_set = Some(pos);
@@ -480,49 +401,42 @@ impl A11yNode {
         self
     }
 
-    /// 设置集合内 1-based 序号。
     #[must_use]
     pub const fn with_pos_in_set(mut self, pos: usize) -> Self {
         self.pos_in_set = Some(pos);
         self
     }
 
-    /// 设置集合总条目数。
     #[must_use]
     pub const fn with_size_of_set(mut self, size: usize) -> Self {
         self.size_of_set = Some(size);
         self
     }
 
-    /// 设置虚拟化容器的当前活动后代节点键。
     #[must_use]
     pub const fn with_active_descendant(mut self, id: u64) -> Self {
         self.active_descendant = Some(id);
         self
     }
 
-    /// 设置模态标记（对话框/抽屉）。
     #[must_use]
     pub const fn with_modal(mut self, modal: bool) -> Self {
         self.modal = modal;
         self
     }
 
-    /// 设置 `labelled_by` 关联节点键列表。
     #[must_use]
     pub fn with_labelled_by(mut self, ids: impl IntoIterator<Item = u64>) -> Self {
         self.labelled_by = ids.into_iter().collect();
         self
     }
 
-    /// 设置 `described_by` 关联节点键列表。
     #[must_use]
     pub fn with_described_by(mut self, ids: impl IntoIterator<Item = u64>) -> Self {
         self.described_by = ids.into_iter().collect();
         self
     }
 
-    /// 设置水平滚动当前偏移量与最大偏移量。
     #[must_use]
     pub const fn with_scroll_x(mut self, offset: f64, max: f64) -> Self {
         self.scroll_x = Some(offset);
@@ -530,7 +444,6 @@ impl A11yNode {
         self
     }
 
-    /// 设置垂直滚动当前偏移量与最大偏移量。
     #[must_use]
     pub const fn with_scroll_y(mut self, offset: f64, max: f64) -> Self {
         self.scroll_y = Some(offset);
@@ -538,13 +451,11 @@ impl A11yNode {
         self
     }
 
-    /// 转换为 AccessKit 表示形式（`scale_factor = 1.0`），并填充 `children`。
     #[must_use]
     pub fn to_accesskit(&self, children: &[u64]) -> Node {
         self.to_accesskit_scaled(children, 1.0)
     }
 
-    /// 按指定 DPI 缩放因子将逻辑像素边界换算为窗口物理像素，并转换为 AccessKit 节点。
     #[must_use]
     pub fn to_accesskit_scaled(&self, children: &[u64], scale_factor: f32) -> Node {
         self.to_accesskit_scaled_with_refs(
@@ -556,7 +467,6 @@ impl A11yNode {
         )
     }
 
-    /// 内部编码实现：允许 `Semantics` 在导出前清洗自引用或孤立的关系引用。
     fn to_accesskit_scaled_with_refs(
         &self,
         children: &[u64],
@@ -608,7 +518,6 @@ impl A11yNode {
             node.set_expanded(expanded);
         }
         if self.focusable {
-            // AccessKit 没有独立的 `focusable` 布尔标志：当节点声明 `Action::Focus` 时即视为可聚焦。
             node.add_action(Action::Focus);
         }
         if self.level > 0 {
@@ -671,8 +580,6 @@ impl A11yNode {
         node
     }
 
-    /// Bitwise equality that treats identical NaN bit patterns as equal so
-    /// steady-state `upsert` diffing does not re-dirty nodes every frame.
     fn eq_bitwise(&self, other: &Self) -> bool {
         fn opt_f64_eq(a: Option<f64>, b: Option<f64>) -> bool {
             match (a, b) {
@@ -723,82 +630,42 @@ impl A11yNode {
     }
 }
 
-/// 语义标注意图。
-///
-/// 应用在构建视图时声明「这个控件在语义上是什么」，框架在布局求解**之后**
-/// 把它写成语义节点。意图与节点分离的原因很简单：角色、名称、状态在构建
-/// 视图时就已确定，而矩形要等布局求解完才知道。
-///
-/// 只有显式给出的字段会被写入（`None` 表示不覆盖），因此意图可以叠加在
-/// 控件自身产出的语义之上——例如给一个按钮补上当前值，而不改写它的角色。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SemanticIntent {
-    /// 语义角色。
     pub role: Option<Role>,
-    /// 可读名称。
     pub label: Option<String>,
-    /// 补充说明（占位提示、快捷键、度量单位等）。
     pub description: Option<String>,
-    /// 当前值。
     pub value: Option<String>,
-    /// 选中态。
     pub selected: Option<bool>,
-    /// 三态切换状态。
     pub toggled: Option<Toggled>,
-    /// 展开态。
     pub expanded: Option<bool>,
-    /// 禁用态。
     pub disabled: Option<bool>,
-    /// 只读态。
     pub read_only: Option<bool>,
-    /// 可聚焦态。
     pub focusable: Option<bool>,
-    /// 实时区域播报级别。
     pub live: Option<Live>,
-    /// 层级（标题层级或树深度）。
     pub level: Option<u32>,
-    /// 数值控件当前值。
     pub numeric_value: Option<f64>,
-    /// 数值控件最小边界。
     pub min_numeric_value: Option<f64>,
-    /// 数值控件最大边界。
     pub max_numeric_value: Option<f64>,
-    /// 数值控件步进增量。
     pub numeric_value_step: Option<f64>,
-    /// 文本占位提示。
     pub placeholder: Option<String>,
-    /// 文本选区/光标位置。
     pub text_selection: Option<TextSelection>,
-    /// 集合内 1-based 序号。
     pub pos_in_set: Option<usize>,
-    /// 集合总条目数。
     pub size_of_set: Option<usize>,
-    /// 虚拟化容器活动后代节点键。
     pub active_descendant: Option<u64>,
-    /// 是否为模态对话框/抽屉。
     pub modal: Option<bool>,
-    /// `labelled_by` 关联节点键列表。
     pub labelled_by: Option<Vec<u64>>,
-    /// `described_by` 关联节点键列表。
     pub described_by: Option<Vec<u64>>,
-    /// 水平滚动当前偏移量。
     pub scroll_x: Option<f64>,
-    /// 垂直滚动当前偏移量。
     pub scroll_y: Option<f64>,
-    /// 水平滚动最大偏移量。
     pub scroll_x_max: Option<f64>,
-    /// 垂直滚动最大偏移量。
     pub scroll_y_max: Option<f64>,
-    /// 可用动作。
     pub actions: Option<A11yActions>,
-    /// 逻辑叠放/绘制 Z 序。
     pub z_index: Option<i32>,
-    /// 领域无关自由标签列表。
     pub tags: Option<Vec<String>>,
 }
 
 impl SemanticIntent {
-    /// 构造一个带角色与名称的意图。
     #[must_use]
     pub fn new(role: Role, label: impl Into<String>) -> Self {
         Self {
@@ -808,84 +675,72 @@ impl SemanticIntent {
         }
     }
 
-    /// 设置当前值。
     #[must_use]
     pub fn with_value(mut self, value: impl Into<String>) -> Self {
         self.value = Some(value.into());
         self
     }
 
-    /// 设置补充说明。
     #[must_use]
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
         self
     }
 
-    /// 设置选中态。
     #[must_use]
     pub fn with_selected(mut self, selected: bool) -> Self {
         self.selected = Some(selected);
         self
     }
 
-    /// 设置三态切换状态。
     #[must_use]
     pub fn with_toggled(mut self, toggled: Toggled) -> Self {
         self.toggled = Some(toggled);
         self
     }
 
-    /// 设置展开态。
     #[must_use]
     pub fn with_expanded(mut self, expanded: bool) -> Self {
         self.expanded = Some(expanded);
         self
     }
 
-    /// 设置禁用态。
     #[must_use]
     pub fn with_disabled(mut self, disabled: bool) -> Self {
         self.disabled = Some(disabled);
         self
     }
 
-    /// 设置只读态。
     #[must_use]
     pub fn with_read_only(mut self, read_only: bool) -> Self {
         self.read_only = Some(read_only);
         self
     }
 
-    /// 设置可聚焦态。
     #[must_use]
     pub fn with_focusable(mut self, focusable: bool) -> Self {
         self.focusable = Some(focusable);
         self
     }
 
-    /// 设置实时区域播报级别。
     #[must_use]
     pub fn with_live(mut self, live: Live) -> Self {
         self.live = Some(live);
         self
     }
 
-    /// 设置层级（标题层级或树深度）。
     #[must_use]
     pub fn with_level(mut self, level: u32) -> Self {
         self.level = Some(level);
         self
     }
 
-    /// 设置数值控件当前值。
     #[must_use]
     pub fn with_numeric_value(mut self, value: f64) -> Self {
         self.numeric_value = Some(value);
         self
     }
 
-    /// 设置数值控件范围（最小值、最大值与可选步长）。
     #[must_use]
     pub fn with_numeric_range(mut self, min: f64, max: f64, step: Option<f64>) -> Self {
         self.min_numeric_value = Some(min);
@@ -894,21 +749,18 @@ impl SemanticIntent {
         self
     }
 
-    /// 设置文本占位提示。
     #[must_use]
     pub fn with_placeholder(mut self, placeholder: impl Into<String>) -> Self {
         self.placeholder = Some(placeholder.into());
         self
     }
 
-    /// 设置文本选区/光标位置。
     #[must_use]
     pub fn with_text_selection(mut self, selection: TextSelection) -> Self {
         self.text_selection = Some(selection);
         self
     }
 
-    /// 同时设置集合内 1-based 序号与集合总条目数。
     #[must_use]
     pub fn with_position_in_set(mut self, pos: usize, size: usize) -> Self {
         self.pos_in_set = Some(pos);
@@ -916,49 +768,42 @@ impl SemanticIntent {
         self
     }
 
-    /// 设置集合内 1-based 序号。
     #[must_use]
     pub fn with_pos_in_set(mut self, pos: usize) -> Self {
         self.pos_in_set = Some(pos);
         self
     }
 
-    /// 设置集合总条目数。
     #[must_use]
     pub fn with_size_of_set(mut self, size: usize) -> Self {
         self.size_of_set = Some(size);
         self
     }
 
-    /// 设置虚拟化容器活动后代节点键。
     #[must_use]
     pub fn with_active_descendant(mut self, id: u64) -> Self {
         self.active_descendant = Some(id);
         self
     }
 
-    /// 设置模态标记。
     #[must_use]
     pub fn with_modal(mut self, modal: bool) -> Self {
         self.modal = Some(modal);
         self
     }
 
-    /// 设置 `labelled_by` 关联节点键列表。
     #[must_use]
     pub fn with_labelled_by(mut self, ids: impl IntoIterator<Item = u64>) -> Self {
         self.labelled_by = Some(ids.into_iter().collect());
         self
     }
 
-    /// 设置 `described_by` 关联节点键列表。
     #[must_use]
     pub fn with_described_by(mut self, ids: impl IntoIterator<Item = u64>) -> Self {
         self.described_by = Some(ids.into_iter().collect());
         self
     }
 
-    /// 设置水平滚动当前偏移量与最大偏移量。
     #[must_use]
     pub fn with_scroll_x(mut self, offset: f64, max: f64) -> Self {
         self.scroll_x = Some(offset);
@@ -966,7 +811,6 @@ impl SemanticIntent {
         self
     }
 
-    /// 设置垂直滚动当前偏移量与最大偏移量。
     #[must_use]
     pub fn with_scroll_y(mut self, offset: f64, max: f64) -> Self {
         self.scroll_y = Some(offset);
@@ -974,28 +818,24 @@ impl SemanticIntent {
         self
     }
 
-    /// 设置可用动作。
     #[must_use]
     pub fn with_actions(mut self, actions: A11yActions) -> Self {
         self.actions = Some(actions);
         self
     }
 
-    /// 设置逻辑叠放/绘制 Z 序。
     #[must_use]
     pub fn with_z_index(mut self, z_index: i32) -> Self {
         self.z_index = Some(z_index);
         self
     }
 
-    /// 追加单个领域无关诊断标签。
     #[must_use]
     pub fn with_tag(mut self, tag: impl Into<String>) -> Self {
         self.tags.get_or_insert_with(Vec::new).push(tag.into());
         self
     }
 
-    /// 追加一组领域无关诊断标签。
     #[must_use]
     pub fn with_tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.tags
@@ -1004,7 +844,6 @@ impl SemanticIntent {
         self
     }
 
-    /// 把意图写入节点。只有显式给出的字段会被覆盖。
     pub fn apply(&self, node: &mut A11yNode) {
         if let Some(role) = self.role {
             node.role = role;
@@ -1102,51 +941,31 @@ impl SemanticIntent {
     }
 }
 
-/// 自绘语义区域的坐标系语义。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SemanticRegionSpace {
-    /// 相对于宿主父节点 `world_rect.origin` 的局部逻辑坐标（默认）。
     #[default]
     ParentLocal,
-    /// 窗口逻辑视口绝对坐标。
     Viewport,
 }
 
-/// 供自绘/批绘通道向唯一 AccessKit 语义树上报逻辑子区的领域无关描述符。
-///
-/// 该描述符在帧末直接写入语义树，不创建任何布局节点、不触发重排、不产生 GPU 图元开销。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SemanticRegion {
-    /// 稳定节点键（经当前 `KeyScope` 混入，避免碰撞）。
     pub key: u64,
-    /// 可选语义父键；为 `None` 时自动挂载到当前宿主父节点的最近语义祖先（或语义根）。
     pub parent_key: Option<u64>,
-    /// 语义角色。
     pub role: Role,
-    /// 可读名称。
     pub label: String,
-    /// 当前值。
     pub value: String,
-    /// 补充说明。
     pub description: String,
-    /// 区域包围盒（坐标系由 [`Self::space`] 指定）。
     pub bounds: Rect,
-    /// 坐标系类型（默认 [`SemanticRegionSpace::ParentLocal`]）。
     pub space: SemanticRegionSpace,
-    /// 逻辑绘制/叠放层级 Z 序（默认 `0`）。
     pub z_index: i32,
-    /// 领域无关自由标签列表（用于巡检、查询与诊断标注）。
     pub tags: Vec<String>,
-    /// 可用无障碍动作集合。
     pub actions: A11yActions,
-    /// 是否选中。
     pub selected: bool,
-    /// 是否禁用。
     pub disabled: bool,
 }
 
 impl SemanticRegion {
-    /// 构造一个基础自绘语义区域描述符（默认采用 [`SemanticRegionSpace::ParentLocal`]）。
     #[must_use]
     pub fn new(key: u64, role: Role, label: impl Into<String>, bounds: Rect) -> Self {
         Self {
@@ -1166,77 +985,66 @@ impl SemanticRegion {
         }
     }
 
-    /// 显式指定语义父节点键。
     #[must_use]
     pub const fn with_parent(mut self, parent_key: u64) -> Self {
         self.parent_key = Some(parent_key);
         self
     }
 
-    /// 设置当前值。
     #[must_use]
     pub fn with_value(mut self, value: impl Into<String>) -> Self {
         self.value = value.into();
         self
     }
 
-    /// 设置补充说明。
     #[must_use]
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
         self.description = description.into();
         self
     }
 
-    /// 指定区域包围盒坐标系。
     #[must_use]
     pub const fn with_space(mut self, space: SemanticRegionSpace) -> Self {
         self.space = space;
         self
     }
 
-    /// 设置逻辑叠放层级 Z 序。
     #[must_use]
     pub const fn with_z_index(mut self, z_index: i32) -> Self {
         self.z_index = z_index;
         self
     }
 
-    /// 追加单个领域无关诊断标签。
     #[must_use]
     pub fn with_tag(mut self, tag: impl Into<String>) -> Self {
         self.tags.push(tag.into());
         self
     }
 
-    /// 追加一组领域无关诊断标签。
     #[must_use]
     pub fn with_tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.tags.extend(tags.into_iter().map(Into::into));
         self
     }
 
-    /// 设置可用无障碍动作集合。
     #[must_use]
     pub const fn with_actions(mut self, actions: A11yActions) -> Self {
         self.actions = actions;
         self
     }
 
-    /// 设置选中态。
     #[must_use]
     pub const fn with_selected(mut self, selected: bool) -> Self {
         self.selected = selected;
         self
     }
 
-    /// 设置禁用态。
     #[must_use]
     pub const fn with_disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 按已解析的窗口视口逻辑坐标构造对应的 [`A11yNode`]。
     #[must_use]
     pub fn to_a11y_node(&self, resolved_bounds: Rect) -> A11yNode {
         let role = if self.role == Role::Unknown {
@@ -1256,18 +1064,8 @@ impl SemanticRegion {
     }
 }
 
-/// 增量语义树。
-///
-/// 克隆操作会生成完整快照：每帧从头重建语义树的应用可将副本交给
-/// 场景收集器，同时保留原树用于自省检查。
-///
-/// 语义树的最大合法深度。
-///
-/// 超过此深度说明父链已损坏（成环或数据错乱）。所有沿父链的遍历都以它为界，
-/// 保证任何畸形输入都只会被截断，不会把进程拖进无限循环。
 pub const MAX_TREE_DEPTH: usize = 256;
 
-/// 将外部传入的 DPI 缩放比归一为合法正值，避免 NaN 或非正值污染物理坐标。
 #[inline]
 fn normalize_scale_factor(scale_factor: f32) -> f64 {
     if scale_factor.is_finite() && scale_factor > 0.0 {
@@ -1277,7 +1075,6 @@ fn normalize_scale_factor(scale_factor: f32) -> f64 {
     }
 }
 
-/// 将外部传入的逻辑坐标归一为有限浮点值，避免 NaN/Infinity 污染无障碍包围盒。
 #[inline]
 fn sanitize_finite_coord(value: f32) -> f64 {
     if value.is_finite() {
@@ -1287,7 +1084,6 @@ fn sanitize_finite_coord(value: f32) -> f64 {
     }
 }
 
-/// 将外部传入的逻辑尺寸归一为非负有限浮点值。
 #[inline]
 fn sanitize_finite_extent(value: f32) -> f64 {
     if value.is_finite() && value > 0.0 {
@@ -1297,7 +1093,6 @@ fn sanitize_finite_extent(value: f32) -> f64 {
     }
 }
 
-/// 导出 AccessKit 节点时清洗自引用与孤立/悬空关系引用（`active_descendant`、`labelled_by`、`described_by`）。
 fn encode_sanitized_node(
     id: u64,
     node: &A11yNode,
@@ -1373,8 +1168,6 @@ struct ReachableSnapshot {
 }
 
 impl Semantics {
-    /// 使用指定的根节点 ID 创建语义树。根节点始终存在，即窗口节点。
-    ///
     #[must_use]
     pub fn new(root: u64) -> Self {
         Self {
@@ -1413,7 +1206,6 @@ impl Semantics {
         self.focus
     }
 
-    /// 返回当前声明的活动模态根节点 ID。
     #[must_use]
     pub const fn active_modal_root(&self) -> Option<u64> {
         self.active_modal_root
@@ -1439,32 +1231,27 @@ impl Semantics {
         self.children.get(&id).map_or(&[], Vec::as_slice)
     }
 
-    /// 显式标记节点在本帧仍然存活（无需重写节点属性）。
     pub fn mark_frame_alive(&mut self, id: u64) {
         if self.frame_tracking && self.nodes.contains_key(&id) {
             self.frame_seen.insert(id);
         }
     }
 
-    /// 当前是否处于帧级增量 Diff 作用域内。
     #[must_use]
     pub const fn is_in_frame(&self) -> bool {
         self.frame_tracking
     }
 
-    /// 指定节点键在本帧是否已被标记为存活（不在帧作用域内时恒返回 `true`）。
     #[must_use]
     pub fn is_frame_alive(&self, id: u64) -> bool {
         !self.frame_tracking || id == self.root || self.frame_seen.contains(&id)
     }
 
-    /// 回填或更新根 `Role::Window` 节点的窗口标题与窗口逻辑尺寸（仅在元数据变化时标脏）。
     pub fn set_root_window_metadata(&mut self, title: impl Into<String>, logical_size: (f32, f32)) {
         let title = title.into();
         self.set_root_window_metadata_str(&title, logical_size);
     }
 
-    /// 无分配地按 `&str` 回填或更新根窗口元数据，避免每帧导出时构造临时 `String`。
     fn set_root_window_metadata_str(&mut self, title: &str, logical_size: (f32, f32)) {
         let width = if logical_size.0.is_finite() && logical_size.0 > 0.0 {
             logical_size.0
@@ -1498,7 +1285,6 @@ impl Semantics {
         }
     }
 
-    /// 插入或更新节点。内容未变化时提前返回且不标脏；若为新建节点则返回 `true`。
     pub fn upsert(&mut self, id: u64, node: A11yNode) -> bool {
         if self.frame_tracking {
             self.frame_seen.insert(id);
@@ -1513,8 +1299,6 @@ impl Semantics {
         self.nodes.insert(id, node);
         self.dirty.insert(id);
         if id != self.root && !self.parents.contains_key(&id) {
-            // Attach unparented nodes under root in O(1) without overwriting
-            // an existing parent relationship established via `set_children`.
             self.children.entry(self.root).or_default().push(id);
             self.parents.insert(id, self.root);
             self.structural.insert(self.root);
@@ -1522,10 +1306,6 @@ impl Semantics {
         true
     }
 
-    /// 完全清空语义树，同时保留所有已分配内存。
-    ///
-    /// 根节点重置为 `root`；下一次更新将再次为完整快照。
-    /// 常规帧刷新应优先使用 [`Self::begin_frame`] / [`Self::end_frame`] 保持增量 Diff。
     pub fn reset(&mut self, root: u64) {
         self.nodes.clear();
         self.children.clear();
@@ -1545,9 +1325,6 @@ impl Semantics {
         self.initialized = false;
     }
 
-    /// 开启新一帧增量追踪，保留已有节点、层级与 `initialized` 状态而不触发全量重置。
-    ///
-    /// 若 `root` 发生变化则退回完整 [`Self::reset`]；否则清空本帧存活集合并确保根节点存在且已标记存活。
     pub fn begin_frame(&mut self, root: u64) {
         if self.root != root {
             self.reset(root);
@@ -1561,23 +1338,17 @@ impl Semantics {
         self.frame_tracking = true;
     }
 
-    /// 将已存在的节点标记为本帧存活，避免跳过重建的子树在 [`Self::end_frame`] 被误清扫。
     pub fn retain_frame_key(&mut self, id: u64) {
         if self.frame_tracking && self.nodes.contains_key(&id) {
             self.frame_seen.insert(id);
         }
     }
 
-    /// 结束当前增量帧并清扫本帧未再出现的语义节点。
-    ///
-    /// 若清扫了任何消失节点，返回 `true`（受影响的父节点已自动标记为结构脏）；
-    /// 若所有节点均存活，走 O(1) 快速路径返回 `false`。
     pub fn end_frame(&mut self) -> bool {
         if !self.frame_tracking {
             return false;
         }
         self.frame_tracking = false;
-        // `frame_seen` 始终为 `nodes` 键集的子集，长度相等即代表零节点消失。
         if self.frame_seen.len() == self.nodes.len() {
             return false;
         }
@@ -1599,13 +1370,7 @@ impl Semantics {
         removed_any
     }
 
-    /// 替换 `parent` 的子节点列表，并按需重新挂载子节点。
-    ///
-    /// 结构性不变式：父节点不得是自己的子节点，也不得是自己的后代。
-    /// 违反其一都会让树变成环，任何遍历都只会在环上打转——对一个后台运行的
-    /// Agent 框架而言，那是把整个宿主拖死的缺陷。因此这里直接拒绝成环的挂载。
     pub fn set_children(&mut self, parent: u64, children: &[u64]) {
-        // 目标父节点不存在时拒绝挂载，防止子节点从原父节点摘离后沦为不可达孤立节点。
         if parent != self.root && !self.nodes.contains_key(&parent) {
             return;
         }
@@ -1617,7 +1382,6 @@ impl Semantics {
             return;
         }
 
-        // 沿父链一次收集 `parent` 及其所有祖先，避免对每个子节点重复做 O(depth) 环检测。
         let mut inline_ancestors = [0u64; 32];
         let mut inline_len = 1usize;
         inline_ancestors[0] = parent;
@@ -1651,11 +1415,9 @@ impl Semantics {
         };
 
         if chain_corrupted {
-            // 父链已成环或超深损坏时拒绝变更，防止进一步破坏树拓扑。
             return;
         }
         let mut accepted: Vec<u64> = Vec::with_capacity(children.len());
-        // 小列表直接线性去重零哈希分配，大列表切换 FxHashSet 将 O(n^2) 降为 O(n)。
         let mut accepted_set: Option<FxHashSet<u64>> = None;
         if children.len() > 16 {
             let mut set = FxHashSet::with_capacity_and_hasher(children.len(), Default::default());
@@ -1683,7 +1445,6 @@ impl Semantics {
             return;
         }
 
-        // 直接摘取旧子节点列表，避免克隆整个 Vec。
         if let Some(previous) = self.children.remove(&parent) {
             for old in &previous {
                 let kept = match &accepted_set {
@@ -1697,8 +1458,6 @@ impl Semantics {
         }
 
         for &child in &accepted {
-            // 在父节点间移动节点时必须将其从旧列表中移除：
-            // 否则 AccessKit 读取方会看到重复的子节点。
             if let Some(old) = self.parents.get(&child).copied() {
                 if old != parent {
                     let remove_empty = if let Some(list) = self.children.get_mut(&old) {
@@ -1723,9 +1482,6 @@ impl Semantics {
         self.structural.insert(parent);
     }
 
-    /// 将单个子节点移动到新的父节点下。
-    ///
-    /// 与 [`Self::set_children`] 同样拒绝成环的挂载。
     pub fn reparent(&mut self, child: u64, parent: u64) {
         if self.parents.get(&child) == Some(&parent)
             && self
@@ -1738,7 +1494,6 @@ impl Semantics {
         if self.would_create_cycle(child, parent) {
             return;
         }
-        // 目标父节点不存在时拒绝摘离，防止子节点从根节点脱钩后沦为不可达孤立节点。
         if parent != self.root && !self.nodes.contains_key(&parent) {
             return;
         }
@@ -1760,10 +1515,6 @@ impl Semantics {
         self.structural.insert(parent);
     }
 
-    /// 判断把 `child` 挂到 `parent` 下是否会形成环。
-    ///
-    /// 成环的条件有二：`child` 就是 `parent`；或 `child` 是 `parent` 的祖先
-    /// （此时 `parent → … → child → parent`）。父链本身若已损坏，则一律拒绝。
     fn would_create_cycle(&self, child: u64, parent: u64) -> bool {
         if child == parent || child == self.root {
             return true;
@@ -1773,7 +1524,6 @@ impl Semantics {
         while let Some(node_id) = current {
             guard += 1;
             if guard > MAX_TREE_DEPTH || node_id == parent {
-                // 父链已不可信：保守地拒绝这次挂载。
                 return true;
             }
             if node_id == child {
@@ -1784,7 +1534,6 @@ impl Semantics {
         false
     }
 
-    /// 移动焦点。在下一次更新中始终回显。
     pub fn set_focus(&mut self, id: u64) {
         if self.focus == id {
             return;
@@ -1795,9 +1544,6 @@ impl Semantics {
         self.dirty.insert(id);
     }
 
-    /// 由运行时根据 `FocusManager` 的焦点状态与窗口激活态单向只读同步语义焦点。
-    ///
-    /// 窗口失活或无逻辑焦点时回落至窗口根；仅在目标变化时标脏。
     pub fn sync_focus(&mut self, focused: Option<u64>, window_active: bool) {
         let target = if window_active {
             focused.unwrap_or(self.root)
@@ -1807,7 +1553,6 @@ impl Semantics {
         self.set_focus(target);
     }
 
-    /// 更新宿主节点的虚拟活动后代引用；仅在节点存在且目标变化时标脏。
     pub fn set_active_descendant(&mut self, host: u64, active_descendant: Option<u64>) {
         let Some(node) = self.nodes.get_mut(&host) else {
             return;
@@ -1819,11 +1564,6 @@ impl Semantics {
         self.dirty.insert(host);
     }
 
-    /// 同步顶层活动模态根节点。
-    ///
-    /// 当存在有效活动模态根时，`take_update()` 仅保留从窗口根通往该模态根的路径分支，
-    /// 裁剪被遮罩的背景兄弟子树，并自动为模态根标记 `modal = true`；
-    /// 清除或切换模态根时同帧增量恢复受影响的子树。
     pub fn set_active_modal_root(&mut self, modal_root: Option<u64>) {
         if self.active_modal_root == modal_root {
             return;
@@ -1841,7 +1581,6 @@ impl Semantics {
         self.structural.insert(self.root);
     }
 
-    /// 将 `id` 到根路径上的所有祖先标记为结构变更，确保模态开关或切换时父链 `children` 同步刷新。
     fn mark_ancestors_structural(&mut self, id: u64) {
         let mut current = self.parents.get(&id).copied();
         let mut guard = 0usize;
@@ -1858,9 +1597,6 @@ impl Semantics {
         }
     }
 
-    /// 解析从 `self.root` 到 `modal_root` 的合法祖先路径映射（`parent -> required_child`）。
-    ///
-    /// 若 `modal_root` 不存在、等于根节点、不可从根到达或父链成环，则返回 `None` 以安全回退至完整可达树。
     fn resolve_modal_ancestor_path(&self, modal_root: u64) -> Option<FxHashMap<u64, u64>> {
         if modal_root == self.root || !self.nodes.contains_key(&modal_root) {
             return None;
@@ -1888,13 +1624,8 @@ impl Semantics {
         Some(required_child)
     }
 
-    /// 移除节点及其整棵子树。
-    ///
-    /// 不在此处擅自将焦点回退到 `self.root`；语义焦点由 `FocusManager` 经
-    /// [`Self::sync_focus`] / [`Self::set_focus`] 单向同步。
     pub fn remove(&mut self, id: u64) {
         let parent = self.parent_of(id);
-        // 叶子节点快速路径：无子节点时直接删除，避免为常见单节点清扫分配 Vec 与 FxHashSet。
         let first_children = self.children.remove(&id);
         let removed_node = self.nodes.remove(&id).is_some();
         let removed_parent = self.parents.remove(&id).is_some();
@@ -1911,7 +1642,6 @@ impl Semantics {
             seen.insert(id);
             while let Some(current) = stack.pop() {
                 if !seen.insert(current) {
-                    // 子树里出现环：停止展开，避免无限增长。
                     continue;
                 }
                 if let Some(children) = self.children.remove(&current) {
@@ -1944,20 +1674,10 @@ impl Semantics {
         self.parents.get(&id).copied()
     }
 
-    /// 迭代语义树中的全部节点。
-    ///
-    /// 这是**只读**遍历：Agent 侧据此构建查询视图，而不必复制整棵树。
-    /// 迭代顺序不保证稳定，调用方若需要稳定输出应自行排序。
     pub fn iter(&self) -> impl Iterator<Item = (u64, &A11yNode)> {
         self.nodes.iter().map(|(id, node)| (*id, node))
     }
 
-    /// 收集以 `id` 为根的整棵子树（含自身），按深度优先前序。
-    ///
-    /// 子树含大量节点时优先用 [`Self::iter`] 自行过滤；本方法为便利封装。
-    ///
-    /// 遍历带**已访问集合**：语义树一旦因外部数据错乱而成环，这里的输出长度
-    /// 依然有界。Agent 框架跑在宿主进程里，一个无界的收集足以把整机拖死。
     #[must_use]
     pub fn descendants(&self, id: u64) -> Vec<u64> {
         if !self.nodes.contains_key(&id) {
@@ -1977,14 +1697,12 @@ impl Semantics {
                 continue;
             }
             if !seen.insert(current) {
-                // 已访问过：说明出现了环，停止深入。
                 continue;
             }
             out.push(current);
             if depth >= MAX_TREE_DEPTH {
                 continue;
             }
-            // 逆序压栈，保证弹出顺序与子节点顺序一致。
             for child in self.children_of(current).iter().rev() {
                 stack.push((*child, depth + 1));
             }
@@ -1992,10 +1710,6 @@ impl Semantics {
         out
     }
 
-    /// 判断树中是否存在文本包含 `needle` 的节点。
-    ///
-    /// 用于「某段文字是否已出现」这类条件等待：比对 `label` 与 `value`，
-    /// 因此只读数据的当前值同样能被匹配到。
     #[must_use]
     pub fn contains_text(&self, needle: &str) -> bool {
         if needle.is_empty() {
@@ -2006,7 +1720,6 @@ impl Semantics {
             .any(|node| node.label.contains(needle) || node.value.contains(needle))
     }
 
-    /// 下一次更新将携带的节点数量。零表示“无需发送”。
     #[must_use]
     pub fn pending(&self) -> usize {
         if !self.initialized {
@@ -2026,11 +1739,6 @@ impl Semantics {
         count
     }
 
-    /// 从 `self.root` 出发按广度优先收敛出严格合法的可达树：
-    /// - 剔除所有不可达的孤立节点；
-    /// - 剔除指向不存在节点、重复父级或成环的子引用；
-    /// - 存在有效活动模态根时，在通往模态根的路径上仅保留指向模态根的分支，裁剪背景兄弟子树；
-    /// - 返回自顶向下的可达节点顺序、可达集合、每个节点的洁净子列表、树内父指针及生效模态根。
     fn collect_reachable_snapshot(&self) -> ReachableSnapshot {
         if self.nodes.is_empty() {
             return ReachableSnapshot {
@@ -2102,15 +1810,10 @@ impl Semantics {
         }
     }
 
-    /// 生成下一次 `TreeUpdate`（使用默认 `scale_factor = 1.0`）。
-    ///
-    /// 若无任何变更则返回 `None`，使调用方可完全跳过平台调用——
-    /// “静止态 0% CPU”要求即由此起步。
     pub fn take_update(&mut self) -> Option<TreeUpdate> {
         self.take_update_scaled(1.0)
     }
 
-    /// 回填根 `Role::Window` 节点元数据并按 `scale_factor` 导出窗口物理像素 `TreeUpdate`。
     pub fn take_accessibility_update(
         &mut self,
         scale_factor: f32,
@@ -2121,10 +1824,6 @@ impl Semantics {
         self.take_update_scaled(scale_factor)
     }
 
-    /// 按指定 DPI `scale_factor` 生成下一次 `TreeUpdate`（出口统一换算为窗口物理像素）。
-    ///
-    /// 若仍处于帧级增量 Diff 作用域内，将在导出前自动收口失活节点裁剪；
-    /// 若 `scale_factor` 相对上次导出发生变化，将重新下发所有可达节点的物理边界。
     pub fn take_update_scaled(&mut self, scale_factor: f32) -> Option<TreeUpdate> {
         if self.frame_tracking {
             let _ = self.end_frame();
@@ -2147,8 +1846,6 @@ impl Semantics {
             return None;
         }
 
-        // O(|dirty|) 快速路径：已初始化且无结构变更或节点移除时，可达集与 `published` 严格一致，
-        // 跳过全树 BFS 直接仅编码本次变脏的可达节点。
         if self.initialized
             && !scale_changed
             && self.structural.is_empty()
@@ -2219,7 +1916,6 @@ impl Semantics {
             effective_modal_root,
         } = self.collect_reachable_snapshot();
 
-        // 焦点必须落在从根可达的合法节点上；若焦点控件已消失或脱离根子树，回退到根。
         if !reachable_set.contains(&self.focus) {
             self.focus = self.root;
         }
@@ -2242,7 +1938,6 @@ impl Semantics {
                     emit_set.insert(id);
                 }
             }
-            // 生效模态根变更时，刷新旧模态根（解除自动 modal 标记）以及新模态根与其祖先链 `children`。
             if effective_modal_root != self.published_modal_root {
                 if let Some(old_modal) = self
                     .published_modal_root
@@ -2264,8 +1959,6 @@ impl Semantics {
                     }
                 }
             }
-            // 新进入可达子树的节点必须连同其父节点一并下发，确保 accesskit_consumer
-            // 在增量更新中总能从父节点 `children` 挂接新节点，绝不触发孤立节点 panic。
             for &id in &reachable_order {
                 if !self.published.contains(&id) {
                     emit_set.insert(id);
@@ -2297,8 +1990,6 @@ impl Semantics {
         self.last_scale_factor = Some(scale);
         self.published_modal_root = effective_modal_root;
 
-        // 当调用方尚未显式 upsert 根节点但已插入子节点时，合成隐式窗口根，
-        // 保证生成的 TreeUpdate 始终自带合法根节点且不破坏增量桥接行为。
         let mut fallback_root: Option<A11yNode> = None;
         let mut nodes = Vec::with_capacity(ids.len());
         for id in ids {
@@ -2336,10 +2027,6 @@ impl Semantics {
         })
     }
 
-    /// 节点的语义路径，例如 `Window/Panel[2]/Button "Save"`。
-    ///
-    /// 当布局合法性检查器触发时，无头测试框架会打印该路径，使 Agent
-    /// 无需第二套自省 API 即可定位问题节点。
     #[must_use]
     pub fn path(&self, id: u64) -> String {
         use core::fmt::Write as _;
@@ -2384,7 +2071,6 @@ impl Semantics {
         out
     }
 
-    /// 迄今为止生成的更新总次数，供 KPI 基准测试使用。
     #[must_use]
     pub fn updates(&self) -> u64 {
         self.updates
@@ -2399,10 +2085,6 @@ mod tests {
         Rect::new(x, y, w, h)
     }
 
-    /// 语义树一旦成环，任何无界的遍历都会把宿主进程拖死。
-    ///
-    /// 这里绕过结构不变式，直接把父指针扭成环——模拟外部数据错乱的最坏情况——
-    /// 确认收集仍然有界。
     #[test]
     fn a_cyclic_tree_still_yields_a_bounded_subtree() {
         let mut s = tree();
@@ -2414,7 +2096,6 @@ mod tests {
             3,
             A11yNode::new(Role::Button, "Cancel", rect(10.0, 40.0, 80.0, 30.0)),
         );
-        // 手工制造环：2 的父是 3，3 的父是 2。
         s.parents.insert(2, 3);
         s.parents.insert(3, 2);
         s.children.insert(2, vec![3]);
@@ -2428,7 +2109,6 @@ mod tests {
         );
     }
 
-    /// 结构不变式：父节点不得成为自己的子节点，也不得是自己的后代。
     #[test]
     fn cyclic_reparenting_is_refused() {
         let mut s = tree();
@@ -2573,15 +2253,12 @@ mod tests {
         s.sync_focus(Some(2), true);
         assert_eq!(s.focus(), 2);
 
-        // `remove` 不擅自把焦点回退到 root，等待 FocusManager 单向同步新焦点。
         s.remove(2);
         assert_eq!(s.focus(), 2);
 
-        // 模拟 FocusManager 4 级回退后单向推送新焦点到节点 3。
         s.sync_focus(Some(3), true);
         assert_eq!(s.focus(), 3);
 
-        // 窗口失活时单向同步为窗口根。
         s.sync_focus(Some(3), false);
         assert_eq!(s.focus(), 1);
     }
@@ -2595,7 +2272,6 @@ mod tests {
         );
         s.set_children(1, &[2]);
         s.take_update();
-        // 典型来源：重建后焦点仍在上一帧的菜单项键上，而该节点已被移除。
         s.set_focus(99);
         let update = s.take_update().expect("focus change must emit an update");
         assert_eq!(update.focus, NodeId(1));
@@ -2697,7 +2373,6 @@ mod tests {
         assert!(s.children_of(2).is_empty());
     }
 
-    /// 拥有上千个节点的画布中，仅修改一个标签时必须只发送一个节点。
     #[test]
     fn a_single_label_change_costs_one_node() {
         let mut s = tree();
@@ -2816,7 +2491,6 @@ mod tests {
             2,
             A11yNode::new(Role::Button, "Keep", rect(10.0, 10.0, 80.0, 30.0)),
         );
-        // 模拟 13 个通过 set_children 从根节点摘离后仍残留在节点表里的孤立节点。
         for orphan_id in 100..113 {
             s.upsert(
                 orphan_id,
@@ -2828,7 +2502,6 @@ mod tests {
             );
         }
         s.set_children(1, &[2]);
-        // 焦点指向孤立节点时应安全回退至根，绝不能让消费者树 panic。
         s.set_focus(105);
 
         let initial = s.take_update().expect("initial snapshot must be emitted");
@@ -2838,7 +2511,6 @@ mod tests {
         let mut consumer = accesskit_consumer::Tree::new(initial, true);
         assert_eq!(consumer.state().root().children().count(), 1);
 
-        // 增量更新：脏标记孤立节点不应下发；重新挂载其中节点时应连同父节点一起合法更新。
         s.upsert(
             100,
             A11yNode::new(Role::Button, "Still Orphan", rect(0.0, 0.0, 20.0, 20.0)),
@@ -2868,7 +2540,6 @@ mod tests {
             10,
             A11yNode::new(Role::Button, "SubItem", rect(0.0, 0.0, 40.0, 20.0)),
         );
-        // 目标父节点 999 不存在于语义树中，reparent 应拒绝摘离以保持挂在根下可达。
         s.reparent(10, 999);
         assert_eq!(s.parent_of(10), Some(1));
 
@@ -3034,7 +2705,6 @@ mod tests {
     fn frame_incremental_diff_emits_only_changes_and_prunes_stale_nodes() {
         let mut s = Semantics::new(1);
 
-        // 第 1 帧：首次建立树并发出完整快照（带 TreeInfo）。
         s.begin_frame(1);
         s.set_root_window_metadata("Demo", (800.0, 600.0));
         s.upsert(
@@ -3054,7 +2724,6 @@ mod tests {
         let mut consumer = accesskit_consumer::Tree::new(frame1, true);
         assert_eq!(consumer.state().root().children().count(), 2);
 
-        // 第 2 帧：完全无变化，必须返回 None（零更新开销）。
         s.begin_frame(1);
         s.set_root_window_metadata("Demo", (800.0, 600.0));
         s.upsert(
@@ -3072,7 +2741,6 @@ mod tests {
             "unchanged frame must not emit TreeUpdate"
         );
 
-        // 第 3 帧：仅修改节点 2 标签，仅下发节点 2 且不携带 TreeInfo。
         s.begin_frame(1);
         s.set_root_window_metadata("Demo", (800.0, 600.0));
         s.upsert(
@@ -3092,7 +2760,6 @@ mod tests {
         let mut handler = NoopTreeChangeHandler;
         consumer.update_and_process_changes(frame3, &mut handler);
 
-        // 第 4 帧：节点 3 未再出现，end_frame 裁剪之并仅更新父节点 1。
         s.begin_frame(1);
         s.set_root_window_metadata("Demo", (800.0, 600.0));
         s.upsert(
@@ -3133,7 +2800,6 @@ mod tests {
         assert!(s.is_initialized());
         assert_eq!(s.updates(), 1);
 
-        // 稳态帧：完全相同的节点与层级不得产生任何冗余 TreeUpdate。
         s.begin_frame(1);
         assert!(!s.upsert(
             2,
@@ -3167,7 +2833,6 @@ mod tests {
         let initial = s.take_update().expect("initial snapshot");
         let mut consumer = accesskit_consumer::Tree::new(initial, true);
 
-        // 仅修改节点 2 的标签，节点 3 保持不变：快速路径应只下发 1 个脏节点。
         s.begin_frame(1);
         s.upsert(
             2,
@@ -3212,7 +2877,6 @@ mod tests {
         let mut consumer = accesskit_consumer::Tree::new(initial, true);
         assert_eq!(consumer.state().root().children().count(), 2);
 
-        // 下一帧不再提交节点 3：end_frame 应清扫该节点并标记父节点结构脏。
         s.begin_frame(1);
         s.upsert(
             2,
@@ -3274,13 +2938,11 @@ mod tests {
         assert!((btn_bounds.x1 - 180.0).abs() < 1e-6);
         assert!((btn_bounds.y1 - 100.0).abs() < 1e-6);
 
-        // 缩放比与元数据不变时，导出返回 None。
         assert!(
             s.take_accessibility_update(2.0, "Settings", (800.0, 600.0))
                 .is_none()
         );
 
-        // DPI 缩放比变为 1.5 时，重新下发全部可达节点的物理边界（不重置 TreeInfo）。
         let rescaled = s
             .take_accessibility_update(1.5, "Settings", (800.0, 600.0))
             .expect("DPI change must re-emit bounds");
@@ -3312,7 +2974,6 @@ mod tests {
         assert!(!s.end_frame());
         let _ = s.take_update().expect("initial snapshot");
 
-        // 通过 retain_frame_key 续命而不重新 upsert：既不被清扫也不标脏。
         s.begin_frame(1);
         s.retain_frame_key(2);
         assert!(!s.end_frame());
@@ -3362,7 +3023,6 @@ mod tests {
         assert_eq!(target.active_descendant, Some(77));
         assert!(target.modal);
 
-        // 未声明 active_descendant/modal 的默认意图不应清空既有标记。
         SemanticIntent::default()
             .with_description("Permanent action")
             .apply(&mut target);
@@ -3399,7 +3059,6 @@ mod tests {
         let mut consumer = accesskit_consumer::Tree::new(initial, true);
         let mut handler = NoopTreeChangeHandler;
 
-        // 设置虚拟活动后代后同帧投影精确 NodeId。
         s.set_active_descendant(2, Some(3));
         let update_first = s
             .take_update()
@@ -3412,11 +3071,9 @@ mod tests {
         assert_eq!(list_node.1.active_descendant(), Some(NodeId(3)));
         consumer.update_and_process_changes(update_first, &mut handler);
 
-        // 重复设置相同值保持静止态零更新。
         s.set_active_descendant(2, Some(3));
         assert!(s.take_update().is_none());
 
-        // 切换至下一项。
         s.set_active_descendant(2, Some(4));
         let update_second = s
             .take_update()
@@ -3429,7 +3086,6 @@ mod tests {
         assert_eq!(list_node.1.active_descendant(), Some(NodeId(4)));
         consumer.update_and_process_changes(update_second, &mut handler);
 
-        // 清零后同帧同步移除 active_descendant。
         s.set_active_descendant(2, None);
         let update_clear = s
             .take_update()
@@ -3478,7 +3134,6 @@ mod tests {
         let mut handler = NoopTreeChangeHandler;
         assert_eq!(consumer.state().root().children().count(), 2);
 
-        // 开启活动模态：裁剪背景兄弟子树，自动为模态根打标 modal，且不可达焦点安全钳制到根。
         s.set_active_modal_root(Some(4));
         assert_eq!(s.active_modal_root(), Some(4));
         let modal_open = s.take_update().expect("opening modal must emit update");
@@ -3505,11 +3160,9 @@ mod tests {
         consumer.update_and_process_changes(modal_open, &mut handler);
         assert_eq!(consumer.state().root().children().count(), 1);
 
-        // 静止无变更帧（含幂等重复设置）返回 None。
         s.set_active_modal_root(Some(4));
         assert!(s.take_update().is_none());
 
-        // 关闭模态：同帧增量恢复背景子树，并清除自动 modal 标记。
         s.set_active_modal_root(None);
         assert_eq!(s.active_modal_root(), None);
         let modal_close = s.take_update().expect("closing modal must emit update");
@@ -3530,7 +3183,6 @@ mod tests {
         consumer.update_and_process_changes(modal_close, &mut handler);
         assert_eq!(consumer.state().root().children().count(), 2);
 
-        // 关闭后静止帧返回 None。
         assert!(s.take_update().is_none());
     }
 
@@ -3586,7 +3238,6 @@ mod tests {
         let mut consumer = accesskit_consumer::Tree::new(initial, true);
         let mut handler = NoopTreeChangeHandler;
 
-        // 第一层模态：裁剪主视图 (2) 与同级弹层 (8)。
         s.set_active_modal_root(Some(4));
         let step1 = s.take_update().expect("outer modal update");
         let root_node = step1
@@ -3609,7 +3260,6 @@ mod tests {
         assert!(outer.1.is_modal());
         consumer.update_and_process_changes(step1, &mut handler);
 
-        // 切换至嵌套内层模态 (6)：进一步裁剪外层模态中的背景按钮 (5)，并将 modal 标记移交至 (6)。
         s.set_active_modal_root(Some(6));
         let step2 = s.take_update().expect("inner modal update");
         let outer = step2
@@ -3627,7 +3277,6 @@ mod tests {
         assert!(inner.1.is_modal());
         consumer.update_and_process_changes(step2, &mut handler);
 
-        // 内层模态关闭，回退至外层模态 (4)：恢复 (5)，主视图 (2) 与弹层 (8) 仍保持隔离。
         s.set_active_modal_root(Some(4));
         let step3 = s.take_update().expect("restore outer modal update");
         let outer = step3
@@ -3641,7 +3290,6 @@ mod tests {
         assert!(step3.nodes.iter().all(|(id, _)| id.0 != 2 && id.0 != 8));
         consumer.update_and_process_changes(step3, &mut handler);
 
-        // 全部模态关闭：完整增量恢复主视图 (2) 与弹层 (8)。
         s.set_active_modal_root(None);
         let step4 = s.take_update().expect("restore full tree update");
         assert!(step4.nodes.iter().any(|(id, _)| id.0 == 2));
@@ -3662,28 +3310,24 @@ mod tests {
             3,
             A11yNode::new(Role::Button, "Second", rect(70.0, 0.0, 60.0, 24.0)),
         );
-        // 构造一个已脱离根树的孤立节点 99。
         s.upsert(
             99,
             A11yNode::new(Role::Dialog, "DetachedModal", rect(0.0, 0.0, 100.0, 100.0)),
         );
         s.set_children(1, &[2, 3]);
 
-        // 不存在的模态根 ID：安全回退，不裁剪窗口树。
         s.set_active_modal_root(Some(9999));
         let initial = s.take_update().expect("initial snapshot");
         let mut consumer = accesskit_consumer::Tree::new(initial, true);
         let mut handler = NoopTreeChangeHandler;
         assert_eq!(consumer.state().root().children().count(), 2);
 
-        // 孤立节点作为模态根：安全回退，不触发孤立节点 panic。
         s.set_active_modal_root(Some(99));
         if let Some(delta) = s.take_update() {
             consumer.update_and_process_changes(delta, &mut handler);
         }
         assert_eq!(consumer.state().root().children().count(), 2);
 
-        // 窗口根自身作为模态根：安全回退，保留全部子节点。
         s.set_active_modal_root(Some(1));
         if let Some(delta) = s.take_update() {
             consumer.update_and_process_changes(delta, &mut handler);
@@ -3727,8 +3371,6 @@ mod tests {
         assert!(!s.end_frame());
         let _ = s.take_update().expect("initial snapshot");
 
-        // 下一帧不再提交节点 2，但对不存在的节点 999 调用 mark_frame_alive：
-        // 不得破坏 frame_seen ⊆ nodes 不变式，节点 2 仍必须被清扫。
         s.begin_frame(1);
         s.mark_frame_alive(999);
         assert!(s.end_frame(), "vanished node 2 must still be swept");
@@ -3750,7 +3392,6 @@ mod tests {
             );
             ids.push(id);
         }
-        // 混入重复项、自环（1）与超 16 个元素的列表，走 FxHashSet 去重路径。
         let mut noisy = ids.clone();
         noisy.push(1);
         noisy.push(15);
@@ -3758,14 +3399,12 @@ mod tests {
         s.set_children(1, &noisy);
         assert_eq!(s.children_of(1), ids.as_slice());
 
-        // 替换为子集时，被移除旧子节点的 parent 必须同步清理。
         let subset: Vec<u64> = (10..20).collect();
         s.set_children(1, &subset);
         assert_eq!(s.children_of(1), subset.as_slice());
         assert_eq!(s.parent_of(25), None);
         assert_eq!(s.parent_of(12), Some(1));
 
-        // 清空子节点列表后不应残留悬空 parent 引用。
         s.set_children(1, &[]);
         assert!(s.children_of(1).is_empty());
         assert_eq!(s.parent_of(12), None);
@@ -3782,7 +3421,6 @@ mod tests {
         assert_eq!(s.path(2), "Window \"Demo\"/Group");
         assert_eq!(s.path(777), "#777");
 
-        // 人工制造父链环，确认 path 在 64 层处截断并前置 `.../`。
         s.upsert(
             3,
             A11yNode::new(Role::Button, "A", rect(0.0, 0.0, 10.0, 10.0)),
@@ -3855,7 +3493,6 @@ mod tests {
         assert_eq!(ak_node.scroll_y(), Some(12.5));
         assert_eq!(ak_node.scroll_y_max(), None);
 
-        // Re-upserting the exact same NaN-containing node must not re-dirty it.
         assert!(!s.upsert(2, node));
         assert_eq!(s.pending(), 0);
         assert!(s.take_update().is_none());
@@ -3873,7 +3510,6 @@ mod tests {
             ),
         );
         s.set_children(2, &[3]);
-        // Upserting child 3 after `set_children(2, &[3])` must keep parent 2.
         assert!(s.upsert(
             3,
             A11yNode::new(Role::Button, "Child", rect(0.0, 0.0, 50.0, 20.0))
@@ -3882,12 +3518,10 @@ mod tests {
         assert!(!s.children_of(1).contains(&3));
 
         assert!(s.take_update().is_some());
-        // Removing a non-existent node must not dirty `removed` or trigger an update.
         s.remove(9999);
         assert!(s.removed.is_empty());
         assert!(s.take_update().is_none());
 
-        // Removing the sole child prunes the empty children entry.
         s.remove(3);
         assert!(!s.children.contains_key(&2));
     }
@@ -3908,14 +3542,11 @@ mod tests {
             A11yNode::new(Role::Button, "Leaf", rect(0.0, 0.0, 10.0, 10.0)),
         );
         s.set_children(2, &[4]);
-        // Corrupt the ancestor chain of node 2 into a cycle.
         s.parents.insert(2, 3);
         s.parents.insert(3, 2);
-        // `set_children` must refuse to mutate and keep existing children intact.
         s.set_children(2, &[3]);
         assert_eq!(s.children_of(2), &[4]);
 
-        // Verify `descendants` and `collect_reachable_snapshot` bound traversal at MAX_TREE_DEPTH.
         let mut deep = tree();
         let chain_len = MAX_TREE_DEPTH + 10;
         for id in 2..=(chain_len as u64 + 1) {
@@ -3948,12 +3579,10 @@ mod tests {
         assert_eq!(s.parent_of(2), Some(1));
         assert_eq!(s.parent_of(3), None);
 
-        // 对不存在的父节点 999 调用 set_children，不得将节点 2 从根节点摘离成孤立节点。
         s.set_children(999, &[2]);
         assert_eq!(s.parent_of(2), Some(1));
         assert_eq!(s.children_of(1), &[2]);
 
-        // 即使节点 3 当前为孤立节点，也严禁将根节点 1 挂载为 3 的子节点。
         s.set_children(3, &[1]);
         assert!(!s.children_of(3).contains(&1));
         assert_eq!(s.parent_of(1), None);
@@ -3974,7 +3603,6 @@ mod tests {
             3,
             A11yNode::new(Role::Label, "ValidLabel", rect(0.0, 0.0, 80.0, 20.0)),
         );
-        // 构造孤立节点 100（稍后从根移除）。
         s.upsert(
             100,
             A11yNode::new(Role::Label, "OrphanLabel", rect(0.0, 0.0, 80.0, 20.0)),
@@ -3994,7 +3622,6 @@ mod tests {
             .iter()
             .find(|(id, _)| id.0 == 2)
             .expect("node 2 exported");
-        // 自环 active_descendant 与自引用/孤立/不存在/重复的 labelled_by、described_by 必须被清洗。
         assert_eq!(input_node.1.active_descendant(), None);
         assert_eq!(input_node.1.labelled_by(), &[NodeId(3)]);
         assert_eq!(input_node.1.described_by(), &[NodeId(3)]);
@@ -4002,7 +3629,6 @@ mod tests {
         let mut consumer = accesskit_consumer::Tree::new(initial, true);
         let mut handler = NoopTreeChangeHandler;
 
-        // 快速路径增量更新同样必须执行关系引用清洗。
         s.upsert(
             2,
             A11yNode::new(
@@ -4038,7 +3664,6 @@ mod tests {
         let mut consumer = accesskit_consumer::Tree::new(initial, true);
         let mut handler = NoopTreeChangeHandler;
 
-        // 人工注入损坏的自环子引用并触发快速路径，验证不会输出自环导致消费者崩溃。
         s.children.insert(2, vec![2, 1]);
         s.parents.insert(2, 2);
         s.upsert(
@@ -4054,7 +3679,6 @@ mod tests {
         assert!(node2.1.children().is_empty());
         consumer.update_and_process_changes(delta, &mut handler);
 
-        // 对成环父链节点设置 active_modal_root 必须安全终止并回退至合法可达树。
         s.set_active_modal_root(Some(2));
         if let Some(modal_delta) = s.take_update() {
             consumer.update_and_process_changes(modal_delta, &mut handler);

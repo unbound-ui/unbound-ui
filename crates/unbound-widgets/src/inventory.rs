@@ -1,7 +1,4 @@
-//! lang-allow: 自动生成中文 WinUI 3 生态控件清单文档（docs/winui3-control-inventory.md）
-//!
-//! 以 [`WidgetCatalogId`]（已实现）与 [`ControlRoadmap`]（未实现）为单一事实源，
-//! 渲染全量控件统计、按真机对照覆盖边界汇总、按来历与分类汇总的已实现列表及规划路线表。
+// lang-allow: 自动生成中文 WinUI 3 生态控件清单文档（docs/winui3-control-inventory.md）
 
 use std::fmt::Write as _;
 
@@ -11,7 +8,6 @@ use crate::canonical::{
     EXCLUSIVE_COUNT, ParityCoverage, RoadmapTier,
 };
 
-/// 由编译期元数据生成完整的 `docs/winui3-control-inventory.md` 内容。
 #[must_use]
 pub fn render_winui3_inventory_markdown() -> String {
     let mut out = String::with_capacity(24 * 1024);
@@ -29,7 +25,6 @@ pub fn render_winui3_inventory_markdown() -> String {
         "所有命名均以官方/原项目规范名为主键，按四正交维度管理：**`ControlClass`（工程对齐层级） × `ControlOrigin`（具体出处项目） × `ControlStatus`（实现状态） × `ParityCoverage`（真机像素对照边界）**。\n"
     );
 
-    // 一、总览统计
     let _ = writeln!(out, "## 一、总览统计\n");
     let _ = writeln!(out, "| 维度 | `ControlClass` | 数量 | 说明 |");
     let _ = writeln!(out, "| --- | --- | --- | --- |");
@@ -61,7 +56,6 @@ pub fn render_winui3_inventory_markdown() -> String {
         "| **生态总计** | — | **{ecosystem_total}** | 已实现 ({implemented_total}) + 规划中 ({planned_total}) |\n"
     );
 
-    // 二、按真机像素对照覆盖边界（ParityCoverage）汇总
     let _ = writeln!(out, "## 二、按真机对照覆盖边界（`ParityCoverage`）汇总\n");
     let _ = writeln!(
         out,
@@ -105,7 +99,6 @@ pub fn render_winui3_inventory_markdown() -> String {
     }
     let _ = writeln!(out);
 
-    // 三、按来历汇总
     let _ = writeln!(out, "## 三、按具体出处项目（`ControlOrigin`）汇总\n");
     let _ = writeln!(
         out,
@@ -126,7 +119,6 @@ pub fn render_winui3_inventory_markdown() -> String {
     }
     let _ = writeln!(out);
 
-    // 四、按功能分类汇总
     let _ = writeln!(out, "## 四、按功能分类（`ControlCategory`）汇总\n");
     let _ = writeln!(
         out,
@@ -145,7 +137,6 @@ pub fn render_winui3_inventory_markdown() -> String {
     }
     let _ = writeln!(out);
 
-    // 五、已实现控件全量清单
     let _ = writeln!(
         out,
         "## 五、已实现控件清单（`WidgetCatalogId` · 共 {implemented_total} 项）\n"
@@ -182,7 +173,6 @@ pub fn render_winui3_inventory_markdown() -> String {
         let _ = writeln!(out);
     }
 
-    // 六、未实现生态规划路线图
     let _ = writeln!(
         out,
         "## 六、未实现生态扩充路线图（`ControlRoadmap` · 共 {planned_total} 项）\n"

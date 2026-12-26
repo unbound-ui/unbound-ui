@@ -1,5 +1,4 @@
-//! 基础输入：按钮、选择控件、滑块与文本输入框。
-//! lang-allow: bilingual showcase page copy; Chinese is the zh-CN half
+// lang-allow: bilingual showcase page copy; Chinese is the zh-CN half
 
 use crate::demo_i18n::DemoLocaleExt as _;
 use accesskit::Role;
@@ -208,7 +207,6 @@ fn button_variant(index: usize) -> ButtonVariant {
     }
 }
 
-/// 按钮展厅。`icons` 选择图标网格变体。
 pub fn buttons(ctx: &mut DemoCtx<'_, '_>, icons: bool) {
     if icons {
         icon_buttons(ctx);
@@ -402,7 +400,6 @@ fn icon_buttons(ctx: &mut DemoCtx<'_, '_>) {
     );
 }
 
-/// 选择控件。
 pub fn selection(ctx: &mut DemoCtx<'_, '_>, segmented: bool) {
     if segmented {
         segmented_page(ctx);
@@ -516,7 +513,6 @@ pub fn selection(ctx: &mut DemoCtx<'_, '_>, segmented: bool) {
         &pills,
         ctx.state.demo.pill_choice.min(2),
         disabled,
-        // 胶囊会滑动到新槽位，而不是瞬移（`A-04`）。
         Some(ctx.state.demo.pill_spring.value),
     );
     ctx.canvas.text(
@@ -609,7 +605,6 @@ fn segmented_page(ctx: &mut DemoCtx<'_, '_>) {
     );
 }
 
-/// 滑块与进度条。
 pub fn sliders(ctx: &mut DemoCtx<'_, '_>, progress: bool) {
     if progress {
         progress_bar(ctx);
@@ -722,8 +717,6 @@ fn progress_bar(ctx: &mut DemoCtx<'_, '_>) {
         AlignY::Center,
     );
 
-    // 进度条和圆环均由真实的 `emit_progress` 绘制，
-    // 并由外壳每帧推进的持久化 `ProgressState` 进行缓动。
     let mut bar = ProgressDesc::new(track).with_label("Upload");
     bar = if indeterminate {
         bar.indeterminate()
@@ -771,7 +764,6 @@ fn progress_bar(ctx: &mut DemoCtx<'_, '_>) {
     );
 }
 
-/// 文本输入框、选区与 IME。
 pub fn text_field(ctx: &mut DemoCtx<'_, '_>, selection: bool) {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
@@ -956,7 +948,6 @@ pub fn text_field(ctx: &mut DemoCtx<'_, '_>, selection: bool) {
     }
 }
 
-/// 全拼 + 6 套双拼（默认小鹤双拼）+ 全拼/双拼首字母实时检索与高亮区间沙盒。
 pub fn pinyin_sandbox(ctx: &mut DemoCtx<'_, '_>) {
     use unbound_text::{PinyinMatcher, ShuangpinScheme, set_global_shuangpin_scheme};
 

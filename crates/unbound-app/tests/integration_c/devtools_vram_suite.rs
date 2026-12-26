@@ -1,11 +1,3 @@
-//! DevTools VRAM 检查器宿主闭环与 Lavapipe 无头集成测试（工单 #978）。
-//!
-//! 覆盖：
-//! 1. 关闭 VRAM 面板零采集（ADR-0071）；
-//! 2. 开启 VRAM 面板后 L1/L2 采集、选中 R8 资源自动切至 `Red` 通道、剪贴板摘要导出、搜索框输入与滚轮/拖拽/双击交互；
-//! 3. 停靠与独立窗口零拷贝预览槽位绑定、`wait_all_in_flight_and_unbind_preview`、冻结态代次变更诚实降级；
-//! 4. 异步离屏 Blit PNG 导出在 Lavapipe 无头环境下生成有效 PNG 文件。
-
 use std::sync::Arc;
 
 use unbound_abi::{Dim, Edges, RawNodeDesc};
@@ -111,7 +103,6 @@ fn l3_vram_zero_overhead_when_closed_and_full_lifecycle() {
         return;
     };
 
-    // 1. 关闭 DevTools 时零采集（ADR-0071）。
     for _ in 0..3 {
         let _ = harness
             .render_frame(1.0 / 60.0)
@@ -123,7 +114,6 @@ fn l3_vram_zero_overhead_when_closed_and_full_lifecycle() {
         "VRAM inventory must stay None while DevTools is closed"
     );
 
-    // 2. 打开 DevTools 但停留在 Elements 面板时同样零采集。
     harness.key_tap(AppKey::F(12), Modifiers::default());
     let _ = harness
         .render_frame(1.0 / 60.0)
@@ -137,7 +127,6 @@ fn l3_vram_zero_overhead_when_closed_and_full_lifecycle() {
         "VRAM inventory must stay None while active_panel != Vram"
     );
 
-    // 3. 切换至 VRAM 面板并渲染，触发 L1 采集。
     harness.runtime_mut().dispatch_devtools_action(
         DevToolsAction::OpenVramInspector {
             focus_resource_id: None,
@@ -159,7 +148,6 @@ fn l3_vram_zero_overhead_when_closed_and_full_lifecycle() {
         "VRAM resources must not be empty"
     );
 
-    // 4. 选中 R8 图集页时自动切至 Red 通道，并触发 L2 子项采集。
     let r8_id = inv
         .resources
         .iter()
@@ -187,7 +175,6 @@ fn l3_vram_zero_overhead_when_closed_and_full_lifecycle() {
         "selecting atlas page must populate L2 sub-items"
     );
 
-    // 5. 剪贴板摘要复制（Markdown & JSON）。
     harness.runtime_mut().dispatch_devtools_action(
         DevToolsAction::VramCopySummary(VramExportFormat::Markdown),
         Vec2::new(1080.0, 700.0),
@@ -210,7 +197,6 @@ fn l3_vram_zero_overhead_when_closed_and_full_lifecycle() {
         .expect("json clipboard must be populated");
     assert!(json_clip.contains("\"tracked_total_bytes\""));
 
-    // 6. VRAM 搜索框聚焦与键盘/文本隔离。
     harness.runtime_mut().dispatch_devtools_action(
         DevToolsAction::VramFocusSearch(true),
         Vec2::new(1080.0, 700.0),
@@ -226,7 +212,6 @@ fn l3_vram_zero_overhead_when_closed_and_full_lifecycle() {
         harness.runtime().devtools_state().vram.search_query(),
         "Glyp"
     );
-    // #1603 六级 Esc 阶梯第 4 级：有文本先清空且保持焦点，空文本再次按 Esc 失焦。
     harness.key_tap(AppKey::Escape, Modifiers::default());
     assert!(
         harness
@@ -240,7 +225,6 @@ fn l3_vram_zero_overhead_when_closed_and_full_lifecycle() {
     harness.key_tap(AppKey::Escape, Modifiers::default());
     assert!(!harness.runtime().devtools_state().vram.search_focused);
 
-    // 7. 预览画布滚轮缩放、拖拽平移与双击重置 Fit。
     let panel_layout =
         compute_panel_layout(harness.runtime().devtools_state(), Vec2::new(1080.0, 700.0));
     let props_rect = vram_props_area_rect(&panel_layout);
@@ -295,7 +279,6 @@ fn l3_vram_undocked_slot_binding_wait_unbind_and_frozen_stale_degradation() {
         .cloned()
         .expect("expected external texture resource");
 
-    // 1. 独立窗口共享同一 Arc<Gpu> 绑定与 wait_all_in_flight_and_unbind_preview 验证。
     let binding = VramPreviewBinding {
         resource_id: ext_res.id,
         kind: ext_res.kind,
@@ -329,7 +312,6 @@ fn l3_vram_undocked_slot_binding_wait_unbind_and_frozen_stale_degradation() {
         .expect("wait_all_in_flight_and_unbind_preview must succeed");
     undocked_renderer.destroy();
 
-    // 2. 冻结态下销毁宿主外部纹理 -> 代次/存活校验失败，诚实降级为不可预览。
     harness
         .runtime_mut()
         .dispatch_devtools_action(DevToolsAction::VramToggleFreeze, Vec2::new(1080.0, 700.0));
@@ -665,7 +647,6 @@ mod control_plane_vram_tests {
             Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
         };
 
-        // 1. 注入带标签与无标签外部纹理、TileAtlas 瓦片标签，并保持 DevTools 处于关闭态。
         let ext_pixels_a = vec![0x88u8; 32 * 32 * 4];
         let ext_pixels_b = vec![0x44u8; 24 * 24 * 4];
         let tile_cell_len = harness
@@ -748,7 +729,6 @@ mod control_plane_vram_tests {
         let token_bg = token.clone();
 
         let client = std::thread::spawn(move || {
-            // A. 验证分页查询与 12 类字节合计一致性（DevTools 仍关闭）。
             let (st, mem_body) =
                 raw_http_request(&addr_bg, "GET", "/perf/memory", &addr_bg, &auth_bg, None);
             assert_eq!(st, 200, "GET /perf/memory failed: {mem_body}");
@@ -782,7 +762,6 @@ mod control_plane_vram_tests {
                 "GET /perf/vram/resources tracked_total_bytes must match GET /perf/memory"
             );
 
-            // B. 验证 Lavapipe 软光栅下 VK_EXT_memory_budget 诚实降级或硬件 Available 结构。
             match &page_resp.budget.availability {
                 MetricAvailability::Unavailable { reason } => {
                     assert!(!reason.is_empty());
@@ -793,7 +772,6 @@ mod control_plane_vram_tests {
                 }
             }
 
-            // C. 验证 ExternalTexture 标签透传与未命名本地化回退。
             let (st, ext_body) = raw_http_request(
                 &addr_bg,
                 "GET",
@@ -821,7 +799,6 @@ mod control_plane_vram_tests {
                 "expected unnamed external texture with localized fallback display_name"
             );
 
-            // D. 验证 CustomViewportPass::debug_label 透传。
             let (st, vp_body) = raw_http_request(
                 &addr_bg,
                 "GET",
@@ -841,7 +818,6 @@ mod control_plane_vram_tests {
                 "expected CustomViewport debug_label `scene_viewport_main`"
             );
 
-            // E. 验证 TileAtlasPool::set_tile_label 与 includeSubItems=true L2 子项采集。
             let (st, tile_body) = raw_http_request(
                 &addr_bg,
                 "GET",
@@ -862,7 +838,6 @@ mod control_plane_vram_tests {
                 "expected TileAtlas L2 sub-item with label `tile://map/0_0`"
             );
 
-            // F. 验证按 resourceId 单独查询自动返回 L2 sub_items。
             let glyph_id = page_resp
                 .resources
                 .first()
@@ -882,7 +857,6 @@ mod control_plane_vram_tests {
             assert_eq!(single_resp.resources.len(), 1);
             assert!(single_resp.resources[0].sub_items.is_some());
 
-            // G. 验证 POST /devtools/navigate panel: "vram" 与 ctl 子命令联动。
             let nav_req = serde_json::to_string(&DevToolsNavigateRequest {
                 open: Some(true),
                 panel: Some(DevToolsPanelTarget::Vram),

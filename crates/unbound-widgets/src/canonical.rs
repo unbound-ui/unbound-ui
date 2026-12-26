@@ -1,43 +1,16 @@
-//! WinUI 3 规范名、目录分类与控件能力边界的唯一事实源。
-//!
-//! 目录枚举以 WinUI 3 官方规范名为主键（例如 `ToggleSwitch`、`ComboBox`），而差分系统、
-//! 展台与设计规律巡检同样以官方名称寻址同一个控件。本模块承担四项编译期穷举职责：
-//!
-//! 1. [`WidgetCatalogId::winui3_name`] 返回该组件对应的官方规范名；
-//! 2. [`WidgetCatalogId::from_winui3_name`] 按官方规范名反查目录标识；
-//! 3. [`WidgetCatalogId::class`] 区分基准对齐控件、Community Toolkit 控件与
-//!    自有独有控件，供批量差分与风格巡检筛选；
-//! 4. [`WidgetCatalogId::capabilities`] 声明全部 138 个变体的 [`WidgetCapabilities`]
-//!    （含 [`OverflowStrategy`]、文本截断、浮层贴边翻转与几何动画标记，遵循 ADR-0031）；
-//! 5. [`WidgetCatalogId::parity_coverage`] 声明全部 138 个变体的 [`ParityCoverage`]
-//!    真机像素对照边界（遵循 ADR-0053）。
-//!
-//! 所有映射均为无通配符穷举 `match`，新增目录变体时若不在此处归类会直接触发 `E0004` 编译失败。
-
 use crate::WidgetCatalogId;
 
-/// 控件内容溢出时的官方处理策略（ADR-0031）。
-///
-/// 由 [`WidgetCatalogId::capabilities`] 在编译期穷举声明，并由运行期参数化契约测试
-/// 自动遍历校验所有声明 `OverlayScrollbar*` 的组件。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum OverflowStrategy {
-    /// 控件自身无内部滚动或溢出容器行为。
     None,
-    /// 仅垂直方向溢出时渲染 Win11 按需叠加滚动条（复用 `emit_scrollbar`）。
     OverlayScrollbarVertical,
-    /// 水平与垂直双轴溢出时渲染 Win11 按需叠加滚动条（如 `ScrollView`）。
     OverlayScrollbarBoth,
-    /// 水平溢出走左右翻页箭头按钮，不绘制底边滚动条（如 `TabView`）。
     TabStripButtons,
-    /// 溢出项收敛至弹出式溢出菜单（如 `CommandBar`、`MenuBar`）。
     MenuOverflowPopup,
-    /// 自身不内置滚动容器，长内容由宿主外层 `ScrollView` 承载（如 `Form`）。
     ExternalScrollView,
 }
 
 impl OverflowStrategy {
-    /// 该策略在内容溢出时是否渲染按需叠加滚动条（含单轴垂直与双轴）。
     #[must_use]
     pub const fn uses_overlay_scrollbar(self) -> bool {
         matches!(
@@ -46,7 +19,6 @@ impl OverflowStrategy {
         )
     }
 
-    /// 策略的稳定标识，用于测试诊断与合规报告。
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -60,24 +32,15 @@ impl OverflowStrategy {
     }
 }
 
-/// 控件在能力边界（Widget Capability Boundary）上的正交维度声明。
-///
-/// 全部 [`WidgetCatalogId`] 变体均须通过无通配符的穷举 `match` 返回本结构体，
-/// 确保未来新增控件不会在溢出滚动条、文本截断、贴边翻转或几何动画维度上静默漏检。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct WidgetCapabilities {
-    /// 内容溢出时的官方策略。
     pub overflow: OverflowStrategy,
-    /// 文本标签或单元格在窄容器下是否需要截断省略或裁剪。
     pub text_elidable: bool,
-    /// 浮层或弹出表面在贴近视口边缘时是否需要自动翻转或夹紧定位。
     pub overlay_flippable: bool,
-    /// 是否包含驱动几何坐标或尺寸变化的过渡动画（须受中间帧几何不变量测试看守）。
     pub animates_geometry: bool,
 }
 
 impl WidgetCapabilities {
-    /// 默认基础能力：无内部滚动、不自动截断、非贴边翻转浮层、无几何动画。
     pub const NONE: Self = Self {
         overflow: OverflowStrategy::None,
         text_elidable: false,
@@ -85,7 +48,6 @@ impl WidgetCapabilities {
         animates_geometry: false,
     };
 
-    /// 以指定溢出策略构造能力声明。
     #[must_use]
     pub const fn with_overflow(overflow: OverflowStrategy) -> Self {
         Self {
@@ -94,21 +56,18 @@ impl WidgetCapabilities {
         }
     }
 
-    /// 标记文本在窄容器下支持截断省略或裁剪。
     #[must_use]
     pub const fn elidable(mut self) -> Self {
         self.text_elidable = true;
         self
     }
 
-    /// 标记浮层支持贴边自动翻转与视口夹紧。
     #[must_use]
     pub const fn flippable(mut self) -> Self {
         self.overlay_flippable = true;
         self
     }
 
-    /// 标记控件包含几何动画（须通过中间帧几何不变量回归）。
     #[must_use]
     pub const fn animated_geometry(mut self) -> Self {
         self.animates_geometry = true;
@@ -116,25 +75,19 @@ impl WidgetCapabilities {
     }
 }
 
-/// 组件在三合一清单中的工程对齐层级（ADR-0048）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ControlClass {
-    /// WinUI 3 官方存在的基准对齐控件，可进入一对一参考图差分。
     Baseline,
-    /// Windows Community Toolkit 及主流开源社区库中的扩展控件。
     Community,
-    /// WinUI 3 不存在的 Unbound 自有独有控件，走 Fluent 规律巡检。
     Exclusive,
 }
 
 impl ControlClass {
-    /// 该分类是否参与一对一参考图像素差分。
     #[must_use]
     pub const fn participates_in_parity(self) -> bool {
         matches!(self, Self::Baseline | Self::Community)
     }
 
-    /// 分类的稳定标识，用于报告与测试。
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -145,29 +98,19 @@ impl ControlClass {
     }
 }
 
-/// 控件在真实 WinUI 3 生态中的具体出处项目（ADR-0048）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ControlOrigin {
-    /// Microsoft WinUI 3 / Windows App SDK 官方控件库。
     WinUi3Official,
-    /// Windows Community Toolkit 官方社区扩展库。
     WindowsCommunityToolkit,
-    /// DevWinUI 开源组件库。
     DevWinUI,
-    /// WinUI.TableView 开源数据表组件。
     WinUITableView,
-    /// WinUIEx 开源窗口与增强输入组件库。
     WinUIEx,
-    /// LiveCharts2 开源图表组件库。
     LiveCharts2,
-    /// Microsoft PowerToys 开源工具箱组件。
     PowerToys,
-    /// Unbound 原生自有组件。
     UnboundNative,
 }
 
 impl ControlOrigin {
-    /// 按展台来历分组顺序排列的全部 8 个具体出处项目。
     pub const ALL: [Self; 8] = [
         Self::WinUi3Official,
         Self::WindowsCommunityToolkit,
@@ -179,10 +122,8 @@ impl ControlOrigin {
         Self::UnboundNative,
     ];
 
-    /// 出处项目总数。
     pub const COUNT: usize = Self::ALL.len();
 
-    /// 出处项目的稳定短标识，用于路由与测试。
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -197,7 +138,6 @@ impl ControlOrigin {
         }
     }
 
-    /// 出处项目的英文完整显示名称。
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -212,7 +152,6 @@ impl ControlOrigin {
         }
     }
 
-    /// 展台卡片右上角使用的紧凑英文来源角标文案。
     #[must_use]
     pub const fn badge_label(self) -> &'static str {
         match self {
@@ -227,7 +166,6 @@ impl ControlOrigin {
         }
     }
 
-    /// 该出处项目默认对应的工程对齐层级。
     #[must_use]
     pub const fn default_class(self) -> ControlClass {
         match self {
@@ -242,7 +180,6 @@ impl ControlOrigin {
         }
     }
 
-    /// 出处项目的官方文档或开源仓库地址。
     #[must_use]
     pub const fn reference_url(self) -> &'static str {
         match self {
@@ -262,17 +199,13 @@ impl ControlOrigin {
     }
 }
 
-/// 控件工程实现状态（ADR-0048）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ControlStatus {
-    /// 已实现真实发射器并纳入 `WidgetCatalogId`。
     Implemented,
-    /// 登记于 `ControlRoadmap`、尚未实现但在展台提前可见的规划占位。
     Planned,
 }
 
 impl ControlStatus {
-    /// 状态的稳定短标识。
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -281,7 +214,6 @@ impl ControlStatus {
         }
     }
 
-    /// 状态的英文显示名称。
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -291,23 +223,16 @@ impl ControlStatus {
     }
 }
 
-/// 控件在真机像素对照（Parity）中的覆盖边界（ADR-0053、ADR-0058）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ParityCoverage {
-    /// 具备真实 WinUI 3 / 社区 8.x NuGet 真机参考宿主配方，纳入 1:1 像素对照报告。
     ReferenceBacked,
-    /// 停留在 UWP 7.x 或无原生 WinUI 3 对应包（如 `BladeView`、`OrbitView`），严禁手写假人凑对照。
     NoUpstreamWinUi3Package,
-    /// 行级或内部合成原语（如 `RichTextLine`），由上层完整控件承担真机对照。
     InternalPrimitive,
-    /// 依赖外部进程、硬件流或顶层 OS 窗口宿主（如 `WebView2`、`CaptureElement`、`SwapChainPanel`、`AppWindow`、`MapControl`），无法静态离屏截图，走契约与结构单测。
     HostOrHardwareDependent,
-    /// Unbound 自有独有控件，WinUI 3 无对应物，不参与 1:1 像素差分而走 Fluent 规律巡检。
     ExclusiveNative,
 }
 
 impl ParityCoverage {
-    /// 按清单统计顺序排列的全部 5 种真机对照覆盖边界。
     pub const ALL: [Self; 5] = [
         Self::ReferenceBacked,
         Self::NoUpstreamWinUi3Package,
@@ -316,10 +241,8 @@ impl ParityCoverage {
         Self::ExclusiveNative,
     ];
 
-    /// 覆盖边界变体总数。
     pub const COUNT: usize = Self::ALL.len();
 
-    /// 覆盖边界的稳定短标识，用于报告与测试。
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -331,7 +254,6 @@ impl ParityCoverage {
         }
     }
 
-    /// 覆盖边界的英文显示名称。
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -343,7 +265,6 @@ impl ParityCoverage {
         }
     }
 
-    /// 覆盖边界的一句话英文说明。
     #[must_use]
     pub const fn summary(self) -> &'static str {
         match self {
@@ -365,40 +286,27 @@ impl ParityCoverage {
         }
     }
 
-    /// 该覆盖边界是否应纳入 1:1 真机像素对照报告。
     #[must_use]
     pub const fn expects_reference_parity(self) -> bool {
         matches!(self, Self::ReferenceBacked)
     }
 }
 
-/// 目录控件的 10 个功能分类（展台导航树、分类索引与首页导览的唯一事实源）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ControlCategory {
-    /// 基础输入（按钮、选择、滑块与取色）。
     BasicInput,
-    /// 文本编辑与结构化表单。
     TextAndForm,
-    /// 日期、月历与时间选择。
     DateAndTime,
-    /// 集合视图、树表与数据可视化。
     CollectionsAndData,
-    /// 布局容器、分栏与停靠工作区。
     LayoutAndContainers,
-    /// 顶层导航、标签页与路径定位。
     Navigation,
-    /// 菜单栏、命令栏与快捷工具条。
     MenusAndToolbars,
-    /// 对话框、气泡浮层与通知反馈。
     DialogsAndOverlays,
-    /// 状态进度、媒体展示与滚动容器。
     StatusMediaAndScrolling,
-    /// 无限画布、节点图与专业开发者工具（Unbound 特色）。
     CanvasGraphAndDevTools,
 }
 
 impl ControlCategory {
-    /// 按展台导航顺序排列的全部 10 个功能分类。
     pub const ALL: [Self; 10] = [
         Self::BasicInput,
         Self::TextAndForm,
@@ -412,10 +320,8 @@ impl ControlCategory {
         Self::CanvasGraphAndDevTools,
     ];
 
-    /// 分类总数。
     pub const COUNT: usize = Self::ALL.len();
 
-    /// 返回分类在 [`Self::ALL`] 中的稳定索引。
     #[must_use]
     pub const fn index(self) -> usize {
         match self {
@@ -432,7 +338,6 @@ impl ControlCategory {
         }
     }
 
-    /// 按索引还原分类。
     #[must_use]
     pub const fn from_index(index: usize) -> Option<Self> {
         if index < Self::ALL.len() {
@@ -442,7 +347,6 @@ impl ControlCategory {
         }
     }
 
-    /// 分类的稳定短标识，用于路由与测试。
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -459,7 +363,6 @@ impl ControlCategory {
         }
     }
 
-    /// 分类的英文标准显示名称。
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -476,7 +379,6 @@ impl ControlCategory {
         }
     }
 
-    /// 分类的一句话英文概述。
     #[must_use]
     pub const fn summary(self) -> &'static str {
         match self {
@@ -505,7 +407,6 @@ impl ControlCategory {
         }
     }
 
-    /// 遍历归属该分类的全部目录控件。
     pub fn controls(self) -> impl Iterator<Item = WidgetCatalogId> {
         WidgetCatalogId::ALL
             .iter()
@@ -513,7 +414,6 @@ impl ControlCategory {
             .filter(move |id| id.category() == self)
     }
 
-    /// 返回该分类下的控件数量。
     #[must_use]
     pub const fn count(self) -> usize {
         let mut idx = 0;
@@ -528,32 +428,23 @@ impl ControlCategory {
     }
 }
 
-/// 基准对齐控件总数（WinUI 3 官方标准控件与变体）。
 pub const BASELINE_COUNT: usize = 109;
 
-/// 社区生态对齐控件总数（含 Windows Community Toolkit 与开源社区组件）。
 pub const COMMUNITY_COUNT: usize = 71;
 
-/// Unbound 自有独有控件总数。
 pub const EXCLUSIVE_COUNT: usize = 53;
 
-/// 具备 WinUI 3 / 社区 8.x 原生真机参考配方覆盖的控件总数（Baseline 70 + Community 20）。
 pub const REFERENCE_BACKED_COUNT: usize = 138;
 
-/// 停留在 UWP 7.x 或无原生 WinUI 3 对应包的社区控件总数（`BladeView`、`OrbitView`）。
 pub const NO_UPSTREAM_WINUI3_PACKAGE_COUNT: usize = 29;
 
-/// 行级或内部合成原语控件总数（`RichTextLine`）。
 pub const INTERNAL_PRIMITIVE_COUNT: usize = 5;
 
-/// 依赖外部进程、硬件流或顶层 OS 窗口宿主的控件总数（ADR-0058）。
 pub const HOST_OR_HARDWARE_DEPENDENT_COUNT: usize = 8;
 
-/// Unbound 自有独有控件的 Parity 边界总数（与 `EXCLUSIVE_COUNT` 一致）。
 pub const EXCLUSIVE_NATIVE_COUNT: usize = 53;
 
 impl WidgetCatalogId {
-    /// 返回该控件所属的功能分类（编译期穷举，禁止通配符）。
     #[must_use]
     #[deny(unreachable_patterns)]
     pub const fn category(self) -> ControlCategory {
@@ -794,16 +685,13 @@ impl WidgetCatalogId {
         }
     }
 
-    /// 该组件的能力边界声明（编译期穷举，禁止通配符）。
     #[must_use]
     pub const fn capabilities(self) -> WidgetCapabilities {
         match self {
-            // 1. 双轴按需叠加滚动条。
             Self::ScrollView => {
                 WidgetCapabilities::with_overflow(OverflowStrategy::OverlayScrollbarBoth)
             }
 
-            // 2. 垂直按需叠加滚动条（已统一接入 emit_scrollbar 的目录组件）。
             Self::NavigationView => {
                 WidgetCapabilities::with_overflow(OverflowStrategy::OverlayScrollbarVertical)
                     .elidable()
@@ -822,17 +710,14 @@ impl WidgetCatalogId {
                     .flippable()
             }
 
-            // 3. 水平标签条翻页箭头按钮（显式排除底边滚动条）。
             Self::TabView => {
                 WidgetCapabilities::with_overflow(OverflowStrategy::TabStripButtons).elidable()
             }
 
-            // 4. 溢出项收敛至弹出式溢出菜单。
             Self::CommandBar | Self::MenuBar | Self::CommandBarFlyout => {
                 WidgetCapabilities::with_overflow(OverflowStrategy::MenuOverflowPopup).flippable()
             }
 
-            // 5. 无内置滚动容器，长内容由宿主外层 ScrollView 承载。
             Self::Form
             | Self::SchemaForm
             | Self::Descriptions
@@ -868,13 +753,11 @@ impl WidgetCatalogId {
                 WidgetCapabilities::with_overflow(OverflowStrategy::ExternalScrollView).elidable()
             }
 
-            // 6. 无内部滚动容器：带贴边翻转与几何动画的浮层。
             Self::Toast | Self::TeachingTip | Self::Tour => WidgetCapabilities::NONE
                 .elidable()
                 .flippable()
                 .animated_geometry(),
 
-            // 7. 无内部滚动容器：带贴边翻转与文本截断的弹出层/下拉触发器。
             Self::AutoSuggestBox
             | Self::CalendarDatePicker
             | Self::Cascader
@@ -890,17 +773,14 @@ impl WidgetCatalogId {
             | Self::ToggleSplitButton
             | Self::ToolTip => WidgetCapabilities::NONE.elidable().flippable(),
 
-            // 8. 无内部滚动容器：带贴边翻转的非文本浮层。
             Self::ColorPicker | Self::DatePicker | Self::Overlay | Self::TimePicker => {
                 WidgetCapabilities::NONE.flippable()
             }
 
-            // 9. 无内部滚动容器：带几何动画且文本可截断的控件。
             Self::Expander | Self::SettingsExpander | Self::SplitView | Self::SwipeControl => {
                 WidgetCapabilities::NONE.elidable().animated_geometry()
             }
 
-            // 10. 无内部滚动容器：带几何动画的交互/指示控件。
             Self::FlipView
             | Self::LoadingOverlay
             | Self::ProgressBar
@@ -911,7 +791,6 @@ impl WidgetCatalogId {
             | Self::Slider
             | Self::ToggleSwitch => WidgetCapabilities::NONE.animated_geometry(),
 
-            // 11. 无内部滚动容器：文本可截断的标准内联/提示/输入控件。
             Self::AddressBar
             | Self::AlertDialog
             | Self::AppBarButton
@@ -945,7 +824,6 @@ impl WidgetCatalogId {
             | Self::ToggleButton
             | Self::Transfer => WidgetCapabilities::NONE.elidable(),
 
-            // 12. 其余固定尺寸、画布/图形/辅助类控件。
             Self::AnnotatedScrollBar
             | Self::AppBarSeparator
             | Self::AspectRatioBox
@@ -1081,7 +959,6 @@ impl WidgetCatalogId {
         }
     }
 
-    /// 迭代所有声明了按需叠加滚动条策略（单轴或双轴）的目录标识。
     pub fn ids_with_overlay_scrollbar() -> impl Iterator<Item = Self> {
         Self::ALL
             .iter()
@@ -1089,11 +966,9 @@ impl WidgetCatalogId {
             .filter(|id| id.capabilities().overflow.uses_overlay_scrollbar())
     }
 
-    /// 该组件在三合一清单中的分类。
     #[must_use]
     pub const fn class(self) -> ControlClass {
         match self {
-            // Windows Community Toolkit 及社区生态对齐控件。
             Self::DataGrid
             | Self::Table
             | Self::GenericDataTable
@@ -1166,7 +1041,6 @@ impl WidgetCatalogId {
             | Self::LiveChartsSuite
             | Self::ShortcutKeyVisual => ControlClass::Community,
 
-            // Unbound 自有独有控件。
             Self::NodeGraph
             | Self::CanvasToolbar
             | Self::Minimap
@@ -1221,7 +1095,6 @@ impl WidgetCatalogId {
             | Self::TransferStage
             | Self::PanelStack => ControlClass::Exclusive,
 
-            // 其余全部为 WinUI 3 基准对齐控件。
             Self::ExpanderGroup
             | Self::InfoBar
             | Self::AlertDialog
@@ -1334,7 +1207,6 @@ impl WidgetCatalogId {
         }
     }
 
-    /// 该组件在 WinUI 3 生态中的具体出处项目（编译期穷举）。
     #[must_use]
     #[deny(unreachable_patterns)]
     pub const fn origin(self) -> ControlOrigin {
@@ -1357,25 +1229,21 @@ impl WidgetCatalogId {
         }
     }
 
-    /// 该目录组件的实现状态（`WidgetCatalogId` 仅收录已实现控件）。
     #[must_use]
     pub const fn status(self) -> ControlStatus {
         ControlStatus::Implemented
     }
 
-    /// 该组件在真机像素对照中的覆盖边界（编译期穷举，禁止通配符）。
     #[must_use]
     #[deny(unreachable_patterns)]
     pub const fn parity_coverage(self) -> ParityCoverage {
         match self {
-            // 1. 行级或内部合成原语（由上层完整控件承担真机对照）。
             Self::RichTextLine
             | Self::LottieVisualSource
             | Self::PipelineVisual
             | Self::RadialGradientBrush
             | Self::TransitionHelper => ParityCoverage::InternalPrimitive,
 
-            // 2. 停留在 UWP 7.x、无原生 WinUI 3 对应包的社区控件。
             Self::BladeView
             | Self::OrbitView
             | Self::SplitMenuFlyoutItem
@@ -1414,7 +1282,6 @@ impl WidgetCatalogId {
             | Self::RivePlayer
             | Self::SplashScreen => ParityCoverage::HostOrHardwareDependent,
 
-            // 3. Unbound 自有独有控件（45 项）。
             Self::NodeGraph
             | Self::CanvasToolbar
             | Self::Minimap
@@ -1469,7 +1336,6 @@ impl WidgetCatalogId {
             | Self::TransferStage
             | Self::PanelStack => ParityCoverage::ExclusiveNative,
 
-            // 4. 具备真实 WinUI 3 官方或社区 8.x NuGet 真机参考配方的控件（Baseline 70 + Community 20）。
             Self::ExpanderGroup
             | Self::InfoBar
             | Self::AlertDialog
@@ -1611,7 +1477,6 @@ impl WidgetCatalogId {
         }
     }
 
-    /// 该组件对应的 WinUI 3 官方规范名（自有独有控件返回自身显示名）。
     #[must_use]
     pub const fn winui3_name(self) -> &'static str {
         match self {
@@ -1668,7 +1533,6 @@ impl WidgetCatalogId {
             Self::TreeView => "TreeView",
             Self::ListView => "ListView",
 
-            // Community Toolkit 规范名。
             Self::DataGrid | Self::GenericDataTable => "DataGrid",
             Self::Table => "TableView",
             Self::SplitPane | Self::MultiSplit => "GridSplitter",
@@ -1680,7 +1544,6 @@ impl WidgetCatalogId {
             Self::Skeleton => "Shimmer",
             Self::ColorSwatch => "ColorPalette",
 
-            // 自有独有控件没有 WinUI 3 对应物，显示名保持自身标识。
             Self::AddressBar => "AddressBar",
             Self::AspectRatioBox => "AspectRatioBox",
             Self::AvatarGroup => "AvatarGroup",
@@ -1735,7 +1598,6 @@ impl WidgetCatalogId {
             Self::CustomViewport => "CustomViewport",
             Self::Watermark => "Watermark",
 
-            // P1：后续补齐的 WinUI 3 官方控件。
             Self::RichEditBox => "RichEditBox",
             Self::GridView => "GridView",
             Self::ListBox => "ListBox",
@@ -1749,7 +1611,6 @@ impl WidgetCatalogId {
             Self::AnnotatedScrollBar => "AnnotatedScrollBar",
             Self::ItemsView => "ItemsView",
 
-            // P2：Community Toolkit 选补控件。
             Self::RangeSelector => "RangeSelector",
             Self::RadialGauge => "RadialGauge",
             Self::OrbitView => "OrbitView",
@@ -1848,12 +1709,6 @@ impl WidgetCatalogId {
         }
     }
 
-    /// 按 WinUI 3 官方规范名（或自有控件显示名）反查目录标识。
-    ///
-    /// 同一规范名对应多个变体时返回一对一差分使用的主变体：
-    /// `Expander → Expander`、`ContentDialog → ContentDialog`、`MenuFlyout → MenuFlyout`、
-    /// `ComboBox → ComboBox`、`NavigationView → NavigationView`、`Flyout → Flyout`、
-    /// `ProgressRing → ProgressRing`、`TextBox → TextBox`、`StackPanel → StackPanel`。
     #[must_use]
     pub fn from_winui3_name(name: &str) -> Option<Self> {
         let mut found = None;
@@ -1870,7 +1725,6 @@ impl WidgetCatalogId {
         found
     }
 
-    /// 该变体是否是同名规范名的主变体（一对一差分的默认落点）。
     #[must_use]
     pub const fn is_primary_canonical(self) -> bool {
         matches!(
@@ -1894,19 +1748,16 @@ impl WidgetCatalogId {
         )
     }
 
-    /// 是否属于 WinUI 3 基准对齐控件。
     #[must_use]
     pub const fn is_baseline_aligned(self) -> bool {
         matches!(self.class(), ControlClass::Baseline)
     }
 
-    /// 是否属于 Unbound 自有独有控件。
     #[must_use]
     pub const fn is_exclusive(self) -> bool {
         matches!(self.class(), ControlClass::Exclusive)
     }
 
-    /// 按工程对齐层级筛选目录标识。
     pub fn ids_in_class(class: ControlClass) -> impl Iterator<Item = Self> {
         Self::ALL
             .iter()
@@ -1914,7 +1765,6 @@ impl WidgetCatalogId {
             .filter(move |id| id.class() == class)
     }
 
-    /// 按具体出处项目筛选目录标识。
     pub fn ids_in_origin(origin: ControlOrigin) -> impl Iterator<Item = Self> {
         Self::ALL
             .iter()
@@ -1922,7 +1772,6 @@ impl WidgetCatalogId {
             .filter(move |id| id.origin() == origin)
     }
 
-    /// 按真机像素对照覆盖边界筛选目录标识。
     pub fn ids_with_parity_coverage(coverage: ParityCoverage) -> impl Iterator<Item = Self> {
         Self::ALL
             .iter()
@@ -1931,21 +1780,15 @@ impl WidgetCatalogId {
     }
 }
 
-/// 生态规划扩充梯队（ADR-0048）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum RoadmapTier {
-    /// T1：WinUI 3 / Windows App SDK 官方未覆盖或待补齐控件。
     T1,
-    /// T2：Windows Community Toolkit 8.x & Labs 高频扩展控件。
     T2,
-    /// T3：主流开源社区项目标杆控件。
     T3,
-    /// T4：商业企业套件参考池（按业务需求评估）。
     T4,
 }
 
 impl RoadmapTier {
-    /// 梯队的稳定短标识。
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -1956,7 +1799,6 @@ impl RoadmapTier {
         }
     }
 
-    /// 梯队的简短英文显示标签。
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -1967,7 +1809,6 @@ impl RoadmapTier {
         }
     }
 
-    /// 梯队的英文说明。
     #[must_use]
     pub const fn summary(self) -> &'static str {
         match self {
@@ -1979,80 +1820,57 @@ impl RoadmapTier {
     }
 }
 
-/// 独立于 `WidgetCatalogId` 的单条未实现生态规划控件元数据（ADR-0048）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ControlRoadmapEntry {
-    /// 稳定短标识（用于路由与测试索引）。
     pub id: &'static str,
-    /// 官方或原项目规范名称。
     pub canonical_name: &'static str,
-    /// 具体出处项目。
     pub origin: ControlOrigin,
-    /// 所属 10 大功能分类。
     pub category: ControlCategory,
-    /// 扩充梯队（T1 / T2 / T3 / T4）。
     pub tier: RoadmapTier,
-    /// 一句话英文用途简述。
     pub summary: &'static str,
 }
 
 impl ControlRoadmapEntry {
-    /// 该规划条目对应的工程对齐层级。
     #[must_use]
     pub const fn class(&self) -> ControlClass {
         self.origin.default_class()
     }
 
-    /// 该规划条目的实现状态（固定为 `ControlStatus::Planned`）。
     #[must_use]
     pub const fn status(&self) -> ControlStatus {
         ControlStatus::Planned
     }
 }
 
-/// 生态规划路线表静态注册表（ADR-0048）。
-///
-/// 仅登记尚未落地为 `WidgetCatalogId` 的生态规划控件，不参与 `Stable Shape`
-/// 探针与真实发射器覆盖率门禁。
 pub struct ControlRoadmap;
 
 impl ControlRoadmap {
-    /// T1 梯队规划数量（WinUI 3 官方 40 项）。
     pub const T1_COUNT: usize = 0;
-    /// T2 梯队规划数量（Windows Community Toolkit 38 项）。
     pub const T2_COUNT: usize = 0;
-    /// T3 梯队规划数量（开源社区标杆 12 项）。
     pub const T3_COUNT: usize = 0;
 
-    /// 全量 90 项生态规划条目（T1 40 + T2 38 + T3 12）。
     pub const ALL: &'static [ControlRoadmapEntry] = &[];
 
-    /// 规划条目总数（当前为 90 项）。
     pub const COUNT: usize = Self::ALL.len();
 
-    /// 返回全部规划条目切片。
     #[must_use]
     pub const fn entries() -> &'static [ControlRoadmapEntry] {
         Self::ALL
     }
 
-    /// 按稳定标识查找规划条目。
     #[must_use]
     pub fn find_by_id(id: &str) -> Option<&'static ControlRoadmapEntry> {
         Self::ALL.iter().find(|entry| entry.id == id)
     }
 
-    /// 按扩充梯队筛选规划条目。
     pub fn by_tier(tier: RoadmapTier) -> impl Iterator<Item = &'static ControlRoadmapEntry> {
         Self::ALL.iter().filter(move |entry| entry.tier == tier)
     }
 
-    /// 按具体出处项目筛选规划条目。
     pub fn by_origin(origin: ControlOrigin) -> impl Iterator<Item = &'static ControlRoadmapEntry> {
         Self::ALL.iter().filter(move |entry| entry.origin == origin)
     }
 
-    /// 按功能分类筛选规划条目。
     pub fn by_category(
         category: ControlCategory,
     ) -> impl Iterator<Item = &'static ControlRoadmapEntry> {

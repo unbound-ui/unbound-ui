@@ -1,5 +1,3 @@
-//! 外部拖入自动托管毛玻璃 HUD、宿主覆写钩子、5 语言标签与异步类型探测集成回归测试（#1791）。
-
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -96,11 +94,9 @@ fn managed_external_drag_hud_renders_acrylic_backdrop_and_upgrades_after_async_p
     }));
     rt.set_external_drag_wake_handle(wake);
 
-    // 初始无外部拖拽：无托管 HUD、无毛玻璃背板请求。
     let _ = rt.step_logic_frame(0.016);
     assert!(rt.scene().backdrops.is_empty());
 
-    // 外部拖入悬停：默认自动托管 HUD 立即渲染亚克力背板请求。
     let _ = rt.notify_inbound_drag_event(InboundDragEvent {
         phase: InboundDragPhase::Hover,
         pos: Some((160.0, 120.0)),
@@ -116,7 +112,6 @@ fn managed_external_drag_hud_renders_acrylic_backdrop_and_upgrades_after_async_p
     );
     assert_eq!(rt.scene().backdrops[0].preset, AcrylicPreset::Transient);
 
-    // 等待后台异步探测完成并通过 WakeHandle 唤醒。
     let probe = rt.external_drag_probe_handle();
     let start = Instant::now();
     loop {
@@ -128,7 +123,6 @@ fn managed_external_drag_hud_renders_acrylic_backdrop_and_upgrades_after_async_p
     }
     assert!(wake_hits.load(Ordering::Acquire) >= 1);
 
-    // 探测完成后 HUD 升级为精确的文件夹语义文案。
     let (spec, _) = rt
         .active_managed_external_drag_hud_spec()
         .expect("managed HUD spec must be active");
@@ -136,7 +130,6 @@ fn managed_external_drag_hud_renders_acrylic_backdrop_and_upgrades_after_async_p
     assert_eq!(layout.primary_label, "Folder: ProjectAssets");
     assert_eq!(layout.tone, DragHudTone::Copy);
 
-    // 切换语言后自动复用 5 语言工厂。
     let _ = rt.set_locale("zh-CN");
     let (zh_spec, _) = rt
         .active_managed_external_drag_hud_spec()
@@ -145,7 +138,6 @@ fn managed_external_drag_hud_renders_acrylic_backdrop_and_upgrades_after_async_p
     assert!(zh_layout.primary_label.contains("ProjectAssets"));
     assert_ne!(zh_layout.primary_label, "Folder: ProjectAssets");
 
-    // 离开后自动清除托管 HUD 与毛玻璃背板请求。
     let _ = rt.notify_inbound_drag_event(InboundDragEvent::leave());
     let _ = rt.step_logic_frame(0.016);
     assert!(rt.scene().backdrops.is_empty());
@@ -165,7 +157,6 @@ fn host_override_hook_customizes_target_reject_reason_and_suppression() {
         ..InboundDragEvent::default()
     });
 
-    // 1. 宿主覆写目标区域文案。
     let (spec, _) = rt
         .active_managed_external_drag_hud_spec()
         .expect("active managed HUD");
@@ -173,7 +164,6 @@ fn host_override_hook_customizes_target_reject_reason_and_suppression() {
     assert_eq!(layout.primary_label, "Link: example.com/guide");
     assert_eq!(layout.secondary_label.as_deref(), Some("Assets Folder"));
 
-    // 2. 宿主覆写拒绝原因：自动切换为 Blocked 色调并展示拒绝原因。
     rt.state_mut().override_reject = Some("Unsupported payload for this target".to_owned());
     let (blocked_spec, _) = rt
         .active_managed_external_drag_hud_spec()
@@ -186,13 +176,11 @@ fn host_override_hook_customizes_target_reject_reason_and_suppression() {
     );
     assert_eq!(blocked_layout.tone, DragHudTone::Blocked);
 
-    // 3. 宿主抑制默认托管 HUD。
     rt.state_mut().suppress_hud = true;
     assert!(rt.active_managed_external_drag_hud_spec().is_none());
     let _ = rt.step_logic_frame(0.016);
     assert!(rt.scene().backdrops.is_empty());
 
-    // 4. 提权悬停模式自动展示 ElevatedGenericImport。
     rt.state_mut().suppress_hud = false;
     rt.state_mut().override_reject = None;
     let _ = rt.notify_elevated_drag_hover(true, Some(Vec2::new(120.0, 90.0)), (120, 90));
@@ -223,13 +211,9 @@ fn set_waker_wires_external_drag_probe_and_poll_async_dirties_stationary_hover()
 
     let mut rt = AppRuntime::new(ManagedHudTestApp, Vec2::new(800.0, 600.0));
     let wake_hits = Arc::new(AtomicUsize::new(0));
-    // 仅调用生产入口 `set_waker`，绝不手动调用 `set_external_drag_wake_handle`。
     rt.set_waker(Arc::new(CountingWaker(Arc::clone(&wake_hits))));
     let _ = rt.step_logic_frame(0.016);
 
-    // 静止悬停：不再发送后续鼠标移动事件。
-    // 注意：此处不提前调用 `step_logic_frame`——`frame()` 开头会自动执行 `poll_async()`，
-    // 若后台探盘线程先于该帧完成，会提前消费当前世代号，导致后续显式 `poll_async()` 幂等返回 `NONE`。
     let _ = rt.notify_inbound_drag_event(InboundDragEvent {
         phase: InboundDragPhase::Hover,
         pos: Some((160.0, 120.0)),
@@ -258,7 +242,6 @@ fn set_waker_wires_external_drag_probe_and_poll_async_dirties_stationary_hover()
         dirty.contains(DirtyFlags::LAYOUT) && dirty.contains(DirtyFlags::PAINT),
         "poll_async must mark LAYOUT|PAINT dirty when stationary hover probe completes, got {dirty:?}"
     );
-    // 同一探测世代已被消费，重复调用 `poll_async()` 必须幂等返回 `DirtyFlags::NONE`，避免冗余重绘。
     assert_eq!(
         rt.poll_async(),
         DirtyFlags::NONE,
@@ -278,7 +261,6 @@ fn dual_track_carrier_uses_in_window_acrylic_overlay_and_falls_back_to_transluce
     let mut rt = AppRuntime::new(ManagedHudTestApp, Vec2::new(800.0, 600.0));
     let _ = rt.step_logic_frame(0.016);
 
-    // 1. 光标位于主窗视口内：走主窗内联浮层（LayerTier::TopMost + 零命中穿透），产出真实亚克力背板模糊。
     let _ = rt.notify_inbound_drag_event(InboundDragEvent {
         phase: InboundDragPhase::Hover,
         pos: Some((200.0, 180.0)),
@@ -312,7 +294,6 @@ fn dual_track_carrier_uses_in_window_acrylic_overlay_and_falls_back_to_transluce
         "in-window hover must not spawn GhostPurpose::DragProxy"
     );
 
-    // 2. 光标拖出至主窗视口外：切换至 GhostPurpose::DragProxy，主窗内联浮层与背板模糊归零。
     let _ = rt.notify_inbound_drag_event(InboundDragEvent {
         phase: InboundDragPhase::Hover,
         pos: Some((920.0, 180.0)),
@@ -343,7 +324,6 @@ fn dual_track_carrier_uses_in_window_acrylic_overlay_and_falls_back_to_transluce
         })
         .expect("out-of-window hover must emit SyncDragProxyComposite for GhostPurpose::DragProxy");
 
-    // 3. 在透明 GhostPurpose::DragProxy 运行时内渲染该内容：必须降级为 SurfaceStyle::Translucent（0 Acrylic backdrop）。
     let mut ghost_rt = AppRuntime::new(ManagedHudTestApp, Vec2::new(320.0, 80.0));
     ghost_rt.set_drag_proxy_content(Some(ghost_content));
     let _ = ghost_rt.step_logic_frame(0.016);
@@ -356,7 +336,6 @@ fn dual_track_carrier_uses_in_window_acrylic_overlay_and_falls_back_to_transluce
         "GhostPurpose::DragProxy must still render translucent HUD primitives"
     );
 
-    // 4. 光标移回主窗视口内：自动关闭幽灵窗并恢复主窗内联亚克力浮层。
     let _ = rt.notify_inbound_drag_event(InboundDragEvent {
         phase: InboundDragPhase::Hover,
         pos: Some((300.0, 220.0)),
@@ -394,7 +373,6 @@ fn empty_hover_payload_degrades_safely_and_cancels_stale_file_probe() {
     });
     let _ = rt.step_logic_frame(0.016);
 
-    // 切到空载荷悬停（例如 Linux Wayland/X11 FileHover 空路径列表）：必须安全降级并取消旧探盘。
     let _ = rt.notify_inbound_drag_event(InboundDragEvent {
         phase: InboundDragPhase::Hover,
         pos: Some((180.0, 160.0)),

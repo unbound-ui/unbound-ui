@@ -1,12 +1,3 @@
-//! 应用外壳与展厅通用高阶组件：统一图标槽、图标按钮、品牌徽标、特性卡片与首屏横幅。
-//!
-//! 本模块将原本内联在 `apps/showcase` 中的外壳与展厅视觉图元下沉为标准控件层组件，
-//! 满足三大核心契约：
-//! 1. **跨状态图元数量恒定**：悬停、按压、聚焦与选中仅修改图元字段（颜色槽位或透明度），绝不增删图元。
-//! 2. **纯语义令牌着色**：所有表面、描边、图标与字形均引用 [`Token`]，主题切换零上传开销。
-//! 3. **统一图标管线**：图标意图统一以 [`IconDrawCommand`] 写入 `WidgetOutput::icons`，由宿主经
-//!    共享 `IconAtlas` 与 [`crate::IconEmitContext`] 按 1:1 物理像素光栅化（ADR-0078）。
-
 use std::sync::Arc;
 
 use accesskit::Role;
@@ -37,60 +28,49 @@ use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 跨控件统一图标变体（支持无图标或任意 [`IconSource`]，ADR-0078）。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum WidgetIcon {
-    /// 不渲染图标。
     #[default]
     None,
-    /// 任意统一图标源（覆盖全部 8 大图标形态，ADR-0078）。
     Source(IconSource),
 }
 
 impl WidgetIcon {
-    /// 以内置 [`FluentIcon`] 构造统一图标。
     #[must_use]
     pub const fn fluent(icon: FluentIcon) -> Self {
         Self::Source(IconSource::fluent(icon))
     }
 
-    /// 以内置多色渐变 [`FluentColorIcon`] 构造统一图标。
     #[must_use]
     pub const fn fluent_color(icon: FluentColorIcon) -> Self {
         Self::Source(IconSource::fluent_color(icon))
     }
 
-    /// 以内置双色语义预设构造 [`IconSource`] 形式的统一图标。
     #[must_use]
     pub const fn duotone_source(preset: DuotonePreset) -> Self {
         Self::Source(IconSource::duotone(preset))
     }
 
-    /// 以受限声明式自定义多图层刚体 [`CustomIconRig`] 构造统一图标。
     #[must_use]
     pub fn custom_rig(rig: impl Into<Arc<CustomIconRig>>) -> Self {
         Self::Source(IconSource::rig(rig))
     }
 
-    /// 以外部 Bindless 纹理句柄或槽位号构造统一图标。
     #[must_use]
     pub const fn external_texture(slot: u64) -> Self {
         Self::Source(IconSource::external_texture(slot))
     }
 
-    /// 从直通 Alpha RGBA8 像素缓冲构造统一全彩图像图标。
     #[must_use]
     pub fn inline_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Self {
         Self::Source(IconSource::inline_rgba(width, height, rgba))
     }
 
-    /// 以任意 [`IconSource`] 构造统一图标。
     #[must_use]
     pub const fn source(source: IconSource) -> Self {
         Self::Source(source)
     }
 
-    /// 若当前图标源指向外部纹理句柄或 GPU 槽位，返回其原始 `u64` 值。
     #[must_use]
     pub const fn external_texture_slot(&self) -> Option<u64> {
         match self {
@@ -143,10 +123,8 @@ impl From<Arc<CustomIconRig>> for WidgetIcon {
     }
 }
 
-/// Default optical size (logical px) for bottom-right overlay badges on 16px icons.
 pub const ICON_BADGE_SIZE: f32 = 9.0;
 
-/// Compute the bottom-right overlay badge rect strictly contained within `icon_rect`.
 #[must_use]
 pub fn icon_badge_rect(icon_rect: Rect) -> Rect {
     let side = ICON_BADGE_SIZE
@@ -160,7 +138,6 @@ pub fn icon_badge_rect(icon_rect: Rect) -> Rect {
     )
 }
 
-/// Emit a full-opacity (`1.0`) overlay badge at the bottom-right corner of `icon_rect`.
 pub fn push_icon_badge_command(
     badge: Option<(FluentIcon, Option<Token>)>,
     icon_rect: Rect,
@@ -193,7 +170,6 @@ pub fn push_icon_badge_command(
     ));
 }
 
-/// Convert a [`WidgetIcon`] into a deferred icon draw command with full opacity (`1.0`).
 pub fn push_widget_icon_command(
     icon: &WidgetIcon,
     container_rect: Rect,
@@ -215,7 +191,6 @@ pub fn push_widget_icon_command(
     );
 }
 
-/// 判断图标源是否命中悬停单次旋转类解析 Rig（`Refresh`/`RotateCw`/`Sync`，按 `PlayOnce` 播一圈，严禁 M4 悬停循环）。
 #[must_use]
 pub const fn is_hover_one_shot_spin_rig(source: &IconSource) -> bool {
     match source {
@@ -235,7 +210,6 @@ pub const fn is_hover_one_shot_spin_rig(source: &IconSource) -> bool {
     }
 }
 
-/// 判断图标源是否命中精选 M3 悬停动作 Rig（Tier B 刚体拆层、自定义 Rig、双色预设 Rig 或悬停单次旋转/眨眼/轻弹，不含 M4 持续循环）。
 #[must_use]
 pub const fn is_m3_hover_motion_rig(source: &IconSource) -> bool {
     match source {
@@ -266,7 +240,6 @@ pub const fn is_m3_hover_motion_rig(source: &IconSource) -> bool {
     }
 }
 
-/// 构造受 `disabled` 抑制的静默 M0 绑定（保持槽位存在以满足 Stable Shape）。
 #[must_use]
 pub const fn icon_motion_disabled_m0(slot_id: u16, trigger_node: Option<u64>) -> IconMotionBinding {
     let binding = IconMotionBinding::new(
@@ -281,7 +254,6 @@ pub const fn icon_motion_disabled_m0(slot_id: u16, trigger_node: Option<u64>) ->
     }
 }
 
-/// 为高频重复行/菜单快捷/标签关闭小按钮构造 M1 硬封顶绑定（悬停强制 `EnterDelayToken::Intent`，按压零延迟）。
 #[must_use]
 pub const fn icon_motion_m1_dense(
     slot_id: u16,
@@ -313,7 +285,6 @@ pub const fn icon_motion_m1_dense(
     }
 }
 
-/// 为标准交互按钮/顶层导航/内嵌按钮构造 M3 封顶绑定（未命中 Rig 且走默认 `Lift` 时按 M2 幅度求值）。
 #[must_use]
 pub fn icon_motion_action(
     slot_id: u16,
@@ -335,7 +306,6 @@ pub fn icon_motion_action(
     let is_hover_spin = is_hover_one_shot_spin_rig(source);
     let is_m3 = is_m3_hover_motion_rig(source);
     let (duration, easing) = if let IconSource::Rig(rig) = source {
-        // 自定义刚体优先读取 `preferred_duration()`，缺失时回退 M3 基线 `Expressive (400ms)`，并经槽位档位硬钳制。
         let preferred = rig
             .preferred_duration()
             .unwrap_or(DurationToken::Expressive);
@@ -387,7 +357,6 @@ pub fn icon_motion_action(
     }
 }
 
-/// 为展开/折叠/下拉箭头与状态切换图标构造 M2 `StateMorph` 绑定（`disabled` 归零 M0）。
 #[must_use]
 pub const fn icon_motion_state_morph(
     slot_id: u16,
@@ -413,7 +382,6 @@ pub const fn icon_motion_state_morph(
     }
 }
 
-/// 为真实业务进行态构造 M4 `ActiveStateLoop` 绑定（严禁绑定悬停，`disabled` 归零 M0）。
 #[must_use]
 pub const fn icon_motion_active_loop(
     slot_id: u16,
@@ -435,7 +403,6 @@ pub const fn icon_motion_active_loop(
     }
 }
 
-/// Convert a [`WidgetIcon`] into a deferred icon draw command with explicit opacity in `0.0..=1.0`.
 #[allow(clippy::too_many_arguments)]
 pub fn push_widget_icon_command_with_opacity(
     icon: &WidgetIcon,
@@ -460,7 +427,6 @@ pub fn push_widget_icon_command_with_opacity(
     );
 }
 
-/// Convert a [`WidgetIcon`] into a deferred icon draw command with optional [`IconMotionBinding`].
 #[expect(clippy::too_many_arguments)]
 pub fn push_widget_icon_command_with_motion(
     icon: &WidgetIcon,
@@ -485,7 +451,6 @@ pub fn push_widget_icon_command_with_motion(
     );
 }
 
-/// Convert a [`WidgetIcon`] into a deferred icon draw command with explicit opacity and optional [`IconMotionBinding`].
 #[expect(clippy::too_many_arguments)]
 pub fn push_widget_icon_command_with_motion_and_opacity(
     icon: &WidgetIcon,
@@ -513,7 +478,6 @@ pub fn push_widget_icon_command_with_motion_and_opacity(
     icons.push(cmd);
 }
 
-/// 为 [`WidgetIcon`] 构造 M2/M3 功能动作绑定（当 `icon` 为 [`WidgetIcon::None`] 时返回 `None`）。
 #[must_use]
 pub fn widget_icon_motion_action(
     icon: &WidgetIcon,
@@ -538,23 +502,16 @@ pub fn widget_icon_motion_action(
     ))
 }
 
-/// 纯装饰性的 [`FluentIcon`] 控件描述符。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ShellIconDesc {
-    /// 图标种类。
     pub icon: FluentIcon,
-    /// 尺寸（正方形边长）。
     pub size: f32,
-    /// 前景颜色令牌。
     pub color: Token,
-    /// 兼容保留的背景色令牌字段。
     pub background: Token,
-    /// 绘制深度。
     pub z: u16,
 }
 
 impl ShellIconDesc {
-    /// 创建默认 20px 的矢量图标描述符。
     #[must_use]
     pub const fn new(icon: FluentIcon) -> Self {
         Self {
@@ -566,21 +523,18 @@ impl ShellIconDesc {
         }
     }
 
-    /// 设置图标正方形尺寸。
     #[must_use]
     pub const fn size(mut self, size: f32) -> Self {
         self.size = size;
         self
     }
 
-    /// 设置图标颜色令牌。
     #[must_use]
     pub const fn color(mut self, color: Token) -> Self {
         self.color = color;
         self
     }
 
-    /// 设置图标背景色令牌。
     #[must_use]
     pub const fn background(mut self, background: Token) -> Self {
         self.background = background;
@@ -620,31 +574,20 @@ impl UiWidget for ShellIconDesc {
     }
 }
 
-/// 可点击的矢量图标按钮描述符（与 Showcase `widgets::icon_button` 像素与跨度契约完全一致）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct IconButtonDesc {
-    /// 边界矩形（声明式模式下由布局引擎填充）。
     pub rect: Rect,
-    /// 统一图标槽位（支持 `FluentIcon`、`FluentColorIcon`、`DuotonePreset` 等）。
     pub icon: WidgetIcon,
-    /// 无障碍标签。
     pub label: String,
-    /// 是否处于激活/选中状态。
     pub selected: bool,
-    /// 按钮宽高（声明式固有尺寸）。
     pub size: f32,
-    /// 圆角半径。
     pub radius: f32,
-    /// 兼容保留的背景色令牌字段。
     pub background: Token,
-    /// 绘制深度。
     pub z: u16,
-    /// 图标交互微动效覆写模式（默认 [`IconMotionOverride::Default`]）。
     pub icon_motion: IconMotionOverride,
 }
 
 impl IconButtonDesc {
-    /// 创建带图标与无障碍标签的图标按钮。
     #[must_use]
     pub fn new(icon: impl Into<WidgetIcon>, label: impl Into<String>) -> Self {
         Self {
@@ -660,35 +603,30 @@ impl IconButtonDesc {
         }
     }
 
-    /// 设置显式矩形。
     #[must_use]
     pub const fn with_rect(mut self, rect: Rect) -> Self {
         self.rect = rect;
         self
     }
 
-    /// 设置激活选中状态。
     #[must_use]
     pub const fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
         self
     }
 
-    /// 设置固有方形边长。
     #[must_use]
     pub const fn size(mut self, size: f32) -> Self {
         self.size = size;
         self
     }
 
-    /// 设置圆角半径。
     #[must_use]
     pub const fn radius(mut self, radius: f32) -> Self {
         self.radius = radius;
         self
     }
 
-    /// 覆写图标交互微动效模式（默认 [`IconMotionOverride::Default`]）。
     #[must_use]
     pub const fn with_icon_motion(mut self, icon_motion: IconMotionOverride) -> Self {
         self.icon_motion = icon_motion;
@@ -696,7 +634,6 @@ impl IconButtonDesc {
     }
 }
 
-/// 发射图标按钮（底色胶囊 + 延迟图标指令 + 焦点环，图元与图标指令数量在所有状态间恒定）。
 #[must_use]
 pub fn emit_icon_button(node: u64, desc: &IconButtonDesc, control: ControlState) -> WidgetOutput {
     let mut primitives = Vec::with_capacity(2);
@@ -795,10 +732,7 @@ impl UiWidget for IconButtonDesc {
         event: &WidgetInputEvent,
         _ctx: &WidgetReduceCtx,
     ) -> WidgetReduceOutcome {
-        let consumed = {
-            // 吞掉按压事件以防止在标题栏内使用时误触发窗口拖拽。
-            matches!(event, WidgetInputEvent::PointerDown { .. })
-        };
+        let consumed = { matches!(event, WidgetInputEvent::PointerDown { .. }) };
         WidgetReduceOutcome::from_consumed(consumed)
     }
 
@@ -816,23 +750,16 @@ impl UiWidget for IconButtonDesc {
     }
 }
 
-/// 顶部栏品牌徽标控件（Showcase 左上角带微光阴影的圆角品牌色方块与中心字母）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppBrandBadgeDesc {
-    /// 边界矩形。
     pub rect: Rect,
-    /// 中心单字母或简短符号（如 `"U"` 或 `"C"`）。
     pub symbol: String,
-    /// 边长尺寸。
     pub size: f32,
-    /// 圆角半径。
     pub radius: f32,
-    /// 绘制深度。
     pub z: u16,
 }
 
 impl AppBrandBadgeDesc {
-    /// 创建带 `symbol` 的品牌徽标。
     #[must_use]
     pub fn new(symbol: impl Into<String>) -> Self {
         Self {
@@ -844,14 +771,12 @@ impl AppBrandBadgeDesc {
         }
     }
 
-    /// 设置显式尺寸。
     #[must_use]
     pub const fn size(mut self, size: f32) -> Self {
         self.size = size;
         self
     }
 
-    /// 设置圆角半径。
     #[must_use]
     pub const fn radius(mut self, radius: f32) -> Self {
         self.radius = radius;
@@ -859,7 +784,6 @@ impl AppBrandBadgeDesc {
     }
 }
 
-/// 发射顶部栏品牌徽标。
 #[must_use]
 pub fn emit_brand_badge(desc: &AppBrandBadgeDesc, symbol_glyphs: &[GlyphQuad]) -> WidgetOutput {
     let mut primitives = Vec::with_capacity(2 + symbol_glyphs.len());
@@ -920,41 +844,22 @@ impl UiWidget for AppBrandBadgeDesc {
     }
 }
 
-/// 展厅特性/能力卡片描述符（下沉自 Showcase `pages/home.rs::capability_grid`）。
-///
-/// 包含：
-/// - 8px 圆角与 4px 阴影的卡片表面（悬停时高亮为 `Token::CONTROL_HOVER`）；
-/// - 左上角 `36x36` T0 中性圆角图标底座 + 居中 [`FluentIcon`]；
-/// - 标题与副标题；
-/// - 右侧可选徽标或 `→` 跳转箭头。
 #[derive(Clone, Debug, PartialEq)]
 pub struct FeatureCardDesc {
-    /// 卡片边界矩形。
     pub rect: Rect,
-    /// 标题。
     pub title: String,
-    /// 副标题描述。
     pub subtitle: String,
-    /// 左侧矢量图标。
     pub icon: FluentIcon,
-    /// 图标前景强调色令牌。
     pub accent_fg: Token,
-    /// 图标底座底色令牌。
     pub accent_bg: Token,
-    /// 是否处于激活选中状态。
     pub selected: bool,
-    /// 卡片高度（由布局层写入，声明式挂载时作为固有高度）。
     pub height: f32,
-    /// 卡片圆角半径。
     pub radius: f32,
-    /// 绘制深度。
     pub z: u16,
-    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
     pub surface_override: Option<SurfaceOverride>,
 }
 
 impl FeatureCardDesc {
-    /// 创建特性卡片描述符（默认 T0 中性图标底座与 8px 圆角）。
     #[must_use]
     pub fn new(title: impl Into<String>, subtitle: impl Into<String>, icon: FluentIcon) -> Self {
         Self {
@@ -972,28 +877,24 @@ impl FeatureCardDesc {
         }
     }
 
-    /// 设置显式矩形。
     #[must_use]
     pub const fn with_rect(mut self, rect: Rect) -> Self {
         self.rect = rect;
         self
     }
 
-    /// 设置卡片高度。
     #[must_use]
     pub const fn height(mut self, height: f32) -> Self {
         self.height = height;
         self
     }
 
-    /// 设置卡片圆角半径。
     #[must_use]
     pub const fn radius(mut self, radius: f32) -> Self {
         self.radius = radius;
         self
     }
 
-    /// 显式指定图标前景与底座色令牌。
     #[must_use]
     pub const fn accent(mut self, foreground: Token, background: Token) -> Self {
         self.accent_fg = foreground;
@@ -1001,7 +902,6 @@ impl FeatureCardDesc {
         self
     }
 
-    /// 按语义色系快捷设置图标底座（底座取浅色填充，图标取饱和文本色）。
     #[must_use]
     pub fn tone(mut self, tone: BadgeVariant) -> Self {
         self.accent_fg = tone.text();
@@ -1009,21 +909,18 @@ impl FeatureCardDesc {
         self
     }
 
-    /// 设置选中高亮态。
     #[must_use]
     pub const fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
         self
     }
 
-    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
     #[must_use]
     pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
         self.surface_override = Some(surface_override);
         self
     }
 
-    /// 左上角 `36x36` 图标底座矩形。
     #[must_use]
     pub fn icon_box_rect(&self) -> Rect {
         Rect::new(
@@ -1034,7 +931,6 @@ impl FeatureCardDesc {
         )
     }
 
-    /// 标题文本矩形（右侧留出 28px 箭头净空）。
     #[must_use]
     pub fn title_rect(&self) -> Rect {
         Rect::new(
@@ -1045,7 +941,6 @@ impl FeatureCardDesc {
         )
     }
 
-    /// 副标题文本矩形（可排版在卡片剩余高度内，右侧同样留出箭头净空）。
     #[must_use]
     pub fn subtitle_rect(&self) -> Rect {
         Rect::new(
@@ -1056,7 +951,6 @@ impl FeatureCardDesc {
         )
     }
 
-    /// 右下角跳转箭头矩形。
     #[must_use]
     pub fn arrow_rect(&self) -> Rect {
         Rect::new(
@@ -1068,7 +962,6 @@ impl FeatureCardDesc {
     }
 }
 
-/// 发射特性卡片。
 #[must_use]
 pub fn emit_feature_card(
     node: u64,
@@ -1090,7 +983,6 @@ pub fn emit_feature_card(
     let mut payloads = Vec::with_capacity(title_glyphs.len() + subtitle_glyphs.len());
     let mut icons = Vec::with_capacity(2);
 
-    // 卡片主体表面（统一经 SurfaceChrome::card 解析，ADR-0085）：保留静态恒宽 1.0px 结构边。
     let mut chrome = SurfaceChrome::card(desc.rect, desc.z)
         .with_node(node)
         .with_radius(desc.radius)
@@ -1100,7 +992,6 @@ pub fn emit_feature_card(
     if fill != Token::CARD_BG {
         chrome = chrome.with_fill_token(fill);
     }
-    // 动态选中选框在卡片结构边外侧纯外扩绘制，未选中时保持透明槽位。
     let outline_idx = primitives.len();
     primitives.push(outset_outline(
         desc.rect,
@@ -1118,7 +1009,6 @@ pub fn emit_feature_card(
         crate::OutlineWidthRole::LightFocus,
     )];
 
-    // 左上角 36x36 圆角图标底座 + 居中统一图标指令
     let icon_box = desc.icon_box_rect();
     primitives.push(surface(icon_box, 4.0, desc.accent_bg, desc.z + 1));
     icons.push(IconDrawCommand::centered(
@@ -1128,7 +1018,6 @@ pub fn emit_feature_card(
         IconRenderOptions::new(desc.accent_fg).with_z(desc.z + 2),
     ));
 
-    // 标题与副标题字形
     glyphs(
         title_glyphs,
         Token::TEXT_PRIMARY,
@@ -1144,7 +1033,6 @@ pub fn emit_feature_card(
         &mut payloads,
     );
 
-    // 右下角导航箭头
     let arrow_box = desc.arrow_rect();
     icons.push(IconDrawCommand::centered(
         IconSource::fluent(FluentIcon::ArrowRight),
@@ -1153,7 +1041,6 @@ pub fn emit_feature_card(
         IconRenderOptions::new(Token::PRIMARY).with_z(desc.z + 2),
     ));
 
-    // 焦点环
     let focus_visual =
         (control.focus_visible).then(|| crate::FocusVisualSpec::standard(desc.rect, desc.radius));
 
@@ -1216,8 +1103,6 @@ impl UiWidget for FeatureCardDesc {
         desc.rect = rect;
         let title_rect = desc.title_rect();
         let subtitle_rect = desc.subtitle_rect();
-        // 单行排版不换行也不裁切，超出矩形宽度的文案会直接压到右下角箭头上；
-        // 这里先按可用宽度做省略号截断，保证任何语言的文案都不会溢出版面。
         let title = ellipsize(text_ctx, &desc.title, 14.0, 600, title_rect.width());
         let subtitle = ellipsize(text_ctx, &desc.subtitle, 12.0, 400, subtitle_rect.width());
         let title_glyphs =
@@ -1234,10 +1119,6 @@ impl UiWidget for FeatureCardDesc {
     }
 }
 
-/// 把单行文案截断到 `max_width` 以内，超出时以省略号收尾。
-///
-/// [`TextCtx::shape_line`] 只负责按矩形原点排版，不做换行与裁剪；控件需要这层
-/// 宽度约束才能保证长文案不会覆盖同一行右侧的装饰图元。
 fn ellipsize(
     text_ctx: &mut TextCtx<'_>,
     text: &str,
@@ -1269,14 +1150,9 @@ fn ellipsize(
     out
 }
 
-/// 首屏渐变光斑与贝塞尔丝带装饰背景控件（下沉自 Showcase `pages/home.rs::hero`）。
-///
-/// 挂载为绝对定位背景层时，可在上方自由组合声明式标题、胶囊徽标与 `OnHero` 按钮。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct HeroBackdropDesc {
-    /// 圆角半径。
     pub radius: f32,
-    /// 绘制深度。
     pub z: u16,
 }
 
@@ -1287,21 +1163,18 @@ impl Default for HeroBackdropDesc {
 }
 
 impl HeroBackdropDesc {
-    /// 创建首屏横幅装饰背景描述符。
     #[must_use]
     pub const fn new(radius: f32) -> Self {
         Self { radius, z: 120 }
     }
 }
 
-/// 在 `rect` 内发射 Showcase 首屏渐变光斑与 4 条装饰贝塞尔丝带。
 #[must_use]
 pub fn emit_hero_backdrop(rect: Rect, desc: &HeroBackdropDesc) -> WidgetOutput {
     let mut primitives = Vec::with_capacity(8);
     let mut payloads = Vec::with_capacity(4);
     let z = desc.z;
 
-    // 1. 品牌渐变主底色表面
     primitives.push(outlined(
         rect,
         desc.radius,
@@ -1312,7 +1185,6 @@ pub fn emit_hero_backdrop(rect: Rect, desc: &HeroBackdropDesc) -> WidgetOutput {
         z,
     ));
 
-    // 2. 右侧柔和大光斑（控制在 rect 内部或柔和贴边）
     let blob1_w = (rect.size.x * 0.46).max(80.0);
     let blob1_h = (rect.size.y * 0.88).max(40.0);
     let blob1 = Rect::new(
@@ -1333,7 +1205,6 @@ pub fn emit_hero_backdrop(rect: Rect, desc: &HeroBackdropDesc) -> WidgetOutput {
     );
     primitives.push(surface(blob2, blob2_h * 0.5, Token::SECONDARY, z + 2));
 
-    // 3. 右下角 4 条解析贝塞尔装饰丝带
     for index in 0..4 {
         let f = index as f32;
         let p0 = [
@@ -1663,14 +1534,12 @@ mod tests {
                 &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
             );
 
-            // 悬停态底色胶囊切换为 CONTROL_HOVER，禁用态抑制底色为 NONE。
             assert_eq!(idle.primitives[0].fill_token_or_uv, none_raw);
             assert_eq!(hovered.primitives[0].fill_token_or_uv, hover_raw);
             assert_eq!(disabled.primitives[0].fill_token_or_uv, none_raw);
             assert!(disabled.hit.is_none());
             assert!(!disabled.focusable);
 
-            // 解析后的单色图标字形在默认态使用 TEXT_PRIMARY，在禁用态切换为 TEXT_DISABLED。
             let idle_icon = idle
                 .primitives
                 .iter()
@@ -1801,7 +1670,6 @@ mod tests {
         assert_eq!(out.surfaces.len(), 1);
         assert_eq!(out.surfaces[0].role, crate::SurfaceRole::Card);
 
-        // Acrylic：0 常驻模糊 Pass + 由令牌自带 alpha（ADR-0128 图元 opacity 为 1.0，不再叠加 1px 顶部微高光白线）
         let mut acrylic = crate::SceneCollector::new(0);
         acrylic.set_surface_context(crate::SurfaceContext::default().with_supports_backdrop(true));
         acrylic.push(50, out.clone());
@@ -1815,7 +1683,6 @@ mod tests {
                 .all(|p| p.fill_token_or_uv != u32::from(Token::FLYOUT_STROKE.raw()))
         );
 
-        // Flat：阴影归零 + 全不透明
         let mut flat = crate::SceneCollector::new(0);
         flat.set_surface_context(crate::SurfaceContext {
             theme: unbound_theme::ThemeKind::Dark,
@@ -1829,7 +1696,6 @@ mod tests {
         assert_eq!(flat.primitives[0].shadow_blur, 0);
         assert_eq!(flat.primitives[0].opacity(), 1.0);
 
-        // 卡片通过 SurfaceOverride::Style(Flat) 局部锁定扁平样式：不受全局 Acrylic 影响且阴影归零
         let flat_override_desc =
             desc.with_surface_override(SurfaceOverride::Style(crate::SurfaceStyle::Flat));
         let flat_override_out =
@@ -1853,7 +1719,6 @@ mod tests {
         let idle_out = emit_feature_card(52, &idle_desc, ControlState::default(), &[], &[]);
         let sel_out = emit_feature_card(53, &selected_desc, ControlState::default(), &[], &[]);
 
-        // 选中态与空闲态保持相同的静态 1.0px 结构边，绝不向内增厚。
         assert_eq!(idle_out.surfaces[0].border_width_override, Some(1.0));
         assert_eq!(sel_out.surfaces[0].border_width_override, Some(1.0));
         assert_eq!(
@@ -1862,7 +1727,6 @@ mod tests {
         );
         assert_eq!(idle_out.primitives.len(), sel_out.primitives.len());
 
-        // 选中态选框为纯外扩 PrimType::Stroke，内沿紧贴卡片外边界。
         let outline = sel_out
             .primitives
             .iter()
@@ -1971,7 +1835,6 @@ mod tests {
         };
 
         let rect = Rect::new(0.0, 0.0, 32.0, 32.0);
-        // 1. 标准交互按钮统一 M3 封顶，默认按 `default_motion_profile()` 派生生命周期
         let normal_desc = IconButtonDesc::new(FluentIcon::MoreHorizontal, "More").with_rect(rect);
         let normal_out = emit_icon_button(1, &normal_desc, ControlState::default());
         let normal_binding = normal_out.icons[0]
@@ -1988,7 +1851,6 @@ mod tests {
             }
         ));
 
-        // Home 默认走 Bounce（首尾归零单程包络 -> PlayOnce），RotateCcw 默认走 Spin CCW（PlayOnce）
         for icon in [FluentIcon::Home, FluentIcon::RotateCcw] {
             let desc = IconButtonDesc::new(icon, "Action").with_rect(rect);
             let out = emit_icon_button(11, &desc, ControlState::default());
@@ -2019,7 +1881,6 @@ mod tests {
             }
         ));
 
-        // Refresh / RotateCw / Sync 放行悬停单次旋转（M3 OneShot），仍严禁升级为 M4 悬停循环
         for spin_icon in [FluentIcon::Refresh, FluentIcon::RotateCw, FluentIcon::Sync] {
             let spin_src = IconSource::fluent(spin_icon);
             assert!(is_m3_hover_motion_rig(&spin_src));
@@ -2037,7 +1898,6 @@ mod tests {
             ));
         }
 
-        // DuotonePreset 与 CustomIconRig 均放行 M3 悬停 Rig 判定
         assert!(is_m3_hover_motion_rig(&IconSource::duotone(
             DuotonePreset::Sort
         )));
@@ -2061,7 +1921,6 @@ mod tests {
             }
         ));
 
-        // 显式 `.with_duration(...)` 优先采用建议时长
         let custom_rig_moderate = CustomIconRig::builder()
             .with_duration(DurationToken::Moderate)
             .with_layer(unbound_icons::CustomIconRigLayer::from_path(
@@ -2084,7 +1943,6 @@ mod tests {
             }
         ));
 
-        // 2. selected == true 抑制重复悬停入场，保留 Press 触感
         let selected_state = ControlState {
             selected: true,
             ..ControlState::default()
@@ -2099,7 +1957,6 @@ mod tests {
             }
         ));
 
-        // 3. disabled == true 100% 强制归零 M0 且保持 Stable Shape
         let disabled_state = ControlState {
             disabled: true,
             ..ControlState::default()
@@ -2110,7 +1967,6 @@ mod tests {
         assert_eq!(disabled_binding.max_tier(), IconMotionTier::M0);
         assert_eq!(disabled_binding.override_mode, IconMotionOverride::Disabled);
 
-        // 4. 高密度行内按钮硬封顶 M1 + EnterDelayToken::Intent
         let m1 = icon_motion_m1_dense(10, Some(99), false, false);
         assert_eq!(m1.max_tier(), IconMotionTier::M1);
         assert_eq!(m1.trigger_node, Some(99));
@@ -2122,7 +1978,6 @@ mod tests {
             }
         ));
 
-        // 5. M4 真实进行态严禁悬停，disabled 时强制 M0
         let m4 = icon_motion_active_loop(20, None, false);
         assert_eq!(m4.max_tier(), IconMotionTier::M4);
         assert_eq!(m4.state_target, Some(1.0));
@@ -2145,7 +2000,6 @@ mod tests {
         };
         use unbound_icons::AnimatedIconPreset;
 
-        // R4: ThemeModeToggle 走 M2 StateMorph，disabled 强制 M0
         let mut toggle_desc = crate::theme_mode_toggle::ThemeModeToggleDesc::new(
             unbound_theme::ThemePreference::Dark,
             unbound_theme::ThemeKind::Dark,
@@ -2167,7 +2021,6 @@ mod tests {
             IconMotionTier::M0
         );
 
-        // R5: SettingsCard 左侧图标硬锁 M0，右侧跳转箭头走标准交互槽位 M3 封顶
         let card_desc = crate::settings_card::SettingsCardDesc::new(
             Rect::new(0.0, 0.0, 320.0, 64.0),
             "Appearance",
@@ -2189,7 +2042,6 @@ mod tests {
             IconMotionTier::M3
         );
 
-        // R6: PathPickerDropZone disabled 强制归零 M0
         let pp_desc = crate::path_picker::PathPickerDropZoneDesc {
             rect: Rect::new(0.0, 0.0, 240.0, 32.0),
             mode: crate::path_picker::PathPickerMode::File,
@@ -2214,7 +2066,6 @@ mod tests {
         assert_eq!(pp_binding.max_tier(), IconMotionTier::M0);
         assert_eq!(pp_binding.override_mode, IconMotionOverride::Disabled);
 
-        // R9: Alert 严重级别图标硬锁 M0（内置复制按钮独立走 M3）
         let alert_desc = crate::alert::AlertDesc::new(
             Rect::new(0.0, 0.0, 320.0, 48.0),
             crate::alert::Severity::Warning,
@@ -2229,7 +2080,6 @@ mod tests {
             IconMotionTier::M3
         );
 
-        // R10: AnimatedIcon Spinner 走 M4 ActiveStateLoop，非循环预设默认 M0
         let mut spin_desc =
             crate::animated_icon::AnimatedIconDesc::new(Rect::new(0.0, 0.0, 24.0, 24.0));
         spin_desc.preset = AnimatedIconPreset::Spinner;
@@ -2253,12 +2103,10 @@ mod tests {
             crate::animated_icon::emit_animated_icon(15, &check_desc, ControlState::default());
         assert!(check_out.icons[0].motion_slot.is_none());
 
-        // R10: BitmapIcon 底层原语硬锁 M0
         let bmp_desc = crate::bitmap_icon::BitmapIconDesc::new(Rect::new(0.0, 0.0, 24.0, 24.0));
         let bmp_out = crate::bitmap_icon::emit_bitmap_icon(16, &bmp_desc, ControlState::default());
         assert!(bmp_out.icons.iter().all(|cmd| cmd.motion_slot.is_none()));
 
-        // R2: Toolbar 按钮带 Intent(40ms) 防抖
         let tb_binding = icon_motion_action(
             0,
             &IconSource::fluent(FluentIcon::Delete),

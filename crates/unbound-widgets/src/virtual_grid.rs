@@ -1,9 +1,3 @@
-//! 二维等格虚拟化网格容器（`VirtualGrid`）。
-//!
-//! 补齐 `virtual_views` 体系中的固定行高二维等格虚拟化能力：根据容器宽度、
-//! 固定/最小列宽、行高、行列间距与滚动偏移，以 O(1) 复杂度计算可见行区间与单元格矩形，
-//! 仅发射视口 + `overscan` 范围内的可见单元格，支撑万级缩略图墙的 O(1) 帧开销，
-//! 并在容器宽度变化触发列数重排时保持锚点/焦点项的相对滚动位置稳定。
 
 use std::ops::Range;
 
@@ -22,21 +16,16 @@ use crate::{ControlState, PointerPhase, SceneCollector, WidgetOutput};
 use unbound_math::Vec2;
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome};
 
-/// 虚拟网格单个可见单元格的确定性子节点 ID。
 #[must_use]
 pub const fn virtual_grid_cell_node(node: u64, item_index: usize) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xA500 ^ (item_index as u64)
 }
 
-/// 容器圆角半径（对齐 WinUI `ControlCornerRadius = 4`）。
 const GRID_RADIUS: f32 = 4.0;
 
-/// 列宽计算策略。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum GridColumnSizing {
-    /// 固定列宽，根据容器可用宽度向下取整计算列数。
     Fixed(f32),
-    /// 最小列宽，自动填满容器宽度并在不小于最小列宽的前提下尽可能多排布列。
     MinWidth(f32),
 }
 
@@ -46,62 +35,40 @@ impl Default for GridColumnSizing {
     }
 }
 
-/// 单帧可见窗口计算结果（O(1) 计算）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct VirtualGridWindow {
-    /// 当前生效列数（至少为 1）。
     pub columns: usize,
-    /// 总行数。
     pub total_rows: usize,
-    /// 实际单列宽度（像素）。
     pub cell_width: f32,
-    /// 可见行区间（含 `overscan`，左闭右开）。
     pub row_range: Range<usize>,
-    /// 可见条目索引区间（左闭右开，已按 `item_count` 截断）。
     pub item_range: Range<usize>,
-    /// 整个虚拟网格的内容总高度（像素）。
     pub total_height: f32,
 }
 
 impl VirtualGridWindow {
-    /// 当前窗口内实际需要发射的可见单元格数量。
     #[must_use]
     pub fn visible_count(&self) -> usize {
         self.item_range.len()
     }
 }
 
-/// 二维等格虚拟化网格描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct VirtualGridDesc {
-    /// 视口容器矩形。
     pub rect: Rect,
-    /// 总条目数（支持万级/十万级规模）。
     pub item_count: usize,
-    /// 列宽策略（固定列宽或自适应最小列宽）。
     pub column_sizing: GridColumnSizing,
-    /// 单个单元格固定高度（像素）。
     pub row_height: f32,
-    /// 列间距（像素）。
     pub column_gap: f32,
-    /// 行间距（像素）。
     pub row_gap: f32,
-    /// 容器内边距（像素）。
     pub padding: f32,
-    /// 视口上下额外预渲染的缓冲行数（默认 `1`）。
     pub overscan_rows: usize,
-    /// 无障碍标签。
     pub label: String,
-    /// 可选条目级无障碍名称（按条目索引对齐；缺失时基于网格名称与 1-based 序号派生）。
     pub item_labels: Vec<String>,
-    /// 可选显式稳定业务键（按条目索引对齐，优先于 `item_labels` 供 `UiWidget` 运行时 FLIP 追踪）。
     pub item_keys: Vec<u64>,
-    /// 绘制 z-index。
     pub z: u16,
 }
 
 impl VirtualGridDesc {
-    /// 创建默认二维等格虚拟化网格描述符。
     #[must_use]
     pub fn new(rect: Rect, item_count: usize) -> Self {
         Self {
@@ -120,28 +87,24 @@ impl VirtualGridDesc {
         }
     }
 
-    /// 绑定跨帧稳定的条目业务键，供运行时 FLIP 布局过渡消费。
     #[must_use]
     pub fn with_item_keys(mut self, item_keys: Vec<u64>) -> Self {
         self.item_keys = item_keys;
         self
     }
 
-    /// 设置条目级无障碍名称列表。
     #[must_use]
     pub fn with_item_labels(mut self, labels: Vec<String>) -> Self {
         self.item_labels = labels;
         self
     }
 
-    /// 设置列宽计算策略。
     #[must_use]
     pub const fn with_column_sizing(mut self, sizing: GridColumnSizing) -> Self {
         self.column_sizing = sizing;
         self
     }
 
-    /// 设置行高。
     #[must_use]
     pub fn with_row_height(mut self, row_height: f32) -> Self {
         self.row_height = if row_height.is_finite() {
@@ -152,7 +115,6 @@ impl VirtualGridDesc {
         self
     }
 
-    /// 设置行列间距。
     #[must_use]
     pub fn with_gaps(mut self, column_gap: f32, row_gap: f32) -> Self {
         self.column_gap = if column_gap.is_finite() {
@@ -168,21 +130,18 @@ impl VirtualGridDesc {
         self
     }
 
-    /// 设置预渲染缓冲行数。
     #[must_use]
     pub const fn with_overscan_rows(mut self, overscan_rows: usize) -> Self {
         self.overscan_rows = overscan_rows;
         self
     }
 
-    /// 设置无障碍标签。
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self
     }
 
-    /// 根据当前容器宽度计算列数与实际单元格宽度（O(1)）。
     #[must_use]
     pub fn layout_columns(&self) -> (usize, f32) {
         let pad = if self.padding.is_finite() {
@@ -238,7 +197,6 @@ impl VirtualGridDesc {
         }
     }
 
-    /// 单行步距（行高 + 行间距）。
     #[must_use]
     pub fn row_stride(&self) -> f32 {
         let rh = if self.row_height.is_finite() {
@@ -259,7 +217,6 @@ impl VirtualGridDesc {
         }
     }
 
-    /// 总行数。
     #[must_use]
     pub fn total_rows(&self) -> usize {
         if self.item_count == 0 {
@@ -269,7 +226,6 @@ impl VirtualGridDesc {
         self.item_count.div_ceil(cols)
     }
 
-    /// 虚拟内容总高度（含上下内边距）。
     #[must_use]
     pub fn total_height(&self) -> f32 {
         let pad = if self.padding.is_finite() {
@@ -297,7 +253,6 @@ impl VirtualGridDesc {
         height.min(f64::from(f32::MAX)) as f32
     }
 
-    /// 最大合法垂直滚动偏移。
     #[must_use]
     pub fn max_scroll_y(&self) -> f32 {
         let vh = if self.rect.height().is_finite() {
@@ -313,7 +268,6 @@ impl VirtualGridDesc {
         }
     }
 
-    /// 以 O(1) 复杂度计算当前垂直滚动位置对应的可见窗口。
     #[must_use]
     pub fn window(&self, scroll_y: f32) -> VirtualGridWindow {
         let (columns, cell_width) = self.layout_columns();
@@ -374,8 +328,6 @@ impl VirtualGridDesc {
         }
     }
 
-    /// 生成虚拟化二维网格的声明式 FLIP 布局过渡快照（仅采样可见窗 + overscan，使用稳定业务键，
-    /// 绝不使用环形槽位下标，并自动携带 `scroll_y` 防止滚动误触 FLIP）。
     #[must_use]
     pub fn layout_transition_snapshot_with_keys(
         &self,
@@ -396,7 +348,6 @@ impl VirtualGridDesc {
                 self.rect.origin,
                 scroll_offset,
             );
-            // 严禁回退虚拟化槽位或视觉下标作为 FLIP 键：无显式键且无标签时跳过不参与 FLIP。
             let key = if let Some(&k) = item_keys.get(idx) {
                 k
             } else if let Some(label) = self.item_labels.get(idx) {
@@ -420,7 +371,6 @@ impl VirtualGridDesc {
         }
     }
 
-    /// 生成虚拟化二维网格的声明式 FLIP 布局过渡快照。
     #[must_use]
     pub fn layout_transition_snapshot(
         &self,
@@ -429,7 +379,6 @@ impl VirtualGridDesc {
         self.layout_transition_snapshot_with_keys(state, &self.item_keys)
     }
 
-    /// 计算第 `index` 个单元格在视口坐标系中的绘制矩形（已扣除 `scroll_y`）。
     #[must_use]
     pub fn cell_rect(&self, index: usize, scroll_y: f32) -> Option<Rect> {
         if index >= self.item_count {
@@ -459,48 +408,36 @@ impl VirtualGridDesc {
         Some(Rect::new(x, y, cell_width, self.row_height))
     }
 
-    /// 生成对齐容器视口矩形的 GPU 裁剪节点（供 [`SceneCollector::push_clip`] 使用）。
     #[must_use]
     pub fn clip_node(&self) -> GpuClipNode {
         GpuClipNode::from_aabb(self.rect.to_min_max_array())
     }
 }
 
-/// 二维虚拟网格交互与滚动状态机。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct VirtualGridState {
-    /// 当前垂直滚动偏移（像素）。
     pub scroll_y: f32,
-    /// 当前键盘焦点所在条目索引。
     pub focused_index: Option<usize>,
-    /// 当前选中条目索引。
     pub selected_index: Option<usize>,
-    /// 最近一次布局计算得到的列数（用于检测容器缩放导致的列数重排）。
     last_columns: usize,
-    /// 指针是否悬停在按需叠加滚动条热区上。
     scrollbar_hovered: bool,
-    /// 滚动条滑块拖拽起始快照 `(start_pointer_y, start_scroll_y)`。
     scrollbar_drag: Option<(f32, f32)>,
 }
 
 impl VirtualGridState {
-    /// 创建默认虚拟网格状态。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 滚动指定增量（正值向下，负值向上），自动钳制至合法区间。
     pub fn scroll_by(&mut self, delta_y: f32, desc: &VirtualGridDesc) {
         self.scroll_y = (self.scroll_y + delta_y).clamp(0.0, desc.max_scroll_y());
     }
 
-    /// 直接设置滚动偏移（自动钳制）。
     pub fn set_scroll_y(&mut self, scroll_y: f32, desc: &VirtualGridDesc) {
         self.scroll_y = scroll_y.clamp(0.0, desc.max_scroll_y());
     }
 
-    /// 选中并聚焦指定条目，并确保其滚动入镜。
     pub fn select(&mut self, index: usize, desc: &VirtualGridDesc) -> bool {
         if index >= desc.item_count {
             return false;
@@ -511,8 +448,6 @@ impl VirtualGridState {
         true
     }
 
-    /// 当容器宽度变化导致列数重排时，保持焦点/选中项或视口顶部锚点项的相对滚动位置稳定，
-    /// 避免跳屏与定位漂移。
     pub fn sync_layout(&mut self, desc: &VirtualGridDesc) {
         let (new_cols, _) = desc.layout_columns();
         let stride = desc.row_stride();
@@ -558,7 +493,6 @@ impl VirtualGridState {
         self.last_columns = new_cols;
     }
 
-    /// 将指定条目滚动到视口可见区域内。
     pub fn ensure_visible(&mut self, index: usize, desc: &VirtualGridDesc) {
         if index >= desc.item_count {
             return;
@@ -578,7 +512,6 @@ impl VirtualGridState {
         }
     }
 
-    /// 响应二维网格键盘导航（`ArrowLeft/Right/Up/Down`、`Home/End`、`PageUp/PageDown`）并自动滚动入镜。
     pub fn handle_named_key(&mut self, key: &str, desc: &VirtualGridDesc) -> bool {
         if desc.item_count == 0 {
             return false;
@@ -616,7 +549,6 @@ impl VirtualGridState {
         true
     }
 
-    /// 处理已解析的命令事件（二维网格导航与确认激活）。
     pub fn handle_command(
         &mut self,
         id: &unbound_input::CommandId,
@@ -679,18 +611,15 @@ impl VirtualGridState {
         true
     }
 
-    /// 更新垂直叠加滚动条热区悬停状态。
     pub fn set_scrollbar_hovered(&mut self, hovered: bool) {
         self.scrollbar_hovered = hovered;
     }
 
-    /// 当前是否正在拖拽垂直叠加滚动条滑块。
     #[must_use]
     pub fn is_dragging_scrollbar(&self) -> bool {
         self.scrollbar_drag.is_some()
     }
 
-    /// 构造网格容器 `desc.rect` 对应的垂直按需叠加滚动条描述符。
     #[must_use]
     pub fn scrollbar_desc(&self, desc: &VirtualGridDesc) -> ScrollBarDesc {
         let mut bar = ScrollBarDesc::vertical(desc.rect, desc.total_height(), self.scroll_y);
@@ -701,7 +630,6 @@ impl VirtualGridState {
         bar
     }
 
-    /// 归约作用于虚拟网格垂直叠加滚动条的指针手势（滑块拖拽与点击轨道翻页）。
     pub fn reduce_scrollbar_pointer(
         &mut self,
         desc: &VirtualGridDesc,
@@ -740,7 +668,6 @@ impl VirtualGridState {
     }
 }
 
-/// 发射二维虚拟化网格容器（仅发射视口可见单元格，24 态下同视口图元数恒定）。
 #[must_use]
 pub fn emit_virtual_grid(
     node: u64,
@@ -764,7 +691,6 @@ pub fn emit_virtual_grid(
     } else {
         Token::CARD_BORDER
     };
-    // 容器外框填充透明透出父级底板（保留 1px 结构描边与背景图元槽位）。
     primitives.push(outlined(
         r,
         GRID_RADIUS,
@@ -775,10 +701,6 @@ pub fn emit_virtual_grid(
         z,
     ));
 
-    // 仅发射与容器视口相交的 O(visible) 个单元格：
-    // 先将循环不变量 `layout_columns()` / `max_scroll_y()` / 行列步长提到循环外，
-    // 再跳过完全落在容器 `desc.rect` 之外的 overscan 单元格并将边缘单元格裁剪至容器内，
-    // 防止越界图元覆盖下方或上方相邻控件。
     let (columns, cell_width) = desc.layout_columns();
     let clamped_scroll = state.scroll_y.clamp(0.0, desc.max_scroll_y());
     let row_stride = desc.row_stride();
@@ -834,7 +756,6 @@ pub fn emit_virtual_grid(
         } else {
             Token::TEXT_PRIMARY
         };
-        // 跳过完全落在容器矩形之外的字形，避免 overscan 文本越界发射。
         let visible_glyphs: Vec<GlyphQuad> = glyphs
             .iter()
             .copied()
@@ -851,11 +772,9 @@ pub fn emit_virtual_grid(
         }
     }
 
-    // 与 `tree_table` 保持一致使用贴边焦点环，避免在 `emit_virtual_grid_scoped` 的容器裁剪作用域内被裁平。
     let focus_visual = (control.focus_visible && !control.disabled)
         .then(|| crate::FocusVisualSpec::standard(r, GRID_RADIUS));
 
-    // 按需叠加垂直滚动条：宿主在 `desc.rect` 内，未溢出零图元，溢出保持 2 个稳定槽位。
     let mut bar = state.scrollbar_desc(desc);
     bar.hovered = bar.hovered
         || (!control.disabled
@@ -915,7 +834,6 @@ pub fn emit_virtual_grid(
             crate::scroll::ScrollPersistence::Ephemeral,
         ));
 
-    // 仅为可见单元格注册子控件命中区域与无障碍 Cell 节点，严格维持 O(visible) 零节点泄漏。
     if !control.disabled {
         for (idx, cell_r, is_selected) in visible_cells {
             let cell_id = virtual_grid_cell_node(node, idx);
@@ -945,9 +863,6 @@ pub fn emit_virtual_grid(
     out
 }
 
-/// 在容器 `desc.rect` 的 `push_clip` / `pop_clip` 裁剪作用域内向 [`SceneCollector`] 发射二维虚拟网格。
-///
-/// 通过对网格绘制区域施加容器 AABB 裁剪，防止底部或顶部半截露出的单元格与文字越界覆盖下方控件。
 pub fn emit_virtual_grid_scoped(
     collector: &mut SceneCollector,
     node: u64,
@@ -1127,11 +1042,9 @@ mod tests {
         let out_small = emit_virtual_grid(1, &small, &st_small, ControlState::default(), &[]);
         let out_huge = emit_virtual_grid(2, &huge, &st_huge, ControlState::default(), &[]);
 
-        // 万级条目发射的图元数与 200 条目完全相同（严格 O(1) 视口裁剪，零节点泄漏）。
         assert_eq!(out_small.primitives.len(), out_huge.primitives.len());
         assert!(out_huge.primitives.len() < 64);
 
-        // 滚动到中部与末尾后图元数依然保持 O(1) 上界。
         st_huge.set_scroll_y(huge.max_scroll_y() * 0.5, &huge);
         let out_mid = emit_virtual_grid(2, &huge, &st_huge, ControlState::default(), &[]);
         assert!(out_mid.primitives.len() < 64);
@@ -1151,7 +1064,6 @@ mod tests {
         st.select(120, &wide);
         let before_rect = wide.cell_rect(120, st.scroll_y).unwrap();
 
-        // 容器缩窄触发列数重排，锚点项相对视口 Y 坐标应保持一致。
         st.sync_layout(&narrow);
         let after_rect = narrow.cell_rect(120, st.scroll_y).unwrap();
         assert!(
@@ -1182,7 +1094,6 @@ mod tests {
         assert_eq!(st.focused_index, Some(0));
         assert!(st.scroll_y <= desc.padding + 1.0);
 
-        // 24 态图元数恒定。
         let base = emit_virtual_grid(1, &desc, &st, ControlState::default(), &[])
             .primitives
             .len();
@@ -1210,7 +1121,6 @@ mod tests {
             }
         }
 
-        // 无头几何健康检查。
         let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
         let mut frame = FrameBuilder::new(viewport);
         frame.open(NodeKind::Container, viewport, "Root");
@@ -1238,7 +1148,6 @@ mod tests {
         let mut st = VirtualGridState::new();
         st.sync_layout(&desc);
 
-        // 窗口含 2 行 overscan，共 4 行 8 个单元格，但仅有前 2 行（4 个单元格）与容器相交。
         let window = desc.window(st.scroll_y);
         assert_eq!(window.visible_count(), 8);
 
@@ -1266,8 +1175,6 @@ mod tests {
             ControlState::default(),
             &[inside_glyph, outside_glyph],
         );
-        // 完全落在容器外的 overscan 单元格与字形均不会被发射；
-        // 内容溢出时额外包含 2 个按需叠加滚动条命中区（滑块与轨道），总计 4 + 2 = 6。
         assert_eq!(out.sub_hits.len(), 6);
         assert_eq!(out.payloads.len(), 1);
         for hit in &out.sub_hits {
@@ -1278,13 +1185,11 @@ mod tests {
                 rect
             );
         }
-        // 容器外框（index 0）之后、字形与焦点环之前的 4 个单元格图元均应裁剪至容器高度内。
         for prim in &out.primitives[1..5] {
             assert!(prim.local_pos[1] >= rect.origin.y);
             assert!(prim.local_pos[1] + prim.size[1] <= rect.max().y);
         }
 
-        // 通过 `emit_virtual_grid_scoped` 推入时应施加并正确弹出容器裁剪作用域。
         let mut collector = SceneCollector::default();
         emit_virtual_grid_scoped(
             &mut collector,
@@ -1298,7 +1203,6 @@ mod tests {
         assert_eq!(collector.clips[0].aabb_clip, rect.to_min_max_array());
         assert!(collector.primitives.iter().all(|prim| prim.clip_idx == 0));
 
-        // 确认裁剪作用域已在返回前弹出，后续控件不再受该裁剪节点约束。
         let trailing_count = collector.primitives.len();
         collector.push(
             2,
@@ -1334,7 +1238,6 @@ mod tests {
         let thumb_node = scrollbar_thumb_node(node, ScrollbarAxis::Vertical);
         let track_node = scrollbar_track_node(node, ScrollbarAxis::Vertical);
 
-        // 未溢出：2 项 1 行（总高 116px <= 260px）不发射滚动条图元与命中区。
         let short_desc = VirtualGridDesc::new(rect, 2)
             .with_column_sizing(GridColumnSizing::Fixed(140.0))
             .with_row_height(100.0);
@@ -1352,10 +1255,8 @@ mod tests {
                 .iter()
                 .any(|h| h.node == thumb_node || h.node == track_node)
         );
-        // 外框 1 + 2 单元格 = 3（0 滚动条图元，焦点框由声明式 FocusVisualSpec 承担）。
         assert_eq!(short_out.primitives.len(), 3);
 
-        // 溢出：40 项（总高远超 260px）发射 2 个稳定槽位与轨道/滑块命中区。
         let tall_desc = VirtualGridDesc::new(rect, 40)
             .with_column_sizing(GridColumnSizing::Fixed(140.0))
             .with_row_height(100.0);
@@ -1379,7 +1280,6 @@ mod tests {
         assert_eq!(idle_out.primitives[n - 2].opacity(), 0.0);
         assert!((idle_out.primitives[n - 1].size[0] - SCROLLBAR_THUMB_IDLE_WIDTH).abs() < 0.01);
 
-        // 悬停展开为 6px 粗滑块与半透明轨道胶囊，图元总数恒定。
         tall_state.set_scrollbar_hovered(true);
         let hovered_out =
             emit_virtual_grid(node, &tall_desc, &tall_state, ControlState::default(), &[]);
@@ -1387,7 +1287,6 @@ mod tests {
         assert!(hovered_out.primitives[n - 2].opacity() > 0.0);
         assert!((hovered_out.primitives[n - 1].size[0] - SCROLLBAR_THUMB_WIDTH).abs() < 0.01);
 
-        // 点击轨道翻页与拖拽滑块。
         let track_click = Vec2::new(track_hit.bounds.center().x, track_hit.bounds.max().y - 4.0);
         assert!(
             tall_state.reduce_scrollbar_pointer(&tall_desc, ScrollPointerEvent::Press(track_click))

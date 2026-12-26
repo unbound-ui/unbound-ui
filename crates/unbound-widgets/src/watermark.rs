@@ -1,4 +1,3 @@
-//! Watermark 非交互式平铺水印浮层。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -12,26 +11,18 @@ use crate::{ControlState, WidgetOutput};
 
 const WATERMARK_TILES: usize = 6;
 
-/// 水印印记圆角。对齐 WinUI `ControlCornerRadius = 4`。
 const STAMP_RADIUS: f32 = 4.0;
-/// 水印印记高度（沿用既有 12px）。
 const STAMP_HEIGHT: f32 = 12.0;
 
-/// [`Watermark`] 水印浮层的描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct WatermarkDesc {
-    /// 水印覆盖区域。
     pub rect: Rect,
-    /// 水印文本。
     pub text: String,
-    /// 平铺不透明度（`0.0..=1.0`）。
     pub opacity: f32,
-    /// 基础 z-index。
     pub z: u16,
 }
 
 impl WatermarkDesc {
-    /// 创建水印描述符。
     #[must_use]
     pub fn new(rect: Rect, text: impl Into<String>) -> Self {
         Self {
@@ -43,7 +34,6 @@ impl WatermarkDesc {
     }
 }
 
-/// 输出结构稳定的水印网格（6 个低不透明度平铺印记）。
 #[must_use]
 pub fn emit_watermark(
     desc: &WatermarkDesc,

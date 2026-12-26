@@ -1,13 +1,3 @@
-//! DevTools Direct-Rect 动态过滤与排序列表的 ADR-0129 FLIP 过渡桥接。
-//!
-//! 职责：
-//! - 复用 `unbound-widgets` 提供的统一 [`WidgetLayoutTransition`] 状态机（零第二套状态机），
-//!   覆盖 Console 日志过滤、Elements 样式过滤、Elements 事件过滤与 VRAM 资源过滤/排序列表；
-//! - 所有条目均使用跨帧稳定的业务键（日志 `seq`、样式分组与属性名、事件原始序号与目标键、VRAM 资源 ID），
-//!   严禁使用过滤后的视觉循环下标；
-//! - 由 `unbound-app` 的 DevTools 宿主每帧透传 `dt_secs` 与 [`MotionPolicy`] 驱动步进，
-//!   在策略关闭或开启 `reduced_motion` 时严格 0ms 瞬切。
-
 use unbound_anim::{LayoutItemTransform, LayoutTransitionAxis, MotionPolicy};
 use unbound_math::Rect;
 use unbound_widgets::layout_transition::{
@@ -21,22 +11,14 @@ use crate::{
     GpuVramInventorySnapshot, VramViewMode,
 };
 
-/// DevTools 内置四组动态过滤/排序列表共享的 FLIP 控制器集合。
 #[derive(Clone, Debug)]
 pub(crate) struct DevToolsListTransitions {
-    /// Console 过滤日志列表 FLIP 控制器。
     pub(crate) console: WidgetLayoutTransition,
-    /// Elements 样式属性过滤列表 FLIP 控制器。
     pub(crate) elements_styles: WidgetLayoutTransition,
-    /// Elements 事件追踪过滤列表 FLIP 控制器。
     pub(crate) elements_events: WidgetLayoutTransition,
-    /// VRAM 列表视图过滤与排序 FLIP 控制器。
     pub(crate) vram_list: WidgetLayoutTransition,
-    /// 由宿主透传的本帧时间步长（秒），在 `prepare_trees_for_frame` 消费后清零。
     pub(crate) pending_dt_secs: f32,
-    /// 由宿主透传的当前动效策略。
     pub(crate) motion_policy: MotionPolicy,
-    /// 上一次从宿主同步的时间戳（秒），用于计算跨帧增量步长。
     pub(crate) last_host_time_secs: Option<f64>,
 }
 
@@ -47,7 +29,6 @@ impl Default for DevToolsListTransitions {
 }
 
 impl DevToolsListTransitions {
-    /// 构造默认纵向主轴的四组 DevTools FLIP 控制器。
     #[must_use]
     pub(crate) fn new() -> Self {
         Self {
@@ -61,7 +42,6 @@ impl DevToolsListTransitions {
         }
     }
 
-    /// 当前是否存在尚未收敛的活跃 FLIP 过渡或退场项。
     #[must_use]
     pub(crate) fn is_animating(&self) -> bool {
         self.console.is_animating()
@@ -71,25 +51,21 @@ impl DevToolsListTransitions {
     }
 }
 
-/// 派生 Console 单条日志的稳定业务键（基于单调 `seq`，严禁使用过滤后视觉下标）。
 #[must_use]
 pub(crate) fn console_row_stable_key(seq: u64) -> u64 {
     stable_layout_item_key_u64("devtools.console.entry", seq)
 }
 
-/// 派生 Elements 样式分组标题的稳定业务键。
 #[must_use]
 pub(crate) fn style_group_stable_key(group_title: &str) -> u64 {
     stable_layout_item_key("devtools.elements.style_group", group_title)
 }
 
-/// 派生 Elements 样式属性行的稳定业务键（分组标题 + 属性名双段哈希）。
 #[must_use]
 pub(crate) fn style_prop_stable_key(group_title: &str, prop_name: &str) -> u64 {
     stable_layout_item_key_pair("devtools.elements.style_prop", group_title, prop_name)
 }
 
-/// 派生 Elements 事件追踪条目的稳定业务键（原始序号 + 事件类型 + 目标节点键，严禁使用过滤下标）。
 #[must_use]
 pub(crate) fn event_entry_stable_key(orig_idx: usize, entry: &EventTraceEntry) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -113,7 +89,6 @@ pub(crate) fn event_entry_stable_key(orig_idx: usize, entry: &EventTraceEntry) -
     stable_layout_item_key_u64("devtools.elements.event", hash)
 }
 
-/// 派生 VRAM 列表可见行的稳定业务键（资源行基于 `resource.id`，分类行基于稳定分类键）。
 #[must_use]
 pub(crate) fn vram_row_stable_key(row: &VramVisibleRow, inv: &GpuVramInventorySnapshot) -> u64 {
     match *row {
@@ -146,13 +121,11 @@ pub(crate) fn vram_row_stable_key(row: &VramVisibleRow, inv: &GpuVramInventorySn
     }
 }
 
-/// 派生单个 VRAM 资源的稳定业务键。
 #[must_use]
 pub(crate) fn vram_resource_stable_key(resource_id: u64) -> u64 {
     stable_layout_item_key_u64("devtools.vram.resource", resource_id)
 }
 
-/// 将 [`LayoutItemTransform`] 的视觉位移应用至 Direct-Rect 行矩形（恒等态零改动）。
 #[must_use]
 pub(crate) fn apply_flip_rect_offset(rect: Rect, transform: Option<LayoutItemTransform>) -> Rect {
     let Some(tr) = transform.filter(|t| !t.is_spatial_identity()) else {
@@ -167,7 +140,6 @@ pub(crate) fn apply_flip_rect_offset(rect: Rect, transform: Option<LayoutItemTra
 }
 
 impl DevToolsState {
-    /// 根据宿主单调时钟计算本帧增量步长（秒，上限钳制至 `0.25s` 防切屏跳帧）。
     pub fn take_host_frame_dt(&mut self, now_secs: f64) -> f32 {
         if !now_secs.is_finite() {
             return 0.0;
@@ -184,7 +156,6 @@ impl DevToolsState {
         }
     }
 
-    /// 注入本帧时间步长与动效策略，供随后的 `prepare_trees_for_frame` 统一驱动 FLIP 步进。
     pub fn set_frame_motion_context(&mut self, dt_secs: f32, policy: MotionPolicy) {
         self.list_transitions.pending_dt_secs = if dt_secs.is_finite() {
             dt_secs.clamp(0.0, 0.25)
@@ -194,7 +165,6 @@ impl DevToolsState {
         self.list_transitions.motion_policy = policy;
     }
 
-    /// 对当前激活面板的动态过滤/排序列表执行一次 FLIP 对账与步进，返回是否存在未收敛过渡。
     pub fn step_layout_transitions(
         &mut self,
         snapshot: &DevToolsSnapshot,
@@ -274,13 +244,11 @@ impl DevToolsState {
         self.list_transitions.is_animating()
     }
 
-    /// 返回当前是否存在尚未收敛的 DevTools 列表 FLIP 过渡。
     #[must_use]
     pub fn has_active_layout_transitions(&self) -> bool {
         self.list_transitions.is_animating()
     }
 
-    /// 查询指定 Console 日志序列号在当前帧的 FLIP 视觉变换。
     #[must_use]
     pub fn console_row_transform(&self, seq: u64) -> Option<LayoutItemTransform> {
         self.list_transitions
@@ -288,7 +256,6 @@ impl DevToolsState {
             .item_transform(console_row_stable_key(seq))
     }
 
-    /// 查询指定 Elements 样式属性行在当前帧的 FLIP 视觉变换。
     #[must_use]
     pub fn style_prop_transform(
         &self,
@@ -300,7 +267,6 @@ impl DevToolsState {
             .item_transform(style_prop_stable_key(group_title, prop_name))
     }
 
-    /// 查询指定 Elements 事件追踪条目在当前帧的 FLIP 视觉变换。
     #[must_use]
     pub fn event_trace_transform(
         &self,
@@ -312,7 +278,6 @@ impl DevToolsState {
             .item_transform(event_entry_stable_key(orig_idx, entry))
     }
 
-    /// 查询指定 VRAM 资源 ID 在当前帧的 FLIP 视觉变换。
     #[must_use]
     pub fn vram_resource_transform(&self, resource_id: u64) -> Option<LayoutItemTransform> {
         self.list_transitions
@@ -521,10 +486,8 @@ mod tests {
         let snap = make_console_snapshot();
         let policy = MotionPolicy::normal();
 
-        // 首帧建立基线，不应触发动画。
         assert!(!state.step_layout_transitions(&snap, 0.0, policy));
 
-        // 过滤仅保留 seq=103 的错误日志，该行上移应触发正向 Y 轴 FLIP 偏移。
         state.console_search_edit.set_text("gamma");
         assert!(state.step_layout_transitions(&snap, 1.0 / 60.0, policy));
         let tr = state
@@ -536,7 +499,6 @@ mod tests {
             tr.offset_y
         );
 
-        // 连续步进直至完全收敛。
         for _ in 0..120 {
             if !state.step_layout_transitions(&snap, 1.0 / 60.0, policy) {
                 break;
@@ -556,7 +518,6 @@ mod tests {
 
         assert!(!state.step_layout_transitions(&snap_a, 0.0, policy));
 
-        // 同一节点内过滤样式属性：padding 上移触发 FLIP。
         state.style_filter_edit.set_text("padding");
         assert!(state.step_layout_transitions(&snap_a, 1.0 / 60.0, policy));
         let tr = state
@@ -564,7 +525,6 @@ mod tests {
             .expect("filtered style property should carry FLIP transform");
         assert!(tr.offset_y > 1.0);
 
-        // 切换选中节点（dataset_epoch 变化）必须 0ms 瞬切，不跨节点误播 FLIP。
         let snap_b = make_styles_snapshot(2002);
         state.style_filter_edit.set_text("");
         assert!(!state.step_layout_transitions(&snap_b, 1.0 / 60.0, policy));
@@ -603,7 +563,6 @@ mod tests {
 
         assert!(!state.step_layout_transitions(&snap, 0.0, policy));
 
-        // 切换为按字节升序后，资源 20 与资源 10 互换位置应触发 FLIP。
         state.vram.sort_order = VramSortOrder::Asc;
         assert!(state.step_layout_transitions(&snap, 1.0 / 60.0, policy));
         let tr = state
@@ -611,7 +570,6 @@ mod tests {
             .expect("reordered VRAM resource should carry FLIP transform");
         assert!(tr.offset_y > 1.0);
 
-        // 开启 reduced_motion 后再次切回降序应 0ms 瞬切。
         state.vram.sort_order = VramSortOrder::Desc;
         assert!(!state.step_layout_transitions(&snap, 1.0 / 60.0, MotionPolicy::reduced()));
         assert!(!state.has_active_layout_transitions());

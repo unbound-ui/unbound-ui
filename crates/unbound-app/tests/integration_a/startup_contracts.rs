@@ -1,7 +1,3 @@
-//! 工单 #1322 独立回归测试：`unbound-app` 默认零白屏直出主壳、显式 opt-in 启动画面
-//! 在不透明 `SplashPhase::Showing` 阶段跳过底层 `runtime.frame(0.0)`、`AppIcon` 按主题按需解码、
-//! 以及 `StartupTrace` 禁用零开销、单调 8 字段 JSON 契约与 `--headless` / `ControlPlaneGateway` 正交兼容。
-
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -46,7 +42,6 @@ impl Application for CountingApp {
     }
 }
 
-/// 可控测试时钟：支持检验零调用与非单调时钟抖动下的钳制行为。
 struct ScriptedClock {
     offset: Duration,
     elapsed_ms: Rc<Cell<u64>>,
@@ -68,7 +63,6 @@ impl StartupClock for ScriptedClock {
 
 #[test]
 fn splash_default_is_disabled_and_opt_in_skips_underlying_runtime_frame_while_showing() {
-    // 1. ADR-0070 演进契约：默认配置直接关闭强制启动画面，首帧直出真实主壳。
     let default_cfg = SplashConfig::default();
     assert!(!default_cfg.enabled);
     assert_eq!(default_cfg, SplashConfig::disabled());
@@ -82,8 +76,6 @@ fn splash_default_is_disabled_and_opt_in_skips_underlying_runtime_frame_while_sh
     assert!((default_ctrl.opacity(t0) - 0.0).abs() < f32::EPSILON);
     assert!(default_ctrl.next_wake_delay(t0).is_none());
 
-    // 2. 显式 opt-in `SplashConfig::enabled()` 在不透明 `SplashPhase::Showing` 阶段
-    //    必须跳过底层 `runtime.frame(0.0)`，避免不可见的视图构建、布局与排版浪费。
     let view_calls = Rc::new(Cell::new(0usize));
     let mut runtime = AppRuntime::new(
         CountingApp {
@@ -102,7 +94,6 @@ fn splash_default_is_disabled_and_opt_in_skips_underlying_runtime_frame_while_sh
     assert!(ctrl.should_skip_underlying_frame());
     assert!((ctrl.opacity(t0) - 1.0).abs() < f32::EPSILON);
 
-    // 模拟宿主帧循环：`should_skip_underlying_frame()` 为 true 时走 `FrameReport::empty()`。
     let showing_report = if ctrl.should_skip_underlying_frame() {
         FrameReport::empty()
     } else {
@@ -115,12 +106,10 @@ fn splash_default_is_disabled_and_opt_in_skips_underlying_runtime_frame_while_sh
     );
     assert_eq!(showing_report.primitives, 0);
 
-    // 窗口延迟显窗后重置最短驻留起点。
     let t_reveal = t0 + Duration::from_millis(50);
     ctrl.on_window_revealed(t_reveal);
     handle.mark_ready();
 
-    // 仅过 60ms（< 120ms）：仍处于 Showing，继续跳过底层渲染。
     let tick_mid = ctrl.tick(
         t_reveal + Duration::from_millis(60),
         handle.is_ready(),
@@ -130,7 +119,6 @@ fn splash_default_is_disabled_and_opt_in_skips_underlying_runtime_frame_while_sh
     assert_eq!(ctrl.phase(), SplashPhase::Showing);
     assert!(ctrl.should_skip_underlying_frame());
 
-    // 达到最短驻留时长（120ms）：切入 FadingOut，立即恢复底层 `runtime.frame(0.0)`。
     let tick_fade = ctrl.tick(
         t_reveal + Duration::from_millis(120),
         handle.is_ready(),
@@ -149,7 +137,6 @@ fn splash_default_is_disabled_and_opt_in_skips_underlying_runtime_frame_while_sh
         "FadingOut must resume underlying runtime.frame(0.0) so real UI fades in"
     );
 
-    // 减弱动态效果模式下直接从 Showing 跳至 Done，不施加淡出延迟。
     let mut rm_ctrl = SplashController::new(
         SplashConfig::enabled(),
         t0,
@@ -163,7 +150,6 @@ fn splash_default_is_disabled_and_opt_in_skips_underlying_runtime_frame_while_sh
 
 #[test]
 fn app_icon_framework_default_decodes_lazily_per_active_theme() {
-    // 1. 浅色启动路径：构造期双态均未解码，写入浅色 WindowConfig 后仅浅色解码。
     let icon_light = AppIcon::framework_default();
     assert!(icon_light.has_dark_variant());
     assert!(!icon_light.is_empty());
@@ -179,7 +165,6 @@ fn app_icon_framework_default_decodes_lazily_per_active_theme() {
         "light-theme startup must not decode dark PNG assets"
     );
 
-    // 2. 深色启动路径：独立实例写入深色 WindowConfig 后仅深色解码。
     let icon_dark = AppIcon::framework_default();
     let dark_cfg = icon_dark.apply_to_window_config_for_theme(WindowConfig::default(), true);
     assert!(dark_cfg.window_icon.is_none());
@@ -190,7 +175,6 @@ fn app_icon_framework_default_decodes_lazily_per_active_theme() {
     );
     assert!(icon_dark.is_theme_decoded(true));
 
-    // 3. 分辨率选择契约：16px 选 32x32，128px 选 256x256，超出最大尺寸 512px 回退 256x256。
     let small = icon_light
         .best_frame_for_theme(16, false)
         .expect("light 32px frame");
@@ -211,7 +195,6 @@ fn app_icon_framework_default_decodes_lazily_per_active_theme() {
 
 #[test]
 fn startup_trace_disabled_is_zero_overhead_and_enabled_enforces_monotonic_eight_field_json() {
-    // 1. 禁用态：绝不调用时钟工厂、OS 偏移查询或写入任何输出字节。
     let factory_calls = Rc::new(Cell::new(0usize));
     let factory_calls_clone = Rc::clone(&factory_calls);
     let mut disabled = StartupTrace::from_config_with_clock_factory(
@@ -234,7 +217,6 @@ fn startup_trace_disabled_is_zero_overhead_and_enabled_enforces_monotonic_eight_
     assert!(!disabled.emit_to(&mut sink).expect("emit disabled"));
     assert!(sink.is_empty());
 
-    // 2. 启用态：即使跳过中间里程碑或时钟发生微回拨，报告仍严格单调非递减并包含全部 8 字段。
     let elapsed_ms = Rc::new(Cell::new(2u64));
     let offset_calls = Rc::new(Cell::new(0usize));
     let elapsed_calls = Rc::new(Cell::new(0usize));
@@ -258,7 +240,6 @@ fn startup_trace_disabled_is_zero_overhead_and_enabled_enforces_monotonic_eight_
     assert_eq!(trace.mark_main_entry(), Some(12.0));
     elapsed_ms.set(15);
     assert_eq!(trace.mark_gpu_ready(), Some(25.0));
-    // 故意模拟时钟回拨（15 -> 12）：必须钳制不低于前驱。
     elapsed_ms.set(12);
     assert_eq!(trace.mark_text_ready(), Some(25.0));
     elapsed_ms.set(30);
@@ -267,7 +248,6 @@ fn startup_trace_disabled_is_zero_overhead_and_enabled_enforces_monotonic_eight_
 
     let mut out = Vec::new();
     assert!(trace.emit_once_to(&mut out).expect("first emit_once_to"));
-    // 幂等防重：第二次 emit_once_to 不得重复输出。
     let len_after_first = out.len();
     assert!(!trace.emit_once_to(&mut out).expect("second emit_once_to"));
     assert_eq!(out.len(), len_after_first);
@@ -305,7 +285,6 @@ fn startup_trace_disabled_is_zero_overhead_and_enabled_enforces_monotonic_eight_
     assert_eq!(report.first_present_ms, 40.0);
     assert_eq!(report.interactive_ready_ms, 40.0);
 
-    // 3. OS 进程时间解析边界（时钟回拨、含括号进程名、无效 clk_tck）。
     assert_eq!(windows_filetime_elapsed_duration(200, 100), Duration::ZERO);
     let stat = "42 (my (weird) app) S 1 42 42 0 -1 4194304 10 0 0 0 1 0 0 0 20 0 1 0 54321 0 0";
     assert_eq!(parse_linux_proc_stat_starttime_ticks(stat), Some(54321));
@@ -338,13 +317,11 @@ fn startup_trace_flags_are_orthogonal_to_headless_and_control_plane_launch_optio
         "--headless=service",
     ];
 
-    // 1. LaunchOptions 解析不受 StartupTrace 旗标干扰。
     let launch = parse_launch_options_from(argv.iter().skip(1), |_| None);
     assert_eq!(launch.mode, LaunchMode::HeadlessUi);
     assert_eq!(launch.headless_size, Some((1024, 640)));
     assert!(launch.ctl);
 
-    // 2. StartupTraceConfig 解析不受 headless/ctl 旗标干扰，且严格止于 `--`。
     let trace_cfg = parse_startup_trace_config_from(argv.iter().skip(1), |key| match key {
         ENV_STARTUP_TRACE | ENV_EXIT_AFTER_FIRST_PRESENT => Some("0".to_owned()),
         _ => None,
@@ -352,7 +329,6 @@ fn startup_trace_flags_are_orthogonal_to_headless_and_control_plane_launch_optio
     assert!(trace_cfg.enabled);
     assert!(trace_cfg.exit_after_first_present);
 
-    // 3. 串联剥离框架旗标与启动追踪旗标后，完整保留业务参数与 `--` 后透传参数。
     let app_only = strip_startup_trace_args(strip_framework_args(argv));
     assert_eq!(
         app_only,
@@ -390,7 +366,6 @@ fn startup_trace_coexists_with_headless_control_plane_gateway() {
     ));
     std::fs::create_dir_all(&runtime_dir).expect("create runtime dir");
 
-    // 进程内同时启用 StartupTrace 与无头 ControlPlaneGateway，互不阻塞干扰。
     let mut trace = StartupTrace::from_config(StartupTraceConfig {
         enabled: true,
         exit_after_first_present: false,

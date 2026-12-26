@@ -1,16 +1,4 @@
-//! lang-allow: CJK i18n layout regression test fixtures
-//! 工单 #1341（T3）停靠/独立窗全量原生组件化回归测试。
-//!
-//! 覆盖：
-//! 1. 四面板（Elements / Console / Performance / VRAM）在停靠（Right/Bottom/Left）与独立窗（Undocked）下
-//!    顶栏高度恒定为 `DEVTOOLS_TOOLBAR_HEIGHT`（`36.0px`），彻底根治切换 VRAM 顶栏缩水 8px；
-//! 2. 控制台 Tab 未读错误/警告徽标与中文「控制台」标题保持显式间距，绝不遮挡「台」字；
-//! 3. Performance 子工具栏按钮（`录制`、`捕获单帧`、`刷新显存`）在中文模式下零重叠、具显式间距、
-//!    不超右边界裁切、且垂直居中；
-//! 4. `软件光栅化` 徽标在 Performance 面板与 VRAM 面板中宽度充足，首尾汉字绝不溢出胶囊背景；
-//! 5. 原生多行 `Tooltip` 长文案自动折行并钳制在面板边界内、不窃取命中热区；
-//! 6. 工具栏下拉菜单与右键上下文菜单（Elements / Console）均经原生 `Menu` 发射且底板实体化为
-//!    按标准 `SurfaceChrome::overlay` 语义解析（无背板通道下 `Acrylic` 自动降级实色 `Token::ACRYLIC_FALLBACK` 且不透明，零未实体化 `surfaces`）。
+// lang-allow: CJK i18n layout regression test fixtures
 
 use unbound_devtools::{
     DEVTOOLS_PANEL_Z_BASE, DEVTOOLS_TOOLBAR_HEIGHT, DevToolsContextAction, DevToolsContextMenuItem,
@@ -110,7 +98,6 @@ fn toolbar_height_is_constant_36px_across_all_four_panels_docked_and_undocked() 
                 "DEVTOOLS_TOOLBAR_HEIGHT must be 36.0"
             );
 
-            // 激活面板 Tab 必须始终可见并落在 36px 顶栏内；宽停靠（Bottom / Undocked）下全部四面板均可见且不越界。
             let active_tab_rect = find_hit_rect(&emitted, devtools_panel_tab_key(panel));
             assert!(
                 active_tab_rect.origin.y >= emitted.layout.toolbar_rect.origin.y - 0.5
@@ -175,7 +162,6 @@ fn console_tab_unread_badge_never_overlaps_cjk_label() {
         let label_w = estimate_headless_text_width(strings.panel_console, 11.5);
         let badge_w = (estimate_headless_text_width("12", 9.5) + 10.0).max(16.0);
 
-        // 查找落在 Console Tab 内的错误徽标胶囊图元（Token::ERROR_SOFT）。
         let badge_prim = emitted.output.primitives.iter().find(|p| {
             p.fill_token_or_uv == u32::from(Token::ERROR_SOFT.raw())
                 && p.local_pos[0] >= console_tab.origin.x
@@ -185,7 +171,6 @@ fn console_tab_unread_badge_never_overlaps_cjk_label() {
                 && p.size[0] >= 14.0
         });
 
-        // 图标(12) + 间距(4) + 左侧内边距(8) + 中文标签真实宽度 <= 徽标左边界 - 间距，确保绝不遮挡「台」字。
         let label_end_x = console_tab.origin.x + 8.0 + 12.0 + 4.0 + label_w;
         if let Some(badge_prim) = badge_prim {
             assert!(
@@ -195,7 +180,6 @@ fn console_tab_unread_badge_never_overlaps_cjk_label() {
                 strings.panel_console
             );
         } else {
-            // 宽屏独立窗必须完整显示数字胶囊；窄停靠 5-Tab 空间不足时须优雅退化为图标圆点，杜绝叠字。
             assert_ne!(
                 dock,
                 DevToolsDockSide::Undocked,
@@ -260,19 +244,16 @@ fn performance_sub_toolbar_buttons_have_gap_no_overlap_no_right_clip_and_vertica
         buttons.sort_by(|a, b| a.1.origin.x.total_cmp(&b.1.origin.x));
 
         for (name, rect) in &buttons {
-            // 不超右边界裁切。
             assert!(
                 rect.max().x <= panel_rect.max().x - 2.0,
                 "dock={dock:?}: Perf button 「{name}」 ({rect:?}) clipped past panel right edge {}",
                 panel_rect.max().x
             );
-            // 垂直居中于子工具条。
             let btn_center_y = rect.origin.y + rect.size.y * 0.5;
             assert!(
                 (btn_center_y - bar_center_y).abs() <= 1.0,
                 "dock={dock:?}: Perf button 「{name}」 center_y={btn_center_y} not centered in sub-toolbar center_y={bar_center_y}"
             );
-            // 宽度足够容纳图标 + 中文文案。
             let min_text_w = estimate_headless_text_width(name, 10.5);
             assert!(
                 rect.size.x >= min_text_w + 20.0,
@@ -281,7 +262,6 @@ fn performance_sub_toolbar_buttons_have_gap_no_overlap_no_right_clip_and_vertica
             );
         }
 
-        // 任意相邻按钮均保持 >= 4px 净间距，绝不挤压粘连。
         for pair in buttons.windows(2) {
             let (left_name, left_rect) = pair[0];
             let (right_name, right_rect) = pair[1];
@@ -298,7 +278,6 @@ fn performance_sub_toolbar_buttons_have_gap_no_overlap_no_right_clip_and_vertica
 fn software_rasterizer_badge_has_no_cjk_overflow_in_perf_and_vram_panels() {
     let strings = &DevToolsStrings::for_locale(Locale::ZhCn);
 
-    // 1. VRAM 面板「软件光栅化」徽标。
     let vram_snapshot = DevToolsSnapshot {
         viewport: Vec2::new(1280.0, 800.0),
         vram_inventory: Some(make_sw_vram_inventory()),
@@ -330,7 +309,6 @@ fn software_rasterizer_badge_has_no_cjk_overflow_in_perf_and_vram_panels() {
         vram_sw_pill.size[0]
     );
 
-    // 2. Performance 面板 Memory 子视图「软件光栅化」徽标。
     let perf_snapshot = DevToolsSnapshot {
         viewport: Vec2::new(1280.0, 800.0),
         vram_ledger: Some(VramLedgerSnapshot {
@@ -370,7 +348,6 @@ fn software_rasterizer_badge_has_no_cjk_overflow_in_perf_and_vram_panels() {
 fn native_tooltip_wraps_long_text_and_stays_within_panel_bounds() {
     let mut target = WidgetOutput::default();
     let bounds = Rect::new(800.0, 0.0, 480.0, 600.0);
-    // 锚点紧贴面板右边缘，测试防右越界钳制与长中文自动折行。
     let anchor = Rect::new(1240.0, 6.0, 28.0, 24.0);
     let long_tip =
         "切换几何违规红框叠层显示并高亮所有越界、零尺寸或重叠的布局节点（快捷键 Ctrl+Shift+V）";
@@ -413,7 +390,6 @@ fn dropdown_and_context_menu_use_opaque_overlay_bg_without_unresolved_surfaces()
         ..Default::default()
     };
 
-    // 1. 停靠下拉菜单（Elements 面板）。
     let mut state = DevToolsState::new();
     state.open = true;
     state.locale = Locale::ZhCn;
@@ -443,7 +419,6 @@ fn dropdown_and_context_menu_use_opaque_overlay_bg_without_unresolved_surfaces()
         menu_bg.opacity()
     );
 
-    // 2. 右键上下文菜单（Console 面板 + Elements 面板）。
     for panel in [DevToolsPanel::Elements, DevToolsPanel::Console] {
         let mut ctx_state = DevToolsState::new();
         ctx_state.open = true;

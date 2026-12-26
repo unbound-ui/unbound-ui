@@ -1,11 +1,3 @@
-//! 彩色簇层合成的端到端断言。
-//!
-//! 需要 Windows + `backend-directwrite` + 系统装有 Segoe UI Emoji；
-//! 其他环境整体跳过（`cfg` 在文件级）。
-//!
-//! 只断言外部可观察结果：四边形数量、是否落 RGBA 图集、相位是否为 0、
-//! 位图的色相占比、回退计数。不看内部字段。
-
 use unbound_math::Vec2;
 use unbound_text::{
     AtlasTarget, AtlasUpdate, EmojiBackend, EmojiPresentation, GlyphCache, TextEngine,
@@ -22,7 +14,6 @@ fn color_directwrite_cache() -> (TextEngine, GlyphCache) {
     (engine, cache)
 }
 
-/// 取出唯一的 RGBA 上传位图。
 fn rgba_bitmap(updates: &[AtlasUpdate]) -> &[u8] {
     &updates
         .iter()
@@ -31,10 +22,6 @@ fn rgba_bitmap(updates: &[AtlasUpdate]) -> &[u8] {
         .data
 }
 
-/// 不透明像素里带真实色相的比例。
-///
-/// 彩色路径要证明的是「真的上了色」，而不是把同一簇画成单色剪影——
-/// 剪影的 RGB 三通道相等，色相占比接近 0。
 fn chroma_ratio(data: &[u8]) -> f32 {
     let mut opaque = 0usize;
     let mut colored = 0usize;
@@ -96,7 +83,6 @@ fn emoji_cluster_emits_single_colored_quad() {
     );
 }
 
-/// 验收：报告要说真话——路径是 DirectWrite 层合成，且这一簇没记回退。
 #[test]
 fn color_path_reports_directwrite_layers() {
     let (mut engine, mut cache) = color_directwrite_cache();
@@ -129,10 +115,6 @@ fn color_path_reports_directwrite_layers() {
     );
 }
 
-/// 验收：色度统计。同一字形、同一后端，只切呈现模式。
-///
-/// 彩色路径要证明的是真的上色；单色路径写的是 R8 覆盖率，三个通道天然相等，
-/// 所以那里的色相占比恒为 0——这正是「画成剪影」的定义。
 #[test]
 fn color_path_chroma_clearly_exceeds_mono_path() {
     let style = TextStyle {
@@ -168,7 +150,6 @@ fn color_path_chroma_clearly_exceeds_mono_path() {
          color {color_ratio}, mono {MONO_CHROMA_RATIO}"
     );
 
-    // 两个后端的单色路径现在都是基字形剪影，报告里不再有跨后端差异。
     let mono_report = mono_cache.report();
     assert_eq!(
         mono_report.emoji_path,
@@ -180,8 +161,6 @@ fn color_path_chroma_clearly_exceeds_mono_path() {
     );
 }
 
-/// 验收：lean 构建冒烟。`--no-default-features --features backend-directwrite`
-/// 里默认设置（不显式指定 Emoji 后端）也必须出彩色图元。
 #[test]
 fn default_settings_reach_color_path_in_lean_build() {
     let mut engine = TextEngine::new();
@@ -234,7 +213,6 @@ fn color_cluster_ignores_subpixel_phase() {
     let first = cache.quads_for(&mut engine, &shaped, Vec2::ZERO, 400, false);
     assert_eq!(cache.take_updates().len(), 1);
 
-    // 亚像素位移既不重建位图，也不改变图集条目。
     let shifted = cache.quads_for(&mut engine, &shaped, Vec2::new(0.3, 0.0), 400, false);
     assert!(
         cache.take_updates().is_empty(),

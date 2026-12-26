@@ -1,7 +1,3 @@
-//! RadialGauge：环形刻度仪表。
-//!
-//! 对齐 WCT `RadialGauge` 视觉结构：透明背景（无实心灰底圆）、10px 粗圆弧轨道（-150°..+150°）、
-//! 带圆头的强调色已走弧、内部短径向刻度线、从圆心出发的圆头指针以及焦点环。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -15,36 +11,23 @@ use crate::primitive::{arc_stroke, curve_stroke, glyphs as emit_glyphs};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 默认刻度数量。
 pub const RADIAL_GAUGE_SEGMENTS: usize = 12;
-/// 中心轴半径。
 pub const RADIAL_GAUGE_HUB: f32 = 6.0;
-/// 指针长度占半径的比例（160px 表盘约 46px）。
 pub const RADIAL_GAUGE_NEEDLE: f32 = 0.575;
-/// 圆弧拟合分段数（固定数量以保证跨状态图元池稳定）。
 const ARC_SEGMENTS: usize = 12;
-/// 内部短刻度数量（对齐 WCT 默认 `TickSpacing = 15` 覆盖 0..100 的 7 枚刻度）。
 const INNER_TICKS: usize = 7;
 
-/// 环形仪表描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct RadialGaugeDesc {
-    /// 控件矩形。
     pub rect: Rect,
-    /// 归一化数值 `0.0..=1.0`。
     pub value_norm: f32,
-    /// 刻度数量。
     pub segments: usize,
-    /// 无障碍标签。
     pub label: String,
-    /// 禁用交互。
     pub disabled: bool,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl RadialGaugeDesc {
-    /// 创建数值为 0 的环形仪表。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -57,58 +40,49 @@ impl RadialGaugeDesc {
         }
     }
 
-    /// 设置归一化数值，自动夹紧。
     #[must_use]
     pub fn value_norm(mut self, value: f32) -> Self {
         self.value_norm = value.clamp(0.0, 1.0);
         self
     }
 
-    /// 设置刻度数量（至少 3）。
     #[must_use]
     pub fn with_segments(mut self, segments: usize) -> Self {
         self.segments = segments.max(3);
         self
     }
 
-    /// 设置为禁用状态。
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 圆心。
     #[must_use]
     pub fn center(&self) -> unbound_math::Vec2 {
         self.rect.center()
     }
 
-    /// 半径。
     #[must_use]
     pub fn radius(&self) -> f32 {
         self.rect.width().min(self.rect.height()) * 0.5
     }
 
-    /// 起始角（弧度）：标准屏幕坐标系下 `120°`（对应钟面 12 点逆时针 150°）。
     #[must_use]
     fn start_angle() -> f32 {
         std::f32::consts::FRAC_PI_3 * 2.0
     }
 
-    /// 总扫角（弧度）：`300°`（从 -150° 顺时针扫到 +150°）。
     #[must_use]
     fn sweep_angle() -> f32 {
         std::f32::consts::FRAC_PI_3 * 5.0
     }
 
-    /// 指针方向角（弧度），从 120° 顺时针扫到 420°。
     #[must_use]
     pub fn needle_angle(&self) -> f32 {
         Self::start_angle() + self.value_norm.clamp(0.0, 1.0) * Self::sweep_angle()
     }
 
-    /// 指针末端坐标。
     #[must_use]
     pub fn needle_tip(&self) -> unbound_math::Vec2 {
         let center = self.center();
@@ -120,7 +94,6 @@ impl RadialGaugeDesc {
         )
     }
 
-    /// 第 `index` 个刻度的矩形。
     #[must_use]
     pub fn tick_rect(&self, index: usize) -> Rect {
         let count = self.segments.max(1);
@@ -137,7 +110,6 @@ impl RadialGaugeDesc {
     }
 }
 
-/// 使用单图元解析圆弧绘制圆弧（天然带圆头端帽，无分段接缝）。
 #[allow(clippy::too_many_arguments)]
 fn emit_arc(
     center: unbound_math::Vec2,
@@ -165,7 +137,6 @@ fn emit_arc(
     );
 }
 
-/// 输出环形仪表的图元、命中区域与语义节点。
 #[must_use]
 pub fn emit_radial_gauge(
     node: u64,
@@ -186,7 +157,6 @@ pub fn emit_radial_gauge(
         Vec::with_capacity(ARC_SEGMENTS * 2 + INNER_TICKS + 3 + label_glyphs.len());
     let mut payloads = Vec::with_capacity(ARC_SEGMENTS * 2 + INNER_TICKS + 2 + label_glyphs.len());
 
-    // 1. 粗弧轨道（无实心灰底圆）。
     let track_opacity = if disabled { 0.45 } else { 1.0 };
     emit_arc(
         center,
@@ -201,7 +171,6 @@ pub fn emit_radial_gauge(
         &mut payloads,
     );
 
-    // 2. 强调色已走弧（带圆头端帽，禁用态降低不透明度以匹配 WinUI）。
     let active_sweep = desc.value_norm.clamp(0.0, 1.0) * RadialGaugeDesc::sweep_angle();
     let active_opacity = if active_sweep <= 1e-4 {
         0.0
@@ -228,13 +197,11 @@ pub fn emit_radial_gauge(
         &mut payloads,
     );
 
-    // 3. 内部短径向刻度线。
     let tick_r0 = radius * 0.705;
     let tick_r1 = radius * 0.755;
     let tick_opacity = if disabled { 0.25 } else { 0.55 };
     let tick_step = RadialGaugeDesc::sweep_angle() * 0.15;
     for index in 0..INNER_TICKS {
-        // dot-stamp-ok: 径向直线刻度而非圆弧折线逼近
         let angle = RadialGaugeDesc::start_angle() + index as f32 * tick_step;
         let start = [
             center.x + angle.cos() * tick_r0,
@@ -258,7 +225,6 @@ pub fn emit_radial_gauge(
         }
     }
 
-    // 4. 从圆心出发的圆头指针。
     let tip = desc.needle_tip();
     let needle_opacity = if disabled { 0.31 } else { 0.81 };
     curve_stroke(

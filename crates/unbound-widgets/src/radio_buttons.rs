@@ -1,7 +1,3 @@
-//! 单选按钮组控件（`RadioButtons`）。
-//!
-//! 对齐 WinUI 3 `RadioButtons`：提供带分组标题的互斥单选集合，
-//! 绘制标题、各选项圆环单选框与选中实心圆点，并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -17,48 +13,29 @@ use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 容器内边距（逻辑像素）。
 const PANEL_PADDING: f32 = 0.0;
-/// 分组标题行高（逻辑像素）。
 const HEADER_HEIGHT: f32 = 22.0;
-/// 分组标题字号（逻辑像素）。
 const HEADER_FONT_SIZE: f32 = 14.0;
-/// 选项标签字号（逻辑像素）。
 const ITEM_FONT_SIZE: f32 = 14.0;
-/// 单选外圆直径（对齐 WinUI `RadioButton` OuterEllipse = 20.0）。
 const RADIO_SIZE: f32 = 20.0;
-/// 外圆描边宽度（逻辑像素）。
 const RADIO_STROKE: f32 = 1.0;
-/// 常态选中圆点直径（逻辑像素）。
 const RADIO_DOT: f32 = 12.0;
-/// 悬停态选中圆点直径（逻辑像素）。
 const RADIO_DOT_HOVER: f32 = 14.0;
-/// 按下态选中圆点直径（逻辑像素）。
 const RADIO_DOT_PRESSED: f32 = 10.0;
-/// 圆圈与选项标签之间的水平间距（逻辑像素）。
 const RADIO_LABEL_GAP: f32 = 8.0;
-/// 单个选项行默认最小高度（逻辑像素）。
 const DEFAULT_ROW_HEIGHT: f32 = 28.0;
 
-/// 单选按钮组描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct RadioButtonsDesc {
-    /// 容器外框矩形。
     pub rect: Rect,
-    /// 分组标题文本。
     pub header: String,
-    /// 选项标签列表。
     pub items: Vec<String>,
-    /// 当前选中项索引（0-based）。
     pub selected_index: usize,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl RadioButtonsDesc {
-    /// 创建单选按钮组描述符。
     #[must_use]
     pub fn new(rect: Rect, header: impl Into<String>, items: Vec<String>) -> Self {
         Self {
@@ -70,21 +47,18 @@ impl RadioButtonsDesc {
         }
     }
 
-    /// 设置当前选中项索引。
     #[must_use]
     pub fn with_selected_index(mut self, selected_index: usize) -> Self {
         self.selected_index = selected_index;
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（标题 `"Options"`，3 个选项，默认选中第 0 项）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(
@@ -100,18 +74,15 @@ impl RadioButtonsDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射单选按钮组图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_radio_buttons(node: u64, desc: &RadioButtonsDesc, state: ControlState) -> WidgetOutput {
     emit_radio_buttons_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射单选按钮组图元，并通过外部字形塑形回调绘制标题与选项文本。
 #[must_use]
 pub fn emit_radio_buttons_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -241,7 +212,6 @@ pub fn emit_radio_buttons_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad
             ring_z,
         ));
 
-        // 为每个选项恒定发射内圆点图元（未选中时使用 Token::NONE），保证 24 态拓扑不变。
         let dot_fill = if !is_selected {
             Token::NONE
         } else if disabled {
@@ -273,7 +243,6 @@ pub fn emit_radio_buttons_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad
             &mut payloads,
         );
     }
-
 
     let group_label = if desc.header.is_empty() {
         "Radio group".to_owned()
@@ -340,13 +309,11 @@ pub fn emit_radio_buttons_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad
     out
 }
 
-/// 生成 [`RadioButtonsDesc`] 第 `index` 个选项的确定性焦点子节点键。
 #[must_use]
 pub const fn radio_button_item_node(node: u64, index: usize) -> u64 {
     node ^ (0x5241_4449_4F00 ^ (index as u64))
 }
 
-/// 归约单选组方向键与 `Home`/`End` 导航（遵循 `FollowFocus`：移焦即同步产出 `SelectIndex` 意图）。
 #[must_use]
 pub fn reduce_radio_buttons_key(
     desc: &RadioButtonsDesc,
@@ -361,7 +328,6 @@ pub fn reduce_radio_buttons_key(
     }
     let count = desc.items.len();
     let current = (*selected).min(count - 1);
-    // shortcut-gate: allow: 兼容旧版直接按键调用，命令化入口为 reduce_radio_buttons_command
     let next = match chord.key {
         KeyName::Named("ArrowDown" | "ArrowRight") => (current + 1) % count,
         KeyName::Named("ArrowUp" | "ArrowLeft") => (current + count - 1) % count,
@@ -376,7 +342,6 @@ pub fn reduce_radio_buttons_key(
     )
 }
 
-/// 归约单选组命令事件（上下左右、首末项导航）。
 #[must_use]
 pub fn reduce_radio_buttons_command(
     desc: &RadioButtonsDesc,

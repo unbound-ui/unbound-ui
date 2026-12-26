@@ -1,5 +1,4 @@
-//! 设计指南：色彩、排版、层级阴影与矢量图形。
-//! lang-allow: bilingual showcase page copy; Chinese is the zh-CN half
+// lang-allow: bilingual showcase page copy; Chinese is the zh-CN half
 
 use crate::demo_i18n::DemoLocaleExt as _;
 use unbound_math::Rect;
@@ -193,7 +192,6 @@ fn hex(color: [u16; 4]) -> String {
     )
 }
 
-/// 色彩令牌，支持可选的浅色 / 深色对等模式。
 pub fn palette(ctx: &mut DemoCtx<'_, '_>, compare: bool) {
     if compare {
         palette_compare(ctx);
@@ -326,8 +324,6 @@ fn palette_compare(ctx: &mut DemoCtx<'_, '_>) {
             panel_w,
             rect.size.y,
         );
-        // 两个面板均使用当前外壳的排版令牌，使文字保持清晰可读，
-        // 同时色板展示对应的主题值。
         ctx.canvas
             .rect(panel, 8.0, palette.card_bg, palette.card_border, 1.0, 4.0);
         ctx.canvas.text(
@@ -387,7 +383,6 @@ fn palette_compare(ctx: &mut DemoCtx<'_, '_>) {
     }
 }
 
-/// 实时字号阶梯（type ramp）。
 pub fn typography(ctx: &mut DemoCtx<'_, '_>, scaling: bool) {
     if scaling {
         typography_scaling(ctx);
@@ -450,9 +445,6 @@ pub fn typography(ctx: &mut DemoCtx<'_, '_>, scaling: bool) {
     let sample = if ligatures {
         "office · affine · fi fl"
     } else {
-        // 在会形成连字（ligature）的字形之间插入零宽不连字（ZERO WIDTH NON-JOINER）。
-        // 塑形器会将其视为断点，因此 "office" 会渲染为三个独立的 f/i 码位——
-        // 视觉上明显更宽——而不是连字。
         "of\u{200c}fice · af\u{200c}fine · f\u{200c}i f\u{200c}l"
     };
     ctx.canvas.divider(rect.origin.x, y + 2.0, rect.size.x);
@@ -531,7 +523,6 @@ fn typography_scaling(ctx: &mut DemoCtx<'_, '_>) {
     );
 }
 
-/// 层级阴影（Elevation）与裁剪。
 pub fn elevation(ctx: &mut DemoCtx<'_, '_>, clipping: bool) {
     if clipping {
         elevation_clipping(ctx);
@@ -622,7 +613,6 @@ fn elevation_clipping(ctx: &mut DemoCtx<'_, '_>) {
         1.0,
         10.0,
     );
-    // 故意比表面更大的渐变条。
     let child = Rect::new(
         card.origin.x - 18.0,
         card.origin.y + 34.0,
@@ -703,7 +693,6 @@ fn elevation_clipping(ctx: &mut DemoCtx<'_, '_>) {
     );
 }
 
-/// 贝塞尔丝带与形状词汇表。
 pub fn vector(ctx: &mut DemoCtx<'_, '_>, shapes: bool) {
     if shapes {
         vector_shapes(ctx);

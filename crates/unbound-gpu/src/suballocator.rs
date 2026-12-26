@@ -1,65 +1,32 @@
-//! 轻量块式显存子分配器（Slab/Block）。
-//!
-//! 针对小到中型 Vulkan 缓冲与托管外部纹理，按 `(memory_type_index, device_address, resource_class)`
-//! 分桶进行块式子分配，避免逐资源调用 `vkAllocateMemory` 带来的 WDDM 页对齐放大与驱动开销：
-//!
-//! - 零新外部依赖（仅依赖标准库与 `ash::vk`）；
-//! - 初始块大小 **4 MiB**，按需倍增至 **16 MiB**；
-//! - 超过最大块上限（`16 MiB`）的大资源直走独立 `vkAllocateMemory` 并标记 `dedicated = true`，
-//!   释放时立即调用 `vkFreeMemory`；
-//! - 常规块内全部子分配归还（`live_allocations == 0`）后自动调用 `vkFreeMemory` 归还驱动，
-//!   当桶内无剩余活跃块时重置下一块大小为初始值 `4 MiB`；
-//! - 通过 [`SubAllocResourceClass`] 严格隔离 `Buffer` 与 `Image` 块，从根源消除
-//!   `bufferImageGranularity` 混用对齐隐患。
-
 use std::collections::HashMap;
 
-/// 默认初始显存块大小（4 MiB）。
 pub const DEFAULT_INITIAL_BLOCK_BYTES: u64 = 4 * 1024 * 1024;
 
-/// 默认最大显存块大小（16 MiB）。超过此上限的请求直走独立分配。
 pub const DEFAULT_MAX_BLOCK_BYTES: u64 = 16 * 1024 * 1024;
 
-/// 资源类别，用于将 `VkBuffer` 与 `VkImage` 隔离到不同内存块中，规避 `bufferImageGranularity`。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SubAllocResourceClass {
-    /// 通用缓冲区（`VkBuffer`）。
     Buffer,
-    /// 托管图像/外部纹理（`VkImage`）。
     Image,
 }
 
-/// 子分配分桶键。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SubAllocBucketKey {
-    /// 物理设备内存类型索引（由 `VkMemoryRequirements::memory_type_bits` 选出）。
     pub memory_type_index: u32,
-    /// 是否需要 `VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT`（BDA 缓冲须与普通缓冲分桶）。
     pub device_address: bool,
-    /// 资源类别（缓冲与图像严格隔离）。
     pub resource_class: SubAllocResourceClass,
 }
 
-/// 子分配结果句柄。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct SubAllocation<H: Copy> {
-    /// 所属底层设备内存句柄（如 `vk::DeviceMemory`）。
     pub memory: H,
-    /// 在底层设备内存块内的字节偏移（独立分配恒为 `0`）。
     pub offset: u64,
-    /// 本次子分配占用的字节大小（即 `requirements.size`）。
     pub size: u64,
-    /// 所属底层内存块的基地址持久映射指针（非宿主可见时为 `null_mut()`）。
     pub mapped: *mut u8,
-    /// 所属分桶键。
     pub bucket_key: SubAllocBucketKey,
-    /// 所属块 ID（`0` 表示非法/哨兵）。
     pub block_id: u64,
-    /// 所属块的总容量字节数（用于非一致内存 `flush` 边界对齐）。
     pub block_size: u64,
-    /// 是否为宿主可见内存（用于释放块时决定是否执行 `unmap_memory`）。
     pub host_visible: bool,
-    /// 是否为超过最大块上限的独立 `vkAllocateMemory` 分配。
     pub dedicated: bool,
 }
 
@@ -67,49 +34,32 @@ pub struct SubAllocation<H: Copy> {
 unsafe impl<H: Copy + Send> Send for SubAllocation<H> {}
 unsafe impl<H: Copy + Sync> Sync for SubAllocation<H> {}
 
-/// 子分配器可观测统计快照。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct SubAllocatorStats {
-    /// 当前活跃的底层内存块总数（含常规块与大资源独立块）。
     pub active_blocks: usize,
-    /// 当前活跃的底层块总容量（字节）。
     pub total_capacity_bytes: u64,
-    /// 当前已分配给子资源的字节数总和（字节）。
     pub used_bytes: u64,
-    /// 累计调用底层 `allocate`（`vkAllocateMemory`）的次数。
     pub total_vk_allocations: u64,
-    /// 累计调用底层 `free`（`vkFreeMemory`）的次数。
     pub total_vk_frees: u64,
 }
 
 impl SubAllocatorStats {
-    /// 返回所有活跃底层块的内部冗余字节数（`total_capacity_bytes - used_bytes`）。
     #[must_use]
     pub const fn slack_bytes(&self) -> u64 {
         self.total_capacity_bytes.saturating_sub(self.used_bytes)
     }
 }
 
-/// 子分配器错误类型。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum SubAllocError<E> {
-    /// 请求大小为 `0`。
     ZeroSize,
-    /// 底层内存分配失败。
     Backend(E),
 }
 
-/// 底层设备内存分配与释放抽象（生产实现直连 Vulkan，单元测试可注入纯内存模拟后端）。
 pub trait MemoryBackend {
-    /// 底层内存句柄类型（生产环境为 `vk::DeviceMemory`）。
     type Handle: Copy + Eq + core::fmt::Debug;
-    /// 后端错误类型。
     type Error: core::fmt::Debug;
 
-    /// 申请指定大小与属性的底层设备内存。
-    ///
-    /// 当 `host_visible` 为 `true` 时，后端应在此处一次性建立覆盖整块范围的持久映射，
-    /// 并返回基地址指针；当 `host_visible` 为 `false` 时返回 `core::ptr::null_mut()`。
     fn allocate(
         &mut self,
         size: u64,
@@ -118,7 +68,6 @@ pub trait MemoryBackend {
         host_visible: bool,
     ) -> Result<(Self::Handle, *mut u8), Self::Error>;
 
-    /// 释放底层设备内存（若 `host_visible` 为 `true`，须先解除持久映射）。
     fn free(&mut self, handle: Self::Handle, size: u64, host_visible: bool);
 }
 
@@ -179,7 +128,6 @@ impl<H: Copy> SlabBlock<H> {
         }
     }
 
-    /// 尝试在当前块内以 first-fit 策略分配满足 `alignment` 的 `size` 字节区间。
     fn try_alloc(&mut self, size: u64, alignment: u64) -> Option<u64> {
         if self.dedicated {
             return None;
@@ -197,7 +145,6 @@ impl<H: Copy> SlabBlock<H> {
             let alloc_end = aligned_offset.checked_add(size)?;
             let tail_size = range_end.saturating_sub(alloc_end);
 
-            // 按「保留前导 padding」与「保留尾部剩余」原地更新有序空闲表。
             match (padding > 0, tail_size > 0) {
                 (false, false) => {
                     self.free_ranges.remove(index);
@@ -236,10 +183,6 @@ impl<H: Copy> SlabBlock<H> {
         None
     }
 
-    /// 归还 `[offset, offset + size)` 区间并与相邻空闲区间合并。
-    ///
-    /// 对越界、零大小、`live_allocations == 0`、与既有空闲区间重叠或独立块参数不匹配的
-    /// 非法释放仅记录告警并安全忽略，避免提前归零导致活跃块被误释放。
     fn free_range(&mut self, offset: u64, size: u64) -> FreeRangeOutcome {
         if size == 0 {
             eprintln!(
@@ -293,7 +236,6 @@ impl<H: Copy> SlabBlock<H> {
             .free_ranges
             .partition_point(|range| range.offset < offset);
 
-        // 校验不与前驱空闲区间重叠（拦截重复释放或非法区间）。
         if insert_pos > 0 {
             let prev = self.free_ranges[insert_pos - 1];
             let prev_end = prev.offset.saturating_add(prev.size);
@@ -306,7 +248,6 @@ impl<H: Copy> SlabBlock<H> {
             }
         }
 
-        // 校验不与后继空闲区间重叠（拦截重复释放或非法区间）。
         if insert_pos < self.free_ranges.len() {
             let next = self.free_ranges[insert_pos];
             if end > next.offset {
@@ -325,7 +266,6 @@ impl<H: Copy> SlabBlock<H> {
 
         let mut new_range = FreeRange { offset, size };
 
-        // 与前驱相邻空闲区间合并。
         if insert_pos > 0 {
             let prev = self.free_ranges[insert_pos - 1];
             if prev.offset.saturating_add(prev.size) == new_range.offset {
@@ -350,7 +290,6 @@ impl<H: Copy> SlabBlock<H> {
             }
         }
 
-        // 与后继相邻空闲区间合并。
         if insert_pos < self.free_ranges.len() {
             let next = self.free_ranges[insert_pos];
             if new_range.offset.saturating_add(new_range.size) == next.offset {
@@ -399,7 +338,6 @@ impl<H: Copy> Bucket<H> {
     }
 }
 
-/// 将 `value` 向上对齐至 `alignment` 的整数倍（支持 2 的幂与任意正整数对齐）。
 #[must_use]
 fn align_up(value: u64, alignment: u64) -> Option<u64> {
     if alignment <= 1 {
@@ -418,17 +356,12 @@ fn align_up(value: u64, alignment: u64) -> Option<u64> {
     }
 }
 
-/// 轻量块式显存子分配器。
-///
-/// 不持有后端对象引用，通过参数传入 [`MemoryBackend`]，既避免与 `ash::Device` 产生循环引用，
-/// 也支持在无物理 Vulkan 驱动的环境中执行确定性纯逻辑单元测试。
 #[derive(Debug)]
 pub struct SubAllocator<H: Copy> {
     initial_block_bytes: u64,
     max_block_bytes: u64,
     next_block_id: u64,
     buckets: HashMap<SubAllocBucketKey, Bucket<H>>,
-    /// 活跃 `VkBuffer` 原始句柄到其子分配元数据映射（用于 `destroy_buffer` 与 `flush`）。
     buffer_allocs: HashMap<u64, SubAllocation<H>>,
     total_vk_allocations: u64,
     total_vk_frees: u64,
@@ -445,7 +378,6 @@ impl<H: Copy> Default for SubAllocator<H> {
 }
 
 impl<H: Copy> SubAllocator<H> {
-    /// 以指定初始块与最大块字节上限创建子分配器。
     #[must_use]
     pub fn new(initial_block_bytes: u64, max_block_bytes: u64) -> Self {
         let initial = initial_block_bytes.max(1);
@@ -461,13 +393,6 @@ impl<H: Copy> SubAllocator<H> {
         }
     }
 
-    /// 申请一块满足 `size` 与 `alignment` 的显存子区间。
-    ///
-    /// - 当 `size > max_block_bytes` 时，直走后端独立分配并标记 `dedicated = true`；
-    /// - 否则优先复用所属分桶中的已有常规块，不足时按 `4 MiB -> 8 MiB -> 16 MiB` 倍增扩容新块。
-    ///
-    /// # Errors
-    /// 当 `size == 0` 或底层后端拒绝分配时返回 [`SubAllocError`]。
     pub fn allocate<B: MemoryBackend<Handle = H>>(
         &mut self,
         backend: &mut B,
@@ -480,7 +405,6 @@ impl<H: Copy> SubAllocator<H> {
             return Err(SubAllocError::ZeroSize);
         }
 
-        // 大资源直走独立分配，释放时直接归还驱动。
         if size > self.max_block_bytes {
             let (memory, mapped) = backend
                 .allocate(
@@ -519,7 +443,6 @@ impl<H: Copy> SubAllocator<H> {
             });
         }
 
-        // 1. 先尝试在已有非独立块内复用空闲区间。
         if let Some(bucket) = self.buckets.get_mut(&key) {
             for block in &mut bucket.blocks {
                 if let Some(offset) = block.try_alloc(size, alignment) {
@@ -538,7 +461,6 @@ impl<H: Copy> SubAllocator<H> {
             }
         }
 
-        // 2. 无可用空闲区间：计算下一块容量并向后端申请新块。
         let next_size = {
             let bucket = self
                 .buckets
@@ -568,12 +490,10 @@ impl<H: Copy> SubAllocator<H> {
             .buckets
             .entry(key)
             .or_insert_with(|| Bucket::new(self.initial_block_bytes));
-        // 仅在后端分配成功后才推进倍增状态，避免失败污染桶容量策略。
         let _ = bucket.choose_slab_size(size, self.max_block_bytes);
 
         let mut block = SlabBlock::new_slab(block_id, memory, mapped, next_size, host_visible);
         let Some(offset) = block.try_alloc(size, alignment) else {
-            // 极端情况下新块容量仍无法满足（理论不会触发），立即释放避免泄漏。
             backend.free(memory, next_size, host_visible);
             self.total_vk_frees = self.total_vk_frees.saturating_add(1);
             return Err(SubAllocError::ZeroSize);
@@ -594,10 +514,6 @@ impl<H: Copy> SubAllocator<H> {
         })
     }
 
-    /// 归还一次子分配；当所属块全部子分配均已归还时自动调用后端 `free` 归还驱动。
-    ///
-    /// 返回 `true` 表示释放已生效；若检测到重复释放、越界或句柄/元数据不匹配则记录告警、
-    /// 安全忽略并返回 `false`。
     pub fn free<B: MemoryBackend<Handle = H>>(
         &mut self,
         backend: &mut B,
@@ -634,7 +550,6 @@ impl<H: Copy> SubAllocator<H> {
                                 let removed_dedicated = block.dedicated;
                                 backend.free(block.memory, block.capacity, block.host_visible);
                                 self.total_vk_frees = self.total_vk_frees.saturating_add(1);
-                                // 块压力回落时衰减扩容步长，避免单个长寿命小资源将步长永久锁死在上限。
                                 if !removed_dedicated {
                                     let remaining_slabs =
                                         bucket.blocks.iter().filter(|b| !b.dedicated).count();
@@ -670,17 +585,14 @@ impl<H: Copy> SubAllocator<H> {
         accepted
     }
 
-    /// 记录 `VkBuffer` 原始句柄对应的子分配元数据（避免修改外部公开 `Buffer` 结构体字段）。
     pub fn track_buffer(&mut self, raw_buffer: u64, alloc: SubAllocation<H>) {
         self.buffer_allocs.insert(raw_buffer, alloc);
     }
 
-    /// 移除并返回 `VkBuffer` 原始句柄对应的子分配元数据。
     pub fn take_buffer(&mut self, raw_buffer: u64) -> Option<SubAllocation<H>> {
         self.buffer_allocs.remove(&raw_buffer)
     }
 
-    /// 查询 `VkBuffer` 在其底层内存块内的 `(base_offset, block_size)`。
     #[must_use]
     pub fn buffer_range(&self, raw_buffer: u64) -> Option<(u64, u64)> {
         self.buffer_allocs
@@ -688,16 +600,12 @@ impl<H: Copy> SubAllocator<H> {
             .map(|alloc| (alloc.offset, alloc.block_size))
     }
 
-    /// 返回当前所有活跃底层块的内部冗余字节数与活跃块总容量 `(suballocator_slack_bytes, total_capacity_bytes)`。
     #[must_use]
     pub fn slack_and_capacity_bytes(&self) -> (u64, u64) {
         let stats = self.stats();
         (stats.slack_bytes(), stats.total_capacity_bytes)
     }
 
-    /// 兜底释放仍残留于子分配器中的所有底层块，返回 `(leaked_blocks, leaked_bytes)`。
-    ///
-    /// 仅用于 `Gpu::destroy` / `Drop` 等收尾路径，防止异常泄漏导致整块设备内存未归还驱动。
     #[cfg(test)]
     pub fn drain_leaked<B: MemoryBackend<Handle = H>>(&mut self, backend: &mut B) -> (usize, u64) {
         self.buffer_allocs.clear();
@@ -714,7 +622,6 @@ impl<H: Copy> SubAllocator<H> {
         (leaked_blocks, leaked_bytes)
     }
 
-    /// 返回当前子分配器的可观测统计快照。
     #[must_use]
     pub fn stats(&self) -> SubAllocatorStats {
         let mut active_blocks = 0usize;
@@ -1010,7 +917,6 @@ mod tests {
         assert!(a.is_some() && b.is_some());
         if let (Some(a), Some(b)) = (a, b) {
             assert!(allocator.free(&mut backend, a));
-            // 重复释放同一子分配必须被拦截，不得使活跃块提前触发 vkFreeMemory。
             assert!(!allocator.free(&mut backend, a));
             let stats = allocator.stats();
             assert_eq!(stats.active_blocks, 1);
@@ -1018,7 +924,6 @@ mod tests {
             assert_eq!(stats.total_vk_frees, 0);
             assert!(backend.freed_handles.is_empty());
 
-            // 仍存活的另一子分配正常归还后，底层块才应真正释放。
             assert!(allocator.free(&mut backend, b));
             assert_eq!(allocator.stats().active_blocks, 0);
             assert_eq!(allocator.stats().total_vk_frees, 1);
@@ -1076,9 +981,7 @@ mod tests {
             resource_class: SubAllocResourceClass::Buffer,
         };
 
-        // 常驻小缓冲钉住首个 4 MiB 块。
         let pinned = allocator.allocate(&mut backend, key, 4096, 256, true).ok();
-        // 突发峰值分配将步长依次推升至 8 MiB -> 16 MiB。
         let peak_1 = allocator
             .allocate(&mut backend, key, 4 * 1024 * 1024, 256, true)
             .ok();
@@ -1098,13 +1001,11 @@ mod tests {
             ]
         );
 
-        // 释放全部峰值块，仅保留常驻小缓冲所在的首块。
         for a in [peak_1, peak_2, peak_3].into_iter().flatten() {
             assert!(allocator.free(&mut backend, a));
         }
         assert_eq!(allocator.stats().active_blocks, 1);
 
-        // 再次申请超过首块剩余空间的缓冲，步长应已回落至初始 4 MiB，而非锁定在 16 MiB。
         let after_decay = allocator
             .allocate(&mut backend, key, 4 * 1024 * 1024, 256, true)
             .ok();

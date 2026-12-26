@@ -1,17 +1,3 @@
-//! 浮层/弹窗/右键菜单 `Escape` 路由优先级与防双层穿透系统性回归测试（Issue #944）。
-//!
-//! 覆盖：
-//! 1. 聚焦 `TextInput` 且上方打开 `ContextMenu` / `Popover` 按 `Esc`：仅关闭顶层浮层并发出
-//!    `OverlayDismissed`，底层输入框不收到 `Key(Escape)` 且保持焦点与文本；
-//! 2. 无焦点时顶层 `ContextMenu` / `Popover` / `drawer_right` / `modal_scrim` 按 `Esc`：
-//!    关闭浮层且 `app.reduce` 不收到穿透的 `Key(Escape)`；
-//! 3. 模态弹窗内打开 `Select` 下拉按 `Esc`：仅关闭 `Select` 下拉并支持再次打开，外层模态保持打开，
-//!    再次按 `Esc` 才关闭外层模态弹窗；
-//! 4. 多层嵌套浮层（`Modal` -> `Popover` -> `ContextMenu`）连续按 `Esc` 严格按 LIFO 逐层关闭，
-//!    且不误关 `Persistent` 常驻浮层；
-//! 5. `AddressBar` 路径历史下拉与面包屑下拉已收编进 `OverlayManager`，按 `Esc` 统一派发
-//!    `OverlayDismissed` 且不穿透 `Key(Escape)`。
-
 use unbound_abi::{Dim, RawNodeDesc};
 use unbound_app::Modifiers;
 use unbound_app::{
@@ -135,14 +121,12 @@ fn focused_text_input_under_context_menu_and_popover_dismisses_overlay_without_l
     );
     let _ = rt.frame(0.0);
 
-    // 聚焦底层文本输入框并输入内容。
     rt.focus_node(Some(INPUT_KEY));
     let _ = rt.text("hello");
     let _ = rt.frame(0.016);
     assert_eq!(rt.context().focused_raw(), Some(INPUT_KEY));
     assert_eq!(rt.text_input_value(INPUT_KEY).as_deref(), Some("hello"));
 
-    // 1. 底层输入框保持聚焦时打开右键菜单，按 Esc 必须仅关闭菜单，不透传给输入框。
     rt.application_mut()
         .menu
         .open_at(Vec2::new(120.0, 120.0), ANCHOR_KEY, None);
@@ -176,7 +160,6 @@ fn focused_text_input_under_context_menu_and_popover_dismisses_overlay_without_l
         "underlying TextInput text must remain intact"
     );
 
-    // 2. 底层输入框保持聚焦时打开 Popover，按 Esc 必须仅关闭 Popover，不透传给输入框。
     rt.application_mut().popover_open = true;
     rt.invalidate();
     let _ = rt.frame(0.064);
@@ -310,7 +293,6 @@ fn unfocused_overlays_close_on_escape_without_leaking_key_to_app_reduce() {
     let _ = rt.frame(0.0);
     assert_eq!(rt.context().focused_raw(), None);
 
-    // 1. 无焦点 ContextMenu。
     rt.application_mut()
         .menu
         .open_at(Vec2::new(80.0, 80.0), ANCHOR_KEY, None);
@@ -328,7 +310,6 @@ fn unfocused_overlays_close_on_escape_without_leaking_key_to_app_reduce() {
         "unfocused ContextMenu Escape must not leak to app.reduce"
     );
 
-    // 2. 无焦点 Popover。
     rt.application_mut().popover_open = true;
     rt.invalidate();
     let _ = rt.frame(0.048);
@@ -344,7 +325,6 @@ fn unfocused_overlays_close_on_escape_without_leaking_key_to_app_reduce() {
         "unfocused Popover Escape must not leak to app.reduce"
     );
 
-    // 3. 无焦点 drawer_right。
     rt.application_mut().drawer_right_open = true;
     rt.invalidate();
     let _ = rt.frame(0.080);
@@ -364,7 +344,6 @@ fn unfocused_overlays_close_on_escape_without_leaking_key_to_app_reduce() {
         "unfocused drawer_right Escape must not leak to app.reduce"
     );
 
-    // 4. 无焦点 modal_scrim。
     rt.application_mut().modal_scrim_open = true;
     rt.invalidate();
     let _ = rt.frame(0.112);
@@ -454,7 +433,6 @@ fn select_popup_inside_modal_closes_before_modal_and_can_reopen() {
     let _ = rt.frame(0.0);
     assert!(rt.overlays().stack().contains(MODAL_SCRIM_KEY));
 
-    // 1. 点击模态弹窗内的 Select 触发器展开下拉弹层。
     let trigger_rect = rt
         .widget_rect(SELECT_KEY)
         .expect("select trigger must be mounted inside modal");
@@ -464,7 +442,6 @@ fn select_popup_inside_modal_closes_before_modal_and_can_reopen() {
     let _ = rt.frame(0.032);
     assert!(rt.context().select_is_open(SELECT_KEY));
 
-    // 2. 第一次按 Esc：仅关闭 Select 下拉，外层模态弹窗保持打开且不透传 Key(Escape)。
     let (_, consumed) =
         rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     let _ = rt.frame(0.048);
@@ -479,7 +456,6 @@ fn select_popup_inside_modal_closes_before_modal_and_can_reopen() {
     );
     assert_eq!(rt.app().escape_keys_seen, 0);
 
-    // 3. 验证 Select 弹层关闭彻底且可正常再次打开，再按 Esc 依然只关闭 Select。
     let _ = rt.pointer_down(trigger_rect.center(), PointerButton::Left);
     let _ = rt.frame(0.064);
     let _ = rt.pointer_up(trigger_rect.center(), PointerButton::Left);
@@ -496,7 +472,6 @@ fn select_popup_inside_modal_closes_before_modal_and_can_reopen() {
     assert!(!rt.context().select_is_open(SELECT_KEY));
     assert!(rt.app().modal_open);
 
-    // 4. 再按一次 Esc：此时无 Select 弹层，应关闭外层模态弹窗。
     let (_, consumed) =
         rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     let _ = rt.frame(0.112);
@@ -607,13 +582,11 @@ fn nested_modal_popover_context_menu_dismiss_in_strict_lifo_order() {
         },
         Vec2::new(800.0, 600.0),
     );
-    // 注册一个常驻浮层，验证不会干扰临时浮层的 LIFO 退栈且自身不被误关。
     rt.overlays_mut()
         .register_layer_overlay(PERSISTENT_HUD_KEY, OverlayLayerKind::Persistent);
     let _ = rt.frame(0.0);
     assert!(rt.overlays().stack().contains(MODAL_SCRIM_KEY));
 
-    // 逐层打开 Popover -> ContextMenu。
     rt.application_mut().popover_open = true;
     rt.invalidate();
     let _ = rt.frame(0.016);
@@ -626,7 +599,6 @@ fn nested_modal_popover_context_menu_dismiss_in_strict_lifo_order() {
     let _ = rt.frame(0.032);
     assert!(rt.overlays().stack().contains(MENU_KEY));
 
-    // 第 1 次 Esc：仅关闭最顶层 ContextMenu。
     let (_, consumed) =
         rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     let _ = rt.frame(0.048);
@@ -637,7 +609,6 @@ fn nested_modal_popover_context_menu_dismiss_in_strict_lifo_order() {
     assert_eq!(rt.app().dismissed, vec![MENU_KEY]);
     assert_eq!(rt.app().escape_keys_seen, 0);
 
-    // 第 2 次 Esc：仅关闭中间层 Popover。
     let (_, consumed) =
         rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     let _ = rt.frame(0.064);
@@ -647,7 +618,6 @@ fn nested_modal_popover_context_menu_dismiss_in_strict_lifo_order() {
     assert_eq!(rt.app().dismissed, vec![MENU_KEY, POPOVER_KEY]);
     assert_eq!(rt.app().escape_keys_seen, 0);
 
-    // 第 3 次 Esc：关闭底层 Modal，常驻 HUD 保持打开。
     let (_, consumed) =
         rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     let _ = rt.frame(0.080);
@@ -660,7 +630,6 @@ fn nested_modal_popover_context_menu_dismiss_in_strict_lifo_order() {
     );
     assert_eq!(rt.app().escape_keys_seen, 0);
 
-    // 第 4 次 Esc：所有临时浮层均已关闭，按键正常到达 app.reduce。
     let _ = rt.key(AppKey::Escape, true, Modifiers::default());
     assert_eq!(rt.app().escape_keys_seen, 1);
     assert!(rt.overlays().stack().contains(PERSISTENT_HUD_KEY));
@@ -745,7 +714,6 @@ fn address_bar_dropdown_and_breadcrumb_dropdown_dismiss_via_overlay_manager_on_e
     );
     let _ = rt.frame(0.0);
 
-    // 1. 路径历史下拉应自动登记进 OverlayManager，按 Esc 派发 OverlayDismissed 且不穿透 Key(Escape)。
     let dropdown_key = address_bar_dropdown_overlay_key(BAR_KEY);
     assert!(
         rt.overlays().stack().contains(dropdown_key),
@@ -760,7 +728,6 @@ fn address_bar_dropdown_and_breadcrumb_dropdown_dismiss_via_overlay_manager_on_e
     assert_eq!(rt.app().dismissed, vec![dropdown_key]);
     assert_eq!(rt.app().escape_keys_seen, 0);
 
-    // 2. 面包屑下拉同样应自动登记进 OverlayManager，按 Esc 派发 OverlayDismissed 且不穿透 Key(Escape)。
     rt.application_mut().bar_state.breadcrumb_dropdown_anchor =
         Some(BreadcrumbDropdownAnchor::Root);
     rt.invalidate();
@@ -855,13 +822,11 @@ fn address_bar_breadcrumb_dropdown_host_filtering_empty_state_and_shortcut_popov
     );
     let _ = rt.frame(0.0);
 
-    // 1. 非过滤非空态：宿主正常绘制全量条目文本叠层。
     assert!(
         rt.scene().node_spans.contains_key(&BDD_TEXT_OVERLAY_NODE),
         "unfiltered breadcrumb dropdown must emit host text overlay runs"
     );
 
-    // 2. 键入过滤词 "Pro"：搜索框展开、可见行下移、宿主跳过重复叠画，且搜索框与过滤行热区均准确命中。
     let _ = rt
         .application_mut()
         .bar_state
@@ -900,7 +865,6 @@ fn address_bar_breadcrumb_dropdown_host_filtering_empty_state_and_shortcut_popov
         "host router must hit shifted filtered breadcrumb row"
     );
 
-    // 3. 悬停 Footer 键盘图标：宿主追踪器自动拉起二级快捷键浮层并登记至 OverlayManager，按 Esc 仅收起二级浮层。
     let footer_rect = bdd_filtered
         .footer_rect
         .expect("breadcrumb dropdown footer rect");
@@ -933,7 +897,6 @@ fn address_bar_breadcrumb_dropdown_host_filtering_empty_state_and_shortcut_popov
         "breadcrumb dropdown must stay open after dismissing shortcut popover"
     );
 
-    // 4. 过滤无匹配空态（No matches）：宿主跳过重复空态绘制，杜绝双绘。
     let _ = rt
         .application_mut()
         .bar_state
@@ -1022,7 +985,6 @@ fn context_menu_above_non_empty_search_box_dismisses_before_clearing_query() {
     let _ = rt.frame(0.016);
     assert_eq!(rt.search_box_value(SEARCH_KEY).as_deref(), Some("rust"));
 
-    // 底层 SearchBox 非空且聚焦时打开顶层右键菜单：首次 Esc 必须先关闭右键菜单，不清空底层文本（#1865）。
     rt.application_mut()
         .menu
         .open_at(Vec2::new(120.0, 120.0), ANCHOR_KEY, None);
@@ -1038,7 +1000,6 @@ fn context_menu_above_non_empty_search_box_dismisses_before_clearing_query() {
     assert_eq!(rt.app().dismissed, vec![MENU_KEY]);
     assert_eq!(rt.search_box_value(SEARCH_KEY).as_deref(), Some("rust"));
 
-    // 右键菜单关闭后再次按 Esc：正常由 SearchBox 消费并清空文本。
     let (_, consumed_clear) =
         rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     let _ = rt.frame(0.064);
@@ -1132,7 +1093,6 @@ fn window_overlay_and_tooltip_first_click_dispatches_click_immediately() {
         "WindowOverlay must be mounted"
     );
 
-    // 悬停工具栏按钮并推进时钟，激活托管 Tooltip 并使其挂载至 OverlayStack。
     let btn_center = rt
         .widget_rect(BTN_KEY)
         .expect("toolbar button must lay out")
@@ -1154,7 +1114,6 @@ fn window_overlay_and_tooltip_first_click_dispatches_click_immediately() {
         "managed tooltip overlay must be mounted in OverlayStack before first click"
     );
 
-    // 首次左键点击按钮：必须立即关闭 Tooltip、保留 WindowOverlay，并直接派发 Click。
     rt.pointer_down(btn_center, PointerButton::Left);
     rt.pointer_up(btn_center, PointerButton::Left);
     let _ = rt.frame(0.032);
@@ -1250,7 +1209,6 @@ fn modal_button_with_tooltip_first_click_dispatches_click_immediately() {
     let _ = rt.frame(0.0);
     assert!(rt.overlays().stack().contains(MODAL_SCRIM_KEY));
 
-    // 悬停模态内按钮并激活托管 Tooltip。
     let modal_btn_center = rt
         .widget_rect(MODAL_BTN_KEY)
         .expect("modal button must lay out")
@@ -1272,7 +1230,6 @@ fn modal_button_with_tooltip_first_click_dispatches_click_immediately() {
         "managed tooltip overlay must be mounted above Modal before first click"
     );
 
-    // 首次左键点击模态内按钮：必须立即关闭 Tooltip、保持 Modal 打开，并派发 Click。
     rt.pointer_down(modal_btn_center, PointerButton::Left);
     rt.pointer_up(modal_btn_center, PointerButton::Left);
     let _ = rt.frame(0.032);
@@ -1294,7 +1251,6 @@ fn modal_button_with_tooltip_first_click_dispatches_click_immediately() {
         "first left click on modal button with active Tooltip must dispatch Click immediately"
     );
 
-    // 点击模态外部底层按钮仍必须被模态屏障阻断，不穿透触发底层 Click。
     let bg_center = Vec2::new(80.0, 38.0);
     rt.pointer_down(bg_center, PointerButton::Left);
     rt.pointer_up(bg_center, PointerButton::Left);
@@ -1395,7 +1351,6 @@ fn non_pass_through_popover_outside_first_click_still_consumes_without_clicking_
         .expect("underlying button must lay out")
         .center();
 
-    // 首次外部左键点击底层按钮：仅关闭默认非透传 Popover 并抑制抬起事件，不误触发底层按钮。
     rt.pointer_down(btn_center, PointerButton::Left);
     rt.pointer_up(btn_center, PointerButton::Left);
     let _ = rt.frame(0.016);
@@ -1406,7 +1361,6 @@ fn non_pass_through_popover_outside_first_click_still_consumes_without_clicking_
         "outside first click on non-pass-through Popover must consume pointer without triggering underlying button"
     );
 
-    // Popover 关闭后的第二次点击：正常派发底层按钮 Click。
     rt.pointer_down(btn_center, PointerButton::Left);
     rt.pointer_up(btn_center, PointerButton::Left);
     let _ = rt.frame(0.032);
@@ -1523,12 +1477,10 @@ fn hover_preview_topmost_non_blocking_cascade_and_open_overlay_contract() {
     );
     let _ = rt.frame(0.0);
 
-    // 1. HoverPreview 挂载在 LayerTier::TopMost 低段（60_000），非阻断、不抢焦。
     assert!(rt.overlays().stack().contains(POPOVER_KEY));
     assert!(rt.overlays().stack().contains(HOVER_PREVIEW_KEY));
     assert!(rt.overlays().is_non_blocking_overlay(HOVER_PREVIEW_KEY));
 
-    // 2. 外部点击穿透 HoverPreview 轻关闭下层 Popover，且不关闭 HoverPreview。
     let outside = Vec2::new(700.0, 500.0);
     rt.pointer_down(outside, PointerButton::Left);
     rt.pointer_up(outside, PointerButton::Left);
@@ -1543,7 +1495,6 @@ fn hover_preview_topmost_non_blocking_cascade_and_open_overlay_contract() {
         "HoverPreview lifecycle must not be closed by outside click cascade"
     );
 
-    // 3. 按下 Escape 也不得关闭 HoverPreview，且不消费 Escape。
     let (_, consumed) =
         rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     let _ = rt.frame(0.032);
@@ -1556,7 +1507,6 @@ fn hover_preview_topmost_non_blocking_cascade_and_open_overlay_contract() {
         "Escape must not dismiss OverlayKind::HoverPreview"
     );
 
-    // 4. 在 HoverPreview 打开期间悬停按钮仍可激活托管 Tooltip，且指令式 open_overlay(HoverPreview) 不误杀该 Tooltip。
     let btn_center = rt
         .widget_rect(BTN_KEY)
         .expect("button must lay out")
@@ -1589,7 +1539,6 @@ fn hover_preview_topmost_non_blocking_cascade_and_open_overlay_contract() {
         "AppRuntime::open_overlay with HoverPreview must not dismiss active managed Tooltip"
     );
 
-    // 5. 验证 Z 序常量契约：Tooltip >= TOP_MOST_TOOLTIP_BASE > HoverPreview == TOP_MOST_BASE。
     let _ = rt.frame(0.064);
     const {
         assert!(LayerTier::TOP_MOST_TOOLTIP_BASE > LayerTier::TOP_MOST_BASE);
@@ -1667,7 +1616,6 @@ fn address_bar_focused_two_stage_escape_controlled_and_uncontrolled_and_modal_pr
     assert!(rt.overlays().stack().contains(dropdown_key));
     rt.focus_node(Some(BAR_KEY));
 
-    // 第 1 下 Esc：由 AddressBar 自身消费，关闭下拉但保留编辑态与当前文本，发射 HistoryDropdownToggled(false)。
     let (_, consumed1) =
         rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     assert!(consumed1);
@@ -1694,7 +1642,6 @@ fn address_bar_focused_two_stage_escape_controlled_and_uncontrolled_and_modal_pr
         );
     }
 
-    // 第 2 下 Esc：下拉已关闭时才执行 cancel_edit() 退出编辑态并发射 EditCancelled。
     let (_, consumed2) =
         rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     assert!(consumed2);
@@ -1711,7 +1658,6 @@ fn address_bar_focused_two_stage_escape_controlled_and_uncontrolled_and_modal_pr
         );
     }
 
-    // 强模态存在时，AddressBar 不得穿透强模态 Esc 硬屏障。
     rt.application_mut().bar_state.editing = true;
     rt.application_mut().bar_state.dropdown_open = true;
     rt.application_mut().show_strong_modal = true;
@@ -1775,7 +1721,6 @@ fn address_bar_unfocused_escape_closes_uncontrolled_widget_state_store_dropdown(
     assert!(consumed);
     assert!(!rt.overlays().stack().contains(dropdown_key));
 
-    // 验证 finalize_escape_dismissed_overlay 已同步关闭 WidgetStateStore 中的 AddressBarState 下拉态。
     let store = rt.state_store();
     let st = store
         .get::<AddressBarState>(BAR_KEY)

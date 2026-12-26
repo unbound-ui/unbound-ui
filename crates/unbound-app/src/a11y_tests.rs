@@ -1,5 +1,3 @@
-//! 入站无障碍动作两级回流、声明式容器 API、多窗/DevTools 语义出口与缺口诊断单元测试。
-
 use crate::prelude::*;
 use unbound_devtools::A11yGapKind;
 use unbound_math::{Rect, Vec2};
@@ -231,13 +229,11 @@ fn container_semantic_and_landmark_populate_semantics_and_dpi_export_works() {
     assert!(card_node.focusable);
     assert!(card_node.actions.contains(A11yAction::Click));
 
-    // 严禁为未标注的可交互容器伪造空壳节点。
     assert!(
         rt.semantics().get(KEY_UNANNOTATED_CARD).is_none(),
         "unannotated interactive container must not fabricate a shell A11yNode"
     );
 
-    // 首次带 DPI 导出应生成完整树，回填窗口标题，且物理边界按 2.0x 换算。
     let u1 = rt
         .take_accessibility_update_for_window(2.0, "Demo Window", (800.0, 600.0))
         .expect("first export must emit full tree");
@@ -250,7 +246,6 @@ fn container_semantic_and_landmark_populate_semantics_and_dpi_export_works() {
         .expect("root window node present");
     assert_eq!(root_ak.label(), Some("Demo Window"));
 
-    // 下一帧无变化时增量导出应为 None。
     rt.frame(1.0 / 60.0);
     assert!(
         rt.take_accessibility_update_for_window(2.0, "Demo Window", (800.0, 600.0))
@@ -264,19 +259,16 @@ fn a11y_inbound_two_tier_routing_drives_managed_controls_and_passthrough() {
     let mut rt = AppRuntime::new(A11yDemoApp, Vec2::new(800.0, 600.0));
     rt.frame(1.0 / 60.0);
 
-    // 1. Focus / Blur 仅经由 FocusManager 仲裁生效。
     let _ = rt.a11y(KEY_SEMANTIC_CARD, A11yAction::Focus, None);
     assert_eq!(rt.context().focused_raw(), Some(KEY_SEMANTIC_CARD));
     let _ = rt.a11y(KEY_SEMANTIC_CARD, A11yAction::Blur, None);
     assert_eq!(rt.context().focused_raw(), None);
 
-    // 2. button_action / bind_action 自动派发点击动作，不重复触发 AppEvent::A11y。
     let prev_passthrough = rt.state().passthrough_events.len();
     let _ = rt.a11y(KEY_BUTTON_ACTION, A11yAction::Click, None);
     assert_eq!(rt.state().primary_clicks, 1);
     assert_eq!(rt.state().passthrough_events.len(), prev_passthrough);
 
-    // 3. Checkbox / Switch 托管切换。
     let _ = rt.a11y(KEY_CHECKBOX, A11yAction::Click, None);
     assert_eq!(
         rt.widget_state
@@ -288,7 +280,6 @@ fn a11y_inbound_two_tier_routing_drives_managed_controls_and_passthrough() {
     let _ = rt.a11y(KEY_SWITCH, A11yAction::Click, None);
     assert!(rt.state().switch_on);
 
-    // 4. Slider SetValue / Increment / Decrement。
     let _ = rt.a11y(KEY_SLIDER, A11yAction::SetValue, Some("40".to_owned()));
     assert!((rt.state().slider_val - 40.0).abs() < 1e-3);
     let _ = rt.a11y(KEY_SLIDER, A11yAction::Increment, None);
@@ -296,7 +287,6 @@ fn a11y_inbound_two_tier_routing_drives_managed_controls_and_passthrough() {
     let _ = rt.a11y(KEY_SLIDER, A11yAction::Decrement, None);
     assert!((rt.state().slider_val - 40.0).abs() < 1e-3);
 
-    // 5. TextInput SetValue。
     let _ = rt.a11y(
         KEY_TEXT_INPUT,
         A11yAction::SetValue,
@@ -304,7 +294,6 @@ fn a11y_inbound_two_tier_routing_drives_managed_controls_and_passthrough() {
     );
     assert_eq!(rt.state().text_val, "hello a11y");
 
-    // 6. NumberInput SetValue / Increment / Decrement。
     let _ = rt.a11y(
         KEY_NUMBER_INPUT,
         A11yAction::SetValue,
@@ -325,7 +314,6 @@ fn a11y_inbound_two_tier_routing_drives_managed_controls_and_passthrough() {
         Some(10.0)
     );
 
-    // 7. Select Expand / Collapse / SetValue。
     let _ = rt.a11y(KEY_SELECT, A11yAction::Expand, None);
     assert!(rt.context().select_is_open(KEY_SELECT));
     let _ = rt.a11y(KEY_SELECT, A11yAction::Collapse, None);
@@ -333,14 +321,12 @@ fn a11y_inbound_two_tier_routing_drives_managed_controls_and_passthrough() {
     let _ = rt.a11y(KEY_SELECT, A11yAction::SetValue, Some("Gamma".to_owned()));
     assert_eq!(rt.state().select_idx, 2);
 
-    // 8. SettingsExpander Expand / Collapse。
     let _ = rt.a11y(KEY_EXPANDER, A11yAction::Expand, None);
     assert!(rt.state().expander_open);
     rt.frame(1.0 / 60.0);
     let _ = rt.a11y(KEY_EXPANDER, A11yAction::Collapse, None);
     assert!(!rt.state().expander_open);
 
-    // 9. ScrollIntoView 驱动最近祖先滚动容器。
     let _ = rt.a11y(KEY_SCROLL_ITEM_FAR, A11yAction::ScrollIntoView, None);
     rt.frame(1.0 / 60.0);
     let scroll_y = rt
@@ -354,7 +340,6 @@ fn a11y_inbound_two_tier_routing_drives_managed_controls_and_passthrough() {
         "ScrollIntoView must scroll ancestor ScrollView (got y={scroll_y})"
     );
 
-    // 10. 未命中托管控件与 ShowContextMenu 透传为 AppEvent::A11y。
     let _ = rt.a11y(KEY_CUSTOM_NODE, A11yAction::ShowContextMenu, None);
     assert!(
         rt.state()
@@ -377,7 +362,6 @@ fn devtools_inspector_flags_unannotated_interactive_container_and_standalone_dev
     rt.inspector_mut().set_enabled(true);
     rt.frame(1.0 / 60.0);
 
-    // 选中未标注的可交互/可聚焦容器：DevTools 必须报 missing_a11y_reason，且不伪造 A11yNode。
     rt.devtools_state_mut().selected_key = Some(KEY_UNANNOTATED_CARD);
     rt.frame(1.0 / 60.0);
     let snap = rt
@@ -398,7 +382,6 @@ fn devtools_inspector_flags_unannotated_interactive_container_and_standalone_dev
         "DevTools violations must include a11y_missing_semantics for unannotated interactive container"
     );
 
-    // 已标注容器不应触发 a11y_missing_semantics。
     assert!(
         !snap
             .violations
@@ -407,7 +390,6 @@ fn devtools_inspector_flags_unannotated_interactive_container_and_standalone_dev
         "annotated container_semantic must not trigger a11y_missing_semantics"
     );
 
-    // 独立 DevTools 窗口渲染后应产出独立的增量语义更新。
     let mut text_engine = unbound_text::TextEngine::new();
     let mut glyph_cache = unbound_text::GlyphCache::new();
     let _ = rt.render_undocked_devtools_frame(
@@ -506,7 +488,6 @@ fn undocked_devtools_dock_close_and_reset_cycles_always_emit_full_root_tree() {
         }
     }
 
-    // 校验每次独立 DevTools 窗口首帧导出均满足 accesskit_consumer::Tree::new 完整根树契约。
     fn assert_valid_initial_root_update(update: &accesskit::TreeUpdate, expected_title: &str) {
         let tree_info = update
             .tree
@@ -547,7 +528,6 @@ fn undocked_devtools_dock_close_and_reset_cycles_always_emit_full_root_tree() {
     let mut text_engine = unbound_text::TextEngine::new();
     let mut glyph_cache = unbound_text::GlyphCache::new();
 
-    // 第 1 轮：停靠 → 独立窗口，首帧必须产出完整根树。
     rt.transition_devtools_dock_mode(DevToolsDockSide::Undocked, viewport);
     let _ = rt.render_undocked_devtools_frame(viewport, 1.0, &mut text_engine, &mut glyph_cache);
     let first = rt
@@ -555,7 +535,6 @@ fn undocked_devtools_dock_close_and_reset_cycles_always_emit_full_root_tree() {
         .expect("cycle 1 must emit initial TreeUpdate");
     assert_valid_initial_root_update(&first, "DevTools - Cycle 1");
 
-    // 同一窗口生命周期内的后续无变化帧应为增量态（None 或 tree: None）。
     let _ = rt.render_undocked_devtools_frame(viewport, 1.0, &mut text_engine, &mut glyph_cache);
     if let Some(incremental) =
         rt.take_devtools_accessibility_update(1.0, "DevTools - Cycle 1", (960.0, 640.0))
@@ -566,7 +545,6 @@ fn undocked_devtools_dock_close_and_reset_cycles_always_emit_full_root_tree() {
         );
     }
 
-    // 第 2 轮：独立 → 停靠 → 再次独立，新窗口首帧必须重新产出 tree: Some(...) 完整根树。
     rt.transition_devtools_dock_mode(DevToolsDockSide::Right, viewport);
     rt.transition_devtools_dock_mode(DevToolsDockSide::Undocked, viewport);
     let _ = rt.render_undocked_devtools_frame(viewport, 1.0, &mut text_engine, &mut glyph_cache);
@@ -575,7 +553,6 @@ fn undocked_devtools_dock_close_and_reset_cycles_always_emit_full_root_tree() {
         .expect("cycle 2 after dock round-trip must emit full initial TreeUpdate");
     assert_valid_initial_root_update(&second, "DevTools - Cycle 2");
 
-    // 第 3 轮：关闭清理后重新打开独立窗口，首帧必须再次产出 tree: Some(...)。
     rt.cleanup_devtools_on_close();
     rt.inspector.set_enabled(true);
     rt.devtools_state_mut().dock = DevToolsDockSide::Undocked;
@@ -585,7 +562,6 @@ fn undocked_devtools_dock_close_and_reset_cycles_always_emit_full_root_tree() {
         .expect("cycle 3 after close/reopen must emit full initial TreeUpdate");
     assert_valid_initial_root_update(&third, "DevTools - Cycle 3");
 
-    // 第 4 轮：模拟多窗口/单窗口宿主关闭或跨宿主迁移时调用 reset_undocked_devtools_accessibility。
     rt.reset_undocked_devtools_accessibility();
     let _ = rt.render_undocked_devtools_frame(viewport, 1.0, &mut text_engine, &mut glyph_cache);
     let fourth = rt

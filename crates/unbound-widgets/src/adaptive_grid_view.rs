@@ -1,7 +1,3 @@
-//! 自适应列宽网格视图（`AdaptiveGridView`）。
-//!
-//! 对齐 WCT `AdaptiveGridView`：按 `desired_width` 自动推导列数并均分容器剩余宽度，
-//! 排列网格卡片，并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -15,32 +11,21 @@ use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget};
 
-/// 网格单元圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const CELL_RADIUS: f32 = 4.0;
-/// 单元格文本字号（逻辑像素）。
 const CELL_FONT_SIZE: f32 = 12.0;
 
-/// 自适应列宽网格视图的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct AdaptiveGridViewDesc {
-    /// 容器外框矩形。
     pub rect: Rect,
-    /// 期望单列最小宽度（逻辑像素）。
     pub desired_width: f32,
-    /// 单行高度（逻辑像素）。
     pub item_height: f32,
-    /// 单元格行列间距（逻辑像素）。
     pub spacing: f32,
-    /// 网格子项标签列表。
     pub items: Vec<String>,
-    /// 无障碍名称。
     pub label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl AdaptiveGridViewDesc {
-    /// 创建自适应列宽网格视图描述符。
     #[must_use]
     pub fn new(rect: Rect, items: Vec<String>) -> Self {
         Self {
@@ -54,7 +39,6 @@ impl AdaptiveGridViewDesc {
         }
     }
 
-    /// 使用显式稳定业务键生成自适应网格视图的声明式 FLIP 布局过渡快照（列数变化自动平滑重排）。
     #[must_use]
     pub fn layout_transition_snapshot_with_keys(
         &self,
@@ -88,7 +72,6 @@ impl AdaptiveGridViewDesc {
         }
     }
 
-    /// 基于稳定标签生成自适应网格视图的声明式 FLIP 布局过渡快照。
     #[must_use]
     pub fn layout_transition_snapshot(
         &self,
@@ -96,35 +79,30 @@ impl AdaptiveGridViewDesc {
         self.layout_transition_snapshot_with_keys(&[])
     }
 
-    /// 设置期望单列宽度。
     #[must_use]
     pub const fn with_desired_width(mut self, desired_width: f32) -> Self {
         self.desired_width = desired_width;
         self
     }
 
-    /// 设置单行高度。
     #[must_use]
     pub const fn with_item_height(mut self, item_height: f32) -> Self {
         self.item_height = item_height;
         self
     }
 
-    /// 设置行列间距。
     #[must_use]
     pub const fn with_spacing(mut self, spacing: f32) -> Self {
         self.spacing = spacing;
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 与 WCT `AdaptiveGridView` 对齐的默认样例描述符（6 项 `A..F`，`desired_width = 64.0`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(
@@ -144,7 +122,6 @@ impl AdaptiveGridViewDesc {
     }
 }
 
-/// 纯数学求解自适应列宽网格中每个子项的矩形。
 #[must_use]
 pub fn solve_adaptive_grid_cells(desc: &AdaptiveGridViewDesc) -> Vec<Rect> {
     if desc.items.is_empty() {
@@ -172,12 +149,10 @@ pub fn solve_adaptive_grid_cells(desc: &AdaptiveGridViewDesc) -> Vec<Rect> {
         .collect()
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射自适应列宽网格视图图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_adaptive_grid_view(
     node: u64,
@@ -187,7 +162,6 @@ pub fn emit_adaptive_grid_view(
     emit_adaptive_grid_view_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射自适应列宽网格视图图元，并通过外部字形塑形回调绘制各单元格标签。
 #[must_use]
 pub fn emit_adaptive_grid_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -292,12 +266,9 @@ pub fn emit_adaptive_grid_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Glyp
     out
 }
 
-/// [`AdaptiveGridViewDesc`] 的持久化键盘焦点与选中状态。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AdaptiveGridViewState {
-    /// 当前焦点索引（逻辑 `ActiveDescendant`）。
     pub focused_index: Option<usize>,
-    /// 当前选中索引。
     pub selected_index: Option<usize>,
 }
 

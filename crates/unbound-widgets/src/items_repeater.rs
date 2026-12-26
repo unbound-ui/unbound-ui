@@ -1,7 +1,3 @@
-//! 数据驱动条目重复器（`ItemsRepeater`）。
-//!
-//! 对齐 WinUI 3 `ItemsRepeater`：按固定间距垂直排列一组独立的圆角卡片条目，
-//! 并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -15,30 +11,20 @@ use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget};
 
-/// 单张卡片圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const CARD_RADIUS: f32 = 4.0;
-/// 卡片文本水平内边距（逻辑像素）。
 const CARD_TEXT_INSET: f32 = 10.0;
-/// 卡片文本字号（逻辑像素）。
 const ITEM_FONT_SIZE: f32 = 14.0;
-/// 默认单张卡片高度（逻辑像素）。
 const DEFAULT_CARD_HEIGHT: f32 = 30.0;
 
-/// 条目重复器描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ItemsRepeaterDesc {
-    /// 容器外框矩形。
     pub rect: Rect,
-    /// 条目文本列表。
     pub items: Vec<String>,
-    /// 相邻卡片之间的间距（逻辑像素）。
     pub spacing: f32,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl ItemsRepeaterDesc {
-    /// 创建条目重复器描述符。
     #[must_use]
     pub fn new(rect: Rect, items: Vec<String>) -> Self {
         Self {
@@ -49,14 +35,12 @@ impl ItemsRepeaterDesc {
         }
     }
 
-    /// 设置卡片间距。
     #[must_use]
     pub fn with_spacing(mut self, spacing: f32) -> Self {
         self.spacing = spacing.max(0.0);
         self
     }
 
-    /// 使用显式稳定业务键生成条目重复器的声明式 FLIP 布局过渡快照。
     #[must_use]
     pub fn layout_transition_snapshot_with_keys(
         &self,
@@ -95,7 +79,6 @@ impl ItemsRepeaterDesc {
         }
     }
 
-    /// 基于稳定条目文本标签生成条目重复器的声明式 FLIP 布局过渡快照。
     #[must_use]
     pub fn layout_transition_snapshot(
         &self,
@@ -103,14 +86,12 @@ impl ItemsRepeaterDesc {
         self.layout_transition_snapshot_with_keys(&[])
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（3 张独立卡片，间距 `4.0`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(
@@ -125,12 +106,10 @@ impl ItemsRepeaterDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射条目重复器图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_items_repeater(
     node: u64,
@@ -140,7 +119,6 @@ pub fn emit_items_repeater(
     emit_items_repeater_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射条目重复器图元，并通过外部字形塑形回调绘制每张卡片的文本。
 #[must_use]
 pub fn emit_items_repeater_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

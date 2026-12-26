@@ -1,5 +1,4 @@
-//! `dialogs_and_overlays` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
-//! lang-allow: bilingual showcase labels and widget API snippets
+// lang-allow: bilingual showcase labels and widget API snippets
 
 use crate::demo_i18n::DemoLocaleExt as _;
 use accesskit::Role;
@@ -28,10 +27,8 @@ use crate::canvas::{AlignX, AlignY, Canvas};
 use crate::pages::{DemoCtx, KnobSpec};
 use crate::widgets::{self, ButtonVariant};
 
-/// `TextStyle::sized` 对应的默认行高系数。
 const TEXT_LINE_HEIGHT_RATIO: f32 = 1.4;
 
-/// 与 `tour.rs` 保持一致的引导气泡几何常量，用于精确对齐标题与按钮文本。
 const TOUR_BUBBLE_MIN_WIDTH: f32 = 240.0;
 const TOUR_BUBBLE_HEIGHT: f32 = 72.0;
 const TOUR_BUBBLE_GAP: f32 = 8.0;
@@ -128,7 +125,6 @@ const KNOBS_SPLASH_SCREEN: &[KnobSpec] = &[
     KnobSpec::toggle("Disabled", false),
 ];
 
-/// 返回该分类下各组件的专属属性旋钮；未覆盖时返回 `None` 走默认回退。
 #[must_use]
 pub const fn knobs_for(id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
     match id {
@@ -149,7 +145,6 @@ pub const fn knobs_for(id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
     }
 }
 
-/// 返回该分类下各组件的真实 API 示例代码；未覆盖时返回 `None` 走默认回退。
 #[must_use]
 pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
     match id {
@@ -196,7 +191,6 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
     }
 }
 
-/// 辅助函数：将单行文本居中排版在目标矩形内。
 fn shape_centered(
     canvas: &mut Canvas<'_>,
     text: &str,
@@ -220,7 +214,6 @@ fn shape_centered(
     quads
 }
 
-/// 辅助函数：以指定水平起点排版文本，并在目标矩形内垂直居中。
 fn shape_centered_y(
     canvas: &mut Canvas<'_>,
     text: &str,
@@ -233,12 +226,10 @@ fn shape_centered_y(
     canvas.shape(text, origin, font_size)
 }
 
-/// 辅助函数：将字形切片追加到 [`WidgetOutput`] 中。
 fn push_glyphs(out: &mut WidgetOutput, quads: &[GlyphQuad], color: Token, z: u16) {
     emit_glyphs(quads, color, z, &mut out.primitives, &mut out.payloads);
 }
 
-/// 辅助函数：在浮层收起态绘制可点击重开的触发按钮（带真实命中区与无障碍节点）。
 fn emit_reopen_trigger(
     canvas: &mut Canvas<'_>,
     node: u64,
@@ -293,7 +284,6 @@ fn emit_reopen_trigger(
     out
 }
 
-/// 辅助函数：在舞台顶部左侧绘制模块名与可选真实状态标签。
 fn draw_stage_header(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId, status: Option<&str>) {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
@@ -316,7 +306,6 @@ fn draw_stage_header(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId, status: Opt
     );
 }
 
-/// 将旋钮索引映射为四向放置策略。
 const fn placement_from_idx(idx: usize, top_first: bool) -> Placement {
     if top_first {
         match idx % 4 {
@@ -335,7 +324,6 @@ const fn placement_from_idx(idx: usize, top_first: bool) -> Placement {
     }
 }
 
-/// 将旋钮索引映射为通知严重级别。
 const fn severity_from_idx(idx: usize) -> Severity {
     match idx % 4 {
         0 => Severity::Info,
@@ -345,12 +333,10 @@ const fn severity_from_idx(idx: usize) -> Severity {
     }
 }
 
-/// 读取旋钮分段索引。
 fn knob_index(ctx: &DemoCtx<'_, '_>, idx: usize) -> usize {
     ctx.knob(idx).round().max(0.0) as usize
 }
 
-/// 渲染该分类下组件的真实交互舞台；已处理返回 `true`，否则返回 `false` 走默认回退。
 pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
     if !matches!(
         id,
@@ -630,7 +616,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     desc.z + 2,
                 );
                 ctx.canvas.widget_output(id, node, &out);
-                // 为 Cancel / Confirm 按钮注册独立点击热区，区分确认与取消决策。
                 ctx.control(81, layout.cancel, Role::Button, "Cancel AlertDialog", false);
                 ctx.control(
                     82,
@@ -1207,7 +1192,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 );
             }
 
-            // 锚定触发按钮始终可点击，用于展开或收起 Popconfirm 气泡。
             let trig_node = ctx.part(83);
             widgets::button(
                 ctx.canvas,
@@ -1265,7 +1249,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let header = format!("{sev_label} · {mode_label} · #{count} ({last_action})");
             draw_stage_header(ctx, id, Some(&header));
 
-            // 彩色纹理衬底：铺设高饱和语义色块与背景文本，直观凸显统一通知系统亚克力实时毛玻璃透底效果。
             let backdrop_area = Rect::new(
                 o.x + 4.0,
                 o.y + 24.0,
@@ -1477,7 +1460,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 );
             }
 
-            // 底部控制条：支持随时重新触发通知或一键关闭。
             let bar_y = stage.max().y - 32.0;
             let show_r = Rect::new(o.x + (stage.size.x - 246.0) * 0.5, bar_y, 128.0, 28.0);
             let dismiss_r = Rect::new(show_r.max().x + 10.0, bar_y, 108.0, 28.0);
@@ -1593,7 +1575,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let next_g = shape_centered(ctx.canvas, next_label, next_r, 11.5);
 
             let mut out = emit_tour(node, &desc, state, &glyphs);
-            // 在遮罩底层绘制真实工具栏按钮，使聚光灯挖空精确露出当前步骤目标。
             for (idx, (btn_r, btn_label, _)) in targets.iter().enumerate() {
                 out.primitives.insert(
                     0,
@@ -1689,7 +1670,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             } else {
                 Token::TEXT_SECONDARY
             };
-            // 先发射舞台边框与锚点按钮，确保后续浮层表面（`output.surfaces`）严格绘制在其上方。
             let mut base_out = WidgetOutput::default();
             base_out.primitives.push(outlined(
                 stage,

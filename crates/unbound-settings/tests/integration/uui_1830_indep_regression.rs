@@ -1,11 +1,3 @@
-//! Spec #1830（#1833 + #1834）独立回归测试：
-//! 1. 设置页（外观、网络）与全页搜索页经真实滚轮交互滚至底部后，末卡完整可见且保留 32px 留白；
-//! 2. 预览卡始终随滚动区正文滚动，复合页（含 `[Display, Background]`
-//!    次序反转）预览卡唯一且位于首位、`show_preview_card: false` 屏蔽预览、2+ 无预览复合子模块补齐
-//!    59px 跨节节奏、单子模块复合页不注入冗余分节标题、外观/网络卡片严格 3px 间距；
-//! 3. 浅色材质令牌、深色透明云母 `+10..+13` 抬升基线、`ThemeSet::standard()` 浅色零深色残留、
-//!    `AcrylicRecipe` 与 `SurfaceRecipe` 浅/深分流契约。
-
 use unbound_app::i18n::Locale;
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder, mix_key,
@@ -90,7 +82,6 @@ impl Application for SettingsRegressionApp {
 
 #[test]
 fn scroll_view_and_settings_pages_bottom_inset_with_live_scroll_to_max() {
-    // 1. 外观设置页在矮视口下执行真实滚轮滚至底端，验证偏移收敛至 max_offset 且末卡保留 32px 留白。
     let mut rt_app = AppRuntime::new(
         SettingsRegressionApp {
             registry: SettingsRegistry::with_default_modules(),
@@ -114,7 +105,6 @@ fn scroll_view_and_settings_pages_bottom_inset_with_live_scroll_to_max() {
         scroll_rect.origin.x + scroll_rect.size.x * 0.5,
         scroll_rect.origin.y + scroll_rect.size.y * 0.5,
     );
-    // 连续向下滚动大位移，驱动真实 ScrollView 钳位至最大滚动偏移。
     for _ in 0..8 {
         let _ = rt_app.wheel(center, Vec2::new(0.0, -500.0));
         let _ = rt_app.frame(1.0 / 60.0);
@@ -146,7 +136,6 @@ fn scroll_view_and_settings_pages_bottom_inset_with_live_scroll_to_max() {
         "Appearance page bottom inset at live max scroll must be 32px, got {bottom_inset}"
     );
 
-    // 2. 全页搜索结果页同样经真实滚轮滚至底端，末卡完整可见且保留 32px 留白。
     let mut rt_search = AppRuntime::new(
         SettingsRegressionApp {
             registry: SettingsRegistry::with_default_modules(),
@@ -208,8 +197,6 @@ fn settings_hero_preview_composite_order_and_show_preview_false_matrix() {
     let preview_card_key = mix_key(mix_key(ROOT_KEY, 0xc017_a003), 0x1);
     let bg_inline_preview_key = mix_key(mix_key(ROOT_KEY, 0xbac4_0000), 0x0);
 
-    // 1. 复合模块 [Display, Background]（Background 排在第 2 位）：
-    //    非吸顶模式下预览卡仍位于滚动区首位且唯一，绝不重复渲染 Background 内联预览卡。
     let mut reg_rev = SettingsRegistry::empty();
     let rev_id = SettingsModuleId::Custom("display_and_background".to_owned());
     reg_rev.register_module(SettingsModuleDescriptor::composite(
@@ -248,8 +235,6 @@ fn settings_hero_preview_composite_order_and_show_preview_false_matrix() {
         "Background inline preview card must be suppressed in composite module"
     );
 
-    // 2. 显式 show_preview_card == false 的复合模块 [Appearance, Background]：
-    //    零预览卡，主子模块内联渲染，次级子模块收拢为钻入卡分组。
     let mut reg_no_prev = SettingsRegistry::empty();
     let no_prev_id = SettingsModuleId::Custom("no_preview_composite".to_owned());
     reg_no_prev.register_module(SettingsModuleDescriptor::composite(
@@ -279,7 +264,6 @@ fn settings_hero_preview_composite_order_and_show_preview_false_matrix() {
         "secondary builtin drill-in group must render when show_preview_card is false"
     );
 
-    // 3. 单子模块复合页 [Network] 不注入多余的分节标题。
     let mut reg_single = SettingsRegistry::empty();
     let single_id = SettingsModuleId::Custom("single_network".to_owned());
     reg_single.register_module(SettingsModuleDescriptor::composite(
@@ -299,7 +283,6 @@ fn settings_hero_preview_composite_order_and_show_preview_false_matrix() {
         Vec2::new(1280.0, 900.0),
     );
     let _ = rt_single.frame(0.0);
-    // Network 的 builtin_module_index 为 4。
     assert!(
         rt_single
             .widget_rect(mix_key(mix_key(ROOT_KEY, 0xc017_5ec0 ^ 4), 0x5ec7_0001))
@@ -310,7 +293,6 @@ fn settings_hero_preview_composite_order_and_show_preview_false_matrix() {
 
 #[test]
 fn theme_light_dark_mica_acrylic_and_standard_palette_contracts() {
-    // 1. 深色透明云母回归真实 WinUI 3 sRGB alpha，抬升亮度落入 +10..+13 基线；浅色校准为恒等无操作。
     let dark_opaque = unbound_theme::win11::dark();
     let dark_mica = dark_opaque.with_transparent_mica_calibration(true);
     let dark_uncalibrated = dark_opaque.with_transparent_mica_calibration(false);
@@ -342,7 +324,6 @@ fn theme_light_dark_mica_acrylic_and_standard_palette_contracts() {
         light_mica.color(Token::CARD_BG_HOVER)
     );
 
-    // 2. ThemeSet::standard() 浅色调色板零深色残留，且三套主题均具备 CARD_BG_HOVER / CARD_BG_PRESSED。
     let std_set = ThemeSet::standard();
     let std_light = std_set.palette(ThemeKind::Light);
     assert!(std_light.color(Token::CONTROL_STROKE).luminance() > 0.5);
@@ -352,7 +333,6 @@ fn theme_light_dark_mica_acrylic_and_standard_palette_contracts() {
     assert!(std_light.color(Token::CARD_BG_HOVER).luminance() > 0.85);
     assert!(std_light.color(Token::CARD_BG_PRESSED).luminance() > 0.80);
 
-    // 3. 浅色瞬态亚克力防洗白配方与深色 ADR-0127 零回归契约。
     let light_tint = light_opaque.color(Token::ACRYLIC_TINT_TRANSIENT);
     let dark_tint = dark_opaque.color(Token::ACRYLIC_TINT_TRANSIENT);
     let light_acrylic =

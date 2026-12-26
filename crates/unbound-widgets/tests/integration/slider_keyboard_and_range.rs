@@ -1,5 +1,3 @@
-//! 滑块键盘步进、垂直几何布局与双滑块区间测试。
-
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::ControlState;
@@ -125,7 +123,6 @@ fn ticks_and_the_tooltip_add_their_own_primitives() {
         .with_ticks(true);
     assert_eq!(plain.tick_ratios().len(), 5);
     let output = emit_slider(1, &plain, ControlState::default(), &[], tokens);
-    // 轨道、填充、五个刻度、拇指外盘、拇指内圆点（焦点框由声明式 FocusVisualSpec 承担）。
     assert_eq!(output.primitives.len(), 9);
 
     let with_tooltip = desc().with_value_tooltip(true);
@@ -172,7 +169,6 @@ fn a_disabled_slider_paints_the_disabled_slots() {
 fn thumb_with_bleed_stays_within_bounds_for_horizontal_vertical_and_range_sliders() {
     let bleed = 1.0_f32;
 
-    // Horizontal single thumb at 0% and 100%
     for value in [0.0_f32, 100.0] {
         let s = SliderDesc::new(Rect::new(12.0, 8.0, 200.0, 32.0), "", value, 0.0, 100.0);
         let thumb = s.thumb_rect();
@@ -180,7 +176,6 @@ fn thumb_with_bleed_stays_within_bounds_for_horizontal_vertical_and_range_slider
         assert!(thumb.max().x + bleed <= s.rect.max().x);
     }
 
-    // Vertical single thumb at 0% and 100%
     for value in [0.0_f32, 100.0] {
         let s = SliderDesc::new(Rect::new(12.0, 8.0, 32.0, 200.0), "", value, 0.0, 100.0)
             .with_orientation(Orientation::Vertical);
@@ -189,7 +184,6 @@ fn thumb_with_bleed_stays_within_bounds_for_horizontal_vertical_and_range_slider
         assert!(thumb.max().y + bleed <= s.rect.max().y);
     }
 
-    // Dual-thumb range slider at 0% and 100% (horizontal & vertical)
     let h_range = SliderDesc::new(Rect::new(12.0, 8.0, 200.0, 32.0), "", 100.0, 0.0, 100.0)
         .with_range_start(0.0);
     let start_h = h_range.range_start_thumb_rect().expect("range start thumb");

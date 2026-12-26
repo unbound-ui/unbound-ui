@@ -1,5 +1,3 @@
-//! 复选框的三态行为与矢量标记测试。
-
 use accesskit::{Role, Toggled};
 use unbound_gpu::data::{PrimFlags, PrimType, SubElement};
 use unbound_math::{Rect, Vec2};
@@ -189,7 +187,6 @@ fn disabled_checked_and_indeterminate_boxes_keep_visible_fill_and_border() {
     );
 
     for check_state in [CheckState::Checked, CheckState::Indeterminate] {
-        // 同时验证通过描述符 `disabled` 与 `ControlState::disabled` 两条禁用路径。
         let by_desc = emit(
             &desc().with_state(check_state).with_disabled(true),
             ControlState::default(),

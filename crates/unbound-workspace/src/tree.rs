@@ -1,5 +1,3 @@
-//! N 路工作区布局树模型、自底向上归一化（Normalize）与全局不变量校验（Validate）。
-
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -8,36 +6,25 @@ use crate::error::WorkspaceError;
 use crate::id::{ColorGroupId, ContentId, IdGenerator, NodeId, SlotId};
 use crate::policy::WorkspacePolicy;
 
-/// 权重归一化总和校验容差。
 pub const WEIGHT_SUM_EPSILON: f64 = 1e-6;
 
-/// 布局树允许的最大结构递归深度（含 `Split` 与 `Nested` 叠加），防止畸形输入触发栈溢出。
 pub const MAX_LAYOUT_TREE_DEPTH: usize = 64;
 
-/// 分屏方向（主轴排布方向）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SplitOrientation {
-    /// 水平排布（子节点从左到右排列）。
     Horizontal,
-    /// 垂直排布（子节点从上到下排列）。
     Vertical,
 }
 
-/// 四方向枚举（用于焦点切换、四方向分屏与移至相邻窗格）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SplitDirection {
-    /// 向左。
     Left,
-    /// 向右。
     Right,
-    /// 向上。
     Up,
-    /// 向下。
     Down,
 }
 
 impl SplitDirection {
-    /// 获取该方向对应的分屏主轴方向。
     pub const fn orientation(self) -> SplitOrientation {
         match self {
             Self::Left | Self::Right => SplitOrientation::Horizontal,
@@ -45,74 +32,51 @@ impl SplitDirection {
         }
     }
 
-    /// 判断新子节点是否应插入到目标节点之前（左或上）。
     pub const fn inserts_before(self) -> bool {
         matches!(self, Self::Left | Self::Up)
     }
 }
 
-/// 归一化后的二维矩形（坐标系为 `[0.0, 1.0] x [0.0, 1.0]`），用于空间焦点导航计算。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NormalizedRect {
-    /// 左上角 X 坐标。
     pub x: f64,
-    /// 左上角 Y 坐标。
     pub y: f64,
-    /// 宽度。
     pub w: f64,
-    /// 高度。
     pub h: f64,
 }
 
 impl NormalizedRect {
-    /// 返回矩形中心 X 坐标。
     pub fn center_x(self) -> f64 {
         self.x + self.w * 0.5
     }
 
-    /// 返回矩形中心 Y 坐标。
     pub fn center_y(self) -> f64 {
         self.y + self.h * 0.5
     }
 }
 
-/// 标签槽位承载的内容形态。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum TabSlotKind {
-    /// 普通业务页面（以 `ContentId` 保持同窗零重建）。
     Page(ContentId),
-    /// 嵌套工作台子树（可包含独立的多标签与分屏拓扑）。
     Nested(Box<LayoutNode>),
 }
 
-/// 标签色彩组使用的 Fluent 2 语义色盘（支持浅色/深色主题自适应与自定义 RGBA 扩展）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum TabGroupColor {
-    /// 强调蓝（默认）。
     #[default]
     Blue,
-    /// 青色。
     Teal,
-    /// 绿色。
     Green,
-    /// 琥珀黄。
     Yellow,
-    /// 橙色。
     Orange,
-    /// 红色。
     Red,
-    /// 紫色。
     Purple,
-    /// 粉红色。
     Pink,
-    /// 中性灰。
     Gray,
-    /// 宿主或用户自定义的 RGBA 颜色。
     Custom([u8; 4]),
 }
 
 impl TabGroupColor {
-    /// 返回全部内置语义色盘预设（按 Edge / Fluent 2 视觉顺序排列）。
     pub const fn presets() -> [Self; 9] {
         [
             Self::Blue,
@@ -127,7 +91,6 @@ impl TabGroupColor {
         ]
     }
 
-    /// 根据当前主题明暗模式返回对应的 RGBA 颜色值。
     pub const fn rgba(self, dark_mode: bool) -> [u8; 4] {
         match (self, dark_mode) {
             (Self::Blue, false) => [0x00, 0x67, 0xC0, 0xFF],
@@ -153,22 +116,16 @@ impl TabGroupColor {
     }
 }
 
-/// 同一标签栏内的轻量彩色可折叠分组（ADR-0070），与重型 `Nested` 嵌套工作台严格正交。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TabColorGroup {
-    /// 色彩组唯一标识。
     pub id: ColorGroupId,
-    /// 分组展示标题（可为空，空时以纯色圆点胶囊展示）。
     pub title: String,
-    /// 分组语义色盘或自定义颜色。
     pub color: TabGroupColor,
-    /// 是否处于折叠态（允许折叠包含当前激活标签的色彩组）。
     #[serde(default)]
     pub collapsed: bool,
 }
 
 impl TabColorGroup {
-    /// 创建一个展开态的标签色彩组。
     pub fn new(id: ColorGroupId, title: impl Into<String>, color: TabGroupColor) -> Self {
         Self {
             id,
@@ -179,24 +136,17 @@ impl TabColorGroup {
     }
 }
 
-/// 单个标签槽位。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TabSlot {
-    /// 槽位唯一标识。
     pub id: SlotId,
-    /// 是否固定在标签栏最左侧固定区。
     pub pinned: bool,
-    /// 用户自定义标题（存在时阻止嵌套工作台自动拆包）。
     pub custom_title: Option<String>,
-    /// 可选所属标签色彩组标识（仅非固定槽位允许归属色彩组）。
     #[serde(default)]
     pub color_group_id: Option<ColorGroupId>,
-    /// 槽位承载的实际内容或嵌套子树。
     pub kind: TabSlotKind,
 }
 
 impl TabSlot {
-    /// 构造一个未固定、无自定义标题的普通页面槽位。
     pub const fn page(id: SlotId, content_id: ContentId) -> Self {
         Self {
             id,
@@ -207,7 +157,6 @@ impl TabSlot {
         }
     }
 
-    /// 构造一个已固定的普通页面槽位。
     pub const fn pinned_page(id: SlotId, content_id: ContentId) -> Self {
         Self {
             id,
@@ -218,7 +167,6 @@ impl TabSlot {
         }
     }
 
-    /// 构造一个嵌套工作台槽位。
     pub fn nested(id: SlotId, root: LayoutNode, custom_title: Option<String>) -> Self {
         Self {
             id,
@@ -229,7 +177,6 @@ impl TabSlot {
         }
     }
 
-    /// 递归收集该槽位内部包含的全部 `ContentId`。
     pub fn collect_content_ids(&self, out: &mut Vec<ContentId>) {
         self.collect_content_ids_inner(out, 0);
     }
@@ -244,7 +191,6 @@ impl TabSlot {
         }
     }
 
-    /// 递归将槽位中匹配的逻辑 `ContentId` 替换为新标识（供实时 `Ctrl` 复制提交后回填业务克隆 ID）。
     pub fn replace_content_id(&mut self, from: ContentId, to: ContentId) -> bool {
         self.replace_content_id_inner(from, to, 0)
     }
@@ -266,7 +212,6 @@ impl TabSlot {
         }
     }
 
-    /// 递归收集并返回该槽位内部包含的全部叶子 `ContentId` 列表。
     #[must_use]
     pub fn leaf_content_ids(&self) -> Vec<ContentId> {
         let mut out = Vec::new();
@@ -274,10 +219,6 @@ impl TabSlot {
         out
     }
 
-    /// 判断该槽位内部包含的全部叶子页面是否均为全局单例。
-    ///
-    /// - 普通 `Page` 槽位直接以 `is_singleton(cid)` 判定；
-    /// - `Nested` 嵌套工作台递归展开全部叶子 `ContentId`，非空且全部为单例时返回 `true`。
     pub fn is_all_singletons(&self, is_singleton: impl Fn(ContentId) -> bool) -> bool {
         let mut found_any = false;
         self.all_singletons_inner(&is_singleton, &mut found_any, 0) && found_any
@@ -304,22 +245,16 @@ impl TabSlot {
     }
 }
 
-/// 标签组叶子节点。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TabGroupNode {
-    /// 标签组节点标识。
     pub id: NodeId,
-    /// 槽位列表（不变量：全部 `pinned == true` 的槽位严格位于最左侧，同色彩组槽位连续排布）。
     pub slots: Vec<TabSlot>,
-    /// 当前激活槽位（非空组必须指向组内某个有效槽位）。
     pub active_slot: Option<SlotId>,
-    /// 本标签栏内声明的轻量标签色彩组元数据列表。
     #[serde(default)]
     pub color_groups: Vec<TabColorGroup>,
 }
 
 impl TabGroupNode {
-    /// 创建标签组，自动维护固定标签分区并默认激活首项。
     pub fn new(id: NodeId, mut slots: Vec<TabSlot>) -> Self {
         partition_pinned_slots(&mut slots);
         let active_slot = slots.first().map(|s| s.id);
@@ -331,12 +266,10 @@ impl TabGroupNode {
         }
     }
 
-    /// 按 `ColorGroupId` 查找标签色彩组不可变引用。
     pub fn find_color_group(&self, color_group_id: ColorGroupId) -> Option<&TabColorGroup> {
         self.color_groups.iter().find(|cg| cg.id == color_group_id)
     }
 
-    /// 按 `ColorGroupId` 查找标签色彩组可变引用。
     pub fn find_color_group_mut(
         &mut self,
         color_group_id: ColorGroupId,
@@ -346,7 +279,6 @@ impl TabGroupNode {
             .find(|cg| cg.id == color_group_id)
     }
 
-    /// 收集归属指定标签色彩组的全部槽位标识（保持标签栏顺序）。
     pub fn color_group_slot_ids(&self, color_group_id: ColorGroupId) -> Vec<SlotId> {
         self.slots
             .iter()
@@ -355,51 +287,42 @@ impl TabGroupNode {
             .collect()
     }
 
-    /// 返回当前组内固定标签数量（即普通区的起始索引）。
     pub fn pinned_count(&self) -> usize {
         self.slots.iter().take_while(|s| s.pinned).count()
     }
 
-    /// 查找指定槽位在组内的索引。
     pub fn slot_index(&self, slot_id: SlotId) -> Option<usize> {
         self.slots.iter().position(|s| s.id == slot_id)
     }
 
-    /// 返回当前激活槽位在组内的索引。
     pub fn active_index(&self) -> Option<usize> {
         let active = self.active_slot?;
         self.slot_index(active)
     }
 
-    /// 按 `SlotId` 获取不可变引用。
     pub fn find_slot(&self, slot_id: SlotId) -> Option<&TabSlot> {
         self.slots.iter().find(|s| s.id == slot_id)
     }
 
-    /// 按 `SlotId` 获取可变引用。
     pub fn find_slot_mut(&mut self, slot_id: SlotId) -> Option<&mut TabSlot> {
         self.slots.iter_mut().find(|s| s.id == slot_id)
     }
 
-    /// 判断标签组是否为空。
     pub fn is_empty(&self) -> bool {
         self.slots.is_empty()
     }
 
-    /// 稳定重排槽位，使所有固定标签保持相对顺序并严格置于普通标签左侧。
     pub fn enforce_pinned_partition(&mut self) {
         partition_pinned_slots(&mut self.slots);
     }
 }
 
-/// 稳定分区：将所有 `pinned == true` 的槽位移至最左侧，保持各自原有相对顺序。
 fn partition_pinned_slots(slots: &mut Vec<TabSlot>) {
     let mut seen_unpinned = false;
     let mut needs_reorder = false;
     let mut pinned_count = 0usize;
     for slot in slots.iter_mut() {
         if slot.pinned {
-            // 固定标签严格不属于任何标签色彩组。
             slot.color_group_id = None;
             pinned_count += 1;
             if seen_unpinned {
@@ -426,7 +349,6 @@ fn partition_pinned_slots(slots: &mut Vec<TabSlot>) {
     slots.extend(regular);
 }
 
-/// 判断槽位列表中的色彩组是否已经全部构成连续块（无任何色彩组被拆散）。
 fn are_color_group_blocks_contiguous(slots: &[TabSlot]) -> bool {
     let mut closed = HashSet::new();
     let mut current: Option<ColorGroupId> = None;
@@ -447,10 +369,6 @@ fn are_color_group_blocks_contiguous(slots: &[TabSlot]) -> bool {
     true
 }
 
-/// 稳定紧缩同一标签色彩组的槽位，确保每个色彩组在标签栏内构成唯一连续块。
-///
-/// 首次出现某色彩组时，将该组内所有剩余成员按原相对顺序紧随其后收拢；
-/// 未归属任何色彩组的槽位保持原有相对位置。
 fn compact_color_group_blocks(slots: &mut Vec<TabSlot>) {
     if slots.len() <= 1 || !slots.iter().any(|s| s.color_group_id.is_some()) {
         return;
@@ -486,21 +404,15 @@ fn compact_color_group_blocks(slots: &mut Vec<TabSlot>) {
     }
 }
 
-/// N 路分屏容器节点。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SplitNode {
-    /// 分屏节点标识。
     pub id: NodeId,
-    /// 子节点排布方向。
     pub orientation: SplitOrientation,
-    /// 子节点列表（归一化后长度必然 `>= 2`）。
     pub children: Vec<LayoutNode>,
-    /// 各子节点所占权重（与 `children` 等长，各项为正且总和为 `1.0`）。
     pub weights: Vec<f64>,
 }
 
 impl SplitNode {
-    /// 使用等分权重构造分屏节点。
     pub fn new_equal(id: NodeId, orientation: SplitOrientation, children: Vec<LayoutNode>) -> Self {
         let count = children.len();
         let weights = if count == 0 {
@@ -516,13 +428,11 @@ impl SplitNode {
         }
     }
 
-    /// 将 `weights` 归一化为长度等于 `children.len()` 且总和为 `1.0` 的正数向量。
     pub fn normalize_weights(&mut self) {
         normalize_weight_vec(&mut self.weights, self.children.len());
     }
 }
 
-/// 将权重向量归一化为指定长度且总和为 `1.0`。
 pub(crate) fn normalize_weight_vec(weights: &mut Vec<f64>, expected_len: usize) {
     if expected_len == 0 {
         weights.clear();
@@ -559,17 +469,13 @@ pub(crate) fn normalize_weight_vec(weights: &mut Vec<f64>, expected_len: usize) 
     }
 }
 
-/// 工作区递归布局树节点。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum LayoutNode {
-    /// 叶子标签组。
     TabGroup(TabGroupNode),
-    /// N 路分屏容器。
     Split(SplitNode),
 }
 
 impl LayoutNode {
-    /// 获取当前节点的 `NodeId`。
     pub const fn id(&self) -> NodeId {
         match self {
             Self::TabGroup(group) => group.id,
@@ -577,7 +483,6 @@ impl LayoutNode {
         }
     }
 
-    /// 递归查找指定 `NodeId` 对应的标签组（包含嵌套工作台内部）。
     pub fn find_group(&self, group_id: NodeId) -> Option<&TabGroupNode> {
         self.find_group_inner(group_id, 0)
     }
@@ -611,7 +516,6 @@ impl LayoutNode {
         }
     }
 
-    /// 递归查找指定 `NodeId` 对应的可变标签组引用（包含嵌套工作台内部）。
     pub fn find_group_mut(&mut self, group_id: NodeId) -> Option<&mut TabGroupNode> {
         self.find_group_mut_inner(group_id, 0)
     }
@@ -649,7 +553,6 @@ impl LayoutNode {
         }
     }
 
-    /// 递归查找指定 `NodeId` 对应的分屏节点。
     pub fn find_split(&self, split_id: NodeId) -> Option<&SplitNode> {
         self.find_split_inner(split_id, 0)
     }
@@ -683,7 +586,6 @@ impl LayoutNode {
         }
     }
 
-    /// 递归查找指定 `NodeId` 对应的可变分屏节点引用。
     pub fn find_split_mut(&mut self, split_id: NodeId) -> Option<&mut SplitNode> {
         self.find_split_mut_inner(split_id, 0)
     }
@@ -717,7 +619,6 @@ impl LayoutNode {
         }
     }
 
-    /// 查找指定槽位所属的标签组 `NodeId`。
     pub fn find_slot_group(&self, slot_id: SlotId) -> Option<NodeId> {
         self.find_slot_group_inner(slot_id, 0)
     }
@@ -751,7 +652,6 @@ impl LayoutNode {
         }
     }
 
-    /// 返回按深度优先顺序找到的第一个顶层标签组 `NodeId`。
     pub fn first_group_id(&self) -> Option<NodeId> {
         self.first_group_id_inner(0)
     }
@@ -769,14 +669,12 @@ impl LayoutNode {
         }
     }
 
-    /// 按深度优先顺序收集全部标签组 `NodeId`（含嵌套工作台内部）。
     pub fn collect_group_ids(&self) -> Vec<NodeId> {
         let mut out = Vec::new();
         self.collect_group_ids_into(&mut out, true, 0);
         out
     }
 
-    /// 仅收集当前层级的标签组 `NodeId`（不穿透进入 `Nested` 子树）。
     pub fn collect_top_level_group_ids(&self) -> Vec<NodeId> {
         let mut out = Vec::new();
         self.collect_group_ids_into(&mut out, false, 0);
@@ -806,7 +704,6 @@ impl LayoutNode {
         }
     }
 
-    /// 递归收集整棵树中包含的全部 `ContentId`。
     pub fn collect_content_ids(&self) -> Vec<ContentId> {
         let mut out = Vec::new();
         self.collect_content_ids_into(&mut out);
@@ -856,7 +753,6 @@ impl LayoutNode {
         }
     }
 
-    /// 零分配按深度优先顺序遍历全部标签组 `NodeId`（含嵌套工作台内部）。
     pub(crate) fn for_each_group_id(&self, f: &mut impl FnMut(NodeId)) {
         self.for_each_group_id_inner(f, 0);
     }
@@ -882,7 +778,6 @@ impl LayoutNode {
         }
     }
 
-    /// 零分配按深度优先顺序遍历整棵树的全部叶子 `ContentId`。
     pub(crate) fn for_each_content_id(&self, f: &mut impl FnMut(ContentId)) {
         self.for_each_content_id_inner(f, 0);
     }
@@ -908,7 +803,6 @@ impl LayoutNode {
         }
     }
 
-    /// 零分配早停检测：树中是否存在位于 `excluded_slot` 之外的任意叶子 `Page`。
     pub(crate) fn has_leaf_page_other_than(&self, excluded_slot: SlotId) -> bool {
         self.has_leaf_page_other_than_inner(excluded_slot, 0)
     }
@@ -936,7 +830,6 @@ impl LayoutNode {
         }
     }
 
-    /// 递归替换布局树中匹配 `from` 的叶子 `ContentId` 为 `to`。
     pub fn replace_content_id(&mut self, from: ContentId, to: ContentId) -> bool {
         self.replace_content_id_inner(from, to, 0)
     }
@@ -965,7 +858,6 @@ impl LayoutNode {
         replaced
     }
 
-    /// 统计当前顶层工作区包含的槽位总数（不穿透进入 `Nested` 子树）。
     pub fn top_level_slot_count(&self) -> usize {
         self.top_level_slot_count_inner(0)
     }
@@ -984,7 +876,6 @@ impl LayoutNode {
         }
     }
 
-    /// 递归统计整棵布局树（含全部 `Nested` 子树）内的 `Page` 叶子标签总数。
     pub fn total_leaf_tab_count(&self) -> usize {
         self.total_leaf_tab_count_inner(0)
     }
@@ -1010,7 +901,6 @@ impl LayoutNode {
         }
     }
 
-    /// 检查树中是否包含指定 `NodeId`（含嵌套子树）。
     pub fn contains_node(&self, target: NodeId) -> bool {
         self.contains_node_inner(target, 0)
     }
@@ -1034,7 +924,6 @@ impl LayoutNode {
         }
     }
 
-    /// 检查树中是否包含指定 `SlotId`（含嵌套子树）。
     pub fn contains_slot(&self, target: SlotId) -> bool {
         self.contains_slot_inner(target, 0)
     }
@@ -1058,7 +947,6 @@ impl LayoutNode {
         }
     }
 
-    /// 查询指定标签组所处的嵌套深度（顶层为 `0`，第一层 `Nested` 内为 `1`，依此类推）。
     pub fn group_nesting_depth(&self, target_group_id: NodeId) -> Option<usize> {
         self.group_nesting_depth_inner(target_group_id, 0, 0)
     }
@@ -1105,7 +993,6 @@ impl LayoutNode {
         }
     }
 
-    /// 计算该子树内部的最大嵌套层级（无嵌套工作台时返回 `0`）。
     pub fn max_nesting_depth(&self) -> usize {
         self.max_nesting_depth_inner(0)
     }
@@ -1135,7 +1022,6 @@ impl LayoutNode {
         }
     }
 
-    /// 计算顶层所有标签组在 `[0.0, 1.0] x [0.0, 1.0]` 空间中的归一化几何边界。
     pub fn top_level_group_bounds(&self) -> Vec<(NodeId, NormalizedRect)> {
         let mut out = Vec::new();
         let full = NormalizedRect {
@@ -1209,12 +1095,6 @@ impl LayoutNode {
     }
 }
 
-/// 自底向上归一化布局树：
-/// 1. 递归归一化嵌套子树并清理空 `TabGroup`；
-/// 2. 当策略开启 `auto_unwrap_single_nested` 且嵌套槽位未固定、未命名、仅剩 1 个普通 `Page` 时自动拆包；
-/// 3. 坍缩单子 `Split`；
-/// 4. 自动展平同向子 `Split` 并按比例重新分配权重；
-/// 5. 重归一化所有 `SplitNode` 权重使总和精确为 `1.0`。
 pub fn normalize_tree(root: LayoutNode, policy: &WorkspacePolicy) -> Option<LayoutNode> {
     normalize_tree_inner(root, policy, 0)
 }
@@ -1237,7 +1117,6 @@ fn normalize_tree_inner(
                         let Some(norm_sub) =
                             normalize_tree_inner(*sub, policy, structural_depth + 1)
                         else {
-                            // 嵌套子树已清空，剔除该空槽位。
                             continue;
                         };
                         let should_unwrap = policy.auto_unwrap_single_nested
@@ -1246,7 +1125,6 @@ fn normalize_tree_inner(
                         let norm_sub = if should_unwrap {
                             match try_unwrap_single_page_nested(norm_sub) {
                                 Ok(unwrapped) => {
-                                    // 若外层嵌套槽位原本处于激活状态，拆包后将激活指向迁移至内层页槽位。
                                     if group.active_slot == Some(slot.id) {
                                         group.active_slot = Some(unwrapped.id);
                                     }
@@ -1274,7 +1152,6 @@ fn normalize_tree_inner(
                 return None;
             }
 
-            // 快路径：无色彩组定义且无槽位引用色彩组时跳过所有 HashSet 分配与块紧缩。
             let has_slot_cg_ref = normalized_slots.iter().any(|s| s.color_group_id.is_some());
             if !group.color_groups.is_empty() || has_slot_cg_ref {
                 if group.color_groups.is_empty() {
@@ -1282,7 +1159,6 @@ fn normalize_tree_inner(
                         slot.color_group_id = None;
                     }
                 } else {
-                    // 去重色彩组定义，清理悬空引用，确保同组连续块并裁剪空色彩组。
                     let mut seen_cg_defs = HashSet::with_capacity(group.color_groups.len());
                     group.color_groups.retain(|cg| seen_cg_defs.insert(cg.id));
                     for slot in &mut normalized_slots {
@@ -1311,7 +1187,6 @@ fn normalize_tree_inner(
             Some(LayoutNode::TabGroup(group))
         }
         LayoutNode::Split(mut split) => {
-            // 先确保原始权重与子节点长度对齐，避免外部构造异常导致配对丢失。
             normalize_weight_vec(&mut split.weights, split.children.len());
 
             let mut flattened_children = Vec::with_capacity(split.children.len());
@@ -1326,7 +1201,6 @@ fn normalize_tree_inner(
                     LayoutNode::Split(mut child_split)
                         if child_split.orientation == split.orientation =>
                     {
-                        // 同向子分屏自动展平，子权重按父权重比例缩放。
                         child_split.normalize_weights();
                         for (grandchild, gw) in
                             child_split.children.into_iter().zip(child_split.weights)
@@ -1346,7 +1220,6 @@ fn normalize_tree_inner(
                 return None;
             }
             if flattened_children.len() == 1 {
-                // 单子分屏直接坍缩为唯一子节点。
                 return flattened_children.into_iter().next();
             }
 
@@ -1361,7 +1234,6 @@ fn normalize_tree_inner(
     }
 }
 
-/// 当嵌套子树仅包含单个标签组且组内仅剩 1 个普通 `Page` 时，按值拆包返回该页面槽位（零克隆）。
 fn try_unwrap_single_page_nested(node: LayoutNode) -> Result<TabSlot, LayoutNode> {
     match node {
         LayoutNode::TabGroup(mut inner_group)
@@ -1374,18 +1246,11 @@ fn try_unwrap_single_page_nested(node: LayoutNode) -> Result<TabSlot, LayoutNode
     }
 }
 
-/// 校验整棵布局树的全部结构不变量：
-/// - 根与所有 `TabGroup` 非空，所有 `Split` 至少 2 个子节点；
-/// - `NodeId`、`SlotId`、`ContentId` 全局唯一；
-/// - 权重长度与子节点数匹配、逐项有限且为正、求和等于 `1.0`；
-/// - 固定标签分区严格位于最左侧，激活槽位有效；
-/// - 嵌套深度不超过 `policy.max_nesting_depth`。
 pub fn validate_tree(root: &LayoutNode, policy: &WorkspacePolicy) -> Result<(), WorkspaceError> {
     let _ = validate_tree_and_collect_contents(root, policy)?;
     Ok(())
 }
 
-/// 校验整棵布局树并返回校验阶段顺带收集的全部叶子 `ContentId` 集合，避免调用方重复遍历与二次分配。
 pub(crate) fn validate_tree_and_collect_contents(
     root: &LayoutNode,
     policy: &WorkspacePolicy,
@@ -1443,7 +1308,6 @@ fn validate_node(
             if group.slots.is_empty() {
                 return Err(WorkspaceError::EmptyRoot);
             }
-            // 快路径：无色彩组定义时跳过 local/closed HashSet 堆分配，悬空引用直接报错返回。
             let has_color_groups = !group.color_groups.is_empty();
             let mut local_color_groups = if has_color_groups {
                 HashSet::with_capacity(group.color_groups.len())
@@ -1591,7 +1455,6 @@ fn validate_node(
     }
 }
 
-/// 当旧聚焦组被关闭或坍缩时，依据变更前的拓扑位置查找距离最近的存活兄弟标签组。
 pub fn find_nearest_surviving_group(
     old_root: &LayoutNode,
     dead_group_id: NodeId,
@@ -1603,7 +1466,6 @@ pub fn find_nearest_surviving_group(
 
     let mut split_path = Vec::new();
     if find_split_path(old_root, dead_group_id, &mut split_path) {
-        // 从最近一层父分屏向外层回溯，优先检查同级前兄弟再检查后兄弟（直接借用 SplitNode，避免重复寻根）。
         for &(split, child_idx) in split_path.iter().rev() {
             let len = split.children.len();
             for dist in 1..len {
@@ -1629,7 +1491,6 @@ pub fn find_nearest_surviving_group(
     new_root.first_group_id()
 }
 
-/// 记录从根到目标 `TabGroup` 经过的 `(&SplitNode, child_index)` 路径。
 fn find_split_path<'a>(
     node: &'a LayoutNode,
     target_group_id: NodeId,
@@ -1674,7 +1535,6 @@ fn find_split_path_inner<'a>(
     }
 }
 
-/// 在给定旧子树中零分配深度优先返回第一个在新树中仍然存活的标签组。
 fn first_surviving_in_subtree(old_subtree: &LayoutNode, new_root: &LayoutNode) -> Option<NodeId> {
     first_surviving_in_subtree_inner(old_subtree, new_root, 0)
 }
@@ -1709,11 +1569,6 @@ fn first_surviving_in_subtree_inner(
     }
 }
 
-/// 递归重映射整棵布局子树内部全部 `NodeId`、`SlotId` 与 `ColorGroupId`，
-/// 同时保持所有业务 `ContentId` 原封不动。
-///
-/// 用于跨窗迁移与跨窗停靠模拟：调用前应先用目标工作区树推进 `ids` 水位线，
-/// 以保证重映射后的全部节点与槽位标识与目标工作区零冲突。
 pub fn remap_subtree_ids(node: &mut LayoutNode, ids: &mut IdGenerator) {
     remap_subtree_ids_inner(node, ids, 0);
 }
@@ -1763,16 +1618,12 @@ fn remap_subtree_ids_inner(node: &mut LayoutNode, ids: &mut IdGenerator, depth: 
     }
 }
 
-/// 若槽位为 `TabSlotKind::Nested`，递归重映射其内部子树全部 `NodeId`、`SlotId` 与 `ColorGroupId`，
-/// 保留外层 `slot.id` 与全部业务 `ContentId` 不变。
 pub fn remap_slot_subtree_ids(slot: &mut TabSlot, ids: &mut IdGenerator) {
     if let TabSlotKind::Nested(sub) = &mut slot.kind {
         remap_subtree_ids(sub, ids);
     }
 }
 
-/// 重映射外层 `slot.id` 以及 `TabSlotKind::Nested` 内部全部 `NodeId`、`SlotId` 与 `ColorGroupId`，
-/// 保留全部业务 `ContentId` 不变。
 pub fn remap_slot_ids(slot: &mut TabSlot, ids: &mut IdGenerator) {
     slot.id = ids.next_slot_id();
     remap_slot_subtree_ids(slot, ids);

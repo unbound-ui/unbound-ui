@@ -1,14 +1,3 @@
-//! Layer 2 统一运行时设置协调器底座（[`SettingsController`]）。
-//!
-//! 严格遵循 ADR-0062 分层边界，仅依赖纯内存核心 [`SettingsStore`] 与 Layer 2 持久化契约
-//! [`SettingsPersistenceBackend`]（零触碰 `unbound-settings` 视图文件）：
-//! - 托管 [`SettingsStore`] 变更写入、订阅分发（`on_change`）与 `dirty`/`revision` 状态同步；
-//! - 内置后台线程双档防抖写盘协调器（[`WriteUrgency::Discrete`] 短防抖 vs
-//!   [`WriteUrgency::Continuous`] 长防抖，防止滑块拖拽引发磁盘 I/O 风暴）；
-//! - 每次后台落盘完成（成功、失败或高版本拒写）均记录 [`PersistenceEvent`] 并通过
-//!   [`WakeHandle::wake`] / [`WakeCallback`] 唤醒静止帧循环；
-//! - 析构（`Drop`）时自动冲刷未落盘脏快照并优雅回收后台写盘线程。
-
 use std::collections::VecDeque;
 use std::fmt;
 use std::sync::{Arc, Condvar, Mutex};
@@ -37,32 +26,22 @@ use crate::settings::persistence::{
     SettingsPersistenceBackend, SettingsSnapshot,
 };
 
-/// 离散设置变更默认防抖延迟（毫秒）。
 pub const DEFAULT_DISCRETE_DEBOUNCE_MS: u64 = 150;
 
-/// 连续高频变更（如滑块拖拽）默认防抖延迟（毫秒）。
 pub const DEFAULT_CONTINUOUS_DEBOUNCE_MS: u64 = 600;
 
-/// 软重启请求触发时的可选宿主回调类型。
 pub type SoftRestartHandler = Arc<dyn Fn() + Send + Sync + 'static>;
 
-/// 写盘紧急度 / 双档防抖策略。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WriteUrgency {
-    /// 离散设置项变更（开关、下拉、单选等）：使用短防抖窗口。
     Discrete,
-    /// 连续高频变更（滑块拖拽、取色器连续拖动等）：使用长防抖窗口合并写盘。
     Continuous,
-    /// 立即落盘（跳过防抖窗口，如显式提交或退出冲刷）。
     Immediate,
 }
 
-/// 双档防抖配置。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct DebounceConfig {
-    /// 离散变更短防抖窗口。
     pub discrete_delay: Duration,
-    /// 连续拖动长防抖窗口。
     pub continuous_delay: Duration,
 }
 
@@ -76,7 +55,6 @@ impl Default for DebounceConfig {
 }
 
 impl DebounceConfig {
-    /// 以毫秒数构造自定义双档防抖配置。
     #[must_use]
     pub const fn from_millis(discrete_ms: u64, continuous_ms: u64) -> Self {
         Self {
@@ -95,30 +73,19 @@ impl DebounceConfig {
     }
 }
 
-/// 后台持久化线程向主线程回报的事件。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PersistenceEvent {
-    /// 快照已成功原子落盘。
     Saved {
-        /// 成功落盘的版本号。
         revision: u64,
-        /// 写入字节数。
         bytes_written: usize,
     },
-    /// 磁盘文件存在更高 `schema_version`，写盘被明确拒绝以保护用户配置。
     WriteRejectedFutureVersion {
-        /// 被拒绝写入的快照版本号。
         revision: u64,
-        /// 磁盘发现的更高版本号。
         found: u32,
-        /// 当前引擎支持的最高版本号。
         current: u32,
     },
-    /// 持久化写入发生编解码或 I/O 错误。
     SaveFailed {
-        /// 失败的快照版本号。
         revision: u64,
-        /// 错误详情。
         message: String,
     },
 }
@@ -159,8 +126,6 @@ impl WorkerShared {
     }
 }
 
-/// 统一设置运行时协调器底座（托管 [`SettingsStore`]、订阅通知、后台双档防抖持久化与
-/// [`WakeHandle`] 唤醒）。
 pub struct SettingsController {
     store: SettingsStore,
     registry: SettingsRegistry,
@@ -191,13 +156,11 @@ impl fmt::Debug for SettingsController {
 }
 
 impl SettingsController {
-    /// 使用默认双档防抖配置（150ms / 600ms）创建 [`SettingsController`]。
     #[must_use]
     pub fn new(store: SettingsStore, backend: Arc<dyn SettingsPersistenceBackend>) -> Self {
         Self::with_config(store, backend, DebounceConfig::default())
     }
 
-    /// 使用自定义 [`DebounceConfig`] 创建 [`SettingsController`] 并启动后台写盘线程。
     #[must_use]
     pub fn with_config(
         mut store: SettingsStore,
@@ -246,13 +209,6 @@ impl SettingsController {
         }
     }
 
-    /// 从 [`FileSettingsPersistence`] 加载配置并直接构造 [`SettingsController`]。
-    ///
-    /// 若加载过程中发生了版本迁移（`store.is_dirty()` 为真），自动按 [`WriteUrgency::Discrete`]
-    /// 调度一次后台落盘以持久化新版本文档。
-    ///
-    /// # Errors
-    /// 磁盘文件存在更高 `schema_version`、迁移管线报错或底层 I/O 失败时返回 [`PersistenceError`]。
     pub fn load_from_file(
         persistence: FileSettingsPersistence,
         pipeline: &MigrationPipeline,
@@ -268,14 +224,12 @@ impl SettingsController {
         Ok((controller, load_result))
     }
 
-    /// 链式绑定窗口 [`WakeHandle`]，每次后台落盘结束后自动唤醒静止帧循环。
     #[must_use]
     pub fn with_wake_handle(self, wake: WakeHandle) -> Self {
         self.set_wake_handle(Some(wake));
         self
     }
 
-    /// 绑定或解绑窗口 [`WakeHandle`]。
     pub fn set_wake_handle(&self, wake: Option<WakeHandle>) {
         let callback = wake.map(|handle| {
             Arc::new(move || {
@@ -285,15 +239,12 @@ impl SettingsController {
         self.set_wake_callback(callback);
     }
 
-    /// 绑定或解绑通用 [`WakeCallback`]（便于无窗口环境或测试直接观察唤醒信号）。
     pub fn set_wake_callback(&self, callback: Option<WakeCallback>) {
         if let Ok(mut guard) = self.shared.wake_callback.lock() {
             *guard = callback;
         }
     }
 
-    /// 链式注册软重启宿主回调；收到 [`SettingsEvent::SoftRestartRequested`] 时先自动 `flush()`
-    /// 落盘防抖脏数据，再调用该回调。
     #[must_use]
     pub fn with_soft_restart_handler<F>(mut self, handler: F) -> Self
     where
@@ -303,53 +254,42 @@ impl SettingsController {
         self
     }
 
-    /// 注册或解绑软重启宿主回调。
     pub fn set_soft_restart_handler(&mut self, handler: Option<SoftRestartHandler>) {
         self.on_soft_restart = handler;
     }
 
-    /// 返回当前生效的双档防抖配置。
     #[must_use]
     pub const fn debounce_config(&self) -> DebounceConfig {
         self.config
     }
 
-    /// 返回托管的 [`SettingsStore`] 只读引用。
     #[must_use]
     pub const fn store(&self) -> &SettingsStore {
         &self.store
     }
 
-    /// 返回托管的 [`SettingsStore`] 可变引用。
-    ///
-    /// 若通过该入口直接修改了设置值，请随后调用 [`Self::schedule_save_if_dirty`] 以触发防抖落盘。
     pub fn store_mut(&mut self) -> &mut SettingsStore {
         &mut self.store
     }
 
-    /// 返回托管的 [`SettingsRegistry`] 只读引用。
     #[must_use]
     pub const fn registry(&self) -> &SettingsRegistry {
         &self.registry
     }
 
-    /// 返回托管的 [`SettingsRegistry`] 可变引用。
     pub fn registry_mut(&mut self) -> &mut SettingsRegistry {
         &mut self.registry
     }
 
-    /// 返回托管的 [`SettingsViewState`] 只读引用。
     #[must_use]
     pub const fn view_state(&self) -> &SettingsViewState {
         &self.view_state
     }
 
-    /// 返回托管的 [`SettingsViewState`] 可变引用。
     pub fn view_state_mut(&mut self) -> &mut SettingsViewState {
         &mut self.view_state
     }
 
-    /// 直接导航至内置快捷键管理页（复用 [`SettingsViewState::navigate_to`]）。
     pub fn open_shortcuts_page(&mut self) {
         self.view_state.navigate_to(
             SettingsModuleId::Builtin(BuiltinSettingsModule::Shortcuts),
@@ -357,8 +297,6 @@ impl SettingsController {
         );
     }
 
-    /// 拆分借用托管的 [`SettingsStore`]、[`SettingsViewState`] 与 [`SettingsRegistry`]，
-    /// 供设置视图渲染、声明式输入同步与外部桥接器在单次调用中无冲突地同时访问。
     pub fn parts_mut(
         &mut self,
     ) -> (
@@ -369,14 +307,12 @@ impl SettingsController {
         (&mut self.store, &mut self.view_state, &self.registry)
     }
 
-    /// 链式注册快捷键零重依赖 Bridge（自动拉取初始快照并激活 `Shortcuts` 条件内置模块）。
     #[must_use]
     pub fn with_shortcuts_bridge(mut self, bridge: Arc<dyn ShortcutsBridge>) -> Self {
         self.set_shortcuts_bridge(Some(bridge));
         self
     }
 
-    /// 注册或解绑快捷键 Bridge。
     pub fn set_shortcuts_bridge(&mut self, bridge: Option<Arc<dyn ShortcutsBridge>>) {
         match bridge {
             Some(b) => {
@@ -394,14 +330,12 @@ impl SettingsController {
         }
     }
 
-    /// 链式注册诊断与性能零重依赖 Bridge（自动激活 `Diagnostics` 条件内置模块）。
     #[must_use]
     pub fn with_diagnostics_bridge(mut self, bridge: Arc<dyn DiagnosticsBridge>) -> Self {
         self.set_diagnostics_bridge(Some(bridge));
         self
     }
 
-    /// 注册或解绑诊断与性能 Bridge。
     pub fn set_diagnostics_bridge(&mut self, bridge: Option<Arc<dyn DiagnosticsBridge>>) {
         match bridge {
             Some(b) => {
@@ -419,14 +353,12 @@ impl SettingsController {
         }
     }
 
-    /// 链式注册 MCP 服务零重依赖 Bridge（自动激活 `Mcp` 条件内置模块）。
     #[must_use]
     pub fn with_mcp_bridge(mut self, bridge: Arc<dyn McpSettingsBridge>) -> Self {
         self.set_mcp_bridge(Some(bridge));
         self
     }
 
-    /// 注册或解绑 MCP 服务 Bridge。
     pub fn set_mcp_bridge(&mut self, bridge: Option<Arc<dyn McpSettingsBridge>>) {
         match bridge {
             Some(b) => {
@@ -442,7 +374,6 @@ impl SettingsController {
         }
     }
 
-    /// 链式注册系统集成与权限零重依赖 Bridge（自动激活 `SystemAndPermissions` 条件内置模块）。
     #[must_use]
     pub fn with_system_integration_bridge(
         mut self,
@@ -452,7 +383,6 @@ impl SettingsController {
         self
     }
 
-    /// 注册或解绑系统集成与权限 Bridge。
     pub fn set_system_integration_bridge(
         &mut self,
         bridge: Option<Arc<dyn SystemIntegrationBridge>>,
@@ -473,7 +403,6 @@ impl SettingsController {
         }
     }
 
-    /// 同步当前 [`SettingsStore`] 配置热联动至 [`AppContext`]。
     pub fn apply_to_context(
         &self,
         ctx: &mut AppContext,
@@ -483,7 +412,6 @@ impl SettingsController {
         apply_settings_to_context(&self.store, ctx, system_dark, system_accent);
     }
 
-    /// 归约强类型 [`SettingsEvent`]、驱动四大 Bridge 副作用并调度防抖落盘。
     pub fn handle_settings_event(&mut self, event: &SettingsEvent, urgency: WriteUrgency) {
         apply_event(&mut self.store, &mut self.view_state, event);
 
@@ -736,7 +664,6 @@ impl SettingsController {
         let _ = self.schedule_save_if_dirty(urgency);
     }
 
-    /// 完整事件解码 + 状态归约 + Bridge 路由 + `AppContext` 热联动 + 防抖落盘一站式入口。
     pub fn decode_and_handle_action(
         &mut self,
         action_key: u64,
@@ -771,7 +698,6 @@ impl SettingsController {
         Some(decoded)
     }
 
-    /// 轮询全部已注册 Bridge 的后台状态修订号；发现变更时同步最新快照并通过 `WakeHandle::wake()` 唤醒 UI。
     pub fn poll_bridges(&mut self) -> bool {
         let mut changed = false;
         if let Some(bridge) = &self.shortcuts_bridge {
@@ -820,7 +746,6 @@ impl SettingsController {
         changed
     }
 
-    /// 订阅设置变更通知（透传至 [`SettingsStore::on_change`]）。
     pub fn on_change<F>(&mut self, filter: SubscriptionFilter, callback: F) -> SubscriptionId
     where
         F: Fn(&SettingsPatch) + Send + Sync + 'static,
@@ -828,15 +753,10 @@ impl SettingsController {
         self.store.on_change(filter, callback)
     }
 
-    /// 取消指定变更订阅。
     pub fn unsubscribe(&mut self, id: SubscriptionId) -> bool {
         self.store.unsubscribe(id)
     }
 
-    /// 按点分键名写入单个设置值，并在产生实质变更时按 `urgency` 调度防抖写盘。
-    ///
-    /// # Errors
-    /// Schema 校验失败、键不存在或序列化失败时返回 [`StoreError`]。
     pub fn set_value(
         &mut self,
         key: &str,
@@ -850,7 +770,6 @@ impl SettingsController {
         Ok(patch)
     }
 
-    /// 通过强类型闭包更新内置设置段，并在产生实质变更时按 `urgency` 调度防抖写盘。
     pub fn update_builtin<F>(
         &mut self,
         module: BuiltinModuleId,
@@ -867,10 +786,6 @@ impl SettingsController {
         patch
     }
 
-    /// 写入强类型扩展命名空间并在产生实质变更时按 `urgency` 调度防抖写盘。
-    ///
-    /// # Errors
-    /// 扩展命名空间序列化失败时返回 [`StoreError`]。
     pub fn set_namespace<T: Serialize>(
         &mut self,
         namespace: &str,
@@ -884,10 +799,6 @@ impl SettingsController {
         Ok(patch)
     }
 
-    /// 执行三档重置并在产生实质变更时按 `urgency` 调度防抖写盘。
-    ///
-    /// # Errors
-    /// 内部序列化失败时返回 [`StoreError`]。
     pub fn reset(
         &mut self,
         level: &ResetLevel,
@@ -900,12 +811,6 @@ impl SettingsController {
         Ok((outcome, patch))
     }
 
-    /// 若 [`SettingsStore`] 处于脏状态，捕获快照、清除脏标并按 `urgency` 投递给后台防抖线程。
-    ///
-    /// 返回 `true` 表示已投递新快照，`false` 表示当前无脏变更。
-    ///
-    /// # Errors
-    /// 快照序列化失败时返回 [`StoreError`]。
     pub fn schedule_save_if_dirty(&mut self, urgency: WriteUrgency) -> Result<bool, StoreError> {
         if !self.store.is_dirty() {
             return Ok(false);
@@ -916,10 +821,6 @@ impl SettingsController {
         Ok(true)
     }
 
-    /// 立即冲刷全部未落盘的脏变更与排队快照，阻塞直至后台线程完成本轮写入。
-    ///
-    /// # Errors
-    /// 捕获脏快照序列化失败时返回 [`StoreError`]。
     pub fn flush(&mut self) -> Result<(), StoreError> {
         if self.store.is_dirty() {
             let snapshot = SettingsSnapshot::from_store(&self.store)?;
@@ -955,7 +856,6 @@ impl SettingsController {
         Ok(())
     }
 
-    /// 排空后台写盘线程回报的全部 [`PersistenceEvent`]。
     pub fn poll_persistence_events(&mut self) -> Vec<PersistenceEvent> {
         self.shared
             .state
@@ -963,7 +863,6 @@ impl SettingsController {
             .map_or_else(|_| Vec::new(), |mut state| state.events.drain(..).collect())
     }
 
-    /// 返回最近一次成功落盘的快照 `revision`。
     #[must_use]
     pub fn last_saved_revision(&self) -> u64 {
         self.shared
@@ -972,7 +871,6 @@ impl SettingsController {
             .map_or(0, |state| state.last_saved_revision)
     }
 
-    /// 当前是否存在尚未完成落盘的排队或写入中快照。
     #[must_use]
     pub fn has_pending_write(&self) -> bool {
         self.store.is_dirty()
@@ -983,7 +881,6 @@ impl SettingsController {
                 .is_ok_and(|state| state.pending.is_some() || state.in_flight)
     }
 
-    /// 当前持久化后端是否处于高版本拒写保护状态。
     #[must_use]
     pub fn is_write_protected(&self) -> bool {
         self.shared
@@ -992,7 +889,6 @@ impl SettingsController {
             .is_ok_and(|state| state.write_protected)
     }
 
-    /// 返回最近一次持久化失败的错误摘要（若最近一次写入成功则为 `None`）。
     #[must_use]
     pub fn last_error(&self) -> Option<String> {
         self.shared
@@ -1079,7 +975,6 @@ fn run_writer_loop(shared: Arc<WorkerShared>, backend: Arc<dyn SettingsPersisten
 
         let result = backend.save_snapshot(&snapshot);
         record_write_result(&shared, snapshot.revision, result);
-        // 先于通知 flush 完成调用宿主唤醒回调，避免主线程 flush 返回时观测到尚未触发唤醒。
         shared.invoke_wake();
         finish_in_flight_write(&shared);
     }

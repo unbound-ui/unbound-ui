@@ -1,7 +1,3 @@
-//! `unbound-settings` 确定性契约守卫测试：
-//! - 全局 `SETTINGS_*_KEY` 节点键唯一性（防止静默键碰撞导致交互串扰）；
-//! - 全部 UI `*_PRESETS` 预设档位与对应 `sanitize_*` / 钳制规范化器之间的幂等性（防止死选项被静默钳制）。
-
 use std::collections::HashMap;
 
 use unbound_platform::FramePacingConfig;
@@ -86,9 +82,7 @@ use crate::view::keys::{
     UI_SCALE_DROPDOWN_PRESETS, UI_SCALE_PRESETS, UNFOCUSED_IDLE_FPS_PRESETS,
 };
 
-/// 全部静态 `SETTINGS_*_KEY: u64` 常量登记表（覆盖 `reorder` 与 `view::keys` 两个定义源）。
 const ALL_SETTINGS_KEYS: &[(&str, u64)] = &[
-    // reorder.rs 中的侧边栏重排与内联交互键
     (
         "SETTINGS_SIDEBAR_REORDER_WIDGET_KEY",
         SETTINGS_SIDEBAR_REORDER_WIDGET_KEY,
@@ -109,7 +103,6 @@ const ALL_SETTINGS_KEYS: &[(&str, u64)] = &[
         "SETTINGS_SIDEBAR_MAIN_LIST_KEY",
         SETTINGS_SIDEBAR_MAIN_LIST_KEY,
     ),
-    // view/keys.rs 中的输入框、滑块、选择器与预览键
     ("SETTINGS_SEARCH_INPUT_KEY", SETTINGS_SEARCH_INPUT_KEY),
     (
         "SETTINGS_ACCENT_HEX_INPUT_KEY",
@@ -193,7 +186,6 @@ const ALL_SETTINGS_KEYS: &[(&str, u64)] = &[
         SETTINGS_BREADCRUMB_HEADER_KEY,
     ),
     ("SETTINGS_PAGE_TRANSITION_KEY", SETTINGS_PAGE_TRANSITION_KEY),
-    // 下拉选择框与主题卡片键
     ("SETTINGS_SELECT_THEME_KEY", SETTINGS_SELECT_THEME_KEY),
     ("SETTINGS_THEME_CARD_DARK_KEY", SETTINGS_THEME_CARD_DARK_KEY),
     (
@@ -352,7 +344,6 @@ const ALL_SETTINGS_KEYS: &[(&str, u64)] = &[
         "SETTINGS_SELECT_OUTLINE_GAP_KEY",
         SETTINGS_SELECT_OUTLINE_GAP_KEY,
     ),
-    // 动作按钮、折叠卡与开关键
     (
         "SETTINGS_MIRROR_RULES_LIST_KEY",
         SETTINGS_MIRROR_RULES_LIST_KEY,
@@ -420,7 +411,6 @@ const ALL_SETTINGS_KEYS: &[(&str, u64)] = &[
         "SETTINGS_SWITCH_ANIMATIONS_MASTER_KEY",
         SETTINGS_SWITCH_ANIMATIONS_MASTER_KEY,
     ),
-    // 页头操作、SoftRestart 与确认弹窗键
     (
         "SETTINGS_PAGE_FOOTER_DIRTY_BADGE_KEY",
         SETTINGS_PAGE_FOOTER_DIRTY_BADGE_KEY,
@@ -538,7 +528,6 @@ const ALL_SETTINGS_KEYS: &[(&str, u64)] = &[
         "SETTINGS_STORAGE_MIGRATION_CANCEL_KEY",
         SETTINGS_STORAGE_MIGRATION_CANCEL_KEY,
     ),
-    // 存储、快捷键与 MCP 输入框键
     (
         "SETTINGS_STORAGE_CACHE_DIR_INPUT_KEY",
         SETTINGS_STORAGE_CACHE_DIR_INPUT_KEY,
@@ -566,7 +555,6 @@ const ALL_SETTINGS_KEYS: &[(&str, u64)] = &[
     ),
 ];
 
-/// 验证全部 `SETTINGS_*_KEY` 常量拥有全局唯一的 `u64` 键值，且无重复常量名。
 #[test]
 fn settings_key_constants_are_globally_unique() {
     let mut seen_values: HashMap<u64, &str> = HashMap::with_capacity(ALL_SETTINGS_KEYS.len());
@@ -588,7 +576,6 @@ fn settings_key_constants_are_globally_unique() {
     assert_eq!(seen_values.len(), ALL_SETTINGS_KEYS.len());
 }
 
-/// 验证帧率与呈现调度全部 UI 预设档位经 `sanitize_frame_pacing_config` 规范化后严格保持不变。
 #[test]
 fn frame_pacing_presets_are_idempotent_under_sanitize() {
     for &preset in &BASE_FRAME_RATE_CAP_PRESETS {
@@ -640,10 +627,8 @@ fn frame_pacing_presets_are_idempotent_under_sanitize() {
     }
 }
 
-/// 验证其余 UI 预设数组与对应规范化/钳制读写器之间的幂等性，防止界面暴露被静默钳制的死选项。
 #[test]
 fn ui_presets_are_idempotent_under_normalizers() {
-    // 网络超时预设 <-> ProxySettingsView::clamped_timeout_secs
     for &preset in &NETWORK_TIMEOUT_PRESETS {
         let proxy = ProxySettingsView {
             timeout_secs: preset,
@@ -656,7 +641,6 @@ fn ui_presets_are_idempotent_under_normalizers() {
         );
     }
 
-    // 外框主宽度与外扩贴合间距预设 <-> OutlineFocusSettings::clamped_*
     for &preset in &OUTLINE_PRIMARY_WIDTH_PRESETS {
         let outline = OutlineFocusSettings {
             primary_width: preset,
@@ -681,7 +665,6 @@ fn ui_presets_are_idempotent_under_normalizers() {
         );
     }
 
-    // 界面缩放预设（快捷档与下拉档） <-> store_clamped_ui_scale
     for &preset in UI_SCALE_PRESETS
         .iter()
         .chain(UI_SCALE_DROPDOWN_PRESETS.iter())
@@ -697,7 +680,6 @@ fn ui_presets_are_idempotent_under_normalizers() {
         );
     }
 
-    // 背景不透明度、模糊、薄纱与幻灯片间隔预设 <-> store_set_background_settings / store_background_settings
     for &preset in &BG_OPACITY_PRESETS {
         let mut store = SettingsStore::default();
         let bg = BackgroundSettings {
@@ -754,7 +736,6 @@ fn ui_presets_are_idempotent_under_normalizers() {
         );
     }
 
-    // 字体族与文字缩放预设 <-> store_set_font_settings / store_font_settings
     for &preset in &FONT_SCALE_PRESETS {
         let mut store = SettingsStore::default();
         let font = FontSettings {
@@ -797,7 +778,6 @@ fn ui_presets_are_idempotent_under_normalizers() {
         );
     }
 
-    // 动画速度预设 <-> store_set_motion_settings / store_motion_settings
     for &preset in &ANIMATION_SPEED_PRESETS {
         let mut store = SettingsStore::default();
         let motion = MotionSettings {
@@ -812,7 +792,6 @@ fn ui_presets_are_idempotent_under_normalizers() {
         );
     }
 
-    // 后景效果强度典型档位 <-> sanitize_backdrop_strength
     for &strength in &[0.0_f32, 0.25, 0.5, 0.75, 1.0] {
         assert_eq!(
             sanitize_backdrop_strength(strength).to_bits(),

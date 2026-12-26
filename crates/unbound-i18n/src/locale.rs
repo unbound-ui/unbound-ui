@@ -1,45 +1,33 @@
-//! lang-allow: 内置语言区域预设与语言自称展示名
-//! 引擎级标准语言区域预设与全局激活语种单一原子真相源。
+// lang-allow: 内置语言区域预设与语言自称展示名
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::direction::LayoutDirection;
 use crate::tag::{normalize_bcp47_tag_stack, same_script_zh_alias};
 
-/// 「跟随系统语言」哨兵标签（用于配置存储与设置模块首选项）。
 pub const AUTO_LOCALE_TAG: &str = "auto";
 
-/// 内置标准 7 语言区域预设（默认 `EnUs`）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[repr(u8)]
 pub enum Locale {
-    /// 英语（美国，`en-US`）—— 默认语言。
     #[default]
     EnUs = 0,
-    /// 简体中文（中国大陆，`zh-CN`）。
     ZhCn = 1,
-    /// 繁体中文（台湾，`zh-TW`）。
     ZhTw = 2,
-    /// 日语（日本，`ja-JP`）。
     JaJp = 3,
-    /// 韩语（韩国，`ko-KR`）。
     KoKr = 4,
-    /// 德语（德国，`de-DE`）。
     DeDe = 5,
-    /// 法语（法国，`fr-FR`）。
     FrFr = 6,
 }
 
 static GLOBAL_LOCALE: AtomicU8 = AtomicU8::new(0);
 
-/// 获取全局当前激活的标准语言区域。
 #[must_use]
 pub fn global_locale() -> Locale {
     Locale::from_index(GLOBAL_LOCALE.load(Ordering::Relaxed) as usize)
 }
 
-/// 设置全局当前激活的标准语言区域。
 pub fn set_global_locale(locale: Locale) {
     GLOBAL_LOCALE.store(locale as u8, Ordering::Relaxed);
 }
@@ -61,7 +49,6 @@ fn detect_windows_user_locale() -> Option<Locale> {
 }
 
 impl Locale {
-    /// 全部内置预设语言列表（顺序：`English`、`简体中文`、`繁體中文`、`日本語`、`한국어`、`Deutsch`、`Français`）。
     pub const ALL: [Self; 7] = [
         Self::EnUs,
         Self::ZhCn,
@@ -72,7 +59,6 @@ impl Locale {
         Self::FrFr,
     ];
 
-    /// 按索引还原 [`Locale`]，超出范围时回退至默认 [`Self::EnUs`]。
     #[must_use]
     pub const fn from_index(index: usize) -> Self {
         match index {
@@ -86,13 +72,11 @@ impl Locale {
         }
     }
 
-    /// 预设语言在 [`Self::ALL`] 中的稳定索引。
     #[must_use]
     pub const fn index(self) -> usize {
         self as usize
     }
 
-    /// 标准 BCP-47 语言标签（如 `"en-US"`、`"zh-CN"`、`"zh-TW"`、`"ja-JP"`、`"ko-KR"`、`"de-DE"`、`"fr-FR"`）。
     #[must_use]
     pub const fn tag(self) -> &'static str {
         match self {
@@ -106,7 +90,6 @@ impl Locale {
         }
     }
 
-    /// 小写规范化 BCP-47 标签（用于零分配译文查找热路径）。
     #[must_use]
     pub const fn normalized_tag(self) -> &'static str {
         match self {
@@ -120,7 +103,6 @@ impl Locale {
         }
     }
 
-    /// 小写主语言前缀子标签（如 `"en"`、`"zh"`、`"ja"`、`"ko"`、`"de"`、`"fr"`）。
     #[must_use]
     pub const fn primary_tag(self) -> &'static str {
         match self {
@@ -133,13 +115,11 @@ impl Locale {
         }
     }
 
-    /// 标准 BCP-47 语言标签（[`Self::tag`] 的显式别名）。
     #[must_use]
     pub const fn bcp47_tag(self) -> &'static str {
         self.tag()
     }
 
-    /// 语言自称显示名（用于标题栏语言下拉选择器与设置项）。
     #[must_use]
     pub const fn native_name(self) -> &'static str {
         match self {
@@ -153,13 +133,11 @@ impl Locale {
         }
     }
 
-    /// 语言自称显示名（[`Self::native_name`] 的显式别名）。
     #[must_use]
     pub const fn display_name(self) -> &'static str {
         self.native_name()
     }
 
-    /// 紧凑短标签（用于窄标题栏胶囊显示）。
     #[must_use]
     pub const fn short_label(self) -> &'static str {
         match self {
@@ -173,28 +151,21 @@ impl Locale {
         }
     }
 
-    /// 当前内置语种是否为从右到左书写方向（当前 7 语种均为 LTR）。
     #[must_use]
     pub const fn is_rtl(self) -> bool {
         false
     }
 
-    /// 当前内置语种对应的 [`LayoutDirection`]。
     #[must_use]
     pub const fn direction(self) -> LayoutDirection {
         LayoutDirection::Ltr
     }
 
-    /// 尝试按回退链将单个语言标签匹配至内置 [`Locale`]；若不在内置范围内则返回 `None`。
-    ///
-    /// 回退顺序：精确匹配 → 同文字别名（`zh-hk`/`zh-mo`/`zh-hant*` → `ZhTw`；
-    /// `zh`/`zh-hans*`/`zh-sg` → `ZhCn`）→ 主语言前缀（严格禁止 `zh-TW` 跨简繁回退 `zh-CN`）。
     #[must_use]
     fn match_supported_tag(tag: &str) -> Option<Self> {
         let stack = normalize_bcp47_tag_stack(tag)?;
         let lower = stack.as_str();
 
-        // 1. 精确匹配内置 7 语种标签。
         match lower {
             "en-us" => return Some(Self::EnUs),
             "zh-cn" => return Some(Self::ZhCn),
@@ -206,7 +177,6 @@ impl Locale {
             _ => {}
         }
 
-        // 2. 同文字中文别名（严格区分简繁，严禁跨简繁互退）。
         if let Some(alias) = same_script_zh_alias(lower) {
             return match alias {
                 "zh-tw" => Some(Self::ZhTw),
@@ -221,7 +191,6 @@ impl Locale {
             return Some(Self::ZhCn);
         }
 
-        // 3. 主语言前缀匹配（zh 已由同文字别名处理，避免未知 zh-* 误归）。
         let primary = lower.split('-').next().unwrap_or("");
         match primary {
             "en" => Some(Self::EnUs),
@@ -233,16 +202,11 @@ impl Locale {
         }
     }
 
-    /// 从任意 BCP-47 标签字符串解析内置 [`Locale`]（不区分大小写与 `_`/`-` 分隔符）。
-    ///
-    /// 遵循：精确匹配 → 同文字别名 → 主语言前缀 → [`Self::EnUs`]。
     #[must_use]
     pub fn from_tag(tag: &str) -> Self {
         Self::match_supported_tag(tag).unwrap_or(Self::EnUs)
     }
 
-    /// 按偏好顺序遍历语言标签列表，返回首个命中内置支持语种的 [`Locale`]；
-    /// 若列表中无匹配内置语种或列表为空，则回退至 [`Self::EnUs`]。
     #[must_use]
     pub fn from_preferred_tags<'a>(tags: impl IntoIterator<Item = &'a str>) -> Self {
         for raw in tags {
@@ -253,11 +217,8 @@ impl Locale {
         Self::EnUs
     }
 
-    /// 探测当前操作系统首选语言并映射至最匹配的内置 [`Locale`]；
-    /// 无法探测或系统语言不在内置语种范围内时回退至 [`Self::EnUs`]。
     #[must_use]
     pub fn from_system() -> Self {
-        // 惰性按优先级逐项探测环境变量，首个有效命中即短路返回，避免 Vec<String> 堆分配。
         if let Ok(raw) = std::env::var("UNBOUND_LOCALE") {
             let mut saw_valid_tag = false;
             for item in raw.split([':', ',', ';']) {
@@ -307,8 +268,6 @@ impl Locale {
         Self::EnUs
     }
 
-    /// 解析配置语言标签：当 `tag` 忽略大小写等于 `"auto"`、`"system"` 或为空串时
-    /// 走 [`Self::from_system`] 系统探测，其余情况按 [`Self::from_tag`] 解析。
     #[must_use]
     pub fn resolve_tag_or_system(tag: &str) -> Self {
         let trimmed = tag.trim();
@@ -322,13 +281,11 @@ impl Locale {
         }
     }
 
-    /// 是否为中文（简体中文或繁体中文）。
     #[must_use]
     pub const fn is_zh(self) -> bool {
         matches!(self, Self::ZhCn | Self::ZhTw)
     }
 
-    /// 在英文与简体中文之间快速切换（其他语言切回英文）。
     #[must_use]
     pub const fn toggled(self) -> Self {
         match self {

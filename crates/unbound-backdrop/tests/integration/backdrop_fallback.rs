@@ -1,15 +1,3 @@
-//! 后景两类原因的分离与自绘覆盖边界。
-//!
-//! 这个文件钉住两条彼此独立的事实：
-//!
-//! 1. **机器能力不足**只出现在不可用原因里，**组合非法**只出现在回退原因里，
-//!    同一次解析绝不混用；前者对应的组合永远不可选，后者永远可选。
-//! 2. 「该材质有没有自绘变体」是一份显式声明，`has_self_drawn_variant` 与
-//!    `resolve_combination` 都必须从它派生，穷举「材质 × 来源 × 能力矩阵」
-//!    时不得出现第二份真相。
-//!
-//! 期望值全部是手写字面量，独立于被测实现的推导。
-
 use unbound_backdrop::{
     BackdropCapabilities, BackdropSelection, BackdropSource, FallbackReason,
     IMMERSIVE_BACKDROP_MIN_BUILD, MaterialKind, NATIVE_MICA_MIN_BUILD, SelfDrawnCoverage,
@@ -17,17 +5,12 @@ use unbound_backdrop::{
     selectable, self_drawn_coverage, unavailable_reason,
 };
 
-/// 一档平台能力的期望，全部手写。
 struct CapabilityCase {
-    /// 用例名称，仅用于断言消息。
     name: &'static str,
-    /// 系统构建号。
     build: Option<u32>,
-    /// 表面是否支持预乘合成。
     premultiplied: bool,
 }
 
-/// 能力矩阵：构建号未知、两道门槛的下沿与上沿，预乘 alpha 有无各一档。
 const CAPABILITY_CASES: [CapabilityCase; 8] = [
     CapabilityCase {
         name: "unknown build",
@@ -87,7 +70,6 @@ fn resolve(
     resolve_combination(BackdropSelection::new(material, source), caps)
 }
 
-/// 手写的覆盖边界期望，独立于被测实现。
 fn expected_coverage(material: MaterialKind) -> SelfDrawnCoverage {
     match material {
         MaterialKind::Mica | MaterialKind::MicaAlt => SelfDrawnCoverage::Equivalent,
@@ -99,7 +81,6 @@ fn expected_coverage(material: MaterialKind) -> SelfDrawnCoverage {
     }
 }
 
-/// 能力不足与回退绝不同时出现。
 #[test]
 fn a_capability_shortfall_never_mixes_with_a_fallback() {
     let mut checked = 0usize;
@@ -122,7 +103,6 @@ fn a_capability_shortfall_never_mixes_with_a_fallback() {
     );
 }
 
-/// 显式原生来源在机器承载不了时只报不可用，绝不报回退。
 #[test]
 fn an_explicit_native_shortfall_is_never_reported_as_a_fallback() {
     for case in &CAPABILITY_CASES {
@@ -144,7 +124,6 @@ fn an_explicit_native_shortfall_is_never_reported_as_a_fallback() {
     }
 }
 
-/// 自绘来源撞上没有自绘变体的材质时，组合非法但一律可选，且只报回退。
 #[test]
 fn an_illegal_self_drawn_combination_is_selectable_and_only_reports_a_fallback() {
     for case in &CAPABILITY_CASES {
@@ -192,7 +171,6 @@ fn an_illegal_self_drawn_combination_is_selectable_and_only_reports_a_fallback()
     }
 }
 
-/// 覆盖声明是唯一真相：布尔接缝与解析阶梯都必须从它派生。
 #[test]
 fn the_self_drawn_coverage_declaration_is_the_only_source_of_truth() {
     for material in MaterialKind::ALL {
@@ -240,7 +218,6 @@ fn the_self_drawn_coverage_declaration_is_the_only_source_of_truth() {
     }
 }
 
-/// 回退的结果一定可以选中；能力不足的结果一定不可选。
 #[test]
 fn a_fallback_is_always_selectable_and_a_shortfall_never_is() {
     for material in MaterialKind::ALL {
@@ -256,9 +233,6 @@ fn a_fallback_is_always_selectable_and_a_shortfall_never_is() {
                         case.name
                     );
                 }
-                // 「组合非法」只属于显式自绘来源。自动来源还有第三种状态：
-                // 原生不可用且没有自绘变体，此时按钮按能力不足禁用，解析仍
-                // 会说明它为什么落不到请求的材质上。
                 if source == BackdropSource::SelfDrawn
                     && matches!(
                         combination.fallback,
@@ -271,8 +245,6 @@ fn a_fallback_is_always_selectable_and_a_shortfall_never_is() {
                         case.name
                     );
                 }
-                // 显式来源的可用性与「是否报能力不足」完全等价；自动来源另有
-                // 「两端都不可用」的第三种状态，因此不参与这条等价。
                 if source != BackdropSource::Auto {
                     assert_eq!(
                         selectable_now,
@@ -286,7 +258,6 @@ fn a_fallback_is_always_selectable_and_a_shortfall_never_is() {
     }
 }
 
-/// 亚克力与沉浸式的覆盖边界必须保持「无自绘变体」。
 #[test]
 fn the_acrylic_and_immersive_materials_declare_no_self_drawn_variant() {
     assert_eq!(

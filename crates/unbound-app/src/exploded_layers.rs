@@ -1,13 +1,3 @@
-//! 爆炸视图图层元数据分析、同色背景层归并与逐层可见性侧表处理（工单 #2322）。
-//!
-//! 职责边界：
-//! * 纯 CPU 只读分析本帧压实层表，产出可供 HUD 图层树、只读清单与调试导出的
-//!   [`ExplodedLayerInfo`]；绝不触盘、绝不重新发射图元；
-//! * 「同色背景层归并」把仅包含不透明背景表面且与下层同色的层折叠进下层，直接消解
-//!   「多层背景同一颜色」的视觉重复（不改动任何 2D 热路径与关闭态开销）；
-//! * 逐层可见性通过紧凑层级侧表高 16 位 `EXPLODED_NODE_FLAG_HIDDEN` 生效，
-//!   与 `cull_exploded` 既有单图元隐藏标记 100% 同源，零着色器改动。
-
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_devtools::{DevToolsSnapshot, ExplodedZBand};
 use unbound_gpu::GpuPrimitiveInstance;
@@ -17,44 +7,27 @@ use unbound_theme::{Palette, Token};
 
 use crate::exploded_view::LayerCompactionResult;
 
-/// 判定「背景表面」的最小视口覆盖率：图元面积达到宿主内容视口面积的比例下限。
 pub const EXPLODED_BACKGROUND_COVERAGE_RATIO: f32 = 0.60;
 
-/// 单一压实层的只读元数据（供 HUD 图层树、清单导出与调试定位使用）。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExplodedLayerInfo {
-    /// 压实后的逻辑层号。
     pub layer: u16,
-    /// 所属五段式绘制深度分区。
     pub z_band: ExplodedZBand,
-    /// 该层最深节点的树深（由 DevTools 快照回填）。
     pub tree_depth: u16,
-    /// 该层实际发射的可见图元数量。
     pub primitive_count: u32,
-    /// 该层命中的 UI 节点数量（由 DevTools 快照回填）。
     pub node_count: u32,
-    /// 该层是否仅包含不透明背景表面。
     pub background_only: bool,
-    /// 背景主色填充键（主题令牌号或 `0x8000_0000` 标记的直接 RGBA）。
     pub background_fill_key: Option<u32>,
-    /// 背景主色（sRGB RGBA8，仅背景层可用）。
     pub color_rgba: Option<[u8; 4]>,
-    /// 是否为与下层同色的冗余背景层。
     pub redundant_background: bool,
-    /// 归并目标层（`Some` 表示本层会被折叠进该层）。
     pub merged_into: Option<u16>,
-    /// 代表节点展示名（优先本地化 `display_name`）。
     pub display_name: Option<String>,
-    /// 代表节点语义路径。
     pub tree_path: Option<String>,
-    /// 真实可见同色背景叠压诊断告警（ADR-0132）：不因层内含子图元或已触发视觉归并而静默遮瑕。
     pub same_color_overlap_warning: Option<String>,
-    /// 与当前层发生同色背景叠压的更低层号（若存在）。
     pub overlap_source_layer: Option<u16>,
 }
 
 impl ExplodedLayerInfo {
-    /// 生成图层树行内展示标签（`L3 · Panel · 18p`）。
     #[must_use]
     pub fn hud_label(&self) -> String {
         let name = self
@@ -72,9 +45,6 @@ impl ExplodedLayerInfo {
     }
 }
 
-/// 逐层分析本帧压实层表，返回按层号升序的只读元数据列表。
-///
-/// `primitives` 与 `layers`（紧凑层级侧表条目）必须一一对应；长度不一致时仅分析公共前缀。
 #[must_use]
 pub fn analyze_exploded_layers(
     host_primitives: &[GpuPrimitiveInstance],
@@ -87,8 +57,6 @@ pub fn analyze_exploded_layers(
     let host_area = (host_viewport_size.x.max(0.0) * host_viewport_size.y.max(0.0)).max(1.0);
     let mut accum: FxHashMap<u16, LayerAccum> = FxHashMap::default();
     let mut accumulate = |prim: &GpuPrimitiveInstance, layer: u16| {
-        // ADR-0132 透明占位图元豁免：过滤 `Token::NONE` / `opacity <= 0.001` 等不可见纯占位图元，
-        // 不计入有效图元计数，也不生成纯占位图层节点。
         if is_transparent_placeholder_primitive(prim, palette) {
             return;
         }
@@ -152,8 +120,6 @@ pub fn analyze_exploded_layers(
         .collect();
     layer_entries.sort_by_key(|(info, _)| info.layer);
 
-    // 真实可见同色背景叠压诊断：跨任意层（含非纯背景层）按解析后的 sRGB RGBA8 检测，
-    // 发现同色全幅底板叠压即写入显式诊断告警，绝不静默遮瑕。
     let mut seen_bg_by_rgba: FxHashMap<[u8; 4], u16> = FxHashMap::default();
     let mut previous_background: Option<(u16, u32)> = None;
     let mut infos = Vec::with_capacity(layer_entries.len());
@@ -169,7 +135,6 @@ pub fn analyze_exploded_layers(
                 seen_bg_by_rgba.insert(rgba, info.layer);
             }
         }
-        // 相邻层同色冗余背景判定：仅当上一层（更低层）也是同色纯背景时才折叠。
         match (info.background_only, info.background_fill_key) {
             (true, Some(key)) => {
                 if let Some((prev_layer, prev_key)) = previous_background {
@@ -199,14 +164,6 @@ struct LayerAccum {
     mixed_background: bool,
 }
 
-/// 判定图元是否为不可见的纯透明占位图元（用于 24 态恒定图元数槽位保留，ADR-0132）。
-///
-/// 满足以下任一条件即视为纯透明占位图元：
-/// 1. `prim.opacity() <= 0.001`；
-/// 2. 对于 `RoundedRect` / `Triangle` / `ConcaveCorner`：无渐变/棋盘/内阴影标志、无外阴影
-///    （`shadow_blur == 0`）、填充色透明（`Token::NONE`、主题解析后 `alpha <= 0.001` 或直接 RGBA
-///    的 `a == 0`），且无可见描边（`border_width == 0` 或描边色透明）；
-/// 3. 对于 `Stroke`：`border_width == 0` 或描边色透明。
 #[must_use]
 pub fn is_transparent_placeholder_primitive(
     prim: &GpuPrimitiveInstance,
@@ -276,10 +233,6 @@ fn is_color_slot_visible(
     palette.color(Token::new(raw)).a > 0.001
 }
 
-/// 解析不透明背景图元的填充键、有效 sRGB RGBA8 颜色与主题令牌（供爆炸视图与帧级重叠审计复用）。
-///
-/// 仅匹配非渐变/非棋盘/非内阴影的实心几何图元，且有效不透明度（颜色自身 Alpha × 图元 `opacity`）
-/// 必须达到 `min_alpha`，防止半透明主题令牌或半透明直接 RGBA 被误判为实底叠压。
 pub(crate) fn resolve_opaque_surface_fill(
     prim: &GpuPrimitiveInstance,
     palette: &Palette,
@@ -332,7 +285,6 @@ pub(crate) fn resolve_opaque_surface_fill(
     ))
 }
 
-/// 判断图元是否为不透明背景表面，并返回其填充键与 sRGB 主色。
 fn background_surface_descriptor(
     prim: &GpuPrimitiveInstance,
     host_area: f32,
@@ -346,8 +298,6 @@ fn background_surface_descriptor(
     Some((fill_key, rgba))
 }
 
-/// 把冗余同色背景层折叠进下层：重写全部层号侧表、层列表与层边界列表，保证
-/// GPU 渲染、HUD 层数与 3D 射线求交 100% 同源。
 pub fn merge_redundant_backgrounds(
     compaction: &mut LayerCompactionResult,
     infos: &mut Vec<ExplodedLayerInfo>,
@@ -409,7 +359,6 @@ pub fn merge_redundant_backgrounds(
         if let Some(src) = info.overlap_source_layer {
             info.overlap_source_layer = Some(resolve(src));
         }
-        // 视觉归并后仍保留显式诊断告警，防止静默遮瑕（ADR-0132）。
         if let Some(&count) = merged_counts.get(&info.layer) {
             if info.same_color_overlap_warning.is_none() {
                 info.same_color_overlap_warning = Some(format!(
@@ -430,7 +379,6 @@ fn layer_list_after_remap(layers: &[u16], resolve: impl Fn(u16) -> u16) -> Vec<u
     remapped
 }
 
-/// 从 DevTools 快照回填每层的代表节点名称、树深与节点计数。
 pub fn fill_layer_node_metadata(infos: &mut [ExplodedLayerInfo], snapshot: &DevToolsSnapshot) {
     let mut by_layer: FxHashMap<u16, NodeAccum> = FxHashMap::default();
     for node in &snapshot.nodes {
@@ -472,7 +420,6 @@ struct NodeAccum {
     tree_path: Option<String>,
 }
 
-/// 把被用户隐藏的层写入紧凑层级侧表高 16 位 `EXPLODED_NODE_FLAG_HIDDEN`。
 pub fn apply_hidden_layers(entries: &mut [u32], hidden: &FxHashSet<u16>) {
     if hidden.is_empty() {
         return;
@@ -486,7 +433,6 @@ pub fn apply_hidden_layers(entries: &mut [u32], hidden: &FxHashSet<u16>) {
     }
 }
 
-/// 剔除已经不存在于当前层表的隐藏层号（归并或层结构变化后自动收敛）。
 pub fn prune_hidden_layers(hidden: &mut FxHashSet<u16>, active_layers: &[u16]) {
     if hidden.is_empty() {
         return;
@@ -494,7 +440,6 @@ pub fn prune_hidden_layers(hidden: &mut FxHashSet<u16>, active_layers: &[u16]) {
     hidden.retain(|layer| active_layers.binary_search(layer).is_ok());
 }
 
-/// 只读图层清单行（Agent 与开发者通过 JSON 读取）。
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExplodedLayerManifestRow {
@@ -518,7 +463,6 @@ pub struct ExplodedLayerManifestRow {
     pub overlap_source_layer: Option<u16>,
 }
 
-/// 单帧只读图层清单（`schema` 固定为 `dunting.exploded-layers.v1`）。
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExplodedLayerManifest {
@@ -532,7 +476,6 @@ pub struct ExplodedLayerManifest {
     pub layers: Vec<ExplodedLayerManifestRow>,
 }
 
-/// 构造只读图层清单（按层号升序）。
 #[must_use]
 pub fn build_layer_manifest(
     infos: &[ExplodedLayerInfo],
@@ -579,7 +522,6 @@ pub fn build_layer_manifest(
     }
 }
 
-/// 序列化为稳定 JSON（Agent 与开发者可直接落盘读取）。
 #[must_use]
 pub fn layer_manifest_json(manifest: &ExplodedLayerManifest) -> String {
     serde_json::to_string_pretty(manifest).unwrap_or_else(|_| String::from("{}"))
@@ -623,7 +565,6 @@ mod tests {
     fn redundant_same_color_background_layers_merge_into_layer_below() {
         let palette = test_palette();
         let viewport = Vec2::new(800.0, 600.0);
-        // 层 0：背景 + 文本（非纯背景）；层 2/3：同色纯背景；层 4：异色纯背景。
         let prims = vec![
             prim(PrimType::RoundedRect, [800.0, 600.0], Token::SURFACE, 1),
             prim(PrimType::Glyph, [40.0, 16.0], Token::SURFACE, 2),
@@ -743,7 +684,6 @@ mod tests {
         let token_none = prim(PrimType::RoundedRect, [800.0, 600.0], Token::NONE, 2);
         let transparent_header = prim(PrimType::RoundedRect, [800.0, 32.0], Token::HEADER_BG, 3);
 
-        // 带可见 1px 描边的 Token::NONE 矩形不是纯占位图元，必须保留。
         let mut outlined_none = prim(PrimType::RoundedRect, [300.0, 200.0], Token::NONE, 4);
         outlined_none.border_width = unbound_math::f16::f32_to_f16(1.0);
         outlined_none.border_token_or_tex = u32::from(Token::CARD_BORDER.raw());
@@ -757,7 +697,6 @@ mod tests {
             outlined_none,
             visible_bg,
         ];
-        // 层 0 仅含纯透明占位图元；层 1 含占位 + 可见描边矩形；层 2 含可见实底。
         let host_layers = vec![0u32, 0, 1, 1, 2];
         let infos = analyze_exploded_layers(&prims, &host_layers, &[], &[], viewport, &palette);
 
@@ -776,7 +715,6 @@ mod tests {
     fn visible_same_color_overlap_emits_diagnostic_warning_even_with_children_or_merge() {
         let palette = test_palette();
         let viewport = Vec2::new(800.0, 600.0);
-        // 层 0：实色底板 + 文本（非 background_only）；层 1：同色实底；层 2：相邻同色纯背景。
         let prims = vec![
             prim(PrimType::RoundedRect, [800.0, 600.0], Token::SURFACE, 1),
             prim(PrimType::Glyph, [40.0, 16.0], Token::SURFACE, 2),

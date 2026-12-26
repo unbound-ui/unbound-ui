@@ -1,5 +1,3 @@
-//! `unbound-webview` 跨平台宿主抽象、能力声明与 `MockWebViewHost` 契约无头测试。
-
 use unbound_webview::{
     CaptureReadbackPolicy, DEFAULT_PROCESS_FAILURE_THRESHOLD, ProcessFailureBreaker,
     ProcessFailureDecision, ProcessFailureKind, WebViewCapabilities, WebViewRenderMode,
@@ -73,12 +71,10 @@ fn process_failure_breaker_trips_at_threshold_and_stays_terminal() {
         }
     );
 
-    // 未熔断前的健康活动应清零连续失败计数。
     breaker.record_healthy_activity();
     assert_eq!(breaker.consecutive_failures(), 0);
     assert!(!breaker.is_tripped());
 
-    // 连续 3 次崩溃触发熔断终态。
     assert_eq!(
         breaker.record_failure(ProcessFailureKind::RenderProcessExited),
         ProcessFailureDecision::Recover {
@@ -99,7 +95,6 @@ fn process_failure_breaker_trips_at_threshold_and_stays_terminal() {
     );
     assert!(breaker.is_tripped());
 
-    // 进入终态后健康活动不得隐式解除熔断。
     breaker.record_healthy_activity();
     assert!(breaker.is_tripped());
     assert_eq!(breaker.consecutive_failures(), 3);
@@ -119,7 +114,6 @@ mod mock_contract_tests {
         WebViewViewport,
     };
 
-    /// 独立验算 PNG chunk 的 IEEE CRC-32，避免同义反复依赖被测内部实现。
     fn reference_crc32(data: &[u8]) -> u32 {
         let mut crc = 0xFFFF_FFFFu32;
         for &byte in data {
@@ -200,7 +194,6 @@ mod mock_contract_tests {
         assert!(!host.is_frame_capture_active());
         assert_eq!(host.take_latest_frame(), None);
 
-        // Creating 态拒绝输入事件转发，但允许控制命令入队暂存。
         assert!(matches!(
             host.send_mouse_input(WebViewMouseEvent::Leave),
             Err(WebViewError::InputRejected { .. })
@@ -230,7 +223,6 @@ mod mock_contract_tests {
         assert_eq!(host.current_url(), None);
         assert_eq!(wake_count.load(Ordering::Relaxed), 0);
 
-        // 推进就绪：应先发射 HostReady，再按序冲刷所有暂存命令并唤醒主循环。
         host.complete_creation();
         assert_eq!(host.lifecycle_state(), WebViewLifecycleState::Active);
         assert_eq!(host.pending_command_count(), 0);
@@ -315,7 +307,6 @@ mod mock_contract_tests {
             ]
         );
 
-        // 透传失败导航的真实 http_status 与 web_error_status。
         host.enqueue_navigation_outcome(ScriptedNavigationOutcome::failure_with_error(
             Some(502),
             Some(14),
@@ -330,7 +321,6 @@ mod mock_contract_tests {
             web_error_status: Some(14),
         }));
 
-        // 非法 URL 应被拒绝。
         let err = host
             .navigate("ftp://unsupported.example")
             .expect_err("unsupported scheme should fail");
@@ -344,7 +334,6 @@ mod mock_contract_tests {
         )
         .expect("mock host creation should succeed");
 
-        // 虚拟主机映射与校验
         assert!(matches!(
             host.set_virtual_host_mapping(
                 "https://bad.host/path",
@@ -370,7 +359,6 @@ mod mock_contract_tests {
             .expect("clear virtual host mapping should succeed");
         assert!(host.virtual_host_mappings().is_empty());
 
-        // 内存 HTML 加载与历史前进/后退/停止
         host.navigate_to_html("<html><body>Hello</body></html>")
             .expect("navigate_to_html should succeed");
         assert_eq!(
@@ -390,7 +378,6 @@ mod mock_contract_tests {
         host.stop().expect("stop navigation");
         assert_eq!(host.stop_count(), 1);
 
-        // 键盘输入转发
         let key_down = WebViewKeyEvent::KeyDown {
             virtual_key: 0x41,
             scan_code: 0x1E,
@@ -414,7 +401,6 @@ mod mock_contract_tests {
         host.send_key_input(key_up).expect("key up");
         assert_eq!(host.recorded_key_inputs(), &[key_down, char_ev, key_up]);
 
-        // 弹窗拦截与捕获降级事件
         let _ = host.drain_events();
         host.inject_new_window_request("https://external.example/popup");
         host.inject_capture_degraded("wgc_unsupported");
@@ -439,19 +425,16 @@ mod mock_contract_tests {
         .expect("mock host creation should succeed");
         let _ = host.take_latest_frame();
 
-        // 重复相同视口与缩放因子不应触发重绘或递增应用次数。
         host.resize(WebViewViewport::new(320, 240, 1.0))
             .expect("idempotent resize");
         assert_eq!(host.resize_apply_count(), 0);
         assert_eq!(host.take_latest_frame(), None);
 
-        // 仅 scale_factor 变化应触发更新。
         host.resize(WebViewViewport::new(320, 240, 1.5))
             .expect("scale factor resize");
         assert_eq!(host.resize_apply_count(), 1);
         assert!(host.take_latest_frame().is_some());
 
-        // 再次以相同 1.5 缩放因子调用仍短路。
         host.resize(WebViewViewport::new(320, 240, 1.5))
             .expect("second idempotent resize");
         assert_eq!(host.resize_apply_count(), 1);
@@ -471,7 +454,6 @@ mod mock_contract_tests {
         assert!(host.is_frame_capture_active());
         assert!(host.take_latest_frame().is_some());
 
-        // 从 EmbeddedTexture 热切到 ChildWindow：保留 DOM 状态，停止离屏抓帧。
         host.set_render_mode(WebViewRenderMode::ChildWindow)
             .expect("hotswap to child window should succeed");
         assert_eq!(host.render_mode(), WebViewRenderMode::ChildWindow);
@@ -479,7 +461,6 @@ mod mock_contract_tests {
         assert!(!host.is_frame_capture_active());
         assert_eq!(host.take_latest_frame(), None);
 
-        // 从 ChildWindow 热切回 EmbeddedTexture：仍保留 DOM 状态，恢复离屏抓帧。
         host.set_render_mode(WebViewRenderMode::EmbeddedTexture)
             .expect("hotswap back to embedded texture should succeed");
         assert_eq!(host.render_mode(), WebViewRenderMode::EmbeddedTexture);
@@ -580,7 +561,6 @@ mod mock_contract_tests {
         .expect("mock host creation should succeed");
         let _ = host.drain_events();
 
-        // 第 1、2 次崩溃自动恢复，仍保持 Active。
         assert_eq!(
             host.inject_process_failure(ProcessFailureKind::RenderProcessExited),
             WebViewLifecycleState::Active
@@ -592,13 +572,11 @@ mod mock_contract_tests {
         );
         assert_eq!(host.consecutive_process_failures(), 2);
 
-        // 健康导航成功应清零连续崩溃计数，防止历史偶发崩溃误触发熔断。
         host.navigate("https://example.com/recovered")
             .expect("navigation after recovery should succeed");
         assert_eq!(host.consecutive_process_failures(), 0);
         let _ = host.drain_events();
 
-        // 连续 3 次未恢复的崩溃触发熔断终态。
         assert_eq!(
             host.inject_process_failure(ProcessFailureKind::RenderProcessExited),
             WebViewLifecycleState::Active
@@ -615,7 +593,6 @@ mod mock_contract_tests {
         assert!(!host.is_frame_capture_active());
         assert_eq!(host.take_latest_frame(), None);
 
-        // 熔断后所有后续操作均被拒绝并返回 CircuitBroken。
         assert_eq!(
             host.navigate("https://example.com/after-trip"),
             Err(WebViewError::CircuitBroken {
@@ -655,7 +632,6 @@ mod mock_contract_tests {
         .expect("mock host creation should succeed");
         let _ = host.drain_events();
 
-        // 脚本化拒绝挂起时保持 Active，并通过事件回传 Ok(false)。
         host.enqueue_suspend_outcome(Ok(false));
         host.try_suspend()
             .expect("try_suspend request should dispatch");
@@ -666,7 +642,6 @@ mod mock_contract_tests {
             vec![WebViewEvent::SuspendCompleted { result: Ok(false) }]
         );
 
-        // 正常挂起后进入 Suspended 并同步停止离屏抓帧，拒绝鼠标与键盘输入转发。
         host.try_suspend()
             .expect("try_suspend request should dispatch");
         assert_eq!(host.lifecycle_state(), WebViewLifecycleState::Suspended);
@@ -684,7 +659,6 @@ mod mock_contract_tests {
             Err(WebViewError::InputRejected { .. })
         ));
 
-        // 恢复后回到 Active 并重新产生离屏帧。
         host.resume().expect("resume should succeed");
         assert_eq!(host.lifecycle_state(), WebViewLifecycleState::Active);
         assert!(host.is_frame_capture_active());
@@ -760,7 +734,6 @@ mod mock_contract_tests {
         assert_eq!(frame_a.width, 32);
         assert_eq!(frame_a.height, 24);
         assert_eq!(frame_a.pixels_rgba8.len(), 32 * 24 * 4);
-        // 确保帧非全黑且跨实例完全确定。
         assert!(frame_a.pixels_rgba8.iter().any(|&channel| channel != 0));
         assert_eq!(frame_a, frame_b);
 
@@ -781,7 +754,6 @@ mod mock_contract_tests {
         assert_eq!(png_a.width, 32);
         assert_eq!(png_a.height, 24);
 
-        // 逐块解析 PNG 容器结构（IHDR -> IDAT -> IEND）并独立校验每个 chunk 的 CRC-32。
         let bytes = &png_a.bytes;
         assert_eq!(&bytes[0..8], &WebViewPreviewPng::PNG_SIGNATURE);
 
@@ -942,7 +914,7 @@ mod capture_policy_tests {
         assert!(is_device_removed_hresult(DXGI_ERROR_DEVICE_REMOVED_HR));
         assert!(is_device_removed_hresult(DXGI_ERROR_DEVICE_RESET_HR));
         assert!(!is_device_removed_hresult(0));
-        assert!(!is_device_removed_hresult(-2_147_467_259)); // E_FAIL
+        assert!(!is_device_removed_hresult(-2_147_467_259));
     }
 
     #[test]
@@ -971,7 +943,6 @@ mod capture_policy_tests {
 
     #[test]
     fn page_recovery_snapshot_rejects_disallowed_schemes_oversized_payload_and_bad_escapes() {
-        // 阻断恶意页面返回的 javascript: / file:// 协议。
         let js_scheme = r#""javascript:alert(1)\n0\n0\n-1\n-1""#;
         assert_eq!(
             PageRecoverySnapshot::parse_execute_script_result(js_scheme),
@@ -983,7 +954,6 @@ mod capture_policy_tests {
             None
         );
 
-        // 拒绝超大恢复载荷以防 OOM。
         let huge = format!(
             "\"https://example.com/{}\\n0\\n0\\n-1\\n-1\"",
             "a".repeat(70_000)
@@ -993,7 +963,6 @@ mod capture_policy_tests {
             None
         );
 
-        // 支持合法 UTF-16 代理对，拒绝孤立代理项与非法转义。
         let surrogate_ok = r#""https://example.com/?q=\uD83D\uDE00\n10\n20\n-1\n-1""#;
         let parsed = PageRecoverySnapshot::parse_execute_script_result(surrogate_ok)
             .expect("valid surrogate pair should decode");
@@ -1010,7 +979,6 @@ mod capture_policy_tests {
             None
         );
 
-        // 恢复脚本应对极端有限浮点做范围钳制，避免生成冗长数字字面量。
         let extreme = PageRecoverySnapshot {
             url: String::from("https://example.com/"),
             scroll_x: 1e300,
@@ -1038,7 +1006,6 @@ mod security_boundary_tests {
         let mut host = MockWebViewHost::new(WebViewCreateOptions::default())
             .expect("mock host creation should succeed");
 
-        // ASCII 大小写不敏感白名单协议应放行。
         host.navigate("HTTPS://example.com/path")
             .expect("uppercase https scheme should be accepted");
         host.navigate("About:blank")
@@ -1046,7 +1013,6 @@ mod security_boundary_tests {
         host.navigate("data:text/html,<h1>ok</h1>")
             .expect("data scheme should be accepted");
 
-        // 危险协议、控制字符与超长 URL 必须拒绝。
         for bad in [
             "javascript:alert(1)",
             "JAVASCRIPT:alert(1)",
@@ -1119,7 +1085,6 @@ mod security_boundary_tests {
             );
         }
 
-        // 拒绝包含 `..` 路径穿越段或空路径的映射目录。
         assert!(matches!(
             host.set_virtual_host_mapping(
                 "app.local",

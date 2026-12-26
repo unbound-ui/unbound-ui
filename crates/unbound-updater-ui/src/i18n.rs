@@ -1,11 +1,5 @@
-//! 更新器界面内置 7 语种（`en-US` / `zh-CN` / `zh-TW` / `ja-JP` / `ko-KR` / `de-DE` / `fr-FR`）本地化文案表。
-//!
-//! 词条单一真相源位于 `crates/unbound-updater-ui/locales/*.toml`，由 `build.rs` 调用
-//! `unbound-i18n-codegen` 在编译期校验 7 语种完整性与占位符对齐，并生成至 `OUT_DIR`。
-
 include!(concat!(env!("OUT_DIR"), "/i18n_generated.rs"));
 
-/// 返回指定语种的默认只读受管安装目录外部更新提示文案。
 #[must_use]
 pub fn managed_readonly_hint_for_locale(locale: unbound_i18n::Locale) -> &'static str {
     UpdaterUiStrings::for_locale(locale).managed_readonly_hint

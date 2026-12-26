@@ -1,13 +1,8 @@
-//! 窗口化应用宿主与运行器，将 [`AppRuntime`] 适配至 [`PlatformApp`]。
-
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-/// 宿主可选注入的堆空闲页回收钩子（例如已安装 `mimalloc` 且显式声明 `libmimalloc-sys` 的宿主可注册
-/// `|| unsafe { libmimalloc_sys::mi_collect(false) }`）。未注册时为安全 no-op，避免框架库强绑分配器。
 static IDLE_MEMORY_RECLAIM_HOOK: RwLock<Option<fn()>> = RwLock::new(None);
 
-/// 注册或清除窗口进入最小化/遮挡/隐藏等空闲态时触发的堆空闲页回收钩子。
 pub fn set_idle_memory_reclaim_hook(hook: Option<fn()>) {
     let mut slot = IDLE_MEMORY_RECLAIM_HOOK
         .write()
@@ -15,7 +10,6 @@ pub fn set_idle_memory_reclaim_hook(hook: Option<fn()>) {
     *slot = hook;
 }
 
-/// 触发一次已注册的空闲页回收钩子；未注册时退化为安全 no-op。
 pub fn trigger_idle_memory_reclaim() {
     let hook = *IDLE_MEMORY_RECLAIM_HOOK
         .read()
@@ -74,17 +68,11 @@ use crate::{
 };
 use unbound_theme::ThemeKind;
 
-/// 每帧开始时执行的宿主钩子；在 UI 线程上拿到运行时的可变引用。
 type FrameHook<A> = Box<dyn FnMut(&mut AppRuntime<A>) + Send>;
 
-/// 3D 视口自定义渲染通道工厂（用于在首次建窗与 GPU 设备恢复后重新注册通道）。
 pub type ViewportPassFactory =
     Box<dyn Fn() -> Box<dyn unbound_gpu::CustomViewportPass> + Send + Sync>;
 
-/// 复用 `Renderer` 内置独立离屏 `RenderTarget` 按需渲染当前帧并回读 RGBA8 像素（完全不依赖 Swapchain）。
-///
-/// 当窗口最小化或物理视口为 `0x0` 时，自动沿用 `fallback_size`（若有效）或回退 `1280x720`。
-/// 宿主渲染器控制面作用域钩子：同时提供按需只读显存盘点与离屏截图能力。
 #[cfg(feature = "control-plane")]
 pub(crate) struct RendererControlHooks<'a> {
     pub(crate) renderer: &'a mut Option<Renderer>,
@@ -292,9 +280,6 @@ pub(crate) fn capture_runtime_offscreen_rgba<A: Application>(
     Ok((w, h, rgba))
 }
 
-/// 将逻辑像素矩形按 `effective_scale` 安全换算为物理像素 IME 光标区域 `(x, y, width, height)`。
-///
-/// 对非有限数值或非正缩放系数返回 `None`；负宽高会被钳制为 `0` 后再保证至少为 `1` 物理像素。
 fn scale_logical_rect_to_physical_ime_area(
     rect: unbound_math::Rect,
     scale: f32,
@@ -326,10 +311,6 @@ fn scale_logical_rect_to_physical_ime_area(
     Some((x, y, width, height))
 }
 
-/// 计算当前聚焦文本输入控件对应的物理像素 IME 光标区域 `(x, y, width, height)`。
-///
-/// 未聚焦于文本输入控件、聚焦键无对应控件矩形或矩形/缩放系数非有限时返回 `None`；
-/// 有效矩形按 `effective_scale()` 换算为物理像素，并将宽高安全钳制为至少 `1`。
 pub(crate) fn focused_ime_cursor_area<A: Application>(
     runtime: &AppRuntime<A>,
 ) -> Option<(i32, i32, u32, u32)> {
@@ -351,29 +332,21 @@ pub(crate) fn focused_ime_cursor_area<A: Application>(
     scale_logical_rect_to_physical_ime_area(rect, runtime.ctx.effective_scale())
 }
 
-/// 窗口级 IME 光标区域自动同步去重与显式覆盖仲裁状态。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ImeCursorSyncState {
     last_area: Option<(i32, i32, u32, u32)>,
 }
 
 impl ImeCursorSyncState {
-    /// 创建初始未同步状态。
     #[must_use]
     pub(crate) const fn new() -> Self {
         Self { last_area: None }
     }
 
-    /// 记录应用层本帧通过 `WindowCommand::SetImeCursorArea` 显式下发的物理光标区。
     pub(crate) fn record_explicit(&mut self, area: (i32, i32, u32, u32)) {
         self.last_area = Some(area);
     }
 
-    /// 裁决本帧是否需要向平台层下发自动计算的 IME 光标区域。
-    ///
-    /// - 若本帧应用层已显式覆盖，更新缓存并返回 `None`，避免覆盖应用层精确光标位置；
-    /// - 若与上次同步区域相同，返回 `None` 去重；
-    /// - 失去文本焦点（`None`）时清空缓存，确保下次重新聚焦同一控件时再次下发。
     pub(crate) fn resolve_auto_update(
         &mut self,
         computed: Option<(i32, i32, u32, u32)>,
@@ -391,15 +364,12 @@ impl ImeCursorSyncState {
     }
 }
 
-/// 预热隐藏托盘菜单原生窗的独立 Vulkan 呈现态（共享主窗口 `Gpu`，隐藏态 0 FPS 绝不渲染）。
 pub(crate) struct TrayMenuWindowSurface {
     surface: Surface,
     swapchain: Swapchain,
     renderer: Renderer,
     atlases: Arc<AtlasSet>,
-    /// 与 `atlases` 严格 1:1 配对的独立字形缓存，绝不与主窗口 `GlyphCache` 混用。
     glyph_cache: unbound_text::GlyphCache,
-    /// 与 `atlases` 严格 1:1 配对的独立图标图集，绝不与主窗口 `IconAtlas` 混用。
     icon_atlas: unbound_icons::IconAtlas,
     atlas_clock: u64,
     scene_generation: u64,
@@ -438,7 +408,6 @@ impl TrayMenuWindowSurface {
                 return Err(format!("tray menu renderer creation failed: {err:?}"));
             }
         };
-        // `ICON_RGBA8_BASE_LAYER = 40`、`ICON_R8_BASE_LAYER = 56`，需 64 层以容纳字形与图标图集。
         let atlases = match AtlasSet::new(&renderer.gpu, 64) {
             Ok(a) => Arc::new(a),
             Err(err) => {
@@ -598,29 +567,18 @@ impl TrayMenuWindowSurface {
     }
 }
 
-/// 贴边窗口控制按钮标准逻辑宽度（对齐 Win11 Fluent 规范）。
 const TITLE_BAR_CAPTION_WIDTH: f32 = 46.0;
-/// 标题栏在极窄窗口下尽量保留的最小拖拽宽度。
 const TITLE_BAR_MIN_DRAG_WIDTH: f32 = 48.0;
-/// 标题栏左侧图标内边距。
 const TITLE_BAR_LEFT_PADDING: f32 = 12.0;
-/// 标题栏左侧应用图标逻辑尺寸。
 const TITLE_BAR_ICON_SIZE: f32 = 16.0;
 
-/// 宿主级自绘标题栏精简配置（用于 [`WindowedRunner`] 热区命中与双击最大化接缝）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TitleBarConfig {
-    /// 是否启用自绘标题栏命中与窗口控制。
     pub enabled: bool,
-    /// 标题栏逻辑像素高度（运行时钳制至 `>= 24.0`）。
     pub height: f32,
-    /// 是否在标题栏左侧预留 16×16 应用图标区域。
     pub show_icon: bool,
-    /// 是否显示最小化按钮。
     pub show_minimize: bool,
-    /// 是否显示最大化/还原按钮并启用双击最大化与 Win11 Snap Layout（`HTMAXBUTTON`）。
     pub show_maximize: bool,
-    /// 是否显示关闭按钮。
     pub show_close: bool,
 }
 
@@ -631,7 +589,6 @@ impl Default for TitleBarConfig {
 }
 
 impl TitleBarConfig {
-    /// 创建默认标题栏配置（32px 高、三键全开、展示左侧图标）。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -645,25 +602,17 @@ impl TitleBarConfig {
     }
 }
 
-/// 自绘标题栏几何计算结果（严格对齐 Win11 `46×32` 贴边三键与最小 `48px` 拖拽区）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TitleBarRegions {
-    /// 整条标题栏包围盒。
     pub bar: Rect,
-    /// 可拖拽空白区域（宽度足够时保留至少 `48px`）。
     pub drag: Rect,
-    /// 左侧 16×16 应用图标矩形（启用且空间充足时有效）。
     pub icon: Option<Rect>,
-    /// 最小化按钮矩形。
     pub min_btn: Rect,
-    /// 最大化 / 还原按钮矩形。
     pub max_btn: Rect,
-    /// 关闭按钮矩形（右缘贴边）。
     pub close_btn: Rect,
 }
 
 impl TitleBarRegions {
-    /// 按 [`TitleBarConfig`] 与启动画面状态计算标题栏各区域几何。
     #[must_use]
     pub fn compute_for_config(width: f32, config: &TitleBarConfig, splash_showing: bool) -> Self {
         Self::compute_with_buttons(
@@ -676,7 +625,6 @@ impl TitleBarRegions {
         )
     }
 
-    /// 按自定义按钮显隐与高度计算标题栏各区域几何（隐藏按钮宽度归零，其余按钮贴齐右缘）。
     #[must_use]
     pub fn compute_with_buttons(
         width: f32,
@@ -745,21 +693,15 @@ impl TitleBarRegions {
     }
 }
 
-/// 标题栏命中动作。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TitleBarHit {
-    /// 最小化窗口。
     Minimize,
-    /// 切换最大化 / 还原。
     ToggleMaximize,
-    /// 关闭窗口。
     Close,
-    /// 空白拖拽区（支持拖动、双击最大化与右键系统菜单）。
     Drag,
 }
 
 impl TitleBarHit {
-    /// 是否属于右上角窗口控制按钮之一。
     #[must_use]
     pub const fn is_caption_button(self) -> bool {
         matches!(self, Self::Minimize | Self::ToggleMaximize | Self::Close)
@@ -775,7 +717,6 @@ fn rect_contains(r: Rect, x: f32, y: f32) -> bool {
         && y < r.origin.y + r.size.y
 }
 
-/// 判定逻辑坐标 `(x, y)` 命中的标题栏区域。
 #[must_use]
 pub fn hit_test_title_bar(regions: TitleBarRegions, x: f32, y: f32) -> Option<TitleBarHit> {
     if !rect_contains(regions.bar, x, y) {
@@ -792,15 +733,12 @@ pub fn hit_test_title_bar(regions: TitleBarRegions, x: f32, y: f32) -> Option<Ti
     }
 }
 
-/// 驱动 [`AppRuntime`] 的通用窗口化宿主适配器。
 pub struct WindowedRunner<A: Application> {
     runtime: AppRuntime<A>,
     renderer: Option<Renderer>,
     surface: Option<Surface>,
     swapchain: Option<Swapchain>,
-    /// 可跨交换链重建稳定持有的 Win32 DirectComposition visual 控制器。
     dcomp_controller: Option<Arc<unbound_gpu::Win32DCompVisualController>>,
-    /// 当前原生窗口是否已按硬件 `Win32DComp` 策略启用 `WS_EX_NOREDIRECTIONBITMAP`。
     win32_dcomp_window_enabled: bool,
     atlases: Option<Arc<AtlasSet>>,
     pointer: Vec2,
@@ -810,156 +748,81 @@ pub struct WindowedRunner<A: Application> {
     committed_request: (u32, u32),
     app_icon: Option<crate::icon::AppIcon>,
     applied_icon_dark: Option<bool>,
-    /// 请求的表面合成方式；每条交换链创建时按表面能力解析一次。
-    ///
-    /// 它必须与 `WindowConfig` 一致并贯穿整个窗口生命周期：交换链一旦按不透明
-    /// 合成建出来，原生后景的内容层就再也透不出来，只能靠重建窗口纠正。
     surface_alpha: SurfaceAlpha,
     scene_generation: u64,
-    /// 上一帧是否已执行场景构建但未能送达 GPU（例如交换链过期或获取图像失败）。
-    ///
-    /// 运行时每次构建都会推进 diff 基准；若上一帧被丢弃，下一帧必须推进代次并执行全量上传。
     frame_dropped: bool,
-    /// 当前窗口的系统物理显示 DPI 缩放比（`window.scale_factor()`）。
     os_scale: f32,
     frame_metrics: Option<Arc<FrameHitMetrics>>,
-    /// 框架级统一主题过渡驱动器（ADR 0034）。
     theme_driver: ThemeTransitionDriver,
-    /// 原生窗口句柄创建完成后的可选宿主回调（例如供下游渲染工具注册主窗口 HWND）。
     on_hwnd_created: Option<Box<dyn FnMut(isize) + Send>>,
-    /// 每帧开始时的可选宿主回调，拿到运行时的可变引用。
-    ///
-    /// 这条钩子存在只有一个理由：**Agent 能力必须住在 UI 线程上**。
-    /// 界面状态不离开 UI 线程，跨线程的只有纯值请求与回执——这样
-    /// Agent 操作界面时既不抢真实鼠标，也不会把渲染栈的线程约束
-    /// 传染给业务代码。
     on_frame: Option<FrameHook<A>>,
-    /// 每帧开始时的可选受管帧前渲染上下文回调（对称暴露 `AppRuntime` 与主帧后 ROI Blit 捕获调度）。
     on_before_render_context: Option<SingleWindowBeforeRenderContextHook<A>>,
-    /// 窗口外观意图账本。
     appearance: WindowAppearance,
-    /// 主窗口实时动效（LiveMotion）全屏 Vulkan 着色器平滑相位时钟。
     live_motion_clock: unbound_widgets::LiveMotionClock,
-    /// 主窗口实时动效单调计时起点。
     live_motion_epoch: Instant,
-    /// 已上传至当前渲染器的外部纹理句柄映射：`handle -> (slot, width, height, srgb)`。
     external_gpu_slots: ExternalGpuSlotMap,
     bound_snapshots:
         FxHashMap<crate::ExternalTextureHandle, Arc<unbound_gpu::SharedSnapshotTexture>>,
-    /// 外部纹理与视频表面零拷贝 GPU 高斯模糊槽位复用跟踪器。
     blur_tracker: unbound_gpu::TextureBlurSlotTracker,
-    /// 非 BC7 硬件降级路径下的 RGBA8 图集页缓冲：`page_id -> (bindless_slot, rgba_canvas)`。
     bc7_fallback_pages: FxHashMap<AtlasPageId, (u32, Vec<u8>)>,
-    /// 非 BC7 硬件降级路径下的独立大图外部槽映射：`asset_id -> bindless_slot`。
     bc7_fallback_standalone: FxHashMap<AssetId, u32>,
-    /// 主窗口平台 ID（用于与原生弹出窗区分，避免弹出窗覆写或销毁主窗口渲染资源）。
     primary_window_id: Option<WindowId>,
-    /// 主窗口客户区左上角在屏幕坐标系中的物理像素原点。
     main_screen_origin: (i32, i32),
-    /// Outer frame bounds of the primary window in physical screen coordinates.
     outer_bounds: ScreenRect,
-    /// 主窗口在非最大化普通状态下的外框矩形。
     normal_bounds: Option<ScreenRect>,
-    /// 已创建的原生弹出窗 `WindowId -> popup_id` 映射。
     native_popup_windows: FxHashMap<WindowId, u64>,
-    /// 越界原生弹出窗状态注册表。
     popup_host: PopupHostRegistry,
-    /// 待平台后端在事件循环安全点同步的越界弹出窗请求队列。
     pending_popup_syncs: Vec<(u64, PopupWindowConfig)>,
-    /// 待平台后端显式关闭的越界弹出窗 ID 队列。
     pending_popup_closes: Vec<u64>,
-    /// 上一帧是否处于最小化/遮挡暂停态，用于在恢复可见后强制刷新首帧。
     was_suspended: bool,
-    /// 零窗后台常驻与托盘休眠状态机（跟踪可见性与 `HideToTray` 恢复意图）。
     residency: crate::WindowResidencyState,
-    /// 隐藏态复显保护：从隐藏态恢复可见时先渲染并提交一帧新画面，再显式显示与按需激活窗口。
     deferred_reveal: crate::DeferredRevealState,
-    /// 软光栅窗口在本次可见周期内是否已完成首次 DWM 重定向表面提交。
     software_surface_committed: bool,
-    /// 净帧隐藏保护（`HideAfterCleanPresent` / `MinimizeAfterCleanPresent`）：先提交一帧干净画面，再隐藏或最小化窗口。
     deferred_hide: crate::DeferredHideState,
-    /// 通用窗口内容护盾状态机与 `CloakBeforeReveal` / 多缓冲清零门控。
     content_shield: crate::WindowContentShieldState,
-    /// 已注册的 3D 视口自定义渲染通道工厂集合（建窗初始化与设备恢复后自动重注册）。
     viewport_pass_factories: Vec<crate::window_host_core::RegisteredViewportPassFactory>,
-    /// 缓存最近一次同步到原生窗口的 IME 允许状态，仅在变化时下发平台调用。
     ime_allowed: Option<bool>,
-    /// 缓存最近一次同步到原生窗口的 IME 物理光标区，用于去重与仲裁显式覆盖。
     ime_cursor_sync: ImeCursorSyncState,
-    /// 本帧是否已处理应用层显式下发的 `WindowCommand::SetImeCursorArea`。
     explicit_ime_area_set: bool,
-    /// 控制面网关配置。
     #[cfg(feature = "control-plane")]
     control_config: ControlPlaneConfig,
-    /// 原生托管的控制面网关实例（按安全策略按需启用）。
     #[cfg(feature = "control-plane")]
     control_gateway: Option<ControlPlaneGateway>,
-    /// 主窗口控制面接收句柄（每帧由 UI 线程自动排空）。
     #[cfg(feature = "control-plane")]
     control_handle: Option<ControlBridgeHandle>,
-    /// 宿主自定义 `app.*` 扩展处理器。
     #[cfg(feature = "control-plane")]
     control_extension: Option<ExtensionCallback<A>>,
-    /// 主窗口标题快照。
     control_title: String,
-    /// 自绘 Fluent 托盘上下文菜单宿主状态机。
     tray_menu_host: TrayCustomMenuHost,
-    /// 预热隐藏托盘菜单原生窗的独立 Vulkan 呈现态（隐藏态 0 FPS 绝不渲染）。
     tray_menu_surface: Option<TrayMenuWindowSurface>,
-    /// 待本轮事件泵末尾同步到预热托盘菜单原生窗的定位与显隐指令。
     pending_tray_menu_sync: Option<(WindowId, FloatingLiveSync)>,
-    /// GPU 恢复销毁旧托盘表面后待关闭的旧预热窗口标识。
     pending_tray_menu_close: Option<WindowId>,
-    /// 托盘菜单窗是否需要重新渲染一帧（仅在首次打开、视觉变化或系统重绘时置位并在渲染后清零）。
     tray_menu_dirty: bool,
-    /// 预热托盘菜单窗当前是否已完成显示与前置焦点切换。
     tray_menu_shown: bool,
-    /// 最近一次同步到预热托盘菜单窗的物理弹窗矩形，用于去重定位与尺寸下发。
     tray_menu_last_rect: Option<ScreenRect>,
-    /// 最近一次渲染托盘菜单时使用的主程序表面材质上下文，用于感知外观切换并触发重绘。
     tray_menu_last_surface_ctx: Option<unbound_widgets::SurfaceContext>,
-    /// Chrome 风格独立原生 DevTools 窗口表面（仅在 `Undocked` 模式按需创建）。
     devtools_window: Option<crate::devtools_window::DevToolsWindowSurface>,
-    /// 是否已向平台循环提交独立 DevTools 窗口创建请求、等待 `window_created` 回调。
     devtools_window_pending: bool,
-    /// 待本轮事件泵末尾由平台关闭销毁的独立 DevTools 原生窗口 ID。
     pending_devtools_close: Option<WindowId>,
-    /// 单窗 GPU 设备丢失恢复熔断器（ADR-0069）。
     gpu_recovery_breaker: crate::crash::GpuRecoveryBreaker,
-    /// 启动期里程碑追踪器（未启用时零运行时开销）。
     startup_trace: crate::startup_trace::StartupTrace,
-    /// 首帧是否已成功提交呈现。
     first_frame_presented: bool,
-    /// 是否启用 ADR-0070 零白屏延迟显窗（首帧呈现成功后再显窗）。
     deferred_show_on_first_frame: bool,
-    /// 与原生建窗并发重叠的后台 `Gpu::new` 预热线程句柄（仅 Windows）。
     preloaded_gpu: Option<std::thread::JoinHandle<Result<Gpu, unbound_gpu::GpuError>>>,
-    /// 在 `CreateWindowExW` 前已收敛完毕的预热 `Gpu` 结果（避免重复创建设备）。
     preloaded_gpu_ready: Option<Result<Gpu, unbound_gpu::GpuError>>,
-    /// 与原生建窗并发重叠的后台 `SharedFontDb` 核心字体预热线程句柄。
     preloaded_font_db: Option<std::thread::JoinHandle<()>>,
-    /// 首帧呈现后一次性后台能力（Tier 1 管线预热与全量系统字体扫描）是否已触发。
     post_present_warmup_triggered: bool,
-    /// 可选的单窗口同宿启动画面状态机（ADR-0070）。
     splash_controller: Option<crate::splash::SplashController>,
-    /// 与启动画面配对的线程安全就绪句柄。
     startup_handle: Option<crate::splash::StartupHandle>,
-    /// 供启动画面定时器唤醒事件循环的平台 waker 副本。
     splash_waker: Option<Arc<dyn Fn() + Send + Sync>>,
-    /// 启动画面唤醒定时器是否已派发。
     splash_timer_spawned: bool,
-    /// 可选的宿主级自定义标题栏命中与窗口控制配置。
     title_bar_config: Option<TitleBarConfig>,
-    /// 当前悬停的自绘标题栏控制按钮。
     hovered_caption: Option<TitleBarHit>,
-    /// 当前按下的自绘标题栏控制按钮。
     pressed_caption: Option<TitleBarHit>,
-    /// 最近一次在标题栏空白拖拽区按下的时间戳与逻辑坐标（用于双击最大化判定）。
     last_title_press: Option<(Instant, Vec2)>,
 }
 
 impl<A: Application> WindowedRunner<A> {
-    /// 为 `app` 创建新的窗口运行器（兼容过渡入口，默认使用 `HostCapabilities::desktop_app()`）。
     pub fn new(app: A, config: &WindowConfig) -> Self {
         Self::with_host_capabilities(
             app,
@@ -968,7 +831,6 @@ impl<A: Application> WindowedRunner<A> {
         )
     }
 
-    /// 按显式 [`crate::host_capabilities::HostCapabilities`] 为 `app` 创建单窗口运行器。
     pub fn with_host_capabilities(
         app: A,
         config: &WindowConfig,
@@ -982,10 +844,6 @@ impl<A: Application> WindowedRunner<A> {
         )
     }
 
-    /// 在运行器启动阶段注入成对的应用级自定义调色板。
-    ///
-    /// 若应用已在 `init()` 中显式调用 `ctx.set_custom_palettes(...)`，则保留应用自身选择；
-    /// 否则注入此处提供的自定义调色板并立即重建主题驱动器。
     #[must_use]
     pub fn with_custom_palettes(mut self, palettes: unbound_theme::CustomPaletteSet) -> Self {
         if self.runtime.context().custom_palettes().is_none() {
@@ -996,7 +854,6 @@ impl<A: Application> WindowedRunner<A> {
         self
     }
 
-    /// 使用指定托管托盘后端为 `app` 创建窗口运行器（便于无头测试在 `init` 前注入 `MockTrayBackend`）。
     pub fn with_tray_backend(
         app: A,
         config: &WindowConfig,
@@ -1010,7 +867,6 @@ impl<A: Application> WindowedRunner<A> {
         )
     }
 
-    /// 使用指定托管托盘后端与显式 [`crate::host_capabilities::HostCapabilities`] 创建单窗口运行器。
     pub fn with_tray_backend_and_host_capabilities(
         app: A,
         config: &WindowConfig,
@@ -1029,7 +885,6 @@ impl<A: Application> WindowedRunner<A> {
         let mut runtime = AppRuntime::with_host_capabilities(app, viewport, host_capabilities);
         runtime.set_tray_backend(tray_backend);
         runtime.set_window_outer_bounds(initial_outer_bounds);
-        // 若应用在 init() 中已通过 ctx.set_backdrop 显式指定后景材质，则以应用偏好为准，不再被 config.backdrop 覆写。
         if runtime.backdrop().is_none() && config.backdrop.is_some() {
             runtime.set_backdrop(config.backdrop);
         }
@@ -1044,10 +899,6 @@ impl<A: Application> WindowedRunner<A> {
             ctx.theme,
         );
 
-        // 根据 ADR 0014 与建窗契约：建窗计算 surface_alpha 时，只有当配置中显式意图开启原生后景
-        // （config.backdrop 存在且非 WindowBackdropMaterial::None）时，才强制覆盖为 PreMultiplied；
-        // 当意图关闭（None 或 Some(WindowBackdropMaterial::None)）时，严格保持 config.surface_alpha（默认 Opaque），
-        // 保证改造前后逐字节一致，不破坏原有不透明交换链。
         let surface_alpha = match runtime.backdrop().or(config.backdrop) {
             Some(material) if material != WindowBackdropMaterial::None => {
                 SurfaceAlpha::PreMultiplied
@@ -1155,7 +1006,6 @@ impl<A: Application> WindowedRunner<A> {
         }
     }
 
-    /// 注入单窗口同宿启动画面状态机与配对就绪句柄（ADR-0070）。
     #[must_use]
     pub fn with_splash_controller(
         mut self,
@@ -1167,18 +1017,15 @@ impl<A: Application> WindowedRunner<A> {
         self
     }
 
-    /// 只读访问已注入的启动画面状态机。
     #[must_use]
     pub const fn splash_controller(&self) -> Option<&crate::splash::SplashController> {
         self.splash_controller.as_ref()
     }
 
-    /// 可变访问已注入的启动画面状态机。
     pub fn splash_controller_mut(&mut self) -> Option<&mut crate::splash::SplashController> {
         self.splash_controller.as_mut()
     }
 
-    /// 查询当前启动画面是否处于展示阶段。
     #[must_use]
     pub fn splash_is_showing(&self) -> bool {
         self.splash_controller
@@ -1186,20 +1033,17 @@ impl<A: Application> WindowedRunner<A> {
             .is_some_and(crate::splash::SplashController::is_showing)
     }
 
-    /// 注入宿主级自定义标题栏配置（开启标题栏热区命中、双击最大化与按钮控制）。
     #[must_use]
     pub fn with_title_bar_config(mut self, config: TitleBarConfig) -> Self {
         self.title_bar_config = Some(config);
         self
     }
 
-    /// 只读访问宿主级自定义标题栏配置。
     #[must_use]
     pub const fn title_bar_config(&self) -> Option<&TitleBarConfig> {
         self.title_bar_config.as_ref()
     }
 
-    /// 按当前标题栏配置与启动画面状态计算指定逻辑宽度下的标题栏区域几何。
     #[must_use]
     pub fn title_bar_regions(&self, width: f32) -> Option<TitleBarRegions> {
         let cfg = self.title_bar_config.as_ref()?;
@@ -1213,65 +1057,55 @@ impl<A: Application> WindowedRunner<A> {
         ))
     }
 
-    /// 按当前标题栏配置对逻辑坐标 `(x, y)` 执行命中测试。
     #[must_use]
     pub fn hit_test_title_bar_at(&self, x: f32, y: f32, width: f32) -> Option<TitleBarHit> {
         let regions = self.title_bar_regions(width)?;
         hit_test_title_bar(regions, x, y)
     }
 
-    /// 返回当前悬停的标题栏控制按钮。
     #[must_use]
     pub const fn hovered_caption(&self) -> Option<TitleBarHit> {
         self.hovered_caption
     }
 
-    /// 返回当前按下的标题栏控制按钮。
     #[must_use]
     pub const fn pressed_caption(&self) -> Option<TitleBarHit> {
         self.pressed_caption
     }
 
-    /// 返回当前窗口绑定的宿主能力快照。
     #[must_use]
     pub const fn host_capabilities(&self) -> crate::host_capabilities::HostCapabilities {
         *self.runtime.host_capabilities()
     }
 
-    /// 返回当前窗口绑定的宿主预设档位。
     #[must_use]
     pub const fn host_profile(&self) -> crate::host_capabilities::HostProfile {
         self.runtime.host_profile()
     }
 
-    /// 返回当前窗口是否持有待下发的应用图标（`BareSurface` 未显式设置时为 `false`）。
     #[must_use]
     pub const fn has_app_icon(&self) -> bool {
         self.app_icon.is_some()
     }
 
-    /// 覆盖窗口应用图标（用于门面层传入自定义 [`crate::icon::AppIcon`]）。
     #[must_use]
     pub fn with_app_icon(mut self, icon: crate::icon::AppIcon) -> Self {
         self.app_icon = Some(icon);
         self
     }
 
-    /// 复用已创建的启动期里程碑追踪器（ADR-0096）。
     #[must_use]
     pub fn with_startup_trace(mut self, trace: crate::startup_trace::StartupTrace) -> Self {
         self.startup_trace = trace;
         self
     }
 
-    /// 配置是否启用首帧呈现后延迟显窗（ADR-0070 零白屏保护）。
     #[must_use]
     pub const fn with_deferred_show_on_first_frame(mut self, enabled: bool) -> Self {
         self.deferred_show_on_first_frame = enabled;
         self
     }
 
-    /// 注入与原生建窗并发重叠的后台 `Gpu::new` 预热线程句柄（ADR-0096）。
     #[must_use]
     pub fn with_preloaded_gpu(
         mut self,
@@ -1281,21 +1115,18 @@ impl<A: Application> WindowedRunner<A> {
         self
     }
 
-    /// 注入在建窗前已完成收敛的预热 `Gpu` 结果（避免重复创建设备，ADR-0096）。
     #[must_use]
     pub fn with_preloaded_gpu_ready(mut self, ready: Result<Gpu, unbound_gpu::GpuError>) -> Self {
         self.preloaded_gpu_ready = Some(ready);
         self
     }
 
-    /// 注入与原生建窗并发重叠的后台 `SharedFontDb` 预热线程句柄（ADR-0096）。
     #[must_use]
     pub fn with_preloaded_font_db(mut self, handle: std::thread::JoinHandle<()>) -> Self {
         self.preloaded_font_db = Some(handle);
         self
     }
 
-    /// 一次性接管 [`crate::startup_warmup::WindowedStartupWarmup`] 中的全部预热句柄与策略结果。
     #[must_use]
     pub fn with_startup_warmup(
         mut self,
@@ -1345,18 +1176,12 @@ impl<A: Application> WindowedRunner<A> {
             });
     }
 
-    /// 注册原生窗口句柄（Win32 `HWND`）就绪时的回调函数。
     #[must_use]
     pub fn with_hwnd_callback(mut self, callback: impl FnMut(isize) + Send + 'static) -> Self {
         self.on_hwnd_created = Some(Box::new(callback));
         self
     }
 
-    /// 注册每帧回调，回调拿到运行时的可变引用。
-    ///
-    /// 回调在每帧的**最前面**执行——此时上一帧的场景已经提交，
-    /// 本帧尚未构建。Agent 能力在这里排空跨线程请求：动作会走完整的
-    /// 事件管线（合成输入 → 归约 → 重建），语义树与像素随之更新。
     #[must_use]
     pub fn with_frame_callback(
         mut self,
@@ -1366,7 +1191,6 @@ impl<A: Application> WindowedRunner<A> {
         self
     }
 
-    /// 注册携带受管离屏快照宿主的每帧渲染前上下文回调（ADR-0117）。
     #[must_use]
     pub fn with_on_before_render_context(
         mut self,
@@ -1378,7 +1202,6 @@ impl<A: Application> WindowedRunner<A> {
         self
     }
 
-    /// 覆盖控制面网关启动配置（如显式策略或测试隔离目录）。
     #[cfg(feature = "control-plane")]
     #[must_use]
     pub fn with_control_plane_config(mut self, config: ControlPlaneConfig) -> Self {
@@ -1386,7 +1209,6 @@ impl<A: Application> WindowedRunner<A> {
         self
     }
 
-    /// 注册宿主自定义 `app.*` 控制面扩展处理器。
     #[cfg(feature = "control-plane")]
     #[must_use]
     pub fn with_control_extension(
@@ -1426,7 +1248,6 @@ impl<A: Application> WindowedRunner<A> {
         }
     }
 
-    /// 排空主窗口控制面请求；同步提供按需只读显存盘点与（启用 `offscreen` 时）离屏截图回调。
     #[cfg(feature = "control-plane")]
     fn drain_control_plane(&mut self) {
         let Some(handle) = self.control_handle.as_ref() else {
@@ -1460,53 +1281,44 @@ impl<A: Application> WindowedRunner<A> {
         }
     }
 
-    /// 访问底层应用运行时。
     #[must_use]
     pub fn runtime(&self) -> &AppRuntime<A> {
         &self.runtime
     }
 
-    /// 可变访问底层应用运行时。
     pub fn runtime_mut(&mut self) -> &mut AppRuntime<A> {
         &mut self.runtime
     }
 
-    /// 设置当前窗口活跃的 2D 画布世界相机（供 `PassLayer::Canvas` 渲染通道使用）。
     pub fn set_canvas_camera(&mut self, camera: Option<crate::CanvasCamera2D>) {
         self.runtime.set_canvas_camera(camera);
     }
 
-    /// 读取当前窗口活跃的 2D 画布世界相机配置。
     #[must_use]
     pub const fn canvas_camera(&self) -> Option<crate::CanvasCamera2D> {
         self.runtime.canvas_camera()
     }
 
-    /// 返回当前窗口的零窗后台常驻状态快照。
     #[must_use]
     pub const fn residency(&self) -> crate::WindowResidencyState {
         self.residency
     }
 
-    /// Returns the primary window outer top-left position in physical screen coordinates.
     #[must_use]
     pub const fn outer_position(&self) -> (i32, i32) {
         (self.outer_bounds.x, self.outer_bounds.y)
     }
 
-    /// Returns the primary window outer bounds in physical screen coordinates.
     #[must_use]
     pub const fn outer_bounds(&self) -> ScreenRect {
         self.outer_bounds
     }
 
-    /// 返回主窗口非最大化普通状态下的外框矩形。
     #[must_use]
     pub const fn normal_bounds(&self) -> Option<ScreenRect> {
         self.normal_bounds
     }
 
-    /// Updates the cached physical outer bounds and synchronizes them to `AppRuntime` and `AppContext`.
     pub fn set_outer_bounds(&mut self, bounds: ScreenRect) {
         self.outer_bounds = bounds;
         self.main_screen_origin = (bounds.x, bounds.y);
@@ -1517,7 +1329,6 @@ impl<A: Application> WindowedRunner<A> {
         self.sync_geometry_snapshot_to_runtime();
     }
 
-    /// Returns physical screen geometry snapshots for all windows hosted by this runner.
     #[must_use]
     pub fn all_window_geometries(&self) -> Vec<crate::WindowGeometry> {
         let id = self.primary_window_id.unwrap_or(WindowId(0));
@@ -1535,7 +1346,6 @@ impl<A: Application> WindowedRunner<A> {
         }]
     }
 
-    /// Hit-tests the primary window in physical screen coordinates.
     #[must_use]
     pub fn window_at_screen_pos(&self, screen_x: i32, screen_y: i32) -> Option<WindowId> {
         self.all_window_geometries()
@@ -1584,7 +1394,6 @@ impl<A: Application> WindowedRunner<A> {
         self.sync_geometry_snapshot_to_runtime();
     }
 
-    /// 注册 3D 视口自定义渲染通道工厂（首次建窗与 GPU 设备恢复后自动重注册到渲染器）。
     #[must_use]
     pub fn with_viewport_pass_factory(
         mut self,
@@ -1598,7 +1407,6 @@ impl<A: Application> WindowedRunner<A> {
         self
     }
 
-    /// 构造每窗 GPU 资源同步上下文借用视图。
     fn gpu_ops_context(&mut self) -> WindowGpuOpsContext<'_, A> {
         WindowGpuOpsContext {
             runtime: &mut self.runtime,
@@ -1612,7 +1420,6 @@ impl<A: Application> WindowedRunner<A> {
         }
     }
 
-    /// 构造每窗节流与延迟复显状态机借用视图。
     fn throttle_lifecycle(&mut self) -> WindowThrottleLifecycle<'_, A> {
         WindowThrottleLifecycle {
             was_suspended: &mut self.was_suspended,
@@ -1626,7 +1433,6 @@ impl<A: Application> WindowedRunner<A> {
         }
     }
 
-    /// 在运行期追加 3D 视口自定义渲染通道工厂；若渲染器已就绪则立即注册（首帧渲染完成前保持占位槽位 `None`）。
     pub fn register_viewport_pass_factory(
         &mut self,
         factory: impl Fn() -> Box<dyn unbound_gpu::CustomViewportPass> + Send + Sync + 'static,
@@ -1639,7 +1445,6 @@ impl<A: Application> WindowedRunner<A> {
         );
     }
 
-    /// 将所有已登记的 3D 视口通道工厂重新注册到当前渲染器（首帧离屏渲染完成前不提前暴露槽位）。
     fn register_all_viewport_passes(&mut self) {
         register_all_viewport_passes(
             &mut self.runtime,
@@ -1648,17 +1453,10 @@ impl<A: Application> WindowedRunner<A> {
         );
     }
 
-    /// 同步窗口当前系统 DPI 缩放因子（`os_scale`）。
     fn sync_os_scale(&mut self, window: &NativeWindow) -> f32 {
         sync_os_scale(&mut self.os_scale, window)
     }
 
-    /// 让渲染器的 4 KiB 颜色表与运行时主题保持同步。
-    ///
-    /// `Renderer::new` 只写入 5 个占位 token，其余 token 一律解析为透明黑，
-    /// 而 `SURFACE` 清屏为白色。在写入真正的 `ThemeLut` 之前，整窗就是一片
-    /// 纯白：图元确实绘制了，但颜色全透明。showcase 自行上传 LUT，通用运行器
-    /// 必须为每个示例做同样的事，并在设备重建后重新上传。
     fn sync_theme(&mut self, window: &NativeWindow) -> bool {
         let (key, sys_accent, transition_cfg, custom_sync) = {
             let ctx = self.runtime.context();
@@ -1704,15 +1502,12 @@ impl<A: Application> WindowedRunner<A> {
         };
         self.runtime.context_mut().theme_transition_remaining_secs = outcome.remaining_secs;
         if outcome.lut_updated {
-            // 切换主题或强调色只改变 4 KiB LUT：既不重排也不重传图元，
-            // 过渡期间逐帧请求重绘，收敛后自动停止请求并回落 0% 占用。
             window.request_redraw();
         }
         self.sync_open_tray_menu_appearance(outcome.lut_updated);
         outcome.lut_updated
     }
 
-    /// 探测并同步当前窗口所在显示器刷新率至专属 `FramePacer` 与应用遥测快照。
     fn sync_window_refresh_rate(
         &mut self,
         state: &mut PlatformState,
@@ -1729,7 +1524,6 @@ impl<A: Application> WindowedRunner<A> {
             .sync_frame_headroom(state.pacer.frame_headroom(now));
     }
 
-    /// 排空应用上下文排队的帧率配置变更与主动交互声明，并回填最新遥测快照。
     fn sync_frame_pacing_from_context(&mut self, state: &mut PlatformState, now: Instant) {
         let pending_cfg = self
             .runtime
@@ -1754,7 +1548,6 @@ impl<A: Application> WindowedRunner<A> {
             .sync_frame_headroom(state.pacer.frame_headroom(now));
     }
 
-    /// 无渲染器依赖地刷新内部 `theme_driver` 状态（供主窗隐藏态下自绘托盘菜单读取最新主题与强调色）。
     fn refresh_theme_driver_for_tray(&mut self) -> bool {
         let _ = self
             .theme_driver
@@ -1788,7 +1581,6 @@ impl<A: Application> WindowedRunner<A> {
         }
     }
 
-    /// 若自绘托盘菜单当前处于打开态且主程序主题或表面材质上下文发生变化，则同步主题并触发重绘。
     fn sync_open_tray_menu_appearance(&mut self, theme_changed: bool) {
         if !self.tray_menu_host.is_open() {
             return;
@@ -1806,7 +1598,6 @@ impl<A: Application> WindowedRunner<A> {
         }
     }
 
-    /// 将外观意图账本同步至窗口与渲染器，并同步当前后景激活态至 `AppContext`。
     fn sync_appearance(&mut self, window: &NativeWindow) {
         WindowAppearanceHost {
             appearance: &mut self.appearance,
@@ -1827,7 +1618,6 @@ impl<A: Application> WindowedRunner<A> {
         self.sync_open_tray_menu_appearance(false);
     }
 
-    /// 判断给定平台窗口是否为原生弹出窗并返回其业务浮层 ID。
     fn resolve_popup_id(&self, window: &NativeWindow) -> Option<u64> {
         if let Some(id) = window.popup_id() {
             return Some(id);
@@ -1839,7 +1629,6 @@ impl<A: Application> WindowedRunner<A> {
             .or_else(|| self.popup_host.get_by_window(win_id).map(|e| e.id))
     }
 
-    /// 将原生弹出窗内的局部物理像素指针坐标按屏幕原点偏移换算为主窗口逻辑坐标。
     #[must_use]
     pub fn map_popup_pointer_to_main_logical(
         &self,
@@ -1853,28 +1642,21 @@ impl<A: Application> WindowedRunner<A> {
         Vec2::new(main_phys_x / effective_scale, main_phys_y / effective_scale)
     }
 
-    /// 判断当前帧是否因窗口最小化或遮挡暂停而应跳过构建与交换链提交。
-    ///
-    /// 从暂停态恢复可见时会自动置位 `frame_dropped` 并失效运行时脏状态，
-    /// 确保恢复后的首帧立即产出完整画面且不丢失期间积累的脏状态。
     pub fn should_skip_frame_for_throttle(&mut self, state: &PlatformState) -> bool {
         self.throttle_lifecycle()
             .should_skip_frame_for_throttle(&state.pacer)
             .0
     }
 
-    /// 返回当前窗口内容护盾状态机的只读引用。
     #[must_use]
     pub fn content_shield(&self) -> &crate::WindowContentShieldState {
         &self.content_shield
     }
 
-    /// 返回当前窗口内容护盾状态机的可变引用（供无头集成测试与状态仿真使用）。
     pub fn content_shield_mut(&mut self) -> &mut crate::WindowContentShieldState {
         &mut self.content_shield
     }
 
-    /// 返回当前交换链的图像缓冲数（无交换链时按最保守三缓冲 `3` 估算）。
     #[must_use]
     fn swapchain_image_count(&self) -> u32 {
         self.swapchain
@@ -1883,7 +1665,6 @@ impl<A: Application> WindowedRunner<A> {
             .max(2)
     }
 
-    /// 处理操作系统会话锁定/切换或电源休眠/恢复事件（同步原生 Cloak 态），返回是否应立即请求重绘。
     pub(crate) fn apply_system_session_event_on_window(
         &mut self,
         state: &mut PlatformState,
@@ -1900,7 +1681,6 @@ impl<A: Application> WindowedRunner<A> {
             )
     }
 
-    /// 处理操作系统会话锁定/切换或电源休眠/恢复事件（无头便捷入口），返回是否应立即请求重绘。
     #[cfg(test)]
     pub(crate) fn apply_system_session_event(
         &mut self,
@@ -1910,7 +1690,6 @@ impl<A: Application> WindowedRunner<A> {
         self.apply_system_session_event_on_window(state, event, None)
     }
 
-    /// 处理窗口最小化状态切换（同步原生 Cloak 态）；恢复可见时强制全量失效并标记交换链重建。
     pub(crate) fn apply_minimized_event_on_window(
         &mut self,
         state: &mut PlatformState,
@@ -1924,7 +1703,6 @@ impl<A: Application> WindowedRunner<A> {
             .apply_minimized_event(&mut state.pacer, minimized, window)
     }
 
-    /// 处理窗口最小化状态切换（无头便捷入口），返回是否应立即请求重绘。
     #[cfg(test)]
     pub(crate) fn apply_minimized_event(
         &mut self,
@@ -1934,7 +1712,6 @@ impl<A: Application> WindowedRunner<A> {
         self.apply_minimized_event_on_window(state, minimized, None)
     }
 
-    /// 结合挂起复显、净帧隐藏/最小化与护盾冲刷状态判断是否应触发防僵尸退出。
     #[must_use]
     pub(crate) fn should_exit_zombie_now(&self) -> bool {
         !self.deferred_reveal.is_pending()
@@ -1945,7 +1722,6 @@ impl<A: Application> WindowedRunner<A> {
                 .should_exit_zombie(self.runtime.has_live_tray())
     }
 
-    /// 若窗口处于隐藏态、护盾待净帧态或已在等待复显，则挂起延迟复显（或 `CloakBeforeReveal`）并立即请求重绘。
     fn arm_deferred_reveal(
         &mut self,
         state: &mut PlatformState,
@@ -1964,7 +1740,6 @@ impl<A: Application> WindowedRunner<A> {
         )
     }
 
-    /// 在新帧成功 `present` 或进入兜底路径时推进/消费挂起复显状态。
     fn finish_deferred_reveal(
         &mut self,
         state: &mut PlatformState,
@@ -1974,7 +1749,6 @@ impl<A: Application> WindowedRunner<A> {
         self.finish_deferred_reveal_with_context(state, window, fallback, false, false)
     }
 
-    /// 携带交换链重建标记与不可恢复错误标记推进挂起复显状态，极端兜底时先提交 1 帧纯主题色 `ClearColor` 清屏帧再 uncloak。
     fn finish_deferred_reveal_with_context(
         &mut self,
         state: &mut PlatformState,
@@ -2013,7 +1787,6 @@ impl<A: Application> WindowedRunner<A> {
         )
     }
 
-    /// 若窗口当前可见或已在等待净帧隐藏，则保持窗口可见并立即驱动一帧无弹窗干净画面重绘。
     fn arm_deferred_hide(&mut self, state: &mut PlatformState, window: &NativeWindow) -> bool {
         let currently_visible = self.residency.is_visible();
         self.throttle_lifecycle().arm_deferred_hide(
@@ -2025,7 +1798,6 @@ impl<A: Application> WindowedRunner<A> {
         )
     }
 
-    /// 若窗口当前可见或已在等待净帧最小化，则保持窗口可见并立即驱动一帧干净画面重绘。
     fn arm_deferred_minimize(&mut self, state: &mut PlatformState, window: &NativeWindow) -> bool {
         let currently_visible = self.residency.is_visible();
         self.throttle_lifecycle().arm_deferred_minimize(
@@ -2037,7 +1809,6 @@ impl<A: Application> WindowedRunner<A> {
         )
     }
 
-    /// 在干净帧成功 `present` 或进入兜底路径时消费挂起净帧隐藏/最小化状态；仅在目标为 `Hide` 时返回 `true`。
     fn finish_deferred_hide(
         &mut self,
         state: &mut PlatformState,
@@ -2051,7 +1822,6 @@ impl<A: Application> WindowedRunner<A> {
         )
     }
 
-    /// 轮询净帧隐藏/最小化极短兜底超时；超时后消费挂起态并立即完成目标动作，仅在目标为 `Hide` 时返回 `true`。
     fn poll_deferred_hide_timeout(
         &mut self,
         state: &mut PlatformState,
@@ -2065,7 +1835,6 @@ impl<A: Application> WindowedRunner<A> {
         )
     }
 
-    /// 无头模拟处理 `PlatformEvent::MinimizeRequested`（非客户区最小化按钮受控收口）。
     pub fn handle_minimize_requested_headless(&mut self, state: &mut PlatformState) -> bool {
         let currently_visible = self.residency.is_visible();
         self.throttle_lifecycle().arm_deferred_minimize(
@@ -2077,7 +1846,6 @@ impl<A: Application> WindowedRunner<A> {
         )
     }
 
-    /// 处理窗口可见性切换（同步原生 Cloak 态）；恢复可见时强制全量失效并标记交换链重建。
     pub(crate) fn apply_visibility_changed_event_on_window(
         &mut self,
         state: &mut PlatformState,
@@ -2091,7 +1859,6 @@ impl<A: Application> WindowedRunner<A> {
             .apply_visibility_changed_event(&mut state.pacer, visible, window)
     }
 
-    /// 处理窗口可见性切换（无头便捷入口），返回是否应立即请求重绘。
     #[cfg(test)]
     pub(crate) fn apply_visibility_changed_event(
         &mut self,
@@ -2101,7 +1868,6 @@ impl<A: Application> WindowedRunner<A> {
         self.apply_visibility_changed_event_on_window(state, visible, None)
     }
 
-    /// 处理窗口遮挡状态切换（同步原生 Cloak 态）；解除遮挡时强制全量失效，返回是否应立即请求重绘。
     pub(crate) fn apply_occluded_event_on_window(
         &mut self,
         state: &mut PlatformState,
@@ -2115,7 +1881,6 @@ impl<A: Application> WindowedRunner<A> {
             .apply_occluded_event(&mut state.pacer, occluded, window)
     }
 
-    /// 处理窗口遮挡状态切换（无头便捷入口），返回是否应立即请求重绘。
     #[cfg(test)]
     pub(crate) fn apply_occluded_event(
         &mut self,
@@ -2125,12 +1890,10 @@ impl<A: Application> WindowedRunner<A> {
         self.apply_occluded_event_on_window(state, occluded, None)
     }
 
-    /// 排空应用运行时产生的窗口控制命令并执行平台动作。
     fn drain_runtime_commands(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow {
         self.drain_runtime_commands_with_outcome(state, window).0
     }
 
-    /// 排空窗口控制命令并返回 `(flow, explicit_visible)`，便于托盘唤醒路径区分应用是否显式保持隐藏。
     fn drain_runtime_commands_with_outcome(
         &mut self,
         state: &mut PlatformState,
@@ -2140,9 +1903,6 @@ impl<A: Application> WindowedRunner<A> {
         (flow, explicit_visible)
     }
 
-    /// 排空窗口控制命令内部实现：委托 [`crate::window_host_core::dispatch_window_commands`]
-    /// 统一执行 `allow_request_close` 防同帧重入护栏与关闭语义，并返回
-    /// `(flow, explicit_visible, handled_close_or_hide)` 供 `ExitOnLastWindow` 兜底闭环判定。
     fn drain_runtime_commands_inner(
         &mut self,
         state: &mut PlatformState,
@@ -2561,7 +2321,6 @@ impl<A: Application> WindowedRunner<A> {
             return (Flow::Exit, dispatch_outcome.explicit_visible, true);
         }
         if let Some(request) = outbound_drag {
-            // 仅清理底层指针按压态并标记外拖接管，绝不向应用派发误杀内部拖拽会话的 `PointerCancel`。
             let _ = self.runtime.handoff_pointer_to_outbound_drag();
             let feedback_log =
                 std::rc::Rc::new(std::cell::RefCell::new(Vec::<ExternalDragFeedback>::new()));
@@ -2596,7 +2355,6 @@ impl<A: Application> WindowedRunner<A> {
         )
     }
 
-    /// 排队将自绘托盘菜单弹窗的定位、显隐与重绘请求合并同步至预热原生窗（避免 `None` 覆写已排队的字段）。
     fn queue_tray_menu_sync(
         &mut self,
         visible: Option<bool>,
@@ -2636,7 +2394,6 @@ impl<A: Application> WindowedRunner<A> {
         }
     }
 
-    /// 隐藏预热托盘菜单窗并同步平台可见性与帧节拍器，确保事件循环彻底回归 0 FPS 休眠。
     fn hide_tray_menu_window(&mut self, state: &mut PlatformState, window: &NativeWindow) {
         window.set_visible(false);
         state.visible = false;
@@ -2647,7 +2404,6 @@ impl<A: Application> WindowedRunner<A> {
         self.tray_menu_dirty = false;
     }
 
-    /// 排空来自托盘后端的自定义上下文菜单请求并按认领协议驱动预热弹窗或 0ms 退回原生菜单。
     fn drain_custom_tray_menu_requests_live(&mut self) {
         let requests = self.runtime.drain_custom_menu_requests();
         if requests.is_empty() {
@@ -2663,8 +2419,6 @@ impl<A: Application> WindowedRunner<A> {
                 let text_engine = self.runtime.text_engine_mut();
                 let theme_driver = &self.theme_driver;
                 let tray_menu_surface = &mut self.tray_menu_surface;
-                // 首帧渲染前移至 `prepare_surface`（`claim_custom_menu` 之前）：
-                // 任一交换链/字形/绘制错误立即触发 `reject_custom_menu` 实现 0ms 原生回退。
                 self.tray_menu_host.present_request(
                     &host,
                     request,
@@ -2694,13 +2448,11 @@ impl<A: Application> WindowedRunner<A> {
                 self.tray_menu_dirty = true;
                 self.tray_menu_shown = false;
                 self.tray_menu_last_rect = None;
-                // 先在隐藏态调整外框并唤醒重绘，待 `frame()` 以精确尺寸完成渲染后再显式显示与激活，杜绝首帧拉伸闪烁。
                 self.queue_tray_menu_sync(None, Some(popup_rect), true);
             }
         }
     }
 
-    /// 在预热托盘菜单原生窗的独立交换链上渲染当前活动自绘菜单帧，返回是否处于深色主题。
     fn render_active_tray_menu_surface(&mut self) -> Result<bool, String> {
         let Some(popup_rect) = self.tray_menu_host.active_popup_rect() else {
             return Ok(false);
@@ -2727,7 +2479,6 @@ impl<A: Application> WindowedRunner<A> {
         Ok(is_dark)
     }
 
-    /// 排空托盘事件、上报心跳，并在零窗休眠态下处理 `HideToTray` 自动唤醒恢复与无托盘防僵尸退出。
     fn drain_tray_and_sync_residency(
         &mut self,
         state: &mut PlatformState,
@@ -2752,7 +2503,6 @@ impl<A: Application> WindowedRunner<A> {
 
         if saw_activated && explicit_visible != Some(false) {
             if self.deferred_hide.cancel() {
-                // 等待净帧隐藏期间收到托盘激活：取消挂起隐藏并直接将当前可见窗口置顶前台。
                 window.activate_foreground();
                 state.pacer.request_immediate(Instant::now());
                 window.request_redraw();
@@ -2761,7 +2511,6 @@ impl<A: Application> WindowedRunner<A> {
                     .residency
                     .should_restore_on_tray_activate(self.runtime.window_close_policy())
             {
-                // 先保持不可见直到新帧完成 present，避免托盘唤醒先闪现隐藏前的旧帧。
                 self.residency.set_visible(false);
                 let _ = self.arm_deferred_reveal(state, window, true);
             }
@@ -2775,7 +2524,6 @@ impl<A: Application> WindowedRunner<A> {
         Flow::Continue
     }
 
-    /// 无头排空运行时窗口命令（仅处理显隐与关闭），返回 `(should_exit, explicit_visible)`。
     fn drain_runtime_commands_headless(
         &mut self,
         state: &mut PlatformState,
@@ -2785,8 +2533,6 @@ impl<A: Application> WindowedRunner<A> {
         (should_exit, explicit_visible)
     }
 
-    /// 无头命令排空内部实现：委托 [`crate::window_host_core::dispatch_window_commands`]
-    /// 统一执行 `allow_request_close` 防重入护栏并返回 `handled_close_or_hide`。
     fn drain_runtime_commands_headless_inner(
         &mut self,
         state: &mut PlatformState,
@@ -2995,9 +2741,6 @@ impl<A: Application> WindowedRunner<A> {
         )
     }
 
-    /// 无头模拟处理一次原生关闭请求（供 L2 集成测试验证 `WindowClosePolicy` 与 0 FPS 休眠闭环）。
-    ///
-    /// 返回 `true` 表示运行器应退出进程，返回 `false` 表示保持存活（已隐藏到托盘或被应用拦截）。
     pub fn handle_close_requested_headless(&mut self, state: &mut PlatformState) -> bool {
         let policy = self.runtime.window_close_policy();
         let visible_count = usize::from(self.residency.is_visible());
@@ -3043,9 +2786,6 @@ impl<A: Application> WindowedRunner<A> {
         }
     }
 
-    /// 无头推进一次托盘事件排空与常驻状态同步（供 L2 集成测试验证托盘唤醒恢复与无托盘防僵尸退出）。
-    ///
-    /// 返回 `true` 表示运行器应退出进程，返回 `false` 表示继续运行。
     pub fn step_tray_residency_headless(&mut self, state: &mut PlatformState) -> bool {
         let (_, tray_events) = self.runtime.drain_tray_events_with_list();
         self.runtime.report_tray_heartbeats();
@@ -3079,9 +2819,6 @@ impl<A: Application> WindowedRunner<A> {
         zombie_exit
     }
 
-    /// 无头推进一次自定义托盘菜单请求排空与认领仲裁（供 L2 集成测试使用）。
-    ///
-    /// `prepare_ok` 为 `false` 时模拟弹窗/渲染准备失败并验证 0ms 退票回退原生路径。
     pub fn step_custom_tray_menu_headless(
         &mut self,
         prepare_ok: bool,
@@ -3104,18 +2841,15 @@ impl<A: Application> WindowedRunner<A> {
         results
     }
 
-    /// 只读访问自绘 Fluent 托盘菜单宿主状态机。
     #[must_use]
     pub const fn tray_menu_host(&self) -> &TrayCustomMenuHost {
         &self.tray_menu_host
     }
 
-    /// 可变访问自绘 Fluent 托盘菜单宿主状态机。
     pub fn tray_menu_host_mut(&mut self) -> &mut TrayCustomMenuHost {
         &mut self.tray_menu_host
     }
 
-    /// 无头测试辅助：向当前打开的自绘托盘菜单派发单次键盘按键。
     pub fn handle_tray_menu_key_headless(
         &mut self,
         key: ContextKey,
@@ -3124,7 +2858,6 @@ impl<A: Application> WindowedRunner<A> {
         self.tray_menu_host.handle_key(&host, key)
     }
 
-    /// 无头测试辅助：向当前打开的自绘托盘菜单派发单次逻辑坐标点击。
     pub fn handle_tray_menu_click_headless(
         &mut self,
         logical_pos: Vec2,
@@ -3149,7 +2882,6 @@ impl<A: Application> WindowedRunner<A> {
             .process_managed_external_texture_ops(ops, window);
     }
 
-    /// 消费本帧视频表面上传、离屏驱逐与主动释放操作，并将分配结果回写至 `AssetHub`。
     fn process_video_surface_ops(
         &mut self,
         ops: Vec<VideoSurfaceOp>,
@@ -3161,7 +2893,6 @@ impl<A: Application> WindowedRunner<A> {
             .process_video_surface_ops(ops, Some(texture_blurs), window);
     }
 
-    /// 执行本帧外部纹理与视频表面的零拷贝 GPU 高斯模糊 Pass 并缓存输出槽位。
     fn process_texture_blurs(
         &mut self,
         requests: &[crate::TextureBlurRequest],
@@ -3171,8 +2902,6 @@ impl<A: Application> WindowedRunner<A> {
             .process_texture_blurs(requests, window)
     }
 
-    /// 同步本帧活跃的 3D 视口离屏渲染目标、暂停未挂载/零尺寸视口，并回写 Bindless 槽位及派发计数。
-    /// 返回 `true` 表示同步过程中捕获到 `DeviceLost`，调用方应立即短路并触发设备恢复。
     fn sync_custom_viewports(
         &mut self,
         entries: &[crate::CustomViewportFrameEntry],
@@ -3190,7 +2919,6 @@ impl<A: Application> WindowedRunner<A> {
         self.gpu_ops_context().process_tile_atlas_ops(ops, window);
     }
 
-    /// 同步独立 DevTools 窗口生命周期：退出 `Undocked` 或关闭检查器时销毁表面并请求关闭原生窗口。
     fn sync_devtools_window_lifecycle(&mut self) {
         if !self.runtime.devtools_wants_undocked_window() {
             self.devtools_window_pending = false;
@@ -3252,7 +2980,6 @@ impl<A: Application> WindowedRunner<A> {
         );
     }
 
-    /// 触发单窗 GPU 设备恢复并在达到熔断阈值时上报非 Panic 运行期故障（ADR-0069）。
     fn recover_gpu_or_trip_breaker(&mut self, window: &NativeWindow, detail: &str) -> Flow {
         let frame = self.runtime.frame_count();
         log::error!("[unbound-app] Single-window GPU device lost (frame={frame}): {detail}");
@@ -3299,7 +3026,6 @@ impl<A: Application> WindowedRunner<A> {
         Flow::Continue
     }
 
-    /// 在单窗 GPU 设备丢失时失效全部 GPU 侧缓存、主题 LUT 快照、字形图集、图标图集与资产图集。
     pub(crate) fn invalidate_gpu_state_for_device_lost(&mut self) {
         self.external_gpu_slots.clear();
         self.bound_snapshots.clear();
@@ -3321,9 +3047,7 @@ impl<A: Application> WindowedRunner<A> {
             .asset_hub_mut()
             .set_tile_atlas_gpu_backed(false);
         self.runtime.asset_hub_mut().set_gpu_device_luid(None);
-        // 新建 Renderer 初始仅含占位 LUT，必须失效已上传快照以强制下一帧全量重传 4 KiB 主题 LUT。
         self.theme_driver.invalidate_uploaded();
-        // 清空图标与字形图集缓存并请求全量场景重建，确保下一帧把全部可见字形与图标重新上传至新 AtlasSet。
         let _ = self.runtime.render_captures_mut().on_device_lost(None);
         self.runtime.clear_icon_atlas();
         self.runtime.request_full_rebuild();
@@ -3333,8 +3057,6 @@ impl<A: Application> WindowedRunner<A> {
         let _heartbeat_guard =
             unbound_platform::MainLoopHeartbeat::global().enter_gpu_recovery_guard();
         if detect_rtss_vulkan_layer_loaded() {
-            // RTSS 注入态下严禁对已丢失设备调用任何 Vulkan 销毁或等待接口，
-            // 仅失效 CPU 侧状态并放弃句柄，防止驱动层在内核态不可中断死锁。
             self.devtools_window_pending = false;
             if let Some(devtools_surface) = self.devtools_window.take() {
                 let wid = devtools_surface.window_id();
@@ -3407,8 +3129,6 @@ impl<A: Application> WindowedRunner<A> {
         self.tray_menu_shown = false;
         self.tray_menu_last_rect = None;
         self.tray_menu_dirty = false;
-        // 先销毁子对象（严禁对失活设备调用 `wait_idle()`），并将最后一份 `Arc<Gpu>` 交给
-        // `run_gpu_recovery_gate` 在独立后台线程中受 2.0s 超时门控执行免等待销毁。
         self.invalidate_gpu_state_for_device_lost();
         let renderer = self.renderer.take();
         let swapchain = self.swapchain.take();
@@ -3554,7 +3274,6 @@ impl<A: Application> WindowedRunner<A> {
                 self.runtime.set_premultiplied_surface(premultiplied);
                 self.swapchain_dirty = true;
                 self.frame_dropped = true;
-                // 新建的渲染器此时只有占位 LUT，图集为空白，需全量同步主题与重建字形/图标图集。
                 self.theme_driver.invalidate_uploaded();
                 self.sync_theme(window);
                 self.runtime.clear_icon_atlas();
@@ -3941,7 +3660,6 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
 
         let is_software_rasterizer = gpu.is_software_rasterizer();
         if is_software_rasterizer {
-            // 软光栅（如 Windows + Mesa Lavapipe）通过 GDI WSI 呈现，禁用一切非零 DWM 帧扩展并归零边距。
             window.set_dwm_frame_extension_disabled(true);
         }
         let composite_alpha = resolve_composite_alpha(self.surface_alpha, &surface, &gpu);
@@ -4392,8 +4110,6 @@ impl<A: Application> WindowedRunner<A> {
                 if window.is_minimized() {
                     return Flow::Continue;
                 }
-                // 始终读取窗口当前实时客户区尺寸（而非事件中可能滞后的历史尺寸），
-                // 并且仅标记 `swapchain_dirty = true`，不在交换链真正重建前提前覆写 `committed_request`。
                 let size = window.inner_size();
                 if size.width > 0 && size.height > 0 {
                     self.runtime.sync_physical_viewport(
@@ -4606,10 +4322,7 @@ impl<A: Application> WindowedRunner<A> {
                 window.request_redraw();
             }
             PlatformEvent::ThemeChanged { dark } => {
-                // 更新 OS 深色模式内存快照，供热路径纯内存读取。
                 self.runtime.context_mut().update_os_dark_mode(dark);
-                // 非客户区永远跟随系统（标题栏/边框由 DWM 绘制），
-                // 内容主题只在应用声明「跟随系统」时才切换。
                 if self.runtime.follows_system_theme() {
                     self.runtime.set_theme(if dark {
                         ThemeKind::Dark
@@ -4781,8 +4494,6 @@ impl<A: Application> WindowedRunner<A> {
                         return Flow::Exit;
                     }
                     crate::CloseAction::DispatchToApp => {
-                        // 先转发给应用层决定拦截或放行，紧随其后的命令排空阶段执行显式关闭命令；
-                        // 若策略为默认 `ExitOnLastWindow` 且应用未拦截也未自行关闭/隐藏，则执行兜底关窗。
                         from_close_requested_dispatch = true;
                         let outcome = self.runtime.request_close_outcome();
                         state.pacer.note_activity(Instant::now());
@@ -4801,8 +4512,6 @@ impl<A: Application> WindowedRunner<A> {
         }
 
         if from_close_requested_dispatch {
-            // `CloseRequested` 同帧须先以防重入护栏排空窗口命令并结算兜底关窗，
-            // 再执行托盘事件排空，防止托盘排空提前消耗命令导致竞态。
             let (cmd_flow, _, handled_close_or_hide) =
                 self.drain_runtime_commands_inner(state, window, false);
             if cmd_flow == Flow::Exit {
@@ -4985,8 +4694,6 @@ impl<A: Application> WindowedRunner<A> {
             }
             return Flow::Continue;
         }
-        // 在节流/休眠跳过之前先排空托盘事件、上报心跳并同步零窗常驻状态，
-        // 保证隐藏休眠态可被托盘立即唤醒，且无存活托盘时能干净退出。
         if self.drain_tray_and_sync_residency(state, window) == Flow::Exit {
             return Flow::Exit;
         }
@@ -4997,8 +4704,6 @@ impl<A: Application> WindowedRunner<A> {
             }
             return Flow::Continue;
         }
-        // 0-FPS 挂起态（隐藏到托盘/最小化/遮挡）收到后台异步唤醒时，
-        // 在节流跳过之前先排空 `poll_async()` 并执行由此产生的窗口命令，避免唤醒事件滞留。
         if state.pacer.is_suspended() || !self.residency.is_visible() || window.is_minimized() {
             let _ = self.runtime.poll_async();
             let (cmd_flow, _) = self.drain_runtime_commands_with_outcome(state, window);
@@ -5049,9 +4754,6 @@ impl<A: Application> WindowedRunner<A> {
         let dt = resolve_frame_anim_dt(raw_dt, state.pacer.animating());
         self.last_frame = now;
 
-        // 1. 在构建场景与求解布局*之前*先检查并重建交换链（对齐 `Showcase::frame_impl`）：
-        //    驱动决定交换链图像的真实呈现尺寸，提前重建可确保本帧直接按最终新尺寸布局与渲染，
-        //    杜绝“先按旧视口排版一帧、渲染阶段才发现视口不一致”的单帧滞后与反复重排。
         self.sync_frame_pacing_from_context(state, now);
         let settled = state.poll_resize(now);
         let mut swapchain_recreated_this_frame = false;
@@ -5059,8 +4761,6 @@ impl<A: Application> WindowedRunner<A> {
             if let (Some(renderer), Some(swapchain), Some(surface)) =
                 (&mut self.renderer, &mut self.swapchain, &self.surface)
             {
-                // 合成方式跟随窗口配置：原生后景需要预乘 alpha，且必须在每次重建时
-                // 保持同一取值，否则驱动会按新方式重配表面、后景在重建瞬间被盖住。
                 let composite_alpha =
                     resolve_composite_alpha(self.surface_alpha, surface, &renderer.gpu);
                 let sync_mode = state.pacer.pacing_config().present_sync_mode;
@@ -5123,7 +4823,6 @@ impl<A: Application> WindowedRunner<A> {
             }
         }
 
-        // 2. 将运行时物理视口对齐到交换链已提交范围，并在 `runtime.frame` 之前同步最大化状态与帧时钟。
         let (chain_w, chain_h) = self
             .swapchain
             .as_ref()
@@ -5138,7 +4837,6 @@ impl<A: Application> WindowedRunner<A> {
         self.runtime
             .sync_supports_global_window_positioning(window.supports_global_window_positioning());
 
-        // 3. 原生托管控制面网关与宿主帧回调先于运行时推进执行。
         #[cfg(feature = "control-plane")]
         self.drain_control_plane();
         if let Some(callback) = self.on_frame.as_mut() {
@@ -5177,7 +4875,6 @@ impl<A: Application> WindowedRunner<A> {
         }
 
         self.sync_frame_pacing_from_context(state, Instant::now());
-        // `reduce` 可能改动 `ctx.theme`，每帧检查 4 KiB LUT 是否需要上传。
         let theme_changed = self.sync_theme(window);
         self.sync_appearance(window);
 
@@ -5200,8 +4897,6 @@ impl<A: Application> WindowedRunner<A> {
         }
         if wait_failed {
             if !report.atlas_uploads.is_empty() {
-                // 本帧已被 frame() 排空的字形/图标图集上传未能提交至 GPU，
-                // 立即失效图集缓存并请求全量重建与重绘，避免文字或图标永久缺失。
                 self.runtime.clear_icon_atlas();
                 self.runtime.request_full_rebuild();
                 window.request_redraw();
@@ -5263,7 +4958,6 @@ impl<A: Application> WindowedRunner<A> {
                         return self
                             .recover_gpu_or_trip_breaker(window, "atlas_upload_batch: DeviceLost");
                     }
-                    // 非 DeviceLost 的图集上传失败后清空图集缓存并请求全量重建，避免静默丢失排空的字形/图标。
                     self.runtime.clear_icon_atlas();
                     self.runtime.request_full_rebuild();
                     window.request_redraw();
@@ -5333,8 +5027,6 @@ impl<A: Application> WindowedRunner<A> {
                         };
                         let (actual_w, actual_h) = swapchain.extent();
                         let effective_scale = self.runtime.context().effective_scale();
-                        // `Camera::ui` 接收物理像素视口并在内部除以 `dpi_scale` 得到逻辑中心点；
-                        // 此处必须传入交换链物理尺寸 `(actual_w, actual_h)`，严禁传入已除以缩放比的逻辑尺寸。
                         let camera =
                             Camera::ui((actual_w as f32, actual_h as f32), effective_scale);
                         let active_theme = self.runtime.context().theme;
@@ -5401,8 +5093,6 @@ impl<A: Application> WindowedRunner<A> {
                         self.runtime.sync_renderer_compare_diff_params(renderer);
                         let pending_roi_ticket =
                             self.runtime.prepare_post_frame_roi_capture(renderer);
-                        // 主窗口实时动效（LiveMotion）：在可变借用 scene_and_render_captures_mut 之前
-                        // 计算 48B Push Constants 与帧调度，避免与 runtime.ctx 发生借用冲突。
                         let (lm_w, lm_h) = swapchain.extent();
                         let lm_visible = self.residency.is_visible() && !self.was_suspended;
                         let lm_elapsed = self.live_motion_epoch.elapsed().as_secs_f64();
@@ -5470,15 +5160,10 @@ impl<A: Application> WindowedRunner<A> {
                             report.aux_changed,
                         );
 
-                        // 根背景清屏 alpha 由外观账本统一派生：原生后景要 0 让 DWM 材质
-                        // 透出，自绘与纯色路径要 1。它只影响清屏色，不重配交换链。
-                        // 按需同步 GPU 时间戳采集开关：监测关闭时零 GPU query 开销（ADR-0071）。
                         let _ = renderer.set_timing_enabled(perf_active);
                         crate::sync_scene_inspector_params(renderer, scene_data);
                         let clear_alpha = self.appearance.applied_clear_alpha();
                         renderer.set_clear_alpha(clear_alpha);
-                        // 直接提交全屏程序化 Vulkan 片元着色器 Pass
-                        //（零顶点缓冲、零描述符集、零每帧缓冲分配），彻底替代 CPU 图元拼装回退路径。
                         renderer.set_live_motion(lm_pc);
                         let frame_damage =
                             if self.frame_dropped || blur_backfilled || lm_pc.is_some() {
@@ -5520,7 +5205,6 @@ impl<A: Application> WindowedRunner<A> {
                                         );
                                     }
                                     eprintln!("[unbound-app] render failed: {err:?}");
-                                    // 渲染失败时 `image.render_finished` 未被置位，严禁调用 present 造成队列死锁。
                                     self.swapchain_dirty = true;
                                     false
                                 }
@@ -5574,7 +5258,6 @@ impl<A: Application> WindowedRunner<A> {
                                     if self.runtime.has_active_vram_export() {
                                         window.request_redraw();
                                     }
-                                    // 渲染提交已完成待上传批次录制与阶梯扩容，同步实际页尺寸回 IconAtlas。
                                     if let Some(atlases) = &self.atlases {
                                         self.runtime.sync_icon_atlas_page_sizes(atlases);
                                     }
@@ -5640,8 +5323,6 @@ impl<A: Application> WindowedRunner<A> {
                                     state.visible = true;
                                     state.pacer.set_visible(true);
                                     self.residency.set_visible(true);
-                                    // 非 Windows 平台（如 X11 无合成器）或软光栅在未映射状态提交的首帧会被丢弃，
-                                    // 显窗后标记表面暴露并请求立即补绘，确保映射后至少提交一帧可见画面。
                                     if cfg!(not(windows))
                                         || self
                                             .renderer
@@ -5731,8 +5412,6 @@ impl<A: Application> WindowedRunner<A> {
                 .sync_frame_headroom(state.pacer.frame_headroom(skipped_at));
         }
 
-        // 新帧成功 present 后立即显窗；若因无交换链/渲染器、OutOfDate 或呈现失败未能 present，
-        // 则立刻走兜底路径显窗，绝不允许窗口永久卡在不可见状态。
         if self.deferred_reveal.is_pending() {
             let _ = self.finish_deferred_reveal_with_context(
                 state,
@@ -5743,7 +5422,6 @@ impl<A: Application> WindowedRunner<A> {
             );
         }
 
-        // 干净帧成功 present 后立即隐藏窗口并休眠；若本帧未能正常 present 则走兜底路径强制完成隐藏。
         let hid_deferred_window = self.deferred_hide.is_pending()
             && self.finish_deferred_hide(state, window, !frame_presented);
         if hid_deferred_window && self.should_exit_zombie_now() {
@@ -5786,7 +5464,6 @@ impl<A: Application> WindowedRunner<A> {
             && (self.runtime.has_active_animations() || self.runtime.has_pending_dirty());
         state.pacer.set_animating(keep_animating);
 
-        // 每帧渲染后同步 IME 门控与聚焦文本控件光标区域：仅在状态或物理像素区域变化时调用平台层。
         let ime_needed = self.runtime.context().is_ime_allowed();
         if self.ime_allowed != Some(ime_needed) {
             self.ime_allowed = Some(ime_needed);
@@ -5818,33 +5495,20 @@ impl<A: Application> Drop for WindowedRunner<A> {
     }
 }
 
-/// 单窗口运行器显式宿主启动选项（Spec #2910）。
-///
-/// 刻意不实现 [`Default`]，强制调用方在构造期显式声明 [`crate::host_capabilities::HostProfile`]
-/// 或 [`crate::host_capabilities::HostCapabilities`]，杜绝静默退回 `DesktopApp` 隐式默认。
 pub struct WindowedRunOptions<A: Application> {
-    /// 单窗绑定的显式宿主能力集。
     pub host_capabilities: crate::host_capabilities::HostCapabilities,
-    /// 原生窗口配置（完整尊重调用方 `decorations` 设置）。
     pub config: WindowConfig,
-    /// 应用实例。
     pub app: A,
-    /// 可选自定义应用图标（`None` 时仅在 `host_capabilities.default_window_icon == true` 时注入框架默认图标）。
     pub app_icon: Option<crate::icon::AppIcon>,
-    /// 原生窗口句柄就绪回调。
     pub on_hwnd: Option<Box<dyn FnMut(isize) + Send + 'static>>,
-    /// 每帧开始时的宿主回调。
     #[allow(clippy::type_complexity)]
     pub on_frame: Option<Box<dyn FnMut(&mut AppRuntime<A>) + Send + 'static>>,
-    /// 带受管帧前渲染上下文回调（ADR-0117）。
     pub on_before_render_context: Option<SingleWindowBeforeRenderContextHook<A>>,
-    /// 单窗无头路径控制面配置。
     #[cfg(feature = "control-plane")]
     pub control_plane_config: crate::control_plane::ControlPlaneConfig,
 }
 
 impl<A: Application> WindowedRunOptions<A> {
-    /// 按显式 [`crate::host_capabilities::HostProfile`] 构造单窗口启动选项。
     #[must_use]
     pub fn new(
         profile: crate::host_capabilities::HostProfile,
@@ -5854,7 +5518,6 @@ impl<A: Application> WindowedRunOptions<A> {
         Self::with_capabilities(profile.capabilities(), config, app)
     }
 
-    /// 按显式 [`crate::host_capabilities::HostCapabilities`] 构造单窗口启动选项。
     #[must_use]
     pub fn with_capabilities(
         host_capabilities: crate::host_capabilities::HostCapabilities,
@@ -5875,21 +5538,18 @@ impl<A: Application> WindowedRunOptions<A> {
         }
     }
 
-    /// 绑定自定义应用图标。
     #[must_use]
     pub fn with_app_icon(mut self, icon: crate::icon::AppIcon) -> Self {
         self.app_icon = Some(icon);
         self
     }
 
-    /// 绑定原生窗口句柄回调。
     #[must_use]
     pub fn with_hwnd_callback(mut self, on_hwnd: impl FnMut(isize) + Send + 'static) -> Self {
         self.on_hwnd = Some(Box::new(on_hwnd));
         self
     }
 
-    /// 绑定每帧宿主回调。
     #[must_use]
     pub fn with_frame_callback(
         mut self,
@@ -5899,7 +5559,6 @@ impl<A: Application> WindowedRunOptions<A> {
         self
     }
 
-    /// 绑定受管帧前渲染上下文回调。
     #[must_use]
     pub fn with_before_render_context(
         mut self,
@@ -5909,7 +5568,6 @@ impl<A: Application> WindowedRunOptions<A> {
         self
     }
 
-    /// 覆盖控制面网关配置。
     #[cfg(feature = "control-plane")]
     #[must_use]
     pub fn with_control_plane_config(
@@ -5920,26 +5578,22 @@ impl<A: Application> WindowedRunOptions<A> {
         self
     }
 
-    /// 计算经宿主能力收敛后的原生 [`WindowConfig`]（完整保留调用方 `decorations`）。
     #[must_use]
     pub fn resolve_window_config(&self) -> WindowConfig {
         self.host_capabilities
             .apply_to_window_config(self.config.clone())
     }
 
-    /// 判断是否应执行桌面专属启动预热。
     #[must_use]
     pub const fn should_run_desktop_startup_warmup(&self) -> bool {
         self.host_capabilities.desktop_startup_warmup
     }
 
-    /// 按宿主能力裁决本次启动是否应进入无头自动分流。
     #[must_use]
     pub const fn should_route_headless(&self, launch: crate::launch::LaunchOptions) -> bool {
         self.host_capabilities.effective_headless_routing(launch)
     }
 
-    /// 按宿主能力与启动参数收敛控制面配置。
     #[cfg(feature = "control-plane")]
     #[must_use]
     pub fn resolve_control_plane_config(
@@ -5952,7 +5606,6 @@ impl<A: Application> WindowedRunOptions<A> {
     }
 }
 
-/// 按显式 [`crate::host_capabilities::HostProfile`] 启动单窗口应用（推荐显式入口）。
 pub fn run_windowed_with_host<A: Application + 'static>(
     profile: crate::host_capabilities::HostProfile,
     app: A,
@@ -5961,7 +5614,6 @@ pub fn run_windowed_with_host<A: Application + 'static>(
     run_windowed_with_options(WindowedRunOptions::new(profile, config, app))
 }
 
-/// 按显式 [`WindowedRunOptions`] 启动单窗口应用。
 pub fn run_windowed_with_options<A: Application + 'static>(
     options: WindowedRunOptions<A>,
 ) -> Result<(), PlatformError> {
@@ -5969,7 +5621,6 @@ pub fn run_windowed_with_options<A: Application + 'static>(
     run_windowed_with_options_and_launch(options, launch)
 }
 
-/// 使用显式 [`WindowedRunOptions`] 与指定 [`crate::launch::LaunchOptions`] 启动单窗口应用。
 pub fn run_windowed_with_options_and_launch<A: Application + 'static>(
     options: WindowedRunOptions<A>,
     launch: crate::launch::LaunchOptions,
@@ -6052,11 +5703,9 @@ pub fn run_windowed_with_options_and_launch<A: Application + 'static>(
 
 type WindowedHeadlessFrameCallback<A> = Box<dyn FnMut(&mut AppRuntime<A>)>;
 
-/// 单窗口宿主携带受管离屏快照宿主的每帧渲染前上下文回调类型（ADR-0117）。
 pub type SingleWindowBeforeRenderContextHook<A> =
     Box<dyn FnMut(&mut crate::BeforeRenderContext<'_, A>) -> crate::DirtyFlags + Send + 'static>;
 
-/// 单窗运行器无头模式分流实现（ADR-0082）。
 fn run_windowed_headless<A: Application + 'static>(
     app: A,
     config: &WindowConfig,
@@ -6130,7 +5779,6 @@ fn run_windowed_headless<A: Application + 'static>(
     }
 }
 
-/// 判断当前顶层阻断型浮层是否遮挡了窗口标题栏系统按钮矩形（防止穿透触发 Win11 Snap Layout）。
 fn overlay_occludes_caption_rect<A: crate::Application>(
     runtime: &crate::AppRuntime<A>,
     caption_rect: unbound_math::Rect,
@@ -6147,9 +5795,6 @@ fn overlay_occludes_caption_rect<A: crate::Application>(
     })
 }
 
-/// 将当前主标题栏最大化按钮矩形同步至平台热区契约（Win11 Snap Layout `HTMAXBUTTON`）。
-///
-/// 统一遵循 ADR-0029 热区契约：仅提交最大化按钮矩形，最小化与关闭清零留给框架 UI 事件层分发。
 pub(crate) fn sync_caption_hit_contract<A: crate::Application>(
     runtime: &crate::AppRuntime<A>,
     metrics: &unbound_platform::FrameHitMetrics,
@@ -6167,11 +5812,6 @@ pub(crate) fn sync_caption_hit_contract<A: crate::Application>(
     metrics.apply_caption_hit_contract(max_rect, effective_scale, os_scale);
 }
 
-/// 根据当前窗口背景设置、主题强调色、可见性与动效策略，计算本帧 Vulkan
-/// `LiveMotion` 全屏三角形 Pass 的 48 字节 Push Constants。
-///
-/// 非 `BackgroundMode::LiveMotion`、窗口不可见或 `opacity <= 0.001` 时返回 `None`
-/// 以跳过全屏 Pass。
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn compute_live_motion_push_constants(
     clock: &mut unbound_widgets::LiveMotionClock,
@@ -6332,13 +5972,11 @@ mod tests {
             .pacer
             .set_throttle_policy(RenderThrottlePolicy::default());
 
-        // 先消费初始帧，使 dirty 与 force_rebuild 均归零。
         let _ = runner.runtime_mut().frame(0.0);
         runner.frame_dropped = false;
         runner.swapchain_dirty = false;
         assert!(!runner.runtime().needs_full_rebuild());
 
-        // 1. 最小化期间未触发任何节流 tick，直接还原也必须触发全量重建与交换链重建。
         assert!(!runner.apply_minimized_event(&mut state, true));
         assert!(runner.was_suspended);
         assert!(runner.apply_minimized_event(&mut state, false));
@@ -6348,7 +5986,6 @@ mod tests {
         assert_eq!(runner.runtime().dirty(), DirtyFlags::ALL);
         assert!(runner.runtime().needs_full_rebuild());
 
-        // 2. 遮挡期间未触发任何节流 tick，解除遮挡也必须触发全量重建。
         let _ = runner.runtime_mut().frame(0.0);
         runner.frame_dropped = false;
         runner.swapchain_dirty = false;
@@ -6360,7 +5997,6 @@ mod tests {
         assert_eq!(runner.runtime().dirty(), DirtyFlags::ALL);
         assert!(runner.runtime().needs_full_rebuild());
 
-        // 3. 隐藏后恢复可见也必须触发全量重建与交换链重建。
         let _ = runner.runtime_mut().frame(0.0);
         runner.frame_dropped = false;
         runner.swapchain_dirty = false;
@@ -6384,7 +6020,6 @@ mod tests {
             .sync_physical_viewport(Vec2::new(1600.0, 1200.0), 2.0);
         let popup_rect = unbound_platform::ScreenRect::new(900, 300, 200, 160);
         let logical = runner.map_popup_pointer_to_main_logical(popup_rect, 40.0, 20.0);
-        // (900 - 100 + 40) / 2.0 = 420.0, (300 - 200 + 20) / 2.0 = 60.0
         assert!((logical.x - 420.0).abs() < 1e-4);
         assert!((logical.y - 60.0).abs() < 1e-4);
     }
@@ -6490,15 +6125,12 @@ mod tests {
         let mut runner = WindowedRunner::new(DummyApp, &WindowConfig::default());
         assert!(!runner.runtime().context().is_ime_allowed());
 
-        // 切换到 TextInput 快捷键作用域时应启用 IME。
         runner.runtime.set_key_context(Some("TextInput"));
         assert!(runner.runtime().context().is_ime_allowed());
 
-        // 切回列表作用域且无聚焦文本控件时应禁用 IME。
         runner.runtime.set_key_context(Some("FileList"));
         assert!(!runner.runtime().context().is_ime_allowed());
 
-        // 聚焦带有 TextInputMode::active(true) 的焦点节点时应启用 IME，失焦后恢复禁用。
         runner.runtime.collector.push_focus_node(
             unbound_input::FocusNode::new(unbound_input::FocusId::new(101))
                 .with_text_input(unbound_input::TextInputMode::active(true)),
@@ -6506,7 +6138,6 @@ mod tests {
         runner.runtime.focus_node(Some(101));
         assert!(runner.runtime().context().is_ime_allowed());
 
-        // 窗口失活时暂停 IME，激活后自动恢复。
         let _ = runner.runtime.set_window_focused(false);
         assert!(!runner.runtime().context().is_ime_allowed());
         let _ = runner.runtime.set_window_focused(true);
@@ -6519,15 +6150,12 @@ mod tests {
     #[test]
     fn focused_ime_cursor_area_scales_text_widgets_and_rejects_non_text() {
         let mut runner = WindowedRunner::new(DummyApp, &WindowConfig::default());
-        // 设置 1.5x 有效缩放比以验证物理像素换算。
         runner
             .runtime_mut()
             .sync_physical_viewport(Vec2::new(1200.0, 900.0), 1.5);
 
-        // 未聚焦时返回 None。
         assert_eq!(focused_ime_cursor_area(runner.runtime()), None);
 
-        // 聚焦 TextInputDesc：按 1.5x 缩放为 (15, 30, 300, 48)。
         let input_rect = unbound_math::Rect::new(10.0, 20.0, 200.0, 32.0);
         runner.runtime.mounted_widgets.insert(
             201,
@@ -6546,7 +6174,6 @@ mod tests {
             Some((15, 30, 300, 48))
         );
 
-        // 聚焦 TextArea（通过 TextAreaState + 布局矩形）：按 1.5x 缩放为 (45, 75, 450, 180)。
         let area_rect = unbound_math::Rect::new(30.0, 50.0, 300.0, 120.0);
         runner
             .runtime
@@ -6568,7 +6195,6 @@ mod tests {
             Some((45, 75, 450, 180))
         );
 
-        // 聚焦 PasswordBoxDesc：按 ADR-0087 开启文本编辑保护但禁用平台 IME，光标区域返回 None。
         let pwd_rect = unbound_math::Rect::new(40.0, 80.0, 180.0, 36.0);
         runner.runtime.mounted_widgets.insert(
             203,
@@ -6586,7 +6212,6 @@ mod tests {
         assert!(!runner.runtime().context().is_ime_allowed());
         assert_eq!(focused_ime_cursor_area(runner.runtime()), None);
 
-        // 聚焦非文本控件 ButtonDesc 返回 None。
         let btn_rect = unbound_math::Rect::new(10.0, 10.0, 120.0, 32.0);
         runner.runtime.mounted_widgets.insert(
             204,
@@ -6604,7 +6229,6 @@ mod tests {
         runner.runtime.focus_node(Some(204));
         assert_eq!(focused_ime_cursor_area(runner.runtime()), None);
 
-        // 退化负宽高与非有限数值安全钳制验证。
         assert_eq!(
             scale_logical_rect_to_physical_ime_area(
                 unbound_math::Rect::new(12.4, -4.6, -10.0, 0.0),
@@ -6632,11 +6256,9 @@ mod tests {
         let area_moved = (30, 60, 200, 32);
         let area_dpi_scaled = (60, 120, 400, 64);
 
-        // 首次聚焦下发区域，同矩形后续帧自动去重。
         assert_eq!(sync.resolve_auto_update(Some(area_a), false), Some(area_a));
         assert_eq!(sync.resolve_auto_update(Some(area_a), false), None);
 
-        // 控件移动或 DPI 变化触发重新下发。
         assert_eq!(
             sync.resolve_auto_update(Some(area_moved), false),
             Some(area_moved)
@@ -6646,20 +6268,17 @@ mod tests {
             Some(area_dpi_scaled)
         );
 
-        // 失去文本焦点清空缓存，再次聚焦同一位置时重新触发下发。
         assert_eq!(sync.resolve_auto_update(None, false), None);
         assert_eq!(
             sync.resolve_auto_update(Some(area_dpi_scaled), false),
             Some(area_dpi_scaled)
         );
 
-        // 本帧应用层显式 SetImeCursorArea 覆盖时，绝不被自动计算覆盖，且同矩形下一帧也不回写覆盖。
         let explicit_area = (128, 256, 2, 24);
         sync.record_explicit(explicit_area);
         assert_eq!(sync.resolve_auto_update(Some(area_a), true), None);
         assert_eq!(sync.resolve_auto_update(Some(area_a), false), None);
 
-        // 后续控件移动后恢复自动追踪更新。
         assert_eq!(
             sync.resolve_auto_update(Some(area_moved), false),
             Some(area_moved)
@@ -6673,18 +6292,15 @@ mod tests {
         assert!(runner.should_exit_zombie_now());
         assert!(runner.next_wake().is_none());
 
-        // 隐藏态请求复显并合并 ActivateForeground：阻止僵尸退出并立即安排唤醒驱动新帧。
         assert!(runner.deferred_reveal.request_show(false, false));
         assert!(runner.deferred_reveal.note_activate_foreground());
         assert!(!runner.should_exit_zombie_now());
         assert!(runner.next_wake().is_some());
 
-        // 中途收到 SetVisible(false) 取消挂起后，恢复常规退出与休眠判定。
         assert!(runner.deferred_reveal.cancel());
         assert!(runner.should_exit_zombie_now());
         assert!(runner.next_wake().is_none());
 
-        // 再次挂起后模拟 present 成功消费动作。
         assert!(runner.deferred_reveal.request_show(false, true));
         assert_eq!(
             runner.deferred_reveal.on_frame_presented(),
@@ -6708,8 +6324,6 @@ mod tests {
         );
         assert!(runner.residency.is_visible());
 
-        // 1. 通过 AppContext::hide_window_after_present() 发射 HideAfterCleanPresent：
-        //    窗口保持可见、解除节流并安排立即唤醒，且阻止挂起期间误触发无窗退出。
         runner.runtime.context_mut().hide_window_after_present();
         let (should_exit, explicit_visible) = runner.drain_runtime_commands_headless(&mut state);
         assert!(!should_exit);
@@ -6720,7 +6334,6 @@ mod tests {
         assert!(!runner.should_exit_zombie_now());
         assert!(runner.next_wake().is_some());
 
-        // 2. 挂起期间收到 ActivateForeground 或 SetVisible(true) 必须立即取消挂起隐藏。
         runner.runtime.context_mut().activate_window_foreground();
         let _ = runner.drain_runtime_commands_headless(&mut state);
         assert!(!runner.deferred_hide.is_pending());
@@ -6733,7 +6346,6 @@ mod tests {
         let _ = runner.drain_runtime_commands_headless(&mut state);
         assert!(!runner.deferred_hide.is_pending());
 
-        // 3. 干净帧 present 消费挂起隐藏后切入隐藏休眠态。
         runner.runtime.context_mut().hide_window_after_present();
         let _ = runner.drain_runtime_commands_headless(&mut state);
         assert!(runner.deferred_hide.is_pending());
@@ -6747,13 +6359,11 @@ mod tests {
         assert!(!state.pacer.is_visible());
         assert!(runner.was_suspended);
 
-        // 4. 已隐藏窗口再次请求净帧隐藏不会挂起，也不安排唤醒。
         runner.runtime.context_mut().hide_window_after_present();
         let _ = runner.drain_runtime_commands_headless(&mut state);
         assert!(!runner.deferred_hide.is_pending());
         assert!(runner.next_wake().is_none());
 
-        // 5. 最小化/超时兜底路径确定性消费挂起态并完成隐藏。
         runner.residency.set_visible(true);
         let t0 = Instant::now();
         assert!(runner.deferred_hide.request_hide_with_timeout(
@@ -6851,7 +6461,6 @@ mod tests {
         assert_eq!(runner.runtime().icon_atlas_stats().r8_entries, 0);
         assert_eq!(runner.runtime().icon_atlas_stats().rgba8_entries, 0);
 
-        // 主题快照已失效：相同主题配置下必须重新要求上传 LUT。
         let resync = runner.theme_driver.sync_preset_at(
             key,
             sys_accent,
@@ -6863,7 +6472,6 @@ mod tests {
         assert!(resync.lut_updated);
         assert!(!resync.animating);
 
-        // 下一帧重新生成字形与图标上传，且不携带失效前的外部纹理操作。
         let recovered = runner.runtime_mut().frame(0.0);
         assert!(!recovered.atlas_uploads.is_empty());
         assert!(recovered.external_texture_ops.is_empty());
@@ -7014,7 +6622,6 @@ mod tests {
         runner.tray_menu_last_surface_ctx = Some(runner.runtime().context().surface_context());
         let _ = PlatformApp::take_pending_floating_syncs(&mut runner);
 
-        // 主窗处于隐藏态（无渲染器且不走主窗 frame()），仅收到系统强调色变更事件。
         assert!(runner.renderer.is_none());
         let red_accent = unbound_math::Color::from_srgb8(232, 17, 35, 255);
         let _ = runner
@@ -7034,7 +6641,6 @@ mod tests {
         assert_eq!(syncs.len(), 1);
         assert!(syncs[0].1.request_redraw);
 
-        // 继续切换至深色主题，验证 theme_driver 与托盘 LUT 同步切至深色。
         runner.runtime_mut().set_theme(ThemeKind::Dark);
         runner.sync_open_tray_menu_appearance(true);
         let (dark_lut, is_dark) = runner
@@ -7092,17 +6698,14 @@ mod tests {
         assert_eq!(runner.content_shield().iconic_spec(), spec);
         assert!(runner.content_shield().is_active());
 
-        // 1. 承接 MinimizeRequested：挂起净帧最小化并立即安排唤醒。
         assert!(runner.handle_minimize_requested_headless(&mut state));
         assert!(runner.deferred_hide.is_pending_minimize());
         assert!(runner.next_wake().is_some());
 
-        // 2. 复显/激活取消竞态：ActivateForeground 立即取消挂起的净帧最小化。
         runner.runtime.context_mut().activate_window_foreground();
         let _ = runner.drain_runtime_commands_headless(&mut state);
         assert!(!runner.deferred_hide.is_pending());
 
-        // 3. MinimizeAfterCleanPresent 正常路径：挂起并在干净帧 present 后完成。
         runner.runtime.context_mut().minimize_window_after_present();
         let _ = runner.drain_runtime_commands_headless(&mut state);
         assert!(runner.deferred_hide.is_pending_minimize());
@@ -7111,7 +6714,6 @@ mod tests {
             Some(crate::DeferredHideTarget::Minimize)
         );
 
-        // 4. HideAfterImmediateCloak 零延迟同步 Cloak 瞬隐。
         runner
             .runtime
             .context_mut()
@@ -7121,7 +6723,6 @@ mod tests {
         assert!(runner.content_shield().is_cloaked());
         assert!(runner.content_shield().needs_clean_present_before_uncloak());
 
-        // 5. 从瞬隐态恢复可见：必须进入 CloakBeforeReveal 门控。
         runner.runtime.context_mut().set_window_visible(true);
         let _ = runner.drain_runtime_commands_headless(&mut state);
         assert!(runner.deferred_reveal.is_pending());
@@ -7165,7 +6766,6 @@ mod tests {
         );
         assert_eq!(runner.hit_test_title_bar_at(200.0, 60.0, 1000.0), None);
 
-        // 注入活跃启动画面后，左侧应用图标自动隐藏但右上角按钮仍保持可达。
         let now = Instant::now();
         let splash = crate::splash::SplashController::new(
             crate::splash::SplashConfig::enabled(),
@@ -7185,7 +6785,6 @@ mod tests {
             Some(TitleBarHit::Close)
         );
 
-        // 禁用标题栏后不再产生热区。
         runner = runner.with_title_bar_config(TitleBarConfig {
             enabled: false,
             ..TitleBarConfig::default()

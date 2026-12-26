@@ -1,7 +1,3 @@
-//! Lottie 矢量动画数据源原语（`LottieVisualSource`）。
-//!
-//! 对齐 WinUI 3 `LottieVisualSource`（归类为 `InternalPrimitive`）：
-//! 以关键帧曲线与节点标记呈现矢量动画数据源摘要，并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,28 +10,19 @@ use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器与关键帧节点圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const CARD_RADIUS: f32 = 4.0;
-/// 容器内边距（逻辑像素）。
 const PANEL_PADDING: f32 = 8.0;
-/// 标签字号（逻辑像素）。
 const LABEL_FONT_SIZE: f32 = 12.0;
 
-/// Lottie 矢量动画数据源原语描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct LottieVisualSourceDesc {
-    /// 容器外框矩形。
     pub rect: Rect,
-    /// 动画资源标识符或名称。
     pub source_name: String,
-    /// 总帧数元数据。
     pub frame_count: u32,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl LottieVisualSourceDesc {
-    /// 创建 Lottie 矢量动画数据源原语描述符。
     #[must_use]
     pub fn new(rect: Rect, source_name: impl Into<String>, frame_count: u32) -> Self {
         Self {
@@ -46,26 +33,22 @@ impl LottieVisualSourceDesc {
         }
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（`"lottie_source.json"`，60 帧）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "lottie_source.json", 60)
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射 Lottie 矢量动画数据源原语图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_lottie_visual_source(
     node: u64,
@@ -75,7 +58,6 @@ pub fn emit_lottie_visual_source(
     emit_lottie_visual_source_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射 Lottie 矢量动画数据源原语图元，并通过外部字形塑形回调绘制资源名文本。
 #[must_use]
 pub fn emit_lottie_visual_source_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -143,7 +125,6 @@ pub fn emit_lottie_visual_source_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Gl
     let quads = shape(&desc.source_name, Vec2::new(inner_x, inner_y), LABEL_FONT_SIZE);
     emit_glyphs(&quads, text_color, glyph_z, &mut primitives, &mut payloads);
 
-    // 关键帧时间轴与两条缓动折线段。
     let p0 = [inner_x + 4.0, inner_y + inner_h - 8.0];
     let p1 = [inner_x + inner_w * 0.5, inner_y + inner_h * 0.48];
     let p2 = [inner_x + inner_w - 4.0, inner_y + inner_h - 16.0];

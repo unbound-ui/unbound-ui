@@ -1,5 +1,3 @@
-//! 个性化背景内置模块（顶部预览卡 + 3 个平铺分节：窗口后景材质 / 背景内容 / 页面背景模式）。
-
 use unbound_abi::{Dim, RawNodeDesc};
 use unbound_app::settings::{SettingsIconSlot, SettingsPage, SettingsSection};
 use unbound_app::{ScrollViewConfig, mix_key};
@@ -52,7 +50,6 @@ pub(super) fn render_background_module(
         });
     }
 
-    // ── 分节一：窗口后景材质（底层） ──
     page.section(
         mix_key(mod_key, 0x10),
         strings.background_layer_backdrop_title,
@@ -89,7 +86,6 @@ pub(super) fn render_background_module(
                         None
                     };
                     if let Some(reason) = backdrop_disabled_reason {
-                        // 仅禁用依赖透明/DWM 的云母、标签云母与亚克力，保留「无」始终可选。
                         for idx in 0..3 {
                             desc = desc.with_disabled_option_reason(idx, reason);
                         }
@@ -195,7 +191,6 @@ pub(super) fn render_background_module(
         },
     );
 
-    // ── 分节二：背景内容（上层） ──
     let current_bg = store_background_settings(store);
     page.section(
         mix_key(mod_key, 0x18),
@@ -449,7 +444,6 @@ pub(super) fn render_background_module(
                             });
                         }
                     } else if matches!(view_state.resolved_desktop_wallpaper_path, Some(None)) {
-                        // 跟随桌面但未检测到系统壁纸时展示轻量状态提示。
                         sec.card(
                             mix_key(mod_key, 0x30_0001),
                             SettingsIconSlot::fluent(FluentIcon::Info),
@@ -702,7 +696,6 @@ pub(super) fn render_background_module(
                         },
                     );
 
-                    // 画面密度连续滑块（0.4..=3.0，步长 0.1）。
                     let density = current_bg.live_motion.clamped_density();
                     sec.card_highlighted(
                         mix_key(mod_key, 0x74),
@@ -854,7 +847,6 @@ pub(super) fn render_background_module(
                         );
                     }
 
-                    // 动效速率连续滑块（0.25..=2.5，步长 0.05）。
                     let speed = current_bg.live_motion.clamped_speed();
                     sec.card(
                         mix_key(mod_key, 0x72),
@@ -949,7 +941,6 @@ pub(super) fn render_background_module(
         },
     );
 
-    // ── 分节三：页面背景模式 ──
     page.section(
         mix_key(mod_key, 0x80),
         strings.background_page_section_title,
@@ -995,7 +986,6 @@ pub(super) fn render_background_module(
     );
 }
 
-/// 渲染纯色背景自定义颜色选择卡（`ColorPickerButton` + Hex 输入双向同步 + 可展开 SV 色谱面板与预设色板）。
 fn render_solid_color_picker_cards(
     sec: &mut SettingsSection<'_, '_>,
     key_base: u64,
@@ -1118,7 +1108,6 @@ fn render_solid_color_picker_cards(
     }
 }
 
-/// 渲染实时动效自定义主色选择卡（关闭同步主题强调色时就近展示）。
 fn render_live_motion_custom_color_cards(
     sec: &mut SettingsSection<'_, '_>,
     key_base: u64,
@@ -1241,7 +1230,6 @@ fn render_live_motion_custom_color_cards(
     }
 }
 
-/// 渲染背景内容来源独立卡片（仅 Picture / SolidColor / Slideshow 显示：跟随桌面 | 自定义）。
 fn render_source_card(
     sec: &mut SettingsSection<'_, '_>,
     row_key: u64,
@@ -1289,7 +1277,6 @@ fn render_source_card(
     );
 }
 
-/// 路径选择器独立卡片渲染参数集合。
 struct PathPickerCardSpec<'a> {
     row_key: u64,
     icon: FluentIcon,
@@ -1300,7 +1287,6 @@ struct PathPickerCardSpec<'a> {
     highlighted: bool,
 }
 
-/// 渲染自定义背景（图片 / 幻灯片文件夹 / 视频）路径选择器独立卡片。
 fn render_path_picker_card(sec: &mut SettingsSection<'_, '_>, spec: PathPickerCardSpec<'_>) {
     sec.card_highlighted(
         spec.row_key,
@@ -1320,7 +1306,6 @@ fn render_path_picker_card(sec: &mut SettingsSection<'_, '_>, spec: PathPickerCa
     );
 }
 
-/// 渲染背景图片适应模式独立卡片。
 fn render_fit_card(
     sec: &mut SettingsSection<'_, '_>,
     row_key: u64,
@@ -1370,7 +1355,6 @@ fn render_fit_card(
     );
 }
 
-/// 渲染自定义媒体背景模糊强度连续滑块独立卡片。
 fn render_blur_card(
     sec: &mut SettingsSection<'_, '_>,
     row_key: u64,
@@ -1407,7 +1391,6 @@ fn render_blur_card(
     );
 }
 
-/// 渲染上层背景内容不透明度连续滑块独立卡片。
 fn render_opacity_card(
     sec: &mut SettingsSection<'_, '_>,
     row_key: u64,
@@ -1444,7 +1427,6 @@ fn render_opacity_card(
     );
 }
 
-/// 渲染前景可读性薄纱强度连续滑块独立卡片。
 fn render_scrim_card(
     sec: &mut SettingsSection<'_, '_>,
     row_key: u64,
@@ -1481,7 +1463,6 @@ fn render_scrim_card(
     );
 }
 
-/// 格式化最近背景图片标签：出现同名文件时附带父目录名以消歧。
 fn format_recent_picture_label(path: &str, all_paths: &[String]) -> String {
     let file_name = path.rsplit(['/', '\\']).next().unwrap_or(path);
     let duplicate_count = all_paths
@@ -1584,7 +1565,6 @@ mod tests {
             "opening recent picture menu must close recent accent menu"
         );
 
-        // 列表发生漂移时拒绝误删。
         let mut drifted = store_background_settings(&store);
         drifted.recent_pictures = vec![
             "/wallpapers/first.png".to_owned(),
@@ -1597,7 +1577,6 @@ mod tests {
         );
         assert!(!view_state.bg_recent_picture_context_menu.is_open());
 
-        // 正常命中目标后返回移除事件并保留撤销快照。
         open_recent_picture_context_menu(
             &mut view_state,
             (1, "/wallpapers/other.png".to_owned()),
@@ -1693,7 +1672,6 @@ mod tests {
         let mut view_state = rt.state().1.clone();
         let registry = rt.state().2.clone();
 
-        // Escape 关闭已打开的最近背景图片右键菜单。
         open_recent_picture_context_menu(
             &mut view_state,
             (0, "/wallpapers/a.png".to_owned()),
@@ -1713,7 +1691,6 @@ mod tests {
         assert!(!view_state.bg_recent_picture_context_menu.is_open());
         assert_eq!(view_state.bg_recent_picture_context_target, None);
 
-        // 聚焦历史缩略图卡片时按 Delete / Backspace 返回删除事件。
         let card1 = encode_action_key(KIND_BG_RECENT_PICTURE, 1);
         rt.focus_node(Some(card1));
         for key in [AppKey::Delete, AppKey::Backspace] {
@@ -1732,7 +1709,6 @@ mod tests {
             );
         }
 
-        // 带修饰键或越界索引时不触发删除。
         let ctrl_del = SettingsActionDecoder::handle_key_event_for_state(
             AppKey::Delete,
             Modifiers {

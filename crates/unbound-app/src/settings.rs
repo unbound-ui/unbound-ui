@@ -1,11 +1,3 @@
-//! Win11 规范设置卡片（Settings Card）与设置行排版构建器。
-//!
-//! 提供符合 Windows 11 设计语言的自包含设置卡片，内置：
-//! 1. 恒定 57px 文本左内边距（无图标）或 16px 图标槽 + 22px 间距（带图标）；
-//! 2. 连续添加多行时自动插入 1px 细线分隔线（`DividerDesc::settings_card_rule()`），
-//!    彻底消除调用方手工计算键值或追加分隔线的样板代码；
-//! 3. 下拉选择框弹出浮层（ComboBox Popup Overlay）与行尾溢出菜单（Overflow Menu）的确定性键派生及组合基元。
-
 use crate::ScrollViewConfig;
 pub use crate::settings_archetypes::{
     SettingsExpandableListItem, SettingsHeroHeader, SettingsListItemCard, SettingsListToolbar,
@@ -43,29 +35,18 @@ pub use unbound_widgets::{SettingsCardIconPolicy, SettingsIconSlot, SettingsIcon
 use crate::{AppContext, AppEvent, AppKey, KeyDiscriminator, ViewBuilder, mix_key};
 use unbound_world::NodeId;
 
-/// 行尾 `···` 溢出菜单触发按钮的标准尺寸（28×28px，与 `ButtonSize::Sm` 对齐）。
 const OVERFLOW_TRIGGER_SIZE: f32 = 28.0;
-/// 溢出菜单弹出浮层的最小宽度（逻辑像素）。
 const OVERFLOW_POPUP_MIN_WIDTH: f32 = 160.0;
-/// 溢出菜单弹出浮层的最大宽度（逻辑像素）。
 const OVERFLOW_POPUP_MAX_WIDTH: f32 = 320.0;
-/// 溢出菜单弹出浮层的上下内边距（逻辑像素）。
 const OVERFLOW_POPUP_PAD_Y: f32 = 4.0;
-/// 溢出菜单弹出浮层与视口边界的安全边距（逻辑像素）。
 const OVERFLOW_POPUP_VIEWPORT_MARGIN: f32 = 8.0;
-/// 溢出菜单分隔符行高（4px 上间距 + 1px 细线 + 4px 下间距）。
 const OVERFLOW_SEPARATOR_HEIGHT: f32 = 9.0;
-/// 溢出菜单单行高亮胶囊的水平内边距（对齐 WinUI `MenuFlyoutItemMargin`）。
 const OVERFLOW_ITEM_INSET_X: f32 = 4.0;
-/// 溢出菜单单行高亮胶囊的垂直内边距（对齐 WinUI `MenuFlyoutItemMargin`）。
 const OVERFLOW_ITEM_INSET_Y: f32 = 2.0;
 
-/// `ViewBuilder::settings_expander` 展开/收起过渡时长（秒，对齐 Win11 180ms 规范）。
 const SETTINGS_EXPANDER_ANIM_DURATION_S: f32 = 0.18;
-/// 设置卡片与可折叠分组触发窄宽垂直堆叠回流的可用宽度阈值（逻辑像素）。
 pub(crate) const SETTINGS_CARD_COMPACT_THRESHOLD: f32 = 440.0;
 
-/// 构建带 `min_width = 0` 与 `NodeFlags::CLIP` 的弹性文本列，彻底阻断窄屏文字溢出穿透右侧控件或箭头。
 fn text_col_grow_clipped(
     parent: &mut ViewBuilder<'_>,
     key: u64,
@@ -83,7 +64,6 @@ fn text_col_grow_clipped(
     parent.container(key, desc, build);
 }
 
-/// 构建窄宽垂直堆叠模式下的全宽裁切文本列。
 fn text_col_stacked_clipped(
     parent: &mut ViewBuilder<'_>,
     key: u64,
@@ -101,7 +81,6 @@ fn text_col_stacked_clipped(
     parent.container(key, desc, build);
 }
 
-/// 在设置行文本列内渲染可自动换行的标题与可选副标题。
 fn emit_wrapped_row_labels(
     left: &mut ViewBuilder<'_>,
     title_key: u64,
@@ -121,19 +100,12 @@ fn emit_wrapped_row_labels(
     }
 }
 
-/// `ViewBuilder::settings_expander` 运行时展开/收起动画状态（存储于 `WidgetStateStore`）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsExpanderAnimState {
-    /// 目标展开状态。
     pub target_expanded: bool,
-    /// 线性归一化进度 `[0.0, 1.0]`。
     pub linear_progress: f32,
-    /// 缓动后的视觉展开进度 `[0.0, 1.0]`。
     pub progress: f32,
-    /// 最近一帧测得的内容区自然高度（用于平滑裁切过渡）。
     pub measured_body_height: f32,
-    /// 本帧是否恰好收敛至终态（供外层 `LayoutTransitionScope` 在最终落位帧同步 0ms 对齐基线，
-    /// 避免展开/折叠尾帧触发多余 FLIP 补间；读取后立即复位）。
     just_settled: bool,
 }
 
@@ -150,7 +122,6 @@ impl SettingsExpanderAnimState {
         }
     }
 
-    /// 返回当前是否处于展开或折叠过渡中。
     #[must_use]
     pub fn is_transitioning(&self) -> bool {
         let target = if self.target_expanded {
@@ -161,7 +132,6 @@ impl SettingsExpanderAnimState {
         (self.progress - target).abs() > 1e-4
     }
 
-    /// 按帧步长与全局 [`unbound_anim::MotionPolicy`] 推进展开/收起进度；返回视觉进度是否变化。
     pub fn step(&mut self, dt: f32, policy: unbound_anim::MotionPolicy) -> bool {
         let target = if self.target_expanded {
             1.0_f32
@@ -186,7 +156,6 @@ impl SettingsExpanderAnimState {
             self.linear_progress = (self.linear_progress - delta).max(target);
         }
         let t = self.linear_progress.clamp(0.0, 1.0);
-        // 平滑 Hermite 缓动，展开与收起双向自然柔和。
         self.progress = t * t * (3.0 - 2.0 * t);
         if was_transitioning && !self.is_transitioning() {
             self.just_settled = true;
@@ -195,56 +164,44 @@ impl SettingsExpanderAnimState {
     }
 }
 
-/// 派生指定下拉选择框的选项键。
 #[must_use]
 pub fn select_option_key(select_key: u64, index: usize) -> u64 {
     mix_key(select_key, 0x5e1000 | (index as u64))
 }
 
-/// 派生指定下拉选择框的弹出浮层容器键。
 #[must_use]
 pub fn select_popup_key(select_key: u64) -> u64 {
     mix_key(select_key, 0x005e_1000_f100)
 }
 
-/// 派生指定行尾溢出菜单触发器的第 `index` 个菜单项逻辑键。
 #[must_use]
 pub fn overflow_menu_item_key(trigger_key: u64, index: usize) -> u64 {
     mix_key(trigger_key, 0x0f10_0000_0000u64 ^ (index as u64))
 }
 
-/// 派生指定行尾溢出菜单触发器的弹出浮层容器键。
 #[must_use]
 pub fn overflow_menu_popup_key(trigger_key: u64) -> u64 {
     mix_key(trigger_key, 0x0f10_ffff_f100u64)
 }
 
-/// 设置卡片与可折叠设置分组的排版密度模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsCardDensity {
-    /// Win11 全页设置标准密度（57px 文本左缩进、48px 折叠头高度、12px 行上下内边距）。
     #[default]
     Standard,
-    /// Win11 紧凑浮层/侧栏密度（16px 统一左右内边距、40px 折叠头高度、10px 行上下内边距、`REGULAR` 二级标签）。
     Compact,
 }
 
-/// 包含自动分割线与行排版管理的 Win11 规范设置卡片构建器。
-/// 设置行/卡片内部槽位回调类型别名，避免动态分发闭包参数触发 `clippy::type_complexity`。
 type SettingsSlotCallback<'a> = &'a mut dyn FnMut(&mut ViewBuilder<'_>, u64);
 
 pub struct SettingsCard<'a, 'b> {
     pub view: &'b mut ViewBuilder<'a>,
     pub card_key: u64,
     pub row_count: usize,
-    /// 当前设置卡片的行排版密度模式。
     pub density: SettingsCardDensity,
-    /// 是否处于 `SettingsExpander` 展开体内部（为 `true` 时统一采用 `59px` 左缩进、`45px` 右基准线与 `50px` 子行最小高）。
     pub in_expander: bool,
 }
 
 impl<'a, 'b> SettingsCard<'a, 'b> {
-    /// 创建新的标准密度设置卡片包装器。
     #[must_use]
     pub fn new(view: &'b mut ViewBuilder<'a>, card_key: u64) -> Self {
         Self {
@@ -256,7 +213,6 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         }
     }
 
-    /// 创建紧凑弹层/侧栏密度设置卡片包装器（16px 统一左右内边距、10px 上下内边距与常规字重标签）。
     #[must_use]
     pub fn new_compact(view: &'b mut ViewBuilder<'a>, card_key: u64) -> Self {
         Self {
@@ -268,7 +224,6 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         }
     }
 
-    /// 创建 `SettingsExpander` 展开体内部的标准密度子行构建器（`59px` 左缩进、`45px` 右基准线、`50px` 最小高）。
     #[must_use]
     pub fn new_in_expander(view: &'b mut ViewBuilder<'a>, card_key: u64) -> Self {
         Self {
@@ -280,7 +235,6 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         }
     }
 
-    /// 创建 `SettingsExpander` 展开体内部的紧凑密度子行构建器。
     #[must_use]
     pub fn new_compact_in_expander(view: &'b mut ViewBuilder<'a>, card_key: u64) -> Self {
         Self {
@@ -292,10 +246,6 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         }
     }
 
-    /// 解析当前卡片在 `Standard` 密度宽屏（`>= 440px`）下的右侧内边距。
-    ///
-    /// 普通设置卡片保持 `17px`（`SETTINGS_TRAILING_INSET`），仅 `SettingsExpander` 展开体子行保持
-    /// `45px`（`SETTINGS_TRAILING_EXPANDER_INSET`）以与折叠箭头区域对齐。
     fn resolved_standard_trailing_inset(&self) -> f32 {
         if self.in_expander {
             unbound_theme::typography::geometry::SETTINGS_TRAILING_EXPANDER_INSET
@@ -304,13 +254,11 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         }
     }
 
-    /// 发射单条 1px 水平分隔线（常规多行设置卡与折叠展开体统一使用 `SETTINGS_CARD_DIVIDER` + `Line` + `NO_AA`）。
     fn emit_row_divider(&mut self, div_key: u64) -> NodeId {
         self.view
             .divider(div_key, DividerDesc::settings_card_rule())
     }
 
-    /// 若此前已添加过行，则自动插入一条 1px 分隔线并递增计数。
     pub fn auto_divider(&mut self, next_key: u64) {
         if self.row_count > 0 {
             let div_key = mix_key(next_key, 0xd171de);
@@ -319,14 +267,12 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         self.row_count += 1;
     }
 
-    /// 手动追加一条 1px 分隔线。
     pub fn divider(&mut self) -> NodeId {
         let div_key = mix_key(self.card_key, 0xd17100 | (self.row_count as u64));
         self.row_count += 1;
         self.emit_row_divider(div_key)
     }
 
-    /// 判断当前卡片是否处于窄宽紧凑回流区间（容器可用宽度 `< 440.0px`）。
     fn is_narrow(&self) -> bool {
         let available_width = self
             .view
@@ -337,7 +283,6 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         available_width < SETTINGS_CARD_COMPACT_THRESHOLD
     }
 
-    /// 内部通用显式无图标设置行渲染（非泛型类型擦除实现，避免窄宽双分支导致单态化膨胀）。
     fn build_settings_row_dyn(
         &mut self,
         raw_key: u64,
@@ -456,7 +401,6 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         )
     }
 
-    /// 内部通用显式图标槽位设置行渲染（支持 `Standard` / `StatusBadge` / `ExplicitlyIconless`）。
     #[expect(clippy::too_many_arguments)]
     fn build_settings_row_with_icon_slot_dyn(
         &mut self,
@@ -649,10 +593,6 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         )
     }
 
-    /// 声明遵循显式图标槽位策略（[`SettingsIconSlot`] / [`SettingsCardIconPolicy`]）的设置行。
-    ///
-    /// - [`SettingsIconSlot::Standard`] / [`SettingsIconSlot::StatusBadge`]：`dx = 17px` 图标槽（`24×20px`）+ `18px` 间距 → 正文 `59px`；
-    /// - [`SettingsIconSlot::ExplicitlyIconless`]：独立卡片正文左对齐 `17px`，展开体子行统一 `59px`。
     pub fn row_with_icon_slot(
         &mut self,
         key: impl KeyDiscriminator,
@@ -677,7 +617,6 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         )
     }
 
-    /// [`Self::row_with_icon_slot`] 的语义别名（显式图标策略）。
     pub fn row_with_icon_policy(
         &mut self,
         key: impl KeyDiscriminator,
@@ -689,10 +628,6 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         self.row_with_icon_slot(key, policy, title, subtitle, control)
     }
 
-    /// 声明设置卡片内的一行（无图标：标题在左上、说明在左下，右侧放置行内控件）。
-    ///
-    /// 宽屏文字左缩进为 57px（`SETTINGS_ROW_TEXT_INSET`），窄宽（`< 440px`）自动缩减为 16px
-    /// 并转为垂直堆叠。在同一卡片内连续添加多行时，自动插入 1px 细线分隔线。
     pub fn settings_row(
         &mut self,
         key: impl KeyDiscriminator,
@@ -703,7 +638,6 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         self.build_settings_row(key, title, subtitle, false, control)
     }
 
-    /// 声明带前置图标槽的设置行（16px 图标槽 + 22px 间距，文字基线与无图标行精准对齐）。
     pub fn settings_row_with_icon(
         &mut self,
         key: impl KeyDiscriminator,
@@ -715,7 +649,6 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         self.build_settings_row_with_icon(key, icon, title, subtitle, false, control)
     }
 
-    /// [`Self::settings_row`] 的简短别名。
     pub fn row(
         &mut self,
         key: impl KeyDiscriminator,
@@ -726,7 +659,6 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         self.settings_row(key, title, subtitle, control)
     }
 
-    /// [`Self::settings_row_with_icon`] 的简短别名。
     pub fn row_with_icon(
         &mut self,
         key: impl KeyDiscriminator,
@@ -738,7 +670,6 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         self.settings_row_with_icon(key, icon, title, subtitle, control)
     }
 
-    /// 带可选搜索定位高亮边框的设置行（无图标）。
     pub fn row_highlighted(
         &mut self,
         key: impl KeyDiscriminator,
@@ -750,7 +681,6 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         self.build_settings_row(key, title, subtitle, highlighted, control)
     }
 
-    /// 带可选搜索定位高亮边框的前置图标设置行。
     pub fn row_with_icon_highlighted(
         &mut self,
         key: impl KeyDiscriminator,
@@ -763,10 +693,6 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         self.build_settings_row_with_icon(key, icon, title, subtitle, highlighted, control)
     }
 
-    /// 声明带有自动分割线管理的自定义卡片行容器。
-    ///
-    /// 在标准密度 `SettingsExpander` 展开体内自动应用 `59px` 左缩进与 `45px` 右双基线内边距；
-    /// 独立卡片与紧凑密度下保持 `17px` / `16px` 标准内边距。
     pub fn custom_row(
         &mut self,
         key: impl KeyDiscriminator,
@@ -775,7 +701,6 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         self.custom_row_highlighted(key, false, build)
     }
 
-    /// 声明带可选搜索命中高亮边框的自定义卡片行容器。
     pub fn custom_row_highlighted(
         &mut self,
         key: impl KeyDiscriminator,
@@ -821,10 +746,6 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         })
     }
 
-    /// 内部通用双行全宽设置行渲染（上行图标 + 标题/副标题 + 可选右侧操作槽，下行全宽内容槽）。
-    ///
-    /// 下行全宽内容槽左缩进严格遵循 ADR-0079 `SettingsIconSlot` 规范：
-    /// 有图标时对齐标题起始线 `59px`（`SETTINGS_ROW_TEXT_INSET`），无图标时对齐 `17px`（`SETTINGS_ICONLESS_TEXT_INSET`）。
     #[expect(clippy::too_many_arguments)]
     fn build_full_width_row_with_icon_slot_dyn(
         &mut self,
@@ -988,7 +909,6 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
                 }
             });
             row.container(mix_key(raw_key, 0x5E77_000A), content_slot_desc, |slot| {
-                // 第二行全宽内容槽明确退出右侧槽位标准宽作用域，避免污染全宽输入框/选择器。
                 slot.with_settings_trailing_slot(false, |full_slot| {
                     content(full_slot, raw_key);
                 });
@@ -996,7 +916,6 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         })
     }
 
-    /// 声明双行全宽设置行（上行图标 + 标题/副标题，下行全宽内容槽；有图标左缩进 `59px`，无图标 `17px`）。
     pub fn full_width_row_with_icon_slot(
         &mut self,
         key: impl KeyDiscriminator,
@@ -1010,7 +929,6 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         )
     }
 
-    /// 声明支持搜索命中高亮的双行全宽设置行（上行图标 + 标题/副标题，下行全宽内容槽）。
     pub fn full_width_row_with_icon_slot_highlighted(
         &mut self,
         key: impl KeyDiscriminator,
@@ -1036,7 +954,6 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         )
     }
 
-    /// 声明带头部右侧操作槽的双行全宽设置行（上行右侧承载辅助动作按钮，下行全宽内容槽）。
     pub fn full_width_row_with_icon_slot_and_action(
         &mut self,
         key: impl KeyDiscriminator,
@@ -1057,7 +974,6 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         )
     }
 
-    /// 声明支持搜索命中高亮且带头部右侧操作槽的双行全宽设置行（上行右侧承载辅助动作按钮，下行全宽内容槽）。
     #[expect(clippy::too_many_arguments)]
     pub fn full_width_row_with_icon_slot_and_action_highlighted(
         &mut self,
@@ -1108,19 +1024,11 @@ impl<'a, 'b> core::ops::DerefMut for SettingsCard<'a, 'b> {
     }
 }
 
-/// `SettingsExpander` 展开体内部子行声明式构建器。
-///
-/// 由框架封闭管理全部 Win11 24H2 展开体几何契约：
-/// - 头部下方与相邻子行之间自动插入全宽 `1px` 水平分隔线（`DividerDesc::settings_card_rule()`）；
-/// - 全部子行统一左缩进 **`59px`**（`SETTINGS_ROW_TEXT_INSET`）与头卡标题严格齐平；
-/// - 右侧子控件统一对齐 **`45px`** 双基线（`SETTINGS_TRAILING_EXPANDER_INSET`，较独立卡左移 `28px`）；
-/// - 标准子行最小高度 **`50px`**（`SETTINGS_EXPANDER_ITEM_HEIGHT`），支持任意声明式子控件（开关、下拉框、滑块、按钮、属性表等）。
 pub struct SettingsExpanderBody<'a, 'b> {
     card: SettingsCard<'a, 'b>,
 }
 
 impl<'a, 'b> SettingsExpanderBody<'a, 'b> {
-    /// 创建标准密度展开体子行构建器。
     #[must_use]
     pub fn new(view: &'b mut ViewBuilder<'a>, card_key: u64) -> Self {
         Self {
@@ -1128,7 +1036,6 @@ impl<'a, 'b> SettingsExpanderBody<'a, 'b> {
         }
     }
 
-    /// 创建紧凑密度展开体子行构建器。
     #[must_use]
     pub fn new_compact(view: &'b mut ViewBuilder<'a>, card_key: u64) -> Self {
         Self {
@@ -1136,7 +1043,6 @@ impl<'a, 'b> SettingsExpanderBody<'a, 'b> {
         }
     }
 
-    /// 挂载一条带任意右侧声明式控件的标准展开子行（`50px` 最小高、`59px` 左缩进、`45px` 右双基线、自动全宽 `1px` 分隔线）。
     pub fn row(
         &mut self,
         key: impl KeyDiscriminator,
@@ -1147,7 +1053,6 @@ impl<'a, 'b> SettingsExpanderBody<'a, 'b> {
         self.card.settings_row(key, title, subtitle, control)
     }
 
-    /// 挂载一条带显式图标策略的展开子行。
     pub fn row_with_icon_slot(
         &mut self,
         key: impl KeyDiscriminator,
@@ -1160,7 +1065,6 @@ impl<'a, 'b> SettingsExpanderBody<'a, 'b> {
             .row_with_icon_slot(key, icon_slot, title, subtitle, control)
     }
 
-    /// 挂载一条键值属性展示行（如系统规格 / 网络详情只读属性表，左键 `59px` 缩进、右值对齐 `45px` 双基线）。
     pub fn property_row(
         &mut self,
         key: impl KeyDiscriminator,
@@ -1177,7 +1081,6 @@ impl<'a, 'b> SettingsExpanderBody<'a, 'b> {
         })
     }
 
-    /// 挂载任意自定义声明式子行内容（如色板网格、单选组、滑块复合条等），自动插入全宽 `1px` 分隔线与 `59px / 45px` 左右对齐。
     pub fn custom_row(
         &mut self,
         key: impl KeyDiscriminator,
@@ -1186,7 +1089,6 @@ impl<'a, 'b> SettingsExpanderBody<'a, 'b> {
         self.card.custom_row(key, build)
     }
 
-    /// 挂载带可选搜索命中高亮边框的自定义声明式子行内容。
     pub fn custom_row_highlighted(
         &mut self,
         key: impl KeyDiscriminator,
@@ -1213,16 +1115,11 @@ impl<'a, 'b> core::ops::DerefMut for SettingsExpanderBody<'a, 'b> {
     }
 }
 
-/// Win11 语义化同节卡片组容器（`SettingsCardGroup`）。
-///
-/// 内部封闭管理同节独立卡片之间的 **`3px`** 外框间距（`SETTINGS_CARD_STACK_GAP`，叠双边 `1px` 描边形成 `5px` 视觉缝隙）、
-/// 圆角 `4px`、显式图标槽位（`59px` vs `17px`）与右侧双基线对齐（`17px` vs `45px`），下游无需手写任何像素 gap。
 pub struct SettingsCardGroup<'a, 'b> {
     view: &'b mut ViewBuilder<'a>,
 }
 
 impl<'a, 'b> SettingsCardGroup<'a, 'b> {
-    /// crate 内部构造器：包装已锁定 `SETTINGS_CARD_STACK_GAP` 的 [`ViewBuilder`]。
     #[must_use]
     pub(crate) fn new(view: &'b mut ViewBuilder<'a>) -> Self {
         Self { view }
@@ -1233,7 +1130,6 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
         self.view
     }
 
-    /// 在当前 `3px` 卡片组内声明一行受控自定义卡片或扩展控件（如提示条、定制折叠卡等）。
     pub fn custom_row(
         &mut self,
         key: impl KeyDiscriminator,
@@ -1242,7 +1138,6 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
         self.view.col_stretch(key.into_u64(), 0.0, build)
     }
 
-    /// 声明一张独立静态承载设置卡（`69px` 最小高、`4px` 圆角、`1px` 描边、无悬停高亮、右侧控件对齐 `17px` 独立基线）。
     pub fn card(
         &mut self,
         key: impl KeyDiscriminator,
@@ -1254,7 +1149,6 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
         self.card_highlighted(key, icon_slot, title, subtitle, false, control)
     }
 
-    /// 声明一张支持搜索命中高亮的独立静态承载设置卡（`69px` 最小高）。
     pub fn card_highlighted(
         &mut self,
         key: impl KeyDiscriminator,
@@ -1283,7 +1177,6 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
         })
     }
 
-    /// 声明一张含 `ToggleSwitch` 的独立设置卡（`70px` 最小高、`4px` 圆角、`1px` 描边、右侧控件对齐 `17px` 独立基线）。
     pub fn toggle_card(
         &mut self,
         key: impl KeyDiscriminator,
@@ -1295,7 +1188,6 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
         self.toggle_card_highlighted(key, icon_slot, title, subtitle, false, control)
     }
 
-    /// 声明一张支持搜索命中高亮的 `ToggleSwitch` 独立设置卡（`70px` 最小高）。
     pub fn toggle_card_highlighted(
         &mut self,
         key: impl KeyDiscriminator,
@@ -1324,7 +1216,6 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
         })
     }
 
-    /// 声明一张整卡可点击钻入卡（`69px` 最小高、`receive_ancestor_hover`、尾随 `32×32px` 导航箭头 `>`、内联控件左移 `28px` 至 `45px` 右基线且无竖线）。
     pub fn drill_in_card(
         &mut self,
         key: impl KeyDiscriminator,
@@ -1460,10 +1351,6 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
         node
     }
 
-    /// 声明一张双行全宽设置卡（上行图标 + 标题/说明，下行全宽内容槽；有图标左缩进 `59px`，无图标 `17px`）。
-    ///
-    /// 适用于 `PathPicker`、长路径输入框、多行表单控件等需要完整水平宽度的设置项，
-    /// 避免单行尾部槽位与 `width: 100%` 控件冲突导致中部大留白或窄态截断。
     pub fn full_width_card(
         &mut self,
         key: impl KeyDiscriminator,
@@ -1475,7 +1362,6 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
         self.full_width_card_highlighted(key, icon_slot, title, subtitle, false, content)
     }
 
-    /// 声明一张支持搜索命中高亮的双行全宽设置卡。
     pub fn full_width_card_highlighted(
         &mut self,
         key: impl KeyDiscriminator,
@@ -1504,7 +1390,6 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
         })
     }
 
-    /// 声明一张带头部右侧操作槽的双行全宽设置卡（上行右侧承载「重新探测」「保存」「应用」等按钮，下行全宽内容槽）。
     pub fn full_width_card_with_action(
         &mut self,
         key: impl KeyDiscriminator,
@@ -1525,7 +1410,6 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
         )
     }
 
-    /// 声明一张支持搜索命中高亮且带头部右侧操作槽的双行全宽设置卡。
     #[expect(clippy::too_many_arguments)]
     pub fn full_width_card_with_action_highlighted(
         &mut self,
@@ -1562,7 +1446,6 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
         })
     }
 
-    /// 声明一张可折叠展开设置卡（`68px` 头卡 + 全宽 `1px` 分隔线 + 任意自定义声明式子控件行 + 180ms 动画）。
     pub fn expander(
         &mut self,
         key: impl KeyDiscriminator,
@@ -1582,7 +1465,6 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
         )
     }
 
-    /// 声明一张头部内联控件的复合折叠展开设置卡（内联控件与 `32×32px` 箭头保持 `4px` 安全间隙、无竖线，展开子行对齐 `59px / 45px`）。
     #[expect(clippy::too_many_arguments)]
     pub fn expander_with_header_control(
         &mut self,
@@ -1606,7 +1488,6 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
             )
     }
 
-    /// 声明一张底层多行 [`SettingsCard`] 表面容器（适用于多行共享外框与自动 `1px` 分隔线的特殊卡片）。
     pub fn card_surface(
         &mut self,
         key: impl KeyDiscriminator,
@@ -1615,13 +1496,6 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
         self.view.settings_card(key, build)
     }
 
-    /// 声明式正交可重排设置卡片组（ADR-0122）。
-    ///
-    /// 零侵入包裹任意 `SettingsCard`、`SettingsExpander` 或自定义卡片：
-    /// - 复用左侧 `dx = 17px`、`24×20px` 图标槽承载六点抓手，死守 `59px` 正文左基线与 `3px` 卡距；
-    /// - 拖起时在顶层 Overlay 渲染紧凑 `44px` 幽灵条（逃逸 `NodeFlags::CLIP`）并绘制 `2px` 强调色插入线；
-    /// - 键盘排序接入 `"ReorderableItem"` 上下文与统一命令管线（默认 `Ctrl+Shift+Up/Down/Home/End` 与抓手 `Space` 拾放），
-    ///   强制锚定稳定业务 ID 跟焦并发布 `LiveRegion` 位置变更播报。
     pub fn reorderable(
         &mut self,
         list_key: impl KeyDiscriminator,
@@ -1645,7 +1519,6 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
                 };
                 build(&mut reorder_group);
 
-                // 列表级无障碍 LiveRegion 节点：位置变更或取消时向 AccessKit 发布 Polite 播报。
                 let live_key = reorder_live_region_key(raw_list_key);
                 let live_text = controller.last_announcement.clone().unwrap_or_default();
                 let mut live_desc = RawNodeDesc::container()
@@ -1661,7 +1534,6 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
             },
         );
 
-        // 活跃指针拖拽态：在顶层 Overlay 发射 2px 强调色插入线与紧凑 44px 幽灵条（逃逸 CLIP）。
         if let Some(session) = controller.drag.as_ref().filter(|s| s.active) {
             let list_rect = self
                 .view
@@ -1712,19 +1584,14 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
     }
 }
 
-/// 供 [`reduce_reorderable_list_event`] 使用的稳定条目元信息（零堆分配借用视图）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReorderableItemMeta<'a> {
-    /// 稳定业务 ID（严禁使用列表索引）。
     pub id: u64,
-    /// 可读标题（用于紧凑幽灵条与 `LiveRegion` 播报）。
     pub label: &'a str,
-    /// 当前是否处于展开态（拖起展开卡时记录并在状态中保留草稿）。
     pub expanded: bool,
 }
 
 impl<'a> ReorderableItemMeta<'a> {
-    /// 构造单条可重排元信息。
     #[must_use]
     pub const fn new(id: u64, label: &'a str, expanded: bool) -> Self {
         Self {
@@ -1735,7 +1602,6 @@ impl<'a> ReorderableItemMeta<'a> {
     }
 }
 
-/// 在 [`SettingsCardGroup::reorderable`] 内部声明可重排设置卡片与展开卡的构建器。
 pub struct ReorderableSettingsCardGroup<'a, 'b> {
     view: &'b mut ViewBuilder<'a>,
     list_key: u64,
@@ -1803,7 +1669,6 @@ impl<'a, 'b> ReorderableSettingsCardGroup<'a, 'b> {
         out_node
     }
 
-    /// 声明一张可重排独立静态设置卡（复用 `dx = 17px` 图标槽六点抓手，守住 `59px` 左基线）。
     pub fn card(
         &mut self,
         stable_item_id: u64,
@@ -1838,7 +1703,6 @@ impl<'a, 'b> ReorderableSettingsCardGroup<'a, 'b> {
         })
     }
 
-    /// 声明一张含 `ToggleSwitch` 的可重排设置卡（`70px` 最小高，复用 `dx = 17px` 抓手槽）。
     pub fn toggle_card(
         &mut self,
         stable_item_id: u64,
@@ -1873,7 +1737,6 @@ impl<'a, 'b> ReorderableSettingsCardGroup<'a, 'b> {
         })
     }
 
-    /// 声明一张可重排折叠展开设置卡（`expander_key` 由调用方稳定传入用于展开切换，左侧抓手热区严格隔离）。
     #[expect(clippy::too_many_arguments)]
     pub fn expander(
         &mut self,
@@ -1911,7 +1774,6 @@ impl<'a, 'b> ReorderableSettingsCardGroup<'a, 'b> {
         })
     }
 
-    /// 声明一张带头部内联控件的可重排折叠展开设置卡（保留 `45px` 右双基线与 `59px` 左基线）。
     #[expect(clippy::too_many_arguments)]
     pub fn expander_with_header_control(
         &mut self,
@@ -1956,7 +1818,6 @@ impl<'a, 'b> ReorderableSettingsCardGroup<'a, 'b> {
         })
     }
 
-    /// 零侵入包裹任意自定义卡片视图，并在 `dx = 17px` 位置叠加隔离抓手槽位。
     pub fn custom_item(
         &mut self,
         stable_item_id: u64,
@@ -1983,8 +1844,6 @@ impl<'a, 'b> ReorderableSettingsCardGroup<'a, 'b> {
     }
 }
 
-/// 将应用级输入事件归约到正交可重排控制器（覆盖抓手拖拽、`ActiveDragKind::ItemReorder`、
-/// 取消回滚、`"ReorderableItem"` 键盘命令、`Space` 拾放、稳定 ID 跟焦与 `BringIntoView`）。
 pub fn reduce_reorderable_list_event(
     list_key: u64,
     controller: &mut ReorderableListController,
@@ -2145,7 +2004,6 @@ pub fn reduce_reorderable_list_event(
         if let Some(item_id) = res.focus_item_id {
             let handle_key = reorder_handle_key(list_key, item_id);
             let scope_key = reorder_item_scope_key(list_key, item_id);
-            // 若当前焦点已在该稳定条目的作用域内部（如折叠头或抓手），保持其稳定焦点；否则锚定至该条目的稳定抓手键。
             let target_focus = if ctx.is_focus_within(ScopeId::from_raw(scope_key)) {
                 ctx.focused_raw().unwrap_or(handle_key)
             } else {
@@ -2161,16 +2019,11 @@ pub fn reduce_reorderable_list_event(
     outcome
 }
 
-/// Win11 语义化设置分节容器（`SettingsSection`）。
-///
-/// 封闭管理分节标题（`14px SemiBold`）到首卡的 **`8px`** 留白（`SETTINGS_SECTION_HEADER_GAP`）
-/// 及节内卡片组 **`3px`** 间距（`SETTINGS_CARD_STACK_GAP`），直接提供卡片、开关卡、钻入卡与折叠展开卡构建方法。
 pub struct SettingsSection<'a, 'b> {
     group: SettingsCardGroup<'a, 'b>,
 }
 
 impl<'a, 'b> SettingsSection<'a, 'b> {
-    /// crate 内部构造器：包装已锁定分节间距的 [`ViewBuilder`]。
     #[must_use]
     pub(crate) fn new(view: &'b mut ViewBuilder<'a>) -> Self {
         Self {
@@ -2183,7 +2036,6 @@ impl<'a, 'b> SettingsSection<'a, 'b> {
         self.group.view
     }
 
-    /// 在当前分节的 `3px` 卡片组内声明一行受控自定义卡片或扩展控件。
     pub fn custom_row(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2192,7 +2044,6 @@ impl<'a, 'b> SettingsSection<'a, 'b> {
         self.group.custom_row(key, build)
     }
 
-    /// 在当前分节内声明式包裹一组正交可重排设置卡片（透传至 [`SettingsCardGroup::reorderable`]）。
     pub fn reorderable(
         &mut self,
         list_key: impl KeyDiscriminator,
@@ -2204,7 +2055,6 @@ impl<'a, 'b> SettingsSection<'a, 'b> {
             .reorderable(list_key, controller, item_count, build)
     }
 
-    /// 在当前分节内显式嵌套一个子 [`SettingsCardGroup`]。
     pub fn card_group(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2213,7 +2063,6 @@ impl<'a, 'b> SettingsSection<'a, 'b> {
         self.group.view.settings_card_group(key.into_u64(), build)
     }
 
-    /// 声明一张独立静态承载设置卡（`69px` 最小高）。
     pub fn card(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2225,7 +2074,6 @@ impl<'a, 'b> SettingsSection<'a, 'b> {
         self.group.card(key, icon_slot, title, subtitle, control)
     }
 
-    /// 声明一张含 `ToggleSwitch` 的独立设置卡（`70px` 最小高）。
     pub fn toggle_card(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2238,7 +2086,6 @@ impl<'a, 'b> SettingsSection<'a, 'b> {
             .toggle_card(key, icon_slot, title, subtitle, control)
     }
 
-    /// 声明一张支持搜索命中高亮的独立静态承载设置卡（`69px` 最小高）。
     pub fn card_highlighted(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2252,7 +2099,6 @@ impl<'a, 'b> SettingsSection<'a, 'b> {
             .card_highlighted(key, icon_slot, title, subtitle, highlighted, control)
     }
 
-    /// 声明一张支持搜索命中高亮的 `ToggleSwitch` 独立设置卡（`70px` 最小高）。
     pub fn toggle_card_highlighted(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2266,7 +2112,6 @@ impl<'a, 'b> SettingsSection<'a, 'b> {
             .toggle_card_highlighted(key, icon_slot, title, subtitle, highlighted, control)
     }
 
-    /// 声明一张整卡可点击钻入卡（`69px` 最小高 + 祖先悬停冒泡 + `32×32px` 尾随箭头）。
     pub fn drill_in_card(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2279,7 +2124,6 @@ impl<'a, 'b> SettingsSection<'a, 'b> {
             .drill_in_card(key, icon_slot, title, subtitle, inline_control)
     }
 
-    /// 声明一张双行全宽设置卡（上行图标 + 标题/说明，下行全宽内容槽；有图标左缩进 `59px`，无图标 `17px`）。
     pub fn full_width_card(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2292,7 +2136,6 @@ impl<'a, 'b> SettingsSection<'a, 'b> {
             .full_width_card(key, icon_slot, title, subtitle, content)
     }
 
-    /// 声明一张支持搜索命中高亮的双行全宽设置卡。
     pub fn full_width_card_highlighted(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2312,7 +2155,6 @@ impl<'a, 'b> SettingsSection<'a, 'b> {
         )
     }
 
-    /// 声明一张带头部右侧操作槽的双行全宽设置卡。
     pub fn full_width_card_with_action(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2332,7 +2174,6 @@ impl<'a, 'b> SettingsSection<'a, 'b> {
         )
     }
 
-    /// 声明一张支持搜索命中高亮且带头部右侧操作槽的双行全宽设置卡。
     #[expect(clippy::too_many_arguments)]
     pub fn full_width_card_with_action_highlighted(
         &mut self,
@@ -2355,7 +2196,6 @@ impl<'a, 'b> SettingsSection<'a, 'b> {
         )
     }
 
-    /// 声明一张可折叠展开设置卡（`68px` 头卡 + 全宽 `1px` 分隔线 + 任意自定义子控件行）。
     pub fn expander(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2369,7 +2209,6 @@ impl<'a, 'b> SettingsSection<'a, 'b> {
             .expander(key, icon_slot, title, subtitle, expanded, build_body)
     }
 
-    /// 声明一张带头部内联控件的复合折叠展开设置卡。
     #[expect(clippy::too_many_arguments)]
     pub fn expander_with_header_control(
         &mut self,
@@ -2392,7 +2231,6 @@ impl<'a, 'b> SettingsSection<'a, 'b> {
         )
     }
 
-    /// 声明一张底层多行 [`SettingsCard`] 表面容器。
     pub fn card_surface(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2402,16 +2240,11 @@ impl<'a, 'b> SettingsSection<'a, 'b> {
     }
 }
 
-/// Win11 语义化设置页面容器（`SettingsPage`）。
-///
-/// 内部自动套用 `READABLE_FORM_MAX_WIDTH`（`1000px`）可读限宽列与 **`32px`** 跨节间距
-/// （`SETTINGS_SECTION_GAP`），彻底消除下游页面手写任何分节/卡片像素间距的需求。
 pub struct SettingsPage<'a, 'b> {
     view: &'b mut ViewBuilder<'a>,
 }
 
 impl<'a, 'b> SettingsPage<'a, 'b> {
-    /// crate 内部构造器：包装已锁定 `SETTINGS_SECTION_GAP` 的 [`ViewBuilder`]。
     #[must_use]
     pub(crate) fn new(view: &'b mut ViewBuilder<'a>) -> Self {
         Self { view }
@@ -2422,7 +2255,6 @@ impl<'a, 'b> SettingsPage<'a, 'b> {
         self.view
     }
 
-    /// 声明一个带标题的设置分节（自动与上一分节保持 `32px` 间距，标题到首卡 `8px`，卡片间 `3px`）。
     pub fn section(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2432,10 +2264,6 @@ impl<'a, 'b> SettingsPage<'a, 'b> {
         self.view.settings_section(key.into_u64(), title, build)
     }
 
-    /// 声明一个带标题及右侧尾随槽位（计数徽标、操作按钮等）的设置分节。
-    ///
-    /// 左侧固定渲染 `14px SemiBold` 标准分节标题，右侧由 `build_header_trailing` 注入徽标或按钮，
-    /// 下方严格维持 `SETTINGS_SECTION_HEADER_GAP`（`8px`）与 `SETTINGS_CARD_STACK_GAP`（`3px`）。
     pub fn section_with_header(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2447,7 +2275,6 @@ impl<'a, 'b> SettingsPage<'a, 'b> {
             .settings_section_with_header(key.into_u64(), title, build_header_trailing, build)
     }
 
-    /// 声明一个无标题设置分节（适用于页顶主要配置组，自动与下一分节保持 `32px` 间距）。
     pub fn section_untitled(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2456,9 +2283,6 @@ impl<'a, 'b> SettingsPage<'a, 'b> {
         self.view.settings_section(key.into_u64(), "", build)
     }
 
-    /// 声明一个复合子分节容器（分节标题 `14px SemiBold` + `8px` 留白 + 内层 `32px` 子设置页列）。
-    ///
-    /// 用于在复合设置模块内包裹多个子设置分节，维持 Win11 `32px / 8px / 3px` 垂直节奏。
     pub fn composite_section(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2469,7 +2293,6 @@ impl<'a, 'b> SettingsPage<'a, 'b> {
             .settings_composite_section(key.into_u64(), title, build)
     }
 
-    /// 直接在页面内声明一个独立卡片组（`3px` 卡片间距）。
     pub fn card_group(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2478,8 +2301,6 @@ impl<'a, 'b> SettingsPage<'a, 'b> {
         self.view.settings_card_group(key.into_u64(), build)
     }
 
-    /// 在页面内声明一个受控的强类型横幅通知块（自动锁定全宽、`CARD_BG` + `CARD_BORDER` 表面、
-    /// `16×12` 内边距与 `8px` 纵距，供内置 `SoftRestart` 三态提交栏与宿主 `PageTopBanner` 复用）。
     pub fn banner_block(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2498,7 +2319,6 @@ impl<'a, 'b> SettingsPage<'a, 'b> {
         self.view.container(key.into_u64(), card_desc, build)
     }
 
-    /// 在页面内插入标准语义化提示条（[`unbound_widgets::AlertDesc`]），常用于滚动区首部 `PageTopBanner` 状态通知。
     pub fn alert(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2507,7 +2327,6 @@ impl<'a, 'b> SettingsPage<'a, 'b> {
         self.view.alert(key.into_u64(), desc)
     }
 
-    /// 在页面内插入标准语义化横幅（[`unbound_widgets::BannerDesc`]），常用于滚动区首部 `PageTopBanner` 提示栏。
     pub fn banner(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2516,7 +2335,6 @@ impl<'a, 'b> SettingsPage<'a, 'b> {
         self.view.banner(key.into_u64(), desc)
     }
 
-    /// 在页面内插入自定义区块（如 Hero 预览卡、顶部状态横幅或页脚辅助链接）。
     pub fn custom_block(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2526,10 +2344,6 @@ impl<'a, 'b> SettingsPage<'a, 'b> {
     }
 }
 
-/// 跨场景通用内容分节容器（`ContentSection`）。
-///
-/// 由 [`SectionStack`] 构造并锁死单源 [`SectionDensity`] 项间距，不实现 `DerefMut<Target = ViewBuilder>`，
-/// 确保非设置页（弹窗、向导、更新说明、任务列表、侧栏面板等）无法绕过格式塔间距契约。
 pub struct ContentSection<'a, 'b> {
     view: &'b mut ViewBuilder<'a>,
     density: SectionDensity,
@@ -2541,13 +2355,11 @@ impl<'a, 'b> ContentSection<'a, 'b> {
         Self { view, density }
     }
 
-    /// 返回当前分节锁定的密度档位。
     #[must_use]
     pub const fn density(&self) -> SectionDensity {
         self.density
     }
 
-    /// 在当前分节内添加一个受控单列内容项（自动遵守 `density.item_gap()`）。
     pub fn item(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2556,7 +2368,6 @@ impl<'a, 'b> ContentSection<'a, 'b> {
         self.view.col_stretch(key.into_u64(), 0.0, build)
     }
 
-    /// 在当前分节内添加一个全宽水平行容器（`width: 100%`, `min_width: 0`, `flex_shrink: 0`）。
     pub fn row(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2572,7 +2383,6 @@ impl<'a, 'b> ContentSection<'a, 'b> {
         self.view.container(key.into_u64(), desc, build)
     }
 
-    /// 在当前分节内放置一行主前景色文本。
     pub fn text_primary(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2583,7 +2393,6 @@ impl<'a, 'b> ContentSection<'a, 'b> {
         self.view.text_primary(key.into_u64(), text, size, weight)
     }
 
-    /// 在当前分节内放置一行次级柔和色文本。
     pub fn text_muted(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2593,7 +2402,6 @@ impl<'a, 'b> ContentSection<'a, 'b> {
         self.view.text_muted(key.into_u64(), text, size)
     }
 
-    /// 在当前分节内放置一段自动折行的次级柔和色文本。
     pub fn text_muted_wrap(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2603,7 +2411,6 @@ impl<'a, 'b> ContentSection<'a, 'b> {
         self.view.text_muted_wrap(key.into_u64(), text, style)
     }
 
-    /// 在当前分节内声明一张独立卡片表面（[`SettingsCard`]）。
     pub fn card(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2613,10 +2420,6 @@ impl<'a, 'b> ContentSection<'a, 'b> {
     }
 }
 
-/// 跨场景通用分节栈容器（`SectionStack`）。
-///
-/// 通过 [`ViewBuilder::section_stack`] 按 [`SectionDensity`] 构造，外列锁死 `density.section_gap()`，
-/// 内部各分节锁死 `density.header_gap()` 与 `density.item_gap()`，编译期与运行时双重保证格式塔接近律。
 pub struct SectionStack<'a, 'b> {
     view: &'b mut ViewBuilder<'a>,
     density: SectionDensity,
@@ -2628,13 +2431,11 @@ impl<'a, 'b> SectionStack<'a, 'b> {
         Self { view, density }
     }
 
-    /// 返回当前分节栈锁定的密度档位。
     #[must_use]
     pub const fn density(&self) -> SectionDensity {
         self.density
     }
 
-    /// 声明一个带标准标题（`BODY_STRONG` + `SEMIBOLD`）的通用内容分节。
     pub fn section(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2669,7 +2470,6 @@ impl<'a, 'b> SectionStack<'a, 'b> {
         node
     }
 
-    /// 声明一个无标题通用内容分节（仍与相邻分节保持 `density.section_gap()` 跨节间距）。
     pub fn section_untitled(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2678,7 +2478,6 @@ impl<'a, 'b> SectionStack<'a, 'b> {
         self.section(key, "", build)
     }
 
-    /// 声明一个带标题及右侧尾随槽位（计数徽标、操作按钮、折叠触发器等）的通用内容分节。
     pub fn section_with_header(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2724,7 +2523,6 @@ impl<'a, 'b> SectionStack<'a, 'b> {
         node
     }
 
-    /// 在分节栈内插入一个受控自定义独立区块（与相邻分节保持 `density.section_gap()`）。
     pub fn custom_block(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2735,10 +2533,6 @@ impl<'a, 'b> SectionStack<'a, 'b> {
 }
 
 impl<'a> ViewBuilder<'a> {
-    /// 声明 Win11 可读限宽内容列（最大宽度钳制在 [`unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH`] = 1000px）。
-    ///
-    /// 在宽视口（如 1440p / 4K / 超宽屏）下将表单与设置卡片列宽钳制在 `1000px`，
-    /// 避免标题与右侧行内控件被无限拉扯；在窄视口下 `width: 100%` 自动收缩至可用宽度。
     pub fn readable_column(&mut self, key: u64, gap: f32, build: impl FnOnce(&mut Self)) -> NodeId {
         self.readable_column_with_max_width(
             key,
@@ -2748,10 +2542,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明自定义最大宽度的可读限宽内容列。
-    ///
-    /// 宽视口下宽度被钳制在 `max_width`（非负有限值，非有限值时回退至 `READABLE_FORM_MAX_WIDTH`），
-    /// 窄视口下 `width: 100%` 自动收缩至父容器可用宽度。
     pub fn readable_column_with_max_width(
         &mut self,
         key: u64,
@@ -2773,9 +2563,6 @@ impl<'a> ViewBuilder<'a> {
         self.container(key, desc, build)
     }
 
-    /// 声明 Win11 语义化设置页面容器（`1000px` 限宽内容列 + `32px` 跨节间距）。
-    ///
-    /// 下游通过闭包参数 [`SettingsPage`] 依次挂载分节与卡片组，无需手写任何像素间距。
     pub fn settings_page(
         &mut self,
         key: u64,
@@ -2791,9 +2578,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明自定义最大宽度的 Win11 语义化设置页面容器（按 `max_width` 限宽 + 强制 `32px` 跨节间距）。
-    ///
-    /// 供需要覆盖默认 `1000px` 可读限宽的设置宿主与内部子页入口使用；内部强制锁定 `SETTINGS_SECTION_GAP`。
     pub fn settings_page_with_width(
         &mut self,
         key: u64,
@@ -2811,7 +2595,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明带页面大标题（`28px SemiBold`）的 Win11 语义化设置页面容器。
     pub fn settings_page_with_title(
         &mut self,
         key: u64,
@@ -2837,7 +2620,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明跨场景通用分节栈容器（[`SectionStack`]），按单源 [`SectionDensity`] 锁定跨节、标题下与项间垂直间距。
     pub fn section_stack(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2851,7 +2633,6 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 声明 Win11 语义化同节设置卡片组容器（[`SettingsCardGroup`]，内置 `3px` 外框间距）。
     pub fn settings_card_group(
         &mut self,
         key: u64,
@@ -2867,8 +2648,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// crate 内部 Win11 规范设置分节构造器（外部统一通过 [`SettingsPage::section`] 入口构造，
-    /// 编译期保证父列恒为 `SETTINGS_SECTION_GAP`）。
     pub(crate) fn settings_section(
         &mut self,
         key: u64,
@@ -2909,7 +2688,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// crate 内部带自定义尾随头槽位的 Win11 设置分节构造器。
     pub(crate) fn settings_section_with_header(
         &mut self,
         key: u64,
@@ -2961,7 +2739,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// crate 内部复合子分节构造器（外层标题 + `8px` 留白 + 内层 `32px` 子设置页列）。
     pub(crate) fn settings_composite_section(
         &mut self,
         key: u64,
@@ -3002,9 +2779,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 声明 Win11 规范透明云母设置侧边栏外壳（标题 + 可选搜索区 + 可滚动导航列表）。
-    ///
-    /// 由 `unbound-ui` 统一托管内边距、纵向间距与滚动裁切，业务应用仅需注入标题、可选搜索框与导航条目。
     pub fn settings_sidebar_pane(
         &mut self,
         key: u64,
@@ -3044,7 +2818,6 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 声明 Win11 全权托管响应式设置页脚手架（`900px` 断点自动折叠侧栏为汉堡抽屉 + 自适应页边距 + 1000px 限宽内容列）。
     #[expect(clippy::too_many_arguments)]
     pub fn settings_page_scaffold(
         &mut self,
@@ -3068,12 +2841,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明带外置固定静态 Header 锚点槽位的 Win11 响应式设置页脚手架。
-    ///
-    /// 在右侧内容列顶部固定放置静态 Header（`flex_shrink = 0`），自动复用自适应水平页边距
-    ///（`SETTINGS_PAGE_PADDING_WIDE` / `SETTINGS_PAGE_PADDING_NARROW`）与居中阅读列
-    ///（`max_content_width`）约束，保证 Header 与下方内容阅读列左缘像素对齐，且严格位于
-    /// 滚动与转场容器外部、切页与滚动时均不位移。
     #[expect(clippy::too_many_arguments)]
     pub fn settings_page_scaffold_with_header(
         &mut self,
@@ -3134,13 +2901,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明与 [`SettingsCard`] 同视觉语汇的可折叠设置分组卡片（Win11 Expander）。
-    ///
-    /// - 头部行直接绑定 `key` 并标记为可交互命中区：包含左侧可选图标、标题/副标题与右侧
-    ///   [`FluentIcon::ChevronDown`]（展开）/[`FluentIcon::ChevronRight`]（折叠）矢量箭头；
-    ///   应用在 `reduce` 中监听 `AppEvent::Click { node, .. } if node == key` 即可切换 `expanded` 状态。
-    /// - 当 `expanded == true` 时在 1px 分隔线下渲染 [`SettingsCard`] 主体内容；
-    ///   当 `expanded == false` 时仅渲染头部行并隐藏主体内容。
     pub fn settings_expander(
         &mut self,
         key: u64,
@@ -3166,10 +2926,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明支持显式图标槽位（[`SettingsIconSlot`]）与任意自定义声明式子控件行的 Win11 折叠展开设置卡。
-    ///
-    /// 自动渲染 `68px` 头卡、全宽 `1px` 水平分隔线、子行 `59px` 左缩进、右侧 `45px` 双基线对齐、
-    /// 顶部 `[4,4,0,0]` / 底部 `[0,0,4,4]` 圆角衔接与 180ms 折叠展开动画。
     pub fn settings_expander_with_icon_slot(
         &mut self,
         key: u64,
@@ -3197,10 +2953,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明支持头部行尾嵌入式控件（如下拉框/开关）的 Win11 可折叠设置分组卡片。
-    ///
-    /// 宽屏下 `build_header_control` 位于标题与右侧 `32×32px` 折叠箭头之间（`4px` 安全间隙、无竖线，右缘对齐 `45px` 双基线）；
-    /// 窄宽（`< 440px`）下自动回流至标题下方，避免挤压标题文字。
     #[expect(clippy::too_many_arguments)]
     pub fn settings_expander_with_header_control(
         &mut self,
@@ -3228,7 +2980,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明支持显式图标槽位与头部内联控件的复合 Win11 折叠展开设置卡。
     #[expect(clippy::too_many_arguments)]
     pub fn settings_expander_with_header_control_and_icon_slot(
         &mut self,
@@ -3258,11 +3009,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明适用于紧凑浮层/侧栏（320~420dp）的可折叠设置分组卡片。
-    ///
-    /// 与 [`Self::settings_expander`] 共享展开动画与 WinUI 3 `ExpanderContentBackground` 表面层次，
-    /// 头部采用 40px 紧凑高度与 14px 水平内边距，展开体内部 [`SettingsCard`] 自动启用
-    /// [`SettingsCardDensity::Compact`]（16px 统一左右内边距与常规字重二级标签）。
     pub fn settings_expander_compact(
         &mut self,
         key: u64,
@@ -3433,8 +3179,6 @@ impl<'a> ViewBuilder<'a> {
             self.request_animation_demand(crate::AnimationDemand::Continuous);
         }
         if suppress_enclosing_flip {
-            // ADR-0129 / #1987：展开或折叠过渡期（含最终收敛落位帧）向所在 LayoutTransitionScope
-            // 注入显式互斥抑制信号，防止下方兄弟卡片逐帧下推与 FLIP 弹簧叠加产生二次滞后抖动。
             self.pending.push(crate::PendingWidget {
                 key: effective_key,
                 node: unbound_world::no_node(),
@@ -3447,16 +3191,11 @@ impl<'a> ViewBuilder<'a> {
         }
 
         let show_body = expanded || anim_progress > 0.001;
-        // 折叠态沿用外框悬停高亮；展开态外框锁定静息 `CARD_BORDER`，悬停/按下反馈严格限定于
-        // 折叠头底色与折叠头底部分隔线，保证展开体背景、内部分隔线与左/右/底外框零像素变化。
         let card_border_token = if !show_body && (is_hovered || is_pressed) {
             unbound_theme::Token::CARD_BORDER_HOVER
         } else {
             unbound_theme::Token::CARD_BORDER
         };
-        // 外层单一容器仅承载 1px 描边（无填充，走 `border_only` / `PrimType::Stroke` 路径）与 `[4,4,4,4]` 圆角，
-        // 开启 `NodeFlags::CLIP` 裁切头/体背景；布局层自动按 `border_width = 1.0` 将子容器内缩至外框内缘，
-        // 避免与子容器半透明薄纱发生双层叠加失真并消除头/体双边框 3px 暗带。
         let mut card_desc = RawNodeDesc::container()
             .column()
             .width(Dim::percent(100.0))
@@ -3646,8 +3385,6 @@ impl<'a> ViewBuilder<'a> {
 
             if show_body {
                 let header_divider_key = mix_key(key, 0xe49a_d170);
-                // 展开态悬停折叠头时同步加深折叠头底部分隔线（Light `#E5E5E5 -> #CCCCCC`），
-                // 按下或离开后恢复 `SETTINGS_CARD_DIVIDER`，展开体其余行分隔线不受影响。
                 let header_divider_desc = if is_hovered && !is_pressed {
                     DividerDesc::settings_card_rule()
                         .with_rule_token(unbound_theme::Token::CARD_BORDER_HOVER_BOTTOM)
@@ -3669,8 +3406,6 @@ impl<'a> ViewBuilder<'a> {
                     let clip_h = if measured_height > 1.0 {
                         (measured_height * anim_progress).max(1.0)
                     } else {
-                        // #1987：首次展开首帧尚未完成 `body_inner_key` 自然高度测量时，
-                        // 先以 0px 裁切壳挂载内部 flex_shrink=0 容器完成测量，避免首帧全展后再骤缩跳变。
                         0.0
                     };
                     clip_desc.height = Dim::px(clip_h);
@@ -3703,10 +3438,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 渲染标准的 28×28px 行尾 `···` 矢量图标按钮（`ButtonVariant::Subtle` + [`FluentIcon::MoreHorizontal`]）。
-    ///
-    /// - 点击该按钮将通过路由器精确命中 `trigger_key`（`AppEvent::Click { node, .. } if node == trigger_key`）；
-    /// - 当 `tooltip_or_label` 非空时自动声明按钮的无障碍名称语义（`Role::Button`）。
     pub fn overflow_menu_trigger(&mut self, trigger_key: u64, tooltip_or_label: &str) -> NodeId {
         let btn = ButtonDesc::label("")
             .variant(ButtonVariant::Subtle)
@@ -3728,14 +3459,6 @@ impl<'a> ViewBuilder<'a> {
         self.add_with_layout(trigger_key, layout, btn)
     }
 
-    /// 在根浮层容器绘制锚定于 `anchor_rect` 的标准 Win11 溢出菜单弹出层。
-    ///
-    /// - `items` 为空时直接返回 `None`；
-    /// - 复用 [`unbound_widgets::overlay::place_adaptive_popup`]（首选 [`Placement::BottomEnd`]）
-    ///   进行视口边界自动翻转与钳制，保证靠近右侧或底边时不溢出视口；
-    /// - 弹出层经由官方 [`Self::overlay_layer`] 登记至 [`crate::OverlayManager`]（`OverlayKind::Menu` /
-    ///   [`unbound_abi::LayerTier::TransientPopup`]），底板统一走 [`SurfaceChrome::overlay`]，
-    ///   每个可交互菜单项按索引确定性绑定 [`overflow_menu_item_key`]，点击即可精确命中。
     pub fn overflow_menu_popup(
         &mut self,
         trigger_key: u64,
@@ -3825,8 +3548,6 @@ impl<'a> ViewBuilder<'a> {
         }
         let effective_trigger_key = self.scoped_key(trigger_key);
         let mut entry = OverlayEntry::menu(effective_popup_key, effective_trigger_key, rect);
-        // 溢出菜单由调用方显式传入 `anchor_rect` 定位，且部分无头测试场景仅渲染弹层而不挂载触发器节点；
-        // 清除 `lifecycle_anchor` 防止 `OverlayManager::prune_anchors` 误裁。
         entry.lifecycle_anchor = None;
 
         let scroll_desc = RawNodeDesc::container()
@@ -4035,7 +3756,6 @@ impl<'a> ViewBuilder<'a> {
     }
 }
 
-/// 在溢出菜单主文案超过仲裁可读宽度时按字符估算尾端省略，保证与右侧统一快捷键列永不重叠。
 fn ellipsize_overflow_menu_label(text: &str, max_w: f32) -> String {
     if max_w <= 0.0 || text.is_empty() {
         return String::new();
@@ -4063,7 +3783,6 @@ fn ellipsize_overflow_menu_label(text: &str, max_w: f32) -> String {
     out
 }
 
-/// 溢出菜单行尾快捷键提示声明式适配器（委托至 [`emit_shortcut_hint`]，无热区穿透点击）。
 #[derive(Clone, Debug)]
 struct OverflowShortcutHintWidget(ShortcutHintDesc);
 
@@ -4288,7 +4007,7 @@ mod tests {
 
         struct AncestorHoverExpanderApp;
         impl Application for AncestorHoverExpanderApp {
-            type State = bool; // show_modal
+            type State = bool;
             fn init(&mut self, _: &mut AppContext) -> Self::State {
                 false
             }
@@ -4340,7 +4059,6 @@ mod tests {
             .expect("header Select should have layout rect");
         let center = select_rect.center();
 
-        // 1. 悬停在折叠卡头内部 Select 控件上：Select 为顶层 hovered，折叠卡头进入 hovered_ancestors。
         let _ = rt.pointer_move(center);
         let _ = rt.frame(0.016);
         assert_eq!(rt.context().hovered, Some(SELECT_KEY));
@@ -4349,7 +4067,6 @@ mod tests {
             "expander header must remain hovered when pointer is over its inline child control"
         );
 
-        // 2. 当模态浮层覆盖在卡片上方时，祖先悬停绝不穿透误亮底层折叠卡头。
         *rt.state_mut() = true;
         rt.invalidate();
         let _ = rt.frame(0.032);
@@ -4444,12 +4161,10 @@ mod tests {
         let mut rt = AppRuntime::new(SemanticSettingsApp, Vec2::new(1280.0, 900.0));
         let _ = rt.frame(0.0);
 
-        // 1. SettingsPage: 1000px 限宽 + 32px 分节间距
         let page_node = rt.world.get(rt.world.find_key(PAGE_KEY).unwrap()).unwrap();
         assert_eq!(page_node.desc.max_width, Dim::px(1000.0));
         assert_eq!(page_node.desc.gap_row, 32.0);
 
-        // 2. SettingsSection: 8px 节标题到首卡 + 3px 同节卡片组间距
         let sec1_node = rt.world.get(rt.world.find_key(SEC1_KEY).unwrap()).unwrap();
         assert_eq!(sec1_node.desc.gap_row, 8.0);
         let stack1_node = rt
@@ -4458,7 +4173,6 @@ mod tests {
             .unwrap();
         assert_eq!(stack1_node.desc.gap_row, 3.0);
 
-        // 3. 显式无图标行：左缩进 17px、普通设置卡片右对齐 17px、最小高 69px
         let iconless_row = rt
             .world
             .get(
@@ -4471,7 +4185,6 @@ mod tests {
         assert_eq!(iconless_row.desc.padding.right, 17.0);
         assert_eq!(iconless_row.desc.min_height, Dim::px(69.0));
 
-        // 4. 含开关 + L2 状态徽章卡：左起 17px 图标槽 + 最小高 70px
         let toggle_row = rt
             .world
             .get(
@@ -4483,7 +4196,6 @@ mod tests {
         assert_eq!(toggle_row.desc.padding.left, 17.0);
         assert_eq!(toggle_row.desc.min_height, Dim::px(70.0));
 
-        // 5. 钻入卡：69px 最小高 + 祖先悬停冒泡
         let drill_node = rt
             .world
             .get(rt.world.find_key(CARD_DRILL_KEY).unwrap())
@@ -4494,7 +4206,6 @@ mod tests {
             0
         );
 
-        // 6. SettingsExpander：单一外框 [4,4,4,4] + 1px 描边 + CLIP + 唯一 1px 头体分隔线 + 68px 头卡 + 50px 子行
         let exp_outer = rt
             .world
             .get(
@@ -4710,7 +4421,6 @@ mod tests {
         let mut rt = AppRuntime::new(TestApp, Vec2::new(1000.0, 700.0));
         rt.frame(0.0);
 
-        // 1. 侧栏对称消费 SETTINGS_SIDEBAR_PADDING_X = 12.0px
         let sb = rt
             .world
             .get(rt.world.find_key(SIDEBAR_KEY).unwrap())
@@ -4719,7 +4429,6 @@ mod tests {
         assert_eq!(sb.desc.padding.left, expected_pad);
         assert_eq!(sb.desc.padding.right, expected_pad);
 
-        // 2. 常规多行 SettingsCard 与 Compact Expander 均发射 SETTINGS_CARD_DIVIDER + Line + NO_AA
         for (label, div_key) in [
             ("multi-row card", mix_key(ROW_B_KEY, 0xd171de)),
             (
@@ -4759,12 +4468,10 @@ mod tests {
             );
         }
 
-        // 3. 通用 DividerDesc::rule() 仍保持 Token::DIVIDER 且不设 NO_AA
         let generic = DividerDesc::rule();
         assert_eq!(generic.rule_token, None);
         assert!(!generic.no_aa);
 
-        // 4. Compact Expander 同样收口为单外框
         let outer = rt
             .world
             .get(
@@ -4829,7 +4536,6 @@ mod tests {
             }
         }
 
-        // ---- A. 展开态：外框锁定静息 CARD_BORDER，仅折叠头底色与折叠头底部分隔线响应悬停 ----
         let mut rt = AppRuntime::new(HoverExpanderApp { expanded: true }, Vec2::new(640.0, 360.0));
         let _ = rt.frame(0.0);
 
@@ -4844,7 +4550,6 @@ mod tests {
             .widget_rect(header_divider_key)
             .expect("header divider rect");
 
-        // 1. 静态态外框无填充仅 1px 描边（走 PrimType::Stroke），避免与子容器半透明薄纱双层叠加。
         let outer_idle = rt.world.get(rt.world.find_key(outer_key).unwrap()).unwrap();
         assert_eq!(outer_idle.desc.fill, 0);
         assert_eq!(
@@ -4870,16 +4575,12 @@ mod tests {
             u32::from(unbound_theme::Token::CARD_BORDER.raw())
         );
 
-        // 子容器内缩于 1px 外框内缘，且头/体采用同心内圆角避免覆盖 1px 描边。
         assert!((idle_header_rect.origin.x - (idle_outer_rect.origin.x + 1.0)).abs() < 0.5);
         assert!((idle_header_rect.origin.y - (idle_outer_rect.origin.y + 1.0)).abs() < 0.5);
         assert!((idle_header_rect.size.x - (idle_outer_rect.size.x - 2.0)).abs() < 0.5);
         assert!((idle_body_rect.origin.x - (idle_outer_rect.origin.x + 1.0)).abs() < 0.5);
         assert!((idle_body_rect.size.x - (idle_outer_rect.size.x - 2.0)).abs() < 0.5);
 
-        // 2. 展开态悬停在头部卡片：物理尺寸严格 0x0px 零扩缩，外框锁定静息 CARD_BORDER，
-        //    折叠头切换 CARD_BG_HOVER 底色，折叠头底部分隔线加深为 CARD_BORDER_HOVER_BOTTOM，
-        //    展开体底色保持 EXPANDER_CONTENT_BG 且子行分隔线保持 SETTINGS_CARD_DIVIDER。
         let _ = rt.pointer_move(idle_header_rect.center());
         let _ = rt.frame(0.016);
 
@@ -4954,7 +4655,6 @@ mod tests {
             "expanded body inner row divider must remain resting SETTINGS_CARD_DIVIDER"
         );
 
-        // 3. 展开态按下折叠头：物理尺寸严格 0x0px，外框仍锁定 CARD_BORDER，折叠头切换 CARD_BG_PRESSED 底色，展开体零变化。
         let _ = rt.pointer_down(idle_header_rect.center(), crate::PointerButton::Left);
         let _ = rt.frame(0.032);
         let pressed_outer_rect = rt.widget_rect(outer_key).expect("pressed outer rect");
@@ -4980,7 +4680,6 @@ mod tests {
             "expanded pressed header must emit CARD_BG_PRESSED fill primitive"
         );
 
-        // 4. 松开并移离折叠头：底色与底部分隔线完整恢复静息态，无残留高亮。
         let _ = rt.pointer_up(idle_header_rect.center(), crate::PointerButton::Left);
         let _ = rt.pointer_move(Vec2::new(620.0, 340.0));
         let _ = rt.frame(0.048);
@@ -5002,7 +4701,6 @@ mod tests {
             u32::from(unbound_theme::Token::SETTINGS_CARD_DIVIDER.raw())
         );
 
-        // ---- B. 折叠态：沿用外框悬停描边 CARD_BORDER -> CARD_BORDER_HOVER ----
         let mut rt_collapsed = AppRuntime::new(
             HoverExpanderApp { expanded: false },
             Vec2::new(640.0, 360.0),
@@ -5234,21 +4932,18 @@ mod tests {
             .expect("iconless full-width content rect");
         let action_btn_rect = rt.widget_rect(ACTION_BTN_KEY).expect("header action rect");
 
-        // 1. 有图标双行全宽卡下行左缩进严格 59px（1px 边框 + 59px 内容槽内边距）。
         let icon_indent = icon_content_rect.origin.x - (icon_card_rect.origin.x + 1.0);
         assert!(
             (icon_indent - 59.0).abs() < 0.5,
             "expected 59px left indent with icon, got {icon_indent}"
         );
 
-        // 2. 无图标双行全宽卡下行左缩进严格 17px（1px 边框 + 17px 内容槽内边距）。
         let iconless_indent = iconless_content_rect.origin.x - (iconless_card_rect.origin.x + 1.0);
         assert!(
             (iconless_indent - 17.0).abs() < 0.5,
             "expected 17px left indent without icon, got {iconless_indent}"
         );
 
-        // 3. 相邻双行全宽卡的内容区右缘严格齐平，且头部操作按钮位于下行内容上方。
         assert!(
             (icon_content_rect.max().x - iconless_content_rect.max().x).abs() < 0.5,
             "adjacent full-width cards must align right edges"

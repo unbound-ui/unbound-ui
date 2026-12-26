@@ -1,14 +1,3 @@
-//! `PanelStack` 控件层综合集成契约测试（#2094 / ADR-0141）。
-//!
-//! 验证：
-//! 1. `PointerModifiers` 经 `WidgetReduceCtx.modifiers` 透传而不破坏 `PointerDown` 签名；
-//! 2. `PanelStackState` 常规折叠、`Alt + Left Click` 双态 Solo/严格反转、锚定面板排除、
-//!    `exclusive_mode` 双向联动、`4.0dp` 拖拽防误触、`Esc` 零脏标取消与无损调和；
-//! 3. `PanelStackHeaderWidget` 24 态图元数恒定、M2 chevron (`StateMorph` + `Quarter90`)、
-//!    M1 抓手、独立 `FocusNode` 与 `REORDERABLE_ITEM` 键盘命令无头行为；
-//! 4. `PanelStackLabels` 7 语种全覆盖与覆写、`build_panel_stack_context_menu` 固定分区与
-//!    `MenuItem::switch` (`keep_open = true`) 契约。
-
 use unbound_anim::{
     IconMotionOverride, IconMotionProfile, IconMotionSpec, IconMotionTier, MotionPolicy,
     RotationDirection, RotationExemption,
@@ -97,17 +86,14 @@ fn pointer_modifiers_route_alt_left_click_through_reduce_ctx() {
 #[test]
 fn panel_stack_state_lossless_reconcile_and_keyboard_reorder_live_region() {
     let items = demo_items();
-    // 模拟旧持久化快照包含已移除面板 "legacy" 与自定义顺序
     let persisted_order = LinearOrderOverlay::from_item_ids(["materials", "legacy", "scene"]);
     let mut state = PanelStackState::from_persisted(persisted_order, Default::default(), false);
     assert!(!state.is_dirty());
 
     let visible = state.sync_items(&items);
-    // 渲染投影跳过已移除的 "legacy"，并按源码顺序自动追加新增面板
     assert_eq!(visible, vec!["materials", "scene", "inspector", "status"]);
     assert!(state.has_custom_order(&items));
 
-    // 键盘 REORDER_MOVE_UP 将 "scene" 从第 2 位上移至第 1 位，生成 LiveRegion 播报
     let labels = PanelStackLabels::for_locale(Locale::ZhCn);
     assert!(state.reorder_keyboard("scene", ReorderMoveDirection::Up, true, &items, &labels));
     assert_eq!(
@@ -121,10 +107,8 @@ fn panel_stack_state_lossless_reconcile_and_keyboard_reorder_live_region() {
     assert!(announcement.contains('1'));
     assert!(state.is_dirty());
 
-    // 不可拖拽的锚定面板拒绝键盘重排
     assert!(!state.reorder_keyboard("status", ReorderMoveDirection::Up, true, &items, &labels));
 
-    // Reset Panel Order 恢复源码默认顺序
     assert!(state.apply_menu_action(PanelStackMenuAction::ResetOrder, "scene", &items));
     assert_eq!(
         state.ordered_ids(&items),
@@ -139,7 +123,6 @@ fn context_menu_composition_switch_keep_open_and_seven_locales() {
     let mut state = PanelStackState::new();
     state.sync_items(&items);
 
-    // 1. 7 语种全覆盖 + 覆写能力
     for locale in Locale::ALL {
         let labels = PanelStackLabels::for_locale(locale);
         assert!(!labels.expand_all.is_empty());
@@ -149,14 +132,12 @@ fn context_menu_composition_switch_keep_open_and_seven_locales() {
         assert!(!labels.shortcut_drag_reorder.is_empty());
     }
 
-    // 2. 含宿主追加项时的固定分区与开关胶囊契约
     let ctx = state.menu_context("scene", true, &items);
     let mut custom_labels = PanelStackLabels::for_locale(Locale::EnUs);
     custom_labels.expand_all = "Open All Sections".to_owned();
     let host_items = vec![MenuItem::action("Focus Selection").with_id("host.focus_selection")];
 
     let menu = build_panel_stack_context_menu(&ctx, &custom_labels, host_items);
-    // 期望结构：[host.focus_selection, sep, expand_all, collapse_all, sep, exclusive(switch), reset(disabled)]
     assert_eq!(menu.len(), 7);
     assert_eq!(
         menu[0].id.as_ref().map(|id| id.as_str()),
@@ -184,9 +165,8 @@ fn context_menu_composition_switch_keep_open_and_seven_locales() {
         menu[6].id.as_ref().map(|id| id.as_str()),
         Some(PANEL_STACK_MENU_RESET_ORDER)
     );
-    assert!(menu[6].disabled); // 无自定义排序时禁用
+    assert!(menu[6].disabled);
 
-    // 3. 无宿主项且 allow_reorder=false 时，无首部分隔符且隐藏 Reset Panel Order
     let ctx_no_reorder = state.menu_context("scene", false, &items);
     let menu_no_reorder = build_panel_stack_context_menu(&ctx_no_reorder, &custom_labels, vec![]);
     assert!(!menu_no_reorder[0].separator);
@@ -207,7 +187,6 @@ fn header_widget_icon_motion_tiers_and_focus_context() {
         .with_drag_handle_visibility(DragHandleVisibility::OnHover)
         .with_position_in_set(1, 3);
 
-    // 正常启用态：chevron 走 M2 StateMorph + Quarter90，且标题栏不再渲染 6 点拖拽抓手图标
     let out = emit_panel_stack_header(77, &header, rect, ControlState::default(), &[]);
     assert_eq!(out.icons.len(), 1);
     assert!(
@@ -241,7 +220,6 @@ fn header_widget_icon_motion_tiers_and_focus_context() {
         RotationExemption::Quarter90
     );
 
-    // 悬停态与 DragHandleVisibility::Always 均不渲染抓手图标；with_surface_bg(false) 保持图元数恒定
     let hovered_out = emit_panel_stack_header(
         77,
         &header
@@ -258,7 +236,6 @@ fn header_widget_icon_motion_tiers_and_focus_context() {
     assert_eq!(hovered_out.icons.len(), 1);
     assert_eq!(hovered_out.primitives.len(), out.primitives.len());
 
-    // 禁用态全部图标动效降级为 M0
     let disabled_out = emit_panel_stack_header(
         77,
         &header,
@@ -275,7 +252,6 @@ fn header_widget_icon_motion_tiers_and_focus_context() {
         IconMotionTier::M0
     );
 
-    // FocusNode 激活 REORDERABLE_ITEM 上下文
     assert!(out.focus_emits.iter().any(|emit| {
         matches!(
             emit,
@@ -283,7 +259,6 @@ fn header_widget_icon_motion_tiers_and_focus_context() {
         )
     }));
 
-    // 键盘命令路由：REORDER_MOVE_TOP 与 Esc 取消
     let mut h_state = PanelStackHeaderState::default();
     let ctx = WidgetReduceCtx::new(77);
     let top_cmd = WidgetInputEvent::Command {
@@ -320,7 +295,6 @@ fn pointer_drag_versus_click_and_motion_policy_convergence() {
     let mut state = PanelStackState::new();
     state.sync_items(&items);
 
-    // 位移小于 4.0dp 释放 -> 触发 Alt+Left Click Solo
     assert!(state.begin_header_press(
         "inspector",
         Vec2::new(12.0, 12.0),
@@ -351,7 +325,6 @@ fn pointer_drag_versus_click_and_motion_policy_convergence() {
     assert!(state.is_expanded(&items[1]));
     assert!(!state.is_expanded(&items[2]));
 
-    // 正常动效策略逐步收敛后进入 0-FPS 休眠
     let normal = MotionPolicy::normal();
     let mut steps = 0usize;
     while state.tick_with_policy(0.016, normal, &items).keep_animating {
@@ -380,7 +353,6 @@ fn header_widget_leading_icon_is_16px_centered_m0_and_preserves_balanced_chrome(
     let out = emit_panel_stack_header(88, &header, rect, ControlState::default(), &[]);
     assert_eq!(out.icons.len(), 2);
 
-    // 第 0 个为 12px 折叠 chevron（M2 Quarter90）
     let chevron = &out.icons[0];
     assert_eq!(chevron.source, IconSource::fluent(FluentIcon::ChevronRight));
     assert_eq!(chevron.options.size, Some(12.0));
@@ -391,7 +363,6 @@ fn header_widget_leading_icon_is_16px_centered_m0_and_preserves_balanced_chrome(
         IconMotionTier::M2
     );
 
-    // 第 1 个为 16px 前置业务图标（DuotonePreset::Star），垂直居中且严格 M0 静默
     let leading = &out.icons[1];
     assert_eq!(leading.source, IconSource::duotone(DuotonePreset::Star));
     assert_eq!(leading.options.size, Some(16.0));
@@ -412,12 +383,10 @@ fn header_widget_leading_icon_is_16px_centered_m0_and_preserves_balanced_chrome(
 fn header_chevron_visibility_policies_preserve_stable_shape() {
     let rect = Rect::new(0.0, 0.0, 260.0, PanelStackDensity::Balanced.header_height());
 
-    // 默认策略必须为 Always
     let default_header = PanelStackHeaderWidget::new("outline", "Outline", true);
     assert_eq!(default_header.chevron_visibility, ChevronVisibility::Always);
     assert_eq!(ChevronVisibility::default(), ChevronVisibility::Always);
 
-    // !collapsible 时两种策略箭头透明度均为 0.0
     for policy in [
         ChevronVisibility::Always,
         ChevronVisibility::OnHoverWhenExpanded,
@@ -430,7 +399,6 @@ fn header_chevron_visibility_policies_preserve_stable_shape() {
         assert_eq!(out.icons[0].options.opacity, 0.0);
     }
 
-    // Always 策略下可折叠面板在展开/折叠与各交互态下均为 1.0
     for expanded in [false, true] {
         for (phase, dragging) in [
             (PointerPhase::Idle, false),
@@ -455,7 +423,6 @@ fn header_chevron_visibility_policies_preserve_stable_shape() {
         }
     }
 
-    // OnHoverWhenExpanded：展开静息 0.0；展开悬停/按下/拖拽及折叠静息 1.0
     let on_hover_expanded_idle = emit_panel_stack_header(
         92,
         &PanelStackHeaderWidget::new("outline", "Outline", true)
@@ -513,7 +480,6 @@ fn header_chevron_visibility_policies_preserve_stable_shape() {
     );
     assert_eq!(on_hover_collapsed_idle.icons[0].options.opacity, 1.0);
 
-    // 24 态 Stable Shape 图元数恒定（expanded × phase × disabled × selected = 24，覆盖两种策略）
     let expected_prims = on_hover_expanded_idle.primitives.len();
     let expected_icons = on_hover_expanded_idle.icons.len();
     let mut states_checked = 0usize;

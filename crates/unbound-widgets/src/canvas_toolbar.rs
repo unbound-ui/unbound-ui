@@ -1,9 +1,3 @@
-//! 浮动画布工具栏（CanvasToolbar）：工具选择、缩放与自适应画布。
-//!
-//! 工具栏刻意设计为单*行*互斥工具加缩放读数。可滚动或嵌套的工具面板每次都需二次查找；
-//! 单行布局只需记忆一次。底板材质统一经由 [`crate::surface_chrome::SurfaceChrome::overlay`]
-//! 解析并响应全局 `SurfaceStyle` 与高对比/无透明降级，可通过 [`build_canvas_toolbar_overlay`]
-//! 挂载至非阻断 `OverlaySurface::floating_chrome` 浮层通道并接入分层避让。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -23,50 +17,31 @@ use crate::switch::CONTROL_LAYER;
 use crate::tooltip::TooltipDesc;
 use crate::{ControlState, OverlaySurface, WidgetOutput};
 
-/// 工具栏高度。收口为方案 A `36.0dp` 单行紧凑悬浮工具岛标准。
 pub const TOOLBAR_HEIGHT: f32 = 36.0;
-/// 单个工具按钮尺寸。收口为 `28 × 28dp` 幽灵图标按钮。
 pub const TOOL_BUTTON: f32 = 28.0;
-/// 按钮间距。对齐 WinUI CommandBar 分组间距 4。
 pub const TOOL_GAP: f32 = 4.0;
-/// 缩放读数区域宽度。
 pub const ZOOM_WIDTH: f32 = 72.0;
-/// 工具栏背后的默认模糊半径。
 pub const TOOLBAR_BLUR: f32 = 16.0;
-/// 缩放比例上下限。
 pub const ZOOM_RANGE: (f32, f32) = (0.05, 64.0);
 
-/// 浮动工具栏圆角。对齐 WinUI `OverlayCornerRadius = 8`（浮层容器）。
 const TOOLBAR_RADIUS: f32 = 8.0;
-/// 按钮与缩放读数圆角。对齐 WinUI `ControlCornerRadius = 4`。
 const BUTTON_RADIUS: f32 = 4.0;
-/// 分隔线上下留白（`36 - 10 * 2 = 16dp` 竖分割线高度）。
 const SEPARATOR_MARGIN: f32 = 10.0;
-/// 选中态底部 Accent 指示条高度（`2px`）。
 const ACTIVE_INDICATOR_HEIGHT: f32 = 2.0;
-/// 选中态底部 Accent 指示条水平内缩。
 const ACTIVE_INDICATOR_INSET_X: f32 = 6.0;
 
-/// 画布工具类型。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CanvasTool {
-    /// 拾取与变换。
     #[default]
     Select,
-    /// 平移视口。
     Hand,
-    /// 绘制框架。
     Frame,
-    /// 绘制路径。
     Pen,
-    /// 连接两个端口。
     Connect,
-    /// 放置文本。
     Text,
 }
 
 impl CanvasTool {
-    /// 按工具栏顺序列出的所有工具。
     pub const ALL: [Self; 6] = [
         Self::Select,
         Self::Hand,
@@ -76,7 +51,6 @@ impl CanvasTool {
         Self::Text,
     ];
 
-    /// 工具名称。
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -89,7 +63,6 @@ impl CanvasTool {
         }
     }
 
-    /// 键盘快捷键。
     #[must_use]
     pub const fn shortcut(self) -> &'static str {
         match self {
@@ -102,7 +75,6 @@ impl CanvasTool {
         }
     }
 
-    /// 对应的命令目录标识（供托管 ToolTip 动态求值快捷键）。
     #[must_use]
     pub fn command_id(self) -> CommandId {
         let id = match self {
@@ -116,7 +88,6 @@ impl CanvasTool {
         CommandId::new(id)
     }
 
-    /// 对应的强类型快捷键展示规格。
     #[must_use]
     pub fn shortcut_spec(self) -> ShortcutDisplaySpec {
         let ch = match self {
@@ -131,31 +102,20 @@ impl CanvasTool {
     }
 }
 
-/// 画布工具栏单个工具按钮的托管工具提示元数据。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CanvasToolTooltipMeta {
-    /// 对应的画布工具。
     pub tool: CanvasTool,
-    /// 按钮锚点矩形。
     pub anchor: Rect,
-    /// 关联命令标识。
     pub command_id: CommandId,
-    /// 展示文案。
     pub label: &'static str,
-    /// 强类型快捷键展示规格。
     pub shortcut: ShortcutDisplaySpec,
 }
 
-/// 工具栏描述符。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CanvasToolbarDesc {
-    /// 工具栏浮动所在的视口。
     pub viewport: Rect,
-    /// 距底部边缘的距离。
     pub bottom_margin: f32,
-    /// 背景模糊半径；`0.0` 表示禁用。
     pub backdrop_blur: f32,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
@@ -170,7 +130,6 @@ impl CanvasToolbarDesc {
         }
     }
 
-    /// 工具栏总宽度。
     #[must_use]
     pub fn width(&self) -> f32 {
         let tools = CanvasTool::ALL.len() as f32;
@@ -178,7 +137,6 @@ impl CanvasToolbarDesc {
         8.0 * 2.0 + tools * TOOL_BUTTON + (tools - 1.0) * TOOL_GAP + separator + ZOOM_WIDTH
     }
 
-    /// 工具栏矩形区域（视口窄于工具栏总宽时自动钳制宽度，防止左右越界）。
     #[must_use]
     pub fn rect(&self) -> Rect {
         let clamped_w = self.width().min(self.viewport.width().max(0.0));
@@ -190,7 +148,6 @@ impl CanvasToolbarDesc {
         )
     }
 
-    /// 单个工具的按钮矩形。
     #[must_use]
     pub fn tool_rect(&self, tool: CanvasTool) -> Rect {
         let index = CanvasTool::ALL
@@ -205,7 +162,6 @@ impl CanvasToolbarDesc {
         )
     }
 
-    /// 为指定画布工具生成托管 ToolTip 元数据（供 `ManagedTooltip` / `ViewBuilder` 消费）。
     #[must_use]
     pub fn tool_tooltip_meta(&self, tool: CanvasTool) -> CanvasToolTooltipMeta {
         CanvasToolTooltipMeta {
@@ -217,7 +173,6 @@ impl CanvasToolbarDesc {
         }
     }
 
-    /// 为指定画布工具生成带一等快捷键槽位的 [`TooltipDesc`]。
     #[must_use]
     pub fn tool_tooltip_desc(&self, tool: CanvasTool) -> TooltipDesc {
         TooltipDesc::labeled(self.tool_rect(tool), self.viewport, tool.label())
@@ -225,7 +180,6 @@ impl CanvasToolbarDesc {
             .with_shortcut(tool.shortcut_spec())
     }
 
-    /// 返回全部 6 个画布工具的托管 ToolTip 元数据列表。
     #[must_use]
     pub fn all_tool_tooltip_metas(&self) -> [CanvasToolTooltipMeta; 6] {
         [
@@ -238,7 +192,6 @@ impl CanvasToolbarDesc {
         ]
     }
 
-    /// 位于分隔符右侧的缩放读数区域。
     #[must_use]
     pub fn zoom_rect(&self) -> Rect {
         Rect::new(
@@ -249,18 +202,12 @@ impl CanvasToolbarDesc {
         )
     }
 
-    /// 位于缩放读数左半部分的自适应按钮。
-    ///
-    /// 宽度对齐 WinUI `AppBarButton` 的 32 × 32；高度随缩放读数撑满工具栏内高。
     #[must_use]
     pub fn fit_rect(&self) -> Rect {
         let zoom = self.zoom_rect();
         Rect::new(zoom.origin.x, zoom.origin.y, TOOL_BUTTON, zoom.size.y)
     }
 
-    /// 分隔线。
-    ///
-    /// WinUI `AppBarSeparatorMargin = 2,8,2,8`：上下各留 8，宽度 1。
     #[must_use]
     pub fn separator_rect(&self) -> Rect {
         let last = self.tool_rect(CanvasTool::ALL[CanvasTool::ALL.len() - 1]);
@@ -272,13 +219,11 @@ impl CanvasToolbarDesc {
         )
     }
 
-    /// 构造参与分层避让求解（[`AvoidanceLayerId::CHROME`]）的避让描述符。
     #[must_use]
     pub fn avoidance_item(&self, node: u64, priority: i32) -> AvoidanceItem {
         AvoidanceItem::movable(node, AvoidanceLayerId::CHROME, priority, self.rect())
     }
 
-    /// 结合视口级分层避让求解器与额外排除矩形求解最终浮动矩形。
     #[must_use]
     pub fn resolved_rect_avoiding(&self, node: u64, exclusions: &[Rect]) -> Rect {
         let desired = self.rect();
@@ -306,12 +251,9 @@ impl CanvasToolbarDesc {
     }
 }
 
-/// 工具栏状态。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CanvasToolbarState {
-    /// 当前激活的工具。
     pub active: CanvasTool,
-    /// 当前缩放倍率。
     pub zoom: f32,
 }
 
@@ -324,42 +266,31 @@ impl CanvasToolbarState {
         }
     }
 
-    /// 切换工具。
     pub fn set_tool(&mut self, tool: CanvasTool) {
         self.active = tool;
     }
 
-    /// 按倍率缩放，并限制在 [`ZOOM_RANGE`] 内。
     pub fn zoom_by(&mut self, factor: f32) -> f32 {
         self.zoom = (self.zoom * factor).clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
         self.zoom
     }
 
-    /// 缩放读数文本。
     #[must_use]
     pub fn zoom_label(&self) -> String {
         format!("{:.0}%", self.zoom * 100.0)
     }
 }
 
-/// 单个工具栏的发射结果。
 #[derive(Clone, Debug)]
 pub struct CanvasToolbarOutput {
-    /// 工具栏、按钮与字形。
     pub output: WidgetOutput,
-    /// 每个工具对应的命中区域。
     pub tools: Vec<(CanvasTool, HitRegion)>,
-    /// 缩放读数。
     pub zoom: HitRegion,
-    /// 自适应按钮。
     pub fit: HitRegion,
-    /// 启用模糊时的模糊请求。
     pub backdrop: Option<BackdropRequest>,
-    /// 工具栏矩形。
     pub rect: Rect,
 }
 
-/// 发射浮动工具栏。
 #[must_use]
 pub fn emit_canvas_toolbar(
     node: u64,
@@ -388,14 +319,9 @@ pub fn emit_canvas_toolbar(
             break;
         }
         let active = tool == state.active;
-        // 每个可见工具在池中恒定占据 2 个槽位（底板 + 2px 底部 Accent 指示条）：
-        // 选中态采用 `Token::PRIMARY_SOFT` 柔底 + `2px Token::PRIMARY` 底部指示条（禁用实心蓝填充），
-        // 非选中态保持透明幽灵底（悬停显现 `Token::HOVER`）与 0 透明度指示条，确保图元序列恒定不重排。
         let slot = if active {
             surface(button, BUTTON_RADIUS, Token::PRIMARY_SOFT, desc.z + 1)
         } else {
-            // 悬停底色对齐 WinUI `AppBarButtonBackgroundPointerOver`
-            // （`SubtleFillColorSecondary`，即 HOVER 令牌）。
             let mut wash = surface(button, BUTTON_RADIUS, Token::HOVER, desc.z + 1);
             wash.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
                 wash.depth_u16(),
@@ -440,7 +366,6 @@ pub fn emit_canvas_toolbar(
         if !tools.is_empty() && sep_r.origin.x >= rect.origin.x + 8.0 {
             primitives.push(surface(sep_r, 0.0, Token::OUTLINE, desc.z + 1));
         }
-        // 缩放读数是一枚控件表面：`ControlFillColorDefault` + `ControlCornerRadius = 4`。
         primitives.push(surface(
             zoom_r,
             BUTTON_RADIUS,
@@ -492,14 +417,11 @@ pub fn emit_canvas_toolbar(
             .with_cursor(CursorKind::Pointer),
         fit: HitRegion::new(node ^ 2, CONTROL_LAYER, u32::from(desc.z), desc.fit_rect())
             .with_cursor(CursorKind::Pointer),
-        // 背板模糊统一由 `SurfaceChrome::overlay` 按全局 `SurfaceStyle` 解析，不再手写独立请求。
         backdrop: None,
         rect,
     }
 }
 
-/// 将 `CanvasToolbar` 挂载为非阻断 [`OverlaySurface`]（`OverlayKind::FloatingChrome` /
-/// `LayerTier::GlobalIsland`），底板统一经由 `SurfaceChrome::overlay` 解析。
 #[must_use]
 pub fn build_canvas_toolbar_overlay(
     node: u64,
@@ -511,7 +433,6 @@ pub fn build_canvas_toolbar_overlay(
     build_canvas_toolbar_overlay_avoiding(node, desc, state, glyphs, control, &[])
 }
 
-/// 将 `CanvasToolbar` 挂载为非阻断 [`OverlaySurface`] 并结合分层避让避开给定排除矩形。
 #[must_use]
 pub fn build_canvas_toolbar_overlay_avoiding(
     node: u64,
@@ -721,7 +642,6 @@ mod tests {
             .expect("CanvasToolbar overlay must carry SurfaceChrome::overlay");
         assert_eq!(chrome.role, SurfaceRole::Overlay);
 
-        // Acrylic / Translucent / Solid / Flat 及高对比度降级均一致响应。
         let mut acrylic = SceneCollector::default();
         acrylic.set_surface_context(SurfaceContext {
             theme: ThemeKind::Dark,
@@ -766,7 +686,6 @@ mod tests {
         assert!(hc.backdrops.is_empty());
         assert_eq!(hc.primitives[0].opacity(), 1.0);
 
-        // 分层避让：避开与工具栏重叠的底部排除区。
         let blocker = desc.rect();
         let avoided = build_canvas_toolbar_overlay_avoiding(
             6,
@@ -798,7 +717,6 @@ mod tests {
         state.set_tool(CanvasTool::Pen);
         let emitted = emit_canvas_toolbar(6, &desc, &state, &[], ControlState::default());
 
-        // 浮岛阴影严格对齐 `OverlayElevationTier::Island` (`20.0dp`)。
         assert_eq!(
             emitted.output.surfaces[0].elevation_shadow,
             OverlayElevationTier::Island.shadow_radius()
@@ -808,7 +726,6 @@ mod tests {
         assert_eq!(pen_rect.width(), 28.0);
         assert_eq!(pen_rect.height(), 28.0);
 
-        // 选中工具底板使用 `Token::PRIMARY_SOFT` 柔底，禁用实心 `Token::PRIMARY` 填充。
         let pen_bg = emitted
             .output
             .primitives
@@ -823,7 +740,6 @@ mod tests {
         assert_eq!(pen_bg.fill_token_or_uv, u32::from(Token::PRIMARY_SOFT.raw()));
         assert_ne!(pen_bg.fill_token_or_uv, u32::from(Token::PRIMARY.raw()));
 
-        // 选中工具底部携带 `2.0dp` 高的 `Token::PRIMARY` Accent 指示条，且不透明度为 1.0。
         let active_bar = emitted
             .output
             .primitives
@@ -839,7 +755,6 @@ mod tests {
             "indicator bar must align with bottom of active tool button"
         );
 
-        // 切换选中工具时图元总数严格恒定。
         let mut other_state = CanvasToolbarState::new(1.0);
         other_state.set_tool(CanvasTool::Select);
         let other_emitted =

@@ -1,9 +1,3 @@
-//! 内置 UI DevTools 宿主集成（[`AppRuntime`] 的 DevTools / Inspector 面板与独立窗口路由）。
-//!
-//! 将停靠/独立 DevTools 面板的生命周期、视口切分、热区命中、指针/滚轮/键盘/文本输入拦截、
-//! 右键上下文菜单动作、独立窗口帧发射与按键转译收敛为独立子模块，减轻 `lib.rs` 体积并支持
-//! 纯 CPU 单元测试覆盖。
-
 use unbound_gpu::atlas::AtlasUpload;
 use unbound_gpu::data::{CLIP_NONE, GpuClipNode, GpuPrimitiveInstance};
 use unbound_input::{CursorKind, PointerButton};
@@ -26,23 +20,16 @@ pub(crate) use unbound_devtools::{
     DEVTOOLS_STYLE_FILTER_FOCUS_ID, DEVTOOLS_VRAM_SEARCH_FOCUS_ID,
 };
 
-/// DevTools 聚焦分割条的规范导航键语义（由 `devtools_input_host` 从输入层转译而来）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DevToolsSplitterKey {
-    /// 复位默认尺寸或分割比（`Home` / `Enter` 且未按 `Shift`）。
     Reset,
-    /// 向左调节。
     Left,
-    /// 向右调节。
     Right,
-    /// 向上调节。
     Up,
-    /// 向下调节。
     Down,
 }
 
 impl<A: Application> AppRuntime<A> {
-    /// 独立 DevTools 窗口当前是否允许启用平台 IME。
     #[must_use]
     pub fn is_devtools_undocked_ime_allowed(&self) -> bool {
         self.devtools_undocked_focus.window_active()
@@ -51,7 +38,6 @@ impl<A: Application> AppRuntime<A> {
                 .is_ime_allowed(&self.devtools_undocked_focus_tree)
     }
 
-    /// 同步独立 DevTools 窗口的激活态（保留逻辑焦点，绝不 `blur()`）。
     pub fn set_devtools_undocked_window_focused(&mut self, focused: bool) {
         let _ = self.devtools_undocked_focus.set_window_active(focused);
         if !focused {
@@ -61,7 +47,6 @@ impl<A: Application> AppRuntime<A> {
         self.sync_devtools_focus_mirrors();
     }
 
-    /// 返回当前 DevTools（停靠或独立窗）在 `FocusManager` 中登记的聚焦节点。
     #[must_use]
     pub(crate) fn devtools_focus_target(&self) -> Option<unbound_input::FocusId> {
         if !self.inspector.enabled() {
@@ -75,20 +60,17 @@ impl<A: Application> AppRuntime<A> {
         focused.filter(|id| unbound_devtools::is_devtools_focus_id(*id))
     }
 
-    /// 判断 DevTools 面板或任一子输入框当前是否持有焦点。
     #[must_use]
     pub(crate) fn devtools_panel_has_focus(&self) -> bool {
         self.devtools_focus_target().is_some()
     }
 
-    /// 判断 DevTools 的任一搜索/过滤文本框当前是否聚焦。
     #[must_use]
     pub(crate) fn is_devtools_text_input_focused(&self) -> bool {
         self.devtools_focus_target()
             .is_some_and(unbound_devtools::is_devtools_text_input_focus_id)
     }
 
-    /// 通过 `FocusManager` 统一更新 DevTools 焦点，并单向镜像到 `DevToolsState` 渲染字段。
     pub(crate) fn set_devtools_focus(
         &mut self,
         target: Option<unbound_input::FocusId>,
@@ -105,9 +87,6 @@ impl<A: Application> AppRuntime<A> {
                             cause,
                         );
                     } else {
-                        // 目标节点尚未写入当前帧 `FocusTree`（例如首次开启停靠面板）：
-                        // 仅登记 `PendingFocus`，交由本帧 `merge_devtools_panel_output` 回放
-                        // `FocusPayload` 后统一 `reconcile` 兑现。
                         self.focus.request_focus(id, cause);
                     }
                 }
@@ -139,7 +118,6 @@ impl<A: Application> AppRuntime<A> {
         self.sync_devtools_focus_mirrors();
     }
 
-    /// 将 `FocusManager` 中的单一焦点真相源单向同步至 `DevToolsState` 渲染字段（仅用于面板绘制）。
     pub(crate) fn sync_devtools_focus_mirrors(&mut self) {
         let target = self.devtools_focus_target();
         let dt = self.inspector.devtools_mut();
@@ -157,25 +135,21 @@ impl<A: Application> AppRuntime<A> {
 }
 
 impl<A: Application> AppRuntime<A> {
-    /// DevTools 检查器状态。
     #[must_use]
     pub const fn inspector(&self) -> &Inspector {
         &self.inspector
     }
 
-    /// 可变访问检查器，供外壳侧接线使用（例如菜单项）。
     pub fn inspector_mut(&mut self) -> &mut Inspector {
         self.mark(DirtyFlags::PAINT);
         &mut self.inspector
     }
 
-    /// 返回当前生效的 UI DevTools 内置策略。
     #[must_use]
     pub const fn devtools_policy(&self) -> unbound_devtools::DevToolsPolicy {
         self.devtools_policy
     }
 
-    /// 设置 UI DevTools 内置策略；受 `host_capabilities.devtools` 硬门控，切为 `Disabled` 时自动关闭面板、审查拦截锁与爆炸视图。
     pub fn set_devtools_policy(&mut self, policy: unbound_devtools::DevToolsPolicy) {
         let effective = if self.host_capabilities.devtools {
             policy
@@ -207,11 +181,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 统一处理 DevTools 发起的节点区域截图与失败 Toast 反馈。
-    ///
-    /// 保留 `world.find_key(key)` 为第一优先级；对非 `UiWorld` 回退投影树节点（ADR-0074 §3），
-    /// 回退从当前 `DevToolsSnapshot` / `selected_detail` / `Semantics` 提取 `border_rect` 与
-    /// `clip_rect` 并复用 `request_region_screenshot_with_clip_state(...)`。
     fn trigger_devtools_node_screenshot(
         &mut self,
         target_key: Option<u64>,
@@ -242,9 +211,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 按当前 DevTools 开关与顶层面板同步 `TelemetryConsumer::DevToolsPerf` 消费者与控制台订阅守卫。
-    ///
-    /// 严守 ADR-0103：切入 `DevToolsPanel::Frame` 绝不激活 `TelemetryConsumer::DevToolsPerf`。
     pub(super) fn sync_devtools_perf_consumer(&mut self) {
         let active = self.inspector.enabled()
             && self.inspector.devtools().active_panel
@@ -254,7 +220,6 @@ impl<A: Application> AppRuntime<A> {
         self.sync_devtools_console_subscriber();
     }
 
-    /// 独立 `Frame` 面板激活守卫（与 `TelemetryConsumer::DevToolsPerf` 严格解耦，ADR-0103）。
     #[must_use]
     pub const fn is_frame_panel_active(&self) -> bool {
         self.inspector.enabled()
@@ -264,14 +229,10 @@ impl<A: Application> AppRuntime<A> {
             )
     }
 
-    /// 设置或清除控制面 `render_set_diagnostic_mode` 驱动的主视口实时诊断模式覆盖。
     pub fn set_mcp_live_diagnostic_mode(&mut self, mode: Option<unbound_gpu::DiagnosticViewMode>) {
         self.mcp_live_diagnostic_mode = mode;
     }
 
-    /// 计算当前应作用于实时主视口的诊断叠加视图模式：
-    /// 优先尊重控制面显式下发的非 `Normal` 实时覆盖；否则仅在 DevTools 开启、`Frame` 面板激活且显式选择
-    /// `LiveViewport` 时生效，关闭 DevTools、切回 `Normal`、切离 `Frame` 或切回冻结画布时自动归零。
     #[must_use]
     pub const fn desired_live_diagnostic_mode(&self) -> unbound_gpu::DiagnosticViewMode {
         if let Some(mode) = self.mcp_live_diagnostic_mode {
@@ -289,7 +250,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 按独立 `frame_panel_active` 守卫将 `RenderCaptureStore` 投影挂载进 [`unbound_devtools::DevToolsSnapshot`]。
     pub(crate) fn populate_frame_snapshot(
         &mut self,
         snapshot: &mut unbound_devtools::DevToolsSnapshot,
@@ -364,7 +324,6 @@ impl<A: Application> AppRuntime<A> {
         snapshot.frame_preview_slots = self.last_bound_frame_preview_slots;
     }
 
-    /// 统一解析单个预览槽位逻辑绑定对应的宿主 `vk::ImageView` 与目标标识键（Docked 与 Undocked 双路径共享）。
     fn resolve_preview_slot_view(
         &mut self,
         renderer: &mut unbound_gpu::Renderer,
@@ -404,7 +363,6 @@ impl<A: Application> AppRuntime<A> {
                 capture_id,
                 snapshot_index,
             } => {
-                // 冻结画布诊断叠加视图（非 Normal）：主槽按需走冻结场景离屏重放缓存。
                 let diag_mode = self.inspector.devtools().frame.texture.diagnostic_mode;
                 let frozen_diag_active = slot_index == 0
                     && diag_mode != unbound_gpu::DiagnosticViewMode::Normal
@@ -495,8 +453,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 停靠模式下为当前帧发射的双预览槽位 `[0..2]` 绑定瞬态外部纹理槽位并回填图元；
-    /// 失活或解绑时严格走 `wait_all_in_flight_and_unbind_preview`（严禁 `vkDeviceWaitIdle`）。
     pub fn prepare_docked_preview_slots(
         &mut self,
         renderer: &mut unbound_gpu::Renderer,
@@ -533,7 +489,6 @@ impl<A: Application> AppRuntime<A> {
         bound
     }
 
-    /// 独立窗口模式下解析双预览槽位 `[0..2]` 的宿主 `vk::ImageView`（与停靠路径 100% 行为对称）。
     pub fn resolve_undocked_preview_slots(
         &mut self,
         renderer: &mut unbound_gpu::Renderer,
@@ -551,18 +506,15 @@ impl<A: Application> AppRuntime<A> {
         [s0, s1]
     }
 
-    /// 重置宿主侧已绑定的 Frame 双预览槽缓存（在 `wait_all_in_flight_and_unbind_preview` 后调用）。
     pub fn clear_bound_frame_preview_slots(&mut self) {
         self.last_bound_frame_preview_slots = [None, None];
     }
 
-    /// 返回最近一帧记录的活跃自定义 3D 视口条目切片（供抓帧落库快照 Pixel History 元数据）。
     #[must_use]
     pub fn last_custom_viewports(&self) -> &[crate::CustomViewportFrameEntry] {
         &self.custom_viewport_last_entries
     }
 
-    /// 轮询并执行排队的 `Frame` 像素历史查询，更新缓存并触发 DevTools 重绘。
     pub fn poll_pending_frame_pixel_history(
         &mut self,
         renderer: &mut unbound_gpu::Renderer,
@@ -587,7 +539,6 @@ impl<A: Application> AppRuntime<A> {
         false
     }
 
-    /// 轮询并执行待处理的 `FrameExportPng` 私有目录落盘（`<runtime_base>/render-captures/<pid>/`，`0700`/`0600`）。
     pub fn poll_pending_frame_export(&mut self, renderer: &mut unbound_gpu::Renderer) -> bool {
         if !self.pending_frame_export {
             return false;
@@ -699,7 +650,6 @@ impl<A: Application> AppRuntime<A> {
         true
     }
 
-    /// 同步 `ConsoleLogStore` 订阅守卫生命周期：DevTools 打开时持有守卫，关闭时立即释放恢复零唤醒。
     pub(crate) fn sync_devtools_console_subscriber(&mut self) {
         if self.inspector.enabled() {
             let store = crate::console_capture::ConsoleLogStore::global();
@@ -714,9 +664,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 检查控制台日志仓库是否有新日志到达：
-    /// - 停靠且 DevTools 开启时仅标记 `mark_devtools_paint()`（零宿主布局/重建，ADR-0080）；
-    /// - 返回 `true` 表示有新日志（供独立 DevTools 窗口仅标脏自身，宿主零渲染）。
     pub fn poll_console_updates(&mut self) -> bool {
         if !self.inspector.enabled() {
             return false;
@@ -736,7 +683,6 @@ impl<A: Application> AppRuntime<A> {
         true
     }
 
-    /// 切换检查器 / UI DevTools 面板；返回新状态。若当前能力关闭或策略为 `Disabled`，保持关闭。
     pub fn toggle_inspector(&mut self) -> bool {
         if !self.host_capabilities.devtools || self.devtools_policy.is_disabled() {
             if self.inspector.enabled() {
@@ -762,12 +708,10 @@ impl<A: Application> AppRuntime<A> {
         enabled
     }
 
-    /// 切换 UI DevTools 面板（[`Self::toggle_inspector`] 的语义别名）。
     pub fn toggle_devtools(&mut self) -> bool {
         self.toggle_inspector()
     }
 
-    /// 切换 DevTools Pick Element 拾取模式；若 DevTools 未开启则先开启并进入拾取态。
     pub fn toggle_devtools_pick(&mut self) -> bool {
         if !self.host_capabilities.devtools || self.devtools_policy.is_disabled() {
             return false;
@@ -800,14 +744,11 @@ impl<A: Application> AppRuntime<A> {
         self.inspector.devtools().pick_mode.is_active()
     }
 
-    /// 查询 DevTools 审查拦截锁模式是否处于激活态。
     #[must_use]
     pub fn is_inspect_intercept_active(&self) -> bool {
         self.inspector.enabled() && self.inspector.devtools().inspect_intercept_mode
     }
 
-    /// 显式开启或关闭 DevTools 审查拦截锁模式；开启时自动打开 DevTools 面板并进入持续审查态，
-    /// 关闭时立即释放拦截锁、关闭调试右键菜单并恢复 100% 宿主透传。
     pub fn set_inspect_intercept_enabled(&mut self, enabled: bool) -> bool {
         if enabled {
             if !self.host_capabilities.devtools || self.devtools_policy.is_disabled() {
@@ -849,15 +790,11 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 切换 DevTools 审查拦截锁模式并返回切换后的激活状态。
     pub fn toggle_inspect_intercept_mode(&mut self) -> bool {
         let next = !self.is_inspect_intercept_active();
         self.set_inspect_intercept_enabled(next)
     }
 
-    /// 开启 UI DevTools 并立即检查逻辑坐标 `pos` 处的页面元素（展开祖先链并锁定选中）。
-    ///
-    /// 若当前策略为 [`unbound_devtools::DevToolsPolicy::Disabled`]，返回 `None` 且不开启面板。
     pub fn inspect_at(&mut self, pos: Vec2) -> Option<u64> {
         if !self.host_capabilities.devtools || self.devtools_policy.is_disabled() {
             return None;
@@ -904,25 +841,21 @@ impl<A: Application> AppRuntime<A> {
         picked
     }
 
-    /// 只读访问 UI DevTools 状态机。
     #[must_use]
     pub const fn devtools_state(&self) -> &unbound_devtools::DevToolsState {
         self.inspector.devtools()
     }
 
-    /// 可变访问 UI DevTools 状态机。
     pub fn devtools_state_mut(&mut self) -> &mut unbound_devtools::DevToolsState {
         self.mark(DirtyFlags::PAINT);
         &mut *self.inspector.devtools_mut()
     }
 
-    /// 导出当前 UI DevTools 的可持久化布局与诊断叠层快照。
     #[must_use]
     pub fn devtools_layout_snapshot(&self) -> unbound_devtools::DevToolsLayoutSnapshot {
         self.inspector.devtools().layout_snapshot()
     }
 
-    /// 应用持久化 UI DevTools 布局与诊断叠层快照（在当前完整视口尺寸下安全钳制并触发重排）。
     pub fn apply_devtools_layout_snapshot(
         &mut self,
         snapshot: &unbound_devtools::DevToolsLayoutSnapshot,
@@ -937,7 +870,6 @@ impl<A: Application> AppRuntime<A> {
         self.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
     }
 
-    /// 返回当前帧宿主应用的内容视口矩形（顶层视口切分结果）。
     #[must_use]
     pub fn devtools_content_viewport(&self) -> Rect {
         if self.inspector.is_open() && self.inspector.devtools().dock.is_docked() {
@@ -949,14 +881,12 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 将完整窗口逻辑指针坐标转换为宿主应用内容视口内的局部坐标（左侧停靠时减去面板宽度）。
     #[must_use]
     pub(super) fn to_host_pointer(&self, window_pos: Vec2) -> Vec2 {
         let origin = self.devtools_content_viewport().origin;
         window_pos - origin
     }
 
-    /// 同步顶层视口切分结果至 `self.ctx.viewport`；若内容视口变化则返回 `true` 并标记重排。
     pub(super) fn sync_devtools_content_viewport(&mut self) -> bool {
         let content_vp = self.devtools_content_viewport();
         self.ctx.viewport = content_vp.size;
@@ -971,7 +901,6 @@ impl<A: Application> AppRuntime<A> {
         changed
     }
 
-    /// 返回当前节点在叠加 DevTools 强制伪状态覆写后的有效 [`ControlState`]。
     #[must_use]
     pub fn effective_control_state(
         &self,
@@ -1004,19 +933,16 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 返回当前 DevTools 是否处于 `Undocked` 独立窗口模式并需要宿主维持独立原生窗口。
     #[must_use]
     pub fn devtools_wants_undocked_window(&self) -> bool {
         self.inspector.enabled()
             && self.inspector.devtools().dock == unbound_devtools::DevToolsDockSide::Undocked
     }
 
-    /// 取出独立 DevTools 窗口发起的目标窗口切换请求（供多窗协调器平滑迁移绑定）。
     pub fn take_devtools_target_switch_request(&mut self) -> Option<u64> {
         self.devtools_pending_target_switch.take()
     }
 
-    /// 同步多窗口宿主的可检查目标窗口列表与当前活跃目标窗口 ID。
     pub fn set_devtools_target_windows(
         &mut self,
         windows: Vec<unbound_devtools::DevToolsTargetWindow>,
@@ -1034,7 +960,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 历史兼容方法：顶层视口切分实施后停靠面板始终从 `y = 0.0` 全高切分，本方法仅做兼容记录。
     pub fn set_devtools_top_inset(&mut self, inset: f32) {
         let clamped = if inset.is_finite() {
             inset.max(0.0)
@@ -1045,19 +970,16 @@ impl<A: Application> AppRuntime<A> {
         self.inspector.devtools_mut().top_inset = clamped;
     }
 
-    /// 标记 DevTools 覆盖层需要重绘（仅标 `PAINT` 并强制重建帧末叠加层，不触发应用重排）。
     pub(super) fn mark_devtools_paint(&mut self) -> DirtyFlags {
         self.force_rebuild = true;
         self.dirty |= DirtyFlags::PAINT;
         DirtyFlags::PAINT
     }
 
-    /// 计算当前完整窗口视口下的 DevTools 面板确定性布局矩形。
     pub(super) fn devtools_layout(&self) -> unbound_devtools::DevToolsPanelLayout {
         unbound_devtools::compute_panel_layout(self.inspector.devtools(), self.full_viewport)
     }
 
-    /// 检查 `pos` 处顶层命中热区是否归属 DevTools 调试层或高位保留键命名空间。
     pub(super) fn devtools_hit_at(&self, pos: Vec2) -> Option<(u64, CursorKind)> {
         self.router.pick(pos).and_then(|region| {
             if region.layer == unbound_input::DEBUG_LAYER
@@ -1070,9 +992,6 @@ impl<A: Application> AppRuntime<A> {
         })
     }
 
-    /// 处理 DevTools 拖拽缩放、分隔条拖拽、面板内树行悬停反向高亮与 Pick 模式页面悬停拾取。
-    ///
-    /// 返回 `Some(flags)` 表示事件已被 DevTools 消费并应立即短路，绝不传递给底层应用。
     pub(super) fn handle_devtools_pointer_move(&mut self, pos: Vec2) -> Option<DirtyFlags> {
         if !self.inspector.enabled() {
             if self.exploded_view.is_active() && self.inspector.devtools().pick_mode.is_element() {
@@ -1090,7 +1009,6 @@ impl<A: Application> AppRuntime<A> {
         }
         let docked = self.inspector.devtools().dock.is_docked();
 
-        // 1. 正在拖拽面板外边缘调整抽屉宽度（Right/Left）或高度（Bottom）。
         if docked && self.inspector.devtools().resizing {
             if let Some((origin, start_size)) = self.inspector.resize_drag_origin() {
                 let delta = pos - origin;
@@ -1120,7 +1038,6 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // 2. 正在拖拽 Elements（树/详情）或 VRAM（列表/预览）内部分割条调整分割比（钳制在 0.2..=0.8）。
         if docked {
             if let Some((origin, start_ratio)) = self.inspector.splitter_drag_origin() {
                 let layout = self.devtools_layout();
@@ -1170,7 +1087,6 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // 2.2 正在拖拽 DevTools 原生滚动条滑块（6 个可滚动区统一内核）。
         if docked && self.inspector.is_dragging_scrollbar() {
             let changed = self.update_devtools_scrollbar_drag(pos);
             self.ctx.cursor = CursorKind::Default;
@@ -1181,7 +1097,6 @@ impl<A: Application> AppRuntime<A> {
             });
         }
 
-        // 2.5 正在拖选 DevTools 文本跨度：实时更新选区焦点索引并保持 I-beam 光标。
         if docked
             && self
                 .inspector
@@ -1198,7 +1113,6 @@ impl<A: Application> AppRuntime<A> {
             });
         }
 
-        // 2.6 DevTools 独立级联右键菜单打开期间：更新根菜单/二级子菜单悬停高亮与展开态并严格消费移动事件。
         if docked && self.inspector.devtools().context_menu.open {
             let hit_key = self.devtools_hit_at(pos).map(|(key, _)| key);
             let (hover_changed, pointer_over_item) =
@@ -1295,7 +1209,6 @@ impl<A: Application> AppRuntime<A> {
             let hit_devtools = self.devtools_hit_at(pos);
             let in_panel = hit_devtools.is_some() || layout.panel_rect.contains_point(pos);
 
-            // 3. 指针位于 DevTools 面板内：零自拾取、消费移动防穿透、树行悬停反向高亮画布。
             if in_panel {
                 let pick_cleared = self.inspector.clear_pick();
                 self.ctx.hovered = None;
@@ -1336,7 +1249,6 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // 4. 指针离开面板区域（或处于独立窗口模式）：清空树行与通用控件悬停高亮；若处于 Pick 模式则执行页面拾取并短路。
         let tree_hover_cleared = docked && self.inspector.devtools().hovered_tree_key.is_some();
         if tree_hover_cleared {
             self.inspector.devtools_mut().hovered_tree_key = None;
@@ -1392,7 +1304,6 @@ impl<A: Application> AppRuntime<A> {
             unbound_devtools::DevToolsPickMode::Off => {}
         }
 
-        // 审查拦截锁激活期间：即便 pick_mode 被临时关闭，视口内鼠标移动仍严格由 DevTools 吸收，零穿透。
         if self.is_inspect_intercept_active() {
             self.ctx.hovered = None;
             self.ctx.hovered_ancestors.clear();
@@ -1410,12 +1321,10 @@ impl<A: Application> AppRuntime<A> {
         None
     }
 
-    /// 推进 DevTools 文本跨度拖选焦点位置，返回选区是否变化。
     fn update_devtools_text_selection_drag(&mut self, pointer_x: f32) -> bool {
         update_text_selection_drag_state(self.inspector.devtools_mut(), pointer_x)
     }
 
-    /// 根据指针命中的 DevTools 节点更新 VRAM 悬停子项与悬停分类状态。
     fn update_vram_hover_from_hit(&mut self, hit: Option<u64>) -> bool {
         if self.inspector.devtools().active_panel != unbound_devtools::DevToolsPanel::Vram {
             return false;
@@ -1448,7 +1357,6 @@ impl<A: Application> AppRuntime<A> {
         changed
     }
 
-    /// 选中单通道 R8 纹理资源时自动切换预览通道至 `ImageChannelMask::Red`（拒绝误判 `R8G8B8A8_UNORM`）。
     pub(crate) fn maybe_auto_switch_r8_channel(&mut self, resource_id: u64) {
         let is_r8 = self
             .inspector
@@ -1463,7 +1371,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 复制当前 VRAM 检查器显存账本摘要（Markdown / JSON）至系统剪贴板。
     pub fn copy_vram_summary(&mut self, format: unbound_devtools::VramExportFormat) {
         let Some(inv) = self.inspector.vram_inventory() else {
             return;
@@ -1484,7 +1391,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 复制当前 VRAM 选中资源或子项属性摘要至系统剪贴板。
     pub(crate) fn copy_vram_selected_props_summary(&mut self) {
         let Some(inv) = self.inspector.vram_inventory() else {
             return;
@@ -1506,7 +1412,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 返回当前 VRAM 选中资源的 ID（若选中了资源或其子项）。
     pub(crate) fn selected_vram_resource_id(&self) -> Option<u64> {
         match self.inspector.devtools().vram.selection {
             Some(unbound_devtools::VramSelection::Resource(id))
@@ -1517,7 +1422,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 执行一条 DevTools 交互动作，处理全部新增状态与副作用并返回脏标记。
     pub fn dispatch_devtools_action(
         &mut self,
         action: unbound_devtools::DevToolsAction,
@@ -1739,7 +1643,6 @@ impl<A: Application> AppRuntime<A> {
                         self.inspector.devtools_mut().frame.selected_capture_id = Some(cid);
                         let now = std::time::Instant::now();
                         let _ = self.render_captures.set_pinned(cid, true, now, None);
-                        // 尝试通过节点包围盒反查捕获中的 UI 绘制事件，未命中时弹非阻断 Toast 保留现场。
                         let matched_event = self.locate_draw_event_for_node(cid, node_key);
                         if let Some(event_id) = matched_event {
                             self.inspector.devtools_mut().frame.selected_event_id = Some(event_id);
@@ -2166,7 +2069,6 @@ impl<A: Application> AppRuntime<A> {
         self.mark_devtools_paint()
     }
 
-    /// 统一分发面板内左键命中的 [`unbound_devtools::DevToolsHitTarget`]（停靠与独立窗口复用）。
     pub(crate) fn dispatch_devtools_panel_left_click(
         &mut self,
         target: Option<unbound_devtools::DevToolsHitTarget>,
@@ -2175,7 +2077,6 @@ impl<A: Application> AppRuntime<A> {
     ) -> bool {
         let mut changed = false;
 
-        // 若停靠菜单或目标窗口菜单打开，且点击落于菜单外部，则先关闭下拉菜单。
         if self.inspector.devtools().dock_menu_open
             && !matches!(
                 target,
@@ -2282,7 +2183,6 @@ impl<A: Application> AppRuntime<A> {
             changed = true;
         }
 
-        // 点击面板内非搜索框区域时自动退出搜索聚焦。
         if !matches!(target, Some(unbound_devtools::DevToolsHitTarget::SearchBox))
             && self.devtools_focus_target() == Some(DEVTOOLS_SEARCH_FOCUS_ID)
         {
@@ -2293,7 +2193,6 @@ impl<A: Application> AppRuntime<A> {
             changed = true;
         }
 
-        // 点击面板内非样式过滤框区域时自动退出样式过滤聚焦。
         if !matches!(
             target,
             Some(unbound_devtools::DevToolsHitTarget::StyleFilterBox)
@@ -2317,7 +2216,6 @@ impl<A: Application> AppRuntime<A> {
             changed = true;
         }
 
-        // 点击面板内非可选中文本跨度时清空既有文本选区。
         if !matches!(
             target,
             Some(unbound_devtools::DevToolsHitTarget::SelectableSpan(_))
@@ -3538,7 +3436,6 @@ impl<A: Application> AppRuntime<A> {
             }
             Some(unbound_devtools::DevToolsHitTarget::FrameJumpVramButton(idx)) => {
                 let (focus_cat, focus_res) = self.resolve_frame_external_vram_target(idx);
-                // 若为瞬态 RT 且当前活跃 VRAM 中无精确资源，传入哨兵 ID 触发分类落位 + Toast 提示。
                 let missing_transient =
                     focus_res.is_none() && self.inspector.vram_inventory().is_some();
                 let _ = self.handle_devtools_action(
@@ -3570,7 +3467,6 @@ impl<A: Application> AppRuntime<A> {
                         viewport,
                     );
                 } else {
-                    // 冻结画布直点：将画布坐标映射为物理像素并驱动 Pixel History，同时支持左键拖拽平移。
                     if let Some(pixel) = self.map_frame_canvas_point_to_pixel(pos) {
                         let _ = self.handle_devtools_action(
                             unbound_devtools::DevToolsAction::FrameSelectPixel(pixel),
@@ -3818,9 +3714,6 @@ impl<A: Application> AppRuntime<A> {
         changed
     }
 
-    /// 处理 DevTools 面板热区点击路由与 Pick 模式页面拾取点击拦截（含配对 `pointer_up` 吞噬）。
-    ///
-    /// 返回 `Some(flags)` 表示点击已被 DevTools 消费并应立即短路，绝不传递给底层应用或 `OverlayManager`。
     pub(super) fn handle_devtools_pointer_down(
         &mut self,
         pos: Vec2,
@@ -3843,7 +3736,6 @@ impl<A: Application> AppRuntime<A> {
         };
         let target = hit_devtools.and_then(|(key, _)| unbound_devtools::decode_devtools_key(key));
 
-        // 0. DevTools 独立右键菜单打开期间优先拦截：点击菜单项执行动作并关闭；点击外部关闭并消费事件。
         if docked && self.inspector.devtools().context_menu.open {
             self.ctx.pointer = self.to_host_pointer(pos);
             self.inspector.set_panel_swallow_next_up(Some(button));
@@ -3907,7 +3799,6 @@ impl<A: Application> AppRuntime<A> {
                     if !layout.panel_rect.contains_point(pos) {
                         return Some(self.mark_devtools_paint());
                     }
-                    // 若在面板内继续右键点击新目标，直接落入下方右键分发逻辑重新弹出菜单。
                 }
                 _ => {
                     self.inspector.devtools_mut().close_context_menu();
@@ -3928,7 +3819,6 @@ impl<A: Application> AppRuntime<A> {
             self.set_devtools_focus(Some(pointer_target), FocusCause::Pointer);
             let cleared_focus_ring = had_visible_ring && !self.devtools_focus_visible();
 
-            // 面板内右键点击：完全由 DevTools 独立托管，绝不写入宿主 active_context_menus 或触发 Inspect Element。
             if button == PointerButton::Right {
                 return Some(self.handle_devtools_panel_right_click(target, pos, viewport));
             }
@@ -3988,8 +3878,6 @@ impl<A: Application> AppRuntime<A> {
             });
         }
 
-        // 审查拦截锁激活期间：视口内所有鼠标按下（左/右/中/侧键）严格由 DevTools 吸收，零穿透至宿主。
-        // 左键持续选中元素并保持拦截锁开启；右键弹出 DevTools 独立调试右键菜单；其余按键直接吞噬。
         if self.is_inspect_intercept_active() {
             let host_pos = self.to_host_pointer(pos);
             self.ctx.pointer = host_pos;
@@ -4022,7 +3910,6 @@ impl<A: Application> AppRuntime<A> {
                             unbound_devtools::DevToolsPanel::Elements;
                         self.inspector.select_node_and_expand(target_key, viewport);
                     }
-                    // 审查拦截模式下保持拦截锁与 Element 拾取态持续开启，直至 Esc / 关开关 / 关面板。
                     self.inspector.devtools_mut().inspect_intercept_mode = true;
                     self.inspector.devtools_mut().pick_mode =
                         unbound_devtools::DevToolsPickMode::Element;
@@ -4045,7 +3932,6 @@ impl<A: Application> AppRuntime<A> {
             return Some(self.mark_devtools_paint());
         }
 
-        // 指针在页面区域且处于全局互斥 Pick 模式（Element / Pixel）：执行拾取、退出 Pick 并配对吞噬 `pointer_up`。
         match self.inspector.devtools().pick_mode {
             unbound_devtools::DevToolsPickMode::Element => {
                 let host_pos = self.to_host_pointer(pos);
@@ -4126,7 +4012,6 @@ impl<A: Application> AppRuntime<A> {
             unbound_devtools::DevToolsPickMode::Off => {}
         }
 
-        // 非 Pick 模式点击页面区域时，退出 DevTools 面板焦点并失焦输入框，放行点击给底层应用。
         if docked {
             let mut need_repaint = self.is_devtools_text_input_focused();
             if self.devtools_panel_has_focus() {
@@ -4150,7 +4035,6 @@ impl<A: Application> AppRuntime<A> {
         None
     }
 
-    /// 面板内右键点击弹出 DevTools 独立上下文菜单（停靠与独立窗口共享）。
     fn handle_devtools_panel_right_click(
         &mut self,
         target: Option<unbound_devtools::DevToolsHitTarget>,
@@ -4296,7 +4180,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 执行 DevTools 独立右键菜单语义动作（写入剪贴板、子树展开/折叠、选中父节点、隐显覆写、切盒模型或填过滤词）。
     pub(crate) fn execute_devtools_context_action(
         &mut self,
         action: unbound_devtools::DevToolsContextAction,
@@ -4670,10 +4553,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 处理 DevTools 配对 `pointer_up` 吞噬与拖拽结束。
-    ///
-    /// 注意：先检查 `pick_swallow_next_up` 与 `panel_swallow_next_up`（不依赖 `enabled()`），
-    /// 确保点击关闭按钮后松手也不会穿透触发下方应用按钮。
     pub(super) fn handle_devtools_pointer_up(
         &mut self,
         pos: Vec2,
@@ -4731,7 +4610,6 @@ impl<A: Application> AppRuntime<A> {
         None
     }
 
-    /// 处理 DevTools 面板内的滚轮滚动（树区与详情区独立滚动并严格消费，零穿透）。
     pub(super) fn handle_devtools_wheel(&mut self, pos: Vec2, delta: Vec2) -> Option<DirtyFlags> {
         if !self.inspector.enabled() {
             return None;
@@ -4742,14 +4620,12 @@ impl<A: Application> AppRuntime<A> {
                 return Some(flags);
             }
         }
-        // 审查拦截锁激活期间，视口内滚轮事件严格由 DevTools 吸收，零穿透至宿主。
         if self.is_inspect_intercept_active() {
             return Some(DirtyFlags::NONE);
         }
         None
     }
 
-    /// 基于指定面板布局与缓存 `scroll_areas` 执行统一 6 区滚轮滚动（停靠与独立窗口复用）。
     fn apply_devtools_wheel_with_layout(
         &mut self,
         pos: Vec2,
@@ -4773,7 +4649,6 @@ impl<A: Application> AppRuntime<A> {
         Some(self.mark_devtools_paint())
     }
 
-    /// 处理 DevTools 6 个可滚动区域的原生滚动条滑块按下或轨道翻页点击（停靠与独立窗口复用）。
     fn try_handle_devtools_scrollbar_down(&mut self, raw_key: u64, pos: Vec2) -> bool {
         let Some((owner_key, axis, is_thumb)) =
             unbound_devtools::decode_devtools_scrollbar_key(raw_key)
@@ -4874,7 +4749,6 @@ impl<A: Application> AppRuntime<A> {
         true
     }
 
-    /// 推进正在拖拽的 DevTools 原生滚动条滑块位置（垂直与水平滚动条共用，停靠与独立窗口复用）。
     fn update_devtools_scrollbar_drag(&mut self, pos: Vec2) -> bool {
         let Some(drag) = self.inspector.scrollbar_drag().cloned() else {
             return false;
@@ -4914,7 +4788,6 @@ impl<A: Application> AppRuntime<A> {
         )
     }
 
-    /// 处理 DevTools 搜索框与样式过滤框聚焦期间的文本输入隔离（严防泄漏给主应用 `FocusManager` 或输入框）。
     pub(super) fn handle_devtools_text(&mut self, text: &str) -> Option<DirtyFlags> {
         if self.inspector.enabled()
             && self.devtools_focus_target()
@@ -4932,8 +4805,6 @@ impl<A: Application> AppRuntime<A> {
         self.apply_devtools_text_insert(text)
     }
 
-    /// 在独立 DevTools 窗口中以全窗 `devtools_viewport` 发射面板完整渲染数据包，
-    /// 并将面板交互热区注册至独立的 `devtools_undocked_router`。
     pub fn render_undocked_devtools_frame(
         &mut self,
         devtools_viewport: Vec2,
@@ -4951,7 +4822,6 @@ impl<A: Application> AppRuntime<A> {
         )
     }
 
-    /// 在独立 DevTools 窗口中以指定逻辑视口与专属 [`unbound_icons::IconAtlas`] 发射完整渲染帧数据包。
     pub fn render_undocked_devtools_frame_with_icons(
         &mut self,
         devtools_viewport: Vec2,
@@ -5122,8 +4992,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 在独立 DevTools 窗口中以全窗 `devtools_viewport` 发射面板图元并将面板热区注册至独立路由器。
-    /// 将独立 DevTools 窗口当前帧的交互热区与焦点态增量同步至 `devtools_undocked_semantics`。
     fn sync_undocked_devtools_semantics(
         &mut self,
         regions: &[unbound_input::HitRegion],
@@ -5206,7 +5074,6 @@ impl<A: Application> AppRuntime<A> {
         self.devtools_undocked_semantics.end_frame();
     }
 
-    /// 按 `frozen_scene.external_resources[idx]` 的 Bindless 槽位与语义标签路由至对应 VRAM 分类及资源 ID。
     pub(crate) fn resolve_frame_external_vram_target(
         &self,
         idx: usize,
@@ -5245,7 +5112,6 @@ impl<A: Application> AppRuntime<A> {
         (Some(focus_cat), focus_res)
     }
 
-    /// 为独立 DevTools 窗口的无障碍树生成本地化/可读标签，严禁直接暴露调试枚举名。
     #[must_use]
     pub(crate) fn describe_devtools_hit_target_label(
         &self,
@@ -5394,16 +5260,10 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 重置独立 DevTools 窗口的无障碍语义树与初始化游标。
-    ///
-    /// 独立 DevTools 原生窗口（及其 Win32 UIA / Linux AT-SPI 适配器）销毁、重建、
-    /// 停靠模式切换或跨宿主迁移时必须调用，确保下一次新建独立窗口首帧必然产出
-    /// 带 `tree: Some(...)` 的完整根快照。
     pub fn reset_undocked_devtools_accessibility(&mut self) {
         self.devtools_undocked_semantics.reset(ROOT);
     }
 
-    /// 取出独立 DevTools 窗口待推送给平台无障碍栈的增量 `TreeUpdate`（出口按 DPI 缩放并回填根标题）。
     pub fn take_devtools_accessibility_update(
         &mut self,
         scale_factor: f32,
@@ -5419,7 +5279,6 @@ impl<A: Application> AppRuntime<A> {
         )
     }
 
-    /// 处理平台路由至独立 DevTools 窗口的入站无障碍动作（焦点严守 `devtools_undocked_focus` 单一真相源）。
     pub fn handle_undocked_devtools_a11y_action(
         &mut self,
         target: u64,
@@ -5499,7 +5358,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 记录分割条/外边缘手柄左键点击时间，并在 350ms 窗口内判定是否为双击。
     fn record_splitter_click_is_double(&mut self, key: u64) -> bool {
         let now_ms = self.now_ms();
         let is_double =
@@ -5514,7 +5372,6 @@ impl<A: Application> AppRuntime<A> {
         is_double
     }
 
-    /// 将指定 DevTools 外边缘或内部分割条复位到默认宽/高或默认分割比。
     pub fn reset_devtools_splitter(&mut self, target: unbound_devtools::DevToolsHitTarget) -> bool {
         let viewport = self.full_viewport;
         match target {
@@ -5553,7 +5410,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 按方向增量步进调节 DevTools 外边缘或内部分割条（供键盘与 A11y `Increment`/`Decrement` 共用）。
     pub fn step_devtools_splitter(
         &mut self,
         target: unbound_devtools::DevToolsHitTarget,
@@ -5632,7 +5488,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 统一处理针对 DevTools 外边缘与内部分割条的无障碍 `Increment` / `Decrement` 动作。
     pub fn handle_devtools_splitter_a11y_action(
         &mut self,
         target: u64,
@@ -5648,7 +5503,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 处理焦点位于 DevTools 外边缘或内部分割条时的规范导航键微调与复位。
     pub(crate) fn handle_devtools_splitter_key(
         &mut self,
         focused_id: FocusId,
@@ -5755,10 +5609,6 @@ impl<A: Application> AppRuntime<A> {
             .primitives
     }
 
-    /// 将发往独立 DevTools 原生窗口的 [`unbound_platform::PlatformEvent`] 路由给内部检查器。
-    ///
-    /// 调用方须确保 `CursorMoved` 坐标已转换为独立 DevTools 窗口内的逻辑像素坐标；
-    /// 判断指针是否命中 DevTools 顶栏空白可拖拽区（位于 `toolbar_rect` 内且未命中任何交互子控件）。
     #[must_use]
     pub(crate) fn is_devtools_toolbar_blank_drag_hit(
         layout: &unbound_devtools::DevToolsPanelLayout,
@@ -5771,12 +5621,10 @@ impl<A: Application> AppRuntime<A> {
         ) && layout.toolbar_rect.contains_point(pos)
     }
 
-    /// 取出并清空独立 DevTools 窗口待执行的原生窗口拖拽请求。
     pub fn take_pending_devtools_window_drag(&mut self) -> bool {
         std::mem::take(&mut self.pending_devtools_window_drag)
     }
 
-    /// 返回 `true` 表示事件触发了 DevTools 状态变化并需要重绘独立窗口或宿主高亮层。
     pub fn handle_undocked_devtools_window_event(
         &mut self,
         event: &unbound_platform::PlatformEvent,
@@ -6180,7 +6028,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 在 `Frame` 面板当前可见事件列表中按 `delta`（`-1` / `+1`）步进选中事件。
     pub(crate) fn step_frame_event(&mut self, delta: isize) -> bool {
         let Some(capture) = self
             .inspector
@@ -6228,7 +6075,6 @@ impl<A: Application> AppRuntime<A> {
         changed
     }
 
-    /// `Frame` 面板 `Left` 键：若当前选中父事件已展开则折叠它，否则跳至其父事件。
     pub(crate) fn navigate_frame_event_left(&mut self) -> bool {
         let Some(capture) = self
             .inspector
@@ -6269,7 +6115,6 @@ impl<A: Application> AppRuntime<A> {
         false
     }
 
-    /// `Frame` 面板 `Right` 键：若当前选中父事件已折叠则展开它，否则步入其首个子事件。
     pub(crate) fn navigate_frame_event_right(&mut self) -> bool {
         let Some(capture) = self
             .inspector
@@ -6303,7 +6148,6 @@ impl<A: Application> AppRuntime<A> {
         true
     }
 
-    /// `Frame` 面板 `[` / `]` 键：在顶层 Pass 事件之间跳转。
     pub(crate) fn step_frame_pass(&mut self, delta: isize) -> bool {
         let Some(capture) = self
             .inspector
@@ -6342,7 +6186,6 @@ impl<A: Application> AppRuntime<A> {
         changed
     }
 
-    /// 将冻结画布上的点击逻辑坐标映射到宿主纹理物理像素 `[px, py]`。
     fn map_frame_canvas_point_to_pixel(&self, pos: Vec2) -> Option<[u32; 2]> {
         let fl = self.inspector.last_frame_layout()?;
         let capture = self
@@ -6371,7 +6214,6 @@ impl<A: Application> AppRuntime<A> {
             .canvas_point_to_pixel(canvas_rect, tex_extent, pos)
     }
 
-    /// 根据 UI 节点键在指定捕获中定位最匹配的绘制事件（按节点包围盒与冻结图元区间匹配）。
     fn locate_draw_event_for_node(&self, capture_id: u64, node_key: u64) -> Option<u32> {
         let stored = self.render_captures.peek(capture_id)?;
         let cap = &stored.result.capture;
@@ -6403,8 +6245,6 @@ impl<A: Application> AppRuntime<A> {
         None
     }
 
-    /// 根据命中键更新 DevTools 级联右键菜单（根菜单与二级子菜单）悬停态与子菜单展开态。
-    /// 返回 `(state_changed, pointer_over_actionable_item)`。
     fn update_devtools_context_menu_hover(&mut self, hit_key: Option<u64>) -> (bool, bool) {
         let target = hit_key.and_then(unbound_devtools::decode_devtools_key);
         let dt = self.inspector.devtools_mut();
@@ -6469,7 +6309,6 @@ impl<A: Application> AppRuntime<A> {
         (changed, over_item)
     }
 
-    /// 展开 `Frame` 事件树中目标事件的全部祖先节点并触发 `reveal_frame_event` 自动滚动定位。
     fn expand_frame_event_ancestors(&mut self, capture_id: u64, event_id: u32) {
         let Some(cap) = self
             .render_captures
@@ -6483,7 +6322,6 @@ impl<A: Application> AppRuntime<A> {
             .reveal_frame_event(&cap, event_id);
     }
 
-    /// 消费 `AppContext` 侧排队的 UI DevTools 策略覆写与动作请求，并同步只读镜像字段。
     pub(super) fn sync_devtools_context_overrides(&mut self) {
         if let Some(policy) = self.ctx.pending_devtools_policy.take() {
             self.set_devtools_policy(policy);
@@ -6512,7 +6350,6 @@ impl<A: Application> AppRuntime<A> {
     }
 }
 
-/// 推进 [`unbound_devtools::DevToolsState`] 内当前文本选区的拖选焦点位置，返回选区是否变化。
 fn update_text_selection_drag_state(
     devtools: &mut unbound_devtools::DevToolsState,
     pointer_x: f32,
@@ -6539,7 +6376,6 @@ fn update_text_selection_drag_state(
     true
 }
 
-/// 停靠与独立窗口合流 [`unbound_devtools::DevToolsPanelOutput`] 后提取的元数据与滚动区真源。
 pub(crate) struct MergedDevToolsPanel {
     pub(crate) vram_preview_primitive_index: Option<usize>,
     pub(crate) vram_preview_binding: Option<unbound_devtools::VramPreviewBinding>,
@@ -6557,13 +6393,10 @@ pub(crate) struct MergedDevToolsPanel {
     pub(crate) context_submenu_rect: Option<Rect>,
     pub(crate) context_submenu_item_rects: Vec<Rect>,
     pub(crate) scroll_areas: Vec<unbound_widgets::scroll::ScrollableArea>,
-    /// 面板子控件发射的无障碍节点（如 `emit_splitter_bar` 产出的 `Role::Splitter`）。
     pub(crate) sub_a11y: Vec<(u64, unbound_a11y::A11yNode)>,
-    /// 本帧聚焦 DevTools 节点的逻辑矩形（供平台层同步 `set_ime_cursor_area`）。
     pub(crate) focused_rect: Option<Rect>,
 }
 
-/// 为 `Frame` 双预览槽位对称附加 64B `GpuInspectorParams`（深度重映射与 HDR ToneMap，Docked/Undocked 共用）。
 pub(crate) fn attach_frame_preview_inspector_params(
     devtools: &unbound_devtools::DevToolsState,
     preview_slots: &[Option<unbound_gpu::PreviewSlotBinding>; 2],
@@ -6602,13 +6435,6 @@ pub(crate) fn attach_frame_preview_inspector_params(
     }
 }
 
-/// 将 [`unbound_devtools::DevToolsPanelOutput`] 统一合流至目标图元/载荷/裁剪/热区/检视器参数列表（停靠与独立窗口共用）：
-/// 1. 使用 `WidgetOutput::primitive_uses_payload` 重定位全部载荷索引（覆盖 `Glyph`/`GlyphColor`/`Image`/`CHECKERBOARD`/渐变等）；
-/// 2. 对称重定位 `GpuInspectorParams` 扩展索引，确保深度重映射与 HDR ToneMap 在 Docked 与 Undocked 100% 等价；
-/// 3. 完整合流 `clips` 与 `overlays`，保留图元已有局部裁剪并仅对未裁剪的树/详情区图元注入区域裁剪；
-/// 4. 透传 `scroll_areas` 供统一 8 区滚轮与滚动条交互内核消费；
-/// 5. 强制消费 `#[must_use]` [`unbound_devtools::FocusPayload`]，回放 `FocusEmit` 到目标 `FocusTree`
-///    并在 `focus_visible` 激活时执行无头 Focus Adorner Pass 发射双层 `SubElement::FocusRing`。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn merge_devtools_panel_output(
     mut panel_out: unbound_devtools::DevToolsPanelOutput,
@@ -6749,7 +6575,6 @@ pub(crate) fn merge_devtools_panel_output(
     }
 }
 
-/// 读取 DevTools 6 个可滚动区域中指定 `owner_key` 的当前纵向偏移。
 fn devtools_scroll_offset_y(
     devtools: &unbound_devtools::DevToolsState,
     owner_key: u64,
@@ -6799,7 +6624,6 @@ fn devtools_scroll_offset_y(
     }
 }
 
-/// 写入 DevTools 6 个可滚动区域中指定 `owner_key` 的纵向偏移，并维护 Console 尾部跟随状态。
 fn set_devtools_scroll_offset_y(
     devtools: &mut unbound_devtools::DevToolsState,
     owner_key: u64,
@@ -6869,8 +6693,6 @@ fn set_devtools_scroll_offset_y(
     }
 }
 
-/// 基于指定面板布局对 [`unbound_devtools::DevToolsState`] 的树区或详情区执行滚轮滚动；
-/// 返回 `true` 表示指针落于面板内且事件已被消费。
 #[cfg(test)]
 fn apply_devtools_wheel_to_state(
     devtools: &mut unbound_devtools::DevToolsState,
@@ -6891,8 +6713,6 @@ fn apply_devtools_wheel_to_state(
     )
 }
 
-/// 基于最近一帧发射的统一 `scroll_areas`（为空时按布局真源回退）执行 6 区滚轮滚动；
-/// 返回 `true` 表示指针落于面板内且事件已被消费。
 fn apply_devtools_wheel_to_state_with_areas(
     devtools: &mut unbound_devtools::DevToolsState,
     pos: Vec2,
@@ -6911,7 +6731,6 @@ fn apply_devtools_wheel_to_state_with_areas(
         return true;
     }
 
-    // 0. 顶栏 Tabs 溢出水平滚轮滚动（横向滚轮优先，纵向滚轮映射为水平偏移）。
     if layout.toolbar_rect.contains_point(pos) {
         let tabs_rect = unbound_devtools::estimate_panel_tabs_rect(layout.toolbar_rect, devtools);
         if tabs_rect.contains_point(pos) {
@@ -6936,7 +6755,6 @@ fn apply_devtools_wheel_to_state_with_areas(
         }
     }
 
-    // 1. 优先消费最近一帧面板发射产出的统一 `scroll_areas` 真源（精准匹配 list_viewport / props_body_rect，并同步水平滚动）。
     if let Some(area) = scroll_areas
         .iter()
         .rev()
@@ -6968,7 +6786,6 @@ fn apply_devtools_wheel_to_state_with_areas(
         }
     }
 
-    // 1.5 Frame 面板画布内滚轮锚定缩放（事件树与检查器滚动已由上方 8 区 scroll_areas 消费）。
     if devtools.active_panel == unbound_devtools::DevToolsPanel::Frame {
         let fl = unbound_devtools::compute_frame_panel_layout(&layout, devtools, false);
         if fl.canvas_pane_rect.contains_point(pos) {
@@ -6991,7 +6808,6 @@ fn apply_devtools_wheel_to_state_with_areas(
         return true;
     }
 
-    // 2. VRAM 面板特殊区处理：表头/属性标题条内滚轮仍路由至对应列表/属性区，预览画布区执行缩放。
     if devtools.active_panel == unbound_devtools::DevToolsPanel::Vram {
         let props_rect = unbound_devtools::vram_props_area_rect(&layout);
         let props_body = unbound_devtools::vram_props_body_rect(&layout);
@@ -7085,7 +6901,6 @@ fn apply_devtools_wheel_to_state_with_areas(
         return true;
     }
 
-    // 3. 无 `scroll_areas` 缓存时的布局回退（如单元测试直接调用 `apply_devtools_wheel_to_state`）。
     if devtools.active_panel == unbound_devtools::DevToolsPanel::Console {
         if layout.detail_rect.contains_point(pos) {
             let max_scroll = (detail_content_height - layout.detail_rect.size.y).max(0.0);
@@ -7174,7 +6989,6 @@ fn apply_devtools_wheel_to_state_with_areas(
     true
 }
 
-/// 将平台层 [`unbound_platform::PlatformKey`] 转换为 DevTools 独立窗口使用的 [`AppKey`]。
 fn translate_platform_key_for_devtools(key: &unbound_platform::PlatformKey) -> AppKey {
     match key {
         unbound_platform::PlatformKey::Named(name) => match name.as_str() {
@@ -7209,7 +7023,6 @@ fn translate_platform_key_for_devtools(key: &unbound_platform::PlatformKey) -> A
     }
 }
 
-/// 将 `compare_wipe` 指针坐标按实际纹理绘制矩形 `full_tex_rect` 归一化至 `0.05..=0.95`。
 #[must_use]
 pub(crate) fn normalize_compare_wipe_x(fl: &unbound_devtools::FramePanelLayout, pos_x: f32) -> f32 {
     let base = if fl.full_tex_rect.size.x > 1.0 {
@@ -7221,7 +7034,6 @@ pub(crate) fn normalize_compare_wipe_x(fl: &unbound_devtools::FramePanelLayout, 
     ((pos_x - base.origin.x) / w).clamp(0.05, 0.95)
 }
 
-/// 根据 `FrozenExternalResourceRef` 语义标签推导所属 VRAM 分类。
 #[must_use]
 pub(crate) fn infer_vram_category_from_label(label: &str) -> unbound_gpu::VramCategory {
     let lower = label.to_ascii_lowercase();
@@ -7244,7 +7056,6 @@ pub(crate) fn infer_vram_category_from_label(label: &str) -> unbound_gpu::VramCa
     }
 }
 
-/// 根据录制事件节点构造离屏重放目标，并在无图元事件处于帧中后段时回退到前一图元。
 fn resolve_replay_target_for_event(ev: &unbound_gpu::PassEventNode) -> unbound_gpu::ReplayTarget {
     if ev.primitive_count > 0 {
         let up_to_index = ev
@@ -7261,7 +7072,6 @@ fn resolve_replay_target_for_event(ev: &unbound_gpu::PassEventNode) -> unbound_g
     }
 }
 
-/// 将已捕获的 GPU 纹理（Color 或 Depth）回读为紧凑 RGBA8 像素缓冲。
 pub(crate) fn readback_captured_texture_to_rgba8(
     gpu: &unbound_gpu::device::Gpu,
     tex: &unbound_gpu::capture::CapturedRtTexture,
@@ -7411,7 +7221,6 @@ mod tests {
         let mut state = DevToolsState::new();
         let layout = compute_panel_layout(&state, Vec2::new(1280.0, 800.0));
 
-        // 面板外滚轮不消费、不改动任何滚动偏移。
         let consumed_outside = apply_devtools_wheel_to_state(
             &mut state,
             Vec2::new(10.0, 10.0),
@@ -7424,7 +7233,6 @@ mod tests {
         assert!(state.tree_scroll.offset().y.abs() < 1e-6);
         assert!(state.detail_scroll.offset().y.abs() < 1e-6);
 
-        // 树区内滚轮仅推进 tree_scroll，不影响 detail_scroll。
         let consumed_tree = apply_devtools_wheel_to_state(
             &mut state,
             layout.tree_rect.center(),
@@ -7438,7 +7246,6 @@ mod tests {
         assert!(tree_y > 0.0);
         assert!(state.detail_scroll.offset().y.abs() < 1e-6);
 
-        // 详情区内滚轮仅推进 detail_scroll，不改变 tree_scroll。
         let consumed_detail = apply_devtools_wheel_to_state(
             &mut state,
             layout.detail_rect.center(),
@@ -7452,7 +7259,6 @@ mod tests {
         let detail_y = state.detail_scroll.offset().y;
         assert!(detail_y > 0.0);
 
-        // 面板内工具栏区域仍消费滚轮防止穿透宿主，但不改动两个滚动区。
         let consumed_toolbar = apply_devtools_wheel_to_state(
             &mut state,
             layout.toolbar_rect.center(),
@@ -7489,11 +7295,9 @@ mod tests {
             time_ms: 100,
         });
 
-        // 焦点未变化时返回 false 且保留双击计时记录。
         assert!(!update_text_selection_drag_state(&mut state, 110.0));
         assert!(state.last_span_click.is_some());
 
-        // 拖至第 3 个字符边界时推进 focus 并清空双击记录。
         assert!(update_text_selection_drag_state(&mut state, 130.0));
         assert_eq!(
             state.text_selection,
@@ -7531,7 +7335,6 @@ mod tests {
     #[test]
     fn merge_devtools_panel_output_relocates_image_payloads_clips_overlays_and_scroll_areas() {
         let mut out = unbound_widgets::WidgetOutput::default();
-        // 插入一个 Image 图元与 1 条载荷，模拟显存预览/棋盘格载荷重定位。
         let mut img_prim = GpuPrimitiveInstance::default();
         img_prim.prim_type_and_flags =
             (img_prim.prim_type_and_flags & 0xFFFF_0000) | (unbound_gpu::PrimType::Image as u32);
@@ -7542,7 +7345,6 @@ mod tests {
         out.clips
             .push(GpuClipNode::from_aabb([0.0, 0.0, 100.0, 100.0]));
 
-        // 插入一个浮层（带自有 Image 图元与载荷）。
         let mut ov_prim = GpuPrimitiveInstance::default();
         ov_prim.prim_type_and_flags =
             (ov_prim.prim_type_and_flags & 0xFFFF_0000) | (unbound_gpu::PrimType::Image as u32);
@@ -7624,7 +7426,6 @@ mod tests {
         dt.vram.view_mode = unbound_devtools::VramViewMode::List;
         let layout = unbound_devtools::compute_panel_layout(&dt, Vec2::new(1200.0, 800.0));
 
-        // 内容高度刚好超过减去 22px 表头后的 list_viewport 10px，但小于完整 tree_rect.size.y。
         let list_vp_h = (layout.tree_rect.size.y - 22.0).max(1.0);
         let list_area = dt.vram_list_scrollable_area(
             unbound_devtools::devtools_vram_list_scroll_key(),
@@ -7805,12 +7606,10 @@ mod tests {
             };
             let _ = rt.frame(0.0);
 
-            // 停靠态先聚焦 DevTools 面板，使仲裁器将浮层键位路由至 PanelAddMenu（与 DockMenu 门禁一致）。
             let _ = rt.handle_devtools_action(
                 unbound_devtools::DevToolsAction::FocusSearch(false),
                 Vec2::new(1280.0, 800.0),
             );
-            // Open PanelAddMenu via action and sync overlay session.
             let _ = rt.handle_devtools_action(
                 unbound_devtools::DevToolsAction::TogglePanelAddMenu,
                 Vec2::new(1280.0, 800.0),
@@ -7818,7 +7617,6 @@ mod tests {
             assert!(rt.inspector.devtools().panel_add_menu_open);
             let _ = rt.frame(1.0 / 60.0);
 
-            // ArrowDown navigates within PanelAddMenu, Enter toggles the highlighted panel.
             let _ = rt.dispatch_devtools_key_via_arbiter(
                 mode,
                 AppKey::Down,
@@ -7829,7 +7627,6 @@ mod tests {
                 rt.devtools_overlay_session.as_ref().map(|s| s.menu_kind),
                 Some(DevToolsOverlayMenuKind::PanelAddMenu)
             );
-            // Advance one frame past opened_frame_id first-frame inertia suppression.
             rt.frame_count = rt.frame_count.saturating_add(1);
             let _ = rt.dispatch_devtools_key_via_arbiter(
                 mode,
@@ -7842,7 +7639,6 @@ mod tests {
                 "Enter must confirm and close PanelAddMenu in {mode:?} mode"
             );
 
-            // Re-open and dismiss with Escape.
             let _ = rt.handle_devtools_action(
                 unbound_devtools::DevToolsAction::TogglePanelAddMenu,
                 Vec2::new(1280.0, 800.0),
@@ -7889,7 +7685,6 @@ mod tests {
         let _ = rt.render_undocked_devtools_frame(vp, 1.0, &mut text_engine, &mut glyph_cache);
 
         let layout = unbound_devtools::compute_panel_layout(rt.inspector.devtools(), vp);
-        // 扫描工具栏中线，定位仅命中 Panel 背景（非按钮/标签）的真实空白区坐标。
         let blank_pos = (0..((layout.toolbar_rect.size.x as i32) / 4))
             .map(|i| {
                 Vec2::new(
@@ -7931,7 +7726,6 @@ mod tests {
             "pending drag flag must be cleared once taken"
         );
 
-        // 点击关闭按钮热区不得触发窗口拖拽。
         let close_pos = Vec2::new(
             layout.toolbar_rect.max().x - 14.0,
             layout.toolbar_rect.center().y,

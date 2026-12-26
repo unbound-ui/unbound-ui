@@ -1,5 +1,3 @@
-//! `unbound-ui` 门面自定义 3D 视口 Pass 工厂注册与 `DeviceLost` 恢复集成测试（ADR-0090 / #1267）。
-
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -160,7 +158,6 @@ fn facade_viewport_pass_factory_survives_device_lost_recovery() {
         .expect("register facade factories");
     assert_eq!(*events.lock().expect("lock"), vec!["attach:11:1"]);
 
-    // 同步离屏视口目标并完成首帧渲染。
     {
         let (_, renderer) = harness.runtime_and_renderer_mut();
         let renderer = renderer.expect("renderer");
@@ -180,7 +177,6 @@ fn facade_viewport_pass_factory_survives_device_lost_recovery() {
         );
     }
 
-    // 触发 DeviceLost 恢复：必须先 detach 旧实例，再重放工厂 attach 新实例。
     harness
         .simulate_device_lost_recovery()
         .expect("device lost recovery");
@@ -189,7 +185,6 @@ fn facade_viewport_pass_factory_survives_device_lost_recovery() {
         vec!["attach:11:1", "detach:11:1", "attach:11:2"]
     );
 
-    // 恢复后首帧重新同步目标并核验离屏像素输出正常。
     {
         let (_, renderer) = harness.runtime_and_renderer_mut();
         let renderer = renderer.expect("renderer");

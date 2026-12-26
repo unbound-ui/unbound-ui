@@ -1,10 +1,3 @@
-//! L2 无头集成测试：验证树形视图运行时 2D 横向滚动全链路、防字形消失塑形与截断状态暴露（#2179 / #2176）：
-//! - `TreeViewSpec` 携带 `scroll_x` / `content_width` 与 `ViewBuilder::tree_view` 二维滚轮 + `Shift+Wheel` 增量同步（不覆盖程序化水平滚动）；
-//! - `emit_tree_view` 在开启 `horizontal_scroll` 且内容超宽时注册显式 `ScrollPersistence::Ephemeral` 双向 `ScrollableArea` 并发射横向滚动条；
-//! - `horizontal_scroll = false` 时严格保持单轴纵向行为零回归；
-//! - 深层级节点（`depth >= 12` 窄视口 `180px`）开启横向滚动时按完整内容宽塑形并应用 `scroll_x` 偏移，彻底消除 `avail_width <= 0` 字形消失；
-//! - `AppRuntime::is_tree_row_label_truncated`、`ViewBuilder::is_tree_row_label_truncated` 与 `TreeViewState::is_row_label_truncated` 准确区分截断与未截断行标签。
-
 use std::cell::RefCell;
 use std::sync::{
     Arc,
@@ -156,7 +149,6 @@ fn tree_view_2d_wheel_shift_wheel_and_programmatic_horizontal_scroll_sync() {
     let mut rt = AppRuntime::new(app, Vec2::new(640.0, 480.0));
     let _ = rt.frame(0.0);
 
-    // 1. 开启 horizontal_scroll 且内容超宽时注册显式 Ephemeral 双向 ScrollableArea 与横向滚动条
     let area = rt
         .scroll_areas()
         .iter()
@@ -176,7 +168,6 @@ fn tree_view_2d_wheel_shift_wheel_and_programmatic_horizontal_scroll_sync() {
         "overflowing horizontal tree_view must emit horizontal scrollbar track"
     );
 
-    // 2. 二维滚轮水平分量 (delta.x < 0 向右滚) 正确同步至 TreeViewState::scroll_offset_x
     let center = Vec2::new(90.0, 40.0);
     let dirty = rt.wheel(center, Vec2::new(-1.0, 0.0));
     assert_ne!(dirty, DirtyFlags::NONE);
@@ -187,7 +178,6 @@ fn tree_view_2d_wheel_shift_wheel_and_programmatic_horizontal_scroll_sync() {
         "2D horizontal wheel must advance TreeViewState scroll_offset_x, got {after_2d_x}"
     );
 
-    // 3. Shift+Wheel (delta.y < 0 + Shift) 正确映射为水平滚动增量并同步至 TreeViewState
     rt.set_modifiers(Modifiers {
         shift: true,
         ..Modifiers::default()
@@ -201,12 +191,10 @@ fn tree_view_2d_wheel_shift_wheel_and_programmatic_horizontal_scroll_sync() {
         "Shift+Wheel must further advance scroll_offset_x ({after_shift_x} vs {after_2d_x})"
     );
 
-    // 4. 程序化水平滚动 (ensure_row_horizontally_visible) 不被后续帧的旧滚轮水位覆盖
     trigger_prog.store(true, Ordering::SeqCst);
     rt.request_full_rebuild();
     let _ = rt.frame(0.0);
     let after_prog_x = rt.state().tree.borrow().scroll_offset_x();
-    // 再重建一帧无滚轮事件，验证程序化偏移稳定保持
     rt.request_full_rebuild();
     let _ = rt.frame(0.0);
     let stable_x = rt.state().tree.borrow().scroll_offset_x();
@@ -223,7 +211,6 @@ fn tree_view_horizontal_scroll_disabled_keeps_vertical_only_compatibility() {
     let mut rt = AppRuntime::new(app, Vec2::new(640.0, 480.0));
     let _ = rt.frame(0.0);
 
-    // 关闭 horizontal_scroll 且内容未纵向溢出时，不应注册横向滚动区或横向滚动条
     assert!(
         rt.scroll_areas()
             .iter()
@@ -236,7 +223,6 @@ fn tree_view_horizontal_scroll_disabled_keeps_vertical_only_compatibility() {
         "horizontal_scroll=false must not emit horizontal scrollbar"
     );
 
-    // 即使派发水平滚轮或 Shift+Wheel，水平偏移仍保持 0.0
     let center = Vec2::new(90.0, 40.0);
     let _ = rt.wheel(center, Vec2::new(-2.0, 0.0));
     rt.set_modifiers(Modifiers {
@@ -255,13 +241,11 @@ fn tree_view_horizontal_scroll_disabled_keeps_vertical_only_compatibility() {
 
 #[test]
 fn tree_view_deep_node_in_narrow_viewport_shapes_glyphs_and_shifts_with_scroll_x() {
-    // depth = 13 在 Linear (16px/层) 下缩进 208px，远超 180px 窄视口（常规 avail_width <= 0）
     let rect = Rect::new(0.0, 0.0, 180.0, 440.0);
     let app = Tree2dApp::new(rect, true, true);
     let mut rt = AppRuntime::new(app, Vec2::new(640.0, 480.0));
     let _ = rt.frame(0.0);
 
-    // 第 14 行 (index 13, depth 13) 位于 y ∈ [13 * 28, 14 * 28) = [364, 392)
     let deep_glyphs_before = glyph_xs_in_y_band(&rt, 364.0, 392.0);
     assert!(
         !deep_glyphs_before.is_empty(),
@@ -272,7 +256,6 @@ fn tree_view_deep_node_in_narrow_viewport_shapes_glyphs_and_shifts_with_scroll_x
         .copied()
         .fold(f32::INFINITY, f32::min);
 
-    // 通过横向滚轮向右滚动后，深层级节点字形 X 坐标应向左平移
     let _ = rt.wheel(Vec2::new(90.0, 200.0), Vec2::new(-2.0, 0.0));
     let _ = rt.frame(0.0);
     let deep_glyphs_after = glyph_xs_in_y_band(&rt, 364.0, 392.0);
@@ -294,7 +277,6 @@ fn tree_view_deep_node_in_narrow_viewport_shapes_glyphs_and_shifts_with_scroll_x
 fn tree_view_exposes_row_label_truncation_state_for_both_elided_and_horizontal_modes() {
     let rect = Rect::new(0.0, 0.0, 180.0, 200.0);
 
-    // 1. 默认省略截断模式 (horizontal_scroll = false)：短标签未截断，超长标签被截断
     let app_elide = Tree2dApp::new(rect, false, false);
     let vb_short = Arc::clone(&app_elide.observed_view_truncated_short);
     let vb_long = Arc::clone(&app_elide.observed_view_truncated_long);
@@ -308,7 +290,6 @@ fn tree_view_exposes_row_label_truncation_state_for_both_elided_and_horizontal_m
         rt_elide.is_tree_row_label_truncated(TREE_KEY, ROW_LONG_ID),
         "long label exceeding narrow viewport must be marked truncated"
     );
-    // 再重建一帧验证 ViewBuilder 与 TreeViewState 同步收到上一帧截断状态
     rt_elide.request_full_rebuild();
     let _ = rt_elide.frame(0.0);
     assert!(!vb_short.load(Ordering::SeqCst));
@@ -319,7 +300,6 @@ fn tree_view_exposes_row_label_truncation_state_for_both_elided_and_horizontal_m
         assert!(st.is_row_label_truncated(ROW_LONG_ID));
     }
 
-    // 2. 开启水平滚动模式 (horizontal_scroll = true)：视口内完整可见的短标签为 false，超出视口右缘的长标签为 true
     let app_h = Tree2dApp::new(rect, true, false);
     let mut rt_h = AppRuntime::new(app_h, Vec2::new(640.0, 480.0));
     let _ = rt_h.frame(0.0);
@@ -347,17 +327,14 @@ fn tree_view_pointer_move_updates_hovered_and_repaints() {
     let mut rt = AppRuntime::new(app, Vec2::new(640.0, 480.0));
     let _ = rt.frame(0.0);
 
-    // 1. 指针移入第 1 行（y = 14.0）：hovered 更新为 ROW_SHORT_ID 且触发 PAINT 脏标。
     let dirty_enter = rt.pointer_move(Vec2::new(80.0, 14.0));
     assert!(dirty_enter.contains(DirtyFlags::PAINT));
     assert_eq!(rt.context().hovered, Some(ROW_SHORT_ID));
 
-    // 2. 指针切换到第 2 行（y = 42.0）：hovered 更新为 ROW_LONG_ID 且触发 PAINT 脏标。
     let dirty_switch = rt.pointer_move(Vec2::new(80.0, 42.0));
     assert!(dirty_switch.contains(DirtyFlags::PAINT));
     assert_eq!(rt.context().hovered, Some(ROW_LONG_ID));
 
-    // 3. 指针移出树视口（y = 300.0）：hovered 清空且触发 PAINT 脏标。
     let dirty_leave = rt.pointer_move(Vec2::new(80.0, 300.0));
     assert!(dirty_leave.contains(DirtyFlags::PAINT));
     assert_eq!(rt.context().hovered, None);

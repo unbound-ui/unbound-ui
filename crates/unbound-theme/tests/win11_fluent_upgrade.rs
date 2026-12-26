@@ -1,11 +1,8 @@
-//! Win11 Fluent 2 主题令牌、专业产品预设薄纱层次与排版几何常量的回归契约测试。
-
 use unbound_math::color::Color;
 use unbound_theme::{
     AccentBrand, Palette, ProductPreset, TOKENS, ThemeKind, ThemeSet, Token, typography, win11,
 };
 
-/// 将前景色按标准源覆盖公式（Source-Over）合成到背景色上，用于评估薄纱令牌在暗色表面上的实际亮度。
 fn composite_over(fg: Color, bg: Color) -> Color {
     let inv = 1.0 - fg.a;
     Color::new(
@@ -16,7 +13,6 @@ fn composite_over(fg: Color, bg: Color) -> Color {
     )
 }
 
-/// 校验单个调色板中的新增 Win11 语义令牌均为有限、非全透明颜色。
 fn assert_new_tokens_valid(palette: &Palette, label: &str) {
     for token in [
         Token::INFO,
@@ -48,7 +44,6 @@ fn new_win11_tokens_are_valid_and_distinct_from_none_across_themes() {
         Token::SETTINGS_CARD_DIVIDER,
     ];
 
-    // 1. 令牌 ID 与 Token::NONE 不冲突、两两唯一且已注册进全局 TOKENS 与名称表。
     for (i, &token) in new_tokens.iter().enumerate() {
         assert_ne!(
             token,
@@ -82,7 +77,6 @@ fn new_win11_tokens_are_valid_and_distinct_from_none_across_themes() {
         Some("SETTINGS_CARD_DIVIDER")
     );
 
-    // 2. 在 Win11 明暗调色板、Standard 与全部专业产品预设中均解析为有效非全透明色。
     assert_new_tokens_valid(&win11::dark(), "win11::dark");
     assert_new_tokens_valid(&win11::light(), "win11::light");
 
@@ -106,7 +100,6 @@ fn asset_manager_and_render_workbench_dark_inherit_win11_mica_and_veil_hierarchy
             let set = ThemeSet::for_product(preset, brand);
             let dark = set.palette(ThemeKind::Dark);
 
-            // 导航栏背景透底（alpha == 0），使底层 Mica 云母透出。
             let nav_bg = dark.color(Token::NAV_BG);
             assert!(
                 nav_bg.a.abs() < f32::EPSILON,
@@ -114,14 +107,12 @@ fn asset_manager_and_render_workbench_dark_inherit_win11_mica_and_veil_hierarchy
                 nav_bg.a
             );
 
-            // 卡片背景采用半透明薄纱，而非不透明暗色实块。
             let card_bg = dark.color(Token::CARD_BG);
             assert!(
                 card_bg.a > 0.0 && card_bg.a < 1.0,
                 "{preset:?}/{brand:?} dark CARD_BG must be a translucent veil, got {card_bg:?}"
             );
 
-            // 控件填充在暗色表面上合成后的亮度必须严格高于卡片背景，形成清晰层次。
             let surface = dark.color(Token::SURFACE);
             let control_fill = dark.color(Token::CONTROL_FILL);
             let card_lum = composite_over(card_bg, surface).luminance();
@@ -131,7 +122,6 @@ fn asset_manager_and_render_workbench_dark_inherit_win11_mica_and_veil_hierarchy
                 "{preset:?}/{brand:?} dark CONTROL_FILL composited luminance ({control_lum}) must exceed CARD_BG ({card_lum})"
             );
 
-            // 暗色高明度强调色须搭配深色高对比度前景（ON_PRIMARY）。
             let primary = dark.color(Token::PRIMARY);
             let on_primary = dark.color(Token::ON_PRIMARY);
             assert!(
@@ -160,7 +150,6 @@ fn standard_dark_switch_thumb_off_is_visible_on_dark_surface() {
     let surface = dark.color(Token::SURFACE);
     let thumb_off = dark.color(Token::SWITCH_THUMB_OFF);
 
-    // 回归护栏：暗色关闭态开关旋钮不得退回低亮度黑底黑钮。
     assert!(
         thumb_off.a >= 0.5,
         "standard dark SWITCH_THUMB_OFF must have visible alpha, got {}",
@@ -220,7 +209,6 @@ fn win11_typography_geometry_and_font_size_constants_match_spec() {
         "DISPLAY must be 68.0"
     );
 
-    // 字号阶梯单调递增关系校验。
     const {
         assert!(typography::font_size::CAPTION < typography::font_size::BODY);
         assert!(typography::font_size::BODY_STRONG < typography::font_size::SUBTITLE);
@@ -254,7 +242,6 @@ fn settings_card_divider_hits_calibrated_targets_across_all_themes_and_presets()
     ] {
         let set = ThemeSet::for_product(preset, AccentBrand::Blue);
 
-        // Dark（不透明卡片/展开体底板与透明 Mica 档位）均命中 #1D1D1D (29)
         let dark = set.palette(ThemeKind::Dark);
         let dark_surface = dark.color(Token::SURFACE);
         let dark_card = composite_over(dark.color(Token::CARD_BG), dark_surface);
@@ -270,7 +257,6 @@ fn settings_card_divider_hits_calibrated_targets_across_all_themes_and_presets()
             "{preset:?} Mica dark SETTINGS_CARD_DIVIDER must hit #1D1D1D"
         );
 
-        // Light 命中 #E5E5E5 (229)
         let light = set.palette(ThemeKind::Light);
         let light_surface = light.color(Token::SURFACE);
         let light_card = composite_over(light.color(Token::CARD_BG), light_surface);
@@ -280,7 +266,6 @@ fn settings_card_divider_hits_calibrated_targets_across_all_themes_and_presets()
             "{preset:?} light SETTINGS_CARD_DIVIDER must hit #E5E5E5"
         );
 
-        // HighContrast 保持不透明高对比可见
         let hc = set.palette(ThemeKind::HighContrast);
         let hc_div = hc.color(Token::SETTINGS_CARD_DIVIDER);
         assert_eq!(hc_div, Color::WHITE);

@@ -1,17 +1,3 @@
-//! 框架唯一工作区拖拽协调器（[`WorkspaceDragCoordinator`]）、单一权威实时停靠状态机
-//! （[`LiveTabDragSession`]）与 `16ms` 异常中断看门狗（ADR-0050 / ADR-0054 / ADR-0067）。
-//!
-//! 本模块将标签拖拽、色彩组拖拽、整窗标题栏实时停靠、分屏分隔条拖动与非工作区幽灵窗驱动收口至单一协调器：
-//! 1. **单一权威实时停靠状态机（[`LiveTabDragSession`]）**：
-//!    - 同组与跨组标签栏重排/吸回严格 `0ms` 即时改树；
-//!    - 超出撕出阈值立即拆出 100% 不透明无激活真窗跟随光标，试停期间隐藏复用而非销毁交换链；
-//!    - 内容区全域四象限分屏与 `Alt` 嵌套按 `DragPolicy::live_dock_dwell_ms`（默认 `80ms`，可配 `0ms`）
-//!      叠加 `12dp` 退出滞回带与冻结 `BaselineHitSnapshot` 实时改树；
-//!    - 整窗标题栏拖拽经由 [`WorkspaceDragCoordinator::begin_live_whole_window_drag`] 直接合流。
-//! 2. **`16ms` 异常中断看门狗（[`DragWatchdog`]）**：
-//!    - 覆盖 `Esc`、左键拖动中点击右键取消、`WM_CAPTURECHANGED`、左键物理松手补漏、
-//!      目标副窗中途关闭、锁屏/DPI 突变、`SplitResizeDrag` 失焦立即回滚及 `Alt+Tab` 双分流。
-
 use std::fmt;
 use std::sync::Arc;
 
@@ -35,7 +21,6 @@ use unbound_workspace::{
 
 use crate::{Application, MultiWindowCoordinator};
 
-/// 异常中断看门狗默认轮询周期（`16ms`）。
 pub const DEFAULT_WATCHDOG_INTERVAL_MS: u64 = 16;
 
 fn sanitize_dpi_scale(scale: f64) -> f64 {
@@ -46,24 +31,14 @@ fn sanitize_dpi_scale(scale: f64) -> f64 {
     }
 }
 
-/// 单个显示器的物理屏幕坐标与统一逻辑桌面坐标（dp）之间的双向映射记录。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MonitorDpiMapping {
-    /// 显示器完整物理像素边界（`ScreenPx`）。
     pub physical_bounds: ScreenRect,
-    /// 显示器在统一逻辑桌面坐标系中的连续无重叠边界（`LogicalDp`）。
     pub logical_bounds: LayoutRect,
-    /// 显示器有效 DPI 缩放系数（支持 `1.0` / `1.25` / `1.5` / `2.0` 等任意混合缩放）。
     pub scale_factor: f64,
-    /// 是否为主显示器。
     pub is_primary: bool,
 }
 
-/// 应用层多窗拖拽桥接使用的逐显示器与逐窗口 `ScreenPx ↔ LogicalDp` 显式换算器。
-///
-/// 保持 `unbound-workspace` 内部严格为纯逻辑 `dp` 坐标，在所有进出平台外框定位、
-/// 建窗初始位置与跨屏光标桥接的边界处执行显式换算，消除混合 DPI（如 `100% + 200%`）
-/// 跨屏拼接时的坐标断层与取整漂移。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DragDpiConverter {
     monitors: Vec<MonitorDpiMapping>,
@@ -78,7 +53,6 @@ impl Default for DragDpiConverter {
 }
 
 impl DragDpiConverter {
-    /// 使用全局统一缩放系数构造换算器（适用于单屏或无显示器拓扑信息的无头场景）。
     #[must_use]
     pub fn from_uniform_scale(scale: f64) -> Self {
         Self {
@@ -88,7 +62,6 @@ impl DragDpiConverter {
         }
     }
 
-    /// 根据平台多显示器物理边界与逐屏 DPI 缩放构造无缝拼接的双向坐标换算器。
     #[must_use]
     pub fn from_monitors(monitors: &[MonitorWorkArea]) -> Self {
         if monitors.is_empty() {
@@ -114,7 +87,6 @@ impl DragDpiConverter {
             is_primary: primary.is_primary,
         });
 
-        // 从主屏出发按物理接缝 BFS 排列相邻显示器，保证跨屏边界连续无重叠。
         let mut queue = std::collections::VecDeque::new();
         queue.push_back(primary_idx);
         const SEAM_TOLERANCE_PX: i64 = 2;
@@ -182,7 +154,6 @@ impl DragDpiConverter {
             }
         }
 
-        // 未与主屏连通的孤立显示器按主屏缩放相对偏移兜底放置。
         let mut mappings = Vec::with_capacity(n);
         for (idx, mon) in monitors.iter().enumerate() {
             if let Some(mapping) = placed[idx] {
@@ -213,20 +184,17 @@ impl DragDpiConverter {
         }
     }
 
-    /// 绑定指定工作区窗口的 DPI 缩放系数（供无多屏拓扑信息时的逐窗口换算回落）。
     #[must_use]
     pub fn with_window_scale(mut self, window_id: WorkspaceWindowId, scale: f64) -> Self {
         self.set_window_scale(window_id, scale);
         self
     }
 
-    /// 更新指定工作区窗口的 DPI 缩放系数。
     pub fn set_window_scale(&mut self, window_id: WorkspaceWindowId, scale: f64) {
         self.window_scales
             .insert(window_id, sanitize_dpi_scale(scale));
     }
 
-    /// 返回当前全部显示器映射表。
     #[must_use]
     pub fn monitors(&self) -> &[MonitorDpiMapping] {
         &self.monitors
@@ -305,21 +273,18 @@ impl DragDpiConverter {
         })
     }
 
-    /// 查询物理屏幕坐标点所在显示器的有效 DPI 缩放系数。
     #[must_use]
     pub fn scale_for_screen_px(&self, screen_px: Point2D) -> f64 {
         self.select_monitor_for_screen_px(screen_px)
             .map_or(self.fallback_scale, |m| m.scale_factor)
     }
 
-    /// 查询逻辑坐标点所在显示器的有效 DPI 缩放系数。
     #[must_use]
     pub fn scale_for_logical_dp(&self, logical_dp: Point2D) -> f64 {
         self.select_monitor_for_logical_dp(logical_dp)
             .map_or(self.fallback_scale, |m| m.scale_factor)
     }
 
-    /// 将屏幕物理像素点（`ScreenPx`）显式换算为统一逻辑桌面坐标（`LogicalDp`）。
     #[must_use]
     pub fn screen_px_to_logical_dp(&self, screen_px: Point2D) -> Point2D {
         if let Some(mon) = self.select_monitor_for_screen_px(screen_px) {
@@ -337,7 +302,6 @@ impl DragDpiConverter {
         }
     }
 
-    /// 将统一逻辑桌面坐标（`LogicalDp`）显式换算为屏幕物理像素点（`ScreenPx`）。
     #[must_use]
     pub fn logical_dp_to_screen_px(&self, logical_dp: Point2D) -> Point2D {
         if let Some(mon) = self.select_monitor_for_logical_dp(logical_dp) {
@@ -355,7 +319,6 @@ impl DragDpiConverter {
         }
     }
 
-    /// 将屏幕物理像素外框矩形（`ScreenRect`）显式换算为统一逻辑桌面矩形（`LayoutRect`）。
     #[must_use]
     pub fn screen_rect_to_logical_rect(&self, rect: ScreenRect) -> LayoutRect {
         let center = Point2D::new(
@@ -381,16 +344,11 @@ impl DragDpiConverter {
         }
     }
 
-    /// 将统一逻辑桌面矩形（`LayoutRect`）显式换算为平台物理像素外框（`ScreenRect`）。
-    ///
-    /// 按矩形中心点定位目标显示器并以该显示器单一缩放比换算整窗原点与尺寸，
-    /// 保证跨屏接缝处窗口外框与光标抓握偏移误差恒定 `<= 1px`。
     #[must_use]
     pub fn logical_rect_to_screen_rect(&self, rect: LayoutRect) -> ScreenRect {
         self.logical_rect_to_screen_rect_for_window(None, rect)
     }
 
-    /// 结合可选窗口标识将统一逻辑桌面矩形换算为平台物理像素外框（多屏拓扑优先，单屏/无头按逐窗缩放回落）。
     #[must_use]
     pub fn logical_rect_to_screen_rect_for_window(
         &self,
@@ -420,11 +378,6 @@ impl DragDpiConverter {
     }
 }
 
-/// 从 [`MultiWindowCoordinator`] 构造当前帧有效的混合 DPI 坐标换算器。
-///
-/// 当真实桌面未注入 `headless_work_areas` 时，优先采用 `preferred_window` 的真实缩放系数，
-/// 其次按最小 `WorkspaceWindowId` 确定性回退（杜绝 `FxHashMap` 遍历随机性），并为尚未注册的
-/// `new_window_id` 显式绑定该缩放系数。
 fn build_dpi_converter_from_coordinator<A: Application>(
     coordinator: &MultiWindowCoordinator<A>,
     window_map: &FxHashMap<WorkspaceWindowId, PlatformWindowId>,
@@ -466,19 +419,14 @@ fn build_dpi_converter_from_coordinator<A: Application>(
     converter
 }
 
-/// 拖出瞬间捕获的源视图真实帧 RGBA8 像素快照（供外部宿主可选使用）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TearOutFrameSnapshot {
-    /// 快照像素宽度（px）。
     pub width: u32,
-    /// 快照像素高度（px）。
     pub height: u32,
-    /// RGBA8 紧凑像素缓冲（长度应不少于 `width * height * 4`）。
     pub rgba: Vec<u8>,
 }
 
 impl TearOutFrameSnapshot {
-    /// 构造并校验 RGBA8 帧快照；当尺寸为 0 或缓冲长度不足时返回 `None`。
     #[must_use]
     pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Option<Self> {
         let expected = (width as usize)
@@ -495,46 +443,32 @@ impl TearOutFrameSnapshot {
     }
 }
 
-/// 拖拽过程中的实时修饰键状态。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct WorkspaceDragModifiers {
-    /// 是否按住 `Ctrl` 键（复制模式；单例目标自动退化为移动）。
     pub ctrl: bool,
-    /// 是否按住 `Alt` 键（嵌套工作台停靠模式）。
     pub alt: bool,
-    /// 是否按住 `Shift` 键。
     pub shift: bool,
 }
 
 impl WorkspaceDragModifiers {
-    /// 转换为底层停靠会话使用的 [`DockDragModifiers`]。
     #[must_use]
     pub const fn to_dock_modifiers(self) -> DockDragModifiers {
         DockDragModifiers { alt: self.alt }
     }
 }
 
-/// 参与多窗实时停靠会话的单个窗口描述。
 #[derive(Clone, Debug)]
 pub struct WorkspaceWindowDescriptor {
-    /// 窗口唯一标识。
     pub window_id: WorkspaceWindowId,
-    /// 是否为主窗口。
     pub is_main_window: bool,
-    /// 窗口在统一逻辑坐标系下的外框矩形（dp）。
     pub bounds: LayoutRect,
-    /// 窗口当前工作区快照。
     pub workspace: Workspace,
-    /// 窗口布局度量（标签栏高度与嵌套内缩）。
     pub metrics: SnapshotLayoutMetrics,
-    /// 可选的 OS 原生窗口句柄（Windows `HWND` / X11 `Window`，供 OS Z 序短路校验）。
     pub native_handle: Option<isize>,
-    /// 当前窗口是否接受停靠落点（默认为 `true`；为 `false` 时作为实体拒收窗阻断穿透）。
     pub accepts_dock_drop: bool,
 }
 
 impl WorkspaceWindowDescriptor {
-    /// 构造标准窗口描述。
     #[must_use]
     pub fn new(
         window_id: WorkspaceWindowId,
@@ -554,21 +488,18 @@ impl WorkspaceWindowDescriptor {
         }
     }
 
-    /// 绑定 OS 原生窗口句柄（用于 OS 顶层 Z 序探测与遮挡短路）。
     #[must_use]
     pub const fn with_native_handle(mut self, native_handle: Option<isize>) -> Self {
         self.native_handle = native_handle;
         self
     }
 
-    /// 设置当前窗口是否接受停靠落点（`false` 时不生成停靠候选且阻断后方窗穿透）。
     #[must_use]
     pub const fn with_accepts_dock_drop(mut self, accepts_dock_drop: bool) -> Self {
         self.accepts_dock_drop = accepts_dock_drop;
         self
     }
 
-    /// 转换为实时停靠引擎使用的 [`LiveWindowEntry`]。
     #[must_use]
     pub fn into_live_entry(self) -> LiveWindowEntry {
         LiveWindowEntry::new(
@@ -583,99 +514,58 @@ impl WorkspaceWindowDescriptor {
     }
 }
 
-/// 框架唯一拖拽协调器下发给非工作区幽灵窗宿主的结构化指令（供 ADR-0105 `DragProxy` 使用）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct GhostWindowDirective {
-    /// 强类型幽灵窗用途（`DragProxy`）。
     pub purpose: GhostPurpose,
-    /// 是否显示。
     pub visible: bool,
-    /// 目标屏幕逻辑矩形（dp）。
     pub rect: LayoutRect,
-    /// 幽灵窗标题。
     pub title: String,
-    /// 关联的无焦点拖拽反馈胶囊规格。
     pub hud_spec: Option<DragFeedbackHudSpec>,
-    /// 编译后的胶囊布局。
     pub hud_layout: Option<DragFeedbackHudLayout>,
-    /// 可选真实帧像素快照。
     pub snapshot: Option<TearOutFrameSnapshot>,
 }
 
-/// 标题栏空白区拖动的分流结论（ADR-0054 / ADR-0067）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TitleBarDragAction {
-    /// 仅剩单窗时：交由 OS 原生移动，保留系统贴边分屏与 Snap Layout。
     OsNativeMove,
-    /// 存在多个工作区窗口时：走应用内指针捕获并直连 `LiveTabDragSession::begin_whole_window` 实时停靠。
     LiveWholeWindowDock,
 }
 
-/// `Alt+Tab` 或焦点切换的目标分类。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum FocusSwitchTarget {
-    /// 焦点未切换，仍停留在当前窗口。
     #[default]
     SameWindow,
-    /// 焦点切换至本应用的其他存活窗口（Tab/整窗/数据拖拽均保持存活）。
     AppWindow(WorkspaceWindowId),
-    /// 焦点切换至第三方外部程序（数据拖拽保持存活；Tab/整窗松手安全取消回滚）。
     ExternalProcess,
 }
 
-/// 拖拽被异常看门狗中断并回滚的具体原因。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DragCancelReason {
-    /// 用户按下 `Esc` 键取消。
     EscapeKey,
-    /// 左键拖动期间点击鼠标右键取消。
     RightButtonCancel,
-    /// 收到 `WM_CAPTURECHANGED` 失去原生指针捕获。
     CaptureLost,
-    /// `16ms` 轮询检测到物理左键已松手（补漏丢弃的 `WM_LBUTTONUP`）。
     PhysicalButtonReleased,
-    /// 来源窗口或目标副窗在拖拽中途被关闭。
     TargetWindowClosed(WorkspaceWindowId),
-    /// 系统发生锁屏。
     ScreenLocked,
-    /// 显示器 DPI 缩放比发生突变。
-    DpiChanged {
-        /// 起拖时基准 DPI 缩放比。
-        previous: f32,
-        /// 突变后的当前 DPI 缩放比。
-        current: f32,
-    },
-    /// `SplitResizeDrag` 期间窗口失焦，立即回滚分屏权重。
+    DpiChanged { previous: f32, current: f32 },
     SplitResizeFocusLost,
-    /// `Alt+Tab` 切换至第三方外部程序后松手，安全取消并回滚。
     AltTabExternalCancel,
 }
 
-/// `16ms` 异常中断看门狗单次轮询输入。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WatchdogTickInput {
-    /// 当前单调时间戳（毫秒）。
     pub now_ms: u64,
-    /// 是否按下 `Esc`。
     pub escape_pressed: bool,
-    /// 左键拖动中是否点击了右键。
     pub right_button_clicked: bool,
-    /// 是否收到 `WM_CAPTURECHANGED`。
     pub capture_lost: bool,
-    /// 物理左键当前是否仍处于按下状态（默认 `true`）。
     pub left_button_physically_down: bool,
-    /// 若某窗口中途关闭，传入被关闭窗口标识。
     pub closed_window: Option<WorkspaceWindowId>,
-    /// 系统是否锁屏。
     pub screen_locked: bool,
-    /// 当前显示器 DPI 缩放比（若变化超过容差则触发取消）。
     pub dpi_scale: Option<f32>,
-    /// 当前焦点切换状态（驱动 `Alt+Tab` 双分流与 `SplitResizeDrag` 失焦回滚）。
     pub focus_switch: FocusSwitchTarget,
 }
 
 impl WatchdogTickInput {
-    /// 构造一切正常的看门狗采样输入（默认物理左键按住、无异常信号）。
     #[must_use]
     pub const fn healthy(now_ms: u64) -> Self {
         Self {
@@ -692,16 +582,12 @@ impl WatchdogTickInput {
     }
 }
 
-/// 看门狗单次巡检裁决结果。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum WatchdogVerdict {
-    /// 拖拽会话健康，继续保持存活。
     KeepAlive,
-    /// 检测到异常中断，立即取消并回滚至冻结基准态。
     CancelAndRollback(DragCancelReason),
 }
 
-/// `16ms` 异常中断看门狗状态机。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DragWatchdog {
     interval_ms: u64,
@@ -717,7 +603,6 @@ impl Default for DragWatchdog {
 }
 
 impl DragWatchdog {
-    /// 以指定轮询周期（默认 `16ms`）构造看门狗。
     #[must_use]
     pub const fn new(interval_ms: u64) -> Self {
         Self {
@@ -732,13 +617,11 @@ impl DragWatchdog {
         }
     }
 
-    /// 返回看门狗轮询周期（毫秒，默认 `16`）。
     #[must_use]
     pub const fn interval_ms(&self) -> u64 {
         self.interval_ms
     }
 
-    /// 重置看门狗基准状态（每次开启新拖拽会话时调用）。
     pub fn arm(&mut self, now_ms: u64, dpi_scale: f32) {
         self.last_poll_ms = now_ms;
         self.baseline_dpi_scale = if dpi_scale.is_finite() && dpi_scale > 0.0 {
@@ -749,24 +632,20 @@ impl DragWatchdog {
         self.external_focus_tainted = false;
     }
 
-    /// 清除看门狗状态（拖拽结束或取消时调用）。
     pub fn disarm(&mut self) {
         self.external_focus_tainted = false;
     }
 
-    /// 当前是否因 `Alt+Tab` 切至第三方进程而被标记为松手安全取消态。
     #[must_use]
     pub const fn is_external_focus_tainted(&self) -> bool {
         self.external_focus_tainted
     }
 
-    /// 判断距上次巡检是否已到达 `16ms` 轮询窗口。
     #[must_use]
     pub const fn should_poll(&self, now_ms: u64) -> bool {
         now_ms.saturating_sub(self.last_poll_ms) >= self.interval_ms
     }
 
-    /// 执行异常中断巡检，覆盖全部 8 类异常与 `Alt+Tab` 双分流规则。
     pub fn poll(
         &mut self,
         active: ActiveDragKind,
@@ -778,27 +657,22 @@ impl DragWatchdog {
             return WatchdogVerdict::KeepAlive;
         }
 
-        // 1. Esc 键立即取消。
         if input.escape_pressed {
             return WatchdogVerdict::CancelAndRollback(DragCancelReason::EscapeKey);
         }
 
-        // 2. 左键拖动中点击右键立即取消。
         if input.right_button_clicked {
             return WatchdogVerdict::CancelAndRollback(DragCancelReason::RightButtonCancel);
         }
 
-        // 3. WM_CAPTURECHANGED 失去捕获立即取消。
         if input.capture_lost {
             return WatchdogVerdict::CancelAndRollback(DragCancelReason::CaptureLost);
         }
 
-        // 4. 锁屏立即取消。
         if input.screen_locked {
             return WatchdogVerdict::CancelAndRollback(DragCancelReason::ScreenLocked);
         }
 
-        // 5. DPI 突变立即取消。
         if let Some(current_dpi) = input.dpi_scale
             && current_dpi.is_finite()
             && current_dpi > 0.0
@@ -810,7 +684,6 @@ impl DragWatchdog {
             });
         }
 
-        // 6. 来源窗口或目标副窗中途关闭立即取消。
         if let Some(closed_id) = input.closed_window
             && (source_window == Some(closed_id) || target_window == Some(closed_id))
         {
@@ -819,7 +692,6 @@ impl DragWatchdog {
             ));
         }
 
-        // 7. SplitResizeDrag 与 MarqueeSelect 任何失焦均立即回滚，绝不保留半拖分隔条或卡框。
         if matches!(
             active,
             ActiveDragKind::SplitResizeDrag { .. }
@@ -830,9 +702,6 @@ impl DragWatchdog {
             return WatchdogVerdict::CancelAndRollback(DragCancelReason::SplitResizeFocusLost);
         }
 
-        // 8. Alt+Tab 焦点切换双分流：
-        // - 切至本应用其他窗口：清除外部污染标记，保持存活；
-        // - 切至第三方程序：DataDrag 保持存活以支持跨程序投递；TabDrag / WindowDrag 标记污染，松手安全取消回滚。
         match input.focus_switch {
             FocusSwitchTarget::SameWindow | FocusSwitchTarget::AppWindow(_) => {
                 self.external_focus_tainted = false;
@@ -847,7 +716,6 @@ impl DragWatchdog {
             }
         }
 
-        // 16ms 左键物理松手补漏（若已被第三方 Alt+Tab 污染则以 AltTabExternalCancel 归因）。
         if self.should_poll(input.now_ms) {
             self.last_poll_ms = input.now_ms;
             if !input.left_button_physically_down {
@@ -868,7 +736,6 @@ impl DragWatchdog {
     }
 }
 
-/// 活跃分屏分隔条拖拽内部会话状态（供看门狗失焦立即回滚）。
 #[derive(Clone, Debug)]
 struct ActiveSplitResizeSession {
     window_id: WorkspaceWindowId,
@@ -878,49 +745,30 @@ struct ActiveSplitResizeSession {
     preview_weights: Vec<f64>,
 }
 
-/// 框架唯一工作区拖拽协调器。
-///
-/// 统一驱动进程级 [`DragSessionArbitrator`]、单一权威实时停靠状态机 [`LiveTabDragSession`]
-/// （覆盖标签页、色彩组与整窗标题栏停靠）、分屏分隔条回滚、非工作区 `GhostPurpose::DragProxy`
-/// 与 `16ms` 异常中断看门狗（[`DragWatchdog`]）。
 pub struct WorkspaceDragCoordinator {
     arbitrator: DragSessionArbitrator,
-    /// 进程级防误触拖拽守卫会话（与 `arbitrator`、`watchdog` 同步原子清零）。
     drag_guard: unbound_workspace::DragGuardSession,
     motion_policy: MotionPolicy,
     monitor_bounds: Vec<Rect>,
     watchdog: DragWatchdog,
-    /// OS 顶层窗口 Z 序探测后端（默认真实平台，支持测试注入 `VirtualPlatformDnD`）。
     drag_probe: Arc<dyn PlatformDragProbe>,
-    /// 拖拽期间需排除在 OS Z 序探测之外的原生句柄（源窗、拆出临时窗、幽灵窗与隐藏复用窗）。
     excluded_native_handles: Vec<isize>,
-    /// 当前活跃拖拽会话中动态绑定的阶段 1 临时活窗原生句柄（提交或取消时自动清理）。
     bound_ephemeral_native_handles: FxHashMap<WorkspaceWindowId, isize>,
-    /// 逻辑 `dp` 与物理 `screen_px` 双向换算器（专供未显式传物理像素时换算 OS Z 序探测点）。
     dpi_converter: DragDpiConverter,
-    /// 调用方是否通过 [`Self::set_dpi_converter`] 显式注入了多屏/自定义 DPI 换算器。
     has_explicit_dpi_converter: bool,
     live_tab_drag: Option<LiveTabDragSession>,
     last_live_rollback: Option<LiveTabDragStep>,
-    /// 最近一次实时停靠提交或取消回滚后的最终多窗工作区快照（含松手写入的 1 条原子撤销记录）。
     last_live_windows: Vec<LiveWindowEntry>,
-    /// 最近一次实时拖拽提交由慢拖状态机结算出的结果。
     last_slow_drag_outcome: Option<SlowDragDropOutcome>,
-    /// 最近一次实时拖拽提交通过慢拖新建色彩组产生的组标识。
     last_created_color_group_id: Option<ColorGroupId>,
     split_resize: Option<ActiveSplitResizeSession>,
     last_ghost_directive: Option<GhostWindowDirective>,
     last_cancel_reason: Option<DragCancelReason>,
     tear_out_snapshot: Option<TearOutFrameSnapshot>,
-    /// 单次实时拖拽内吸回后暂隐藏挂起的临时拆出原生窗口 ID（再次拉出直接复显复用）。
     hidden_temp_window_id: Option<PlatformWindowId>,
-    /// 当前实时拖拽会话中已拆出（或复显）的临时工作区窗口 ID（用于松手停留在拆出态时激活新窗）。
     detached_temp_workspace_window: Option<WorkspaceWindowId>,
-    /// 当前实时拖拽会话持有鼠标捕获的源工作区窗口 ID（跨 commit/cancel 同步保留至终态清理）。
     capture_source_window: Option<WorkspaceWindowId>,
-    /// 当前经由 `sync_live_tab_drag_step_to_multi_window` 进入保捕获视觉隐身的原生窗口 ID 集合。
     stealth_platform_windows: Vec<PlatformWindowId>,
-    /// 当前因悬停分屏预览区而进入半透明跟随（`PREVIEW_DRAGGED_WINDOW_ALPHA`）的原生窗口 ID 集合。
     dimmed_platform_windows: Vec<PlatformWindowId>,
 }
 
@@ -961,7 +809,6 @@ impl Default for WorkspaceDragCoordinator {
 }
 
 impl WorkspaceDragCoordinator {
-    /// 创建处于空闲态的框架唯一拖拽协调器。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -992,50 +839,34 @@ impl WorkspaceDragCoordinator {
         }
     }
 
-    /// 注入自定义 OS Z 序与拖拽探测后端（默认走 `NativePlatformDragProbe`，测试可注入 `VirtualPlatformDnD`）。
     pub fn set_drag_probe(&mut self, probe: Arc<dyn PlatformDragProbe>) {
         self.drag_probe = probe;
     }
 
-    /// 读取当前绑定的 OS Z 序探测后端。
     #[must_use]
     pub fn drag_probe(&self) -> &Arc<dyn PlatformDragProbe> {
         &self.drag_probe
     }
 
-    /// 设置需在 OS Z 序探测中跳过的原生窗口句柄列表（如幽灵窗、原生弹窗、拆出临时窗、隐藏复用窗）。
     pub fn set_excluded_native_handles(&mut self, handles: Vec<isize>) {
         self.excluded_native_handles = handles;
     }
 
-    /// 读取当前 OS Z 序探测排除的原生窗口句柄列表。
     #[must_use]
     pub fn excluded_native_handles(&self) -> &[isize] {
         &self.excluded_native_handles
     }
 
-    /// 配置用于将逻辑 `dp` 指针换算为物理屏幕像素（`screen_px`）的 [`DragDpiConverter`]。
-    ///
-    /// 在多屏混合 DPI（如 `100% + 150%` / `100% + 200%`）下，协调器通过该换算器将逻辑坐标
-    /// 转换为精确物理屏幕像素专供 [`PlatformDragProbe::probe_topmost_window_at_point`] 使用，
-    /// 逻辑 `dp` 则专供工作区热区与拓扑命中。
     pub fn set_dpi_converter(&mut self, converter: DragDpiConverter) {
         self.dpi_converter = converter;
         self.has_explicit_dpi_converter = true;
     }
 
-    /// 读取当前生效的逻辑/物理 DPI 坐标换算器。
     #[must_use]
     pub const fn dpi_converter(&self) -> &DragDpiConverter {
         &self.dpi_converter
     }
 
-    /// 在活跃实时拖拽会话期间动态绑定或更新指定窗口（特别是阶段 1 临时活窗）的平台原生句柄。
-    ///
-    /// - 同步写入底层 [`LiveTabDragSession`] 的窗口条目；
-    /// - 若该窗口为阶段 1 临时活窗，则自动将其原生句柄纳入 `excluded_native_handles` 防止 OS Z 序
-    ///   探测命中浮于光标正下方的临时活窗自身；更新或解绑时同步清理旧句柄，拖拽结束或取消时自动清空。
-    /// - 当存在活跃会话且目标窗口在会话中存在时返回 `true`。
     pub fn bind_live_window_native_handle(
         &mut self,
         window_id: WorkspaceWindowId,
@@ -1066,7 +897,6 @@ impl WorkspaceDragCoordinator {
         found
     }
 
-    /// 解除活跃实时拖拽会话中指定窗口的平台原生句柄绑定，并同步从临时活窗排除集中移除。
     pub fn unbind_live_window_native_handle(&mut self, window_id: WorkspaceWindowId) -> bool {
         self.bind_live_window_native_handle(window_id, None)
     }
@@ -1096,86 +926,71 @@ impl WorkspaceDragCoordinator {
         (px.x.round() as i32, px.y.round() as i32)
     }
 
-    /// 设置全局动效策略。
     pub fn set_motion_policy(&mut self, policy: MotionPolicy) {
         self.motion_policy = policy;
     }
 
-    /// 获取当前动效策略。
     #[must_use]
     pub const fn motion_policy(&self) -> MotionPolicy {
         self.motion_policy
     }
 
-    /// 设置多显示器工作区矩形列表。
     pub fn set_monitor_bounds(&mut self, bounds: Vec<Rect>) {
         self.monitor_bounds = bounds;
     }
 
-    /// 返回当前进程级唯一激活拖拽类别。
     #[must_use]
     pub const fn active_drag_kind(&self) -> ActiveDragKind {
         self.arbitrator.active()
     }
 
-    /// 返回进程级拖拽互斥仲裁器只读引用。
     #[must_use]
     pub const fn arbitrator(&self) -> &DragSessionArbitrator {
         &self.arbitrator
     }
 
-    /// 返回进程级防误触拖拽守卫只读引用。
     #[must_use]
     pub const fn drag_guard(&self) -> &unbound_workspace::DragGuardSession {
         &self.drag_guard
     }
 
-    /// 返回进程级防误触拖拽守卫可变引用。
     pub fn drag_guard_mut(&mut self) -> &mut unbound_workspace::DragGuardSession {
         &mut self.drag_guard
     }
 
-    /// 更新进程级防误触拖拽守卫配置（自动强制执行安全下限钳制）。
     pub fn set_drag_guard_config(&mut self, config: unbound_workspace::DragGuardConfig) {
         self.drag_guard.set_config(config);
     }
 
-    /// 返回看门狗状态只读引用。
     #[must_use]
     pub const fn watchdog(&self) -> &DragWatchdog {
         &self.watchdog
     }
 
-    /// 拖拽期间是否应自动暂停悬停预览与试听（降噪状态）。
     #[must_use]
     pub const fn is_hover_preview_suppressed(&self) -> bool {
         self.arbitrator.is_active()
     }
 
-    /// 返回最近一次驱动非工作区 `DragProxy` 的幽灵窗指令。
     #[must_use]
     pub fn ghost_directive(&self) -> Option<&GhostWindowDirective> {
         self.last_ghost_directive.as_ref()
     }
 
-    /// 注入或清除拖出瞬间捕获的源视图真实帧快照。
     pub fn set_tear_out_frame_snapshot(&mut self, snapshot: Option<TearOutFrameSnapshot>) {
         self.tear_out_snapshot = snapshot;
     }
 
-    /// 查询当前缓存的源视图真实帧快照。
     #[must_use]
     pub fn tear_out_frame_snapshot(&self) -> Option<&TearOutFrameSnapshot> {
         self.tear_out_snapshot.as_ref()
     }
 
-    /// 返回最近一次异常看门狗触发的取消原因（正常完成或未取消时为 `None`）。
     #[must_use]
     pub const fn last_cancel_reason(&self) -> Option<DragCancelReason> {
         self.last_cancel_reason
     }
 
-    /// 返回当前实时停靠会话中冻结的目标基准快照（用于断言基准树永不随试停变形）。
     #[must_use]
     pub fn frozen_baseline_snapshot(&self) -> Option<&BaselineHitSnapshot> {
         self.live_tab_drag
@@ -1183,7 +998,6 @@ impl WorkspaceDragCoordinator {
             .and_then(LiveTabDragSession::frozen_target_snapshot)
     }
 
-    /// 启动数据拖拽会话（与工作区拖拽严格进程级互斥）。
     pub fn begin_data_drag(
         &mut self,
         source_window: Option<WorkspaceWindowId>,
@@ -1201,7 +1015,6 @@ impl WorkspaceDragCoordinator {
         Ok(())
     }
 
-    /// 结束当前数据拖拽会话。
     pub fn end_data_drag(&mut self) -> bool {
         let kind = self.arbitrator.active();
         if kind.is_data_drag() {
@@ -1215,7 +1028,6 @@ impl WorkspaceDragCoordinator {
         }
     }
 
-    /// 启动容器内二维橡皮筋框选会话（与数据拖拽及工作区停靠严格互斥，受看门狗保护）。
     pub fn begin_marquee_select(
         &mut self,
         window_id: WorkspaceWindowId,
@@ -1229,7 +1041,6 @@ impl WorkspaceDragCoordinator {
         Ok(())
     }
 
-    /// 正常提交结束当前橡皮筋框选会话并解除看门狗武装。
     pub fn finish_marquee_select(&mut self, window_id: WorkspaceWindowId, region_id: u64) -> bool {
         let ended = self.arbitrator.finish_marquee_select(window_id, region_id);
         if ended {
@@ -1238,7 +1049,6 @@ impl WorkspaceDragCoordinator {
         ended
     }
 
-    /// 取消当前活跃的橡皮筋框选会话并记录取消原因。
     pub fn cancel_marquee_select(&mut self, reason: DragCancelReason) -> bool {
         if self.arbitrator.active().is_marquee_select() {
             let _ = self.cancel_with_reason(reason);
@@ -1248,7 +1058,6 @@ impl WorkspaceDragCoordinator {
         }
     }
 
-    /// 启动分屏分隔条拖动会话并记录冻结基准权重，供看门狗失焦立即回滚。
     pub fn begin_split_resize(
         &mut self,
         window_id: WorkspaceWindowId,
@@ -1276,14 +1085,12 @@ impl WorkspaceDragCoordinator {
         Ok(())
     }
 
-    /// 更新分屏分隔条拖动中的预览权重。
     pub fn update_split_resize(&mut self, preview_weights: Vec<f64>) {
         if let Some(session) = self.split_resize.as_mut() {
             session.preview_weights = preview_weights;
         }
     }
 
-    /// 返回当前分屏拖拽会话的基线权重（供失焦或取消时回滚恢复）。
     #[must_use]
     pub fn split_resize_baseline_weights(&self) -> Option<&[f64]> {
         self.split_resize
@@ -1291,7 +1098,6 @@ impl WorkspaceDragCoordinator {
             .map(|s| s.baseline_weights.as_slice())
     }
 
-    /// 查询当前分屏拖动中的生效权重（取消回滚后返回 `None`）。
     #[must_use]
     pub fn split_resize_preview_weights(&self) -> Option<&[f64]> {
         self.split_resize
@@ -1299,7 +1105,6 @@ impl WorkspaceDragCoordinator {
             .map(|s| s.preview_weights.as_slice())
     }
 
-    /// 正常松手提交分屏分隔条拖动，返回最终提交的权重向量。
     pub fn commit_split_resize(&mut self) -> Option<Vec<f64>> {
         let session = self.split_resize.take()?;
         let _ = self.arbitrator.end(ActiveDragKind::SplitResizeDrag {
@@ -1311,14 +1116,12 @@ impl WorkspaceDragCoordinator {
         Some(session.preview_weights)
     }
 
-    /// 执行 `16ms` 看门狗巡检；一旦裁决取消则立即回滚全部会话状态并清理幽灵窗指令。
     pub fn tick_watchdog(&mut self, input: WatchdogTickInput) -> WatchdogVerdict {
         let active = self.arbitrator.active();
         if !active.is_active() {
             return WatchdogVerdict::KeepAlive;
         }
         let (source_window, mut target_window) = self.active_source_and_target_windows();
-        // 实时拖拽会话可能同时关联源窗、拆出活窗、试停目标窗及会话内任意已注册候选副窗，任一意外关闭均触发原子回滚。
         if let Some(closed_id) = input.closed_window
             && (self
                 .live_tab_drag_watched_windows()
@@ -1342,12 +1145,10 @@ impl WorkspaceDragCoordinator {
         verdict
     }
 
-    /// 主动取消当前任意活跃拖拽并回滚全部实时停靠与幽灵窗状态，返回被取消前的会话类别。
     pub fn cancel_active_drag(&mut self, reason: DragCancelReason) -> ActiveDragKind {
         self.cancel_with_reason(reason)
     }
 
-    /// 将非工作区通用元素拖拽产出的幽灵窗指令同步到 [`MultiWindowCoordinator`]（ADR-0105 `DragProxy`）。
     pub fn sync_ghost_to_multi_window<A: Application>(
         &self,
         source_window: PlatformWindowId,
@@ -1381,11 +1182,6 @@ impl WorkspaceDragCoordinator {
         );
     }
 
-    // ========================================================================
-    // 单一权威实时停靠状态机入口（ADR-0050 / ADR-0054 / ADR-0067）
-    // ========================================================================
-
-    /// 启动浏览器式实时 Tab 拆窗/吸回与无预览实时停靠会话。
     pub fn begin_live_tab_drag(
         &mut self,
         windows_top_to_bottom: Vec<LiveWindowEntry>,
@@ -1446,7 +1242,6 @@ impl WorkspaceDragCoordinator {
         Ok(initial_phase)
     }
 
-    /// 启动整组标签色彩组实时重排、拆窗与跨窗/同窗停靠会话。
     #[expect(
         clippy::too_many_arguments,
         reason = "keep public drag entry signature aligned with session begin"
@@ -1520,10 +1315,6 @@ impl WorkspaceDragCoordinator {
         Ok(initial_phase)
     }
 
-    /// 启动整窗标题栏实时停靠会话（ADR-0067）。
-    ///
-    /// 直接进入 [`LiveTabDragPhase::DetachedLiveWindow`] 阶段，复用冻结基准树、
-    /// `12dp` 退出滞回带、试停期隐藏复用与整窗多形态打包规则，无 `500ms` 延迟与半透明遮罩。
     #[expect(
         clippy::too_many_arguments,
         reason = "keep public drag entry signature aligned with session begin"
@@ -1594,8 +1385,6 @@ impl WorkspaceDragCoordinator {
         Ok(initial_phase)
     }
 
-    /// 构造实时拖拽期间的 OS 顶层窗口约束提示，使用物理屏幕像素（`screen_px`）执行探测，
-    /// 并自动排除当前拆出活窗、全部阶段 1 临时活窗与试停期隐藏窗口句柄。
     fn compute_live_tab_drag_os_hint(
         drag_probe: &dyn PlatformDragProbe,
         excluded_native_handles: &[isize],
@@ -1645,8 +1434,6 @@ impl WorkspaceDragCoordinator {
         )
     }
 
-    /// 推进实时停靠拖拽（无外部时钟时启用即时驻留）；自动通过 [`DragDpiConverter`] 将逻辑 `dp`
-    /// 换算为物理屏幕像素（`screen_px`）用于 OS Z 序探测。
     pub fn update_live_tab_drag(
         &mut self,
         cursor: Point2D,
@@ -1656,8 +1443,6 @@ impl WorkspaceDragCoordinator {
         self.update_live_tab_drag_with_screen_px(cursor, cursor_screen_px, modifiers)
     }
 
-    /// 显式分离逻辑 `dp` 与物理 `screen_px` 推进实时停靠拖拽（无外部时钟时启用即时驻留）：
-    /// `cursor_screen_px` 专供 OS 顶层 Z 序探测，`cursor_logical_dp` 专供工作区热区与拓扑命中。
     pub fn update_live_tab_drag_with_screen_px(
         &mut self,
         cursor_logical_dp: Point2D,
@@ -1680,8 +1465,6 @@ impl WorkspaceDragCoordinator {
             .ok()
     }
 
-    /// 带单调时间戳推进实时停靠拖拽（支持可配置 `live_dock_dwell_ms` 防掠过迟滞与 OS Z 序短路）；
-    /// 自动通过 [`DragDpiConverter`] 将逻辑 `dp` 换算为物理屏幕像素（`screen_px`）用于 OS Z 序探测。
     pub fn update_live_tab_drag_at(
         &mut self,
         cursor: Point2D,
@@ -1692,8 +1475,6 @@ impl WorkspaceDragCoordinator {
         self.update_live_tab_drag_at_with_screen_px(cursor, cursor_screen_px, modifiers, now_ms)
     }
 
-    /// 显式分离逻辑 `dp` 与物理 `screen_px` 并带单调时间戳推进实时停靠拖拽：
-    /// `cursor_screen_px` 专供 OS 顶层 Z 序探测，`cursor_logical_dp` 专供工作区热区与拓扑命中。
     pub fn update_live_tab_drag_at_with_screen_px(
         &mut self,
         cursor_logical_dp: Point2D,
@@ -1722,8 +1503,6 @@ impl WorkspaceDragCoordinator {
             .ok()
     }
 
-    /// 正常松手提交实时停靠拖拽，并保留最终多窗工作区快照（含 1 条原子撤销记录）供宿主同步。
-    /// 若拖拽期间曾切至外部进程（Alt+Tab 污染），强制取消并原子回滚，返回 `None`。
     pub fn commit_live_tab_drag(&mut self) -> Option<LiveTabDragStep> {
         if self.watchdog.is_external_focus_tainted() {
             let _ = self.cancel_with_reason(DragCancelReason::AltTabExternalCancel);
@@ -1741,7 +1520,6 @@ impl WorkspaceDragCoordinator {
         Some(step)
     }
 
-    /// 正常松手提交浏览器式实时 Tab 拖拽并返回提交后的全部存活窗口快照（供多窗宿主回写 `Workspace`）。
     pub fn commit_live_tab_drag_with_windows(
         &mut self,
     ) -> Option<(LiveTabDragStep, Vec<LiveWindowEntry>)> {
@@ -1750,41 +1528,34 @@ impl WorkspaceDragCoordinator {
         Some((step, windows))
     }
 
-    /// 取出最近一次实时 Tab 拖拽提交或回滚后的窗口快照列表（供单窗壳层与多窗宿主回写 `Workspace`）。
     pub fn take_last_live_windows(&mut self) -> Vec<LiveWindowEntry> {
         std::mem::take(&mut self.last_live_windows)
     }
 
-    /// 主动取消实时停靠拖拽并原子回滚到起拖前完整多窗拓扑快照。
     pub fn cancel_live_tab_drag(&mut self, reason: DragCancelReason) -> Option<LiveTabDragStep> {
         let _ = self.cancel_with_reason(reason);
         self.last_live_rollback.take()
     }
 
-    /// 取出最近一次由取消/看门狗触发的实时拖拽原子回滚结果。
     pub fn take_last_live_rollback(&mut self) -> Option<LiveTabDragStep> {
         self.last_live_rollback.take()
     }
 
-    /// 只读查询最近一次实时停靠提交或取消回滚后的多窗工作区快照。
     #[must_use]
     pub fn last_live_windows(&self) -> Option<&[LiveWindowEntry]> {
         (!self.last_live_windows.is_empty()).then_some(self.last_live_windows.as_slice())
     }
 
-    /// 返回最近一次实时拖拽提交由慢拖状态机结算出的结果。
     #[must_use]
     pub const fn last_slow_drag_outcome(&self) -> Option<SlowDragDropOutcome> {
         self.last_slow_drag_outcome
     }
 
-    /// 返回最近一次实时拖拽提交通过慢拖新建色彩组产生的组标识。
     #[must_use]
     pub const fn last_created_color_group_id(&self) -> Option<ColorGroupId> {
         self.last_created_color_group_id
     }
 
-    /// 返回当前活跃实时拖拽会话的慢拖双标签合并预览快照。
     #[must_use]
     pub fn slow_drag_group_preview(&self) -> Option<GroupMergePreview> {
         self.live_tab_drag
@@ -1792,7 +1563,6 @@ impl WorkspaceDragCoordinator {
             .and_then(LiveTabDragSession::slow_drag_group_preview)
     }
 
-    /// 返回当前活跃实时拖拽会话距离慢拖 `400ms` 阈值武装还剩余的毫秒数。
     #[must_use]
     pub fn slow_drag_remaining_dwell_ms(&self, now_ms: u64) -> Option<u64> {
         self.live_tab_drag
@@ -1800,14 +1570,11 @@ impl WorkspaceDragCoordinator {
             .and_then(|s| s.slow_drag_remaining_dwell_ms(now_ms))
     }
 
-    /// 只读访问当前活跃的实时停靠拖拽会话。
     #[must_use]
     pub fn live_tab_drag_session(&self) -> Option<&LiveTabDragSession> {
         self.live_tab_drag.as_ref()
     }
 
-    /// 在活跃实时停靠拖拽会话期间动态更新指定窗口的停靠准入状态；
-    /// 若该窗口正作为实时试停目标且翻转为禁入态，立即回退试停并返回变更步骤。
     pub fn set_live_window_accepts_dock_drop(
         &mut self,
         window_id: WorkspaceWindowId,
@@ -1817,7 +1584,6 @@ impl WorkspaceDragCoordinator {
         session.set_window_accepts_dock_drop(window_id, accepts_dock_drop)
     }
 
-    /// 返回当前实时停靠拖拽阶段。
     #[must_use]
     pub fn live_tab_drag_phase(&self) -> Option<&LiveTabDragPhase> {
         self.live_tab_drag
@@ -1825,7 +1591,6 @@ impl WorkspaceDragCoordinator {
             .and_then(LiveTabDragSession::phase)
     }
 
-    /// 返回当前目标窗口内部的内容区四向分屏 / `Alt` 嵌套预览落点描述。
     #[must_use]
     pub fn live_dock_indicator(&self) -> Option<&LiveDockIndicator> {
         match self.live_tab_drag_phase()? {
@@ -1836,7 +1601,6 @@ impl WorkspaceDragCoordinator {
         }
     }
 
-    /// 当前被拖浮窗是否应进入半透明跟随态（`PREVIEW_DRAGGED_WINDOW_ALPHA` = `0.65`）。
     #[must_use]
     pub fn should_dim_dragged_window(&self) -> bool {
         self.live_tab_drag
@@ -1844,13 +1608,11 @@ impl WorkspaceDragCoordinator {
             .is_some_and(LiveTabDragSession::should_dim_dragged_window)
     }
 
-    /// 当前是否正处于实时停靠拖拽中。
     #[must_use]
     pub fn is_browser_live_tab_drag_active(&self) -> bool {
         self.live_tab_drag.is_some()
     }
 
-    /// 按当前存活工作区窗口总数返回标题栏空白区拖动分流结论（ADR-0054 / ADR-0067）。
     #[must_use]
     pub const fn begin_titlebar_blank_drag(
         &self,
@@ -1864,13 +1626,11 @@ impl WorkspaceDragCoordinator {
         }
     }
 
-    /// 查询当前实时停靠会话中暂隐藏挂起待复用的临时原生窗口 ID。
     #[must_use]
     pub const fn hidden_temp_window_id(&self) -> Option<PlatformWindowId> {
         self.hidden_temp_window_id
     }
 
-    /// 判断指定工作区窗口是否为当前实时拖拽会话持有鼠标捕获的源窗。
     #[must_use]
     fn is_capture_source_window(&self, ws_win_id: WorkspaceWindowId) -> bool {
         if self.capture_source_window == Some(ws_win_id) {
@@ -1884,10 +1644,6 @@ impl WorkspaceDragCoordinator {
         )
     }
 
-    /// 将包含隐藏/复显窗口指令的完整 [`LiveTabDragStep`] 同步到 [`MultiWindowCoordinator`]：
-    /// - 执行 `step.hidden_windows`：对持有鼠标捕获的源窗走保捕获视觉隐身（`set_target_window_visual_stealth`，绝不 `SW_HIDE`），非源临时窗常规隐藏，并将对应 `hwnd` 加入 OS Z 序排除集；
-    /// - 执行 `step.shown_windows`：对已隐身源窗幂等退出视觉隐身并唤醒重绘，其余窗口常规复显，并将对应 `hwnd` 移出 OS Z 序排除集；
-    /// - 继续分发 `step.action`（新建/复用拆出窗附带鼠标穿透、位移跟随、最终 commit/rollback 清除穿透与隐身并统一清理）。
     pub fn sync_live_tab_drag_step_to_multi_window<A: Application>(
         &mut self,
         step: &LiveTabDragStep,
@@ -1938,8 +1694,6 @@ impl WorkspaceDragCoordinator {
             window_map,
             make_window_config,
         );
-        // 同步被拖窗口半透明跟随：仅在悬停分屏预览区时降为 `PREVIEW_DRAGGED_WINDOW_ALPHA`（0.65），
-        // 离开预览区、转入标签栏合入或进入终态时 100% 幂等还原 `1.0`。
         let is_terminal = matches!(
             step.action,
             LiveTabDragAction::CommittedInPlace { .. }
@@ -1974,7 +1728,6 @@ impl WorkspaceDragCoordinator {
             );
             self.dimmed_platform_windows.push(plat_id);
         }
-        // 权威消费状态机提交后导出的待销毁隐藏窗口集合，彻底回收隐形窗口与 Swapchain。
         for ws_win_id in &step.destroyed_windows {
             if let Some(plat_id) = window_map.remove(ws_win_id) {
                 if let Some(hwnd) = coordinator.window_hwnd(plat_id) {
@@ -2001,7 +1754,6 @@ impl WorkspaceDragCoordinator {
         token
     }
 
-    /// 将单步 [`LiveTabDragAction`] 同步到 [`MultiWindowCoordinator`]。
     pub fn sync_live_tab_drag_to_multi_window<A: Application>(
         &mut self,
         action: &LiveTabDragAction,
@@ -2047,7 +1799,6 @@ impl WorkspaceDragCoordinator {
                 cfg.launch_token = Some(token);
                 cfg.ghost_purpose = None;
                 cfg.role = WindowRole::Standard;
-                // 阶段 1 拆出活窗严格采用无激活 + 鼠标穿透语义，未落定前不抢焦且防自遮挡。
                 cfg.floating_policy.no_activate = true;
                 cfg.floating_policy.click_through = true;
                 cfg.initial_position = Some((x, y));
@@ -2096,7 +1847,6 @@ impl WorkspaceDragCoordinator {
                         let _ = coordinator.set_target_window_visible(plat_id, false);
                     }
                 } else if let Some(&plat_id) = window_map.get(destroyed_window_id) {
-                    // 基线捕获源窗试停期走保捕获视觉隐身，绝不调用 `SW_HIDE` 或加入延迟关窗队列。
                     if self.is_capture_source_window(*destroyed_window_id)
                         || self.stealth_platform_windows.contains(&plat_id)
                     {
@@ -2199,7 +1949,6 @@ impl WorkspaceDragCoordinator {
         prev
     }
 
-    /// 收集当前实时 Tab 拖拽会话关联的全部存活窗口（源窗、拆出/贴附活窗、试停目标窗）。
     fn live_tab_drag_watched_windows(&self) -> [Option<WorkspaceWindowId>; 3] {
         let Some(live) = &self.live_tab_drag else {
             return [None, None, None];
@@ -2249,22 +1998,13 @@ impl WorkspaceDragCoordinator {
     }
 }
 
-/// 启动工作区拖拽会话时可能返回的错误。
 #[derive(Clone, Debug, PartialEq)]
 pub enum WorkspaceDragStartError {
-    /// 指定的来源窗口未在窗口描述列表中注册。
     WindowNotFound(WorkspaceWindowId),
-    /// 进程级拖拽互斥仲裁冲突（已有其他拖拽会话正在运行）。
     Conflict(DragConflict),
-    /// 底层工作区拓扑查询失败（如源槽位不存在）。
     Workspace(WorkspaceError),
 }
 
-/// 使用给定 `PlatformDragProbe` 与排除句柄集解析当前指针下的 OS 顶层窗口约束提示。
-///
-/// 实体拒收窗句柄（`opaque_reject_handles`）既不加入 `excluded_hwnds`，也不加入 `app_target_hwnds`：
-/// 即使可停靠目标窗句柄集为空，只要存在未被排除的实体拒收窗句柄，仍必须执行 OS 顶层探测，
-/// 命中实体拒收窗时短路返回 [`OsTopmostWindowHint::OccludedOrExternal`]，绝不穿透后方窗口。
 fn resolve_os_topmost_hint_with_probe(
     drag_probe: &dyn PlatformDragProbe,
     base_excluded: &[isize],
@@ -2375,7 +2115,6 @@ mod tests {
             } if live_window_id == WorkspaceWindowId::new(2)
         ));
 
-        // 进入目标窗标签栏：0ms 即时合入且副窗进入试停隐藏复用态。
         let step = coord
             .update_live_tab_drag_at(
                 Point2D::new(300.0, 18.0),
@@ -2468,7 +2207,6 @@ mod tests {
             make_live_window(1, true, LayoutRect::new(0.0, 0.0, 1000.0, 600.0), &[10, 20]);
         let mut coord = WorkspaceDragCoordinator::new();
 
-        // 1. Alt+Tab 切本应用另一窗口：保持存活。
         let _ = coord
             .begin_live_tab_drag(
                 vec![win1],
@@ -2490,7 +2228,6 @@ mod tests {
         assert_eq!(coord.tick_watchdog(tick), WatchdogVerdict::KeepAlive);
         assert!(coord.active_drag_kind().is_active());
 
-        // 2. Alt+Tab 切第三方程序后松手：安全取消回滚。
         let mut ext_tick = WatchdogTickInput::healthy(32);
         ext_tick.focus_switch = FocusSwitchTarget::ExternalProcess;
         assert_eq!(coord.tick_watchdog(ext_tick), WatchdogVerdict::KeepAlive);
@@ -2504,7 +2241,6 @@ mod tests {
         assert!(!coord.active_drag_kind().is_active());
         assert!(coord.take_last_live_rollback().is_some());
 
-        // 3. SplitResizeDrag 失焦立即回滚。
         coord
             .begin_split_resize(
                 WorkspaceWindowId::new(1),
@@ -2557,7 +2293,6 @@ mod tests {
         let mut window_map = FxHashMap::default();
         window_map.insert(WorkspaceWindowId::new(1), src_plat);
 
-        // 1. 首次拆出：以 no_activate = true 排队创建 100% 不透明 Standard 真窗。
         let detach_1 = LiveTabDragAction::DetachedToNewLiveWindow {
             source_window: WorkspaceWindowId::new(1),
             new_window_id: WorkspaceWindowId::new(2),
@@ -2586,11 +2321,9 @@ mod tests {
         assert!(queued.floating_policy.click_through);
         assert_eq!(queued.initial_position, Some((240, 120)));
 
-        // 模拟原生窗口创建完成并绑定映射。
         mw.register_headless_window(temp_plat, queued);
         window_map.insert(WorkspaceWindowId::new(2), temp_plat);
 
-        // 2. 拖动活窗：下发定向外框位移命令同步原生窗口。
         let move_action = LiveTabDragAction::MovedLiveWindow {
             window_id: WorkspaceWindowId::new(2),
             new_bounds: LayoutRect::new(360.0, 190.0, 640.0, 480.0),
@@ -2610,7 +2343,6 @@ mod tests {
             |(id, s)| *id == temp_plat && s.outer_rect.map(|r| (r.x, r.y)) == Some((360, 190))
         ));
 
-        // 3. 吸回标签栏：先隐藏挂起复用，不立刻销毁。
         let reattach = LiveTabDragAction::ReattachedToTabStrip {
             destroyed_window_id: WorkspaceWindowId::new(2),
             target_window_id: WorkspaceWindowId::new(1),
@@ -2627,7 +2359,6 @@ mod tests {
         assert_eq!(mw.window_visible(temp_plat), Some(false));
         assert!(mw.take_window_close_requests().is_empty());
 
-        // 4. 单次拖拽内再次拆出：直接复显并定向位移复用，不再新建窗口。
         let detach_2 = LiveTabDragAction::DetachedToNewLiveWindow {
             source_window: WorkspaceWindowId::new(1),
             new_window_id: WorkspaceWindowId::new(3),
@@ -2653,7 +2384,6 @@ mod tests {
                 && s.outer_rect.map(|r| (r.x, r.y)) == Some((420, 210))
         }));
 
-        // 5. 松手停留在拆出态：激活新窗置顶到前台。
         let commit = LiveTabDragAction::CommittedInPlace {
             active_window_id: WorkspaceWindowId::new(3),
             slot_id: SlotId::new(10),
@@ -2701,7 +2431,6 @@ mod tests {
         let temp_ws = WorkspaceWindowId::new(2);
         window_map.insert(src_ws, src_plat);
 
-        // 通过拆出记录捕获源窗，验证临时活窗建窗即带 click_through=true 且可被 MultiWindowCoordinator 透传识别。
         let detach_step = LiveTabDragStep {
             action: LiveTabDragAction::DetachedToNewLiveWindow {
                 source_window: src_ws,
@@ -2728,7 +2457,6 @@ mod tests {
             &mut window_map,
             |_, _| WindowConfig::default(),
         );
-        // 捕获源窗严禁 SW_HIDE（visible 必须维持 true），必须走保捕获视觉隐身。
         assert_eq!(mw.window_visible(src_plat), Some(true));
         assert_eq!(mw.window_visual_stealth(src_plat), Some(true));
 
@@ -2737,7 +2465,6 @@ mod tests {
         assert!(queued.floating_policy.click_through);
         mw.register_headless_window(temp_plat, queued);
         window_map.insert(temp_ws, temp_plat);
-        // P1-1 联动验证：Standard 临时活窗刚注册即在 all_window_geometries 中体现 click_through=true。
         let temp_geom = mw
             .all_window_geometries()
             .into_iter()
@@ -2745,7 +2472,6 @@ mod tests {
             .expect("temp geometry");
         assert!(temp_geom.click_through);
 
-        // 源窗复显走退出视觉隐身而非 SW_SHOW。
         let show_step = LiveTabDragStep {
             action: LiveTabDragAction::None,
             phase: None,
@@ -2766,7 +2492,6 @@ mod tests {
         assert_eq!(mw.window_visible(src_plat), Some(true));
         assert_eq!(mw.window_visual_stealth(src_plat), Some(false));
 
-        // 落定提交清除临时活窗穿透并激活。
         let commit_step = LiveTabDragStep {
             action: LiveTabDragAction::CommittedInPlace {
                 active_window_id: temp_ws,
@@ -2806,7 +2531,6 @@ mod tests {
         excluded_hwnds: Vec<isize>,
     }
 
-    /// 模拟真实 OS 物理像素 Z 序探测器的测试桩，记录每次探测坐标与排除句柄集。
     struct RecordingZOrderProbe {
         windows_top_to_bottom: std::sync::Mutex<Vec<MockZOrderWindow>>,
         recorded: std::sync::Mutex<Vec<RecordedZOrderProbe>>,
@@ -2951,7 +2675,6 @@ mod tests {
                 )
                 .expect("begin live tab drag");
 
-            // 拖出阈值拆出临时活窗。
             let detach_dp = Point2D::new(280.0, 320.0);
             let detach_step = coord
                 .update_live_tab_drag_at(detach_dp, WorkspaceDragModifiers::default(), 16)
@@ -2961,8 +2684,6 @@ mod tests {
                 LiveTabDragAction::DetachedToNewLiveWindow { .. }
             ));
 
-            // 移回原窗右侧标签栏：在 125%/150%/200% 下，若误把逻辑 dp 当物理 px 传入，
-            // 探测点会落在物理矩形左上角外（x < phys_x 或 y < phys_y）导致 DesktopBlank。
             let reattach_dp = Point2D::new(360.0, 118.0);
             let expected_px = (
                 (reattach_dp.x * scale).round() as i32,
@@ -3008,8 +2729,6 @@ mod tests {
         ];
         let converter = DragDpiConverter::from_monitors(&monitors);
 
-        // 副屏（200% DPI）逻辑区域为 x in [1920, 3840), y in [0, 1080)。
-        // 窗口 2 位于副屏逻辑 (2120, 100, 800, 600) => 物理 (2320, 200, 1600, 1200)。
         let win1_logical = LayoutRect::new(100.0, 100.0, 800.0, 600.0);
         let win2_logical = LayoutRect::new(2120.0, 100.0, 800.0, 600.0);
         let win2_phys = converter.logical_rect_to_screen_rect(win2_logical);
@@ -3056,7 +2775,6 @@ mod tests {
             )
             .expect("begin mixed-dpi drag");
 
-        // 在主屏撕出标签。
         let _ = coord
             .update_live_tab_drag_at(
                 Point2D::new(180.0, 320.0),
@@ -3065,7 +2783,6 @@ mod tests {
             )
             .expect("detach on primary monitor");
 
-        // 跨屏移至 200% 副屏窗口 2 标签栏：逻辑 (2420, 118) => 物理 (2920, 236)。
         let cursor_dp = Point2D::new(2420.0, 118.0);
         let step = coord
             .update_live_tab_drag_at(cursor_dp, WorkspaceDragModifiers::default(), 32)
@@ -3080,7 +2797,6 @@ mod tests {
             } if target_window_id == WorkspaceWindowId::new(2)
         ));
 
-        // 显式传入物理 screen_px 时直接透传给探测器，同时保持逻辑热区命中。
         let _ = coord
             .update_live_tab_drag_at_with_screen_px(
                 Point2D::new(2460.0, 118.0),
@@ -3140,7 +2856,6 @@ mod tests {
             other => panic!("expected DetachedToNewLiveWindow, got {other:?}"),
         };
 
-        // 模拟 OS 创建阶段 1 临时活窗（HWND = 0x9001）并浮于光标正下方最顶层。
         probe.set_windows(vec![
             MockZOrderWindow {
                 hwnd: 0x9001,
@@ -3156,7 +2871,6 @@ mod tests {
             },
         ]);
 
-        // 尚未绑定临时活窗句柄前：OS Z 序命中临时活窗自身并短路 OccludedOrExternal，无法吸回。
         let blocked_step = coord
             .update_live_tab_drag_at(
                 Point2D::new(260.0, 18.0),
@@ -3178,7 +2892,6 @@ mod tests {
             Some(OsTopmostWindowHint::OccludedOrExternal)
         );
 
-        // 动态绑定阶段 1 临时活窗句柄：自动纳入排除集并同步至 LiveTabDragSession。
         assert!(coord.bind_live_window_native_handle(temp_id, Some(0x9001)));
         assert!(coord.excluded_native_handles().contains(&0x9001));
         assert_eq!(
@@ -3188,7 +2901,6 @@ mod tests {
             Some(0x9001)
         );
 
-        // 更新句柄时自动移除旧句柄、纳入新句柄。
         assert!(coord.bind_live_window_native_handle(temp_id, Some(0x9002)));
         assert!(!coord.excluded_native_handles().contains(&0x9001));
         assert!(coord.excluded_native_handles().contains(&0x9002));
@@ -3207,7 +2919,6 @@ mod tests {
             },
         ]);
 
-        // 再次移回源窗标签栏：临时活窗被排除，准确命中源窗 0x1001 并 0ms 即时吸回。
         let reattach_step = coord
             .update_live_tab_drag_at(
                 Point2D::new(260.0, 18.0),
@@ -3225,11 +2936,9 @@ mod tests {
             } if target_window_id == WorkspaceWindowId::new(1)
         ));
 
-        // 拖拽提交后自动清理动态绑定的临时活窗排除句柄。
         let _ = coord.commit_live_tab_drag().expect("commit drag");
         assert!(!coord.excluded_native_handles().contains(&0x9002));
 
-        // 取消路径同样自动清理动态绑定的临时活窗排除句柄。
         let (win1_b, slots1_b) =
             make_live_window(1, true, LayoutRect::new(0.0, 0.0, 1000.0, 600.0), &[10, 20]);
         let _ = coord
@@ -3317,7 +3026,6 @@ mod tests {
         };
         assert!(coord.bind_live_window_native_handle(temp_id, Some(0x9001)));
 
-        // 1. 第三方外部窗口覆盖在源窗之上：即使临时活窗已排除，也绝不穿透。
         probe.set_windows(vec![
             MockZOrderWindow {
                 hwnd: 0x9001,
@@ -3359,7 +3067,6 @@ mod tests {
             Some(OsTopmostWindowHint::OccludedOrExternal)
         );
 
-        // 2. 应用内实体拒收窗（accepts_dock_drop = false）覆盖在源窗之上：同样短路不穿透。
         probe.set_windows(vec![
             MockZOrderWindow {
                 hwnd: 0x9001,

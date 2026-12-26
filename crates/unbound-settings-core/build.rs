@@ -1,5 +1,3 @@
-//! 编译期校验 7 语种设置 Schema 词典并生成 `OUT_DIR/schema_i18n_generated.rs`。
-
 use unbound_i18n_codegen::{CatalogConfig, DEFAULT_BUILTIN_LOCALES};
 
 fn main() {

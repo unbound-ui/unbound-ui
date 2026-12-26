@@ -1,7 +1,3 @@
-//! ListBox：经典单选列表。
-//!
-//! 每行始终输出「行底 + 选中指示条」两个图元，行高由描述符决定。
-//! 选中与悬停只改变填充与指示条令牌，因此滑动选择不会重组场景结构。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -36,34 +32,22 @@ use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, FocusEmit, PointerPhase, WidgetOutput};
 use crate::ergonomics::{AlignX, AlignY, UiWidget, WidgetInputEvent, WidgetReduceCtx};
 
-/// 标准行高。
 pub const LIST_BOX_ROW_HEIGHT: f32 = 32.0;
-/// 选中指示条宽度。
 pub const LIST_BOX_INDICATOR: f32 = SELECTION_INDICATOR_WIDTH;
-/// 控件圆角。
 pub const LIST_BOX_RADIUS: f32 = 4.0;
-/// 窄行宽仲裁时左侧行文案保留的最小可读宽度（逻辑像素）。
 pub const LIST_BOX_MIN_LABEL_WIDTH: f32 = 64.0;
-/// 行左侧文本起始内边距（逻辑像素）。
 const LIST_BOX_LABEL_LEFT_INSET: f32 = 16.0;
-/// 行尾快捷键提示距行右沿的内边距（逻辑像素）。
 const LIST_BOX_SHORTCUT_RIGHT_INSET: f32 = 10.0;
-/// 左侧行文案与行尾快捷键提示之间的最小水平间距（逻辑像素）。
 const LIST_BOX_SHORTCUT_GAP: f32 = 8.0;
 
-/// 列表框行条目（包含显示文本、可选持久化键与可选行尾快捷键提示）。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ListBoxItem {
-    /// 行显示文本。
     pub label: String,
-    /// 可选行尾快捷键提示规格（默认 `None`）。
     pub shortcut: Option<ShortcutDisplaySpec>,
-    /// 可选稳定持久化标识（默认 `None`，未提供时按 `label` 与重名序号确定性消歧）。
     pub persist_id: Option<String>,
 }
 
 impl ListBoxItem {
-    /// 创建仅含文本的列表条目。
     #[must_use]
     pub fn new(label: impl Into<String>) -> Self {
         Self {
@@ -73,14 +57,12 @@ impl ListBoxItem {
         }
     }
 
-    /// 配置行尾快捷键提示规格。
     #[must_use]
     pub fn with_shortcut(mut self, shortcut: Option<ShortcutDisplaySpec>) -> Self {
         self.shortcut = shortcut;
         self
     }
 
-    /// 显式指定列表项稳定持久化键（零破坏可选扩展，未设置时回退至 `label`）。
     #[must_use]
     pub fn with_id(mut self, id: impl Into<String>) -> Self {
         let raw = id.into();
@@ -101,41 +83,25 @@ impl From<String> for ListBoxItem {
     }
 }
 
-/// 单选列表框描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ListBoxDesc {
-    /// 控件矩形。
     pub rect: Rect,
-    /// 行文本。
     pub items: Vec<String>,
-    /// 各行可选稳定持久化标识（按行索引对应）。
     pub item_ids: Vec<Option<String>>,
-    /// 各行可选行尾快捷键提示规格（按行索引对应）。
     pub item_shortcuts: Vec<Option<ShortcutDisplaySpec>>,
-    /// 行尾快捷键提示使用的平台方言。
     pub shortcut_dialect: KeyDisplayDialect,
-    /// 窄行宽仲裁时左侧行文案最小可读宽度。
     pub min_label_width: f32,
-    /// 行高。
     pub row_height: f32,
-    /// 纵向滚动偏移（逻辑像素，`>= 0.0`）。
     pub scroll_y: f32,
-    /// 是否允许拖拽与键盘重排（默认 `false`，显式 opt-in 避免误伤静态只读列表）。
     pub allow_reorder: bool,
-    /// 可选排序持久化键（默认 `None` 对应 `Session` 作用域，传入 `PersistKey` 即持久化）。
     pub persist_key: Option<PersistKey>,
-    /// 当前选中行。
     pub selected: Option<usize>,
-    /// 当前悬停行。
     pub hovered: Option<usize>,
-    /// 禁用交互。
     pub disabled: bool,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl ListBoxDesc {
-    /// 创建行高为标准值的列表框（默认 `allow_reorder = false`）。
     #[must_use]
     pub fn new(rect: Rect, items: impl IntoIterator<Item = impl Into<String>>) -> Self {
         Self {
@@ -156,7 +122,6 @@ impl ListBoxDesc {
         }
     }
 
-    /// 从带可选持久化键与快捷键的 [`ListBoxItem`] 列表创建列表框描述符。
     #[must_use]
     pub fn from_items(rect: Rect, items: impl IntoIterator<Item = ListBoxItem>) -> Self {
         let mut labels = Vec::new();
@@ -174,21 +139,18 @@ impl ListBoxDesc {
         }
     }
 
-    /// 显式开启或关闭列表拖拽与键盘重排能力（默认 `false`）。
     #[must_use]
     pub const fn with_allow_reorder(mut self, allow: bool) -> Self {
         self.allow_reorder = allow;
         self
     }
 
-    /// 绑定列表排序持久化键（传入即接入 `PersistedReorderLayout` 持久化并启用脏标追踪）。
     #[must_use]
     pub fn with_persist_key(mut self, key: impl Into<PersistKey>) -> Self {
         self.persist_key = Some(key.into());
         self
     }
 
-    /// 设置纵向滚动偏移（逻辑像素，`>= 0.0`）。
     #[must_use]
     pub fn with_scroll_y(mut self, scroll_y: f32) -> Self {
         self.scroll_y = if scroll_y.is_finite() {
@@ -199,14 +161,12 @@ impl ListBoxDesc {
         self
     }
 
-    /// 批量设置各行可选稳定持久化标识。
     #[must_use]
     pub fn with_item_ids(mut self, ids: impl IntoIterator<Item = Option<String>>) -> Self {
         self.item_ids = ids.into_iter().collect();
         self
     }
 
-    /// 设置指定行的稳定持久化标识。
     #[must_use]
     pub fn with_row_id(mut self, index: usize, id: impl Into<String>) -> Self {
         if index >= self.item_ids.len() {
@@ -217,7 +177,6 @@ impl ListBoxDesc {
         self
     }
 
-    /// 按确定性规则派生全部列表项的稳定键（优先 `persist_id`，否则按 `label` 与 `#2`/`#3` 消歧）。
     #[must_use]
     pub fn resolved_item_keys(&self) -> Vec<String> {
         derive_disambiguated_keys(self.items.iter().enumerate().map(|(idx, label)| {
@@ -226,7 +185,6 @@ impl ListBoxDesc {
         }))
     }
 
-    /// 批量设置各行可选行尾快捷键提示。
     #[must_use]
     pub fn with_shortcuts(
         mut self,
@@ -236,7 +194,6 @@ impl ListBoxDesc {
         self
     }
 
-    /// 设置指定行的行尾快捷键提示。
     #[must_use]
     pub fn with_row_shortcut(
         mut self,
@@ -250,55 +207,47 @@ impl ListBoxDesc {
         self
     }
 
-    /// 设置行尾快捷键提示的显示方言。
     #[must_use]
     pub const fn with_shortcut_dialect(mut self, dialect: KeyDisplayDialect) -> Self {
         self.shortcut_dialect = dialect;
         self
     }
 
-    /// 设置窄行宽仲裁时左侧行文案的最小可读宽度。
     #[must_use]
     pub fn with_min_label_width(mut self, width: f32) -> Self {
         self.min_label_width = width.max(0.0);
         self
     }
 
-    /// 查询指定行的行尾快捷键提示规格。
     #[must_use]
     pub fn shortcut_for_row(&self, index: usize) -> Option<&ShortcutDisplaySpec> {
         self.item_shortcuts.get(index).and_then(Option::as_ref)
     }
 
-    /// 设置选中行。
     #[must_use]
     pub fn selected(mut self, index: usize) -> Self {
         self.selected = Some(index);
         self
     }
 
-    /// 设置悬停行。
     #[must_use]
     pub fn hovered(mut self, index: usize) -> Self {
         self.hovered = Some(index);
         self
     }
 
-    /// 覆盖行高。
     #[must_use]
     pub fn with_row_height(mut self, height: f32) -> Self {
         self.row_height = height.max(12.0);
         self
     }
 
-    /// 设置为禁用状态。
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 生成声明式 FLIP 布局过渡快照（基于稳定业务键，自动绑定 ADR-0125 拖拽抑制与滚动偏移）。
     #[must_use]
     pub fn layout_transition_snapshot(
         &self,
@@ -346,7 +295,6 @@ impl ListBoxDesc {
         }
     }
 
-    /// 第 `index` 行的矩形；行高会自动收缩以适配控件高度。
     #[must_use]
     pub fn row_rect(&self, index: usize) -> Option<Rect> {
         if index >= self.items.len() {
@@ -362,7 +310,6 @@ impl ListBoxDesc {
         ))
     }
 
-    /// 计算第 `index` 行行尾 `ShortcutHint` 可用的最大宽度（先保障左侧文案最小可读宽度）。
     #[must_use]
     pub fn row_shortcut_available_width(&self, index: usize) -> f32 {
         let Some(row) = self.row_rect(index) else {
@@ -374,7 +321,6 @@ impl ListBoxDesc {
         (inner_w - reserved_label - LIST_BOX_SHORTCUT_GAP).max(0.0)
     }
 
-    /// 测量已配置快捷键全集的共享自然列宽（`O(|shortcuts|)`，独立于滚动窗口以避免列宽抖动）。
     #[must_use]
     pub fn shortcut_column_width(&self, text_ctx: Option<&mut TextCtx<'_>>) -> f32 {
         crate::menu::measure_shortcut_column_width(
@@ -388,7 +334,6 @@ impl ListBoxDesc {
         )
     }
 
-    /// 计算第 `index` 行左侧文案的最大可用宽度（若存在未隐藏的行尾快捷键提示则按统一列宽扣减）。
     pub fn row_label_max_width(
         &self,
         index: usize,
@@ -419,13 +364,11 @@ impl ListBoxDesc {
     }
 }
 
-/// 列表框第 `index` 行对应的稳定子节点键。
 #[must_use]
 pub const fn list_box_item_node(node: u64, index: usize) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x700 + index as u64)
 }
 
-/// 归约列表框键盘导航与激活意图（`Up`/`Down`/`Home`/`End`/`PageUp`/`PageDown`/`Enter`/`Space`）。
 pub fn reduce_list_box_key(
     desc: &ListBoxDesc,
     selected: &mut Option<usize>,
@@ -438,7 +381,6 @@ pub fn reduce_list_box_key(
     let page = (desc.rect.height() / desc.row_height.max(1.0))
         .floor()
         .max(1.0) as usize;
-    // shortcut-gate: allow: 兼容旧版直接按键调用，命令化入口为 reduce_list_box_command
     match chord.key {
         KeyName::Named("ArrowUp") => {
             let next = match *selected {
@@ -488,7 +430,6 @@ pub fn reduce_list_box_key(
     }
 }
 
-/// 归约列表框命令事件（上下导航、首末项、翻页与确认激活）。
 pub fn reduce_list_box_command(
     desc: &ListBoxDesc,
     selected: &mut Option<usize>,
@@ -556,7 +497,6 @@ pub fn reduce_list_box_command(
     }
 }
 
-/// 输出单选列表框的图元、命中区域与语义节点。
 #[must_use]
 pub fn emit_list_box(
     node: u64,
@@ -574,7 +514,6 @@ pub fn emit_list_box(
     )
 }
 
-/// 输出单选列表框（支持传入 [`TextCtx`] 以精确测宽与排版行尾 [`ShortcutHint`] 键帽字符）。
 #[must_use]
 pub fn emit_list_box_with_text_ctx(
     node: u64,
@@ -593,7 +532,6 @@ pub fn emit_list_box_with_text_ctx(
     )
 }
 
-/// 输出单选列表框（通过外部字形塑形回调排版行尾 [`ShortcutHint`] 键帽字符）。
 #[must_use]
 pub fn emit_list_box_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -796,55 +734,33 @@ fn emit_list_box_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     out
 }
 
-
-/// 列表框交互与重排离散事件。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ListBoxEvent {
-    /// 点击或激活了指定源索引的列表项。
     Selected {
-        /// 被选中条目在原始 `desc.items` 中的源索引。
         item_index: usize,
     },
-    /// 通过拖拽或键盘重排提交了新的条目视觉顺序。
     Reordered {
-        /// 被移动条目在原始 `desc.items` 中的源索引。
         item_index: usize,
-        /// 移动前的视觉行索引。
         from_visual_index: usize,
-        /// 移动后的视觉行索引。
         to_visual_index: usize,
     },
-    /// 拖拽指针进入首尾 `24dp` 边缘热点区触发了平滑自动滚动。
     AutoScrolled {
-        /// 更新后的纵向滚动偏移（逻辑像素）。
         scroll_y: f32,
-        /// 本帧滚动增量（逻辑像素）。
         delta_y: f32,
     },
 }
 
-/// 列表框交互与排序状态（承载 `4dp` 拖拽会话、`24dp` 边缘滚动、键盘重排与可选持久化脏标）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ListBoxState {
-    /// 当前选中项的源索引。
     pub selected: Option<usize>,
-    /// 当前悬停项的源索引。
     pub hovered: Option<usize>,
-    /// 当前聚焦项的源索引（重排时焦点自动跟随被移动项）。
     pub focused_item: Option<usize>,
-    /// 纵向滚动偏移（逻辑像素）。
     pub scroll_y: f32,
-    /// 一维列表顺序覆盖层（`None` 表示遵循开发者声明顺序）。
     reorder_overlay: Option<LinearOrderOverlay>,
-    /// 垂直拖拽排序瞬态会话（Preview 与 Commit 严格隔离）。
     reorder_drag: ReorderDragSession,
-    /// 持久化排序脏标记（仅在绑定 `PersistKey` 且发生 Commit 时置位）。
     persisted_reorder_dirty: bool,
-    /// 持久化排序提交修订号（水合与 `Esc` 取消不递增）。
     persisted_reorder_revision: u64,
-    /// 手动拖拽或键盘重排提交修订号（无论是否绑定 `PersistKey` 均递增，供 FLIP 同帧 0ms 瞬切）。
     reorder_commit_revision: u64,
-    /// 待业务层消费的离散事件队列。
     events: Vec<ListBoxEvent>,
 }
 
@@ -866,41 +782,34 @@ impl Default for ListBoxState {
 }
 
 impl ListBoxState {
-    /// 创建默认空闲状态的列表框交互状态。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 取出并清空当前累积的离散交互事件。
     pub fn drain_events(&mut self) -> Vec<ListBoxEvent> {
         std::mem::take(&mut self.events)
     }
 
-    /// 当前是否正处于行拖拽排序 Preview 态。
     #[must_use]
     pub const fn is_reordering(&self) -> bool {
         self.reorder_drag.is_dragging()
     }
 
-    /// 返回当前拖拽 Preview 投放目标。
     #[must_use]
     pub const fn reorder_drop_target(&self) -> Option<&ReorderDropTarget> {
         self.reorder_drag.drop_target()
     }
 
-    /// 设置当前聚焦项的源索引。
     pub fn set_focused_item(&mut self, item_index: Option<usize>) {
         self.focused_item = item_index;
     }
 
-    /// 返回当前聚焦项的源索引。
     #[must_use]
     pub const fn focused_item(&self) -> Option<usize> {
         self.focused_item
     }
 
-    /// 返回经无损调和后的视觉行索引序列（元素为 `desc.items` 中的源索引）。
     #[must_use]
     pub fn projected_item_indices(&self, desc: &ListBoxDesc) -> Vec<usize> {
         let Some(overlay) = &self.reorder_overlay else {
@@ -919,7 +828,6 @@ impl ListBoxState {
         indices
     }
 
-    /// 从持久化布局快照水合列表顺序覆盖层（静默清洗，绝不置脏标、不递增 `revision`）。
     pub fn hydrate_reorder_layout(&mut self, layout: &PersistedReorderLayout) -> bool {
         let PersistedReorderLayout::Linear(overlay) = layout else {
             return false;
@@ -929,7 +837,6 @@ impl ListBoxState {
         true
     }
 
-    /// 导出当前列表顺序的无损持久化快照（保留已移除项的孤立引用并纳入新增项）。
     #[must_use]
     pub fn export_reorder_layout(&self, desc: &ListBoxDesc) -> Option<PersistedReorderLayout> {
         let overlay = self.reorder_overlay.as_ref()?;
@@ -938,7 +845,6 @@ impl ListBoxState {
         Some(PersistedReorderLayout::Linear(reconciled.export_overlay))
     }
 
-    /// 恢复开发者默认列表顺序；若此前存在自定义顺序且绑定了 `PersistKey` 则置脏并递增修订号。
     pub fn reset_reorder_layout(&mut self, desc: &ListBoxDesc) -> bool {
         self.reorder_drag.cancel();
         let changed = self.reorder_overlay.take().is_some();
@@ -951,30 +857,25 @@ impl ListBoxState {
         changed
     }
 
-    /// 查询是否存在尚未刷盘的持久化排序变更。
     #[must_use]
     pub const fn is_persisted_reorder_dirty(&self) -> bool {
         self.persisted_reorder_dirty
     }
 
-    /// 取出并清零持久化排序脏标记。
     pub fn take_persisted_reorder_dirty(&mut self) -> bool {
         std::mem::replace(&mut self.persisted_reorder_dirty, false)
     }
 
-    /// 返回持久化排序单调递增提交修订号。
     #[must_use]
     pub const fn persisted_reorder_revision(&self) -> u64 {
         self.persisted_reorder_revision
     }
 
-    /// 返回手动拖拽或键盘重排提交的单调递增修订号（无视是否绑定 `PersistKey`，供 FLIP 抑制使用）。
     #[must_use]
     pub const fn reorder_commit_revision(&self) -> u64 {
         self.reorder_commit_revision
     }
 
-    /// 导出供声明式 FLIP 布局过渡消费的 ADR-0125 手动拖拽抑制信号。
     #[must_use]
     pub const fn layout_transition_suppression(
         &self,
@@ -990,12 +891,10 @@ impl ListBoxState {
         )
     }
 
-    /// 中止并回滚当前拖拽预览态（如按下 `Esc`），绝不置持久化脏标。
     pub fn cancel_reorder_drag(&mut self) -> bool {
         self.reorder_drag.cancel()
     }
 
-    /// 计算第 `visual_index` 个视觉行在当前滚动偏移下的矩形。
     #[must_use]
     pub fn visual_row_rect(&self, desc: &ListBoxDesc, visual_index: usize) -> Option<Rect> {
         let count = desc.items.len();
@@ -1011,7 +910,6 @@ impl ListBoxState {
         ))
     }
 
-    /// 按当前视觉顺序与滚动偏移命中测试指定坐标，返回 `(visual_index, source_index)`。
     #[must_use]
     pub fn hit_test_row(&self, desc: &ListBoxDesc, point: Vec2) -> Option<(usize, usize)> {
         if desc.disabled || !desc.rect.contains_point(point) {
@@ -1028,7 +926,6 @@ impl ListBoxState {
         None
     }
 
-    /// 统一处理指针事件（`allow_reorder == false` 保持按下即选中；开启后启用 `4dp` 拖拽阈值仲裁）。
     pub fn handle_pointer_event(&mut self, desc: &ListBoxDesc, event: PointerEvent, now_ms: u64) -> bool {
         if desc.disabled {
             return false;
@@ -1121,7 +1018,6 @@ impl ListBoxState {
         }
     }
 
-    /// 拖拽期间推进首尾 `24dp` 热点区边缘自动滚动，返回本帧实际滚动增量（dp）。
     pub fn tick_edge_auto_scroll(&mut self, desc: &ListBoxDesc, dt_secs: f32) -> f32 {
         if desc.disabled || !desc.allow_reorder || !self.reorder_drag.is_dragging() {
             return 0.0;
@@ -1153,7 +1049,6 @@ impl ListBoxState {
         applied
     }
 
-    /// 响应内置键盘重排命令（`REORDER_MOVE_{UP,DOWN,TOP,BOTTOM}`），原子提交并保持焦点跟随。
     pub fn handle_reorder_command(&mut self, desc: &ListBoxDesc, command_id: &str) -> bool {
         if desc.disabled || !desc.allow_reorder || desc.items.len() < 2 {
             return false;
@@ -1168,8 +1063,6 @@ impl ListBoxState {
         self.reorder_focused_item(desc, direction)
     }
 
-    /// 处理列表框键盘事件：`Esc` 回滚拖拽预览态（零脏标），`Ctrl+Shift+Up/Down/Home/End` 触发键盘重排。
-    // shortcut-gate: allow: 兼容直接按键调用，主路径已通过 handle_reorder_command 收编至 CommandId
     pub fn handle_key_event(&mut self, desc: &ListBoxDesc, chord: &KeyChord) -> bool {
         if desc.disabled {
             return false;
@@ -1384,7 +1277,6 @@ impl ListBoxState {
     }
 }
 
-/// 结合 [`ListBoxState`] 发射支持拖拽重排与 `2px Token::PRIMARY` 插入指示线的列表框图元。
 #[must_use]
 pub fn render_list_box_with_state(
     node: u64,
@@ -1434,7 +1326,6 @@ pub fn render_list_box_with_state(
 
     let mut out = emit_list_box(node, &projected_desc, control, item_glyphs);
 
-    // 拖拽 Preview 态：渲染 2px Token::PRIMARY 水平插入指示线（静态默认零侵入）
     if !control.disabled
         && !desc.disabled
         && desc.allow_reorder
@@ -1466,22 +1357,14 @@ pub fn render_list_box_with_state(
     out
 }
 
-/// 列表框单行过滤匹配结果。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListBoxMatch {
-    /// 原列表中的行索引。
     pub index: usize,
-    /// 行文本标签。
     pub label: String,
-    /// [`SearchMatcher`] 匹配得分（查询为空时为 `0`）。
     pub score: u32,
-    /// 高亮字符半开区间 `[start_char, end_char)` 列表。
     pub char_ranges: Vec<(usize, usize)>,
 }
 
-/// 基于 [`SearchMatcher`] 对 [`ListBoxDesc::items`] 执行过滤与排序。
-///
-/// 查询为空白时按原始顺序返回全部条目；查询非空时按得分降序返回命中条目。
 #[must_use]
 pub fn filter_list_box_items(
     desc: &ListBoxDesc,
@@ -1597,7 +1480,6 @@ impl UiWidget for ListBoxDesc {
                 },
                 ctx.now_ms,
             ),
-            // shortcut-gate: allow: 转发至 ListBoxState 内部列表项键盘导航与选中状态机
             WidgetInputEvent::KeyDown(chord) => state.handle_key_event(&desc, chord),
             _ => false,
         };
@@ -1722,7 +1604,6 @@ mod tests {
     fn the_selected_row_draws_a_primary_indicator() {
         let d = desc();
         let output = emit_list_box(1, &d, ControlState::default(), &mut []);
-        // 外框 1 个图元，随后每行 2 个；选中行是第 2 行，底色位于下标 3、指示条位于下标 4。
         assert_eq!(output.primitives[3].fill_token_or_uv as u16, Token::NAV_SELECTED.raw());
         let indicator = output.primitives[4];
         assert_eq!(indicator.prim_type(), unbound_gpu::data::PrimType::RoundedRect);
@@ -1732,10 +1613,8 @@ mod tests {
         assert!((indicator.local_pos[0] - 2.0).abs() < 0.01);
         assert!((indicator.local_pos[1] - 40.0).abs() < 0.01);
         assert!((indicator.opacity() - 1.0).abs() < 0.01);
-        // 未选中行指示条恒定槽位不可见
         assert_eq!(output.primitives[2].opacity(), 0.0);
 
-        // 禁用态选中行指示条降透明度至 0.30 且保持 16px 高度
         let disabled_out = emit_list_box(
             1,
             &d,
@@ -1802,7 +1681,6 @@ mod tests {
             ],
         );
         let wide_out = emit_list_box(1, &wide, ControlState::default(), &mut []);
-        // Plain 变体无键帽底板，1 外框 + 2*(2 行图元) = 5 基础图元，Ctrl+Shift+P 含 4 条 '+' 矢量线 -> 9 个图元。
         assert_eq!(wide_out.primitives.len(), 9);
         assert!(
             wide_out
@@ -1814,7 +1692,6 @@ mod tests {
             "Plain list_box shortcut hint must emit zero keycap RoundedRect primitives"
         );
 
-        // 窄行宽下先保障左侧最小可读宽度，剩余宽度不足时按 OverflowPolicy::Hide 整组隐藏。
         let narrow = ListBoxDesc::from_items(
             Rect::new(0.0, 0.0, 96.0, 64.0),
             [
@@ -1861,7 +1738,6 @@ mod tests {
             vec!["rule_primary", "Backup", "Backup#2"]
         );
 
-        // 默认关闭排序时不进入拖拽态，按下即选中
         let mut state = ListBoxState::new();
         assert!(state.handle_pointer_event(
             &d,
@@ -1897,7 +1773,6 @@ mod tests {
         .with_persist_key("settings/mirror_rules/order");
         let mut state = ListBoxState::new();
 
-        // 1. 未超 4dp 阈值点击仅选中不换序
         assert!(state.handle_pointer_event(
             &d,
             PointerEvent::Down {
@@ -1930,7 +1805,6 @@ mod tests {
         assert_eq!(state.drain_events(), vec![ListBoxEvent::Selected { item_index: 0 }]);
         assert!(!state.is_persisted_reorder_dirty());
 
-        // 2. 超 4dp 拖拽至底部 24dp 热点区触发边缘自动滚动与 2px Token::PRIMARY 插入线
         assert!(state.handle_pointer_event(
             &d,
             PointerEvent::Down {
@@ -1963,7 +1837,6 @@ mod tests {
                 && (p.fill_token_or_uv as u16) == Token::PRIMARY.raw()
         }));
 
-        // 松手提交重排并置持久化脏标
         assert!(state.handle_pointer_event(
             &d,
             PointerEvent::Up {
@@ -1990,19 +1863,16 @@ mod tests {
         let mut state = ListBoxState::new();
         state.set_focused_item(Some(1));
 
-        // 键盘上移并保持焦点跟随 Beta(1)
         assert!(state.handle_reorder_command(&d, builtin_commands::REORDER_MOVE_UP));
         assert_eq!(state.projected_item_indices(&d), vec![1, 0, 2, 3]);
         assert_eq!(state.focused_item(), Some(1));
         assert!(state.take_persisted_reorder_dirty());
 
-        // 键盘移至末尾
         assert!(state.handle_reorder_command(&d, builtin_commands::REORDER_MOVE_BOTTOM));
         assert_eq!(state.projected_item_indices(&d), vec![0, 2, 3, 1]);
         assert_eq!(state.focused_item(), Some(1));
         assert!(state.take_persisted_reorder_dirty());
 
-        // 拖拽中按 Esc 回滚且不置脏标
         assert!(state.handle_pointer_event(
             &d,
             PointerEvent::Down {
@@ -2029,7 +1899,6 @@ mod tests {
         assert!(!state.is_persisted_reorder_dirty());
         assert_eq!(state.projected_item_indices(&d), vec![0, 2, 3, 1]);
 
-        // 持久化导出与水合（零脏标）+ 无损调和
         let exported = state.export_reorder_layout(&d).expect("exported");
         let mut restored = ListBoxState::new();
         assert!(restored.hydrate_reorder_layout(&exported));
@@ -2037,7 +1906,6 @@ mod tests {
         assert_eq!(restored.persisted_reorder_revision(), 0);
         assert_eq!(restored.projected_item_indices(&d), vec![0, 2, 3, 1]);
 
-        // FocusNode 激活 REORDERABLE_ITEM 上下文
         let out = emit_list_box(1, &d, ControlState::default(), &mut []);
         assert!(out.focus_emits.iter().any(|emit| {
             matches!(

@@ -1,13 +1,3 @@
-//! 命名工作空间管理器（`WorkspaceSpaceManager`）与零磁盘 I/O 快照协议（ADR-0062 / ADR-0070）。
-//!
-//! 负责管理进程内多个命名工作空间（`WorkspaceSpace`）：
-//! - 自动初始化一个不可删除的默认空间（`is_default: true`，名称 `"Default Window"`）；
-//! - 独立维护每个空间的布局树（`LayoutNode`）、垂直/水平标签栏偏好、业务页轻快照与隔离的 `ClosedTabHistory`；
-//! - 强制执行进程内**单活约束**（`active_window_by_space`）：同一空间同一时刻最多绑定一个窗口，
-//!   若目标空间已在另一窗口打开，则统一返回 `FocusExistingWindow(WindowId)` 杜绝双写冲突；
-//! - 输出与恢复纯数据版本化快照 [`WorkspaceSpacesSnapshot`]（`WORKSPACE_SPACES_SCHEMA_VERSION = 1`），
-//!   严守 ADR-0062 零磁盘 I/O 红线，并支持单页损坏容错恢复。
-
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 
@@ -25,39 +15,29 @@ use crate::tree::{
 };
 use crate::workspace::WindowLayout;
 
-/// 当前支持的命名工作空间集合快照协议版本号。
 pub const WORKSPACE_SPACES_SCHEMA_VERSION: u32 = 1;
 
-/// 默认工作空间的固定展示名称。
 pub const DEFAULT_WORKSPACE_SPACE_NAME: &str = "Default Window";
 
-/// 默认热挂起（`WarmSuspended`）LRU 缓存上限（超出后按 LRU 自动淘汰为纯数据 `ColdSnapshot`）。
 pub const DEFAULT_WARM_SUSPENDED_LRU_CAPACITY: usize = 3;
 
-/// 面向用户的命名工作区领域正名（等同 [`WorkspaceSpace`]，对应 Edge 式命名布局集合）。
 pub type Workspace = WorkspaceSpace;
 
-/// 面向用户的命名工作区唯一标识领域正名（等同 [`WorkspaceSpaceId`]）。
 pub type WorkspaceId = WorkspaceSpaceId;
 
-/// 面向用户的命名工作区图标枚举领域正名（等同 [`WorkspaceSpaceIcon`]）。
 pub type WorkspaceIcon = WorkspaceSpaceIcon;
 
-/// 面向用户的命名工作区管理器领域正名（等同 [`WorkspaceSpaceManager`]）。
 pub type WorkspaceManager = WorkspaceSpaceManager;
 
-/// 命名工作空间唯一标识。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct WorkspaceSpaceId(pub u64);
 
 impl WorkspaceSpaceId {
-    /// 从原始 `u64` 构造工作空间标识。
     #[must_use]
     pub const fn new(raw: u64) -> Self {
         Self(raw)
     }
 
-    /// 获取底层 `u64` 原始值。
     #[must_use]
     pub const fn raw(self) -> u64 {
         self.0
@@ -70,28 +50,19 @@ impl fmt::Display for WorkspaceSpaceId {
     }
 }
 
-/// 命名工作空间内置语义图标枚举。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum WorkspaceSpaceIcon {
-    /// 默认窗口图标。
     #[default]
     Default,
-    /// 文件夹/项目目录图标。
     Folder,
-    /// 代码/工程图标。
     Code,
-    /// 网页/网络图标。
     Globe,
-    /// 实验/星芒图标。
     Sparkles,
-    /// 图层/工作台图标。
     Layers,
-    /// 书签/资料图标。
     Bookmark,
 }
 
 impl WorkspaceSpaceIcon {
-    /// 返回全部内置工作空间图标预设。
     #[must_use]
     pub const fn presets() -> [Self; 7] {
         [
@@ -105,7 +76,6 @@ impl WorkspaceSpaceIcon {
         ]
     }
 
-    /// 返回图标的英文展示名称。
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -120,39 +90,24 @@ impl WorkspaceSpaceIcon {
     }
 }
 
-/// 单个命名工作空间的完整纯数据状态快照。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceSpace {
-    /// 工作空间唯一标识。
     pub id: WorkspaceSpaceId,
-    /// 工作空间名称。
     pub name: String,
-    /// 工作空间图标。
     pub icon: WorkspaceSpaceIcon,
-    /// 工作空间强调色（复用 `TabGroupColor` Fluent 2 语义色盘）。
     pub accent_color: TabGroupColor,
-    /// 是否为不可删除的内置默认空间。
     pub is_default: bool,
-    /// 完整的布局树拓扑（含分屏、色彩组与嵌套工作台）。
     pub layout_tree: LayoutNode,
-    /// 当前聚焦的标签组标识。
     pub focused_group_id: NodeId,
-    /// 处于 Pane Zoom 状态的标签组标识（若有）。
     pub zoomed_group_id: Option<NodeId>,
-    /// 是否启用左侧垂直标签栏。
     pub vertical_tabs: bool,
-    /// 垂直标签栏是否固定展开。
     pub vertical_strip_pinned: bool,
-    /// 垂直标签栏展开态宽度（单位：dp）。
     pub vertical_strip_width_dp: f32,
-    /// 按该工作空间隔离的关闭标签历史快照。
     pub closed_history: PersistedClosedHistory,
-    /// 按 `SlotId` 存储的业务页轻快照（零磁盘 I/O，由宿主解释）。
     pub content_snapshots: BTreeMap<SlotId, String>,
 }
 
 impl WorkspaceSpace {
-    /// 从存活中的 [`WindowLayout`] 构造或更新工作空间快照。
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub fn from_workspace(
@@ -183,13 +138,11 @@ impl WorkspaceSpace {
         }
     }
 
-    /// 统计该工作空间内全部叶子标签页数量（含嵌套工作台内部标签）。
     #[must_use]
     pub fn tab_count(&self) -> usize {
         count_layout_tabs(&self.layout_tree)
     }
 
-    /// 用存活的 [`WindowLayout`] 覆盖刷新本空间的拓扑、垂直栏偏好、关闭历史与业务页快照。
     pub fn capture_from_workspace(
         &mut self,
         workspace: &WindowLayout,
@@ -207,7 +160,6 @@ impl WorkspaceSpace {
         self.content_snapshots = content_snapshots;
     }
 
-    /// 基于本空间快照重建运行时 [`WindowLayout`] 与隔离的 [`ClosedTabHistory`]。
     pub fn restore_runtime(
         &self,
         window_id: WindowId,
@@ -243,34 +195,21 @@ impl WorkspaceSpace {
     }
 }
 
-/// 命名工作空间管理与快照恢复错误。
 #[derive(Debug, Clone, PartialEq)]
 pub enum WorkspaceSpaceError {
-    /// 指定的工作空间不存在。
     SpaceNotFound(WorkspaceSpaceId),
-    /// 默认工作空间不可删除。
     CannotDeleteDefaultSpace(WorkspaceSpaceId),
-    /// 目标工作空间名称为空。
     EmptySpaceName,
-    /// 目标工作空间当前已在指定窗口中打开。
     SpaceAlreadyOpenInWindow {
-        /// 发生冲突的工作空间标识。
         space_id: WorkspaceSpaceId,
-        /// 已占用该空间的窗口标识。
         window_id: WindowId,
     },
-    /// 工作空间快照协议版本号不受支持。
     UnsupportedSchemaVersion {
-        /// 快照中发现的版本号。
         found: u32,
-        /// 当前引擎支持的版本号。
         supported: u32,
     },
-    /// 默认空间在容错清理损坏页面后为空，无法恢复。
     DefaultSpaceEmpty,
-    /// 快照中缺失默认空间。
     MissingDefaultSpace,
-    /// 工作空间布局树不变量校验失败。
     InvalidLayout(WorkspaceError),
 }
 
@@ -316,116 +255,77 @@ impl fmt::Display for WorkspaceSpaceError {
 
 impl std::error::Error for WorkspaceSpaceError {}
 
-/// 单窗原地热切换工作空间的结果。
 #[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::large_enum_variant)]
 pub enum SwitchSpaceInPlaceOutcome {
-    /// 已成功保存旧空间快照并切换恢复至目标工作空间。
     Switched {
-        /// 切换后的当前工作空间标识。
         space_id: WorkspaceSpaceId,
-        /// 恢复后的运行时工作区状态机。
         workspace: WindowLayout,
-        /// 该工作空间隔离的关闭历史栈。
         closed_history: ClosedTabHistory,
-        /// 该工作空间保存的业务页轻快照。
         content_snapshots: BTreeMap<SlotId, String>,
     },
-    /// 目标空间已在另一独立窗口打开，返回该窗口标识以供聚焦，杜绝双写冲突。
     FocusExistingWindow(WindowId),
 }
 
-/// 在独立新窗口打开命名工作空间的结果。
 #[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::large_enum_variant)]
 pub enum OpenSpaceInNewWindowOutcome {
-    /// 已成功在新窗口绑定并打开目标工作空间。
     Opened {
-        /// 打开的工作空间标识。
         space_id: WorkspaceSpaceId,
-        /// 新窗口的工作区状态机。
         workspace: WindowLayout,
-        /// 该工作空间隔离的关闭历史栈。
         closed_history: ClosedTabHistory,
-        /// 该工作空间保存的业务页轻快照。
         content_snapshots: BTreeMap<SlotId, String>,
     },
-    /// 目标空间已在某个窗口打开，直接返回该窗口标识以供聚焦，杜绝双写冲突。
     FocusExistingWindow(WindowId),
 }
 
-/// 容错恢复期间被跳过的损坏页面记录。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkippedCorruptedSpacePage {
-    /// 所属工作空间标识。
     pub space_id: WorkspaceSpaceId,
-    /// 被跳过页面的槽位标识。
     pub slot_id: SlotId,
-    /// 被跳过页面的内容标识。
     pub content_id: ContentId,
-    /// 损坏或校验拒绝原因。
     pub reason: String,
 }
 
-/// 纯数据版本化工作空间集合快照（严守 ADR-0062 零磁盘 I/O 红线）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceSpacesSnapshot {
-    /// 快照协议版本号（固定为 [`WORKSPACE_SPACES_SCHEMA_VERSION`]）。
     pub schema_version: u32,
-    /// 导出时当前聚焦或主窗口对应的工作空间标识。
     pub active_space_id: Option<WorkspaceSpaceId>,
-    /// 全部命名工作空间快照列表（保持顺序）。
     pub spaces: Vec<WorkspaceSpace>,
-    /// 下一个可分配的工作空间 ID 水位线。
     pub next_space_id: u64,
 }
 
-/// 命名工作空间集合容错恢复结果。
 #[derive(Debug, Clone, PartialEq)]
 pub struct RestoredWorkspaceSpaces {
-    /// 恢复后的工作空间管理器（已将 `active_window_id` 绑定到恢复出的活动空间）。
     pub manager: WorkspaceSpaceManager,
-    /// 恢复出的当前活动工作空间标识。
     pub active_space_id: WorkspaceSpaceId,
-    /// 恢复期间被跳过的损坏页面列表。
     pub skipped_pages: Vec<SkippedCorruptedSpacePage>,
-    /// 因全部页面损坏而被丢弃的非默认空间列表。
     pub dropped_spaces: Vec<WorkspaceSpaceId>,
 }
 
-/// 命名工作区的三态休眠生命周期状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum WorkspaceHibernationState {
-    /// 当前正挂载在指定窗口中运行（每窗单工作区、全进程单活）。
     Active(WindowId),
-    /// 切走后台后的热挂起态：在内存中保留轻量布局与关闭历史（受 LRU 容量上限约束），
-    /// 可毫秒级原样唤醒；宿主应释放重型纹理或暂停后台任务。
     WarmSuspended,
-    /// 冷快照态（从未打开或超出热挂起 LRU 上限被淘汰）：仅持有纯数据版本化快照，
-    /// 零运行时布局实例、零业务内容句柄且零磁盘 I/O，切换时懒激活重建。
     ColdSnapshot,
 }
 
 impl WorkspaceHibernationState {
-    /// 当前是否处于窗口激活态。
     #[must_use]
     pub const fn is_active(self) -> bool {
         matches!(self, Self::Active(_))
     }
 
-    /// 当前是否处于热挂起缓存态。
     #[must_use]
     pub const fn is_warm_suspended(self) -> bool {
         matches!(self, Self::WarmSuspended)
     }
 
-    /// 当前是否处于冷快照态。
     #[must_use]
     pub const fn is_cold_snapshot(self) -> bool {
         matches!(self, Self::ColdSnapshot)
     }
 
-    /// 若当前处于激活态则返回其绑定的窗口标识。
     #[must_use]
     pub const fn active_window(self) -> Option<WindowId> {
         match self {
@@ -435,38 +335,25 @@ impl WorkspaceHibernationState {
     }
 }
 
-/// 三态休眠机派发给宿主的生命周期迁移事件（供宿主释放重资源或记录懒激活）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorkspaceLifecycleTransition {
-    /// 工作区从指定窗口切走进入 `WarmSuspended` 挂起态（宿主应释放重型纹理/暂停后台任务）。
     Suspended {
-        /// 进入挂起态的工作区标识。
         space_id: WorkspaceSpaceId,
-        /// 此前挂载该工作区的窗口标识。
         previous_window_id: WindowId,
     },
-    /// 热挂起 LRU 缓存达到上限，最久未使用的工作区被淘汰为纯数据 `ColdSnapshot`。
     EvictedToColdSnapshot {
-        /// 被淘汰为冷快照的工作区标识。
         space_id: WorkspaceSpaceId,
     },
-    /// 工作区从内存 `WarmSuspended` 热缓存毫秒级唤醒并挂载到目标窗口。
     WarmResumed {
-        /// 被热唤醒的工作区标识。
         space_id: WorkspaceSpaceId,
-        /// 目标挂载窗口标识。
         window_id: WindowId,
     },
-    /// 工作区从纯数据 `ColdSnapshot` 懒激活重建运行时实例并挂载到目标窗口。
     ColdHydrated {
-        /// 被懒激活的工作区标识。
         space_id: WorkspaceSpaceId,
-        /// 目标挂载窗口标识。
         window_id: WindowId,
     },
 }
 
-/// 保留在热挂起 LRU 缓存中的轻量运行时状态。
 #[derive(Debug, Clone, PartialEq)]
 struct WarmSuspendedRuntime {
     layout: WindowLayout,
@@ -474,7 +361,6 @@ struct WarmSuspendedRuntime {
     content_snapshots: BTreeMap<SlotId, String>,
 }
 
-/// 进程级命名工作空间管理器（单活追踪 + 三态休眠 LRU 机 + 零磁盘 I/O 快照导出/恢复）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorkspaceSpaceManager {
     spaces: Vec<WorkspaceSpace>,
@@ -487,7 +373,6 @@ pub struct WorkspaceSpaceManager {
 }
 
 impl WorkspaceSpaceManager {
-    /// 基于初始主窗口与初始 [`WindowLayout`] 创建工作空间管理器，并自动初始化不可删除的默认空间。
     #[must_use]
     pub fn new(initial_window_id: WindowId, initial_workspace: &WindowLayout) -> Self {
         let default_id = WorkspaceSpaceId::new(1);
@@ -514,7 +399,6 @@ impl WorkspaceSpaceManager {
         }
     }
 
-    /// 返回内置默认工作空间标识。
     #[must_use]
     pub fn default_space_id(&self) -> WorkspaceSpaceId {
         self.spaces
@@ -523,36 +407,30 @@ impl WorkspaceSpaceManager {
             .map_or(WorkspaceSpaceId::new(1), |space| space.id)
     }
 
-    /// 返回全部命名工作空间的只读切片。
     #[must_use]
     pub fn spaces(&self) -> &[WorkspaceSpace] {
         &self.spaces
     }
 
-    /// 按标识查找命名工作空间。
     #[must_use]
     pub fn space(&self, id: WorkspaceSpaceId) -> Option<&WorkspaceSpace> {
         self.spaces.iter().find(|space| space.id == id)
     }
 
-    /// 按标识获取命名工作空间的可变引用。
     pub fn space_mut(&mut self, id: WorkspaceSpaceId) -> Option<&mut WorkspaceSpace> {
         self.spaces.iter_mut().find(|space| space.id == id)
     }
 
-    /// 返回当前所有工作空间到激活窗口的映射表（单活索引）。
     #[must_use]
     pub const fn active_window_by_space(&self) -> &BTreeMap<WorkspaceSpaceId, WindowId> {
         &self.active_window_by_space
     }
 
-    /// 查询指定工作空间当前正在哪个窗口打开（若未打开则返回 `None`）。
     #[must_use]
     pub fn active_window_for_space(&self, id: WorkspaceSpaceId) -> Option<WindowId> {
         self.active_window_by_space.get(&id).copied()
     }
 
-    /// 反向查询指定窗口当前承载的工作空间标识。
     #[must_use]
     pub fn space_for_window(&self, window_id: WindowId) -> Option<WorkspaceSpaceId> {
         self.active_window_by_space
@@ -560,7 +438,6 @@ impl WorkspaceSpaceManager {
             .find_map(|(&space_id, &win_id)| (win_id == window_id).then_some(space_id))
     }
 
-    /// 查询指定命名工作区当前所处的三态休眠生命周期状态。
     #[must_use]
     pub fn hibernation_state(&self, id: WorkspaceSpaceId) -> Option<WorkspaceHibernationState> {
         self.space(id)?;
@@ -573,37 +450,31 @@ impl WorkspaceSpaceManager {
         Some(WorkspaceHibernationState::ColdSnapshot)
     }
 
-    /// 返回当前热挂起（`WarmSuspended`）LRU 缓存容量上限（默认 `3`）。
     #[must_use]
     pub const fn warm_lru_capacity(&self) -> usize {
         self.warm_lru_capacity
     }
 
-    /// 调整热挂起 LRU 缓存容量上限，并立即按最久未使用顺序将超出部分淘汰为 `ColdSnapshot`。
     pub fn set_warm_lru_capacity(&mut self, capacity: usize) {
         self.warm_lru_capacity = capacity;
         self.evict_warm_overflow();
     }
 
-    /// 返回当前处于 `WarmSuspended` 热缓存中的工作区数量。
     #[must_use]
     pub fn warm_suspended_count(&self) -> usize {
         self.warm_suspended.len()
     }
 
-    /// 按从最久未使用到最近使用的顺序返回当前 `WarmSuspended` 工作区标识列表。
     #[must_use]
     pub fn warm_suspended_lru_order(&self) -> Vec<WorkspaceSpaceId> {
         self.warm_lru_order.iter().copied().collect()
     }
 
-    /// 查看尚未消费的生命周期迁移事件切片。
     #[must_use]
     pub fn lifecycle_transitions(&self) -> &[WorkspaceLifecycleTransition] {
         &self.pending_transitions
     }
 
-    /// 取出并清空所有待宿主处理的生命周期迁移事件。
     pub fn drain_lifecycle_transitions(&mut self) -> Vec<WorkspaceLifecycleTransition> {
         std::mem::take(&mut self.pending_transitions)
     }
@@ -679,7 +550,6 @@ impl WorkspaceSpaceManager {
         Ok(restored)
     }
 
-    /// 新建一个非默认命名工作空间（校验名称非空并归一化布局树）。
     pub fn create_space(
         &mut self,
         name: impl Into<String>,
@@ -725,7 +595,6 @@ impl WorkspaceSpaceManager {
         Ok(id)
     }
 
-    /// 便捷创建仅含单个默认标签页的新命名工作空间。
     pub fn create_space_with_default_tab(
         &mut self,
         name: impl Into<String>,
@@ -752,7 +621,6 @@ impl WorkspaceSpaceManager {
         self.create_space(name, icon, accent_color, root, policy)
     }
 
-    /// 重命名工作空间。
     pub fn rename_space(
         &mut self,
         id: WorkspaceSpaceId,
@@ -769,7 +637,6 @@ impl WorkspaceSpaceManager {
         Ok(())
     }
 
-    /// 修改工作空间强调色。
     pub fn recolor_space(
         &mut self,
         id: WorkspaceSpaceId,
@@ -782,7 +649,6 @@ impl WorkspaceSpaceManager {
         Ok(())
     }
 
-    /// 修改工作空间图标。
     pub fn set_space_icon(
         &mut self,
         id: WorkspaceSpaceId,
@@ -795,7 +661,6 @@ impl WorkspaceSpaceManager {
         Ok(())
     }
 
-    /// 删除非默认工作空间（内置默认空间严禁删除，且当前已在窗口打开的空间需先切走或关窗）。
     pub fn delete_space(
         &mut self,
         id: WorkspaceSpaceId,
@@ -818,7 +683,6 @@ impl WorkspaceSpaceManager {
         Ok(self.spaces.remove(pos))
     }
 
-    /// 将指定窗口绑定到目标工作空间（若该空间已在另一窗口打开则返回冲突错误）。
     pub fn bind_window_to_space(
         &mut self,
         window_id: WindowId,
@@ -843,15 +707,12 @@ impl WorkspaceSpaceManager {
         Ok(())
     }
 
-    /// 解绑指定窗口占用的工作空间（如副窗口关闭时释放单活占用）。
     pub fn unbind_window(&mut self, window_id: WindowId) -> Option<WorkspaceSpaceId> {
         let space_id = self.space_for_window(window_id)?;
         self.active_window_by_space.remove(&space_id);
         Some(space_id)
     }
 
-    /// 挂起指定窗口当前承载的工作区（例如副窗口关闭时）：
-    /// 先回写纯数据快照、释放窗口单活绑定，再将运行时状态转入 `WarmSuspended` 并派发挂起事件。
     pub fn suspend_window_space(
         &mut self,
         workspace: &WindowLayout,
@@ -879,7 +740,6 @@ impl WorkspaceSpaceManager {
         Ok(space_id)
     }
 
-    /// 将当前窗口的存活 [`WindowLayout`]、关闭历史与业务页快照回写到其当前绑定的工作空间。
     pub fn save_active_space_snapshot(
         &mut self,
         workspace: &WindowLayout,
@@ -896,10 +756,6 @@ impl WorkspaceSpaceManager {
         Ok(space_id)
     }
 
-    /// 单窗原地热切换工作空间（整合三态休眠状态机与全局单活约束）：
-    /// 1. 若目标空间已在其他窗口打开，立即返回 [`SwitchSpaceInPlaceOutcome::FocusExistingWindow`]，杜绝双写；
-    /// 2. 否则自动快照保存旧空间，并将旧空间转入 `WarmSuspended`（受 `LRU = 3` 淘汰约束并记录 `Suspended` 事件）；
-    /// 3. 目标空间若命中 `WarmSuspended` 则毫秒级原样唤醒（`WarmResumed`），否则自 `ColdSnapshot` 懒激活（`ColdHydrated`）。
     pub fn switch_space_in_place(
         &mut self,
         current_workspace: &WindowLayout,
@@ -969,7 +825,6 @@ impl WorkspaceSpaceManager {
         })
     }
 
-    /// 执行单窗原地热切换，并将本次切换产生的所有生命周期迁移事件即时派发给宿主钩子 `on_transition`。
     pub fn switch_space_in_place_with_hook<F>(
         &mut self,
         current_workspace: &WindowLayout,
@@ -994,9 +849,6 @@ impl WorkspaceSpaceManager {
         Ok(outcome)
     }
 
-    /// 在独立新窗口打开目标命名工作空间：
-    /// 若目标空间已在任一窗口打开，直接返回 [`OpenSpaceInNewWindowOutcome::FocusExistingWindow`]，
-    /// 彻底杜绝同一工作空间在多窗口双写冲突；否则支持从 `WarmSuspended` 热唤醒或 `ColdSnapshot` 懒激活。
     pub fn open_space_in_new_window(
         &mut self,
         target_space_id: WorkspaceSpaceId,
@@ -1025,7 +877,6 @@ impl WorkspaceSpaceManager {
         })
     }
 
-    /// 在独立新窗口打开目标工作区，并将本次产生的生命周期迁移事件即时派发给宿主钩子 `on_transition`。
     pub fn open_space_in_new_window_with_hook<F>(
         &mut self,
         target_space_id: WorkspaceSpaceId,
@@ -1044,7 +895,6 @@ impl WorkspaceSpaceManager {
         Ok(outcome)
     }
 
-    /// 导出纯数据版本化工作空间集合快照（零磁盘 I/O，由宿主负责落盘）。
     #[must_use]
     pub fn to_snapshot(
         &self,
@@ -1058,7 +908,6 @@ impl WorkspaceSpaceManager {
         }
     }
 
-    /// 从版本化快照执行单页损坏容错恢复并重建工作空间管理器。
     pub fn from_snapshot_tolerant<F>(
         snapshot: &WorkspaceSpacesSnapshot,
         active_window_id: WindowId,
@@ -1343,7 +1192,6 @@ mod tests {
             )
             .expect("create design space");
 
-        // 在默认空间关闭一个标签，使其进入默认空间的 ClosedTabHistory。
         let gid = ws.focused_group_id();
         let third_slot = ws.root().find_group(gid).expect("group").slots[2].id;
         let _ = ws.close_tab(gid, third_slot, &mut AllowAllCloseHook, || {
@@ -1372,7 +1220,6 @@ mod tests {
         let first_slot = ws.root().find_group(gid).expect("group").slots[0].id;
         default_snapshots.insert(first_slot, "scroll=42".to_owned());
 
-        // 原地热切换到 Design System：旧空间快照保存，新空间历史栈为空且完全隔离。
         let outcome = mgr
             .switch_space_in_place(&ws, &history, default_snapshots.clone(), design_id)
             .expect("switch to design");
@@ -1394,7 +1241,6 @@ mod tests {
         assert!(design_snaps.is_empty());
         assert_eq!(design_ws.total_leaf_tab_count(), 1);
 
-        // 切回默认空间：恢复默认空间的 2 个标签、1 条关闭历史与业务页快照。
         let back = mgr
             .switch_space_in_place(&design_ws, &design_history, BTreeMap::new(), default_id)
             .expect("switch back to default");
@@ -1440,7 +1286,6 @@ mod tests {
             )
             .expect("create research space");
 
-        // 在独立新窗 (WindowId(2)) 打开 Research。
         let open_first = mgr
             .open_space_in_new_window(research_id, WindowId::new(2), &WorkspacePolicy::default())
             .expect("open in window 2");
@@ -1449,7 +1294,6 @@ mod tests {
             OpenSpaceInNewWindowOutcome::Opened { space_id, .. } if space_id == research_id
         ));
 
-        // 再次尝试在 WindowId(3) 打开 Research -> 必须返回 FocusExistingWindow(WindowId(2))。
         let open_dup = mgr
             .open_space_in_new_window(research_id, WindowId::new(3), &WorkspacePolicy::default())
             .expect("duplicate open must focus existing");
@@ -1458,7 +1302,6 @@ mod tests {
             OpenSpaceInNewWindowOutcome::FocusExistingWindow(WindowId::new(2))
         );
 
-        // 主窗 (WindowId(1)) 原地切换至 Research -> 同样返回 FocusExistingWindow(WindowId(2))。
         let switch_dup = mgr
             .switch_space_in_place(
                 &ws,
@@ -1487,7 +1330,6 @@ mod tests {
             )
             .expect("create space");
 
-        // 为默认空间的第二个标签写入损坏载荷标记。
         let default_id = mgr.default_space_id();
         let corrupt_slot = {
             let def = mgr.space(default_id).expect("default space");
@@ -1545,12 +1387,10 @@ mod tests {
 
     #[test]
     fn domain_rename_aliases_preserve_window_layout_and_workspace_semantics() {
-        // 过渡期别名 crate::Workspace 与新正名 crate::WindowLayout 指向同一类型。
         let legacy_layout: crate::Workspace = make_workspace(1, 10, 2);
         let canonical_layout: WindowLayout = legacy_layout.clone();
         assert_eq!(canonical_layout.total_leaf_tab_count(), 2);
 
-        // 面向用户的命名工作区正名 WorkspaceManager / spaces::Workspace 可无缝使用。
         let mgr: WorkspaceManager = WorkspaceManager::new(WindowId::new(1), &canonical_layout);
         let active_id: WorkspaceId = mgr.default_space_id();
         let active_ws: &Workspace = mgr.space(active_id).expect("default workspace");
@@ -1607,7 +1447,6 @@ mod tests {
             )
             .expect("create s4");
 
-        // 新建未打开的工作区默认处于 ColdSnapshot（零运行时实例、零磁盘 I/O）。
         assert_eq!(
             mgr.hibernation_state(s0),
             Some(WorkspaceHibernationState::Active(WindowId::new(1)))
@@ -1619,7 +1458,6 @@ mod tests {
             );
         }
 
-        // 依次切换 s0 -> s1 -> s2 -> s3，此时 s0/s1/s2 填满 WarmSuspended (LRU=3)。
         let mut cur_ws = ws;
         let mut cur_hist = ClosedTabHistory::new(16);
         let mut cur_snaps = BTreeMap::new();
@@ -1686,7 +1524,6 @@ mod tests {
             ]
         );
 
-        // 切至第 5 个工作区 s4：s3 进入 WarmSuspended，最老的 s0 超出 LRU=3 被淘汰至 ColdSnapshot。
         hook_events.clear();
         let out_s4 = mgr
             .switch_space_in_place_with_hook(&cur_ws, &cur_hist, cur_snaps, s4, |ev| {
@@ -1727,7 +1564,6 @@ mod tests {
             ]
         );
 
-        // 切回热挂起中的 s2 -> 必须走 WarmResumed 毫秒级唤醒（同时淘汰最老的 s1）。
         hook_events.clear();
         let out_s2 = mgr
             .switch_space_in_place_with_hook(&cur_ws, &cur_hist, cur_snaps, s2, |ev| {
@@ -1763,7 +1599,6 @@ mod tests {
         );
         assert_eq!(mgr.warm_suspended_lru_order(), vec![s3, s4]);
 
-        // 切回已冷淘汰的 s0 -> 走 ColdHydrated 懒激活重建。
         hook_events.clear();
         let _ = mgr
             .switch_space_in_place_with_hook(&cur_ws, &cur_hist, cur_snaps, s0, |ev| {
@@ -1821,7 +1656,6 @@ mod tests {
             Some(WorkspaceHibernationState::Active(WindowId::new(2)))
         );
 
-        // 副窗口关闭时挂起其工作区：释放单活占用并进入 WarmSuspended。
         let _ = mgr.drain_lifecycle_transitions();
         let suspended_id = mgr
             .suspend_window_space(&ws2, &hist2, snaps2)
@@ -1840,7 +1674,6 @@ mod tests {
             }]
         );
 
-        // 纯数据快照恢复后，除活动空间外其余全部处于 ColdSnapshot（零运行时实例）。
         let snapshot = mgr.to_snapshot(Some(mgr.default_space_id()));
         let restored = WorkspaceManager::from_snapshot_tolerant(
             &snapshot,

@@ -1,11 +1,3 @@
-//! 03_data_table_and_virtual_list：高性能虚拟化表格、虚拟列表与分页示例。
-//!
-//! 演示内容：
-//! - 通过 [`TableDesc`] 渲染多列表格数据。
-//! - 通过 [`DataGridDesc`] 渲染虚拟化数据网格。
-//! - 通过 [`ViewBuilder::virtual_list_fixed`] 渲染带稳定业务键内置 FLIP 的 10 万行固定行高虚拟列表。
-//! - 通过 [`PaginationDesc`] 实现声明式分页控件。
-
 use unbound_abi::{Dim, RawNodeDesc};
 use unbound_app::prelude::*;
 use unbound_input::PointerButton;
@@ -127,7 +119,6 @@ pub fn run_headless_check() {
     );
     assert_eq!(runtime.state().current_page, 1);
 
-    // 点击下一页按钮
     let btn_rect = runtime
         .widget_rect(BTN_NEXT_PAGE)
         .expect("Next page button mounted");

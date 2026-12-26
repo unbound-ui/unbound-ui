@@ -1,14 +1,3 @@
-//! Win11 Fluent 2 声明式模块化设置视图渲染器与确定性动作解码器。
-//!
-//! 按职责拆分为：
-//! - [`keys`]：确定性动作键编码、预设档位与颜色解析；
-//! - [`decoder`]：强类型动作、键盘与重排事件解码器（[`SettingsActionDecoder`]）；
-//! - [`header`]：内容区面板、`content_transition_host` 单一转场驱动与固定内容头；
-//! - [`overlays`]：搜索联想下拉浮层、颜色预览色块与禁用态交互包装器；
-//! - [`builtin_pages`]：既有 8 大内置设置模块页面渲染器与实时预览卡。
-//!
-//! 严格遵循 ADR-0062 零磁盘 I/O 红线、ADR-0114 全出血单宽侧栏契约与 ADR-0078 四层图标边界。
-
 pub mod builtin_pages;
 pub mod declarative;
 pub mod decoder;
@@ -154,64 +143,41 @@ pub(crate) use self::keys::*;
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SettingsSidebarSurface {
-    /// 透明侧栏（默认，对齐 Win11 Mica 透明侧栏语义；窄屏抽屉由抽屉自身承载浮层底板）。
     #[default]
     Transparent,
-    /// 显式导航底板填充（`Token::NAV_BG`，适合需要与主画布区分层次的宿主）。
     NavBg,
 }
 
-/// 设置侧栏模块尾部徽标（克制提示圆点或数字计数徽标）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SettingsBadge {
-    /// 紧凑提示圆点（默认使用 `Token::ACCENT`，对齐 ADR-0121 克制提醒/可用更新语义）。
     Dot,
-    /// 数字计数徽标（`0` 时自动隐藏，超过 `99` 显示 `"99+"`）。
     Count(usize),
 }
 
-/// 全局设置搜索结果呈现模式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SettingsSearchResultMode {
-    /// 仅在搜索框下方展开统一 `InputDropdown` 浮层（默认，保持轻量交互）。
     #[default]
     DropdownOnly,
-    /// 同步在搜索框下方展开 `InputDropdown` 浮层，并在右侧主内容区切换为全页搜索结果列表，
-    /// 同时在侧栏展示命中计数徽标。
     DropdownAndFullPage,
 }
 
-/// 全局设置键盘事件处理结果。
 #[derive(Clone, Debug, PartialEq)]
 #[expect(
     clippy::large_enum_variant,
     reason = "keep public SettingsKeyOutcome::Event payload unboxed for API compatibility"
 )]
 pub enum SettingsKeyOutcome {
-    /// 未命中设置搜索快捷键，交由宿主继续默认派发。
     Ignored,
-    /// 已被设置搜索消费（如 `ArrowUp`/`ArrowDown` 切换高亮项或 `Esc` 清空搜索）。
     Consumed,
-    /// 已通过 `Enter` 激活当前高亮搜索命中项，并产出对应导航事件。
     Event(SettingsEvent),
 }
 
-/// 设置页滚动区底部标准页尾动作区可见性配置。
-///
-/// 默认仅开启脏态徽章（仅 `store.is_dirty()` 时显现）与本页重置按钮；
-/// 全局性的导入、导出与全量重置默认关闭，可按需开启或通过
-/// [`render_settings_backup_and_reset_section`] 挂载至存储或运维类模块。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SettingsPageFooterActionsConfig {
-    /// 是否在存在未保存变更时展示「Unsaved」提示徽章（默认 `true`）。
     pub show_dirty_badge: bool,
-    /// 是否展示「Reset page」本页重置按钮（默认 `true`，仅当前页存在非默认项时启用）。
     pub show_page_reset_button: bool,
-    /// 是否展示「Reset all」全部重置按钮（默认 `false`，避免误触；需要时宿主可开启）。
     pub show_reset_all_button: bool,
-    /// 是否展示「Export」脱敏导出配置按钮（默认 `false`）。
     pub show_export_button: bool,
-    /// 是否展示「Import」导入配置按钮（默认 `false`）。
     pub show_import_button: bool,
 }
 
@@ -228,7 +194,6 @@ impl Default for SettingsPageFooterActionsConfig {
 }
 
 impl SettingsPageFooterActionsConfig {
-    /// 隐藏全部滚动区页尾动作区项。
     #[must_use]
     pub const fn hidden() -> Self {
         Self {
@@ -240,7 +205,6 @@ impl SettingsPageFooterActionsConfig {
         }
     }
 
-    /// 启用全部滚动区页尾动作区项（含导入、导出与全局全部重置按钮）。
     #[must_use]
     pub const fn all() -> Self {
         Self {
@@ -253,69 +217,37 @@ impl SettingsPageFooterActionsConfig {
     }
 }
 
-/// Win11 设置视图渲染配置。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsViewConfig<'a> {
-    /// 是否渲染内置左侧导航栏（默认 `true`；若宿主已自带 `NavigationView` 可设为 `false`）。
     pub show_sidebar: bool,
-    /// 左侧导航栏背景材质模式（默认 [`SettingsSidebarSurface::Transparent`]）。
     pub sidebar_surface: SettingsSidebarSurface,
-    /// 是否在设置页内渲染搜索框（默认 `true`；宽屏有侧栏时渲染于左侧边栏标题下方，
-    /// 窄屏抽屉或无侧栏时回退至右侧内容区冻结标题头上方；宿主将搜索框停靠至标题栏等外部槽位时可设为 `false`）。
     pub show_search_bar: bool,
-    /// 控制是否在内置模块页面顶部渲染紧凑实时预览卡（默认 `true`，始终随滚动区正文滚动）。
     pub show_preview_card: bool,
-    /// 顶部预览卡底层真实壁纸/图片/共享视频表面句柄（默认回退至解析矢量渐变）。
     pub preview_backdrop_visual: PreviewBackdropVisual,
-    /// 顶部预览卡微型窗口可选预模糊底板图像资源。
     pub preview_blurred_backdrop_asset: Option<AssetId>,
-    /// 当前界面显示语言。
     pub locale: Locale,
-    /// 当前操作系统是否处于深色模式（用于实时解析 `ThemePreference::System`）。
     pub system_dark: bool,
-    /// 可选操作系统强调色（用于实时解析 `AccentMode::System`）。
     pub system_accent: Option<Color>,
-    /// 只读操作系统透明效果策略（`false` 时顶部预览卡同步展示纯色降级效果，并禁用依赖透明的后景材质选项）。
     pub system_transparency_enabled: bool,
-    /// 当前平台是否支持系统窗口后景材质（默认 `true`；为 `false` 时禁用云母/标签云母/亚克力选项）。
     pub supports_window_backdrop: bool,
-    /// 可选结构化后景退化原因（由宿主或 `LayeredBackgroundHost` 注入；非 `None` 时在后景材质卡片内联展示，零弹窗打扰）。
     pub backdrop_degradation_reason: Option<unbound_app::BackdropDegradationReason>,
-    /// 右侧居中阅读列最大宽度（默认 `1000.0`）。
     pub max_content_width: f32,
-    /// 宽屏左侧导航栏宽度（默认 `260.0`；视口 `< 760px` 自动收敛至不超过 `240.0`）。
     pub sidebar_width: f32,
-    /// 搜索联想结果最大展示条数（默认 `8`）。
     pub max_search_results: usize,
-    /// 全局搜索结果呈现模式（默认 [`SettingsSearchResultMode::DropdownOnly`]）。
     pub search_result_mode: SettingsSearchResultMode,
-    /// 是否在搜索 `InputDropdown` 浮层底部展示快捷键提示栏（默认 `true`）。
     pub show_search_shortcut_footer: bool,
-    /// 可选覆盖侧栏顶部主标题。
     pub title_override: Option<&'a str>,
-    /// 宿主是否支持托盘/主窗口关闭行为策略（默认 `false`；仅声明支持时展示「关闭主窗口行为」行）。
     pub supports_window_close_policy: bool,
-    /// 可选滚动持久化命名空间前缀（ADR-0062；`None` 时兼容既有持久化键）。
     pub scroll_persist_prefix: Option<&'a str>,
-    /// 可选自定义设置文案表覆写（用于注入额外 BCP-47 语种或业务定制文案；`None` 时按 `locale` 使用内置表）。
     pub strings_override: Option<&'a SettingsStrings>,
-    /// 可选操作系统减弱动态效果标志覆写（`None` 时实时读取 `unbound_platform::prefers_reduced_motion()`）。
     pub system_reduced_motion: Option<bool>,
-    /// 是否允许设置侧边栏用户跨区拖拽排序、自定义分隔线与单层可折叠分组（默认 `true`，ADR-0125）。
     pub allow_sidebar_reorder: bool,
-    /// 设置侧边栏排序布局的持久化作用域与确定性 `PersistKey`（`None` 时默认 `Persistent("settings/sidebar/layout")`）。
     pub sidebar_reorder_scope: Option<UiStateScope>,
-    /// 是否允许网络模块 `MirrorRule` 列表拖拽排序与键盘重排（默认 `true`）。
     pub allow_mirror_rule_reorder: bool,
-    /// 可选日期与时间实时预览确定性注入时间点（`None` 时读取当前本地系统时间；无头测试传入固定时间确保 100% 确定）。
     pub preview_date_time: Option<DateTimeParts>,
-    /// 可选操作系统日期时间格式快照（`None` 时优先复用已初始化全局快照，否则实时探测操作系统快照）。
     pub system_date_time_format: Option<SystemDateTimeFormat>,
-    /// 可选实时帧率节拍遥测快照（建议透传 `ctx.frame_pacing_telemetry()`；`None` 时按 60 Hz 兜底展示）。
     pub frame_pacing_telemetry: Option<FramePacingTelemetry>,
-    /// 可选显示管线是否支持 `Immediate` 立即呈现模式（`Some(false)` 时禁用「低延迟（允许撕裂）」选项）。
     pub supports_immediate_present: Option<bool>,
-    /// 设置页滚动区底部标准页尾动作区可见性配置（默认仅开启脏态徽章与本页重置按钮）。
     pub page_footer_actions: SettingsPageFooterActionsConfig,
 }
 
@@ -357,7 +289,6 @@ impl Default for SettingsViewConfig<'_> {
 }
 
 impl<'a> SettingsViewConfig<'a> {
-    /// 使用指定界面语言创建默认设置视图配置。
     #[must_use]
     pub fn new(locale: Locale) -> Self {
         Self {
@@ -366,71 +297,60 @@ impl<'a> SettingsViewConfig<'a> {
         }
     }
 
-    /// 控制是否显示内置左侧模块导航栏。
     #[must_use]
     pub const fn with_sidebar(mut self, show_sidebar: bool) -> Self {
         self.show_sidebar = show_sidebar;
         self
     }
 
-    /// 控制是否在设置页内渲染搜索框（默认 `true`；宽屏有侧栏时渲染于左侧边栏标题下方，
-    /// 窄屏抽屉或无侧栏时回退至右侧内容区冻结标题头上方；宿主将搜索框停靠至标题栏等外部槽位时可设为 `false`）。
     #[must_use]
     pub const fn with_search_bar(mut self, show_search_bar: bool) -> Self {
         self.show_search_bar = show_search_bar;
         self
     }
 
-    /// 配置左侧导航栏背景材质模式（`Transparent` 或 `NavBg`）。
     #[must_use]
     pub const fn with_sidebar_surface(mut self, surface: SettingsSidebarSurface) -> Self {
         self.sidebar_surface = surface;
         self
     }
 
-    /// 控制是否在外观与背景模块顶部显示紧凑实时预览卡。
     #[must_use]
     pub const fn with_preview_card(mut self, show_preview_card: bool) -> Self {
         self.show_preview_card = show_preview_card;
         self
     }
 
-    /// 注入顶部预览卡底层真实壁纸、自定义图片或共享视频表面句柄。
     #[must_use]
     pub const fn with_preview_backdrop_visual(mut self, visual: PreviewBackdropVisual) -> Self {
         self.preview_backdrop_visual = visual;
         self
     }
 
-    /// 注入顶部预览卡微型窗口可选预模糊底板图像资源。
     #[must_use]
     pub const fn with_preview_blurred_backdrop_asset(mut self, asset: Option<AssetId>) -> Self {
         self.preview_blurred_backdrop_asset = asset;
         self
     }
 
-    /// 设置当前系统是否处于深色模式。
     #[must_use]
     pub const fn with_system_dark(mut self, system_dark: bool) -> Self {
         self.system_dark = system_dark;
         self
     }
 
-    /// 设置当前系统强调色。
     #[must_use]
     pub const fn with_system_accent(mut self, system_accent: Option<Color>) -> Self {
         self.system_accent = system_accent;
         self
     }
 
-    /// 设置只读操作系统透明效果策略（供预览卡同步降级展示）。
     #[must_use]
     pub const fn with_system_transparency(mut self, enabled: bool) -> Self {
         self.system_transparency_enabled = enabled;
         self
     }
 
-    /// 注入结构化窗口后景退化原因（非 `None` 时在后景材质卡片内联展示，零弹窗打扰）。
     #[must_use]
     pub const fn with_backdrop_degradation_reason(
         mut self,
@@ -440,21 +360,18 @@ impl<'a> SettingsViewConfig<'a> {
         self
     }
 
-    /// 覆写操作系统减弱动态效果标志（用于无头测试或宿主手动注入）。
     #[must_use]
     pub const fn with_system_reduced_motion(mut self, enabled: bool) -> Self {
         self.system_reduced_motion = Some(enabled);
         self
     }
 
-    /// 注入日期与时间实时预览卡使用的确定性时间点（用于无头测试与视觉快照回归）。
     #[must_use]
     pub const fn with_preview_date_time(mut self, preview_date_time: DateTimeParts) -> Self {
         self.preview_date_time = Some(preview_date_time);
         self
     }
 
-    /// 注入实时帧率节拍遥测快照（通常来自 `AppContext::frame_pacing_telemetry()`）。
     #[must_use]
     pub const fn with_frame_pacing_telemetry(
         mut self,
@@ -464,21 +381,18 @@ impl<'a> SettingsViewConfig<'a> {
         self
     }
 
-    /// 设置当前平台是否支持窗口后景材质（`false` 时禁用云母/标签云母/亚克力选项并附原因提示）。
     #[must_use]
     pub const fn with_supports_window_backdrop(mut self, supported: bool) -> Self {
         self.supports_window_backdrop = supported;
         self
     }
 
-    /// 设置当前显示管线是否支持 `Immediate` 呈现模式（`Some(false)` 时禁用低延迟允许撕裂选项）。
     #[must_use]
     pub const fn with_supports_immediate_present(mut self, supported: Option<bool>) -> Self {
         self.supports_immediate_present = supported;
         self
     }
 
-    /// 注入操作系统日期时间格式快照（用于与 `AppContext::system_date_time_format()` 保持单一事实源或无头测试）。
     #[must_use]
     pub fn with_system_date_time_format(
         mut self,
@@ -488,7 +402,6 @@ impl<'a> SettingsViewConfig<'a> {
         self
     }
 
-    /// 设置右侧阅读列最大宽度。
     #[must_use]
     pub fn with_max_content_width(mut self, max_width: f32) -> Self {
         self.max_content_width = if max_width.is_finite() && max_width > 0.0 {
@@ -499,7 +412,6 @@ impl<'a> SettingsViewConfig<'a> {
         self
     }
 
-    /// 设置宽屏左侧导航栏宽度。
     #[must_use]
     pub fn with_sidebar_width(mut self, width: f32) -> Self {
         self.sidebar_width = if width.is_finite() && width > 0.0 {
@@ -510,8 +422,6 @@ impl<'a> SettingsViewConfig<'a> {
         self
     }
 
-    /// 根据当前视口宽度解析响应式侧边栏宽度：
-    /// 宽屏保持 [`Self::sidebar_width`]（默认 `260px`），`< 760px` 自动收敛至不超过 `240px`。
     #[must_use]
     pub fn resolved_sidebar_width(&self, viewport_width: f32) -> f32 {
         let base = if self.sidebar_width.is_finite() && self.sidebar_width > 0.0 {
@@ -526,49 +436,42 @@ impl<'a> SettingsViewConfig<'a> {
         }
     }
 
-    /// 设置全局搜索联想最大结果条数。
     #[must_use]
     pub const fn with_max_search_results(mut self, max_results: usize) -> Self {
         self.max_search_results = max_results;
         self
     }
 
-    /// 配置全局搜索结果呈现模式（`DropdownOnly` 或 `DropdownAndFullPage`）。
     #[must_use]
     pub const fn with_search_result_mode(mut self, mode: SettingsSearchResultMode) -> Self {
         self.search_result_mode = mode;
         self
     }
 
-    /// 控制搜索 `InputDropdown` 浮层底部是否展示快捷键提示栏（默认 `true`）。
     #[must_use]
     pub const fn with_search_shortcut_footer(mut self, show: bool) -> Self {
         self.show_search_shortcut_footer = show;
         self
     }
 
-    /// 覆盖侧边栏顶部主标题文本。
     #[must_use]
     pub const fn with_title(mut self, title: Option<&'a str>) -> Self {
         self.title_override = title;
         self
     }
 
-    /// 声明宿主是否支持托盘/主窗口关闭行为策略（默认 `false`）。
     #[must_use]
     pub const fn with_window_close_policy(mut self, supported: bool) -> Self {
         self.supports_window_close_policy = supported;
         self
     }
 
-    /// 配置滚动持久化命名空间前缀（ADR-0062；`None` 或空白时保持默认兼容键）。
     #[must_use]
     pub const fn with_scroll_persist_prefix(mut self, prefix: Option<&'a str>) -> Self {
         self.scroll_persist_prefix = prefix;
         self
     }
 
-    /// 配置设置页滚动区底部标准页尾动作区可见性。
     #[must_use]
     pub const fn with_page_footer_actions(
         mut self,
@@ -578,42 +481,36 @@ impl<'a> SettingsViewConfig<'a> {
         self
     }
 
-    /// 控制是否允许设置侧边栏用户拖拽排序、自定义分隔线与单层可折叠分组（默认 `true`；传 `false` 关闭逃生舱）。
     #[must_use]
     pub const fn with_allow_sidebar_reorder(mut self, allow: bool) -> Self {
         self.allow_sidebar_reorder = allow;
         self
     }
 
-    /// [`Self::with_allow_sidebar_reorder`] 的简洁别名，与通用列表 `allow_reorder` 命名对齐。
     #[must_use]
     pub const fn with_allow_reorder(mut self, allow: bool) -> Self {
         self.allow_sidebar_reorder = allow;
         self
     }
 
-    /// 显式覆写侧边栏排序布局的持久化作用域（支持 `Persistent(PersistKey)`、`Session` 或 `Ephemeral`）。
     #[must_use]
     pub fn with_sidebar_reorder_scope(mut self, scope: UiStateScope) -> Self {
         self.sidebar_reorder_scope = Some(scope);
         self
     }
 
-    /// 显式覆写侧边栏排序布局的持久化 `PersistKey`（等价于 `UiStateScope::Persistent(key)`）。
     #[must_use]
     pub fn with_sidebar_persist_key(mut self, key: impl Into<PersistKey>) -> Self {
         self.sidebar_reorder_scope = Some(UiStateScope::Persistent(key.into()));
         self
     }
 
-    /// 控制是否允许网络设置页 `MirrorRule` 列表拖拽排序与键盘重排（默认 `true`）。
     #[must_use]
     pub const fn with_allow_mirror_rule_reorder(mut self, allow: bool) -> Self {
         self.allow_mirror_rule_reorder = allow;
         self
     }
 
-    /// 解析当前生效的侧边栏主滚动区排序布局持久化作用域（默认 `Persistent("settings/sidebar/layout")`）。
     #[must_use]
     pub fn resolved_sidebar_reorder_scope(&self) -> UiStateScope {
         self.sidebar_reorder_scope
@@ -621,13 +518,11 @@ impl<'a> SettingsViewConfig<'a> {
             .unwrap_or_else(|| default_sidebar_persist_scope(self.scroll_persist_prefix))
     }
 
-    /// 解析当前生效的侧边栏固定底栏排序布局持久化作用域。
     #[must_use]
     pub fn resolved_sidebar_footer_reorder_scope(&self) -> UiStateScope {
         derive_footer_scope(&self.resolved_sidebar_reorder_scope())
     }
 
-    /// 返回当前生效的左侧导航滚动区持久化策略（支持可选命名空间前缀，默认兼容既有键）。
     #[must_use]
     pub fn nav_scroll_persistence(&self) -> ScrollPersistence {
         ScrollPersistence::Persist(PersistKey::new(
@@ -635,33 +530,22 @@ impl<'a> SettingsViewConfig<'a> {
         ))
     }
 
-    /// 返回当前生效的主内容滚动区持久化策略（ADR-0062 / ADR-0151：固定为瞬态 `Ephemeral`）。
     #[must_use]
     pub fn content_scroll_persistence(&self) -> ScrollPersistence {
         ScrollPersistence::Ephemeral
     }
 
-    /// 返回当前生效的全页搜索结果滚动区持久化策略（ADR-0062 / ADR-0151：固定为瞬态 `Ephemeral`）。
     #[must_use]
     pub fn search_results_scroll_persistence(&self) -> ScrollPersistence {
         ScrollPersistence::Ephemeral
     }
 
-    /// 解析当前设置页路由（模块 + 子页栈）专属的内容区滚动节点 ID 与持久化策略。
-    ///
-    /// 每个设置页拥有独立的 `ScrollableArea` ID（由可选命名空间前缀与 `route_id` 派生），
-    /// 确保切页绝不继承上一页滚动偏移，并在同一次 Tab 存活期内按路由独立记忆；
-    /// 持久化策略显式声明为 `ScrollPersistence::Ephemeral`（关闭 Tab 或重启后自动重置）。
     #[must_use]
     pub fn resolve_content_scroll_target(&self, route_id: u64) -> (u64, ScrollPersistence) {
         let base = self.hash_prefixed_scroll_key(CONTENT_SCROLL_PERSIST_KEY);
         (mix_key(base, route_id), ScrollPersistence::Ephemeral)
     }
 
-    /// 解析当前全页搜索结果区（按查询词隔离）的滚动节点 ID 与持久化策略。
-    ///
-    /// 查询词变化时派生新的 `ScrollableArea` ID 使滚动位置自动重置到顶部，
-    /// 持久化策略显式声明为 `ScrollPersistence::Ephemeral`。
     #[must_use]
     pub fn resolve_search_results_scroll_target(
         &self,
@@ -672,7 +556,6 @@ impl<'a> SettingsViewConfig<'a> {
         (mix_key(base, query_hash), ScrollPersistence::Ephemeral)
     }
 
-    /// 计算带可选命名空间前缀的滚动键 FNV-1a 哈希，无前缀时零堆分配直接哈希常量键。
     fn hash_prefixed_scroll_key(&self, base_key: &str) -> u64 {
         match self.scroll_persist_prefix.map(str::trim) {
             Some(prefix) if !prefix.is_empty() => {
@@ -682,7 +565,6 @@ impl<'a> SettingsViewConfig<'a> {
         }
     }
 
-    /// 解析带可选命名空间前缀的滚动持久化键名。
     fn prefixed_scroll_key(&self, base_key: &str) -> String {
         match self.scroll_persist_prefix.map(str::trim) {
             Some(prefix) if !prefix.is_empty() => format!("{prefix}.{base_key}"),
@@ -690,8 +572,6 @@ impl<'a> SettingsViewConfig<'a> {
         }
     }
 
-    /// 解析当前渲染使用的滚动区节点 ID 与持久化策略：
-    /// 未配置前缀时沿用 `view_state` 中的原始 ID 与策略，配置非空前缀时生成隔离命名空间键与稳定 ID。
     fn resolve_scroll_target(
         &self,
         fallback_id: u64,
@@ -708,14 +588,12 @@ impl<'a> SettingsViewConfig<'a> {
         }
     }
 
-    /// 覆写设置中心界面文案表（支持任意额外 BCP-47 语种或业务文案定制）。
     #[must_use]
     pub const fn with_strings_override(mut self, strings: &'a SettingsStrings) -> Self {
         self.strings_override = Some(strings);
         self
     }
 
-    /// 解析当前生效的设置文案表（优先使用 [`Self::strings_override`]，否则按 [`Self::locale`] 返回内置表）。
     #[must_use]
     pub const fn resolved_strings(&self) -> SettingsStrings {
         match self.strings_override {
@@ -725,24 +603,15 @@ impl<'a> SettingsViewConfig<'a> {
     }
 }
 
-/// 宿主向设置页滚动区首部、内置模块或复合模块挂载强类型横幅、分节或卡片组的对称结构化语义扩展插槽。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SettingsExtensionSlot<'a> {
-    /// 滚动容器首部、紧随唯一内置三态提交/回执栏（`render_soft_restart_banner`）之后的宿主额外通知位点（随正文自然滚动）。
-    ///
-    /// 宿主严禁在此插槽叠加第二套「热生效回执 / 待软重启提交」栏。
     PageTopBanner,
-    /// 紧随指定内置模块主选项区之后的扩展选项位点。
     ModuleExtraOptions(BuiltinSettingsModule),
-    /// 指定内置模块底部的扩展区块位点。
     ModuleFooterSections(BuiltinSettingsModule),
-    /// 复合模块整体末尾的扩展区块位点（附带复合模块稳定字符串 ID）。
     CompositeFooterSections(&'a str),
 }
 
-/// 宿主自定义模块、滚动区结构化插槽、顶层浮层、子页接管与侧栏徽标渲染钩子契约。
 pub trait SettingsRenderHooks {
-    /// 向内置模块或复合模块指定语义扩展插槽注入强类型 [`SettingsPage`] 设置分节或卡片组。
     fn render_slot(
         &mut self,
         _page: &mut SettingsPage<'_, '_>,
@@ -751,7 +620,6 @@ pub trait SettingsRenderHooks {
     ) {
     }
 
-    /// 渲染宿主通过 [`SettingsRegistry::register_module`] 注册的自定义业务模块。
     fn render_custom_module(
         &mut self,
         _page: &mut SettingsPage<'_, '_>,
@@ -761,7 +629,6 @@ pub trait SettingsRenderHooks {
     ) {
     }
 
-    /// 渲染于 `settings_page_scaffold` 之外的顶层非裁切模态弹窗或浮层。
     fn render_overlays(
         &mut self,
         _view: &mut ViewBuilder<'_>,
@@ -770,7 +637,6 @@ pub trait SettingsRenderHooks {
     ) {
     }
 
-    /// 解析含动态参数的子页面本地化面包屑标题；返回 `None` 时回退显示原始 `subpage_id`。
     fn subpage_title(
         &self,
         _module_id: &SettingsModuleId,
@@ -780,9 +646,6 @@ pub trait SettingsRenderHooks {
         None
     }
 
-    /// 接管任意内置、复合或自定义模块的子页面内容渲染。
-    ///
-    /// 返回 `true` 表示宿主已接管并完成该子页面渲染；返回 `false` 时回退至默认模块渲染流程。
     fn render_subpage(
         &mut self,
         _page: &mut SettingsPage<'_, '_>,
@@ -793,12 +656,10 @@ pub trait SettingsRenderHooks {
         false
     }
 
-    /// 返回指定侧栏模块尾部展示的徽标（提示圆点或数字计数）；返回 `None` 表示无徽标。
     fn module_badge(&self, _module_id: &SettingsModuleId) -> Option<SettingsBadge> {
         None
     }
 
-    /// 渲染声明式 [`ControlSpec::Custom`] 设置项的宿主自定义控件；返回 `true` 表示宿主已接管渲染。
     fn render_declarative_control(
         &mut self,
         _view: &mut ViewBuilder<'_>,
@@ -810,13 +671,11 @@ pub trait SettingsRenderHooks {
     }
 }
 
-/// 零样板默认扩展钩子（不追加任何自定义内容）。
 #[derive(Copy, Clone, Debug, Default)]
 pub struct NoopSettingsHooks;
 
 impl SettingsRenderHooks for NoopSettingsHooks {}
 
-/// 渲染完整的 Win11 声明式设置视图（可选响应式左侧栏 + 右侧居中限宽阅读列 + 脚手架外顶层浮层）。
 pub fn render_settings_view(
     view: &mut ViewBuilder<'_>,
     key: u64,
@@ -988,7 +847,6 @@ pub fn render_settings_view(
         })
     };
 
-    // 在 `settings_page_scaffold` 容器之外渲染内置标准弹窗（未知字段提示、重置确认）与宿主顶层浮层。
     overlays::render_overlays(view, store, view_state, config);
     if view_state.active_module == SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance)
         && view_state.accent_recent_context_menu.is_open()
@@ -1034,7 +892,6 @@ pub fn render_settings_view(
     root_node
 }
 
-/// 渲染侧栏导航模块项尾部徽标（克制提示圆点或数字计数徽标）。
 fn render_sidebar_module_badge(ui: &mut ViewBuilder<'_>, item_key: u64, badge: SettingsBadge) {
     match badge {
         SettingsBadge::Dot => {
@@ -1061,7 +918,6 @@ fn render_sidebar_module_badge(ui: &mut ViewBuilder<'_>, item_key: u64, badge: S
     }
 }
 
-/// 渲染单个侧栏模块导航项（绑定 `KIND_NAV_MODULE` 动作键与尾部徽标）。
 fn render_sidebar_nav_item(
     list: &mut ViewBuilder<'_>,
     module_index: usize,
@@ -1093,7 +949,6 @@ fn render_sidebar_nav_item(
     });
 }
 
-/// 渲染 `2px Token::PRIMARY` 拖拽排序插入指示线（ADR-0026：仅在拖拽 Preview 期显示）。
 fn render_reorder_insertion_line(list: &mut ViewBuilder<'_>, line_key: u64) {
     let mut line_desc = RawNodeDesc::container()
         .width(Dim::percent(100.0))
@@ -1106,7 +961,6 @@ fn render_reorder_insertion_line(list: &mut ViewBuilder<'_>, line_key: u64) {
     });
 }
 
-/// 判断主滚动区拖拽 Preview 是否在指定节点前/后或内部落点。
 fn main_drag_placement_for(
     view_state: &SettingsViewState,
     target_id: &str,
@@ -1122,7 +976,6 @@ fn main_drag_placement_for(
         .map(|target| target.placement)
 }
 
-/// 判断固定底栏拖拽 Preview 是否在指定模块项前/后落点。
 fn footer_drag_position_for(
     view_state: &SettingsViewState,
     target_id: &str,
@@ -1138,7 +991,6 @@ fn footer_drag_position_for(
         .map(|target| target.placement)
 }
 
-/// 渲染侧栏单源投影条目序列（消费 [`SidebarProjection::entries`]，支持自定义分隔线、单层可折叠分组与 `2px Token::PRIMARY` 插入线）。
 #[expect(clippy::too_many_arguments)]
 fn render_sidebar_projected_entries(
     list: &mut ViewBuilder<'_>,
@@ -1153,11 +1005,8 @@ fn render_sidebar_projected_entries(
     let modules = registry.modules();
     for (entry_pos, entry) in entries.iter().enumerate() {
         match entry {
-            SidebarEntry::Header { .. } => {
-                // 扁平 L1 侧栏契约（variant-a）：隐藏次级灰字分组小标题，仅保留 9px 水平分隔线区分语义域。
-            }
+            SidebarEntry::Header { .. } => {}
             SidebarEntry::Separator => {
-                // 分区线：`9px` 高、居中 `1px` `PrimType::Line` + `PrimFlags::NO_AA` + `Token::DIVIDER`。
                 let sep_key = mix_key(sidebar_key, 0x5e9a_0000 ^ (entry_pos as u64));
                 let mut sep_desc = RawNodeDesc::container()
                     .column()
@@ -1356,7 +1205,6 @@ fn render_sidebar_projected_entries(
     }
 }
 
-/// 渲染侧栏固定底栏模块列表（最多 2 项，仅支持底栏内部拖拽互换）。
 fn render_sidebar_footer_entries(
     list: &mut ViewBuilder<'_>,
     config: &SettingsViewConfig<'_>,
@@ -1388,7 +1236,6 @@ fn render_sidebar_footer_entries(
     }
 }
 
-/// 渲染左侧模块导航栏、实时全局设置搜索框、轻量分组头、置底固定区与模块徽标。
 #[expect(clippy::too_many_arguments)]
 fn render_sidebar(
     root: &mut ViewBuilder<'_>,
@@ -1423,7 +1270,6 @@ fn render_sidebar(
     );
 
     root.container(sidebar_key, sidebar_desc, |sb| {
-        // 侧栏统一消费 `SETTINGS_SIDEBAR_PADDING_X`（12px 左右对称内边距），标题与搜索框额外水平内缩归零。
         let mut header_desc = RawNodeDesc::container()
             .column()
             .width(Dim::percent(100.0))
@@ -1465,8 +1311,6 @@ fn render_sidebar(
                     }
                 });
 
-                // 宽屏且启用内置侧栏时，搜索框落位于侧栏「设置」标题下方（0px 额外水平内缩，占满侧栏净宽）；
-                // 窄屏抽屉态（< SETTINGS_NAV_COLLAPSE_BREAKPOINT）由右侧内容区回退渲染，确保单帧仅挂载 1 个 SETTINGS_SEARCH_INPUT_KEY。
                 if config.show_sidebar
                     && config.show_search_bar
                     && registry.search_enabled()
@@ -1488,7 +1332,6 @@ fn render_sidebar(
             });
         });
 
-        // 导航项高 36px + 项间距 4px = Win11 40px 标准节距。
         let mut nav_scroll_desc = RawNodeDesc::container()
             .column()
             .width(Dim::percent(100.0))
@@ -1502,7 +1345,6 @@ fn render_sidebar(
                 .layout(nav_scroll_desc)
                 .persistence(nav_scroll_persistence),
             |nav| {
-                // scroll_view 内部内容容器默认 12px 间距，这里显式套一层 4px 间距列以严格锁定 36px+4px=40px 节距。
                 let mut nav_list_desc = RawNodeDesc::container()
                     .column()
                     .width(Dim::percent(100.0))
@@ -1529,7 +1371,6 @@ fn render_sidebar(
             },
         );
 
-        // 固定置底模块区（位于主导航滚动区之外，顶部自带 1px Token::DIVIDER 分隔线）。
         if !projection.footer_items.is_empty() {
             let mut divider_desc = RawNodeDesc::container()
                 .column()
@@ -1584,10 +1425,7 @@ fn render_sidebar(
     });
 }
 
-/// 渲染右侧居中限宽设置内容面板（含固定顶栏插槽、吸顶预览、复合模块聚合与子页接管）。
-/// 为 [`ViewBuilder`] 提供模块化设置视图与三态明暗切换按钮的扩展声明方法。
 pub trait SettingsViewBuilderExt {
-    /// 声明式挂载完整的 Win11 模块化设置视图。
     fn settings_system(
         &mut self,
         key: u64,
@@ -1598,8 +1436,6 @@ pub trait SettingsViewBuilderExt {
         hooks: &mut dyn SettingsRenderHooks,
     ) -> NodeId;
 
-    /// 声明式独立挂载设置搜索框及其锚定联想下拉浮层（复用 [`SETTINGS_SEARCH_INPUT_KEY`] 与
-    /// [`SETTINGS_SEARCH_DROPDOWN_KEY`]，供宿主在标题栏内联槽位等外部位置复用）。
     #[expect(clippy::too_many_arguments)]
     fn settings_search_bar(
         &mut self,
@@ -1612,7 +1448,6 @@ pub trait SettingsViewBuilderExt {
         input_height: Option<f32>,
     );
 
-    /// 声明式挂载三态明暗切换按钮（[`ThemeModeToggleDesc`]），点击自动绑定下一主题偏好动作。
     fn theme_mode_toggle(
         &mut self,
         key: u64,

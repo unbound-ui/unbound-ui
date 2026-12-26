@@ -1,9 +1,3 @@
-//! L2 端到端对抗式 UX 质检套件（反作弊铁律：100% 穿透 `WorkspaceWindowShell` + `AppRuntime`
-//! + `WorkspaceDelegate` + `MultiWindowCoordinator` / `VirtualDesktopHarness` 真实事件与渲染链路）。
-//!
-//! 严禁绕过 `WorkspaceWindowShell` 手工调用 `coord.begin_tab_drag` / `coord.update_tab_drag`
-//! 伪造通过结果；所有断言均由真实指针坐标、点击、拖拽、滚轮、按键与失焦事件驱动。
-
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -35,7 +29,6 @@ type LifecycleLog = Arc<Mutex<Vec<WorkspaceLifecycleEvent>>>;
 type ClonedPairsLog = Arc<Mutex<Vec<(ContentId, ContentId)>>>;
 type DefaultCreatedLog = Arc<Mutex<Vec<ContentId>>>;
 
-/// 全功能质检代理：支持自定义标题、单例集合、克隆记录、默认页生成记录、关闭拦截与生命周期日志。
 struct QaDelegate {
     titles: FxHashMap<ContentId, String>,
     singletons: FxHashSet<ContentId>,
@@ -149,7 +142,6 @@ impl WorkspaceDelegate for QaDelegate {
     }
 }
 
-/// 真实外壳宿主应用：完整经由 `AppRuntime::frame` 驱动 `WorkspaceWindowShell` 事件与渲染。
 struct QaShellApp {
     shell: RefCell<WorkspaceWindowShell>,
     delegate: RefCell<QaDelegate>,
@@ -214,7 +206,6 @@ impl Application for QaShellApp {
     }
 }
 
-/// 供 `MultiWindowCoordinator` 幽灵窗/看门狗验证使用的轻量空宿主。
 struct EmptyHostApp;
 
 impl Application for EmptyHostApp {
@@ -234,7 +225,6 @@ impl Application for EmptyHostApp {
     fn view(&mut self, _state: &Self::State, _ui: &mut ViewBuilder<'_>) {}
 }
 
-/// 构造包含指定内容列表的顶层单组工作区。
 fn make_workspace(
     win_id: u64,
     is_main: bool,
@@ -260,7 +250,6 @@ fn make_workspace(
     (ws, gid, slots)
 }
 
-/// 从真实渲染场景 `SceneCollector::regions` 定位任意子热区（融合/内嵌标签卡、`×` 关闭钮均适用）。
 fn hit_region_rect(rt: &AppRuntime<QaShellApp>, node_key: u64) -> Option<Rect> {
     rt.router()
         .regions()
@@ -269,7 +258,6 @@ fn hit_region_rect(rt: &AppRuntime<QaShellApp>, node_key: u64) -> Option<Rect> {
         .map(|r| r.bounds)
 }
 
-/// 获取指定标签卡片的安全起拖主体坐标（严格避开右侧 `×` 关闭钮热区）。
 fn tab_body_point(rt: &AppRuntime<QaShellApp>, group_id: WorkspaceNodeId, slot_id: SlotId) -> Vec2 {
     let group_key = rt.app().shell.borrow().group_node_key(group_id);
     let card_key = workspace_tab_card_node(group_key, slot_id.raw());
@@ -280,7 +268,6 @@ fn tab_body_point(rt: &AppRuntime<QaShellApp>, group_id: WorkspaceNodeId, slot_i
     )
 }
 
-/// 获取指定标签的 `×` 关闭钮中心坐标。
 fn tab_close_center(
     rt: &AppRuntime<QaShellApp>,
     group_id: WorkspaceNodeId,
@@ -293,7 +280,6 @@ fn tab_close_center(
         .center()
 }
 
-/// 经真实指针事件执行单击。
 fn real_click(rt: &mut AppRuntime<QaShellApp>, pos: Vec2) {
     rt.pointer_move(pos);
     rt.pointer_down(pos, PointerButton::Left);
@@ -301,7 +287,6 @@ fn real_click(rt: &mut AppRuntime<QaShellApp>, pos: Vec2) {
     rt.frame(1.0 / 60.0);
 }
 
-/// 经真实指针事件起拖标签并分两步平滑移动至目标点（不松手，便于中途断言 HUD/预览/修饰键）。
 fn real_drag_to(rt: &mut AppRuntime<QaShellApp>, start: Vec2, target: Vec2) {
     rt.pointer_move(start);
     rt.pointer_down(start, PointerButton::Left);
@@ -311,7 +296,6 @@ fn real_drag_to(rt: &mut AppRuntime<QaShellApp>, start: Vec2, target: Vec2) {
     rt.frame(1.0 / 60.0);
 }
 
-/// 判断图元包围盒是否与给定矩形相交。
 fn prim_overlaps_rect(prim: &unbound_gpu::data::GpuPrimitiveInstance, rect: Rect) -> bool {
     let px0 = prim.local_pos[0];
     let py0 = prim.local_pos[1];
@@ -320,7 +304,6 @@ fn prim_overlaps_rect(prim: &unbound_gpu::data::GpuPrimitiveInstance, rect: Rect
     px1 >= rect.origin.x && px0 <= rect.max().x && py1 >= rect.origin.y && py0 <= rect.max().y
 }
 
-/// 构造用于验证幽灵窗与看门狗的无头 `MultiWindowCoordinator`。
 fn make_headless_multi_window() -> (MultiWindowCoordinator<EmptyHostApp>, PlatformWindowId) {
     let primary_cfg = WindowConfig {
         title: "Main".to_owned(),
@@ -337,12 +320,8 @@ fn make_headless_multi_window() -> (MultiWindowCoordinator<EmptyHostApp>, Platfo
     (mw, main_id)
 }
 
-// ============================================================================
-// 用例 1：关闭按钮视觉 `×` 交叉描边 + 嵌套内关闭自动拆包坍缩 + LastTabPolicy 双策略
-// ============================================================================
 #[test]
 fn qa_01_close_glyph_cross_strokes_nested_close_unwrap_and_last_tab_policies() {
-    // 1. 构造「顶层仅 1 个未命名嵌套工作台（内含 3 个 Tab）」工作区。
     let root_gid = WorkspaceNodeId::new(1);
     let inner_gid = WorkspaceNodeId::new(2);
     let inner_s1 = SlotId::new(11);
@@ -375,7 +354,6 @@ fn qa_01_close_glyph_cross_strokes_nested_close_unwrap_and_last_tab_policies() {
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 640.0));
     rt.frame(0.0);
 
-    // 2. 断言关闭热区内真实输出了 `×` 双交叉 `PrimType::Curve` 描边（绝非空框）。
     let inner_group_key = rt.app().shell.borrow().group_node_key(inner_gid);
     let inner_close3_rect = hit_region_rect(
         &rt,
@@ -400,7 +378,6 @@ fn qa_01_close_glyph_cross_strokes_nested_close_unwrap_and_last_tab_policies() {
         );
     }
 
-    // 3. 真实指针点击内层第 3 个 Tab 的 `×` 关闭钮 -> 内层剩余 2 个 Tab。
     real_click(&mut rt, inner_close3_rect.center());
     assert_eq!(
         rt.app().shell.borrow().workspace().total_leaf_tab_count(),
@@ -408,7 +385,6 @@ fn qa_01_close_glyph_cross_strokes_nested_close_unwrap_and_last_tab_policies() {
         "closing inner tab 3 must leave 2 inner tabs"
     );
 
-    // 4. 再点击内层第 2 个 Tab 的 `×` 关闭钮 -> 仅剩 1 个未命名普通 Tab，自动拆包坍缩回顶层！
     let inner_close2_center = tab_close_center(&rt, inner_gid, inner_s2);
     real_click(&mut rt, inner_close2_center);
     {
@@ -428,7 +404,6 @@ fn qa_01_close_glyph_cross_strokes_nested_close_unwrap_and_last_tab_policies() {
         }
     }
 
-    // 5. 最后剩全窗唯 1 Tab：先验证 `LastTabPolicy::PreventClose` 阻止关闭。
     let sole_group_id = rt
         .app()
         .shell
@@ -460,7 +435,6 @@ fn qa_01_close_glyph_cross_strokes_nested_close_unwrap_and_last_tab_policies() {
         "PreventClose must keep the sole last tab alive"
     );
 
-    // 6. 切换至 `LastTabPolicy::ReplaceWithDefault`：点击 `×` 必须调用 `delegate.create_default_content()` 而非硬编码 ID。
     rt.app()
         .shell
         .borrow_mut()
@@ -489,9 +463,6 @@ fn qa_01_close_glyph_cross_strokes_nested_close_unwrap_and_last_tab_policies() {
     );
 }
 
-// ============================================================================
-// 用例 2：实时拖拽全链路零 HUD / 零 TearOutPreview 幽灵窗与全单例按 Ctrl 退化校验
-// ============================================================================
 #[test]
 fn qa_02_live_drag_zero_hud_zero_ghost_and_singleton_ctrl_degrade() {
     let (mut ws, root_gid, slots) = make_workspace(1, true, &[10, 20], WorkspacePolicy::default());
@@ -525,7 +496,6 @@ fn qa_02_live_drag_zero_hud_zero_ghost_and_singleton_ctrl_degrade() {
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 640.0));
     rt.frame(0.0);
 
-    // 1. 真实指针起拖普通 Tab 0：必须直通 LiveTabDragSession，绝不渲染 DragFeedbackHud 与幽灵窗。
     let tab0_start = tab_body_point(&rt, root_gid, slots[0]);
     real_drag_to(
         &mut rt,
@@ -548,14 +518,12 @@ fn qa_02_live_drag_zero_hud_zero_ghost_and_singleton_ctrl_degrade() {
         "DragFeedbackHud widget must NOT be mounted in workspace shell scene"
     );
 
-    // 2. 拖入多层嵌套区：全程维持无 HUD / 无预览框状态，按 Esc 干净回滚。
     rt.pointer_move(Vec2::new(320.0, 320.0));
     rt.frame(1.0 / 60.0);
     assert!(rt.app().shell.borrow().active_drag_hud().is_none());
     rt.key(AppKey::Escape, true, Modifiers::default());
     rt.frame(1.0 / 60.0);
 
-    // 3. 拖动全单例嵌套工作台并按住 `Ctrl`：保持无 HUD 且协调器中 duplicate 标志自动退化为 false。
     let singleton_start = tab_body_point(&rt, root_gid, nested_singleton_slot);
     rt.key(
         AppKey::Character('\0'),
@@ -586,12 +554,8 @@ fn qa_02_live_drag_zero_hud_zero_ghost_and_singleton_ctrl_degrade() {
     rt.frame(1.0 / 60.0);
 }
 
-// ============================================================================
-// 用例 3：单 Tab 窗口 & 唯 1 嵌套工作台外层整壳拖出守卫（实时整窗移动）
-// ============================================================================
 #[test]
 fn qa_03_single_tab_and_sole_nested_shell_tear_out_upgrades_to_window_move() {
-    // Part A：窗口仅含 1 个普通 Tab -> 拖出窗外进入非临时真窗整窗移动，绝不生成 TearOutPreview。
     let (ws_single, gid, slots) = make_workspace(1, true, &[10], WorkspacePolicy::default());
     let (app, _) = QaShellApp::new(ws_single, WorkspaceShellConfig::default());
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
@@ -646,7 +610,6 @@ fn qa_03_single_tab_and_sole_nested_shell_tear_out_upgrades_to_window_move() {
         );
     }
 
-    // Part B：窗口顶层仅 1 个嵌套工作台（内含 2 Tab），拖动其外层整壳越界 -> 同样直通整窗移动。
     let root_gid = WorkspaceNodeId::new(1);
     let inner_gid = WorkspaceNodeId::new(2);
     let outer_nested_slot = SlotId::new(10);
@@ -702,12 +665,8 @@ fn qa_03_single_tab_and_sole_nested_shell_tear_out_upgrades_to_window_move() {
     }
 }
 
-// ============================================================================
-// 用例 4：嵌套内层 Tab 实时拆窗 & 整棵嵌套工作台实时拆窗自动拆壳
-// ============================================================================
 #[test]
 fn qa_04_nested_inner_tab_tear_out_and_whole_nested_auto_unwrap_with_proportional_bounds() {
-    // Part A：顶层仅 1 个嵌套工作台（内含 3 Tab）-> 拖出其中 1 个内部 Tab 到窗外 -> 实时拆出为单 Tab 真窗。
     let root_gid = WorkspaceNodeId::new(1);
     let inner_gid = WorkspaceNodeId::new(2);
     let inner_s1 = SlotId::new(11);
@@ -777,7 +736,6 @@ fn qa_04_nested_inner_tab_tear_out_and_whole_nested_auto_unwrap_with_proportiona
         );
     }
 
-    // Part B：拖出整棵嵌套工作台（内含分屏/多 Tab）-> 实时撕出自动拆去外层嵌套壳。
     let (mut ws2, root_gid2, _) = make_workspace(1, true, &[1], WorkspacePolicy::default());
     let (nested_slot2, inner_gid2) = ws2
         .create_nested_workbench(
@@ -830,9 +788,6 @@ fn qa_04_nested_inner_tab_tear_out_and_whole_nested_auto_unwrap_with_proportiona
     }
 }
 
-// ============================================================================
-// 用例 5：实时拆窗零 TearOutPreview 幽灵窗与 Esc 取消原子回滚
-// ============================================================================
 #[test]
 fn qa_05_live_tear_out_never_spawns_ghost_preview_and_rolls_back_on_esc() {
     let (ws, gid, slots) = make_workspace(1, true, &[10, 20], WorkspacePolicy::default());
@@ -872,9 +827,6 @@ fn qa_05_live_tear_out_never_spawns_ghost_preview_and_rolls_back_on_esc() {
     let _ = &mut mw;
 }
 
-// ============================================================================
-// 用例 6：无预览实时分屏改树与 Esc / 右键 / 失焦三路取消零残留
-// ============================================================================
 #[test]
 fn qa_06_live_layout_preview_render_and_zero_residue_on_esc_right_click_focus_loss() {
     let (ws, gid, slots) = make_workspace(1, true, &[10, 20], WorkspacePolicy::default());
@@ -885,7 +837,6 @@ fn qa_06_live_layout_preview_render_and_zero_residue_on_esc_right_click_focus_lo
     let right_edge = Vec2::new(920.0, 320.0);
     let drag_to_right_edge_and_dwell = |rt: &mut AppRuntime<QaShellApp>, start: Vec2| {
         real_drag_to(rt, start, right_edge);
-        // 拆出后下一帧进入边缘迟滞计时，再推进超过 live_dock_dwell_ms (80ms) 触发无预览真工作区分屏。
         rt.pointer_move(right_edge);
         rt.tick(0.120);
         rt.pointer_move(right_edge);
@@ -936,7 +887,6 @@ fn qa_06_live_layout_preview_render_and_zero_residue_on_esc_right_click_focus_lo
         );
     };
 
-    // 路径 1：Esc Cancel。
     let start = tab_body_point(&rt, gid, slots[0]);
     drag_to_right_edge_and_dwell(&mut rt, start);
     assert_live_split_rendered(&rt);
@@ -948,7 +898,6 @@ fn qa_06_live_layout_preview_render_and_zero_residue_on_esc_right_click_focus_lo
     );
     assert_zero_residue(&rt, "Escape");
 
-    // 路径 2：拖拽中途点击右键取消。
     let start = tab_body_point(&rt, gid, slots[0]);
     drag_to_right_edge_and_dwell(&mut rt, start);
     assert_live_split_rendered(&rt);
@@ -957,7 +906,6 @@ fn qa_06_live_layout_preview_render_and_zero_residue_on_esc_right_click_focus_lo
     rt.frame(1.0 / 60.0);
     assert_zero_residue(&rt, "RightClick");
 
-    // 路径 3：窗口失焦取消。
     let start = tab_body_point(&rt, gid, slots[0]);
     drag_to_right_edge_and_dwell(&mut rt, start);
     assert_live_split_rendered(&rt);
@@ -965,7 +913,6 @@ fn qa_06_live_layout_preview_render_and_zero_residue_on_esc_right_click_focus_lo
     rt.frame(1.0 / 60.0);
     assert_zero_residue(&rt, "WindowFocusLost");
 
-    // 路径 4：正常松手提交 -> 仅记录 1 条原子撤销记录。
     rt.set_window_focused(true);
     rt.frame(1.0 / 60.0);
     let start = tab_body_point(&rt, gid, slots[0]);
@@ -984,9 +931,6 @@ fn qa_06_live_layout_preview_render_and_zero_residue_on_esc_right_click_focus_lo
     }
 }
 
-// ============================================================================
-// 用例 7：N 路分屏（3 栏与 4 栏）真实分隔条拖动 + 失焦回滚基线权重
-// ============================================================================
 #[test]
 fn qa_07_n_way_split_3_and_4_panes_real_gutter_drag_and_focus_loss_rollback() {
     let (mut ws, g1, _) = make_workspace(1, true, &[1], WorkspacePolicy::default());
@@ -1012,7 +956,6 @@ fn qa_07_n_way_split_3_and_4_panes_real_gutter_drag_and_focus_loss_rollback() {
     let w0 = read_weights(&rt);
     assert_eq!(w0.len(), 3);
 
-    // 1. 3 栏分屏：真实指针拖动第 1 根分隔条（divider_index = 0）向右 90dp -> 仅前两栏变化，第 3 栏不变。
     let gutter0_key = rt
         .app()
         .shell
@@ -1045,7 +988,6 @@ fn qa_07_n_way_split_3_and_4_panes_real_gutter_drag_and_focus_loss_rollback() {
         "col 2 weight must remain strictly unchanged: {w0:?} -> {w1:?}"
     );
 
-    // 2. 拖动中窗口失焦 -> 立即回滚回拖动前基线权重 `w1`。
     let gutter0_after = rt
         .widget_rect(gutter0_key)
         .expect("gutter 0 rect after resize")
@@ -1066,7 +1008,6 @@ fn qa_07_n_way_split_3_and_4_panes_real_gutter_drag_and_focus_loss_rollback() {
     );
     rt.set_window_focused(true);
 
-    // 3. 4 栏分屏：拖动第 2 根分隔条（divider_index = 1）-> 仅中间两栏变化，首尾两栏不变。
     rt.app()
         .shell
         .borrow_mut()
@@ -1110,9 +1051,6 @@ fn qa_07_n_way_split_3_and_4_panes_real_gutter_drag_and_focus_loss_rollback() {
     );
 }
 
-// ============================================================================
-// 用例 8：Pinned 固定标签视觉分区 + 拖出至分屏边缘或窗外自动解固与 HUD 提示
-// ============================================================================
 #[test]
 fn qa_08_pinned_tab_visual_partition_and_drag_out_auto_unpin() {
     let (mut ws, gid, slots) = make_workspace(1, true, &[1, 2, 3], WorkspacePolicy::default());
@@ -1123,7 +1061,6 @@ fn qa_08_pinned_tab_visual_partition_and_drag_out_auto_unpin() {
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
     rt.frame(0.0);
 
-    // 1. 断言自适应 Pinned 宽度（#2589："Doc 1" = 12 + 5*7.2 + 12 = 60.0）、无关闭钮与 pinned_divider_rect 分隔线。
     let fused = rt
         .app()
         .shell
@@ -1149,7 +1086,6 @@ fn qa_08_pinned_tab_visual_partition_and_drag_out_auto_unpin() {
     assert!(div_rect.origin.x >= fused.tab_strip.tab_rects[1].max().x - 1.0);
     assert!(div_rect.max().x <= normal_rect.origin.x + 1.0);
 
-    // 2. 把 Pinned 标签 0 拖到分屏右边缘驻留 >80ms 实时分屏：零 HUD，松手后 `pinned = false` 并发出 `UnpinnedByDrag`。
     let pin0_start = tab_body_point(&rt, gid, slots[0]);
     let right_edge = Vec2::new(920.0, 320.0);
     real_drag_to(&mut rt, pin0_start, right_edge);
@@ -1193,7 +1129,6 @@ fn qa_08_pinned_tab_visual_partition_and_drag_out_auto_unpin() {
         "dragging pinned tab to split edge must emit WorkspaceLifecycleEvent::UnpinnedByDrag"
     );
 
-    // 3. 把剩余 Pinned 标签 1 拖出窗外：实时撕出为独立浮窗且 `pinned = false`。
     let pin1_start = tab_body_point(&rt, gid, slots[1]);
     let outside = Vec2::new(1240.0, 320.0);
     real_drag_to(&mut rt, pin1_start, outside);
@@ -1217,9 +1152,6 @@ fn qa_08_pinned_tab_visual_partition_and_drag_out_auto_unpin() {
     );
 }
 
-// ============================================================================
-// 用例 9：未命名嵌套工作台动态标题 `<首标签> +N` 与显式重命名不坍缩分界
-// ============================================================================
 #[test]
 fn qa_09_unnamed_nested_dynamic_titles_vs_custom_title_collapse_boundary() {
     let (mut ws, root_gid, _) = make_workspace(1, true, &[1], WorkspacePolicy::default());
@@ -1263,7 +1195,6 @@ fn qa_09_unnamed_nested_dynamic_titles_vs_custom_title_collapse_boundary() {
     let mut rt = AppRuntime::new(app, Vec2::new(1100.0, 640.0));
     rt.frame(0.0);
 
-    // 1. 验证两个未命名嵌套工作台通过外壳推导的动态标题严格为 `<首标签> +N` 互不混淆。
     assert_eq!(format_unnamed_nested_title(Some("Alpha"), 3), "Alpha +2");
     assert_eq!(format_unnamed_nested_title(Some("Delta"), 2), "Delta +1");
 
@@ -1316,7 +1247,6 @@ fn qa_09_unnamed_nested_dynamic_titles_vs_custom_title_collapse_boundary() {
     assert_ne!(title_a, title_b);
     assert_eq!(title_c, "MyCustomBench");
 
-    // 2. 激活未命名嵌套 B，真实指针点击关闭其第 2 个内层 Tab -> 减至 1 个普通 Tab 自动坍缩回顶层 Page(201)。
     let tab_b_pt = tab_body_point(&rt, root_gid, unnamed_b);
     real_click(&mut rt, tab_b_pt);
     let inner_b_slot2 = rt
@@ -1347,7 +1277,6 @@ fn qa_09_unnamed_nested_dynamic_titles_vs_custom_title_collapse_boundary() {
         );
     }
 
-    // 3. 激活显式命名嵌套 C，真实指针点击关闭其第 2 个内层 Tab -> 减至 1 个 Tab 绝不坍缩，保留自定义名。
     let tab_c_pt = tab_body_point(&rt, root_gid, named_c);
     real_click(&mut rt, tab_c_pt);
     let inner_c_slot2 = rt
@@ -1380,9 +1309,6 @@ fn qa_09_unnamed_nested_dynamic_titles_vs_custom_title_collapse_boundary() {
     }
 }
 
-// ============================================================================
-// 用例 10：修饰键与层级切换连招对抗（Alt Nest -> Wheel/Arrows Level -> >72dp 复位 -> Ctrl 真复制 & 全单例退化）
-// ============================================================================
 #[test]
 fn qa_10_modifier_and_level_step_combo_alt_wheel_72dp_reset_ctrl_clone_and_singleton() {
     let (mut ws, root_gid, slots) = make_workspace(1, true, &[10, 20], WorkspacePolicy::default());
@@ -1416,7 +1342,6 @@ fn qa_10_modifier_and_level_step_combo_alt_wheel_72dp_reset_ctrl_clone_and_singl
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 640.0));
     rt.frame(0.0);
 
-    // 1. 真实起拖 Tab 0 进入嵌套窗格区 -> 按住 Alt 尝试嵌套并按 Esc 取消，全程零 HUD。
     let start = tab_body_point(&rt, root_gid, slots[0]);
     let inside_nested = Vec2::new(260.0, 320.0);
     real_drag_to(&mut rt, start, inside_nested);
@@ -1433,7 +1358,6 @@ fn qa_10_modifier_and_level_step_combo_alt_wheel_72dp_reset_ctrl_clone_and_singl
     rt.key(AppKey::Escape, true, Modifiers::default());
     rt.frame(1.0 / 60.0);
 
-    // 2. 按住 Ctrl 拖起普通 Tab 0 至右边缘驻留 >80ms 后松手 -> 实时复制，总叶数 +1 且调用 delegate.clone_content。
     let leaf_before = rt.app().shell.borrow().workspace().total_leaf_tab_count();
     let cloned_before_copy = handles.cloned.lock().expect("cloned lock").len();
     rt.key(
@@ -1467,7 +1391,6 @@ fn qa_10_modifier_and_level_step_combo_alt_wheel_72dp_reset_ctrl_clone_and_singl
         "Ctrl+Drop live split must invoke WorkspaceDelegate::clone_content"
     );
 
-    // 3. 全单例嵌套按住 Ctrl 拖至左边缘松手 -> 退化为移动，绝不调用 clone_content，总叶数不变。
     let leaf_before_singleton = rt.app().shell.borrow().workspace().total_leaf_tab_count();
     let cloned_count_before = handles.cloned.lock().expect("cloned lock").len();
     let singleton_group = rt
@@ -1508,9 +1431,6 @@ fn qa_10_modifier_and_level_step_combo_alt_wheel_72dp_reset_ctrl_clone_and_singl
     );
 }
 
-// ============================================================================
-// 用例 11：ClosedTabHistory 与 Ctrl+Shift+T 以完整嵌套工作台原粒度还原
-// ============================================================================
 #[test]
 fn qa_11_closed_tab_history_ctrl_shift_t_restores_whole_nested_workbench_atomically() {
     let (mut ws, root_gid, _) = make_workspace(1, true, &[1], WorkspacePolicy::default());
@@ -1529,7 +1449,6 @@ fn qa_11_closed_tab_history_ctrl_shift_t_restores_whole_nested_workbench_atomica
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 640.0));
     rt.frame(0.0);
 
-    // 1. 真实指针点击外层嵌套工作台的 `×` 关闭钮，整棵关闭入栈。
     let close_nested = tab_close_center(&rt, root_gid, nested_slot);
     real_click(&mut rt, close_nested);
     {
@@ -1542,7 +1461,6 @@ fn qa_11_closed_tab_history_ctrl_shift_t_restores_whole_nested_workbench_atomica
         );
     }
 
-    // 2. 发送真实 `Ctrl+Shift+T` 按键：必须以完整嵌套工作台原粒度还原（而非拆成零散单页）。
     rt.key(
         AppKey::Character('t'),
         true,
@@ -1582,9 +1500,6 @@ fn qa_11_closed_tab_history_ctrl_shift_t_restores_whole_nested_workbench_atomica
     }
 }
 
-// ============================================================================
-// 自主对抗用例 12：<5dp 微抖点击绝不误起拖、绝不闪现 HUD 或预测布局
-// ============================================================================
 #[test]
 fn qa_12_micro_jitter_under_5dp_click_never_starts_drag_or_hud() {
     let (ws, gid, slots) = make_workspace(1, true, &[10, 20], WorkspacePolicy::default());
@@ -1595,7 +1510,6 @@ fn qa_12_micro_jitter_under_5dp_click_never_starts_drag_or_hud() {
     let tab1_pt = tab_body_point(&rt, gid, slots[1]);
     rt.pointer_move(tab1_pt);
     rt.pointer_down(tab1_pt, PointerButton::Left);
-    // 仅微抖 (3.0, 2.5)，欧氏距离 ~3.905dp < 5.0dp 默认阈值。
     let jittered = Vec2::new(tab1_pt.x + 3.0, tab1_pt.y + 2.5);
     rt.pointer_move(jittered);
     rt.frame(1.0 / 60.0);
@@ -1626,9 +1540,6 @@ fn qa_12_micro_jitter_under_5dp_click_never_starts_drag_or_hud() {
     }
 }
 
-// ============================================================================
-// 自主对抗用例 13：连续多次撕出新副窗绝不出现双窗同 ContentId 冲突或丢页
-// ============================================================================
 #[test]
 fn qa_13_sequential_tear_outs_maintain_unique_content_ids_across_windows() {
     let (ws, gid, slots) = make_workspace(1, true, &[10, 20, 30], WorkspacePolicy::default());
@@ -1683,9 +1594,6 @@ fn qa_13_sequential_tear_outs_maintain_unique_content_ids_across_windows() {
     );
 }
 
-// ============================================================================
-// 自主对抗用例 14：单窗格融合态空白标题带 / Tab 卡片 / 关闭钮 / 系统控制钮零误触
-// ============================================================================
 #[test]
 fn qa_14_fused_shell_edge_title_strip_and_tab_zero_false_trigger() {
     let (ws, gid, slots) = make_workspace(1, true, &[10, 20], WorkspacePolicy::default());
@@ -1701,7 +1609,6 @@ fn qa_14_fused_shell_edge_title_strip_and_tab_zero_false_trigger() {
         .expect("fused layout")
         .clone();
 
-    // 1. 按压空白标题拖动带：仅发 WindowCommand::StartDrag，绝不启动 Tab 拖拽或 HUD。
     let _ = rt.drain_window_commands();
     let blank_drag = fused.drag_strip_rect.center();
     rt.pointer_move(blank_drag);
@@ -1715,7 +1622,6 @@ fn qa_14_fused_shell_edge_title_strip_and_tab_zero_false_trigger() {
     rt.pointer_up(blank_drag, PointerButton::Left);
     rt.frame(1.0 / 60.0);
 
-    // 2. 点击右上角最大化按钮：仅发 ToggleMaximize，绝不关闭或切换标签。
     let max_rect = rt
         .widget_rect(TITLE_BAR_MAXIMIZE_ID)
         .expect("maximize button");
@@ -1729,7 +1635,6 @@ fn qa_14_fused_shell_edge_title_strip_and_tab_zero_false_trigger() {
         2
     );
 
-    // 3. 在 Tab 卡片主体起拖：绝不误触发 WindowCommand::StartDrag。
     let _ = rt.drain_window_commands();
     let body = tab_body_point(&rt, gid, slots[1]);
     real_drag_to(&mut rt, body, Vec2::new(body.x + 24.0, body.y + 4.0));
@@ -1742,9 +1647,6 @@ fn qa_14_fused_shell_edge_title_strip_and_tab_zero_false_trigger() {
     rt.frame(1.0 / 60.0);
 }
 
-// ============================================================================
-// 自主对抗用例 15：看门狗 `tick_drag_watchdog` 异常中断（锁屏/DPI突变/物理松键）全链路自愈
-// ============================================================================
 #[test]
 fn qa_15_watchdog_abnormal_interrupt_self_heals_shell_and_multi_window() {
     let (ws, gid, slots) = make_workspace(1, true, &[10, 20], WorkspacePolicy::default());
@@ -1756,7 +1658,6 @@ fn qa_15_watchdog_abnormal_interrupt_self_heals_shell_and_multi_window() {
     let sec_id = PlatformWindowId(2);
     mw.register_headless_window(sec_id, WindowConfig::default());
 
-    // 1. 锁屏中断自愈：真实起拖至窗外进入 DetachedLiveWindow + 副窗半透明 -> 锁屏看门狗一键清空残留。
     let start = tab_body_point(&rt, gid, slots[0]);
     let outside = Vec2::new(1240.0, 320.0);
     real_drag_to(&mut rt, start, outside);
@@ -1780,7 +1681,6 @@ fn qa_15_watchdog_abnormal_interrupt_self_heals_shell_and_multi_window() {
     assert!(mw.active_drag_hud().is_none());
     assert!((mw.window_drag_opacity(sec_id) - 1.0).abs() < 1e-4);
 
-    // 清理外壳指针态后，再验证 DPI 突变中断自愈。
     rt.pointer_up(outside, PointerButton::Left);
     rt.frame(1.0 / 60.0);
 
@@ -1807,9 +1707,6 @@ fn qa_15_watchdog_abnormal_interrupt_self_heals_shell_and_multi_window() {
     rt.frame(1.0 / 60.0);
 }
 
-// ============================================================================
-// 自主对抗用例 16：嵌套深度达上限时按住 Alt 停靠安全拒收且绝不崩溃
-// ============================================================================
 #[test]
 fn qa_16_max_nesting_depth_reached_alt_nest_rejected_gracefully_without_panic() {
     let policy = WorkspacePolicy {
@@ -1850,7 +1747,6 @@ fn qa_16_max_nesting_depth_reached_alt_nest_rejected_gracefully_without_panic() 
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 640.0));
     rt.frame(0.0);
 
-    // 拖起顶层 Tab 1 进入深度 2 窗格中心并按住 Alt 尝试继续嵌套 -> 严禁崩溃，松手后深度绝不超过上限 2。
     let start = tab_body_point(&rt, root_gid, SlotId::new(1));
     let deep_center = Vec2::new(500.0, 360.0);
     real_drag_to(&mut rt, start, deep_center);

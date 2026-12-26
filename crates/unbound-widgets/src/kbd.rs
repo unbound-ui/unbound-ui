@@ -1,11 +1,3 @@
-//! 独立原子化按键帽徽标与组合键序列渲染组件（`Kbd` / `KbdChord`）。
-//!
-//! 供 [`crate::shortcut_hint::ShortcutHint`]、命令面板、菜单项、Tooltip、设置说明与快捷键管理统一复用：
-//! * 支持 `Xs (18dp)` / `Sm (20dp)` / `Md (24dp)` 三档尺寸与 `Subtle` / `Outline` / `Solid` / `Inverted` / `Plain` 五种变体；
-//! * 支持键盘文本/符号键帽、矢量鼠标微图元（Left/Right/Middle/X1/X2）与矢量滚轮箭头微图元（Up/Down/Left/Right），
-//!   并支持可选 `:action` 后缀 `4px` 并排展示；
-//! * 单键帽始终保持 `min_width >= height` 与**绝不截断内部字符**，圆角统一 `CONTROL_RADIUS (4.0)`，
-//!   全量绑定 `Token`，24 态图元数恒定且 `hit: None, focusable: false`。
 
 use unbound_a11y::A11yNode;
 use unbound_input::{
@@ -19,29 +11,21 @@ use crate::ergonomics::{AlignX, AlignY, TextCtx};
 use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::{ControlState, WidgetOutput};
 
-/// 按键帽统一圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 pub const CONTROL_RADIUS: f32 = 4.0;
 
-/// 鼠标/滚轮微图元与动作标签之间的水平间距（逻辑像素）。
 const MICRO_ICON_ACTION_GAP: f32 = 4.0;
 
-/// 鼠标/滚轮微图元占据的固定逻辑宽度（逻辑像素）。
 const MICRO_ICON_WIDTH: f32 = 12.0;
 
-/// 按键帽尺寸档位。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum KbdSize {
-    /// 超紧凑尺寸（18dp 高，适用于窄列表与密集工具栏）。
     Xs,
-    /// 紧凑尺寸（20dp 高，适用于菜单项与 Tooltip）。
     Sm,
-    /// 标准尺寸（24dp 高，适用于命令面板与快捷键说明）。
     #[default]
     Md,
 }
 
 impl KbdSize {
-    /// 键帽高度（逻辑像素）。
     #[must_use]
     pub const fn height(self) -> f32 {
         match self {
@@ -51,13 +35,11 @@ impl KbdSize {
         }
     }
 
-    /// 键帽最小宽度（逻辑像素，始终 `>= height()`）。
     #[must_use]
     pub const fn min_width(self) -> f32 {
         self.height()
     }
 
-    /// 水平内边距（逻辑像素）。
     #[must_use]
     pub const fn padding_x(self) -> f32 {
         match self {
@@ -67,7 +49,6 @@ impl KbdSize {
         }
     }
 
-    /// 键帽文本字号（逻辑像素）。
     #[must_use]
     pub const fn font_size(self) -> f32 {
         match self {
@@ -77,7 +58,6 @@ impl KbdSize {
         }
     }
 
-    /// 估算单字符宽度（逻辑像素，无 `TextCtx` 时的回退测宽）。
     #[must_use]
     pub const fn char_width(self) -> f32 {
         match self {
@@ -87,7 +67,6 @@ impl KbdSize {
         }
     }
 
-    /// 估算 CJK / East Asian Wide 全角字符的单字符宽度（逻辑像素，无 `TextCtx` 时的回退测宽）。
     #[must_use]
     pub const fn wide_char_width(self) -> f32 {
         match self {
@@ -97,20 +76,17 @@ impl KbdSize {
         }
     }
 
-    /// 估算单行文本的逻辑像素宽度（区分 ASCII 半角与 CJK / East Asian Wide 全角字符）。
     #[must_use]
     pub fn estimate_text_width(self, text: &str) -> f32 {
         estimate_text_width(text, self.char_width(), self.wide_char_width())
     }
 
-    /// 估算文本键帽整体宽度（保证 `>= min_width()` 且绝不截断内部字符）。
     #[must_use]
     pub fn measure_key_width(self, label: &str) -> f32 {
         (self.estimate_text_width(label) + self.padding_x() * 2.0).max(self.min_width())
     }
 }
 
-/// 判断字符是否属于 CJK / East Asian Wide 全角宽字符区间。
 #[must_use]
 pub(crate) const fn is_east_asian_wide(ch: char) -> bool {
     matches!(
@@ -135,7 +111,6 @@ pub(crate) const fn is_east_asian_wide(ch: char) -> bool {
     )
 }
 
-/// 统一无 `TextCtx` 时的回退测宽估算器：按半角/全角区分步进宽度。
 #[must_use]
 pub(crate) fn estimate_text_width(text: &str, ascii_width: f32, wide_width: f32) -> f32 {
     text.chars()
@@ -149,24 +124,17 @@ pub(crate) fn estimate_text_width(text: &str, ascii_width: f32, wide_width: f32)
         .sum()
 }
 
-/// 按键帽视觉变体。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum KbdVariant {
-    /// 轻量扁平柔和淡底 + 细描边轮廓（默认，对齐 Fluent 2 键帽）。
     #[default]
     Subtle,
-    /// 透明底板 + 细描边轮廓。
     Outline,
-    /// 实心强调色底板 + 高对比前景。
     Solid,
-    /// 深浅反转高对比底板（适用于深色 ToolTip / 浮层）。
     Inverted,
-    /// 纯次级弱文本（无键帽底板、外框与 3D 唇边，对齐 WinUI 3 `MenuFlyoutItem`）。
     Plain,
 }
 
 impl KbdVariant {
-    /// 返回该视觉变体使用的默认字重（`Plain` 为常规 `400`，其余键帽变体为中等 `500`）。
     #[must_use]
     pub const fn font_weight(self) -> u16 {
         match self {
@@ -175,7 +143,6 @@ impl KbdVariant {
         }
     }
 
-    /// 解析 `(fill, border, lip, text)` 主题令牌。
     #[must_use]
     pub const fn resolve_tokens(self, disabled: bool) -> (Token, Token, Token, Token) {
         if disabled {
@@ -225,17 +192,13 @@ impl KbdVariant {
     }
 }
 
-/// 单个键帽内部呈现内容（文本/符号、矢量鼠标微图元、矢量滚轮箭头微图元）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum KbdContent {
-    /// 文本或紧凑符号键帽。
     Text(String),
-    /// 矢量鼠标按键微图元及可选动作标签（如 `Drag`）。
     Mouse {
         button: MouseButton,
         action_label: Option<String>,
     },
-    /// 矢量滚轮方向箭头微图元及可选动作标签（如 `Zoom`）。
     Wheel {
         direction: WheelDirection,
         action_label: Option<String>,
@@ -243,7 +206,6 @@ pub enum KbdContent {
 }
 
 impl KbdContent {
-    /// 从展示 IR 令牌与方言构建键帽内容。
     #[must_use]
     pub fn from_token(token: &KeyCapTokenIr, dialect: KeyDisplayDialect) -> Self {
         match token {
@@ -267,7 +229,6 @@ impl KbdContent {
         }
     }
 
-    /// 返回键帽的纯文本或动作标签部分（用于测宽与无障碍回退）。
     #[must_use]
     pub fn label_text(&self) -> String {
         match self {
@@ -318,15 +279,10 @@ impl KbdContent {
         }
     }
 
-    /// 测量该内容在指定尺寸下的推荐键帽宽度（绝不截断内部字符且保证 `>= size.min_width()`）。
     pub fn measure_width(&self, size: KbdSize, text_ctx: Option<&mut TextCtx<'_>>) -> f32 {
         self.measure_width_for_variant(size, KbdVariant::Subtle, text_ctx)
     }
 
-    /// 按指定视觉变体测量内容在指定尺寸下的推荐宽度。
-    ///
-    /// - 键帽变体保留水平内边距并保证 `>= size.min_width()`；
-    /// - [`KbdVariant::Plain`] 纯弱文本变体按实际文本或微图元宽度紧排，不附加键帽底板内边距。
     pub fn measure_width_for_variant(
         &self,
         size: KbdSize,
@@ -342,7 +298,6 @@ impl KbdContent {
         }
     }
 
-    /// 使用外部测宽回调按指定变体测量内容在指定尺寸下的推荐宽度。
     pub(crate) fn measure_width_for_variant_with<F: FnMut(&str, f32, u16) -> f32>(
         &self,
         size: KbdSize,
@@ -383,31 +338,22 @@ impl From<(&KeyCapTokenIr, KeyDisplayDialect)> for KbdContent {
     }
 }
 
-/// 将任意键名规范化为宿主默认方言下的统一按键帽文案（如 `"ctrl"` -> `"Ctrl"`、`"escape"` -> `"Esc"`）。
 #[must_use]
 pub fn normalize_key_label(raw: &str) -> String {
     unbound_input::normalize_key_label(raw, KeyDisplayDialect::host_default())
 }
 
-/// 单个按键帽描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct KbdDesc {
-    /// 键帽边界矩形。
     pub rect: Rect,
-    /// 规范化后的按键文案（用于无障碍与兼容读取）。
     pub key: String,
-    /// 键帽尺寸档位。
     pub size: KbdSize,
-    /// 键帽视觉变体。
     pub variant: KbdVariant,
-    /// 键帽内容（文本、鼠标微图元或滚轮微图元）。
     pub content: KbdContent,
-    /// 绘制 z-index。
     pub z: u16,
 }
 
 impl KbdDesc {
-    /// 创建单个按键帽描述符（自动规范化键名大小写）。
     #[must_use]
     pub fn new(rect: Rect, key: impl Into<String>) -> Self {
         let normalized = normalize_key_label(&key.into());
@@ -421,7 +367,6 @@ impl KbdDesc {
         }
     }
 
-    /// 从 [`KeyCapTokenIr`] 与指定方言构建按键帽描述符。
     #[must_use]
     pub fn from_token(
         origin: Vec2,
@@ -442,21 +387,18 @@ impl KbdDesc {
         }
     }
 
-    /// 设置尺寸档位。
     #[must_use]
     pub const fn with_size(mut self, size: KbdSize) -> Self {
         self.size = size;
         self
     }
 
-    /// 设置视觉变体。
     #[must_use]
     pub const fn with_variant(mut self, variant: KbdVariant) -> Self {
         self.variant = variant;
         self
     }
 
-    /// 设置键帽内容。
     #[must_use]
     pub fn with_content(mut self, content: KbdContent) -> Self {
         self.key = content.label_text();
@@ -464,7 +406,6 @@ impl KbdDesc {
         self
     }
 
-    /// 按键帽高度自动调整推荐矩形尺寸。
     #[must_use]
     pub fn sized_at(origin: Vec2, key: impl Into<String>, size: KbdSize) -> Self {
         let normalized = normalize_key_label(&key.into());
@@ -481,7 +422,6 @@ impl KbdDesc {
     }
 }
 
-/// 发射单个按键帽（24 态图元数恒定，底板固定 2 图元，鼠标/滚轮微图元固定追加 4 图元）。
 #[must_use]
 pub fn emit_kbd(
     _node: u64,
@@ -492,7 +432,6 @@ pub fn emit_kbd(
     emit_kbd_inner(desc, state, glyphs)
 }
 
-/// 使用 [`TextCtx`] 自动排版内部文本或 `:action` 标签并发射单个按键帽。
 #[must_use]
 pub fn emit_kbd_with_text_ctx(
     _node: u64,
@@ -508,8 +447,6 @@ pub fn emit_kbd_with_text_ctx(
     emit_kbd_inner(&effective_desc, state, &glyphs)
 }
 
-/// 使用 [`TextCtx`] 实测单行文本宽度：取排版 advance 宽与真实字形包围盒宽的较大值，
-/// 防止字形光栅化外扩或悬垂导致键帽胶囊右边界被突破。
 pub(crate) fn measure_text_width_with_ctx(
     ctx: &mut TextCtx<'_>,
     text: &str,
@@ -538,7 +475,6 @@ pub(crate) fn measure_text_width_with_ctx(
     advance_w.max(ink_w)
 }
 
-/// 通过外部字形塑形回调发射单个按键帽（零私有图集）。
 #[must_use]
 pub fn emit_kbd_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     _node: u64,
@@ -551,7 +487,6 @@ pub fn emit_kbd_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     emit_kbd_inner(&effective_desc, state, &glyphs)
 }
 
-/// 计算一组字形图元的实际视觉墨水包围盒。
 #[must_use]
 pub(crate) fn glyphs_visual_bounds(quads: &[GlyphQuad]) -> Option<Rect> {
     let mut min_x = f32::INFINITY;
@@ -582,7 +517,6 @@ pub(crate) fn glyphs_visual_bounds(quads: &[GlyphQuad]) -> Option<Rect> {
     }
 }
 
-/// 将字形集合按其实际视觉包围盒平移，使水平与垂直几何中心精确对齐 `target` 中心。
 pub(crate) fn center_glyphs_in_rect(quads: &mut [GlyphQuad], target: Rect) {
     let Some(bounds) = glyphs_visual_bounds(quads) else {
         return;
@@ -599,7 +533,6 @@ pub(crate) fn center_glyphs_in_rect(quads: &mut [GlyphQuad], target: Rect) {
     }
 }
 
-/// 将字形集合水平左对齐到 `left_x`、垂直几何中心对齐 `target` 中心。
 pub(crate) fn align_glyphs_left_middle(quads: &mut [GlyphQuad], left_x: f32, target: Rect) {
     let Some(bounds) = glyphs_visual_bounds(quads) else {
         return;
@@ -642,8 +575,6 @@ fn shape_kbd_content_with_ctx(desc: &mut KbdDesc, ctx: &mut TextCtx<'_>) -> Vec<
             if label.is_empty() {
                 return Vec::new();
             }
-            // 与 `shaper` 路径对齐：即便调用方传入零宽/零高探针 `Rect`，也先以最小尺寸完成塑形，
-            // 再由 `ensure_cap_width_for_ink` 按实测墨水宽度自动扩宽。
             let shape_rect = Rect::new(
                 desc.rect.origin.x,
                 desc.rect.origin.y,
@@ -745,15 +676,11 @@ fn emit_kbd_inner(desc: &KbdDesc, state: ControlState, glyphs: &[GlyphQuad]) -> 
     }
 
     if has_box {
-        // 底部 1px 唇边槽位（Subtle/Outline/Inverted 扁平态取 Token::NONE 透明占位，
-        // 严格保持 24 态图元数恒定）。
         let lip_r = Rect::new(r.origin.x, r.origin.y + 1.0, r.width(), r.height());
         primitives.push(surface(lip_r, CONTROL_RADIUS, lip_color, z));
-        // 键帽主体表面。
         primitives.push(outlined(r, CONTROL_RADIUS, fill, border, 1.0, 0.0, z + 1));
     }
 
-    // 若为鼠标或滚轮微图元，绘制固定 4 个矢量图元。
     match &desc.content {
         KbdContent::Text(_) => {}
         KbdContent::Mouse {
@@ -819,7 +746,6 @@ fn micro_icon_rect(cap_rect: Rect, size: KbdSize, variant: KbdVariant, has_actio
     Rect::new(x, y, icon_w, icon_h)
 }
 
-/// 发射矢量鼠标微图元（固定 4 图元：外框 + 横分线 + 中竖线 + 激活键高亮块）。
 fn emit_mouse_micro_glyph(
     box_rect: Rect,
     button: MouseButton,
@@ -890,7 +816,6 @@ fn emit_mouse_micro_glyph(
     );
 }
 
-/// 发射矢量滚轮箭头微图元（固定 4 图元：滚轮外框 + 箭杆 + 左箭翼 + 右箭翼）。
 fn emit_wheel_micro_glyph(
     box_rect: Rect,
     direction: WheelDirection,
@@ -1036,27 +961,18 @@ fn emit_wheel_micro_glyph(
     }
 }
 
-/// 组合键按键帽序列描述符（如 `Ctrl` + `Shift` + `P`）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct KbdChordDesc {
-    /// 组合键起始原点（左上角）。
     pub origin: Vec2,
-    /// 规范化后的按键帽列表。
     pub keys: Vec<String>,
-    /// 键帽尺寸档位。
     pub size: KbdSize,
-    /// 键帽视觉变体。
     pub variant: KbdVariant,
-    /// 分隔符文案（默认 `"+"`）。
     pub separator: String,
-    /// 键帽与分隔符间距（默认 `4.0`）。
     pub gap: f32,
-    /// 绘制 z-index。
     pub z: u16,
 }
 
 impl KbdChordDesc {
-    /// 从按键切片构造组合键序列描述符。
     #[must_use]
     pub fn from_keys<S: AsRef<str>>(origin: Vec2, keys: &[S]) -> Self {
         let normalized = keys
@@ -1075,7 +991,6 @@ impl KbdChordDesc {
         }
     }
 
-    /// 从 [`ShortcutStepIr`] 与指定方言构造组合键序列描述符。
     #[must_use]
     pub fn from_step(origin: Vec2, step: &ShortcutStepIr, dialect: KeyDisplayDialect) -> Self {
         let keys = step
@@ -1098,28 +1013,24 @@ impl KbdChordDesc {
         }
     }
 
-    /// 设置尺寸档位。
     #[must_use]
     pub const fn with_size(mut self, size: KbdSize) -> Self {
         self.size = size;
         self
     }
 
-    /// 设置视觉变体。
     #[must_use]
     pub const fn with_variant(mut self, variant: KbdVariant) -> Self {
         self.variant = variant;
         self
     }
 
-    /// 设置分隔符字符串。
     #[must_use]
     pub fn with_separator(mut self, separator: impl Into<String>) -> Self {
         self.separator = separator.into();
         self
     }
 
-    /// 计算每个按键帽的布局矩形。
     #[must_use]
     pub fn keycap_rects(&self) -> Vec<Rect> {
         let mut rects = Vec::with_capacity(self.keys.len());
@@ -1145,7 +1056,6 @@ impl KbdChordDesc {
         rects
     }
 
-    /// 计算相邻按键帽之间分隔符的布局矩形列表。
     #[must_use]
     pub fn separator_rects(&self) -> Vec<Rect> {
         let caps = self.keycap_rects();
@@ -1162,7 +1072,6 @@ impl KbdChordDesc {
             .collect()
     }
 
-    /// 计算整组组合键的外包矩形。
     #[must_use]
     pub fn bounds(&self) -> Rect {
         let rects = self.keycap_rects();
@@ -1178,14 +1087,12 @@ impl KbdChordDesc {
         )
     }
 
-    /// 返回用于无障碍播报的规范化组合键文本（如 `"Ctrl+Shift+P"`）。
     #[must_use]
     pub fn formatted_text(&self) -> String {
         self.keys.join(&self.separator)
     }
 }
 
-/// 发射组合键按键帽序列（每个键帽固定 2 个图元，24 态图元数恒定）。
 #[must_use]
 pub fn emit_kbd_chord(
     _node: u64,
@@ -1214,7 +1121,6 @@ pub fn emit_kbd_chord(
         }
     }
 
-    // 绘制组合键分隔符（默认 `+` 十字微线段，24 态下数量恒定）。
     let sep_color = if state.disabled {
         Token::TEXT_DISABLED
     } else if desc.variant == KbdVariant::Plain && state.focused {
@@ -1302,10 +1208,8 @@ mod tests {
             KbdChordDesc::from_keys(Vec2::new(16.0, 48.0), &["ctrl", "k"]).with_size(KbdSize::Md);
         let chord_out = emit_kbd_chord(2, &chord, ControlState::default(), &[]);
         assert_eq!(chord_out.a11y.as_ref().unwrap().label, "Ctrl+K");
-        // 2 个键帽（各 2 图元）+ 1 个 `+` 分隔符（2 线段）= 6 图元。
         assert_eq!(chord_out.primitives.len(), 6);
 
-        // 全 24 态图元数恒定校验。
         for phase in [
             crate::PointerPhase::Idle,
             crate::PointerPhase::Hovered,
@@ -1331,7 +1235,6 @@ mod tests {
 
     #[test]
     fn kbd_flat_subtle_outline_and_plain_tokens_and_24_state_stability() {
-        // Subtle 与 Outline 移除 OUTLINE_STRONG 3D 唇边，采用 CONTROL_STROKE 细描边与 TEXT_SECONDARY 文本。
         assert_eq!(
             KbdVariant::Subtle.resolve_tokens(false),
             (
@@ -1365,7 +1268,6 @@ mod tests {
             .with_size(KbdSize::Xs)
             .with_variant(KbdVariant::Plain);
 
-        // Plain 变体不发射键帽底板/外框图元，并在全部 24 态下保持图元数恒定。
         for phase in [
             crate::PointerPhase::Idle,
             crate::PointerPhase::Hovered,
@@ -1382,7 +1284,6 @@ mod tests {
                             selected,
                         };
                         assert_eq!(emit_kbd(10, &plain_single, st, &[]).primitives.len(), 0);
-                        // 仅包含 1 个 `+` 分隔符的 2 条线段。
                         assert_eq!(
                             emit_kbd_chord(11, &plain_chord, st, &[]).primitives.len(),
                             2
@@ -1392,7 +1293,6 @@ mod tests {
             }
         }
 
-        // Plain 变体在非禁用聚焦态升级前景至 TEXT_PRIMARY，禁用态仍维持 TEXT_DISABLED，图元数恒定。
         let sample_glyph = [GlyphQuad {
             rect: Rect::new(16.0, 18.0, 6.0, 10.0),
             uv: [0.0, 0.0, 1.0, 1.0],
@@ -1446,8 +1346,6 @@ mod tests {
             let cjk_w = size.measure_key_width(cjk);
             let fullwidth_w = size.measure_key_width(fullwidth);
 
-            // 4 个全角汉字/全角字母的估算宽度必须显著大于 4 个 ASCII 半角字符，
-            // 且至少容纳 4 * font_size + 2 * padding_x，避免宽字符越出胶囊右边界。
             let min_expected_cjk = 4.0 * size.font_size() + size.padding_x() * 2.0;
             assert!(
                 cjk_w > ascii_w + 12.0 && cjk_w >= min_expected_cjk,
@@ -1458,21 +1356,18 @@ mod tests {
                 "{size:?}: fullwidth width {fullwidth_w} must be >= {min_expected_cjk}"
             );
 
-            // KbdContent::measure_width(_, None) 必须与 KbdSize::measure_key_width 一致。
             let content_w = KbdContent::Text(cjk.to_owned()).measure_width(size, None);
             assert!(
                 (content_w - cjk_w).abs() < 0.01,
                 "{size:?}: KbdContent fallback width {content_w} must match measure_key_width {cjk_w}"
             );
 
-            // 混合字符串宽度大于纯 ASCII 等字符数。
             let mixed_w = size.measure_key_width(mixed);
             assert!(
                 mixed_w > size.measure_key_width("Ctrl+AB"),
                 "{size:?}: mixed width {mixed_w} must exceed same-length ASCII"
             );
 
-            // KbdChordDesc::keycap_rects 在 Subtle 与 Plain 下均需按宽字符分配且不重叠。
             let chord = KbdChordDesc::from_keys(Vec2::ZERO, &["Ctrl", cjk]).with_size(size);
             let rects = chord.keycap_rects();
             assert_eq!(rects.len(), 2);
@@ -1491,8 +1386,6 @@ mod tests {
     fn shaper_path_expands_for_real_glyph_bounds_and_centers_horizontally_and_vertically() {
         use unbound_gpu::data::PrimType;
 
-        // 模拟真实 TextSystem::shape_line：origin 为 1.4*font_size 行盒顶边，
-        // 字形基线落在 +0.8*line_height，且宽字符故意大于回退估算以验证实测扩宽。
         let mut mock_shaper = |text: &str, origin: Vec2, font_size: f32| -> Vec<GlyphQuad> {
             let line_h = (font_size * 1.4).round();
             let glyph_h = font_size * 0.76;
@@ -1534,7 +1427,6 @@ mod tests {
                 let desc = KbdDesc::sized_at(Vec2::new(20.0, 14.0), label, size);
                 let out = emit_kbd_with_shaper(1, &desc, ControlState::default(), &mut mock_shaper);
 
-                // 第 2 个 RoundedRect（z + 1）是键帽主体外框。
                 let cap_prim = out
                     .primitives
                     .iter()

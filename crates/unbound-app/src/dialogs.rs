@@ -1,17 +1,3 @@
-//! 标准对话框与自动折行多行文本（`ViewBuilder` 扩展）。
-//!
-//! 本模块提供三项面向应用层的标准构建能力：
-//!
-//! * **自动折行多行文本**：[`ViewBuilder::text_wrapped`]、[`ViewBuilder::text_wrapped_muted`]
-//!   与 [`ViewBuilder::text_wrapped_with`]，按父容器可用宽度自动折行，正确处理中英文混排、
-//!   显式换行与超长无空格字符串（如文件路径或连续错误码），绝不穿出父容器右边界；
-//! * **标准确认弹窗**：[`StandardAlertDialog`] 与 [`ViewBuilder::alert_dialog`]，
-//!   基于 [`AlertDialogDesc`] / [`ConfirmTone`] / [`AlertFocus`] 提供标题、严重级别图标、
-//!   可滚动折行正文、2~3 个操作按钮、可选底部勾选槽位、全屏遮罩、`Esc` 控制与高危安全默认焦点；
-//! * **标准通用模态框**：[`StandardModal`] 与 [`ViewBuilder::modal`]，
-//!   基于 [`ModalDesc`] 与 [`ModalSizePreset`] 提供全屏遮罩、居中视口钳制（`vp - 32px`）、
-//!   可选标题栏与关闭按钮、内容区闭包以及 `Esc` / 遮罩点击控制。
-
 use crate::ScrollViewConfig;
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode, SemanticIntent};
@@ -54,16 +40,9 @@ use crate::resizable_popup::{
 };
 use crate::{ViewBuilder, mix_key};
 
-/// 标准确认弹窗默认目标宽度（逻辑像素）。
 pub const DEFAULT_ALERT_DIALOG_WIDTH: f32 = 440.0;
-/// 视口安全留白（左右/上下合计 32px，即单边 16px）。
 pub const DIALOG_VIEWPORT_INSET: f32 = 32.0;
 
-// ============================================================================
-// 自动折行多行文本（WrappedTextDesc & wrap_text_lines）
-// ============================================================================
-
-/// 按物理光栅化缩放比生成用于 `TextEngine` 塑形/折行的样式副本。
 fn scaled_text_style(style: &TextStyle, scale: f32) -> TextStyle {
     let mut scaled = style.clone();
     scaled.font_size = style.font_size.max(1.0) * scale;
@@ -74,7 +53,6 @@ fn scaled_text_style(style: &TextStyle, scale: f32) -> TextStyle {
     scaled
 }
 
-/// 在给定 `TextCtx` 下测量单行文本的逻辑像素宽度（保留字号、字重、字体族与字距）。
 fn measure_styled_width(text_ctx: &mut TextCtx<'_>, text: &str, style: &TextStyle) -> f32 {
     if text.is_empty() {
         return 0.0;
@@ -89,7 +67,6 @@ fn measure_styled_width(text_ctx: &mut TextCtx<'_>, text: &str, style: &TextStyl
     shape_w.max(laid_out_w) / scale
 }
 
-/// 计算单行文本的有效行高（逻辑像素）。
 #[must_use]
 fn effective_line_height(style: &TextStyle) -> f32 {
     let base = style.font_size.max(1.0);
@@ -100,10 +77,6 @@ fn effective_line_height(style: &TextStyle) -> f32 {
     }
 }
 
-/// 对超出 `max_width` 的单个无空格超长片段执行 UTF-8 字符边界二分硬断行。
-///
-/// 保证每个产出子行的逻辑宽度都不超过 `max_width`（当 `max_width` 小于单个字形宽度时
-/// 至少前进 1 个 `char`，避免死循环）。
 fn hard_break_segment(
     text_ctx: &mut TextCtx<'_>,
     segment: &str,
@@ -117,7 +90,6 @@ fn hard_break_segment(
             out.push(rest.to_owned());
             break;
         }
-        // 收集所有合法字符结束字节偏移（不含 0，末尾为 rest.len()）。
         let mut boundaries: Vec<usize> = rest
             .char_indices()
             .skip(1)
@@ -125,7 +97,6 @@ fn hard_break_segment(
             .collect();
         boundaries.push(rest.len());
 
-        // 二分查找能容纳于 `max_width` 内的最长前缀；至少保留 1 个字符。
         let mut low = 0usize;
         let mut high = boundaries.len();
         let mut best = 1usize;
@@ -147,13 +118,6 @@ fn hard_break_segment(
     }
 }
 
-/// 将 `text` 按 `max_width`（逻辑像素）自动折行为多行字符串列表。
-///
-/// 规则：
-/// 1. 严格保留显式 `\n` 换行及空行；
-/// 2. 优先使用 [`unbound_text::TextEngine::wrap`] 执行中英文混排与词边界自然折行；
-/// 3. 对自然折行后仍宽于 `max_width` 的行（如超长文件路径、URL 或连续数字报错串），
-///    自动退回 UTF-8 字符边界硬断行，确保绝不穿出父容器右边界。
 #[must_use]
 pub fn wrap_text_lines(
     text_ctx: &mut TextCtx<'_>,
@@ -207,23 +171,16 @@ pub fn wrap_text_lines(
     result
 }
 
-/// 按父容器最大宽度自动折行的多行文本控件描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct WrappedTextDesc {
-    /// 原始文本内容。
     pub text: String,
-    /// 文本排版样式（字号、字重、行高、字体族等）。
     pub style: TextStyle,
-    /// 文本前景色语义令牌。
     pub color: Token,
-    /// 布局测量阶段使用的最大折行宽度提示（逻辑像素）；实际发射始终以最终布局矩形宽度为准。
     pub max_width_hint: f32,
-    /// 局部绘制顺序键。
     pub z: u16,
 }
 
 impl WrappedTextDesc {
-    /// 创建自动折行多行文本描述符。
     #[must_use]
     pub fn new(
         text: impl Into<String>,
@@ -309,11 +266,6 @@ impl UiWidget for WrappedTextDesc {
     }
 }
 
-// ============================================================================
-// 内部辅助控件：禁用态透传包装器 & 严重级别矢量图标徽章
-// ============================================================================
-
-/// 将禁用状态透传给内部 [`UiWidget`] 的轻量包装器。
 #[derive(Clone, Debug)]
 struct DisabledAwareWidget<W> {
     inner: W,
@@ -367,7 +319,6 @@ impl<W: UiWidget> UiWidget for DisabledAwareWidget<W> {
     }
 }
 
-/// 确认弹窗严重级别圆形图标徽章（Info 显示 `i`，Warning / Destructive 显示 `!`）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct AlertSeverityBadge {
     severity: AlertDialogSeverity,
@@ -406,7 +357,6 @@ impl UiWidget for AlertSeverityBadge {
 
         match self.severity {
             AlertDialogSeverity::Info => {
-                // `i`：上方圆点 + 下方竖条。
                 primitives.push(surface(
                     Rect::new(cx - bar_w * 0.5, rect.origin.y + 5.0, bar_w, 2.0),
                     1.0,
@@ -421,7 +371,6 @@ impl UiWidget for AlertSeverityBadge {
                 ));
             }
             AlertDialogSeverity::Warning | AlertDialogSeverity::Destructive => {
-                // `!`：上方竖条 + 下方圆点（与 `emit_alert_dialog` 保持一致）。
                 primitives.push(surface(
                     Rect::new(cx - bar_w * 0.5, rect.origin.y + 5.0, bar_w, 8.0),
                     1.0,
@@ -444,7 +393,6 @@ impl UiWidget for AlertSeverityBadge {
     }
 }
 
-/// 危险确认按钮的语义颜色令牌（错误红底 + 高对比前景色）。
 #[must_use]
 fn destructive_button_tokens() -> ButtonTokens {
     ButtonTokens {
@@ -459,7 +407,6 @@ fn destructive_button_tokens() -> ButtonTokens {
     }
 }
 
-/// 单浮层单 `Primary` 主 CTA 运行时解析器：仅保留首个 `Primary`，第 2 个起自动降级为 `Secondary` 并输出 debug 诊断日志。
 fn resolve_single_primary_variant(
     overlay_key: u64,
     action_key: u64,
@@ -480,24 +427,15 @@ fn resolve_single_primary_variant(
     requested
 }
 
-// ============================================================================
-// 标准确认弹窗（StandardAlertDialog）
-// ============================================================================
-
-/// 标准确认弹窗的严重级别与语义图标。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum AlertDialogSeverity {
-    /// 中性信息确认（主色调图标）。
     #[default]
     Info,
-    /// 警示确认（警告色调图标）。
     Warning,
-    /// 高危不可逆操作（错误红色图标，且初始焦点严禁落在危险确认按钮上）。
     Destructive,
 }
 
 impl AlertDialogSeverity {
-    /// 图标背景与强调色令牌。
     #[must_use]
     pub const fn accent_token(self) -> Token {
         match self {
@@ -507,7 +445,6 @@ impl AlertDialogSeverity {
         }
     }
 
-    /// 对应的 [`ConfirmTone`]。
     #[must_use]
     pub const fn confirm_tone(self) -> ConfirmTone {
         match self {
@@ -516,7 +453,6 @@ impl AlertDialogSeverity {
         }
     }
 
-    /// 从 [`ConfirmTone`] 映射严重级别。
     #[must_use]
     pub const fn from_confirm_tone(tone: ConfirmTone) -> Self {
         match tone {
@@ -525,28 +461,21 @@ impl AlertDialogSeverity {
         }
     }
 
-    /// 是否属于高危破坏性操作。
     #[must_use]
     pub const fn is_destructive(self) -> bool {
         matches!(self, Self::Destructive)
     }
 }
 
-/// 标准确认弹窗的单个底部操作按钮。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AlertDialogAction {
-    /// 按钮控件键（在 `reduce` 中通过 `AppEvent::Click { node, .. }` 识别）。
     pub key: u64,
-    /// 按钮标签文本。
     pub label: String,
-    /// 是否禁用该按钮。
     pub disabled: bool,
-    /// 可选显式按钮语义变体（`None` 时按槽位默认：`cancel`/`secondary` 为 `Secondary`，`confirm` 为 `Primary`）。
     pub variant: Option<ButtonVariant>,
 }
 
 impl AlertDialogAction {
-    /// 创建启用状态的操作按钮。
     #[must_use]
     pub fn new(key: u64, label: impl Into<String>) -> Self {
         Self {
@@ -557,14 +486,12 @@ impl AlertDialogAction {
         }
     }
 
-    /// 设置按钮禁用状态。
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 显式设置按钮语义变体（同一弹窗内第 2 个起 `Primary` 将在运行时自动降级为 `Secondary`）。
     #[must_use]
     pub const fn variant(mut self, variant: ButtonVariant) -> Self {
         self.variant = Some(variant);
@@ -572,21 +499,15 @@ impl AlertDialogAction {
     }
 }
 
-/// 标准确认弹窗的可选底部勾选槽位（例如“不再提示”或“同时清理关联文件”）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AlertDialogCheckbox {
-    /// 复选框控件键。
     pub key: u64,
-    /// 复选框标签文本。
     pub label: String,
-    /// 当前是否勾选。
     pub checked: bool,
-    /// 是否禁用。
     pub disabled: bool,
 }
 
 impl AlertDialogCheckbox {
-    /// 创建底部复选框配置。
     #[must_use]
     pub fn new(key: u64, label: impl Into<String>, checked: bool) -> Self {
         Self {
@@ -597,7 +518,6 @@ impl AlertDialogCheckbox {
         }
     }
 
-    /// 设置复选框禁用状态。
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
@@ -605,23 +525,16 @@ impl AlertDialogCheckbox {
     }
 }
 
-/// 标准三按钮关闭主窗口确认弹窗的交互控件键集合。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowCloseDialogKeys {
-    /// 弹窗根浮层键。
     pub dialog: u64,
-    /// 取消按钮键（保持主窗口打开）。
     pub cancel: u64,
-    /// 最小化到托盘按钮键（次级安全操作）。
     pub minimize_to_tray: u64,
-    /// 退出应用按钮键（主确认操作）。
     pub exit: u64,
-    /// 可选“记住我的选择”复选框键。
     pub remember_checkbox: Option<u64>,
 }
 
 impl WindowCloseDialogKeys {
-    /// 基于弹窗根键 `dialog` 确定性派生三按钮与可选勾选槽位控件键。
     #[must_use]
     pub const fn derived(dialog: u64, with_remember_checkbox: bool) -> Self {
         Self {
@@ -638,51 +551,30 @@ impl WindowCloseDialogKeys {
     }
 }
 
-/// 声明式标准确认弹窗配置（基于 [`AlertDialogDesc`] / [`ConfirmTone`] / [`AlertFocus`]）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct StandardAlertDialog {
-    /// 弹窗根浮层键（接入 `OverlayManager` 退栈与 `AppEvent::OverlayDismissed`）。
     pub key: u64,
-    /// 可选自定义遮罩层命中键（未指定时由 `key` 确定性派生）。
     pub scrim_key: Option<u64>,
-    /// 可选自定义卡片容器键（未指定时由 `key` 确定性派生）。
     pub card_key: Option<u64>,
-    /// 主标题。
     pub title: String,
-    /// 正文内容（自动折行，窄视口或长文本时支持垂直滚动）。
     pub message: String,
-    /// 严重级别与图标风格（Info / Warning / Destructive）。
     pub severity: AlertDialogSeverity,
-    /// 确认操作色调（与 `severity` 协同，`Destructive` 时强制安全默认焦点）。
     pub tone: ConfirmTone,
-    /// 取消 / 安全操作按钮。
     pub cancel: AlertDialogAction,
-    /// 可选第三安全操作按钮（如“预览变更”或次级安全确认）。
     pub secondary: Option<AlertDialogAction>,
-    /// 主确认操作按钮。
     pub confirm: AlertDialogAction,
-    /// 可选底部勾选槽位。
     pub checkbox: Option<AlertDialogCheckbox>,
-    /// 可选弹窗抑制作用域护栏（当为 `NeverSuppress` 时强制不渲染底部复选框且不进入焦点陷阱）。
     pub suppression_scope: Option<PromptSuppressionScope>,
-    /// 是否允许按 `Esc` 关闭（默认 `true`）。
     pub escape_dismissible: bool,
-    /// 是否允许点击遮罩层关闭（默认 `false`）。
     pub scrim_dismissible: bool,
-    /// 目标卡片宽度（逻辑像素，默认 `440.0`，自动受 `viewport.x - 32.0` 钳制）。
     pub max_width: f32,
-    /// 显式初始焦点偏好（高危 `Destructive` 时强制纠偏为 [`AlertFocus::Cancel`]）。
     pub initial_focus: Option<AlertFocus>,
-    /// 显式覆盖弹窗安全默认动作策略（高危 `Destructive` 默认 `CancelSafe`，严禁设为 `Confirm`）。
     pub default_action: Option<DefaultActionPolicy>,
-    /// 显式覆盖弹窗 `Escape` 策略（未设置时由 `escape_dismissible` 映射为 `Dismiss` 或 `StrongModal`）。
     pub escape_policy: Option<EscapePolicy>,
-    /// 是否在头部显示严重级别彩色圆标（默认 `true`；设为 `false` 时呈现极简 Win11 `ContentDialog` 形态）。
     pub show_severity_badge: bool,
 }
 
 impl StandardAlertDialog {
-    /// 创建带键、标题与正文的标准确认弹窗。
     #[must_use]
     pub fn new(key: u64, title: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
@@ -708,7 +600,6 @@ impl StandardAlertDialog {
         }
     }
 
-    /// 从底层 [`AlertDialogDesc`] 桥接构造标准声明式确认弹窗。
     #[must_use]
     pub fn from_desc(key: u64, desc: &AlertDialogDesc) -> Self {
         let mut out = Self::new(key, desc.title.clone(), desc.message.clone())
@@ -721,7 +612,6 @@ impl StandardAlertDialog {
         out
     }
 
-    /// 设置严重级别并同步 [`ConfirmTone`]。
     #[must_use]
     pub fn severity(mut self, severity: AlertDialogSeverity) -> Self {
         self.severity = severity;
@@ -729,7 +619,6 @@ impl StandardAlertDialog {
         self
     }
 
-    /// 设置 [`ConfirmTone`]；当为 [`ConfirmTone::Destructive`] 时同步提升严重级别为 `Destructive`。
     #[must_use]
     pub fn tone(mut self, tone: ConfirmTone) -> Self {
         self.tone = tone;
@@ -741,53 +630,45 @@ impl StandardAlertDialog {
         self
     }
 
-    /// 设为信息确认弹窗。
     #[must_use]
     pub fn info(self) -> Self {
         self.severity(AlertDialogSeverity::Info)
     }
 
-    /// 设为警告确认弹窗。
     #[must_use]
     pub fn warning(self) -> Self {
         self.severity(AlertDialogSeverity::Warning)
     }
 
-    /// 设为高危破坏性确认弹窗（初始焦点强制落在取消/安全按钮上）。
     #[must_use]
     pub fn destructive(self) -> Self {
         self.severity(AlertDialogSeverity::Destructive)
     }
 
-    /// 设置是否在头部显示严重级别彩色圆标（默认 `true`；设为 `false` 时隐藏头部圆标）。
     #[must_use]
     pub const fn show_severity_badge(mut self, show: bool) -> Self {
         self.show_severity_badge = show;
         self
     }
 
-    /// 设置取消/安全操作按钮键与标签。
     #[must_use]
     pub fn cancel_action(mut self, key: u64, label: impl Into<String>) -> Self {
         self.cancel = AlertDialogAction::new(key, label);
         self
     }
 
-    /// 设置主确认操作按钮键与标签。
     #[must_use]
     pub fn confirm_action(mut self, key: u64, label: impl Into<String>) -> Self {
         self.confirm = AlertDialogAction::new(key, label);
         self
     }
 
-    /// 设置可选的第三安全操作按钮（如“预览”或次级确认）。
     #[must_use]
     pub fn secondary_action(mut self, key: u64, label: impl Into<String>) -> Self {
         self.secondary = Some(AlertDialogAction::new(key, label));
         self
     }
 
-    /// 使用完整 [`AlertDialogAction`] 替换取消与确认操作。
     #[must_use]
     pub fn with_actions(mut self, cancel: AlertDialogAction, confirm: AlertDialogAction) -> Self {
         self.cancel = cancel;
@@ -795,16 +676,12 @@ impl StandardAlertDialog {
         self
     }
 
-    /// 使用完整 [`AlertDialogAction`] 设置可选第三安全操作。
     #[must_use]
     pub fn with_secondary_action(mut self, action: AlertDialogAction) -> Self {
         self.secondary = Some(action);
         self
     }
 
-    /// 附加可选底部勾选槽位。
-    ///
-    /// 若已声明 [`PromptSuppressionScope::NeverSuppress`]，本方法会强制忽略该复选框以守住安全护栏。
     #[must_use]
     pub fn with_checkbox(mut self, checkbox: AlertDialogCheckbox) -> Self {
         if matches!(
@@ -818,13 +695,11 @@ impl StandardAlertDialog {
         self
     }
 
-    /// 快捷附加可选底部勾选槽位。
     #[must_use]
     pub fn checkbox(self, key: u64, label: impl Into<String>, checked: bool) -> Self {
         self.with_checkbox(AlertDialogCheckbox::new(key, label, checked))
     }
 
-    /// 绑定弹窗抑制作用域护栏；当作用域为 [`PromptSuppressionScope::NeverSuppress`] 时强制清除底部勾选槽位。
     #[must_use]
     pub fn suppression_scope(mut self, scope: PromptSuppressionScope) -> Self {
         self.suppression_scope = Some(scope);
@@ -834,16 +709,11 @@ impl StandardAlertDialog {
         self
     }
 
-    /// 绑定 [`PromptDescriptor`] 元数据的抑制作用域护栏。
     #[must_use]
     pub fn with_prompt_descriptor(self, descriptor: &PromptDescriptor) -> Self {
         self.suppression_scope(descriptor.scope)
     }
 
-    /// 按 [`PromptSuppressionScope`] 条件挂载“不再提示”底部勾选槽位。
-    ///
-    /// * `Persistent` / `SessionOnly`：正常挂载底部勾选框；
-    /// * `NeverSuppress`：强制隐藏勾选框且不进入键盘焦点陷阱。
     #[must_use]
     pub fn with_suppression_checkbox(
         mut self,
@@ -861,7 +731,6 @@ impl StandardAlertDialog {
         self
     }
 
-    /// 按 [`PromptDescriptor`] 条件挂载“不再提示”底部勾选槽位（`NeverSuppress` 强制不渲染）。
     #[must_use]
     pub fn with_descriptor_checkbox(
         self,
@@ -873,7 +742,6 @@ impl StandardAlertDialog {
         self.with_suppression_checkbox(descriptor.scope, key, label, checked)
     }
 
-    /// 返回经过 `NeverSuppress` 护栏过滤后的有效底部勾选槽位。
     #[must_use]
     pub fn effective_checkbox(&self) -> Option<&AlertDialogCheckbox> {
         if matches!(
@@ -886,10 +754,6 @@ impl StandardAlertDialog {
         }
     }
 
-    /// 构造标准三按钮关闭主窗口确认弹窗（取消 / 最小化到托盘 / 退出应用，含可选“记住我的选择”勾选槽位）。
-    ///
-    /// 默认采用安全契约：初始焦点落在安全操作 [`AlertFocus::Cancel`]、允许 `Esc` 取消，
-    /// 并绑定内置 `PROMPT_ID_WINDOW_CLOSE` 描述符的作用域（`Persistent`）。
     #[must_use]
     pub fn window_close_confirm(
         keys: WindowCloseDialogKeys,
@@ -918,58 +782,48 @@ impl StandardAlertDialog {
         dialog
     }
 
-    /// 控制是否允许按 `Esc` 关闭。
     #[must_use]
     pub fn escape_dismissible(mut self, enabled: bool) -> Self {
         self.escape_dismissible = enabled;
         self
     }
 
-    /// 控制是否允许点击遮罩层关闭。
     #[must_use]
     pub fn scrim_dismissible(mut self, enabled: bool) -> Self {
         self.scrim_dismissible = enabled;
         self
     }
 
-    /// 设置自定义遮罩层命中键。
     #[must_use]
     pub fn scrim_key(mut self, key: u64) -> Self {
         self.scrim_key = Some(key);
         self
     }
 
-    /// 设置自定义卡片容器键。
     #[must_use]
     pub fn card_key(mut self, key: u64) -> Self {
         self.card_key = Some(key);
         self
     }
 
-    /// 设置弹窗目标最大宽度（逻辑像素）。
     #[must_use]
     pub fn max_width(mut self, width: f32) -> Self {
         self.max_width = width;
         self
     }
 
-    /// 设置非高危场景下的初始焦点偏好。
-    ///
-    /// 注意：当弹窗为 `Destructive` 时，[`Self::resolved_initial_focus`] 仍强制返回 [`AlertFocus::Cancel`]。
     #[must_use]
     pub fn initial_focus(mut self, focus: AlertFocus) -> Self {
         self.initial_focus = Some(focus);
         self
     }
 
-    /// 显式设置弹窗安全默认动作策略。
     #[must_use]
     pub fn default_action(mut self, policy: DefaultActionPolicy) -> Self {
         self.default_action = Some(policy);
         self
     }
 
-    /// 显式设置弹窗 `Escape` 处理策略（设为 `StrongModal` 时同步禁用 `escape_dismissible`）。
     #[must_use]
     pub fn escape_policy(mut self, policy: EscapePolicy) -> Self {
         self.escape_policy = Some(policy);
@@ -977,9 +831,6 @@ impl StandardAlertDialog {
         self
     }
 
-    /// 解析最终生效的安全默认动作策略：
-    /// - 高危 `Destructive` 弹窗严禁 `Confirm`，默认 `CancelSafe(cancel.key)`（仅允许显式降为 `None`）；
-    /// - 普通确认弹窗默认 `Confirm(confirm.key)`。
     #[must_use]
     pub const fn resolved_default_action(&self) -> DefaultActionPolicy {
         if self.is_destructive() {
@@ -998,7 +849,6 @@ impl StandardAlertDialog {
         }
     }
 
-    /// 解析最终生效的 `Escape` 策略。
     #[must_use]
     pub const fn resolved_escape_policy(&self) -> EscapePolicy {
         match self.escape_policy {
@@ -1008,13 +858,11 @@ impl StandardAlertDialog {
         }
     }
 
-    /// 判断当前弹窗是否处于高危破坏性语义。
     #[must_use]
     pub const fn is_destructive(&self) -> bool {
         self.severity.is_destructive() || matches!(self.tone, ConfirmTone::Destructive)
     }
 
-    /// 解析遮罩层键。
     #[must_use]
     pub const fn resolved_scrim_key(&self) -> u64 {
         match self.scrim_key {
@@ -1023,7 +871,6 @@ impl StandardAlertDialog {
         }
     }
 
-    /// 解析卡片容器键。
     #[must_use]
     pub const fn resolved_card_key(&self) -> u64 {
         match self.card_key {
@@ -1032,9 +879,6 @@ impl StandardAlertDialog {
         }
     }
 
-    /// 解析安全初始焦点角色。
-    ///
-    /// 高危 `Destructive` 操作严禁将初始焦点落在危险确认按钮上，始终返回 [`AlertFocus::Cancel`]。
     #[must_use]
     pub const fn resolved_initial_focus(&self) -> AlertFocus {
         if self.is_destructive() {
@@ -1046,10 +890,6 @@ impl StandardAlertDialog {
         }
     }
 
-    /// 解析弹窗打开时应获得初始键盘焦点的安全控件键。
-    ///
-    /// 高危 `Destructive` 时绝不返回 `confirm.key`：优先返回 `cancel.key`（若未禁用），
-    /// 否则回退到可选的第三安全操作 `secondary.key`（若存在且未禁用）。
     #[must_use]
     pub fn resolved_initial_focus_key(&self) -> Option<u64> {
         if self.is_destructive() {
@@ -1096,7 +936,6 @@ impl StandardAlertDialog {
         }
     }
 
-    /// 收集弹窗内所有启用状态的可聚焦控件键（供模态焦点陷阱使用）。
     #[must_use]
     pub fn focus_scope(&self) -> Vec<u64> {
         let mut scope = Vec::with_capacity(4);
@@ -1119,9 +958,6 @@ impl StandardAlertDialog {
         scope
     }
 
-    /// 在给定视口尺寸下计算居中且钳制于 `viewport - 32px` 安全区的最大卡片边界矩形。
-    ///
-    /// 确认弹窗运行时按内容自适应高度，此处返回的高度为视口安全区允许的最大高度上限。
     #[must_use]
     pub fn resolve_card_rect(&self, viewport: Vec2) -> Rect {
         let vp_w = viewport.x.max(0.0);
@@ -1133,7 +969,6 @@ impl StandardAlertDialog {
         Rect::new((vp_w - w) * 0.5, (vp_h - h) * 0.5, w, h)
     }
 
-    /// 依据标题、正文与可选勾选框估算首帧紧凑卡片矩形（避免首帧回退为整屏安全区高度）。
     #[must_use]
     pub fn estimate_first_frame_rect(&self, viewport: Vec2) -> Rect {
         let bounds = self.resolve_card_rect(viewport);
@@ -1169,55 +1004,34 @@ impl StandardAlertDialog {
     }
 }
 
-// ============================================================================
-// 标准通用模态框（StandardModal）
-// ============================================================================
-
-/// 锚定模态框相对锚点矩形的默认垂直间距（逻辑像素）。
 const MODAL_ANCHOR_GAP: f32 = 8.0;
 
-/// 标准通用模态框在视口内的定位模型。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum ModalPlacement {
-    /// 视口居中（默认，向后兼容）。
     #[default]
     Center,
-    /// 贴靠视口右侧（垂直居中或安全区贴边）。
     DockedRight {
-        /// 距视口右边缘的安全间距（逻辑像素，如 `16.0` 或 `0.0`）。
         margin: f32,
     },
-    /// 贴靠视口左侧（垂直居中）。
     DockedLeft {
-        /// 距视口左边缘的安全间距（逻辑像素）。
         margin: f32,
     },
-    /// 贴靠视口底部居中。
     DockedBottom {
-        /// 距视口底边缘的安全间距（逻辑像素）。
         margin: f32,
     },
-    /// 锚定到给定视口矩形（自动防越界钳制在视口安全区内）。
     Anchored(Rect),
 }
 
-/// 标准模态框底部沉降操作托盘中的单个结构化操作按钮（方案 A · WinUI 3 双区模态标准）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModalAction {
-    /// 按钮控件键（在 `reduce` 中通过 `AppEvent::Click { node, .. }` 识别）。
     pub key: u64,
-    /// 按钮标签文本。
     pub label: String,
-    /// 按钮语义变体（默认 [`ButtonVariant::Secondary`]；单个模态框内第 2 个起 `Primary` 自动降级为 `Secondary`）。
     pub variant: ButtonVariant,
-    /// 是否禁用该按钮。
     pub disabled: bool,
-    /// 是否为高危破坏性操作（`true` 且最终生效为 `Primary` 时应用错误红语义令牌）。
     pub destructive: bool,
 }
 
 impl ModalAction {
-    /// 创建默认次级（[`ButtonVariant::Secondary`]）操作按钮。
     #[must_use]
     pub fn new(key: u64, label: impl Into<String>) -> Self {
         Self {
@@ -1229,45 +1043,38 @@ impl ModalAction {
         }
     }
 
-    /// 创建主确认（[`ButtonVariant::Primary`]）操作按钮。
     #[must_use]
     pub fn primary(key: u64, label: impl Into<String>) -> Self {
         Self::new(key, label).variant(ButtonVariant::Primary)
     }
 
-    /// 创建次级（[`ButtonVariant::Secondary`]）操作按钮。
     #[must_use]
     pub fn secondary(key: u64, label: impl Into<String>) -> Self {
         Self::new(key, label).variant(ButtonVariant::Secondary)
     }
 
-    /// 创建低强调（[`ButtonVariant::Subtle`]）操作按钮。
     #[must_use]
     pub fn subtle(key: u64, label: impl Into<String>) -> Self {
         Self::new(key, label).variant(ButtonVariant::Subtle)
     }
 
-    /// 创建高危破坏性主确认操作按钮。
     #[must_use]
     pub fn destructive(key: u64, label: impl Into<String>) -> Self {
         Self::primary(key, label).with_destructive(true)
     }
 
-    /// 设置按钮语义变体。
     #[must_use]
     pub const fn variant(mut self, variant: ButtonVariant) -> Self {
         self.variant = variant;
         self
     }
 
-    /// 设置按钮禁用状态。
     #[must_use]
     pub const fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 设置是否为高危破坏性操作。
     #[must_use]
     pub const fn with_destructive(mut self, destructive: bool) -> Self {
         self.destructive = destructive;
@@ -1275,16 +1082,13 @@ impl ModalAction {
     }
 }
 
-/// 标准模态框自定义底部操作托盘闭包类型别名。
 type ModalFooterBuilder<'f> = Box<dyn for<'v> FnOnce(&mut ViewBuilder<'v>) + 'f>;
 
-/// 携带自定义底部操作托盘闭包的 [`StandardModal`] 包装类型（由 [`StandardModal::footer`] 构造）。
 pub struct StandardModalWithFooter<'f> {
     modal: StandardModal,
     footer: ModalFooterBuilder<'f>,
 }
 
-/// [`ViewBuilder::modal`] 接受的统一模态配置规格（支持直接传入 [`StandardModal`] 或 [`StandardModalWithFooter`]）。
 pub struct StandardModalSpec<'f> {
     modal: StandardModal,
     footer: Option<ModalFooterBuilder<'f>>,
@@ -1308,108 +1112,60 @@ impl<'f> From<StandardModalWithFooter<'f>> for StandardModalSpec<'f> {
     }
 }
 
-/// 声明式标准通用模态框配置（基于 [`ModalDesc`] 与 [`ModalSizePreset`]）。
-///
-/// 统一封装全屏遮罩、视口定位与安全区钳制（`vp - 32px`）、可选标题栏与关闭按钮、
-/// 内容区闭包、双区沉降底部操作托盘以及 `Esc` / 遮罩点击控制，作为 [`ViewBuilder::modal_scrim`] 的标准升级替代品。
 #[derive(Clone, Debug, PartialEq)]
 pub struct StandardModal {
-    /// 模态框根浮层键（接入 `OverlayManager` 退栈与 `AppEvent::OverlayDismissed`）。
     pub key: u64,
-    /// 可选自定义遮罩层命中键（`scrim_dismissible == true` 时点击触发 `AppEvent::Click`）。
     pub scrim_key: Option<u64>,
-    /// 可选自定义卡片容器键。
     pub card_key: Option<u64>,
-    /// 可选自定义关闭按钮键（`show_close_button == true` 时点击触发 `AppEvent::Click`）。
     pub close_key: Option<u64>,
-    /// 标准尺寸档位（`Sm` / `Md` / `Lg` / `Xl` / `Full`）。
     pub size: ModalSizePreset,
-    /// 可选自定义宽度（高度随内容自适应至 `viewport.y - 32px` 安全区上限）。
     pub custom_width: Option<f32>,
-    /// 可选显式固定宽高覆盖（仅供固定画布场景显式选用，仍受 `viewport - 32px` 钳制）。
     pub fixed_size: Option<Vec2>,
-    /// 可选标题栏文本。
     pub title: Option<String>,
-    /// 无障碍标签（为空时自动回退到 `title`）。
     pub label: String,
-    /// 是否显示标题栏关闭按钮（默认 `true`）。
     pub show_close_button: bool,
-    /// 是否允许按 `Esc` 关闭（默认 `true`）。
     pub escape_dismissible: bool,
-    /// 是否允许点击遮罩层关闭（默认 `true`）。
     pub scrim_dismissible: bool,
-    /// 可选三档语义内边距预设（`None` 时默认采用 [`OverlayPaddingPreset::Comfortable`]）。
     pub content_padding_preset: Option<OverlayPaddingPreset>,
-    /// 内容区子元素间距（逻辑像素，默认 `12.0`）。
     pub content_gap: f32,
-    /// 标题栏高度（默认 `44.0`）。
     pub title_bar_height: f32,
-    /// 显式指定的模态焦点陷阱作用域。
     pub focus_scope: Vec<u64>,
-    /// 模态卡片在视口内的定位策略（默认 [`ModalPlacement::Center`]）。
     pub placement: ModalPlacement,
-    /// 模态框安全默认动作策略（默认 [`DefaultActionPolicy::None`]）。
     pub default_action: Option<DefaultActionPolicy>,
-    /// 模态框 `Escape` 处理策略（未设置时由 `escape_dismissible` 推导为 `Dismiss` 或 `StrongModal`）。
     pub escape_policy: Option<EscapePolicy>,
-    /// 可选声明式可拖拽调尺寸规格（`None` 时不可拖拽缩放；`StandardAlertDialog` 明确不开放缩放）。
     pub resizable: Option<ResizableSpec>,
-    /// 是否处于外部显式拖拽或缩放过渡态（`true` 时触发 ADR-0106 `Translucent` 材质降级）。
     pub is_dragging_or_resizing: bool,
-    /// 可选结构化底部操作托盘按钮列表（非空时自动渲染顶部 `1px Token::DIVIDER` + `Token::SURFACE_SUNKEN` 沉降托盘）。
     pub actions: Vec<ModalAction>,
-    /// 卡片表面语义角色（普通模态框默认 [`SurfaceRole::Dialog`] 0 模糊实底；左右抽屉为 [`SurfaceRole::Panel`] 亚克力透底）。
     pub surface_role: SurfaceRole,
-    /// 顶部安全让出偏移（逻辑像素，默认 `0.0`；右侧/左侧抽屉可设为 `TITLE_BAR_HEIGHT` 以避开窗口标题栏与最小化/最大化/关闭按钮）。
     pub top_inset: f32,
 }
 
-/// 本帧在 [`ViewBuilder::modal`] 中声明、待 `layout_pending` 同帧内容适应测量与局部重排的可缩放标准模态框记录。
 #[derive(Clone, Debug)]
 pub(crate) struct PendingResizableModal {
-    /// 模态浮层根键（已叠加作用域前缀）。
     pub(crate) overlay_key: u64,
-    /// 模态卡片世界树节点 ID。
     pub(crate) card_node: NodeId,
-    /// 模态卡片定位策略。
     pub(crate) placement: ModalPlacement,
-    /// 是否为居中自适应高度模式（保留 `adaptive_scroll_view_with`）。
     pub(crate) uses_adaptive_height: bool,
-    /// 默认自适应高度的最小下限（逻辑像素）。
     pub(crate) default_min_adaptive_h: f32,
-    /// 未叠加用户期望尺寸时的默认卡片边界（逻辑像素）。
     pub(crate) default_card_bounds: Rect,
-    /// 模态卡片内部推入 `pending` 的起止切片范围（用于扫描 `ScrollScopeBegin` 测量未裁切滚动内容）。
     pub(crate) pending_range: (usize, usize),
-    /// 缩放增量应用模式（居中为 `SymmetricCenter`，非居中为 `SingleEdge`）。
     pub(crate) mode: ResizeBehaviorMode,
-    /// 启用的 8 向缩放热区位掩码。
     pub(crate) resize_edges_mask: u8,
-    /// 可缩放规格（含 `UiStateScope`、`PopupMaxSizePolicy` 与双击复位开关）。
     pub(crate) spec: ResizableSpec,
-    /// 本帧挂载在模态卡片子树内的 `(手柄方向, 已加作用域手柄节点键, 热区节点 ID)` 列表。
     pub(crate) handles: Vec<(ResizeHandle, u64, NodeId)>,
 }
 
-/// 经 `layout_pending` 同帧内容适应重排与热区同步后产出的可缩放标准模态框唯一真值元数据。
 #[derive(Clone, Debug)]
 pub(crate) struct RegisteredResizableModal {
-    /// 模态浮层根键（已叠加作用域前缀）。
     pub(crate) overlay_key: u64,
-    /// 缩放增量应用模式（居中为 `SymmetricCenter`，非居中为 `SingleEdge`）。
     pub(crate) mode: ResizeBehaviorMode,
-    /// 本帧模态卡片最终有效布局矩形（逻辑像素）。
     pub(crate) card_rect: Rect,
-    /// 当帧唯一真值动态缩放边界（用于拖拽起手零跳变与实时钳制）。
     pub(crate) bounds: ResolvedResizeBounds,
-    /// 可缩放规格（含 `UiStateScope`、`PopupMaxSizePolicy` 与双击复位开关）。
     pub(crate) spec: ResizableSpec,
-    /// 本帧挂载在模态卡片子树内的 `(手柄方向, 已加作用域手柄节点键)` 列表。
     pub(crate) handles: Vec<(ResizeHandle, u64)>,
 }
 
 impl StandardModal {
-    /// 使用指定根键与 [`ModalSizePreset`] 创建标准通用模态框。
     #[must_use]
     pub fn new(key: u64, size: ModalSizePreset) -> Self {
         Self {
@@ -1440,7 +1196,6 @@ impl StandardModal {
         }
     }
 
-    /// 从底层 [`ModalDesc`] 桥接构造标准通用模态框。
     #[must_use]
     pub fn from_desc(key: u64, desc: &ModalDesc) -> Self {
         let mut out = Self::new(key, ModalSizePreset::Md).close_button(desc.close_button);
@@ -1459,7 +1214,6 @@ impl StandardModal {
         out
     }
 
-    /// 设置可选标题栏文本。
     #[must_use]
     pub fn title(mut self, title: impl Into<String>) -> Self {
         let title = title.into();
@@ -1470,14 +1224,12 @@ impl StandardModal {
         self
     }
 
-    /// 设置无障碍标签。
     #[must_use]
     pub fn label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self
     }
 
-    /// 切换标准尺寸档位。
     #[must_use]
     pub fn size(mut self, size: ModalSizePreset) -> Self {
         self.size = size;
@@ -1486,7 +1238,6 @@ impl StandardModal {
         self
     }
 
-    /// 设置自定义目标宽度并保持高度随内容自适应（受 `viewport - 32px` 安全区钳制）。
     #[must_use]
     pub fn with_width(mut self, width: f32) -> Self {
         self.custom_width = Some(width);
@@ -1494,7 +1245,6 @@ impl StandardModal {
         self
     }
 
-    /// 显式覆盖为固定宽高（仅供固定画布场景选用，仍受 `viewport - 32px` 钳制）。
     #[must_use]
     pub fn fixed_size(mut self, width: f32, height: f32) -> Self {
         self.fixed_size = Some(Vec2::new(width, height));
@@ -1502,11 +1252,6 @@ impl StandardModal {
         self
     }
 
-    /// 判断当前模态框在运行时是否采用内容自适应高度模型。
-    ///
-    /// - 显式指定 [`Self::fixed_size`]、使用 [`ModalSizePreset::Full`] 或非居中定位
-    ///   （如 `DockedLeft` / `DockedRight` 全高拉满）时返回 `false`；
-    /// - 居中定位的 `Sm / Md / Lg / Xl` 档位与 [`Self::with_width`] 返回 `true`。
     #[must_use]
     pub const fn uses_adaptive_height(&self) -> bool {
         if self.fixed_size.is_some() {
@@ -1518,49 +1263,42 @@ impl StandardModal {
         self.custom_width.is_some() || self.size.is_adaptive_height()
     }
 
-    /// 控制是否显示标题栏关闭按钮。
     #[must_use]
     pub fn close_button(mut self, show: bool) -> Self {
         self.show_close_button = show;
         self
     }
 
-    /// 设置自定义关闭按钮键。
     #[must_use]
     pub fn close_key(mut self, key: u64) -> Self {
         self.close_key = Some(key);
         self
     }
 
-    /// 设置自定义遮罩层命中键。
     #[must_use]
     pub fn scrim_key(mut self, key: u64) -> Self {
         self.scrim_key = Some(key);
         self
     }
 
-    /// 设置自定义卡片容器键。
     #[must_use]
     pub fn card_key(mut self, key: u64) -> Self {
         self.card_key = Some(key);
         self
     }
 
-    /// 控制是否允许按 `Esc` 关闭。
     #[must_use]
     pub fn escape_dismissible(mut self, enabled: bool) -> Self {
         self.escape_dismissible = enabled;
         self
     }
 
-    /// 控制是否允许点击遮罩层关闭。
     #[must_use]
     pub fn scrim_dismissible(mut self, enabled: bool) -> Self {
         self.scrim_dismissible = enabled;
         self
     }
 
-    /// 设置顶部安全让出偏移（逻辑像素，用于抽屉类弹窗避开窗口级标题栏与系统三键）。
     #[must_use]
     pub fn top_inset(mut self, inset: f32) -> Self {
         self.top_inset = if inset.is_finite() {
@@ -1571,14 +1309,12 @@ impl StandardModal {
         self
     }
 
-    /// 设置三档语义内容区内边距预设（ADR-0126）。
     #[must_use]
     pub const fn content_padding_preset(mut self, preset: OverlayPaddingPreset) -> Self {
         self.content_padding_preset = Some(preset);
         self
     }
 
-    /// 解析最终生效的内容区内边距（未显式指定时默认采用 [`OverlayPaddingPreset::Comfortable`]）。
     #[must_use]
     pub const fn resolved_content_padding(&self) -> Edges {
         match self.content_padding_preset {
@@ -1587,34 +1323,24 @@ impl StandardModal {
         }
     }
 
-    /// 设置内容区子元素间距（逻辑像素）。
     #[must_use]
     pub fn content_gap(mut self, gap: f32) -> Self {
         self.content_gap = gap;
         self
     }
 
-    /// 设置结构化底部操作托盘按钮列表（首选入口）。
-    ///
-    /// 非空时将在正文下方固定渲染顶部 `1px Token::DIVIDER` 分割线与 `Token::SURFACE_SUNKEN`
-    /// 沉降底色托盘，并自动保证单个模态框内最多仅保留 1 个 `Primary` 主 CTA。
     #[must_use]
     pub fn actions(mut self, actions: impl Into<Vec<ModalAction>>) -> Self {
         self.actions = actions.into();
         self
     }
 
-    /// 追加单个结构化底部操作按钮。
     #[must_use]
     pub fn action(mut self, action: ModalAction) -> Self {
         self.actions.push(action);
         self
     }
 
-    /// 附加自定义底部操作托盘闭包（作为 `.actions(...)` 的结构化兜底入口）。
-    ///
-    /// 托盘同样固定带有顶部 `1px Token::DIVIDER` 分割线与 `Token::SURFACE_SUNKEN` 沉降底色；
-    /// 若同时配置了 `.actions(...)`，自定义内容将位于托盘左侧、结构化按钮位于右侧。
     #[must_use]
     pub fn footer<'f>(
         self,
@@ -1626,35 +1352,30 @@ impl StandardModal {
         }
     }
 
-    /// 设置模态焦点陷阱内的可聚焦控件键列表。
     #[must_use]
     pub fn focus_scope(mut self, scope: Vec<u64>) -> Self {
         self.focus_scope = scope;
         self
     }
 
-    /// 设置模态卡片在视口内的定位策略。
     #[must_use]
     pub fn placement(mut self, placement: ModalPlacement) -> Self {
         self.placement = placement;
         self
     }
 
-    /// 快捷设为贴靠视口左侧定位（垂直居中）。
     #[must_use]
     pub fn docked_left(mut self, margin: f32) -> Self {
         self.placement = ModalPlacement::DockedLeft { margin };
         self
     }
 
-    /// 快捷设为贴靠视口右侧定位（垂直居中）。
     #[must_use]
     pub fn docked_right(mut self, margin: f32) -> Self {
         self.placement = ModalPlacement::DockedRight { margin };
         self
     }
 
-    /// 构造左侧停靠抽屉的 [`StandardModal`] 语义配置（与 [`Self::drawer_right`] 完全对称）。
     #[must_use]
     pub fn drawer_left(scrim_key: u64, drawer_key: u64, width: f32) -> Self {
         Self::drawer_on_side(
@@ -1665,7 +1386,6 @@ impl StandardModal {
         )
     }
 
-    /// 构造右侧停靠抽屉的 [`StandardModal`] 语义配置（与 [`Self::drawer_left`] 完全对称）。
     #[must_use]
     pub fn drawer_right(scrim_key: u64, drawer_key: u64, width: f32) -> Self {
         Self::drawer_on_side(
@@ -1676,8 +1396,6 @@ impl StandardModal {
         )
     }
 
-    /// 左右停靠抽屉共享的基础配置构造器，确保双侧在材质、内边距、焦点陷阱、
-    /// `EscapePolicy`、`DefaultActionPolicy` 与 `ResizableSpec` 入口上语义完全一致。
     fn drawer_on_side(
         scrim_key: u64,
         drawer_key: u64,
@@ -1699,14 +1417,12 @@ impl StandardModal {
         cfg
     }
 
-    /// 快捷设为锚定到指定视口矩形定位（自动防越界钳制）。
     #[must_use]
     pub fn anchored(mut self, anchor: Rect) -> Self {
         self.placement = ModalPlacement::Anchored(anchor);
         self
     }
 
-    /// 解析遮罩层键。
     #[must_use]
     pub const fn resolved_scrim_key(&self) -> u64 {
         match self.scrim_key {
@@ -1715,14 +1431,12 @@ impl StandardModal {
         }
     }
 
-    /// 显式设置模态框安全默认动作策略。
     #[must_use]
     pub fn default_action(mut self, policy: DefaultActionPolicy) -> Self {
         self.default_action = Some(policy);
         self
     }
 
-    /// 显式设置模态框 `Escape` 策略（设为 `StrongModal` 时同步禁用 `escape_dismissible`）。
     #[must_use]
     pub fn escape_policy(mut self, policy: EscapePolicy) -> Self {
         self.escape_policy = Some(policy);
@@ -1730,7 +1444,6 @@ impl StandardModal {
         self
     }
 
-    /// 解析最终生效的安全默认动作策略。
     #[must_use]
     pub const fn resolved_default_action(&self) -> DefaultActionPolicy {
         match self.default_action {
@@ -1739,7 +1452,6 @@ impl StandardModal {
         }
     }
 
-    /// 解析最终生效的 `Escape` 策略。
     #[must_use]
     pub const fn resolved_escape_policy(&self) -> EscapePolicy {
         match self.escape_policy {
@@ -1749,7 +1461,6 @@ impl StandardModal {
         }
     }
 
-    /// 解析卡片容器键。
     #[must_use]
     pub const fn resolved_card_key(&self) -> u64 {
         match self.card_key {
@@ -1758,7 +1469,6 @@ impl StandardModal {
         }
     }
 
-    /// 解析关闭按钮键。
     #[must_use]
     pub const fn resolved_close_key(&self) -> u64 {
         match self.close_key {
@@ -1767,23 +1477,18 @@ impl StandardModal {
         }
     }
 
-    /// 启用可拖拽调尺寸并绑定显式 [`ResizableSpec`]（强制显式声明 [`crate::UiStateScope`]）。
     #[must_use]
     pub fn with_resizable(mut self, spec: ResizableSpec) -> Self {
         self.resizable = Some(spec);
         self
     }
 
-    /// 显式标记模态框是否处于拖拽或缩放过渡态（触发 ADR-0106 `Translucent` 材质降级）。
     #[must_use]
     pub fn dragging_or_resizing(mut self, active: bool) -> Self {
         self.is_dragging_or_resizing = active;
         self
     }
 
-    /// 返回当前 [`ModalPlacement`] 对应的缩放增量应用模式：
-    /// - [`ModalPlacement::Center`]：[`ResizeBehaviorMode::SymmetricCenter`]（八向对称保居中）；
-    /// - 非居中摆放：[`ResizeBehaviorMode::SingleEdge`]（自由侧单边扩展）。
     #[must_use]
     pub const fn resize_behavior_mode(&self) -> ResizeBehaviorMode {
         match self.placement {
@@ -1795,7 +1500,6 @@ impl StandardModal {
         }
     }
 
-    /// 按当前 [`ModalPlacement`] 与 [`ResizableSpec::edges`] 解析实际启用的 8 位手柄掩码。
     #[must_use]
     pub const fn resolve_resize_edges_mask(&self) -> u8 {
         let Some(spec) = &self.resizable else {
@@ -1831,7 +1535,6 @@ impl StandardModal {
         }
     }
 
-    /// 估算自适应高度模态框首帧卡片矩形（首帧布局完成前避免按整屏安全区高度估算遮罩命中与 A11y 边界）。
     #[must_use]
     pub fn estimate_first_frame_rect(&self, viewport: Vec2) -> Rect {
         let bounds = self.resolve_card_rect(viewport);
@@ -1850,16 +1553,11 @@ impl StandardModal {
         )
     }
 
-    /// 在给定视口尺寸下按 [`ModalPlacement`] 计算钳制于视口安全区内的默认卡片矩形。
     #[must_use]
     pub fn resolve_card_rect(&self, viewport: Vec2) -> Rect {
         self.resolve_card_rect_with_desired_size(viewport, None)
     }
 
-    /// 在给定视口尺寸与可选用户期望尺寸（`desired_size`）下计算当帧有效卡片矩形（`effective_size`）。
-    ///
-    /// 当存在用户期望尺寸且配置了 [`ResizableSpec`] 时，仅做纯计算钳制（`[min_size, max_size]`
-    /// 与 `viewport - 32px`），绝不覆写或污染作用域中保存的 `desired_size`。
     #[must_use]
     pub fn resolve_card_rect_with_desired_size(
         &self,
@@ -1984,7 +1682,6 @@ impl StandardModal {
         }
     }
 
-    /// 生成对应的底层 [`ModalDesc`]。
     #[must_use]
     pub fn to_modal_desc(&self, viewport: Vec2) -> ModalDesc {
         let mut desc = ModalDesc::new(self.resolve_card_rect(viewport));
@@ -2002,36 +1699,20 @@ impl StandardModal {
     }
 }
 
-// ============================================================================
-// ViewBuilder 扩展方法
-// ============================================================================
-
-/// 模态遮罩层登记与装配参数（供 [`ViewBuilder::open_modal_scrim_layer`] 复用）。
 struct ModalScrimSpec {
-    /// 逻辑浮层根键（未加作用域前缀）。
     overlay_key: u64,
-    /// 遮罩层容器键。
     scrim_key: u64,
-    /// 卡片区域矩形（写入 `OverlayEntry::modal`）。
     card_rect: Rect,
-    /// 已加作用域前缀的模态焦点陷阱控件键列表。
     scoped_focus: Vec<u64>,
-    /// 首次打开或当前焦点落于作用域外时应聚焦的控件键（未加作用域前缀）。
     initial_focus_key: Option<u64>,
-    /// 是否允许按 `Esc` 退栈关闭。
     escape_dismissible: bool,
-    /// `Escape` 处理策略（`Dismiss` 或 `StrongModal`）。
     escape_policy: EscapePolicy,
-    /// 安全默认动作策略（未加作用域前缀的按钮键）。
     default_action: DefaultActionPolicy,
-    /// 是否允许点击遮罩层触发交互关闭。
     scrim_dismissible: bool,
-    /// 是否在遮罩层容器上启用 flex 居中（`Center` 为 `true`，非居中绝对定位为 `false`）。
     center_children: bool,
 }
 
 impl<'a> ViewBuilder<'a> {
-    /// 统一封装模态浮层入栈、焦点初始化、`LayerTier::ModalStack` 深度解析与遮罩容器装配。
     fn open_modal_scrim_layer(
         &mut self,
         spec: ModalScrimSpec,
@@ -2122,14 +1803,6 @@ impl<'a> ViewBuilder<'a> {
             .unwrap_or_else(|| self.world.root())
     }
 
-    /// 在模态遮罩层内为已创建的模态卡片或抽屉容器插入统一的 [`unbound_widgets::SurfaceChrome`] 底板
-    /// （`card_z = overlay.z_base + 10`）。
-    ///
-    /// - 模态对话框与确认弹窗使用 [`SurfaceRole::Dialog`]（0 模糊高对比实底）；
-    /// - 左右停靠抽屉使用 [`SurfaceRole::Panel`]（亚克力透底）；
-    /// - 阴影统一归口至 [`OverlayElevationTier::Modal`]（`40.0dp`）。
-    ///
-    /// 确保 `scrim_z (z_base) < card_surface_z (z_base + 10) < card_hit_z (z_base + 11) < child_z`。
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn insert_modal_card_surface_chrome(
         &mut self,
@@ -2142,7 +1815,6 @@ impl<'a> ViewBuilder<'a> {
         border_width: f32,
         surface_override: Option<unbound_widgets::SurfaceOverride>,
     ) -> u16 {
-        // 浮层域原子包络：scrim=+1，模态卡片底板=+2，内部容器=+4..=52，确保卡片底板不反压子控件。
         let card_z = self.z_base.saturating_add(2);
         let chrome = unbound_widgets::SurfaceChrome::new(role, Rect::ZERO, card_z)
             .with_node(effective_card_key)
@@ -2150,9 +1822,6 @@ impl<'a> ViewBuilder<'a> {
             .with_elevation(elevation)
             .with_border_width(border_width)
             .with_override_opt(surface_override);
-        // 若容器自身在 `surface_insert_idx` 处前置推入了同键 `InteractiveHit`，
-        // 将 `SurfaceChrome` 紧跟其后（仍位于 `ClipScopeBegin` 与子控件之前）插入，
-        // 避免零图元的 `InteractiveHit` 覆写 `node_spans[effective_card_key]` 为空区间。
         let mut insert_at = surface_insert_idx.min(self.pending.len());
         while insert_at < self.pending.len()
             && self.pending[insert_at].key == effective_card_key
@@ -2176,10 +1845,6 @@ impl<'a> ViewBuilder<'a> {
         card_z
     }
 
-    /// 沿父链推导当前节点可用的最大折行宽度（逻辑像素）。
-    ///
-    /// 结合显式祖先像素/百分比宽度、累计水平内边距/边框以及上一帧已求解布局矩形，
-    /// 确保首帧与后续帧均能按父容器宽度正确折行且绝不超出右边界。
     fn resolve_wrapped_max_width(&self, key: u64) -> f32 {
         let mut pad_x = 0.0_f32;
         let mut scale_x = 1.0_f32;
@@ -2241,10 +1906,6 @@ impl<'a> ViewBuilder<'a> {
         }
     }
 
-    /// 放置按父容器最大宽度自动折行的多行文本（自定义样式与语义颜色令牌）。
-    ///
-    /// 正确处理中英文混排、显式换行以及超长无空格字符串（如长文件路径或连续数字报错），
-    /// 绝不穿出父容器右边界；不影响现有单行 [`Self::text_primary`] / [`Self::text_muted`] 语义。
     pub fn text_wrapped_with(
         &mut self,
         key: u64,
@@ -2266,7 +1927,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 放置主前景色（`Token::TEXT_PRIMARY`）自动折行多行文本。
     pub fn text_wrapped(
         &mut self,
         key: u64,
@@ -2279,14 +1939,11 @@ impl<'a> ViewBuilder<'a> {
         self.text_wrapped_with(key, text, style, Token::TEXT_PRIMARY)
     }
 
-    /// 放置次级柔和色（`Token::TEXT_SECONDARY`）自动折行多行文本。
     pub fn text_wrapped_muted(&mut self, key: u64, text: impl Into<String>, size: f32) -> NodeId {
         let style = TextStyle::sized(size);
         self.text_wrapped_with(key, text, style, Token::TEXT_SECONDARY)
     }
 
-    /// 声明标准确认弹窗（全屏遮罩、严重级别图标、可滚动折行正文、2~3 操作按钮、可选勾选槽位、
-    /// `Esc` 控制与高危安全默认焦点）。
     pub fn alert_dialog(&mut self, mut dialog: StandardAlertDialog) -> NodeId {
         let builtin = unbound_widgets::BuiltinWidgetLabels::for_locale(self.ctx.locale);
         if dialog.cancel.label == "Cancel" {
@@ -2309,7 +1966,6 @@ impl<'a> ViewBuilder<'a> {
             })
             .unwrap_or_else(|| dialog.estimate_first_frame_rect(self.ctx.viewport));
         let is_destructive = dialog.is_destructive();
-        // 高危 `Destructive` 操作严禁将初始焦点落在危险确认按钮上（由 `resolved_initial_focus_key` 强制纠偏）。
         let spec = ModalScrimSpec {
             overlay_key: dialog.key,
             scrim_key: dialog.resolved_scrim_key(),
@@ -2340,7 +1996,6 @@ impl<'a> ViewBuilder<'a> {
             let effective_card_key = overlay.scoped_key(card_key);
 
             let card_node = overlay.container(card_key, card_desc, |card| {
-                // 上半区：标题、正文与可选勾选槽位（保留标准 DIALOG_PADDING 内边距）。
                 let mut content_desc = RawNodeDesc::container()
                     .column()
                     .width(Dim::percent(100.0))
@@ -2350,7 +2005,6 @@ impl<'a> ViewBuilder<'a> {
                 content_desc.flex_shrink = 1.0;
                 content_desc.min_height = Dim::px(0.0);
                 card.container(mix_key(dialog.key, 9), content_desc, |content| {
-                    // 头部：可选严重级别图标 + 自动折行标题。
                     let mut header_desc = RawNodeDesc::container()
                         .row()
                         .width(Dim::percent(100.0))
@@ -2378,7 +2032,6 @@ impl<'a> ViewBuilder<'a> {
                         });
                     });
 
-                    // 正文：自动折行 + 按需垂直滚动（遵循 ADR-0062 显式声明瞬态滚动策略）。
                     let body_scroll_desc =
                         RawNodeDesc::container().column().width(Dim::percent(100.0));
                     content.scroll_view(
@@ -2396,7 +2049,6 @@ impl<'a> ViewBuilder<'a> {
                         },
                     );
 
-                    // 可选底部勾选槽位（受 `NeverSuppress` 安全护栏保护）。
                     if let Some(cb) = dialog.effective_checkbox() {
                         let cb_desc = CheckboxDesc::new(Rect::ZERO, cb.label.as_str()).with_state(
                             if cb.checked {
@@ -2419,7 +2071,6 @@ impl<'a> ViewBuilder<'a> {
                     }
                 });
 
-                // 底部分隔线（1px Token::DIVIDER）。
                 let mut div_desc = RawNodeDesc::container()
                     .width(Dim::percent(100.0))
                     .height(Dim::px(1.0))
@@ -2427,9 +2078,6 @@ impl<'a> ViewBuilder<'a> {
                 div_desc.flex_shrink = 0.0;
                 card.container(mix_key(dialog.key, 7), div_desc, |_| {});
 
-                // 底部沉降操作托盘（Token::SURFACE_SUNKEN 沉降底色，右对齐，支持 2~3 个操作；
-                // 开启自动换行，避免窄视口或长本地化文案下按钮横向挤压或裁切；
-                // 运行时强制单浮层最多 1 个 Primary 主 CTA，第 2 个起自动降级为 Secondary）。
                 let mut footer_desc = RawNodeDesc::container()
                     .row()
                     .width(Dim::percent(100.0))
@@ -2520,7 +2168,6 @@ impl<'a> ViewBuilder<'a> {
                 None,
             );
 
-            // 为卡片补充 AlertDialog 无障碍语义标注。
             let scoped_card = overlay.scoped_key(card_key);
             let mut a11y =
                 A11yNode::new(Role::AlertDialog, dialog.title.clone(), effective_card_rect);
@@ -2536,7 +2183,6 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 声明携带自定义底部沉降操作托盘的标准通用模态框（等价于 `self.modal(modal.footer(build_footer), build_body)`）。
     pub fn modal_with_footer(
         &mut self,
         modal: StandardModal,
@@ -2546,11 +2192,6 @@ impl<'a> ViewBuilder<'a> {
         self.modal(modal.footer(build_footer), build_body)
     }
 
-    /// 声明标准通用模态框（基于 [`ModalDesc`] 与 [`ModalSizePreset`]）。
-    ///
-    /// 统一提供全屏遮罩、视口定位与安全区钳制（`vp - 32px`）、可选标题栏与关闭按钮、
-    /// 内容区闭包、可选双区沉降底部操作托盘（`.actions(...)` / `.footer(...)`）以及 `Esc` / 遮罩点击控制；
-    /// 保留 [`Self::modal_scrim`] 兼容老代码。
     pub fn modal<'f>(
         &mut self,
         modal: impl Into<StandardModalSpec<'f>>,
@@ -2561,8 +2202,6 @@ impl<'a> ViewBuilder<'a> {
             footer: custom_footer,
         } = modal.into();
         let effective_key = self.scoped_key(modal.key);
-        // 构建期始终按默认自适应结构构建首趟布局，不再因存在 `desired_override` 提前写死根节点尺寸
-        // 或丢失 `adaptive_scroll_view_with`；可缩放模态框的期望尺寸在 `layout_pending` 同帧完成局部重排。
         let card_bounds = modal.resolve_card_rect(self.ctx.viewport);
         let card_key = modal.resolved_card_key();
         let close_key = modal.resolved_close_key();
@@ -2650,7 +2289,6 @@ impl<'a> ViewBuilder<'a> {
                         .height(Dim::px(card_bounds.height()));
                 }
             } else {
-                // 非居中定位直接按 `card_bounds` 绝对落点，保证与 `OverlayEntry::modal` 坐标完全一致。
                 card_desc = card_desc.absolute().bounds(
                     card_bounds.origin.x,
                     card_bounds.origin.y,
@@ -2701,7 +2339,6 @@ impl<'a> ViewBuilder<'a> {
                             let mut close_btn = IconButtonDesc::new(FluentIcon::Close, close_label)
                                 .size(28.0)
                                 .radius(4.0);
-                            // 关闭按钮采用透明幽灵底，避免在实底或亚克力头部留下实底补丁。
                             close_btn.background = Token::NONE;
                             hdr.icon_button(close_key, close_btn);
                         }
@@ -2725,7 +2362,6 @@ impl<'a> ViewBuilder<'a> {
                     .gap(modal.content_gap.max(0.0))
                     .flags(NodeFlags::CLIP);
                 if adaptive_height {
-                    // 自适应高度模态框正文接入按需纵向滚动容器（遵循 ADR-0062 显式声明瞬态策略）。
                     card.scroll_view(
                         mix_key(modal.key, 6),
                         ScrollViewConfig::vertical()
@@ -2743,7 +2379,6 @@ impl<'a> ViewBuilder<'a> {
                     card.container(mix_key(modal.key, 6), body_desc, build);
                 }
 
-                // 可选 WinUI 3 双区底部沉降操作托盘（顶部 1px Token::DIVIDER + Token::SURFACE_SUNKEN 沉降底色）。
                 let has_actions = !modal.actions.is_empty();
                 let has_custom_footer = custom_footer.is_some();
                 if has_actions || has_custom_footer {
@@ -2859,8 +2494,6 @@ impl<'a> ViewBuilder<'a> {
                     for (handle, local_rect) in handle_rects {
                         let raw_handle_key = handle.handle_node_key(modal.key);
                         let scoped_handle_key = card.scoped_key(raw_handle_key);
-                        // 模态卡片内缩放热区位于 sub-portal 顶部（由 `LayerTier::FLOW_MAX` 派生），
-                        // 叠加于卡片内部常规控件之上且严格留在当前 `LayerTier::ModalStack` 分区内。
                         let handle_z = i32::from(LayerTier::FLOW_MAX);
                         let handle_desc = RawNodeDesc::container()
                             .absolute()
@@ -2926,7 +2559,6 @@ impl<'a> ViewBuilder<'a> {
                 surface_override,
             );
 
-            // 补充标准 Dialog 无障碍语义节点。
             let scoped_card = overlay.scoped_key(card_key);
             overlay.push(
                 mix_key(scoped_card, 0x4131_315A),
@@ -2939,28 +2571,17 @@ impl<'a> ViewBuilder<'a> {
     }
 }
 
-// ============================================================================
-// 托管浮层宿主入口：CommandPalette / Tour（ADR-0126）
-// ============================================================================
-
-/// 返回 [`ViewBuilder::command_palette`] 内部命令面板主体的确定性节点键。
 #[must_use]
 pub const fn command_palette_input_key(overlay_key: u64) -> u64 {
     mix_key(overlay_key, 0x434D_4450)
 }
 
-/// 返回 [`ViewBuilder::tour`] 内部聚光灯引导主体的确定性节点键。
 #[must_use]
 pub const fn tour_widget_key(overlay_key: u64) -> u64 {
     mix_key(overlay_key, 0x544F_5552)
 }
 
 impl ViewBuilder<'_> {
-    /// 声明式聚光灯引导漫游（[`unbound_widgets::TourDesc`]）托管宿主入口：
-    /// 自动接入 [`crate::OverlayManager`] 模态焦点陷阱、首次打开入焦、焦点归还与 `Esc` 退栈，
-    /// 气泡表面统一经由 `SurfaceChrome::overlay` 渲染并响应全局 `SurfaceStyle` 切换。
-    ///
-    /// 当 `state.active == false` 或已被 `Esc` 关闭时返回 `None`。
     #[track_caller]
     pub fn tour(
         &mut self,
@@ -3032,9 +2653,6 @@ impl ViewBuilder<'_> {
         Some(overlay_node)
     }
 
-    /// 绑定语义目标锚点注册表渲染声明式聚光灯引导漫游：
-    /// 每帧自动从 `registry` 解析 `desc.target_id` 对应的实时 `Rect`；
-    /// 缺失或跨帧过期时安全降级为无目标亮框的整页遮罩 + 居中气泡，绝不 panic。
     #[track_caller]
     pub fn tour_with_anchors(
         &mut self,
@@ -3047,10 +2665,6 @@ impl ViewBuilder<'_> {
         self.tour_inner(key, resolved, state, true)
     }
 
-    /// 渲染轻量聚焦脉冲高亮外框（基于语义目标锚点注册表动态解析矩形）。
-    ///
-    /// 硬约束：无全屏半透明遮罩、不锁屏、不注册命中区域、不抢夺键盘焦点。
-    /// 当目标缺失、已卸载、跨帧过期或脉冲已消退时安全返回 `false` 且不发射任何图元。
     pub fn focus_pulse(
         &mut self,
         key: u64,
@@ -3064,7 +2678,6 @@ impl ViewBuilder<'_> {
         self.focus_pulse_rect(key, rect, state, config)
     }
 
-    /// 渲染已知矩形处的轻量聚焦脉冲高亮外框（无全屏遮罩、不锁屏、不拦截鼠标/键盘命中）。
     pub fn focus_pulse_rect(
         &mut self,
         key: u64,
@@ -3082,17 +2695,11 @@ impl ViewBuilder<'_> {
     }
 }
 
-/// 由宿主语义键派生轻量聚焦脉冲渲染节点的确定性内部键。
 #[must_use]
 pub const fn focus_pulse_widget_key(key: u64) -> u64 {
     mix_key(key, 0x5055_4C53_4531)
 }
 
-/// 处理强引导漫游期间的 `AppEvent::Click`：
-/// - 命中气泡内“跳过 / 上一步 / 下一步”按钮时驱动对应状态切换；
-/// - 命中有效目标镂空区域内的真实控件且启用 `advance_on_target_click` 时，自动推进至下一步（末步关闭引导）。
-///
-/// 返回识别到的 [`unbound_widgets::TourAction`]；若当前漫游未激活或点击与漫游无关则返回 `None`。
 pub fn handle_tour_click(
     overlay_key: u64,
     clicked_node: u64,

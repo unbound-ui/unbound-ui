@@ -1,14 +1,3 @@
-//! 虚拟化数据表格：描述符、行窗口、选区与输出器。
-//!
-//! 表格从不持有数据模型。[`TableDesc`] 描述列定义与固定行节奏；
-//! [`TableState`] 持有滚动偏移、排序键与选中行集合。调用方将*可见*行连同塑形字形传给 [`emit_table`]，
-//! 因此即使十万行数据集每帧也仅输出十几个行背景。
-//!
-//!
-//!
-//! 排序是一个*请求*而非原地变更：[`TableState::sort_by`] 翻转排序方向并返回它，
-//! 由应用程序在下一帧前重排自身模型，从而避免行标识跟踪问题。
-//!
 
 use std::ops::Range;
 
@@ -28,20 +17,15 @@ use crate::scroll::{
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 单元格内容的水平对齐方式。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AlignX {
-    /// 前导对齐（左对齐）。
     #[default]
     Start,
-    /// 居中对齐。
     Center,
-    /// 末尾对齐（右对齐）。
     End,
 }
 
 impl AlignX {
-    /// `width` 宽单元格在 `span` 宽列内的 x 偏移。
     #[must_use]
     pub fn offset(self, span: f32, width: f32) -> f32 {
         match self {
@@ -52,17 +36,13 @@ impl AlignX {
     }
 }
 
-/// 单列的排序方向。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SortDir {
-    /// 升序（最小优先）。
     Ascending,
-    /// 降序（最大优先）。
     Descending,
 }
 
 impl SortDir {
-    /// 相反的排序方向。
     #[must_use]
     pub fn flip(self) -> Self {
         match self {
@@ -72,27 +52,18 @@ impl SortDir {
     }
 }
 
-/// 单列的布局策略。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColumnSpec {
-    /// 表头文本。
     pub title: String,
-    /// 首选宽度。
     pub width: f32,
-    /// 调整列宽时的最小允许宽度。
     pub min_width: f32,
-    /// 用户是否可拖拽右边缘调整列宽。
     pub resizable: bool,
-    /// 点击表头是否切换排序。
     pub sortable: bool,
-    /// 列是否固定在左侧前导边缘。
     pub frozen: bool,
-    /// 单元格对齐方式。
     pub align: AlignX,
 }
 
 impl ColumnSpec {
-    /// 创建宽度为 `width`、可调整宽度且可排序的列。
     #[must_use]
     pub fn new(title: impl Into<String>, width: f32) -> Self {
         Self {
@@ -106,21 +77,18 @@ impl ColumnSpec {
         }
     }
 
-    /// 设置为右对齐（常用于数字）。
     #[must_use]
     pub fn right_aligned(mut self) -> Self {
         self.align = AlignX::End;
         self
     }
 
-    /// 冻结在左侧前导边缘。
     #[must_use]
     pub fn frozen(mut self) -> Self {
         self.frozen = true;
         self
     }
 
-    /// 设置自定义最小宽度。
     #[must_use]
     pub fn min_width(mut self, min_width: f32) -> Self {
         self.min_width = min_width.max(1.0);
@@ -128,34 +96,21 @@ impl ColumnSpec {
     }
 }
 
-/// 表格的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TableDesc {
-    /// 整个表格矩形（包含表头）。
     pub rect: Rect,
-    /// 无障碍名称。
     pub label: String,
-    /// 按视觉顺序排列的列列表。
     pub columns: Vec<ColumnSpec>,
-    /// 表头高度。
     pub header_height: f32,
-    /// 统一行高。
     pub row_height: f32,
-    /// 是否启用斑马纹交替行背景。
     pub striped: bool,
-    /// 可选左侧选中指示槽宽度（WinUI `TableView` 约 17px；默认 `0.0`）。
     pub gutter_width: f32,
-    /// 是否绘制外框 1px 细描边与 WinUI 风格表头底色及列分隔线（默认 `false` 保持旧布局兼容）。
     pub show_border: bool,
-    /// 可选显式稳定行业务键（与行索引一一对应，用于 `UiWidget` 运行时 FLIP 追踪）。
     pub row_keys: Vec<u64>,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl TableDesc {
-    /// 使用显式稳定行业务键生成虚拟化表格的声明式 FLIP 布局过渡快照
-    /// （仅采样可见 [`RowWindow`]，自动携带滚动偏移防止滚动误触 FLIP）。
     #[must_use]
     pub fn layout_transition_snapshot_with_keys(
         &self,
@@ -177,7 +132,6 @@ impl TableDesc {
                 body.origin,
                 scroll_offset,
             );
-            // 严禁回退行视觉下标作为 FLIP 键：缺少稳定业务键的行显式跳过不参与 FLIP。
             let Some(&key) = row_keys.get(row_idx) else {
                 continue;
             };
@@ -194,7 +148,6 @@ impl TableDesc {
         }
     }
 
-    /// 使用描述符内置稳定行业务键生成虚拟化表格的声明式 FLIP 布局过渡快照。
     #[must_use]
     pub fn layout_transition_snapshot(
         &self,
@@ -203,15 +156,14 @@ impl TableDesc {
         self.layout_transition_snapshot_with_keys(state, &self.row_keys)
     }
 
-    /// 创建带 32 px 表头与 32 px 行高的表格。
     #[must_use]
     pub fn new(rect: Rect, columns: Vec<ColumnSpec>) -> Self {
         Self {
             rect,
             label: String::new(),
             columns,
-            header_height: 32.0, // TableViewHeaderCellPaddingMedium（32px 行）
-            row_height: 32.0,    // TableViewRowMinHeightMedium = 32
+            header_height: 32.0,
+            row_height: 32.0,
             striped: true,
             gutter_width: 0.0,
             show_border: false,
@@ -220,27 +172,23 @@ impl TableDesc {
         }
     }
 
-    /// 绑定跨帧稳定的行业务键，供运行时 FLIP 布局过渡消费。
     #[must_use]
     pub fn with_row_keys(mut self, row_keys: Vec<u64>) -> Self {
         self.row_keys = row_keys;
         self
     }
 
-    /// 设置无障碍名称。
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self
     }
 
-    /// 所有列的总宽度。
     #[must_use]
     pub fn total_width(&self) -> f32 {
         self.columns.iter().map(|column| column.width).sum()
     }
 
-    /// 表头区域矩形。
     #[must_use]
     pub fn header_rect(&self) -> Rect {
         Rect::new(
@@ -251,7 +199,6 @@ impl TableDesc {
         )
     }
 
-    /// 表头下方的主体区域矩形。
     #[must_use]
     pub fn body_rect(&self) -> Rect {
         Rect::new(
@@ -262,20 +209,17 @@ impl TableDesc {
         )
     }
 
-    /// 可用于显示行内容的可见高度。
     #[must_use]
     pub fn body_height(&self) -> f32 {
         self.body_rect().size.y
     }
 
-    /// 主体区域可容纳的行数。
     #[must_use]
     pub fn visible_row_count(&self) -> usize {
         let rows = self.body_height() / self.row_height.max(1.0);
         rows.floor().max(0.0) as usize
     }
 
-    /// 指定列相对于表格前导边缘的 x 偏移。
     #[must_use]
     pub fn column_x(&self, index: usize) -> f32 {
         self.gutter_width
@@ -287,7 +231,6 @@ impl TableDesc {
                 .sum::<f32>()
     }
 
-    /// 单个表头单元格矩形。
     #[must_use]
     pub fn column_rect(&self, index: usize) -> Option<Rect> {
         let column = self.columns.get(index)?;
@@ -299,7 +242,6 @@ impl TableDesc {
         ))
     }
 
-    /// 用户拖拽以调整第 `index` 列宽度的分隔条矩形。
     #[must_use]
     pub fn resize_handle(&self, index: usize) -> Option<Rect> {
         let column = self.columns.get(index)?;
@@ -314,7 +256,6 @@ impl TableDesc {
         ))
     }
 
-    /// 最后一个冻结列右边缘的 x 坐标。
     #[must_use]
     pub fn frozen_edge(&self) -> Option<f32> {
         self.columns
@@ -324,7 +265,6 @@ impl TableDesc {
             .filter(|_| self.columns.first().is_some_and(|column| column.frozen))
     }
 
-    /// 计入 `scroll` 像素偏移后，指定行在主体区域中的矩形。
     #[must_use]
     pub fn row_rect(&self, row: usize, scroll: f32) -> Rect {
         let body = self.body_rect();
@@ -337,35 +277,28 @@ impl TableDesc {
     }
 }
 
-/// 当前处于视口内的行索引范围。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RowWindow {
-    /// 首个可见行（包含）。
     pub first: usize,
-    /// 末尾可见行（不包含）。
     pub last: usize,
 }
 
 impl RowWindow {
-    /// 窗口内的行数。
     #[must_use]
     pub fn len(&self) -> usize {
         self.last.saturating_sub(self.first)
     }
 
-    /// 窗口是否为空。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// 迭代行索引。
     pub fn iter(&self) -> Range<usize> {
         self.first..self.last
     }
 }
 
-/// 表格的可变状态。
 #[derive(Clone, Debug, Default)]
 pub struct TableState {
     scroll: ScrollState,
@@ -379,47 +312,39 @@ pub struct TableState {
 }
 
 impl TableState {
-    /// 创建未排序、无选区的初始表格状态。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 滚动状态引用。
     #[must_use]
     pub fn scroll(&self) -> &ScrollState {
         &self.scroll
     }
 
-    /// 垂直滚动偏移量。
     #[must_use]
     pub fn offset(&self) -> f32 {
         self.scroll.offset().y
     }
 
-    /// 记录总数据行数（供虚拟化场景仅传入可见行窗口时准确计算滚动条比例）。
     pub fn set_row_count(&mut self, row_count: usize) {
         self.total_rows = row_count;
     }
 
-    /// 返回最近记录的总数据行数。
     #[must_use]
     pub fn row_count(&self) -> usize {
         self.total_rows
     }
 
-    /// 更新垂直叠加滚动条热区悬停状态。
     pub fn set_scrollbar_hovered(&mut self, hovered: bool) {
         self.scrollbar_hovered = hovered;
     }
 
-    /// 当前是否正在拖拽垂直叠加滚动条滑块。
     #[must_use]
     pub fn is_dragging_scrollbar(&self) -> bool {
         self.scrollbar_drag.is_some()
     }
 
-    /// 构造严格限定在 `TableDesc::body_rect()` 内的垂直按需叠加滚动条描述符（绝不覆盖表头）。
     #[must_use]
     pub fn scrollbar_desc(&self, desc: &TableDesc, row_count: usize) -> ScrollBarDesc {
         let content = row_count as f32 * desc.row_height;
@@ -431,7 +356,6 @@ impl TableState {
         bar
     }
 
-    /// 归约作用于表格数据区垂直叠加滚动条的指针手势（滑块拖拽与点击轨道翻页）。
     pub fn reduce_scrollbar_pointer(
         &mut self,
         desc: &TableDesc,
@@ -474,7 +398,6 @@ impl TableState {
         }
     }
 
-    /// 按 `delta` 像素滚动并夹紧至内容范围。
     pub fn scroll_by(&mut self, desc: &TableDesc, row_count: usize, delta: f32) -> bool {
         self.total_rows = row_count;
         let content = row_count as f32 * desc.row_height;
@@ -484,7 +407,6 @@ impl TableState {
         self.scroll.target() != before
     }
 
-    /// 在给定 [`MotionPolicy`] 下推进滚动动画。
     pub fn step(
         &mut self,
         desc: &TableDesc,
@@ -498,7 +420,6 @@ impl TableState {
         self.scroll.step_with_policy(&view, dt, policy)
     }
 
-    /// 当前处于视口内的行范围。
     #[must_use]
     pub fn window(&self, desc: &TableDesc, row_count: usize) -> RowWindow {
         if row_count == 0 || desc.body_height() <= 0.0 {
@@ -515,13 +436,11 @@ impl TableState {
         }
     }
 
-    /// 当前排序键。
     #[must_use]
     pub fn sort(&self) -> Option<(usize, SortDir)> {
         self.sort
     }
 
-    /// 切换 `column` 列的排序方向并返回新方向。
     pub fn sort_by(&mut self, column: usize) -> Option<(usize, SortDir)> {
         self.sort = match self.sort {
             Some((active, direction)) if active == column => Some((column, direction.flip())),
@@ -530,37 +449,31 @@ impl TableState {
         self.sort
     }
 
-    /// 已选中的行集合。
     #[must_use]
     pub fn selected(&self) -> &FxHashSet<usize> {
         &self.selected
     }
 
-    /// 查询 `row` 是否处于选中状态。
     #[must_use]
     pub fn is_selected(&self, row: usize) -> bool {
         self.selected.contains(&row)
     }
 
-    /// 单选指定行并清空其余选区。
     pub fn select_row(&mut self, row: usize) {
         self.selected.clear();
         self.selected.insert(row);
     }
 
-    /// 切换 `row` 的选中状态，不影响其余行。
     pub fn toggle_row(&mut self, row: usize) {
         if !self.selected.remove(&row) {
             self.selected.insert(row);
         }
     }
 
-    /// 清空选区。
     pub fn clear_selection(&mut self) {
         self.selected.clear();
     }
 
-    /// 计入用户调整后的第 `index` 列有效宽度。
     #[must_use]
     pub fn column_width(&self, desc: &TableDesc, index: usize) -> f32 {
         self.widths
@@ -570,12 +483,10 @@ impl TableState {
             .unwrap_or(0.0)
     }
 
-    /// 开始拖拽第 `index` 列的右边缘。
     pub fn begin_resize(&mut self, index: usize, x: f32, width: f32) {
         self.resizing = Some((index, x, width));
     }
 
-    /// 更新列宽拖拽；返回宽度是否发生变化。
     pub fn resize_to(&mut self, desc: &TableDesc, x: f32) -> bool {
         let Some((index, origin, width)) = self.resizing else {
             return false;
@@ -598,66 +509,50 @@ impl TableState {
         changed
     }
 
-    /// 结束列宽拖拽。
     pub fn end_resize(&mut self) {
         self.resizing = None;
     }
 
-    /// 当前是否正在拖拽调整列宽。
     #[must_use]
     pub fn is_resizing(&self) -> bool {
         self.resizing.is_some()
     }
 }
 
-/// 表格绘制所用的颜色槽位。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TableTokens {
-    /// 表头表面背景。
     pub header: Token,
-    /// 表头文本。
     pub header_text: Token,
-    /// 主体数据行。
     pub row: Token,
-    /// 交替主体数据行。
     pub row_alt: Token,
-    /// 已选中行。
     pub selected: Token,
-    /// 行与列分隔线。
     pub rule: Token,
-    /// 冻结列分隔线。
     pub frozen_rule: Token,
-    /// 主体文本。
     pub text: Token,
 }
 
 impl TableTokens {
-    /// 标准配色集。
     #[must_use]
     pub fn standard() -> Self {
         Self {
             header: Token::HEADER_BG,
             header_text: Token::TEXT_SECONDARY,
-            row: Token::NONE, // TabularSurfaceRowBackground = SubtleFillColorTransparent
-            row_alt: Token::CONTROL_FILL, // TabularSurfaceRowBackgroundAlternating（约 4% 白色）
-            selected: Token::HOVER, // TabularSurfaceRowBackgroundSelected = SubtleFillColorSecondary
-            rule: Token::DIVIDER,   // TabularSurfaceGridLine = DividerStrokeColorDefault
+            row: Token::NONE,
+            row_alt: Token::CONTROL_FILL,
+            selected: Token::HOVER,
+            rule: Token::DIVIDER,
             frozen_rule: Token::OUTLINE_STRONG,
             text: Token::TEXT_PRIMARY,
         }
     }
 }
 
-/// 单个可见行及其已塑形的字形。
 #[derive(Clone, Copy, Debug)]
 pub struct TableRow<'a> {
-    /// 模型中的行索引。
     pub index: usize,
-    /// 调用方已定位好的单元格文本。
     pub glyphs: &'a [GlyphQuad],
 }
 
-/// 输出表头、可见行与无障碍网格。
 #[must_use]
 pub fn emit_table(
     node: u64,
@@ -830,7 +725,6 @@ pub fn emit_table(
     let focus_visual =
         (control.focus_visible).then(|| crate::FocusVisualSpec::standard(desc.rect, 0.0));
 
-    // 按需叠加垂直滚动条：严格宿主在 `body_rect()` 内，绝不覆盖固定表头。
     let inferred_rows = rows
         .iter()
         .map(|row| row.index.saturating_add(1))
@@ -971,25 +865,21 @@ pub fn emit_table(
     out
 }
 
-/// 列 `col` 表头的确定性子节点键。
 #[must_use]
 pub const fn column_header_node(base: u64, col: usize) -> u64 {
     base ^ (0x5442_4800_u64 | (col as u64 + 1))
 }
 
-/// 列 `col` 调整手柄的确定性子节点键。
 #[must_use]
 pub const fn column_resize_node(base: u64, col: usize) -> u64 {
     base ^ (0x5442_5200_u64 | (col as u64 + 1))
 }
 
-/// 行 `index` 的确定性子节点键。
 #[must_use]
 pub const fn table_row_node(base: u64, index: usize) -> u64 {
     base ^ (0x5442_5700_u64 | (index as u64 + 1))
 }
 
-/// 实心线段图元。
 fn line(rect: Rect, color: Token, z: u16) -> GpuPrimitiveInstance {
     instance(
         rect,
@@ -1214,7 +1104,6 @@ mod tests {
         let thumb_node = scrollbar_thumb_node(node, ScrollbarAxis::Vertical);
         let track_node = scrollbar_track_node(node, ScrollbarAxis::Vertical);
 
-        // 未溢出：2 行（64px <= body 168px）不发射滚动条图元与命中区。
         let short_rows = [
             TableRow {
                 index: 0,
@@ -1241,7 +1130,6 @@ mod tests {
                 .any(|h| h.node == thumb_node || h.node == track_node)
         );
 
-        // 溢出：20 行（640px > body 168px）在 body_rect 内发射 2 个稳定槽位与轨道/滑块命中区。
         let tall_rows: Vec<TableRow<'_>> = (0..20)
             .map(|index| TableRow { index, glyphs: &[] })
             .collect();
@@ -1264,7 +1152,6 @@ mod tests {
             .iter()
             .find(|h| h.node == thumb_node)
             .expect("table vertical thumb hit");
-        // 严格限定在 body_rect 内，绝不覆盖表头。
         assert!(track_hit.bounds.origin.y >= desc.header_rect().max().y);
         assert!(desc.body_rect().contains_rect(&track_hit.bounds));
         assert!(desc.body_rect().contains_rect(&thumb_hit.bounds));
@@ -1273,7 +1160,6 @@ mod tests {
         assert_eq!(idle_out.primitives[n - 2].opacity(), 0.0);
         assert!((idle_out.primitives[n - 1].size[0] - SCROLLBAR_THUMB_IDLE_WIDTH).abs() < 0.01);
 
-        // 悬停展开为 6px 粗滑块 + 半透明轨道胶囊，且图元总数不变。
         tall_state.set_scrollbar_hovered(true);
         let hovered_out = emit_table(
             node,
@@ -1287,7 +1173,6 @@ mod tests {
         assert!(hovered_out.primitives[n - 2].opacity() > 0.0);
         assert!((hovered_out.primitives[n - 1].size[0] - SCROLLBAR_THUMB_WIDTH).abs() < 0.01);
 
-        // 点击轨道翻页与拖拽滑块。
         let track_click = Vec2::new(track_hit.bounds.center().x, track_hit.bounds.max().y - 4.0);
         assert!(tall_state.reduce_scrollbar_pointer(
             &desc,

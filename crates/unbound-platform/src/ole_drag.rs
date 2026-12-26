@@ -1,16 +1,3 @@
-//! Win32 OLE 向外拖拽通道、COM `Low Mandatory Label` 安全初始化与纯 UTF-16 `CF_HDROP` 编解码。
-//!
-//! 本模块拆分为两部分：
-//!
-//! * **平台无关策略与编码层**：[`OutboundFileDragRequest`]、[`OutboundDragRequest`]、
-//!   [`OutboundFileDragOutcome`]、[`build_cf_hdrop_payload`]、[`parse_cf_hdrop_payload`]、
-//!   [`evaluate_ole_continue_drag`] 及 `DROPEFFECT_*` 位掩码映射，可在任意平台完成无头单元测试；
-//! * **Windows 原生 OLE 实现**：基于 `windows = "0.62.2"` 的 COM `IDataObject`、`IDropSource`
-//!   与 `DoDragDrop`，在启动时初始化 COM `Low Mandatory Label`（`S:(ML;;NW;;;LW)`）解决
-//!   High IL → Medium IL `RPC_E_ACCESS_DENIED`，仅写入纯 UTF-16 `CF_HDROP`（`fWide = 1`）
-//!   及一期 `Text` / `Url` 格式，`Alt+Tab` 切换外部程序期间保持 OLE 会话存活，并每 `30ms`
-//!   采样外部目标进程名、`GetCursorInfo(IDC_NO)` 与 UIPI 禁止态输出结构化 [`ExternalDragFeedback`]。
-
 use std::path::PathBuf;
 
 use crate::drag_bridge::{
@@ -20,49 +7,29 @@ use crate::drag_bridge::{
 use crate::overlay_host::FileDragEffect;
 use crate::window::PlatformError;
 
-/// Win32 `DROPEFFECT_NONE` 位掩码（`0`）。
 pub const DROPEFFECT_NONE_MASK: u32 = 0;
-/// Win32 `DROPEFFECT_COPY` 位掩码（`1`）。
 pub const DROPEFFECT_COPY_MASK: u32 = 1;
-/// Win32 `DROPEFFECT_MOVE` 位掩码（`2`）。
 pub const DROPEFFECT_MOVE_MASK: u32 = 2;
-/// Win32 `DROPEFFECT_LINK` 位掩码（`4`）。
 pub const DROPEFFECT_LINK_MASK: u32 = 4;
 
-/// Win32 鼠标与修饰键掩码常量（用于纯逻辑 `QueryContinueDrag` 测试）。
 pub const MK_LBUTTON_MASK: u32 = 0x0001;
 pub const MK_RBUTTON_MASK: u32 = 0x0002;
 pub const MK_SHIFT_MASK: u32 = 0x0004;
 pub const MK_CONTROL_MASK: u32 = 0x0008;
 pub const MK_ALT_MASK: u32 = 0x0020;
 
-/// `DROPFILES` 头部固定字节长度（`pFiles: u32` + `pt: POINT(i32, i32)` + `fNC: u32` + `fWide: u32`）。
 pub const DROPFILES_HEADER_BYTES: usize = 20;
 
-/// COM `Low Mandatory Label` 安全描述符 SDDL 字符串。
-///
-/// 在高完整性（管理员）进程启动早期通过 `CoInitializeSecurity` 写入 `S:(ML;;NW;;;LW)`，
-/// 允许中完整性（标准用户）外部桌面应用在跨程序外拖时合法回调本进程的 `IDataObject`，
-/// 避免触发 `RPC_E_ACCESS_DENIED`。
 pub const COM_LOW_MANDATORY_LABEL_SDDL: &str = "S:(ML;;NW;;;LW)";
 
-/// 进程级 COM `Low Mandatory Label` 安全初始化结果。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ComSecurityInitStatus {
-    /// 成功应用 `S:(ML;;NW;;;LW)` 安全描述符。
     Initialized,
-    /// 进程先前已初始化过 COM 安全设置（`RPC_E_TOO_LATE`），安全保持现状。
     AlreadyInitialized,
-    /// 初始化调用返回失败或系统导出不可用（记录错误码供诊断）。
     Failed(i32),
-    /// 非 Windows 平台无需初始化。
     Unsupported,
 }
 
-/// 幂等初始化进程级 COM `Low Mandatory Label` 安全描述符（`S:(ML;;NW;;;LW)`）。
-///
-/// 应在主 UI 线程调用 `OleInitialize` 之后、任何 COM/OLE 跨进程调用之前尽早执行；
-/// 重复调用将直接返回首次初始化缓存结果。
 #[must_use]
 pub fn init_com_low_mandatory_security() -> ComSecurityInitStatus {
     #[cfg(windows)]
@@ -75,21 +42,13 @@ pub fn init_com_low_mandatory_security() -> ComSecurityInitStatus {
     }
 }
 
-/// `IDropSource::QueryContinueDrag` 的跨平台纯逻辑动作决策。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum OleContinueAction {
-    /// 保持 OLE 拖放循环继续存活（含 `Alt+Tab` 切窗期间按住左键的场景）。
     Continue,
-    /// 左键已释放，提交当前拖放操作。
     Drop,
-    /// 按下 `Esc` 或右键，立即取消本次拖放操作。
     Cancel,
 }
 
-/// 纯逻辑评估 `IDropSource::QueryContinueDrag` 动作。
-///
-/// 显式约定：`Alt`（`MK_ALT_MASK`）及 `Alt+Tab` 切往外部程序期间只要左键仍处于按下状态，
-/// 绝不取消 OLE 会话，以支持用户切窗后向目标外部程序投递文件。
 #[must_use]
 pub const fn evaluate_ole_continue_drag(
     escape_pressed: bool,
@@ -104,21 +63,15 @@ pub const fn evaluate_ole_continue_drag(
     OleContinueAction::Continue
 }
 
-/// 向外部桌面应用发起文件拖出操作的请求参数（向后兼容接口）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutboundFileDragRequest {
-    /// 待向外拖出的文件路径列表。
     pub paths: Vec<PathBuf>,
-    /// 是否允许目标应用执行复制（`DROPEFFECT_COPY`）。
     pub allow_copy: bool,
-    /// 是否允许目标应用执行移动（`DROPEFFECT_MOVE`）。
     pub allow_move: bool,
-    /// 是否允许目标应用创建快捷方式/链接（`DROPEFFECT_LINK`）。
     pub allow_link: bool,
 }
 
 impl OutboundFileDragRequest {
-    /// 构造默认仅允许复制（`allow_copy = true`）的向外文件拖出请求。
     #[must_use]
     pub fn new(paths: Vec<PathBuf>) -> Self {
         Self {
@@ -129,7 +82,6 @@ impl OutboundFileDragRequest {
         }
     }
 
-    /// 将允许的效果开关映射为 Win32 `DROPEFFECT_*` 位掩码。
     #[must_use]
     pub const fn allowed_effect_mask(&self) -> u32 {
         let mut mask = DROPEFFECT_NONE_MASK;
@@ -145,10 +97,6 @@ impl OutboundFileDragRequest {
         mask
     }
 
-    /// 校验请求合法性：路径列表不可为空、单条路径不可为空或含内嵌 NUL，且至少允许一种拖放效果。
-    ///
-    /// # Errors
-    /// 当路径为空、包含非法 NUL 字符或未启用任何拖放效果时返回 [`PlatformError::Window`]。
     pub fn validate(&self) -> Result<(), PlatformError> {
         if self.paths.is_empty() {
             return Err(PlatformError::Window(
@@ -177,23 +125,16 @@ impl OutboundFileDragRequest {
     }
 }
 
-/// 支持多形态标准载荷（`Files` / `Text` / `Url`）与 30ms 外部目标探测的外拖请求。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutboundDragRequest {
-    /// 多形态标准拖拽载荷。
     pub payload: PlatformDragPayload,
-    /// 是否允许目标应用执行复制（`DROPEFFECT_COPY`）。
     pub allow_copy: bool,
-    /// 是否允许目标应用执行移动（`DROPEFFECT_MOVE`）。
     pub allow_move: bool,
-    /// 是否允许目标应用创建快捷方式/链接（`DROPEFFECT_LINK`）。
     pub allow_link: bool,
-    /// 外部 Z 序探测时需跳过的本应用幽灵窗或源窗口句柄列表。
     pub excluded_hwnds: Vec<isize>,
 }
 
 impl OutboundDragRequest {
-    /// 从多形态载荷构造默认允许复制的外拖请求。
     #[must_use]
     pub fn new(payload: PlatformDragPayload) -> Self {
         Self {
@@ -205,7 +146,6 @@ impl OutboundDragRequest {
         }
     }
 
-    /// 将允许的效果开关映射为 Win32 `DROPEFFECT_*` 位掩码。
     #[must_use]
     pub const fn allowed_effect_mask(&self) -> u32 {
         let mut mask = DROPEFFECT_NONE_MASK;
@@ -221,10 +161,6 @@ impl OutboundDragRequest {
         mask
     }
 
-    /// 校验多形态外拖请求合法性。
-    ///
-    /// # Errors
-    /// 当载荷为空、缺少可用效果或编码校验失败时返回 [`PlatformError::Window`]。
     pub fn validate(&self) -> Result<(), PlatformError> {
         if self.payload.is_empty() {
             return Err(PlatformError::Window(
@@ -253,18 +189,13 @@ impl OutboundDragRequest {
     }
 }
 
-/// 向外文件拖出操作的最终结果。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum OutboundFileDragOutcome {
-    /// 目标应用接受了拖放，附带协商后的最终效果。
     Completed(FileDragEffect),
-    /// 用户取消了拖放（如按下 `Esc`、右键取消或释放在不接受拖放的位置）。
     Cancelled,
-    /// 当前平台不支持原生 OLE 向外文件拖出。
     Unsupported,
 }
 
-/// 将 Win32 `DROPEFFECT` 掩码解析为 [`FileDragEffect`]。
 #[must_use]
 pub const fn effect_from_win32_mask(mask: u32) -> FileDragEffect {
     if (mask & DROPEFFECT_MOVE_MASK) != 0 {
@@ -278,7 +209,6 @@ pub const fn effect_from_win32_mask(mask: u32) -> FileDragEffect {
     }
 }
 
-/// 零分配检查路径编码为 UTF-16 后是否为空或包含内嵌 NUL。
 fn inspect_path_utf16(path: &std::path::Path) -> (bool, bool) {
     let mut is_empty = true;
     #[cfg(windows)]
@@ -303,10 +233,8 @@ fn inspect_path_utf16(path: &std::path::Path) -> (bool, bool) {
     (is_empty, false)
 }
 
-/// 单次 `CF_HDROP` 解析允许的最大路径条目数。
 const MAX_CF_HDROP_PATHS: usize = 65_536;
 
-/// 将单个路径直接以 UTF-16LE 写入输出缓冲（不含末尾 NUL），同步校验非空、无内嵌 NUL 与字节上限。
 fn append_path_utf16le(path: &std::path::Path, bytes: &mut Vec<u8>) -> Result<(), PlatformError> {
     let start_len = bytes.len();
     #[cfg(windows)]
@@ -350,18 +278,6 @@ fn append_path_utf16le(path: &std::path::Path, bytes: &mut Vec<u8>) -> Result<()
     Ok(())
 }
 
-/// 构造符合 Win32 `CF_HDROP` 规范的纯 UTF-16 二进制载荷（`fWide = 1`）。
-///
-/// 布局严格遵循 Windows Shell `DROPFILES` 结构：
-/// - 偏移 `0..4`：`pFiles = 20`（`u32` 小端序）
-/// - 偏移 `4..8`：`pt.x = 0`（`i32` 小端序）
-/// - 偏移 `8..12`：`pt.y = 0`（`i32` 小端序）
-/// - 偏移 `12..16`：`fNC = 0`（`u32` 小端序）
-/// - 偏移 `16..20`：`fWide = 1`（`u32` 小端序，`TRUE` 表示纯 UTF-16LE，防第三方中文乱码）
-/// - 偏移 `20..`：逐条路径的 UTF-16LE 字节流，路径间以单 `0x0000` 分隔，末尾额外追加一个 `0x0000` 构成双空终止。
-///
-/// # Errors
-/// 当 `paths` 为空、包含空路径、含内嵌 NUL 字符或超出 [`crate::clipboard::MAX_CLIPBOARD_BYTES`] 上限时返回 [`PlatformError::Window`]。
 pub fn build_cf_hdrop_payload(paths: &[PathBuf]) -> Result<Vec<u8>, PlatformError> {
     if paths.is_empty() {
         return Err(PlatformError::Window(
@@ -378,27 +294,21 @@ pub fn build_cf_hdrop_payload(paths: &[PathBuf]) -> Result<Vec<u8>, PlatformErro
         .saturating_add(paths.len().saturating_mul(64))
         .min(crate::clipboard::MAX_CLIPBOARD_BYTES);
     let mut bytes = Vec::with_capacity(estimated);
-    // DROPFILES 头（20 字节，小端序）
-    bytes.extend_from_slice(&(DROPFILES_HEADER_BYTES as u32).to_le_bytes()); // pFiles
-    bytes.extend_from_slice(&0i32.to_le_bytes()); // pt.x
-    bytes.extend_from_slice(&0i32.to_le_bytes()); // pt.y
-    bytes.extend_from_slice(&0u32.to_le_bytes()); // fNC
-    bytes.extend_from_slice(&1u32.to_le_bytes()); // fWide = TRUE
+    bytes.extend_from_slice(&(DROPFILES_HEADER_BYTES as u32).to_le_bytes());
+    bytes.extend_from_slice(&0i32.to_le_bytes());
+    bytes.extend_from_slice(&0i32.to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&1u32.to_le_bytes());
 
     for path in paths {
         append_path_utf16le(path, &mut bytes)?;
         bytes.extend_from_slice(&0u16.to_le_bytes());
     }
-    // 双空终止符
     bytes.extend_from_slice(&0u16.to_le_bytes());
 
     Ok(bytes)
 }
 
-/// 解析 Win32 `CF_HDROP` 二进制载荷为路径列表（支持纯 UTF-16 `fWide != 0` 与兼容 ANSI 解码）。
-///
-/// # Errors
-/// 当载荷超限、头部长度不足、`pFiles` 越界、UTF-16 字节长度非偶数或未包含任何有效路径时返回 [`PlatformError::Window`]。
 pub fn parse_cf_hdrop_payload(bytes: &[u8]) -> Result<Vec<PathBuf>, PlatformError> {
     if bytes.len() > crate::clipboard::MAX_CLIPBOARD_BYTES {
         return Err(PlatformError::Window(
@@ -472,14 +382,6 @@ pub fn parse_cf_hdrop_payload(bytes: &[u8]) -> Result<Vec<PathBuf>, PlatformErro
     Ok(paths)
 }
 
-/// 发起原生向外文件拖出操作（向后兼容入口）。
-///
-/// - **Windows**：校验请求并编码纯 UTF-16 `CF_HDROP` 载荷后，在当前 STA 线程上通过 OLE
-///   `IDataObject`、`IDropSource` 与 `DoDragDrop` 阻塞执行系统拖放协商。
-/// - **非 Windows**：完成请求合法性校验后返回 `Ok(OutboundFileDragOutcome::Unsupported)`。
-///
-/// # Errors
-/// 当请求非法或 Windows OLE/COM 调用失败时返回 [`PlatformError::Window`]。
 pub fn begin_outbound_file_drag(
     request: &OutboundFileDragRequest,
 ) -> Result<OutboundFileDragOutcome, PlatformError> {
@@ -515,28 +417,15 @@ pub fn begin_outbound_file_drag(
     }
 }
 
-/// Default modal fallback timer interval (16 ms) used during Win32 OLE `DoDragDrop`
-/// so the persistent drag proxy ghost window stays responsive even when the pointer is idle.
 pub const DEFAULT_DRAG_MODAL_TIMER_INTERVAL_MS: u32 = 16;
 
-/// Real-time modal driver configuration for [`begin_outbound_drag_with_driver`].
-///
-/// Drives the persistent `GhostPurpose::DragProxy` window directly inside `QueryContinueDrag`,
-/// `GiveFeedback`, and the `16ms` modal timer instead of buffering feedback until `DoDragDrop`
-/// returns. Keeps `IDragSourceHelper` disabled by default to avoid double-shadow artifacts.
-/// Real-time pointer position callback invoked during the OLE `DoDragDrop` modal loop.
 pub type DragModalPointerCallback = Box<dyn FnMut((i32, i32))>;
 
 pub struct OutboundDragModalDriver {
-    /// Optional native ghost window handle (`HWND` on Windows) moved in real time during the modal loop.
     pub ghost_hwnd: Option<isize>,
-    /// Physical pixel offset from the cursor hotspot to the ghost window top-left corner.
     pub ghost_cursor_offset: (i32, i32),
-    /// Disables system `IDragSourceHelper` (`SHDRAGIMAGE`) to prevent double-shadow with the self-drawn ghost window.
     pub disable_drag_source_helper: bool,
-    /// Modal fallback timer interval in milliseconds (defaults to `16` ms).
     pub timer_interval_ms: u32,
-    /// Optional real-time pointer position callback invoked in `QueryContinueDrag`, `GiveFeedback`, and the `16ms` timer.
     pub on_pointer_move: Option<DragModalPointerCallback>,
 }
 
@@ -568,7 +457,6 @@ impl core::fmt::Debug for OutboundDragModalDriver {
 }
 
 impl OutboundDragModalDriver {
-    /// Attaches a native persistent ghost window handle and physical cursor offset.
     #[must_use]
     pub fn with_ghost_hwnd(mut self, hwnd: isize, offset: (i32, i32)) -> Self {
         self.ghost_hwnd = (hwnd != 0).then_some(hwnd);
@@ -576,7 +464,6 @@ impl OutboundDragModalDriver {
         self
     }
 
-    /// Attaches a real-time pointer position callback for modal loop tracking.
     #[must_use]
     pub fn with_on_pointer_move(mut self, cb: DragModalPointerCallback) -> Self {
         self.on_pointer_move = Some(cb);
@@ -584,13 +471,6 @@ impl OutboundDragModalDriver {
     }
 }
 
-/// 发起支持多形态标准载荷（`Files` / `Text` / `Url`）与 `30ms` 外部目标反馈探测的原生外拖。
-///
-/// `on_feedback` 在 Windows 外拖期间按 `30ms` 间隔实时接收结构化 [`ExternalDragFeedback`]，
-/// 包含目标进程名、`GetCursorInfo(IDC_NO)` 与 UIPI 禁止态原因，可直接驱动 `DragFeedbackHud`。
-///
-/// # Errors
-/// 当请求载荷非法或 Windows OLE/COM 调用失败时返回 [`PlatformError::Window`]。
 pub fn begin_outbound_drag(
     request: &OutboundDragRequest,
     on_feedback: Option<Box<dyn FnMut(ExternalDragFeedback)>>,
@@ -598,11 +478,6 @@ pub fn begin_outbound_drag(
     begin_outbound_drag_with_driver(request, OutboundDragModalDriver::default(), on_feedback)
 }
 
-/// Starts a native outbound drag with a real-time [`OutboundDragModalDriver`] that drives the
-/// persistent drag proxy ghost window and dispatches feedback immediately during the modal loop.
-///
-/// # Errors
-/// Returns [`PlatformError::Window`] if the request is invalid or OS drag initialization fails.
 pub fn begin_outbound_drag_with_driver(
     request: &OutboundDragRequest,
     driver: OutboundDragModalDriver,
@@ -671,7 +546,6 @@ pub fn begin_outbound_drag_with_driver(
 
 #[cfg(windows)]
 mod win32 {
-    //! 基于官方 `windows = "0.62.2"` crate 的 Win32 OLE 向外拖拽、COM 安全初始化与 30ms 外部反馈探测。
 
     use core::ffi::c_void;
     use core::mem::ManuallyDrop;
@@ -719,15 +593,10 @@ mod win32 {
     use crate::window::PlatformError;
     use crate::z_order::ZOrderProbeFilter;
 
-    /// `SDDL_REVISION_1`。
     const SDDL_REVISION_1: u32 = 1;
-    /// `RPC_C_AUTHN_LEVEL_DEFAULT`（`0`）。
     const RPC_C_AUTHN_LEVEL_DEFAULT: u32 = 0;
-    /// `RPC_C_IMP_LEVEL_IDENTIFY`（`2`）。
     const RPC_C_IMP_LEVEL_IDENTIFY: u32 = 2;
-    /// `EOAC_NONE`（`0`）。
     const EOAC_NONE: u32 = 0;
-    /// `RPC_E_TOO_LATE`（`0x80010119`）。
     const RPC_E_TOO_LATE_RAW: i32 = 0x8001_0119u32 as i32;
 
     type ConvertSddlFn = unsafe extern "system" fn(PCWSTR, u32, *mut *mut c_void, *mut u32) -> BOOL;
@@ -825,7 +694,6 @@ mod win32 {
         pub url_w: Option<Vec<u8>>,
     }
 
-    /// 线程级 OLE 初始化守卫：确保 `OleInitialize` 与 `OleUninitialize` 严格配对。
     struct OleDragScope {
         initialized: bool,
     }
@@ -966,10 +834,6 @@ mod win32 {
         }
     }
 
-    /// OLE 拖放源实现：
-    /// - 响应 `Esc` / 右键取消与左键释放投递；
-    /// - `Alt+Tab` 切外部程序期间左键仍按住时保持 OLE 存活；
-    /// - 每次回调即时同步常驻幽灵窗位置，并按 30ms 节流实时派发外部反馈（不延后囤积）。
     #[implement(IDropSource)]
     struct FileDropSource {
         probe: Rc<RefCell<FeedbackProbeState>>,
@@ -1003,7 +867,6 @@ mod win32 {
         }
     }
 
-    /// 提供纯 UTF-16 `CF_HDROP`、`UniformResourceLocatorW` 与 `CF_UNICODETEXT` 的 COM `IDataObject`。
     #[implement(IDataObject)]
     struct MultiFormatDataObject {
         hdrop_payload: Option<Vec<u8>>,
@@ -1184,8 +1047,6 @@ mod win32 {
         }
         .into();
 
-        // Keep `IDragSourceHelper` disabled (`driver.disable_drag_source_helper`) so the Shell
-        // never spawns a competing `SHDRAGIMAGE` alongside our persistent `DragProxy` ghost window.
         let _ = driver.disable_drag_source_helper;
 
         let mut filter = ZOrderProbeFilter::for_current_process()
@@ -1217,12 +1078,8 @@ mod win32 {
         let timer_id = unsafe { SetTimer(None, 0, interval_ms, Some(drag_modal_timer_proc)) };
         let _timer_guard = ModalTimerGuard { timer_id };
 
-        // `DoDragDrop` 会在主线程接管 Win32 同步模态消息泵，挂载 RAII 模态守卫防止看门狗误判卡死，
-        // 并确保即使回调 panic unwind 也能恢复主循环阶段。
         let _modal_guard = crate::heartbeat::MainLoopHeartbeat::global().enter_modal_guard();
 
-        // 在调用 `DoDragDrop` 前隔离 `WM_CAPTURECHANGED` -> `CaptureLost` 并主动释放源窗口捕获，
-        // 避免 OLE 接管鼠标捕获时触发伪 `CaptureLost` 误杀应用层拖拽会话。
         let _capture_guard = crate::backend::enter_outbound_drag_capture_isolation();
         // SAFETY: 在当前 UI 线程释放可能由源窗口持有的鼠标捕获；`_capture_guard` 会抑制由此重入的 `CaptureLost`。
         if !unsafe { GetCapture() }.is_invalid() {
@@ -1262,7 +1119,6 @@ mod tests {
 
     #[test]
     fn build_and_parse_cf_hdrop_payload_roundtrip_unicode_without_mojibake() {
-        // 使用 Unicode 转义测试含中文路径的纯 UTF-16 CF_HDROP 往返无乱码，同时满足英文代码守卫。
         let paths = vec![
             PathBuf::from("C:\\Projects\\My Assets\\\u{4E2D}\u{6587}\u{7D20}\u{6750}.png"),
             PathBuf::from("D:\\Archive\\sample_\u{6D4B}\u{8BD5}_01.webp"),
@@ -1270,7 +1126,6 @@ mod tests {
         let payload = build_cf_hdrop_payload(&paths).expect("valid payload");
 
         assert!(payload.len() > DROPFILES_HEADER_BYTES);
-        // 核对 DROPFILES 20 字节头（尤其 fWide == 1）
         assert_eq!(
             u32::from_le_bytes(payload[0..4].try_into().unwrap()),
             DROPFILES_HEADER_BYTES as u32
@@ -1289,7 +1144,6 @@ mod tests {
         assert!(build_cf_hdrop_payload(&[]).is_err());
         assert!(build_cf_hdrop_payload(&[PathBuf::from("")]).is_err());
         assert!(build_cf_hdrop_payload(&[PathBuf::from("bad\0path.txt")]).is_err());
-        // 截断头部或非法偏移必须返回错误
         assert!(parse_cf_hdrop_payload(&[0u8; 10]).is_err());
         let mut bad_offset = vec![0u8; 24];
         bad_offset[0..4].copy_from_slice(&100u32.to_le_bytes());
@@ -1298,27 +1152,22 @@ mod tests {
 
     #[test]
     fn ole_continue_drag_keeps_alive_during_alt_tab_and_cancels_on_esc_or_right_click() {
-        // Alt+Tab 期间左键仍按住 -> 保持 OLE 存活
         assert_eq!(
             evaluate_ole_continue_drag(false, MK_LBUTTON_MASK | MK_ALT_MASK),
             OleContinueAction::Continue
         );
-        // 普通左键按住 -> 保持存活
         assert_eq!(
             evaluate_ole_continue_drag(false, MK_LBUTTON_MASK | MK_CONTROL_MASK),
             OleContinueAction::Continue
         );
-        // 松开左键 -> 提交 Drop
         assert_eq!(
             evaluate_ole_continue_drag(false, MK_ALT_MASK),
             OleContinueAction::Drop
         );
-        // 按下 Esc -> 立即取消
         assert_eq!(
             evaluate_ole_continue_drag(true, MK_LBUTTON_MASK),
             OleContinueAction::Cancel
         );
-        // 按下右键 -> 立即取消
         assert_eq!(
             evaluate_ole_continue_drag(false, MK_LBUTTON_MASK | MK_RBUTTON_MASK),
             OleContinueAction::Cancel

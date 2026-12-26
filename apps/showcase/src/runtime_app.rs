@@ -1,13 +1,3 @@
-//! 作为通用 [`Application`] 实现的自举外壳。
-//!
-//! showcase 不再是特例：`GalleryApp` *就是*应用本身，运行时拥有指针路由器、
-//! 焦点管理器与场景收集器。曾经夹在中间的适配器——以及随之而来的第二个路由器——已移除。
-//! 本模块仅将运行时的已解析事件转换为外壳方法调用，并将完成的场景发布到运行时的收集中，
-//! 使 showcase 与第三方应用走完全相同的帧管线。
-//!
-//!
-//!
-
 use std::any::Any;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -37,20 +27,12 @@ use crate::standalone_demo::{StandaloneDemoApp, StandaloneDemoKind};
 use crate::target::{self, Target};
 use unbound_widgets::search_box_scroll_node;
 
-/// 安装产物后台探测与批量变更完成后的自定义事件唤醒标识。
 const INSTALL_ARTIFACTS_WAKE_EVENT_ID: u64 = 0x5348_494E_5354_0001;
 
-/// 由 [`unbound_app::AppRuntime`] 驱动的 showcase 外壳。
-///
-/// 该别名让窗口宿主和测试保持相同的类型名，而类型本身即外壳。
-///
 pub type GalleryRuntime = GalleryApp;
 
-/// 多态窗口应用：主展厅窗口与独立旗舰演示窗口共享同一 [`unbound_app::MultiWindowCoordinator`]。
 pub enum ShowcaseWindowApp {
-    /// 主展厅窗口。
     Gallery(Box<GalleryApp>),
-    /// 独立旗舰演示窗口。
     Standalone(Box<StandaloneDemoApp>),
 }
 
@@ -74,8 +56,6 @@ impl Application for ShowcaseWindowApp {
             Self::Gallery(app) => {
                 app.window_maximized = ctx.window_maximized;
                 let outcome = app.reduce(state, event, ctx);
-                // 仅在多窗口协调器托管的 `ShowcaseWindowApp` 路径下排空三键命令，
-                // 保持单测直接调用 `GalleryApp::take_window_command()` 的既有契约。
                 if let Some(cmd) = app.take_window_command() {
                     match cmd {
                         ShellWindowCommand::Minimize => {
@@ -147,24 +127,20 @@ impl Application for ShowcaseWindowApp {
 }
 
 impl GalleryApp {
-    /// 外壳引用，供窗口宿主使用。
     #[must_use]
     pub fn shell(&self) -> &Self {
         self
     }
 
-    /// 可变外壳引用，用于访问运行时不拥有的部分。
     pub fn shell_mut(&mut self) -> &mut Self {
         self
     }
 
-    /// 便捷切换至 `CustomViewport` 组件详情页（供无头截图与离屏渲染测试使用）。
     pub fn open_custom_viewport_page(&mut self) {
         self.state
             .navigate_to_component(unbound_widgets::WidgetCatalogId::CustomViewport);
     }
 
-    /// 便捷设置 `CustomViewport` 组件详情页的指定旋钮值（供无头截图与离屏渲染测试使用）。
     pub fn set_custom_viewport_knob(&mut self, knob_index: usize, value: f32) {
         let card = crate::pages::components::component_card_index(
             unbound_widgets::WidgetCatalogId::CustomViewport,
@@ -173,7 +149,6 @@ impl GalleryApp {
             .set_knob(PageId::Components, card, knob_index, value);
     }
 
-    /// 同步展厅 `CustomViewport` 演示页的自定义 Pass 工厂注册与参数快照。
     pub fn sync_custom_viewport_ops(&mut self, ctx: &mut AppContext) {
         let vp_id = self.state.custom_viewport.viewport_id;
         if !self.is_custom_viewport_active() {
@@ -216,7 +191,6 @@ impl GalleryApp {
         }
     }
 
-    /// 处理 `CustomViewport` 覆盖层 HUD 按钮点击，返回是否已消费。
     fn handle_custom_viewport_hud_click(&mut self, node: u64, ctx: &mut AppContext) -> bool {
         if !self.is_custom_viewport_active() {
             return false;
@@ -253,7 +227,6 @@ impl Application for GalleryApp {
     type State = ();
 
     fn init(&mut self, ctx: &mut AppContext) -> Self::State {
-        // 初始化即解析默认后景计划，后续每帧再跟随选择变化。
         self.sync_backdrop_plan();
         ctx.set_backdrop_strength(self.state.backdrop_strength);
         ctx.theme = crate::theme::kind(self.state.theme);
@@ -276,8 +249,6 @@ impl Application for GalleryApp {
             let _ = self.install_artifacts.start_probe();
         }
         let _ = self.sync_install_artifacts_to_settings();
-        // 若启动时即停留在 `CustomViewport` 组件页（例如 `--shot` 或 L3 离屏测试），
-        // 在初始化阶段同步注册自定义 Pass 工厂，确保首帧即完成离屏渲染。
         self.sync_custom_viewport_ops(ctx);
     }
 
@@ -314,8 +285,6 @@ impl Application for GalleryApp {
                 button,
                 ..
             } => {
-                // 对齐 Chrome / ADR-0056：普通左键热区不吞中键按下，让运行时 `AutoscrollController`
-                // 统一接管侧边栏、组件页与列表卡片的中键自动滚动。
                 if button == PointerButton::Left
                     && target.is_none()
                     && pos.y < crate::layout_tree::TOP_BAR_HEIGHT
@@ -348,8 +317,6 @@ impl Application for GalleryApp {
                     }
                 }
             }
-            // 释放仅结束拖拽；运行时会单独上报点击，且仅当按压从未转为拖拽时才上报。
-            // 第三次及之后的连击由 `count` 标出，此时按“全选”处理而不是重新定位插入符。
             AppEvent::Click { node, pos, count } => {
                 if count >= 3 {
                     if let Some(target) = target::decode(node) {
@@ -389,15 +356,8 @@ impl Application for GalleryApp {
                 {
                     self.click(node, pos);
                 }
-                // 上下文菜单的剪切/复制/粘贴由点击触发，必须在此同步排空
-                // 宿主剪贴板请求，否则复制不会写入、粘贴要等到下一次按键。
                 self.drain_clipboard(ctx);
             }
-            // 一旦指针越过拖拽阈值（drag slop），路由器就会停止发送 `PointerMove`，
-            // 改为发送 `DragStart`/`Drag`。它们携带相同的位置，因此外壳的捕获拖拽
-            // （滚动条抓取、滑块、画布平移、框选、卡片重排）会像越过阈值前一样继续跟随指针。
-            //
-            //
             AppEvent::DragStart { node, pos, .. } => {
                 let handled = if self.state.active_page == PageId::PathPicker {
                     crate::pages::path_picker::handle_path_picker_drag_start(
@@ -527,10 +487,7 @@ impl Application for GalleryApp {
                     }
                 }
             }
-            AppEvent::Shortcut { .. } => {
-                // 外壳尚未注册按键映射绑定；运行时会为已注册的应用解析快捷键。
-                //
-            }
+            AppEvent::Shortcut { .. } => {}
             AppEvent::Wheel { pos, delta, .. } => {
                 let menu_was_open = self.editor_menu_open();
                 self.pointer_move(pos);
@@ -546,7 +503,6 @@ impl Application for GalleryApp {
                     ctx.consume_scroll(delta);
                 } else {
                     self.wheel(delta.y);
-                    // 菜单打开时滚轮只关闭菜单，不得再滚动其下方的页面。
                     if !menu_was_open {
                         ctx.consume_scroll(delta);
                     }
@@ -598,8 +554,6 @@ impl Application for GalleryApp {
             AppEvent::Text { text } => self.type_text(&text),
             AppEvent::Ime { update } => {
                 self.apply_ime(&update);
-                // IME 事件可能同时改变编辑缓冲区，需要同步排空宿主剪贴板请求。
-                //
                 self.drain_clipboard(ctx);
             }
             AppEvent::Resize { size } => {
@@ -646,7 +600,6 @@ impl Application for GalleryApp {
                 tick_needs_layout = needs_layout;
             }
             AppEvent::UiScaleChanged { scale } => {
-                // 缩放档位由 AppContext 统一吸附并激活 OSD 提示，同时反向回写内存态与设置页缩放。
                 let applied = ctx.set_ui_scale(scale);
                 self.state.custom_ui_scale = Some(applied);
                 self.state.zoom_step = crate::pages::settings::nearest_zoom_step(applied);
@@ -664,21 +617,17 @@ impl Application for GalleryApp {
                 self.state.set_locale(parsed);
                 ctx.set_locale_enum(parsed);
             }
-            // 云母纹理已生成：仅当确有新纹理图像就绪时触发重建；
-            // 无壁纸环境下后台失败落盘（None）时消费空结果并返回 NONE，避免空转触发全量重建。
             AppEvent::Custom { id, .. } if unbound_app::is_mica_ready_event(id) => {
                 if !self.mica.has_ready_image_or_settle_empty() {
                     return EventOutcome::new(DirtyFlags::NONE);
                 }
                 self.state.bump();
             }
-            // 最近背景图片异步缩略图就绪：触发下一帧重绘以提交并绘制新缩略图或失效占位态。
             AppEvent::Custom { id, .. }
                 if unbound_settings::is_recent_picture_thumb_ready_event(id) =>
             {
                 self.state.bump();
             }
-            // 安装产物后台探测或批量变更完成：同步状态；仅在设置页激活且视图状态变化时触发重排。
             AppEvent::Custom { id, .. } if id == INSTALL_ARTIFACTS_WAKE_EVENT_ID => {
                 let changed = self.sync_install_artifacts_to_settings();
                 if !changed || self.state.active_page != PageId::Settings {
@@ -822,8 +771,6 @@ impl Application for GalleryApp {
             }
         }
 
-        // 当处于模块化设置页时，同步设置视图内搜索框与 Hex 颜色输入框的实时缓冲文本，
-        // 并在切页进入「安装」模块时触发防抖的后台刷新。
         if self.state.active_page == PageId::PathPicker {
             let _ = crate::pages::path_picker::sync_path_picker_inputs(ctx, &mut self.state);
         }
@@ -843,7 +790,6 @@ impl Application for GalleryApp {
             }
         }
 
-        // 轮询零锁急救回调信号；若状态、待发通知或隐藏请求发生变更，立即同步托管托盘后端。
         let rescue_updated = self.poll_tray_rescue_signals(ctx);
         if self.state.revision != prev_revision
             || self.state.tray.pending_notification
@@ -853,11 +799,9 @@ impl Application for GalleryApp {
             self.sync_tray(ctx);
         }
 
-        // 若外壳内部点击（如标题栏语言下拉菜单或 i18n 沙盒按钮）切换了语言，将其同步至 AppContext。
         if ctx.locale() != self.state.locale {
             ctx.set_locale_enum(self.state.locale);
         }
-        // 若后景对照页或其他外壳入口更新了后景强度，将其同步至 AppContext。
         if (ctx.backdrop_strength() - self.state.backdrop_strength).abs() > f32::EPSILON {
             ctx.set_backdrop_strength(self.state.backdrop_strength);
         }
@@ -869,7 +813,6 @@ impl Application for GalleryApp {
             ctx.request_blur = true;
         }
         self.sync_tooltip_timer(ctx);
-        // 将外壳程序化修改（切页归零、组件定位、键盘翻页、拖拽等）回推至运行时 `ScrollableArea` 单一事实源。
         if (self.state.content_scroll - prev_content).abs() > 0.01 {
             ctx.scroll_to(
                 CONTENT_SCROLL_AREA_ID,
@@ -913,13 +856,11 @@ impl Application for GalleryApp {
             self.state.show_devtools = ctx.devtools_open;
             self.state.bump();
         }
-        // 排空独立旗舰演示窗口启动队列，经 `WindowCommand::OpenWindow` 触发真实新窗。
         for kind in self.take_pending_standalone_launches() {
             ctx.push_window_command(RuntimeWindowCommand::OpenWindow(
                 kind.default_window_config(self.state.locale),
             ));
         }
-        // 同步顶栏/设置页缩放、三态主题（含高对比度后景挂起）与全局圆角设置回运行时上下文。
         let target_ui_scale = self.state.zoom();
         if (ctx.ui_scale - target_ui_scale).abs() > 1e-4 {
             let _ = ctx.set_ui_scale(target_ui_scale);
@@ -939,16 +880,13 @@ impl Application for GalleryApp {
         if ctx.tab_sizing() != store_tabs {
             ctx.set_tab_sizing(store_tabs);
         }
-        // 同步 3D 视口注册、网格上传、相机、着色参数、渲染缩放与离页注销指令。
         self.sync_custom_viewport_ops(ctx);
-        // 仅推进 3D 相机/过渡等非布局动画的 `Tick` 返回 `PAINT`（空闲时返回 `NONE`），避免无谓重排。
         if is_tick_event && !tick_needs_layout {
             if tick_moved || self.state.revision != prev_revision {
                 return EventOutcome::new(DirtyFlags::PAINT);
             }
             return EventOutcome::new(DirtyFlags::NONE);
         }
-        // 外壳会绘制被请求的每一帧；`view` 根据交互快照决定是否需要重建场景。
         if stop_propagation {
             EventOutcome::stopping(DirtyFlags::LAYOUT)
         } else {
@@ -957,7 +895,6 @@ impl Application for GalleryApp {
     }
 
     fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
-        // 上报展厅自绘标题栏高度，确保右侧停靠的 UI DevTools 抽屉避让右上角窗口控制三键。
         view.set_devtools_top_inset(crate::layout_tree::TOP_BAR_HEIGHT);
         let live_rescue = self.tray_rescue_atomic_count();
         if live_rescue != self.state.tray.rescue_trigger_count {
@@ -971,13 +908,8 @@ impl Application for GalleryApp {
             focused: view.ctx.focused,
             focus_visible: view.ctx.focus_visible,
         };
-        // 云母纹理在后台生成、解码：先提交/绘制，再用最新可见性决定根背景。
-        // 可见性翻转本身必须触发重建，否则不透明底色会一直盖着已经就绪的纹理。
-        // 后景计划先于绘制同步：选择变化会在同一帧写入实际生效组合并请求重建。
         self.sync_backdrop_plan();
         let plan = self.state.backdrop_plan.clone();
-        // 只有自绘路径才需要生成、同步并绘制壁纸纹理；原生路径与「无后景」跳过，
-        // 避免无意义的 CPU 与内存开销。
         let draws_self_drawn =
             plan.material_kind != MaterialKind::None && plan.source == BackdropSource::SelfDrawn;
         self.mica.set_enabled(draws_self_drawn);
@@ -992,11 +924,8 @@ impl Application for GalleryApp {
             .mica
             .draw(view, unbound_app::ui_key!("showcase_mica_backdrop"));
         if mica_visible != was_mica_visible {
-            // 纹理就绪会改变计划里的根背景透明性；先刷新计划再重建，避免
-            // 用上一帧的结论把刚可见的后景重新盖住。
             self.sync_backdrop_plan();
         }
-        // 从运行时 `ScrollableArea` 单一事实源同步最新偏移（涵盖滚轮链、中键自动滚动与轨道跳转）。
         let mut scroll_synced = false;
         let rt_content = view.scroll_offset(CONTENT_SCROLL_AREA_ID).y;
         if (rt_content - self.state.content_scroll).abs() > 0.01 {
@@ -1046,21 +975,15 @@ impl Application for GalleryApp {
             self.rebuild_with_icon_atlas(viewport, inter, view.icon_atlas_mut());
         }
         let collector = view.collector();
-        // 外壳场景自带从 0 起算的载荷 / 变换 / 裁剪索引；收集器里已经压入了
-        // 云母背板等图元，必须重定位后再拼接，否则字形的 UV 会整体错位。
         collector.append_scene(
             &self.scene.primitives,
             &self.scene.transforms,
             &self.scene.clips,
             &self.scene.payloads,
         );
-        // 将外壳 `Canvas` 解析 `WidgetOutput.surfaces` 产出的背板模糊请求透传至 `SceneCollector`（已应用 `CornerContext`，直接追加避免二次缩放）。
         collector
             .backdrops
             .extend(self.scene.backdrops.iter().cloned());
-        // 这些区域是运行时路由器在下一帧进行拾取的依据；外壳从不自行路由。
-        // 这里采用拷贝而非移动，以便检查上一帧的调用方仍能看到它们。
-        //
         collector.regions.extend_from_slice(&self.regions);
         for emit in &self.focus_emits {
             match emit {
@@ -1078,21 +1001,15 @@ impl Application for GalleryApp {
         collector
             .node_spans
             .extend(self.node_spans().iter().map(|(k, v)| (*k, *v)));
-        // 外壳每帧都会从头重建语义树，因此交出一份拷贝可使上一帧保持可检查状态。
-        //
         collector.semantics = self.semantics.clone();
-        // 将外壳 `Canvas` 产出的文本 Arena 与裁剪 AABB 快照回传至运行时（同帧共存追加，
-        // 确保展厅内纯画布文本与声明式控件文本均可右键命中复制）。
         view.set_frame_text_arena(
             self.text_arena.clone(),
             self.text_spans.clone(),
             self.clip_aabbs.clone(),
         );
-        // 将本帧全部可滚动区域（主页面、侧边栏、演示列表卡片、检视台列表）注册至运行时底层基础设施。
         for area in self.scroll_areas() {
             view.register_scroll_area(area);
         }
-        // 当激活模块化设置页时，先同步最新安装产物快照，再声明式渲染完整设置界面。
         if self.state.active_page == PageId::Settings
             && self.layout.content.size.x > 0.0
             && self.layout.content.size.y > 0.0
@@ -1104,7 +1021,6 @@ impl Application for GalleryApp {
                 &mut self.state,
             );
         }
-        // 当激活路径选择器与全局拖拽引导页时，通过 ViewBuilder 声明式渲染真实 PathPicker 与拖放闭环。
         if self.state.active_page == PageId::PathPicker
             && self.layout.content.size.x > 0.0
             && self.layout.content.size.y > 0.0
@@ -1116,7 +1032,6 @@ impl Application for GalleryApp {
             );
         }
 
-        // 挂载领域无关的 `CustomViewport` 容器与 Z 抬升 HUD 覆盖层按钮。
         if self.is_custom_viewport_active()
             && let Some(vp_rect) = self
                 .state
@@ -1181,8 +1096,6 @@ impl Application for GalleryApp {
             );
         }
 
-        // 将展厅自持的演示资产纹理与字形缓存待上传批次统一汇入 `FrameReport::atlas_uploads`；
-        // 图标统一经 `view.icon_atlas_mut()` 光栅化至运行时单一 `IconAtlas`（ADR-0078），由 `AppRuntime::frame` 自动汇聚上传。
         let demo_uploads = self.state.demo.take_asset_uploads();
         let glyph_uploads = self.labels.cache.take_updates().into_iter().map(|update| {
             let kind = match update.target {
@@ -1208,7 +1121,6 @@ impl Application for GalleryApp {
 }
 
 impl GalleryApp {
-    /// 启动时默认挂载真实托管系统托盘，提交常规与急救菜单并注册零锁急救回调。
     fn mount_default_tray(&mut self, ctx: &mut AppContext) {
         let tray_theme = if crate::theme::is_dark(self.state.theme) {
             TrayThemeMode::Dark
@@ -1282,7 +1194,6 @@ impl GalleryApp {
         ctx.set_window_close_policy(policy);
     }
 
-    /// 轮询零锁急救回调写入的原子信号，并在主线程安全回写状态与解除停滞覆写。
     fn poll_tray_rescue_signals(&mut self, ctx: &mut AppContext) -> bool {
         let mut changed = false;
         let count = self.tray_rescue_atomic_count();
@@ -1316,7 +1227,6 @@ impl GalleryApp {
         changed
     }
 
-    /// 将 [`GalleryState`] 中的托盘属性、声明式菜单、关闭策略与待发通知同步到托管托盘后端。
     pub fn sync_tray(&mut self, ctx: &mut AppContext) {
         let policy = if self.state.tray.close_to_tray {
             WindowClosePolicy::HideToTray
@@ -1401,7 +1311,6 @@ impl GalleryApp {
         }
     }
 
-    /// 完整分发托管系统托盘交互与生命周期事件。
     fn handle_tray_event(&mut self, event: TrayEvent, ctx: &mut AppContext) {
         match event {
             TrayEvent::Activated { id } => {
@@ -1550,7 +1459,6 @@ impl GalleryApp {
         }
     }
 
-    /// 执行外壳排队的剪贴板动作。
     fn handle_shell_updater_click(&mut self, node: u64, ctx: &mut AppContext) -> bool {
         if node == target::id(Target::ShellUpdateBadge) {
             self.open_updates_settings();
@@ -1652,8 +1560,6 @@ impl GalleryApp {
     }
 }
 
-/// 将运行时的按键词汇表转换回外壳已理解的平台按键词汇表。
-///
 fn platform_key(key: AppKey) -> PlatformKey {
     match key {
         AppKey::Tab => PlatformKey::Named("Tab".into()),
@@ -1692,7 +1598,6 @@ fn platform_modifiers(modifiers: AppModifiers) -> Modifiers {
     }
 }
 
-/// 返回当前目标平台的默认托盘后端名称标签（真实宿主与测试启动后可覆盖为精确后端名）。
 const fn default_tray_backend_label() -> &'static str {
     #[cfg(windows)]
     {
@@ -1735,7 +1640,6 @@ mod focus_navigation_tests {
         let home_nav = target::id(Target::NavPage(PageId::Home.index() as u8));
         let components_nav = target::id(Target::NavPage(PageId::Components.index() as u8));
 
-        // 1. F6 按「标题栏/工具栏 → 侧边栏导航 → 主内容区 → 标题栏/工具栏」顺序确定性循环。
         let _ = rt.key(AppKey::F(6), true, AppModifiers::default());
         let _ = rt.frame(0.0);
         assert!(rt.context().is_focus_within(top_bar_scope));
@@ -1753,7 +1657,6 @@ mod focus_navigation_tests {
         let _ = rt.frame(0.0);
         assert!(rt.context().is_focus_within(top_bar_scope));
 
-        // 2. Shift+F6 反向循环：标题栏 → 主内容区 → 侧边栏导航。
         let shift = AppModifiers {
             shift: true,
             ..AppModifiers::default()
@@ -1767,7 +1670,6 @@ mod focus_navigation_tests {
         assert!(rt.context().is_focus_within(nav_scope));
         assert_eq!(rt.context().focused_raw(), Some(home_nav));
 
-        // 3. 侧边栏内下方向键垂直漫游至 Components，选中态仍为 Home 且双层焦点框与 Accent 竖条独立共存。
         let _ = rt.key(AppKey::Down, true, AppModifiers::default());
         let _ = rt.frame(0.0);
         assert_eq!(rt.context().focused_raw(), Some(components_nav));
@@ -1803,12 +1705,10 @@ mod focus_navigation_tests {
             "selected sidebar item must keep Accent vertical indicator bar"
         );
 
-        // 4. Enter 激活漫游聚焦项，切换当前页至 Components。
         let _ = rt.key(AppKey::Enter, true, AppModifiers::default());
         let _ = rt.frame(0.0);
         assert_eq!(rt.application().state.active_page, PageId::Components);
 
-        // 5. Tab 单停点折叠（TabNavigationMode::Once）：一次 Tab 即离开侧边栏进入主内容区。
         let _ = rt.key(AppKey::Tab, true, AppModifiers::default());
         let _ = rt.frame(0.0);
         assert!(
@@ -1857,13 +1757,11 @@ mod focus_navigation_tests {
     fn showcase_syncs_devtools_policy_on_init_and_settings_event() {
         let mut rt = AppRuntime::new(GalleryApp::new(), Vec2::new(1440.0, 900.0));
         let _ = rt.frame(0.0);
-        // 默认策略应与 ADR-0074 §1 及 DevToolsAccessPolicy::AlwaysEnabled 一致。
         assert_eq!(
             rt.context().devtools_policy,
             unbound_settings::DevToolsPolicy::Enabled
         );
 
-        // AppRuntime 不暴露 parts_mut()，在独立 GalleryApp 状态与 AppContext 上验证设置事件同步。
         let mut app = GalleryApp::new();
         let mut ctx = AppContext::new(Vec2::new(1440.0, 900.0));
         app.state.show_devtools = true;

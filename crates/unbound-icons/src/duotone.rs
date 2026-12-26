@@ -1,12 +1,3 @@
-//! 内置 Win11 菜单、命令栏与查看器风格双色预设（ADR-0078）。
-//!
-//! 所有 47 项预设均由 2 层独立 `20×20` 光学矢量路径组成，默认消费图标专用语义令牌：
-//! - 主体轮廓层：`Token::ICON_PRIMARY`（或辅助弱化 `IconLayerColor::Secondary`）
-//! - 强调高亮层：`Token::ICON_ACCENT`（或柔和填充面 `IconLayerColor::AccentSoft`）
-//!
-//! 两层分别光栅化至 `u_atlas_r8[56..64]`，切换明暗主题或系统强调色时严格零 CPU 重光栅化，
-//! 且 100% 跨平台、零系统专有资产版权风险。
-
 use std::borrow::Cow;
 
 use unbound_math::Rect;
@@ -43,23 +34,17 @@ fn fill_layer(d: &'static str) -> IconLayerSource {
     })
 }
 
-/// 内置双色图标预设分类（供 Showcase 分类展示与检索）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DuotonePresetCategory {
-    /// 既有窗格与浏览视图预设（8 项）。
     LayoutAndPanes,
-    /// 命令栏高频动作预设（20 项）。
     CommandBar,
-    /// 查看器、媒体与通用动作预设（19 项）。
     ViewerAndMedia,
 }
 
 impl DuotonePresetCategory {
-    /// 全部分类清单。
     pub const ALL: &'static [Self] =
         &[Self::LayoutAndPanes, Self::CommandBar, Self::ViewerAndMedia];
 
-    /// 英文分类标签。
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -70,114 +55,61 @@ impl DuotonePresetCategory {
     }
 }
 
-/// Win11 菜单/命令栏/查看器风格内置双色图标预设（共 47 项）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DuotonePreset {
-    // ── 既有窗格与浏览视图（8 项）──
-    /// 导航窗格：主窗口圆角外框 + 左侧导航分栏强调色。
     NavigationPane,
-    /// 预览窗格：主窗口圆角外框 + 右侧预览分栏强调色。
     PreviewPane,
-    /// 详细信息窗格：主窗口外框 + 右侧属性条强调色。
     DetailsPane,
-    /// 紧凑视图：三条列表横线 + 左侧上下收紧双箭头强调色。
     CompactView,
-    /// 项目复选框：文件夹轮廓 + 右下角实心强调色勾选徽章。
     ItemCheckboxes,
-    /// 文件扩展名：折角文档轮廓 + 左下角 `I` 型重命名/扩展名强调色标。
     FileNameExtensions,
-    /// 隐藏的项目：次级弱化外眼弧 + 强调色瞳孔环。
     HiddenItems,
-    /// 强调色文件夹：文件夹主轮廓 + 柔和强调色前盖填充。
     FolderAccent,
 
-    // ── Command Bar 高频动作（20 项）──
-    /// 新建/添加：圆形外环 + 强调色加号。
     NewAdd,
-    /// 新建文件夹：文件夹外框 + 强调色加号。
     NewFolder,
-    /// 剪切：剪刀双刃 + 强调色双指环。
     Cut,
-    /// 复制：底层文档轮廓 + 前景强调色拷贝页。
     Copy,
-    /// 粘贴：剪贴板主框 + 强调色顶部夹扣。
     Paste,
-    /// 重命名：文本框轮廓 + 强调色插入光标。
     Rename,
-    /// 分享：容器底托 + 强调色向上分享箭头。
     Share,
-    /// 删除：垃圾桶桶身 + 强调色顶盖与提手。
     Delete,
-    /// 排序：向下基准箭头 + 强调色向上排序箭头。
     Sort,
-    /// 视图选项：列表底框 + 强调色网格视图切换块。
     ViewOptions,
-    /// 筛选：漏斗主体 + 强调色过滤出口。
     Filter,
-    /// 属性：面板外框 + 强调色调节滑钮。
     Properties,
-    /// 刷新：主环形箭头 + 强调色回转指示段。
     Refresh,
-    /// 更多操作：外框圆环 + 强调色三点省略号。
     MoreActions,
-    /// 复制路径：双文档框架 + 强调色路径斜杠。
     CopyPath,
-    /// 外部打开：窗口方框 + 强调色右上跳出箭头。
     OpenExternal,
-    /// 还原：回收弧线 + 强调色逆时针返回箭头。
     Restore,
-    /// 清空回收站：回收桶轮廓 + 强调色清除叉号。
     EmptyTrash,
-    /// 检查器窗格：主内容区 + 强调色右侧检查器栏。
     InspectorPane,
-    /// 全选：虚线框外沿 + 强调色内部选中方块。
     SelectAll,
 
-    // ── 查看器 / 媒体 / 通用动作（19 项）──
-    /// 放大：放大镜镜框与手柄 + 强调色加号。
     ZoomIn,
-    /// 缩小：放大镜镜框与手柄 + 强调色减号。
     ZoomOut,
-    /// 适应屏幕：画框四角 + 强调色居中自适应方框。
     FitToScreen,
-    /// 实际大小（1:1）：外框 + 强调色双竖与冒号标识。
     ActualSize,
-    /// 向左旋转：画布方框 + 强调色逆时针旋转箭头。
     RotateLeft,
-    /// 向右旋转：画布方框 + 强调色顺时针旋转箭头。
     RotateRight,
-    /// 水平翻转：左侧几何体 + 强调色对称轴与右侧翻转体。
     FlipHorizontal,
-    /// 垂直翻转：上方几何体 + 强调色对称轴与下方翻转体。
     FlipVertical,
-    /// 全屏：四个外扩角标 + 强调色对角扩展线。
     Fullscreen,
-    /// 幻灯片放映：投影画框 + 强调色播放三角。
     Slideshow,
-    /// 局部放大镜：图像框架 + 强调色放大圆环。
     Loupe,
-    /// 缩略导航图：全图框架 + 强调色视口定位框。
     Minimap,
-    /// 播放/暂停：左侧播放三角 + 强调色右侧暂停双竖。
     PlayPause,
-    /// 固定：图钉底座 + 强调色针头高亮。
     Pin,
-    /// 标签：标签外轮廓 + 强调色挂孔圆点。
     Tag,
-    /// 搜索：手柄与外圈 + 强调色镜片内环。
     Search,
-    /// 分屏视图：主窗口外框 + 强调色中轴分隔与右栏。
     SplitView,
-    /// 信息：圆环外框 + 强调色 `i` 符号。
     Info,
-    /// 收藏/星标：次级星形外框 + 强调色星心高亮。
     Star,
 }
 
 impl DuotonePreset {
-    /// 全部 47 项内置双色预设清单（供 Showcase 与单测遍历）。
     pub const ALL: &'static [Self] = &[
-        // 既有 8 项
         Self::NavigationPane,
         Self::PreviewPane,
         Self::DetailsPane,
@@ -186,7 +118,6 @@ impl DuotonePreset {
         Self::FileNameExtensions,
         Self::HiddenItems,
         Self::FolderAccent,
-        // Command Bar 20 项
         Self::NewAdd,
         Self::NewFolder,
         Self::Cut,
@@ -207,7 +138,6 @@ impl DuotonePreset {
         Self::EmptyTrash,
         Self::InspectorPane,
         Self::SelectAll,
-        // 查看器 / 媒体 / 通用 19 项
         Self::ZoomIn,
         Self::ZoomOut,
         Self::FitToScreen,
@@ -229,7 +159,6 @@ impl DuotonePreset {
         Self::Star,
     ];
 
-    /// 返回可读英文预设名。
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -283,7 +212,6 @@ impl DuotonePreset {
         }
     }
 
-    /// 返回预设所属分类。
     #[must_use]
     pub const fn category(self) -> DuotonePresetCategory {
         match self {
@@ -337,11 +265,9 @@ impl DuotonePreset {
         }
     }
 
-    /// 展开为两层独立的 `LayeredIconSource`（默认消费图标专用语义令牌）。
     #[must_use]
     pub fn to_layered_source(self) -> LayeredIconSource {
         match self {
-            // ── 既有 8 项 ──
             Self::NavigationPane => LayeredIconSource::new(vec![
                 IconLayer::new(
                     stroke_layer("M8 4H15.5A2 2 0 0 1 17.5 6V14A2 2 0 0 1 15.5 16H8", 1.5),
@@ -445,7 +371,6 @@ impl DuotonePreset {
                 ),
             ]),
 
-            // ── Command Bar 高频动作（20 项）──
             Self::NewAdd => LayeredIconSource::new(vec![
                 IconLayer::new(
                     stroke_layer("M10 2.8A7.2 7.2 0 1 0 10.01 2.8Z", 1.5),
@@ -684,7 +609,6 @@ impl DuotonePreset {
                 ),
             ]),
 
-            // ── 查看器 / 媒体 / 通用动作（19 项）──
             Self::ZoomIn => LayeredIconSource::new(vec![
                 IconLayer::new(
                     stroke_layer("M9 3.5A5.5 5.5 0 1 0 9.01 3.5ZM13.2 13.2L17 17", 1.5),

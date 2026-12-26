@@ -1,7 +1,3 @@
-//! 可编辑代码编辑器（CodeEditor），支持行号槽、当前行高亮、单行/跨行选区、括号匹配、
-//! 多语言增量语法高亮缓存（[`SyntaxHighlightCache`]）、只读/可编辑模式边界、键盘光标移动、
-//! 鼠标点击与拖拽选区、滚轮/翻页视口滚动、IME 预编辑与提交、外部词法高亮钩子、
-//! 行内查找高亮与撤回/重做栈。
 
 use std::sync::Arc;
 
@@ -27,27 +23,17 @@ use crate::soft_wrap::{
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput, sanitize_widget_zoom};
 
-/// 编辑器容器圆角，对齐 WinUI `ControlCornerRadius`（4）。
 const EDITOR_RADIUS: f32 = 4.0;
-/// 编辑器描边宽度，对齐 WinUI `TextControlBorderThemeThickness`（1）。
 const EDITOR_BORDER: f32 = 1.0;
-/// 默认正文字号（逻辑像素）。
 pub const CODE_EDITOR_DEFAULT_FONT_SIZE: f32 = 13.0;
-/// 编辑器顶部/底部文本内边距（逻辑像素）。
 pub(crate) const CODE_EDITOR_PADDING_Y: f32 = 6.0;
-/// 行号槽右边缘到代码首列的水平间距（逻辑像素）。
 pub(crate) const CODE_EDITOR_TEXT_GAP_X: f32 = 10.0;
-/// 制表符视觉对齐宽度（列数）。
 pub(crate) const CODE_EDITOR_TAB_WIDTH: usize = 4;
-/// 无障碍节点文本值最大字节数（避免每帧整文档拼接）。
 const CODE_EDITOR_A11Y_MAX_BYTES: usize = 2048;
 
-/// 撤销/重做栈最大快照条数上限（防止长会话无限增长）。
 pub const CODE_EDITOR_MAX_UNDO_SNAPSHOTS: usize = 128;
-/// 撤销/重做栈累计文本字节上限（16 MiB，防止大文本编辑期内存雪崩）。
 pub const CODE_EDITOR_MAX_UNDO_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 
-/// 计算等宽字体的单列水平步进（逻辑像素）。
 #[must_use]
 pub fn monospace_col_advance(font_size: f32) -> f32 {
     let fs = if font_size.is_finite() && font_size > 0.0 {
@@ -58,7 +44,6 @@ pub fn monospace_col_advance(font_size: f32) -> f32 {
     (fs * 0.6).max(4.0)
 }
 
-/// 根据行号位数、字号与局部缩放倍率计算行号槽自然宽度（逻辑像素）。
 #[must_use]
 pub fn gutter_width_for_digits_zoomed(digits: usize, font_size: f32, zoom: f32) -> f32 {
     let z = sanitize_widget_zoom(zoom);
@@ -66,20 +51,17 @@ pub fn gutter_width_for_digits_zoomed(digits: usize, font_size: f32, zoom: f32) 
     (digits.max(1) as f32 * col_w + 16.0 * z).max(32.0 * z)
 }
 
-/// 根据行号位数与字号计算行号槽自然宽度（逻辑像素）。
 #[must_use]
 pub fn gutter_width_for_digits(digits: usize, font_size: f32) -> f32 {
     gutter_width_for_digits_zoomed(digits, font_size, 1.0)
 }
 
-/// 根据总行数与字号计算行号槽自然宽度（逻辑像素）。
 #[must_use]
 pub fn gutter_width_for_lines(line_count: usize, font_size: f32) -> f32 {
     let digits = (line_count.max(1).ilog10() as usize + 1).max(3);
     gutter_width_for_digits(digits, font_size)
 }
 
-/// 无状态纯函数：计算代码编辑器在给定视口宽度、行号位数、基础字号与缩放倍率下的正文可用视口宽度（逻辑像素）。
 #[must_use]
 pub fn compute_code_editor_text_view_width(
     rect_width: f32,
@@ -104,7 +86,6 @@ pub fn compute_code_editor_text_view_width(
     (rect_width - gutter_w - text_gap_x - clip_inset).max(0.0)
 }
 
-/// 无状态纯函数：计算代码编辑器在给定视口宽度、行号位数、基础字号与缩放倍率下的软换行最大等宽列数（预留 2 列防右溢边距，保底 1 列）。
 #[must_use]
 pub fn compute_code_editor_wrap_max_cols(
     rect_width: f32,
@@ -124,7 +105,6 @@ pub fn compute_code_editor_wrap_max_cols(
     compute_soft_wrap_max_cols(view_w, col_w)
 }
 
-/// 计算单个 Unicode 字符在等宽代码视图中的显示列宽（ASCII 为 1，CJK/全角/Emoji 为 2，零宽/控制字符为 0）。
 #[must_use]
 pub fn char_display_cols(ch: char) -> usize {
     if ch == '\t' {
@@ -168,7 +148,6 @@ pub fn char_display_cols(ch: char) -> usize {
     }
 }
 
-/// 计算单行从行首至字符列 `char_col`（不含）的累计视觉列宽（正确处理制表符对齐与宽字符）。
 #[must_use]
 pub fn line_visual_cols_up_to(line: &str, char_col: usize) -> usize {
     let mut col = 0usize;
@@ -182,7 +161,6 @@ pub fn line_visual_cols_up_to(line: &str, char_col: usize) -> usize {
     col
 }
 
-/// 在给定矩形高度下计算安全的有效行高。
 #[must_use]
 pub(crate) fn effective_line_height(line_height: f32, rect_height: f32) -> f32 {
     let base = if line_height.is_finite() && line_height > 0.0 {
@@ -197,7 +175,6 @@ pub(crate) fn effective_line_height(line_height: f32, rect_height: f32) -> f32 {
     }
 }
 
-/// 在给定矩形宽度下计算钳制后的有效行号槽宽度。
 #[cfg(test)]
 #[must_use]
 pub(crate) fn effective_gutter_width(rect_width: f32, line_count: usize, font_size: f32) -> f32 {
@@ -209,7 +186,6 @@ pub(crate) fn effective_gutter_width(rect_width: f32, line_count: usize, font_si
     }
 }
 
-/// 按滚动偏移、视口高度与垂直内边距计算可见行区间 `[first_line, end_line)`。
 #[must_use]
 pub(crate) fn visible_line_range_with_padding(
     rect_height: f32,
@@ -241,31 +217,23 @@ pub(crate) fn visible_line_range_with_padding(
     (first_line, end_line)
 }
 
-/// 单行内的词法高亮片段（按字符列区间 `[start_col, end_col)` 着色）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct CodeHighlightSpan {
-    /// 起始字符列（含）。
     pub start_col: usize,
-    /// 结束字符列（不含）。
     pub end_col: usize,
-    /// 该片段使用的主题颜色令牌。
     pub token: Token,
 }
 
-/// 外部词法高亮器钩子接口，允许宿主按行注入自定义语法着色。
 pub trait CodeHighlighter: Send + Sync + 'static {
-    /// 对第 `line_index` 行（0-based）的源码文本 `line` 返回高亮片段列表。
     fn highlight_line(&self, line_index: usize, line: &str) -> Vec<CodeHighlightSpan>;
 }
 
-/// 可克隆、可比较的外部词法高亮提供器封装。
 #[derive(Clone)]
 pub struct CodeHighlightProvider {
     inner: Arc<dyn CodeHighlighter>,
 }
 
 impl CodeHighlightProvider {
-    /// 从实现 [`CodeHighlighter`] 的类型构造高亮提供器。
     #[must_use]
     pub fn new<H: CodeHighlighter>(highlighter: H) -> Self {
         Self {
@@ -273,13 +241,11 @@ impl CodeHighlightProvider {
         }
     }
 
-    /// 从已共享的 `Arc<dyn CodeHighlighter>` 构造高亮提供器。
     #[must_use]
     pub fn from_arc(inner: Arc<dyn CodeHighlighter>) -> Self {
         Self { inner }
     }
 
-    /// 对指定行执行词法高亮。
     #[must_use]
     pub fn highlight_line(&self, line_index: usize, line: &str) -> Vec<CodeHighlightSpan> {
         self.inner.highlight_line(line_index, line)
@@ -300,7 +266,6 @@ impl PartialEq for CodeHighlightProvider {
     }
 }
 
-/// 内置多语言词法高亮器，支持 Rust/HLSL/GLSL/MSL/SPIR-V/JSON 与跨行 `/* */` 注释状态。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LanguageHighlighter {
     language: CodeLanguage,
@@ -308,7 +273,6 @@ pub struct LanguageHighlighter {
 }
 
 impl LanguageHighlighter {
-    /// 创建单行模式的多语言高亮器。
     #[must_use]
     pub fn new(language: CodeLanguage) -> Self {
         Self {
@@ -317,7 +281,6 @@ impl LanguageHighlighter {
         }
     }
 
-    /// 基于完整行切片预扫描跨行 `/* */` 注释状态并创建高亮器。
     #[must_use]
     pub fn from_lines<S: AsRef<str>>(language: CodeLanguage, lines: &[S]) -> Self {
         let line_in_block_comment = if matches!(
@@ -334,7 +297,6 @@ impl LanguageHighlighter {
         }
     }
 
-    /// 基于完整源码文本预扫描跨行 `/* */` 注释状态并创建高亮器。
     #[must_use]
     pub fn from_source(language: CodeLanguage, source: &str) -> Self {
         if matches!(
@@ -349,7 +311,6 @@ impl LanguageHighlighter {
         }
     }
 
-    /// 返回当前绑定的高亮语言。
     #[must_use]
     pub const fn language(&self) -> CodeLanguage {
         self.language
@@ -396,11 +357,9 @@ struct EditorSnapshot {
     source: String,
     cursor_line: usize,
     cursor_col: usize,
-    /// 快照对应的内容状态代际号（用于撤销/重做精准命中 `save_point`）。
     content_generation: u64,
 }
 
-/// `emit_laid_out` 阶段使用的内部可变软换行缓存载荷（保证布局宽度变化时仅重建一次，后续静帧零开销）。
 #[derive(Clone, Debug)]
 pub(crate) struct WrapRenderCacheInner {
     pub(crate) layout: SoftWrapLayout,
@@ -424,7 +383,6 @@ impl Default for WrapRenderCacheInner {
     }
 }
 
-/// 线程安全的内部可变软换行渲染缓存包装（实现 `Clone + Debug + Default + Send + Sync`）。
 #[derive(Debug, Default)]
 pub(crate) struct WrapRenderCache(std::sync::Mutex<WrapRenderCacheInner>);
 
@@ -454,72 +412,39 @@ impl WrapRenderCache {
     }
 }
 
-/// [`CodeEditorDesc`] 的交互状态。
 #[derive(Clone, Debug)]
 pub struct CodeEditorState {
-    /// 源码缓冲区。
     pub source: String,
-    /// 0-based 当前光标所在行。
     pub cursor_line: usize,
-    /// 0-based 当前光标所在列（按字符索引）。
     pub cursor_col: usize,
-    /// 可选选区 `(start_line, start_col)..(end_line, end_col)`。
     pub selection: Option<((usize, usize), (usize, usize))>,
-    /// 只读模式标志（为 `true` 时允许移动光标、选区复制与查找，禁止文本写入与撤回/重做）。
     pub read_only: bool,
-    /// 当前查找关键词。
     pub search_query: String,
-    /// 查找命中列表 `(line, start_col, end_col)`。
     pub search_matches: Vec<(usize, usize, usize)>,
-    /// 当前激活的查找命中索引。
     pub active_match: Option<usize>,
-    /// 惰性增量语法高亮状态缓存（随每次编辑自动从受影响行失效）。
     pub highlight_cache: SyntaxHighlightCache,
-    /// 当前 IME 预编辑组合文本。
     pub ime_preedit: Option<String>,
-    /// 当前 IME 预编辑光标字节区间 `(start, end)`。
     pub ime_cursor: Option<(usize, usize)>,
-    /// 垂直滚动偏移（逻辑像素）。
     pub scroll_y: f32,
-    /// 水平滚动偏移（逻辑像素）。
     pub scroll_x: f32,
-    /// 当前是否处于鼠标拖拽选区会话。
     pub drag_selecting: bool,
-    /// 行高（逻辑像素）。
     pub line_height: f32,
-    /// 字号（逻辑像素）。
     pub font_size: f32,
-    /// 局部缩放倍率（默认 `1.0`，钳制在 `0.5..=3.0`）。
     pub zoom: f32,
-    /// 拖拽选区起始锚点 `(line, col)`。
     pub drag_anchor: Option<(usize, usize)>,
-    /// 单调递增文本变更版本号（每次文本修改、撤销、重做自增，用于宿主零分配脏态检测）。
     pub revision: u64,
-    /// 连续纵向视觉行移动期间保留的目标视觉列（横向移动、点击或编辑时清空）。
     pub preferred_visual_col: Option<usize>,
-    /// 已同步的文档代际键（`None` 表示尚未绑定外部代际）。
     pub(crate) synced_source_epoch: Option<u64>,
-    /// 软换行边界尾亲和标记（`true` 表示光标停留在前一条视觉子行末尾）。
     pub(crate) cursor_wrap_end: bool,
-    /// 当前交互与导航方法复用的软换行折行策略（由 `sync_state` 同步，也可通过 [`Self::set_wrap_strategy`] 设置）。
     pub(crate) wrap_strategy: SoftWrapStrategy,
-    /// 软换行布局缓存（惰性构建与单行增量更新）。
     pub(crate) wrap_layout: Option<SoftWrapLayout>,
-    /// 缓存构建时对应的 `revision` 版本号。
     pub(crate) wrap_layout_revision: u64,
-    /// 缓存构建时对应的最大折行列数。
     pub(crate) wrap_layout_max_cols: usize,
-    /// 缓存构建时对应的软换行策略。
     pub(crate) wrap_layout_strategy: SoftWrapStrategy,
-    /// 全量构建/重建软换行缓存的累计次数（用于验证静帧与局部编辑零全量重建）。
     pub(crate) wrap_layout_build_count: u64,
-    /// 布局后渲染期内部可变软换行缓存（当布局实测宽度与描述符宽度不一致时避免每帧重建）。
     pub(crate) emit_wrap_cache: WrapRenderCache,
-    /// 当前缓冲区内容对应的唯一状态代际号（初始或文档重置为 `0`）。
     content_generation: u64,
-    /// 下一次新编辑分配的内容状态代际号（严格单调递增，确保分叉后永不与旧保存点碰撞）。
     next_content_generation: u64,
-    /// 上次保存点对应的内容状态代际号（`None` 表示保存点已因编辑分叉或栈裁剪失效）。
     saved_generation: Option<u64>,
     undo_stack: Vec<EditorSnapshot>,
     redo_stack: Vec<EditorSnapshot>,
@@ -597,7 +522,6 @@ impl PartialEq for CodeEditorState {
 }
 
 impl CodeEditorState {
-    /// 使用源码文本创建可编辑状态（默认 Rust 语法高亮）。
     #[must_use]
     pub fn new(source: impl Into<String>) -> Self {
         Self {
@@ -606,12 +530,10 @@ impl CodeEditorState {
         }
     }
 
-    /// 切换语法高亮语言（语言变更时自动失效增量缓存）。
     pub fn set_language(&mut self, language: SyntaxLanguage) {
         self.highlight_cache.set_language(language);
     }
 
-    /// 替换全部源码文本并重置光标、选区与语法高亮缓存（只读模式下不执行）。
     pub fn set_text(&mut self, text: impl Into<String>) -> bool {
         if self.read_only {
             return false;
@@ -629,7 +551,6 @@ impl CodeEditorState {
         true
     }
 
-    /// 失效软换行布局缓存（在整文档替换、撤销/重做或切换文档代际时调用）。
     pub(crate) fn invalidate_wrap_layout(&mut self) {
         self.wrap_layout = None;
         self.wrap_layout_max_cols = 0;
@@ -637,18 +558,15 @@ impl CodeEditorState {
         self.emit_wrap_cache.invalidate();
     }
 
-    /// 返回当前交互态使用的软换行折行策略。
     #[must_use]
     pub const fn wrap_strategy(&self) -> SoftWrapStrategy {
         self.wrap_strategy
     }
 
-    /// 更新当前交互态使用的软换行折行策略（供 9 个 `*_wrapped` 方法复用）。
     pub fn set_wrap_strategy(&mut self, strategy: SoftWrapStrategy) {
         self.wrap_strategy = strategy;
     }
 
-    /// 获取或按需构建/重建软换行布局缓存（缓存键 `(revision, max_cols, strategy)` 任一变化时更新，无 `.expect`）。
     pub fn ensure_wrap_layout(
         &mut self,
         max_cols: usize,
@@ -680,7 +598,6 @@ impl CodeEditorState {
         layout
     }
 
-    /// 在不可变渲染路径（`emit_laid_out`）中按需复用或刷新内部可变软换行缓存（缓存键 `(revision, max_cols, strategy)`）。
     pub(crate) fn ensure_emit_wrap_cache(
         &self,
         max_cols: usize,
@@ -703,7 +620,6 @@ impl CodeEditorState {
         guard
     }
 
-    /// 返回当前已缓存的软换行布局（不触发重建）。
     #[must_use]
     pub fn cached_wrap_layout(&self) -> Option<&SoftWrapLayout> {
         if self.wrap_layout_revision == self.revision {
@@ -713,14 +629,12 @@ impl CodeEditorState {
         }
     }
 
-    /// 返回累计全量构建/重建软换行缓存的次数（含主缓存与渲染期内部缓存，用于静帧零重建校验）。
     #[must_use]
     pub fn wrap_layout_build_count(&self) -> u64 {
         self.wrap_layout_build_count
             .saturating_add(self.emit_wrap_cache.lock_inner().build_count)
     }
 
-    /// 单行编辑后若已有同步的软换行缓存，直接原地局部重折行并推进缓存版本号。
     pub(crate) fn incremental_update_wrap_line(&mut self, logical_line: usize) {
         let line_count = self.line_count();
         let line_owned = self.line_str(logical_line).unwrap_or("").to_owned();
@@ -741,7 +655,6 @@ impl CodeEditorState {
         }
     }
 
-    /// 跨行插入、删除或选区替换后若已有同步的软换行缓存，通过 `replace_lines` 局部重算并推进缓存版本号。
     pub(crate) fn incremental_replace_wrap_lines(
         &mut self,
         start_line: usize,
@@ -772,7 +685,6 @@ impl CodeEditorState {
         }
     }
 
-    /// 文档代际键（`source_epoch`）变更时原子重置文本缓冲、版本号、撤销/重做栈、选区与 IME 状态。
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn reset_for_source_epoch(
         &mut self,
@@ -822,20 +734,14 @@ impl CodeEditorState {
         self.synced_source_epoch = Some(epoch);
     }
 
-    /// 切换只读/可编辑模式（保持滚动偏移、光标位置、选区、撤销栈与保存点状态完全连续）。
     pub fn set_read_only(&mut self, read_only: bool) {
         self.read_only = read_only;
     }
 
-    /// 将当前缓冲区内容代际标记为已保存（`save_point`）。
-    ///
-    /// 后续通过 `undo()` / `redo()` 回到该保存点时 [`Self::is_dirty`] 自动归零；
-    /// 若在撤销后产生新编辑分叉覆盖该保存点，则保存点失效并持续保持 `is_dirty() == true`。
     pub fn mark_saved(&mut self) {
         self.saved_generation = Some(self.content_generation);
     }
 
-    /// 返回当前缓冲区是否存在相对上次保存点未保存的变更。
     #[must_use]
     pub const fn is_dirty(&self) -> bool {
         match self.saved_generation {
@@ -844,19 +750,16 @@ impl CodeEditorState {
         }
     }
 
-    /// 返回当前缓冲区内容对应的状态代际号。
     #[must_use]
     pub const fn content_generation(&self) -> u64 {
         self.content_generation
     }
 
-    /// 返回当前仍可达的保存点代际号（若已因编辑分叉或撤销栈容量裁剪而不可达则返回 `None`）。
     #[must_use]
     pub const fn save_point_generation(&self) -> Option<u64> {
         self.saved_generation
     }
 
-    /// 在外部只读数据源整体替换后重置保存点为洁净态。
     pub(crate) fn reset_save_point_clean(&mut self) {
         self.content_generation = 0;
         self.next_content_generation = 1;
@@ -865,7 +768,6 @@ impl CodeEditorState {
         self.redo_stack.clear();
     }
 
-    /// 返回源码总行数（空源码计为 1 行，零堆分配）。
     #[must_use]
     pub fn line_count(&self) -> usize {
         if self.source.is_empty() {
@@ -880,7 +782,6 @@ impl CodeEditorState {
         }
     }
 
-    /// 按 0-based 行号获取单行切片（越界返回 `None`，零堆分配）。
     #[must_use]
     pub fn line_str(&self, line: usize) -> Option<&str> {
         if self.source.is_empty() {
@@ -890,7 +791,6 @@ impl CodeEditorState {
         }
     }
 
-    /// 按行切分源码（空源码返回单空行）。
     fn split_lines(&self) -> Vec<&str> {
         if self.source.is_empty() {
             vec![""]
@@ -953,7 +853,6 @@ impl CodeEditorState {
         CODE_EDITOR_TEXT_GAP_X * self.effective_zoom()
     }
 
-    /// 将屏幕指针坐标命中测试为 `(line, char_col)`（正确处理滚动偏移、制表符与 CJK 宽字符）。
     #[must_use]
     pub fn hit_test_line_col(&self, rect: Rect, pos: Vec2) -> (usize, usize) {
         let digits = (self.line_count().max(1).ilog10() as usize + 1).max(3);
@@ -970,7 +869,6 @@ impl CodeEditorState {
         self.hit_test_line_col_with_gutter(rect, pos, gutter_w)
     }
 
-    /// 按显式行号槽宽度将屏幕指针坐标命中测试为 `(line, char_col)`（供 `start_line`/`min_gutter_digits` 等扩展槽宽复用）。
     #[must_use]
     pub(crate) fn hit_test_line_col_with_gutter(
         &self,
@@ -1030,7 +928,6 @@ impl CodeEditorState {
     ) -> bool {
         let mut evicted_saved = false;
         stack.push(snapshot);
-        // 双重上限裁剪：同时约束快照条数与累计源码字节数（始终至少保留最新 1 条）。
         while stack.len() > CODE_EDITOR_MAX_UNDO_SNAPSHOTS {
             let removed = stack.remove(0);
             if saved_generation == Some(removed.content_generation) {
@@ -1086,7 +983,6 @@ impl CodeEditorState {
         }
     }
 
-    /// 将光标移动至指定 `(line, col)`（自动钳制至合法范围），可选扩展选区。
     pub fn move_cursor_to(&mut self, line: usize, col: usize, extend_selection: bool) {
         let prev = (self.cursor_line, self.cursor_col);
         let clamped_line = line.min(self.line_count().saturating_sub(1));
@@ -1098,7 +994,6 @@ impl CodeEditorState {
         self.update_selection(prev, extend_selection);
     }
 
-    /// 选中 `(line, col)` 所在的词元（标识符/空白/标点分段，供双击选词使用）。
     pub fn select_word_at(&mut self, line: usize, col: usize) {
         let clamped_line = line.min(self.line_count().saturating_sub(1));
         let chars: Vec<char> = self
@@ -1138,7 +1033,6 @@ impl CodeEditorState {
         };
     }
 
-    /// 选中整行文本（供三击选行使用）。
     pub fn select_line(&mut self, line: usize) {
         let count = self.line_count();
         let clamped_line = line.min(count.saturating_sub(1));
@@ -1158,7 +1052,6 @@ impl CodeEditorState {
         }
     }
 
-    /// 全选整个源码缓冲区。
     pub fn select_all(&mut self) {
         let last_line = self.line_count().saturating_sub(1);
         let last_col = self.line_str(last_line).map_or(0, Self::line_char_len);
@@ -1171,10 +1064,8 @@ impl CodeEditorState {
         };
     }
 
-    /// 光标向左移动一列（行首自动回退至上一行末尾）。
     pub fn move_left(&mut self, extend_selection: bool) {
         let prev = (self.cursor_line, self.cursor_col);
-        // 先取出回绕目标行的长度，结束对 `self.source` 的不可变借用，再修改光标。
         let wrap_target = if self.cursor_col == 0 && self.cursor_line > 0 {
             let target = (self.cursor_line - 1).min(self.line_count().saturating_sub(1));
             self.line_str(target)
@@ -1193,7 +1084,6 @@ impl CodeEditorState {
         self.update_selection(prev, extend_selection);
     }
 
-    /// 光标向右移动一列（行尾自动步入下一行行首）。
     pub fn move_right(&mut self, extend_selection: bool) {
         let prev = (self.cursor_line, self.cursor_col);
         let line_count = self.line_count();
@@ -1211,7 +1101,6 @@ impl CodeEditorState {
         self.update_selection(prev, extend_selection);
     }
 
-    /// 光标向上移动一行（列号自动钳制至目标行长度）。
     pub fn move_up(&mut self, extend_selection: bool) {
         let prev = (self.cursor_line, self.cursor_col);
         if self.cursor_line > 0 {
@@ -1223,7 +1112,6 @@ impl CodeEditorState {
         self.update_selection(prev, extend_selection);
     }
 
-    /// 光标向下移动一行（列号自动钳制至目标行长度）。
     pub fn move_down(&mut self, extend_selection: bool) {
         let prev = (self.cursor_line, self.cursor_col);
         let next_line = self.cursor_line.saturating_add(1);
@@ -1234,7 +1122,6 @@ impl CodeEditorState {
         self.update_selection(prev, extend_selection);
     }
 
-    /// 移动至当前行首。
     pub fn move_line_start(&mut self, extend_selection: bool) {
         let prev = (self.cursor_line, self.cursor_col);
         self.cursor_col = 0;
@@ -1243,7 +1130,6 @@ impl CodeEditorState {
         self.update_selection(prev, extend_selection);
     }
 
-    /// 移动至当前行尾。
     pub fn move_line_end(&mut self, extend_selection: bool) {
         let prev = (self.cursor_line, self.cursor_col);
         self.cursor_col = self
@@ -1254,7 +1140,6 @@ impl CodeEditorState {
         self.update_selection(prev, extend_selection);
     }
 
-    /// 向上翻页并同步滚动视口。
     pub fn page_up(&mut self, viewport_height: f32, extend_selection: bool) {
         let line_h = self.effective_line_height_for_rect(viewport_height);
         let pad_y = self.effective_padding_y();
@@ -1270,7 +1155,6 @@ impl CodeEditorState {
         self.scroll_y = (base_sy - page_lines as f32 * line_h).max(0.0);
     }
 
-    /// 向下翻页并同步滚动视口。
     pub fn page_down(&mut self, viewport_height: f32, extend_selection: bool) {
         let line_h = self.effective_line_height_for_rect(viewport_height);
         let pad_y = self.effective_padding_y();
@@ -1288,7 +1172,6 @@ impl CodeEditorState {
         self.scroll_y = (base_sy + page_lines as f32 * line_h).clamp(0.0, max_scroll);
     }
 
-    /// 按行数增量垂直滚动视口（正数向下滚，负数向上滚）。
     pub fn scroll_by_lines(&mut self, delta_lines: f32, viewport_height: f32) {
         if !delta_lines.is_finite() {
             return;
@@ -1305,7 +1188,6 @@ impl CodeEditorState {
         self.scroll_y = (base + delta_lines * line_h).clamp(0.0, max_scroll);
     }
 
-    /// 按逻辑像素增量水平滚动视口。
     pub fn scroll_by_x(&mut self, delta_x: f32) {
         if !delta_x.is_finite() {
             return;
@@ -1318,7 +1200,6 @@ impl CodeEditorState {
         self.scroll_x = (base + delta_x).max(0.0);
     }
 
-    /// 调整垂直与水平滚动偏移以确保当前光标处于视口可见范围内。
     pub fn ensure_cursor_visible(&mut self, viewport: Rect) {
         let digits = (self.line_count().max(1).ilog10() as usize + 1).max(3);
         let natural = gutter_width_for_digits_zoomed(
@@ -1334,7 +1215,6 @@ impl CodeEditorState {
         self.ensure_cursor_visible_with_gutter(viewport, gutter_w);
     }
 
-    /// 按显式行号槽宽度调整垂直与水平滚动偏移，确保光标处于可见文本区内。
     pub(crate) fn ensure_cursor_visible_with_gutter(&mut self, viewport: Rect, gutter_w: f32) {
         let zoom = self.effective_zoom();
         let line_h = self.effective_line_height_for_rect(viewport.height());
@@ -1366,7 +1246,6 @@ impl CodeEditorState {
         }
     }
 
-    /// 软换行模式下按视觉行命中测试屏幕坐标，返回 `(logical_line, char_col, trailing_affinity)`。
     #[must_use]
     pub fn hit_test_wrapped_with_gutter(
         &mut self,
@@ -1426,7 +1305,6 @@ impl CodeEditorState {
         (logical_line, sub.char_end, !is_last_sub)
     }
 
-    /// 软换行模式下按视觉行向上移动一行，并保持 `preferred_visual_col`。
     pub fn move_up_wrapped(&mut self, max_cols: usize, extend_selection: bool) {
         let prev = (self.cursor_line, self.cursor_col);
         self.ensure_wrap_layout(max_cols, self.wrap_strategy);
@@ -1469,7 +1347,6 @@ impl CodeEditorState {
         self.update_selection(prev, extend_selection);
     }
 
-    /// 软换行模式下按视觉行向下移动一行，并保持 `preferred_visual_col`。
     pub fn move_down_wrapped(&mut self, max_cols: usize, extend_selection: bool) {
         let prev = (self.cursor_line, self.cursor_col);
         self.ensure_wrap_layout(max_cols, self.wrap_strategy);
@@ -1513,7 +1390,6 @@ impl CodeEditorState {
         self.update_selection(prev, extend_selection);
     }
 
-    /// 软换行模式两段式 `Home`：首次跳当前视觉子行首，已在子行首时跳逻辑行首。
     pub fn move_line_start_wrapped(&mut self, max_cols: usize, extend_selection: bool) {
         let prev = (self.cursor_line, self.cursor_col);
         self.ensure_wrap_layout(max_cols, self.wrap_strategy);
@@ -1538,7 +1414,6 @@ impl CodeEditorState {
         self.update_selection(prev, extend_selection);
     }
 
-    /// 软换行模式两段式 `End`：首次跳当前视觉子行尾，已在子行尾时跳逻辑行尾。
     pub fn move_line_end_wrapped(&mut self, max_cols: usize, extend_selection: bool) {
         let prev = (self.cursor_line, self.cursor_col);
         self.ensure_wrap_layout(max_cols, self.wrap_strategy);
@@ -1575,7 +1450,6 @@ impl CodeEditorState {
         self.update_selection(prev, extend_selection);
     }
 
-    /// 软换行模式下按视觉行向上翻页并同步滚动视口（保持 `preferred_visual_col`）。
     pub fn page_up_wrapped(
         &mut self,
         viewport_height: f32,
@@ -1630,7 +1504,6 @@ impl CodeEditorState {
         self.scroll_x = 0.0;
     }
 
-    /// 软换行模式下按视觉行向下翻页并同步滚动视口（保持 `preferred_visual_col`）。
     pub fn page_down_wrapped(
         &mut self,
         viewport_height: f32,
@@ -1694,7 +1567,6 @@ impl CodeEditorState {
         self.scroll_x = 0.0;
     }
 
-    /// 软换行模式下按视觉行增量垂直滚动视口并锁定水平滚动为 0。
     pub fn scroll_by_lines_wrapped(
         &mut self,
         delta_lines: f32,
@@ -1723,7 +1595,6 @@ impl CodeEditorState {
         self.scroll_y = (base + delta_lines * line_h).clamp(0.0, max_scroll);
     }
 
-    /// 软换行模式下基于光标所在视觉行纵坐标调整垂直滚动偏移，并锁定 `scroll_x = 0.0`。
     pub fn ensure_cursor_visible_wrapped(&mut self, viewport: Rect, max_cols: usize) {
         self.scroll_x = 0.0;
         self.ensure_wrap_layout(max_cols, self.wrap_strategy);
@@ -1766,7 +1637,6 @@ impl CodeEditorState {
         }
     }
 
-    /// 提取当前选区内的文本（支持单行与跨行选区，用于复制到剪贴板）。
     #[must_use]
     #[expect(
         clippy::string_slice,
@@ -1783,7 +1653,6 @@ impl CodeEditorState {
         Some(self.source[start_byte..end_byte].to_owned())
     }
 
-    /// 剪切当前选区内的文本（只读模式或无选区时返回 `None`）。
     pub fn cut_selected_text(&mut self) -> Option<String> {
         if self.read_only {
             return None;
@@ -1793,7 +1662,6 @@ impl CodeEditorState {
         Some(text)
     }
 
-    /// 在当前光标处插入文本（只读模式下拒绝修改并返回 `false`）。
     pub fn insert_text(&mut self, text: &str) -> bool {
         if self.read_only || text.is_empty() {
             return false;
@@ -1838,7 +1706,6 @@ impl CodeEditorState {
         true
     }
 
-    /// 删除选区或光标前一个字符（只读模式下拒绝修改并返回 `false`）。
     #[expect(
         clippy::string_slice,
         reason = "end_byte and prev_char_byte are verified UTF-8 char boundaries"
@@ -1901,7 +1768,6 @@ impl CodeEditorState {
         true
     }
 
-    /// 删除选区或光标后一个字符（只读模式下拒绝修改并返回 `false`）。
     #[expect(
         clippy::string_slice,
         reason = "start_byte is a verified UTF-8 char boundary"
@@ -1953,12 +1819,10 @@ impl CodeEditorState {
         true
     }
 
-    /// 删除选区或光标后一个字符（只读模式下拒绝修改并返回 `false`）。
     pub fn delete_forward(&mut self) -> bool {
         self.delete()
     }
 
-    /// 更新 IME 预编辑文本与光标区间（只读模式下拒绝并返回 `false`）。
     pub fn set_ime_preedit(
         &mut self,
         text: impl Into<String>,
@@ -1981,7 +1845,6 @@ impl CodeEditorState {
         changed
     }
 
-    /// 提交 IME 组合文本并清空预编辑状态（只读模式下拒绝并返回 `false`）。
     pub fn commit_ime(&mut self, text: &str) -> bool {
         if self.read_only {
             return false;
@@ -1995,12 +1858,10 @@ impl CodeEditorState {
         had_preedit || inserted
     }
 
-    /// 取消当前 IME 预编辑组合。
     pub fn cancel_ime(&mut self) -> bool {
         self.ime_preedit.take().is_some() | self.ime_cursor.take().is_some()
     }
 
-    /// 撤回上一步编辑操作（只读模式下不执行）。
     pub fn undo(&mut self) -> bool {
         if self.read_only {
             return false;
@@ -2034,7 +1895,6 @@ impl CodeEditorState {
         true
     }
 
-    /// 重做最近一次被撤回的操作（只读模式下不执行）。
     pub fn redo(&mut self) -> bool {
         if self.read_only {
             return false;
@@ -2068,7 +1928,6 @@ impl CodeEditorState {
         true
     }
 
-    /// 在源码中执行行内查找（大小写不敏感），高亮并跳转至首个命中项，返回总命中数。
     #[expect(
         clippy::string_slice,
         reason = "search_from and match_byte come from str::find on lower_line"
@@ -2099,7 +1958,6 @@ impl CodeEditorState {
         self.search_matches.len()
     }
 
-    /// 跳转到下一处查找命中项（循环）。
     pub fn find_next(&mut self) -> Option<(usize, usize, usize)> {
         if self.search_matches.is_empty() {
             return None;
@@ -2111,7 +1969,6 @@ impl CodeEditorState {
         self.search_matches.get(next).copied()
     }
 
-    /// 跳转到上一处查找命中项（循环）。
     pub fn find_prev(&mut self) -> Option<(usize, usize, usize)> {
         if self.search_matches.is_empty() {
             return None;
@@ -2124,7 +1981,6 @@ impl CodeEditorState {
         self.search_matches.get(prev).copied()
     }
 
-    /// 清空查找高亮状态。
     pub fn clear_find(&mut self) {
         self.search_query.clear();
         self.search_matches.clear();
@@ -2140,7 +1996,6 @@ impl CodeEditorState {
         }
     }
 
-    /// 使用内部 [`SyntaxHighlightCache`] 增量高亮指定可见行并写入 `out`。
     pub fn highlight_visible_line(&mut self, line_idx: usize, out: &mut Vec<SyntaxSpan>) {
         let lines: Vec<String> = self
             .split_lines()
@@ -2151,7 +2006,6 @@ impl CodeEditorState {
             .highlight_visible_line(&lines, line_idx, out);
     }
 
-    /// 使用统一多语言状态机按跨行状态高亮每一行。
     #[must_use]
     pub fn highlight_spans(&self) -> Vec<Vec<CodeSpan>> {
         let lang = self.highlight_cache.language();
@@ -2165,7 +2019,6 @@ impl CodeEditorState {
         all
     }
 
-    /// 若光标处为括号，则在 `(cursor_line, cursor_col)` 周围按 UTF-8 字符列查找匹配的 `()`、`[]` 或 `{}`。
     #[must_use]
     pub fn find_matching_bracket(&self) -> Option<(usize, usize)> {
         let lines = self.split_lines();
@@ -2227,7 +2080,6 @@ impl CodeEditorState {
         None
     }
 
-    /// 从当前交互状态构造渲染描述符。
     #[must_use]
     pub fn to_desc(&self, rect: Rect) -> CodeEditorDesc {
         let lines: Vec<String> = self
@@ -2262,77 +2114,43 @@ impl CodeEditorState {
     }
 }
 
-/// [`CodeEditor`] 描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CodeEditorDesc {
-    /// 边界矩形。
     pub rect: Rect,
-    /// 总行数。
     pub line_count: usize,
-    /// 0-based 当前光标行。
     pub cursor_line: usize,
-    /// 0-based 当前光标列。
     pub cursor_col: usize,
-    /// 用于语法显示的可选行切片。
     pub lines: Vec<String>,
-    /// 语法高亮语言（默认 [`SyntaxLanguage::Rust`]）。
     pub language: SyntaxLanguage,
-    /// `cursor_line` 上可选的单行选区字符列范围 `(start_col, end_col)`。
     pub selection: Option<(usize, usize)>,
-    /// 可选的单行或跨行完整选区 `((start_line, start_col), (end_line, end_col))`。
     pub selection_range: Option<((usize, usize), (usize, usize))>,
-    /// 可选的待高亮匹配括号坐标 `(line, col)`。
     pub matching_bracket: Option<(usize, usize)>,
-    /// 是否处于只读模式。
     pub read_only: bool,
-    /// 等宽软换行模式（非 [`SoftWrapMode::Off`] 时锁定水平滚动并隐藏水平滚动条）。
     pub wrap_mode: SoftWrapMode,
-    /// 文档代际键（同代际静帧零覆写 `state.source`；变更时原子重置缓冲、版本号、撤销栈与选区）。
     pub source_epoch: u64,
-    /// 与 `source_epoch` 配套的共享初始源码切片（避免每帧 `Vec<String>` 克隆与重拼）。
     pub initial_source: Option<Arc<str>>,
-    /// 当前查找命中总数。
     pub search_match_count: usize,
-    /// 当前查找命中区间列表 `(line, start_col, end_col)`。
     pub search_matches: Vec<(usize, usize, usize)>,
-    /// 当前激活查找命中索引。
     pub active_match: Option<usize>,
-    /// 是否由宿主显式通过 [`Self::with_search_matches`] 注入了外部查找结果（区分未传参 vs 显式清空）。
     pub(crate) search_matches_explicit: bool,
-    /// 当前 IME 预编辑组合文本。
     pub ime_preedit: Option<String>,
-    /// 当前 IME 预编辑光标字节区间。
     pub ime_cursor: Option<(usize, usize)>,
-    /// 正文字号（逻辑像素）。
     pub font_size: f32,
-    /// 行高（逻辑像素）。
     pub line_height: f32,
-    /// 局部缩放倍率（默认 `1.0`，钳制在 `0.5..=3.0`）。
     pub zoom: f32,
-    /// 是否由调用方显式指定过行高（未显式设置时调整字号自动派生行高）。
     line_height_explicit: bool,
-    /// 需要高亮条带标注的 0-based 行号列表（诊断/指令高亮）。
     pub highlight_lines: Vec<usize>,
-    /// 可选的外部词法高亮提供器。
     pub highlighter: Option<CodeHighlightProvider>,
-    /// 可选的外部按行预高亮片段（与 `lines` 逐行对齐；仅在 `read_only == true` 时生效）。
     pub prehighlighted_spans: Option<Vec<Vec<CodeHighlightSpan>>>,
-    /// 水平/垂直滚动偏移量。
     pub scroll: Vec2,
-    /// 起始显示行号（1-based，默认 `1`；未提供 `line_numbers` 时按 `start_line + line_idx` 递增）。
     pub start_line: usize,
-    /// 可选的显式行号映射序列（`Some(n)` 渲染行号 `n`，`None` 留空供软换行续行）。
     pub line_numbers: Option<Vec<Option<usize>>>,
-    /// 行号槽最小保留位数（默认 `3`）。
     pub min_gutter_digits: usize,
-    /// 无障碍标签。
     pub label: String,
-    /// 基础 z-index。
     pub z: u16,
 }
 
 impl CodeEditorDesc {
-    /// 创建代码编辑器描述符。
     #[must_use]
     pub fn new(rect: Rect, line_count: usize, cursor_line: usize) -> Self {
         Self {
@@ -2371,21 +2189,18 @@ impl CodeEditorDesc {
         }
     }
 
-    /// 设置语法高亮语言。
     #[must_use]
     pub fn with_language(mut self, language: impl Into<SyntaxLanguage>) -> Self {
         self.language = language.into();
         self
     }
 
-    /// 通过语言标签字符串（如 `"rust"`、`"hlsl"`、`"ts"`）设置语法高亮语言。
     #[must_use]
     pub fn with_language_tag(mut self, tag: &str) -> Self {
         self.language = SyntaxLanguage::from_tag(tag);
         self
     }
 
-    /// 附加源码行到描述符。
     #[must_use]
     pub fn with_lines(mut self, lines: Vec<String>) -> Self {
         self.line_count = lines.len().max(1);
@@ -2393,21 +2208,18 @@ impl CodeEditorDesc {
         self
     }
 
-    /// 附加光标列位置。
     #[must_use]
     pub fn with_cursor_col(mut self, col: usize) -> Self {
         self.cursor_col = col;
         self
     }
 
-    /// 附加单行活动选区范围。
     #[must_use]
     pub fn with_selection(mut self, selection: Option<(usize, usize)>) -> Self {
         self.selection = selection;
         self
     }
 
-    /// 附加完整跨行选区范围。
     #[must_use]
     pub fn with_selection_range(
         mut self,
@@ -2417,35 +2229,30 @@ impl CodeEditorDesc {
         self
     }
 
-    /// 附加匹配括号坐标。
     #[must_use]
     pub fn with_matching_bracket(mut self, bracket: Option<(usize, usize)>) -> Self {
         self.matching_bracket = bracket;
         self
     }
 
-    /// 设置只读模式。
     #[must_use]
     pub fn with_read_only(mut self, read_only: bool) -> Self {
         self.read_only = read_only;
         self
     }
 
-    /// 设置等宽软换行模式（关闭 / 按字素 / 按词）。
     #[must_use]
     pub fn with_wrap_mode(mut self, wrap_mode: SoftWrapMode) -> Self {
         self.wrap_mode = wrap_mode;
         self
     }
 
-    /// 设置文档代际键（配合 [`Self::with_initial_source`] 实现同代际零覆写与跨文档原子重置）。
     #[must_use]
     pub fn with_source_epoch(mut self, source_epoch: u64) -> Self {
         self.source_epoch = source_epoch;
         self
     }
 
-    /// 设置与 `source_epoch` 配套的共享初始源码。
     #[must_use]
     pub fn with_initial_source(mut self, source: impl Into<Arc<str>>) -> Self {
         let arc: Arc<str> = source.into();
@@ -2458,7 +2265,6 @@ impl CodeEditorDesc {
         self
     }
 
-    /// 附加行内查找命中列表及当前激活项索引。
     #[must_use]
     pub fn with_search_matches(
         mut self,
@@ -2472,14 +2278,12 @@ impl CodeEditorDesc {
         self
     }
 
-    /// 设置当前激活的查找命中索引。
     #[must_use]
     pub fn with_active_match(mut self, active_match: Option<usize>) -> Self {
         self.active_match = active_match;
         self
     }
 
-    /// 附加 IME 预编辑组合文本与光标区间。
     #[must_use]
     pub fn with_ime_preedit(
         mut self,
@@ -2491,7 +2295,6 @@ impl CodeEditorDesc {
         self
     }
 
-    /// 设置正文字号；若尚未显式调用 [`Self::with_line_height`]，按默认行高比自动派生行高。
     #[must_use]
     pub fn with_font_size(mut self, font_size: f32) -> Self {
         self.font_size = font_size;
@@ -2501,7 +2304,6 @@ impl CodeEditorDesc {
         self
     }
 
-    /// 设置行高（显式覆盖自动派生行高）。
     #[must_use]
     pub fn with_line_height(mut self, line_height: f32) -> Self {
         self.line_height = line_height;
@@ -2509,20 +2311,17 @@ impl CodeEditorDesc {
         self
     }
 
-    /// 设置局部缩放倍率（非有限值回退 `1.0`，钳制到 `0.5..=3.0`）。
     #[must_use]
     pub fn with_zoom(mut self, zoom: f32) -> Self {
         self.zoom = sanitize_widget_zoom(zoom);
         self
     }
 
-    /// 返回归一化后的有效局部缩放倍率。
     #[must_use]
     pub fn effective_zoom(&self) -> f32 {
         sanitize_widget_zoom(self.zoom)
     }
 
-    /// 返回按局部缩放倍率联动后的有效正文字号（逻辑像素）。
     #[must_use]
     pub fn effective_font_size(&self) -> f32 {
         let base = if self.font_size.is_finite() && self.font_size > 0.0 {
@@ -2533,7 +2332,6 @@ impl CodeEditorDesc {
         base * self.effective_zoom()
     }
 
-    /// 返回按局部缩放倍率联动后的未钳制行高（逻辑像素）。
     #[must_use]
     pub fn effective_line_height_unclamped(&self) -> f32 {
         let base = if self.line_height.is_finite() && self.line_height > 0.0 {
@@ -2544,99 +2342,84 @@ impl CodeEditorDesc {
         base * self.effective_zoom()
     }
 
-    /// 返回在给定矩形高度下钳制后的有效行高（逻辑像素）。
     #[must_use]
     pub fn effective_line_height_for_rect(&self, rect_height: f32) -> f32 {
         effective_line_height(self.effective_line_height_unclamped(), rect_height)
     }
 
-    /// 返回按局部缩放倍率联动后的垂直内边距（逻辑像素）。
     #[must_use]
     pub fn effective_padding_y(&self) -> f32 {
         CODE_EDITOR_PADDING_Y * self.effective_zoom()
     }
 
-    /// 返回按局部缩放倍率联动后的行号槽到代码首列间距（逻辑像素）。
     #[must_use]
     pub fn effective_text_gap_x(&self) -> f32 {
         CODE_EDITOR_TEXT_GAP_X * self.effective_zoom()
     }
 
-    /// 返回按局部缩放倍率联动后的容器圆角半径（逻辑像素）。
     #[must_use]
     pub fn effective_border_radius(&self) -> f32 {
         EDITOR_RADIUS * self.effective_zoom()
     }
 
-    /// 返回按局部缩放倍率联动后的有效行号字号（逻辑像素）。
     #[must_use]
     pub fn effective_line_number_font_size(&self) -> f32 {
         let z = self.effective_zoom();
         (self.effective_font_size() - 1.0 * z).max(5.0)
     }
 
-    /// 返回按局部缩放倍率联动后的水平裁剪内缩距离（逻辑像素）。
     #[must_use]
     pub fn effective_clip_inset(&self) -> f32 {
         4.0 * self.effective_zoom()
     }
 
-    /// 附加需要高亮条带标注的 0-based 行号列表（诊断/指令高亮）。
     #[must_use]
     pub fn with_highlight_lines(mut self, highlight_lines: Vec<usize>) -> Self {
         self.highlight_lines = highlight_lines;
         self
     }
 
-    /// 附加外部词法高亮提供器。
     #[must_use]
     pub fn with_highlighter(mut self, highlighter: CodeHighlightProvider) -> Self {
         self.highlighter = Some(highlighter);
         self
     }
 
-    /// 附加与 `lines` 逐行对齐的外部预高亮片段（仅在只读模式下启用免重拼与预高亮渲染路径）。
     #[must_use]
     pub fn with_prehighlighted_spans(mut self, spans: Vec<Vec<CodeHighlightSpan>>) -> Self {
         self.prehighlighted_spans = Some(spans);
         self
     }
 
-    /// 返回当前描述符是否启用只读外部预高亮可见切片快速路径。
     #[must_use]
     pub(crate) fn uses_read_only_prehighlighted_slice(&self) -> bool {
         self.read_only && self.prehighlighted_spans.is_some() && !self.lines.is_empty()
     }
 
-    /// 设置滚动偏移量。
     #[must_use]
     pub fn with_scroll(mut self, scroll: Vec2) -> Self {
         self.scroll = scroll;
         self
     }
 
-    /// 设置起始显示行号（1-based，最小为 `1`）。
     #[must_use]
     pub fn with_start_line(mut self, start_line: usize) -> Self {
         self.start_line = start_line.max(1);
         self
     }
 
-    /// 设置显式行号映射序列（`Some(n)` 渲染行号，`None` 留空供软换行续行）。
     #[must_use]
     pub fn with_line_numbers(mut self, line_numbers: Vec<Option<usize>>) -> Self {
         self.line_numbers = Some(line_numbers);
         self
     }
 
-    /// 设置行号槽最小保留位数（最小为 `1`）。
     #[must_use]
     pub fn with_min_gutter_digits(mut self, min_gutter_digits: usize) -> Self {
         self.min_gutter_digits = min_gutter_digits.max(1);
         self
     }
 
-    /// 返回指定 0-based 行应显示的行号（`None` 表示续行留空）。
     #[must_use]
     pub fn display_line_number(&self, line_idx: usize) -> Option<usize> {
         if let Some(numbers) = &self.line_numbers {
@@ -2646,7 +2429,6 @@ impl CodeEditorDesc {
         }
     }
 
-    /// 计算行号槽所需的十进制位数（取 `min_gutter_digits` 与最大可见/声明行号位数的较大值）。
     #[must_use]
     pub fn gutter_digits(&self, total_lines: usize) -> usize {
         let max_num = if let Some(numbers) = &self.line_numbers {
@@ -2660,13 +2442,11 @@ impl CodeEditorDesc {
         num_digits.max(self.min_gutter_digits.max(1))
     }
 
-    /// 返回当前是否应显示水平滚动条（软换行开启时强制隐藏水平滚动条）。
     #[must_use]
     pub const fn shows_horizontal_scrollbar(&self) -> bool {
         !self.wrap_mode.is_enabled()
     }
 
-    /// 计算当前视口在软换行模式下可用的最大等宽列数（直接委托无状态纯函数，严格预留 2 列防右溢边距，保底 1 列）。
     #[must_use]
     pub fn effective_wrap_max_cols(&self, rect_width: f32, total_lines: usize) -> usize {
         compute_code_editor_wrap_max_cols(
@@ -2677,7 +2457,6 @@ impl CodeEditorDesc {
         )
     }
 
-    /// 按当前描述符的行号规则与局部缩放倍率计算钳制后的有效行号槽宽度。
     #[must_use]
     pub fn effective_gutter_width(&self, rect_width: f32, total_lines: usize) -> f32 {
         let natural = gutter_width_for_digits_zoomed(
@@ -2693,19 +2472,14 @@ impl CodeEditorDesc {
     }
 }
 
-/// 单行代码经真实等宽塑形后提取的列 X 查找表（仅用于帧内渲染覆盖层对齐，不存入交互状态）。
 #[derive(Clone, Debug)]
 pub(crate) struct ShapedLineLayout {
-    /// 原始行各字符列 `0..=char_len` 相对 `line_origin_x` 的实测逻辑 X 偏移。
     pub char_x: Vec<f32>,
-    /// 该行实测等宽单列步进（逻辑像素）。
     pub col_advance: f32,
-    /// 若该行含活动 IME 预编辑，记录 `(preedit_start_x, ime_caret_x, preedit_end_x)`。
     pub ime_x: Option<(f32, f32, f32)>,
 }
 
 impl ShapedLineLayout {
-    /// 查询指定字符列相对 `line_origin_x` 的实测逻辑 X 偏移。
     #[must_use]
     pub fn x_for_col(&self, col: usize) -> f32 {
         if let Some(&x) = self.char_x.get(col) {
@@ -2717,7 +2491,6 @@ impl ShapedLineLayout {
     }
 }
 
-/// 发射固定形状的代码编辑器（背景 + 行号槽 + 当前行 + 选区 + 括号 + 光标 + 焦点环 = 7 个固定基础槽位）。
 #[must_use]
 pub fn emit_code_editor(
     node: u64,
@@ -2728,7 +2501,6 @@ pub fn emit_code_editor(
     render_code_editor_with_blink(node, desc, state, label_glyphs, true)
 }
 
-/// 发射代码编辑器图元并接入运行时光标闪烁相位。
 pub fn render_code_editor_with_blink(
     node: u64,
     desc: &CodeEditorDesc,
@@ -2758,7 +2530,6 @@ pub fn render_code_editor_with_blink(
     output
 }
 
-/// 发射代码编辑器图元并支持按 [`Token`] 分桶逐段着色发射字形。
 #[must_use]
 pub fn render_code_editor_with_colored_glyphs(
     node: u64,
@@ -2777,7 +2548,6 @@ pub fn render_code_editor_with_colored_glyphs(
     )
 }
 
-/// 内部共享渲染入口：允许调用方按视口行回调提供源码切片，避免整文档克隆。
 #[must_use]
 pub(crate) fn render_code_editor_with_line_lookup<'a>(
     node: u64,
@@ -2798,26 +2568,17 @@ pub(crate) fn render_code_editor_with_line_lookup<'a>(
     )
 }
 
-/// 软换行模式下光标行存在活动 `ime_preedit` 时的局部虚拟折行覆盖参数。
 pub(crate) struct SoftWrapImeOverride {
-    /// 活动预编辑所在的 0-based 逻辑行。
     pub cursor_line: usize,
-    /// 该逻辑行在主布局中的起始 0-based 视觉行号。
     pub cursor_line_vstart: usize,
-    /// 虚拟局部重折行后的总视觉子行数（至少为 1）。
     pub virtual_sub_count: usize,
-    /// 相比原逻辑行视觉子行数的净增量。
     pub row_delta: isize,
-    /// 虚拟折行中组合光标所在的全局 0-based 视觉行号。
     pub caret_vrow: usize,
-    /// 虚拟折行中组合光标在落点视觉子行内的局部字符列。
     pub caret_local_col: usize,
-    /// 预编辑下划线分段列表：`(vrow, local_char_start, local_char_end)`。
     pub underline_segments: Vec<(usize, usize, usize)>,
 }
 
 impl SoftWrapImeOverride {
-    /// 将主布局中的逻辑行视觉行号转换为计入局部虚拟行增量后的渲染视觉行号。
     #[inline]
     pub(crate) fn shift_vrow(&self, logical_line: usize, base_vrow: usize) -> usize {
         if logical_line > self.cursor_line {
@@ -2828,21 +2589,16 @@ impl SoftWrapImeOverride {
     }
 }
 
-/// 软换行渲染投影视图：将逻辑坐标覆盖层精确映射至可见视觉子行。
 pub(crate) struct SoftWrapRenderView<'a> {
     pub layout: &'a SoftWrapLayout,
     pub first_vrow: usize,
     pub end_vrow: usize,
     pub cursor_wrap_end: bool,
-    /// 可见视觉子行文本切片（按 `vrow - first_vrow` 索引）。
     pub visible_sublines: &'a [&'a str],
-    /// 可见视觉子行实测塑形坐标表（按 `vrow - first_vrow` 索引）。
     pub shaped_sublines: &'a [Option<ShapedLineLayout>],
-    /// 光标行活动 `ime_preedit` 的临时虚拟折行覆盖。
     pub ime_override: Option<&'a SoftWrapImeOverride>,
 }
 
-/// 内部共享渲染入口：在视口行切片之外接入每行真实等宽塑形坐标查找表，供覆盖层真值对齐。
 #[must_use]
 pub(crate) fn render_code_editor_with_shaped_lines<'a>(
     node: u64,
@@ -2878,7 +2634,6 @@ pub(crate) fn render_code_editor_with_shaped_lines<'a>(
     output
 }
 
-/// 内部共享渲染入口（软换行模式）：按视觉子行渲染背景、选区、括号、光标、查找命中与 IME 覆盖层。
 #[must_use]
 pub(crate) fn render_code_editor_with_soft_wrap<'a>(
     node: u64,
@@ -3017,7 +2772,6 @@ fn render_code_editor_chrome<'a>(
         y + line_h > desc.rect.origin.y && y < desc.rect.max().y
     };
 
-    // 槽位 0：容器背景与描边（CODE_BG 底、按 zoom 缩放圆角、1px 描边）。
     let border = if state.disabled {
         Token::CONTROL_DISABLED_BORDER
     } else if state.phase == PointerPhase::Hovered {
@@ -3035,7 +2789,6 @@ fn render_code_editor_chrome<'a>(
         desc.z,
     ));
 
-    // 槽位 1：行号槽底板。
     primitives.push(surface(
         Rect::new(
             desc.rect.origin.x + 2.0,
@@ -3048,7 +2801,6 @@ fn render_code_editor_chrome<'a>(
         desc.z + 1,
     ));
 
-    // 槽位 2：当前行高亮（光标行滚出视口时置透明，严格避免 `% 16` 回绕并维持固定形状）。
     let (cursor_vrow, cursor_sub_local_col) = if let Some(wv) = wrap_view {
         if let Some(ov) = wv.ime_override {
             (ov.caret_vrow, ov.caret_local_col)
@@ -3085,7 +2837,6 @@ fn render_code_editor_chrome<'a>(
         Token::HOVER,
         desc.z + 1,
     );
-    // 只读态隐藏当前行高亮底条，避免展示型代码块出现误导性编辑指示。
     let cur_line_alpha = if cursor_visible && !desc.read_only {
         1.0
     } else {
@@ -3095,7 +2846,6 @@ fn render_code_editor_chrome<'a>(
         unbound_gpu::data::GpuPrimitiveInstance::pack_z_opacity(desc.z + 1, cur_line_alpha);
     primitives.push(cur_line_prim);
 
-    // 收集可见选区条带（首条落入固定槽位 3，跨行其余条带在基础 7 槽位之后追加）。
     let normalized_selection: Option<((usize, usize), (usize, usize))> =
         if let Some((a, b)) = desc.selection_range {
             if a == b {
@@ -3217,7 +2967,6 @@ fn render_code_editor_chrome<'a>(
         }
     }
 
-    // 槽位 3：主选区条带（无可见选区时保持透明以维持 7 槽位固定形状）。
     let (primary_sel_rect, primary_sel_alpha) = if let Some(&first_rect) = sel_strips.first() {
         (first_rect, 1.0)
     } else {
@@ -3236,7 +2985,6 @@ fn render_code_editor_chrome<'a>(
         unbound_gpu::data::GpuPrimitiveInstance::pack_z_opacity(desc.z + 1, primary_sel_alpha);
     primitives.push(sel_prim);
 
-    // 槽位 4：匹配括号高亮（只读态隐藏；按真实行号与视口裁剪，绝不 `% 16` 回绕）。
     let (brk_rect, brk_alpha) = if !desc.read_only
         && let Some((bl, bc)) = desc.matching_bracket
     {
@@ -3306,7 +3054,6 @@ fn render_code_editor_chrome<'a>(
     brk_prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(desc.z + 2, brk_alpha);
     primitives.push(brk_prim);
 
-    // 槽位 5：插入符（考虑 CJK 宽字符、水平滚动及 IME 组合偏移）。
     let cursor_line_opt = line_lookup(desc.cursor_line);
     let base_cursor_vis = col_to_visual(cursor_line_opt, desc.cursor_col);
     let ime_offset_vis = desc.ime_preedit.as_deref().map_or(0, |preedit| {
@@ -3374,11 +3121,6 @@ fn render_code_editor_chrome<'a>(
         unbound_gpu::data::GpuPrimitiveInstance::pack_z_opacity(desc.z + 2, caret_alpha);
     primitives.push(caret);
 
-    // 槽位 6：焦点环。
-
-    // 以下为可选扩展图元（无诊断高亮行、无跨行选区、无查找命中、无 IME 预编辑时不发射，保证 7 槽位契约）。
-
-    // 诊断/指令高亮行条带。
     for &hl_line in &desc.highlight_lines {
         let (v_start, v_end) = if let Some(wv) = wrap_view {
             if let Some(ov) = wv.ime_override {
@@ -3417,12 +3159,10 @@ fn render_code_editor_chrome<'a>(
         }
     }
 
-    // 跨行选区的额外条带（第 2 条起）。
     for &extra_rect in sel_strips.iter().skip(1) {
         primitives.push(surface(extra_rect, 2.0, Token::SELECTION, desc.z + 1));
     }
 
-    // 行内查找命中高亮（软换行下按受影响视觉子行分段发射，含 `active_match` 区分）。
     for (idx, &(m_line, m_start, m_end)) in desc.search_matches.iter().enumerate() {
         if m_start >= m_end {
             continue;
@@ -3491,7 +3231,6 @@ fn render_code_editor_chrome<'a>(
         }
     }
 
-    // IME 预编辑下划线（`Token::PREEDIT_UNDERLINE`；软换行下按跨子行分段绘制）。
     if let Some(wv) = wrap_view
         && let Some(ov) = wv.ime_override
     {
@@ -3566,7 +3305,6 @@ fn render_code_editor_chrome<'a>(
         .with_focusable(!state.disabled)
         .with_actions(actions);
 
-    // 仅截取视口内可见文本并约束至 2048 字节，避免大文件每帧整文档拼接。
     let mut bounded_value = String::new();
     for li in first_line..end_line {
         let line_opt = if let Some(wv) = wrap_view {
@@ -3645,7 +3383,6 @@ fn render_code_editor_chrome<'a>(
     out
 }
 
-/// 发射带多色语法字形与片段装饰的代码编辑器（严格维持所有 24 种 [`ControlState`] 组合下恒定图元数）。
 #[must_use]
 pub fn emit_code_editor_colored(
     node: u64,
@@ -3727,26 +3464,22 @@ mod tests {
         let mut ed =
             CodeEditorState::new("fn main() {\n    let x = foo(1);\n    let y = foo(2);\n}");
 
-        // 括号匹配。
         ed.cursor_line = 0;
-        ed.cursor_col = 10; // '{'
+        ed.cursor_col = 10;
         assert_eq!(ed.find_matching_bracket(), Some((3, 0)));
 
-        // 光标移动与选区复制。
         ed.cursor_line = 0;
         ed.cursor_col = 0;
         ed.move_right(true);
         ed.move_right(true);
         assert_eq!(ed.selected_text().as_deref(), Some("fn"));
 
-        // 行内查找与循环跳转。
         assert_eq!(ed.find("foo"), 2);
         assert_eq!(ed.active_match, Some(0));
         assert_eq!(ed.selected_text().as_deref(), Some("foo"));
         assert_eq!(ed.find_next(), Some((2, 12, 15)));
         assert_eq!(ed.find_prev(), Some((1, 12, 15)));
 
-        // 编辑、撤回与重做。
         assert!(ed.insert_text("bar"));
         assert!(ed.source.contains("bar(1)"));
         assert!(ed.undo());
@@ -3754,7 +3487,6 @@ mod tests {
         assert!(ed.redo());
         assert!(ed.source.contains("bar(1)"));
 
-        // 只读模式下允许导航和查找，但拒绝编辑与撤回。
         ed.set_read_only(true);
         assert!(!ed.insert_text("nope"));
         assert!(!ed.backspace());
@@ -3774,7 +3506,6 @@ mod tests {
                 .any(|s| s.token == EngineSyntaxToken::ControlFlow)
         );
 
-        // 在第 1 行开头插入未闭合块注释，第 2 行应立即重算为注释。
         ed.cursor_line = 1;
         ed.cursor_col = 0;
         assert!(ed.insert_text("/* "));
@@ -3782,7 +3513,6 @@ mod tests {
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].token, EngineSyntaxToken::Comment);
 
-        // 撤销后第 2 行恢复控制流关键字。
         assert!(ed.undo());
         ed.highlight_visible_line(2, &mut spans);
         assert!(
@@ -3791,7 +3521,6 @@ mod tests {
                 .any(|s| s.token == EngineSyntaxToken::ControlFlow)
         );
 
-        // set_text 切换源码后缓存同步失效。
         assert!(ed.set_text("/* block\nstill comment"));
         ed.highlight_visible_line(1, &mut spans);
         assert_eq!(spans.len(), 1);
@@ -3924,7 +3653,6 @@ mod tests {
         let text_x = rect.origin.x + gutter_w + CODE_EDITOR_TEXT_GAP_X;
         let col_w = monospace_col_advance(state.font_size);
 
-        // 第 0 行 ASCII 字符命中。
         let (l0, c0) = state.hit_test_line_col(
             rect,
             Vec2::new(
@@ -3934,7 +3662,6 @@ mod tests {
         );
         assert_eq!((l0, c0), (0, 3));
 
-        // 第 1 行 CJK 宽字符命中：每个中文占 2 列，第 2 个字符后位于 visual_col = 4。
         let y1 = rect.origin.y + CODE_EDITOR_PADDING_Y + state.line_height + 5.0;
         let (l1_a, c1_a) = state.hit_test_line_col(rect, Vec2::new(text_x + col_w * 0.4, y1));
         assert_eq!((l1_a, c1_a), (1, 0));
@@ -3964,15 +3691,12 @@ mod tests {
             text_x + col_w * 4.1,
             rect.origin.y + CODE_EDITOR_PADDING_Y + 5.0,
         );
-        // 传入扩展后的行号槽宽度时，命中列应精确落在第 4 列，不发生左移偏差。
         assert_eq!(
             state.hit_test_line_col_with_gutter(rect, click_pos, custom_gutter),
             (0, 4)
         );
-        // 默认 3 位槽宽的命中结果会因槽宽低估而偏右。
         assert!(state.hit_test_line_col(rect, click_pos).1 > 4);
 
-        // 窄视口下，扩展槽宽压缩可见文本区，ensure_cursor_visible_with_gutter 应触发更大的水平滚动。
         let narrow = Rect::new(0.0, 0.0, 160.0, 120.0);
         let narrow_custom_gutter = desc.effective_gutter_width(narrow.width(), state.line_count());
         state.cursor_col = 14;
@@ -4003,7 +3727,6 @@ mod tests {
     #[test]
     fn find_matching_bracket_handles_utf8_char_columns() {
         let mut state = CodeEditorState::new("let msg = \"\u{4f60}\u{597d}\"; call(1 + 2)");
-        // 计算 `'('` 的字符列索引。
         let open_col = state.source.chars().position(|c| c == '(').unwrap();
         let close_col = state.source.chars().position(|c| c == ')').unwrap();
         state.cursor_line = 0;
@@ -4022,7 +3745,6 @@ mod tests {
         let mut state = CodeEditorState::new(lines.join("\n"));
         let rect = Rect::new(0.0, 0.0, 500.0, 220.0);
 
-        // 定位到第 20 行（> 16），滚动到第 18 行开始可见。
         state.cursor_line = 20;
         state.cursor_col = 15;
         state.scroll_y = 18.0 * state.line_height;
@@ -4030,14 +3752,11 @@ mod tests {
 
         let desc = state.to_desc(rect);
         let out = emit_code_editor(2, &desc, ControlState::default(), &[]);
-        // 6 个基础槽位 + 跨行选区的额外 2 条条带（共 3 行选区）。
         assert_eq!(out.primitives.len(), 8);
 
-        // 当前行高亮（槽位 2）必须落在第 20 行对应 y = 6 + (20 - 18) * 20 = 46，绝非 `% 16` 回绕。
         let expected_y = CODE_EDITOR_PADDING_Y + (20.0 - 18.0) * state.line_height;
         assert!((out.primitives[2].local_pos[1] - expected_y).abs() < 0.01);
 
-        // 确认无障碍节点文本有界（<= 2048 字节）。
         let a11y_val = &out.a11y.as_ref().unwrap().value;
         assert!(a11y_val.len() <= CODE_EDITOR_A11Y_MAX_BYTES);
         assert!(a11y_val.contains("line_20"));
@@ -4054,7 +3773,6 @@ mod tests {
         let text_x = rect.origin.x + gutter_w + CODE_EDITOR_TEXT_GAP_X;
         let col_w = monospace_col_advance(state.font_size);
 
-        // 单击定位 + 拖拽选区。
         assert!(
             desc.reduce(
                 &mut state,
@@ -4097,7 +3815,6 @@ mod tests {
         );
         assert!(!state.drag_selecting);
 
-        // 滚轮向下滚动与翻页。
         assert!(
             desc.reduce(
                 &mut state,
@@ -4128,7 +3845,6 @@ mod tests {
         );
         assert!(state.cursor_line > before_page);
 
-        // IME 预编辑、取消与提交闭环。
         assert!(
             desc.reduce(
                 &mut state,
@@ -4163,7 +3879,6 @@ mod tests {
         );
         assert!(state.source.contains("ok"));
 
-        // 只读模式下拦截写入、删除与 IME 提交，但允许导航与选区。
         let ro_desc = desc.clone().with_read_only(true);
         ro_desc.sync_state(&mut state);
         let snapshot = state.source.clone();
@@ -4274,7 +3989,6 @@ mod tests {
             ],
             true,
         );
-        // 6 个基础槽位 + 2 个不同 Token 的字形图元。
         assert_eq!(out.primitives.len(), 8);
         assert_eq!(
             out.primitives[6].fill_token_or_uv,
@@ -4297,13 +4011,11 @@ mod tests {
             ..ControlState::default()
         };
 
-        // 可编辑态应正常点亮当前行高亮（槽位 2）、括号高亮（槽位 4）与插入符（槽位 5）。
         let editable_out = emit_code_editor(41, &desc, focused, &[]);
         assert!(editable_out.primitives[2].opacity() > 0.5);
         assert!(editable_out.primitives[4].opacity() > 0.5);
         assert!(editable_out.primitives[5].opacity() > 0.5);
 
-        // 只读态必须维持 7 槽位稳定形状，但隐藏当前行高亮、括号高亮与插入符（不透明度为 0）。
         desc.read_only = true;
         let ro_out = emit_code_editor(41, &desc, focused, &[]);
         assert_eq!(ro_out.primitives.len(), editable_out.primitives.len());
@@ -4323,7 +4035,6 @@ mod tests {
         assert_eq!(state.source, "first line\nsecond line");
         assert_eq!(state.revision, 0);
 
-        // 编辑、撤销、重做均使 revision 严格单调递增。
         assert!(state.insert_text("PREFIX "));
         assert_eq!(state.revision, 1);
         assert!(state.backspace());
@@ -4333,7 +4044,6 @@ mod tests {
         assert!(state.redo());
         assert_eq!(state.revision, 4);
 
-        // 同 source_epoch 静帧同步（即使切换 read_only）绝不覆写 state.source 或重置 revision。
         state.selection = Some(((0, 0), (0, 5)));
         state.set_ime_preedit("ni", Some((2, 2)));
         let edited_snapshot = state.source.clone();
@@ -4344,7 +4054,6 @@ mod tests {
         assert_eq!(state.selection, Some(((0, 0), (0, 5))));
         assert_eq!(state.ime_preedit.as_deref(), Some("ni"));
 
-        // 切换 source_epoch 时原子重置缓冲、revision、撤销/重做栈、选区与 IME 状态。
         let doc2: Arc<str> = Arc::from("brand new document");
         let desc_epoch2 = CodeEditorDesc::new(rect, 1, 0)
             .with_source_epoch(2)
@@ -4430,42 +4139,34 @@ mod tests {
                 );
             };
 
-            // 单行插入
             state.move_cursor_to(0, 5, false);
             assert!(state.insert_text("XYZ"));
             assert_synced(&state, "single-line insert");
 
-            // 单行退格
             assert!(state.backspace());
             assert_synced(&state, "single-line backspace");
 
-            // 单行前向删除 (delete / delete_forward)
             assert!(state.delete());
             assert_synced(&state, "single-line delete");
             assert!(state.delete_forward());
             assert_synced(&state, "single-line delete_forward");
 
-            // 跨行插入（拆分为 3 行）
             assert!(state.insert_text("lineA\nlineB_long_text_012345\nlineC"));
             assert_synced(&state, "multiline insert");
 
-            // 行首退格合并相邻两行
             state.move_cursor_to(1, 0, false);
             assert!(state.backspace());
             assert_synced(&state, "newline backspace merge");
 
-            // 行尾前向删除合并相邻两行
             let line0_len = state.line_str(0).map_or(0, |l| l.chars().count());
             state.move_cursor_to(0, line0_len, false);
             assert!(state.delete());
             assert_synced(&state, "newline delete merge");
 
-            // 跨行选区替换（插入多行）
             state.selection = Some(((0, 2), (2, 3)));
             assert!(state.insert_text("repl1\nrepl2"));
             assert_synced(&state, "multiline selection replace");
 
-            // 跨行选区退格删除
             state.selection = Some(((0, 1), (1, 2)));
             assert!(state.backspace());
             assert_synced(&state, "multiline selection backspace");
@@ -4494,7 +4195,6 @@ mod tests {
         assert_eq!(ed.content_generation(), 0);
         assert_eq!(ed.save_point_generation(), Some(0));
 
-        // 连续编辑两次 -> dirty 为 true。
         ed.move_line_end(false);
         assert!(ed.insert_text(" world"));
         assert!(ed.is_dirty());
@@ -4503,21 +4203,18 @@ mod tests {
         assert!(ed.is_dirty());
         assert_ne!(ed.content_generation(), gen_after_edit1);
 
-        // 多次撤销回到初始保存点 -> 自动归零 dirty。
         assert!(ed.undo());
         assert!(ed.is_dirty());
         assert!(ed.undo());
         assert!(!ed.is_dirty());
         assert_eq!(ed.source, "hello");
 
-        // 重做到中间态并显式标记保存点 -> dirty 归零。
         assert!(ed.redo());
         assert!(ed.is_dirty());
         ed.mark_saved();
         assert!(!ed.is_dirty());
         assert_eq!(ed.save_point_generation(), Some(gen_after_edit1));
 
-        // 继续编辑后撤销回保存点 -> dirty 归零；再撤销越过保存点 -> dirty 重新为 true；重做回保存点 -> dirty 再次归零。
         assert!(ed.insert_text("?"));
         assert!(ed.is_dirty());
         assert!(ed.undo());
@@ -4528,14 +4225,12 @@ mod tests {
         assert!(!ed.is_dirty());
         assert_eq!(ed.source, "hello world");
 
-        // 撤销越过保存点（此时保存点位于 redo_stack）后产生新编辑分叉 -> 覆盖保存点并永久保持 dirty = true。
         assert!(ed.undo());
         assert!(ed.is_dirty());
         assert!(ed.insert_text(" rust"));
         assert!(ed.is_dirty());
         assert_eq!(ed.save_point_generation(), None);
 
-        // 分叉后无论继续撤销回初始状态或重做，均保持 dirty = true，直到重新 mark_saved()。
         assert!(ed.undo());
         assert!(ed.is_dirty());
         assert!(!ed.undo());
@@ -4547,7 +4242,6 @@ mod tests {
         assert!(!ed.is_dirty());
         assert_eq!(ed.save_point_generation(), Some(ed.content_generation()));
 
-        // 文档代际切换时重置保存点为洁净态。
         ed.reset_for_source_epoch(
             2,
             "fresh".to_owned(),
@@ -4573,7 +4267,6 @@ mod tests {
         assert!(ed.is_dirty());
         assert_eq!(ed.save_point_generation(), None);
 
-        // 撤销完所有剩余快照，因初始保存点已被容量裁剪，仍保持 dirty = true。
         while ed.undo() {
             assert!(ed.is_dirty());
         }
@@ -4588,7 +4281,6 @@ mod tests {
             .collect();
         let source_arc: Arc<str> = Arc::from(lines.join("\n"));
 
-        // 1. source_epoch 路径：同一 WidgetKey 状态在 read_only true <-> false 动态切换，滚动/光标/选区/脏态完全连续。
         let desc_ro = CodeEditorDesc::new(rect, lines.len(), 0)
             .with_source_epoch(1)
             .with_initial_source(Arc::clone(&source_arc))
@@ -4612,7 +4304,6 @@ mod tests {
         assert_eq!(state.selection, Some(((11, 4), (12, 8))));
         assert!(!state.is_dirty());
 
-        // 切到可编辑态后立即输入替换选区，随后切回只读态：缓冲修改、滚动与新选区全部连续保留。
         assert!(
             desc_rw
                 .reduce(
@@ -4639,7 +4330,6 @@ mod tests {
         assert_eq!(state.selection, Some(((11, 4), (11, 10))));
         assert!(state.is_dirty());
 
-        // 只读态拒绝写入，切回可编辑态后撤销可回到初始保存点归零 dirty。
         assert!(
             !desc_ro
                 .reduce(
@@ -4657,7 +4347,6 @@ mod tests {
         assert!(state.undo());
         assert!(!state.is_dirty());
 
-        // 2. 非 epoch with_lines 路径：编辑后切回只读态同样不覆写源码、不跳变滚动/光标/选区。
         let legacy_rw = CodeEditorDesc::new(rect, lines.len(), 0)
             .with_lines(lines.clone())
             .with_read_only(false);

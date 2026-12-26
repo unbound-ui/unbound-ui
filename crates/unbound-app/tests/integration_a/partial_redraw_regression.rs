@@ -1,6 +1,3 @@
-//! ADR-0107 CPU 两级零布局局部重绘快路径（Tier 1 / Tier 2）、自动物理像素脏区推导与
-//! Lavapipe L3 离屏逐像素一致性端到端回归测试。
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -184,7 +181,6 @@ fn tier2_builtin_animations_skip_app_view_and_resume_after_external_dirty() {
     assert_eq!(first.cpu_redraw_tier, CpuRedrawTier::FullRebuild);
     assert_eq!(view_calls.load(Ordering::Relaxed), 1);
 
-    // 连续 3 帧纯内置动画推进：跳过 app.view()、布局与 HitRouter，并推导局部物理像素脏区。
     for step in 1..=3u64 {
         let _ = rt.tick_with_clock(0.05, 0.05);
         let report = rt.frame(0.0);
@@ -213,14 +209,12 @@ fn tier2_builtin_animations_skip_app_view_and_resume_after_external_dirty() {
         );
     }
 
-    // 外部业务主动标 PAINT 脏：本帧必须自动退回 Tier 1 重跑 app.view()，不遗漏外部状态变更。
     rt.invalidate_paint();
     let _ = rt.tick_with_clock(0.05, 0.05);
     let external = rt.frame(0.0);
     assert_eq!(external.cpu_redraw_tier, CpuRedrawTier::Tier1ZeroLayout);
     assert_eq!(view_calls.load(Ordering::Relaxed), 2);
 
-    // 外部脏消费完毕后，下一帧纯内置动画自动恢复 Tier 2。
     let _ = rt.tick_with_clock(0.05, 0.05);
     let resumed = rt.frame(0.0);
     assert_eq!(resumed.cpu_redraw_tier, CpuRedrawTier::Tier2DirectPatch);
@@ -329,7 +323,6 @@ fn tier2_automatically_falls_back_when_primitive_count_changes() {
     assert_eq!(first.cpu_redraw_tier, CpuRedrawTier::FullRebuild);
     assert_eq!(view_calls.load(Ordering::Relaxed), 1);
 
-    // 第 2 帧控件图元数从 1 变为 2：Tier 2 自动检测不匹配并无感退回 Tier 1，输出完整新场景。
     let _ = rt.tick_with_clock(0.05, 0.05);
     let second = rt.frame(0.0);
     assert_eq!(rt.tier2_fallback_count(), 1);
@@ -372,7 +365,6 @@ fn l3_offscreen_settings_update_hero_partial_vs_full_redraw_pixel_parity() {
     };
     partial.set_partial_redraw_enabled(true);
 
-    // 首帧均执行全帧初始化。
     let full_img0 = full.render_frame(0.0).expect("full frame 0");
     let partial_img0 = partial.render_frame(0.0).expect("partial frame 0");
     assert_eq!(full_img0.rgba, partial_img0.rgba);
@@ -382,7 +374,6 @@ fn l3_offscreen_settings_update_hero_partial_vs_full_redraw_pixel_parity() {
         "first frame must always perform full-frame CLEAR initialization"
     );
 
-    // 后续 3 帧旋转动画：full 强制完整 CPU 重建 + 全帧 GPU 渲染，partial 走 CPU Tier 2 + GPU 局部重绘，逐像素 0 差异。
     for frame_idx in 1..=3u64 {
         full.runtime_mut().invalidate();
         let full_img = full.render_frame(0.05).expect("full anim frame");

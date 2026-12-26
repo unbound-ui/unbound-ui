@@ -1,13 +1,3 @@
-//! Win11 控件样式升级与页面/展开器转场状态机的综合回归测试。
-//!
-//! 覆盖：
-//! 1. `PageTransitionState` 全部 6 种 `NavigationTransitionInfo` 等价类、时间边界、瞬切与中途切页。
-//! 2. `ButtonDesc::nav_item` 选中态回归护栏（无 `Token::PRIMARY` 外框、统一 `CornerRole::Control.base_radius() = 4.0`）。
-//! 3. `SwitchDesc::with_state_labels` 开关态文案切换与空主标题零多余间距。
-//! 4. `BannerDesc` Win11 InfoBar 风格（`Severity::Info` 使用 `Token::INFO_SOFT` + `Token::CARD_BORDER`）。
-//! 5. `SettingsExpanderState` 展开进度 `tick` 平滑收敛与 `reduced_motion` / 瞬时切换。
-//! 6. `NavigationViewDesc::with_transparent_content` 开关与 `BreadcrumbStyle::PageHeader` 公开契约。
-
 use unbound_anim::{CategoryMotionPolicy, MotionCategory, MotionPolicy};
 use unbound_math::{Rect, Vec2};
 use unbound_text::{GlyphCache, TextEngine};
@@ -33,7 +23,6 @@ use unbound_widgets::settings_expander::{
 use unbound_widgets::switch::{SWITCH_SAFE_BOUNDS, SwitchDesc, SwitchLayout};
 use unbound_widgets::{ControlState, PointerPhase, Severity, TextCtx, UiWidget};
 
-/// 在无头环境下执行一段需要 `TextCtx` 的控件排版/发射闭包。
 fn with_text_ctx<R>(f: impl FnOnce(&mut TextCtx<'_>) -> R) -> R {
     let mut engine = TextEngine::new();
     let mut cache = GlyphCache::new();
@@ -49,7 +38,6 @@ fn with_text_ctx<R>(f: impl FnOnce(&mut TextCtx<'_>) -> R) -> R {
 
 #[test]
 fn page_transition_all_six_variants_follow_expected_trajectories() {
-    // 1. SlideFromRight：正向 X 滑入归零。
     let mut state = PageTransitionState::new(1);
     state.navigate(2, NavigationTransitionInfo::SlideFromRight);
     assert!(state.is_animating());
@@ -71,7 +59,6 @@ fn page_transition_all_six_variants_follow_expected_trajectories() {
         PageTransitionTransform::identity()
     );
 
-    // 2. SlideFromLeft：负向 X 滑入归零。
     state.navigate(3, NavigationTransitionInfo::SlideFromLeft);
     let start = state.current_transform();
     assert!(start.active);
@@ -90,7 +77,6 @@ fn page_transition_all_six_variants_follow_expected_trajectories() {
         PageTransitionTransform::identity()
     );
 
-    // 3. DrillIn：轻度放大（< 1.0 -> 1.0）+ 正向 X 左移归零。
     state.navigate(4, NavigationTransitionInfo::DrillIn);
     let start = state.current_transform();
     assert!(start.active);
@@ -110,7 +96,6 @@ fn page_transition_all_six_variants_follow_expected_trajectories() {
         PageTransitionTransform::identity()
     );
 
-    // 4. DrillOut：轻度收缩（> 1.0 -> 1.0）+ 负向 X 右移归零。
     state.navigate(5, NavigationTransitionInfo::DrillOut);
     let start = state.current_transform();
     assert!(start.active);
@@ -130,7 +115,6 @@ fn page_transition_all_six_variants_follow_expected_trajectories() {
         PageTransitionTransform::identity()
     );
 
-    // 5. Entrance：正向 Y 上浮归零。
     state.navigate(6, NavigationTransitionInfo::Entrance);
     let start = state.current_transform();
     assert!(start.active);
@@ -149,7 +133,6 @@ fn page_transition_all_six_variants_follow_expected_trajectories() {
         PageTransitionTransform::identity()
     );
 
-    // 6. Suppress：零时长瞬切。
     assert!(
         NavigationTransitionInfo::Suppress
             .default_duration_s()
@@ -170,7 +153,6 @@ fn page_transition_all_six_variants_follow_expected_trajectories() {
 #[test]
 fn page_transition_handles_non_positive_dt_and_completes_to_identity() {
     let mut state = PageTransitionState::new(10);
-    // 初始静止态调用 tick 必须安全返回 false。
     assert!(!state.is_animating());
     assert!(!state.tick(0.016));
     assert_eq!(
@@ -181,7 +163,6 @@ fn page_transition_handles_non_positive_dt_and_completes_to_identity() {
     state.navigate(20, NavigationTransitionInfo::SlideFromRight);
     let initial_transform = state.current_transform();
 
-    // 零值、负值与非有限 dt 不得推进或倒退进度，且保持动画活跃。
     for bad_dt in [0.0_f32, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         assert!(
             state.tick(bad_dt),
@@ -194,7 +175,6 @@ fn page_transition_handles_non_positive_dt_and_completes_to_identity() {
         assert_eq!(state.current_transform(), initial_transform);
     }
 
-    // 逐步推进直到结束，结束帧必须返回 false 且回到 identity。
     let duration = NavigationTransitionInfo::SlideFromRight.default_duration_s();
     assert!(state.tick(duration * 0.5));
     assert!(state.is_animating());
@@ -211,7 +191,6 @@ fn page_transition_handles_non_positive_dt_and_completes_to_identity() {
 fn page_transition_reduced_motion_same_route_guard_and_mid_flight_reset() {
     let mut state = PageTransitionState::new(1);
 
-    // 同路由导航不得重复触发转场动画。
     state.navigate(1, NavigationTransitionInfo::SlideFromRight);
     assert!(!state.is_animating());
     assert_eq!(
@@ -219,17 +198,14 @@ fn page_transition_reduced_motion_same_route_guard_and_mid_flight_reset() {
         PageTransitionTransform::identity()
     );
 
-    // 启动 SlideFromRight 并推进到中途。
     state.navigate(2, NavigationTransitionInfo::SlideFromRight);
     assert!(state.tick(0.08));
     let mid_progress = state.progress();
     assert!(mid_progress > 0.0 && mid_progress < 1.0);
 
-    // 动画进行中重复导航至同一目标路由不得重置当前进度。
     state.navigate(2, NavigationTransitionInfo::DrillIn);
     assert!((state.progress() - mid_progress).abs() < f32::EPSILON);
 
-    // 中途切换至全新路由必须重置进度并切换至新转场曲线。
     state.navigate(3, NavigationTransitionInfo::Entrance);
     assert_eq!(state.active_route_id(), 3);
     assert!(state.is_animating());
@@ -238,7 +214,6 @@ fn page_transition_reduced_motion_same_route_guard_and_mid_flight_reset() {
     assert!(entrance_start.offset_x.abs() < f32::EPSILON);
     assert!(entrance_start.offset_y > 0.0);
 
-    // 开启 reduced_motion 立即收口当前转场，且后续切换保持瞬切。
     state.set_reduced_motion(true);
     assert!(!state.is_animating());
     assert!((state.progress() - 1.0).abs() < f32::EPSILON);
@@ -275,7 +250,6 @@ fn button_nav_item_selected_has_no_primary_border_and_uses_control_radius() {
         "nav_item radius must match CornerRole::Control.base_radius() (4.0)"
     );
 
-    // 发射图元校验：背景图元（索引 0，内置解析阴影）填充为 NAV_SELECTED、无 PRIMARY 边框，且存在左侧 3x16 强调指示条。
     let out = emit_button(1, &active_nav, ControlState::default(), &mut []);
     let bg = out
         .primitives
@@ -299,7 +273,6 @@ fn button_nav_item_selected_has_no_primary_border_and_uses_control_radius() {
         "selected nav_item must emit a 3x16 PRIMARY vertical indicator bar"
     );
 
-    // 紧凑按钮与图标按钮圆角同步统一至 CornerRole::Control.base_radius() = 4.0。
     let compact = ButtonDesc::new(Rect::ZERO, "Apply").compact();
     let icon = ButtonDesc::icon_btn("Close");
     assert!((compact.radius - CornerRole::Control.base_radius()).abs() < f32::EPSILON);
@@ -316,7 +289,6 @@ fn switch_state_labels_toggle_and_empty_main_label_avoids_extra_padding() {
     let turned_on = with_labels.with_on(true);
     assert_eq!(turned_on.active_state_label(), Some("On"));
 
-    // 空主标题 + Row 布局不得预留多余标签间距，固有宽度精确等于含左右 1px 抗锯齿留白的安全包围盒宽度（42px）。
     let bare_empty = SwitchDesc::new(Rect::ZERO, "").with_layout(SwitchLayout::Row);
     let empty_with_state = SwitchDesc::new(Rect::ZERO, "")
         .with_layout(SwitchLayout::Row)
@@ -345,7 +317,6 @@ fn switch_state_labels_toggle_and_empty_main_label_avoids_extra_padding() {
             "empty main label must stay narrower than titled switch"
         );
 
-        // 开关态发射均能稳定产出字形与图元且无异常。
         let rect = Rect::new(0.0, 0.0, empty_state_size.x.max(96.0), 32.0);
         let off_out =
             empty_with_state.emit_laid_out(1, rect, ControlState::default(), &false, text_ctx);
@@ -362,7 +333,6 @@ fn banner_uses_win11_infobar_tokens_circular_badge_and_subtle_close_button() {
     let info_desc = BannerDesc::new(rect, "All items are up to date", Severity::Info);
     let idle_out = emit_banner(1, &info_desc, ControlState::default(), &[]);
 
-    // 容器背景为 INFO_SOFT，边框固定为 1px CARD_BORDER。
     let bg = idle_out
         .primitives
         .first()
@@ -370,7 +340,6 @@ fn banner_uses_win11_infobar_tokens_circular_badge_and_subtle_close_button() {
     assert_eq!(bg.fill_token_or_uv, u32::from(Token::INFO_SOFT.raw()));
     assert_eq!(bg.border_token_or_tex, u32::from(Token::CARD_BORDER.raw()));
 
-    // 左侧语义状态徽章为 16x16 圆形（而非旧版 4px 竖条），颜色为 Token::INFO。
     let badge = idle_out
         .primitives
         .get(1)
@@ -379,7 +348,6 @@ fn banner_uses_win11_infobar_tokens_circular_badge_and_subtle_close_button() {
     assert!((badge.size[0] - 16.0).abs() < 1e-3);
     assert!((badge.size[1] - 16.0).abs() < 1e-3);
 
-    // 关闭按钮静息态为透明 Subtle（Token::NONE），悬停态为 Token::CONTROL_HOVER。
     let hovered_state = ControlState {
         phase: PointerPhase::Hovered,
         ..ControlState::default()
@@ -401,7 +369,6 @@ fn banner_uses_win11_infobar_tokens_circular_badge_and_subtle_close_button() {
         "hovered banner close button must use Token::CONTROL_HOVER fill"
     );
 
-    // 其余严重级别同样使用柔和背景 + CARD_BORDER 描边。
     for (severity, expected_fill) in [
         (Severity::Success, Token::SUCCESS_SOFT),
         (Severity::Warning, Token::WARNING_SOFT),
@@ -426,7 +393,6 @@ fn banner_uses_win11_infobar_tokens_circular_badge_and_subtle_close_button() {
 fn settings_expander_state_ticks_smoothly_and_handles_reduced_motion_and_snap() {
     assert_eq!(EXPANDER_CONTENT_BG_TOKEN, Token::EXPANDER_CONTENT_BG);
 
-    // 1. 展开过程平滑单调推进并收敛至 1.0。
     let mut state = SettingsExpanderState::new(false);
     assert!(!state.expanded);
     assert!(state.progress.abs() < f32::EPSILON);
@@ -435,7 +401,6 @@ fn settings_expander_state_ticks_smoothly_and_handles_reduced_motion_and_snap() 
     assert!(state.expanded);
     assert!(state.progress.abs() < f32::EPSILON);
 
-    // 零值与负值 dt 不得使进度倒退。
     assert!(state.tick(0.0));
     assert!(state.tick(-0.5));
     assert!(state.progress.abs() < f32::EPSILON);
@@ -457,7 +422,6 @@ fn settings_expander_state_ticks_smoothly_and_handles_reduced_motion_and_snap() 
     }
     assert!((state.progress - 1.0).abs() < f32::EPSILON);
 
-    // 2. 收起过程平滑单调回落至 0.0。
     state.collapse();
     assert!(!state.expanded);
     let mut prev_down = state.progress;
@@ -477,7 +441,6 @@ fn settings_expander_state_ticks_smoothly_and_handles_reduced_motion_and_snap() 
     }
     assert!(state.progress.abs() < f32::EPSILON);
 
-    // 3. 瞬时吸附与 reduced_motion 瞬切。
     state.toggle();
     assert!(state.expanded);
     assert!(state.tick(SETTINGS_EXPANDER_ANIM_DURATION_S * 0.25));
@@ -497,7 +460,6 @@ fn settings_expander_state_ticks_smoothly_and_handles_reduced_motion_and_snap() 
     assert!(!state.expanded);
     assert!(state.progress.abs() < f32::EPSILON);
 
-    // 4. 描述符展开高度随 progress 线性缩放。
     let items = vec![
         SettingsExpanderItem::new("First option"),
         SettingsExpanderItem::new("Second option"),
@@ -516,7 +478,6 @@ fn settings_expander_state_ticks_smoothly_and_handles_reduced_motion_and_snap() 
 
 #[test]
 fn navigation_view_transparent_content_and_breadcrumb_page_header_contract() {
-    // 1. NavigationViewDesc::with_transparent_content 开关行为校验。
     let rect = Rect::new(0.0, 0.0, 1024.0, 640.0);
     let items = vec![
         NavigationViewMenuItem::Item(NavigationViewItem::new(1, "Home")),
@@ -570,7 +531,6 @@ fn navigation_view_transparent_content_and_breadcrumb_page_header_contract() {
             "transparent_content must omit exactly the content surface primitive"
         );
 
-        // 2. BreadcrumbStyle::PageHeader 公开契约校验。
         assert!(
             (BreadcrumbStyle::PageHeader.font_size() - CRUMB_PAGE_HEADER_FONT_SIZE).abs()
                 < f32::EPSILON
@@ -660,7 +620,6 @@ fn four_category_motion_policy_isolates_controls_and_stops_tier2_decorative_keep
         CategoryMotionPolicy::new(false, 1.0),
     );
 
-    // 1. Movement 关闭时，位移/展开类控件瞬切收敛，不影响 Scrolling / Decorative。
     let mut page = PageTransitionState::new(1).with_policy(movement_off);
     page.navigate(2, NavigationTransitionInfo::SlideFromRight);
     assert!(!page.is_animating());
@@ -753,7 +712,6 @@ fn four_category_motion_policy_isolates_controls_and_stops_tier2_decorative_keep
     assert!(!vp.step(0.016, movement_off));
     assert!((vp.zoom - 2.0).abs() < 1e-4);
 
-    // 在同一 movement_off 策略下，Scrolling 与 Decorative 仍正常推进。
     let scroll_desc =
         ScrollViewDesc::new(Rect::new(0.0, 0.0, 300.0, 200.0), Vec2::new(300.0, 1000.0))
             .with_scrollbar_visibility(ScrollBarVisibility::Auto);
@@ -767,13 +725,11 @@ fn four_category_motion_policy_isolates_controls_and_stops_tier2_decorative_keep
     assert!(wheel.tick_with_policy(0.016, movement_off));
     assert!(wheel.current > 0.0 && wheel.current < 120.0);
 
-    // Scrolling 关闭时立即吸附。
     let mut wheel_snap = SmoothWheelHandler::new(0.0);
     wheel_snap.push_wheel_delta_with_policy(120.0, 0.0, 500.0, scrolling_off);
     assert!(!wheel_snap.tick_with_policy(0.016, scrolling_off));
     assert!((wheel_snap.current - 120.0).abs() < f32::EPSILON);
 
-    // 2. SurfaceFade 与 Movement 速度缩放及隔离（ToastStack）。
     let mut toast_normal = ToastStack::new();
     let mut toast_fast = ToastStack::new();
     let mut entry_n = ToastEntry::new(1, "Saved", Severity::Info).with_duration(1000.0);
@@ -800,7 +756,6 @@ fn four_category_motion_policy_isolates_controls_and_stops_tier2_decorative_keep
     let _ = toast_snap_fade.tick(16.0, fade_off);
     assert!((toast_snap_fade.entry(2).unwrap().opacity_spring.value - 1.0).abs() < f32::EPSILON);
 
-    // 3. Decorative 关闭时严格停止 ADR-0107 Tier 2 连续保活并降级为静态可见。
     let mut sk_state = SkeletonState::new();
     assert!(sk_state.tick_with_policy(0.1, true, movement_off));
     assert!(!sk_state.tick_with_policy(0.1, true, decorative_off));
@@ -846,7 +801,6 @@ fn four_category_motion_policy_isolates_controls_and_stops_tier2_decorative_keep
         WidgetTickOutcome::IDLE
     );
 
-    // LoadingGateState 在 Decorative 关闭时不触发连续保活，仅在未满 min_visible_ms 且已就绪时保留离散唤醒。
     let mut gate =
         LoadingGateState::loading(LoadingGateConfig::immediate().with_min_visible_ms(100));
     assert!(!gate.needs_continuous_animation(decorative_off));

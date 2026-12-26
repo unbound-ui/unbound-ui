@@ -1,8 +1,3 @@
-//! Agent 闭环验收：语义树完整 → 按语义定位 → 执行语义动作 → 断言结果。
-//!
-//! 这组测试是「Agent 原生」的**验收标准**：如果框架做不到「不看截图、
-//! 不知道坐标，就能理解界面并操作它」，这里就会红。
-
 use accesskit::Role;
 use unbound_agent::{
     A11yNode, AgentSession, Assertion, NodePredicate, NodeQuery, SemanticAction, Semantics,
@@ -66,12 +61,10 @@ impl Application for DemoApp {
             col.button(BUTTON_KEY, ButtonDesc::label(BUTTON_TEXT));
             col.text_primary(STATUS_KEY, STATUS_TEXT, 14.0, 400);
         });
-        // 自绘控件的语义标注：框架层不含任何业务知识，语义由应用注入。
         view.declare_semantics(
             STATUS_KEY,
             SemanticIntent::new(Role::Status, STATUS_NAME).with_value(STATUS_TEXT),
         );
-        // 只读读数：名称与当前值分开暴露，Agent 无需解析文本即可取到数值。
         view.declare_semantics(
             READING_KEY,
             SemanticIntent::new(Role::Label, READING_NAME).with_value(READING_TEXT),
@@ -79,10 +72,6 @@ impl Application for DemoApp {
     }
 }
 
-/// 一个故意拿**语义根键**当容器键的应用。
-///
-/// 这正是把整机拖死的场景：控件占用了语义根的键，层级重建时窗口就成了
-/// 自己的子节点，任何树遍历都只会在环上打转。框架必须在源头把它挡下来。
 struct CollidingKeyApp;
 
 impl Application for CollidingKeyApp {
@@ -113,17 +102,14 @@ fn runtime() -> AppRuntime<DemoApp> {
     runtime
 }
 
-/// 取语义树快照。
 fn snapshot(runtime: &mut AppRuntime<DemoApp>) -> TreeSnapshot {
     AgentSession::new(runtime).view().to_tree()
 }
 
-/// 按条件查询节点。
 fn query(runtime: &mut AppRuntime<DemoApp>, query: &NodeQuery) -> Vec<u64> {
     AgentSession::new(runtime).view().query(query)
 }
 
-/// 取节点的名称。
 fn name(runtime: &mut AppRuntime<DemoApp>, id: u64) -> String {
     AgentSession::new(runtime)
         .view()
@@ -132,12 +118,10 @@ fn name(runtime: &mut AppRuntime<DemoApp>, id: u64) -> String {
         .unwrap_or_default()
 }
 
-/// 取节点的语义路径。
 fn path(runtime: &mut AppRuntime<DemoApp>, id: u64) -> String {
     AgentSession::new(runtime).view().path(id)
 }
 
-/// 枚举界面上的全部文本。
 fn all_text(runtime: &mut AppRuntime<DemoApp>) -> Vec<String> {
     AgentSession::new(runtime)
         .view()
@@ -272,7 +256,6 @@ fn semantic_actions_must_drive_the_interface() {
     session
         .perform(&SemanticAction::Click { node: button })
         .expect("the click must succeed");
-    // 点击之后，界面上的计数文本必须同步更新。
     let hits = session.query(&NodeQuery::any().name("count 1"));
     assert_eq!(
         hits.len(),
@@ -395,7 +378,6 @@ fn a_control_colliding_with_the_root_key_must_not_form_a_cycle() {
         );
     }
 
-    // 遍历必须有界：成环会让收集长度无限膨胀，最终把宿主进程拖死。
     let order = AgentSession::new(&mut runtime).view().tree_order();
     assert!(
         order.len() <= tree.nodes.len().max(1) * 2,
@@ -431,14 +413,12 @@ fn the_semantics_tree_must_refuse_cycle_mounts() {
         A11yNode::new(Role::Button, "button".to_owned(), Rect::ZERO),
     );
 
-    // 自环必须被拒绝。
     semantics.set_children(1, &[1]);
     assert!(
         !semantics.children_of(1).contains(&1),
         "a parent must not become its own child"
     );
 
-    // 祖先成环必须被拒绝：1 → 2 之后不能再把 1 挂回 2 之下。
     semantics.set_children(1, &[2]);
     semantics.set_children(2, &[1]);
     assert!(
@@ -446,7 +426,6 @@ fn the_semantics_tree_must_refuse_cycle_mounts() {
         "an ancestor must not be re-mounted under its own descendant"
     );
 
-    // 子树收集长度必须有界。
     assert!(
         semantics.descendants(1).len() <= 2,
         "the subtree collection must match the actual node count"

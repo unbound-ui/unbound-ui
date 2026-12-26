@@ -1,5 +1,3 @@
-//! 图像、外部纹理、视频表面与 3D 视口控件的延迟发射逻辑。
-
 use super::EmitCtx;
 use super::ZResolver;
 use crate::AppRuntime;
@@ -23,12 +21,6 @@ use unbound_math::Rect;
 use unbound_math::Vec2;
 use unbound_widgets::WidgetOutput;
 
-/// 将 [`crate::CompareDiffBinding`] 解析为真实 Bindless 副槽位并打包 64B `GpuCompareDiffParams`。
-///
-/// - 副源为外部纹理时查询活跃槽位与线性浮点标记；
-/// - 副源为视频表面时标记该表面本帧可见（防止离屏 LRU 驱逐）并查询活跃槽位；
-/// - 任一副源句柄无效、未上传首帧、被驱逐或已释放时返回 `None`，调用方自动安全降级跳过对比标志；
-/// - 主/副任一源为线性浮点纹理时自动启用线性差值口径并标注对应线性源标志。
 fn resolve_compare_diff_binding(
     asset_hub: &mut crate::AssetHub,
     frame_count: u64,
@@ -84,7 +76,6 @@ fn push_compare_diff_entry(
 }
 
 impl<A: Application> AppRuntime<A> {
-    /// 发射图像控件（支持平铺大纹理与非平铺标准图像路径）。
     #[inline(never)]
     pub(super) fn emit_image(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::Image(desc) = &entry.spec else {
@@ -182,7 +173,6 @@ impl<A: Application> AppRuntime<A> {
         emit_non_tiled_image_widget(&mut emit_ctx, entry.key, &desc, state);
     }
 
-    /// 发射外部 RGBA8 纹理图像控件（含平铺大纹理、裁剪与背景模糊采集）。
     #[inline(never)]
     pub(super) fn emit_external_image(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::ExternalImage(ext) = &entry.spec else {
@@ -453,7 +443,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 发射 Win11 设置实时预览卡，从 `AssetHub` 解析真实壁纸图与共享视频表面句柄。
     #[inline(never)]
     pub(super) fn emit_settings_preview_card(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::SettingsPreviewCard(desc) = &entry.spec else {
@@ -541,7 +530,6 @@ impl<A: Application> AppRuntime<A> {
         );
     }
 
-    /// 发射声明式视频表面控件（含未就绪占位与模糊目标记录）。
     #[inline(never)]
     pub(super) fn emit_video_surface(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::VideoSurface(desc) = &entry.spec else {
@@ -557,7 +545,6 @@ impl<A: Application> AppRuntime<A> {
             raster_scale,
             caret_blink_visible: true,
         };
-        // 零宽或零高退化布局矩形直接安全跳过，避免产生除零或退化图元。
         if rect.width() <= 0.0 || rect.height() <= 0.0 {
             return;
         }
@@ -589,8 +576,6 @@ impl<A: Application> AppRuntime<A> {
                                 .previous_blurred_texture_slot_for_source(slot)
                         })
                     else {
-                        // 首帧尚无任何模糊输出槽位：跳过绘制以避免闪现清晰原视频帧，
-                        // 待同帧/下一帧模糊结果提交后由 `request_redraw` 补绘。
                         return;
                     };
                     blurred_slot
@@ -752,7 +737,6 @@ impl<A: Application> AppRuntime<A> {
             }
             img_out
         } else {
-            // 无效句柄、首帧未到、被驱逐或已释放时发射受控圆角占位图元，绝不采样未初始化槽位。
             let mut primitives = Vec::with_capacity(2);
             let mut payloads = Vec::with_capacity(1);
             let bg = unbound_widgets::primitive::instance(
@@ -867,8 +851,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 发射 3D 视口控件并登记本帧视口同步元数据。
-    /// 发射领域无关的通用外部 GPU 视口控件并登记本帧视口同步元数据与输入仲裁策略。
     #[inline(never)]
     pub(super) fn emit_custom_viewport(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::CustomViewport(spec) = &entry.spec else {
@@ -982,7 +964,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 发射通用布局回调自定义控件（在 Taffy 求解出矩形后回调外部闭包产出 `WidgetOutput`）。
     #[inline(never)]
     pub(super) fn emit_custom_layout_widget(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::CustomLayoutWidget { emitter, z_offset } = &entry.spec else {
@@ -1050,10 +1031,6 @@ impl<A: Application> AppRuntime<A> {
     }
 }
 
-/// 计算设置预览卡中共享视频表面的独立模糊半径（ADR-0091 严格二选一契约）。
-///
-/// 仅当处于自定义媒体模式（`Picture` / `Slideshow` / `Video`）、允许透明、表面材质启用透明、
-/// 非单高对比主题且 `blur_strength > 0.0` 时返回正模糊半径；否则返回 `0.0` 以跳过 GPU 模糊请求。
 fn resolve_preview_video_blur_radius(desc: &unbound_widgets::SettingsPreviewCardDesc) -> f32 {
     if !desc.background_mode.is_custom_media()
         || !desc.transparency_enabled
@@ -1090,7 +1067,6 @@ mod preview_video_blur_tests {
             .with_blur_strength(0.5);
         assert!(resolve_preview_video_blur_radius(&blurred_video) > 0.0);
 
-        // 非自定义媒体模式即使设置 blur_strength 也不触发模糊请求。
         for non_media in [
             BackgroundMode::None,
             BackgroundMode::SolidColor,
@@ -1100,7 +1076,6 @@ mod preview_video_blur_tests {
             assert_eq!(resolve_preview_video_blur_radius(&desc), 0.0);
         }
 
-        // 高对比度、关闭系统透明或不透明表面风格下不触发模糊请求。
         assert_eq!(
             resolve_preview_video_blur_radius(&blurred_video.clone().with_transparency(false)),
             0.0

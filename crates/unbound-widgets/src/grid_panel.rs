@@ -1,7 +1,3 @@
-//! 网格布局面板（`GridPanel`）。
-//!
-//! 对齐 WinUI 3 `Grid` 面板：支持 `Auto`、`Pixel` 与 `Star` 三种行列轨道尺寸，
-//! 支持跨行/跨列单元格（`row_span` / `col_span`）与行列间距求解。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,47 +10,30 @@ use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 面板外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 单元格圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const CELL_RADIUS: f32 = 4.0;
-/// 面板内边距。
 const PANEL_PADDING: f32 = 4.0;
-/// 单元格文本字号。
 const CELL_FONT_SIZE: f32 = 12.0;
-/// `Auto` 行轨道默认高度。
 const AUTO_ROW_HEIGHT: f32 = 28.0;
-/// `Auto` 列轨道默认宽度。
 const AUTO_COL_WIDTH: f32 = 56.0;
 
-/// 网格行或列轨道的尺寸模式。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum GridTrack {
-    /// 按默认内容尺寸自动分配。
     Auto,
-    /// 固定逻辑像素尺寸。
     Pixel(f32),
-    /// 按权重分配剩余可用空间。
     Star(f32),
 }
 
-/// 网格单元格描述符。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GridCell {
-    /// 起始行索引（0-based）。
     pub row: usize,
-    /// 起始列索引（0-based）。
     pub col: usize,
-    /// 跨越的行数（最小为 1）。
     pub row_span: usize,
-    /// 跨越的列数（最小为 1）。
     pub col_span: usize,
-    /// 单元格展示标签。
     pub label: String,
 }
 
 impl GridCell {
-    /// 创建网格单元格，自动将跨行/跨列数钳制为至少 1。
     #[must_use]
     pub fn new(
         row: usize,
@@ -73,27 +52,18 @@ impl GridCell {
     }
 }
 
-/// 网格布局面板的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct GridPanelDesc {
-    /// 面板外框矩形。
     pub rect: Rect,
-    /// 行轨道定义列表。
     pub rows: Vec<GridTrack>,
-    /// 列轨道定义列表。
     pub columns: Vec<GridTrack>,
-    /// 行间距（逻辑像素）。
     pub row_spacing: f32,
-    /// 列间距（逻辑像素）。
     pub col_spacing: f32,
-    /// 网格内的单元格列表。
     pub cells: Vec<GridCell>,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl GridPanelDesc {
-    /// 创建空的网格布局面板描述符。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -107,35 +77,30 @@ impl GridPanelDesc {
         }
     }
 
-    /// 设置行轨道定义。
     #[must_use]
     pub fn with_rows(mut self, rows: Vec<GridTrack>) -> Self {
         self.rows = rows;
         self
     }
 
-    /// 设置列轨道定义。
     #[must_use]
     pub fn with_columns(mut self, columns: Vec<GridTrack>) -> Self {
         self.columns = columns;
         self
     }
 
-    /// 设置行间距。
     #[must_use]
     pub fn with_row_spacing(mut self, spacing: f32) -> Self {
         self.row_spacing = spacing.max(0.0);
         self
     }
 
-    /// 设置列间距。
     #[must_use]
     pub fn with_col_spacing(mut self, spacing: f32) -> Self {
         self.col_spacing = spacing.max(0.0);
         self
     }
 
-    /// 同时设置行间距与列间距。
     #[must_use]
     pub fn with_spacing(mut self, row_spacing: f32, col_spacing: f32) -> Self {
         self.row_spacing = row_spacing.max(0.0);
@@ -143,28 +108,24 @@ impl GridPanelDesc {
         self
     }
 
-    /// 替换全部单元格列表。
     #[must_use]
     pub fn with_cells(mut self, cells: Vec<GridCell>) -> Self {
         self.cells = cells;
         self
     }
 
-    /// 追加单个单元格。
     #[must_use]
     pub fn add_cell(mut self, cell: GridCell) -> Self {
         self.cells.push(cell);
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（2 行 × 3 列，4 个跨格单元格）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect)
@@ -184,7 +145,6 @@ impl GridPanelDesc {
     }
 }
 
-/// 求解单轴轨道的起点偏移与长度列表。
 fn solve_axis_tracks(
     tracks: &[GridTrack],
     available: f32,
@@ -235,7 +195,6 @@ fn solve_axis_tracks(
     out
 }
 
-/// 纯数学求解网格面板中每个单元格的布局矩形。
 #[must_use]
 pub fn solve_grid_cells(desc: &GridPanelDesc) -> Vec<Rect> {
     let inner_x = desc.rect.origin.x + PANEL_PADDING;
@@ -274,18 +233,15 @@ pub fn solve_grid_cells(desc: &GridPanelDesc) -> Vec<Rect> {
         .collect()
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射网格布局面板图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_grid_panel(node: u64, desc: &GridPanelDesc, state: ControlState) -> WidgetOutput {
     emit_grid_panel_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射网格布局面板图元，并通过外部字形塑形回调绘制单元格标签。
 #[must_use]
 pub fn emit_grid_panel_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

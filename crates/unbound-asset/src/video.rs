@@ -1,32 +1,18 @@
-//! 视频帧载荷与最新帧信箱建模。
-//!
-//! 本模块提供与图形后端无关的纯 CPU 视频帧元数据、平面布局校验、外部 GPU 句柄描述，
-//! 以及面向高频解码线程与渲染线程之间的无阻塞 Latest-Wins 帧传递信箱。
-
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-/// 视频表面逻辑句柄。
-///
-/// 由应用运行时分配，在首帧到达前即可绑定至视图与设置预览卡；
-/// 切分辨率、切像素格式或离屏驱逐后均保持句柄稳定，不会导致调用方重绑。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct VideoSurfaceHandle(pub u64);
 
-/// 视频帧像素格式（4:2:0 色度子采样）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VideoPixelFormat {
-    /// 8-bit 半平面格式：Y 平面（R8）+ UV 交错平面（R8G8）。
     Nv12,
-    /// 10-bit 高位对齐半平面格式：Y 平面（R16）+ UV 交错平面（R16G16）。
     P010,
-    /// 8-bit 三平面格式：Y、U、V 三个独立单通道平面（R8）。
     I420,
 }
 
 impl VideoPixelFormat {
-    /// 返回该像素格式包含的平面数量。
     #[must_use]
     pub const fn plane_count(self) -> usize {
         match self {
@@ -35,13 +21,11 @@ impl VideoPixelFormat {
         }
     }
 
-    /// 判断该像素格式是否为 10-bit 色深。
     #[must_use]
     pub const fn is_10bit(self) -> bool {
         matches!(self, Self::P010)
     }
 
-    /// 返回传递给 GPU 着色器的像素格式编码。
     #[must_use]
     pub const fn gpu_format_code(self) -> u32 {
         match self {
@@ -51,9 +35,6 @@ impl VideoPixelFormat {
         }
     }
 
-    /// 计算指定平面在给定视频分辨率下的期望纹理维度（宽、高）。
-    ///
-    /// 当 `plane_index` 超出当前格式的平面数量时返回 `None`。
     #[must_use]
     pub const fn expected_plane_dims(
         self,
@@ -68,11 +49,6 @@ impl VideoPixelFormat {
         }
     }
 
-    /// 计算指定平面在给定视频宽度下的最小行步长（字节）。
-    ///
-    /// - NV12：平面 0 为 `width`，平面 1 为 `width`（每 UV 采样点 2 字节）。
-    /// - P010：平面 0 为 `width * 2`，平面 1 为 `width * 2`（每 UV 采样点 4 字节）。
-    /// - I420：平面 0 为 `width`，平面 1 与平面 2 均为 `width / 2`。
     #[must_use]
     pub const fn min_stride_bytes(self, width: u32, plane_index: usize) -> Option<usize> {
         let w = width as usize;
@@ -84,7 +60,6 @@ impl VideoPixelFormat {
         }
     }
 
-    /// 估算源视频平面在 GPU 显存中占用的字节数（VRAM）。
     #[must_use]
     pub const fn estimated_source_vram_bytes(self, width: u32, height: u32) -> u64 {
         let w = width as u64;
@@ -100,20 +75,15 @@ impl VideoPixelFormat {
     }
 }
 
-/// YUV 转 RGB 色彩矩阵标准。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum VideoColorMatrix {
-    /// 标清视频标准 BT.601。
     Bt601,
-    /// 高清视频标准 BT.709（默认值）。
     #[default]
     Bt709,
-    /// 超高清与 HDR 视频标准 BT.2020。
     Bt2020,
 }
 
 impl VideoColorMatrix {
-    /// 返回传递给 GPU 着色器的色彩矩阵编码。
     #[must_use]
     pub const fn gpu_matrix_code(self) -> u32 {
         match self {
@@ -124,18 +94,14 @@ impl VideoColorMatrix {
     }
 }
 
-/// 视频色彩量化范围。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum VideoColorRange {
-    /// 有限范围（TV 范围，默认值）。
     #[default]
     Limited,
-    /// 全范围（PC 范围）。
     Full,
 }
 
 impl VideoColorRange {
-    /// 返回传递给 GPU 着色器的色彩范围编码。
     #[must_use]
     pub const fn gpu_range_code(self) -> u32 {
         match self {
@@ -145,20 +111,15 @@ impl VideoColorRange {
     }
 }
 
-/// 视频光电传递函数。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum VideoTransferFunction {
-    /// 标准动态范围 SDR（默认值）。
     #[default]
     Sdr,
-    /// HDR10 使用的感知量化器 PQ（SMPTE ST 2084）。
     Pq,
-    /// 广播级 HDR 使用的混合对数伽马 HLG。
     Hlg,
 }
 
 impl VideoTransferFunction {
-    /// 返回传递给 GPU 着色器的传递函数编码。
     #[must_use]
     pub const fn gpu_transfer_code(self) -> u32 {
         match self {
@@ -169,19 +130,14 @@ impl VideoTransferFunction {
     }
 }
 
-/// 完整的视频色彩空间描述。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct VideoColorSpace {
-    /// 色彩矩阵。
     pub matrix: VideoColorMatrix,
-    /// 色彩量化范围。
     pub range: VideoColorRange,
-    /// 光电传递函数。
     pub transfer: VideoTransferFunction,
 }
 
 impl VideoColorSpace {
-    /// 使用指定的矩阵、范围和传递函数构造色彩空间。
     #[must_use]
     pub const fn new(
         matrix: VideoColorMatrix,
@@ -195,7 +151,6 @@ impl VideoColorSpace {
         }
     }
 
-    /// 构造 BT.601 有限范围 SDR 色彩空间。
     #[must_use]
     pub const fn bt601_limited() -> Self {
         Self::new(
@@ -205,7 +160,6 @@ impl VideoColorSpace {
         )
     }
 
-    /// 构造 BT.709 有限范围 SDR 色彩空间。
     #[must_use]
     pub const fn bt709_limited() -> Self {
         Self::new(
@@ -215,7 +169,6 @@ impl VideoColorSpace {
         )
     }
 
-    /// 构造 BT.709 全范围 SDR 色彩空间。
     #[must_use]
     pub const fn bt709_full() -> Self {
         Self::new(
@@ -225,7 +178,6 @@ impl VideoColorSpace {
         )
     }
 
-    /// 构造 BT.2020 有限范围 PQ（HDR10）色彩空间。
     #[must_use]
     pub const fn bt2020_pq() -> Self {
         Self::new(
@@ -235,7 +187,6 @@ impl VideoColorSpace {
         )
     }
 
-    /// 构造 BT.2020 有限范围 HLG（HDR）色彩空间。
     #[must_use]
     pub const fn bt2020_hlg() -> Self {
         Self::new(
@@ -246,126 +197,76 @@ impl VideoColorSpace {
     }
 }
 
-/// CPU 缓冲区内单个视频平面的布局描述。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VideoFramePlane {
-    /// 该平面在共享字节缓冲区中的起始偏移量（字节）。
     pub offset_bytes: usize,
-    /// 该平面相邻两行之间的跨度（字节）。
     pub stride_bytes: usize,
-    /// 该平面的纹理宽度（像素/采样点）。
     pub width: u32,
-    /// 该平面的纹理高度（像素/采样点）。
     pub height: u32,
 }
 
-/// 外部 GPU 共享内存句柄类型（面向 Windows DXGI / Direct3D 互操作）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VideoExternalHandleKind {
-    /// Win32 NT 共享句柄。
     OpaqueWin32,
-    /// Win32 KMT 传统共享句柄。
     OpaqueWin32Kmt,
-    /// D3D11 纹理 NT 共享句柄。
     D3D11Texture,
-    /// D3D11 纹理 KMT 共享句柄。
     D3D11TextureKmt,
-    /// D3D12 资源共享句柄。
     D3D12Resource,
-    /// D3D12 堆共享句柄。
     D3D12Heap,
 }
 
-/// 外部 GPU 共享纹理句柄描述符。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VideoExternalHandleDesc {
-    /// 外部句柄类型。
     pub kind: VideoExternalHandleKind,
-    /// 原始操作系统句柄值。
     pub raw_handle: isize,
-    /// 底层显存分配大小（字节，若由驱动查询可为 0）。
     pub allocation_size: u64,
-    /// 纹理数组或子资源索引。
     pub subresource_index: u32,
-    /// 同步围栏值。
     pub fence_value: u64,
 }
 
-/// 视频帧底层数据存储方式。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VideoFrameStorage {
-    /// 位于 CPU 内存中的连续多平面缓冲区。
     CpuPlanes {
-        /// 共享的原始帧字节数据。
         data: Arc<[u8]>,
-        /// 各平面的偏移量、步长与维度描述。
         planes: Vec<VideoFramePlane>,
     },
-    /// 来自硬件解码器的零拷贝外部 GPU 句柄，可选携带 CPU 回退平面。
     ExternalHandle {
-        /// 外部句柄描述信息。
         handle: VideoExternalHandleDesc,
-        /// 当外部句柄导入不可用时的可选 CPU 回退平面数据。
         fallback_cpu: Option<(Arc<[u8]>, Vec<VideoFramePlane>)>,
     },
 }
 
-/// 视频帧构造或校验失败时返回的错误。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VideoFrameError {
-    /// 视频帧宽度或高度为零。
     ZeroDimensions {
-        /// 实际宽度。
         width: u32,
-        /// 实际高度。
         height: u32,
     },
-    /// 4:2:0 像素格式要求偶数宽高，但传入了奇数尺寸。
     OddDimensions {
-        /// 实际宽度。
         width: u32,
-        /// 实际高度。
         height: u32,
-        /// 对应的像素格式。
         format: VideoPixelFormat,
     },
-    /// 平面数量与像素格式要求不符。
     InvalidPlaneCount {
-        /// 对应的像素格式。
         format: VideoPixelFormat,
-        /// 期望的平面数量。
         expected: usize,
-        /// 实际提供的平面数量。
         actual: usize,
     },
-    /// 指定平面的宽高与期望维度不匹配。
     PlaneDimensionsMismatch {
-        /// 出错的平面索引。
         plane: usize,
-        /// 期望维度（宽、高）。
         expected: (u32, u32),
-        /// 实际维度（宽、高）。
         actual: (u32, u32),
     },
-    /// 指定平面的行步长小于像素格式要求的最小步长。
     PlaneStrideTooSmall {
-        /// 出错的平面索引。
         plane: usize,
-        /// 实际行步长（字节）。
         stride: usize,
-        /// 要求的最小行步长（字节）。
         min_stride: usize,
     },
-    /// 指定平面的字节区间超出底层缓冲区长度。
     PlaneOutOfBounds {
-        /// 出错的平面索引。
         plane: usize,
-        /// 计算得到的平面结束偏移（字节）。
         end: usize,
-        /// 底层缓冲区总长度（字节）。
         data_len: usize,
     },
-    /// 外部 GPU 共享句柄无效（例如空句柄或无效哨兵值）。
     InvalidExternalHandle,
 }
 
@@ -423,25 +324,17 @@ impl fmt::Display for VideoFrameError {
 
 impl std::error::Error for VideoFrameError {}
 
-/// 解码后待上传或导入 GPU 的完整视频帧载荷。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoFramePayload {
-    /// 视频帧逻辑宽度（像素）。
     pub width: u32,
-    /// 视频帧逻辑高度（像素）。
     pub height: u32,
-    /// 源视频像素格式。
     pub format: VideoPixelFormat,
-    /// 视频色彩空间信息。
     pub color_space: VideoColorSpace,
-    /// 显示时间戳（微秒）。
     pub pts_us: i64,
-    /// 底层帧数据存储。
     pub storage: VideoFrameStorage,
 }
 
 impl VideoFramePayload {
-    /// 从自定义 CPU 多平面缓冲区构造视频帧载荷并执行完整性校验。
     pub fn from_cpu_planes(
         width: u32,
         height: u32,
@@ -466,7 +359,6 @@ impl VideoFramePayload {
         Ok(payload)
     }
 
-    /// 从紧凑排列的 NV12 缓冲区构造视频帧载荷并执行校验。
     pub fn from_nv12(
         width: u32,
         height: u32,
@@ -502,7 +394,6 @@ impl VideoFramePayload {
         )
     }
 
-    /// 从紧凑排列的 P010 缓冲区构造视频帧载荷并执行校验。
     pub fn from_p010(
         width: u32,
         height: u32,
@@ -538,7 +429,6 @@ impl VideoFramePayload {
         )
     }
 
-    /// 从紧凑排列的 I420 缓冲区构造视频帧载荷并执行校验。
     pub fn from_i420(
         width: u32,
         height: u32,
@@ -584,7 +474,6 @@ impl VideoFramePayload {
         )
     }
 
-    /// 从外部 GPU 共享句柄构造视频帧载荷并执行校验。
     pub fn from_external_handle(
         width: u32,
         height: u32,
@@ -608,7 +497,6 @@ impl VideoFramePayload {
         Ok(payload)
     }
 
-    /// 从外部 GPU 共享句柄及可选 CPU 回退平面构造视频帧载荷并执行校验。
     #[allow(clippy::too_many_arguments)]
     pub fn with_external_handle_and_fallback(
         width: u32,
@@ -635,7 +523,6 @@ impl VideoFramePayload {
         Ok(payload)
     }
 
-    /// 校验当前视频帧载荷的尺寸、平面布局、步长、缓冲区边界与外部句柄有效性。
     pub fn validate(&self) -> Result<(), VideoFrameError> {
         validate_frame_dimensions(self.width, self.height, self.format)?;
         match &self.storage {
@@ -657,7 +544,6 @@ impl VideoFramePayload {
         }
     }
 
-    /// 计算色彩转换后目标 RGBA8 纹理所需的字节数（`width * height * 4`）。
     #[must_use]
     pub const fn target_rgba_bytes(&self) -> u64 {
         (self.width as u64)
@@ -665,7 +551,6 @@ impl VideoFramePayload {
             .saturating_mul(4)
     }
 
-    /// 估算该帧对应的总 VRAM 占用（目标 RGBA 纹理与源 YUV 平面之和）。
     #[must_use]
     pub const fn estimated_vram_bytes(&self) -> u64 {
         self.target_rgba_bytes().saturating_add(
@@ -675,7 +560,6 @@ impl VideoFramePayload {
     }
 }
 
-/// 校验帧宽高非零且满足 4:2:0 偶数约束。
 const fn validate_frame_dimensions(
     width: u32,
     height: u32,
@@ -694,7 +578,6 @@ const fn validate_frame_dimensions(
     Ok(())
 }
 
-/// 校验 CPU 多平面缓冲区的平面数量、维度、行步长与字节范围。
 fn validate_cpu_planes(
     width: u32,
     height: u32,
@@ -769,26 +652,16 @@ fn validate_cpu_planes(
     Ok(())
 }
 
-/// 线程安全的 Latest-Wins 单槽位视频帧信箱。
-///
-/// 解码线程可持续推送最新解码帧；若渲染线程尚未消费上一帧，新帧将直接覆盖旧帧
-/// 并累加丢帧计数，从而保证渲染线程始终只消耗最新一帧且永不积压。
 #[derive(Debug, Default)]
 pub struct LatestFrameMailbox {
-    /// 受互斥锁保护的待消费帧槽位。
     slot: Mutex<Option<VideoFramePayload>>,
-    /// 无锁待消费指示标记，避免渲染线程在空信箱帧上争用互斥锁。
     pending: AtomicBool,
-    /// 累计提交的帧总数。
     submitted_count: AtomicU64,
-    /// 累计被覆盖或清空丢弃的未读帧总数。
     dropped_count: AtomicU64,
-    /// 自上次调用 `take_dropped_delta` 以来的丢帧增量。
     dropped_delta: AtomicU64,
 }
 
 impl LatestFrameMailbox {
-    /// 创建一个空的最新帧信箱。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -800,10 +673,8 @@ impl LatestFrameMailbox {
         }
     }
 
-    /// 推送一帧到信箱中；若覆盖了尚未被消费的旧帧则返回 `true` 并累加丢帧计数。
     pub fn push(&self, frame: VideoFramePayload) -> bool {
         self.submitted_count.fetch_add(1, Ordering::Relaxed);
-        // 在临界区外释放可能持有数 MiB 缓冲区的旧帧，避免阻塞渲染线程取帧。
         let replaced = {
             let mut slot = self.lock_slot();
             let prev = slot.replace(frame);
@@ -819,7 +690,6 @@ impl LatestFrameMailbox {
         overwritten
     }
 
-    /// 取出当前待消费的最新视频帧，若信箱为空则返回 `None`。
     #[must_use]
     pub fn take_latest(&self) -> Option<VideoFramePayload> {
         if !self.pending.load(Ordering::Acquire) {
@@ -831,31 +701,26 @@ impl LatestFrameMailbox {
         frame
     }
 
-    /// 检查信箱中是否存在尚未消费的视频帧。
     #[must_use]
     pub fn has_pending(&self) -> bool {
         self.pending.load(Ordering::Acquire)
     }
 
-    /// 返回累计丢弃的未读帧总数。
     #[must_use]
     pub fn dropped_count(&self) -> u64 {
         self.dropped_count.load(Ordering::Relaxed)
     }
 
-    /// 返回累计提交到信箱的帧总数。
     #[must_use]
     pub fn submitted_count(&self) -> u64 {
         self.submitted_count.load(Ordering::Relaxed)
     }
 
-    /// 原子读取并清零自上次采样以来新增的丢帧数量。
     #[must_use]
     pub fn take_dropped_delta(&self) -> u64 {
         self.dropped_delta.swap(0, Ordering::AcqRel)
     }
 
-    /// 清空信箱中尚未消费的帧，返回本次被丢弃的帧数量（0 或 1）。
     pub fn clear(&self) -> u64 {
         if !self.pending.load(Ordering::Acquire) {
             return 0;
@@ -876,7 +741,6 @@ impl LatestFrameMailbox {
         }
     }
 
-    /// 获取内部槽位互斥锁，并在中毒时恢复访问。
     fn lock_slot(&self) -> MutexGuard<'_, Option<VideoFramePayload>> {
         self.slot.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -1049,7 +913,6 @@ mod tests {
 
     #[test]
     fn padded_stride_cpu_planes_are_accepted() {
-        // 宽 16 高 8 的 NV12，行步长按 32 字节对齐。
         let y_stride = 32;
         let uv_offset = y_stride * 8;
         let uv_stride = 32;
@@ -1136,7 +999,6 @@ mod tests {
 
     #[test]
     fn plane_count_dims_stride_and_bounds_errors_are_detected() {
-        // 平面数量错误。
         let bad_count = VideoFramePayload::from_cpu_planes(
             16,
             8,
@@ -1168,7 +1030,6 @@ mod tests {
             }
         );
 
-        // 平面维度不匹配。
         let bad_dims = VideoFramePayload::from_cpu_planes(
             16,
             8,
@@ -1200,7 +1061,6 @@ mod tests {
             }
         );
 
-        // P010 步长过小（需要至少 32 字节，仅提供 16 字节）。
         let bad_stride = VideoFramePayload::from_cpu_planes(
             16,
             8,
@@ -1232,7 +1092,6 @@ mod tests {
             }
         );
 
-        // 缓冲区越界。
         let oob = VideoFramePayload::from_nv12(
             16,
             8,
@@ -1311,7 +1170,6 @@ mod tests {
             .is_ok()
         );
 
-        // 带无效 CPU 回退平面的外部句柄也应报错。
         let bad_fallback = VideoFramePayload::with_external_handle_and_fallback(
             16,
             8,
@@ -1344,7 +1202,6 @@ mod tests {
             }
         );
 
-        // 带有效 CPU 回退平面的外部句柄应成功通过校验。
         let good_fallback = VideoFramePayload::with_external_handle_and_fallback(
             16,
             8,
@@ -1382,7 +1239,6 @@ mod tests {
         assert_eq!(mailbox.take_dropped_delta(), 0);
         assert!(mailbox.take_latest().is_none());
 
-        // 连续超速提交 4 帧，仅第一帧不触发覆盖，其余 3 帧覆盖未读旧帧。
         assert!(!mailbox.push(sample_nv12_frame(16, 8, 100)));
         assert!(mailbox.push(sample_nv12_frame(16, 8, 200)));
         assert!(mailbox.push(sample_nv12_frame(16, 8, 300)));
@@ -1398,14 +1254,12 @@ mod tests {
         assert_eq!(latest.pts_us, 400);
         assert!(!mailbox.has_pending());
 
-        // 再次超速提交 2 帧，验证累计与增量计数。
         assert!(!mailbox.push(sample_nv12_frame(16, 8, 500)));
         assert!(mailbox.push(sample_nv12_frame(16, 8, 600)));
         assert_eq!(mailbox.submitted_count(), 6);
         assert_eq!(mailbox.dropped_count(), 4);
         assert_eq!(mailbox.take_dropped_delta(), 1);
 
-        // 清空待读帧应返回 1 并累加丢帧计数，重复清空返回 0。
         assert_eq!(mailbox.clear(), 1);
         assert_eq!(mailbox.clear(), 0);
         assert!(!mailbox.has_pending());

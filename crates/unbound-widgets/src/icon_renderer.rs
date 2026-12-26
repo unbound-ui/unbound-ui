@@ -1,12 +1,3 @@
-//! 统一图标渲染管线：覆盖全部 8 大主流图标形态（ADR-0078）。
-//!
-//! 本模块将 `unbound_icons::IconSource` 统一发射为现有 `uber_normal` GPU 图元，
-//! 实现零着色器修改的物理像素光栅化闭环：
-//! - 单色 / 双色图层 → `u_atlas_r8[56..64]` + `PrimType::Glyph`（切换主题/Accent 零重光栅化）
-//! - 多色 SVG / 全彩位图 / 系统图标 → `u_atlas_rgba[40..48]` + `PrimType::Image`（`Token::NONE` + `Nearest`）
-//! - 动态矢量图标 → 解析曲线图元（零图集抖动，支持 `reduced_motion` 静态关键帧降级）
-//! - 延迟图标指令（[`IconDrawCommand`]）与统一上下文（[`IconEmitContext`]）确保全部控件与宿主共享单一 `IconAtlas` 并满足 1:1 物理像素对齐。
-
 use unbound_anim::{
     IconMotionOverride, IconMotionSlot, IconMotionSpec, IconMotionTier, IconSpringProfile,
 };
@@ -37,40 +28,24 @@ use crate::primitive::{
 };
 use crate::{OverlaySurface, WINUI_DISABLED_OPACITY, WidgetOutput};
 
-/// 平台原生系统图标提取回调（Windows 运行时接入 `unbound_platform::extract_system_icon_rgba`）。
 pub type SystemIconExtractor<'a> = &'a dyn Fn(&SystemIconKind, u32) -> Option<Vec<u8>>;
 
-/// 系统符号字体塑形回调（供 `Symbol` / `Font` 优先使用 `TextCtx::shape_symbol_glyph`）。
 pub type SymbolShaper<'a> = &'a mut dyn FnMut(&str, Rect, f32) -> Option<Vec<GlyphQuad>>;
 
-/// 附加在 [`IconDrawCommand`] 上的轻量图标微动效槽位绑定（`Copy`，零堆分配）。
-///
-/// 控件仅声明槽位身份、动效分级封顶 [`IconMotionSlot`]、默认三族 [`IconMotionSpec`]
-/// 及可选状态目标值，由宿主 `IconMotionController` 在解析阶段单趟求值并驱动 Tier A/B/C 渲染。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct IconMotionBinding {
-    /// 同控件内稳定槽位编号（与 `owner_node_key` 共同组成托管主键 `(owner_node_key, slot_id)`）。
     pub slot_id: u16,
-    /// 可选显式触发节点键（用于复合控件子热区；`None` 时回退宿主 `owner_node_key`）。
     pub trigger_node: Option<u64>,
-    /// 槽位允许的最高动效分级封顶描述符（编译期防强升）。
     pub slot: IconMotionSlot,
-    /// 默认三族互斥动效声明（`OneShot` / `StateMorph` / `AmbientLoop`）。
     pub spec: IconMotionSpec,
-    /// 可选次级状态形变声明（用于双通道复合图标，如密码框眼睛的眨眼 `OneShot` + 斜杠 `StateMorph`）。
     pub secondary_spec: Option<IconMotionSpec>,
-    /// `StateMorph` 或 `ActiveStateLoop` 目标状态值（如 `Some(0.0)` / `Some(1.0)`；无状态目标为 `None`）。
     pub state_target: Option<f32>,
-    /// 业务侧收窄动效覆写模式（`Default` / `Disabled` / `Preset(..)`）。
     pub override_mode: IconMotionOverride,
-    /// 可选显式 `StateMorph` 主通道物理弹簧预设（`None` 时按声明类别与槽位档位自动推导）。
     pub spring_profile: Option<IconSpringProfile>,
-    /// 可选显式次级 `StateMorph` 通道物理弹簧预设（`None` 时按次级声明类别与槽位档位自动推导）。
     pub secondary_spring_profile: Option<IconSpringProfile>,
 }
 
 impl IconMotionBinding {
-    /// 构造默认无子热区重定向、无状态目标且遵循默认策略的图标微动效槽位绑定。
     #[must_use]
     pub const fn new(slot_id: u16, slot: IconMotionSlot, spec: IconMotionSpec) -> Self {
         Self {
@@ -86,80 +61,60 @@ impl IconMotionBinding {
         }
     }
 
-    /// 附加可选次级状态形变通道（如密码框眼睛的 `StateMorph` 斜杠绘制，P3 自动抢占 P1 主通道）。
     #[must_use]
     pub const fn with_secondary_spec(mut self, spec: IconMotionSpec) -> Self {
         self.secondary_spec = Some(spec);
         self
     }
 
-    /// 显式指定主通道 `StateMorph` 的物理弹簧预设（运行期按槽位 `max_tier` 与 `MotionPolicy` 钳制）。
     #[must_use]
     pub const fn with_spring_profile(mut self, profile: IconSpringProfile) -> Self {
         self.spring_profile = Some(profile);
         self
     }
 
-    /// 显式指定次级通道 `StateMorph` 的物理弹簧预设（运行期按槽位 `max_tier` 与 `MotionPolicy` 钳制）。
     #[must_use]
     pub const fn with_secondary_spring_profile(mut self, profile: IconSpringProfile) -> Self {
         self.secondary_spring_profile = Some(profile);
         self
     }
 
-    /// 显式指定触发节点键（用于复合控件内部独立子热区）。
     #[must_use]
     pub const fn with_trigger_node(mut self, trigger_node: u64) -> Self {
         self.trigger_node = Some(trigger_node);
         self
     }
 
-    /// 设置 `StateMorph` 目标状态值（自动钳制在调用侧或状态机内处理）。
     #[must_use]
     pub const fn with_state_target(mut self, target: f32) -> Self {
         self.state_target = Some(target);
         self
     }
 
-    /// 设置业务侧收窄动效覆写模式。
     #[must_use]
     pub const fn with_override(mut self, override_mode: IconMotionOverride) -> Self {
         self.override_mode = override_mode;
         self
     }
 
-    /// 返回该槽位允许的最高动效等级。
     #[must_use]
     pub const fn max_tier(self) -> IconMotionTier {
         self.slot.max_tier()
     }
 }
 
-/// 控件层发射的延迟图标绘制指令（ADR-0078）。
-///
-/// 控件发射器不直接持有 `IconAtlas` 或 `scale`，而是将图标意图记录为 [`IconDrawCommand`]
-/// 写入 [`WidgetOutput::icons`] 或 [`OverlaySurface::icons`]，由宿主收集器通过
-/// [`IconEmitContext`] 在共享 `IconAtlas` 上统一按物理像素光栅化并解析为 GPU 图元。
 #[derive(Clone, Debug, PartialEq)]
 pub struct IconDrawCommand {
-    /// 统一图标数据源。
     pub source: IconSource,
-    /// 容器对齐框（逻辑像素）。
     pub rect: Rect,
-    /// 渲染选项（颜色、光学尺寸、不透明度、禁用态、Z 序等）。
     pub options: IconRenderOptions,
-    /// 局部裁剪节点索引（默认 [`CLIP_NONE`]）。
     pub clip_idx: u32,
-    /// 局部变换节点索引（默认 `0`）。
     pub transform_idx: u32,
-    /// 可选直传线性前景色（用于徽章内部字形等固定高对比色，解析时写入 `PrimFlags::DIRECT_RGBA_FILL`）。
     pub direct_color: Option<Color>,
-    /// 可选图标微动效槽位绑定（`Copy` 轻量声明；为 `Some` 时在 `opacity <= 0.0` 下仍保持透明占位）。
     pub motion_slot: Option<IconMotionBinding>,
 }
 
 impl IconDrawCommand {
-    /// 以默认无裁剪与单位变换构造延迟图标绘制指令。
     #[must_use]
     pub fn new(source: IconSource, rect: Rect, options: IconRenderOptions) -> Self {
         Self {
@@ -173,7 +128,6 @@ impl IconDrawCommand {
         }
     }
 
-    /// 在 `container_rect` 内按显式光学尺寸 `optical_size` 居中构造延迟图标绘制指令。
     #[must_use]
     pub fn centered(
         source: IconSource,
@@ -185,28 +139,24 @@ impl IconDrawCommand {
         Self::new(source, container_rect, options)
     }
 
-    /// 绑定局部裁剪节点索引。
     #[must_use]
     pub const fn with_clip(mut self, clip_idx: u32) -> Self {
         self.clip_idx = clip_idx;
         self
     }
 
-    /// 绑定局部变换节点索引。
     #[must_use]
     pub const fn with_transform(mut self, transform_idx: u32) -> Self {
         self.transform_idx = transform_idx;
         self
     }
 
-    /// 绑定直传线性前景色（解析图元时自动编码为 sRGB RGBA8 并启用 `DIRECT_RGBA_FILL`）。
     #[must_use]
     pub const fn with_direct_color(mut self, color: Color) -> Self {
         self.direct_color = Some(color);
         self
     }
 
-    /// 绑定图标微动效槽位（声明式 `Copy` 绑定，供宿主控制器单趟求值）。
     #[must_use]
     pub const fn with_motion_slot(mut self, binding: IconMotionBinding) -> Self {
         self.motion_slot = Some(binding);
@@ -214,10 +164,6 @@ impl IconDrawCommand {
     }
 }
 
-/// 统一图标发射上下文（深模块，ADR-0078）。
-///
-/// 封装每窗共享的 [`IconAtlas`]、逻辑缩放比 `scale`、可选平台系统图标提取器与符号字体塑形回调，
-/// 统一负责 1:1 物理像素对齐、图集缓存光栅化与 [`WidgetOutput`] / [`OverlaySurface`] 延迟图标解析。
 pub struct IconEmitContext<'a> {
     atlas: &'a mut IconAtlas,
     scale: f32,
@@ -227,7 +173,6 @@ pub struct IconEmitContext<'a> {
 }
 
 impl<'a> IconEmitContext<'a> {
-    /// 基于共享图标图集与当前 DPI 缩放比构造图标发射上下文。
     #[must_use]
     pub fn new(atlas: &'a mut IconAtlas, scale: f32) -> Self {
         let normalized_scale = if scale.is_finite() && scale > 0.0 {
@@ -244,28 +189,24 @@ impl<'a> IconEmitContext<'a> {
         }
     }
 
-    /// 启用或关闭高对比度模式（启用时多色图标自动降级为单色 R8 掩码 + 文本前景令牌）。
     #[must_use]
     pub const fn with_high_contrast(mut self, high_contrast: bool) -> Self {
         self.high_contrast = high_contrast;
         self
     }
 
-    /// 注入平台原生系统图标提取回调（如 `unbound_platform::extract_system_icon_rgba`）。
     #[must_use]
     pub fn with_system_extractor(mut self, extractor: SystemIconExtractor<'a>) -> Self {
         self.system_extractor = Some(extractor);
         self
     }
 
-    /// 注入系统符号字体塑形回调（如 `TextCtx::shape_symbol_glyph`）。
     #[must_use]
     pub fn with_symbol_shaper(mut self, shaper: SymbolShaper<'a>) -> Self {
         self.symbol_shaper = Some(shaper);
         self
     }
 
-    /// 将单个 [`IconSource`] 发射为 GPU 图元与载荷（静止态光栅图标自动对齐 1:1 物理像素）。
     pub fn emit_icon(
         &mut self,
         source: &IconSource,
@@ -305,8 +246,6 @@ impl<'a> IconEmitContext<'a> {
         if target.width() <= 0.0 || target.height() <= 0.0 {
             return;
         }
-        // `IconSource::Animated` 与绑定动效槽位的图标在 `opacity <= 0.0` 下仍发射透明占位图元，
-        // 严格保持 `(primitives.len(), payloads.len())` 恒定（Stable Shape 不变量）。
         let keep_placeholder =
             preserve_stable_shape || matches!(source, IconSource::Animated(_) | IconSource::Rig(_));
         if options.opacity <= 0.0 && !keep_placeholder {
@@ -427,7 +366,6 @@ impl<'a> IconEmitContext<'a> {
                     primitives,
                     payloads,
                 );
-                // 子层已在内部各自写回合成后的 `transform_idx`（或静止态继承父 `transform_idx`），直接返回。
                 return;
             }
             IconSource::Duotone(preset) => {
@@ -491,8 +429,6 @@ impl<'a> IconEmitContext<'a> {
         }
     }
 
-    /// 排空 `commands` 并将每条指令解析为 GPU 图元，支持 Tier B 子层动态变换注入 `transforms` 表，
-    /// 并严格保留各自的 `clip_idx` 与合成后 `transform_idx`。
     pub fn resolve_commands(
         &mut self,
         commands: &mut Vec<IconDrawCommand>,
@@ -531,7 +467,6 @@ impl<'a> IconEmitContext<'a> {
         }
     }
 
-    /// 解析单个 [`OverlaySurface`] 中挂起的延迟图标指令。
     pub fn resolve_overlay(
         &mut self,
         overlay: &mut OverlaySurface,
@@ -545,7 +480,6 @@ impl<'a> IconEmitContext<'a> {
         );
     }
 
-    /// 解析 [`WidgetOutput`] 自身及其全部 [`OverlaySurface`] 中挂起的延迟图标指令。
     pub fn resolve_widget_output(
         &mut self,
         output: &mut WidgetOutput,
@@ -562,14 +496,11 @@ impl<'a> IconEmitContext<'a> {
         }
     }
 
-    /// 读取当前共享 [`IconAtlas`] 的轻量只读统计快照（含物理槽位数、GPU 上传次数与去重率）。
     #[must_use]
     pub fn atlas_stats(&self) -> IconAtlasStats {
         self.atlas.stats()
     }
 
-    /// 释放指定系统图标在当前缩放比与目标矩形下对应的一级请求键引用；
-    /// 当关联物理槽位引用归零时，对应图集槽位立即回收并可供后续复用。
     pub fn release_system_icon(
         &mut self,
         kind: &SystemIconKind,
@@ -582,10 +513,6 @@ impl<'a> IconEmitContext<'a> {
     }
 }
 
-/// 将静止态光栅图标的逻辑矩形在 CPU 侧对齐至 1:1 物理像素网格（ADR-0078）。
-///
-/// 原点按 `(origin * scale).round() / scale` 吸附到物理像素边界，宽高严格等于
-/// `phys_w / scale` 与 `phys_h / scale`，彻底消除 125% / 150% DPI 下的亚像素重采样模糊。
 #[must_use]
 pub fn snap_icon_rect_to_physical_pixels(rect: Rect, phys_w: u32, phys_h: u32, scale: f32) -> Rect {
     let s = if scale.is_finite() && scale > 0.0 {
@@ -600,7 +527,6 @@ pub fn snap_icon_rect_to_physical_pixels(rect: Rect, phys_w: u32, phys_h: u32, s
     Rect::new(x, y, w, h)
 }
 
-/// 统一发射 [`IconSource`]（不注入外部字体塑形器，字体/符号图标自动走确定性内置矢量回退）。
 #[expect(clippy::too_many_arguments)]
 pub fn emit_icon_source(
     source: &IconSource,
@@ -619,7 +545,6 @@ pub fn emit_icon_source(
     ctx.emit_icon(source, rect, options, primitives, payloads);
 }
 
-/// 统一发射 [`IconSource`]，并允许宿主注入字体字形塑形回调（供 `Symbol` / `Font` 优先使用原生符号字体）。
 #[expect(clippy::too_many_arguments)]
 pub fn emit_icon_source_with_shaper<F>(
     source: &IconSource,
@@ -649,7 +574,6 @@ pub fn emit_icon_source_with_shaper<F>(
     ctx.emit_icon(source, rect, options, primitives, payloads);
 }
 
-/// 将图标对齐到容器中心，优先使用 `options.size`，否则取容器短边。
 fn centered_icon_rect(rect: Rect, explicit_size: Option<f32>) -> Rect {
     let side = explicit_size
         .unwrap_or_else(|| rect.width().min(rect.height()))
@@ -662,7 +586,6 @@ fn centered_icon_rect(rect: Rect, explicit_size: Option<f32>) -> Rect {
     )
 }
 
-/// 计算多色/位图图标在禁用态下的有效不透明度。
 fn effective_color_opacity(options: IconRenderOptions) -> f32 {
     let base = options.opacity.clamp(0.0, 1.0);
     if options.disabled {
@@ -672,7 +595,6 @@ fn effective_color_opacity(options: IconRenderOptions) -> f32 {
     }
 }
 
-/// 根据 [`IconFilterMode`] 与局部变换节点索引推导最终 GPU 采样滤波模式。
 #[must_use]
 const fn resolve_icon_texture_filter(
     mode: IconFilterMode,
@@ -691,7 +613,6 @@ const fn resolve_icon_texture_filter(
     }
 }
 
-/// 仅对主前景 `PrimType::Glyph` 应用直传 sRGB RGBA8 前景色，严禁覆写 `PrimType::Image` 原彩图元。
 fn apply_direct_color_to_glyphs(primitives: &mut [GpuPrimitiveInstance], direct_rgba: Option<u32>) {
     let Some(packed) = direct_rgba else {
         return;
@@ -704,7 +625,6 @@ fn apply_direct_color_to_glyphs(primitives: &mut [GpuPrimitiveInstance], direct_
     }
 }
 
-/// 将单色 R8 图集槽位发射为 `PrimType::Glyph` 图元。
 #[expect(clippy::too_many_arguments)]
 fn push_r8_slot_prim(
     rect: Rect,
@@ -743,7 +663,6 @@ fn push_r8_slot_prim(
     primitives.push(prim);
 }
 
-/// 将多色 RGBA8 图集槽位或外部纹理发射为 `PrimType::Image` 图元（自动 sRGB→Linear）。
 #[expect(clippy::too_many_arguments)]
 fn push_rgba_slot_prim(
     rect: Rect,
@@ -782,7 +701,6 @@ fn push_rgba_slot_prim(
     primitives.push(prim);
 }
 
-/// 固定域前缀常量，确保内置 Fluent / FluentColor 数值哈希与外部 SVG/Path/System 源隔离。
 const FLUENT_ICON_HASH_DOMAIN: u64 = 0x464C_5545_4E54_0001;
 const FLUENT_COLOR_HASH_DOMAIN: u64 = 0x464C_5545_4E54_0002;
 const FNV1A64_PRIME: u64 = 0x0000_0100_0000_01B3;
@@ -815,7 +733,6 @@ fn emit_fluent_icon(
 ) {
     let phys = physical_icon_size(rect.width().min(rect.height()), scale);
     let snapped = snap_icon_rect_to_physical_pixels(rect, phys, phys, scale);
-    // 使用枚举判别值轻量数值哈希，避免每帧扫描图标名称字符串。
     let key = IconCacheKey {
         source_hash: hash_fluent_icon(icon, variant),
         phys_w: phys as u16,
@@ -852,7 +769,6 @@ fn emit_fluent_color_icon(
 ) {
     let phys = physical_icon_size(rect.width().min(rect.height()), scale);
     let snapped = snap_icon_rect_to_physical_pixels(rect, phys, phys, scale);
-    // 直接使用枚举判别值轻量数值哈希，避免每帧扫描整段内置多色 SVG 字符串。
     let key = IconCacheKey {
         source_hash: hash_fluent_color_icon(color_icon),
         phys_w: phys as u16,
@@ -988,8 +904,6 @@ fn emit_svg_icon(
                 Token::ICON_SECONDARY
             };
 
-            // 先查图集缓存，仅在发生未命中时才延迟调用 `split_semantic_svg_layers(raw)`，
-            // 彻底消除热路径缓存命中时的 3 遍 XML 拆层与堆分配。
             let mut parsed_layers = None;
 
             let key0 = IconCacheKey {
@@ -1044,8 +958,6 @@ fn emit_svg_icon(
                 phys_h: phys as u16,
                 mode: IconRasterMode::DuotoneLayer(2),
             };
-            // 若前两层均命中，则直接以无光栅化回调试探第三层缓存（存在即命中，缺失则零解析跳过）；
-            // 若前面发生未命中，则复用已拆层结果按需光栅化可选第三层。
             let slot2 = if let Some(layers) = parsed_layers.as_ref() {
                 layers.secondary.as_deref().and_then(|layer2_svg| {
                     atlas.get_or_insert_r8(key2, || rasterize_svg_r8(layer2_svg, phys, phys))
@@ -1102,7 +1014,6 @@ fn hash_path_source(path: &PathIconSource) -> u64 {
     h = hash_extend_fnv1a64(h, &path.view_box.origin.y.to_bits().to_le_bytes());
     h = hash_extend_fnv1a64(h, &path.view_box.size.x.to_bits().to_le_bytes());
     h = hash_extend_fnv1a64(h, &path.view_box.size.y.to_bits().to_le_bytes());
-    // 直接按字段位编码 PathPaint，避免热路径 format!("{:?}") 堆分配。
     match path.paint {
         PathPaint::Fill { fill_rule } => {
             let tag = [0u8, fill_rule_code(fill_rule)];
@@ -1198,7 +1109,6 @@ fn emit_symbol_icon_source(
         return;
     }
 
-    // 非 Windows 或系统符号字体不可用时，确定性回退到内置 FluentIcon 矢量光栅。
     emit_fluent_icon(
         sym.symbol.fallback_fluent(),
         IconVariant::Regular,
@@ -1530,7 +1440,6 @@ fn emit_layered_icon_source(
     payloads: &mut Vec<GpuPayload>,
 ) {
     for (idx, layer) in layered.layers.iter().enumerate() {
-        // 静/动严格分离：`sub_rect` 仅由静态 `offset`/`scale` 决定，运动期严禁改写光栅尺寸。
         let layer_scale = layer.scale.max(0.05);
         let w = rect.width() * layer_scale;
         let h = rect.height() * layer_scale;
@@ -1543,7 +1452,6 @@ fn emit_layered_icon_source(
         let mut layer_opts = options;
         layer_opts.color = layer.color.resolve(options);
         layer_opts.opacity = (options.opacity * layer.opacity).clamp(0.0, 1.0);
-        // 透传禁用态：单色子层走 Token::TEXT_DISABLED，原彩子层应用 WINUI_DISABLED_OPACITY。
         layer_opts.disabled = options.disabled;
         layer_opts.z = options.z.saturating_add(idx as u16);
 
@@ -1652,7 +1560,6 @@ fn hash_system_kind(kind: &SystemIconKind) -> u64 {
     let mut h = hash_bytes_fnv1a64(b"sys:v1:");
     match kind {
         SystemIconKind::Stock(id) => {
-            // 直接按枚举判别值位编码，避免 format!("{id:?}") 堆分配。
             h = hash_extend_fnv1a64(h, b"stock:");
             hash_extend_fnv1a64(h, &(*id as u32).to_le_bytes())
         }
@@ -1667,7 +1574,6 @@ fn hash_system_kind(kind: &SystemIconKind) -> u64 {
     }
 }
 
-/// 构造系统图标在指定目标矩形与 DPI 缩放比下的一级请求缓存键。
 #[must_use]
 pub fn system_icon_cache_key(kind: &SystemIconKind, rect: Rect, scale: f32) -> IconCacheKey {
     let phys = physical_icon_size(rect.width().min(rect.height()), scale);
@@ -1717,7 +1623,6 @@ fn emit_system_icon_source(
         }
     }
 
-    // 非 Windows 或系统提取不可用时，确定性回退到内置 FluentIcon 矢量光栅。
     emit_fluent_icon(
         sys.effective_fallback(),
         IconVariant::Regular,
@@ -1730,7 +1635,6 @@ fn emit_system_icon_source(
     );
 }
 
-/// 在解析圆弧末端发射顺切线方向的对称 V 形箭头（共享包围盒避免 DPI 下两翼错位）。
 #[allow(clippy::too_many_arguments)]
 fn emit_arc_arrowhead(
     center: [f32; 2],
@@ -1760,7 +1664,6 @@ fn emit_arc_arrowhead(
     chevron_strokes_shared_bbox(wing1, tip, wing2, stroke, color, z, primitives, payloads);
 }
 
-/// 发射动态/状态矢量图标（解析圆弧/曲线直绘，零图集页抖动，严格遵守 `reduced_motion`）。
 pub fn emit_animated_icon_source(
     anim: AnimatedIconSource,
     rect: Rect,
@@ -1773,7 +1676,6 @@ pub fn emit_animated_icon_source(
     let side = rect.width().min(rect.height()).max(4.0);
     let cx = rect.origin.x + rect.width() * 0.5;
     let cy = rect.origin.y + rect.height() * 0.5;
-    // 按光学尺寸比例缩放线宽（覆盖 16px 小图标至 72px Hero 大图标，与静态 FluentIcon 笔触一致）。
     let stroke = (side * 0.085).clamp(1.2, 7.0);
     let z = options.z;
 
@@ -1783,8 +1685,6 @@ pub fn emit_animated_icon_source(
 
     match anim.preset {
         AnimatedIconPreset::RefreshSpin => {
-            // 与静态 FluentIcon::Refresh / RotateCw（20×20 viewBox，r=6.5，弧尾 +11.5° -> 箭头 -33.2°/326.8°）严格对齐，
-            // 避免悬停启动或收尾切回静态 SVG 时出现约 91.8° 的瞬时跳变。
             let angle = p * std::f32::consts::TAU;
             let r = side * 0.325;
             let sweep = 315.3_f32.to_radians();
@@ -1814,8 +1714,6 @@ pub fn emit_animated_icon_source(
             );
         }
         AnimatedIconPreset::SyncSpin => {
-            // 与静态 FluentIcon::Sync（20×20 viewBox，r=6.0，顶弧 -142.8° -> -32.5°，扫描角 110.3°）严格对齐，
-            // 避免起止切回静态 SVG 时出现 12.5° 角度及半径跳变。
             let angle = p * std::f32::consts::TAU;
             let r = side * 0.30;
             let sweep = 110.3_f32.to_radians();
@@ -1877,7 +1775,6 @@ pub fn emit_animated_icon_source(
             chevron_strokes_shared_bbox(left, mid, right, stroke, color, z, primitives, payloads);
         }
         AnimatedIconPreset::CheckmarkDraw => {
-            // 恒定发射 2 条 `curve_stroke`，未到达段退化为零长透明占位以满足 Stable Shape。
             apply_uniform_opacity = false;
             let p0 = [cx - side * 0.28, cy + side * 0.02];
             let p1 = [cx - side * 0.06, cy + side * 0.24];
@@ -1916,7 +1813,6 @@ pub fn emit_animated_icon_source(
             );
         }
         AnimatedIconPreset::MenuToBack => {
-            // 与静态 FluentIcon::Menu（M3 5.5H17M3 10H17M3 14.5H17）静止尺寸严格对齐。
             let hw = side * 0.35;
             let dy = side * 0.225;
             let top_l = [cx - hw, cy - dy * (1.0 - p)];
@@ -1930,7 +1826,6 @@ pub fn emit_animated_icon_source(
             curve_stroke(bot_l, bot_r, stroke, color, z, primitives, payloads);
         }
         AnimatedIconPreset::MenuToClose => {
-            // 恒定发射 3 条 `curve_stroke`，中线在 `p >= 0.85` 时退化为 `opacity = 0.0` 透明占位。
             apply_uniform_opacity = false;
             let hw = side * 0.28;
             let dy = side * 0.20;
@@ -1965,7 +1860,6 @@ pub fn emit_animated_icon_source(
             }
         }
         AnimatedIconPreset::EyeBlink { .. } => {
-            // 恒定 4 图元 + 3 载荷（上/下眼睑解析二次贝塞尔 + 瞳孔圆角矩形 + 隐藏斜杠）。
             apply_uniform_opacity = false;
             let eff_blink = if p <= 0.0 || p >= 1.0 {
                 0.0
@@ -1986,7 +1880,6 @@ pub fn emit_animated_icon_source(
                 ]
             };
 
-            // 1. 上眼睑（1 PrimType::Curve + 1 GpuPayload）
             quad_bezier_stroke(
                 pt(2.5, 10.0),
                 pt(10.0, 12.2 * eff_blink),
@@ -1998,7 +1891,6 @@ pub fn emit_animated_icon_source(
                 primitives,
                 payloads,
             );
-            // 2. 下眼睑（1 PrimType::Curve + 1 GpuPayload）
             quad_bezier_stroke(
                 pt(2.5, 10.0),
                 pt(10.0, 20.0 - 7.4 * eff_blink),
@@ -2010,7 +1902,6 @@ pub fn emit_animated_icon_source(
                 primitives,
                 payloads,
             );
-            // 3. 瞳孔（1 PrimType::RoundedRect + 0 GpuPayload，CORNER_EXEMPT）
             let pupil_d = side * (5.0 / 20.0);
             let pupil_h = pupil_d * (1.0 - 0.85 * eff_blink).max(0.15);
             let pupil_rect = Rect::new(cx - pupil_d * 0.5, cy - pupil_h * 0.5, pupil_d, pupil_h);
@@ -2039,7 +1930,6 @@ pub fn emit_animated_icon_source(
             );
             primitives.push(pupil);
 
-            // 4. 明/密文斜杠（1 PrimType::Curve + 1 GpuPayload；未激活时零长透明占位）
             let s0 = pt(3.5, 3.5);
             let s1 = pt(3.5 + 13.0 * eff_slash, 3.5 + 13.0 * eff_slash);
             let slash_opacity = if eff_slash <= 0.001 {
@@ -2060,9 +1950,7 @@ pub fn emit_animated_icon_source(
             );
         }
         AnimatedIconPreset::StarPop => {
-            // 恒定 10 条解析描边（20x20 归一化五角星顶点常量 + <= 8% 弹性微缩放，严格零贴点）。
             apply_uniform_opacity = false;
-            // 与静态 FluentIcon::Star 顶点坐标严格对齐，消除悬停起止瞬间的轻微缩放跳变。
             const STAR_VERTICES: [[f32; 2]; 10] = [
                 [10.0, 3.2],
                 [12.1, 7.5],
@@ -2103,7 +1991,6 @@ pub fn emit_animated_icon_source(
             }
         }
         AnimatedIconPreset::HeartBeat => {
-            // 恒定 4 段解析二次贝塞尔爱心轮廓 + 双峰轻搏（峰值 <= 8% 过冲，严格零贴点）。
             apply_uniform_opacity = false;
             let beat_scale = if p <= 0.0 || p >= 1.0 {
                 1.0
@@ -2118,7 +2005,6 @@ pub fn emit_animated_icon_source(
                     cy + (vy - 10.0) / 20.0 * side * beat_scale,
                 ]
             };
-            // 左上半圆弧 -> 左下收尖 -> 右下收尖 -> 右上半圆弧
             quad_bezier_stroke(
                 pt(10.0, 6.2),
                 pt(5.5, 1.8),
@@ -2207,7 +2093,6 @@ mod tests {
         assert_eq!(prims.len(), 2);
         assert_eq!(atlas.stats().rasterizations, 2);
 
-        // 切换强调色再次绘制，图集光栅化次数必须严格保持 2（零重光栅化）。
         atlas.begin_frame(2);
         prims.clear();
         payloads.clear();
@@ -2320,7 +2205,6 @@ mod tests {
             }
         }
 
-        // 校验 16px 小图标保持纤细笔触，且 SyncSpin 严格遵守 reduced_motion 降级。
         let mut small_prims = Vec::new();
         let mut small_payloads = Vec::new();
         emit_icon_source(
@@ -2406,7 +2290,6 @@ mod tests {
             let start0 = pl0.p2[0] - pl0.p2[1];
             let sweep0 = pl0.p2[1] * 2.0;
             let start1 = pl1.p2[0] - pl1.p2[1];
-            // 半径与扫描角与静态 SVG 一致
             assert!(
                 (pl0.p1[0] - expected_r).abs() < 0.05,
                 "{preset:?} radius mismatch: got {}, expected {expected_r}",
@@ -2422,7 +2305,6 @@ mod tests {
                 "{preset:?} start angle mismatch: got {} deg, expected {expected_start_deg} deg",
                 start0.to_degrees()
             );
-            // p=1.0 转满 360° 精确回到起点（mod TAU == 0）
             let delta = (start1 - start0 - std::f32::consts::TAU).abs();
             assert!(
                 delta < 1e-4,
@@ -2548,7 +2430,6 @@ mod tests {
         assert_eq!(prims[0].fill_token_or_uv, Token::NONE.index() as u32);
         assert_eq!(atlas.stats().rasterizations, 1);
 
-        // 模拟 Light -> Dark 主题切换：FluentColorIcon 再次发射零重光栅化。
         atlas.begin_frame(2);
         let mut cmds2 = vec![IconDrawCommand::centered(
             IconSource::from(FluentColorIcon::Settings),
@@ -2585,7 +2466,6 @@ mod tests {
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><circle cx="10" cy="10" r="8" fill="#ff5500"/></svg>"##,
         ));
 
-        // 高对比度启用态：FluentColorIcon 与外部多色 SVG 均降级为 R8 PRIM_GLYPH + Token::TEXT_PRIMARY。
         let mut prims = Vec::new();
         let mut payloads = Vec::new();
         {
@@ -2611,7 +2491,6 @@ mod tests {
             assert_eq!(prim.fill_token_or_uv, Token::TEXT_PRIMARY.index() as u32);
         }
 
-        // 高对比度禁用态：自动衰减为 Token::TEXT_DISABLED。
         prims.clear();
         payloads.clear();
         {
@@ -2686,7 +2565,6 @@ mod tests {
         assert_eq!(prims[1].depth_u16(), 11);
         assert_eq!(prims[2].depth_u16(), 12);
 
-        // 禁用态三槽均衰减为 TEXT_DISABLED 且图集零重光栅化。
         atlas.begin_frame(2);
         prims.clear();
         payloads.clear();
@@ -2789,11 +2667,9 @@ mod tests {
         );
 
         assert_eq!(prims.len(), 7);
-        // Layer 0: Foreground Glyph -> 应用 direct_color。
         assert_eq!(prims[0].prim_type(), PrimType::Glyph);
         assert_ne!(prims[0].prim_type_and_flags & direct_flag, 0);
 
-        // Layer 1..4: Accent / Secondary / AccentSoft / Token -> 保持原语义令牌，无 DIRECT_RGBA_FILL。
         assert_eq!(prims[1].prim_type_and_flags & direct_flag, 0);
         assert_eq!(prims[1].fill_token_or_uv, Token::ACCENT.index() as u32);
         assert_eq!(prims[2].prim_type_and_flags & direct_flag, 0);
@@ -2809,12 +2685,10 @@ mod tests {
         assert_eq!(prims[4].prim_type_and_flags & direct_flag, 0);
         assert_eq!(prims[4].fill_token_or_uv, Token::WARNING.index() as u32);
 
-        // Layer 5: Foreground 槽位内的多色 SVG（PrimType::Image）-> 严禁被 direct_color 覆写。
         assert_eq!(prims[5].prim_type(), PrimType::Image);
         assert_eq!(prims[5].prim_type_and_flags & direct_flag, 0);
         assert_eq!(prims[5].fill_token_or_uv, Token::NONE.index() as u32);
 
-        // FluentColorIcon（PrimType::Image）-> 严禁被 direct_color 覆写。
         assert_eq!(prims[6].prim_type(), PrimType::Image);
         assert_eq!(prims[6].prim_type_and_flags & direct_flag, 0);
         assert_eq!(prims[6].fill_token_or_uv, Token::NONE.index() as u32);
@@ -2886,11 +2760,9 @@ mod tests {
             &mut disabled_payloads,
         );
 
-        // 启用态与禁用态图元数量严格恒定。
         assert_eq!(enabled_prims.len(), 3);
         assert_eq!(disabled_prims.len(), 3);
 
-        // 单色子层走 Token::TEXT_DISABLED，不叠加额外透明度衰减。
         assert_eq!(disabled_prims[0].prim_type(), PrimType::Glyph);
         assert_eq!(
             disabled_prims[0].fill_token_or_uv,
@@ -2898,7 +2770,6 @@ mod tests {
         );
         assert!((disabled_prims[0].opacity() - 1.0).abs() < 0.02);
 
-        // 多色 SVG 与原彩位图子层均应用 WINUI_DISABLED_OPACITY。
         for idx in [1usize, 2usize] {
             assert_eq!(enabled_prims[idx].prim_type(), PrimType::Image);
             assert_eq!(disabled_prims[idx].prim_type(), PrimType::Image);
@@ -2920,14 +2791,12 @@ mod tests {
 
         let rect = Rect::new(0.0, 0.0, 24.0, 24.0);
         let mut cmds = vec![
-            // Auto + transform_idx == 0 -> Nearest
             IconDrawCommand::centered(
                 IconSource::fluent_color(FluentColorIcon::Settings),
                 rect,
                 20.0,
                 IconRenderOptions::default().with_filter(IconFilterMode::Auto),
             ),
-            // Auto + transform_idx != 0 -> Bilinear
             IconDrawCommand::centered(
                 IconSource::fluent_color(FluentColorIcon::Settings),
                 rect,
@@ -2935,7 +2804,6 @@ mod tests {
                 IconRenderOptions::default().with_filter(IconFilterMode::Auto),
             )
             .with_transform(3),
-            // Explicit Nearest + transform_idx != 0 -> Nearest
             IconDrawCommand::centered(
                 IconSource::external_texture(7),
                 rect,
@@ -2943,7 +2811,6 @@ mod tests {
                 IconRenderOptions::default().with_filter(IconFilterMode::Nearest),
             )
             .with_transform(4),
-            // Explicit Bilinear + transform_idx == 0 -> Bilinear
             IconDrawCommand::centered(
                 IconSource::external_texture(8),
                 rect,
@@ -3043,7 +2910,6 @@ mod tests {
             assert_eq!(pl.p1, first_p1);
         }
 
-        // 释放全部 500 个 FilePath 请求引用后，物理槽归零并可被新像素图标原地复用。
         {
             let mut ctx = IconEmitContext::new(&mut atlas, 1.0);
             for idx in 0..500usize {
@@ -3169,7 +3035,6 @@ mod tests {
 
         for preset in presets {
             let mut baseline: Option<(usize, usize)> = None;
-            // 24 交互态（8 指针/焦点组合 × 3 选中/禁用变体）× progress × reduced_motion × opacity
             for state_idx in 0..24u8 {
                 let disabled = (state_idx % 3) == 2;
                 let color = if (state_idx % 2) == 0 {
@@ -3228,7 +3093,6 @@ mod tests {
             }
         }
 
-        // 同时验证带 `motion_slot` 的非 Animated 槽位在 `opacity == 0.0` 下也发射透明占位。
         let binding = IconMotionBinding::new(
             0,
             IconMotionSlot::new(IconMotionTier::M2),
@@ -3284,7 +3148,6 @@ mod tests {
 
         for &dpi in &[1.0_f32, 1.25, 1.5, 2.0] {
             atlas.begin_frame(1);
-            // 1. 运动期：携带 `TRANSFORM_ANIMATED_BIT` -> Auto 切为 Bilinear。
             let mut motion_transforms = vec![
                 GpuTransform::IDENTITY,
                 GpuTransform::from_affine(Affine2::around(
@@ -3318,7 +3181,6 @@ mod tests {
             );
             let rasters_after_warmup = atlas.stats().rasterizations;
 
-            // 2. 收敛末帧：复位 `transform_idx == 0` -> Auto 恢复 Nearest 且 1:1 物理像素对齐误差 < 1e-4。
             atlas.begin_frame(2);
             let mut rest_transforms = vec![GpuTransform::IDENTITY];
             let mut rest_cmds = vec![IconDrawCommand::centered(
@@ -3383,7 +3245,6 @@ mod tests {
         let rect = Rect::new(40.0, 24.0, 16.0, 16.0);
         let mut atlas = IconAtlas::new();
 
-        // 预热帧（静止态）：2 个子部件各光栅化 1 次，0 额外 GpuTransform。
         atlas.begin_frame(1);
         let mut warmup_cmds = vec![IconDrawCommand::centered(
             IconSource::Layered(LayeredIconSource::new(vec![
@@ -3416,7 +3277,6 @@ mod tests {
         assert_eq!(warmup_stats.rasterizations, 2);
         assert_eq!(warmup_stats.r8_entries, 2);
 
-        // 60 帧独立反相刚体错动：0 次重光栅化，始终仅占 2 个 IconCacheKey，两子层各写独立 ANIMATED 变换。
         for frame in 1..=60u64 {
             atlas.begin_frame(frame + 1);
             let t = (frame as f32 / 60.0) * std::f32::consts::PI;
@@ -3454,7 +3314,6 @@ mod tests {
                 assert_ne!(prims[1].transform_idx & TRANSFORM_ANIMATED_BIT, 0);
                 assert_ne!(prims[0].transform_idx, prims[1].transform_idx);
             } else {
-                // 第 60 帧 sin(pi) 归零（is_identity() == true）：0 额外 GpuTransform 且复位 0。
                 assert_eq!(transforms.len(), 1);
                 assert_eq!(prims[0].transform_idx, 0);
                 assert_eq!(prims[1].transform_idx, 0);
@@ -3486,7 +3345,6 @@ mod tests {
         let mut atlas = IconAtlas::new();
         let rect = Rect::new(10.0, 10.0, 24.0, 24.0);
 
-        // 1. IconSource::Duotone 在静止态直接渲染为双色 Glyph 且 transform_idx == 0。
         atlas.begin_frame(1);
         let mut d_cmds = vec![IconDrawCommand::centered(
             IconSource::duotone(DuotonePreset::Delete),
@@ -3507,7 +3365,6 @@ mod tests {
         assert_eq!(transforms.len(), 1);
         assert!(prims.iter().all(|p| p.transform_idx == 0));
 
-        // 2. IconSource::Rig 在静止态与运动态下 sub_rect 零变更、0 次重光栅化，且 opacity_mul 透传到图元透明度。
         let bar = PathIconSource::new("M4 10H16", RIG_VIEW_BOX_20).with_stroke(1.5);
         let dot = PathIconSource::new("M10 4V16", RIG_VIEW_BOX_20).with_stroke(1.5);
         let rig = CustomIconRig::builder()
@@ -3548,7 +3405,6 @@ mod tests {
         let rest_opacity = prims[0].opacity();
         let rasters_after_rest = atlas.stats().rasterizations;
 
-        // 运动中段（p=0.5）：opacity_mul=0.5 生效，sub_rect 保持完全一致，0 次新增光栅化。
         atlas.begin_frame(3);
         let mut mid_cmds = vec![IconDrawCommand::centered(
             IconSource::Layered(rig.evaluate(0.5)),
@@ -3586,7 +3442,6 @@ mod tests {
             "CustomIconRig motion must cause 0 IconAtlas re-rasterizations"
         );
 
-        // 运动终点（p=1.0）：归零 transform_idx == 0 且恢复静止不透明度。
         atlas.begin_frame(4);
         let mut end_cmds = vec![IconDrawCommand::centered(
             IconSource::Layered(rig.evaluate(1.0)),

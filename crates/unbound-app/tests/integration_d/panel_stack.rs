@@ -1,14 +1,3 @@
-//! L2 无头集成测试：`ViewBuilder::panel_stack` 托管面板栈容器全链路验收（ADR-0141 / #2095）。
-//!
-//! 覆盖验收范围：
-//! 1. `WidgetReduceCtx.modifiers` 修饰键注入与 `Alt + LeftClick` Solo / 严格反转；
-//! 2. 标题栏物理分槽零穿透（右侧 `header_trailing` 按钮不触发折叠/拖拽）与整行右键上下文菜单
-//!    （内置动作自动吸收、`Single-Expand Mode` `keep_open` 保活开关、宿主扩展项回调与转发）；
-//! 3. 混合高度布局（`Intrinsic` + `Flex` 加权瓜分、高度不足外层滚动兜底、折叠进度 `< 0.01` 跳过构建 `body`）；
-//! 4. 拖拽重排顶层浮层（`OverlayManager` `LayerTier::TopMost` 插入指示线 + 幽灵条）、`24dp` 边缘自动滚动、
-//!    `Esc` 零脏标取消与 3 条严格隔离边界（仅标题栏主热区起手、外拖活跃禁启并零脏标取消、`Dragging` 独占捕获）；
-//! 5. `PersistedUiStateSnapshot::panel_stacks` 强类型持久化往返、`schema_version = 1` 向后兼容与零脏标水合。
-
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -269,7 +258,6 @@ fn header_split_zero_bleed_through_and_alt_click_solo_invert() {
         Vec2::new(320.0, 600.0),
     );
 
-    // 1. 点击右侧 header_trailing 按钮：触发按钮点击，绝不穿透折叠 Alpha 面板。
     let trailing_rect = rt
         .widget_rect(TRAILING_BTN_KEY)
         .expect("trailing button should be laid out");
@@ -281,7 +269,6 @@ fn header_split_zero_bleed_through_and_alt_click_solo_invert() {
         "clicking header_trailing must not collapse panel alpha"
     );
 
-    // 2. 左键点击左侧主热区：折叠 Alpha，跳过构建 Alpha body 闭包（进度 < 0.01）。
     let alpha_header = rt
         .widget_rect(panel_stack_header_main_key(STACK_KEY, "alpha"))
         .expect("alpha header should be laid out");
@@ -299,8 +286,6 @@ fn header_split_zero_bleed_through_and_alt_click_solo_invert() {
         "collapsed panel body closure must not be invoked when progress < 0.01"
     );
 
-    // 3. Alt + LeftClick（验证 Modifiers 注入 WidgetReduceCtx 与 Solo / 严格反转）：
-    //    当前 beta、gamma 展开，alpha 折叠 -> Alt+Click beta 使其 Solo（仅 beta 展开）。
     let beta_header = rt
         .widget_rect(panel_stack_header_main_key(STACK_KEY, "beta"))
         .expect("beta header should be laid out");
@@ -325,7 +310,6 @@ fn header_split_zero_bleed_through_and_alt_click_solo_invert() {
         "alpha should remain collapsed"
     );
 
-    // 再次 Alt+Click 已 Solo 的 beta -> 严格反转：beta 折叠，alpha 与 gamma 展开。
     let beta_header_after = rt
         .widget_rect(panel_stack_header_main_key(STACK_KEY, "beta"))
         .expect("beta header should be laid out");
@@ -355,7 +339,6 @@ fn right_click_context_menu_routes_builtin_keep_open_and_host_items() {
         Vec2::new(320.0, 600.0),
     );
 
-    // 右键点击右侧未消费右键的 trailing 按钮，也能呼出整行标题栏的右键菜单。
     let trailing_rect = rt
         .widget_rect(TRAILING_BTN_KEY)
         .expect("trailing button rect");
@@ -365,7 +348,6 @@ fn right_click_context_menu_routes_builtin_keep_open_and_host_items() {
         "right-clicking unconsumed trailing button should open panel stack context menu"
     );
 
-    // 通过 ContextMenuAction 触发内置 Collapse All（菜单自动吸收并关闭）。
     let menu_key = panel_stack_context_menu_key(STACK_KEY);
     let collapse_idx = {
         let store = rt.state_store();
@@ -397,7 +379,6 @@ fn right_click_context_menu_routes_builtin_keep_open_and_host_items() {
         "Collapse All must collapse every panel"
     );
 
-    // 再次右键标题栏主热区，触发 Single-Expand Mode（keep_open = true 开关行），菜单保持打开！
     let alpha_header = rt
         .widget_rect(panel_stack_header_main_key(STACK_KEY, "alpha"))
         .expect("alpha header rect");
@@ -442,7 +423,6 @@ fn right_click_context_menu_routes_builtin_keep_open_and_host_items() {
         );
     }
 
-    // 触发 Expand All（关闭菜单并展开全部面板，同时退出互斥模式）。
     let _ = rt.dispatch(AppEvent::ContextMenuAction {
         menu: menu_key,
         path: vec![expand_idx],
@@ -457,7 +437,6 @@ fn right_click_context_menu_routes_builtin_keep_open_and_host_items() {
         "Expand All must expand every panel"
     );
 
-    // 再次打开菜单并触发宿主自定义项：回调与 pending_host_menu_action 均收到 `(target_panel_id, item_id)`。
     let beta_header = rt
         .widget_rect(panel_stack_header_main_key(STACK_KEY, "beta"))
         .expect("beta header rect");
@@ -485,7 +464,6 @@ fn right_click_context_menu_routes_builtin_keep_open_and_host_items() {
 
 #[test]
 fn hybrid_height_layout_allocates_weighted_flex_and_falls_back_to_outer_scroll() {
-    // 1. 充裕视口（600px）：Intrinsic(100) + Flex(1:2) 填满剩余空间，不溢出外层滚动。
     let rt = new_runtime(
         PanelStackTestApp::new(UiStateScope::Ephemeral).with_sizing_mode(SizingMode::Hybrid),
         Vec2::new(320.0, 600.0),
@@ -503,7 +481,6 @@ fn hybrid_height_layout_allocates_weighted_flex_and_falls_back_to_outer_scroll()
         beta_body.height()
     );
 
-    // 2. 紧凑视口（260px）：最小高度总和 > 260px，Flex 保持 min_height 且外层 ScrollableArea 兜底滚动。
     let rt_small = new_runtime(
         PanelStackTestApp::new(UiStateScope::Ephemeral)
             .with_sizing_mode(SizingMode::OverflowFlex)
@@ -537,7 +514,6 @@ fn drag_reorder_overlays_esc_cancel_and_three_isolation_boundaries() {
         Vec2::new(320.0, 600.0),
     );
 
-    // 隔离边界 1：在 body 内按下并拖拽绝不触发面板栈重排拖拽。
     let body_a_rect = rt.widget_rect(BODY_BTN_A_KEY).expect("body a rect");
     let body_start = rect_center(body_a_rect);
     let _ = rt.pointer_move(body_start);
@@ -551,8 +527,6 @@ fn drag_reorder_overlays_esc_cancel_and_three_isolation_boundaries() {
     );
     let _ = rt.frame(0.016);
 
-    // 正常从 Alpha 标题栏主热区起手拖拽 > 4dp 至 Gamma 下方：
-    // 验证顶层浮层（插入线 + 幽灵条）、24dp 边缘自动滚动租约、以及隔离边界 3（不向 body 派发悬停）。
     let alpha_hdr = rt
         .widget_rect(panel_stack_header_main_key(STACK_KEY, "alpha"))
         .expect("alpha header");
@@ -572,7 +546,6 @@ fn drag_reorder_overlays_esc_cancel_and_three_isolation_boundaries() {
         "dragging past 4dp must acquire ItemReorder lock"
     );
 
-    // 移动至 body 与底部边缘，验证 Dragging 期间不向 body 派发悬停且挂载顶层浮层与 24dp 边缘滚屏。
     let body_hover_before = rt.state().body_hovered_during_events.len();
     let _ = rt.pointer_move(near_bottom_edge);
     let _ = rt.frame(0.016);
@@ -602,14 +575,12 @@ fn drag_reorder_overlays_esc_cancel_and_three_isolation_boundaries() {
         .expect("edge autoscroll lease should be active during drag");
     assert!((lease.config.edge_margin_dp - 24.0).abs() < f32::EPSILON);
 
-    // Esc 取消拖拽：零脏标、版本号不变、顺序不改变。
     let _ = rt.key(AppKey::Escape, true, Modifiers::default());
     let _ = rt.frame(0.016);
     assert_eq!(rt.active_drag_kind(), ActiveDragKind::None);
     assert!(!rt.is_panel_stack_persistent_dirty());
     assert_eq!(rt.panel_stack_persistent_revision(), rev_before_drag);
 
-    // 隔离边界 2：拖拽途中原生外拖悬停介入 -> 立即零脏标取消；外拖活跃时禁止新起手。
     let _ = rt.pointer_move(start);
     let _ = rt.pointer_down(start, PointerButton::Left);
     let _ = rt.pointer_move(Vec2::new(start.x, start.y + 20.0));
@@ -631,7 +602,6 @@ fn drag_reorder_overlays_esc_cancel_and_three_isolation_boundaries() {
     );
     assert!(!rt.is_panel_stack_persistent_dirty());
 
-    // 外拖活跃期间按标题栏无法起手拖拽。
     let _ = rt.pointer_down(start, PointerButton::Left);
     let _ = rt.pointer_move(Vec2::new(start.x, start.y + 24.0));
     let _ = rt.frame(0.016);
@@ -640,7 +610,6 @@ fn drag_reorder_overlays_esc_cancel_and_three_isolation_boundaries() {
     let _ = rt.pointer_up(Vec2::new(start.x, start.y + 24.0), PointerButton::Left);
     let _ = rt.frame(0.016);
 
-    // 完整拖拽 Alpha 到 Gamma 下方并松手：顺序变为 [beta, gamma, alpha]，且置脏标。
     let alpha_hdr = rt
         .widget_rect(panel_stack_header_main_key(STACK_KEY, "alpha"))
         .expect("alpha header");
@@ -675,7 +644,6 @@ fn persistence_roundtrip_backward_compat_and_zero_dirty_hydration() {
         Vec2::new(320.0, 600.0),
     );
 
-    // 折叠 alpha 并导出快照。
     let alpha_hdr = rt
         .widget_rect(panel_stack_header_main_key(STACK_KEY, "alpha"))
         .expect("alpha header");
@@ -690,7 +658,6 @@ fn persistence_roundtrip_backward_compat_and_zero_dirty_hydration() {
         .expect("panel stack state should be exported");
     assert_eq!(persisted.expanded.get("alpha"), Some(&false));
 
-    // JSON 序列化往返 + 旧版本无 panel_stacks 字段的向后兼容验证。
     let json = serde_json::to_string(&snapshot).expect("serialize snapshot");
     let roundtripped: PersistedUiStateSnapshot =
         serde_json::from_str(&json).expect("deserialize snapshot");
@@ -702,7 +669,6 @@ fn persistence_roundtrip_backward_compat_and_zero_dirty_hydration() {
     assert_eq!(legacy.schema_version, 1);
     assert!(legacy.panel_stacks.is_empty());
 
-    // 水合到全新运行时：零脏标且恢复折叠态。
     let mut rt2 = AppRuntime::new(
         PanelStackTestApp::new(UiStateScope::Persistent(persist_key)),
         Vec2::new(320.0, 600.0),
@@ -755,7 +721,6 @@ fn keyboard_reorder_moves_panel_keeps_focus_and_updates_live_region() {
         ..Modifiers::default()
     };
 
-    // Ctrl+Shift+Down (REORDER_MOVE_DOWN): alpha 0 -> 1，焦点始终锁定同一 panel_id 且 LiveRegion 更新。
     let _ = rt.key(AppKey::Down, true, ctrl_shift);
     let _ = rt.frame(0.016);
     {
@@ -783,7 +748,6 @@ fn keyboard_reorder_moves_panel_keeps_focus_and_updates_live_region() {
     );
     assert!(rt.is_panel_stack_persistent_dirty());
 
-    // Ctrl+Shift+Up (REORDER_MOVE_UP): alpha 1 -> 0，焦点依旧跟随且 LiveRegion 更新。
     let _ = rt.key(AppKey::Up, true, ctrl_shift);
     let _ = rt.frame(0.016);
     {
@@ -890,7 +854,6 @@ fn drag_beyond_last_panel_bounds_clamps_to_bottom_and_commits() {
 
 #[test]
 fn panel_stack_context_menu_mounts_default_footer_and_preserves_across_exclusive_toggle() {
-    // 1. allow_reorder = true 默认挂载 3 条快捷键页脚，且切换 Single-Expand Mode 后完整保活。
     let mut rt = new_runtime(
         PanelStackTestApp::new(UiStateScope::Persistent(PersistKey::new(
             "test.stack.footer_preserve",
@@ -928,7 +891,6 @@ fn panel_stack_context_menu_mounts_default_footer_and_preserves_across_exclusive
         "allow_reorder=true footer must include mouse-left:Drag hint"
     );
 
-    // 悬停页脚键盘图标展开快捷键提示弹窗。
     let kb_rect = desc.footer_keyboard_rect().expect("footer keyboard rect");
     let _ = rt.pointer_move(rect_center(kb_rect));
     let _ = rt.frame(0.016);
@@ -938,7 +900,6 @@ fn panel_stack_context_menu_mounts_default_footer_and_preserves_across_exclusive
         "hovering PanelStack footer keyboard icon must open ShortcutHintPopover"
     );
 
-    // 定位并点击 Single-Expand Mode 保活开关项：菜单保持开启且页脚 3 条快捷键完整保留。
     let excl_idx = desc
         .items
         .iter()
@@ -967,7 +928,6 @@ fn panel_stack_context_menu_mounts_default_footer_and_preserves_across_exclusive
         "preserved footer must retain all 4 shortcut hints"
     );
 
-    // 2. allow_reorder = false 时默认挂载 2 条快捷键页脚。
     let mut rt_no_reorder = new_runtime(
         PanelStackTestApp::new(UiStateScope::Persistent(PersistKey::new(
             "test.stack.footer_no_reorder",
@@ -1006,7 +966,6 @@ fn panel_stack_chevron_rotates_ninety_degrees_when_expanded_and_resets_on_collap
         ))),
         Vec2::new(360.0, 600.0),
     );
-    // 切换为常规动效策略以验证状态切换后的稳态与平滑旋转。
     rt.set_motion_policy(MotionPolicy::normal());
     let _ = rt.frame(0.016);
 
@@ -1034,7 +993,6 @@ fn panel_stack_chevron_rotates_ninety_degrees_when_expanded_and_resets_on_collap
         Some(tf.linear[1].atan2(tf.linear[0]).to_degrees())
     };
 
-    // 1. 初始展开态：chevron 必须顺时针旋转至 +90°（朝下 v）。
     let initial_deg = chevron_rotation_deg(&rt, alpha_hdr)
         .expect("expanded PanelStack chevron quad must be emitted");
     assert!(
@@ -1042,7 +1000,6 @@ fn panel_stack_chevron_rotates_ninety_degrees_when_expanded_and_resets_on_collap
         "expanded chevron must point down (+90 deg), got {initial_deg} deg"
     );
 
-    // 2. 点击标题栏折叠：收敛后 chevron 回到 0°（朝右 >）。
     click_at(&mut rt, rect_center(alpha_hdr), PointerButton::Left);
     for _ in 0..45 {
         let _ = rt.frame(0.016);
@@ -1057,7 +1014,6 @@ fn panel_stack_chevron_rotates_ninety_degrees_when_expanded_and_resets_on_collap
         "collapsed chevron must return to 0 deg (>), got {collapsed_deg} deg"
     );
 
-    // 3. 再次点击展开：收敛后重新回到 +90°（朝下 v）。
     click_at(&mut rt, rect_center(collapsed_hdr), PointerButton::Left);
     for _ in 0..45 {
         let _ = rt.frame(0.016);
@@ -1095,7 +1051,6 @@ fn panel_stack_header_hover_backdrop_covers_trailing_controls_without_bleed_thro
         .widget_rect(TRAILING_BTN_KEY)
         .expect("trailing + button rect");
 
-    // 整行 header_row 必须完整包住左侧主热区与右侧 trailing 动作按钮。
     assert!(row_rect.width() > main_rect.width() + 20.0);
     assert!(trailing_rect.max().x <= row_rect.max().x + 0.5);
     assert!(trailing_btn_rect.max().x <= row_rect.max().x + 0.5);
@@ -1110,7 +1065,6 @@ fn panel_stack_header_hover_backdrop_covers_trailing_controls_without_bleed_thro
         })
     };
 
-    // 1. 悬停左侧主热区时，整行悬停底板必须覆盖整行全宽（含 trailing 区域）。
     let _ = rt.pointer_move(rect_center(main_rect));
     let _ = rt.frame(0.016);
     assert!(
@@ -1118,7 +1072,6 @@ fn panel_stack_header_hover_backdrop_covers_trailing_controls_without_bleed_thro
         "hovering header_main must render full-row rounded hover backdrop covering trailing controls"
     );
 
-    // 2. 悬停右侧 `+` 按钮时，整行悬停底板依然覆盖全宽，且点击 `+` 不误触折叠。
     let _ = rt.pointer_move(rect_center(trailing_btn_rect));
     let _ = rt.frame(0.016);
     assert!(
@@ -1156,7 +1109,6 @@ fn panel_stack_headers_emit_zero_a11y_missing_semantics_diagnostics() {
 
 #[test]
 fn sidebar_show_dividers_toggle_switches_between_1px_rule_and_4px_group_spacing() {
-    // 1. 默认 show_dividers = true：Sidebar 变体在非末面板底部绘制 1px DividerDesc::rule()，面板项紧邻无 4px 间距。
     let rt_with_div = new_runtime(
         PanelStackTestApp::new(UiStateScope::Persistent(PersistKey::new(
             "test.stack.dividers_default_on",
@@ -1198,7 +1150,6 @@ fn sidebar_show_dividers_toggle_switches_between_1px_rule_and_4px_group_spacing(
         .widget_rect(panel_stack_body_slot_key(STACK_KEY, "gamma"))
         .expect("gamma body slot with dividers");
 
-    // 2. show_dividers = false：跳过 1px 分割线绘制，改以精确 4px 组间垂直呼吸间距替代，且高度求解精确扣除 2 * 4px = 8px。
     let mut rt_no_div = new_runtime(
         PanelStackTestApp::new(UiStateScope::Persistent(PersistKey::new(
             "test.stack.dividers_off",
@@ -1241,7 +1192,6 @@ fn sidebar_show_dividers_toggle_switches_between_1px_rule_and_4px_group_spacing(
         "show_dividers = false must separate beta and gamma by 4px, got {}",
         gamma_item_off.origin.y - beta_item_off.max().y
     );
-    // Flex 求解器必须精确扣除分割线（2 * 1px = 2px）与组间间距（2 * 4px = 8px）：总 Flex 高度差严格为 6.0px。
     let flex_sum_on = beta_body_on.height() + gamma_body_on.height();
     let flex_sum_off = beta_body_off.height() + gamma_body_off.height();
     assert!(
@@ -1249,7 +1199,6 @@ fn sidebar_show_dividers_toggle_switches_between_1px_rule_and_4px_group_spacing(
         "Flex height budget must deduct 2 * 1px dividers vs 2 * 4px gap (diff 6px): on={flex_sum_on}, off={flex_sum_off}"
     );
 
-    // 折叠 alpha 后（无 Intrinsic 首次测量差），三面板总底边须精确贴合 600px 视口（零滚动高度偏移）。
     let alpha_hdr_off = rt_no_div
         .widget_rect(panel_stack_header_main_key(STACK_KEY, "alpha"))
         .expect("alpha header rect");
@@ -1266,7 +1215,6 @@ fn sidebar_show_dividers_toggle_switches_between_1px_rule_and_4px_group_spacing(
         "collapsed alpha + Flex layout with 4px spacing must fit 600px viewport exactly, bottom={}",
         gamma_after_collapse.max().y
     );
-    // 回归门禁：脱离文档流的 0x0 LiveRegion 不得在末面板后触发额外 4px flex gap 导致外层滚动条误现。
     let stack_rect_after = rt_no_div
         .widget_rect(STACK_KEY)
         .expect("panel stack container rect after collapsing alpha");
@@ -1292,7 +1240,6 @@ fn sidebar_show_dividers_toggle_switches_between_1px_rule_and_4px_group_spacing(
 #[test]
 fn resizable_panels_inserts_splitter_only_between_expanded_flex_pairs() {
     let app = PanelStackTestApp::new(UiStateScope::Ephemeral).with_dividers(false);
-    // 默认 resizable_panels == false 时不渲染分割条。
     let rt = new_runtime(app, Vec2::new(320.0, 600.0));
     let splitter_ab = unbound_app::panel_stack_splitter_key(STACK_KEY, "alpha", "beta");
     let splitter_bc = unbound_app::panel_stack_splitter_key(STACK_KEY, "beta", "gamma");
@@ -1300,7 +1247,6 @@ fn resizable_panels_inserts_splitter_only_between_expanded_flex_pairs() {
     assert!(rt.widget_rect(splitter_bc).is_none());
     drop(rt);
 
-    // 验证开启后仅在相邻展开 Flex 面板（beta, gamma）间插入分割条，折叠 beta 后消失。
     struct ResizableApp;
     impl Application for ResizableApp {
         type State = ();
@@ -1370,7 +1316,6 @@ fn resizable_panels_inserts_splitter_only_between_expanded_flex_pairs() {
         "Expanded Flex <-> Flex must render a SplitterBar"
     );
 
-    // 折叠 beta 后，相邻展开 Flex 对消失，分割条必须被跳过。
     let beta_hdr = rt
         .widget_rect(panel_stack_header_main_key(STACK_KEY, "beta"))
         .expect("beta header");
@@ -1454,13 +1399,11 @@ fn refresh_panel_stack_context_menu_updates_open_keep_open_menu() {
     let _ = rt.frame(0.016);
     let _ = rt.frame(0.016);
 
-    // 右键标题栏打开菜单。
     let alpha_hdr = rt
         .widget_rect(panel_stack_header_main_key(STACK_KEY, "alpha"))
         .expect("alpha header");
     click_at(&mut rt, rect_center(alpha_hdr), PointerButton::Right);
 
-    // 翻转外部状态后调用 refresh_panel_stack_context_menu，菜单必须保持开启并刷新派生文案。
     flag.store(false, Ordering::SeqCst);
     assert!(rt.refresh_panel_stack_context_menu(STACK_KEY));
     let _ = rt.frame(0.016);
@@ -1609,7 +1552,6 @@ fn splitter_real_pointer_drag_resizes_adjacent_flex_panels() {
         .expect("beta body before drag")
         .height();
 
-    // 真实 pointer_down -> drag(+48px) -> pointer_up 拖拽后，上方 alpha 增高、下方 beta 降低。
     let start = rect_center(splitter_rect);
     drag_vertical(&mut rt, start, start.y + 48.0);
 
@@ -1658,7 +1600,6 @@ fn splitter_8px_hit_zone_wins_over_overlapping_header_top_and_body_bottom() {
         .widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
         .expect("alpha body slot rect");
 
-    // 1. 侵入下方 header_row 顶部 2px 的重叠点：拖拽归属 SplitterBar，不折叠 beta、不启动重排。
     let alpha_before = alpha_body_rect.height();
     let header_overlap = Vec2::new(
         splitter_rect.origin.x + splitter_rect.width() * 0.5,
@@ -1684,7 +1625,6 @@ fn splitter_8px_hit_zone_wins_over_overlapping_header_top_and_body_bottom() {
         "splitter must win hit ownership over lower header_row top 2px: before={alpha_before}, after={alpha_after_header_drag}"
     );
 
-    // 2. 侵入上方正文底部 2px 的重叠点：拖拽归属 SplitterBar，调整高度而非被正文控件吞掉。
     let splitter_rect2 = rt.widget_rect(splitter_ab).expect("splitter_ab rect 2");
     let alpha_body_rect2 = rt
         .widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
@@ -1706,8 +1646,6 @@ fn splitter_8px_hit_zone_wins_over_overlapping_header_top_and_body_bottom() {
 
 #[test]
 fn splitter_pairs_across_collapsed_panel_and_omits_above_bottom_collapsed() {
-    // 场景 A：alpha(展开 Flex) + beta(折叠 Flex) + gamma(展开 Flex)
-    // 应生成跨折叠分割条 (alpha, gamma)，标签为 "Resize alpha and gamma"，拖拽调整 alpha/gamma 且 beta 保持折叠。
     let mut rt = AppRuntime::new(
         ResizableThreeFlexApp::new(UiStateScope::Ephemeral).with_beta_expanded(false),
         Vec2::new(320.0, 600.0),
@@ -1762,7 +1700,6 @@ fn splitter_pairs_across_collapsed_panel_and_omits_above_bottom_collapsed() {
         "dragging cross-collapsed splitter must keep beta collapsed"
     );
 
-    // 场景 B：最底部折叠面板（alpha 展开 Flex + beta 折叠 Flex + gamma 折叠 Flex）不生成分割条。
     let mut rt_bottom_collapsed = AppRuntime::new(
         ResizableThreeFlexApp::new(UiStateScope::Ephemeral)
             .with_beta_expanded(false)
@@ -1798,7 +1735,6 @@ fn splitter_double_click_reset_keyboard_nudge_and_flex_weights_persistence_round
     let splitter_ab = unbound_app::panel_stack_splitter_key(STACK_KEY, "alpha", "beta");
     let splitter_rect = rt.widget_rect(splitter_ab).expect("splitter_ab rect");
 
-    // 1. 拖拽改变 alpha / beta 权重，并验证持久化导出与 JSON 往返水合。
     let start = rect_center(splitter_rect);
     drag_vertical(&mut rt, start, start.y + 48.0);
     let (alpha_w_dragged, beta_w_dragged) = {
@@ -1829,7 +1765,6 @@ fn splitter_double_click_reset_keyboard_nudge_and_flex_weights_persistence_round
         "persisted snapshot must store resized flex_weights"
     );
 
-    // 水合到全新运行时：零脏标且精确恢复权重。
     let mut rt2 = AppRuntime::new(
         ResizableThreeFlexApp::new(UiStateScope::Persistent(persist_key)),
         Vec2::new(320.0, 600.0),
@@ -1855,7 +1790,6 @@ fn splitter_double_click_reset_keyboard_nudge_and_flex_weights_persistence_round
         );
     }
 
-    // 2. 双击分割条复位 alpha / beta 默认权重。
     let splitter_rect_reset = rt.widget_rect(splitter_ab).expect("splitter_ab rect");
     let dbl_pos = rect_center(splitter_rect_reset);
     click_at(&mut rt, dbl_pos, PointerButton::Left);
@@ -1873,7 +1807,6 @@ fn splitter_double_click_reset_keyboard_nudge_and_flex_weights_persistence_round
         );
     }
 
-    // 3. 键盘聚焦分割条并按 Down / Up 微调高度权重。
     rt.focus_node(Some(splitter_ab));
     let _ = rt.frame(0.016);
     let alpha_before_key = rt
@@ -2319,7 +2252,6 @@ fn panel_stack_no_spurious_scrollbar_on_first_frame_resize_scoped_and_dividers()
         );
         rt.set_motion_policy(MotionPolicy::reduced());
         rt.resize(Vec2::new(1280.0, 900.0));
-        // Frame 1 alone must converge in-frame with zero spurious scrollbar.
         let _ = rt.frame(0.016);
         let assert_no_scrollbar = |rt: &AppRuntime<NavPaneScrollReproApp>, phase: &str| {
             let expected_vp = if with_chrome {
@@ -2344,12 +2276,10 @@ fn panel_stack_no_spurious_scrollbar_on_first_frame_resize_scoped_and_dividers()
         };
         assert_no_scrollbar(&rt, "frame1");
 
-        // Trigger a view rebuild and verify it remains converged.
         let _ = rt.pointer_move(Vec2::new(12.0, 12.0));
         let _ = rt.frame(0.016);
         assert_no_scrollbar(&rt, "after_rebuild");
 
-        // Shrink window height and verify immediate same-frame convergence with no spurious scrollbar.
         rt.resize(Vec2::new(1280.0, 700.0));
         let _ = rt.frame(0.016);
         assert_no_scrollbar(&rt, "after_shrink_resize");
@@ -2496,7 +2426,6 @@ fn panel_stack_trailing_hover_visibility_geometry_and_zero_leading_indent() {
         .widget_rect(TRAILING_ADD_BTN_KEY)
         .expect("alpha trailing + button rect");
 
-    // 1. 几何顺序：header_main <= header_trailing <= trailing_chevron。
     assert!(
         main_rect.max().x <= trailing_rect.origin.x + 0.5,
         "header_main ({main_rect:?}) must precede header_trailing ({trailing_rect:?})"
@@ -2506,7 +2435,6 @@ fn panel_stack_trailing_hover_visibility_geometry_and_zero_leading_indent() {
         "header_trailing ({trailing_rect:?}) must precede trailing_chevron ({chevron_rect:?})"
     );
 
-    // 2. Trailing 模式下前置业务图标从 rect.origin.x + pad_x 起绘（无左侧 chevron 缩进）。
     let pad_x = PanelStackDensity::Balanced.horizontal_padding();
     let (main_start, main_end) = rt
         .scene()
@@ -2532,7 +2460,6 @@ fn panel_stack_trailing_hover_visibility_geometry_and_zero_leading_indent() {
         icon_prim.local_pos[0]
     );
 
-    // 3. 展开态与折叠态静息时：trailing_chevron 与 header_trailing 子树（文本 + 按钮）opacity 均为 0.0。
     assert_eq!(
         node_primitives_max_opacity(&rt, chevron_key).unwrap_or(1.0),
         0.0,
@@ -2554,7 +2481,6 @@ fn panel_stack_trailing_hover_visibility_geometry_and_zero_leading_indent() {
         "header_trailing + button must propagate opacity == 0.0 at rest"
     );
 
-    // 4. 悬停 header_main、header_trailing `+` 按钮、trailing_chevron 均保持可见（opacity == 1.0）。
     for (label, target_pos) in [
         ("header_main", rect_center(main_rect)),
         ("header_trailing +", rect_center(add_btn_rect)),
@@ -2578,7 +2504,6 @@ fn panel_stack_trailing_hover_visibility_geometry_and_zero_leading_indent() {
         );
     }
 
-    // 移开指针后恢复静息隐藏。
     let _ = rt.pointer_move(Vec2::new(180.0, 420.0));
     let _ = rt.frame(0.016);
     assert_eq!(
@@ -2590,7 +2515,6 @@ fn panel_stack_trailing_hover_visibility_geometry_and_zero_leading_indent() {
         0.0
     );
 
-    // 5. 键盘聚焦到 header_main 或 header_trailing 子按钮时保持显现。
     rt.context_mut()
         .set_focus_visual_policy(unbound_input::FocusVisualPolicy::Always);
     rt.focus_node(Some(TRAILING_ADD_BTN_KEY));
@@ -2606,7 +2530,6 @@ fn panel_stack_trailing_hover_visibility_geometry_and_zero_leading_indent() {
     rt.focus_node(None);
     let _ = rt.frame(0.016);
 
-    // 6. 点击 `+` 按钮不穿透折叠；点击 trailing_chevron 正确折叠/展开。
     click_at(&mut rt, rect_center(add_btn_rect), PointerButton::Left);
     assert_eq!(rt.state().trailing_clicks, 1);
     assert!(
@@ -2638,7 +2561,6 @@ fn panel_stack_trailing_hover_visibility_geometry_and_zero_leading_indent() {
         "clicking trailing_chevron again must expand alpha panel"
     );
 
-    // 6b. 双向切换验证：点击 header_main 折叠，再点击 trailing_chevron 展开，确保 header_main_keys 一对多不随机取消。
     let main_rect_open = rt.widget_rect(main_key).expect("open header_main rect");
     click_at(&mut rt, rect_center(main_rect_open), PointerButton::Left);
     let _ = rt.frame(0.016);
@@ -2662,7 +2584,6 @@ fn panel_stack_trailing_hover_visibility_geometry_and_zero_leading_indent() {
         "clicking trailing_chevron must expand alpha panel after header_main collapse"
     );
 
-    // 7. Alt+Click trailing_chevron 与 header_main 共享 Solo / 反转语义。
     let _ = rt.notify_modifiers_changed(Modifiers {
         alt: true,
         ..Modifiers::default()
@@ -2684,7 +2605,6 @@ fn panel_stack_trailing_hover_visibility_geometry_and_zero_leading_indent() {
     );
     let _ = rt.notify_modifiers_changed(Modifiers::default());
 
-    // 8. 无障碍缺口守卫。
     assert!(
         rt.inspect_a11y_gaps().is_empty(),
         "trailing chevron header must emit zero a11y_missing_semantics diagnostics"

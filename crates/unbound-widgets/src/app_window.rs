@@ -1,7 +1,3 @@
-//! 顶层应用窗口宿主表示（`AppWindow`）。
-//!
-//! 对齐 WinUI 3 `AppWindow`（归类为 `HostOrHardwareDependent`）：
-//! 以缩微窗口框架呈现标题栏、窗口控制槽位与客户区内容表面，并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,36 +10,23 @@ use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 窗口外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const WINDOW_RADIUS: f32 = 8.0;
-/// 内部控制槽位与客户区圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const INNER_RADIUS: f32 = 4.0;
-/// 分隔线直角圆角半径（`0.0`）。
 const SHARP_RADIUS: f32 = 0.0;
-/// 窗口标题栏高度（逻辑像素）。
 const CHROME_HEIGHT: f32 = 28.0;
-/// 窗口控制按钮槽位尺寸（逻辑像素）。
 const CAPTION_SIZE: f32 = 14.0;
-/// 标题字号（逻辑像素）。
 const TITLE_FONT_SIZE: f32 = 12.0;
-/// 客户区说明字号（逻辑像素）。
 const BODY_FONT_SIZE: f32 = 12.0;
 
-/// 顶层应用窗口宿主描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppWindowDesc {
-    /// 窗口框架外框矩形。
     pub rect: Rect,
-    /// 窗口标题文本。
     pub title: String,
-    /// 客户区宿主说明文本。
     pub client_label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl AppWindowDesc {
-    /// 创建顶层应用窗口宿主描述符。
     #[must_use]
     pub fn new(rect: Rect, title: impl Into<String>, client_label: impl Into<String>) -> Self {
         Self {
@@ -54,32 +37,27 @@ impl AppWindowDesc {
         }
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（`"AppWindow"` / `"Host Client Area"`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "AppWindow", "Host Client Area")
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射顶层应用窗口宿主图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_app_window(node: u64, desc: &AppWindowDesc, state: ControlState) -> WidgetOutput {
     emit_app_window_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射顶层应用窗口宿主图元，并通过外部字形塑形回调绘制标题与客户区文本。
 #[must_use]
 pub fn emit_app_window_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -184,7 +162,6 @@ pub fn emit_app_window_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
         layer_z,
     ));
 
-    // 右上角最小化 / 最大化 / 关闭三个控制槽位。
     let btn_y = desc.rect.origin.y + (chrome_h - CAPTION_SIZE).max(0.0) * 0.5;
     let right_x = desc.rect.origin.x + desc.rect.width() - 8.0;
     let close_rect = Rect::new(right_x - CAPTION_SIZE, btn_y, CAPTION_SIZE, CAPTION_SIZE);

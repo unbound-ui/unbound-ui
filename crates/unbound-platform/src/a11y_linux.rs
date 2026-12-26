@@ -1,11 +1,4 @@
 #![cfg_attr(not(target_os = "linux"), allow(unused_imports, dead_code))]
-//! Linux AT-SPI 无障碍适配器（基于纯 Rust `accesskit_unix`，零 `libatk-dev` / `libdbus-1-dev`）。
-//!
-//! 遵循二期 Spec（#213）：
-//! - 每个顶层窗口在首次显示前拥有独立的 `accesskit_unix::Adapter` 与语义桥接；
-//! - 采用惰性激活门禁：在辅助技术触发 `request_initial_tree` 前，`wants_update()` 恒返回 `false`，
-//!   绝不提前消费 `Semantics::take_update()` 首次完整快照；
-//! - 当环境缺失 AT-SPI / D-Bus 会话总线时自动降级为空传输层并仅记录一次降级日志，绝不阻塞或崩溃。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -16,10 +9,8 @@ use unbound_a11y::Semantics;
 
 use crate::a11y_bridge::{A11yBridge, A11yRequest, A11yTransport, engine_action};
 
-/// Linux 初始激活回调占位根节点 ID，与运行时语义根 `ROOT(1)` 对齐，确保首次真实更新无缝覆写树根。
 pub const LINUX_INITIAL_ROOT_NODE_ID: u64 = 1;
 
-/// 构造与运行时语义根 `ROOT(1)` 对齐的 Linux 初始激活占位树。
 #[must_use]
 pub(crate) fn initial_placeholder_tree() -> TreeUpdate {
     let root_id = NodeId(LINUX_INITIAL_ROOT_NODE_ID);
@@ -32,21 +23,15 @@ pub(crate) fn initial_placeholder_tree() -> TreeUpdate {
     }
 }
 
-/// 跨平台窗口几何矩形（屏幕逻辑/物理边界，供 AT-SPI 同步窗口位置与尺寸）。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct A11yWindowBounds {
-    /// 左上角 X 坐标。
     pub x: f64,
-    /// 左上角 Y 坐标。
     pub y: f64,
-    /// 宽度。
     pub width: f64,
-    /// 高度。
     pub height: f64,
 }
 
 impl A11yWindowBounds {
-    /// 构造无障碍窗口边界矩形。
     #[must_use]
     pub const fn new(x: f64, y: f64, width: f64, height: f64) -> Self {
         Self {
@@ -209,7 +194,6 @@ mod unix_impl {
     }
 }
 
-/// Linux AT-SPI 无障碍更新传输层。
 struct LinuxA11yTransport {
     inner: unix_impl::InnerAdapter,
 }
@@ -224,7 +208,6 @@ impl A11yTransport for LinuxA11yTransport {
     }
 }
 
-/// 单个 Linux 顶层窗口的独立无障碍适配器。
 pub struct LinuxA11y {
     window_id: u64,
     bridge: A11yBridge<LinuxA11yTransport>,
@@ -235,7 +218,6 @@ pub struct LinuxA11y {
 }
 
 impl LinuxA11y {
-    /// 为指定顶层窗口创建独立的 Linux AT-SPI 适配器（在窗口首次显示前调用）。
     #[must_use]
     pub fn new(window_id: u64, wake: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
         let (sender, requests) = channel();
@@ -255,40 +237,33 @@ impl LinuxA11y {
         }
     }
 
-    /// 关联的顶层窗口 ID。
     #[must_use]
     pub const fn window_id(&self) -> u64 {
         self.window_id
     }
 
-    /// 获取入站动作请求发送端（供测试或外部桥接注入）。
     #[must_use]
     pub fn request_sender(&self) -> Sender<ActionRequest> {
         self.sender.clone()
     }
 
-    /// 当前是否已有辅助技术完成惰性激活。
     #[must_use]
     pub fn is_activated(&self) -> bool {
         self.activated.load(Ordering::Acquire)
     }
 
-    /// 启用或停用无障碍更新发布。
     pub fn set_active(&mut self, active: bool) {
         self.bridge.set_enabled(active);
     }
 
-    /// 同步顶层窗口键盘焦点状态至 AT-SPI。
     pub fn set_focus(&mut self, focused: bool) {
         self.bridge.transport_mut().inner.update_focus(focused);
     }
 
-    /// 同步顶层窗口几何边界至 AT-SPI。
     pub fn set_window_bounds(&mut self, bounds: A11yWindowBounds) {
         self.bridge.transport_mut().inner.update_bounds(bounds);
     }
 
-    /// 若辅助技术已激活，则消费并发布语义树增量。
     pub fn publish(&mut self, semantics: &mut Semantics) -> bool {
         if semantics.pending() == 0 {
             return false;
@@ -301,7 +276,6 @@ impl LinuxA11y {
         }
     }
 
-    /// 通过惰性闭包发布语义树增量：未激活时不调用闭包，保护首次完整快照。
     pub fn publish_with(&mut self, update: impl FnOnce() -> Option<TreeUpdate>) -> bool {
         if !self.bridge.enabled() {
             return false;
@@ -317,7 +291,6 @@ impl LinuxA11y {
         true
     }
 
-    /// 排空来自辅助技术的待处理动作请求。
     #[must_use]
     pub fn drain_requests(&mut self) -> Vec<A11yRequest> {
         let mut out = Vec::new();
@@ -338,7 +311,6 @@ impl LinuxA11y {
         out
     }
 
-    /// 已跨越边界发布的更新次数。
     #[must_use]
     pub const fn published(&self) -> u64 {
         self.published
@@ -363,7 +335,6 @@ mod tests {
         assert_eq!(placeholder.nodes[0].0, NodeId(LINUX_INITIAL_ROOT_NODE_ID));
         assert_eq!(placeholder.nodes[0].1.role(), Role::Window);
 
-        // 首次真实语义更新以 ROOT(1) 下发时，根 ID 完全一致，可直接覆写树根且无孤立节点。
         let mut semantics = Semantics::new(LINUX_INITIAL_ROOT_NODE_ID);
         semantics.begin_frame(LINUX_INITIAL_ROOT_NODE_ID);
         semantics.upsert(

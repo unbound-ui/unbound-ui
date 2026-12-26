@@ -1,13 +1,3 @@
-//! 状态栏性能监视器控件（`PerfStatusBarItem`，Issue #799）。
-//!
-//! 面向所有基于 `unbound-ui` / `unbound-app` 的桌面应用与组件提供开箱即用的
-//! 状态栏紧凑性能胶囊与悬停亚克力详情浮层：
-//! - **状态栏胶囊**：左侧语义状态圆点 + 右侧紧凑摘要文本，默认低存在感样式，
-//!   支持 [`PerfStatusNoisePolicy::ErrorsOnly`] 降噪策略，点击后可打开完整性能面板；
-//! - **悬停详情浮层**：采用 [`OverlaySurface::tooltip`]（鼠标穿透、不抢点击、不闪烁）+
-//!   应用内亚克力底板与 [`place_adaptive_popup`] 视口钳制，展示核心帧率/耗时/
-//!   预算/CPU/GPU 指标以及任意自定义分组指标（[`PerfMetricSection`] / [`CustomMetric`]）；
-//! - **纯令牌驱动**：100% 基于 [`unbound_theme::Token`] 与标准圆角常量，绝不硬编码颜色。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -28,11 +18,9 @@ use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceOverride
 use crate::{ControlState, OverlaySurface, PointerPhase, WidgetOutput};
 
 const LAYER: unbound_input::HitLayer = unbound_input::HitLayer::Flow;
-/// 默认状态栏性能监视器绘制与命中深度（高于 `unbound-app` 常规容器表面遮挡层 `<= 480`）。
 pub const DEFAULT_PERF_STATUS_Z: u16 = 690;
 const FLYOUT_OVERLAY_SALT: u64 = 0x5053_464C_0001;
 
-// 浮层内部版式常量（与 `compute_flyout_size` 及发射器严格共享，杜绝裁切与溢出）。
 const FLYOUT_MIN_WIDTH: f32 = 220.0;
 const FLYOUT_PAD_X: f32 = 12.0;
 const FLYOUT_PAD_TOP: f32 = 10.0;
@@ -49,23 +37,18 @@ const FLYOUT_BADGE_HEIGHT: f32 = 18.0;
 const FLYOUT_BADGE_RADIUS: f32 = 4.0;
 const DEFAULT_CUSTOM_SECTION_TITLE: &str = "Metrics";
 
-/// 派生状态栏性能监视器悬停浮层的稳定浮层键。
 #[must_use]
 pub const fn perf_status_flyout_overlay_key(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ FLYOUT_OVERLAY_SALT
 }
 
-/// 悬停详情浮层中的一个自定义指标分组。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PerfMetricSection {
-    /// 分组标题（英文或由应用本地化注入）。
     pub title: String,
-    /// 分组内包含的指标项列表。
     pub items: Vec<CustomMetric>,
 }
 
 impl PerfMetricSection {
-    /// 创建一个空的指标分组。
     #[must_use]
     pub fn new(title: impl Into<String>) -> Self {
         Self {
@@ -74,14 +57,12 @@ impl PerfMetricSection {
         }
     }
 
-    /// 向当前分组追加单条指标项。
     #[must_use]
     pub fn with_item(mut self, item: CustomMetric) -> Self {
         self.items.push(item);
         self
     }
 
-    /// 向当前分组批量追加指标项。
     #[must_use]
     pub fn with_items(mut self, items: impl IntoIterator<Item = CustomMetric>) -> Self {
         self.items.extend(items);
@@ -89,18 +70,13 @@ impl PerfMetricSection {
     }
 }
 
-/// 状态栏胶囊的视觉降噪策略。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PerfStatusNoisePolicy {
-    /// 标准策略：`Caution` 与 `Critical` 均在状态栏胶囊上显示对应语义告警色。
     #[default]
     Standard,
-    /// 仅错误高亮策略：仅在 `Critical` 时于状态栏胶囊上显示告警色，
-    /// 其余等级在胶囊上保持低存在感正常态；悬停详情浮层仍完整显示真实严重度与指标。
     ErrorsOnly,
 }
 
-/// 状态栏性能监视器的可本地化纯数据文案配置（默认英文）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PerfStatusLabels {
     pub title: String,
@@ -139,7 +115,6 @@ impl Default for PerfStatusLabels {
 }
 
 impl PerfStatusLabels {
-    /// 按严重度返回对应的展示标签文本。
     #[must_use]
     pub fn severity_label(&self, severity: PerfSeverity) -> &str {
         match severity {
@@ -230,11 +205,9 @@ impl PerfStatusLabels {
     }
 }
 
-/// 状态栏性能监视器的纯 Fluent 2 令牌样式配置。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct PerfStatusBarStyle {
     pub height: f32,
-    /// 可选显式圆角半径；为 `None` 时按 `height * 0.5` 自动计算完整胶囊圆角。
     pub corner_radius: Option<f32>,
     pub padding_x: f32,
     pub gap: f32,
@@ -251,7 +224,6 @@ pub struct PerfStatusBarStyle {
 }
 
 impl PerfStatusBarStyle {
-    /// 可选紧凑全圆胶囊预设（高度 `24.0`，自动按 `height * 0.5` 计算胶囊圆角）。
     #[must_use]
     pub const fn pill() -> Self {
         Self {
@@ -272,7 +244,6 @@ impl PerfStatusBarStyle {
         }
     }
 
-    /// 默认轻量化小圆角预设（圆角 `4.0`、`normal_border = Token::NONE`，与标准 Fluent 2 状态栏按钮一致）。
     #[must_use]
     pub const fn subtle() -> Self {
         Self {
@@ -281,7 +252,6 @@ impl PerfStatusBarStyle {
         }
     }
 
-    /// 解析最终生效的圆角半径：未显式指定时自动取 `height * 0.5` 胶囊圆角。
     #[must_use]
     pub fn resolved_corner_radius(&self) -> f32 {
         self.corner_radius
@@ -380,22 +350,17 @@ impl Default for PerfStatusBarStyle {
     }
 }
 
-/// 状态栏性能监视器点击产生的语义动作。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PerfStatusBarAction {
-    /// 未命中当前状态栏项。
     #[default]
     None,
-    /// 请求打开完整性能监测面板。
     OpenPanel,
 }
 
-/// 状态栏性能监视器无状态交互归约器（严格遵循无瞬态布尔值铁律）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct PerfStatusBarItemState;
 
 impl PerfStatusBarItemState {
-    /// 将点击节点键映射为语义动作。
     #[must_use]
     pub fn handle_action(&mut self, base_node: u64, clicked_key: u64) -> PerfStatusBarAction {
         if clicked_key == base_node {
@@ -406,32 +371,19 @@ impl PerfStatusBarItemState {
     }
 }
 
-/// 状态栏性能监视器描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PerfStatusBarItemDesc {
-    /// 状态栏项布局矩形（通过 `ViewBuilder` 挂载时由布局引擎自动填充）。
     pub rect: Rect,
-    /// 宿主窗口逻辑视口矩形，用于浮层方向翻转与防裁切钳制。
     pub viewport: Rect,
-    /// 主体胶囊绘制基准深度。
     pub z: u16,
-    /// 运行时只读性能快照。
     pub snapshot: PerformanceSnapshot,
-    /// 显式覆盖计算出的有效严重度（为 `None` 时自动按快照与自定义指标归并）。
     pub severity_override: Option<PerfSeverity>,
-    /// 显式覆盖胶囊右侧摘要文本（为 `None` 时自动格式化快照摘要）。
     pub summary_override: Option<String>,
-    /// 悬停浮层中额外展示的自定义指标分组。
     pub sections: Vec<PerfMetricSection>,
-    /// 状态栏胶囊告警降噪策略。
     pub noise_policy: PerfStatusNoisePolicy,
-    /// 可本地化文案配置。
     pub labels: PerfStatusLabels,
-    /// 纯令牌视觉与浮层样式配置。
     pub style: PerfStatusBarStyle,
-    /// 指针悬停在状态栏项上时是否自动展开详情浮层（默认 `true`）。
     pub show_flyout_on_hover: bool,
-    /// 是否强制展开详情浮层（适用于无头截图、目录预览与自动化测试，默认 `false`）。
     pub force_flyout_open: bool,
 }
 
@@ -455,7 +407,6 @@ impl Default for PerfStatusBarItemDesc {
 }
 
 impl PerfStatusBarItemDesc {
-    /// 使用指定 [`PerformanceSnapshot`] 构造默认状态栏性能监视器描述符。
     #[must_use]
     pub fn new(snapshot: PerformanceSnapshot) -> Self {
         Self {
@@ -524,13 +475,11 @@ impl PerfStatusBarItemDesc {
         self
     }
 
-    /// 按指定 [`crate::Locale`] 注入内置状态栏性能监视器文案表。
     #[must_use]
     pub fn with_locale(self, locale: crate::Locale) -> Self {
         self.with_labels(PerfStatusLabels::for_locale(locale))
     }
 
-    /// 判断当前性能监视器描述符是否已显式覆盖默认文案表。
     #[must_use]
     pub fn has_custom_labels(&self) -> bool {
         self.labels != PerfStatusLabels::default()
@@ -554,7 +503,6 @@ impl PerfStatusBarItemDesc {
         self
     }
 
-    /// 计算真实有效严重度：优先采用 `severity_override`，否则取快照与全部自定义指标中的最高等级。
     #[must_use]
     pub fn effective_severity(&self) -> PerfSeverity {
         if let Some(override_sev) = self.severity_override {
@@ -576,7 +524,6 @@ impl PerfStatusBarItemDesc {
         severity
     }
 
-    /// 计算应用 [`PerfStatusNoisePolicy`] 后的胶囊展示严重度。
     #[must_use]
     pub fn display_severity(&self) -> PerfSeverity {
         let effective = self.effective_severity();
@@ -592,7 +539,6 @@ impl PerfStatusBarItemDesc {
         }
     }
 
-    /// 判断快照是否包含可供核心性能区展示的有效采样。
     #[must_use]
     fn has_core_samples(&self) -> bool {
         self.snapshot.frame_ms > 0.0
@@ -601,7 +547,6 @@ impl PerfStatusBarItemDesc {
             || !self.snapshot.is_idle
     }
 
-    /// 生成状态栏胶囊右侧展示的紧凑摘要文本。
     #[must_use]
     pub fn resolved_summary(&self) -> String {
         if let Some(summary) = self.summary_override.as_deref() {
@@ -626,7 +571,6 @@ impl PerfStatusBarItemDesc {
         )
     }
 
-    /// 按当前控件交互态与展示严重度解析状态栏胶囊的语义令牌四元组 `(dot, bg, border, text)`。
     #[must_use]
     pub fn resolved_pill_tokens(&self, state: ControlState) -> (Token, Token, Token, Token) {
         if state.disabled {
@@ -642,8 +586,6 @@ impl PerfStatusBarItemDesc {
         let dot = display_sev.dot_token();
         let is_alert = matches!(display_sev, PerfSeverity::Caution | PerfSeverity::Critical);
 
-        // 无论默认 `subtle()` 还是显式 `pill()`，告警态均不加高饱和彩色外描边与刺眼满底，
-        // 仅通过状态圆点与柔和语义文本提示，悬停/按下走标准中性表面令牌。
         let text = if is_alert {
             display_sev.text_token()
         } else {
@@ -665,7 +607,6 @@ impl PerfStatusBarItemDesc {
         (dot, bg, border, text)
     }
 
-    /// 归并显式 `sections` 与 `snapshot.custom_metrics`（按标题合并同名分组）。
     fn collect_display_sections(&self) -> Vec<PerfMetricSection> {
         let mut out: Vec<PerfMetricSection> = Vec::new();
 
@@ -696,7 +637,6 @@ impl PerfStatusBarItemDesc {
         out
     }
 
-    /// 计算悬停详情浮层的精确内容尺寸。
     #[must_use]
     pub fn compute_flyout_size(&self) -> Vec2 {
         let width = self.style.flyout_width.max(FLYOUT_MIN_WIDTH);
@@ -725,7 +665,6 @@ impl PerfStatusBarItemDesc {
         Vec2::new(width, height.ceil())
     }
 
-    /// 基于锚点矩形与宿主视口计算悬停浮层最终矩形（自动翻转并钳制在锚点同侧可用空间内，绝不顶出视口或遮挡状态栏）。
     #[must_use]
     pub fn compute_flyout_rect(&self, anchor: Rect, viewport: Rect) -> Rect {
         let size = self.compute_flyout_size();
@@ -753,7 +692,6 @@ impl PerfStatusBarItemDesc {
     }
 }
 
-/// 不带字体塑形器的发射入口（适用于无头几何、热区与可访问性契约测试）。
 #[must_use]
 pub fn emit_perf_status_bar_item(
     node: u64,
@@ -763,7 +701,6 @@ pub fn emit_perf_status_bar_item(
     emit_perf_status_bar_item_with_shaper(node, desc, state, |_, _, _, _, _, _| Vec::new())
 }
 
-/// 完整发射状态栏性能监视器（紧凑胶囊 + 可选悬停亚克力详情浮层）。
 pub fn emit_perf_status_bar_item_with_shaper<F>(
     node: u64,
     desc: &PerfStatusBarItemDesc,
@@ -792,7 +729,6 @@ where
         1.0
     };
 
-    // 状态栏胶囊底板与可选描边。
     out.primitives.push(outlined(
         rect,
         radius,
@@ -803,7 +739,6 @@ where
         z,
     ));
 
-    // 左侧状态圆点（半径取直径一半，形成正圆）。
     let dot_size = style.dot_size.clamp(4.0, (rect.size.y - 4.0).max(4.0));
     let dot_x = rect.origin.x + style.padding_x;
     let dot_y = rect.origin.y + (rect.size.y - dot_size) * 0.5;
@@ -811,7 +746,6 @@ where
     out.primitives
         .push(surface(dot_rect, dot_size * 0.5, dot_token, z + 1));
 
-    // 右侧紧凑摘要文本。
     let summary = desc.resolved_summary();
     let text_x = dot_rect.max().x + style.gap;
     let text_w = (rect.max().x - style.padding_x - text_x).max(0.0);
@@ -834,7 +768,6 @@ where
         );
     }
 
-    // 命中热区与无障碍按钮节点。
     if !state.disabled {
         out.hit =
             Some(HitRegion::new(node, LAYER, u32::from(z), rect).with_cursor(CursorKind::Pointer));
@@ -843,7 +776,6 @@ where
     out.a11y = Some(A11yNode::new(Role::Button, a11y_label, rect).disabled(state.disabled));
     out.focusable = !state.disabled;
 
-    // 悬停或强制展开时，通过 `OverlaySurface::tooltip` 发射鼠标穿透亚克力详情浮层。
     let show_flyout = desc.force_flyout_open
         || (!state.disabled && desc.show_flyout_on_hover && state.phase == PointerPhase::Hovered);
     if show_flyout {
@@ -854,7 +786,6 @@ where
     out
 }
 
-/// 构造悬停详情浮层（鼠标穿透、亚克力背板 + 标题栏 + 核心指标 + 自定义分组 + 底部提示）。
 fn emit_flyout_overlay<F>(
     node: u64,
     desc: &PerfStatusBarItemDesc,
@@ -866,13 +797,11 @@ where
 {
     let flyout_rect = desc.compute_flyout_rect(anchor, desc.viewport);
     let overlay_key = perf_status_flyout_overlay_key(node);
-    // 禁用外框自裁剪，确保亚克力投影完整渲染而不被硬切；浮层内文本由 shaper 省略裁切。
     let mut overlay = OverlaySurface::tooltip(overlay_key, flyout_rect).with_clip_to_bounds(false);
     if flyout_rect.size.x <= 1.0 || flyout_rect.size.y <= 1.0 {
         return overlay;
     }
 
-    // 亚克力浮层底板与背板模糊统一经由 `SurfaceChrome::overlay` + `OverlayElevationTier::Island` 解析。
     let mut chrome = SurfaceChrome::overlay(flyout_rect, 0)
         .with_node(overlay_key)
         .with_radius(ACRYLIC_OVERLAY_RADIUS)
@@ -921,7 +850,6 @@ where
         );
     };
 
-    // 1. 顶部标题栏：真实严重度圆点 + 标题 + 右侧严重度徽章（严格钳制宽度，杜绝重叠溢出）。
     if cursor_y + FLYOUT_HEADER_HEIGHT <= inner_bottom + 0.01 {
         let effective_sev = desc.effective_severity();
         let title_x = if content_w >= FLYOUT_HEADER_DOT_SIZE {
@@ -1008,7 +936,6 @@ where
         ));
     };
 
-    // 2. 核心性能指标区（有有效采样且纵向空间充足时展示 Frame Time / FPS / Budget / CPU / GPU）。
     if desc.has_core_samples()
         && cursor_y + FLYOUT_DIVIDER_BLOCK + FLYOUT_ROW_HEIGHT <= content_max_y + 0.01
     {
@@ -1082,7 +1009,6 @@ where
         }
     }
 
-    // 3. 自定义指标分组区（显式 sections + 按 group 归并的 snapshot.custom_metrics）。
     let sections = desc.collect_display_sections();
     'sections: for section in &sections {
         if cursor_y + FLYOUT_DIVIDER_BLOCK + FLYOUT_SECTION_TITLE_HEIGHT + FLYOUT_ROW_HEIGHT
@@ -1197,7 +1123,6 @@ where
         }
     }
 
-    // 4. 底部分割线与点击引导提示（严格受 `inner_bottom` 约束，绝不穿透底板）。
     if has_footer && cursor_y + FLYOUT_DIVIDER_BLOCK + FLYOUT_FOOTER_HEIGHT <= inner_bottom + 0.01 {
         push_divider(&mut overlay, cursor_y);
         cursor_y += FLYOUT_DIVIDER_BLOCK;
@@ -1295,7 +1220,6 @@ mod tests {
         );
         assert_eq!(desc.effective_severity(), PerfSeverity::Caution);
 
-        // `snapshot.custom_metrics` 中的 Critical 也必须向上归并。
         let mut crit_snap = good_snap;
         crit_snap.custom_metrics.push(
             CustomMetric::new("Decoder", "Stalled")
@@ -1305,7 +1229,6 @@ mod tests {
         let desc_crit = PerfStatusBarItemDesc::new(crit_snap);
         assert_eq!(desc_crit.effective_severity(), PerfSeverity::Critical);
 
-        // 显式 `severity_override` 优先级最高。
         let desc_override = desc_crit.with_severity_override(Some(PerfSeverity::Info));
         assert_eq!(desc_override.effective_severity(), PerfSeverity::Info);
     }
@@ -1324,7 +1247,6 @@ mod tests {
         assert_eq!(border_std, Token::NONE);
         assert_eq!(text_std, Token::WARNING);
 
-        // `ErrorsOnly` 下 Caution 在状态栏项上降噪为低存在感正常态，但有效严重度保持 Caution。
         let quiet = PerfStatusBarItemDesc::new(caution_snap)
             .with_noise_policy(PerfStatusNoisePolicy::ErrorsOnly);
         assert_eq!(quiet.effective_severity(), PerfSeverity::Caution);
@@ -1335,7 +1257,6 @@ mod tests {
         assert_eq!(border_q, Token::NONE);
         assert_eq!(text_q, Token::TEXT_SECONDARY);
 
-        // `Critical` 在 `ErrorsOnly` 下仅通过状态圆点与语义文本提示，无彩色描边与刺眼满底。
         let critical = PerfStatusBarItemDesc::new(active_snapshot(20.0, 16.666_666, 50.0))
             .with_noise_policy(PerfStatusNoisePolicy::ErrorsOnly);
         assert_eq!(critical.display_severity(), PerfSeverity::Critical);
@@ -1362,12 +1283,10 @@ mod tests {
                 ),
             );
 
-        // 非悬停态：零浮层。
         let idle_out = emit_perf_status_bar_item(100, &desc, ControlState::default());
         assert!(idle_out.overlays.is_empty());
         assert!(idle_out.hit.is_some());
 
-        // 悬停态：产出 1 个鼠标穿透 Tooltip 浮层并携带亚克力背板请求。
         let hovered_state = ControlState {
             phase: PointerPhase::Hovered,
             ..ControlState::default()
@@ -1391,7 +1310,6 @@ mod tests {
         );
         assert!(!ov.primitives.is_empty());
 
-        // `force_flyout_open = true` 在非悬停态下也会产出浮层。
         let forced = desc.with_force_flyout_open(true);
         let forced_out = emit_perf_status_bar_item(100, &forced, ControlState::default());
         assert_eq!(forced_out.overlays.len(), 1);
@@ -1417,7 +1335,6 @@ mod tests {
         assert!(flyout_rect.origin.y >= viewport.origin.y);
         assert!(flyout_rect.max().x <= viewport.max().x);
         assert!(flyout_rect.max().y <= viewport.max().y);
-        // 位于状态栏右下角时应向上展开（浮层底边不低于锚点顶边）。
         assert!(flyout_rect.max().y <= anchor.origin.y);
     }
 
@@ -1440,8 +1357,6 @@ mod tests {
         assert_eq!(pill.corner_radius, None);
         assert_eq!(pill.resolved_corner_radius(), pill.height * 0.5);
 
-        // 无论默认 `subtle()` 还是显式 `pill()`，Caution/Critical 告警态均无彩色描边/满底，
-        // 且悬停/按下走标准中性表面令牌。
         for style in [subtle, pill] {
             for (snap, expected_token) in [
                 (active_snapshot(13.5, 16.666_666, 74.0), Token::WARNING),
@@ -1595,7 +1510,6 @@ mod tests {
 
     #[test]
     fn zero_and_tiny_viewports_clamp_flyout_without_overflow_or_overlap() {
-        // 1) 空视口 `Rect::ZERO`：自动退化为安全正尺寸视口并正常发射。
         let anchor = Rect::new(100.0, 100.0, 96.0, 24.0);
         let zero_vp_desc = PerfStatusBarItemDesc::new(PerformanceSnapshot::catalog_preview())
             .with_rect(anchor)
@@ -1607,7 +1521,6 @@ mod tests {
         assert_eq!(zero_out.overlays.len(), 1);
         assert!(!zero_out.overlays[0].primitives.is_empty());
 
-        // 2) 极小视口 `120×80`：所有文本绘制盒必须严格落在浮层边界内且互不重叠。
         let tiny_vp = Rect::new(0.0, 0.0, 120.0, 80.0);
         let tiny_anchor = Rect::new(20.0, 52.0, 96.0, 24.0);
         let tiny_desc = PerfStatusBarItemDesc::new(PerformanceSnapshot::catalog_preview())
@@ -1628,7 +1541,6 @@ mod tests {
             &tiny_desc,
             ControlState::default(),
             |text, rect, _, _, _, _| {
-                // 仅收集浮层内文本盒（排除主胶囊摘要矩形）。
                 if rect.origin.y != tiny_anchor.origin.y || rect.size.y != tiny_anchor.size.y {
                     flyout_boxes.push((text.to_owned(), rect));
                 }
@@ -1707,7 +1619,6 @@ mod tests {
             desc = desc.with_section(section);
         }
 
-        // 同名分组必须自动合并。
         let merged = desc.collect_display_sections();
         let shared_sections: Vec<_> = merged.iter().filter(|s| s.title == "SharedGroup").collect();
         assert_eq!(shared_sections.len(), 1);
@@ -1730,14 +1641,12 @@ mod tests {
         assert!(flyout_rect.size.x <= viewport.size.x + 0.01);
         assert!(flyout_rect.size.y <= viewport.size.y + 0.01);
 
-        // 底部提示必须保留且不被自定义分组穿透或覆盖。
         assert!(
             flyout_boxes
                 .iter()
                 .any(|(t, _)| t == &desc.labels.footer_hint),
             "footer hint should remain visible when custom sections are truncated"
         );
-        // 负值防护：不应出现 `-12` 或 `-16.0 ms`。
         assert!(
             !flyout_boxes
                 .iter()
@@ -1788,7 +1697,6 @@ mod tests {
             desc = desc.with_section(section);
         }
 
-        // 自然高度远超 640x480 窗口高度，必须被钳制在状态栏上方可用空间内。
         assert!(desc.compute_flyout_size().y > viewport.height());
         let flyout_rect = desc.compute_flyout_rect(anchor, viewport);
         assert!(

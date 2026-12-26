@@ -1,7 +1,3 @@
-//! 流式换行布局（`WrapLayout`）。
-//!
-//! 对齐 Windows Community Toolkit 8.2 `WrapLayout`：按固定芯片尺寸从左向右排列子项，
-//! 超出容器宽度时自动折行，并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,34 +10,22 @@ use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 子项芯片圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const ITEM_RADIUS: f32 = 4.0;
-/// 芯片文本字号（逻辑像素）。
 const ITEM_FONT_SIZE: f32 = 12.0;
 
-/// 流式换行布局的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct WrapLayoutDesc {
-    /// 布局容器外框矩形。
     pub rect: Rect,
-    /// 水平间距（逻辑像素）。
     pub horizontal_spacing: f32,
-    /// 垂直行间距（逻辑像素）。
     pub vertical_spacing: f32,
-    /// 单个芯片卡片宽度（逻辑像素）。
     pub item_width: f32,
-    /// 单个芯片卡片高度（逻辑像素）。
     pub item_height: f32,
-    /// 子项标签列表。
     pub items: Vec<String>,
-    /// 无障碍名称。
     pub label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl WrapLayoutDesc {
-    /// 创建指定外框与子项列表的流式换行布局描述符。
     #[must_use]
     pub fn new(rect: Rect, items: Vec<String>) -> Self {
         Self {
@@ -56,7 +40,6 @@ impl WrapLayoutDesc {
         }
     }
 
-    /// 设置水平与垂直间距。
     #[must_use]
     pub const fn with_spacing(mut self, horizontal: f32, vertical: f32) -> Self {
         self.horizontal_spacing = horizontal;
@@ -64,7 +47,6 @@ impl WrapLayoutDesc {
         self
     }
 
-    /// 设置单个芯片卡片尺寸。
     #[must_use]
     pub const fn with_item_size(mut self, width: f32, height: f32) -> Self {
         self.item_width = width;
@@ -72,14 +54,12 @@ impl WrapLayoutDesc {
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 与 WinUI 3 WCT `WrapLayout` 对齐的默认样例描述符（4 张 `60x28` 芯片卡片）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(
@@ -96,7 +76,6 @@ impl WrapLayoutDesc {
     }
 }
 
-/// 纯数学求解流式换行布局中每个子项的矩形位置。
 #[must_use]
 pub fn solve_wrap_layout_items(desc: &WrapLayoutDesc) -> Vec<Rect> {
     let h_gap = desc.horizontal_spacing.max(0.0);
@@ -126,18 +105,15 @@ pub fn solve_wrap_layout_items(desc: &WrapLayoutDesc) -> Vec<Rect> {
     out
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射流式换行布局图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_wrap_layout(node: u64, desc: &WrapLayoutDesc, state: ControlState) -> WidgetOutput {
     emit_wrap_layout_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射流式换行布局图元，并通过外部字形塑形回调绘制各芯片卡片标签。
 #[must_use]
 pub fn emit_wrap_layout_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

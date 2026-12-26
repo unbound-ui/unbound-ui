@@ -1,91 +1,54 @@
-//! 主题偏好、背景个性化、字体排版与动效设置模型。
-//!
-//! 本模块定义面向应用设置页与持久化层的纯数据模型与解析函数，不引入任何磁盘 I/O 或平台 API：
-//! - [`ThemePreference`]：三态主题偏好（跟随系统 / 浅色 / 深色）与高对比度模式；
-//! - [`WIN11_ACCENT_PALETTE`] 与 [`WIN11_SOLID_BACKGROUND_PALETTE`]：Windows 11 标准色板常量；
-//! - [`BackgroundMode`]、[`BackgroundFit`]、[`BackgroundSettings`] 与 [`compute_readability_scrim`]：
-//!   自定义背景图、纯色背景、幻灯片轮播及 WCAG 前景可读性薄纱计算；
-//! - [`FontSettings`]：UI 与等宽字体族覆写及字号缩放因子；
-//! - [`ReducedMotionMode`] 与 [`MotionSettings`]：动效速度、减弱动态效果与平滑滚动偏好。
-
 use serde::{Deserialize, Serialize};
 use unbound_anim::{CategoryMotionPolicy, MIN_SPEED_SCALE, MotionCategory, MotionPolicy};
 use unbound_math::color::Color;
 
 use crate::{SurfaceStyle, ThemeKind};
 
-/// 托管背景配置节（[`BackgroundSettings`]）的持久化 schema 版本号。
 pub const BACKGROUND_SETTINGS_SCHEMA_VERSION: u32 = 1;
 
-/// 最近使用背景图列表的最大保留条数。
 pub const MAX_RECENT_PICTURES: usize = 6;
 
-/// 纯色背景默认颜色（Win11 深色中性底 `#202020`）。
 pub const DEFAULT_SOLID_BACKGROUND_COLOR: u32 = 0x20_2020;
 
-/// 幻灯片背景默认切换间隔（30 分钟 = 1800 秒）。
 pub const DEFAULT_SLIDESHOW_INTERVAL_SECS: u64 = 1800;
 
-/// 背景可读性薄纱默认强度。
 pub const DEFAULT_BACKGROUND_SCRIM_STRENGTH: f32 = 0.55;
 
-/// 自定义媒体背景独立模糊默认强度（`0.0` 表示清晰直出、零模糊开销）。
 pub const DEFAULT_BACKGROUND_BLUR_STRENGTH: f32 = 0.0;
 
-/// 自定义媒体背景独立模糊的最大逻辑像素半径（`blur_strength == 1.0` 时对应此半径）。
 pub const MAX_BACKGROUND_BLUR_RADIUS: f32 = 64.0;
 
-/// 字体缩放因子允许的最小值（75%）。
 pub const MIN_FONT_SCALE: f32 = 0.75;
 
-/// 字体缩放因子允许的最大值（200%）。
 pub const MAX_FONT_SCALE: f32 = 2.0;
 
-/// 动效速度倍率允许的最大值（200%）。
 pub const MAX_ANIMATION_SPEED: f32 = 2.0;
 
-/// Windows 11「个性化 → 颜色 → Windows 颜色」标准 48 色强调色调色板（6 行 × 8 列，`0xRRGGBB`）。
 pub const WIN11_ACCENT_PALETTE: [u32; 48] = [
-    // 第 1 行：黄 / 橙 / 砖红
     0xFF_B900, 0xFF_8C00, 0xF7_630C, 0xCA_5010, 0xDA_3B01, 0xEF_6950, 0xD1_3438, 0xFF_4343,
-    // 第 2 行：红 / 粉 / 紫红
     0xE7_4856, 0xE8_1123, 0xEA_005E, 0xC3_0052, 0xE3_008C, 0xBF_0077, 0xC2_39B3, 0x9A_0089,
-    // 第 3 行：经典蓝 / 紫罗兰
     0x00_78D7, 0x00_63B1, 0x8E_8CD8, 0x6B_69D6, 0x87_64B8, 0x74_4DA9, 0xB1_46C2, 0x88_1798,
-    // 第 4 行：青蓝 / 薄荷 / 翠绿
     0x00_99BC, 0x2D_7D9A, 0x00_B7C3, 0x03_8387, 0x00_B294, 0x01_8574, 0x00_CC6A, 0x10_893E,
-    // 第 5 行：中性暖灰 / 岩灰 / 森林绿
     0x7A_7574, 0x5D_5A58, 0x68_768A, 0x51_5C6B, 0x56_7C73, 0x48_6860, 0x49_8205, 0x10_7C10,
-    // 第 6 行：深灰 / 蓝灰 / 橄榄棕
     0x76_7676, 0x4C_4A48, 0x69_797E, 0x4A_5459, 0x64_7C64, 0x52_5E54, 0x84_7545, 0x7E_735F,
 ];
 
-/// Windows 11「个性化 → 背景 → 纯色」标准 24 色背景调色板（3 行 × 8 列，`0xRRGGBB`）。
 pub const WIN11_SOLID_BACKGROUND_PALETTE: [u32; 24] = [
-    // 第 1 行：深中性 / 蓝 / 青 / 绿
     0x20_2020, 0x00_0000, 0x1F_3A5F, 0x00_63B1, 0x00_78D4, 0x00_99BC, 0x03_8387, 0x10_7C10,
-    // 第 2 行：黄 / 橙 / 红 / 紫
     0xFF_B900, 0xFF_8C00, 0xD1_3438, 0xE8_1123, 0xC3_0052, 0x9A_0089, 0x74_4DA9, 0x6B_69D6,
-    // 第 3 行：低饱和灰 / 蓝灰 / 浅中性
     0x4C_4A48, 0x5D_5A58, 0x76_7676, 0x68_768A, 0x4A_5459, 0x52_5E54, 0x7E_735F, 0xF3_F3F3,
 ];
 
-/// 应用主题偏好（支持三态切换与高对比度模式）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ThemePreference {
-    /// 跟随操作系统深浅色模式（默认）。
     #[default]
     System,
-    /// 强制浅色主题。
     Light,
-    /// 强制深色主题。
     Dark,
-    /// 强制高对比度无障碍主题。
     HighContrast,
 }
 
 impl ThemePreference {
-    /// 结合当前操作系统是否处于深色模式，解析实际生效的 [`ThemeKind`]。
     #[must_use]
     pub const fn resolve(self, system_dark: bool) -> ThemeKind {
         match self {
@@ -102,8 +65,6 @@ impl ThemePreference {
         }
     }
 
-    /// 按标准三态顺序循环切换：`Light -> Dark -> System -> Light`；
-    /// 若当前处于 `HighContrast`，则返回 `Light`。
     #[must_use]
     pub const fn cycle_three_state(self) -> Self {
         match self {
@@ -113,7 +74,6 @@ impl ThemePreference {
         }
     }
 
-    /// 按四态顺序循环切换：`Light -> Dark -> System -> HighContrast -> Light`。
     #[must_use]
     pub const fn cycle_four_state(self) -> Self {
         match self {
@@ -124,44 +84,32 @@ impl ThemePreference {
         }
     }
 
-    /// 是否处于跟随操作系统深浅色模式状态。
     #[must_use]
     pub const fn is_follow_system(self) -> bool {
         matches!(self, Self::System)
     }
 }
 
-/// 实时动效默认预设标识（精密向量场）。
 pub const DEFAULT_LIVE_MOTION_PRESET_ID: &str = "vector_field";
 
-/// 实时动效速率允许的最小值。
 pub const MIN_LIVE_MOTION_SPEED: f32 = 0.1;
 
-/// 实时动效速率允许的最大值。
 pub const MAX_LIVE_MOTION_SPEED: f32 = 3.0;
 
-/// 上层背景内容的数据来源。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BackgroundSource {
-    /// 跟随操作系统桌面（壁纸、纯色或系统幻灯片文件夹）。
     #[serde(alias = "FollowDesktop")]
     FollowDesktop,
-    /// 使用用户自定义的本地资源或颜色（默认，兼容存量配置）。
     #[default]
     #[serde(alias = "Custom")]
     Custom,
 }
 
-/// 实时动效画面密度下限。
 pub const MIN_LIVE_MOTION_DENSITY: f32 = 0.4;
-/// 实时动效画面密度上限。
 pub const MAX_LIVE_MOTION_DENSITY: f32 = 3.0;
-/// 实时动效画面密度默认值。
 pub const DEFAULT_LIVE_MOTION_DENSITY: f32 = 1.2;
 
-/// 将实时动效密度钳制到有效区间 `[MIN_LIVE_MOTION_DENSITY, MAX_LIVE_MOTION_DENSITY]`
-///（非有限值回退为 [`DEFAULT_LIVE_MOTION_DENSITY`]）。
 #[must_use]
 pub fn clamp_live_motion_density(value: f32) -> f32 {
     if value.is_finite() {
@@ -175,7 +123,6 @@ const fn default_live_motion_density() -> f32 {
     DEFAULT_LIVE_MOTION_DENSITY
 }
 
-/// 兼容旧字符串枚举（`simple`/`medium`/`dense`/`ultra_dense`）与连续浮点数的反序列化器。
 fn deserialize_live_motion_density<'de, D>(deserializer: D) -> Result<f32, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -203,19 +150,15 @@ where
     }
 }
 
-/// 实时动效渲染维度。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum LiveMotionDimension {
-    /// 平面 2D 模式。
     #[serde(rename = "2d", alias = "dim_2d", alias = "Dim2D")]
     Dim2D,
-    /// 立体透视 3D 模式（仅支持 3D 的预设有效，默认）。
     #[default]
     #[serde(rename = "3d", alias = "dim_3d", alias = "Dim3D")]
     Dim3D,
 }
 
-/// 内置 10 款实时动效预设 ID 清单（按设置页下拉顺序排列）。
 pub const LIVE_MOTION_PRESET_IDS: [&str; 10] = [
     "vector_field",
     "neural_topology",
@@ -229,13 +172,11 @@ pub const LIVE_MOTION_PRESET_IDS: [&str; 10] = [
     "ambient_drift",
 ];
 
-/// 判断指定实时动效预设是否支持 3D 模式。
 #[must_use]
 pub fn live_motion_preset_supports_3d(preset_id: &str) -> bool {
     !matches!(preset_id, "fluid_mesh" | "silk_ribbons" | "prism_facets")
 }
 
-/// 将旧版或未知 `preset_id`（含 `"placeholder"`）归一化为内置有效预设 ID。
 #[must_use]
 pub fn normalize_live_motion_preset_id(preset_id: &str) -> &'static str {
     for &id in &LIVE_MOTION_PRESET_IDS {
@@ -246,30 +187,21 @@ pub fn normalize_live_motion_preset_id(preset_id: &str) -> &'static str {
     DEFAULT_LIVE_MOTION_PRESET_ID
 }
 
-/// 实时动效（LiveMotion）配置模型。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LiveMotionSettings {
-    /// 实时动效预设 ID（默认 `"vector_field"`）。
     pub preset_id: String,
-    /// 是否将实时动效主色调与当前主题强调色同步（默认 `true`）。
     pub sync_accent_color: bool,
-    /// 关闭强调色同步时使用的自定义主色 RGB（`0x00RRGGBB`，默认 `None`）。
     #[serde(default)]
     pub custom_color_rgb: Option<u32>,
-    /// 实时动效播放速率倍率（有效范围 `0.1..=3.0`，默认 `1.0`）。
     pub speed: f32,
-    /// 连续画面密度倍率（有效范围 `0.4..=3.0`，默认 `1.2`）。
     #[serde(
         default = "default_live_motion_density",
         deserialize_with = "deserialize_live_motion_density"
     )]
     pub density: f32,
-    /// 渲染维度（`Dim2D` / `Dim3D`，默认 `Dim3D`；纯 2D 预设下强制为 `Dim2D`）。
     pub dimension: LiveMotionDimension,
-    /// 3D 缓慢旋转开关（仅在生效维度为 `Dim3D` 时允许开启并生效，默认 `true`）。
     pub rotate_3d: bool,
-    /// 失焦时保持流畅帧率并平滑放慢播放速度（约 `0.28x`），聚焦时平滑恢复（默认 `true`）。
     #[serde(default = "default_slow_when_unfocused")]
     pub slow_when_unfocused: bool,
 }
@@ -294,8 +226,6 @@ impl Default for LiveMotionSettings {
 }
 
 impl LiveMotionSettings {
-    /// 返回钳制在 `[MIN_LIVE_MOTION_SPEED, MAX_LIVE_MOTION_SPEED]` 区间内的动效速率
-    /// （非有限值回退为 `1.0`）。
     #[must_use]
     pub fn clamped_speed(&self) -> f32 {
         if self.speed.is_finite() {
@@ -306,26 +236,21 @@ impl LiveMotionSettings {
         }
     }
 
-    /// 返回钳制在 `[MIN_LIVE_MOTION_DENSITY, MAX_LIVE_MOTION_DENSITY]` 区间内的画面密度
-    /// （非有限值回退为 [`DEFAULT_LIVE_MOTION_DENSITY`]）。
     #[must_use]
     pub fn clamped_density(&self) -> f32 {
         clamp_live_motion_density(self.density)
     }
 
-    /// 返回归一化后的有效预设 ID（未知或旧 `"placeholder"` 回退为 `"vector_field"`）。
     #[must_use]
     pub fn normalized_preset_id(&self) -> &'static str {
         normalize_live_motion_preset_id(&self.preset_id)
     }
 
-    /// 当前预设是否支持 3D 维度切换。
     #[must_use]
     pub fn supports_3d(&self) -> bool {
         live_motion_preset_supports_3d(self.normalized_preset_id())
     }
 
-    /// 返回实际生效的渲染维度（纯 2D 预设下强制返回 [`LiveMotionDimension::Dim2D`]）。
     #[must_use]
     pub fn effective_dimension(&self) -> LiveMotionDimension {
         if self.supports_3d() {
@@ -335,127 +260,88 @@ impl LiveMotionSettings {
         }
     }
 
-    /// 返回实际生效的 3D 旋转开关（严格约束：2D 模式下强制返回 `false`）。
     #[must_use]
     pub fn effective_rotate_3d(&self) -> bool {
         self.rotate_3d && self.effective_dimension() == LiveMotionDimension::Dim3D
     }
 }
 
-/// 窗口上层背景内容类型（与底层窗口后景材质正交独立叠加）。
-///
-/// 旧版 JSON 中的 `"FollowDesktop"` / `"follow_desktop"` 反序列化时自动迁移为 [`Self::None`]，
-/// 以保留底层已配置的窗口后景材质与强度不变。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum BackgroundMode {
-    /// 无上层背景内容，完全展示底层窗口后景材质或主题中性底板（默认）。
     #[default]
     #[serde(alias = "FollowDesktop", alias = "follow_desktop", alias = "none")]
     None,
-    /// 使用单张图片作为上层背景（支持跟随桌面壁纸或自定义图片）。
     #[serde(alias = "picture")]
     Picture,
-    /// 使用纯色作为上层背景（支持跟随桌面纯色或自定义纯色）。
     #[serde(alias = "solid_color")]
     SolidColor,
-    /// 从文件夹定时轮播幻灯片图片（支持跟随系统幻灯片文件夹或自定义相册）。
     #[serde(alias = "slideshow")]
     Slideshow,
-    /// 使用可扩展实时动效（LiveMotion）作为上层背景。
     #[serde(rename = "live_motion", alias = "LiveMotion")]
     LiveMotion,
-    /// 使用本地视频文件作为实时循环背景（仅支持自定义）。
     #[serde(rename = "video", alias = "Video")]
     Video,
 }
 
-/// [`BackgroundMode`] 的语义别名，表示上层背景内容类型。
 pub type BackgroundContentKind = BackgroundMode;
 
 impl BackgroundMode {
-    /// 判断当前模式是否为自定义媒体背景（仅 `Picture` / `Slideshow` / `Video` 返回 `true`）。
     #[must_use]
     pub const fn is_custom_media(self) -> bool {
         matches!(self, Self::Picture | Self::Slideshow | Self::Video)
     }
 
-    /// 判断当前背景内容类型是否支持「跟随桌面」来源。
     #[must_use]
     pub const fn supports_follow_desktop(self) -> bool {
         matches!(self, Self::Picture | Self::SolidColor | Self::Slideshow)
     }
 
-    /// 判断当前模式是否为实时动效。
     #[must_use]
     pub const fn is_live_motion(self) -> bool {
         matches!(self, Self::LiveMotion)
     }
 }
 
-/// 背景图片的铺放适应方式（对齐 Windows 11 壁纸契合模式）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum BackgroundFit {
-    /// 等比缩放填满视口，超出部分裁剪（默认）。
     #[default]
     #[serde(alias = "fill")]
     Fill,
-    /// 等比缩放完整显示图片，留边补底色。
     #[serde(alias = "fit")]
     Fit,
-    /// 拉伸填满视口（不保持宽高比）。
     #[serde(alias = "stretch")]
     Stretch,
-    /// 按原始比例平铺重复。
     #[serde(alias = "tile")]
     Tile,
-    /// 居中按原始比例显示。
     #[serde(alias = "center")]
     Center,
-    /// 跨多显示器扩展铺展。
     #[serde(alias = "span")]
     Span,
 }
 
-/// 窗口上层背景个性化配置（与底层窗口后景材质自由叠合）。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BackgroundSettings {
-    /// 上层背景内容类型。
     pub mode: BackgroundMode,
-    /// 图片模式来源（跟随桌面壁纸或自定义图片）。
     #[serde(default)]
     pub picture_source: BackgroundSource,
-    /// 单图模式下的自定义图片路径。
     pub picture_path: Option<String>,
-    /// 最近使用过的图片路径列表（最新在前，最多保留 6 条）。
     pub recent_pictures: Vec<String>,
-    /// 纯色模式来源（跟随桌面纯色或自定义纯色）。
     #[serde(default)]
     pub solid_color_source: BackgroundSource,
-    /// 纯色模式下的 RGB 十六进制色值（`0xRRGGBB`，默认 `0x202020`）。
     pub solid_color: u32,
-    /// 幻灯片模式来源（跟随系统幻灯片文件夹或自定义相册）。
     #[serde(default)]
     pub slideshow_source: BackgroundSource,
-    /// 幻灯片模式下的自定义图片目录路径。
     pub slideshow_folder: Option<String>,
-    /// 幻灯片切换间隔（秒，默认 `1800` 即 30 分钟）。
     pub slideshow_interval_secs: u64,
-    /// 幻灯片是否随机乱序播放（默认 `false`）。
     pub slideshow_shuffle: bool,
-    /// 实时动效（LiveMotion）预留配置。
     #[serde(default)]
     pub live_motion: LiveMotionSettings,
-    /// 动态视频模式下的本地视频文件路径（仅自定义）。
     #[serde(default)]
     pub video_path: Option<String>,
-    /// 背景图片铺放适应方式。
     pub fit: BackgroundFit,
-    /// 上层背景内容不透明度（`0.0..=1.0`，默认 `1.0`）。
     pub opacity: f32,
-    /// 叠加在自定义媒体背景上的可读性保护薄纱强度（`0.0..=1.0`，默认 `0.55`）。
     pub scrim_strength: f32,
-    /// 自定义媒体背景的独立模糊强度（`0.0..=1.0`，默认 `0.0` 清晰直出；仅作用于 `Picture` / `Slideshow` / `Video`）。
     #[serde(default)]
     pub blur_strength: f32,
 }
@@ -484,7 +370,6 @@ impl Default for BackgroundSettings {
 }
 
 impl BackgroundSettings {
-    /// 返回当前背景内容类型实际生效的来源（仅支持来源切换的 `Picture` / `SolidColor` / `Slideshow` 返回 `Some`）。
     #[must_use]
     pub const fn effective_source(&self) -> Option<BackgroundSource> {
         match self.mode {
@@ -495,8 +380,6 @@ impl BackgroundSettings {
         }
     }
 
-    /// 将新图片路径前置加入最近列表，自动去重并裁剪至最多 [`MAX_RECENT_PICTURES`]（6）条；
-    /// 空白路径将被静默忽略。
     pub fn push_recent_picture(&mut self, path: String) {
         if path.trim().is_empty() {
             return;
@@ -506,7 +389,6 @@ impl BackgroundSettings {
         self.recent_pictures.truncate(MAX_RECENT_PICTURES);
     }
 
-    /// 返回钳制在 `[0.0, 1.0]` 区间内的背景不透明度（非有限值回退为 `1.0`）。
     #[must_use]
     pub fn clamped_opacity(&self) -> f32 {
         if self.opacity.is_finite() {
@@ -516,7 +398,6 @@ impl BackgroundSettings {
         }
     }
 
-    /// 返回钳制在 `[0.0, 1.0]` 区间内的可读性薄纱强度（非有限值回退为默认值）。
     #[must_use]
     pub fn clamped_scrim_strength(&self) -> f32 {
         if self.scrim_strength.is_finite() {
@@ -526,7 +407,6 @@ impl BackgroundSettings {
         }
     }
 
-    /// 返回钳制在 `[0.0, 1.0]` 区间内的独立背景模糊强度（非有限值回退为默认值 `0.0`）。
     #[must_use]
     pub fn clamped_blur_strength(&self) -> f32 {
         if self.blur_strength.is_finite() {
@@ -536,7 +416,6 @@ impl BackgroundSettings {
         }
     }
 
-    /// 返回当前背景模式下实际生效的可读性薄纱强度（非自定义媒体模式恒返回 `0.0`）。
     #[must_use]
     pub fn effective_scrim_strength(&self) -> f32 {
         if self.mode.is_custom_media() {
@@ -546,9 +425,6 @@ impl BackgroundSettings {
         }
     }
 
-    /// 就地归一化全部托管背景字段（钳制浮点范围、归一化动效预设与 2D/3D 约束、裁剪最近图片列表）。
-    ///
-    /// 供宿主在一次性反序列化或旧扁平键迁移后调用，无需手工逐字段投影。
     pub fn normalize_in_place(&mut self) {
         self.opacity = self.clamped_opacity();
         self.scrim_strength = self.clamped_scrim_strength();
@@ -598,7 +474,6 @@ impl BackgroundSettings {
         }
     }
 
-    /// 返回经 [`Self::normalize_in_place`] 归一化后的副本。
     #[must_use]
     pub fn normalized(mut self) -> Self {
         self.normalize_in_place();
@@ -606,42 +481,24 @@ impl BackgroundSettings {
     }
 }
 
-/// 历史扁平背景配置键的一次性反序列化迁移辅助结构。
-///
-/// 供旧版本在宿主配置顶层平铺 `background_*` 键的应用在迁移到直接嵌套
-/// `#[serde(default)] pub background: BackgroundSettings` 托管配置节时，
-/// 仅在反序列化读取旧文件时做一次性无损转换，彻底告别运行时手工逐字段投影。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LegacyFlatBackgroundSettings {
-    /// 历史 `background_mode` 键。
     pub background_mode: Option<BackgroundMode>,
-    /// 历史 `background_picture_path` 键。
     pub background_picture_path: Option<String>,
-    /// 历史 `background_recent_pictures` 键。
     pub background_recent_pictures: Option<Vec<String>>,
-    /// 历史 `background_solid_color` 键。
     pub background_solid_color: Option<u32>,
-    /// 历史 `background_slideshow_folder` 键。
     pub background_slideshow_folder: Option<String>,
-    /// 历史 `background_slideshow_interval_secs` 键。
     pub background_slideshow_interval_secs: Option<u64>,
-    /// 历史 `background_slideshow_shuffle` 键。
     pub background_slideshow_shuffle: Option<bool>,
-    /// 历史 `background_video_path` 键。
     pub background_video_path: Option<String>,
-    /// 历史 `background_fit` 键。
     pub background_fit: Option<BackgroundFit>,
-    /// 历史 `background_opacity` 键。
     pub background_opacity: Option<f32>,
-    /// 历史 `background_scrim_strength` 键。
     pub background_scrim_strength: Option<f32>,
-    /// 历史 `background_blur_strength` 键。
     pub background_blur_strength: Option<f32>,
 }
 
 impl LegacyFlatBackgroundSettings {
-    /// 判断是否包含任意非空历史扁平字段。
     #[must_use]
     pub fn has_any(&self) -> bool {
         self.background_mode.is_some()
@@ -658,7 +515,6 @@ impl LegacyFlatBackgroundSettings {
             || self.background_blur_strength.is_some()
     }
 
-    /// 将历史扁平字段一次性合并进托管 [`BackgroundSettings`] 并执行归一化。
     #[must_use]
     pub fn into_background_settings(self) -> BackgroundSettings {
         let mut bg = BackgroundSettings::default();
@@ -714,9 +570,6 @@ impl LegacyFlatBackgroundSettings {
     }
 }
 
-/// 将归一化背景模糊强度（`0.0..=1.0`）映射为逻辑像素高斯模糊半径。
-///
-/// `0.0`（含负值与非有限值）精确映射为 `0.0`，用于在默认清晰直出时跳过 GPU 模糊开销。
 #[must_use]
 pub fn background_blur_radius(blur_strength: f32) -> f32 {
     if !blur_strength.is_finite() {
@@ -730,10 +583,6 @@ pub fn background_blur_radius(blur_strength: f32) -> f32 {
     }
 }
 
-/// 根据当前主题模式、只读系统透明策略与薄纱强度，计算叠加在自定义背景图上的保护薄纱颜色与不透明度，
-/// 以在云母/亚克力或复杂壁纸场景下维持前景文字的 WCAG 可读性。
-///
-/// 返回的 `(color, alpha)` 中 `color.a` 与 `alpha` 保持一致。
 #[must_use]
 pub fn compute_readability_scrim(
     kind: ThemeKind,
@@ -779,10 +628,6 @@ pub fn compute_readability_scrim(
     (base.with_alpha(alpha), alpha)
 }
 
-/// 结合当前表面材质风格（[`SurfaceStyle`]）与只读系统透明策略，计算可读性保护薄纱颜色与不透明度（ADR-0085）。
-///
-/// 当系统关闭透明效果、处于高对比度主题或表面材质为不透明风格（`Solid` / `Flat`）时，
-/// 无损回退至完全不透明底板（`alpha = 1.0`），确保文字对比度安全。
 #[must_use]
 pub fn compute_readability_scrim_for_surface(
     kind: ThemeKind,
@@ -796,15 +641,8 @@ pub fn compute_readability_scrim_for_surface(
     compute_readability_scrim(kind, allow_transparency, scrim_strength)
 }
 
-/// 统一复用 `unbound-settings-core` 六态窗口后景材质偏好（零兼容层）。
 pub use unbound_settings_core::BackdropPreference;
 
-/// 解析运行期实际生效的窗口后景材质偏好（双层叠加模型）。
-///
-/// 解除旧版 ADR-0091 对自定义背景模式的强制互斥挂起：仅在 [`ThemeKind::HighContrast`]
-/// 或系统透明策略关闭时挂起为 [`BackdropPreference::None`]，不篡改持久化偏好。
-/// 如需在上层背景完全不透明（`content_opacity >= 1.0`）时执行 DWM 挂起优化，
-/// 请使用 [`resolve_effective_backdrop_preference_layered`]。
 #[must_use]
 pub const fn resolve_effective_backdrop_preference(
     _mode: BackgroundMode,
@@ -819,13 +657,6 @@ pub const fn resolve_effective_backdrop_preference(
     }
 }
 
-/// 结合上层背景内容不透明度解析运行期实际生效的窗口后景材质偏好。
-///
-/// 仅在以下情况下挂起底层 DWM 后景材质（绝不篡改持久化偏好）：
-/// - 处于 [`ThemeKind::HighContrast`] 或系统透明策略关闭；
-/// - 底层材质本身为 [`BackdropPreference::None`]；
-/// - 上层存在背景内容（`mode != BackgroundMode::None`）且完全不透明（`content_opacity >= 1.0`），
-///   可安全优化省去被完全遮挡的 DWM 合成开销。
 #[must_use]
 pub fn resolve_effective_backdrop_preference_layered(
     mode: BackgroundMode,
@@ -852,19 +683,15 @@ pub fn resolve_effective_backdrop_preference_layered(
     }
 }
 
-/// 内容页面背景渲染模式（与 `unbound-settings-core::model::PageBackgroundMode` 对齐）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PageBackgroundMode {
-    /// 跟随窗口背景（默认；透出窗口后景材质或自定义壁纸）。
     #[default]
     FollowWindow,
-    /// 纯色实体底板（始终使用主题中性纯色表面）。
     Solid,
 }
 
 impl PageBackgroundMode {
-    /// 返回稳定的 `snake_case` 序列化键值字符串。
     #[must_use]
     pub const fn as_str(&self) -> &'static str {
         match self {
@@ -873,7 +700,6 @@ impl PageBackgroundMode {
         }
     }
 
-    /// 解析原始字符串（忽略大小写与首尾空白），识别 `"solid"`，其余回退 [`Self::FollowWindow`]。
     #[must_use]
     pub fn parse_or_default(raw: &str) -> Self {
         if raw.trim().eq_ignore_ascii_case("solid") {
@@ -884,11 +710,6 @@ impl PageBackgroundMode {
     }
 }
 
-/// 解析内容页面是否应使用透明背景以透出窗口后景材质或自定义背景。
-///
-/// 仅当处于 [`PageBackgroundMode::FollowWindow`]、非 [`ThemeKind::HighContrast`]
-/// 且「后景材质已激活 或 当前使用非跟随桌面的自定义背景」时返回 `true`；
-/// 其余情况安全回退为实底，不改写持久化偏好。
 #[must_use]
 pub const fn resolve_page_transparent_background(
     page_mode: PageBackgroundMode,
@@ -901,17 +722,12 @@ pub const fn resolve_page_transparent_background(
         && (backdrop_active || !matches!(background_mode, BackgroundMode::None))
 }
 
-/// 字体与排版偏好配置。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FontSettings {
-    /// 界面主字体族名（`None` 表示跟随系统默认字体）。
     pub ui_font_family: Option<String>,
-    /// 东亚/中文字体族名（`None` 表示跟随界面语言自动选定系统 CJK 字体）。
     pub cjk_font_family: Option<String>,
-    /// 等宽代码字体族名（`None` 表示跟随系统默认等宽字体）。
     pub mono_font_family: Option<String>,
-    /// 全局文字缩放倍率（有效范围 `0.75..=2.0`，默认 `1.0`）。
     pub font_scale: f32,
 }
 
@@ -927,7 +743,6 @@ impl Default for FontSettings {
 }
 
 impl FontSettings {
-    /// 返回钳制在 `[0.75, 2.0]` 范围内的字体缩放倍率（非有限值回退为 `1.0`）。
     #[must_use]
     pub fn clamped_scale(&self) -> f32 {
         if self.font_scale.is_finite() {
@@ -938,19 +753,14 @@ impl FontSettings {
     }
 }
 
-/// 减弱动态效果策略。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ReducedMotionMode {
-    /// 跟随操作系统无障碍「减弱动画」开关（默认）。
     #[default]
     FollowSystem,
-    /// 始终开启减弱动态效果（关闭过渡与非必要动画）。
     AlwaysOn,
-    /// 始终允许完整动画效果（忽略系统开关）。
     AlwaysOff,
 }
 
-/// 将动画速度倍率钳制至合法区间 `[MIN_SPEED_SCALE, MAX_ANIMATION_SPEED]`；非有限值回退为 `1.0`。
 #[inline]
 fn sanitize_animation_speed(speed: f32) -> f32 {
     if speed.is_finite() {
@@ -960,14 +770,10 @@ fn sanitize_animation_speed(speed: f32) -> f32 {
     }
 }
 
-/// 单个动效分类的持久化偏好设置。
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MotionCategorySettings {
-    /// 是否启用该分类动效（默认 `true`）。
     pub enabled: bool,
-    /// 该分类的独立速率倍率覆写；`None` 表示跟随全局默认 `animation_speed`，
-    /// `Some(v)` 表示直接覆写（非乘法叠加）。
     pub speed_scale: Option<f32>,
 }
 
@@ -980,24 +786,17 @@ impl Default for MotionCategorySettings {
     }
 }
 
-/// 五分类动效偏好映射表（持久化结构，键名稳定且支持 `#[serde(default)]` 无损演进）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MotionCategorySettingsMap {
-    /// 空间位移与转场（页面切换、面板展开/折叠、指示条弹簧等）。
     pub movement: MotionCategorySettings,
-    /// 显隐与材质过渡（浮层/通知淡变、主题色过渡、后景叠化等）。
     pub surface_fade: MotionCategorySettings,
-    /// 平滑滚动与惯性（平滑滚动、惯性甩动、滚动条显隐等）。
     pub scrolling: MotionCategorySettings,
-    /// 装饰与循环动效（骨架屏扫光、加载环、不确定进度条、动态图标等）。
     pub decorative: MotionCategorySettings,
-    /// 集合布局过渡（列表/网格/表格/树在排序、过滤、搜索与增删时的重排过渡）。
     pub layout_transition: MotionCategorySettings,
 }
 
 impl MotionCategorySettingsMap {
-    /// 读取指定动效分类的持久化偏好。
     #[must_use]
     pub const fn get(&self, category: MotionCategory) -> MotionCategorySettings {
         match category {
@@ -1009,7 +808,6 @@ impl MotionCategorySettingsMap {
         }
     }
 
-    /// 获取指定动效分类持久化偏好的可变引用。
     pub fn get_mut(&mut self, category: MotionCategory) -> &mut MotionCategorySettings {
         match category {
             MotionCategory::Movement => &mut self.movement,
@@ -1020,13 +818,11 @@ impl MotionCategorySettingsMap {
         }
     }
 
-    /// 更新指定动效分类的持久化偏好。
     pub fn set(&mut self, category: MotionCategory, settings: MotionCategorySettings) {
         *self.get_mut(category) = settings;
     }
 }
 
-/// 反序列化桥接结构：用于五分类映射表识别单分类显式配置与旧字段迁移优先级。
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct MotionCategorySettingsMapWire {
@@ -1037,12 +833,6 @@ struct MotionCategorySettingsMapWire {
     layout_transition: Option<MotionCategorySettings>,
 }
 
-/// [`MotionSettings`] 的兼容反序列化桥接结构。
-///
-/// 负责将旧版持久化 JSON 无损迁移至四分类模型：
-/// - 缺少 `enabled` 且 `animation_speed <= 0.01` 时自动迁移为 `enabled = false, animation_speed = 1.0`；
-/// - 存在旧版顶级 `smooth_scrolling` 字段且 `categories.scrolling` 未显式指定时，
-///   自动迁移至 `categories.scrolling.enabled`。
 #[derive(Deserialize)]
 #[serde(default)]
 struct MotionSettingsWire {
@@ -1065,19 +855,12 @@ impl Default for MotionSettingsWire {
     }
 }
 
-/// 动效与滚动偏好配置（ADR-0123 五分类模型）。
-///
-/// 保持顶级 `motion` 键名与旧版 JSON 向后兼容反序列化，新序列化不再重复写出顶级 `smooth_scrolling`。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(from = "MotionSettingsWire")]
 pub struct MotionSettings {
-    /// 动画总开关（默认 `true`）。
     pub enabled: bool,
-    /// 全局默认动画速率倍率（常用档位 `0.5`、`0.75`、`1.0`、`1.25`、`1.5`、`2.0`，默认 `1.0`）。
     pub animation_speed: f32,
-    /// 减弱动态效果策略。
     pub reduced_motion: ReducedMotionMode,
-    /// 五分类独立开关与速度覆写配置。
     pub categories: MotionCategorySettingsMap,
 }
 
@@ -1139,7 +922,6 @@ impl Default for MotionSettings {
 }
 
 impl MotionSettings {
-    /// 结合操作系统减弱动态效果标志，解析实际是否应启用减弱动态效果。
     #[must_use]
     pub const fn effective_reduced_motion(&self, os_reduced_motion: bool) -> bool {
         match self.reduced_motion {
@@ -1149,10 +931,6 @@ impl MotionSettings {
         }
     }
 
-    /// 结合操作系统减弱动态效果标志，计算实际生效的全局默认动画速度倍率。
-    ///
-    /// 若总开关关闭或有效减弱动态效果为 `true`，恒返回 `0.0`；否则将 `animation_speed`
-    /// 钳制至 `[MIN_SPEED_SCALE, MAX_ANIMATION_SPEED]`（非有限值回退为 `1.0`）。
     #[must_use]
     pub fn effective_speed_scale(&self, os_reduced_motion: bool) -> f32 {
         if !self.enabled || self.effective_reduced_motion(os_reduced_motion) {
@@ -1161,10 +939,6 @@ impl MotionSettings {
         sanitize_animation_speed(self.animation_speed)
     }
 
-    /// 将持久化动效设置结合操作系统减弱动态效果标志，解析为定长 `Copy` 的 [`MotionPolicy`]。
-    ///
-    /// 分类速度严格遵循非乘法覆写原则：`None` 跟随全局默认 `animation_speed`，
-    /// `Some(v)` 直接覆写该分类速率并钳制至 `[MIN_SPEED_SCALE, MAX_ANIMATION_SPEED]`。
     #[must_use]
     pub fn resolve_policy(&self, os_reduced_motion: bool) -> MotionPolicy {
         let reduced_motion = self.effective_reduced_motion(os_reduced_motion);
@@ -1181,13 +955,10 @@ impl MotionSettings {
     }
 }
 
-/// 全局加载占位防闪烁默认延迟显现阈值（毫秒，ADR-0115）。
 pub const DEFAULT_LOADING_FEEDBACK_DELAY_MS: u32 = 250;
 
-/// 全局加载占位防闪烁默认最短停留保护时长（毫秒，ADR-0115）。
 pub const DEFAULT_LOADING_FEEDBACK_MIN_VISIBLE_MS: u32 = 200;
 
-/// 全局加载占位延迟与最短停留时长的合法上限（毫秒，`0..=2000`）。
 pub const MAX_LOADING_FEEDBACK_MS: u32 = 2000;
 
 const fn clamp_loading_feedback_ms(ms: u32) -> u32 {
@@ -1198,16 +969,9 @@ const fn clamp_loading_feedback_ms(ms: u32) -> u32 {
     }
 }
 
-/// 运行时全局加载占位防闪烁策略（`Copy` 零堆分配值类型，ADR-0115）。
-///
-/// 由 [`LoadingFeedbackSettings::resolve_policy`] 解析并经 `AppContext` / `AppRuntime` /
-/// `MultiWindowCoordinator` 注入运行时，供 `ContentTransitionHost`、`LoadingScopeState`
-/// 与 `TreeView` 在未显式覆写延迟时默认继承。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct LoadingFeedbackPolicy {
-    /// 延迟显现阈值（毫秒，规范化范围 `0..=2000`，默认 `250`）。
     pub delay_ms: u32,
-    /// 占位显现后的最短停留保护时长（毫秒，规范化范围 `0..=2000`，默认 `200`）。
     pub min_visible_ms: u32,
 }
 
@@ -1221,7 +985,6 @@ impl Default for LoadingFeedbackPolicy {
 }
 
 impl LoadingFeedbackPolicy {
-    /// 构造规范化后的运行时加载反馈策略（自动钳制至 `0..=2000ms`）。
     #[must_use]
     pub const fn new(delay_ms: u32, min_visible_ms: u32) -> Self {
         Self {
@@ -1230,20 +993,17 @@ impl LoadingFeedbackPolicy {
         }
     }
 
-    /// 返回规范化钳制至 `0..=2000ms` 的策略副本。
     #[must_use]
     pub const fn normalized(self) -> Self {
         Self::new(self.delay_ms, self.min_visible_ms)
     }
 
-    /// 覆写延迟显现阈值并自动钳制至 `0..=2000ms`。
     #[must_use]
     pub const fn with_delay_ms(mut self, delay_ms: u32) -> Self {
         self.delay_ms = clamp_loading_feedback_ms(delay_ms);
         self
     }
 
-    /// 覆写最短停留保护时长并自动钳制至 `0..=2000ms`。
     #[must_use]
     pub const fn with_min_visible_ms(mut self, min_visible_ms: u32) -> Self {
         self.min_visible_ms = clamp_loading_feedback_ms(min_visible_ms);
@@ -1251,16 +1011,10 @@ impl LoadingFeedbackPolicy {
     }
 }
 
-/// 全局加载占位防闪烁持久化配置（纯内存零磁盘 I/O，ADR-0062 / ADR-0115）。
-///
-/// 缺省字段反序列化时自动回退默认值（`delay_ms = 250`、`min_visible_ms = 200`）；
-/// 所有运行时解析均自动将数值规范化钳制至 `0..=2000ms`。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LoadingFeedbackSettings {
-    /// 延迟显现阈值（毫秒，默认 `250`，规范化范围 `0..=2000`）。
     pub delay_ms: u32,
-    /// 占位显现后的最短停留保护时长（毫秒，默认 `200`，规范化范围 `0..=2000`）。
     pub min_visible_ms: u32,
 }
 
@@ -1274,19 +1028,16 @@ impl Default for LoadingFeedbackSettings {
 }
 
 impl LoadingFeedbackSettings {
-    /// 返回规范化钳制至 `0..=2000ms` 的延迟显现阈值。
     #[must_use]
     pub const fn clamped_delay_ms(&self) -> u32 {
         clamp_loading_feedback_ms(self.delay_ms)
     }
 
-    /// 返回规范化钳制至 `0..=2000ms` 的最短停留保护时长。
     #[must_use]
     pub const fn clamped_min_visible_ms(&self) -> u32 {
         clamp_loading_feedback_ms(self.min_visible_ms)
     }
 
-    /// 返回各字段均已规范化钳制至 `0..=2000ms` 的配置副本。
     #[must_use]
     pub const fn normalized(&self) -> Self {
         Self {
@@ -1295,55 +1046,39 @@ impl LoadingFeedbackSettings {
         }
     }
 
-    /// 解析为定长 `Copy` 的运行时 [`LoadingFeedbackPolicy`]。
     #[must_use]
     pub const fn resolve_policy(&self) -> LoadingFeedbackPolicy {
         LoadingFeedbackPolicy::new(self.delay_ms, self.min_visible_ms)
     }
 }
 
-/// 固定宽度模式下标签的默认目标宽度（逻辑像素）。
 pub const DEFAULT_TAB_FIXED_WIDTH: f32 = 140.0;
 
-/// 固定宽度模式下标签允许的最小宽度（逻辑像素）。
 pub const MIN_TAB_FIXED_WIDTH: f32 = 100.0;
 
-/// 固定宽度模式下标签允许的最大宽度（逻辑像素）。
 pub const MAX_TAB_FIXED_WIDTH: f32 = 280.0;
 
-/// 自适应模式下单个标签的默认最小宽度（逻辑像素）。
 pub const DEFAULT_TAB_MIN_WIDTH: f32 = 140.0;
 
-/// 自适应模式下单个标签的默认最大宽度（逻辑像素）。
 pub const DEFAULT_TAB_MAX_WIDTH: f32 = 240.0;
 
-/// 自适应模式标签宽度的安全下界（逻辑像素）。
 const MIN_TAB_WIDTH_BOUND: f32 = 60.0;
 
-/// 自适应模式标签宽度的安全上界（逻辑像素）。
 const MAX_TAB_WIDTH_BOUND: f32 = 400.0;
 
-/// 标签栏标签宽度模式偏好（设置中心与工作区标签栏共享的唯一模型契约）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum TabWidthModePreference {
-    /// 自适应模式：按标题自然宽度排布，并在空间不足时等比收缩至最小宽度。
     #[default]
     Adaptive,
-    /// 固定宽度模式：所有常规标签使用统一的固定宽度。
     Fixed,
 }
 
-/// 工作区标签宽度模式与尺寸约束配置。
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TabSizingSettings {
-    /// 标签宽度排布模式（默认 [`TabWidthModePreference::Adaptive`]）。
     pub mode: TabWidthModePreference,
-    /// 固定宽度模式下的目标标签宽度（逻辑像素，默认 `140.0`，合法区间 `100.0..=280.0`）。
     pub fixed_width: f32,
-    /// 自适应模式下的单个标签最小宽度（逻辑像素，默认 `140.0`）。
     pub min_width: f32,
-    /// 自适应模式下的单个标签最大宽度（逻辑像素，默认 `240.0`）。
     pub max_width: f32,
 }
 
@@ -1359,7 +1094,6 @@ impl Default for TabSizingSettings {
 }
 
 impl TabSizingSettings {
-    /// 返回钳制到合法区间 `[100.0, 280.0]` 的固定标签宽度；非有限值（`NaN`/`Inf`）回退默认 `140.0`。
     #[must_use]
     pub fn clamped_fixed_width(self) -> f32 {
         if self.fixed_width.is_finite() {
@@ -1370,8 +1104,6 @@ impl TabSizingSettings {
         }
     }
 
-    /// 就地校验并规范化全部数值字段：过滤 `NaN`/`Inf`，将 `fixed_width` 钳制到 `100.0..=280.0`，
-    /// 并确保 `min_width` 与 `max_width` 处于合法区间且满足 `min_width <= max_width`。
     pub fn sanitize(&mut self) {
         self.fixed_width = self.clamped_fixed_width();
         self.min_width = if self.min_width.is_finite() {
@@ -1391,7 +1123,6 @@ impl TabSizingSettings {
         }
     }
 
-    /// 返回经过 [`Self::sanitize`] 规范化后的副本。
     #[must_use]
     pub fn sanitized(mut self) -> Self {
         self.sanitize();
@@ -1481,7 +1212,6 @@ mod tests {
         assert!((bg.opacity - 1.0).abs() < 1e-6);
         assert!((bg.scrim_strength - DEFAULT_BACKGROUND_SCRIM_STRENGTH).abs() < 1e-6);
 
-        // 空白路径应被忽略。
         bg.push_recent_picture("   ".to_string());
         assert!(bg.recent_pictures.is_empty());
 
@@ -1501,7 +1231,6 @@ mod tests {
             ]
         );
 
-        // 重复路径应去重并提到首位。
         bg.push_recent_picture("wall_5.png".to_string());
         assert_eq!(bg.recent_pictures.len(), MAX_RECENT_PICTURES);
         assert_eq!(bg.recent_pictures[0], "wall_5.png");
@@ -1537,7 +1266,6 @@ mod tests {
         let (_, hc_low) = compute_readability_scrim(ThemeKind::HighContrast, true, 0.0);
         assert!(hc_low >= 0.85);
 
-        // 表面材质适配：Acrylic / Translucent 保留半透明薄纱，Solid / Flat / 关闭系统透明 / 高对比回退不透明。
         let (_, acrylic_a) = compute_readability_scrim_for_surface(
             ThemeKind::Dark,
             SurfaceStyle::Acrylic,
@@ -1679,7 +1407,6 @@ mod tests {
         };
         assert_eq!(font_back, font);
 
-        // 旧版配置缺失 cjk_font_family 字段时必须平滑回退为 None。
         let legacy_json =
             r#"{"ui_font_family":"Inter","mono_font_family":"Consolas","font_scale":1.1}"#;
         let legacy_back: FontSettings = match serde_json::from_str(legacy_json) {
@@ -1710,7 +1437,6 @@ mod tests {
 
     #[test]
     fn theme_preference_cycle_four_state_and_three_state_preserve_contracts() {
-        // 四态循环完整闭环：Light -> Dark -> System -> HighContrast -> Light。
         assert_eq!(
             ThemePreference::Light.cycle_four_state(),
             ThemePreference::Dark
@@ -1728,7 +1454,6 @@ mod tests {
             ThemePreference::Light
         );
 
-        // 三态循环保持既有向后兼容行为不变。
         assert_eq!(
             ThemePreference::Light.cycle_three_state(),
             ThemePreference::Dark
@@ -1783,7 +1508,6 @@ mod tests {
             assert_eq!(invalid.clamped_blur_strength(), 0.0);
         }
 
-        // 旧配置 JSON 缺失 blur_strength 字段时应无损反序列化为 0.0。
         let legacy_json =
             r#"{"mode":"Picture","picture_path":"wall.png","opacity":0.9,"scrim_strength":0.4}"#;
         let parsed: BackgroundSettings =
@@ -1792,7 +1516,6 @@ mod tests {
         assert_eq!(parsed.blur_strength, 0.0);
         assert!((parsed.scrim_strength - 0.4).abs() < 1e-6);
 
-        // 旧配置 FollowDesktop 应自动迁移为 None。
         for legacy_mode in ["\"FollowDesktop\"", "\"follow_desktop\""] {
             let json = format!(r#"{{"mode":{legacy_mode},"opacity":0.5}}"#);
             let migrated: BackgroundSettings =
@@ -1883,7 +1606,6 @@ mod tests {
             BackdropPreference::Transparent,
             BackdropPreference::None,
         ];
-        // 非高对比 + 系统透明开启：所有背景内容类型均不再无条件强制挂起后景。
         for mode in [
             BackgroundMode::None,
             BackgroundMode::Picture,
@@ -1900,7 +1622,6 @@ mod tests {
                     );
                 }
             }
-            // 高对比或系统透明关闭时统一挂起为 None。
             for pref in all_prefs {
                 assert_eq!(
                     resolve_effective_backdrop_preference(
@@ -1918,7 +1639,6 @@ mod tests {
             }
         }
 
-        // 分层优化：上层半透明（0.5）保留底层材质；完全不透明（1.0）且非 None 时安全挂起 DWM。
         for mode in [
             BackgroundMode::Picture,
             BackgroundMode::SolidColor,
@@ -1961,7 +1681,6 @@ mod tests {
 
     #[test]
     fn motion_settings_migrates_legacy_json_and_omits_top_level_smooth_scrolling() {
-        // 1. 旧版 JSON：缺少 enabled 且 animation_speed <= 0.01，smooth_scrolling = false。
         let legacy_off =
             r#"{"animation_speed":0.0,"reduced_motion":"FollowSystem","smooth_scrolling":false}"#;
         let parsed: MotionSettings =
@@ -1976,7 +1695,6 @@ mod tests {
         assert!(parsed.categories.layout_transition.enabled);
         assert!(parsed.categories.layout_transition.speed_scale.is_none());
 
-        // 新序列化不得重复写出顶级 smooth_scrolling，且可无损往返。
         let reserialized =
             serde_json::to_string(&parsed).expect("serialize migrated MotionSettings");
         assert!(
@@ -1987,7 +1705,6 @@ mod tests {
             serde_json::from_str(&reserialized).expect("round-trip migrated MotionSettings");
         assert_eq!(round_trip, parsed);
 
-        // 2. 旧版 JSON：缺少 enabled 且 animation_speed = 0.01（边界值），同样迁为关闭并重置默认速度为 1.0。
         let legacy_edge = r#"{"animation_speed":0.01,"smooth_scrolling":true}"#;
         let parsed_edge: MotionSettings =
             serde_json::from_str(legacy_edge).expect("deserialize legacy edge motion JSON");
@@ -1995,7 +1712,6 @@ mod tests {
         assert!((parsed_edge.animation_speed - 1.0).abs() < 1e-6);
         assert!(parsed_edge.categories.scrolling.enabled);
 
-        // 3. 旧版 JSON：正常速度（1.5x）且缺少 enabled，应默认开启并迁移 smooth_scrolling。
         let legacy_normal =
             r#"{"animation_speed":1.5,"reduced_motion":"AlwaysOff","smooth_scrolling":false}"#;
         let parsed_normal: MotionSettings =
@@ -2005,12 +1721,10 @@ mod tests {
         assert_eq!(parsed_normal.reduced_motion, ReducedMotionMode::AlwaysOff);
         assert!(!parsed_normal.categories.scrolling.enabled);
 
-        // 4. 空对象 JSON：全部回落默认值。
         let empty_parsed: MotionSettings =
             serde_json::from_str("{}").expect("deserialize empty motion JSON");
         assert_eq!(empty_parsed, MotionSettings::default());
 
-        // 5. 旧版四分类 JSON（缺失 layout_transition）：无损反序列化并默认开启 layout_transition。
         let legacy_four_cat = r#"{
             "enabled": true,
             "animation_speed": 1.25,
@@ -2060,7 +1774,7 @@ mod tests {
         motion.categories.movement.enabled = false;
         motion.categories.surface_fade.speed_scale = Some(0.5);
         motion.categories.scrolling.speed_scale = Some(2.0);
-        motion.categories.decorative.speed_scale = Some(9.0); // 超出上界应钳制至 MAX_SPEED_SCALE
+        motion.categories.decorative.speed_scale = Some(9.0);
         motion.categories.layout_transition.speed_scale = Some(1.25);
 
         let policy = motion.resolve_policy(false);
@@ -2068,27 +1782,21 @@ mod tests {
         assert!(!policy.reduced_motion);
         assert!((policy.speed_scale - 1.5).abs() < 1e-6);
 
-        // Movement 被关闭：effective_speed_for 返回 0.0，应瞬切。
         assert!(!policy.effective_enabled(MotionCategory::Movement));
         assert_eq!(policy.effective_speed_for(MotionCategory::Movement), 0.0);
 
-        // SurfaceFade 显式覆写 0.5x：非乘法叠加（不是 1.5 * 0.5 = 0.75，而是精确 0.5）。
         assert!(policy.effective_enabled(MotionCategory::SurfaceFade));
         assert!((policy.effective_speed_for(MotionCategory::SurfaceFade) - 0.5).abs() < 1e-6);
 
-        // Scrolling 显式覆写 2.0x：精确 2.0（不是 1.5 * 2.0）。
         assert!((policy.effective_speed_for(MotionCategory::Scrolling) - 2.0).abs() < 1e-6);
 
-        // Decorative 显式覆写 9.0x：钳制至 MAX_SPEED_SCALE (2.0)。
         assert!(
             (policy.effective_speed_for(MotionCategory::Decorative) - MAX_SPEED_SCALE).abs() < 1e-6
         );
 
-        // LayoutTransition 显式覆写 1.25x：非乘法覆写。
         assert!(policy.effective_enabled(MotionCategory::LayoutTransition));
         assert!((policy.effective_speed_for(MotionCategory::LayoutTransition) - 1.25).abs() < 1e-6);
 
-        // 改为 None 时跟随全局默认 1.5x；非有限值与下界安全钳制。
         motion.categories.decorative.speed_scale = None;
         motion.categories.scrolling.speed_scale = Some(0.001);
         let policy2 = motion.resolve_policy(false);
@@ -2097,7 +1805,6 @@ mod tests {
             (policy2.effective_speed_for(MotionCategory::Scrolling) - MIN_SPEED_SCALE).abs() < 1e-6
         );
 
-        // OS 开启减弱动态时 FollowSystem 生效，全部非 essential 瞬切。
         let os_reduced = motion.resolve_policy(true);
         assert!(os_reduced.reduced_motion);
         for cat in MotionCategory::ALL {
@@ -2105,7 +1812,6 @@ mod tests {
             assert_eq!(os_reduced.effective_speed_for(cat), 0.0);
         }
 
-        // 总开关关闭时即使 AlwaysOff 也全部瞬切（且不豁免 essential）。
         motion.enabled = false;
         motion.reduced_motion = ReducedMotionMode::AlwaysOff;
         let master_off = motion.resolve_policy(false);
@@ -2255,35 +1961,30 @@ mod tests {
             PageBackgroundMode::FollowWindow
         );
 
-        // FollowWindow + FollowDesktop + backdrop_active = true -> 透明
         assert!(resolve_page_transparent_background(
             PageBackgroundMode::FollowWindow,
             BackgroundMode::None,
             ThemeKind::Dark,
             true,
         ));
-        // FollowWindow + FollowDesktop + backdrop_active = false -> 回退实底
         assert!(!resolve_page_transparent_background(
             PageBackgroundMode::FollowWindow,
             BackgroundMode::None,
             ThemeKind::Light,
             false,
         ));
-        // FollowWindow + 自定义壁纸（即使 backdrop 未激活）-> 透明透出壁纸
         assert!(resolve_page_transparent_background(
             PageBackgroundMode::FollowWindow,
             BackgroundMode::Picture,
             ThemeKind::Dark,
             false,
         ));
-        // HighContrast 一律强制实底
         assert!(!resolve_page_transparent_background(
             PageBackgroundMode::FollowWindow,
             BackgroundMode::Picture,
             ThemeKind::HighContrast,
             true,
         ));
-        // Solid 一律实底
         assert!(!resolve_page_transparent_background(
             PageBackgroundMode::Solid,
             BackgroundMode::None,

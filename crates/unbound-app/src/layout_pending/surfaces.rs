@@ -1,5 +1,3 @@
-//! 程序化表面、容器背板、亚克力模糊、框选叠加层与纯命中区域的延迟发射逻辑。
-
 use super::EmitCtx;
 use super::ZResolver;
 use crate::AppRuntime;
@@ -14,7 +12,6 @@ use unbound_input::CursorKind;
 use unbound_widgets::WidgetOutput;
 
 impl<A: Application> AppRuntime<A> {
-    /// 发射单图元程序化 SDF 网格表面。
     #[inline(never)]
     pub(super) fn emit_procedural_grid(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::ProceduralGrid(desc) = &entry.spec else {
@@ -51,7 +48,6 @@ impl<A: Application> AppRuntime<A> {
         );
     }
 
-    /// 发射四向自定义双色 GPU 渐变表面。
     #[inline(never)]
     pub(super) fn emit_gradient_surface(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::GradientSurface(desc) = &entry.spec else {
@@ -88,7 +84,6 @@ impl<A: Application> AppRuntime<A> {
         );
     }
 
-    /// 发射程序化棋盘格表面。
     #[inline(never)]
     pub(super) fn emit_checkerboard(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::Checkerboard(desc) = &entry.spec else {
@@ -125,7 +120,6 @@ impl<A: Application> AppRuntime<A> {
         );
     }
 
-    /// 发射容器背景、边框、阴影与可选拦截遮罩图元。
     #[inline(never)]
     pub(super) fn emit_box_surface(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::BoxSurface {
@@ -191,8 +185,6 @@ impl<A: Application> AppRuntime<A> {
             };
             let has_visible_surface = fill.is_visible() || eff_border_width > 0.0;
             let border_only = !fill.is_visible() && eff_border_width > 0.0;
-            // 收敛至与 `SurfaceChrome` 一致的 `PrimType::RoundedRect` 解析阴影：
-            // 常规填充表面直接通过 `shadow_blur` 字段承载阴影；仅边框或纯阴影容器以透明 `RoundedRect` 承载。
             if clamped_shadow_blur > 0.0 && (!has_visible_surface || border_only) {
                 let mut shadow = unbound_widgets::primitive::instance(
                     rect,
@@ -275,7 +267,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// Emits a layout-independent outset outline stroke primitive with concentric corner radii.
     #[inline(never)]
     pub(super) fn emit_box_outline(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::BoxOutline {
@@ -313,8 +304,6 @@ impl<A: Application> AppRuntime<A> {
         if expanded_rect.width() <= 0.0 || expanded_rect.height() <= 0.0 {
             return;
         }
-        // 按当前 CornerContext 结算同心外扩圆角（直角模式/内圆角 0.0 归零，保留超椭圆曲率 n），
-        // 并置位 CORNER_EXEMPT 防止 SceneCollector::apply_corner_to_primitive 对结果二次缩放。
         let (outer_radii, effective_n) = unbound_widgets::resolve_concentric_outset_radii(
             *radii,
             expand,
@@ -375,7 +364,6 @@ impl<A: Application> AppRuntime<A> {
         );
     }
 
-    /// 注册可交互容器的纯命中区域。
     #[inline(never)]
     pub(super) fn emit_interactive_hit(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::InteractiveHit {
@@ -443,7 +431,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 发射标准 Fluent 橡皮筋框选叠加层。
     #[inline(never)]
     pub(super) fn emit_marquee_overlay(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::MarqueeOverlay { marquee_rect } = &entry.spec else {

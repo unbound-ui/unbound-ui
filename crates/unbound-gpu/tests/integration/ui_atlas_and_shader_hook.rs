@@ -1,14 +1,3 @@
-//! 游戏 UI 图集子区域绑定、9-slice 批发射与自定义 UI Shader 钩子离屏集成测试。
-//!
-//! 在 `UNBOUND_TEST_GPU=cpu`（Mesa Lavapipe）或原生 Vulkan 1.3 设备下验证：
-//! - `UiAtlasBinder::flush_to_atlas_set` 与 `AtlasSet` 协同完成按需分页上传、
-//!   `512 -> 1024` 扩容后 UV 重映射一致性以及同句柄热更新；
-//! - `UiAtlasBinder::with_layer_range` 在共享 `AtlasSet::rgba` 场景下与已有图层物理隔离，
-//!   并在发生未隔离层碰撞时拒绝覆写；
-//! - `NineSlice::emit_gpu_primitives` 消费 `UiSpriteRegion` 产出合法 64B `Image` 图元；
-//! - `CustomUiShaderPass` 通过 `Renderer::register_viewport_pass` 完成 SPIR-V 管线挂载、
-//!   Push Constants / 多帧环形 UBO / 固定 `set = 1` Bindless 绑定、离屏绘制回读与确定性资源销毁。
-
 use bytemuck::{Pod, Zeroable};
 use unbound_gpu::atlas::{AtlasKind, AtlasSet, AtlasUpload};
 use unbound_gpu::custom_pass::{ViewportId, ViewportRenderPassDesc};
@@ -70,7 +59,6 @@ fn ui_atlas_binder_flushes_to_atlas_set_and_remaps_uv_across_page_growth() {
     let atlas = AtlasSet::new(&gpu, 4).expect("atlas set");
     let mut binder = UiAtlasBinder::with_config(4, 1);
 
-    // 1. 首次在 512×512 页注册 HUD 边框纹理并冲刷至 GPU `AtlasSet`。
     let border_px = vec![0xCCu8; 64 * 64 * 4];
     let border_handle = binder
         .register_rgba8(64, 64, &border_px)
@@ -87,7 +75,6 @@ fn ui_atlas_binder_flushes_to_atlas_set_and_remaps_uv_across_page_growth() {
         assert!((r_512.uv[i] - expected_512[i]).abs() <= 1e-6);
     }
 
-    // 2. 注册 512×512 大图触发第 0 页 512 -> 1024 扩容，冲刷后校验 CPU 与 GPU 页尺寸及 UV 完全一致。
     let big_px = vec![0x88u8; 512 * 512 * 4];
     let _big_handle = binder
         .register_rgba8(512, 512, &big_px)
@@ -105,7 +92,6 @@ fn ui_atlas_binder_flushes_to_atlas_set_and_remaps_uv_across_page_growth() {
         assert!((r_1024.uv[i] - expected_1024[i]).abs() <= 1e-6);
     }
 
-    // 3. 将重映射后的图集子区域 UV 直接交给 9-slice 发射器生成 GPU 图元。
     let ns = NineSlice::new([64.0, 64.0], NineSliceInsets::uniform(8.0)).with_source_uv(r_1024.uv);
     let (prims, payloads) = ns.emit_gpu_primitives(
         Rect::new(0.0, 0.0, 160.0, 96.0),
@@ -116,7 +102,6 @@ fn ui_atlas_binder_flushes_to_atlas_set_and_remaps_uv_across_page_growth() {
     assert!(prims.iter().all(|p| p.prim_type() == PrimType::Image));
     assert!(prims.iter().all(|p| p.border_token_or_tex == r_1024.layer));
 
-    // 4. 原地热更新同尺寸精灵并再次冲刷至 GPU。
     let updated_px = vec![0x44u8; 64 * 64 * 4];
     let r_hot = binder
         .update_rgba8(border_handle, 64, 64, &updated_px)
@@ -139,7 +124,6 @@ fn ui_atlas_binder_isolates_layer_range_and_detects_foreign_layer_collision() {
 
     let atlas = AtlasSet::new(&gpu, 4).expect("atlas set");
 
-    // 模拟 `unbound-text` / `unbound-app` 已预先占用 `AtlasKind::Rgba8` 第 0 层。
     atlas
         .upload_batch(
             &gpu,
@@ -156,7 +140,6 @@ fn ui_atlas_binder_isolates_layer_range_and_detects_foreign_layer_collision() {
         .expect("foreign owner occupies layer 0");
     assert_eq!(atlas.page_size(AtlasKind::Rgba8, 0), Some(512));
 
-    // 1. 未隔离的默认绑定器首次向已被外部占用的 layer 0 冲刷时，必须显式报错且保留队列。
     let mut colliding = UiAtlasBinder::with_config(2, 1);
     let _ = colliding
         .register_rgba8(16, 16, &vec![0x11u8; 16 * 16 * 4])
@@ -167,7 +150,6 @@ fn ui_atlas_binder_isolates_layer_range_and_detects_foreign_layer_collision() {
     assert!(matches!(err, GpuError::InvalidArgument(_)));
     assert_eq!(colliding.pending_uploads().len(), 1);
 
-    // 2. 配置独立图层区间 `2..4` 的绑定器可与 layer 0 安全共存。
     let mut isolated = UiAtlasBinder::with_layer_range(2, 2, 1).expect("isolated range 2..4");
     let handle = isolated
         .register_rgba8(32, 32, &vec![0x55u8; 32 * 32 * 4])
@@ -225,7 +207,6 @@ fn custom_ui_shader_pass_attaches_renders_offscreen_and_detaches_cleanly() {
         .sync_viewport_target(id, vp_desc, Some((32, 32)))
         .expect("sync target");
 
-    // 连续渲染多帧以覆盖多在飞帧 UBO 环形槽位轮转。
     for gen_id in 1..=4 {
         renderer
             .render(&empty_scene(gen_id))

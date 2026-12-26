@@ -1,15 +1,3 @@
-//! Linux 纯 Rust 后台 D-Bus 工作线程（`zbus` + `async-io`，零 `tokio`、零 `libdbus-1-dev`）。
-//!
-//! 统一承载：
-//! - `xdg-desktop-portal` `FileChooser`（打开/多选/保存/选目录对话框）；
-//! - `xdg-desktop-portal` `Settings`（系统深色模式与强调色读取及 `SettingChanged` 实时订阅）；
-//! - 桌面通知（`org.freedesktop.Notifications`）；
-//! - 系统锁屏、会话切换与休眠/恢复原生事件监听（System Bus `org.freedesktop.login1` 与
-//!   Session Bus `ScreenSaver` 多源订阅 + 共享状态去重）。
-//!
-//! 当运行环境缺少会话总线、系统总线或对应桌面服务时，所有请求与监听均安全快速降级为空值/`false`
-//! 或静默无操作，不阻塞主线程。
-
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -47,7 +35,6 @@ const SYSTEM_BUS_SOCKET_PATHS: [&str; 2] = [
 type ThemeListener = Arc<dyn Fn(bool) + Send + Sync>;
 type AccentListener = Arc<dyn Fn([u8; 4]) + Send + Sync>;
 
-/// 系统会话与电源事件监听器回调：返回 `true` 保持注册，返回 `false` 表示接收端已关闭并自动清理。
 pub(crate) type SystemSessionListener = Arc<dyn Fn(SystemSessionEvent) -> bool + Send + Sync>;
 
 struct SystemSessionListenerEntry {
@@ -55,7 +42,6 @@ struct SystemSessionListenerEntry {
     callback: SystemSessionListener,
 }
 
-/// System Bus 与 Session Bus 共享的事件去重与监听器分发中心。
 pub(crate) struct SystemSessionHub {
     next_id: AtomicU64,
     tracker: Mutex<LinuxSessionEventTracker>,
@@ -125,9 +111,6 @@ impl SystemSessionHub {
     }
 }
 
-/// Linux D-Bus 系统会话/电源事件监听器注销守卫。
-///
-/// 持有期间回调保持激活；`Drop` 时自动从监听器表移除，避免后端销毁或测试反复启停造成泄漏。
 #[must_use]
 pub(crate) struct SystemSessionListenerGuard {
     id: u64,
@@ -183,7 +166,6 @@ fn has_system_bus_at(env_addr: Option<&OsStr>, socket_paths: &[&Path]) -> bool {
     env_addr.is_some_and(|v| !v.is_empty()) || socket_paths.iter().any(|path| path.exists())
 }
 
-/// 检测当前进程环境是否具备可用的 D-Bus Session Bus 地址或运行时套接字。
 pub(crate) fn has_session_bus_env() -> bool {
     std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some_and(|v| !v.is_empty())
         || std::env::var_os("XDG_RUNTIME_DIR")
@@ -191,9 +173,6 @@ pub(crate) fn has_session_bus_env() -> bool {
             .unwrap_or(false)
 }
 
-/// 独立检测当前进程环境是否具备可用的 D-Bus System Bus 地址或系统套接字。
-///
-/// 不复用 [`has_session_bus_env`]，确保在仅存在 System Bus 的环境中仍可独立监听 `login1`。
 pub(crate) fn has_system_bus_env() -> bool {
     let env_addr = std::env::var_os("DBUS_SYSTEM_BUS_ADDRESS");
     let sockets = [
@@ -256,7 +235,6 @@ fn runtime() -> Option<&'static DbusRuntime> {
         .as_ref()
 }
 
-/// 零阻塞读取已缓存的 Linux 桌面外观快照（深色模式与强调色）。
 #[must_use]
 pub(crate) fn cached_appearance() -> LinuxAppearanceSnapshot {
     let Some(rt) = runtime() else {
@@ -265,7 +243,6 @@ pub(crate) fn cached_appearance() -> LinuxAppearanceSnapshot {
     rt.appearance.read().map(|g| *g).unwrap_or_default()
 }
 
-/// 注册系统深色模式实时变更回调（当 `SettingChanged` 到达时触发并唤醒 UI 主循环）。
 pub(crate) fn register_theme_change_listener(listener: ThemeListener) {
     let Some(rt) = runtime() else {
         return;
@@ -275,7 +252,6 @@ pub(crate) fn register_theme_change_listener(listener: ThemeListener) {
     }
 }
 
-/// 注册系统强调色实时变更回调（当 `accent-color` 的 `SettingChanged` 到达且颜色变化时触发）。
 pub(crate) fn register_accent_change_listener(listener: AccentListener) {
     let Some(rt) = runtime() else {
         return;
@@ -285,11 +261,6 @@ pub(crate) fn register_accent_change_listener(listener: AccentListener) {
     }
 }
 
-/// 注册 Linux 系统锁屏、会话切换与休眠/恢复事件监听器。
-///
-/// 返回的 [`SystemSessionListenerGuard`] 释放时自动反注册；后台分别按需拉起 System Bus
-/// （`org.freedesktop.login1`）与 Session Bus（`ScreenSaver`）监听线程并共享去重状态机。
-/// 当环境缺少对应 D-Bus 总线或服务时静默降级、绝不阻塞调用线程。
 pub(crate) fn register_system_session_listener(
     listener: SystemSessionListener,
 ) -> SystemSessionListenerGuard {
@@ -299,7 +270,6 @@ pub(crate) fn register_system_session_listener(
     guard
 }
 
-/// 通过 `xdg-desktop-portal` `FileChooser` 打开单个或多个文件（无服务时返回空列表）。
 pub(crate) fn portal_open_files(config: &FileDialogConfig) -> Vec<PathBuf> {
     let Some(rt) = runtime() else {
         return Vec::new();
@@ -319,12 +289,10 @@ pub(crate) fn portal_open_files(config: &FileDialogConfig) -> Vec<PathBuf> {
     reply_rx.recv().unwrap_or_default()
 }
 
-/// 通过 `xdg-desktop-portal` `FileChooser` 选择单个目录（无服务时返回 `None`）。
 pub(crate) fn portal_pick_folder(config: &FileDialogConfig) -> Option<PathBuf> {
     portal_pick_folders(config).into_iter().next()
 }
 
-/// 通过 `xdg-desktop-portal` `FileChooser` 选择单个或多个目录（无服务时返回空列表）。
 pub(crate) fn portal_pick_folders(config: &FileDialogConfig) -> Vec<PathBuf> {
     let Some(rt) = runtime() else {
         return Vec::new();
@@ -344,7 +312,6 @@ pub(crate) fn portal_pick_folders(config: &FileDialogConfig) -> Vec<PathBuf> {
     reply_rx.recv().unwrap_or_default()
 }
 
-/// 通过 `org.freedesktop.Notifications` 发送桌面气泡通知（无通知守护进程时返回 `false`）。
 pub(crate) fn linux_show_notification(title: &str, message: &str, urgency: u8) -> bool {
     let Some(rt) = runtime() else {
         return false;
@@ -365,7 +332,6 @@ pub(crate) fn linux_show_notification(title: &str, message: &str, urgency: u8) -
     reply_rx.recv().unwrap_or(false)
 }
 
-/// 通过 `xdg-desktop-portal` `FileChooser` 打开保存文件对话框（无服务时返回 `None`）。
 pub(crate) fn portal_save_file(config: &FileDialogConfig) -> Option<PathBuf> {
     let rt = runtime()?;
     let (reply_tx, reply_rx) = mpsc::channel();
@@ -394,11 +360,8 @@ async fn run_dbus_worker(
         return;
     };
 
-    // 1. 启动时异步读取初始深色模式与系统强调色
     refresh_initial_appearance(&conn, &appearance).await;
 
-    // 2. 在独立子线程监听 `SettingChanged` 与 `ScreenSaver::ActiveChanged` 信号，
-    // 保证文件对话框等待期间不阻塞主题与锁屏推送
     let sig_conn = conn.clone();
     let sig_appearance = Arc::clone(&appearance);
     let sig_listeners = Arc::clone(&theme_listeners);
@@ -416,7 +379,6 @@ async fn run_dbus_worker(
             ));
         });
 
-    // 3. 处理来自 UI / 后台线程的同步/异步请求
     while let Ok(cmd) = cmd_rx.recv() {
         match cmd {
             DbusCommand::OpenFile {
@@ -572,7 +534,6 @@ fn non_empty_env_str(raw: Option<&OsStr>) -> Option<String> {
     }
 }
 
-/// 校验 `login1` 返回的会话对象路径：过滤空字符串与占位根路径 `"/"`。
 fn normalize_login1_session_path(path: &str) -> Option<String> {
     let trimmed = path.trim();
     if trimmed.is_empty() || trimmed == "/" {
@@ -582,9 +543,6 @@ fn normalize_login1_session_path(path: &str) -> Option<String> {
     }
 }
 
-/// 解析 `org.freedesktop.login1.User` 的 `Display` 属性（签名 `(so)`）并提取主图形会话路径。
-///
-/// 兼容 `Properties.Get` 的外层 `Variant` 包装，忽略空路径或 `"/"` 占位路径。
 fn extract_login1_user_display_path(val: &OwnedValue) -> Option<String> {
     let mut inner: &Value<'_> = val;
     while let Value::Value(wrapped) = inner {
@@ -603,11 +561,6 @@ fn extract_login1_user_display_path(val: &OwnedValue) -> Option<String> {
     }
 }
 
-/// 按兼容现代 `systemd --user`（`app-*.scope`）桌面的优先级解析当前用户的 `login1` 会话路径：
-/// 1. `GetSessionByPID(pid)`；
-/// 2. 非空 `XDG_SESSION_ID` 对应的 `GetSession(id)`；
-/// 3. `GetSession("auto")`；
-/// 4. `GetUser(geteuid())` 并读取 `org.freedesktop.login1.User::Display` 属性。
 async fn resolve_current_login1_session_path(conn: &Connection) -> Option<String> {
     if let Ok(reply) = conn
         .call_method(
@@ -722,7 +675,6 @@ async fn build_system_bus_stream(
         streams.push(stream);
     }
 
-    // 仅订阅当前进程所属会话路径的 Lock/Unlock/PropertiesChanged，避免多用户机器上串扰其他会话
     if let Some(path) = session_path {
         for (iface, member) in [
             (LOGIN1_SESSION_IFACE, "Lock"),
@@ -928,8 +880,6 @@ fn build_portal_filters(filters: &[(String, String)]) -> Option<Value<'static>> 
     Some(Value::from(raw))
 }
 
-/// 依据 `xdg-desktop-portal` 规范在发起调用前预计算请求对象路径并订阅 `Response` 信号，
-/// 彻底避免快速取消/失败时信号先于订阅到达导致的永久阻塞竞态。
 fn predict_portal_request_path(conn: &Connection, token: &str) -> Option<String> {
     let unique = conn.unique_name()?;
     let sender = unique.as_str().trim_start_matches(':').replace('.', "_");
@@ -1209,24 +1159,20 @@ mod tests {
             true
         }));
 
-        // 模拟失效监听器：收到首个事件后返回 false，应被派发流程自动清理
         let (dead_tx, dead_rx) = mpsc::channel();
         let _dead_guard = hub.register(Arc::new(move |ev| dead_tx.send(ev).is_ok()));
         drop(dead_rx);
 
         assert_eq!(hub.listener_count(), 3);
 
-        // 同帧重复锁屏应被共享去重器抑制，仅派发一次，且自动清理失效监听器
         hub.dispatch(SystemSessionEvent::SessionLocked);
         hub.dispatch(SystemSessionEvent::SessionLocked);
         assert_eq!(hub.listener_count(), 2);
 
-        // 释放 guard_b 后，仅 guard_a 接收后续解锁事件
         drop(guard_b);
         assert_eq!(hub.listener_count(), 1);
         hub.dispatch(SystemSessionEvent::SessionUnlocked);
 
-        // 释放 guard_a 后监听器表归零，无泄漏
         drop(guard_a);
         assert_eq!(hub.listener_count(), 0);
 
@@ -1257,7 +1203,6 @@ mod tests {
     #[test]
     fn e2e_private_dbus_screensaver_and_login1_signal_dispatch() {
         let Some(daemon) = PrivateDbusDaemon::try_spawn() else {
-            // 运行环境未安装 dbus-daemon 时跳过真实总线端到端用例
             return;
         };
 
@@ -1310,7 +1255,6 @@ mod tests {
                 panic!("failed to connect publisher to private dbus-daemon");
             };
 
-            // 1. 发送 org.freedesktop.ScreenSaver::ActiveChanged(true) -> SessionLocked
             let _ = pub_conn
                 .emit_signal(
                     None::<&str>,
@@ -1325,7 +1269,6 @@ mod tests {
                 Ok(SystemSessionEvent::SessionLocked)
             );
 
-            // 2. 同态重复 GNOME ScreenSaver::ActiveChanged(true) 与其他用户会话 Unlock 均应被过滤/去重
             let _ = pub_conn
                 .emit_signal(
                     None::<&str>,
@@ -1345,7 +1288,6 @@ mod tests {
                 )
                 .await;
 
-            // 3. 当前会话 Unlock -> SessionUnlocked（若前两条误派发，这里会先收到错误事件）
             let _ = pub_conn
                 .emit_signal(
                     None::<&str>,
@@ -1360,7 +1302,6 @@ mod tests {
                 Ok(SystemSessionEvent::SessionUnlocked)
             );
 
-            // 4. 当前会话 PropertiesChanged(Active=false) -> SessionSwitched
             let mut changed: HashMap<&str, Value<'_>> = HashMap::new();
             changed.insert("Active", Value::from(false));
             let invalidated: Vec<&str> = Vec::new();
@@ -1378,7 +1319,6 @@ mod tests {
                 Ok(SystemSessionEvent::SessionSwitched)
             );
 
-            // 5. Manager::PrepareForSleep(true) -> PowerSuspending
             let _ = pub_conn
                 .emit_signal(
                     None::<&str>,
@@ -1394,7 +1334,6 @@ mod tests {
             );
         });
 
-        // 停止私有总线后订阅流自然断开，工作线程干净退出
         drop(daemon);
         let _ = worker.join();
     }

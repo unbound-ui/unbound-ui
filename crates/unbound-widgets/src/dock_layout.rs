@@ -1,8 +1,3 @@
-//! 虚拟化停靠布局容器（`DockLayout`）。
-//!
-//! 对齐 Windows Community Toolkit `DockLayout`（用于 `ItemsRepeater` 停靠排版）：
-//! 支持 `Top`、`Left`、`Right`、`Bottom` 四向停靠与末项填充（`last_child_fill`），
-//! 并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -15,42 +10,28 @@ use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 停靠子项圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const ITEM_RADIUS: f32 = 4.0;
-/// 容器内边距（逻辑像素）。
 const PANEL_PADDING: f32 = 4.0;
-/// 子项标签字号（逻辑像素）。
 const ITEM_FONT_SIZE: f32 = 12.0;
 
-/// 虚拟化停靠布局的停靠边缘方向。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum DockLayoutEdge {
-    /// 停靠在剩余区域顶部。
     Top,
-    /// 停靠在剩余区域左侧。
     #[default]
     Left,
-    /// 停靠在剩余区域右侧。
     Right,
-    /// 停靠在剩余区域底部。
     Bottom,
 }
 
-/// 停靠布局中的单个子项描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DockLayoutItem {
-    /// 停靠边缘方向。
     pub edge: DockLayoutEdge,
-    /// 沿停靠主轴占用的尺寸（逻辑像素）。
     pub extent: f32,
-    /// 子项展示标签。
     pub label: String,
 }
 
 impl DockLayoutItem {
-    /// 创建停靠布局子项。
     #[must_use]
     pub fn new(edge: DockLayoutEdge, extent: f32, label: impl Into<String>) -> Self {
         Self {
@@ -61,23 +42,16 @@ impl DockLayoutItem {
     }
 }
 
-/// 虚拟化停靠布局描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DockLayoutDesc {
-    /// 布局容器外框矩形。
     pub rect: Rect,
-    /// 按停靠顺序排列的子项列表。
     pub items: Vec<DockLayoutItem>,
-    /// 子项之间的间距（逻辑像素）。
     pub spacing: f32,
-    /// 末项是否填满剩余空间。
     pub last_child_fill: bool,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl DockLayoutDesc {
-    /// 创建空的停靠布局描述符。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -89,35 +63,30 @@ impl DockLayoutDesc {
         }
     }
 
-    /// 设置停靠子项列表。
     #[must_use]
     pub fn with_items(mut self, items: Vec<DockLayoutItem>) -> Self {
         self.items = items;
         self
     }
 
-    /// 设置子项间距。
     #[must_use]
     pub fn with_spacing(mut self, spacing: f32) -> Self {
         self.spacing = spacing.max(0.0);
         self
     }
 
-    /// 设置末项是否填满剩余空间。
     #[must_use]
     pub fn with_last_child_fill(mut self, last_child_fill: bool) -> Self {
         self.last_child_fill = last_child_fill;
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（适配 `220x92`，含 Top/Left/Right 与末项填充）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect)
@@ -132,7 +101,6 @@ impl DockLayoutDesc {
     }
 }
 
-/// 纯数学求解停靠布局中每个子项的目标矩形。
 #[must_use]
 pub fn solve_dock_layout(desc: &DockLayoutDesc) -> Vec<Rect> {
     let mut rx = desc.rect.origin.x + PANEL_PADDING;
@@ -186,18 +154,15 @@ pub fn solve_dock_layout(desc: &DockLayoutDesc) -> Vec<Rect> {
     out
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射停靠布局图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_dock_layout(node: u64, desc: &DockLayoutDesc, state: ControlState) -> WidgetOutput {
     emit_dock_layout_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射停靠布局图元，并通过外部字形塑形回调绘制子项标签。
 #[must_use]
 pub fn emit_dock_layout_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

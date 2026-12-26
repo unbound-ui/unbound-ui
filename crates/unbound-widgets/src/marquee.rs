@@ -1,12 +1,3 @@
-//! 容器无关的通用 2D 框选会话（[`MarqueeSession`]）、严格正面积相交判定与标准 Fluent 选框原语（ADR-0061）。
-//!
-//! 本模块不绑定任何具体列表、网格或画布容器：
-//! - 锚点与当前点统一存储在二维内容坐标系，滚动期间保持选区自然延伸；
-//! - 视口投影 [`MarqueeSession::viewport_rect`] 严格裁剪在视口矩形内，支持双轴 `scroll_offset`；
-//! - 边缘自动滚动配置与四向缓入曲线由 [`crate::scroll`] 提供并在本模块重导出；
-//! - 标准 Fluent 选框视觉原语 [`emit_marquee_overlay`] 直接按主题强调色绘制 17% 半透明填充、
-//!   `1px` 强调色描边与 `2px` 圆角，并强制绑定视口裁剪节点，绝不溢出视口。
-
 use unbound_gpu::data::{
     BlendMode, GpuClipNode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement, pack_rgba8,
 };
@@ -24,36 +15,24 @@ pub use crate::scroll::{
     compute_edge_autoscroll_velocity_2d,
 };
 
-/// 框选起拖默认欧氏距离死区（单位：逻辑像素 dp）。
 pub const DEFAULT_MARQUEE_THRESHOLD_DP: f32 = 5.0;
 
-/// Fluent 选框半透明填充不透明度（16%–18% 规范中值 17%）。
 pub const FLUENT_MARQUEE_FILL_ALPHA: f32 = 0.17;
 
-/// Fluent 选框描边宽度（单位：逻辑像素 dp）。
 pub const FLUENT_MARQUEE_BORDER_WIDTH_DP: f32 = 1.0;
 
-/// Fluent 选框圆角半径（单位：逻辑像素 dp）。
 pub const FLUENT_MARQUEE_CORNER_RADIUS_DP: f32 = 2.0;
 
-/// 框选叠加模式。
-///
-/// 修饰键解析严格遵循 **`Alt > Ctrl > Shift > Replace`** 优先级。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum MarqueeMode {
-    /// 无修饰键：替换当前选择集。
     #[default]
     Replace,
-    /// `Shift`：向当前选择集追加命中项。
     Add,
-    /// `Ctrl`：对命中项执行反选切换。
     Toggle,
-    /// `Alt`：从当前选择集中减去命中项。
     Subtract,
 }
 
 impl MarqueeMode {
-    /// 按严格优先级 **`Alt > Ctrl > Shift > Replace`** 从实时修饰键状态推导框选模式。
     #[inline]
     #[must_use]
     pub const fn from_modifiers(alt: bool, ctrl: bool, shift: bool) -> Self {
@@ -69,31 +48,21 @@ impl MarqueeMode {
     }
 }
 
-/// 框选会话生命周期阶段。
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub enum MarqueePhase {
-    /// 空闲态：尚未按下或已提交/取消。
     #[default]
     Idle,
-    /// 待激活态：已按下但指针移动尚未跨越起拖死区。
     Pending {
-        /// 按下瞬间指针在视口坐标系中的位置（用于计算欧氏死区距离）。
         press_viewport: Vec2,
-        /// 按下瞬间指针在内容坐标系中的位置（晋升为 `Active` 后锁定为真实锚点）。
         press_content: Vec2,
     },
-    /// 活跃框选态：已在二维内容坐标系中形成有效拉框。
     Active {
-        /// 真实按下点对应的内容坐标锚点。
         anchor_content: Vec2,
-        /// 当前指针对应的内容坐标终点。
         current_content: Vec2,
-        /// 当前生效的框选叠加模式。
         mode: MarqueeMode,
     },
 }
 
-/// 容器无关的通用二维内容坐标框选会话状态机。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct MarqueeSession {
     phase: MarqueePhase,
@@ -108,7 +77,6 @@ impl Default for MarqueeSession {
 }
 
 impl MarqueeSession {
-    /// 使用默认起拖死区（[`DEFAULT_MARQUEE_THRESHOLD_DP`] = `5.0dp`）创建空闲框选会话。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -118,7 +86,6 @@ impl MarqueeSession {
         }
     }
 
-    /// 使用自定义欧氏距离起拖死区（`>= 0.0`）创建空闲框选会话。
     #[must_use]
     pub fn with_threshold(threshold_dp: f32) -> Self {
         Self {
@@ -128,47 +95,40 @@ impl MarqueeSession {
         }
     }
 
-    /// 当前配置的起拖死区阈值（单位：dp）。
     #[inline]
     #[must_use]
     pub const fn threshold_dp(&self) -> f32 {
         self.threshold_dp
     }
 
-    /// 更新起拖死区阈值（负值将被钳制为 `0.0`）。
     pub fn set_threshold_dp(&mut self, threshold_dp: f32) {
         self.threshold_dp = threshold_dp.max(0.0);
     }
 
-    /// 当前会话阶段快照。
     #[inline]
     #[must_use]
     pub const fn phase(&self) -> MarqueePhase {
         self.phase
     }
 
-    /// 是否处于空闲态。
     #[inline]
     #[must_use]
     pub const fn is_idle(&self) -> bool {
         matches!(self.phase, MarqueePhase::Idle)
     }
 
-    /// 是否处于待激活（死区内）态。
     #[inline]
     #[must_use]
     pub const fn is_pending(&self) -> bool {
         matches!(self.phase, MarqueePhase::Pending { .. })
     }
 
-    /// 是否处于活跃拉框态。
     #[inline]
     #[must_use]
     pub const fn is_active(&self) -> bool {
         matches!(self.phase, MarqueePhase::Active { .. })
     }
 
-    /// 返回当前会话模式（`Idle` 时为 `None`）。
     #[inline]
     #[must_use]
     pub const fn mode(&self) -> Option<MarqueeMode> {
@@ -179,7 +139,6 @@ impl MarqueeSession {
         }
     }
 
-    /// 指针按下时进入 `Pending` 待激活态，记录视口与内容坐标及初始模式。
     pub fn begin_pending(&mut self, press_viewport: Vec2, press_content: Vec2, mode: MarqueeMode) {
         self.phase = MarqueePhase::Pending {
             press_viewport,
@@ -188,12 +147,6 @@ impl MarqueeSession {
         self.pending_mode = mode;
     }
 
-    /// 指针移动时推进状态机。
-    ///
-    /// - 处于 `Pending` 且视口欧氏位移达到 `threshold_dp` 时，自动晋升为 `Active`
-    ///   并锁定真实按下点 `press_content` 为锚点，返回 `true`。
-    /// - 处于 `Active` 时更新当前内容坐标与模式；若坐标或模式发生变化则返回 `true`。
-    /// - 处于 `Idle` 或尚未跨越死区时返回 `false`。
     pub fn update_pointer(
         &mut self,
         pointer_viewport: Vec2,
@@ -235,9 +188,6 @@ impl MarqueeSession {
         }
     }
 
-    /// 在指针静止时即时响应修饰键变化并切换模式。
-    ///
-    /// 若模式实际发生变化则返回 `true`，调用方可据此即时刷新预览选集。
     pub fn update_modifiers(&mut self, mode: MarqueeMode) -> bool {
         match &mut self.phase {
             MarqueePhase::Idle => false,
@@ -262,9 +212,6 @@ impl MarqueeSession {
         }
     }
 
-    /// 仅更新活跃框选的当前内容坐标终点（供边缘自动滚动“先滚后算”实时重算选区）。
-    ///
-    /// 若当前处于 `Active` 且终点坐标发生变化则返回 `true`。
     pub fn update_content_point(&mut self, content_point: Vec2) -> bool {
         if let MarqueePhase::Active {
             current_content, ..
@@ -278,9 +225,6 @@ impl MarqueeSession {
         false
     }
 
-    /// 提交当前框选并重置回 `Idle`。
-    ///
-    /// 仅当处于 `Active` 态时返回规范化后的内容坐标矩形；`Idle` / `Pending` 返回 `None`。
     pub fn commit(&mut self) -> Option<Rect> {
         let rect = self.content_rect();
         self.phase = MarqueePhase::Idle;
@@ -288,13 +232,11 @@ impl MarqueeSession {
         rect
     }
 
-    /// 立即取消当前框选并重置回 `Idle`（不提交选区）。
     pub fn cancel(&mut self) {
         self.phase = MarqueePhase::Idle;
         self.pending_mode = MarqueeMode::Replace;
     }
 
-    /// 返回活跃框选在内容坐标系中的规范化（非负宽高）矩形；非 `Active` 态返回 `None`。
     #[must_use]
     pub fn content_rect(&self) -> Option<Rect> {
         let MarqueePhase::Active {
@@ -312,9 +254,6 @@ impl MarqueeSession {
         Some(Rect::new(min_x, min_y, max_x - min_x, max_y - min_y))
     }
 
-    /// 将活跃内容选区按二维 `scroll_offset` 投影至视口坐标系，并严格裁剪在 `viewport` 内。
-    ///
-    /// 若选区完全落在视口外或当前不处于 `Active` 态，返回 `None`。
     #[must_use]
     pub fn viewport_rect(&self, viewport: Rect, scroll_offset: Vec2) -> Option<Rect> {
         if viewport.size.x <= 0.0 || viewport.size.y <= 0.0 {
@@ -343,9 +282,6 @@ impl MarqueeSession {
     }
 }
 
-/// 严格正面积相交判定：要求两矩形的重叠宽与重叠高均严格大于 `0.0`。
-///
-/// 0px 贴边、零宽/零高矩形或负尺寸矩形均返回 `false`。
 #[inline]
 #[must_use]
 pub fn rects_strictly_intersect(a: Rect, b: Rect) -> bool {
@@ -357,7 +293,6 @@ pub fn rects_strictly_intersect(a: Rect, b: Rect) -> bool {
     overlap_w > 0.0 && overlap_h > 0.0
 }
 
-/// 返回内容坐标系中与 `marquee` 严格正面积相交的全部条目下标。
 #[must_use]
 pub fn hit_items_strict(marquee: Rect, items: &[Rect]) -> Vec<usize> {
     if marquee.size.x <= 0.0 || marquee.size.y <= 0.0 {
@@ -381,10 +316,6 @@ fn linear_color_to_srgb8(color: Color, alpha_scale: f32) -> [u8; 4] {
     ]
 }
 
-/// 绘制标准 Fluent 选框叠加层视觉原语。
-///
-/// 按 Fluent 规范输出主题强调色 17% 半透明填充 + `1px` 强调色描边 + `2px` 圆角，
-/// 并强制绑定 `viewport_clip` 裁剪节点，确保选框绝不溢出视口。
 #[must_use]
 pub fn emit_marquee_overlay(
     marquee_viewport_rect: Rect,
@@ -491,7 +422,6 @@ mod tests {
         assert!(session.is_pending());
         assert_eq!(session.content_rect(), None);
 
-        // 3-4 距离 4.9dp 未跨过 5dp 死区，仍停留在 Pending。
         assert!(!session.update_pointer(
             Vec2::new(103.0, 103.8),
             Vec2::new(153.0, 303.8),
@@ -499,7 +429,6 @@ mod tests {
         ));
         assert!(session.is_pending());
 
-        // 3-4-5 距离恰为 5.0dp，晋升为 Active 并锁定真实按下点 press_content 为锚点。
         assert!(session.update_pointer(
             Vec2::new(103.0, 104.0),
             Vec2::new(153.0, 304.0),
@@ -519,12 +448,10 @@ mod tests {
             Some(Rect::new(150.0, 300.0, 3.0, 4.0))
         );
 
-        // 指针静止时切换修饰键立即生效。
         assert!(session.update_modifiers(MarqueeMode::Subtract));
         assert!(!session.update_modifiers(MarqueeMode::Subtract));
         assert_eq!(session.mode(), Some(MarqueeMode::Subtract));
 
-        // 边缘自动滚动后直接更新内容坐标点。
         assert!(session.update_content_point(Vec2::new(50.0, 100.0)));
         assert_eq!(
             session.content_rect(),
@@ -551,14 +478,11 @@ mod tests {
         ));
 
         let viewport = Rect::new(10.0, 20.0, 300.0, 200.0);
-        // 2D 滚动偏移 (150, 250) -> raw x: [10-50, 10+350] = [-40, 360], y: [20-50, 20+450] = [-30, 470]
-        // 严格裁剪到 viewport [10..310, 20..220]
         let projected = session
             .viewport_rect(viewport, Vec2::new(150.0, 250.0))
             .expect("clipped viewport rect");
         assert_eq!(projected, viewport);
 
-        // 完全滚出视口外时返回 None。
         assert_eq!(
             session.viewport_rect(viewport, Vec2::new(1000.0, 0.0)),
             None
@@ -572,17 +496,14 @@ mod tests {
     #[test]
     fn strict_intersection_rejects_touching_edges_and_degenerate_rects() {
         let base = Rect::new(10.0, 10.0, 100.0, 100.0);
-        // 0px 右贴边
         assert!(!rects_strictly_intersect(
             base,
             Rect::new(110.0, 10.0, 50.0, 100.0)
         ));
-        // 0px 下贴边
         assert!(!rects_strictly_intersect(
             base,
             Rect::new(10.0, 110.0, 100.0, 50.0)
         ));
-        // 零宽高矩形
         assert!(!rects_strictly_intersect(
             base,
             Rect::new(50.0, 50.0, 0.0, 20.0)
@@ -591,17 +512,16 @@ mod tests {
             Rect::new(50.0, 50.0, 20.0, 0.0),
             base
         ));
-        // 严格正面积相交
         assert!(rects_strictly_intersect(
             base,
             Rect::new(109.5, 109.5, 10.0, 10.0)
         ));
 
         let items = [
-            Rect::new(0.0, 0.0, 10.0, 10.0),   // 仅角点贴边 -> false
-            Rect::new(10.0, 10.0, 0.0, 50.0),  // 零宽 -> false
-            Rect::new(50.0, 50.0, 20.0, 20.0), // 包含 -> true
-            Rect::new(109.0, 50.0, 5.0, 5.0),  // 1px 重叠 -> true
+            Rect::new(0.0, 0.0, 10.0, 10.0),
+            Rect::new(10.0, 10.0, 0.0, 50.0),
+            Rect::new(50.0, 50.0, 20.0, 20.0),
+            Rect::new(109.0, 50.0, 5.0, 5.0),
         ];
         assert_eq!(hit_items_strict(base, &items), vec![2, 3]);
     }
@@ -611,7 +531,6 @@ mod tests {
         let vp = Rect::new(100.0, 50.0, 400.0, 300.0);
         let cfg = EdgeAutoScrollConfig::default();
 
-        // 安全区中央恒为 0
         assert_eq!(
             compute_edge_autoscroll_2d(
                 vp,
@@ -623,7 +542,6 @@ mod tests {
             Vec2::ZERO
         );
 
-        // 内热区中点 (ratio = 0.5): speed = 120 + (1600 - 120) * 0.25 = 490 dp/s
         let mid_right = compute_edge_autoscroll_2d(
             vp,
             Vec2::new(500.0 - 18.0, 200.0),
@@ -634,13 +552,11 @@ mod tests {
         assert!((mid_right.x - 490.0).abs() < 1e-3);
         assert_eq!(mid_right.y, 0.0);
 
-        // 恰好贴在视口上边缘 (ratio = 1.0): speed = -1600 dp/s
         let top_edge =
             compute_edge_autoscroll_2d(vp, Vec2::new(300.0, 50.0), EdgeScrollAxes::BOTH, &cfg, 0.5);
         assert_eq!(top_edge.x, 0.0);
         assert!((top_edge.y - (-800.0)).abs() < 1e-3);
 
-        // 越过左/下边界一个 margin: 渐进加速至 outer_max_speed_dp_s = 3200 dp/s
         let outer = compute_edge_autoscroll_2d(
             vp,
             Vec2::new(100.0 - 36.0, 350.0 + 72.0),
@@ -651,7 +567,6 @@ mod tests {
         assert!((outer.x - (-800.0)).abs() < 1e-3);
         assert!((outer.y - 800.0).abs() < 1e-3);
 
-        // 非可滚动轴恒为 0.0
         let vertical_only = compute_edge_autoscroll_2d(
             vp,
             Vec2::new(100.0 - 36.0, 350.0 + 36.0),
@@ -693,7 +608,6 @@ mod tests {
         assert_ne!(flags & PrimFlags::DIRECT_RGBA_FILL.bits(), 0);
         assert_ne!(flags & PrimFlags::DIRECT_RGBA_BORDER.bits(), 0);
 
-        // 视口外矩形不输出图元。
         let outside = emit_marquee_overlay(Rect::new(400.0, 50.0, 40.0, 40.0), clip, accent, 950.0);
         assert!(outside.primitives.is_empty());
     }

@@ -1,10 +1,4 @@
-//! 独立多窗口旗舰演示体系（Multi-Window / Workbench / Docking / Window Chrome）。
-//! lang-allow: bilingual standalone demo UI copy; Chinese is the zh-CN half
-//!
-//! 本模块将原本难以在主展厅单页卡片中充分展开的多窗口协作、工作台标签与空间管理、
-//! 停靠分屏/标签撕出合回以及无边框窗口后景材质体验，收拢为可一键独立弹出的
-//! [`StandaloneDemoApp`] 窗口体系，通过 [`DemoSessionHub`] 在同一进程内的多个窗口间
-//! 实时同步状态与传递载荷。
+// lang-allow: bilingual standalone demo UI copy; Chinese is the zh-CN half
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -36,42 +30,26 @@ use crate::gallery::{Gallery, Labels, palette};
 use crate::target::ROOT;
 use crate::widgets::{self, ButtonVariant};
 
-/// 独立演示窗口的标题栏逻辑高度。
 const TITLE_BAR_H: f32 = 40.0;
-/// 左侧交互引导栏逻辑宽度。
 const GUIDE_SIDEBAR_W: f32 = 286.0;
-/// 舞台外边距。
 const STAGE_PAD: f32 = 16.0;
-/// 单个演示窗事件回显日志保留上限。
 const MAX_EVENT_LOG: usize = 8;
-/// 跨窗协作广播消息保留上限。
 const MAX_COLLAB_MESSAGES: usize = 16;
-/// Docking 舞台分屏比例下限。
 const DOCK_SPLIT_MIN_RATIO: f32 = 0.25;
-/// Docking 舞台分屏比例上限。
 const DOCK_SPLIT_MAX_RATIO: f32 = 0.75;
-/// Docking 舞台默认等分比例。
 const DOCK_SPLIT_DEFAULT_RATIO: f32 = 0.5;
-/// Docking 分隔条键盘与无障碍步进比例（与 `5%` 步长对齐）。
 const DOCK_SPLIT_STEP_RATIO: f32 = 0.05;
-/// Docking 分隔条等分磁吸像素阈值（与 `SplitPaneDesc::snap_threshold_px` 一致）。
 const DOCK_SPLIT_SNAP_THRESHOLD_PX: f32 = SPLIT_HANDLE * 2.0;
 
-/// 旗舰独立演示窗口类型。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum StandaloneDemoKind {
-    /// 多窗口共享设备与实时跨窗协作同步演示。
     MultiWindow,
-    /// 真实 `unbound_workspace::Workspace` 与 `WorkspaceSpaceManager` 多空间工作台演示。
     Workbench,
-    /// 可拖拽分屏、停靠热区预览与跨窗标签撕出/合回演示。
     Docking,
-    /// 无边框自绘标题栏、拖拽/双击最大化与 Mica / Acrylic / Solid 后景材质演示。
     WindowChrome,
 }
 
 impl StandaloneDemoKind {
-    /// 全部旗舰独立演示类型（按首页展示顺序排列）。
     pub const ALL: [Self; 4] = [
         Self::MultiWindow,
         Self::Workbench,
@@ -79,7 +57,6 @@ impl StandaloneDemoKind {
         Self::WindowChrome,
     ];
 
-    /// 从 CLI 短名（slug）解析演示类型，支持大小写不敏感与下划线/连字符兼容。
     #[must_use]
     pub fn from_slug(slug: &str) -> Option<Self> {
         let normalized = slug.trim().to_ascii_lowercase().replace('_', "-");
@@ -92,7 +69,6 @@ impl StandaloneDemoKind {
         }
     }
 
-    /// 返回对应的 CLI 短名（slug）。
     #[must_use]
     pub const fn slug(self) -> &'static str {
         match self {
@@ -103,7 +79,6 @@ impl StandaloneDemoKind {
         }
     }
 
-    /// 返回在 [`Self::ALL`] 中的顺序索引。
     #[must_use]
     pub const fn index(self) -> usize {
         match self {
@@ -114,7 +89,6 @@ impl StandaloneDemoKind {
         }
     }
 
-    /// 按顺序索引反查演示类型。
     #[must_use]
     pub const fn from_index(index: usize) -> Option<Self> {
         match index {
@@ -126,7 +100,6 @@ impl StandaloneDemoKind {
         }
     }
 
-    /// 返回对应语言的标题。
     #[must_use]
     pub const fn title(self, locale: Locale) -> &'static str {
         if locale.is_zh() {
@@ -146,7 +119,6 @@ impl StandaloneDemoKind {
         }
     }
 
-    /// 返回对应语言的简要说明。
     #[must_use]
     pub const fn summary(self, locale: Locale) -> &'static str {
         if locale.is_zh() {
@@ -182,7 +154,6 @@ impl StandaloneDemoKind {
         }
     }
 
-    /// 返回对应语言的四步交互体验清单（每步由真实用户操作自动勾选）。
     #[must_use]
     pub const fn guide_steps(self, locale: Locale) -> &'static [&'static str] {
         if locale.is_zh() {
@@ -242,7 +213,6 @@ impl StandaloneDemoKind {
         }
     }
 
-    /// 返回首页与引导栏使用的图标。
     #[must_use]
     pub const fn icon(self) -> FluentIcon {
         match self {
@@ -253,7 +223,6 @@ impl StandaloneDemoKind {
         }
     }
 
-    /// 构造启动该独立演示窗口的默认 [`WindowConfig`]。
     #[must_use]
     pub fn default_window_config(self, locale: Locale) -> WindowConfig {
         let (width, height) = match self {
@@ -281,36 +250,24 @@ impl StandaloneDemoKind {
     }
 }
 
-/// 跨窗口撕出/合回时携带的标签载荷。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransferredTab {
-    /// 标签唯一标识。
     pub id: u64,
-    /// 标签显示标题。
     pub title: String,
-    /// 标签内容摘要。
     pub subtitle: String,
-    /// 标签强调色索引（`0..4`）。
     pub accent_index: usize,
 }
 
-/// 通过 [`DemoSessionHub`] 传递给 [`MultiWindowFactory`] 的新窗口启动请求。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StandaloneDemoRequest {
-    /// 要启动的独立演示类型。
     pub kind: StandaloneDemoKind,
-    /// 继承的界面语言。
     pub locale: Locale,
-    /// 继承的深浅色主题。
     pub dark: bool,
-    /// 可选：从 Docking 窗口撕出的独立标签载荷。
     pub initial_tab: Option<TransferredTab>,
-    /// 可选：从 Workbench 窗口在新窗打开的命名空间名称。
     pub initial_space_name: Option<String>,
 }
 
 impl StandaloneDemoRequest {
-    /// 构造标准独立演示窗口启动请求。
     #[must_use]
     pub fn new(kind: StandaloneDemoKind, locale: Locale, dark: bool) -> Self {
         Self {
@@ -322,14 +279,12 @@ impl StandaloneDemoRequest {
         }
     }
 
-    /// 附带撕出的标签载荷（用于 Docking 独立窗口弹出）。
     #[must_use]
     pub fn with_initial_tab(mut self, tab: TransferredTab) -> Self {
         self.initial_tab = Some(tab);
         self
     }
 
-    /// 附带命名空间名称（用于 Workbench 在新窗口打开空间）。
     #[must_use]
     pub fn with_initial_space_name(mut self, name: impl Into<String>) -> Self {
         self.initial_space_name = Some(name.into());
@@ -349,19 +304,12 @@ struct DemoSessionState {
     returned_tabs: Vec<TransferredTab>,
 }
 
-/// 进程内多窗口共享协调中心。
-///
-/// 负责：
-/// 1. 传递待打开窗口的 [`StandaloneDemoRequest`] 队列给 `MultiWindowFactory`；
-/// 2. 维护多窗口协作计数器、广播消息与全局打开窗口数；
-/// 3. 维护 Docking 撕出标签记录与合回原工作区的待回收队列。
 #[derive(Debug, Default)]
 pub struct DemoSessionHub {
     inner: Mutex<DemoSessionState>,
 }
 
 impl DemoSessionHub {
-    /// 创建进程内共享协调中心实例。
     #[must_use]
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
@@ -373,21 +321,18 @@ impl DemoSessionHub {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// 入队一个新的独立演示窗口启动请求。
     pub fn enqueue_launch(&self, request: StandaloneDemoRequest) {
         let mut state = self.lock_state();
         state.launch_queue.push_back(request);
         state.revision = state.revision.wrapping_add(1);
     }
 
-    /// 出队下一个待启动的独立演示窗口请求（供 `MultiWindowFactory` 消费）。
     #[must_use]
     pub fn pop_launch(&self) -> Option<StandaloneDemoRequest> {
         let mut state = self.lock_state();
         state.launch_queue.pop_front()
     }
 
-    /// 注册一扇新打开的窗口，返回单调递增窗口序号并增加打开计数。
     pub fn register_window(&self) -> u64 {
         let mut state = self.lock_state();
         state.next_window_seq = state.next_window_seq.saturating_add(1);
@@ -396,32 +341,27 @@ impl DemoSessionHub {
         state.next_window_seq
     }
 
-    /// 注销已关闭的窗口，递减打开计数。
     pub fn unregister_window(&self) {
         let mut state = self.lock_state();
         state.open_window_count = state.open_window_count.saturating_sub(1);
         state.revision = state.revision.wrapping_add(1);
     }
 
-    /// 当前进程内已打开的演示窗口数量。
     #[must_use]
     pub fn open_window_count(&self) -> usize {
         self.lock_state().open_window_count
     }
 
-    /// 当前全局状态修订号（任意跨窗变更均递增，供其他窗口在 `Tick` 时即时重绘）。
     #[must_use]
     pub fn revision(&self) -> u64 {
         self.lock_state().revision
     }
 
-    /// 读取当前跨窗共享计数器值。
     #[must_use]
     pub fn collab_counter(&self) -> i64 {
         self.lock_state().collab_counter
     }
 
-    /// 增减跨窗共享计数器并追加一条同步广播日志，返回新值。
     pub fn adjust_collab_counter(&self, delta: i64, source_label: &str) -> i64 {
         let mut state = self.lock_state();
         state.collab_counter = state.collab_counter.saturating_add(delta);
@@ -435,33 +375,28 @@ impl DemoSessionHub {
         value
     }
 
-    /// 向所有协作窗口广播一条文本消息。
     pub fn broadcast_message(&self, message: impl Into<String>) {
         let mut state = self.lock_state();
         push_bounded_message(&mut state.collab_messages, message.into());
         state.revision = state.revision.wrapping_add(1);
     }
 
-    /// 读取近期跨窗广播消息快照。
     #[must_use]
     pub fn collab_messages(&self) -> Vec<String> {
         self.lock_state().collab_messages.clone()
     }
 
-    /// 记录一张已从 Docking 主窗口撕出的标签。
     pub fn record_torn_out_tab(&self, tab: TransferredTab) {
         let mut state = self.lock_state();
         state.transferred_tabs.push(tab);
         state.revision = state.revision.wrapping_add(1);
     }
 
-    /// 查看当前处于独立窗口中的已撕出标签列表。
     #[must_use]
     pub fn transferred_tabs(&self) -> Vec<TransferredTab> {
         self.lock_state().transferred_tabs.clone()
     }
 
-    /// 将撕出的标签送回主 Docking 工作区待回收队列。
     pub fn return_tab_to_docking(&self, tab: TransferredTab) {
         let mut state = self.lock_state();
         state.transferred_tabs.retain(|item| item.id != tab.id);
@@ -469,7 +404,6 @@ impl DemoSessionHub {
         state.revision = state.revision.wrapping_add(1);
     }
 
-    /// 由主 Docking 窗口排空所有已合回的标签。
     #[must_use]
     pub fn take_returned_tabs(&self) -> Vec<TransferredTab> {
         let mut state = self.lock_state();
@@ -480,7 +414,6 @@ impl DemoSessionHub {
         core::mem::take(&mut state.returned_tabs)
     }
 
-    /// 重置协作计数器与广播消息（保留窗口计数）。
     pub fn reset_collab_state(&self) {
         let mut state = self.lock_state();
         state.collab_counter = 0;
@@ -497,7 +430,6 @@ fn push_bounded_message(messages: &mut Vec<String>, message: String) {
     }
 }
 
-/// Docking 舞台五向停靠热区预览模式。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum DockPreviewZone {
     Left,
@@ -548,8 +480,6 @@ impl DockPreviewZone {
     }
 }
 
-// ── 独立演示窗口稳定控件键命名空间 ──
-
 const fn demo_node(tag: u32, idx: u32) -> u64 {
     0x5344_0000_0000_0000u64 | ((tag as u64) << 32) | (idx as u64)
 }
@@ -576,7 +506,6 @@ const TAG_WB_SPACE: u32 = 21;
 const TAG_WB_TAB: u32 = 22;
 const TAG_WB_TAB_CLOSE: u32 = 23;
 
-/// Docking 舞台中轴分隔条稳定控件节点 ID。
 pub const NODE_DOCK_SPLITTER: u64 = demo_node(30, 1);
 const NODE_DOCK_TEAR_OUT: u64 = demo_node(30, 2);
 const NODE_DOCK_RETURN: u64 = demo_node(30, 3);
@@ -598,7 +527,6 @@ const fn decode_demo_node(node: u64) -> Option<(u32, u32)> {
     Some((tag, idx))
 }
 
-/// 独立旗舰演示窗口应用（实现 [`unbound_app::Application`]）。
 pub struct StandaloneDemoApp {
     kind: StandaloneDemoKind,
     hub: Arc<DemoSessionHub>,
@@ -625,21 +553,18 @@ pub struct StandaloneDemoApp {
     detached_tab: Option<TransferredTab>,
     is_detached_window: bool,
     initial_space_label: Option<String>,
-    // ── Workbench 真实内核状态 ──
     workspace: Workspace,
     space_manager: WorkspaceSpaceManager,
     active_space_id: WorkspaceSpaceId,
     space_ids: Vec<WorkspaceSpaceId>,
     tab_titles: FxHashMap<u64, String>,
     next_content_id: u64,
-    // ── Docking 舞台状态 ──
     dock_split_ratio: f32,
     dock_preview_zone: DockPreviewZone,
     dock_left_tabs: Vec<TransferredTab>,
     dock_right_tabs: Vec<TransferredTab>,
     dock_active_left: usize,
     dock_active_right: usize,
-    // ── WindowChrome 遥测 ──
     chrome_drag_count: u32,
 }
 
@@ -650,7 +575,6 @@ impl Drop for StandaloneDemoApp {
 }
 
 impl StandaloneDemoApp {
-    /// 根据启动请求与共享协调中心构造独立演示窗口应用实例。
     #[must_use]
     pub fn from_request(request: StandaloneDemoRequest, hub: Arc<DemoSessionHub>) -> Self {
         let window_seq = hub.register_window();
@@ -711,7 +635,6 @@ impl StandaloneDemoApp {
         app
     }
 
-    /// 便捷构造函数：按演示类型与共享协调中心创建独立窗口。
     #[must_use]
     pub fn new(
         kind: StandaloneDemoKind,
@@ -722,91 +645,76 @@ impl StandaloneDemoApp {
         Self::from_request(StandaloneDemoRequest::new(kind, locale, dark), hub)
     }
 
-    /// 返回当前演示类型。
     #[must_use]
     pub const fn kind(&self) -> StandaloneDemoKind {
         self.kind
     }
 
-    /// 返回进程内共享协调中心引用。
     #[must_use]
     pub const fn hub(&self) -> &Arc<DemoSessionHub> {
         &self.hub
     }
 
-    /// 返回本窗口分配的序号。
     #[must_use]
     pub const fn window_seq(&self) -> u64 {
         self.window_seq
     }
 
-    /// 返回四步体验清单当前的完成态快照。
     #[must_use]
     pub const fn checklist(&self) -> [bool; 4] {
         self.checklist
     }
 
-    /// 返回已完成体验步数。
     #[must_use]
     pub fn completed_steps(&self) -> usize {
         self.checklist.iter().filter(|&&done| done).count()
     }
 
-    /// 返回 Docking 当前分屏比例。
     #[must_use]
     pub const fn dock_split_ratio(&self) -> f32 {
         self.dock_split_ratio
     }
 
-    /// 返回 Docking 中轴分隔条当前是否处于等分磁吸状态。
     #[must_use]
     pub const fn dock_splitter_snapped(&self) -> bool {
         self.dragging_splitter && self.splitter_snapped
     }
 
-    /// 返回最新一帧构建的命中热区列表（供集成测试与检查使用）。
     #[must_use]
     pub fn regions(&self) -> &[HitRegion] {
         &self.regions
     }
 
-    /// 返回最新一帧构建的无障碍语义树（供集成测试与检查使用）。
     #[must_use]
     pub const fn semantics(&self) -> &Semantics {
         &self.semantics
     }
 
-    /// 返回最新一帧构建的场景图元集合（供集成测试与检查使用）。
     #[must_use]
     pub const fn scene(&self) -> &Gallery {
         &self.scene
     }
 
-    /// 返回指定控件节点在最新一帧场景中的图元跨度 `[start, end)`。
     #[must_use]
     pub fn node_span(&self, node: u64) -> Option<(u32, u32)> {
         self.node_spans.get(&node).copied()
     }
 
-    /// 返回 Docking 当前停靠预览热区。
     #[must_use]
     pub const fn dock_preview_zone(&self) -> DockPreviewZone {
         self.dock_preview_zone
     }
 
-    /// 返回 WindowChrome 当前后景材质。
     #[must_use]
     pub const fn backdrop(&self) -> WindowBackdropMaterial {
         self.backdrop
     }
 
-    /// 返回内置真实 [`Workspace`] 的只读引用（供单测与检查使用）。
     #[must_use]
     pub const fn workspace(&self) -> &Workspace {
         &self.workspace
     }
 
-    /// 返回当前是否处于撕出标签独立窗口模式。
     #[must_use]
     pub const fn detached_tab(&self) -> Option<&TransferredTab> {
         self.detached_tab.as_ref()
@@ -1269,17 +1177,14 @@ impl StandaloneDemoApp {
             canvas.rect(full, 0.0, bg_fill, 0, 0.0, 0.0);
         }
 
-        // 1. 顶部无边框自绘标题栏
         self.draw_title_bar(&mut canvas, viewport.0);
 
-        // 2. 左侧交互引导栏
         let body_y = TITLE_BAR_H;
         let body_h = (viewport.1 - body_y).max(120.0);
         let sidebar_w = GUIDE_SIDEBAR_W.min((viewport.0 * 0.34).max(220.0));
         let sidebar_rect = Rect::new(0.0, body_y, sidebar_w, body_h);
         self.draw_guide_sidebar(&mut canvas, sidebar_rect);
 
-        // 3. 右侧独立交互舞台
         let stage_rect = Rect::new(
             sidebar_w + STAGE_PAD,
             body_y + STAGE_PAD,
@@ -1312,7 +1217,6 @@ impl StandaloneDemoApp {
         canvas.rect(bar, 0.0, pal.header_bg, 0, 0.0, 0.0);
         canvas.divider(0.0, TITLE_BAR_H - 1.0, width);
 
-        // 品牌角标与演示标题
         let badge_rect = Rect::new(12.0, 8.0, 24.0, 24.0);
         widgets::brand_badge(canvas, badge_rect, "U");
         let title_text = self.kind.title(self.locale);
@@ -1337,7 +1241,6 @@ impl StandaloneDemoApp {
             AlignY::Center,
         );
 
-        // 右侧快捷切换 + Win11 三键控制
         let close_rect = Rect::new(width - 44.0, 4.0, 38.0, 32.0);
         let max_rect = Rect::new(width - 84.0, 4.0, 38.0, 32.0);
         let min_rect = Rect::new(width - 124.0, 4.0, 38.0, 32.0);
@@ -1436,7 +1339,6 @@ impl StandaloneDemoApp {
         let inner_w = (rect.size.x - pad * 2.0).max(160.0);
         let mut y = rect.origin.y + pad;
 
-        // 1. 这是什么 / What is this
         canvas.text(
             if zh {
                 "交互体验引导"
@@ -1460,7 +1362,6 @@ impl StandaloneDemoApp {
         canvas.divider(rect.origin.x + pad, y, inner_w);
         y += 12.0;
 
-        // 2. 分步体验清单（自动勾选）
         let progress = format!("{}/4", self.completed_steps());
         canvas.text(
             if zh {
@@ -1531,7 +1432,6 @@ impl StandaloneDemoApp {
             y += 40.0;
         }
 
-        // 3. 快捷动作按钮
         y += 4.0;
         let btn_w = (inner_w - 8.0) * 0.5;
         widgets::button(
@@ -1554,7 +1454,6 @@ impl StandaloneDemoApp {
         canvas.divider(rect.origin.x + pad, y, inner_w);
         y += 10.0;
 
-        // 4. 实时事件回显
         canvas.text(
             if zh {
                 "实时事件回显"
@@ -1591,7 +1490,6 @@ impl StandaloneDemoApp {
         let zh = self.locale.is_zh();
         let mut y = stage.origin.y;
 
-        // 顶部遥测指标卡（3 列）
         let card_gap = 12.0;
         let card_w = ((stage.size.x - card_gap * 2.0) / 3.0).max(120.0);
         let card_h = 84.0;
@@ -1682,7 +1580,6 @@ impl StandaloneDemoApp {
         }
         y += card_h + 16.0;
 
-        // 实时同步操作条
         let action_card = Rect::new(stage.origin.x, y, stage.size.x, 76.0);
         canvas.rect(action_card, 8.0, pal.card_bg, pal.card_border, 1.0, 0.0);
         let btn_y = action_card.origin.y + 20.0;
@@ -1732,7 +1629,6 @@ impl StandaloneDemoApp {
         );
         y += 92.0;
 
-        // 跨窗广播消息流面板
         let feed_h = (stage.max().y - y).max(120.0);
         let feed = Rect::new(stage.origin.x, y, stage.size.x, feed_h);
         canvas.rect(feed, 8.0, pal.card_bg, pal.card_border, 1.0, 0.0);
@@ -1795,7 +1691,6 @@ impl StandaloneDemoApp {
         let zh = self.locale.is_zh();
         let mut y = stage.origin.y;
 
-        // 1. 命名空间切换栏 + 工具按钮
         let bar = Rect::new(stage.origin.x, y, stage.size.x, 44.0);
         canvas.rect(bar, 8.0, pal.card_bg, pal.card_border, 1.0, 0.0);
         let mut sx = bar.origin.x + 10.0;
@@ -1821,7 +1716,6 @@ impl StandaloneDemoApp {
             sx += 96.0;
         }
 
-        // 右侧：竖排切换、新窗打开空间、Undo/Redo
         let mut rx = bar.max().x - 10.0;
         let redo_enabled = self.workspace.undo_stack().can_redo();
         let undo_enabled = self.workspace.undo_stack().can_undo();
@@ -1873,7 +1767,6 @@ impl StandaloneDemoApp {
         );
         y += 56.0;
 
-        // 2. 主工作台区（支持真实 horizontal / vertical tab strip 切换）
         let wb_h = (stage.max().y - y).max(180.0);
         let wb_rect = Rect::new(stage.origin.x, y, stage.size.x, wb_h);
         canvas.rect(wb_rect, 8.0, pal.card_bg, pal.card_border, 1.0, 0.0);
@@ -1985,7 +1878,6 @@ impl StandaloneDemoApp {
             )
         };
 
-        // 活动标签页内容画布
         canvas.rect(content_rect, 8.0, pal.stage_bg, pal.card_border, 1.0, 0.0);
         let active_title = group
             .and_then(|g| {
@@ -2043,7 +1935,6 @@ impl StandaloneDemoApp {
         let pal = *canvas.palette;
         let zh = self.locale.is_zh();
 
-        // 若本窗口是撕出的独立标签窗口，展示专属撕出内容与「合回原工作区」主按钮
         if let Some(tab) = self.detached_tab.clone() {
             canvas.rect(stage, 8.0, pal.card_bg, pal.primary, 1.5, 0.0);
             canvas.text(
@@ -2105,7 +1996,6 @@ impl StandaloneDemoApp {
         }
 
         let mut y = stage.origin.y;
-        // 顶部停靠热区预览与撕出工具条
         let bar = Rect::new(stage.origin.x, y, stage.size.x, 44.0);
         canvas.rect(bar, 8.0, pal.card_bg, pal.card_border, 1.0, 0.0);
         let mut zx = bar.origin.x + 10.0;
@@ -2143,7 +2033,6 @@ impl StandaloneDemoApp {
         );
         y += 56.0;
 
-        // 可拖拽双窗格容器
         let panes_rect = Rect::new(
             stage.origin.x,
             y,
@@ -2170,7 +2059,6 @@ impl StandaloneDemoApp {
         );
         let right_pane = Rect::new(right_x, panes_rect.origin.y, right_w, panes_rect.size.y);
 
-        // 左窗格
         canvas.rect(left_pane, 8.0, pal.card_bg, pal.card_border, 1.0, 0.0);
         let mut ltx = left_pane.origin.x + 8.0;
         for (i, tab) in self.dock_left_tabs.iter().enumerate() {
@@ -2237,7 +2125,6 @@ impl StandaloneDemoApp {
             AlignY::Center,
         );
 
-        // 中轴可拖拽分隔条：统一委托至官方 emit_splitter_bar（8.0px 热区、Center 对齐、Dots 抓手）
         let percent = (self.dock_split_ratio * 100.0).round();
         let splitter_desc = SplitterBarDesc::horizontal(splitter_rect)
             .with_align(SplitterLineAlign::Center)
@@ -2267,7 +2154,6 @@ impl StandaloneDemoApp {
         );
         canvas.control_output(NODE_DOCK_SPLITTER, &splitter_out);
 
-        // 右窗格 + 停靠热区可视化预览覆层
         canvas.rect(right_pane, 8.0, pal.card_bg, pal.card_border, 1.0, 0.0);
         let mut rtx = right_pane.origin.x + 8.0;
         for (i, tab) in self.dock_right_tabs.iter().enumerate() {
@@ -2351,7 +2237,6 @@ impl StandaloneDemoApp {
         let zh = self.locale.is_zh();
         let mut y = stage.origin.y;
 
-        // 后景材质实时切换卡片
         let mat_card = Rect::new(stage.origin.x, y, stage.size.x, 112.0);
         canvas.rect(mat_card, 8.0, pal.card_bg, pal.card_border, 1.0, 0.0);
         canvas.text(
@@ -2413,7 +2298,6 @@ impl StandaloneDemoApp {
         );
         y += 126.0;
 
-        // 实时窗口遥测卡片
         let tel_card = Rect::new(
             stage.origin.x,
             y,
@@ -2872,7 +2756,6 @@ mod tests {
                 .any(|cmd| matches!(cmd, WindowCommand::OpenWindow(_)))
         );
 
-        // 协作窗 B 收到 Tick 后自动感知 hub 修订号变化并可渲染出非空图集上传。
         rt_b.dispatch(AppEvent::Tick { dt: 0.016 });
         let report = rt_b.frame(0.016);
         assert!(report.primitives > 0);
@@ -2928,7 +2811,6 @@ mod tests {
         let mut main_rt = AppRuntime::new(main_app, Vec2::new(1100.0, 700.0));
         let _ = main_rt.frame(0.016);
 
-        // 1. 拖拽分隔条改变分屏比例
         main_rt.dispatch(AppEvent::PointerDown {
             pos: Vec2::new(620.0, 300.0),
             target: Some(NODE_DOCK_SPLITTER),
@@ -2947,14 +2829,12 @@ mod tests {
         });
         assert!(main_rt.app().dock_split_ratio() > 0.55);
 
-        // 2. 切换停靠预览热区
         main_rt.dispatch(click_event(demo_node(TAG_DOCK_ZONE, 4)));
         assert_eq!(
             main_rt.app().dock_preview_zone(),
             DockPreviewZone::CenterMerge
         );
 
-        // 3. 撕出当前标签到新独立窗口
         main_rt.dispatch(click_event(NODE_DOCK_TEAR_OUT));
         let req = hub
             .pop_launch()
@@ -2962,7 +2842,6 @@ mod tests {
         assert!(req.initial_tab.is_some());
         assert_eq!(hub.transferred_tabs().len(), 1);
 
-        // 4. 在撕出的新窗口点击合回主工作区
         let torn_app = StandaloneDemoApp::from_request(req, hub.clone());
         let mut torn_rt = AppRuntime::new(torn_app, Vec2::new(1100.0, 700.0));
         assert!(torn_rt.app().detached_tab().is_some());
@@ -2970,7 +2849,6 @@ mod tests {
         let close_cmds = torn_rt.drain_window_commands();
         assert!(close_cmds.contains(&WindowCommand::Close));
 
-        // 5. 撕出窗关闭后焦点回到主 Docking 窗口，触发跨窗标签回收并完成全部 4 步清单
         main_rt.dispatch(AppEvent::WindowFocused(true));
         let _ = main_rt.frame(0.016);
         assert_eq!(main_rt.app().completed_steps(), 4);

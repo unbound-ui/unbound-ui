@@ -1,5 +1,3 @@
-//! 显示与字体内置模块（UI 缩放比例、界面主字体、等宽字体与字号缩放）。
-
 use unbound_app::mix_key;
 use unbound_app::settings::{SettingsIconSlot, SettingsPage};
 use unbound_gpu::{PresentMode, PresentSyncMode};
@@ -29,7 +27,6 @@ use super::super::keys::*;
 use super::super::overlays::DisabledAwareWidget;
 use super::super::{SettingsExtensionSlot, SettingsRenderHooks, SettingsViewConfig};
 
-/// 字体槽位分类，用于对系统字体列表做针对性排序（CJK 优先 / 等宽优先 / 通用界面字体）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum FontSlotMode {
     Ui,
@@ -37,7 +34,6 @@ enum FontSlotMode {
     Mono,
 }
 
-/// 将单个系统字体条目格式化为下拉项显示文案（若本地化名称与英文规范名不同则附带括号方便检索对照）。
 fn format_system_font_label(entry: &SystemFontFamily) -> String {
     if entry.display_name.eq_ignore_ascii_case(&entry.family) {
         entry.display_name.clone()
@@ -46,7 +42,6 @@ fn format_system_font_label(entry: &SystemFontFamily) -> String {
     }
 }
 
-/// 判断字体条目是否匹配用户输入的搜索词（同时支持子串、别名与中文全拼/双拼模糊匹配）。
 fn system_font_matches_query(
     entry: &SystemFontFamily,
     query: &str,
@@ -67,13 +62,6 @@ fn system_font_matches_query(
         .any(|alias| matcher.match_text(alias, trimmed).is_some())
 }
 
-/// 构造单个字体槽位的动态下拉选项列表、对应持久化族名与当前选中索引。
-///
-/// 约定：
-/// - 第 0 项恒为「跟随系统默认」（`None`）；
-/// - CJK 槽位将具备东亚字形覆盖的字体置顶，等宽槽位将等宽字体置顶；
-/// - 若已保存的字体被当前搜索词过滤，仍保留在第 1 项确保受控下拉回显不断裂；
-/// - 若已保存的字体未在本机安装，在第 1 项以「未安装（已自动回退）」提示展示，绝不静默擦除配置。
 fn build_font_slot_options(
     catalog: &[SystemFontFamily],
     current: Option<&str>,
@@ -109,7 +97,6 @@ fn build_font_slot_options(
     let mut selected_idx = 0usize;
     let current_trimmed = current.map(str::trim).filter(|s| !s.is_empty());
 
-    // 若当前已选字体未命中过滤或未在本机安装，提前钉选在第 1 项以维持受控选中态。
     if let Some(cur) = current_trimmed {
         let in_filtered = primary
             .iter()
@@ -139,7 +126,6 @@ fn build_font_slot_options(
     (labels, values, selected_idx)
 }
 
-/// 生成字体行副标题（优先显示本地化名称；未安装时附带回退提示）。
 fn format_font_slot_subtitle(
     catalog: &[SystemFontFamily],
     current: Option<&str>,
@@ -156,7 +142,6 @@ fn format_font_slot_subtitle(
     }
 }
 
-/// 将显示器刷新率格式化为简洁读数（整数刷新率省略小数位，小数保留两位，如 `144 Hz`、`59.94 Hz`）。
 fn format_hz_readout(hz: f32) -> String {
     let clamped = resolve_display_refresh_hz(Some(hz));
     if (clamped - clamped.round()).abs() < 0.05 {
@@ -166,7 +151,6 @@ fn format_hz_readout(hz: f32) -> String {
     }
 }
 
-/// 返回常规与动画帧率上限预设的本地化文案。
 fn format_base_frame_cap_label(cap: FrameRateCap, strings: &SettingsStrings) -> String {
     match cap {
         FrameRateCap::MatchDisplay => strings.frame_pacing_cap_match_display.to_owned(),
@@ -175,7 +159,6 @@ fn format_base_frame_cap_label(cap: FrameRateCap, strings: &SettingsStrings) -> 
     }
 }
 
-/// 返回主动交互频率上限预设的本地化文案。
 fn format_interactive_frame_cap_label(
     cap: InteractiveFrameRateCap,
     strings: &SettingsStrings,
@@ -189,7 +172,6 @@ fn format_interactive_frame_cap_label(
     }
 }
 
-/// 返回呈现同步模式对应的本地化文案。
 const fn present_sync_mode_label(mode: PresentSyncMode, strings: &SettingsStrings) -> &'static str {
     match mode {
         PresentSyncMode::Auto => strings.frame_pacing_sync_auto,
@@ -198,7 +180,6 @@ const fn present_sync_mode_label(mode: PresentSyncMode, strings: &SettingsString
     }
 }
 
-/// 返回实际 Vulkan 呈现模式的标准技术名称（专有名词保留英文）。
 const fn actual_present_mode_name(mode: PresentMode) -> &'static str {
     match mode {
         PresentMode::FifoLatestReady => "FifoLatestReady",
@@ -208,7 +189,6 @@ const fn actual_present_mode_name(mode: PresentMode) -> &'static str {
     }
 }
 
-/// 返回后台失焦降帧预设的本地化文案。
 fn format_unfocused_idle_label(fps: Option<u32>, strings: &SettingsStrings) -> String {
     match fps {
         None => strings.frame_pacing_unfocused_keep_active.to_owned(),
@@ -216,24 +196,20 @@ fn format_unfocused_idle_label(fps: Option<u32>, strings: &SettingsStrings) -> S
     }
 }
 
-/// 定位常规帧率上限在预设列表中的精确索引；非预设值返回 `None` 以显式回显「自定义（当前值）」。
 fn exact_base_cap_index(cap: FrameRateCap) -> Option<usize> {
     BASE_FRAME_RATE_CAP_PRESETS.iter().position(|&p| p == cap)
 }
 
-/// 定位主动交互频率上限在预设列表中的精确索引；非预设值返回 `None` 以显式回显「自定义（当前值）」。
 fn exact_interactive_cap_index(cap: InteractiveFrameRateCap) -> Option<usize> {
     INTERACTIVE_FRAME_RATE_CAP_PRESETS
         .iter()
         .position(|&p| p == cap)
 }
 
-/// 定位后台失焦降帧策略在预设列表中的精确索引；非预设值返回 `None` 以显式回显「自定义（当前值）」。
 fn exact_unfocused_idle_index(fps: Option<u32>) -> Option<usize> {
     UNFOCUSED_IDLE_FPS_PRESETS.iter().position(|&p| p == fps)
 }
 
-/// 定位浮点预设列表中的精确索引（容差 `1e-3`）。
 fn exact_f32_preset_index(presets: &[f32], current: f32) -> Option<usize> {
     presets.iter().position(|&p| (p - current).abs() < 1e-3)
 }
@@ -287,7 +263,6 @@ pub(super) fn render_display_module(
         );
     });
 
-    // 字体与排版折叠卡：默认收起，搜索命中任一字体子项时自动展开。
     let font_settings = store_font_settings(store);
     let locale_tag = store.builtin().language.locale.as_str();
     let font_scale = font_settings.clamped_scale();
@@ -299,7 +274,6 @@ pub(super) fn render_display_module(
                 "display.ui_font" | "display.cjk_font" | "display.mono_font" | "display.font_scale"
             )
         });
-    // 展开字体与排版面板时异步触发本机完整系统字体扫描（幂等且不阻塞 UI 线程）。
     if typography_expanded {
         let _ = SharedFontDb::global().trigger_background_full_load();
     }
@@ -337,7 +311,6 @@ pub(super) fn render_display_module(
                 typography_expanded,
                 |card| {
                     let font_query = view_state.font_search_input.as_str();
-                    // 1. 实时字体排版预览卡（直观呈现标题 SemiBold、中英文混排正文与等宽代码样本）。
                     card.custom_row(mix_key(mod_key, 0x100), |row| {
                         row.col_stretch(mix_key(mod_key, 0x101), 6.0, |preview| {
                             preview.text_muted_wrap(
@@ -381,7 +354,6 @@ pub(super) fn render_display_module(
                         });
                     });
 
-                    // 2. 系统字体搜索筛选栏（实时过滤下方三槽系统字体列表，支持中英文及拼音）。
                     let (ui_options, ui_values, ui_selected) = build_font_slot_options(
                         &system_fonts,
                         font_settings.ui_font_family.as_deref(),
@@ -411,7 +383,6 @@ pub(super) fn render_display_module(
                         },
                     );
 
-                    // 3. 界面主字体（全量系统字体）。
                     card.row_highlighted(
                         mix_key(mod_key, 0x102),
                         strings.ui_font_label,
@@ -437,7 +408,6 @@ pub(super) fn render_display_module(
                         },
                     );
 
-                    // 4. 中文与东亚字体（优先置顶 CJK 字体，用于统一所有东亚混排字形与字重）。
                     let (cjk_options, cjk_values, cjk_selected) = build_font_slot_options(
                         &system_fonts,
                         font_settings.cjk_font_family.as_deref(),
@@ -471,7 +441,6 @@ pub(super) fn render_display_module(
                         },
                     );
 
-                    // 5. 等宽代码字体（优先置顶等宽字体）。
                     let (mono_options, mono_values, mono_selected) = build_font_slot_options(
                         &system_fonts,
                         font_settings.mono_font_family.as_deref(),
@@ -505,7 +474,6 @@ pub(super) fn render_display_module(
                         },
                     );
 
-                    // 6. 全局文字缩放倍率。
                     card.row_highlighted(
                         mix_key(mod_key, 0x104),
                         strings.font_scale_label,
@@ -543,7 +511,6 @@ pub(super) fn render_display_module(
                         },
                     );
 
-                    // 7. 一键恢复默认字体与缩放。
                     let is_default_fonts = font_settings == FontSettings::default();
                     card.row(
                         mix_key(mod_key, 0x105),
@@ -578,7 +545,6 @@ pub(super) fn render_display_module(
         });
     });
 
-    // 帧率与呈现调度（ADR-0136）：使用标准 Win11 SettingsExpander 与显式单色图标槽位。
     let pacing = store_frame_pacing_config(store);
     let telemetry = config.frame_pacing_telemetry;
     let display_hz = resolve_display_refresh_hz(
@@ -595,7 +561,6 @@ pub(super) fn render_display_module(
             id == "display.frame_pacing" || id.starts_with("display.frame_pacing.")
         });
 
-    // 实时解析当前生效上限读数（优先消费实时遥测，缺失时由配置与探测刷新率推算）。
     let effective_cap_text = if let Some(t) = telemetry {
         if t.throttle_state == RenderThrottleState::Suspended {
             strings.frame_pacing_suspended.to_owned()
@@ -662,7 +627,6 @@ pub(super) fn render_display_module(
                 frame_pacing_subtitle,
                 frame_pacing_expanded,
                 |card| {
-                    // 子行 1：显示器探测与实时遥测透明状态摘要。
                     card.custom_row_highlighted(
                         mix_key(mod_key, 0x201),
                         hl("display.frame_pacing"),
@@ -683,7 +647,6 @@ pub(super) fn render_display_module(
                         },
                     );
 
-                    // 子行 2：常规与动画帧率上限（Base Cap）。
                     card.row_highlighted(
                         mix_key(mod_key, 0x202),
                         strings.frame_pacing_base_cap_label,
@@ -724,7 +687,6 @@ pub(super) fn render_display_module(
                         },
                     );
 
-                    // 子行 3：主动交互低延迟开关（Low-Latency Interaction Boost）。
                     card.row_highlighted(
                         mix_key(mod_key, 0x203),
                         strings.frame_pacing_low_latency_label,
@@ -747,7 +709,6 @@ pub(super) fn render_display_module(
                         },
                     );
 
-                    // 子行 4：主动交互频率上限（Interactive Cap；关闭低延迟开关时自动禁用）。
                     card.row_highlighted(
                         mix_key(mod_key, 0x204),
                         strings.frame_pacing_interactive_cap_label,
@@ -817,7 +778,6 @@ pub(super) fn render_display_module(
                         },
                     );
 
-                    // 子行 5：呈现同步模式（PresentSyncMode）。
                     card.row_highlighted(
                         mix_key(mod_key, 0x205),
                         strings.frame_pacing_present_sync_label,
@@ -868,7 +828,6 @@ pub(super) fn render_display_module(
                         },
                     );
 
-                    // 条件提示：StrictVSync 下透明告知有效帧率受当前显示器刷新率硬件钳制。
                     if pacing.present_sync_mode == PresentSyncMode::StrictVSync {
                         let strict_notice = format!(
                             "{}{display_hz_text}{}",
@@ -894,7 +853,6 @@ pub(super) fn render_display_module(
                         );
                     }
 
-                    // 子行 6：后台失焦降帧策略（Unfocused Idle FPS）。
                     card.row_highlighted(
                         mix_key(mod_key, 0x207),
                         strings.frame_pacing_unfocused_idle_label,
@@ -983,7 +941,7 @@ mod tests {
             },
             SystemFontFamily {
                 family: "Microsoft YaHei UI".into(),
-                display_name: "\u{5FAE}\u{8F6F}\u{96C5}\u{9ED1} UI".into(), // lang-ok
+                display_name: "\u{5FAE}\u{8F6F}\u{96C5}\u{9ED1} UI".into(), // lang-ok: CJK test fixture
                 aliases: vec!["Microsoft YaHei UI".into()],
                 monospaced: false,
                 supports_cjk: true,
@@ -999,7 +957,6 @@ mod tests {
             },
         ];
 
-        // CJK 槽位应将支持东亚字形的字体置顶在索引 1（索引 0 为系统默认）。
         let (cjk_labels, cjk_values, cjk_sel) = build_font_slot_options(
             &catalog,
             Some("Microsoft YaHei UI"),
@@ -1013,7 +970,6 @@ mod tests {
         assert_eq!(cjk_sel, 1);
         assert!(cjk_labels[1].contains("Microsoft YaHei UI"));
 
-        // Mono 槽位应将等宽字体置顶在索引 1。
         let (_mono_labels, mono_values, _mono_sel) = build_font_slot_options(
             &catalog,
             None,
@@ -1024,7 +980,6 @@ mod tests {
         );
         assert_eq!(mono_values[1].as_deref(), Some("Cascadia Mono"));
 
-        // 搜索过滤支持英文规范名与中文/拼音。
         let (_filtered_labels, filtered_values, _) = build_font_slot_options(
             &catalog,
             None,
@@ -1036,7 +991,6 @@ mod tests {
         assert_eq!(filtered_values.len(), 2);
         assert_eq!(filtered_values[1].as_deref(), Some("Microsoft YaHei UI"));
 
-        // 未安装的已保存字体应保留在第 1 项并附带回退提示，绝不擦除配置。
         let (missing_labels, missing_values, missing_sel) = build_font_slot_options(
             &catalog,
             Some("CustomMissingFont"),

@@ -1,9 +1,3 @@
-//! Win11 Settings automated geometry, luminance, and interaction conformance gate tests.
-//!
-//! Guards Phase 1 measured geometry constants, Light/Dark control luminance trajectories,
-//! ToggleSwitch zero right-edge clipping across all states, and SettingsExpander header
-//! hover/micro-expansion/animation continuity invariants.
-
 use unbound_icons::FluentIcon;
 use unbound_math::{Color, Rect, Vec2};
 use unbound_text::{GlyphCache, TextEngine};
@@ -72,8 +66,6 @@ fn light_and_dark_neutral_and_accent_control_luminance_trajectories_match_spec()
     let light = light();
     let dark = dark();
 
-    // 1. Light mode: neutral card & neutral controls (ComboBox/Button) darken monotonically:
-    //    Rest > Hover > Pressed.
     let l_canvas = light.color(Token::SURFACE);
     let l_card_rest = composite_over(light.color(Token::CARD_BG), l_canvas);
     let l_card_hover = composite_over(light.color(Token::CARD_BG_HOVER), l_canvas);
@@ -99,7 +91,6 @@ fn light_and_dark_neutral_and_accent_control_luminance_trajectories_match_spec()
         );
     }
 
-    // Light AccentButton reverses direction: Rest < Hover < Pressed.
     let l_pri = light.color(Token::PRIMARY);
     let l_pri_h = light.color(Token::PRIMARY_HOVER);
     let l_pri_p = light.color(Token::PRIMARY_PRESSED);
@@ -108,7 +99,6 @@ fn light_and_dark_neutral_and_accent_control_luminance_trajectories_match_spec()
         "light AccentButton must brighten monotonically"
     );
 
-    // 2. Dark mode: neutral card & neutral controls brighten on Hover and drop below Rest on Pressed.
     let d_canvas = dark.color(Token::SURFACE);
     let d_card_rest = composite_over(dark.color(Token::CARD_BG), d_canvas);
     let d_card_hover = composite_over(dark.color(Token::CARD_BG_HOVER), d_canvas);
@@ -134,7 +124,6 @@ fn light_and_dark_neutral_and_accent_control_luminance_trajectories_match_spec()
         );
     }
 
-    // Dark AccentButton reverses direction: Rest > Hover > Pressed.
     let d_pri = dark.color(Token::PRIMARY);
     let d_pri_h = dark.color(Token::PRIMARY_HOVER);
     let d_pri_p = dark.color(Token::PRIMARY_PRESSED);
@@ -143,7 +132,6 @@ fn light_and_dark_neutral_and_accent_control_luminance_trajectories_match_spec()
         "dark AccentButton must darken monotonically"
     );
 
-    // Brand ramps and custom accent color ramps obey the same Light/Dark polarity.
     for brand in AccentBrand::ALL {
         let (lp, lh, lpr, _, _) = accent_ramp(brand, false);
         assert!(lp.luminance() < lh.luminance() && lh.luminance() < lpr.luminance());
@@ -156,7 +144,6 @@ fn light_and_dark_neutral_and_accent_control_luminance_trajectories_match_spec()
     let (dp, dh, dpr, _, _) = accent_ramp_from_color(sample, true);
     assert!(dp.luminance() > dh.luminance() && dh.luminance() > dpr.luminance());
 
-    // 系统 AccentPalette 路径同样遵循双主题亮度方向铁律（浅色逐级变亮、深色逐级变暗）。
     let sys_pal = Win11AccentPalette {
         light3: Color::from_srgb8(0x99, 0xEB, 0xFF, 255),
         light2: Color::from_srgb8(0x4C, 0xC2, 0xFF, 255),
@@ -183,9 +170,6 @@ fn light_and_dark_neutral_and_accent_control_luminance_trajectories_match_spec()
         spr_d.luminance()
     );
 
-    // 3. Subtle / NavigationView 交互表面方向铁律：
-    //    浅色 Hover 微暗、Pressed 略回亮于 Hover 且仍低于画布；
-    //    深色 Hover 提亮、Pressed 略回落于 Hover 且仍高于画布。
     let l_subtle_h = composite_over(light.color(Token::HOVER), l_canvas);
     let l_subtle_p = composite_over(light.color(Token::PRESSED), l_canvas);
     assert!(
@@ -234,14 +218,11 @@ fn toggle_switch_geometry_and_zero_right_edge_clipping_across_all_states() {
             let track = &output.primitives[0];
             let knob = &output.primitives[1];
 
-            // Track remains strictly 40x20px across all 6 combinations.
             assert_eq!(track.size[0], 40.0);
             assert_eq!(track.size[1], 20.0);
-            // Knob morphs strictly 12x12 -> 14x14 -> 17x14px.
             assert_eq!(knob.size[0], expected_w);
             assert_eq!(knob.size[1], expected_h);
 
-            // Track and knob stay strictly inside bounds with >= 1px right-edge AA margin.
             assert!(
                 track.local_pos[0] >= bounds.origin.x
                     && track.local_pos[0] + track.size[0] <= bounds.max().x - 1.0 + 0.001,
@@ -269,7 +250,6 @@ fn settings_expander_header_hover_zero_size_delta_borders_stable_shape_and_smoot
             SettingsExpanderItem::new("Manual setup").with_action_label("Edit"),
         ]);
 
-    // 1. Header hover physical size delta is strictly 0x0px and border tokens light up / deepen.
     let state_collapsed = SettingsExpanderState::new(false);
     let idle = with_text_ctx(|ctx| {
         emit_settings_expander(1, &desc, &state_collapsed, ControlState::default(), ctx)
@@ -351,8 +331,6 @@ fn settings_expander_header_hover_zero_size_delta_borders_stable_shape_and_smoot
         "hovered header must emit CARD_BORDER_HOVER_BOTTOM rim bevel"
     );
 
-    // 2. 24-state stable_shape invariant: primitive count stays constant across
-    //    3 phases x 2 focused x 2 disabled x 2 selected.
     let mut expected_count = None;
     for phase in [
         PointerPhase::Idle,
@@ -385,7 +363,6 @@ fn settings_expander_header_hover_zero_size_delta_borders_stable_shape_and_smoot
         }
     }
 
-    // 3. Expand & collapse animation intermediate frames are continuous, monotonic, and jump-free.
     let mut anim = SettingsExpanderState::new(false);
     anim.expand();
     let step_dt = SETTINGS_EXPANDER_ANIM_DURATION_S / 6.0;
@@ -419,7 +396,6 @@ fn settings_expander_header_hover_zero_size_delta_borders_stable_shape_and_smoot
         .total_height();
     assert!(expanded_height > geo::SETTINGS_EXPANDER_HEADER_HEIGHT);
 
-    // Collapse back monotonically to collapsed header height.
     anim.collapse();
     let mut prev_progress = 1.0_f32;
     let mut prev_height = expanded_height;
@@ -471,7 +447,6 @@ fn settings_icon_slot_status_badge_inner_glyph_and_animated_refresh_spin_contrac
 
     let hero_rect = Rect::new(0.0, 0.0, 96.0, 96.0);
 
-    // 1. status_ok / status_warning / status_error 均应发射 33.6px 徽章底圆与 z+2 居中内嵌字形。
     let cases = [
         (
             SettingsIconSlot::status_ok(WidgetIcon::fluent(FluentIcon::Sync)),
@@ -528,7 +503,6 @@ fn settings_icon_slot_status_badge_inner_glyph_and_animated_refresh_spin_contrac
             assert!(out.icons.is_empty());
         }
 
-        // 2. Animated(RefreshSpin) 发射动态矢量图标指令且可无抖动解析为曲线图元。
         let spin_slot = SettingsIconSlot::animated(AnimatedIconSource::new(
             AnimatedIconPreset::RefreshSpin,
             0.25,
@@ -576,7 +550,6 @@ fn four_quadrant_opaque_and_transparent_mica_rgb_tolerance_and_card_zero_attenua
     let base_set = ThemeSet::default_set();
     let mica_set = base_set.with_transparent_mica_calibration(true);
 
-    // 高对比度调色板不受透明 Mica 校准影响，SURFACE_SUNKEN 保持不透明结构底板语义。
     assert_eq!(
         mica_set.palette(ThemeKind::HighContrast),
         base_set.palette(ThemeKind::HighContrast)
@@ -596,7 +569,6 @@ fn four_quadrant_opaque_and_transparent_mica_rgb_tolerance_and_card_zero_attenua
         1.0
     );
 
-    // 1. Light x {Opaque, Transparent Mica} 合成 RGB 容差（卡片 <= +-1.5，其余核心令牌 <= +-2.0）。
     let light_op = base_set.palette(ThemeKind::Light);
     let light_mc = mica_set.palette(ThemeKind::Light);
     let light_bg = light_op.color(Token::SURFACE);
@@ -632,7 +604,6 @@ fn four_quadrant_opaque_and_transparent_mica_rgb_tolerance_and_card_zero_attenua
         );
     }
 
-    // 2. Dark x {Opaque, Transparent Mica} 合成 RGB 容差（卡片 <= +-1.5，其余核心令牌 <= +-2.0）。
     let dark_op = base_set.palette(ThemeKind::Dark);
     let dark_mc = mica_set.palette(ThemeKind::Dark);
     let dark_bg = dark_op.color(Token::SURFACE);
@@ -668,7 +639,6 @@ fn four_quadrant_opaque_and_transparent_mica_rgb_tolerance_and_card_zero_attenua
         );
     }
 
-    // 深色（不透明 + 透明 Mica）下 NAV_HOVER 与 PRESSED 必须保持严格 8-bit 单调性（杜绝 u8 量化碰撞）。
     for base_u8 in [32u8, 37u8] {
         let bg = Color::from_srgb8(base_u8, base_u8, base_u8, 255);
         let op_hover = opaque_srgb(dark_op.color(Token::NAV_HOVER), bg);
@@ -687,7 +657,6 @@ fn four_quadrant_opaque_and_transparent_mica_rgb_tolerance_and_card_zero_attenua
         );
     }
 
-    // 3. SurfaceChrome::card 零二次透明衰减：全主题 x 全材质样式下 fill_opacity 与图元 opacity 恒为 1.0。
     let rect = Rect::new(0.0, 0.0, 320.0, 68.0);
     for theme in [ThemeKind::Light, ThemeKind::Dark] {
         for style in [
@@ -756,7 +725,6 @@ fn settings_expander_expanded_outer_border_locked_and_pressed_state_contract() {
         )
     });
 
-    // 1. 展开态外框描边在 Idle/Hovered/Pressed 下严格锁定 CARD_BORDER，且外框无填充。
     for (label, out) in [
         ("idle", &idle),
         ("hovered", &hovered),
@@ -775,7 +743,6 @@ fn settings_expander_expanded_outer_border_locked_and_pressed_state_contract() {
             u32::from(Token::CARD_BORDER.raw()),
             "expanded outer border must stay locked to CARD_BORDER ({label})"
         );
-        // 展开体恒定消费 EXPANDER_CONTENT_BG，零闪烁变化。
         let body = out.surfaces[2]
             .resolve(SurfaceContext::default().with_supports_backdrop(true))
             .primitives[0];
@@ -786,7 +753,6 @@ fn settings_expander_expanded_outer_border_locked_and_pressed_state_contract() {
         );
     }
 
-    // 2. 展开态头卡在 Idle/Hovered/Pressed 下严格区分 CARD_BG / CARD_BG_HOVER / CARD_BG_PRESSED。
     let header_idle = idle.surfaces[1]
         .resolve(SurfaceContext::default().with_supports_backdrop(true))
         .primitives[0];
@@ -809,11 +775,9 @@ fn settings_expander_expanded_outer_border_locked_and_pressed_state_contract() {
         u32::from(Token::CARD_BG_PRESSED.raw())
     );
 
-    // 3. 悬停顶/底边线保持 0 透明度占位，避免与外框 1px 描边同像素双叠变黑。
     assert_eq!(hovered.primitives[0].z_and_opacity & 0xFFFF, 0);
     assert_eq!(hovered.primitives[1].z_and_opacity & 0xFFFF, 0);
 
-    // 4. 展开态 24 态 stable_shape 图元数恒定。
     let expected_len = idle.primitives.len();
     for phase in [
         PointerPhase::Idle,

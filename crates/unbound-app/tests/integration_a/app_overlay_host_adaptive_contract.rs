@@ -1,12 +1,3 @@
-//! 应用层弹层宿主三档视口自适应几何契约集成测试（#1578 / ADR-0106）。
-//!
-//! 覆盖 5 类应用层宿主弹层在三档视口下的外部可观测几何与滚动行为：
-//! 1. `WorkspaceWindowShell` 标签溢出下拉清单（去 `.clamp(44, 320)` + 按需滚动）；
-//! 2. `ViewBuilder::overflow_menu_popup`（`Settings` 溢出菜单走 `place_adaptive_popup` + 按需滚动）；
-//! 3. `ContextMenu` 注入 DevTools「Inspect Element」项后经 `place_adaptive_popup` 重算防越界；
-//! 4. `ViewBuilder::command_palette`（去 `360dp` 硬上限，随视口安全区自适应伸缩）；
-//! 5. `AppRuntime::track_search_box_overlay`（对齐 `place_adaptive_popup`，无 `320dp` 截断）。
-
 use unbound_app::settings::{overflow_menu_item_key, overflow_menu_popup_key};
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
@@ -27,10 +18,6 @@ use unbound_workspace::{ContentId, WindowId, Workspace, WorkspacePolicy};
 const TALL_VP: Vec2 = Vec2::new(1920.0, 1080.0);
 const SHORT_VP: Vec2 = Vec2::new(1280.0, 360.0);
 const SAFE_MARGIN: f32 = TOOLTIP_VIEWPORT_MARGIN;
-
-// ============================================================================
-// 1. WorkspaceWindowShell 标签溢出下拉三档视口契约
-// ============================================================================
 
 struct OverflowShellDelegate;
 
@@ -67,7 +54,6 @@ impl WorkspaceOverflowTestApp {
         }
         let mut config = WorkspaceShellConfig::default();
         if count <= 6 {
-            // 让极少标签在 1920px 宽窗下同样触发真实溢出按钮挂载，满足锚点存活契约。
             config.tab_sizing = unbound_theme::TabSizingSettings {
                 mode: unbound_theme::TabWidthModePreference::Adaptive,
                 fixed_width: 280.0,
@@ -171,7 +157,6 @@ fn workspace_shell_overflow_dropdown_three_tier_viewport_contract() {
         widget.compute_geometry(rows.len())
     };
 
-    // 1. 短内容 + 高窗（1920x1080）：紧贴内容高度（含顶区 3 项默认快捷动作与 OpenTabs 分组头）。
     let short_geom = check_bounds(5, TALL_VP);
     assert_eq!(short_geom.action_rects.len(), 3);
     assert!(
@@ -180,7 +165,6 @@ fn workspace_shell_overflow_dropdown_three_tier_viewport_contract() {
         short_geom.popup_rect.height()
     );
 
-    // 2. 长内容 + 高窗（1920x1080）：充分展开且保持在安全区内。
     let long_tall_geom = check_bounds(40, TALL_VP);
     assert!(
         long_tall_geom.popup_rect.height() > 600.0,
@@ -192,7 +176,6 @@ fn workspace_shell_overflow_dropdown_three_tier_viewport_contract() {
             && long_tall_geom.popup_rect.max().y <= TALL_VP.y - SAFE_MARGIN + 0.5
     );
 
-    // 3. 长内容 + 矮窗（1280x360）：严格钳制在安全区内零溢出。
     let short_vp_geom = check_bounds(40, SHORT_VP);
     assert!(
         short_vp_geom.popup_rect.origin.y >= SAFE_MARGIN - 0.5
@@ -240,7 +223,6 @@ fn settings_overflow_menu_three_tier_viewport_contract() {
     let popup_key = overflow_menu_popup_key(SETTINGS_OVERFLOW_TRIGGER);
     let anchor = Rect::new(400.0, 24.0, 32.0, 28.0);
 
-    // 1. 短内容 + 高窗（1920x1080）：紧贴内容高度，不激活滚动条。
     let mut short_rt = AppRuntime::new(
         SettingsOverflowTierApp {
             item_count: 3,
@@ -276,7 +258,6 @@ fn settings_overflow_menu_three_tier_viewport_contract() {
         "menu items must retain deterministic keys"
     );
 
-    // 2. 长内容 + 高窗（1920x1080）：突破 600dp 随视口安全区伸展并激活按需滚动条。
     let mut long_tall_rt = AppRuntime::new(
         SettingsOverflowTierApp {
             item_count: 40,
@@ -311,7 +292,6 @@ fn settings_overflow_menu_three_tier_viewport_contract() {
         "long settings overflow menu exceeding tall viewport must activate scrollbar"
     );
 
-    // 3. 长内容 + 矮窗（1280x360）：严格钳制在安全区内零溢出并激活滚动条。
     let mut short_vp_rt = AppRuntime::new(
         SettingsOverflowTierApp {
             item_count: 40,
@@ -341,10 +321,6 @@ fn settings_overflow_menu_three_tier_viewport_contract() {
         "long settings overflow menu in 1280x360 must activate scrollbar"
     );
 }
-
-// ============================================================================
-// 3. ContextMenu 注入 DevTools 项后重走 place_adaptive_popup 三档视口契约
-// ============================================================================
 
 const CTX_MENU_KEY: u64 = 0x5780_0201;
 
@@ -398,7 +374,6 @@ fn run_context_menu_with_devtools(item_count: usize, viewport: Vec2) -> (Rect, b
 
 #[test]
 fn context_menu_devtools_injection_three_tier_viewport_contract() {
-    // 1. 短内容 + 高窗（1920x1080）：含注入的 Inspect Element 项后仍紧贴内容且无滚动条。
     let (short_rect, short_scroll) = run_context_menu_with_devtools(3, TALL_VP);
     assert!(
         short_rect.height() < 260.0,
@@ -410,7 +385,6 @@ fn context_menu_devtools_injection_three_tier_viewport_contract() {
         "short context menu in tall viewport must not activate scrollbar"
     );
 
-    // 2. 长内容 + 高窗（1920x1080）：突破 600dp 伸展并在超出安全区时激活滚动条。
     let (long_tall_rect, long_tall_scroll) = run_context_menu_with_devtools(40, TALL_VP);
     assert!(
         long_tall_rect.height() > 600.0,
@@ -427,7 +401,6 @@ fn context_menu_devtools_injection_three_tier_viewport_contract() {
         "long context menu exceeding tall viewport must activate scrollbar"
     );
 
-    // 3. 长内容 + 矮窗（1280x360）：注入 DevTools 项后绝不越界并激活滚动条。
     let (short_vp_rect, short_vp_scroll) = run_context_menu_with_devtools(40, SHORT_VP);
     assert!(
         short_vp_rect.origin.y >= SAFE_MARGIN - 0.5
@@ -439,10 +412,6 @@ fn context_menu_devtools_injection_three_tier_viewport_contract() {
         "long context menu in 1280x360 must activate scrollbar"
     );
 }
-
-// ============================================================================
-// 4. ViewBuilder::command_palette 三档视口契约
-// ============================================================================
 
 const CMD_PALETTE_KEY: u64 = 0x5780_0301;
 
@@ -486,7 +455,6 @@ impl Application for CommandPaletteTierApp {
 
 #[test]
 fn command_palette_three_tier_viewport_contract() {
-    // 1. 短内容 + 高窗（1920x1080）：紧贴内容自然高度，无多余留白且不激活滚动条。
     let mut short_rt = AppRuntime::new(CommandPaletteTierApp::with_count(3), TALL_VP);
     short_rt.invalidate();
     let _ = short_rt.frame(0.016);
@@ -515,7 +483,6 @@ fn command_palette_three_tier_viewport_contract() {
         "short command palette must not activate vertical scrollbar"
     );
 
-    // 2. 长内容 + 高窗（1920x1080）：突破旧 360dp 与 600dp 限制并激活按需滚动条。
     let mut long_tall_rt = AppRuntime::new(CommandPaletteTierApp::with_count(40), TALL_VP);
     long_tall_rt.invalidate();
     let _ = long_tall_rt.frame(0.016);
@@ -549,7 +516,6 @@ fn command_palette_three_tier_viewport_contract() {
         "long command palette exceeding tall viewport must activate vertical scrollbar"
     );
 
-    // 3. 长内容 + 矮窗（1280x360）：严格钳制在安全区内零溢出并激活滚动条。
     let mut short_vp_rt = AppRuntime::new(CommandPaletteTierApp::with_count(40), SHORT_VP);
     short_vp_rt.invalidate();
     let _ = short_vp_rt.frame(0.016);
@@ -578,10 +544,6 @@ fn command_palette_three_tier_viewport_contract() {
         "long command palette in 1280x360 must activate vertical scrollbar"
     );
 }
-
-// ============================================================================
-// 5. AppRuntime::track_search_box_overlay 三档视口契约（与控件层 place_adaptive_popup 一致）
-// ============================================================================
 
 struct DummyApp;
 
@@ -616,7 +578,6 @@ fn make_search_desc(item_count: usize) -> SearchBoxDesc {
 fn track_search_box_overlay_matches_adaptive_placement_across_three_tiers() {
     let box_key = 0x5780_0401;
 
-    // 1. 短内容 + 高窗（1920x1080）：贴合 3 行内容，底部在 260dp 内。
     let short_desc = make_search_desc(3);
     let mut short_state = SearchBoxState::new();
     short_state.open = true;
@@ -632,7 +593,6 @@ fn track_search_box_overlay_matches_adaptive_placement_across_three_tiers() {
         short_state.dropdown_footer_keyboard_rect.max().y
     );
 
-    // 2. 长内容 + 高窗（1920x1080）：突破旧 320dp 与 600dp 限制，与 place_adaptive_popup 严格对齐。
     let long_desc = make_search_desc(40);
     let mut long_tall_state = SearchBoxState::new();
     long_tall_state.open = true;
@@ -664,7 +624,6 @@ fn track_search_box_overlay_matches_adaptive_placement_across_three_tiers() {
         long_tall_state.dropdown_footer_keyboard_rect
     );
 
-    // 3. 长内容 + 矮窗（1280x360）：严格钳制在安全区内零溢出。
     let mut short_vp_state = SearchBoxState::new();
     short_vp_state.open = true;
     let mut short_vp_rt = AppRuntime::new(DummyApp, SHORT_VP);

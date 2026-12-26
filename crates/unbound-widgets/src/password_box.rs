@@ -1,9 +1,3 @@
-//! PasswordBox：掩码显示的密码输入框。
-//!
-//! 视觉复用 [`crate::text_input`] 的 TextBox 规律：32px 高、4px 圆角、
-//! 聚焦态底部 2px 强调线。右侧内嵌「眼睛」按钮，按住时显示明文。
-//! 明文与掩码之间只差要塑形的字符串，因此由状态提供
-//! [`PasswordBoxState::masked_text`] 与 [`PasswordBoxState::display_text`]。
 
 use accesskit::{Role, Toggled};
 use unbound_a11y::{A11yAction, A11yNode};
@@ -25,40 +19,25 @@ use crate::{
     UiWidget, WidgetInputEvent, WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
 };
 
-/// 掩码字符（U+25CF 实心圆点）。以转义书写，避免在源码里引入非 ASCII 字面量。
 pub const MASK_CHAR: char = '\u{25cf}';
-/// 圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
 pub const PASSWORD_BOX_RADIUS: f32 = 4.0;
-/// 标准高度。对齐 WinUI `TextControlThemeMinHeight = 32`。
 pub const PASSWORD_BOX_HEIGHT: f32 = 32.0;
-/// 默认字号。对齐 WinUI `ControlContentThemeFontSize = 14`。
 pub const PASSWORD_BOX_FONT_SIZE: f32 = 14.0;
-/// 内嵌眼睛按钮宽度。对齐 WinUI TextBox 模板的 30px 内嵌按钮。
 pub const PASSWORD_BOX_INNER_BUTTON_WIDTH: f32 = 30.0;
-/// 内嵌按钮外边距。对齐 WinUI `TextBoxInnerButtonMargin = 0,4,4,4`。
 pub const PASSWORD_BOX_INNER_BUTTON_MARGIN: f32 = 4.0;
 
-/// 密码框描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PasswordBoxDesc {
-    /// 控件矩形。
     pub rect: Rect,
-    /// 无障碍标签。
     pub label: String,
-    /// 空内容时显示的占位文本。
     pub placeholder: String,
-    /// 禁用交互。
     pub disabled: bool,
-    /// 绘制顺序键。
     pub z: u16,
-    /// 圆角半径。
     pub radius: f32,
-    /// 字号（供调用方塑形时使用）。
     pub font_size: f32,
 }
 
 impl PasswordBoxDesc {
-    /// 使用默认度量创建密码框。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -72,55 +51,47 @@ impl PasswordBoxDesc {
         }
     }
 
-    /// 构造带默认 200px 宽度与 32px 高度的密码框。
     #[must_use]
     pub fn password(placeholder: impl Into<String>) -> Self {
         Self::new(Rect::new(0.0, 0.0, 200.0, PASSWORD_BOX_HEIGHT)).with_placeholder(placeholder)
     }
 
-    /// 设置绘制深度。
     #[must_use]
     pub fn with_z(mut self, z: u16) -> Self {
         self.z = z;
         self
     }
 
-    /// 设置圆角半径。
     #[must_use]
     pub fn with_radius(mut self, radius: f32) -> Self {
         self.radius = radius;
         self
     }
 
-    /// 设置字号。
     #[must_use]
     pub fn with_font_size(mut self, font_size: f32) -> Self {
         self.font_size = font_size;
         self
     }
 
-    /// 设置占位文本。
     #[must_use]
     pub fn with_placeholder(mut self, placeholder: impl Into<String>) -> Self {
         self.placeholder = placeholder.into();
         self
     }
 
-    /// 设置无障碍标签。
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self
     }
 
-    /// 设置为禁用状态。
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 右侧「显示明文」眼睛按钮矩形。
     #[must_use]
     pub fn reveal_rect(&self) -> Rect {
         let height = (self.rect.size.y - PASSWORD_BOX_INNER_BUTTON_MARGIN * 2.0).max(16.0);
@@ -132,7 +103,6 @@ impl PasswordBoxDesc {
         )
     }
 
-    /// 无障碍标签：为空时回退到占位文本。
     #[must_use]
     pub fn accessible_label(&self) -> String {
         if self.label.is_empty() {
@@ -143,23 +113,18 @@ impl PasswordBoxDesc {
     }
 }
 
-/// 密码框状态：明文缓冲区与是否按住显示明文。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PasswordBoxState {
-    /// 明文缓冲区。
     pub text: String,
-    /// 是否显示明文（按住眼睛按钮）。
     pub reveal: bool,
 }
 
 impl PasswordBoxState {
-    /// 创建空密码框状态。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 创建预填明文的密码框状态。
     #[must_use]
     pub fn with_text(text: impl Into<String>) -> Self {
         Self {
@@ -168,7 +133,6 @@ impl PasswordBoxState {
         }
     }
 
-    /// 掩码文本：每个字符替换为一个 `MASK_CHAR`。
     #[must_use]
     pub fn masked_text(&self) -> String {
         let count = self.text.chars().count();
@@ -179,7 +143,6 @@ impl PasswordBoxState {
         masked
     }
 
-    /// 调用方应实际塑形并绘制的文本。
     #[must_use]
     pub fn display_text(&self) -> String {
         if self.reveal {
@@ -189,27 +152,22 @@ impl PasswordBoxState {
         }
     }
 
-    /// 切换明文显示。
     pub fn toggle_reveal(&mut self) {
         self.reveal = !self.reveal;
     }
 
-    /// 插入文本字符。
     pub fn insert_text(&mut self, text: &str) {
         self.text.push_str(text);
     }
 
-    /// 删除最后一个字符。
     pub fn backspace(&mut self) -> bool {
         self.text.pop().is_some()
     }
 
-    /// 清空密码。
     pub fn clear(&mut self) {
         self.text.clear();
     }
 
-    /// 处理统一命令系统的密码显隐切换命令（`PASSWORD_TOGGLE_REVEAL`）。
     pub fn handle_command(&mut self, id: &unbound_input::CommandId) -> bool {
         if id.as_str() == unbound_input::commands::builtin_commands::PASSWORD_TOGGLE_REVEAL {
             self.toggle_reveal();
@@ -219,7 +177,6 @@ impl PasswordBoxState {
         }
     }
 
-    /// 处理基础键盘输入（退格、清空与原生字符插入），若状态发生改变则返回 `true`。
     pub fn handle_key(&mut self, chord: &KeyChord) -> bool {
         match chord.key {
             KeyName::Named("Backspace") => self.backspace(),
@@ -295,8 +252,6 @@ impl UiWidget for PasswordBoxDesc {
                     true
                 }
                 WidgetInputEvent::KeyDown(chord) => {
-                    // 普通可打印字符统一由 `WidgetInputEvent::TextInput` 插入（保留 Shift 大小写与符号），
-                    // 避免 `KeyChord` 归一化小写吞掉大写字母或与桌面文本投递产生重复插入。
                     if matches!(chord.key, KeyName::Char(_)) && !chord.ctrl && !chord.alt && !chord.meta
                     {
                         false
@@ -344,25 +299,21 @@ impl UiWidget for PasswordBoxDesc {
     }
 }
 
-/// 眼睛按钮的确定性子节点键。
 #[must_use]
 pub const fn reveal_button_node(node: u64) -> u64 {
     node ^ 0x0050_4245_5945
 }
 
-/// 眼睛按钮的独立子热区节点键（与 [`reveal_button_node`] 等价）。
 #[must_use]
 pub const fn password_eye_node(node: u64) -> u64 {
     reveal_button_node(node)
 }
 
-/// 密码框眼睛图标通道 1：悬停眨眼 `OneShot` 声明（复用 `SemanticIconMotion::EyeBlink`，单程线性 `Moderate(320ms)`）。
 #[must_use]
 pub const fn password_eye_blink_spec() -> IconMotionSpec {
     SemanticIconMotion::EyeBlink.default_spec()
 }
 
-/// 密码框眼睛图标通道 2：点击显隐斜杠 `StateMorph` 声明（`Movement` + `Gentle(240ms)`/`Medium(180ms)`，由 `SpatialStandard` 弹簧驱动）。
 #[must_use]
 pub const fn password_eye_slash_spec() -> IconMotionSpec {
     IconMotionSpec::state_morph(
@@ -373,7 +324,6 @@ pub const fn password_eye_slash_spec() -> IconMotionSpec {
     )
 }
 
-/// 输出密码框的图元、命中区域与语义节点。
 #[must_use]
 pub fn emit_password_box(
     node: u64,
@@ -388,7 +338,6 @@ pub fn emit_password_box(
     let disabled = control.disabled || desc.disabled;
     let eye = desc.reveal_rect();
 
-    // TextBox 的三态填充：`ControlFillColorDefault` / `Secondary` / `Disabled`。
     let fill = if disabled {
         Token::CONTROL_DISABLED_BG
     } else if control.phase == PointerPhase::Hovered {
@@ -408,8 +357,6 @@ pub fn emit_password_box(
     } else {
         Token::TEXT_PRIMARY
     };
-    // 眼睛按钮：WinUI 规范仅在聚焦、未禁用且有输入内容时显示；未聚焦或禁用时透明占位保持图元数量恒定。
-    // 独立子热区 `password_eye_node(node)` 解除与整框悬停的错误耦合，悬停输入文本区不点亮眼睛底板。
     let show_eye = control.focused && !disabled && !state.text.is_empty();
     let eye_key = password_eye_node(node);
     let eye_ink = if disabled {
@@ -425,10 +372,7 @@ pub fn emit_password_box(
     let mut payloads = Vec::with_capacity(glyphs.len());
     let mut icons = Vec::with_capacity(1);
 
-    // 填充与 1px 四边基描边合并为单个背景图元，复用 `uber.frag` 互斥分环公式消除半透明描边叠亮；
-    // 底边强描边、聚焦强调线、眼睛按钮与字形均位于 z + 1 / z + 2 层不被背景遮挡。
     primitives.push(outlined(rect, desc.radius, fill, border, 1.0, 0.0, z));
-    // 底边强描边：WinUI 输入框下沿使用 ControlStrongStrokeColorDefault。
     let underline = if disabled || control.focused {
         Token::NONE
     } else {
@@ -451,12 +395,10 @@ pub fn emit_password_box(
         SubElement::Border,
         z + 1,
     );
-    // 残差 alpha 系数（0.92）抵消四边基描边与底边强描边叠画的双层过黑（ADR-0128 / #1984）。
     if underline != Token::NONE {
         bottom_stroke.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, 0.92);
     }
     primitives.push(bottom_stroke);
-    // 聚焦态底部 2px 强调线；与 TextBox 使用同一实现。
     primitives.push(focus_underline(
         rect,
         desc.radius,
@@ -468,7 +410,6 @@ pub fn emit_password_box(
         },
     ));
 
-    // 眼睛按钮底板占位 + 统一 IconDrawCommand 管线（恒定 4 图元/3 载荷 `EyeBlink` + 双通道 M3 绑定）。
     primitives.push(surface(eye, 4.0, Token::NONE, z + 1));
     let slash_target = if state.reveal { 1.0 } else { 0.0 };
     let eye_source = IconSource::Animated(
@@ -519,7 +460,6 @@ pub fn emit_password_box(
             label
         }
     };
-    // 密码框语义始终使用 Role::PasswordInput 且保持掩码脱敏，避免明文密码暴露给外部辅助技术。
     let mut a11y = A11yNode::new(Role::PasswordInput, a11y_label, rect)
         .clickable()
         .disabled(disabled)
@@ -755,13 +695,11 @@ mod tests {
         let out_box_hover = emit_password_box(node, &desc(), &st_hidden, hovered_box, &mut []);
         let out_revealed = emit_password_box(node, &desc(), &st_revealed, focused, &mut []);
 
-        // 眼睛按钮独立子热区与整框 node 解耦；悬停输入文本区不点亮眼睛底板。
         let eye_key = password_eye_node(node);
         assert_eq!(eye_key, reveal_button_node(node));
         assert_ne!(eye_key, node);
         assert_eq!(out_hidden.primitives[3], out_box_hover.primitives[3]);
 
-        // 已清除手绘圆环/瞳孔，迁入统一 IconDrawCommand（恒定 4 图元/3 载荷 EyeBlink + 双通道绑定）。
         assert_eq!(out_hidden.icons.len(), 1);
         assert_eq!(
             out_hidden.icons[0].source,
@@ -804,7 +742,6 @@ mod tests {
             .expect("revealed password eye must bind motion slot");
         assert_eq!(binding_revealed.state_target, Some(1.0));
 
-        // 禁用态强制降级 M0 静默。
         let out_disabled = emit_password_box(
             node,
             &desc().disabled(true),
@@ -833,7 +770,6 @@ mod tests {
         let mut blink = IconMotionState::new(password_eye_blink_spec());
         let mut slash = IconMotionState::new(password_eye_slash_spec());
 
-        // 通道 1：指针进入眼睛子热区，经 Micro(24ms) 防抖后开始眨眼。
         let pending = blink.handle_event(
             IconMotionEvent::HoverEnter,
             t0,
@@ -852,7 +788,6 @@ mod tests {
         assert!(playing.is_animating);
         assert!(matches!(blink.phase(), IconMotionPhase::Playing { .. }));
 
-        // 点击切换 revealed：StateChange(P3) 立即抢占进行中眨眼(P1)并平滑绘制斜杠(Movement, Medium 180ms)。
         let t_click = t0 + Duration::from_millis(50);
         let preempted = blink.handle_event(
             IconMotionEvent::StateChange { target: 1.0 },
@@ -878,7 +813,6 @@ mod tests {
         );
         assert!(slash_mid.progress > 0.0 && slash_mid.progress < 1.0);
 
-        // reduced_motion：眨眼静默，斜杠直接瞬切终态。
         let reduced = MotionPolicy::reduced();
         let mut blink_r = IconMotionState::new(password_eye_blink_spec());
         let br = blink_r.handle_event(
@@ -957,7 +891,6 @@ mod tests {
         let d = desc();
         let state = PasswordBoxState::with_text("abc");
         let out = emit_password_box(1, &d, &state, ControlState::default(), &mut []);
-        // 0=bg+border, 1=bottom_stroke, 2=focus_underline, 3=eye_bg。
         assert_eq!(out.primitives.len(), 4);
         let bg = &out.primitives[0];
         assert_eq!(bg.local_pos, [d.rect.origin.x, d.rect.origin.y]);
@@ -971,7 +904,6 @@ mod tests {
         assert_eq!(bg.border_width(), 1.0);
         assert_eq!(bg.depth_u16(), d.z);
 
-        // 底边强描边保留 ADR-0128 残差透明度 0.92 且位于背景之上。
         let bottom = &out.primitives[1];
         assert_eq!(bottom.depth_u16(), d.z + 1);
         assert!((bottom.opacity() - 0.92).abs() < 0.01);

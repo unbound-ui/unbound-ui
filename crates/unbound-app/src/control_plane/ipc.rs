@@ -1,11 +1,3 @@
-//! 跨平台本地无端口 IPC 传输层（Unix Domain Socket / Windows Named Pipe）。
-//!
-//! 默认用于控制面网关与同机 CLI/MCP 客户端之间的私密通信，不监听任何 TCP 端口：
-//! - Unix：基于 `std::os::unix::net::{UnixListener, UnixStream}`，目录 `0700`、socket 文件 `0600`，
-//!   遵守 `sun_path` 长度上限并在 `Drop` 时自动删除 `.sock` 文件；
-//! - Windows：基于最小 Win32 Named Pipe FFI（零额外依赖），使用当前所有者独占 SDDL
-//!   （`"D:P(A;;GA;;;OW)"`）保护管道端点，并支持关闭时安全唤醒阻塞中的 `ConnectNamedPipe`。
-
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -42,7 +34,6 @@ mod imp {
     use super::sanitize_app_name;
     use crate::control_plane::discovery::ensure_private_dir;
 
-    /// Unix `sockaddr_un.sun_path` 安全上限（macOS 为 104 字节，Linux 为 108 字节，保守留余量至 96 字节）。
     const MAX_UNIX_SOCKET_PATH_BYTES: usize = 96;
 
     fn fnv1a_64(bytes: &[u8]) -> u64 {
@@ -409,7 +400,6 @@ mod imp {
         let pipe_mode =
             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
 
-        // 构造受保护且仅允许当前所有者访问的 DACL；转换失败时 fail-closed 返回错误，绝不回退 NULL。
         let sddl = encode_wide("D:P(A;;GA;;;OW)");
         let mut sd: *mut c_void = ptr::null_mut();
         // SAFETY: 传入以 NUL 结尾的 UTF-16 SDDL 字符串与有效输出指针。
@@ -535,7 +525,6 @@ mod imp {
                         err,
                         ERROR_NO_DATA | ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED
                     ) {
-                        // 客户端在握手完成前已断开，丢弃当前实例并继续等待下一实例。
                         drop(handle);
                         continue;
                     }
@@ -546,7 +535,6 @@ mod imp {
                 if shutdown.load(Ordering::Relaxed) {
                     return Ok(None);
                 }
-                // 在移交已连接句柄前预先创建下一监听实例，保证内核中该命名管道实例数永不归零。
                 if let Ok(next_handle) = create_pipe_instance(&self.wide_name, false) {
                     let mut guard = self
                         .pending
@@ -646,13 +634,11 @@ mod imp {
     pub(super) fn cleanup_stale_ipc_endpoint(_endpoint: &str) {}
 }
 
-/// 跨平台本地无端口 IPC 字节流。
 pub struct IpcStream {
     inner: imp::StreamInner,
 }
 
 impl IpcStream {
-    /// 设置流读取超时时间（Windows 同步命名管道为无操作）。
     pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         self.inner.set_read_timeout(timeout)
     }
@@ -674,56 +660,47 @@ impl Write for IpcStream {
     }
 }
 
-/// 跨平台本地无端口 IPC 监听器。
 pub struct IpcListener {
     inner: imp::ListenerInner,
 }
 
 impl IpcListener {
-    /// 绑定并创建本地 IPC 监听端点。
     pub fn bind(endpoint: &str) -> io::Result<Self> {
         Ok(Self {
             inner: imp::ListenerInner::bind(endpoint)?,
         })
     }
 
-    /// 返回当前绑定的 IPC 端点字符串。
     #[must_use]
     pub fn endpoint(&self) -> &str {
         self.inner.endpoint()
     }
 
-    /// 等待下一条客户端连接；当 `shutdown` 置为 `true` 时返回 `Ok(None)`。
     pub fn accept(&self, shutdown: &AtomicBool) -> io::Result<Option<IpcStream>> {
         self.inner
             .accept(shutdown)
             .map(|opt| opt.map(|inner| IpcStream { inner }))
     }
 
-    /// 在 `shutdown` 置为 `true` 后唤醒阻塞中的 `accept` 循环。
     pub fn wake_for_shutdown(&self) {
         self.inner.wake_for_shutdown();
     }
 }
 
-/// 构造当前平台对应的本地无端口 IPC 端点名称/路径。
 #[must_use]
 pub fn build_ipc_endpoint(runtime_dir: &Path, app_name: &str, pid: u32) -> String {
     imp::build_ipc_endpoint(runtime_dir, app_name, pid)
 }
 
-/// 连接到指定的本地无端口 IPC 端点。
 pub fn connect_ipc(endpoint: &str, timeout: Duration) -> io::Result<IpcStream> {
     imp::connect_ipc(endpoint, timeout).map(|inner| IpcStream { inner })
 }
 
-/// 轻量探测本地 IPC 端点是否仍然可达。
 #[must_use]
 pub fn is_ipc_endpoint_reachable(endpoint: &str) -> bool {
     imp::is_ipc_endpoint_reachable(endpoint)
 }
 
-/// 清理已失效进程的陈旧本地 IPC 端点（Unix 下删除遗留 `.sock` 文件，Windows 下为空操作）。
 pub fn cleanup_stale_ipc_endpoint(endpoint: &str) {
     imp::cleanup_stale_ipc_endpoint(endpoint);
 }
@@ -772,7 +749,6 @@ mod windows_tests {
                 if stream.write_all(response).is_ok() {
                     let _ = stream.flush();
                 }
-                // 服务端写完立即 drop，验证不会触发客户端 ERROR_PIPE_NOT_CONNECTED (233)。
                 drop(stream);
             }
         })
@@ -783,7 +759,6 @@ mod windows_tests {
         let endpoint = unique_test_pipe("roundtrip");
         let listener = Arc::new(IpcListener::bind(&endpoint).expect("bind named pipe"));
         let shutdown = Arc::new(AtomicBool::new(false));
-        // 构造大于 64 KiB 管道缓冲区的大包载荷（192 KiB）。
         let large_payload: Arc<Vec<u8>> =
             Arc::new((0..(192 * 1024)).map(|idx| (idx % 251) as u8).collect());
 
@@ -793,7 +768,6 @@ mod windows_tests {
             Arc::clone(&large_payload),
         );
 
-        // 1. 小包往返 + read_to_end 验证标准 EOF。
         {
             let mut client = connect_ipc(&endpoint, Duration::from_secs(5)).expect("connect small");
             client.write_all(b"hello-small\n").expect("write small");
@@ -803,7 +777,6 @@ mod windows_tests {
             assert_eq!(resp, b"hello-small");
         }
 
-        // 2. 大于 64 KiB 管道缓冲区的大包往返 + read_to_end 验证无截断与无 os error 233。
         {
             let mut client = connect_ipc(&endpoint, Duration::from_secs(5)).expect("connect large");
             client.write_all(b"large\n").expect("write large");
@@ -814,7 +787,6 @@ mod windows_tests {
             assert_eq!(resp, *large_payload);
         }
 
-        // 3. 连续多次 connect_ipc -> read_to_end 回归验证（交替小包与大包）。
         for round in 0..8 {
             let mut client =
                 connect_ipc(&endpoint, Duration::from_secs(5)).expect("connect sequential");

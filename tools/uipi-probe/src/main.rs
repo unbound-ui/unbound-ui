@@ -1,10 +1,3 @@
-//! Windows L4 双进程 UIPI 自动化跨权限拖拽探针（ADR-0052 / #409）。
-//!
-//! 在 Windows 交互式真机桌面上自动配对 Medium IL 与 High IL 进程，
-//! 覆盖四条核心跨权限路径，并通过目标宿主的 `<app> ctl drag status`
-//! 与 `<app> ctl screenshot` 自动落盘结构化诊断与截图证据；
-//! 在非 Windows 平台或无交互桌面的 CI 环境中显式打印跳过原因并安全退出。
-
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,22 +5,16 @@ use std::process::{Command, ExitCode};
 
 use serde::{Deserialize, Serialize};
 
-/// L4 跨权限 UIPI 验收矩阵的四条核心路径。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum UipiScenario {
-    /// Medium IL -> Medium IL 原生 OLE 互拖。
     MediumToMediumOle,
-    /// High IL -> Medium IL COM Low Mandatory Label 外拖。
     HighToMediumComLowIl,
-    /// Medium IL -> High IL 提权放行 WM_DROPFILES 拖入。
     MediumToHighWmDropFiles,
-    /// Medium IL -> High IL 外拖被 UIPI 拦截时 DragFeedbackHud 明确显示禁止原因。
     MediumToHighUipiRejectHud,
 }
 
 impl UipiScenario {
-    /// 返回全量 4 条核心跨权限路径（按固定验收顺序）。
     #[must_use]
     pub const fn all() -> [Self; 4] {
         [
@@ -38,7 +25,6 @@ impl UipiScenario {
         ]
     }
 
-    /// 返回场景稳定英文标识（用于命令行与证据文件命名）。
     #[must_use]
     pub const fn slug(self) -> &'static str {
         match self {
@@ -49,7 +35,6 @@ impl UipiScenario {
         }
     }
 
-    /// 返回源进程与目标进程的期望完整性级别（source_il, target_il）。
     #[must_use]
     pub const fn integrity_pair(self) -> (&'static str, &'static str) {
         match self {
@@ -59,7 +44,6 @@ impl UipiScenario {
         }
     }
 
-    /// 解析命令行场景筛选标识。
     pub fn parse_filter(raw: &str) -> Result<Vec<Self>, String> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "all" => Ok(Self::all().to_vec()),
@@ -78,18 +62,12 @@ impl UipiScenario {
     }
 }
 
-/// 命令行运行配置。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProbeConfig {
-    /// 目标宿主二进制路径；缺省时回退到框架 `04_docking_ide_workspace` 展台示例。
     pub target_bin: Option<PathBuf>,
-    /// 截图与诊断 JSON 归档目录。
     pub out_dir: PathBuf,
-    /// 待运行的跨权限场景列表。
     pub scenarios: Vec<UipiScenario>,
-    /// 仅校验环境与输出执行计划，不启动真实进程。
     pub dry_run: bool,
-    /// 若环境不满足交互式 Windows 桌面条件，是否视为失败而非跳过。
     pub require_interactive: bool,
 }
 
@@ -105,7 +83,6 @@ impl Default for ProbeConfig {
     }
 }
 
-/// 解析命令行参数。
 pub fn parse_args<I, S>(args: I) -> Result<ProbeConfig, String>
 where
     I: IntoIterator<Item = S>,
@@ -158,17 +135,13 @@ where
     Ok(cfg)
 }
 
-/// 运行环境交互桌面判定结果。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "kebab-case")]
 pub enum DesktopEnvironmentCheck {
-    /// 满足 Windows 交互式真机桌面运行条件。
     Ready,
-    /// 不满足条件，需显式跳过（附原因）。
     Skip { reason: String },
 }
 
-/// 检测当前进程是否位于可运行 L4 UIPI 探针的交互式 Windows 桌面会话。
 #[must_use]
 pub fn detect_desktop_environment(
     is_windows: bool,
@@ -200,39 +173,25 @@ pub fn detect_desktop_environment(
     DesktopEnvironmentCheck::Ready
 }
 
-/// 单条 UIPI 场景的执行状态与证据归档记录。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UipiScenarioRecord {
-    /// 场景标识。
     pub scenario: UipiScenario,
-    /// 场景短名。
     pub slug: String,
-    /// 源进程完整性级别。
     pub source_il: String,
-    /// 目标进程完整性级别。
     pub target_il: String,
-    /// 执行状态（`passed` / `skipped` / `dry-run` / `failed`）。
     pub outcome: String,
-    /// 结构化诊断 JSON 归档文件名（若已采集）。
     pub diagnostics_file: Option<String>,
-    /// 截图 PNG 归档文件名（若已采集）。
     pub screenshot_file: Option<String>,
-    /// 补充说明或失败原因。
     pub detail: String,
 }
 
-/// 完整 L4 UIPI 探针报告（序列化至 `report.json`）。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UipiProbeReport {
-    /// 目标宿主标识。
     pub target_host: String,
-    /// 环境判定结果。
     pub environment: DesktopEnvironmentCheck,
-    /// 各场景执行与证据记录。
     pub records: Vec<UipiScenarioRecord>,
 }
 
-/// 构造指向目标宿主的 `ctl` 命令参数序列（用于 `drag status --json` 或 `screenshot`）。
 #[must_use]
 pub fn build_ctl_command_args(subcommand: &[&str]) -> Vec<String> {
     let mut args = Vec::with_capacity(subcommand.len() + 1);
@@ -243,7 +202,6 @@ pub fn build_ctl_command_args(subcommand: &[&str]) -> Vec<String> {
     args
 }
 
-/// 通过目标宿主的 `<target> ctl` 采集当前拖拽诊断 JSON 与桌面截图。
 fn collect_ctl_evidence(
     target_bin: &Path,
     out_dir: &Path,
@@ -293,7 +251,6 @@ fn collect_ctl_evidence(
     Ok((diag_name, shot_name))
 }
 
-/// 生成并写出探针验收报告。
 pub fn execute_probe(
     cfg: &ProbeConfig,
     env_check: DesktopEnvironmentCheck,

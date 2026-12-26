@@ -1,7 +1,3 @@
-//! 附着卡片阴影容器（`AttachedShadow`）。
-//!
-//! 对齐 Windows Community Toolkit 8.2 `Shadow` / `AttachedCardShadow`：
-//! 为内部悬浮卡片提供可配置模糊半径与圆角的阴影承载层，并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,32 +10,21 @@ use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 默认阴影卡片圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const DEFAULT_CORNER_RADIUS: f32 = 8.0;
-/// 卡片相对外框的留白（确保阴影柔和扩散不被裁切）。
 const SHADOW_INSET: f32 = 10.0;
-/// 内容标签字号（逻辑像素）。
 const LABEL_FONT_SIZE: f32 = 13.0;
 
-/// 附着卡片阴影容器的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct AttachedShadowDesc {
-    /// 容器外框矩形。
     pub rect: Rect,
-    /// 附着阴影模糊半径（逻辑像素）。
     pub blur_radius: f32,
-    /// 内部卡片圆角半径（规范化到 `0.0 / 4.0 / 8.0`）。
     pub corner_radius: f32,
-    /// 悬浮卡片内展示文本。
     pub content_label: String,
-    /// 无障碍名称。
     pub label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl AttachedShadowDesc {
-    /// 创建附着卡片阴影容器描述符。
     #[must_use]
     pub fn new(rect: Rect, content_label: impl Into<String>) -> Self {
         Self {
@@ -52,28 +37,24 @@ impl AttachedShadowDesc {
         }
     }
 
-    /// 设置阴影模糊半径。
     #[must_use]
     pub const fn with_blur_radius(mut self, blur_radius: f32) -> Self {
         self.blur_radius = blur_radius;
         self
     }
 
-    /// 设置卡片圆角半径。
     #[must_use]
     pub const fn with_corner_radius(mut self, corner_radius: f32) -> Self {
         self.corner_radius = corner_radius;
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 计算内部悬浮卡片矩形。
     #[must_use]
     pub fn card_rect(&self) -> Rect {
         Rect::new(
@@ -84,7 +65,6 @@ impl AttachedShadowDesc {
         )
     }
 
-    /// 将圆角半径吸附到允许的离散阶梯（`0.0 / 4.0 / 8.0`）。
     #[must_use]
     pub fn snapped_corner_radius(&self) -> f32 {
         if self.corner_radius <= 2.0 {
@@ -96,7 +76,6 @@ impl AttachedShadowDesc {
         }
     }
 
-    /// 与 WCT 8.2 `AttachedCardShadow` 对齐的默认样例描述符。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "Elevated Card")
@@ -105,12 +84,10 @@ impl AttachedShadowDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射附着卡片阴影容器图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_attached_shadow(
     node: u64,
@@ -120,7 +97,6 @@ pub fn emit_attached_shadow(
     emit_attached_shadow_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射附着卡片阴影容器图元，并通过外部字形塑形回调绘制卡片标签。
 #[must_use]
 pub fn emit_attached_shadow_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

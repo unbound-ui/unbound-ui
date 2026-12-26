@@ -1,14 +1,3 @@
-//! 声明式对称可折叠分栏与侧栏的几何计算与运行时托管状态（ADR-0037、ADR-0107、ADR-0110、ADR-0129）。
-//!
-//! - 几何层 [`compute_collapsible_split_geometry`] 对称支持 [`SplitSide::First`]（左/上）与
-//!   [`SplitSide::Second`]（右/下，内层定宽且 `inner_axial_offset = 0.0` 贴紧分隔条裁切展开）以及
-//!   `collapsed_extent: f32`（`0.0` 全收起延迟卸载或 `> 0.0` 紧凑图标条平滑插值）；
-//! - 运行态 [`CollapsiblePaneRuntimeState`] 由 [`crate::WidgetStateStore`] 与 [`crate::AppRuntime`]
-//!   自动托管：按 [`MotionPolicy`]（[`MotionCategory::Movement`]）每帧步进、遵循 ADR-0107 精确收敛帧停表、
-//!   配合 [`crate::ScopedFreeze`] 在后台切页时自动吸附终态、并在指针拖拽分隔条时由运行时内聚抢占；
-//! - 同步提供非分栏通用侧栏几何 [`compute_collapsible_side_pane_geometry`]（支持 `Push | Overlay`）与
-//!   [`step_tree_view_animations_dirty`] 树形动画与加载门控统一驱动入口。
-
 use std::fmt;
 use std::sync::Arc;
 
@@ -23,86 +12,60 @@ use unbound_workspace::SplitOrientation;
 use crate::DirtyFlags;
 use crate::presence::{GhostSnapshotPayload, OrientationCrossFadeState};
 
-/// 分栏第一个面板（或过渡期外层裁切槽位）节点键掩码（与 `ViewBuilder::split_pane_with` 保持一致）。
 const SPLIT_FIRST_KEY_MASK: u64 = 0x5350_4C54_5F31u64;
 
-/// 分栏分隔条占位节点键掩码（与 `ViewBuilder::split_pane_with` 保持一致）。
 const SPLIT_SPACER_KEY_MASK: u64 = 0x5350_4C54_5F47u64;
 
-/// 分栏第二个面板节点键掩码（与 `ViewBuilder::split_pane_with` 保持一致）。
 const SPLIT_SECOND_KEY_MASK: u64 = 0x5350_4C54_5F32u64;
 
-/// 可折叠分栏过渡期内层固定目标尺寸容器节点键掩码。
 const SPLIT_INNER_KEY_MASK: u64 = 0x5350_4C54_5F49u64;
 
-/// 可折叠侧栏外层裁切槽位节点键掩码。
 const SIDE_PANE_SLOT_KEY_MASK: u64 = 0x5349_4445_5F53u64;
 
-/// 可折叠侧栏内层固定目标尺寸容器节点键掩码。
 const SIDE_PANE_INNER_KEY_MASK: u64 = 0x5349_4445_5F49u64;
 
-/// 过渡期起始轻度不透明度下限（全收起模式 `collapsed_extent == 0.0` 下与展开态 `1.0` 平滑插值）。
 const TRANSITION_MIN_OPACITY: f32 = 0.65;
 
-/// 判定已到达展开/折叠静息终态的进度容差。
 const SETTLED_EPSILON: f32 = 1e-5;
 
-/// 派生可折叠分栏第一个面板（或过渡期外层裁切槽位）节点键。
 #[must_use]
 pub const fn collapsible_split_first_key(key: u64) -> u64 {
     key ^ SPLIT_FIRST_KEY_MASK
 }
 
-/// 派生可折叠分栏分隔条占位节点键。
 #[must_use]
 pub const fn collapsible_split_spacer_key(key: u64) -> u64 {
     key ^ SPLIT_SPACER_KEY_MASK
 }
 
-/// 派生可折叠分栏第二个面板（或过渡期外层裁切槽位）节点键。
 #[must_use]
 pub const fn collapsible_split_second_key(key: u64) -> u64 {
     key ^ SPLIT_SECOND_KEY_MASK
 }
 
-/// 派生可折叠分栏过渡期内层固定目标尺寸容器节点键。
 #[must_use]
 pub const fn collapsible_split_inner_key(key: u64) -> u64 {
     key ^ SPLIT_INNER_KEY_MASK
 }
 
-/// 派生可折叠侧栏外层裁切槽位节点键。
 #[must_use]
 pub const fn collapsible_side_pane_slot_key(key: u64) -> u64 {
     key ^ SIDE_PANE_SLOT_KEY_MASK
 }
 
-/// 派生可折叠侧栏内层固定目标尺寸容器节点键。
 #[must_use]
 pub const fn collapsible_side_pane_inner_key(key: u64) -> u64 {
     key ^ SIDE_PANE_INNER_KEY_MASK
 }
 
-/// 可折叠面板动画收敛回调：当面板从活跃过渡抵达终态的精确收敛帧触发一次，参数为终态 `open`。
 pub type CollapsiblePaneSettledCallback = Arc<dyn Fn(bool) + Send + Sync>;
 
-/// 声明式可折叠面板（分栏/侧栏）配置选项。
 #[derive(Clone, Default)]
 pub struct CollapsiblePaneOptions {
-    /// 首次挂载且初始 `open == true` 时是否播放 `Appear`（220 ms `Decelerate`）入场动画。
-    ///
-    /// 默认 `false`：直接处于静息态，确保会话恢复或切换标签页时零帧就位不误播入场。
     pub appear_on_mount: bool,
-    /// 完全折叠时的保留主轴尺寸（逻辑像素）。
-    ///
-    /// - `0.0`（默认）：完全收起，关闭当帧即卸载真实子树并经只读 Ghost 完成退场；
-    /// - `> 0.0`：折叠为紧凑图标条，始终保持挂载并在 `[collapsed_extent, target_extent]` 之间平滑插值。
     pub collapsed_extent: f32,
-    /// 退场只读 Ghost 快照策略（默认 [`GhostPolicy::Snapshot`]）。
     pub ghost_policy: GhostPolicy,
-    /// 是否包含外部纹理/媒体/3D/自定义绘制视口（为 `true` 时将默认 `Snapshot` 安全降级至 `ShellPlaceholder`）。
     pub external_viewport: bool,
-    /// 可选单次收敛回调：仅在面板从活跃过渡抵达终态的精确收敛帧触发一次。
     pub on_settled: Option<CollapsiblePaneSettledCallback>,
 }
 
@@ -119,41 +82,35 @@ impl fmt::Debug for CollapsiblePaneOptions {
 }
 
 impl CollapsiblePaneOptions {
-    /// 创建默认选项（`appear_on_mount = false`、`collapsed_extent = 0.0`、无回调）。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 设置首次挂载展开时是否播放 `Appear` 入场动画。
     #[must_use]
     pub const fn with_appear_on_mount(mut self, appear_on_mount: bool) -> Self {
         self.appear_on_mount = appear_on_mount;
         self
     }
 
-    /// 设置完全折叠时的保留主轴尺寸（逻辑像素；非有限值或负值归零）。
     #[must_use]
     pub fn with_collapsed_extent(mut self, collapsed_extent: f32) -> Self {
         self.collapsed_extent = sanitize_non_negative(collapsed_extent);
         self
     }
 
-    /// 显式设置退场只读 Ghost 策略。
     #[must_use]
     pub const fn with_ghost_policy(mut self, ghost_policy: GhostPolicy) -> Self {
         self.ghost_policy = ghost_policy;
         self
     }
 
-    /// 标记面板包含外部纹理/媒体/3D/自定义绘制视口（自动将 `Snapshot` 降级为 `ShellPlaceholder`）。
     #[must_use]
     pub const fn with_external_viewport(mut self, external_viewport: bool) -> Self {
         self.external_viewport = external_viewport;
         self
     }
 
-    /// 解析最终生效的退场 Ghost 策略。
     #[must_use]
     pub const fn effective_ghost_policy(&self) -> GhostPolicy {
         if self.external_viewport && matches!(self.ghost_policy, GhostPolicy::Snapshot) {
@@ -163,7 +120,6 @@ impl CollapsiblePaneOptions {
         }
     }
 
-    /// 注册动画收敛事件回调（仅在活跃过渡抵达终态的精确收敛帧触发一次）。
     #[must_use]
     pub fn with_on_settled(mut self, callback: impl Fn(bool) + Send + Sync + 'static) -> Self {
         self.on_settled = Some(Arc::new(callback));
@@ -171,22 +127,16 @@ impl CollapsiblePaneOptions {
     }
 }
 
-/// 非分栏可折叠侧栏（[`crate::ViewBuilder::collapsible_side_pane`]）的布局模式。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum CollapsiblePaneMode {
-    /// 推挤模式：作为常规流式子节点占据外层裁切槽位尺寸，平滑推挤同级主内容区。
     #[default]
     Push,
-    /// 覆盖模式：绝对定位贴边裁切槽位覆盖在主内容区上方，不触发主内容区推挤重排。
     Overlay,
 }
 
-/// 可折叠分栏几何计算配置。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CollapsibleSplitConfig {
-    /// 可折叠一侧（[`SplitSide::First`] = 左/上，[`SplitSide::Second`] = 右/下）。
     pub side: SplitSide,
-    /// 完全折叠时的保留主轴尺寸（逻辑像素，`0.0` 表示全收起卸载，`> 0.0` 表示紧凑图标条）。
     pub collapsed_extent: f32,
 }
 
@@ -200,7 +150,6 @@ impl Default for CollapsibleSplitConfig {
 }
 
 impl CollapsibleSplitConfig {
-    /// 构造指定折叠侧的默认配置（`collapsed_extent = 0.0`）。
     #[must_use]
     pub const fn new(side: SplitSide) -> Self {
         Self {
@@ -209,7 +158,6 @@ impl CollapsibleSplitConfig {
         }
     }
 
-    /// 设置完全折叠时的保留主轴尺寸（逻辑像素）。
     #[must_use]
     pub fn with_collapsed_extent(mut self, collapsed_extent: f32) -> Self {
         self.collapsed_extent = sanitize_non_negative(collapsed_extent);
@@ -217,49 +165,25 @@ impl CollapsibleSplitConfig {
     }
 }
 
-/// 可折叠分栏在当前动画进度下的对称几何与视觉参数快照（逻辑像素）。
-///
-/// 同时供声明式 [`crate::ViewBuilder::collapsible_split_pane`] 与自绘宿主消费，
-/// 确保 `SplitSide::First` 与 `SplitSide::Second` 在过渡态与展开静息态 `SplitPane` 几何
-/// 1:1 衔接、零像素跳变。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CollapsibleSplitGeometry {
-    /// 本分栏执行折叠的一侧。
     pub side: SplitSide,
-    /// 可折叠一侧面板是否应挂载内容（仅在 `collapsed_extent == 0.0` 且收敛至 `0.0` 时为 `false`）。
     pub mount_collapsible: bool,
-    /// 第一个面板是否应挂载内容。
     pub mount_first: bool,
-    /// 第二个面板是否应挂载内容。
     pub mount_second: bool,
-    /// 当前是否处于过渡动画态（需要走外层裁切槽位 + 内层定宽路径）。
     pub transitioning: bool,
-    /// 当前归一化展开进度（`0.0..=1.0`）。
     pub progress: f32,
-    /// 可折叠面板在完全展开态（`progress == 1.0`）下的目标主轴尺寸（像素）。
     pub target_extent: f32,
-    /// 完全折叠态保留的主轴尺寸（已钳制至 `[0.0, target_extent]`，像素）。
     pub collapsed_extent: f32,
-    /// 外层裁切槽位当前主轴尺寸（`lerp(collapsed_extent, target_extent, progress)`，像素）。
     pub slot_extent: f32,
-    /// 内层固定目标尺寸容器沿主轴的 GPU 位移（像素）。
-    ///
-    /// - `SplitSide::First` 且 `collapsed_extent == 0.0`：`-target_extent * (1.0 - progress)`，
-    ///   使面板右/下缘紧贴分隔条滑入/滑出；
-    /// - `SplitSide::Second` 或 `collapsed_extent > 0.0`：恒为 `0.0`，使内层紧贴分隔条或前缘零回流裁切展开。
     pub inner_axial_offset: f32,
-    /// 过渡期内层面板轻度不透明度（全收起过渡期 `[0.65, 1.0]`；紧凑模式或静息态为 `1.0`）。
     pub pane_opacity: f32,
-    /// 第一个面板矩形（`side == First` 时为外层裁切槽位，`side == Second` 时为 Push 主内容区）。
     pub first_slot_rect: Rect,
-    /// 紧贴外层槽位边缘的分隔条矩形（展开静息态精确等于 `SplitLayout::gutter`）。
     pub gutter_rect: Rect,
-    /// 第二个面板矩形（`side == First` 时为 Push 主内容区，`side == Second` 时为外层裁切槽位）。
     pub second_rect: Rect,
 }
 
 impl CollapsibleSplitGeometry {
-    /// 返回可折叠一侧的槽位矩形。
     #[must_use]
     pub const fn collapsible_slot_rect(&self) -> Rect {
         match self.side {
@@ -268,7 +192,6 @@ impl CollapsibleSplitGeometry {
         }
     }
 
-    /// 返回被 Push 推挤的主内容区矩形。
     #[must_use]
     pub const fn main_rect(&self) -> Rect {
         match self.side {
@@ -278,18 +201,6 @@ impl CollapsibleSplitGeometry {
     }
 }
 
-/// 根据分栏描述符、当前有效展开比例、[`CollapsiblePaneAnimator`] 与 [`CollapsibleSplitConfig`]
-/// 计算对称可折叠分栏几何快照。
-///
-/// - **全收起卸载（`collapsed_extent == 0.0 && !animator.should_mount_content()`）**：
-///   `mount_collapsible = false`，主内容区占满整个 `desc.rect`，分隔条与折叠槽位归零；
-/// - **展开静息态（`!animator.is_animating() && progress >= 1.0 - 1e-5`）**：
-///   `transitioning = false`，`first_slot_rect`、`gutter_rect`、`second_rect` 与静态 `SplitPaneState::layout`
-///   逐像素一致（无论 `First` 还是 `Second`）；
-/// - **过渡期与紧凑折叠态**：
-///   外层槽位主轴尺寸为 `collapsed_extent + (target_extent - collapsed_extent) * progress`，
-///   内层保持 `target_extent` 定长避免内部文本/列表回流，`SplitSide::Second` 恒置 `inner_axial_offset = 0.0`
-///   使内容左/上缘紧贴分隔条裁切展开。
 #[must_use]
 pub fn compute_collapsible_split_geometry(
     desc: &SplitPaneDesc,
@@ -480,30 +391,19 @@ pub fn compute_collapsible_split_geometry(
     }
 }
 
-/// 非分栏可折叠侧栏在当前动画进度下的几何参数快照（逻辑像素）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CollapsibleSidePaneGeometry {
-    /// 侧栏贴靠边缘。
     pub side: DrawerSide,
-    /// 是否应挂载侧栏内容。
     pub mount_content: bool,
-    /// 是否处于活跃过渡态。
     pub transitioning: bool,
-    /// 归一化展开进度（`0.0..=1.0`）。
     pub progress: f32,
-    /// 完全展开时的目标主轴尺寸（像素）。
     pub target_extent: f32,
-    /// 折叠态保留主轴尺寸（像素）。
     pub collapsed_extent: f32,
-    /// 外层裁切槽位当前主轴尺寸（像素）。
     pub slot_extent: f32,
-    /// 内层固定目标尺寸容器沿主轴的 GPU 位移（像素）。
     pub inner_axial_offset: f32,
-    /// 面板不透明度（`[0.65, 1.0]`）。
     pub pane_opacity: f32,
 }
 
-/// 计算非分栏通用可折叠侧栏的当前帧几何参数。
 #[must_use]
 pub fn compute_collapsible_side_pane_geometry(
     side: DrawerSide,
@@ -574,28 +474,13 @@ pub fn compute_collapsible_side_pane_geometry(
     }
 }
 
-/// 单帧步进 [`CollapsiblePaneRuntimeState`] 的结果快照。
 pub struct CollapsiblePaneStepOutcome {
-    /// 本帧是否产生可见几何/视觉变化（含精确收敛帧）。
     pub changed: bool,
-    /// 本帧是否需要触发 Taffy 布局重算（仅精确收敛帧或需对齐几何时为 `true`，过渡中间帧保持 `Tier1ZeroLayout`）。
     pub needs_layout: bool,
-    /// 收敛后是否仍需后续帧继续步进。
     pub still_animating: bool,
-    /// 若本帧为精确收敛帧，携带终态 `open` 与待触发的收敛回调。
     pub settled: Option<(bool, Option<CollapsiblePaneSettledCallback>)>,
 }
 
-/// 由 [`crate::WidgetStateStore`] 与 [`crate::AppRuntime`] 全自动托管的可折叠面板运行态。
-///
-/// 零持久化纯内存瞬态（遵循 ADR-0048 / ADR-0107 / ADR-0110 / ADR-0161）：
-/// - 首次挂载按 `options.appear_on_mount` 决定是否触发 220 ms `Appear`，否则静息直达；
-/// - 声明态 `open` 从 `true` 翻转为 `false` 且 `collapsed_extent == 0.0` 时，**当帧立即卸载真实子树**
-///   并释放 `HitRegion`/焦点，非抑制态改以只读 Ghost 快照完成退场（同键重开沿当前进度平滑反相）；
-/// - 方向切换（`Vertical ↔ Horizontal`）走只读 Ghost 交叉淡出（`scale_x = scale_y = 1.0`），
-///   与开合切换同帧并发时抢占合并为方向切换，杜绝双状态机叠加；
-/// - Push 过渡中间帧仅置 `DirtyFlags::PAINT`（`Tier1ZeroLayout`），收敛帧补 1 次布局对齐；
-/// - 配合 `ScopedFreeze` 在后台切页时自动吸附终态、并在指针拖拽分隔条时由运行时内聚抢占。
 pub struct CollapsiblePaneRuntimeState {
     animator: CollapsiblePaneAnimator,
     ghost_exit: PresenceMotion,
@@ -657,9 +542,6 @@ impl fmt::Debug for CollapsiblePaneRuntimeState {
 }
 
 impl CollapsiblePaneRuntimeState {
-    /// 根据声明式 `open` 与 [`CollapsiblePaneOptions`] 同步运行态（兼容旧调用方，无方向切换语义）。
-    ///
-    /// 若 `MotionPolicy` 要求 0ms 瞬切且本次同步触发了状态切换，则返回需立即触发的收敛回调与终态 `open`。
     pub fn sync_declarative(
         &mut self,
         open: bool,
@@ -676,7 +558,6 @@ impl CollapsiblePaneRuntimeState {
         )
     }
 
-    /// 记录上一帧对应分栏槽位的真实边界矩形与只读图元切片（供关闭退场与方向切换 CrossFade 复用）。
     pub fn record_slot_snapshot(
         &mut self,
         bounds: Rect,
@@ -692,7 +573,6 @@ impl CollapsiblePaneRuntimeState {
         }
     }
 
-    /// 记录上一帧槽位的只读图元及辅助载荷快照（供关闭退场与方向切换交叉淡出复用）。
     pub fn record_slot_snapshot_with_payloads(
         &mut self,
         bounds: Rect,
@@ -713,8 +593,6 @@ impl CollapsiblePaneRuntimeState {
         }
     }
 
-    /// 完整分栏同步入口：支持关闭当帧卸载 + 只读 Ghost 退场、同键反相重开、
-    /// 方向切换（`Vertical ↔ Horizontal`）Ghost 交叉淡出及并发抢占合并。
     pub fn sync_declarative_split(
         &mut self,
         open: bool,
@@ -749,7 +627,6 @@ impl CollapsiblePaneRuntimeState {
 
         let should_snap_move = policy.should_snap_for(MotionCategory::Movement, false);
 
-        // 并发方向切换 + 开合变化：抢占合并为方向切换交叉淡出，禁止双状态机叠加。
         if orientation_changed {
             self.last_open = Some(open);
             self.animator.snap_to(if open { 1.0 } else { 0.0 });
@@ -795,7 +672,6 @@ impl CollapsiblePaneRuntimeState {
             Some(prev_open) if prev_open != open => {
                 self.last_open = Some(open);
                 if open {
-                    // 同键在退场未收敛时重开：从当前 Ghost 退场进度平滑反相切回入场。
                     let reopen_from = if self.ghost_exit.is_active() {
                         let p = self.ghost_exit.raw_progress();
                         let _ = self.ghost_exit.reverse_to_enter(
@@ -823,7 +699,6 @@ impl CollapsiblePaneRuntimeState {
                     self.animator.set_expanded(true);
                     None
                 } else if self.collapsed_extent > 0.0 {
-                    // 紧凑图标条模式：保持挂载，平滑插值至 collapsed_extent。
                     self.ghost_exit.snap_to(false);
                     self.ghost_payload.clear();
                     if should_snap_move || suppression.suppresses_exit() {
@@ -834,8 +709,6 @@ impl CollapsiblePaneRuntimeState {
                     self.animator.set_expanded(false);
                     None
                 } else {
-                    // 全收起模式（ADR-0161）：关闭当帧立即卸载真实子树（animator 瞬切 0.0），
-                    // 非抑制态且策略允许时改以只读 Ghost 快照完成退场。
                     let start_progress = self.animator.progress().clamp(0.0, 1.0);
                     self.animator.snap_to(0.0);
                     if should_snap_move
@@ -902,10 +775,6 @@ impl CollapsiblePaneRuntimeState {
         }
     }
 
-    /// 在 `AppRuntime` 帧循环中推进 `dt` 秒。
-    ///
-    /// - 过渡中间帧仅请求 `DirtyFlags::PAINT`（`needs_layout = false`，`Tier1ZeroLayout`）；
-    /// - 精确收敛帧置 `needs_layout = true` 补 1 次布局对齐并触发单次 `on_settled` 回调。
     pub fn step(&mut self, dt: f32, policy: MotionPolicy) -> CollapsiblePaneStepOutcome {
         let was_transitioning = self.is_transitioning();
         if !was_transitioning {
@@ -967,7 +836,6 @@ impl CollapsiblePaneRuntimeState {
         }
     }
 
-    /// 供 `ScopedFreeze` 后台切页调用：立即吸附至当前目标终态，防止后台页空转。
     pub fn snap_to_target(&mut self) -> bool {
         if !self.is_transitioning() {
             return false;
@@ -985,7 +853,6 @@ impl CollapsiblePaneRuntimeState {
         true
     }
 
-    /// 供运行时分隔条拖拽抢占调用：若当前处于过渡态，立即吸附至 `1.0` 展开终态并返回 `true`。
     pub fn preempt_to_expanded(&mut self) -> bool {
         let progress = self.animator.progress();
         let in_transition = self.is_transitioning()
@@ -1002,13 +869,11 @@ impl CollapsiblePaneRuntimeState {
         true
     }
 
-    /// 只读访问底层纯值动画状态机。
     #[must_use]
     pub const fn animator(&self) -> &CollapsiblePaneAnimator {
         &self.animator
     }
 
-    /// 当前是否处于活跃展开/折叠/入场/Ghost退场/方向切换过渡中。
     #[must_use]
     pub const fn is_transitioning(&self) -> bool {
         self.animator.is_animating()
@@ -1016,31 +881,26 @@ impl CollapsiblePaneRuntimeState {
             || self.orientation_fade.is_active()
     }
 
-    /// 当前是否正在执行关闭后的只读 Ghost 退场动画。
     #[must_use]
     pub const fn is_ghost_exiting(&self) -> bool {
         self.ghost_exit.is_active()
     }
 
-    /// 当前是否正在执行方向切换（`Vertical ↔ Horizontal`）交叉淡出。
     #[must_use]
     pub const fn is_orientation_fading(&self) -> bool {
         self.orientation_fade.is_active()
     }
 
-    /// 只读访问当前方向切换交叉淡出状态。
     #[must_use]
     pub const fn orientation_fade(&self) -> &OrientationCrossFadeState {
         &self.orientation_fade
     }
 
-    /// 只读访问当前退场 Ghost 载荷。
     #[must_use]
     pub const fn ghost_payload(&self) -> &GhostSnapshotPayload {
         &self.ghost_payload
     }
 
-    /// 返回当前关闭退场 Ghost 的不透明度倍率（未在退场时为 `0.0`）。
     #[must_use]
     pub fn ghost_exit_opacity(&self, policy: MotionPolicy) -> f32 {
         if !self.ghost_exit.is_active() {
@@ -1056,7 +916,6 @@ impl CollapsiblePaneRuntimeState {
             .clamp(0.0, 1.0)
     }
 
-    /// 返回当前归一化展开进度（`0.0..=1.0`）。
     #[must_use]
     pub fn progress(&self) -> f32 {
         if self.ghost_exit.is_active() {
@@ -1066,25 +925,17 @@ impl CollapsiblePaneRuntimeState {
         }
     }
 
-    /// 返回当前生效的退场 Ghost 策略。
     #[must_use]
     pub const fn effective_ghost_policy(&self) -> GhostPolicy {
         self.effective_ghost_policy
     }
 
-    /// 最近一次同步或步进是否刚好抵达终态。
     #[must_use]
     pub const fn just_settled(&self) -> bool {
         self.just_settled
     }
 }
 
-/// 在 `AppEvent::FrameTick` 中统一推进 [`TreeViewState`] 的箭头旋转、子树展开/折叠过渡与节点级加载门控，
-/// 并按 ADR-0107 / ADR-0115 返回精确脏标。
-///
-/// - 活跃期及精确收敛帧仅返回 `DirtyFlags::PAINT`（绝不触发布局重算）；
-/// - `PendingDelay` 静默等待期与收敛帧之后的静息帧严格返回 `DirtyFlags::NONE`，
-///   离散唤醒时间由 [`TreeViewState::next_discrete_wake_ms`] 暴露，保障 0-FPS 零空转。
 #[must_use]
 pub fn step_tree_view_animations_dirty(
     state: &mut TreeViewState,
@@ -1126,12 +977,11 @@ mod tests {
     #[test]
     fn symmetric_second_side_horizontal_hugs_divider_with_zero_offset_and_zero_jump() {
         let desc = horiz_desc();
-        let ratio = 0.70; // First = 70% (695.8), Second = 30% (298.2)
+        let ratio = 0.70;
         let available = 1000.0 - 6.0;
         let expected_second = available * (1.0 - ratio);
         let cfg = CollapsibleSplitConfig::new(SplitSide::Second);
 
-        // 1. 折叠终态：Second 未挂载，First 占满 1000px。
         let collapsed = CollapsiblePaneAnimator::settled(0.0);
         let g0 = compute_collapsible_split_geometry(&desc, ratio, &collapsed, cfg);
         assert!(!g0.mount_collapsible);
@@ -1141,7 +991,6 @@ mod tests {
         assert!((g0.first_slot_rect.width() - 1000.0).abs() < 1e-3);
         assert!((g0.second_rect.width() - 0.0).abs() < 1e-3);
 
-        // 2. 过渡中途：Second 内层定宽、inner_axial_offset 恒为 0.0，分隔条紧贴 Second 左缘。
         let mut mid = CollapsiblePaneAnimator::settled(0.0);
         mid.expand();
         let _ = mid.step(0.09, MotionPolicy::normal());
@@ -1160,7 +1009,6 @@ mod tests {
                 < 1e-3
         );
 
-        // 3. 展开终态：与静态 SplitPane 1:1 零像素跳变。
         let expanded = CollapsiblePaneAnimator::settled(1.0);
         let g1 = compute_collapsible_split_geometry(&desc, ratio, &expanded, cfg);
         assert!(!g1.transitioning);
@@ -1174,7 +1022,7 @@ mod tests {
     #[test]
     fn symmetric_vertical_first_and_second_and_compact_collapsed_extent() {
         let desc = vert_desc();
-        let ratio = 0.75; // Bottom = 25% of 594 = 148.5
+        let ratio = 0.75;
         let cfg = CollapsibleSplitConfig::new(SplitSide::Second).with_collapsed_extent(48.0);
 
         let collapsed = CollapsiblePaneAnimator::settled(0.0);
@@ -1188,7 +1036,6 @@ mod tests {
         assert!((g0.second_rect.height() - 48.0).abs() < 1e-3);
         assert!((g0.first_slot_rect.height() - (600.0 - 6.0 - 48.0)).abs() < 1e-3);
 
-        // First 侧紧凑模式同样保持 inner_axial_offset == 0.0 与 pane_opacity == 1.0
         let first_cfg = CollapsibleSplitConfig::new(SplitSide::First).with_collapsed_extent(48.0);
         let mut anim = CollapsiblePaneAnimator::settled(0.0);
         anim.expand();
@@ -1205,17 +1052,14 @@ mod tests {
         let mut rt_state = CollapsiblePaneRuntimeState::default();
         let policy = MotionPolicy::normal();
 
-        // 首次挂载 appear_on_mount = true 触发 Appear。
         let opts = CollapsiblePaneOptions::new().with_appear_on_mount(true);
         assert!(rt_state.sync_declarative(true, &opts, policy).is_none());
         assert!(rt_state.is_transitioning());
 
-        // 后台切页 ScopedFreeze 吸附至终态 1.0。
         assert!(rt_state.snap_to_target());
         assert!(!rt_state.is_transitioning());
         assert!((rt_state.progress() - 1.0).abs() < 1e-6);
 
-        // 切换折叠再拖拽抢占至 1.0。
         assert!(rt_state.sync_declarative(false, &opts, policy).is_none());
         assert!(rt_state.is_transitioning());
         let step1 = rt_state.step(0.06, policy);

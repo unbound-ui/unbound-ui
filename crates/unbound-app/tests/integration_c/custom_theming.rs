@@ -1,7 +1,3 @@
-//! 无头验收集成测试：覆盖自定义主题三层外观契约、ControlBehavior 交互核、
-//! 4 级样式优先级、CustomPaletteSet 暂存与高对比度回退、240ms Oklab 过渡、
-//! Token::custom 分区映射、CustomLayoutEmitContext::resolve_token 与 SelectableText 选区令牌收敛。
-
 use std::sync::Arc;
 
 use accesskit::Role;
@@ -41,7 +37,6 @@ fn control_behavior_pointer_keyboard_focus_and_accesskit_contract() {
     let link = ControlBehavior::link();
     let slider = ControlBehavior::slider();
 
-    // 指针点击：Move(inside) -> Down(inside) -> Up(inside)
     let idle = ControlState::default();
     let hovered = button.step_pointer(idle, ControlPointerInput::Move { inside: true });
     assert_eq!(hovered.state.phase, PointerPhase::Hovered);
@@ -55,7 +50,6 @@ fn control_behavior_pointer_keyboard_focus_and_accesskit_contract() {
     assert_eq!(released.state.phase, PointerPhase::Hovered);
     assert!(released.activated);
 
-    // 禁用拦截：忽略指针与键盘激活并归零 phase
     let disabled_pressed = ControlState {
         disabled: true,
         focused: true,
@@ -76,7 +70,6 @@ fn control_behavior_pointer_keyboard_focus_and_accesskit_contract() {
     assert_eq!(blocked_key.state.phase, PointerPhase::Idle);
     assert!(!blocked_key.activated);
 
-    // Space / Enter 键盘激活归一化
     assert_eq!(ActivationKey::from_key_name("Space"), ActivationKey::Space);
     assert_eq!(ActivationKey::from_key_name(" "), ActivationKey::Space);
     assert_eq!(ActivationKey::from_key_name("Enter"), ActivationKey::Enter);
@@ -119,7 +112,6 @@ fn control_behavior_pointer_keyboard_focus_and_accesskit_contract() {
             .activated
     );
 
-    // FocusVisualSpec 外扩档位与可见态门控
     let rect = Rect::new(8.0, 12.0, 120.0, 32.0);
     assert!(button.focus_visual(idle, rect, 4.0).is_none());
     let btn_fv = button.focus_visual(focused, rect, 4.0).unwrap();
@@ -135,7 +127,6 @@ fn control_behavior_pointer_keyboard_focus_and_accesskit_contract() {
     );
     assert!(button.focus_visual(disabled_pressed, rect, 4.0).is_none());
 
-    // AccessKit 角色与动作声明
     let enabled_node = button.build_a11y_node("Apply", rect, focused);
     assert_eq!(enabled_node.role, Role::Button);
     assert!(enabled_node.focusable);
@@ -180,7 +171,6 @@ fn four_level_style_precedence_matches_contract() {
     assert_eq!(resolve_four_level_f32(None, None, Some(6.0), 4.0), 6.0);
     assert_eq!(resolve_four_level_f32(None, None, None, 4.0), 4.0);
 
-    // 端到端按钮发射 4 级优先级校验
     let rect = Rect::new(0.0, 0.0, 120.0, 36.0);
     let base_desc = ButtonDesc::new(rect, "OK");
     let base_tokens = base_desc.tokens();
@@ -277,17 +267,14 @@ fn custom_palette_set_stashes_presets_and_restores_on_clear() {
     ctx.set_custom_palettes(CustomPaletteSet::new(custom_light, custom_dark));
     assert_eq!(ctx.custom_palette_revision(), 1);
 
-    // 激活期间变更预设与强调色必须被暂存
     ctx.set_theme_preset(ProductPreset::Standard, AccentBrand::Emerald);
     ctx.set_accent_brand(AccentBrand::Rose);
     assert_eq!(ctx.preset, initial_preset);
     assert_eq!(ctx.accent, initial_accent);
 
-    // HighContrast 缺省强制回退内置高对比度
     ctx.theme = ThemeKind::HighContrast;
     assert_eq!(ctx.active_palette(), builtin_hc);
 
-    // 清除后恢复暂存的 Standard + Rose，且修订号单调递增
     assert!(ctx.clear_custom_palettes());
     assert_eq!(ctx.custom_palette_revision(), 2);
     assert_eq!(ctx.preset, ProductPreset::Standard);
@@ -314,7 +301,6 @@ fn custom_palette_revision_drives_240ms_oklab_transition_and_hc_fallback() {
     assert!(!first.animating);
     assert_eq!(driver.lut(), &ThemeLut::from_palette(&v1));
 
-    // 修订号递增触发 240ms Oklab 过渡
     let id_v2 = custom_sync_id(2, ThemeKind::Dark);
     let start = driver.sync_palette_at(id_v2, &v2, cfg, 1.0, MotionPolicy::normal(), false);
     assert!(start.lut_updated);
@@ -328,14 +314,12 @@ fn custom_palette_revision_drives_240ms_oklab_transition_and_hc_fallback() {
     assert!(!end.animating);
     assert_eq!(driver.lut(), &ThemeLut::from_palette(&v2));
 
-    // HighContrast 缺省强制回退内置高对比度调色板
     let pair = CustomPaletteSet::new(unbound_theme::win11::light(), v2);
     assert_eq!(
         pair.resolve_palette(ThemeKind::HighContrast, &builtin_hc),
         &builtin_hc
     );
 
-    // 切回预设路径不被旧 custom_id 屏蔽
     let preset_key = make_theme_snapshot_key(
         ThemeKind::Dark,
         ProductPreset::Win11,

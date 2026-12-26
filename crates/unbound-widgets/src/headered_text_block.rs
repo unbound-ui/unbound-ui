@@ -1,7 +1,3 @@
-//! 带标题只读文本块（`HeaderedTextBlock`）。
-//!
-//! 对齐 WCT `HeaderedTextBlock`：在卡片容器内上下排列顶部次级标题与主要正文文本，
-//! 并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,34 +10,22 @@ use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const CARD_RADIUS: f32 = 4.0;
-/// 水平内边距（逻辑像素）。
 const PADDING_X: f32 = 10.0;
-/// 垂直内边距（逻辑像素）。
 const PADDING_Y: f32 = 6.0;
-/// 顶部次级标题字号（逻辑像素）。
 const HEADER_FONT_SIZE: f32 = 11.0;
-/// 主体正文字号（逻辑像素）。
 const BODY_FONT_SIZE: f32 = 14.0;
 
-/// 带标题只读文本块的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeaderedTextBlockDesc {
-    /// 容器外框矩形。
     pub rect: Rect,
-    /// 顶部次级标题文本。
     pub header: String,
-    /// 下方只读正文文本。
     pub text: String,
-    /// 无障碍名称。
     pub label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl HeaderedTextBlockDesc {
-    /// 创建带标题只读文本块描述符。
     #[must_use]
     pub fn new(rect: Rect, header: impl Into<String>, text: impl Into<String>) -> Self {
         Self {
@@ -53,26 +37,22 @@ impl HeaderedTextBlockDesc {
         }
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 与 WCT `HeaderedTextBlock` 对齐的默认样例描述符（`"Author"` / `"Unbound Team"`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "Author", "Unbound Team")
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射带标题只读文本块图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_headered_text_block(
     node: u64,
@@ -82,7 +62,6 @@ pub fn emit_headered_text_block(
     emit_headered_text_block_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射带标题只读文本块图元，并通过外部字形塑形回调绘制标题与正文。
 #[must_use]
 pub fn emit_headered_text_block_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

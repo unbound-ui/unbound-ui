@@ -1,17 +1,3 @@
-//! 框选与四向边缘自动滚动独立四层零假绿回归套件（#526 / 父 Spec #522）。
-//!
-//! 覆盖：
-//! - **L1 契约与边界**：平台 `CaptureLost` 判定、`MarqueeMode` 严格优先级、
-//!   `5dp` 死区与真实按下点锚定、二维内容坐标投影与双轴滚动裁剪、
-//!   严格正面积相交判定与 `compute_edge_autoscroll_2d` 轴掩码/二次缓入/出界封顶曲线；
-//! - **L2 无头全链路真实交互**（穿透 `AppRuntime` + `InputRouter`）：
-//!   死区起拖、边缘自动滚动 `next_wake_in()` 唤醒反假绿断言、静止切换修饰键、
-//!   `Esc` / 右键 / 失焦 / `cancel_pointer` 四类异常中断回滚与防误提交、
-//!   窗口外松开正常提交、进程级拖拽互斥（含中键自动滚动禁用）与 `GenericDataTableState` 回归；
-//! - **L3 离屏 GPU 像素级验证**（`#[cfg(feature = "offscreen-test")]`）：
-//!   正向双帧差分 + 强调色描边校验、负向工具栏视口裁剪（最大差值 `0`）、
-//!   负向 `Esc` / `cancel_pointer` 取消清理（零残留）。
-
 use std::time::Duration;
 
 use unbound_app::prelude::*;
@@ -33,10 +19,6 @@ use unbound_widgets::generic_data_table::{
 use unbound_widgets::{ScrollableArea, WidgetOutput};
 use unbound_workspace::drag::{ActiveDragKind, DragSessionArbitrator};
 use unbound_workspace::{SlotId, WindowId};
-
-// ============================================================================
-// L1：契约与边界测试
-// ============================================================================
 
 #[test]
 fn l1_platform_capture_lost_predicate_and_event_contract() {
@@ -98,7 +80,6 @@ fn l1_marquee_threshold_deadzone_and_true_press_anchor() {
     assert!(!session.is_active());
     assert_eq!(session.content_rect(), None);
 
-    // 欧氏距离 < 5dp：保持 Pending，不得激活。
     let sub_moves = [
         Vec2::new(100.0, 120.0),
         Vec2::new(104.99, 120.0),
@@ -117,7 +98,6 @@ fn l1_marquee_threshold_deadzone_and_true_press_anchor() {
         assert_eq!(session.content_rect(), None);
     }
 
-    // 恰好 5.0dp（3-4-5 直角三角形）：立即晋升 Active，且锚点严格锁定真实按下点。
     let cross_vp = Vec2::new(103.0, 124.0);
     let cross_content = press_content + Vec2::new(3.0, 4.0);
     assert!(session.update_pointer(cross_vp, cross_content, MarqueeMode::Add));
@@ -135,7 +115,6 @@ fn l1_marquee_threshold_deadzone_and_true_press_anchor() {
         Some(Rect::new(press_content.x, press_content.y, 3.0, 4.0))
     );
 
-    // 向左上方反向拖拽也应输出非负宽高的规范化矩形，且锚点不变。
     let rev_vp = Vec2::new(70.0, 80.0);
     let rev_content = Vec2::new(210.0, 480.0);
     assert!(session.update_pointer(rev_vp, rev_content, MarqueeMode::Toggle));
@@ -151,7 +130,6 @@ fn l1_marquee_2d_content_projection_and_dual_axis_scroll_clip() {
     let viewport = Rect::new(20.0, 60.0, 300.0, 200.0);
     let mut session = MarqueeSession::new();
 
-    // 在双轴初始滚动偏移 (100, 150) 下从视口 (120, 140) 按下并拖至 (260, 230)。
     let scroll_start = Vec2::new(100.0, 150.0);
     let p0_vp = Vec2::new(120.0, 140.0);
     let p0_content = Vec2::new(
@@ -162,7 +140,6 @@ fn l1_marquee_2d_content_projection_and_dual_axis_scroll_clip() {
 
     session.begin_pending(p0_vp, p0_content, MarqueeMode::Replace);
 
-    // 滚动发生双轴位移后，指针仍在视口内，但内容终点落在更远的二维坐标。
     let scroll_after = Vec2::new(280.0, 360.0);
     let p1_vp = Vec2::new(310.0, 250.0);
     let p1_content = Vec2::new(
@@ -172,24 +149,16 @@ fn l1_marquee_2d_content_projection_and_dual_axis_scroll_clip() {
     assert_eq!(p1_content, Vec2::new(570.0, 550.0));
     assert!(session.update_pointer(p1_vp, p1_content, MarqueeMode::Replace));
 
-    // 内容矩形应横跨 [200..570] x [230..550]。
     assert_eq!(
         session.content_rect(),
         Some(Rect::new(200.0, 230.0, 370.0, 320.0))
     );
 
-    // 在 scroll_after = (280, 360) 下投影到视口：
-    // raw_x0 = 20 + 200 - 280 = -60 (裁剪至 20)
-    // raw_y0 = 60 + 230 - 360 = -70 (裁剪至 60)
-    // raw_x1 = 20 + 570 - 280 = 310 (在 320 内)
-    // raw_y1 = 60 + 550 - 360 = 250 (在 260 内)
     let projected = session
         .viewport_rect(viewport, scroll_after)
         .expect("marquee should be partially visible");
     assert_eq!(projected, Rect::new(20.0, 60.0, 290.0, 190.0));
 
-    // 当滚动使选区部分超出右边界与下边界时严格裁剪至视口内。
-    // scroll = (100, 150) => raw_x = [120, 490] -> [120, 320], raw_y = [140, 460] -> [140, 260]。
     let projected_br = session
         .viewport_rect(viewport, Vec2::new(100.0, 150.0))
         .expect("marquee should intersect bottom-right of viewport");
@@ -211,25 +180,20 @@ fn l1_marquee_viewport_rect_returns_none_when_fully_outside_all_four_edges() {
         MarqueeMode::Replace,
     ));
 
-    // 部分超出右下边界：scroll = (100, 150) => raw_x=[120, 490] clip=[120, 320], raw_y=[140, 460] clip=[140, 260]
     assert_eq!(
         session.viewport_rect(viewport, Vec2::new(100.0, 150.0)),
         Some(Rect::new(120.0, 140.0, 200.0, 120.0))
     );
 
-    // 完全在视口右侧外（raw_x0 >= vp_max.x）
     assert_eq!(
         session.viewport_rect(viewport, Vec2::new(-200.0, 200.0)),
         None
     );
-    // 完全在视口左侧外（raw_x1 <= vp_min.x）
     assert_eq!(
         session.viewport_rect(viewport, Vec2::new(600.0, 200.0)),
         None
     );
-    // 完全在视口下方外（raw_y0 >= vp_max.y）
     assert_eq!(session.viewport_rect(viewport, Vec2::new(200.0, 0.0)), None);
-    // 完全在视口上方外（raw_y1 <= vp_min.y）
     assert_eq!(
         session.viewport_rect(viewport, Vec2::new(200.0, 600.0)),
         None
@@ -240,7 +204,6 @@ fn l1_marquee_viewport_rect_returns_none_when_fully_outside_all_four_edges() {
 fn l1_strict_positive_area_intersection_and_hit_items() {
     let base = Rect::new(100.0, 100.0, 80.0, 60.0);
 
-    // 0px 贴边（四条边与四角）必须返回 false。
     assert!(!rects_strictly_intersect(
         base,
         Rect::new(180.0, 100.0, 40.0, 60.0)
@@ -262,7 +225,6 @@ fn l1_strict_positive_area_intersection_and_hit_items() {
         Rect::new(180.0, 160.0, 40.0, 40.0)
     ));
 
-    // 零宽、零高、负尺寸矩形即使落在内部也必须返回 false。
     assert!(!rects_strictly_intersect(
         base,
         Rect::new(120.0, 120.0, 0.0, 20.0)
@@ -280,7 +242,6 @@ fn l1_strict_positive_area_intersection_and_hit_items() {
         Rect::new(120.0, 120.0, -10.0, 20.0)
     ));
 
-    // 正面积重叠返回 true。
     assert!(rects_strictly_intersect(
         base,
         Rect::new(179.5, 159.5, 20.0, 20.0)
@@ -291,11 +252,11 @@ fn l1_strict_positive_area_intersection_and_hit_items() {
     ));
 
     let items = [
-        Rect::new(180.0, 100.0, 50.0, 50.0), // 0: 贴右边
-        Rect::new(120.0, 120.0, 0.0, 20.0),  // 1: 零宽
-        Rect::new(150.0, 140.0, 50.0, 50.0), // 2: 正面积重叠
-        Rect::new(10.0, 10.0, 30.0, 30.0),   // 3: 完全相离
-        Rect::new(90.0, 90.0, 20.0, 20.0),   // 4: 左上角正面积重叠
+        Rect::new(180.0, 100.0, 50.0, 50.0),
+        Rect::new(120.0, 120.0, 0.0, 20.0),
+        Rect::new(150.0, 140.0, 50.0, 50.0),
+        Rect::new(10.0, 10.0, 30.0, 30.0),
+        Rect::new(90.0, 90.0, 20.0, 20.0),
     ];
     assert_eq!(hit_items_strict(base, &items), vec![2, 4]);
     assert!(hit_items_strict(Rect::new(100.0, 100.0, 0.0, 50.0), &items).is_empty());
@@ -303,14 +264,13 @@ fn l1_strict_positive_area_intersection_and_hit_items() {
 
 #[test]
 fn l1_edge_autoscroll_2d_axis_mask_quadratic_ease_and_outer_cap() {
-    let viewport = Rect::new(0.0, 60.0, 400.0, 300.0); // x in [0, 400], y in [60, 360]
+    let viewport = Rect::new(0.0, 60.0, 400.0, 300.0);
     let cfg = EdgeAutoScrollConfig::default();
     assert!((cfg.edge_margin_dp - 36.0).abs() < 1e-6);
     assert!((cfg.min_speed_dp_s - 120.0).abs() < 1e-6);
     assert!((cfg.inner_max_speed_dp_s - 1600.0).abs() < 1e-6);
     assert!((cfg.outer_max_speed_dp_s - 3200.0).abs() < 1e-6);
 
-    // 1. 纯垂直轴必须严格屏蔽横轴（即使指针在左右热区甚至越界，x 恒为 0.0）。
     for x in [-80.0_f32, 0.0, 5.0, 395.0, 480.0] {
         let vel = compute_edge_autoscroll_velocity_2d(
             viewport,
@@ -331,7 +291,6 @@ fn l1_edge_autoscroll_2d_axis_mask_quadratic_ease_and_outer_cap() {
         assert!(delta.y > 0.0);
     }
 
-    // 2. 内热区二次缓入单调递增（120..=1600 dp/s）。
     let inner_ys = [324.01_f32, 333.0, 342.0, 351.0, 360.0];
     let mut prev_vy = 0.0_f32;
     for y in inner_ys {
@@ -352,7 +311,6 @@ fn l1_edge_autoscroll_2d_axis_mask_quadratic_ease_and_outer_cap() {
         );
         prev_vy = vy;
     }
-    // 中点 ratio = 0.5 => 120 + (1600 - 120) * 0.25 = 490 dp/s（验证二次曲线而非线性）。
     let mid_vy = compute_edge_autoscroll_velocity_2d(
         viewport,
         Vec2::new(200.0, 342.0),
@@ -373,7 +331,6 @@ fn l1_edge_autoscroll_2d_axis_mask_quadratic_ease_and_outer_cap() {
     .y;
     assert!((edge_vy - 1600.0).abs() < 1e-3);
 
-    // 3. 出界渐进加速且严格封顶 3200 dp/s。
     let out_half = compute_edge_autoscroll_velocity_2d(
         viewport,
         Vec2::new(200.0, 378.0),
@@ -407,7 +364,6 @@ fn l1_edge_autoscroll_2d_axis_mask_quadratic_ease_and_outer_cap() {
         "overshoot must cap at 3200 dp/s, got {out_far}"
     );
 
-    // 顶部越界对称负向封顶 -3200 dp/s。
     let top_far = compute_edge_autoscroll_velocity_2d(
         viewport,
         Vec2::new(200.0, -100.0),
@@ -417,7 +373,6 @@ fn l1_edge_autoscroll_2d_axis_mask_quadratic_ease_and_outer_cap() {
     .y;
     assert!((top_far + 3200.0).abs() < 1e-3);
 
-    // 4. dt <= 0 或 NONE 轴返回零向量。
     assert_eq!(
         compute_edge_autoscroll_2d(
             viewport,
@@ -439,10 +394,6 @@ fn l1_edge_autoscroll_2d_axis_mask_quadratic_ease_and_outer_cap() {
         Vec2::ZERO
     );
 }
-
-// ============================================================================
-// L2 & L3 共享真实可交互滚动视图 Application
-// ============================================================================
 
 const TOOLBAR_NODE: u64 = 10;
 const SCROLL_AREA_ID: u64 = 100;
@@ -713,7 +664,6 @@ impl Application for MarqueeScrollTestApp {
     }
 
     fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
-        // 1. 顶部工具栏（深灰纯色，供 L3 负向视口裁剪验证零溢出）。
         let mut tb = WidgetOutput::default();
         tb.primitives.push(solid_rect_primitive(
             TOOLBAR_RECT,
@@ -723,7 +673,6 @@ impl Application for MarqueeScrollTestApp {
         ));
         ui.push(TOOLBAR_NODE, tb);
 
-        // 2. 可滚动内容视口空白背景（挂载交互命中区，注册真实垂直 ScrollableArea）。
         let mut bg = WidgetOutput::default();
         bg.primitives.push(solid_rect_primitive(
             VIEWPORT_RECT,
@@ -740,7 +689,6 @@ impl Application for MarqueeScrollTestApp {
             unbound_widgets::ScrollPersistence::Ephemeral,
         ));
 
-        // 3. 虚拟条目（严格裁剪至视口内并随 scroll_offset 平移）。
         let scroll = ui.scroll_offset(SCROLL_AREA_ID);
         let mut items_out = WidgetOutput::default();
         let clip_idx =
@@ -768,7 +716,6 @@ impl Application for MarqueeScrollTestApp {
         }
         ui.push(ITEMS_NODE_ID, items_out);
 
-        // 4. 活跃框选叠加层：传入未预先预裁的投影矩形，验证 emit_marquee_overlay 自身视口裁剪！
         if let Some(content_rect) = state.marquee.content_rect() {
             let raw_vp_rect = Rect::new(
                 VIEWPORT_RECT.origin.x + content_rect.origin.x - scroll.x,
@@ -790,7 +737,6 @@ fn new_marquee_runtime() -> AppRuntime<MarqueeScrollTestApp> {
     rt
 }
 
-/// 通过真实视口指针事件序列从空白区起拖并拉出活跃选框（严禁使用原子 drag()）。
 fn start_active_marquee(rt: &mut AppRuntime<MarqueeScrollTestApp>, start_vp: Vec2, end_vp: Vec2) {
     rt.pointer_move(start_vp);
     rt.pointer_down(start_vp, PointerButton::Left);
@@ -804,10 +750,6 @@ fn start_active_marquee(rt: &mut AppRuntime<MarqueeScrollTestApp>, start_vp: Vec
     }
 }
 
-// ============================================================================
-// L2：无头全链路真实交互测试（穿透 AppRuntime + InputRouter）
-// ============================================================================
-
 #[test]
 fn l2_marquee_deadzone_prevents_activation_below_5dp_and_anchors_at_press_point() {
     let mut rt = new_marquee_runtime();
@@ -819,7 +761,6 @@ fn l2_marquee_deadzone_prevents_activation_below_5dp_and_anchors_at_press_point(
     assert!(rt.state().marquee.is_pending());
     assert_eq!(rt.active_drag_kind(), ActiveDragKind::None);
 
-    // 逐步移动 < 5dp：不得起框、不得占用拖拽仲裁槽位。
     for offset in [
         Vec2::new(1.5, 1.0),
         Vec2::new(3.0, 2.0),
@@ -835,7 +776,6 @@ fn l2_marquee_deadzone_prevents_activation_below_5dp_and_anchors_at_press_point(
         assert_eq!(rt.active_drag_kind(), ActiveDragKind::None);
     }
 
-    // 跨越 5dp（3-4-5 = 5.0dp）后起框，且锚点严格等于真实按下点。
     let cross_vp = press_vp + Vec2::new(-3.0, 4.0);
     rt.pointer_move(cross_vp);
     rt.frame(1.0 / 60.0);
@@ -860,7 +800,6 @@ fn l2_marquee_deadzone_prevents_activation_below_5dp_and_anchors_at_press_point(
 fn l2_edge_autoscroll_wakes_wait_until_and_extends_marquee_to_offscreen_items() {
     let mut rt = new_marquee_runtime();
 
-    // 从第 0 项右侧空白区按下并向左下拖入底部 36dp 热区（y = 352.0，距底边 360.0 仅 8dp）。
     let start_vp = Vec2::new(300.0, 90.0);
     let bottom_hotzone_vp = Vec2::new(120.0, VIEWPORT_RECT.max().y - 8.0);
     start_active_marquee(&mut rt, start_vp, bottom_hotzone_vp);
@@ -873,7 +812,6 @@ fn l2_edge_autoscroll_wakes_wait_until_and_extends_marquee_to_offscreen_items() 
         .content_rect()
         .expect("active marquee rect");
 
-    // 保持指针完全静止！推进时钟前必须显式断言 next_wake_in() 存在且 <= 16ms（反假绿铁律）。
     let wake = rt.next_wake_in();
     assert!(
         wake.is_some(),
@@ -885,7 +823,6 @@ fn l2_edge_autoscroll_wakes_wait_until_and_extends_marquee_to_offscreen_items() 
         wake
     );
 
-    // 指针静止不动，按 16ms 步进多帧，验证 scroll_offset 持续增长且选区同步拉长覆盖视口外条目。
     let mut prev_scroll_y = initial_scroll_y;
     for frame_idx in 0..25 {
         let frame_wake = rt.next_wake_in();
@@ -917,7 +854,6 @@ fn l2_edge_autoscroll_wakes_wait_until_and_extends_marquee_to_offscreen_items() 
         rt.state().selected
     );
 
-    // 将指针移入顶部 36dp 热区（y = 68.0，距顶边 60.0 仅 8dp）并保持静止，验证反向回滚与唤醒。
     let top_hotzone_vp = Vec2::new(120.0, VIEWPORT_RECT.origin.y + 8.0);
     rt.pointer_move(top_hotzone_vp);
     let top_wake = rt.next_wake_in();
@@ -940,15 +876,12 @@ fn l2_edge_autoscroll_wakes_wait_until_and_extends_marquee_to_offscreen_items() 
 #[test]
 fn l2_stationary_pointer_live_modifier_switching_updates_context_and_mode() {
     let mut rt = new_marquee_runtime();
-    // 预置基线选集：[0, 2]
     rt.state_mut().selected = vec![0, 2];
 
-    // 拉框覆盖条目 0 和条目 1（content y: 20..60 和 80..120 => viewport y: 80..120 和 140..180）。
     start_active_marquee(&mut rt, Vec2::new(300.0, 85.0), Vec2::new(100.0, 165.0));
     assert_eq!(rt.state().marquee.mode(), Some(MarqueeMode::Replace));
     assert_eq!(rt.state().selected, vec![0, 1]);
 
-    // 以下全程不发送任何 pointer_move，仅切换修饰键！
     let shift_only = Modifiers {
         shift: true,
         ..Modifiers::default()
@@ -966,7 +899,6 @@ fn l2_stationary_pointer_live_modifier_switching_updates_context_and_mode() {
     rt.key(AppKey::CapsLock, true, ctrl_and_shift);
     assert_eq!(rt.context().modifiers(), ctrl_and_shift);
     assert_eq!(rt.state().marquee.mode(), Some(MarqueeMode::Toggle));
-    // 基线 [0, 2] 与命中 [0, 1] 异或 => [1, 2]
     assert_eq!(rt.state().selected, vec![1, 2]);
 
     let all_mods = Modifiers {
@@ -978,10 +910,8 @@ fn l2_stationary_pointer_live_modifier_switching_updates_context_and_mode() {
     rt.key(AppKey::CapsLock, true, all_mods);
     assert_eq!(rt.context().modifiers(), all_mods);
     assert_eq!(rt.state().marquee.mode(), Some(MarqueeMode::Subtract));
-    // 基线 [0, 2] 减去命中 [0, 1] => [2]
     assert_eq!(rt.state().selected, vec![2]);
 
-    // 松开全部修饰键回归 Replace。
     rt.key(AppKey::CapsLock, false, Modifiers::default());
     assert_eq!(rt.context().modifiers(), Modifiers::default());
     assert_eq!(rt.state().marquee.mode(), Some(MarqueeMode::Replace));
@@ -1000,7 +930,6 @@ fn assert_interrupt_rolls_back_and_blocks_late_commit(kind: InterruptKind) {
     let mut rt = new_marquee_runtime();
     rt.state_mut().selected = vec![3];
 
-    // 拖入底部热区，确保选框活跃、选集已预览变更、边缘自滚租约已武装、仲裁锁已占用。
     let hotzone_pos = Vec2::new(100.0, VIEWPORT_RECT.max().y - 8.0);
     start_active_marquee(&mut rt, Vec2::new(300.0, 90.0), hotzone_pos);
     assert!(rt.state().marquee.is_active());
@@ -1050,7 +979,6 @@ fn assert_interrupt_rolls_back_and_blocks_late_commit(kind: InterruptKind) {
     );
     assert_eq!(rt.state().commit_count, 0);
 
-    // 后续残留的 pointer_move 与 pointer_up 绝不得误提交或篡改选集。
     rt.pointer_move(Vec2::new(80.0, 200.0));
     rt.pointer_up(Vec2::new(80.0, 200.0), PointerButton::Left);
     rt.frame(1.0 / 60.0);
@@ -1090,7 +1018,6 @@ fn l2_release_outside_viewport_commits_selection_cleanly() {
     start_active_marquee(&mut rt, Vec2::new(300.0, 90.0), Vec2::new(100.0, 170.0));
     assert!(rt.state().marquee.is_active());
 
-    // 拖出窗口/视口外部再抬起左键：必须正常提交选区并清理状态。
     let outside_vp = Vec2::new(-40.0, 210.0);
     rt.pointer_move(outside_vp);
     rt.frame(1.0 / 60.0);
@@ -1109,7 +1036,6 @@ fn l2_release_outside_viewport_commits_selection_cleanly() {
 
 #[test]
 fn l2_process_level_drag_exclusivity_blocks_drop_docking_and_middle_autoscroll() {
-    // 1. 仲裁器状态机直接契约验证。
     let mut arb = DragSessionArbitrator::new();
     let w0 = WindowId::new(0);
     assert!(arb.allows_file_drop_zone());
@@ -1129,7 +1055,6 @@ fn l2_process_level_drag_exclusivity_blocks_drop_docking_and_middle_autoscroll()
     assert!(!arb.allows_workspace_docking());
     assert!(!arb.allows_middle_auto_scroll());
 
-    // 框选期间禁止开启其他拖拽会话。
     assert!(
         arb.try_begin(ActiveDragKind::TabDrag {
             source_window: w0,
@@ -1142,7 +1067,6 @@ fn l2_process_level_drag_exclusivity_blocks_drop_docking_and_middle_autoscroll()
     assert!(arb.finish_marquee_select(w0, SCROLL_AREA_ID));
     assert_eq!(arb.active(), ActiveDragKind::None);
 
-    // 2. AppRuntime 真实交互验证：框选激活期间禁用文件投放、工作区停靠，且中键按下无法启动中键自滚。
     let mut rt = new_marquee_runtime();
     start_active_marquee(&mut rt, Vec2::new(320.0, 100.0), Vec2::new(140.0, 200.0));
     assert!(rt.active_drag_kind().is_marquee_select());
@@ -1168,14 +1092,12 @@ fn l2_generic_data_table_marquee_regression_row_click_scroll_anchor_modifiers_an
         .map(|i| vec![format!("{i:02}"), format!("Item-{i:02}")])
         .collect();
 
-    // 足够高的表格，先只放 3 行测试底部空白区起框，再放 12 行测试滚动锚点不漂移。
     let mut short_desc =
         GenericDataTableDesc::new(Rect::new(0.0, 0.0, 400.0, 320.0), columns.clone(), 8)
             .with_rows(rows[..3].to_vec());
     let mut state = GenericDataTableState::new();
     let body = short_desc.body_rect();
 
-    // 1. 点击数据行 0：仅选中该行，绝不误启框选（即使随后移动指针）。
     let row0_pos = Vec2::new(body.origin.x + 40.0, body.origin.y + 10.0);
     let ev =
         state.handle_pointer_press_with_modifiers(&mut short_desc, row0_pos, false, false, false);
@@ -1196,7 +1118,6 @@ fn l2_generic_data_table_marquee_regression_row_click_scroll_anchor_modifiers_an
     );
     assert!(!state.is_marquee_active());
 
-    // 2. 在数据行下方的空白区按下并拖出选框，验证滚动后锚点不漂移。
     let mut long_desc =
         GenericDataTableDesc::new(Rect::new(0.0, 0.0, 400.0, 240.0), columns, 5).with_rows(rows);
     let long_body = long_desc.body_rect();
@@ -1207,7 +1128,6 @@ fn l2_generic_data_table_marquee_regression_row_click_scroll_anchor_modifiers_an
     table_state.begin_marquee(&long_desc, start_vp, MarqueeMode::Replace);
     assert!(table_state.is_marquee_pending());
 
-    // 跨越 5dp 死区，覆盖行 0..=2。
     let drag_vp = Vec2::new(long_body.origin.x + 120.0, long_body.origin.y + 80.0);
     let _ = table_state.handle_pointer_move_with_modifiers(
         &mut long_desc,
@@ -1222,7 +1142,6 @@ fn l2_generic_data_table_marquee_regression_row_click_scroll_anchor_modifiers_an
         other => panic!("expected Active marquee, got {other:?}"),
     };
 
-    // 模拟边缘自动滚动：scroll_offset_y 增加 96.0（3 行高度），指针视口坐标不动。
     table_state.scroll_offset_y = 96.0;
     let _ = table_state.sync_marquee_after_scroll(&long_desc, drag_vp);
     let anchor_after = match table_state.marquee_session().phase() {
@@ -1239,13 +1158,11 @@ fn l2_generic_data_table_marquee_regression_row_click_scroll_anchor_modifiers_an
         table_state.selected_rows
     );
 
-    // 3. 修饰键实时切换：Alt (Subtract) / Ctrl (Toggle) / Shift (Add)。
     let _ = table_state.update_marquee_modifiers(&long_desc, true, false, false);
     assert_eq!(
         table_state.marquee_session().mode(),
         Some(MarqueeMode::Subtract)
     );
-    // 基线 [0, 4] 全部被当前选框命中 => 减去后为空。
     assert!(table_state.selected_rows.is_empty());
 
     let _ = table_state.update_marquee_modifiers(&long_desc, false, false, true);
@@ -1253,7 +1170,6 @@ fn l2_generic_data_table_marquee_regression_row_click_scroll_anchor_modifiers_an
     assert!(table_state.selected_rows.contains(&0));
     assert!(table_state.selected_rows.contains(&4));
 
-    // 4. cancel_marquee 必须重置状态并无损回滚至起拖前基线 [0, 4]。
     let cancel_ev = table_state.cancel_marquee();
     assert!(table_state.marquee_session().is_idle());
     assert_eq!(table_state.selected_rows, vec![0, 4]);
@@ -1264,10 +1180,6 @@ fn l2_generic_data_table_marquee_regression_row_click_scroll_anchor_modifiers_an
         })
     );
 }
-
-// ============================================================================
-// L3：离屏 GPU 像素级验证（需开启 offscreen-test 特性）
-// ============================================================================
 
 #[cfg(feature = "offscreen-test")]
 #[test]
@@ -1287,13 +1199,10 @@ fn l3_offscreen_marquee_diff_viewport_clip_and_cancel_cleanup() {
             Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
         };
 
-    // Frame 0：拖拽前基线帧。
     let baseline = harness
         .render_frame(1.0 / 60.0)
         .expect("render baseline frame");
 
-    // 1. 正向双帧差分：在右侧空白视口区拉出选框 (320, 110) -> (500, 260)。
-    // 注：不提前调用 rt.frame() 消费脏标记，交由 harness.render_frame() 统一完成场景 diff 与 GPU 上传。
     {
         let rt = harness.runtime_mut();
         let start_vp = Vec2::new(320.0, 110.0);
@@ -1328,7 +1237,6 @@ fn l3_offscreen_marquee_diff_viewport_clip_and_cancel_cleanup() {
         "marquee interior must show clear pixel diff from baseline, changed={interior_changed_pixels}"
     );
 
-    // 验证选框边框像素接近蓝色强调色（B 通道明显高于基线且 B > R）。
     let mut border_accent_hits = 0usize;
     for x in 335..485u32 {
         for y in 109..=112u32 {
@@ -1346,8 +1254,6 @@ fn l3_offscreen_marquee_diff_viewport_clip_and_cancel_cleanup() {
         "marquee border must render close to accent color, accent_hits={border_accent_hits}"
     );
 
-    // 2. 负向视口裁剪：将选框向上拖进顶部工具栏 (y = 10 < 60) 且向左越界 (x = -30 < 0)，
-    // 断言工具栏区域 (y: 0..60, x: 0..600) 最大像素差值严格为 0。
     {
         let rt = harness.runtime_mut();
         rt.pointer_move(Vec2::new(-30.0, 10.0));
@@ -1372,7 +1278,6 @@ fn l3_offscreen_marquee_diff_viewport_clip_and_cancel_cleanup() {
         "marquee must never bleed into top toolbar outside viewport clip"
     );
 
-    // 3. 负向清理验证：Esc 取消后重绘，空白区域像素必须完全恢复基线（零残留）。
     {
         let rt = harness.runtime_mut();
         rt.key(AppKey::Escape, true, Modifiers::default());
@@ -1397,7 +1302,6 @@ fn l3_offscreen_marquee_diff_viewport_clip_and_cancel_cleanup() {
         "Escape cancel must leave zero visual residue in blank viewport region"
     );
 
-    // 再做一次 cancel_pointer() 清理验证。
     {
         let rt = harness.runtime_mut();
         start_active_marquee(rt, Vec2::new(320.0, 110.0), Vec2::new(500.0, 260.0));

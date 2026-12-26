@@ -1,14 +1,3 @@
-//! DevTools 检查器及调试循环的运行时侧实现。
-//!
-//! 检查器刻意*不是*应用布局树中的控件：它在帧末直接读取运行时使用的同一份
-//! [`UiWorld`]、[`Semantics`]、[`SceneCollector`] 与 [`ThemeLut`]，
-//! 生成只读 [`DevToolsSnapshot`] 并委托 `unbound-widgets::devtools` 纯函数发射器绘制
-//! 画布四层盒模型高亮层与可交互停靠面板，开关检查器绝不会触发应用重新布局或空闲自激重绘
-//! （ADR-0071）。
-//!
-//! 当开启无头几何体检（`debug_sanitizers`）时，每帧还会被镜像为 [`unbound_headless::Frame`]
-//! 并运行五项检查器。违规项以静态高对比双层红框与面板条目呈现。
-
 use std::collections::{HashMap, VecDeque};
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -43,65 +32,41 @@ use crate::flyout::FlyoutSizing;
 use crate::i18n::I18nBundle;
 use crate::performance::PerformanceCollector;
 
-/// App Inspector 调试覆盖层的最高绘制深度（锚定于 [`LayerTier::TopMost`] 上界，消除 `u16::MAX` 硬编码）。
 pub const INSPECTOR_Z: u16 = LayerTier::TOP_MOST_MAX;
-/// App Inspector 侧边检查面板底板绘制深度基准（严格位于 [`LayerTier::TopMost`] 内）。
 pub const INSPECTOR_PANEL_Z_BASE: u16 = INSPECTOR_Z - 20;
-/// App Inspector 官方非阻断悬浮面通道的稳定浮层节点键。
 pub const INSPECTOR_OVERLAY_KEY: u64 = unbound_devtools::devtools_panel_key();
 
-/// 右侧面板默认旧版宽度常量（兼容既有引用，逻辑像素）。
 pub const PANEL_WIDTH: f32 = 300.0;
-/// 标题条高度常量（兼容既有引用，逻辑像素）。
 pub const PANEL_HEADER: f32 = 26.0;
-/// 事件冒泡历史保留条数上限。
 const MAX_EVENT_TRACE_HISTORY: usize = 200;
-/// 节点树单行可读标签最大字符数。
 const MAX_NODE_LABEL_CHARS: usize = 48;
 
-/// 从 world 解析出的单帧盒模型。
 #[derive(Clone, Debug, PartialEq)]
 pub struct InspectorNode {
     pub id: NodeId,
-    /// 稳定语义键（`RawNodeDesc::key`）。
     pub key: u64,
-    /// 节点构建源码位置。
     pub source: SourceLoc,
-    /// 外边距盒（边框盒向外扩展声明的外边距）。
     pub margin: Rect,
-    /// 边框盒——节点自身的 `world_rect`。
     pub border: Rect,
-    /// 边框盒减去边框宽度。
     pub padding: Rect,
-    /// 内边距盒减去内边距。
     pub content: Rect,
 }
 
-/// 单帧节点在宿主内容局部坐标系中的已滚动屏幕几何与可见裁剪信息。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct NodeScreenEntry {
-    /// 节点累积的祖先滚动偏移（遇 Portal 根节点清零）。
     pub accum_scroll: Vec2,
-    /// 节点在宿主内容局部坐标系中的已滚动屏幕矩形（`world_rect.translate(-accum_scroll)`）。
     pub screen_rect: Rect,
-    /// 沿非 Portal 祖先链与所有 `SCROLL_X | SCROLL_Y | CLIP` 祖先 `screen_rect` 逐级求交得到的可见裁剪框；
-    /// `None` 表示无祖先裁剪约束。
     pub visible_clip: Option<Rect>,
-    /// 节点是否被祖先裁剪框完全裁空（已滚出视口，不可见）。
     pub clipped_out: bool,
-    /// 节点是否位于 Portal 浮层子树内。
     pub is_portal: bool,
 }
 
-/// 单帧 `UiWorld` 节点屏幕几何投影表（单遍 `O(N)` 前序遍历计算，复用于快照、盒模型、高亮裁剪与拾取）。
 #[derive(Clone, Debug, Default)]
 pub struct NodeScreenGeometry {
     entries: FxHashMap<NodeId, NodeScreenEntry>,
 }
 
 impl NodeScreenGeometry {
-    /// 基于当帧滚动容器偏移表（来自 `ScrollScopeBegin` → `ScrollState::offset()`，严守 ADR-0057），
-    /// 单遍 `O(N)` 前序遍历 `UiWorld` 计算每个节点的已滚动屏幕矩形与可见裁剪框。
     #[must_use]
     pub fn compute(world: &UiWorld, scroll_offsets: &FxHashMap<NodeId, Vec2>) -> Self {
         let root = world.root();
@@ -156,7 +121,6 @@ impl NodeScreenGeometry {
                 },
             );
 
-            // 滚动容器自身的偏移仅作用于后代，裁剪容器自身的 `screen_rect` 仅裁剪后代。
             let is_scroll =
                 data.desc.has(NodeFlags::SCROLL_X) || data.desc.has(NodeFlags::SCROLL_Y);
             let is_clip = is_scroll || data.desc.has(NodeFlags::CLIP);
@@ -183,13 +147,11 @@ impl NodeScreenGeometry {
         Self { entries }
     }
 
-    /// 查询节点投影条目。
     #[must_use]
     pub fn get(&self, id: NodeId) -> Option<&NodeScreenEntry> {
         self.entries.get(&id)
     }
 
-    /// 返回节点在宿主内容局部坐标系中的已滚动屏幕矩形（未建表时回退 `world_rect`）。
     #[must_use]
     pub fn screen_rect(&self, world: &UiWorld, id: NodeId) -> Rect {
         self.entries
@@ -197,7 +159,6 @@ impl NodeScreenGeometry {
             .map_or_else(|| world.node(id).world_rect, |e| e.screen_rect)
     }
 
-    /// 返回节点写入快照/高亮的可见裁剪框（已完全裁空时返回 `Some(Rect::ZERO)`）。
     #[must_use]
     pub fn snapshot_clip_rect(&self, id: NodeId) -> Option<Rect> {
         let entry = self.entries.get(&id)?;
@@ -209,7 +170,6 @@ impl NodeScreenGeometry {
     }
 }
 
-/// 待绘制的单条检查器违规项。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Violation {
     pub node: u64,
@@ -218,40 +178,30 @@ pub struct Violation {
     pub message: String,
 }
 
-/// 检查器向单帧贡献的调试覆盖层（保留旧版公开结构体契约）。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct InspectorScene {
-    /// 始终为 [`PassLayer::Debug`]：调用方在主场景之后追加。
     pub layer: PassLayer,
     pub primitives: Vec<GpuPrimitiveInstance>,
     pub payloads: Vec<GpuPayload>,
-    /// 指针悬停时拾取到的节点。
     pub node: Option<InspectorNode>,
     pub violations: Vec<Violation>,
-    /// 由 host 绘制在面板内的文本（host 拥有字体）。
     pub lines: Vec<String>,
 }
 
 impl InspectorScene {
-    /// 无任何调试内容可追加时为 true。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.primitives.is_empty()
     }
 }
 
-/// 最近一次离散事件的冒泡路径记录（用于 DevTools 面板与无头调试）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EventTrace {
-    /// 事件类别名称（如 `"Click"`、`"PointerDown"`、`"Wheel"`、`"Key"`）。
     pub kind: &'static str,
-    /// 实际依次派发到的逻辑祖先节点链（由内向外）。
     pub path: Vec<u64>,
-    /// 若某一级返回 `Propagation::Stop` 终止传播，则记录该节点键。
     pub stopped_at: Option<u64>,
 }
 
-/// 检查器状态：启用标志、拾取节点、违规列表、事件追踪与 DevTools 面板交互状态。
 #[derive(Clone, Debug, Default)]
 pub struct Inspector {
     enabled: bool,
@@ -264,75 +214,47 @@ pub struct Inspector {
     last_panel_layout: Option<DevToolsPanelLayout>,
     last_tree_content_height: f32,
     last_detail_content_height: f32,
-    /// Pick 模式在页面区域按下锁定节点后，吞噬配对按键的 `pointer_up`，防止底层按钮误触发。
     pick_swallow_next_up: Option<PointerButton>,
-    /// 面板热区消费 `pointer_down` 后，吞噬配对按键的 `pointer_up`，防止穿透到底层应用。
     panel_swallow_next_up: Option<PointerButton>,
-    /// 抽屉边缘拖拽缩放的起始指针位置与初始面板尺寸。
     resize_drag_origin: Option<(Vec2, f32)>,
-    /// Elements 树区与详情区分隔条拖拽的起始指针位置与初始分割比例。
     splitter_drag_origin: Option<(Vec2, f32)>,
-    /// VRAM 面板按需采集的 L1 显存资源总览快照缓存。
     vram_inventory: Option<unbound_gpu::GpuVramInventorySnapshot>,
-    /// VRAM 面板按需采集的 L2 图集装箱子项明细缓存（仅针对展开或选中的页）。
     vram_sub_items: FxHashMap<u64, std::sync::Arc<[unbound_gpu::VramSubItem]>>,
-    /// 最近一次采集 VRAM L1 快照的时间戳（毫秒，用于 250ms 节流）。
     vram_last_sample_ms: Option<f64>,
-    /// 一次性主动刷新 VRAM 快照请求（在 Freeze 模式下或首次打开无快照时触发单帧采集）。
     vram_refresh_requested: bool,
-    /// 最近一帧面板发射产出的统一可滚动区域真源（停靠与独立窗口共享）。
     last_scroll_areas: Vec<unbound_widgets::scroll::ScrollableArea>,
-    /// 当前正在拖拽的 DevTools 滚动条滑块会话（停靠与独立窗口共享）。
     scrollbar_drag: Option<DevToolsScrollbarDrag>,
-    /// 主视口 `PickMode::Pixel` 当前悬停的宿主物理像素坐标 `[px, py]`。
     hovered_pick_pixel: Option<[u32; 2]>,
-    /// 最近一帧 `Frame` 面板事件树总内容高度（供 `frame_events_scroll` 钳制）。
     last_frame_events_content_height: f32,
-    /// 最近一帧 `Frame` 面板检查器总内容高度（供 `frame_inspector_scroll` 钳制）。
     last_frame_inspector_content_height: f32,
-    /// 最近一帧 `Frame` 面板三档响应式布局几何缓存（供画布点选、滚轮与分隔条拖拽复用）。
     last_frame_layout: Option<unbound_devtools::FramePanelLayout>,
-    /// `Frame` 面板宽屏左栏分隔条拖拽起点与初始比例。
     frame_left_splitter_drag: Option<(Vec2, f32)>,
-    /// `Frame` 面板宽屏/中屏右栏分隔条拖拽起点与初始比例。
     frame_right_splitter_drag: Option<(Vec2, f32)>,
-    /// `Frame` 面板双槽卷帘对比分割线是否处于拖拽态。
     frame_wipe_dragging: bool,
-    /// `Frame` 面板共享纹理画布左键拖拽平移的上一指针坐标。
     frame_pan_last_pos: Option<Vec2>,
 }
 
-/// DevTools 面板 8 个可滚动区域的原生滑块拖拽会话（停靠与独立窗口共享）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DevToolsScrollbarDrag {
-    /// 对应可滚动区域的所有者键（`devtools_*_scroll_key()`）。
     pub owner_key: u64,
-    /// 拖拽轴向（垂直或水平滚动条）。
     pub axis: unbound_widgets::scroll::ScrollbarAxis,
-    /// 拖拽启动时锁定的可滚动区域快照，确保拖拽行程稳定。
     pub area: unbound_widgets::scroll::ScrollableArea,
-    /// 拖拽启动时指针在滑块内的轴向偏移（逻辑像素）。
     pub grab_offset: f32,
-    /// 拖拽启动时的滑块长度（逻辑像素）。
     pub thumb_len: f32,
 }
 
-/// VRAM L1 显存快照自动采样最小节流间隔（毫秒，ADR-0083）。
 pub const VRAM_INVENTORY_SAMPLE_INTERVAL_MS: f64 = 250.0;
 
 impl Inspector {
-    /// 创建默认关闭的检查器实例。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 请求在下一帧立即采集一帧 L1 VRAM 快照（即使当前处于 Frozen 冻结态）。
     pub fn request_vram_refresh(&mut self) {
         self.vram_refresh_requested = true;
     }
 
-    /// 严格守卫 ADR-0071：仅当 `open && active_panel == DevToolsPanel::Vram` 且未冻结（或存在显式单帧刷新请求）时返回 `true`。
     #[must_use]
     pub fn should_sample_vram(&self, now_ms: f64) -> bool {
         if !self.enabled || self.devtools.active_panel != DevToolsPanel::Vram {
@@ -352,20 +274,17 @@ impl Inspector {
         true
     }
 
-    /// 写入最新采集的 L1 显存总览快照与采样时间戳。
     pub fn set_vram_inventory(&mut self, inv: unbound_gpu::GpuVramInventorySnapshot, now_ms: f64) {
         self.vram_inventory = Some(inv);
         self.vram_last_sample_ms = Some(now_ms);
         self.vram_refresh_requested = false;
     }
 
-    /// 只读访问当前缓存的 L1 显存总览快照。
     #[must_use]
     pub const fn vram_inventory(&self) -> Option<&unbound_gpu::GpuVramInventorySnapshot> {
         self.vram_inventory.as_ref()
     }
 
-    /// 写入按需采集的 L2 图集子项明细缓存。
     pub fn set_vram_sub_items(
         &mut self,
         items: FxHashMap<u64, std::sync::Arc<[unbound_gpu::VramSubItem]>>,
@@ -373,7 +292,6 @@ impl Inspector {
         self.vram_sub_items = items;
     }
 
-    /// 只读访问当前缓存的 L2 图集子项明细。
     #[must_use]
     pub const fn vram_sub_items(
         &self,
@@ -381,7 +299,6 @@ impl Inspector {
         &self.vram_sub_items
     }
 
-    /// 只读查询指定资源的 L2 图集子项明细。
     #[must_use]
     pub fn vram_sub_items_for(&self, resource_id: u64) -> Option<&[unbound_gpu::VramSubItem]> {
         self.vram_sub_items
@@ -389,7 +306,6 @@ impl Inspector {
             .map(std::sync::Arc::as_ref)
     }
 
-    /// 写入或更新指定资源的 L2 图集子项明细缓存。
     pub fn insert_vram_sub_items(
         &mut self,
         resource_id: u64,
@@ -399,7 +315,6 @@ impl Inspector {
             .insert(resource_id, std::sync::Arc::from(items));
     }
 
-    /// 清空 VRAM L1/L2 缓存（面板关闭或切换至其他页签时释放内存）。
     pub fn clear_vram_cache(&mut self) {
         self.vram_inventory = None;
         self.vram_sub_items.clear();
@@ -407,7 +322,6 @@ impl Inspector {
         self.vram_refresh_requested = false;
     }
 
-    /// 冻结态下当底层资源已销毁或代次变更时，将缓存快照中对应资源诚实降级为不可预览。
     pub fn mark_frozen_vram_resource_stale(&mut self, resource_id: u64) {
         if let Some(inv) = self.vram_inventory.as_mut()
             && let Some(res) = inv.resources.iter_mut().find(|r| r.id == resource_id)
@@ -422,25 +336,21 @@ impl Inspector {
         }
     }
 
-    /// 切换开关状态；返回新状态，并同步 `DevToolsState::open`。
     pub fn toggle(&mut self) -> bool {
         self.enabled = !self.enabled;
         self.sync_devtools_open();
         self.enabled
     }
 
-    /// 显式设置开关状态，并同步 `DevToolsState::open`。
     pub fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
         self.sync_devtools_open();
     }
 
-    /// 关闭检查器并同步清空全部瞬态交互状态。
     pub fn close(&mut self) {
         self.set_enabled(false);
     }
 
-    /// 将 `enabled` 同步到 `DevToolsState`；关闭时清空瞬态交互状态。
     fn sync_devtools_open(&mut self) {
         self.devtools.open = self.enabled;
         if !self.enabled {
@@ -476,54 +386,45 @@ impl Inspector {
         }
     }
 
-    /// 返回当前是否已开启检查器 / DevTools。
     #[must_use]
     pub const fn enabled(&self) -> bool {
         self.enabled
     }
 
-    /// 返回当前是否已开启检查器 / DevTools（[`Self::enabled`] 的语义别名）。
     #[must_use]
     pub const fn is_open(&self) -> bool {
         self.enabled
     }
 
-    /// 只读访问 DevTools 面板状态机。
     #[must_use]
     pub const fn devtools(&self) -> &DevToolsState {
         &self.devtools
     }
 
-    /// 可变访问 DevTools 面板状态机。
     pub fn devtools_mut(&mut self) -> &mut DevToolsState {
         &mut self.devtools
     }
 
-    /// 返回最近一帧采集的 DevTools 只读快照。
     #[must_use]
     pub fn last_snapshot(&self) -> Option<&DevToolsSnapshot> {
         self.last_snapshot.as_ref()
     }
 
-    /// 返回最近一帧计算的 DevTools 面板区域切分。
     #[must_use]
     pub const fn last_panel_layout(&self) -> Option<DevToolsPanelLayout> {
         self.last_panel_layout
     }
 
-    /// 返回最近一帧 Elements 树区内容总高度（逻辑像素）。
     #[must_use]
     pub const fn last_tree_content_height(&self) -> f32 {
         self.last_tree_content_height
     }
 
-    /// 返回最近一帧详情区内容总高度（逻辑像素）。
     #[must_use]
     pub const fn last_detail_content_height(&self) -> f32 {
         self.last_detail_content_height
     }
 
-    /// 缓存最近一帧发射产出的快照、面板布局与滚动内容高度，供交互阶段消费。
     pub fn set_last_frame_state(
         &mut self,
         snapshot: DevToolsSnapshot,
@@ -537,7 +438,6 @@ impl Inspector {
         self.last_detail_content_height = detail_content_height;
     }
 
-    /// 同步本帧面板发射产出的可选中文本跨度列表与右键菜单/级联子菜单布局矩形。
     pub fn sync_emitted_panel_state(
         &mut self,
         selectable_spans: Vec<DevToolsSelectableSpan>,
@@ -555,7 +455,6 @@ impl Inspector {
         }
     }
 
-    /// 查询指定节点键在 `UiWorld` 中的声明源码位置（`"file:line:col"`）。
     #[must_use]
     pub fn node_source_loc(&self, world: &UiWorld, node_key: u64) -> Option<String> {
         let id = world.find_key(node_key)?;
@@ -572,30 +471,22 @@ impl Inspector {
         ))
     }
 
-    /// 帧步进钩子（保留既有签名兼容）。
-    ///
-    /// 按 ADR-0071 空闲零自激重绘红线，违规红框改为静态高对比双层描边，
-    /// 不再推进定时闪烁相位或驱动额外重绘。
     pub fn tick(&mut self, _dt: f32) {}
 
-    /// 返回违规框静态高对比不透明度（恒为 `1.0`，满足 ADR-0071 零闪烁红线）。
     #[must_use]
     pub const fn blink_opacity(&self) -> f32 {
         1.0
     }
 
-    /// 读取需要吞噬下一次 Pick 配对 `pointer_up` 的按键。
     #[must_use]
     pub const fn pick_swallow_next_up(&self) -> Option<PointerButton> {
         self.pick_swallow_next_up
     }
 
-    /// 设置需要吞噬下一次 Pick 配对 `pointer_up` 的按键。
     pub fn set_pick_swallow_next_up(&mut self, button: Option<PointerButton>) {
         self.pick_swallow_next_up = button;
     }
 
-    /// 若 `button` 与已记录的 Pick 吞噬按键配对，则消费并返回 `true`。
     pub fn take_pick_swallow_next_up(&mut self, button: PointerButton) -> bool {
         if self.pick_swallow_next_up == Some(button) {
             self.pick_swallow_next_up = None;
@@ -605,23 +496,19 @@ impl Inspector {
         }
     }
 
-    /// 清空 Pick 配对 `pointer_up` 吞噬记录（用于指针取消）。
     pub fn clear_pick_swallow_next_up(&mut self) {
         self.pick_swallow_next_up = None;
     }
 
-    /// 读取需要吞噬下一次面板点击配对 `pointer_up` 的按键。
     #[must_use]
     pub const fn panel_swallow_next_up(&self) -> Option<PointerButton> {
         self.panel_swallow_next_up
     }
 
-    /// 设置需要吞噬下一次面板点击配对 `pointer_up` 的按键。
     pub fn set_panel_swallow_next_up(&mut self, button: Option<PointerButton>) {
         self.panel_swallow_next_up = button;
     }
 
-    /// 若 `button` 与已记录的面板吞噬按键配对，则消费并返回 `true`。
     pub fn take_panel_swallow_next_up(&mut self, button: PointerButton) -> bool {
         if self.panel_swallow_next_up == Some(button) {
             self.panel_swallow_next_up = None;
@@ -631,68 +518,56 @@ impl Inspector {
         }
     }
 
-    /// 清空面板点击配对 `pointer_up` 吞噬记录（用于指针取消）。
     pub fn clear_panel_swallow_next_up(&mut self) {
         self.panel_swallow_next_up = None;
     }
 
-    /// 返回当前抽屉边缘缩放拖拽的起点与初始面板尺寸。
     #[must_use]
     pub const fn resize_drag_origin(&self) -> Option<(Vec2, f32)> {
         self.resize_drag_origin
     }
 
-    /// 设置抽屉边缘缩放拖拽的起点与初始面板尺寸。
     pub fn set_resize_drag_origin(&mut self, origin: Option<(Vec2, f32)>) {
         self.resize_drag_origin = origin;
     }
 
-    /// 返回当前树/详情分隔条拖拽的起点与初始分割比例。
     #[must_use]
     pub const fn splitter_drag_origin(&self) -> Option<(Vec2, f32)> {
         self.splitter_drag_origin
     }
 
-    /// 设置树/详情分隔条拖拽的起点与初始分割比例。
     pub fn set_splitter_drag_origin(&mut self, origin: Option<(Vec2, f32)>) {
         self.splitter_drag_origin = origin;
     }
 
-    /// 判断当前是否正在拖拽树/详情分隔条。
     #[must_use]
     pub const fn is_dragging_splitter(&self) -> bool {
         self.splitter_drag_origin.is_some()
     }
 
-    /// 返回最近一帧面板发射产出的统一可滚动区域列表。
     #[must_use]
     pub fn last_scroll_areas(&self) -> &[unbound_widgets::scroll::ScrollableArea] {
         &self.last_scroll_areas
     }
 
-    /// 缓存最近一帧面板发射产出的统一可滚动区域列表（停靠与独立窗口共享）。
     pub fn set_last_scroll_areas(&mut self, areas: Vec<unbound_widgets::scroll::ScrollableArea>) {
         self.last_scroll_areas = areas;
     }
 
-    /// 返回当前正在拖拽的 DevTools 滚动条滑块会话。
     #[must_use]
     pub const fn scrollbar_drag(&self) -> Option<&DevToolsScrollbarDrag> {
         self.scrollbar_drag.as_ref()
     }
 
-    /// 设置或清空当前 DevTools 滚动条滑块拖拽会话。
     pub fn set_scrollbar_drag(&mut self, drag: Option<DevToolsScrollbarDrag>) {
         self.scrollbar_drag = drag;
     }
 
-    /// 判断当前是否正在拖拽任意 DevTools 滚动条滑块。
     #[must_use]
     pub const fn is_dragging_scrollbar(&self) -> bool {
         self.scrollbar_drag.is_some()
     }
 
-    /// 取消面板边缘缩放、分隔条、滚动条与 Frame 画布/卷帘拖拽状态。
     pub fn cancel_drags(&mut self) {
         self.devtools.resizing = false;
         self.devtools.frame.texture.compare_dragging = false;
@@ -706,7 +581,6 @@ impl Inspector {
         self.frame_pan_last_pos = None;
     }
 
-    /// 判断当前是否正在拖拽任意 `Frame` 面板交互控件（左右分隔条、卷帘手柄或画布平移）。
     #[must_use]
     pub const fn is_dragging_frame_control(&self) -> bool {
         self.frame_left_splitter_drag.is_some()
@@ -715,20 +589,17 @@ impl Inspector {
             || self.frame_pan_last_pos.is_some()
     }
 
-    /// 返回主视口 `PickMode::Pixel` 当前悬停的宿主物理像素坐标。
     #[must_use]
     pub const fn hovered_pick_pixel(&self) -> Option<[u32; 2]> {
         self.hovered_pick_pixel
     }
 
-    /// 设置主视口 `PickMode::Pixel` 当前悬停的宿主物理像素坐标，返回是否变化。
     pub fn set_hovered_pick_pixel(&mut self, pixel: Option<[u32; 2]>) -> bool {
         let changed = self.hovered_pick_pixel != pixel;
         self.hovered_pick_pixel = pixel;
         changed
     }
 
-    /// 缓存最近一帧 `Frame` 面板响应式布局与双滚动区内容高度。
     pub fn set_last_frame_metrics(
         &mut self,
         layout: Option<unbound_devtools::FramePanelLayout>,
@@ -740,71 +611,59 @@ impl Inspector {
         self.last_frame_inspector_content_height = inspector_content_height;
     }
 
-    /// 只读访问最近一帧 `Frame` 面板三档响应式布局。
     #[must_use]
     pub const fn last_frame_layout(&self) -> Option<&unbound_devtools::FramePanelLayout> {
         self.last_frame_layout.as_ref()
     }
 
-    /// 返回最近一帧 `Frame` 面板事件树内容高度。
     #[must_use]
     pub const fn last_frame_events_content_height(&self) -> f32 {
         self.last_frame_events_content_height
     }
 
-    /// 返回最近一帧 `Frame` 面板检查器内容高度。
     #[must_use]
     pub const fn last_frame_inspector_content_height(&self) -> f32 {
         self.last_frame_inspector_content_height
     }
 
-    /// 返回 `Frame` 面板左栏分隔条拖拽起点与初始比例。
     #[must_use]
     pub const fn frame_left_splitter_drag(&self) -> Option<(Vec2, f32)> {
         self.frame_left_splitter_drag
     }
 
-    /// 设置 `Frame` 面板左栏分隔条拖拽起点与初始比例。
     pub fn set_frame_left_splitter_drag(&mut self, drag: Option<(Vec2, f32)>) {
         self.frame_left_splitter_drag = drag;
     }
 
-    /// 返回 `Frame` 面板右栏分隔条拖拽起点与初始比例。
     #[must_use]
     pub const fn frame_right_splitter_drag(&self) -> Option<(Vec2, f32)> {
         self.frame_right_splitter_drag
     }
 
-    /// 设置 `Frame` 面板右栏分隔条拖拽起点与初始比例。
     pub fn set_frame_right_splitter_drag(&mut self, drag: Option<(Vec2, f32)>) {
         self.frame_right_splitter_drag = drag;
     }
 
-    /// 返回 `Frame` 面板双槽卷帘分割线是否处于拖拽态。
     #[must_use]
     pub const fn is_frame_wipe_dragging(&self) -> bool {
         self.frame_wipe_dragging
     }
 
-    /// 设置 `Frame` 面板双槽卷帘分割线拖拽态。
     pub fn set_frame_wipe_dragging(&mut self, dragging: bool) {
         self.frame_wipe_dragging = dragging;
         self.devtools.frame.texture.compare_dragging = dragging;
     }
 
-    /// 返回 `Frame` 面板画布拖拽平移的上一指针坐标。
     #[must_use]
     pub const fn frame_pan_last_pos(&self) -> Option<Vec2> {
         self.frame_pan_last_pos
     }
 
-    /// 设置 `Frame` 面板画布拖拽平移的上一指针坐标。
     pub fn set_frame_pan_last_pos(&mut self, pos: Option<Vec2>) {
         self.frame_pan_last_pos = pos;
         self.devtools.frame.texture.panning = pos.is_some();
     }
 
-    /// 判断当前是否处于 `Frame` 或 `PickMode::Pixel` 互斥高亮态（需要抑制 Elements 四层盒模型）。
     #[must_use]
     pub fn is_frame_highlight_exclusive(&self) -> bool {
         self.devtools.pick_mode.is_pixel()
@@ -812,10 +671,6 @@ impl Inspector {
                 && !self.devtools.pick_mode.is_element())
     }
 
-    /// 发射 `Frame` 与 `PickMode::Pixel` 专属的零热区主视口高亮叠层（Z `65_016..=65_019` 与 `65_024..=65_029`）。
-    ///
-    /// * Z `65_016..=65_019`：选中 Draw/Pass 事件对应的宿主图元包围盒 / 裁剪框与标牌；
-    /// * Z `65_024..=65_029`：物理像素十字准星与坐标标牌（主视口 `PickMode::Pixel` 悬停或 `Frame` 已锁定像素）。
     #[must_use]
     pub fn emit_frame_highlight_overlay(
         &self,
@@ -831,7 +686,6 @@ impl Inspector {
         )
     }
 
-    /// 结合宿主真实 [`SurfaceContext`] 发射 `Frame` 与 `PickMode::Pixel` 专属的零热区主视口高亮叠层。
     #[must_use]
     pub fn emit_frame_highlight_overlay_with_surface_context(
         &self,
@@ -854,7 +708,6 @@ impl Inspector {
             return out;
         }
 
-        // 1. Z 65_016..=65_019：选中事件的 Draw / Scissor 包围盒高亮。
         if self.devtools.active_panel == DevToolsPanel::Frame
             && let Some(event_id) = self.devtools.frame.selected_event_id
             && let Some(capture) = snapshot.active_frame_capture.as_ref()
@@ -903,7 +756,6 @@ impl Inspector {
                         unbound_devtools::DEVTOOLS_HIGHLIGHT_Z_BASE + 17,
                         0.92,
                     );
-                    // 若该事件对应首个图元带有非全屏裁剪节点，同步在 Z 65_018 绘出 Scissor 框。
                     if let Some(first_prim) = frozen.primitives.get(start)
                         && first_prim.clip_idx != unbound_gpu::data::CLIP_NONE
                         && let Some(clip) = frozen.clips.get(first_prim.clip_idx as usize)
@@ -932,7 +784,6 @@ impl Inspector {
             }
         }
 
-        // 2. Z 65_024..=65_029：物理像素十字准星与坐标标牌。
         let active_pixel = if self.devtools.pick_mode.is_pixel() {
             self.hovered_pick_pixel
                 .or(self.devtools.frame.selected_pixel)
@@ -998,12 +849,10 @@ impl Inspector {
         out
     }
 
-    /// 清空当前页面悬停拾取节点；若原先存在拾取目标则返回 `true`。
     pub fn clear_pick(&mut self) -> bool {
         self.pick.take().is_some()
     }
 
-    /// 选中目标节点、退出 Pick 模式并自动展开其全部祖先路径且滚动定位至视口内。
     pub fn select_node_and_expand(&mut self, node_key: u64, viewport: Vec2) {
         self.devtools
             .apply_action(DevToolsAction::SelectNode(node_key), viewport);
@@ -1014,7 +863,6 @@ impl Inspector {
         }
     }
 
-    /// 根据违规列表索引跳转选中对应节点并展开其全部祖先路径且滚动定位；索引越界时返回 `false`。
     pub fn jump_to_violation_and_expand(&mut self, index: usize, viewport: Vec2) -> bool {
         let Some(node_key) = self
             .last_snapshot
@@ -1034,10 +882,6 @@ impl Inspector {
         true
     }
 
-    /// 重新拾取全窗口坐标 `window_pos` 下的页面节点（自动排除 `DEBUG_LAYER` 与 DevTools 自身保留键，零自拾取）。
-    ///
-    /// 查 `regions` 统一使用 `window_pos`（全窗口坐标），回退查 `UiWorld` 使用 `host_pos = window_pos - host_offset`
-    /// 与当帧 [`NodeScreenGeometry`]；当命中栈顶层为滚动视口热区本身时，自动穿透细化至最深可见子容器。
     pub fn update(
         &mut self,
         world: &UiWorld,
@@ -1052,7 +896,6 @@ impl Inspector {
         self.pick = id.map(|id| describe_with_geometry(world, id, geometry));
     }
 
-    /// 更新页面悬停拾取预览，仅在拾取到的节点键或节点 ID 发生变化时返回 `true`。
     pub fn update_for_page_pick(
         &mut self,
         world: &UiWorld,
@@ -1067,7 +910,6 @@ impl Inspector {
         prev != next
     }
 
-    /// 在页面区域执行元素拾取，返回与 `DevToolsSnapshot` 对齐的稳定节点键（排除 DevTools 自身热区）。
     #[must_use]
     pub fn pick_page_node_key(
         &self,
@@ -1085,7 +927,6 @@ impl Inspector {
         }
     }
 
-    /// 从检查器报告更新违规列表。
     pub fn set_diagnostics(&mut self, diagnostics: &[Diagnostic]) {
         self.violations.clear();
         self.violations
@@ -1097,7 +938,6 @@ impl Inspector {
             }));
     }
 
-    /// 清空违规列表（例如关闭检查器时）。
     pub fn clear_diagnostics(&mut self) {
         self.violations.clear();
     }
@@ -1107,9 +947,6 @@ impl Inspector {
         &self.violations
     }
 
-    /// 记录最近一次离散事件的冒泡轨迹，同时写入 DevTools 事件历史环形队列。
-    ///
-    /// 当 `devtools.events_paused` 为 `true` 时暂停写入。
     pub fn record_event(&mut self, trace: EventTrace) {
         if self.devtools.events_paused {
             return;
@@ -1127,14 +964,12 @@ impl Inspector {
         self.last_event = Some(trace);
     }
 
-    /// 清空全部事件冒泡历史并重置展开详情游标。
     pub fn clear_events(&mut self) {
         self.event_history.clear();
         self.last_event = None;
         self.devtools.expanded_event_index = None;
     }
 
-    /// 收集当前被 `hidden_nodes` 覆写隐藏的全部节点及其后代节点集合（含 `NodeId` 与稳定键）。
     #[must_use]
     pub fn collect_hidden_subtree(&self, world: &UiWorld) -> (FxHashSet<NodeId>, FxHashSet<u64>) {
         let mut hidden_ids = FxHashSet::default();
@@ -1167,29 +1002,21 @@ impl Inspector {
         (hidden_ids, hidden_keys)
     }
 
-    /// 读取最近一次记录的事件冒泡轨迹。
     #[must_use]
     pub fn last_event(&self) -> Option<&EventTrace> {
         self.last_event.as_ref()
     }
 
-    /// 读取近期记录的事件冒泡历史（最新条目在前）。
     #[must_use]
     pub fn event_history(&self) -> &VecDeque<EventTraceEntry> {
         &self.event_history
     }
 
-    /// 读取最近一次指针悬停拾取到的节点。
     #[must_use]
     pub fn picked(&self) -> Option<&InspectorNode> {
         self.pick.as_ref()
     }
 
-    /// 四路数据融合采集器：从 `UiWorld`、`Semantics`、`SceneCollector` 与 `ThemeLut`
-    /// 构造单帧只读 [`DevToolsSnapshot`]。
-    ///
-    /// 必须在应用 `view()` 完成且 `collector` 已收集应用图元与语义树之后、
-    /// 注入 DevTools 自身图元之前调用，以确保 DevTools 面板自身绝不出现在节点树与图元统计中。
     #[must_use]
     #[expect(clippy::too_many_arguments)]
     pub fn build_snapshot(
@@ -1220,9 +1047,6 @@ impl Inspector {
         )
     }
 
-    /// 按需构造单帧 [`DevToolsSnapshot`]：当 `include_element_tree` 为 `false`（例如停留在
-    /// `Performance` / `VRAM` 面板且未开启元素拾取与体检叠层）时，直接跳过全量 `UiWorld`
-    /// 遍历、节点路径拼接与命中矩形收集，消除 DevTools 观察者效应。
     #[must_use]
     #[expect(clippy::too_many_arguments)]
     pub fn build_snapshot_with_tree(
@@ -1244,8 +1068,6 @@ impl Inspector {
                 let root = world.root();
                 let ids: Vec<NodeId> = world.walk(root).collect();
 
-                // 第一遍：与 `capture_frame` 对齐键映射规则，为无显式键的节点分配确定性高位合成键，
-                // 保证违规记录中的 `Violation::node` 与树节点键一一对应。
                 let mut keys: FxHashMap<NodeId, u64> = FxHashMap::default();
                 keys.reserve(ids.len());
                 let mut key_to_id: FxHashMap<u64, NodeId> = FxHashMap::default();
@@ -1271,7 +1093,6 @@ impl Inspector {
                 let mut path_map: FxHashMap<NodeId, String> = FxHashMap::default();
                 path_map.reserve(ids.len());
 
-                // 第二遍：前序遍历构造扁平节点摘要列表。
                 let mut nodes = Vec::with_capacity(ids.len());
                 for &id in &ids {
                     let data = world.node(id);
@@ -1371,8 +1192,6 @@ impl Inspector {
                     });
                 }
 
-                // 当应用采用自绘/直拼场景而未写入 `UiWorld` 子树时，自动从 `Semantics` 与 `HitRegion`
-                // 投影结构化节点树，保证 Elements 树与元素拾取在所有视图架构下开箱即用。
                 let used_fallback_tree = if nodes.len() <= 1 {
                     let projected = build_projected_fallback_nodes(
                         semantics,
@@ -1390,7 +1209,6 @@ impl Inspector {
                     false
                 };
 
-                // 选中详情仅由显式选中的节点键驱动，不得用页面悬停拾取缓存充当默认选中。
                 let selected_key = self.devtools.selected_key;
                 let selected = selected_key.and_then(|key| {
                     if let Some(id) = key_to_id.get(&key).copied().or_else(|| world.find_key(key)) {
@@ -1489,7 +1307,6 @@ impl Inspector {
                     collector.last_recording_summary().cloned(),
                 )
             } else {
-                // 处于 Elements 面板时跳过重型性能快照深拷贝，保持零拷贝。
                 (
                     collector.mode(),
                     collector.is_recording(),
@@ -1547,7 +1364,6 @@ impl Inspector {
         }
     }
 
-    /// 计算旧版 App Inspector 侧边检查面板的逻辑边界矩形；视口过窄或无效时返回 `None`。
     #[must_use]
     pub fn panel_rect(viewport: Vec2) -> Option<Rect> {
         let width = PANEL_WIDTH.min(viewport.x * 0.45);
@@ -1558,10 +1374,6 @@ impl Inspector {
         Some(Rect::new(x, 0.0, width, viewport.y))
     }
 
-    /// 当检查器开启时，返回纳入官方非阻断悬浮面通道（`OverlayKind::FloatingChrome`）的浮层条目。
-    ///
-    /// 该条目不抢占焦点、不触发轻关闭、不消费默认 `Esc`，且绝不抑制宿主窗口托管 Tooltip。
-    /// 最终渲染 `LayerTier` 由 `FloatingSurfaceDesc::with_z_band(LayerTier::TopMost)` 在 `layout_pending/flyouts.rs` 中覆盖。
     #[must_use]
     pub fn overlay_entry(&self, viewport: Vec2) -> Option<OverlayEntry> {
         if !self.enabled {
@@ -1571,7 +1383,6 @@ impl Inspector {
         Some(OverlayEntry::floating_chrome(INSPECTOR_OVERLAY_KEY, panel))
     }
 
-    /// 当检查器开启时，构造纳入官方非阻断悬浮面通道的 [`FloatingSurfaceDesc`]（`LayerTier::TopMost`）。
     #[must_use]
     pub fn floating_surface_desc(&self, viewport: Vec2) -> Option<FloatingSurfaceDesc> {
         if !self.enabled {
@@ -1587,13 +1398,11 @@ impl Inspector {
         )
     }
 
-    /// 构建本帧的旧版检查器覆盖层（保留公开方法契约供单元测试与向后兼容使用）。
     #[must_use]
     pub fn emit(&self, viewport: Vec2) -> InspectorScene {
         self.emit_with_surface_context(viewport, SurfaceContext::default())
     }
 
-    /// 结合指定 [`SurfaceContext`] 构建本帧检查器覆盖层，侧边检查面板底板统一经由 [`SurfaceChrome::overlay`] 解析。
     #[must_use]
     pub fn emit_with_surface_context(
         &self,
@@ -1609,7 +1418,6 @@ impl Inspector {
             return scene;
         }
 
-        // 先绘制静态高对比违规框，使拾取到的盒模型覆盖其上。
         let opacity = self.blink_opacity();
         for violation in &self.violations {
             push_ring(
@@ -1664,11 +1472,6 @@ impl Inspector {
 }
 
 impl crate::ViewBuilder<'_> {
-    /// 将 App Inspector 侧边检查面板挂载至官方非阻断悬浮面通道（[`FloatingSurfaceDesc`] + [`SurfaceChrome::overlay`]）。
-    ///
-    /// - 检查器关闭或视口过窄时返回 `None`，不占用浮层栈与命中区；
-    /// - 经由 [`Self::floating_surface`] 接入 `OverlayKind::FloatingChrome` 与 [`LayerTier::TopMost`]，
-    ///   保证不抢占焦点、不抑制宿主托管 Tooltip，且与 `Esc` 退栈仲裁一致。
     #[track_caller]
     pub fn inspector_floating_surface(
         &mut self,
@@ -1680,7 +1483,6 @@ impl crate::ViewBuilder<'_> {
     }
 }
 
-/// 解析节点在 Elements 树中展示的标签名：优先 `NodeDebugMeta.role_name` → 具体无障碍角色名 → `NodeTag`。
 fn resolve_node_tag(
     tag: NodeTag,
     a11y: Option<&unbound_a11y::A11yNode>,
@@ -1704,9 +1506,6 @@ fn resolve_node_tag(
     format!("{tag:?}")
 }
 
-/// 按优先级解析节点本地化展示名称：
-/// `NodeDebugMeta.i18n_key`（经 `i18n.t(key)` 解析且不同于 key）→ `NodeDebugMeta.display_name`
-/// → `a11y.label` → `world.text(id)`。
 fn resolve_display_name(
     debug_meta: Option<&NodeDebugMeta>,
     a11y: Option<&unbound_a11y::A11yNode>,
@@ -1751,7 +1550,6 @@ fn resolve_display_name(
     None
 }
 
-/// 解析节点在 `tree_path` 中的路径段：优先 `semantic_id` → `display_name` → `tag`。
 fn resolve_path_segment(
     semantic_id: Option<&str>,
     display_name: Option<&str>,
@@ -1766,7 +1564,6 @@ fn resolve_path_segment(
     tag.to_owned()
 }
 
-/// 解析节点在 Elements 树中展示的可读标识：优先 A11y `label` → `world.text(id)` 截断 → `#key`。
 fn resolve_node_label(
     key: u64,
     a11y: Option<&unbound_a11y::A11yNode>,
@@ -1787,7 +1584,6 @@ fn resolve_node_label(
     format!("#{key}")
 }
 
-/// 按字符数安全截断过长标签文本，避免在 UTF-8 多字节边界处发生切片越界。
 fn truncate_label(text: &str, max_chars: usize) -> String {
     let mut chars = text.chars();
     let prefix: String = chars.by_ref().take(max_chars).collect();
@@ -1798,8 +1594,6 @@ fn truncate_label(text: &str, max_chars: usize) -> String {
     }
 }
 
-/// 在 `UiWorld` 仅含空根节点的非布局树视图下，从 `Semantics` 语义树与 `SceneCollector::regions`
-/// 投影结构化的只读节点列表，保证 Elements 树与拾取详情立即可用。
 fn build_projected_fallback_nodes(
     semantics: &Semantics,
     collector: &SceneCollector,
@@ -1817,7 +1611,6 @@ fn build_projected_fallback_nodes(
         region_bounds.entry(region.node).or_insert(region.bounds);
     }
 
-    // 1. 优先从 `Semantics` 语义根做先序 DFS 投影，保留真实父子层级与角色标签。
     let mut root_key: Option<u64> = None;
     if !semantics.is_empty() {
         let sem_root = semantics.root();
@@ -1898,7 +1691,6 @@ fn build_projected_fallback_nodes(
         }
     }
 
-    // 2. 补充仅存在于 `collector.regions` 中的应用热区（排除 DEBUG_LAYER 与 DevTools 保留键）。
     let mut orphan_regions: Vec<(u64, Rect, bool)> = Vec::new();
     for region in &collector.regions {
         if region.layer == DEBUG_LAYER || is_devtools_key(region.node) || region.node == 0 {
@@ -1985,7 +1777,6 @@ fn build_projected_fallback_nodes(
     nodes
 }
 
-/// 为非 `UiWorld` 回退投影节点构造只读 [`DevToolsSelectedDetail`]。
 fn build_projected_selected_detail(
     node: &DevToolsNodeItem,
     semantics: &Semantics,
@@ -2038,7 +1829,6 @@ fn build_projected_selected_detail(
     }
 }
 
-/// 为当前选中节点构造完整的 [`DevToolsSelectedDetail`]。
 #[expect(clippy::too_many_arguments)]
 fn build_selected_detail(
     world: &UiWorld,
@@ -2132,7 +1922,6 @@ fn build_selected_detail(
     }
 }
 
-/// 构造 `Layout` 样式属性分组。
 fn build_layout_style_group(desc: &RawNodeDesc, rect: Rect) -> StylePropertyGroup {
     let mut properties = vec![
         StyleProperty {
@@ -2195,7 +1984,6 @@ fn build_layout_style_group(desc: &RawNodeDesc, rect: Rect) -> StylePropertyGrou
     }
 }
 
-/// 构造 `Appearance` 样式属性分组（融合 `ThemeLut` 色值与 `Token::name()`）。
 fn build_appearance_style_group(desc: &RawNodeDesc, theme_lut: &ThemeLut) -> StylePropertyGroup {
     let (fill_val, fill_swatch) =
         describe_color_field(desc.fill, desc.has(NodeFlags::FILL_RGBA), theme_lut);
@@ -2267,7 +2055,6 @@ fn build_appearance_style_group(desc: &RawNodeDesc, theme_lut: &ThemeLut) -> Sty
     }
 }
 
-/// 构造 `Flags` 样式属性分组，列出所有置位的 `NodeFlags`。
 fn build_flags_style_group(desc: &RawNodeDesc) -> StylePropertyGroup {
     const NAMED_FLAGS: [(NodeFlags, &str); 19] = [
         (NodeFlags::CLIP, "CLIP"),
@@ -2312,10 +2099,8 @@ fn build_flags_style_group(desc: &RawNodeDesc) -> StylePropertyGroup {
     }
 }
 
-/// 缺失无障碍语义诊断的统一规则名（与 DevTools 布局诊断面板及控制面 `/inspect` 共用）。
 pub(crate) const RULE_A11Y_MISSING_SEMANTICS: &str = "a11y_missing_semantics";
 
-/// 将 [`A11yGapKind`] 格式化为统一的诊断说明文本。
 fn a11y_gap_message(gap: A11yGapKind) -> &'static str {
     match gap {
         A11yGapKind::Interactive => {
@@ -2330,7 +2115,6 @@ fn a11y_gap_message(gap: A11yGapKind) -> &'static str {
     }
 }
 
-/// 检测节点是否具备可交互或可聚焦标志（用于在缺失语义节点时向 DevTools 输出缺口诊断，严禁伪造空壳节点）。
 fn detect_missing_a11y_gap(desc: &RawNodeDesc) -> Option<A11yGapKind> {
     let interactive = desc.has(NodeFlags::INTERACTIVE);
     let focusable = desc.has(NodeFlags::FOCUSABLE);
@@ -2342,7 +2126,6 @@ fn detect_missing_a11y_gap(desc: &RawNodeDesc) -> Option<A11yGapKind> {
     }
 }
 
-/// 直接从 `unbound-a11y::Semantics` 投影无障碍节点信息（严守零第二套语义树，ADR-0047）。
 fn build_a11y_info(key: u64, semantics: &Semantics) -> Option<A11yNodeInfo> {
     let node = semantics.get(key)?;
     let mut states = Vec::new();
@@ -2383,7 +2166,6 @@ fn build_a11y_info(key: u64, semantics: &Semantics) -> Option<A11yNodeInfo> {
     })
 }
 
-/// 沿 `Semantics::parent_of` 向上回溯构建语义路径（带环保护）。
 fn build_semantic_path(key: u64, semantics: &Semantics) -> String {
     let mut segments = Vec::new();
     let mut seen = FxHashSet::default();
@@ -2405,7 +2187,6 @@ fn build_semantic_path(key: u64, semantics: &Semantics) -> String {
     segments.join(" > ")
 }
 
-/// 格式化 `Dim` 维度值。
 fn format_dim(dim: Dim) -> String {
     match dim.kind() {
         DimUnit::Auto => "auto".to_owned(),
@@ -2415,7 +2196,6 @@ fn format_dim(dim: Dim) -> String {
     }
 }
 
-/// 解析颜色字段（支持直接 sRGB RGBA8 与 `Token` 主题令牌查表）。
 fn describe_color_field(
     raw: u32,
     is_rgba: bool,
@@ -2438,7 +2218,6 @@ fn describe_color_field(
     (label, Some(rgba))
 }
 
-/// 将线性光 `Color` 转换为 8 位 sRGB RGBA 数组。
 fn linear_color_to_srgb8(color: Color) -> [u8; 4] {
     let to_u8 = |v: f32| -> u8 { (v.clamp(0.0, 1.0) * 255.0).round() as u8 };
     [
@@ -2449,7 +2228,6 @@ fn linear_color_to_srgb8(color: Color) -> [u8; 4] {
     ]
 }
 
-/// 将 RGBA8 格式化为 `#RRGGBBAA` 大写十六进制字符串。
 fn format_rgba_hex(rgba: [u8; 4]) -> String {
     format!(
         "#{:02X}{:02X}{:02X}{:02X}",
@@ -2457,13 +2235,11 @@ fn format_rgba_hex(rgba: [u8; 4]) -> String {
     )
 }
 
-/// 从 world 解析单个节点的盒模型（未传入投影表时使用原始 `world_rect`）。
 #[must_use]
 pub fn describe(world: &UiWorld, id: NodeId) -> InspectorNode {
     describe_with_geometry(world, id, &NodeScreenGeometry::default())
 }
 
-/// 从 world 与当帧 [`NodeScreenGeometry`] 解析单个节点的已滚动屏幕盒模型。
 #[must_use]
 pub fn describe_with_geometry(
     world: &UiWorld,
@@ -2500,17 +2276,11 @@ pub fn describe_with_geometry(
     }
 }
 
-/// 将实时 world 镜像为无头分析器的帧格式。
-///
-/// ID 直接采用语义键，使诊断中的 `node` 无需侧表即可直接映射回控件。
-/// 零键会被分配一个私有高位 ID：0 是检查器的“无节点”哨兵。
 #[must_use]
 pub fn capture_frame(world: &UiWorld, viewport: Vec2) -> Frame {
     let root = world.root();
     let ids: Vec<NodeId> = world.walk(root).collect();
 
-    // 第一遍：分配 ID。无键节点分配私有高位 ID，
-    // 因为 0 是检查器的“无节点”哨兵。
     let mut keys: HashMap<NodeId, u64> = HashMap::with_capacity(ids.len());
     let mut synthetic = 1u64 << 63;
     for id in &ids {
@@ -2524,7 +2294,6 @@ pub fn capture_frame(world: &UiWorld, viewport: Vec2) -> Frame {
         keys.insert(*id, key);
     }
 
-    // 第二遍：构建快照。`walk` 为前序遍历，因此父节点路径在子节点请求前必然就绪。
     let mut paths: HashMap<NodeId, String> = HashMap::with_capacity(ids.len());
     let mut scrollable_ancestors: HashMap<NodeId, bool> = HashMap::with_capacity(ids.len());
     let mut nodes = Vec::with_capacity(ids.len());
@@ -2597,10 +2366,6 @@ pub fn capture_frame(world: &UiWorld, viewport: Vec2) -> Frame {
     Frame::from_nodes(Rect::new(0.0, 0.0, viewport.x, viewport.y), nodes)
 }
 
-/// 扫描实时世界树与 `Semantics`，收集所有可见且缺失 `A11yNode` 的交互/可聚焦节点诊断。
-///
-/// 与 DevTools 面板复用同一套 [`detect_missing_a11y_gap`] 判定与 `capture_frame` 键/路径口径，
-/// 确保 `GET /inspect`、`ctl inspect --json`、MCP `inspect` 与 DevTools 布局诊断 100% 同构。
 #[must_use]
 pub(crate) fn collect_a11y_gap_diagnostics(
     world: &UiWorld,
@@ -2678,18 +2443,11 @@ pub(crate) fn collect_a11y_gap_diagnostics(
     diagnostics
 }
 
-/// 统一页面拾取结果：要么解析到 `UiWorld` 节点，要么命中自绘/直拼孤立热区键。
 enum PagePickTarget {
     WorldNode(NodeId),
     OrphanRegionKey(u64),
 }
 
-/// 统一页面拾取核心：
-/// - 查 `regions` 使用全窗口坐标 `window_pos` 并严格按 `pick_stack` 的 `(layer, z, index)` 降序；
-/// - 过滤 `DEBUG_LAYER`、DevTools 保留键与零键；
-/// - 当顶层命中的是 `SCROLL_X | SCROLL_Y` 滚动视口热区本身（无更高 `z` 子热区覆盖）时，
-///   穿透该视口热区并在其子树内执行 `deepest_at_in_subtree` 细化查找最深可见子容器；
-/// - 未命中任何热区时，以宿主局部坐标 `host_pos = window_pos - host_offset` 回退全树 `deepest_at_in_subtree`。
 fn pick_page_target(
     world: &UiWorld,
     regions: &[HitRegion],
@@ -2722,7 +2480,6 @@ fn pick_page_target(
         .map(PagePickTarget::WorldNode)
 }
 
-/// 在排除 `DEBUG_LAYER` 与 DevTools 保留键热区后，按统一拾取管线解析命中的 `UiWorld` 节点 ID。
 fn pick_page_node_id(
     world: &UiWorld,
     regions: &[HitRegion],
@@ -2753,7 +2510,6 @@ fn pick_page_node_id(
     deepest_at_in_subtree(world, world.root(), host_pos, geometry, hidden_nodes)
 }
 
-/// 解析世界节点在与 `build_snapshot` / `capture_frame` 一致的键空间中的稳定 `u64` 键。
 fn resolve_snapshot_key_for_id(world: &UiWorld, target_id: NodeId) -> Option<u64> {
     let raw = world.get(target_id)?.desc.key;
     if raw != 0 {
@@ -2864,7 +2620,6 @@ fn zone(rect: Rect, token: Token, z: u16, opacity: f32) -> GpuPrimitiveInstance 
     }
 }
 
-/// 构成 `outer` 与 `inner` 之间环形区域的四个条带。
 fn push_ring(
     out: &mut Vec<GpuPrimitiveInstance>,
     outer: Rect,
@@ -2957,7 +2712,6 @@ fn push_panel(
         INSPECTOR_PANEL_Z_BASE + 1,
         1.0,
     ));
-    // 每行一条色带，使面板在视觉上直观反映报告，即便字体绘制由 host 负责。
     let row = 18.0;
     for (index, _) in lines.iter().enumerate().take(16) {
         let y = PANEL_HEADER + 8.0 + index as f32 * row;
@@ -3243,7 +2997,6 @@ mod tests {
         let mut inspector = Inspector::new();
         inspector.set_enabled(true);
 
-        // 在应用按钮上方叠加 DevTools DEBUG_LAYER 面板热区，拾取必须忽略它并命中底层按钮。
         let regions = vec![
             HitRegion::new(
                 42,
@@ -3394,7 +3147,6 @@ mod tests {
         if let Some(data) = world.get_mut(root) {
             data.desc = RawNodeDesc::container().size(800.0, 600.0).key(1);
         }
-        // 插入无显式键（raw_key == 0）的普通容器节点。
         let unkeyed = world.insert(root, RawNodeDesc::container().size(200.0, 100.0), loc());
         let mut rects = FxHashMap::default();
         rects.insert(root, Rect::new(0.0, 0.0, 800.0, 600.0));
@@ -3426,7 +3178,6 @@ mod tests {
         assert_ne!(picked_key, 0, "unkeyed node must receive synthetic key");
 
         let i18n = I18nBundle::new("en-US");
-        // 非 Pick 模式下，页面悬停不得劫持 snapshot.hovered_node_key。
         let snap_locked = inspector.build_snapshot(
             &world,
             &collector.semantics,
@@ -3441,7 +3192,6 @@ mod tests {
         assert_eq!(snap_locked.hovered_node_key, None);
         assert!(snap_locked.nodes.iter().any(|n| n.key == picked_key));
 
-        // 开启 Pick 模式后，hovered_node_key 必须精确匹配快照中该无键节点的合成键。
         inspector.devtools_mut().pick_mode = unbound_devtools::DevToolsPickMode::Element;
         let snap_pick = inspector.build_snapshot(
             &world,
@@ -3490,7 +3240,6 @@ mod tests {
         );
         assert_eq!(inspector.picked().map(|p| p.key), Some(42));
 
-        // 非拾取态下且未显式选中节点时，快照不得把 pick 回退为 selected 或 hovered_node_key。
         let snap_off = inspector.build_snapshot(
             &world,
             &collector.semantics,
@@ -3505,7 +3254,6 @@ mod tests {
         assert!(snap_off.selected.is_none());
         assert_eq!(snap_off.hovered_node_key, None);
 
-        // 像素拾取模式下同样不得泄漏元素悬停键。
         inspector.devtools_mut().pick_mode = unbound_devtools::DevToolsPickMode::Pixel;
         let snap_pixel = inspector.build_snapshot(
             &world,
@@ -3521,7 +3269,6 @@ mod tests {
         assert!(snap_pixel.selected.is_none());
         assert_eq!(snap_pixel.hovered_node_key, None);
 
-        // 仅在元素拾取模式下暴露 hovered_node_key，且未点击前仍不擅自填充 selected。
         inspector.devtools_mut().pick_mode = unbound_devtools::DevToolsPickMode::Element;
         let snap_elem = inspector.build_snapshot(
             &world,
@@ -3567,7 +3314,6 @@ mod tests {
         });
         let mut inspector = Inspector::new();
         inspector.set_enabled(true);
-        // Elements 面板默认保持重型性能快照字段为 None，避免每帧深拷贝。
         let elements_snap = inspector.build_snapshot(
             &world,
             &collector.semantics,
@@ -3587,7 +3333,6 @@ mod tests {
         assert!(elements_snap.frame_capture.is_none());
         assert!(elements_snap.last_recording.is_none());
 
-        // 切换至 Performance 面板后填充完整性能快照。
         inspector.devtools_mut().active_panel = DevToolsPanel::Performance;
         let snap = inspector.build_snapshot(
             &world,
@@ -3686,15 +3431,9 @@ mod tests {
         let mut rects = FxHashMap::default();
         rects.insert(root, Rect::new(0.0, 0.0, 800.0, 600.0));
         rects.insert(scroll_id, Rect::new(50.0, 100.0, 400.0, 300.0));
-        // `apply_rects` 接收相对父节点的局部坐标；以下局部坐标对应 world_rect 分别为 (90, 260)、(90, 200)、(90, 140)。
-        // 向下滚 120、向右滚 30 后：
-        // visible_child -> (60, 140, 120, 40) 完全在视口 (50, 100, 400, 300) 内
         rects.insert(visible_child, Rect::new(40.0, 160.0, 120.0, 40.0));
-        // partial_child -> (60, 80, 120, 40) 部分越出视口顶边 y=100
         rects.insert(partial_child, Rect::new(40.0, 100.0, 120.0, 40.0));
-        // offscreen_child -> (60, 20, 120, 40) 完全滚出视口顶边 y=100
         rects.insert(offscreen_child, Rect::new(40.0, 40.0, 120.0, 40.0));
-        // portal_id (world_rect=(500, 40)) 与其子节点 (world_rect=(510, 50)) 不受外层 ScrollView 偏移或裁剪影响
         rects.insert(portal_id, Rect::new(450.0, -60.0, 150.0, 80.0));
         rects.insert(portal_child, Rect::new(10.0, 10.0, 100.0, 30.0));
         world.apply_rects(&rects);
@@ -3819,7 +3558,6 @@ mod tests {
         scroll_desc.flags |= NodeFlags::SCROLL_Y.bits();
         let scroll_id = world.insert(root, scroll_desc, loc());
 
-        // 普通无热区容器卡片（key 11）与内部交互按钮（key 12）
         let card_id = world.insert(
             scroll_id,
             RawNodeDesc::container().size(200.0, 100.0).key(11),
@@ -3829,12 +3567,10 @@ mod tests {
         btn_desc.flags |= NodeFlags::INTERACTIVE.bits();
         let btn_id = world.insert(card_id, btn_desc, loc());
 
-        // 覆盖在卡片上的隐藏容器（绝不可被拾取）
         let mut hidden_desc = RawNodeDesc::container().size(200.0, 100.0).key(13);
         hidden_desc.flags |= NodeFlags::HIDDEN.bits();
         let hidden_id = world.insert(card_id, hidden_desc, loc());
 
-        // 已完全滚出视口的卡片（未滚动 y=140，滚 100 后 y=40，在视口 y=100 上方）
         let offscreen_id = world.insert(
             scroll_id,
             RawNodeDesc::container().size(200.0, 50.0).key(14),
@@ -3854,7 +3590,6 @@ mod tests {
         scroll_offsets.insert(scroll_id, Vec2::new(0.0, 100.0));
         let geo = NodeScreenGeometry::compute(&world, &scroll_offsets);
 
-        // ScrollView 视口热区 (z=80) + 内部按钮热区（已滚至 y=170，z=700）
         let regions = vec![
             HitRegion::new(
                 10,
@@ -3873,7 +3608,6 @@ mod tests {
         let mut inspector = Inspector::new();
         inspector.set_enabled(true);
 
-        // 1. 鼠标落在普通卡片区域（避开按钮）：必须穿透 ScrollView 视口热区命中 card_id (11)，跳过 hidden_id (13)。
         let card_point = Vec2::new(180.0, 220.0);
         assert!(inspector.update_for_page_pick(&world, &regions, card_point, Vec2::ZERO, &geo));
         assert_eq!(inspector.picked().map(|p| p.key), Some(11));
@@ -3882,14 +3616,12 @@ mod tests {
             Some(11)
         );
 
-        // 2. 鼠标落在内部按钮上：更高 z 的按钮热区直接胜出，命中 btn_id (12)。
         let btn_point = Vec2::new(70.0, 180.0);
         assert_eq!(
             inspector.pick_page_node_key(&world, &regions, btn_point, Vec2::ZERO, &geo),
             Some(12)
         );
 
-        // 3. 鼠标落在已滚出视口的卡片屏幕位置 (100, 60)：不在 ScrollView 视口内，绝不命中 offscreen_id (14)。
         let offscreen_point = Vec2::new(100.0, 60.0);
         assert_eq!(
             inspector.pick_page_node_key(&world, &regions, offscreen_point, Vec2::ZERO, &geo),
@@ -3916,14 +3648,12 @@ mod tests {
         );
         let mut rects = FxHashMap::default();
         rects.insert(root, Rect::new(0.0, 0.0, 600.0, 600.0));
-        // 宿主局部坐标
         rects.insert(card, Rect::new(40.0, 100.0, 120.0, 60.0));
         rects.insert(btn, Rect::new(220.0, 100.0, 100.0, 40.0));
         world.apply_rects(&rects);
 
         let host_offset = Vec2::new(360.0, 0.0);
         let geo = NodeScreenGeometry::compute(&world, &FxHashMap::default());
-        // regions 处于全窗口坐标系（已加 +host_offset）
         let regions = vec![HitRegion::new(
             51,
             unbound_input::HitLayer::Canvas,
@@ -3934,7 +3664,6 @@ mod tests {
         let mut inspector = Inspector::new();
         inspector.set_enabled(true);
 
-        // 点击全窗口坐标 (420, 120) -> 对应宿主局部 (60, 120) -> 命中无热区 card (50)
         let card_win_pos = Vec2::new(420.0, 120.0);
         assert!(inspector.update_for_page_pick(&world, &regions, card_win_pos, host_offset, &geo));
         assert_eq!(inspector.picked().map(|p| p.key), Some(50));
@@ -3943,7 +3672,6 @@ mod tests {
             Some(50)
         );
 
-        // 点击全窗口坐标 (600, 120) -> 命中全窗口坐标热区 btn (51)
         let btn_win_pos = Vec2::new(600.0, 120.0);
         assert!(inspector.update_for_page_pick(&world, &regions, btn_win_pos, host_offset, &geo));
         assert_eq!(inspector.picked().map(|p| p.key), Some(51));
@@ -3976,7 +3704,6 @@ mod tests {
         rects.insert(low_z, Rect::new(100.0, 100.0, 120.0, 40.0));
         world.apply_rects(&rects);
 
-        // 即使低 z 热区排在数组更后面，pick_stack 仍必须按 (layer, z) 降序让高 z / 高 layer 胜出。
         let regions = vec![
             HitRegion::new(
                 70,
@@ -4050,7 +3777,6 @@ mod tests {
                 .all(|p| (INSPECTOR_PANEL_Z_BASE..=INSPECTOR_Z).contains(&p.depth_u16())),
             "all inspector primitives must remain within LayerTier::TopMost"
         );
-        // `SurfaceChrome::overlay` 在 Flat 风格下自动归零阴影，在 Acrylic 无背板通道降级 Solid 后仍保留 Island 海拔阴影与不透明底。
         assert_ne!(acrylic_scene.primitives[0].shadow_blur, 0);
         assert_eq!(acrylic_scene.primitives[0].opacity(), 1.0);
         assert_eq!(flat_scene.primitives[0].shadow_blur, 0);
@@ -4095,7 +3821,6 @@ mod tests {
         );
         assert!(overlays.stack().contains(INSPECTOR_OVERLAY_KEY));
 
-        // 在 Inspector 之上打开前景菜单：按 Esc 仅退栈前景菜单，非阻断 Inspector 保持打开。
         const FOREGROUND_MENU_KEY: u64 = 99_001;
         overlays.open(
             OverlayEntry::menu(FOREGROUND_MENU_KEY, 42, Rect::new(40.0, 40.0, 180.0, 120.0)),

@@ -1,8 +1,3 @@
-//! 单窗口工作区核心状态机。
-//!
-//! 整合 N 路布局树、焦点窗格与 Pane Zoom 视图态、固定标签分区隔离、
-//! 尾标签与关闭激活策略、标签克隆原语、跨窗摘离/挂载与单窗拓扑撤销栈。
-
 use serde::{Deserialize, Serialize};
 use unbound_input::{FocusId, FocusScope, FocusTree, ScopeId};
 
@@ -23,10 +18,6 @@ use crate::tree::{
 };
 use crate::undo::{TopologyChangeKind, TopologySnapshot, TopologyUndoStack};
 
-/// 单窗口分屏与标签布局状态容器（领域正名 `WindowLayout`）。
-///
-/// 负责单窗口内的 N 路分屏拓扑、固定标签隔离、标签色彩组、焦点与 Pane Zoom 视图态
-/// 以及单窗拓扑撤销栈；面向用户的命名布局集合请使用 [`crate::spaces::Workspace`]。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WindowLayout {
     pub(crate) window_id: WindowId,
@@ -39,11 +30,9 @@ pub struct WindowLayout {
     pub(crate) undo_stack: TopologyUndoStack,
 }
 
-/// 向后兼容的过渡期类型别名：旧名 `Workspace` 现已正名为单窗口布局引擎 [`WindowLayout`]。
 pub type Workspace = WindowLayout;
 
 impl WindowLayout {
-    /// 以单个初始页面创建单窗格工作区。
     pub fn new(
         window_id: WindowId,
         is_main_window: bool,
@@ -69,7 +58,6 @@ impl WindowLayout {
         }
     }
 
-    /// 从外部构造或反序列化的布局树恢复工作区，先执行归一化与全局校验。
     pub fn from_tree(
         window_id: WindowId,
         is_main_window: bool,
@@ -95,11 +83,6 @@ impl WindowLayout {
         })
     }
 
-    /// 统一撕出建窗原语：将从源窗口摘离的 `TabSlot` 构造为新的独立副窗工作区。
-    ///
-    /// - 若 `slot.kind` 为 `TabSlotKind::Nested(body)`，自动拆去外层嵌套壳，直接以 `body` 作为新副窗根节点；
-    /// - 若 `slot.kind` 为 `TabSlotKind::Page(_)`，自动清除 `pinned = false` 并建单组单页工作区；
-    /// - 归一化结果为空或树结构校验失败时显式返回 `Err(WorkspaceError)`，严禁静默构造空窗。
     pub fn from_detached_slot(
         window_id: WindowId,
         mut slot: TabSlot,
@@ -118,7 +101,6 @@ impl WindowLayout {
         }
     }
 
-    /// 按槽位标识递归收集该槽位（含全部 `Nested` 子树）内的叶子 `ContentId` 列表。
     #[must_use]
     pub fn collect_slot_content_ids(&self, slot_id: SlotId) -> Option<Vec<ContentId>> {
         let group_id = self.root.find_slot_group(slot_id)?;
@@ -126,43 +108,31 @@ impl WindowLayout {
         Some(slot.leaf_content_ids())
     }
 
-    /// 递归统计当前窗口布局树（含全部 `Nested` 子树）内的 `Page` 叶子标签总数。
     pub fn total_leaf_tab_count(&self) -> usize {
         self.root.total_leaf_tab_count()
     }
 
-    /// 递归将工作区中匹配 `from` 的叶子 `ContentId` 重映射为 `to`（用于实时 `Ctrl` 克隆提交后对齐业务内容 ID）。
     pub fn replace_content_id(&mut self, from: ContentId, to: ContentId) -> bool {
         self.root.replace_content_id(from, to)
     }
 
-    /// 开启一次五步原子布局事务（`Clone → Mutate → Normalize → Validate → Commit`）。
     pub fn begin_transaction(&mut self) -> WorkspaceTransaction<'_> {
         WorkspaceTransaction::begin(self)
     }
 
-    /// 获取当前窗口标识。
     pub const fn window_id(&self) -> WindowId {
         self.window_id
     }
 
-    /// 判断当前工作区是否属于主窗口。
     pub const fn is_main_window(&self) -> bool {
         self.is_main_window
     }
 
-    /// 在热挂起工作区唤醒回绑至目标窗口时更新所属窗口标识与主窗标记。
     pub(crate) fn rebind_window(&mut self, window_id: WindowId, is_main_window: bool) {
         self.window_id = window_id;
         self.is_main_window = is_main_window;
     }
 
-    /// 将慢拖自动成组状态机的落点结算结果提交到当前单窗布局树。
-    ///
-    /// - `Reorder`：执行常规槽位重排，不产生新色彩组；
-    /// - `FormNewColorGroup`：将目标槽位与被拖槽位打包为新建色彩组并返回新组标识；
-    /// - `JoinColorGroup`：将被拖槽位并入既有色彩组并返回该组标识；
-    /// - `LeaveColorGroup`：将槽位移出原色彩组并重排到目标索引。
     pub fn apply_slow_drag_drop_outcome(
         &mut self,
         group_id: NodeId,
@@ -175,7 +145,6 @@ impl WindowLayout {
                 dragged_slot_id,
                 target_index,
             } => {
-                // 慢拖状态机产出的插入缝隙索引范围为 0..=len，传入 reorder_tab 前需钳制到末位合法下标。
                 let clamped_index = self.root.find_group(group_id).map_or(target_index, |g| {
                     target_index.min(g.slots.len().saturating_sub(1))
                 });
@@ -208,7 +177,6 @@ impl WindowLayout {
                 ..
             } => {
                 self.remove_slot_from_color_group(group_id, dragged_slot_id)?;
-                // 脱离色彩组后插入缝隙索引可能等于 len，钳制到末位合法下标避免 IndexOutOfBounds。
                 let clamped_index = self.root.find_group(group_id).map_or(target_index, |g| {
                     target_index.min(g.slots.len().saturating_sub(1))
                 });
@@ -218,17 +186,14 @@ impl WindowLayout {
         }
     }
 
-    /// 获取当前布局树只读引用。
     pub const fn root(&self) -> &LayoutNode {
         &self.root
     }
 
-    /// 获取当前活跃/聚焦的标签组标识（无焦点树时的纯逻辑回退值）。
     pub const fn focused_group_id(&self) -> NodeId {
         self.focused_group_id
     }
 
-    /// 将指定分屏组标识映射为声明式 [`FocusScope`]（标记为 `F6` 地标并允许容器自聚焦）。
     #[must_use]
     pub const fn group_focus_scope(scope_id: ScopeId) -> FocusScope {
         FocusScope::new(scope_id)
@@ -237,9 +202,6 @@ impl WindowLayout {
             .with_shortcut_context(unbound_input::commands::builtin_contexts::TAB_VIEW)
     }
 
-    /// 从 [`FocusTree`] 单一真相源解析当前逻辑焦点所属的分屏组。
-    ///
-    /// 按树深度优先遍历所有分屏组，若存在嵌套分屏则优先返回最内层命中组。
     #[must_use]
     pub fn focused_group_in_focus_tree(
         &self,
@@ -258,7 +220,6 @@ impl WindowLayout {
         matched
     }
 
-    /// 根据 [`FocusTree`] 单一真相源单向同步当前活跃分屏组，消除独立 `focused_group_id` 双真相源。
     pub fn sync_focused_group_from_focus_tree(
         &mut self,
         tree: &FocusTree,
@@ -270,44 +231,36 @@ impl WindowLayout {
         Some(matched)
     }
 
-    /// 获取当前处于 Pane Zoom 放大态的标签组标识（纯视图态，不影响树结构）。
     pub const fn zoomed_group_id(&self) -> Option<NodeId> {
         self.zoomed_group_id
     }
 
-    /// 获取当前工作区策略配置。
     pub const fn policy(&self) -> &WorkspacePolicy {
         &self.policy
     }
 
-    /// 获取当前工作区策略配置的可变引用。
     pub fn policy_mut(&mut self) -> &mut WorkspacePolicy {
         &mut self.policy
     }
 
-    /// 切换垂直/水平标签栏布局开关并返回切换后的状态。
     pub fn toggle_vertical_tabs(&mut self) -> bool {
         self.policy.vertical_tabs = !self.policy.vertical_tabs;
         self.policy.vertical_tabs
     }
 
-    /// 切换垂直标签栏固定展开/折叠窄条状态并返回切换后的状态。
     pub fn toggle_vertical_strip_pinned(&mut self) -> bool {
         self.policy.vertical_strip_pinned = !self.policy.vertical_strip_pinned;
         self.policy.vertical_strip_pinned
     }
 
-    /// 设置垂直标签栏固定展开宽度（自动钳制到 `160.0..=360.0`）。
     pub fn set_vertical_strip_width_dp(&mut self, width_dp: f32) {
         self.policy.set_vertical_strip_width_dp(width_dp);
     }
 
-    /// 获取单窗拓扑撤销栈的只读引用。
     pub const fn undo_stack(&self) -> &TopologyUndoStack {
         &self.undo_stack
     }
 
-    /// 切换当前聚焦标签组（纯焦点切换，不记入 `TopologyUndoStack`）。
     pub fn focus_group(&mut self, group_id: NodeId) -> Result<(), WorkspaceError> {
         if self.root.find_group(group_id).is_none() {
             return Err(WorkspaceError::GroupNotFound(group_id));
@@ -316,7 +269,6 @@ impl WindowLayout {
         Ok(())
     }
 
-    /// 激活指定标签组中的指定槽位并同步更新聚焦组（不记入 `TopologyUndoStack`）。
     pub fn activate_tab(
         &mut self,
         group_id: NodeId,
@@ -334,18 +286,12 @@ impl WindowLayout {
         Ok(())
     }
 
-    /// 按空间方向将焦点切换到相邻顶层标签组（不记入 `TopologyUndoStack`）。
-    ///
-    /// 若指定方向上存在相邻窗格则返回新聚焦的 `NodeId`，否则保持原焦点并返回 `None`。
     pub fn focus_direction(&mut self, direction: SplitDirection) -> Option<NodeId> {
         let next = self.find_adjacent_group(self.focused_group_id, direction)?;
         self.focused_group_id = next;
         Some(next)
     }
 
-    /// 切换 Pane Zoom 视图态（不修改布局树，不记入 `TopologyUndoStack`）。
-    ///
-    /// 若目标组已处于 Zoom 则退出 Zoom；否则将 Zoom 切换到目标组。
     pub fn toggle_zoom(
         &mut self,
         group_id: Option<NodeId>,
@@ -363,12 +309,10 @@ impl WindowLayout {
         Ok(self.zoomed_group_id)
     }
 
-    /// 显式退出 Pane Zoom；若原本处于 Zoom 状态则返回 `true`。
     pub fn exit_zoom(&mut self) -> bool {
         self.zoomed_group_id.take().is_some()
     }
 
-    /// 在指定标签组中新增一个普通或固定页面标签并激活该标签。
     pub fn add_tab(
         &mut self,
         group_id: NodeId,
@@ -398,7 +342,6 @@ impl WindowLayout {
         Ok(slot_id)
     }
 
-    /// 在指定标签组中创建一个嵌套工作台槽位（内置防超深与策略开关检查）。
     pub fn add_nested_tab(
         &mut self,
         group_id: NodeId,
@@ -435,7 +378,6 @@ impl WindowLayout {
         Ok(slot_id)
     }
 
-    /// 将指定标签槽位收纳入新建的嵌套工作台槽位中（受 `allow_nested_workbench` 与最大深度约束）。
     pub fn move_tab_to_nested_workbench(
         &mut self,
         group_id: NodeId,
@@ -498,7 +440,6 @@ impl WindowLayout {
         Ok(nested_slot_id)
     }
 
-    /// 切换标签的固定状态（固定时迁至固定区末尾，取消固定时迁至普通区首位）。
     pub fn set_tab_pinned(
         &mut self,
         group_id: NodeId,
@@ -527,10 +468,6 @@ impl WindowLayout {
         Ok(())
     }
 
-    /// 将指定标签组内的一组非固定槽位归入新建的标签色彩组（ADR-0070）。
-    ///
-    /// 归一化会自动将同组槽位收拢为连续块；若传入列表不包含任何合法的非固定槽位则返回
-    /// [`WorkspaceError::EmptyColorGroupSelection`]。
     pub fn create_color_group(
         &mut self,
         group_id: NodeId,
@@ -571,7 +508,6 @@ impl WindowLayout {
         Ok(color_group_id)
     }
 
-    /// 重命名指定标签色彩组。
     pub fn rename_color_group(
         &mut self,
         group_id: NodeId,
@@ -591,7 +527,6 @@ impl WindowLayout {
         Ok(())
     }
 
-    /// 修改指定标签色彩组的语义色盘或自定义颜色。
     pub fn recolor_color_group(
         &mut self,
         group_id: NodeId,
@@ -611,7 +546,6 @@ impl WindowLayout {
         Ok(())
     }
 
-    /// 切换指定标签色彩组的折叠态并返回切换后的新状态（允许折叠当前激活标签所在组）。
     pub fn toggle_color_group_collapsed(
         &mut self,
         group_id: NodeId,
@@ -631,7 +565,6 @@ impl WindowLayout {
         Ok(next)
     }
 
-    /// 显式设置指定标签色彩组的折叠态。
     pub fn set_color_group_collapsed(
         &mut self,
         group_id: NodeId,
@@ -654,7 +587,6 @@ impl WindowLayout {
         Ok(())
     }
 
-    /// 将指定非固定槽位加入已有标签色彩组（归一化后自动收拢至连续块）。
     pub fn add_slot_to_color_group(
         &mut self,
         group_id: NodeId,
@@ -684,7 +616,6 @@ impl WindowLayout {
         Ok(())
     }
 
-    /// 将指定槽位从其所属标签色彩组中移出（若该色彩组变空将在归一化中自动清理）。
     pub fn remove_slot_from_color_group(
         &mut self,
         group_id: NodeId,
@@ -706,7 +637,6 @@ impl WindowLayout {
         Ok(())
     }
 
-    /// 解散指定标签色彩组但保留组内全部标签槽位。
     pub fn ungroup_color_group(
         &mut self,
         group_id: NodeId,
@@ -730,7 +660,6 @@ impl WindowLayout {
         Ok(())
     }
 
-    /// 关闭指定标签色彩组内的全部槽位（逐项经过 `BeforeCloseHook` 拦截检查）。
     pub fn close_color_group<H, F>(
         &mut self,
         group_id: NodeId,
@@ -764,12 +693,6 @@ impl WindowLayout {
         Ok(outcomes)
     }
 
-    /// 在同一标签组内重排标签位置；严格遵守固定标签分区隔离边界。
-    ///
-    /// - 固定标签只能移动到 `[0, pinned_count)` 范围内；
-    /// - 普通标签只能移动到 `[pinned_count, len)` 范围内；
-    ///
-    /// 越界或跨分区操作直接返回 `WorkspaceError::PinnedPartitionViolation`。
     pub fn reorder_tab(
         &mut self,
         group_id: NodeId,
@@ -813,10 +736,6 @@ impl WindowLayout {
         Ok(())
     }
 
-    /// 在同一标签组内重排普通标签，并按目标落点自动入出色彩组。
-    ///
-    /// 若落点两侧（或前驱在同组末尾、后继在同组开头）属于同一个 `TabColorGroup`，则自动加入该组；
-    /// 若拖离所有连续色彩组范围，则自动清除 `color_group_id` 退出该组。
     pub fn reorder_tab_with_color_group_follow(
         &mut self,
         group_id: NodeId,
@@ -878,7 +797,6 @@ impl WindowLayout {
         Ok(())
     }
 
-    /// 整组重排标签色彩组在普通标签区内的位置，保持组内成员连续与相对顺序不变。
     pub fn reorder_color_group(
         &mut self,
         group_id: NodeId,
@@ -913,7 +831,6 @@ impl WindowLayout {
         }
 
         let mut insert_at = target_index.clamp(pinned_count, remaining.len());
-        // 避免插入到另一个连续色彩组的中间而拆散对方：若落点左右为同一色彩组，对齐到该组边缘。
         if insert_at > pinned_count && insert_at < remaining.len() {
             let left_cg = remaining[insert_at - 1].color_group_id;
             let right_cg = remaining[insert_at].color_group_id;
@@ -946,9 +863,6 @@ impl WindowLayout {
         Ok(())
     }
 
-    /// 将指定标签组沿四方向之一分屏，创建含 `new_content_id` 的新标签组。
-    ///
-    /// 自动退出 Pane Zoom 并记录至 `TopologyUndoStack`；若父节点为同向 `Split`，归一化阶段自动展平。
     pub fn split_group(
         &mut self,
         group_id: NodeId,
@@ -982,10 +896,6 @@ impl WindowLayout {
         Ok((new_group_id, new_slot_id, commit.events))
     }
 
-    /// 同窗停靠：将 `slot_id` 移动到 `target_group_id`（可指定插入位置）。
-    ///
-    /// 自动校验循环嵌套与嵌套深度、维护固定标签分区、退出 Pane Zoom、
-    /// 记录至 `TopologyUndoStack` 并产出 `MovedWithinWindow` 事件。
     pub fn dock_tab_within_window(
         &mut self,
         slot_id: SlotId,
@@ -1000,7 +910,6 @@ impl WindowLayout {
             return Err(WorkspaceError::GroupNotFound(target_group_id));
         }
 
-        // 检查循环自嵌套与最大嵌套深度。
         self.validate_nested_target(source_group_id, slot_id, target_group_id)?;
 
         if source_group_id == target_group_id {
@@ -1058,7 +967,6 @@ impl WindowLayout {
         Ok(commit.events)
     }
 
-    /// 同窗跨组迁移槽位但不压入拓扑撤销栈（供无预览实时试停期间使用，仅最终提交记 1 条撤销）。
     pub(crate) fn dock_tab_within_window_no_undo(
         &mut self,
         slot_id: SlotId,
@@ -1127,7 +1035,6 @@ impl WindowLayout {
         Ok(commit.events)
     }
 
-    /// 记录一次外部提交产生的原子拓扑撤销快照（用于实时试停最终 `commit` 汇总为单条撤销）。
     pub(crate) fn record_external_topology_undo(
         &mut self,
         before_root: LayoutNode,
@@ -1141,7 +1048,6 @@ impl WindowLayout {
         });
     }
 
-    /// 同窗分屏停靠：将已有槽位 `slot_id` 迁出并在 `target_group_id` 的指定方向新建分屏承载。
     pub fn dock_tab_as_split(
         &mut self,
         slot_id: SlotId,
@@ -1157,7 +1063,6 @@ impl WindowLayout {
         }
         self.validate_nested_target(source_group_id, slot_id, target_group_id)?;
 
-        // 若源组与目标组相同且仅剩 1 个槽位，拆出后原组为空，结果等价于无变化，直接拒绝。
         if source_group_id == target_group_id {
             if let Some(g) = self.root.find_group(source_group_id) {
                 if g.slots.len() <= 1 {
@@ -1214,7 +1119,6 @@ impl WindowLayout {
         Ok((new_group_id, commit.events))
     }
 
-    /// 将当前聚焦组的激活标签移至指定方向的相邻窗格；若该方向暂无相邻窗格则直接沿该方向分屏。
     pub fn move_active_tab_to_adjacent(
         &mut self,
         direction: SplitDirection,
@@ -1234,10 +1138,6 @@ impl WindowLayout {
         }
     }
 
-    /// 拖动分隔条时的实时权重预览计算（纯计算，不修改布局树，不写入 `TopologyUndoStack`）。
-    ///
-    /// 仅调整第 `divider_index` 与 `divider_index + 1` 两个相邻子项的权重，不扰动其余兄弟栏，
-    /// 并按 `[policy.min_split_ratio, policy.max_split_ratio]` 钳制二者内部比例。
     pub fn preview_split_weights(
         &self,
         split_id: NodeId,
@@ -1260,7 +1160,6 @@ impl WindowLayout {
         )
     }
 
-    /// 分隔条拖动松手后的单次事务提交（写入 `TopologyUndoStack`）。
     pub fn commit_split_weights(
         &mut self,
         split_id: NodeId,
@@ -1279,10 +1178,6 @@ impl WindowLayout {
         Ok(commit.events)
     }
 
-    /// 跨窗迁出：从当前窗口摘离指定槽位并返回给调用方。
-    ///
-    /// 明确不写入 `TopologyUndoStack`（避免跨窗反向拉回）；
-    /// 返回 `(detached_slot, events, window_became_empty)`。
     pub fn detach_tab_for_transfer(
         &mut self,
         slot_id: SlotId,
@@ -1293,7 +1188,6 @@ impl WindowLayout {
             .ok_or(WorkspaceError::SlotNotFound(slot_id))?;
         let close_order = self.policy.close_activation_order;
 
-        // 零拷贝判断是否会导致整个窗口变空（避免克隆整棵树并空跑一次归一化）。
         if !self.root.has_leaf_page_other_than(slot_id) {
             let slot = self
                 .root
@@ -1309,7 +1203,6 @@ impl WindowLayout {
                 from_window: self.window_id,
                 from_group: source_group_id,
             };
-            // 窗口内最后一个标签被摘离：交由宿主关闭空窗，不在原窗保留无效空根。
             return Ok((slot, vec![event], true));
         }
 
@@ -1330,12 +1223,6 @@ impl WindowLayout {
         Ok((detached, commit.events, false))
     }
 
-    /// 跨窗迁入：将外部窗口摘离的槽位挂载到当前窗口的目标标签组。
-    ///
-    /// 明确不写入 `TopologyUndoStack`（避免跨窗反向拉回），自动同步 ID 水位线并退出 Pane Zoom。
-    /// 跨窗摘离整组标签色彩组用于拆窗或跨窗转移。
-    ///
-    /// 返回 `(color_group, slots, events, window_became_empty)`。
     pub fn detach_color_group_for_transfer(
         &mut self,
         group_id: NodeId,
@@ -1399,7 +1286,6 @@ impl WindowLayout {
         Ok((color_group, detached_slots, commit.events, false))
     }
 
-    /// 跨窗迁入整组标签色彩组到指定标签组（自动递归重映射冲突槽位与嵌套子树 ID）。
     pub fn attach_color_group_from_transfer(
         &mut self,
         mut color_group: TabColorGroup,
@@ -1463,10 +1349,6 @@ impl WindowLayout {
         Ok(commit.events)
     }
 
-    /// 跨窗迁入单个槽位到指定标签组。
-    ///
-    /// 自动递归重映射 `TabSlotKind::Nested` 内部全部 `NodeId`、`SlotId` 与 `ColorGroupId`，
-    /// 外层 `slot.id` 与目标树冲突时亦自动重映射，同时保持所有业务 `ContentId` 不变。
     pub fn attach_tab_from_transfer(
         &mut self,
         mut slot: TabSlot,
@@ -1527,10 +1409,6 @@ impl WindowLayout {
         Ok(commit.events)
     }
 
-    /// 跨窗迁入单个槽位并在目标标签组指定方向创建新分屏窗格。
-    ///
-    /// 自动递归重映射冲突的外层 `SlotId` 以及 `TabSlotKind::Nested` 内部全部 `NodeId`/`SlotId`/`ColorGroupId`，
-    /// 保留所有业务 `ContentId` 不变；不写入 `TopologyUndoStack`。
     pub fn attach_slot_as_split(
         &mut self,
         mut slot: TabSlot,
@@ -1588,9 +1466,6 @@ impl WindowLayout {
         Ok((new_group_id, attached_slot_id, commit.events))
     }
 
-    /// 跨窗迁入整组标签色彩组并在目标标签组指定方向创建新分屏窗格。
-    ///
-    /// 自动递归重映射冲突槽位与嵌套子树内部全部 ID；不写入 `TopologyUndoStack`。
     pub fn attach_color_group_as_split(
         &mut self,
         mut color_group: TabColorGroup,
@@ -1652,10 +1527,6 @@ impl WindowLayout {
         Ok((new_group_id, first_slot_id, commit.events))
     }
 
-    /// 跨窗整组多标签按序展平合入目标标签组（ADR-0067）。
-    ///
-    /// 自动递归重映射冲突的 `SlotId`、色彩组 `ColorGroupId` 与嵌套子树 `NodeId`/`SlotId`，
-    /// 保持所有业务 `ContentId` 不变；不写入 `TopologyUndoStack`。
     pub fn attach_tab_group_flattened_from_transfer(
         &mut self,
         mut source_group: TabGroupNode,
@@ -1747,10 +1618,6 @@ impl WindowLayout {
         Ok((active_slot_id, commit.events))
     }
 
-    /// 跨窗迁入整棵布局子树（单组多标签或含分屏子树）并在目标标签组指定方向创建分屏（ADR-0067）。
-    ///
-    /// 自动递归重映射子树内全部 `NodeId`、`SlotId` 与 `ColorGroupId`，保持所有业务 `ContentId` 不变；
-    /// 经事务归一化与校验，不写入 `TopologyUndoStack`。
     pub fn attach_subtree_as_split(
         &mut self,
         mut subtree: LayoutNode,
@@ -1762,7 +1629,6 @@ impl WindowLayout {
         tx.mutate(|root, ids| ids.sync_from_tree(root));
         remap_subtree_ids(&mut subtree, tx.ids_mut());
 
-        // 跨窗迁入整棵子树时取消外层固定标记，并收集全部迁入生命周期事件。
         let mut events = Vec::new();
         unpin_and_collect_transfer_events(&mut subtree, to_window, &mut events);
 
@@ -1794,10 +1660,6 @@ impl WindowLayout {
         Ok((focused_group_id, active_slot_id, commit.events))
     }
 
-    /// 跨窗 `Alt` 嵌套迁入：将外部槽位与目标标签组内锚点槽位合并为嵌套工作台（或并入已有嵌套工作台）。
-    ///
-    /// 全程通过事务 `IdGenerator` 分配新 `NodeId` / `SlotId` 并递归重映射嵌套子树，
-    /// 彻底消除硬编码 `NodeId(1)` 碰撞；不写入 `TopologyUndoStack`。
     pub fn attach_slot_as_nested(
         &mut self,
         mut slot: TabSlot,
@@ -1825,7 +1687,6 @@ impl WindowLayout {
         remap_slot_subtree_ids(&mut slot, tx.ids_mut());
         let incoming_slot_id = slot.id;
 
-        // 判断目标锚点槽位是否已是 Nested，若是则并入其首组；否则与锚点槽位共同包裹为新 Nested。
         let anchor_is_nested = tx
             .draft_root()
             .find_group(target_group_id)
@@ -1903,11 +1764,6 @@ impl WindowLayout {
         Ok((result_nested_slot_id, commit.events))
     }
 
-    /// 关闭指定标签槽位，依次执行：
-    /// 1. `before_close` 拦截钩子；
-    /// 2. 尾标签关闭策略（`PreventClose` / `ReplaceWithDefault` / `CloseWindow`）；
-    /// 3. 按 `CloseActivationOrder` 更新组内激活标签；
-    /// 4. 若该组清空则触发原子归一化、焦点就近回落与自动退出 Zoom。
     pub fn close_tab<H, F>(
         &mut self,
         group_id: NodeId,
@@ -2019,7 +1875,6 @@ impl WindowLayout {
         })
     }
 
-    /// 批量关闭左侧、右侧或其他标签；严格跳过所有固定标签，并逐项调用 `before_close` 钩子。
     pub fn batch_close_tabs<H: BeforeCloseHook>(
         &mut self,
         group_id: NodeId,
@@ -2043,7 +1898,6 @@ impl WindowLayout {
 
         let mut candidates: Vec<(SlotId, usize, TabSlot, Vec<ContentId>)> = Vec::new();
         for (idx, slot) in group.slots.iter().enumerate() {
-            // 严格跳过固定标签以及锚点标签本身。
             if slot.pinned || idx == anchor_idx {
                 continue;
             }
@@ -2100,11 +1954,6 @@ impl WindowLayout {
         Ok(commit.events)
     }
 
-    /// `clone_tab` 克隆原语：
-    /// - 普通 `Page`：通过回调生成新 `ContentId` 并插入目标标签组；
-    /// - 全局单例 `Page`（`is_singleton == true`）：强制禁止复制并退化返回 `FallbackToMoveSingleton`
-    ///   （若目标组不同于源组则自动退化为移动至目标组）；
-    /// - `Nested`：递归克隆子树并自动过滤内部单例；若内部全为单例则返回 `RejectedAllSingletons`。
     pub fn clone_tab<P: CloneProvider>(
         &mut self,
         group_id: NodeId,
@@ -2265,7 +2114,6 @@ impl WindowLayout {
         }
     }
 
-    /// 撤销最近一次单窗拓扑变更（恢复拓扑并自动退出 Zoom）。
     pub fn undo_topology(&mut self) -> Result<(), WorkspaceError> {
         let prev = self
             .undo_stack
@@ -2278,7 +2126,6 @@ impl WindowLayout {
         Ok(())
     }
 
-    /// 重做最近一次被撤销的单窗拓扑变更（恢复拓扑并自动退出 Zoom）。
     pub fn redo_topology(&mut self) -> Result<(), WorkspaceError> {
         let next = self
             .undo_stack
@@ -2291,7 +2138,6 @@ impl WindowLayout {
         Ok(())
     }
 
-    /// 校验将槽位 `slot_id` 移入 `target_group_id` 时是否会造成循环自嵌套或超出最大嵌套层级。
     fn validate_nested_target(
         &self,
         source_group_id: NodeId,
@@ -2322,7 +2168,6 @@ impl WindowLayout {
         Ok(())
     }
 
-    /// 基于归一化几何边界查找指定方向上最近的相邻顶层标签组。
     fn find_adjacent_group(
         &self,
         from_group_id: NodeId,
@@ -2358,7 +2203,6 @@ impl WindowLayout {
     }
 }
 
-/// 计算候选窗格在指定方向上相对于源窗格的主轴间距与正交轴偏移代价。
 fn directional_distance(
     src: NormalizedRect,
     cand: NormalizedRect,
@@ -2432,7 +2276,6 @@ fn directional_distance(
     }
 }
 
-/// 仅调整相邻两栏 `divider_index` 与 `divider_index + 1` 的权重并执行比例双钳制。
 fn compute_adjusted_pair_weights(
     weights: &[f64],
     divider_index: usize,
@@ -2503,7 +2346,6 @@ fn compute_adjusted_pair_weights(
     Ok(updated)
 }
 
-/// 单遍递归遍历子树，取消外层固定标记并收集迁入生命周期事件，避免 `O(N^2)` 重复寻址。
 fn unpin_and_collect_transfer_events(
     node: &mut LayoutNode,
     to_window: WindowId,
@@ -2542,7 +2384,6 @@ fn unpin_and_collect_transfer_events(
     }
 }
 
-/// 从指定标签组中移除槽位，并按 `CloseActivationOrder` 更新剩余槽位的激活指向。
 fn remove_slot_from_group(
     root: &mut LayoutNode,
     group_id: NodeId,
@@ -2570,7 +2411,6 @@ fn remove_slot_from_group(
     Ok(removed)
 }
 
-/// 按固定标签分区边界将槽位插入目标标签组。
 fn insert_slot_respecting_pinned(
     group: &mut TabGroupNode,
     slot: TabSlot,
@@ -2609,7 +2449,6 @@ fn insert_slot_respecting_pinned(
     Ok(())
 }
 
-/// 在树中找到目标 `TabGroup` 并用包含原组与 `new_sibling` 的二路 `Split` 替换它。
 fn replace_group_with_split(
     node: &mut LayoutNode,
     target_group_id: NodeId,
@@ -2639,7 +2478,6 @@ fn replace_group_with_split(
                 ));
                 return true;
             }
-            // 支持在嵌套工作台内部执行分屏：先定位包含目标节点的嵌套分支再递归替换。
             let target_slot_idx = group.slots.iter().position(|slot| match &slot.kind {
                 TabSlotKind::Page(_) => false,
                 TabSlotKind::Nested(sub) => sub.contains_node(target_group_id),
@@ -2676,7 +2514,6 @@ fn replace_group_with_split(
     }
 }
 
-/// 递归克隆嵌套子树，自动分配全新 `NodeId` / `SlotId` 并过滤全部全局单例 `Page`。
 fn clone_layout_filtering_singletons<P: CloneProvider>(
     node: &LayoutNode,
     ids: &mut IdGenerator,

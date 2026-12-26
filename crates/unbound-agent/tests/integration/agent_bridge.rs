@@ -1,8 +1,3 @@
-//! 跨线程 Agent 桥的验收测试。
-//!
-//! 这些测试刻意把请求放在**另一个线程**发起：桥的全部价值就在这里——
-//! 界面状态不离开 UI 线程，而请求照样能驱动它。
-
 use std::time::Duration;
 
 use accesskit::Role;
@@ -22,7 +17,6 @@ const STATUS_NAME: &str = "Run status";
 
 const VIEWPORT: Vec2 = Vec2::new(640.0, 480.0);
 
-/// 一个会因点击而改变状态的应用。
 struct CounterApp;
 
 struct CounterState {
@@ -54,7 +48,6 @@ impl Application for CounterApp {
 
     fn view(&mut self, state: &Self::State, view: &mut ViewBuilder) {
         view.column(LAYOUT_KEY, |col| {
-            // 语义节点必须挂在真实存在的控件上：先建控件，再标注语义。
             col.text_primary(STATUS_KEY, format!("count {}", state.clicks), 14.0, 400);
             col.button(BUTTON_KEY, ButtonDesc::label(BUTTON_TEXT));
         });
@@ -66,15 +59,10 @@ impl Application for CounterApp {
     }
 }
 
-/// 建桥，并返回发送端与接收句柄。
 fn bridge() -> (AgentBridge, AgentBridgeHandle) {
     AgentBridge::new()
 }
 
-/// 在 UI 线程上持续排空请求，直到后台线程拿到回执。
-///
-/// 真实运行时，UI 线程每帧都会排空一次；这里只是把那个循环压缩到
-/// 一个测试里。**不阻塞**地轮询，也因此不会掩盖「UI 线程被卡住」这类缺陷。
 fn drain_until_replied<A: unbound_app::Application>(
     handle: &AgentBridgeHandle,
     runtime: &mut AppRuntime<A>,
@@ -97,7 +85,6 @@ fn a_tree_query_from_another_thread_returns_the_whole_tree() {
     let mut runtime = AppRuntime::new(CounterApp, VIEWPORT);
     runtime.frame(1.0 / 60.0);
 
-    // 后台线程发起请求：界面状态始终留在 UI 线程。
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let worker = std::thread::spawn(move || {
         let reply = bridge.request_default(AgentRequest::QueryTree);
@@ -126,7 +113,6 @@ fn a_semantic_action_from_another_thread_actually_changes_the_state() {
     let mut runtime = AppRuntime::new(CounterApp, VIEWPORT);
     runtime.frame(1.0 / 60.0);
 
-    // 先找到按钮的节点标识。
     let button = runtime
         .semantics()
         .iter()
@@ -150,7 +136,6 @@ fn a_semantic_action_from_another_thread_actually_changes_the_state() {
         other => panic!("expected a successful action, got {other:?}"),
     }
 
-    // 状态必须真的变了：计数语义节点的值应当是 1。
     let status = runtime
         .semantics()
         .iter()
@@ -208,7 +193,6 @@ fn the_ui_thread_keeps_rendering_while_a_request_is_in_flight() {
     let (bridge, handle) = bridge();
     let mut runtime = AppRuntime::new(CounterApp, VIEWPORT);
 
-    // 后台线程投递请求并等待回执。
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let worker = std::thread::spawn(move || {
         let reply = bridge.request_default(AgentRequest::QueryTree);
@@ -216,8 +200,6 @@ fn the_ui_thread_keeps_rendering_while_a_request_is_in_flight() {
         reply
     });
 
-    // 请求在途时，UI 线程必须还能照常推进帧——这正是
-    //「Agent 工作时用户仍可正常使用电脑」的前提。
     for _ in 0..5 {
         runtime.frame(1.0 / 60.0);
         assert!(

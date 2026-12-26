@@ -6,25 +6,14 @@
     )
 )]
 
-//! DirectWrite 光栅化尺寸上限、乘法溢出保护与有界格式缓存。
-//!
-//! 本模块保持平台无关（不依赖 Windows COM 绑定），使 Linux 与 Windows
-//! 均可直接执行全部边界单测，同时由 `directwrite.rs` 在 Windows 侧直接复用。
-
 use core::hash::Hash;
 
 use rustc_hash::FxHashMap;
 
-/// 单字形光栅化边长硬上限（像素），低于单页图集尺寸 `2048px`，防止异常字号触发 OOM。
 pub const MAX_GLYPH_RASTER_DIM: u32 = 1024;
 
-/// 全局 `IDWriteTextFormat` 缓存最大条目数，防止连续无级缩放场景下缓存无限增长。
 pub const MAX_TEXT_FORMAT_CACHE_ENTRIES: usize = 256;
 
-/// 校验单字形光栅化尺寸与字节缓冲长度，防范超大分配与乘法溢出。
-///
-/// - 空矩形（`width == 0 || height == 0`）返回 `Some(0)`；
-/// - 任一边超过 [`MAX_GLYPH_RASTER_DIM`] 或 `width * height * bytes_per_pixel` 溢出时返回 `None`。
 #[inline]
 #[must_use]
 pub(crate) fn checked_glyph_buffer_len(
@@ -43,7 +32,6 @@ pub(crate) fn checked_glyph_buffer_len(
         .checked_mul(bytes_per_pixel)
 }
 
-/// 具备确定性最近最少使用（LRU）淘汰策略的有界键值缓存。
 pub(crate) struct BoundedLruCache<K, V> {
     max_entries: usize,
     clock: u64,
@@ -54,7 +42,6 @@ impl<K, V> BoundedLruCache<K, V>
 where
     K: Eq + Hash + Clone,
 {
-    /// 创建容量上限为 `max_entries` 的有界缓存。
     #[must_use]
     pub(crate) fn new(max_entries: usize) -> Self {
         Self {
@@ -64,20 +51,17 @@ where
         }
     }
 
-    /// 返回当前已缓存的条目数量。
     #[cfg(test)]
     #[must_use]
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
 
-    /// 检查键是否已在缓存中。
     #[must_use]
     pub(crate) fn contains_key(&self, key: &K) -> bool {
         self.entries.contains_key(key)
     }
 
-    /// 按键读取条目并刷新其访问时钟，使热点条目免于被优先淘汰。
     pub(crate) fn get_touch(&mut self, key: &K) -> Option<&V> {
         let next_tick = self.next_tick();
         if let Some((last_used, value)) = self.entries.get_mut(key) {
@@ -88,7 +72,6 @@ where
         }
     }
 
-    /// 插入或覆盖条目；当缓存已满且插入新键时，淘汰最久未访问的条目。
     pub(crate) fn insert(&mut self, key: K, value: V) {
         if self.max_entries == 0 {
             return;
@@ -157,7 +140,6 @@ mod tests {
         cache.insert("c", 3);
         assert_eq!(cache.len(), 3);
 
-        // 命中 "a" 后，"b" 成为最久未访问条目。
         assert_eq!(cache.get_touch(&"a"), Some(&1));
 
         cache.insert("d", 4);

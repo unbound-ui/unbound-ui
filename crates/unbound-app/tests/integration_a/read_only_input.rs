@@ -1,5 +1,3 @@
-//! 声明式只读可选中复制输入框 `ReadOnlyInput` 交互无头集成测试。
-
 use unbound_abi::{Dim, RawNodeDesc};
 use unbound_app::{
     AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, Modifiers,
@@ -87,7 +85,6 @@ fn read_only_input_copy_button_writes_clipboard_and_resets_after_timeout() {
         "clicking embedded copy button must write full path to clipboard"
     );
 
-    // 推进超过 1500ms 瞬态反馈期，应自动复原并请求重绘。
     let dirty = runtime.tick(1.6);
     assert!(
         dirty.contains(DirtyFlags::PAINT),
@@ -110,7 +107,6 @@ fn read_only_input_allows_select_all_and_copy_but_rejects_edits() {
         .expect("ReadOnlyInput must be laid out");
     let text_pos = Vec2::new(ro_rect.origin.x + 16.0, ro_rect.origin.y + 16.0);
 
-    // 聚焦文本区。
     let _ = runtime.dispatch(AppEvent::PointerDown {
         pos: text_pos,
         button: PointerButton::Left,
@@ -123,7 +119,6 @@ fn read_only_input_allows_select_all_and_copy_but_rejects_edits() {
         target: Some(RO_KEY),
     });
 
-    // 尝试输入与退格均不得修改只读内容。
     let _ = runtime.dispatch(AppEvent::Text {
         text: "MUTATED".to_owned(),
     });
@@ -133,7 +128,6 @@ fn read_only_input_allows_select_all_and_copy_but_rejects_edits() {
         modifiers: Modifiers::default(),
     });
 
-    // Ctrl+A 后 Ctrl+C 应复制完整原始文本。
     let ctrl = Modifiers {
         ctrl: true,
         ..Modifiers::default()

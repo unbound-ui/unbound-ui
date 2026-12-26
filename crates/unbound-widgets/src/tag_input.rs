@@ -1,14 +1,3 @@
-//! 标签输入框：标签芯片（chip）、末尾编辑器与逗号/回车提交。
-//!
-//! 标签输入框在一个框内包含两个控件：已提交的芯片与实时编辑器。
-//! 状态机将两者分离，因此删除芯片绝不会触及文本缓冲区，
-//! 而输入 `,`（或粘贴 `"a, b"`）会在单次归约中提交所有分段，而非在缓冲区留下逗号。
-//!
-//!
-//! 布局由调用方测量：控件无法塑形文本，因此 [`layout_tags`] 接受一个 `measure` 闭包。
-//! 这既能保证针对实际字体精确换行，也能在单元测试中使用确定性桩函数测试几何布局。
-//!
-//!
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -28,44 +17,27 @@ use crate::text_input::{
 };
 use crate::{ControlState, WidgetOutput};
 
-/// 单个标签芯片的高度。
 pub const TAG_HEIGHT: f32 = 24.0;
-/// 芯片之间的间距。
 pub const TAG_GAP: f32 = 6.0;
-/// 芯片内部的水平内边距。
 pub const TAG_PADDING: f32 = 8.0;
-/// 为芯片关闭按钮预留的宽度。
 pub const TAG_CLOSE: f32 = 14.0;
-/// 芯片关闭按钮距离芯片右边缘的留白，确保右侧视觉边距与左侧文本内边距对称。
 pub const TAG_CLOSE_RIGHT_INSET: f32 = 5.0;
-/// 边框与芯片之间的内边距。
 pub const TAG_INSET: f32 = 8.0;
-/// 输入框的圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
 pub const TAG_RADIUS: f32 = 4.0;
 
-/// 标签输入框的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TagInputDesc {
-    /// 输入框矩形。
     pub rect: Rect,
-    /// 无障碍标签。
     pub label: String,
-    /// 无芯片且无文本时显示的占位符。
     pub placeholder: String,
-    /// 最大芯片数量。
     pub max_tags: usize,
-    /// 单个芯片文本的最大字节长度。
     pub max_tag_bytes: usize,
-    /// 可选预设候选标签列表（为空时不启用候选过滤）。
     pub suggestions: Vec<String>,
-    /// 是否禁用交互。
     pub disabled: bool,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl TagInputDesc {
-    /// 创建空的标签输入框描述符。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -80,7 +52,6 @@ impl TagInputDesc {
         }
     }
 
-    /// 设置可选候选标签列表。
     #[must_use]
     pub fn with_suggestions(
         mut self,
@@ -91,42 +62,28 @@ impl TagInputDesc {
     }
 }
 
-/// 标签输入框候选过滤匹配结果。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TagSuggestionMatch {
-    /// 原始候选列表中的索引。
     pub index: usize,
-    /// 候选标签文本。
     pub label: String,
-    /// [`SearchMatcher`] 匹配得分。
     pub score: u32,
-    /// 高亮字符半开区间 `[start_char, end_char)` 列表。
     pub char_ranges: Vec<(usize, usize)>,
 }
 
-/// 标签输入框消费的按键。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TagKey {
-    /// 提交编辑器内容。
     Enter,
-    /// 编辑器为空时删除最后一个芯片。
     Backspace,
-    /// 选中上一个芯片。
     Previous,
-    /// 选中下一个芯片。
     Next,
 }
 
-/// 单次归约的结果。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TagInputOutcome {
-    /// 芯片或编辑器是否发生变化。
     pub changed: bool,
-    /// 本次归约新提交的芯片列表。
     pub committed: Vec<String>,
 }
 
-/// 标签输入框的实时状态。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TagInputState {
     tags: Vec<String>,
@@ -136,7 +93,6 @@ pub struct TagInputState {
 }
 
 impl TagInputState {
-    /// 创建空状态。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -147,7 +103,6 @@ impl TagInputState {
         }
     }
 
-    /// 创建预填 `tags` 的状态。
     #[must_use]
     pub fn with_tags(tags: impl IntoIterator<Item = String>) -> Self {
         Self {
@@ -158,19 +113,16 @@ impl TagInputState {
         }
     }
 
-    /// 当前高亮的候选建议索引（对应 `filtered_suggestions` 结果下标）。
     #[must_use]
     pub const fn highlighted_suggestion(&self) -> Option<usize> {
         self.highlighted_suggestion
     }
 
-    /// 使用 [`SearchMatcher`] 过滤候选标签（自动排除已提交标签并按得分降序排列）。
     #[must_use]
     pub fn filtered_suggestions(&self, desc: &TagInputDesc) -> Vec<TagSuggestionMatch> {
         self.filtered_suggestions_with_config(desc, SearchConfig::new())
     }
 
-    /// 使用指定 [`SearchConfig`] 过滤候选标签。
     #[must_use]
     pub fn filtered_suggestions_with_config(
         &self,
@@ -221,7 +173,6 @@ impl TagInputState {
         matched
     }
 
-    /// 在当前过滤后的候选列表中循环移动高亮索引。
     pub fn step_suggestion(&mut self, desc: &TagInputDesc, delta: isize) -> bool {
         let suggestions = self.filtered_suggestions(desc);
         if suggestions.is_empty() {
@@ -239,7 +190,6 @@ impl TagInputState {
         changed
     }
 
-    /// 将当前高亮候选提交为标签并清空输入编辑器。
     pub fn commit_highlighted_suggestion(&mut self, desc: &TagInputDesc) -> bool {
         let Some(pos) = self.highlighted_suggestion else {
             return false;
@@ -256,32 +206,25 @@ impl TagInputState {
         true
     }
 
-    /// 已提交的芯片列表。
     #[must_use]
     pub fn tags(&self) -> &[String] {
         &self.tags
     }
 
-    /// 末尾编辑器引用。
     #[must_use]
     pub fn input(&self) -> &TextEditState {
         &self.input
     }
 
-    /// 当前选中的芯片索引。
     #[must_use]
     pub fn selected(&self) -> Option<usize> {
         self.selected
     }
 
-    /// 将末尾编辑器文本设为 `text`。
     pub fn set_input(&mut self, text: impl Into<String>) {
         self.input = TextEditState::with_text(text);
     }
 
-    /// 添加一个芯片。
-    ///
-    /// 自动裁剪首尾空白。空标签、重复标签、超长标签以及超出 `max_tags` 的芯片均会被拒绝。
     pub fn insert_tag(&mut self, text: &str, desc: &TagInputDesc) -> bool {
         let tag = text.trim();
         if tag.is_empty()
@@ -295,7 +238,6 @@ impl TagInputState {
         true
     }
 
-    /// 将编辑器内容提交为一个芯片。
     pub fn commit_input(&mut self, desc: &TagInputDesc) -> bool {
         let text = self.input.text().to_owned();
         if !self.insert_tag(&text, desc) {
@@ -305,7 +247,6 @@ impl TagInputState {
         true
     }
 
-    /// 移除指定芯片。
     pub fn delete_tag(&mut self, index: usize) -> bool {
         if index >= self.tags.len() {
             return false;
@@ -325,7 +266,6 @@ impl TagInputState {
         true
     }
 
-    /// 按整块芯片移动选区，到达两端时夹紧。
     pub fn select_step(&mut self, delta: isize) -> bool {
         if self.tags.is_empty() {
             return false;
@@ -337,7 +277,6 @@ impl TagInputState {
         changed
     }
 
-    /// 路由文本事件，在分隔符或回车时提交。
     pub fn on_text_input(
         &mut self,
         desc: &TagInputDesc,
@@ -368,7 +307,6 @@ impl TagInputState {
         TagInputOutcome { changed, committed }
     }
 
-    /// 归约按键事件。
     pub fn key(&mut self, desc: &TagInputDesc, key: TagKey) -> TagInputOutcome {
         match key {
             TagKey::Enter => {
@@ -413,22 +351,14 @@ impl Default for TagInputState {
     }
 }
 
-/// 测量后的芯片几何信息。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TagLayout {
-    /// 按模型顺序排列的芯片矩形列表。
     pub chips: Vec<Rect>,
-    /// 每个芯片的关闭按钮矩形。
     pub close: Vec<Rect>,
-    /// 末尾编辑器矩形。
     pub input: Rect,
-    /// 芯片共占用的行数。
     pub lines: usize,
 }
 
-/// 自动换行排布芯片并放置末尾编辑器。
-///
-/// `measure` 返回芯片标签的文本宽度；芯片总宽度为其加上内边距与关闭按钮宽度。
 #[must_use]
 pub fn layout_tags(
     desc: &TagInputDesc,
@@ -472,7 +402,6 @@ pub fn layout_tags(
     }
 }
 
-/// 输出输入框外观、芯片与语义节点。
 #[must_use]
 pub fn emit_tag_input(
     node: u64,
@@ -485,7 +414,6 @@ pub fn emit_tag_input(
     render_tag_input_with_blink(node, desc, state, control, layout, glyphs, true)
 }
 
-/// 发射标签输入框图元并接入运行时光标闪烁相位。
 pub fn render_tag_input_with_blink(
     node: u64,
     desc: &TagInputDesc,
@@ -499,8 +427,6 @@ pub fn render_tag_input_with_blink(
     let mut primitives = Vec::with_capacity(6 + layout.chips.len() * 2 + glyphs.len());
     let mut payloads = Vec::with_capacity(glyphs.len());
 
-    // 填充槽位对齐 WinUI：静息 `ControlFillColorDefault`、悬停
-    // `ControlFillColorSecondary`、禁用 `ControlFillColorDisabled`。
     let fill = if control.disabled {
         Token::CONTROL_DISABLED_BG
     } else if control.phase == crate::PointerPhase::Hovered {
@@ -508,7 +434,6 @@ pub fn render_tag_input_with_blink(
     } else {
         Token::CONTROL_FILL
     };
-    // 填充与 1px 四边基描边合并为单个背景图元，复用 `uber.frag` 互斥分环公式消除半透明描边叠亮。
     let border = if control.disabled {
         Token::CONTROL_DISABLED_BORDER
     } else {
@@ -516,7 +441,6 @@ pub fn render_tag_input_with_blink(
     };
     primitives.push(outlined(rect, TAG_RADIUS, fill, border, 1.0, 0.0, desc.z));
 
-    // 底边强描边（WinUI `ControlStrongStrokeColorDefault`，与 TextBox 保持一致）。
     let underline_inset = TAG_RADIUS.min(rect.size.x * 0.5);
     primitives.push(instance(
         Rect::new(
@@ -539,7 +463,6 @@ pub fn render_tag_input_with_blink(
         desc.z,
     ));
 
-    // 聚焦态底部 2px 强调条（`TextControlBorderThemeThicknessFocused = 1,1,1,2`）。
     primitives.push(focus_underline(
         rect,
         TAG_RADIUS,
@@ -551,7 +474,6 @@ pub fn render_tag_input_with_blink(
         },
     ));
 
-    // 对齐 WCT `TokenizingTextBoxItem`：4px 圆角白底细边卡片（非蓝底胶囊）。
     let close_ink = if control.disabled {
         Token::TEXT_DISABLED
     } else {
@@ -597,8 +519,6 @@ pub fn render_tag_input_with_blink(
         }
     }
 
-    // 空编辑器光标保持固定槽位：聚焦仅改变其不透明度，使图元数量在各状态下保持不变。
-    //
     let mut caret = surface(
         Rect::new(
             layout.input.origin.x,
@@ -632,7 +552,6 @@ pub fn render_tag_input_with_blink(
         Token::TEXT_PRIMARY
     };
     emit_glyphs(glyphs, ink, desc.z, &mut primitives, &mut payloads);
-
 
     let hit = (!control.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), rect)
@@ -829,7 +748,6 @@ mod tests {
         let state = TagInputState::new();
         let layout = layout_tags(&d, &state, |tag| tag.len() as f32 * 8.0);
         let out = emit_tag_input(11, &d, &state, ControlState::default(), &layout, &mut []);
-        // 0=bg+border, 1=bottom_stroke, 2=focus_underline, 3=caret。
         assert_eq!(out.primitives.len(), 4);
         let bg = &out.primitives[0];
         assert_eq!(bg.local_pos, [d.rect.origin.x, d.rect.origin.y]);

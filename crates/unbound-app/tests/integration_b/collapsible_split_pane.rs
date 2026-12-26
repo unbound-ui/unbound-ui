@@ -1,12 +1,3 @@
-//! L2 无头集成测试：验证声明式对称可折叠分栏/侧栏运行时托管架构（ADR-0129 / #1829）：
-//! - `SplitSide::First` 与 `SplitSide::Second`（水平/垂直）对称推挤与零像素跳变交还；
-//! - `collapsed_extent > 0.0` 紧凑图标条平滑插值与常驻挂载；
-//! - 运行时内聚分隔条拖拽抢占（零应用层 `reduce` 胶水）；
-//! - `ScopedFreeze` 后台切页自动吸附终态与 ADR-0107 收敛后零唤醒；
-//! - `ViewBuilder::is_pane_transitioning(key)` 与单次 `on_settled` 回调；
-//! - `ViewBuilder::collapsible_side_pane`（`Push | Overlay`）；
-//! - 以及 `TreeView` 箭头旋转宿主帧步进的 ADR-0107 脏标不变量。
-
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -38,7 +29,6 @@ const SIDE_SLOT_KEY: u64 = collapsible_side_pane_slot_key(SIDE_PANE_KEY);
 const SIDE_INNER_KEY: u64 = collapsible_side_pane_inner_key(SIDE_PANE_KEY);
 const SIDE_MAIN_KEY: u64 = 91_451;
 
-/// 模拟真实宿主帧循环：先派发 `tick(dt)` 由运行时自动步进，再重建视图与布局。
 fn step_frame<A: Application>(rt: &mut AppRuntime<A>, dt: f32) -> DirtyFlags {
     let dirty = rt.tick(dt);
     let _ = rt.frame(0.0);
@@ -122,7 +112,6 @@ impl Application for DeclarativeSplitApp {
         _event: AppEvent,
         _ctx: &mut AppContext,
     ) -> EventOutcome {
-        // 零手工动画器步进或拖拽抢占胶水：全部由 AppRuntime 自动托管。
         let synced = *self.shared_ratio.lock().expect("lock");
         if (state.ratio - synced).abs() > 1e-6 {
             state.ratio = synced;
@@ -207,14 +196,11 @@ fn collapsible_split_pane_first_side_declarative_lifecycle_and_zero_idle_wakeups
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
     rt.frame(0.0);
 
-    // 1. 首次挂载 appear_on_mount = true 自动启动 220ms Appear 过渡。
     assert!(rt.is_pane_transitioning(SPLIT_KEY));
     assert!(view_transitioning.load(Ordering::Relaxed));
     assert!(rt.has_active_animations());
     assert!(first_mounted.load(Ordering::Relaxed));
 
-    // 2. 步进 20ms：中间帧保持 Tier1ZeroLayout（仅 DirtyFlags::PAINT，无 LAYOUT 重排），
-    //    外层裁切槽位绕过 min_first 钳制，内层定宽锁定 target_extent，主内容区 Push 推挤。
     let target_extent = (1000.0 - 6.0) * 0.30;
     let mid_dirty = step_frame(&mut rt, 0.02);
     assert!(mid_dirty.contains(DirtyFlags::PAINT));
@@ -234,7 +220,6 @@ fn collapsible_split_pane_first_side_declarative_lifecycle_and_zero_idle_wakeups
     assert!((second_rect.origin.x - spacer_rect.max().x).abs() < 1.0);
     assert!((second_rect.width() - (1000.0 - slot_rect.width() - 6.0)).abs() < 1.0);
 
-    // 3. 步进至精确收敛帧：补 1 次 LAYOUT 对齐交还静态 SplitPane 零像素跳变，触发一次 on_settled(true)。
     let settle_dirty = step_frame(&mut rt, 0.25);
     assert!(settle_dirty.contains(DirtyFlags::LAYOUT | DirtyFlags::PAINT));
     assert!(!rt.is_pane_transitioning(SPLIT_KEY));
@@ -248,12 +233,10 @@ fn collapsible_split_pane_first_side_declarative_lifecycle_and_zero_idle_wakeups
     assert!((spacer_settled.origin.x - target_extent).abs() < 0.5);
     assert!((second_settled.width() - (1000.0 - 6.0 - target_extent)).abs() < 0.5);
 
-    // 4. 收敛后下一帧：ADR-0107 严格 DirtyFlags::NONE 且无活跃动画。
     let idle_dirty = step_frame(&mut rt, 1.0 / 60.0);
     assert_eq!(idle_dirty, DirtyFlags::NONE);
     assert!(!rt.has_active_animations());
 
-    // 5. 声明态翻转 open = false -> 当帧立即卸载真实子树 first 并经只读 Ghost 退场，收敛后停表。
     rt.state_mut().open = false;
     rt.invalidate();
     rt.frame(0.0);
@@ -277,7 +260,6 @@ fn collapsible_split_pane_first_side_declarative_lifecycle_and_zero_idle_wakeups
 
 #[test]
 fn collapsible_split_pane_second_side_horizontal_and_vertical_symmetry() {
-    // 1. 水平右侧（SplitSide::Second）从折叠展开到静息，验证零回流裁切展开与零跳变交还。
     let app = DeclarativeSplitApp::new(SplitSide::Second, true, 0.70, false);
     let second_mounted = Arc::clone(&app.second_mounted);
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
@@ -305,12 +287,10 @@ fn collapsible_split_pane_second_side_horizontal_and_vertical_symmetry() {
 
     assert!((second_slot.width() - target_second * progress).abs() < 1.0);
     assert!((inner_rect.width() - target_second).abs() < 1.0);
-    // 右侧内层紧贴分隔条右缘（inner_axial_offset == 0.0），左缘与 second_slot 完全对齐。
     assert!((inner_rect.origin.x - second_slot.origin.x).abs() < 1.0);
     assert!((spacer_rect.max().x - second_slot.origin.x).abs() < 1.0);
     assert!((first_rect.max().x - spacer_rect.origin.x).abs() < 1.0);
 
-    // 收敛至展开静息态：与静态 SplitPane 1:1 零跳变。
     let _ = step_frame(&mut rt, 0.25);
     assert!(!rt.is_pane_transitioning(SPLIT_KEY));
     let first_settled = rt.widget_rect(FIRST_SLOT_KEY).expect("settled first");
@@ -319,7 +299,6 @@ fn collapsible_split_pane_second_side_horizontal_and_vertical_symmetry() {
     assert!((second_settled.width() - target_second).abs() < 0.5);
     assert_eq!(step_frame(&mut rt, 1.0 / 60.0), DirtyFlags::NONE);
 
-    // 2. 垂直下侧（SplitSide::Second, horizontal = false）对称验证。
     let v_app = DeclarativeSplitApp::new(SplitSide::Second, false, 0.75, false);
     let mut v_rt = AppRuntime::new(v_app, Vec2::new(800.0, 600.0));
     v_rt.frame(0.0);
@@ -344,13 +323,11 @@ fn collapsible_split_pane_compact_collapsed_extent_interpolates_without_unmounti
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
     rt.frame(0.0);
 
-    // 初始紧凑折叠态：仍挂载内容且宽度精确锁定 48.0px。
     assert!(first_mounted.load(Ordering::Relaxed));
     assert!(!rt.is_pane_transitioning(SPLIT_KEY));
     let compact_slot = rt.widget_rect(FIRST_SLOT_KEY).expect("compact slot");
     assert!((compact_slot.width() - 48.0).abs() < 1.0);
 
-    // 展开过渡中途：宽度位于 (48.0, target_extent) 之间。
     rt.state_mut().open = true;
     rt.invalidate();
     rt.frame(0.0);
@@ -358,7 +335,6 @@ fn collapsible_split_pane_compact_collapsed_extent_interpolates_without_unmounti
     let mid_slot = rt.widget_rect(FIRST_SLOT_KEY).expect("mid slot");
     assert!(mid_slot.width() > 48.0 && mid_slot.width() < (1000.0 - 6.0) * 0.30);
 
-    // 折叠回紧凑态后依然保持挂载且宽度回到 48.0px。
     let _ = step_frame(&mut rt, 0.20);
     rt.state_mut().open = false;
     rt.invalidate();
@@ -377,7 +353,6 @@ fn collapsible_split_pane_runtime_divider_drag_preempts_without_app_glue() {
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
     rt.frame(0.0);
 
-    // 启动展开过渡并步进至中途。
     rt.state_mut().open = true;
     rt.invalidate();
     rt.frame(0.0);
@@ -387,7 +362,6 @@ fn collapsible_split_pane_runtime_divider_drag_preempts_without_app_glue() {
     let moving_spacer = rt.widget_rect(SPACER_KEY).expect("moving spacer");
     let start = moving_spacer.center();
 
-    // 真实指针流按下分隔条 -> 运行时内聚抢占吸附至 1.0 -> 拖拽至 x=650 -> 松手提交。
     rt.pointer_move(start);
     rt.pointer_down(start, PointerButton::Left);
     assert!(
@@ -419,7 +393,6 @@ fn collapsible_split_pane_scoped_freeze_snaps_background_tab_and_stops_idle_wake
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
     rt.frame(0.0);
 
-    // 登记面板键到标签页作用域，启动展开过渡并步进至中途。
     rt.context()
         .state_store_mut()
         .register_scope_key(TAB_SCOPE_ID, SPLIT_KEY);
@@ -429,7 +402,6 @@ fn collapsible_split_pane_scoped_freeze_snaps_background_tab_and_stops_idle_wake
     let _ = step_frame(&mut rt, 0.04);
     assert!(rt.is_pane_transitioning(SPLIT_KEY));
 
-    // 模拟切至后台标签页：冻结该作用域 -> 立即吸附至终态 1.0，次帧零唤醒。
     let frozen = rt.context().state_store_mut().freeze_scope(TAB_SCOPE_ID);
     assert!(frozen >= 1);
     assert!(!rt.is_pane_transitioning(SPLIT_KEY));
@@ -457,7 +429,6 @@ fn collapsible_split_pane_reduced_motion_and_movement_disabled_snap_immediately(
     assert_eq!(*settled_log.lock().expect("lock"), vec![true]);
     assert_eq!(step_frame(&mut rt, 1.0 / 60.0), DirtyFlags::NONE);
 
-    // 仅关闭 Movement 分类同样 0ms 瞬切。
     let no_movement = MotionPolicy::normal().with_category(
         MotionCategory::Movement,
         unbound_anim::CategoryMotionPolicy::new(false, 1.0),
@@ -563,7 +534,6 @@ impl Application for SidePaneTestApp {
 
 #[test]
 fn collapsible_side_pane_supports_push_and_overlay_modes_with_auto_step() {
-    // 1. Push 模式 + collapsed_extent = 48.0（工作区垂直标签栏形态）
     let push_app = SidePaneTestApp {
         initial: SidePaneTestState {
             open: false,
@@ -588,7 +558,6 @@ fn collapsible_side_pane_supports_push_and_overlay_modes_with_auto_step() {
     assert!((main_expanded.width() - (1000.0 - 240.0)).abs() < 1.0);
     assert_eq!(step_frame(&mut push_rt, 1.0 / 60.0), DirtyFlags::NONE);
 
-    // 2. Overlay 模式右侧贴边覆盖：不推挤主内容区，贴紧右缘展开。
     let overlay_mounted = Arc::new(AtomicBool::new(false));
     let overlay_app = SidePaneTestApp {
         initial: SidePaneTestState {
@@ -690,12 +659,10 @@ fn tree_view_chevron_frame_tick_marks_paint_only_and_zero_wakeups_after_settle()
     let mut rt = AppRuntime::new(TreeChevronApp, Vec2::new(400.0, 400.0));
     rt.frame(0.0);
 
-    // 静息态无活跃箭头动画，返回 DirtyFlags::NONE。
     let _ = step_frame(&mut rt, 1.0 / 60.0);
     assert_eq!(rt.state().last_tick_dirty, DirtyFlags::NONE);
     assert_eq!(rt.state().tree.borrow().active_chevron_animation_count(), 0);
 
-    // 展开节点 1：活跃期仅标 DirtyFlags::PAINT（不含 LAYOUT）。
     let roots = demo_tree_roots();
     assert!(
         rt.state_mut()
@@ -710,7 +677,6 @@ fn tree_view_chevron_frame_tick_marks_paint_only_and_zero_wakeups_after_settle()
     let mid_angle = rt.state().tree.borrow().chevron_angle_deg(1);
     assert!(mid_angle > 0.0 && mid_angle < 90.0);
 
-    // 收敛帧返回最后一次 DirtyFlags::PAINT 并清空活跃表，下一帧严格 DirtyFlags::NONE。
     let _ = step_frame(&mut rt, 0.20);
     assert_eq!(rt.state().last_tick_dirty, DirtyFlags::PAINT);
     assert_eq!(rt.state().tree.borrow().active_chevron_animation_count(), 0);
@@ -719,7 +685,6 @@ fn tree_view_chevron_frame_tick_marks_paint_only_and_zero_wakeups_after_settle()
     let _ = step_frame(&mut rt, 1.0 / 60.0);
     assert_eq!(rt.state().last_tick_dirty, DirtyFlags::NONE);
 
-    // 减弱动画模式：收起节点 1 在 0ms 瞬切回 0° 且下一帧严格 DirtyFlags::NONE。
     rt.set_motion_policy(MotionPolicy::reduced());
     assert!(
         rt.state_mut()
@@ -744,13 +709,11 @@ fn tree_view_loading_policy_inheritance_discrete_wake_and_skeleton_cancel() {
     rt.set_loading_feedback_policy(LoadingFeedbackPolicy::new(400, 200));
     rt.frame(0.0);
 
-    // 确认 TreeViewState 自动继承运行时全局 LoadingFeedbackPolicy。
     assert_eq!(
         rt.state().tree.borrow().loading_feedback_policy(),
         LoadingFeedbackPolicy::new(400, 200)
     );
 
-    // 展开未加载且正在异步加载的节点 1：进入 PendingDelay，400ms 内保持 0-FPS 离散唤醒。
     let loading_roots = vec![
         TreeRow::new(1, 0, true)
             .with_loaded(false)
@@ -769,12 +732,10 @@ fn tree_view_loading_policy_inheritance_discrete_wake_and_skeleton_cancel() {
     assert!(!rt.has_active_animations());
     assert!(rt.next_wake_in().is_some());
 
-    // 推进 100ms（仍在 PendingDelay 内）：不触发无谓重绘。
     step_frame(&mut rt, 0.10);
     assert_eq!(rt.state().last_tick_dirty, DirtyFlags::NONE);
     assert_eq!(rt.state().tree.borrow().next_discrete_wake_ms(), Some(300));
 
-    // 推进至 400ms 跨过延迟阈值：显现 3 行骨架并返回 DirtyFlags::PAINT。
     step_frame(&mut rt, 0.30);
     assert_eq!(rt.state().last_tick_dirty, DirtyFlags::PAINT);
     let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 300.0, 400.0));
@@ -783,7 +744,6 @@ fn tree_view_loading_policy_inheritance_discrete_wake_and_skeleton_cancel() {
         3
     );
 
-    // 加载中折叠节点 1：立即销毁门控并零等待取消占位。
     assert!(
         rt.state_mut()
             .tree
@@ -807,7 +767,6 @@ fn tree_view_loading_policy_inheritance_discrete_wake_and_skeleton_cancel() {
 fn collapsible_split_pane_forwards_handle_double_click_and_preserves_default_reset() {
     use std::sync::atomic::AtomicU32;
 
-    // 1. 未设置自定义回调时，可折叠分栏展开静息态双击分隔条保持复位至 0.5 的默认行为。
     let default_app = DeclarativeSplitApp::new(SplitSide::First, true, 0.35, true);
     let default_ratio = Arc::clone(&default_app.shared_ratio);
     let default_commits = Arc::clone(&default_app.commit_log);
@@ -829,7 +788,6 @@ fn collapsible_split_pane_forwards_handle_double_click_and_preserves_default_res
     );
     assert_eq!(default_commits.lock().expect("lock").len(), 1);
 
-    // 2. 设置自定义双击回调后，展开静息态经由 split_pane_with 完整透传并跳过 0.5 复位。
     let expanded_calls = Arc::new(AtomicU32::new(0));
     let expanded_calls_c = Arc::clone(&expanded_calls);
     let expanded_app = DeclarativeSplitApp::new(SplitSide::First, true, 0.35, true)
@@ -864,7 +822,6 @@ fn collapsible_split_pane_forwards_handle_double_click_and_preserves_default_res
     );
     assert!(expanded_commits.lock().expect("lock").is_empty());
 
-    // 3. 紧凑折叠态（collapsed_extent > 0.0，走 with_gutter_rect 分支）同样完整透传双击回调。
     let compact_calls = Arc::new(AtomicU32::new(0));
     let compact_calls_c = Arc::clone(&compact_calls);
     let compact_app = DeclarativeSplitApp::new(SplitSide::First, true, 0.35, false)

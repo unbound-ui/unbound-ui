@@ -1,6 +1,3 @@
-//! `staging_hygiene` 独立集成测试分片：覆盖 OS 级非阻塞独占文件锁、伴生渠道元数据原子读写、
-//! 同源 5 步快速完整性校验全部正常/失效分支与持锁定点孤儿版本目录清理。
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -151,10 +148,6 @@ fn create_valid_staged_fixture(
     }
 }
 
-// ============================================================================
-// 1. OS 级非阻塞独占文件锁测试
-// ============================================================================
-
 #[test]
 fn process_lock_blocks_second_handle_nonblocking_and_releases_on_drop() {
     let dir = TestDir::new("lock-contention");
@@ -165,7 +158,6 @@ fn process_lock_blocks_second_handle_nonblocking_and_releases_on_drop() {
     assert_eq!(first_lock.path(), updates_dir.join(UPDATER_LOCK_FILE_NAME));
     assert!(first_lock.path().is_file());
 
-    // 同一目录下第二句柄尝试拿锁，应立即返回 LockedByOtherInstance 而不阻塞
     let contention = UpdaterProcessLock::try_acquire(&updates_dir)
         .expect_err("second lock handle must fail immediately with contention");
     assert!(contention.is_locked_by_other_instance());
@@ -174,7 +166,6 @@ fn process_lock_blocks_second_handle_nonblocking_and_releases_on_drop() {
         UpdaterLockError::LockedByOtherInstance { .. }
     ));
 
-    // 释放第一把锁后，应立即可以重新获取
     drop(first_lock);
     let reacquired = UpdaterProcessLock::try_acquire(&updates_dir)
         .expect("lock must be acquirable immediately after drop");
@@ -213,7 +204,6 @@ fn process_lock_contention_across_threads_is_immediate_and_deterministic() {
 #[test]
 fn process_lock_distinguishes_io_error_from_lock_contention() {
     let dir = TestDir::new("lock-io-error");
-    // 将 updates_dir 设为普通文件，触发 create_dir_all / open I/O 错误
     let blocking_file = dir.path().join("updates-as-file");
     fs::write(&blocking_file, b"not-a-dir").expect("write blocking file");
 
@@ -222,10 +212,6 @@ fn process_lock_distinguishes_io_error_from_lock_contention() {
     assert!(!err.is_locked_by_other_instance());
     assert!(matches!(err, UpdaterLockError::Io(_)));
 }
-
-// ============================================================================
-// 2. 伴生渠道元数据（staged-meta.json）原子读写与 fail-closed 测试
-// ============================================================================
 
 #[test]
 fn staged_meta_atomic_roundtrip_and_strict_parsing() {
@@ -251,7 +237,6 @@ fn staged_meta_atomic_roundtrip_and_strict_parsing() {
     assert_eq!(loaded, meta);
     assert_eq!(loaded.schema_version, STAGED_META_SCHEMA_VERSION);
 
-    // 损坏 JSON、不支持 schema_version、未知字段与尾部垃圾均 fail-closed
     assert!(StagedMeta::from_json_str("{}").is_err());
     assert!(
         StagedMeta::from_json_str(
@@ -278,10 +263,6 @@ fn staged_meta_atomic_roundtrip_and_strict_parsing() {
         .is_err()
     );
 }
-
-// ============================================================================
-// 3. 同源 5 步快速完整性校验器与自动清理测试
-// ============================================================================
 
 #[test]
 fn validator_returns_none_pending_when_handoff_absent() {
@@ -401,7 +382,6 @@ fn validator_marks_equal_or_older_version_already_applied_and_cleans_staging_and
 
 #[test]
 fn validator_fails_closed_on_missing_or_mismatched_channel_metadata() {
-    // 场景 A：缺失 staged-meta.json
     let dir_missing = TestDir::new("missing-meta");
     let fixture_missing = create_valid_staged_fixture(
         dir_missing.path(),
@@ -429,7 +409,6 @@ fn validator_fails_closed_on_missing_or_mismatched_channel_metadata() {
     assert!(cleanup_missing.expect("cleanup report").removed_staging_dir);
     assert!(!PendingUpdateHandoff::file_path(&fixture_missing.updates_dir).exists());
 
-    // 场景 B：渠道不匹配（暂存为 Stable，当前期望 Preview）
     let dir_channel = TestDir::new("channel-mismatch");
     let fixture_channel = create_valid_staged_fixture(
         dir_channel.path(),
@@ -457,7 +436,6 @@ fn validator_fails_closed_on_missing_or_mismatched_channel_metadata() {
     assert!(cleanup_channel.expect("cleanup report").removed_staged_meta);
     assert!(!fixture_channel.staging_dir.exists());
 
-    // 场景 C：staged-meta.json 版本与 pending-update.json 不一致
     let dir_ver = TestDir::new("meta-version-mismatch");
     let fixture_ver = create_valid_staged_fixture(
         dir_ver.path(),
@@ -487,7 +465,6 @@ fn validator_fails_closed_on_missing_or_mismatched_channel_metadata() {
 
 #[test]
 fn validator_rejects_missing_core_paths() {
-    // 缺失 staging_dir
     let dir_staging = TestDir::new("missing-staging-dir");
     let fixture_staging = create_valid_staged_fixture(
         dir_staging.path(),
@@ -514,7 +491,6 @@ fn validator_rejects_missing_core_paths() {
         }
     ));
 
-    // 缺失 manifest.json
     let dir_manifest = TestDir::new("missing-manifest");
     let fixture_manifest = create_valid_staged_fixture(
         dir_manifest.path(),
@@ -541,7 +517,6 @@ fn validator_rejects_missing_core_paths() {
         }
     ));
 
-    // 缺失 updater_binary
     let dir_bin = TestDir::new("missing-updater-bin");
     let fixture_bin = create_valid_staged_fixture(
         dir_bin.path(),
@@ -571,7 +546,6 @@ fn validator_rejects_missing_core_paths() {
 
 #[test]
 fn validator_detects_deleted_or_truncated_staged_files_and_cleans_up() {
-    // 场景 A：manifest 声明的目标文件被删除
     let dir_del = TestDir::new("deleted-staged-file");
     let fixture_del = create_valid_staged_fixture(
         dir_del.path(),
@@ -601,7 +575,6 @@ fn validator_detects_deleted_or_truncated_staged_files_and_cleans_up() {
     assert!(report_del.removed_staging_dir);
     assert!(!fixture_del.staging_dir.exists());
 
-    // 场景 B：manifest 声明的目标文件被字节截断
     let dir_trunc = TestDir::new("truncated-staged-file");
     let fixture_trunc = create_valid_staged_fixture(
         dir_trunc.path(),
@@ -669,10 +642,6 @@ fn cleanup_invalid_staged_update_never_deletes_directories_outside_staging_root(
     assert!(sentinel.is_file());
 }
 
-// ============================================================================
-// 4. 持锁定点孤儿版本目录清理测试
-// ============================================================================
-
 #[test]
 fn orphan_cleanup_under_lock_preserves_keep_version_and_removes_stale_versions() {
     let dir = TestDir::new("orphan-cleanup");
@@ -695,7 +664,6 @@ fn orphan_cleanup_under_lock_preserves_keep_version_and_removes_stale_versions()
     assert_eq!(report.kept_entries, 2);
     assert_eq!(report.failed_entries, 0);
 
-    // 当前有效版本 1.2.0 必须完好无损，旧版本 1.0.0 与 1.1.0 已被清理
     assert!(version_staging_dir(&updates_dir, "1.2.0").is_dir());
     assert!(version_downloads_dir(&updates_dir, "1.2.0").is_dir());
     assert!(!version_staging_dir(&updates_dir, "1.0.0").exists());
@@ -703,7 +671,6 @@ fn orphan_cleanup_under_lock_preserves_keep_version_and_removes_stale_versions()
     assert!(!version_downloads_dir(&updates_dir, "1.0.0").exists());
     assert!(!version_downloads_dir(&updates_dir, "1.1.0").exists());
 
-    // keep_version = None 时应清理剩余全部版本目录
     let report_all = cleanup_orphan_version_dirs(&lock, &updates_dir, None);
     assert_eq!(report_all.removed_staging_entries, 1);
     assert_eq!(report_all.removed_download_entries, 1);

@@ -1,5 +1,3 @@
-//! 通用排序布局持久化快照、四级 `UiStateScope` 托管、Preview/Commit 隔离与水合清洗集成测试（ADR-0125 / #1712）。
-
 use std::collections::BTreeMap;
 
 use unbound_app::{
@@ -51,7 +49,6 @@ fn sample_linear(items: &[&str]) -> PersistedReorderLayout {
 
 #[test]
 fn snapshot_v1_backward_compat_skip_empty_and_roundtrip() {
-    // 1. 旧版 v1 JSON 缺少 reorder_layouts 字段时必须无损反序列化。
     let legacy_v1 = r#"{
         "schema_version": 1,
         "scroll_offsets": {
@@ -63,12 +60,10 @@ fn snapshot_v1_backward_compat_skip_empty_and_roundtrip() {
     assert_eq!(parsed.schema_version, PERSISTED_UI_STATE_SCHEMA_VERSION);
     assert!(parsed.reorder_layouts.is_empty());
 
-    // 2. reorder_layouts 为空时必须跳过序列化，避免污染旧版输出。
     let default_json =
         serde_json::to_string(&PersistedUiStateSnapshot::default()).expect("serialize default");
     assert!(!default_json.contains("reorder_layouts"));
 
-    // 3. 含层级与一维排序覆盖层的快照必须往返一致。
     let mut snap = PersistedUiStateSnapshot::default();
     snap.reorder_layouts.insert(
         PersistKey::new("nav/main/layout"),
@@ -119,7 +114,6 @@ fn widget_state_store_four_scopes_preview_commit_and_cascade_gc() {
     assert!(!store.is_persisted_reorder_dirty());
     assert_eq!(store.persisted_reorder_revision(), 0);
 
-    // Ephemeral / Scoped / Session 提交绝不置脏标、不递增版本号。
     assert!(store.reorder_layouts_mut().set(
         WIDGET_EPHEMERAL_KEY,
         &scope_ephemeral,
@@ -139,7 +133,6 @@ fn widget_state_store_four_scopes_preview_commit_and_cascade_gc() {
     assert_eq!(store.persisted_reorder_revision(), 0);
     assert!(store.reorder_layouts().export_persisted().is_empty());
 
-    // Preview 期更新与 Esc 取消：resolve 可见预览，但不写持久化、不置脏、不递增 revision。
     let preview_layout = sample_hierarchical(&["item:b", "item:a"]);
     store
         .reorder_layouts_mut()
@@ -174,7 +167,6 @@ fn widget_state_store_four_scopes_preview_commit_and_cascade_gc() {
     assert!(!store.is_persisted_reorder_dirty());
     assert_eq!(store.persisted_reorder_revision(), 0);
 
-    // Preview 提交至 Persistent 作用域：一次性置脏标并递增 revision。
     store
         .reorder_layouts_mut()
         .set_preview(WIDGET_PERSISTENT_KEY, preview_layout.clone());
@@ -188,7 +180,6 @@ fn widget_state_store_four_scopes_preview_commit_and_cascade_gc() {
     assert!(store.take_persisted_reorder_dirty());
     assert!(!store.is_persisted_reorder_dirty());
 
-    // 重复提交完全相同的布局不置脏、不递增 revision。
     assert!(!store.reorder_layouts_mut().set(
         WIDGET_PERSISTENT_KEY,
         &scope_persistent,
@@ -197,7 +188,6 @@ fn widget_state_store_four_scopes_preview_commit_and_cascade_gc() {
     assert!(!store.is_persisted_reorder_dirty());
     assert_eq!(store.persisted_reorder_revision(), 1);
 
-    // 恢复默认（remove）实际移除 Persistent 记录时置脏并递增 revision。
     assert!(
         store
             .reorder_layouts_mut()
@@ -206,7 +196,6 @@ fn widget_state_store_four_scopes_preview_commit_and_cascade_gc() {
     assert!(store.is_persisted_reorder_dirty());
     assert_eq!(store.persisted_reorder_revision(), 2);
     assert!(store.take_persisted_reorder_dirty());
-    // 再次 remove 不存在的键不置脏。
     assert!(
         !store
             .reorder_layouts_mut()
@@ -215,7 +204,6 @@ fn widget_state_store_four_scopes_preview_commit_and_cascade_gc() {
     assert!(!store.is_persisted_reorder_dirty());
     assert_eq!(store.persisted_reorder_revision(), 2);
 
-    // Scoped 级联 GC：release_scope 清理 Scoped 条目，不影响 Session。
     assert_eq!(store.reorder_layouts().scoped_entry_count(42), 1);
     let _ = store.release_scope(42);
     assert_eq!(store.reorder_layouts().scoped_entry_count(42), 0);
@@ -232,7 +220,6 @@ fn widget_state_store_four_scopes_preview_commit_and_cascade_gc() {
             .is_some()
     );
 
-    // Ephemeral 在节点卸载帧末自动回收。
     store.begin_frame();
     let _ = store.use_state::<u32>(WIDGET_EPHEMERAL_KEY);
     let _ = store.end_frame();
@@ -259,10 +246,9 @@ fn runtime_hydrate_sanitizes_without_dirty_and_preserves_orphan_keys() {
     let nav_key = PersistKey::new("nav/main/layout");
     let orphan_key = PersistKey::new("plugin/unmounted/sidebar");
 
-    // 构造包含超限 3 层嵌套、控制字符标题、空白标题、重复项、环形分组与 > 128 分隔线的脏快照。
     let mut raw_nodes = vec![
         ReorderNode::ItemRef("item:home".to_owned()),
-        ReorderNode::ItemRef("item:home".to_owned()), // 重复项
+        ReorderNode::ItemRef("item:home".to_owned()),
         ReorderNode::UserGroup {
             id: "user_grp:1".to_owned(),
             title: "  \u{0007}Outer\nGroup  ".to_owned(),
@@ -270,7 +256,7 @@ fn runtime_hydrate_sanitizes_without_dirty_and_preserves_orphan_keys() {
             collapsed: false,
             children: vec![
                 ReorderNode::UserGroup {
-                    id: "user_grp:1".to_owned(), // 环形引用，应打断并保留业务项
+                    id: "user_grp:1".to_owned(),
                     title: "Cycle".to_owned(),
                     kind: UserGroupKind::Collapsible,
                     collapsed: false,
@@ -278,11 +264,11 @@ fn runtime_hydrate_sanitizes_without_dirty_and_preserves_orphan_keys() {
                 },
                 ReorderNode::UserGroup {
                     id: "user_grp:2".to_owned(),
-                    title: "   \t\r\n  ".to_owned(), // 空白标题，回退默认英文名
+                    title: "   \t\r\n  ".to_owned(),
                     kind: UserGroupKind::Collapsible,
                     collapsed: false,
                     children: vec![ReorderNode::UserGroup {
-                        id: "user_grp:3".to_owned(), // 第 3 层超限，应平铺提级不丢业务项
+                        id: "user_grp:3".to_owned(),
                         title: "TooDeep".to_owned(),
                         kind: UserGroupKind::Collapsible,
                         collapsed: false,
@@ -313,7 +299,6 @@ fn runtime_hydrate_sanitizes_without_dirty_and_preserves_orphan_keys() {
         ..PersistedUiStateSnapshot::default()
     };
 
-    // 水合前先做一次持久化提交以验证水合不会递增已有 revision，且会将脏标清零。
     let pre_scope = UiStateScope::persistent("temp/pre");
     assert!(rt.commit_reorder_layout(
         WIDGET_PERSISTENT_KEY,
@@ -334,7 +319,6 @@ fn runtime_hydrate_sanitizes_without_dirty_and_preserves_orphan_keys() {
         "hydrate must not increment revision"
     );
 
-    // 写入非 Persistent 作用域与 Preview，验证导出时绝不泄漏。
     let scoped = UiStateScope::scoped(99, "local/list");
     let session = UiStateScope::session("session/toolbar");
     let _ = rt.commit_reorder_layout(WIDGET_SCOPED_KEY, &scoped, sample_linear(&["s1"]));
@@ -343,7 +327,6 @@ fn runtime_hydrate_sanitizes_without_dirty_and_preserves_orphan_keys() {
     assert!(!rt.is_persisted_reorder_dirty());
     assert_eq!(rt.persisted_reorder_revision(), 1);
 
-    // 导出快照：仅包含水合后的 nav_key（已清洗）与 orphan_key（未挂载但完整保留）。
     let exported = rt.export_persisted_ui_state();
     assert_eq!(exported.reorder_layouts.len(), 2);
     assert_eq!(
@@ -357,7 +340,6 @@ fn runtime_hydrate_sanitizes_without_dirty_and_preserves_orphan_keys() {
         panic!("expected hierarchical layout for nav/main/layout");
     };
 
-    // 校验清洗不变量：深度 <= 2、业务项零丢失且去重、用户节点 <= 128、标题清洗与回退生效。
     let max_depth = cleaned_nav
         .nodes
         .iter()
@@ -408,7 +390,6 @@ fn runtime_hydrate_sanitizes_without_dirty_and_preserves_orphan_keys() {
     assert!(group_titles.iter().any(|t| t == "OuterGroup"));
     assert!(group_titles.iter().any(|t| t == "New Group"));
 
-    // 验证 runtime.release_scope 同步级联清理 Scoped 排序布局。
     assert!(
         rt.resolve_reorder_layout(WIDGET_SCOPED_KEY, &scoped)
             .is_some()
@@ -465,7 +446,6 @@ fn app_runtime_auto_bridges_navigation_view_reorder_persistence_and_context_menu
     )
     .pane_display_mode(NavigationViewPaneDisplayMode::Left);
 
-    // 1. 挂载前向 AppRuntime 水合快照 -> 挂载后自动水合至 NavigationViewState 且不置脏标。
     let mut rt = AppRuntime::new(NavApp { desc: desc.clone() }, Vec2::new(1024.0, 720.0));
     let mut initial_snap = PersistedUiStateSnapshot::default();
     initial_snap.reorder_layouts.insert(
@@ -489,7 +469,6 @@ fn app_runtime_auto_bridges_navigation_view_reorder_persistence_and_context_menu
         ]
     );
 
-    // 2. 右键点击导航项 -> AppRuntime 自动将 AppEvent::ContextMenu 路由至 NavigationViewState。
     let first_row_center = rt.with_state::<NavigationViewState, _>(NAV_KEY, |nav_state| {
         let layout = desc.compute_layout(nav_state);
         layout
@@ -511,7 +490,6 @@ fn app_runtime_auto_bridges_navigation_view_reorder_persistence_and_context_menu
             "AppEvent::ContextMenu must auto-route to NavigationViewState::handle_context_menu",
         );
 
-    // 3. 点击右键菜单首项（在上方插入分隔线）-> 自动回写 WidgetStateStore::reorder_layouts 并置脏标。
     let menu_item_pos = Vec2::new(menu_anchor.x + 20.0, menu_anchor.y + 4.0 + 14.0);
     let _ = rt.pointer_move(menu_item_pos);
     let _ = rt.pointer_down(menu_item_pos, PointerButton::Left);

@@ -1,8 +1,3 @@
-//! 属性调尺寸手柄（`PropertySizer`）。
-//!
-//! 对齐 Windows Community Toolkit 8.2 `PropertySizer`：继承 `SizerBase` 拖拽交互，
-//! 将用户拖拽增量直接映射到外部数值属性（如侧栏宽度、面板高度），并钳制在
-//! `[minimum, maximum]` 区间内。
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode};
@@ -14,46 +9,30 @@ use crate::primitive::surface;
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 手柄胶囊圆角半径。
 const THUMB_RADIUS: f32 = 2.0;
-/// 手柄胶囊默认粗细（逻辑像素）。
 const THUMB_THICKNESS: f32 = 4.0;
-/// 手柄胶囊默认长度（逻辑像素）。
 const THUMB_LENGTH: f32 = 24.0;
 
-/// 调尺寸手柄方向。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SizerOrientation {
-    /// 垂直条（左右拖拽调节宽度）。
     #[default]
     Vertical,
-    /// 水平条（上下拖拽调节高度）。
     Horizontal,
 }
 
-/// 属性调尺寸手柄的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PropertySizerDesc {
-    /// 手柄命中与绘制矩形。
     pub rect: Rect,
-    /// 方向（默认垂直条，左右拖拽）。
     pub orientation: SizerOrientation,
-    /// 当前绑定数值。
     pub binding_value: f32,
-    /// 数值下限。
     pub minimum: f32,
-    /// 数值上限。
     pub maximum: f32,
-    /// 是否反转拖拽方向。
     pub is_drag_inverted: bool,
-    /// 无障碍名称。
     pub label: String,
-    /// 绘制深度。
     pub z: f32,
 }
 
 impl PropertySizerDesc {
-    /// 创建属性调尺寸手柄描述符。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -68,14 +47,12 @@ impl PropertySizerDesc {
         }
     }
 
-    /// 设置方向。
     #[must_use]
     pub const fn with_orientation(mut self, orientation: SizerOrientation) -> Self {
         self.orientation = orientation;
         self
     }
 
-    /// 设置当前值与 `[minimum, maximum]` 范围。
     #[must_use]
     pub const fn with_range(mut self, value: f32, minimum: f32, maximum: f32) -> Self {
         self.binding_value = value;
@@ -84,33 +61,28 @@ impl PropertySizerDesc {
         self
     }
 
-    /// 设置是否反转拖拽方向。
     #[must_use]
     pub const fn with_drag_inverted(mut self, inverted: bool) -> Self {
         self.is_drag_inverted = inverted;
         self
     }
 
-    /// 根据拖拽增量计算钳制后的新绑定值。
     #[must_use]
     pub fn apply_drag_delta(&self, delta: f32) -> f32 {
         let signed = if self.is_drag_inverted { -delta } else { delta };
         (self.binding_value + signed).clamp(self.minimum, self.maximum)
     }
 
-    /// 与 WinUI 3 WCT `PropertySizer` 1:1 像素对齐的默认样例描述符。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect).with_orientation(SizerOrientation::Vertical)
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射属性调尺寸手柄图元。
 #[must_use]
 pub fn emit_property_sizer(
     node: u64,

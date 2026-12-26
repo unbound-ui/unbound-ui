@@ -1,44 +1,23 @@
-//! 视口指针空闲自动隐藏控制器（ADR-0063）。
-//!
-//! 职责边界：
-//! - 跟踪视口内的指针移动（带防抖阈值）、点击、外部抑制标志（悬停在浮动 UI 上、弹窗展开、
-//!   拖拽中、文本输入聚焦、媒体暂停等）与显式重置倒计时请求；
-//! - 在指针静止超过设定时长后平滑淡出（尊重 `reduced_motion` 瞬切），进入完全隐藏态后通知调用方
-//!   关闭悬浮 UI 命中热区并可同步切换为 [`unbound_input::CursorKind::Hidden`]；
-//! - 提供 [`IdleAutoHideController::next_wake_in`]，使宿主事件循环在倒计时期间零空转休眠、
-//!   仅在到达隐藏时间点或淡入淡出过渡期唤醒重绘。
-
 use std::time::Duration;
 
 use unbound_anim::{MotionCategory, MotionPolicy};
 use unbound_math::Vec2;
 
-/// 默认鼠标静止自动隐藏延迟（毫秒）。
 pub const DEFAULT_IDLE_AUTO_HIDE_DELAY_MS: u32 = 2500;
 
-/// 默认淡出过渡时长（毫秒）。
 pub const DEFAULT_IDLE_FADE_OUT_MS: u32 = 250;
 
-/// 默认唤醒淡入过渡时长（毫秒）。
 pub const DEFAULT_IDLE_FADE_IN_MS: u32 = 120;
 
-/// 默认鼠标防抖位移阈值（逻辑像素）。
 pub const DEFAULT_IDLE_MOVE_DEADZONE_DP: f32 = 4.0;
 
-/// 空闲自动隐藏配置参数。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct IdleAutoHideConfig {
-    /// 是否启用空闲自动隐藏。
     pub enabled: bool,
-    /// 指针静止多久后开始淡出（毫秒）。
     pub idle_delay_ms: u32,
-    /// 淡出过渡时长（毫秒）。
     pub fade_out_ms: u32,
-    /// 唤醒淡入过渡时长（毫秒）。
     pub fade_in_ms: u32,
-    /// 触发唤醒的最小指针位移阈值（逻辑像素，防止桌面微震误唤醒）。
     pub move_deadzone_dp: f32,
-    /// 进入完全隐藏态时是否同步请求隐藏视口鼠标光标。
     pub hide_cursor: bool,
 }
 
@@ -55,37 +34,25 @@ impl Default for IdleAutoHideConfig {
     }
 }
 
-/// 空闲自动隐藏状态机阶段。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum IdleAutoHidePhase {
-    /// 完全可见并处于静止倒计时（或被外部条件抑制）。
     #[default]
     Visible,
-    /// 正在从可见平滑淡出至隐藏。
     FadingOut,
-    /// 完全隐藏（不透明度为 `0.0`，命中穿透，可同步隐藏光标）。
     Hidden,
-    /// 收到唤醒信号，正在平滑淡入至可见。
     FadingIn,
 }
 
-/// 阻止自动隐藏倒计时的外部交互抑制条件集合。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct IdleAutoHideSuppressors {
-    /// 指针当前正悬停在任意浮动 UI 控件上。
     pub hovering_chrome: bool,
-    /// 存在展开的弹窗、浮层或上下文菜单。
     pub popup_open: bool,
-    /// 正在执行面板拖拽、滑块拖动或手势操作。
     pub dragging: bool,
-    /// 存在活跃文本输入焦点。
     pub text_focused: bool,
-    /// 调用方自定义的抑制条件（例如媒体处于暂停态时保持播控条常显）。
     pub custom_suppressed: bool,
 }
 
 impl IdleAutoHideSuppressors {
-    /// 是否命中任一抑制条件。
     #[must_use]
     pub const fn any(self) -> bool {
         self.hovering_chrome
@@ -95,14 +62,12 @@ impl IdleAutoHideSuppressors {
             || self.custom_suppressed
     }
 
-    /// 是否命中可压过强制隐藏的交互阻断抑制条件（弹窗或文本输入聚焦）。
     #[must_use]
     pub const fn is_blocking(self) -> bool {
         self.popup_open || self.text_focused
     }
 }
 
-/// 视口指针空闲自动隐藏纯状态机控制器。
 #[derive(Clone, Debug, PartialEq)]
 pub struct IdleAutoHideController {
     config: IdleAutoHideConfig,
@@ -111,7 +76,6 @@ pub struct IdleAutoHideController {
     idle_elapsed_sec: f32,
     last_wake_pos: Option<Vec2>,
     suppressors: IdleAutoHideSuppressors,
-    /// 与外部抑制条件正交的声明式强制隐藏状态。
     force_hidden: bool,
 }
 
@@ -122,7 +86,6 @@ impl Default for IdleAutoHideController {
 }
 
 impl IdleAutoHideController {
-    /// 按指定配置构造空闲自动隐藏控制器（初始处于完全可见态）。
     #[must_use]
     pub fn new(config: IdleAutoHideConfig) -> Self {
         Self {
@@ -136,13 +99,11 @@ impl IdleAutoHideController {
         }
     }
 
-    /// 读取当前生效配置。
     #[must_use]
     pub const fn config(&self) -> IdleAutoHideConfig {
         self.config
     }
 
-    /// 更新配置；若禁用自动隐藏且未处于有效强制隐藏态，则立即恢复完全可见并清零倒计时。
     pub fn set_config(&mut self, config: IdleAutoHideConfig, policy: MotionPolicy) {
         self.config = sanitize_config(config);
         if self.effective_force_hidden() {
@@ -165,7 +126,6 @@ impl IdleAutoHideController {
         }
     }
 
-    /// 更新外部抑制条件；交互阻断抑制优先于强制隐藏，一般保活抑制不压制强制隐藏。
     pub fn set_suppressors(&mut self, suppressors: IdleAutoHideSuppressors, policy: MotionPolicy) {
         self.suppressors = suppressors;
         if self.suppressors.is_blocking() {
@@ -179,18 +139,11 @@ impl IdleAutoHideController {
         }
     }
 
-    /// 读取当前外部抑制条件。
     #[must_use]
     pub const fn suppressors(&self) -> IdleAutoHideSuppressors {
         self.suppressors
     }
 
-    /// 声明式设置强制隐藏状态（与 [`IdleAutoHideSuppressors`] 正交）。
-    ///
-    /// - 优先级：`popup_open || text_focused` > `force_hidden` > 一般保活抑制 > 静止倒计时；
-    /// - 即使 `config.enabled == false`，有效强制隐藏仍驱动浮层淡出/瞬切至并保持 `Hidden`；
-    /// - 退出强制隐藏时：若 `config.enabled == false` 立即恢复 `Visible`；若启用且命中任一抑制
-    ///   条件则按常规 `wake(policy)` 恢复可见；否则保持当前阶段等待下一次有效输入唤醒。
     pub fn set_force_hidden(&mut self, force_hidden: bool, policy: MotionPolicy) {
         self.force_hidden = force_hidden;
         if self.force_hidden {
@@ -211,16 +164,11 @@ impl IdleAutoHideController {
         }
     }
 
-    /// 读取当前声明式强制隐藏状态。
     #[must_use]
     pub const fn is_force_hidden(&self) -> bool {
         self.force_hidden
     }
 
-    /// 汇报视口内指针移动事件；仅当位移超过防抖阈值时唤醒并重置倒计时。
-    ///
-    /// 在有效强制隐藏期间仅更新 `last_wake_pos` 锚点并返回 `false`，防止退出后误唤醒。
-    /// 返回 `true` 表示本次移动被视为有效活跃并重置了状态。
     pub fn on_pointer_move(&mut self, pos: Vec2, policy: MotionPolicy) -> bool {
         if !pos.x.is_finite() || !pos.y.is_finite() {
             return false;
@@ -242,9 +190,6 @@ impl IdleAutoHideController {
         true
     }
 
-    /// 汇报视口内指针点击事件（无视防抖阈值，立即唤醒并重置倒计时）。
-    ///
-    /// 在有效强制隐藏期间仅更新 `last_wake_pos` 锚点，不触发唤醒。
     pub fn on_pointer_click(&mut self, pos: Vec2, policy: MotionPolicy) {
         if pos.x.is_finite() && pos.y.is_finite() {
             self.last_wake_pos = Some(pos);
@@ -256,9 +201,6 @@ impl IdleAutoHideController {
         self.wake(policy);
     }
 
-    /// 显式重置空闲倒计时并唤醒界面（如用户按快捷键主动呼出悬浮信息面板或鸟瞰卡）。
-    ///
-    /// 在有效强制隐藏期间忽略唤醒请求。
     pub fn reset_idle_timer(&mut self, policy: MotionPolicy) {
         if self.effective_force_hidden() {
             return;
@@ -267,9 +209,6 @@ impl IdleAutoHideController {
         self.wake(policy);
     }
 
-    /// 推进状态机时间步进（`dt_sec` 为距上一帧的秒数）。
-    ///
-    /// 返回 `true` 表示本帧不透明度或阶段发生了变化，需要请求重绘。
     pub fn tick(&mut self, dt_sec: f32, policy: MotionPolicy) -> bool {
         let dt = if dt_sec.is_finite() && dt_sec > 0.0 {
             dt_sec
@@ -371,25 +310,21 @@ impl IdleAutoHideController {
         self.phase != prev_phase || (self.opacity - prev_opacity).abs() > 1e-4
     }
 
-    /// 当前浮动 UI 应使用的不透明度（`0.0..=1.0`）。
     #[must_use]
     pub const fn opacity(&self) -> f32 {
         self.opacity
     }
 
-    /// 当前状态机阶段。
     #[must_use]
     pub const fn phase(&self) -> IdleAutoHidePhase {
         self.phase
     }
 
-    /// 浮动 UI 当前是否应接受指针命中测试（完全隐藏态返回 `false` 以实现命中穿透）。
     #[must_use]
     pub fn is_hit_testable(&self) -> bool {
         self.phase != IdleAutoHidePhase::Hidden && self.opacity > 0.05
     }
 
-    /// 当前是否处于淡入或淡出动画中。
     #[must_use]
     pub const fn is_animating(&self) -> bool {
         matches!(
@@ -398,7 +333,6 @@ impl IdleAutoHideController {
         )
     }
 
-    /// 视口画面区当前是否应隐藏鼠标光标（搭配 `CursorKind::Hidden` 使用）。
     #[must_use]
     pub const fn should_hide_cursor(&self) -> bool {
         self.config.enabled
@@ -406,11 +340,6 @@ impl IdleAutoHideController {
             && matches!(self.phase, IdleAutoHidePhase::Hidden)
     }
 
-    /// 返回距离下一次状态变化所需等待的时长，供事件循环 `next_wake` 精准定时唤醒。
-    ///
-    /// - 淡入/淡出中或有效强制隐藏尚未完成淡出时返回 `Some(Duration::ZERO)`（持续帧驱动）；
-    /// - 可见倒计时中返回剩余倒计时时长（事件循环零空转休眠至该时刻）；
-    /// - 已禁用（且无有效强制隐藏）、被抑制或已完全隐藏时返回 `None`。
     #[must_use]
     pub fn next_wake_in(&self) -> Option<Duration> {
         if self.effective_force_hidden() {
@@ -518,19 +447,16 @@ mod tests {
         assert!(ctrl.is_hit_testable());
         assert!(!ctrl.should_hide_cursor());
 
-        // Advance 2.0s: still visible, next wake ~0.5s.
         assert!(!ctrl.tick(2.0, MotionPolicy::normal()));
         assert_eq!(ctrl.phase(), IdleAutoHidePhase::Visible);
         let wake = ctrl.next_wake_in().expect("scheduled wake");
         assert!(wake >= Duration::from_millis(450) && wake <= Duration::from_millis(550));
 
-        // Advance 0.6s -> crosses 2.5s delay and enters FadingOut (0.1s into 0.25s fade).
         assert!(ctrl.tick(0.6, MotionPolicy::normal()));
         assert_eq!(ctrl.phase(), IdleAutoHidePhase::FadingOut);
         assert!(ctrl.opacity() > 0.4 && ctrl.opacity() < 0.8);
         assert_eq!(ctrl.next_wake_in(), Some(Duration::ZERO));
 
-        // Finish fade-out -> Hidden, cursor hidden, hit-test disabled, no wake needed.
         assert!(ctrl.tick(0.3, MotionPolicy::normal()));
         assert_eq!(ctrl.phase(), IdleAutoHidePhase::Hidden);
         assert_eq!(ctrl.opacity(), 0.0);
@@ -538,12 +464,10 @@ mod tests {
         assert!(ctrl.should_hide_cursor());
         assert_eq!(ctrl.next_wake_in(), None);
 
-        // Initial pointer position records anchor & wakes.
         assert!(ctrl.on_pointer_move(Vec2::new(100.0, 100.0), MotionPolicy::normal()));
         assert_eq!(ctrl.phase(), IdleAutoHidePhase::FadingIn);
         assert!(!ctrl.should_hide_cursor());
 
-        // Complete fade-in (120ms).
         assert!(ctrl.tick(0.15, MotionPolicy::normal()));
         assert_eq!(ctrl.phase(), IdleAutoHidePhase::Visible);
         assert_eq!(ctrl.opacity(), 1.0);
@@ -556,11 +480,9 @@ mod tests {
         ctrl.tick(3.0, MotionPolicy::normal());
         assert_eq!(ctrl.phase(), IdleAutoHidePhase::Hidden);
 
-        // 2dp jitter is below 4dp deadzone -> remains hidden.
         assert!(!ctrl.on_pointer_move(Vec2::new(202.0, 201.0), MotionPolicy::normal()));
         assert_eq!(ctrl.phase(), IdleAutoHidePhase::Hidden);
 
-        // 5dp movement exceeds 4dp deadzone -> wakes immediately.
         assert!(ctrl.on_pointer_move(Vec2::new(205.0, 200.0), MotionPolicy::normal()));
         assert_eq!(ctrl.phase(), IdleAutoHidePhase::FadingIn);
     }
@@ -581,11 +503,9 @@ mod tests {
         assert_eq!(ctrl.phase(), IdleAutoHidePhase::Visible);
         assert_eq!(ctrl.next_wake_in(), None);
 
-        // Even after long elapsed time, stays visible while popup is open.
         ctrl.tick(10.0, MotionPolicy::reduced());
         assert_eq!(ctrl.phase(), IdleAutoHidePhase::Visible);
 
-        // Clearing suppressors resumes countdown.
         ctrl.set_suppressors(IdleAutoHideSuppressors::default(), MotionPolicy::reduced());
         assert!(ctrl.next_wake_in().is_some());
         ctrl.tick(2.6, MotionPolicy::reduced());
@@ -622,7 +542,6 @@ mod tests {
         let mut ctrl = IdleAutoHideController::default();
         assert!(!ctrl.is_force_hidden());
 
-        // 正常动效下进入强制隐藏，平滑淡出至 Hidden。
         ctrl.set_force_hidden(true, MotionPolicy::normal());
         assert!(ctrl.is_force_hidden());
         assert_eq!(ctrl.phase(), IdleAutoHidePhase::FadingOut);
@@ -640,7 +559,6 @@ mod tests {
         assert_eq!(ctrl.next_wake_in(), None);
         assert!(!ctrl.tick(1.0, MotionPolicy::normal()));
 
-        // 减少动效下瞬切至 Hidden。
         let mut reduced = IdleAutoHideController::default();
         reduced.set_force_hidden(true, MotionPolicy::reduced());
         assert_eq!(reduced.phase(), IdleAutoHidePhase::Hidden);
@@ -652,12 +570,10 @@ mod tests {
     #[test]
     fn force_hidden_blocks_wake_inputs_and_refreshes_move_anchor() {
         let mut ctrl = IdleAutoHideController::default();
-        // 先记录初始锚点。
         assert!(ctrl.on_pointer_move(Vec2::new(100.0, 100.0), MotionPolicy::normal()));
         ctrl.set_force_hidden(true, MotionPolicy::reduced());
         assert_eq!(ctrl.phase(), IdleAutoHidePhase::Hidden);
 
-        // 有效强制隐藏期间，大幅移动、点击与显式重置均不得唤醒。
         assert!(!ctrl.on_pointer_move(Vec2::new(500.0, 500.0), MotionPolicy::normal()));
         assert_eq!(ctrl.phase(), IdleAutoHidePhase::Hidden);
         assert_eq!(ctrl.opacity(), 0.0);
@@ -668,16 +584,13 @@ mod tests {
         ctrl.reset_idle_timer(MotionPolicy::normal());
         assert_eq!(ctrl.phase(), IdleAutoHidePhase::Hidden);
 
-        // 退出强制隐藏（启用态且无抑制）后保持 Hidden，且锚点已刷新至 (600, 600)。
         ctrl.set_force_hidden(false, MotionPolicy::normal());
         assert_eq!(ctrl.phase(), IdleAutoHidePhase::Hidden);
         assert_eq!(ctrl.next_wake_in(), None);
 
-        // 相对新锚点的小幅位移（< 4dp）不会误唤醒。
         assert!(!ctrl.on_pointer_move(Vec2::new(602.0, 601.0), MotionPolicy::normal()));
         assert_eq!(ctrl.phase(), IdleAutoHidePhase::Hidden);
 
-        // 超过防抖阈值的位移正常唤醒。
         assert!(ctrl.on_pointer_move(Vec2::new(605.0, 600.0), MotionPolicy::normal()));
         assert_eq!(ctrl.phase(), IdleAutoHidePhase::FadingIn);
     }
@@ -698,17 +611,14 @@ mod tests {
             ctrl.set_force_hidden(true, MotionPolicy::reduced());
             assert_eq!(ctrl.phase(), IdleAutoHidePhase::Hidden);
 
-            // 交互阻断抑制压过 force_hidden 并恢复可见。
             ctrl.set_suppressors(blocking, MotionPolicy::reduced());
             assert_eq!(ctrl.phase(), IdleAutoHidePhase::Visible);
             assert_eq!(ctrl.opacity(), 1.0);
             assert!(ctrl.is_hit_testable());
 
-            // 保持阻断抑制期间，时间推进也不会重新隐藏。
             assert!(!ctrl.tick(5.0, MotionPolicy::reduced()));
             assert_eq!(ctrl.phase(), IdleAutoHidePhase::Visible);
 
-            // 阻断抑制解除且 force_hidden 仍为 true 时，重新进入 Hidden。
             ctrl.set_suppressors(IdleAutoHideSuppressors::default(), MotionPolicy::reduced());
             assert_eq!(ctrl.phase(), IdleAutoHidePhase::Hidden);
             assert_eq!(ctrl.opacity(), 0.0);
@@ -736,17 +646,14 @@ mod tests {
             ctrl.set_suppressors(general, MotionPolicy::reduced());
             assert_eq!(ctrl.phase(), IdleAutoHidePhase::Visible);
 
-            // 一般保活抑制不得阻挡强制隐藏。
             ctrl.set_force_hidden(true, MotionPolicy::reduced());
             assert_eq!(ctrl.phase(), IdleAutoHidePhase::Hidden);
             assert_eq!(ctrl.opacity(), 0.0);
             assert_eq!(ctrl.next_wake_in(), None);
 
-            // 时间推进期间依然维持隐藏。
             assert!(!ctrl.tick(5.0, MotionPolicy::reduced()));
             assert_eq!(ctrl.phase(), IdleAutoHidePhase::Hidden);
 
-            // 退出强制隐藏时若仍命中一般抑制，按常规唤醒恢复可见。
             ctrl.set_force_hidden(false, MotionPolicy::reduced());
             assert_eq!(ctrl.phase(), IdleAutoHidePhase::Visible);
             assert_eq!(ctrl.opacity(), 1.0);
@@ -770,16 +677,13 @@ mod tests {
         assert_eq!(ctrl.opacity(), 0.0);
         assert!(!ctrl.is_hit_testable());
         assert_eq!(ctrl.next_wake_in(), None);
-        // 禁用空闲自动隐藏时，强制隐藏不得强行隐藏鼠标光标。
         assert!(!ctrl.should_hide_cursor());
 
-        // 退出强制隐藏后立即恢复完全可见，防止卡死。
         ctrl.set_force_hidden(false, MotionPolicy::normal());
         assert_eq!(ctrl.phase(), IdleAutoHidePhase::Visible);
         assert_eq!(ctrl.opacity(), 1.0);
         assert_eq!(ctrl.next_wake_in(), None);
 
-        // 启用态进入强制隐藏后通过 set_config 切到禁用态，也不得绕过有效强制隐藏。
         let mut dynamic = IdleAutoHideController::default();
         dynamic.set_force_hidden(true, MotionPolicy::reduced());
         assert_eq!(dynamic.phase(), IdleAutoHidePhase::Hidden);
@@ -805,7 +709,6 @@ mod tests {
         assert!(!ctrl.is_hit_testable());
         assert_eq!(ctrl.next_wake_in(), None);
 
-        // 需要下一次有效输入才会唤醒。
         assert!(ctrl.on_pointer_move(Vec2::new(40.0, 40.0), MotionPolicy::reduced()));
         assert_eq!(ctrl.phase(), IdleAutoHidePhase::Visible);
         assert_eq!(ctrl.opacity(), 1.0);

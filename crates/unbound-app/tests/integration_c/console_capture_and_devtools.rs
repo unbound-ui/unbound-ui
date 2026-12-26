@@ -1,14 +1,3 @@
-//! `ConsoleLogStore`、零功耗空闲唤醒、`ConsoleTracingWriter` 与 Control Plane / `ctl` 集成测试。
-//!
-//! 覆盖：
-//! 1. `ConsoleLogStore` 双上限（`max_entries` 与 `max_bytes`）淘汰、超长单行 UTF-8 安全截断；
-//! 2. 零功耗空闲唤醒不变量：0 订阅者推入 100 条触发 0 次唤醒、活跃 `ConsoleSubscriptionGuard`
-//!    触发唤醒且突发写合并、丢弃守卫后唤醒增量归零；
-//! 3. `ConsoleTracingWriter`（含 `tracing_make_writer()` 工厂）分行装帧与级别推断，以及
-//!    `ConsoleLogStore::push_stdio_chunk` 的 `\r` 原地覆写；
-//! 4. `DevToolsPanelTarget::Console` serde `"console"` 往返、`ctl` 参数解析 `--panel console`
-//!    与 `ctl console --level warn --limit 50`。
-
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -24,13 +13,8 @@ use unbound_app::ctl::{ConsoleCtlArgs, parse_console_args, parse_devtools_naviga
 use unbound_devtools::{ConsoleLevel, ConsoleSource};
 use unbound_platform::StdioStream;
 
-// ============================================================================
-// 一、`ConsoleLogStore` 双上限淘汰与 UTF-8 安全截断
-// ============================================================================
-
 #[test]
 fn console_log_store_dual_bound_eviction_and_utf8_safe_truncation() {
-    // 1. 按条数上限（max_entries = 5）淘汰，统计 `dropped_entries` 与最新序列号。
     let store_by_count = ConsoleLogStore::with_capacity(5, 256 * 1024);
     for i in 0..12 {
         store_by_count.push_entry(
@@ -49,7 +33,6 @@ fn console_log_store_dual_bound_eviction_and_utf8_safe_truncation() {
     assert_eq!(stats.dropped_entries, 7);
     assert_eq!(stats.latest_seq, 12);
 
-    // 2. 按字节预算上限（max_bytes = 4096）淘汰。
     let store_by_bytes = ConsoleLogStore::with_capacity(1_000, 4_096);
     for i in 0..40 {
         store_by_bytes.push_entry(
@@ -64,7 +47,6 @@ fn console_log_store_dual_bound_eviction_and_utf8_safe_truncation() {
     assert!(!byte_entries.is_empty());
     assert!(store_by_bytes.stats(0).dropped_entries > 0);
 
-    // 3. 超长单行 UTF-8 多字节字符安全截断（不得在码点中间切分，末尾附 `... [truncated]`）。
     let store_trunc = ConsoleLogStore::with_capacity(16, 4_096);
     let oversized_utf8 = "\u{1F680}".repeat(1_500);
     store_trunc.push_entry(
@@ -81,10 +63,6 @@ fn console_log_store_dual_bound_eviction_and_utf8_safe_truncation() {
     assert!(text.is_char_boundary(text.len()));
 }
 
-// ============================================================================
-// 二、零功耗空闲唤醒与突发写合并回归测试
-// ============================================================================
-
 #[test]
 fn console_log_store_zero_power_idle_wake_and_burst_coalescing() {
     let store = Arc::new(ConsoleLogStore::with_capacity(256, 256 * 1024));
@@ -95,7 +73,6 @@ fn console_log_store_zero_power_idle_wake_and_burst_coalescing() {
     });
     store.register_waker(Arc::downgrade(&waker));
 
-    // 1. 0 订阅者时推入 100 条日志，唤醒回调必须严格为 0 次。
     assert_eq!(store.subscriber_count(), 0);
     for i in 0..100 {
         store.push_entry(
@@ -107,7 +84,6 @@ fn console_log_store_zero_power_idle_wake_and_burst_coalescing() {
     }
     assert_eq!(wake_count.load(Ordering::Acquire), 0);
 
-    // 2. 持有活跃 `ConsoleSubscriptionGuard` 时突发推入 50 条日志，触发唤醒且被 16ms 窗口合并。
     let guard = store.subscribe();
     assert_eq!(store.subscriber_count(), 1);
     for i in 0..50 {
@@ -124,7 +100,6 @@ fn console_log_store_zero_power_idle_wake_and_burst_coalescing() {
         "expected coalesced wake count in 1..=5, got {wakes_after_burst}"
     );
 
-    // 3. 等待合并窗口过去后丢弃守卫，再次推入 100 条日志，唤醒增量必须归零。
     std::thread::sleep(Duration::from_millis(DEFAULT_WAKE_COALESCE_MS + 4));
     drop(guard);
     assert_eq!(store.subscriber_count(), 0);
@@ -140,16 +115,11 @@ fn console_log_store_zero_power_idle_wake_and_burst_coalescing() {
     assert_eq!(wake_count.load(Ordering::Acquire), baseline);
 }
 
-// ============================================================================
-// 三、`ConsoleTracingWriter` 分行装帧/级别推断与 `push_stdio_chunk` `\r` 覆写
-// ============================================================================
-
 #[test]
 fn console_tracing_writer_line_framing_level_inference_and_make_writer() {
     let store = Arc::new(ConsoleLogStore::with_capacity(64, 64 * 1024));
     {
         let mut writer = ConsoleTracingWriter::new(Arc::clone(&store));
-        // 分段写入跨多次 `write` 调用，验证按 `\n` 正确装帧与级别推断。
         writer
             .write_all(b"2026-12-09 WARN shader ")
             .expect("write partial warn");
@@ -177,7 +147,6 @@ fn console_tracing_writer_line_framing_level_inference_and_make_writer() {
     assert_eq!(entries[3].level, ConsoleLevel::Info);
     assert_eq!(entries[3].plain_text, "trailing info");
 
-    // 验证 `tracing_make_writer()` 工厂闭包可正常构造 `ConsoleTracingWriter` 并写入全局仓库。
     let make_writer = tracing_make_writer();
     let seq_before = ConsoleLogStore::global().latest_seq();
     let mut global_writer = make_writer();
@@ -217,14 +186,9 @@ fn console_log_store_push_stdio_chunk_cr_overwrite_and_query_filters() {
     assert_eq!(stats.warn_count, 1);
 }
 
-// ============================================================================
-// 四、DevTools + Control Plane 协议与 `ctl` 参数解析回归测试
-// ============================================================================
-
 #[cfg(feature = "control-plane")]
 #[test]
 fn devtools_panel_target_console_serde_and_ctl_arg_parsing() {
-    // 1. `DevToolsPanelTarget::Console` serde `"console"` 往返。
     let json_val =
         serde_json::to_string(&DevToolsPanelTarget::Console).expect("serialize Console target");
     assert_eq!(json_val, "\"console\"");
@@ -232,7 +196,6 @@ fn devtools_panel_target_console_serde_and_ctl_arg_parsing() {
         serde_json::from_str("\"console\"").expect("deserialize Console target");
     assert_eq!(decoded, DevToolsPanelTarget::Console);
 
-    // 2. `ctl devtools --open --panel console` 参数解析。
     let nav_args: Vec<String> = ["--open", "--panel", "console"]
         .iter()
         .map(|s| (*s).to_owned())
@@ -242,14 +205,12 @@ fn devtools_panel_target_console_serde_and_ctl_arg_parsing() {
     assert_eq!(nav_req.open, Some(true));
     assert_eq!(nav_req.panel, Some(DevToolsPanelTarget::Console));
 
-    // 非法面板名必须返回明确错误。
     let bad_nav: Vec<String> = ["--panel", "unknown"]
         .iter()
         .map(|s| (*s).to_owned())
         .collect();
     assert!(parse_devtools_navigate_args(&bad_nav).is_err());
 
-    // 3. `ctl console --level warn --limit 50` 参数解析。
     let console_args: Vec<String> = ["--level", "warn", "--limit", "50"]
         .iter()
         .map(|s| (*s).to_owned())
@@ -262,7 +223,6 @@ fn devtools_panel_target_console_serde_and_ctl_arg_parsing() {
     assert_eq!(parsed.since, None);
     assert_eq!(parsed.search, None);
 
-    // 缺失参数值或未知标志必须拒绝。
     let missing_val: Vec<String> = ["--level"].iter().map(|s| (*s).to_owned()).collect();
     assert!(parse_console_args(&missing_val).is_err());
     let unknown_flag: Vec<String> = ["--bogus"].iter().map(|s| (*s).to_owned()).collect();

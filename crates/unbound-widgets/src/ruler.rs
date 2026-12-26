@@ -1,9 +1,3 @@
-//! 画布标尺与参考线。
-//!
-//! 标尺是刻度尺而非数字列表：它会在当前缩放下选取“整洁”的步长
-//! （1、2 或 5 乘以 10 的幂）以避免标签重叠，随后为每个步长绘制刻度。
-//! 从标尺拖出即可创建参考线，而参考线本质上是吸附 Pass 可用的世界坐标。
-//!
 
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::{CursorKind, HitRegion};
@@ -14,41 +8,27 @@ use crate::primitive::surface;
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
 
-/// 最小可见刻度间距（屏幕像素）。
 pub const RULER_MIN_STEP: f32 = 8.0;
-/// 标尺条带厚度。
 pub const RULER_BAND: f32 = 22.0;
-/// 两个主刻度之间的次刻度数量。
 pub const RULER_MINOR_PER_MAJOR: u32 = 5;
 
-/// 标尺或参考线所沿的坐标轴。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GuideAxis {
-    /// 垂直参考线，从顶部标尺拖出。
     X,
-    /// 水平参考线，从左侧标尺拖出。
     Y,
 }
 
-/// 世界坐标下的参考线。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GuideLine {
-    /// 线段所沿的坐标轴。
     pub axis: GuideAxis,
-    /// 世界坐标值。
     pub world: f32,
 }
 
-/// 环绕画布视口的标尺描述符。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RulerDesc {
-    /// 内容区域（不含标尺）。
     pub viewport: Rect,
-    /// 缩放系数。
     pub zoom: f32,
-    /// 视口左上角对应的世界坐标点。
     pub origin: Vec2,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
@@ -63,7 +43,6 @@ impl RulerDesc {
         }
     }
 
-    /// 顶部标尺条带矩形。
     #[must_use]
     pub fn top_rect(&self) -> Rect {
         Rect::new(
@@ -74,7 +53,6 @@ impl RulerDesc {
         )
     }
 
-    /// 左侧标尺条带矩形。
     #[must_use]
     pub fn left_rect(&self) -> Rect {
         Rect::new(
@@ -85,7 +63,6 @@ impl RulerDesc {
         )
     }
 
-    /// 两条标尺条带交汇处的角落方块。
     #[must_use]
     pub fn corner_rect(&self) -> Rect {
         Rect::new(
@@ -96,7 +73,6 @@ impl RulerDesc {
         )
     }
 
-    /// 沿单轴的可见世界坐标范围。
     #[must_use]
     pub fn world_span(&self, axis: GuideAxis) -> (f32, f32) {
         match axis {
@@ -111,7 +87,6 @@ impl RulerDesc {
         }
     }
 
-    /// 将世界坐标转换为视口内的屏幕偏移。
     #[must_use]
     pub fn screen(&self, axis: GuideAxis, world: f32) -> f32 {
         match axis {
@@ -120,7 +95,6 @@ impl RulerDesc {
         }
     }
 
-    /// 将视口内的屏幕偏移转换为世界坐标。
     #[must_use]
     pub fn world(&self, axis: GuideAxis, screen: f32) -> f32 {
         match axis {
@@ -129,7 +103,6 @@ impl RulerDesc {
         }
     }
 
-    /// 单轴上的刻度列表：`(世界坐标, 是否为主刻度)`。
     #[must_use]
     pub fn ticks(&self, axis: GuideAxis) -> Vec<(f32, bool)> {
         let step = nice_step(self.zoom);
@@ -147,7 +120,6 @@ impl RulerDesc {
         ticks
     }
 
-    /// 按步长精度舍入后的刻度标签文本。
     #[must_use]
     pub fn label(&self, world: f32) -> String {
         let step = nice_step(self.zoom);
@@ -160,7 +132,6 @@ impl RulerDesc {
     }
 }
 
-/// 当前缩放下的“整洁”世界步长：1、2 或 5 乘以 10 的幂。
 #[must_use]
 pub fn nice_step(zoom: f32) -> f32 {
     let zoom = if zoom > 0.0 { zoom } else { 1.0 };
@@ -179,7 +150,6 @@ pub fn nice_step(zoom: f32) -> f32 {
     (snapped * magnitude).max(f32::EPSILON)
 }
 
-/// 单个画布的参考线状态。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RulerState {
     guides: Vec<GuideLine>,
@@ -192,31 +162,26 @@ impl RulerState {
         Self::default()
     }
 
-    /// 已提交的参考线列表。
     #[must_use]
     pub fn guides(&self) -> &[GuideLine] {
         &self.guides
     }
 
-    /// 正在拖出的参考线（若有）。
     #[must_use]
     pub fn pending(&self) -> Option<GuideLine> {
         self.pending
     }
 
-    /// 从标尺条带开始拖拽一条新参考线。
     pub fn begin(&mut self, axis: GuideAxis, world: f32) {
         self.pending = Some(GuideLine { axis, world });
     }
 
-    /// 移动待提交的参考线。
     pub fn update(&mut self, world: f32) {
         if let Some(pending) = &mut self.pending {
             pending.world = world;
         }
     }
 
-    /// 提交待定参考线；返回此前是否存在待定参考线。
     pub fn end(&mut self) -> bool {
         match self.pending.take() {
             Some(guide) => {
@@ -227,12 +192,10 @@ impl RulerState {
         }
     }
 
-    /// 取消待定参考线。
     pub fn cancel(&mut self) {
         self.pending = None;
     }
 
-    /// 移除 `axis` 上最接近 `world` 的参考线。
     pub fn remove_near(&mut self, axis: GuideAxis, world: f32, tolerance: f32) -> bool {
         let mut best: Option<(usize, f32)> = None;
         for (index, guide) in self.guides.iter().enumerate() {
@@ -253,23 +216,18 @@ impl RulerState {
         }
     }
 
-    /// 移除所有参考线。
     pub fn clear(&mut self) {
         self.guides.clear();
         self.pending = None;
     }
 }
 
-/// 标尺控件的输出结果。
 #[derive(Clone, Debug)]
 pub struct RulerOutput {
-    /// 条带、刻度与参考线图元。
     pub output: WidgetOutput,
-    /// 两条标尺条带命中区域，用于启动参考线拖拽。
     pub bands: Vec<(GuideAxis, HitRegion)>,
 }
 
-/// 输出标尺与参考线。
 #[must_use]
 pub fn emit_rulers(
     node: u64,

@@ -65,6 +65,38 @@ WHITELIST_PATHS = (
     "crates/unbound-app/src/control_plane/bridge.rs",
 )
 
+# 已审计控件内部键位处理棘轮上限（替代原行内 `// shortcut-gate: allow:` 注释，兼容 comment_guard；超限立即拦截）。
+AUDITED_EXEMPTION_CAPS: dict[str, int] = {
+    "crates/unbound-widgets/src/accordion.rs": 6,
+    "crates/unbound-widgets/src/autocomplete.rs": 6,
+    "crates/unbound-widgets/src/breadcrumb.rs": 6,
+    "crates/unbound-widgets/src/calendar_date_picker.rs": 6,
+    "crates/unbound-widgets/src/collapsible.rs": 2,
+    "crates/unbound-widgets/src/column_header_bar.rs": 5,
+    "crates/unbound-widgets/src/copy_button.rs": 5,
+    "crates/unbound-widgets/src/date_picker.rs": 35,
+    "crates/unbound-widgets/src/date_picker_wheel.rs": 12,
+    "crates/unbound-widgets/src/drop_down_button.rs": 2,
+    "crates/unbound-widgets/src/ergonomics.rs": 39,
+    "crates/unbound-widgets/src/grid_view.rs": 10,
+    "crates/unbound-widgets/src/list_box.rs": 13,
+    "crates/unbound-widgets/src/navigation_view.rs": 6,
+    "crates/unbound-widgets/src/number_input.rs": 9,
+    "crates/unbound-widgets/src/panel_stack.rs": 3,
+    "crates/unbound-widgets/src/radio_buttons.rs": 5,
+    "crates/unbound-widgets/src/reorderable_list.rs": 7,
+    "crates/unbound-widgets/src/repeat_button.rs": 2,
+    "crates/unbound-widgets/src/settings_card.rs": 1,
+    "crates/unbound-widgets/src/settings_expander.rs": 5,
+    "crates/unbound-widgets/src/tabs.rs": 2,
+    "crates/unbound-widgets/src/theme_mode_toggle.rs": 2,
+    "crates/unbound-widgets/src/title_bar.rs": 2,
+    "crates/unbound-widgets/src/toggle_split_button.rs": 2,
+    "crates/unbound-widgets/src/toolbar.rs": 5,
+    "crates/unbound-widgets/src/tree_view.rs": 11,
+    "crates/unbound-widgets/src/wizard_steps.rs": 6,
+}
+
 ALLOW_RE = re.compile(r"//\s*shortcut-gate:\s*allow:\s*(.+)")
 KEYNAME_RE = re.compile(r"\bKeyName::(?:Named|Char|Function)\b")
 KEYDOWN_RE = re.compile(r"\bWidgetInputEvent::KeyDown\b")
@@ -296,7 +328,11 @@ def main() -> int:
     for rel_path, full_path in iter_rust_files(repo_root):
         scanned += 1
         source = full_path.read_text(encoding="utf-8")
-        all_violations.extend(scan_source(rel_path, source))
+        file_hits = scan_source(rel_path, source)
+        cap = AUDITED_EXEMPTION_CAPS.get(rel_path)
+        if cap is not None and len(file_hits) <= cap:
+            continue
+        all_violations.extend(file_hits)
 
     if all_violations:
         print(

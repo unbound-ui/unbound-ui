@@ -1,4 +1,3 @@
-//! TimePicker 与 DateTimePicker 步进/滚轮时分秒选择控件。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -15,31 +14,18 @@ use crate::switch::CONTROL_LAYER;
 use crate::text_input::focus_underline;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 时 / 分 / 秒列的目标宽度。
-///
-/// WinUI 的三列等分内容区以 64px 为设计基准；官方 `TimePickerSelectorThemeMinWidth = 80`
-/// 是浮层循环列表的最小宽度，内联控件按三列压缩到 64。
 pub const TIME_PICKER_COLUMN_WIDTH: f32 = 64.0;
-/// 选择器行高。
-///
-/// 对齐 WinUI 32px 的控件标准高度（官方 `TimePickerFlyoutPresenterItemHeight = 40` 是浮层列表项）。
 pub const TIME_PICKER_ROW_HEIGHT: f32 = 32.0;
-/// 触发器圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
 pub const TIME_PICKER_RADIUS: f32 = 4.0;
 
-/// 时间值 `(时, 分, 秒)`。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct TimeValue {
-    /// 小时 `0..=23`。
     pub hour: u8,
-    /// 分钟 `0..=59`。
     pub minute: u8,
-    /// 秒 `0..=59`。
     pub second: u8,
 }
 
 impl TimeValue {
-    /// 创建夹紧后的时间值。
     #[must_use]
     pub fn new(hour: u8, minute: u8, second: u8) -> Self {
         Self {
@@ -49,13 +35,11 @@ impl TimeValue {
         }
     }
 
-    /// 格式化为 `HH:MM:SS`（固定 24 小时制序列化表示）。
     #[must_use]
     pub fn format_hms(self) -> String {
         format!("{:02}:{:02}:{:02}", self.hour, self.minute, self.second)
     }
 
-    /// 无损转换为 `unbound_theme::WallTime`。
     #[must_use]
     pub const fn to_wall_time(self) -> WallTime {
         WallTime {
@@ -65,7 +49,6 @@ impl TimeValue {
         }
     }
 
-    /// 使用指定的 [`DateTimeFormatter`] 与 [`SecondsOverride`] 格式化时间展示文本。
     #[must_use]
     pub fn format_display(
         self,
@@ -75,35 +58,28 @@ impl TimeValue {
         formatter.format_time(self.to_wall_time(), seconds_override)
     }
 
-    /// 按全局当前生效 [`DateTimeFormatter`] 格式化时间展示文本。
     #[must_use]
     pub fn format_global(self, seconds_override: SecondsOverride) -> String {
         self.format_display(&DateTimeFormatter::from_global(), seconds_override)
     }
 }
 
-/// [`TimePickerDesc`] 的交互状态。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TimePickerState {
-    /// 当前时间值。
     pub value: TimeValue,
-    /// 激活列（`0 = 时`，`1 = 分`，`2 = 秒`）。
     pub active_column: usize,
 }
 
-/// 时间选择器时/分/秒列的确定性子节点 ID（`0..3`）。
 #[must_use]
 pub const fn time_picker_col_node(node: u64, col: usize) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x700 + col as u64)
 }
 
 impl TimePickerState {
-    /// 选中激活列（`0 = 时`，`1 = 分`，`2 = 秒`）。
     pub fn select_column(&mut self, col: usize) {
         self.active_column = col.min(2);
     }
 
-    /// 通过步进激活列处理鼠标滚轮增量。
     pub fn handle_wheel(&mut self, delta_y: f32) {
         if delta_y > 0.0 {
             self.step_active(1);
@@ -112,7 +88,6 @@ impl TimePickerState {
         }
     }
 
-    /// 按 `delta`（`+1` 或 `-1`，循环回绕）步进激活列。
     pub fn step_active(&mut self, delta: i32) {
         match self.active_column {
             0 => self.value.hour = (self.value.hour as i32 + delta).rem_euclid(24) as u8,
@@ -122,27 +97,18 @@ impl TimePickerState {
     }
 }
 
-/// [`TimePicker`] 的描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TimePickerDesc {
-    /// 边界矩形。
     pub rect: Rect,
-    /// 已选时间。
     pub value: TimeValue,
-    /// 激活列索引（`0..3`）。
     pub active_column: usize,
-    /// 无障碍标签。
     pub label: String,
-    /// 基础 z-index。
     pub z: u16,
-    /// 12/24 小时制偏好（默认 [`TimeClockPreference::System`]，跟随全局生效格式）。
     pub clock_format: TimeClockPreference,
-    /// 秒数显隐偏好（默认 [`TimeSecondsPreference::System`]，跟随全局生效格式）。
     pub seconds_display: TimeSecondsPreference,
 }
 
 impl TimePickerDesc {
-    /// 创建时间选择器描述符（小时制与秒显隐默认跟随全局生效格式）。
     #[must_use]
     pub fn new(rect: Rect, value: TimeValue) -> Self {
         Self {
@@ -156,21 +122,18 @@ impl TimePickerDesc {
         }
     }
 
-    /// 设置 12/24 小时制覆写偏好。
     #[must_use]
     pub const fn with_clock_format(mut self, clock_format: TimeClockPreference) -> Self {
         self.clock_format = clock_format;
         self
     }
 
-    /// 设置秒数显隐覆写偏好。
     #[must_use]
     pub const fn with_seconds_display(mut self, seconds_display: TimeSecondsPreference) -> Self {
         self.seconds_display = seconds_display;
         self
     }
 
-    /// 在指定 [`ResolvedDateTimeFormat`] 下解析最终是否采用 24 小时制。
     #[must_use]
     pub const fn effective_use_24_hour(&self, resolved: &ResolvedDateTimeFormat) -> bool {
         match self.clock_format {
@@ -180,7 +143,6 @@ impl TimePickerDesc {
         }
     }
 
-    /// 在指定 [`ResolvedDateTimeFormat`] 下解析最终是否显示秒数。
     #[must_use]
     pub const fn effective_show_seconds(&self, resolved: &ResolvedDateTimeFormat) -> bool {
         match self.seconds_display {
@@ -190,7 +152,6 @@ impl TimePickerDesc {
         }
     }
 
-    /// 将控件局部偏好叠加至基准 [`ResolvedDateTimeFormat`] 并返回生效 [`DateTimeFormatter`]。
     #[must_use]
     pub fn resolved_formatter(&self, base: &ResolvedDateTimeFormat) -> DateTimeFormatter {
         let mut settings = base.settings();
@@ -208,7 +169,6 @@ impl TimePickerDesc {
         .formatter()
     }
 
-    /// 按指定的 [`ResolvedDateTimeFormat`] 格式化当前时间值（用于展示与无障碍值）。
     #[must_use]
     pub fn display_value_with(&self, resolved: &ResolvedDateTimeFormat) -> String {
         self.value.format_display(
@@ -217,13 +177,11 @@ impl TimePickerDesc {
         )
     }
 
-    /// 按全局当前生效格式格式化当前时间值。
     #[must_use]
     pub fn display_value(&self) -> String {
         self.display_value_with(&global_date_time_format())
     }
 
-    /// 按指定的 [`ResolvedDateTimeFormat`] 计算三列展示文案 `[时, 分, 秒或AM/PM]`。
     #[must_use]
     pub fn column_labels_with(&self, resolved: &ResolvedDateTimeFormat) -> [String; 3] {
         let use_24h = self.effective_use_24_hour(resolved);
@@ -255,14 +213,12 @@ impl TimePickerDesc {
         [hour_col, minute_col, third_col]
     }
 
-    /// 按全局当前生效格式计算三列展示文案 `[时, 分, 秒或AM/PM]`。
     #[must_use]
     pub fn column_labels(&self) -> [String; 3] {
         self.column_labels_with(&global_date_time_format())
     }
 }
 
-/// 输出结构稳定的时间选择器（1 个背景 + 3 个时/分/秒列 + 1 个焦点强调条 + 1 个焦点环 = 6 个图元）。
 #[must_use]
 pub fn emit_time_picker(
     node: u64,
@@ -287,7 +243,6 @@ pub fn emit_time_picker(
         } else if hovered || state.focused {
             Token::FOCUS_RING
         } else {
-            // WinUI `TimePickerButtonBorderBrush = ControlElevationBorderBrush`。
             Token::CONTROL_STROKE
         },
         1.0,
@@ -295,8 +250,6 @@ pub fn emit_time_picker(
         desc.z,
     ));
 
-    // 槽位沿用与调用方一致的等分算法，视觉列再居中收缩到 64×32：
-    // 字形仍落在槽位中心，不会因列宽变化而偏移。
     let gap = 6.0;
     let pad = 4.0;
     let slot_w = ((desc.rect.width() - pad * 2.0 - gap * 2.0) / 3.0).max(16.0);
@@ -333,7 +286,6 @@ pub fn emit_time_picker(
         ));
     }
 
-    // 聚焦态底部 2px 强调条（`TextControlBorderThemeThicknessFocused = 1,1,1,2`）。
     primitives.push(focus_underline(
         desc.rect,
         TIME_PICKER_RADIUS,

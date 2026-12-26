@@ -1,8 +1,3 @@
-//! 彩色层合成的无头断言。
-//!
-//! 只断言外部可观察结果：像素值、包围盒、簇标识与簇分组。
-//! 不依赖 GPU、不依赖 COM，可在无显示器环境运行。
-
 use unbound_text::composite::{CompositePlacement, composite_layers_into};
 use unbound_text::{
     BitmapLayer, ColorLayer, CompositeLayer, CompositeOutcome, LayerColor, PositionedGlyph,
@@ -27,7 +22,6 @@ fn glyph(cluster: u32) -> PositionedGlyph {
     }
 }
 
-/// 读取位图中的一个像素（行优先，直通 alpha）。
 fn px(bitmap: &unbound_text::CompositeBitmap, row: usize, col: usize) -> [u8; 4] {
     let i = (row * bitmap.width as usize + col) * 4;
     let mut out = [0u8; 4];
@@ -108,8 +102,6 @@ fn half_transparent_layer_over_opaque_layer_is_straight_alpha() {
     let CompositeOutcome::Color(bitmap) = composite(&layers) else {
         panic!("expected a color composite");
     };
-    // 预乘 over：src=(0,0,0.5,0.5)，dst=(1,0,0,1) → pm=(0.5,0,0.5)，a=1
-    // 除回 alpha 后仍是 (0.5,0,0.5)，即 128,0,128。
     assert_eq!(bitmap.data, vec![128, 0, 128, 255]);
 }
 
@@ -191,11 +183,8 @@ fn bounding_box_is_the_union_of_layer_rects() {
     };
     assert_eq!((bitmap.width, bitmap.height), (3, 2));
     assert_eq!((bitmap.left, bitmap.top), (0, 0));
-    // 右下角像素只由第二层覆盖。
     assert_eq!(px(&bitmap, 1, 2), [0, 255, 0, 255]);
-    // 左下角只被第一层覆盖，保持不透明红。
     assert_eq!(px(&bitmap, 1, 0), [255, 0, 0, 255]);
-    // 右上角落在并集包围盒里，但没有任何层覆盖它——必须保持全透明。
     assert_eq!(px(&bitmap, 0, 2)[3], 0);
 }
 
@@ -258,15 +247,6 @@ fn cluster_ranges_of_empty_slice_is_empty() {
     assert!(cluster_ranges(&[]).is_empty());
 }
 
-// ---------------------------------------------------------------------------
-// 位图层（CBDT / PNG / JPEG）：与矢量层共用同一套 over 与包围盒。
-//
-// 夹具策略：这一组只喂**已解码的像素**，不依赖任何字体，因此可以在任何
-// 机器上跑。真正的 DirectWrite 解码入口见 `color_bitmap_layer.rs`，那里
-// 按「系统里有没有位图彩色字体」决定跑还是跳过。
-// ---------------------------------------------------------------------------
-
-/// 全不透明位图层：输出必须与输入逐字节相同（直通 alpha 的恒等路径）。
 #[test]
 fn opaque_bitmap_layer_passes_through_unchanged() {
     let rgba = [
@@ -287,7 +267,6 @@ fn opaque_bitmap_layer_passes_through_unchanged() {
     assert_eq!(bitmap.data, rgba.to_vec());
 }
 
-/// 半透明位图层压在不透明实色层上：按 source-over 手算。
 #[test]
 fn translucent_bitmap_over_solid_matches_manual_blend() {
     let solid_layer = CompositeLayer::Solid(ColorLayer {
@@ -298,7 +277,6 @@ fn translucent_bitmap_over_solid_matches_manual_blend() {
         left: 0,
         top: 0,
     });
-    // 红色，alpha = 128（直通）。
     let rgba = [255u8, 0, 0, 128];
     let bitmap_layer = CompositeLayer::Bitmap(BitmapLayer {
         rgba: &rgba,
@@ -310,33 +288,26 @@ fn translucent_bitmap_over_solid_matches_manual_blend() {
     let CompositeOutcome::Color(bitmap) = composite_layers(&[solid_layer, bitmap_layer]) else {
         panic!("the stack must composite");
     };
-    // sa = 128/255 ≈ 0.50196
     assert_eq!(bitmap.data[0], 128, "red is scaled by the source alpha");
     assert_eq!(bitmap.data[1], 0);
     assert_eq!(bitmap.data[2], 127, "blue is scaled by 1 - source alpha");
     assert_eq!(bitmap.data[3], 255, "the opaque base keeps alpha at full");
 }
 
-/// 预乘 BGRA 必须先展开成直通 RGBA，否则半透明边会发暗。
 #[test]
 fn premultiplied_bgra_is_expanded_to_straight_rgba() {
-    // 预乘蓝，alpha = 128：分量已经是 1.0 × 0.50196。
     let bgra = [128u8, 0, 0, 128];
     let rgba = bgra_premul_to_rgba(&bgra, 1, 1);
     assert_eq!(rgba, vec![0, 0, 255, 128]);
 
-    // 完全不透明时是纯换通道。
     let bgra = [10u8, 20, 30, 255];
     assert_eq!(bgra_premul_to_rgba(&bgra, 1, 1), vec![30, 20, 10, 255]);
 
-    // 全透明像素保持全零，避免除零。
     assert_eq!(bgra_premul_to_rgba(&[0, 0, 0, 0], 1, 1), vec![0, 0, 0, 0]);
 
-    // 长度不符时返回空向量，由调用方判为不可合成。
     assert!(bgra_premul_to_rgba(&[1, 2, 3, 4], 2, 2).is_empty());
 }
 
-/// 位图层与矢量层共享一个并集包围盒，各自落在自己的偏移上。
 #[test]
 fn bitmap_and_vector_layers_share_one_bounding_box() {
     let vector = CompositeLayer::Solid(ColorLayer {
@@ -360,7 +331,6 @@ fn bitmap_and_vector_layers_share_one_bounding_box() {
     };
     assert_eq!((out.width, out.height), (4, 3));
     assert_eq!((out.left, out.top), (0, 0));
-    // 左下角来自矢量层，右上角来自位图层，中间两处透明。
     let at = |row: usize, col: usize| (row * 4 + col) * 4;
     assert_eq!(&out.data[at(0, 0)..at(0, 0) + 4], &[255, 0, 0, 255]);
     let idx = at(2, 3);
@@ -369,7 +339,6 @@ fn bitmap_and_vector_layers_share_one_bounding_box() {
     assert_eq!(out.data[idx + 3], 0, "the gap must stay transparent");
 }
 
-/// 零尺寸与全透明位图层不参与包围盒，也不会把整簇判成 NotColor。
 #[test]
 fn invisible_bitmap_layers_are_ignored() {
     let empty = CompositeLayer::Bitmap(BitmapLayer {
@@ -404,10 +373,6 @@ fn invisible_bitmap_layers_are_ignored() {
     assert_eq!((out.left, out.top), (5, 5));
 }
 
-// ---------------------------------------------------------------------------
-// `composite_layers_into` 复用输出缓冲与边界回归断言。
-// ---------------------------------------------------------------------------
-
 #[test]
 fn composite_layers_into_reuses_buffer_and_clears_on_none() {
     let mut out = Vec::with_capacity(64);
@@ -440,7 +405,6 @@ fn composite_layers_into_reuses_buffer_and_clears_on_none() {
     assert_eq!(out.as_ptr(), initial_ptr, "buffer must be reused in place");
     assert!(out.capacity() >= initial_cap);
 
-    // 无可见层时清空内容但保留已分配容量。
     assert_eq!(composite_layers_into(&[], &mut out), None);
     assert!(out.is_empty());
     assert_eq!(out.as_ptr(), initial_ptr);
@@ -458,7 +422,7 @@ fn single_solid_fast_path_matches_coverage_and_alpha() {
         left: 1,
         top: -1,
     });
-    let mut out = vec![99u8; 32]; // 预填脏数据验证会被清空覆盖
+    let mut out = vec![99u8; 32];
     let placement = composite_layers_into(&[layer], &mut out);
     assert_eq!(
         placement,
@@ -469,13 +433,9 @@ fn single_solid_fast_path_matches_coverage_and_alpha() {
             top: -1,
         })
     );
-    // 像素 0: 覆盖率为 0 -> 全零透明
     assert_eq!(&out[0..4], &[0, 0, 0, 0]);
-    // 像素 1: alpha = 0.5 * 128/255 ≈ 64
     assert_eq!(&out[4..8], &[255, 128, 0, 64]);
-    // 像素 2: alpha = 0.5 * 255/255 = 128
     assert_eq!(&out[8..12], &[255, 128, 0, 128]);
-    // 像素 3: alpha = 0.5 * 64/255 ≈ 32
     assert_eq!(&out[12..16], &[255, 128, 0, 32]);
 }
 
@@ -483,7 +443,7 @@ fn single_solid_fast_path_matches_coverage_and_alpha() {
 fn mismatched_solid_coverage_does_not_inflate_bounding_box() {
     let bad = CompositeLayer::Solid(ColorLayer {
         color: LayerColor::new(1.0, 0.0, 0.0, 1.0),
-        coverage: &[255, 255], // 声明 2x2 但只有 2 字节
+        coverage: &[255, 255],
         width: 2,
         height: 2,
         left: -50,
@@ -526,7 +486,6 @@ fn more_than_64_layers_fallback_preserves_order_and_bounds() {
             })
         })
         .collect();
-    // 最后一层（索引 66，超过 u64 位图上限）改为不透明蓝色覆盖原点。
     layers.push(CompositeLayer::Solid(ColorLayer {
         color: LayerColor::new(0.0, 0.0, 1.0, 1.0),
         coverage: &cov,

@@ -1,52 +1,34 @@
-//! 统一自动显隐 Presence 状态机、抑制位掩码与退场策略契约（ADR-0161）。
-//!
-//! 为浮层只读 Ghost 退场、可折叠分栏与动态多栏原语提供单一真理源：
-//! - [`PresencePhase`]：三态双向生命周期（`Entering | Settled | Exiting`）；
-//! - [`PresenceSuppressionReason`]：单一可组合位掩码，覆盖全部确定性 0ms 瞬切抑制条件；
-//! - [`GhostPolicy`]：显式退场快照策略（标准快照、安全壳层占位淡出、`Suppress`）；
-//! - [`PresenceMotion`] / [`PresenceMotionOptions`]：纯数值、定长 `Copy`、零堆分配双向状态机，
-//!   所有步进与采样接口强制显式传入 [`MotionCategory`] 与 [`MotionPolicy`]，
-//!   禁无分类接口与隐式回退。
-
 use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, Not};
 
 use crate::tokens::{EasingToken, MotionCategory, MotionPolicy, MotionToken};
 
-/// 自动显隐 Presence 生命周期三态阶段。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PresencePhase {
-    /// 正在入场过渡（目标为可见终态 `1.0`）。
     Entering,
-    /// 已收敛静息态（可见 `1.0` 或隐藏 `0.0`，零唤醒）。
     #[default]
     Settled,
-    /// 正在退场过渡（目标为隐藏终态 `0.0`）。
     Exiting,
 }
 
 impl PresencePhase {
-    /// 是否处于入场阶段。
     #[inline]
     #[must_use]
     pub const fn is_entering(self) -> bool {
         matches!(self, Self::Entering)
     }
 
-    /// 是否已收敛静息。
     #[inline]
     #[must_use]
     pub const fn is_settled(self) -> bool {
         matches!(self, Self::Settled)
     }
 
-    /// 是否处于退场阶段。
     #[inline]
     #[must_use]
     pub const fn is_exiting(self) -> bool {
         matches!(self, Self::Exiting)
     }
 
-    /// 是否处于活跃过渡中（非静息态）。
     #[inline]
     #[must_use]
     pub const fn is_transitioning(self) -> bool {
@@ -54,117 +36,91 @@ impl PresencePhase {
     }
 }
 
-/// 校验无双影不变量：`!(live_mounted && ghost_active)`。
 #[inline]
 #[must_use]
 pub const fn satisfies_no_double_image(live_mounted: bool, ghost_active: bool) -> bool {
     !(live_mounted && ghost_active)
 }
 
-/// 单一可组合 Presence 抑制位掩码。
-///
-/// 任意一位命中时，对应过渡必须 0ms 瞬切、立即清空活跃 Ghost 快照且不请求连续帧唤醒。
-/// 其中 [`Self::COLD_START`] 仅抑制入场动画，不误伤运行期退场。
 #[repr(transparent)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct PresenceSuppressionReason(u16);
 
 impl PresenceSuppressionReason {
-    /// 无抑制条件。
     pub const NONE: Self = Self(0);
-    /// 冷启动首帧（仅抑入场）。
     pub const COLD_START: Self = Self(1 << 0);
-    /// 后台切页或作用域冻结（解冻不补播）。
     pub const SCOPED_FREEZE: Self = Self(1 << 1);
-    /// 窗口或交叉轴尺寸变化（Resize）。
     pub const RESIZE: Self = Self(1 << 2);
-    /// 虚拟滚动槽位复用。
     pub const VIRTUAL_REUSE: Self = Self(1 << 3);
-    /// 数据集整批换代（`dataset_epoch` 变更）。
     pub const DATASET_EPOCH_CHANGE: Self = Self(1 << 4);
-    /// 拖拽重排抢占。
     pub const DRAG_PREEMPT: Self = Self(1 << 5);
-    /// 动效策略禁用（`reduced_motion`、总开关关闭或目标分类关闭）。
     pub const POLICY_DISABLED: Self = Self(1 << 6);
-    /// 父级过渡活跃，自动抑制下游次级 FLIP。
     pub const PARENT_TRANSITION_ACTIVE: Self = Self(1 << 7);
 
-    /// 返回底层位值。
     #[inline]
     #[must_use]
     pub const fn bits(self) -> u16 {
         self.0
     }
 
-    /// 是否未命中任何抑制位。
     #[inline]
     #[must_use]
     pub const fn is_empty(self) -> bool {
         self.0 == 0
     }
 
-    /// 是否命中任意抑制位。
     #[inline]
     #[must_use]
     pub const fn any(self) -> bool {
         self.0 != 0
     }
 
-    /// 是否包含指定位掩码中的全部位。
     #[inline]
     #[must_use]
     pub const fn contains(self, other: Self) -> bool {
         (self.0 & other.0) == other.0
     }
 
-    /// 并入指定抑制位。
     #[inline]
     pub fn insert(&mut self, other: Self) {
         self.0 |= other.0;
     }
 
-    /// 移除指定抑制位。
     #[inline]
     pub fn remove(&mut self, other: Self) {
         self.0 &= !other.0;
     }
 
-    /// 返回并入指定抑制位后的新掩码。
     #[inline]
     #[must_use]
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
 
-    /// 返回与指定抑制位的交集。
     #[inline]
     #[must_use]
     pub const fn intersection(self, other: Self) -> Self {
         Self(self.0 & other.0)
     }
 
-    /// 命中任意抑制位时都必须立即清空活跃 Ghost 快照。
     #[inline]
     #[must_use]
     pub const fn should_clear_ghost(self) -> bool {
         self.any()
     }
 
-    /// 是否抑制入场过渡（任意一位命中即抑制）。
     #[inline]
     #[must_use]
     pub const fn suppresses_enter(self) -> bool {
         self.any()
     }
 
-    /// 是否抑制退场过渡（`COLD_START` 仅抑入场，其余任意一位命中均抑制退场）。
     #[inline]
     #[must_use]
     pub const fn suppresses_exit(self) -> bool {
         (self.0 & !Self::COLD_START.0) != 0
     }
 
-    /// 按目标显隐态判断是否应当瞬切。
     #[inline]
     #[must_use]
     pub const fn should_snap_for_target(self, target_present: bool) -> bool {
@@ -217,27 +173,21 @@ impl Not for PresenceSuppressionReason {
     }
 }
 
-/// 退场只读 Ghost 快照策略。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum GhostPolicy {
-    /// 标准只读图元快照退场。
     #[default]
     Snapshot,
-    /// 安全壳层占位淡出（外部纹理/媒体/3D/自定义绘制视口默认，不保活外部纹理句柄）。
     ShellPlaceholder,
-    /// 显式禁用退场 Ghost（关闭当帧 0ms 瞬切）。
     Suppress,
 }
 
 impl GhostPolicy {
-    /// 当前策略是否允许执行退场 Ghost 动画。
     #[inline]
     #[must_use]
     pub const fn allows_ghost(self) -> bool {
         !matches!(self, Self::Suppress)
     }
 
-    /// 当前策略是否允许捕获原始图元切片（仅 [`Self::Snapshot`] 为 `true`）。
     #[inline]
     #[must_use]
     pub const fn captures_primitives(self) -> bool {
@@ -245,23 +195,16 @@ impl GhostPolicy {
     }
 }
 
-/// [`PresenceMotion`] 构造配置（定长 `Copy`）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PresenceMotionOptions {
-    /// 入场语义令牌。
     pub enter_token: MotionToken,
-    /// 退场语义令牌。
     pub exit_token: MotionToken,
-    /// 位移/裁剪通道绑定的显式动效分类。
     pub movement_category: MotionCategory,
-    /// 透明度淡变通道绑定的显式动效分类。
     pub fade_category: MotionCategory,
-    /// 退场 Ghost 快照策略。
     pub ghost_policy: GhostPolicy,
 }
 
 impl PresenceMotionOptions {
-    /// 构造默认浮层 Presence 配置（`PopupSlideEnter` / `PopupSlideExit`、`Movement` + `SurfaceFade`）。
     #[must_use]
     pub const fn popup_slide(ghost_policy: GhostPolicy) -> Self {
         Self {
@@ -273,7 +216,6 @@ impl PresenceMotionOptions {
         }
     }
 
-    /// 使用自定义入场/退场令牌与显式双分类构建配置。
     #[must_use]
     pub const fn new(
         enter_token: MotionToken,
@@ -298,38 +240,23 @@ impl Default for PresenceMotionOptions {
     }
 }
 
-/// Presence 状态机单步或反相操作返回值。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct PresenceStepOutcome {
-    /// 是否仍需请求连续帧唤醒。
     pub keep_animating: bool,
-    /// 宿主是否应立即清空活跃 Ghost 快照。
     pub clear_ghost: bool,
-    /// 触发瞬切的抑制位；未命中时为 [`PresenceSuppressionReason::NONE`]。
     pub suppression: PresenceSuppressionReason,
-    /// 操作后的生命周期阶段。
     pub phase: PresencePhase,
 }
 
-/// Presence 当前帧采样输出（定长 `Copy`）。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct PresenceSample {
-    /// 当前阶段。
     pub phase: PresencePhase,
-    /// 主时间轴归一化可见进度（`0.0` 隐藏、`1.0` 可见）。
     pub progress: f32,
-    /// 经位移分类门控后的归一化进度（分类关闭时直接落到目标终态）。
     pub movement_progress: f32,
-    /// 经淡变分类门控后的透明度（分类关闭时直接落到目标终态）。
     pub opacity: f32,
-    /// 当前是否仍在过渡中。
     pub active: bool,
 }
 
-/// 统一双向 Presence 纯数据状态机（定长 `Copy`，零堆分配）。
-///
-/// 支持 `Entering | Settled | Exiting` 三态切换与任意进度中途反相（`jump = 0.0`），
-/// 所有推进与采样接口强制显式消费 [`MotionCategory`] 与 [`MotionPolicy`]。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct PresenceMotion {
     phase: PresencePhase,
@@ -344,7 +271,6 @@ pub struct PresenceMotion {
 }
 
 impl PresenceMotion {
-    /// 构造处于指定静息态的 Presence 状态机。
     #[must_use]
     pub const fn settled(present: bool, options: PresenceMotionOptions) -> Self {
         let p = if present { 1.0 } else { 0.0 };
@@ -361,7 +287,6 @@ impl PresenceMotion {
         }
     }
 
-    /// 显式切换目标显隐态并在必要时从当前进度平滑反相。
     pub fn set_present(
         &mut self,
         present: bool,
@@ -377,12 +302,6 @@ impl PresenceMotion {
         }
     }
 
-    /// 从当前进度平滑反相至 [`PresencePhase::Entering`]。
-    ///
-    /// - 若已以可见为目标且处于入场或静息态，则保持现状不重置时间轴；
-    /// - 若命中抑制位，或 `movement_category` 与 `fade_category` 均被策略关闭 / `reduced_motion == true`，
-    ///   则 0ms 瞬切至可见终态并标记 `clear_ghost = true`；
-    /// - 否则以当前实时进度 `p` 为起点，按剩余行程 `1.0 - p` 等比缩放时长，保证反相瞬间零跳变。
     pub fn reverse_to_enter(
         &mut self,
         movement_category: MotionCategory,
@@ -440,7 +359,6 @@ impl PresenceMotion {
         self.elapsed = 0.0;
         self.duration = scaled_duration;
         self.easing = self.enter_token.easing();
-        // 同键重开反相入场时，宿主必须立即撤销活跃退场 Ghost 以满足无双影不变量。
         PresenceStepOutcome {
             keep_animating: true,
             clear_ghost: true,
@@ -449,12 +367,6 @@ impl PresenceMotion {
         }
     }
 
-    /// 从当前进度平滑反相至 [`PresencePhase::Exiting`]。
-    ///
-    /// - 若已以隐藏为目标且处于退场或静息态，则保持现状不重置时间轴；
-    /// - 若 [`GhostPolicy::Suppress`]、命中退场抑制位，或双分类均关闭 / `reduced_motion == true`，
-    ///   则 0ms 瞬切至隐藏终态并标记 `clear_ghost = true`；
-    /// - 否则以当前实时进度 `p` 为起点，按剩余行程 `p` 等比缩放退场时长，保证反相瞬间零跳变。
     pub fn reverse_to_exit(
         &mut self,
         movement_category: MotionCategory,
@@ -520,7 +432,6 @@ impl PresenceMotion {
         }
     }
 
-    /// 在显式双分类、[`MotionPolicy`] 与 [`PresenceSuppressionReason`] 约束下推进 `dt` 秒。
     pub fn step(
         &mut self,
         dt: f32,
@@ -602,7 +513,6 @@ impl PresenceMotion {
         }
     }
 
-    /// 立即吸附至指定静息态（可见 `true` 或隐藏 `false`）。
     pub fn snap_to(&mut self, present: bool) {
         let p = if present { 1.0 } else { 0.0 };
         self.phase = PresencePhase::Settled;
@@ -612,7 +522,6 @@ impl PresenceMotion {
         self.duration = 0.0;
     }
 
-    /// 采样当前帧在显式双分类与策略门控下的输出。
     #[must_use]
     pub fn sample(
         &self,
@@ -633,7 +542,6 @@ impl PresenceMotion {
         }
     }
 
-    /// 返回当前未经过分类覆盖的实时进度（`[0.0, 1.0]`）。
     #[must_use]
     pub fn raw_progress(&self) -> f32 {
         if !self.phase.is_transitioning() || !self.duration.is_finite() || self.duration <= 0.0 {
@@ -651,42 +559,36 @@ impl PresenceMotion {
         (self.from_progress + (target - self.from_progress) * eased).clamp(0.0, 1.0)
     }
 
-    /// 当前生命周期阶段。
     #[inline]
     #[must_use]
     pub const fn phase(&self) -> PresencePhase {
         self.phase
     }
 
-    /// 当前是否仍在活跃过渡中。
     #[inline]
     #[must_use]
     pub const fn is_active(&self) -> bool {
         self.phase.is_transitioning()
     }
 
-    /// 当前是否已收敛静息。
     #[inline]
     #[must_use]
     pub const fn is_settled(&self) -> bool {
         self.phase.is_settled()
     }
 
-    /// 目标是否为可见态。
     #[inline]
     #[must_use]
     pub const fn target_present(&self) -> bool {
         self.target_present
     }
 
-    /// 退场 Ghost 快照策略。
     #[inline]
     #[must_use]
     pub const fn ghost_policy(&self) -> GhostPolicy {
         self.ghost_policy
     }
 
-    /// 当前或最近一次过渡的总时长（秒）。
     #[inline]
     #[must_use]
     pub const fn duration_secs(&self) -> f32 {
@@ -735,7 +637,6 @@ mod tests {
         assert!(!PresenceSuppressionReason::NONE.suppresses_enter());
         assert!(!PresenceSuppressionReason::NONE.suppresses_exit());
 
-        // COLD_START 仅抑制入场，不抑制运行期退场。
         assert!(PresenceSuppressionReason::COLD_START.suppresses_enter());
         assert!(!PresenceSuppressionReason::COLD_START.suppresses_exit());
         assert!(PresenceSuppressionReason::COLD_START.should_clear_ghost());
@@ -760,7 +661,6 @@ mod tests {
             assert_eq!(motion.raw_progress(), 1.0);
         }
 
-        // 组合掩码与位运算。
         let mut combined = PresenceSuppressionReason::RESIZE;
         combined |= PresenceSuppressionReason::PARENT_TRANSITION_ACTIVE;
         assert!(combined.contains(PresenceSuppressionReason::RESIZE));
@@ -809,7 +709,6 @@ mod tests {
         let options = PresenceMotionOptions::popup_slide(GhostPolicy::Snapshot);
         let mut motion = PresenceMotion::settled(false, options);
 
-        // 开始入场并在约 40% 进度反相退场。
         let enter = motion.reverse_to_enter(
             MotionCategory::Movement,
             MotionCategory::SurfaceFade,
@@ -842,7 +741,6 @@ mod tests {
         let after_exit = motion.raw_progress();
         assert!((before_exit - after_exit).abs() < 1e-6);
 
-        // 退场途中再次反相入场（同键快速重开），进度连续无跳变且必须通知清除 Ghost。
         let step_out = motion.step(
             0.03,
             MotionCategory::Movement,
@@ -866,7 +764,6 @@ mod tests {
         let after_reenter = motion.raw_progress();
         assert!((before_reenter - after_reenter).abs() < 1e-6);
 
-        // 推进至收敛，精确落入 Settled + 1.0。
         let settled = motion.step(
             0.5,
             MotionCategory::Movement,
@@ -883,7 +780,6 @@ mod tests {
     fn orthogonal_movement_and_fade_category_gating() {
         let options = PresenceMotionOptions::popup_slide(GhostPolicy::Snapshot);
 
-        // 1. 仅关闭 Movement：位移通道瞬切至 1.0，淡变通道仍平滑推进。
         let no_movement = MotionPolicy::normal().with_category(
             MotionCategory::Movement,
             CategoryMotionPolicy::new(false, 1.0),
@@ -904,7 +800,6 @@ mod tests {
         assert_eq!(s1.movement_progress, 1.0);
         assert_eq!(s1.opacity, 0.0);
 
-        // 2. 仅关闭 SurfaceFade：淡变通道瞬切至 1.0，位移通道仍平滑推进。
         let no_fade = MotionPolicy::normal().with_category(
             MotionCategory::SurfaceFade,
             CategoryMotionPolicy::new(false, 1.0),
@@ -925,7 +820,6 @@ mod tests {
         assert_eq!(s2.movement_progress, 0.0);
         assert_eq!(s2.opacity, 1.0);
 
-        // 3. 双关或 reduced_motion == true：0ms 瞬切且零唤醒。
         let both_off = no_movement.with_category(
             MotionCategory::SurfaceFade,
             CategoryMotionPolicy::new(false, 1.0),

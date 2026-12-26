@@ -1,5 +1,3 @@
-//! 工单 #388 无头集成测试：任意 RGBA8 填充、四向渐变、像素正方形棋盘格、外部纹理平铺与多边形填充。
-
 use core::f32::consts::FRAC_PI_6;
 
 use unbound_app::prelude::*;
@@ -112,14 +110,12 @@ fn headless_runtime_emits_direct_rgba_gradient_checkerboard_tiled_image_and_poly
         }] if *handle == ext
     ));
 
-    // 回写外部纹理槽位并重建场景。
     rt.asset_hub_mut().commit_external_texture_slot(ext, Ok(52));
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
 
     let scene = rt.scene();
 
-    // 1. 直接 RGBA8 填充与边框容器。
     let rgba_box = scene
         .primitives
         .iter()
@@ -137,7 +133,6 @@ fn headless_runtime_emits_direct_rgba_gradient_checkerboard_tiled_image_and_poly
     );
     assert_eq!(rgba_box.radii(), [0.0; 4]);
 
-    // 2. 对角双色 RGBA8 GPU 渐变。
     let grad_prim = scene
         .primitives
         .iter()
@@ -153,7 +148,6 @@ fn headless_runtime_emits_direct_rgba_gradient_checkerboard_tiled_image_and_poly
         Some(([255, 0, 80, 255], [0, 180, 255, 160]))
     );
 
-    // 3. 严格像素级正方形程序化棋盘格。
     let cb_prim = scene
         .primitives
         .iter()
@@ -165,7 +159,6 @@ fn headless_runtime_emits_direct_rgba_gradient_checkerboard_tiled_image_and_poly
     let cb_payload = scene.payloads[cb_prim.extra_payload_idx as usize];
     assert_eq!(cb_payload.p1[0], 12.0);
 
-    // 4. 外部纹理 REPEAT 零缝隙旋转平铺（直角零圆角 + 着色器子区连续平铺网格跨度）。
     let img_prim = scene
         .primitives
         .iter()
@@ -182,7 +175,6 @@ fn headless_runtime_emits_direct_rgba_gradient_checkerboard_tiled_image_and_poly
     assert!(tile_uv1[0] - tile_uv0[0] > 1.0);
     assert!(tile_uv1[1] - tile_uv0[1] > 1.0);
 
-    // 5. 半透明凹 L 形多边形（剖分为 4 个直接 RGBA8 三角形图元）。
     let tri_prims: Vec<&GpuPrimitiveInstance> = scene
         .primitives
         .iter()
@@ -232,7 +224,6 @@ impl Application for MirroredAndAtlasTilingApp {
                 ui.image_external_with(11, ext);
             }
 
-            // 图集图像镜像平铺（含顺时针 90° 预旋转）：应与外部纹理统一复用单 Quad 子区平铺路径。
             let atlas_tiled =
                 ImageDesc::new(Rect::new(80.0, 80.0, 64.0, 64.0), Vec2::new(64.0, 64.0), 7)
                     .with_pre_rotated_cw90(true)
@@ -243,7 +234,6 @@ impl Application for MirroredAndAtlasTilingApp {
                     .with_opacity(0.8);
             ui.image(12, atlas_tiled);
 
-            // 非平铺图集图像带旋转：应推入绕中心旋转的局部变换。
             let atlas_rotated =
                 ImageDesc::new(Rect::new(400.0, 40.0, 80.0, 60.0), Vec2::new(80.0, 60.0), 8)
                     .with_rotation(FRAC_PI_6)
@@ -257,7 +247,6 @@ impl Application for MirroredAndAtlasTilingApp {
 fn headless_runtime_emits_mirrored_repeat_and_atlas_image_tiling() {
     let mut rt = AppRuntime::new(MirroredAndAtlasTilingApp, Vec2::new(640.0, 480.0));
 
-    // 先以 ClampToEdge 上传外部纹理，验证渲染平铺期间不会隐式改写共享外部纹理硬件采样器。
     let ext = rt.asset_hub_mut().upload_external_rgba8_with_sampler(
         8,
         8,
@@ -287,7 +276,6 @@ fn headless_runtime_emits_mirrored_repeat_and_atlas_image_tiling() {
 
     let scene = rt.scene();
 
-    // 1. 外部纹理 MirroredRepeat 单 Quad 着色器镜像平铺（保持硬件采样器为 ClampToEdge）。
     let ext_prims: Vec<&GpuPrimitiveInstance> = scene
         .primitives
         .iter()
@@ -310,7 +298,6 @@ fn headless_runtime_emits_mirrored_repeat_and_atlas_image_tiling() {
         "flip_x should invert logical tile U span"
     );
 
-    // 2. 图集图像镜像平铺：与外部纹理统一走单 Quad 子区平铺路径，保留滤镜、寻址模式与逆时针 90° 旋正标志。
     let atlas_tiles: Vec<&GpuPrimitiveInstance> = scene
         .primitives
         .iter()
@@ -325,7 +312,6 @@ fn headless_runtime_emits_mirrored_repeat_and_atlas_image_tiling() {
     assert!(pl.image_rotate_ccw90());
     assert!(pl.image_subrect_tiling().is_some());
 
-    // 3. 非平铺旋转图集图像：推入非单位局部旋转变换且水平翻转 UV。
     let rotated_prim = scene
         .primitives
         .iter()

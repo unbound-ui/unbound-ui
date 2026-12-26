@@ -1,5 +1,3 @@
-//! `CodeEditor` 多语言着色器高亮、只读切源刷新与虚拟化 `HexViewDesc` 集成测试。
-
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -47,7 +45,6 @@ fn hlsl_glsl_spirv_msl_json_produce_multicolor_token_buckets() {
     let mut cache = GlyphCache::new();
     let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
 
-    // 1. HLSL
     let hlsl_lines = vec![
         "#pragma target 5.0".to_owned(),
         "cbuffer SceneCB : register(b0) { float4x4 viewProj; }".to_owned(),
@@ -73,7 +70,6 @@ fn hlsl_glsl_spirv_msl_json_produce_multicolor_token_buckets() {
         "HLSL should emit multiple foreground token buckets, got {hlsl_tokens:?}"
     );
 
-    // 2. GLSL
     let glsl_lines = vec![
         "#version 450".to_owned(),
         "layout(location = 0) in vec3 aPos;".to_owned(),
@@ -98,7 +94,6 @@ fn hlsl_glsl_spirv_msl_json_produce_multicolor_token_buckets() {
         "GLSL should emit multiple foreground token buckets, got {glsl_tokens:?}"
     );
 
-    // 3. SPIR-V Assembly
     let spirv_lines = vec![
         "; SPIR-V disassembly".to_owned(),
         "OpCapability Shader".to_owned(),
@@ -123,7 +118,6 @@ fn hlsl_glsl_spirv_msl_json_produce_multicolor_token_buckets() {
         "SPIR-V should emit multiple foreground token buckets, got {spirv_tokens:?}"
     );
 
-    // 4. MSL & JSON lexical dispatch
     let msl_spans = highlight_line_with_language(
         "kernel void cs_main(device float4* out [[buffer(0)]]) {}",
         CodeLanguage::Msl,
@@ -153,14 +147,12 @@ fn multiline_block_comments_highlight_correctly_across_lines() {
 
     let hl = LanguageHighlighter::from_lines(CodeLanguage::Hlsl, &lines);
 
-    // 第 1 行：全部位于注释中。
     let line1_spans = hl.highlight_line(1, &lines[1]);
     assert_eq!(line1_spans.len(), 1);
     assert_eq!(line1_spans[0].token, Token::TEXT_SECONDARY);
     assert_eq!(line1_spans[0].start_col, 0);
     assert_eq!(line1_spans[0].end_col, lines[1].chars().count());
 
-    // 第 2 行：前半段 `   end block */` 为注释，后半段 `float4` 恢复为类型高亮。
     let line2_spans = hl.highlight_line(2, &lines[2]);
     assert_eq!(line2_spans[0].token, Token::TEXT_SECONDARY);
     assert!(
@@ -190,12 +182,10 @@ fn read_only_sync_state_refreshes_source_and_resets_scroll_and_selection() {
     state.cursor_col = 5;
     state.selection = Some(((1, 0), (1, 6)));
 
-    // 传入相同的源码：只读同步不得重置当前滚动位置和选区。
     desc_a.sync_state(&mut state);
     assert_eq!(state.scroll_y, 40.0);
     assert!(state.selection.is_some());
 
-    // 切换到新着色器源码：只读 sync_state 必须立即更新 source 并重置滚动与选区。
     let shader_b = vec![
         "; Shader B (SPIR-V)".to_owned(),
         "OpCapability Shader".to_owned(),
@@ -243,7 +233,6 @@ fn code_editor_highlight_lines_emit_diagnostic_strips() {
 
 #[test]
 fn hex_view_virtual_row_clipping_and_field_span_highlights() {
-    // 1 MiB 虚拟分页数据源：验证仅读取可见窗口字节，绝不扫描全量缓冲。
     let total_bytes = 1_048_576usize;
     let total_rows = total_bytes / 16;
     let max_bytes_read = Arc::new(AtomicUsize::new(0));
@@ -255,7 +244,6 @@ fn hex_view_virtual_row_clipping_and_field_span_highlights() {
     });
 
     let rect = Rect::new(0.0, 0.0, 680.0, 120.0);
-    // 滚动到第 1000 行附近（偏移 0x3E80）
     let scroll_y = 1000.0 * 20.0;
     let (first_row, end_row) = visible_hex_row_range(rect.height(), scroll_y, 20.0, total_rows);
     assert_eq!(first_row, 1000);
@@ -265,7 +253,6 @@ fn hex_view_virtual_row_clipping_and_field_span_highlights() {
     let spans = vec![
         HexFieldSpan::new(field_offset, 4, "Header.Magic", Token::PRIMARY),
         HexFieldSpan::new(field_offset + 6, 4, "Header.Size", Token::WARNING),
-        // 不可见区域的字段应被裁剪，不产生额外图元。
         HexFieldSpan::new(16, 4, "Offscreen.Field", Token::ERROR),
     ];
 
@@ -286,14 +273,12 @@ fn hex_view_virtual_row_clipping_and_field_span_highlights() {
     let mut state = desc.initial_state();
     let out = desc.emit_laid_out(202, rect, ControlState::default(), &state, &mut text_ctx);
 
-    // 单次分页读取量远小于 1 MiB（仅数行 * 16 字节）。
     let read_max = max_bytes_read.load(Ordering::Relaxed);
     assert!(
         read_max > 0 && read_max <= 256,
         "unexpected read_max={read_max}"
     );
 
-    // 确认结构体字段高亮图元使用各自 Color Token 且离屏字段未发射。
     let rect_tokens: BTreeSet<u32> = out
         .primitives
         .iter()
@@ -305,13 +290,11 @@ fn hex_view_virtual_row_clipping_and_field_span_highlights() {
     assert!(rect_tokens.contains(&u32::from(Token::SELECTION.raw())));
     assert!(!rect_tokens.contains(&u32::from(Token::ERROR.raw())));
 
-    // 验证选中字节与行偏移定位。
     state.select_byte(32_005, total_bytes);
     assert_eq!(state.selected_row(), Some(2000));
     state.scroll_to_offset(32_005, rect.height(), total_bytes);
     assert!(state.scroll_y > scroll_y);
 
-    // 验证空字形直接调用 emit_hex_view 也能正常发射背景与字段条带。
     let raw_out = emit_hex_view(203, &desc, ControlState::default(), &[]);
     assert!(raw_out.hit.is_some());
 }
@@ -323,7 +306,6 @@ fn code_editor_single_pass_monospace_tab_expansion_and_horizontal_clip() {
     let mut cache = GlyphCache::new();
     let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
 
-    // 1. 同一行经词法高亮与 Tab 展开后，应保持等宽连续步进，且 Tab 展开精确右移 4 个等宽列。
     let plain_lines = vec!["let value = 42;".to_owned()];
     let tabbed_lines = vec!["\tlet value = 42;".to_owned()];
 
@@ -352,7 +334,6 @@ fn code_editor_single_pass_monospace_tab_expansion_and_horizontal_clip() {
         &mut text_ctx,
     );
 
-    // 提取代码区（行号槽右侧）字形的 X 坐标。
     let gutter_right = plain_out.primitives[1].local_pos[0] + plain_out.primitives[1].size[0];
     let mut plain_xs: Vec<f32> = plain_out
         .primitives
@@ -372,7 +353,6 @@ fn code_editor_single_pass_monospace_tab_expansion_and_horizontal_clip() {
     assert!(plain_xs.len() >= 10, "expected rendered code glyphs");
     assert_eq!(plain_xs.len(), tabbed_xs.len());
 
-    // 验证词法高亮后的相邻字形之间不存在比例拼列造成的大片横向空缺。
     let mono_step = text_ctx
         .engine
         .shape(
@@ -388,7 +368,6 @@ fn code_editor_single_pass_monospace_tab_expansion_and_horizontal_clip() {
         );
     }
 
-    // Tab 展开 4 列后，首字形应右移约 4 * mono_step。
     let tab_shift = tabbed_xs[0] - plain_xs[0];
     assert!(
         (tab_shift - mono_step * 4.0).abs() <= 1.5,
@@ -396,7 +375,6 @@ fn code_editor_single_pass_monospace_tab_expansion_and_horizontal_clip() {
         mono_step * 4.0
     );
 
-    // 外部高亮提供器在含 Tab 行上同样应正确重映射高亮区间并产出多色桶。
     let ext_desc = CodeEditorDesc::new(rect, 1, 0)
         .with_lines(vec!["\tlet value = 42;".to_owned()])
         .with_highlighter(unbound_widgets::code_editor::CodeHighlightProvider::new(
@@ -416,7 +394,6 @@ fn code_editor_single_pass_monospace_tab_expansion_and_horizontal_clip() {
         "external highlighter with tabs should emit multiple token buckets"
     );
 
-    // 2. 水平滚动传入 origin_x = text_origin_x - scroll_x 并按 [clip_left, clip_right] 裁切字形。
     let long_line = "let very_long_identifier_0123456789 = abcdefghijklmnopqrstuvwxyz_0123456789;";
     let scroll_x = mono_step * 10.0;
     let scrolled_desc = CodeEditorDesc::new(rect, 1, 0)
@@ -456,14 +433,12 @@ fn code_editor_overlays_align_with_shaped_tab_and_cjk_glyphs() {
     let mut cache = GlyphCache::new();
     let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
 
-    // 混合 Tab、ASCII 与 CJK（\u{4E2D}\u{6587}）以及括号与搜索命中。
     let line = "\tlet \u{4E2D}\u{6587} = (abc);";
     let char_count = line.chars().count();
-    let cjk_end_col = 7; // "\tlet " (5) + "\u{4E2D}\u{6587}" (2)
-    let lparen_col = 10; // '(' 所在字符列
-    let rparen_col = 14; // ')' 所在字符列
+    let cjk_end_col = 7;
+    let lparen_col = 10;
+    let rparen_col = 14;
 
-    // 先以相同等宽样式实测展开后的前缀宽度作为真值参照。
     let expanded_prefix = "    let \u{4E2D}\u{6587}";
     let expanded_to_lparen = "    let \u{4E2D}\u{6587} = ";
     let expanded_to_rparen = "    let \u{4E2D}\u{6587} = (abc";
@@ -474,12 +449,10 @@ fn code_editor_overlays_align_with_shaped_tab_and_cjk_glyphs() {
     let expected_lparen_w = text_ctx.engine.shape(expanded_to_lparen, &mono_style).width;
     let expected_rparen_w = text_ctx.engine.shape(expanded_to_rparen, &mono_style).width;
 
-    // 1. 光标位于 CJK 之后，验证插入符 X 与实测宽度一致。
     let desc_caret = CodeEditorDesc::new(rect, 1, 0)
         .with_lines(vec![line.to_owned()])
         .with_cursor_col(cjk_end_col);
     let state_caret = desc_caret.initial_state();
-    // 验证 CodeEditorState 保持 PartialEq 纯净性。
     assert_eq!(state_caret, state_caret.clone());
 
     let out_caret = desc_caret.emit_laid_out(
@@ -501,7 +474,6 @@ fn code_editor_overlays_align_with_shaped_tab_and_cjk_glyphs() {
         text_origin_x + expected_cjk_end_w
     );
 
-    // 2. 选区、括号匹配、搜索高亮与 IME 预编辑下划线全部与实测字形位置对齐。
     let desc_overlays = CodeEditorDesc::new(rect, 1, 0)
         .with_lines(vec![line.to_owned()])
         .with_cursor_col(lparen_col)
@@ -519,7 +491,6 @@ fn code_editor_overlays_align_with_shaped_tab_and_cjk_glyphs() {
         &state_overlays,
         &mut text_ctx,
     );
-    // 槽位 3：选区条带起止 X 对齐实测宽度。
     let sel_x0 = out_overlays.primitives[3].local_pos[0];
     let sel_x1 = sel_x0 + out_overlays.primitives[3].size[0];
     assert!(
@@ -532,14 +503,12 @@ fn code_editor_overlays_align_with_shaped_tab_and_cjk_glyphs() {
         "selection end {sel_x1} misaligned with {}",
         text_origin_x + expected_rparen_w
     );
-    // 槽位 4：括号匹配高亮（光标在 '('，匹配 ')'）对齐实测 ')' 位置。
     let brk_x = out_overlays.primitives[4].local_pos[0];
     assert!(
         (brk_x - (text_origin_x + expected_rparen_w)).abs() <= 1.5,
         "matching bracket x {brk_x} misaligned with {}",
         text_origin_x + expected_rparen_w
     );
-    // 查找命中高亮条带对齐 '(' .. ')'。
     let search_prim = out_overlays
         .primitives
         .iter()
@@ -553,7 +522,6 @@ fn code_editor_overlays_align_with_shaped_tab_and_cjk_glyphs() {
         text_origin_x + expected_lparen_w
     );
 
-    // 3. IME 预编辑下划线与预编辑内光标对齐实测宽度。
     let preedit = "nihao";
     let desc_ime = CodeEditorDesc::new(rect, 1, 0)
         .with_lines(vec![line.to_owned()])
@@ -601,7 +569,6 @@ fn code_editor_gutter_api_and_read_only_sync_state_cursor_preservation() {
     let mut cache = GlyphCache::new();
     let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
 
-    // 1. start_line 与 min_gutter_digits 动态扩宽行号槽。
     let default_desc = CodeEditorDesc::new(rect, 3, 0).with_lines(vec![
         "a".to_owned(),
         "b".to_owned(),
@@ -638,7 +605,6 @@ fn code_editor_gutter_api_and_read_only_sync_state_cursor_preservation() {
         "gutter width should expand for 4-digit start_line"
     );
 
-    // 2. line_numbers 支持软换行续行留空（None 不发射行号字形）。
     let wrapped_desc = CodeEditorDesc::new(rect, 3, 0)
         .with_lines(vec![
             "first line".to_owned(),
@@ -672,7 +638,6 @@ fn code_editor_gutter_api_and_read_only_sync_state_cursor_preservation() {
         "continuation line with None line_number must leave gutter blank"
     );
 
-    // 3. 只读模式下源码切片切换时，sync_state 保留并钳制描述符传入的 cursor_line 而非硬置 0。
     let slice_a = vec!["line0".to_owned(), "line1".to_owned(), "line2".to_owned()];
     let desc_a = CodeEditorDesc::new(rect, slice_a.len(), 1)
         .with_lines(slice_a)
@@ -692,7 +657,6 @@ fn code_editor_gutter_api_and_read_only_sync_state_cursor_preservation() {
     desc_b.sync_state(&mut state);
     assert_eq!(state.cursor_line, 2);
 
-    // 传入越界 cursor_line 时应安全钳制到 max_line。
     let slice_c = vec!["short0".to_owned(), "short1".to_owned()];
     let desc_c = CodeEditorDesc::new(rect, slice_c.len(), 99)
         .with_lines(slice_c)
@@ -707,7 +671,6 @@ fn shape_line_monospace_and_peer_widgets_use_monospace_shaping() {
     let mut cache = GlyphCache::new();
     let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
 
-    // 1. TextCtx::shape_line_monospace 对窄字符 '1' 与宽字符 '8' 保持完全一致的步进宽度。
     let r = Rect::new(0.0, 0.0, 200.0, 24.0);
     let q_ones = text_ctx.shape_line_monospace(
         "1111",
@@ -734,7 +697,6 @@ fn shape_line_monospace_and_peer_widgets_use_monospace_shaping() {
         "monospace digits must share identical advance: ones={step_ones}, eights={step_eights}"
     );
 
-    // 2. HexViewDesc 三列（偏移/Hex/ASCII）走等宽塑形：不同字节行的列宽与起始对齐保持一致。
     let hex_rect = Rect::new(0.0, 0.0, 720.0, 140.0);
     let mut bytes = Vec::with_capacity(32);
     bytes.extend_from_slice(&[0x11; 16]);
@@ -758,7 +720,6 @@ fn shape_line_monospace_and_peer_widgets_use_monospace_shaping() {
         "HexViewDesc should emit monospace glyphs"
     );
 
-    // 3. TerminalViewDesc 与 CodeBlockDesc 行号槽正常走等宽塑形产出字形。
     let term_rect = Rect::new(0.0, 0.0, 500.0, 140.0);
     let term_desc = unbound_widgets::terminal_view::TerminalViewDesc::new(term_rect)
         .with_lines(vec!["row 1".to_owned(), "row 2".to_owned()])
@@ -798,7 +759,6 @@ fn shape_line_monospace_and_peer_widgets_use_monospace_shaping() {
     );
 }
 
-/// 按固定表返回指定行高亮片段的测试用高亮器。
 struct TableHighlighter {
     rows: Vec<Vec<CodeHighlightSpan>>,
     calls: Arc<AtomicUsize>,
@@ -877,7 +837,6 @@ fn read_only_prehighlighted_spans_match_highlighter_and_guard_bounds() {
         }],
     ];
 
-    // 1. 通过外部高亮提供器渲染作为基准真值。
     let provider_calls = Arc::new(AtomicUsize::new(0));
     let provider_desc = CodeEditorDesc::new(rect, lines.len(), 0)
         .with_lines(lines.clone())
@@ -896,7 +855,6 @@ fn read_only_prehighlighted_spans_match_highlighter_and_guard_bounds() {
     );
     assert_eq!(provider_calls.load(Ordering::Relaxed), lines.len());
 
-    // 2. 只读模式下直接传入预高亮片段，着色结果与高亮提供器完全一致。
     let pre_desc = CodeEditorDesc::new(rect, lines.len(), 0)
         .with_lines(lines)
         .with_read_only(true)
@@ -922,28 +880,23 @@ fn read_only_prehighlighted_spans_match_highlighter_and_guard_bounds() {
     assert!(pre_tokens.contains(&u32::from(Token::TEXT_SECONDARY.raw())));
     assert!(pre_tokens.contains(&u32::from(Token::ACCENT.raw())));
 
-    // 3. 乱序、重叠、反转、越界与多字节 UTF-8 片段，以及行数短于 lines 时均安全防御不 panic。
     let edge_lines = vec!["let café = 1;".to_owned(), "plain trailing line".to_owned()];
     let edge_spans = vec![vec![
-        // 越界片段
         CodeHighlightSpan {
             start_col: 99,
             end_col: 120,
             token: Token::TEXT_SECONDARY,
         },
-        // 乱序且超出末尾的片段
         CodeHighlightSpan {
             start_col: 11,
             end_col: 40,
             token: Token::ACCENT,
         },
-        // 反转区间（start_col > end_col）
         CodeHighlightSpan {
             start_col: 9,
             end_col: 4,
             token: Token::SUCCESS,
         },
-        // 正常关键字与重叠区间
         CodeHighlightSpan {
             start_col: 0,
             end_col: 3,
@@ -985,7 +938,6 @@ fn read_only_prehighlighted_scroll_slice_skips_rejoin_and_relex() {
         calls: Arc::clone(&highlighter_calls),
     });
 
-    // 初始视口切片（行 0..3）
     let slice_0 = vec![
         "fn step_a() {}".to_owned(),
         "let value = 10;".to_owned(),
@@ -1032,7 +984,6 @@ fn read_only_prehighlighted_scroll_slice_skips_rejoin_and_relex() {
     );
     assert!(collect_glyph_tokens(&out_0).contains(&u32::from(Token::PRIMARY.raw())));
 
-    // 连续滚动替换可见行切片（每次移动 1 行），验证零重拼与零重复词法高亮调用。
     let scroll_slices = [
         (
             vec![
@@ -1153,7 +1104,6 @@ fn prehighlighted_spans_fall_back_when_editable_or_absent() {
         }],
     ];
 
-    // 1. 可编辑态（read_only == false）即使传入 prehighlighted_spans，也回退到既有 source 与高亮提供器路径。
     let editable_calls = Arc::new(AtomicUsize::new(0));
     let editable_desc = CodeEditorDesc::new(rect, lines.len(), 0)
         .with_lines(lines.clone())
@@ -1178,7 +1128,6 @@ fn prehighlighted_spans_fall_back_when_editable_or_absent() {
         "editable mode must keep using CodeHighlightProvider instead of prehighlighted_spans"
     );
 
-    // 2. 从只读预高亮平滑切换回常规只读模式（未提供 prehighlighted_spans）时，自动补全 source 并恢复高亮提供器调用。
     let fallback_calls = Arc::new(AtomicUsize::new(0));
     let fallback_provider = CodeHighlightProvider::new(TableHighlighter {
         rows: spans.clone(),
@@ -1221,7 +1170,6 @@ fn soft_wrap_renders_sublines_empty_continuation_gutter_and_locks_horizontal_scr
     let mut state = wrap_desc.initial_state();
     assert_eq!(state.scroll_x, 0.0);
 
-    // 软换行模式下横向滚轮被忽略且 scroll_x 恒锁为 0.0。
     let wheel_changed = wrap_desc
         .reduce(
             &mut state,
@@ -1249,7 +1197,6 @@ fn soft_wrap_renders_sublines_empty_continuation_gutter_and_locks_horizontal_scr
         &mut text_ctx,
     );
 
-    // 检查行号槽字形（Token::TEXT_SECONDARY）仅出现在逻辑行首条子行，续行行号槽留空。
     let gutter_w = wrap_desc.effective_gutter_width(rect.width(), 2);
     let gutter_ys: BTreeSet<i32> = out
         .primitives
@@ -1261,14 +1208,12 @@ fn soft_wrap_renders_sublines_empty_continuation_gutter_and_locks_horizontal_scr
         })
         .map(|p| (p.local_pos[1] / 2.0).round() as i32)
         .collect();
-    // 2 个逻辑行（首行被折成多条视觉子行），但行号槽只有 2 个不同 Y 行带。
     assert_eq!(
         gutter_ys.len(),
         2,
         "expected only 2 gutter row bands for 2 logical lines, got {gutter_ys:?}"
     );
 
-    // 文本字形应分布在 >= 3 条不同 Y 行带上（证明长行已折成多条视觉子行）。
     let text_ys: BTreeSet<i32> = out
         .primitives
         .iter()
@@ -1280,7 +1225,6 @@ fn soft_wrap_renders_sublines_empty_continuation_gutter_and_locks_horizontal_scr
         "expected wrapped text across >= 3 visual rows, got {text_ys:?}"
     );
 
-    // 关闭软换行后恢复水平滚动条可见性与横向滚轮滚动能力。
     let unwrap_desc = wrap_desc.clone().with_wrap_mode(SoftWrapMode::Off);
     assert!(unwrap_desc.shows_horizontal_scrollbar());
     unwrap_desc.sync_state(&mut state);
@@ -1305,7 +1249,6 @@ fn soft_wrap_vertical_navigation_maintains_preferred_visual_col_and_clears_on_ho
     use unbound_widgets::ergonomics::WidgetInputEvent;
 
     let rect = Rect::new(0.0, 0.0, 180.0, 120.0);
-    // 构造长行 + 短行 + 长行，测试纵向穿行时目标视觉列保持。
     let doc: Arc<str> = Arc::from(format!(
         "{}\nab\n{}",
         "0123456789abcdefghij0123456789", "ABCDEFGHIJ0123456789ABCDEFGHIJ"
@@ -1321,7 +1264,6 @@ fn soft_wrap_vertical_navigation_maintains_preferred_visual_col_and_clears_on_ho
         "unexpected max_cols={max_cols}"
     );
 
-    // 将光标放到第 0 行第 5 列（视觉子行 0，视觉列 5）。
     state.move_cursor_to(0, 5, false);
     let key = |name: &'static str| {
         WidgetInputEvent::KeyDown(KeyChord {
@@ -1333,7 +1275,6 @@ fn soft_wrap_vertical_navigation_maintains_preferred_visual_col_and_clears_on_ho
         })
     };
 
-    // 首次 ArrowDown 应留在逻辑行 0 的第 2 条视觉子行，列偏移 = max_cols + 5，且记住 preferred_visual_col = 5。
     assert!(
         desc.reduce(
             &mut state,
@@ -1347,7 +1288,6 @@ fn soft_wrap_vertical_navigation_maintains_preferred_visual_col_and_clears_on_ho
     assert_eq!(state.cursor_col, max_cols + 5);
     assert_eq!(state.preferred_visual_col, Some(5));
 
-    // 连续向下穿过短行 "ab"（逻辑行 1）到达逻辑行 2 首子行时，仍恢复到列 5。
     let subs_line0 = state
         .ensure_wrap_layout(max_cols, SoftWrapStrategy::Grapheme)
         .visual_row_count(0);
@@ -1362,12 +1302,10 @@ fn soft_wrap_vertical_navigation_maintains_preferred_visual_col_and_clears_on_ho
             .is_consumed()
         );
     }
-    // 现在落在逻辑行 1 ("ab")，列被钳制为 2，但 preferred_visual_col 依然保持 Some(5)。
     assert_eq!(state.cursor_line, 1);
     assert_eq!(state.cursor_col, 2);
     assert_eq!(state.preferred_visual_col, Some(5));
 
-    // 再按一次 ArrowDown 进入逻辑行 2，应恢复至列 5！
     assert!(
         desc.reduce(
             &mut state,
@@ -1381,7 +1319,6 @@ fn soft_wrap_vertical_navigation_maintains_preferred_visual_col_and_clears_on_ho
     assert_eq!(state.cursor_col, 5);
     assert_eq!(state.preferred_visual_col, Some(5));
 
-    // PageUp / PageDown 同样按视觉行步进并保持 preferred_visual_col。
     assert!(
         desc.reduce(
             &mut state,
@@ -1403,7 +1340,6 @@ fn soft_wrap_vertical_navigation_maintains_preferred_visual_col_and_clears_on_ho
     );
     assert_eq!(state.preferred_visual_col, Some(5));
 
-    // 横向移动清空 preferred_visual_col。
     assert!(
         desc.reduce(
             &mut state,
@@ -1415,7 +1351,6 @@ fn soft_wrap_vertical_navigation_maintains_preferred_visual_col_and_clears_on_ho
     );
     assert_eq!(state.preferred_visual_col, None);
 
-    // 再次建立 preferred_visual_col 后输入文本编辑也应清空。
     assert!(
         desc.reduce(
             &mut state,
@@ -1471,11 +1406,9 @@ fn soft_wrap_home_end_two_stage_vs_unwrapped_direct_jump() {
         })
     };
 
-    // 光标位于第 1 条续行中间。
     let mid_col = subs[1].char_start + 2;
     state.move_cursor_to(0, mid_col, false);
 
-    // 首次 Home -> 跳当前视觉子行首；再按 Home -> 跳逻辑行首 0。
     assert!(
         wrap_desc
             .reduce(
@@ -1499,7 +1432,6 @@ fn soft_wrap_home_end_two_stage_vs_unwrapped_direct_jump() {
     );
     assert_eq!(state.cursor_col, 0);
 
-    // 回到第 1 条续行中间：首次 End -> 跳当前视觉子行尾；再按 End -> 跳逻辑行尾。
     state.move_cursor_to(0, mid_col, false);
     assert!(
         wrap_desc
@@ -1524,7 +1456,6 @@ fn soft_wrap_home_end_two_stage_vs_unwrapped_direct_jump() {
     );
     assert_eq!(state.cursor_col, long_line.chars().count());
 
-    // 关闭软换行时，Home / End 直跳逻辑行首 / 尾。
     let unwrap_desc = wrap_desc.clone().with_wrap_mode(SoftWrapMode::Off);
     state.move_cursor_to(0, mid_col, false);
     assert!(
@@ -1577,7 +1508,6 @@ fn soft_wrap_pointer_click_drag_selection_and_cross_subline_search_highlights() 
     let line_h = desc.effective_line_height_for_rect(rect.height());
     let pad_y = desc.effective_padding_y();
 
-    // 点击第 1 条续行（视觉行 1）第 3 列，验证命中落点为 (0, subs[1].char_start + 3)。
     let p_start = Vec2::new(text_x + col_w * 3.1, rect.origin.y + pad_y + line_h + 4.0);
     assert!(
         desc.reduce(
@@ -1596,7 +1526,6 @@ fn soft_wrap_pointer_click_drag_selection_and_cross_subline_search_highlights() 
     assert_eq!(state.cursor_line, 0);
     assert_eq!(state.cursor_col, subs[1].char_start + 3);
 
-    // 拖拽到第 2 条续行（视觉行 2）第 4 列，验证跨子行选区与多条 SELECTION 渲染条带。
     let p_end = Vec2::new(
         text_x + col_w * 4.1,
         rect.origin.y + pad_y + line_h * 2.0 + 4.0,
@@ -1627,7 +1556,6 @@ fn soft_wrap_pointer_click_drag_selection_and_cross_subline_search_highlights() 
         Some(((0, subs[1].char_start + 3), (0, subs[2].char_start + 4)))
     );
 
-    // 注入跨越 sub0->sub1 的 active_match 与 sub1->sub2 的普通 search_match。
     let m0_start = subs[0].char_end.saturating_sub(2);
     let m0_end = subs[1].char_start + 2;
     let m1_start = subs[1].char_end.saturating_sub(2);
@@ -1649,7 +1577,6 @@ fn soft_wrap_pointer_click_drag_selection_and_cross_subline_search_highlights() 
         &mut text_ctx,
     );
 
-    // active_match 跨 2 条视觉子行 -> 应发射 2 条 Token::WARNING 条带。
     let active_match_strips: Vec<_> = out
         .primitives
         .iter()
@@ -1664,7 +1591,6 @@ fn soft_wrap_pointer_click_drag_selection_and_cross_subline_search_highlights() 
         "active search match spanning 2 wrapped sublines should emit 2 WARNING strips"
     );
 
-    // 跨子行选区（2 条子行）+ 普通查找命中（2 条子行）-> Token::SELECTION 非透明条带至少 4 条。
     let selection_strips: Vec<_> = out
         .primitives
         .iter()
@@ -1695,7 +1621,6 @@ fn code_editor_reports_precise_clamped_ime_cursor_area_in_both_wrap_modes() {
     let mut cache = GlyphCache::new();
     let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
 
-    // 1. 软换行关闭模式：cursor_area 应上报精确的 (caret_x, cursor_y, 2.0, line_h)，而非整个 rect。
     let unwrapped_desc = CodeEditorDesc::new(rect, 8, 0)
         .with_source_epoch(60)
         .with_initial_source(Arc::clone(&doc))
@@ -1729,7 +1654,6 @@ fn code_editor_reports_precise_clamped_ime_cursor_area_in_both_wrap_modes() {
     assert!(area_col2[0] >= clip_left && area_col2[0] + 2.0 <= clip_right + 1e-3);
     assert!(area_col2[1] >= rect.origin.y && area_col2[1] + area_col2[3] <= rect.max().y + 1e-3);
 
-    // 向右移动光标，cursor_area.x 严格递增。
     state.move_cursor_to(0, 8, false);
     let out_col8 = unwrapped_desc.emit_laid_out(
         602,
@@ -1754,7 +1678,6 @@ fn code_editor_reports_precise_clamped_ime_cursor_area_in_both_wrap_modes() {
     );
     assert!((area_col8[1] - area_col2[1]).abs() < 1e-3);
 
-    // 当光标滚出视口外时，cursor_area 仍被严格钳位在编辑器可见裁剪区内。
     state.move_cursor_to(7, 50, false);
     state.scroll_y = 0.0;
     state.scroll_x = 0.0;
@@ -1786,7 +1709,6 @@ fn code_editor_reports_precise_clamped_ime_cursor_area_in_both_wrap_modes() {
         "clamped Y out of rect bounds: {area_clamped:?}, rect={rect:?}"
     );
 
-    // 2. 软换行开启模式：位于折行续行的光标应上报对应视觉子行纵坐标。
     let wrapped_desc = unwrapped_desc
         .clone()
         .with_wrap_mode(SoftWrapMode::Grapheme);
@@ -1883,7 +1805,6 @@ fn soft_wrap_ime_preedit_wraps_across_sublines_and_restores_without_viewport_jum
         panic!("expected Active TextInputMode");
     };
 
-    // 注入足够长的 CJK 预编辑串，强制当前行局部虚拟重折行至多条视觉子行。
     let preedit_text = "\u{4f60}\u{597d}\u{4e16}\u{754c}\u{6d4b}\u{8bd5}\u{9884}\u{7f16}\u{8f91}\u{6587}\u{672c}\u{6298}\u{884c}";
     assert!(
         desc.reduce(
@@ -1908,7 +1829,6 @@ fn soft_wrap_ime_preedit_wraps_across_sublines_and_restores_without_viewport_jum
         &mut text_ctx,
     );
 
-    // 跨子行预编辑应发射 >= 2 条不同 Y 坐标的 PREEDIT_UNDERLINE 图元。
     let ul_ys: BTreeSet<i32> = preedit_out
         .primitives
         .iter()
@@ -1923,7 +1843,6 @@ fn soft_wrap_ime_preedit_wraps_across_sublines_and_restores_without_viewport_jum
         "expected wrapped IME preedit underline across >= 2 sublines, got {ul_ys:?}"
     );
 
-    // 上报的 cursor_area 应跟随虚拟折行后的组合光标下移至后续视觉子行。
     let TextInputMode::Active {
         cursor_area: Some(preedit_area),
         ..
@@ -1937,7 +1856,6 @@ fn soft_wrap_ime_preedit_wraps_across_sublines_and_restores_without_viewport_jum
         "cursor_area.y should move down onto wrapped preedit subline: baseline={baseline_area:?}, preedit={preedit_area:?}"
     );
 
-    // 取消 IME 预编辑：平滑回退至原布局，无下划线残留且视口不向上跳动。
     assert!(
         desc.reduce(
             &mut state,
@@ -1982,7 +1900,6 @@ fn soft_wrap_ime_preedit_wraps_across_sublines_and_restores_without_viewport_jum
     };
     assert!((cancel_area[1] - baseline_area[1]).abs() < 1e-3);
 
-    // 再次预编辑并提交：提交后内容写入源码、清空预编辑下划线，视口不异常跳动。
     assert!(
         desc.reduce(
             &mut state,
@@ -2047,7 +1964,6 @@ fn soft_wrap_static_frames_and_layout_width_mismatch_never_rebuild_per_frame() {
     let mut cache = GlyphCache::new();
     let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
 
-    // 场景 A：描述符宽度与布局实测宽度一致 -> sync_state 预热一次，连续静帧零重建。
     let desc_same = CodeEditorDesc::new(layout_rect, 3, 0)
         .with_source_epoch(81)
         .with_initial_source(Arc::clone(&doc))
@@ -2072,7 +1988,6 @@ fn soft_wrap_static_frames_and_layout_width_mismatch_never_rebuild_per_frame() {
         "static frames with matching rect width must never rebuild SoftWrapLayout"
     );
 
-    // 单行输入后再次渲染静帧，仍走增量局部重折行，总全量构建次数维持 1。
     assert!(
         desc_same
             .reduce(
@@ -2096,7 +2011,6 @@ fn soft_wrap_static_frames_and_layout_width_mismatch_never_rebuild_per_frame() {
         "single-line edit followed by emit_laid_out must remain incremental"
     );
 
-    // 场景 B：声明式构建传入 Rect::ZERO，真实布局宽度在 emit_laid_out 才确定 -> 仅首帧构建一次，后续静帧零重建。
     let desc_zero = CodeEditorDesc::new(Rect::ZERO, 3, 0)
         .with_source_epoch(82)
         .with_initial_source(doc)
@@ -2132,13 +2046,11 @@ fn same_source_epoch_syncs_explicit_with_search_matches_without_breaking_interna
     let mut state = base_desc.initial_state();
     base_desc.sync_state(&mut state);
 
-    // 1. 宿主未调用 with_search_matches 时，同代际 sync_state 不应覆写内部 state.find() 结果。
     assert_eq!(state.find("alpha"), 1);
     base_desc.sync_state(&mut state);
     assert_eq!(state.search_matches, vec![(0, 0, 5)]);
     assert_eq!(state.active_match, Some(0));
 
-    // 2. 宿主在同 source_epoch 下显式通过 with_search_matches 注入跨子行查找高亮，应立即生效并渲染。
     let max_cols = base_desc.effective_wrap_max_cols(rect.width(), 1);
     let subs = state
         .ensure_wrap_layout(max_cols, SoftWrapStrategy::Grapheme)
@@ -2172,7 +2084,6 @@ fn same_source_epoch_syncs_explicit_with_search_matches_without_breaking_interna
         "host-injected active search match spanning 2 wrapped sublines should emit 2 WARNING strips"
     );
 
-    // 3. 宿主在同 source_epoch 下显式传入空列表清空查找高亮，应立即清空。
     let clear_desc = base_desc.with_search_matches(Vec::new(), None);
     clear_desc.sync_state(&mut state);
     assert!(state.search_matches.is_empty());
@@ -2222,7 +2133,6 @@ fn word_wrap_mode_renders_navigates_selects_and_wraps_english_ime_preedit() {
         "word wrap sublines should differ from grapheme hard-cut on English sentence"
     );
 
-    // 1. 渲染校验：2 个逻辑行行号槽仅出现 2 个 Y 行带，正文分布在 >= 4 个 Y 行带。
     let mut engine = TextEngine::new();
     let mut cache = GlyphCache::new();
     let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
@@ -2257,7 +2167,6 @@ fn word_wrap_mode_renders_navigates_selects_and_wraps_english_ime_preedit() {
         .collect();
     assert!(text_ys.len() >= 4);
 
-    // 2. 纵向导航校验：ArrowDown 沿 Word 策略子行步进，落点位于 word_subs[1]。
     let key = |name: &'static str| {
         WidgetInputEvent::KeyDown(KeyChord {
             key: KeyName::Named(name),
@@ -2282,7 +2191,6 @@ fn word_wrap_mode_renders_navigates_selects_and_wraps_english_ime_preedit() {
     assert_eq!(state.cursor_col, word_subs[1].char_start + 2);
     assert_eq!(state.preferred_visual_col, Some(2));
 
-    // 3. 点击与拖拽选区校验：在 Word 策略第 1、第 2 视觉子行间拖拽选区。
     let text_x = rect.origin.x + gutter_w + word_desc.effective_text_gap_x();
     let col_w = monospace_col_advance(word_desc.effective_font_size());
     let line_h = word_desc.effective_line_height_for_rect(rect.height());
@@ -2339,7 +2247,6 @@ fn word_wrap_mode_renders_navigates_selects_and_wraps_english_ime_preedit() {
         ))
     );
 
-    // 4. 英文词内 IME 预编辑回归：插入较长英文 preedit 后触发整词虚拟折行且不污染主缓存。
     let builds_before_ime = state.wrap_layout_build_count();
     state.move_cursor_to(0, 8, false);
     let preedit = "compositing_preview";
@@ -2403,7 +2310,6 @@ fn soft_wrap_strategy_switching_triggers_exact_rebuild_in_main_and_emit_caches()
     let mut cache = GlyphCache::new();
     let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
 
-    // 场景 A：匹配宽度的主缓存路径（Grapheme -> 静帧零重建 -> Word 精确重建 1 次 -> 静帧零重建）。
     let grapheme_desc = CodeEditorDesc::new(layout_rect, 3, 0)
         .with_source_epoch(91)
         .with_initial_source(Arc::clone(&doc))
@@ -2425,7 +2331,6 @@ fn soft_wrap_strategy_switching_triggers_exact_rebuild_in_main_and_emit_caches()
     }
     assert_eq!(state_a.wrap_layout_build_count(), 1);
 
-    // 切换至 Word 策略：仅精确重建 1 次，后续静帧零重建。
     word_desc.sync_state(&mut state_a);
     assert_eq!(state_a.wrap_layout_build_count(), 2);
     assert_eq!(
@@ -2446,7 +2351,6 @@ fn soft_wrap_strategy_switching_triggers_exact_rebuild_in_main_and_emit_caches()
     }
     assert_eq!(state_a.wrap_layout_build_count(), 2);
 
-    // 场景 B：Rect::ZERO 描述符走渲染期内部缓存 WrapRenderCacheInner，切换策略同样精确重建 1 次。
     let zero_grapheme = CodeEditorDesc::new(Rect::ZERO, 3, 0)
         .with_source_epoch(92)
         .with_initial_source(doc)
@@ -2502,7 +2406,6 @@ fn read_only_prehighlighted_slice_skips_secondary_wrap_and_locks_horizontal_scro
         .with_wrap_mode(SoftWrapMode::Word)
         .with_scroll(Vec2::new(64.0, 0.0));
 
-    // 开启软换行模式时一致隐藏水平滚动条并锁定 scroll_x = 0.0。
     assert!(!desc.shows_horizontal_scrollbar());
     let mut state = desc.initial_state();
     assert_eq!(state.scroll_x, 0.0);
@@ -2513,7 +2416,6 @@ fn read_only_prehighlighted_slice_skips_secondary_wrap_and_locks_horizontal_scro
         "sync_state on read-only prehighlighted slice must keep scroll_x locked to 0.0 when wrap_mode is enabled"
     );
 
-    // 横向滚轮被忽略且不产生水平滚动。
     let wheel_changed = desc
         .reduce(
             &mut state,
@@ -2527,7 +2429,6 @@ fn read_only_prehighlighted_slice_skips_secondary_wrap_and_locks_horizontal_scro
     assert!(!wheel_changed);
     assert_eq!(state.scroll_x, 0.0);
 
-    // 渲染路径不触发二次折行（1 个逻辑长行仍只渲染在 1 条 Y 行带上，且不构建 SoftWrapLayout）。
     let mut engine = TextEngine::new();
     let mut cache = GlyphCache::new();
     let mut text_ctx = make_text_ctx(&mut engine, &mut cache);

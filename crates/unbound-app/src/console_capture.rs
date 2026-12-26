@@ -1,16 +1,3 @@
-//! 线程安全进程级控制台日志仓库（[`ConsoleLogStore`]）与 `stdout`/`stderr`/`log`/`tracing` 捕获桥接。
-//!
-//! 架构护栏：
-//! * **严格零隐式磁盘 I/O（ADR-0062 / ADR-0068）**：所有日志均驻留内存双界环形缓冲
-//!   （默认 10,000 条 / 16 MiB），不自动创建任何日志文件；宿主如需落盘可通过
-//!   [`ConsoleCaptureConfig::on_entry`] 回调显式订阅；
-//! * **默认不劫持全局钩子（ADR-0068）**：进程级捕获严格按需显式调用
-//!   [`install_console_capture`] 安装，且幂等安全；
-//! * **静止零功耗唤醒（ADR-0080）**：仅当至少存在一个活跃 [`ConsoleSubscriptionGuard`] 时，
-//!   才通过 `AtomicU64` 16ms 节流唤醒已注册的 `Weak` 回调；无订阅者时仅做内存写入，零 OS 唤醒；
-//! * **复用 `unbound_text::ansi`**：严禁重复实现 ANSI 状态机，统一通过
-//!   `parse_ansi_single_line` 与 `strip_ansi` 预解析样式片段。
-
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::fmt;
@@ -25,44 +12,27 @@ pub use unbound_devtools::{
 use unbound_platform::stdio_capture::{StdioCaptureConfig, StdioPipeRedirector, StdioStream};
 use unbound_text::ansi::{AnsiSpan, parse_ansi_single_line, strip_ansi};
 
-/// 环形缓冲默认最大条目数。
 pub const DEFAULT_CONSOLE_MAX_ENTRIES: usize = 10_000;
-/// 环形缓冲默认最大内存字节数（16 MiB）。
 pub const DEFAULT_CONSOLE_MAX_BYTES: usize = 16 * 1024 * 1024;
-/// 订阅者存在时的最小唤醒合并间隔（毫秒，约 60 Hz 上限）。
 pub const DEFAULT_WAKE_COALESCE_MS: u64 = 16;
 
-/// 控制台日志条目类型别名（与 `unbound_devtools::DevToolsConsoleEntry` 共享纯数据结构）。
 pub type ConsoleEntry = DevToolsConsoleEntry;
 
-/// 进程级控制台捕获安装配置（严格按需启用，遵守 ADR-0068）。
-/// 控制台日志条目回调类型别名。
 pub type ConsoleEntryCallback = Arc<dyn Fn(&DevToolsConsoleEntry) + Send + Sync>;
 
-/// 锁外延迟派发的回调条目元组。
 type PendingEntryCallback = (ConsoleEntryCallback, Arc<DevToolsConsoleEntry>);
 
 #[derive(Clone)]
 pub struct ConsoleCaptureConfig {
-    /// 环形缓冲最大保留条目数（默认 `10_000`）。
     pub max_entries: usize,
-    /// 环形缓冲最大总字节预算（默认 `16 MiB`）。
     pub max_bytes: usize,
-    /// 是否捕获 OS `stdout` 管道（默认 `true`）。
     pub capture_stdout: bool,
-    /// 是否捕获 OS `stderr` 管道（默认 `true`）。
     pub capture_stderr: bool,
-    /// 若原 OS 标准句柄/FD 有效，是否同步 tee 回原流（默认 `true`）。
     pub tee_to_original_stdio: bool,
-    /// 是否安装 `log::Log` 独立桥接器（默认 `true`）。
     pub install_log_bridge: bool,
-    /// `log` 桥接器最大过滤级别（默认 `log::LevelFilter::Debug`）。
     pub log_level: log::LevelFilter,
-    /// 是否同时安装内置轻量 `ConsoleTracingSubscriber`（默认 `false`，避免与宿主自定义订阅器冲突）。
     pub install_tracing_subscriber: bool,
-    /// 内置 `tracing` 订阅器最大过滤级别（默认 `tracing::Level::DEBUG`）。
     pub tracing_level: tracing::Level,
-    /// 可选同步监听回调（供宿主自行决定是否写入外部诊断文件，框架自身零磁盘 I/O）。
     pub on_entry: Option<ConsoleEntryCallback>,
 }
 
@@ -103,7 +73,6 @@ impl Default for ConsoleCaptureConfig {
     }
 }
 
-/// 控制台订阅 RAII 守卫；存活期间启用 16ms 合并唤醒，释放后自动递减订阅计数。
 pub struct ConsoleSubscriptionGuard {
     store: Arc<ConsoleLogStore>,
 }
@@ -114,7 +83,6 @@ impl Drop for ConsoleSubscriptionGuard {
     }
 }
 
-/// 单个标准流（stdout / stderr）的 `\r` / `\n` 行拼帧器。
 #[derive(Default)]
 struct LineAccumulator {
     current_line: String,
@@ -122,7 +90,6 @@ struct LineAccumulator {
     overflowed: bool,
 }
 
-/// 环形缓冲内部可变状态。
 struct ConsoleRingBuffer {
     entries: VecDeque<Arc<DevToolsConsoleEntry>>,
     max_entries: usize,
@@ -132,9 +99,7 @@ struct ConsoleRingBuffer {
     dropped_entries: u64,
     error_count: u32,
     warn_count: u32,
-    /// 各通道当前活跃的 `\r` 进度条覆盖目标 `seq`（索引对应 `ConsoleSource::index`）。
     active_cr_seq: [Option<u64>; 4],
-    /// `stdout` 与 `stderr` 的行拼帧缓冲。
     stdio_accum: [LineAccumulator; 2],
     on_entry: Option<ConsoleEntryCallback>,
 }
@@ -185,7 +150,6 @@ impl ConsoleRingBuffer {
         }
     }
 
-    /// 推入或原位 `\r` 覆写一条日志记录，返回本次分配的 `seq` 与可选回调。
     #[expect(clippy::too_many_arguments, reason = "internal ring push helper")]
     fn push_internal(
         &mut self,
@@ -197,7 +161,6 @@ impl ConsoleRingBuffer {
         replace_last_for_stream: bool,
         finalize_line: bool,
     ) -> (u64, Option<PendingEntryCallback>) {
-        // 单行超长截断保护（防止单条巨型转储清空整个环形缓冲）。
         let single_line_limit = self.single_line_limit();
         let safe_raw = truncate_utf8_with_suffix(raw_text, single_line_limit);
         let parsed = parse_ansi_single_line(&safe_raw);
@@ -218,7 +181,6 @@ impl ConsoleRingBuffer {
         });
         let new_cost = Self::entry_byte_cost(&entry);
 
-        // 若为 `\r` 覆写且该通道的活跃进度行仍在环形缓冲中，则原位替换并在超预算时淘汰最旧条目。
         if replace_last_for_stream {
             if let Some(prev_seq) = self.active_cr_seq[src_idx] {
                 if let Some(existing) = self.entries.iter_mut().rev().find(|e| e.seq == prev_seq) {
@@ -284,7 +246,6 @@ impl ConsoleRingBuffer {
     }
 }
 
-/// 进程级线程安全控制台日志仓库。
 pub struct ConsoleLogStore {
     epoch: Instant,
     ring: Mutex<ConsoleRingBuffer>,
@@ -294,12 +255,10 @@ pub struct ConsoleLogStore {
     last_wake_epoch_ms: AtomicU64,
     wakers: Mutex<Vec<Weak<dyn Fn() + Send + Sync>>>,
     capture_active: AtomicBool,
-    /// 最近一次 `clear()` 前保存的日志快照（供 DevTools 撤销清空使用）。
     last_cleared: Mutex<Option<Vec<Arc<DevToolsConsoleEntry>>>>,
 }
 
 impl ConsoleLogStore {
-    /// 获取进程全局单例日志仓库。
     #[must_use]
     pub fn global() -> Arc<Self> {
         static GLOBAL: OnceLock<Arc<ConsoleLogStore>> = OnceLock::new();
@@ -311,7 +270,6 @@ impl ConsoleLogStore {
         }))
     }
 
-    /// 创建指定容量上限的独立日志仓库实例（供单元测试或自定义宿主使用）。
     #[must_use]
     pub fn with_capacity(max_entries: usize, max_bytes: usize) -> Self {
         Self {
@@ -327,7 +285,6 @@ impl ConsoleLogStore {
         }
     }
 
-    /// 更新环形缓冲容量与可选监听回调。
     pub fn configure(&self, config: &ConsoleCaptureConfig) {
         if let Ok(mut guard) = self.ring.lock() {
             guard.max_entries = config.max_entries.max(1);
@@ -336,24 +293,20 @@ impl ConsoleLogStore {
         }
     }
 
-    /// 标记进程级捕获是否已安装。
     pub fn set_capture_active(&self, active: bool) {
         self.capture_active.store(active, Ordering::Release);
     }
 
-    /// 返回进程级捕获是否已安装。
     #[must_use]
     pub fn capture_active(&self) -> bool {
         self.capture_active.load(Ordering::Acquire)
     }
 
-    /// 返回当前最新日志序列号（无锁 O(1)）。
     #[must_use]
     pub fn latest_seq(&self) -> u64 {
         self.latest_seq.load(Ordering::Acquire)
     }
 
-    /// 返回单调递增的仓库变更版本号（每次推入日志或 `clear()` 均递增，无锁 O(1)）。
     #[must_use]
     pub fn revision(&self) -> u64 {
         self.revision.load(Ordering::Acquire)
@@ -367,7 +320,6 @@ impl ConsoleLogStore {
             .unwrap_or((DEFAULT_CONSOLE_MAX_BYTES / 16).max(1024))
     }
 
-    /// 订阅实时日志更新，返回 RAII 守卫；仅当至少有一个活跃订阅者时才触发 16ms 合并唤醒。
     #[must_use]
     pub fn subscribe(self: &Arc<Self>) -> ConsoleSubscriptionGuard {
         self.subscribers.fetch_add(1, Ordering::AcqRel);
@@ -376,13 +328,11 @@ impl ConsoleLogStore {
         }
     }
 
-    /// 返回当前活跃订阅者数量。
     #[must_use]
     pub fn subscriber_count(&self) -> usize {
         self.subscribers.load(Ordering::Acquire)
     }
 
-    /// 注册弱引用窗口唤醒回调（死弱引用会在唤醒时自动惰性清理）。
     pub fn register_waker(&self, waker: Weak<dyn Fn() + Send + Sync>) {
         if let Ok(mut guard) = self.wakers.lock() {
             guard.retain(|w| w.strong_count() > 0);
@@ -390,7 +340,6 @@ impl ConsoleLogStore {
         }
     }
 
-    /// 直接推入一条结构化日志记录。
     pub fn push_entry(
         &self,
         source: ConsoleSource,
@@ -422,7 +371,6 @@ impl ConsoleLogStore {
         seq
     }
 
-    /// 喂入来自 OS `stdout`/`stderr` 管道的 UTF-8 文本块，自动处理 `\r` 覆写与 `\n` 换行。
     pub fn push_stdio_chunk(&self, stream: StdioStream, chunk: &str) {
         if chunk.is_empty() {
             return;
@@ -449,7 +397,6 @@ impl ConsoleLogStore {
                         accum.last_was_cr = false;
                         let overflowed = std::mem::take(&mut accum.overflowed);
                         if was_cr && accum.current_line.is_empty() && !overflowed {
-                            // `\r\n` 紧跟在已提交的 `\r` 后，仅收敛活跃进度行。
                             guard.active_cr_seq[source.index()] = None;
                             continue;
                         }
@@ -523,7 +470,6 @@ impl ConsoleLogStore {
         }
     }
 
-    /// 清空环形缓冲中的所有日志条目并重置统计计数（同时暂存快照供撤销恢复）。
     pub fn clear(&self) {
         let snapshot = if let Ok(mut guard) = self.ring.lock() {
             let saved = (!guard.entries.is_empty())
@@ -552,7 +498,6 @@ impl ConsoleLogStore {
         self.maybe_wake_subscribers(now_ms);
     }
 
-    /// 恢复最近一次 `clear()` 前保存的日志快照，返回恢复条目数量。
     pub fn restore_last_cleared(&self) -> usize {
         let Some(entries) = self
             .last_cleared
@@ -622,7 +567,6 @@ impl ConsoleLogStore {
         }
     }
 
-    /// 读取 O(1) 轻量统计摘要（含自 `last_seen_seq` 以来新增的未读 Error / Warn 计数）。
     #[must_use]
     pub fn stats(&self, last_seen_seq: u64) -> DevToolsConsoleStats {
         let Ok(guard) = self.ring.lock() else {
@@ -635,7 +579,6 @@ impl ConsoleLogStore {
         self.build_stats(&guard, last_seen_seq)
     }
 
-    /// 导出当前全部缓冲条目的 `Arc` 浅拷贝快照（零深拷贝，仅在 `Console` 面板可见时调用）。
     #[must_use]
     pub fn snapshot_entries(&self) -> Vec<Arc<DevToolsConsoleEntry>> {
         let Ok(guard) = self.ring.lock() else {
@@ -644,7 +587,6 @@ impl ConsoleLogStore {
         guard.entries.iter().cloned().collect()
     }
 
-    /// 按可选条件非阻塞查询日志（供 Control Plane `GET /console` 与 MCP `console_read` 使用）。
     #[must_use]
     pub fn query_entries(
         &self,
@@ -716,7 +658,6 @@ impl ConsoleLogStore {
         self.epoch.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
     }
 
-    /// 静止零功耗唤醒策略：仅当 `subscribers > 0` 且距上次唤醒已超过 16ms 时才通知宿主。
     fn maybe_wake_subscribers(&self, now_ms: u64) {
         if self.subscribers.load(Ordering::Acquire) == 0 {
             return;
@@ -755,14 +696,12 @@ impl ConsoleLogStore {
     }
 }
 
-/// 进程级捕获安装器全局守卫（保证 `install_console_capture` 幂等且仅重定向一次管道）。
 struct InstalledCapture {
     _redirector: Option<StdioPipeRedirector>,
 }
 
 static INSTALLED_CAPTURE: OnceLock<InstalledCapture> = OnceLock::new();
 
-/// 按需安装进程级控制台捕获（幂等；重复调用仅返回已有全局 [`ConsoleLogStore`]）。
 #[must_use]
 pub fn install_console_capture(config: ConsoleCaptureConfig) -> Arc<ConsoleLogStore> {
     let store = ConsoleLogStore::global();
@@ -803,11 +742,9 @@ pub fn install_console_capture(config: ConsoleCaptureConfig) -> Arc<ConsoleLogSt
 }
 
 thread_local! {
-    /// 防止 `ConsoleLogBridge` / `ConsoleTracingSubscriber` 转发或回调时触发重入死循环。
     static IN_CONSOLE_LOG: Cell<bool> = const { Cell::new(false) };
 }
 
-/// 线程本地重入保护 RAII 守卫（即使内部发生 panic 也保证恢复标志位）。
 struct ReentrancyGuard;
 
 impl ReentrancyGuard {
@@ -829,7 +766,6 @@ impl Drop for ReentrancyGuard {
     }
 }
 
-/// `log::Log` 独立/双写 tee 桥接器。
 pub struct ConsoleLogBridge {
     store: Arc<ConsoleLogStore>,
     inner: Option<Box<dyn log::Log>>,
@@ -837,7 +773,6 @@ pub struct ConsoleLogBridge {
 }
 
 impl ConsoleLogBridge {
-    /// 独立安装为全局 `log` 实现（适用于未配置 `env_logger` 的 GUI 应用）。
     pub fn install_standalone(
         store: Arc<ConsoleLogStore>,
         max_level: log::LevelFilter,
@@ -852,7 +787,6 @@ impl ConsoleLogBridge {
         Ok(())
     }
 
-    /// 包装已有 `Box<dyn log::Log>`（如 `env_logger::Builder::new().build()`），实现双写 tee。
     pub fn install_tee(
         store: Arc<ConsoleLogStore>,
         inner: Box<dyn log::Log>,
@@ -907,7 +841,6 @@ impl log::Log for ConsoleLogBridge {
     }
 }
 
-/// 兼容 `tracing_subscriber::fmt::MakeWriter` 的零额外依赖写入器（直接实现 `std::io::Write`）。
 #[derive(Clone)]
 pub struct ConsoleTracingWriter {
     store: Arc<ConsoleLogStore>,
@@ -917,7 +850,6 @@ pub struct ConsoleTracingWriter {
 }
 
 impl ConsoleTracingWriter {
-    /// 基于指定日志仓库构造写入器。
     #[must_use]
     pub fn new(store: Arc<ConsoleLogStore>) -> Self {
         let max_line_bytes = store.single_line_limit();
@@ -996,13 +928,11 @@ impl Drop for ConsoleTracingWriter {
     }
 }
 
-/// 返回可直接传入 `tracing_subscriber::fmt::layer().with_writer(...)` 的零依赖写入器工厂闭包。
 pub fn tracing_make_writer() -> impl Fn() -> ConsoleTracingWriter + Clone + Send + Sync + 'static {
     let store = ConsoleLogStore::global();
     move || ConsoleTracingWriter::new(Arc::clone(&store))
 }
 
-/// 仅依赖 `tracing = "0.1"` 的轻量内置 [`tracing::Subscriber`]。
 pub struct ConsoleTracingSubscriber {
     store: Arc<ConsoleLogStore>,
     max_level: tracing::Level,
@@ -1010,7 +940,6 @@ pub struct ConsoleTracingSubscriber {
 }
 
 impl ConsoleTracingSubscriber {
-    /// 构造轻量 `tracing` 订阅器。
     #[must_use]
     pub fn new(store: Arc<ConsoleLogStore>, max_level: tracing::Level) -> Self {
         Self {
@@ -1020,7 +949,6 @@ impl ConsoleTracingSubscriber {
         }
     }
 
-    /// 将内置订阅器安装为全局默认 `tracing` 订阅器。
     pub fn install_global(
         store: Arc<ConsoleLogStore>,
         max_level: tracing::Level,
@@ -1109,14 +1037,12 @@ impl tracing::Subscriber for ConsoleTracingSubscriber {
     fn exit(&self, _span: &tracing::span::Id) {}
 }
 
-/// 便捷安装内置轻量 `tracing` 订阅器（仅使用 `tracing = "0.1"`）。
 pub fn install_tracing_subscriber(
     max_level: tracing::Level,
 ) -> Result<(), tracing::subscriber::SetGlobalDefaultError> {
     ConsoleTracingSubscriber::install_global(ConsoleLogStore::global(), max_level)
 }
 
-/// 从纯文本行前缀推断日志级别（支持常见 `ERROR`/`WARN`/`DEBUG`/`TRACE` 标记，保留 ANSI 剥离）。
 fn infer_stdio_level(raw: &str, fallback: ConsoleLevel) -> ConsoleLevel {
     let plain = strip_ansi(raw);
     let upper = plain.trim_start();
@@ -1139,7 +1065,6 @@ fn infer_stdio_level(raw: &str, fallback: ConsoleLevel) -> ConsoleLevel {
     }
 }
 
-/// 按安全 UTF-8 字符边界截断单条超长日志，防止单行转储耗尽环形缓冲。
 fn truncate_utf8_with_suffix(s: String, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
         return s;
@@ -1147,7 +1072,6 @@ fn truncate_utf8_with_suffix(s: String, max_bytes: usize) -> String {
     force_truncate_utf8_with_suffix(s, max_bytes)
 }
 
-/// 强制附加截断后缀并保证总字节数不超过 `max_bytes` 且落在 UTF-8 字符边界上。
 fn force_truncate_utf8_with_suffix(mut s: String, max_bytes: usize) -> String {
     let suffix = "... [truncated]";
     let keep = max_bytes.saturating_sub(suffix.len());
@@ -1205,11 +1129,9 @@ mod tests {
         });
         store.register_waker(Arc::downgrade(&waker));
 
-        // 无订阅者时不触发唤醒。
         store.push_entry(ConsoleSource::Log, ConsoleLevel::Info, "t", "quiet");
         assert_eq!(wakes.load(Ordering::SeqCst), 0);
 
-        // 持有订阅守卫后首次写入立即触发唤醒。
         let _guard = store.subscribe();
         store.push_entry(ConsoleSource::Log, ConsoleLevel::Warn, "t", "loud");
         assert_eq!(wakes.load(Ordering::SeqCst), 1);
@@ -1230,7 +1152,6 @@ mod tests {
         assert_eq!(restored.len(), 2);
         assert_eq!(restored[0].plain_text, "first");
         assert_eq!(restored[1].plain_text, "second");
-        // 第二次调用无可恢复快照。
         assert_eq!(store.restore_last_cleared(), 0);
     }
 }

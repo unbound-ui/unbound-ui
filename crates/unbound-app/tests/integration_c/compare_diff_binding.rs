@@ -1,13 +1,3 @@
-//! `CompareSecondarySource` 跨源双纹理对比绑定、句柄安全降级、脏区重绘与 Facade 透传集成测试（ADR-0144，工单 #2189）。
-//!
-//! 覆盖：
-//! 1. 静图 vs 静图（含 HDR 线性浮点自动口径升级）、静图 vs 视频（含副源可见保活防 LRU 驱逐）、
-//!    视频 vs 静图、视频 vs 视频四类主副组合；
-//! 2. 无效、未就绪（PendingFirstFrame）、被驱逐与已释放副句柄安全降级；
-//! 3. 对比参数变更与副源原地更新触发脏区重绘；
-//! 4. Facade `UiCanvas` -> `ViewBuilder::push_with_compare_diff` 主载荷与浮层载荷索引重定位透传；
-//! 5. 基于 `OffscreenTestHarness` 的真实 Vulkan 离屏跨源对比像素回读与降级验收。
-
 use unbound_app::prelude::*;
 use unbound_app::{
     CompareColorMap, CompareDiffBinding, CompareDiffOp, CompareDiffParams, CompareMode,
@@ -24,7 +14,6 @@ const ROOT_KEY: u64 = 0x2189_0001;
 const EXT_WIDGET_KEY: u64 = 0x2189_0002;
 const VIDEO_WIDGET_KEY: u64 = 0x2189_0003;
 
-/// 构造合法的紧凑 NV12 测试视频帧。
 fn make_nv12_frame(width: u32, height: u32, pts_us: i64, fill: u8) -> VideoFramePayload {
     let bytes = VideoPixelFormat::Nv12.estimated_source_vram_bytes(width, height) as usize;
     VideoFramePayload::from_nv12(
@@ -84,7 +73,6 @@ impl Application for CrossMediaCompareApp {
     }
 }
 
-/// 场景 1：完整验证四类主副组合（静图 vs 静图含 HDR 自动线性口径、静图 vs 视频保活、视频 vs 静图、视频 vs 视频）。
 #[test]
 fn compare_secondary_source_all_four_media_combinations_resolve_slots_and_linear_flags() {
     let mut rt = AppRuntime::new(CrossMediaCompareApp, Vec2::new(640.0, 480.0));
@@ -135,7 +123,6 @@ fn compare_secondary_source_all_four_media_combinations_resolve_slots_and_linear
         ..CompareDiffParams::default()
     };
 
-    // 1.1 静图(SDR) vs 静图(SDR) + 视频 vs 视频
     rt.state_mut().ext_primary = Some(sdr_a);
     rt.state_mut().ext_binding = Some(CompareDiffBinding::new(
         CompareSecondarySource::ExternalTexture(sdr_b),
@@ -166,7 +153,6 @@ fn compare_secondary_source_all_four_media_combinations_resolve_slots_and_linear
         .collect();
     assert_eq!(flagged_indices, vec![0, 1]);
 
-    // 1.2 静图(SDR) vs HDR(Rgba16Float)：自动将 second_linear_source 与 linear_diff_space 升级为 true
     rt.state_mut().ext_binding = Some(CompareDiffBinding::new(
         CompareSecondarySource::ExternalTexture(hdr_b),
         base_diff,
@@ -184,7 +170,6 @@ fn compare_secondary_source_all_four_media_combinations_resolve_slots_and_linear
         expected_hdr_params.to_gpu_params(103)
     );
 
-    // 1.3 静图 vs 视频（副源仅作为对比副纹理引用，必须标记本帧可见、不被收紧预算误驱逐）+ 视频 vs 静图
     rt.asset_hub_mut().set_video_vram_budget_bytes(1024);
     rt.state_mut().ext_binding = Some(CompareDiffBinding::new(
         CompareSecondarySource::VideoSurface(video_b),
@@ -210,7 +195,6 @@ fn compare_secondary_source_all_four_media_combinations_resolve_slots_and_linear
     assert_eq!(rt.compare_diff_params()[1].second_texture_slot, 102);
 }
 
-/// 场景 2：无效、未就绪（PendingFirstFrame）及已释放副句柄安全降级，零 panic 且零野槽位引用。
 #[test]
 fn compare_secondary_source_invalid_pending_and_released_handles_degrade_safely() {
     let mut rt = AppRuntime::new(CrossMediaCompareApp, Vec2::new(640.0, 480.0));
@@ -250,7 +234,6 @@ fn compare_secondary_source_invalid_pending_and_released_handles_degrade_safely(
     rt.state_mut().ext_primary = Some(ext_a);
     rt.state_mut().video_primary = Some(video_a);
 
-    // 2.1 无效外部纹理句柄 + PendingFirstFrame 视频句柄 -> 双双安全降级
     rt.state_mut().ext_binding = Some(CompareDiffBinding::new(
         CompareSecondarySource::ExternalTexture(ExternalTextureHandle(999_999)),
         params,
@@ -277,7 +260,6 @@ fn compare_secondary_source_invalid_pending_and_released_handles_degrade_safely(
         "primary images must still emit normally when secondary handle degrades"
     );
 
-    // 2.2 先绑定有效副源确认生效，再释放外部纹理与视频副源验证平滑降级与清空
     rt.state_mut().ext_binding = Some(CompareDiffBinding::new(
         CompareSecondarySource::VideoSurface(video_b),
         params,
@@ -304,7 +286,6 @@ fn compare_secondary_source_invalid_pending_and_released_handles_degrade_safely(
     );
 }
 
-/// 场景 3：参数变更与副源外部纹理原地更新触发脏区重绘，稳定帧无虚假脏区。
 #[test]
 fn compare_diff_params_change_and_secondary_inplace_update_trigger_dirty_redraw() {
     let mut rt = AppRuntime::new(CrossMediaCompareApp, Vec2::new(640.0, 480.0));
@@ -334,12 +315,10 @@ fn compare_diff_params_change_and_secondary_inplace_update_trigger_dirty_redraw(
     ));
     let _ = rt.frame(1.0 / 60.0);
 
-    // 稳定帧：无参数变动时 aux_changed 为 false。
     rt.invalidate_paint();
     let stable = rt.frame(1.0 / 60.0);
     assert!(!stable.aux_changed);
 
-    // 仅调整对比参数（gain_ev）：必须触发 aux_changed 且整帧重绘（damage_rect == None）。
     params.gain_ev = 4.0;
     rt.state_mut().ext_binding = Some(CompareDiffBinding::new(
         CompareSecondarySource::ExternalTexture(ext_b),
@@ -350,7 +329,6 @@ fn compare_diff_params_change_and_secondary_inplace_update_trigger_dirty_redraw(
     assert!(param_dirty.aux_changed);
     assert!(param_dirty.damage_rect.is_none());
 
-    // 再次稳定一帧，再原地更新副纹理像素：必须触发命中主图元矩形的局部脏区。
     rt.invalidate_paint();
     let _ = rt.frame(1.0 / 60.0);
     assert!(
@@ -364,7 +342,6 @@ fn compare_diff_params_change_and_secondary_inplace_update_trigger_dirty_redraw(
         "in-place update of secondary external texture must mark primary image rect as damaged"
     );
 
-    // 关闭对比绑定：必须触发 aux_changed 并清空对比参数表。
     rt.state_mut().ext_binding = None;
     rt.invalidate_paint();
     let clear_report = rt.frame(1.0 / 60.0);
@@ -372,7 +349,6 @@ fn compare_diff_params_change_and_secondary_inplace_update_trigger_dirty_redraw(
     assert!(rt.compare_diff_params().is_empty());
 }
 
-/// 场景 4：Facade `UiCanvas` 透传契约（`ViewBuilder::push_with_compare_diff` 主载荷与浮层载荷索引重定位）。
 #[test]
 fn facade_view_builder_compare_diff_passthrough_rebases_main_and_overlay_payloads() {
     struct FacadePassthroughApp;
@@ -412,7 +388,6 @@ fn facade_view_builder_compare_diff_passthrough_rebases_main_and_overlay_payload
             }
             .to_gpu_params(53);
 
-            // 第一批 Facade 画布输出（局部索引 0）。
             let mut out_first = WidgetOutput::default();
             out_first.payloads.push(
                 GpuPayload::image_with_channel(
@@ -425,7 +400,6 @@ fn facade_view_builder_compare_diff_passthrough_rebases_main_and_overlay_payload
             );
             ui.push_with_compare_diff(0x2189_1001, out_first, vec![p0]);
 
-            // 第二批 Facade 画布输出（局部索引 0 在主载荷，局部索引 1 在浮层载荷），重定位后应为 1 和 2。
             let mut out_second = WidgetOutput::default();
             out_second.payloads.push(
                 GpuPayload::image_with_channel(
@@ -467,7 +441,6 @@ fn facade_view_builder_compare_diff_passthrough_rebases_main_and_overlay_payload
     assert_eq!(rebased_indices, vec![0, 1, 2]);
 }
 
-/// 场景 5：通过 `OffscreenTestHarness` 端到端执行真实 Vulkan 离屏双纹理对比渲染（静图 vs 静图、静图 vs 视频、释放降级）。
 #[test]
 fn offscreen_cross_media_compare_diff_renders_pixels_and_degrades_on_release() {
     use unbound_app::testing::{OffscreenInitError, OffscreenTestHarness};
@@ -564,7 +537,6 @@ fn offscreen_cross_media_compare_diff_renders_pixels_and_degrades_on_release() {
         Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
     };
 
-    // 1. 静图(红) vs 静图(蓝) Abs + Grayscale：最大通道差 |220 - 40| / 255 = 180 / 255，中心像素应约 [180, 180, 180, 255]。
     let img_diff = harness
         .render_frame(1.0 / 60.0)
         .expect("render static vs static compare diff");
@@ -589,7 +561,6 @@ fn offscreen_cross_media_compare_diff_renders_pixels_and_degrades_on_release() {
         );
     }
 
-    // 2. 切换为静图 vs 视频（CompareSecondarySource::VideoSurface）跨态渲染，验证视频槽位解析生效。
     let video_b = harness.runtime_mut().state().video_b.expect("video_b");
     {
         let rt = harness.runtime_mut();
@@ -618,7 +589,6 @@ fn offscreen_cross_media_compare_diff_renders_pixels_and_degrades_on_release() {
         video_slot
     );
 
-    // 3. 释放副视频句柄后重新渲染：安全降级回主纹理纯红 [220, 40, 40, 255]。
     {
         let rt = harness.runtime_mut();
         rt.asset_hub_mut().release_video_surface(video_b);

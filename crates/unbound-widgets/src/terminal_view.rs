@@ -1,12 +1,3 @@
-//! TerminalView：高性能虚拟化 ANSI 日志与终端视图。
-//!
-//! 提供：
-//! - 有界环形缓冲区 [`ConsoleBuffer`]（行数与字节双上限、`stdout`/`stderr`/`system` 独立流装配、
-//!   `\r\n` 归一化、裸 `\r` 同流原地覆写与跨行 ANSI SGR 样式延续）；
-//! - 基于 [`FixedVirtualList`] 的 O(1) 可见行窗口计算、`GpuClipNode` 视口裁剪与
-//!   `ScrollPersistence::Ephemeral` 垂直可滚动区域注册（ADR-0062）；
-//! - 检索索引缓存（[`SearchMatcher`]）、多行/字符级文本选区提取、以及严格满足
-//!   `stable_shape` 跨状态恒定图元数契约的彩色字形发射器 [`emit_terminal_view_with_colored_glyphs`]。
 
 use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
@@ -33,65 +24,43 @@ use crate::virtual_views::FixedVirtualList;
 use crate::code_editor::monospace_col_advance;
 use crate::{ControlState, WidgetOutput, sanitize_widget_zoom};
 
-/// 终端行高：与只读代码块 `CODE_LINE_HEIGHT` 同档（20px，匹配 14px 正文）。
 pub const TERMINAL_LINE_HEIGHT: f32 = 20.0;
 
-/// 终端默认等宽字号（逻辑像素）。
 pub const TERMINAL_DEFAULT_FONT_SIZE: f32 = 12.5;
 
-/// 终端默认上下预渲染越界行数（overscan）。
 pub const TERMINAL_DEFAULT_OVERSCAN: usize = 4;
 
-/// 终端内容区上下内边距（逻辑像素）。
 pub const TERMINAL_VERTICAL_PADDING: f32 = 8.0;
 
-/// 终端行号边栏默认宽度（逻辑像素）。
 pub const TERMINAL_GUTTER_WIDTH: f32 = 44.0;
 
-/// [`ConsoleBuffer`] 默认最大保留行数。
 pub const DEFAULT_CONSOLE_MAX_LINES: usize = 50_000;
 
-/// [`ConsoleBuffer`] 默认最大保留字节数（32 MiB）。
 pub const DEFAULT_CONSOLE_MAX_BYTES: usize = 32 * 1024 * 1024;
 
-/// 日志输出流来源分类。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum LogStream {
-    /// 标准输出流（`stdout`）。
     #[default]
     Stdout,
-    /// 标准错误流（`stderr`）。
     Stderr,
-    /// 宿主/系统诊断消息流（`system`）。
     System,
 }
 
-/// 日志严重级别（按严重程度严格递增，支持 `>=` 过滤比较）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LogLevel {
-    /// 追踪级细粒度输出。
     Trace,
-    /// 调试级输出。
     Debug,
-    /// 常规信息级输出。
     #[default]
     Info,
-    /// 警告级输出。
     Warn,
-    /// 错误级输出。
     Error,
 }
 
-/// 终端日志过滤条件（流开关与最低严重级别）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ConsoleFilter {
-    /// 是否显示 `Stdout` 流。
     pub show_stdout: bool,
-    /// 是否显示 `Stderr` 流。
     pub show_stderr: bool,
-    /// 是否显示 `System` 流。
     pub show_system: bool,
-    /// 允许显示的最低日志级别。
     pub min_level: LogLevel,
 }
 
@@ -102,7 +71,6 @@ impl Default for ConsoleFilter {
 }
 
 impl ConsoleFilter {
-    /// 构造展示全部流与全部级别的默认过滤器。
     #[must_use]
     pub const fn show_all() -> Self {
         Self {
@@ -113,7 +81,6 @@ impl ConsoleFilter {
         }
     }
 
-    /// 判断给定 `(stream, level)` 是否通过当前过滤条件。
     #[must_use]
     pub fn matches(&self, stream: LogStream, level: LogLevel) -> bool {
         let stream_ok = match stream {
@@ -125,50 +92,31 @@ impl ConsoleFilter {
     }
 }
 
-/// 终端缓冲区中已解析的单个逻辑日志行。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConsoleLine {
-    /// 单调递增行序列号（跨淘汰唯一）。
     pub seq: u64,
-    /// 可选毫秒时间戳（UTC Unix 毫秒或会话相对毫秒）。
     pub timestamp_ms: Option<u64>,
-    /// 所属输出流。
     pub stream: LogStream,
-    /// 日志严重级别。
     pub level: LogLevel,
-    /// 剥离 ANSI 控制序列后的纯 UTF-8 文本。
     pub plain: String,
-    /// 对应 `plain` 字节范围的非默认 ANSI 样式片段列表。
     pub spans: Vec<AnsiSpan>,
 }
 
 impl ConsoleLine {
-    /// 估算本行占用的堆内存字节数（用于 `ConsoleBuffer` 的 `max_bytes` 预算控制）。
     #[must_use]
     fn approx_bytes(&self) -> usize {
         self.plain.len() + self.spans.len() * core::mem::size_of::<AnsiSpan>()
     }
 }
 
-/// 单条输出流（`stdout` / `stderr` / `system`）独立维护的行装配状态。
-///
-/// 彼此隔离以确保 `stdout` 进度条的裸 `\r` 原地覆写绝不会破坏 `stderr` 警告行。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct StreamAssemblyState {
-    /// 跨行延续的 ANSI SGR 样式状态。
     parser_style: AnsiStyle,
-    /// 当前尚未被 `\n` 提交的活动行序列号。
     active_row_seq: Option<u64>,
-    /// 活动行内下一次写入的字节偏移（用于裸 `\r` 原地覆写）。
     cursor_col_bytes: usize,
-    /// 上一次 `push_chunk` 是否以 `\r` 结尾（用于跨 chunk 正确合并 `\r\n`）。
     trailing_cr: bool,
 }
 
-/// 有界环形终端日志缓冲区。
-///
-/// 支持 `max_lines`（默认 `50_000`）与 `max_bytes`（默认 `32 MiB`）双上限淘汰、
-/// 单调递增 `seq` 与脏检查 `revision`、分流独立的 `\r` 原地覆写及跨行 ANSI SGR 延续。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConsoleBuffer {
     lines: VecDeque<ConsoleLine>,
@@ -189,13 +137,11 @@ impl Default for ConsoleBuffer {
 }
 
 impl ConsoleBuffer {
-    /// 使用默认上限（`50_000` 行 / `32 MiB`）创建空缓冲区。
     #[must_use]
     pub fn new() -> Self {
         Self::with_limits(DEFAULT_CONSOLE_MAX_LINES, DEFAULT_CONSOLE_MAX_BYTES)
     }
 
-    /// 使用自定义行数与字节数上限创建空缓冲区。
     #[must_use]
     pub fn with_limits(max_lines: usize, max_bytes: usize) -> Self {
         Self {
@@ -211,7 +157,6 @@ impl ConsoleBuffer {
         }
     }
 
-    /// 向指定流追加原始字节块，自动处理 `\r\n`、裸 `\r` 原地覆写与跨行 SGR 样式延续。
     pub fn push_chunk(&mut self, stream: LogStream, level: LogLevel, chunk: &str) {
         if chunk.is_empty() {
             return;
@@ -220,7 +165,6 @@ impl ConsoleBuffer {
         let bytes = chunk.as_bytes();
         let mut pos = 0usize;
 
-        // 若上一块以 `\r` 结尾：紧随 `\n` 视为普通 `\r\n` 换行提交，否则视为裸 `\r` 回到行首。
         if self.stream_state_mut(stream).trailing_cr {
             self.stream_state_mut(stream).trailing_cr = false;
             if bytes[0] == b'\n' {
@@ -274,12 +218,10 @@ impl ConsoleBuffer {
         self.bump_revision();
     }
 
-    /// 向指定流追加完整单行日志（无时间戳）。
     pub fn push_line(&mut self, stream: LogStream, level: LogLevel, raw: &str) {
         self.push_structured(stream, level, None, raw);
     }
 
-    /// 向指定流追加带可选时间戳的完整单行结构化日志。
     pub fn push_structured(
         &mut self,
         stream: LogStream,
@@ -314,7 +256,6 @@ impl ConsoleBuffer {
         self.bump_revision();
     }
 
-    /// 清空所有日志行与各流装配状态，并递增修订版本号。
     pub fn clear(&mut self) {
         self.lines.clear();
         self.total_bytes = 0;
@@ -324,37 +265,31 @@ impl ConsoleBuffer {
         self.bump_revision();
     }
 
-    /// 只读访问底层双端队列中的全部日志行。
     #[must_use]
     pub fn lines(&self) -> &VecDeque<ConsoleLine> {
         &self.lines
     }
 
-    /// 当前缓冲日志行数。
     #[must_use]
     pub fn len(&self) -> usize {
         self.lines.len()
     }
 
-    /// 缓冲区是否为空。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.lines.is_empty()
     }
 
-    /// 缓冲区内容修订版本号（每次变更单调递增，供 O(1) 缓存脏检查）。
     #[must_use]
     pub const fn revision(&self) -> u64 {
         self.revision
     }
 
-    /// 当前缓冲区估算占用字节总数。
     #[must_use]
     pub const fn total_bytes(&self) -> usize {
         self.total_bytes
     }
 
-    /// 按过滤器与可选检索关键字导出纯文本日志（以 `\n` 拼接）。
     #[must_use]
     pub fn export_plain_text(&self, filter: ConsoleFilter, search: &str) -> String {
         let query = search.trim();
@@ -375,7 +310,6 @@ impl ConsoleBuffer {
         out
     }
 
-    /// 访问指定输出流对应的装配状态。
     fn stream_state_mut(&mut self, stream: LogStream) -> &mut StreamAssemblyState {
         match stream {
             LogStream::Stdout => &mut self.stdout_state,
@@ -384,7 +318,6 @@ impl ConsoleBuffer {
         }
     }
 
-    /// 按单调 `seq` 在 O(1) 内定位行索引。
     fn find_line_index_by_seq(&self, seq: u64) -> Option<usize> {
         let front = self.lines.front()?;
         let offset = seq.checked_sub(front.seq)? as usize;
@@ -394,7 +327,6 @@ impl ConsoleBuffer {
             .map(|_| offset)
     }
 
-    /// 将单段不含换行符的文本写入目标流的活动行（原地覆写或新建活动行）。
     fn write_segment_to_stream(
         &mut self,
         stream: LogStream,
@@ -447,7 +379,6 @@ impl ConsoleBuffer {
         self.evict_if_needed();
     }
 
-    /// 提交当前流的活动行；若此前无活动行（如连续空行 `\n\n`），则补入一条空行。
     fn commit_active_line(&mut self, stream: LogStream, level: LogLevel) {
         let had_active = self.stream_state_mut(stream).active_row_seq.is_some();
         if !had_active {
@@ -468,7 +399,6 @@ impl ConsoleBuffer {
         st.cursor_col_bytes = 0;
     }
 
-    /// 维持行数与字节数双上限，必要时从队头淘汰最旧行并清理失效的活动行引用。
     fn evict_if_needed(&mut self) {
         while self.lines.len() > self.max_lines
             || (self.lines.len() > 1 && self.total_bytes > self.max_bytes)
@@ -492,13 +422,11 @@ impl ConsoleBuffer {
         }
     }
 
-    /// 递增修订版本号。
     fn bump_revision(&mut self) {
         self.revision = self.revision.wrapping_add(1);
     }
 }
 
-/// 将字节偏移向下对齐到合法的 UTF-8 字符边界。
 fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
     idx = idx.min(s.len());
     while idx > 0 && !s.is_char_boundary(idx) {
@@ -507,9 +435,6 @@ fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
     idx
 }
 
-/// 在 `line` 的 `offset` 字节处按字符宽度原地覆写 `incoming`（保证 UTF-8 安全与样式片段对齐）。
-///
-/// 返回覆写完成后的新字节光标位置。
 fn overwrite_ansi_line_in_place(
     line: &mut ConsoleLine,
     offset: usize,
@@ -535,7 +460,6 @@ fn overwrite_ansi_line_in_place(
     let new_mid_end = start + incoming.plain.len();
     let mut new_spans: Vec<AnsiSpan> = Vec::with_capacity(line.spans.len() + incoming.spans.len());
 
-    // 1. 保留 `0..start` 前缀内的原有样式片段。
     for span in &line.spans {
         let s = span.range.start.min(start);
         let e = span.range.end.min(start);
@@ -544,7 +468,6 @@ fn overwrite_ansi_line_in_place(
         }
     }
 
-    // 2. 插入新写入的样式片段（平移至 `start`）。
     for span in &incoming.spans {
         let s = start + span.range.start;
         let e = start + span.range.end;
@@ -553,7 +476,6 @@ fn overwrite_ansi_line_in_place(
         }
     }
 
-    // 3. 保留 `end..` 后缀内的原有样式片段并按新中段长度平移。
     for span in &line.spans {
         if span.range.end <= end {
             continue;
@@ -572,7 +494,6 @@ fn overwrite_ansi_line_in_place(
     new_mid_end
 }
 
-/// 追加一条 [`AnsiSpan`] 并在与前一条紧邻且样式相同时自动合并。
 fn push_coalesced_ansi_span(spans: &mut Vec<AnsiSpan>, range: Range<usize>, style: AnsiStyle) {
     if range.is_empty() || style.is_default() {
         return;
@@ -586,34 +507,22 @@ fn push_coalesced_ansi_span(spans: &mut Vec<AnsiSpan>, range: Range<usize>, styl
     spans.push(AnsiSpan { range, style });
 }
 
-/// 终端日志视图描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TerminalViewDesc {
     pub rect: Rect,
     pub lines: Vec<String>,
-    /// 空日志列表时可选显示的柔和占位提示文本（`None` 表示留空）。
     pub placeholder: Option<String>,
     pub follow_tail: bool,
     pub radius: f32,
-    /// 可选共享环形日志缓冲区；设置后优先于 `lines`，避免每帧克隆日志数组。
     pub buffer: Option<Arc<ConsoleBuffer>>,
-    /// 是否显示左侧行号边栏（默认 `true`）。
     pub show_line_numbers: bool,
-    /// 是否为错误/警告/标准错误行绘制左侧流级别色条（默认 `true`）。
     pub show_stream_gutter: bool,
-    /// 等宽正文字号（默认 `12.5`）。
     pub font_size: f32,
-    /// 固定行高（默认 [`TERMINAL_LINE_HEIGHT`] = `20.0`）。
     pub line_height: f32,
-    /// 局部缩放倍率（默认 `1.0`，钳制在 `0.5..=3.0`）。
     pub zoom: f32,
-    /// 是否由调用方显式指定过行高（未显式设置时调整字号自动派生行高）。
     line_height_explicit: bool,
-    /// 虚拟列表上下预渲染越界行数（默认 `4`）。
     pub overscan: usize,
-    /// 流与日志级别过滤条件。
     pub filter: ConsoleFilter,
-    /// 检索高亮关键字（空字符串表示关闭检索高亮）。
     pub search_query: String,
 }
 
@@ -625,7 +534,6 @@ impl TerminalViewDesc {
             lines: Vec::new(),
             placeholder: None,
             follow_tail: true,
-            // 圆角对齐 WinUI `ControlCornerRadius`（4），与代码块容器一致。
             radius: 4.0,
             buffer: None,
             show_line_numbers: true,
@@ -653,56 +561,48 @@ impl TerminalViewDesc {
         self
     }
 
-    /// 绑定共享 [`ConsoleBuffer`]（零每帧拷贝，支持完整 ANSI、流过滤与增量修订号）。
     #[must_use]
     pub fn with_buffer(mut self, buffer: Arc<ConsoleBuffer>) -> Self {
         self.buffer = Some(buffer);
         self
     }
 
-    /// 开关自动跟随尾部新日志行为。
     #[must_use]
     pub const fn with_follow_tail(mut self, follow: bool) -> Self {
         self.follow_tail = follow;
         self
     }
 
-    /// 设置流与严重级别过滤器。
     #[must_use]
     pub const fn with_filter(mut self, filter: ConsoleFilter) -> Self {
         self.filter = filter;
         self
     }
 
-    /// 设置检索高亮查询关键字。
     #[must_use]
     pub fn with_search_query(mut self, query: impl Into<String>) -> Self {
         self.search_query = query.into();
         self
     }
 
-    /// 开关左侧行号边栏显示。
     #[must_use]
     pub const fn with_line_numbers(mut self, show: bool) -> Self {
         self.show_line_numbers = show;
         self
     }
 
-    /// 开关左侧流/级别色条指示器。
     #[must_use]
     pub const fn with_stream_gutter(mut self, show: bool) -> Self {
         self.show_stream_gutter = show;
         self
     }
 
-    /// 设置空列表时的占位提示文本。
     #[must_use]
     pub fn with_placeholder(mut self, placeholder: impl Into<String>) -> Self {
         self.placeholder = Some(placeholder.into());
         self
     }
 
-    /// 设置正文字号；若尚未显式调用 [`Self::with_line_height`]，按默认行高比自动派生行高。
     #[must_use]
     pub fn with_font_size(mut self, font_size: f32) -> Self {
         self.font_size = font_size;
@@ -713,7 +613,6 @@ impl TerminalViewDesc {
         self
     }
 
-    /// 设置固定行高（显式覆盖自动派生行高）。
     #[must_use]
     pub fn with_line_height(mut self, line_height: f32) -> Self {
         self.line_height = line_height;
@@ -721,20 +620,17 @@ impl TerminalViewDesc {
         self
     }
 
-    /// 设置局部缩放倍率（非有限值回退 `1.0`，钳制到 `0.5..=3.0`）。
     #[must_use]
     pub fn with_zoom(mut self, zoom: f32) -> Self {
         self.zoom = sanitize_widget_zoom(zoom);
         self
     }
 
-    /// 返回归一化后的有效局部缩放倍率。
     #[must_use]
     pub fn effective_zoom(&self) -> f32 {
         sanitize_widget_zoom(self.zoom)
     }
 
-    /// 返回按局部缩放倍率联动后的有效正文字号（逻辑像素）。
     #[must_use]
     pub fn effective_font_size(&self) -> f32 {
         let base = if self.font_size.is_finite() && self.font_size > 0.0 {
@@ -745,26 +641,22 @@ impl TerminalViewDesc {
         base * self.effective_zoom()
     }
 
-    /// 返回按局部缩放倍率联动后的有效行号字号（逻辑像素）。
     #[must_use]
     pub fn effective_line_number_font_size(&self) -> f32 {
         let z = self.effective_zoom();
         (self.effective_font_size() - 0.5 * z).max(5.0)
     }
 
-    /// 返回按局部缩放倍率联动后的垂直内边距（逻辑像素）。
     #[must_use]
     pub fn effective_vertical_padding(&self) -> f32 {
         TERMINAL_VERTICAL_PADDING * self.effective_zoom()
     }
 
-    /// 返回按局部缩放倍率联动后的水平内边距（逻辑像素）。
     #[must_use]
     pub fn effective_horizontal_padding(&self) -> f32 {
         8.0 * self.effective_zoom()
     }
 
-    /// 返回按局部缩放倍率联动后的容器圆角半径（逻辑像素）。
     #[must_use]
     pub fn effective_radius(&self) -> f32 {
         let base = if self.radius.is_finite() && self.radius >= 0.0 {
@@ -775,7 +667,6 @@ impl TerminalViewDesc {
         base * self.effective_zoom()
     }
 
-    /// 计算内缩 1px 边框后的视口裁剪矩形。
     #[must_use]
     pub fn viewport_rect(&self) -> Rect {
         Rect::new(
@@ -786,7 +677,6 @@ impl TerminalViewDesc {
         )
     }
 
-    /// 计算在给定容器矩形下的有效单行高度（含局部缩放）。
     #[must_use]
     pub fn effective_line_height(&self, rect: Rect) -> f32 {
         let zoom = self.effective_zoom();
@@ -802,7 +692,6 @@ impl TerminalViewDesc {
         }
     }
 
-    /// 计算左侧行号边栏实际宽度（按局部缩放与行数位数动态计算，隐藏时返回 `0.0`）。
     #[must_use]
     pub fn effective_gutter_width(&self, rect: Rect) -> f32 {
         if !self.show_line_numbers {
@@ -827,49 +716,29 @@ impl Default for TerminalViewDesc {
     }
 }
 
-/// 终端检索单行命中记录。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TerminalSearchMatch {
-    /// 命中行在过滤后可见列表中的行号。
     pub visible_row: usize,
-    /// 命中行在原始缓冲区或 `lines` 中的索引。
     pub source_row: usize,
-    /// 命中子串在 `plain` 中的 UTF-8 字节区间列表。
     pub byte_ranges: Vec<Range<usize>>,
 }
 
-/// 终端视图持久化交互与缓存状态。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TerminalViewState {
-    /// 高精度垂直滚动偏移（逻辑像素，`f64` 避免 10 万行以上精度漂移）。
     pub scroll_y: f64,
-    /// 当前是否处于自动跟随底部状态（用户向上滚动后自动暂停，回到底部或按 `End` 恢复）。
     pub follow_tail_active: bool,
-    /// 当前聚焦/活动光标行（基于过滤后可见行索引）。
     pub cursor_line: usize,
-    /// 可选文本选区 `((anchor_row, anchor_char_col), (head_row, head_char_col))`。
     pub selection: Option<((usize, usize), (usize, usize))>,
-    /// 当前是否处于指针拖拽选区过程中。
     pub dragging_selection: bool,
-    /// 上一帧可见行数（用于检测新日志到来并在 `follow_tail_active` 下自动贴底）。
     pub last_row_count: usize,
-    /// 经 `ConsoleFilter` 过滤后的可见源行索引映射（可见行号 -> 源行号）。
     pub visible_indices: Vec<usize>,
-    /// 当前检索查询命中的所有行与字节高亮区间。
     pub search_matches: Vec<TerminalSearchMatch>,
-    /// 当前激活检索命中项下标（指向 `search_matches`）。
     pub active_match: Option<usize>,
-    /// 缓存对应的数据源版本号。
     pub cached_revision: u64,
-    /// 缓存对应的过滤条件。
     pub cached_filter: ConsoleFilter,
-    /// 缓存对应的检索关键字。
     pub cached_query: String,
-    /// 缓存是否已完成初始化。
     cached_valid: bool,
-    /// 缓存对应的源总行数。
     cached_source_len: usize,
-    /// 上次与运行时 `ScrollState` 同步的垂直偏移（用于区分滚动条输入与键盘/程序化滚动）。
     last_synced_runtime_scroll_y: f64,
 }
 
@@ -901,13 +770,11 @@ impl TerminalViewState {
         Self::default()
     }
 
-    /// 派生该终端节点对应的稳定垂直滚动区域键（用于 `ScrollableArea` 与 `ScrollState`）。
     #[must_use]
     pub const fn scroll_key(node: u64) -> u64 {
         node ^ 0x5456_5343
     }
 
-    /// 按实际生效行高更新垂直滚动偏移并自动钳制在合法内容范围内。
     pub fn scroll_by(
         &mut self,
         delta_y: f32,
@@ -923,7 +790,6 @@ impl TerminalViewState {
         );
     }
 
-    /// 基于描述符当前的有效行高、垂直内边距与视口高度更新垂直滚动偏移。
     pub fn scroll_by_desc(&mut self, desc: &TerminalViewDesc, delta_y: f32) {
         let row_count = self.visible_row_count(desc);
         let line_h = desc.effective_line_height(desc.rect);
@@ -932,7 +798,6 @@ impl TerminalViewState {
         self.scroll_by_f64_with_padding(f64::from(delta_y), row_count, line_h, pad_y, viewport_h);
     }
 
-    /// 高精度 `f64` 垂直滚动增量更新，并自动维护 `follow_tail_active`。
     pub fn scroll_by_f64(
         &mut self,
         delta_y: f64,
@@ -949,7 +814,6 @@ impl TerminalViewState {
         self.scroll_by_f64_with_padding(delta_y, total_lines, safe_lh, pad_y, viewport_height);
     }
 
-    /// 带显式垂直内边距的高精度 `f64` 垂直滚动增量更新，并自动维护 `follow_tail_active`。
     pub fn scroll_by_f64_with_padding(
         &mut self,
         delta_y: f64,
@@ -976,7 +840,6 @@ impl TerminalViewState {
             max_scroll <= 0.0 || (max_scroll - self.scroll_y) <= f64::from(safe_lh) * 0.5;
     }
 
-    /// 按数据源版本号、过滤器与查询关键字按需刷新过滤索引与检索命中缓存（无变化时 O(1) 返回）。
     pub fn refresh_cache(&mut self, desc: &TerminalViewDesc) {
         let (rev, src_len) = source_fingerprint(desc);
         if self.cached_valid
@@ -1055,7 +918,6 @@ impl TerminalViewState {
         self.cached_valid = true;
     }
 
-    /// 缓存有效且与描述符匹配时返回 `true`。
     #[must_use]
     pub fn is_cache_fresh(&self, desc: &TerminalViewDesc) -> bool {
         let (rev, src_len) = source_fingerprint(desc);
@@ -1066,7 +928,6 @@ impl TerminalViewState {
             && self.cached_query == desc.search_query
     }
 
-    /// 计算当前可见行数（优先使用有效缓存，否则直接统计）。
     #[must_use]
     pub fn visible_row_count(&self, desc: &TerminalViewDesc) -> usize {
         if self.is_cache_fresh(desc) {
@@ -1081,7 +942,6 @@ impl TerminalViewState {
         }
     }
 
-    /// 定位到下一条检索命中并同步 `cursor_line`，返回命中的可见行索引。
     pub fn next_match(&mut self) -> Option<usize> {
         if self.search_matches.is_empty() {
             self.active_match = None;
@@ -1097,7 +957,6 @@ impl TerminalViewState {
         Some(row)
     }
 
-    /// 定位到上一条检索命中并同步 `cursor_line`，返回命中的可见行索引。
     pub fn prev_match(&mut self) -> Option<usize> {
         if self.search_matches.is_empty() {
             self.active_match = None;
@@ -1114,7 +973,6 @@ impl TerminalViewState {
         Some(row)
     }
 
-    /// 按当前选区提取选中的纯文本（无 ANSI 转义码）；无选区或选区为空时返回 `None`。
     #[must_use]
     pub fn selected_text(&self, desc: &TerminalViewDesc) -> Option<String> {
         let (a, b) = self.selection?;
@@ -1153,7 +1011,6 @@ impl TerminalViewState {
         if out.is_empty() { None } else { Some(out) }
     }
 
-    /// 提取当前过滤条件下所有可见行的纯文本（以 `\n` 拼接）。
     #[must_use]
     pub fn all_visible_text(&self, desc: &TerminalViewDesc) -> String {
         let rows = collect_visible_source_indices(desc, self);
@@ -1167,11 +1024,6 @@ impl TerminalViewState {
         out
     }
 
-    /// 在 `unbound-app` 发射前执行运行时 [`crate::scroll::ScrollState`] 与 [`TerminalViewState`] 的双向同步。
-    ///
-    /// - 当 `follow_tail_active` 为 `true` 且新行到来时，返回 `Some(max_scroll)` 以把运行时滚动条钉在底部；
-    /// - 当运行时滚动条偏移变化时，同步写回 `self.scroll_y` 并自动更新 `follow_tail_active`；
-    /// - 当键盘导航或程序化调用修改了 `self.scroll_y` 时，返回 `Some(clamped)` 以同步写回运行时 `ScrollState`。
     pub fn sync_scroll_from_runtime(
         &mut self,
         desc: &TerminalViewDesc,
@@ -1185,7 +1037,6 @@ impl TerminalViewState {
         let vlist = FixedVirtualList::new(row_count, line_h).with_padding(Edges::xy(0.0, pad_y));
         let max_scroll = (vlist.total_height_f64() - viewport_height.max(0.0)).max(0.0);
 
-        // 1. 处于自动跟随尾部且新日志到达（或首次挂载带 follow_tail）时，自动钉底。
         let grew = row_count > self.last_row_count;
         if self.follow_tail_active && desc.follow_tail && (grew || self.last_row_count == 0) {
             self.scroll_y = max_scroll;
@@ -1194,7 +1045,6 @@ impl TerminalViewState {
             return Some(max_scroll);
         }
 
-        // 2. 运行时滚动条（滚轮 / 拖滑块 / 中键自动滚动）发生位移 -> 同步到终端状态。
         let runtime_clamped = if runtime_scroll_y.is_finite() {
             runtime_scroll_y.clamp(0.0, max_scroll)
         } else {
@@ -1209,7 +1059,6 @@ impl TerminalViewState {
             return None;
         }
 
-        // 3. 键盘导航（PageUp / PageDown / Home / End / F3）或程序化滚动修改了 `self.scroll_y` -> 回写运行时。
         let state_clamped = self.scroll_y.clamp(0.0, max_scroll);
         if (state_clamped - self.last_synced_runtime_scroll_y).abs() > 0.5 {
             self.scroll_y = state_clamped;
@@ -1224,7 +1073,6 @@ impl TerminalViewState {
     }
 }
 
-/// 计算数据源的版本指纹 `(revision, source_len)`。
 fn source_fingerprint(desc: &TerminalViewDesc) -> (u64, usize) {
     if let Some(buf) = &desc.buffer {
         (buf.revision(), buf.len())
@@ -1241,7 +1089,6 @@ fn source_fingerprint(desc: &TerminalViewDesc) -> (u64, usize) {
     }
 }
 
-/// 收集当前可见行对应的源索引列表（优先复用新鲜缓存）。
 pub(crate) fn collect_visible_source_indices(
     desc: &TerminalViewDesc,
     state: &TerminalViewState,
@@ -1260,7 +1107,6 @@ pub(crate) fn collect_visible_source_indices(
     }
 }
 
-/// 获取指定源行剥离 ANSI 后的纯文本。
 pub(crate) fn plain_text_for_source_row(desc: &TerminalViewDesc, source_row: usize) -> String {
     if let Some(buf) = &desc.buffer {
         buf.lines()
@@ -1275,7 +1121,6 @@ pub(crate) fn plain_text_for_source_row(desc: &TerminalViewDesc, source_row: usi
     }
 }
 
-/// 输出终端视图的图元与命中区域（无预塑形字形版本）。
 #[must_use]
 pub fn emit_terminal_view(
     node: u64,
@@ -1286,7 +1131,6 @@ pub fn emit_terminal_view(
     emit_terminal_view_with_colored_glyphs(node, desc, state, control, &[], &[])
 }
 
-/// 输出带单色文本字形的终端视图图元与命中区域（兼容旧版调用方）。
 #[must_use]
 pub fn emit_terminal_view_with_glyphs(
     node: u64,
@@ -1307,10 +1151,6 @@ pub fn emit_terminal_view_with_glyphs(
     emit_terminal_view_with_colored_glyphs(node, desc, state, control, &colored, &[])
 }
 
-/// 输出支持完整 ANSI 彩色字形、行内装饰、裁剪与虚拟化滚动的终端视图图元与命中区域。
-///
-/// 严格满足 `stable_shape` 跨状态恒定图元数契约：背景、行号边栏、光标行高亮、选区槽位、
-/// 外边框与焦点环始终无条件发射（非激活槽位将不透明度设为 `0.0`）。
 #[must_use]
 pub fn emit_terminal_view_with_colored_glyphs(
     node: u64,
@@ -1328,10 +1168,8 @@ pub fn emit_terminal_view_with_colored_glyphs(
     let radius = desc.effective_radius();
     let pad_y = desc.effective_vertical_padding();
 
-    // 1. 终端背景：与只读代码块共用 CODE_BG / CODE_TEXT 令牌。
     out.primitives.push(surface(rect, radius, Token::CODE_BG, z));
 
-    // 2. 视口裁剪节点（确保行号、高亮、装饰与长文本字形绝不溢出外框）。
     let viewport = desc.viewport_rect();
     let clip_idx = out.push_clip(GpuClipNode::from_aabb([
         viewport.origin.x,
@@ -1340,7 +1178,6 @@ pub fn emit_terminal_view_with_colored_glyphs(
         viewport.max().y,
     ]));
 
-    // 3. 虚拟列表几何与 ADR-0062 Ephemeral 垂直可滚动区域注册。
     let line_h = desc.effective_line_height(rect);
     let row_count = state.visible_row_count(desc);
     let vlist = FixedVirtualList::new(row_count, line_h).with_padding(Edges::xy(0.0, pad_y));
@@ -1358,7 +1195,6 @@ pub fn emit_terminal_view_with_colored_glyphs(
         .with_z(z + 6),
     );
 
-    // 4. 左侧行号边栏（始终发射以满足 stable_shape；关闭行号时置 0 透明度）。
     let gutter_w = desc.effective_gutter_width(rect);
     let mut gutter_prim = instance(
         Rect::new(rect.origin.x, rect.origin.y, gutter_w, rect.height()),
@@ -1377,7 +1213,6 @@ pub fn emit_terminal_view_with_colored_glyphs(
     }
     out.primitives.push(gutter_prim);
 
-    // 5. 当前光标行高亮（始终发射以满足 stable_shape）。
     let raw_cursor_y =
         rect.origin.y + (vlist.item_offset_f64(state.cursor_line) - effective_scroll_y) as f32;
     let cursor_inset = 4.0 * zoom;
@@ -1406,7 +1241,6 @@ pub fn emit_terminal_view_with_colored_glyphs(
     }
     out.primitives.push(cursor_prim);
 
-    // 6. 选区高亮槽位（始终发射以满足 stable_shape；无选区或禁用时置 0 透明度）。
     let (sel_rect, sel_opacity) = match state.selection {
         Some((a, b)) if a != b && !control.disabled && row_count > 0 => {
             let r_start = a.0.min(b.0).min(row_count - 1);
@@ -1438,7 +1272,6 @@ pub fn emit_terminal_view_with_colored_glyphs(
     sel_prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 2, sel_opacity);
     out.primitives.push(sel_prim);
 
-    // 7. 可见行的流/级别左侧色条（O(visible)，仅依赖缓冲区内容而不依赖 ControlState）。
     if desc.show_stream_gutter {
         if let Some(buf) = &desc.buffer {
             let visible_range = vlist.visible_range_f64(
@@ -1487,7 +1320,6 @@ pub fn emit_terminal_view_with_colored_glyphs(
         }
     }
 
-    // 8. 片段级行内装饰（ANSI 背景、下划线、删除线、检索命中高亮），全部裁剪在视口内。
     for dec in decorations {
         let fill = if control.disabled {
             SpanColor::Token(Token::SURFACE_SUNKEN)
@@ -1499,7 +1331,6 @@ pub fn emit_terminal_view_with_colored_glyphs(
         out.primitives.push(prim);
     }
 
-    // 9. 彩色 ANSI 字形四边形（单 GPU 批次，支持主题令牌与 256/TrueColor DIRECT_RGBA_FILL）。
     for cg in colored_glyphs {
         let color = if control.disabled {
             SpanColor::Token(Token::TEXT_DISABLED)
@@ -1520,7 +1351,6 @@ pub fn emit_terminal_view_with_colored_glyphs(
         }
     }
 
-    // 10. 外边框：1px `ControlStrokeColorDefault`（始终发射）。
     out.primitives.push(outlined(
         rect,
         radius,
@@ -1531,7 +1361,6 @@ pub fn emit_terminal_view_with_colored_glyphs(
         z + 4,
     ));
 
-    // 11. 声明式键盘焦点视觉（由统一 Focus Adorner Pass 在顶层绘制双层焦点框）。
     if control.focus_visible && !control.disabled {
         out.focus_visual = Some(crate::FocusVisualSpec::standard(rect, radius));
     }

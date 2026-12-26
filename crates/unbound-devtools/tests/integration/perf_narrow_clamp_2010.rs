@@ -1,5 +1,3 @@
-//! 工单 #2010：DevTools Performance 面板在极窄视口/卡片宽度下的防崩溃回归测试。
-
 use unbound_devtools::{
     DevToolsDockSide, DevToolsPanel, DevToolsSnapshot, DevToolsState, PerformanceSubView,
     emit_devtools_panel,

@@ -1,96 +1,58 @@
-//! 多视口相机联动组、归一化/物理 1:1 切换与正交双源 UV 反投影（ADR-0159）。
-//!
-//! 职责：
-//! - 提供领域无关的多视口相机联动三态（[`CameraSyncMode::Synced`] / [`CameraSyncMode::Independent`] /
-//!   [`CameraSyncMode::OverviewDetail`]）与双坐标系缩放同步（[`SyncScaleSpace`]）；
-//! - 统一 Hover 滚轮优先、Focus 键盘广播与 `Alt` 临时破锁路由（严禁劫持 `Alt+I`、`Alt+N`、`Alt+0`）；
-//! - 提供任意缩放（含 `zoom <= 1.0` 留边）、任意旋转与水平/垂直镜像下的规范正交双源采样 UV 求解。
-
 use serde::{Deserialize, Serialize};
 use unbound_math::{Rect, Vec2};
 
 use crate::canvas_camera::apply_ortho_view_inverse;
 
-/// 多视口相机同步默认最小缩放倍率（5%）。
 pub const DEFAULT_MIN_SYNC_ZOOM: f32 = 0.05;
-/// 多视口相机同步默认最大缩放倍率（6400%）。
 pub const DEFAULT_MAX_SYNC_ZOOM: f32 = 64.0;
 
-/// 相机联动组三态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum CameraSyncMode {
-    /// 多视口同步联动缩放与平移。
     Synced,
-    /// 各视口完全独立操控。
     #[default]
     Independent,
-    /// 全览 + 细节预设：全览视口锁定适应窗口，拖拽红框反向平移细节视口。
     OverviewDetail,
 }
 
-/// 同步缩放坐标系模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum SyncScaleSpace {
-    /// 归一化适配空间（默认：`Contain` 基准为 `1.0x`，按归一化中心平移）。
     #[default]
     NormalizedFit,
-    /// 物理像素 1:1 同步（直接按绝对缩放倍率对齐）。
     PhysicalOneToOne,
 }
 
-/// 相机联动输入事件。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum StageCameraInput {
-    /// 按指定乘数缩放（例如滚轮 `1.2` 或快捷键缩放）。
     ZoomBy {
-        /// 缩放乘数。
         factor: f32,
     },
-    /// 以指针相对视口中心的偏移为锚点缩放，保持锚点下的图像纹素屏幕位置不动。
     ZoomAt {
-        /// 缩放乘数。
         factor: f32,
-        /// 锚点相对视口中心的屏幕偏移（`pointer - viewport_rect.center()`）。
         anchor_offset: Vec2,
     },
-    /// 设置绝对缩放倍率（自动钳制至 `[DEFAULT_MIN_SYNC_ZOOM, DEFAULT_MAX_SYNC_ZOOM]`）。
     SetZoom {
-        /// 目标缩放倍率。
         zoom: f32,
     },
-    /// 按增量平移视口中心。
     PanBy {
-        /// 平移增量向量。
         delta: Vec2,
     },
-    /// 拖动全览视口中的细节红框，反向平移细节视口。
     DragOverviewRedBox {
-        /// 红框在全览空间内的位移增量。
         red_box_delta: Vec2,
-        /// 细节视口当前缩放倍率比例。
         detail_scale_factor: f32,
     },
 }
 
-/// 参与多视口相机联动的最小视口相机状态切片。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SyncedPaneCamera {
-    /// 视口/窗格唯一标识。
     pub pane_id: u64,
-    /// 当前缩放倍率。
     pub zoom: f32,
-    /// 视口中心偏移。
     pub center: Vec2,
-    /// 顺时针旋转角度（度）。
     pub rotation_deg: f32,
-    /// 水平镜像标记。
     pub flip_x: bool,
-    /// 垂直镜像标记。
     pub flip_y: bool,
 }
 
 impl SyncedPaneCamera {
-    /// 构造默认单位视口相机切片。
     #[must_use]
     pub const fn new(pane_id: u64) -> Self {
         Self {
@@ -103,10 +65,6 @@ impl SyncedPaneCamera {
         }
     }
 
-    /// 以相对视口中心的屏幕偏移 `anchor_offset` 为锚点执行缩放，返回实际缩放比（`new_zoom / old_zoom`）。
-    ///
-    /// 依据正交屏幕空间不变式 `(anchor_offset - center) / zoom = const`，
-    /// 对任意旋转与镜像均严格保持指针下方图像纹素不动。
     pub fn zoom_at_offset(&mut self, factor: f32, anchor_offset: Vec2) -> f32 {
         let old_zoom = clamp_sync_zoom(self.zoom);
         let safe_factor = if factor.is_finite() && factor > 0.0 {
@@ -135,13 +93,11 @@ impl SyncedPaneCamera {
         ratio
     }
 
-    /// 以窗口/画布坐标 `pointer` 在 `viewport_rect` 内执行鼠标锚点缩放。
     pub fn zoom_at(&mut self, factor: f32, pointer: Vec2, viewport_rect: Rect) -> f32 {
         self.zoom_at_offset(factor, anchor_offset_in_viewport(pointer, viewport_rect))
     }
 }
 
-/// 将指针坐标换算为相对视口中心的屏幕偏移（非法浮点输入回退为零向量）。
 #[inline]
 #[must_use]
 pub fn anchor_offset_in_viewport(pointer: Vec2, viewport_rect: Rect) -> Vec2 {
@@ -154,7 +110,6 @@ pub fn anchor_offset_in_viewport(pointer: Vec2, viewport_rect: Rect) -> Vec2 {
     }
 }
 
-/// 将缩放倍率钳制到合法多视口同步区间 `[DEFAULT_MIN_SYNC_ZOOM, DEFAULT_MAX_SYNC_ZOOM]`。
 #[inline]
 #[must_use]
 pub fn clamp_sync_zoom(zoom: f32) -> f32 {
@@ -164,9 +119,6 @@ pub fn clamp_sync_zoom(zoom: f32) -> f32 {
     zoom.clamp(DEFAULT_MIN_SYNC_ZOOM, DEFAULT_MAX_SYNC_ZOOM)
 }
 
-/// 判断组合键是否为全局保留的 `Alt` 快捷键，严禁被临时破锁逻辑劫持。
-///
-/// 明确保留：`Alt+I`（信息面板）、`Alt+N`（鸟瞰导航）、`Alt+0`（适应/复位）。
 #[must_use]
 pub fn is_reserved_global_alt_shortcut(alt_held: bool, key: char) -> bool {
     if !alt_held {
@@ -175,7 +127,6 @@ pub fn is_reserved_global_alt_shortcut(alt_held: bool, key: char) -> bool {
     matches!(key.to_ascii_lowercase(), 'i' | 'n' | '0')
 }
 
-/// 解析滚轮缩放目标视口：Hover 优先，无悬停时回退至 Focus。
 #[must_use]
 pub const fn resolve_wheel_target(
     hovered_pane_id: Option<u64>,
@@ -188,10 +139,6 @@ pub const fn resolve_wheel_target(
     }
 }
 
-/// 解析键盘几何操作的目标视口列表。
-///
-/// - `Synced` 且未按住 `Alt` 时广播至全部非全览视口；
-/// - 其余情况（含 `Alt` 临时破锁）仅作用于当前聚焦视口。
 #[must_use]
 pub fn resolve_keyboard_targets(
     group: &CameraSyncGroup,
@@ -213,21 +160,15 @@ pub fn resolve_keyboard_targets(
     }
 }
 
-/// 多视口相机联动组状态机（零业务依赖纯数学核心）。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CameraSyncGroup {
-    /// 当前联动三态。
     pub mode: CameraSyncMode,
-    /// 缩放同步坐标系。
     pub scale_space: SyncScaleSpace,
-    /// 全览模式下的全览视口 ID（锁定适应窗口，不跟随细节联动）。
     pub overview_pane_id: Option<u64>,
-    /// 全览模式下的细节视口 ID。
     pub detail_pane_id: Option<u64>,
 }
 
 impl CameraSyncGroup {
-    /// 创建处于指定模式的联动组。
     #[must_use]
     pub const fn new(mode: CameraSyncMode) -> Self {
         Self {
@@ -238,14 +179,12 @@ impl CameraSyncGroup {
         }
     }
 
-    /// 配置全览 + 细节预设绑定的视口对。
     pub fn set_overview_detail(&mut self, overview_pane_id: u64, detail_pane_id: u64) {
         self.mode = CameraSyncMode::OverviewDetail;
         self.overview_pane_id = Some(overview_pane_id);
         self.detail_pane_id = Some(detail_pane_id);
     }
 
-    /// 切换联动模式；切换至 `Synced` 瞬间执行 Snap-to-Focus（不动全览视口）。
     pub fn set_mode(
         &mut self,
         mode: CameraSyncMode,
@@ -262,7 +201,6 @@ impl CameraSyncGroup {
         }
     }
 
-    /// 将全部非全览视口的缩放与中心对齐至当前聚焦视口（Snap-to-Focus）。
     pub fn snap_to_focus(&self, focused_pane_id: Option<u64>, panes: &mut [SyncedPaneCamera]) {
         let Some(focus_id) = focused_pane_id else {
             return;
@@ -281,7 +219,6 @@ impl CameraSyncGroup {
         }
     }
 
-    /// 以鼠标锚点缩放并按当前联动策略广播至同组 N 个窗格，返回发生变更的视口 ID 列表。
     pub fn zoom_at(
         &self,
         source_pane_id: u64,
@@ -303,7 +240,6 @@ impl CameraSyncGroup {
         )
     }
 
-    /// 应用一条相机联动输入事件，返回发生变更的视口 ID 列表。
     pub fn apply_input(
         &self,
         source_pane_id: u64,
@@ -436,37 +372,20 @@ impl CameraSyncGroup {
     }
 }
 
-/// 正交双源采样投影结果（同时覆盖 `zoom <= 1.0` 留边、放大、任意旋转与镜像）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OrthoDualSourceProjection {
-    /// 视口左上角到右下角映射到归一化图像纹理坐标系的 UV 矩形（含越界留边范围）。
     pub uv_rect: Rect,
-    /// 归一化图像中心 UV 坐标（`(0.5, 0.5)` 为原图正中心）。
     pub center_uv: Vec2,
-    /// 顺时针旋转弧度。
     pub rotation_rad: f32,
-    /// 水平镜像标记。
     pub flip_x: bool,
-    /// 垂直镜像标记。
     pub flip_y: bool,
-    /// 有效缩放倍率（相对 `Contain` 适配基准）。
     pub effective_zoom: f32,
-    /// 配套纹理控件应使用的对象拟合契约（恒为 [`unbound_widgets::ObjectFit::Fill`]）。
-    ///
-    /// `uv_rect` 已编码完整的等比 `Contain` 缩放与视口宽高比；若下游继续使用
-    /// `ObjectFit::Contain` 会叠加二次等比缩放，导致 `zoom < 1.0` 时画面错位与缩放失真。
     pub recommended_object_fit: unbound_widgets::ObjectFit,
-    /// 是否需要开启 GPU 透明边界采样（`IMAGE_FLAG_TRANSPARENT_BORDER`）。
-    ///
-    /// 当 `uv_rect` 任一边界超出 `[0.0, 1.0]`（例如 `zoom < 1.0` 或平移出画）时为 `true`，
-    /// 防止采样器 `ClampToEdge` 将边缘像素拉伸涂抹到留白区。
     pub transparent_border_uv: bool,
-    /// 未旋转图像 `[0, 1]` 有效内容映射到视口局部像素坐标系中的矩形。
     pub content_rect_in_viewport: Rect,
 }
 
 impl OrthoDualSourceProjection {
-    /// 判断当前投影是否存在超出 `[0.0, 1.0]` 纹理范围的留边区域。
     #[must_use]
     pub fn has_oob_margin(&self) -> bool {
         const EPS: f32 = 1e-4;
@@ -476,7 +395,6 @@ impl OrthoDualSourceProjection {
             || self.uv_rect.max().y > 1.0 + EPS
     }
 
-    /// 将正交双源 UV、透明边界与 `ObjectFit::Fill` 契约一次性写入 [`crate::ExternalTextureDesc`]。
     #[must_use]
     pub fn apply_to_external_texture(
         &self,
@@ -492,11 +410,6 @@ impl OrthoDualSourceProjection {
     }
 }
 
-/// 按规范正交视图逆矩阵求解任意缩放（含 `zoom <= 1.0` 留边）、旋转与镜像下的纹理采样投影。
-///
-/// - 当 `zoom < 1.0` 时，`uv_rect` 宽高大于 `1.0` 且以图像中心对称展开（不再错误回退 `None`）；
-/// - `center` 表示图像在视口内的屏幕空间平移偏移（像素/逻辑单位），经正交逆矩阵换算回图像局部偏移；
-/// - 保证双源 A/B 在同一视口坐标下共享一致的正交逆投影语义。
 #[must_use]
 pub fn compute_ortho_dual_source_uv(
     zoom: f32,
@@ -518,7 +431,6 @@ pub fn compute_ortho_dual_source_uv(
     let iw = image_size[0].max(1.0);
     let ih = image_size[1].max(1.0);
 
-    // 基准 Contain 缩放倍率，使 1.0x 严格等比完整适配视口。
     let fit_scale = (vw / iw).min(vh / ih).max(1e-6);
     let pixel_scale = (fit_scale * effective_zoom).max(1e-6);
 
@@ -527,14 +439,12 @@ pub fn compute_ortho_dual_source_uv(
     } else {
         Vec2::ZERO
     };
-    // 屏幕平移增量通过正交逆矩阵映射到图像局部像素空间。
     let local_shift = apply_ortho_view_inverse(safe_center, rot_deg, flip_x, flip_y);
     let center_uv = Vec2::new(
         0.5 - local_shift.x / (iw * pixel_scale),
         0.5 - local_shift.y / (ih * pixel_scale),
     );
 
-    // 视口在图像局部空间的覆盖跨度（未截断，zoom < 1.0 时跨度 > 1.0 表示合法留边）。
     let uv_w = vw / (iw * pixel_scale);
     let uv_h = vh / (ih * pixel_scale);
     let uv_rect = Rect::new(
@@ -590,7 +500,6 @@ mod tests {
         assert!((panes[1].zoom - 3.0).abs() < 1e-5);
         assert_eq!(panes[1].center, Vec2::new(12.0, -8.0));
 
-        // Alt 临时破锁：仅修改触发窗格 1。
         let touched = group.apply_input(
             1,
             StageCameraInput::ZoomBy { factor: 2.0 },
@@ -601,7 +510,6 @@ mod tests {
         assert!((panes[0].zoom - 6.0).abs() < 1e-5);
         assert!((panes[1].zoom - 3.0).abs() < 1e-5);
 
-        // 正常联动广播两窗格。
         let touched_all = group.apply_input(
             1,
             StageCameraInput::PanBy {
@@ -630,7 +538,6 @@ mod tests {
         let mut group = CameraSyncGroup::default();
         group.set_overview_detail(10, 20);
 
-        // 对全览窗格缩放应被忽略。
         let ignored = group.apply_input(
             10,
             StageCameraInput::ZoomBy { factor: 2.0 },
@@ -640,7 +547,6 @@ mod tests {
         assert!(ignored.is_empty());
         assert!((panes[0].zoom - 1.0).abs() < 1e-5);
 
-        // 拖动红框应反向平移细节窗格。
         let moved = group.apply_input(
             10,
             StageCameraInput::DragOverviewRedBox {
@@ -656,7 +562,6 @@ mod tests {
 
     #[test]
     fn ortho_dual_source_uv_supports_zoom_below_one_and_rotation() {
-        // 缩小至 0.5x 时，UV 矩形宽度应扩大为 2.0 且围绕 0.5 对称（含合法留边）。
         let proj = compute_ortho_dual_source_uv(
             0.5,
             Vec2::ZERO,
@@ -671,7 +576,6 @@ mod tests {
         assert!((proj.uv_rect.origin.x - (-0.5)).abs() < 1e-4);
         assert!((proj.uv_rect.origin.y - (-0.5)).abs() < 1e-4);
 
-        // 顺时针旋转 90° 后，屏幕向右平移应映射到图像局部向上平移。
         let rot_proj = compute_ortho_dual_source_uv(
             2.0,
             Vec2::new(160.0, 0.0),
@@ -699,7 +603,6 @@ mod tests {
         let image_size = [1600.0, 900.0];
         let pointer = Vec2::new(660.0, 210.0);
 
-        // 采样屏幕点映射到图像 UV 的辅助函数（与正交逆投影一致）。
         let sample_uv_at_pointer = |cam: &SyncedPaneCamera| -> Vec2 {
             let proj = compute_ortho_dual_source_uv(
                 cam.zoom,

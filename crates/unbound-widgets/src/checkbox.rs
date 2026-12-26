@@ -1,4 +1,3 @@
-//! 复选框（Checkbox）：带有勾选标记的方框控件。
 
 use accesskit::{Role, Toggled};
 use unbound_a11y::A11yNode;
@@ -12,52 +11,35 @@ use crate::primitive::{glyphs, instance, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 默认方框尺寸。对齐 WinUI `CheckBoxSize = 20`。
 pub const CHECKBOX_BOX: f32 = 20.0;
 
-/// 方框与标签之间的间距。WinUI 的方框列宽 20 + `CheckBoxPadding` 左边距 8。
 pub const CHECKBOX_GAP: f32 = 28.0;
 
-/// 勾选标记尺寸。对齐 WinUI `CheckBoxGlyphSize = 12`。
 pub const CHECKBOX_GLYPH: f32 = 12.0;
 
-/// 复选框标准高度。对齐 WinUI `CheckBoxHeight = 32`。
 pub const CHECKBOX_HEIGHT: f32 = 32.0;
 
-/// 复选框最小宽度。对齐 WinUI `CheckBoxMinWidth = 120`。
 pub const CHECKBOX_MIN_WIDTH: f32 = 120.0;
 
-/// 复选框的三种状态。
-///
-/// `Indeterminate` 表示“部分子节点已选中”：三态列表使用该状态，绝不能与“已选中”混淆。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CheckState {
-    /// 方框为空（未选中）。
     #[default]
     Unchecked,
-    /// 方框内带有勾选标记（已选中）。
     Checked,
-    /// 方框内带有短横线（半选/不确定）。
     Indeterminate,
 }
 
 impl CheckState {
-    /// 判断复选框是否处于完全选中状态。
     #[must_use]
     pub const fn is_checked(self) -> bool {
         matches!(self, Self::Checked)
     }
 
-    /// 判断复选框是否处于混合（半选）状态。
     #[must_use]
     pub const fn is_indeterminate(self) -> bool {
         matches!(self, Self::Indeterminate)
     }
 
-    /// 该状态映射到的 AccessKit `Toggled` 值。
-    ///
-    /// `Indeterminate` 必须作为 `Mixed` 传递给辅助技术，而非第二个“关闭”：
-    /// 屏幕阅读器需要播报三态值。
     #[must_use]
     pub const fn toggled(self) -> Toggled {
         match self {
@@ -68,35 +50,22 @@ impl CheckState {
     }
 }
 
-/// 复选框绘制使用的颜色槽位。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CheckboxTokens {
-    /// 未选中时的方框填充色。
     pub box_empty: Token,
-    /// 悬停时的方框填充色。
     pub box_hover: Token,
-    /// 选中时的方框填充色。
     pub box_checked: Token,
-    /// 禁用时的方框填充色。
     pub box_disabled: Token,
-    /// 未选中方框的边框色。
     pub border: Token,
-    /// 禁用状态方框的边框色。
     pub border_disabled: Token,
-    /// 勾选标记颜色。
     pub mark: Token,
-    /// 禁用状态下的勾选标记颜色。
     pub mark_disabled: Token,
-    /// 标签文字颜色。
     pub label: Token,
-    /// 禁用状态下的标签文字颜色。
     pub label_disabled: Token,
-    /// 键盘焦点环颜色。
     pub focus_ring: Token,
 }
 
 impl CheckboxTokens {
-    /// 标准配色方案。
     #[must_use]
     pub fn standard() -> Self {
         Self {
@@ -115,29 +84,19 @@ impl CheckboxTokens {
     }
 }
 
-/// 复选框的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CheckboxDesc {
-    /// 复选框所占的行矩形。
     pub rect: Rect,
-    /// 无障碍标签。
     pub label: String,
-    /// 方框状态。
     pub state: CheckState,
-    /// 方框尺寸。
     pub box_size: f32,
-    /// 方框与标签之间的距离。
     pub gap: f32,
-    /// 绘制顺序键。
     pub z: u16,
-    /// 是否处于禁用状态（置灰且不响应点击与聚焦）。
     pub disabled: bool,
-    /// 控件级稀疏样式覆写补丁（最高优先级）。
     pub style_patch: crate::style_patch::StylePatch,
 }
 
 impl CheckboxDesc {
-    /// 使用默认度量的复选框。
     #[must_use]
     pub fn new(rect: Rect, label: impl Into<String>) -> Self {
         Self {
@@ -152,16 +111,12 @@ impl CheckboxDesc {
         }
     }
 
-    /// 设置控件级稀疏样式覆写补丁。
     #[must_use]
     pub const fn with_style_patch(mut self, patch: crate::style_patch::StylePatch) -> Self {
         self.style_patch = patch;
         self
     }
 
-    /// 设置二态选中状态。
-    ///
-    /// 保留为布尔快捷方法以兼容既有调用方；三态调用方请使用 [`Self::with_state`]。
     #[must_use]
     pub fn with_checked(mut self, checked: bool) -> Self {
         self.state = if checked {
@@ -172,21 +127,18 @@ impl CheckboxDesc {
         self
     }
 
-    /// 显式设置三态位置。
     #[must_use]
     pub fn with_state(mut self, state: CheckState) -> Self {
         self.state = state;
         self
     }
 
-    /// 设置复选框禁用状态（置灰并忽略交互命中）。
     #[must_use]
     pub const fn with_disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 方框矩形：在行内左对齐且垂直居中。
     #[must_use]
     pub fn box_rect(&self) -> Rect {
         Rect::new(
@@ -197,7 +149,6 @@ impl CheckboxDesc {
         )
     }
 
-    /// 标签矩形。
     #[must_use]
     pub fn label_rect(&self) -> Rect {
         Rect::new(
@@ -209,10 +160,6 @@ impl CheckboxDesc {
     }
 }
 
-/// 发射复选框：包含方框、勾选标记、标签与焦点环。
-///
-/// 保留 `mark` 参数以维持源码兼容性；标记现由 [`CheckboxDesc::state`]
-/// 直接绘制为矢量图元，因此会忽略该字形串。
 #[must_use]
 pub fn emit_checkbox(
     node: u64,
@@ -225,7 +172,6 @@ pub fn emit_checkbox(
     emit_checkbox_with_defaults(node, desc, state, mark, label, tokens, None)
 }
 
-/// 发射复选框并应用 4 级确定性样式优先级（局部 `StylePatch` > 应用级默认表 > Fluent 常量）。
 #[must_use]
 pub fn emit_checkbox_with_defaults(
     node: u64,
@@ -304,8 +250,6 @@ pub fn emit_checkbox_with_defaults(
         z,
     ));
 
-    // 标记使用几何图元而非字形：即使字体不含 `✓` 也能正确绘制复选框，
-    // 且描边粗细会随方框尺寸等比缩放。
     let mark = if disabled {
         tokens.mark_disabled
     } else {
@@ -323,8 +267,6 @@ pub fn emit_checkbox_with_defaults(
         tokens.label
     };
     glyphs(label, label_color, z, &mut primitives, &mut payloads);
-
-    // 声明式键盘焦点视觉由统一 Focus Adorner Pass 在顶层绘制双层焦点框。
 
     let hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), desc.rect)
@@ -358,7 +300,6 @@ pub fn emit_checkbox_with_defaults(
     out
 }
 
-/// 构成勾选标记的两段二次曲线。
 fn check_mark(
     box_rect: Rect,
     color: Token,
@@ -370,7 +311,6 @@ fn check_mark(
     let y = box_rect.origin.y;
     let w = box_rect.size.x;
     let h = box_rect.size.y;
-    // 两臂采用等宽 1.5px 抗锯齿描边，避免左粗右细与 45° 斜线断续像素点。
     const CHECK_STROKE_WIDTH: f32 = 1.5;
     let start = [x + w * 0.24, y + h * 0.52];
     let elbow = [x + w * 0.42, y + h * 0.70];
@@ -401,7 +341,6 @@ fn check_mark(
     );
 }
 
-/// 单段二次曲线描边，打包进带描边半宽边距的局部包围盒。
 fn curve_stroke(
     points: [[f32; 2]; 3],
     width: f32,
@@ -446,7 +385,6 @@ fn curve_stroke(
     primitives.push(primitive);
 }
 
-/// 圆角短横线，用于表示半选（混合）状态。
 fn indeterminate_dash(
     box_rect: Rect,
     color: Token,
@@ -473,7 +411,6 @@ fn indeterminate_dash(
 }
 
 impl CheckboxDesc {
-    /// 混合状态的无障碍语义值。
     #[must_use]
     pub const fn toggled(&self) -> Toggled {
         self.state.toggled()

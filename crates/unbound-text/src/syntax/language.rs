@@ -1,9 +1,5 @@
-//! 语法高亮语言标识（52 种语言）与标签/扩展名解析。
-
-/// 纯 Rust 增量语法高亮引擎支持的 52 种语言。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SyntaxLanguage {
-    // 1. C-Family / Brace (15)
     Rust,
     C,
     Cpp,
@@ -19,12 +15,10 @@ pub enum SyntaxLanguage {
     Scala,
     ObjC,
     Php,
-    // 2. Shader / GPU (4)
     Hlsl,
     Glsl,
     Wgsl,
     Msl,
-    // 3. Hash-Comment / Script (13)
     Python,
     Shell,
     PowerShell,
@@ -38,36 +32,30 @@ pub enum SyntaxLanguage {
     CMake,
     Toml,
     Yaml,
-    // 4. Dash/Semicolon / Functional / DB (6)
     Sql,
     Lua,
     Haskell,
     Assembly,
     SpirvAsm,
     Batch,
-    // 5. Markup / Style (5)
     Html,
     Xml,
     Css,
     LaTeX,
     Markdown,
-    // 6. Data / IDL / Config (4)
     Json,
     Ini,
     Proto,
     GraphQl,
-    // 7. Structured Text / Logs (4)
     Diff,
     Log,
     Csv,
     Hex,
-    // 8. Fallback (1)
     #[default]
     PlainText,
 }
 
 impl SyntaxLanguage {
-    /// 全部 52 种已注册语言列表（稳定顺序，便于遍历测试与下拉选择）。
     pub const ALL: [Self; 52] = [
         Self::Rust,
         Self::C,
@@ -123,11 +111,9 @@ impl SyntaxLanguage {
         Self::PlainText,
     ];
 
-    /// 根据 Markdown 围栏语言标签或语言别名解析 [`SyntaxLanguage`]（大小写不敏感）。
     #[must_use]
     pub fn from_tag(tag: &str) -> Self {
         let trimmed = tag.trim();
-        // 支持形如 "rust,ignore" 或 "ts title=foo" 的 Markdown info string，只取首段语言标识。
         let token = trimmed
             .split(|c: char| c.is_ascii_whitespace() || c == ',' || c == '{')
             .next()
@@ -188,7 +174,6 @@ impl SyntaxLanguage {
         }
     }
 
-    /// 根据文件扩展名（可带或不带前导 `.`）或特殊文件名（`Dockerfile`/`Makefile`）解析语言。
     #[must_use]
     pub fn from_extension(ext: &str) -> Self {
         let cleaned = ext.trim().trim_start_matches('.');
@@ -198,7 +183,6 @@ impl SyntaxLanguage {
         Self::from_tag(cleaned)
     }
 
-    /// 返回适合界面徽章展示的规范英文语言名称。
     #[must_use]
     pub const fn display_name(&self) -> &'static str {
         match self {

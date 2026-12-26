@@ -1,16 +1,3 @@
-//! 透明预乘窗口 sRGB-Premul Resolve、浅色字重镜像与亚克力明暗分流回归测试（#1831）。
-//!
-//! 覆盖 4 项核心契约：
-//! 1. 条件化启用判定：`clear_alpha < 1.0 && composite_alpha == PreMultiplied` 才启用 Resolve Pass，
-//!    不透明窗口及无 `PRE_MULTIPLIED` 支持平台自动零开销绕过；
-//! 2. `B8G8R8A8_SRGB` 与回退 `R8G8B8A8_SRGB` 两种格式均正确执行 sRGB 预乘 Resolve：
-//!    - `a == 1.0` 像素严格位恒等；
-//!    - 浅色白色半透明薄纱在浅色云母底（`0.94`）上 DWM 合成严格不溢出截断为 `#FFFFFF`；
-//! 3. `uber.frag` 与 `exploded_uber.frag` 的 `glyph_alpha` 逐行镜像一致：
-//!    深色 `light_text` 冻结 `pow(c, 1.05)`，浅底深字 `!light_text` 恢复 `#460` 基线 `c + 0.55 * c * (1.0 - c)`；
-//! 4. `backdrop.frag` 按 `luma(tint_srgb) > 0.5` 明暗分流：
-//!    深色 `translucent_alpha` 校准为 `0.32..0.84`（#2316 / #2317），浅色下限保持 `0.44`。
-
 use ash::vk;
 use std::sync::Arc;
 use unbound_gpu::atlas::{ATLAS_LAYERS, AtlasKind, AtlasSet, AtlasUpload};
@@ -91,8 +78,6 @@ fn build_scene<'a>(
     )
 }
 
-/// 离屏测试颜色目标，用于以任意交换链格式（`B8G8R8A8_SRGB` / `R8G8B8A8_SRGB`）
-/// 驱动 `render_to_view_with_format_and_composite_alpha` 并回读精确字节。
 struct ExternalTestTarget {
     image: vk::Image,
     memory: vk::DeviceMemory,
@@ -281,7 +266,6 @@ impl ExternalTestTarget {
             device.destroy_buffer(buf, None);
             device.free_memory(mem, None);
 
-            // 统一转为 RGBA 字节序，便于同时断言 `B8G8R8A8_SRGB` 与 `R8G8B8A8_SRGB`。
             if self.format == vk::Format::B8G8R8A8_SRGB {
                 let mut rgba = raw;
                 for px in rgba.chunks_exact_mut(4) {
@@ -322,17 +306,14 @@ fn resolve_predicate_enables_only_for_transparent_premultiplied_windows() {
         CompositeAlphaMode::PreMultiplied,
         true
     ));
-    // 不透明窗口零开销绕过。
     assert!(!should_enable_srgb_premul_resolve(
         1.0,
         CompositeAlphaMode::PreMultiplied,
         true
     ));
-    // 不支持 PRE_MULTIPLIED 的平台（协商回退至 Opaque）零开销绕过。
     let unsupported = CompositeAlphaMode::PreMultiplied.resolve(false);
     assert_eq!(unsupported, CompositeAlphaMode::Opaque);
     assert!(!should_enable_srgb_premul_resolve(0.0, unsupported, true));
-    // 设备不支持 independentBlend 时安全降级绕过，避免多附件独立混合状态校验违规。
     assert!(!should_enable_srgb_premul_resolve(
         0.0,
         CompositeAlphaMode::PreMultiplied,
@@ -357,9 +338,7 @@ fn srgb_premul_resolve_prevents_light_mica_overflow_and_is_identity_for_opaque_p
     let mut renderer = Renderer::new(gpu, width, height).expect("renderer");
 
     let mut theme = vec![[0u16; 4]; 512];
-    // 令牌 1：模拟浅色云母上的卡片白色半透明薄纱（sRGB #FFFFFF, alpha = 128/255 ≈ 0.502）。
     theme[1] = Color::from_srgb8(255, 255, 255, 128).to_rgba16f();
-    // 令牌 2：完全不透明（a == 1.0）的中灰彩色矩形，验证恒等不变量。
     theme[2] = Color::from_srgb8(120, 180, 210, 255).to_rgba16f();
     renderer.write_theme(&theme).expect("write theme");
 
@@ -408,9 +387,6 @@ fn srgb_premul_resolve_prevents_light_mica_overflow_and_is_identity_for_opaque_p
             .expect("render opaque");
         let rgba_opaque = target_opaque.readback_rgba(&renderer.gpu);
 
-        // 1. 浅色白色半透明薄纱区域（x=18, y=32）：
-        // 未 Resolve 的 Opaque 输出经硬件 sRGB 编码膨胀至 ~188，在 0.94 云母上会溢出到 1.205 -> #FFFFFF；
-        // Resolve 后应精确落回 sRGB 预乘字节 ~128，在 0.94 云母上合成 ~0.970 < 1.0 绝不截断为纯白。
         let veil_premul = pixel_at(&rgba_premul, width, 18, 32);
         let veil_opaque = pixel_at(&rgba_opaque, width, 18, 32);
         assert!(
@@ -431,7 +407,6 @@ fn srgb_premul_resolve_prevents_light_mica_overflow_and_is_identity_for_opaque_p
             "format={format:?}: resolved white veil on light Mica (0.94) must not overflow to #FFFFFF, got {dwm_on_light_mica}"
         );
 
-        // 2. 不透明像素区域（x=50, y=32，a == 1.0）：严格位恒等。
         let solid_premul = pixel_at(&rgba_premul, width, 50, 32);
         let solid_opaque = pixel_at(&rgba_opaque, width, 50, 32);
         assert_eq!(
@@ -440,7 +415,6 @@ fn srgb_premul_resolve_prevents_light_mica_overflow_and_is_identity_for_opaque_p
         );
         assert_eq!(solid_premul, [120, 180, 210, 255]);
 
-        // 3. 完全透明背景区域（x=80, y=32，a == 0.0）：保持全零。
         assert_eq!(pixel_at(&rgba_premul, width, 80, 32), [0, 0, 0, 0]);
 
         target_premul.destroy(&renderer.gpu);
@@ -487,8 +461,6 @@ fn backdrop_translucent_alpha_splits_by_tint_luma_preserving_dark_floor_and_rela
 
     let transforms = [GpuTransform::IDENTITY];
 
-    // 深色瞬态亚克力（luma(tint_srgb) <= 0.5）：
-    // tint_op(0.16) + lum_op(0.52) * 0.25 = 0.29，应严格钳位至深色下限 0.32（~82/255），守住 ADR-0127（#2316 / #2317 修订）。
     let dark_bd = [BackdropRequest {
         rect: [16.0, 16.0, 96.0, 96.0],
         corner_radii: [0.0; 4],
@@ -512,8 +484,6 @@ fn backdrop_translucent_alpha_splits_by_tint_luma_preserving_dark_floor_and_rela
         "dark backdrop translucent_alpha must stay clamped at 0.32 (~82/255), got {dark_alpha}"
     );
 
-    // 浅色瞬态亚克力（luma(tint_srgb) > 0.5）：
-    // 相同 tint_op(0.16) + lum_op(0.52) * 0.25 = 0.29，应放宽至浅色下限 0.44（~112/255）。
     let light_bd = [BackdropRequest {
         rect: [16.0, 16.0, 96.0, 96.0],
         corner_radii: [0.0; 4],
@@ -600,7 +570,6 @@ fn glyph_alpha_baseline(c: f32, light_text: bool) -> f32 {
     }
 }
 
-/// 在 R8 图集第 0 页上传若干均匀覆盖率块，返回每个覆盖率对应的 `GpuPayload`（UV 落在块中心，避免双线性采样渗色）。
 fn install_coverage_atlas(renderer: &mut Renderer, coverages: &[u8]) -> Vec<GpuPayload> {
     let atlases = Arc::new(AtlasSet::new(&renderer.gpu, ATLAS_LAYERS).expect("atlas set"));
     let tile = 16u32;
@@ -648,7 +617,6 @@ fn glyph_weight_mrt_linear_resolve_matches_winui3_reference_across_full_matrix_i
     let height = 96u32;
     let mut renderer = Renderer::new(gpu, width, height).expect("renderer");
 
-    // 覆盖率梯度 c ∈ [0.1, 0.9]（量化至 R8 精确字节，确保参考公式与硬件采样一致）。
     let cov_bytes: [u8; 6] = [26, 51, 77, 128, 179, 230];
     let payloads = install_coverage_atlas(&mut renderer, &cov_bytes);
 
@@ -684,11 +652,9 @@ fn glyph_weight_mrt_linear_resolve_matches_winui3_reference_across_full_matrix_i
         let target = ExternalTestTarget::new(&renderer.gpu, width, height, format);
         for tc in &cases {
             let mut theme = vec![[0u16; 4]; 512];
-            // Token::SURFACE：名义背板参考色（由 Renderer::surface_color 自动传入 Resolve PushConstants）。
             theme[surface_slot] =
                 Color::from_srgb8(tc.mica_srgb8[0], tc.mica_srgb8[1], tc.mica_srgb8[2], 255)
                     .to_rgba16f();
-            // 令牌 10：半透明 CARD_BG。
             theme[10] = Color::from_srgb8(
                 tc.card_srgba8[0],
                 tc.card_srgba8[1],
@@ -696,23 +662,17 @@ fn glyph_weight_mrt_linear_resolve_matches_winui3_reference_across_full_matrix_i
                 tc.card_srgba8[3],
             )
             .to_rgba16f();
-            // 令牌 11：不透明底板（与名义云母同色，a = 1.0）。
             theme[11] =
                 Color::from_srgb8(tc.mica_srgb8[0], tc.mica_srgb8[1], tc.mica_srgb8[2], 255)
                     .to_rgba16f();
-            // 令牌 12：文字颜色。
             theme[12] =
                 Color::from_srgb8(tc.text_srgb8[0], tc.text_srgb8[1], tc.text_srgb8[2], 255)
                     .to_rgba16f();
             renderer.write_theme(&theme).expect("write theme");
             renderer.set_clear_alpha(0.0);
 
-            // 3 行：Row 0 纯云母（dst_a = 0），Row 1 半透明 CARD_BG，Row 2 不透明底板（dst_a = 1.0）。
-            // 每行 6 列对应 cov_bytes[0..6]，每格 28x28，另在 Row 1 右侧留一格纯 CARD_BG 用于验证背景基线。
             let mut prims = Vec::new();
-            // Row 1 背景卡片：覆盖 y ∈ [32, 60]
             prims.push(make_rect(0.0, 32.0, width as f32, 28.0, 10, 5));
-            // Row 2 不透明底板：覆盖 y ∈ [64, 92]
             prims.push(make_rect(0.0, 64.0, width as f32, 28.0, 11, 5));
 
             for col in 0..cov_bytes.len() {
@@ -751,7 +711,6 @@ fn glyph_weight_mrt_linear_resolve_matches_winui3_reference_across_full_matrix_i
             let text_srgb = f32::from(tc.text_srgb8[0]) / 255.0;
             let text_lin = srgb_to_linear_scalar(text_srgb);
 
-            // 验证 Row 1 右侧纯 CARD_BG（w == 0）保持 ADR-0128 sRGB-Premul 零回归。
             let card_px = pixel_at(&rgba, width, 180, 46);
             assert!(
                 card_px[0] <= card_px[3] && card_px[1] <= card_px[3] && card_px[2] <= card_px[3],
@@ -768,7 +727,6 @@ fn glyph_weight_mrt_linear_resolve_matches_winui3_reference_across_full_matrix_i
                 tc.name
             );
 
-            // 校验三类表面 × 6 档覆盖率全矩阵（相对 WinUI 3 线性参考归一化墨量误差 < 2%）。
             let card_lin = srgb_to_linear_scalar(card_bg_dwm);
             let rows: [(&str, u32, f32, f32); 3] = [
                 ("pure_mica", 14, mica_srgb, mica_lin),
@@ -779,7 +737,6 @@ fn glyph_weight_mrt_linear_resolve_matches_winui3_reference_across_full_matrix_i
                 let denom = (text_srgb - bg_srgb).abs().max(1e-4);
                 for (col, &cov_u8) in cov_bytes.iter().enumerate() {
                     let px = pixel_at(&rgba, width, (col as u32) * 28 + 14, py);
-                    // 合法预乘不变量：0 <= rgb_sw[i] <= a_sw <= 255。
                     assert!(
                         px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3],
                         "format={format:?} theme={} row={row_name} cov={cov_u8}: invalid premul {px:?}",
@@ -822,15 +779,11 @@ fn glyph_weight_attenuates_under_overlapping_card_and_acrylic_backdrop() {
 
     let mut theme = vec![[0u16; 4]; 512];
     theme[surface_slot] = Color::from_srgb8(0x20, 0x20, 0x20, 255).to_rgba16f();
-    // 令牌 10：半透明深色卡片覆盖层（a = 128/255 ≈ 0.502）。
     theme[10] = Color::from_srgb8(40, 40, 40, 128).to_rgba16f();
-    // 令牌 12：白字。
     theme[12] = Color::from_srgb8(255, 255, 255, 255).to_rgba16f();
     renderer.write_theme(&theme).expect("write theme");
     renderer.set_clear_alpha(0.0);
 
-    // 左侧（x ∈ [8, 40]）：底层白字（z=10）被上层半透明卡片（z=20）覆盖，验证 Z 序衰减。
-    // 右侧（x ∈ [64, 112]）：底层白字（z=10）被亚克力 BackdropRequest 覆盖，验证 backdrop_erase 清零权重。
     let prims = [
         make_glyph(8.0, 12.0, 32.0, 40.0, 12, 0, 10),
         make_rect(4.0, 8.0, 44.0, 48.0, 10, 20),
@@ -875,7 +828,6 @@ fn glyph_weight_attenuates_under_overlapping_card_and_acrylic_backdrop() {
         .expect("render overlapping z-order");
     let rgba = target.readback_rgba(&renderer.gpu);
 
-    // 1. 卡片覆盖区域：有效预乘且无异常亮晕（显著低于纯白字直接输出）。
     let card_over_glyph = pixel_at(&rgba, width, 24, 32);
     assert!(
         card_over_glyph[0] <= card_over_glyph[3]
@@ -888,7 +840,6 @@ fn glyph_weight_attenuates_under_overlapping_card_and_acrylic_backdrop() {
         "card over glyph should attenuate glyph weight without bright halo, got {card_over_glyph:?}"
     );
 
-    // 2. 亚克力覆盖区域：底层字形权重经 backdrop_erase 清除，输出合法预乘且平滑落在深色亚克力区间。
     let acrylic_over_glyph = pixel_at(&rgba, width, 88, 32);
     assert!(
         acrylic_over_glyph[0] <= acrylic_over_glyph[3]
@@ -1065,13 +1016,11 @@ fn dual_theme_lut_converges_mica_and_opaque_surface_paths_across_formats_and_the
                 .write_opaque_theme(&opaque)
                 .expect("write opaque lut");
 
-            // 左侧图元置位 OPAQUE_SURFACE（应命中副 LUT），右侧不置位（应命中主 LUT）。
             let prims = [
                 make_rect_with_flags(4.0, 4.0, 40.0, 40.0, 10, 10, PrimFlags::OPAQUE_SURFACE),
                 make_rect_with_flags(52.0, 4.0, 40.0, 40.0, 10, 10, PrimFlags::EMPTY),
             ];
 
-            // 1. 不透明窗口（clear_alpha == 1.0）：副 LUT 通道严格保持为 0。
             renderer.set_clear_alpha(1.0);
             generation += 1;
             let scene_opaque_win = build_scene(width, height, &prims, &transforms, &[], generation);
@@ -1093,7 +1042,6 @@ fn dual_theme_lut_converges_mica_and_opaque_surface_paths_across_formats_and_the
                 "opaque window must keep scratch_bda2 == 0"
             );
 
-            // 2. 透明窗口但外部合成模式为 Opaque：同样严格保持 scratch_bda2 == 0。
             renderer.set_clear_alpha(0.0);
             generation += 1;
             let scene_non_premul = build_scene(width, height, &prims, &transforms, &[], generation);
@@ -1115,7 +1063,6 @@ fn dual_theme_lut_converges_mica_and_opaque_surface_paths_across_formats_and_the
                 "non-premultiplied composite mode must keep scratch_bda2 == 0"
             );
 
-            // 3. 透明预乘窗口：两侧同帧各自命中对应 LUT。
             generation += 1;
             let scene_dual = build_scene(width, height, &prims, &transforms, &[], generation);
             renderer
@@ -1144,7 +1091,6 @@ fn dual_theme_lut_converges_mica_and_opaque_surface_paths_across_formats_and_the
                 case.name
             );
 
-            // 4. 清除副 LUT 后自动回退主 LUT，且地址归零。
             renderer.clear_opaque_theme_lut();
             assert_eq!(renderer.opaque_theme_lut_address_for_slot(0), 0);
             generation += 1;

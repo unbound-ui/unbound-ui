@@ -1,13 +1,3 @@
-//! 统一事件传播与冒泡回归测试：
-//! - 离散指针事件沿 `UiWorld` 逻辑父链冒泡与 `Propagation::Stop` 截断
-//! - 内置有状态控件消费 `PointerDown` 后自动阻止继续冒泡
-//! - Portal / 模态边界阻断事件渗透至背景页面
-//! - 高 `z_index` 的普通容器不再被误判为浮层边界
-//! - 多部件控件的合成子命中键经归属表接回逻辑父链
-//! - 键盘焦点链优先于 `OverlayManager::handle_escape` 冒泡，并通过 `ctx.event_target()` 暴露当前祖先
-//! - `Inspector` 对指针 / 键盘 / 滚轮事件统一记录轨迹
-//! - 标题栏冒泡兜底产出 `WindowCommand`，且可被应用层拦截、被浮层隔离
-
 use unbound_abi::{Dim, RawNodeDesc};
 use unbound_app::{
     AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, Modifiers,
@@ -31,8 +21,6 @@ const PORTAL_INPUT: u64 = 202;
 const SUB_WIDGET: u64 = 300;
 const SUB_HIT: u64 = SUB_WIDGET ^ (1 << 63);
 
-/// 发射一条与自身位置重叠、但使用合成键的子命中区域，模拟分页项 / 表格行 /
-/// 滚动条滑块等多部件控件的 `sub_hits`。这类键不在世界树中，必须靠归属表接回父链。
 #[derive(Clone, Debug)]
 struct SubHitWidget;
 
@@ -71,7 +59,6 @@ struct BubbleProbe {
     stop_at_inner_click: bool,
     stop_escape_in_input: bool,
     show_portal: bool,
-    /// 是否把浮层根声明为事件边界；为 false 时仅抬高 `z_index`。
     portal_is_boundary: bool,
     show_sub_hit: bool,
     clicks: Vec<u64>,
@@ -141,8 +128,6 @@ impl Application for BubbleApp {
                         .height(Dim::px(200.0))
                         .padding(unbound_abi::Edges::all(16.0)),
                     |card| {
-                        // 复选框是有状态控件，其 `reduce` 消费 PointerDown 并返回 `true`，
-                        // 运行时据此判定 `Propagation::Stop`，截断向祖先的继续冒泡。
                         card.checkbox(INNER_BTN, CheckboxDesc::labeled("Inner", false));
                     },
                 );
@@ -198,17 +183,14 @@ fn click_bubbles_along_logical_parents_and_respects_stop() {
     let mut rt = AppRuntime::new(BubbleApp, Vec2::new(600.0, 400.0));
     rt.frame(0.0);
 
-    // 1. 允许冒泡：点击内部按钮后，Click 依次经过 INNER_BTN -> CARD -> BG_PAGE。
     let btn_pos = Vec2::new(32.0, 32.0);
     rt.pointer_move(btn_pos);
     rt.pointer_down(btn_pos, PointerButton::Left);
     rt.pointer_up(btn_pos, PointerButton::Left);
     assert_eq!(rt.state().clicks, vec![INNER_BTN, CARD, BG_PAGE]);
 
-    // 内置 ButtonDesc 消费了 PointerDown，因此 PointerDown 不会冒泡到外层卡片。
     assert_eq!(rt.state().pointer_downs, vec![Some(INNER_BTN)]);
 
-    // 2. 开启 Stop：点击内部按钮后仅触发 INNER_BTN，外层 CARD 与 BG_PAGE 不会收到。
     rt.state_mut().clicks.clear();
     rt.state_mut().pointer_downs.clear();
     rt.state_mut().stop_at_inner_click = true;
@@ -230,7 +212,6 @@ fn portal_boundary_blocks_bubbling_to_background_page() {
     rt.pointer_down(pos, PointerButton::Left);
     rt.pointer_up(pos, PointerButton::Left);
 
-    // 浮层内按钮未显式 Stop 时，最多冒泡至 PORTAL_PANEL -> PORTAL_ROOT，绝不渗透到 BG_PAGE。
     assert_eq!(
         rt.state().clicks,
         vec![PORTAL_INPUT, PORTAL_PANEL, PORTAL_ROOT]
@@ -247,8 +228,6 @@ fn portal_boundary_blocks_bubbling_to_background_page() {
 fn high_z_container_without_portal_flag_does_not_block_bubbling() {
     let mut rt = AppRuntime::new(BubbleApp, Vec2::new(600.0, 400.0));
     rt.state_mut().show_portal = true;
-    // 只把绘制层级抬到 1200，不声明浮层根：事件边界与 z_index 解耦后，
-    // 冒泡必须继续抵达背景页面，而不是被魔数阈值提前截断。
     rt.invalidate();
     rt.frame(0.0);
 
@@ -318,16 +297,13 @@ fn key_bubbles_before_overlay_escape_and_exposes_event_target() {
         escape_policy: unbound_input::EscapePolicy::Dismiss,
         blur_on_dismiss: true,
     });
-    // 当前浮层条目只安装焦点陷阱、不自动移动焦点，显式聚焦模态内的输入节点。
     rt.focus_node(Some(PORTAL_INPUT));
     assert_eq!(rt.context().focused_raw(), Some(PORTAL_INPUT));
 
-    // 1. 聚焦子控件消费 Escape 并返回 Stop：覆盖层保持打开，且不向父级继续冒泡。
     rt.key(AppKey::Escape, true, Modifiers::default());
     assert_eq!(rt.state().keys, vec![(Some(PORTAL_INPUT), AppKey::Escape)]);
     assert!(rt.overlays_mut().stack().contains(PORTAL_ROOT));
 
-    // 2. 子控件不再拦截 Escape：沿逻辑父链冒泡并最终由 OverlayManager 关闭浮层。
     rt.state_mut().keys.clear();
     rt.state_mut().stop_escape_in_input = false;
     rt.key(AppKey::Escape, true, Modifiers::default());
@@ -348,7 +324,6 @@ fn inspector_records_event_trace_when_enabled() {
     rt.state_mut().stop_at_inner_click = true;
     rt.frame(0.0);
 
-    // 按 F12 开启 Inspector。
     rt.key(AppKey::F(12), true, Modifiers::default());
     let btn_pos = Vec2::new(32.0, 32.0);
     rt.pointer_move(btn_pos);
@@ -376,10 +351,6 @@ fn inspector_traces_key_and_wheel_after_unified_dispatch() {
     assert_eq!(rt.last_event_trace().map(|t| t.kind), Some("Wheel"));
 }
 
-// ============================================================================
-// 标题栏冒泡兜底、WindowCommand 与关闭拦截回归测试
-// ============================================================================
-
 const TB_BADGE: u64 = 900_001;
 const TB_INPUT: u64 = 900_002;
 const TB_ACTION_BTN: u64 = 900_003;
@@ -390,7 +361,6 @@ const TB_SECOND_CLOSE: u64 = 900_103;
 const TB_MODAL_ROOT: u64 = 900_200;
 const TB_MODAL_SHIELD: u64 = 900_201;
 
-/// 铺满视口的模态遮挡层：只发射一整块命中区，用于验证浮层边界阻断标题栏命令。
 #[derive(Clone, Debug)]
 struct ModalShield;
 
@@ -419,7 +389,6 @@ impl UiWidget for ModalShield {
     }
 }
 
-/// 标题栏交互探针：同时承载视图开关与「应用层是否拦到事件」的观测结果。
 #[derive(Default)]
 struct TitleBarProbe {
     block_close: bool,
@@ -455,7 +424,6 @@ impl Application for TitleBarBubbleApp {
         event: AppEvent,
         _ctx: &mut AppContext,
     ) -> EventOutcome {
-        // 只有应用层返回 `Propagation::Stop` 才能阻止运行时把默认窗口命令压入队列。
         if let AppEvent::Click { node, .. } = event {
             if node == TITLE_BAR_CLOSE_ID && state.block_close {
                 state.close_blocked = true;
@@ -477,7 +445,6 @@ impl Application for TitleBarBubbleApp {
                 TitleBarDesc::new("Bubble Title"),
                 TitleBarSlots::default()
                     .left(|left| {
-                        // 纯展示徽章不发射命中区，也不消费按压：点击它必须冒泡到根容器。
                         left.badge(TB_BADGE, BadgeDesc::label("Online"));
                     })
                     .center(|center| {
@@ -488,7 +455,6 @@ impl Application for TitleBarBubbleApp {
                     }),
             );
             if two_title_bars {
-                // 第二个标题栏使用独立的根键与三个独立控制按钮键，验证多实例键空间隔离。
                 col.title_bar_with(
                     TitleBarDesc::new("Second Bar")
                         .id(TB_SECOND_ROOT)
@@ -521,7 +487,6 @@ impl Application for TitleBarBubbleApp {
     }
 }
 
-/// 标题栏内不被任何交互控件覆盖的空白点：位于左侧插槽尾端与中间插槽之间。
 fn title_bar_blank_point(rt: &AppRuntime<TitleBarBubbleApp>) -> Vec2 {
     let badge_right = rt
         .widget_rect(TB_BADGE)
@@ -551,13 +516,11 @@ fn title_bar_blank_and_badge_bubble_into_drag_and_double_click_toggles_maximize(
     let mut rt = new_title_bar_runtime();
     let blank = title_bar_blank_point(&rt);
 
-    // 1. 空白处单击：按下瞬间即产出 StartDrag，供窗口立即进入系统拖拽。
     rt.pointer_down(blank, PointerButton::Left);
     assert_eq!(rt.drain_window_commands(), vec![WindowCommand::StartDrag]);
     rt.pointer_up(blank, PointerButton::Left);
     let _ = rt.drain_window_commands();
 
-    // 2. 纯展示徽章不发射命中区也不消费按压，事件冒泡至标题栏根容器，同样是 StartDrag。
     let badge_point = rt
         .widget_rect(TB_BADGE)
         .expect("badge must be mounted")
@@ -568,7 +531,6 @@ fn title_bar_blank_and_badge_bubble_into_drag_and_double_click_toggles_maximize(
     rt.pointer_up(badge_point, PointerButton::Left);
     let _ = rt.drain_window_commands();
 
-    // 3. 双击空白处：第二次按下的 click_count 为 2，产出 ToggleMaximize 而非拖拽。
     rt.frame(0.05);
     rt.pointer_down(blank, PointerButton::Left);
     let _ = rt.drain_window_commands();
@@ -627,7 +589,6 @@ fn title_bar_close_requires_press_and_release_on_the_same_button() {
         "pressing on blank title bar space and releasing on the close button must never close the window"
     );
 
-    // 反向同样成立：在关闭按钮上按下、滑出后松手属于“反悔”，不得关闭。
     rt.pointer_down(close_point, PointerButton::Left);
     let _ = rt.drain_window_commands();
     rt.pointer_up(blank, PointerButton::Left);
@@ -684,12 +645,10 @@ fn modal_overlay_blocks_caption_buttons_from_responding() {
         .expect("minimize button must be mounted")
         .center();
 
-    // 基线：无遮挡时点击最小化按钮产出 Minimize。
     rt.pointer_down(minimize_point, PointerButton::Left);
     rt.pointer_up(minimize_point, PointerButton::Left);
     assert_eq!(rt.drain_window_commands(), vec![WindowCommand::Minimize]);
 
-    // 打开铺满视口的浮层后，事件在浮层边界截断，绝不穿透到标题栏。
     rt.state_mut().show_modal = true;
     rt.invalidate();
     rt.frame(0.016);
@@ -708,7 +667,6 @@ fn multiple_title_bars_hit_independently_and_route_custom_close_keys() {
     rt.invalidate();
     rt.frame(0.016);
 
-    // 第二个标题栏的关闭按钮使用自定义键，Click 精确路由到应用拦截逻辑。
     let second_close_point = rt
         .widget_rect(TB_SECOND_CLOSE)
         .expect("second title bar close button must be mounted")
@@ -721,7 +679,6 @@ fn multiple_title_bars_hit_independently_and_route_custom_close_keys() {
         "the app already blocked the second title bar close, so no Close may be emitted"
     );
 
-    // 第一个标题栏的关闭按钮仍走默认绑定，说明两个实例的绑定表互不覆盖。
     let first_close_point = rt
         .widget_rect(TITLE_BAR_CLOSE_ID)
         .expect("first title bar close button must be mounted")
@@ -733,7 +690,6 @@ fn multiple_title_bars_hit_independently_and_route_custom_close_keys() {
         vec![WindowCommand::RequestClose]
     );
 
-    // 第二个标题栏的空白区同样冒泡出 StartDrag，不受第一个标题栏绑定影响。
     let second_bar_y = rt
         .widget_rect(TB_SECOND_MIN)
         .expect("second title bar minimize button must be mounted")
@@ -812,7 +768,6 @@ fn custom_title_bar_software_drag_emits_drag_start_on_root_key() {
     let mut rt = AppRuntime::new(SoftDragTitleBarApp, Vec2::new(1000.0, 600.0));
     rt.frame(0.0);
 
-    // 取左侧徽章与中间输入框之间的空白拖拽区坐标。
     let badge_right = rt
         .widget_rect(CUSTOM_SOFT_TB_BADGE)
         .expect("badge must be mounted")
@@ -829,7 +784,6 @@ fn custom_title_bar_software_drag_emits_drag_start_on_root_key() {
     );
     let blank = Vec2::new((badge_right + search_left) * 0.5, 18.0);
 
-    // 开启 software_drag(true) 后按下空白区不得触发原生 StartDrag。
     rt.pointer_down(blank, PointerButton::Left);
     assert!(
         !rt.drain_window_commands()
@@ -837,7 +791,6 @@ fn custom_title_bar_software_drag_emits_drag_start_on_root_key() {
         "software_drag(true) must not emit WindowCommand::StartDrag"
     );
 
-    // 越过拖拽阈值后，DragStart / Drag / DragEnd 必须精确命中自定义标题栏 root_key。
     let drag_start_pos = Vec2::new(blank.x + 24.0, blank.y + 12.0);
     rt.pointer_move(drag_start_pos);
     assert_eq!(
@@ -860,7 +813,6 @@ fn custom_title_bar_software_drag_emits_drag_start_on_root_key() {
         "DragEnd must fire with node == root_key"
     );
 
-    // 右侧窗口关闭按钮仍正常工作。
     let close_point = rt
         .widget_rect(CUSTOM_SOFT_TB_CLOSE)
         .expect("close button must be mounted")

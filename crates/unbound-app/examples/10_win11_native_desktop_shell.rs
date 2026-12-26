@@ -1,12 +1,3 @@
-//! 10_win11_native_desktop_shell：现代 Windows 10/11 原生桌面外壳示例。
-//!
-//! 演示内容：
-//! - 一行配置声明开启原生 Windows 11 云母（Mica）后景材质。
-//! - 无边框窗口样式与支持 Windows 11 Snap Layouts 的自定义标题栏。
-//! - 通过 [`FileDropDesc`] 集成系统文件拖放目标。
-//! - 系统通知、横幅与安全水印。
-//! - 剪贴板与 Per-Monitor V2 高 DPI 缩放。
-
 use unbound_app::prelude::*;
 use unbound_input::PointerButton;
 use unbound_math::Vec2;
@@ -58,17 +49,14 @@ impl Application for Win11ShellApp {
 
     fn view(&mut self, state: &Self::State, view: &mut ViewBuilder) {
         view.column(ui_key!("shell_root"), |col| {
-            // 原生无边框默认标题栏（支持拖拽、Win11 贴靠、最小化、最大化与关闭）
             col.title_bar_with(
                 TitleBarDesc::new("Unbound UI Desktop Shell").maximized(state.is_maximized),
             );
 
             col.divider(ui_key!("div_title"), DividerDesc::rule());
 
-            // 横幅提示
             col.add(ui_key!("banner"), WidgetCatalogId::Banner);
 
-            // 主桌面舞台区域
             col.card(ui_key!("main_card"), CardDesc::default(), |card| {
                 card.badge(
                     ui_key!("drop_info"),
@@ -89,7 +77,6 @@ pub fn run_headless_check() {
     assert!(initial_report.primitives > 0);
     assert!(!runtime.state().is_maximized);
 
-    // 点击最大化按钮
     let btn_rect = runtime
         .widget_rect(TITLE_BAR_MAXIMIZE_ID)
         .expect("Maximize button mounted");

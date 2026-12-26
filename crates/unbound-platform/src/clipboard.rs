@@ -1,64 +1,30 @@
-//! 剪贴板抽象层。
-//!
-//! 剪贴板属于平台服务，因此将策略层与系统实现层分离：
-//!
-//! * [`ClipboardProvider`] 是编辑器交互的 trait。
-//! * [`MemoryClipboard`] 是测试与无头运行使用的确定性实现。
-//! * [`SystemClipboard`] 是跨平台系统剪贴板实现：
-//!   - **Windows**：基于 `windows = "0.62.2"`，文件写入使用专用 STA 消息泵线程上的
-//!     `OleSetClipboard` + 自定义 `IDataObject`（输出规范化 `CF_HDROP` 与
-//!     `CFSTR_PREFERREDDROPEFFECT`，接收 `CFSTR_PASTESUCCEEDED` /
-//!     `CFSTR_PERFORMEDDROPEFFECT` 回调，退出时调用 `OleFlushClipboard`）；全部
-//!     `OpenClipboard` 调用具备 `5 × 10ms` 有界重试退避；提供单锁原子
-//!     [`SystemClipboard::read_files_with_effect`]；图像支持 `"PNG"` → `CF_DIBV5` → `CF_DIB`
-//!     读取与 `"PNG"` + bottom-up `CF_DIB` 双格式写入并保留真透明 Alpha。
-//!   - **Linux**：通过已注册的 Wayland / X11 剪贴板后端支持 `x-special/gnome-copied-files`、
-//!     `text/uri-list`、`application/x-kde-cutselection` 与 `image/png`。
-//!   - **无头回环**：开启 [`set_headless_clipboard_loopback`] 后统一覆盖文本、图像、文件、
-//!     效果、序列号、回调与错误注入。
-//!
-//! 每次读取均受限于 [`MAX_CLIPBOARD_BYTES`]。粘贴操作绝不能在应用有机会
-//! 拒绝之前将恶意的 2 GB 剪贴板载荷变成 4 GB 的 `String`——上限检查在
-//! 任何大内存分配前执行，错误中会报告被拒绝的字节大小。
-
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-/// 引擎可接受的最大剪贴板载荷（以 UTF-8 字节计）。
 pub const MAX_CLIPBOARD_BYTES: usize = 16 * 1024 * 1024;
 
-/// 剪贴板图像单边最大像素尺寸（防止畸形头触发巨量内存分配）。
 pub const MAX_CLIPBOARD_IMAGE_DIMENSION: u32 = 8192;
 
-/// Win32 `OpenClipboard` 有界重试最大尝试次数。
 pub const OPEN_CLIPBOARD_MAX_ATTEMPTS: usize = 5;
 
-/// Win32 `OpenClipboard` 每次锁冲突后的退避等待时长。
 pub const OPEN_CLIPBOARD_RETRY_BACKOFF: Duration = Duration::from_millis(10);
 
-/// GNOME / Freedesktop 文件复制剪切剪贴板 MIME 类型。
 pub const GNOME_COPIED_FILES_MIME: &str = "x-special/gnome-copied-files";
 
-/// KDE / KIO 文件剪切标记 MIME 类型（`"1"` 表示剪切，`"0"` 表示复制）。
 pub const KDE_CUT_SELECTION_MIME: &str = "application/x-kde-cutselection";
 
-/// 标准 PNG 图像剪贴板 MIME 类型。
 pub const IMAGE_PNG_MIME: &str = "image/png";
 
-/// 剪贴板文件列表关联的传输语义（复制 / 剪切移动）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ClipboardFileDropEffect {
-    /// 将引用的文件复制到粘贴目标。
     #[default]
     Copy,
-    /// 将引用的文件移动（剪切）到粘贴目标。
     Move,
 }
 
 impl ClipboardFileDropEffect {
-    /// 映射为 Win32 `DROPEFFECT_*` 位掩码（`DROPEFFECT_COPY = 1`、`DROPEFFECT_MOVE = 2`）。
     #[must_use]
     pub const fn win32_drop_effect_mask(self) -> u32 {
         match self {
@@ -67,9 +33,6 @@ impl ClipboardFileDropEffect {
         }
     }
 
-    /// 将 Win32 `Preferred DropEffect` 位掩码解析为 [`ClipboardFileDropEffect`]。
-    ///
-    /// 按 Microsoft Learn 规范始终使用按位 `&` 判定，兼容 `COPY | LINK` 等组合位。
     #[must_use]
     pub const fn from_win32_drop_effect_mask(mask: u32) -> Option<Self> {
         if (mask & crate::ole_drag::DROPEFFECT_MOVE_MASK) != 0 {
@@ -81,7 +44,6 @@ impl ClipboardFileDropEffect {
         }
     }
 
-    /// 返回 `x-special/gnome-copied-files` 协议头动作名。
     #[must_use]
     pub const fn gnome_action_name(self) -> &'static str {
         match self {
@@ -91,23 +53,17 @@ impl ClipboardFileDropEffect {
     }
 }
 
-/// 外部粘贴目标通过 `IDataObject::SetData` 回调回报的粘贴完成事件。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClipboardPasteCompletedEvent {
-    /// 目标回报执行的实际效果（如优化移动完成时的 [`ClipboardFileDropEffect::Move`]）。
     pub effect: ClipboardFileDropEffect,
-    /// 是否由 `CFSTR_PASTESUCCEEDED` 触发（`false` 表示由 `CFSTR_PERFORMEDDROPEFFECT` 触发）。
     pub is_paste_succeeded: bool,
-    /// 事件触发时的剪贴板序列号快照。
     pub sequence_number: u64,
 }
 
-/// 剪贴板粘贴完成通知回调类型（用于宿主在外部优化移动完成后即时清除剪切态）。
 pub type ClipboardPasteCallback = Arc<dyn Fn(ClipboardPasteCompletedEvent) + Send + Sync>;
 
 static PASTE_COMPLETED_CALLBACK: OnceLock<Mutex<Option<ClipboardPasteCallback>>> = OnceLock::new();
 
-/// 注册或注销剪贴板粘贴完成回调（接收 Win32 `CFSTR_PASTESUCCEEDED` / `CFSTR_PERFORMEDDROPEFFECT`）。
 pub fn register_clipboard_paste_completed_callback(callback: Option<ClipboardPasteCallback>) {
     let lock = PASTE_COMPLETED_CALLBACK.get_or_init(|| Mutex::new(None));
     if let Ok(mut guard) = lock.lock() {
@@ -123,13 +79,6 @@ pub(crate) fn notify_clipboard_paste_completed(event: ClipboardPasteCompletedEve
     }
 }
 
-/// 将文件路径规范化为 Win32 `CF_HDROP` 兼容路径字符串。
-///
-/// 规则：
-/// - 剥离 `\\?\UNC\`（忽略 `UNC` 大小写）并还原为标准 UNC 前缀 `\\`；
-/// - 剥离 `\\?\` 扩展路径前缀；
-/// - 将正斜杠 `/` 统一为反斜杠 `\`；
-/// - 去除普通目录尾随反斜杠（保留盘符根目录如 `C:\` 与 UNC 根 `\\`）。
 #[must_use]
 pub fn normalize_win32_cf_hdrop_path(raw: &str) -> String {
     let (prefix_unc, body) = if let Some(rest) = strip_prefix_ascii_case(raw, r"\\?\UNC\") {
@@ -150,7 +99,6 @@ pub fn normalize_win32_cf_hdrop_path(raw: &str) -> String {
     } else {
         normalized.push_str(body);
     }
-    // 保留盘符根（如 `C:\`）与 UNC 根（`\\`），去除其余路径多余尾随反斜杠。
     while normalized.ends_with('\\') {
         let bytes = normalized.as_bytes();
         let is_drive_root = bytes.len() == 3
@@ -175,14 +123,6 @@ fn strip_prefix_ascii_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     }
 }
 
-/// 构造规范化 Win32 `CF_HDROP`（`DROPFILES`）二进制载荷。
-///
-/// 布局：`pFiles = 20`、`pt = {0, 0}`、`fNC = 0`、`fWide = 1`，随后紧跟经
-/// [`normalize_win32_cf_hdrop_path`] 规范化的 UTF-16LE 路径（每条以 `0u16` 结尾）
-/// 与末尾双 NUL 终止符。
-///
-/// # Errors
-/// 当路径列表为空、单条路径为空或含内嵌 NUL、或字节长度溢出时返回 [`ClipboardError::Os`]。
 pub fn build_canonical_cf_hdrop_payload(paths: &[PathBuf]) -> Result<Vec<u8>, ClipboardError> {
     if paths.is_empty() {
         return Err(ClipboardError::Os);
@@ -199,9 +139,6 @@ pub fn build_canonical_cf_hdrop_payload(paths: &[PathBuf]) -> Result<Vec<u8>, Cl
     crate::ole_drag::build_cf_hdrop_payload(&normalized_paths).map_err(|_| ClipboardError::Os)
 }
 
-/// 将文件路径列表与传输效果编码为 `x-special/gnome-copied-files` 格式。
-///
-/// 格式：`<copy|cut>\nfile:///path/one\nfile:///path/two`
 #[must_use]
 pub fn encode_gnome_copied_files(paths: &[PathBuf], effect: ClipboardFileDropEffect) -> String {
     let uri_list = crate::linux_dnd::encode_uri_list(paths);
@@ -217,9 +154,6 @@ pub fn encode_gnome_copied_files(paths: &[PathBuf], effect: ClipboardFileDropEff
     out
 }
 
-/// 解码 `x-special/gnome-copied-files` 载荷为传输效果与本地路径列表（容忍 `\r\n` 与尾随 NUL）。
-///
-/// 载荷超过 [`MAX_CLIPBOARD_BYTES`] 时直接拒绝并返回 `None`。
 #[must_use]
 pub fn decode_gnome_copied_files(raw: &str) -> Option<(ClipboardFileDropEffect, Vec<PathBuf>)> {
     if raw.len() > MAX_CLIPBOARD_BYTES {
@@ -240,7 +174,6 @@ pub fn decode_gnome_copied_files(raw: &str) -> Option<(ClipboardFileDropEffect, 
     Some((effect, paths))
 }
 
-/// 将传输效果编码为 KDE `application/x-kde-cutselection` 载荷（`"1"` = 剪切，`"0"` = 复制）。
 #[must_use]
 pub const fn encode_kde_cut_selection(effect: ClipboardFileDropEffect) -> &'static str {
     match effect {
@@ -249,7 +182,6 @@ pub const fn encode_kde_cut_selection(effect: ClipboardFileDropEffect) -> &'stat
     }
 }
 
-/// 解码 KDE `application/x-kde-cutselection` 载荷（首非空白字节 `'1'` 为移动，`'0'` 为复制）。
 #[must_use]
 pub fn decode_kde_cut_selection(raw: &[u8]) -> Option<ClipboardFileDropEffect> {
     let first = raw
@@ -263,9 +195,6 @@ pub fn decode_kde_cut_selection(raw: &[u8]) -> Option<ClipboardFileDropEffect> {
     }
 }
 
-/// 按 Linux 桌面标准优先级合并解析文件剪贴板载荷：
-/// 1. 优先 `x-special/gnome-copied-files`（自带 `copy` / `cut` 动作头与 URI 列表）；
-/// 2. 否则回退 `text/uri-list` + `application/x-kde-cutselection`（缺失 KDE 标记时默认 `Copy`）。
 #[must_use]
 pub fn decode_linux_clipboard_files(
     gnome_copied_files: Option<&str>,
@@ -291,11 +220,6 @@ pub fn decode_linux_clipboard_files(
     (Vec::new(), None)
 }
 
-/// 将 RGBA8 像素编码为标准 PNG 字节流（无损保留 32-bit Alpha 通道）。
-///
-/// # Errors
-/// 当尺寸非法、像素缓冲长度不匹配或编码失败时返回 [`ClipboardError::Os`]；
-/// 超出 [`MAX_CLIPBOARD_BYTES`] 时返回 [`ClipboardError::TooLarge`]。
 pub fn encode_rgba_to_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, ClipboardError> {
     validate_image_dimensions(width, height, rgba.len())?;
     let mut out = Vec::new();
@@ -317,10 +241,6 @@ pub fn encode_rgba_to_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8
     Ok(out)
 }
 
-/// 将 PNG 字节流解码为 RGBA8 像素数据（自动展开调色板、灰度与 16-bit 通道，保留真透明 Alpha）。
-///
-/// # Errors
-/// 当数据超出上限时返回 [`ClipboardError::TooLarge`]，格式或尺寸非法时返回 [`ClipboardError::Os`]。
 pub fn decode_png_to_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), ClipboardError> {
     if bytes.is_empty() {
         return Err(ClipboardError::Os);
@@ -359,7 +279,6 @@ pub fn decode_png_to_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), Clipboard
             if frame_bytes < needed || raw.len() < needed {
                 return Err(ClipboardError::Os);
             }
-            // 直接截断并复用已解码的 `raw` 缓冲，避免整图二次拷贝分配。
             raw.truncate(needed);
             raw
         }
@@ -401,10 +320,6 @@ pub fn decode_png_to_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), Clipboard
     Ok((width, height, rgba))
 }
 
-/// 将 RGBA8 像素编码为标准 Win32 bottom-up 32-bit `CF_DIB`（正 `biHeight`、`BI_RGB`、BGRA）。
-///
-/// # Errors
-/// 当尺寸或像素缓冲长度非法时返回 [`ClipboardError::Os`]。
 pub fn encode_rgba_to_bottom_up_dib(
     width: u32,
     height: u32,
@@ -421,42 +336,30 @@ pub fn encode_rgba_to_bottom_up_dib(
         .ok_or(ClipboardError::Os)?;
     let mut out = Vec::with_capacity(total_size);
 
-    // 写入 40 字节 BITMAPINFOHEADER（小端序），biHeight > 0 表示标准 bottom-up DIB。
-    out.extend_from_slice(&(header_size as u32).to_le_bytes()); // biSize
-    out.extend_from_slice(&(width as i32).to_le_bytes()); // biWidth
-    out.extend_from_slice(&(height as i32).to_le_bytes()); // biHeight (positive = bottom-up)
-    out.extend_from_slice(&1u16.to_le_bytes()); // biPlanes
-    out.extend_from_slice(&32u16.to_le_bytes()); // biBitCount
-    out.extend_from_slice(&0u32.to_le_bytes()); // biCompression = BI_RGB
-    out.extend_from_slice(&(image_size as u32).to_le_bytes()); // biSizeImage
-    out.extend_from_slice(&3780i32.to_le_bytes()); // biXPelsPerMeter (~96 DPI)
-    out.extend_from_slice(&3780i32.to_le_bytes()); // biYPelsPerMeter (~96 DPI)
-    out.extend_from_slice(&0u32.to_le_bytes()); // biClrUsed
-    out.extend_from_slice(&0u32.to_le_bytes()); // biClrImportant
+    out.extend_from_slice(&(header_size as u32).to_le_bytes());
+    out.extend_from_slice(&(width as i32).to_le_bytes());
+    out.extend_from_slice(&(height as i32).to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&32u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(image_size as u32).to_le_bytes());
+    out.extend_from_slice(&3780i32.to_le_bytes());
+    out.extend_from_slice(&3780i32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
 
-    // 自底向上按行写入 BGRA 像素。
     for y in (0..height as usize).rev() {
         let src_row = &rgba[y * row_bytes..(y + 1) * row_bytes];
         for px in src_row.chunks_exact(4) {
-            out.push(px[2]); // B
-            out.push(px[1]); // G
-            out.push(px[0]); // R
-            out.push(px[3]); // A
+            out.push(px[2]);
+            out.push(px[1]);
+            out.push(px[0]);
+            out.push(px[3]);
         }
     }
     Ok(out)
 }
 
-/// 将 Win32 `CF_DIB` 或 `CF_DIBV5` 二进制载荷解码为 RGBA8 像素数据。
-///
-/// 完整处理：
-/// - `BITMAPINFOHEADER`（40B）、`BITMAPV4HEADER`（108B）、`BITMAPV5HEADER`（124B）；
-/// - 正 `biHeight`（bottom-up）与负 `biHeight`（top-down）；
-/// - `BI_RGB`（0）、`BI_BITFIELDS`（3）、`BI_ALPHABITFIELDS`（6）通道掩码与 `biClrUsed` 调色板偏移；
-/// - 32-bit 真透明保真：仅当**整张图像所有像素**的 Alpha 均为 `0` 时，才按旧式不透明 DIB 补 `255`。
-///
-/// # Errors
-/// 当头部不完整、压缩格式不支持、尺寸超限或像素缓冲越界时返回 [`ClipboardError::Os`]。
 pub fn decode_dib_to_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), ClipboardError> {
     const BI_RGB_VAL: u32 = 0;
     const BI_BITFIELDS_VAL: u32 = 3;
@@ -493,9 +396,6 @@ pub fn decode_dib_to_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), Clipboard
         return Err(ClipboardError::Os);
     }
 
-    // 计算通道掩码与额外尾部掩码字节数：
-    // - V4/V5 头（biSize >= 56）已内嵌 R/G/B/A 掩码于偏移 40..56；
-    // - 标准 V1 头（biSize == 40）在 BI_BITFIELDS 下紧随 3 个（或 BI_ALPHABITFIELDS 下 4 个）u32 掩码。
     let (masks, extra_mask_bytes): (Option<(u32, u32, u32, u32)>, usize) =
         if bi_compression == BI_BITFIELDS_VAL || bi_compression == BI_ALPHABITFIELDS_VAL {
             if bi_bit_count != 32 {
@@ -623,8 +523,6 @@ pub fn decode_dib_to_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), Clipboard
         }
     }
 
-    // 仅当 32-bit DIB 整图所有像素 Alpha 均为 0（旧式不透明 DIB 惯例）时才补 255，
-    // 只要存在任一非零 Alpha 像素，即严格保留所有真透明（a == 0）像素。
     if has_alpha_channel && !any_nonzero_alpha {
         for px in rgba.chunks_exact_mut(4) {
             px[3] = 255;
@@ -680,9 +578,6 @@ fn extract_masked_channel(word: u32, mask: u32) -> u8 {
     }
 }
 
-/// 通用的有界重试退避执行器（用于 Win32 `OpenClipboard` 锁冲突容错与单元测试验证）。
-///
-/// 仅在返回 [`ClipboardError::Unavailable`] 时重试，其余错误立即返回。
 #[cfg(any(windows, test))]
 pub(crate) fn retry_open_clipboard<T, F>(
     max_attempts: usize,
@@ -728,13 +623,11 @@ fn bump_clipboard_sequence() -> u64 {
         .saturating_add(1)
 }
 
-/// 供平台后端在检测到外部剪贴板变更时推进本地单调序列号。
 #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
 pub(crate) fn bump_clipboard_sequence_external() -> u64 {
     bump_clipboard_sequence()
 }
 
-/// 启用或停用统一内存无头剪贴板回环（覆盖文本、图像、文件、效果、序列号与错误注入）。
 pub fn set_headless_clipboard_loopback(enabled: bool) {
     let lock = HEADLESS_CLIPBOARD_LOOPBACK.get_or_init(|| Mutex::new(None));
     if let Ok(mut guard) = lock.lock() {
@@ -746,14 +639,12 @@ pub fn set_headless_clipboard_loopback(enabled: bool) {
     }
 }
 
-/// 返回统一无头剪贴板回环当前是否已启用。
 #[must_use]
 pub fn is_headless_clipboard_loopback_enabled() -> bool {
     let lock = HEADLESS_CLIPBOARD_LOOPBACK.get_or_init(|| Mutex::new(None));
     lock.lock().ok().is_some_and(|guard| guard.is_some())
 }
 
-/// 在无头回环模式下注入或清除剪贴板错误（如模拟瞬时锁冲突 [`ClipboardError::Unavailable`]）。
 pub fn set_headless_clipboard_injected_error(error: Option<ClipboardError>) {
     let lock = HEADLESS_CLIPBOARD_LOOPBACK.get_or_init(|| Mutex::new(None));
     if let Ok(mut guard) = lock.lock() {
@@ -763,19 +654,10 @@ pub fn set_headless_clipboard_injected_error(error: Option<ClipboardError>) {
     }
 }
 
-/// 剪贴板操作失败原因。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClipboardError {
-    /// 剪贴板服务不可用（不支持的平台，或剪贴板被其他进程锁定）。
     Unavailable,
-    /// 载荷大小超出 [`MAX_CLIPBOARD_BYTES`]。
-    TooLarge {
-        /// 剪贴板报告的字节大小。
-        bytes: usize,
-        /// 配置的上限。
-        limit: usize,
-    },
-    /// 平台调用因需要上报的原因而失败。
+    TooLarge { bytes: usize, limit: usize },
     Os,
 }
 
@@ -793,27 +675,17 @@ impl core::fmt::Display for ClipboardError {
 
 impl std::error::Error for ClipboardError {}
 
-/// 文本控件与编辑器使用的剪贴板契约。
 pub trait ClipboardProvider {
-    /// 以 UTF-8 文本形式读取剪贴板。`Ok(None)` 表示为空。
     fn read_text(&mut self) -> Result<Option<String>, ClipboardError>;
 
-    /// 将剪贴板内容替换为 `text`。
     fn write_text(&mut self, text: &str) -> Result<(), ClipboardError>;
 
-    /// 清空剪贴板。
     fn clear(&mut self) -> Result<(), ClipboardError>;
 
-    /// 从剪贴板读取 RGBA8 图像（`(width, height, rgba)`）。`Ok(None)` 表示为空。
-    ///
-    /// 默认返回 [`ClipboardError::Unavailable`]，以保持对既有外部实现的向后兼容。
     fn read_image_rgba(&mut self) -> Result<Option<(u32, u32, Vec<u8>)>, ClipboardError> {
         Err(ClipboardError::Unavailable)
     }
 
-    /// 将 RGBA8 图像写入剪贴板。
-    ///
-    /// 默认返回 [`ClipboardError::Unavailable`]，以保持对既有外部实现的向后兼容。
     fn write_image_rgba(
         &mut self,
         _width: u32,
@@ -824,7 +696,6 @@ pub trait ClipboardProvider {
     }
 }
 
-/// 确定性的内存剪贴板实现。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryClipboard {
     text: Option<String>,
@@ -852,19 +723,16 @@ impl MemoryClipboard {
         }
     }
 
-    /// 读取已复制的文件路径列表。
     #[must_use]
     pub fn read_file_paths(&self) -> Vec<PathBuf> {
         self.files.clone()
     }
 
-    /// 在剪贴板中设置文件路径列表。
     pub fn write_file_paths(&mut self, paths: Vec<PathBuf>) {
         self.files = paths;
         self.file_effect = ClipboardFileDropEffect::Copy;
     }
 
-    /// 在内存剪贴板中同时设置文件路径列表与复制/移动效果。
     pub fn write_file_paths_with_effect(
         &mut self,
         paths: Vec<PathBuf>,
@@ -874,24 +742,20 @@ impl MemoryClipboard {
         self.file_effect = effect;
     }
 
-    /// 从内存剪贴板读取已存储的文件传输效果。
     #[must_use]
     pub const fn read_file_drop_effect(&self) -> ClipboardFileDropEffect {
         self.file_effect
     }
 
-    /// 读取已复制的 RGBA 图像。
     #[must_use]
     pub fn read_image_rgba(&self) -> Option<(u32, u32, Vec<u8>)> {
         self.image.clone()
     }
 
-    /// 在剪贴板中设置 RGBA 图像。
     pub fn write_image_rgba(&mut self, width: u32, height: u32, rgba: Vec<u8>) {
         self.image = Some((width, height, rgba));
     }
 
-    /// 使用更小字节预算的同类内存剪贴板（便于测试）。
     #[must_use]
     pub fn with_limit(max_bytes: usize) -> Self {
         Self {
@@ -903,7 +767,6 @@ impl MemoryClipboard {
         }
     }
 
-    /// 不经由 trait 直接查看剪贴板内容。
     #[must_use]
     pub fn peek(&self) -> Option<&str> {
         self.text.as_deref()
@@ -953,7 +816,6 @@ impl ClipboardProvider for MemoryClipboard {
     }
 }
 
-/// 系统剪贴板实现。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SystemClipboard {
     max_bytes: usize,
@@ -967,7 +829,6 @@ impl SystemClipboard {
         }
     }
 
-    /// 构造带自定义字节大小上限的系统剪贴板实例。
     #[must_use]
     pub const fn with_limit(max_bytes: usize) -> Self {
         Self { max_bytes }
@@ -981,11 +842,6 @@ impl SystemClipboard {
         }
     }
 
-    /// 返回当前系统剪贴板的单调变更序号。
-    ///
-    /// - 无头测试回环启用时返回内部原子递增序号（保证无头测试确定性）；
-    /// - Windows 原生环境下直接调用 Win32 `GetClipboardSequenceNumber`；
-    /// - 非 Windows 平台返回内部维护的单调原子序号。
     #[must_use]
     pub fn sequence_number() -> u64 {
         if is_headless_clipboard_loopback_enabled() {
@@ -1001,11 +857,6 @@ impl SystemClipboard {
         }
     }
 
-    /// 清空系统剪贴板内容（跨平台）。
-    ///
-    /// - 无头测试回环启用时清空内存回环全部数据类型并递增变更序号；
-    /// - Windows 原生环境下调用带重试退避的 `OpenClipboard` + `EmptyClipboard` + `CloseClipboard`；
-    /// - 非 Windows 平台尝试清空平台剪贴板并递增变更序号。
     pub fn clear() -> bool {
         if let Some(lock) = HEADLESS_CLIPBOARD_LOOPBACK.get() {
             if let Ok(mut guard) = lock.lock() {
@@ -1034,13 +885,6 @@ impl SystemClipboard {
         }
     }
 
-    /// 优雅退出时将进程通过 `OleSetClipboard` 持有的静态格式刷新到系统剪贴板。
-    ///
-    /// - Windows 原生环境下在专用 STA 线程上调用 `OleFlushClipboard()`；
-    /// - 非 Windows 或无头回环下无操作并返回 `Ok(())`。
-    ///
-    /// # Errors
-    /// 当无头回环注入错误或 Windows OLE 刷新失败时返回对应 [`ClipboardError`]。
     pub fn flush_clipboard() -> Result<(), ClipboardError> {
         if let Some(lock) = HEADLESS_CLIPBOARD_LOOPBACK.get() {
             if let Ok(guard) = lock.lock() {
@@ -1062,14 +906,6 @@ impl SystemClipboard {
         }
     }
 
-    /// 单次加锁原子读取剪贴板中的文件路径列表与关联传输效果，消除分离读取竞态。
-    ///
-    /// - Windows：单次 `OpenClipboard`（含 `5 × 10ms` 重试退避）内同时读取 `CF_HDROP` 与
-    ///   `CFSTR_PREFERREDDROPEFFECT`；锁冲突时显式返回 `Err(ClipboardError::Unavailable)`，绝不静默返回空列表。
-    /// - Linux：单次锁读取已注册 Wayland/X11 剪贴板后端缓存。
-    ///
-    /// # Errors
-    /// 当剪贴板被锁不可用或平台调用失败时返回 [`ClipboardError`]。
     pub fn read_files_with_effect(
         &self,
     ) -> Result<(Vec<PathBuf>, Option<ClipboardFileDropEffect>), ClipboardError> {
@@ -1097,13 +933,11 @@ impl SystemClipboard {
         }
     }
 
-    /// 从剪贴板读取文件路径列表（例如从文件资源管理器复制的文件）。
     pub fn read_file_paths(&self) -> Result<Vec<PathBuf>, ClipboardError> {
         let (paths, _) = self.read_files_with_effect()?;
         Ok(paths)
     }
 
-    /// 读取剪贴板文件关联的首选传输效果（`Copy` 或 `Move`）。
     pub fn read_file_drop_effect(&self) -> Result<Option<ClipboardFileDropEffect>, ClipboardError> {
         if let Some(lock) = HEADLESS_CLIPBOARD_LOOPBACK.get() {
             if let Ok(guard) = lock.lock() {
@@ -1125,17 +959,6 @@ impl SystemClipboard {
         }
     }
 
-    /// 将文件路径列表与复制/移动效果写入系统剪贴板。
-    ///
-    /// - **Windows**：经专用 STA 消息泵线程通过 `OleSetClipboard` + 自定义 `IDataObject` 提供
-    ///   规范化 UTF-16LE 双 NUL `CF_HDROP`（剥离 `\\?\` 与 `\\?\UNC\`）与 `CFSTR_PREFERREDDROPEFFECT`。
-    /// - **Linux**：经 Wayland/X11 剪贴板桥发布 `text/uri-list`、`x-special/gnome-copied-files`
-    ///   与 `application/x-kde-cutselection`。
-    /// - **无头回环**：启用 [`set_headless_clipboard_loopback`] 时写入内存并递增序列号。
-    ///
-    /// # Errors
-    /// 路径非法返回 [`ClipboardError::Os`]，超限返回 [`ClipboardError::TooLarge`]，
-    /// 剪贴板不可用返回 [`ClipboardError::Unavailable`]。
     pub fn write_file_paths(
         &self,
         paths: &[PathBuf],
@@ -1190,12 +1013,6 @@ impl SystemClipboard {
         }
     }
 
-    /// 向当前系统剪贴板源 `IDataObject` 回写 `CFSTR_PERFORMEDDROPEFFECT`（及可选 `CFSTR_PASTESUCCEEDED`）。
-    ///
-    /// 用于宿主作为粘贴目标完成优化移动后，通知剪贴板源应用清除剪切态且勿二次删除源文件。
-    ///
-    /// # Errors
-    /// 当回环注入错误或平台调用失败时返回 [`ClipboardError`]。
     pub fn write_performed_drop_effect(
         &self,
         effect: ClipboardFileDropEffect,
@@ -1228,13 +1045,6 @@ impl SystemClipboard {
         }
     }
 
-    /// 从剪贴板读取 RGBA8 图像。
-    ///
-    /// - **Windows**：按 `"PNG"` → `CF_DIBV5` → `CF_DIB` 优先级读取并保留真透明 Alpha。
-    /// - **Linux**：从已注册后端读取 `image/png` 并解码为 RGBA8。
-    ///
-    /// # Errors
-    /// 当剪贴板不可用、图像超限或解码失败时返回 [`ClipboardError`]。
     pub fn read_image_rgba(&self) -> Result<Option<(u32, u32, Vec<u8>)>, ClipboardError> {
         if let Some(lock) = HEADLESS_CLIPBOARD_LOOPBACK.get() {
             if let Ok(guard) = lock.lock() {
@@ -1259,13 +1069,6 @@ impl SystemClipboard {
         }
     }
 
-    /// 将 RGBA8 图像写入剪贴板。
-    ///
-    /// - **Windows**：单次剪贴板会话同时提供 `"PNG"`（保真 Alpha）与标准 bottom-up `CF_DIB`。
-    /// - **Linux**：编码为 `image/png` 并发布到已注册 Wayland/X11 剪贴板后端。
-    ///
-    /// # Errors
-    /// 当像素尺寸/长度非法、超限或剪贴板不可用时返回 [`ClipboardError`]。
     pub fn write_image_rgba(
         &self,
         width: u32,
@@ -1309,15 +1112,6 @@ impl SystemClipboard {
     }
 }
 
-/// 按 UTF-8 字节上限无分配校验并解码 UTF-16 剪贴板切片。
-///
-/// 行为契约：
-/// - 遇到首个 `0`（NUL 终止符）即截断；空切片返回 `Ok(None)`；
-/// - 若码元数 `len > max_bytes`，由于每个 UTF-16 码元至少对应 1 个 UTF-8 字节，
-///   零分配快速拦截并返回 [`ClipboardError::TooLarge`]；
-/// - 第一遍使用 [`char::decode_utf16`] 零分配精确累计 UTF-8 字节数（孤立代理项按
-///   [`char::REPLACEMENT_CHARACTER`] 计 3 字节），超出 `max_bytes` 立即返回 `TooLarge`；
-/// - 校验通过后按精确字节容量一次性分配 `String` 并完成解码。
 #[cfg(any(windows, test))]
 pub(crate) fn decode_utf16_with_utf8_limit(
     raw_units: &[u16],
@@ -1357,11 +1151,6 @@ pub(crate) fn decode_utf16_with_utf8_limit(
 
 #[cfg(windows)]
 mod win32 {
-    //! 基于官方 `windows = "0.62.2"` crate 的 Win32 / OLE 剪贴板实现。
-    //!
-    //! - 全部 `OpenClipboard` 调用均通过 [`ClipboardOpenGuard`] 执行 `5 × 10ms` 有界重试退避；
-    //! - 文件写入经专用 STA 消息泵线程调用 `OleSetClipboard` + 自定义 `IDataObject`，
-    //!   响应 `CFSTR_PASTESUCCEEDED` / `CFSTR_PERFORMEDDROPEFFECT` 回调并支持 `OleFlushClipboard`。
 
     use core::ffi::c_void;
     use core::mem::ManuallyDrop;
@@ -1402,7 +1191,6 @@ mod win32 {
     const CF_DIBV5: u32 = 17;
     const WM_CLIPBOARD_STA_CMD: u32 = WM_APP + 0x41;
 
-    /// RAII 剪贴板锁守卫：统一对 `OpenClipboard(None)` 执行 5 × 10ms 重试退避，并在离开作用域时必调 `CloseClipboard`。
     struct ClipboardOpenGuard;
 
     impl ClipboardOpenGuard {
@@ -1546,7 +1334,6 @@ mod win32 {
         Ok(())
     }
 
-    /// 在已持有的单次剪贴板锁内读取 `CF_HDROP` 路径列表。
     unsafe fn read_files_locked() -> Vec<PathBuf> {
         unsafe {
             if IsClipboardFormatAvailable(CF_HDROP).is_err() {
@@ -1577,7 +1364,6 @@ mod win32 {
         }
     }
 
-    /// 在已持有的单次剪贴板锁内读取 `CFSTR_PREFERREDDROPEFFECT`。
     unsafe fn read_preferred_drop_effect_locked()
     -> Result<Option<super::ClipboardFileDropEffect>, super::ClipboardError> {
         unsafe {
@@ -1629,7 +1415,6 @@ mod win32 {
     pub(super) fn read_image() -> Result<Option<(u32, u32, Vec<u8>)>, super::ClipboardError> {
         let _guard = ClipboardOpenGuard::acquire()?;
         unsafe {
-            // 1. 优先读取注册的 `"PNG"` 格式（完整保留 32-bit RGBA 透明通道）。
             let png_fmt = RegisterClipboardFormatW(w!("PNG"));
             if png_fmt != 0 && IsClipboardFormatAvailable(png_fmt).is_ok() {
                 if let Ok(handle) = GetClipboardData(png_fmt) {
@@ -1640,7 +1425,6 @@ mod win32 {
                     }
                 }
             }
-            // 2. 次选 `CF_DIBV5`。
             if IsClipboardFormatAvailable(CF_DIBV5).is_ok() {
                 if let Ok(handle) = GetClipboardData(CF_DIBV5) {
                     if let Some(bytes) = read_hglobal_bytes(handle, super::MAX_CLIPBOARD_BYTES * 4)?
@@ -1651,7 +1435,6 @@ mod win32 {
                     }
                 }
             }
-            // 3. 回退 `CF_DIB`。
             if IsClipboardFormatAvailable(CF_DIB).is_ok() {
                 if let Ok(handle) = GetClipboardData(CF_DIB) {
                     if let Some(bytes) = read_hglobal_bytes(handle, super::MAX_CLIPBOARD_BYTES * 4)?
@@ -1679,7 +1462,6 @@ mod win32 {
             if EmptyClipboard().is_err() {
                 return Err(super::ClipboardError::Os);
             }
-            // 写入注册格式 `"PNG"`（保真 Alpha）。
             let png_fmt = RegisterClipboardFormatW(w!("PNG"));
             if png_fmt != 0 {
                 let png_mem = alloc_hglobal_bytes(&png_bytes)?;
@@ -1688,7 +1470,6 @@ mod win32 {
                     return Err(super::ClipboardError::Os);
                 }
             }
-            // 同步写入标准 bottom-up `CF_DIB` 以兼容旧式 Win32 应用。
             let dib_mem = alloc_hglobal_bytes(&dib_bytes)?;
             if SetClipboardData(CF_DIB, Some(HANDLE(dib_mem.0))).is_err() {
                 let _ = GlobalFree(Some(dib_mem));
@@ -1698,8 +1479,6 @@ mod win32 {
         Ok(())
     }
 
-    /// 轻量自定义 COM `IDataObject`：提供规范化 `CF_HDROP` 与 `CFSTR_PREFERREDDROPEFFECT`，
-    /// 并通过 `SetData` 接收外部粘贴目标回报的 `CFSTR_PASTESUCCEEDED` / `CFSTR_PERFORMEDDROPEFFECT`。
     #[implement(IDataObject)]
     struct ClipboardFileDataObject {
         hdrop_payload: Vec<u8>,
@@ -1836,7 +1615,6 @@ mod win32 {
                 return Err(Error::from(E_NOTIMPL));
             }
 
-            // 读取目标写入的 4 字节 DROPEFFECT 位掩码。
             let mask_opt = unsafe {
                 let med = &*pmedium;
                 if (med.tymed & (TYMED_HGLOBAL.0 as u32)) != 0 {
@@ -2024,7 +1802,6 @@ mod win32 {
                 };
                 let res = unsafe { data_obj.SetData(&fmt, &medium, true) };
                 if res.is_err() {
-                    // 调用失败时被调方未接管所有权，由本方释放介质。
                     unsafe {
                         ReleaseStgMedium(&mut medium);
                     }
@@ -2034,9 +1811,6 @@ mod win32 {
 
         let effect_mask = effect.win32_drop_effect_mask();
         if effect == super::ClipboardFileDropEffect::Move && paste_succeeded {
-            // 优化移动协议（Microsoft Learn Shell Data Transfer）：
-            // `CFSTR_PERFORMEDDROPEFFECT = DROPEFFECT_NONE` 通知源勿二次删除源文件，
-            // 同时 `CFSTR_PASTESUCCEEDED = DROPEFFECT_MOVE` 通知源清除剪切态。
             let _ = set_dword_format(
                 w!("Performed DropEffect"),
                 crate::ole_drag::DROPEFFECT_NONE_MASK,
@@ -2110,7 +1884,6 @@ mod win32 {
                     };
                     let _ = ready_tx.send(Ok(hwnd.0 as isize));
 
-                    // 持久 STA 消息泵：既响应本进程剪贴板命令，又服务外部进程的 COM IDataObject 回调。
                     let mut msg = MSG::default();
                     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
                         if msg.message == WM_CLIPBOARD_STA_CMD {
@@ -2170,7 +1943,6 @@ mod win32 {
     }
 
     pub(super) fn flush_clipboard() -> Result<(), super::ClipboardError> {
-        // 仅当 STA 工作线程曾被启动（即本进程调用过 OleSetClipboard）时执行刷新。
         let Some(Ok(_)) = STA_CLIPBOARD_WORKER.get() else {
             return Ok(());
         };
@@ -2312,7 +2084,6 @@ impl ClipboardProvider for SystemClipboard {
     }
 }
 
-/// 供测试或辅助工具校验路径是否包含 Win32 扩展长度前缀。
 #[must_use]
 pub fn has_win32_extended_path_prefix(path: &Path) -> bool {
     path.to_string_lossy().starts_with(r"\\?\")
@@ -2352,7 +2123,6 @@ mod tests {
     #[test]
     fn a_system_clipboard_is_constructed_with_the_default_limit() {
         let mut clipboard = SystemClipboard::new();
-        // 在无头或锁屏桌面上允许读取失败；绝对不能发生的是 panic 或无界内存分配。
         match clipboard.read_text() {
             Ok(Some(text)) => assert!(text.len() <= MAX_CLIPBOARD_BYTES),
             Ok(None) | Err(ClipboardError::Unavailable) | Err(ClipboardError::Os) => {}
@@ -2436,7 +2206,6 @@ mod tests {
             Ok((files.clone(), Some(ClipboardFileDropEffect::Move)))
         );
 
-        // 验证错误注入：锁冲突显式返回 Err(ClipboardError::Unavailable)，绝不静默返回空。
         set_headless_clipboard_injected_error(Some(ClipboardError::Unavailable));
         assert_eq!(
             clipboard.read_files_with_effect(),
@@ -2453,14 +2222,12 @@ mod tests {
         );
         set_headless_clipboard_injected_error(None);
 
-        // 清除错误注入后，原剪贴板内容仍完整保留。
         assert_eq!(
             clipboard.read_files_with_effect(),
             Ok((files, Some(ClipboardFileDropEffect::Move)))
         );
         assert_eq!(SystemClipboard::flush_clipboard(), Ok(()));
 
-        // 粘贴完成回调在无头回环中可确定性触发。
         let received = Arc::new(Mutex::new(None));
         let received_clone = Arc::clone(&received);
         register_clipboard_paste_completed_callback(Some(Arc::new(move |ev| {
@@ -2474,7 +2241,6 @@ mod tests {
         assert!(ev.is_paste_succeeded);
         register_clipboard_paste_completed_callback(None);
 
-        // 空文件列表与超限载荷在写入前被拒绝。
         assert_eq!(
             clipboard.write_file_paths(&[], ClipboardFileDropEffect::Copy),
             Err(ClipboardError::Os)
@@ -2537,7 +2303,6 @@ mod tests {
         provider.write_image_rgba(2, 1, &rgba).unwrap();
         assert_eq!(provider.read_image_rgba(), Ok(Some((2, 1, rgba.clone()))));
 
-        // 零尺寸、超出 MAX_CLIPBOARD_IMAGE_DIMENSION (8192) 或字节长度不匹配必须显式返回 Os 错误。
         assert_eq!(
             provider.write_image_rgba(0, 1, &[]),
             Err(ClipboardError::Os)
@@ -2560,7 +2325,6 @@ mod tests {
         );
         assert_eq!(provider.read_image_rgba(), Ok(Some((2, 1, rgba))));
 
-        // 超出自定义字节预算（或 MAX_CLIPBOARD_BYTES）必须显式返回 TooLarge 且不覆盖已有数据。
         let mut limited = MemoryClipboard::with_limit(4);
         let limited_provider: &mut dyn ClipboardProvider = &mut limited;
         let err = limited_provider
@@ -2592,7 +2356,6 @@ mod tests {
             Err(ClipboardError::Os)
         );
 
-        // 自定义字节上限在回环模式下也必须触发 TooLarge 错误。
         let mut limited = SystemClipboard::with_limit(4);
         let limited_provider: &mut dyn ClipboardProvider = &mut limited;
         assert_eq!(
@@ -2600,7 +2363,6 @@ mod tests {
             Err(ClipboardError::TooLarge { bytes: 8, limit: 4 })
         );
 
-        // 注入 Unavailable 错误时读写均须显式失败且不破坏已有数据。
         let provider: &mut dyn ClipboardProvider = &mut system;
         set_headless_clipboard_injected_error(Some(ClipboardError::Unavailable));
         assert_eq!(provider.read_image_rgba(), Err(ClipboardError::Unavailable));
@@ -2684,33 +2446,21 @@ mod tests {
 
     #[test]
     fn png_and_bottom_up_dib_codecs_preserve_true_alpha_and_handle_opaque_dibs() {
-        // 含真透明（a=0）、半透明（a=128）与不透明（a=255）像素的 2×2 RGBA 图像。
-        let rgba = vec![
-            255, 0, 0, 0, // (0,0) 真透明
-            0, 255, 0, 128, // (1,0) 半透明
-            0, 0, 255, 255, // (0,1) 不透明
-            255, 255, 0, 0, // (1,1) 真透明
-        ];
+        let rgba = vec![255, 0, 0, 0, 0, 255, 0, 128, 0, 0, 255, 255, 255, 255, 0, 0];
 
-        // PNG 往返完整保真。
         let png_bytes = encode_rgba_to_png(2, 2, &rgba).unwrap();
         assert_eq!(
             decode_png_to_rgba(&png_bytes).unwrap(),
             (2, 2, rgba.clone())
         );
 
-        // 标准 bottom-up CF_DIB 往返：biHeight 必须为正（+2），且真透明像素 a=0 不被破坏！
         let dib_bytes = encode_rgba_to_bottom_up_dib(2, 2, &rgba).unwrap();
         let bi_height =
             i32::from_le_bytes([dib_bytes[8], dib_bytes[9], dib_bytes[10], dib_bytes[11]]);
         assert_eq!(bi_height, 2);
         assert_eq!(decode_dib_to_rgba(&dib_bytes).unwrap(), (2, 2, rgba));
 
-        // 若整图所有像素 Alpha 均为 0（旧式不透明 32-bit DIB），才应统一补 255。
-        let all_zero_alpha = vec![
-            10, 20, 30, 0, // (0,0)
-            40, 50, 60, 0, // (1,0)
-        ];
+        let all_zero_alpha = vec![10, 20, 30, 0, 40, 50, 60, 0];
         let opaque_dib = encode_rgba_to_bottom_up_dib(2, 1, &all_zero_alpha).unwrap();
         let (_, _, decoded_opaque) = decode_dib_to_rgba(&opaque_dib).unwrap();
         assert_eq!(decoded_opaque, vec![10, 20, 30, 255, 40, 50, 60, 255]);
@@ -2718,21 +2468,18 @@ mod tests {
 
     #[test]
     fn decode_dib_handles_top_down_bitfields_and_bi_clr_used() {
-        // 构造一个带 BI_BITFIELDS (3) 与 biClrUsed = 2（8 字节调色板偏移）的 top-down 1×1 BITMAPV5HEADER（124B）。
         let mut buf = vec![0u8; 124 + 8 + 4];
-        buf[0..4].copy_from_slice(&124u32.to_le_bytes()); // biSize = 124 (V5)
-        buf[4..8].copy_from_slice(&1i32.to_le_bytes()); // biWidth = 1
-        buf[8..12].copy_from_slice(&(-1i32).to_le_bytes()); // biHeight = -1 (top-down)
-        buf[12..14].copy_from_slice(&1u16.to_le_bytes()); // biPlanes
-        buf[14..16].copy_from_slice(&32u16.to_le_bytes()); // biBitCount = 32
-        buf[16..20].copy_from_slice(&3u32.to_le_bytes()); // biCompression = BI_BITFIELDS
-        buf[32..36].copy_from_slice(&2u32.to_le_bytes()); // biClrUsed = 2 (8 bytes palette)
-        // V5 内嵌通道掩码（偏移 40..56）：R=0x00FF0000, G=0x0000FF00, B=0x000000FF, A=0xFF000000
+        buf[0..4].copy_from_slice(&124u32.to_le_bytes());
+        buf[4..8].copy_from_slice(&1i32.to_le_bytes());
+        buf[8..12].copy_from_slice(&(-1i32).to_le_bytes());
+        buf[12..14].copy_from_slice(&1u16.to_le_bytes());
+        buf[14..16].copy_from_slice(&32u16.to_le_bytes());
+        buf[16..20].copy_from_slice(&3u32.to_le_bytes());
+        buf[32..36].copy_from_slice(&2u32.to_le_bytes());
         buf[40..44].copy_from_slice(&0x00FF_0000u32.to_le_bytes());
         buf[44..48].copy_from_slice(&0x0000_FF00u32.to_le_bytes());
         buf[48..52].copy_from_slice(&0x0000_00FFu32.to_le_bytes());
         buf[52..56].copy_from_slice(&0xFF00_0000u32.to_le_bytes());
-        // 像素位于偏移 124 + 8 = 132：ARGB = 0x80_11_22_33 -> RGBA = [0x11, 0x22, 0x33, 0x80]
         buf[132..136].copy_from_slice(&0x8011_2233u32.to_le_bytes());
 
         let (w, h, rgba) = decode_dib_to_rgba(&buf).unwrap();
@@ -2812,11 +2559,9 @@ mod tests {
 
     #[test]
     fn decode_utf16_ascii_accepts_exact_budget_and_rejects_one_byte_over() {
-        // 空切片与前置 NUL 均应返回 Ok(None)。
         assert_eq!(decode_utf16_with_utf8_limit(&[], 8), Ok(None));
         assert_eq!(decode_utf16_with_utf8_limit(&[0, b'a' as u16], 8), Ok(None));
 
-        // 完整 ASCII 预算应成功解码，并忽略首个 NUL 之后的尾随脏数据。
         let exact: Vec<u16> = "abcdefgh"
             .encode_utf16()
             .chain([0, b'x' as u16, b'y' as u16])
@@ -2826,7 +2571,6 @@ mod tests {
             Ok(Some("abcdefgh".to_owned()))
         );
 
-        // 超出 1 字节应触发零分配快拦并返回 TooLarge。
         let over: Vec<u16> = "abcdefghi".encode_utf16().collect();
         assert_eq!(
             decode_utf16_with_utf8_limit(&over, 8),
@@ -2836,7 +2580,6 @@ mod tests {
 
     #[test]
     fn decode_utf16_cjk_counts_three_bytes_per_char() {
-        // 两个 CJK 字符各占 3 字节 UTF-8，总计 6 字节。
         let units = [0x4E2Du16, 0x6587u16, 0];
         assert_eq!(
             decode_utf16_with_utf8_limit(&units, 6),
@@ -2850,7 +2593,6 @@ mod tests {
 
     #[test]
     fn decode_utf16_emoji_surrogate_pair_counts_four_bytes() {
-        // 单个 Emoji 代理项对（2 个 UTF-16 码元）对应 4 字节 UTF-8。
         let units: Vec<u16> = "\u{1F600}".encode_utf16().collect();
         assert_eq!(units.len(), 2);
         assert_eq!(
@@ -2865,7 +2607,6 @@ mod tests {
 
     #[test]
     fn decode_utf16_lone_surrogate_counts_three_bytes_replacement() {
-        // 孤立高代理项与低代理项均替换为 U+FFFD，按 3 字节 UTF-8 计入预算。
         assert_eq!(
             decode_utf16_with_utf8_limit(&[0xD800], 3),
             Ok(Some("\u{FFFD}".to_owned()))
@@ -2888,7 +2629,6 @@ mod tests {
 
     #[test]
     fn decode_utf16_mixed_unicode_tracks_exact_utf8_budget() {
-        // 混合 ASCII(1) + 拉丁扩展(2) + CJK(3) + Emoji(4) + 孤立代理项(3) = 13 字节。
         let mut units: Vec<u16> = "A\u{00E9}\u{4E2D}\u{1F680}".encode_utf16().collect();
         units.push(0xD800);
         units.push(0);

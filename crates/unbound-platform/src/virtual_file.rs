@@ -1,23 +1,3 @@
-//! 剪贴板虚拟通道与外部拖放共享的虚拟文件 STA 流式内核与路径安全净化门禁。
-//!
-//! 本模块拆分为两部分：
-//!
-//! * **跨平台纯 Rust 核心层**：
-//!   - CVE-2019-0887 路径净化（[`sanitize_virtual_relative_path`]）与目标目录包含/符号链接逃逸校验
-//!     （[`resolve_contained_target_path`]、[`ensure_contained_directory`]）；
-//!   - `FILEGROUPDESCRIPTORW` / `FILEGROUPDESCRIPTORA` 二进制线协议解析与 `FILETIME` 转换；
-//!   - 分块 `.part` 临时文件原子写入（[`write_stream_atomic_part`]）、`AtomicBool` 取消中断与残片清理、
-//!     有界进度上报（[`VirtualFileProgress`]）、`HGLOBAL` 精确字节截断（[`truncate_hglobal_bytes`]）
-//!     及有界内存拷贝落盘（[`write_bounded_virtual_files`]）。
-//! * **Windows 原生 OLE / COM STA 流式实现**：
-//!   - 零阻塞剪贴板可用性探针（[`has_clipboard_virtual_files`]）：仅调用 `IsClipboardFormatAvailable`，
-//!     严禁在 UI 线程调用 `OleGetClipboard` 或 `GetData` 触发延迟渲染；
-//!   - 独立后台 STA 工作线程（严格配对 `OleInitialize` / `OleUninitialize`）驱动
-//!     [`VirtualFileStreamSession`]，支持剪贴板（[`stream_clipboard_virtual_files`]）与外部拖放
-//!     （[`stream_data_object_virtual_files`]、[`extract_descriptors_from_data_object`]、
-//!     [`copy_bounded_virtual_files_sync`]），覆盖 `TYMED_ISTREAM` / `TYMED_HGLOBAL` / `TYMED_ISTORAGE`
-//!     与 `IDataObjectAsyncCapability` 异步封送。
-
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
@@ -28,124 +8,68 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// Win32 注册剪贴板格式名称：`CFSTR_FILEDESCRIPTORW`（Unicode 虚拟文件描述符组）。
 pub const CFSTR_FILEDESCRIPTORW_NAME: &str = "FileGroupDescriptorW";
 
-/// Win32 注册剪贴板格式名称：`CFSTR_FILEDESCRIPTORA`（ANSI 虚拟文件描述符组回退）。
 pub const CFSTR_FILEDESCRIPTORA_NAME: &str = "FileGroupDescriptor";
 
-/// Win32 注册剪贴板格式名称：`CFSTR_FILECONTENTS`（按 `lindex` 索引的虚拟文件内容流）。
 pub const CFSTR_FILECONTENTS_NAME: &str = "FileContents";
 
-/// 默认分块流式读取块大小（128 KiB，位于 64–256 KiB 推荐区间）。
 pub const DEFAULT_STREAM_CHUNK_BYTES: usize = 128 * 1024;
 
-/// 外部拖放源不支持异步能力时，同步有界拷贝的默认最大字节上限（64 MiB）。
 pub const DEFAULT_SYNC_COPY_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
-/// `FILEDESCRIPTOR` 标志位：`dwFileAttributes` 有效。
 pub const FD_ATTRIBUTES: u32 = 0x0000_0004;
 
-/// `FILEDESCRIPTOR` 标志位：`ftCreationTime` 有效。
 pub const FD_CREATETIME: u32 = 0x0000_0008;
 
-/// `FILEDESCRIPTOR` 标志位：`ftLastAccessTime` 有效。
 pub const FD_ACCESSTIME: u32 = 0x0000_0010;
 
-/// `FILEDESCRIPTOR` 标志位：`ftLastWriteTime` 有效。
 pub const FD_WRITESTIME: u32 = 0x0000_0020;
 
-/// `FILEDESCRIPTOR` 标志位：`nFileSizeHigh` / `nFileSizeLow` 有效。
 pub const FD_FILESIZE: u32 = 0x0000_0040;
 
-/// `FILEDESCRIPTOR` 标志位：源建议展示进度界面。
 pub const FD_PROGRESSUI: u32 = 0x0000_4000;
 
-/// `FILEDESCRIPTOR` 标志位：描述符采用 Unicode 编码。
 pub const FD_UNICODE: u32 = 0x8000_0000;
 
-/// Win32 文件属性位：`FILE_ATTRIBUTE_READONLY`。
 pub const FILE_ATTRIBUTE_READONLY_FLAG: u32 = 0x0000_0001;
 
-/// Win32 文件属性位：`FILE_ATTRIBUTE_DIRECTORY`。
 pub const FILE_ATTRIBUTE_DIRECTORY_FLAG: u32 = 0x0000_0010;
 
-/// `FILEDESCRIPTORW` 结构体固定字节大小（72 字节头部 + `WCHAR[260]` = 592 字节）。
 const FILEDESCRIPTORW_BYTES: usize = 592;
 
-/// `FILEDESCRIPTORA` 结构体固定字节大小（72 字节头部 + `CHAR[260]` = 332 字节）。
 const FILEDESCRIPTORA_BYTES: usize = 332;
 
-/// `FILEDESCRIPTORW/A` 中 `cFileName` 字段起始偏移。
 const FILEDESCRIPTOR_NAME_OFFSET: usize = 72;
 
-/// Windows `FILETIME` 纪元（1601-01-01）到 Unix 纪元（1970-01-01）的 100ns 滴答差值。
 const WINDOWS_TO_UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
 
-/// 每秒包含的 `FILETIME` 100ns 滴答数。
 const FILETIME_TICKS_PER_SECOND: u64 = 10_000_000;
 
-/// 允许的最小自定义分块读取大小（4 KiB，便于单元测试验证多块取消）。
 const MIN_STREAM_CHUNK_BYTES: usize = 4 * 1024;
 
-/// 允许的最大分块读取大小（256 KiB）。
 const MAX_STREAM_CHUNK_BYTES: usize = 256 * 1024;
 
-/// 虚拟文件解析、安全校验与流式传输错误。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VirtualFileError {
-    /// 原始相对路径为空。
     EmptyPath,
-    /// 路径以根目录分隔符开头（绝对路径或根路径）。
     AbsoluteOrRootedPath(String),
-    /// 路径包含盘符前缀（如 `C:`）。
     DrivePrefixNotAllowed(String),
-    /// 路径为 UNC 或 Win32 设备命名空间（如 `\\server\share`、`\\?\`、`\\.\`）。
     UncOrDevicePath(String),
-    /// 路径包含 `.` 或 `..` 穿越段。
     PathTraversalSegment(String),
-    /// 路径包含空段（如连续分隔符或尾随分隔符）。
     EmptyPathSegment(String),
-    /// 路径包含 NTFS Alternate Data Stream 冒号 `:`。
     AlternateDataStream(String),
-    /// 路径包含 ASCII 控制字符（`< 0x20`）。
     ControlCharacter(String),
-    /// 路径包含 Win32 非法字符（`< > " | ? *`）。
-    InvalidCharacter {
-        /// 原始路径文本。
-        path: String,
-        /// 触发拒绝的非法字符。
-        ch: char,
-    },
-    /// 路径段命中 Win32 保留设备名（如 `CON`、`NUL.txt`、`COM1`）。
+    InvalidCharacter { path: String, ch: char },
     ReservedDeviceName(String),
-    /// 路径段以点号或空格结尾。
     TrailingDotOrSpace(String),
-    /// 解析后的目标路径逃逸出目标根目录。
-    TargetEscape {
-        /// 越界目标路径。
-        target: PathBuf,
-        /// 期望受限的目标根目录。
-        dest_root: PathBuf,
-    },
-    /// 目标路径链路中检测到符号链接或 NTFS 联接点（Reparse Point）。
+    TargetEscape { target: PathBuf, dest_root: PathBuf },
     SymlinkOrJunctionEscape(PathBuf),
-    /// `FILEGROUPDESCRIPTOR` 二进制结构损坏或长度非法。
     InvalidDescriptor(String),
-    /// 有界同步拷贝超出字节上限。
-    SizeLimitExceeded {
-        /// 实际或声明的总字节数。
-        actual: u64,
-        /// 允许的最大字节上限。
-        limit: u64,
-    },
-    /// 传输被取消令牌主动中断。
+    SizeLimitExceeded { actual: u64, limit: u64 },
     Cancelled,
-    /// 当前操作系统不支持原生 OLE 虚拟文件流。
     UnsupportedPlatform,
-    /// Windows OLE / COM 调用失败。
     OleError(String),
-    /// 本地文件系统 I/O 错误。
     Io(String),
 }
 
@@ -215,65 +139,41 @@ impl fmt::Display for VirtualFileError {
 
 impl std::error::Error for VirtualFileError {}
 
-/// 虚拟文件描述符（由 `CFSTR_FILEDESCRIPTORW` / `CFSTR_FILEDESCRIPTORA` 解析并净化）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VirtualFileDescriptor {
-    /// 经 CVE-2019-0887 安全净化后的相对路径。
     pub relative_path: PathBuf,
-    /// 是否为目录条目（包含空目录；目录条目必须跳过 `CFSTR_FILECONTENTS` 请求）。
     pub is_directory: bool,
-    /// 精确字节大小（仅当 `FD_FILESIZE` 置位时存在）。
     pub file_size: Option<u64>,
-    /// 最后修改时间（仅当 `FD_WRITESTIME` 置位时存在）。
     pub last_write_time: Option<SystemTime>,
-    /// 是否带有只读属性（写完并重命名后最后施加）。
     pub is_readonly: bool,
-    /// 在 `FILEGROUPDESCRIPTOR` 中的 0-based `lindex`。
     pub lindex: i32,
 }
 
-/// 虚拟文件流式传输的进度状态。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VirtualFileTransferStatus {
-    /// 正在传输中。
     InProgress,
-    /// 全部条目传输完成。
     Completed,
-    /// 传输已取消并清理 `.part` 残片。
     Cancelled,
-    /// 传输因错误中止并清理 `.part` 残片。
     Failed(String),
 }
 
-/// 经有界通道上报的结构化虚拟文件传输进度。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VirtualFileProgress {
-    /// 当前正在处理或刚完成的条目索引（0-based）。
     pub item_index: usize,
-    /// 总条目数。
     pub total_items: usize,
-    /// 累计已复制字节数。
     pub bytes_copied: u64,
-    /// 已知总字节数（当全部文件条目均声明 `FD_FILESIZE` 时提供）。
     pub total_bytes: Option<u64>,
-    /// 当前条目的净化相对路径。
     pub current_relative_path: Option<PathBuf>,
-    /// 已成功落盘的目标路径列表。
     pub completed_paths: Vec<PathBuf>,
-    /// 传输状态。
     pub status: VirtualFileTransferStatus,
 }
 
-/// 同步有界拷贝产出的内存虚拟文件条目（用于不支持异步能力的外部拖放源）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoundedVirtualFileItem {
-    /// 已净化的虚拟文件描述符。
     pub descriptor: VirtualFileDescriptor,
-    /// 文件字节内容（目录条目为 `None`）。
     pub bytes: Option<Vec<u8>>,
 }
 
-/// 后台 STA 虚拟文件流式传输会话句柄。
 pub struct VirtualFileStreamSession {
     cancel_token: Arc<AtomicBool>,
     join_handle: Option<JoinHandle<Result<Vec<PathBuf>, VirtualFileError>>>,
@@ -289,7 +189,6 @@ impl fmt::Debug for VirtualFileStreamSession {
 }
 
 impl VirtualFileStreamSession {
-    /// 构造会话句柄。
     fn new(
         cancel_token: Arc<AtomicBool>,
         join_handle: JoinHandle<Result<Vec<PathBuf>, VirtualFileError>>,
@@ -300,18 +199,15 @@ impl VirtualFileStreamSession {
         }
     }
 
-    /// 触发取消令牌，通知后台 STA 线程在下一个分块间隙中止传输并清理 `.part` 残片。
     pub fn cancel(&self) {
         self.cancel_token.store(true, Ordering::Release);
     }
 
-    /// 获取共享取消令牌的克隆，便于外部任务中心统一取消。
     #[must_use]
     pub fn cancel_token(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.cancel_token)
     }
 
-    /// 检查后台 STA 工作线程是否已结束。
     #[must_use]
     pub fn is_finished(&self) -> bool {
         self.join_handle
@@ -319,10 +215,6 @@ impl VirtualFileStreamSession {
             .is_none_or(JoinHandle::is_finished)
     }
 
-    /// 阻塞等待后台 STA 线程完成并返回全部已落盘路径。
-    ///
-    /// # Errors
-    /// 当后台传输被取消、发生 I/O 或 OLE 错误或工作线程异常退出时返回 [`VirtualFileError`]。
     pub fn join(mut self) -> Result<Vec<PathBuf>, VirtualFileError> {
         let Some(handle) = self.join_handle.take() else {
             return Ok(Vec::new());
@@ -336,11 +228,6 @@ impl VirtualFileStreamSession {
     }
 }
 
-/// 外部拖放虚拟文件落盘句柄（统一封装异步 `IDataObjectAsyncCapability` 封送与非异步有界内存回退）。
-///
-/// 句柄可安全克隆与跨事件传递；调用 [`Self::start_streaming`] 后会将内部资源一次性移交至
-/// 后台工作线程（Windows 异步源运行于独立 STA 线程并在完成时配对调用 `EndOperation`）。
-/// 若句柄从未启动落盘即被全部丢弃，异步源会自动在后台补调 `EndOperation(E_ABORT)` 防止源进程挂起。
 #[derive(Clone)]
 pub struct VirtualFileDropHandle {
     id: u64,
@@ -350,9 +237,7 @@ pub struct VirtualFileDropHandle {
 }
 
 enum VirtualFileDropSource {
-    /// 非异步源在 `Drop` 阶段已完成 `<= 64 MiB` 有界内存拷贝的条目列表。
     BoundedSync(Vec<BoundedVirtualFileItem>),
-    /// 支持 `IDataObjectAsyncCapability` 的异步源（已调用 `StartOperation` 并封送 `IDataObject`）。
     #[cfg(windows)]
     AsyncMarshaled(win32_impl::MarshaledDataObjectStream),
 }
@@ -398,7 +283,6 @@ impl VirtualFileDropHandle {
         NEXT_ID.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// 由非异步源的有界内存拷贝条目构造跨平台落盘句柄。
     #[must_use]
     pub fn from_bounded_items(items: Vec<BoundedVirtualFileItem>) -> Self {
         let item_count = items.len();
@@ -427,28 +311,21 @@ impl VirtualFileDropHandle {
         }
     }
 
-    /// 返回唯一句柄编号。
     #[must_use]
     pub const fn id(&self) -> u64 {
         self.id
     }
 
-    /// 是否来源于支持 `IDataObjectAsyncCapability` 的异步拖放源。
     #[must_use]
     pub const fn is_async_source(&self) -> bool {
         self.is_async
     }
 
-    /// 预期的虚拟文件/目录条目数量。
     #[must_use]
     pub const fn item_count(&self) -> usize {
         self.item_count
     }
 
-    /// 启动后台流式落盘到 `dest_dir`，返回可取消、可追踪进度的 [`VirtualFileStreamSession`]。
-    ///
-    /// # Errors
-    /// 当该句柄已被消费、锁异常或后台工作线程启动失败时返回 [`VirtualFileError`]。
     pub fn start_streaming(
         &self,
         dest_dir: PathBuf,
@@ -498,37 +375,19 @@ impl VirtualFileDropHandle {
     }
 }
 
-/// CVE-2019-0887 虚拟文件相对路径强制安全净化器。
-///
-/// 严格拒绝：
-/// - 空路径；
-/// - 绝对/根路径（前导 `/` 或 `\`）；
-/// - 盘符前缀（如 `C:`、`c:\foo`、`C:rel`）；
-/// - UNC 与 Win32 设备命名空间（`\\server\share`、`//server/share`、`\\?\`、`\\.\`）；
-/// - 混合 `\` 与 `/` 分隔符下的 `.`、`..` 与空段；
-/// - NTFS Alternate Data Stream 冒号 `:`；
-/// - ASCII 控制字符（`< 0x20`）与 Win32 非法字符（`< > : " | ? *`）；
-/// - Win32 保留设备名（`CON`、`PRN`、`AUX`、`NUL`、`COM1..=9`、`LPT1..=9` 及带扩展名或上标数字变体）；
-/// - 任意路径段尾随 `.` 或空格。
-///
-/// # Errors
-/// 只要命中任意安全规则即返回对应的 [`VirtualFileError`]。
 pub fn sanitize_virtual_relative_path(raw: &str) -> Result<PathBuf, VirtualFileError> {
     if raw.is_empty() {
         return Err(VirtualFileError::EmptyPath);
     }
 
-    // 优先拦截 UNC 与 Win32 设备命名空间（`\\`、`//`、`\\?\`、`\\.\`）。
     if raw.starts_with("\\\\") || raw.starts_with("//") {
         return Err(VirtualFileError::UncOrDevicePath(raw.to_string()));
     }
 
-    // 拦截单分隔符根路径（含 `\??\` 等 NT 对象管理器前缀）。
     if raw.starts_with('\\') || raw.starts_with('/') {
         return Err(VirtualFileError::AbsoluteOrRootedPath(raw.to_string()));
     }
 
-    // 拦截盘符前缀（如 `C:`、`C:\foo`、`C:relative`）。
     let bytes = raw.as_bytes();
     if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
         return Err(VirtualFileError::DrivePrefixNotAllowed(raw.to_string()));
@@ -575,7 +434,6 @@ pub fn sanitize_virtual_relative_path(raw: &str) -> Result<PathBuf, VirtualFileE
     Ok(sanitized)
 }
 
-/// 判断单个路径段的主干名是否命中 Win32 保留设备名（不区分大小写，覆盖带扩展名及上标数字变体）。
 fn is_win32_reserved_device_name(segment: &str) -> bool {
     let stem = segment
         .split('.')
@@ -611,7 +469,6 @@ fn is_win32_reserved_device_name(segment: &str) -> bool {
     false
 }
 
-/// 检测元数据是否表示符号链接或 Windows NTFS 联接点/重解析点。
 fn is_symlink_or_reparse_point(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
@@ -626,11 +483,6 @@ fn is_symlink_or_reparse_point(meta: &fs::Metadata) -> bool {
     }
 }
 
-/// 校验并解析受限于 `dest_dir` 内的目标绝对路径，防范路径逃逸与中间符号链接/联接点劫持。
-///
-/// # Errors
-/// 当 `dest_dir` 不存在、相对路径含非法组件、存在中间符号链接/联接点或最终路径逃逸出
-/// `dest_dir` 时返回 [`VirtualFileError`]。
 pub fn resolve_contained_target_path(
     dest_dir: &Path,
     relative_path: &Path,
@@ -693,10 +545,6 @@ pub fn resolve_contained_target_path(
     Ok(current)
 }
 
-/// 逐级安全创建受限于 `dest_dir` 内的相对子目录，拒绝任何中间符号链接或 NTFS 联接点。
-///
-/// # Errors
-/// 当路径逃逸、命中符号链接/联接点或目录创建失败时返回 [`VirtualFileError`]。
 pub fn ensure_contained_directory(
     dest_dir: &Path,
     relative_dir: &Path,
@@ -763,7 +611,6 @@ pub fn ensure_contained_directory(
     Ok(current)
 }
 
-/// 计算目标文件对应的 `.part` 临时落盘路径（直接在原文件名后追加 `.part`）。
 #[must_use]
 pub fn part_path_for(target: &Path) -> PathBuf {
     let mut os = target.as_os_str().to_os_string();
@@ -771,7 +618,6 @@ pub fn part_path_for(target: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// 当 `TYMED_HGLOBAL` 缓冲区受堆粒度向上对齐而长于 `FD_FILESIZE` 时，按精确字节长度截断。
 #[must_use]
 pub fn truncate_hglobal_bytes(raw: &[u8], expected_size: Option<u64>) -> &[u8] {
     match expected_size {
@@ -783,7 +629,6 @@ pub fn truncate_hglobal_bytes(raw: &[u8], expected_size: Option<u64>) -> &[u8] {
     }
 }
 
-/// 将 Windows `FILETIME`（低 32 位与高 32 位）转换为 Rust [`SystemTime`]。
 #[must_use]
 pub fn filetime_to_system_time(low: u32, high: u32) -> Option<SystemTime> {
     let ticks = (u64::from(high) << 32) | u64::from(low);
@@ -803,7 +648,6 @@ pub fn filetime_to_system_time(low: u32, high: u32) -> Option<SystemTime> {
     }
 }
 
-/// 将 Rust [`SystemTime`] 转换为 Windows `FILETIME` 的 `(dwLowDateTime, dwHighDateTime)`。
 #[must_use]
 pub fn system_time_to_filetime(time: SystemTime) -> Option<(u32, u32)> {
     let ticks = match time.duration_since(UNIX_EPOCH) {
@@ -828,10 +672,6 @@ pub fn system_time_to_filetime(time: SystemTime) -> Option<(u32, u32)> {
     Some((low, high))
 }
 
-/// 从 `FILEGROUPDESCRIPTORW` 原始字节流解析全部虚拟文件描述符并执行 CVE-2019-0887 路径净化。
-///
-/// # Errors
-/// 当缓冲区长度不足、条目数溢出或任意条目的 `cFileName` 未通过路径安全校验时返回 [`VirtualFileError`]。
 pub fn parse_file_group_descriptor_w(
     bytes: &[u8],
 ) -> Result<Vec<VirtualFileDescriptor>, VirtualFileError> {
@@ -868,10 +708,6 @@ pub fn parse_file_group_descriptor_w(
     Ok(result)
 }
 
-/// 从 `FILEGROUPDESCRIPTORA` 原始字节流解析全部虚拟文件描述符（ANSI 回退）并执行路径净化。
-///
-/// # Errors
-/// 当缓冲区长度不足、条目数溢出或任意条目的 `cFileName` 未通过路径安全校验时返回 [`VirtualFileError`]。
 pub fn parse_file_group_descriptor_a(
     bytes: &[u8],
 ) -> Result<Vec<VirtualFileDescriptor>, VirtualFileError> {
@@ -909,7 +745,6 @@ pub fn parse_file_group_descriptor_a(
         let slice = &name_bytes[..nul_pos];
         let raw_name = match std::str::from_utf8(slice) {
             Ok(s) => s.to_string(),
-            // 非 UTF-8 单字节 ANSI 回退为 ISO-8859-1 逐字节映射，避免破坏 ASCII 路径段。
             Err(_) => slice.iter().map(|&b| char::from(b)).collect(),
         };
         result.push(parse_descriptor_common(entry, &raw_name, idx)?);
@@ -917,7 +752,6 @@ pub fn parse_file_group_descriptor_a(
     Ok(result)
 }
 
-/// 解析 `FILEDESCRIPTORW/A` 共享的 72 字节元数据头部并构建 [`VirtualFileDescriptor`]。
 fn parse_descriptor_common(
     entry: &[u8],
     raw_name: &str,
@@ -961,7 +795,6 @@ fn parse_descriptor_common(
     })
 }
 
-/// 从小端序切片指定偏移读取 `u32`。
 fn read_le_u32(slice: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes([
         slice[offset],
@@ -971,7 +804,6 @@ fn read_le_u32(slice: &[u8], offset: usize) -> u32 {
     ])
 }
 
-/// 解码 NUL 终止的 UTF-16LE 文件名切片。
 fn decode_utf16le_nul_terminated(bytes: &[u8]) -> Result<String, VirtualFileError> {
     let mut units = Vec::with_capacity(bytes.len() / 2);
     for pair in bytes.chunks_exact(2) {
@@ -986,7 +818,6 @@ fn decode_utf16le_nul_terminated(bytes: &[u8]) -> Result<String, VirtualFileErro
     })
 }
 
-/// `.part` 临时文件自动清理守卫：在取消、报错或异常展开时立即删除残留 `.part` 文件。
 struct PartFileCleanupGuard {
     part_path: PathBuf,
     armed: bool,
@@ -1013,11 +844,6 @@ impl Drop for PartFileCleanupGuard {
     }
 }
 
-/// 将任意字节流按分块写入 `<target>.part`，支持分块间隙取消检查、时间戳恢复、原子重命名与尾置 `READONLY`。
-///
-/// # Errors
-/// 当目标路径逃逸、存在符号链接/联接点、取消令牌置位或底层读写失败时返回 [`VirtualFileError`]，
-/// 并确保 `.part` 临时残片已被立即删除。
 pub fn write_stream_atomic_part<R: Read>(
     dest_dir: &Path,
     descriptor: &VirtualFileDescriptor,
@@ -1108,7 +934,6 @@ pub fn write_stream_atomic_part<R: Read>(
     Ok(target_path)
 }
 
-/// 在文件写入、时间戳恢复与原子重命名完成后最后施加 `READONLY` 属性。
 fn apply_readonly_if_needed(target_path: &Path, is_readonly: bool) -> Result<(), VirtualFileError> {
     if !is_readonly {
         return Ok(());
@@ -1121,7 +946,6 @@ fn apply_readonly_if_needed(target_path: &Path, is_readonly: bool) -> Result<(),
         .map_err(|e| VirtualFileError::Io(format!("failed to apply readonly attribute: {e}")))
 }
 
-/// 计算描述符列表的已知总字节数（仅当所有文件条目均声明 `FD_FILESIZE` 时返回 `Some`）。
 fn compute_known_total_bytes(descriptors: &[VirtualFileDescriptor]) -> Option<u64> {
     let mut total = 0u64;
     for desc in descriptors {
@@ -1134,7 +958,6 @@ fn compute_known_total_bytes(descriptors: &[VirtualFileDescriptor]) -> Option<u6
     Some(total)
 }
 
-/// 向有界进度通道发送进度事件（通道满时非阻塞丢弃中间进度，终态则阻塞送达或忽略对端关闭）。
 fn emit_progress(tx: Option<&SyncSender<VirtualFileProgress>>, progress: VirtualFileProgress) {
     let Some(sender) = tx else {
         return;
@@ -1146,10 +969,6 @@ fn emit_progress(tx: Option<&SyncSender<VirtualFileProgress>>, progress: Virtual
     }
 }
 
-/// 将同步有界拷贝得到的虚拟文件批次安全落盘到 `dest_dir`，支持取消与进度上报。
-///
-/// # Errors
-/// 当取消令牌置位、路径校验失败或磁盘写入失败时返回 [`VirtualFileError`]。
 pub fn write_bounded_virtual_files(
     dest_dir: &Path,
     items: &[BoundedVirtualFileItem],
@@ -1273,10 +1092,6 @@ pub fn write_bounded_virtual_files(
     Ok(completed_paths)
 }
 
-/// 零阻塞探测系统剪贴板是否提供虚拟文件（`FileGroupDescriptorW` 或 `FileGroupDescriptor`）。
-///
-/// 在 Windows 上仅调用 `IsClipboardFormatAvailable`，绝不调用 `OleGetClipboard`、
-/// `OpenClipboard` 或 `GetData`，从而避免触发远程桌面或归档工具的延迟渲染卡死 UI 线程。
 #[must_use]
 pub fn has_clipboard_virtual_files() -> bool {
     #[cfg(windows)]
@@ -1289,11 +1104,6 @@ pub fn has_clipboard_virtual_files() -> bool {
     }
 }
 
-/// 在独立后台 STA 工作线程中从系统剪贴板流式提取虚拟文件到 `dest_dir`。
-///
-/// 后台线程内严格配对 `OleInitialize(None)` / `OleUninitialize()`，在自身 STA 中调用
-/// `OleGetClipboard` 读取 `CFSTR_FILEDESCRIPTORW`（含 ANSI 回退）与 `CFSTR_FILECONTENTS`，
-/// 绝不阻塞 UI 线程，也绝不跨套间传递原始 COM 指针。
 #[must_use]
 pub fn stream_clipboard_virtual_files(
     dest_dir: PathBuf,
@@ -1389,12 +1199,10 @@ mod win32_impl {
         write_stream_atomic_part,
     };
 
-    /// 将 UTF-8 字符串编码为 NUL 终止的 UTF-16 向量。
     fn to_wide_nul(s: &str) -> Vec<u16> {
         OsStr::new(s).encode_wide().chain(Some(0)).collect()
     }
 
-    /// 缓存注册 `FileGroupDescriptorW` 剪贴板格式 ID。
     fn cf_file_descriptor_w() -> u32 {
         static FORMAT: OnceLock<u32> = OnceLock::new();
         *FORMAT.get_or_init(|| {
@@ -1404,7 +1212,6 @@ mod win32_impl {
         })
     }
 
-    /// 缓存注册 `FileGroupDescriptor`（ANSI）剪贴板格式 ID。
     fn cf_file_descriptor_a() -> u32 {
         static FORMAT: OnceLock<u32> = OnceLock::new();
         *FORMAT.get_or_init(|| {
@@ -1414,7 +1221,6 @@ mod win32_impl {
         })
     }
 
-    /// 缓存注册 `FileContents` 剪贴板格式 ID。
     fn cf_file_contents() -> u32 {
         static FORMAT: OnceLock<u32> = OnceLock::new();
         *FORMAT.get_or_init(|| {
@@ -1424,7 +1230,6 @@ mod win32_impl {
         })
     }
 
-    /// 零阻塞探针实现：仅检查剪贴板格式存在性，不触发任何延迟渲染。
     pub(super) fn has_clipboard_virtual_files_win32() -> bool {
         let cf_w = cf_file_descriptor_w();
         let cf_a = cf_file_descriptor_a();
@@ -1435,7 +1240,6 @@ mod win32_impl {
         }
     }
 
-    /// 线程级 STA OLE 初始化守卫：确保 `OleInitialize(None)` 与 `OleUninitialize()` 严格配对。
     struct StaOleGuard {
         should_uninit: bool,
     }
@@ -1466,7 +1270,6 @@ mod win32_impl {
         }
     }
 
-    /// `STGMEDIUM` RAII 释放守卫：保证每个条目处理完成、取消或报错后立即调用 `ReleaseStgMedium`。
     struct StgMediumGuard {
         medium: STGMEDIUM,
     }
@@ -1486,7 +1289,6 @@ mod win32_impl {
         }
     }
 
-    /// 锁定 `HGLOBAL` 并将有效字节拷贝到 `Vec<u8>`。
     fn copy_hglobal_bytes(hglobal: HGLOBAL) -> Result<Vec<u8>, VirtualFileError> {
         // SAFETY: `hglobal` 为有效的全局内存句柄，`GlobalLock` 成功后必配对 `GlobalUnlock`。
         unsafe {
@@ -1506,11 +1308,6 @@ mod win32_impl {
         }
     }
 
-    /// 仅从 `IDataObject` 读取轻量 `FILEGROUPDESCRIPTORW`（回退 `FILEGROUPDESCRIPTORA`），
-    /// 绝不请求 `CFSTR_FILECONTENTS`，可安全用于 `DragEnter` 阶段。
-    ///
-    /// # Errors
-    /// 当对象不含虚拟文件描述符、内存锁定失败或路径净化拦截恶意路径时返回 [`VirtualFileError`]。
     pub fn extract_descriptors_from_data_object(
         data_object: &IDataObject,
     ) -> Result<Vec<VirtualFileDescriptor>, VirtualFileError> {
@@ -1561,7 +1358,6 @@ mod win32_impl {
         ))
     }
 
-    /// 将 COM `IStream` 适配为标准 `std::io::Read` 供分块 `.part` 写入器消费。
     struct ComIStreamReader<'a> {
         stream: &'a IStream,
     }
@@ -1585,7 +1381,6 @@ mod win32_impl {
         }
     }
 
-    /// 将 `TYMED_ISTORAGE` 内容通过 `StgCreateDocfile` + `IStorage::CopyTo` 原子落盘到 `.part` 后重命名。
     fn write_istorage_atomic_part(
         dest_dir: &Path,
         descriptor: &VirtualFileDescriptor,
@@ -1656,7 +1451,6 @@ mod win32_impl {
         Ok((target_path, written_bytes))
     }
 
-    /// 将 `TYMED_ISTORAGE` 拷贝至内存 `HGLOBAL` 并校验 `max_bytes` 上限（用于有界同步拷贝）。
     fn read_istorage_bounded(
         src_storage: &IStorage,
         remaining_budget: u64,
@@ -1699,14 +1493,6 @@ mod win32_impl {
         Ok(bytes)
     }
 
-    /// 在当前已初始化的 STA 线程上从 `IDataObject` 流式提取全部虚拟文件到 `dest_dir`。
-    ///
-    /// 目录条目（含空目录）跳过 `CFSTR_FILECONTENTS` 直接建目录；文件条目支持
-    /// `TYMED_ISTREAM | TYMED_HGLOBAL | TYMED_ISTORAGE`，逐项立即 `ReleaseStgMedium`，
-    /// 分块间隙响应 `cancel_token` 并通过 `progress_tx` 上报进度。
-    ///
-    /// # Errors
-    /// 当取消、描述符损坏、路径不安全或 OLE/I/O 失败时返回 [`VirtualFileError`]。
     pub fn stream_data_object_on_current_sta(
         data_object: &IDataObject,
         dest_dir: &Path,
@@ -1775,7 +1561,6 @@ mod win32_impl {
             }
 
             let item_result: Result<PathBuf, VirtualFileError> = if desc.is_directory {
-                // 目录条目（含空目录）跳过 CFSTR_FILECONTENTS 请求，直接安全建目录。
                 ensure_contained_directory(dest_dir, &desc.relative_path)
             } else {
                 (|| -> Result<PathBuf, VirtualFileError> {
@@ -1941,7 +1726,6 @@ mod win32_impl {
         Ok(completed_paths)
     }
 
-    /// 剪贴板后台 STA 线程执行体：在独立 STA 线程内完成 `OleInitialize`、`OleGetClipboard` 与流式落盘。
     pub(super) fn run_clipboard_sta_worker(
         dest_dir: PathBuf,
         cancel_token: &AtomicBool,
@@ -1960,8 +1744,6 @@ mod win32_impl {
         )
     }
 
-    /// 跨线程传递已封送的 `IStream` 指针（由 `CoMarshalInterThreadInterfaceInStream` 创建，
-    /// 消费端必须在目标 STA 线程内调用 `CoGetInterfaceAndReleaseStream`）。
     pub(super) struct MarshaledDataObjectStream {
         raw_stream: usize,
     }
@@ -2022,13 +1804,6 @@ mod win32_impl {
         }
     }
 
-    /// 将外部拖放 `Drop` 阶段收到的 `IDataObject` 封送至独立后台 STA 线程异步流式落盘。
-    ///
-    /// 若源对象实现 `IDataObjectAsyncCapability` 且 `GetAsyncMode() == VARIANT_TRUE`，
-    /// 则在当前 STA 线程调用 `StartOperation`，并在后台流式完成后调用 `EndOperation`。
-    ///
-    /// # Errors
-    /// 当 COM 跨线程封送或工作线程创建失败时返回 [`VirtualFileError`]。
     pub fn stream_data_object_virtual_files(
         data_object: &IDataObject,
         dest_dir: PathBuf,
@@ -2097,18 +1872,12 @@ mod win32_impl {
         Ok(VirtualFileStreamSession::new(cancel_token, handle))
     }
 
-    /// 针对不支持 `IDataObjectAsyncCapability` 的外部拖放源，在 `Drop` 回调内对不超过
-    /// `max_bytes`（默认 64 MiB）的虚拟文件执行有界内存拷贝后立即返回，避免无限阻塞源应用。
-    ///
-    /// # Errors
-    /// 当总大小超出 `max_bytes`、描述符不合法、路径不安全或 COM 读取失败时返回 [`VirtualFileError`]。
     pub fn copy_bounded_virtual_files_sync(
         data_object: &IDataObject,
         max_bytes: u64,
     ) -> Result<Vec<BoundedVirtualFileItem>, VirtualFileError> {
         let descriptors = extract_descriptors_from_data_object(data_object)?;
 
-        // 先基于已声明的 `FD_FILESIZE` 做快速上限拦截，避免触发无谓延迟渲染。
         let mut declared_total = 0u64;
         for desc in &descriptors {
             if let Some(sz) = desc.file_size {
@@ -2228,15 +1997,6 @@ mod win32_impl {
         Ok(items)
     }
 
-    /// 外部拖放 `Drop` 阶段的虚拟文件统一入口：
-    ///
-    /// - 若源支持 `IDataObjectAsyncCapability`（`GetAsyncMode() == VARIANT_TRUE`），立即调用
-    ///   `StartOperation(None)` 并将 `IDataObject` 封送至后台 STA 线程，返回异步 [`VirtualFileDropHandle`]；
-    /// - 否则走 `<= max_sync_bytes`（默认 64 MiB）有界同步内存拷贝回退，超限时返回
-    ///   [`VirtualFileError::SizeLimitExceeded`] 显式拒收而不冻结 UI。
-    ///
-    /// # Errors
-    /// 当异步启动/封送失败、描述符非法、路径不安全或非异步源超出字节上限时返回 [`VirtualFileError`]。
     pub fn begin_virtual_file_drop_from_data_object(
         data_object: &IDataObject,
         max_sync_bytes: u64,
@@ -2268,12 +2028,10 @@ mod win32_impl {
         Ok(VirtualFileDropHandle::from_bounded_items(items))
     }
 
-    /// 当后台线程无法创建时，在当前线程解封并配对调用 `EndOperation(hr)`，避免源应用无限等待。
     fn end_marshaled_async_drop_on_current_thread(
         marshaled: MarshaledDataObjectStream,
         hr: ::windows_core::HRESULT,
     ) {
-        // 若当前线程尚未初始化 OLE 则临时初始化 STA；若已在 MTA 套间则沿用当前套间直接解封。
         let _sta = StaOleGuard::init().ok();
         if let Ok(unmarshaled) = marshaled.unmarshal()
             && let Ok(async_cap) = unmarshaled.cast::<IDataObjectAsyncCapability>()
@@ -2283,7 +2041,6 @@ mod win32_impl {
         }
     }
 
-    /// 在独立后台 STA 线程解封异步拖放 `IDataObject`、流式落盘并配对调用 `EndOperation`。
     pub(super) fn spawn_marshaled_async_drop_worker(
         marshaled: MarshaledDataObjectStream,
         dest_dir: PathBuf,
@@ -2334,7 +2091,6 @@ mod win32_impl {
         Ok(VirtualFileStreamSession::new(cancel_token, handle))
     }
 
-    /// 当异步拖放句柄从未启动即被丢弃时，在后台 STA 线程解封并调用 `EndOperation(E_ABORT)`。
     pub(super) fn abort_unconsumed_async_drop(marshaled: MarshaledDataObjectStream) {
         let shared_marshaled = Arc::new(std::sync::Mutex::new(Some(marshaled)));
         let worker_marshaled = Arc::clone(&shared_marshaled);
@@ -2364,7 +2120,6 @@ mod tests {
     use std::io::Cursor;
     use std::sync::mpsc::sync_channel;
 
-    /// 构造单个 `FILEDESCRIPTORW` 592 字节记录供跨平台单元测试使用。
     fn build_descriptor_w_entry(
         flags: u32,
         attrs: u32,
@@ -2392,7 +2147,6 @@ mod tests {
         buf
     }
 
-    /// 构造 `FILEGROUPDESCRIPTORW` 完整字节流。
     fn build_group_descriptor_w(entries: &[Vec<u8>]) -> Vec<u8> {
         let mut out = Vec::with_capacity(4 + entries.len() * FILEDESCRIPTORW_BYTES);
         out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
@@ -2402,7 +2156,6 @@ mod tests {
         out
     }
 
-    /// 构造单个 `FILEDESCRIPTORA` 332 字节记录。
     fn build_descriptor_a_entry(flags: u32, attrs: u32, size: Option<u64>, name: &str) -> Vec<u8> {
         let mut buf = vec![0u8; FILEDESCRIPTORA_BYTES];
         buf[0..4].copy_from_slice(&flags.to_le_bytes());
@@ -2420,7 +2173,6 @@ mod tests {
         buf
     }
 
-    /// 创建独立临时测试目录。
     fn make_temp_dir(label: &str) -> PathBuf {
         let unique = format!(
             "unbound-vf-{label}-{}-{}",
@@ -2633,7 +2385,6 @@ mod tests {
         assert_eq!(parsed[1].last_write_time, Some(expected_time));
         assert_eq!(parsed[1].lindex, 1);
 
-        // ANSI 回退解析
         let ansi_entry = build_descriptor_a_entry(FD_FILESIZE, 0, Some(42), r"sub\ansi.txt");
         let mut raw_a = Vec::new();
         raw_a.extend_from_slice(&1u32.to_le_bytes());
@@ -2698,7 +2449,6 @@ mod tests {
         assert!(meta.permissions().readonly());
         assert_eq!(meta.modified().unwrap(), mtime);
 
-        // 清理只读位以便移除临时目录
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -2715,7 +2465,6 @@ mod tests {
             let _ = fs::set_permissions(&out_path, perms);
         }
 
-        // 验证中途取消时立即删除 `.part` 残片且不生成目标文件
         let cancel_mid = Arc::new(AtomicBool::new(false));
         let desc2 = VirtualFileDescriptor {
             relative_path: PathBuf::from("cancelled.bin"),
@@ -2730,7 +2479,6 @@ mod tests {
         let cancel_clone = Arc::clone(&cancel_mid);
         let res =
             write_stream_atomic_part(&dest, &desc2, &mut cursor2, &cancel_mid, 4096, move |_| {
-                // 第一块写入后立即触发取消
                 cancel_clone.store(true, Ordering::Release);
             });
         assert_eq!(res, Err(VirtualFileError::Cancelled));
@@ -2813,7 +2561,6 @@ mod tests {
 
     #[test]
     fn has_clipboard_virtual_files_is_safe_and_non_blocking() {
-        // 仅验证零阻塞探针可安全调用且不 panic。
         let _available = has_clipboard_virtual_files();
     }
 }

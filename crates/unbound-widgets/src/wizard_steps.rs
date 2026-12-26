@@ -1,22 +1,3 @@
-//! 迁移/配置向导进度步数组件（`WizardSteps`）。
-//!
-//! 与 [`crate::stepper`]（胶囊容器内的圆点）和 [`crate::step_bar_wizard`]（圆角方节点 +
-//! 右侧同行标题 + 内容卡）不同，本组件是「一条连接线串联带下方居中标题的正圆节点」：
-//!
-//! - 已完成节点实心强调色 + 勾选标记，通往下一节点的连接线同步强调色；
-//! - 当前节点实心强调色 + 32px 外环，标题升为 `14 / 600`；
-//! - 未开始节点使用 `CONTROL_FILL` + 1px 描边与次级色序号；
-//! - 失败节点使用 `ERROR` 实心 + 感叹号；运行中（存在 `Locked` 节点）整条 `0.5` 不透明度且不可命中；
-//! - 全部状态只改图元字段（颜色 / 不透明度），图元数量在 24 态下严格恒定（ADR-0031 / Stable Shape）。
-//!
-//! 声明式挂载：实现 [`UiWidget`] 后可直接 `view.add(key, WizardStepsDesc::new(...))`；
-//! 需要宿主自行排版文字时可调用 [`emit_wizard_steps_with_shaper`]，或直接传入已排版的
-//! 标题字形调用 [`emit_wizard_steps`]。
-//!
-//! 无障碍：容器为 `Role::List`，每个节点按「可回跳 = `Role::Button`、静态 = `Role::ListItem`」
-//! 映射，并携带 `position_in_set` / `size_of_set`；当前节点额外标记 `selected`，并由容器
-//! `active_descendant` 指向它（AccessKit 0.25 尚未暴露 `aria-current`，这是其最近等价表达）。
-//! 键盘：整条组件只占一个 Tab 停靠点，`←/→` 在可回跳节点间移动，`Enter/Space` 跳转，`Esc` 请求退出该组。
 
 use accesskit::{Live, Role};
 use unbound_a11y::A11yNode;
@@ -34,63 +15,37 @@ use crate::primitive::{curve_stroke, outlined_exempt};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
 
-/// 组件标准高度（逻辑像素）：节点 `2..26` + 标题 `34..52`。
 pub const WIZARD_STEPS_HEIGHT: f32 = 56.0;
-/// 节点正圆直径（逻辑像素）。
 pub const WIZARD_STEP_NODE_DIAMETER: f32 = 24.0;
-/// 当前节点外环直径（逻辑像素，`2px` 描边）。
 pub const WIZARD_STEP_RING_DIAMETER: f32 = 32.0;
-/// 外环描边宽度（逻辑像素）。
 pub const WIZARD_STEP_RING_STROKE: f32 = 2.0;
-/// 节点中心在组件内的垂直位置（逻辑像素）。
 pub const WIZARD_STEP_NODE_CENTER_Y: f32 = 14.0;
-/// 节点到标题的间距（逻辑像素）。
 pub const WIZARD_STEP_TITLE_GAP: f32 = 6.0;
-/// 标题行高（逻辑像素）。
 pub const WIZARD_STEP_TITLE_HEIGHT: f32 = 18.0;
-/// 非当前步标题字号（逻辑像素）。
 pub const WIZARD_STEP_TITLE_SIZE: f32 = 12.0;
-/// 当前步标题字号（逻辑像素）。
 pub const WIZARD_STEP_TITLE_CURRENT_SIZE: f32 = 14.0;
-/// 槽位命中区最小宽度（逻辑像素，满足 `≥32dp` 触屏热区）。
 pub const WIZARD_STEP_HIT_MIN_WIDTH: f32 = 40.0;
-/// 连接线厚度（逻辑像素）。
 pub const WIZARD_STEP_CONNECTOR_THICKNESS: f32 = 2.0;
-/// 连接线两端各让给「圆点 + 外环」的留白（逻辑像素）。
 pub const WIZARD_STEP_CONNECTOR_CLEARANCE: f32 = 14.0;
-/// 槽位内标题左右留白（逻辑像素）。
 pub const WIZARD_STEP_TITLE_INSET: f32 = 8.0;
-/// 单屏最多渲染的节点槽位（超出后按 [`WizardStepsOverflow`] 折叠）。
 pub const WIZARD_STEPS_MAX_SLOTS: usize = 6;
-/// 横向滚动模式下单个槽位的最小宽度（逻辑像素）。
 pub const WIZARD_STEP_MIN_SLOT_WIDTH: f32 = 96.0;
-/// 运行中（存在 `Locked` 节点）整条组件的统一不透明度。
 pub const WIZARD_STEPS_LOCKED_OPACITY: f32 = 0.5;
-/// 当前节点外环强调色不透明度。
 pub const WIZARD_STEP_RING_OPACITY: f32 = 0.4;
-/// 节点勾选/感叹号描边线宽（逻辑像素）。
 pub const WIZARD_STEP_MARK_STROKE: f32 = 1.5;
-/// 节点序号字号（逻辑像素）。
 pub const WIZARD_STEP_NUMBER_SIZE: f32 = 12.0;
 
-/// 单个向导步骤的状态（对齐设计规格 §2.2.2）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum WizardStepStatus {
-    /// 已完成：实心强调 + 勾；连线到下一节点为强调色。
     Done,
-    /// 当前：实心强调 + 外环；标题 `14 / 600`。
     #[default]
     Current,
-    /// 未开始：`CONTROL_FILL` + 1px 描边；数字次级色。
     Upcoming,
-    /// 失败：`ERROR` 实心 + 感叹号；仅执行页使用。
     Error,
-    /// 运行中禁止回跳：整条 `opacity 0.5`，不可命中。
     Locked,
 }
 
 impl WizardStepStatus {
-    /// 英文状态词（用于无障碍名称；用户可见文案由应用层本地化）。
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -103,17 +58,13 @@ impl WizardStepStatus {
     }
 }
 
-/// 单个向导步骤。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WizardStep {
-    /// 步骤标题（名词短语，不带编号与标点）。
     pub title: String,
-    /// 步骤状态。
     pub status: WizardStepStatus,
 }
 
 impl WizardStep {
-    /// 创建步骤条目。
     #[must_use]
     pub fn new(title: impl Into<String>, status: WizardStepStatus) -> Self {
         Self {
@@ -123,71 +74,45 @@ impl WizardStep {
     }
 }
 
-/// 步骤数超过 [`WIZARD_STEPS_MAX_SLOTS`] 时的溢出策略。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum WizardStepsOverflow {
-    /// 前 `MAX - 1` 个步骤 + 末尾 `+N` 摘要节点（默认，保持单屏定宽）。
     #[default]
     CompactTail,
-    /// 保留全部步骤，槽位不低于 [`WIZARD_STEP_MIN_SLOT_WIDTH`] 并向外暴露横向滚动宽度。
     Scroll,
 }
 
-/// 逐槽位的命中与排版信息，供宿主精确塑形标题与接入自定义命中逻辑。
 #[derive(Clone, Debug, PartialEq)]
 pub struct WizardStepSlot {
-    /// 对应 `desc.steps` 的下标；末尾 `+N` 摘要节点为 `None`。
     pub index: Option<usize>,
-    /// 整个槽位矩形（含标题区，基础可点击范围）。
     pub slot_rect: Rect,
-    /// 节点正圆矩形。
     pub node_rect: Rect,
-    /// 当前节点外环矩形（始终存在，非当前步为透明）。
     pub ring_rect: Rect,
-    /// 扩展后的命中区矩形（`≥ 40 × 56`）。
     pub hit_rect: Rect,
-    /// 标题排版矩形（以节点中心水平居中）。
     pub title_rect: Rect,
-    /// 通往下一节点的连接线矩形（最后一个槽位为 `None`）。
     pub connector_rect: Option<Rect>,
-    /// 该槽位是否可回跳（`Done` 且未锁定）。
     pub interactive: bool,
-    /// 槽位显示文本（普通步骤为标题，摘要节点为 `+N`）。
     pub label: String,
 }
 
-/// [`WizardStepsDesc`] 的纯几何布局结果。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WizardStepsLayout {
-    /// 所有可见槽位（含摘要节点）。
     pub slots: Vec<WizardStepSlot>,
-    /// 内容自然总宽；大于 `desc.rect.width()` 时宿主应提供横向滚动。
     pub content_width: f32,
-    /// 被折叠进摘要节点的步骤数。
     pub hidden_steps: usize,
 }
 
-/// 向导步数组件描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct WizardStepsDesc {
-    /// 组件边界矩形（高度通常取 [`WIZARD_STEPS_HEIGHT`]）。
     pub rect: Rect,
-    /// 步骤列表。
     pub steps: Vec<WizardStep>,
-    /// 无障碍容器标签。
     pub label: String,
-    /// 溢出策略。
     pub overflow: WizardStepsOverflow,
-    /// 窄屏紧凑模式：只渲染节点，标题交由单行摘要表达。
     pub compact: bool,
-    /// 是否禁用整条组件（禁用态不接受命中与键盘）。
     pub disabled: bool,
-    /// 基础绘制顺序键。
     pub z: u16,
 }
 
 impl WizardStepsDesc {
-    /// 创建向导步数组件描述符。
     #[must_use]
     pub fn new(rect: Rect, steps: Vec<WizardStep>) -> Self {
         Self {
@@ -201,35 +126,30 @@ impl WizardStepsDesc {
         }
     }
 
-    /// 设置无障碍容器标签。
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self
     }
 
-    /// 设置溢出策略。
     #[must_use]
     pub const fn with_overflow(mut self, overflow: WizardStepsOverflow) -> Self {
         self.overflow = overflow;
         self
     }
 
-    /// 设置窄屏紧凑模式。
     #[must_use]
     pub const fn with_compact(mut self, compact: bool) -> Self {
         self.compact = compact;
         self
     }
 
-    /// 设置禁用态。
     #[must_use]
     pub const fn with_disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 运行中锁定：存在任一 `Locked` 步骤时整条组件降为 `0.5` 且不可命中。
     #[must_use]
     pub fn is_locked(&self) -> bool {
         self.steps
@@ -237,7 +157,6 @@ impl WizardStepsDesc {
             .any(|step| step.status == WizardStepStatus::Locked)
     }
 
-    /// 当前步骤下标（首个 `Current`；没有时退回首个非 `Done` 步骤）。
     #[must_use]
     pub fn current_index(&self) -> Option<usize> {
         self.steps
@@ -250,7 +169,6 @@ impl WizardStepsDesc {
             })
     }
 
-    /// 指定步骤是否可回跳（`Done` 且整条未锁定）。
     #[must_use]
     pub fn step_is_interactive(&self, index: usize) -> bool {
         !self.is_locked()
@@ -260,7 +178,6 @@ impl WizardStepsDesc {
                 .is_some_and(|step| step.status == WizardStepStatus::Done)
     }
 
-    /// 已完成的步骤数量。
     #[must_use]
     pub fn completed_count(&self) -> usize {
         self.steps
@@ -269,7 +186,6 @@ impl WizardStepsDesc {
             .count()
     }
 
-    /// 窄屏单行摘要，如 `3/4 Confirm & Review`。
     #[must_use]
     pub fn compact_summary(&self) -> String {
         let total = self.steps.len();
@@ -284,7 +200,6 @@ impl WizardStepsDesc {
         format!("{}/{} {title}", current + 1, total)
     }
 
-    /// 计算纯几何布局（槽位、节点、命中区、标题与连接线）。
     #[must_use]
     pub fn layout(&self) -> WizardStepsLayout {
         let total = self.steps.len();
@@ -350,7 +265,6 @@ impl WizardStepsDesc {
                 WIZARD_STEP_TITLE_HEIGHT,
             );
 
-            // 末尾槽位在步骤溢出时折叠为 `+N` 摘要节点。
             let is_summary = hidden_steps > 0 && slot_index + 1 == budget;
             let index = if is_summary { None } else { Some(slot_index) };
             let label = if is_summary {
@@ -393,7 +307,6 @@ impl WizardStepsDesc {
         }
     }
 
-    /// 与设计规格对齐的默认样例（4 步、当前第 3 步），供展台与稳定性探针复用。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(
@@ -408,33 +321,26 @@ impl WizardStepsDesc {
     }
 }
 
-/// 单条步骤的逐节点交互态（悬停 / 按下 / 键盘游标），由 [`WizardStepsState`] 驱动。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WizardStepInteraction {
-    /// 指针悬停的可回跳步骤下标。
     pub hovered: Option<usize>,
-    /// 指针按下的可回跳步骤下标。
     pub pressed: Option<usize>,
-    /// 键盘游标所在的可回跳步骤下标。
     pub focused: Option<usize>,
 }
 
 impl WizardStepInteraction {
-    /// 设置悬停步骤。
     #[must_use]
     pub const fn with_hovered(mut self, hovered: Option<usize>) -> Self {
         self.hovered = hovered;
         self
     }
 
-    /// 设置按下步骤。
     #[must_use]
     pub const fn with_pressed(mut self, pressed: Option<usize>) -> Self {
         self.pressed = pressed;
         self
     }
 
-    /// 设置键盘游标步骤。
     #[must_use]
     pub const fn with_focused(mut self, focused: Option<usize>) -> Self {
         self.focused = focused;
@@ -442,21 +348,16 @@ impl WizardStepInteraction {
     }
 }
 
-/// [`WizardStepsDesc`] 的持久化交互状态（声明式挂载时由运行时的控件状态池持有）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WizardStepsState {
     hovered: Option<usize>,
     pressed: Option<usize>,
-    /// 键盘游标：`None` 表示尚未进入该组，进入后落在首个可回跳节点。
     keyboard_cursor: Option<usize>,
-    /// 宿主需消费的一次性退出请求（`Esc`）。
     exit_requested: bool,
-    /// 最近一次被激活的步骤（供宿主观察）。
     last_activated: Option<usize>,
 }
 
 impl WizardStepsState {
-    /// 创建默认状态。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -468,36 +369,30 @@ impl WizardStepsState {
         }
     }
 
-    /// 当前悬停步骤。
     #[must_use]
     pub const fn hovered(&self) -> Option<usize> {
         self.hovered
     }
 
-    /// 当前按下步骤。
     #[must_use]
     pub const fn pressed(&self) -> Option<usize> {
         self.pressed
     }
 
-    /// 当前键盘游标步骤。
     #[must_use]
     pub const fn keyboard_cursor(&self) -> Option<usize> {
         self.keyboard_cursor
     }
 
-    /// 最近一次被激活的步骤。
     #[must_use]
     pub const fn last_activated(&self) -> Option<usize> {
         self.last_activated
     }
 
-    /// 取出并清除一次性退出请求。
     pub fn take_exit_request(&mut self) -> bool {
         core::mem::take(&mut self.exit_requested)
     }
 
-    /// 转换为发射所需的逐节点交互态。
     #[must_use]
     pub fn interaction(&self) -> WizardStepInteraction {
         WizardStepInteraction {
@@ -542,7 +437,6 @@ impl WizardStepsState {
         WizardStepsKeyOutcome::ExitGroup
     }
 
-    /// 归约内置导航命令（`NAV_LEFT` / `NAV_RIGHT` / `NAV_CONFIRM` / `NAV_CANCEL`）。
     pub fn reduce_command(
         &mut self,
         desc: &WizardStepsDesc,
@@ -562,15 +456,11 @@ impl WizardStepsState {
         }
     }
 
-    /// 归约键盘输入；返回是否消费该事件。
-    ///
-    /// `←/→` 在可回跳节点间移动游标，`Enter/Space` 激活游标节点，`Esc` 请求退出该组。
     pub fn reduce_key(&mut self, desc: &WizardStepsDesc, chord: KeyChord) -> WizardStepsKeyOutcome {
         let candidates = Self::interactive_indices(desc);
         if candidates.is_empty() {
             return WizardStepsKeyOutcome::Ignored;
         }
-        // shortcut-gate: allow: 兼容旧版直接按键调用，命令化入口为 reduce_command
         match chord.key {
             KeyName::Named("ArrowLeft") | KeyName::Named("ArrowRight") => {
                 let forward = matches!(chord.key, KeyName::Named("ArrowRight"));
@@ -585,32 +475,24 @@ impl WizardStepsState {
     }
 }
 
-/// [`WizardStepsState::reduce_key`] 的结果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WizardStepsKeyOutcome {
-    /// 键盘游标移动到指定可回跳步骤。
     Moved(usize),
-    /// 激活指定步骤（宿主应执行跳转）。
     Activated(usize),
-    /// 请求退出该键盘组。
     ExitGroup,
-    /// 未处理。
     Ignored,
 }
 
-/// 返回指定步骤的确定性子节点键。
 #[must_use]
 pub const fn wizard_step_node(node: u64, index: usize) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0xE00 + index as u64)
 }
 
-/// 把不透明度写入图元（保持 24 态图元数恒定）。
 fn apply_opacity(primitive: &mut GpuPrimitiveInstance, opacity: f32) {
     primitive.z_and_opacity =
         GpuPrimitiveInstance::pack_z_opacity(primitive.depth_u16(), opacity.clamp(0.0, 1.0));
 }
 
-/// 发射向导步数组件（不排字：序号与标题由调用方改用 [`emit_wizard_steps_with_shaper`]）。
 #[must_use]
 pub fn emit_wizard_steps(
     node: u64,
@@ -623,9 +505,6 @@ pub fn emit_wizard_steps(
     })
 }
 
-/// 发射向导步数组件，并通过排版回调在节点与标题矩形内塑形序号/标题文字。
-///
-/// 回调签名：`(text, rect, font_size, font_weight) -> 已排版字形`。
 #[must_use]
 pub fn emit_wizard_steps_with_shaper<F>(
     node: u64,
@@ -651,7 +530,6 @@ where
     let mut primitives: Vec<GpuPrimitiveInstance> = Vec::with_capacity(slot_count * 5 + 4);
     let mut payloads = Vec::new();
 
-    // 1. 连接线：已完成段用强调色，其余用 `CONTROL_STROKE`；始终按槽位预算发射以保持形状恒定。
     for slot in &layout.slots {
         let Some(connector) = slot.connector_rect else {
             continue;
@@ -672,7 +550,6 @@ where
         primitives.push(prim);
     }
 
-    // 2. 节点、外环、勾选/感叹号标记（每槽固定 1 底板 + 1 外环 + 2 描边）。
     let mut glyph_quads: Vec<(GlyphQuad, Token)> = Vec::new();
     for slot in &layout.slots {
         let status = slot
@@ -738,7 +615,6 @@ where
         apply_opacity(&mut ring_prim, ring_opacity);
         primitives.push(ring_prim);
 
-        // 标记固定两条描边：已完成画勾、失败画感叹号，其余透明。
         let marker_color = if disabled {
             Token::TEXT_DISABLED
         } else if status == WizardStepStatus::Error {
@@ -799,7 +675,6 @@ where
             apply_opacity(prim, mark_opacity);
         }
 
-        // 3. 序号/摘要文字：已完成与失败由勾/感叹号替代。
         let show_number = !matches!(status, WizardStepStatus::Done | WizardStepStatus::Error);
         if show_number && !slot.label.is_empty() {
             let number = match slot.index {
@@ -822,7 +697,6 @@ where
             glyph_quads.extend(quads.into_iter().map(|quad| (quad, color)));
         }
 
-        // 4. 标题文字（窄屏紧凑模式交由单行摘要表达）。
         if !desc.compact && slot.index.is_some() && !slot.label.is_empty() {
             let is_current = status == WizardStepStatus::Current;
             let size = if is_current {
@@ -843,7 +717,6 @@ where
         }
     }
 
-    // 序号与标题按颜色分组发射，避免逐段切换令牌造成额外图元。
     let mut index = 0;
     while index < glyph_quads.len() {
         let color = glyph_quads[index].1;
@@ -1039,7 +912,6 @@ impl UiWidget for WizardStepsDesc {
                 }
                 WizardStepsKeyOutcome::Ignored => WidgetReduceOutcome::ignored(),
             },
-            // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
             WidgetInputEvent::KeyDown(chord)
                 if matches!(chord.key, KeyName::Named("Space") | KeyName::Char(' ')) =>
             {
@@ -1103,7 +975,6 @@ mod tests {
         assert!(first.hit_rect.width() >= WIZARD_STEP_HIT_MIN_WIDTH);
         assert!(first.hit_rect.height() >= 32.0);
         assert!(first.title_rect.width() <= 250.0 - WIZARD_STEP_TITLE_INSET * 2.0 + 0.01);
-        // 连接线在相邻中心之间，两侧各让出 14px。
         let conn = first.connector_rect.expect("connector");
         assert!((conn.origin.x - (125.0 + 14.0)).abs() < 0.01);
     }
@@ -1213,7 +1084,6 @@ mod tests {
         assert_eq!(current.size_of_set, Some(4));
         assert!(current.label.contains("Current"));
 
-        // 可回跳节点是 Button，且全部子控件都不单独占用 Tab 停靠点。
         assert!(out.sub_hits.iter().all(|hit| hit.node != 7));
         assert_eq!(out.focus_emits.len(), 1);
     }
@@ -1225,7 +1095,6 @@ mod tests {
         let right = KeyChord::new(KeyName::Named("ArrowRight"));
         assert_eq!(state.reduce_key(&d, right), WizardStepsKeyOutcome::Moved(0));
         assert_eq!(state.reduce_key(&d, right), WizardStepsKeyOutcome::Moved(1));
-        // 末尾保持不越界。
         assert_eq!(state.reduce_key(&d, right), WizardStepsKeyOutcome::Moved(1));
         let left = KeyChord::new(KeyName::Named("ArrowLeft"));
         assert_eq!(state.reduce_key(&d, left), WizardStepsKeyOutcome::Moved(0));

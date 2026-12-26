@@ -1,5 +1,4 @@
-//! 无限画布：视口、四叉树、框选与历史记录。
-//! lang-allow: bilingual showcase page copy; Chinese is the zh-CN half
+// lang-allow: bilingual showcase page copy; Chinese is the zh-CN half
 
 use crate::demo_i18n::DemoLocaleExt as _;
 use accesskit::Role;
@@ -134,7 +133,6 @@ const fn node_color(index: usize) -> usize {
     index % 4
 }
 
-/// 平移 / 缩放 / 四叉树舞台。
 pub fn viewport(ctx: &mut DemoCtx<'_, '_>, quadtree: bool) {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
@@ -219,7 +217,6 @@ pub fn viewport(ctx: &mut DemoCtx<'_, '_>, quadtree: bool) {
         }
     }
 
-    // 以正世界坐标（偏移 +2048）填充真实的 LooseQuadtree。
     const WORLD_HALF: f32 = 2048.0;
     let mut tree = LooseQuadtree::new(WORLD_HALF * 2.0);
     for (index, (_, wx, wy, ww, wh)) in WORLD_NODES.iter().enumerate() {
@@ -319,7 +316,6 @@ pub fn viewport(ctx: &mut DemoCtx<'_, '_>, quadtree: bool) {
     );
     ctx.canvas.end_clip();
     ctx.canvas.scroll_zone(rect, 2);
-    // 拖拽空白舞台可平移视口。
     ctx.control(
         1,
         rect,
@@ -337,7 +333,6 @@ pub fn viewport(ctx: &mut DemoCtx<'_, '_>, quadtree: bool) {
     );
 }
 
-/// 框选与吸附参考线。
 pub fn marquee(ctx: &mut DemoCtx<'_, '_>, snapping: bool) {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
@@ -505,7 +500,6 @@ pub fn marquee(ctx: &mut DemoCtx<'_, '_>, snapping: bool) {
     ctx.canvas.scroll_zone(rect, 3);
 }
 
-/// 撤销 / 重做历史记录。
 pub fn undo(ctx: &mut DemoCtx<'_, '_>) {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;

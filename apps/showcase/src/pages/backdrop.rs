@@ -1,17 +1,4 @@
-//! 后景两轴对照页（Backdrop）。
-//! lang-allow: bilingual showcase page copy; Chinese is the zh-CN half
-//!
-//! 页面同时暴露后景的两个正交维度：**材质种类**（无、跟随系统、标准云母、云母变体、
-//! 亚克力、沉浸式、亚克力自定义色调）与**来源**（自动、系统原生、引擎自绘）。两个
-//! 维度各自成行，互不影响：改材质不会动来源，改来源也不会动材质。
-//!
-//! 读出面板同时显示五组事实：用户的选择、宿主解析出的实际生效组合、平台探测到的
-//! Windows 构建号、所选材质的原生可用性、当前亚克力自定义色调；回退原因与机器能力
-//! 不足的原因各占一整行，没有发生时显式写「None」。
-//!
-//! 两类不可用在界面上走两条通道：机器承载不了的组合进入禁用态；显式自绘来源撞上
-//! 没有自绘变体的材质属于**非法组合**，仍然可以选中，选中的按钮带告警色顶条、
-//! 告警色边框与 «INVALID COMBO» 角标，避免用户把它误读成禁用。
+// lang-allow: bilingual showcase page copy; Chinese is the zh-CN half
 
 use crate::demo_i18n::DemoLocaleExt as _;
 use accesskit::Role;
@@ -24,27 +11,15 @@ use unbound_math::Rect;
 use super::{DemoCtx, DemoKind, ExampleDef, KnobSpec, PageInfo};
 use crate::canvas::{AlignX, AlignY};
 
-/// 材质行的起始部件编号。
-///
-/// 后景页的部件编号分两段，互不重叠：**材质行**从 [`MATERIAL_PART_BASE`] 起，按材质
-/// 种类顺序占 7 个编号；**来源行**从 [`SOURCE_PART_BASE`] 起，按来源顺序占 3 个编号。
-/// 外壳按同一套编号派发点击，因此这里定义一次、两处使用。
 pub const MATERIAL_PART_BASE: u16 = 1;
 
-/// 来源行的起始部件编号：紧接材质行之后。
 pub const SOURCE_PART_BASE: u16 = MATERIAL_PART_BASE + MaterialKind::ALL.len() as u16;
 
-/// 按钮标签的字号上限与下限。
 const LABEL_SIZE: f32 = 11.5;
 const LABEL_MIN_SIZE: f32 = 9.0;
-/// 按钮左右内边距，也是分配按钮宽度时给标签预留的底线。
 const CELL_PADDING: f32 = 20.0;
-/// 读出面板里原因行的字段名宽度与原因短名宽度。
 const FIELD_LABEL_W: f32 = 88.0;
 const REASON_NAME_W: f32 = 132.0;
-/// 读出面板的高度。
-///
-/// 五组事实按两列排成三行，下面再接两行原因，因此比四组事实的面板更高。
 const READOUT_H: f32 = 180.0;
 
 pub const BACKDROP_INFO: PageInfo = PageInfo {
@@ -82,7 +57,6 @@ if combination != state.effective {
 )
 .with_height(380.0)];
 
-/// 渲染后景两轴对照舞台。
 pub fn backdrop(ctx: &mut DemoCtx<'_, '_>) {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
@@ -91,8 +65,6 @@ pub fn backdrop(ctx: &mut DemoCtx<'_, '_>) {
     let windows_build = ctx.state.windows_build;
     let native_available = ctx.state.backdrop_native_available();
     let accent_tint = ctx.state.backdrop_accent_tint;
-    // 当前选择是否落在「组合非法但允许选中」上：它与机器能力不足是两回事，
-    // 前者允许选中，只在按钮上做可见标记，不禁用。
     let illegal_combination = ctx.state.backdrop_combination_illegal();
 
     let strength = ctx.state.backdrop_strength;
@@ -113,13 +85,11 @@ pub fn backdrop(ctx: &mut DemoCtx<'_, '_>) {
         },
     );
 
-    // ---------- 两行选项组（复用 `unbound-widgets` 分段控件） ----------
     let hint_h = 30.0;
     let hint_top = rect.max().y - hint_h - 4.0;
     let row_header_h = 13.0;
     let row_gap = 8.0;
     let rows_top = rect.origin.y + 6.0 + READOUT_H + 8.0;
-    // 两行按钮等高：剩下的高度平分给它们，窄视口下也不会互相压住。
     let button_h =
         ((hint_top - rows_top - 2.0 * (row_header_h + 4.0) - row_gap) / 2.0).clamp(44.0, 76.0);
 
@@ -297,7 +267,6 @@ pub fn backdrop(ctx: &mut DemoCtx<'_, '_>) {
         );
     }
 
-    // ---------- 提示行 ----------
     ctx.canvas.text(
         &hint_text(combination, locale),
         Rect::new(
@@ -313,7 +282,6 @@ pub fn backdrop(ctx: &mut DemoCtx<'_, '_>) {
     );
 }
 
-/// 后景读出面板快照。
 struct BackdropReadout {
     selection: BackdropSelection,
     combination: BackdropCombination,
@@ -325,9 +293,6 @@ struct BackdropReadout {
     self_drawn_opacity: f32,
 }
 
-/// 绘制读出面板：六组事实加两行原因。
-///
-/// 下半部两行整宽，几十个字的原因说明才读得清。
 fn draw_readout(ctx: &mut DemoCtx<'_, '_>, readout: BackdropReadout) {
     let BackdropReadout {
         selection,
@@ -388,7 +353,6 @@ fn draw_readout(ctx: &mut DemoCtx<'_, '_>, readout: BackdropReadout) {
             availability_text,
             false,
         ),
-        // 色调是我们自己的选择，十六进制展示即可（位序为 AABBGGRR）。
         (
             locale.demo_pick("Accent tint", "亚克力强调色调"),
             format!("#{accent_tint:08X}"),
@@ -442,7 +406,6 @@ fn draw_readout(ctx: &mut DemoCtx<'_, '_>, readout: BackdropReadout) {
         );
     }
 
-    // 回退原因与不可用原因各占一整行；五组事实占三行，因此原因行从第三行下方开始。
     let reason_top = info.origin.y + 6.0 + 3.0 * field_h + 4.0;
     let reason_h = 30.0;
     draw_reason_row(
@@ -475,7 +438,6 @@ fn draw_readout(ctx: &mut DemoCtx<'_, '_>, readout: BackdropReadout) {
     );
 }
 
-/// 绘制一行原因读出：字段名、原因短名、原因说明。
 fn draw_reason_row(
     ctx: &mut DemoCtx<'_, '_>,
     rect: Rect,
@@ -532,7 +494,6 @@ fn draw_reason_row(
     }
 }
 
-/// 绘制一行按钮上方的小标题。
 fn draw_row_header(ctx: &mut DemoCtx<'_, '_>, y: f32, title: &str) {
     let palette = *ctx.canvas.palette;
     ctx.canvas.text(
@@ -550,21 +511,17 @@ fn draw_row_header(ctx: &mut DemoCtx<'_, '_>, y: f32, title: &str) {
     );
 }
 
-/// 分段槽位上的附加展示信息（说明文案、实验标记、非法组合告警与不可用原因）。
 struct SegmentAnnotations<'a> {
     description: &'a str,
     selected: bool,
     disabled: bool,
-    /// 选中的组合非法（该材质没有自绘变体）：允许选中，但需要可见告警标记。
     illegal: bool,
     experimental: bool,
     reason: Option<&'a UnavailableReason>,
 }
 
-/// 在已由 `unbound-widgets` 分段控件绘制好的槽位上叠加说明文案、实验标记与非法组合告警。
 fn draw_segment_annotations(ctx: &mut DemoCtx<'_, '_>, cell: Rect, info: SegmentAnnotations<'_>) {
     let palette = *ctx.canvas.palette;
-    // 非法组合：在槽位顶部叠加告警色细条与边框，避免用户将其与禁用态混淆。
     if info.illegal {
         ctx.canvas.rect(
             Rect::new(
@@ -581,7 +538,6 @@ fn draw_segment_annotations(ctx: &mut DemoCtx<'_, '_>, cell: Rect, info: Segment
         );
     }
     let inner = (cell.size.x - 16.0).max(20.0);
-    // 实验档在右上角加一枚小标记，让它在材质行里与常规档显式区分。
     let locale = ctx.state.locale;
     if info.experimental && cell.size.x >= 150.0 {
         let badge = locale.demo_pick("Experimental", "实验特性");
@@ -635,7 +591,6 @@ fn draw_segment_annotations(ctx: &mut DemoCtx<'_, '_>, cell: Rect, info: Segment
             AlignY::Center,
         );
     }
-    // 非法组合的角标：与「SELECTED」同一行、贴右边，宽度够时始终可见。
     if info.illegal && cell.size.x >= 160.0 {
         let badge = locale.demo_pick("Invalid combo", "非法组合");
         let badge_width = ctx.canvas.labels.metrics(badge, 8.0).width;
@@ -655,7 +610,6 @@ fn draw_segment_annotations(ctx: &mut DemoCtx<'_, '_>, cell: Rect, info: Segment
     }
 }
 
-/// 按标签宽度加权计算分段控件每列宽度及自适应字号，防止长标签在窄视口越界。
 fn weighted_slot_widths(
     ctx: &mut DemoCtx<'_, '_>,
     labels: &[&str],
@@ -688,7 +642,6 @@ fn weighted_slot_widths(
     (widths, sizes)
 }
 
-/// 底部的提示行：说明当前实际生效的是哪条路径、为什么。
 fn hint_text(combination: BackdropCombination, locale: unbound_app::Locale) -> String {
     let mut hint = String::new();
     if let Some(unavailable) = &combination.unavailable {

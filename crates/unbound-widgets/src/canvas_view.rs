@@ -1,7 +1,3 @@
-//! 带坐标网格的虚拟化画布视图（`CanvasView`）。
-//!
-//! 对齐 Windows Community Toolkit `CanvasLayout` / 虚拟化画布视图：
-//! 在带坐标网格的画布表面上按绝对坐标定位多个节点，保持 24 态恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,36 +10,23 @@ use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 画布外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 画布定位节点圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const NODE_RADIUS: f32 = 4.0;
-/// 网格线圆角半径。
 const GRID_LINE_RADIUS: f32 = 0.0;
-/// 坐标网格线宽（逻辑像素）。
 const GRID_LINE_THICKNESS: f32 = 1.0;
-/// 节点标签字号（逻辑像素）。
 const NODE_FONT_SIZE: f32 = 12.0;
-/// 节点定位图钉点直径（逻辑像素）。
 const PIN_DOT_SIZE: f32 = 6.0;
 
-/// 画布视图中的定位节点描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CanvasViewItem {
-    /// 相对画布左上角的 X 坐标（逻辑像素）。
     pub x: f32,
-    /// 相对画布左上角的 Y 坐标（逻辑像素）。
     pub y: f32,
-    /// 节点宽度（逻辑像素）。
     pub width: f32,
-    /// 节点高度（逻辑像素）。
     pub height: f32,
-    /// 节点展示标签。
     pub label: String,
 }
 
 impl CanvasViewItem {
-    /// 创建画布定位节点。
     #[must_use]
     pub fn new(x: f32, y: f32, width: f32, height: f32, label: impl Into<String>) -> Self {
         Self {
@@ -56,21 +39,15 @@ impl CanvasViewItem {
     }
 }
 
-/// 虚拟化画布视图描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CanvasViewDesc {
-    /// 画布外框矩形。
     pub rect: Rect,
-    /// 坐标网格步长（逻辑像素）。
     pub grid_step: f32,
-    /// 画布内的定位节点列表。
     pub items: Vec<CanvasViewItem>,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl CanvasViewDesc {
-    /// 创建虚拟化画布视图描述符。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -81,28 +58,24 @@ impl CanvasViewDesc {
         }
     }
 
-    /// 设置坐标网格步长（最小钳制为 `8.0`）。
     #[must_use]
     pub fn with_grid_step(mut self, grid_step: f32) -> Self {
         self.grid_step = grid_step.max(8.0);
         self
     }
 
-    /// 设置画布定位节点列表。
     #[must_use]
     pub fn with_items(mut self, items: Vec<CanvasViewItem>) -> Self {
         self.items = items;
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（适配 `220x96`，含 `"Pin 1"` 与 `"Pin 2"`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect).with_grid_step(24.0).with_items(vec![
@@ -112,18 +85,15 @@ impl CanvasViewDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射虚拟化画布视图图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_canvas_view(node: u64, desc: &CanvasViewDesc, state: ControlState) -> WidgetOutput {
     emit_canvas_view_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射虚拟化画布视图图元，并通过外部字形塑形回调绘制节点标签。
 #[must_use]
 pub fn emit_canvas_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

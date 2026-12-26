@@ -1,6 +1,3 @@
-//! Integration tests for adaptive Fluent 2 notice geometry, multi-action wrapping,
-//! single-primary-CTA restraint, button glyph isolation, and independent sub-control states.
-
 use unbound_gpu::data::{CLIP_NONE, GpuPrimitiveInstance, PrimType};
 use unbound_input::PointerButton;
 use unbound_math::{Rect, RectAnchor, Vec2};
@@ -84,21 +81,18 @@ fn compact_pill_clamps_width_uses_8dp_overlay_chrome_and_no_999_pill_radius() {
         "long pill width {long_w} should clamp to 520.0"
     );
 
-    // Narrow viewport clamping: avail_w = 220 - 32 = 188 -> [160, 188].
     let narrow_w = measure_notice_width(&long, 220.0);
     assert!(
         (160.0 - 0.01..=188.0 + 0.01).contains(&narrow_w),
         "narrow viewport pill width {narrow_w} should clamp to [160, 188]"
     );
 
-    // Ultra-narrow viewport: avail_w = 140 - 32 = 108 -> [108, 108].
     let tiny_w = measure_notice_width(&short, 140.0);
     assert!(
         (tiny_w - 108.0).abs() < 0.01,
         "ultra-narrow pill width {tiny_w} should clamp to avail_w 108.0"
     );
 
-    // CustomContentSlot widens and expands height when taller than compact row.
     let slotted = NoticeEntry::compact_pill(3, "Rate export")
         .with_custom_slot(NoticeCustomSlot::new("star-rating").with_min_size(140.0, 48.0));
     let slot_w = measure_notice_width(&slotted, 1280.0);
@@ -107,7 +101,6 @@ fn compact_pill_clamps_width_uses_8dp_overlay_chrome_and_no_999_pill_radius() {
     });
     assert!(slot_h > 44.0, "tall custom slot must expand pill height");
 
-    // Verify SurfaceChrome::overlay with 8.0dp radius and ZERO 999.0 radii.
     let card_rect = Rect::new(100.0, 100.0, short_w, 44.0);
     let emitted = emit_notice(
         10,
@@ -198,7 +191,6 @@ fn standard_and_system_banner_preserve_zero_overlap_content_rect_across_viewport
         }
     }
 
-    // Verify legacy ToastEntry::content_rect also respects details_rect across viewports.
     let toast = ToastEntry::new(99, "Upload failed", Severity::Error)
         .with_message("Connection reset by peer.")
         .copyable(true)
@@ -219,7 +211,6 @@ fn standard_and_system_banner_preserve_zero_overlap_content_rect_across_viewport
 
 #[test]
 fn is_expandable_tracks_actual_measured_card_width_not_hardcoded_360() {
-    // Craft a body that wraps to > 4 lines at 240dp width, but <= 4 lines at 600dp width.
     let body = "Diagnostic output: module alpha finished validation in 140ms while module beta reported a recoverable retry warning on channel four.";
     let notice = NoticeEntry::system_banner(7, "Diagnostics", body);
     assert!(
@@ -241,7 +232,6 @@ fn is_expandable_tracks_actual_measured_card_width_not_hardcoded_360() {
         "ToastEntry should not be expandable at 600dp width"
     );
 
-    // Height caps respect TOAST_COLLAPSED_MAX_HEIGHT, TOAST_EXPANDED_MAX_HEIGHT, and 40% viewport.
     assert!((notice_max_height(false, 900.0) - TOAST_COLLAPSED_MAX_HEIGHT).abs() < 0.01);
     assert!((notice_max_height(true, 900.0) - TOAST_EXPANDED_MAX_HEIGHT).abs() < 0.01);
     assert!((notice_max_height(true, 500.0) - 200.0).abs() < 0.01);
@@ -249,7 +239,6 @@ fn is_expandable_tracks_actual_measured_card_width_not_hardcoded_360() {
 
 #[test]
 fn multi_action_wrapping_and_single_primary_cta_restraint() {
-    // Two long actions on a 320dp card must wrap onto a second row.
     let entry = NoticeEntry::standard_card(
         11,
         "Update ready",
@@ -277,7 +266,6 @@ fn multi_action_wrapping_and_single_primary_cta_restraint() {
     assert_eq!(layout.actions[0].emphasis, NoticeActionEmphasis::Primary);
     assert_eq!(layout.actions[1].emphasis, NoticeActionEmphasis::Standard);
 
-    // Single Primary CTA emits exactly one Token::PRIMARY fill primitive.
     let emitted_single = emit_notice(
         100,
         &entry,
@@ -296,7 +284,6 @@ fn multi_action_wrapping_and_single_primary_cta_restraint() {
         "single Primary CTA must emit Token::PRIMARY"
     );
 
-    // Two actions both marked Primary must demote all to Token::CONTROL_FILL (zero Token::PRIMARY).
     let mut peer_entry = NoticeEntry::standard_card(12, "Choose option", "Pick an action.");
     peer_entry.actions = vec![
         NoticeAction::primary("a", "Accept"),
@@ -348,7 +335,6 @@ fn button_glyphs_are_isolated_outside_body_clip_and_sub_buttons_keep_independent
     let expand_rect = layout.expand_rect.expect("expand_rect must exist");
     let details_rect = layout.details_rect.expect("details_rect must exist");
 
-    // Place button glyphs explicitly OUTSIDE `body_rect` (below `body_rect.max().y`).
     let mut glyph_set = NoticeGlyphSet::default();
     glyph_set.title_glyphs.push(glyph_at(Rect::new(
         layout.title_rect.origin.x,
@@ -375,7 +361,6 @@ fn button_glyphs_are_isolated_outside_body_clip_and_sub_buttons_keep_independent
         14.0,
     )));
 
-    // Hover ONLY action 1; card and action 0 must remain unaffected.
     let controls = NoticeControlStates::card_only(hovered_state()).with_action(1, hovered_state());
     let emitted = emit_notice(
         200,
@@ -396,7 +381,6 @@ fn button_glyphs_are_isolated_outside_body_clip_and_sub_buttons_keep_independent
         "all 3 button glyphs + title glyph must survive body clip even when scrolled"
     );
 
-    // Verify independent action hover: action 1 has CONTROL_HOVER, action 0 stays PRIMARY.
     assert!(
         overlay
             .primitives
@@ -412,7 +396,6 @@ fn button_glyphs_are_isolated_outside_body_clip_and_sub_buttons_keep_independent
         "action 1 must render Token::CONTROL_HOVER when hovered"
     );
 
-    // Verify UiWidget for NoticeEntry shapes button glyphs and tracks independent hover/press in reduce().
     let (mut engine, mut cache) = make_text_ctx();
     let mut text_ctx = TextCtx {
         engine: &mut engine,
@@ -424,7 +407,6 @@ fn button_glyphs_are_isolated_outside_body_clip_and_sub_buttons_keep_independent
     let mut widget_state = entry.initial_state();
     let reduce_ctx = WidgetReduceCtx::default();
 
-    // Hover action 0 via PointerMove.
     let _ = entry.reduce(
         &mut widget_state,
         card_rect,
@@ -442,7 +424,6 @@ fn button_glyphs_are_isolated_outside_body_clip_and_sub_buttons_keep_independent
     assert_eq!(derived.action_state(1).phase, PointerPhase::Idle);
     assert_eq!(derived.close.phase, PointerPhase::Idle);
 
-    // Press action 1 via PointerDown.
     let action1_rect = layout.actions[1].rect;
     let outcome = entry.reduce(
         &mut widget_state,
@@ -485,7 +466,6 @@ fn toast_widget_shapes_button_glyphs_outside_body_clip_and_respects_control_stat
         );
     let rect = Rect::new(0.0, 0.0, 360.0, 84.0);
 
-    // Direct render_toast_with_button_glyphs keeps button glyphs outside body_view.
     let action_r = toast.action_rect(rect).expect("action_rect");
     let direct = render_toast_with_button_glyphs(
         300,
@@ -505,7 +485,6 @@ fn toast_widget_shapes_button_glyphs_outside_body_clip_and_respects_control_stat
         1
     );
 
-    // UiWidget for ToastEntry shapes action + details button glyphs and applies control_states.
     let (mut engine, mut cache) = make_text_ctx();
     let mut text_ctx = TextCtx {
         engine: &mut engine,
@@ -562,8 +541,6 @@ fn cjk_12px_single_line_notice_keeps_all_glyphs_across_all_variants() {
         );
     }
 
-    // 1. StandardCard & SystemBannerCard: 12px CJK single-line body must keep zero dropped glyphs
-    //    even when glyph quad bounds slightly exceed `body_rect` by 1–2px vertically.
     for variant in [NoticeVariant::StandardCard, NoticeVariant::SystemBannerCard] {
         let cjk_title = "存储连接提示"; // lang-ok: 12px CJK notice glyph regression fixture
         let cjk_body = "正在重新建立本地存储连接，请稍候。"; // lang-ok: 12px CJK notice glyph regression fixture
@@ -585,7 +562,6 @@ fn cjk_12px_single_line_notice_keeps_all_glyphs_across_all_variants() {
             NOTICE_BODY_LINE_HEIGHT
         );
 
-        // Simulate 12px CJK glyph quads taller than `body_rect` by 2px (1px overflow top & bottom).
         let mut glyph_set = NoticeGlyphSet::default();
         glyph_set.title_glyphs.push(glyph_at(Rect::new(
             layout.title_rect.origin.x,
@@ -665,7 +641,6 @@ fn cjk_12px_single_line_notice_keeps_all_glyphs_across_all_variants() {
             "{variant:?} title and primary button glyphs must also bind to hardware clips (zero CLIP_NONE)"
         );
 
-        // End-to-end real TextCtx shaping through UiWidget::emit_laid_out.
         let (mut engine, mut cache) = make_text_ctx();
         let mut text_ctx = TextCtx {
             engine: &mut engine,
@@ -703,7 +678,6 @@ fn cjk_12px_single_line_notice_keeps_all_glyphs_across_all_variants() {
         );
     }
 
-    // 2. CompactPill: CJK title glyphs must survive unclipped with zero drops.
     let cjk_pill_title = "已保存全部配置"; // lang-ok: CJK CompactPill regression fixture
     let pill = NoticeEntry::compact_pill(402, cjk_pill_title);
     let pill_w = measure_notice_width(&pill, 1280.0);
@@ -773,7 +747,6 @@ fn expanded_scrolled_notice_hardware_clips_partial_body_glyphs_and_culls_disjoin
     let offset_y = 12.0_f32;
     let mut glyph_set = NoticeGlyphSet::default();
 
-    // Title glyph (must stay unclipped and unaffected by body_scroll_y).
     glyph_set.title_glyphs.push(glyph_at(Rect::new(
         layout.title_rect.origin.x,
         layout.title_rect.origin.y,
@@ -781,35 +754,30 @@ fn expanded_scrolled_notice_hardware_clips_partial_body_glyphs_and_culls_disjoin
         15.0,
     )));
 
-    // Body glyph 0: completely above `body_rect` after scroll -> MUST be coarse-culled.
     glyph_set.body_glyphs.push(glyph_at(Rect::new(
         body.origin.x,
         body.origin.y,
         24.0,
         14.0,
     )));
-    // Body glyph 1: partially clipped at top edge after scroll (`y = body.origin.y - 6`, `max_y = body.origin.y + 10`) -> MUST survive with hardware clip_idx.
     glyph_set.body_glyphs.push(glyph_at(Rect::new(
         body.origin.x,
         body.origin.y + scroll - 6.0,
         24.0,
         16.0,
     )));
-    // Body glyph 2: fully inside `body_rect` after scroll -> MUST survive with hardware clip_idx.
     glyph_set.body_glyphs.push(glyph_at(Rect::new(
         body.origin.x,
         body.origin.y + scroll + 16.0,
         24.0,
         16.0,
     )));
-    // Body glyph 3: partially clipped at bottom edge after scroll -> MUST survive with hardware clip_idx.
     glyph_set.body_glyphs.push(glyph_at(Rect::new(
         body.origin.x,
         body.max().y + scroll - 6.0,
         24.0,
         16.0,
     )));
-    // Body glyph 4: completely below `body_rect` after scroll -> MUST be coarse-culled.
     glyph_set.body_glyphs.push(glyph_at(Rect::new(
         body.origin.x,
         body.max().y + scroll + 4.0,
@@ -817,7 +785,6 @@ fn expanded_scrolled_notice_hardware_clips_partial_body_glyphs_and_culls_disjoin
         16.0,
     )));
 
-    // All button glyphs (primary, secondary, details, expand) outside body clip.
     glyph_set.primary_button_glyphs.push(glyph_at(Rect::new(
         action0_rect.origin.x + 6.0,
         action0_rect.origin.y + 8.0,
@@ -882,7 +849,6 @@ fn expanded_scrolled_notice_hardware_clips_partial_body_glyphs_and_culls_disjoin
         })
         .collect();
 
-    // 1 title + 3 surviving body (partial top, middle, partial bottom) + 4 button glyphs = 8
     assert_eq!(
         glyph_prims.len(),
         8,

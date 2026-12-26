@@ -1,11 +1,3 @@
-//! 像素层验收：离屏渲染 → 回读 → 采样 → 与语义几何对账。
-//!
-//! 这组测试回答一个问题：**框架能不能在不看屏幕、不抢鼠标的前提下，
-//! 证明自己真的把界面画出来了？**
-//!
-//! 语义树能说「这里有一个按钮」，但只有像素能说「这个按钮确实被画在了
-//! 这里，而且和周围不一样」。两者对账，才谈得上「界面正确」。
-
 use std::path::Path;
 
 use unbound_agent::{AgentSession, OffscreenPixelSource};
@@ -23,7 +15,6 @@ const BUTTON_TEXT: &str = "Reset counter";
 const VIEW_WIDTH: u32 = 640;
 const VIEW_HEIGHT: u32 = 480;
 
-/// 一个带按钮的最小应用。
 struct PixelApp;
 
 impl Application for PixelApp {
@@ -53,14 +44,12 @@ fn runtime() -> AppRuntime<PixelApp> {
     runtime
 }
 
-/// 准备一个离屏像素源；无 GPU 设备时返回 `None`（测试跳过而非失败）。
 fn offscreen_source() -> Option<OffscreenPixelSource> {
     let _guard = gpu_test_guard();
     let gpu = test_device()?;
     OffscreenPixelSource::with_gpu(gpu, VIEW_WIDTH, VIEW_HEIGHT, 1.0).ok()
 }
 
-/// 把 BGRA8 像素写成 PNG。
 fn write_png(path: &Path, width: u32, height: u32, bgra: &[u8]) -> std::io::Result<()> {
     let mut rgba = bgra.to_vec();
     for pixel in rgba.chunks_exact_mut(4) {
@@ -77,7 +66,6 @@ fn write_png(path: &Path, width: u32, height: u32, bgra: &[u8]) -> std::io::Resu
     Ok(())
 }
 
-/// 按钮中心必须与页面背景不同：语义说它存在，像素说它真的被画了。
 #[test]
 fn the_button_is_actually_painted() {
     let Some(mut source) = offscreen_source() else {
@@ -113,7 +101,6 @@ fn the_button_is_actually_painted() {
     );
 }
 
-/// 语义矩形与像素区域必须对得上：矩形内外的像素可区分，且矩形外确实没画。
 #[test]
 fn the_semantic_rect_and_the_painted_area_agree() {
     let Some(mut source) = offscreen_source() else {
@@ -141,7 +128,6 @@ fn the_semantic_rect_and_the_painted_area_agree() {
         .capture_offscreen(&mut source)
         .expect("the offscreen capture must succeed");
 
-    // 矩形正下方留出一段空白：那里必须是页面背景，不能有按钮残留。
     let below = Vec2::new(center.x, rect.origin.y + rect.size.y + 8.0);
     let inside = frame
         .color_at(center)
@@ -155,7 +141,6 @@ fn the_semantic_rect_and_the_painted_area_agree() {
     );
 }
 
-/// 越界采样必须明确失败，而不是给出一个来路不明的颜色。
 #[test]
 fn sampling_outside_the_frame_fails_loudly() {
     let Some(mut source) = offscreen_source() else {
@@ -177,7 +162,6 @@ fn sampling_outside_the_frame_fails_loudly() {
     assert!(frame.color_at(Vec2::new(f32::NAN, f32::NAN)).is_none());
 }
 
-/// 采集结果可以落成 PNG 产物：像素层不只是在内存里比颜色。
 #[test]
 fn a_capture_can_be_written_as_a_png() {
     let Some(mut source) = offscreen_source() else {

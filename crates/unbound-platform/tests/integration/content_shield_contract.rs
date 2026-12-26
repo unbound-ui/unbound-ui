@@ -1,5 +1,3 @@
-//! 通用窗口内容护盾（`WindowContentShield`）、DWM Cloak 遮挡区分与 Iconic 占位位图公开契约测试。
-
 use std::time::Instant;
 
 use unbound_math::Rect;
@@ -183,7 +181,6 @@ fn iconic_placeholder_bitmap_generator_and_bounded_cache_contract() {
     assert_eq!(cache.render_count(), 1);
     assert_eq!(cache.hit_count(), 1);
 
-    // 连续写入超过上限的不同尺寸时，缓存条目数严格受限且不泄漏。
     for idx in 0..(MAX_ICONIC_CACHE_ENTRIES as u32 + 3) {
         let _ = cache.get_or_render(spec_a, 64 + idx * 16, 48 + idx * 8);
     }

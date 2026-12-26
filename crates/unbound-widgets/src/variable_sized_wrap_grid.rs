@@ -1,7 +1,3 @@
-//! 可变尺寸折行网格（`VariableSizedWrapGrid`）。
-//!
-//! 对齐 WinUI 3 `VariableSizedWrapGrid`：每个瓦片可声明跨列数（`col_span`）与跨行数（`row_span`），
-//! 采用按行优先的二维占位网格进行紧密排布，保证不同跨度的瓦片互不重叠。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,30 +10,20 @@ use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 面板外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 瓦片圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const TILE_RADIUS: f32 = 4.0;
-/// 面板内边距。
 const PANEL_PADDING: f32 = 1.0;
-/// 瓦片之间的网格间距。
 const TILE_GAP: f32 = 4.0;
-/// 瓦片标签字号。
 const TILE_FONT_SIZE: f32 = 12.0;
 
-/// 可变尺寸折行网格中的瓦片描述符。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WrapGridTile {
-    /// 瓦片跨越的列数（最小为 1）。
     pub col_span: usize,
-    /// 瓦片跨越的行数（最小为 1）。
     pub row_span: usize,
-    /// 瓦片展示标签。
     pub label: String,
 }
 
 impl WrapGridTile {
-    /// 创建折行网格瓦片，自动将跨度钳制为至少 1。
     #[must_use]
     pub fn new(col_span: usize, row_span: usize, label: impl Into<String>) -> Self {
         Self {
@@ -48,25 +34,17 @@ impl WrapGridTile {
     }
 }
 
-/// 可变尺寸折行网格描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct VariableSizedWrapGridDesc {
-    /// 面板外框矩形。
     pub rect: Rect,
-    /// 单个基础网格单元宽度（逻辑像素）。
     pub item_width: f32,
-    /// 单个基础网格单元高度（逻辑像素）。
     pub item_height: f32,
-    /// 每行允许的最大列数。
     pub max_columns: usize,
-    /// 网格内的瓦片列表。
     pub tiles: Vec<WrapGridTile>,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl VariableSizedWrapGridDesc {
-    /// 创建空的可变尺寸折行网格描述符。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -79,7 +57,6 @@ impl VariableSizedWrapGridDesc {
         }
     }
 
-    /// 设置基础网格单元尺寸。
     #[must_use]
     pub fn with_item_size(mut self, width: f32, height: f32) -> Self {
         self.item_width = width.max(1.0);
@@ -87,35 +64,30 @@ impl VariableSizedWrapGridDesc {
         self
     }
 
-    /// 设置每行最大列数。
     #[must_use]
     pub fn with_max_columns(mut self, max_columns: usize) -> Self {
         self.max_columns = max_columns.max(1);
         self
     }
 
-    /// 替换全部瓦片列表。
     #[must_use]
     pub fn with_tiles(mut self, tiles: Vec<WrapGridTile>) -> Self {
         self.tiles = tiles;
         self
     }
 
-    /// 追加单个瓦片。
     #[must_use]
     pub fn add_tile(mut self, tile: WrapGridTile) -> Self {
         self.tiles.push(tile);
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（4 列网格，含 Wide / Tall / 1x1 / Span 四种瓦片）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect)
@@ -130,7 +102,6 @@ impl VariableSizedWrapGridDesc {
     }
 }
 
-/// 检查二维占位表中从 `(row, col)` 开始的 `row_span × col_span` 区域是否全部空闲。
 fn can_place(
     occupied: &[Vec<bool>],
     row: usize,
@@ -150,7 +121,6 @@ fn can_place(
     true
 }
 
-/// 纯数学求解可变尺寸折行网格中每个瓦片的布局矩形。
 #[must_use]
 pub fn solve_wrap_grid_tiles(desc: &VariableSizedWrapGridDesc) -> Vec<Rect> {
     let cols = desc.max_columns.max(1);
@@ -197,12 +167,10 @@ pub fn solve_wrap_grid_tiles(desc: &VariableSizedWrapGridDesc) -> Vec<Rect> {
     rects
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射可变尺寸折行网格图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_variable_sized_wrap_grid(
     node: u64,
@@ -212,7 +180,6 @@ pub fn emit_variable_sized_wrap_grid(
     emit_variable_sized_wrap_grid_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射可变尺寸折行网格图元，并通过外部字形塑形回调绘制瓦片标签。
 #[must_use]
 pub fn emit_variable_sized_wrap_grid_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

@@ -1,18 +1,3 @@
-//! 流式加载管线。
-//!
-//! ```text
-//! [disk / network I/O] ──> [decode worker pool] ──> [CPU staging ring]
-//!                                                    │
-//!                                                    ▼ (dedicated transfer queue)
-//!                                          [GPU memory / bindless texture]
-//! ```
-//!
-//! 主线程只负责*入队*任务。它从不解码、从不拷贝纹理，也从不等待文件：
-//! [`AssetPipeline::request`] 仅执行通道发送，[`AssetPipeline::poll`] 则排空
-//! 工作线程已完成的结果。这正是帧耗时独立于资产管线的关键。
-//!
-//!
-
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TryRecvError, TrySendError};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -22,31 +7,17 @@ use crate::decode::{Decoder, KindDecoder};
 use crate::ring::{StagingRef, StagingRing};
 use crate::transfer::{AssetError, AssetId, AssetKind, DecodedAsset};
 
-/// 默认空闲回收超时。
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// 管线保留的最大历史解码失败记录条数，防止长期运行下失败日志无限增长引发 OOM。
 const MAX_FAILURE_HISTORY: usize = 1024;
 
-/// 管线配置参数。
 #[derive(Clone, Debug)]
 pub struct PipelineConfig {
-    /// 最大解码工作线程数量（按需拉起，空闲回收）。
     pub workers: usize,
-    /// 单个暂存槽位的字节大小。
     pub slot_bytes: usize,
-    /// 暂存槽位数量（即并发在飞帧数）。
     pub frames: usize,
-    /// 在 [`AssetPipeline::request`] 开始拒绝新任务前，
-    /// 允许排队的最大请求数。
     pub queue_capacity: usize,
-    /// 工作线程与暂存槽位的空闲回收超时。
     pub idle_timeout: Duration,
-    /// 是否将解码结果写入暂存环。
-    ///
-    /// - `false`（默认）：解码字节仅存放在 [`Completed::asset`] 中，暂存环保持 0 字节分配。
-    /// - `true`：解码字节仅写入 [`StagingRing`] 并通过 [`Completed::location`] 返回，
-    ///   [`Completed::asset`] 置为 `None`，消除双份字节拷贝。
     pub stage_in_ring: bool,
 }
 
@@ -63,35 +34,27 @@ impl Default for PipelineConfig {
     }
 }
 
-/// 派发给工作线程的解码请求。
 struct Job {
     id: AssetId,
     kind: AssetKind,
     bytes: Vec<u8>,
 }
 
-/// 单个解码任务的执行结果。
 #[derive(Clone, Debug)]
 pub struct Completed {
-    /// 该任务所属的资产。
     pub id: AssetId,
-    /// 解码成功时的载荷（仅在未写入暂存环时持有，避免双份拷贝）。
     pub asset: Option<DecodedAsset>,
-    /// 载荷在暂存环中的落点位置（仅在写入暂存环时持有）。
     pub location: Option<StagingRef>,
-    /// 解码失败时的错误信息。
     pub error: Option<String>,
 }
 
 impl Completed {
-    /// 当资产已就绪可消费或传输时返回 true。
     #[must_use]
     pub const fn is_ready(&self) -> bool {
         self.error.is_none() && (self.asset.is_some() || self.location.is_some())
     }
 }
 
-/// 工作线程间的共享状态。
 struct Shared {
     decoder: Box<dyn Decoder>,
     ring: StagingRing,
@@ -99,7 +62,6 @@ struct Shared {
     idle_timeout: Duration,
     max_workers: usize,
     active_workers: AtomicUsize,
-    /// 已写入暂存环并发送到 `done` 通道、但尚未被调用方 `poll`/`drain` 取出的引用计数。
     staged_in_channel: AtomicUsize,
     epoch: Instant,
     last_activity_nanos: AtomicU64,
@@ -118,27 +80,22 @@ impl Shared {
     }
 }
 
-/// 资产流式加载管线。
 pub struct AssetPipeline {
     jobs: Sender<Job>,
     job_rx: Receiver<Job>,
     done_tx: Sender<Completed>,
     done: Receiver<Completed>,
     shared: Arc<Shared>,
-    /// 已入队但尚未上报结果的任务数量。
     inflight: usize,
-    /// 解码失败的资产及其原因列表。
     failures: Vec<(AssetId, String)>,
 }
 
 impl AssetPipeline {
-    /// 使用默认解码器构造懒初始化管线（零线程、零暂存字节分配）。
     #[must_use]
     pub fn new(config: PipelineConfig) -> Self {
         Self::with_decoder(config, Box::new(KindDecoder::new()))
     }
 
-    /// 使用自定义解码器构造懒初始化管线（零线程、零暂存字节分配）。
     #[must_use]
     pub fn with_decoder(config: PipelineConfig, decoder: Box<dyn Decoder>) -> Self {
         let (jobs, job_rx) = crossbeam_channel::bounded(config.queue_capacity.max(1));
@@ -165,13 +122,6 @@ impl AssetPipeline {
         }
     }
 
-    /// 将资产加入解码队列。
-    ///
-    /// 该方法永不阻塞：队列满时会直接拒绝请求，
-    /// 调用方可在下一帧重试。首次提交或工作线程已回收时按需拉起工作线程。
-    ///
-    /// # Errors
-    /// 当队列饱和时返回 [`AssetError::QueueFull`]。
     pub fn request(
         &mut self,
         id: AssetId,
@@ -190,7 +140,6 @@ impl AssetPipeline {
         }
     }
 
-    /// 按需拉起工作线程：空闲态首次提交拉起 1 个线程，积压时扩容至 `max_workers`。
     fn ensure_workers(&self) {
         let desired = self.inflight.min(self.shared.max_workers).max(1);
         loop {
@@ -219,13 +168,8 @@ impl AssetPipeline {
         }
     }
 
-    /// 排空已完成的任务结果。
-    ///
-    /// # Errors
-    /// 当仍有未完成任务但所有工作线程均已退出时返回 [`AssetError::WorkerGone`]。
     fn record_failure(&mut self, id: AssetId, error: &str) {
         if self.failures.len() >= MAX_FAILURE_HISTORY {
-            // 批量淘汰最旧一半，保证平摊 O(1) 且失败历史内存严格有界。
             let drop_count = MAX_FAILURE_HISTORY / 2;
             self.failures.drain(..drop_count);
         }
@@ -265,12 +209,6 @@ impl AssetPipeline {
         Ok(out)
     }
 
-    /// 阻塞直至所有未完成任务都已上报。
-    ///
-    /// 仅用于测试及“等待全部完成”的关闭路径：渲染循环绝不可调用此方法。
-    ///
-    /// # Errors
-    /// 当工作线程退出时返回 [`AssetError::WorkerGone`]。
     pub fn drain(&mut self) -> Result<Vec<Completed>, AssetError> {
         let mut out = Vec::with_capacity(self.inflight);
         while self.inflight > 0 {
@@ -297,37 +235,31 @@ impl AssetPipeline {
         Ok(out)
     }
 
-    /// 工作线程写入的暂存环形缓冲区。
     #[must_use]
     pub fn staging(&self) -> &StagingRing {
         &self.shared.ring
     }
 
-    /// 当前活跃的工作线程数量。
     #[must_use]
     pub fn worker_count(&self) -> usize {
         self.shared.active_workers.load(Ordering::Acquire)
     }
 
-    /// 尚未上报结果的任务数量。
     #[must_use]
     pub const fn inflight(&self) -> usize {
         self.inflight
     }
 
-    /// 解码失败的资产列表。
     #[must_use]
     pub fn failures(&self) -> &[(AssetId, String)] {
         &self.failures
     }
 
-    /// 将暂存环推进到下一帧，并在空闲超阈值时尝试回收槽位内存。
     pub fn begin_frame(&self) {
         self.shared.ring.begin_frame();
         let _ = self.reclaim_idle();
     }
 
-    /// 若当前无在飞任务、无未消费通道引用、无活跃工作线程且空闲超过阈值，则回收暂存环槽位内存。
     pub fn reclaim_idle(&self) -> usize {
         if self.shared.ring.allocated_bytes() == 0
             || self.inflight > 0
@@ -344,10 +276,6 @@ impl AssetPipeline {
     }
 }
 
-/// 处理单个解码任务，保证解码字节仅单份持有。
-///
-/// 通过 `catch_unwind` 隔离外部解码器 panic，防止工作线程意外终止导致
-/// `inflight` 永久泄漏或 `drain()` 死锁。
 fn process_job(job: Job, done: &Sender<Completed>, shared: &Shared) -> bool {
     let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         shared.decoder.decode(job.kind, &job.bytes)
@@ -360,7 +288,6 @@ fn process_job(job: Job, done: &Sender<Completed>, shared: &Shared) -> bool {
         Ok(asset) if shared.stage_in_ring => {
             let location = shared.ring.write(&asset.bytes);
             staged_location = location.is_ok();
-            // 字节已写入暂存环，不再于 Completed 中保留第二份副本。
             Completed {
                 id: job.id,
                 asset: None,
@@ -382,7 +309,6 @@ fn process_job(job: Job, done: &Sender<Completed>, shared: &Shared) -> bool {
         },
     };
     if staged_location {
-        // 先递增计数再发送到 done 通道，避免并发超时回收误清空尚未被调用方取出的 StagingRef。
         shared.staged_in_channel.fetch_add(1, Ordering::AcqRel);
     }
     shared.touch_activity();
@@ -393,7 +319,6 @@ fn process_job(job: Job, done: &Sender<Completed>, shared: &Shared) -> bool {
     sent
 }
 
-/// RAII 守卫：确保工作线程无论正常退出还是异常展开都会归还 `active_workers` 计数。
 struct WorkerCountGuard<'a> {
     shared: &'a Shared,
     armed: bool,
@@ -407,7 +332,6 @@ impl Drop for WorkerCountGuard<'_> {
     }
 }
 
-/// 工作线程主循环。
 fn worker_loop(jobs: Receiver<Job>, done: Sender<Completed>, shared: Arc<Shared>) {
     let mut guard = WorkerCountGuard {
         shared: &shared,
@@ -454,8 +378,6 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
-    /// 消耗固定时长的模拟解码器，用于测试证明主线程不会等待解码。
-    ///
     struct SlowDecoder {
         delay: Duration,
     }
@@ -522,8 +444,6 @@ mod tests {
                 .unwrap();
         }
         let elapsed = start.elapsed();
-        // 8 个 40 ms 的解码共需 320 ms；入队操作绝不能等待其中任何耗时。
-        //
         assert!(
             elapsed < Duration::from_millis(10),
             "enqueueing blocked for {elapsed:?}"
@@ -566,7 +486,6 @@ mod tests {
                 delay: Duration::from_millis(50),
             }),
         );
-        // 第一个请求占用工作线程，后续两个请求填满队列。
         let mut refused = 0;
         for index in 0..16 {
             if pipeline
@@ -653,7 +572,6 @@ mod tests {
         assert_eq!(pipeline.worker_count(), 0);
         assert_eq!(pipeline.staging().allocated_bytes(), 0);
 
-        // 回收后再次提交请求可重新拉起工作线程并按需分配槽位。
         pipeline
             .request(AssetId(10), AssetKind::Raw, b"respawn".to_vec())
             .unwrap();
@@ -680,13 +598,11 @@ mod tests {
             .request(AssetId(11), AssetKind::Raw, b"pending-ref".to_vec())
             .unwrap();
 
-        // 不调用 poll/drain，等待工作线程因空闲超时退出。
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline && pipeline.worker_count() > 0 {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(pipeline.worker_count(), 0);
-        // 未消费的 StagingRef 仍留在通道中，暂存槽位绝不能被提前回收。
         assert_eq!(pipeline.staging().allocated_bytes(), 4096);
 
         let done = pipeline.poll().unwrap();
@@ -696,7 +612,6 @@ mod tests {
             pipeline.staging().with(location, |bytes| bytes.to_vec()),
             Some(b"pending-ref".to_vec())
         );
-        // poll() 取出引用后满足空闲条件，暂存槽位应已被回收或可立即回收。
         let _ = pipeline.reclaim_idle();
         assert_eq!(pipeline.staging().allocated_bytes(), 0);
     }

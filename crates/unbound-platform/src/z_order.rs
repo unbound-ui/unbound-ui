@@ -1,45 +1,21 @@
-//! 操作系统真实顶层可见窗口 Z 序探测（防穿透第三方遮挡窗口）。
-//!
-//! 拖拽会话跨窗口移动时，仅凭本应用内部维护的窗口矩形表无法得知指针上方是否被第三方
-//! 窗口遮挡。本模块提供：
-//! - **平台无关纯逻辑层**：[`TopLevelWindowEntry`]、[`ZOrderProbeFilter`]、[`ZOrderHitTarget`]、
-//!   [`resolve_topmost_window_at_point`] 及 X11 `_NET_CLIENT_LIST_STACKING` 解析与帧边距换算逻辑，
-//!   完整可在无头环境与跨平台单测中验证过滤、不穿透及 `DesktopBlank` / `Unsupported` 语义区分；
-//! - **Windows 原生采集层**：基于 `GetTopWindow(None)` + `GetWindow(GW_HWNDNEXT)` 按 OS 真实
-//!   Z 序从顶到底扫描，自动跳过本应用 `Ghost` 窗、原生弹窗、被拖源窗、拆出临时窗以及
-//!   不可见/最小化/`DWMWA_CLOAKED`/透明穿透窗，一旦命中第三方实体窗即刻短路返回，绝不穿透；
-//! - **Linux X11 原生采集层**：基于 EWMH `_NET_CLIENT_LIST_STACKING` 按窗口管理器堆叠序从顶到底
-//!   扫描顶层窗口，Wayland 与无头环境显式返回 [`ZOrderHitTarget::Unsupported`] 供上层回退至 MRU。
-
 use crate::linux_backend::{LinuxBackendKind, LinuxDisplayEnv};
 use crate::window::ScreenRect;
 
-/// 单次 OS Z 序遍历的最大窗口扫描步数上限，防止异常窗口链表导致死循环。
 pub const MAX_Z_ORDER_SCAN: usize = 512;
 
-/// OS 顶层窗口在 Z 序快照中的单个条目描述。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TopLevelWindowEntry {
-    /// 原生窗口句柄（Windows 下为 `HWND` 整数值，X11 下为顶层 `Window` XID）。
     pub hwnd: isize,
-    /// 窗口所属进程 ID。
     pub process_id: u32,
-    /// 窗口外框在屏幕物理坐标系中的矩形。
     pub rect: ScreenRect,
-    /// 窗口是否可见（对应 Win32 `IsWindowVisible` 或 X11 `MapState::VIEWABLE`）。
     pub visible: bool,
-    /// 窗口是否已最小化（对应 Win32 `IsIconic` 或 X11 `_NET_WM_STATE_HIDDEN`）。
     pub minimized: bool,
-    /// 窗口是否被 DWM/桌面切换隐藏（对应 `DWMWA_CLOAKED != 0` 或 X11 非当前虚拟桌面）。
     pub cloaked: bool,
-    /// 窗口是否具有鼠标穿透扩展样式（对应 `WS_EX_TRANSPARENT` 或 X11 `InputOnly`）。
     pub click_through: bool,
-    /// 窗口是否为全透明分层窗（`WS_EX_LAYERED` 且 `LWA_ALPHA == 0`）。
     pub zero_alpha_layered: bool,
 }
 
 impl TopLevelWindowEntry {
-    /// 构造一个常规可见、可命中的顶层窗口条目（供测试夹具与虚拟桌面注入复用）。
     #[must_use]
     pub const fn visible_window(hwnd: isize, process_id: u32, rect: ScreenRect) -> Self {
         Self {
@@ -54,42 +30,36 @@ impl TopLevelWindowEntry {
         }
     }
 
-    /// 设置窗口可见标志。
     #[must_use]
     pub const fn with_visible(mut self, visible: bool) -> Self {
         self.visible = visible;
         self
     }
 
-    /// 设置窗口最小化标志。
     #[must_use]
     pub const fn with_minimized(mut self, minimized: bool) -> Self {
         self.minimized = minimized;
         self
     }
 
-    /// 设置窗口系统遮罩隐藏标志（`cloaked` / 其他虚拟桌面）。
     #[must_use]
     pub const fn with_cloaked(mut self, cloaked: bool) -> Self {
         self.cloaked = cloaked;
         self
     }
 
-    /// 设置窗口鼠标穿透标志。
     #[must_use]
     pub const fn with_click_through(mut self, click_through: bool) -> Self {
         self.click_through = click_through;
         self
     }
 
-    /// 设置全透明分层窗标志。
     #[must_use]
     pub const fn with_zero_alpha_layered(mut self, zero_alpha_layered: bool) -> Self {
         self.zero_alpha_layered = zero_alpha_layered;
         self
     }
 
-    /// 判断该条目是否具备参与真实顶层命中测试的实体资格。
     #[must_use]
     pub const fn is_hittable(&self) -> bool {
         self.hwnd != 0
@@ -101,7 +71,6 @@ impl TopLevelWindowEntry {
             && !self.rect.is_empty()
     }
 
-    /// 判断屏幕物理坐标 `(x, y)` 是否落入该窗口外框矩形内（左闭右开 `[x, x + width)`）。
     #[must_use]
     pub const fn contains_screen_point(&self, x: i32, y: i32) -> bool {
         if self.rect.is_empty() {
@@ -117,19 +86,14 @@ impl TopLevelWindowEntry {
     }
 }
 
-/// 顶层窗口 Z 序探测过滤器。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ZOrderProbeFilter {
-    /// 当前应用进程 ID（用于区分本应用窗口与第三方外部窗口）。
     pub current_process_id: u32,
-    /// 需要跳过的本应用窗口句柄列表（例如 `Ghost` 幽灵窗、原生弹窗、被拖源窗与拆出临时窗）。
     pub excluded_hwnds: Vec<isize>,
-    /// 本应用显式登记的可接收目标窗口句柄集合；为空时按 `process_id == current_process_id` 判定。
     pub app_target_hwnds: Vec<isize>,
 }
 
 impl ZOrderProbeFilter {
-    /// 以当前进程 ID 创建默认过滤器。
     #[must_use]
     pub fn for_current_process() -> Self {
         Self {
@@ -139,28 +103,24 @@ impl ZOrderProbeFilter {
         }
     }
 
-    /// 原地追加一个需要跳过的窗口句柄（忽略 `0` 并自动去重）。
     pub fn exclude_hwnd(&mut self, hwnd: isize) {
         if hwnd != 0 && !self.excluded_hwnds.contains(&hwnd) {
             self.excluded_hwnds.push(hwnd);
         }
     }
 
-    /// 原地批量追加需要跳过的窗口句柄（忽略 `0` 并自动去重）。
     pub fn exclude_hwnds(&mut self, hwnds: impl IntoIterator<Item = isize>) {
         for hwnd in hwnds {
             self.exclude_hwnd(hwnd);
         }
     }
 
-    /// 追加一个需要跳过的窗口句柄（如幽灵窗、原生弹窗、被拖源窗或拆出临时窗）。
     #[must_use]
     pub fn with_excluded_hwnd(mut self, hwnd: isize) -> Self {
         self.exclude_hwnd(hwnd);
         self
     }
 
-    /// 追加一个可选窗口句柄到排除名单（`None` 或 `Some(0)` 将被安全忽略）。
     #[must_use]
     pub fn with_excluded_optional_hwnd(mut self, hwnd: Option<isize>) -> Self {
         if let Some(raw) = hwnd {
@@ -169,14 +129,12 @@ impl ZOrderProbeFilter {
         self
     }
 
-    /// 批量设置需要跳过的窗口句柄列表。
     #[must_use]
     pub fn with_excluded_hwnds(mut self, hwnds: impl IntoIterator<Item = isize>) -> Self {
         self.exclude_hwnds(hwnds);
         self
     }
 
-    /// 批量追加可选窗口句柄至排除名单（跳过 `None` 与 `Some(0)`）。
     #[must_use]
     pub fn with_excluded_optional_hwnds(
         mut self,
@@ -188,7 +146,6 @@ impl ZOrderProbeFilter {
         self
     }
 
-    /// 批量设置本应用允许命中的目标窗口句柄列表。
     #[must_use]
     pub fn with_app_target_hwnds(mut self, hwnds: impl IntoIterator<Item = isize>) -> Self {
         for hwnd in hwnds {
@@ -199,7 +156,6 @@ impl ZOrderProbeFilter {
         self
     }
 
-    /// 批量追加本应用可选目标窗口句柄列表（跳过 `None` 与 `Some(0)`）。
     #[must_use]
     pub fn with_app_target_optional_hwnds(
         mut self,
@@ -213,13 +169,11 @@ impl ZOrderProbeFilter {
         self
     }
 
-    /// 判断给定句柄是否在排除名单内。
     #[must_use]
     pub fn is_excluded(&self, hwnd: isize) -> bool {
         self.excluded_hwnds.contains(&hwnd)
     }
 
-    /// 判断窗口条目是否归属于本应用可接收目标窗。
     #[must_use]
     pub fn is_app_window(&self, entry: &TopLevelWindowEntry) -> bool {
         if !self.app_target_hwnds.is_empty() {
@@ -229,27 +183,22 @@ impl ZOrderProbeFilter {
     }
 }
 
-/// 按真实 OS Z 序探测屏幕坐标点后得到的顶层命中结果。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ZOrderHitTarget {
-    /// 指针命中的最顶层有效实体窗为本应用目标窗口。
-    AppWindow { hwnd: isize, rect: ScreenRect },
-    /// 指针命中的最顶层有效实体窗为第三方外部窗口（位于本应用窗口上方，绝不穿透）。
+    AppWindow {
+        hwnd: isize,
+        rect: ScreenRect,
+    },
     ExternalWindow {
         hwnd: isize,
         process_id: u32,
         rect: ScreenRect,
     },
-    /// OS 探测成功，但指针下方不存在任何可见实体窗口（桌面空白区）。
     DesktopBlank,
-    /// 当前平台或运行环境不支持跨进程顶层窗口 Z 序探测（如 Wayland 或无头环境）。
-    ///
-    /// 上层收到该结果时应回退至进程内最近激活序（MRU），而非将其误判为桌面空白区。
     Unsupported,
 }
 
 impl ZOrderHitTarget {
-    /// 若命中了未被遮挡的本应用窗口，返回其原生句柄。
     #[must_use]
     pub const fn app_hwnd(&self) -> Option<isize> {
         match self {
@@ -258,7 +207,6 @@ impl ZOrderHitTarget {
         }
     }
 
-    /// 若命中了外部第三方窗口，返回其 `(hwnd, process_id)`。
     #[must_use]
     pub const fn external_window(&self) -> Option<(isize, u32)> {
         match self {
@@ -269,45 +217,33 @@ impl ZOrderHitTarget {
         }
     }
 
-    /// 当前结果是否为确认命中的桌面空白区（无任何有效实体窗口覆盖该坐标）。
     #[must_use]
     pub const fn is_desktop_blank(&self) -> bool {
         matches!(self, Self::DesktopBlank)
     }
 
-    /// 当前结果是否为平台不支持跨进程 Z 序探测（如 Wayland / 无头环境）。
     #[must_use]
     pub const fn is_unsupported(&self) -> bool {
         matches!(self, Self::Unsupported)
     }
 
-    /// 当前结果是否已由 OS 明确判定为第三方遮挡或桌面空白（上层必须短路为窗外自由空间，绝不穿透）。
     #[must_use]
     pub const fn is_occluded_or_blank(&self) -> bool {
         matches!(self, Self::ExternalWindow { .. } | Self::DesktopBlank)
     }
 }
 
-/// X11 顶层窗口原始属性快照（用于平台无关解析与单测）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct X11WindowSnapshot {
-    /// X11 顶层窗口 XID。
     pub xid: u32,
-    /// `_NET_WM_PID` 属性值（缺失时为 `None`）。
     pub net_wm_pid: Option<u32>,
-    /// 已换算至根窗口屏幕物理坐标系（并叠加 `_NET_FRAME_EXTENTS`）的外框矩形。
     pub rect: ScreenRect,
-    /// `GetWindowAttributes.map_state == MapState::VIEWABLE`。
     pub mapped_viewable: bool,
-    /// `_NET_WM_STATE` 是否包含 `_NET_WM_STATE_HIDDEN`（最小化/折叠隐藏）。
     pub wm_state_hidden: bool,
-    /// 窗口是否位于其他虚拟桌面（`_NET_WM_DESKTOP` 与 `_NET_CURRENT_DESKTOP` 不同且非粘滞 `0xFFFF_FFFF`）。
     pub other_desktop: bool,
-    /// 窗口类别是否为 `WindowClass::INPUT_ONLY`（仅输入穿透/辅助窗）。
     pub input_only: bool,
 }
 
-/// 将 EWMH `_NET_CLIENT_LIST_STACKING`（自底向上排序）解析为自顶向下、去重且受 [`MAX_Z_ORDER_SCAN`] 限制的 XID 列表。
 #[must_use]
 pub fn parse_x11_stacking_list_top_to_bottom(bottom_to_top_xids: &[u32]) -> Vec<u32> {
     let mut top_to_bottom = Vec::with_capacity(bottom_to_top_xids.len().min(MAX_Z_ORDER_SCAN));
@@ -323,7 +259,6 @@ pub fn parse_x11_stacking_list_top_to_bottom(bottom_to_top_xids: &[u32]) -> Vec<
     top_to_bottom
 }
 
-/// 将 EWMH `_NET_FRAME_EXTENTS`（`[left, right, top, bottom]`）叠加到客户区根坐标矩形上，得到包含装饰边框的外框矩形。
 #[must_use]
 pub fn apply_x11_frame_extents(client_rect: ScreenRect, extents: Option<[u32; 4]>) -> ScreenRect {
     let Some([left, right, top, bottom]) = extents else {
@@ -343,7 +278,6 @@ pub fn apply_x11_frame_extents(client_rect: ScreenRect, extents: Option<[u32; 4]
     ScreenRect::new(x, y, width, height)
 }
 
-/// 将单个 [`X11WindowSnapshot`] 转换为平台无关 [`TopLevelWindowEntry`]。
 #[must_use]
 pub fn x11_window_snapshot_to_entry(snapshot: &X11WindowSnapshot) -> Option<TopLevelWindowEntry> {
     if snapshot.xid == 0 {
@@ -361,7 +295,6 @@ pub fn x11_window_snapshot_to_entry(snapshot: &X11WindowSnapshot) -> Option<TopL
     })
 }
 
-/// 按 EWMH `_NET_CLIENT_LIST_STACKING` 自底向上快照列表解析指定屏幕坐标的顶层命中结果（平台无关纯逻辑）。
 #[must_use]
 pub fn resolve_x11_stacking_at_point(
     point: (i32, i32),
@@ -385,11 +318,6 @@ pub fn resolve_x11_stacking_at_point(
     resolve_topmost_window_at_point(point, &top_to_bottom, filter)
 }
 
-/// 判断 Linux 运行时是否应启用 X11 `_NET_CLIENT_LIST_STACKING` 顶层窗口 Z 序探测。
-///
-/// - 明确运行在 Wayland 后端，或环境变量声明了 Wayland 会话（含 XWayland 共存场景）时返回 `false`（走 `Unsupported`）；
-/// - 明确运行在 X11 后端，或未检测到 Wayland 且存在非空 `DISPLAY` 时返回 `true`；
-/// - 无头环境（两者皆空）返回 `false`（走 `Unsupported`）。
 #[must_use]
 pub fn should_probe_linux_x11_z_order(
     active_backend: Option<LinuxBackendKind>,
@@ -417,13 +345,6 @@ pub fn should_probe_linux_x11_z_order(
     }
 }
 
-/// 纯逻辑 Z 序命中解析：按从顶到底顺序遍历 `z_ordered_windows`，返回首个覆盖 `point` 的有效实体窗。
-///
-/// 规则：
-/// 1. 跳过 `filter.excluded_hwnds` 中的本应用 `Ghost` 窗、原生弹窗、被拖源窗或拆出临时窗；
-/// 2. 跳过不可见、最小化、`cloaked`、点击穿透或全透明分层窗；
-/// 3. 首个命中的实体窗若属于第三方进程，立即返回 [`ZOrderHitTarget::ExternalWindow`]，绝不穿透继续向下探测；
-/// 4. 若无任何有效实体窗覆盖该点，返回 [`ZOrderHitTarget::DesktopBlank`]。
 #[must_use]
 pub fn resolve_topmost_window_at_point(
     point: (i32, i32),
@@ -452,14 +373,6 @@ pub fn resolve_topmost_window_at_point(
     ZOrderHitTarget::DesktopBlank
 }
 
-/// 按操作系统真实顶层可见窗口 Z 序探测屏幕坐标 `(screen_x, screen_y)` 处的最顶层实体窗。
-///
-/// - **Windows**：从 `GetTopWindow(None)` 起沿 `GetWindow(GW_HWNDNEXT)` 从顶到底扫描，
-///   跳过 `filter.excluded_hwnds`、不可见/最小化/`DWMWA_CLOAKED`/透明穿透窗，命中首个实体窗即短路返回，
-///   无窗口命中返回 [`ZOrderHitTarget::DesktopBlank`]。
-/// - **Linux X11**：按 EWMH `_NET_CLIENT_LIST_STACKING` 从顶到底扫描顶层窗口；
-///   Wayland、无头环境或窗口管理器未提供 `_NET_CLIENT_LIST_STACKING` 时返回 [`ZOrderHitTarget::Unsupported`]。
-/// - **其他不支持平台**：显式返回 [`ZOrderHitTarget::Unsupported`]。
 #[must_use]
 pub fn probe_topmost_window_at_point(
     screen_x: i32,
@@ -484,10 +397,6 @@ pub fn probe_topmost_window_at_point(
     }
 }
 
-/// 尝试枚举操作系统当前从顶到底的顶层窗口 Z 序快照（最多扫描 [`MAX_Z_ORDER_SCAN`] 层）。
-///
-/// - 支持跨进程探测的平台（Windows / Linux X11 且 WM 支持 `_NET_CLIENT_LIST_STACKING`）返回 `Some(entries)`；
-/// - 不支持平台（Wayland、无头环境、非 Windows/X11）返回 `None`。
 #[must_use]
 pub fn try_enumerate_top_level_windows_z_order() -> Option<Vec<TopLevelWindowEntry>> {
     #[cfg(windows)]
@@ -507,10 +416,6 @@ pub fn try_enumerate_top_level_windows_z_order() -> Option<Vec<TopLevelWindowEnt
     }
 }
 
-/// 枚举操作系统当前从顶到底的顶层窗口 Z 序快照（最多扫描 [`MAX_Z_ORDER_SCAN`] 层）。
-///
-/// 不支持平台返回空列表；如需区分“空桌面”与“平台不支持”，请使用
-/// [`try_enumerate_top_level_windows_z_order`]。
 #[must_use]
 pub fn enumerate_top_level_windows_z_order() -> Vec<TopLevelWindowEntry> {
     try_enumerate_top_level_windows_z_order().unwrap_or_default()
@@ -531,7 +436,6 @@ mod win32 {
     use super::{MAX_Z_ORDER_SCAN, TopLevelWindowEntry, ZOrderHitTarget, ZOrderProbeFilter};
     use crate::window::ScreenRect;
 
-    /// 将 Win32 `HWND` 采集为 [`TopLevelWindowEntry`]。
     fn inspect_hwnd(hwnd: HWND) -> Option<TopLevelWindowEntry> {
         let raw = hwnd.0 as isize;
         if raw == 0 {
@@ -678,10 +582,8 @@ mod x11 {
     use crate::linux_backend::{LinuxDisplayEnv, active_linux_backend};
     use crate::window::ScreenRect;
 
-    /// 单次读取 `_NET_CLIENT_LIST_STACKING` 的最大 32-bit 单元数上限（16 KiB）。
     const MAX_X11_STACKING_REPLY_LEN: u32 = 4096;
 
-    /// X11 EWMH 粘滞桌面哨兵值（窗口在全部虚拟桌面可见）。
     const X11_ALL_DESKTOPS: u32 = 0xFFFF_FFFF;
 
     struct X11StackingAtoms {
@@ -784,7 +686,6 @@ mod x11 {
             .ok()?
             .reply()
             .ok()?;
-        // 窗口管理器未提供 `_NET_CLIENT_LIST_STACKING` 时 format 为 0，视为不支持。
         if reply.format != 32 {
             return None;
         }
@@ -943,15 +844,11 @@ mod tests {
             app_target_hwnds: vec![20],
         };
         let z_order = vec![
-            // 本应用 Ghost 窗在最顶层：应被跳过
             make_entry(10, 1000, ScreenRect::new(0, 0, 1920, 1080)),
-            // 第三方遮挡窗位于本应用主窗上方：必须阻断穿透
             make_entry(99, 2000, ScreenRect::new(200, 200, 500, 400)),
-            // 本应用主窗位于下方
             make_entry(20, 1000, ScreenRect::new(100, 100, 900, 700)),
         ];
 
-        // 指针落在第三方遮挡窗区域内 -> 绝不穿透到下方 hwnd=20
         let hit_blocked = resolve_topmost_window_at_point((300, 300), &z_order, &filter);
         assert_eq!(
             hit_blocked,
@@ -966,7 +863,6 @@ mod tests {
         assert!(!hit_blocked.is_desktop_blank());
         assert!(!hit_blocked.is_unsupported());
 
-        // 指针落在第三方遮挡窗之外、本应用主窗之内 -> 正常命中 hwnd=20
         let hit_exposed = resolve_topmost_window_at_point((150, 150), &z_order, &filter);
         assert_eq!(
             hit_exposed,
@@ -995,7 +891,6 @@ mod tests {
         let zero_alpha =
             make_entry(5, 2000, ScreenRect::new(0, 0, 1000, 1000)).with_zero_alpha_layered(true);
 
-        // 幽灵窗、被拖源窗（即使同时位于 app_target_hwnds）、原生弹窗、拆出临时窗均应跳过
         let ghost = make_entry(101, 1000, ScreenRect::new(0, 0, 1000, 1000));
         let dragging_source = make_entry(102, 1000, ScreenRect::new(0, 0, 1000, 1000));
         let native_popup = make_entry(103, 1000, ScreenRect::new(0, 0, 1000, 1000));
@@ -1032,8 +927,6 @@ mod tests {
             excluded_hwnds: Vec::new(),
             app_target_hwnds: vec![102, 200],
         };
-        // 保捕获视觉隐身源窗保持 visible=true（未调 SW_HIDE），同时带 click_through + zero_alpha_layered，
-        // 即使不在 excluded_hwnds 中也会被 Z 序扫描自然跳过，命中下方的真实目标窗。
         let stealth_source = make_entry(102, 1000, ScreenRect::new(0, 0, 1000, 1000))
             .with_visible(true)
             .with_click_through(true)
@@ -1060,12 +953,10 @@ mod tests {
         };
         let z_order = vec![make_entry(7, 42, ScreenRect::new(-1920, -200, 800, 600))];
 
-        // 左上角闭合边界命中
         assert_eq!(
             resolve_topmost_window_at_point((-1920, -200), &z_order, &filter).app_hwnd(),
             Some(7)
         );
-        // 右下角开区间边界不命中 -> 桌面空白而非平台不支持
         let right_edge = resolve_topmost_window_at_point((-1120, -200), &z_order, &filter);
         assert_eq!(right_edge, ZOrderHitTarget::DesktopBlank);
         assert!(right_edge.is_desktop_blank());
@@ -1074,7 +965,6 @@ mod tests {
 
         let bottom_edge = resolve_topmost_window_at_point((-1920, 400), &z_order, &filter);
         assert_eq!(bottom_edge, ZOrderHitTarget::DesktopBlank);
-        // 内部点命中
         assert_eq!(
             resolve_topmost_window_at_point((-1121, 399), &z_order, &filter).app_hwnd(),
             Some(7)
@@ -1116,11 +1006,9 @@ mod tests {
 
     #[test]
     fn x11_stacking_list_reverses_dedups_and_caps_at_scan_limit() {
-        // EWMH _NET_CLIENT_LIST_STACKING 自底向上：10(底) -> 20(中) -> 30(顶)
         let parsed = parse_x11_stacking_list_top_to_bottom(&[0, 10, 20, 10, 30, 0]);
         assert_eq!(parsed, vec![30, 10, 20]);
 
-        // 超过上限时保留最顶层的 MAX_Z_ORDER_SCAN 扇窗
         let oversized: Vec<u32> = (1..=(MAX_Z_ORDER_SCAN as u32 + 25)).collect();
         let capped = parse_x11_stacking_list_top_to_bottom(&oversized);
         assert_eq!(capped.len(), MAX_Z_ORDER_SCAN);
@@ -1147,7 +1035,6 @@ mod tests {
             app_target_hwnds: vec![10, 30],
         };
 
-        // 自底向上：底自有窗(10) -> 中第三方窗(20) -> 顶自有窗(30) -> 最小化窗(40) -> 异桌面窗(41) -> InputOnly(42) -> 排除幽灵窗(50)
         let mut hidden_win = make_x11_snapshot(40, Some(9000), ScreenRect::new(0, 0, 1000, 1000));
         hidden_win.wm_state_hidden = true;
 
@@ -1167,22 +1054,18 @@ mod tests {
             make_x11_snapshot(50, Some(app_pid), ScreenRect::new(0, 0, 1000, 1000)),
         ];
 
-        // 顶自有窗区域命中 30
         assert_eq!(
             resolve_x11_stacking_at_point((300, 200), &bottom_to_top, &filter).app_hwnd(),
             Some(30)
         );
-        // 中第三方遮挡窗区域命中外部窗 20，绝不穿透到底层自有窗 10
         assert_eq!(
             resolve_x11_stacking_at_point((150, 150), &bottom_to_top, &filter).external_window(),
             Some((20, 8888))
         );
-        // 底自有窗裸露区命中 10
         assert_eq!(
             resolve_x11_stacking_at_point((40, 40), &bottom_to_top, &filter).app_hwnd(),
             Some(10)
         );
-        // 所有窗口之外返回 DesktopBlank
         assert_eq!(
             resolve_x11_stacking_at_point((950, 950), &bottom_to_top, &filter),
             ZOrderHitTarget::DesktopBlank

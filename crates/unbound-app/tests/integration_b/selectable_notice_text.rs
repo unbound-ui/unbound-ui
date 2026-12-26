@@ -1,6 +1,3 @@
-//! 通用只读划词选区（`SelectableTextDesc`）、全提示家族划词复制、内置右键「Copy / Select All」
-//! 上下文菜单以及 `ToastStack` 悬停/活跃选区暂停自动过期的无头运行时集成测试。
-
 use unbound_abi::{Dim, RawNodeDesc};
 use unbound_app::{
     AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, Modifiers,
@@ -129,7 +126,6 @@ fn selectable_text_supports_drag_double_triple_click_ctrl_c_and_context_menu() {
         .expect("selectable text rect");
     let line0_y = rect.origin.y + 9.0;
 
-    // 1. 鼠标拖选第一行前部文本并按 Ctrl+C 复制到剪贴板。
     drag_select(
         &mut rt,
         Vec2::new(rect.origin.x + 2.0, line0_y),
@@ -145,7 +141,6 @@ fn selectable_text_supports_drag_double_triple_click_ctrl_c_and_context_menu() {
         Some(dragged.as_str())
     );
 
-    // 2. 双击选词（命中 `beta_word`）。
     let word_pos = Vec2::new(rect.origin.x + 62.0, line0_y);
     rt.pointer_move(word_pos);
     rt.pointer_down(word_pos, PointerButton::Left);
@@ -160,7 +155,6 @@ fn selectable_text_supports_drag_double_triple_click_ctrl_c_and_context_menu() {
     press_ctrl_key(&mut rt, 'c');
     assert_eq!(rt.context().clipboard_get().as_deref(), Some("beta_word"));
 
-    // 3. 三击全选跨行文本。
     rt.pointer_down(word_pos, PointerButton::Left);
     rt.pointer_up(word_pos, PointerButton::Left);
     let _ = rt.frame(0.016);
@@ -169,7 +163,6 @@ fn selectable_text_supports_drag_double_triple_click_ctrl_c_and_context_menu() {
         Some("alpha beta_word\ngamma delta")
     );
 
-    // 4. 清空选区后右键打开内置上下文菜单，点击「Select All」再右键点击「Copy」。
     rt.dispatch(AppEvent::Key {
         key: AppKey::Escape,
         pressed: true,
@@ -221,7 +214,6 @@ fn unified_notice_family_supports_selection_ctrl_c_context_menu_and_preserves_bu
         let text_start = Vec2::new(rect.origin.x + 50.0, rect.origin.y + rect.height() * 0.4);
         let text_end = Vec2::new(rect.origin.x + 120.0, rect.origin.y + rect.height() * 0.4);
 
-        // 拖选部分文本 + Ctrl+C 复制。
         drag_select(&mut rt, text_start, text_end);
         let dragged = rt
             .widget_selected_text(key)
@@ -236,7 +228,6 @@ fn unified_notice_family_supports_selection_ctrl_c_context_menu_and_preserves_bu
             Some(dragged.as_str())
         );
 
-        // 右键菜单「Select All」+ 右键菜单「Copy」复制整条文本。
         click_at(&mut rt, text_start, PointerButton::Right);
         let select_all_rect = rt
             .builtin_text_context_menu_item_rect(1)
@@ -253,7 +244,6 @@ fn unified_notice_family_supports_selection_ctrl_c_context_menu_and_preserves_bu
         assert_eq!(rt.context().clipboard_get().as_deref(), Some(expected_full));
     }
 
-    // 回归校验：Alert 与 NoticeEntry 一键复制按钮命中仍正常，未被文本选区劫持。
     rt.context_mut().clipboard_set("");
     let alert_rect = rt.widget_rect(ALERT_KEY).expect("alert rect");
     let alert_copy_rect = AlertDesc::new(alert_rect, Severity::Error, "Network timeout")
@@ -299,7 +289,6 @@ fn toast_stack_pauses_expiration_while_hovered_or_text_selection_active() {
     let start = Vec2::new(toast_rect.origin.x + 50.0, toast_rect.origin.y + 24.0);
     let end = Vec2::new(toast_rect.origin.x + 130.0, toast_rect.origin.y + 24.0);
 
-    // 1. 悬停 Toast 时暂停倒计时。
     rt.pointer_move(start);
     stack.set_hovered(toast_rect.contains_point(start));
     assert!(stack.paused());
@@ -310,7 +299,6 @@ fn toast_stack_pauses_expiration_while_hovered_or_text_selection_active() {
             .is_empty()
     );
 
-    // 2. 拖选 Toast 文本并移走指针：非空选区存在期间仍保持暂停。
     drag_select(&mut rt, start, end);
     let away = Vec2::new(4.0, 4.0);
     rt.pointer_move(away);
@@ -326,7 +314,6 @@ fn toast_stack_pauses_expiration_while_hovered_or_text_selection_active() {
             .is_empty()
     );
 
-    // 3. 按 Escape 清空选区后，倒计时恢复并进入退场动画，弹簧收敛后移出。
     rt.dispatch(AppEvent::Key {
         key: AppKey::Escape,
         pressed: true,
@@ -358,7 +345,6 @@ fn builtin_text_context_menu_uses_semantic_ids_and_shift_f10_fallback() {
     let mut rt = AppRuntime::new(SelectableNoticeApp, Vec2::new(640.0, 680.0));
     let _ = rt.frame(0.016);
 
-    // 1. 既有可选中文本右键打开 Selectable 档菜单（含 builtin.copy_text 与 builtin.select_all）。
     let sel_rect = rt.widget_rect(SELECTABLE_KEY).expect("selectable rect");
     let word_pos = Vec2::new(sel_rect.origin.x + 12.0, sel_rect.origin.y + 10.0);
     click_at(&mut rt, word_pos, PointerButton::Right);
@@ -370,7 +356,6 @@ fn builtin_text_context_menu_uses_semantic_ids_and_shift_f10_fallback() {
         .expect("builtin.select_all should exist on selectable widget");
     assert!(copy_rect.height() > 0.0 && select_all_rect.height() > 0.0);
 
-    // 按 Escape 关闭菜单。
     rt.dispatch(AppEvent::Key {
         key: AppKey::Escape,
         pressed: true,
@@ -378,7 +363,6 @@ fn builtin_text_context_menu_uses_semantic_ids_and_shift_f10_fallback() {
     });
     let _ = rt.frame(0.016);
 
-    // 2. 通过 Shift+F10 键盘触发焦点元素回退菜单（与鼠标右键共享 helper）。
     rt.focus_node(Some(SELECTABLE_KEY));
     let _ = rt.frame(0.016);
     rt.key(
@@ -407,7 +391,6 @@ fn builtin_text_context_menu_routes_tail_system_group_items() {
     let sel_rect = rt.widget_rect(SELECTABLE_KEY).expect("selectable rect");
     let word_pos = Vec2::new(sel_rect.origin.x + 12.0, sel_rect.origin.y + 10.0);
 
-    // 1. 内置文本菜单左键快路径点击 builtin.copy_screenshot 不得被吞掉，必须进入待截图状态。
     click_at(&mut rt, word_pos, PointerButton::Right);
     let shot_rect = rt
         .builtin_text_context_menu_item_rect_by_id(
@@ -421,7 +404,6 @@ fn builtin_text_context_menu_routes_tail_system_group_items() {
     );
     rt.cancel_pending_clipboard_screenshot();
 
-    // 2. 内置文本菜单左键快路径点击 devtools.inspect_element 不得被吞掉，必须开启 DevTools。
     click_at(&mut rt, word_pos, PointerButton::Right);
     let inspect_rect = rt
         .builtin_text_context_menu_item_rect_by_id(
@@ -487,7 +469,6 @@ fn bare_text_arena_end_to_end_right_click_copies_full_unelided_text() {
     let mut rt = AppRuntime::new(ArenaTextApp, Vec2::new(640.0, 480.0));
     let _ = rt.frame(0.016);
 
-    // 命中未裁剪的截断原文：右键弹出 CopyOnly 并复制完整原文。
     click_at(&mut rt, Vec2::new(40.0, 32.0), PointerButton::Right);
     let copy_rect = rt
         .builtin_text_context_menu_item_rect_by_id(unbound_app::BUILTIN_COPY_TEXT_MENU_ID)
@@ -498,7 +479,6 @@ fn bare_text_arena_end_to_end_right_click_copies_full_unelided_text() {
         Some("Full unelided status message beyond visual ellipsis")
     );
 
-    // 命中被裁剪在 clip AABB 之外的文本：不得误弹复制菜单。
     click_at(&mut rt, Vec2::new(40.0, 92.0), PointerButton::Right);
     assert!(
         rt.builtin_text_context_menu_item_rect_by_id(unbound_app::BUILTIN_COPY_TEXT_MENU_ID)
@@ -547,7 +527,6 @@ fn blank_area_and_non_copyable_open_system_only_menu_without_copy_text() {
     let mut rt = AppRuntime::new(VisualAndProtectedApp, Vec2::new(640.0, 480.0));
     let _ = rt.frame(0.016);
 
-    // 1. 空白区（target == None）右键：移除硬短路后弹出 SystemOnly（仅系统组，不含 Copy/SelectAll）。
     click_at(&mut rt, Vec2::new(500.0, 380.0), PointerButton::Right);
     assert!(
         rt.builtin_text_context_menu_item_rect_by_id(unbound_app::BUILTIN_COPY_TEXT_MENU_ID)
@@ -574,7 +553,6 @@ fn blank_area_and_non_copyable_open_system_only_menu_without_copy_text() {
         "SystemOnly menu must include inspect element action under default policy"
     );
 
-    // 2. 命中 copyable:false 卡片：绝不注入 builtin.copy_text，也不复制敏感文本。
     rt.context_mut().clipboard_set("");
     let protected_rect = rt.widget_rect(0xC101).expect("protected notice rect");
     click_at(&mut rt, protected_rect.center(), PointerButton::Right);

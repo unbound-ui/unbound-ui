@@ -1,15 +1,3 @@
-//! 爆炸视图顶/底双胶囊 2D 悬浮 HUD 发射器与状态契约。
-//!
-//! 严格遵循以下架构红线：
-//! * **独立 2D 调试段**：全部图元与热区发射于 `Z = 65_150..=65_199`（[`EXPLODED_HUD_Z_BASE`]..=[`EXPLODED_HUD_Z_MAX`]），
-//!   `HitRegion.layer = DEBUG_LAYER (255)`，键空间独占 [`EXPLODED_HUD_KEY_BASE`]，独立于 `if docked` 门控；
-//! * **Fluent 2 Compact 视觉规范**：顶栏高 `32px`（内嵌控件 `24px`），底栏高 `28px`（内嵌控件 `22px`），
-//!   组内 `4px` / 节间 `8px`，水平居中悬浮于 `host_content_vp` 顶/底内缩 `8px` 处；
-//! * **零硬编码 RGB**：所有背景、描边、文字、徽章、滑块、弹窗均严格消费 [`unbound_theme::Token`] 语义令牌；
-//! * **窄屏自适应溢出**：当 `host_content_vp.size.x < 720.0` 时自动将次要开关收拢至溢出弹出菜单；
-//! * **显式瞬态滚动（ADR-0062）**：视觉与层过滤弹出面板及溢出弹出面板的滚动容器均显式声明
-//!   [`ScrollPersistence::Ephemeral`]。
-
 use unbound_gpu::GpuPrimitiveInstance;
 use unbound_icons::FluentIcon;
 use unbound_input::{
@@ -33,27 +21,16 @@ use crate::widget_adapter::{
     FocusPayload, ellipsize_text_line, measure_text_line, shape_text_line,
 };
 
-/// 爆炸视图 2D 悬浮 HUD 热区高位保留键命名空间基址（高 32 位固定为 `0xDEAD_7002`，独立于 `DEVTOOLS_KEY_BASE`）。
 pub const EXPLODED_HUD_KEY_BASE: u64 = 0xDEAD_7002_0000_0000;
-/// 爆炸视图 HUD 热区命名空间高 32 位掩码。
 pub const EXPLODED_HUD_KEY_MASK: u64 = 0xFFFF_FFFF_0000_0000;
-/// 爆炸视图 HUD 2D 调试段基准深度（位于高亮覆盖层之上、DevTools 抽屉之下）。
 pub const EXPLODED_HUD_Z_BASE: u16 = 65_150;
-/// 爆炸视图 HUD 2D 调试段最高深度。
 pub const EXPLODED_HUD_Z_MAX: u16 = 65_199;
-/// 顶栏主控胶囊高度（逻辑像素，对齐 Fluent 2 Compact 规范）。
 pub const EXPLODED_HUD_TOP_HEIGHT: f32 = 32.0;
-/// 底栏开关与交互提示胶囊高度（逻辑像素）。
 pub const EXPLODED_HUD_BOTTOM_HEIGHT: f32 = 28.0;
-/// 窄屏自动收拢次要开关至溢出菜单的视口宽度阈值（逻辑像素）。
 pub const EXPLODED_HUD_NARROW_BREAKPOINT: f32 = 720.0;
-/// Z 轴层间距最小值（逻辑像素，0.0 表示平铺回单平面）。
 pub const EXPLODED_Z_SPACING_MIN: f32 = 0.0;
-/// Z 轴层间距最大值（逻辑像素）。
 pub const EXPLODED_Z_SPACING_MAX: f32 = 96.0;
-/// Z 轴层间距滑块默认步进（逻辑像素）。
 pub const EXPLODED_Z_SPACING_STEP: f32 = 1.0;
-/// 按住 Shift 拖动 Z 轴层间距滑块时的精细步进（逻辑像素）。
 pub const EXPLODED_Z_SPACING_FINE_STEP: f32 = 0.5;
 
 const HUD_EDGE_INSET: f32 = 8.0;
@@ -93,107 +70,65 @@ const KEY_TOGGLE_FREEZE_VIEWPORT: u64 = 0x0019;
 const KEY_FILTER_MENU_SCROLL: u64 = 0x001A;
 const KEY_OVERFLOW_MENU_SCROLL: u64 = 0x001B;
 const KEY_TOGGLE_MERGE_BACKGROUNDS: u64 = 0x001C;
-/// 图层树行内动态控件键基址（`+ layer * 2` 为可见性开关，`+1` 为单层隔离）。
 const KEY_LAYER_ROW_BASE: u64 = 0x0200;
-/// 图层树行内动态控件键跨度（每层固定 2 个键）。
 const KEY_LAYER_ROW_STRIDE: u64 = 2;
 
-/// 3D 爆炸视图双胶囊 HUD 外层地标焦点作用域标识（`is_landmark = true`，接入 `F6` 环）。
 pub const EXPLODED_HUD_FOCUS_SCOPE_ID: ScopeId = ScopeId::from_raw(EXPLODED_HUD_KEY_BASE | 0x0100);
-/// 3D 爆炸视图顶栏胶囊水平 Roving 焦点作用域标识（单 Tab 停点）。
 pub const EXPLODED_HUD_TOP_SCOPE_ID: ScopeId = ScopeId::from_raw(EXPLODED_HUD_KEY_BASE | 0x0101);
-/// 3D 爆炸视图底栏胶囊水平 Roving 焦点作用域标识（单 Tab 停点）。
 pub const EXPLODED_HUD_BOTTOM_SCOPE_ID: ScopeId = ScopeId::from_raw(EXPLODED_HUD_KEY_BASE | 0x0102);
-/// 3D 爆炸视图视觉与层过滤弹出菜单焦点作用域标识。
 pub const EXPLODED_HUD_FILTER_MENU_SCOPE_ID: ScopeId =
     ScopeId::from_raw(EXPLODED_HUD_KEY_BASE | 0x0103);
-/// 3D 爆炸视图窄屏溢出弹出菜单焦点作用域标识。
 pub const EXPLODED_HUD_OVERFLOW_MENU_SCOPE_ID: ScopeId =
     ScopeId::from_raw(EXPLODED_HUD_KEY_BASE | 0x0104);
-/// 3D 爆炸视图视口自身焦点标识（支持键盘直接聚焦 3D 视口执行相机操控）。
 pub const EXPLODED_VIEWPORT_FOCUS_ID: FocusId = FocusId::new(EXPLODED_HUD_KEY_BASE | 0x0105);
 
-/// 判断给定命中键是否归属爆炸视图 2D 悬浮 HUD 命名空间。
 #[inline]
 #[must_use]
 pub const fn is_exploded_hud_key(key: u64) -> bool {
     (key & EXPLODED_HUD_KEY_MASK) == EXPLODED_HUD_KEY_BASE
 }
 
-/// 判断给定焦点标识是否归属 3D 爆炸视图视口或其双胶囊 HUD 作用域。
 #[inline]
 #[must_use]
 pub const fn is_exploded_hud_focus_id(id: FocusId) -> bool {
     is_exploded_hud_key(id.raw())
 }
 
-/// 爆炸视图 HUD 交互控件语义标识。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ExplodedHudControl {
-    /// 顶栏主控胶囊背景（吸收点击防穿透至宿主）。
     TopCapsuleBg,
-    /// 底栏开关胶囊背景（吸收点击防穿透至宿主）。
     BottomCapsuleBg,
-    /// Z 轴层间距滑块（`[0.0, 96.0] px`）。
     ZSpacingSlider,
-    /// 透视/正交投影切换（`Persp` / `Ortho`）。
     ToggleProjection,
-    /// 默认等轴测预设视角（`Iso`）。
     PresetIso,
-    /// 正俯视预设视角（`Top`）。
     PresetTop,
-    /// 近侧视预设视角（`Side`）。
     PresetSide,
-    /// 一键复位视角与自适应层间距（`Reset`）。
     Reset,
-    /// 退出爆炸视图按钮（`×`）。
     Close,
-    /// 拾取模式开关（`Pick`）。
     TogglePick,
-    /// 锁定相机开关（`Lock`）。
     ToggleLockCamera,
-    /// 分组模式切换（`Tree` / `ZBand`）。
     ToggleGrouping,
-    /// 瞬态帧冻结开关（`Freeze`）。
     ToggleFreeze,
-    /// 视觉与层过滤弹出菜单触发器。
     ToggleFilterMenu,
-    /// 窄屏次要开关溢出菜单触发器。
     ToggleOverflowMenu,
-    /// 视觉与层过滤弹出菜单背景。
     FilterMenuBg,
-    /// 窄屏溢出菜单背景。
     OverflowMenuBg,
-    /// 单层隔离（`Solo`）开关。
     ToggleSolo,
-    /// 可见层范围下限递减（`min -`）。
     LayerMinDec,
-    /// 可见层范围下限递增（`min +`）。
     LayerMinInc,
-    /// 可见层范围上限递减（`max -`）。
     LayerMaxDec,
-    /// 可见层范围上限递增（`max +`）。
     LayerMaxInc,
-    /// 辅助层级线框总开关（`Layer Wireframe`）。
     ToggleLayerWireframe,
-    /// 阴影降级开关（`Hide Shadows`）。
     ToggleHideShadows,
-    /// 自定义视口帧率冻结开关（`Freeze Viewport`）。
     ToggleFreezeViewport,
-    /// 视觉与层过滤弹出菜单滚动区（`ScrollPersistence::Ephemeral`）。
     FilterMenuScroll,
-    /// 窄屏溢出菜单滚动区（`ScrollPersistence::Ephemeral`）。
     OverflowMenuScroll,
-    /// 同色背景层归并开关（把与下层同色的纯背景层折叠进下层）。
     ToggleMergeBackgrounds,
-    /// 图层树行内逐层可见性开关。
     ToggleLayerVisibility(u16),
-    /// 图层树行内单层隔离按钮。
     SoloLayer(u16),
 }
 
 impl ExplodedHudControl {
-    /// 编码为全局唯一的 `EXPLODED_HUD_KEY_BASE` 保留键。
     #[inline]
     #[must_use]
     pub const fn key(self) -> u64 {
@@ -236,7 +171,6 @@ impl ExplodedHudControl {
         EXPLODED_HUD_KEY_BASE | suffix
     }
 
-    /// 返回该 HUD 控件是否为可聚焦、可键盘激活的交互控件（排除背景防穿透壳与滚动容器）。
     #[inline]
     #[must_use]
     pub const fn is_interactive(self) -> bool {
@@ -251,7 +185,6 @@ impl ExplodedHudControl {
         )
     }
 
-    /// 返回该 HUD 控件声明式激活策略（遵循 ADR-0109：开关类为 `Toggle`，滑块为 `Custom`，其余动作按钮为 `Button`）。
     #[inline]
     #[must_use]
     pub const fn activation_policy(self) -> ActivationPolicy {
@@ -290,7 +223,6 @@ impl ExplodedHudControl {
     }
 }
 
-/// 将 `EXPLODED_HUD_KEY_BASE` 命名空间内的键解码为对应 HUD 控件标识。
 #[must_use]
 pub const fn decode_exploded_hud_key(key: u64) -> Option<ExplodedHudControl> {
     if !is_exploded_hud_key(key) {
@@ -342,41 +274,27 @@ pub const fn decode_exploded_hud_key(key: u64) -> Option<ExplodedHudControl> {
     }
 }
 
-/// 图层树中的单行只读元数据与可见性状态。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExplodedHudLayerRow {
-    /// 压实后的逻辑层号。
     pub layer: u16,
-    /// 行内省略截断后的展示标签（形如 `L3 · Panel · 18p`）。
     pub label: String,
-    /// 所属五段式绘制深度分区。
     pub z_band: ExplodedZBand,
-    /// 该层最深节点的树深。
     pub tree_depth: u16,
-    /// 该层实际发射的可见图元数量。
     pub primitive_count: u32,
-    /// 是否已被用户隐藏。
     pub hidden: bool,
-    /// 是否仅包含不透明背景表面。
     pub background_only: bool,
-    /// 是否为与下层同色的冗余背景层（开启归并后会被折叠）。
     pub redundant_background: bool,
-    /// 该层背景主色（sRGB RGBA8，仅背景层可用）。
     pub color_rgba: [u8; 4],
 }
 
-/// 爆炸视图投影模式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ExplodedProjectionMode {
-    /// 透视投影（默认 `fov_y = 35°`）。
     #[default]
     Perspective,
-    /// 正交投影（与当前视距等效零跳变切换）。
     Orthographic,
 }
 
 impl ExplodedProjectionMode {
-    /// 返回 HUD 胶囊按钮展示文本。
     #[inline]
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -387,30 +305,22 @@ impl ExplodedProjectionMode {
     }
 }
 
-/// 爆炸视图高频预设视角。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ExplodedCameraPreset {
-    /// 默认等轴测视角（`yaw = 32°, pitch = 24°`）。
     #[default]
     Iso,
-    /// 正俯视视角（`yaw = 0°, pitch = 0°`）。
     Top,
-    /// 近侧视视角（`yaw = 75°, pitch = 0°`，主动避开 `90°` 掠射死区）。
     Side,
 }
 
-/// 爆炸视图层级分组模式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ExplodedGroupingMode {
-    /// 按树深度与 `ZBand` 边界空档分组（默认）。
     #[default]
     TreeDepth,
-    /// 仅按 `ZBand` 五段分区聚合分层。
     ZBandOnly,
 }
 
 impl ExplodedGroupingMode {
-    /// 返回 HUD 胶囊按钮展示文本。
     #[inline]
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -421,65 +331,37 @@ impl ExplodedGroupingMode {
     }
 }
 
-/// 爆炸视图 2D 悬浮 HUD 只读/交互视图状态。
 #[derive(Clone, Debug)]
 pub struct ExplodedHudState {
-    /// 当前压实后的非空逻辑层总数。
     pub layer_count: u16,
-    /// 当前 Z 轴层间距（逻辑像素，范围 `[0.0, 96.0]`）。
     pub z_spacing: f32,
-    /// 当前投影模式（`Persp` / `Ortho`）。
     pub projection: ExplodedProjectionMode,
-    /// 当前命中的预设视角（自由旋转偏离预设时为 `None`）。
     pub active_preset: Option<ExplodedCameraPreset>,
-    /// 是否处于冻结宿主点击的拾取模式（`Pick`）。
     pub pick_mode: bool,
-    /// 是否锁定相机手势（`Lock`）。
     pub lock_camera: bool,
-    /// 当前层级分组模式（`Tree` / `ZBand`）。
     pub grouping: ExplodedGroupingMode,
-    /// 是否处于瞬态帧冻结状态（`Freeze`）。
     pub frozen: bool,
-    /// 当前单层隔离目标层号（开启 `Solo` 时为 `Some(layer)`）。
     pub solo_layer: Option<u16>,
-    /// 可见层范围下限（含）。
     pub visible_layer_min: u16,
-    /// 可见层范围上限（含）。
     pub visible_layer_max: u16,
-    /// 是否显示辅助层级线框（`Layer Wireframe`，默认关闭）。
     pub layer_wireframe: bool,
-    /// 是否隐藏解析阴影以提升极密层级可读性（`Hide Shadows`）。
     pub hide_shadows: bool,
-    /// 是否冻结 `CustomViewport` 刷新以保护帧率（`Freeze Viewport`）。
     pub freeze_custom_viewports: bool,
-    /// 视觉与层过滤弹出菜单是否展开。
     pub filter_menu_open: bool,
-    /// 是否把与下层同色的纯背景层折叠进下层（默认开启，减少重复背景板）。
     pub merge_backgrounds: bool,
-    /// 当前有效图层树行（按层号升序，由宿主运行时每帧同步）。
     pub layers: Vec<ExplodedHudLayerRow>,
-    /// 当前被用户隐藏的层数量。
     pub hidden_layer_count: u16,
-    /// 窄屏次要开关溢出弹出菜单是否展开。
     pub overflow_menu_open: bool,
-    /// 当前指针悬停的 HUD 控件键。
     pub hovered_key: Option<u64>,
-    /// 当前指针按下的 HUD 控件键。
     pub pressed_key: Option<u64>,
-    /// 当前逻辑聚焦的 HUD 控件键（由宿主 `FocusManager` 每帧同步）。
     pub focused_key: Option<u64>,
-    /// 当前是否处于键盘焦点可见态（`FocusCause::Keyboard` 才允许显示焦点环）。
     pub focus_visible: bool,
-    /// 视觉与层过滤弹出面板滚动状态（强制 `ScrollPersistence::Ephemeral`，ADR-0062）。
     pub filter_menu_scroll: ScrollState,
-    /// 窄屏溢出弹出面板滚动状态（强制 `ScrollPersistence::Ephemeral`，ADR-0062）。
     pub overflow_menu_scroll: ScrollState,
 }
 
 impl ExplodedHudState {
-    /// 视觉与层过滤弹出面板显式滚动持久化策略（强制 [`ScrollPersistence::Ephemeral`]，ADR-0062）。
     pub const FILTER_MENU_SCROLL_PERSISTENCE: ScrollPersistence = ScrollPersistence::Ephemeral;
-    /// 窄屏溢出弹出面板显式滚动持久化策略（强制 [`ScrollPersistence::Ephemeral`]，ADR-0062）。
     pub const OVERFLOW_MENU_SCROLL_PERSISTENCE: ScrollPersistence = ScrollPersistence::Ephemeral;
 }
 
@@ -515,37 +397,24 @@ impl Default for ExplodedHudState {
     }
 }
 
-/// 爆炸视图双胶囊 HUD 确定性布局结果。
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct ExplodedHudLayout {
-    /// 顶栏主控胶囊外框矩形（高 `32px`）。
     pub top_capsule_rect: Rect,
-    /// 底栏开关与提示胶囊外框矩形（高 `28px`）。
     pub bottom_capsule_rect: Rect,
-    /// 顶栏 Z 轴层间距滑块轨道矩形（用于拖拽换算）。
     pub z_slider_track_rect: Rect,
-    /// 视觉与层过滤弹出菜单矩形（展开时为 `Some`）。
     pub filter_menu_rect: Option<Rect>,
-    /// 窄屏溢出弹出菜单矩形（窄屏且展开时为 `Some`）。
     pub overflow_menu_rect: Option<Rect>,
-    /// 当前是否处于 `< 720px` 窄屏自动收拢模式。
     pub is_narrow: bool,
-    /// 底栏交互提示是否显示（宽度不足时自动隐藏）。
     pub show_hint: bool,
 }
 
-/// 爆炸视图双胶囊 2D 悬浮 HUD 发射结果。
 #[derive(Clone, Debug, Default)]
 pub struct ExplodedHudOutput {
-    /// HUD 图元、载荷、热区与瞬态滚动容器（全部位于 `Z = 65_150..=65_199` 且 `DEBUG_LAYER`）。
     pub output: WidgetOutput,
-    /// 本帧双胶囊与弹出菜单的确定性几何布局。
     pub layout: ExplodedHudLayout,
-    /// 无头焦点合流载荷（包含地标作用域、顶/底 Roving 作用域、全部可见控件焦点节点与焦点环规格）。
     pub focus_payload: FocusPayload,
 }
 
-/// 返回视觉与层过滤弹出菜单中全部可键盘导航控件的确定性有序列表（与 `DevToolsOverlaySession` 单源共享）。
 #[must_use]
 pub fn exploded_filter_menu_controls(state: &ExplodedHudState) -> Vec<ExplodedHudControl> {
     let mut items = Vec::with_capacity(9 + state.layers.len() * 2);
@@ -567,7 +436,6 @@ pub fn exploded_filter_menu_controls(state: &ExplodedHudState) -> Vec<ExplodedHu
     items
 }
 
-/// 返回窄屏溢出弹出菜单中全部 6 个可键盘导航控件的确定性有序列表（与 `DevToolsOverlaySession` 单源共享）。
 #[must_use]
 pub const fn exploded_overflow_menu_controls() -> [ExplodedHudControl; 6] {
     [
@@ -580,7 +448,6 @@ pub const fn exploded_overflow_menu_controls() -> [ExplodedHudControl; 6] {
     ]
 }
 
-/// 根据指针水平坐标与滑块轨道矩形换算 Z 轴层间距（`[0.0, 96.0] px`，默认 `1.0px` 步进，Shift `0.5px` 精细步进）。
 #[must_use]
 pub fn z_spacing_from_slider_x(track_rect: Rect, pointer_x: f32, fine_step: bool) -> f32 {
     if track_rect.size.x <= 1e-3 || !pointer_x.is_finite() {
@@ -597,7 +464,6 @@ pub fn z_spacing_from_slider_x(track_rect: Rect, pointer_x: f32, fine_step: bool
     snapped.clamp(EXPLODED_Z_SPACING_MIN, EXPLODED_Z_SPACING_MAX)
 }
 
-/// 无头测试入口：使用回退文本度量与默认 [`SurfaceContext`] 发射爆炸视图顶/底双胶囊 2D 悬浮 HUD。
 #[must_use]
 pub fn emit_exploded_hud(host_content_vp: Rect, state: &ExplodedHudState) -> ExplodedHudOutput {
     emit_exploded_hud_inner(
@@ -608,7 +474,6 @@ pub fn emit_exploded_hud(host_content_vp: Rect, state: &ExplodedHudState) -> Exp
     )
 }
 
-/// 无头/主题矩阵入口：按显式 [`SurfaceContext`] 发射爆炸视图顶/底双胶囊 2D 悬浮 HUD。
 #[must_use]
 pub fn emit_exploded_hud_with_surface_context(
     host_content_vp: Rect,
@@ -623,7 +488,6 @@ pub fn emit_exploded_hud_with_surface_context(
     )
 }
 
-/// 生产主入口：直通框架 [`TextCtx`] 与宿主真实 [`SurfaceContext`] 发射爆炸视图顶/底双胶囊 2D 悬浮 HUD。
 #[must_use]
 pub fn emit_exploded_hud_with_text_ctx(
     host_content_vp: Rect,
@@ -639,7 +503,6 @@ pub fn emit_exploded_hud_with_text_ctx(
     )
 }
 
-/// 经官方 [`SurfaceChrome::overlay`] 与 [`OverlayElevationTier`] 发射 HUD 胶囊或弹出菜单外壳。
 fn emit_hud_overlay_surface(
     out: &mut WidgetOutput,
     node: u64,
@@ -658,7 +521,6 @@ fn emit_hud_overlay_surface(
     out.primitives.extend(resolved.primitives);
 }
 
-/// 将子组件局部深度平稳映射至爆炸视图 HUD 保留区间 `[EXPLODED_HUD_Z_BASE, EXPLODED_HUD_Z_MAX]`。
 #[inline]
 const fn map_hud_z(z_base: u16, raw_z: u16, raw_min_z: u16) -> u16 {
     let base = if z_base < EXPLODED_HUD_Z_BASE {
@@ -676,8 +538,6 @@ const fn map_hud_z(z_base: u16, raw_z: u16, raw_min_z: u16) -> u16 {
     }
 }
 
-/// 将 `unbound-widgets` 子输出合流至爆炸视图 HUD 输出，强制映射深度至 `65_150..=65_199` 且 `DEBUG_LAYER`，
-/// 并透传提取 `focus_emits` 与 `focus_visual` 至无头 [`FocusPayload`]。
 fn merge_hud_child(
     target: &mut WidgetOutput,
     focus_payload: &mut FocusPayload,
@@ -774,7 +634,6 @@ fn control_state_for(state: &ExplodedHudState, control: ExplodedHudControl) -> C
     }
 }
 
-/// 发射单个 Compact HUD 语义按钮或开关药丸（100% 语义 Token，零硬编码 RGB）。
 #[allow(clippy::too_many_arguments)]
 fn emit_hud_pill_button(
     out: &mut WidgetOutput,
@@ -831,7 +690,6 @@ fn emit_hud_pill_button(
     );
     let fid = FocusId::new(control.key());
     let activation = control.activation_policy();
-    // 统一按钮与开关的声明式激活策略，并确保无论当前是否聚焦均登记焦点视觉规格供 Adorner Pass 消费。
     let mut updated_node = false;
     for emit in &mut child.focus_emits {
         if let unbound_widgets::FocusEmit::Node(node) = emit
@@ -850,7 +708,6 @@ fn emit_hud_pill_button(
     }
 }
 
-/// 发射胶囊内 1px 语义分隔竖线。
 fn emit_hud_divider(out: &mut WidgetOutput, x: f32, y: f32, height: f32, z: u16) {
     out.primitives.push(surface(
         Rect::new(x, y, 1.0, height.max(1.0)),
@@ -878,17 +735,12 @@ fn emit_exploded_hud_inner(
         };
     }
 
-    // 顶层 3D 爆炸视图 HUD 地标作用域（接入 F6 环，零宿主 UiWorld 污染）。
     focus_payload.begin_scope(FocusScope::new(EXPLODED_HUD_FOCUS_SCOPE_ID).with_landmark(true));
 
     let is_narrow = host_content_vp.size.x < EXPLODED_HUD_NARROW_BREAKPOINT;
     layout.is_narrow = is_narrow;
     let max_capsule_w = (host_content_vp.size.x - HUD_EDGE_INSET * 2.0).max(100.0);
 
-    // =========================================================================
-    // 1. 顶栏主控胶囊（32px 高，距顶边 8px 水平居中）
-    //    模式与层数徽章 | [FROZEN] | Z 间距滑块 + 读数 | Persp/Ortho | Iso/Top/Side | Reset | ×
-    // =========================================================================
     let mode_badge_text = format!("3D · {}L", state.layer_count.max(1));
     let mode_badge_w = (measure_text_line(text_ctx.as_deref_mut(), &mode_badge_text, 11.0, 600).x
         + 14.0)
@@ -929,7 +781,6 @@ fn emit_exploded_hud_inner(
         + HUD_GROUP_GAP
         + close_w;
 
-    // 宽屏模式下在顶栏直接展开 Persp/Ortho 与 Iso/Top/Side 预设组；窄屏收拢至溢出菜单。
     if !is_narrow {
         top_content_w += proj_w
             + HUD_SECTION_GAP
@@ -951,7 +802,6 @@ fn emit_exploded_hud_inner(
     let top_rect = Rect::new(top_x, top_y, top_w_final, EXPLODED_HUD_TOP_HEIGHT);
     layout.top_capsule_rect = top_rect;
 
-    // 顶栏胶囊外壳（官方 SurfaceChrome::overlay + Island 档海拔阴影）与防穿透底热区。
     emit_hud_overlay_surface(
         &mut out,
         ExplodedHudControl::TopCapsuleBg.key(),
@@ -974,7 +824,6 @@ fn emit_exploded_hud_inner(
     let mut cx = top_rect.origin.x + HUD_SECTION_GAP;
     let top_right_limit = top_rect.max().x - HUD_SECTION_GAP;
 
-    // 1.1 模式与层数徽章（3D · {N}L）
     let mode_rect = Rect::new(cx, ctrl_y + 2.0, mode_badge_w, 20.0);
     let mode_glyphs = shape_text_line(
         text_ctx.as_deref_mut(),
@@ -998,7 +847,6 @@ fn emit_exploded_hud_inner(
     );
     cx += mode_badge_w;
 
-    // 1.2 瞬态帧冻结语义徽章（FROZEN）
     if state.frozen {
         cx += HUD_GROUP_GAP;
         let frozen_rect = Rect::new(cx, ctrl_y + 2.0, frozen_badge_w, 20.0);
@@ -1029,7 +877,6 @@ fn emit_exploded_hud_inner(
     emit_hud_divider(&mut out, cx, div_y, div_h, EXPLODED_HUD_Z_BASE + 1);
     cx += 1.0 + HUD_SECTION_GAP;
 
-    // 顶栏胶囊水平 Roving 作用域（Tab 单停点，Left/Right/Home/End 组内漫游）。
     focus_payload.begin_scope(
         FocusScope::new(EXPLODED_HUD_TOP_SCOPE_ID)
             .with_navigation(TabNavigationMode::Once)
@@ -1040,7 +887,6 @@ fn emit_exploded_hud_inner(
             }),
     );
 
-    // 1.3 Z 轴层间距滑块（[0.0, 96.0] px）与实时数值读数
     let slider_rect = Rect::new(cx, ctrl_y, slider_w, HUD_TOP_CTRL_H);
     let slider_desc = SliderDesc {
         rect: slider_rect,
@@ -1108,7 +954,6 @@ fn emit_exploded_hud_inner(
     );
     cx += z_readout_w + HUD_SECTION_GAP;
 
-    // 1.4 宽屏直出：Persp/Ortho + Iso/Top/Side
     if !is_narrow {
         emit_hud_divider(&mut out, cx, div_y, div_h, EXPLODED_HUD_Z_BASE + 1);
         cx += 1.0 + HUD_SECTION_GAP;
@@ -1176,7 +1021,6 @@ fn emit_exploded_hud_inner(
         cx += side_w + HUD_SECTION_GAP;
     }
 
-    // 1.5 Reset 与 Close（×）按钮右对齐防越界
     let close_x = (top_right_limit - close_w).max(cx);
     let reset_x = (close_x - HUD_GROUP_GAP - reset_w).max(cx);
     if reset_x > cx + 2.0 {
@@ -1216,10 +1060,6 @@ fn emit_exploded_hud_inner(
     );
     focus_payload.end_scope();
 
-    // =========================================================================
-    // 2. 底栏开关与提示胶囊（28px 高，距底边 8px 水平居中）
-    //    Pick | Lock | Tree/ZBand | Freeze | Layers(Filter) | [More(窄屏)] | [Interaction Hint]
-    // =========================================================================
     let pick_w = 46.0;
     let lock_w = 46.0;
     let group_w = 52.0;
@@ -1231,7 +1071,6 @@ fn emit_exploded_hud_inner(
         .clamp(160.0, 260.0);
 
     let base_bottom_w = if is_narrow {
-        // 窄屏保留 Pick / Lock / Layers + More 溢出入口，其余次要开关收拢至溢出菜单。
         HUD_SECTION_GAP * 2.0
             + pick_w
             + HUD_GROUP_GAP
@@ -1286,7 +1125,6 @@ fn emit_exploded_hud_inner(
     let b_ctrl_y = bottom_rect.origin.y + (EXPLODED_HUD_BOTTOM_HEIGHT - HUD_BOTTOM_CTRL_H) * 0.5;
     let mut bx = bottom_rect.origin.x + HUD_SECTION_GAP;
 
-    // 底栏胶囊水平 Roving 作用域（Tab 单停点，Left/Right/Home/End 组内漫游）。
     focus_payload.begin_scope(
         FocusScope::new(EXPLODED_HUD_BOTTOM_SCOPE_ID)
             .with_navigation(TabNavigationMode::Once)
@@ -1427,8 +1265,6 @@ fn emit_exploded_hud_inner(
 
     focus_payload.end_scope();
 
-    // 3D 爆炸视口自身焦点节点（支持键盘 Tab 落焦至 3D 视口直接操控相机，零宿主 UiWorld 污染）。
-    // 视口矩形按标准焦点环外扩量（3px）内缩，确保贴合窗口边缘时双层 FocusRing 不被外扩裁切。
     focus_payload.push_node(
         FocusNode::new(EXPLODED_VIEWPORT_FOCUS_ID).with_activation(ActivationPolicy::Custom),
     );
@@ -1445,9 +1281,6 @@ fn emit_exploded_hud_inner(
         None,
     );
 
-    // =========================================================================
-    // 3. 视觉与层过滤弹出菜单（Solo / Layer Range / Layer Wireframe / Hide Shadows / Freeze Viewport）
-    // =========================================================================
     if state.filter_menu_open {
         let menu_rect = emit_filter_popup_menu(
             &mut out,
@@ -1461,9 +1294,6 @@ fn emit_exploded_hud_inner(
         layout.filter_menu_rect = Some(menu_rect);
     }
 
-    // =========================================================================
-    // 4. 窄屏次要开关溢出弹出菜单（< 720px 自动收拢）
-    // =========================================================================
     if is_narrow && state.overflow_menu_open {
         let menu_rect = emit_overflow_popup_menu(
             &mut out,
@@ -1486,7 +1316,6 @@ fn emit_exploded_hud_inner(
     }
 }
 
-/// 发射视觉与层过滤弹出面板（`Z = 65_170..=65_184`，显式声明 `ScrollPersistence::Ephemeral`）。
 fn emit_filter_popup_menu(
     out: &mut WidgetOutput,
     focus_payload: &mut FocusPayload,
@@ -1534,7 +1363,6 @@ fn emit_filter_popup_menu(
         menu_rect,
     ));
 
-    // 显式声明 ScrollPersistence::Ephemeral（ADR-0062）。
     let mut filter_scroll = ScrollableArea::vertical(
         ExplodedHudControl::FilterMenuScroll.key(),
         menu_rect,
@@ -1557,7 +1385,6 @@ fn emit_filter_popup_menu(
         }),
     );
 
-    // Row 1: Solo 单层隔离
     let solo_label = match state.solo_layer {
         Some(layer) => format!("Solo Layer (L{layer})"),
         None => "Solo Selected Layer".to_owned(),
@@ -1577,7 +1404,6 @@ fn emit_filter_popup_menu(
     );
     ry += HUD_MENU_ROW_H;
 
-    // Row 2: Layer Range 范围步进（min - / + ... max - / +）
     let step_w = 22.0;
     let max_display = state
         .visible_layer_max
@@ -1662,7 +1488,6 @@ fn emit_filter_popup_menu(
     );
     ry += HUD_MENU_ROW_H;
 
-    // Row 3: Layer Wireframe
     emit_hud_pill_button(
         out,
         focus_payload,
@@ -1678,7 +1503,6 @@ fn emit_filter_popup_menu(
     );
     ry += HUD_MENU_ROW_H;
 
-    // Row 4: Hide Shadows
     emit_hud_pill_button(
         out,
         focus_payload,
@@ -1694,7 +1518,6 @@ fn emit_filter_popup_menu(
     );
     ry += HUD_MENU_ROW_H;
 
-    // Row 5: Freeze Viewport
     emit_hud_pill_button(
         out,
         focus_payload,
@@ -1710,7 +1533,6 @@ fn emit_filter_popup_menu(
     );
     ry += HUD_MENU_ROW_H;
 
-    // Row 6: 同色背景层归并（默认开启，折叠与下层同色的纯背景层）。
     emit_hud_pill_button(
         out,
         focus_payload,
@@ -1726,7 +1548,6 @@ fn emit_filter_popup_menu(
     );
     ry += HUD_MENU_ROW_H;
 
-    // 图层树标题行（只读文本，不吸收点击；滚动时按菜单可视区裁剪）。
     let visible_top = menu_rect.origin.y;
     let visible_bottom = menu_rect.max().y;
     let header_text = format!(
@@ -1754,7 +1575,6 @@ fn emit_filter_popup_menu(
     }
     ry += header_h;
 
-    // 图层树行：眼睛开关（逐层隐藏） + 主色色块 + 省略截断标签 + Solo 单层隔离。
     for row in &state.layers {
         let row_rect = Rect::new(inner_x, ry, inner_w, HUD_MENU_ROW_H - 2.0);
         if row_rect.max().y < visible_top || row_rect.origin.y > visible_bottom {
@@ -1854,7 +1674,6 @@ fn emit_filter_popup_menu(
     menu_rect
 }
 
-/// 发射窄屏（`< 720px`）次要开关溢出弹出面板（`Z = 65_185..=65_199`，显式声明 `ScrollPersistence::Ephemeral`）。
 fn emit_overflow_popup_menu(
     out: &mut WidgetOutput,
     focus_payload: &mut FocusPayload,
@@ -1897,7 +1716,6 @@ fn emit_overflow_popup_menu(
         menu_rect,
     ));
 
-    // 显式声明 ScrollPersistence::Ephemeral（ADR-0062）。
     let mut overflow_scroll = ScrollableArea::vertical(
         ExplodedHudControl::OverflowMenuScroll.key(),
         menu_rect,

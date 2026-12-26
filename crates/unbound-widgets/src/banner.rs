@@ -1,10 +1,3 @@
-//! Full-width top-bar inline notification banner (`BannerDesc`).
-//!
-//! Converges with [`crate::alert::AlertDesc`] as the full-width top-bar variant of the
-//! Fluent 2 inline `InfoBar`, supporting an optional title, toggleable dismiss control,
-//! multi-action remediation slots with automatic narrow-width wrapping, selectable/copyable
-//! text, and strict Fluent 2 visual restraint (zero `BadgeDesc`, zero `999.0` pill radii,
-//! at most one `Token::PRIMARY` filled CTA, `1px Token::CARD_BORDER`).
 
 use accesskit::{Live, Role};
 use unbound_a11y::A11yNode;
@@ -28,67 +21,44 @@ use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// Corner radius for the banner surface (`4dp`, matching WinUI `ControlCornerRadius`).
 pub const BANNER_RADIUS: f32 = 4.0;
-/// Leading semantic icon size (`16dp`).
 pub const BANNER_ICON_SIZE: f32 = 16.0;
-/// Leading horizontal inset before the semantic icon (`14dp`).
 pub const BANNER_LEFT_PADDING: f32 = 14.0;
-/// Trailing horizontal inset when no dismiss button is shown (`12dp`).
 pub const BANNER_RIGHT_PADDING: f32 = 12.0;
-/// Vertical padding around wrapped banner content (`8dp`).
 pub const BANNER_VERTICAL_PADDING: f32 = 8.0;
-/// Optional banner title font size in logical pixels.
 pub const BANNER_TITLE_FONT_SIZE: f32 = 13.5;
-/// Optional banner title font weight (SemiBold 600).
 pub const BANNER_TITLE_WEIGHT: u16 = 600;
-/// Single-line title height in logical pixels.
 pub const BANNER_TITLE_LINE_HEIGHT: f32 = 18.0;
-/// Banner message font size in logical pixels.
 pub const BANNER_MESSAGE_FONT_SIZE: f32 = 13.0;
-/// Banner message font weight (Regular 400).
 pub const BANNER_MESSAGE_WEIGHT: u16 = 400;
-/// Single-line message height in logical pixels.
 pub const BANNER_MESSAGE_LINE_HEIGHT: f32 = 18.0;
-/// Vertical gap between optional title and message blocks.
 pub const BANNER_SECTION_GAP: f32 = 4.0;
-/// Top header band height for chrome alignment when actions wrap onto a bottom row.
 const BANNER_HEADER_BAND_HEIGHT: f32 = 44.0;
 
-/// Returns the deterministic sub-control node key for the built-in copy button.
 #[must_use]
 pub const fn banner_copy_node(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xBA4E
 }
 
-/// Returns the deterministic sub-control node key for the action button at `index`.
 #[must_use]
 pub const fn banner_action_node(node: u64, index: usize) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0xBAAC_0000_u64.wrapping_add(index as u64))
 }
 
-/// Maps a hit sub-control node key back to its action index, if it belongs to `node`.
 #[must_use]
 pub fn banner_action_index_for_hit(node: u64, hit_node: u64, action_count: usize) -> Option<usize> {
     (0..action_count).find(|&idx| banner_action_node(node, idx) == hit_node)
 }
 
-/// Per-sub-control interaction states for [`BannerDesc::render_with_actions`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BannerControlStates {
-    /// Banner container state (disabled and focus ring).
     pub container: ControlState,
-    /// Independent state for the optional dismiss close button.
     pub close: ControlState,
-    /// Independent state for the optional built-in copy button.
     pub copy: ControlState,
-    /// Independent states for each action button in `desc.actions` order.
     pub actions: Vec<ControlState>,
 }
 
 impl BannerControlStates {
-    /// Builds legacy-compatible states from a single [`ControlState`] (preserving
-    /// close/copy hover parity for direct `emit_banner` callers while keeping actions idle).
     #[must_use]
     pub fn from_legacy(control: ControlState, action_count: usize) -> Self {
         let idle_action = ControlState {
@@ -103,7 +73,6 @@ impl BannerControlStates {
         }
     }
 
-    /// Builds container-only states where sub-controls stay idle (inheriting `disabled`).
     #[must_use]
     pub fn container_only(control: ControlState, action_count: usize) -> Self {
         let idle_sub = ControlState {
@@ -118,7 +87,6 @@ impl BannerControlStates {
         }
     }
 
-    /// Returns the interaction state for the action at `index`.
     #[must_use]
     pub fn action_state(&self, index: usize) -> ControlState {
         let mut st = self.actions.get(index).copied().unwrap_or_default();
@@ -129,33 +97,21 @@ impl BannerControlStates {
     }
 }
 
-/// Full-width top-bar [`BannerDesc`] descriptor.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BannerDesc {
-    /// Outer banner bounds.
     pub rect: Rect,
-    /// Optional concise banner title displayed above the message.
     pub title: String,
-    /// Primary banner message text.
     pub message: String,
-    /// Semantic severity tone.
     pub severity: Severity,
-    /// Optional custom semantic icon; replaces the default circular severity icon when non-`None`.
     pub icon: WidgetIcon,
-    /// Remediation or follow-up action buttons (normalized to at most one `Primary` CTA).
     pub actions: Vec<NoticeAction>,
-    /// Whether the dismiss close button is shown (defaults to `true` for backward compatibility).
     pub dismissible: bool,
-    /// Whether the built-in one-click copy button is shown (defaults to `true`).
     pub copyable: bool,
-    /// Whether the built-in copy button is showing the 1500ms copied checkmark.
     pub copied: bool,
-    /// Base z-index.
     pub z: u16,
 }
 
 impl BannerDesc {
-    /// Creates a full-width top-bar banner descriptor with `dismissible = true` and `copyable = true`.
     #[must_use]
     pub fn new(rect: Rect, message: impl Into<String>, severity: Severity) -> Self {
         Self {
@@ -172,21 +128,18 @@ impl BannerDesc {
         }
     }
 
-    /// Sets an optional title displayed above the message.
     #[must_use]
     pub fn with_title(mut self, title: impl Into<String>) -> Self {
         self.title = title.into();
         self
     }
 
-    /// Attaches a custom semantic icon.
     #[must_use]
     pub fn with_icon(mut self, icon: impl Into<WidgetIcon>) -> Self {
         self.icon = icon.into();
         self
     }
 
-    /// Appends an action button and enforces the Fluent 2 single-primary-CTA restraint.
     #[must_use]
     pub fn with_action(mut self, action: NoticeAction) -> Self {
         self.actions.push(action);
@@ -194,7 +147,6 @@ impl BannerDesc {
         self
     }
 
-    /// Replaces the action list and enforces the Fluent 2 single-primary-CTA restraint.
     #[must_use]
     pub fn with_actions(mut self, mut actions: Vec<NoticeAction>) -> Self {
         normalize_notice_actions(&mut actions);
@@ -202,34 +154,29 @@ impl BannerDesc {
         self
     }
 
-    /// Configures whether the dismiss close button is displayed (default `true`).
     #[must_use]
     pub const fn dismissible(mut self, dismissible: bool) -> Self {
         self.dismissible = dismissible;
         self
     }
 
-    /// Configures whether the built-in one-click copy button is displayed (default `true`).
     #[must_use]
     pub const fn copyable(mut self, copyable: bool) -> Self {
         self.copyable = copyable;
         self
     }
 
-    /// Sets whether the built-in copy button displays the copied checkmark state.
     #[must_use]
     pub const fn with_copied(mut self, copied: bool) -> Self {
         self.copied = copied;
         self
     }
 
-    /// Returns the full text written to the clipboard on one-click copy.
     #[must_use]
     pub fn copy_text(&self) -> String {
         format_copyable_notice_text(&self.title, &self.message)
     }
 
-    /// Vertical alignment band height for leading/trailing chrome controls.
     fn chrome_band_height(&self) -> f32 {
         if !self.actions.is_empty() && self.rect.height() > BANNER_HEADER_BAND_HEIGHT + 16.0 {
             BANNER_HEADER_BAND_HEIGHT
@@ -238,7 +185,6 @@ impl BannerDesc {
         }
     }
 
-    /// Leading 16x16 semantic status icon rectangle.
     #[must_use]
     pub fn icon_rect(&self) -> Rect {
         let band_h = self.chrome_band_height();
@@ -250,7 +196,6 @@ impl BannerDesc {
         )
     }
 
-    /// Trailing close button rectangle geometry (always computed for layout compatibility).
     #[must_use]
     pub fn close_rect(&self) -> Rect {
         let band_h = self.chrome_band_height();
@@ -263,13 +208,11 @@ impl BannerDesc {
         )
     }
 
-    /// Optional trailing close button rectangle (`None` when `dismissible == false`).
     #[must_use]
     pub fn dismiss_rect(&self) -> Option<Rect> {
         self.dismissible.then(|| self.close_rect())
     }
 
-    /// Built-in compact copy button rectangle when `copyable == true`.
     #[must_use]
     pub fn copy_rect(&self) -> Option<Rect> {
         self.copyable.then(|| {
@@ -288,7 +231,6 @@ impl BannerDesc {
         })
     }
 
-    /// Right edge available for header text or inline actions (left of copy/close chrome).
     fn header_right_edge(&self) -> f32 {
         if let Some(copy) = self.copy_rect() {
             copy.origin.x - 8.0
@@ -299,7 +241,6 @@ impl BannerDesc {
         }
     }
 
-    /// Computes dynamic action button layout using measured label widths from `engine`.
     #[must_use]
     pub fn layout_actions(&self, engine: &mut TextEngine) -> AlertActionLayout {
         if self.actions.is_empty() {
@@ -309,8 +250,6 @@ impl BannerDesc {
         self.layout_actions_with_widths(&widths)
     }
 
-    /// Computes dynamic action button layout using a heuristic width estimate when no
-    /// [`TextEngine`] is available.
     #[must_use]
     pub fn layout_actions_estimated(&self) -> AlertActionLayout {
         if self.actions.is_empty() {
@@ -320,7 +259,6 @@ impl BannerDesc {
         self.layout_actions_with_widths(&widths)
     }
 
-    /// Computes inline or bottom-row wrapped action button rectangles for pre-measured label widths.
     #[must_use]
     pub fn layout_actions_with_widths(&self, label_widths: &[f32]) -> AlertActionLayout {
         let text_left = self.icon_rect().max().x + 10.0;
@@ -338,7 +276,6 @@ impl BannerDesc {
         )
     }
 
-    /// Text content rectangle excluding leading chrome, trailing chrome, and laid-out actions.
     #[must_use]
     pub fn content_rect_with_actions(&self, action_layout: &AlertActionLayout) -> Rect {
         let left = self.icon_rect().max().x + 10.0;
@@ -358,7 +295,6 @@ impl BannerDesc {
         Rect::new(left, top, (right - left).max(0.0), (bottom - top).max(0.0))
     }
 
-    /// Symmetric text content rectangle between the leading icon and trailing controls.
     #[must_use]
     pub fn content_rect(&self) -> Rect {
         if self.actions.is_empty() {
@@ -376,7 +312,6 @@ impl BannerDesc {
         self.content_rect_with_actions(&action_layout)
     }
 
-    /// Total horizontal chrome width (icon, gaps, optional copy and dismiss buttons).
     #[must_use]
     pub fn chrome_horizontal_inset(&self) -> f32 {
         let right_inset = match (self.copyable, self.dismissible) {
@@ -388,8 +323,6 @@ impl BannerDesc {
         BANNER_LEFT_PADDING + BANNER_ICON_SIZE + 10.0 + right_inset
     }
 
-    /// Measures required width and height for `max_width`, including wrapped title/message
-    /// and inline vs bottom-row wrapped action buttons.
     #[must_use]
     pub fn measure_for_width(&self, max_width: f32, engine: &mut TextEngine) -> Vec2 {
         let outer_w = if self.rect.width() > 0.0 {
@@ -474,8 +407,6 @@ impl BannerDesc {
         Vec2::new(measured_w, total_h)
     }
 
-    /// Wraps optional title and message into `content_r.width()` and returns selectable text
-    /// lines aligned with [`Self::copy_text`].
     #[must_use]
     pub fn wrapped_selectable_lines(
         &self,
@@ -561,7 +492,6 @@ impl BannerDesc {
     }
 }
 
-/// Emits a Win11 Fluent 2 top-bar banner using legacy single-control state.
 #[must_use]
 pub fn emit_banner(
     node: u64,
@@ -575,8 +505,6 @@ pub fn emit_banner(
 }
 
 impl BannerDesc {
-    /// Emits a Win11 Fluent 2 top-bar banner with measured multi-action layout, independently
-    /// shaped action button glyphs, and per-sub-control interaction states.
     #[must_use]
     pub fn render_with_actions(
         &self,
@@ -600,7 +528,6 @@ impl BannerDesc {
         Severity::Error => (Token::ERROR_SOFT, Token::ERROR),
     };
 
-    // Container matches WinUI `InfoBar`: `4dp` corner radius, soft tint + 1px `Token::CARD_BORDER`.
     primitives.push(outlined(
         desc.rect,
         BANNER_RADIUS,
@@ -616,7 +543,6 @@ impl BannerDesc {
     if desc.icon == WidgetIcon::None {
         primitives.push(surface(badge_r, badge_r.width() * 0.5, accent, desc.z + 1));
 
-        // Semantic mark inside the circular icon (constant primitive count across all 24 states).
         let bx = badge_r.center().x;
         let by = badge_r.center().y;
         match desc.severity {
@@ -711,7 +637,6 @@ impl BannerDesc {
         );
     }
 
-    // Optional subtle close button on the trailing edge.
     if let Some(close_r) = desc.dismiss_rect() {
         let close_disabled = state.disabled || states.close.disabled;
         let close_hovered = !close_disabled && states.close.phase == PointerPhase::Hovered;

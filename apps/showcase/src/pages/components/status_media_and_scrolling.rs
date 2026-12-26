@@ -1,5 +1,4 @@
-//! `status_media_and_scrolling` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
-//! lang-allow: bilingual showcase labels and widget API snippets
+// lang-allow: bilingual showcase labels and widget API snippets
 
 use unbound_anim::MotionPolicy;
 use unbound_gpu::data::GpuPrimitiveInstance;
@@ -35,10 +34,6 @@ use unbound_widgets::{
 
 use crate::canvas::{AlignX, AlignY};
 use crate::pages::{DemoCtx, KnobSpec};
-
-// ---------------------------------------------------------------------------
-// 各组件专属属性旋钮定义（每个旋钮均在 `render` 中 100% 接线生效）
-// ---------------------------------------------------------------------------
 
 const KNOBS_PROGRESS_BAR: &[KnobSpec] = &[
     KnobSpec::slider("Value", 0.0, 100.0, 5.0, 65.0, "%"),
@@ -305,7 +300,6 @@ const KNOBS_SHIELD: &[KnobSpec] = &[
     KnobSpec::toggle("Disabled", false),
 ];
 
-/// 返回该分类下各组件的专属属性旋钮；未覆盖时返回 `None` 走默认回退。
 #[must_use]
 pub const fn knobs_for(id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
     match id {
@@ -351,7 +345,6 @@ pub const fn knobs_for(id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
     }
 }
 
-/// 返回该分类下各组件的真实 API 示例代码；未覆盖时返回 `None` 走默认回退。
 #[must_use]
 pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
     match id {
@@ -551,7 +544,6 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
     }
 }
 
-/// 在卡片内绘制标准标题并返回主舞台矩形，同时向沙盒同步舞台几何。
 fn begin_stage(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> Rect {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
@@ -580,12 +572,10 @@ fn begin_stage(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> Rect {
     stage
 }
 
-/// 将滑块旋钮索引解析为整数选项索引。
 fn seg_idx(ctx: &DemoCtx<'_, '_>, index: usize) -> usize {
     ctx.knob(index).round().max(0.0) as usize
 }
 
-/// 渲染该分类下组件的真实交互舞台；已处理返回 `true`，否则返回 `false` 走默认回退。
 #[expect(clippy::too_many_lines)]
 pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
     if knobs_for(id).is_none() {
@@ -728,7 +718,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 z: 100,
             };
             let mut out = emit_loading_overlay(&desc, state);
-            // 在遮罩底层绘制真实内容卡片，确保关闭 Active 时可见被锁定的内容而非空白区域
             let bg_card = Rect::new(
                 o.x + 16.0,
                 o.y + 16.0,
@@ -1056,7 +1045,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 preview_h,
             );
 
-            // 覆盖全部 7 种结构化骨架预设与无预设解析矢量 Spinner 默认回退。
             let (preset, preset_label): (Option<SkeletonPreset>, &str) = match preset_idx {
                 0 => (Some(SkeletonPreset::list(3)), "List"),
                 1 => (Some(SkeletonPreset::card_grid(3, 3)), "CardGrid"),
@@ -1087,7 +1075,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 _ => (None, "SpinnerFallback"),
             };
 
-            // 通过真实 LoadingTierPolicy + LoadingGateState 演练零闪烁快加载与 T1 Spinner -> T2 Skeleton 升级。
             let fallback_preset = preset.clone().unwrap_or_else(|| SkeletonPreset::list(3));
             let active_tier_policy = match tier_policy_idx {
                 1 => Some(
@@ -1106,29 +1093,24 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             );
             let mut gate = LoadingGateState::loading(gate_cfg);
             if tier_policy_idx == 1 && gate_idx == 0 {
-                // FastSilent：120ms 内快加载完成，不闪出占位符直接进入 Ready。
                 let _ = gate.tick(0.12, policy);
                 gate.set_loading_with_policy(false, policy);
             } else {
                 match gate_idx {
                     1 => {
-                        // PendingDelay：仍在延迟窗内，保持 0-FPS 休眠以防瞬闪。
                         let _ = gate.tick(0.10, policy);
                     }
                     2 => {
-                        // Revealing：满足最短停留后标记就绪，推进半程衔接过渡。
                         let _ = gate.tick(0.65, policy);
                         gate.set_loading_with_policy(false, policy);
                         let _ = gate.tick(0.08, policy);
                     }
                     3 => {
-                        // Ready：加载完成并完全收敛至真实内容。
                         let _ = gate.tick(0.65, policy);
                         gate.set_loading_with_policy(false, policy);
                         let _ = gate.tick(1.0, policy);
                     }
                     _ => {
-                        // Visible：在 TieredSpinnerToSkeleton 模式下按相位展示 T1 Spinner (<50%) 或 T2 Skeleton (>=50%)。
                         let sim_dt = if tier_policy_idx == 2 {
                             if phase < 0.5 { 0.25 } else { 0.65 }
                         } else {
@@ -1145,7 +1127,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             sp_state.set_phase(phase);
 
             let mut out = WidgetOutput::default();
-            // 真实内容就绪（Revealing / Ready）时按门控不透明度与微升位移绘制内容卡片。
             if gate.content_ready() {
                 let offset_y = gate.content_offset_y(policy);
                 let content_alpha = gate.content_opacity();
@@ -1209,7 +1190,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 );
             }
 
-            // 占位符阶段（Visible / Revealing）通过统一 LoadingPlaceholder 发射骨架或 Spinner 回退。
             if gate.show_placeholder() {
                 let ph = LoadingPlaceholder::new(preview_r)
                     .with_optional_preset(preset)
@@ -1501,7 +1481,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 desc = desc.with_border(1.5, Token::OUTLINE);
             }
             let mut out = emit_image(node, &desc, state);
-            // 无外部 GPU 纹理绑定时，绘制随 ObjectFit / Radius / Border 变化的矢量预览
             out.primitives.push(outlined(
                 img_r,
                 radius,
@@ -1660,7 +1639,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             scroll_state.jump_to(&desc, Vec2::new(0.0, offset_norm * desc.max_offset().y));
             let scroll_y = scroll_state.offset().y;
             let mut out = emit_scroll_view(node, &desc, &scroll_state, state).output;
-            // 在视口内渲染随滚动偏移平移的真实示例行
             let row_stride = 30.0_f32;
             let first_row = (scroll_y / row_stride).floor().max(0.0) as usize;
             let visible_rows = (stage.size.y / row_stride).ceil() as usize + 2;
@@ -1790,7 +1768,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 glyphs.extend(pv);
             }
             let mut out = emit_annotated_scroll_bar(node, &desc, state, &mut glyphs);
-            // 左侧辅以文档章节预览卡片，直观反映当前滚动刻度所在区段
             let doc_w = (bar_x - 80.0 - o.x).max(0.0);
             if doc_w >= 120.0 {
                 let doc_r = Rect::new(o.x, bar_y, doc_w, bar_h);
@@ -2171,7 +2148,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let mut out = emit_media_player_element_with_shaper(node, &desc, state, |t, p, s| {
                 ctx.canvas.shape(t, p, s)
             });
-            // 在画面右上角叠加播放态徽章反馈。
             let badge_r = Rect::new(stage.max().x - 86.0, stage.origin.y + 12.0, 74.0, 22.0);
             if badge_r.origin.x > stage.origin.x + 12.0 && badge_r.max().y < stage.max().y - 12.0 {
                 out.primitives.push(outlined(

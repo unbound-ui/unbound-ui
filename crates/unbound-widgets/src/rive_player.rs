@@ -1,7 +1,3 @@
-//! Rive 矢量动画宿主播放器（`RivePlayer`）。
-//!
-//! 对齐 WCT Labs `RivePlayer`：提供 Rive 画板预览舞台、状态机名称标签（默认 `"StateMachine"`）
-//! 与播放状态指示徽章，并在 24 态下维持恒定图元数。
 
 use std::f32::consts::TAU;
 
@@ -16,32 +12,21 @@ use crate::primitive::{arc_stroke, curve_stroke, glyphs as emit_glyphs, outlined
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 内部舞台与状态胶囊圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const INNER_RADIUS: f32 = 4.0;
-/// 容器内边距（逻辑像素）。
 const PANEL_PADDING: f32 = 8.0;
-/// 状态机标签字号（逻辑像素）。
 const LABEL_FONT_SIZE: f32 = 12.0;
 
-/// Rive 矢量动画宿主播放器描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct RivePlayerDesc {
-    /// 播放器外框矩形。
     pub rect: Rect,
-    /// 当前绑定的 Rive 状态机名称。
     pub state_machine: String,
-    /// 当前是否处于播放状态。
     pub is_playing: bool,
-    /// 无障碍名称。
     pub label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl RivePlayerDesc {
-    /// 创建 Rive 矢量动画宿主播放器描述符。
     #[must_use]
     pub fn new(rect: Rect, state_machine: impl Into<String>) -> Self {
         Self {
@@ -53,39 +38,33 @@ impl RivePlayerDesc {
         }
     }
 
-    /// 设置播放状态。
     #[must_use]
     pub const fn with_playing(mut self, is_playing: bool) -> Self {
         self.is_playing = is_playing;
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 与 WCT Labs `RivePlayer` 对齐的默认样例描述符（`"StateMachine"`，播放态）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "StateMachine").with_playing(true)
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射 Rive 矢量动画宿主播放器图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_rive_player(node: u64, desc: &RivePlayerDesc, state: ControlState) -> WidgetOutput {
     emit_rive_player_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射 Rive 矢量动画宿主播放器图元，并通过外部字形塑形回调绘制状态机名称。
 #[must_use]
 pub fn emit_rive_player_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -161,7 +140,6 @@ pub fn emit_rive_player_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
 
     primitives.push(surface(stage_rect, INNER_RADIUS, stage_bg, layer_z));
 
-    // 舞台中央 Rive 骨骼/节点矢量示意。
     let cx = stage_rect.origin.x + stage_rect.width() * 0.5;
     let cy = stage_rect.origin.y + stage_rect.height() * 0.5;
     let r = (stage_rect.height() * 0.3).max(8.0);
@@ -196,7 +174,6 @@ pub fn emit_rive_player_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         &mut payloads,
     );
 
-    // 底部播放状态指示点与状态机名称标签。
     let footer_y = stage_rect.origin.y + stage_rect.height() + 6.0;
     let dot_rect = Rect::new(desc.rect.origin.x + PANEL_PADDING, footer_y + 3.0, 8.0, 8.0);
     primitives.push(surface(dot_rect, INNER_RADIUS, status_dot, glyph_z));

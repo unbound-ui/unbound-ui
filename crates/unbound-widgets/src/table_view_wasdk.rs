@@ -1,7 +1,3 @@
-//! WASDK 实验性可编辑表格视图（`TableViewWasdk`）。
-//!
-//! 对齐 Windows App SDK 实验性 `TableView`：提供列标题栏、可编辑数据行、
-//! 单元格分隔线与当前激活单元格高亮，并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,32 +10,21 @@ use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 表格外框圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const TABLE_RADIUS: f32 = 4.0;
-/// 单元格与分隔线直角圆角半径（`0.0`）。
 const CELL_RADIUS: f32 = 0.0;
-/// 表头行高度（逻辑像素）。
 const HEADER_HEIGHT: f32 = 26.0;
-/// 文本字号（逻辑像素）。
 const CELL_FONT_SIZE: f32 = 12.0;
 
-/// WASDK 实验性可编辑表格视图描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TableViewWasdkDesc {
-    /// 表格外框矩形。
     pub rect: Rect,
-    /// 列标题列表。
     pub columns: Vec<String>,
-    /// 数据行列表（每行包含与列对应的单元格文本）。
     pub rows: Vec<Vec<String>>,
-    /// 当前选中行索引（0-based）。
     pub selected_row: usize,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl TableViewWasdkDesc {
-    /// 创建 WASDK 实验性可编辑表格视图描述符。
     #[must_use]
     pub fn new(rect: Rect, columns: Vec<String>, rows: Vec<Vec<String>>) -> Self {
         Self {
@@ -51,21 +36,18 @@ impl TableViewWasdkDesc {
         }
     }
 
-    /// 设置当前选中行索引。
     #[must_use]
     pub fn with_selected_row(mut self, selected_row: usize) -> Self {
         self.selected_row = selected_row;
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（3 列 × 3 行可编辑表格）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(
@@ -81,12 +63,10 @@ impl TableViewWasdkDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射 WASDK 实验性可编辑表格视图图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_table_view_wasdk(
     node: u64,
@@ -96,7 +76,6 @@ pub fn emit_table_view_wasdk(
     emit_table_view_wasdk_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射 WASDK 实验性可编辑表格视图图元，并通过外部字形塑形回调绘制表头与单元格文本。
 #[must_use]
 pub fn emit_table_view_wasdk_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -168,7 +147,6 @@ pub fn emit_table_view_wasdk_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
     let layer_z = base_z.saturating_add(1);
     let text_z = base_z.saturating_add(2);
 
-    // 表头背景与底部分隔线。
     primitives.push(surface(
         Rect::new(inner_x, inner_y, inner_w, header_h),
         CELL_RADIUS,

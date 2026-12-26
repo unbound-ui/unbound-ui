@@ -1,12 +1,3 @@
-//! `ViewBuilder` 标准确认弹窗、通用模态框与自动折行多行文本契约回归测试（#644）。
-//!
-//! 覆盖以下端到端无头与几何契约：
-//! 1. 超长无空格路径与中英文混排文本在 380dp 卡片内自动折行，全部字形图元绝不溢出右边界；
-//! 2. `alert_dialog` 高危（`Destructive`）默认焦点严格落于安全取消项，即使显式请求 `Confirm` 也不得偏移，
-//!    按 `Enter` 绝不误触发高危确认；
-//! 3. 模态焦点陷阱（`Tab` 循环严格锁在弹窗作用域内）、2/3 按钮与可选底部勾选槽位、`Esc` 开关控制；
-//! 4. `modal` 在桌面与窄视口（360×480 / 320×300）下的居中钳制（`viewport - 32px`）与关闭按钮布局。
-
 use unbound_abi::{Dim, Edges, LayerTier, RawNodeDesc};
 use unbound_app::{
     AlertDialogAction, AlertDialogCheckbox, AlertDialogSeverity, AlertFocus, AppContext, AppEvent,
@@ -41,7 +32,6 @@ const MODAL_CLOSE_KEY: u64 = 0x6440_0302;
 const MODAL_BODY_TEXT_KEY: u64 = 0x6440_0303;
 
 fn make_cjk_mixed_unspaced_text() -> String {
-    // 使用 Unicode 转义构造真实中英文混排无空格长串，用于验证 UTF-8 字符边界折行。
     let cjk_chunk = "\u{6587}\u{4EF6}\u{8DEF}\u{5F84}\u{6821}\u{9A8C}\u{5931}\u{8D25}";
     let code = "ERR_0xDEADBEEF_0123456789ABCDEF";
     format!("{cjk_chunk}/mnt/storage/archive_2026_12_04/{cjk_chunk}_{code}_{cjk_chunk}")
@@ -99,11 +89,9 @@ fn wrap_text_lines_breaks_unspaced_ascii_cjk_and_preserves_newlines() {
             );
         }
 
-        // 保留显式换行与空行。
         let explicit = wrap_text_lines(ctx, "line1\n\nline3", &style, max_width);
         assert_eq!(explicit, vec!["line1", "", "line3"]);
 
-        // 边界：空文本、0 宽度与 NaN 宽度安全返回，绝不死循环。
         assert!(wrap_text_lines(ctx, "", &style, max_width).is_empty());
         let degenerate = wrap_text_lines(ctx, "ABC", &style, 0.0);
         assert_eq!(degenerate.concat(), "ABC");
@@ -111,10 +99,6 @@ fn wrap_text_lines_breaks_unspaced_ascii_cjk_and_preserves_newlines() {
         assert_eq!(nan_lines.concat(), "XY");
     });
 }
-
-// ============================================================================
-// 380dp 卡片内自动折行右边界零溢出端到端测试
-// ============================================================================
 
 struct WrapCardApp {
     unspaced_ascii: String,
@@ -192,7 +176,6 @@ fn wrapped_text_inside_380dp_card_never_overflows_right_edge() {
         mixed_rect.height()
     );
 
-    // 检查场景中实际发射的每一个字形图元右边界均不得穿出卡片内容右边界。
     let mut glyph_count = 0usize;
     for prim in &rt.scene().primitives {
         if matches!(prim.prim_type(), PrimType::Glyph | PrimType::GlyphColor) {
@@ -207,13 +190,8 @@ fn wrapped_text_inside_380dp_card_never_overflows_right_edge() {
     assert!(glyph_count > 0, "wrapped text must emit glyph primitives");
 }
 
-// ============================================================================
-// StandardAlertDialog：高危安全默认焦点、焦点陷阱、2/3 按钮、勾选框与 Esc 控制
-// ============================================================================
-
 #[test]
 fn alert_dialog_destructive_initial_focus_strictly_avoids_confirm() {
-    // 即使调用方显式指定 initial_focus(Confirm)，Destructive 仍必须强制回落至安全项。
     let d1 = StandardAlertDialog::new(ALERT_KEY, "Delete item", "This cannot be undone.")
         .destructive()
         .cancel_action(ALERT_CANCEL_KEY, "Cancel")
@@ -223,7 +201,6 @@ fn alert_dialog_destructive_initial_focus_strictly_avoids_confirm() {
     assert_eq!(d1.resolved_initial_focus(), AlertFocus::Cancel);
     assert_eq!(d1.resolved_initial_focus_key(), Some(ALERT_CANCEL_KEY));
 
-    // 通过 ConfirmTone::Destructive 设置同样生效。
     let d2 = StandardAlertDialog::new(ALERT_KEY, "Purge", "Irreversible.")
         .tone(ConfirmTone::Destructive)
         .cancel_action(ALERT_CANCEL_KEY, "Cancel")
@@ -233,7 +210,6 @@ fn alert_dialog_destructive_initial_focus_strictly_avoids_confirm() {
     assert_eq!(d2.severity, AlertDialogSeverity::Destructive);
     assert_eq!(d2.resolved_initial_focus_key(), Some(ALERT_CANCEL_KEY));
 
-    // 当 cancel 禁用且存在启用的 secondary 时，退回 secondary 安全操作。
     let d3 = StandardAlertDialog::new(ALERT_KEY, "Delete", "Irreversible.")
         .destructive()
         .with_actions(
@@ -243,7 +219,6 @@ fn alert_dialog_destructive_initial_focus_strictly_avoids_confirm() {
         .secondary_action(ALERT_SECONDARY_KEY, "Review");
     assert_eq!(d3.resolved_initial_focus_key(), Some(ALERT_SECONDARY_KEY));
 
-    // 当所有安全操作均禁用时返回 None，绝不落到危险 confirm 上。
     let d4 = StandardAlertDialog::new(ALERT_KEY, "Delete", "Irreversible.")
         .destructive()
         .with_actions(
@@ -252,7 +227,6 @@ fn alert_dialog_destructive_initial_focus_strictly_avoids_confirm() {
         );
     assert_eq!(d4.resolved_initial_focus_key(), None);
 
-    // 非高危 Info 默认落于 Confirm，但尊重显式 Cancel 偏好。
     let info_default = StandardAlertDialog::new(ALERT_KEY, "Save", "Save changes?")
         .info()
         .cancel_action(ALERT_CANCEL_KEY, "Cancel")
@@ -365,11 +339,9 @@ fn alert_dialog_destructive_enter_triggers_safe_cancel_and_tab_traps_focus() {
     let mut rt = AppRuntime::new(AlertHarnessApp, Vec2::new(960.0, 640.0));
     let _ = rt.frame(1.0 / 60.0);
 
-    // 先把焦点放到弹窗外的背景按钮。
     rt.focus_node(Some(BG_BUTTON_KEY));
     assert_eq!(rt.context().focused_raw(), Some(BG_BUTTON_KEY));
 
-    // 打开高危 3 按钮 + 勾选框弹窗。
     {
         let st = rt.state_mut();
         st.open = true;
@@ -381,10 +353,8 @@ fn alert_dialog_destructive_enter_triggers_safe_cancel_and_tab_traps_focus() {
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
 
-    // 初始焦点必须严格落于安全取消按钮，绝不落于危险确认按钮。
     assert_eq!(rt.context().focused_raw(), Some(ALERT_CANCEL_KEY));
 
-    // 3 个按钮与勾选框均完成布局，且彼此互不重叠。
     let sec_rect = rt
         .widget_rect(ALERT_SECONDARY_KEY)
         .expect("secondary button must lay out");
@@ -402,7 +372,6 @@ fn alert_dialog_destructive_enter_triggers_safe_cancel_and_tab_traps_focus() {
     assert!(sec_rect.max().x <= cancel_rect.origin.x + 0.5);
     assert!(cancel_rect.max().x <= confirm_rect.origin.x + 0.5);
 
-    // 立即按下 Enter：必须触发安全 Cancel，绝不能误触发危险 Confirm。
     let _ = rt.key(AppKey::Enter, true, Modifiers::default());
     let _ = rt.key(AppKey::Enter, false, Modifiers::default());
     let _ = rt.frame(1.0 / 60.0);
@@ -411,7 +380,6 @@ fn alert_dialog_destructive_enter_triggers_safe_cancel_and_tab_traps_focus() {
         "pressing Enter immediately on a destructive alert must never trigger confirm"
     );
 
-    // 焦点陷阱：连续按 Tab 必须始终停留在弹窗焦点作用域内，绝不逃逸到 BG_BUTTON_KEY。
     let allowed_scope = [
         ALERT_CHECKBOX_KEY,
         ALERT_SECONDARY_KEY,
@@ -430,7 +398,6 @@ fn alert_dialog_destructive_enter_triggers_safe_cancel_and_tab_traps_focus() {
         assert_ne!(focused, Some(BG_BUTTON_KEY));
     }
 
-    // escape_dismissible == false 时按 Esc 不得关闭弹窗。
     let _ = rt.key(AppKey::Escape, true, Modifiers::default());
     let _ = rt.key(AppKey::Escape, false, Modifiers::default());
     let _ = rt.frame(1.0 / 60.0);
@@ -439,7 +406,6 @@ fn alert_dialog_destructive_enter_triggers_safe_cancel_and_tab_traps_focus() {
         "escape_dismissible(false) must block Esc dismissal"
     );
 
-    // 切换为 escape_dismissible == true 后按 Esc 正常关闭。
     rt.state_mut().escape_dismissible = true;
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
@@ -462,7 +428,6 @@ fn alert_dialog_two_button_click_dispatches_expected_action() {
     }
     let _ = rt.frame(1.0 / 60.0);
 
-    // 2 按钮模式：不存在 secondary，存在 cancel 与 confirm。
     assert!(rt.widget_rect(ALERT_SECONDARY_KEY).is_none());
     let confirm_rect = rt
         .widget_rect(ALERT_CONFIRM_KEY)
@@ -474,10 +439,6 @@ fn alert_dialog_two_button_click_dispatches_expected_action() {
 
     assert!(rt.state().clicked_nodes.contains(&ALERT_CONFIRM_KEY));
 }
-
-// ============================================================================
-// StandardModal：窄视口居中钳制（vp - 32px）与关闭按钮/Esc 契约
-// ============================================================================
 
 #[test]
 fn modal_resolve_card_rect_centers_and_clamps_in_narrow_viewports() {
@@ -517,7 +478,6 @@ fn modal_resolve_card_rect_centers_and_clamps_in_narrow_viewports() {
             );
         }
 
-        // 超大自定义尺寸也必须严格钳制在 vp - 32px 内并居中。
         let custom = StandardModal::new(MODAL_KEY, ModalSizePreset::Lg).fixed_size(1400.0, 1000.0);
         let custom_rect = custom.resolve_card_rect(vp);
         assert!((custom_rect.width() - max_allowed_w).abs() <= 0.5);
@@ -608,7 +568,6 @@ fn modal_in_narrow_viewport_lays_out_centered_clamped_with_close_button() {
     assert!(card.origin.x >= 15.5 && card.max().x <= vp.x - 15.5);
     assert!(card.origin.y >= 15.5 && card.max().y <= vp.y - 15.5);
 
-    // 关闭按钮位于卡片内部且可点击关闭。
     let close_btn = rt
         .widget_rect(MODAL_CLOSE_KEY)
         .expect("modal close button must lay out");
@@ -648,10 +607,6 @@ fn modal_escape_dismissible_flag_is_respected() {
         "modal with escape_dismissible(true) must close on Esc"
     );
 }
-
-// ============================================================================
-// ADR-0060 LayerTier::ModalStack 回归：模态弹窗与确认框严格盖过悬浮亚克力浮岛子控件
-// ============================================================================
 
 #[test]
 fn alert_dialog_renders_and_blocks_hits_above_floating_acrylic_island() {
@@ -698,7 +653,6 @@ fn alert_dialog_renders_and_blocks_hits_above_floating_acrylic_island() {
         }
 
         fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
-            // 1. 底层悬浮亚克力浮岛（位于 WindowOverlay 层，严格低于 POPUP_BASE 与 MODAL_BASE）。
             ui.flyout_simple(
                 ISLAND_KEY,
                 unbound_app::FlyoutDesc::floating(unbound_math::Vec2::new(40.0, 40.0), 620.0)
@@ -716,7 +670,6 @@ fn alert_dialog_renders_and_blocks_hits_above_floating_acrylic_island() {
                 },
             );
 
-            // 2. 居中模态确认框（必须完整落入 LayerTier::ModalStack >= 50_000，完全压住浮岛内容）。
             let dialog = StandardAlertDialog::new(
                 DLG_SCRIM_KEY,
                 "Confirm Bulk Operation",
@@ -743,7 +696,6 @@ fn alert_dialog_renders_and_blocks_hits_above_floating_acrylic_island() {
         .widget_rect(DLG_CARD_KEY)
         .expect("alert dialog card must lay out");
 
-    // 1. 浮岛内按钮与文本图元深度严格低于 LayerTier::TRANSIENT_POPUP_BASE。
     let island_max_z = rt
         .scene()
         .primitives
@@ -762,7 +714,6 @@ fn alert_dialog_renders_and_blocks_hits_above_floating_acrylic_island() {
         "floating acrylic island max z ({island_max_z}) must stay below LayerTier::TRANSIENT_POPUP_BASE"
     );
 
-    // 2. 模态遮罩与卡片底板图元全部落入 LayerTier::ModalStack（>= 50_000），严格高于浮岛全部子图元。
     let modal_min_z = rt
         .scene()
         .primitives
@@ -776,7 +727,6 @@ fn alert_dialog_renders_and_blocks_hits_above_floating_acrylic_island() {
         "modal min z ({modal_min_z}) must be >= MODAL_BASE and strictly > island max z ({island_max_z})"
     );
 
-    // 3. 命中测试同样被模态遮罩截断：点击浮岛按钮所在坐标不得穿透触发底层按钮。
     assert!(
         dialog_card_rect.width() > 0.0 && dialog_card_rect.height() > 0.0,
         "alert dialog card must have non-zero size"
@@ -851,7 +801,6 @@ fn modal_scrim_dismissible_real_click_delivers_declared_scrim_key() {
     let _ = rt.frame(1.0 / 60.0);
     let _ = rt.frame(1.0 / 60.0);
 
-    // 点击卡片外左上角遮罩空白区，必须回传声明的 SCRIM_KEY 并关闭模态框。
     let outside = Vec2::new(16.0, 16.0);
     let _ = rt.pointer_down(outside, PointerButton::Left);
     let _ = rt.pointer_up(outside, PointerButton::Left);
@@ -860,10 +809,6 @@ fn modal_scrim_dismissible_real_click_delivers_declared_scrim_key() {
     assert_eq!(rt.state().scrim_clicked, 1);
     assert!(!rt.state().open);
 }
-
-// ============================================================================
-// StandardModal LayerTier::ModalStack 深化契约、双层嵌套递增与 ModalPlacement 几何测试
-// ============================================================================
 
 #[test]
 fn standard_modal_z_order_stays_in_modal_band_and_above_high_z_content_overlay() {
@@ -890,7 +835,6 @@ fn standard_modal_z_order_stays_in_modal_band_and_above_high_z_content_overlay()
         }
 
         fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
-            // 1. 高 Z 序内容覆盖层（z_index = 1800，位于 LayerTier::GlobalIsland 高位）。
             let overlay_desc = RawNodeDesc::container()
                 .column()
                 .absolute()
@@ -909,7 +853,6 @@ fn standard_modal_z_order_stays_in_modal_band_and_above_high_z_content_overlay()
                 );
             });
 
-            // 2. 标准通用模态框（必须完整落入 LayerTier::ModalStack >= 50_000，严格高于内容覆盖层）。
             let modal = StandardModal::new(MODAL_ROOT_KEY, ModalSizePreset::Md)
                 .card_key(MODAL_CARD_KEY)
                 .title("Modal Above Content Overlay");
@@ -950,7 +893,6 @@ fn standard_modal_z_order_stays_in_modal_band_and_above_high_z_content_overlay()
         "modal min z ({modal_min_z}) must be >= MODAL_BASE and strictly > content overlay max z ({content_overlay_max_z})"
     );
 
-    // 验证卡片内所有高于 Popup 的图元全部落入 LayerTier::ModalStack，不发生层带泄漏。
     let mut modal_card_prim_count = 0usize;
     for prim in &rt.scene().primitives {
         let within_card = prim.local_pos[0] >= card_rect.origin.x - 0.5
@@ -998,7 +940,6 @@ fn nested_standard_modals_assign_strictly_increasing_modal_z_order() {
         }
 
         fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
-            // 第一层模态框贴左、第二层模态框贴右，确保两层卡片坐标互不重叠，便于精准核验各层 Z 序与落点。
             let first = StandardModal::new(MODAL_1_KEY, ModalSizePreset::Sm)
                 .card_key(MODAL_1_CARD_KEY)
                 .fixed_size(280.0, 220.0)
@@ -1031,7 +972,6 @@ fn nested_standard_modals_assign_strictly_increasing_modal_z_order() {
         .widget_rect(MODAL_2_CARD_KEY)
         .expect("second modal card must lay out");
 
-    // 验证非居中定位的渲染坐标与 resolve_card_rect 完全一致。
     let expected_card1 = StandardModal::new(MODAL_1_KEY, ModalSizePreset::Sm)
         .fixed_size(280.0, 220.0)
         .placement(ModalPlacement::DockedLeft { margin: 20.0 })
@@ -1091,7 +1031,6 @@ fn nested_standard_modals_assign_strictly_increasing_modal_z_order() {
 fn modal_placement_resolve_card_rect_computes_docked_and_anchored_clamps() {
     let vp = Vec2::new(1000.0, 700.0);
 
-    // 1. DockedRight：贴靠右边缘并垂直居中。
     let right_16 = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm)
         .fixed_size(320.0, 260.0)
         .docked_right(16.0)
@@ -1101,7 +1040,6 @@ fn modal_placement_resolve_card_rect_computes_docked_and_anchored_clamps() {
     assert!((right_16.width() - 320.0).abs() <= 0.5);
     assert!((right_16.height() - 260.0).abs() <= 0.5);
 
-    // DockedRight 负 margin 与零 margin 均安全钳制，不越出右边缘。
     let right_neg = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm)
         .fixed_size(320.0, 260.0)
         .docked_right(-24.0)
@@ -1109,7 +1047,6 @@ fn modal_placement_resolve_card_rect_computes_docked_and_anchored_clamps() {
     assert!((right_neg.origin.x - (1000.0 - 320.0)).abs() <= 0.5);
     assert!(right_neg.max().x <= vp.x + 0.5);
 
-    // 2. DockedLeft：贴靠左边缘并垂直居中；超大 margin 自动钳制不越界。
     let left_16 = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm)
         .fixed_size(300.0, 240.0)
         .placement(ModalPlacement::DockedLeft { margin: 16.0 })
@@ -1123,7 +1060,6 @@ fn modal_placement_resolve_card_rect_computes_docked_and_anchored_clamps() {
         .resolve_card_rect(vp);
     assert!(left_clamped.max().x <= vp.x + 0.5);
 
-    // 3. DockedBottom：水平居中并贴靠底边缘。
     let bottom_20 = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm)
         .fixed_size(400.0, 200.0)
         .placement(ModalPlacement::DockedBottom { margin: 20.0 })
@@ -1131,7 +1067,6 @@ fn modal_placement_resolve_card_rect_computes_docked_and_anchored_clamps() {
     assert!((bottom_20.origin.x - (1000.0 - 400.0) * 0.5).abs() <= 0.5);
     assert!((bottom_20.origin.y - (700.0 - 200.0 - 20.0)).abs() <= 0.5);
 
-    // 4. Anchored：下方空间充足时落在锚点下方左对齐。
     let top_anchor = Rect::new(120.0, 100.0, 140.0, 36.0);
     let below = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm)
         .fixed_size(320.0, 220.0)
@@ -1141,7 +1076,6 @@ fn modal_placement_resolve_card_rect_computes_docked_and_anchored_clamps() {
     assert!(below.origin.y >= top_anchor.max().y);
     assert!(below.max().y <= vp.y - 16.0 + 0.5);
 
-    // 5. Anchored：下方空间不足时自动翻转到锚点上方，且不越过安全区。
     let bottom_anchor = Rect::new(200.0, 620.0, 140.0, 36.0);
     let flipped = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm)
         .fixed_size(320.0, 220.0)
@@ -1153,7 +1087,6 @@ fn modal_placement_resolve_card_rect_computes_docked_and_anchored_clamps() {
     );
     assert!(flipped.origin.y >= 16.0 - 0.5);
 
-    // 6. Anchored：锚点越出左右边界时严格钳制在 [16, vp - 16] 内。
     let far_right_anchor = Rect::new(940.0, 120.0, 100.0, 32.0);
     let clamped_right = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm)
         .fixed_size(320.0, 220.0)
@@ -1169,10 +1102,6 @@ fn modal_placement_resolve_card_rect_computes_docked_and_anchored_clamps() {
         .resolve_card_rect(vp);
     assert!((clamped_left.origin.x - 16.0).abs() <= 0.5);
 }
-
-// ============================================================================
-// 弹窗决策作用域护栏与标准三按钮关窗确认弹窗契约（#1292 / ADR-0092）
-// ============================================================================
 
 struct PromptGuardrailState {
     scope: PromptSuppressionScope,
@@ -1238,7 +1167,6 @@ impl Application for PromptGuardrailApp {
 
 #[test]
 fn alert_dialog_suppression_scope_never_suppress_hides_checkbox_in_headless_runtime() {
-    // 无论链式调用顺序如何，NeverSuppress 均强制清除复选框并排除出焦点作用域。
     let d_before = StandardAlertDialog::new(ALERT_KEY, "Purge", "Irreversible.")
         .checkbox(ALERT_CHECKBOX_KEY, "Do not ask again", true)
         .suppression_scope(PromptSuppressionScope::NeverSuppress);
@@ -1251,7 +1179,6 @@ fn alert_dialog_suppression_scope_never_suppress_hides_checkbox_in_headless_runt
     assert!(d_after.effective_checkbox().is_none());
     assert!(!d_after.focus_scope().contains(&ALERT_CHECKBOX_KEY));
 
-    // 无头运行时验证：NeverSuppress 绝不渲染复选框节点。
     let mut rt = AppRuntime::new(PromptGuardrailApp, Vec2::new(960.0, 640.0));
     let _ = rt.frame(1.0 / 60.0);
     assert!(
@@ -1259,7 +1186,6 @@ fn alert_dialog_suppression_scope_never_suppress_hides_checkbox_in_headless_runt
         "NeverSuppress dialog must never lay out or render suppression checkbox"
     );
 
-    // 切换至 Persistent：复选框正常渲染且点击可切换状态。
     rt.state_mut().scope = PromptSuppressionScope::Persistent;
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
@@ -1276,7 +1202,6 @@ fn alert_dialog_suppression_scope_never_suppress_hides_checkbox_in_headless_runt
     let _ = rt.frame(1.0 / 60.0);
     assert!(rt.state().checkbox_checked);
 
-    // 切换至 SessionOnly：复选框同样正常渲染。
     rt.state_mut().scope = PromptSuppressionScope::SessionOnly;
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
@@ -1368,10 +1293,8 @@ fn alert_dialog_window_close_confirm_renders_three_buttons_and_safe_focus_contra
     let mut rt = AppRuntime::new(WindowCloseDialogHarnessApp, Vec2::new(960.0, 640.0));
     let _ = rt.frame(1.0 / 60.0);
 
-    // 初始焦点必须落在安全 Cancel 按钮，避免误按 Enter 直接退出应用。
     assert_eq!(rt.context().focused_raw(), Some(keys.cancel));
 
-    // 三按钮与勾选槽位均正确布局且互不重叠。
     let tray_rect = rt
         .widget_rect(keys.minimize_to_tray)
         .expect("minimize-to-tray button must lay out");
@@ -1387,7 +1310,6 @@ fn alert_dialog_window_close_confirm_renders_three_buttons_and_safe_focus_contra
     assert!(tray_rect.max().x <= cancel_rect.origin.x + 0.5);
     assert!(cancel_rect.max().x <= exit_rect.origin.x + 0.5);
 
-    // 立即按 Enter 绝不能触发退出按钮。
     let _ = rt.key(AppKey::Enter, true, Modifiers::default());
     let _ = rt.key(AppKey::Enter, false, Modifiers::default());
     let _ = rt.frame(1.0 / 60.0);
@@ -1396,7 +1318,6 @@ fn alert_dialog_window_close_confirm_renders_three_buttons_and_safe_focus_contra
         "initial Enter on window-close dialog must not immediately trigger exit"
     );
 
-    // 点击复选框与最小化到托盘按钮均能准确派发点击事件。
     for rect in [cb_rect, tray_rect] {
         let pt = Vec2::new(
             rect.origin.x + rect.width() * 0.5,
@@ -1410,13 +1331,11 @@ fn alert_dialog_window_close_confirm_renders_three_buttons_and_safe_focus_contra
     assert!(rt.state().remember_checked);
     assert!(rt.state().clicked_nodes.contains(&keys.minimize_to_tray));
 
-    // 关闭勾选槽位后不再渲染复选框。
     rt.state_mut().with_remember_checkbox = false;
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
     assert!(rt.widget_rect(cb_key).is_none());
 
-    // Esc 正常关闭关窗确认弹窗。
     let _ = rt.key(AppKey::Escape, true, Modifiers::default());
     let _ = rt.key(AppKey::Escape, false, Modifiers::default());
     let _ = rt.frame(1.0 / 60.0);
@@ -1466,7 +1385,6 @@ fn prompt_decision_store_and_registry_contract_integration() {
         })
     );
 
-    // serde 往返：仅持久化 Persistent 条目，SessionOnly 不落盘。
     let json = serde_json::to_string(&store).expect("serialize store");
     let mut restored: PromptDecisionStore = serde_json::from_str(&json).expect("deserialize store");
     assert_eq!(
@@ -1476,7 +1394,6 @@ fn prompt_decision_store_and_registry_contract_integration() {
     assert_eq!(restored.get("app.export.overwrite"), Some("overwrite"));
     assert_eq!(restored.get("app.paste.large"), None);
 
-    // 所见即所清：清空通用列表绝不影响 DedicatedControl 的 unbound.window.close。
     assert_eq!(restored.generic_list_count(&reg), 1);
     assert_eq!(restored.clear_generic_list(&reg), 1);
     assert_eq!(restored.generic_list_count(&reg), 0);
@@ -1485,7 +1402,6 @@ fn prompt_decision_store_and_registry_contract_integration() {
         Some(PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY)
     );
 
-    // 显式切回 exit 与 ask（移除）。
     restored
         .set_window_close_action(Some(PROMPT_ACTION_WINDOW_CLOSE_EXIT))
         .expect("set exit");
@@ -1498,10 +1414,6 @@ fn prompt_decision_store_and_registry_contract_integration() {
         .expect("reset to ask");
     assert_eq!(restored.window_close_action(), None);
 }
-
-// ============================================================================
-// #1577 三档视口自适应高度几何契约（StandardAlertDialog & StandardModal）
-// ============================================================================
 
 #[test]
 fn alert_dialog_three_tier_viewport_adaptive_height_contract() {
@@ -1550,7 +1462,6 @@ fn alert_dialog_three_tier_viewport_adaptive_height_contract() {
     let tall_vp = Vec2::new(1920.0, 1080.0);
     let short_vp = Vec2::new(1280.0, 360.0);
 
-    // 档位 1：短正文 + 高窗（1920×1080）紧贴内容，无留白拉扯，无滚动溢出。
     let mut short_rt = AppRuntime::new(
         AdaptiveAlertApp {
             initial_message: "Proceed with this quick action?".to_owned(),
@@ -1584,7 +1495,6 @@ fn alert_dialog_three_tier_viewport_adaptive_height_contract() {
         short_scroll.viewport.height()
     );
 
-    // 档位 2：长正文 + 高窗（1920×1080）突破原 520dp/600dp 限制自然伸展至安全区（vp_h - 32 = 1048dp）并激活滚动条。
     let long_message = (0..80)
         .map(|i| format!("Line {i:02}: Detailed diagnostic entry explaining why the operation requires review."))
         .collect::<Vec<_>>()
@@ -1625,7 +1535,6 @@ fn alert_dialog_three_tier_viewport_adaptive_height_contract() {
         long_tall_scroll.viewport.height()
     );
 
-    // 档位 3：长正文 + 矮窗（1280×360）严格钳制在安全区（328dp）内零溢出，并激活按需滚动。
     let mut long_short_rt = AppRuntime::new(
         AdaptiveAlertApp {
             initial_message: long_message,
@@ -1717,7 +1626,6 @@ fn modal_three_tier_viewport_adaptive_height_contract() {
     let tall_vp = Vec2::new(1920.0, 1080.0);
     let short_vp = Vec2::new(1280.0, 360.0);
 
-    // 档位 1：短内容 + 高窗（1920×1080）紧贴内容且宽度保持 Md 预设 560dp，无滚动溢出。
     let mut short_rt = AppRuntime::new(AdaptiveModalApp { row_count: 2 }, tall_vp);
     let _ = short_rt.frame(1.0 / 60.0);
     let _ = short_rt.frame(1.0 / 60.0);
@@ -1747,7 +1655,6 @@ fn modal_three_tier_viewport_adaptive_height_contract() {
         short_scroll.viewport.height()
     );
 
-    // 档位 2：长内容 + 高窗（1920×1080）突破 600dp 伸展至安全区上限（1048dp）并激活滚动条。
     let mut long_tall_rt = AppRuntime::new(AdaptiveModalApp { row_count: 35 }, tall_vp);
     let _ = long_tall_rt.frame(1.0 / 60.0);
     let _ = long_tall_rt.frame(1.0 / 60.0);
@@ -1778,7 +1685,6 @@ fn modal_three_tier_viewport_adaptive_height_contract() {
         long_tall_scroll.viewport.height()
     );
 
-    // 档位 3：长内容 + 矮窗（1280×360）严格钳制在安全区（328dp）内不溢出并激活按需滚动。
     let mut long_short_rt = AppRuntime::new(AdaptiveModalApp { row_count: 20 }, short_vp);
     let _ = long_short_rt.frame(1.0 / 60.0);
     let _ = long_short_rt.frame(1.0 / 60.0);
@@ -1810,21 +1716,18 @@ fn modal_three_tier_viewport_adaptive_height_contract() {
 fn modal_with_width_full_and_docked_height_semantics() {
     let vp = Vec2::new(1920.0, 1080.0);
 
-    // 1. with_width(640) 默认启用自适应高度，宽度为 640dp，最大高度受 vp_h - 32 钳制。
     let custom_w = StandardModal::new(MODAL_KEY, ModalSizePreset::Md).with_width(640.0);
     assert!(custom_w.uses_adaptive_height());
     let custom_w_rect = custom_w.resolve_card_rect(vp);
     assert!((custom_w_rect.width() - 640.0).abs() <= 0.5);
     assert!((custom_w_rect.height() - (vp.y - DIALOG_VIEWPORT_INSET)).abs() <= 0.5);
 
-    // 2. Full 保持 92% × 90% 近全屏工作台语义，不启用自适应高度。
     let full = StandardModal::new(MODAL_KEY, ModalSizePreset::Full);
     assert!(!full.uses_adaptive_height());
     let full_rect = full.resolve_card_rect(vp);
     assert!((full_rect.width() - vp.x * 0.92).abs() <= 0.5);
     assert!((full_rect.height() - vp.y * 0.90).abs() <= 0.5);
 
-    // 3. DockedLeft / DockedRight 在未显式指定 fixed_size 时保持全高拉满（vp_h - 32）。
     let docked_left = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm)
         .placement(ModalPlacement::DockedLeft { margin: 16.0 });
     assert!(!docked_left.uses_adaptive_height());
@@ -1838,7 +1741,6 @@ fn modal_with_width_full_and_docked_height_semantics() {
     assert!((right_rect.width() - 420.0).abs() <= 0.5);
     assert!((right_rect.height() - (vp.y - DIALOG_VIEWPORT_INSET)).abs() <= 0.5);
 
-    // 4. fixed_size(w, h) 显式固定宽高，不启用自适应高度。
     let fixed = StandardModal::new(MODAL_KEY, ModalSizePreset::Md).fixed_size(480.0, 320.0);
     assert!(!fixed.uses_adaptive_height());
     let fixed_rect = fixed.resolve_card_rect(vp);
@@ -1949,7 +1851,6 @@ fn modal_scrim_card_hit_and_z_order_invariants() {
             let _ = rt.frame(1.0 / 60.0);
             let _ = rt.frame(1.0 / 60.0);
 
-            // 1. Scrim 图元与命中区均锁定在 50_000。
             let scrim_key = SCRIM_KEY
                 .wrapping_mul(0x9E37_79B9_7F4A_7C15)
                 .wrapping_add(1);
@@ -1974,7 +1875,6 @@ fn modal_scrim_card_hit_and_z_order_invariants() {
                 u32::from(unbound_abi::LayerTier::MODAL_STACK_BASE + 1)
             );
 
-            // 2. 卡片 SurfaceChrome 抬升至 MODAL_STACK_BASE + 2，且使用不透明零模糊 SurfaceRole::Dialog。
             let card_span = rt
                 .scene()
                 .node_spans
@@ -1992,7 +1892,6 @@ fn modal_scrim_card_hit_and_z_order_invariants() {
                 "SurfaceRole::Dialog must emit zero backdrop blur passes"
             );
 
-            // 3. 卡片阻断命中区位于 50_011，子控件位于更上层。
             let card_hit = rt
                 .router()
                 .regions()
@@ -2024,7 +1923,6 @@ fn modal_scrim_card_hit_and_z_order_invariants() {
             assert!(card_hit.z < u32::from(child_z));
             assert!(card_hit.z < child_hit.z);
 
-            // 4. scrim_dismissible = true 时点击卡片空白区域不会误关弹窗。
             let card_rect = rt.widget_rect(CARD_KEY).expect("card rect");
             let blank_inside_card = Vec2::new(card_rect.origin.x + 12.0, card_rect.max().y - 12.0);
             let _ = rt.pointer_move(blank_inside_card);
@@ -2038,7 +1936,6 @@ fn modal_scrim_card_hit_and_z_order_invariants() {
             );
             assert!(rt.state().open);
 
-            // 5. 点击卡片外侧遮罩区仍可正常关闭（AlertDialog / Modal）。
             if !matches!(kind, Kind::ModalScrim) {
                 let outside = Vec2::new(8.0, 8.0);
                 let _ = rt.pointer_move(outside);
@@ -2101,10 +1998,6 @@ fn alert_dialog_show_severity_badge_false_hides_header_badge() {
         "StandardAlertDialog::show_severity_badge(false) must hide header AlertSeverityBadge"
     );
 }
-
-// ============================================================================
-// #2002 WinUI 3 双区沉降操作托盘、材质分层、透明关闭钮与单主 CTA 自动降级契约
-// ============================================================================
 
 #[test]
 fn standard_modal_actions_and_footer_render_sunken_tray_with_top_divider() {
@@ -2174,7 +2067,6 @@ fn standard_modal_actions_and_footer_render_sunken_tray_with_top_divider() {
         }
     }
 
-    // 1. 结构化 `.actions(Vec<ModalAction>)` 渲染 1px Token::DIVIDER + Token::SURFACE_SUNKEN 托盘，且按钮可点击。
     let mut rt = AppRuntime::new(
         DualZoneModalApp {
             use_footer: false,
@@ -2221,7 +2113,6 @@ fn standard_modal_actions_and_footer_render_sunken_tray_with_top_divider() {
         "clicking Save action inside StandardModal tray must dispatch Click event"
     );
 
-    // 2. `.footer(...)` 兜底插槽同样渲染 1px Token::DIVIDER + Token::SURFACE_SUNKEN 托盘。
     let mut rt_footer = AppRuntime::new(
         DualZoneModalApp {
             use_footer: true,
@@ -2289,7 +2180,6 @@ fn standard_alert_dialog_footer_uses_sunken_tray_and_modal_elevation() {
     rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
     let _ = rt.frame(1.0 / 60.0);
 
-    // 底部操作托盘具备顶部 1px Token::DIVIDER 与 Token::SURFACE_SUNKEN 沉降底色。
     let div_node = rt
         .world()
         .find_key(mix_key(DLG_KEY, 7))
@@ -2308,7 +2198,6 @@ fn standard_alert_dialog_footer_uses_sunken_tray_and_modal_elevation() {
         "StandardAlertDialog footer tray must use Token::SURFACE_SUNKEN"
     );
 
-    // SurfaceChrome::dialog 在 Acrylic 下保持 0 模糊实底，阴影归口至 OverlayElevationTier::Modal (40.0)。
     let backdrops = collect_backdrops(&rt.scene().backdrops, 1.0);
     assert!(
         backdrops.is_empty(),
@@ -2449,7 +2338,6 @@ fn modal_vs_drawer_surface_role_layering_invariant() {
         }
     }
 
-    // StandardModal 保持 SurfaceChrome::dialog（0 模糊实底），阴影 40.0。
     let mut rt_modal = AppRuntime::new(LayeringApp(Mode::Modal), Vec2::new(960.0, 640.0));
     rt_modal
         .context_mut()
@@ -2474,7 +2362,6 @@ fn modal_vs_drawer_surface_role_layering_invariant() {
         "StandardModal must use OverlayElevationTier::Modal (40.0) shadow"
     );
 
-    // drawer_left / drawer_right 保持 SurfaceRole::Panel 亚克力透底，且阴影同为 OverlayElevationTier::Modal (40.0)。
     for mode in [Mode::DrawerLeft, Mode::DrawerRight] {
         let mut rt_drawer = AppRuntime::new(LayeringApp(mode), Vec2::new(960.0, 640.0));
         rt_drawer

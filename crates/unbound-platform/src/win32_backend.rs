@@ -1,14 +1,6 @@
-//! 原生 Win32 平台后端实现与纯策略模块。
-//!
-//! 本模块承载 Win32 原生事件循环、窗口消息分发（`mod win32`）、Win32 专属计划枚举/样式位/
-//! 状态迁移纯逻辑与单元测试，与 [`crate::x11_backend`] 和 [`crate::wayland_backend`] 对称并列。
-//! 跨平台后端契约（`Flow`、`PlatformApp`、`PlatformWindow` 等）留在 [`crate::backend`]，
-//! 并通过重导出维持既有路径兼容。
-
 use crate::backend::push_coalesced_event;
 use crate::window::{PlatformEvent, WindowConfig};
 
-/// Win32 `WM_MOUSEMOVE` `wParam` 中的物理鼠标按键位掩码常量。
 pub const MK_LBUTTON_MASK: usize = 0x0001;
 pub const MK_RBUTTON_MASK: usize = 0x0002;
 pub const MK_MBUTTON_MASK: usize = 0x0010;
@@ -16,14 +8,12 @@ pub const MK_XBUTTON1_MASK: usize = 0x0020;
 pub const MK_XBUTTON2_MASK: usize = 0x0040;
 pub const MK_TRACKED_BUTTONS_MASK: usize = MK_LBUTTON_MASK | MK_RBUTTON_MASK | MK_MBUTTON_MASK;
 
-/// `WM_CANCELMODE` 触发时的捕获释放与事件派发计划。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CancelModePlan {
     pub release_capture: bool,
     pub emit_capture_lost: bool,
 }
 
-/// 纯逻辑判定收到 `WM_CANCELMODE` 时是否需要释放原生捕获并派发 `CaptureLost`。
 #[must_use]
 pub const fn resolve_cancel_mode_action(
     has_capture: bool,
@@ -36,7 +26,6 @@ pub const fn resolve_cancel_mode_action(
     }
 }
 
-/// `WM_MOUSEMOVE` 物理按键位掩码一致性自愈结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MouseMoveHealPlan {
     pub released_buttons: Vec<crate::window::MouseButton>,
@@ -46,11 +35,6 @@ pub struct MouseMoveHealPlan {
     pub next_mouse_down_inside: bool,
 }
 
-/// 纯逻辑校验 `WM_MOUSEMOVE` 的 `wParam` 物理按键位掩码与窗口内部按下/捕获状态是否一致。
-///
-/// 当外部截图工具、UAC 或全局钩子吞掉 `WM_*BUTTONUP` 时，`WM_MOUSEMOVE` 的 `wParam`
-/// 对应按键位已归零但窗口仍记录按下或持有 `SetCapture`；此时立即自愈释放捕获并补发
-/// `CaptureLost` 与缺失的 `MouseInput { Released }`。
 #[must_use]
 pub fn resolve_mouse_move_heal(
     wparam_raw: usize,
@@ -93,20 +77,11 @@ pub fn resolve_mouse_move_heal(
     }
 }
 
-/// 纯逻辑判定新建窗口首次显示时是否应使用无激活模式（Win32 `SW_SHOWNOACTIVATE`）。
-///
-/// 无论是浮窗还是实时拆出的临时 `Standard` 真窗，只要配置 `floating_policy.no_activate == true`，
-/// 首次显示均不得抢占前景焦点，避免触发源窗口 `WM_CAPTURECHANGED` 中断拖拽捕获。
 #[must_use]
 pub const fn should_show_no_activate(config: &WindowConfig) -> bool {
     config.floating_policy.no_activate
 }
 
-/// 纯逻辑判定 `WM_MOUSEACTIVATE` 是否应永久返回 `MA_NOACTIVATE` 禁止点击激活。
-///
-/// 仅非标准角色（`Ghost` / `FloatingIsland`）在开启 `no_activate` 时永久拒绝鼠标激活；
-/// 标准窗口（`WindowRole::Standard`）即便以无激活方式首次弹出（如 Tab 拆窗），
-/// 后续松手激活或用户点击时仍应允许正常获得前台焦点。
 #[must_use]
 pub const fn should_suppress_mouse_activate(
     role: crate::floating::WindowRole,
@@ -115,39 +90,26 @@ pub const fn should_suppress_mouse_activate(
     !matches!(role, crate::floating::WindowRole::Standard) && no_activate
 }
 
-/// 纯逻辑判定是否应吞掉 `WM_SYSKEYUP` 防止 `Alt` 激活系统菜单并劫持焦点。
-///
-/// 匹配 `VK_MENU (0x12)`、`VK_LMENU (0xA4)` 与 `VK_RMENU (0xA5)`。
 #[must_use]
 pub const fn should_swallow_sys_key_up(vk: u16) -> bool {
     matches!(vk, 0x12 | 0xA4 | 0xA5)
 }
 
-/// 纯逻辑判定是否应吞掉 `WM_SYSCOMMAND`（拦截 `SC_KEYMENU = 0xF100`，放行 `SC_CLOSE` 等常规命令）。
 #[must_use]
 pub const fn should_swallow_sys_command(wparam_raw: usize) -> bool {
     ((wparam_raw & 0xFFF0) as u32) == 0xF100
 }
 
-/// 纯逻辑判定 `WM_SYSCOMMAND` 是否为 `Alt+Space` 触发的系统窗口菜单请求
-/// （`SC_KEYMENU = 0xF100` 且 `lparam == VK_SPACE (0x20)`）。
 #[must_use]
 pub const fn is_alt_space_sys_command(wparam_raw: usize, lparam_raw: isize) -> bool {
     ((wparam_raw & 0xFFF0) as u32) == 0xF100 && lparam_raw == 0x20
 }
 
-/// 判定 Win32 窗口是否必须在 `ShowWindow` 之前挂载轻量子类化 UIA 适配器。
-///
-/// `accesskit_windows::SubclassingAdapter` 依赖显窗前子类化以捕获 `WM_GETOBJECT`（显窗后
-/// `IsWindowVisible` 为真会导致挂载永久失败），且惰性激活在辅助技术接入前几乎零开销；
-/// 当 `WindowConfig::enable_a11y` 为 `true` 时，无论是否开启极速启动延迟挂载均在显窗前完成挂载；
-/// 当 `WindowConfig::enable_a11y` 为 `false` 时跳过无障碍桥接初始化。
 #[must_use]
 pub const fn should_attach_win32_a11y_before_show(config: &WindowConfig) -> bool {
     crate::backend::should_enable_window_a11y(config)
 }
 
-/// 首帧后延迟能力挂载状态机（纯状态抽象，便于跨平台 L1 单测覆盖）。
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DeferredWindowIntegrations {
@@ -157,7 +119,6 @@ pub(crate) struct DeferredWindowIntegrations {
 
 #[cfg_attr(not(windows), allow(dead_code))]
 impl DeferredWindowIntegrations {
-    /// 根据窗口配置初始化延迟挂载状态。
     #[must_use]
     pub(crate) const fn new(accept_file_drops: bool, deferred: bool) -> Self {
         Self {
@@ -166,10 +127,6 @@ impl DeferredWindowIntegrations {
         }
     }
 
-    /// 当窗口已完成首帧呈现并转为可见态时，触发一次性延迟挂载决策。
-    ///
-    /// 返回 `Some(should_attach_drop)` 表示本帧应立即挂载 A11y（以及按需挂载 OLE Drop），
-    /// 后续再次调用返回 `None` 保证幂等。
     #[must_use]
     pub(crate) fn poll_attach_after_reveal(&mut self, window_visible: bool) -> Option<bool> {
         if self.attached || !window_visible {
@@ -179,7 +136,6 @@ impl DeferredWindowIntegrations {
         Some(self.accept_file_drops)
     }
 
-    /// 返回重型宿主集成是否已完成挂载。
     #[must_use]
     #[cfg(test)]
     pub(crate) const fn is_attached(&self) -> bool {
@@ -187,12 +143,9 @@ impl DeferredWindowIntegrations {
     }
 }
 
-/// Win32 窗口样式位常量（独立于目标平台暴露，便于跨平台单元测试验证样式选择策略）。
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod style_bits {
     pub const WS_OVERLAPPED: u32 = 0x0000_0000;
-    /// `WS_POPUP`：无边框方案曾使用的样式位。当前实现改用保留 `WS_CAPTION` 的
-    /// `WS_OVERLAPPEDWINDOW`，本常量仅由样式单元测试断言"绝不出现 POPUP"时引用。
     #[allow(dead_code)]
     pub const WS_POPUP: u32 = 0x8000_0000;
     pub const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
@@ -213,15 +166,9 @@ pub(crate) mod style_bits {
     #[cfg(test)]
     pub const CS_CLASSDC: u32 = 0x0040;
 
-    /// Win32 顶层任务栏应用窗口扩展样式位（`WS_EX_APPWINDOW`）。
     pub const WS_EX_APPWINDOW: u32 = 0x0004_0000;
-    /// Win32 DirectComposition 无 GDI 重定向位图扩展样式位（`WS_EX_NOREDIRECTIONBITMAP`）。
     pub const WS_EX_NOREDIRECTIONBITMAP: u32 = 0x0020_0000;
 
-    /// 判断当前建窗配置是否应附加 `WS_EX_NOREDIRECTIONBITMAP`。
-    ///
-    /// 仅在显式开启 `win32_no_redirection_bitmap` 且为普通顶层窗（非幽灵窗、非浮窗、
-    /// 非纯穿透窗）时返回 `true`；Lavapipe 软光栅与回退路径绝不启用该标志。
     #[must_use]
     pub const fn should_use_no_redirection_bitmap(config: &crate::window::WindowConfig) -> bool {
         config.win32_no_redirection_bitmap
@@ -229,7 +176,6 @@ pub(crate) mod style_bits {
             && !config.floating_policy.click_through
     }
 
-    /// 计算 Win32 `CreateWindowExW` 的完整扩展样式位（`dwExStyle`）。
     #[must_use]
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn compute_window_ex_style(config: &crate::window::WindowConfig) -> u32 {
@@ -250,8 +196,6 @@ pub(crate) mod style_bits {
         bits
     }
 
-    /// Returns `true` when the window should use the dedicated Win32 ghost class without `CS_OWNDC`
-    /// so `WS_EX_LAYERED` never conflicts with `CS_OWNDC` or `CS_CLASSDC`.
     #[must_use]
     pub const fn should_use_layered_ghost_class(
         role: crate::floating::WindowRole,
@@ -260,10 +204,6 @@ pub(crate) mod style_bits {
         matches!(role, crate::floating::WindowRole::Ghost) || policy.click_through
     }
 
-    /// 计算 Win32 `WNDCLASSEXW::style` 位：
-    /// - 标准窗（`UnboundUiWindowClass`）移除 `CS_HREDRAW | CS_VREDRAW`，避免缩放整窗无效化重绘；
-    /// - 幽灵窗（`UnboundUiGhostClass`）保留原 `CS_HREDRAW | CS_VREDRAW`；
-    /// - 两者均不设置 `CS_OWNDC`/`CS_CLASSDC`，确保运行时动态施加 `WS_EX_LAYERED` 有效。
     #[cfg(test)]
     #[must_use]
     pub const fn window_class_style_bits(use_ghost_class: bool) -> u32 {
@@ -275,21 +215,12 @@ pub(crate) mod style_bits {
     }
 }
 
-/// 判定指定窗口配置是否允许注册系统文件拖放（OLE `RegisterDragDrop` / `DragAcceptFiles`）。
-///
-/// 幽灵覆盖层绝不接收外部文件拖放，避免透明层拦截底层窗口或桌面的拖放操作；
-/// 其余窗口严格遵循 [`WindowConfig::enable_file_drop`] 显式开关。
 #[must_use]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const fn should_accept_file_drops(config: &WindowConfig) -> bool {
     crate::backend::should_register_file_drop(config)
 }
 
-/// 计算隐藏创建的初始最大化窗口在首帧渲染前应预置的工作区几何与需保留的常规外框。
-///
-/// 当窗口因启动画面延迟显示（`visible = false`）且 `initial_maximized = true` 时：
-/// - 优先保留 `config_normal_bounds`，缺省时回退到定位后的当前常规外框，供后续取消最大化还原；
-/// - 将隐藏窗口预先尺寸化到目标显示器 `rcWork`，使首帧交换链与启动画面直接按最大化尺寸渲染。
 #[must_use]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn resolve_deferred_maximized_bounds(
@@ -304,31 +235,20 @@ pub(crate) fn resolve_deferred_maximized_bounds(
     (preserved_normal, maximized_work_rect)
 }
 
-/// 当窗口处于鼠标穿透态时，返回 `WM_NCHITTEST` 应直接响应的 `HTTRANSPARENT (-1)`。
 #[must_use]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const fn win32_nchittest_passthrough(click_through: bool) -> Option<isize> {
     if click_through { Some(-1) } else { None }
 }
 
-/// 无边框窗口对非客户区绘制/擦除/激活/标题图标消息的 Win32 分发决策。
-///
-/// 用于在保持 Windows 11 DWM 激活帧位（`WFACTIVEFRAME`）与标题/图标更新的同时，
-/// 彻底阻止 `DefWindowProcW` 在 GDI 重定向表面绘制经典 Win7 标题栏与三按钮。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) enum BorderlessNcAction {
-    /// 直接返回指定 `LRESULT`，不调用 `DefWindowProcW`
-    /// （如 `WM_NCPAINT -> 0`、`WM_NCUAHDRAWCAPTION -> 0`、`WM_NCUAHDRAWFRAME -> 0`、`WM_ERASEBKGND -> 1`）。
     Return(isize),
-    /// 临时摘除 `WS_CAPTION` 后透传给 `DefWindowProcW` 并立即恢复原样式
-    /// （用于 `WM_NCACTIVATE`、`WM_SETTEXT`、`WM_SETICON`）。
     PassThroughWithoutCaption,
-    /// 原样透传给 `DefWindowProcW`（带系统原生装饰窗口或其他消息）。
     PassThrough,
 }
 
-/// 根据消息类型与窗口装饰标志决定非客户区及标题/图标消息的处理策略。
 #[must_use]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const fn resolve_borderless_nc_action(
@@ -338,10 +258,6 @@ pub(crate) const fn resolve_borderless_nc_action(
     if decorations {
         return BorderlessNcAction::PassThrough;
     }
-    // Win32 常量：
-    // WM_SETTEXT = 0x000C, WM_ERASEBKGND = 0x0014, WM_SETICON = 0x0080,
-    // WM_NCPAINT = 0x0085, WM_NCACTIVATE = 0x0086,
-    // WM_NCUAHDRAWCAPTION = 0x00AE, WM_NCUAHDRAWFRAME = 0x00AF。
     match msg {
         0x0085 | 0x00AE | 0x00AF => BorderlessNcAction::Return(0),
         0x0014 => BorderlessNcAction::Return(1),
@@ -350,21 +266,13 @@ pub(crate) const fn resolve_borderless_nc_action(
     }
 }
 
-/// Win32 `WM_PAINT`（`0x000F`）消息的处理决策。
-///
-/// 在透明 Vulkan 交换链（`clear_alpha = 0.0`）叠加 DWM Mica 材质场景下，绝不可将 `WM_PAINT`
-/// 透传给 `DefWindowProcW`（后者内部调用 `BeginPaint`/`EndPaint` 触碰 `CS_OWNDC` GDI 重定向表面，
-/// 存在透出纯白矩形的潜伏风险）；必须统一通过 `ValidateRect(hwnd, None)` 清除脏区并返回 `LRESULT(0)`。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) enum Win32PaintAction {
-    /// 仅调用 `ValidateRect(hwnd, None)` 并返回 `LRESULT(0)`（窗口最小化或已销毁时跳过重绘请求）。
     ValidateOnly,
-    /// 调用 `ValidateRect(hwnd, None)` 并标记 `redraw_requested = true` 以防遮挡恢复后丢帧，返回 `LRESULT(0)`。
     ValidateAndRequestRedraw,
 }
 
-/// 决策 Win32 `WM_PAINT` 消息的响应策略（永不透传 `DefWindowProcW`）。
 #[must_use]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const fn resolve_win32_paint_action(
@@ -378,12 +286,6 @@ pub(crate) const fn resolve_win32_paint_action(
     }
 }
 
-/// 判定系统消息是否应触发桌面壁纸/纯色背景刷新事件（`PlatformEvent::WallpaperChanged`）。
-///
-/// 覆盖两类系统广播：
-/// - `WM_SYSCOLORCHANGE`（`0x0015`）：系统纯色桌面背景或调色板变更时广播；
-/// - `WM_SETTINGCHANGE`（`0x001A`）：`wparam == SPI_SETDESKWALLPAPER (0x0014)`，或 `lparam`
-///   区域名为 `"Wallpaper"` / `"Colors"`（忽略大小写）。
 #[must_use]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn should_emit_wallpaper_changed_for_message(
@@ -407,18 +309,12 @@ pub(crate) fn should_emit_wallpaper_changed_for_message(
     }
 }
 
-/// 判定系统消息是否涉及操作系统区域或日期时间格式变更。
-///
-/// 当收到 `WM_SETTINGCHANGE`（`0x001A`）且 `lparam` 区域名为 `"intl"`（忽略 ASCII 大小写）时返回 `true`。
 #[must_use]
 pub fn should_check_locale_format_for_message(msg: u32, setting_area: Option<&str>) -> bool {
     const WM_SETTINGCHANGE_ID: u32 = 0x001A;
     msg == WM_SETTINGCHANGE_ID && setting_area.is_some_and(|s| s.eq_ignore_ascii_case("intl"))
 }
 
-/// 比较最新系统日期时间格式快照与缓存快照，仅在实际发生变化时更新缓存并返回 `true`。
-///
-/// 用于 `WM_SETTINGCHANGE("intl")` 去重防抖，避免 Windows 连续广播多次 `"intl"` 时触发冗余刷新。
 #[must_use]
 pub fn update_cached_date_time_format(
     cached: &mut Option<crate::system_date_time::PlatformDateTimeFormat>,
@@ -431,45 +327,28 @@ pub fn update_cached_date_time_format(
     true
 }
 
-/// Win32 `WM_WTSSESSION_CHANGE` 会话通知常量：`WTS_CONSOLE_DISCONNECT`。
 pub const WIN32_WTS_CONSOLE_DISCONNECT: usize = 0x2;
-/// Win32 `WM_WTSSESSION_CHANGE` 会话通知常量：`WTS_REMOTE_DISCONNECT`。
 pub const WIN32_WTS_REMOTE_DISCONNECT: usize = 0x4;
-/// Win32 `WM_WTSSESSION_CHANGE` 会话通知常量：`WTS_SESSION_LOGOFF`。
 pub const WIN32_WTS_SESSION_LOGOFF: usize = 0x6;
-/// Win32 `WM_WTSSESSION_CHANGE` 会话通知常量：`WTS_SESSION_LOCK`。
 pub const WIN32_WTS_SESSION_LOCK: usize = 0x7;
-/// Win32 `WM_WTSSESSION_CHANGE` 会话通知常量：`WTS_SESSION_UNLOCK`。
 pub const WIN32_WTS_SESSION_UNLOCK: usize = 0x8;
 
-/// Win32 `WM_POWERBROADCAST` 电源事件常量：`PBT_APMSUSPEND`。
 pub const WIN32_PBT_APMSUSPEND: usize = 0x0004;
-/// Win32 `WM_POWERBROADCAST` 电源事件常量：`PBT_APMRESUMECRITICAL`。
 pub const WIN32_PBT_APMRESUMECRITICAL: usize = 0x0006;
-/// Win32 `WM_POWERBROADCAST` 电源事件常量：`PBT_APMRESUMESUSPEND`。
 pub const WIN32_PBT_APMRESUMESUSPEND: usize = 0x0007;
-/// Win32 `WM_POWERBROADCAST` 电源事件常量：`PBT_APMRESUMEAUTOMATIC`。
 pub const WIN32_PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
 
-/// Win32 `WM_SIZE` 尺寸类型常量：`SIZE_RESTORED`。
 pub const WIN32_SIZE_RESTORED: u32 = 0;
-/// Win32 `WM_SIZE` 尺寸类型常量：`SIZE_MINIMIZED`。
 pub const WIN32_SIZE_MINIMIZED: u32 = 1;
-/// Win32 `WM_SIZE` 尺寸类型常量：`SIZE_MAXIMIZED`。
 pub const WIN32_SIZE_MAXIMIZED: u32 = 2;
 
-/// Win32 非客户区最小化按钮（`HTMINBUTTON`）释放后的处置动作。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Win32NcMinButtonAction {
-    /// 透传给 `DefWindowProcW`（系统原生装饰窗口）。
     PassThrough,
-    /// 直接调用 `ShowWindow(SW_MINIMIZE)`（未启用内容护盾的普通无边框窗口，保持零回归）。
     DirectMinimize,
-    /// 收口至受控最小化事件路径，推入 `PlatformEvent::MinimizeRequested` 供上层净帧后最小化。
     EmitMinimizeRequested,
 }
 
-/// 判定 Win32 `WM_NCLBUTTONUP(HTMINBUTTON)` 的路由策略。
 #[must_use]
 pub const fn resolve_win32_nc_min_button_action(
     decorations: bool,
@@ -485,9 +364,6 @@ pub const fn resolve_win32_nc_min_button_action(
     }
 }
 
-/// 将 Win32 `WM_WTSSESSION_CHANGE` 的 `wParam` 分类为统一的 [`crate::window::SystemSessionEvent`]。
-///
-/// 零 OS 依赖纯 Rust 分类器；未关心的会话通知（如连接/登录/远控变更）返回 `None`。
 #[must_use]
 pub const fn classify_wts_session_change(
     wparam: usize,
@@ -503,9 +379,6 @@ pub const fn classify_wts_session_change(
     }
 }
 
-/// 将 Win32 `WM_POWERBROADCAST` 的 `wParam` 分类为统一的 [`crate::window::SystemSessionEvent`]。
-///
-/// 零 OS 依赖纯 Rust 分类器；电源状态变化（如交直流切换、显示器亮灭设置变更）返回 `None`。
 #[must_use]
 pub const fn classify_power_broadcast(wparam: usize) -> Option<crate::window::SystemSessionEvent> {
     use crate::window::SystemSessionEvent;
@@ -518,25 +391,17 @@ pub const fn classify_power_broadcast(wparam: usize) -> Option<crate::window::Sy
     }
 }
 
-/// 处理单条 Win32 `WM_SIZE` 消息后的状态迁移结果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Win32SizeTransition {
-    /// 窗口新进入最小化态，已向事件队列无损推入 `PlatformEvent::Minimized(true)`。
     EnteredMinimized,
-    /// 重复的最小化消息，未产生新事件。
     NoOp,
-    /// 非最小化尺寸更新；携带是否刚从最小化恢复及是否推入了非零 `Resized` 事件。
     Updated {
-        /// 本次 `WM_SIZE` 到达前是否处于最小化态。
         was_minimized: bool,
-        /// 本次是否从最小化态恢复（已推入 `PlatformEvent::Minimized(false)`）。
         exited_minimized: bool,
-        /// 本次是否推入/合并了非零尺寸的 `PlatformEvent::Resized`。
         resized: bool,
     },
 }
 
-/// 将 Win32 `WM_SIZE` 状态迁移写入合并事件队列，保证 `SIZE_MINIMIZED` 在高频尺寸消息合并下无损透传。
 #[must_use]
 pub fn enqueue_win32_size_event(
     events: &mut Vec<PlatformEvent>,
@@ -575,11 +440,6 @@ pub fn enqueue_win32_size_event(
     }
 }
 
-/// 判定非模态 `WM_SIZE` / `WM_DPICHANGED` 是否需要投递 `WM_APP_WAKE` 唤醒主循环。
-///
-/// 外部进程通过 `MoveWindow` / `SetWindowPos` / 系统贴靠跨进程发送的 `WM_SIZE` 与 `WM_DPICHANGED`
-/// 属于同步发送消息（sent message），在主循环处于 `MsgWaitForMultipleObjectsEx` 空闲休眠时会被内核直接派发给
-/// `wnd_proc` 而不一定打断等待；非模态下显式投递 `WM_APP_WAKE` 可确保主循环立即苏醒并重建交换链出帧。
 #[must_use]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const fn should_post_wake_on_size_change(
@@ -590,11 +450,9 @@ pub(crate) const fn should_post_wake_on_size_change(
     width > 0 && height > 0 && !in_modal_loop
 }
 
-/// 无边框窗口对 `WM_NCCALCSIZE` 的处理决策（复用共享 [`crate::resize::NcCalcSizeAction`]）。
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) type BorderlessNcCalcSizeAction = crate::resize::NcCalcSizeAction;
 
-/// 判定无边框窗口对 `WM_NCCALCSIZE` 的处理策略。
 #[must_use]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const fn resolve_borderless_nccalcsize_action(
@@ -625,10 +483,6 @@ pub(crate) fn compute_window_style(config: &WindowConfig) -> u32 {
     if config.role == crate::floating::WindowRole::Ghost {
         return WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
     }
-    // 标准窗口（含无边框模式）统一保留 WS_SYSMENU 与完整重叠窗口样式位，
-    // 并默认启用 WS_CLIPCHILDREN 避免嵌入式子窗口附着前后的样式窗口期不一致，
-    // 确保 Win11 DWM 维持圆角、阴影、系统过渡动画、系统菜单与 Snap Layouts；
-    // 无边框模式的非客户区由 WM_NCCALCSIZE(wparam != 0) 裁切归零。
     if config.resizable {
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN
     } else {
@@ -636,9 +490,6 @@ pub(crate) fn compute_window_style(config: &WindowConfig) -> u32 {
     }
 }
 
-/// 将相对等待时长转换为 Win32 `SetWaitableTimer` 所需的负值 100 纳秒间隔。
-///
-/// 零时长返回 `0`；非零时长至少为 `-1`（100 ns），极大值钳制在 `-i64::MAX` 以防溢出。
 #[must_use]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn duration_to_win32_relative_due_time(wait: std::time::Duration) -> i64 {
@@ -755,18 +606,12 @@ mod win32 {
     };
 
     const INFINITE_TIMEOUT: u32 = u32::MAX;
-    /// 未公开的 Aero/Classic 非客户区标题栏绘制消息。
     const WM_NCUAHDRAWCAPTION: u32 = 0x00AE;
-    /// 未公开的 Aero/Classic 非客户区边框绘制消息。
     const WM_NCUAHDRAWFRAME: u32 = 0x00AF;
-    /// DWM 强调色/着色变化广播消息（`WM_DWMCOLORIZATIONCOLORCHANGED`）。
     const WM_DWMCOLORIZATIONCOLORCHANGED: u32 = 0x0320;
 
-    /// `CreateWaitableTimerExW` 高分辨率定时器标志（Windows 10 1803+）。
     const CREATE_WAITABLE_TIMER_HIGH_RESOLUTION: u32 = 0x0000_0002;
-    /// `TIMER_ALL_ACCESS`（`STANDARD_RIGHTS_REQUIRED | SYNCHRONIZE | 0x3`）。
     const TIMER_ALL_ACCESS: u32 = 0x001F_0003;
-    /// 高分辨率定时器免系统调用自旋阈值：短于该时长直接返回循环由 pacer 精确自旋。
     const HIGH_RES_MIN_WAIT: Duration = Duration::from_micros(250);
 
     type CreateWaitableTimerExWFn =
@@ -780,11 +625,6 @@ mod win32 {
         BOOL,
     ) -> BOOL;
 
-    /// Win32 高分辨率可等待定时器封装（ADR-0030）。
-    ///
-    /// 通过从 `kernel32.dll` 动态解析 `CreateWaitableTimerExW` 与 `SetWaitableTimer`，
-    /// 创建带 `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` 的自动复位定时器，仅作用于本进程等待句柄，
-    /// 避免调用 `timeBeginPeriod(1)` 影响全局系统时钟与功耗；在不支持的系统上返回 `None` 并优雅回退。
     struct HighResWaitableTimer {
         handle: HANDLE,
         set_waitable_timer: SetWaitableTimerFn,
@@ -823,7 +663,6 @@ mod win32 {
             }
         }
 
-        /// 以相对等待时长装填一次性高分辨率定时器；装填失败时返回 `false` 以便调用方回退。
         fn arm(&self, wait: Duration) -> bool {
             let due_time = duration_to_win32_relative_due_time(wait);
             if due_time == 0 {
@@ -859,11 +698,6 @@ mod win32 {
         }
     }
 
-    /// 等待下一批 Win32 消息或帧截止时间到期。
-    ///
-    /// - `wait = None`：无限期阻塞直至新消息到达（不挂载定时器句柄，防止旧定时器误唤醒空闲态）；
-    /// - `wait = Some(dur)`：优先通过高分辨率可等待定时器唤醒，创建或装填失败时优雅回退至
-    ///   `MsgWaitForMultipleObjectsEx` 毫秒超时等待。
     fn wait_for_events_or_deadline(
         high_res_timer: Option<&HighResWaitableTimer>,
         wait: Option<Duration>,
@@ -907,19 +741,14 @@ mod win32 {
         }
     }
 
-    /// 模态缩放即时帧的最小间隔：固定为 `Duration::ZERO`，仅保留作禁止模态缩放跳帧的契约守卫，
-    /// 实际防重入由 `MODAL_FRAME_BUSY` 承担，确保高频连续 `WM_SIZE` 不跳过最新尺寸帧。
     #[cfg(test)]
     pub(crate) const MODAL_FRAME_MIN_INTERVAL: std::time::Duration = std::time::Duration::ZERO;
 
     std::thread_local! {
-        /// 在 `DispatchMessageW` 进入系统模态缩放循环期间挂载的单步即时渲染回调。
         static MODAL_FRAME_CALLBACK: std::cell::Cell<Option<*mut dyn FnMut(HWND)>> = const { std::cell::Cell::new(None) };
-        /// 防止模态缩放即时渲染期间产生递归重入的守卫标志。
         static MODAL_FRAME_BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
-    /// 在单次 `DispatchMessageW` 派发期间临时挂载模态即时帧回调，离开作用域即卸载。
     struct ModalDispatchGuard;
 
     impl ModalDispatchGuard {
@@ -941,8 +770,6 @@ mod win32 {
         }
     }
 
-    /// 模态缩放即时帧入口：请求并同步渲染一帧，避免尺寸变化积压到拖拽结束才消费；
-    /// 仅保留 `MODAL_FRAME_BUSY` 防重入守卫，不设帧间隔节流以杜绝跳过最新 `WM_SIZE` 帧。
     fn trigger_modal_immediate_frame(hwnd: HWND) {
         let busy = MODAL_FRAME_BUSY.with(|flag| {
             if flag.get() {
@@ -978,8 +805,6 @@ mod win32 {
         }
     }
 
-    // 壁纸与系统纯色变更消息的判定统一复用跨平台纯逻辑 `should_emit_wallpaper_changed_for_message`。
-
     fn is_system_dark_mode() -> bool {
         let mut data: u32 = 1;
         let mut size = core::mem::size_of::<u32>() as u32;
@@ -997,7 +822,6 @@ mod win32 {
         status.is_ok() && data == 0
     }
 
-    /// 查询系统当前是否开启高对比度模式（读 `HKCU\Control Panel\Accessibility\HighContrast\Flags` 十进制 `REG_SZ` 的 `HCF_HIGHCONTRASTON` 位 `0x1`）。
     fn is_system_high_contrast() -> bool {
         let mut buf = [0u16; 32];
         let mut size = core::mem::size_of_val(&buf) as u32;
@@ -1028,7 +852,6 @@ mod win32 {
             .is_some_and(|flags| (flags & 0x1) != 0)
     }
 
-    /// 零 I/O 检测窗口所在显示器句柄是否变化，变化时推入 `PlatformEvent::MonitorChanged`。
     fn check_and_emit_monitor_change(hwnd: HWND, data: &WindowUserData) {
         use ::windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
         // SAFETY: `hwnd` 为当前消息所属有效窗口句柄，`MonitorFromWindow` 仅做纯句柄查询，无 I/O。
@@ -1048,7 +871,6 @@ mod win32 {
         }
     }
 
-    /// 安全解码 `WM_SETTINGCHANGE` 的 `lparam` 宽字符串参数（限制最大长度防止越界扫描）。
     fn read_setting_change_area(lparam: LPARAM) -> Option<String> {
         if lparam.0 == 0 {
             return None;
@@ -1068,7 +890,6 @@ mod win32 {
         Some(String::from_utf16_lossy(slice))
     }
 
-    /// 使用与当前线程消息队列同步的 `GetKeyState` 读取修饰键状态（严禁使用竞态的 `GetAsyncKeyState`）。
     fn current_modifiers() -> Modifiers {
         unsafe {
             Modifiers {
@@ -1081,7 +902,6 @@ mod win32 {
         }
     }
 
-    /// 刷新窗口缓存的修饰键并在变化时先于当前消息压入 `PlatformEvent::ModifiersChanged`。
     fn refresh_modifiers(data: &WindowUserData) {
         let mut cached = data.last_modifiers.get();
         if let Some(event) =
@@ -1093,8 +913,6 @@ mod win32 {
     }
 
     pub(super) fn translate_vk(vk: u16, scan_code: u32, recover_process_key: bool) -> PlatformKey {
-        // 非 IME 输入态或抬起事件收到 VK_PROCESSKEY 时，按物理扫描码还原真实虚拟键，
-        // 避免中文输入法下字母热键（如 Z 键）退化为 Other(0xE5) -> '\0'。
         let vk = if vk == VK_PROCESSKEY.0 && recover_process_key && scan_code != 0 {
             let mapped = unsafe { MapVirtualKeyW(scan_code, MAPVK_VSC_TO_VK) };
             if mapped != 0 && mapped != u32::from(VK_PROCESSKEY.0) {
@@ -1130,7 +948,6 @@ mod win32 {
                 let mut key_state = [0u8; 256];
                 let mut buf = [0u16; 8];
                 if unsafe { GetKeyboardState(&mut key_state) }.is_ok() {
-                    // 清除 Ctrl/Alt 状态以便快捷键也能得到对应字符键名
                     key_state[usize::from(VK_CONTROL.0)] = 0;
                     key_state[usize::from(VK_MENU.0)] = 0;
                     let len = unsafe {
@@ -1170,11 +987,6 @@ mod win32 {
         Some(String::from_utf16_lossy(&buf[..actual_u16]))
     }
 
-    /// 当前键盘布局对应的输入法描述，仅用于诊断日志。
-    ///
-    /// 第三方输入法（搜狗、QQ 拼音等）与系统输入法在 IMM32 兼容层上的行为差异很大：
-    /// 有的会持续投递组合串，有的只在最后给一次上屏结果。日志里带上输入法名字，
-    /// 才能一眼分辨“代码回归”和“输入法实现差异”。
     fn ime_description() -> String {
         unsafe {
             let mut buf = [0u16; 128];
@@ -1184,15 +996,10 @@ mod win32 {
     }
 
     thread_local! {
-        /// 上一次已投递给宿主的组合串，用于去重。
-        ///
-        /// 只缓存**预编辑**，不缓存也绝不轮询提交串：ADR 0011 规定平台层只有一条
-        /// 提交通道（`WM_IME_COMPOSITION`）。
         static LAST_PREEDIT: std::cell::RefCell<String> =
             const { std::cell::RefCell::new(String::new()) };
     }
 
-    /// 记录一次已经投递过的预编辑，让轮询与消息两条通道看到同一份“已发送”状态。
     fn mark_ime_preedit_delivered(preedit: &str) {
         LAST_PREEDIT.with(|cell| {
             let mut last = cell.borrow_mut();
@@ -1201,7 +1008,6 @@ mod win32 {
         });
     }
 
-    /// 组合串是否发生了变化；变化时同步记录，避免同一份预编辑被重复推送。
     fn preedit_is_new(last: &mut String, comp: &str) -> bool {
         if last == comp {
             return false;
@@ -1211,17 +1017,6 @@ mod win32 {
         true
     }
 
-    /// 从输入法上下文补读**组合串**，作为 `WM_IME_COMPOSITION(GCS_COMPSTR)` 的兜底。
-    ///
-    /// 只读 `GCS_COMPSTR`，绝不读 `GCS_RESULTSTR`。
-    ///
-    /// 提交串不能轮询：输入法在处理按键时就把结果写进了上下文，而
-    /// `WM_IME_COMPOSITION` 是随后才派发的排队消息。轮询永远先读到它，
-    /// 于是同一次上屏会被轮询和消息各投递一次（首字变两个词）；输入法在提交后
-    /// 频繁发出的通知又会让轮询反复读到同一份结果（疯狂上屏）。
-    /// 提交只有一个来源：`WM_IME_COMPOSITION`。
-    ///
-    /// 组合串则相反，它只活在上下文里，缺了消息就没人补，所以这里保留兜底读取。
     fn sync_ime_preedit(data: &WindowUserData, hwnd: HWND) {
         let (comp, cursor, himc_valid) = unsafe {
             let himc = ImmGetContext(hwnd);
@@ -1256,19 +1051,11 @@ mod win32 {
             .push(PlatformEvent::Ime(ImeEvent::Preedit(comp, selection)));
     }
 
-    /// 是否开启输入法诊断日志。
-    ///
-    /// 除了环境变量，同时接受 `%TEMP%\unbound-ime.trace` 标记文件：
-    /// 用资源管理器启动（非提升权限）时拿不到本进程的环境变量。
     fn ime_trace_enabled() -> bool {
         std::env::var_os("UNBOUND_IME_TRACE").is_some()
             || std::env::temp_dir().join("unbound-ime.trace").exists()
     }
 
-    /// 输入法诊断日志。
-    ///
-    /// 仅在环境变量 `UNBOUND_IME_TRACE` 存在时追加写入
-    /// `%TEMP%\unbound-ime.log`；正常运行时完全不产生输出。
     fn ime_trace(message: impl core::fmt::Display) {
         if !ime_trace_enabled() {
             return;
@@ -1284,7 +1071,6 @@ mod win32 {
         }
     }
 
-    /// 使用 `AdjustWindowRectExForDpi` 计算指定 DPI 下原生装饰窗口的非客户区边框增量。
     fn compute_win32_frame_extra_for_dpi(hwnd: HWND, decorated: bool, dpi: u32) -> (i32, i32) {
         if !decorated {
             return (0, 0);
@@ -1309,40 +1095,25 @@ mod win32 {
     struct WindowUserData {
         decorations: bool,
         resizable: bool,
-        /// 是否为无激活越界弹出窗（用于拦截 `WM_MOUSEACTIVATE` 返回 `MA_NOACTIVATE`）。
         is_popup: bool,
-        /// 是否启用无激活策略（点击时不抢占前台焦点）。
         no_activate: bool,
-        /// 与 `Window` 共享的逻辑 min/max 约束与跨 DPI 一次性防覆写守卫。
         geometry_control: Arc<std::sync::Mutex<crate::win32_window::Win32WindowGeometryControl>>,
-        /// 与 `Window` 共享的内容护盾策略、Cloak 状态与 Iconic 占位位图缓存。
         content_shield: Arc<std::sync::Mutex<crate::content_shield::WindowContentShieldControl>>,
-        /// 原生装饰窗口的非客户区边框增量（用于 `WM_GETMINMAXINFO` 保证客户区最小/最大尺寸准确）。
         frame_extra_w: std::cell::Cell<i32>,
         frame_extra_h: std::cell::Cell<i32>,
         cursor: Arc<AtomicU32>,
-        /// 与 `Window` 共享的鼠标穿透标记，供 `WM_NCHITTEST` 即时返回 `HTTRANSPARENT (-1)`。
         click_through: Arc<AtomicBool>,
-        /// 与 `Window` 共享的系统级真全屏标记，避免 `WM_NCCALCSIZE` 将全屏裁切至 `rcWork`。
         fullscreen: Arc<AtomicBool>,
-        /// 与 `Window` 共享的拖拽缩放不动边锚点位标志（[`crate::resize::ResizeAnchor`]）。
         resize_anchor: Arc<AtomicU8>,
-        /// 与 `Window` / `FrameHitMetrics` 共享的 DirectComposition 轻量回调钩子槽。
         composition_hook: crate::resize::SharedWin32CompositionHook,
         tracking_leave: std::cell::Cell<bool>,
         minimized: std::cell::Cell<bool>,
         last_modifiers: std::cell::Cell<Modifiers>,
-        /// 缓存的系统深色模式状态，用于 `WM_SETTINGCHANGE` 去重防抖。
         last_system_dark: std::cell::Cell<Option<bool>>,
-        /// 缓存的系统透明效果开关，用于 `WM_SETTINGCHANGE` 去重防抖。
         last_system_transparency: std::cell::Cell<Option<bool>>,
-        /// 缓存的系统强调色（sRGB8 RGBA），用于 `WM_SETTINGCHANGE` / `WM_DWMCOLORIZATIONCOLORCHANGED` 去重防抖。
         last_system_accent: std::cell::Cell<Option<[u8; 4]>>,
-        /// 缓存的系统高对比度模式状态，用于 `WM_THEMECHANGED` 去重防抖。
         last_high_contrast: std::cell::Cell<Option<bool>>,
-        /// 缓存的系统日期时间格式快照，用于 `WM_SETTINGCHANGE("intl")` 去重防抖。
         last_date_time_format: RefCell<Option<crate::system_date_time::PlatformDateTimeFormat>>,
-        /// 缓存的窗口所在显示器句柄（`HMONITOR`），用于 `WM_MOVE` / `WM_WINDOWPOSCHANGED` 跨屏检测。
         last_monitor: std::cell::Cell<isize>,
         is_ghost: bool,
         accept_file_drops: bool,
@@ -1350,11 +1121,8 @@ mod win32 {
         nc_mouse_down_or_sizemove: std::cell::Cell<bool>,
         pressed_mouse_mask: std::cell::Cell<usize>,
         releasing_capture: std::cell::Cell<bool>,
-        /// 嵌入式子窗口（`ChildWindowHost` / WebView2 子树）当前是否持焦并要求主窗让渡键盘与 `WM_IME_*`。
         child_focus_yielded: std::cell::Cell<bool>,
-        /// 是否已通过 `AddClipboardFormatListener` 注册系统剪贴板变更监听。
         clipboard_listener_registered: std::cell::Cell<bool>,
-        /// 是否已通过 `WTSRegisterSessionNotification` 注册系统会话变更通知。
         session_notification_registered: std::cell::Cell<bool>,
         inbound_drop_reg: std::cell::Cell<Option<crate::drag_bridge::InboundDropRegistration>>,
         inbound_drag_events: RefCell<Vec<crate::drag_bridge::InboundDragEvent>>,
@@ -1391,7 +1159,6 @@ mod win32 {
             let Some(data) = self.user_data.upgrade() else {
                 return;
             };
-            // 单轨入站拖放：仅推送唯一权威 InboundDragEvent，严禁重复派发 PlatformEvent::FileHover。
             data.inbound_drag_events.borrow_mut().push(event);
             data.redraw_requested.store(true, Ordering::Release);
         }
@@ -1400,7 +1167,6 @@ mod win32 {
             let Some(data) = self.user_data.upgrade() else {
                 return;
             };
-            // 单轨入站拖放：离开取消统一经 InboundDragPhase::Leave 派发。
             data.inbound_drag_events
                 .borrow_mut()
                 .push(crate::drag_bridge::InboundDragEvent::leave());
@@ -1411,18 +1177,15 @@ mod win32 {
             let Some(data) = self.user_data.upgrade() else {
                 return;
             };
-            // 单轨入站拖放：仅推送唯一权威 InboundDragEvent，严禁重复派发 PlatformEvent::FileDrop。
             data.inbound_drag_events.borrow_mut().push(event);
             data.redraw_requested.store(true, Ordering::Release);
         }
     }
 
-    /// 探测指定 Win32 窗口是否处于最小化、`DWMWA_CLOAKED` 或被上方至多 64 层不透明窗口完全遮挡。
     fn probe_window_occluded(hwnd: HWND) -> bool {
         crate::overlay_host::probe_hwnd_occluded(hwnd.0 as isize)
     }
 
-    /// 在 `WndProc` 同步消息回调内执行自动内容护盾策略（仅对显式启用策略的窗口生效）。
     fn apply_sync_content_shield_trigger(
         hwnd: HWND,
         content_shield: &std::sync::Mutex<crate::content_shield::WindowContentShieldControl>,
@@ -1444,8 +1207,6 @@ mod win32 {
         }
     }
 
-    /// 处理 `WM_DWMSENDICONICTHUMBNAIL` 与 `WM_DWMSENDICONICLIVEPREVIEWBITMAP`：
-    /// 仅在窗口启用 Iconic 自定义占位时从纯内存缓存获取或轻量光栅化 BGRA 位图并提交 DWM。
     fn handle_dwm_iconic_bitmap_request(
         hwnd: HWND,
         content_shield: &std::sync::Mutex<crate::content_shield::WindowContentShieldControl>,
@@ -1487,10 +1248,6 @@ mod win32 {
         true
     }
 
-    /// 判定当前是否应由嵌入式子窗口独占键盘与 `WM_IME_*` 消息。
-    ///
-    /// 同时检查 `WindowUserData::child_focus_yielded` 标记与系统实时焦点 `GetFocus()` 是否落在
-    /// 本窗口的 `WS_CHILD` 子孙树内，确保子窗口持焦期间主窗消息循环绝不吞噬键盘或中文 IME 消息。
     fn is_child_focus_yielded(hwnd: HWND, data: &WindowUserData) -> bool {
         // SAFETY: GetFocus 为无副作用的线程局部 Win32 查询；仅在返回非空句柄且与本窗不同时调用 IsChild。
         let focused = unsafe { GetFocus() };
@@ -1499,7 +1256,6 @@ mod win32 {
                 data.child_focus_yielded.set(true);
                 return true;
             }
-            // 系统实时焦点已明确落在非子孙窗口（主窗口自身或其他同线程窗口），撤销陈旧让渡态。
             data.child_focus_yielded.set(false);
             return false;
         }
@@ -1520,7 +1276,6 @@ mod win32 {
                 unsafe { wnd_proc_inner(hwnd, msg, wparam, lparam) }
             },
             || {
-                // 模态缩放或拖拽循环中捕获 panic 后投递 `WM_CANCELMODE`，促使其立即退出并回到主循环上报。
                 // SAFETY: `PostMessageW` 异步投递标准取消模态消息，无重入风险。
                 let _ = unsafe { PostMessageW(Some(hwnd), WM_CANCELMODE, WPARAM(0), LPARAM(0)) };
                 LRESULT(0)
@@ -1565,15 +1320,10 @@ mod win32 {
                     wparam.0 != 0,
                     anchor,
                 ) {
-                    BorderlessNcCalcSizeAction::PassThrough => {
-                        // 最小化图标态或带原生装饰窗口交回系统默认计算，
-                        // 避免无边框窗口把 160x28/194x32 图标框误当成客户区导致恢复首帧缩到左上角。
-                        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
-                    }
-                    BorderlessNcCalcSizeAction::ReturnZero => {
-                        // 系统级真全屏或无边框 wparam == 0 时统一按零非客户区返回 0。
-                        LRESULT(0)
-                    }
+                    BorderlessNcCalcSizeAction::PassThrough => unsafe {
+                        DefWindowProcW(hwnd, msg, wparam, lparam)
+                    },
+                    BorderlessNcCalcSizeAction::ReturnZero => LRESULT(0),
                     BorderlessNcCalcSizeAction::AdjustAndReturn { wvr_flags } => {
                         if is_zoomed {
                             let params = unsafe { &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS) };
@@ -1623,8 +1373,6 @@ mod win32 {
                                 )
                             }
                         } else {
-                            // WM_SETTEXT / WM_SETICON：临时摘除 WS_CAPTION 透传默认过程，
-                            // 保留标题与任务栏图标更新同时跳过经典标题栏 GDI 绘制。
                             unsafe {
                                 crate::win32_frame::win32::call_def_without_caption_style(
                                     hwnd,
@@ -1642,8 +1390,6 @@ mod win32 {
                 }
             }
             WM_PAINT => {
-                // 显式拦截 WM_PAINT：通过 ValidateRect 清除脏区并返回 0，
-                // 严禁透传 DefWindowProcW 触发 BeginPaint/EndPaint 触碰 CS_OWNDC GDI 重定向表面。
                 let is_iconic = unsafe { IsIconic(hwnd) }.as_bool();
                 let is_destroyed = data.destroyed.load(Ordering::Acquire);
                 let _ = unsafe { ValidateRect(Some(hwnd), None) };
@@ -1665,7 +1411,6 @@ mod win32 {
                 }
                 if !data.decorations {
                     if !data.resizable || unsafe { IsZoomed(hwnd) }.as_bool() {
-                        // 最大化或不可缩放无边框窗一律返回 HTCLIENT，严禁返回 HTCAPTION。
                         return LRESULT(HTCLIENT as isize);
                     }
                     let screen_x = (lparam.0 & 0xFFFF) as i16 as i32;
@@ -1731,7 +1476,6 @@ mod win32 {
             }
             WM_MOUSEACTIVATE => {
                 if data.is_popup || data.no_activate {
-                    // 越界原生弹出窗或无激活浮窗绝不抢占主窗口键盘焦点与输入法组合上下文。
                     return LRESULT(MA_NOACTIVATE as isize);
                 }
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -1744,8 +1488,6 @@ mod win32 {
                 data.nc_mouse_down_or_sizemove.set(true);
                 let ht = wparam.0 as u32;
                 if !data.decorations && matches!(ht, HTMINBUTTON | HTMAXBUTTON | HTCLOSE) {
-                    // 阻止无 WS_CAPTION 窗口在点击自定义按钮时绘制旧式 GDI 按钮，
-                    // 在 WM_NCLBUTTONUP 中完成最小化/最大化/关闭。
                     return LRESULT(0);
                 }
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -1847,7 +1589,6 @@ mod win32 {
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_ENTERSIZEMOVE => {
-                // 用户开始手动拖拽/缩放时主动失效程序化跨 DPI 防覆写守卫，确保原生拖拽缩放体验不受影响。
                 if let Ok(mut ctrl) = data.geometry_control.lock() {
                     ctrl.programmatic_bounds_guard.invalidate();
                 }
@@ -1967,7 +1708,6 @@ mod win32 {
                     );
                     let _ = unsafe { PostMessageW(Some(hwnd), WM_APP_WAKE, WPARAM(0), LPARAM(0)) };
                 }
-                // Win32 规范要求应用程序对 WM_POWERBROADCAST 返回 TRUE(1) 以允许电源状态转换。
                 LRESULT(1)
             }
             crate::content_shield::WIN32_WM_DWMSENDICONICTHUMBNAIL => {
@@ -1983,9 +1723,6 @@ mod win32 {
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_MOVE => {
-                // `WM_MOVE` 的 lParam 是客户区左上角的屏幕物理坐标，本身不改变窗口尺寸与内部布局。
-                // 拖拽左/上边框缩放时 Windows 会先派发 `WM_MOVE` 再紧跟 `WM_SIZE`；此处仅原地合并
-                // 位置事件，不立即同步刷帧，由紧随其后的 `WM_SIZE` 或退出模态后的主循环统一消费。
                 let x = (lparam.0 & 0xFFFF) as u16 as i16 as i32;
                 let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
                 push_coalesced_event(&mut data.events.borrow_mut(), PlatformEvent::Moved { x, y });
@@ -1994,7 +1731,6 @@ mod win32 {
             }
             WM_WINDOWPOSCHANGED => {
                 check_and_emit_monitor_change(hwnd, data);
-                // 必须继续交由 `DefWindowProcW` 派生 `WM_SIZE` 与 `WM_MOVE`。
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_CLIPBOARDUPDATE => {
@@ -2055,7 +1791,6 @@ mod win32 {
                 } else {
                     f64::from(new_dpi) / 96.0
                 };
-                // 跨 DPI 时通过 `AdjustWindowRectExForDpi` 同步刷新有装饰窗口的非客户区边框差值。
                 let (extra_w, extra_h) =
                     compute_win32_frame_extra_for_dpi(hwnd, data.decorations, new_dpi);
                 data.frame_extra_w.set(extra_w);
@@ -2080,10 +1815,7 @@ mod win32 {
                 let (wake_w, wake_h) = match decision {
                     crate::win32_window::DpiChangeBoundsDecision::PreserveProgrammaticRect(
                         target_rect,
-                    ) => {
-                        // 守卫命中：拒收系统 `suggested` 矩形，保持程序化目标外框并已在上方消费守卫。
-                        (target_rect.width.max(1), target_rect.height.max(1))
-                    }
+                    ) => (target_rect.width.max(1), target_rect.height.max(1)),
                     crate::win32_window::DpiChangeBoundsDecision::UseSystemSuggested => {
                         let suggested = unsafe { &*(lparam.0 as *const RECT) };
                         let sug_w = (suggested.right - suggested.left).max(0) as u32;
@@ -2117,7 +1849,6 @@ mod win32 {
             }
             WM_ACTIVATE => {
                 let active = (wparam.0 & 0xFFFF) as u32 != WA_INACTIVE;
-                // 顶层窗口失活（如 Alt+Tab 切走）时撤销子窗口焦点让渡态，防止切回后残留陈旧状态。
                 if !active {
                     data.child_focus_yielded.set(false);
                 }
@@ -2128,7 +1859,6 @@ mod win32 {
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_SETFOCUS => {
-                // 主窗口重新获焦：立即撤销嵌入式子窗口焦点让渡态，恢复主画布快捷键与 IME。
                 data.child_focus_yielded.set(false);
                 refresh_modifiers(data);
                 data.events.borrow_mut().push(PlatformEvent::Focused(true));
@@ -2140,7 +1870,6 @@ mod win32 {
                     crate::resize::ResizeAnchor::NONE.to_bits(),
                     Ordering::Release,
                 );
-                // 若焦点流向本窗口的嵌入式子窗口（例如 ChildWindowHost / WebView2），激活焦点与 IME 让渡态。
                 let next_focus = HWND(wparam.0 as *mut c_void);
                 let yielded_to_child = !next_focus.0.is_null()
                     && next_focus != hwnd
@@ -2398,7 +2127,6 @@ mod win32 {
                     state: ButtonState::Released,
                     button: MouseButton::Left,
                 });
-                // 仅在无其他鼠标键按住时释放捕获，避免多键拖拽提前丢失捕获。
                 const MK_OTHER_BUTTONS: usize = MK_RBUTTON_MASK | MK_MBUTTON_MASK;
                 if (wparam.0 & MK_OTHER_BUTTONS) == 0 && unsafe { GetCapture() } == hwnd {
                     data.releasing_capture.set(true);
@@ -2513,7 +2241,6 @@ mod win32 {
                 } else {
                     false
                 };
-                // 抬起事件或窗口未关联 IME 上下文时，VK_PROCESSKEY 按物理扫描码兜底还原。
                 let recover_process_key = !pressed || !ime_attached;
                 let key = translate_vk(vk, scan_code, recover_process_key);
                 let physical_key = if vk == VK_PROCESSKEY.0 {
@@ -2522,17 +2249,12 @@ mod win32 {
                     Some(key.clone())
                 };
                 if pressed && ime_trace_enabled() {
-                    // 输入法只在“焦点窗口 + 已关联输入上下文”时才投递 WM_IME_*，
-                    // 这两个状态是排查组合事件缺失时最先要看的东西。
                     let focused = unsafe { GetFocus() } == hwnd;
                     ime_trace(format!(
                         "key down vk=0x{vk:02X} key={key:?} focus={focused} himc={ime_attached}"
                     ));
                 }
                 if pressed && vk == VK_PROCESSKEY.0 && !recover_process_key {
-                    // VK_PROCESSKEY 说明这个按键已被输入法吞掉并用于组合；
-                    // 若输入法只更新了自己的组合窗、没发 WM_IME_COMPOSITION，
-                    // 这里主动拉一次，预编辑就不会丢。
                     sync_ime_preedit(data, hwnd);
                 }
                 data.events.borrow_mut().push(PlatformEvent::KeyInput {
@@ -2546,10 +2268,6 @@ mod win32 {
                     scan_code,
                     physical_key,
                 });
-                // 吞掉 WM_SYSKEYUP(VK_MENU / VK_LMENU / VK_RMENU)，防止裸 Alt 激活系统菜单劫持焦点；
-                // 无边框窗口按下 Alt+Space（lparam bit 29 置位表示 Alt 处于按下态）时显式转发
-                // WM_SYSCOMMAND(SC_KEYMENU, VK_SPACE) 以唤起原生系统窗口菜单；
-                // 其余系统键（如 Alt+F4 -> SC_CLOSE -> WM_CLOSE）继续交由 DefWindowProcW 处理。
                 if msg == WM_SYSKEYUP && should_swallow_sys_key_up(vk) {
                     return LRESULT(0);
                 }
@@ -2560,7 +2278,6 @@ mod win32 {
                 {
                     let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
                     if (style & WS_SYSMENU.0) == 0 {
-                        // 无边框窗口未设置 WS_SYSMENU，直接弹出动态构建的系统菜单。
                         crate::win32_window::show_system_menu_for_hwnd(hwnd, Some((0.0, 0.0)));
                     } else {
                         let _ = unsafe {
@@ -2594,8 +2311,6 @@ mod win32 {
                 ) {
                     return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
                 }
-                // 无边框窗口（不含 WS_SYSMENU）按下 Alt+Space 后吞掉对应的 WM_SYSCHAR(VK_SPACE)
-                // 以消除系统提示音；其余系统字符（如 Alt+F4）继续交由 DefWindowProcW 处理。
                 if msg == WM_SYSCHAR {
                     let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
                     if (style & WS_SYSMENU.0) == 0 && wparam.0 == usize::from(VK_SPACE.0) {
@@ -2612,9 +2327,6 @@ mod win32 {
                 ) {
                     return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
                 }
-                // 组合串最终由应用自己画进输入框，但“谁来画”这一步要等确认
-                // 组合串真的能拿到之后再切换：先保持输入法自带组合窗，
-                // 避免自绘还没生效时连输入法自己的提示也一起消失。
                 ime_trace(format!(
                     "ime setcontext active={} lparam=0x{:X}",
                     wparam.0, lparam.0
@@ -2628,9 +2340,6 @@ mod win32 {
                 ) {
                     return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
                 }
-                // 自绘组合串的应用必须回答“第 N 个字符在哪”，否则候选窗无法锚定到插入符，
-                // 输入法会反复重问（表现为 WM_IME_REQUEST 高频循环）。
-                // pt / rcDocument 都是屏幕坐标，而宿主上报的是客户区坐标。
                 if wparam.0 == IMR_QUERYCHARPOSITION as usize {
                     if let Some((caret_x, caret_y, line_height)) =
                         crate::win32_window::win32::ime_caret_client()
@@ -2675,14 +2384,11 @@ mod win32 {
                         crate::win32_window::win32::ime_caret_client()
                     ));
                 }
-                // 组合开始时输入法会重建自己的 UI，必须再报一次锚点。
                 crate::win32_window::win32::reapply_ime_area(hwnd.0 as isize);
                 data.events
                     .borrow_mut()
                     .push(PlatformEvent::Ime(ImeEvent::Enabled));
                 sync_ime_preedit(data, hwnd);
-                // 即便组合串由我们自绘，也必须走默认处理：默认 IME 窗口负责建立
-                // 组合状态，之后 CUAS 才有“组合中”的镜像可镜像。
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_IME_NOTIFY => {
@@ -2692,9 +2398,6 @@ mod win32 {
                 ) {
                     return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
                 }
-                // 通知里最要紧的是“候选窗/组合窗变了”，说明组合串也刚更新过。
-                // 有些输入法（Win11 微软拼音）只发通知不发 WM_IME_COMPOSITION，
-                // 这里顺手拉一次组合状态，把漏掉的预编辑补回来。
                 sync_ime_preedit(data, hwnd);
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
@@ -2710,7 +2413,6 @@ mod win32 {
                 if !himc.is_invalid() {
                     let flags = lparam.0 as u32;
                     if flags == 0 {
-                        // 没有任何 GCS_ 标志表示本次组合被取消，必须清掉残留的预编辑。
                         mark_ime_preedit_delivered("");
                         data.events
                             .borrow_mut()
@@ -2719,9 +2421,6 @@ mod win32 {
                     if (flags & GCS_RESULTSTR.0) != 0 {
                         if let Some(commit) = imm_string(himc, GCS_RESULTSTR) {
                             ime_trace(format!("ime result {commit:?}"));
-                            // 这是全应用唯一的提交通道（ADR 0011）：每条
-                            // WM_IME_COMPOSITION 携带的结果就是一次真实上屏，
-                            // 不做任何去重——去重反而会吞掉连续输入的同词。
                             mark_ime_preedit_delivered("");
                             data.events
                                 .borrow_mut()
@@ -2749,12 +2448,7 @@ mod win32 {
                     }
                     let _ = unsafe { ImmReleaseContext(hwnd, himc) };
                 }
-                // 关键：把消息继续交给默认 IME 窗口。它负责按 lParam 的标志更新
-                // IMM32 组合状态；不交还的话，CUAS 的镜像永远停在空串，
-                // 后续按键也就只剩“上屏结果”而没有“组合中”的中间态。
                 let result = unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
-                // 组合串有可能是在默认 IME 窗口处理过程中才写进输入上下文的，
-                // 所以处理完再补读一次；内容没变时会被预编辑去重挡掉。
                 sync_ime_preedit(data, hwnd);
                 result
             }
@@ -2769,7 +2463,6 @@ mod win32 {
                 data.events
                     .borrow_mut()
                     .push(PlatformEvent::Ime(ImeEvent::Disabled));
-                // 组合结束：清理残留预编辑（若已提交，提交串在上面已经补发过）。
                 sync_ime_preedit(data, hwnd);
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
@@ -2805,7 +2498,6 @@ mod win32 {
                 }
                 unsafe { DragFinish(hdrop) };
                 if !dropped_paths.is_empty() {
-                    // 单轨入站拖放（UIPI 管理员降级路径）：仅推送唯一权威 InboundDragEvent，零双派发。
                     let is_from_temp_dir =
                         crate::drag_bridge::is_any_path_in_temp_dir(&dropped_paths);
                     let payload =
@@ -2883,10 +2575,6 @@ mod win32 {
         let init_phys_w = (f64::from(init_logical_w) * init_scale).round().max(1.0) as i32;
         let init_phys_h = (f64::from(init_logical_h) * init_scale).round().max(1.0) as i32;
 
-        // 依据位置策略确定初始探测坐标点，使隐藏态窗口落在目标显示器上：
-        // - 主屏幕左上角恒为 (0, 0)；
-        // - CenterActiveMonitor 先采样当前鼠标指针屏幕坐标；
-        // - 自定义坐标先落到对应坐标点所在显示器。
         let (seed_x, seed_y) = if let Some((x, y)) = config.initial_position {
             (x, y)
         } else {
@@ -3017,11 +2705,9 @@ mod win32 {
                 let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
             }
         }
-        // 非幽灵顶层窗口注册系统剪贴板格式监听器，在外部修改剪贴板时即时派发 ClipboardChanged。
         if !user_data.is_ghost && unsafe { AddClipboardFormatListener(hwnd) }.is_ok() {
             user_data.clipboard_listener_registered.set(true);
         }
-        // 非幽灵顶层窗口注册会话变更通知，捕获锁屏/解锁/会话断开；注册失败不阻塞窗口创建。
         if !user_data.is_ghost
             && unsafe { WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) }.is_ok()
         {
@@ -3029,7 +2715,6 @@ mod win32 {
         }
         let accept_file_drops = should_accept_file_drops(config);
         let defer_integrations = crate::backend::should_defer_post_present_integrations(config);
-        // 幽灵覆盖窗不作为跨程序拖放目标；隐藏态延迟显窗则将 OLE Drop 推迟至首帧呈现后挂载。
         if accept_file_drops && !defer_integrations {
             let elevation = crate::drag_bridge::current_process_elevation();
             let reg = crate::drag_bridge::install_inbound_drop_bridge(
@@ -3047,7 +2732,6 @@ mod win32 {
             .backdrop
             .is_some_and(|material| material != crate::win32_frame::WindowBackdropMaterial::None);
         if !config.decorations {
-            // 按每窗配置应用无边框 DWM 圆角偏好与 1px 顶边阴影开关，并记录供子类化与 DWM 重组复用。
             crate::win32_frame::apply_borderless_dwm_with_config(
                 hwnd.0 as isize,
                 crate::win32_frame::BorderlessDwmConfig {
@@ -3068,8 +2752,6 @@ mod win32 {
             let _ = crate::win32_frame::set_window_icon(hwnd.0 as isize, icon);
         }
 
-        // 在窗口显示前，查询目标显示器的真实工作区（扣除任务栏）与真实 DPI 缩放因子，
-        // 计算精确的居中或自定义坐标以及物理宽高并一次性应用。
         let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
         let mut mi = MONITORINFO {
             cbSize: core::mem::size_of::<MONITORINFO>() as u32,
@@ -3092,7 +2774,6 @@ mod win32 {
             )
         };
 
-        // 对带原生装饰的窗口，测算外框相对于客户区的非客户区边框差值，保证客户区物理尺寸严格等于请求值。
         let (extra_w, extra_h) = if config.decorations {
             let mut client_rc = RECT::default();
             if unsafe { GetClientRect(hwnd, &mut client_rc) }.is_ok() {
@@ -3158,7 +2839,6 @@ mod win32 {
             }
         }
 
-        // 清空隐藏定位阶段产生的中间尺寸消息，使应用在 resumed 时直接读取最终稳定尺寸。
         user_data.events.borrow_mut().clear();
 
         let window = NativeWindow::from_win32(
@@ -3178,8 +2858,6 @@ mod win32 {
             .with_no_redirection_bitmap(use_no_redirection_bitmap)
             .with_composition_hook(composition_hook),
         );
-        // AccessKit SubclassingAdapter 必须在 ShowWindow 之前完成窗口子类化（否则 IsWindowVisible
-        // 为真会导致 WM_GETOBJECT 永久失效），且其惰性激活在辅助技术接入前几乎零开销，故不纳入延迟列表。
         let a11y = super::should_attach_win32_a11y_before_show(config)
             .then(|| PlatformA11y::for_win32(hwnd.0 as isize));
         let show_no_activate = should_show_no_activate(config);
@@ -3216,8 +2894,6 @@ mod win32 {
                 }
             }
         } else if !show_no_activate && config.initial_maximized {
-            // 隐藏创建的初始最大化窗口（如启动画面延迟显窗）在首帧渲染前预置为目标显示器工作区尺寸，
-            // 同时缓存常规外框供后续取消最大化还原，避免首帧启动画面仍按非最大化尺寸渲染。
             let current_outer = {
                 let mut rc = RECT::default();
                 if unsafe { GetWindowRect(hwnd, &mut rc) }.is_ok()
@@ -3296,7 +2972,6 @@ mod win32 {
         })
     }
 
-    /// 查询指定屏幕矩形所在显示器的工作区并按配置执行越界裁剪。
     fn resolve_popup_rect(
         config: &crate::popup_host::PopupWindowConfig,
     ) -> crate::window::ScreenRect {
@@ -3325,7 +3000,6 @@ mod win32 {
         }
     }
 
-    /// 创建无边框、无激活（`WS_POPUP | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`）的原生弹出窗。
     fn create_native_popup_window(
         class_name: PCWSTR,
         hinstance: HINSTANCE,
@@ -3437,8 +3111,6 @@ mod win32 {
             .with_content_shield(content_shield)
             .with_resize_anchor(resize_anchor),
         );
-        // 轻量原生弹出窗的语义已由宿主树 `overlay.a11y` 统一承载，且主循环不泵弹出窗无障碍，
-        // 此处不单独挂载 Win32 UIA，避免在 `ShowWindow` 之后误触发 `UiaProvider::new skipped` 告警。
         let a11y = None;
         let popup_win_cfg = WindowConfig {
             title: String::new(),
@@ -3470,7 +3142,6 @@ mod win32 {
         })
     }
 
-    /// 重定位已有的原生弹出窗并保持无激活语义。
     fn reposition_native_popup_window(hwnd: HWND, config: &crate::popup_host::PopupWindowConfig) {
         let rect = resolve_popup_rect(config);
         let insert_after = if config.topmost {
@@ -3496,30 +3167,6 @@ mod win32 {
         }
     }
 
-    /// UI 线程的 COM/OLE 作用域。
-    ///
-    /// 可选地在本线程初始化 OLE/COM。
-    ///
-    /// TSF（文本服务框架）以单线程套间（STA）为前提。
-    ///
-    /// 这是 Windows 输入法链路里最容易被忽略的一条硬性要求：TSF 的线程管理器、
-    /// CUAS 兼容层（负责把 TSF 输入法的组合串翻译成 IMM32 的 `WM_IME_*` 消息）
-    /// 都必须在 STA 线程上激活。线程未经 `OleInitialize` / `CoInitializeEx(APT)`
-    /// 初始化 COM 时，`msctf.dll` 虽然已被 `user32` 加载进进程，却无法真正接管输入：
-    ///
-    /// * 按键仍会被输入法吞掉，应用只看到 `WM_KEYDOWN` + `VK_PROCESSKEY`；
-    /// * 组合串被输入法画在它自己的窗口里（所以能看到候选框和拼音）；
-    /// * `TranslateMessage` 无法生成 `WM_IME_STARTCOMPOSITION` / `WM_IME_COMPOSITION`；
-    /// * `ImmGetCompositionString(GCS_COMPSTR)` 永远返回空；
-    /// * 输入法还会反复用 `IMR_QUERYCHARPOSITION` 询问插入符位置（因为它想内联绘制）。
-    ///
-    /// 本窗口是 TSF-unaware 的 IMM32 应用，正确做法是：只做 COM STA 初始化，
-    /// **不要**自己创建 `ITfThreadMgr`（那会把进程标记为 TSF-aware，反而关闭 CUAS
-    /// 兼容层，此后必须自己实现 `ITextStoreACP` 才有输入）。初始化后 CUAS 会把
-    /// TSF 输入法的组合过程翻译成标准的 `WM_IME_*` 消息，正好对应 ADR 0011
-    /// “组合串即缓冲区文本”的设计。
-    ///
-    /// 成功初始化后必须配对反初始化，否则退出时可能残留 COM 引用。
     struct OleScope {
         initialized: bool,
     }
@@ -3529,8 +3176,6 @@ mod win32 {
             // SAFETY: 必须在创建窗口、泵消息的同一线程、且在输入法首次激活之前调用。
             let result = unsafe { OleInitialize(None) };
             let initialized = result.is_ok();
-            // 启动早期初始化 COM Low Mandatory Label（S:(ML;;NW;;;LW)），
-            // 解决高权限管理员进程向普通权限外部程序外拖时回调 IDataObject 触发 RPC_E_ACCESS_DENIED。
             let _ = crate::ole_drag::init_com_low_mandatory_security();
             let code = result.as_ref().err().map_or(0, |err| err.code().0);
             ime_trace(format!(
@@ -3542,7 +3187,6 @@ mod win32 {
 
     impl Drop for OleScope {
         fn drop(&mut self) {
-            // 优雅退出时刷新 OLE 剪贴板，使进程退出后外部仍可粘贴已复制的静态格式。
             let _ = crate::clipboard::SystemClipboard::flush_clipboard();
             if self.initialized {
                 unsafe { OleUninitialize() };
@@ -3554,8 +3198,6 @@ mod win32 {
         config: WindowConfig,
         mut app: A,
     ) -> Result<(), PlatformError> {
-        // 必须在注册窗口类与创建窗口之前完成 STA 初始化：
-        // 输入法会在窗口首次激活时就接管该线程的输入。
         let _ole = OleScope::enter();
         let hmodule = unsafe { GetModuleHandleW(None) }
             .map_err(|err| PlatformError::EventLoop(format!("GetModuleHandleW failed: {err}")))?;
@@ -3564,8 +3206,6 @@ mod win32 {
         let ghost_class_name = w!("UnboundUiGhostClass");
         let default_cursor = unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default();
 
-        // 不设置 `CS_OWNDC`（确保运行时可无障碍切换 `WS_EX_LAYERED`），且移除 `CS_HREDRAW | CS_VREDRAW`
-        // 以避免缩放期间触发整窗无效化重绘；幽灵窗保留原样式。
         let wc = WNDCLASSEXW {
             cbSize: core::mem::size_of::<WNDCLASSEXW>() as u32,
             style: Default::default(),
@@ -3582,8 +3222,6 @@ mod win32 {
         };
         unsafe { RegisterClassExW(&wc) };
 
-        // Register an independent ghost/layered window class without `CS_OWNDC`
-        // because Win32 forbids combining `WS_EX_LAYERED` with `CS_OWNDC`/`CS_CLASSDC`.
         let ghost_wc = WNDCLASSEXW {
             cbSize: core::mem::size_of::<WNDCLASSEXW>() as u32,
             style: CS_HREDRAW | CS_VREDRAW,
@@ -3659,7 +3297,6 @@ mod win32 {
         let mut elevated_hover_poller = crate::drag_bridge::ElevatedDropHoverPoller::new();
 
         'main_loop: while !windows.is_empty() {
-            // 每轮主循环顶部刷新 EventDispatch 心跳，确保连续重绘/动画走 continue 分支时仍按帧推进时间戳。
             MainLoopHeartbeat::global().set_phase(MainLoopPhase::EventDispatch);
             let mut modal_exit = false;
             while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
@@ -3709,8 +3346,6 @@ mod win32 {
                         if app.frame(&mut entry.state, &entry.window) == Flow::Exit {
                             modal_exit = true;
                         }
-                        // 模态拖拽缩放期间跳过高频同步无障碍树更新；退出模态拖拽（`WM_EXITSIZEMOVE`）后
-                        // 主循环会统一执行一次 `pump_a11y` 同步最终几何信息。
                     };
                     let _guard = ModalDispatchGuard::install(&mut modal_step);
                     unsafe {
@@ -3737,8 +3372,6 @@ mod win32 {
                 for platform_event in events {
                     let now = Instant::now();
                     if matches!(platform_event, PlatformEvent::CloseRequested) {
-                        // 先将原生关窗请求转发给应用层决定拦截或放行；
-                        // 仅当应用返回 `Flow::Exit` 或通过 `take_window_close_requests` 显式下发关闭时才销毁窗口。
                         let flow = app.event(&mut entry.state, &entry.window, platform_event);
                         if flow == Flow::Exit {
                             break 'main_loop;
@@ -3782,7 +3415,6 @@ mod win32 {
                 }
             }
 
-            // 当宿主窗口最小化或隐藏时，级联关闭其名下所有原生弹出窗并发出 PopupDismissed。
             for entry in &mut windows {
                 if entry.state.minimized || !entry.state.visible {
                     let owner_id = crate::windows::WindowId(entry.window.raw_win32_hwnd() as u64);
@@ -3810,7 +3442,6 @@ mod win32 {
                 }
             }
 
-            // 派发所有原生弹出窗收到的指针/滚轮等平台事件。
             for (_, popup_entry) in &mut popup_windows {
                 let events: Vec<PlatformEvent> = popup_entry
                     .user_data
@@ -3917,8 +3548,6 @@ mod win32 {
 
             let woke = wake_pending.swap(false, Ordering::AcqRel);
             if woke {
-                // 后台线程通过 waker 唤醒事件循环后，以语义化 `request_frame` 标记可见未挂起窗口有待绘帧，
-                // 受 `FramePacer::should_render` 门控（空闲态首帧仍保持零延迟出帧）。
                 let wake_now = Instant::now();
                 for entry in &mut windows {
                     if !entry.state.pacer.is_suspended() {
@@ -3932,7 +3561,6 @@ mod win32 {
             let app_wake_due = app.next_wake().is_some_and(|t| t <= frame_now);
             for entry in &mut windows {
                 if entry.state.pacer.is_suspended() {
-                    // 0-FPS 挂起态收到跨线程唤醒（如托盘事件）时执行一次无提交驱动，供应用排空事件或恢复窗口。
                     if woke && app.frame(&mut entry.state, &entry.window) == Flow::Exit {
                         break 'main_loop;
                     }
@@ -3959,7 +3587,6 @@ mod win32 {
                 if app.frame(&mut entry.state, &entry.window) == Flow::Exit {
                     break 'main_loop;
                 }
-                // 首帧呈现并显窗后，再挂载延迟的 Win32 OLE Drop（AccessKit UIA 已在显窗前轻量子类化）。
                 let window_revealed =
                     entry.state.visible || entry.window.is_visible() == Some(true);
                 if let Some(attach_drop) = entry
@@ -4013,7 +3640,6 @@ mod win32 {
                 }
             }
 
-            // 响应应用侧的原生弹出窗关闭与同步（创建/重定位）请求。
             for close_id in app.take_popup_close_requests() {
                 if let Some(crate::popup_host::PopupSyncAction::Close { id, .. }) =
                     popup_registry.close_popup(close_id)
@@ -4104,7 +3730,6 @@ mod win32 {
                 windows.push(entry);
             }
 
-            // 响应应用侧显式关闭窗口请求，销毁对应原生 HWND 并级联回收其名下原生弹出窗。
             for close_id in app.take_window_close_requests() {
                 if let Some(pos) = windows.iter().position(|e| {
                     crate::windows::WindowId(e.window.raw_win32_hwnd() as u64) == close_id
@@ -4198,7 +3823,6 @@ mod win32 {
                 }
             }
 
-            // 将本轮帧末新产生的重绘标记收敛至节拍器 `pending_frame`，移除无条件 `any_redraw` 忙等短路。
             let now = Instant::now();
             for entry in &mut windows {
                 if entry
@@ -4256,7 +3880,6 @@ mod win32 {
 
         #[test]
         fn repeated_reads_of_the_same_composition_are_not_republished() {
-            // 轮询会在每个通知/按键后重复读到同一份组合串。
             let mut last = String::new();
             assert!(preedit_is_new(&mut last, "ni"));
             assert!(!preedit_is_new(&mut last, "ni"));
@@ -4272,8 +3895,6 @@ mod win32 {
             use super::{HighResWaitableTimer, wait_for_events_or_deadline};
             use std::time::Duration;
 
-            // 在支持的 Windows 10 1803+ 系统上应可创建并成功装填，零时长拒绝装填以触发回退；
-            // 在不支持的系统上 `try_create` 返回 `None`，`wait_for_events_or_deadline` 优雅回退。
             if let Some(timer) = HighResWaitableTimer::try_create() {
                 assert!(!timer.arm(Duration::ZERO));
                 assert!(timer.arm(Duration::from_millis(1)));
@@ -4350,9 +3971,6 @@ mod style_tests {
 
     #[test]
     fn borderless_windows_keep_overlapped_caption_for_dwm_animations() {
-        // 无边框可缩放窗口必须使用完整的 WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN（保留 WS_CAPTION、
-        // WS_SYSMENU 与 WS_THICKFRAME，不使用 WS_POPUP），确保 DWM 保留最小化/最大化系统动画、
-        // 阴影、Win11 圆角与 Snap Layouts，且默认裁剪子窗口区域；非客户区由 WM_NCCALCSIZE 归零。
         let resizable_style = compute_window_style(&config(false, true));
         assert_eq!(resizable_style, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN);
         assert_ne!(resizable_style & WS_CAPTION, 0);
@@ -4367,8 +3985,6 @@ mod style_tests {
             "borderless standard window must keep WS_SYSMENU for DWM frame, system menu, and Win11 rounded corners"
         );
 
-        // 不可缩放的无边框窗口保留 WS_CAPTION、WS_SYSMENU、WS_MINIMIZEBOX 与 WS_CLIPCHILDREN，
-        // 去掉 WS_THICKFRAME 与 WS_MAXIMIZEBOX。
         let fixed_style = compute_window_style(&config(false, false));
         assert_eq!(
             fixed_style,
@@ -4426,8 +4042,6 @@ mod style_tests {
         assert_eq!(std_bits & (CS_OWNDC | CS_CLASSDC), 0);
         assert_eq!(std_bits & (CS_HREDRAW | CS_VREDRAW), 0);
 
-        // Even a non-ghost floating window with click_through=true (which sets WS_EX_LAYERED)
-        // must select the non-CS_OWNDC class.
         let mut click_through_policy =
             crate::floating::FloatingWindowPolicy::floating_island_default();
         click_through_policy.click_through = true;
@@ -4443,7 +4057,6 @@ mod style_tests {
             FloatingWindowPolicy, WIN32_WS_EX_LAYERED, WIN32_WS_EX_TRANSPARENT, WindowRole,
         };
 
-        // 默认（Lavapipe / 回退路径）：绝不设置 WS_EX_NOREDIRECTIONBITMAP。
         let default_cfg = config(false, true);
         assert!(!default_cfg.win32_no_redirection_bitmap);
         assert!(!should_use_no_redirection_bitmap(&default_cfg));
@@ -4452,14 +4065,12 @@ mod style_tests {
             0
         );
 
-        // 显式开启且为普通顶层窗（非穿透）：应设置 WS_EX_NOREDIRECTIONBITMAP 且不含 WS_EX_LAYERED。
         let dcomp_cfg = config(false, true).with_win32_no_redirection_bitmap(true);
         assert!(should_use_no_redirection_bitmap(&dcomp_cfg));
         let dcomp_ex = compute_window_ex_style(&dcomp_cfg);
         assert_ne!(dcomp_ex & WS_EX_NOREDIRECTIONBITMAP, 0);
         assert_eq!(dcomp_ex & WIN32_WS_EX_LAYERED, 0);
 
-        // 普通窗但开启了 click_through（纯穿透）：严禁设置 WS_EX_NOREDIRECTIONBITMAP，保留 WS_EX_LAYERED。
         let mut ct_cfg = dcomp_cfg.clone();
         ct_cfg.floating_policy.click_through = true;
         assert!(!should_use_no_redirection_bitmap(&ct_cfg));
@@ -4467,7 +4078,6 @@ mod style_tests {
         assert_eq!(ct_ex & WS_EX_NOREDIRECTIONBITMAP, 0);
         assert_ne!(ct_ex & (WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT), 0);
 
-        // 幽灵窗与浮窗即使显式传 true 也绝不设置 WS_EX_NOREDIRECTIONBITMAP。
         let mut ghost_cfg = dcomp_cfg.clone();
         ghost_cfg.role = WindowRole::Ghost;
         ghost_cfg.floating_policy = FloatingWindowPolicy::drag_proxy_default();
@@ -4555,7 +4165,6 @@ mod style_tests {
             classify_wts_session_change(WIN32_WTS_SESSION_LOGOFF),
             Some(SystemSessionEvent::SessionSwitched)
         );
-        // 连接/登录/未知通知码应被忽略。
         assert_eq!(classify_wts_session_change(0x1), None);
         assert_eq!(classify_wts_session_change(0x3), None);
         assert_eq!(classify_wts_session_change(0x5), None);
@@ -4582,7 +4191,6 @@ mod style_tests {
             classify_power_broadcast(WIN32_PBT_APMRESUMECRITICAL),
             Some(SystemSessionEvent::PowerResumed)
         );
-        // 电源交直流切换（PBT_APMPOWERSTATUSCHANGE = 0x000A）与电源设置变更（0x8013）应被忽略。
         assert_eq!(classify_power_broadcast(0x000A), None);
         assert_eq!(classify_power_broadcast(0x8013), None);
         assert_eq!(classify_power_broadcast(0x0000), None);
@@ -4595,7 +4203,6 @@ mod style_tests {
         let mut queue = Vec::new();
         let mut minimized = false;
 
-        // 连续高频 WM_SIZE 缩放后发生系统级最小化（SIZE_MINIMIZED），最小化事件必须无损保留。
         for w in 900..=920 {
             let t = enqueue_win32_size_event(
                 &mut queue,
@@ -4614,12 +4221,10 @@ mod style_tests {
             enqueue_win32_size_event(&mut queue, &mut minimized, WIN32_SIZE_MINIMIZED, 0, 0, true),
             Win32SizeTransition::EnteredMinimized
         );
-        // 重复的 SIZE_MINIMIZED 应幂等忽略，不重复排队。
         assert_eq!(
             enqueue_win32_size_event(&mut queue, &mut minimized, WIN32_SIZE_MINIMIZED, 0, 0, true),
             Win32SizeTransition::NoOp
         );
-        // 最小化期间叠加系统锁屏与挂起广播，同样不得被合并吞没。
         push_coalesced_event(
             &mut queue,
             PlatformEvent::SystemSession(SystemSessionEvent::SessionLocked),
@@ -4628,7 +4233,6 @@ mod style_tests {
             &mut queue,
             PlatformEvent::SystemSession(SystemSessionEvent::PowerSuspending),
         );
-        // 随后恢复窗口尺寸，旧 Resized 被原地合并，而 Minimized(true)/SystemSession/Minimized(false) 均完整保留。
         assert_eq!(
             enqueue_win32_size_event(
                 &mut queue,
@@ -4729,21 +4333,16 @@ mod style_tests {
 
     #[test]
     fn alt_menu_and_sc_keymenu_are_swallowed_while_sc_close_passes_through() {
-        // VK_MENU / VK_LMENU / VK_RMENU 均被吞掉
         assert!(should_swallow_sys_key_up(0x12));
         assert!(should_swallow_sys_key_up(0xA4));
         assert!(should_swallow_sys_key_up(0xA5));
-        // F4 (0x73) 等常规键放行
         assert!(!should_swallow_sys_key_up(0x73));
 
-        // SC_KEYMENU (0xF100) 及其带低 4 位系统标志的变体均被吞掉
         assert!(should_swallow_sys_command(0xF100));
         assert!(should_swallow_sys_command(0xF104));
-        // SC_CLOSE (0xF060) / SC_MINIMIZE (0xF020) 放行
         assert!(!should_swallow_sys_command(0xF060));
         assert!(!should_swallow_sys_command(0xF020));
 
-        // Alt+Space 对应的 SC_KEYMENU + VK_SPACE(0x20) 必须被识别为系统菜单请求并放行
         assert!(is_alt_space_sys_command(0xF100, 0x20));
         assert!(!is_alt_space_sys_command(0xF100, 0));
         assert!(!is_alt_space_sys_command(0xF060, 0x20));
@@ -4754,7 +4353,6 @@ mod style_tests {
     fn vk_processkey_recovers_physical_key_from_scan_code_when_allowed() {
         use ::windows::Win32::UI::Input::KeyboardAndMouse::VK_PROCESSKEY;
 
-        // 0x2C 为美式键盘 Z 键的物理扫描码。
         let recovered = win32::translate_vk(VK_PROCESSKEY.0, 0x2C, true);
         match recovered {
             crate::PlatformKey::Character(ch) => {
@@ -4766,14 +4364,12 @@ mod style_tests {
             other => panic!("expected PlatformKey::Character for Z scan code, got {other:?}"),
         }
 
-        // 未启用兜底（如 IME 激活中的按下事件）应保留 VK_PROCESSKEY 原义。
         let preserved = win32::translate_vk(VK_PROCESSKEY.0, 0x2C, false);
         assert_eq!(
             preserved,
             crate::PlatformKey::Other(u32::from(VK_PROCESSKEY.0))
         );
 
-        // 扫描码为 0 时无法还原，应安全回退为 Other(VK_PROCESSKEY)。
         let zero_scan = win32::translate_vk(VK_PROCESSKEY.0, 0, true);
         assert_eq!(
             zero_scan,
@@ -4850,7 +4446,6 @@ mod style_tests {
         const WM_NCUAHDRAWCAPTION_RAW: u32 = 0x00AE;
         const WM_NCUAHDRAWFRAME_RAW: u32 = 0x00AF;
 
-        // 无边框窗口直接拦截 WM_NCPAINT / WM_NCUAH* / WM_ERASEBKGND，避免经典标题栏与边框 GDI 重绘。
         assert_eq!(
             resolve_borderless_nc_action(WM_NCPAINT_RAW, false),
             BorderlessNcAction::Return(0)
@@ -4868,7 +4463,6 @@ mod style_tests {
             BorderlessNcAction::Return(1)
         );
 
-        // WM_NCACTIVATE / WM_SETTEXT / WM_SETICON 必须临时摘除 WS_CAPTION 后透传 DefWindowProcW。
         assert_eq!(
             resolve_borderless_nc_action(WM_NCACTIVATE_RAW, false),
             BorderlessNcAction::PassThroughWithoutCaption
@@ -4886,7 +4480,6 @@ mod style_tests {
             BorderlessNcAction::PassThrough
         );
 
-        // 原生装饰窗口保留系统默认绘制，全部消息原样透传 DefWindowProcW。
         for msg in [
             WM_SETTEXT_RAW,
             WM_SETICON_RAW,
@@ -4904,8 +4497,6 @@ mod style_tests {
             );
         }
 
-        // WM_NCCALCSIZE：最小化与装饰窗口透传；真全屏与 wparam == 0 返回 0；
-        // 最大化忽略锚点返回 0；非最大化按不动边返回 WVR_ALIGN*，并与子类化边框完全一致。
         let top_left = crate::resize::ResizeAnchor::new(true, true);
         let left = crate::resize::ResizeAnchor::new(true, false);
         let top = crate::resize::ResizeAnchor::new(false, true);
@@ -4956,7 +4547,6 @@ mod style_tests {
             resolve_borderless_nccalcsize_action(true, false, false, false, true, top_left),
             BorderlessNcCalcSizeAction::PassThrough
         );
-        // 主窗口与自定义边框子类化过程必须共享完全一致的 WM_NCCALCSIZE 决议。
         for is_iconic in [false, true] {
             for is_zoomed in [false, true] {
                 for wparam_non_zero in [false, true] {
@@ -5046,13 +4636,11 @@ mod style_tests {
     fn sync_modifiers_emits_event_only_when_state_changes() {
         let mut cached = crate::window::Modifiers::default();
 
-        // 修饰键未变化时不发射冗余事件。
         assert_eq!(
             sync_modifiers_if_changed(&mut cached, crate::window::Modifiers::default()),
             None
         );
 
-        // 跨窗口切回前按下 Shift：应立即更新缓存并发射 ModifiersChanged。
         let shift_down = crate::window::Modifiers {
             shift: true,
             ..crate::window::Modifiers::default()
@@ -5063,10 +4651,8 @@ mod style_tests {
         );
         assert_eq!(cached, shift_down);
 
-        // 相同状态重复同步保持幂等。
         assert_eq!(sync_modifiers_if_changed(&mut cached, shift_down), None);
 
-        // 失焦期间松开 Shift 后再点击鼠标：应清除粘滞状态并发射重置事件。
         let cleared = crate::window::Modifiers::default();
         assert_eq!(
             sync_modifiers_if_changed(&mut cached, cleared),
@@ -5109,7 +4695,6 @@ mod style_tests {
 
     #[test]
     fn mouse_move_heal_recovers_swallowed_button_up_and_releases_capture() {
-        // 正常左键拖拽中（wParam 包含 MK_LBUTTON）：不应触发自愈。
         let active = resolve_mouse_move_heal(MK_LBUTTON_MASK, true, true, MK_LBUTTON_MASK);
         assert!(active.released_buttons.is_empty());
         assert!(!active.should_release_capture);
@@ -5117,8 +4702,6 @@ mod style_tests {
         assert_eq!(active.next_pressed_mask, MK_LBUTTON_MASK);
         assert!(active.next_mouse_down_inside);
 
-        // 外部截图工具/全局钩子吞掉 WM_LBUTTONUP 后，WM_MOUSEMOVE 的 wParam 为 0：
-        // 必须释放捕获、补发 CaptureLost 与 Left Released。
         let healed = resolve_mouse_move_heal(0, true, true, MK_LBUTTON_MASK);
         assert_eq!(
             healed.released_buttons,
@@ -5129,7 +4712,6 @@ mod style_tests {
         assert_eq!(healed.next_pressed_mask, 0);
         assert!(!healed.next_mouse_down_inside);
 
-        // 多键按住时仅右键被吞掉释放，左键仍按住：补发 Right Released 但不释放左键捕获。
         let partial = resolve_mouse_move_heal(
             MK_LBUTTON_MASK,
             true,
@@ -5222,7 +4804,6 @@ mod style_tests {
         let us =
             crate::system_date_time::PlatformDateTimeFormat::fallback_for_locale(Some("en-US"));
         let mut cache = None;
-        // 首次写入触发变更通知；连续相同快照被去重防抖；格式变化时再次触发。
         assert!(update_cached_date_time_format(&mut cache, iso.clone()));
         assert!(!update_cached_date_time_format(&mut cache, iso));
         assert!(update_cached_date_time_format(&mut cache, us.clone()));
@@ -5247,7 +4828,6 @@ mod style_tests {
                 let _inner = enter_outbound_drag_capture_isolation();
                 assert!(is_outbound_drag_capture_isolated());
             }
-            // 内层守卫释放后外层仍处于隔离态。
             assert!(is_outbound_drag_capture_isolated());
         }
         assert!(!is_outbound_drag_capture_isolated());
@@ -5279,13 +4859,10 @@ mod deferred_integration_tests {
 
         let mut state = DeferredWindowIntegrations::new(true, true);
         assert!(!state.is_attached());
-        // 首帧尚未显窗前不触发挂载。
         assert_eq!(state.poll_attach_after_reveal(false), None);
         assert!(!state.is_attached());
-        // 首帧呈现并显窗后触发一次性挂载（含 OLE Drop + A11y）。
         assert_eq!(state.poll_attach_after_reveal(true), Some(true));
         assert!(state.is_attached());
-        // 后续帧严格幂等，不重复注册。
         assert_eq!(state.poll_attach_after_reveal(true), None);
     }
 

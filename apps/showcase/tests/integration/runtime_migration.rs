@@ -1,9 +1,3 @@
-//! 通过通用应用运行时驱动 showcase。
-//!
-//! 窗口宿主不再拥有场景 diff：`AppRuntime` 负责重建帧、将其与上一帧做 diff
-//! 并报告上传计划。这些测试在无 GPU 情况下精确验证该路径。
-//!
-
 use unbound_app::AppRuntime;
 use unbound_math::Vec2;
 use unbound_widgets::diff::SceneDiff;
@@ -52,8 +46,6 @@ fn navigating_rebuilds_and_reports_a_new_scene() {
         .application_mut()
         .shell_mut()
         .navigate(PageId::Telemetry);
-    // 宿主在 reducer 之外做出的变更必须显式宣告，就像窗口外壳对缩放和窗口外框所做的那样。
-    //
     runtime.invalidate();
     let moved = runtime.frame(0.0);
     assert_ne!(moved.diff, SceneDiff::Identical);
@@ -66,9 +58,6 @@ fn zooming_reflows_for_the_smaller_logical_viewport() {
     let _ = runtime.frame(0.0);
     let wide = runtime.application().shell().layout.content.size.x;
 
-    // 放大时物理尺寸除以有效缩放，因此宿主交给运行时一个更小的逻辑视口。
-    // 页面必须按该视口重新布局，而不是保留旧几何并发生溢出。
-    //
     runtime.resize(Vec2::new(640.0, 400.0));
     let _ = runtime.frame(0.0);
     let narrow = runtime.application().shell().layout.content.size.x;
@@ -84,8 +73,6 @@ fn zooming_reflows_for_the_smaller_logical_viewport() {
 fn an_accessibility_click_reaches_the_shell() {
     let mut runtime = runtime();
     let _ = runtime.frame(0.0);
-    // 导航行注册了稳定标识；即使从未发生过指针事件，点击 Telemetry 行也必须触发导航。
-    //
     let node = showcase::target::id(showcase::target::Target::NavPage(
         PageId::Telemetry.index() as u8
     ));
@@ -109,7 +96,6 @@ fn showcase_sidebar_and_component_page_support_middle_mouse_auto_scroll() {
     rt.application_mut().navigate(PageId::Buttons);
     let _ = rt.frame(0.0);
 
-    // 1. 组件页中键自动滚动：按下中键并向下拖拽，页面 content_scroll 推进。
     let page_pt = rt.app().layout.content.center();
     rt.pointer_down(page_pt, PointerButton::Middle);
     assert!(
@@ -130,7 +116,6 @@ fn showcase_sidebar_and_component_page_support_middle_mouse_auto_scroll() {
     );
     assert!(!rt.is_auto_scrolling());
 
-    // 2. 侧边栏（NavigationView）在较矮窗口下溢出时同样支持中键自动滚动。
     let nav_vp = rt.app().nav_layout.menu_viewport_rect;
     assert!(
         rt.app().nav_view.scroll_max > 0.0,
@@ -179,7 +164,6 @@ fn runtime_content_scrollbar_drag_moves_page_smoothly_and_clears_resize_border()
     );
     assert_eq!(rt.app().state.content_scroll, 0.0);
 
-    // 点击在蓝色滑块中轴，跨过 drag_slop 连续向下拖拽。
     let grab = Vec2::new(bar.center().x, bar.origin.y + 12.0);
     rt.pointer_move(grab);
     rt.pointer_down(grab, PointerButton::Left);
@@ -208,7 +192,6 @@ fn runtime_content_scrollbar_drag_moves_page_smoothly_and_clears_resize_border()
     let after_release = rt.app().state.content_scroll;
     assert!(after_release > 50.0);
 
-    // 松手后再移动指针不应继续拖动页面。
     rt.pointer_move(Vec2::new(grab.x, bar.origin.y + 4.0));
     let _ = rt.frame(0.0);
     assert!(
@@ -245,7 +228,6 @@ fn runtime_sidebar_nav_scrollbar_drag_keeps_expanded_and_scrolls() {
         "pressing nav scrollbar thumb must enter nav_view scrollbar drag"
     );
 
-    // 拖拽期间故意横向移出 12px 轨道，验证滚动推进且滚动条维持展开态。
     let dragged = Vec2::new(start.x + 80.0, start.y + 120.0);
     rt.pointer_move(dragged);
     let _ = rt.frame(0.0);

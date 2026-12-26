@@ -1,19 +1,3 @@
-//! Wave-5 shortcut routing and IME composition state machine hardening tests.
-//!
-//! Covers:
-//! 1. Modifier combination normalization (ASCII case folding, self-modifier stripping,
-//!    cross-modifier preservation, and normalized conflict detection).
-//! 2. Deterministic priority arbitration for duplicate/conflicting shortcuts
-//!    (`Press` vs `PressRepeat` mutual exclusion, `Drag` context + direction specificity,
-//!    `Wheel` context priority, and `Keymap` two-chord sequence scope precedence).
-//! 3. Disabled / invisible target filtering across `ShortcutContextStack` and pointer targets.
-//! 4. Auto-repeat boundaries (context liveness mid-hold, non-finite/rollback timestamps,
-//!    competition gating, and spurious repeats after release/clear).
-//! 5. IME composition state machine hardening (empty preedit, idle update/commit/cancel
-//!    idempotency, UTF-8 cursor sanitization, mid-composition focus switch & window blur
-//!    forced cancel/commit cleanup, and integration with `InputRoutingPipeline`).
-//! 6. Double-run determinism verification across the full combined scenario.
-
 use unbound_input::{
     CommandId, CommandMeta, CommandRegistry, ConflictSeverity, DragDirection, ImeCompositionAction,
     ImeCompositionInterruptPolicy, ImeCompositionPhase, ImeCompositionState, ImeInputEvent,
@@ -27,7 +11,6 @@ use unbound_math::Vec2;
 
 #[test]
 fn w5_modifier_combination_normalization_and_conflict_detection() {
-    // 1. ASCII case normalization on InputChord / InputSequence / KeyChord.
     let upper_chord = InputChord::character('P').with_ctrl().with_shift();
     let lower_chord = InputChord::character('p').with_ctrl().with_shift();
     assert_eq!(upper_chord.normalized(), lower_chord);
@@ -36,7 +19,6 @@ fn w5_modifier_combination_normalization_and_conflict_detection() {
         KeyChord::character('s').with_ctrl()
     );
 
-    // 2. Self-referential modifier bit is stripped while cross-modifiers are preserved.
     assert_eq!(
         InputChord::modifier(ModifierKey::Ctrl)
             .with_ctrl()
@@ -51,7 +33,6 @@ fn w5_modifier_combination_normalization_and_conflict_detection() {
         InputChord::modifier(ModifierKey::Shift).with_ctrl()
     );
 
-    // 3. ShortcutEngine matches uppercase press and self-modifier press against normalized bindings.
     let mut engine = ShortcutEngine::<&'static str>::new();
     engine.bind(ShortcutBinding::press(lower_chord, None, "palette.open"));
     engine.bind(ShortcutBinding::press(
@@ -94,7 +75,6 @@ fn w5_modifier_combination_normalization_and_conflict_detection() {
     assert_eq!(m2.len(), 1);
     assert_eq!(m2[0].action, "layout.switch");
 
-    // Multi-step sequence with mixed uppercase/lowercase inputs.
     assert!(
         engine
             .process(
@@ -118,7 +98,6 @@ fn w5_modifier_combination_normalization_and_conflict_detection() {
     assert_eq!(seq_hit.len(), 1);
     assert_eq!(seq_hit[0].action, "shortcuts.open");
 
-    // 4. detect_conflicts catches uppercase and self-modifier duplicates deterministically.
     let registry = CommandRegistry::with_builtin_defaults();
     let existing = registry.resolve_effective_bindings(&KeymapOverrides::new());
     let conflicts = detect_conflicts(
@@ -152,8 +131,6 @@ fn w5_modifier_combination_normalization_and_conflict_detection() {
 
 #[test]
 fn w5_duplicate_and_conflicting_shortcuts_arbitrate_deterministically() {
-    // 1. Press vs PressRepeat mutual exclusion: inner context wins over later-registered global,
-    //    and same-scope later registration wins; never double-fires on one press.
     let mut engine = ShortcutEngine::<&'static str>::new();
     let arrow = InputChord::named("ArrowDown");
     engine.bind(ShortcutBinding::new(
@@ -180,7 +157,6 @@ fn w5_duplicate_and_conflicting_shortcuts_arbitrate_deterministically() {
     assert_eq!(in_list[0].action, "list.down.repeat");
     assert_eq!(in_list[0].phase, TriggerPhase::PressRepeat);
 
-    // Same-scope tie-break: later registration wins between Press and PressRepeat.
     let mut tie_engine = ShortcutEngine::<&'static str>::new();
     let key = InputChord::character('j');
     tie_engine.bind(ShortcutBinding::new(
@@ -202,8 +178,6 @@ fn w5_duplicate_and_conflicting_shortcuts_arbitrate_deterministically() {
     assert_eq!(tie_hit[0].action, "second.press");
     assert_eq!(tie_hit[0].phase, TriggerPhase::Press);
 
-    // 2. Drag specificity & context priority: inner Drag(Right) beats later-registered global Drag(Any),
-    //    and same-scope cardinal Drag(Right) beats Horizontal and Any regardless of registration order.
     let mut drag_engine = ShortcutEngine::<&'static str>::new();
     let right_btn = InputChord::mouse(MouseButton::Right);
     drag_engine.bind(ShortcutBinding::new(
@@ -244,7 +218,6 @@ fn w5_duplicate_and_conflicting_shortcuts_arbitrate_deterministically() {
     assert_eq!(drag_hit[0].action, "canvas.drag.right");
     assert_eq!(drag_hit[0].phase, TriggerPhase::Drag(DragDirection::Right));
 
-    // 3. Wheel priority: inner context Press beats later-registered global Click.
     let mut wheel_engine = ShortcutEngine::<&'static str>::new();
     let wheel_up = InputChord::wheel(WheelDirection::Up).with_ctrl();
     wheel_engine.bind(ShortcutBinding::press(
@@ -269,8 +242,6 @@ fn w5_duplicate_and_conflicting_shortcuts_arbitrate_deterministically() {
     assert_eq!(wheel_hit.len(), 1);
     assert_eq!(wheel_hit[0].action, "canvas.zoom.in");
 
-    // 4. Keymap two-chord sequence: exact context beats later-registered global sequence,
-    //    and matches regardless of ASCII letter case.
     let mut km = Keymap::new();
     let p = KeyChord::character('k').with_ctrl();
     let c = KeyChord::character('s').with_ctrl();
@@ -293,13 +264,10 @@ fn w5_disabled_and_invisible_target_filtering() {
     let mut raw_stack = ShortcutContextStack::new();
     assert!(raw_stack.push_if_interactive("Window", Some(1), true, true));
     assert!(raw_stack.push_if_interactive("Pane", Some(10), true, true));
-    // Disabled target is rejected at push time.
     assert!(!raw_stack.push_if_interactive("TextInput", Some(20), false, true));
-    // Invisible target is rejected at push time.
     assert!(!raw_stack.push_if_interactive("TextInput", Some(21), true, false));
     assert_eq!(raw_stack.context_names(), vec!["Window", "Pane"]);
 
-    // Dynamic filtering when a previously pushed target becomes disabled/invisible.
     raw_stack.push("TextInput", Some(30));
     raw_stack.push("InlineEdit", Some(40));
     let is_interactive = |node: u64| matches!(node, 1 | 10);
@@ -315,14 +283,12 @@ fn w5_disabled_and_invisible_target_filtering() {
         None
     );
 
-    // Pointer target filtering: disabled or invisible TabItem must not attach TAB_ITEM context.
     let disabled_tab = PointerTargetContext::tab_item(99);
     let merged_disabled = filtered.with_pointer_target_if(Some(&disabled_tab), false, true);
     let merged_invisible = filtered.with_pointer_target_if(Some(&disabled_tab), true, false);
     assert_eq!(merged_disabled.context_names(), vec!["Window", "Pane"]);
     assert_eq!(merged_invisible.context_names(), vec!["Window", "Pane"]);
 
-    // End-to-end check: shortcut bound to inner disabled context falls back to outer active context.
     let mut registry = CommandRegistry::new();
     registry.register(
         CommandMeta::new("pane.action", "Pane Action", "Test")
@@ -366,7 +332,6 @@ fn w5_auto_repeat_boundaries_context_liveness_and_timestamp_guards() {
         "list.down",
     ));
 
-    // Initial press in List fires once.
     let p = engine.process(
         ShortcutInputEvent::Press {
             chord: down,
@@ -378,7 +343,6 @@ fn w5_auto_repeat_boundaries_context_liveness_and_timestamp_guards() {
     assert_eq!(p.len(), 1);
     assert_eq!(p[0].action, "list.down");
 
-    // Valid repeat in List fires.
     let r1 = engine.process(
         ShortcutInputEvent::Repeat {
             chord: down,
@@ -389,7 +353,6 @@ fn w5_auto_repeat_boundaries_context_liveness_and_timestamp_guards() {
     );
     assert_eq!(r1.len(), 1);
 
-    // Non-finite timestamp or clock rollback must not fire repeat.
     assert!(
         engine
             .process(
@@ -415,7 +378,6 @@ fn w5_auto_repeat_boundaries_context_liveness_and_timestamp_guards() {
             .is_empty()
     );
 
-    // Context change mid-hold (List dismissed/disabled -> Modal active) blocks out-of-scope repeat.
     assert!(
         engine
             .process(
@@ -429,7 +391,6 @@ fn w5_auto_repeat_boundaries_context_liveness_and_timestamp_guards() {
             .is_empty()
     );
 
-    // PressRepeat competing with Hold must not prematurely fire Repeat before Hold resolves.
     let mut compete_engine = ShortcutEngine::<&'static str>::new();
     let key_a = InputChord::character('a').with_ctrl();
     compete_engine.bind(ShortcutBinding::new(
@@ -489,7 +450,6 @@ fn w5_ime_composition_state_machine_boundaries_and_routing_integration() {
     stack.push("Window", Some(1));
     stack.push("TextInput", Some(100));
 
-    // 1. Idle idempotency: Cancel / empty Preedit / empty Commit / Disabled / Blur are all Noop.
     assert_eq!(ime.phase(), ImeCompositionPhase::Idle);
     assert_eq!(ime.apply(ImeInputEvent::Cancel), ImeCompositionAction::Noop);
     assert_eq!(
@@ -505,7 +465,6 @@ fn w5_ime_composition_state_machine_boundaries_and_routing_integration() {
     );
     assert!(!ime.is_preedit_active());
 
-    // 2. Focus on TextInput(100), start composition, update preedit with malformed UTF-8 offsets.
     assert_eq!(
         ime.apply(ImeInputEvent::FocusChanged {
             new_target: Some(100),
@@ -517,12 +476,11 @@ fn w5_ime_composition_state_machine_boundaries_and_routing_integration() {
         ime.apply(ImeInputEvent::Start),
         ImeCompositionAction::Started { target: Some(100) }
     );
-    // Redundant Start while composing is idempotent.
     assert_eq!(ime.apply(ImeInputEvent::Start), ImeCompositionAction::Noop);
 
     let preedit_action = ime.apply(ImeInputEvent::Preedit {
         text: "\u{4E2D}\u{6587}\u{8F93}\u{5165}".to_owned(),
-        cursor: Some((10, 2)), // reversed + mid-codepoint bytes
+        cursor: Some((10, 2)),
     });
     assert!(matches!(
         preedit_action,
@@ -538,7 +496,6 @@ fn w5_ime_composition_state_machine_boundaries_and_routing_integration() {
     assert!(sanitized.text.is_char_boundary(end));
     assert!(ime.is_preedit_active());
 
-    // Verify routing pipeline and text isolation honor active IME preedit.
     let active_snap = InputRoutingSnapshot {
         ime_preedit_active: ime.is_preedit_active(),
         text_input_focused: true,
@@ -561,7 +518,6 @@ fn w5_ime_composition_state_machine_boundaries_and_routing_integration() {
     });
     assert!(!wheel_during_ime.allows_stage(WheelRoutingStage::ShortcutMatch));
 
-    // Same-target focus refresh does not disturb active composition.
     assert_eq!(
         ime.apply(ImeInputEvent::FocusChanged {
             new_target: Some(100),
@@ -571,7 +527,6 @@ fn w5_ime_composition_state_machine_boundaries_and_routing_integration() {
     );
     assert!(ime.is_preedit_active());
 
-    // 3. Empty preedit exits composition cleanly without dirty state.
     assert_eq!(
         ime.apply(ImeInputEvent::Preedit {
             text: String::new(),
@@ -587,7 +542,6 @@ fn w5_ime_composition_state_machine_boundaries_and_routing_integration() {
     assert!(!ime.is_preedit_active());
     assert!(ime.preedit().is_none());
 
-    // Routing immediately resumes normal stages after composition clears.
     let cleared_snap = InputRoutingSnapshot {
         ime_preedit_active: ime.is_preedit_active(),
         text_input_focused: true,
@@ -600,7 +554,6 @@ fn w5_ime_composition_state_machine_boundaries_and_routing_integration() {
         InputRoutingStage::ShortcutScope
     );
 
-    // 4. Mid-composition focus switch to PasswordBox (ime_allowed = false) forces Cancel cleanup.
     ime.apply(ImeInputEvent::Preedit {
         text: "secret_draft".to_owned(),
         cursor: Some((0, 12)),
@@ -619,7 +572,6 @@ fn w5_ime_composition_state_machine_boundaries_and_routing_integration() {
     assert!(!ime.is_composing());
     assert!(!ime.is_preedit_active());
     assert_eq!(ime.active_target(), Some(200));
-    // PasswordBox rejects subsequent IME preedit/start.
     assert_eq!(ime.apply(ImeInputEvent::Start), ImeCompositionAction::Noop);
     assert_eq!(
         ime.apply(ImeInputEvent::Preedit {
@@ -629,8 +581,6 @@ fn w5_ime_composition_state_machine_boundaries_and_routing_integration() {
         ImeCompositionAction::Noop
     );
 
-    // 5. CommitPreedit policy: window blur force-commits non-empty preedit, and bare Start
-    //    force-cancels instead of emitting an empty commit.
     ime.set_interrupt_policy(ImeCompositionInterruptPolicy::CommitPreedit);
     ime.apply(ImeInputEvent::FocusChanged {
         new_target: Some(100),
@@ -651,7 +601,6 @@ fn w5_ime_composition_state_machine_boundaries_and_routing_integration() {
     assert!(!ime.is_composing());
     assert!(ime.preedit().is_none());
 
-    // Re-activate window, enter bare Start (empty preedit), then blur -> Cancelled (never empty commit).
     ime.apply(ImeInputEvent::WindowFocusChanged { active: true });
     assert_eq!(
         ime.apply(ImeInputEvent::Start),

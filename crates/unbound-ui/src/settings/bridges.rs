@@ -1,8 +1,3 @@
-//! 四大零重依赖运行时 Bridge 的确定性纯内存伪后端（InMemory Fake Backends）。
-//!
-//! 供无头单元测试、CI 回归验证与未来展厅沙箱（Showcase Sandbox）直接使用，
-//! 零磁盘 I/O、零子进程、零网络端口占用，且支持单调递增 `poll_revision()` 模拟后台异步变更。
-
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,7 +9,6 @@ use unbound_settings::{
 };
 use unbound_settings_core::{DiagnosticsSection, McpSection, McpTransportMode};
 
-/// 快捷键 Bridge 纯内存确定性伪后端。
 #[derive(Debug)]
 pub struct InMemoryShortcutsBridge {
     inner: Mutex<InMemoryShortcutsInner>,
@@ -35,7 +29,6 @@ impl Default for InMemoryShortcutsBridge {
 }
 
 impl InMemoryShortcutsBridge {
-    /// 创建带标准桌面默认命令与键位集合的内存伪后端。
     #[must_use]
     pub fn new() -> Self {
         let entries = vec![
@@ -90,7 +83,6 @@ impl InMemoryShortcutsBridge {
         }
     }
 
-    /// 主动触发一次外部修订号自增（用于测试后台轮询与 `WakeHandle::wake()` 闭环）。
     pub fn bump_revision(&self) -> u64 {
         self.revision.fetch_add(1, Ordering::AcqRel) + 1
     }
@@ -247,7 +239,6 @@ impl ShortcutsBridge for InMemoryShortcutsBridge {
     }
 }
 
-/// 诊断与性能 Bridge 纯内存确定性伪后端。
 #[derive(Debug)]
 pub struct InMemoryDiagnosticsBridge {
     inner: Mutex<InMemoryDiagnosticsInner>,
@@ -270,7 +261,6 @@ impl Default for InMemoryDiagnosticsBridge {
 }
 
 impl InMemoryDiagnosticsBridge {
-    /// 创建默认健康的内存诊断伪后端。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -285,12 +275,10 @@ impl InMemoryDiagnosticsBridge {
         }
     }
 
-    /// 主动触发一次外部修订号自增（用于测试后台轮询与 `WakeHandle::wake()` 闭环）。
     pub fn bump_revision(&self) -> u64 {
         self.revision.fetch_add(1, Ordering::AcqRel) + 1
     }
 
-    /// 模拟后台性能门禁指标更新并递增修订号（用于测试轮询唤醒）。
     pub fn set_performance_health(
         &self,
         health: PerformanceHealthStatus,
@@ -307,7 +295,6 @@ impl InMemoryDiagnosticsBridge {
         self.revision.fetch_add(1, Ordering::AcqRel);
     }
 
-    /// 查询最近一次应用的诊断配置。
     #[must_use]
     pub fn last_config(&self) -> DiagnosticsSection {
         self.inner
@@ -317,7 +304,6 @@ impl InMemoryDiagnosticsBridge {
             .clone()
     }
 
-    /// 查询打开日志目录、打开 DevTools 与导出诊断包的调用计数。
     #[must_use]
     pub fn action_counts(&self) -> (u32, u32, u32) {
         let guard = self
@@ -385,7 +371,6 @@ impl DiagnosticsBridge for InMemoryDiagnosticsBridge {
     }
 }
 
-/// MCP 服务 Bridge 纯内存确定性伪后端。
 #[derive(Debug)]
 pub struct InMemoryMcpSettingsBridge {
     inner: Mutex<InMemoryMcpInner>,
@@ -406,7 +391,6 @@ impl Default for InMemoryMcpSettingsBridge {
 }
 
 impl InMemoryMcpSettingsBridge {
-    /// 创建默认停止态的 MCP 内存伪后端。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -425,12 +409,10 @@ impl InMemoryMcpSettingsBridge {
         }
     }
 
-    /// 主动触发一次外部修订号自增（用于测试后台轮询与 `WakeHandle::wake()` 闭环）。
     pub fn bump_revision(&self) -> u64 {
         self.revision.fetch_add(1, Ordering::AcqRel) + 1
     }
 
-    /// 模拟活跃 MCP 客户端会话数变化并递增修订号（用于测试轮询唤醒）。
     pub fn set_active_sessions(&self, count: u32) {
         let mut guard = self
             .inner
@@ -440,7 +422,6 @@ impl InMemoryMcpSettingsBridge {
         self.revision.fetch_add(1, Ordering::AcqRel);
     }
 
-    /// 查询最近一次热更新的 [`McpSection`]。
     #[must_use]
     pub fn last_config(&self) -> McpSection {
         self.inner
@@ -498,7 +479,6 @@ impl McpSettingsBridge for InMemoryMcpSettingsBridge {
     }
 }
 
-/// 系统集成与权限 Bridge 纯内存确定性伪后端。
 #[derive(Debug)]
 pub struct InMemorySystemIntegrationBridge {
     inner: Mutex<InMemorySystemIntegrationInner>,
@@ -522,7 +502,6 @@ impl Default for InMemorySystemIntegrationBridge {
 }
 
 impl InMemorySystemIntegrationBridge {
-    /// 创建带标准通用应用能力权限列表的内存伪后端。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -560,12 +539,10 @@ impl InMemorySystemIntegrationBridge {
         }
     }
 
-    /// 主动触发一次外部修订号自增（用于测试后台轮询与唤醒闭环）。
     pub fn bump_revision(&self) -> u64 {
         self.revision.fetch_add(1, Ordering::AcqRel) + 1
     }
 
-    /// 查询重开欢迎页触发次数。
     #[must_use]
     pub fn welcome_reopened_calls(&self) -> u32 {
         self.inner
@@ -574,7 +551,6 @@ impl InMemorySystemIntegrationBridge {
             .welcome_reopened_calls
     }
 
-    /// 查询最近同步的开机自启与静默托盘状态。
     #[must_use]
     pub fn startup_flags(&self) -> (bool, bool) {
         let guard = self
@@ -584,7 +560,6 @@ impl InMemorySystemIntegrationBridge {
         (guard.launch_at_login, guard.start_minimized)
     }
 
-    /// 查询最近同步的通用隐私开关状态。
     #[must_use]
     pub fn privacy_flags(&self) -> (bool, bool) {
         let guard = self
@@ -721,7 +696,6 @@ mod tests {
                 Arc::clone(&sys_int) as Arc<dyn unbound_settings::SystemIntegrationBridge>
             );
 
-        // 四个条件模块注入 Bridge 后均已激活且载入快照。
         assert!(controller.view_state().shortcuts_runtime.enabled);
         assert!(!controller.view_state().shortcuts_runtime.entries.is_empty());
         assert!(controller.view_state().diagnostics_runtime.enabled);
@@ -735,7 +709,6 @@ mod tests {
                 .is_empty()
         );
 
-        // 1. 事件解码与路由闭环：KIND_NAV_MODULE 点击解码并切换 active_module。
         let mcp_idx = controller
             .registry()
             .modules()
@@ -757,7 +730,6 @@ mod tests {
             SettingsModuleId::Builtin(BuiltinSettingsModule::Mcp)
         );
 
-        // 2. 四大 Bridge 业务动作贯通。
         controller.handle_settings_event(
             &SettingsEvent::ShortcutsExportMarkdownRequested,
             WriteUrgency::Discrete,
@@ -797,7 +769,6 @@ mod tests {
             token_before
         );
 
-        // MCP 远程暴露需经二次确认，确认后同步至 McpSettingsBridge。
         controller.handle_settings_event(
             &SettingsEvent::McpEnableRemoteExposureRequested,
             WriteUrgency::Discrete,
@@ -832,7 +803,6 @@ mod tests {
                 .any(|p| p.id == "notifications.send" && !p.granted)
         );
 
-        // 3. AppContext 热联动（主题 + 单击防误触冷却）。
         controller.handle_settings_event(
             &SettingsEvent::ThemeChanged(ThemePreference::Dark),
             WriteUrgency::Discrete,
@@ -849,7 +819,6 @@ mod tests {
         controller.apply_to_context(&mut app_ctx, false, None);
         assert_eq!(app_ctx.single_click_cooldown_ms(), 85);
 
-        // 4. Bridge 外部修订号变化 -> poll_bridges() 刷新快照并触发 WakeHandle::wake()。
         assert!(!controller.poll_bridges());
         let wakes_before = wake_hits.load(Ordering::SeqCst);
         shortcuts.bump_revision();
@@ -860,7 +829,6 @@ mod tests {
         assert!(wake_hits.load(Ordering::SeqCst) > wakes_before);
         assert!(!controller.poll_bridges());
 
-        // 5. 立即冲刷落盘验证。
         assert!(controller.flush().is_ok());
     }
 }

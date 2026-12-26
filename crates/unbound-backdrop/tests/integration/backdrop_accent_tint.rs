@@ -1,9 +1,3 @@
-//! 亚克力自定义色调子档的独立门槛与独立通道。
-//!
-//! 这一档不使用 `DWMWA_SYSTEMBACKDROP_TYPE`：它的可用性由专属的
-//! `accent_policy_export` 能力字段决定，系统请求通过 `BackdropPlan::accent_tint`
-//! 表达。这里从公开 API 侧锁定这两点，避免实现细节回归。
-
 use unbound_backdrop::{
     ACCENT_POLICY_ACRYLIC_MIN_BUILD, BackdropCapabilities, BackdropInputs, BackdropPlan,
     BackdropSelection, BackdropSource, DEFAULT_ACRYLIC_TINT_ARGB, DwmMaterial, MaterialKind,
@@ -39,7 +33,6 @@ fn inputs(selection: BackdropSelection, build: u32, accent_policy_export: bool) 
 
 #[test]
 fn the_tier_gate_is_independent_from_the_system_material_gate() {
-    // 构建号够、预乘合成够，但导出解析不到：只有这一档不可用。
     let no_export = caps(22621, false);
     assert!(
         !native_available(MaterialKind::AcrylicTint, &no_export),
@@ -58,7 +51,6 @@ fn the_tier_gate_is_independent_from_the_system_material_gate() {
         ),
         "an explicit native choice must be disabled without the channel"
     );
-    // 同一台机器上，其它材质的原生通道完全不受影响。
     for material in [
         MaterialKind::FollowSystem,
         MaterialKind::Mica,
@@ -71,7 +63,6 @@ fn the_tier_gate_is_independent_from_the_system_material_gate() {
         );
     }
 
-    // 导出可用：这一档在 17134 就能用，不需要等到云母的 22621。
     let on_old_build = caps(ACCENT_POLICY_ACRYLIC_MIN_BUILD, true);
     assert!(
         native_available(MaterialKind::AcrylicTint, &on_old_build),
@@ -122,7 +113,6 @@ fn the_plan_uses_a_separate_accent_channel() {
         "the root background must be transparent under the accent material"
     );
 
-    // 其它材质仍然走 DWM 通道，且绝不携带色调。
     let mica = BackdropPlan::derive(inputs(
         BackdropSelection::new(MaterialKind::Mica, BackdropSource::Native),
         26100,
@@ -132,7 +122,6 @@ fn the_plan_uses_a_separate_accent_channel() {
     assert_eq!(mica.accent_tint, None);
     assert_eq!(mica.clear_alpha, 0.0);
 
-    // 通道不可用时计划降级，不会悄悄改走 DWM 亚克力。
     let degraded = BackdropPlan::derive(inputs(
         BackdropSelection::new(MaterialKind::AcrylicTint, BackdropSource::Native),
         26100,
@@ -148,7 +137,6 @@ fn the_plan_uses_a_separate_accent_channel() {
 
 #[test]
 fn the_illegal_combination_rule_matches_acrylic() {
-    // 没有自绘变体：显式自绘必须回退到原生，而不是造一份假的色调亚克力。
     let combination = resolve_combination(
         BackdropSelection::new(MaterialKind::AcrylicTint, BackdropSource::SelfDrawn),
         &caps(26100, true),

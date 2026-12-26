@@ -1,32 +1,8 @@
-//! 量化验收红线的 CPU 侧测量。
-//!
-//! 验收表中的每个数字都是一项*预算*，只有实际测量它才有意义。
-//! 本 crate 针对六项 CPU 常驻 KPI 完成该测量：
-//!
-//!
-//! | KPI | 预算 |
-//! | --- | --- |
-//! | 松散四叉树视口裁剪（100 万实体） | ≤ 150 µs |
-//! | 单次命中测试 | ≤ 5 µs |
-//! | 视口智能吸附 | ≤ 50 µs |
-//! | 单次 `RelayoutBoundary` 求解（10 万节点） | ≤ 200 µs |
-//! | 无头验证（1 万节点） | ≤ 1 000 µs |
-//! | 主题 LUT 重建（1 024 tokens） | ≤ 50 µs |
-//!
-//! GPU 侧条目（渲染耗时、MDI 绘制调用、PCIe 上传）在 `unbound-gpu` 的设备测试中
-//! 借助真实 `VkDevice` 进行断言。
-//!
-//! 测量取多次运行的**中位数**，该统计量能在嘈杂的共享机器上保持稳定。
-//! debug 构建约比 release 慢一个数量级，因此测试框架会缩放预算，
-//! 避免在 CI 中静默失败。
-//!
-
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use std::fmt::{self, Write as _};
 use std::time::Instant;
 
-/// 单次测量允许的最大采样次数上限，防止异常调用方触发无界内存分配。
 const MAX_MEASURE_RUNS: usize = 10_000;
 
 use unbound_canvas::{LooseQuadtree, SnapConfig, Snapper};
@@ -35,33 +11,16 @@ use unbound_input::{CursorKind, HitLayer, HitRegion, pick};
 use unbound_math::{Rect, Vec2};
 use unbound_world::UiWorld;
 
-/// 单项实测 KPI。
 #[derive(Clone, Debug)]
 pub struct Measurement {
     pub name: &'static str,
-    /// 文档要求的目标上限（微秒）。
     pub budget_us: f64,
-    /// [`Self::samples`] 的聚合结果（微秒）。
-    ///
-    /// 本 crate 中的每项 KPI 均报告样本的**中位数**，因此表中数字始终是
-    /// 文档规定的统计量——既非最快一次，也非单次样本，更绝非硬编码字面量。
-    ///
     pub observed_us: f64,
-    /// 用于计算聚合值的原始耗时样本。
-    ///
-    /// 保留原始样本使测量可审计：审阅者可根据样本重新计算 [`Self::observed_us`]，
-    /// 确认其确为中位数而非看似合理的常量。
-    ///
     pub samples: Vec<f64>,
-    /// 额外上下文：测量的规模尺度。
     pub detail: String,
 }
 
 impl Measurement {
-    /// 观测值满足（缩放后）预算时为 true。
-    ///
-    /// 非有限值（`NaN` / `±Inf`）或负预算/负容忍度/负观测值一律视为不通过，
-    /// 避免脏数据或溢出阈值导致测试空过。
     #[must_use]
     pub fn passes(&self, tolerance: f64) -> bool {
         if !self.observed_us.is_finite()
@@ -78,16 +37,13 @@ impl Measurement {
     }
 }
 
-/// 单轮运行的全部测量结果。
 #[derive(Clone, Debug, Default)]
 pub struct Report {
     pub rows: Vec<Measurement>,
-    /// 应用于每一行的预算倍率（release 为 1.0，debug 更高）。
     pub tolerance: f64,
 }
 
 impl Report {
-    /// 超出预算的行。
     #[must_use]
     pub fn failures(&self) -> Vec<&Measurement> {
         self.rows
@@ -103,7 +59,6 @@ impl Report {
             && self.rows.iter().all(|row| row.passes(self.tolerance))
     }
 
-    /// Markdown 表格，可直接粘贴至状态报告。
     #[must_use]
     pub fn to_markdown(&self) -> String {
         let mut out = String::with_capacity(72 + self.rows.len() * 64);
@@ -127,7 +82,6 @@ impl Report {
         out
     }
 
-    /// 供终端输出的每行单行摘要。
     #[must_use]
     pub fn to_text(&self) -> String {
         let mut out = String::with_capacity(self.rows.len() * 96);
@@ -151,7 +105,6 @@ impl Report {
     }
 }
 
-/// 零分配微秒/毫秒格式化器，安全处理非有限浮点值。
 struct DisplayUs(f64);
 
 impl fmt::Display for DisplayUs {
@@ -177,7 +130,6 @@ impl fmt::Display for DisplayUs {
     }
 }
 
-/// Write a finite floating-point value and unit into a small stack buffer without heap allocation.
 fn fmt_scaled_to_buf<'a>(buf: &'a mut [u8; 32], value: f64, unit: &str) -> &'a str {
     struct StackWriter<'b> {
         buf: &'b mut [u8],
@@ -203,10 +155,6 @@ fn fmt_scaled_to_buf<'a>(buf: &'a mut [u8; 32], value: f64, unit: &str) -> &'a s
     std::str::from_utf8(&buf[..len]).unwrap_or("0.0µs")
 }
 
-/// 样本集合的中位数。
-///
-/// 中位数能在嘈杂的共享机器上保持稳健：它既能忽略单次运行的离群值，
-/// 又不会像平均值那样掩盖性能退化。空集合或全为非有限样本时返回 `NaN` 而非 panic。
 #[cfg(test)]
 fn median(samples: &[f64]) -> f64 {
     let mut finite: Vec<f64> = samples.iter().copied().filter(|v| v.is_finite()).collect();
@@ -218,7 +166,6 @@ fn median(samples: &[f64]) -> f64 {
     *median_val
 }
 
-/// 从已按 `f64::total_cmp` 升序排列的有限样本切片直接读取上中位数。
 fn median_sorted(sorted: &[f64]) -> f64 {
     if sorted.is_empty() {
         return f64::NAN;
@@ -226,10 +173,6 @@ fn median_sorted(sorted: &[f64]) -> f64 {
     sorted[sorted.len() / 2]
 }
 
-/// 运行 `f` 共 `runs` 次，报告中位数及已排序的原始样本。
-///
-/// 采样次数受 [`MAX_MEASURE_RUNS`] 约束以防止无界内存分配；`runs == 0` 时
-/// 返回 `(f64::NAN, Vec::new())` 而非 panic。仅原地排序一次，避免重复分配与二次排序。
 fn measure(runs: usize, mut f: impl FnMut(usize)) -> (f64, Vec<f64>) {
     let capped = runs.min(MAX_MEASURE_RUNS);
     if capped == 0 {
@@ -249,7 +192,6 @@ fn measure(runs: usize, mut f: impl FnMut(usize)) -> (f64, Vec<f64>) {
     (observed, samples)
 }
 
-/// 运行全部 CPU KPI。
 #[must_use]
 pub fn measure_all() -> Report {
     let tolerance = if cfg!(debug_assertions) { 25.0 } else { 1.0 };
@@ -267,14 +209,12 @@ pub fn measure_all() -> Report {
     report
 }
 
-/// 100 万实体，单次 1920×1080 视口查询。
 #[must_use]
 pub fn cull() -> Measurement {
     const ENTITIES: u32 = 1_000_000;
     const WORLD: f32 = 1_048_576.0;
     let mut tree = LooseQuadtree::new(WORLD);
     for i in 0..ENTITIES {
-        // 在 262 kpx 方形区域内确定性伪随机分布。
         let x = ((u64::from(i) * 7919) % 262_144) as f32 - 131_072.0;
         let y = ((u64::from(i) * 104_729) % 262_144) as f32 - 131_072.0;
         tree.insert(i, Rect::new(x, y, 16.0, 16.0), 0);
@@ -293,7 +233,6 @@ pub fn cull() -> Measurement {
     }
 }
 
-/// 100 万实体，单次 3840×2160（4K UHD）视口查询。
 #[must_use]
 pub fn cull_4k() -> Measurement {
     const ENTITIES: u32 = 1_000_000;
@@ -318,10 +257,8 @@ pub fn cull_4k() -> Measurement {
     }
 }
 
-/// 在真实覆盖层栈上执行单次拾取。
 #[must_use]
 pub fn hit_test() -> Measurement {
-    // 512 张重叠卡片，外加工具栏与位于 portal 层的对话框。
     let mut regions = Vec::with_capacity(600);
     for i in 0..512u64 {
         let x = (i % 32) as f32 * 40.0;
@@ -341,10 +278,6 @@ pub fn hit_test() -> Measurement {
     let (observed, samples) = measure(200, |_| {
         let hit = pick(&regions, point);
         debug_assert!(hit.is_some());
-        // `black_box` 确保在 release 构建中保留该调用：`pick` 是纯函数，
-        // 若不使用其结果，优化器会直接删除整个调用——导致 KPI 什么也没测到。
-        //
-        //
         std::hint::black_box(hit);
     });
     Measurement {
@@ -356,7 +289,6 @@ pub fn hit_test() -> Measurement {
     }
 }
 
-/// 针对密集视口的单次吸附求解。
 #[must_use]
 pub fn snap() -> Measurement {
     let mut tree = LooseQuadtree::new(65_536.0);
@@ -381,7 +313,6 @@ pub fn snap() -> Measurement {
     }
 }
 
-/// 1 000 行列表中的单次 `RelayoutBoundary` 求解。
 #[must_use]
 pub fn layout_boundary() -> Measurement {
     use unbound_abi::desc::RawNodeDesc;
@@ -420,10 +351,6 @@ pub fn layout_boundary() -> Measurement {
     engine.solve(&mut world, root, Vec2::new(1200.0, 4000.0));
     let nodes = engine.node_count();
     let target = rows[500];
-    // 引擎会报告边界求解实际触及的节点数。
-    // 读回该值正是关键所在：若报告里硬编码“9”，即便边界扩大或引擎重算整棵树
-    // 它也会依然为真；审阅者信任的是引擎实时返回的真实数字。
-    //
     let mut visited = 0u32;
     let (observed, samples) = measure(50, |_| {
         let stats = engine.solve_boundaries(&mut world, &[target], Vec2::new(1200.0, 4000.0));
@@ -438,7 +365,6 @@ pub fn layout_boundary() -> Measurement {
     }
 }
 
-/// 10 001 节点帧的无头验证。
 #[must_use]
 pub fn headless_verification() -> Measurement {
     let mut builder = FrameBuilder::new(Rect::new(0.0, 0.0, 4000.0, 4000.0));
@@ -471,10 +397,6 @@ pub fn headless_verification() -> Measurement {
     }
     builder.close();
     let frame = builder.build();
-    // 测试框架返回*它自己*测得的耗时，因此该数字确实来自验证自身——
-    // 但它只是单次样本，而共享机器上的单次样本完全取决于调度器。
-    // 与本 crate 其他 KPI 一样，对多次运行取中位数。
-    //
     let (observed, samples) = measure(20, |_| {
         let report = Harness::assert_clean(&frame);
         std::hint::black_box(report.nodes);
@@ -488,18 +410,12 @@ pub fn headless_verification() -> Measurement {
     }
 }
 
-/// 重建 512 项颜色 token LUT。
-///
-/// *整个*切换过程的预算为 0.05 ms，包含重建查找表；
-/// 上传本身仅为一次 4 KiB 写入。
 #[must_use]
 pub fn theme_lut() -> Measurement {
     use unbound_theme::{ThemeKind, ThemeState};
 
     let mut state = ThemeState::default();
     let mut bytes = 0u32;
-    // 每轮切换到*不同*主题，确保每次测量都是真实重建，
-    // 而非重复命中已预热的表。
     let kinds = [
         ThemeKind::Dark,
         ThemeKind::Light,
@@ -510,7 +426,6 @@ pub fn theme_lut() -> Measurement {
     ];
     let (observed, samples) = measure(kinds.len(), |run| {
         let outcome = state.switch(kinds[run]);
-        // 读取查找表以防止工作被编译器优化消除。
         std::hint::black_box(state.lut().bytes());
         bytes = outcome.bytes_uploaded;
     });
@@ -566,8 +481,6 @@ mod tests {
 
     #[test]
     fn measurements_are_not_vacuous() {
-        // 每次测量都必须真正执行工作：零节点裁剪或空帧会因错误原因通过预算。
-        //
         let cull = cull();
         assert!(cull.detail.contains("1000000 entities"));
         let snap = snap();
@@ -580,9 +493,6 @@ mod tests {
         assert!(hit.detail.contains("regions"));
     }
 
-    /// 每个报告数字都必须是真实样本的聚合结果，以便审阅者重新计算。
-    /// 这正是为了排除仅*看似*测量结果的字面量。
-    ///
     #[test]
     fn every_measurement_reports_the_median_of_its_own_samples() {
         for row in measure_all().rows {
@@ -603,8 +513,6 @@ mod tests {
         }
     }
 
-    /// 报告的节点数必须来自帧本身，而非凑巧与今天相符的字面量。
-    ///
     #[test]
     fn the_headless_kpi_reports_the_frames_real_node_count() {
         let measurement = headless_verification();
@@ -613,12 +521,9 @@ mod tests {
             "unexpected detail: {}",
             measurement.detail
         );
-        // 该帧确实包含 10 001 个节点：1 个根节点加上 5 000 对子节点。
         assert_eq!(measurement.detail, "10001 nodes");
     }
 
-    /// 布局 KPI 曾硬编码打印“9 re-solved”。该数字必须来自引擎自身的统计信息。
-    ///
     #[test]
     fn the_layout_kpi_reports_the_number_of_nodes_the_engine_re_solved() {
         let measurement = layout_boundary();
@@ -639,8 +544,6 @@ mod tests {
         );
     }
 
-    /// 主题 KPI 曾报告三次切换中的*最快*一次。中位数才是诚实的数字，
-    /// 且预算必须对中位数成立。
     #[test]
     fn the_theme_kpi_is_not_the_best_of_several_runs() {
         let measurement = theme_lut();
@@ -737,7 +640,6 @@ mod tests {
 
     #[test]
     fn report_passed_and_display_handle_extreme_and_negative_values() {
-        // Empty reports must still reject invalid tolerance values.
         assert!(
             !(Report {
                 rows: Vec::new(),
@@ -767,7 +669,6 @@ mod tests {
             .passed()
         );
 
-        // Negative millisecond values scale consistently and huge finite values never corrupt UTF-8.
         assert_eq!(format!("{}", DisplayUs(-2500.0)), "-2.5ms");
         let huge = format!("{}", DisplayUs(1e30));
         assert!(huge.ends_with("ms"), "unexpected huge format: {huge}");

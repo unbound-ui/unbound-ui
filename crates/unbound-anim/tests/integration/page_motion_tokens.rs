@@ -1,11 +1,8 @@
-//! Win11 页面转场与展开器动效令牌（`MotionToken` / `MotionPolicy`）的契约与边界测试。
-
 use unbound_anim::{
     DurationToken, EasingToken, MAX_SPEED_SCALE, MIN_SPEED_SCALE, MotionCategory, MotionPolicy,
     MotionToken,
 };
 
-/// 全部新增的 Win11 页面与展开器语义动效令牌及其规范期望（毫秒、秒、缓动档位）。
 const WIN11_MOTION_CASES: [(MotionToken, DurationToken, u32, f32, EasingToken); 4] = [
     (
         MotionToken::PageSlide,
@@ -87,7 +84,6 @@ fn reduced_motion_snaps_page_and_expander_tokens_to_zero_duration() {
             token.effective_secs(reduced_slow).abs() < f32::EPSILON,
             "{token:?} must collapse to 0.0s under reduced_motion regardless of speed_scale"
         );
-        // 显式声明 essential 时仍允许保留非空间淡变时长。
         assert!(
             (reduced.effective_duration_for_with_essential(token.category(), duration, true)
                 - expected_secs)
@@ -96,7 +92,6 @@ fn reduced_motion_snaps_page_and_expander_tokens_to_zero_duration() {
             "{token:?} essential duration must be preserved under reduced_motion"
         );
 
-        // Tween 在 reduced_motion 下一步瞬切至目标值且返回 false。
         let mut tween = token.tween(0.0, 100.0);
         let still_running = tween.step(0.016, reduced);
         assert!(
@@ -124,7 +119,6 @@ fn speed_scale_scales_durations_and_clamps_boundaries_and_non_finite_inputs() {
         );
     }
 
-    // 下界钳制：负值、零值与低于 MIN_SPEED_SCALE 均钳制到 MIN_SPEED_SCALE。
     for low in [-10.0_f32, -0.1, 0.0, 0.001, MIN_SPEED_SCALE * 0.5] {
         let policy = MotionPolicy::new(false, low);
         assert!(
@@ -138,7 +132,6 @@ fn speed_scale_scales_durations_and_clamps_boundaries_and_non_finite_inputs() {
         );
     }
 
-    // 上界钳制：超过 MAX_SPEED_SCALE 均钳制到 MAX_SPEED_SCALE。
     for high in [MAX_SPEED_SCALE + 0.1, 5.0, 100.0] {
         let policy = MotionPolicy::new(false, high);
         assert!(
@@ -147,7 +140,6 @@ fn speed_scale_scales_durations_and_clamps_boundaries_and_non_finite_inputs() {
         );
     }
 
-    // 非有限值（NaN / ±Inf）安全回退为 1.0，不污染时长与步长计算。
     for non_finite in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let policy = MotionPolicy::new(false, non_finite);
         assert!(
@@ -166,7 +158,6 @@ fn speed_scale_scales_durations_and_clamps_boundaries_and_non_finite_inputs() {
         );
     }
 
-    // 异常 dt（零、负值、非有限）在 effective_dt_for 下必须安全归零。
     let normal = MotionPolicy::normal();
     for bad_dt in [0.0_f32, -0.016, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         for category in MotionCategory::ALL {

@@ -1,11 +1,3 @@
-//! 模态确认对话框（AlertDialog）。
-//!
-//! AlertDialog 是具有固定三段式结构的 [`crate::modal::ModalDesc`]：
-//! 图标与标题、正文消息、以及恰好包含两个操作的底部栏。这种固定结构使组件
-//! 能够为调用方做出*安全*的默认选择：危险操作对话框会将初始键盘焦点放在
-//! **取消**按钮上，防止误按 `Enter` 导致意外删除。
-//!
-//! 对话框会像通用模态框一样将遮罩层与卡片分开发射，因为两者都需要注册为命中区域。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -21,33 +13,22 @@ use crate::primitive::{instance, surface};
 use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceOverride, SurfaceStyle};
 use crate::{ControlState, WidgetOutput};
 
-/// 对话框内容区内边距。对齐 WinUI `ContentDialogPadding = 24`。
 pub const DIALOG_PADDING: f32 = 24.0;
-/// 底部栏高度。
 pub const DIALOG_FOOTER: f32 = 56.0;
-/// 操作按钮高度。
 pub const DIALOG_BUTTON_HEIGHT: f32 = 32.0;
-/// 严重级别图标直径。
 pub const DIALOG_ICON: f32 = 22.0;
-/// 默认圆角半径。对齐 WinUI `OverlayCornerRadius = 8`（ContentDialog 的 CornerRadius）。
 pub const DIALOG_RADIUS: f32 = 8.0;
-/// 对话框海拔阴影模糊半径。对齐 WinUI 3 `DialogElevation`（40px 解析阴影）。
 pub const DIALOG_SHADOW: f32 = OverlayElevationTier::Modal.shadow_radius();
-/// 对话框外描边厚度。对齐 WinUI 3 `SurfaceStroke`（1px 微描边）。
 pub const DIALOG_BORDER_WIDTH: f32 = 1.0;
 
-/// 确认操作的强调级别。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ConfirmTone {
-    /// 中性、可逆的操作。
     #[default]
     Primary,
-    /// 危险操作：显示为红色，且取消按钮获得初始焦点。
     Destructive,
 }
 
 impl ConfirmTone {
-    /// 确认按钮填充色。
     #[must_use]
     pub fn fill(self) -> Token {
         match self {
@@ -56,7 +37,6 @@ impl ConfirmTone {
         }
     }
 
-    /// 警告图标使用的强调色。
     #[must_use]
     pub fn accent(self) -> Token {
         match self {
@@ -66,69 +46,44 @@ impl ConfirmTone {
     }
 }
 
-/// 哪个底部操作按钮持有键盘焦点。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AlertFocus {
-    /// 安全操作（取消）。
     Cancel,
-    /// 提交操作（确认）。
     #[default]
     Confirm,
 }
 
-/// 对话框处理的按键。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlertDialogKey {
-    /// 取消并关闭。
     Escape,
-    /// 提交并关闭。
     Enter,
-    /// 将焦点移至另一个操作。
     Tab,
-    /// 反向移动焦点。
     ShiftTab,
 }
 
-/// 按键处理结果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlertDialogOutcome {
-    /// 按键未被处理。
     Ignored,
-    /// 对话框请求不提交直接关闭。
     Cancelled,
-    /// 对话框请求提交并关闭。
     Confirmed,
-    /// 焦点已移至另一个操作。
     FocusChanged(AlertFocus),
 }
 
-/// 确认对话框描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct AlertDialogDesc {
-    /// 对话框卡片矩形。
     pub rect: Rect,
-    /// 主标题。
     pub title: String,
-    /// 正文文案。
     pub message: String,
-    /// 取消按钮标签。
     pub cancel_label: String,
-    /// 确认按钮标签。
     pub confirm_label: String,
-    /// 确认操作强调级别。
     pub tone: ConfirmTone,
-    /// 圆角半径。
     pub radius: f32,
-    /// 背景模糊半径；`0.0` 表示禁用模糊通道。
     pub backdrop_blur: f32,
-    /// 绘制顺序键。
     pub z: u16,
-    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
     pub surface_override: Option<SurfaceOverride>,
 }
 
 impl AlertDialogDesc {
-    /// 创建带标题的确认对话框。
     #[must_use]
     pub fn new(rect: Rect, title: impl Into<String>) -> Self {
         Self {
@@ -145,21 +100,18 @@ impl AlertDialogDesc {
         }
     }
 
-    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
     #[must_use]
     pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
         self.surface_override = Some(surface_override);
         self
     }
 
-    /// 附加正文文案。
     #[must_use]
     pub fn with_message(mut self, message: impl Into<String>) -> Self {
         self.message = message.into();
         self
     }
 
-    /// 设置明确的操作按钮文本对。
     #[must_use]
     pub fn with_actions(mut self, cancel: impl Into<String>, confirm: impl Into<String>) -> Self {
         self.cancel_label = cancel.into();
@@ -167,29 +119,23 @@ impl AlertDialogDesc {
         self
     }
 
-    /// 按指定 [`crate::Locale`] 注入默认取消/确认按钮文案。
     #[must_use]
     pub fn with_locale(self, locale: crate::Locale) -> Self {
         let labels = crate::BuiltinWidgetLabels::for_locale(locale);
         self.with_actions(labels.cancel, labels.confirm)
     }
 
-    /// 判断当前确认对话框是否已显式覆盖默认按钮文案。
     #[must_use]
     pub fn has_custom_actions(&self) -> bool {
         self.cancel_label != "Cancel" || self.confirm_label != "Confirm"
     }
 
-    /// 设为危险确认操作。
     #[must_use]
     pub fn destructive(mut self) -> Self {
         self.tone = ConfirmTone::Destructive;
         self
     }
 
-    /// 对话框打开时的初始焦点。
-    ///
-    /// 危险操作绝不获取初始焦点：安全选项为默认值，这正是该对话框的设计初衷。
     #[must_use]
     pub fn initial_focus(&self) -> AlertFocus {
         match self.tone {
@@ -198,7 +144,6 @@ impl AlertDialogDesc {
         }
     }
 
-    /// 初始焦点在 `[cancel, confirm]` 中的索引。
     #[must_use]
     pub fn initial_focus_index(&self) -> usize {
         match self.initial_focus() {
@@ -207,7 +152,6 @@ impl AlertDialogDesc {
         }
     }
 
-    /// 计算对话框各部分的几何布局。
     #[must_use]
     pub fn layout(&self) -> AlertDialogLayout {
         let pad = DIALOG_PADDING;
@@ -259,31 +203,22 @@ impl AlertDialogDesc {
     }
 }
 
-/// 确认对话框计算后的各矩形区域。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AlertDialogLayout {
-    /// 严重级别图标。
     pub icon: Rect,
-    /// 主标题。
     pub title: Rect,
-    /// 正文文案。
     pub message: Rect,
-    /// 底部栏。
     pub footer: Rect,
-    /// 安全操作。
     pub cancel: Rect,
-    /// 提交操作。
     pub confirm: Rect,
 }
 
-/// 单个对话框的键盘状态。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AlertDialogState {
     focus: AlertFocus,
 }
 
 impl AlertDialogState {
-    /// 使用描述符的安全默认焦点打开对话框。
     #[must_use]
     pub fn new(desc: &AlertDialogDesc) -> Self {
         Self {
@@ -291,21 +226,15 @@ impl AlertDialogState {
         }
     }
 
-    /// 当前聚焦的操作。
     #[must_use]
     pub fn focus(&self) -> AlertFocus {
         self.focus
     }
 
-    /// 显式移动焦点。
     pub fn set_focus(&mut self, focus: AlertFocus) {
         self.focus = focus;
     }
 
-    /// 处理单个按键。
-    ///
-    /// 已废弃无条件将 `Enter` 映射为 `Confirmed` 的不安全语义：`Enter` 现返回
-    /// [`AlertDialogOutcome::Ignored`]，统一交由运行时 `DefaultActionPolicy` 安全裁决。
     #[deprecated(
         note = "Unconditional Enter confirmation is unsafe; defer Enter to runtime DefaultActionPolicy."
     )]
@@ -324,36 +253,26 @@ impl AlertDialogState {
     }
 }
 
-/// 单个对话框的发射结果。
 #[derive(Clone, Debug)]
 pub struct AlertDialogOutput {
-    /// 卡片、标题、消息与按钮。
     pub output: WidgetOutput,
-    /// 遮罩层（在卡片之外单独安装）。
     pub scrim: HitRegion,
-    /// 取消与确认命中区域（按此顺序）。
     pub actions: [HitRegion; 2],
-    /// 调用方需推入的浮层条目。
     pub entry: OverlayEntry,
-    /// 当 `backdrop_blur > 0` 时的模糊请求。
     pub backdrop: Option<BackdropRequest>,
-    /// 计算后的布局。
     pub layout: AlertDialogLayout,
 }
 
-/// 确认对话框取消按钮的确定性子节点 ID。
 #[must_use]
 pub const fn alert_cancel_node(node: u64) -> u64 {
     node ^ (1 << 62)
 }
 
-/// 确认对话框确认按钮的确定性子节点 ID。
 #[must_use]
 pub const fn alert_confirm_node(node: u64) -> u64 {
     node ^ (1 << 61)
 }
 
-/// 发射确认对话框。
 #[must_use]
 pub fn emit_alert_dialog(
     node: u64,
@@ -364,8 +283,6 @@ pub fn emit_alert_dialog(
 ) -> AlertDialogOutput {
     let layout = desc.layout();
     let accent = desc.tone.accent();
-    // 遮罩层位于相对深度 `0`（`desc.z`），对话框底板经 `SurfaceChrome::dialog`（0 模糊高对比实底）置于相对深度 `1`，
-    // 图标/分隔线/按钮置于相对深度 `2`（`desc.z + 2`），字形与图标前景色置于相对深度 `3`（`desc.z + 3`）。
     let mut primitives: Vec<GpuPrimitiveInstance> = vec![
         surface(viewport, 0.0, Token::SCRIM, desc.z),
         surface(layout.icon, layout.icon.size.x * 0.5, accent, desc.z + 2),
@@ -402,7 +319,6 @@ pub fn emit_alert_dialog(
             Token::DIVIDER,
             desc.z + 2,
         ),
-        // 取消按钮：描边表面。圆角对齐 WinUI `ControlCornerRadius = 4`。
         instance(
             layout.cancel,
             [4.0; 4],
@@ -414,7 +330,6 @@ pub fn emit_alert_dialog(
             SubElement::Background,
             desc.z + 2,
         ),
-        // 确认按钮：按色调填充。
         surface(layout.confirm, 4.0, desc.tone.fill(), desc.z + 2),
     ];
     let clip_left = (desc.rect.origin.x + 4.0).min(desc.rect.max().x);
@@ -531,7 +446,6 @@ pub fn emit_alert_dialog(
         scrim,
         actions,
         entry: OverlayEntry::modal(node, desc.rect, ScopeId::from_raw(node)),
-        // 背板模糊请求由 `overlay.surface_chrome` 随运行时 `SurfaceContext` 统一解析产出。
         backdrop: None,
         layout,
     }
@@ -570,7 +484,6 @@ mod tests {
             state.handle_key(AlertDialogKey::Escape),
             AlertDialogOutcome::Cancelled
         );
-        // `Enter` 不再无条件返回 `Confirmed`，由运行时 `DefaultActionPolicy` 统一安全裁决。
         assert_eq!(
             state.handle_key(AlertDialogKey::Enter),
             AlertDialogOutcome::Ignored

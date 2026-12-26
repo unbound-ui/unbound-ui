@@ -1,5 +1,3 @@
-//! `Card` 流内卡片与 `Panel` 结构面板容器的 `SurfaceChrome` 迁移 L2 契约测试（ADR-0085 / #1059）。
-
 use unbound_abi::{Dim, RawNodeDesc};
 use unbound_app::{AppEvent, AppRuntime, Application, EventOutcome};
 use unbound_icons::FluentIcon;
@@ -141,7 +139,6 @@ fn card_widgets_emit_zero_blur_in_acrylic_and_follow_all_surface_styles() {
         Vec2::new(960.0, 720.0),
     );
 
-    // 1. Acrylic：所有流内 Card 保持 0 常驻模糊 Pass + 透明度由 CARD_BG* 令牌独占（ADR-0128 图元 opacity == 1.0，无 FLYOUT_STROKE 顶高光）
     rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
     rt.frame(0.016);
     assert!(rt.scene().backdrops.is_empty());
@@ -157,7 +154,6 @@ fn card_widgets_emit_zero_blur_in_acrylic_and_follow_all_surface_styles() {
     }
     assert_ne!(node_primitives(&rt, FEATURE_CARD_KEY)[0].shadow_blur, 0);
 
-    // 2. Solid：全不透明实色 + 保留海拔阴影 + 0 模糊
     rt.context_mut().set_surface_style(SurfaceStyle::Solid);
     rt.frame(0.016);
     assert!(rt.scene().backdrops.is_empty());
@@ -166,7 +162,6 @@ fn card_widgets_emit_zero_blur_in_acrylic_and_follow_all_surface_styles() {
     }
     assert_ne!(node_primitives(&rt, FEATURE_CARD_KEY)[0].shadow_blur, 0);
 
-    // 3. Translucent：透明度由 CARD_BG* 令牌独占（图元 opacity == 1.0）+ 0 模糊
     rt.context_mut()
         .set_surface_style(SurfaceStyle::Translucent);
     rt.frame(0.016);
@@ -175,7 +170,6 @@ fn card_widgets_emit_zero_blur_in_acrylic_and_follow_all_surface_styles() {
         assert_eq!(node_primitives(&rt, key)[0].opacity(), 1.0);
     }
 
-    // 4. Flat：全不透明实色 + 海拔阴影归零 + 0 模糊
     rt.context_mut().set_surface_style(SurfaceStyle::Flat);
     rt.frame(0.016);
     assert!(rt.scene().backdrops.is_empty());
@@ -196,8 +190,6 @@ fn panel_widgets_emit_pane_blur_in_acrylic_and_degrade_without_mutating_style() 
         Vec2::new(960.0, 960.0),
     );
 
-    // Acrylic：常驻 Left 侧栏保持透明（0 模糊）以透出窗口级 Mica；
-    // NavigationView Overlay 浮层与 WorkspacePaneFrameWidget 产出 Pane 档亚克力模糊，Card 仍为 0 模糊
     rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
     rt.frame(0.016);
     let backdrops = &rt.scene().backdrops;
@@ -220,7 +212,6 @@ fn panel_widgets_emit_pane_blur_in_acrylic_and_degrade_without_mutating_style() 
     assert!(!backdrops.iter().any(|b| b.node == SETTINGS_CARD_KEY));
     assert!(!backdrops.iter().any(|b| b.node == FEATURE_CARD_KEY));
 
-    // 系统关闭透明效果：所有面板无损降级为不透明纯色且不改写用户保存的 surface_style
     rt.context_mut().set_transparency_enabled(false);
     rt.frame(0.016);
     assert_eq!(rt.context().surface_style(), SurfaceStyle::Acrylic);
@@ -228,12 +219,10 @@ fn panel_widgets_emit_pane_blur_in_acrylic_and_degrade_without_mutating_style() 
     assert_eq!(node_primitives(&rt, NAV_VIEW_OVERLAY_KEY)[0].opacity(), 1.0);
     assert_eq!(node_primitives(&rt, WORKSPACE_PANE_KEY)[0].opacity(), 1.0);
 
-    // 恢复系统透明效果：自动恢复 2 处 Pane 模糊
     rt.context_mut().set_transparency_enabled(true);
     rt.frame(0.016);
     assert_eq!(rt.scene().backdrops.len(), 2);
 
-    // 高对比度主题：无损回退 Solid 纯色且不改写 surface_style
     rt.set_theme(ThemeKind::HighContrast);
     rt.frame(0.016);
     assert_eq!(rt.context().surface_style(), SurfaceStyle::Acrylic);
@@ -256,7 +245,6 @@ fn special_cards_honor_surface_override_to_lock_solid_or_enable_blur() {
         rt.context_mut().set_surface_style(style);
         rt.frame(0.016);
 
-        // 锁定纯色的卡片在任何全局风格下均为全不透明且不触发模糊
         let locked = node_primitives(&rt, LOCKED_SOLID_CARD_KEY);
         assert_eq!(locked[0].opacity(), 1.0);
         assert_ne!(locked[0].shadow_blur, 0);
@@ -267,7 +255,6 @@ fn special_cards_honor_surface_override_to_lock_solid_or_enable_blur() {
                 .any(|b| b.node == LOCKED_SOLID_CARD_KEY)
         );
 
-        // 显式通过 SurfaceOverride::Style(Flat) 锁定的卡片在任何全局风格下阴影归零且不产出模糊请求
         let locked_flat = node_primitives(&rt, FLOATING_BLUR_CARD_KEY);
         assert_eq!(locked_flat[0].opacity(), 1.0);
         assert_eq!(locked_flat[0].shadow_blur, 0);

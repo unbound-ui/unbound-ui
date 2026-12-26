@@ -1,11 +1,3 @@
-//! Chrome 风格可视化 UI DevTools L3 离屏渲染像素验收测试（Spec #613 / 工单 #665）。
-//!
-//! 使用 [`OffscreenTestHarness`] 通过真实 Vulkan 离屏帧缓冲验证：
-//! 1. 关闭 DevTools 渲染基准帧 `baseline`；
-//! 2. 按 `F12` 开启 DevTools 并经 `Ctrl+Shift+C` Pick 选中页面目标按钮后渲染 `with_devtools`；
-//! 3. 断言右侧 DevTools 抽屉区域非纯色且相对基准帧发生显著像素变化，
-//!    同时目标按钮周围四层盒模型高亮区域产生真实可见像素变化。
-
 use unbound_abi::{Dim, Edges, RawNodeDesc};
 use unbound_app::testing::{
     InteractionDriver, OffscreenInitError, OffscreenTestHarness, RgbaImage,
@@ -82,7 +74,6 @@ fn l3_offscreen_devtools_panel_and_box_model_highlight_pixels_visible() {
         Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
     };
 
-    // 1. 渲染基准帧（DevTools 关闭）。
     let baseline: RgbaImage = harness
         .render_frame(1.0 / 60.0)
         .expect("render baseline frame without DevTools");
@@ -93,7 +84,6 @@ fn l3_offscreen_devtools_panel_and_box_model_highlight_pixels_visible() {
         .widget_rect(TARGET_BTN_KEY)
         .expect("target button rect must be laid out");
 
-    // 2. 按 F12 打开 DevTools，再按 Ctrl+Shift+C 进入 Pick 模式并点击选中目标按钮。
     harness.key_tap(AppKey::F(12), Modifiers::default());
     let _ = harness
         .render_frame(1.0 / 60.0)
@@ -125,7 +115,6 @@ fn l3_offscreen_devtools_panel_and_box_model_highlight_pixels_visible() {
         .render_frame(1.0 / 60.0)
         .expect("render frame with DevTools panel and box-model highlight");
 
-    // 3. 断言右侧 DevTools 面板区域非纯色且相对基准帧存在显著像素变化。
     let panel_rect = harness
         .runtime()
         .devtools_state()
@@ -141,7 +130,6 @@ fn l3_offscreen_devtools_panel_and_box_model_highlight_pixels_visible() {
     );
     harness.assert_region_changed(&baseline, panel_rect, 0.1, "devtools_right_panel");
 
-    // 4. 断言目标按钮周围四层盒模型高亮区域相对基准帧产生可见像素变化。
     let expand = 12.0;
     let highlight_rect = Rect::new(
         (btn_rect.origin.x - expand).max(0.0),
@@ -264,7 +252,6 @@ fn inspector_floating_surface_coexists_with_escape_and_tooltips() {
         "inspector floating surface z_index={inspector_z} must stay within LayerTier::TopMost"
     );
 
-    // 按下 Esc 经统一键盘分派入口仅退栈前景溢出菜单，非阻断 Inspector 保持开启且不抑制宿主 Tooltip。
     let _ = runtime.key(AppKey::Escape, true, Modifiers::default());
     let _ = runtime.frame(0.016);
 

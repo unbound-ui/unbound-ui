@@ -1,8 +1,3 @@
-//! 菜单栏（MenuBar）：由顶层菜单组成的水平行。
-//!
-//! 菜单栏仅持有当前打开的索引，绝不持有弹出菜单本身。一旦某个菜单打开，
-//! 悬停到同级菜单项无需点击即可切换弹出菜单——这是所有桌面应用通用的“菜单栏模式”——
-//! 左右方向键在菜单栏间移动，而 [`unbound_widgets::menu`] 中的方向键处理器则遍历弹出菜单。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -15,20 +10,15 @@ use crate::primitive::{glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 默认菜单栏高度。对齐 WinUI `MenuBarHeight = 40`。
 pub const MENUBAR_HEIGHT: f32 = 40.0;
 
-/// 单个顶层菜单。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MenuBarItem {
-    /// 稳定标识，同时用作菜单项节点。
     pub id: u64,
-    /// 可见标题。
     pub title: String,
 }
 
 impl MenuBarItem {
-    /// 创建标题为 `title` 的菜单项。
     #[must_use]
     pub fn new(id: u64, title: impl Into<String>) -> Self {
         Self {
@@ -38,33 +28,25 @@ impl MenuBarItem {
     }
 }
 
-/// 菜单栏的纯描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuBarDesc {
-    /// 菜单栏矩形。
     pub rect: Rect,
-    /// 从左到右排列的菜单列表。
     pub items: Vec<MenuBarItem>,
-    /// 单个菜单项内部的水平内边距。
     pub item_padding: f32,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl MenuBarDesc {
-    /// 使用默认度量的菜单栏。
     #[must_use]
     pub fn new(rect: Rect, items: Vec<MenuBarItem>) -> Self {
         Self {
             rect,
             items,
-            // WinUI `MenuBarItemButtonPadding = 10,4,10,4`。
             item_padding: 10.0,
             z: 700,
         }
     }
 
-    /// 根据测量标签或标题长度计算单个菜单项的宽度。
     #[must_use]
     pub fn item_width(&self, index: usize, measured: Option<f32>) -> f32 {
         measured.unwrap_or_else(|| {
@@ -76,7 +58,6 @@ impl MenuBarDesc {
         })
     }
 
-    /// 单个菜单项的矩形。
     #[must_use]
     pub fn item_rect(&self, _index: usize, width: f32, offset: f32) -> Rect {
         Rect::new(
@@ -87,7 +68,6 @@ impl MenuBarDesc {
         )
     }
 
-    /// 布局所有菜单项，返回 `(rectangle, item index)`；超出 `rect.max().x` 时截断并停止排布。
     #[must_use]
     pub fn layout(&self, widths: &[f32]) -> Vec<(Rect, usize)> {
         let mut out = Vec::with_capacity(self.items.len());
@@ -120,7 +100,6 @@ impl MenuBarDesc {
         out
     }
 
-    /// 弹出菜单应当锚定的坐标点。
     #[must_use]
     pub fn popup_anchor(&self, index: usize, widths: &[f32]) -> unbound_math::Vec2 {
         let layout = self.layout(widths);
@@ -132,29 +111,23 @@ impl MenuBarDesc {
     }
 }
 
-/// 菜单栏的实时状态。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MenuBarState {
-    /// 当前打开的菜单索引（若有）。
     pub open: Option<usize>,
-    /// 指针下方的菜单项索引。
     pub hovered: Option<usize>,
 }
 
 impl MenuBarState {
-    /// 创建空状态。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 是否有菜单处于打开状态。
     #[must_use]
     pub fn is_open(&self) -> bool {
         self.open.is_some()
     }
 
-    /// 切换指定菜单的打开/关闭状态。
     pub fn toggle(&mut self, index: usize) -> bool {
         let next = if self.open == Some(index) {
             None
@@ -166,7 +139,6 @@ impl MenuBarState {
         changed
     }
 
-    /// 显式打开指定菜单。
     pub fn open(&mut self, index: usize) -> bool {
         if self.open == Some(index) {
             return false;
@@ -175,14 +147,10 @@ impl MenuBarState {
         true
     }
 
-    /// 关闭所有菜单。
     pub fn close(&mut self) -> bool {
         self.open.take().is_some()
     }
 
-    /// 将指针移动到某个菜单项上方。
-    ///
-    /// 当已有菜单打开时，悬停同级菜单项会立即打开它；当菜单栏关闭时，悬停仅记录高亮。
     pub fn hover(&mut self, index: usize) -> bool {
         if self.hovered == Some(index) {
             return false;
@@ -195,29 +163,19 @@ impl MenuBarState {
         true
     }
 
-    /// 清除悬停高亮。
     pub fn leave(&mut self) {
         self.hovered = None;
     }
 }
 
-/// 聚焦状态下的菜单栏识别的按键。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuBarKey {
-    /// 移至上一个菜单。
     Left,
-    /// 移至下一个菜单。
     Right,
-    /// 打开或激活当前聚焦的菜单。
     Enter,
-    /// 关闭当前打开的菜单。
     Escape,
 }
 
-/// 归约单次按键。
-///
-/// 返回打开的菜单是否发生变化。Left/Right 仅在菜单打开时生效；
-/// 菜单栏关闭时方向键交由应用的焦点顺序处理。
 #[must_use]
 pub fn reduce_menubar_key(desc: &MenuBarDesc, state: &mut MenuBarState, key: MenuBarKey) -> bool {
     let count = desc.items.len();
@@ -250,27 +208,18 @@ pub fn reduce_menubar_key(desc: &MenuBarDesc, state: &mut MenuBarState, key: Men
     }
 }
 
-/// 菜单栏绘制使用的颜色槽位。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MenuBarTokens {
-    /// 菜单栏背景色。
     pub bar: Token,
-    /// 闲置菜单项背景色。
     pub item: Token,
-    /// 悬停菜单项背景色。
     pub item_hover: Token,
-    /// 打开状态菜单项背景色。
     pub item_open: Token,
-    /// 菜单项文字颜色。
     pub text: Token,
-    /// 打开状态菜单项文字颜色。
     pub text_open: Token,
-    /// 键盘焦点环颜色。
     pub focus_ring: Token,
 }
 
 impl MenuBarTokens {
-    /// 标准配色方案。
     #[must_use]
     pub fn standard() -> Self {
         Self {
@@ -285,7 +234,6 @@ impl MenuBarTokens {
     }
 }
 
-/// 发射菜单栏背景。
 #[must_use]
 pub fn emit_menubar(desc: &MenuBarDesc, tokens: MenuBarTokens) -> WidgetOutput {
     WidgetOutput {
@@ -298,7 +246,6 @@ pub fn emit_menubar(desc: &MenuBarDesc, tokens: MenuBarTokens) -> WidgetOutput {
     }
 }
 
-/// 发射单个顶层菜单标题。
 #[must_use]
 pub fn emit_menubar_item(
     desc: &MenuBarDesc,
@@ -312,7 +259,6 @@ pub fn emit_menubar_item(
     let Some(item) = desc.items.get(index) else {
         return WidgetOutput::default();
     };
-    // 超出菜单栏右边界的菜单项停止绘制，部分越界项裁剪至 `desc.rect` 内。
     let clipped_rect = rect.intersect(&desc.rect);
     if clipped_rect.is_empty() {
         return WidgetOutput::default();
@@ -329,11 +275,9 @@ pub fn emit_menubar_item(
     } else {
         tokens.item
     };
-    // WinUI `MenuBarItemMargin = 4,4,4,4`：悬停/打开态胶囊比条目矩形内缩 4px。
     let pill = clipped_rect.inflate(-4.0);
     primitives.push(outlined(
         pill,
-        // WinUI `ControlCornerRadius = 4`。
         4.0,
         fill,
         Token::NONE,

@@ -1,7 +1,3 @@
-//! 启动闪屏窗口宿主预览（`SplashScreen`）。
-//!
-//! 对齐 WinUIEx `SplashScreen`：呈现品牌徽标占位、应用标题与启动进度条，
-//! 并在 24 态下维持恒定图元数。
 
 use accesskit::{Live, Role};
 use unbound_a11y::A11yNode;
@@ -14,40 +10,25 @@ use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 闪屏外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 品牌徽标内核圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const MARK_RADIUS: f32 = 4.0;
-/// 启动进度条圆角半径。
 const BAR_RADIUS: f32 = 0.0;
-/// 闪屏内边距（逻辑像素）。
 const PANEL_PADDING: f32 = 12.0;
-/// 品牌徽标尺寸（逻辑像素）。
 const BADGE_SIZE: f32 = 36.0;
-/// 应用标题字号（逻辑像素）。
 const TITLE_FONT_SIZE: f32 = 14.0;
-/// 启动状态副标题字号（逻辑像素）。
 const STATUS_FONT_SIZE: f32 = 11.0;
-/// 启动进度条高度（逻辑像素）。
 const PROGRESS_HEIGHT: f32 = 4.0;
 
-/// 启动闪屏窗口描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SplashScreenDesc {
-    /// 闪屏外框矩形。
     pub rect: Rect,
-    /// 应用标题文本。
     pub title: String,
-    /// 启动状态提示文本。
     pub status: String,
-    /// 启动加载进度（归一化到 `0.0..=1.0`）。
     pub progress: f32,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl SplashScreenDesc {
-    /// 创建启动闪屏描述符。
     #[must_use]
     pub fn new(rect: Rect, title: impl Into<String>) -> Self {
         Self {
@@ -59,28 +40,24 @@ impl SplashScreenDesc {
         }
     }
 
-    /// 设置启动状态提示文本。
     #[must_use]
     pub fn with_status(mut self, status: impl Into<String>) -> Self {
         self.status = status.into();
         self
     }
 
-    /// 设置启动加载进度（钳制到 `0.0..=1.0`）。
     #[must_use]
     pub fn with_progress(mut self, progress: f32) -> Self {
         self.progress = progress.clamp(0.0, 1.0);
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（适配 `220x112`，标题 `"Unbound Studio"`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "Unbound Studio")
@@ -89,12 +66,10 @@ impl SplashScreenDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射启动闪屏图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_splash_screen(
     node: u64,
@@ -104,7 +79,6 @@ pub fn emit_splash_screen(
     emit_splash_screen_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射启动闪屏图元，并通过外部字形塑形回调绘制标题与状态文本。
 #[must_use]
 pub fn emit_splash_screen_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

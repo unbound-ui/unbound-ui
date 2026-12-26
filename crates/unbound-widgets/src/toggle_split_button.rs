@@ -1,8 +1,3 @@
-//! ToggleSplitButton：左侧主按钮带选中态、右侧为下拉区的组合按钮。
-//!
-//! 左侧是「保持选中」的动作按钮，右侧只负责打开菜单；两个区域各自拥有
-//! 命中区域、独立悬停/按压视觉反馈与语义节点。支持 `Secondary` 默认表面
-//! 与 `Subtle` 精简命令栏风格，以及可选前置 [`WidgetIcon`] 与紧凑工具栏高度适配。
 
 use accesskit::{Role, Toggled};
 use unbound_a11y::{A11yAction, A11yNode};
@@ -19,84 +14,54 @@ use unbound_anim::{EnterDelayToken, IconMotionOverride};
 use crate::shell::{WidgetIcon, push_widget_icon_command_with_motion, widget_icon_motion_action};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 右侧下拉区的固定宽度。对齐 WinUI `SplitButtonSecondaryButtonSize = 36`。
 pub const TOGGLE_SPLIT_DROPDOWN_WIDTH: f32 = 36.0;
-/// 紧凑工具栏模式下右侧下拉区的最小热区宽度（逻辑像素）。
 pub const TOGGLE_SPLIT_COMPACT_DROPDOWN_WIDTH: f32 = 28.0;
-/// 圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
 pub const TOGGLE_SPLIT_RADIUS: f32 = 4.0;
-/// 标准控件高度。对齐 WinUI `ToggleSplitButton` 的 32px。
 pub const TOGGLE_SPLIT_HEIGHT: f32 = 32.0;
-/// 主区前置图标的标准渲染边长（逻辑像素）。
 pub const TOGGLE_SPLIT_ICON_SIZE: f32 = 16.0;
-/// 主区图标与文本之间的水平间距（逻辑像素）。
 pub const TOGGLE_SPLIT_ICON_GAP: f32 = 8.0;
-/// 主区水平内边距（逻辑像素，对齐 WinUI `ButtonPadding` 左右 11px）。
 pub const TOGGLE_SPLIT_PADDING_X: f32 = 11.0;
 
-/// 派生左侧主操作区的子热区节点键。
 #[must_use]
 pub const fn toggle_split_main_node(node: u64) -> u64 {
     node ^ 0xFE
 }
 
-/// 派生右侧下拉区的子热区节点键。
 #[must_use]
 pub const fn toggle_split_dropdown_node(node: u64) -> u64 {
     node ^ 0xFF
 }
 
-/// 切换分裂按钮支持的键盘按键。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToggleSplitKey {
-    /// Enter 键。
     Enter,
-    /// Space 键。
     Space,
-    /// 下箭头（展开菜单）。
     ArrowDown,
-    /// Escape 键（收起关闭菜单）。
     Escape,
 }
 
-/// 切换分裂按钮的两个交互分区。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToggleSplitPart {
-    /// 左侧主切换操作区。
     Primary,
-    /// 右侧下拉菜单触发区。
     Secondary,
 }
 
-/// 切换分裂按钮描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToggleSplitButtonDesc {
-    /// 控件矩形。
     pub rect: Rect,
-    /// 无障碍标签与主按钮文本。
     pub label: String,
-    /// 圆角半径。
     pub radius: f32,
-    /// 右侧下拉区宽度。
     pub split_width: f32,
-    /// 禁用交互。
     pub disabled: bool,
-    /// 绘制顺序键。
     pub z: u16,
-    /// 可选前置统一图标（支持内置矢量与外部彩色纹理）。
     pub widget_icon: Option<WidgetIcon>,
-    /// 视觉角色（默认 [`ButtonVariant::Secondary`]；支持 [`ButtonVariant::Subtle`] 精简命令栏外观）。
     pub variant: ButtonVariant,
-    /// 可选最小高度（逻辑像素，用于工具栏 28–32dp 紧凑高度适配）。
     pub min_height: Option<f32>,
-    /// 标准尺寸档位（对齐 [`ButtonSize`]，默认 [`ButtonSize::Md`] 即 32px）。
     pub size: ButtonSize,
-    /// 可选受控选中态；`Some(v)` 时每帧同步至 [`ToggleSplitButtonState::checked`]，`None` 时由控件自主切换。
     pub checked: Option<bool>,
 }
 
 impl ToggleSplitButtonDesc {
-    /// 使用默认度量创建切换分裂按钮。
     #[must_use]
     pub fn new(rect: Rect, label: impl Into<String>) -> Self {
         Self {
@@ -114,20 +79,17 @@ impl ToggleSplitButtonDesc {
         }
     }
 
-    /// 声明式无矩形便捷构造（布局期自动按图标、文本与下拉区测量固有尺寸）。
     #[must_use]
     pub fn label(label: impl Into<String>) -> Self {
         Self::new(Rect::ZERO, label)
     }
 
-    /// 设置圆角半径。
     #[must_use]
     pub fn with_radius(mut self, radius: f32) -> Self {
         self.radius = radius;
         self
     }
 
-    /// 设置下拉区分隔宽度（自动钳制不低于紧凑热区下限 [`TOGGLE_SPLIT_COMPACT_DROPDOWN_WIDTH`]）。
     #[must_use]
     pub fn with_split_width(mut self, width: f32) -> Self {
         if width.is_finite() && width > 0.0 {
@@ -136,71 +98,59 @@ impl ToggleSplitButtonDesc {
         self
     }
 
-    /// 设置为禁用状态。
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 设置绘制图层顺序键。
     #[must_use]
     pub fn with_z(mut self, z: u16) -> Self {
         self.z = z;
         self
     }
 
-    /// 在主区标签前附加内置 [`FluentIcon`] 矢量图标。
     #[must_use]
     pub fn with_icon(mut self, icon: FluentIcon) -> Self {
         self.widget_icon = Some(WidgetIcon::fluent(icon));
         self
     }
 
-    /// 在主区标签前附加统一图标（[`WidgetIcon`]，支持内置矢量与外部彩色纹理）。
     #[must_use]
     pub fn with_widget_icon(mut self, icon: WidgetIcon) -> Self {
         self.widget_icon = (icon != WidgetIcon::None).then_some(icon);
         self
     }
 
-    /// 设置按钮视觉角色（如 [`ButtonVariant::Secondary`] 或 [`ButtonVariant::Subtle`]）。
     #[must_use]
     pub fn with_variant(mut self, variant: ButtonVariant) -> Self {
         self.variant = variant;
         self
     }
 
-    /// [`Self::with_variant`] 的简写别名。
     #[must_use]
     pub fn variant(self, variant: ButtonVariant) -> Self {
         self.with_variant(variant)
     }
 
-    /// 显式指定控件最小高度（逻辑像素，如工具栏紧凑高度 `28.0`）。
-    ///
-    /// 非正或非有限值自动忽略。
     #[must_use]
     pub fn with_min_height(mut self, height: f32) -> Self {
         self.min_height = (height.is_finite() && height > 0.0).then_some(height);
         self
     }
 
-    /// 设置标准尺寸档位（如 [`ButtonSize::Sm`] 对应 28px 紧凑工具栏高度）。
     #[must_use]
     pub fn with_size(mut self, size: ButtonSize) -> Self {
         self.size = size;
         self
     }
 
-    /// 设置受控选中态（每帧自动同步至内部状态）。
     #[must_use]
     pub fn with_checked(mut self, checked: bool) -> Self {
         self.checked = Some(checked);
         self
     }
 
-    /// 返回当前生效的前置图标（忽略 [`WidgetIcon::None`]）。
     #[must_use]
     pub fn effective_widget_icon(&self) -> Option<&WidgetIcon> {
         self.widget_icon
@@ -208,7 +158,6 @@ impl ToggleSplitButtonDesc {
             .filter(|icon| **icon != WidgetIcon::None)
     }
 
-    /// 解析当前生效的下拉区宽度（始终不低于 [`TOGGLE_SPLIT_COMPACT_DROPDOWN_WIDTH`]）。
     #[must_use]
     pub fn effective_split_width(&self) -> f32 {
         if self.split_width.is_finite() && self.split_width > 0.0 {
@@ -218,7 +167,6 @@ impl ToggleSplitButtonDesc {
         }
     }
 
-    /// 解析当前生效的目标高度（优先 `min_height`，否则回退至 `size.height()`）。
     #[must_use]
     pub fn effective_height(&self) -> f32 {
         self.min_height
@@ -226,7 +174,6 @@ impl ToggleSplitButtonDesc {
             .unwrap_or_else(|| self.size.height())
     }
 
-    /// 左侧主操作区矩形。
     #[must_use]
     pub fn main_rect(&self) -> Rect {
         let split_w = self.effective_split_width();
@@ -244,7 +191,6 @@ impl ToggleSplitButtonDesc {
         )
     }
 
-    /// 右侧下拉区矩形。
     #[must_use]
     pub fn dropdown_rect(&self) -> Rect {
         let main = self.main_rect();
@@ -256,7 +202,6 @@ impl ToggleSplitButtonDesc {
         )
     }
 
-    /// 按真实文本整形结果测量控件固有尺寸（计入前置图标、图标-文字间距、分隔线与下拉区热区宽度）。
     #[must_use]
     pub fn measure_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let has_icon = self.effective_widget_icon().is_some();
@@ -296,7 +241,6 @@ impl ToggleSplitButtonDesc {
         Vec2::new(w, h)
     }
 
-    /// 以独立的主区与下拉区控制状态完成排版塑形并输出控件图元。
     #[must_use]
     pub fn render_laid_out_with_part_states(
         &self,
@@ -347,43 +291,34 @@ impl ToggleSplitButtonDesc {
     }
 }
 
-/// 切换分裂按钮状态。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ToggleSplitButtonState {
-    /// 左侧主按钮是否处于选中态。
     pub checked: bool,
-    /// 右侧菜单是否展开。
     pub menu_open: bool,
 }
 
 impl ToggleSplitButtonState {
-    /// 创建未选中、菜单收起的状态。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 切换左侧选中态。
     pub fn toggle(&mut self) {
         self.checked = !self.checked;
     }
 
-    /// 切换右侧菜单展开态。
     pub fn toggle_menu(&mut self) {
         self.menu_open = !self.menu_open;
     }
 
-    /// 展开右侧菜单。
     pub fn open_menu(&mut self) {
         self.menu_open = true;
     }
 
-    /// 收起关闭右侧菜单。
     pub fn close_menu(&mut self) {
         self.menu_open = false;
     }
 
-    /// 处理具体分区的键盘按键交互。若状态发生改变则返回 `true`。
     pub fn handle_key(&mut self, part: ToggleSplitPart, key: ToggleSplitKey) -> bool {
         match (part, key) {
             (ToggleSplitPart::Primary, ToggleSplitKey::Enter | ToggleSplitKey::Space) => {
@@ -414,7 +349,6 @@ impl ToggleSplitButtonState {
     }
 }
 
-/// 将键盘激活折叠进视觉状态。
 #[must_use]
 pub fn keyboard_activation(state: ControlState, space_or_enter_down: bool) -> ControlState {
     if space_or_enter_down && state.focused && !state.disabled {
@@ -427,7 +361,6 @@ pub fn keyboard_activation(state: ControlState, space_or_enter_down: bool) -> Co
     }
 }
 
-/// 输出切换分裂按钮的图元、两个命中区域与语义节点。
 #[must_use]
 pub fn emit_toggle_split_button(
     node: u64,
@@ -439,7 +372,6 @@ pub fn emit_toggle_split_button(
     render_toggle_split_button_with_part_states(node, desc, state, control, control, glyphs)
 }
 
-/// 使用独立的主区与下拉区控制状态输出切换分裂按钮的图元、图标、命中区域与语义节点。
 #[must_use]
 pub fn render_toggle_split_button_with_part_states(
     node: u64,
@@ -467,8 +399,6 @@ pub fn render_toggle_split_button_with_part_states(
         || dropdown_control.phase != PointerPhase::Idle
         || state.menu_open;
 
-    // 左侧主区填充：`checked` 收敛为克制 Fluent 2 柔底（`PRIMARY_SOFT`）+ 2px 指示条；
-    // 未选中时 `Subtle` 静息透明、`Secondary` 沿用中性控件表面。
     let main_fill = if disabled {
         if subtle && !checked {
             Token::NONE
@@ -495,7 +425,6 @@ pub fn render_toggle_split_button_with_part_states(
         }
     };
 
-    // 右侧下拉区独立响应悬停/按下与菜单展开态，避免悬停一侧时错误连带高亮另一侧。
     let arrow_fill = if disabled {
         if subtle && !checked {
             Token::NONE
@@ -569,7 +498,6 @@ pub fn render_toggle_split_button_with_part_states(
     let mut payloads = Vec::with_capacity(glyphs.len() + 2);
     let mut icons = Vec::with_capacity(usize::from(desc.effective_widget_icon().is_some()));
 
-    // 1. 左侧主区背景（左圆角）与 2. 右侧下拉区背景（右圆角），图元数严格恒定为 2。
     primitives.push(instance_rounded(
         main_rect,
         [radius, 0.0, 0.0, radius],
@@ -582,11 +510,9 @@ pub fn render_toggle_split_button_with_part_states(
         arrow_fill,
         z + 1,
     ));
-    // 3. 中间分隔线与 4. 外框轮廓（Subtle 态使用 Token::NONE 占位，保证 24 态图元数恒定）。
     primitives.push(surface(divider_rect, 0.0, divider, z + 2));
     primitives.push(outlined(rect, radius, Token::NONE, border, 1.0, 0.0, z + 3));
 
-    // 5. 底边浮起高光线（Subtle 或禁用态以透明占位图元保持 Stable Shape）。
     if !disabled && !subtle {
         let bottom_line = Rect::new(
             rect.origin.x + radius,
@@ -603,7 +529,6 @@ pub fn render_toggle_split_button_with_part_states(
     } else {
         primitives.push(surface(Rect::ZERO, 0.0, Token::NONE, z + 3));
     }
-    // 6. 主区底部 2px 克制强调指示条（未选中或禁用态以透明占位保持 Stable Shape）。
     let indicator_inset = 6.0_f32.min(main_rect.width() * 0.25);
     let indicator_rect = Rect::new(
         main_rect.origin.x + indicator_inset,
@@ -618,7 +543,6 @@ pub fn render_toggle_split_button_with_part_states(
     };
     primitives.push(surface(indicator_rect, 1.0, indicator_fill, z + 3));
 
-    // 主区可选前置图标（延迟图标通道渲染，不改变图元池数量）。
     if let Some(icon) = desc.effective_widget_icon() {
         let icon_left = if desc.label.is_empty() {
             main_rect.center().x - TOGGLE_SPLIT_ICON_SIZE * 0.5
@@ -652,7 +576,6 @@ pub fn render_toggle_split_button_with_part_states(
         );
     }
 
-    // 6-7. 下拉箭头 `▾`（两条解析矢量描边）。
     let acx = arrow_rect.center().x;
     let acy = arrow_rect.center().y + 0.5;
     curve_stroke(
@@ -675,7 +598,6 @@ pub fn render_toggle_split_button_with_part_states(
     );
     emit_glyphs(glyphs, main_ink, z + 4, &mut primitives, &mut payloads);
 
-    // 8. 声明式键盘焦点视觉（由统一 Focus Adorner Pass 绘制双层高对比度焦点框）。
     let any_focus_visible =
         (main_control.focus_visible || dropdown_control.focus_visible) && !disabled;
     let focus_visual =
@@ -854,12 +776,10 @@ impl UiWidget for ToggleSplitButtonDesc {
                     WidgetReduceOutcome::consumed()
                 }
             }
-            // shortcut-gate: allow: Space 无对应 CommandId，保持空格触发语义
             WidgetInputEvent::KeyDown(chord) => {
                 if ctx.is_key_repeat || chord.ctrl || chord.alt || chord.meta {
                     return WidgetReduceOutcome::ignored();
                 }
-                // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
                 let Some(k) = matches!(chord.key, KeyName::Named("Space") | KeyName::Char(' '))
                     .then_some(ToggleSplitKey::Space)
                 else {
@@ -1001,7 +921,6 @@ mod tests {
             ControlState::default(),
             &mut [],
         );
-        // 未选中静息态：主区、下拉区、分隔线与外框均为透明。
         assert_eq!(
             rest.primitives[0].fill_token_or_uv as u16,
             Token::NONE.raw()
@@ -1019,7 +938,6 @@ mod tests {
             Token::NONE.raw()
         );
 
-        // 仅悬停主区：主区呈悬停薄纱、下拉区保持透明、分隔线显露微妙描边。
         let hovered_main = render_toggle_split_button_with_part_states(
             1,
             &subtle_desc,
@@ -1044,7 +962,6 @@ mod tests {
             Token::CONTROL_STROKE_SUBTLE.raw()
         );
 
-        // 仅按下下拉区：主区保持透明、下拉区呈按下底色。
         let pressed_dropdown = render_toggle_split_button_with_part_states(
             1,
             &subtle_desc,
@@ -1065,7 +982,6 @@ mod tests {
             Token::PRESSED.raw()
         );
 
-        // 选中态：主区与下拉区采用克制柔底，主区底部带 2px 强调指示条。
         let checked = emit_toggle_split_button(
             1,
             &subtle_desc,
@@ -1197,21 +1113,17 @@ mod tests {
         assert!(!state.checked);
         assert!(!state.menu_open);
 
-        // 主操作区触发 Space / Enter 切换 checked
         assert!(state.handle_key(ToggleSplitPart::Primary, ToggleSplitKey::Space));
         assert!(state.checked);
         assert!(state.handle_key(ToggleSplitPart::Primary, ToggleSplitKey::Enter));
         assert!(!state.checked);
 
-        // 下拉区触发 Space / Enter 切换 menu_open
         assert!(state.handle_key(ToggleSplitPart::Secondary, ToggleSplitKey::Space));
         assert!(state.menu_open);
 
-        // Escape 关闭菜单
         assert!(state.handle_key(ToggleSplitPart::Secondary, ToggleSplitKey::Escape));
         assert!(!state.menu_open);
 
-        // ArrowDown 展开菜单
         assert!(state.handle_key(ToggleSplitPart::Primary, ToggleSplitKey::ArrowDown));
         assert!(state.menu_open);
     }
@@ -1266,7 +1178,6 @@ mod tests {
     fn checked_hover_press_menu_open_and_disabled_preserve_restrained_tokens() {
         for variant in [ButtonVariant::Secondary, ButtonVariant::Subtle] {
             let d = desc().with_variant(variant);
-            // 悬停主区：主区呈 CONTROL_HOVER，下拉区保持 PRIMARY_SOFT，指示条保持 PRIMARY。
             let hovered_main = render_toggle_split_button_with_part_states(
                 1,
                 &d,
@@ -1294,7 +1205,6 @@ mod tests {
                 Token::PRIMARY.raw()
             );
 
-            // 菜单展开态：下拉区呈 CONTROL_PRESSED，主区保持 PRIMARY_SOFT，焦点环按契约发射。
             let menu_open = render_toggle_split_button_with_part_states(
                 1,
                 &d,
@@ -1320,7 +1230,6 @@ mod tests {
             );
             assert!(menu_open.focus_visual.is_some());
 
-            // 禁用态：主区与下拉区为 CONTROL_DISABLED_BG，指示条透明，无焦点环。
             let disabled = emit_toggle_split_button(
                 1,
                 &d.clone().disabled(true),

@@ -1,5 +1,3 @@
-//! 核心交互组件边界安全（非有限浮点、UTF-8 边界、大索引防溢出、零 panic）与热路径行为回归测试。
-
 use unbound_abi::Edges;
 use unbound_math::{Color, Rect, Vec2};
 use unbound_widgets::curve_editor::{
@@ -19,17 +17,14 @@ use unbound_widgets::virtual_views::{FixedVirtualList, VariableVirtualList};
 #[test]
 fn text_input_utf8_max_bytes_undo_cap_and_non_finite_scroll() {
     let mut state = TextEditState::new();
-    // 4 字节 Emoji 序列在 7 字节预算下只能写入 1 个完整码点，不得拆分 UTF-8。
     state.insert("🚀🔥✨", 7);
     assert_eq!(state.text(), "🚀");
     assert_eq!(state.cursor(), 4);
 
-    // 2 字节希腊字母混合插入后，继续截断仍保持合法边界。
     state.insert("αβγ", 7);
     assert_eq!(state.text(), "🚀α");
     assert_eq!(state.cursor(), 6);
 
-    // 非有限光标与视口宽度不得污染横向滚动偏移。
     state.ensure_caret_visible(120.0, 50.0);
     let before = state.scroll_x();
     state.ensure_caret_visible(f32::NAN, 50.0);
@@ -37,11 +32,9 @@ fn text_input_utf8_max_bytes_undo_cap_and_non_finite_scroll() {
     state.ensure_caret_visible(f32::INFINITY, f32::NAN);
     assert_eq!(state.scroll_x(), before);
 
-    // 连续非合并写入超过 256 步后，撤销栈应平滑截断至 256 步且无 O(N) 异常。
     let mut undo_state = TextEditState::new();
     for step in 0..300usize {
         undo_state.insert(&format!("{step}x"), usize::MAX);
-        // `backspace` 显式打断键入合并，确保每轮产生独立撤销快照。
         undo_state.backspace();
     }
     let mut undone = 0usize;
@@ -64,7 +57,6 @@ fn text_area_non_finite_height_and_line_count_parity() {
             < f32::EPSILON
     );
 
-    // 非有限外部内容高度应被安全清洗，不得产生 NaN 或 Inf。
     state.set_content_height(f32::NAN);
     assert!(state.effective_content_height(&desc).is_finite());
     state.set_content_height(f32::INFINITY);
@@ -95,7 +87,6 @@ fn virtual_views_non_finite_geometry_overscan_and_fenwick_parity() {
     let scroll = fixed.scroll_offset_for_index(usize::MAX, 200.0);
     assert!(scroll.is_finite());
 
-    // 可变高度列表应清洗 NaN/Inf，并验证 O(N) Fenwick 建树与逐项前缀和一致。
     let heights = vec![20.0, f32::NAN, 35.0, f32::INFINITY, 18.0, -5.0, 42.0, 11.0];
     let mut var = VariableVirtualList::from_heights(heights);
     let expected = [20.0_f64, 1.0, 35.0, 1.0, 18.0, 1.0, 42.0, 11.0];
@@ -165,7 +156,6 @@ fn slider_non_finite_bounds_and_interactions_never_panic() {
     let key_val = reduce_slider_key(&desc, SliderKey::PageUp);
     assert!(key_val.is_finite());
 
-    // 极端有限范围也不得因 f32 差值溢出产生 NaN。
     let huge = SliderDesc::new(
         Rect::new(0.0, 0.0, 200.0, 32.0),
         "Range",

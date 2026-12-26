@@ -1,12 +1,3 @@
-//! 运行时日期与时间格式化门面、平台快照桥接及本地时区时间戳格式化 API。
-//!
-//! 职责边界（ADR-0130）：
-//! - 桥接 `unbound-platform` 的 [`PlatformDateTimeFormat`] / [`PlatformDateTimeParts`] 与
-//!   `unbound-theme` 的 [`SystemDateTimeFormat`] / [`DateTimeParts`]，保持底层兄弟 crate 互不依赖；
-//! - 组合平台本地时区换算与引擎统一格式器，提供开箱即用的 [`format_unix_timestamp`]、
-//!   [`format_system_time`]、[`format_rfc3339_local`] 及指定格式变体 `*_with`；
-//! - 零新增第三方依赖，零磁盘 I/O（ADR-0062）。
-
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -26,7 +17,6 @@ pub use unbound_theme::{
     parse_rfc3339, set_global_date_time_format, weekday_long_name, weekday_short_name,
 };
 
-/// 将平台层 [`PlatformDateTimeFormat`] 无损映射为引擎层 [`SystemDateTimeFormat`]。
 #[must_use]
 pub fn system_date_time_format_from_platform(
     platform: &PlatformDateTimeFormat,
@@ -56,14 +46,12 @@ pub fn system_date_time_format_from_platform(
     }
 }
 
-/// 探测当前操作系统原生日期时间格式并桥接为 [`SystemDateTimeFormat`]。
 #[must_use]
 pub fn probe_system_date_time_format() -> SystemDateTimeFormat {
     let platform = unbound_platform::system_date_time_format();
     system_date_time_format_from_platform(&platform)
 }
 
-/// 将平台层 [`PlatformDateTimeParts`] 校验并转换为引擎层 [`DateTimeParts`]。
 #[must_use]
 pub const fn date_time_parts_from_platform(parts: PlatformDateTimeParts) -> Option<DateTimeParts> {
     DateTimeParts::from_ymd_hms(
@@ -76,7 +64,6 @@ pub const fn date_time_parts_from_platform(parts: PlatformDateTimeParts) -> Opti
     )
 }
 
-/// 将引擎层 [`DateTimeParts`] 转换为平台层 [`PlatformDateTimeParts`]。
 #[must_use]
 pub const fn date_time_parts_to_platform(parts: DateTimeParts) -> PlatformDateTimeParts {
     PlatformDateTimeParts {
@@ -89,14 +76,12 @@ pub const fn date_time_parts_to_platform(parts: DateTimeParts) -> PlatformDateTi
     }
 }
 
-/// 将 Unix 秒级时间戳（UTC）按操作系统本地时区换算为 [`DateTimeParts`]。
 #[must_use]
 pub fn local_date_time_from_unix_secs(unix_secs: i64) -> Option<DateTimeParts> {
     unbound_platform::local_date_time_from_unix_secs(unix_secs)
         .and_then(date_time_parts_from_platform)
 }
 
-/// 读取当前操作系统本地时区的日期与挂钟时间。
 #[must_use]
 pub fn current_local_date_time() -> DateTimeParts {
     date_time_parts_from_platform(unbound_platform::current_local_date_time()).unwrap_or_else(
@@ -117,7 +102,6 @@ pub fn current_local_date_time() -> DateTimeParts {
     )
 }
 
-/// 将 [`SystemTime`] 安全换算为相对 `UNIX_EPOCH` 的有符号整秒数（向下取整，绝不 panic）。
 fn system_time_to_unix_secs(time: SystemTime) -> Option<i64> {
     match time.duration_since(UNIX_EPOCH) {
         Ok(dur) => i64::try_from(dur.as_secs()).ok(),
@@ -132,7 +116,6 @@ fn system_time_to_unix_secs(time: SystemTime) -> Option<i64> {
     }
 }
 
-/// 使用指定的 [`ResolvedDateTimeFormat`]，按操作系统本地时区格式化 Unix 秒级时间戳。
 #[must_use]
 pub fn format_unix_timestamp_with(
     resolved: &ResolvedDateTimeFormat,
@@ -147,14 +130,12 @@ pub fn format_unix_timestamp_with(
     )
 }
 
-/// 使用全局当前生效格式，按操作系统本地时区格式化 Unix 秒级时间戳。
 #[must_use]
 pub fn format_unix_timestamp(unix_secs: i64, seconds_override: SecondsOverride) -> Option<String> {
     let resolved = global_date_time_format();
     format_unix_timestamp_with(&resolved, unix_secs, seconds_override)
 }
 
-/// 使用指定的 [`ResolvedDateTimeFormat`]，按操作系统本地时区格式化 [`SystemTime`]。
 #[must_use]
 pub fn format_system_time_with(
     resolved: &ResolvedDateTimeFormat,
@@ -165,19 +146,12 @@ pub fn format_system_time_with(
     format_unix_timestamp_with(resolved, unix_secs, seconds_override)
 }
 
-/// 使用全局当前生效格式，按操作系统本地时区格式化 [`SystemTime`]。
 #[must_use]
 pub fn format_system_time(time: SystemTime, seconds_override: SecondsOverride) -> Option<String> {
     let resolved = global_date_time_format();
     format_system_time_with(&resolved, time, seconds_override)
 }
 
-/// 使用指定的 [`ResolvedDateTimeFormat`]，解析并按本地时区格式化 RFC3339 / ISO-8601 字符串。
-///
-/// - 若输入包含显式时区偏移（如 `Z` 或 `+08:00`），先换算至 UTC Unix 秒再转为本地时区格式化；
-/// - 若输入不含时区偏移（如 `2026-12-16T14:30:05`），直接按本地壁钟时间格式化；
-/// - 若输入为纯日期（`YYYY-MM-DD`），则调用 [`DateTimeFormatter::format_date`] 格式化日期部分；
-/// - 畸形或非法输入返回 `None`，绝不 panic。
 #[must_use]
 pub fn format_rfc3339_local_with(
     resolved: &ResolvedDateTimeFormat,
@@ -200,7 +174,6 @@ pub fn format_rfc3339_local_with(
     None
 }
 
-/// 使用全局当前生效格式，解析并按本地时区格式化 RFC3339 / ISO-8601 字符串。
 #[must_use]
 pub fn format_rfc3339_local(input: &str, seconds_override: SecondsOverride) -> Option<String> {
     let resolved = global_date_time_format();
@@ -215,7 +188,6 @@ pub(crate) mod test_support {
 
     static GLOBAL_DATE_TIME_TEST_LOCK: Mutex<()> = Mutex::new(());
 
-    /// 串行化修改全局日期时间格式的 RAII 守卫，离开作用域自动恢复原值。
     pub(crate) struct GlobalDateTimeFormatGuard {
         _lock: MutexGuard<'static, ()>,
         _locale_guard: crate::i18n::test_support::GlobalLocaleGuard,
@@ -324,7 +296,7 @@ mod tests {
             SystemDateTimeFormat::from_locale(Locale::EnUs),
         );
 
-        let unix_secs: i64 = 1_765_843_200; // 2025-12-16T00:00:00Z
+        let unix_secs: i64 = 1_765_843_200;
         let expected_local = local_date_time_from_unix_secs(unix_secs).expect("local parts");
         let expected_no_sec = resolved
             .formatter()
@@ -364,12 +336,10 @@ mod tests {
             ),
             Some(expected_with_sec)
         );
-        // 无时区偏移输入按本地壁钟时间直接格式化。
         assert_eq!(
             format_rfc3339_local_with(&resolved, "2026-12-16T09:05:07", SecondsOverride::ForceShow,),
             Some("2026-12-16 09:05:07".to_owned())
         );
-        // 纯 ISO 日期仅输出日期部分。
         assert_eq!(
             format_rfc3339_local_with(&resolved, "2026-12-16", SecondsOverride::FollowPreference),
             Some("2026-12-16".to_owned())

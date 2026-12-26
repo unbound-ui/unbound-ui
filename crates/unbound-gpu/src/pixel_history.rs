@@ -1,11 +1,3 @@
-//! 像素历史（Pixel History）确定性查询与 `2×2` 偶对齐 Scissor 重放辅助（ADR-0116 / `#1498`）。
-//!
-//! 统一三类确定性条目：
-//! 1. `UiPrimitive`：CPU 几何/裁剪粗筛 + 单 CB 偶对齐 `2×2` Scissor 复用 `uber_normal` 精确读回；
-//! 2. `BackdropComposite`：按 `BackdropRequest::rect` 命中毛玻璃背景合成并采样前后 RGBA；
-//! 3. `CustomViewportOpaque`：采样自定义 3D 视口 `resolve_image` 并在黑盒边界返回 `viewport_id`、
-//!    `debug_label` 与归一化 UV，显式不穿透外部 3D DrawCall。
-
 use ash::vk;
 
 use crate::capture::{
@@ -19,78 +11,49 @@ use crate::data::{
 use crate::device::{Gpu, GpuError};
 use crate::frame::Camera;
 
-/// 单个候选图元在 `2×2` Scissor 重放中的前后 RGBA 对 `(before_rgba, after_rgba)`。
 pub type PixelStepRgba = ([f32; 4], [f32; 4]);
 
-/// UI 节点到 `SceneUpload::primitives` 索引区间的映射（供 `UiPrimitive::node_id` 反查）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct NodePrimitiveSpan {
-    /// 对应 `UiWorld` 节点 ID。
     pub node_id: u64,
-    /// 图元起始索引（含）。
     pub start_primitive: u32,
-    /// 图元结束索引（不含）。
     pub end_primitive: u32,
 }
 
-/// 外部自定义 3D 视口在主画面中的放置矩形描述（用于 `CustomViewportOpaque` 命中与 UV 计算）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CustomViewportPlacement {
-    /// 所属事件 ID。
     pub event_id: u32,
-    /// 自定义视口 ID。
     pub viewport_id: ViewportId,
-    /// 视口调试标签。
     pub debug_label: String,
-    /// 视口在主渲染目标上的物理像素矩形 `[x, y, width, height]`。
     pub screen_rect: [f32; 4],
 }
 
-/// 像素历史查询请求。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PixelHistoryQuery {
-    /// 目标物理像素 X 坐标。
     pub x: u32,
-    /// 目标物理像素 Y 坐标。
     pub y: u32,
-    /// 可选节点图元范围表（用于反查 `UiPrimitive::node_id`）。
     pub node_spans: Vec<NodePrimitiveSpan>,
-    /// 可选自定义 3D 视口放置矩形表（用于产出 `CustomViewportOpaque` 黑盒条目）。
     pub custom_viewports: Vec<CustomViewportPlacement>,
 }
 
-/// 像素历史查询完整返回。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PixelHistoryResult {
-    /// 查询目标像素物理坐标 `(x, y)`。
     pub pixel: (u32, u32),
-    /// 实际使用的偶对齐 `2×2` Scissor 矩形 `(offset_x, offset_y, width, height)`。
     pub scissor_rect: (i32, i32, u32, u32),
-    /// 按真实绘制顺序排列的三类确定性历史条目。
     pub entries: Vec<PixelHistoryEntry>,
-    /// 查询期间通过弱代次对账检测到的外部资源漂移告警。
     pub stale_resources: Vec<StaleResourceWarning>,
 }
 
-/// CPU 粗筛后的单个 UI 图元候选。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct CpuPixelCandidate {
-    /// 在 `FrozenSceneData::primitives` 中的原始索引。
     pub primitive_index: u32,
-    /// 图元 Z 深度（用于按绘制顺序排序）。
     pub z: u16,
-    /// 对应的 `UiWorld` 节点 ID（反查可得时为 `Some`）。
     pub node_id: Option<u64>,
-    /// 图元类型编码（低 8 位）。
     pub prim_type: u8,
-    /// 混合模式编码（bits 8..=9）。
     pub blend_mode: u8,
-    /// CPU 侧即可确定的静态剔除原因（如 `Clipped` / `ZeroAlpha`）。
     pub static_reject: Option<PixelRejectReason>,
 }
 
-/// 计算覆盖目标像素 `(x, y)` 的偶对齐 `2×2` Scissor（保证 `2×2` 片元 quad 对齐、`dFdx`/`dFdy`/`fwidth`
-/// 与全帧渲染数值一致）。
 pub fn even_aligned_2x2_scissor(x: u32, y: u32, extent: (u32, u32)) -> vk::Rect2D {
     let max_w = extent.0.max(1);
     let max_h = extent.1.max(1);
@@ -112,7 +75,6 @@ pub fn even_aligned_2x2_scissor(x: u32, y: u32, extent: (u32, u32)) -> vk::Rect2
     }
 }
 
-/// 根据节点图元区间表反查 `primitive_index` 所属的 `UiWorld` 节点 ID。
 #[must_use]
 pub fn resolve_node_id(spans: &[NodePrimitiveSpan], primitive_index: u32) -> Option<u64> {
     spans
@@ -121,7 +83,6 @@ pub fn resolve_node_id(spans: &[NodePrimitiveSpan], primitive_index: u32) -> Opt
         .map(|s| s.node_id)
 }
 
-/// 根据抓帧事件树按图元索引区间与 `z` 深度反查所属 `PassEventNode::event_id`。
 #[must_use]
 pub fn resolve_primitive_event_id(events: &[PassEventNode], primitive_index: u32, z: u16) -> u32 {
     if events.is_empty() {
@@ -154,7 +115,6 @@ pub fn resolve_primitive_event_id(events: &[PassEventNode], primitive_index: u32
         .map_or(1, |node| node.event_id)
 }
 
-/// 根据抓帧事件树按 `split_z` 反查所属 `BackdropComposite` 的 `PassEventNode::event_id`。
 #[must_use]
 pub fn resolve_backdrop_event_id(events: &[PassEventNode], split_z: u16) -> u32 {
     if events.is_empty() {
@@ -174,7 +134,6 @@ pub fn resolve_backdrop_event_id(events: &[PassEventNode], split_z: u16) -> u32 
         .map_or(2, |node| node.event_id)
 }
 
-/// 将 `B8G8R8A8` 4 字节像素转为 `[r, g, b, a]`（`0.0..=1.0`）。
 #[must_use]
 pub fn bgra8_to_rgba_f32(px: [u8; 4]) -> [f32; 4] {
     [
@@ -185,7 +144,6 @@ pub fn bgra8_to_rgba_f32(px: [u8; 4]) -> [f32; 4] {
     ]
 }
 
-/// 将 `R8G8B8A8` 4 字节像素转为 `[r, g, b, a]`（`0.0..=1.0`）。
 #[must_use]
 pub fn rgba8_to_rgba_f32(px: [u8; 4]) -> [f32; 4] {
     [
@@ -196,7 +154,6 @@ pub fn rgba8_to_rgba_f32(px: [u8; 4]) -> [f32; 4] {
     ]
 }
 
-/// 按 Vulkan 格式将原始 4 字节像素解码为 `[r, g, b, a]`。
 #[must_use]
 pub fn decode_pixel_rgba_f32(format: vk::Format, px: [u8; 4]) -> [f32; 4] {
     match format {
@@ -205,7 +162,6 @@ pub fn decode_pixel_rgba_f32(format: vk::Format, px: [u8; 4]) -> [f32; 4] {
     }
 }
 
-/// 判断两帧 RGBA 像素是否发生可观测变化（阈值 `0.5 / 255.0`）。
 #[must_use]
 pub fn rgba_changed(before: [f32; 4], after: [f32; 4]) -> bool {
     const EPS: f32 = 0.5 / 255.0;
@@ -215,11 +171,6 @@ pub fn rgba_changed(before: [f32; 4], after: [f32; 4]) -> bool {
         || (before[3] - after[3]).abs() > EPS
 }
 
-/// 将 `GpuPrimitiveInstance` 在相机与可选 `GpuTransform` 下的物理屏幕空间 AABB 算出 `[min_x, min_y, max_x, max_y]`。
-///
-/// 与 `uber.vert` / `common.slang::rel_to_screen` 严格同源：
-/// `chunk_base = (prim.chunk_id - camera.chunk) * 4096.0 - camera.local`，
-/// `screen = rel * (zoom * dpi_scale) + viewport_extent * 0.5`。
 fn primitive_screen_aabb(
     prim: &GpuPrimitiveInstance,
     transforms: &[GpuTransform],
@@ -240,7 +191,6 @@ fn primitive_screen_aabb(
 
     let tf_idx = (prim.transform_idx & 0x7FFF_FFFF) as usize;
     let (m00, m10, m01, m11, tx, ty) = if let Some(tf) = transforms.get(tf_idx) {
-        // `GpuTransform::linear` 为列主序 `[m00, m10, m01, m11]`。
         (
             tf.linear[0],
             tf.linear[1],
@@ -273,7 +223,6 @@ fn primitive_screen_aabb(
     [min_x, min_y, max_x, max_y]
 }
 
-/// 判定单个图元圆角裁剪槽位是否覆盖物理像素中心 `(px, py)`（与 `uber.frag::clip_slot_coverage` 同源）。
 fn point_inside_rounded_clip_slot(
     pixel: (f32, f32),
     chunk_base: (f32, f32),
@@ -335,7 +284,6 @@ fn unpack_radii_max(packed: [u16; 4], right: bool, bottom: bool) -> f32 {
     unbound_math::f16::f16_to_f32(packed[idx]).max(0.0)
 }
 
-/// CPU 几何粗筛：找出所有 AABB 覆盖物理像素中心 `(x + 0.5, y + 0.5)` 的 UI 图元候选，并按绘制顺序（`z` 升序 + 原始索引升序）排列。
 #[expect(
     clippy::too_many_arguments,
     reason = "Vulkan command recording and capture context forward multiple borrowed handles and metadata"
@@ -368,7 +316,6 @@ pub fn filter_candidates_at_pixel(
     )
 }
 
-/// 带可选硬件 Scissor 矩形的 CPU 几何粗筛与静态剔除归因。
 #[expect(
     clippy::too_many_arguments,
     reason = "Vulkan command recording and capture context forward multiple borrowed handles and metadata"
@@ -412,7 +359,6 @@ pub fn filter_candidates_at_pixel_with_scissor(
             camera
         };
         let aabb = primitive_screen_aabb(prim, transforms, active_cam, viewport_extent);
-        // 留出 1px 抗锯齿余量，确保边缘图元不会被误漏。
         if px < aabb[0] - 1.0 || px > aabb[2] + 1.0 || py < aabb[1] - 1.0 || py > aabb[3] + 1.0 {
             continue;
         }
@@ -481,12 +427,10 @@ pub fn filter_candidates_at_pixel_with_scissor(
         });
     }
 
-    // 与渲染管线画家算法顺序对齐：按 z 升序，同 z 保持提交顺序。
     candidates.sort_by_key(|c| (c.z, c.primitive_index));
     candidates
 }
 
-/// 解析图元在 `opaque_core.vert` 下的不透明核心填充 Alpha（直传 RGBA 或主题 LUT）。
 fn resolve_fill_alpha(prim: &GpuPrimitiveInstance, lut_entries: &[[u16; 4]]) -> f32 {
     let flags_bits = (prim.prim_type_and_flags >> 16) as u16;
     if (flags_bits & PrimFlags::DIRECT_RGBA_FILL.0) != 0 {
@@ -499,7 +443,6 @@ fn resolve_fill_alpha(prim: &GpuPrimitiveInstance, lut_entries: &[[u16; 4]]) -> 
         .map_or(1.0, |rgba| unbound_math::f16::f16_to_f32(rgba[3]))
 }
 
-/// 判断图元是否符合 `opaque_core.vert` 深度写入资格且其内缩核心覆盖物理像素 `(px, py)`。
 fn covers_opaque_core_at_pixel(
     prim: &GpuPrimitiveInstance,
     transforms: &[GpuTransform],
@@ -586,7 +529,6 @@ fn covers_opaque_core_at_pixel(
     px >= min_x && px <= max_x && py >= min_y && py <= max_y
 }
 
-/// 标记同 Pass 或前序 Pass 中被更高 Z 的 `opaque_core` 遮挡的候选图元为 `PixelRejectReason::EarlyZ`。
 #[expect(
     clippy::too_many_arguments,
     reason = "Early-Z occlusion analysis requires scene geometry, LUT, pass events and target pixel"
@@ -649,10 +591,6 @@ pub fn mark_early_z_occluders(
     }
 }
 
-/// 从已捕获的 RT 纹理读回单个物理像素 `(x, y)` 的 `[r, g, b, a]` 浮点值。
-///
-/// # Errors
-/// 透传纹理回读错误。
 pub fn readback_single_pixel_rgba(
     gpu: &Gpu,
     tex: &CapturedRtTexture,
@@ -681,7 +619,6 @@ pub fn readback_single_pixel_rgba(
     ))
 }
 
-/// 根据单个候选图元及其前后读回 RGBA 构造确定性 `PixelHistoryEntry`。
 #[must_use]
 pub fn build_ui_primitive_entry(
     event_id: u32,
@@ -695,7 +632,6 @@ pub fn build_ui_primitive_entry(
     } else if changed {
         (true, None)
     } else {
-        // 几何命中但输出未变：可能被 Early-Z 或纯透明边缘/相同颜色覆盖，归类为 ZeroAlpha。
         (false, Some(PixelRejectReason::ZeroAlpha))
     };
 
@@ -733,7 +669,6 @@ mod tests {
         assert_eq!(s_even.extent.width, 2);
         assert_eq!(s_even.extent.height, 2);
 
-        // 边界退化至 1×1 时不越界。
         let s_edge = even_aligned_2x2_scissor(100, 100, (1, 1));
         assert_eq!(s_edge.offset.x, 0);
         assert_eq!(s_edge.offset.y, 0);
@@ -788,7 +723,6 @@ mod tests {
             30,
         );
         assert_eq!(cands.len(), 2);
-        // z=10 排在 z=20 之前。
         assert_eq!(cands[0].primitive_index, 1);
         assert_eq!(cands[0].node_id, Some(202));
         assert_eq!(cands[0].static_reject, None);
@@ -897,7 +831,6 @@ mod tests {
             unbound_math::f16::f32_to_f16(1.0),
         ];
         let prims = vec![
-            // 0: 亚像素图元 (0.4 x 0.4 < 0.5 px²) -> Culled
             GpuPrimitiveInstance {
                 local_pos: [30.0, 30.0],
                 size: [0.4, 0.4],
@@ -907,7 +840,6 @@ mod tests {
                 fill_token_or_uv: 1,
                 ..GpuPrimitiveInstance::default()
             },
-            // 1: 零透明度 -> ZeroAlpha
             GpuPrimitiveInstance {
                 local_pos: [10.0, 10.0],
                 size: [80.0, 80.0],
@@ -917,7 +849,6 @@ mod tests {
                 fill_token_or_uv: 1,
                 ..GpuPrimitiveInstance::default()
             },
-            // 2: 被 80x80 不透明核心遮挡的低 Z 图元 -> EarlyZ
             GpuPrimitiveInstance {
                 local_pos: [10.0, 10.0],
                 size: [80.0, 80.0],
@@ -927,7 +858,6 @@ mod tests {
                 fill_token_or_uv: 1,
                 ..GpuPrimitiveInstance::default()
             },
-            // 3: 80x80 不透明核心 (z=20) -> 通过
             GpuPrimitiveInstance {
                 local_pos: [10.0, 10.0],
                 size: [80.0, 80.0],
@@ -960,7 +890,6 @@ mod tests {
         assert_eq!(cands[2].static_reject, Some(PixelRejectReason::EarlyZ));
         assert_eq!(cands[3].static_reject, None);
 
-        // 视口外像素 -> Scissor
         let scissor_cands =
             filter_candidates_at_pixel(&prims, &[], &[], &cam, None, 0, (128, 128), &[], 200, 200);
         for c in &scissor_cands {

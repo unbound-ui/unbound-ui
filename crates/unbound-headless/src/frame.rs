@@ -1,17 +1,8 @@
-//! 无头验证器的几何模型。
-//!
-//! [`Frame`] 是单个无头步骤的*产物*：reducer 运行且 Taffy 求解完成后的节点树。
-//! 它精确携带五项布局检查器所需的全部数据，且不包含任何依赖 GPU、
-//! 窗口句柄或字体文件的内容。
-//!
-
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use core::panic::Location;
 use unbound_math::{Rect, Vec2};
 
-/// 节点构建位置。通过 `#[track_caller]` 捕获，使检查器能直接指向
-/// 创建该节点的源码行，而非仅报告节点 ID。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub struct SourceLoc {
     pub file: &'static str,
@@ -20,7 +11,6 @@ pub struct SourceLoc {
 }
 
 impl SourceLoc {
-    /// 捕获调用方源码位置。
     #[must_use]
     #[track_caller]
     pub fn caller() -> Self {
@@ -43,33 +33,15 @@ impl core::fmt::Display for SourceLoc {
     }
 }
 
-/// 从检查器视角看到的节点类型。
 #[derive(Clone, Debug, PartialEq)]
 pub enum NodeKind {
-    /// 普通布局容器。
     Container,
-    /// 文本：携带测量后的墨迹包围盒（ink box），用于检测裁剪。
-    Text {
-        /// 整形后文本在父坐标空间中的真实墨迹边界。
-        ink: Rect,
-        /// 当组件声明 `text-overflow: ellipsis` 时为 `true`，此时裁剪是有意为之。
-        ///
-        ellipsis: bool,
-    },
-    /// 可点击元素：携带最小目标尺寸以及中心点是否被上层兄弟节点遮挡。
-    ///
-    Interactive {
-        /// 可接受的最小裁剪后尺寸；按文档默认为 `24 × 24`。
-        min_size: Vec2,
-        /// 当节点中心被完全遮挡时由命中测试器置位。
-        occluded: bool,
-    },
-    /// Portal 覆盖层：必须保持在物理视口内。
+    Text { ink: Rect, ellipsis: bool },
+    Interactive { min_size: Vec2, occluded: bool },
     Portal,
 }
 
 impl NodeKind {
-    /// 文档默认的最小可交互目标尺寸。
     pub const DEFAULT_MIN_SIZE: Vec2 = Vec2 { x: 24.0, y: 24.0 };
 
     #[must_use]
@@ -88,40 +60,28 @@ impl NodeKind {
     }
 }
 
-/// 文本节点绘制时使用的颜色，供对比度检查器使用。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct TextColors {
-    /// 不透明前景色（`sRGB`）。
     pub foreground: [u8; 3],
-    /// 不透明背景色（`sRGB`）。
     pub background: [u8; 3],
 }
 
-/// 已验证帧中的单个节点。
 #[derive(Clone, Debug, PartialEq)]
 pub struct NodeSnapshot {
     pub id: u64,
     pub parent: Option<u64>,
     pub children: Vec<u64>,
     pub loc: SourceLoc,
-    /// 语义路径，例如 `Root/Toolbar/Button "Save"`。
     pub path: String,
-    /// 布局后的边框盒（视口空间）。
     pub rect: Rect,
-    /// 有效裁剪区域（已与所有祖先裁剪区域求交），如有。
     pub clip: Option<Rect>,
     pub kind: NodeKind,
-    /// 绝对定位的覆盖层允许与其兄弟节点重叠。
     pub overlays_siblings: bool,
-    /// 位于滚动容器内：此处的文本裁剪属于预期行为。
     pub scrollable: bool,
-    /// 当组件声明时记录文本前景色与背景色；对比度检查器仅检查此处声明的颜色。
-    ///
     pub text_colors: Option<TextColors>,
 }
 
 impl NodeSnapshot {
-    /// 应用有效裁剪后的矩形区域。
     #[must_use]
     pub fn visible_rect(&self) -> Rect {
         match self.clip {
@@ -130,31 +90,17 @@ impl NodeSnapshot {
         }
     }
 
-    /// 当节点自身或任意祖先为可滚动容器时返回 true。
     #[must_use]
     pub fn in_scroll_container(&self) -> bool {
         self.scrollable
     }
 }
 
-/// 已求解完成的帧，可直接交由检查器检查。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Frame {
     pub viewport: Rect,
     pub nodes: Vec<NodeSnapshot>,
-    /// `index[id - 1]` 为节点 `id` 在 `nodes` 中的位置。
-    ///
-    /// ID 稠密且由构建器分配，因此此处普通 `Vec` 远快于哈希表：
-    /// `get` 仅需两次内存加载，这在检查器对大型帧调用数百万次时至关重要。
-    ///
     index: Vec<usize>,
-    /// 当帧的 ID *非*稠密时的回退查找表。
-    ///
-    /// 从网络反序列化的帧可能携带任意 ID：ID 0 在 `index` 中无槽位，
-    // 超大 ID 会要求按 ID 大小分配内存，重复 ID 则会让两个节点别名到同一槽位。
-    // 此类帧改用按 `(id, position)` 排序的列表——虽稍慢，但既不会
-    // 被诱导 panic，也不会分配数 GB 内存。
-    //
     sparse: Option<Vec<(u64, usize)>>,
 }
 
@@ -169,7 +115,6 @@ impl Frame {
         }
     }
 
-    /// 基于现有节点列表构建帧，并重建 ID 索引。
     #[must_use]
     pub fn from_nodes(viewport: Rect, nodes: Vec<NodeSnapshot>) -> Self {
         let mut frame = Self {
@@ -189,9 +134,6 @@ impl Frame {
         if count == 0 {
             return;
         }
-        // `index[id - 1]` 仅能容纳 `1..=count` 的 ID。其余情况要么没有槽位，
-        // 要么需要按 ID 大小分配内存，因此这些帧走有序回退路径。
-        //
         let mut index = vec![usize::MAX; count];
         let mut dense = true;
         for (position, node) in self.nodes.iter().enumerate() {
@@ -203,7 +145,6 @@ impl Frame {
                 break;
             };
             if slot >= count || index[slot] != usize::MAX {
-                // 超出范围，或存在重复 ID 导致两节点别名冲突。
                 dense = false;
                 break;
             }
@@ -217,7 +158,6 @@ impl Frame {
         }
     }
 
-    /// 按 ID 排序的 `(id, position)` 对列表，用于 ID 非稠密的帧。
     fn sorted_positions(&self) -> Vec<(u64, usize)> {
         let mut sorted: Vec<(u64, usize)> = self
             .nodes
@@ -250,10 +190,6 @@ impl Frame {
         self.position_of(id).map(|position| &self.nodes[position])
     }
 
-    /// `id` 的父节点链，根节点在前。
-    ///
-    /// 若反序列化后的畸形帧存在父指针环，遇到回环或超过节点总数时立即终止，
-    /// 防止无限循环与 OOM。
     #[must_use]
     pub fn chain(&self, id: u64) -> Vec<u64> {
         let mut chain = Vec::new();
@@ -284,14 +220,9 @@ impl Frame {
     }
 }
 
-/// 基于栈的帧构建器。
-///
-/// 每次 `push` 均记录调用源码行，使诊断信息直接指向组件代码而非数字 ID。
-///
 #[derive(Debug)]
 pub struct FrameBuilder {
     frame: Frame,
-    /// 当前打开的节点栈，附带其是否建立滚动容器的标志。
     stack: Vec<(u64, bool)>,
     next_id: u64,
     scroll_depth: u32,
@@ -308,7 +239,6 @@ impl FrameBuilder {
         }
     }
 
-    /// 作为当前节点的子节点打开一个新节点。
     #[track_caller]
     pub fn open(&mut self, kind: NodeKind, rect: Rect, label: &str) -> u64 {
         let id = self.next_id;
@@ -362,7 +292,6 @@ impl FrameBuilder {
         id
     }
 
-    /// 关闭当前节点。
     pub fn close(&mut self) {
         if let Some((_, guard)) = self.stack.pop() {
             if guard {
@@ -371,7 +300,6 @@ impl FrameBuilder {
         }
     }
 
-    /// 将当前节点标记为绝对定位的覆盖层。
     pub fn set_overlays_siblings(&mut self, value: bool) {
         if let Some((id, _)) = self.stack.last().copied() {
             if let Some(node) = self.frame.get_mut(id) {
@@ -380,7 +308,6 @@ impl FrameBuilder {
         }
     }
 
-    /// Marks or clears the current node as a scroll container.
     pub fn set_scrollable(&mut self, value: bool) {
         if let Some(entry) = self.stack.last_mut() {
             if value && !entry.1 {
@@ -400,7 +327,6 @@ impl FrameBuilder {
         }
     }
 
-    /// 将当前节点（及其后代）裁剪至 `rect`。
     pub fn set_clip(&mut self, rect: Rect) {
         if let Some(id) = self.stack.last().map(|(id, _)| *id) {
             let inherited = self.frame.get(id).and_then(|n| n.clip);
@@ -414,7 +340,6 @@ impl FrameBuilder {
         }
     }
 
-    /// 声明文本节点绘制时使用的不透明前景色/背景色。
     pub fn set_text_colors(&mut self, foreground: [u8; 3], background: [u8; 3]) {
         if let Some((id, _)) = self.stack.last().copied() {
             if let Some(node) = self.frame.get_mut(id) {
@@ -428,13 +353,11 @@ impl FrameBuilder {
         }
     }
 
-    /// 当前打开的节点。
     #[must_use]
     pub fn current(&self) -> Option<u64> {
         self.stack.last().map(|(id, _)| *id)
     }
 
-    /// 完成构建并返回帧。
     #[must_use]
     pub fn build(self) -> Frame {
         self.frame
@@ -517,9 +440,6 @@ mod tests {
         assert_eq!(node.visible_rect(), rect(0.0, 0.0, 30.0, 30.0));
     }
 
-    /// 从网络恢复的帧可能携带任意 ID，而稠密索引没有 ID 0 的槽位——
-    /// 旧代码从零减一并在索引时发生 panic。
-    ///
     #[test]
     fn a_node_with_id_zero_is_still_addressable() {
         let mut b = FrameBuilder::new(rect(0.0, 0.0, 100.0, 100.0));
@@ -535,8 +455,6 @@ mod tests {
         );
     }
 
-    /// 超大 ID 曾导致按 ID 本身大小分配索引：`u64::MAX` 会请求分配
-    /// `usize::MAX` 个条目并直接中止进程。
     #[test]
     fn an_absurd_id_does_not_demand_an_absurd_allocation() {
         let mut b = FrameBuilder::new(rect(0.0, 0.0, 100.0, 100.0));
@@ -549,8 +467,6 @@ mod tests {
         assert!(frame.get(u64::MAX).is_some());
     }
 
-    /// 共享同一 ID 的两个节点无法同时存在于稠密索引中；
-    /// 帧仍需正确解析它们而不使彼此产生别名覆盖。
     #[test]
     fn duplicate_ids_do_not_alias_and_do_not_panic() {
         let mut b = FrameBuilder::new(rect(0.0, 0.0, 100.0, 100.0));
@@ -563,8 +479,6 @@ mod tests {
         assert!(frame.get(1).is_some());
     }
 
-    /// 构建器生成的帧必须保留稠密快路径——检查器会对这些帧调用
-    /// 数百万次 `get`。
     #[test]
     fn a_builder_frame_uses_the_dense_index() {
         let mut b = FrameBuilder::new(rect(0.0, 0.0, 100.0, 100.0));
@@ -585,7 +499,6 @@ mod tests {
         b.close();
         b.close();
         let mut nodes = b.build().nodes;
-        // 构造 1 <-> 2 互指父环。
         nodes[0].parent = Some(2);
         nodes[1].parent = Some(1);
         let frame = Frame::from_nodes(rect(0.0, 0.0, 100.0, 100.0), nodes);

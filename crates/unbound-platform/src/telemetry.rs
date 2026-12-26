@@ -1,54 +1,27 @@
-//! 宿主机硬件与进程内存轻量遥测探针。
-//!
-//! 零重依赖采集当前宿主机的物理内存总量、可用物理内存、当前进程常驻集（RSS）
-//! 与逻辑 CPU 核心数，并提供精细化跨平台进程内存（RAM）账本探针：
-//!
-//! * **Windows**：复用 `windows` crate 的 `GlobalMemoryStatusEx` 与 `GetProcessMemoryInfo`
-//!   （含 `PROCESS_MEMORY_COUNTERS_EX` 的 `WorkingSetSize` / `PeakWorkingSetSize` / `PrivateUsage`）；
-//! * **Linux**：直接解析 `/proc/meminfo` 与 `/proc/self/status`（`VmRSS` / `VmHWM` / `VmSize` / `RssAnon` / `RssFile`，严禁读取 `smaps`）；
-//! * **其余平台**：基础接口安全回退为 `0`，精细化探针显式返回 `Err("unsupported_platform")`，绝不 panic。
-
-/// 宿主机物理内存、当前进程常驻集（RSS）与逻辑 CPU 核心数遥测快照。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct HostMemoryTelemetry {
-    /// 宿主机总物理内存（字节）；采集失败或不支持的平台返回 `0`。
     pub total_physical_bytes: u64,
-    /// 宿主机当前可用物理内存（字节）；采集失败或不支持的平台返回 `0`。
     pub available_physical_bytes: u64,
-    /// 当前进程常驻集大小（Resident Set Size / Working Set，字节）；采集失败或不支持的平台返回 `0`。
     pub process_rss_bytes: u64,
-    /// 宿主机可用逻辑 CPU 核心数；探测失败时安全回退为 `0`。
     pub logical_cpu_cores: u32,
 }
 
-/// 跨平台进程内存详细采样快照（字节）。
-///
-/// 由 [`query_process_ram_detailed`] 返回，显式区分平台不可用字段（`None`）与真实零值。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProcessRamSample {
-    /// 进程常驻集 / 工作集字节数（Windows `WorkingSetSize`，Linux `VmRSS`）。
     pub working_set_bytes: u64,
-    /// 进程峰值常驻集 / 峰值工作集字节数（Windows `PeakWorkingSetSize`，Linux `VmHWM`）。
     pub peak_working_set_bytes: u64,
-    /// 进程私有内存字节数（Windows `PrivateUsage` Commit Charge，Linux `RssAnon`）。
     pub private_bytes: Option<u64>,
-    /// 进程虚拟地址空间字节数（Linux `VmSize`，Windows 为 `None`）。
     pub virtual_bytes: Option<u64>,
-    /// 进程文件映射常驻集字节数（Linux `RssFile`，Windows 为 `None`）。
     pub rss_file_bytes: Option<u64>,
 }
 
 impl HostMemoryTelemetry {
-    /// 同步采集一次宿主机硬件与进程内存遥测快照。
     #[must_use]
     pub fn sample() -> Self {
         query_host_memory_telemetry()
     }
 }
 
-/// 同步采集宿主机物理内存、当前进程常驻集（RSS）与逻辑 CPU 核心数。
-///
-/// 任何平台读取失败或权限受限时均安全回退为 `0`，绝不 panic。
 #[must_use]
 pub fn query_host_memory_telemetry() -> HostMemoryTelemetry {
     let logical_cpu_cores = std::thread::available_parallelism()
@@ -66,20 +39,10 @@ pub fn query_host_memory_telemetry() -> HostMemoryTelemetry {
     }
 }
 
-/// 同步采集当前进程的跨平台精细化 RAM 指标。
-///
-/// * **Windows**：使用 `GetProcessMemoryInfo` + `PROCESS_MEMORY_COUNTERS_EX` 采集
-///   `working_set_bytes`、`peak_working_set_bytes`、`private_bytes`；
-/// * **Linux**：读取 `/proc/self/status`（严禁读取 `smaps`）解析 `VmRSS`、`VmHWM`、`VmSize`、`RssAnon`、`RssFile`；
-/// * **其他平台**：返回 `Err("unsupported_platform")`。
 pub fn query_process_ram_detailed() -> Result<ProcessRamSample, &'static str> {
     query_platform_process_ram_detailed()
 }
 
-/// 解析 Linux `/proc/meminfo` 文本内容，返回 `(total_physical_bytes, available_physical_bytes)`。
-///
-/// 优先读取 `MemAvailable`；若旧版内核未提供 `MemAvailable`，则回退使用 `MemFree`。
-/// 遇到格式异常、缺失字段或空输入时安全返回 `0`，绝不 panic。
 #[must_use]
 pub fn parse_proc_meminfo(contents: &str) -> (u64, u64) {
     let mut total_bytes: Option<u64> = None;
@@ -105,9 +68,6 @@ pub fn parse_proc_meminfo(contents: &str) -> (u64, u64) {
     )
 }
 
-/// 解析 Linux `/proc/self/status` 文本内容中的 `VmRSS` 字段并返回字节数。
-///
-/// 缺失或格式非法时安全返回 `0`，绝不 panic。
 #[must_use]
 pub fn parse_proc_status_vm_rss(contents: &str) -> u64 {
     for line in contents.lines() {
@@ -118,9 +78,6 @@ pub fn parse_proc_status_vm_rss(contents: &str) -> u64 {
     0
 }
 
-/// 解析 Linux `/proc/self/status` 文本内容，一次提取 `VmRSS`、`VmHWM`、`VmSize`、`RssAnon`、`RssFile`。
-///
-/// 若 `VmRSS` 缺失或文本非法则返回 `None`，绝不将不可用伪造为 `0`。
 #[must_use]
 pub fn parse_proc_status_detailed(contents: &str) -> Option<ProcessRamSample> {
     let mut vm_rss: Option<u64> = None;
@@ -154,7 +111,6 @@ pub fn parse_proc_status_detailed(contents: &str) -> Option<ProcessRamSample> {
     })
 }
 
-/// 解析 `/proc` 内存行冒号后的数值与可选单位（默认按 KiB 换算为字节）。
 fn parse_proc_memory_value(raw: &str) -> Option<u64> {
     let mut parts = raw.split_whitespace();
     let value: u64 = parts.next()?.parse().ok()?;
@@ -162,7 +118,6 @@ fn parse_proc_memory_value(raw: &str) -> Option<u64> {
         Some("B" | "b") => 1u64,
         Some("mB" | "MB" | "MiB") => 1024u64 * 1024u64,
         Some("gB" | "GB" | "GiB") => 1024u64 * 1024u64 * 1024u64,
-        // Linux `/proc/meminfo` 与 `/proc/self/status` 默认使用 `kB`（KiB = 1024 字节）。
         _ => 1024u64,
     };
     Some(value.saturating_mul(multiplier))
@@ -203,7 +158,6 @@ fn query_platform_process_ram_detailed() -> Result<ProcessRamSample, &'static st
         GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
     };
 
-    // Win32 当前进程伪句柄固定为 `(HANDLE)-1`，与 `GetCurrentProcess()` 等价且无需关闭。
     let current_process = HANDLE((-1isize) as *mut core::ffi::c_void);
     let counters_size = core::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
     let mut counters = PROCESS_MEMORY_COUNTERS_EX {

@@ -1,5 +1,4 @@
-//! `menus_and_toolbars` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
-//! lang-allow: bilingual showcase labels and widget API snippets
+// lang-allow: bilingual showcase labels and widget API snippets
 
 use crate::demo_i18n::DemoLocaleExt as _;
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
@@ -155,7 +154,6 @@ const KNOBS_TABBED_COMMAND_BAR: &[KnobSpec] = &[
     KnobSpec::toggle("Selected Border", false),
 ];
 
-/// 返回该分类下各组件的专属属性旋钮；未覆盖时返回 `None` 走默认回退。
 #[must_use]
 pub const fn knobs_for(id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
     match id {
@@ -179,7 +177,6 @@ pub const fn knobs_for(id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
     }
 }
 
-/// 返回该分类下各组件的真实 API 示例代码；未覆盖时返回 `None` 走默认回退。
 #[must_use]
 pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
     match id {
@@ -282,7 +279,6 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
     }
 }
 
-/// 渲染该分类下组件的真实交互舞台；已处理返回 `true`，否则返回 `false` 走默认回退。
 pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
     if !matches!(
         id,
@@ -309,7 +305,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
     let checked = ctx.state.sandbox.get_toggle(id);
-    // 仅真正动作按钮展示点击反馈，切换按钮展示真实开关状态，其余控件仅显示模块名。
     let title_text = match id {
         WidgetCatalogId::AppBarButton => {
             let clicks = ctx.state.sandbox.get_clicks(id);
@@ -479,7 +474,6 @@ fn render_menu_bar(
         out.append_child_primitives(item_out);
     }
 
-    // 当某个顶层菜单展开时，在其锚点下方渲染对应的真实下拉菜单浮层。
     if let Some(open_idx) = open_target {
         let popup_items = match open_idx {
             0 => vec![
@@ -844,7 +838,6 @@ fn render_command_bar(
 
     if tb_state.overflow_open {
         let mut menu_out = emit_toolbar_overflow_menu(&desc, &layout, &tb_state, tokens);
-        // 溢出菜单底层只绘制行底板，此处为每条溢出命令补齐真实文字标签。
         if let (Some(overlay), Some(menu)) = (
             menu_out.overlays.first_mut(),
             layout.overflow_menu_layout(&desc),
@@ -892,7 +885,6 @@ fn render_command_bar_flyout(
     let item_count = knob_usize(ctx, 1).clamp(1, 5);
     let show_more = ctx.knob_on(2);
 
-    // 紧凑包裹当前启用的操作项与可选溢出按钮，避免工具条右侧出现多余空白。
     let ideal_w = item_count as f32 * 34.0 + if show_more { 48.0 } else { 10.0 };
     let cb_w = ideal_w.clamp(80.0, stage.size.x.min(280.0));
     let cb_r = Rect::new(stage.origin.x + 8.0, stage.origin.y + 8.0, cb_w, 44.0);
@@ -1126,7 +1118,6 @@ fn render_app_bar_separator(
     let row_y = stage.origin.y + 12.0;
     let btn_y = row_y + (height - APP_BAR_ITEM_SIZE).max(0.0) * 0.5;
 
-    // 两侧放置命令栏按钮上下文，直观呈现 AppBarSeparator 的分组视觉与间距变化。
     let left_r = Rect::new(
         stage.origin.x + 12.0,
         btn_y,
@@ -1351,7 +1342,6 @@ fn render_status_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId, node: u64, 
         segments.push(StatusSegment::left(2, "0 errors, 0 warnings"));
     }
     if show_right {
-        // 右侧分段按从右向左顺序排布，视觉呈现为 `Ln 42, Col 18   UTF-8   Rust`。
         segments.push(StatusSegment::right(3, "Rust"));
         segments.push(StatusSegment::right(4, "UTF-8"));
         segments.push(StatusSegment::right(5, "Ln 42, Col 18"));
@@ -1730,7 +1720,6 @@ fn render_tabbed_command_bar(
     ctx.canvas.widget_output(id, node, &out);
 }
 
-/// 将滑块或分段旋钮的浮点值安全转换为非负整数索引。
 fn knob_usize(ctx: &DemoCtx<'_, '_>, index: usize) -> usize {
     let val = ctx.knob(index).round();
     if val <= 0.0 || !val.is_finite() {
@@ -1740,7 +1729,6 @@ fn knob_usize(ctx: &DemoCtx<'_, '_>, index: usize) -> usize {
     }
 }
 
-/// 解析多行菜单项对应的指针交互阶段。
 fn row_pointer_phase(ctx: &DemoCtx<'_, '_>, item_node: u64, disabled: bool) -> PointerPhase {
     if disabled {
         PointerPhase::Idle

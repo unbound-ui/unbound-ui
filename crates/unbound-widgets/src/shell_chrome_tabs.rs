@@ -1,11 +1,3 @@
-//! 共享 `ShellChrome` 标签栏视觉内核（唯一视觉真值源）。
-//!
-//! 供水平 [`crate::tabs::TabsDesc`]（`TabViewStyle::ShellChrome`）与工作区
-//! [`crate::workspace_chrome::WorkspaceTabStripWidget`]（融合态 `48dp` 与分屏内嵌态 `36dp`）
-//! 同源消费，确保激活/非激活底面令牌、顶部 `8px` 圆角、底部左右 `8px` 解析外凹圆角、
-//! 相邻非激活 `1×16px` 竖线、前置 `16×16` 图标槽、`24×24` 带 `4px` 圆角悬停/按压底框的关闭按钮
-//! 以及 `BODY (14.0px)` 字号/字重保持单一真值源、零视觉漂移。
-
 use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_math::Rect;
 use unbound_theme::Token;
@@ -14,88 +6,57 @@ use crate::PointerPhase;
 use crate::button::BUTTON_RADIUS;
 use crate::primitive::{concave_corner_with_opacity, curve_stroke, instance, outlined};
 
-/// 壳层融合态激活标签顶部圆角与底部外凹圆角半径（对齐 WinUI `OverlayCornerRadius = 8`）。
 pub const SHELL_CHROME_CORNER_RADIUS: f32 = 8.0;
 
-/// 壳层融合态非激活标签悬停/按压圆角半径（对齐 WinUI `ControlCornerRadius = 4`）。
 pub const SHELL_CHROME_INACTIVE_RADIUS: f32 = BUTTON_RADIUS;
 
-/// 壳层融合态标准 `48px` 标签栏的卡片高度（对齐 Win11 原生 `38px` 尺度）。
 pub const SHELL_CHROME_ITEM_HEIGHT: f32 = 38.0;
 
-/// 壳层融合态标准 `48px` 标签栏的顶部留白（`48px - 38px = 10px`）。
 pub const SHELL_CHROME_TOP_INSET: f32 = 10.0;
 
-/// 壳层融合态紧凑高度（如 `36px` DevTools 顶栏或分屏内嵌条）保留的最小顶部留白（`4px`）。
 pub const SHELL_CHROME_COMPACT_MIN_TOP_INSET: f32 = 4.0;
 
-/// 壳层融合态首标签左侧最小留白（不小于外凹圆角半径 `8px`，避免左外凹角被左边界裁切）。
 pub const SHELL_CHROME_LEFT_INSET: f32 = SHELL_CHROME_CORNER_RADIUS;
 
-/// 相邻非激活标签间竖直分隔线宽度（`1px`）。
 pub const SHELL_CHROME_DIVIDER_WIDTH: f32 = 1.0;
 
-/// 相邻非激活标签间竖直分隔线高度（`16px`）。
 pub const SHELL_CHROME_DIVIDER_HEIGHT: f32 = 16.0;
 
-/// 标签前置 `WidgetIcon` 槽位光学尺寸（`16×16`）。
 pub const SHELL_CHROME_ICON_SIZE: f32 = 16.0;
 
-/// 标签前置图标距卡片左缘的内边距（`12px`）。
 pub const SHELL_CHROME_ICON_LEFT_INSET: f32 = 12.0;
 
-/// 标签前置图标与标题文本之间的水平间距（`8px`）。
 pub const SHELL_CHROME_ICON_LABEL_GAP: f32 = 8.0;
 
-/// 标签关闭按钮独立命中盒边长（`24×24`，内部居中 `12×12` 叉号图标）。
 pub const SHELL_CHROME_CLOSE_HIT_SIZE: f32 = 24.0;
 
-/// 标签关闭按钮内部叉号图标盒尺寸（`12×12`）。
 pub const SHELL_CHROME_CLOSE_GLYPH_SIZE: f32 = 12.0;
 
-/// 标签关闭按钮悬停/按压背景框圆角半径（`4px`）。
 pub const SHELL_CHROME_CLOSE_RADIUS: f32 = BUTTON_RADIUS;
 
-/// 共享 `ShellChrome` 标签标题字号（`BODY = 14.0px`）。
 pub const SHELL_CHROME_FONT_SIZE: f32 = unbound_theme::typography::font_size::BODY;
 
-/// 共享 `ShellChrome` 激活标签字重（`600` SemiBold）。
 pub const SHELL_CHROME_ACTIVE_FONT_WEIGHT: u16 = 600;
 
-/// 共享 `ShellChrome` 非激活标签字重（`400` Regular）。
 pub const SHELL_CHROME_INACTIVE_FONT_WEIGHT: u16 = 400;
 
-/// 共享 `ShellChrome` 标签视觉语义令牌集合。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ShellChromeTabTokens {
-    /// 激活标签卡片填充令牌（attached 为 `CHROME_SURFACE`，detached 为 `SURFACE_RAISED`）。
     pub active_fill: Token,
-    /// 非激活静息态填充令牌（默认 `NONE` 透明）。
     pub inactive_fill: Token,
-    /// 非激活悬停态填充令牌（`NAV_HOVER`）。
     pub hover_fill: Token,
-    /// 非激活按压态填充令牌（`PRESSED`）。
     pub pressed_fill: Token,
-    /// 相邻非激活标签间 `1×16px` 竖线令牌（`DIVIDER`）。
     pub divider: Token,
-    /// 激活态标题与前置图标前景色（`TEXT_PRIMARY`）。
     pub text_active: Token,
-    /// 非激活态标题与前置图标前景色（`TEXT_SECONDARY`）。
     pub text_inactive: Token,
-    /// 禁用态标题与图标前景色（`TEXT_DISABLED`）。
     pub text_disabled: Token,
-    /// 关闭按钮静息/悬停前景色（`TEXT_PRIMARY`）。
     pub close_fg: Token,
-    /// 关闭按钮非激活态前景色（`TEXT_SECONDARY`）。
     pub close_fg_inactive: Token,
-    /// 关闭按钮悬停背景框令牌（`HOVER`）。
     pub close_hover_bg: Token,
-    /// 关闭按钮按压背景框令牌（`PRESSED`）。
     pub close_pressed_bg: Token,
 }
 
 impl ShellChromeTabTokens {
-    /// 默认 attached 融合态令牌集（激活标签与底部外凹圆角共享 [`Token::CHROME_SURFACE`]）。
     #[must_use]
     pub const fn attached() -> Self {
         Self {
@@ -114,7 +75,6 @@ impl ShellChromeTabTokens {
         }
     }
 
-    /// 无底部横带 detached 浮起态令牌集（激活标签采用 [`Token::SURFACE_RAISED`]）。
     #[must_use]
     pub const fn detached() -> Self {
         Self {
@@ -124,11 +84,6 @@ impl ShellChromeTabTokens {
     }
 }
 
-/// 计算 attached `ShellChrome` 标签栏的顶部留白高度。
-///
-/// - 标准 `48px` 融合态精确返回 `10.0px`（卡片高度 `38.0px`），保持既有像素级零回归；
-/// - 紧凑高度（`< SHELL_CHROME_ITEM_HEIGHT + SHELL_CHROME_COMPACT_MIN_TOP_INSET`，如 `36px`）
-///   保留最小 `4.0px` 顶部留白（卡片高度 `32.0px`），避免顶缘贴死且与工具栏图标视觉协调。
 #[must_use]
 pub fn shell_chrome_attached_top_inset(strip_height: f32) -> f32 {
     let max_safe = (strip_height - 1.0).max(0.0);
@@ -136,7 +91,6 @@ pub fn shell_chrome_attached_top_inset(strip_height: f32) -> f32 {
     (strip_height - SHELL_CHROME_ITEM_HEIGHT).clamp(min_top, SHELL_CHROME_TOP_INSET)
 }
 
-/// 解析 `ShellChrome` 标签卡片四角圆角半径。
 #[must_use]
 pub const fn shell_chrome_card_radii(active: bool, detached: bool) -> [f32; 4] {
     if active {
@@ -155,7 +109,6 @@ pub const fn shell_chrome_card_radii(active: bool, detached: bool) -> [f32; 4] {
     }
 }
 
-/// 按激活态与指针交互阶段解析 `ShellChrome` 标签卡片背景填充令牌。
 #[must_use]
 pub const fn shell_chrome_card_fill(
     active: bool,
@@ -173,7 +126,6 @@ pub const fn shell_chrome_card_fill(
     }
 }
 
-/// 解析 `ShellChrome` 标签文本语义样式 `(foreground_token, font_size, font_weight)`。
 #[must_use]
 pub const fn shell_chrome_text_style(
     active: bool,
@@ -195,7 +147,6 @@ pub const fn shell_chrome_text_style(
     (color, SHELL_CHROME_FONT_SIZE, weight)
 }
 
-/// 发射单个 `ShellChrome` 标签卡片底面图元（单图元 `RoundedRect`，支持可选高亮描边）。
 #[must_use]
 #[expect(
     clippy::too_many_arguments,
@@ -229,7 +180,6 @@ pub fn emit_shell_chrome_tab_card_surface(
     prim
 }
 
-/// 发射相邻非激活标签右侧的 `1×16px` 垂直分隔线（恒定输出 1 个图元，隐藏时 `opacity = 0.0`）。
 #[must_use]
 pub fn emit_shell_chrome_tab_divider(
     card_rect: Rect,
@@ -264,7 +214,6 @@ pub fn emit_shell_chrome_tab_divider(
     divider
 }
 
-/// 发射激活标签底边左右两侧的 `8px` 解析外凹圆角（恒定输出 2 个图元，隐藏时 `opacity = 0.0`）。
 #[must_use]
 pub fn emit_shell_chrome_concave_flares(
     card_rect: Rect,
@@ -313,7 +262,6 @@ pub fn emit_shell_chrome_concave_flares(
     [left, right]
 }
 
-/// 在关闭按钮热区内发射居中的 `×` 解析双交叉描边（不发射背景框）。
 pub fn emit_shell_chrome_close_glyph(
     close_rect: Rect,
     fg_token: Token,
@@ -332,8 +280,6 @@ pub fn emit_shell_chrome_close_glyph(
         icon_size,
         icon_size,
     );
-    // Win11 标准 `12×12` 关闭叉号图标盒内对角线跨度取 `8.0px`（落在 `8.0..=9.0px` 区间），
-    // 兼顾 100% 与高 DPI 下的锐利度。
     let span = 8.0_f32.min(glyph_rect.size.x - 2.0).max(4.0);
     let inset = (glyph_rect.size.x - span) * 0.5;
     let thickness = 1.4;
@@ -355,7 +301,6 @@ pub fn emit_shell_chrome_close_glyph(
     }
 }
 
-/// 发射共享标签关闭按钮图元：恒定 1 个 `4px` 圆角五态悬停/按压底框 + 2 条居中 `×` 解析交叉描边。
 #[expect(
     clippy::too_many_arguments,
     reason = "shared ShellChrome primitive helper passes explicit layout args directly"

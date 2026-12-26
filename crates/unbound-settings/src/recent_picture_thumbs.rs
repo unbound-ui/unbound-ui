@@ -1,12 +1,3 @@
-//! 背景页最近图片异步缩略图加载与缓存（严禁阻塞 UI 线程）。
-//!
-//! 职责边界：
-//! - UI 渲染线程仅执行内存 `HashMap` 查询与 `ViewBuilder::request_png` 提交，零磁盘 I/O、零同步解码；
-//! - 首次遇到某路径时在后台工作线程执行 `std::fs::read` + [`unbound_app::decode_and_resize_thumbnail_png`]
-//!   降采样编码，完成后写入缓存并通过 [`unbound_app::AppEventSender`] 投递自定义唤醒事件触发重绘；
-//! - 文件缺失、不可读或非有效 PNG/JPEG 图像时自动标记为 [`RecentAssetStatus::Missing`]，
-//!   由 `RecentAssetCard` 渲染虚线占位框与语义警示徽章。
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -14,16 +5,12 @@ use unbound_app::{AppEventSender, ViewBuilder, decode_and_resize_thumbnail_png};
 use unbound_asset::AssetId;
 use unbound_widgets::{ImageAssetResolver, RecentAssetStatus, ResolvedImage};
 
-/// 后台缩略图降采样的最长边物理像素上限（兼顾 2x DPI 清晰度与共享图集内存占用）。
 pub const RECENT_PICTURE_THUMB_MAX_DIM: u32 = 256;
 
-/// 单次异步缩略图读取的文件大小安全上限（64 MiB），避免异常超大文件耗尽内存。
 const MAX_THUMBNAIL_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
 
-/// 后台缩略图加载或探测完成时投递的自定义事件标识。
 pub const SETTINGS_RECENT_PICTURE_THUMB_READY_EVENT_ID: u64 = 0x554E_4253_5448_554D;
 
-/// 判断 `AppEvent::Custom { id, .. }` 是否为最近图片缩略图异步就绪事件。
 #[must_use]
 pub const fn is_recent_picture_thumb_ready_event(id: u64) -> bool {
     id == SETTINGS_RECENT_PICTURE_THUMB_READY_EVENT_ID
@@ -37,7 +24,6 @@ enum ThumbCacheEntry {
     Missing,
 }
 
-/// 最近图片异步缩略图缓存（内部以 `Arc<Mutex<...>>` 共享，支持在 `&SettingsViewState` 渲染期间推进状态）。
 #[derive(Clone, Debug, Default)]
 pub struct RecentPictureThumbnailCache {
     entries: Arc<Mutex<HashMap<String, ThumbCacheEntry>>>,
@@ -45,7 +31,6 @@ pub struct RecentPictureThumbnailCache {
 
 impl PartialEq for RecentPictureThumbnailCache {
     fn eq(&self, _other: &Self) -> bool {
-        // 渲染层异步缩略图缓存不参与业务视图状态的语义相等判定。
         true
     }
 }
@@ -53,13 +38,11 @@ impl PartialEq for RecentPictureThumbnailCache {
 impl Eq for RecentPictureThumbnailCache {}
 
 impl RecentPictureThumbnailCache {
-    /// 创建空的异步缩略图缓存。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 裁剪不再位于活跃最近图片列表中的缓存项，防止长期运行内存增长。
     pub fn prune_to(&self, active_paths: &[String]) {
         let Ok(mut map) = self.entries.lock() else {
             return;
@@ -67,11 +50,6 @@ impl RecentPictureThumbnailCache {
         map.retain(|path, _| active_paths.iter().any(|p| p == path));
     }
 
-    /// 非阻塞轮询并解析指定路径的缩略图状态。
-    ///
-    /// - 首次见到路径时立即返回 [`RecentAssetStatus::Loading`] 并在后台线程异步读取/解码；
-    /// - 后台解码完成后自动通过 `ui.request_png` 提交到异步资产中心并返回解析结果；
-    /// - 文件缺失或解码失败时返回 [`RecentAssetStatus::Missing`]。
     #[must_use]
     pub fn poll_and_resolve(
         &self,
@@ -134,21 +112,18 @@ impl RecentPictureThumbnailCache {
         (RecentAssetStatus::Loading, None)
     }
 
-    /// 显式注入某路径的失效态（供单元测试确定性验证失效占位与徽章）。
     pub fn seed_missing_for_test(&self, path: impl Into<String>) {
         if let Ok(mut map) = self.entries.lock() {
             map.insert(path.into(), ThumbCacheEntry::Missing);
         }
     }
 
-    /// 显式注入某路径的加载中状态（供单元测试确定性验证加载占位态）。
     pub fn seed_loading_for_test(&self, path: impl Into<String>) {
         if let Ok(mut map) = self.entries.lock() {
             map.insert(path.into(), ThumbCacheEntry::Loading);
         }
     }
 
-    /// 查询缓存中某路径当前是否已解析为缺失态（供测试断言）。
     #[must_use]
     pub fn is_cached_missing(&self, path: &str) -> bool {
         self.entries
@@ -157,7 +132,6 @@ impl RecentPictureThumbnailCache {
             .is_some_and(|map| matches!(map.get(path), Some(ThumbCacheEntry::Missing)))
     }
 
-    /// 查询缓存中某路径当前是否已完成后台解码（供测试断言）。
     #[must_use]
     pub fn is_cached_decoded_or_uploaded(&self, path: &str) -> bool {
         self.entries.lock().ok().is_some_and(|map| {
@@ -178,7 +152,6 @@ impl RecentPictureThumbnailCache {
                     Err(()) => ThumbCacheEntry::Missing,
                 };
                 if let Ok(mut map) = entries.lock() {
-                    // 仅当该路径仍处于缓存中时更新，避免已裁剪的旧路径重新写回。
                     if map.contains_key(&path) {
                         map.insert(path, next_entry);
                     }

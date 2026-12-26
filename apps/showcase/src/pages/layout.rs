@@ -1,5 +1,4 @@
-//! 布局与传送门（Portals）：弹性布局沙盒、浮层与拖拽排序。
-//! lang-allow: bilingual showcase page copy; Chinese is the zh-CN half
+// lang-allow: bilingual showcase page copy; Chinese is the zh-CN half
 
 use crate::demo_i18n::DemoLocaleExt as _;
 use accesskit::Role;
@@ -218,7 +217,6 @@ ExampleDef::new(
 )
 .with_height(480.0)];
 
-/// 弹性布局或盒模型。
 pub fn flex(ctx: &mut DemoCtx<'_, '_>, box_model: bool) {
     if box_model {
         box_model_page(ctx);
@@ -416,7 +414,6 @@ fn box_model_page(ctx: &mut DemoCtx<'_, '_>) {
     );
 }
 
-/// 打开菜单与模态框，或悬停提示框。
 pub fn overlays(ctx: &mut DemoCtx<'_, '_>, tooltips: bool) {
     if tooltips {
         tooltip_page(ctx);
@@ -426,7 +423,6 @@ pub fn overlays(ctx: &mut DemoCtx<'_, '_>, tooltips: bool) {
     let palette = *ctx.canvas.palette;
     let anchor = ctx.knob(0) as usize;
     let scrim = ctx.knob_on(1);
-    // 背景页面内容。
     for index in 0..3 {
         let card = Rect::new(
             rect.origin.x + 16.0 + index as f32 * 106.0,
@@ -511,7 +507,6 @@ pub fn overlays(ctx: &mut DemoCtx<'_, '_>, tooltips: bool) {
                 crate::target::Target::Demo(page_idx, card_idx, 12),
             ),
         ];
-        // 通过官方 `MenuFlyout` 原语渲染（8dp 外框 / 4dp 菜单项 / `OverlayElevationTier::Menu` / `LayerTier::TransientPopup`）。
         widgets::dropdown_menu(ctx.canvas, menu, &options, usize::MAX);
     }
 
@@ -528,7 +523,6 @@ pub fn overlays(ctx: &mut DemoCtx<'_, '_>, tooltips: bool) {
         let modal_node = ctx.part(19);
         let cancel_node = ctx.part(20);
         let delete_node = ctx.part(21);
-        // 通过官方 `ModalDesc` / `emit_modal`（8dp 圆角 + `SurfaceChrome::dialog` + `OverlayElevationTier::Modal` 40dp 阴影 + `LayerTier::ModalStack`）渲染。
         let modal_desc = unbound_widgets::modal::ModalDesc::new(dialog)
             .with_label(title_label)
             .with_footer(48.0);
@@ -542,7 +536,6 @@ pub fn overlays(ctx: &mut DemoCtx<'_, '_>, tooltips: bool) {
         if !scrim && !modal_out.output.primitives.is_empty() {
             modal_out.output.primitives.remove(0);
         }
-        // 外壳自身管理示例卡片内按钮命中路由，避免模态底板容器热区吞掉操作按钮点击。
         modal_out.output.hit = None;
         let footer = modal_desc.footer_rect().unwrap_or(Rect::new(
             dialog.origin.x,
@@ -602,7 +595,6 @@ pub fn overlays(ctx: &mut DemoCtx<'_, '_>, tooltips: bool) {
                     ButtonVariant::Primary,
                     true,
                 );
-                // 在传送门层上重新注册对话框动作。
                 for (node, btn_rect, role, label) in [
                     (cancel_node, cancel, Role::Button, cancel_label),
                     (delete_node, delete, Role::Button, delete_label),
@@ -622,7 +614,6 @@ pub fn overlays(ctx: &mut DemoCtx<'_, '_>, tooltips: bool) {
     }
 }
 
-/// 将 [`Placement`] 方位翻译为当前语言环境文案（替代裸 `{chosen:?}`）。
 fn localized_placement(state: &crate::state::GalleryState, placement: Placement) -> &str {
     let key = match placement {
         Placement::Top => "tooltip.placement.top",
@@ -641,7 +632,6 @@ fn localized_placement(state: &crate::state::GalleryState, placement: Placement)
     state.t(key)
 }
 
-/// Tooltip 演示页气泡模式：纯文本 Win11 样式或富内容组合样式。
 #[derive(Copy, Clone)]
 enum TooltipDemoKind {
     Plain {
@@ -860,7 +850,6 @@ fn tooltip_page(ctx: &mut DemoCtx<'_, '_>) {
                     &desc,
                     |canvas, content_rect, content_z| {
                         let mut child = WidgetOutput::default();
-                        // 左侧图标徽章（纯展示圆角底板 + 中心强调点）。
                         let badge_r = Rect::new(
                             content_rect.origin.x,
                             content_rect.origin.y + (row1_h - icon_size) * 0.5,
@@ -879,7 +868,6 @@ fn tooltip_page(ctx: &mut DemoCtx<'_, '_>) {
                             content_z.saturating_add(1),
                         ));
 
-                        // 第一行：标题与右侧 ShortcutHint 快捷键提示。
                         let text_x = content_rect.origin.x + icon_size + icon_gap;
                         let title_w_avail =
                             (content_rect.max().x - text_x - hint_bounds.width() - kbd_gap)
@@ -920,7 +908,6 @@ fn tooltip_page(ctx: &mut DemoCtx<'_, '_>) {
                         );
                         child.append_child_primitives(hint_out);
 
-                        // 第二行：正文说明与本地化放置方位标签。
                         let body_r = Rect::new(
                             text_x,
                             content_rect.origin.y + row1_h + 4.0,
@@ -959,7 +946,6 @@ fn tooltip_page(ctx: &mut DemoCtx<'_, '_>) {
     );
 }
 
-/// 可排序卡片行。
 pub fn drag_drop(ctx: &mut DemoCtx<'_, '_>) {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
@@ -1101,18 +1087,12 @@ pub fn drag_drop(ctx: &mut DemoCtx<'_, '_>) {
     }
 }
 
-/// `workspace_spaces` 演示交互部件 ID：切换垂直/水平标签栏。
 pub const WS_PART_TOGGLE_ORIENTATION: u16 = 1;
-/// `workspace_spaces` 演示交互部件 ID：点击 `+` 在当前空间新建标签。
 pub const WS_PART_ADD_TAB: u16 = 2;
-/// `workspace_spaces` 演示交互部件 ID：打开真实独立工作台演示窗口。
 pub const WS_PART_LAUNCH_WORKBENCH: u16 = 3;
-/// `workspace_spaces` 演示交互部件 ID 基准：点击切换标签（`10..30`）。
 pub const WS_PART_TAB_BASE: u16 = 10;
-/// `workspace_spaces` 演示交互部件 ID 基准：点击切换工作空间（`30..40`）。
 pub const WS_PART_SPACE_BASE: u16 = 30;
 
-/// 垂直标签栏、标签色彩组、右键菜单与命名工作空间单活切换演示。
 pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
@@ -1131,7 +1111,6 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
     ctx.canvas
         .rect(frame, 8.0, palette.stage_bg, palette.card_border, 1.0, 6.0);
 
-    // 1. 标签栏（垂直或水平）+ 色彩组着色徽标 + 方向切换与 `+` 新建标签按钮。
     let (strip_r, content_r) = if vertical_tabs {
         let strip_w = 186.0_f32.min(frame.size.x * 0.34);
         (
@@ -1168,7 +1147,6 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
     ctx.canvas
         .rect(strip_r, 8.0, palette.card_bg, palette.card_border, 1.0, 0.0);
 
-    // 顶部/左侧控制按钮：垂直/水平切换 + 新建标签 `+`。
     let (orient_r, add_r) = if vertical_tabs {
         let btn_h = 24.0;
         let add_w = 28.0;
@@ -1217,7 +1195,6 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
         true,
     );
 
-    // 绘制当前空间下的持久化标签列表，并按真实 `TabGroupColor` 着色显示色彩组条/徽章。
     let visible_tabs = if vertical_tabs {
         ((strip_r.size.y - 42.0) / 30.0).floor().max(1.0) as usize
     } else {
@@ -1257,7 +1234,6 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
             if is_active { 1.4 } else { 0.6 },
             0.0,
         );
-        // 真实标签色彩组顶条（水平）或左侧竖条（垂直）。
         let badge_r = if vertical_tabs {
             Rect::new(item_r.origin.x + 5.0, item_r.origin.y + 5.0, 4.0, 16.0)
         } else {
@@ -1291,7 +1267,6 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
         );
     }
 
-    // 2. 主内容区：当前空间摘要、活动标签色彩组详情与独立工作台窗口入口按钮。
     ctx.canvas.rect(
         content_r,
         8.0,
@@ -1350,7 +1325,6 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
         AlignY::Center,
     );
 
-    // 底部醒目直达按钮：启动真实独立工作台演示窗口（StandaloneDemoKind::Workbench）。
     let launch_w = 232.0_f32.min((content_r.size.x - 24.0).max(120.0));
     let launch_h = 30.0;
     let launch_r = Rect::new(
@@ -1369,7 +1343,6 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
         true,
     );
 
-    // 3. 可选工作空间单活切换浮层列表（每个空间圆点使用真实 `accent_color` 着色）。
     if show_flyout {
         let flyout_top = content_r.origin.y + 54.0;
         let max_flyout_h = (launch_r.origin.y - flyout_top - 8.0).max(40.0);
@@ -1426,46 +1399,32 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
         }
     }
 }
-/// Overlays 页中可缩放弹窗演示卡片的索引。
 pub const RESIZABLE_POPUPS_CARD: u8 = 2;
 
-/// 可缩放锚定 `Flyout` 演示节点键。
 pub const RESIZABLE_FLYOUT_KEY: u64 = 0x5250_0001;
 
-/// 可缩放居中 `StandardModal` 演示节点键。
 pub const RESIZABLE_MODAL_KEY: u64 = 0x5250_0002;
 
-/// `UiStateScope::Scoped` 演示使用的作用域标识。
 pub const RESIZABLE_DEMO_SCOPE_ID: u64 = 1;
 
-/// 锚定 `Flyout` 默认逻辑尺寸（dp）。
 pub const RESIZABLE_FLYOUT_DEFAULT_SIZE: Vec2 = Vec2::new(236.0, 148.0);
 
-/// 居中 `StandardModal` 默认逻辑尺寸（dp）。
 pub const RESIZABLE_MODAL_DEFAULT_SIZE: Vec2 = Vec2::new(248.0, 152.0);
 
-/// 复位锚定 `Flyout` 按钮部件 ID。
 pub const RESIZABLE_RESET_FLYOUT_PART: u16 = 1;
 
-/// 复位居中 `StandardModal` 按钮部件 ID。
 pub const RESIZABLE_RESET_MODAL_PART: u16 = 2;
 
-/// 触发 `release_scope` 清理 `Scoped` 条目按钮部件 ID。
 pub const RESIZABLE_RELEASE_SCOPED_PART: u16 = 3;
 
-/// 锚定 `Flyout` 缩放热区起始部件 ID（`100..=107`）。
 pub const RESIZABLE_FLYOUT_HANDLE_BASE: u16 = 100;
 
-/// 居中 `StandardModal` 缩放热区起始部件 ID（`110..=117`）。
 pub const RESIZABLE_MODAL_HANDLE_BASE: u16 = 110;
 
-/// 演示 `Flyout` 持久化/作用域逻辑键。
 pub const RESIZABLE_FLYOUT_STATE_KEY: &str = "showcase/overlays/anchored_flyout";
 
-/// 演示 `StandardModal` 持久化/作用域逻辑键。
 pub const RESIZABLE_MODAL_STATE_KEY: &str = "showcase/overlays/standard_modal";
 
-/// 根据旋钮下标构造四级 [`UiStateScope`]。
 #[must_use]
 pub fn resizable_demo_scope(scope_idx: usize, key: &str) -> UiStateScope {
     match scope_idx {
@@ -1476,7 +1435,6 @@ pub fn resizable_demo_scope(scope_idx: usize, key: &str) -> UiStateScope {
     }
 }
 
-/// 返回四级 [`UiStateScope`] 的可读短名称。
 #[must_use]
 pub const fn resizable_scope_label(scope_idx: usize) -> &'static str {
     match scope_idx {
@@ -1487,7 +1445,6 @@ pub const fn resizable_scope_label(scope_idx: usize) -> &'static str {
     }
 }
 
-/// 构造锚定 `Flyout` 的 [`ResizableSpec`]（`AutoFromPlacement`，右下角锚定 `TopEnd` 仅开放 3 向）。
 #[must_use]
 pub fn resizable_flyout_spec(scope_idx: usize) -> ResizableSpec {
     ResizableSpec::new(resizable_demo_scope(scope_idx, RESIZABLE_FLYOUT_STATE_KEY))
@@ -1497,7 +1454,6 @@ pub fn resizable_flyout_spec(scope_idx: usize) -> ResizableSpec {
         .with_double_click_reset(true)
 }
 
-/// 构造居中 `StandardModal` 的 [`ResizableSpec`]（`AutoFromPlacement`，8 向对称缩放）。
 #[must_use]
 pub fn resizable_modal_spec(scope_idx: usize) -> ResizableSpec {
     ResizableSpec::new(resizable_demo_scope(scope_idx, RESIZABLE_MODAL_STATE_KEY))
@@ -1507,7 +1463,6 @@ pub fn resizable_modal_spec(scope_idx: usize) -> ResizableSpec {
         .with_double_click_reset(true)
 }
 
-/// 将 [`ResizeHandle`] 编码为对应弹窗的唯一热区部件 ID。
 #[must_use]
 pub const fn encode_resizable_handle_part(is_modal: bool, handle: ResizeHandle) -> u16 {
     let base = if is_modal {
@@ -1518,7 +1473,6 @@ pub const fn encode_resizable_handle_part(is_modal: bool, handle: ResizeHandle) 
     base + (handle.discriminant_u64() as u16 - 1)
 }
 
-/// 将热区部件 ID 反解为 `(is_modal, ResizeHandle)`。
 #[must_use]
 pub const fn decode_resizable_handle_part(part: u16) -> Option<(bool, ResizeHandle)> {
     let (is_modal, offset) =
@@ -1543,7 +1497,6 @@ pub const fn decode_resizable_handle_part(part: u16) -> Option<(bool, ResizeHand
     Some((is_modal, handle))
 }
 
-/// 绘制单个可缩放弹窗的边/角拖拽热区并注册到 Portal 命中层。
 fn draw_and_register_resize_handles(
     ctx: &mut DemoCtx<'_, '_>,
     popup_rect: Rect,
@@ -1626,7 +1579,6 @@ fn draw_and_register_resize_handles(
     }
 }
 
-/// 可缩放锚定 `Flyout`（右下角 `TopEnd` 3 向自由扩展）与居中对称 `StandardModal`（8 向对称）演示。
 pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
@@ -1660,7 +1612,6 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
         .unwrap_or(AxisDesiredSize::NONE);
     let modal_desired = modal_desired_axes.resolve_with_fallback(RESIZABLE_MODAL_DEFAULT_SIZE);
 
-    // 顶部状态与快捷控制栏。
     let bar = Rect::new(
         rect.origin.x + 12.0,
         rect.origin.y + 8.0,
@@ -1764,7 +1715,6 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
         AlignY::Center,
     );
 
-    // 主演示舞台区。
     let stage = Rect::new(
         rect.origin.x + 12.0,
         bar.max().y + 8.0,
@@ -1791,7 +1741,6 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
         (stage, stage)
     };
 
-    // 1) 居中对称 StandardModal 演示舞台（8 向对称缩放保居中）。
     if show_modal {
         ctx.canvas.rect(
             modal_stage,
@@ -1803,7 +1752,6 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
         );
         ctx.canvas
             .rect(modal_stage, 8.0, palette.overlay_scrim, 0, 0.0, 0.0);
-        // 舞台顶栏标题。
         ctx.canvas.text(
             locale.demo_pick(
                 "StandardModal · Centered 8-way Symmetric (2× delta)",
@@ -1840,7 +1788,6 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
             modal_eff.y,
         );
 
-        // 中心十字辅助线，直观呈现对称缩放保居中。
         ctx.canvas.rect(
             Rect::new(
                 modal_stage.center().x - 0.5,
@@ -1964,7 +1911,6 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
         );
     }
 
-    // 2) 右下角锚定 Flyout 演示舞台（Placement::TopEnd + AutoFromPlacement -> Left/Top/TopLeft 3 向）。
     if show_flyout {
         ctx.canvas.rect(
             flyout_stage,
@@ -1991,7 +1937,6 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
             AlignY::Center,
         );
 
-        // 右下角固定锚点按钮（拖拽期间绝不漂移）。
         let anchor_btn = Rect::new(
             flyout_stage.max().x - 118.0,
             flyout_stage.max().y - 38.0,
@@ -2025,7 +1970,6 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
         );
         let flyout_eff = flyout_bounds.resolve_effective_size(flyout_desired_axes);
 
-        // 右下角对齐锚点上方：向左与向上扩展，右下角贴齐 anchor_btn 右缘与上缘。
         let flyout_rect = Rect::new(
             (anchor_btn.max().x - flyout_eff.x).max(flyout_stage.origin.x + 10.0),
             (anchor_btn.origin.y - 8.0 - flyout_eff.y).max(flyout_stage.origin.y + 26.0),
@@ -2046,7 +1990,6 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
             18.0,
         );
 
-        // 锚点锁定小标记（右下角固定点）。
         let pin_r = Rect::new(
             flyout_rect.max().x - 10.0,
             flyout_rect.max().y - 10.0,
@@ -2144,22 +2087,16 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
     }
 }
 
-/// `DragDrop` 页卡 2（`panel_stack`）索引常量。
 pub const PANEL_STACK_CARD: u8 = 2;
 
-/// `panel_stack` 演示交互部件 ID 基准：面板标题栏左侧主热区（`10..20`）。
 pub const PANEL_STACK_HEADER_BASE: u16 = 10;
 
-/// `panel_stack` 演示交互部件 ID 基准：面板标题栏右侧 `header_trailing` `+` 按钮（`30..40`）。
 pub const PANEL_STACK_TRAILING_ADD_BASE: u16 = 30;
 
-/// `panel_stack` 演示宿主追加右键菜单项标识：新增图层。
 pub const PANEL_STACK_HOST_ADD_LAYER: &str = "showcase.panel_stack.add_layer";
 
-/// `panel_stack` 演示宿主追加右键菜单项标识：检视当前面板。
 pub const PANEL_STACK_HOST_INSPECT: &str = "showcase.panel_stack.inspect";
 
-/// 垂直可折叠、可排序面板栈交互演示（`DemoKind::PanelStack`）。
 pub fn panel_stack(ctx: &mut DemoCtx<'_, '_>) {
     use unbound_app::{PanelBodySlotHeight, PanelLayoutInput, compute_panel_stack_layout};
     use unbound_theme::Token;
@@ -2176,7 +2113,6 @@ pub fn panel_stack(ctx: &mut DemoCtx<'_, '_>) {
     let density = demo.density;
     let ordered = demo.ordered_items();
 
-    // 顶部提示与实时状态条（含 Alt+Left Click 与右键提示）。
     let bar = Rect::new(
         rect.origin.x + 12.0,
         rect.origin.y + 8.0,
@@ -2216,7 +2152,6 @@ pub fn panel_stack(ctx: &mut DemoCtx<'_, '_>) {
         AlignY::Center,
     );
 
-    // 主演示容器（居中模拟侧栏检视器容器）。
     let stage = Rect::new(
         rect.origin.x + 12.0,
         bar.max().y + 8.0,
@@ -2249,7 +2184,6 @@ pub fn panel_stack(ctx: &mut DemoCtx<'_, '_>) {
         0.0
     };
 
-    // 使用真实混合高度求解器分配 Intrinsic + Flex 内容体高度。
     let layout_inputs: Vec<PanelLayoutInput> = ordered
         .iter()
         .map(|item| {
@@ -2289,7 +2223,6 @@ pub fn panel_stack(ctx: &mut DemoCtx<'_, '_>) {
         let panel_rect = Rect::new(stack_x, cursor_y, stack_w, panel_h);
         rects_out.push((item.id.clone(), panel_rect));
 
-        // Card 变体由面板外层统一绘制整卡底色与 1px 外描边，消除分槽竖线与双层边框。
         if variant == PanelStackVariant::Card {
             ctx.canvas.rect(
                 panel_rect,
@@ -2301,7 +2234,6 @@ pub fn panel_stack(ctx: &mut DemoCtx<'_, '_>) {
             );
         }
 
-        // 标题栏物理分槽：整行底板完整包住左侧主热区与右侧计数徽章 / `+` 按钮。
         let trailing_count = demo.trailing_count(&item.id);
         let trailing_w = if trailing_count.is_some() { 64.0 } else { 0.0 };
         let hdr_row_r = Rect::new(stack_x, cursor_y, stack_w, header_h);
@@ -2400,7 +2332,6 @@ pub fn panel_stack(ctx: &mut DemoCtx<'_, '_>) {
             );
         }
 
-        // Sidebar 变体在面板最底部绘整宽 1px 分割线（涵盖展开态与折叠态，绝不在 header_trailing 截断）。
         if variant == PanelStackVariant::Sidebar && idx + 1 < ordered.len() {
             ctx.canvas.rect(
                 Rect::new(
@@ -2417,7 +2348,6 @@ pub fn panel_stack(ctx: &mut DemoCtx<'_, '_>) {
             );
         }
 
-        // 面板内容体（折叠时跳过构建）。
         let avail_body_h = (panel_rect.max().y - (cursor_y + header_h)).max(0.0);
         if avail_body_h >= 12.0 && (expanded || !item.collapsible) {
             let body_r = Rect::new(stack_x, cursor_y + header_h, stack_w, avail_body_h);
@@ -2553,7 +2483,6 @@ pub fn panel_stack(ctx: &mut DemoCtx<'_, '_>) {
         cursor_y += panel_h + gap;
     }
 
-    // 拖拽中顶层插入指示线（2px Token::ACCENT）与紧凑幽灵条预览。
     if demo.stack.drag.is_dragging() {
         if let Some(target) = active_drop {
             if let Some((_, target_r)) = rects_out.iter().find(|(id, _)| id == &target.target_id) {

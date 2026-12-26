@@ -1,16 +1,3 @@
-//! 设置页与高层门面共享的超椭圆圆角实时预览控件（`CornerPreview`）。
-//!
-//! 本控件以纯解析 GPU 图元实时呈现 [`CornerSettings`] 的曲率预设、全局圆角尺度与
-//! 自定义超椭圆指数 $n \in [1.0, 10.0]$：
-//! - 左侧大尺寸超椭圆主样本（自适应方形大块，基准圆角 `32.0 * effective_radius_scale`，
-//!   钳制在 `[0.0, hero_size * 0.5]`），使用主题强调柔底与强调描边；
-//! - 当 `|effective_n - 2.0| >= 0.05` 且主样本有效半径 `> 0.5px` 时，在主样本同矩形上叠画
-//!   `corner_n = 2.0` 的标准 CSS 圆弧参考轮廓线，直观暴露肩部弯曲差异；
-//! - 右侧微缩语义控件联动组（强调色主按钮、表面输入框与 `CORNER_EXEMPT` 正圆胶囊开关），
-//!   同屏反映 `CornerRadiusScale` 对真实 UI 控件的缩放以及 ADR-0094 `Pill` 正圆豁免边界；
-//! - 所有发射图元均显式置位 [`unbound_gpu::data::PrimFlags::CORNER_EXEMPT`] 并由本发射器
-//!   自行写入精确圆角半径与超椭圆指数，杜绝全局 `CornerContext` 二次缩放或覆写参考线；
-//! - 零内部文字排版依赖，实时参数读数与图例交由外层容器渲染。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -23,36 +10,24 @@ use crate::ergonomics::{TextCtx, UiWidget};
 use crate::primitive::{circle, instance, outlined, surface};
 use crate::{ControlState, WidgetOutput};
 
-/// 默认圆角实时预览画布宽度（逻辑像素）。
 pub const CORNER_PREVIEW_WIDTH: f32 = 280.0;
 
-/// 默认圆角实时预览画布高度（逻辑像素）。
 pub const CORNER_PREVIEW_HEIGHT: f32 = 196.0;
 
-/// 预览画布外框固定稳定圆角半径（逻辑像素，豁免全局圆角覆盖）。
 pub const CORNER_PREVIEW_FRAME_RADIUS: f32 = 6.0;
 
-/// 左侧大尺寸超椭圆主样本的 1.0x 基准放大圆角半径（逻辑像素）。
 pub const CORNER_PREVIEW_HERO_BASE_RADIUS: f32 = 32.0;
 
-/// 叠加 CSS `n = 2.0` 参考轮廓线的最小指数偏差阈值。
 pub const CORNER_PREVIEW_REFERENCE_N_EPSILON: f32 = 0.05;
 
-/// 叠加 CSS `n = 2.0` 参考轮廓线的最小主样本有效半径阈值（逻辑像素）。
 pub const CORNER_PREVIEW_REFERENCE_MIN_RADIUS: f32 = 0.5;
 
-/// 超椭圆圆角实时预览控件的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CornerPreviewDesc {
-    /// 当前生效或待预览的全局圆角偏好设置。
     pub settings: CornerSettings,
-    /// 可选自定义无障碍描述标签（为空时按 `settings` 自动生成英文只读描述）。
     pub label: Option<String>,
-    /// 预览画布固有宽度（默认 `280.0`）。
     pub width: f32,
-    /// 预览画布固有高度（默认 `196.0`）。
     pub height: f32,
-    /// 基础绘制顺序键。
     pub z: u16,
 }
 
@@ -69,7 +44,6 @@ impl Default for CornerPreviewDesc {
 }
 
 impl CornerPreviewDesc {
-    /// 基于指定 [`CornerSettings`] 创建圆角实时预览描述符。
     #[must_use]
     pub const fn new(settings: CornerSettings) -> Self {
         Self {
@@ -81,14 +55,12 @@ impl CornerPreviewDesc {
         }
     }
 
-    /// 设置可选无障碍描述标签。
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
         self
     }
 
-    /// 设置预览画布固有尺寸（非有限或非正值安全回退至默认尺寸）。
     #[must_use]
     pub fn with_size(mut self, width: f32, height: f32) -> Self {
         self.width = if width.is_finite() && width > 0.0 {
@@ -104,14 +76,12 @@ impl CornerPreviewDesc {
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: u16) -> Self {
         self.z = z;
         self
     }
 
-    /// 返回经非有限与非正值防护后的固有尺寸。
     #[must_use]
     pub fn effective_size(&self) -> Vec2 {
         let w = if self.width.is_finite() && self.width > 0.0 {
@@ -127,11 +97,6 @@ impl CornerPreviewDesc {
         Vec2::new(w, h)
     }
 
-    /// 计算左侧大尺寸超椭圆主样本在给定边长 `hero_size` 下的有效圆角半径。
-    ///
-    /// - 当 `hero_size` 非有限或非正时返回 `0.0`；
-    /// - 当 `settings.is_sharp()`（`Sharp` 预设或 `None` 尺度）时返回 `0.0`；
-    /// - 其余情况按 `32.0 * effective_radius_scale` 计算并严格钳制在 `[0.0, hero_size * 0.5]`。
     #[must_use]
     pub fn effective_hero_radius(&self, hero_size: f32) -> f32 {
         if !hero_size.is_finite() || hero_size <= 0.0 {
@@ -144,9 +109,6 @@ impl CornerPreviewDesc {
         (CORNER_PREVIEW_HERO_BASE_RADIUS * scale).clamp(0.0, hero_size * 0.5)
     }
 
-    /// 按 `emit_corner_preview` 统一几何规则，计算给定预览画布矩形 `rect` 下主样本的有效圆角半径。
-    ///
-    /// 作为 `emit_corner_preview`、声明式设置页与画布设置视图共用的单一事实源。
     #[must_use]
     pub fn hero_radius_for_rect(&self, rect: Rect) -> f32 {
         let Some(layout) = PreviewLayout::compute(rect) else {
@@ -158,7 +120,6 @@ impl CornerPreviewDesc {
         self.effective_hero_radius(layout.hero_size)
     }
 
-    /// 判断当前主样本半径与有效指数是否应叠画 CSS `n = 2.0` 参考轮廓线。
     #[must_use]
     pub fn shows_css_reference(&self, hero_radius: f32) -> bool {
         let eff_n = self.settings.effective_n();
@@ -168,13 +129,11 @@ impl CornerPreviewDesc {
             && (eff_n - CORNER_N_ROUND).abs() >= CORNER_PREVIEW_REFERENCE_N_EPSILON
     }
 
-    /// 按 `emit_corner_preview` 统一几何规则，判断给定预览画布矩形 `rect` 下是否叠画 CSS `n = 2.0` 参考轮廓线。
     #[must_use]
     pub fn shows_css_reference_for_rect(&self, rect: Rect) -> bool {
         self.shows_css_reference(self.hero_radius_for_rect(rect))
     }
 
-    /// 生成只读无障碍描述文案（优先使用自定义 `label`）。
     #[must_use]
     pub fn a11y_label(&self) -> String {
         if let Some(custom) = self.label.as_deref().filter(|s| !s.is_empty()) {
@@ -198,7 +157,6 @@ impl CornerPreviewDesc {
     }
 }
 
-/// 校验布局矩形是否全部为有限值且宽高严格为正。
 #[inline]
 fn is_valid_rect(rect: Rect) -> bool {
     rect.origin.x.is_finite()
@@ -209,7 +167,6 @@ fn is_valid_rect(rect: Rect) -> bool {
         && rect.size.y > 0.0
 }
 
-/// 预览画布内部分区与左侧主样本的统一几何计算结果。
 #[derive(Clone, Copy, Debug)]
 struct PreviewLayout {
     inner_x: f32,
@@ -254,12 +211,6 @@ impl PreviewLayout {
     }
 }
 
-/// 发射超椭圆圆角实时预览控件的纯解析 GPU 图元与只读无障碍节点。
-///
-/// - 当 `rect` 宽高非正或含 `NaN`/`inf` 时安全返回空 [`WidgetOutput`]；
-/// - 输出的所有图元均显式置位 `PrimFlags::CORNER_EXEMPT`；
-/// - 默认不注册命中区域（`hit: None`）且不参与键盘焦点（`focusable: false`），
-///   配合外层容器 `pointer_through()` 实现纯只读展示。
 #[must_use]
 pub fn emit_corner_preview(desc: &CornerPreviewDesc, rect: Rect) -> WidgetOutput {
     if !is_valid_rect(rect) {
@@ -275,7 +226,6 @@ pub fn emit_corner_preview(desc: &CornerPreviewDesc, rect: Rect) -> WidgetOutput
 
     let mut primitives = Vec::with_capacity(11);
 
-    // 1. 画布外框底板（固定稳定圆角与标准 L2 曲率，豁免全局覆写）。
     let frame_radius = CORNER_PREVIEW_FRAME_RADIUS
         .min(rect.size.x * 0.5)
         .min(rect.size.y * 0.5);
@@ -305,7 +255,6 @@ pub fn emit_corner_preview(desc: &CornerPreviewDesc, rect: Rect) -> WidgetOutput
             hero_size,
         } = layout;
 
-        // 2. 左侧大尺寸超椭圆主样本（自适应方形大块 + 放大圆角）。
         if hero_size > 1.0 {
             let hero_x = inner_x + (left_w - hero_size) * 0.5;
             let hero_y = inner_y + (inner_h - hero_size) * 0.5;
@@ -326,7 +275,6 @@ pub fn emit_corner_preview(desc: &CornerPreviewDesc, rect: Rect) -> WidgetOutput
                 .with_corner_exempt(),
             );
 
-            // 3. 叠加 CSS `n = 2.0` 参考轮廓线（仅在指数偏离 2.0 且半径可见时发射）。
             if desc.shows_css_reference(hero_radius) {
                 let mut ref_contour = instance(
                     hero_rect,
@@ -346,7 +294,6 @@ pub fn emit_corner_preview(desc: &CornerPreviewDesc, rect: Rect) -> WidgetOutput
             }
         }
 
-        // 4. 右侧微缩语义控件联动组（强调色主按钮 + 表面输入框 + CORNER_EXEMPT 正圆胶囊开关）。
         if has_right_zone {
             let right_x = inner_x + left_w + gap;
             let right_w = (inner_w - left_w - gap).max(0.0);
@@ -360,7 +307,6 @@ pub fn emit_corner_preview(desc: &CornerPreviewDesc, rect: Rect) -> WidgetOutput
 
                 let control_base_r = control_corner.radii[0];
 
-                // 4a. 微缩强调色主按钮（遵循 CornerRole::Control 缩放与有效曲率 n）。
                 let btn_rect = Rect::new(right_x, group_y, right_w, btn_h);
                 let btn_radius = control_base_r.min(btn_h * 0.5).min(right_w * 0.5);
                 primitives.push(
@@ -384,7 +330,6 @@ pub fn emit_corner_preview(desc: &CornerPreviewDesc, rect: Rect) -> WidgetOutput
                     );
                 }
 
-                // 4b. 微缩表面输入框（遵循 CornerRole::Control 缩放与有效曲率 n）。
                 let input_y = btn_rect.max().y + item_gap;
                 if input_y + input_h <= inner_y + inner_h + 0.5 {
                     let input_rect = Rect::new(right_x, input_y, right_w, input_h);
@@ -418,7 +363,6 @@ pub fn emit_corner_preview(desc: &CornerPreviewDesc, rect: Rect) -> WidgetOutput
                         );
                     }
 
-                    // 4c. 微缩 `Pill` 胶囊开关（ADR-0094 正圆豁免：即使 Sharp / None 仍保持全圆）。
                     let sw_y = input_rect.max().y + item_gap;
                     if sw_y + switch_h <= inner_y + inner_h + 0.5 {
                         let sw_w = (switch_h * 2.0).min(right_w);
@@ -579,7 +523,6 @@ mod tests {
         for settings in sharp_cases {
             let out = emit_corner_preview(&CornerPreviewDesc::new(settings), rect);
 
-            // 主样本圆角归零。
             let hero = out
                 .primitives
                 .iter()
@@ -587,7 +530,6 @@ mod tests {
                 .expect("hero specimen must be emitted");
             assert_eq!(f16::unpack_radii(hero.corner_radii), [0.0; 4]);
 
-            // 微缩输入框圆角归零。
             let mini_input = out
                 .primitives
                 .iter()
@@ -595,7 +537,6 @@ mod tests {
                 .expect("mini input must be emitted");
             assert_eq!(f16::unpack_radii(mini_input.corner_radii), [0.0; 4]);
 
-            // 微缩强调色主按钮（宽度明显大于开关轨道）圆角归零。
             let mini_button = out
                 .primitives
                 .iter()
@@ -603,7 +544,6 @@ mod tests {
                 .expect("mini accent button must be emitted");
             assert_eq!(f16::unpack_radii(mini_button.corner_radii), [0.0; 4]);
 
-            // 微缩 Pill 开关滑块保持正圆豁免半径。
             let pill_knob = out
                 .primitives
                 .iter()
@@ -616,7 +556,6 @@ mod tests {
             );
             assert!((pill_knob.corner_n() - CORNER_N_ROUND).abs() < 1e-4);
 
-            // 微缩 Pill 开关轨道保持胶囊全圆半径。
             let pill_track = out
                 .primitives
                 .iter()
@@ -637,7 +576,6 @@ mod tests {
     fn css_reference_contour_visibility_follows_n_and_radius_thresholds() {
         let rect = preview_rect();
 
-        // n = 2.0 时不发射多余参考轮廓线。
         let css_out = emit_corner_preview(
             &CornerPreviewDesc::new(CornerSettings {
                 preset: CornerPreset::CssRound,
@@ -654,7 +592,6 @@ mod tests {
             "CssRound (n = 2.0) must not emit redundant CSS reference contour"
         );
 
-        // Sharp 模式下半径归零，不发射参考轮廓线。
         let sharp_out = emit_corner_preview(
             &CornerPreviewDesc::new(CornerSettings {
                 preset: CornerPreset::Sharp,
@@ -671,7 +608,6 @@ mod tests {
             "Sharp mode must not emit CSS reference contour"
         );
 
-        // XiaomiAlive (n=3.0) / IosSquircle (n=4.5) / Custom (n=1.0) 叠画 n = 2.0 参考轮廓线。
         for settings in [
             CornerSettings {
                 preset: CornerPreset::XiaomiAlive,
@@ -752,9 +688,7 @@ mod tests {
         assert_eq!(desc.effective_hero_radius(0.0), 0.0);
         assert_eq!(desc.effective_hero_radius(-5.0), 0.0);
         assert_eq!(desc.effective_hero_radius(f32::NAN), 0.0);
-        // 32.0 * 1.5 = 48.0，钳制在 hero_size * 0.5 = 30.0
         assert_eq!(desc.effective_hero_radius(60.0), 30.0);
-        // 32.0 * 1.5 = 48.0 <= 120.0 * 0.5 = 60.0
         assert_eq!(desc.effective_hero_radius(120.0), 48.0);
 
         let rect = preview_rect();
@@ -763,7 +697,6 @@ mod tests {
         assert_eq!(desc.hero_radius_for_rect(Rect::ZERO), 0.0);
         assert!(!desc.shows_css_reference_for_rect(Rect::ZERO));
 
-        // 极端 z = u16::MAX 时使用饱和加法不溢出 panic。
         let high_z_out = emit_corner_preview(&desc.with_z(u16::MAX), rect);
         assert!(!high_z_out.primitives.is_empty());
     }

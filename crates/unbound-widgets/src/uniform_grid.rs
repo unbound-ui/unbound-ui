@@ -1,7 +1,3 @@
-//! 等距网格布局面板（`UniformGrid`）。
-//!
-//! 对齐 Windows Community Toolkit 8.2 `UniformGrid`：按统一行高与列宽排列子项，
-//! 支持显式 `rows` / `columns`、`first_column` 偏移以及行列间距求解。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,36 +10,23 @@ use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 单元格圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const CELL_RADIUS: f32 = 4.0;
-/// 单元格文本字号。
 const CELL_FONT_SIZE: f32 = 12.0;
 
-/// 等距网格布局面板的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct UniformGridDesc {
-    /// 面板外框矩形。
     pub rect: Rect,
-    /// 行数（0 表示按项数与列数自动推导）。
     pub rows: usize,
-    /// 列数（0 表示按项数与行数自动推导）。
     pub columns: usize,
-    /// 首行起始列偏移。
     pub first_column: usize,
-    /// 行间距（逻辑像素）。
     pub row_spacing: f32,
-    /// 列间距（逻辑像素）。
     pub col_spacing: f32,
-    /// 子项标签列表。
     pub items: Vec<String>,
-    /// 无障碍名称。
     pub label: String,
-    /// 绘制深度。
     pub z: f32,
 }
 
 impl UniformGridDesc {
-    /// 创建指定外框与子项列表的等距网格描述符。
     #[must_use]
     pub fn new(rect: Rect, items: Vec<String>) -> Self {
         Self {
@@ -59,7 +42,6 @@ impl UniformGridDesc {
         }
     }
 
-    /// 设置显式行数与列数（传 0 表示自动推导）。
     #[must_use]
     pub const fn with_grid(mut self, rows: usize, columns: usize) -> Self {
         self.rows = rows;
@@ -67,14 +49,12 @@ impl UniformGridDesc {
         self
     }
 
-    /// 设置首行起始列偏移。
     #[must_use]
     pub const fn with_first_column(mut self, first_column: usize) -> Self {
         self.first_column = first_column;
         self
     }
 
-    /// 设置行列间距。
     #[must_use]
     pub const fn with_spacing(mut self, row_spacing: f32, col_spacing: f32) -> Self {
         self.row_spacing = row_spacing;
@@ -82,7 +62,6 @@ impl UniformGridDesc {
         self
     }
 
-    /// 与 WinUI 3 WCT `UniformGrid` 1:1 像素对齐的默认样例描述符。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(
@@ -99,7 +78,6 @@ impl UniformGridDesc {
     }
 }
 
-/// 推导等距网格的有效行列数 `(rows, cols)`。
 #[must_use]
 pub fn resolve_uniform_grid_dimensions(
     item_count: usize,
@@ -124,7 +102,6 @@ pub fn resolve_uniform_grid_dimensions(
     }
 }
 
-/// 纯数学求解每个子项在等距网格中的布局矩形。
 #[must_use]
 pub fn solve_uniform_grid_cells(desc: &UniformGridDesc) -> Vec<Rect> {
     let (rows, cols) = resolve_uniform_grid_dimensions(
@@ -160,12 +137,10 @@ pub fn solve_uniform_grid_cells(desc: &UniformGridDesc) -> Vec<Rect> {
         .collect()
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射等距网格图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_uniform_grid(
     node: u64,
@@ -175,7 +150,6 @@ pub fn emit_uniform_grid(
     emit_uniform_grid_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射等距网格图元，并通过外部字形塑形回调绘制单元格标签。
 #[must_use]
 pub fn emit_uniform_grid_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

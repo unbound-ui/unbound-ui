@@ -1,14 +1,3 @@
-//! 浮层栈帧级不变量审计器（`OverlayStackAudit`，ADR-0060 / ADR-0069 / ADR-0126 / #2199 / #2230）。
-//!
-//! 在每帧完成布局、图元收集与命中路由构建后，系统性校验七条浮层硬不变量：
-//! 1. **原子 Z 包络**：浮层（含 `WindowContentOverlay`）内全部图元与文本严格收敛在 `[z_base, z_base + 63]`，文本高于所属容器背景，且命中热区 `min_hit_z >= min_surface_z`；
-//! 2. **锚点压制**：带几何锚点的活跃浮层严格高于锚点宿主最高有效 Z（`surface_z > anchor_effective_z` 且 `hit_z > anchor_effective_z`）；
-//! 3. **无幽灵透明底板**：经 `SurfaceChrome::overlay` 解析的主底板若 `resolved_fill_opacity < 0.5`，当且仅当同帧 `backdrops` 存在同节点或同矩形的有效 `BackdropRequest`；
-//! 4. **展开态菜单项可点击性**：未被更高浮层遮挡的展开菜单启用选项中心点经 `router.pick(center)` 必须精确命中自身节点（或其内部子控件）；
-//! 5. **跨层非穿透**：常规流与 `WindowContentOverlay` 的最高图元 Z 严格小于上层活跃 `FloatingSurface` / `Popup` / `Modal` / `TopMost` 的 `min_surface_z`，且不同 `LayerTier` 浮层间不存在低层图元穿刺高层底板；
-//! 6. **多段后景 `split_z` 预算与对齐**：同帧去重正值 `BackdropRequest.z` 数量严守 `<= MAX_BACKDROP_TIERS (4)`，且与所属 `SurfaceChrome::overlay` 主底板 `z` 严格一致；
-//! 7. **常规流禁挂 `SurfaceChrome::overlay`**：任何主底板深度 `< PORTAL_Z_BASE (1000)` 的 `SurfaceChrome::overlay` 记录均触发硬违例。
-
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_abi::{LayerTier, NodeFlags, PORTAL_Z_BASE};
 use unbound_gpu::{MAX_BACKDROP_TIERS, PrimType};
@@ -18,58 +7,41 @@ use unbound_world::NodeId;
 
 use crate::{AppRuntime, Application};
 
-/// 浮层栈审计违例类别。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum OverlayAuditKind {
-    /// 不变量 1：浮层（含 `WindowContentOverlay`）原子 Z 包络违例（图元/文本越出 `[z_base, z_base + 63]`、文本被容器遮挡或热区低于底板）。
     AtomicZEnvelope,
-    /// 不变量 2：带锚点浮层未高于锚点宿主有效 Z。
     AnchorSuppression,
-    /// 不变量 3：浮层主底板原始填充不透明度 `< 0.5` 但同帧缺少配对 `BackdropRequest`。
     GhostTransparentSurface,
-    /// 不变量 4：展开态菜单启用选项中心点未由 `router.pick` 精确命中自身。
     MenuItemClickability,
-    /// 不变量 5：跨层深度穿透（常规流或 `WindowContentOverlay` 的 `max_z >=` 上层活跃浮层 `min_surface_z`，或低 LayerTier 图元穿刺高 LayerTier 底板）。
     CrossLayerPenetration,
-    /// 不变量 6：多段后景 `split_z` 数量超出 `MAX_BACKDROP_TIERS` 上限，或与所属浮层主底板 `z` 错位。
     BackdropSplitAlignment,
-    /// 不变量 7：常规流节点（`< PORTAL_Z_BASE`）违规挂载 `SurfaceChrome::overlay`。
     FlowSurfaceChromeOverlay,
 }
 
-/// 单条浮层栈帧审计违例记录。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OverlayAuditViolation {
-    /// 违例类别。
     pub kind: OverlayAuditKind,
-    /// 所属浮层根节点键。
     pub overlay_key: u64,
-    /// 触发违例的具体节点键（可能等于 `overlay_key`）。
     pub node_key: u64,
-    /// 可读诊断说明（用于 `tracing::warn!` 与测试断言失败报告）。
     pub detail: String,
 }
 
-/// 单帧浮层栈审计报告。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OverlayStackAudit {
     violations: Vec<OverlayAuditViolation>,
 }
 
 impl OverlayStackAudit {
-    /// 只读返回当帧捕获的全部违例列表。
     #[must_use]
     pub fn violations(&self) -> &[OverlayAuditViolation] {
         &self.violations
     }
 
-    /// 当帧是否零违例。
     #[must_use]
     pub fn is_clean(&self) -> bool {
         self.violations.is_empty()
     }
 
-    /// 硬断言当帧零违例，否则打印完整违例上下文并 panic。
     pub fn assert_clean(&self) {
         if !self.violations.is_empty() {
             panic!(
@@ -81,13 +53,11 @@ impl OverlayStackAudit {
     }
 }
 
-/// 容器 `BoxSurface` 派生节点键哈希公式（与 `ViewBuilder::container` 保持单一真源一致）。
 #[inline]
 const fn container_box_surface_key(node_key: u64) -> u64 {
     node_key.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(1)
 }
 
-/// 判定两个矩形在 2px 容差内是否重合（用于配对 `BackdropRequest`）。
 #[inline]
 fn rects_nearly_equal(a: Rect, b: Rect) -> bool {
     (a.origin.x - b.origin.x).abs() <= 2.0
@@ -96,7 +66,6 @@ fn rects_nearly_equal(a: Rect, b: Rect) -> bool {
         && (a.height() - b.height()).abs() <= 2.0
 }
 
-/// 判断 `candidate` 是否为 `ancestor` 的后代（含自身）。
 fn is_node_descendant_of<A: Application>(
     rt: &AppRuntime<A>,
     candidate_key: u64,
@@ -127,7 +96,6 @@ fn is_node_descendant_of<A: Application>(
     false
 }
 
-/// 判断世界树节点自身或任一祖先是否携带 `NodeFlags::PORTAL_ROOT`。
 fn is_in_portal_subtree<A: Application>(rt: &AppRuntime<A>, start: NodeId) -> bool {
     let mut cur = Some(start);
     for _ in 0..64 {
@@ -145,13 +113,11 @@ fn is_in_portal_subtree<A: Application>(rt: &AppRuntime<A>, start: NodeId) -> bo
     false
 }
 
-/// `LayerTier` 严格层级序号（用于跨层非穿透判定）。
 #[inline]
 const fn layer_tier_rank(tier: LayerTier) -> u8 {
     tier as u8
 }
 
-/// 归类浮层是否属于需要被低层严格让位的上层浮层（`FloatingSurface` / `Popup` / `Modal` / `TopMost`）。
 #[inline]
 const fn is_upper_overlay_kind(kind: OverlayKind) -> bool {
     matches!(
@@ -166,7 +132,6 @@ const fn is_upper_overlay_kind(kind: OverlayKind) -> bool {
     )
 }
 
-/// 单浮层审计摘要（用于跨层非穿透交叉校验）。
 #[derive(Copy, Clone, Debug)]
 struct AuditedOverlayBounds {
     overlay_key: u64,
@@ -176,7 +141,6 @@ struct AuditedOverlayBounds {
     max_prim_node: u64,
 }
 
-/// 对 `AppRuntime` 当帧已完成的浮层栈、图元集合与命中路由执行 7 条硬不变量审计。
 #[must_use]
 pub fn audit_overlay_stack<A: Application>(rt: &AppRuntime<A>) -> OverlayStackAudit {
     let mut violations = Vec::new();
@@ -188,7 +152,6 @@ pub fn audit_overlay_stack<A: Application>(rt: &AppRuntime<A>) -> OverlayStackAu
     let active_wco = rt.window_content_overlay().active().copied();
     let portal_base = PORTAL_Z_BASE as u16;
 
-    // 反向映射 `NodeId -> node_key` 与 `hit_node -> owner_overlay_key`，用于 O(1) 子树归属查询。
     let mut node_to_key: FxHashMap<NodeId, u64> = FxHashMap::default();
     for (&k, &id) in &rt.node_keys {
         node_to_key.insert(id, k);
@@ -198,9 +161,7 @@ pub fn audit_overlay_stack<A: Application>(rt: &AppRuntime<A>) -> OverlayStackAu
         hit_owner_map.insert(hit_key, owner_key);
     }
 
-    // ── 不变量 3 / 6 / 7：无幽灵透明底板、常规流禁挂 SurfaceChrome::overlay、Backdrop 对齐 ──
     for rec in &rt.collector.overlay_surface_audits {
-        // 不变量 7：常规流（`< PORTAL_Z_BASE`）禁止挂载 `SurfaceChrome::overlay`。
         if rec.z < portal_base {
             violations.push(OverlayAuditViolation {
                 kind: OverlayAuditKind::FlowSurfaceChromeOverlay,
@@ -213,7 +174,6 @@ pub fn audit_overlay_stack<A: Application>(rt: &AppRuntime<A>) -> OverlayStackAu
             });
         }
 
-        // 查找配对的 BackdropRequest（优先精确 node 匹配，其次仅对无 node 标识的背板做矩形匹配）。
         let matched_backdrop = backdrops
             .iter()
             .find(|b| b.node == rec.node)
@@ -228,7 +188,6 @@ pub fn audit_overlay_stack<A: Application>(rt: &AppRuntime<A>) -> OverlayStackAu
                     .find(|b| rects_nearly_equal(b.rect, rec.rect))
             });
 
-        // 不变量 3：无幽灵透明底板。
         if rec.resolved_fill_opacity < 0.5 && matched_backdrop.is_none() {
             violations.push(OverlayAuditViolation {
                 kind: OverlayAuditKind::GhostTransparentSurface,
@@ -241,7 +200,6 @@ pub fn audit_overlay_stack<A: Application>(rt: &AppRuntime<A>) -> OverlayStackAu
             });
         }
 
-        // 不变量 6（对齐部分）：存在配对 BackdropRequest 时，其 `split_z` 必须与主底板 `z` 严格一致。
         if let Some(bd) = backdrops.iter().find(|b| b.node == rec.node)
             && rec.z > 0
             && bd.z > 0
@@ -259,7 +217,6 @@ pub fn audit_overlay_stack<A: Application>(rt: &AppRuntime<A>) -> OverlayStackAu
         }
     }
 
-    // 不变量 6（预算上限部分）：同帧去重正值 `BackdropRequest.z` 数量严守 `<= MAX_BACKDROP_TIERS`。
     let mut distinct_backdrop_z: Vec<u16> =
         backdrops.iter().map(|b| b.z).filter(|&z| z > 0).collect();
     distinct_backdrop_z.sort_unstable();
@@ -277,7 +234,6 @@ pub fn audit_overlay_stack<A: Application>(rt: &AppRuntime<A>) -> OverlayStackAu
         });
     }
 
-    // 计算常规流（主内容树，非 Portal 子树）全部图元的最高 Z，供不变量 5 跨层非穿透校验。
     let mut flow_max_z: Option<(u16, u64)> = None;
     for (&k, &id) in &rt.node_keys {
         if is_in_portal_subtree(rt, id) {
@@ -309,9 +265,6 @@ pub fn audit_overlay_stack<A: Application>(rt: &AppRuntime<A>) -> OverlayStackAu
             wco_audited = true;
         }
 
-        // 计算该浮层的底板基准 Z：
-        // - `WindowContentOverlay` 优先采用其权威基准 `active.z_index`（根容器本身通常无填充）；
-        // - 其余浮层优先取节点 span 最小图元 Z，次取容器派生 BoxSurface span，再取配对 backdrop Z。
         let mut min_surface_z = if is_wco {
             active_wco.map_or(u16::MAX, |wco| wco.z_index)
         } else {
@@ -338,7 +291,6 @@ pub fn audit_overlay_stack<A: Application>(rt: &AppRuntime<A>) -> OverlayStackAu
             min_surface_z = bd.z;
         }
 
-        // 收集该浮层直接拥有的子树节点（遇到嵌套 `PORTAL_ROOT` 停止，子浮层独立审计）。
         let mut subtree_nodes: Vec<NodeId> = Vec::new();
         let mut subtree_keys: FxHashSet<u64> = FxHashSet::default();
         subtree_keys.insert(overlay_key);
@@ -361,7 +313,6 @@ pub fn audit_overlay_stack<A: Application>(rt: &AppRuntime<A>) -> OverlayStackAu
             }
         }
 
-        // 收集归属该浮层的全部命中区域（含 `Menu` 的 `sub_hits` 子菜单项），计算 min_hit_z。
         let mut overlay_hits = Vec::new();
         let mut min_hit_z: Option<u32> = None;
         let mut max_hit_z: Option<(u32, u64)> = None;
@@ -382,7 +333,6 @@ pub fn audit_overlay_stack<A: Application>(rt: &AppRuntime<A>) -> OverlayStackAu
             }
         }
 
-        // ── 不变量 1：原子 Z 包络（涵盖所有已落地到浮层域的可见浮层及 WindowContentOverlay） ──
         if min_surface_z != u16::MAX && min_surface_z >= portal_base && !entry.bounds.is_empty() {
             let mut container_surface_z: FxHashMap<NodeId, u16> = FxHashMap::default();
             let mut min_prim_z: Option<(u16, u64)> = None;
@@ -537,7 +487,6 @@ pub fn audit_overlay_stack<A: Application>(rt: &AppRuntime<A>) -> OverlayStackAu
             }
         }
 
-        // ── 不变量 2：锚点压制 ──────────────────────────────────────────────────
         if let Some(anchor_key) = entry.geometry_anchor
             && anchor_key != 0
             && anchor_key != overlay_key
@@ -571,7 +520,6 @@ pub fn audit_overlay_stack<A: Application>(rt: &AppRuntime<A>) -> OverlayStackAu
             }
         }
 
-        // ── 不变量 4：展开态菜单项可点击性 ──────────────────────────────────────
         if entry.kind == OverlayKind::Menu && !entry.bounds.is_empty() {
             for region in &overlay_hits {
                 if region.node == overlay_key
@@ -584,7 +532,6 @@ pub fn audit_overlay_stack<A: Application>(rt: &AppRuntime<A>) -> OverlayStackAu
                 if !viewport.contains_point(center) {
                     continue;
                 }
-                // 若存在更高层级浮层合法覆盖该点（例如二级子菜单或上层模态），跳过误报。
                 let covered_by_higher_overlay = entries[entry_idx + 1..].iter().any(|higher| {
                     !higher.bounds.is_empty()
                         && higher.kind != OverlayKind::Tooltip
@@ -620,7 +567,6 @@ pub fn audit_overlay_stack<A: Application>(rt: &AppRuntime<A>) -> OverlayStackAu
         }
     }
 
-    // 兜底：若 `WindowContentOverlay` 已激活但未出现在 `entries` 中，仍独立审计其子树包络与 `wco_max_z`。
     if !wco_audited
         && let Some(wco) = active_wco
         && wco.z_index >= portal_base
@@ -667,7 +613,6 @@ pub fn audit_overlay_stack<A: Application>(rt: &AppRuntime<A>) -> OverlayStackAu
         }
     }
 
-    // ── 不变量 5：跨层非穿透 ──────────────────────────────────────────────────
     for upper in &audited_overlays {
         if !is_upper_overlay_kind(upper.kind) {
             continue;
@@ -730,7 +675,6 @@ pub fn audit_overlay_stack<A: Application>(rt: &AppRuntime<A>) -> OverlayStackAu
     OverlayStackAudit { violations }
 }
 
-/// 求解帧尾已渲染锚点节点的最高有效 Z（综合图元、命中区域与祖先 `z_index`）。
 fn resolve_runtime_anchor_effective_z<A: Application>(rt: &AppRuntime<A>, anchor_key: u64) -> u16 {
     let mut max_z: u16 = 0;
 
@@ -889,7 +833,6 @@ mod tests {
             ..SurfaceContext::default()
         };
 
-        // 1. 注入与主底板 z=10_000 错位的 split_z=10_200。
         let mis_node = 0x2230_0010;
         let rect = Rect::new(20.0, 20.0, 140.0, 80.0);
         rt.collector
@@ -918,7 +861,6 @@ mod tests {
             mis_audit.violations()
         );
 
-        // 2. 注入 5 个不同正值 split_z，超过 MAX_BACKDROP_TIERS (4)。
         rt.collector.overlay_surface_audits.clear();
         rt.collector.backdrops.clear();
         for (i, z) in [1_200u16, 1_400, 10_000, 10_200, 50_000]
@@ -997,7 +939,6 @@ mod tests {
             rt.last_frame_overlay_audit().violations()
         );
 
-        // 模拟回归：将 WindowContentOverlay 内节点图元深度篡改为 GLOBAL_ISLAND_BASE + 10（越出 [1020, 1083] 且穿刺 FloatingSurface）。
         let body_surf_key = container_box_surface_key(WCO_BODY);
         let (s, e) = rt
             .collector

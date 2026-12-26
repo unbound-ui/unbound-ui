@@ -1,8 +1,3 @@
-//! `unbound-app` 内部过渡预导入集合。
-//!
-//! 对外唯一权威精简预导入模块为 `unbound_ui::prelude`（≤ 50 个核心符号，ADR-0164）；
-//! 本模块已清理零引用死重导出，仅保留仓内既有示例与集成测试仍消费的条目。
-
 pub use crate::date_time::{
     CalendarDate, DateComponentOrder, DateFormatPreference, DateTimeFormatSettings,
     DateTimeFormatter, DateTimeParts, DateTimeRegionPolicy, ParsedRfc3339, PlatformDateOrder,

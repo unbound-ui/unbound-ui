@@ -1,40 +1,22 @@
-//! 外部显存句柄导入协议、2D 纹理通道检视器参数与 3D 视口自定义渲染钩子（阶段 1 WP1）。
-//!
-//! 面向两大宿主的专业图形需求：
-//! * **下游渲染工具**：需要零拷贝导入外部进程/帧捕获的 `VkImage`（Win32 `HANDLE` /
-//!   D3D11/D3D12 共享纹理 / DXGI 句柄），并提供 R/G/B/A 单通道过滤、曝光、Gamma、Mip 层级、
-//!   棋盘格背景与伪彩色范围映射；
-//! * **下游资产应用（纯 Rust 资产管理器）**：需要同时驻留上百张缩略图纹理（256 槽扩展 Bindless
-//!   分配器），并在 UI 矩形内嵌入自定义 3D 网格/材质球预览 Pass。
-
 pub use crate::custom_pass::{
     CustomViewportPass, RenderTargetMode, ViewportColorSpace, ViewportDepthMode,
     ViewportDeviceContext, ViewportFrameInfo, ViewportId, ViewportMsaa, ViewportPassContext,
     ViewportPrePassContext, ViewportReadback, ViewportRenderPassDesc,
 };
 
-/// 扩展外部纹理槽位容量（支持下游资产应用的大规模缩略图与下游渲染工具的多 Pass RT 检视）。
 pub const EXTENDED_EXTERNAL_SLOTS: u32 = 512;
 
-/// 跨 API / 跨进程外部显存句柄类型。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ExternalMemoryHandleKind {
-    /// `VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT`
     OpaqueWin32,
-    /// `VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_KMT_BIT`
     OpaqueWin32Kmt,
-    /// `VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT`
     D3D11Texture,
-    /// `VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_KMT_BIT`
     D3D11TextureKmt,
-    /// `VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_RESOURCE_BIT`
     D3D12Resource,
-    /// `VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_HEAP_BIT`
     D3D12Heap,
 }
 
 impl ExternalMemoryHandleKind {
-    /// 该句柄类型在 Vulkan 规范下是否通常要求专用分配（`VkMemoryDedicatedAllocateInfo`）。
     #[must_use]
     pub const fn requires_dedicated_allocation(self) -> bool {
         matches!(
@@ -43,51 +25,32 @@ impl ExternalMemoryHandleKind {
         )
     }
 
-    /// 对应的 Vulkan 扩展名。
     #[must_use]
     pub const fn required_extension_name(self) -> &'static str {
         "VK_KHR_external_memory_win32"
     }
 }
 
-/// 外部共享纹理导入描述符。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ExternalImageDesc {
-    /// 像素宽度。
     pub width: u32,
-    /// 像素高度。
     pub height: u32,
-    /// Mipmap 层级总数。
     pub mip_levels: u32,
-    /// 数组图层数（Cubemap 为 6）。
     pub array_layers: u32,
-    /// Vulkan `VkFormat` 原始枚举值（例如 `R8G8B8A8_UNORM = 37`，`R16G16B16A16_SFLOAT = 97`）。
     pub vk_format_raw: i32,
-    /// 外部显存句柄类型。
     pub handle_kind: ExternalMemoryHandleKind,
-    /// 操作系统原始句柄值（Windows `HANDLE` 强转为 `isize`）。
     pub raw_handle: isize,
-    /// 导入分配的字节大小。
     pub allocation_size: u64,
-    /// 绑定外部 `VkDeviceMemory` 时的起始字节偏移（用于共享堆 Placed Resource 子分配，默认 `0`）。
     pub memory_offset: u64,
-    /// 可选共享堆缓存键（`Some(key)` 时按 `key` 复用并引用计数共享 `VkDeviceMemory`）。
     pub heap_cache_key: Option<u64>,
-    /// 附加的 `VkImageCreateFlags` 原始位掩码（默认 `0`；如 `MUTABLE_FORMAT` 用于 D3D12 `TYPELESS`）。
     pub vk_image_flags_raw: u32,
-    /// 期望的 `VkImageUsageFlags` 原始位掩码（`0` 表示默认 `SAMPLED`）。
     pub vk_usage_flags_raw: u32,
-    /// `VkImageTiling` 原始枚举值（`0` 表示默认 `OPTIMAL`）。
     pub vk_tiling_raw: i32,
-    /// `VkSampleCountFlags` 原始位掩码（`0` 表示默认 `TYPE_1`）。
     pub vk_samples_raw: u32,
-    /// `VkImageType` 原始枚举值（默认 `TYPE_2D = 1`）。
     pub vk_image_type_raw: i32,
 }
 
 impl ExternalImageDesc {
-    /// 使用受支持的 [`crate::external_texture::ExternalTextureFormat`]（含 `Bgra8Unorm`）
-    /// 构造单 Mip、单图层的外部共享纹理导入描述符。
     #[must_use]
     pub const fn from_format(
         width: u32,
@@ -116,7 +79,6 @@ impl ExternalImageDesc {
         }
     }
 
-    /// 使用原始 Vulkan `VkFormat` 枚举值构造外部共享纹理导入描述符（默认 1 Mip、1 图层、0 偏移）。
     #[must_use]
     pub const fn from_vk_format(
         width: u32,
@@ -145,42 +107,36 @@ impl ExternalImageDesc {
         }
     }
 
-    /// 设置外部显存绑定字节偏移（`memory_offset`）。
     #[must_use]
     pub const fn with_memory_offset(mut self, memory_offset: u64) -> Self {
         self.memory_offset = memory_offset;
         self
     }
 
-    /// 设置 Mipmap 层级总数。
     #[must_use]
     pub const fn with_mip_levels(mut self, mip_levels: u32) -> Self {
         self.mip_levels = mip_levels;
         self
     }
 
-    /// 设置数组图层数。
     #[must_use]
     pub const fn with_array_layers(mut self, array_layers: u32) -> Self {
         self.array_layers = array_layers;
         self
     }
 
-    /// 设置共享 `VkDeviceMemory` 堆缓存键。
     #[must_use]
     pub const fn with_heap_cache_key(mut self, heap_cache_key: u64) -> Self {
         self.heap_cache_key = Some(heap_cache_key);
         self
     }
 
-    /// 设置附加的 `VkImageCreateFlags`（如 `MUTABLE_FORMAT`）。
     #[must_use]
     pub const fn with_vk_image_flags(mut self, flags: ash::vk::ImageCreateFlags) -> Self {
         self.vk_image_flags_raw = flags.as_raw();
         self
     }
 
-    /// 设置或清除 `VkImageCreateFlags::MUTABLE_FORMAT`（用于 D3D12 `TYPELESS` 保型视图重解释）。
     #[must_use]
     pub const fn with_mutable_format(mut self, mutable: bool) -> Self {
         let bit = ash::vk::ImageCreateFlags::MUTABLE_FORMAT.as_raw();
@@ -192,41 +148,35 @@ impl ExternalImageDesc {
         self
     }
 
-    /// 设置期望的 `VkImageUsageFlags`（在非阻塞采样路径下始终与 `SAMPLED` 合并）。
     #[must_use]
     pub const fn with_vk_usage_flags(mut self, usage: ash::vk::ImageUsageFlags) -> Self {
         self.vk_usage_flags_raw = usage.as_raw();
         self
     }
 
-    /// 设置 `VkImageTiling`（如 `OPTIMAL` 或 `LINEAR`）。
     #[must_use]
     pub const fn with_vk_tiling(mut self, tiling: ash::vk::ImageTiling) -> Self {
         self.vk_tiling_raw = tiling.as_raw();
         self
     }
 
-    /// 设置 `VkSampleCountFlags` 采样数（如 `TYPE_1` / `TYPE_4`）。
     #[must_use]
     pub const fn with_vk_samples(mut self, samples: ash::vk::SampleCountFlags) -> Self {
         self.vk_samples_raw = samples.as_raw();
         self
     }
 
-    /// 设置 `VkImageType` 图像维度（默认 `TYPE_2D`）。
     #[must_use]
     pub const fn with_vk_image_type(mut self, image_type: ash::vk::ImageType) -> Self {
         self.vk_image_type_raw = image_type.as_raw();
         self
     }
 
-    /// 解析生效的 `VkImageCreateFlags`。
     #[must_use]
     pub const fn resolved_vk_image_flags(&self) -> ash::vk::ImageCreateFlags {
         ash::vk::ImageCreateFlags::from_raw(self.vk_image_flags_raw)
     }
 
-    /// 解析生效的 `VkImageUsageFlags`（`0` 时默认 `SAMPLED`）。
     #[must_use]
     pub const fn resolved_vk_usage_flags(&self) -> ash::vk::ImageUsageFlags {
         if self.vk_usage_flags_raw == 0 {
@@ -236,13 +186,11 @@ impl ExternalImageDesc {
         }
     }
 
-    /// 解析生效的 `VkImageTiling`。
     #[must_use]
     pub const fn resolved_vk_tiling(&self) -> ash::vk::ImageTiling {
         ash::vk::ImageTiling::from_raw(self.vk_tiling_raw)
     }
 
-    /// 解析生效的 `VkSampleCountFlags`（`0` 时默认 `TYPE_1`）。
     #[must_use]
     pub const fn resolved_vk_samples(&self) -> ash::vk::SampleCountFlags {
         if self.vk_samples_raw == 0 {
@@ -252,13 +200,11 @@ impl ExternalImageDesc {
         }
     }
 
-    /// 解析生效的 `VkImageType`。
     #[must_use]
     pub const fn resolved_vk_image_type(&self) -> ash::vk::ImageType {
         ash::vk::ImageType::from_raw(self.vk_image_type_raw)
     }
 
-    /// 若 `vk_format_raw` 对应托管外部纹理格式则返回强类型枚举。
     #[must_use]
     pub const fn external_format(&self) -> Option<crate::external_texture::ExternalTextureFormat> {
         crate::external_texture::ExternalTextureFormat::from_vk_format(ash::vk::Format::from_raw(
@@ -266,9 +212,6 @@ impl ExternalImageDesc {
         ))
     }
 
-    /// 判断本次导入是否应附加 `VkMemoryDedicatedAllocateInfo`。
-    ///
-    /// 当存在非零 `memory_offset` 或启用共享 `heap_cache_key` 时，不得使用专用分配。
     #[must_use]
     pub const fn should_use_dedicated_allocation(&self) -> bool {
         self.handle_kind.requires_dedicated_allocation()
@@ -276,7 +219,6 @@ impl ExternalImageDesc {
             && self.heap_cache_key.is_none()
     }
 
-    /// 校验导入描述符的几何、格式、偏移、采样数与句柄合法性。
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.width == 0 || self.height == 0 {
             return Err("external image dimensions must be non-zero");
@@ -305,19 +247,14 @@ impl ExternalImageDesc {
     }
 }
 
-/// Windows 跨 API 外部信号量句柄类型（`VK_KHR_external_semaphore_win32`）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ExternalSemaphoreHandleKind {
-    /// `VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT`
     OpaqueWin32,
-    /// `VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_KMT_BIT`
     OpaqueWin32Kmt,
-    /// `VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT`
     D3D12Fence,
 }
 
 impl ExternalSemaphoreHandleKind {
-    /// 映射为 Vulkan `VkExternalSemaphoreHandleTypeFlags`。
     #[must_use]
     pub const fn vk_handle_type(self) -> ash::vk::ExternalSemaphoreHandleTypeFlags {
         match self {
@@ -327,26 +264,20 @@ impl ExternalSemaphoreHandleKind {
         }
     }
 
-    /// 该信号量句柄类型所需的 Vulkan 设备扩展名。
     #[must_use]
     pub const fn required_extension_name(self) -> &'static str {
         "VK_KHR_external_semaphore_win32"
     }
 }
 
-/// 外部 Win32 信号量导入描述符。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ExternalSemaphoreDesc {
-    /// 外部信号量句柄类型。
     pub handle_kind: ExternalSemaphoreHandleKind,
-    /// 操作系统原始句柄值（Windows `HANDLE` 强转为 `isize`）。
     pub raw_handle: isize,
-    /// 是否以 `VK_SEMAPHORE_IMPORT_TEMPORARY_BIT` 临时导入。
     pub temporary: bool,
 }
 
 impl ExternalSemaphoreDesc {
-    /// 校验外部信号量描述符的句柄合法性。
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.raw_handle == 0 || self.raw_handle == -1 {
             return Err("external semaphore handle cannot be null or INVALID_HANDLE_VALUE");
@@ -355,37 +286,26 @@ impl ExternalSemaphoreDesc {
     }
 }
 
-/// 已导入的外部 Win32 信号量句柄包。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ImportedExternalSemaphore {
-    /// 导入的 Vulkan 信号量句柄。
     pub semaphore: ash::vk::Semaphore,
-    /// 对应的外部信号量句柄类型。
     pub handle_kind: ExternalSemaphoreHandleKind,
 }
 
-/// D3D11 KeyedMutex 跨 API 显存互斥同步参数（`VK_KHR_win32_keyed_mutex`）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Win32KeyedMutexSync {
-    /// Vulkan 队列提交前获取互斥锁的键值。
     pub acquire_key: u64,
-    /// Vulkan 队列执行完毕后释放互斥锁的键值。
     pub release_key: u64,
-    /// 获取互斥锁超时时间（毫秒）。
     pub timeout_ms: u32,
 }
 
-/// Win32 外部共享纹理导入的跨 API 同步绑定策略。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Win32ExternalSyncBinding {
-    /// 使用 `VK_KHR_win32_keyed_mutex` 在队列提交阶段获取并释放 D3D11 KeyedMutex。
     KeyedMutex(Win32KeyedMutexSync),
-    /// 使用 `VK_KHR_external_semaphore_win32` 导入外部信号量并在采样前等待。
     ExternalSemaphore(ExternalSemaphoreDesc),
 }
 
 impl Win32ExternalSyncBinding {
-    /// 返回该同步模式所需的 Vulkan 同步设备扩展名。
     #[must_use]
     pub const fn required_extension_name(&self) -> &'static str {
         match self {
@@ -394,7 +314,6 @@ impl Win32ExternalSyncBinding {
         }
     }
 
-    /// 校验同步绑定参数本身是否合法。
     pub fn validate(&self) -> Result<(), &'static str> {
         match self {
             Self::KeyedMutex(_) => Ok(()),
@@ -402,10 +321,6 @@ impl Win32ExternalSyncBinding {
         }
     }
 
-    /// 结合设备协商结果校验所需外部显存与同步扩展是否均已启用。
-    ///
-    /// # Errors
-    /// 缺失扩展时返回结构化 [`crate::device::GpuError::UnsupportedFeatures`]。
     pub fn check_supported(
         &self,
         caps: crate::device::Win32ExternalSyncCapabilities,
@@ -417,7 +332,6 @@ impl Win32ExternalSyncBinding {
     }
 }
 
-/// 支持最多 512 个槽位的扩展外部纹理分配器（位图实现，O(1) 分配与释放，零堆分配）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExtendedExternalSlots {
     words: [u64; 8],
@@ -425,7 +339,6 @@ pub struct ExtendedExternalSlots {
 }
 
 impl ExtendedExternalSlots {
-    /// 以指定起始 Bindless 槽位创建 512 槽位分配器。
     #[must_use]
     pub const fn new(base_slot: u32) -> Self {
         Self {
@@ -434,19 +347,16 @@ impl ExtendedExternalSlots {
         }
     }
 
-    /// 起始槽位偏移。
     #[must_use]
     pub const fn base_slot(&self) -> u32 {
         self.base_slot
     }
 
-    /// 总槽位容量（512）。
     #[must_use]
     pub const fn capacity(&self) -> u32 {
         EXTENDED_EXTERNAL_SLOTS
     }
 
-    /// 当前已分配的槽位数量。
     #[must_use]
     pub const fn used(&self) -> u32 {
         self.words[0].count_ones()
@@ -459,13 +369,11 @@ impl ExtendedExternalSlots {
             + self.words[7].count_ones()
     }
 
-    /// 判断槽位是否属于本分配器管辖范围。
     #[must_use]
     pub const fn owns(&self, slot: u32) -> bool {
         slot >= self.base_slot && slot < self.base_slot + EXTENDED_EXTERNAL_SLOTS
     }
 
-    /// 分配最小的空闲槽位。
     pub fn allocate(&mut self) -> Option<u32> {
         for (word_idx, word) in self.words.iter_mut().enumerate() {
             if *word != u64::MAX {
@@ -477,7 +385,6 @@ impl ExtendedExternalSlots {
         None
     }
 
-    /// 判断指定槽位当前是否处于已分配状态。
     #[must_use]
     pub const fn is_allocated(&self, slot: u32) -> bool {
         if !self.owns(slot) {
@@ -489,7 +396,6 @@ impl ExtendedExternalSlots {
         (self.words[word_idx] & (1u64 << bit)) != 0
     }
 
-    /// 释放已分配的槽位。
     pub fn release(&mut self, slot: u32) -> bool {
         if !self.owns(slot) {
             return false;
@@ -505,30 +411,21 @@ impl ExtendedExternalSlots {
         true
     }
 
-    /// 清空全部已分配槽位。
     pub fn clear(&mut self) {
         self.words = [0; 8];
     }
 }
 
-/// 2D 纹理检视器的通道掩码模式（服务于下游渲染工具的 RT 检视与下游资产应用贴图通道预览）。
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ChannelMask {
-    /// 标准 RGBA 四通道合成。
     #[default]
     Rgba = 0,
-    /// 忽略 Alpha，强制不透明显示 RGB。
     Rgb = 1,
-    /// 仅显示 R 通道（灰度广播至 RGB）。
     Red = 2,
-    /// 仅显示 G 通道（灰度广播至 RGB）。
     Green = 3,
-    /// 仅显示 B 通道（灰度广播至 RGB）。
     Blue = 4,
-    /// 仅显示 Alpha 通道（灰度广播至 RGB）。
     Alpha = 5,
-    /// 感知亮度灰度显示（Rec.709 线性系数）。
     Luminance = 6,
 }
 
@@ -545,24 +442,15 @@ impl From<crate::data::ImageChannelMask> for ChannelMask {
     }
 }
 
-/// 2D 纹理通道检视器参数。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct TextureInspectorParams {
-    /// 激活的通道过滤掩码。
     pub channel_mask: ChannelMask,
-    /// 曝光补偿（EV 档位，实际乘数为 `2^exposure`）。
     pub exposure: f32,
-    /// 显示 Gamma（默认 `1.0`；非 1.0 时执行 `pow(c, 1.0 / gamma)`）。
     pub gamma: f32,
-    /// 采样 Mipmap 层级。
     pub mip_level: f32,
-    /// 采样数组图层 / Cubemap 面索引。
     pub array_layer: u32,
-    /// 透明区域棋盘格像素尺寸（`0.0` 表示关闭棋盘格）。
     pub checkerboard_size: f32,
-    /// 值域映射下界（用于深度图/HDR 归一化：`c = (c - min) / (max - min)`）。
     pub range_min: f32,
-    /// 值域映射上界。
     pub range_max: f32,
 }
 
@@ -582,7 +470,6 @@ impl Default for TextureInspectorParams {
 }
 
 impl TextureInspectorParams {
-    /// 对单个线性 RGBA 纹素执行与 GPU 着色器完全一致的通道检视、值域重映射、曝光与 Gamma 变换。
     #[must_use]
     pub fn evaluate_texel(&self, rgba: [f32; 4]) -> [f32; 4] {
         let span = (self.range_max - self.range_min).max(1e-6);
@@ -630,7 +517,6 @@ impl TextureInspectorParams {
         }
     }
 
-    /// 将检视器通道掩码转换为 `GpuPayload` 对应的 [`crate::data::ImageChannelMask`] 与 Alpha 开关。
     #[must_use]
     pub const fn to_image_channel_and_alpha(self) -> (crate::data::ImageChannelMask, bool) {
         match self.channel_mask {
@@ -644,7 +530,6 @@ impl TextureInspectorParams {
         }
     }
 
-    /// 构造与当前检视器参数一一对应的 48B [`crate::data::GpuPayload`]。
     #[must_use]
     pub const fn to_gpu_payload(
         self,
@@ -668,90 +553,59 @@ impl TextureInspectorParams {
     }
 }
 
-/// 扩展检视器曝光 EV 调节下限。
 pub const HDR_EXPOSURE_EV_MIN: f32 = -12.0;
 
-/// 扩展检视器曝光 EV 调节上限。
 pub const HDR_EXPOSURE_EV_MAX: f32 = 12.0;
 
-/// HDR 扩展检视器色调映射算子。
 #[repr(u32)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum HdrToneMapOp {
-    /// 直接线性截断 `[0, 1]`（裸检原始数值与过曝边界）。
     Linear = crate::data::INSPECTOR_TONEMAP_LINEAR,
-    /// ACES Filmic（Krzysztof Narkowicz 拟合曲线，默认）。
     #[default]
     AcesFilmic = crate::data::INSPECTOR_TONEMAP_ACES_FILMIC,
-    /// AgX（高光保色曲线）。
     AgX = crate::data::INSPECTOR_TONEMAP_AGX,
-    /// Khronos PBR Neutral（PBR 材质检视低色偏标准）。
     KhronosPbrNeutral = crate::data::INSPECTOR_TONEMAP_KHRONOS_PBR_NEUTRAL,
-    /// Reinhard Extended（带白点参数 `L_white` 扩展解析式）。
     ReinhardExtended = crate::data::INSPECTOR_TONEMAP_REINHARD_EXTENDED,
 }
 
-/// HDR 扩展检视器 Alpha 解释模式。
 #[repr(u32)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum HdrAlphaMode {
-    /// 按 Straight Alpha 解释（直接透传，默认）。
     #[default]
     Straight = crate::data::INSPECTOR_ALPHA_STRAIGHT,
-    /// 按 Premultiplied Alpha 解释（在线性空间执行反预乘）。
     Premultiplied = crate::data::INSPECTOR_ALPHA_PREMULTIPLIED,
-    /// 强制不透明（`A = 1.0`）。
     Opaque = crate::data::INSPECTOR_ALPHA_OPAQUE,
 }
 
-/// HDR 扩展检视器法线贴图 Z 轴重建模式。
 #[repr(u32)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum HdrNormalMode {
-    /// 关闭法线重建模式（默认）。
     #[default]
     None = crate::data::INSPECTOR_NORMAL_NONE,
-    /// 标准双通道切线空间法线（`BC5` / `RG`：`x = R, y = G`）。
     RgReconstructZ = crate::data::INSPECTOR_NORMAL_RG_RECONSTRUCT_Z,
-    /// `DXT5nm` / `BC3n` 打包法线（`x = A, y = G`）。
     Dxt5nm = crate::data::INSPECTOR_NORMAL_DXT5NM,
 }
 
-/// HDR 扩展检视器通道隔离模式。
 #[repr(u32)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum HdrChannelMode {
-    /// 完整 RGBA 四通道（默认）。
     #[default]
     Rgba = crate::data::INSPECTOR_CHANNEL_RGBA,
-    /// 仅 RGB 通道（忽略 Alpha，强制不透明）。
     Rgb = crate::data::INSPECTOR_CHANNEL_RGB,
-    /// 仅 R 通道（灰度广播）。
     Red = crate::data::INSPECTOR_CHANNEL_RED,
-    /// 仅 G 通道（灰度广播）。
     Green = crate::data::INSPECTOR_CHANNEL_GREEN,
-    /// 仅 B 通道（灰度广播）。
     Blue = crate::data::INSPECTOR_CHANNEL_BLUE,
-    /// 仅 Alpha 通道（灰度广播）。
     Alpha = crate::data::INSPECTOR_CHANNEL_ALPHA,
-    /// Rec.709 感知亮度灰度（Luma）。
     Luma = crate::data::INSPECTOR_CHANNEL_LUMA,
 }
 
-/// HDR 扩展检视器异常值诊断叠加层配置。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct HdrDiagnosticsConfig {
-    /// 诊断总开关（关闭时所有异常高亮均不生效）。
     pub enabled: bool,
-    /// 高亮 `NaN` 像素（亮洋红 `#FF00FF`）。
     pub highlight_nan: bool,
-    /// 高亮 `±Inf` 像素（亮青 `#00FFFF`）。
     pub highlight_inf: bool,
-    /// 高亮负值 `< 0.0` 像素（蓝紫 `#4830FF`）。
     pub highlight_negative: bool,
-    /// 高亮 HDR 过曝（`> overexposure_threshold`）像素（`#FF4818` 屏幕空间斜纹斑马纹）。
     pub highlight_overexposed: bool,
-    /// HDR 过曝判定阈值（默认 `1.0`）。
     pub overexposure_threshold: f32,
 }
 
@@ -768,43 +622,23 @@ impl Default for HdrDiagnosticsConfig {
     }
 }
 
-/// 面向 9 步 HDR 着色管线的高级扩展检视参数集。
-///
-/// 通过 [`Self::to_gpu_params`] 打包为 64B [`crate::data::GpuInspectorParams`] 上传至 BDA 通道，
-/// 并提供与 `uber.frag` 100% 数学一致的 CPU 参考求值器 [`Self::evaluate_texel`]。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct HdrInspectorParams {
-    /// HDR 色调映射算子（默认 ACES Filmic）。
     pub tone_map: HdrToneMapOp,
-    /// Reinhard Extended 算子白点参数 `L_white`（默认 `4.0`）。
     pub reinhard_white_point: f32,
-    /// 曝光 EV（范围 `-12.0..=+12.0`，乘数 `2^EV`）。
     pub exposure_ev: f32,
-    /// 显示 Gamma（默认 `1.0`；非 1.0 时叠加 `pow(c, 1.0 / gamma)`）。
     pub gamma: f32,
-    /// 是否启用标准 IEC 61966-2-1 sRGB 输出编码（关闭时直接按 `gamma` 曲线输出，GPU 侧自动预补偿）。
     pub srgb_output: bool,
-    /// 源纹理采样值是否为 sRGB 编码（置位时先经 `srgb_to_linear` 还原至线性空间）。
     pub source_srgb: bool,
-    /// 是否启用自定义值域映射（Range Control）。
     pub range_enabled: bool,
-    /// 值域映射下界 `range_min`。
     pub range_min: f32,
-    /// 值域映射上界 `range_max`。
     pub range_max: f32,
-    /// 显式采样 Mipmap 层级（`< 0.0` 表示交由硬件或平铺隐式 LOD 估算）。
     pub mip_level: f32,
-    /// 通道隔离模式。
     pub channel_mode: HdrChannelMode,
-    /// Alpha 解释模式。
     pub alpha_mode: HdrAlphaMode,
-    /// 有符号归一化 `SNORM` 重映射开关（`[-1, 1] -> [0, 1]`；同时指示法线重建源为有符号区间）。
     pub snorm_remap: bool,
-    /// 法线贴图 Z 轴重建模式。
     pub normal_mode: HdrNormalMode,
-    /// 法线绿通道 Y 轴翻转（DirectX `-Y` 与 OpenGL `+Y` 切换）。
     pub flip_normal_green: bool,
-    /// 异常值诊断叠加层配置。
     pub diagnostics: HdrDiagnosticsConfig,
 }
 
@@ -831,7 +665,6 @@ impl Default for HdrInspectorParams {
     }
 }
 
-/// 标准 IEC 61966-2-1 线性转 sRGB（自动净化 `NaN`/`Inf` 并截断至 `[0, 1]`）。
 #[inline]
 fn hdr_linear_to_srgb(v: f32) -> f32 {
     if !v.is_finite() || v <= 0.0 {
@@ -847,7 +680,6 @@ fn hdr_linear_to_srgb(v: f32) -> f32 {
     }
 }
 
-/// 标准 IEC 61966-2-1 sRGB 转线性浮点（自动净化 `NaN`/`Inf` 并截断至 `[0, 1]`）。
 #[inline]
 fn hdr_srgb_to_linear(v: f32) -> f32 {
     if !v.is_finite() || v <= 0.0 {
@@ -1044,7 +876,6 @@ fn hdr_encode_display_channel(v: f32, srgb_output: bool, gamma: f32) -> f32 {
 }
 
 impl HdrInspectorParams {
-    /// 将高级参数打包为 64B [`crate::data::GpuInspectorParams`]，直接写入帧级 BDA 缓冲。
     #[must_use]
     pub const fn to_gpu_params(&self) -> crate::data::GpuInspectorParams {
         let mut flags = 0u32;
@@ -1096,12 +927,8 @@ impl HdrInspectorParams {
         }
     }
 
-    /// 对单个原始浮点 RGBA 纹素执行与 `uber.frag` 100% 数学一致的 9 步 HDR 检视管线。
-    ///
-    /// 输出为 sRGB 编码后的 `[0.0, 1.0]` RGBA，可直接与离屏 `*_SRGB` 交换链回读字节逐像素比对。
     #[must_use]
     pub fn evaluate_texel(&self, raw_rgba: [f32; 4], frag_xy: [f32; 2]) -> [f32; 4] {
-        // 1. RenderDoc 级硬异常诊断叠加（NaN / ±Inf / 负值），优先覆写高对比警示色。
         let threshold = if self.diagnostics.overexposure_threshold.is_finite() {
             self.diagnostics.overexposure_threshold
         } else {
@@ -1137,7 +964,6 @@ impl HdrInspectorParams {
             }
         }
 
-        // 2. 法线贴图 Z 轴重建模式（双通道切线空间法线可视化，直出显示域 [0, 1]）。
         if self.normal_mode != HdrNormalMode::None {
             let (x_ch, y_ch) = match self.normal_mode {
                 HdrNormalMode::RgReconstructZ => (raw_rgba[0], raw_rgba[1]),
@@ -1159,7 +985,6 @@ impl HdrInspectorParams {
             };
         }
 
-        // 3. 源数据空间归一化：若源数据标记为 sRGB 编码，先还原至线性空间。
         let mut rgb = if self.source_srgb {
             [
                 hdr_srgb_to_linear(raw_rgba[0]),
@@ -1175,7 +1000,6 @@ impl HdrInspectorParams {
             1.0
         };
 
-        // 4. Alpha 语义处理（在线性空间执行反预乘或强制不透明）。
         match self.alpha_mode {
             HdrAlphaMode::Opaque => {
                 alpha = 1.0;
@@ -1193,12 +1017,10 @@ impl HdrInspectorParams {
             HdrAlphaMode::Straight => {}
         }
 
-        // 5. SNORM [-1, 1] -> [0, 1] 偏置重映射。
         if self.snorm_remap {
             rgb = [rgb[0] * 0.5 + 0.5, rgb[1] * 0.5 + 0.5, rgb[2] * 0.5 + 0.5];
         }
 
-        // 6. 值域映射（Range Control）[range_min, range_max] -> [0, 1]。
         if self.range_enabled {
             let span = self.range_max - self.range_min;
             if span.is_finite() && span.abs() > 1.0e-7 {
@@ -1211,7 +1033,6 @@ impl HdrInspectorParams {
             }
         }
 
-        // 7. 曝光 EV 乘法（2^EV）。
         let ev = self
             .exposure_ev
             .clamp(HDR_EXPOSURE_EV_MIN, HDR_EXPOSURE_EV_MAX);
@@ -1222,7 +1043,6 @@ impl HdrInspectorParams {
             rgb[2] * exposure_scale,
         ];
 
-        // 8. 通道隔离、HDR 色调映射与输出曲线编码。
         let mut out = match self.channel_mode {
             HdrChannelMode::Alpha => [alpha, alpha, alpha, 1.0],
             HdrChannelMode::Rgba => {
@@ -1266,7 +1086,6 @@ impl HdrInspectorParams {
             }
         };
 
-        // 9. HDR 过曝（> threshold）屏幕空间斜纹斑马纹叠加。
         if self.diagnostics.enabled && self.diagnostics.highlight_overexposed && is_overexposed {
             let px = frag_xy[0].floor() as i32;
             let py = frag_xy[1].floor() as i32;
@@ -1282,36 +1101,24 @@ impl HdrInspectorParams {
     }
 }
 
-/// 已导入的外部共享纹理句柄包（持有 `VkImage`、`VkDeviceMemory`、`VkImageView` 与分配的 Bindless 槽位）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ImportedExternalTexture {
-    /// 分配的 Bindless 纹理槽位（`48..560`）。
     pub bindless_slot: u32,
-    /// 导入的 Vulkan 图像句柄。
     pub image: ash::vk::Image,
-    /// 导入的外部设备内存句柄。
     pub memory: ash::vk::DeviceMemory,
-    /// 供着色器采样的图像视图。
     pub view: ash::vk::ImageView,
-    /// 像素尺寸 `(width, height)`。
     pub extent: (u32, u32),
 }
 
-/// 物理设备对指定 `VkFormat` 的最优平铺采样能力探测结果。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct SampledFormatSupport {
-    /// 是否支持 `VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT`（`OPTIMAL` 平铺）。
     pub sampled_image: bool,
-    /// 是否支持 `VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT`（`OPTIMAL` 平铺）。
     pub linear_filter: bool,
-    /// 该格式是否属于深度 / 深度模板格式（采样视图需使用 `VK_IMAGE_ASPECT_DEPTH_BIT` 且强制 `NEAREST`）。
     pub is_depth: bool,
-    /// 该格式是否属于硬件 sRGB 解码格式（采样后返回线性光）。
     pub is_srgb: bool,
 }
 
 impl SampledFormatSupport {
-    /// 由 `vkGetPhysicalDeviceFormatProperties` 结果与格式元数据构造采样能力快照。
     #[must_use]
     pub const fn from_vk_properties(
         format: ash::vk::Format,
@@ -1333,7 +1140,6 @@ impl SampledFormatSupport {
         }
     }
 
-    /// 返回该格式创建采样 `VkImageView` 时应使用的图像方面标志。
     #[must_use]
     pub const fn aspect_mask(self) -> ash::vk::ImageAspectFlags {
         if self.is_depth {
@@ -1344,7 +1150,6 @@ impl SampledFormatSupport {
     }
 }
 
-/// 判断给定 `VkFormat` 是否为深度或深度模板格式。
 #[must_use]
 pub const fn is_depth_format(format: ash::vk::Format) -> bool {
     matches!(
@@ -1358,7 +1163,6 @@ pub const fn is_depth_format(format: ash::vk::Format) -> bool {
     )
 }
 
-/// 判断给定 `VkFormat` 是否为硬件自动 sRGB 解码格式。
 #[must_use]
 pub const fn is_srgb_format(format: ash::vk::Format) -> bool {
     matches!(
@@ -1395,7 +1199,6 @@ pub const fn is_srgb_format(format: ash::vk::Format) -> bool {
     )
 }
 
-/// 返回给定格式用于采样视图时的 `VkImageAspectFlags`（深度格式为 `DEPTH`，其余为 `COLOR`）。
 #[must_use]
 pub const fn image_aspect_for_sampled_format(format: ash::vk::Format) -> ash::vk::ImageAspectFlags {
     if is_depth_format(format) {
@@ -1405,7 +1208,6 @@ pub const fn image_aspect_for_sampled_format(format: ash::vk::Format) -> ash::vk
     }
 }
 
-/// 共享外部显存堆缓存的唯一租约编号（消除同 `heap_cache_key` 驱逐后重建的 ABA 风险）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct HeapLeaseId(pub u64);
 
@@ -1418,12 +1220,6 @@ struct HeapLeaseEntry<M> {
     evicted: bool,
 }
 
-/// 基于 `heap_cache_key: u64` 的共享外部 `VkDeviceMemory` 引用计数缓存。
-///
-/// * 多个同堆外部图像通过 `acquire_or_insert` 共享同一底层 `VkDeviceMemory` 并递增引用计数；
-/// * 调用 `evict_heaps(keys)` 时：引用计数为 `0` 的条目立即出表返回以供释放，仍被在飞图像引用
-///   的条目仅标记为已驱逐，待最后一帧延迟销毁队列调用 `release_lease` 归零后安全释放；
-/// * 泛型参数 `M` 默认 `ash::vk::DeviceMemory`，便于在纯 CPU 单元测试中完整验证引用计数与驱逐契约。
 #[derive(Debug)]
 pub struct ExternalHeapCache<M = ash::vk::DeviceMemory> {
     active_keys: std::collections::HashMap<u64, HeapLeaseId>,
@@ -1438,7 +1234,6 @@ impl<M> Default for ExternalHeapCache<M> {
 }
 
 impl<M> ExternalHeapCache<M> {
-    /// 创建空的共享外部显存堆缓存。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -1448,39 +1243,33 @@ impl<M> ExternalHeapCache<M> {
         }
     }
 
-    /// 当前活跃索引中的共享堆键数量（不含已驱逐但仍在飞等待释放的旧租约）。
     #[must_use]
     pub fn active_key_count(&self) -> usize {
         self.active_keys.len()
     }
 
-    /// 当前尚未释放底层显存的租约总数（含已驱逐但仍有在飞引用的租约）。
     #[must_use]
     pub fn live_lease_count(&self) -> usize {
         self.leases.len()
     }
 
-    /// 查询指定租约当前的引用计数。
     #[must_use]
     pub fn lease_ref_count(&self, lease_id: HeapLeaseId) -> Option<usize> {
         self.leases.get(&lease_id).map(|e| e.ref_count)
     }
 
-    /// 查询指定 `heap_cache_key` 当前活跃租约的引用计数。
     #[must_use]
     pub fn key_ref_count(&self, key: u64) -> Option<usize> {
         let lease_id = self.active_keys.get(&key).copied()?;
         self.lease_ref_count(lease_id)
     }
 
-    /// 查询指定 `heap_cache_key` 当前活跃租约记录的共享堆分配大小（字节）。
     #[must_use]
     pub fn key_allocation_size(&self, key: u64) -> Option<u64> {
         let lease_id = self.active_keys.get(&key).copied()?;
         self.leases.get(&lease_id).map(|e| e.allocation_size)
     }
 
-    /// 当前所有存活租约估算的共享堆总字节数。
     #[must_use]
     pub fn cached_bytes(&self) -> u64 {
         self.leases
@@ -1488,7 +1277,6 @@ impl<M> ExternalHeapCache<M> {
             .fold(0u64, |acc, e| acc.saturating_add(e.allocation_size))
     }
 
-    /// 按 `key` 复用或创建共享显存租约并递增引用计数。
     pub fn acquire_or_insert<E>(
         &mut self,
         key: u64,
@@ -1521,7 +1309,6 @@ impl<M> ExternalHeapCache<M> {
         Ok((lease_id, memory))
     }
 
-    /// 释放一个图像对指定共享堆租约的引用；若该租约已被驱逐且引用计数归零，返回底层显存以供释放。
     pub fn release_lease(&mut self, lease_id: HeapLeaseId) -> Option<M> {
         let should_remove = {
             let entry = self.leases.get_mut(&lease_id)?;
@@ -1535,10 +1322,6 @@ impl<M> ExternalHeapCache<M> {
         }
     }
 
-    /// 显式驱逐指定的共享堆缓存键列表。
-    ///
-    /// * 引用计数已归零的堆会立即移除并在返回列表中交回底层显存句柄；
-    /// * 仍被在飞图像引用的堆会从活跃索引解绑并标记 `evicted = true`，待最后一次 `release_lease` 回收。
     pub fn evict_heaps(&mut self, keys: &[u64]) -> Vec<M> {
         let mut ready_to_free = Vec::new();
         for &key in keys {
@@ -1558,19 +1341,16 @@ impl<M> ExternalHeapCache<M> {
         ready_to_free
     }
 
-    /// 排空并返回全部存活的底层显存句柄（用于设备空闲销毁阶段）。
     pub fn drain_all(&mut self) -> Vec<M> {
         self.active_keys.clear();
         self.leases.drain().map(|(_, entry)| entry.memory).collect()
     }
 }
 
-/// 跨进程 / 跨 API（D3D11/D3D12/Vulkan）Win32 NT 显存句柄零拷贝导入辅助器。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ExternalMemoryImporter;
 
 impl ExternalMemoryImporter {
-    /// 将 [`ExternalMemoryHandleKind`] 映射为 Vulkan `VkExternalMemoryHandleTypeFlags`。
     #[must_use]
     pub const fn vk_handle_type(
         kind: ExternalMemoryHandleKind,
@@ -1597,7 +1377,6 @@ impl ExternalMemoryImporter {
         }
     }
 
-    /// 基于物理设备 `vkGetPhysicalDeviceFormatProperties` 动态探测指定 `VkFormat` 的采样与过滤能力。
     #[must_use]
     pub fn probe_sampled_format_support(
         gpu: &crate::device::Gpu,
@@ -1614,13 +1393,11 @@ impl ExternalMemoryImporter {
         SampledFormatSupport::from_vk_properties(format, props)
     }
 
-    /// 判断指定 `VkFormat` 是否非 `UNDEFINED`（完整采样能力由物理设备动态探测决定）。
     #[must_use]
     pub const fn is_supported_sampled_format(format: ash::vk::Format) -> bool {
         format.as_raw() != ash::vk::Format::UNDEFINED.as_raw()
     }
 
-    /// 校验外部图像描述符并返回对应的 Vulkan 格式与句柄标志。
     pub fn prepare_import(
         desc: &ExternalImageDesc,
     ) -> Result<(ash::vk::Format, ash::vk::ExternalMemoryHandleTypeFlags), &'static str> {
@@ -1630,18 +1407,12 @@ impl ExternalMemoryImporter {
         Ok((format, handle_type))
     }
 
-    /// 校验用于 2D 采样的外部图像描述符（仅做静态参数校验，不再硬编码格式白名单）。
     pub fn prepare_sampled_import(
         desc: &ExternalImageDesc,
     ) -> Result<(ash::vk::Format, ash::vk::ExternalMemoryHandleTypeFlags), &'static str> {
         Self::prepare_import(desc)
     }
 
-    /// 结合物理设备 `vkGetPhysicalDeviceFormatProperties` 动态校验外部采样图像格式是否支持
-    /// `VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT`。
-    ///
-    /// # Errors
-    /// 当描述符非法或物理设备不支持该格式的 `SAMPLED_IMAGE` 最优平铺采样时返回 [`crate::device::GpuError::InvalidArgument`]。
     pub fn prepare_sampled_import_for_gpu(
         gpu: &crate::device::Gpu,
         desc: &ExternalImageDesc,
@@ -1664,11 +1435,6 @@ impl ExternalMemoryImporter {
         Ok((format, handle_type, support))
     }
 
-    /// 通过 `VK_KHR_external_semaphore_win32` 导入外部 Win32 信号量句柄。
-    ///
-    /// # Errors
-    /// 非 Windows 平台或设备未启用 `VK_KHR_external_semaphore_win32` 时返回
-    /// [`crate::device::GpuError::UnsupportedFeatures`]；句柄非法或导入失败时返回对应 [`crate::device::GpuError`]。
     #[cfg(windows)]
     pub fn import_win32_semaphore(
         gpu: &crate::device::Gpu,
@@ -1715,10 +1481,6 @@ impl ExternalMemoryImporter {
         }
     }
 
-    /// 非 Windows 平台不支持 Win32 外部信号量导入，返回结构化不支持错误。
-    ///
-    /// # Errors
-    /// 恒返回 [`crate::device::GpuError::UnsupportedFeatures`]。
     #[cfg(not(windows))]
     pub fn import_win32_semaphore(
         _gpu: &crate::device::Gpu,
@@ -1729,7 +1491,6 @@ impl ExternalMemoryImporter {
         ]))
     }
 
-    /// 通用 Win32 `VK_KHR_external_memory_win32` 图像与显存零拷贝导入辅助（供视频多平面与 2D 外部纹理共用）。
     #[cfg(windows)]
     pub(crate) fn import_win32_image_and_memory(
         gpu: &crate::device::Gpu,
@@ -1906,7 +1667,6 @@ impl ExternalMemoryImporter {
         }
     }
 
-    /// 非 Windows 平台不支持 Win32 外部显存导入，返回明确的不支持错误。
     #[cfg(not(windows))]
     #[expect(
         dead_code,
@@ -1923,8 +1683,6 @@ impl ExternalMemoryImporter {
         ]))
     }
 
-    /// 非阻塞导入 Win32 外部采样图像（支持 `memory_offset`、`heap_cache_key` 共享堆复用与动态格式探测），
-    /// 不调用 `begin_single_time` / `end_single_time` / `queue_wait_idle`，布局过渡交由帧初命令缓冲区录制。
     #[cfg(windows)]
     pub(crate) fn import_win32_sampled_image_non_blocking(
         gpu: &crate::device::Gpu,
@@ -2164,7 +1922,6 @@ impl ExternalMemoryImporter {
         }
     }
 
-    /// 非 Windows 平台不支持 Win32 外部显存导入，返回结构化不支持错误。
     #[cfg(not(windows))]
     pub(crate) fn import_win32_sampled_image_non_blocking(
         _gpu: &crate::device::Gpu,
@@ -2176,8 +1933,6 @@ impl ExternalMemoryImporter {
         ]))
     }
 
-    /// 导入单色采样外部纹理，并在布局过渡提交阶段绑定可选的 Win32 跨 API 同步扩展
-    /// （`VK_KHR_win32_keyed_mutex` 或 `VK_KHR_external_semaphore_win32`）。
     #[cfg(windows)]
     pub(crate) fn import_win32_sampled_image_synced(
         gpu: &crate::device::Gpu,
@@ -2281,7 +2036,6 @@ impl ExternalMemoryImporter {
                     km.timeout_ms,
                 ),
                 (Some(Win32ExternalSyncBinding::ExternalSemaphore(_)), Some(sem)) => cmd
-                    // 使用 `ALL_COMMANDS` 等待外部信号量，避免 `TOP_OF_PIPE` 布局转换早于生产端完成信号就绪。
                     .finish_with_wait_semaphore(
                         sem.semaphore,
                         vk::PipelineStageFlags::ALL_COMMANDS,
@@ -2302,7 +2056,6 @@ impl ExternalMemoryImporter {
     }
 }
 
-/// Win32 外部显存导入的原始 `VkImage` 与 `VkDeviceMemory` 对。
 #[cfg_attr(
     not(windows),
     expect(dead_code, reason = "Placeholder struct on non-Windows platforms")
@@ -2313,7 +2066,6 @@ pub(crate) struct RawImportedWin32Image {
     pub(crate) vk_format: ash::vk::Format,
 }
 
-/// 非阻塞导入的 Win32 外部采样图像（可选关联共享堆租约，不占 Bindless 槽位）。
 pub(crate) struct ImportedNonBlockingWin32Image {
     pub(crate) image: ash::vk::Image,
     pub(crate) memory: ash::vk::DeviceMemory,
@@ -2353,7 +2105,7 @@ mod tests {
     fn texture_inspector_channel_mask_and_exposure_work() {
         let mut params = TextureInspectorParams {
             channel_mask: ChannelMask::Red,
-            exposure: 1.0, // 2^1 = 2x
+            exposure: 1.0,
             ..Default::default()
         };
         let out = params.evaluate_texel([0.25, 0.8, 0.1, 0.5]);
@@ -2472,7 +2224,6 @@ mod tests {
         assert_ne!(gpu.flags & crate::data::INSPECTOR_FLAG_FLIP_NORMAL_GREEN, 0);
         assert_ne!(gpu.flags & crate::data::INSPECTOR_FLAG_DIAG_ENABLED, 0);
 
-        // 验证 5 种色调映射均在 [0, 1] 有限输出且无 NaN。
         params = HdrInspectorParams::default();
         for op in [
             HdrToneMapOp::Linear,
@@ -2509,14 +2260,12 @@ mod tests {
             params.evaluate_texel([-0.25, 0.5, 0.5, 1.0], [0.5, 0.5]),
             [72.0 / 255.0, 48.0 / 255.0, 1.0, 1.0]
         );
-        // 过曝斑马纹：奇偶条纹交替。
         let stripe_on = params.evaluate_texel([2.0, 0.5, 0.5, 1.0], [0.5, 0.5]);
         assert_eq!(stripe_on, [1.0, 72.0 / 255.0, 24.0 / 255.0, 1.0]);
         let stripe_off = params.evaluate_texel([2.0, 0.5, 0.5, 1.0], [4.5, 0.5]);
         assert_ne!(stripe_off, stripe_on);
         assert_eq!(stripe_off[3], 1.0);
 
-        // 法线 Z 重建：平面法线 (0.5, 0.5) -> (0, 0, 1) -> (0.5, 0.5, 1.0)。
         params.diagnostics.enabled = false;
         params.normal_mode = HdrNormalMode::RgReconstructZ;
         let flat_n = params.evaluate_texel([0.5, 0.5, 0.0, 1.0], [0.5, 0.5]);
@@ -2555,7 +2304,6 @@ mod tests {
         };
         assert!(undefined.validate().is_err());
 
-        // 取消 6 格式白名单后，Depth / BC7 等格式在静态准备阶段均放行，交由物理设备动态探测。
         let depth_sampled = ExternalImageDesc {
             vk_format_raw: ash::vk::Format::D32_SFLOAT.as_raw(),
             ..bgra
@@ -2641,14 +2389,12 @@ mod tests {
         assert_eq!(placed.heap_cache_key, Some(0xDEAD_BEEF));
         assert!(!placed.should_use_dedicated_allocation());
 
-        // memory_offset >= allocation_size 必须拒绝。
         let bad_offset = ExternalImageDesc {
             memory_offset: placed.allocation_size,
             ..placed
         };
         assert!(bad_offset.validate().is_err());
 
-        // D3D12Resource 仅在 0 偏移且无共享堆键时使用专用分配。
         let dedicated_res = ExternalImageDesc::from_vk_format(
             256,
             256,
@@ -2675,7 +2421,6 @@ mod tests {
         let mut cache: ExternalHeapCache<u32> = ExternalHeapCache::new();
         let mut next_mem = 100u32;
 
-        // 首次导入键 1 -> 创建内存 100，ref_count = 1。
         let (lease_a1, mem_a1) = cache
             .acquire_or_insert(1, || -> Result<(u32, u64), ()> {
                 next_mem += 1;
@@ -2687,7 +2432,6 @@ mod tests {
         assert_eq!(cache.live_lease_count(), 1);
         assert_eq!(cache.key_ref_count(1), Some(1));
 
-        // 复用键 1 -> 不调用创建闭包，返回同一内存 101，ref_count = 2。
         let (lease_a2, mem_a2) = cache
             .acquire_or_insert(1, || -> Result<(u32, u64), ()> {
                 panic!("should reuse cached heap");
@@ -2697,17 +2441,14 @@ mod tests {
         assert_eq!(mem_a2, 101);
         assert_eq!(cache.key_ref_count(1), Some(2));
 
-        // 释放一次引用 -> ref_count = 1，仍驻留。
         assert_eq!(cache.release_lease(lease_a1), None);
         assert_eq!(cache.key_ref_count(1), Some(1));
 
-        // 在仍有在飞引用时驱逐键 1 -> 立即从 active_keys 移除，但暂不释放内存 101。
         let freed_now = cache.evict_heaps(&[1]);
         assert!(freed_now.is_empty());
         assert_eq!(cache.active_key_count(), 0);
         assert_eq!(cache.live_lease_count(), 1);
 
-        // 同键 1 重新导入 -> 分配新租约与新内存 102（零 ABA 串扰）。
         let (lease_b, mem_b) = cache
             .acquire_or_insert(1, || -> Result<(u32, u64), ()> {
                 next_mem += 1;
@@ -2719,11 +2460,9 @@ mod tests {
         assert_eq!(cache.active_key_count(), 1);
         assert_eq!(cache.live_lease_count(), 2);
 
-        // 旧租约最后一次释放 -> 归零且已驱逐，立即返回旧内存 101 供释放。
         assert_eq!(cache.release_lease(lease_a2), Some(101));
         assert_eq!(cache.live_lease_count(), 1);
 
-        // 新租约归零但未驱逐 -> 继续缓存驻留；随后显式驱逐即刻释放 102。
         assert_eq!(cache.release_lease(lease_b), None);
         assert_eq!(cache.key_ref_count(1), Some(0));
         assert_eq!(cache.evict_heaps(&[1]), vec![102]);
@@ -2747,7 +2486,6 @@ mod tests {
         assert!(bc7_srgb.is_srgb);
         assert_eq!(bc7_srgb.aspect_mask(), ash::vk::ImageAspectFlags::COLOR);
 
-        // 深度格式即使驱动报告线性过滤位也强制 NEAREST（linear_filter = false）与 DEPTH 方面。
         let depth =
             SampledFormatSupport::from_vk_properties(ash::vk::Format::D32_SFLOAT, color_props);
         assert!(depth.sampled_image);
@@ -2771,22 +2509,18 @@ mod tests {
             MemoryType::default().property_flags(F::HOST_VISIBLE | F::HOST_COHERENT),
             MemoryType::default().property_flags(F::HOST_VISIBLE | F::HOST_CACHED),
         ];
-        // 优先 DEVICE_LOCAL。
         assert_eq!(
             crate::device::choose_external_memory_type(&types, 0b111),
             Some(0)
         );
-        // 仅允许宿主一致内存时回退至 index 1。
         assert_eq!(
             crate::device::choose_external_memory_type(&types, 0b110),
             Some(1)
         );
-        // 仅允许非一致类型时回退至首个被允许位 index 2。
         assert_eq!(
             crate::device::choose_external_memory_type(&types, 0b100),
             Some(2)
         );
-        // 空掩码返回 None。
         assert_eq!(crate::device::choose_external_memory_type(&types, 0), None);
     }
 

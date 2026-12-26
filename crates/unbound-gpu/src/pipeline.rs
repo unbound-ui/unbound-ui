@@ -1,19 +1,3 @@
-//! 图形与计算管线。
-//!
-//! 两条图形管线覆盖引擎中的所有图元：
-//!
-//! | 管线 | 深度 | 混合模式 | 用途 |
-//! | :--- | :--- | :--- | :--- |
-//! | `uber_normal` | 测试不写入 | src-alpha / one-minus-src-alpha | 99% 的常规 UI |
-//! | `uber_additive` | 测试不写入 | one / one | 高亮、光标拖尾 |
-//!
-//! 此外还包括 `opaque_core`（仅写深度的预 Pass，使硬件 Early-Z 剔除大型面板后方
-//! 被遮挡的所有图元），以及各 GPU 驱动阶段的
-//! 计算管线（cull、scatter、3 趟 radix 排序、indirect 压缩）。
-//!
-//! 与 [`crate::device`] 类似，本模块是对 Vulkan C API 的薄封装，
-//! 因此关闭了 crate 级的 `unsafe_op_in_unsafe_fn` 拒绝检查。
-
 #![allow(unsafe_op_in_unsafe_fn)]
 
 use ash::vk;
@@ -21,22 +5,14 @@ use ash::vk;
 use crate::device::{Gpu, GpuError};
 use crate::shader;
 
-/// 管线编译所针对的颜色附件格式。
 pub const COLOR_FORMAT: vk::Format = vk::Format::B8G8R8A8_SRGB;
-/// 预 Pass 与 uber Pass 使用的深度格式（反向 Z）。
 pub const DEPTH_FORMAT: vk::Format = vk::Format::D32_SFLOAT;
 
-/// 内部 Bindless 图集图层上限（`0..48` 为 RGBA 图集页，`0..64` 为 R8 字形图集页）。
 pub const MAX_ATLAS_LAYERS: u32 = 64;
 
-/// 供外部纹理使用的首个 Bindless RGBA 槽位索引。
-///
-/// `0..EXTERNAL_TEXTURE_BASE` 为内部图集页；`48..560` 共 512 个扩展外部槽位在运行时通过
-/// [`crate::frame::Renderer::register_external_texture`] 或 [`crate::inspector::ExtendedExternalSlots`] 注册。
 pub use crate::data::ExternalTextureFilter;
 
 impl ExternalTextureFilter {
-    /// 映射为对应的 Vulkan 过滤枚举（高阶片元重建模式底层复用线性采样器句柄）。
     #[inline]
     #[must_use]
     pub const fn vk_filter(self) -> vk::Filter {
@@ -51,7 +27,6 @@ impl ExternalTextureFilter {
         }
     }
 
-    /// 映射为对应的 Vulkan Mipmap 过滤枚举。
     #[inline]
     #[must_use]
     pub const fn vk_mipmap_mode(self) -> vk::SamplerMipmapMode {
@@ -67,21 +42,16 @@ impl ExternalTextureFilter {
     }
 }
 
-/// 外部纹理 UV 寻址模式。
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TextureAddressMode {
-    /// 超出 `[0, 1]` 的 UV 钳制到边缘纹素（默认）。
     #[default]
     ClampToEdge = 0,
-    /// 超出 `[0, 1]` 的 UV 周期性重复平铺（零缝隙无限平铺）。
     Repeat = 1,
-    /// 超出 `[0, 1]` 的 UV 周期性镜像重复平铺（相邻周期交替翻转，零缝隙镜像平铺）。
     MirroredRepeat = 2,
 }
 
 impl TextureAddressMode {
-    /// 映射为对应的 Vulkan 采样器寻址模式。
     #[inline]
     #[must_use]
     pub const fn vk_address_mode(self) -> vk::SamplerAddressMode {
@@ -92,14 +62,12 @@ impl TextureAddressMode {
         }
     }
 
-    /// 返回对应的 2 位编码值（`0 = ClampToEdge`, `1 = Repeat`, `2 = MirroredRepeat`）。
     #[inline]
     #[must_use]
     pub const fn as_u8(self) -> u8 {
         self as u8
     }
 
-    /// 从 2 位编码还原寻址模式（未知值回退至 [`Self::ClampToEdge`]）。
     #[inline]
     #[must_use]
     pub const fn from_u8(v: u8) -> Self {
@@ -112,14 +80,9 @@ impl TextureAddressMode {
 }
 
 pub const EXTERNAL_TEXTURE_BASE: u32 = 48;
-/// 为外部纹理预留的扩展 Bindless 槽位数量（512 槽，对齐 `inspector::EXTENDED_EXTERNAL_SLOTS`）。
 pub const EXTERNAL_TEXTURE_SLOTS: u32 = crate::inspector::EXTENDED_EXTERNAL_SLOTS;
-/// RGBA Bindless 描述符数组总容量（48 内部图集层 + 512 外部共享纹理槽 = 560）。
 pub const MAX_RGBA_BINDLESS_SLOTS: u32 = EXTERNAL_TEXTURE_BASE + EXTERNAL_TEXTURE_SLOTS;
 
-/// 外部 Bindless 槽位分配器。
-///
-/// 与设备对象解耦，使槽位簿记逻辑无需 GPU 即可进行单元测试。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ExternalTextureSlots {
     inner: crate::inspector::ExtendedExternalSlots,
@@ -132,7 +95,6 @@ impl Default for ExternalTextureSlots {
 }
 
 impl ExternalTextureSlots {
-    /// 创建管理 `48..560` 共 512 个外部纹理槽位的分配器。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -140,36 +102,30 @@ impl ExternalTextureSlots {
         }
     }
 
-    /// 分配索引最小的空闲槽位；若 512 个槽位已满则返回 `None`。
     pub fn allocate(&mut self) -> Option<u32> {
         self.inner.allocate()
     }
 
-    /// 判断指定槽位当前是否处于已分配状态。
     #[must_use]
     pub const fn is_allocated(&self, slot: u32) -> bool {
         self.inner.is_allocated(slot)
     }
 
-    /// 释放由 [`Self::allocate`] 返回的槽位。若槽位越界或本就空闲则返回 `false`。
     pub fn release(&mut self, slot: u32) -> bool {
         self.inner.release(slot)
     }
 
-    /// 判断 `slot` 是否属于外部纹理槽位范围（`48..560`）。
     #[must_use]
     pub const fn owns(slot: u32) -> bool {
         slot >= EXTERNAL_TEXTURE_BASE && slot < MAX_RGBA_BINDLESS_SLOTS
     }
 
-    /// 当前已预留的外部槽位数量。
     #[must_use]
     pub const fn used(self) -> u32 {
         self.inner.used()
     }
 }
 
-/// GPU 驱动管线的各个计算阶段。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ComputeStage {
     Cull = 0,
@@ -178,7 +134,6 @@ pub enum ComputeStage {
     SortScan = 3,
     SortScatter = 4,
     Indirect = 5,
-    /// MTSDF 打包 Pass；独立使用单独着色器，避免承担 1D 变换所需的共享内存开销。
     MtsdfPack = 6,
 }
 
@@ -198,7 +153,6 @@ impl ComputeStage {
         ]
     }
 
-    /// 首帧 2D UI 渲染必需的最小 Tier 0 计算阶段集合（不含按需懒编译的 `MtsdfPack`）。
     #[must_use]
     pub const fn tier0() -> [Self; 6] {
         [
@@ -224,7 +178,6 @@ impl ComputeStage {
         }
     }
 
-    /// 着色器中声明的工作组大小（`local_size_x`）。
     #[must_use]
     pub const fn workgroup_size(self) -> u32 {
         match self {
@@ -236,7 +189,6 @@ impl ComputeStage {
     }
 }
 
-/// 用于保持 Bindless 槽位状态合法的 1×1 占位纹理。
 #[derive(Debug)]
 pub struct DummyTexture {
     pub image: vk::Image,
@@ -244,21 +196,15 @@ pub struct DummyTexture {
     pub view: vk::ImageView,
 }
 
-/// 透明预乘 Resolve 路径的 `R8_UNORM` 字形权重 MRT 附件格式（ADR-0128）。
 pub(crate) const GLYPH_WEIGHT_FORMAT: vk::Format = vk::Format::R8_UNORM;
 
-/// 爆炸视图按需懒编译的 3D 渲染管线集合（关闭爆炸视图时永不编译）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ExplodedPipelineSet {
-    /// 3D 透视 Uber 图形管线（`depth_test = false, depth_write = false`，复用 `graphics_layout`）。
     pub exploded_uber: vk::Pipeline,
-    /// 3D 视锥剔除与 64 位距离+层内序排序键计算管线。
     pub cull_exploded: vk::Pipeline,
-    /// 单 Run 间接绘制命令压缩计算管线（绕开 `MAX_RUNS = 16` 截断）。
     pub indirect_single: vk::Pipeline,
 }
 
-/// 爆炸视图懒编译管线缓存（独立于 Tier 0 与 Tier 1 后台预热，仅在激活爆炸视图时编译）。
 #[derive(Debug, Default)]
 struct ExplodedPipelineCache {
     cull_exploded: vk::Pipeline,
@@ -316,27 +262,17 @@ impl ExplodedPipelineCache {
     }
 }
 
-/// 绑定到特定颜色附件格式的 4 条窗口图形管线集合。
-///
-/// 离屏渲染目标固定使用 [`COLOR_FORMAT`]（`B8G8R8A8_SRGB`）；当窗口交换链仅暴露
-/// `R8G8B8A8_SRGB` 等替代格式时，[`Pipelines`] 复用共享布局与着色器模块按格式懒缓存该集合。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct GraphicsPipelineSet {
     pub uber_normal: vk::Pipeline,
     pub uber_additive: vk::Pipeline,
     pub uber_alpha_erase: vk::Pipeline,
     pub opaque_core: vk::Pipeline,
-    /// 后景合成 Pass 1：按圆角覆盖率 `cov` 擦除目标为 `dst * (1 - cov)`。
     pub backdrop_erase: vk::Pipeline,
-    /// 后景合成 Pass 2：按 `ONE / ONE` 叠加预乘模糊与亚克力输出。
     pub backdrop: vk::Pipeline,
-    /// 透明预乘合成窗口最终 sRGB-Premul Resolve 全屏管线（仅 `clear_alpha < 1.0 && PreMultiplied` 时启用）。
     pub srgb_premul_resolve: vk::Pipeline,
 }
 
-/// 按颜色附件格式懒缓存图形管线变体的纯逻辑容器。
-///
-/// 与 Vulkan 设备对象解耦，便于在无 GPU 环境下测试格式命中与去重语义。
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FormatPipelineCache<T: Copy> {
     default_format: vk::Format,
@@ -361,7 +297,6 @@ impl<T: Copy> FormatPipelineCache<T> {
         }
     }
 
-    /// 查找或按需构建指定颜色附件格式对应的管线集合。
     pub(crate) fn get_or_try_insert_with<E>(
         &mut self,
         format: vk::Format,
@@ -395,26 +330,22 @@ impl<T: Copy> FormatPipelineCache<T> {
         self.default_set
     }
 
-    /// 已懒缓存的非默认格式变体数量。
     #[must_use]
     pub(crate) fn variant_count(&self) -> usize {
         self.variants.len()
     }
 
-    /// 遍历全部非默认格式变体（用于销毁清理）。
     pub(crate) fn variants(&self) -> &[(vk::Format, T)] {
         &self.variants
     }
 }
 
-/// 首帧必需的最小 Tier 0 图形管线集合（仅 2 条：`uber_normal` + `opaque_core`）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct Tier0GraphicsPipelines {
     uber_normal: vk::Pipeline,
     opaque_core: vk::Pipeline,
 }
 
-/// Tier 1 图形管线独立懒编译槽位位掩码（加色混合 / 边缘擦除 / 后景成对合成 / sRGB 预乘解析）。
 pub(crate) const TIER1_SLOT_UBER_ADDITIVE: u8 = 1 << 0;
 pub(crate) const TIER1_SLOT_UBER_ALPHA_ERASE: u8 = 1 << 1;
 pub(crate) const TIER1_SLOT_BACKDROP_PAIR: u8 = 1 << 2;
@@ -424,7 +355,6 @@ pub(crate) const TIER1_SLOT_ALL: u8 = TIER1_SLOT_UBER_ADDITIVE
     | TIER1_SLOT_BACKDROP_PAIR
     | TIER1_SLOT_SRGB_PREMUL_RESOLVE;
 
-/// 按需懒编译的 Tier 1 图形管线集合（非首帧混合模式与后景双 Pass 合成）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct Tier1GraphicsPipelines {
     uber_additive: vk::Pipeline,
@@ -445,7 +375,6 @@ impl Tier1GraphicsPipelines {
         }
     }
 
-    /// 返回已完成编译且句柄非空的槽位位掩码。
     fn compiled_mask(self) -> u8 {
         let mut mask = 0u8;
         if self.uber_additive != vk::Pipeline::null() {
@@ -463,12 +392,10 @@ impl Tier1GraphicsPipelines {
         mask
     }
 
-    /// 计算请求掩码中尚未编译的缺失槽位掩码。
     fn missing_mask(self, requested: u8) -> u8 {
         requested & !self.compiled_mask()
     }
 
-    /// 将新构建的槽位句柄按掩码合并进当前记录。
     fn merge_from(&mut self, built: Self, mask: u8) {
         if mask & TIER1_SLOT_UBER_ADDITIVE != 0 {
             self.uber_additive = built.uber_additive;
@@ -486,7 +413,6 @@ impl Tier1GraphicsPipelines {
     }
 }
 
-/// 供按格式懒构建图形管线变体复用的 6 个图形着色器模块。
 #[derive(Copy, Clone)]
 struct GraphicsShaderModules {
     uber_vert: vk::ShaderModule,
@@ -518,10 +444,6 @@ struct Tier1GraphicsMap {
     by_format: std::collections::HashMap<(vk::Format, bool), Tier1GraphicsPipelines>,
 }
 
-/// 线程安全的 Tier 1 管线懒编译注册表。
-///
-/// 按功能组拆分独立互斥锁：主线程按需懒编译与后台 `warmup_tier1_pipelines` 预热
-/// 共享同一 `VkPipelineCache` 与注册表，确保绝不重复编译且销毁期零竞态。
 struct Tier1PipelineRegistry {
     graphics_layout: vk::PipelineLayout,
     compute_layout: vk::PipelineLayout,
@@ -821,10 +743,6 @@ impl Tier1PipelineRegistry {
     }
 }
 
-/// 可跨线程发送的 Tier 1 管线后台空闲预热句柄。
-///
-/// 供首帧呈现（First Present）完成后在后台低优先级线程中调用 [`Self::run`]，
-/// 与主线程按需懒编译共享同一 [`vk::PipelineCache`] 且保证零重复编译。
 #[derive(Clone)]
 pub struct Tier1WarmupHandle {
     gpu: std::sync::Arc<Gpu>,
@@ -841,85 +759,53 @@ impl core::fmt::Debug for Tier1WarmupHandle {
 }
 
 impl Tier1WarmupHandle {
-    /// 在当前线程执行 Tier 1 管线预热并持久化更新后的管线缓存。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 管线编译错误。
     pub fn run(self) -> Result<(), GpuError> {
         self.registry.warmup_all(&self.gpu, self.color_format)
     }
 }
 
-/// 所有图形/计算管线以及按在飞帧槽位分配的 Bindless 描述符集。
 pub struct Pipelines {
     pub graphics_layout: vk::PipelineLayout,
     pub compute_layout: vk::PipelineLayout,
     pub set_layout: vk::DescriptorSetLayout,
     pub descriptor_pool: vk::DescriptorPool,
-    /// 按在飞帧槽位预分配的主描述符集列表，每帧槽位绑定各自的已排序索引缓冲切片。
     pub sets: Vec<vk::DescriptorSet>,
     pub uber_normal: vk::Pipeline,
     pub uber_additive: vk::Pipeline,
     pub uber_alpha_erase: vk::Pipeline,
     pub opaque_core: vk::Pipeline,
     pub compute: [vk::Pipeline; ComputeStage::COUNT],
-    /// 背景模糊描述符集布局：源采样器 + 存储图像。
     pub blur_set_layout: vk::DescriptorSetLayout,
-    /// 两个模糊计算管线与背景合成管线共用的管线布局。
     pub blur_layout: vk::PipelineLayout,
-    /// 分配模糊描述符集的主描述符池。
     pub blur_pool: vk::DescriptorPool,
-    /// 超出主池容量时按需追加的模糊描述符池，确保同帧多任务不覆写已绑定集。
     pub extra_blur_pools: Vec<vk::DescriptorPool>,
-    /// 按在飞帧槽位隔离的模糊描述符集列表。
     pub blur_sets: Vec<Vec<vk::DescriptorSet>>,
-    /// 当前可继续分配模糊描述符集的活跃池索引（`None` 表示使用 `blur_pool`）。
     active_blur_pool: Option<usize>,
     pub blur_down: vk::Pipeline,
     pub blur_up: vk::Pipeline,
     pub backdrop_blur_down: vk::Pipeline,
     pub backdrop_blur_up: vk::Pipeline,
-    /// 全屏背景虚化 Pass 1 擦除图形管线（`ZERO / ONE_MINUS_SRC_ALPHA`）。
     pub backdrop_erase: vk::Pipeline,
-    /// 全屏背景虚化 Pass 2 预乘合成图形管线（`ONE / ONE`）。
     pub backdrop: vk::Pipeline,
-    /// 透明预乘合成窗口最终 sRGB-Premul Resolve 全屏图形管线。
     pub srgb_premul_resolve: vk::Pipeline,
-    /// 视频 YUV/HDR 转 RGBA8 计算着色器的描述符集布局（3 个采样平面 + 1 个输出存储图像）。
     pub video_set_layout: vk::DescriptorSetLayout,
-    /// 视频转换计算管线布局（携带 32 字节 [`crate::video::VideoConvertPush`]）。
     pub video_layout: vk::PipelineLayout,
-    /// 视频 YUV/HDR 转换计算管线（`video_convert.comp`）。
     pub video_convert: vk::Pipeline,
-    /// 供按窗口表面格式懒编译图形管线变体复用的着色器模块。
     graphics_shaders: GraphicsShaderModules,
-    /// 按颜色附件格式懒缓存的 Tier 0 窗口图形管线变体（仅 2 条：`uber_normal` + `opaque_core`）。
     format_cache: FormatPipelineCache<Tier0GraphicsPipelines>,
-    /// 透明预乘 Resolve MRT 路径（`[color_format, R8_UNORM]`）懒缓存的 Tier 0 图形管线。
     tier0_mrt_cache: std::collections::HashMap<vk::Format, Tier0GraphicsPipelines>,
-    /// 线程安全的 Tier 1 管线懒编译与后台预热注册表。
     tier1: std::sync::Arc<Tier1PipelineRegistry>,
-    /// 默认线性过滤 + 边缘钳制采样器（`LINEAR` + `CLAMP_TO_EDGE`）。
     pub sampler: vk::Sampler,
-    /// 最近邻过滤 + 边缘钳制采样器（`NEAREST` + `CLAMP_TO_EDGE`，高倍像素检视用）。
     pub sampler_nearest: vk::Sampler,
-    /// 线性过滤 + 无限重复采样器（`LINEAR` + `REPEAT`，无缝平铺用）。
     pub sampler_linear_repeat: vk::Sampler,
-    /// 最近邻过滤 + 无限重复采样器（`NEAREST` + `REPEAT`，高倍平铺检视用）。
     pub sampler_nearest_repeat: vk::Sampler,
-    /// 线性过滤 + 镜像重复采样器（`LINEAR` + `MIRRORED_REPEAT`，无缝镜像平铺用）。
     pub sampler_linear_mirrored_repeat: vk::Sampler,
-    /// 最近邻过滤 + 镜像重复采样器（`NEAREST` + `MIRRORED_REPEAT`，高倍镜像平铺检视用）。
     pub sampler_nearest_mirrored_repeat: vk::Sampler,
     pub dummy_r8: DummyTexture,
     pub dummy_rgba: DummyTexture,
-    /// 真实的 Bindless 图集；在渲染器安装前为 `None`。
     pub atlases: Option<std::sync::Arc<crate::atlas::AtlasSet>>,
-    /// 最近一次同步到主描述符集的图集页分配代次。
     synced_atlas_generation: u64,
-    /// 懒编译的 4 条独立诊断视图管线（常态/Normal 模式保持 `None`，零编译零显存开销）。
     diagnostic: std::sync::Mutex<Option<crate::diagnostic_pipelines::DiagnosticPipelines>>,
-    /// 按需懒编译的爆炸视图 3D 管线缓存（关闭爆炸视图时零编译）。
     exploded: std::sync::Mutex<ExplodedPipelineCache>,
 }
 
@@ -946,30 +832,15 @@ fn shader_module(gpu: &Gpu, module: shader::ShaderModule) -> Result<vk::ShaderMo
 }
 
 impl Pipelines {
-    /// 针对默认颜色附件格式（[`COLOR_FORMAT`]）仅构建首帧必需的 Tier 0 最小管线集。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 调用错误。
     pub fn new(gpu: &Gpu) -> Result<Self, GpuError> {
         Self::new_for_format(gpu, Some(COLOR_FORMAT))
     }
 
-    /// 按实际交换链表面格式构建首帧必需的 Tier 0 最小管线集。
-    ///
-    /// 传入 `None` 时跳过构造期图形管线编译，留待首帧依据真实交换链格式按需编译 Tier 0，
-    /// 避免为未使用的默认格式多编冗余管线。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 调用错误。
     pub fn new_for_format(gpu: &Gpu, initial_format: Option<vk::Format>) -> Result<Self, GpuError> {
         // SAFETY: 仅创建资源；所有对象均归返回的结构体所有，并由 `destroy` 统一销毁。
         unsafe { Self::new_inner(gpu, initial_format, None) }
     }
 
-    /// 按指定格式构建 Tier 0 管线集，并将占位纹理初始化录制到外部启动合并批次中（零额外 `queue_wait_idle`）。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 调用错误。
     pub fn new_for_format_with_batch(
         gpu: &Gpu,
         initial_format: Option<vk::Format>,
@@ -987,9 +858,6 @@ impl Pipelines {
         let device = &gpu.device;
         let empty = vk::DescriptorSetLayoutBinding::default();
 
-        // 描述符集布局
-        // binding 0/1：Bindless 图集图层（R8 与 RGBA8）；binding 2：供顶点着色器读取的已排序图元索引。
-        // 采用非动态 STORAGE_BUFFER，避免与 UPDATE_AFTER_BIND 混用触发 VUID-03001 验证错误。
         let bindings = [
             vk::DescriptorSetLayoutBinding::default()
                 .binding(0)
@@ -1028,7 +896,6 @@ impl Pipelines {
             )
             .map_err(GpuError::from)?;
 
-        // 管线布局
         let set_layouts = [set_layout];
         let pc_range = vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
@@ -1056,7 +923,6 @@ impl Pipelines {
             )
             .map_err(GpuError::from)?;
 
-        // 保留 6 个图形着色器模块，供默认格式与后续按表面格式懒构建的窗口管线变体共享。
         let graphics_shaders = GraphicsShaderModules {
             uber_vert: shader_module(gpu, shader::uber_vert())?,
             uber_frag: shader_module(gpu, shader::uber_frag())?,
@@ -1067,7 +933,6 @@ impl Pipelines {
             srgb_premul_resolve_frag: shader_module(gpu, shader::srgb_premul_resolve_frag())?,
         };
 
-        // Tier 0 计算管线：单次批量编译首帧必需的 6 条 2D 驱动管线（`MtsdfPack` 延后至 Tier 1）。
         let mut compute = [vk::Pipeline::null(); ComputeStage::COUNT];
         let tier0_stages = ComputeStage::tier0();
         let mut tier0_modules = [vk::ShaderModule::null(); 6];
@@ -1098,7 +963,6 @@ impl Pipelines {
             compute[*stage as usize] = pipe;
         }
 
-        // 背景模糊布局（Tier 1 模糊计算管线与后景合成管线均延迟至首次使用或空闲预热再编译）。
         let blur_bindings = [
             vk::DescriptorSetLayoutBinding::default()
                 .binding(0)
@@ -1110,7 +974,6 @@ impl Pipelines {
                 .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
                 .descriptor_count(1)
                 .stage_flags(vk::ShaderStageFlags::COMPUTE),
-            // 透明预乘 Resolve Pass 采样 `R8_UNORM` 字形权重附件（binding 2）。
             vk::DescriptorSetLayoutBinding::default()
                 .binding(2)
                 .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
@@ -1142,7 +1005,6 @@ impl Pipelines {
             )
             .map_err(GpuError::from)?;
 
-        // 视频 YUV/HDR 至 RGBA8 计算转换布局（管线本体延后至 Tier 1 按需编译）。
         let video_bindings = [
             vk::DescriptorSetLayoutBinding::default()
                 .binding(0)
@@ -1185,7 +1047,6 @@ impl Pipelines {
             )
             .map_err(GpuError::from)?;
 
-        // Tier 0 图形管线：仅按实际颜色附件格式批量编译首帧必需的 2 条管线（`uber_normal` + `opaque_core`）。
         let (uber_normal, opaque_core, format_cache) = if let Some(fmt) = initial_format {
             let tier0 = build_tier0_graphics_pipelines(
                 device,
@@ -1245,8 +1106,6 @@ impl Pipelines {
                 None,
             )
             .map_err(GpuError::from)?;
-        // 按在飞帧槽位隔离模糊描述符集，且同帧内按 Pass 游标递增分配，
-        // 避免在飞帧之间或同帧多模糊任务之间覆写已录制的描述符集。
         let mut blur_sets = Vec::with_capacity(frame_count_for_blur as usize);
         for _ in 0..frame_count_for_blur {
             let blur_layouts = vec![blur_set_layout; initial_blur_sets_per_slot];
@@ -1260,7 +1119,6 @@ impl Pipelines {
             blur_sets.push(slot_sets);
         }
 
-        // 描述符池与按在飞帧槽位分配的主描述符集
         let frame_count = gpu.frames_in_flight().max(1);
         let pool_sizes = [
             vk::DescriptorPoolSize::default()
@@ -1288,7 +1146,6 @@ impl Pipelines {
             )
             .map_err(GpuError::from)?;
 
-        // 采样器矩阵（Linear/Nearest × ClampToEdge/Repeat/MirroredRepeat）与占位纹理
         let create_tex_sampler = |filter: ExternalTextureFilter,
                                   address: TextureAddressMode|
          -> Result<vk::Sampler, GpuError> {
@@ -1420,14 +1277,11 @@ impl Pipelines {
         Ok(())
     }
 
-    /// 返回指定在飞帧槽位对应的主描述符集（按槽位总数回环）。
     #[must_use]
     pub fn set_for_frame(&self, frame_slot: usize) -> vk::DescriptorSet {
         self.sets[frame_slot % self.sets.len()]
     }
 
-    /// 将 `atlases` 中当前已分配的 R8/RGBA8 页写入所有主描述符集的 binding 0/1，
-    /// 未分配页槽位保持指向 1×1 占位纹理。
     fn write_atlas_descriptors(&self, gpu: &Gpu, atlases: &crate::atlas::AtlasSet) {
         let r8: Vec<vk::DescriptorImageInfo> = (0..MAX_ATLAS_LAYERS)
             .map(|layer| {
@@ -1437,8 +1291,6 @@ impl Pipelines {
                     .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
             })
             .collect();
-        // 仅重写内部图集页对应的槽位：`EXTERNAL_TEXTURE_BASE` 及以上槽位归调用方所有，
-        // 可能已指向已注册的外部纹理。
         debug_assert!(
             atlases.rgba.layers() <= EXTERNAL_TEXTURE_BASE,
             "the RGBA atlas grew past its {} bindless pages",
@@ -1479,13 +1331,6 @@ impl Pipelines {
         unsafe { gpu.device.update_descriptor_sets(&writes, &[]) };
     }
 
-    /// 安装真实图集并重绑 Bindless 描述符槽位。
-    ///
-    /// 调用此方法前，所有槽位均指向 1x1 占位纹理；调用后，binding 0/1 的第 `n` 个
-    /// 槽位分别指向 `R8`/`RGBA8` 图集的第 `n` 层（尚未按需分配的层继续指向占位纹理）。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 调用错误。
     pub fn install_atlases(
         &mut self,
         gpu: &Gpu,
@@ -1498,9 +1343,6 @@ impl Pipelines {
         Ok(())
     }
 
-    /// 若已安装图集按需新分配了页，则刷新主描述符集的 binding 0/1 绑定。
-    ///
-    /// 返回本次调用是否实际触发了描述符刷新。
     pub fn sync_atlas_bindings(&mut self, gpu: &Gpu) -> bool {
         let Some(atlases) = self.atlases.as_ref() else {
             return false;
@@ -1514,20 +1356,11 @@ impl Pipelines {
         true
     }
 
-    /// 返回主描述符集当前已同步的图集绑定代次（仅限单元测试断言）。
     #[cfg(test)]
     pub(crate) const fn synced_atlas_generation(&self) -> u64 {
         self.synced_atlas_generation
     }
 
-    /// 将指定外部 Bindless 槽位指向调用方持有的纹理。
-    ///
-    /// `slot` 必须来自 [`ExternalTextureSlots::allocate`]。调用方保留句柄所有权，
-    /// 并须在槽位释放前保证纹理视图与采样器存活。
-    ///
-    /// # Errors
-    /// 当 `slot` 不属于外部槽位范围时返回 [`GpuError::InvalidArgument`]。
-    /// 按过滤模式与 UV 寻址模式选取对应的预创建 Vulkan 采样器句柄。
     #[inline]
     #[must_use]
     pub const fn sampler_for(
@@ -1585,10 +1418,6 @@ impl Pipelines {
         Ok(())
     }
 
-    /// 将已释放的外部槽位恢复为 1×1 占位纹理。
-    ///
-    /// # Errors
-    /// 当 `slot` 不属于外部槽位范围时返回 [`GpuError::InvalidArgument`]。
     pub fn unbind_external_texture(&self, gpu: &Gpu, slot: u32) -> Result<(), GpuError> {
         if !ExternalTextureSlots::owns(slot) {
             return Err(GpuError::InvalidArgument(format!(
@@ -1598,23 +1427,12 @@ impl Pipelines {
         self.bind_external_texture(gpu, slot, self.dummy_rgba.view, self.sampler)
     }
 
-    /// 将所有帧槽位描述符集的已排序索引绑定指向整个缓冲区。
-    ///
-    /// # Safety
-    /// 在任何引用该缓冲区的帧处于在飞状态期间，`buffer` 必须保持存活。
     pub unsafe fn bind_sorted_indices(&self, gpu: &Gpu, buffer: &crate::device::Buffer) {
         for slot in 0..self.sets.len() {
             self.bind_sorted_indices_range(gpu, slot, buffer, 0, vk::WHOLE_SIZE);
         }
     }
 
-    /// 将指定帧槽位描述符集的已排序索引绑定指向缓冲区中的对齐切片 `(offset, range)`。
-    ///
-    /// 各在飞帧绑定各自独立的描述符集，无需动态偏移即可严格隔离跨帧切片访问。
-    ///
-    /// # Safety
-    /// 在任何引用该缓冲区的帧处于在飞状态期间，`buffer` 必须保持存活；
-    /// `offset` 必须满足设备的 `minStorageBufferOffsetAlignment` 对齐要求。
     pub unsafe fn bind_sorted_indices_range(
         &self,
         gpu: &Gpu,
@@ -1635,7 +1453,6 @@ impl Pipelines {
         gpu.device.update_descriptor_sets(&[write], &[]);
     }
 
-    /// 确保指定帧槽位的第 `index` 个模糊描述符集已分配并返回其句柄。
     pub fn ensure_blur_set(
         &mut self,
         gpu: &Gpu,
@@ -1697,12 +1514,6 @@ impl Pipelines {
         Ok(self.blur_sets[slot][index])
     }
 
-    /// 将一个预分配的模糊描述符集绑定到指定源/目标图像对。
-    ///
-    /// 渲染器仅在任一图像视图变化时调用此方法，因此稳态帧完全不执行描述符写入。
-    ///
-    /// # Safety
-    /// 该描述符集当前不得被任何在飞帧使用。
     pub unsafe fn update_blur_set(
         &self,
         gpu: &Gpu,
@@ -1736,10 +1547,6 @@ impl Pipelines {
         gpu.device.update_descriptor_sets(&writes, &[]);
     }
 
-    /// 仅更新模糊描述符集的 binding 0 采样器图像，供全屏只读片元 Pass（如 sRGB-Premul Resolve）使用。
-    ///
-    /// # Safety
-    /// 该描述符集当前不得被任何在飞帧使用。
     pub unsafe fn update_blur_source_only(
         &self,
         gpu: &Gpu,
@@ -1763,10 +1570,6 @@ impl Pipelines {
             .update_descriptor_sets(core::slice::from_ref(&write), &[]);
     }
 
-    /// 更新透明预乘 Resolve Pass 的双采样器描述符集（binding 0 颜色缓冲 + binding 2 `R8_UNORM` 字形权重缓冲）。
-    ///
-    /// # Safety
-    /// 该描述符集当前不得被任何在飞帧使用。
     pub unsafe fn update_srgb_premul_resolve_set(
         &self,
         gpu: &Gpu,
@@ -1800,11 +1603,6 @@ impl Pipelines {
         gpu.device.update_descriptor_sets(&writes, &[]);
     }
 
-    /// 按需懒编译 4 条模糊计算管线（`blur_down`、`blur_up`、`backdrop_blur_down`、`backdrop_blur_up`）
-    /// 并同步更新对应公开字段句柄。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 管线编译错误。
     pub fn ensure_blur_pipelines(&mut self, gpu: &Gpu) -> Result<[vk::Pipeline; 4], GpuError> {
         let pipes = self.tier1.ensure_blur(gpu)?;
         self.blur_down = pipes[0];
@@ -1814,31 +1612,16 @@ impl Pipelines {
         Ok(pipes)
     }
 
-    /// 按需懒编译视频转换计算管线（`video_convert.comp`）并同步更新公开字段句柄。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 管线编译错误。
     pub fn ensure_video_pipeline(&mut self, gpu: &Gpu) -> Result<vk::Pipeline, GpuError> {
         let pipe = self.tier1.ensure_video_convert(gpu)?;
         self.video_convert = pipe;
         Ok(pipe)
     }
 
-    /// 线程安全按需懒编译 `MtsdfPack` 计算管线（供 [`crate::sdf::SdfPipeline`] 复用）。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 管线编译错误。
     pub fn ensure_mtsdf_pack_pipeline(&self, gpu: &Gpu) -> Result<vk::Pipeline, GpuError> {
         self.tier1.ensure_mtsdf_pack(gpu)
     }
 
-    /// 仅确保指定颜色附件格式的 Tier 0 最小图形管线集（`uber_normal` + `opaque_core`）已编译。
-    ///
-    /// 若该格式的 Tier 1 管线此前已预热，则一并填入返回结构；否则 Tier 1 字段保持 `vk::Pipeline::null()`，
-    /// 避免首帧为未使用的混合模式或后景合成付出编译开销。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 管线编译错误。
     pub fn graphics_tier0_for_format(
         &mut self,
         gpu: &Gpu,
@@ -1847,10 +1630,6 @@ impl Pipelines {
         self.graphics_tier0_for_target(gpu, format, false)
     }
 
-    /// 按颜色附件格式与 MRT 字形权重状态确保 Tier 0 图形管线集（`uber_normal` + `opaque_core`）已编译。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 管线编译错误。
     pub(crate) fn graphics_tier0_for_target(
         &mut self,
         gpu: &Gpu,
@@ -1911,10 +1690,6 @@ impl Pipelines {
         })
     }
 
-    /// 确保指定颜色附件格式的完整 6 条图形管线（Tier 0 + Tier 1）均已编译。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 管线编译错误。
     pub fn ensure_tier1_graphics_for_format(
         &mut self,
         gpu: &Gpu,
@@ -1923,10 +1698,6 @@ impl Pipelines {
         self.ensure_tier1_graphics_for_target(gpu, format, false)
     }
 
-    /// 按颜色附件格式、MRT 字形权重状态与槽位掩码懒编译指定的 Tier 1 图形管线。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 管线编译错误。
     pub(crate) fn ensure_tier1_graphics_slots_for_target(
         &mut self,
         gpu: &Gpu,
@@ -1953,10 +1724,6 @@ impl Pipelines {
         Ok(set)
     }
 
-    /// 仅确保指定目标的 `srgb_premul_resolve` Tier 1 图形管线已编译并返回其句柄。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 管线编译错误。
     pub(crate) fn ensure_srgb_premul_resolve_for_target(
         &mut self,
         gpu: &Gpu,
@@ -1975,10 +1742,6 @@ impl Pipelines {
         Ok(tier1.srgb_premul_resolve)
     }
 
-    /// 按颜色附件格式与 MRT 字形权重状态确保完整图形管线（Tier 0 + Tier 1）均已编译。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 管线编译错误。
     pub(crate) fn ensure_tier1_graphics_for_target(
         &mut self,
         gpu: &Gpu,
@@ -1988,13 +1751,6 @@ impl Pipelines {
         self.ensure_tier1_graphics_slots_for_target(gpu, format, has_glyph_weight, TIER1_SLOT_ALL)
     }
 
-    /// 返回指定颜色附件格式对应的完整 6 条图形管线集合（Tier 0 + Tier 1）。
-    ///
-    /// 首帧常规渲染请优先调用 [`Self::graphics_tier0_for_format`] 以跳过未使用的 Tier 1 编译；
-    /// 本方法保留完整契约以兼容外部调用方与后景/边缘擦除路径。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 管线编译错误。
     pub fn graphics_for_format(
         &mut self,
         gpu: &Gpu,
@@ -2003,13 +1759,6 @@ impl Pipelines {
         self.ensure_tier1_graphics_for_format(gpu, format)
     }
 
-    /// 线程安全的 Tier 1 管线空闲预热入口（供 First Present 之后触发）。
-    ///
-    /// 使用共享 `VkPipelineCache` 预热模糊（4 条）、视频转换、`MtsdfPack` 与指定格式的
-    /// 非首帧图形管线，与主线程按需编译并发执行时绝不重复编译，并在完成后原子持久化管线缓存。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 管线编译错误。
     pub fn warmup_tier1_pipelines(
         &self,
         gpu: &Gpu,
@@ -2018,7 +1767,6 @@ impl Pipelines {
         self.tier1.warmup_all(gpu, color_format)
     }
 
-    /// 构造可跨线程发送到后台空闲线程执行的 [`Tier1WarmupHandle`]。
     #[must_use]
     pub fn tier1_warmup_handle(
         &self,
@@ -2032,7 +1780,6 @@ impl Pipelines {
         }
     }
 
-    /// 返回 4 条模糊计算管线是否已编译。
     #[must_use]
     pub fn is_tier1_blur_compiled(&self) -> bool {
         self.tier1
@@ -2043,7 +1790,6 @@ impl Pipelines {
             .is_some()
     }
 
-    /// 返回视频转换计算管线是否已编译。
     #[must_use]
     pub fn is_tier1_video_compiled(&self) -> bool {
         self.tier1
@@ -2054,7 +1800,6 @@ impl Pipelines {
             .is_some()
     }
 
-    /// 返回 `MtsdfPack` 计算管线是否已编译。
     #[must_use]
     pub fn is_tier1_mtsdf_pack_compiled(&self) -> bool {
         self.tier1
@@ -2065,7 +1810,6 @@ impl Pipelines {
             .is_some()
     }
 
-    /// 返回指定格式的 Tier 1 图形管线组是否已全部编译。
     #[must_use]
     pub fn is_tier1_graphics_compiled(&self, format: vk::Format) -> bool {
         self.tier1
@@ -2073,7 +1817,6 @@ impl Pipelines {
             .is_some_and(|t| t.missing_mask(TIER1_SLOT_ALL) == 0)
     }
 
-    /// 返回累计执行的 Tier 1 管线组实际编译次数（用于并发去重测试断言）。
     #[must_use]
     pub fn tier1_compile_count(&self) -> u32 {
         self.tier1
@@ -2081,17 +1824,12 @@ impl Pipelines {
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
-    /// 诊断视图管线是否已触发过懒编译（常规启动与 `Normal` 模式应始终为 `false`）。
     #[must_use]
     pub fn is_diagnostic_compiled(&self) -> bool {
         let guard = self.diagnostic.lock().unwrap_or_else(|e| e.into_inner());
         guard.is_some()
     }
 
-    /// 懒编译并获取指定颜色附件格式的 4 条诊断图形管线（`Overdraw`/`Wireframe`/`ClipBounds`/`OpaqueCore`）。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 着色器模块或管线编译错误。
     pub fn ensure_diagnostic_pipelines(
         &self,
         gpu: &Gpu,
@@ -2100,10 +1838,6 @@ impl Pipelines {
         self.ensure_diagnostic_pipelines_for_target(gpu, format, false)
     }
 
-    /// 懒编译并获取指定颜色附件格式与 MRT 字形权重状态的 4 条诊断图形管线。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 着色器模块或管线编译错误。
     pub(crate) fn ensure_diagnostic_pipelines_for_target(
         &self,
         gpu: &Gpu,
@@ -2124,18 +1858,11 @@ impl Pipelines {
         Ok(set)
     }
 
-    /// 已懒缓存的非默认颜色格式管线变体数量。
     #[must_use]
     pub fn cached_format_variant_count(&self) -> usize {
         self.format_cache.variant_count()
     }
 
-    /// 按需懒编译并返回指定颜色附件格式的爆炸视图 3D 管线集。
-    ///
-    /// 关闭爆炸视图时绝不调用本方法，从而在常规 2D 热路径保持零编译开销。
-    ///
-    /// # Errors
-    /// 透传着色器解码或 Vulkan 管线编译错误。
     pub fn ensure_exploded_pipelines(
         &self,
         gpu: &Gpu,
@@ -2144,10 +1871,6 @@ impl Pipelines {
         self.ensure_exploded_pipelines_for_target(gpu, color_format, false)
     }
 
-    /// 按颜色附件格式与 MRT 字形权重状态按需懒编译爆炸视图 3D 管线集。
-    ///
-    /// # Errors
-    /// 透传着色器解码或 Vulkan 管线编译错误。
     pub(crate) fn ensure_exploded_pipelines_for_target(
         &self,
         gpu: &Gpu,
@@ -2228,7 +1951,6 @@ impl Pipelines {
         })
     }
 
-    /// 返回爆炸视图 3D 懒编译管线是否已触发编译（用于关闭态零编译契约验证）。
     #[must_use]
     pub fn is_exploded_pipelines_compiled(&self) -> bool {
         self.exploded
@@ -2237,11 +1959,8 @@ impl Pipelines {
             .is_compiled()
     }
 
-    /// # Safety
-    /// 设备必须处于空闲状态。
     pub unsafe fn destroy(&self, gpu: &Gpu) {
         let device = &gpu.device;
-        // 先持锁关闭并销毁所有 Tier 1 管线与懒编译诊断管线，保证销毁顺序安全。
         self.tier1.destroy(device);
         {
             let mut guard = self.diagnostic.lock().unwrap_or_else(|e| e.into_inner());
@@ -2315,8 +2034,6 @@ impl Pipelines {
     }
 }
 
-/// 构造字形权重 MRT 附件（location = 1，`R8_UNORM`）的标准混合状态：
-/// `dst_w = src_w + dst_w * (1 - src_a)`，仅写入 R 通道。
 fn glyph_weight_blend_state() -> vk::PipelineColorBlendAttachmentState {
     vk::PipelineColorBlendAttachmentState::default()
         .blend_enable(true)
@@ -2329,8 +2046,6 @@ fn glyph_weight_blend_state() -> vk::PipelineColorBlendAttachmentState {
         .color_write_mask(vk::ColorComponentFlags::R)
 }
 
-/// 构造字形权重 MRT 附件的纯衰减混合状态（用于 `backdrop_erase` 与 `uber_alpha_erase`）：
-/// `dst_w = dst_w * (1 - src_a)`，仅写入 R 通道。
 fn glyph_weight_erase_blend_state() -> vk::PipelineColorBlendAttachmentState {
     vk::PipelineColorBlendAttachmentState::default()
         .blend_enable(true)
@@ -2343,10 +2058,6 @@ fn glyph_weight_erase_blend_state() -> vk::PipelineColorBlendAttachmentState {
         .color_write_mask(vk::ColorComponentFlags::R)
 }
 
-/// 构建爆炸视图真 3D 透视 `exploded_uber` 图形管线。
-///
-/// 关键配置：关闭硬件深度测试与写入（`depth_test_enable = false, depth_write_enable = false`），
-/// 由 64 位距离+层内序 GPU 基数排序保证 360° 正反视角严格 Painter's Order 混合。
 unsafe fn build_exploded_graphics_pipeline(
     device: &ash::Device,
     cache: vk::PipelineCache,
@@ -2433,7 +2144,6 @@ unsafe fn build_exploded_graphics_pipeline(
     Ok(pipelines[0])
 }
 
-/// 针对指定颜色附件格式，单次批量构建首帧必需的 2 条 Tier 0 图形管线（`uber_normal` + `opaque_core`）。
 unsafe fn build_tier0_graphics_pipelines(
     device: &ash::Device,
     cache: vk::PipelineCache,
@@ -2479,8 +2189,6 @@ unsafe fn build_tier0_graphics_pipelines(
     let multisample = vk::PipelineMultisampleStateCreateInfo::default()
         .rasterization_samples(vk::SampleCountFlags::TYPE_1);
 
-    // 反向 Z：最近为 1.0，因此“大于等于”通过测试的片元更近。
-    // 不透明预 Pass 写入深度，uber Pass 仅执行深度测试。
     let depth_test_no_write = vk::PipelineDepthStencilStateCreateInfo::default()
         .depth_test_enable(true)
         .depth_write_enable(false)
@@ -2522,7 +2230,6 @@ unsafe fn build_tier0_graphics_pipelines(
         .logic_op_enable(false)
         .attachments(&alpha_blend[..attachment_count]);
 
-    // 不透明预 Pass 仍须声明与所属动态渲染 Pass 相同的附件格式，屏蔽所有颜色/权重写入掩码以纯深度写入。
     let masked_attachments = [
         vk::PipelineColorBlendAttachmentState::default()
             .blend_enable(false)
@@ -2574,7 +2281,6 @@ unsafe fn build_tier0_graphics_pipelines(
     })
 }
 
-/// 针对指定颜色附件格式，按 `slot_mask` 单次批量构建缺失的 Tier 1 图形管线槽位。
 #[expect(
     clippy::too_many_arguments,
     reason = "Tier 1 pipeline builder passes shader modules, layouts, format, and slot mask explicitly"
@@ -2643,7 +2349,6 @@ unsafe fn build_tier1_graphics_pipelines(
         .color_attachment_formats(&color_formats[..attachment_count]);
     let mut backdrop_composite_rendering = vk::PipelineRenderingCreateInfo::default()
         .color_attachment_formats(&color_formats[..attachment_count]);
-    // sRGB-Premul Resolve 始终绘制至单附件外部交换链图像。
     let mut srgb_premul_resolve_rendering =
         vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&resolve_formats);
 
@@ -2663,8 +2368,6 @@ unsafe fn build_tier1_graphics_pipelines(
         .logic_op_enable(false)
         .attachments(&additive_blends[..attachment_count]);
 
-    // 后景合成 Pass 2（`backdrop_composite`）：Pass 1 已将底层字形权重衰减/清零，
-    // Pass 2 仅叠加亚克力自身非字形色彩，因此附件 1 屏蔽写掩码不污染字形权重。
     let backdrop_composite_blends = [
         additive_blends[0],
         vk::PipelineColorBlendAttachmentState::default()
@@ -2675,7 +2378,6 @@ unsafe fn build_tier1_graphics_pipelines(
         .logic_op_enable(false)
         .attachments(&backdrop_composite_blends[..attachment_count]);
 
-    // 边缘羽化擦除混合：保留目标 RGB，仅将目标 Alpha 与字形权重乘以 (1 - src_alpha)。
     let alpha_erase_blends = [
         vk::PipelineColorBlendAttachmentState::default()
             .blend_enable(true)
@@ -2986,7 +2688,6 @@ unsafe fn record_dummy_clears(
     );
 }
 
-/// 合并初始化 `dummy_r8` 与 `dummy_rgba`：单次命令缓冲提交或直接录制进外部启动合并批次。
 unsafe fn create_dummy_textures_batched(
     gpu: &Gpu,
     batch: Option<&mut crate::device::StartupUploadBatch<'_>>,
@@ -3057,7 +2758,6 @@ mod tests {
         assert_eq!(pipelines.sets.len(), gpu.frames_in_flight().max(1) as usize);
         assert_ne!(pipelines.uber_normal, vk::Pipeline::null());
         assert_ne!(pipelines.opaque_core, vk::Pipeline::null());
-        // 验证默认格式零开销命中，替代格式 `R8G8B8A8_SRGB` 首次懒构建、再次查询直接命中缓存。
         let mut pipelines = pipelines;
         let default_set = pipelines
             .graphics_for_format(&gpu, COLOR_FORMAT)
@@ -3091,7 +2791,6 @@ mod tests {
         let mut cache = FormatPipelineCache::new(COLOR_FORMAT, 10u32);
         let mut build_calls = 0usize;
 
-        // 默认格式直接命中，不触发构建回调。
         let got_default = cache
             .get_or_try_insert_with(COLOR_FORMAT, |_| -> Result<u32, ()> {
                 build_calls += 1;
@@ -3102,7 +2801,6 @@ mod tests {
         assert_eq!(build_calls, 0);
         assert_eq!(cache.variant_count(), 0);
 
-        // 首次请求 `R8G8B8A8_SRGB` 触发一次懒构建。
         let got_rgba = cache
             .get_or_try_insert_with(vk::Format::R8G8B8A8_SRGB, |_| -> Result<u32, ()> {
                 build_calls += 1;
@@ -3113,7 +2811,6 @@ mod tests {
         assert_eq!(build_calls, 1);
         assert_eq!(cache.variant_count(), 1);
 
-        // 第二次请求同一格式直接命中缓存。
         let got_rgba_again = cache
             .get_or_try_insert_with(vk::Format::R8G8B8A8_SRGB, |_| -> Result<u32, ()> {
                 build_calls += 1;
@@ -3185,7 +2882,6 @@ mod tests {
         assert_eq!(slots.compiled_mask(), 0);
         assert_eq!(slots.missing_mask(TIER1_SLOT_ALL), TIER1_SLOT_ALL);
 
-        // 单独编译 srgb_premul_resolve，不应影响其余槽位。
         let resolve_built = Tier1GraphicsPipelines {
             srgb_premul_resolve: vk::Pipeline::from_raw(5),
             ..Tier1GraphicsPipelines::empty()
@@ -3203,7 +2899,6 @@ mod tests {
         assert_eq!(slots.backdrop, vk::Pipeline::null());
         assert_eq!(slots.srgb_premul_resolve, vk::Pipeline::from_raw(5));
 
-        // 后景槽位要求成对句柄均为非空才算已编译。
         let half_backdrop = Tier1GraphicsPipelines {
             backdrop_erase: vk::Pipeline::from_raw(3),
             ..Tier1GraphicsPipelines::empty()
@@ -3226,7 +2921,6 @@ mod tests {
         );
         assert_eq!(slots.srgb_premul_resolve, vk::Pipeline::from_raw(5));
 
-        // 合并剩余两个槽位后完整覆盖 TIER1_SLOT_ALL。
         let rest_built = Tier1GraphicsPipelines {
             uber_additive: vk::Pipeline::from_raw(1),
             uber_alpha_erase: vk::Pipeline::from_raw(2),

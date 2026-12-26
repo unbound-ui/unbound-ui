@@ -1,5 +1,3 @@
-//! 原生窗口裁剪区域（`set_window_region`）命令派发与多窗口无头协调器公开契约集成测试。
-
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome,
     MultiWindowCoordinator, ViewBuilder, WindowCommand, WindowRegion, WindowRegionPoint,
@@ -87,14 +85,12 @@ fn app_context_set_window_region_enqueues_set_and_clear_commands() {
         Vec2::new(800.0, 600.0),
     );
 
-    // init 阶段入队的裁剪区域应能被 drain_window_commands 精确取出，且消费后不再残留。
     assert_eq!(
         runtime.drain_window_commands(),
         vec![WindowCommand::SetWindowRegion(Some(init_region))]
     );
     assert!(runtime.drain_window_commands().is_empty());
 
-    // reduce 阶段按顺序执行设置（Some）→ 退化图形载荷（Some）→ 清除还原（None）。
     let _ = runtime.dispatch(AppEvent::Custom {
         id: 1,
         payload: "apply".into(),
@@ -140,7 +136,6 @@ fn app_runtime_set_window_region_merges_with_context_commands_and_clears() {
     });
     runtime.set_window_region(None);
 
-    // `AppRuntime::drain_window_commands` 先排出 runtime 队列，再追加 AppContext 队列。
     assert_eq!(
         runtime.drain_window_commands(),
         vec![
@@ -194,7 +189,6 @@ fn multi_window_coordinator_headless_route_consumes_window_region_without_side_e
         ctx2.runtime.set_window_region(Some(win2_region.clone()));
     }
 
-    // 路由窗口 1：无头消费 SetWindowRegion（含 Some 与 None）不误触关窗，也不阻断同批 OpenWindow。
     let closes_1 = coord.route_window_commands(win1);
     assert!(closes_1.is_empty());
     assert!(
@@ -211,7 +205,6 @@ fn multi_window_coordinator_headless_route_consumes_window_region_without_side_e
         .expect("OpenWindow queued alongside SetWindowRegion must still be routed");
     assert_eq!(opened.title, "AuxAfterRegion");
 
-    // 窗口 2 的命令队列保持隔离，直至显式路由窗口 2。
     assert_eq!(
         coord
             .registry_mut()
@@ -222,7 +215,6 @@ fn multi_window_coordinator_headless_route_consumes_window_region_without_side_e
         vec![WindowCommand::SetWindowRegion(Some(win2_region.clone()))]
     );
 
-    // 再次向窗口 2 入队并走无头路由消费路径，验证排空行为与未知窗口 ID 安全性。
     coord
         .registry_mut()
         .get_mut(win2)

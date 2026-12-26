@@ -1,4 +1,3 @@
-//! 单分区折叠面板（Collapsible / Disclosure），支持弹簧展开进度。
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yNode};
@@ -13,12 +12,9 @@ use crate::primitive::{curve_stroke, glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// [`CollapsibleDesc`] 的交互状态。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CollapsibleState {
-    /// 目标展开状态。
     pub open: bool,
-    /// 归一化 `[0.0, 1.0]` 弹簧展开进度。
     pub progress: f32,
 }
 
@@ -32,12 +28,10 @@ impl Default for CollapsibleState {
 }
 
 impl CollapsibleState {
-    /// 切换展开/折叠状态。
     pub fn toggle(&mut self) {
         self.open = !self.open;
     }
 
-    /// 归约折叠面板标题键盘操作：`Enter`/`Space`（无修饰键）切换展开并产出 `WidgetIntent::Expanded`。
     #[must_use]
     pub fn handle_key(
         &mut self,
@@ -46,7 +40,6 @@ impl CollapsibleState {
         if chord.ctrl || chord.alt || chord.meta {
             return crate::ergonomics::WidgetReduceOutcome::ignored();
         }
-        // shortcut-gate: allow: 兼容旧版直接按键调用，命令化入口为 handle_command
         match chord.key {
             unbound_input::KeyName::Named("Enter" | "Space")
             | unbound_input::KeyName::Char(' ') => {
@@ -59,7 +52,6 @@ impl CollapsibleState {
         }
     }
 
-    /// 处理已解析的命令事件（确认切换展开态）。
     #[must_use]
     pub fn handle_command(
         &mut self,
@@ -75,7 +67,6 @@ impl CollapsibleState {
         }
     }
 
-    /// 在给定 [`MotionPolicy`] 下按 `MotionCategory::Movement` 朝目标状态 `open` 步进动画。
     pub fn tick_with_policy(&mut self, dt: f32, policy: MotionPolicy) -> bool {
         let target = if self.open { 1.0 } else { 0.0 };
         if policy.should_snap_for(MotionCategory::Movement, false) {
@@ -94,23 +85,16 @@ impl CollapsibleState {
     }
 }
 
-/// 单分区 [`Collapsible`] 描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CollapsibleDesc {
-    /// 外层边界矩形。
     pub rect: Rect,
-    /// 标题栏触发文本。
     pub title: String,
-    /// 是否处于展开状态（`progress` 位于 `0.0..=1.0`）。
     pub open: bool,
-    /// 归一化展开进度 `[0.0, 1.0]`。
     pub progress: f32,
-    /// 基础 z-index。
     pub z: u16,
 }
 
 impl CollapsibleDesc {
-    /// 创建折叠面板描述符。
     #[must_use]
     pub fn new(rect: Rect, title: impl Into<String>, open: bool) -> Self {
         Self {
@@ -123,7 +107,6 @@ impl CollapsibleDesc {
     }
 }
 
-/// 发射固定形状的折叠面板（1 外框 + 1 标题栏 + 1 箭头 + 1 内容区 + 1 焦点环 = 5 个图元）。
 #[must_use]
 pub fn emit_collapsible(
     node: u64,
@@ -143,18 +126,16 @@ pub fn emit_collapsible(
     } else {
         Token::CARD_BORDER
     };
-    // 单表面所有权（ADR-0132）：外框仅绘 1px 描边（无填充），彻底消除与 Header/Body 的双层 CARD_BG 叠绘。
     primitives.push(outlined(
         desc.rect,
-        4.0,         // ControlCornerRadius = 4
-        Token::NONE, // 单表面所有权：外框无填充
+        4.0,
+        Token::NONE,
         border,
         1.0,
         0.0,
         desc.z,
     ));
 
-    // ExpanderMinHeight = 48
     let header_h = 48.0_f32.min(desc.rect.height());
     let header_r = Rect::new(
         desc.rect.origin.x,
@@ -173,15 +154,13 @@ pub fn emit_collapsible(
     };
     primitives.push(surface(
         header_r,
-        4.0, // ControlCornerRadius = 4
+        4.0,
         header_bg,
         desc.z + 1,
     ));
 
-    // ExpanderChevronButtonSize = 32，ExpanderChevronMargin = 20,0,8,0。
     let chev_cx = header_r.max().x - 8.0 - 16.0;
     let chev_cy = header_r.origin.y + header_h * 0.5;
-    // ExpanderChevronForeground = TextFillColorPrimary（开关两态同色）。
     let chev_col = Token::TEXT_PRIMARY;
     if desc.open {
         curve_stroke(
@@ -316,7 +295,6 @@ mod tests {
             &[],
         );
 
-        // 外框无填充（ADR-0132），悬停边框使用 CARD_BORDER_HOVER 而非 FOCUS_RING。
         assert_eq!(idle.primitives[0].fill_token_or_uv, u32::from(Token::NONE.raw()));
         assert_eq!(idle.primitives[0].border_token_or_tex, u32::from(Token::CARD_BORDER.raw()));
         assert_eq!(hovered.primitives[0].fill_token_or_uv, u32::from(Token::NONE.raw()));
@@ -325,7 +303,6 @@ mod tests {
             u32::from(Token::CARD_BORDER_HOVER.raw())
         );
 
-        // Header 使用 CARD_BG / CARD_BG_HOVER / CARD_BG_PRESSED，Body 使用 EXPANDER_CONTENT_BG。
         assert_eq!(idle.primitives[1].fill_token_or_uv, u32::from(Token::CARD_BG.raw()));
         assert_eq!(hovered.primitives[1].fill_token_or_uv, u32::from(Token::CARD_BG_HOVER.raw()));
         assert_eq!(pressed.primitives[1].fill_token_or_uv, u32::from(Token::CARD_BG_PRESSED.raw()));
@@ -334,7 +311,6 @@ mod tests {
             u32::from(Token::EXPANDER_CONTENT_BG.raw())
         );
 
-        // 24 态 stable_shape 图元数恒定。
         let expected_len = idle.primitives.len();
         for phase in [PointerPhase::Idle, PointerPhase::Hovered, PointerPhase::Pressed] {
             for focused in [false, true] {

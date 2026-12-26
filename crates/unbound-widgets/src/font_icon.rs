@@ -1,9 +1,3 @@
-//! 字体图标（`FontIcon`）。
-//!
-//! 对齐 WinUI 3 `FontIcon`：独立于位图 `IconDesc`，支持系统符号字体（Windows 运行时
-//! DirectWrite `Segoe Fluent Icons`）、自定义字体族、双层叠色字形与确定性内置矢量回退；
-//! 当外部字形塑形回调返回空时，通过统一图标渲染管线发射 [`IconDrawCommand`]，
-//! 在 24 态下维持恒定图元与图标指令数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -18,26 +12,18 @@ use crate::primitive::{glyphs as emit_glyphs, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 图标槽位圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const ICON_RADIUS: f32 = 4.0;
-/// 默认字体图标字号（逻辑像素）。
 const DEFAULT_FONT_SIZE: f32 = 20.0;
 
-/// 字体图标描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct FontIconDesc {
-    /// 图标外框矩形。
     pub rect: Rect,
-    /// 字体图标源（字形码位、字体族、可选叠色层与确定性矢量回退）。
     pub source: FontIconSource,
-    /// 图标逻辑字号。
     pub font_size: f32,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl FontIconDesc {
-    /// 以系统符号字体字形构造字体图标描述符。
     #[must_use]
     pub fn new(rect: Rect, glyph: &'static str) -> Self {
         Self {
@@ -48,7 +34,6 @@ impl FontIconDesc {
         }
     }
 
-    /// 从完整 [`FontIconSource`] 构造字体图标描述符。
     #[must_use]
     pub fn from_source(rect: Rect, source: FontIconSource) -> Self {
         let font_size = source.font_size.unwrap_or(DEFAULT_FONT_SIZE).max(1.0);
@@ -60,7 +45,6 @@ impl FontIconDesc {
         }
     }
 
-    /// 设置图标逻辑字号（最小钳制为 `1.0`）。
     #[must_use]
     pub fn with_font_size(mut self, font_size: f32) -> Self {
         self.font_size = font_size.max(1.0);
@@ -68,28 +52,24 @@ impl FontIconDesc {
         self
     }
 
-    /// 设置字体不可用时的确定性矢量回退图标。
     #[must_use]
     pub fn with_fallback(mut self, fallback: FluentIcon) -> Self {
         self.source = self.source.with_fallback(fallback);
         self
     }
 
-    /// 追加叠加字形层（用于 Windows 双层叠色字体图标）。
     #[must_use]
     pub fn with_overlay(mut self, glyph: &'static str, color: IconLayerColor) -> Self {
         self.source = self.source.with_overlay(glyph, color);
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（AllApps `U+E71D`，字号 `20.0`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "\u{E71D}")
@@ -98,18 +78,15 @@ impl FontIconDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射字体图标图元（不含字形塑形回调，经统一图标渲染管线延迟解析）。
 #[must_use]
 pub fn emit_font_icon(node: u64, desc: &FontIconDesc, state: ControlState) -> WidgetOutput {
     emit_font_icon_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射字体图标图元，优先通过外部字形塑形回调绘制主字形及叠加层；若返回空则推入 [`IconDrawCommand`] 交由宿主统一回退。
 #[must_use]
 pub fn emit_font_icon_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

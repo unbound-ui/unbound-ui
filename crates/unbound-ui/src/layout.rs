@@ -1,14 +1,6 @@
-//! 高层流式布局、交互路由与临时滚动助手。
-//!
-//! 为基于 `unbound-ui` 门面构建的桌面应用提供零分配、零样板的常用布局与交互能力：
-//! - [`VStack`] / [`HStack`]：纵向与横向流式矩形分配器（支持左右双向停靠与剩余空间获取）；
-//! - [`WidgetRouter`]：单帧热区收集器 + 悬停态推导器（配合 `FramePacer` 保持静止零重绘）；
-//! - [`ScrollState`]：显式遵循 ADR-0062 临时语义（纯内存、零磁盘 I/O）的垂直滚动状态。
-
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::{ControlState, PointerPhase};
 
-/// 纵向流式布局分配器（从上到下按间距依次切分矩形）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VStack {
     bounds: Rect,
@@ -17,7 +9,6 @@ pub struct VStack {
 }
 
 impl VStack {
-    /// 在 `bounds` 内创建纵向流式分配器，`gap` 为相邻子项间距。
     #[must_use]
     pub const fn new(bounds: Rect, gap: f32) -> Self {
         Self {
@@ -31,7 +22,6 @@ impl VStack {
         }
     }
 
-    /// 分配下一个高度为 `height` 的子项矩形；若剩余高度不足则返回 `None`。
     pub fn next(&mut self, height: f32) -> Option<Rect> {
         if !height.is_finite() {
             return None;
@@ -46,7 +36,6 @@ impl VStack {
         Some(rect)
     }
 
-    /// 分配剩余全部垂直空间作为最后一个子项（如日志终端或列表区）。
     #[must_use]
     pub fn take_remaining(&mut self) -> Rect {
         let bottom = self.bounds.origin.y + self.bounds.size.y;
@@ -56,20 +45,17 @@ impl VStack {
         rect
     }
 
-    /// 返回当前纵坐标游标。
     #[must_use]
     pub const fn cursor_y(&self) -> f32 {
         self.cursor_y
     }
 
-    /// 返回剩余可用高度。
     #[must_use]
     pub fn remaining_height(&self) -> f32 {
         (self.bounds.origin.y + self.bounds.size.y - self.cursor_y).max(0.0)
     }
 }
 
-/// 横向流式布局分配器（支持从左到右与从右到左双向停靠，常用于工具栏与卡片右侧操作区）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HStack {
     bounds: Rect,
@@ -79,7 +65,6 @@ pub struct HStack {
 }
 
 impl HStack {
-    /// 在 `bounds` 内创建横向流式分配器，`gap` 为相邻子项间距。
     #[must_use]
     pub fn new(bounds: Rect, gap: f32) -> Self {
         Self {
@@ -94,7 +79,6 @@ impl HStack {
         }
     }
 
-    /// 从左侧分配一个宽度为 `width` 的矩形；剩余宽度不足时返回 `None`。
     pub fn next_left(&mut self, width: f32) -> Option<Rect> {
         if !width.is_finite() {
             return None;
@@ -108,7 +92,6 @@ impl HStack {
         Some(rect)
     }
 
-    /// 从右侧停靠分配一个宽度为 `width` 的矩形；剩余宽度不足时返回 `None`。
     pub fn next_right(&mut self, width: f32) -> Option<Rect> {
         if !width.is_finite() {
             return None;
@@ -123,7 +106,6 @@ impl HStack {
         Some(rect)
     }
 
-    /// 返回左右游标之间的剩余水平空间。
     #[must_use]
     pub fn remaining(&self) -> Rect {
         Rect::new(
@@ -135,11 +117,6 @@ impl HStack {
     }
 }
 
-/// 轻量内容区交互热区与悬停态路由器。
-///
-/// 在每帧绘制时通过 [`Self::register`] 登记控件热区，借助 [`Self::control_state`]
-/// 自动为标准控件生成 `Hovered` / `Idle` 状态；在 `on_pointer_move` 中仅当悬停目标
-/// 发生变化时返回 `true`，配合 `FramePacer` 保持静止零重绘。
 #[derive(Clone, Debug)]
 pub struct WidgetRouter<A> {
     targets: Vec<(Rect, A)>,
@@ -154,7 +131,6 @@ impl<A> Default for WidgetRouter<A> {
 }
 
 impl<A> WidgetRouter<A> {
-    /// 创建空路由器。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -164,23 +140,19 @@ impl<A> WidgetRouter<A> {
         }
     }
 
-    /// 在新一帧开始绘制前清空上一帧热区表（保留当前指针坐标与悬停态）。
     pub fn begin_frame(&mut self) {
         self.targets.clear();
     }
 
-    /// 登记一个交互热区（后登记者命中优先级更高，适合卡片内嵌子按钮场景）。
     pub fn register(&mut self, rect: Rect, action: A) {
         self.targets.push((rect, action));
     }
 
-    /// 返回当前记录的指针逻辑坐标。
     #[must_use]
     pub const fn cursor(&self) -> Option<Vec2> {
         self.cursor
     }
 
-    /// 基于当前指针位置推导某矩形对应的 [`ControlState`]。
     #[must_use]
     pub fn control_state(&self, rect: Rect, selected: bool, disabled: bool) -> ControlState {
         let phase = if disabled {
@@ -201,7 +173,6 @@ impl<A> WidgetRouter<A> {
 }
 
 impl<A: Clone + PartialEq> WidgetRouter<A> {
-    /// 零克隆借用版命中检测，供 `on_pointer_move` 热路径复用。
     fn hit_test_ref(&self, point: Vec2) -> Option<&A> {
         self.targets
             .iter()
@@ -209,13 +180,11 @@ impl<A: Clone + PartialEq> WidgetRouter<A> {
             .find_map(|(rect, action)| point_in_rect(point, *rect).then_some(action))
     }
 
-    /// 从顶层到底层执行点命中检测，返回首个命中的动作。
     #[must_use]
     pub fn hit_test(&self, point: Vec2) -> Option<A> {
         self.hit_test_ref(point).cloned()
     }
 
-    /// 更新指针坐标并检测悬停动作是否发生变化；返回 `true` 时调用方应请求重绘。
     pub fn on_pointer_move(&mut self, point: Vec2) -> bool {
         self.cursor = Some(point);
         let next = self.hit_test_ref(point);
@@ -228,26 +197,22 @@ impl<A: Clone + PartialEq> WidgetRouter<A> {
     }
 }
 
-/// 纯内存垂直滚动偏移状态（显式遵循 ADR-0062 临时语义，不引入任何磁盘 I/O）。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ScrollState {
     offset_y: f32,
 }
 
 impl ScrollState {
-    /// 创建位于顶部的临时滚动状态。
     #[must_use]
     pub const fn new() -> Self {
         Self { offset_y: 0.0 }
     }
 
-    /// 当前垂直滚动偏移量（逻辑像素，`>= 0.0`）。
     #[must_use]
     pub const fn offset_y(&self) -> f32 {
         self.offset_y
     }
 
-    /// 按垂直增量更新滚动偏移并钳制在 `[0, max_scroll]`；偏移变化时返回 `true`。
     pub fn scroll_by(&mut self, delta_y: f32, content_height: f32, viewport_height: f32) -> bool {
         if !delta_y.is_finite() || !content_height.is_finite() || !viewport_height.is_finite() {
             return false;
@@ -262,7 +227,6 @@ impl ScrollState {
         }
     }
 
-    /// 重置滚动偏移至顶部。
     pub fn reset(&mut self) {
         self.offset_y = 0.0;
     }
@@ -334,7 +298,6 @@ mod tests {
         assert!(vs.next(f32::NAN).is_none());
         assert!(vs.next(f32::INFINITY).is_none());
         assert_eq!(vs.next(20.0), Some(Rect::new(0.0, 0.0, 100.0, 20.0)));
-        // 非有限 gap 应回退为 0.0，不污染后续游标。
         assert_eq!(vs.cursor_y(), 20.0);
 
         let mut hs = HStack::new(Rect::new(0.0, 0.0, 100.0, 32.0), f32::NAN);
@@ -385,11 +348,9 @@ mod tests {
             },
         );
 
-        // 首次移入悬停目标克隆 1 次。
         assert!(router.on_pointer_move(Vec2::new(10.0, 10.0)));
         assert_eq!(clones.load(Ordering::Relaxed), 1);
 
-        // 同一热区内连续移动 10 次应保持 0 次额外克隆。
         for i in 0..10 {
             assert!(!router.on_pointer_move(Vec2::new(15.0 + i as f32, 12.0)));
         }

@@ -1,12 +1,3 @@
-//! UI 线程侧控制面请求桥与语义动作 / 手势会话 / 虚拟拖拽 / 时钟执行器。
-//!
-//! 严守三条不可让步的约定：
-//! 1. **语义优先、禁止外部原始坐标滥用**：语义动作仅接受节点 ID；分阶段手势优先使用
-//!    [`SemanticAnchorTarget`] 语义锚点与窗外相对坐标，原始窗口坐标必须显式开启调试开关；
-//! 2. **禁止 OS 级输入注入**：仅向 `AppRuntime` 注入进程内合成指针/键盘/文本事件，
-//!    或通过 `VirtualPlatformDnD` 驱动测试期虚拟平台拖拽契约；
-//! 3. **禁止第二套语义**：树快照与节点查询直接消费 `unbound_a11y::Semantics`。
-
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -63,107 +54,92 @@ use super::render_protocol::{
     RenderSetDiagnosticModeResponse,
 };
 
-/// 默认单次请求等待 UI 线程回执的超时时间。
 pub const DEFAULT_BRIDGE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// 帧稳定化最大推进帧数，避免连续动画导致无限等待。
 const MAX_SETTLE_FRAMES: u32 = 8;
 
-/// 发送至特定窗口 UI 线程的内部控制面请求。
 pub(crate) enum BridgeCommand {
-    /// 读取稳定化后的语义树。
     QueryTree,
-    /// 按查询条件查找节点。
-    FindNodes { query: NodeQuerySpec },
-    /// 执行语义动作并按需等待帧稳定。
+    FindNodes {
+        query: NodeQuerySpec,
+    },
     PerformAction {
         action: SemanticActionSpec,
         settle: bool,
         include_tree: bool,
     },
-    /// 等待条件满足。
     WaitCondition {
         condition: WaitConditionSpec,
         timeout_ms: u64,
     },
-    /// 列举 `CommandRegistry` 命令。
     ListCommands,
-    /// 执行 `CommandRegistry` 命令。
-    RunCommand { id: String, settle: bool },
-    /// 调用宿主自定义 `app.*` 扩展处理器。
+    RunCommand {
+        id: String,
+        settle: bool,
+    },
     CallExtension {
         method: String,
         params: serde_json::Value,
         settle: bool,
     },
-    /// 截取当前窗口画面（手势激活期间跳过默认 `settle` 以保护瞬态预览）。
     Screenshot,
-    /// 执行一条分阶段有状态手势动作。
     Gesture {
         action: StagedGestureAction,
         allow_raw_coords: bool,
     },
-    /// 只读查询当前手势会话与拖拽诊断状态（不结束会话，不触发 `settle`）。
     GestureStatus,
-    /// 只读查询完整拖拽诊断快照（不结束会话，不触发 `settle`）。
     DragStatus,
-    /// 驱动当前窗口绑定的 [`VirtualPlatformDnD`] 测试注入器。
-    DndInject { spec: DndInjectSpec },
-    /// 在无头/测试模式下按固定帧步长推进确定性虚拟时钟。
-    ClockAdvance { ms: u64 },
-    /// 无按键自由指针悬停/移动（不依赖拖拽手势会话）。
-    Hover { request: HoverRequest },
-    /// 只读查询当前帧解析出的逻辑光标样式。
+    DndInject {
+        spec: DndInjectSpec,
+    },
+    ClockAdvance {
+        ms: u64,
+    },
+    Hover {
+        request: HoverRequest,
+    },
     Cursor,
-    /// 读写或清空运行时内存剪贴板。
-    Clipboard { request: ClipboardRequest },
-    /// 运行期动态调整逻辑视口尺寸与 DPI 缩放比。
-    Resize { request: ResizeRequest },
-    /// 顶层独立键盘按键注入（无需启动拖拽手势会话）。
-    Key { request: KeyRequest },
-    /// 按需运行 `unbound-headless::Harness` 7 条几何规则并导出结构化体检快照。
+    Clipboard {
+        request: ClipboardRequest,
+    },
+    Resize {
+        request: ResizeRequest,
+    },
+    Key {
+        request: KeyRequest,
+    },
     Inspect,
-    /// 只读查询当前性能快照（绝不触发 `settle` 重绘）。
     PerfSnapshot,
-    /// 只读查询 RAM/VRAM 账本与按需 TLSF 桶投影拓扑（绝不触发 `settle` 重绘）。
-    PerfMemory { include_tlsf_buckets: Option<usize> },
-    /// 只读查询 L1/L2 显存资源盘点与预算摘要（绝不触发 `settle` 重绘）。
+    PerfMemory {
+        include_tlsf_buckets: Option<usize>,
+    },
     PerfVramResources(PerfVramResourcesQuery),
-    /// 非阻塞开启两段式性能录制并自动激活 `ControlPlane` 遥测消费者。
-    PerfRecordStart { label: Option<String> },
-    /// 结束当前两段式性能录制并返回结构化汇总报告。
+    PerfRecordStart {
+        label: Option<String>,
+    },
     PerfRecordStop,
-    /// 保存命名性能基线或与已保存基线计算增量 Diff 报告。
     PerfDiff(PerfDiffRequest),
-    /// 控制 DevTools 显隐、面板页签切换与节点/图元/帧调试联动导航。
     DevToolsNavigate(DevToolsNavigateRequest),
-    /// 阶段一：触发单帧 GPU 渲染管线捕获（ADR-0103 非阻塞提交）。
     RenderCapture {
         request: RenderCaptureApiRequest,
         test_injectors_enabled: bool,
         offscreen: bool,
     },
-    /// 阶段二：在捕获完成后读取 ≤ 8 KiB 摘要载荷。
-    RenderCaptureSummary { capture_id: u64 },
-    /// 查询本窗口 `RenderCaptureStore` 是否持有指定 `capture_id`（用于多窗路由校验）。
-    RenderHasCapture { capture_id: u64 },
-    /// 列举本窗口存活的抓帧快照清单。
+    RenderCaptureSummary {
+        capture_id: u64,
+    },
+    RenderHasCapture {
+        capture_id: u64,
+    },
     RenderListCaptures,
-    /// 分页查询指定抓帧的 Pass / Event 列表。
     RenderListEvents(RenderListEventsRequest),
-    /// 查询单个 Pass / Event 的管线、绑定、资源与可选图元分页明细。
     RenderInspectEvent(RenderInspectEventRequest),
-    /// 查询宿主物理坐标 `(x, y)` 处的像素历史贡献链路。
     RenderPixelHistory(RenderPixelHistoryRequest),
-    /// 回读指定抓帧目标的统计信息并按需导出私有目录 PNG 或受限内联缩略图。
     RenderReadbackTarget(RenderReadbackTargetRequest),
-    /// 对比同一窗口两次抓帧的 Pass/耗时/图元/Indirect 差异。
     RenderDiffCaptures(RenderDiffCapturesRequest),
-    /// 切换实时视口或冻结画布的渲染诊断可视化模式。
     RenderSetDiagnosticMode(RenderSetDiagnosticModeRequest),
 }
 
-/// 内部控制面回执。
 pub(crate) enum BridgeResponse {
     Tree(TreeSnapshot),
     Nodes(Vec<NodeSnapshot>),
@@ -220,20 +196,17 @@ pub(crate) struct PendingBridgeItem {
     pub(crate) reply: Sender<BridgeResponse>,
 }
 
-/// 控制面跨线程发送端（可安全跨线程克隆并由网关持有）。
 #[derive(Clone)]
 pub struct ControlBridge {
     tx: Sender<PendingBridgeItem>,
 }
 
 impl ControlBridge {
-    /// 创建一对跨线程发送端与 UI 线程接收端（默认使用虚拟时钟，窗口 ID 为 `1`）。
     #[must_use]
     pub fn new() -> (Self, ControlBridgeHandle) {
         Self::new_with_clock(1, ClockMode::Virtual)
     }
 
-    /// 创建指定窗口 ID 与时钟模式的控制面桥接句柄。
     #[must_use]
     pub(crate) fn new_with_clock(
         window_id: u64,
@@ -274,32 +247,23 @@ struct ControlBridgeWindowState {
     virtual_dnd: VirtualPlatformDnD,
 }
 
-/// UI 线程侧控制面接收句柄。
-///
-/// 内部封装本窗口专属的 [`GestureSessionManager`]、[`TestClock`] 与 [`VirtualPlatformDnD`]，
-/// 支持每帧 `drain` 自动租约轮询与真机物理输入/`Esc` 抢占取消。
 pub struct ControlBridgeHandle {
     rx: Receiver<PendingBridgeItem>,
     state: Mutex<ControlBridgeWindowState>,
 }
 
-/// 宿主自定义 `app.*` 扩展处理器回调。
 pub type ExtensionCallback<A> = Box<
     dyn FnMut(&mut AppRuntime<A>, &str, serde_json::Value) -> Result<serde_json::Value, String>
         + Send,
 >;
 
-/// 窗口帧回读截图回调：返回 `(width, height, rgba8_bytes)`。
 pub type ScreenshotCallback<A> =
     Box<dyn FnMut(&mut AppRuntime<A>) -> Result<(u32, u32, Vec<u8>), String>>;
 
-/// 可借用当前帧宿主资源（如 `&mut Renderer`）的作用域离屏截图回调。
 pub type ScopedScreenshotCallback<'s, A> =
     dyn FnMut(&mut AppRuntime<A>) -> Result<(u32, u32, Vec<u8>), String> + 's;
 
-/// 宿主作用域回调契约：允许控制面在不破坏单一可变借用的前提下同时访问离屏截图与只读显存盘点。
 pub trait ScopedHostHooks<A: Application> {
-    /// 按需采集当前窗口离屏 RGBA8 截图。
     fn capture_screenshot(
         &mut self,
         runtime: &mut AppRuntime<A>,
@@ -308,7 +272,6 @@ pub trait ScopedHostHooks<A: Application> {
         Err("screenshot readback is not available on this window".to_owned())
     }
 
-    /// 按需采集 L1 显存资源盘点快照（只读，绝不触发 `settle_runtime`）。
     fn collect_vram_inventory(
         &mut self,
         runtime: &mut AppRuntime<A>,
@@ -317,12 +280,10 @@ pub trait ScopedHostHooks<A: Application> {
         None
     }
 
-    /// 指示宿主窗口是否绑定了活跃 GPU 渲染器（决定 `render_capture` 走非阻塞 GPU 捕获还是 L2 降级快照）。
     fn has_live_gpu_renderer(&self) -> bool {
         false
     }
 
-    /// 返回窗口当前可渲染状态（最小化、挂起、物理尺寸、离屏标志）。
     fn window_renderability(
         &self,
         runtime: &AppRuntime<A>,
@@ -331,7 +292,6 @@ pub trait ScopedHostHooks<A: Application> {
         None
     }
 
-    /// 在活跃 GPU 上执行指定抓帧像素历史查询（返回 `None` 时由 CPU 图元链表降级回退）。
     fn query_pixel_history(
         &mut self,
         capture: &unbound_gpu::capture::FrameCaptureResult,
@@ -344,7 +304,6 @@ pub trait ScopedHostHooks<A: Application> {
         None
     }
 
-    /// 在活跃 GPU 上回读指定抓帧已捕获的 RT 快照像素（返回 `None` 时回退零填充占位）。
     fn readback_captured_rt(
         &mut self,
         capture: &unbound_gpu::capture::FrameCaptureResult,
@@ -354,22 +313,18 @@ pub trait ScopedHostHooks<A: Application> {
         None
     }
 
-    /// 将诊断可视化模式同步应用到实时视口渲染器。
     fn set_live_diagnostic_mode(&mut self, mode: unbound_gpu::capture::DiagnosticViewMode) {
         let _ = mode;
     }
 }
 
-/// GPU / CPU 渲染目标回读像素缓冲。
 #[derive(Clone, Debug)]
 pub enum ReadbackPixels {
-    /// 8-bit 线性/sRGB RGBA 颜色像素缓冲。
     Rgba8 {
         width: u32,
         height: u32,
         rgba: Vec<u8>,
     },
-    /// 32-bit 浮点深度缓冲（`D32_SFLOAT`）。
     DepthF32 {
         width: u32,
         height: u32,
@@ -393,48 +348,34 @@ impl<A: Application> ScopedHostHooks<A> for ScreenshotHooksAdapter<'_, '_, A> {
     }
 }
 
-/// 供 `unbound-ui` 等轻量门面宿主在 UI 主线程排空控制面请求的回调契约。
-///
-/// 通过单一 `&mut self` 接收者避免多闭包并发借用冲突，使未持有完整 `AppRuntime` 的门面窗口
-/// 也能 100% 复用 `ControlPlaneGateway` 与 `/status`、`/windows`、`/commands`、`/ext`、
-/// `/screenshot`、`/resize`、`/cursor`、`/key`、`/mcp` 协议。
 pub trait FacadeControlHost {
-    /// 当前窗口逻辑视口尺寸 `[width, height]`。
     fn viewport_logical(&self) -> [f32; 2];
 
-    /// 当前窗口物理视口尺寸 `[width, height]`。
     fn viewport_physical(&self) -> [u32; 2];
 
-    /// 当前 DPI 缩放比。
     fn scale_factor(&self) -> f32;
 
-    /// 当前逻辑光标坐标 `[x, y]`。
     fn cursor_position(&self) -> [f32; 2];
 
-    /// 执行应用自定义 `app.*` 控制面命令（含 `app.control.inspect` / `app.control.action`）。
     fn call_extension(
         &mut self,
         method: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value, String>;
 
-    /// 按需离屏截图并返回 `(width, height, rgba8_bytes)`。
     fn capture_screenshot(&mut self) -> Result<(u32, u32, Vec<u8>), String> {
         Err("screenshot readback is not available on this window".to_owned())
     }
 
-    /// 响应运行期逻辑尺寸与 DPI 缩放变更请求。
     fn resize(&mut self, request: ResizeRequest) -> Result<ResizeOutcome, String> {
         let _ = request;
         Err("resize is not supported on this window".to_owned())
     }
 
-    /// 响应显式 `allowRawCoords: true` 下的原始窗口坐标悬停移动。
     fn hover_raw(&mut self, x: f32, y: f32) {
         let _ = (x, y);
     }
 
-    /// 响应顶层键盘按键注入。
     fn inject_key(&mut self, request: KeyRequest) -> Result<KeyOutcome, String> {
         let _ = request;
         Err("key injection is not supported on this window".to_owned())
@@ -442,7 +383,6 @@ pub trait FacadeControlHost {
 }
 
 impl ControlBridgeHandle {
-    /// 在 UI 线程每帧排空控制面请求、轮询手势租约超时并按需完成 `settle` 帧稳定同步。
     pub fn drain<A: Application>(
         &self,
         runtime: &mut AppRuntime<A>,
@@ -468,7 +408,6 @@ impl ControlBridgeHandle {
         }
     }
 
-    /// 与 [`Self::drain`] 语义一致，但接受可借用当前帧宿主资源（如 `&mut Renderer`）的按需离屏截图闭包。
     pub fn drain_with_screenshot<'s, A: Application>(
         &self,
         runtime: &mut AppRuntime<A>,
@@ -487,7 +426,6 @@ impl ControlBridgeHandle {
         );
     }
 
-    /// 与 [`Self::drain_with_screenshot`] 语义一致，但额外支持按需只读显存盘点采集钩子。
     pub fn drain_with_hooks<'h, A: Application>(
         &self,
         runtime: &mut AppRuntime<A>,
@@ -528,18 +466,12 @@ impl ControlBridgeHandle {
             let _ = gestures.poll_lease(runtime, clock);
             drop(state);
             let _ = item.reply.send(response);
-            // 视口尺寸或缩放比变化后立即交还宿主循环，确保离屏渲染目标先完成重建与重绘，
-            // 再处理同一批次后续可能到达的 `Screenshot` 请求。
             if is_resize {
                 break;
             }
         }
     }
 
-    /// 面向 `unbound-ui` 门面宿主的无 `AppRuntime` 控制面请求排空接口。
-    ///
-    /// 在 UI 主线程非阻塞排空本窗口队列并回传响应；遇到 `Resize` 请求后立即交还循环，
-    /// 以便宿主先完成视口与离屏渲染目标同步，再处理后续可能到达的 `Screenshot` 请求。
     pub fn drain_facade(
         &self,
         window_id: u64,
@@ -564,7 +496,6 @@ impl ControlBridgeHandle {
         drained
     }
 
-    /// 真机物理鼠标按下抢占接口：若存在活跃 `ctl` 手势会话，立即安全回滚并归还控制权。
     pub fn preempt_physical_pointer_down<A: Application>(
         &self,
         runtime: &mut AppRuntime<A>,
@@ -579,7 +510,6 @@ impl ControlBridgeHandle {
         gestures.on_physical_pointer_down(runtime, clock)
     }
 
-    /// 真机物理按键抢占接口：检测到真实 `Esc` 按下时立即取消活跃 `ctl` 手势会话。
     pub fn preempt_physical_key_down<A: Application>(
         &self,
         key: AppKey,
@@ -595,7 +525,6 @@ impl ControlBridgeHandle {
         gestures.on_physical_key_down(key, runtime, clock)
     }
 
-    /// 返回本窗口绑定的 [`VirtualPlatformDnD`] 共享句柄（线程安全可克隆）。
     #[must_use]
     pub fn virtual_dnd(&self) -> VirtualPlatformDnD {
         self.state
@@ -605,7 +534,6 @@ impl ControlBridgeHandle {
             .clone()
     }
 
-    /// 当前窗口是否存在活跃的 `ctl` 手势会话。
     #[must_use]
     pub fn has_active_gesture(&self) -> bool {
         self.state
@@ -615,7 +543,6 @@ impl ControlBridgeHandle {
             .is_active()
     }
 
-    /// 返回当前活跃手势会话 ID（无活跃会话时返回 `None`）。
     #[must_use]
     pub fn active_gesture_session_id(&self) -> Option<String> {
         self.state
@@ -626,7 +553,6 @@ impl ControlBridgeHandle {
             .map(|s| s.session_id().to_owned())
     }
 
-    /// 返回最近一次手势取消、租约超时或物理抢占终止记录。
     #[must_use]
     pub fn last_gesture_termination(&self) -> Option<GestureTermination> {
         self.state
@@ -637,7 +563,6 @@ impl ControlBridgeHandle {
             .cloned()
     }
 
-    /// 动态配置本窗口后续新建手势会话的租约超时时长（毫秒）。
     pub fn set_gesture_lease_timeout_ms(&self, timeout_ms: u64) {
         self.state
             .lock()
@@ -646,7 +571,6 @@ impl ControlBridgeHandle {
             .set_lease_timeout_ms(timeout_ms);
     }
 
-    /// 切换本窗口的运行时时钟模式（[`ClockMode::Virtual`] 或 [`ClockMode::Wall`]）。
     pub fn set_clock_mode(&self, mode: ClockMode) {
         let mut state = self
             .state
@@ -655,7 +579,6 @@ impl ControlBridgeHandle {
         state.clock = TestClock::new(mode);
     }
 
-    /// 读取本窗口当前时钟时间戳（毫秒）。
     #[must_use]
     pub fn clock_now_ms(&self) -> u64 {
         self.state
@@ -1027,7 +950,6 @@ fn execute_bridge_command<'h, A: Application>(
             }
         }
         BridgeCommand::Screenshot => {
-            // 手势会话激活期间严格保护瞬态预览，跳过默认 `settle` 且绝不结束手势。
             if !state.gestures.is_active() {
                 settle_runtime(runtime, false);
             }
@@ -1092,7 +1014,6 @@ fn execute_bridge_command<'h, A: Application>(
             }
         }
         BridgeCommand::GestureStatus => {
-            // 严格只读：不触发 `settle`，不结束活跃手势会话。
             let mut step = state.gestures.status(runtime);
             step.snapshot.occluded_by_external = state.virtual_dnd.is_occluded_by_external();
             BridgeResponse::Gesture(step_outcome_to_protocol(
@@ -1102,7 +1023,6 @@ fn execute_bridge_command<'h, A: Application>(
             ))
         }
         BridgeCommand::DragStatus => {
-            // 严格只读：不触发 `settle`，不结束活跃手势会话。
             let mut snapshot = state.gestures.drag_snapshot(runtime);
             snapshot.occluded_by_external = state.virtual_dnd.is_occluded_by_external();
             BridgeResponse::DragStatus(snapshot)
@@ -1217,10 +1137,7 @@ fn execute_bridge_command<'h, A: Application>(
                 settled_frames,
             })
         }
-        BridgeCommand::Cursor => {
-            // 严格只读：不触发 `settle`，手势期间亦可安全查询。
-            BridgeResponse::Cursor(snapshot_cursor(runtime))
-        }
+        BridgeCommand::Cursor => BridgeResponse::Cursor(snapshot_cursor(runtime)),
         BridgeCommand::Clipboard { request } => match request {
             ClipboardRequest::Read => match runtime.try_clipboard_get() {
                 Ok(text) => BridgeResponse::Clipboard(ClipboardOutcome { ok: true, text }),
@@ -1361,7 +1278,6 @@ fn execute_bridge_command<'h, A: Application>(
             })
         }
         BridgeCommand::PerfSnapshot => {
-            // 只读查询：绝不调用 `settle_runtime`，保护按需重绘静止零功耗。
             let perf = runtime.performance();
             let snap = perf.snapshot();
             let ram = perf.latest_ram_ledger();
@@ -1399,7 +1315,6 @@ fn execute_bridge_command<'h, A: Application>(
         BridgeCommand::PerfMemory {
             include_tlsf_buckets,
         } => {
-            // 只读查询：绝不调用 `settle_runtime`；若尚未导出 TLSF 拓扑则登记按需请求供下一帧导出。
             let bucket_count = include_tlsf_buckets.unwrap_or(64).min(1024);
             let ram = if runtime
                 .performance()
@@ -1442,7 +1357,6 @@ fn execute_bridge_command<'h, A: Application>(
             BridgeResponse::PerfMemory(Box::new(PerfMemoryResponse { ram, vram, tlsf }))
         }
         BridgeCommand::PerfVramResources(query) => {
-            // 只读查询：绝不调用 `settle_runtime`，直接按需采集 L1 快照与请求的 L2 子项。
             execute_perf_vram_resources(runtime, hooks, query)
         }
         BridgeCommand::PerfRecordStart { label } => {
@@ -1595,7 +1509,6 @@ fn execute_bridge_command<'h, A: Application>(
     }
 }
 
-/// 将控制面导航请求中的顶层面板页签、性能子视图、图元高亮与 Frame 联动目标同步至 DevTools 状态。
 fn apply_devtools_navigate_targets<A: Application>(
     runtime: &mut AppRuntime<A>,
     panel: Option<DevToolsPanelTarget>,
@@ -1955,7 +1868,6 @@ const fn vram_unsampleable_reason_key(reason: VramUnsampleableReason) -> &'stati
         VramUnsampleableReason::NonTextureBuffer => "non_texture_buffer",
     }
 }
-/// 将 [`CursorKind`] 映射为稳定英文协议字符串及可选自定义光标 ID。
 #[must_use]
 pub const fn cursor_kind_name(kind: CursorKind) -> (&'static str, Option<u16>) {
     match kind {
@@ -1976,7 +1888,6 @@ pub const fn cursor_kind_name(kind: CursorKind) -> (&'static str, Option<u16>) {
     }
 }
 
-/// 采集当前运行时的只读光标快照。
 #[must_use]
 pub fn snapshot_cursor<A: Application>(runtime: &AppRuntime<A>) -> CursorSnapshot {
     let (kind, custom_id) = cursor_kind_name(runtime.cursor());
@@ -2172,7 +2083,6 @@ fn drag_modifiers_to_platform(m: DragModifiersSnapshot) -> unbound_platform::win
     }
 }
 
-/// 帧稳定化同步（`settle`）：推进运行时 `tick` 与 `frame` 直至语义与布局稳定。
 pub fn settle_runtime<A: Application>(
     runtime: &mut AppRuntime<A>,
     force_at_least_one: bool,
@@ -2198,7 +2108,6 @@ pub fn settle_runtime<A: Application>(
     frames
 }
 
-/// 将 `RGBA8` 像素缓冲编码为 PNG 字节流。
 pub fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
     if width == 0 || height == 0 {
         return Err("cannot encode empty screenshot".to_owned());
@@ -2225,7 +2134,6 @@ pub fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, 
     Ok(out)
 }
 
-/// 从 `unbound_a11y::Semantics` 生成只读语义树快照（深度优先前序 + 环检测）。
 #[must_use]
 pub fn snapshot_tree(semantics: &Semantics) -> TreeSnapshot {
     let root = semantics.root();
@@ -2289,7 +2197,6 @@ fn node_to_snapshot(semantics: &Semantics, id: u64, node: &A11yNode) -> NodeSnap
     }
 }
 
-/// 按 `NodeQuerySpec` 过滤语义树节点。
 #[must_use]
 pub fn filter_nodes(tree: &TreeSnapshot, query: &NodeQuerySpec) -> Vec<NodeSnapshot> {
     let allowed_set: Option<FxHashSet<u64>> = query.within.map(|ancestor| {
@@ -2372,7 +2279,6 @@ fn check_wait_condition(
     }
 }
 
-/// 在 `AppRuntime` 上执行语义动作（由节点矩形算出内部中心点并注入合成事件）。
 fn perform_semantic_action<A: Application>(
     runtime: &mut AppRuntime<A>,
     action: &SemanticActionSpec,

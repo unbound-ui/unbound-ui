@@ -1,7 +1,3 @@
-//! 内容呈现器（`ContentPresenter`）。
-//!
-//! 对齐 WinUI 3 `ContentPresenter`：为控件模板中的内容槽提供统一的内边距排版、
-//! 背景表面、状态边框与文本内容呈现。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,30 +10,20 @@ use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 内部内容槽圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const SLOT_RADIUS: f32 = 4.0;
-/// 正文内容字号（对齐 WinUI `Body = 14.0`）。
 const CONTENT_FONT_SIZE: f32 = 14.0;
 
-/// 内容呈现器描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContentPresenterDesc {
-    /// 呈现器外框矩形。
     pub rect: Rect,
-    /// 呈现的文本内容。
     pub content_text: String,
-    /// 水平内边距（逻辑像素）。
     pub padding_x: f32,
-    /// 垂直内边距（逻辑像素）。
     pub padding_y: f32,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl ContentPresenterDesc {
-    /// 创建内容呈现器描述符。
     #[must_use]
     pub fn new(rect: Rect, content_text: impl Into<String>) -> Self {
         Self {
@@ -49,7 +35,6 @@ impl ContentPresenterDesc {
         }
     }
 
-    /// 设置水平与垂直内边距。
     #[must_use]
     pub fn with_padding(mut self, padding_x: f32, padding_y: f32) -> Self {
         self.padding_x = padding_x.max(0.0);
@@ -57,14 +42,12 @@ impl ContentPresenterDesc {
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 计算扣除内边距后的内部内容槽矩形。
     #[must_use]
     pub fn content_rect(&self) -> Rect {
         let px = self.padding_x.max(0.0);
@@ -77,19 +60,16 @@ impl ContentPresenterDesc {
         )
     }
 
-    /// 构造标准对等展示示例（`"Presented Content"`，内边距 `12.0 / 8.0`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "Presented Content").with_padding(12.0, 8.0)
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射内容呈现器图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_content_presenter(
     node: u64,
@@ -99,7 +79,6 @@ pub fn emit_content_presenter(
     emit_content_presenter_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射内容呈现器图元，并通过外部字形塑形回调绘制呈现文本。
 #[must_use]
 pub fn emit_content_presenter_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

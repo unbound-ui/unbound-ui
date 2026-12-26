@@ -1,8 +1,3 @@
-//! 轻量内置 RGBA8 图像缓冲区、PNG/JPEG 编解码与可分离三角滤波缩放。
-//!
-//! 用于替代重量级的 `image` crate：本 crate 仅需要读取桌面壁纸（PNG / JPEG）、
-//! 按 `Triangle` 滤波降采样以及把磨砂结果编码为不透明 PNG。
-
 use std::io::Cursor;
 
 use zune_jpeg::JpegDecoder;
@@ -10,19 +5,13 @@ use zune_jpeg::zune_core::bytestream::ZCursor;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
 
-/// PNG 文件头魔数。
 const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
-/// 单张输入图像字节流体积上限（64 MiB），防止恶意超大文件触发 OOM。
 pub(crate) const MAX_IMAGE_INPUT_BYTES: usize = 64 * 1024 * 1024;
-/// 单边最大像素尺寸上限（16384 px），拦截超大维度畸形文件头。
 const MAX_IMAGE_DIMENSION: u32 = 16_384;
-/// 单张图像最大总像素数上限（64M 像素 ≈ 256 MiB RGBA8），防止解压缩炸弹。
 const MAX_IMAGE_PIXELS: u64 = 64_000_000;
-/// PNG 解码器内部内存配额上限（256 MiB）。
 const MAX_PNG_DECODE_BYTES: usize = 256 * 1024 * 1024;
 
-/// 轻量 RGBA8 图像容器（每像素 4 字节：`[R, G, B, A]`，按行优先存储）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RgbaImage {
     width: u32,
@@ -31,7 +20,6 @@ pub struct RgbaImage {
 }
 
 impl RgbaImage {
-    /// 创建全零填充的 RGBA8 图像。
     #[must_use]
     pub fn new(width: u32, height: u32) -> Self {
         let len = (width as usize)
@@ -44,7 +32,6 @@ impl RgbaImage {
         }
     }
 
-    /// 用单一像素值填充整张图像。
     #[must_use]
     pub fn from_pixel(width: u32, height: u32, pixel: [u8; 4]) -> Self {
         let count = (width as usize).saturating_mul(height as usize);
@@ -59,7 +46,6 @@ impl RgbaImage {
         }
     }
 
-    /// 从原始 RGBA8 字节数组构造图像；长度不匹配时返回 `None`。
     #[must_use]
     pub fn from_raw(width: u32, height: u32, data: Vec<u8>) -> Option<Self> {
         let expected = (width as usize)
@@ -75,7 +61,6 @@ impl RgbaImage {
         })
     }
 
-    /// 按像素坐标回调生成图像。
     #[must_use]
     pub fn from_fn<F>(width: u32, height: u32, mut f: F) -> Self
     where
@@ -98,43 +83,36 @@ impl RgbaImage {
         }
     }
 
-    /// 图像宽度（像素）。
     #[must_use]
     pub const fn width(&self) -> u32 {
         self.width
     }
 
-    /// 图像高度（像素）。
     #[must_use]
     pub const fn height(&self) -> u32 {
         self.height
     }
 
-    /// 图像尺寸 `(width, height)`。
     #[must_use]
     pub const fn dimensions(&self) -> (u32, u32) {
         (self.width, self.height)
     }
 
-    /// 只读访问底层 RGBA8 字节切片。
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.data
     }
 
-    /// 可变访问底层 RGBA8 字节切片（供内部原地模糊与着色热路径复用）。
     #[must_use]
     pub(crate) fn as_bytes_mut(&mut self) -> &mut [u8] {
         &mut self.data
     }
 
-    /// 消费图像并取回底层 RGBA8 字节数组。
     #[must_use]
     pub fn into_raw(self) -> Vec<u8> {
         self.data
     }
 
-    /// 读取 `(x, y)` 处的 RGBA 像素。
     #[must_use]
     pub fn get_pixel(&self, x: u32, y: u32) -> [u8; 4] {
         let idx = ((y as usize) * (self.width as usize) + (x as usize)) * 4;
@@ -146,18 +124,15 @@ impl RgbaImage {
         ]
     }
 
-    /// 写入 `(x, y)` 处的 RGBA 像素。
     pub fn put_pixel(&mut self, x: u32, y: u32, pixel: [u8; 4]) {
         let idx = ((y as usize) * (self.width as usize) + (x as usize)) * 4;
         self.data[idx..idx + 4].copy_from_slice(&pixel);
     }
 
-    /// 按行优先遍历全部像素（每项为 4 字节切片 `[r, g, b, a]`）。
     pub fn pixels(&self) -> std::slice::ChunksExact<'_, u8> {
         self.data.chunks_exact(4)
     }
 
-    /// 不可变子矩形裁剪，越界部分自动钳位到源图边界。
     #[must_use]
     pub fn crop_imm(&self, x: u32, y: u32, width: u32, height: u32) -> Self {
         let start_x = x.min(self.width);
@@ -182,10 +157,6 @@ impl RgbaImage {
         }
     }
 
-    /// 使用可分离三角（Triangle / Tent）滤波器缩放图像。
-    ///
-    /// 降采样时按 `scale = src / dst` 展宽滤核支撑区间，与 `image::imageops::FilterType::Triangle`
-    /// 保持一致的低通抗混叠行为，确保不同壁纸分辨率下的纹理统计漂移保持在阈值内。
     #[must_use]
     pub(crate) fn resize_triangle(&self, dst_width: u32, dst_height: u32) -> Self {
         if dst_width == 0 || dst_height == 0 || self.width == 0 || self.height == 0 {
@@ -204,7 +175,6 @@ impl RgbaImage {
         resize_vertical_triangle(&intermediate, dst_height)
     }
 
-    /// 把当前 RGBA8 图像编码为 PNG 字节流。
     #[must_use]
     pub(crate) fn encode_png(&self) -> Option<Vec<u8>> {
         if self.width == 0 || self.height == 0 {
@@ -222,14 +192,12 @@ impl RgbaImage {
     }
 }
 
-/// 三角滤核函数：`max(0, 1 - |x|)`。
 #[inline]
 fn triangle_kernel(x: f64) -> f64 {
     let abs = x.abs();
     if abs < 1.0 { 1.0 - abs } else { 0.0 }
 }
 
-/// 扁平化一维三角滤波采样描述符：所有权重打包进单一连续 `Vec<f64>`，消除逐像素小堆分配。
 struct FilterTapRange {
     src_start: usize,
     weight_start: usize,
@@ -329,7 +297,6 @@ fn resize_vertical_triangle(src: &RgbaImage, dst_height: u32) -> RgbaImage {
 
     let mut data = vec![0u8; width.saturating_mul(dst_h).saturating_mul(4)];
     let stride = width * 4;
-    // 复用单行累加缓冲并按源行顺序连续扫描，消除逐像素跨行大步幅访存导致的缓存抖动。
     let mut row_acc = vec![0.0f64; stride];
 
     for (y, tap) in taps.ranges.iter().enumerate() {
@@ -355,7 +322,6 @@ fn resize_vertical_triangle(src: &RgbaImage, dst_height: u32) -> RgbaImage {
     }
 }
 
-/// 校验解码前的图像尺寸与总像素数是否在安全边界内。
 fn validate_image_dimensions(width: u32, height: u32, codec: &str) -> Result<(), String> {
     if width == 0 || height == 0 {
         return Err(format!("{codec} image has zero dimensions"));
@@ -374,9 +340,6 @@ fn validate_image_dimensions(width: u32, height: u32, codec: &str) -> Result<(),
     Ok(())
 }
 
-/// 按文件内容魔数嗅探并解码 PNG 或 JPEG 图像为 RGBA8。
-///
-/// Windows `TranscodedWallpaper` 等壁纸文件没有扩展名，因此只根据文件头判断格式。
 pub(crate) fn decode_image(bytes: &[u8]) -> Result<RgbaImage, String> {
     if bytes.len() > MAX_IMAGE_INPUT_BYTES {
         return Err(format!(
@@ -393,7 +356,6 @@ pub(crate) fn decode_image(bytes: &[u8]) -> Result<RgbaImage, String> {
     Err("unsupported wallpaper image format (expected PNG or JPEG)".to_string())
 }
 
-/// 解码 PNG/JPEG 字节流并按最长边上限等比降采样为轻量缩略图 PNG（供后台线程异步生成预览图）。
 pub fn decode_and_resize_thumbnail_png(bytes: &[u8], max_dim: u32) -> Result<Vec<u8>, String> {
     let img = decode_image(bytes)?;
     let (w, h) = (img.width(), img.height());
@@ -586,7 +548,6 @@ mod tests {
 
     #[test]
     fn decode_image_rejects_decompression_bomb_png_header() {
-        // 构造声明 65535x65535 维度的极小 PNG 文件头，验证在分配像素缓冲前即被拦截。
         let mut fake_png = Vec::new();
         fake_png.extend_from_slice(PNG_SIGNATURE);
         fake_png.extend_from_slice(&13u32.to_be_bytes());
@@ -609,7 +570,6 @@ mod tests {
         crc = !crc;
         fake_png.extend_from_slice(&ihdr);
         fake_png.extend_from_slice(&crc.to_be_bytes());
-        // 附带空 IDAT 块使 png::Decoder::read_info 完成头部解析，从而触发维度/上限校验。
         fake_png.extend_from_slice(&0u32.to_be_bytes());
         fake_png.extend_from_slice(b"IDAT");
         let mut idat_crc: u32 = 0xFFFF_FFFF;

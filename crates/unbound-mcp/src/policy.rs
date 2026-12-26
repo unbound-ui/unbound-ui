@@ -1,5 +1,3 @@
-//! MCP 权限档位（`McpCapabilityTier`）与运行时策略过滤器。
-
 use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::{Arc, RwLock};
@@ -9,30 +7,21 @@ use serde_json::Value;
 
 use crate::registry::McpToolSpec;
 
-/// 运行时工具调用拦截器回调签名（可用于隐私锁或业务细粒度策略校验）。
 pub type ToolCallGuard =
     Arc<dyn Fn(&McpToolSpec, &Value) -> Result<(), String> + Send + Sync + 'static>;
 
-/// MCP 工具所需的权限档位与可扩展业务 Scope。
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum McpCapabilityTier {
-    /// 基础公开自省能力（例如状态查询、健康检查）。
     Public,
-    /// 只读业务数据或只读状态查询能力。
     ReadOnly,
-    /// 业务数据写入与修改能力。
     Write,
-    /// 高危桌面 UI 操控能力（点击、输入、截图、剪贴板、窗口调整等），默认关闭。
     UiControl,
-    /// 高危管理或测试注入能力，默认关闭。
     Admin,
-    /// 上层应用自定义的业务权限档位或 Scope（例如 `app.assets.read`）。
     Custom(String),
 }
 
 impl McpCapabilityTier {
-    /// 构造自定义业务权限档位。
     #[must_use]
     pub fn custom(scope: impl Into<String>) -> Self {
         Self::Custom(scope.into())
@@ -52,7 +41,6 @@ impl fmt::Display for McpCapabilityTier {
     }
 }
 
-/// MCP 运行时权限策略：控制工具在 `tools/list` 的可见性与 `tools/call` 的执行授权。
 #[derive(Clone)]
 pub struct McpPolicy {
     allowed_tiers: BTreeSet<McpCapabilityTier>,
@@ -69,7 +57,6 @@ impl fmt::Debug for McpPolicy {
 }
 
 impl Default for McpPolicy {
-    /// 默认安全策略：仅开放 `Public` 与 `ReadOnly`，默认关闭 `Write`、`UiControl`、`Admin` 及自定义档位。
     fn default() -> Self {
         let mut allowed_tiers = BTreeSet::new();
         allowed_tiers.insert(McpCapabilityTier::Public);
@@ -82,7 +69,6 @@ impl Default for McpPolicy {
 }
 
 impl McpPolicy {
-    /// 仅放行指定集合中的权限档位。
     #[must_use]
     pub fn allow_only<I>(tiers: I) -> Self
     where
@@ -94,7 +80,6 @@ impl McpPolicy {
         }
     }
 
-    /// 放行全部内置标准权限档位（不包含未显式声明的 `Custom` 业务档位）。
     #[must_use]
     pub fn allow_all_builtin() -> Self {
         Self::allow_only([
@@ -106,43 +91,36 @@ impl McpPolicy {
         ])
     }
 
-    /// 开启指定权限档位。
     pub fn enable_tier(&mut self, tier: McpCapabilityTier) -> &mut Self {
         self.allowed_tiers.insert(tier);
         self
     }
 
-    /// 关闭指定权限档位。
     pub fn disable_tier(&mut self, tier: &McpCapabilityTier) -> &mut Self {
         self.allowed_tiers.remove(tier);
         self
     }
 
-    /// 挂载可选的调用期自定义守卫拦截器（如隐私锁校验）。
     pub fn set_call_guard(&mut self, guard: Option<ToolCallGuard>) -> &mut Self {
         self.call_guard = guard;
         self
     }
 
-    /// 返回当前已授权的权限档位只读视图。
     #[must_use]
     pub fn allowed_tiers(&self) -> &BTreeSet<McpCapabilityTier> {
         &self.allowed_tiers
     }
 
-    /// 判断某权限档位当前是否已授权。
     #[must_use]
     pub fn is_tier_allowed(&self, tier: &McpCapabilityTier) -> bool {
         self.allowed_tiers.contains(tier)
     }
 
-    /// 判断工具在 `tools/list` 阶段是否应对客户端可见。
     #[must_use]
     pub fn is_tool_visible(&self, tool: &McpToolSpec) -> bool {
         self.is_tier_allowed(&tool.required_tier)
     }
 
-    /// 在 `tools/call` 执行阶段进行双重校验（档位授权 + 可选调用守卫）。
     pub fn authorize_call(&self, tool: &McpToolSpec, arguments: &Value) -> Result<(), String> {
         if !self.is_tier_allowed(&tool.required_tier) {
             return Err(format!(
@@ -157,14 +135,12 @@ impl McpPolicy {
     }
 }
 
-/// 线程安全的共享运行时策略容器，支持服务运行期间热更新权限档位。
 #[derive(Clone, Debug, Default)]
 pub struct McpPolicyStore {
     inner: Arc<RwLock<McpPolicy>>,
 }
 
 impl McpPolicyStore {
-    /// 使用初始策略创建共享策略容器。
     #[must_use]
     pub fn new(policy: McpPolicy) -> Self {
         Self {
@@ -172,7 +148,6 @@ impl McpPolicyStore {
         }
     }
 
-    /// 读取当前策略快照。
     #[must_use]
     pub fn snapshot(&self) -> McpPolicy {
         self.inner
@@ -181,7 +156,6 @@ impl McpPolicyStore {
             .clone()
     }
 
-    /// 原地修改当前运行时策略。
     pub fn update<F>(&self, f: F)
     where
         F: FnOnce(&mut McpPolicy),
@@ -193,7 +167,6 @@ impl McpPolicyStore {
         f(&mut guard);
     }
 
-    /// 在读锁内零克隆访问当前策略（避免高频 `tools/list` 路径克隆整套 `BTreeSet`）。
     pub(crate) fn with_read<R, F>(&self, f: F) -> R
     where
         F: FnOnce(&McpPolicy) -> R,
@@ -205,7 +178,6 @@ impl McpPolicyStore {
         f(&guard)
     }
 
-    /// 零克隆执行 `tools/call` 档位授权校验，并在释放读锁后调用可选守卫回调以防重入死锁。
     pub(crate) fn authorize_call(
         &self,
         tool: &McpToolSpec,
@@ -230,14 +202,12 @@ impl McpPolicyStore {
         Ok(())
     }
 
-    /// 快捷开启指定权限档位。
     pub fn enable_tier(&self, tier: McpCapabilityTier) {
         self.update(|policy| {
             policy.enable_tier(tier);
         });
     }
 
-    /// 快捷关闭指定权限档位。
     pub fn disable_tier(&self, tier: &McpCapabilityTier) {
         self.update(|policy| {
             policy.disable_tier(tier);

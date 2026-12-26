@@ -1,5 +1,3 @@
-//! 统一重置与清理运行态（`ResetBridge`、`InMemoryResetBridge`、阶段排序、隔离红线与确认弹窗门禁）单元测试。
-
 use unbound_app::AlertFocus;
 use unbound_app::i18n::Locale;
 use unbound_app::prompt_decisions::{
@@ -57,7 +55,6 @@ fn cleanable_targets_unlock_reset_even_when_store_has_no_modified_keys() {
         "built-in framework targets must exist even when store is clean"
     );
 
-    // 即使 store.modified_keys().is_empty()，仍可触发统一重置请求。
     apply_event(
         &mut store,
         &mut view_state,
@@ -82,7 +79,6 @@ fn execute_targets_follows_strict_phase_order_and_emits_pending_cold_plan() {
         true,
     ));
 
-    // 故意乱序传入三个阶段的目标。
     let requested = [
         "host.db.main",
         RESET_TARGET_GPU_PIPELINE_CACHE,
@@ -128,7 +124,6 @@ fn prompt_decision_store_isolates_dedicated_control_from_presets() {
     let mut store = SettingsStore::new();
     let mut bridge = InMemoryResetBridge::new();
 
-    // 注册一个 GenericList 描述符（默认即 GenericList + Persistent）。
     bridge.prompt_decision_registry.register(
         PromptDescriptor::new(
             "generic.confirm_delete",
@@ -151,7 +146,6 @@ fn prompt_decision_store_isolates_dedicated_control_from_presets() {
         .set_window_close_action(Some(PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY))
         .expect("remember dedicated window close decision");
 
-    // 1. Safe 预设：两者都不清理。
     let (safe_report, _) = bridge.execute_preset(ResetPreset::Safe, &mut store);
     assert!(!safe_report.has_failures());
     assert_eq!(
@@ -163,7 +157,6 @@ fn prompt_decision_store_isolates_dedicated_control_from_presets() {
         Some(PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY)
     );
 
-    // 2. SoftReset 预设：清理 GenericList，严格保留 DedicatedControl。
     let (soft_report, _) = bridge.execute_preset(ResetPreset::SoftReset, &mut store);
     assert!(!soft_report.has_failures());
     assert_eq!(bridge.prompt_decisions.get("generic.confirm_delete"), None);
@@ -172,7 +165,6 @@ fn prompt_decision_store_isolates_dedicated_control_from_presets() {
         Some(PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY)
     );
 
-    // 3. HardReset 预设：同样严格排除 DedicatedControl。
     let _ = bridge.execute_preset(ResetPreset::HardReset, &mut store);
     assert_eq!(
         bridge.prompt_decisions.window_close_action(),
@@ -185,7 +177,6 @@ fn prompt_decision_store_isolates_dedicated_control_from_presets() {
             .any(|(id, _)| id == RESET_TARGET_PROMPT_DECISIONS_DEDICATED)
     );
 
-    // 4. 仅当显式勾选 DedicatedControl 目标时才允许清理。
     let (explicit_report, _) =
         bridge.execute_targets([RESET_TARGET_PROMPT_DECISIONS_DEDICATED], &mut store);
     assert_eq!(explicit_report.succeeded_count(), 1);
@@ -230,7 +221,6 @@ fn destructive_confirmation_dialog_enforces_cancel_focus_and_irreversible_ack_ga
     let mut view_state = SettingsViewState::new();
     let registry = SettingsRegistry::with_default_modules();
 
-    // 触发显式包含 DedicatedControl（DestructiveData + requires_irreversible_ack）的清理请求。
     apply_event(
         &mut store,
         &mut view_state,
@@ -245,7 +235,6 @@ fn destructive_confirmation_dialog_enforces_cancel_focus_and_irreversible_ack_ga
     );
     assert!(!view_state.reset_runtime.can_confirm_pending());
 
-    // 验证确认弹窗属性：默认焦点 Cancel、无彩色圆标、未勾选前确认按钮禁用、复选框存在未被清空。
     let dialog_unacked =
         build_reset_targets_confirm_dialog(&view_state, &SettingsStrings::EN, Locale::EnUs);
     assert!(dialog_unacked.is_destructive());
@@ -254,7 +243,6 @@ fn destructive_confirmation_dialog_enforces_cancel_focus_and_irreversible_ack_ga
     assert!(dialog_unacked.confirm.disabled);
     assert!(dialog_unacked.effective_checkbox().is_some());
 
-    // 未勾选前解码确认按钮必须被拦截，且直接派发确认事件也保持弹窗打开。
     assert_eq!(
         SettingsActionDecoder::decode_with_locale(
             SETTINGS_RESET_TARGETS_OK_KEY,
@@ -274,7 +262,6 @@ fn destructive_confirmation_dialog_enforces_cancel_focus_and_irreversible_ack_ga
     );
     assert!(view_state.is_reset_targets_confirm_open());
 
-    // 勾选「我已知晓此操作无法撤销」。
     let toggle_ev = SettingsActionDecoder::decode_with_locale(
         SETTINGS_RESET_TARGETS_ACK_CHECKBOX_KEY,
         &store,
@@ -298,7 +285,6 @@ fn destructive_confirmation_dialog_enforces_cancel_focus_and_irreversible_ack_ga
     assert!(!dialog_acked.confirm.disabled);
     assert_eq!(dialog_acked.resolved_initial_focus(), AlertFocus::Cancel);
 
-    // 勾选后解码确认按钮与取消按钮均正常。
     assert_eq!(
         SettingsActionDecoder::decode_with_locale(
             SETTINGS_RESET_TARGETS_CANCEL_KEY,

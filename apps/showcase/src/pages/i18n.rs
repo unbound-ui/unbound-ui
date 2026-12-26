@@ -1,11 +1,4 @@
-//! 原生国际化（i18n）与多语言资源包教学页（I18n）。
-//! lang-allow: i18n 教学页的双语词条，中文是演示数据
-//!
-//! 演示并教授如何在 Unbound UI 中使用引擎原生 `I18nBundle`、`Locale`、`AppContext::i18n`
-//! 与 `ViewBuilder::t / t_args / t_plural`：
-//! 1. **实时词条查询、命名空间与参数插值沙盒**（支持 `{name}` / `{{name}}`、单复数 `.zero` / `.one` / `.other` 与缺失键回退演练）。
-//! 2. **区域感知的数字千分位、货币、日期格式化与 RTL 镜像方向检测实验室**。
-//! 3. **三步快速接入指南与完整声明式代码示例**（如何在 `init` 注册双语词条、在标题栏/按钮触发 `LocaleChanged`、在 `view` 中零样板调用翻译）。
+// lang-allow: i18n 教学页的双语词条，中文是演示数据
 
 use unbound_app::{I18nBundle, LayoutDirection};
 use unbound_math::Rect;
@@ -87,7 +80,6 @@ view.title_bar(view.t("app.title"));"#,
     .with_height(270.0),
 ];
 
-/// 渲染原生 i18n 教学页的三个交互舞台。
 pub fn i18n_demo(ctx: &mut DemoCtx<'_, '_>, mode: u8) {
     match mode {
         0 => draw_bundle_playground(ctx),
@@ -155,7 +147,6 @@ fn draw_bundle_playground(ctx: &mut DemoCtx<'_, '_>) {
         );
     }
 
-    // 顶部控制栏：快速切换全局语言 + 增减计数器
     let top_bar = Rect::new(
         rect.origin.x + 12.0,
         rect.origin.y + 8.0,

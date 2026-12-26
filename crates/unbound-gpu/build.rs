@@ -1,16 +1,6 @@
-//! 在构建时将 Slang 着色器源码编译为 SPIR-V。
-//!
-//! 全部着色器源码均位于 `shaders/<逻辑名>.slang`，通过 `slangc`
-//! （`-target spirv -profile spirv_1_6 -matrix-layout-column-major -O3 -I shaders -stage <stage> -entry main`）
-//! 编译输出至 `$OUT_DIR/spv/<逻辑名>.spv`，并统一通过 `spirv-val --target-env vulkan1.3` 校验。
-//! 若 `slangc` 缺失（如未安装 SDK 的 CI 环境），则回退使用 `shaders/spv/` 中已签入的
-//! SPIR-V 二进制文件，确保干净检出仍可正常构建。仅当两者均不可用时才显式报错失败——
-//! 静默打包缺少着色器的渲染器比构建失败更危险。
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// 常规 26 个着色器逻辑名列表，按指纹聚合顺序排列（严禁改动顺序）。
 const SHADERS: &[&str] = &[
     "uber.vert",
     "uber.frag",
@@ -40,7 +30,6 @@ const SHADERS: &[&str] = &[
     "live_motion.frag",
 ];
 
-/// 独立懒编译诊断视图使用的 4 个片元着色器（与常规着色器列表物理隔离）。
 const DIAGNOSTIC_SHADERS: &[&str] = &[
     "diag_overdraw.frag",
     "diag_wireframe.frag",
@@ -88,7 +77,6 @@ fn find_tool(name: &str) -> Option<PathBuf> {
     None
 }
 
-/// 将逻辑着色器后缀映射为 `slangc -stage` 参数。
 fn slang_stage_for(logical_name: &str) -> &'static str {
     if logical_name.ends_with(".vert") {
         "vertex"
@@ -99,7 +87,6 @@ fn slang_stage_for(logical_name: &str) -> &'static str {
     }
 }
 
-/// 复制签入的预编译 SPIR-V 作为缺失 `slangc` 时的回退产物。
 fn copy_prebuilt_spv(logical_name: &str, dst: &Path) {
     let src = Path::new("shaders/spv").join(format!("{logical_name}.spv"));
     if !src.is_file() {
@@ -146,7 +133,6 @@ fn compile_slang(slangc: &Path, logical_name: &str, src: &Path, dst: &Path) {
 }
 
 fn main() {
-    // 仅注册文件级 rerun-if-changed，避免目录级指令在 Cargo content 指纹模式下回退检查目录 mtime。
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=shaders/common.slang");
     println!("cargo:rerun-if-changed=shaders/uber_common.slang");
@@ -193,8 +179,6 @@ fn main() {
         );
     }
 
-    // 若校验器可用则统一验证所有产出模块：在构建期捕获格式异常但可链接的模块，
-    // 比留到驱动层再排查代价低得多。
     if let Some(validator) = find_tool("spirv-val") {
         for &(logical_name, _) in &resolved {
             let dst = spv_dir.join(format!("{logical_name}.spv"));
@@ -219,10 +203,6 @@ fn main() {
     write_spirv_fingerprint(&out_dir, &spv_dir);
 }
 
-/// 按 `SHADERS` 固定顺序聚合计算全部常规 SPIR-V 的 SHA-256，并写出 `$OUT_DIR/spirv_fingerprint.rs`。
-///
-/// 哈希拼接协议须与 `src/shader.rs` `shader::all()` 顺序及 `src/pipeline_cache.rs` 运行期校验严格一致：
-/// `(name.len() as u64).to_le_bytes() || name || (spv.len() as u64).to_le_bytes() || spv`。
 fn write_spirv_fingerprint(out_dir: &Path, spv_dir: &Path) {
     let mut hasher = Sha256::new();
     for name in SHADERS {
@@ -259,7 +239,6 @@ fn write_spirv_fingerprint(out_dir: &Path, spv_dir: &Path) {
         .unwrap_or_else(|e| panic!("failed to write {}: {e}", out_path.display()));
 }
 
-/// 纯 Rust 零依赖 FIPS 180-4 SHA-256 实现，专用于构建期生成着色器指纹。
 struct Sha256 {
     state: [u32; 8],
     buffer: [u8; 64],

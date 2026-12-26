@@ -1,12 +1,3 @@
-//! 浮层定位与弹窗栈管理。
-//!
-//! 弹窗面临两个控件层其余部分没有的问题：
-//!
-//! 1. **绝不能超出窗口。** [`place_adaptive_popup`] 与 [`place_tooltip_in_window`] 是纯几何方案：
-//!    优先选择请求方向，空间不足时自动翻转（含主轴翻转与正交轴回退），最后将浮层钳制回视口安全边距内。
-//! 2. **必须按正确顺序堆叠、关闭与清理。** [`OverlayStack`] 分配单调递增的排序键，
-//!    在按下 `Escape` 或点击外部时关闭顶层，并在同一帧内清除锚点已消失的条目——
-//!    弹窗绝不能比其触发器存活更久而留下幽灵命中区。
 
 use serde::{Deserialize, Serialize};
 use unbound_abi::Edges;
@@ -16,50 +7,28 @@ use unbound_math::{Rect, Vec2};
 
 pub use crate::layer_contract::LayerTier;
 
-/// 锚点与弹窗之间的默认间距（逻辑像素）。
-///
-/// WinUI 的 `FlyoutPresenter` 自身没有外边距、浮层紧贴锚点；这里保留 4px，
-/// 使浮层的 1px 描边与锚点描边不相粘连。该值与翻转/贴合几何一起被
-/// `tests/overlay_placement.rs` 锁定，调整需同步集成测试。
 pub const POPUP_GAP: f32 = 4.0;
 
-/// 工具提示距离窗口视口四边的默认安全内边距（逻辑像素）。
 pub const TOOLTIP_VIEWPORT_MARGIN: f32 = 8.0;
 
-/// 弹窗相对于锚点的期望出现位置。
-///
-/// 十二个变体覆盖四个方向及其起始、居中与末尾对齐。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum Placement {
-    /// 位于锚点下方，与起始边对齐。
     #[default]
     BottomStart,
-    /// 位于锚点下方，与末尾边对齐。
     BottomEnd,
-    /// 位于锚点下方，水平居中。
     Bottom,
-    /// 位于锚点上方，与起始边对齐。
     TopStart,
-    /// 位于锚点上方，与末尾边对齐。
     TopEnd,
-    /// 位于锚点上方，水平居中。
     Top,
-    /// 位于锚点右侧，与顶边对齐。
     RightStart,
-    /// 位于锚点右侧，与底边对齐。
     RightEnd,
-    /// 位于锚点右侧，垂直居中。
     Right,
-    /// 位于锚点左侧，与顶边对齐。
     LeftStart,
-    /// 位于锚点左侧，与底边对齐。
     LeftEnd,
-    /// 位于锚点左侧，垂直居中。
     Left,
 }
 
 impl Placement {
-    /// 翻转后使用的对向位置。
     #[must_use]
     pub const fn flip(self) -> Self {
         match self {
@@ -98,12 +67,10 @@ impl Placement {
         matches!(self, Self::RightStart | Self::RightEnd | Self::Right)
     }
 
-    /// 水平放置且与锚点末尾边对齐。
     const fn aligned_to_end(self) -> bool {
         matches!(self, Self::BottomEnd | Self::TopEnd)
     }
 
-    /// 侧边放置且与锚点底边对齐。
     const fn aligned_y_to_end(self) -> bool {
         matches!(self, Self::RightEnd | Self::LeftEnd)
     }
@@ -113,30 +80,15 @@ impl Placement {
     }
 }
 
-/// [`Placement`] 的语义别名，供自适应弹出层定位接口统一引用。
 pub type PopupPlacement = Placement;
 
-/// 已放置弹窗的几何信息。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct PlacedPopup {
-    /// 最终弹窗矩形（始终位于视口内）。
     pub rect: Rect,
-    /// 弹窗实际落定的方向（请求方向，或在溢出时翻转后的方向）。
     pub chosen_placement: Placement,
-    /// 弹窗边缘最靠近锚点的点，即箭头尖端位置。
     pub arrow_tip: Vec2,
 }
 
-/// 将弹出层按窗口主轴可用空间自适应定位在锚点旁，始终约束在 `viewport` 内缩 `margin` 后的安全区域内。
-///
-/// 纵向（`Top*`/`Bottom*`）与横向（`Left*`/`Right*`）采用严格对称的 5 步定位策略：
-/// 1. `safe` 为 `viewport` 四周内缩 `margin` 后的安全矩形（小视口下自动安全钳制，避免负尺寸）；
-/// 2. 分别计算锚点主轴两侧的可用空间（扣除 [`POPUP_GAP`]）；
-/// 3. 若首选侧能完整容纳主轴自然尺寸：直接放首选侧并全尺寸展开（零滚动条）；
-/// 4. 否则若对侧能完整容纳主轴自然尺寸：翻转至对侧并全尺寸展开（零滚动条）；
-/// 5. 否则：选可用空间更大的一侧（相等时优先保持首选侧）；若该侧 `>= min_primary.min(natural_primary)`，
-///    按该侧最大可用空间收缩贴边；若两侧均小于最小尺寸，则按安全视口主轴可用空间展开并钳制回安全区
-///    （允许覆盖锚点）；次轴按安全视口钳制，并依据最终落位矩形与方向重新计算 `arrow_tip`。
 #[must_use]
 pub fn place_adaptive_popup(
     anchor: Rect,
@@ -326,14 +278,6 @@ pub fn place_adaptive_popup(
     }
 }
 
-/// Win11 ComboBox（下拉选择框）弹层的定位：让**当前选中项**压住触发器。
-///
-/// WinUI 的 ComboBox 弹层不是「贴在输入框下方」，而是把选中项的高亮块对齐到
-/// 触发器中心——选中项在列表中的中心与触发器中心重合，其余选项由此向上/向下
-/// 展开。上方空间不足时整片向上翻，让最后一项压住触发器；最后再夹紧到视口内。
-///
-/// `row_height` 是列表行高，`content_inset` 是列表内部上边距（无内边距时为 0）。
-/// 返回的矩形不会超出 `viewport` 四周各 `margin` 的安全区。
 #[must_use]
 pub fn place_combo_popup(
     anchor: Rect,
@@ -364,9 +308,7 @@ pub fn place_combo_popup(
     let selected_offset =
         non_neg(content_inset) + (selected.unwrap_or(0) as f32 + 0.5) * non_neg(row_height);
 
-    // 让选中项中心与触发器中心重合。
     let mut y = anchor.center().y - selected_offset;
-    // 上方放不下时改为「列表末项压住触发器」（整片向上翻）。
     if y < viewport.origin.y + margin {
         y = anchor.max().y - height;
     }
@@ -375,7 +317,6 @@ pub fn place_combo_popup(
     let min_x = viewport.origin.x + margin;
     let safe_max_x = (viewport.max().x - margin).max(min_x);
     let max_x = (safe_max_x - width).max(min_x);
-    // 弹层宽于触发器且向右延展会超出视口右安全边距时，优先右缘对齐触发器向左延展并受视口钳制。
     let raw_x = if anchor.origin.x + width > safe_max_x {
         anchor.max().x - width
     } else {
@@ -389,7 +330,6 @@ pub fn place_combo_popup(
     )
 }
 
-/// 计算指定 [`Placement`] 与 `gap` 下未钳制的浮层左上角坐标。
 #[must_use]
 fn candidate_origin(anchor: Rect, size: Vec2, placement: Placement, gap: f32) -> Vec2 {
     let width = size.x;
@@ -425,7 +365,6 @@ fn candidate_origin(anchor: Rect, size: Vec2, placement: Placement, gap: f32) ->
     }
 }
 
-/// 判断候选位置在其主轴方向上是否完全落入 `bounds` 内。
 #[must_use]
 fn fits_primary_axis(origin: Vec2, size: Vec2, bounds: Rect, placement: Placement) -> bool {
     if placement.vertical() {
@@ -435,7 +374,6 @@ fn fits_primary_axis(origin: Vec2, size: Vec2, bounds: Rect, placement: Placemen
     }
 }
 
-/// 计算 `placement` 所在侧相对于 `anchor` 在 `bounds` 内的可用主轴空间。
 #[must_use]
 fn available_primary_space(anchor: Rect, bounds: Rect, placement: Placement) -> f32 {
     if placement.vertical() {
@@ -475,18 +413,6 @@ fn compute_arrow_tip(anchor: Rect, rect: Rect, chosen: Placement) -> Vec2 {
     }
 }
 
-/// 智能工具提示窗口内自动定位算法。
-///
-/// 确保工具提示气泡**始终完整显示在窗口视口内、绝不溢出窗口边界**：
-/// 1. **视口安全边距（`viewport_margin`）**：自动在视口四周收缩 `viewport_margin`（当视口足够大时），
-///    防止气泡紧贴窗口裁切边缘。
-/// 2. **四向自适应翻转**：
-///    - 优先尝试调用方请求的 `preferred` 方向；
-///    - 若主轴空间不足，尝试对向翻转 `preferred.flip()`（如 `Top -> Bottom`、`Right -> Left`）；
-///    - 若正反方向均放不下（例如触发器高度很大或贴近角落），自动尝试正交轴的两个方向（如 `Right`/`Left` 或 `Top`/`Bottom`），
-///      优先选择剩余空间更大的一侧；
-///    - 若四个方向均需钳制，则选择可用空间最大的一侧以最小化对触发器的遮挡。
-/// 3. **双向边界钳制**：在次轴与主轴上将气泡矩形严格钳制在安全视口内，保证 `viewport.contains_rect(&placed.rect)` 恒成立。
 #[must_use]
 pub fn place_tooltip_in_window(
     anchor: Rect,
@@ -540,7 +466,6 @@ pub fn place_tooltip_in_window(
     }
 
     if !found_clean_fit {
-        // 四个候选方向均超出安全视口主轴时，选择主轴可用空间最大的方向
         let mut best_space = f32::NEG_INFINITY;
         for candidate in candidates {
             let space = available_primary_space(anchor, safe_viewport, candidate);
@@ -573,54 +498,31 @@ impl From<PlacedPopup> for Rect {
     }
 }
 
-/// 渲染图背景模糊 Pass 的请求。
-///
-/// 需要毛玻璃背景的组件返回此请求。调用方收集一帧内的请求；
-/// 若列表为空，渲染图会完全跳过模糊 Pass。
 pub use unbound_theme::AcrylicPreset;
 
-/// 应用内亚克力（In-App Acrylic）表面在启用 GPU 材质时叠加于顶部的极轻主题釉面不透明度。
-///
-/// 完整的明度混合、色调叠层与微噪点已由 `backdrop.frag` 单 Pass 完成，
-/// 顶层图元仅需极轻釉面与 1px 高光描边，避免厚重纯色遮蔽下层透色晕染。
 pub const ACRYLIC_SURFACE_GLAZE_OPACITY: f32 = 0.08;
 
-/// 应用内亚克力浮层标准圆角半径（对齐 WinUI 3 `OverlayCornerRadius = 8`）。
 pub const ACRYLIC_OVERLAY_RADIUS: f32 = 8.0;
 
-/// 应用内亚克力浮层标准海拔阴影半径（对齐 `OverlayElevationTier::Island` = `20.0dp`）。
 pub const ACRYLIC_OVERLAY_SHADOW: f32 = unbound_theme::OverlayElevationTier::Island.shadow_radius();
 
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct BackdropRequest {
-    /// 拥有该效果的节点。
     pub node: u64,
-    /// 需要模糊的背景矩形。
     pub rect: Rect,
-    /// 模糊半径（逻辑像素）。
     pub blur: f32,
-    /// 四角独立圆角半径（逻辑像素：左上、右上、右下、左下）。
     pub corner_radii: [f32; 4],
-    /// 所属浮层的基准绘制 Z 值（非零时 GPU 渲染器先绘制 `< z` 底层，再合成模糊背板，最后绘制 `>= z` 浮层）。
     pub z: u16,
-    /// 语义材质预设（决定主题色调、明度混合、噪点强度与高对比度回退）。
     pub preset: AcrylicPreset,
-    /// 可选物理色调叠层覆写（归一化 sRGB `rgb` 与 `tint_opacity`）；`None` 时按 `preset` 随主题解析。
     pub tint_color: Option<[f32; 4]>,
-    /// 可选明度混合强度覆写 `[0.0, 1.0]`。
     pub luminosity_opacity: Option<f32>,
-    /// 可选微噪点强度覆写。
     pub noise_opacity: Option<f32>,
-    /// 可选背景饱和度增强系数覆写。
     pub saturation: Option<f32>,
-    /// 超椭圆圆角指数（默认 `2.0`，经 `canonicalize_corner_n` 归一）。
     pub corner_n: f32,
-    /// 整体淡入淡出透明度 `[0.0, 1.0]`（默认 `1.0`，透传至 GPU `BackdropCompositePush`）。
     pub opacity: f32,
 }
 
 impl BackdropRequest {
-    /// 构造请求；半径为零时返回 `None`。
     #[must_use]
     pub(crate) fn new(node: u64, rect: Rect, blur: f32) -> Option<Self> {
         (blur > 0.0 && !rect.is_empty()).then_some(Self {
@@ -639,49 +541,42 @@ impl BackdropRequest {
         })
     }
 
-    /// 按 Fluent 2 语义预设直接构造应用内亚克力请求；[`AcrylicPreset::Solid`] 返回 `None`。
     #[must_use]
     pub(crate) fn acrylic(node: u64, rect: Rect, preset: AcrylicPreset) -> Option<Self> {
         let blur = preset.default_blur();
         Self::new(node, rect, blur).map(|req| req.with_preset(preset))
     }
 
-    /// 为背板遮罩设置统一圆角半径（逻辑像素）。
     #[must_use]
     pub const fn with_corner_radius(mut self, radius: f32) -> Self {
         self.corner_radii = [radius; 4];
         self
     }
 
-    /// 为背板遮罩设置四角独立圆角半径（逻辑像素）。
     #[must_use]
     pub const fn with_corner_radii(mut self, corner_radii: [f32; 4]) -> Self {
         self.corner_radii = corner_radii;
         self
     }
 
-    /// 设置背板遮罩的超椭圆圆角指数（经 `canonicalize_corner_n` 归一）。
     #[must_use]
     pub fn with_corner_n(mut self, n: f32) -> Self {
         self.corner_n = unbound_math::corner::canonicalize_corner_n(n);
         self
     }
 
-    /// 设置浮层基准 Z 切分阈值。
     #[must_use]
     pub const fn with_z(mut self, z: u16) -> Self {
         self.z = z;
         self
     }
 
-    /// 设置应用内亚克力语义预设。
     #[must_use]
     pub const fn with_preset(mut self, preset: AcrylicPreset) -> Self {
         self.preset = preset;
         self
     }
 
-    /// 设置整体淡入淡出透明度（钳制至 `[0.0, 1.0]`，非有限值回退 `1.0`）。
     #[must_use]
     pub fn with_opacity(mut self, opacity: f32) -> Self {
         self.opacity = if opacity.is_finite() {
@@ -692,7 +587,6 @@ impl BackdropRequest {
         self
     }
 
-    /// 显式覆写底层物理亚克力材质参数（适用于特殊 HUD 或自定义半透明工具面板）。
     #[must_use]
     pub const fn with_material(
         mut self,
@@ -709,24 +603,14 @@ impl BackdropRequest {
     }
 }
 
-/// 锚定亚克力浮层壳默认模糊半径（逻辑像素，ADR-0069）。
 pub const ANCHORED_FLYOUT_DEFAULT_BLUR: f32 = 16.0;
 
-/// 锚定亚克力浮层壳默认底板不透明度。
 pub const ANCHORED_FLYOUT_DEFAULT_SURFACE_OPACITY: f32 = 0.94;
 
-/// 锚定亚克力浮层壳（[`AnchoredFlyoutFrame`]）的视觉与布局样式配置。
-///
-/// 圆角固定为 `8.0dp`（[`ACRYLIC_OVERLAY_RADIUS`]），模糊与底板材质统一由全局 `SurfaceStyle`
-/// 与 [`unbound_theme::SurfaceOverride`] 解析；不暴露裸圆角、裸阴影或裸模糊半径覆写，
-/// 统一通过 [`OverlayPaddingPreset`] 与 [`unbound_theme::OverlayElevationTier`] 声明语义密度与海拔阶梯。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct AnchoredFlyoutStyle {
-    /// 浮层三档语义内边距（默认 [`OverlayPaddingPreset::Compact`]）。
     pub padding: OverlayPaddingPreset,
-    /// 浮层五档解析阴影海拔阶梯（默认 [`unbound_theme::OverlayElevationTier::Flyout`] = `24.0dp`）。
     pub elevation: unbound_theme::OverlayElevationTier,
-    /// 可选的局部表面材质覆写（ADR-0085；默认 `None`，跟随全局 `SurfaceStyle`）。
     pub surface_override: Option<unbound_theme::SurfaceOverride>,
 }
 
@@ -741,21 +625,18 @@ impl Default for AnchoredFlyoutStyle {
 }
 
 impl AnchoredFlyoutStyle {
-    /// 设置浮层三档语义内边距预设。
     #[must_use]
     pub const fn with_padding_preset(mut self, padding: OverlayPaddingPreset) -> Self {
         self.padding = padding;
         self
     }
 
-    /// 设置浮层五档解析阴影海拔阶梯。
     #[must_use]
     pub const fn with_elevation(mut self, elevation: unbound_theme::OverlayElevationTier) -> Self {
         self.elevation = elevation;
         self
     }
 
-    /// 显式锁定该锚定浮层的表面材质覆写（ADR-0085）。
     #[must_use]
     pub const fn with_surface_override(
         mut self,
@@ -765,32 +646,25 @@ impl AnchoredFlyoutStyle {
         self
     }
 
-    /// 返回固定的浮层外框圆角半径（`8.0dp`）。
     #[must_use]
     pub const fn corner_radius(&self) -> f32 {
         ACRYLIC_OVERLAY_RADIUS
     }
 
-    /// 返回按 [`Self::elevation`] 推导的标准解析阴影模糊半径（逻辑像素）。
     #[must_use]
     pub const fn shadow_radius(&self) -> f32 {
         self.elevation.shadow_radius()
     }
 }
 
-/// 锚定亚克力浮层壳：统一封装锚定防越界定位、内边距内容区推导与亚克力底板 [`crate::OverlaySurface`] 构建。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct AnchoredFlyoutFrame {
-    /// 经 [`place_adaptive_popup`] 计算后的防越界定位结果。
     pub placed: PlacedPopup,
-    /// 扣除四边 `padding` 后的内部内容矩形（宽高下限均为 `0.0`，防止窄宽外框下内容区越界）。
     pub inner_rect: Rect,
-    /// 浮层壳视觉与内边距样式配置。
     pub style: AnchoredFlyoutStyle,
 }
 
 impl AnchoredFlyoutFrame {
-    /// 基于锚点矩形、期望尺寸、窗口视口、期望方向与样式计算防越界浮层壳几何。
     #[must_use]
     pub fn place(
         anchor: Rect,
@@ -804,7 +678,6 @@ impl AnchoredFlyoutFrame {
         Self::from_placed(placed, style)
     }
 
-    /// 基于锚点、自然尺寸与最小尺寸执行窗口自适应定位，构造标准锚定浮层壳。
     #[must_use]
     pub fn place_adaptive(
         anchor: Rect,
@@ -820,7 +693,6 @@ impl AnchoredFlyoutFrame {
         Self::from_placed(placed, style)
     }
 
-    /// 从既有弹窗边界矩形与样式构造浮层壳（适用于已先行计算 `popup_rect` 的发射阶段）。
     #[must_use]
     pub fn from_rect(popup_rect: Rect, style: AnchoredFlyoutStyle) -> Self {
         let placed = PlacedPopup {
@@ -831,7 +703,6 @@ impl AnchoredFlyoutFrame {
         Self::from_placed(placed, style)
     }
 
-    /// 基于已计算好的 [`PlacedPopup`] 与语义内边距推导内容区，极端窄高下按比例安全钳制且宽高下限归零。
     #[must_use]
     fn from_placed(placed: PlacedPopup, style: AnchoredFlyoutStyle) -> Self {
         let edges = style.padding.to_edges();
@@ -868,13 +739,11 @@ impl AnchoredFlyoutFrame {
         }
     }
 
-    /// 返回浮层外框矩形（`self.placed.rect`）。
     #[must_use]
     pub const fn popup_rect(&self) -> Rect {
         self.placed.rect
     }
 
-    /// 构建标准锚定亚克力 [`crate::OverlaySurface`]（`OverlayKind::Popover` + `SurfaceChrome(SurfaceRole::Overlay)`）。
     #[must_use]
     pub fn build_popover_surface(&self, overlay_key: u64) -> crate::OverlaySurface {
         let popup_rect = self.placed.rect;
@@ -890,32 +759,19 @@ impl AnchoredFlyoutFrame {
     }
 }
 
-/// 固定行高浮层列表的虚拟滚动窗（遵循 ADR-0062，显式使用 [`crate::scroll::ScrollPersistence::Ephemeral`]）。
-///
-/// 统一封装总内容高度计算、滚动偏移钳制、可见区间 `[first_visible..end_visible]`、
-/// [`crate::scroll::ScrollableArea`] 注册与浮层列表视口裁剪。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct FixedRowVirtualWindow {
-    /// 列表可视滚动视口矩形。
     pub viewport: Rect,
-    /// 单行固定高度（逻辑像素，至少为 `1.0`）。
     pub row_height: f32,
-    /// 列表总行数。
     pub item_count: usize,
-    /// 滚动内容总高度（空列表时保留 1 行高度以便显示空态文案）。
     pub total_content_height: f32,
-    /// 允许的最大纵向滚动偏移。
     pub max_scroll: f32,
-    /// 钳制至 `[0.0, max_scroll]` 后的有效纵向滚动偏移。
     pub scroll_y: f32,
-    /// 当前可见窗口起始行索引（含）。
     pub first_visible: usize,
-    /// 当前可见窗口结束行索引（不含，已钳制至 `item_count`）。
     pub end_visible: usize,
 }
 
 impl FixedRowVirtualWindow {
-    /// 根据视口矩形、固定行高、总行数与当前滚动偏移构造虚拟滚动窗。
     #[must_use]
     pub fn new(viewport: Rect, row_height: f32, item_count: usize, scroll_y: f32) -> Self {
         let row_height = row_height.max(1.0);
@@ -942,19 +798,16 @@ impl FixedRowVirtualWindow {
         }
     }
 
-    /// 返回可直接用于切片索引的可见行范围 `first_visible..end_visible`。
     #[must_use]
     pub const fn visible_range(&self) -> core::ops::Range<usize> {
         self.first_visible..self.end_visible
     }
 
-    /// 计算第 `index` 行在当前滚动偏移下的完整行矩形。
     #[must_use]
     pub fn row_rect(&self, index: usize) -> Rect {
         self.row_rect_with_height(index, self.row_height)
     }
 
-    /// 计算第 `index` 行在当前滚动偏移下指定视觉高度（如留出 2px 行间隙）的矩形。
     #[must_use]
     pub fn row_rect_with_height(&self, index: usize, visual_height: f32) -> Rect {
         let y = self.viewport.origin.y + index as f32 * self.row_height - self.scroll_y;
@@ -966,13 +819,11 @@ impl FixedRowVirtualWindow {
         )
     }
 
-    /// 判断给定行矩形是否与列表视口存在纵向交集。
     #[must_use]
     pub fn is_row_visible(&self, row_rect: Rect) -> bool {
         row_rect.max().y > self.viewport.origin.y && row_rect.origin.y < self.viewport.max().y
     }
 
-    /// 向 [`crate::WidgetOutput`] 注册瞬态纵向滚动区域（显式声明 [`crate::scroll::ScrollPersistence::Ephemeral`]，ADR-0062）。
     pub fn register_ephemeral_scroll(&self, scroll_node: u64, out: &mut crate::WidgetOutput) {
         out.scroll_areas
             .push(crate::scroll::ScrollableArea::vertical(
@@ -983,10 +834,6 @@ impl FixedRowVirtualWindow {
             ));
     }
 
-    /// 向浮层 [`crate::WidgetOutput`] 注册贴靠外框右缘的门户层瞬态纵向滚动区域（ADR-0062）。
-    ///
-    /// 默认采用 [`unbound_abi::LayerTier::TRANSIENT_POPUP_BASE`] 作为基准浮层深度；多层叠开或模态内弹层
-    /// 应优先调用 [`Self::register_popup_ephemeral_scroll_with_z`] 传入动态 `overlay_z`。
     pub fn register_popup_ephemeral_scroll(
         &self,
         scroll_node: u64,
@@ -1001,8 +848,6 @@ impl FixedRowVirtualWindow {
         );
     }
 
-    /// 向浮层 [`crate::WidgetOutput`] 注册贴靠外框右缘的门户层瞬态纵向滚动区域，
-    /// 并动态继承所属浮层的基准深度 `overlay_z`（避免多层浮层或模态内弹层滚动条被自身底板遮挡）。
     pub fn register_popup_ephemeral_scroll_with_z(
         &self,
         scroll_node: u64,
@@ -1023,7 +868,6 @@ impl FixedRowVirtualWindow {
         );
     }
 
-    /// 在浮层局部裁剪表中登记列表视口 AABB 裁剪节点并返回其局部索引。
     pub fn push_viewport_clip(&self, overlay: &mut crate::OverlaySurface) -> u32 {
         let clip_idx = u32::try_from(overlay.clips.len()).unwrap_or(unbound_gpu::CLIP_NONE - 1);
         overlay.clips.push(unbound_gpu::GpuClipNode::from_aabb([
@@ -1035,7 +879,6 @@ impl FixedRowVirtualWindow {
         clip_idx
     }
 
-    /// 将 `overlay.primitives[prim_start..]` 中尚未设置局部裁剪的图元绑定到 `clip_idx`。
     pub fn apply_viewport_clip(
         &self,
         overlay: &mut crate::OverlaySurface,
@@ -1052,34 +895,19 @@ impl FixedRowVirtualWindow {
     }
 }
 
-/// 浮层条目的类型。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum OverlayKind {
-    /// 常驻或半常驻非阻断悬浮面（画布浮岛、悬浮工具条、播控条与常驻 HUD；落入
-    /// `LayerTier::GlobalIsland`，不抑制托管 Tooltip、不抢占焦点、不触发 light-dismiss，
-    /// 也不拦截兄弟滚动区滚轮）。
     FloatingChrome,
-    /// 窗口级非模态常驻悬浮浮卡（落入 `LayerTier::GlobalIsland`，不触发 light-dismiss）。
     WindowOverlay,
-    /// 下拉框、选择器或气泡框。
     Popover,
-    /// 上下文或下拉菜单。
     Menu,
-    /// 非阻断交互式悬停预览（如标签页悬停预览卡片；落入 `LayerTier::GlobalIsland`（`12_288..=16_383`），
-    /// 严格高于 `ImmersiveStage` 且低于 `Menu` / `Popover`（`TransientPopup`）与 `Toast`（`GlobalNotice`），
-    /// 保留命中热区以支撑 Interactive Bridge，不抢占焦点、不阻断滚轮、不消费 `Esc`、不抑制托管 Tooltip 且对外部点击级联透明；
-    /// 窗口存在任意活跃 `Menu` / `Popover` / `Modal` 时自动抑制并立即收起）。
     HoverPreview,
-    /// 非交互式工具提示（落入 `LayerTier::TopMost` Tooltip 子段（`62_464..=64_895`），纯鼠标穿透）。
     Tooltip,
-    /// 顶层通知浮卡（落入 `LayerTier::GlobalNotice`（`32_768..=36_863`），同级互不相交堆叠 Toast 共享 `split_z` 合批，ADR-0060 / ADR-0106）。
     Toast,
-    /// 带遮罩的模态对话框。
     Modal,
 }
 
 impl OverlayKind {
-    /// 该类型绘制所在的渲染层。
     #[must_use]
     pub const fn layer(self) -> PassLayer {
         match self {
@@ -1094,7 +922,6 @@ impl OverlayKind {
         }
     }
 
-    /// 点击外部是否关闭。
     #[must_use]
     pub const fn light_dismiss(self) -> bool {
         !matches!(
@@ -1107,7 +934,6 @@ impl OverlayKind {
         )
     }
 
-    /// 按下 `Escape` 是否关闭。
     #[must_use]
     pub const fn escape_closes(self) -> bool {
         !matches!(
@@ -1120,7 +946,6 @@ impl OverlayKind {
         )
     }
 
-    /// 是否属于非阻断悬浮面/状态反馈通道（不抢占焦点、不抑制托管 Tooltip、不拦截兄弟滚动区滚轮）。
     #[must_use]
     pub const fn is_non_blocking(self) -> bool {
         matches!(
@@ -1133,19 +958,16 @@ impl OverlayKind {
         )
     }
 
-    /// 该浮层激活时是否应抑制其子树外部的托管 Tooltip 弹出。
     #[must_use]
     pub const fn blocks_tooltips(self) -> bool {
         !self.is_non_blocking()
     }
 
-    /// 该浮层激活时是否应截断其覆盖或兄弟区域外的底层常规滚动区滚轮。
     #[must_use]
     pub const fn blocks_sibling_wheel(self) -> bool {
         !self.is_non_blocking()
     }
 
-    /// 返回该浮层类型默认归属的权威 [`LayerTier`] 分层档位（全仓单一语义真值源，ADR-0147）。
     #[inline]
     #[must_use]
     pub const fn default_layer_tier(self) -> LayerTier {
@@ -1160,7 +982,6 @@ impl OverlayKind {
         }
     }
 
-    /// 返回该浮层类型默认映射的 [`OverlayLayerKind`] 角色。
     #[inline]
     #[must_use]
     pub const fn default_layer_kind(self) -> OverlayLayerKind {
@@ -1176,7 +997,6 @@ impl OverlayKind {
         }
     }
 
-    /// 该浮层挂载时是否应创建独立的声明式焦点作用域。
     #[inline]
     #[must_use]
     pub const fn has_focus_scope(self) -> bool {
@@ -1186,24 +1006,12 @@ impl OverlayKind {
         )
     }
 
-    /// 当指针命中该浮层时，是否应视为遮挡其下方的受管轻退目标。
-    ///
-    /// 仅交互阻断层（`Modal` / `Popover` / `Menu`）构成遮挡；非阻断常驻层
-    /// （`FloatingChrome` / `WindowOverlay` / `Toast` / `Tooltip` / `HoverPreview`）
-    /// 对下层可轻退目标透明。
     #[inline]
     #[must_use]
     pub const fn occludes_lower_dismiss_targets(self) -> bool {
         !self.is_non_blocking()
     }
 
-    /// 判断在外部点击级联轻退扫描中，该浮层是否作为阻断屏障（`hit_barrier`）截断下层轻退。
-    ///
-    /// 统一遮挡与轻退屏障真值源（ADR-0150）：
-    /// - `Modal`：全屏模态屏障，无论点击位置均无条件阻断下层轻退；
-    /// - `Popover` / `Menu`：点击命中自身边界内时阻断下层轻退，边界外时轻退并继续向下级联；
-    /// - `Toast`：边界外时完全透明跳过；命中自身边界内时阻断下层轻退以维持既有 Toast 交互保护；
-    /// - `FloatingChrome` / `WindowOverlay` / `HoverPreview` / `Tooltip`：永不阻断下层轻退。
     #[inline]
     #[must_use]
     pub const fn blocks_outside_light_dismiss_cascade(self, point_inside: bool) -> bool {
@@ -1218,25 +1026,15 @@ impl OverlayKind {
     }
 }
 
-/// 浮层三档语义内边距预设（ADR-0126）。
-///
-/// 收敛各类弹层、模态与悬浮面的内容密度，避免业务侧绕过预设手写魔数内边距：
-/// - `None`：零内边距（`0dp`），仅限纯列表、菜单或无边框媒体容器；
-/// - `Compact`：紧凑内边距（`4dp`），适用于悬浮工具条、胶囊与紧凑选项弹层；
-/// - `Comfortable`：舒适内边距（左 `16dp` / 右 `14dp` / 上下 `12dp`），适用于表单、信息弹层与模态框。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum OverlayPaddingPreset {
-    /// 零内边距（`0dp`，仅限纯列表、菜单或无边框媒体）。
     None,
-    /// 紧凑内边距（四周 `4dp`，适用于紧凑悬浮条、胶囊与紧凑列表）。
     Compact,
-    /// 舒适内边距（左 `16dp` / 右 `14dp` / 上下 `12dp`，适用于表单、信息弹层与模态框）。
     #[default]
     Comfortable,
 }
 
 impl OverlayPaddingPreset {
-    /// 解析为布局引擎使用的 [`Edges`]。
     #[must_use]
     pub const fn to_edges(self) -> Edges {
         match self {
@@ -1247,39 +1045,25 @@ impl OverlayPaddingPreset {
     }
 }
 
-/// 浮层入退场语义动效类型（ADR-0126 契约挂点，与四分类动效策略解耦对齐）。
-///
-/// 本枚举仅声明语义类别与减弱动效（`reduced_motion`）退化契约，不承载完整物理弹簧状态机。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum OverlayMotionKind {
-    /// 无入退场动效（瞬切显隐，适用于高频状态指示或静态悬浮面）。
     None,
-    /// 纯透明度淡入淡出（无空间位移与缩放，适用于 Tooltip、Toast 与常驻悬浮面）。
     Fade,
-    /// 轻位移叠加淡入弹层转场（适用于 Flyout、Menu、Popover 等瞬态弹层）。
     #[default]
     PopupSlide,
-    /// 模态对话框微缩放与遮罩淡入转场。
     ModalScale,
-    /// 边缘停靠抽屉滑入滑出转场。
     DrawerSlide,
 }
 
-/// 浮层在给定 `reduced_motion` 偏好下解析出的生效动效契约。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ResolvedOverlayMotion {
-    /// 退化后的实际生效语义类型（`reduced_motion = true` 时退化为 [`OverlayMotionKind::None`]）。
     pub effective_kind: OverlayMotionKind,
-    /// 是否允许空间位移或缩放（`reduced_motion = true` 时强制为 `false`）。
     pub allow_spatial_motion: bool,
-    /// 建议入场时长（毫秒，`0` 表示瞬切）。
     pub enter_duration_ms: u16,
-    /// 建议退场时长（毫秒，`0` 表示瞬切）。
     pub exit_duration_ms: u16,
 }
 
 impl OverlayMotionKind {
-    /// 根据 [`OverlayKind`] 推导默认语义动效类别。
     #[must_use]
     pub const fn default_for_kind(kind: OverlayKind) -> Self {
         match kind {
@@ -1293,7 +1077,6 @@ impl OverlayMotionKind {
         }
     }
 
-    /// 该语义动效是否包含空间位移或缩放。
     #[must_use]
     pub const fn is_spatial(self) -> bool {
         matches!(
@@ -1302,7 +1085,6 @@ impl OverlayMotionKind {
         )
     }
 
-    /// 结合全局减弱动效偏好解析生效契约；开启 `reduced_motion` 时一律退化为零时长瞬切且禁用空间位移。
     #[must_use]
     pub const fn resolve(self, reduced_motion: bool) -> ResolvedOverlayMotion {
         if reduced_motion {
@@ -1348,38 +1130,30 @@ impl OverlayMotionKind {
     }
 }
 
-/// 瞬态弹层互斥组标识。
-///
-/// 归属同一 [`OverlayGroupId`] 的瞬态浮层在浮层栈中互斥，打开同组新浮层时可自动关闭同组旧浮层，
-/// 防止同区域瞬态弹层相互叠压。
 #[derive(
     Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
 pub struct OverlayGroupId(pub u64);
 
 impl OverlayGroupId {
-    /// 构造互斥组标识。
     #[must_use]
     pub const fn new(id: u64) -> Self {
         Self(id)
     }
 }
 
-/// 已在当前帧视图树中挂载的节点键强类型包装（用于浮层锚点，防止误传未挂载种子键）。
 #[derive(
     Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
 pub struct MountedKey(u64);
 
 impl MountedKey {
-    /// 从已挂载节点原始键构造 `MountedKey`。
     #[inline]
     #[must_use]
     pub const fn from_raw(raw: u64) -> Self {
         Self(raw)
     }
 
-    /// 返回底层原始 `u64` 节点键。
     #[inline]
     #[must_use]
     pub const fn raw(self) -> u64 {
@@ -1387,17 +1161,13 @@ impl MountedKey {
     }
 }
 
-/// 浮层强类型锚点契约：区分无外部触发器的自锚定浮层与绑定到已挂载节点的浮层。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum OverlayAnchor {
-    /// 自锚定浮层（不绑定外部触发器生命周期裁剪）。
     SelfKey,
-    /// 绑定到已挂载节点键（同时作为几何定位与卸载裁剪锚点）。
     Mounted(MountedKey),
 }
 
 impl OverlayAnchor {
-    /// 返回底层原始锚点键（`SelfKey` 返回 `None`）。
     #[inline]
     #[must_use]
     pub const fn key(self) -> Option<u64> {
@@ -1407,7 +1177,6 @@ impl OverlayAnchor {
         }
     }
 
-    /// 返回 `MountedKey`（`SelfKey` 返回 `None`）。
     #[inline]
     #[must_use]
     pub const fn mounted_key(self) -> Option<MountedKey> {
@@ -1418,42 +1187,25 @@ impl OverlayAnchor {
     }
 }
 
-/// 浮层栈中的单个条目。
 #[derive(Clone, Debug, PartialEq)]
 pub struct OverlayEntry {
-    /// 弹窗自身的节点 ID。
     pub node: u64,
-    /// 几何定位锚点节点 ID（用于相对锚点定位与翻转，不直接触发卸载裁剪）。
     pub geometry_anchor: Option<u64>,
-    /// 生命周期锚点节点 ID（触发器从场景卸载时由 `prune_anchors` 自动裁剪该浮层）。
     pub lifecycle_anchor: Option<u64>,
-    /// 可选瞬态弹层互斥组标识（同组内仅保留最新打开的浮层）。
     pub exclusive_group: Option<OverlayGroupId>,
-    /// 类型，决定渲染层与关闭策略。
     pub kind: OverlayKind,
-    /// 窗口空间下的弹窗边界。
     pub bounds: Rect,
-    /// 浮层在 [`unbound_input::FocusTree`] 中对应的声明式焦点作用域标识。
     pub focus_scope: Option<ScopeId>,
-    /// 点击浮层外部触发轻关闭时，是否将本次指针事件穿透给下层控件（默认 `false`，即消费外部点击）。
     pub pass_through_outside_pointer: bool,
-    /// 锚点是否已滚出其裁剪区域。被裁剪的锚点会隐藏浮层但不关闭它，
-    /// 以便锚点滚回视图时重新显示。
     pub anchor_clipped: bool,
-    /// 是否显式请求使用原生弹出窗宿主（默认 `false`，仅在越出主窗口客户区时自动启用）。
     pub prefer_native_popup: bool,
-    /// 可选父级浮层节点 ID（用于嵌套浮层层级排序保证与多层级联外部关闭）。
     pub parent_overlay: Option<u64>,
-    /// 浮层安全默认动作策略（仅在 Step 3 冒泡未消费 `Enter` 时作为末位兜底触发）。
     pub default_action: DefaultActionPolicy,
-    /// 浮层 `Escape` 键处理策略（`Dismiss` 允许退栈，`StrongModal` 强模态吞没且阻断向下穿透）。
     pub escape_policy: EscapePolicy,
-    /// 浮层关闭/退栈时是否自动释放浮层内子输入焦点并归还给声明的焦点回退目标（默认 `true`）。
     pub blur_on_dismiss: bool,
 }
 
 impl OverlayEntry {
-    /// 创建锚定到触发器的气泡框条目（使用强类型 [`OverlayAnchor`]）。
     #[must_use]
     pub fn popover(node: u64, anchor: OverlayAnchor, bounds: Rect) -> Self {
         let anchor_key = anchor.key();
@@ -1475,7 +1227,6 @@ impl OverlayEntry {
         }
     }
 
-    /// 创建锚定到触发器的菜单条目（默认同时绑定几何锚点与生命周期锚点）。
     #[must_use]
     pub fn menu(node: u64, anchor: u64, bounds: Rect) -> Self {
         Self {
@@ -1496,8 +1247,6 @@ impl OverlayEntry {
         }
     }
 
-    /// 创建锚定到触发器的顶层交互式非阻断悬停预览条目（落入 `LayerTier::GlobalNotice`，保留命中热区以支撑
-    /// Interactive Bridge，不抢焦点、不阻断滚轮、不消费 `Esc`、不抑制托管 Tooltip 且对外部点击级联透明）。
     #[must_use]
     pub fn hover_preview(node: u64, anchor: u64, bounds: Rect) -> Self {
         Self {
@@ -1518,7 +1267,6 @@ impl OverlayEntry {
         }
     }
 
-    /// 创建锚定到触发器的工具提示条目（默认同时绑定几何锚点与生命周期锚点）。
     #[must_use]
     pub fn tooltip(node: u64, anchor: u64, bounds: Rect) -> Self {
         Self {
@@ -1539,7 +1287,6 @@ impl OverlayEntry {
         }
     }
 
-    /// 创建顶层通知浮卡条目（落入 `LayerTier::GlobalNotice`，不抢焦点且不触发外部点击或 Escape 关闭）。
     #[must_use]
     pub fn toast(node: u64, bounds: Rect) -> Self {
         Self {
@@ -1560,7 +1307,6 @@ impl OverlayEntry {
         }
     }
 
-    /// 创建常驻或半常驻非阻断悬浮面条目（落入 `LayerTier::GlobalIsland`，不抑制 Tooltip、不抢焦、不触发 light-dismiss）。
     #[must_use]
     pub fn floating_chrome(node: u64, bounds: Rect) -> Self {
         Self {
@@ -1581,7 +1327,6 @@ impl OverlayEntry {
         }
     }
 
-    /// 创建窗口级非模态常驻浮层条目（非阻断、外部点击默认透传，不触发外部点击或 Escape 自动关闭）。
     #[must_use]
     pub fn window_overlay(node: u64, bounds: Rect) -> Self {
         Self {
@@ -1602,7 +1347,6 @@ impl OverlayEntry {
         }
     }
 
-    /// 创建带声明式焦点作用域的模态对话框条目。
     #[must_use]
     pub fn modal(node: u64, bounds: Rect, focus_scope: ScopeId) -> Self {
         Self {
@@ -1623,84 +1367,72 @@ impl OverlayEntry {
         }
     }
 
-    /// 设置几何定位锚点节点 ID（`None` 表示无几何附着锚点）。
     #[must_use]
     pub const fn with_geometry_anchor(mut self, anchor: Option<u64>) -> Self {
         self.geometry_anchor = anchor;
         self
     }
 
-    /// 设置生命周期裁剪锚点节点 ID（`None` 表示不随触发器卸载自动裁剪）。
     #[must_use]
     pub const fn with_lifecycle_anchor(mut self, anchor: Option<u64>) -> Self {
         self.lifecycle_anchor = anchor;
         self
     }
 
-    /// 绑定瞬态弹层互斥组标识。
     #[must_use]
     pub const fn with_exclusive_group(mut self, group: OverlayGroupId) -> Self {
         self.exclusive_group = Some(group);
         self
     }
 
-    /// 显式覆写该浮层关联的 [`ScopeId`]。
     #[must_use]
     pub const fn with_focus_scope(mut self, focus_scope: ScopeId) -> Self {
         self.focus_scope = Some(focus_scope);
         self
     }
 
-    /// 设置外部指针点击触发轻关闭时是否允许指针事件穿透到下层（默认 `false`）。
     #[must_use]
     pub const fn with_pass_through_outside_pointer(mut self, pass_through: bool) -> Self {
         self.pass_through_outside_pointer = pass_through;
         self
     }
 
-    /// 标记锚点是否已滚出其裁剪区域。
     #[must_use]
     pub fn with_anchor_clipped(mut self, clipped: bool) -> Self {
         self.anchor_clipped = clipped;
         self
     }
 
-    /// 显式请求或取消使用原生弹出窗宿主（默认 `false`）。
     #[must_use]
     pub const fn with_prefer_native_popup(mut self, prefer: bool) -> Self {
         self.prefer_native_popup = prefer;
         self
     }
 
-    /// 绑定父级浮层节点 ID，确保当前子浮层在排序键与渲染层级上严格位于父浮层之上。
     #[must_use]
     pub const fn with_parent_overlay(mut self, parent: u64) -> Self {
         self.parent_overlay = Some(parent);
         self
     }
 
-    /// 绑定弹窗安全默认动作策略。
     #[must_use]
     pub const fn with_default_action(mut self, policy: DefaultActionPolicy) -> Self {
         self.default_action = policy;
         self
     }
 
-    /// 绑定浮层 `Escape` 键关闭或强模态防穿透策略。
     #[must_use]
     pub const fn with_escape_policy(mut self, policy: EscapePolicy) -> Self {
         self.escape_policy = policy;
         self
     }
 
-    /// 设置浮层关闭/退栈时是否自动释放浮层内子输入焦点并归还给焦点回退目标（默认 `true`）。
     #[must_use]
     pub const fn with_blur_on_dismiss(mut self, blur: bool) -> Self {
         self.blur_on_dismiss = blur;
         self
     }
 
-    /// 返回该浮层条目对应的权威 [`LayerTier`] 分层档位。
     #[inline]
     #[must_use]
     pub const fn layer_tier(&self) -> LayerTier {
@@ -1708,33 +1440,25 @@ impl OverlayEntry {
     }
 }
 
-/// 外部点击多层级联关闭的结构化结果。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OutsideCascadeCloseResult {
-    /// 按栈顶到栈底顺序实际关闭的浮层节点 ID 列表。
     pub closed_nodes: Vec<u64>,
-    /// 本次级联是否实际关闭了至少一个非 `OverlayKind::Tooltip` 浮层。
     pub closed_non_tooltip: bool,
-    /// 本次级联是否应消费本次外部点击（即实际关闭了至少一个非 `Tooltip` 且
-    /// `pass_through_outside_pointer == false` 的浮层）。
     pub consumes_outside_pointer: bool,
 }
 
 impl OutsideCascadeCloseResult {
-    /// 返回本次级联是否未关闭任何浮层。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.closed_nodes.is_empty()
     }
 }
 
-/// `OverlayStack` 条目的轻量分层 `Escape` 退栈元数据。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct OverlayStackMeta {
     layer_kind: OverlayLayerKind,
     escape_dismissible: bool,
     priority: i32,
-    /// 仅参与 `Escape` 退栈与强模态屏障的轻量注册条目（不参与几何轻关闭或视觉栈顶查询）。
     escape_only: bool,
 }
 
@@ -1766,36 +1490,21 @@ impl OverlayStackMeta {
     }
 }
 
-/// [`OverlayStack`] 预览或执行 `Escape` 退栈时的强类型裁决结果。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OverlayEscapeOutcome {
-    /// 无匹配浮层且未被强模态阻断，允许 `Esc` 透传。
     PassThrough,
-    /// 命中可退栈浮层条目。
     Dismiss {
-        /// 被命中或退栈的浮层节点键。
         id: u64,
-        /// 浮层在 `Escape` 管线中的层级角色。
         kind: OverlayLayerKind,
-        /// 该浮层的 `Escape` 优先级。
         priority: i32,
     },
-    /// 栈顶有效强模态吞没 `Esc`，严禁穿透关闭底层浮层（携带强模态节点键）。
     SwallowedByStrongModal(u64),
 }
 
-/// 弹窗栈。
-///
-/// 条目按插入顺序排列。同层中后插入的条目绘制在先插入的条目之上，
-/// 且 `PassLayer::Modal` 始终绘制在 `PassLayer::Overlay` 之上，
-/// 使对话框内的选择器保持在对话框的视觉层级内；同时统一承载不依赖焦点链的
-/// `(priority, order)` 确定性 `Escape` 退栈表与强模态屏障裁决。
 #[derive(Clone, Debug, Default)]
 pub struct OverlayStack {
     entries: Vec<OverlayEntry>,
-    /// 与 `entries` 一一对应的单调递增入栈序号（避免所有条目共享全局序号导致排序键碰撞）。
     entry_orders: Vec<u64>,
-    /// 与 `entries` 一一对应的分层 `Escape` 退栈元数据。
     entry_meta: Vec<OverlayStackMeta>,
     next_order: u64,
 }
@@ -1819,10 +1528,6 @@ impl OverlayStack {
             .unwrap_or_else(|| OverlayStackMeta::from_entry(&self.entries[index]))
     }
 
-    /// 推入浮层并返回其排序键。
-    ///
-    /// 若栈中已存在同 `node` 条目，则原地更新该条目并保持原入栈序号与栈长不变，
-    /// 避免声明式逐帧重建导致浮层栈与 Z 序持续膨胀。
     pub fn push(&mut self, entry: OverlayEntry) -> u64 {
         let mut meta = OverlayStackMeta::from_entry(&entry);
         if let Some(index) = self.entries.iter().position(|e| e.node == entry.node) {
@@ -1845,9 +1550,6 @@ impl OverlayStack {
         self.key_of_index(self.entries.len() - 1)
     }
 
-    /// 注册或原地更新仅需参与 `Escape` 退栈的轻量浮层条目（如常驻 HUD、地址栏/搜索框/选择框下拉）。
-    ///
-    /// 若同 `id` 已存在于栈中，则原地更新其 `Escape` 元数据并保留原 `order`、`bounds` 与 `escape_only` 标志。
     pub fn register_layer(
         &mut self,
         id: u64,
@@ -1904,7 +1606,6 @@ impl OverlayStack {
         order
     }
 
-    /// 更新已存在条目的 `Escape` 退栈元数据（节点不存在时忽略）。
     pub fn set_layer_meta(
         &mut self,
         id: u64,
@@ -1925,28 +1626,24 @@ impl OverlayStack {
         }
     }
 
-    /// 查询指定浮层的 `Escape` 层级角色。
     #[must_use]
     pub fn layer_kind(&self, id: u64) -> Option<OverlayLayerKind> {
         let index = self.entries.iter().position(|e| e.node == id)?;
         Some(self.meta_for(index).layer_kind)
     }
 
-    /// 查询指定浮层的 `Escape` 优先级。
     #[must_use]
     pub fn layer_priority(&self, id: u64) -> Option<i32> {
         let index = self.entries.iter().position(|e| e.node == id)?;
         Some(self.meta_for(index).priority)
     }
 
-    /// 查询指定浮层的单调入栈序号 `order`。
     #[must_use]
     pub fn order_of(&self, id: u64) -> Option<u64> {
         let index = self.entries.iter().position(|e| e.node == id)?;
         self.entry_orders.get(index).copied()
     }
 
-    /// 是否存在至少一个在默认策略下消费 `Esc` 的临时浮层。
     #[must_use]
     pub fn has_transient_escape(&self) -> bool {
         self.entries
@@ -1955,7 +1652,6 @@ impl OverlayStack {
             .any(|(idx, entry)| self.meta_for(idx).consumes_escape(entry.escape_policy))
     }
 
-    /// 按 `(priority, order)` 降序扫描浮层栈，预览下一次 `Esc` 的确定性裁决结果。
     #[must_use]
     pub fn peek_escape_outcome(&self, filter: OverlayEscapeFilter) -> OverlayEscapeOutcome {
         let mut indices: Vec<usize> = (0..self.entries.len()).collect();
@@ -1987,7 +1683,6 @@ impl OverlayStack {
         OverlayEscapeOutcome::PassThrough
     }
 
-    /// 按过滤器执行 `Esc` 确定性裁决：强模态屏障立即吞没，命中临时弹层则退栈返回。
     pub fn dismiss_top_on_escape_outcome(
         &mut self,
         filter: OverlayEscapeFilter,
@@ -2004,7 +1699,6 @@ impl OverlayStack {
         }
     }
 
-    /// 按过滤器弹出并返回确定性栈顶浮层节点键；若无匹配条目或被强模态吞没则返回 `None`。
     pub fn dismiss_top_on_escape(&mut self, filter: OverlayEscapeFilter) -> Option<u64> {
         match self.dismiss_top_on_escape_outcome(filter) {
             OverlayEscapeOutcome::Dismiss { id, .. } => Some(id),
@@ -2014,7 +1708,6 @@ impl OverlayStack {
         }
     }
 
-    /// 当前实际可见的最顶层条目（忽略仅注册 `Escape` 退栈的轻量条目）。
     #[must_use]
     pub fn top(&self) -> Option<&OverlayEntry> {
         self.entries
@@ -2025,7 +1718,6 @@ impl OverlayStack {
             .map(|(_, entry)| entry)
     }
 
-    /// 返回当前可见且非纯展示 `Tooltip` 的最顶层浮层条目（忽略仅注册 `Escape` 退栈的轻量条目）。
     #[must_use]
     pub fn top_non_tooltip(&self) -> Option<&OverlayEntry> {
         self.entries
@@ -2040,9 +1732,6 @@ impl OverlayStack {
             .map(|(_, entry)| entry)
     }
 
-    /// 返回当前可见且可轻关闭（非 `Tooltip`，即 `Popover` / `Menu`）的最顶层浮层条目，
-    /// 跳过栈顶非轻退常驻层（`FloatingChrome` / `WindowOverlay` / `Toast` / `HoverPreview`）；
-    /// 若其上方存在 `Modal` 屏障则返回 `None`。
     #[must_use]
     pub fn top_light_dismiss(&self) -> Option<&OverlayEntry> {
         let mut visible: Vec<(usize, u64)> = self
@@ -2065,9 +1754,6 @@ impl OverlayStack {
         None
     }
 
-    /// 锚点仍在裁剪区域内的所有条目（忽略仅注册 `Escape` 退栈的轻量条目）。
-    ///
-    /// 绘制时遍历此方法而非 [`Self::entries`]，以便锚点被裁剪时隐藏弹窗但保留在栈中。
     pub fn visible_entries(&self) -> impl Iterator<Item = &OverlayEntry> {
         self.entries
             .iter()
@@ -2076,9 +1762,6 @@ impl OverlayStack {
             .map(|(_, entry)| entry)
     }
 
-    /// 隐藏或显示浮层而不关闭它。
-    ///
-    /// 锚点被裁剪时会隐藏弹窗；条目保留在栈中，以便锚点滚回视图时重新显现。
     pub fn set_anchor_clipped(&mut self, node: u64, clipped: bool) -> bool {
         for entry in &mut self.entries {
             if entry.node == node {
@@ -2089,7 +1772,6 @@ impl OverlayStack {
         false
     }
 
-    /// 更新已入栈浮层条目的窗口空间边界（用于单帧自适应测量落位后回写命中与越界检测矩形）。
     pub fn set_bounds(&mut self, node: u64, bounds: Rect) -> bool {
         for entry in &mut self.entries {
             if entry.node == node {
@@ -2100,7 +1782,6 @@ impl OverlayStack {
         false
     }
 
-    /// 当前打开的浮层数量。
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.len()
@@ -2111,19 +1792,16 @@ impl OverlayStack {
         self.entries.is_empty()
     }
 
-    /// 按从底到顶顺序遍历所有条目。
     #[must_use]
     pub fn entries(&self) -> &[OverlayEntry] {
         &self.entries
     }
 
-    /// 判断节点是否处于打开状态。
     #[must_use]
     pub fn contains(&self, node: u64) -> bool {
         self.entries.iter().any(|entry| entry.node == node)
     }
 
-    /// 按节点移除一个浮层，返回其此前是否打开。
     pub fn close(&mut self, node: u64) -> bool {
         let before = self.entries.len();
         let mut idx = 0usize;
@@ -2143,14 +1821,12 @@ impl OverlayStack {
         before != self.entries.len()
     }
 
-    /// 关闭最顶层浮层，返回被关闭的节点。
     pub fn close_top(&mut self) -> Option<u64> {
         let node = self.top()?.node;
         self.close(node);
         Some(node)
     }
 
-    /// 处理 `Escape`：跳过不消费 `Escape` 的浮层，关闭最顶层可关闭的浮层。
     pub fn close_on_escape(&mut self) -> Option<u64> {
         let node = self
             .entries
@@ -2168,11 +1844,6 @@ impl OverlayStack {
         Some(node)
     }
 
-    /// 处理外部点击：当点击点位于最顶层可轻触关闭浮层的边界外时关闭它。
-    ///
-    /// 与 [`Self::peek_outside_cascade`] 共享 [`OverlayKind::blocks_outside_light_dismiss_cascade`]
-    /// 契约：跳过非轻退常驻层（`FloatingChrome` / `WindowOverlay` / `HoverPreview` / 未命中的 `Toast`），
-    /// 遇 `Modal` 或命中 `Popover` / `Menu` / `Toast` 自身边界时即止。
     pub fn close_outside(&mut self, point: Vec2) -> Option<u64> {
         let mut visible: Vec<(usize, u64)> = self
             .entries
@@ -2204,9 +1875,6 @@ impl OverlayStack {
         Some(node)
     }
 
-    /// 预览在 `point` 处执行外部点击多层级联关闭的结构化结果（不修改栈状态）。
-    ///
-    /// 用于调用方在真正弹栈前判定是否应消费本次外部点击及是否跳过焦点恢复。
     #[must_use]
     pub fn peek_outside_cascade(&self, point: Vec2) -> OutsideCascadeCloseResult {
         let mut visible: Vec<(usize, u64)> = self
@@ -2235,8 +1903,6 @@ impl OverlayStack {
                 continue;
             }
             if !entry.kind.light_dismiss() {
-                // 非模态常驻层（FloatingChrome / WindowOverlay / HoverPreview / 未命中的 Toast）
-                // 自身不轻退，也不阻断下层 Popover / Menu 轻退。
                 continue;
             }
             result.closed_nodes.push(entry.node);
@@ -2248,11 +1914,6 @@ impl OverlayStack {
         result
     }
 
-    /// 处理多层级联外部点击并返回结构化关闭结果：从栈顶向下连续关闭所有未包含 `point` 的
-    /// 可轻关闭浮层，直到遇到第一个包含 `point` 的交互式浮层、非轻关闭浮层或 `Modal` 为止。
-    ///
-    /// `OverlayKind::Tooltip` 不会截断下层 `Popover` / `Menu` 的级联轻关闭，且仅关闭
-    /// `Tooltip` 时 `closed_non_tooltip` 与 `consumes_outside_pointer` 均为 `false`。
     pub fn close_outside_cascade_result(&mut self, point: Vec2) -> OutsideCascadeCloseResult {
         let result = self.peek_outside_cascade(point);
         for &node in &result.closed_nodes {
@@ -2261,17 +1922,10 @@ impl OverlayStack {
         result
     }
 
-    /// 处理多层级联外部点击：从栈顶向下连续关闭所有未包含 `point` 的可轻关闭浮层，
-    /// 直到遇到第一个包含 `point` 的交互式浮层或 `Modal` 为止。
-    ///
-    /// `OverlayKind::Tooltip` 不会截断下层 `Popover` / `Menu` 的级联轻关闭。
     pub fn close_outside_cascade(&mut self, point: Vec2) -> Vec<u64> {
         self.close_outside_cascade_result(point).closed_nodes
     }
 
-    /// 移除锚点已不存在的浮层。
-    ///
-    /// 每帧重建场景后运行一次：触发器被移除时，其弹窗（及焦点陷阱）必须一并移除。
     pub fn prune_anchors(&mut self, mut valid: impl FnMut(u64) -> bool) -> usize {
         let before = self.entries.len();
         let mut idx = 0usize;
@@ -2295,7 +1949,6 @@ impl OverlayStack {
         before - self.entries.len()
     }
 
-    /// 若存在打开的模态框，返回最顶层模态框的声明式 [`ScopeId`]。
     #[must_use]
     pub fn focus_scope(&self) -> Option<ScopeId> {
         self.entries
@@ -2310,7 +1963,6 @@ impl OverlayStack {
             })
     }
 
-    /// 返回当前最顶层可见浮层的外部点击穿透策略（默认 `false`）。
     #[must_use]
     pub fn top_pass_through_outside_pointer(&self) -> bool {
         self.top_non_tooltip()
@@ -2318,7 +1970,6 @@ impl OverlayStack {
             .is_some_and(|entry| entry.pass_through_outside_pointer)
     }
 
-    /// 条目渲染层与顺序的排序前缀。
     #[must_use]
     pub fn sort_key(&self, _index: usize, order: u32) -> u64 {
         (order as u64) << 8
@@ -2335,8 +1986,6 @@ impl OverlayStack {
         }
     }
 
-    /// 计算 `index` 条目结合 `parent_overlay` 链的有效渲染层、有效单调序号与嵌套深度，
-    /// 保证子浮层沿祖先链继承最大 `PassLayer` 且排序键严格大于其父浮层。
     #[must_use]
     fn effective_order_and_depth(&self, index: usize) -> (u64, u64, u8) {
         const MAX_PARENT_CHAIN: usize = 16;
@@ -2349,7 +1998,6 @@ impl OverlayStack {
             return (0, own_order, 0);
         };
         let mut effective_layer = Self::pass_layer_rank(entry.kind.layer());
-        // 收集从当前节点向上的父链索引，随后自顶向下累积保证子节点严格大于父节点。
         let mut chain = [0usize; MAX_PARENT_CHAIN];
         let mut chain_len = 0usize;
         let mut cur_parent = entry.parent_overlay;
@@ -2398,7 +2046,6 @@ impl OverlayStack {
             | u64::from(depth)
     }
 
-    /// 条目的完整排序键（渲染层优先，其次按独立入栈序号与 `parent_overlay` 链单调递增）。
     #[must_use]
     pub fn key_of(&self, entry: &OverlayEntry) -> u64 {
         let index = self
@@ -2415,14 +2062,10 @@ impl OverlayStack {
     }
 }
 
-/// 嵌套悬停二级浮层离开安全区后的默认关闭宽限期（毫秒）。
 pub const DEFAULT_NESTED_HOVER_GRACE_MS: u64 = 120;
 
-/// 嵌套悬停二级浮层触发区与弹层间安全桥接走廊容差（逻辑像素）。
 pub const NESTED_HOVER_BRIDGE_TOLERANCE: f32 = 6.0;
 
-/// 计算连接触发区 `trigger_rect` 与二级浮层 `popover_rect` 之间微小间隙的安全走廊矩形（含 6px 容差），
-/// 防止鼠标穿过 4px 间距时瞬时掉出触发闪烁。
 #[must_use]
 pub fn nested_hover_bridge_rect(trigger_rect: Rect, popover_rect: Rect) -> Rect {
     if trigger_rect.is_empty() || popover_rect.is_empty() {
@@ -2430,7 +2073,6 @@ pub fn nested_hover_bridge_rect(trigger_rect: Rect, popover_rect: Rect) -> Rect 
     }
     let tol = NESTED_HOVER_BRIDGE_TOLERANCE;
     if popover_rect.max().y <= trigger_rect.origin.y {
-        // 二级弹层位于触发区上方。
         let min_x = trigger_rect.origin.x.min(popover_rect.origin.x) - tol;
         let max_x = trigger_rect.max().x.max(popover_rect.max().x) + tol;
         let min_y = popover_rect.max().y - tol;
@@ -2442,7 +2084,6 @@ pub fn nested_hover_bridge_rect(trigger_rect: Rect, popover_rect: Rect) -> Rect 
             (max_y - min_y).max(0.0),
         )
     } else if trigger_rect.max().y <= popover_rect.origin.y {
-        // 二级弹层位于触发区下方。
         let min_x = trigger_rect.origin.x.min(popover_rect.origin.x) - tol;
         let max_x = trigger_rect.max().x.max(popover_rect.max().x) + tol;
         let min_y = trigger_rect.max().y - tol;
@@ -2454,7 +2095,6 @@ pub fn nested_hover_bridge_rect(trigger_rect: Rect, popover_rect: Rect) -> Rect 
             (max_y - min_y).max(0.0),
         )
     } else if popover_rect.max().x <= trigger_rect.origin.x {
-        // 二级弹层位于触发区左侧。
         let min_x = popover_rect.max().x - tol;
         let max_x = trigger_rect.origin.x + tol;
         let min_y = trigger_rect.origin.y.min(popover_rect.origin.y) - tol;
@@ -2466,7 +2106,6 @@ pub fn nested_hover_bridge_rect(trigger_rect: Rect, popover_rect: Rect) -> Rect 
             (max_y - min_y).max(0.0),
         )
     } else if trigger_rect.max().x <= popover_rect.origin.x {
-        // 二级弹层位于触发区右侧。
         let min_x = trigger_rect.max().x - tol;
         let max_x = popover_rect.origin.x + tol;
         let min_y = trigger_rect.origin.y.min(popover_rect.origin.y) - tol;
@@ -2482,24 +2121,14 @@ pub fn nested_hover_bridge_rect(trigger_rect: Rect, popover_rect: Rect) -> Rect 
     }
 }
 
-/// 通用零闪烁嵌套悬停二级浮层状态机。
-///
-/// 在触发图标与二级弹层之间维护安全桥接走廊及关闭宽限期，确保指针穿过微小间隙时绝不误关闭或闪烁。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct NestedHoverPopoverState {
-    /// 二级悬停弹层当前是否处于打开状态。
     pub open: bool,
-    /// 触发图标或触发按钮矩形。
     pub trigger_rect: Rect,
-    /// 二级浮层外框矩形。
     pub popover_rect: Rect,
-    /// 指针当前是否悬停在触发区内。
     pub hover_on_trigger: bool,
-    /// 指针当前是否悬停在二级浮层内。
     pub hover_on_popover: bool,
-    /// 离开安全区后计划关闭的截止时间戳（毫秒）。
     pub close_deadline_ms: Option<u64>,
-    /// 离开安全区后的关闭宽限期（毫秒，默认 `120`）。
     pub grace_ms: u64,
 }
 
@@ -2510,7 +2139,6 @@ impl Default for NestedHoverPopoverState {
 }
 
 impl NestedHoverPopoverState {
-    /// 创建默认关闭的零闪烁嵌套悬停状态机（默认宽限期 `120ms`）。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -2524,16 +2152,11 @@ impl NestedHoverPopoverState {
         }
     }
 
-    /// 更新触发区与二级浮层几何矩形。
     pub fn set_geometry(&mut self, trigger_rect: Rect, popover_rect: Rect) {
         self.trigger_rect = trigger_rect;
         self.popover_rect = popover_rect;
     }
 
-    /// 判断点 `pos` 是否落入当前悬停安全区。
-    ///
-    /// 未打开时仅判断 `trigger_rect`；已打开时覆盖 `trigger_rect`、`popover_rect`
-    /// 以及两者之间的安全桥接走廊。
     #[must_use]
     pub fn contains_point(&self, pos: Vec2) -> bool {
         let in_trigger = !self.trigger_rect.is_empty() && self.trigger_rect.contains_point(pos);
@@ -2548,7 +2171,6 @@ impl NestedHoverPopoverState {
         !bridge.is_empty() && bridge.contains_point(pos)
     }
 
-    /// 按当前指针坐标与时间戳推进悬停状态机，返回 `open` 是否发生变化。
     pub fn update_pointer(&mut self, pos: Vec2, now_ms: u64) -> bool {
         let was_open = self.open;
         let in_trigger = !self.trigger_rect.is_empty() && self.trigger_rect.contains_point(pos);
@@ -2587,7 +2209,6 @@ impl NestedHoverPopoverState {
         self.open != was_open
     }
 
-    /// 按单调时间戳驱动宽限期到期检查，超时关闭时返回 `true`。
     pub fn tick(&mut self, now_ms: u64) -> bool {
         if !self.open {
             return false;
@@ -2605,7 +2226,6 @@ impl NestedHoverPopoverState {
         false
     }
 
-    /// 强制关闭二级悬停浮层并清空宽限期计时。
     pub fn close(&mut self) {
         self.open = false;
         self.hover_on_trigger = false;
@@ -2614,25 +2234,16 @@ impl NestedHoverPopoverState {
     }
 }
 
-/// 浮层在 [`OverlayStack`] 中的分层 `Escape` 角色。
-///
-/// 显式区分会消费 `Esc` 的临时弹层与不消费 `Esc` 的常驻浮层（如侧边信息面板、浮动工具条）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum OverlayLayerKind {
-    /// 模态对话框（消费 `Esc`）。
     Modal,
-    /// 弹出层或气泡框（消费 `Esc`）。
     Popup,
-    /// 上下文或下拉菜单（消费 `Esc`）。
     ContextMenu,
-    /// 临时浮层（如搜索浮窗、全窗内容覆盖层等，消费 `Esc`）。
     Transient,
-    /// 常驻浮层（如信息面板、非模态检视面板等，不消费 `Esc`）。
     Persistent,
 }
 
 impl OverlayLayerKind {
-    /// 该层级角色在默认策略下是否消费 `Esc`。
     #[must_use]
     pub const fn consumes_escape(self) -> bool {
         match self {
@@ -2648,21 +2259,15 @@ impl From<OverlayKind> for OverlayLayerKind {
     }
 }
 
-/// `Esc` 退栈过滤器，决定哪些浮层会被本次 `Esc` 消费与关闭。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum OverlayEscapeFilter {
-    /// 默认策略：仅关闭可消费 `Esc` 的临时弹层（`Modal / Popup / ContextMenu / Transient`），
-    /// 跳过 `Persistent` 常驻浮层并允许 `Esc` 继续向下穿透。
     #[default]
     TransientOnly,
-    /// 仅匹配模态弹层（`Modal`）。
     ModalOnly,
-    /// 匹配全部已注册浮层（含 `Persistent` 常驻浮层，用于显式全部清空场景）。
     All,
 }
 
 impl OverlayEscapeFilter {
-    /// 判断指定层级角色是否允许被本过滤器命中。
     #[must_use]
     pub const fn allows_kind(self, kind: OverlayLayerKind) -> bool {
         match self {
@@ -2672,7 +2277,6 @@ impl OverlayEscapeFilter {
         }
     }
 
-    /// 判断浮层条目元数据是否应被本过滤器命中。
     #[must_use]
     pub const fn matches_meta(
         self,
@@ -2835,7 +2439,6 @@ mod tests {
     #[test]
     fn tooltip_in_window_falls_back_to_cross_axis_when_both_vertical_sides_lack_room() {
         let vp = Rect::new(0.0, 0.0, 800.0, 200.0);
-        // 触发器高度占满上下空间，导致 Top 与 Bottom 均放不下 80px 高的气泡，应自动回退到右侧
         let anchor = Rect::new(40.0, 20.0, 80.0, 160.0);
         let placed =
             place_tooltip_in_window(anchor, Vec2::new(160.0, 80.0), vp, Placement::Top, 6.0, 8.0);
@@ -2865,7 +2468,6 @@ mod tests {
         let placed: PlacedPopup =
             place_adaptive_popup(anchor, size, size, viewport(), Placement::Bottom, 0.0);
         assert_eq!(placed.chosen_placement, Placement::Top);
-        // 箭头从弹窗底边向下指向锚点。
         assert_eq!(placed.arrow_tip.y, placed.rect.max().y);
         assert_eq!(placed.arrow_tip.x, anchor.center().x);
     }
@@ -3018,8 +2620,6 @@ mod tests {
             EscapePolicy::Dismiss,
         );
 
-        // 栈顶为 Transient(60)，依次退栈 ContextMenu(50) -> Popup(30) -> Modal(20)，
-        // 中间的 Persistent(40) 与底部的 Persistent(10) 均不受影响。
         assert_eq!(
             stack.dismiss_top_on_escape(OverlayEscapeFilter::TransientOnly),
             Some(60)
@@ -3037,7 +2637,6 @@ mod tests {
             Some(20)
         );
 
-        // 仅剩 Persistent 常驻浮层时，TransientOnly 返回 None，允许 Esc 透传。
         assert_eq!(
             stack.dismiss_top_on_escape(OverlayEscapeFilter::TransientOnly),
             None
@@ -3046,7 +2645,6 @@ mod tests {
         assert!(stack.contains(40));
         assert!(!stack.has_transient_escape());
 
-        // 使用 All 过滤器时可显式按栈顶顺序关闭剩余常驻浮层。
         assert_eq!(
             stack.dismiss_top_on_escape(OverlayEscapeFilter::All),
             Some(40)
@@ -3065,7 +2663,6 @@ mod tests {
         stack.register_layer(2, OverlayLayerKind::Popup, 5, true, EscapePolicy::Dismiss);
         stack.register_layer(3, OverlayLayerKind::Modal, 2, true, EscapePolicy::Dismiss);
 
-        // ModalOnly 过滤器应跳过高优先级 Popup(2)，直接命中优先级更高的 Modal(3)。
         assert_eq!(
             stack.peek_escape_outcome(OverlayEscapeFilter::ModalOnly),
             OverlayEscapeOutcome::Dismiss {
@@ -3078,7 +2675,6 @@ mod tests {
             stack.dismiss_top_on_escape(OverlayEscapeFilter::ModalOnly),
             Some(3)
         );
-        // TransientOnly 下高优先级 Popup(2) 排在 Modal(1) 之前。
         assert_eq!(
             stack.dismiss_top_on_escape(OverlayEscapeFilter::TransientOnly),
             Some(2)
@@ -3111,7 +2707,6 @@ mod tests {
     #[test]
     fn anchored_flyout_frame_flips_at_viewport_edge_and_emits_acrylic_popover_surface() {
         let vp = viewport();
-        // 锚点紧贴窗口底边，BottomStart 向下展开必然溢出，应自动翻转至 TopStart 并保持在视口内。
         let anchor = Rect::new(40.0, 680.0, 32.0, 28.0);
         let style = AnchoredFlyoutStyle::default();
         assert_eq!(style.padding, OverlayPaddingPreset::Compact);
@@ -3149,7 +2744,6 @@ mod tests {
             collector.backdrops[0].corner_radii,
             [ACRYLIC_OVERLAY_RADIUS; 4]
         );
-        // 经 SceneCollector 展开为 1 个图元（主底板 RoundedRect；顶部 1px 浮雕高光线已在 #2277 移除）。
         assert_eq!(collector.primitives.len(), 1);
         assert_eq!(
             collector.primitives[0].prim_type(),
@@ -3163,13 +2757,11 @@ mod tests {
     fn fixed_row_virtual_window_computes_bounds_clamps_scroll_and_clips_ephemeral_list() {
         let list_vp = Rect::new(16.0, 100.0, 320.0, 160.0);
 
-        // 1. 空列表：保留 1 行高度以便显示空态文案，但可见区间为空 `0..0`。
         let empty_win = FixedRowVirtualWindow::new(list_vp, 32.0, 0, 50.0);
         assert_eq!(empty_win.visible_range(), 0..0);
         assert!((empty_win.total_content_height - 32.0).abs() < 0.01);
         assert!(empty_win.scroll_y.abs() < 0.01);
 
-        // 2. 常规长列表：100 行 * 32px = 3200px，视口 160px（5 行），滚动 64px（2 行）。
         let mid_win = FixedRowVirtualWindow::new(list_vp, 32.0, 100, 64.0);
         assert!((mid_win.max_scroll - 3040.0).abs() < 0.01);
         assert_eq!(mid_win.first_visible, 2);
@@ -3177,7 +2769,6 @@ mod tests {
         assert!(mid_win.is_row_visible(mid_win.row_rect(2)));
         assert!(!mid_win.is_row_visible(mid_win.row_rect(7)));
 
-        // 3. 越界滚动偏移自动钳制至 [0.0, max_scroll]。
         let neg_win = FixedRowVirtualWindow::new(list_vp, 32.0, 100, -120.0);
         assert!(neg_win.scroll_y.abs() < 0.01);
         assert_eq!(neg_win.first_visible, 0);
@@ -3186,7 +2777,6 @@ mod tests {
         assert!((over_win.scroll_y - 3040.0).abs() < 0.01);
         assert_eq!(over_win.visible_range(), 95..100);
 
-        // 4. 注册瞬态滚动区（ADR-0062）并验证视口裁剪仅绑定新发射的 CLIP_NONE 图元。
         let mut out = crate::WidgetOutput::default();
         mid_win.register_ephemeral_scroll(0x5555, &mut out);
         assert_eq!(out.scroll_areas.len(), 1);
@@ -3265,7 +2855,6 @@ mod tests {
             Placement::BottomStart,
             8.0,
         );
-        // 下方可用 600 - 8 - (232 + 4) = 356，上方可用 (200 - 4) - 8 = 188，应选下方按 356 展开。
         assert_eq!(placed.chosen_placement, Placement::BottomStart);
         assert!((placed.rect.height() - 356.0).abs() < 1e-3);
         assert!((placed.rect.origin.y - (anchor.max().y + POPUP_GAP)).abs() < 1e-3);
@@ -3285,7 +2874,6 @@ mod tests {
             Placement::BottomStart,
             8.0,
         );
-        // safe 高度 = 180 - 16 = 164；上下均 < 120，应按 safe.height() 展开并严格落在安全区内。
         assert!((placed.rect.height() - 164.0).abs() < 1e-3);
         assert!(placed.rect.origin.y >= 8.0 - 1e-3);
         assert!(placed.rect.max().y <= viewport.max().y - 8.0 + 1e-3);
@@ -3327,7 +2915,6 @@ mod tests {
     fn adaptive_popup_horizontal_flips_to_opposite_side_for_full_width_when_preferred_lacks_space()
     {
         let viewport = Rect::new(0.0, 0.0, 1280.0, 800.0);
-        // 锚点靠近右缘，RightStart 右侧不足 320，左侧充裕，应翻转至 LeftStart 全宽展开。
         let anchor_near_right = Rect::new(1140.0, 140.0, 40.0, 32.0);
         let placed = place_adaptive_popup(
             anchor_near_right,
@@ -3342,7 +2929,6 @@ mod tests {
         assert!((placed.rect.max().x - (anchor_near_right.origin.x - POPUP_GAP)).abs() < 1e-3);
         assert!((placed.arrow_tip.x - placed.rect.max().x).abs() < 1e-3);
 
-        // 锚点靠近左缘，LeftEnd 左侧不足 320，右侧充裕，应翻转至 RightEnd 全宽展开。
         let anchor_near_left = Rect::new(80.0, 500.0, 40.0, 32.0);
         let placed_flip_right = place_adaptive_popup(
             anchor_near_left,
@@ -3362,8 +2948,6 @@ mod tests {
 
     #[test]
     fn adaptive_popup_horizontal_picks_larger_side_shrinks_and_clamps_secondary_axis() {
-        // 安全区 x: [8, 592], y: [8, 292]（高 284）。
-        // 锚点 x: [180, 220] -> 左侧可用 (180 - 4) - 8 = 168，右侧可用 592 - (220 + 4) = 368。
         let viewport = Rect::new(0.0, 0.0, 600.0, 300.0);
         let anchor = Rect::new(180.0, 240.0, 40.0, 32.0);
         let placed = place_adaptive_popup(
@@ -3374,20 +2958,16 @@ mod tests {
             Placement::LeftStart,
             8.0,
         );
-        // 两侧均不足 500，右侧 368 > 左侧 168 且 >= min_w(140)，应翻到右侧按 368 收缩贴边。
         assert_eq!(placed.chosen_placement, Placement::RightStart);
         assert!((placed.rect.width() - 368.0).abs() < 1e-3);
         assert!((placed.rect.origin.x - (anchor.max().x + POPUP_GAP)).abs() < 1e-3);
         assert!((placed.rect.max().x - (viewport.max().x - 8.0)).abs() < 1e-3);
-        // 次轴高度受安全区高度 284 钳制且 y 落在安全区内。
         assert!((placed.rect.height() - 284.0).abs() < 1e-3);
         assert!((placed.rect.origin.y - 8.0).abs() < 1e-3);
         assert!((placed.rect.max().y - 292.0).abs() < 1e-3);
-        // 箭头落点在最终矩形左边缘，y 对齐锚点中心并钳制在矩形内。
         assert!((placed.arrow_tip.x - placed.rect.origin.x).abs() < 1e-3);
         assert!((placed.arrow_tip.y - anchor.center().y).abs() < 1e-3);
 
-        // 左右可用空间完全相等时（锚点水平居中），应优先保留首选侧。
         let sym_anchor = Rect::new(280.0, 120.0, 40.0, 32.0);
         let tie_left = place_adaptive_popup(
             sym_anchor,
@@ -3416,7 +2996,6 @@ mod tests {
 
     #[test]
     fn adaptive_popup_horizontal_uses_safe_viewport_width_when_both_sides_narrower_than_min() {
-        // 安全区 x: [8, 252]（宽 244），锚点 x: [110, 142] -> 左侧 98、右侧 106，均 < min_w(140)。
         let viewport = Rect::new(0.0, 0.0, 260.0, 400.0);
         let anchor = Rect::new(110.0, 120.0, 32.0, 32.0);
         let placed = place_adaptive_popup(
@@ -3427,7 +3006,6 @@ mod tests {
             Placement::LeftStart,
             8.0,
         );
-        // 应按 safe.width().min(natural_w) = 244 展开并钳制于安全区内（允许覆盖锚点）。
         assert_eq!(placed.chosen_placement, Placement::RightStart);
         assert!((placed.rect.width() - 244.0).abs() < 1e-3);
         assert!((placed.rect.origin.x - 8.0).abs() < 1e-3);
@@ -3438,15 +3016,13 @@ mod tests {
 
     #[test]
     fn anchored_flyout_frame_narrow_width_clamps_inner_rect_to_zero_without_overflow() {
-        let style = AnchoredFlyoutStyle::default(); // Compact: 四周 4.0dp
-        // 窄外框（宽 32px，双侧 padding 8px）：inner_rect 宽度应为 24px，高度 16px。
+        let style = AnchoredFlyoutStyle::default();
         let narrow = AnchoredFlyoutFrame::from_rect(Rect::new(10.0, 20.0, 32.0, 24.0), style);
         assert!((narrow.inner_rect.width() - 24.0).abs() < 1e-3);
         assert!((narrow.inner_rect.height() - 16.0).abs() < 1e-3);
         assert!(narrow.inner_rect.max().x <= narrow.popup_rect().max().x + 1e-3);
         assert!(narrow.inner_rect.max().y <= narrow.popup_rect().max().y + 1e-3);
 
-        // 极窄外框（宽 6px < 双侧 padding 8px）：inner_rect 宽度对称归零，不越出外框边界。
         let ultra_narrow = AnchoredFlyoutFrame::from_rect(Rect::new(10.0, 20.0, 6.0, 6.0), style);
         assert!((ultra_narrow.inner_rect.width() - 0.0).abs() < 1e-3);
         assert!((ultra_narrow.inner_rect.height() - 0.0).abs() < 1e-3);
@@ -3455,7 +3031,6 @@ mod tests {
         assert!(ultra_narrow.inner_rect.origin.y >= ultra_narrow.popup_rect().origin.y - 1e-3);
         assert!(ultra_narrow.inner_rect.max().y <= ultra_narrow.popup_rect().max().y + 1e-3);
 
-        // Comfortable 档（左 16 / 右 14 / 上下 12）在极端窄宽外框下按比例钳制，仍严格包含于 popup_rect 内。
         let comfortable =
             AnchoredFlyoutStyle::default().with_padding_preset(OverlayPaddingPreset::Comfortable);
         let sub_padding =
@@ -3473,7 +3048,6 @@ mod tests {
     #[test]
     fn overlay_stack_parent_overlay_strictly_orders_child_above_parent() {
         let mut stack = OverlayStack::new();
-        // 即便子浮层先于父浮层入栈，绑定 parent_overlay 后其排序键也必须严格大于父浮层。
         stack.push(
             OverlayEntry::popover(20, OverlayAnchor::Mounted(MountedKey::from_raw(1)), Rect::new(200.0, 100.0, 120.0, 80.0))
                 .with_parent_overlay(10),
@@ -3502,7 +3076,6 @@ mod tests {
         stack.push(OverlayEntry::popover(1, OverlayAnchor::Mounted(MountedKey::from_raw(100)), layer1));
         stack.push(OverlayEntry::popover(2, OverlayAnchor::Mounted(MountedKey::from_raw(1)), layer2).with_parent_overlay(1));
 
-        // 1. 点击 Layer 2 内部：两层均不关闭。
         assert!(
             stack
                 .close_outside_cascade(Vec2::new(300.0, 150.0))
@@ -3511,12 +3084,10 @@ mod tests {
         assert!(stack.contains(1));
         assert!(stack.contains(2));
 
-        // 2. 点击 Layer 1 内部（但在 Layer 2 外部）：只关闭 Layer 2，保留 Layer 1。
         assert_eq!(stack.close_outside_cascade(Vec2::new(50.0, 50.0)), vec![2]);
         assert!(stack.contains(1));
         assert!(!stack.contains(2));
 
-        // 3. 重新推入 Layer 2 与顶层 Tooltip，点击完全外部：三层一次性级联关闭。
         stack.push(OverlayEntry::popover(2, OverlayAnchor::Mounted(MountedKey::from_raw(1)), layer2).with_parent_overlay(1));
         stack.push(OverlayEntry::tooltip(
             3,
@@ -3529,7 +3100,6 @@ mod tests {
         );
         assert!(stack.is_empty());
 
-        // 4. 存在 Modal 底座时，外部点击级联至 Modal 即止，不关闭 Modal。
         stack.push(OverlayEntry::modal(10, layer1, ScopeId::from_raw(10)));
         stack.push(OverlayEntry::popover(11, OverlayAnchor::Mounted(MountedKey::from_raw(101)), layer2).with_parent_overlay(10));
         assert_eq!(
@@ -3543,29 +3113,25 @@ mod tests {
     #[test]
     fn nested_hover_popover_state_keeps_open_across_bridge_gap_and_closes_after_grace() {
         let trigger = Rect::new(260.0, 220.0, 28.0, 28.0);
-        let popover = Rect::new(120.0, 116.0, 168.0, 100.0); // 与 trigger 存在 4px 垂直间隙 (216..220)
+        let popover = Rect::new(120.0, 116.0, 168.0, 100.0);
 
         let mut hover = NestedHoverPopoverState::new();
         hover.set_geometry(trigger, popover);
 
-        // 1. 悬停触发图标：立即展开。
         assert!(hover.update_pointer(trigger.center(), 1000));
         assert!(hover.open);
         assert!(hover.hover_on_trigger);
 
-        // 2. 穿过 4px 垂直间隙（安全桥接区）：保持展开且不启动关闭计时。
         let gap_point = Vec2::new(trigger.center().x, 218.0);
         assert!(hover.contains_point(gap_point));
         assert!(!hover.update_pointer(gap_point, 1016));
         assert!(hover.open);
         assert_eq!(hover.close_deadline_ms, None);
 
-        // 3. 移入二级弹层：保持展开。
         assert!(!hover.update_pointer(popover.center(), 1032));
         assert!(hover.open);
         assert!(hover.hover_on_popover);
 
-        // 4. 移出两者安全区：宽限期内保持打开，到期后通过 tick 自动关闭。
         let outside = Vec2::new(10.0, 10.0);
         assert!(!hover.update_pointer(outside, 1100));
         assert!(hover.open);
@@ -3597,7 +3163,6 @@ mod tests {
     {
         let click_point = Vec2::new(60.0, 60.0);
 
-        // 1. WindowOverlay + Tooltip：仅关闭 Tooltip，不消费外部点击且保留 WindowOverlay。
         let mut stack = OverlayStack::new();
         stack.push(OverlayEntry::window_overlay(
             1,
@@ -3617,7 +3182,6 @@ mod tests {
         assert!(stack.contains(1));
         assert!(!stack.contains(2));
 
-        // 2. Modal + Tooltip：仅关闭 Tooltip，不误读 Modal 的非透传策略，保留 Modal。
         let mut modal_stack = OverlayStack::new();
         modal_stack.push(OverlayEntry::modal(
             10,
@@ -3638,7 +3202,6 @@ mod tests {
         assert!(modal_stack.contains(10));
         assert!(!modal_stack.contains(11));
 
-        // 3. 默认非透传 Popover + Tooltip：外部点击同时关闭两者，并消费点击防止误触底层。
         let mut popover_stack = OverlayStack::new();
         popover_stack.push(OverlayEntry::popover(
             20,
@@ -3658,7 +3221,6 @@ mod tests {
         assert!(actual.consumes_outside_pointer);
         assert!(popover_stack.is_empty());
 
-        // 4. 显式透传 Popover + Tooltip：外部点击关闭两者，但不消费点击。
         let mut passthrough_stack = OverlayStack::new();
         passthrough_stack.push(
             OverlayEntry::popover(30, OverlayAnchor::Mounted(MountedKey::from_raw(300)), Rect::new(300.0, 200.0, 180.0, 120.0))
@@ -3678,8 +3240,6 @@ mod tests {
         assert!(passthrough_stack.is_empty());
     }
 
-    /// 针对指定浮层原语名称与 [`crate::surface_chrome::SurfaceContext`] 采集场景，
-    /// 便于在所有 11 个核心浮层原语上统一验证四档风格、降级与覆写契约。
     fn collect_overlay_case(
         kind: &str,
         ctx: crate::surface_chrome::SurfaceContext,
@@ -3879,7 +3439,6 @@ mod tests {
 
         for kind in ALL_OVERLAY_CASES {
             let is_dialog = matches!(kind, "alert_dialog" | "modal");
-            // 1. Acrylic：普通浮层产出 Transient 毛玻璃背板，Modal/AlertDialog 保持 0 模糊实底。
             let acrylic = collect_overlay_case(
                 kind,
                 crate::surface_chrome::SurfaceContext {
@@ -3919,7 +3478,6 @@ mod tests {
                 );
             }
 
-            // 2. Solid：0 毛玻璃请求，全不透明 ACRYLIC_FALLBACK + FLYOUT_STROKE。
             let solid = collect_overlay_case(
                 kind,
                 crate::surface_chrome::SurfaceContext {
@@ -3943,7 +3501,6 @@ mod tests {
                 "{kind}: Solid must emit opaque ACRYLIC_FALLBACK fill"
             );
 
-            // 3. Translucent：0 毛玻璃请求，半透明薄纱 ACRYLIC_FALLBACK（0.70..0.95）。
             let translucent = collect_overlay_case(
                 kind,
                 crate::surface_chrome::SurfaceContext {
@@ -3978,7 +3535,6 @@ mod tests {
                 );
             }
 
-            // 4. Flat：0 毛玻璃请求，全不透明实色 + CARD_BORDER + 0 阴影图元。
             let flat = collect_overlay_case(
                 kind,
                 crate::surface_chrome::SurfaceContext {
@@ -4074,7 +3630,6 @@ mod tests {
         };
 
         for kind in ALL_OVERLAY_CASES {
-            // 1. 显式锁定 Solid：即使全局 Acrylic 也必须抑制毛玻璃请求并保持全不透明。
             let locked_solid = collect_overlay_case(
                 kind,
                 acrylic_ctx,
@@ -4092,7 +3647,6 @@ mod tests {
                 "{kind}: SurfaceOverride::Style(Solid) must emit opaque ACRYLIC_FALLBACK"
             );
 
-            // 2. 显式锁定 Translucent：必须抑制模糊请求并按半透明回退底板发射。
             let locked_translucent = collect_overlay_case(
                 kind,
                 acrylic_ctx,
@@ -4122,7 +3676,6 @@ mod tests {
                 );
             }
 
-            // 3. 高对比度下即使显式锁定 Acrylic 也必须强制降级为不透明纯色且无模糊请求。
             let locked_hc = collect_overlay_case(
                 kind,
                 hc_ctx,
@@ -4155,7 +3708,6 @@ mod tests {
         assert_eq!(entry.lifecycle_anchor, None);
         assert_eq!(entry.exclusive_group, Some(group));
 
-        // 仅生命周期锚点参与 prune_anchors 裁剪：解耦后几何锚点消失也不会误裁浮层。
         let mut stack = OverlayStack::new();
         stack.push(entry);
         stack.push(OverlayEntry::popover(101, OverlayAnchor::Mounted(MountedKey::from_raw(10)), bounds));
@@ -4240,15 +3792,12 @@ mod tests {
         stack.push(OverlayEntry::popover(101, OverlayAnchor::Mounted(MountedKey::from_raw(10)), popover_rect));
         stack.push(OverlayEntry::hover_preview(202, 20, preview_rect));
 
-        // 点击两张浮层外部：HoverPreview 必须透明跳过（不置 hit_barrier、不写 closed_nodes），
-        // 且下层 Popover 正常被轻关闭。
         let outside = Vec2::new(600.0, 400.0);
         let preview = stack.peek_outside_cascade(outside);
         assert_eq!(preview.closed_nodes, vec![101]);
         assert!(preview.closed_non_tooltip);
         assert!(!preview.closed_nodes.contains(&202));
 
-        // 即使点击落在 HoverPreview 内部（但仍在 Popover 外部），HoverPreview 也透明跳过，不截断 Popover 轻关闭。
         let inside_preview = Vec2::new(340.0, 100.0);
         let preview_inside = stack.peek_outside_cascade(inside_preview);
         assert_eq!(preview_inside.closed_nodes, vec![101]);
@@ -4265,8 +3814,6 @@ mod tests {
         let toast_rect = Rect::new(420.0, 220.0, 240.0, 56.0);
         let blank_outside = Vec2::new(760.0, 420.0);
 
-        // 1. Popover/Menu 低于后挂载的 FloatingChrome / WindowOverlay / Toast：
-        //    点击外部空白处时，三类非轻退常驻层均透明跳过，下层 Popover 与 Menu 全部轻退。
         let mut stack = OverlayStack::new();
         stack.push(OverlayEntry::popover(
             1,
@@ -4278,7 +3825,6 @@ mod tests {
         stack.push(OverlayEntry::window_overlay(4, win_overlay_rect));
         stack.push(OverlayEntry::toast(5, toast_rect));
 
-        // top_light_dismiss 跳过栈顶非轻退层，准确返回最顶层 Menu。
         assert_eq!(stack.top_light_dismiss().map(|e| e.node), Some(2));
 
         let preview = stack.peek_outside_cascade(blank_outside);
@@ -4286,7 +3832,6 @@ mod tests {
         assert!(preview.closed_non_tooltip);
         assert!(preview.consumes_outside_pointer);
 
-        // close_outside 同样跳过栈顶非轻退常驻层，关闭最顶层 Menu。
         let mut single_stack = stack.clone();
         assert_eq!(single_stack.close_outside(blank_outside), Some(2));
         assert!(!single_stack.contains(2));
@@ -4295,7 +3840,6 @@ mod tests {
         assert!(single_stack.contains(4));
         assert!(single_stack.contains(5));
 
-        // 2. 点击命中 FloatingChrome 或 WindowOverlay 自身区域时，允许下层 Popover/Menu 正常轻退。
         let inside_chrome = chrome_rect.center();
         let chrome_preview = stack.peek_outside_cascade(inside_chrome);
         assert_eq!(chrome_preview.closed_nodes, vec![2, 1]);
@@ -4306,7 +3850,6 @@ mod tests {
         assert_eq!(win_preview.closed_nodes, vec![2, 1]);
         assert!(win_preview.closed_non_tooltip);
 
-        // 3. 点击命中 Toast 自身区域时，维持 ADR-0150 交互保护契约，阻断下层 Popover/Menu 轻退。
         let inside_toast = toast_rect.center();
         let toast_preview = stack.peek_outside_cascade(inside_toast);
         assert!(toast_preview.closed_nodes.is_empty());
@@ -4314,7 +3857,6 @@ mod tests {
         let mut toast_single = stack.clone();
         assert_eq!(toast_single.close_outside(inside_toast), None);
 
-        // 真正执行级联关闭（点击 FloatingChrome 自身）：仅关下层 Menu/Popover，保留三类常驻层。
         let actual = stack.close_outside_cascade_result(inside_chrome);
         assert_eq!(actual.closed_nodes, vec![2, 1]);
         assert!(!stack.contains(1));
@@ -4323,7 +3865,6 @@ mod tests {
         assert!(stack.contains(4));
         assert!(stack.contains(5));
 
-        // 4. Modal 仍作为全屏屏障无条件阻断下层轻退（含点击 Modal 外部与内部）。
         let mut modal_stack = OverlayStack::new();
         modal_stack.push(OverlayEntry::popover(
             11,
@@ -4346,7 +3887,6 @@ mod tests {
         assert!(modal_stack.contains(11));
         assert!(modal_stack.contains(12));
 
-        // 5. 统一真值源校验：occludes_lower_dismiss_targets 与 is_non_blocking 严格互补。
         for kind in [
             OverlayKind::FloatingChrome,
             OverlayKind::WindowOverlay,
@@ -4425,7 +3965,6 @@ mod tests {
         let vp = viewport();
         let anchor = Rect::new(120.0, 120.0, 120.0, 32.0);
 
-        // 1. Tooltip (8dp): ToolTip
         let tip = crate::tooltip::TooltipDesc::labeled(anchor, vp, "Hint");
         let (tip_out, _) = crate::tooltip::emit_tooltip(1, 0, &tip, crate::ControlState::default());
         assert_eq!(
@@ -4433,7 +3972,6 @@ mod tests {
             OverlayElevationTier::Tooltip.shadow_radius()
         );
 
-        // 2. Menu (18dp): MenuFlyout / ContextMenu / Select / ComboBox / CommandBarFlyout / Notice
         let menu_desc = crate::menu::MenuDesc::context_menu(
             Rect::new(40.0, 40.0, 180.0, 80.0),
             vec![crate::menu::MenuItem::action("Open")],
@@ -4481,7 +4019,6 @@ mod tests {
             OverlayElevationTier::Menu.shadow_radius()
         );
 
-        // 3. Island (20dp): CanvasToolbar / TaskHud / ScaleOsd / DragFeedbackHud
         let task_desc =
             crate::task_hud::TaskHudDesc::new(Rect::new(20.0, 20.0, 280.0, 72.0), Vec::new());
         let task_out =
@@ -4504,7 +4041,6 @@ mod tests {
             OverlayElevationTier::Island.shadow_radius()
         );
 
-        // 4. Flyout (24dp): Popover / Popconfirm / TeachingTip / Tour / CommandPalette / AnchoredFlyout
         let pop_desc = crate::popover::PopoverDesc::new(anchor, vp, Vec2::new(200.0, 100.0));
         let pop_out = crate::popover::emit_popover(7, 1, &pop_desc, crate::ControlState::default());
         assert_eq!(
@@ -4561,7 +4097,6 @@ mod tests {
             OverlayElevationTier::Flyout.shadow_radius()
         );
 
-        // 5. Modal (40dp): Modal / AlertDialog (Dialog 实底) & Drawer (Overlay 亚克力)
         let modal_out = crate::modal::emit_modal(
             11,
             vp,

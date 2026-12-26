@@ -1,5 +1,3 @@
-//! 设置视图自定义交互组件与浮层渲染辅助（搜索下拉浮层、色块选择器与禁用态包装器）。
-
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_app::prompt_decisions::PromptSuppressionScope;
@@ -24,7 +22,6 @@ use unbound_widgets::{
     emit_input_dropdown_with_shaper, emit_radio_buttons_with_shaper,
 };
 
-/// 包装 `ColorPickerButtonDesc` 的轻量设置页拾色按钮组件，点击展开/收起拾色面板。
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct ColorPickerButtonWidget {
     hex: String,
@@ -167,7 +164,6 @@ impl UiWidget for HexColorSwatchWidget {
             1.0,
         )];
 
-        // 1. 色块本体（直接 RGBA8 纯色圆角矩形）。
         let mut body = instance(
             rect,
             [radius; 4],
@@ -188,7 +184,6 @@ impl UiWidget for HexColorSwatchWidget {
         body.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, 1.0);
         primitives.push(body);
 
-        // 2. 悬停描边。
         let hover_opacity = if control.phase == PointerPhase::Hovered && !control.disabled {
             1.0
         } else {
@@ -206,7 +201,6 @@ impl UiWidget for HexColorSwatchWidget {
         hover.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, hover_opacity);
         primitives.push(hover);
 
-        // 3. 选中态强调色外环。
         let ring = rect.inflate(2.5);
         let mut selection = outlined(
             ring,
@@ -256,7 +250,6 @@ pub(super) fn monotonic_now_ms() -> u64 {
     u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-/// 包装共享 [`InputDropdownDesc`] 为零占位的锚定浮层 [`UiWidget`]，承载设置全局搜索联想。
 #[derive(Clone, Debug)]
 pub(super) struct SettingsSearchDropdownWidget {
     desc: InputDropdownDesc,
@@ -411,8 +404,6 @@ impl<W: UiWidget> UiWidget for DisabledAwareWidget<W> {
             .inner
             .emit_laid_out(node, rect, effective, state, text_ctx);
         if effective.disabled {
-            // 保留默认光标只读悬停热区，确保挂载在禁用控件上的托管 Tooltip 可由指针悬停稳定触发，
-            // 同时保持不可聚焦且禁止可点击交互。
             if out.hit.is_none() {
                 let z = out
                     .primitives
@@ -432,7 +423,6 @@ impl<W: UiWidget> UiWidget for DisabledAwareWidget<W> {
     }
 }
 
-/// 包装 [`RadioButtonsDesc`] 为标准 [`UiWidget`]，用于 `StandardModal` 内嵌互斥单选策略组（G2 `ui-gap-02` 降级）。
 #[derive(Clone, Debug, PartialEq)]
 struct RadioButtonsWidget {
     header: String,
@@ -510,12 +500,6 @@ const fn storage_migration_index_to_strategy(index: usize) -> StorageMigrationSt
     }
 }
 
-/// 渲染设置视图内置标准浮层弹窗（未知字段双语义提示、本页/全部重置、MCP 高危确认、
-/// 已记忆决策清空确认、离开守卫三钮弹窗、更新下载取消确认、快捷键 JSON 导入与存储迁移策略弹窗）。
-///
-/// 全部 [`StandardAlertDialog`] 弹窗采用不透明表面、`show_severity_badge(false)`、
-/// 本地化文案与默认焦点落在安全/取消项；需要 `RadioButtons` 或 3 按钮底栏的弹窗按
-/// `ledger.md` 规范降级使用 [`StandardModal`]。
 pub fn render_overlays(
     view: &mut ViewBuilder<'_>,
     store: &SettingsStore,
@@ -524,7 +508,6 @@ pub fn render_overlays(
 ) {
     let strings = config.resolved_strings();
 
-    // G2 BG-04：未知字段弹窗双语义——Cancel/Esc 仅本会话延后提醒，Confirm 才永久抑制。
     if store.unknown_fields().should_warn_first_time() && !view_state.unknown_fields_acknowledged {
         let paths = store.unknown_fields().paths();
         let count = paths.len();
@@ -590,7 +573,6 @@ pub fn render_overlays(
         return;
     }
 
-    // G2 BG-08：全部重置拆分独立 Dialog Key 并启用 `.destructive()` 语义。
     if view_state.is_reset_all_confirm_open() {
         view.unscoped(|ui| {
             ui.bind_action(SETTINGS_RESET_ALL_CANCEL_KEY, SettingsEvent::ModalClosed);
@@ -664,7 +646,6 @@ pub fn render_overlays(
         return;
     }
 
-    // G2 BG-03：MCP 管理员能力高危确认弹窗（默认聚焦取消、禁用 Enter 误确认）。
     if view_state.is_mcp_admin_confirm_open() {
         view.unscoped(|ui| {
             ui.bind_action(SETTINGS_MCP_ADMIN_CANCEL_KEY, SettingsEvent::ModalClosed);
@@ -687,7 +668,6 @@ pub fn render_overlays(
         return;
     }
 
-    // G2 BG-05：已记忆决策「全部清除」破坏性二次确认弹窗。
     if view_state.is_prompt_clear_all_confirm_open() {
         view.unscoped(|ui| {
             ui.bind_action(
@@ -721,7 +701,6 @@ pub fn render_overlays(
         return;
     }
 
-    // G2 BG-16：脏草稿离开守卫三钮弹窗（StandardModal：留在当前页 / 放弃并离开 / 保存并离开）。
     if view_state.is_leave_guard_open() {
         view.unscoped(|ui| {
             ui.bind_action(
@@ -766,7 +745,6 @@ pub fn render_overlays(
         return;
     }
 
-    // G2 BG-12：更新下载取消二次确认弹窗（默认聚焦继续下载）。
     if view_state.is_update_cancel_confirm_open() {
         view.unscoped(|ui| {
             ui.bind_action(SETTINGS_UPDATE_CANCEL_KEEP_KEY, SettingsEvent::ModalClosed);
@@ -862,7 +840,6 @@ pub fn render_overlays(
         return;
     }
 
-    // G1 BG-02：快捷键 JSON 导入标准模态框（输入框 + 解析失败行内报错 + 取消/导入）。
     if view_state.is_shortcuts_import_modal_open() {
         let json_payload = view_state.shortcuts_import_json_input.clone();
         let error_text = view_state.shortcuts_import_error.clone();
@@ -913,7 +890,6 @@ pub fn render_overlays(
         return;
     }
 
-    // G2 BG-02（ui-gap-02 降级）：StandardAlertDialog 缺原生 RadioButtons 槽，改用 StandardModal + RadioButtonsWidget。
     if view_state.is_storage_migration_confirm_open()
         && let Some(conflict) = view_state.pending_storage_migration.as_ref()
     {
@@ -1023,15 +999,6 @@ pub fn render_overlays(
     }
 }
 
-/// 构建破坏性重置与清理目标的标准化不透明确认弹窗（`StandardAlertDialog`）。
-///
-/// 安全护栏：
-/// - 固定 `.destructive()` 与 `.initial_focus(AlertFocus::Cancel)`（默认焦点落在取消按钮）；
-/// - 隐藏彩色圆标 `.show_severity_badge(false)`；
-/// - 列出待清理的具体目标清单（按当前 `locale` 解析强类型 [`unbound_i18n::LocalizedText`] 与风险等级展示名）；
-/// - 若包含 `requires_irreversible_ack` 高危目标，要求勾选「我已知晓此操作无法撤销」复选框解锁确认按钮
-///   （注意：`StandardAlertDialog::suppression_scope(NeverSuppress)` 会清空底部勾选槽位，因此仅在无不可恢复
-///   勾选框时显式设置 `NeverSuppress`；重置确认弹窗本身绝不写入抑制决策存储）。
 #[must_use]
 pub fn build_reset_targets_confirm_dialog(
     view_state: &SettingsViewState,

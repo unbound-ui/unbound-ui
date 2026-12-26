@@ -1,57 +1,27 @@
-//! showcase 的命令行解析。
-//!
-//! 历史上这些入口散落在 `main.rs` 的 `args.iter().any(...)` 探测里，同一个程序既是
-//! 展厅又是截图器还是差分器。这里把它们收成四个显式动词：
-//!
-//! ```text
-//! showcase [gallery] [--page <name>] [--demo <multi-window|workbench|docking|window-chrome>]
-//! showcase parity-diff [--reference <dir>] [--out <dir>] [--refresh] [--only-failed]
-//!                      [--control <a,b>] [--state <a,b>] [--theme <a,b>] [--backdrop <a,b>]
-//! showcase shot [<png>] [--dark] [--zoom <125|150|200>] [--width <n>] [--height <n>] [--hud] [--page <name>]
-//! showcase backdrop-compare [--name <n>] [--out <dir>] [--material <kind>] [--width <n>] [--height <n>] [--x <n>] [--y <n>]
-//! ```
-//!
-//! 旧旗标（`--parity-run` / `--shot` / `--backdrop-compare`）保留一版兼容，
-//! 便于已有脚本与文档平滑迁移；新脚本应使用动词形式。
-
 use crate::png_diff::ParityFilter;
 
-/// 一次进程启动要做的唯一一件事。
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
-    /// 打开交互式展厅（默认动作）。
     Gallery(GalleryOptions),
-    /// 跑 WinUI 3 参考图的本框架侧离屏差分。
     ParityDiff(ParityDiffOptions),
-    /// 离屏渲染整页展厅并写 PNG。
     Shot(ShotOptions),
-    /// 原生后景与自绘后景的并排对照。
     BackdropCompare(BackdropCompareOptions),
 }
 
-/// 交互式展厅的启动参数。
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct GalleryOptions {
-    /// 启动后直接停留的页面（如 `ParityReport`、`Icons`）。
     pub page: Option<String>,
-    /// 启动后自动滚动定位的页内专题区块（如 `icon-motion`）。
     pub section: Option<String>,
-    /// 直接以独立旗舰演示窗口模式启动（`multi-window` / `workbench` / `docking` / `window-chrome` / `icon-motion-qa`）。
     pub demo: Option<String>,
-    /// 安装产物设置页隔离预览预设（`unavailable` / `per-user` / `win-per-machine` / `win-per-machine-uac-cancel` / `linux-per-machine` / `unknown-ext`）。
     pub install_artifacts_preview: Option<String>,
-    /// 启动主题覆盖（`light` / `dark` / `system` / `high-contrast`，供双主题实况采图使用）。
     pub theme: Option<String>,
 }
 
-/// 差分参数：路径、缓存开关与用例筛选。
 #[derive(Debug, PartialEq, Eq)]
 pub struct ParityDiffOptions {
     pub reference: String,
     pub out: String,
-    /// 是否复用源码指纹缓存；`--refresh` 置假。
     pub allow_cache: bool,
-    /// 只跑上一份报告里未通过的用例。
     pub only_failed: bool,
     pub filter: ParityFilter,
 }
@@ -68,19 +38,16 @@ impl Default for ParityDiffOptions {
     }
 }
 
-/// 离屏截图参数。
 #[derive(Debug, PartialEq, Eq)]
 pub struct ShotOptions {
     pub path: Option<String>,
     pub dark: bool,
     pub high_contrast: bool,
-    /// 缩放档位索引（`ZOOM_STEPS` 的下标）。
     pub zoom_step: usize,
     pub width: u32,
     pub height: u32,
     pub show_hud: bool,
     pub page: Option<String>,
-    /// 安装产物设置页隔离预览预设（供视觉交付离屏采集使用）。
     pub install_artifacts_preview: Option<String>,
 }
 
@@ -100,7 +67,6 @@ impl Default for ShotOptions {
     }
 }
 
-/// 后景对照参数。
 #[derive(Debug, PartialEq, Eq)]
 pub struct BackdropCompareOptions {
     pub name: String,
@@ -126,11 +92,9 @@ impl Default for BackdropCompareOptions {
 
 const USAGE: &str = "usage: showcase [gallery|parity-diff|shot|backdrop-compare] [options]";
 
-/// 解析 `std::env::args()`（含 argv[0]）。
 pub fn parse(args: &[String]) -> Result<Command, String> {
     let args = args.get(1..).unwrap_or_default();
 
-    // 旧旗标兼容：历史上用 `--parity-run` / `--shot` / `--backdrop-compare` 选模式。
     if args.iter().any(|arg| arg == "--parity-run") {
         return Ok(Command::ParityDiff(parse_parity_diff(args)?));
     }
@@ -151,10 +115,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         "parity-diff" => Ok(Command::ParityDiff(parse_parity_diff(rest)?)),
         "shot" => Ok(Command::Shot(parse_shot(rest)?)),
         "backdrop-compare" => Ok(Command::BackdropCompare(parse_backdrop_compare(rest)?)),
-        other if other.starts_with("--") => {
-            // 无动词、只有旗标：按展厅处理，保持 `showcase --page X` 可用。
-            Ok(Command::Gallery(parse_gallery(args)?))
-        }
+        other if other.starts_with("--") => Ok(Command::Gallery(parse_gallery(args)?)),
         other => Err(format!("unknown command `{other}`\n{USAGE}")),
     }
 }
@@ -230,7 +191,6 @@ fn parse_shot(args: &[String]) -> Result<ShotOptions, String> {
     while index < args.len() {
         match args[index].as_str() {
             "--shot" => {
-                // 旧语法：`--shot <path>`；新语法用位置参数。
                 if let Some(value) = args.get(index + 1).filter(|value| !value.starts_with("--")) {
                     options.path = Some(value.clone());
                     index += 1;

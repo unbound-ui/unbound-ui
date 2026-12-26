@@ -1,9 +1,4 @@
-//! 展厅目录：分类、页面与示例定义。
-//! lang-allow: bilingual page metadata; Chinese is the zh-CN half
-//!
-//! 页面即数据。外壳只知道如何布局页面、渲染卡片和路由目标；
-//! 所有标题、旋钮和代码片段均来自下表。
-//!
+// lang-allow: bilingual page metadata; Chinese is the zh-CN half
 
 pub mod backdrop;
 pub mod canvas;
@@ -38,7 +33,6 @@ pub use components::{
 };
 pub use systems::SubsystemId;
 
-/// 导航分类。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CategoryId {
     Home,
@@ -53,11 +47,6 @@ pub enum CategoryId {
 }
 
 impl CategoryId {
-    /// 导航树中渲染的全部非 Home 分类。
-    ///
-    /// 包含 `Design`、`Basic`、`Layout`、`Collections`、`Canvas`、`Motion`、`System` 与 `Components`；
-    /// `Settings` 与 `Telemetry` 已移至侧边栏固定页脚独占渲染，由下方编译期 `const` 断言强制保证
-    /// `PageId::ALL` 中的每一个页面都恰好出现在分类树或固定页脚之一中。
     pub const ALL: [CategoryId; 8] = [
         CategoryId::Design,
         CategoryId::Basic,
@@ -85,7 +74,6 @@ impl CategoryId {
         }
     }
 
-    /// 按当前激活语言返回分类显示名称。
     #[must_use]
     #[deny(unreachable_patterns)]
     pub const fn localized_label(self, locale: Locale) -> &'static str {
@@ -143,20 +131,14 @@ impl CategoryId {
     }
 }
 
-/// 展台页面顶层布局模板（ADR 0036）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum PageTemplate {
-    /// 首页落地页：无 `ExampleCard` 外框、无旋钮与代码折叠条。
     Landing,
-    /// 分类索引页 / 全部控件总览页：顶部筛选条 + 响应式控件卡片网格。
     CategoryHub,
-    /// 主从式像素对照检视台（Parity Inspector）。
     Inspector,
-    /// 交互工坊与单控件详情页：保留 `ExampleCard` 舞台、属性面板与代码区。
     Workshop,
 }
 
-/// 返回功能分类的本地化显示名。
 #[must_use]
 pub const fn category_localized_label(
     cat: unbound_widgets::ControlCategory,
@@ -179,7 +161,6 @@ pub const fn category_localized_label(
     }
 }
 
-/// 返回功能分类的一句话本地化摘要。
 #[must_use]
 pub const fn category_localized_summary(
     cat: unbound_widgets::ControlCategory,
@@ -218,7 +199,6 @@ pub const fn category_localized_summary(
     }
 }
 
-/// 返回控件来源层级的简短徽章文本。
 #[must_use]
 pub const fn control_class_badge(class: unbound_widgets::ControlClass) -> &'static str {
     match class {
@@ -228,13 +208,11 @@ pub const fn control_class_badge(class: unbound_widgets::ControlClass) -> &'stat
     }
 }
 
-/// 返回具体出处项目的紧凑徽章文本（用于展台卡片角标）。
 #[must_use]
 pub const fn control_origin_badge(origin: unbound_widgets::ControlOrigin) -> &'static str {
     origin.badge_label()
 }
 
-/// 为 10 个功能分类分配清晰的语义图标。
 #[must_use]
 pub const fn category_shell_icon(
     cat: unbound_widgets::ControlCategory,
@@ -257,13 +235,11 @@ pub const fn category_shell_icon(
     }
 }
 
-/// 每个可导航的页面。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum PageId {
     Home,
     Colors,
     Typography,
-    /// 多语言书写系统矩阵、曲线检查器与 BiDi 沙盒。
     Fonts,
     Elevation,
     Vector,
@@ -283,25 +259,15 @@ pub enum PageId {
     A11y,
     Telemetry,
     Settings,
-    /// 完整组件展厅：每个目录组件对应一张卡片。
     Components,
-    /// 引擎核心子系统架构全景页：覆盖全部 21 个核心 crate 子系统。
     Systems,
-    /// 原生国际化（i18n）与多语言资源包教学页。
     I18n,
-    /// WinUI 3 像素对照报告：参考截图、本框架渲染与 ΔE 热力图。
     Parity,
-    /// 文本渲染控制台：光栅化、亚像素相位、距离场与 Emoji 管线。
     TextRender,
-    /// 后景模式对照页：原生云母、自绘云母与关闭模式的运行时切换。
     Backdrop,
-    /// 统一图标系统专题页：覆盖全部 8 大主流图标形态、双色语义预设与平台合规边界。
     Icons,
-    /// 统一超椭圆圆角系统专题页：覆盖数学对比、全局联动墙与粗描边/阴影/裁剪放大检视。
     Corners,
-    /// 路径选择器与全局拖拽引导交互演示页。
     PathPicker,
-    /// 通用 DAG 泳道表格与行内多徽标折叠条交互演示页。
     DagTable,
 }
 
@@ -453,7 +419,6 @@ impl PageId {
         }
     }
 
-    /// 按当前激活语言返回本地化页面元数据（标题、短标题与描述）。
     #[must_use]
     #[deny(unreachable_patterns)]
     pub const fn localized_info(self, locale: Locale) -> PageInfo {
@@ -671,9 +636,6 @@ impl PageId {
         }
     }
 
-    /// 页面的搜索匹配分数：所有查询词都命中时返回各词分数之和，否则返回 `None`。
-    ///
-    /// 返回页面对应的中文检索关键词，供全局搜索框与离线匹配共用。
     #[must_use]
     pub const fn zh_keywords(self) -> &'static str {
         match self {
@@ -716,7 +678,6 @@ impl PageId {
         }
     }
 
-    /// 与 [`Self::matches`] 共用同一份匹配逻辑，供搜索结果按强度排序使用。
     #[must_use]
     pub fn match_score(self, query: &str) -> Option<u32> {
         let info = self.info();
@@ -742,15 +703,12 @@ impl PageId {
         Some(total)
     }
 
-    /// 支持中英文子串、全拼、双拼（默认小鹤双拼）及首字母缩写的页面搜索。
     #[must_use]
     pub fn matches(self, query: &str) -> bool {
         self.match_score(query).is_some()
     }
 }
 
-/// 编译期完备性门禁：验证 `PageId::ALL` 中的每个页面都恰好出现一次于 `CategoryId::Home`、
-/// `CategoryId::ALL` 主分类或固定页脚（`Settings` / `Telemetry`）中，且交集为空。
 const _: () = {
     let mut i = 0;
     while i < PageId::ALL.len() {
@@ -784,7 +742,6 @@ const _: () = {
     }
 };
 
-/// 静态页面元数据。
 #[derive(Copy, Clone, Debug)]
 pub struct PageInfo {
     pub title: &'static str,
@@ -801,7 +758,6 @@ impl PageInfo {
     }
 }
 
-/// 示例的一个可调属性。
 #[derive(Copy, Clone, Debug)]
 pub enum KnobSpec {
     Toggle {
@@ -907,7 +863,6 @@ impl KnobSpec {
         }
     }
 
-    /// 按当前激活语言返回旋钮显示标签。
     #[must_use]
     pub fn localized_label(&self, locale: Locale) -> &'static str {
         let label = self.label();
@@ -1389,7 +1344,6 @@ impl KnobSpec {
         }
     }
 
-    /// 按当前激活语言返回分段旋钮的单个选项文案。
     #[must_use]
     pub fn localized_option(option: &'static str, locale: Locale) -> &'static str {
         if !locale.is_zh() {
@@ -1739,7 +1693,6 @@ impl KnobSpec {
         }
     }
 
-    /// 按当前激活语言返回分段旋钮的全部选项文案列表。
     #[must_use]
     pub fn localized_options(&self, locale: Locale) -> Option<Vec<&'static str>> {
         self.options().map(|opts| {
@@ -1750,113 +1703,55 @@ impl KnobSpec {
     }
 }
 
-/// 示例实时舞台渲染的内容。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum DemoKind {
     Hero,
     CapabilityGrid,
     ControlIndex,
-    Palette {
-        compare: bool,
-    },
-    Typography {
-        scaling: bool,
-    },
+    Palette { compare: bool },
+    Typography { scaling: bool },
     ScriptMatrix,
     CurveInspector,
     BidiSandbox,
-    Elevation {
-        clipping: bool,
-    },
-    Vector {
-        shapes: bool,
-    },
-    Icons {
-        section: usize,
-    },
-    /// 超椭圆数学与小米 Alive n=3 对比实验室。
+    Elevation { clipping: bool },
+    Vector { shapes: bool },
+    Icons { section: usize },
     CornerSuperellipseLab,
-    /// 全局控件圆角联动墙与一键应用。
     CornerComponentWall,
-    /// 粗描边、阴影与圆角裁剪三联放大检视台。
     CornerFidelityLab,
-    Buttons {
-        icons: bool,
-    },
-    Selection {
-        segmented: bool,
-    },
-    Sliders {
-        progress: bool,
-    },
-    TextField {
-        selection: bool,
-    },
-    /// 全量汉字全拼 + 6 套双拼 + 首字母实时检索与高亮区间沙盒。
+    Buttons { icons: bool },
+    Selection { segmented: bool },
+    Sliders { progress: bool },
+    TextField { selection: bool },
     PinyinSandbox,
-    /// 统一快捷键管理面板与实时联动演示。
     ShortcutManager,
-    Flex {
-        box_model: bool,
-    },
-    Overlays {
-        tooltips: bool,
-    },
-    /// 可拖拽调尺寸的锚定 `Flyout` 与居中对称 `StandardModal` 演示。
+    Flex { box_model: bool },
+    Overlays { tooltips: bool },
     ResizablePopups,
     DragDrop,
     WorkspaceSpaces,
-    /// 垂直可折叠、可排序面板栈交互演示。
     PanelStack,
-    VirtualList {
-        metrics: bool,
-    },
+    VirtualList { metrics: bool },
     AssetGrid,
-    Viewport {
-        quadtree: bool,
-    },
-    Marquee {
-        snapping: bool,
-    },
+    Viewport { quadtree: bool },
+    Marquee { snapping: bool },
     Undo,
-    Springs {
-        easing: bool,
-    },
+    Springs { easing: bool },
     CollapsiblePane,
-    /// `Motion` 页直达 `Icons` 页「Icon Motion」专题区的跳转入口卡片（ADR-0134）。
     IconMotionLink,
-    /// 自动显隐 Presence、Overlay 双向退场/原子 Z 序与动态分栏演示场景（ADR-0161）。
     PresenceAndDynamicSplit,
-    A11y {
-        focus_rings: bool,
-    },
-    Telemetry {
-        graph: bool,
-    },
+    A11y { focus_rings: bool },
+    Telemetry { graph: bool },
     About,
-    /// 拼音与多方案双拼（默认小鹤双拼）运行时切换与实时检索沙盒。
     PinyinEngine,
-    /// 引擎核心子系统架构全景与流水线舞台。
-    Systems {
-        mode: u8,
-    },
-    /// 原生 i18n 与本地化交互教学舞台。
-    I18n {
-        mode: u8,
-    },
-    /// WinUI 3 像素对照报告：参考截图、本框架渲染与 ΔE 热力图。
+    Systems { mode: u8 },
+    I18n { mode: u8 },
     ParityReport,
-    /// 后景模式对照舞台：四条路径的运行时切换与能力回读。
     Backdrop,
-    /// 文本渲染控制台舞台：光栅化、亚像素相位与距离场切换。
     TextRender,
-    /// 由其真实发射器绘制的单个目录组件。
-    Component {
-        id: WidgetCatalogId,
-    },
+    Component { id: WidgetCatalogId },
 }
 
-/// 单个示例卡片定义。
 #[derive(Copy, Clone, Debug)]
 pub struct ExampleDef {
     pub title: &'static str,
@@ -1898,7 +1793,6 @@ impl ExampleDef {
         self
     }
 
-    /// 按当前语言返回示例卡片的本地化标题与简介。
     #[must_use]
     pub const fn localized_header(&self, locale: Locale) -> (&'static str, &'static str) {
         if !locale.is_zh() {
@@ -2213,7 +2107,6 @@ impl ExampleDef {
     }
 }
 
-/// 传递给每个演示渲染器的上下文。
 pub struct DemoCtx<'a, 'b> {
     pub canvas: &'a mut Canvas<'b>,
     pub state: &'a GalleryState,
@@ -2312,7 +2205,6 @@ impl DemoCtx<'_, '_> {
     }
 }
 
-/// 渲染单个示例的实时舞台。
 pub fn render_demo(ctx: &mut DemoCtx<'_, '_>, demo: DemoKind) {
     match demo {
         DemoKind::Hero => home::hero(ctx),

@@ -1,9 +1,3 @@
-//! 框架原生控制面网关（Control Plane Gateway）与无头后台宿主。
-//!
-//! 为所有基于 `unbound-app` 的桌面应用自动提供回环 HTTP/JSON 与原生 `/mcp` 控制面接入，
-//! 并在用户私有运行时目录写入实例发现清单；Release 构建默认关闭监听，仅在显式配置、
-//! `--ctl`、`UNBOUND_CTL=1` 或 Debug/测试模式下启用。
-
 pub mod bridge;
 pub mod discovery;
 pub mod ipc;
@@ -87,27 +81,15 @@ pub use server::{DesktopScreenshotCallback, GatewayExtensionCallback, is_origin_
 use server::{GatewayState, GatewayWindowEntry, spawn_gateway_server, spawn_ipc_gateway_server};
 pub use signal::{install_graceful_shutdown_handler, is_shutdown_requested};
 
-/// 控制面网关启动配置。
 #[derive(Clone, Debug)]
 pub struct ControlPlaneConfig {
-    /// 启用策略。
     pub policy: ControlPlanePolicy,
-    /// 传输层模式（默认 [`ControlPlaneTransport::LocalIpc`] 本地无端口 IPC）。
     pub transport: ControlPlaneTransport,
-    /// 是否显式关闭本地 Bearer 令牌鉴权（仅建议开发调试期使用）。
     pub no_auth: bool,
-    /// 应用名称（默认取可执行文件 stem）。
     pub app_name: String,
-    /// 可选覆盖运行时目录（测试隔离用）。
     pub runtime_dir: Option<PathBuf>,
-    /// 是否处于无头后台宿主模式。
     pub headless: bool,
-    /// 是否启用无窗离屏 Vulkan 渲染模式（需启用 `offscreen` 特性；无硬件 GPU 时自动回退 Lavapipe/SwiftShader）。
     pub offscreen: bool,
-    /// 是否允许测试注入接口（`/dnd/*` 与 `/clock/*`）。
-    ///
-    /// 默认仅在 `headless == true` 或 Debug 构建（`cfg!(debug_assertions)`）时允许；
-    /// Release 常规 GUI 实例（`!headless && !allow_test_injectors`）默认拒绝注入并返回 HTTP 403。
     pub allow_test_injectors: bool,
 }
 
@@ -137,31 +119,24 @@ impl Default for ControlPlaneConfig {
 }
 
 impl ControlPlaneConfig {
-    /// 指定应用名称。
     #[must_use]
     pub fn with_app_name(mut self, name: impl Into<String>) -> Self {
         self.app_name = name.into();
         self
     }
 
-    /// 指定启用策略。
     #[must_use]
     pub const fn with_policy(mut self, policy: ControlPlanePolicy) -> Self {
         self.policy = policy;
         self
     }
 
-    /// 指定传输模式（默认 [`ControlPlaneTransport::LocalIpc`]）。
     #[must_use]
     pub const fn with_transport(mut self, transport: ControlPlaneTransport) -> Self {
         self.transport = transport;
         self
     }
 
-    /// 便捷开关：启用或关闭回环 HTTP 监听。
-    ///
-    /// 传入 `true` 时在默认 `LocalIpc` 下升级为 [`ControlPlaneTransport::Dual`]（保留 `LoopbackHttp` 不变）；
-    /// 传入 `false` 时切回纯本地无端口 [`ControlPlaneTransport::LocalIpc`]。
     #[must_use]
     pub const fn with_http_loopback(mut self, enabled: bool) -> Self {
         self.transport = if enabled {
@@ -177,44 +152,36 @@ impl ControlPlaneConfig {
         self
     }
 
-    /// 指定是否关闭鉴权。
     #[must_use]
     pub const fn with_no_auth(mut self, no_auth: bool) -> Self {
         self.no_auth = no_auth;
         self
     }
 
-    /// 指定运行时目录覆盖路径。
     #[must_use]
     pub fn with_runtime_dir(mut self, dir: PathBuf) -> Self {
         self.runtime_dir = Some(dir);
         self
     }
 
-    /// 标记是否以无头后台宿主模式运行。
     #[must_use]
     pub const fn with_headless(mut self, headless: bool) -> Self {
         self.headless = headless;
         self
     }
 
-    /// 标记是否启用无窗离屏 Vulkan 渲染模式（`--offscreen`）。
     #[must_use]
     pub const fn with_offscreen(mut self, offscreen: bool) -> Self {
         self.offscreen = offscreen;
         self
     }
 
-    /// 显式控制是否允许测试注入接口（`/dnd/*` 与 `/clock/*`）。
     #[must_use]
     pub const fn with_test_injectors(mut self, allow: bool) -> Self {
         self.allow_test_injectors = allow;
         self
     }
 
-    /// 将进程启动选项 [`crate::launch::LaunchOptions`] 合并到当前控制面配置中（ADR-0082）。
-    ///
-    /// [`ControlPlanePolicy::Disabled`] 严格生效，不会被 `--headless` 或 `--ctl` 静默覆写。
     #[must_use]
     pub const fn apply_launch_options(mut self, launch: crate::launch::LaunchOptions) -> Self {
         if launch.is_headless() {
@@ -241,10 +208,6 @@ impl ControlPlaneConfig {
         self
     }
 
-    /// 结合宿主能力 [`crate::host_capabilities::HostCapabilities`] 与启动选项合并控制面配置。
-    ///
-    /// 若 `capabilities.allow_headless_routing` 为 `false`，无头启动参数不会升级控制面策略；
-    /// 若 `capabilities.control_plane_policy` 为 [`ControlPlanePolicy::Disabled`]，则禁止被任何启动参数覆写。
     #[must_use]
     pub const fn apply_launch_options_for_host(
         mut self,
@@ -276,13 +239,11 @@ impl ControlPlaneConfig {
         self
     }
 
-    /// 判定当前配置下是否允许测试注入接口（`/dnd/*` 与 `/clock/*`）。
     #[must_use]
     pub const fn test_injectors_enabled(&self) -> bool {
         self.headless || self.allow_test_injectors
     }
 
-    /// 判定当前环境与配置下是否应当启动控制面网关。
     #[must_use]
     pub fn should_enable(&self) -> bool {
         let args: Vec<String> = std::env::args().collect();
@@ -297,7 +258,6 @@ impl ControlPlaneConfig {
         )
     }
 
-    /// 不读取进程命令行参数（仅依据策略、编译模式与 `UNBOUND_*` 环境变量）判定是否启动控制面网关。
     #[must_use]
     pub fn should_enable_from_env_only(&self) -> bool {
         let env_control_plane = std::env::var("UNBOUND_CONTROL_PLANE").ok();
@@ -312,7 +272,6 @@ impl ControlPlaneConfig {
     }
 }
 
-/// 运行中的控制面网关句柄（进程内单实例，可注册多窗口）。
 pub struct ControlPlaneGateway {
     state: Arc<GatewayState>,
     manifest_path: PathBuf,
@@ -350,10 +309,6 @@ impl Drop for ManifestRegistrationGuard {
 }
 
 impl ControlPlaneGateway {
-    /// 按配置启动控制面网关：按 `config.transport` 绑定本地 IPC 与/或 `127.0.0.1:0`、生成令牌并写入发现清单。
-    ///
-    /// 若用户级全局 Kill Switch（`UNBOUND_CONTROL_PLANE=off|0|false` 或 `UNBOUND_CTL=0|false|off`）
-    /// 已激活，则直接返回 `PermissionDenied`，绝不监听端口或写入清单。
     pub fn start(config: ControlPlaneConfig) -> std::io::Result<Self> {
         let env_control_plane = std::env::var("UNBOUND_CONTROL_PLANE").ok();
         let env_ctl = std::env::var("UNBOUND_CTL").ok();
@@ -478,7 +433,6 @@ impl ControlPlaneGateway {
         Ok(gateway)
     }
 
-    /// 按策略条件启动：若未开启则返回 `Ok(None)`，绝不监听端口。
     pub fn start_if_enabled(config: ControlPlaneConfig) -> std::io::Result<Option<Self>> {
         if !config.should_enable() {
             return Ok(None);
@@ -486,61 +440,51 @@ impl ControlPlaneGateway {
         Self::start(config).map(Some)
     }
 
-    /// 返回实际监听的回环 TCP 地址（纯本地 IPC 模式下返回 `None`）。
     #[must_use]
     pub fn tcp_addr(&self) -> Option<SocketAddr> {
         self.state.addr
     }
 
-    /// 返回实际绑定的本地无端口 IPC 端点（纯回环 TCP 模式下返回 `None`）。
     #[must_use]
     pub fn ipc_endpoint(&self) -> Option<&str> {
         self.state.ipc_endpoint.as_deref()
     }
 
-    /// 返回本地 Bearer 令牌（若开启了鉴权）。
     #[must_use]
     pub fn token(&self) -> Option<&str> {
         self.state.token.as_deref()
     }
 
-    /// 返回当前写入磁盘的发现清单路径。
     #[must_use]
     pub fn manifest_path(&self) -> &std::path::Path {
         &self.manifest_path
     }
 
-    /// 返回当前网关是否允许测试注入接口（`/dnd/*` 与 `/clock/*`）。
     #[must_use]
     pub fn test_injectors_enabled(&self) -> bool {
         self.state.test_injectors_enabled()
     }
 
-    /// 返回当前网关是否处于无窗离屏 Vulkan 渲染模式。
     #[must_use]
     pub fn offscreen_enabled(&self) -> bool {
         self.state.offscreen
     }
 
-    /// 获取控制面底层复用的 `unbound-mcp` 协议调度器。
     #[must_use]
     pub fn mcp_dispatcher(&self) -> &Arc<unbound_mcp::McpDispatcher> {
         &self.state.mcp_dispatcher
     }
 
-    /// 获取控制面底层 `unbound-mcp` 工具注册表（可用于挂载上层业务 `ToolProvider`）。
     #[must_use]
     pub fn mcp_registry(&self) -> &Arc<unbound_mcp::McpToolRegistry> {
         &self.state.mcp_registry
     }
 
-    /// 获取控制面运行时 MCP 权限策略存储（支持运行期热切换档位与隐私守卫）。
     #[must_use]
     pub fn mcp_policy(&self) -> &unbound_mcp::McpPolicyStore {
         &self.state.mcp_policy
     }
 
-    /// 快捷开启或关闭高危底层 UI 操控权限档位（[`unbound_mcp::McpCapabilityTier::UiControl`]）。
     pub fn set_ui_control_enabled(&self, enabled: bool) {
         if enabled {
             self.state
@@ -553,7 +497,6 @@ impl ControlPlaneGateway {
         }
     }
 
-    /// 向控制面 MCP 注册表挂载额外的上层业务 `ToolProvider`。
     pub fn register_mcp_provider(
         &self,
         provider: Arc<dyn unbound_mcp::ToolProvider>,
@@ -561,14 +504,12 @@ impl ControlPlaneGateway {
         self.state.mcp_registry.register_provider(provider)
     }
 
-    /// 挂载或清除控制面 MCP 调用期守卫拦截器（如隐私锁校验）。
     pub fn set_mcp_call_guard(&self, guard: Option<unbound_mcp::ToolCallGuard>) {
         self.state.mcp_policy.update(|policy| {
             policy.set_call_guard(guard);
         });
     }
 
-    /// 将统一 MCP 设置段（[`unbound_settings_core::McpSection`]）转换为控制面策略。
     #[must_use]
     pub fn mcp_section_to_policy(
         settings: &unbound_settings_core::McpSection,
@@ -597,7 +538,6 @@ impl ControlPlaneGateway {
         policy
     }
 
-    /// 将统一 MCP 设置配置同步应用到控制面策略容器（热更新，无需重启网关）。
     pub fn apply_mcp_settings(
         &self,
         settings: &unbound_settings_core::McpSection,
@@ -616,54 +556,42 @@ impl ControlPlaneGateway {
         );
     }
 
-    /// 显式切换跨设备 HTTP 暴露状态（供测试与多端传输适配器联动 `png_path` 隐私防线）。
     pub fn set_cross_device_http(&self, enabled: bool) {
         self.state
             .cross_device_http
             .store(enabled, Ordering::Relaxed);
     }
 
-    /// 绑定独立（Undocked）DevTools 窗口与其所属宿主窗口，确保 `window: "focused"` 自动回退到宿主窗。
     pub fn bind_undocked_devtools_host(&self, devtools_window_id: u64, host_window_id: u64) {
         if let Ok(mut guard) = self.state.undocked_devtools_hosts.lock() {
             guard.insert(devtools_window_id, host_window_id);
         }
     }
 
-    /// 解除独立（Undocked）DevTools 窗口与宿主窗口的绑定关系。
     pub fn unbind_undocked_devtools_host(&self, devtools_window_id: u64) {
         if let Ok(mut guard) = self.state.undocked_devtools_hosts.lock() {
             guard.remove(&devtools_window_id);
         }
     }
 
-    /// 注册唤醒回调函数，收到控制面请求时立即唤醒 UI 事件循环。
     pub fn set_waker(&self, waker: Arc<dyn Fn() + Send + Sync>) {
         if let Ok(mut guard) = self.state.waker.lock() {
             *guard = Some(waker);
         }
     }
 
-    /// 注册虚拟桌面全景合成截屏回调（供 `GET/POST /screenshot?desktop=true` 与 MCP `desktop: true` 使用）。
     pub fn set_desktop_screenshot(&self, callback: DesktopScreenshotCallback) {
         if let Ok(mut guard) = self.state.desktop_screenshot.lock() {
             *guard = Some(callback);
         }
     }
 
-    /// 注册并发无锁的网关后台扩展处理器（供 `POST /ext` 与 `/mcp` 在连接工作线程直接执行）。
-    ///
-    /// 返回 `Some(Ok(value))` / `Some(Err(err))` 时直接响应客户端；返回 `None` 时自动回落至
-    /// UI 主线程的 `control_extension`（`BridgeCommand::CallExtension`）。
     pub fn set_gateway_extension(&self, callback: GatewayExtensionCallback) {
         if let Ok(mut guard) = self.state.gateway_extension.write() {
             *guard = Some(callback);
         }
     }
 
-    /// 注册或更新应用级自定义控制面业务命令元信息（供 `GET /commands` 与 `/mcp` 动态自省暴露）。
-    ///
-    /// 同名命令会按名称覆盖更新，其余命令按注册顺序保留。
     pub fn register_custom_commands(&self, commands: Vec<ControlCommandSpec>) {
         if let Ok(mut guard) = self.state.custom_commands.write() {
             for cmd in commands {
@@ -676,13 +604,11 @@ impl ControlPlaneGateway {
         }
     }
 
-    /// 读取当前已注册的自定义控制面业务命令元信息快照。
     #[must_use]
     pub fn custom_commands(&self) -> Vec<ControlCommandSpec> {
         self.state.custom_commands_snapshot()
     }
 
-    /// 注册一个受管窗口并返回其 UI 线程接收句柄。
     pub fn register_window(&self, summary: WindowSummary) -> ControlBridgeHandle {
         let clock_mode = if self.state.test_injectors_enabled() {
             ClockMode::Virtual
@@ -702,7 +628,6 @@ impl ControlPlaneGateway {
         handle
     }
 
-    /// 更新已注册窗口的摘要元数据（如标题、焦点、尺寸）。
     pub fn update_window(&self, summary: WindowSummary) {
         let changed = {
             let mut guard = self
@@ -726,7 +651,6 @@ impl ControlPlaneGateway {
         }
     }
 
-    /// 标记指定窗口获得焦点（同时清除其余窗口的焦点标记）。
     pub fn set_focused_window(&self, window_id: u64) {
         if let Ok(mut guard) = self.state.last_focused_window.lock() {
             *guard = Some(window_id);
@@ -752,7 +676,6 @@ impl ControlPlaneGateway {
         }
     }
 
-    /// 注销已关闭的窗口。
     pub fn unregister_window(&self, window_id: u64) {
         let removed = {
             let mut guard = self
@@ -771,7 +694,6 @@ impl ControlPlaneGateway {
         }
     }
 
-    /// 读取已录制的最小复现步骤。
     #[must_use]
     pub fn repro_steps(&self) -> Vec<ReproStep> {
         self.state
@@ -781,7 +703,6 @@ impl ControlPlaneGateway {
             .clone()
     }
 
-    /// 将当前步骤追加至网关级复现账本。
     pub fn record_repro_steps(&self, steps: Vec<ReproStep>) {
         if steps.is_empty() {
             return;
@@ -876,9 +797,6 @@ impl Drop for ControlPlaneGateway {
     }
 }
 
-/// 纯服务无头宿主（`--headless=service` / `UNBOUND_HEADLESS=service`）：
-/// 不创建 [`AppRuntime`] 或任何 UI 树与帧循环，仅托管 [`ControlPlaneGateway`]、
-/// `custom_commands` 与并发无锁 `gateway_extension`，阻塞等待退出信号后干净退出并清理发现清单。
 pub fn run_headless_service_host(
     config: ControlPlaneConfig,
     custom_commands: Vec<ControlCommandSpec>,
@@ -906,24 +824,15 @@ pub fn run_headless_service_host(
     Ok(())
 }
 
-/// 单窗无头宿主每帧回调类型别名。
 pub type HeadlessFrameCallback<A> = Box<dyn FnMut(&mut AppRuntime<A>)>;
 
-/// 单窗无头宿主扩展钩子配置（供运行器自动分流与高级调用方复用）。
 pub struct HeadlessSingleWindowHooks<A: Application> {
-    /// 单窗绑定的宿主能力集（默认 `HostCapabilities::desktop_app()`）。
     pub host_capabilities: crate::host_capabilities::HostCapabilities,
-    /// 每帧步进前执行的宿主回调（与 `WindowedRunOptions::with_frame_callback` 同构）。
     pub on_frame: Option<HeadlessFrameCallback<A>>,
-    /// UI 线程 `app.*` 控制面扩展处理器。
     pub extension: Option<ExtensionCallback<A>>,
-    /// 可选自定义截图回调。
     pub screenshot: Option<ScreenshotCallback<A>>,
-    /// 应用级自定义控制面业务命令元信息。
     pub custom_commands: Vec<ControlCommandSpec>,
-    /// 并发无锁后台网关扩展处理器。
     pub gateway_extension: Option<GatewayExtensionCallback>,
-    /// 若为 `Some(n)` 则进入无头冒烟自检模式（`--headless-smoke`），步进 `n` 帧并校验基础不变量后退出。
     pub smoke_frames: Option<u32>,
 }
 
@@ -941,8 +850,6 @@ impl<A: Application> Default for HeadlessSingleWindowHooks<A> {
     }
 }
 
-/// 严格按宿主策略与 Kill Switch 启动无头控制面网关：
-/// 绝不将 [`ControlPlanePolicy::Disabled`] 静默覆写为 `Enabled`。
 fn start_headless_control_gateway(
     config: ControlPlaneConfig,
     offscreen: bool,
@@ -957,7 +864,6 @@ fn start_headless_control_gateway(
     if offscreen {
         cfg = cfg.with_offscreen(true);
     }
-    // 仅在策略允许（非 Disabled）时启用网关；Kill Switch 仍由 ControlPlaneGateway::start 内部最高优先级裁决。
     if cfg.policy == ControlPlanePolicy::Auto && !cfg.should_enable() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
@@ -967,10 +873,6 @@ fn start_headless_control_gateway(
     ControlPlaneGateway::start(cfg)
 }
 
-/// 在无窗口后台宿主模式下运行 [`Application`] 并托管控制面网关（`<app> --headless --ctl`）。
-///
-/// 当 `config.offscreen == true` 且启用 `offscreen` 特性时，自动在无 OS 窗口与交换链的条件下
-/// 复用离屏 Vulkan 渲染管线（无硬件 GPU 时自动回退 Lavapipe/SwiftShader），响应单窗与 `--desktop` 截屏。
 pub fn run_headless_control_host<A: Application>(
     app: A,
     config: ControlPlaneConfig,
@@ -994,7 +896,6 @@ pub fn run_headless_control_host<A: Application>(
     )
 }
 
-/// 带完整帧回调、自定义命令与冒烟模式支持的单窗无头宿主入口。
 pub fn run_headless_control_host_with_hooks<A: Application>(
     app: A,
     config: ControlPlaneConfig,
@@ -1110,12 +1011,6 @@ pub fn run_headless_control_host_with_hooks<A: Application>(
     Ok(())
 }
 
-/// 排空单窗无头控制面宿主的窗口命令并按 `WindowClosePolicy` 仲裁是否退出。
-///
-/// `WindowCommand::Close` 与 `WindowCommand::ExitApp` 为已裁决的强制退出命令；`WindowCommand::RequestClose` 复用
-/// `decide_window_close` + `request_close_outcome()` + 同帧防重入闭环，仅在策略裁决退出、
-/// 应用显式发出 `WindowCommand::Close` / `WindowCommand::ExitApp`、或非 `Custom` 策略下应用未返回 `Propagation::Stop`
-/// 且未自行关闭/隐藏时触发 `on_app_exit` 并返回 `true`。
 fn drain_single_window_control_host_should_exit<A: Application>(
     runtime: &mut AppRuntime<A>,
 ) -> bool {
@@ -1190,7 +1085,6 @@ fn drain_single_window_control_host_commands<A: Application>(
     (outcome.should_exit, outcome.handled_close_or_hide)
 }
 
-/// 校验无头冒烟自检模式下单窗运行时的基础不变量（视口有效且语义树快照可正常构建）。
 fn verify_smoke_runtime<A: Application>(runtime: &AppRuntime<A>) -> std::io::Result<()> {
     let phys = runtime.context().physical_viewport();
     if phys.x < 1.0 || phys.y < 1.0 {
@@ -1208,9 +1102,6 @@ fn verify_smoke_runtime<A: Application>(runtime: &AppRuntime<A>) -> std::io::Res
     Ok(())
 }
 
-/// 单窗无头离屏 Vulkan 控制面宿主实现（`offscreen` 特性下启用）。
-///
-/// 离屏 Vulkan 初始化失败时直接返回 `Err`，严禁静默降级至 L2。
 #[cfg(feature = "offscreen")]
 fn run_headless_offscreen_control_host<A: Application>(
     app: A,
@@ -1403,27 +1294,18 @@ fn run_headless_offscreen_control_host<A: Application>(
     Ok(())
 }
 
-/// 多窗无头宿主钩子与冒烟模式配置（与 [`crate::MultiWindowConfig`] 100% 同构）。
 pub struct HeadlessMultiWindowHooks<A: Application> {
-    /// 主窗绑定的宿主能力集（默认 `HostCapabilities::desktop_app()`）。
     pub host_capabilities: crate::host_capabilities::HostCapabilities,
-    /// 每帧渲染前钩子（与桌面多窗路径复用同一份 `BeforeRenderHook`）。
     pub on_before_render: Option<crate::multi_window::BeforeRenderHook<A>>,
-    /// 每帧渲染前受管上下文钩子（与桌面多窗路径复用同一份 `BeforeRenderContextHook`）。
     pub on_before_render_context: Option<crate::multi_window::BeforeRenderContextHook<A>>,
-    /// 多窗口共享的 UI 主线程 `app.*` 控制面扩展处理器。
     pub control_extension: Option<ExtensionCallback<A>>,
-    /// 应用级自定义控制面业务命令元信息。
     pub custom_commands: Vec<ControlCommandSpec>,
-    /// 并发无锁后台网关扩展处理器。
     pub gateway_extension: Option<GatewayExtensionCallback>,
-    /// 宿主就绪后、首帧步进前的一次性测试钩子。
     #[expect(
         clippy::type_complexity,
         reason = "boxed FnMut virtual desktop harness hook"
     )]
     pub on_harness_ready: Option<Box<dyn FnMut(&mut VirtualDesktopHarness<A>)>>,
-    /// 若为 `Some(n)` 则进入无头冒烟自检模式（`--headless-smoke`），步进 `n` 帧并校验基础不变量后退出。
     pub smoke_frames: Option<u32>,
 }
 
@@ -1442,11 +1324,6 @@ impl<A: Application> Default for HeadlessMultiWindowHooks<A> {
     }
 }
 
-/// 在无窗口多窗协调器宿主模式下运行 [`Application`] 并托管控制面网关。
-///
-/// 当 `config.offscreen == true` 且启用 `offscreen` 特性时，复用 [`VirtualDesktopHarness`]
-/// 在不创建任何 OS 窗口与交换链的情况下真实渲染单窗 RGBA/PNG 与多窗 Z 序虚拟桌面合成图
-/// （无硬件 GPU 时自动走 Lavapipe/SwiftShader 回退）。
 #[allow(clippy::type_complexity)]
 pub fn run_headless_multi_window_control_host<A, F>(
     primary_config: WindowConfig,
@@ -1471,8 +1348,6 @@ where
     )
 }
 
-/// 带完整 `MultiWindowConfig` 钩子（`on_before_render` / `control_extension` / `custom_commands` /
-/// `gateway_extension`）与冒烟自检模式支持的多窗无头宿主入口（ADR-0082）。
 pub fn run_headless_multi_window_host_with_hooks<A, F>(
     primary_config: WindowConfig,
     factory: F,
@@ -1511,7 +1386,6 @@ where
     let mut harness =
         VirtualDesktopHarness::new_with_host(primary_config, hooks.host_capabilities, factory);
 
-    // 100% 复用桌面路径的 `on_before_render` 钩子。
     harness.coordinator_mut().on_before_render = hooks.on_before_render;
     harness.coordinator_mut().on_before_render_context = hooks.on_before_render_context;
 
@@ -1693,7 +1567,6 @@ where
     Ok(())
 }
 
-/// 将 [`VirtualDesktopHarness`] 中的全部存活窗口同步注册/更新到控制面网关。
 fn sync_virtual_desktop_windows<A: Application>(
     gateway: &ControlPlaneGateway,
     harness: &VirtualDesktopHarness<A>,
@@ -1740,7 +1613,6 @@ fn sync_virtual_desktop_windows<A: Application>(
     }
 }
 
-/// 在离屏模式下刷新所有存活窗口的缓存 RGBA 帧，供单窗 `/screenshot` 零等待回读。
 #[cfg(feature = "offscreen")]
 fn refresh_virtual_desktop_frames<A: Application>(
     harness: &mut VirtualDesktopHarness<A>,
@@ -1818,7 +1690,6 @@ mod app_exit_control_host_tests {
         assert_eq!(exit_count.load(Ordering::SeqCst), 1);
         assert!(runtime.drain_window_commands().is_empty());
 
-        // 幂等性校验：再次触发不会重复执行 on_app_exit。
         runtime.invoke_on_app_exit();
         assert_eq!(exit_count.load(Ordering::SeqCst), 1);
     }
@@ -1836,13 +1707,11 @@ mod app_exit_control_host_tests {
             ..LaunchOptions::default()
         };
 
-        // Disabled 策略绝不被 --headless 或 --ctl 静默覆写
         let disabled_cfg = ControlPlaneConfig::default()
             .with_policy(ControlPlanePolicy::Disabled)
             .apply_launch_options(headless_launch);
         assert_eq!(disabled_cfg.policy, ControlPlanePolicy::Disabled);
 
-        // allow_headless_routing = false 且无 --ctl 时，无头参数不升级 Auto 策略
         let headless_only = LaunchOptions {
             mode: LaunchMode::HeadlessUi,
             ..LaunchOptions::default()
@@ -1853,14 +1722,12 @@ mod app_exit_control_host_tests {
         assert_eq!(cfg_no_headless.policy, ControlPlanePolicy::Auto);
         assert!(!cfg_no_headless.headless);
 
-        // allow_headless_routing = true 且 Auto 策略时，无头参数升级为 Enabled
         let default_bare_caps = HostCapabilities::bare_surface();
         let cfg_bare_headless = ControlPlaneConfig::default()
             .apply_launch_options_for_host(headless_only, &default_bare_caps);
         assert_eq!(cfg_bare_headless.policy, ControlPlanePolicy::Enabled);
         assert!(cfg_bare_headless.headless);
 
-        // Disabled + allow_headless_routing = true 依然保持 Disabled
         let disabled_caps = HostCapabilities::bare_surface()
             .with_control_plane_policy(ControlPlanePolicy::Disabled);
         let cfg_disabled = ControlPlaneConfig::default()

@@ -1,4 +1,3 @@
-//! ToggleButton：选中后保持按下状态的双态切换按钮。
 
 use accesskit::{Role, Toggled};
 use unbound_a11y::A11yNode;
@@ -13,22 +12,17 @@ use unbound_anim::{EnterDelayToken, IconMotionOverride};
 use crate::shell::{WidgetIcon, push_widget_icon_command_with_motion, widget_icon_motion_action};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 切换按钮前置图标默认光学尺寸。
 pub const TOGGLE_BUTTON_ICON_SIZE: f32 = 16.0;
-/// 切换按钮前置图标与标签之间的水平间距。
 pub const TOGGLE_BUTTON_ICON_GAP: f32 = 8.0;
 
-/// 切换按钮描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToggleButtonDesc {
     pub rect: Rect,
     pub label: String,
     pub checked: bool,
-    /// 可选前置统一图标（默认 [`WidgetIcon::None`]）。
     pub icon: WidgetIcon,
     pub radius: f32,
     pub disabled: bool,
-    /// 图标交互微动效覆写模式（默认 [`IconMotionOverride::Default`]）。
     pub icon_motion: IconMotionOverride,
 }
 
@@ -40,7 +34,6 @@ impl ToggleButtonDesc {
             label: label.into(),
             checked,
             icon: WidgetIcon::None,
-            // WinUI ToggleButton CornerRadius = ControlCornerRadius = 4。
             radius: 4.0,
             disabled: false,
             icon_motion: IconMotionOverride::Default,
@@ -52,7 +45,6 @@ impl ToggleButtonDesc {
         Self::new(Rect::ZERO, label, false)
     }
 
-    /// 附加前置统一图标（支持单色、双色预设与多色图标）。
     #[must_use]
     pub fn with_icon(mut self, icon: impl Into<WidgetIcon>) -> Self {
         self.icon = icon.into();
@@ -71,7 +63,6 @@ impl ToggleButtonDesc {
         self
     }
 
-    /// 覆写前置图标的交互微动效模式（默认 [`IconMotionOverride::Default`]）。
     #[must_use]
     pub const fn with_icon_motion(mut self, icon_motion: IconMotionOverride) -> Self {
         self.icon_motion = icon_motion;
@@ -79,7 +70,6 @@ impl ToggleButtonDesc {
     }
 }
 
-/// 切换按钮状态。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ToggleButtonState {
     pub checked: bool,
@@ -96,7 +86,6 @@ impl ToggleButtonState {
     }
 }
 
-/// 输出切换按钮的图元与命中区域。
 #[must_use]
 pub fn emit_toggle_button(
     node: u64,
@@ -107,7 +96,6 @@ pub fn emit_toggle_button(
     emit_toggle_button_with_glyphs(node, desc, state, control, &[])
 }
 
-/// 输出带文本字形的切换按钮图元与命中区域。
 #[must_use]
 pub fn emit_toggle_button_with_glyphs(
     node: u64,
@@ -124,17 +112,11 @@ pub fn emit_toggle_button_with_glyphs(
     let disabled = control.disabled || desc.disabled;
     let (bg_token, border_token) = if disabled {
         if is_checked {
-            // WinUI ToggleButtonBackgroundCheckedDisabled = AccentFillColorDisabled；
-            // ToggleButtonBorderBrushCheckedDisabled = ControlFillColorTransparent。
             (Token::PRIMARY_SOFT, Token::NONE)
         } else {
-            // ToggleButtonBackgroundDisabled = ControlFillColorDisabled；
-            // ToggleButtonBorderBrushDisabled = ControlStrokeColorDefault。
             (Token::CONTROL_DISABLED_BG, Token::CONTROL_STROKE)
         }
     } else if is_checked {
-        // Checked = AccentFillColorDefault，CheckedPointerOver = AccentFillColorSecondary，
-        // CheckedPressed = AccentFillColorTertiary；按下态边框为透明。
         if control.phase == PointerPhase::Pressed {
             (Token::PRIMARY_PRESSED, Token::NONE)
         } else if control.phase == PointerPhase::Hovered {
@@ -143,20 +125,13 @@ pub fn emit_toggle_button_with_glyphs(
             (Token::PRIMARY, Token::PRIMARY)
         }
     } else if control.phase == PointerPhase::Pressed {
-        // ToggleButtonBackgroundPressed = ControlFillColorTertiary；
-        // ToggleButtonBorderBrushPressed = ControlStrokeColorDefault。
         (Token::CONTROL_PRESSED, Token::CONTROL_STROKE)
     } else if control.phase == PointerPhase::Hovered {
-        // ToggleButtonBackgroundPointerOver = ControlFillColorSecondary。
         (Token::CONTROL_HOVER, Token::CONTROL_STROKE)
     } else {
-        // ToggleButtonBackground = ControlFillColorDefault；
-        // ToggleButtonBorderBrush = ControlElevationBorderBrush。
         (Token::CONTROL_FILL, Token::CONTROL_STROKE)
     };
 
-    // 1. 表面与 1px 边框（WinUI ToggleButtonBorderThemeThickness = 1）合并为单个背景图元，
-    // 复用 `uber.frag` 互斥分环公式消除半透明描边叠亮；无边框态由 `primitive::instance` 自动将有效线宽归零。
     out.primitives.push(outlined(
         rect,
         desc.radius,
@@ -169,20 +144,15 @@ pub fn emit_toggle_button_with_glyphs(
 
     let ink = if disabled {
         if is_checked {
-            // ToggleButtonForegroundCheckedDisabled = TextOnAccentFillColorDisabled。
             Token::ON_DISABLED
         } else {
-            // ToggleButtonForegroundDisabled = TextFillColorDisabled。
             Token::TEXT_DISABLED
         }
     } else if is_checked {
-        // ToggleButtonForegroundChecked = TextOnAccentFillColorPrimary。
         Token::ON_PRIMARY
     } else if control.phase == PointerPhase::Pressed {
-        // ToggleButtonForegroundPressed = TextFillColorSecondary。
         Token::TEXT_SECONDARY
     } else {
-        // ToggleButtonForeground = TextFillColorPrimary。
         Token::TEXT_PRIMARY
     };
 
@@ -249,7 +219,6 @@ pub fn emit_toggle_button_with_glyphs(
         );
     }
 
-    // 3. 焦点环
     if control.focus_visible && !disabled {
         out.focus_visual = Some(crate::FocusVisualSpec::standard(rect, desc.radius));
     }

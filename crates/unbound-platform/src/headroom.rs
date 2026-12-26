@@ -1,74 +1,42 @@
-//! Runtime frame headroom monitoring, pressure classification, and GPU quality hysteresis.
-//!
-//! This module evaluates CPU and hardware GPU frame timings against the active frame budget
-//! using a zero-allocation fixed-size ring buffer. It classifies whether recent stalls are
-//! CPU-bound, GPU-bound, or both, and produces a hysteretic [`BlurQualityTier`] recommendation
-//! without mutating renderer or layout state directly.
-
 use unbound_gpu::BlurQualityTier;
 
-/// Fixed capacity of the sliding stutter window ring buffer (zero heap allocation).
 const MAX_WINDOW_CAPACITY: usize = 30;
 
-/// Pressure level for a single execution domain (CPU or GPU).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum FramePressureLevel {
-    /// Hardware measurements are unavailable for this domain (for example, no `TIMESTAMP_QUERY`).
     Unavailable,
-    /// Timing is comfortably within budget.
     #[default]
     Healthy,
-    /// Timing is approaching budget limits or running under a reduced quality tier.
     Tight,
-    /// Timing exceeded budget limits or triggered a stutter/downgrade condition.
     Overloaded,
 }
 
-/// Attribution of the primary bottleneck observed across the recent frame window.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum FrameBottleneck {
-    /// No active overload or recent stutter recorded.
     #[default]
     None,
-    /// Recent pressure or stutters are dominated by CPU frame time.
     CpuBound,
-    /// Recent pressure or stutters are dominated by GPU frame time.
     GpuBound,
-    /// Both CPU and GPU show active overload or recent stutters.
     Both,
 }
 
-/// Configuration thresholds and hysteresis timings for [`FrameHeadroomMonitor`].
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct FrameHeadroomConfig {
-    /// Ratio of the frame budget above which a GPU-dominant frame counts toward downgrade.
     pub gpu_downgrade_budget_ratio: f32,
-    /// Ratio of the frame budget below which a GPU frame counts as stable for upgrade.
     pub gpu_upgrade_budget_ratio: f32,
-    /// Minimum `gpu_frame_ms / cpu_frame_ms` ratio required to classify a frame as GPU-dominant.
     pub gpu_dominant_cpu_ratio: f32,
-    /// Ratio of the frame budget at or above which blur pass GPU time alone marks GPU-dominant.
     pub gpu_blur_pass_budget_ratio: f32,
-    /// Consecutive GPU-dominant over-budget samples required before stepping down one tier.
     pub gpu_downgrade_consecutive_samples: u32,
-    /// Consecutive under-budget GPU samples required before stepping up one tier.
     pub gpu_upgrade_consecutive_samples: u32,
-    /// Minimum dwell time (milliseconds) between any two tier transitions.
     pub gpu_min_dwell_ms: u64,
-    /// Minimum cooldown time (milliseconds) after a downgrade before an upgrade is permitted.
     pub gpu_upgrade_cooldown_ms: u64,
-    /// Ratio of the frame budget at or above which CPU pressure becomes [`FramePressureLevel::Tight`].
     pub cpu_tight_budget_ratio: f32,
-    /// Ratio of the frame budget at or above which CPU pressure becomes [`FramePressureLevel::Overloaded`].
     pub cpu_overloaded_budget_ratio: f32,
-    /// Duration of the sliding stutter window in milliseconds.
     pub stutter_window_ms: u64,
-    /// Maximum number of recent active frames inspected within the sliding stutter window.
     pub stutter_window_max_frames: usize,
 }
 
 impl FrameHeadroomConfig {
-    /// Returns the default configuration as a `const` value.
     #[must_use]
     pub const fn default_const() -> Self {
         Self {
@@ -94,34 +62,20 @@ impl Default for FrameHeadroomConfig {
     }
 }
 
-/// Input timing sample for a single frame recorded into [`FrameHeadroomMonitor`].
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct FrameHeadroomSample {
-    /// CPU render duration for the active frame in milliseconds.
     pub cpu_frame_ms: f32,
-    /// Retired GPU frame duration in milliseconds when hardware timestamps are available.
     pub gpu_frame_ms: Option<f32>,
-    /// Retired GPU blur pass duration in milliseconds when measured.
     pub gpu_blur_pass_ms: Option<f32>,
-    /// Whether the active graphics queue supports hardware `TIMESTAMP_QUERY`.
     pub gpu_timestamp_supported: bool,
-    /// Monotonic retired GPU sample sequence number.
     pub gpu_sample_seq: u64,
-    /// Active frame rate cap in Hz (`None` means uncapped; non-positive values fall back).
     pub effective_cap_hz: Option<f32>,
-    /// Probed refresh rate of the window's display in Hz.
     pub display_refresh_hz: f32,
-    /// Whether the frame is exempt due to throttling or suspension.
     pub throttled_exempt: bool,
-    /// Monotonic timestamp in milliseconds since monitor origin.
     pub now_ms: u64,
 }
 
 impl FrameHeadroomSample {
-    /// Computes the active frame budget in milliseconds.
-    ///
-    /// Uses `effective_cap_hz` when finite and positive, otherwise `display_refresh_hz` when
-    /// finite and positive, falling back to `60.0 Hz`. The divisor is clamped to at least `1.0 Hz`.
     #[must_use]
     pub fn effective_budget_ms(&self) -> f32 {
         let hz = match self.effective_cap_hz {
@@ -135,35 +89,22 @@ impl FrameHeadroomSample {
     }
 }
 
-/// Read-only snapshot of frame headroom, stutter counts, and recommended blur quality tier.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct FrameHeadroomSnapshot {
-    /// Active frame budget in milliseconds used to classify pressure.
     pub budget_ms: f32,
-    /// Monotonic count of non-exempt active frames processed by the monitor.
     pub active_frame_seq: u64,
-    /// Latest accepted monotonic GPU sample sequence number.
     pub gpu_sample_seq: u64,
-    /// Current CPU pressure classification.
     pub cpu_pressure: FramePressureLevel,
-    /// Current GPU pressure classification.
     pub gpu_pressure: FramePressureLevel,
-    /// Primary bottleneck attribution over the recent window.
     pub bottleneck: FrameBottleneck,
-    /// Number of CPU stutter frames within the active sliding window.
     pub recent_cpu_stutter_count: u32,
-    /// Number of GPU-dominant stutter samples within the active sliding window.
     pub recent_gpu_stutter_count: u32,
-    /// Number of frames with either a CPU or GPU stutter within the active sliding window.
     pub recent_budget_stutter_count: u32,
-    /// Hysteretic recommended zero-copy blur quality tier.
     pub recommended_gpu_quality_tier: BlurQualityTier,
-    /// Whether the most recent observation was exempt due to throttling or suspension.
     pub throttled_exempt: bool,
 }
 
 impl FrameHeadroomSnapshot {
-    /// Returns a safe `const` default snapshot suitable for static or `const` initialization.
     #[must_use]
     pub const fn default_const() -> Self {
         Self {
@@ -213,7 +154,6 @@ const fn step_up_tier(tier: BlurQualityTier) -> BlurQualityTier {
     }
 }
 
-/// Zero-allocation monitor tracking recent CPU/GPU stutters and blur quality tier hysteresis.
 #[derive(Copy, Clone, Debug)]
 pub struct FrameHeadroomMonitor {
     config: FrameHeadroomConfig,
@@ -232,13 +172,11 @@ pub struct FrameHeadroomMonitor {
 }
 
 impl FrameHeadroomMonitor {
-    /// Creates a new monitor with default configuration.
     #[must_use]
     pub const fn new() -> Self {
         Self::with_config(FrameHeadroomConfig::default_const())
     }
 
-    /// Creates a new monitor with the provided configuration.
     #[must_use]
     pub const fn with_config(config: FrameHeadroomConfig) -> Self {
         Self {
@@ -258,7 +196,6 @@ impl FrameHeadroomMonitor {
         }
     }
 
-    /// Clears all recorded window history, streaks, and sequence counters.
     pub fn reset(&mut self) {
         self.window = [None; MAX_WINDOW_CAPACITY];
         self.window_head = 0;
@@ -274,12 +211,6 @@ impl FrameHeadroomMonitor {
         self.last_downgrade_ms = None;
     }
 
-    /// Records a frame sample and returns the updated headroom snapshot.
-    ///
-    /// When `sample.throttled_exempt` is `true`, no active frame sequence numbers, stutter window
-    /// entries, pressure levels, or hysteresis counters are modified. If hardware GPU timestamps
-    /// are supported and `gpu_sample_seq` is newer, the sequence high-water mark is advanced so
-    /// samples retired while throttled cannot leak into the first post-resume active frame.
     pub fn record_active_frame(&mut self, sample: FrameHeadroomSample) -> FrameHeadroomSnapshot {
         let budget_ms = sample.effective_budget_ms();
         if sample.throttled_exempt {
@@ -390,7 +321,6 @@ impl FrameHeadroomMonitor {
         self.snapshot_at(sample.now_ms, budget_ms, false)
     }
 
-    /// Computes a read-only snapshot at timestamp `now_ms` without mutating internal state.
     #[must_use]
     pub fn snapshot_at(
         &self,
@@ -570,7 +500,6 @@ mod tests {
         assert_eq!(first.active_frame_seq, 1);
         assert_eq!(first.gpu_sample_seq, 1);
 
-        // A heavy GPU sample retired while throttled advances only the sequence high-water mark.
         let mut exempt = sample(200, 50.0, Some(50.0), Some(20.0), 2);
         exempt.throttled_exempt = true;
         let snap = monitor.record_active_frame(exempt);
@@ -581,7 +510,6 @@ mod tests {
         assert_eq!(snap.recent_gpu_stutter_count, 0);
         assert_eq!(snap.recommended_gpu_quality_tier, BlurQualityTier::High);
 
-        // First post-resume active frame carrying the already-retired sample seq=2 must NOT leak.
         let resumed = monitor.record_active_frame(sample(300, 2.0, Some(50.0), Some(20.0), 2));
         assert_eq!(resumed.active_frame_seq, 2);
         assert_eq!(resumed.gpu_sample_seq, 2);
@@ -589,7 +517,6 @@ mod tests {
         assert_eq!(resumed.bottleneck, FrameBottleneck::None);
         assert_eq!(resumed.recommended_gpu_quality_tier, BlurQualityTier::High);
 
-        // Unsupported GPU timestamps during throttle must not advance high-water mark.
         let mut exempt_unsupported = sample(400, 2.0, Some(50.0), Some(20.0), 9);
         exempt_unsupported.throttled_exempt = true;
         exempt_unsupported.gpu_timestamp_supported = false;
@@ -629,8 +556,6 @@ mod tests {
     #[test]
     fn gpu_blur_pass_alone_marks_gpu_dominant_and_downgrades() {
         let mut monitor = FrameHeadroomMonitor::new();
-        // CPU is very high (25 ms), so gpu_ms (15 ms) < cpu * 0.80 (20 ms),
-        // but blur_pass_ms (5 ms) >= budget * 0.25 (4.17 ms) triggers GPU dominance.
         let s1 = monitor.record_active_frame(sample(100, 25.0, Some(15.0), Some(5.0), 1));
         assert_eq!(s1.bottleneck, FrameBottleneck::Both);
         assert_eq!(s1.recent_gpu_stutter_count, 1);
@@ -649,7 +574,6 @@ mod tests {
     fn tier_downgrade_respects_dwell_and_upgrade_respects_cooldown_and_streak() {
         let mut monitor = FrameHeadroomMonitor::new();
 
-        // Trigger initial downgrade High -> Medium at t=300 ms.
         for i in 1..=3 {
             monitor.record_active_frame(sample(i * 100, 2.0, Some(16.0), None, i));
         }
@@ -660,14 +584,12 @@ mod tests {
         );
         assert_eq!(after_first_drop.bottleneck, FrameBottleneck::GpuBound);
 
-        // Next 3 bad samples before 1000 ms dwell expires must NOT downgrade to Low.
         for i in 4..=6 {
             let snap =
                 monitor.record_active_frame(sample(300 + (i - 3) * 100, 2.0, Some(16.0), None, i));
             assert_eq!(snap.recommended_gpu_quality_tier, BlurQualityTier::Medium);
         }
 
-        // After dwell expires (t >= 1300 ms), 3 consecutive bad samples step down to Low.
         let mut seq = 7;
         for t in [1_300, 1_400, 1_500] {
             monitor.record_active_frame(sample(t, 2.0, Some(16.0), None, seq));
@@ -680,7 +602,6 @@ mod tests {
             BlurQualityTier::Low
         );
 
-        // 10 stable frames before cooldown (1500 + 4000 = 5500 ms) must NOT upgrade.
         for offset in 0..10 {
             let snap = monitor.record_active_frame(sample(
                 2_000 + offset * 100,
@@ -693,7 +614,6 @@ mod tests {
             assert_eq!(snap.recommended_gpu_quality_tier, BlurQualityTier::Low);
         }
 
-        // Once cooldown has elapsed, the next stable frame steps up one tier (Low -> Medium).
         let upgraded = monitor.record_active_frame(sample(5_600, 2.0, Some(4.0), None, seq));
         assert_eq!(
             upgraded.recommended_gpu_quality_tier,
@@ -710,7 +630,6 @@ mod tests {
         assert_eq!(s1.recent_budget_stutter_count, 1);
         assert_eq!(s1.bottleneck, FrameBottleneck::CpuBound);
 
-        // Healthy frame after stutter_window_ms (5000 ms) expires the old CPU stutter.
         let s2 = monitor.record_active_frame(sample(5_200, 2.0, Some(4.0), None, 2));
         assert_eq!(s2.cpu_pressure, FramePressureLevel::Healthy);
         assert_eq!(s2.gpu_pressure, FramePressureLevel::Healthy);
@@ -742,7 +661,6 @@ mod tests {
     #[test]
     fn retained_mode_idle_decays_overloaded_pressure_and_bottleneck() {
         let mut monitor = FrameHeadroomMonitor::new();
-        // Record 3 GPU-dominated + CPU-overloaded frames -> Both Overloaded, tier Medium.
         for i in 1..=3 {
             monitor.record_active_frame(sample(i * 100, 25.0, Some(20.0), None, i));
         }
@@ -752,18 +670,15 @@ mod tests {
         assert_eq!(hot.bottleneck, FrameBottleneck::Both);
         assert_eq!(hot.recommended_gpu_quality_tier, BlurQualityTier::Medium);
 
-        // No new active frames arrive (retained-mode idle past stutter_window_ms = 5000 ms).
         let idle = monitor.snapshot_at(5_400, 1000.0 / 60.0, false);
         assert_eq!(idle.recent_cpu_stutter_count, 0);
         assert_eq!(idle.recent_gpu_stutter_count, 0);
         assert_eq!(idle.recent_budget_stutter_count, 0);
         assert_eq!(idle.cpu_pressure, FramePressureLevel::Healthy);
-        // GPU tier is still reduced (< High), so decayed pressure settles at Tight (not Overloaded).
         assert_eq!(idle.gpu_pressure, FramePressureLevel::Tight);
         assert_eq!(idle.bottleneck, FrameBottleneck::None);
         assert_eq!(idle.recommended_gpu_quality_tier, BlurQualityTier::Medium);
 
-        // When GPU is still at High tier (single stutter before downgrade), Overloaded decays to Healthy.
         let mut single = FrameHeadroomMonitor::new();
         let first = single.record_active_frame(sample(100, 2.0, Some(16.0), None, 1));
         assert_eq!(first.recommended_gpu_quality_tier, BlurQualityTier::High);
@@ -775,10 +690,9 @@ mod tests {
     #[test]
     fn ring_buffer_wraparound_and_max_frames_clamping() {
         let mut config = FrameHeadroomConfig::default_const();
-        config.stutter_window_max_frames = 100; // Exceeds MAX_WINDOW_CAPACITY (30).
+        config.stutter_window_max_frames = 100;
         let mut monitor = FrameHeadroomMonitor::with_config(config);
 
-        // Push 10 CPU stutter frames followed by 30 healthy frames (40 total > 30 capacity).
         for i in 1..=10 {
             monitor.record_active_frame(sample(i * 10, 25.0, Some(4.0), None, i));
         }
@@ -788,7 +702,6 @@ mod tests {
         for i in 11..=40 {
             monitor.record_active_frame(sample(i * 10, 2.0, Some(4.0), None, i));
         }
-        // All 10 old stutter entries must have been overwritten by wraparound within the 5000 ms window.
         let after = monitor.snapshot_at(400, 1000.0 / 60.0, false);
         assert_eq!(after.active_frame_seq, 40);
         assert_eq!(after.recent_cpu_stutter_count, 0);
@@ -804,11 +717,9 @@ mod tests {
         let s1 = monitor.record_active_frame(sample(1_000, 25.0, Some(4.0), None, 1));
         assert_eq!(s1.recent_cpu_stutter_count, 1);
 
-        // Equal timestamp is included safely.
         let s2 = monitor.record_active_frame(sample(1_000, 25.0, Some(4.0), None, 2));
         assert_eq!(s2.recent_cpu_stutter_count, 2);
 
-        // Earlier timestamp must not panic or underflow; future entry (t=1000) is excluded at now=500.
         let s3 = monitor.record_active_frame(sample(500, 2.0, Some(4.0), None, 3));
         assert_eq!(s3.active_frame_seq, 3);
         assert_eq!(s3.recent_cpu_stutter_count, 0);
@@ -820,7 +731,6 @@ mod tests {
         let mut monitor = FrameHeadroomMonitor::new();
         let mut seq = 1u64;
 
-        // High -> Medium at t=300.
         for t in [100, 200, 300] {
             monitor.record_active_frame(sample(t, 2.0, Some(16.0), None, seq));
             seq += 1;
@@ -832,7 +742,6 @@ mod tests {
             BlurQualityTier::Medium
         );
 
-        // Medium -> Low at t=1500 (after 1000 ms dwell).
         for t in [1_300, 1_400, 1_500] {
             monitor.record_active_frame(sample(t, 2.0, Some(16.0), None, seq));
             seq += 1;
@@ -844,7 +753,6 @@ mod tests {
             BlurQualityTier::Low
         );
 
-        // Low -> UltraLow at t=2700 (after 1000 ms dwell).
         for t in [2_500, 2_600, 2_700] {
             monitor.record_active_frame(sample(t, 2.0, Some(16.0), None, seq));
             seq += 1;
@@ -856,14 +764,12 @@ mod tests {
             BlurQualityTier::UltraLow
         );
 
-        // Additional bad samples while already at UltraLow must NOT extend last_downgrade_ms past 2700.
         for t in [4_000, 4_100, 4_200] {
             let snap = monitor.record_active_frame(sample(t, 2.0, Some(16.0), None, seq));
             seq += 1;
             assert_eq!(snap.recommended_gpu_quality_tier, BlurQualityTier::UltraLow);
         }
 
-        // 10 stable frames ending at t=6800 (2700 + 4000 cooldown = 6700 ms elapsed) step up UltraLow -> Low.
         for i in 0..10 {
             let t = 5_900 + i * 100;
             monitor.record_active_frame(sample(t, 2.0, Some(4.0), None, seq));
@@ -876,7 +782,6 @@ mod tests {
             BlurQualityTier::Low
         );
 
-        // 10 stable frames ending at t=7800 (1000 ms dwell satisfied) step up Low -> Medium.
         for i in 0..10 {
             let t = 6_900 + i * 100;
             monitor.record_active_frame(sample(t, 2.0, Some(4.0), None, seq));
@@ -889,7 +794,6 @@ mod tests {
             BlurQualityTier::Medium
         );
 
-        // 10 stable frames ending at t=8800 (1000 ms dwell satisfied) step up Medium -> High.
         for i in 0..10 {
             let t = 7_900 + i * 100;
             monitor.record_active_frame(sample(t, 2.0, Some(4.0), None, seq));

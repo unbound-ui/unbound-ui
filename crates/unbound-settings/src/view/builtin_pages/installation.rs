@@ -1,5 +1,3 @@
-//! 安装产物管理条件内置模块（ADR-0135：快捷方式、文件关联、PATH 与 UAC 批量暂存提交）。
-
 use unbound_abi::{Align, Dim, Edges, RawNodeDesc};
 use unbound_app::mix_key;
 use unbound_app::settings::{SettingsIconSlot, SettingsPage};
@@ -40,7 +38,6 @@ pub(super) fn render_installation_module(
     let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
     let is_busy = inst.phase.is_busy();
 
-    // 1. 顶部作用域与重新检查概览卡片。
     let scope_title = match inst.scope {
         InstallScope::PerUser => i18n.scope_per_user,
         InstallScope::PerMachine => i18n.scope_per_machine,
@@ -90,7 +87,6 @@ pub(super) fn render_installation_module(
         );
     });
 
-    // 2. 作用域模式横幅与暂存批量提交栏。
     if inst.uses_staged_batch_mode() {
         page.custom_block(mix_key(mod_key, 0x0F), |col| {
             col.alert(
@@ -218,7 +214,6 @@ pub(super) fn render_installation_module(
         });
     }
 
-    // 3. 按分类渲染全部安装产物卡片（含已知内置 7 语种与未来未知扩展产物）。
     for (cat_idx, category) in InstallArtifactCategory::ALL.into_iter().enumerate() {
         let cat_artifacts: Vec<(usize, &crate::install_artifacts::InstallArtifactDescriptor)> =
             inst.artifacts
@@ -373,7 +368,6 @@ pub(super) fn render_installation_module(
         );
     }
 
-    // 4. 宿主扩展插槽。
     hooks.render_slot(
         page,
         SettingsExtensionSlot::ModuleExtraOptions(BuiltinSettingsModule::Installation),

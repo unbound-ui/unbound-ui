@@ -1,9 +1,3 @@
-//! L2 无头端到端集成测试：覆盖 Spec #1143 Edge 风格垂直标签栏、慢拖 `400ms` 自动成组、
-//! 标签色彩组全生命周期（水平/垂直）、窗口顶层双入口唯一性及三态休眠命名工作区。
-//!
-//! 全程通过真实 `AppRuntime` + `WorkspaceWindowShell` 与真实指针/滚轮/键盘事件流驱动，
-//! 验证视觉布局几何、命中热区、状态机时序与业务页零后台渲染开销。
-
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
@@ -25,10 +19,8 @@ use unbound_workspace::{
     WorkspaceSpaceIcon, validate_tree,
 };
 
-/// 记录每帧触发 `render_content` 的业务内容标识，用于验证三态休眠后台零帧渲染与多窗格全量渲染。
 type RenderLog = Arc<Mutex<Vec<ContentId>>>;
 
-/// 带内容渲染观测日志与默认新建页工厂的集成测试代理。
 struct EdgeTestDelegate {
     next_content_id: u64,
     rendered_contents: RenderLog,
@@ -73,7 +65,6 @@ impl WorkspaceDelegate for EdgeTestDelegate {
     }
 }
 
-/// 包装 `WorkspaceWindowShell` 与 `EdgeTestDelegate` 的无头运行应用宿主。
 struct EdgeShellApp {
     shell: RefCell<WorkspaceWindowShell>,
     delegate: RefCell<EdgeTestDelegate>,
@@ -115,7 +106,6 @@ impl Application for EdgeShellApp {
     }
 }
 
-/// 创建含 `tab_count` 张初始标签页的默认工作区与根组标识。
 fn make_workspace_with_tabs(
     tab_count: usize,
 ) -> (Workspace, unbound_workspace::NodeId, Vec<SlotId>) {
@@ -139,7 +129,6 @@ fn make_workspace_with_tabs(
     (ws, root_group, slots)
 }
 
-/// 辅助按节点键从当前帧场景命中表中定位矩形中心。
 fn hit_center_by_node(rt: &AppRuntime<EdgeShellApp>, target_node: u64) -> Option<Vec2> {
     rt.router()
         .regions()
@@ -154,7 +143,6 @@ fn vertical_tab_bar_dual_state_new_tab_pinned_divider_and_wheel_scroll() {
     let (app, _) = EdgeShellApp::new(ws, WorkspaceShellConfig::default());
     let mut rt = AppRuntime::new(app, Vec2::new(1200.0, 560.0));
 
-    // 1. 切换至 Edge 风格垂直标签栏并固定 1 张标签页：验证固定区下方 1px 分割线与非溢出紧跟态。
     {
         let mut shell = rt.app().shell.borrow_mut();
         shell.set_vertical_tabs(true);
@@ -192,7 +180,6 @@ fn vertical_tab_bar_dual_state_new_tab_pinned_divider_and_wheel_scroll() {
     );
     assert!(non_overflow_layout.max_scroll_y <= 0.01);
 
-    // 2. 追加 24 张普通标签触发垂直溢出：验证 `+ New Tab` 自动切换为吸底固定态。
     {
         let mut shell = rt.app().shell.borrow_mut();
         for id in 10..34_u64 {
@@ -225,7 +212,6 @@ fn vertical_tab_bar_dual_state_new_tab_pinned_divider_and_wheel_scroll() {
         "sticky + New Tab must remain anchored below the scroll viewport"
     );
 
-    // 3. 在垂直标签滚动区派发真实滚轮事件：验证垂直滚动偏移与首张普通标签行 Y 坐标联动上移。
     let before_tab_y = overflow_layout.tab_rects[1].origin.y;
     let wheel_pos = overflow_layout.scroll_viewport_rect.center();
     rt.pointer_move(wheel_pos);
@@ -266,7 +252,6 @@ fn vertical_unpinned_rail_120ms_open_200ms_close_and_overlay_collapse_lock() {
     let (app, _) = EdgeShellApp::new(ws, WorkspaceShellConfig::default());
     let mut rt = AppRuntime::new(app, Vec2::new(1200.0, 720.0));
 
-    // 启用垂直标签栏并取消固定：进入 48dp 窄图标条模式。
     {
         let mut shell = rt.app().shell.borrow_mut();
         shell.set_vertical_tabs(true);
@@ -289,7 +274,6 @@ fn vertical_unpinned_rail_120ms_open_200ms_close_and_overlay_collapse_lock() {
     );
     assert!(!rt.app().shell.borrow().vertical_hover_state().flyout_open);
 
-    // 1. 指针移入 48dp 窄条：80ms (<120ms) 不得误展开，累计 140ms (>=120ms) 展开亚克力浮层。
     rt.pointer_move(Vec2::new(20.0, 140.0));
     rt.tick(0.08);
     rt.frame(0.0);
@@ -304,10 +288,8 @@ fn vertical_unpinned_rail_120ms_open_200ms_close_and_overlay_collapse_lock() {
         "140ms hover must open acrylic flyout"
     );
 
-    // 2. 指针移出窄条但分别打开 TabActions / WorkspaceSpaces / ColorGroupEditor：均锁定不收起。
     rt.pointer_move(Vec2::new(720.0, 320.0));
 
-    // 2a. TabActionsFlyout 锁定。
     rt.app().shell.borrow_mut().toggle_tab_actions_flyout();
     rt.request_full_rebuild();
     rt.tick(0.35);
@@ -319,7 +301,6 @@ fn vertical_unpinned_rail_120ms_open_200ms_close_and_overlay_collapse_lock() {
     );
     rt.app().shell.borrow_mut().close_tab_actions_flyout();
 
-    // 2b. WorkspaceSpacesFlyout 锁定。
     rt.app().shell.borrow_mut().open_workspace_spaces_flyout();
     rt.request_full_rebuild();
     rt.tick(0.35);
@@ -331,7 +312,6 @@ fn vertical_unpinned_rail_120ms_open_200ms_close_and_overlay_collapse_lock() {
     );
     rt.app().shell.borrow_mut().close_workspace_spaces_flyout();
 
-    // 2c. ColorGroupEditorPopover 锁定。
     let opened = rt.app().shell.borrow_mut().open_color_group_editor_for(
         root_group,
         cg_id,
@@ -347,14 +327,12 @@ fn vertical_unpinned_rail_120ms_open_200ms_close_and_overlay_collapse_lock() {
         "ColorGroupEditorPopover must lock vertical hover-expand against collapse"
     );
 
-    // Esc 关闭编辑气泡解除锁定。
     rt.key(AppKey::Escape, true, Modifiers::default());
     rt.key(AppKey::Escape, false, Modifiers::default());
     rt.frame(0.01);
     assert!(!rt.app().shell.borrow().has_open_color_group_editor());
     assert!(!rt.app().shell.borrow().is_vertical_hover_locked());
 
-    // 3. 解除锁定后指针仍在窗外：100ms (<200ms) 仍保持展开，累计 250ms (>=200ms) 平滑收起。
     rt.tick(0.10);
     rt.frame(0.0);
     assert!(
@@ -393,7 +371,6 @@ fn horizontal_slow_drag_400ms_auto_group_and_editor_popover_lifecycle() {
     );
     let tab2_center = fused.tab_strip.tab_rects[1].center();
 
-    // 1. 慢拖不足 400ms（仅 200ms）停留在第 2 张标签中心 50% 区并释放：不得误创建色彩组。
     rt.pointer_move(tab1_start);
     rt.pointer_down(tab1_start, PointerButton::Left);
     rt.pointer_move(tab2_center);
@@ -418,7 +395,6 @@ fn horizontal_slow_drag_400ms_auto_group_and_editor_popover_lifecycle() {
         "dropping before 400ms must not create a color group"
     );
 
-    // 2. 重新拖动首张标签并停留在次张标签中心 50% 区满 450ms (>=400ms)：显示预览环并落点自动成组 + 弹气泡。
     let fused2 = rt
         .app()
         .shell
@@ -487,7 +463,6 @@ fn horizontal_slow_drag_400ms_auto_group_and_editor_popover_lifecycle() {
         cg.id
     };
 
-    // 3. 在自动弹出的编辑气泡中验证 9 色改色（含深/浅调色板 1:1 对齐）、输入重命名与 Ungroup。
     let green_swatch_key = rt.app().shell.borrow().color_group_editor_swatch_key(2);
     let green_pos = hit_center_by_node(&rt, green_swatch_key).expect("green swatch hit");
     rt.pointer_move(green_pos);
@@ -518,7 +493,6 @@ fn horizontal_slow_drag_400ms_auto_group_and_editor_popover_lifecycle() {
         );
     }
 
-    // 键入新名称并按 Enter 提交关闭气泡。
     rt.text("Focus");
     rt.key(AppKey::Enter, true, Modifiers::default());
     rt.key(AppKey::Enter, false, Modifiers::default());
@@ -536,7 +510,6 @@ fn horizontal_slow_drag_400ms_auto_group_and_editor_popover_lifecycle() {
         assert_eq!(cg.title, "Focus");
     }
 
-    // 重新打开气泡并点击 Ungroup：色彩组解散，但所有标签页保留。
     assert!(rt.app().shell.borrow_mut().open_color_group_editor_for(
         root_group,
         cg_id,
@@ -584,7 +557,6 @@ fn vertical_slow_drag_400ms_inline_group_actions_reorder_and_4edge_split_dock() 
     );
     let row1_center = v_layout.tab_rects[1].center();
 
-    // 1. 垂直主轴 Y 慢拖满 450ms 成组并自动弹出编辑气泡。
     rt.pointer_move(row0_start);
     rt.pointer_down(row0_start, PointerButton::Left);
     rt.pointer_move(row1_center);
@@ -605,7 +577,6 @@ fn vertical_slow_drag_400ms_inline_group_actions_reorder_and_4edge_split_dock() 
     rt.frame(1.0 / 60.0);
     assert!(rt.app().shell.borrow().has_open_color_group_editor());
 
-    // 按 Esc 关闭自动弹出的气泡，准备验证组头右侧内联 `+` / `✎` 按钮。
     rt.key(AppKey::Escape, true, Modifiers::default());
     rt.key(AppKey::Escape, false, Modifiers::default());
     rt.frame(1.0 / 60.0);
@@ -622,7 +593,6 @@ fn vertical_slow_drag_400ms_inline_group_actions_reorder_and_4edge_split_dock() 
         (shell.group_node_key(root_group), g.color_groups[0].id)
     };
 
-    // 2. 点击垂直组头右侧 `+` 快捷按钮：直接向该色彩组追加一张新标签页（成员数 2 -> 3）。
     let add_node = workspace_color_group_add_node(group_key, cg_id.raw());
     let add_pos = hit_center_by_node(&rt, add_node).expect("vertical color group + hit");
     rt.pointer_move(add_pos);
@@ -640,7 +610,6 @@ fn vertical_slow_drag_400ms_inline_group_actions_reorder_and_4edge_split_dock() 
         assert_eq!(g.color_group_slot_ids(cg_id).len(), 3);
     }
 
-    // 3. 点击垂直组头右侧 `✎` 快捷按钮：重新打开内联编辑气泡。
     let edit_node = workspace_color_group_edit_node(group_key, cg_id.raw());
     let edit_pos = hit_center_by_node(&rt, edit_node).expect("vertical color group edit hit");
     rt.pointer_move(edit_pos);
@@ -653,7 +622,6 @@ fn vertical_slow_drag_400ms_inline_group_actions_reorder_and_4edge_split_dock() 
     rt.key(AppKey::Escape, false, Modifiers::default());
     rt.frame(1.0 / 60.0);
 
-    // 4. 整组重排至末尾，再通过整组四边实时停靠（`attach_color_group_as_split`）拆成右侧独立分屏。
     {
         let mut shell = rt.app().shell.borrow_mut();
         let ws = shell.workspace_mut();
@@ -677,7 +645,6 @@ fn vertical_slow_drag_400ms_inline_group_actions_reorder_and_4edge_split_dock() 
         assert_eq!(new_group.slots.len(), 3);
     }
 
-    // 5. 全量重建并跑一帧：验证左右两个分屏窗格的可见业务页均真实触发 `render_content`。
     rendered.lock().expect("lock").clear();
     rt.request_full_rebuild();
     rt.frame(1.0 / 60.0);
@@ -699,7 +666,6 @@ fn multi_pane_top_chrome_uniqueness_and_three_state_workspace_hibernation() {
     let mut rt = AppRuntime::new(app, Vec2::new(1280.0, 760.0));
     rt.frame(0.0);
 
-    // 1. 水平多窗格分屏：验证窗口顶层保留且仅发射 1 个工作区切换药丸，旧左上角 `v` 按钮已彻底移除。
     let _ = right_group;
     let pill_key = rt.app().shell.borrow().workspace_switcher_pill_key();
     let horiz_pill_count = rt
@@ -713,12 +679,10 @@ fn multi_pane_top_chrome_uniqueness_and_three_state_workspace_hibernation() {
         "multi-pane horizontal window must emit exactly one window-level WorkspaceSwitcherPill"
     );
 
-    // 切换至垂直标签栏多窗格分屏。
     rt.app().shell.borrow_mut().set_vertical_tabs(true);
     rt.request_full_rebuild();
     rt.frame(1.0 / 60.0);
 
-    // 2. 验证窗口顶层工作区切换药丸通过真实 `AppRuntime` 指针命中开关 `WorkspaceSpacesFlyout`（每窗唯一）。
     let vert_pill_count = rt
         .router()
         .regions()
@@ -741,7 +705,6 @@ fn multi_pane_top_chrome_uniqueness_and_three_state_workspace_hibernation() {
     rt.app().shell.borrow_mut().close_workspace_spaces_flyout();
     rt.frame(1.0 / 60.0);
 
-    // 3. 三态休眠命名工作区：Active -> WarmSuspended (LRU=3) -> ColdSnapshot 淘汰 + 零后台帧渲染。
     let (default_id, ws2_id, ws3_id, ws4_id, ws5_id) = {
         let mut shell = rt.app().shell.borrow_mut();
         let default_id = shell.space_manager().default_space_id();
@@ -793,7 +756,6 @@ fn multi_pane_top_chrome_uniqueness_and_three_state_workspace_hibernation() {
         (default_id, ws2, ws3, ws4, ws5)
     };
 
-    // 连续切换 Default -> ws2 -> ws3 -> ws4 -> ws5：验证 LRU=3 将 Default 淘汰为 ColdSnapshot。
     {
         let mut shell = rt.app().shell.borrow_mut();
         for target in [ws2_id, ws3_id, ws4_id, ws5_id] {
@@ -832,7 +794,6 @@ fn multi_pane_top_chrome_uniqueness_and_three_state_workspace_hibernation() {
         );
     }
 
-    // 验证后台工作区零帧渲染开销：仅当前活跃工作区 ws5 的 ContentId(500) 触发 render_content。
     rendered.lock().expect("lock").clear();
     rt.request_full_rebuild();
     rt.frame(1.0 / 60.0);
@@ -845,7 +806,6 @@ fn multi_pane_top_chrome_uniqueness_and_three_state_workspace_hibernation() {
         );
     }
 
-    // 4. 验证热唤醒（WarmResumed）、冷懒激活（ColdHydrated）与全局单活跨窗防双写聚焦。
     {
         let mut shell = rt.app().shell.borrow_mut();
         let _ = shell
@@ -867,7 +827,6 @@ fn multi_pane_top_chrome_uniqueness_and_three_state_workspace_hibernation() {
                 if *space_id == default_id
         )));
 
-        // 尝试在新窗口打开已活跃的 default_id：严格返回 FocusExistingWindow(WindowId(1))。
         let dup = shell
             .open_space_in_new_window(default_id, WindowId::new(2))
             .expect("single-active check");
@@ -977,7 +936,6 @@ fn vertical_expanded_and_48dp_collapsed_add_dropdown_menu_placement_and_ctrl_shi
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
     rt.frame(0.0);
 
-    // 1. 垂直展开态：点击 `+ | v` 弹出 BottomStart 锚定菜单并触发 on_add_dropdown_action。
     let expanded_drop = rt
         .app()
         .shell
@@ -1021,7 +979,6 @@ fn vertical_expanded_and_48dp_collapsed_add_dropdown_menu_placement_and_ctrl_shi
         assert!(recorded[0].1.is_vertical_tabs);
     }
 
-    // 2. 切至 48dp 折叠态：底部 `+` 下方叠放 `28x28` `v` 按钮，点击弹出 RightStart 菜单并自动防裁切。
     rt.app().shell.borrow_mut().toggle_vertical_strip_pinned();
     rt.invalidate();
     rt.frame(1.0 / 60.0);
@@ -1068,7 +1025,6 @@ fn vertical_expanded_and_48dp_collapsed_add_dropdown_menu_placement_and_ctrl_shi
         );
     }
 
-    // 3. Esc 关闭菜单后，Ctrl+Shift+A 仍可正常切换 TabActionsFlyout（无回归）。
     rt.key(AppKey::Escape, true, Modifiers::default());
     rt.key(AppKey::Escape, false, Modifiers::default());
     rt.frame(1.0 / 60.0);

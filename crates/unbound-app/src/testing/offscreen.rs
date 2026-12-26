@@ -1,5 +1,3 @@
-//! L3 离屏渲染测试宿主（`offscreen-test` feature）：无窗口、无交换链驱动完整渲染管线。
-
 use std::fmt;
 use std::fs::File;
 use std::io::BufWriter;
@@ -27,18 +25,13 @@ use crate::{
 
 use super::{BeforeRenderHookFn, InteractionDriver};
 
-/// 进程级共享无头 Vulkan 设备（优先硬件 GPU，回退 Lavapipe / SwiftShader 等软光栅）。
 static SHARED_OFFSCREEN_GPU: OnceLock<Result<Arc<Gpu>, String>> = OnceLock::new();
 
-/// 串行化多线程测试中的 GPU 提交与回读，避免并发驱动/队列竞争。
 static GPU_SUBMIT_MUTEX: Mutex<()> = Mutex::new(());
 
-/// L3 离屏测试宿主初始化错误。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OffscreenInitError {
-    /// 环境中既无可用硬件 Vulkan GPU，也无可用软光栅实现。
     NoVulkanDevice(String),
-    /// 离屏渲染器或图集分配失败。
     RendererInit(String),
 }
 
@@ -53,7 +46,6 @@ impl fmt::Display for OffscreenInitError {
 
 impl std::error::Error for OffscreenInitError {}
 
-/// 获取进程内共享的单实例无头 Vulkan 设备（复用 `unbound-gpu` 统一工厂）。
 pub fn shared_offscreen_gpu() -> Result<Arc<Gpu>, OffscreenInitError> {
     let result = SHARED_OFFSCREEN_GPU.get_or_init(|| {
         create_headless_gpu(8 << 20, 1 << 20)
@@ -73,19 +65,14 @@ pub fn shared_offscreen_gpu() -> Result<Arc<Gpu>, OffscreenInitError> {
     }
 }
 
-/// 离屏渲染回读得到的直通 RGBA8 图像。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RgbaImage {
-    /// 图像像素宽度。
     pub width: u32,
-    /// 图像像素高度。
     pub height: u32,
-    /// 行优先 RGBA8 字节数组（长度 = `width * height * 4`）。
     pub rgba: Vec<u8>,
 }
 
 impl RgbaImage {
-    /// 从渲染器回读的 BGRA8 字节数组构造 RGBA8 图像（原地交换 R/B 通道）。
     #[must_use]
     pub fn from_bgra8(width: u32, height: u32, mut bgra: Vec<u8>) -> Self {
         for px in bgra.chunks_exact_mut(4) {
@@ -98,7 +85,6 @@ impl RgbaImage {
         }
     }
 
-    /// 读取坐标 `(x, y)` 的 RGBA8 像素；越界时返回 `[0, 0, 0, 0]`。
     #[must_use]
     pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
         if x >= self.width || y >= self.height {
@@ -113,7 +99,6 @@ impl RgbaImage {
         ]
     }
 
-    /// 将逻辑矩形裁剪到当前图像整数像素边界 `(x0, y0, x1, y1)`。
     fn clamp_rect(&self, rect: Rect) -> Option<(u32, u32, u32, u32)> {
         if self.width == 0 || self.height == 0 {
             return None;
@@ -129,7 +114,6 @@ impl RgbaImage {
         }
     }
 
-    /// 判断指定矩形区域内所有像素是否完全一致（纯色/空白检测）。
     #[must_use]
     pub fn region_is_uniform(&self, rect: Rect) -> bool {
         let Some((x0, y0, x1, y1)) = self.clamp_rect(rect) else {
@@ -146,7 +130,6 @@ impl RgbaImage {
         true
     }
 
-    /// 计算指定矩形区域内 RGB 通道的总方差（用于检测非纯色渲染内容）。
     #[must_use]
     pub fn region_variance(&self, rect: Rect) -> f64 {
         let Some((x0, y0, x1, y1)) = self.clamp_rect(rect) else {
@@ -179,7 +162,6 @@ impl RgbaImage {
         sq / (count * 3.0)
     }
 
-    /// 计算两帧在指定矩形区域内发生变化的像素占比（单通道差值 > `channel_tolerance` 计为变化）。
     #[must_use]
     pub fn diff_region_ratio(&self, other: &Self, rect: Rect, channel_tolerance: u8) -> f64 {
         if self.width != other.width || self.height != other.height {
@@ -210,7 +192,6 @@ impl RgbaImage {
         f64::from(changed) / f64::from(total)
     }
 
-    /// 计算两帧在指定矩形区域内的最大单通道像素差。
     #[must_use]
     pub fn diff_region_max_delta(&self, other: &Self, rect: Rect) -> u8 {
         if self.width != other.width || self.height != other.height {
@@ -235,7 +216,6 @@ impl RgbaImage {
         max_delta
     }
 
-    /// 将当前 RGBA8 图像写入 PNG 文件（自动创建父目录）。
     pub fn save_png(&self, path: impl AsRef<Path>) -> Result<(), String> {
         let path = path.as_ref();
         if let Some(parent) = path.parent() {
@@ -255,7 +235,6 @@ impl RgbaImage {
     }
 }
 
-/// L3 离屏渲染测试宿主：在无 OS 窗口与交换链的条件下驱动完整应用渲染并回读 RGBA8 像素。
 pub struct OffscreenTestHarness<A: Application> {
     runtime: AppRuntime<A>,
     renderer: Option<Renderer>,
@@ -281,13 +260,9 @@ pub struct OffscreenTestHarness<A: Application> {
     bc7_fallback_pages: FxHashMap<AtlasPageId, (u32, Vec<u8>)>,
     bc7_fallback_standalone: FxHashMap<AssetId, u32>,
     scene_generation: u64,
-    /// 最近一次已上传至 GPU 渲染器的 `AppRuntime::scene_revision` 修订号。
     uploaded_scene_revision: Option<u64>,
-    /// 是否启用 GPU 局部重绘（`Renderer::render_with_damage`）以供 L3 像素一致性回归测试验证。
     partial_redraw_enabled: bool,
-    /// 最近一帧 GPU 实际执行的物理像素局部重绘脏区（全帧回退时为 `None`）。
     last_gpu_render_damage: Option<unbound_gpu::damage::DamageRect>,
-    /// 最近一帧触发 GPU 全帧回退的原因（局部重绘成功时为 `None`）。
     last_gpu_full_redraw_reason: Option<unbound_gpu::damage::FullRedrawReason>,
     last_frame: Option<RgbaImage>,
     last_report: Option<FrameReport>,
@@ -295,7 +270,6 @@ pub struct OffscreenTestHarness<A: Application> {
 }
 
 impl<A: Application> OffscreenTestHarness<A> {
-    /// 尝试构造 L3 离屏测试宿主；当环境中无可用 Vulkan/软光栅设备时返回 `Err` 供测试显式跳过。
     pub fn try_new(app: A, width: u32, height: u32) -> Result<Self, OffscreenInitError> {
         Self::try_new_with_host_capabilities(
             app,
@@ -305,7 +279,6 @@ impl<A: Application> OffscreenTestHarness<A> {
         )
     }
 
-    /// 按显式 [`crate::host_capabilities::HostCapabilities`] 尝试构造 L3 离屏测试宿主。
     pub fn try_new_with_host_capabilities(
         app: A,
         width: u32,
@@ -381,14 +354,12 @@ impl<A: Application> OffscreenTestHarness<A> {
         })
     }
 
-    /// 构造 L3 离屏测试宿主，初始化失败时直接 panic。
     #[must_use]
     pub fn new(app: A, width: u32, height: u32) -> Self {
         Self::try_new(app, width, height)
             .unwrap_or_else(|err| panic!("OffscreenTestHarness::new failed: {err}"))
     }
 
-    /// 返回当前共享无头 Vulkan 设备名称（用于诊断输出）。
     #[must_use]
     pub fn device_name(&self) -> String {
         self.renderer
@@ -397,14 +368,12 @@ impl<A: Application> OffscreenTestHarness<A> {
             .unwrap_or_default()
     }
 
-    /// 配置像素断言失败时自动导出 PNG 截图的目录（链式构造）。
     #[must_use]
     pub fn with_failure_dump_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.failure_dump_dir = Some(dir.into());
         self
     }
 
-    /// 注册每帧构建前执行的 `on_before_render` 钩子（链式构造）。
     #[must_use]
     pub fn with_on_before_render(
         mut self,
@@ -414,13 +383,11 @@ impl<A: Application> OffscreenTestHarness<A> {
         self
     }
 
-    /// 设置或替换 `on_before_render` 钩子。
     pub fn set_on_before_render(&mut self, hook: impl FnMut(&mut AppRuntime<A>) + Send + 'static) {
         self.on_before_render = Some(Box::new(hook));
         self.runtime.invalidate();
     }
 
-    /// 注册携带受管离屏快照宿主的 `on_before_render_context` 钩子（链式构造，ADR-0117）。
     #[must_use]
     pub fn with_on_before_render_context(
         mut self,
@@ -430,7 +397,6 @@ impl<A: Application> OffscreenTestHarness<A> {
         self
     }
 
-    /// 设置或替换 `on_before_render_context` 钩子（ADR-0117）。
     pub fn set_on_before_render_context(
         &mut self,
         hook: impl FnMut(&mut crate::BeforeRenderContext<'_, A>) -> crate::DirtyFlags + Send + 'static,
@@ -439,13 +405,11 @@ impl<A: Application> OffscreenTestHarness<A> {
         self.runtime.invalidate();
     }
 
-    /// 注册自定义 3D 视口离屏渲染通道（链式构造）。
     pub fn with_viewport_pass(mut self, pass: Box<dyn CustomViewportPass>) -> Result<Self, String> {
         self.register_viewport_pass(pass)?;
         Ok(self)
     }
 
-    /// 向离屏渲染器注册自定义 3D 视口渲染通道。
     pub fn register_viewport_pass(
         &mut self,
         pass: Box<dyn CustomViewportPass>,
@@ -461,7 +425,6 @@ impl<A: Application> OffscreenTestHarness<A> {
             .map_err(|e| e.to_string())
     }
 
-    /// 注册自定义 3D 视口渲染通道工厂（链式构造，支持 `DeviceLost` 重建自动重放）。
     pub fn with_viewport_pass_factory(
         mut self,
         factory: impl Fn() -> Box<dyn CustomViewportPass> + Send + Sync + 'static,
@@ -470,7 +433,6 @@ impl<A: Application> OffscreenTestHarness<A> {
         Ok(self)
     }
 
-    /// 登记自定义 3D 视口渲染通道工厂并立即向当前离屏渲染器注册一个实例。
     pub fn register_viewport_pass_factory(
         &mut self,
         factory: impl Fn() -> Box<dyn CustomViewportPass> + Send + Sync + 'static,
@@ -488,7 +450,6 @@ impl<A: Application> OffscreenTestHarness<A> {
         Ok(())
     }
 
-    /// 批量登记已装箱的自定义 3D 视口渲染通道工厂（供门面适配器透传）。
     pub fn register_boxed_viewport_pass_factories(
         &mut self,
         factories: Vec<crate::window_runner::ViewportPassFactory>,
@@ -510,7 +471,6 @@ impl<A: Application> OffscreenTestHarness<A> {
         Ok(())
     }
 
-    /// 模拟 `DeviceLost` 完整 GPU 恢复闭环（先 `on_detach` 拆旧设备，再重建渲染器并重放工厂触发 `on_attach`）。
     pub fn simulate_device_lost_recovery(&mut self) -> Result<(), String> {
         let gpu = shared_offscreen_gpu().map_err(|e| e.to_string())?;
         let _guard = GPU_SUBMIT_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -594,52 +554,43 @@ impl<A: Application> OffscreenTestHarness<A> {
         Ok(())
     }
 
-    /// 只读借用内部 [`AppRuntime`]。
     #[must_use]
     pub const fn runtime(&self) -> &AppRuntime<A> {
         &self.runtime
     }
 
-    /// 返回当前离屏渲染器持有的独立 [`Arc<AtlasSet>`] 句柄。
     #[must_use]
     pub const fn atlases(&self) -> &Arc<AtlasSet> {
         &self.atlases
     }
 
-    /// 可变借用内部 [`AppRuntime`]。
     pub fn runtime_mut(&mut self) -> &mut AppRuntime<A> {
         &mut self.runtime
     }
 
-    /// 同时可变借用内部 [`AppRuntime`] 与离屏 [`Renderer`]（供测试校验 GPU 槽位绑定与异步导出）。
     pub fn runtime_and_renderer_mut(&mut self) -> (&mut AppRuntime<A>, Option<&mut Renderer>) {
         (&mut self.runtime, self.renderer.as_mut())
     }
 
-    /// 设置当前离屏测试宿主活跃的 2D 画布世界相机。
     pub fn set_canvas_camera(&mut self, camera: Option<crate::CanvasCamera2D>) {
         self.runtime.set_canvas_camera(camera);
     }
 
-    /// 读取当前离屏测试宿主活跃的 2D 画布世界相机配置。
     #[must_use]
     pub const fn canvas_camera(&self) -> Option<crate::CanvasCamera2D> {
         self.runtime.canvas_camera()
     }
 
-    /// 获取最近一次渲染回读的 RGBA8 图像。
     #[must_use]
     pub const fn last_frame(&self) -> Option<&RgbaImage> {
         self.last_frame.as_ref()
     }
 
-    /// 获取最近一次 [`FrameReport`]。
     #[must_use]
     pub const fn last_report(&self) -> Option<&FrameReport> {
         self.last_report.as_ref()
     }
 
-    /// 调整离屏渲染目标与运行时逻辑视口尺寸（像素）。
     pub fn resize_target(&mut self, width: u32, height: u32) -> Result<(), String> {
         let w = width.max(1);
         let h = height.max(1);
@@ -654,7 +605,6 @@ impl<A: Application> OffscreenTestHarness<A> {
         renderer.resize(w, h).map_err(|e| e.to_string())
     }
 
-    /// 仅调整离屏 Vulkan 渲染目标物理像素尺寸，保留运行时既有逻辑视口与 `os_scale`。
     pub fn resize_renderer_only(&mut self, width: u32, height: u32) -> Result<(), String> {
         let w = width.max(1);
         let h = height.max(1);
@@ -667,18 +617,15 @@ impl<A: Application> OffscreenTestHarness<A> {
         renderer.resize(w, h).map_err(|e| e.to_string())
     }
 
-    /// 开启或关闭离屏 GPU 局部重绘路径（`Renderer::render_with_damage`），供 L3 逐像素一致性回归对比。
     pub fn set_partial_redraw_enabled(&mut self, enabled: bool) {
         self.partial_redraw_enabled = enabled;
     }
 
-    /// 返回最近一帧 GPU 实际执行的物理像素局部重绘脏区（全帧回退时为 `None`）。
     #[must_use]
     pub const fn last_gpu_render_damage(&self) -> Option<unbound_gpu::damage::DamageRect> {
         self.last_gpu_render_damage
     }
 
-    /// 返回最近一帧触发 GPU 全帧回退的原因（局部重绘成功时为 `None`）。
     #[must_use]
     pub const fn last_gpu_full_redraw_reason(
         &self,
@@ -686,7 +633,6 @@ impl<A: Application> OffscreenTestHarness<A> {
         self.last_gpu_full_redraw_reason
     }
 
-    /// 推进并离屏渲染单帧，同步全部纹理/3D 视口资源并回读 RGBA8 像素。
     pub fn render_frame(&mut self, dt: f32) -> Result<RgbaImage, String> {
         if let Some(hook) = self.on_before_render.as_mut() {
             hook(&mut self.runtime);
@@ -745,7 +691,6 @@ impl<A: Application> OffscreenTestHarness<A> {
                     .map_err(|e| e.to_string())?;
             }
 
-            // 若本帧首次为外部纹理/BC7/3D 视口分配了 Bindless 槽位，立即重建一次场景以带上新槽位。
             if needs_rebuild {
                 self.runtime.invalidate();
                 let follow = self.runtime.frame(0.0);
@@ -827,8 +772,6 @@ impl<A: Application> OffscreenTestHarness<A> {
             let mut appearance = crate::appearance::WindowAppearance::new();
             appearance.set_host_clear_alpha(self.runtime.clear_alpha());
             appearance.set_backdrop_strength(self.runtime.backdrop_strength());
-            // 离屏测试宿主统一模拟支持预乘 Alpha 与原生后景能力的合成器（Win11 24H2 基线），
-            // 避免 Linux CI 因 `windows_build = None` 将 Mica/Tabbed 回落为不透明清屏。
             let caps = crate::appearance::AppearanceCaps::new(Some(26100), true, true);
             let _ = appearance.set_intent(
                 self.runtime.backdrop_intent(),
@@ -949,7 +892,6 @@ impl<A: Application> OffscreenTestHarness<A> {
             } else {
                 renderer.render(&scene).map_err(|e| e.to_string())?;
             }
-            // 渲染提交已完成待上传批次录制与阶梯扩容，同步实际页尺寸回 IconAtlas。
             self.runtime.sync_icon_atlas_page_sizes(&self.atlases);
             if let Some(ticket) = pending_roi_ticket
                 && let Some(roi_result) = renderer.take_post_frame_roi_capture()
@@ -1797,7 +1739,6 @@ impl<A: Application> OffscreenTestHarness<A> {
         }
     }
 
-    /// 断言最近一帧在指定矩形区域内不是纯色/空白；失败时按配置自动保存 PNG。
     pub fn assert_region_not_uniform(&self, rect: Rect, label: &str) {
         let frame = self
             .last_frame
@@ -1814,7 +1755,6 @@ impl<A: Application> OffscreenTestHarness<A> {
         }
     }
 
-    /// 断言最近一帧相对参考帧 `prev` 在指定区域内发生了足够比例的像素变化；失败时自动保存对比 PNG。
     pub fn assert_region_changed(
         &self,
         prev: &RgbaImage,
@@ -1836,7 +1776,6 @@ impl<A: Application> OffscreenTestHarness<A> {
         }
     }
 
-    /// 断言最近一帧中指定像素坐标接近预期 RGBA8 颜色。
     pub fn assert_pixel_near(&self, x: u32, y: u32, expected: [u8; 4], tolerance: u8, label: &str) {
         let frame = self
             .last_frame
@@ -1946,10 +1885,6 @@ impl<A: Application> Drop for OffscreenTestHarness<A> {
     }
 }
 
-/// 供多窗虚拟桌面宿主复用的单窗离屏 Vulkan 渲染表面。
-///
-/// 复用进程级共享无头 [`Gpu`]，为每个活跃窗口维护独立的 [`Renderer`] 与 [`AtlasSet`]，
-/// 绝不创建 OS 窗口或交换链。
 pub(crate) struct OffscreenSurface {
     renderer: Option<Renderer>,
     atlases: Arc<AtlasSet>,
@@ -1959,7 +1894,6 @@ pub(crate) struct OffscreenSurface {
 }
 
 impl OffscreenSurface {
-    /// 基于共享无头 Vulkan 设备为指定像素尺寸与运行时创建独立离屏表面。
     pub(crate) fn try_new<A: Application>(
         width: u32,
         height: u32,
@@ -2015,7 +1949,6 @@ impl OffscreenSurface {
         })
     }
 
-    /// 调整离屏渲染目标像素尺寸（仅在尺寸变化时触发重建）。
     pub(crate) fn resize(&mut self, width: u32, height: u32) -> Result<(), String> {
         let w = width.max(1);
         let h = height.max(1);
@@ -2031,7 +1964,6 @@ impl OffscreenSurface {
         Ok(())
     }
 
-    /// 渲染当前窗口场景并回读 RGBA8 图像（不推进时钟，绝不抹掉手势瞬态预览）。
     pub(crate) fn render_runtime<A: Application>(
         &mut self,
         runtime: &mut AppRuntime<A>,
@@ -2104,7 +2036,6 @@ impl OffscreenSurface {
             let mut appearance = crate::appearance::WindowAppearance::new();
             appearance.set_host_clear_alpha(runtime.clear_alpha());
             appearance.set_backdrop_strength(runtime.backdrop_strength());
-            // 同 `OffscreenTestHarness::render_frame`：统一按预乘 Alpha 合成器基线建模。
             let caps = crate::appearance::AppearanceCaps::new(Some(26100), true, true);
             let _ = appearance.set_intent(runtime.backdrop_intent(), caps, runtime.context().theme);
             crate::sync_scene_inspector_params(&mut renderer, scene_data);
@@ -2112,7 +2043,6 @@ impl OffscreenSurface {
             runtime.sync_renderer_exploded_view(&mut renderer);
             renderer.set_clear_alpha(appearance.applied_clear_alpha());
             renderer.render(&scene).map_err(|e| e.to_string())?;
-            // 渲染提交已完成待上传批次录制与阶梯扩容，同步实际页尺寸回 IconAtlas。
             runtime.sync_icon_atlas_page_sizes(&self.atlases);
             self.uploaded_scene_revision = Some(current_revision);
             let bgra = renderer.read_pixels().map_err(|e| e.to_string())?;

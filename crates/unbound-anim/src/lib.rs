@@ -1,19 +1,3 @@
-//! 弹簧物理、缓动函数与响应式帧调度。
-//!
-//! 动画通道刻意**独立于布局**：弹簧驱动的是 `GpuTransform`，
-//! 而非 Taffy 样式。因此卡片可以在 120 Hz 下流畅移动，而布局引擎完全无需重算。
-//!
-//!
-//! 实际体验中，两个细节决定了弹簧动画的手感：
-//!
-//! * **子步进（Substepping）。** 一次 100 ms 的卡顿若用单步欧拉积分会注入能量，
-//!   导致弹簧发散爆炸。因此每帧步进都会切分为不超过 [`MAX_SUBSTEP`] 秒的子步，
-//!   从而保证积分器在任意帧耗时下都保持稳定。
-//!
-//! * **收敛判定（Settling）。** 当位移与速度均低于感知阈值时即判定弹簧静止，
-//!   而非等待数学意义上的绝对收敛。这使调度器能够将 CPU/GPU 占用降至 0%。
-//!
-
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use unbound_math::Vec2;
@@ -56,11 +40,8 @@ pub use tokens::{
     MIN_SPEED_SCALE, MotionCategory, MotionPolicy, MotionToken, Tween,
 };
 
-/// 最大积分时间步长；4 ms 可确保半隐式欧拉法即使面对高刚度弹簧也保持稳定。
-///
 pub const MAX_SUBSTEP: f32 = 0.004;
 
-/// 一维阻尼谐振子。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Spring {
     pub stiffness: f32,
@@ -69,9 +50,7 @@ pub struct Spring {
     pub value: f32,
     pub target: f32,
     pub velocity: f32,
-    /// 判定弹簧已静止的位移阈值。
     pub rest_threshold: f32,
-    /// 判定弹簧已静止的速度阈值。
     pub rest_velocity: f32,
 }
 
@@ -90,23 +69,17 @@ impl Default for Spring {
     }
 }
 
-/// 预设弹簧手感参数，针对 UI 动效调优而非追求物理精确。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum SpringPreset {
-    /// 轻快且略带回弹：按钮、开关。
     Snappy,
-    /// 平滑无过冲：面板、抽屉。
     Gentle,
-    /// 沉稳且缓慢：大画布。
     Heavy,
-    /// 接近临界阻尼：进度条。
     Precise,
 }
 
 impl SpringPreset {
     #[must_use]
     pub const fn config(self) -> (f32, f32) {
-        // (刚度, 阻尼)
         match self {
             Self::Snappy => (520.0, 26.0),
             Self::Gentle => (220.0, 30.0),
@@ -134,7 +107,6 @@ impl Spring {
         preset.spring(initial)
     }
 
-    /// 临界阻尼弹簧：无过冲地到达目标。
     #[must_use]
     pub fn critically_damped(stiffness: f32, initial: f32) -> Self {
         let clean_stiffness = if stiffness.is_finite() && stiffness > 0.0 {
@@ -144,7 +116,6 @@ impl Spring {
         };
         Self {
             stiffness: clean_stiffness,
-            // 单位质量的临界阻尼：c = 2·sqrt(k)。
             damping: 2.0 * clean_stiffness.sqrt(),
             value: initial,
             target: initial,
@@ -156,7 +127,6 @@ impl Spring {
         self.target = target;
     }
 
-    /// 立即跳转到位（用于初始布局，无动画）。
     pub fn snap_to(&mut self, value: f32) {
         self.value = value;
         self.target = value;
@@ -193,8 +163,6 @@ impl Spring {
 
     #[must_use]
     pub fn is_settled(&self) -> bool {
-        // 非有限状态或非法物理参数（非正刚度/质量、负阻尼）永远无法可靠收敛，
-        // 若返回 false 会导致帧调度器永不休眠。损坏的弹簧直接视为已静止。
         if !self.value.is_finite()
             || !self.target.is_finite()
             || !self.velocity.is_finite()
@@ -206,11 +174,7 @@ impl Spring {
             && self.velocity.abs() <= self.sanitized_rest_velocity()
     }
 
-    /// 内部裸积分原语：推进 `dt` 秒。若仍在运动则返回 `true`。
     pub(crate) fn step(&mut self, dt: f32) -> bool {
-        // 非有限目标（如布局输出的 NaN 或调用方除零）会永久污染状态：
-        // `is_settled` 中的比较对 NaN 均为 false，导致弹簧永不收敛、
-        // 动画器永不移除它、帧调度器无限空转。此处直接将异常弹簧归零静止。
         if !self.target.is_finite() {
             self.value = 0.0;
             self.target = 0.0;
@@ -235,7 +199,6 @@ impl Spring {
         let mut remaining = f64::from(dt.min(0.25));
         while remaining > 0.0 {
             let h = remaining.min(f64::from(MAX_SUBSTEP));
-            // 半隐式欧拉法：先积分速度，再用*新*速度积分位置。以 f64 子步积分避免大坐标下 f32 ULP 舍入吞噬步进。
             let force = -stiffness * (val - target) - damping * vel;
             let accel = force * inv_mass;
             vel += accel * h;
@@ -248,7 +211,6 @@ impl Spring {
         self.value = val as f32;
         self.velocity = vel as f32;
         if !self.value.is_finite() || !self.velocity.is_finite() {
-            // 积分发散（如刚度过大或数值溢出）。直接静止，避免在损坏状态上空转。
             self.value = self.target;
             self.velocity = 0.0;
             return false;
@@ -257,7 +219,6 @@ impl Spring {
             <= self.sanitized_rest_threshold()
             && self.value == prev_value;
         if self.is_settled() || stalled_within_threshold {
-            // 吸附消除残余误差，使最后一帧与静止状态像素完全一致，并防止大坐标下 f32 ULP 下溢导致永不休眠。
             self.value = self.target;
             self.velocity = 0.0;
             false
@@ -266,10 +227,6 @@ impl Spring {
         }
     }
 
-    /// 在四分类 [`MotionPolicy`] 约束下按指定 [`MotionCategory`] 推进 `dt` 秒。
-    ///
-    /// 当 `policy.should_snap_for(category, false)` 为 `true` 时立即瞬切至终态并返回 `false`；
-    /// 否则按 `policy.effective_dt_for(category, dt)` 进行 `f64` 子步积分以保持轨迹与临界阻尼过冲不变。
     pub fn step_with_category(
         &mut self,
         dt: f32,
@@ -290,14 +247,10 @@ impl Spring {
         self.step(policy.effective_dt_for(category, dt))
     }
 
-    /// 以非缩放时间步 `unscaled_dt` 推进弹簧（忽略游戏暂停 `time_scale = 0` 或慢动作缩放）。
-    ///
-    /// 适用于暂停菜单、HUD 覆盖层与系统提示等在游戏时间暂停时仍须流畅过渡的弹簧。
     pub fn step_unscaled(&mut self, unscaled_dt: f32) -> bool {
         self.step(unscaled_dt)
     }
 
-    /// 在 [`MotionPolicy`] 可访问性约束下，以显式非缩放时间步 `unscaled_dt` 推进弹簧。
     pub fn step_unscaled_with_category(
         &mut self,
         unscaled_dt: f32,
@@ -307,8 +260,6 @@ impl Spring {
         self.step_with_category(unscaled_dt, policy, category)
     }
 
-    /// 上一步的过冲量（占总行程的比例）。供测试验证预设确实为临界阻尼。
-    ///
     #[must_use]
     pub fn overshoot(&self, from: f32) -> f32 {
         if !from.is_finite() || !self.value.is_finite() || !self.target.is_finite() {
@@ -322,7 +273,6 @@ impl Spring {
     }
 }
 
-/// 二维弹簧，用于驱动变换平移。
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct Spring2 {
     pub x: Spring,
@@ -358,7 +308,6 @@ impl Spring2 {
         Vec2::new(self.x.velocity, self.y.velocity)
     }
 
-    /// 内部裸积分原语：推进双轴；任一轴仍在运动则返回 `true`。
     #[cfg(test)]
     pub(crate) fn step(&mut self, dt: f32) -> bool {
         let a = self.x.step(dt);
@@ -366,7 +315,6 @@ impl Spring2 {
         a || b
     }
 
-    /// 在四分类 [`MotionPolicy`] 约束下按指定 [`MotionCategory`] 推进双轴；任一轴仍在运动则返回 `true`。
     pub fn step_with_category(
         &mut self,
         dt: f32,
@@ -378,14 +326,12 @@ impl Spring2 {
         a || b
     }
 
-    /// 以非缩放时间步 `unscaled_dt` 推进双轴弹簧（不受游戏暂停或慢动作影响）。
     pub fn step_unscaled(&mut self, unscaled_dt: f32) -> bool {
         let a = self.x.step_unscaled(unscaled_dt);
         let b = self.y.step_unscaled(unscaled_dt);
         a || b
     }
 
-    /// 在 [`MotionPolicy`] 约束下，以非缩放时间步 `unscaled_dt` 推进双轴弹簧。
     pub fn step_unscaled_with_category(
         &mut self,
         unscaled_dt: f32,
@@ -407,7 +353,6 @@ impl Spring2 {
     }
 }
 
-/// 用于一次性过渡的三次贝塞尔缓动（如主题渐变、向导步骤）。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct CubicBezier {
     pub x1: f32,
@@ -444,7 +389,6 @@ impl CubicBezier {
         if t >= 1.0 {
             return 1.0;
         }
-        // 非有限控制点或纯线性曲线直接返回归一化时间 u，避免 NaN 污染与无效迭代。
         if !self.x1.is_finite()
             || !self.y1.is_finite()
             || !self.x2.is_finite()
@@ -453,7 +397,6 @@ impl CubicBezier {
         {
             return t;
         }
-        // 对 x(t) = u 执行牛顿迭代，随后求值 y(t)。满足精度即早退，上限 8 次迭代。
         let mut guess = t;
         for _ in 0..8 {
             let x = Self::bezier(guess, self.x1, self.x2) - t;
@@ -481,27 +424,20 @@ impl CubicBezier {
     }
 }
 
-/// 动画时钟源类型：区分跟随游戏缩放时间与独立非缩放真实时间。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum AnimClockKind {
-    /// 跟随缩放时间步 `scaled_dt`（随游戏暂停 `time_scale = 0` 或慢动作同步冻结/减速）。
     #[default]
     Scaled,
-    /// 跟随非缩放时间步 `unscaled_dt`（游戏暂停或慢动作期间暂停菜单与 HUD 仍流畅播放）。
     Unscaled,
 }
 
-/// 单帧双时钟时间增量（缩放时间 + 非缩放时间）。
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct AnimDelta {
-    /// 经游戏 `time_scale` 缩放后的时间步（秒）。
     pub scaled_dt: f32,
-    /// 未经游戏时间倍率缩放的真实/无头步进时间步（秒）。
     pub unscaled_dt: f32,
 }
 
 impl AnimDelta {
-    /// 构造双时钟增量，自动将非有限或负值清洗为 `0.0`。
     #[inline]
     #[must_use]
     pub fn new(scaled_dt: f32, unscaled_dt: f32) -> Self {
@@ -519,7 +455,6 @@ impl AnimDelta {
         }
     }
 
-    /// 由非缩放步长与 `time_scale` 派生双时钟增量（`time_scale = 0.0` 即游戏暂停态）。
     #[inline]
     #[must_use]
     pub fn from_time_scale(unscaled_dt: f32, time_scale: f32) -> Self {
@@ -536,21 +471,18 @@ impl AnimDelta {
         Self::new(clean_unscaled * clean_scale, clean_unscaled)
     }
 
-    /// 构造游戏暂停态增量（`scaled_dt = 0.0`，`unscaled_dt` 正常推进）。
     #[inline]
     #[must_use]
     pub fn paused(unscaled_dt: f32) -> Self {
         Self::new(0.0, unscaled_dt)
     }
 
-    /// 构造常速增量（`scaled_dt == unscaled_dt`）。
     #[inline]
     #[must_use]
     pub fn uniform(dt: f32) -> Self {
         Self::new(dt, dt)
     }
 
-    /// 返回指定时钟源对应的时间步（秒）。
     #[inline]
     #[must_use]
     pub const fn dt_for(self, clock: AnimClockKind) -> f32 {
@@ -561,8 +493,6 @@ impl AnimDelta {
     }
 }
 
-/// 弹簧驱动的属性通道。以纯数据形式表示，使动画器可存储为扁平数组
-/// （视图树中不使用闭包）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Channel {
     TranslateX,
@@ -572,38 +502,25 @@ pub enum Channel {
     Opacity,
 }
 
-/// 单个运行中的动画实例。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Animation {
-    /// 所属节点的不透明句柄。
     pub node: u64,
     pub channel: Channel,
-    /// 该动画实例归属的四分类动效类别。
     pub category: MotionCategory,
-    /// 该动画实例绑定的时钟源（缩放时间或非缩放时间）。
     pub clock: AnimClockKind,
     pub spring: Spring,
-    /// 可无分配复用的空闲槽位。
     pub generation: u32,
 }
 
-/// Upper bound on concurrently tracked springs inside [`Animator`] to guard
-/// against unbounded growth from runaway callers.
 const MAX_ANIMATOR_SPRINGS: usize = 16_384;
 
-/// 动画器：原地压缩的扁平弹簧数组。
 #[derive(Debug)]
 pub struct Animator {
     animations: Vec<Animation>,
-    /// O(1) index mapping `(node, channel)` to its slot in `animations`.
     index: std::collections::HashMap<(u64, Channel), usize>,
-    /// 上一步仍在运动的弹簧数量（用于驱动帧调度）。
     active_count: u32,
-    /// 统一治理所有弹簧的全局动效策略（减弱动画瞬切与速率倍率）。
     policy: MotionPolicy,
-    /// 实际发生运动的帧数。
     pub moving_frames: u64,
-    /// 无任何运动的帧数（调度器可进入休眠）。
     pub idle_frames: u64,
 }
 
@@ -626,16 +543,11 @@ impl Animator {
         }
     }
 
-    /// 返回当前生效的全局动效策略。
     #[must_use]
     pub const fn policy(&self) -> MotionPolicy {
         self.policy
     }
 
-    /// 更新全局四分类动效策略。
-    ///
-    /// 对策略下处于瞬切态的分类，立即将其在途弹簧吸附到各自终态，
-    /// 避免在关闭动画、关闭对应分类或开启减弱动画后继续产生过渡帧。
     pub fn set_policy(&mut self, policy: MotionPolicy) {
         self.policy = MotionPolicy::with_categories(
             policy.enabled,
@@ -697,7 +609,6 @@ impl Animator {
         }
     }
 
-    /// 仍在运动的弹簧数（O(1) 读取维护中的活跃计数，新动画首次 `step` 前同样准确）。
     #[inline]
     #[must_use]
     pub fn active_animations(&self) -> u32 {
@@ -705,7 +616,6 @@ impl Animator {
         self.active_count
     }
 
-    /// 单次查找并更新或新增 `(node, channel)` 弹簧动画，同时精确同步 `active_count`。
     #[expect(
         clippy::too_many_arguments,
         reason = "internal helper unifies clock and endpoint variants"
@@ -802,9 +712,6 @@ impl Animator {
         self.assert_active_count_sync();
     }
 
-    /// 以显式指定的 [`MotionCategory`] 启动或重设 `(node, channel)` 的动画目标。
-    ///
-    /// 重设现有动画目标时会保留其当前速度，使打断弹簧运动时手感自然而非生硬跳变。
     pub fn animate(
         &mut self,
         node: u64,
@@ -824,7 +731,6 @@ impl Animator {
         );
     }
 
-    /// 以显式指定的 [`MotionCategory`] 启动从 `from` 运动到 `to` 的动画。
     pub fn animate_from(
         &mut self,
         node: u64,
@@ -845,10 +751,6 @@ impl Animator {
         );
     }
 
-    /// 启动绑定非缩放时钟（[`AnimClockKind::Unscaled`]）的弹簧动画。
-    ///
-    /// 即使游戏处于暂停（`time_scale = 0`）或慢动作状态，只要调用方传入 `unscaled_dt`，
-    /// 该动画仍会按真实时间流畅推进。
     pub fn animate_unscaled(
         &mut self,
         node: u64,
@@ -868,7 +770,6 @@ impl Animator {
         );
     }
 
-    /// 启动从 `from` 到 `to` 且绑定非缩放时钟（[`AnimClockKind::Unscaled`]）的弹簧动画。
     pub fn animate_from_unscaled(
         &mut self,
         node: u64,
@@ -889,7 +790,6 @@ impl Animator {
         );
     }
 
-    /// 以显式时钟源（[`AnimClockKind`]）启动或重设弹簧动画。
     pub fn animate_with_clock(
         &mut self,
         node: u64,
@@ -902,7 +802,6 @@ impl Animator {
         self.upsert_animation(node, channel, category, clock, preset, None, target);
     }
 
-    /// 以显式时钟源（[`AnimClockKind`]）启动从 `from` 到 `to` 的弹簧动画。
     #[expect(
         clippy::too_many_arguments,
         reason = "explicitly configures node, channel, category, clock, preset, and endpoints"
@@ -920,7 +819,6 @@ impl Animator {
         self.upsert_animation(node, channel, category, clock, preset, Some(from), to);
     }
 
-    /// 获取通道当前值（若正在动画中）。
     #[must_use]
     pub fn value(&self, node: u64, channel: Channel) -> Option<f32> {
         self.index
@@ -928,38 +826,30 @@ impl Animator {
             .map(|&slot| self.animations[slot].spring.value)
     }
 
-    /// 推进所有弹簧。已静止的动画会被移除，使数组长度仅与*运动中*节点数成正比，
-    /// 而非总节点数。
     pub fn step(&mut self, dt: f32) {
         self.step_with_policy(dt, self.policy);
     }
 
-    /// 在显式传入的 [`MotionPolicy`] 下推进所有弹簧并压缩已静止条目。
     pub fn step_with_policy(&mut self, dt: f32, policy: MotionPolicy) {
         self.step_split_with_policy(dt, dt, policy);
     }
 
-    /// 以分离的缩放时间 `scaled_dt` 与非缩放时间 `unscaled_dt` 推进全部弹簧。
     pub fn step_split(&mut self, scaled_dt: f32, unscaled_dt: f32) {
         self.step_split_with_policy(scaled_dt, unscaled_dt, self.policy);
     }
 
-    /// 以 [`AnimDelta`] 推进全部弹簧。
     pub fn step_delta(&mut self, delta: AnimDelta) {
         self.step_split_with_policy(delta.scaled_dt, delta.unscaled_dt, self.policy);
     }
 
-    /// 仅推进非缩放时钟动画（等效于游戏暂停 `scaled_dt = 0.0`）。
     pub fn step_unscaled(&mut self, unscaled_dt: f32) {
         self.step_split_with_policy(0.0, unscaled_dt, self.policy);
     }
 
-    /// 在显式 [`MotionPolicy`] 下仅推进非缩放时钟动画（`scaled_dt = 0.0`）。
     pub fn step_unscaled_with_policy(&mut self, unscaled_dt: f32, policy: MotionPolicy) {
         self.step_split_with_policy(0.0, unscaled_dt, policy);
     }
 
-    /// 在显式 [`MotionPolicy`] 下分别按 `scaled_dt` 与 `unscaled_dt` 推进所有弹簧并压缩已静止条目。
     pub fn step_split_with_policy(
         &mut self,
         scaled_dt: f32,
@@ -997,7 +887,6 @@ impl Animator {
         }
     }
 
-    /// 获取变换通道的当前快照，随后丢弃已完成的条目。
     #[must_use]
     pub fn snapshot(&self) -> Vec<Animation> {
         self.animations.clone()
@@ -1011,29 +900,18 @@ impl Animator {
     }
 }
 
-/// 主循环唤醒原因。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WakeReason {
-    /// 有动画正在运行：立即渲染。
     Animating,
-    /// 收到输入事件。
     Input,
-    /// 无事可做：阻塞等待下一事件或直至超时。
     Idle,
 }
 
-/// 响应式帧调度器。
-///
-/// 主循环向其询问是否需要渲染下一帧。当无动画运行且无输入排队时，
-/// 应用将无限期阻塞而非空转，这正是“静止时 0.0% CPU”的保障。
-///
 #[derive(Debug, Default)]
 pub struct FrameScheduler {
     input_pending: bool,
     redraw_requested: bool,
-    /// 自上次空闲期以来已渲染的帧数。
     pub frame_count: u64,
-    /// 连续无事可做的帧数。
     pub idle_streak: u32,
 }
 
@@ -1055,7 +933,6 @@ impl FrameScheduler {
         self.redraw_requested = true;
     }
 
-    /// 决定本 tick 是否需要渲染。
     #[must_use]
     pub fn poll(&mut self, animator: &Animator) -> WakeReason {
         let animating = animator.active_animations() > 0;
@@ -1078,18 +955,12 @@ impl FrameScheduler {
         reason
     }
 
-    /// 当主循环可在操作系统事件队列上阻塞等待时返回 true。
     #[must_use]
     pub fn should_sleep(&self) -> bool {
         self.idle_streak > 0
     }
 }
 
-/// 单节点的像素对齐策略。
-///
-/// 静态几何体吸附到物理像素网格以保持 1px 边框锐利；
-/// 动画中的几何体不得吸附，否则弹簧在缓慢收尾阶段会出现肉眼可见的“爬行”抖动。
-///
 #[must_use]
 pub fn should_snap(animating: bool, transform_is_identity: bool) -> bool {
     !animating && transform_is_identity
@@ -1140,7 +1011,6 @@ mod tests {
 
     #[test]
     fn a_long_hitch_does_not_explode_the_spring() {
-        // 250 ms 帧间隔：若不进行子步进，此处会发散至无穷大。
         let mut s = Spring::new(SpringPreset::Snappy, 0.0);
         s.set_target(1.0);
         for _ in 0..40 {
@@ -1265,7 +1135,6 @@ mod tests {
     fn scheduler_sleeps_when_nothing_moves() {
         let mut animator = Animator::new();
         let mut scheduler = FrameScheduler::new();
-        // 首次轮询会消耗初始重绘请求。
         assert_eq!(scheduler.poll(&animator), WakeReason::Input);
         assert_eq!(scheduler.poll(&animator), WakeReason::Idle);
         assert!(scheduler.should_sleep());
@@ -1313,12 +1182,6 @@ mod tests {
         assert!(v > 0.0 && v < 1.0);
     }
 
-    /// NaN 目标绝不能让动画器永久保持唤醒。
-    ///
-    /// 与 NaN 的任何比较均为 false，因此目标为 NaN 的弹簧永不收敛：
-    /// 动画器永不移除它，调度器永不返回 `Idle`，导致应用以 100% CPU 空转
-    /// 并在屏幕上出现 NaN 变换。
-    ///
     #[test]
     fn large_coordinate_spring_settles_without_f32_ulp_stall() {
         for &target in &[500.0_f32, 1920.0_f32] {
@@ -1352,7 +1215,6 @@ mod tests {
     #[test]
     fn a_nan_target_does_not_wake_the_scheduler_forever() {
         let mut animator = Animator::new();
-        // 布局输出了一个 NaN。
         animator.animate(
             1,
             Channel::Scale,
@@ -1368,14 +1230,12 @@ mod tests {
             0,
             "the broken animation must be dropped, not kept alive"
         );
-        // 损坏的动画已被移除，因此不再报告其值。
         assert!(
             animator.value(1, Channel::Scale).is_none(),
             "the dropped animation must not report a value"
         );
     }
 
-    /// 发散的积分也不得导致空转。
     #[test]
     fn a_diverging_spring_settles() {
         let mut spring = Spring {
@@ -1387,7 +1247,6 @@ mod tests {
             velocity: 0.0,
             ..Default::default()
         };
-        // 步长大到足以使速度溢出。
         let _ = spring.step(0.25);
         assert!(
             spring.value.is_finite() && spring.velocity.is_finite(),
@@ -1408,7 +1267,6 @@ mod tests {
             100.0,
         );
         animator.step(1.0 / 60.0);
-        // 切换为 Heavy 预设并调用 animate_from 重置起点，必须清零残留速度并更新刚度。
         animator.animate_from(
             9,
             Channel::TranslateX,
@@ -1470,7 +1328,6 @@ mod tests {
         assert_eq!(scheduler.poll(&animator), WakeReason::Input);
         assert_eq!(scheduler.poll(&animator), WakeReason::Idle);
 
-        // `animate` 启动后在首次 `step` 前即须立即唤醒调度器（防假休眠）。
         animator.animate(
             10,
             Channel::TranslateX,
@@ -1481,7 +1338,6 @@ mod tests {
         assert_eq!(animator.active_animations(), 1);
         assert_eq!(scheduler.poll(&animator), WakeReason::Animating);
 
-        // `animate_from` 写入已收敛值（from == to）须将活跃计数减回 0，调度器立即休眠。
         animator.animate_from(
             10,
             Channel::TranslateX,
@@ -1493,7 +1349,6 @@ mod tests {
         assert_eq!(animator.active_animations(), 0);
         assert_eq!(scheduler.poll(&animator), WakeReason::Idle);
 
-        // `animate_from` 启动新运动须立即唤醒，收敛后回到 Idle。
         animator.animate_from(
             11,
             Channel::Opacity,
@@ -1514,7 +1369,6 @@ mod tests {
         assert_eq!(animator.active_animations(), 0);
         assert_eq!(scheduler.poll(&animator), WakeReason::Idle);
 
-        // 批量启动后 `clear()` 须归零并回到 Idle。
         animator.animate(
             12,
             Channel::Scale,
@@ -1565,7 +1419,6 @@ mod tests {
 
     #[test]
     fn spring_step_with_category_preserves_f64_substep_trajectory_and_critical_damping() {
-        // 临界阻尼弹簧在 2x 分类速率下仍须保持零过冲，且推进 0.05s 与常速推进 0.10s 轨迹完全一致。
         let fast_scrolling = MotionPolicy::normal().with_category(
             MotionCategory::Scrolling,
             CategoryMotionPolicy::new(true, 2.0),
@@ -1609,7 +1462,6 @@ mod tests {
                 CategoryMotionPolicy::new(true, 2.0),
             );
 
-        // Spring2：Movement 关闭时一步瞬切，Scrolling 开启时按 2x 步进。
         let mut move_s2 = Spring2::new(SpringPreset::Gentle, Vec2::ZERO);
         move_s2.set_target(Vec2::new(80.0, 40.0));
         assert!(!move_s2.step_with_category(1.0 / 60.0, policy, MotionCategory::Movement));
@@ -1620,7 +1472,6 @@ mod tests {
         assert!(scroll_s2.step_with_category(1.0 / 60.0, policy, MotionCategory::Scrolling));
         assert!(scroll_s2.value().x > 0.0 && scroll_s2.value().x < 80.0);
 
-        // Animator：TranslateX（Movement）瞬切，Opacity（SurfaceFade）正常步进。
         let mut animator = Animator::new();
         animator.set_policy(policy);
         animator.animate_from(
@@ -1651,7 +1502,6 @@ mod tests {
 
     #[test]
     fn spring_extreme_and_non_finite_physics_parameters_settle_cleanly() {
-        // 负刚度/非有限刚度构造临界阻尼弹簧不得产生 NaN
         let neg_crit = Spring::critically_damped(-250.0, 10.0);
         assert!(neg_crit.stiffness.is_finite() && neg_crit.damping.is_finite());
         assert!(neg_crit.is_settled());
@@ -1659,7 +1509,6 @@ mod tests {
         let nan_crit = Spring::critically_damped(f32::NAN, 10.0);
         assert!(nan_crit.stiffness.is_finite() && nan_crit.damping.is_finite());
 
-        // 零刚度、负阻尼、负/无穷质量、非有限初值/速度均应立即收敛至目标，绝不空转
         let broken_cases = [
             Spring {
                 stiffness: 0.0,
@@ -1713,7 +1562,6 @@ mod tests {
             assert_eq!(s.velocity, 0.0);
         }
 
-        // 负/NaN 静止阈值也不得阻止收敛
         let mut bad_thresh = Spring {
             value: 5.0,
             target: 5.0,
@@ -1725,7 +1573,6 @@ mod tests {
         assert!(bad_thresh.is_settled());
         assert!(!bad_thresh.step(1.0 / 60.0));
 
-        // overshoot 对非有限输入返回 0.0
         let s = Spring::new(SpringPreset::Gentle, 1.0);
         assert_eq!(s.overshoot(f32::NAN), 0.0);
         assert_eq!(s.overshoot(f32::INFINITY), 0.0);
@@ -1794,7 +1641,6 @@ mod tests {
             SpringPreset::Gentle,
             200.0,
         );
-        // Updating an active spring with an infinite target snaps cleanly to 0.0.
         animator.animate(
             20,
             Channel::TranslateX,
@@ -1804,7 +1650,6 @@ mod tests {
         );
         assert_eq!(animator.value(20, Channel::TranslateX), Some(0.0));
 
-        // Step compacts settled entries (10 & 20) while keeping 30 indexed and active.
         animator.step(1.0 / 60.0);
         assert_eq!(animator.value(10, Channel::Opacity), None);
         assert_eq!(animator.value(20, Channel::TranslateX), None);
@@ -1829,7 +1674,6 @@ mod tests {
             animator.value(MAX_ANIMATOR_SPRINGS as u64 + 1, Channel::TranslateX),
             None
         );
-        // Updating an already-tracked key still succeeds at capacity.
         animator.animate(
             0,
             Channel::TranslateX,
@@ -1843,7 +1687,6 @@ mod tests {
     #[test]
     fn unscaled_clock_advances_pause_menu_while_scaled_freezes_at_zero_time_scale() {
         let mut animator = Animator::new();
-        // 节点 101 为游戏内缩放动画，节点 202 为暂停菜单非缩放动画。
         animator.animate_from(
             101,
             Channel::TranslateY,
@@ -1865,7 +1708,6 @@ mod tests {
         assert_eq!(paused_delta.scaled_dt, 0.0);
         assert!((paused_delta.unscaled_dt - 1.0 / 60.0).abs() < 1e-6);
 
-        // 游戏暂停期间推进 120 帧：暂停菜单动画完全收敛并被压缩移除，游戏内动画保持在 0.0 冻结。
         for _ in 0..120 {
             animator.step_delta(paused_delta);
         }
@@ -1881,7 +1723,6 @@ mod tests {
         );
         assert_eq!(animator.active_animations(), 1);
 
-        // 恢复游戏时间后，游戏内缩放动画正常推进并收敛。
         let resumed_delta = AnimDelta::from_time_scale(1.0 / 60.0, 1.0);
         for _ in 0..120 {
             animator.step_delta(resumed_delta);

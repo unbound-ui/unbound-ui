@@ -1,11 +1,3 @@
-//! ADR-0060 地址栏下拉浮层抗遮挡与抗穿透 L2/L3 回归测试。
-//!
-//! 复现典型场景：顶部 `AddressBar` 位于带 `NodeFlags::CLIP` 裁剪的容器内，
-//! 展开面包屑下拉菜单后，菜单区域与下方高默认 Z 的工具栏 `Button (703)` 及
-//! 亮黄色 `ExternalTexture / Image (690)` 重叠。
-//! - L2 验证图元深度全部落入 `LayerTier::TransientPopup (>= 10_000)`、逃逸祖先裁剪且命中归入 `PORTAL_LAYER`；
-//! - L3（`offscreen-test`）通过真实 Vulkan 离屏渲染逐像素断言下方亮黄色图标与按钮零穿透。
-
 use unbound_abi::{Dim, LayerTier, NodeFlags, RawNodeDesc};
 use unbound_app::prelude::*;
 use unbound_math::{Rect, Vec2};
@@ -54,7 +46,6 @@ impl Application for OverlayOcclusionTestApp {
             .height(Dim::px(420.0))
             .fill_token(u32::from(Token::SURFACE.raw()));
         ui.container(1, root_desc, |root| {
-            // 故意将地址栏放在开启 CLIP 的窄高容器内，验证浮层通道能够自动逃逸祖先裁剪。
             let mut top_clip = RawNodeDesc::container()
                 .row()
                 .width(Dim::px(640.0))
@@ -76,7 +67,6 @@ impl Application for OverlayOcclusionTestApp {
                 bar.address_bar(100, desc, &self.address_state);
             });
 
-            // 第二行：高默认 Z 的普通工具栏按钮（Button 默认 z = 703）。
             let toolbar_desc = RawNodeDesc::container()
                 .row()
                 .width(Dim::px(640.0))
@@ -91,7 +81,6 @@ impl Application for OverlayOcclusionTestApp {
                 }
             });
 
-            // 第三行：亮黄色图标纹理（Image / ExternalTexture 默认 z = 690），正好位于下拉菜单正下方。
             let grid_desc = RawNodeDesc::container()
                 .row()
                 .width(Dim::px(640.0))
@@ -123,7 +112,6 @@ fn l2_address_bar_dropdown_outranks_toolbar_and_escapes_parent_clip() {
     rt.frame(1.0 / 60.0);
 
     let scene = rt.scene();
-    // 1. 下拉浮层图元全部落入 LayerTier::TransientPopup (>= 10_000)，严格高于 Button (703) 与 Image (690)
     let popup_prims: Vec<_> = scene
         .primitives
         .iter()
@@ -134,8 +122,6 @@ fn l2_address_bar_dropdown_outranks_toolbar_and_escapes_parent_clip() {
         "expanded address bar dropdown must emit primitives in LayerTier::TransientPopup"
     );
 
-    // 2. 真实端到端指针命中测试：指向位于 40px 裁剪容器下方且与工具栏按钮重叠的下拉条目，
-    // 必须精准命中 BreadcrumbDropdownItem(0)（而非底层高 Z 工具栏按钮）。
     let desc = AddressBarDesc::new(
         Rect::new(8.0, 4.0, 624.0, 32.0),
         vec!["This PC".into(), "Downloads".into()],
@@ -197,7 +183,6 @@ fn l3_offscreen_address_bar_dropdown_occludes_yellow_texture_and_toolbar_buttons
         .render_frame(1.0 / 60.0)
         .expect("render overlay occlusion scene");
 
-    // 计算面包屑下拉菜单在 640x420 视口中的真实矩形，并在其与下方亮黄色纹理重叠的内部区域采样像素。
     let desc = AddressBarDesc::new(
         Rect::new(8.0, 4.0, 624.0, 32.0),
         vec!["This PC".into(), "Downloads".into()],
@@ -216,7 +201,6 @@ fn l3_offscreen_address_bar_dropdown_occludes_yellow_texture_and_toolbar_buttons
         .compute_breadcrumb_dropdown_layout(&desc, Some(BreadcrumbDropdownAnchor::Root), 0, false)
         .expect("dropdown layout");
 
-    // 采样下拉菜单右侧纯背景区域（避开文字与边框，正下方是亮黄色 [255, 210, 40] 纹理）
     let sample_x = (bdd.popup_rect.max().x - 16.0).round() as u32;
     let sample_y = (bdd.popup_rect.max().y - 24.0).round() as u32;
     let idx = ((sample_y * frame.width + sample_x) * 4) as usize;
@@ -255,7 +239,6 @@ fn window_overlay_high_z_base_with_text_and_external_texture_stays_below_popup_s
         }
 
         fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
-            // 1. 高 z_base 的 WindowOverlay 子树（8_000）：包含 Text(+705)、ExternalTexture(+200) 与交互热区。
             let overlay_desc = RawNodeDesc::container()
                 .column()
                 .absolute()
@@ -283,7 +266,6 @@ fn window_overlay_high_z_base_with_text_and_external_texture_stays_below_popup_s
                 ov.container(OVERLAY_HIT, hit_desc, |_| {});
             });
 
-            // 2. 同帧 Popup 亚克力浮层（split_z == LayerTier::TRANSIENT_POPUP_BASE == 10_000）。
             ui.flyout_simple(
                 POPUP_FLYOUT,
                 unbound_app::FlyoutDesc::floating(Vec2::new(40.0, 40.0), 320.0)
@@ -313,7 +295,6 @@ fn window_overlay_high_z_base_with_text_and_external_texture_stays_below_popup_s
         LayerTier::TRANSIENT_POPUP_BASE
     );
 
-    // 校验 WindowOverlay 全部派生图元严格低于 Popup 亚克力 split_z。
     for key in [OVERLAY_TEXT, OVERLAY_EXT] {
         let span = rt
             .scene()
@@ -338,7 +319,6 @@ fn window_overlay_high_z_base_with_text_and_external_texture_stays_below_popup_s
         }
     }
 
-    // 校验 WindowOverlay 命中热区同样严格低于 Popup 亚克力 split_z。
     let hit_z = rt
         .router()
         .regions()
@@ -387,8 +367,6 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
         }
 
         fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
-            // 故意将 WindowOverlay 基准设在 GLOBAL_ISLAND_MAX - 399，使 Text(+705)、ExternalTexture(+500)、
-            // sub-portal 容器(+500) 与 RawOutput 背板(+500/+600) 全部越过 GLOBAL_ISLAND_MAX。
             let z_base = LayerTier::GLOBAL_ISLAND_MAX - 399;
             let overflow_bd_z = LayerTier::GLOBAL_ISLAND_MAX + 500;
             let overflow_direct_bd_z = LayerTier::GLOBAL_ISLAND_MAX + 600;
@@ -445,7 +423,6 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
                 ov.request_backdrop(direct_req);
             });
 
-            // 同帧 Popup 亚克力浮层（split_z == LayerTier::TRANSIENT_POPUP_BASE == 10_000）。
             ui.flyout_simple(
                 POPUP_FLYOUT,
                 unbound_app::FlyoutDesc::floating(Vec2::new(40.0, 40.0), 320.0)
@@ -470,8 +447,6 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
         .expect("popup flyout backdrop");
     assert_eq!(popup_backdrop.z, LayerTier::TRANSIENT_POPUP_BASE);
 
-    // 1. 浮层域紧致原子包络经 ZResolver 统一收口后，z_base=9_600 下的文本与外部纹理均稳定收敛在
-    // [9_600, 9_663] 内不再越界；仅显式越界的 Backdrop 与 HitRegion 触发带上限守卫钳制到 9_999。
     let z_base = LayerTier::GLOBAL_ISLAND_MAX - 399;
     let overflow_bd_z = LayerTier::GLOBAL_ISLAND_MAX + 500;
     let overflow_direct_bd_z = LayerTier::GLOBAL_ISLAND_MAX + 600;
@@ -498,7 +473,6 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
         }
     }
 
-    // 2. 越界背板与命中热区同样被严格钳制在 GLOBAL_ISLAND_MAX。
     let clamped_bd = rt
         .scene()
         .backdrops
@@ -515,13 +489,11 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
         .expect("overflowing hit region must still be emitted");
     assert_eq!(clamped_hit.z, u32::from(LayerTier::GLOBAL_ISLAND_MAX));
 
-    // 3. 诊断守卫必须准确捕获越界记录（含图元、背板与命中热区）。
     let overflows = rt.last_frame_layer_tier_overflows();
     assert!(
         !overflows.iter().any(|r| r.key == OVERFLOW_TEXT),
         "compact overlay text must not trigger LayerTier overflow, got {overflows:?}"
     );
-    // 经 ZResolver 原子包络收口后，浮层域内的 ExternalTexture(+500) 严格钳制在原子包络内，不再触发跨带越界。
     assert!(
         !overflows.iter().any(|r| r.key == OVERFLOW_EXT),
         "compact overlay ExternalTexture must not trigger LayerTier overflow, got {overflows:?}"
@@ -702,7 +674,6 @@ fn anchored_flyout_inside_high_z_host_auto_lifts_and_receives_click() {
         }
 
         fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
-            // 1. 高 Z 宿主容器（z=2_980），内部放置锚点触发按钮。
             let host_desc = RawNodeDesc::container()
                 .column()
                 .absolute()
@@ -717,7 +688,6 @@ fn anchored_flyout_inside_high_z_host_auto_lifts_and_receives_click() {
                 host.button(ANCHOR_BTN, unbound_widgets::ButtonDesc::label("Open Menu"));
             });
 
-            // 2. 锚定到高 Z 宿主内按钮的 Flyout（故意传 WindowOverlay 测试自动钳制 + 抬升）。
             ui.flyout_simple(
                 ANCHORED_FLYOUT,
                 unbound_app::FlyoutDesc::anchored(
@@ -753,7 +723,6 @@ fn anchored_flyout_inside_high_z_host_auto_lifts_and_receives_click() {
         flyout_bd.z
     );
 
-    // 验证弹层内按钮命中热区高于高 Z 宿主且可精确点击命中。
     let btn_hit = rt
         .router()
         .regions()
@@ -776,9 +745,6 @@ fn anchored_flyout_inside_high_z_host_auto_lifts_and_receives_click() {
     );
 }
 
-/// #2199 回归 ①②：高 Z 宿主（z=2_980）锚定弹层（含误传 `WindowOverlay` 钳制）与多并发
-/// `WindowOverlay`/`FloatingChrome` 在 `HeadlessTestHarness` 默认硬门禁下全部通过
-/// `OverlayStackAudit` 4 条不变量，且选项中心经 `router.pick` 精确命中。
 #[test]
 fn overlay_stack_audit_passes_high_z_host_anchored_flyout_and_window_overlays() {
     const HIGH_Z_HOST: u64 = 0x2199_1001;
@@ -847,8 +813,6 @@ fn overlay_stack_audit_passes_high_z_host_anchored_flyout_and_window_overlays() 
                 },
             );
 
-            // 与 WIN_OVERLAY_A 部分重叠（避开同级非重叠共享 split_z 合批，见 #2286），
-            // 验证重叠 WindowOverlay/FloatingChrome 仍按步长 128 单调递增。
             ui.flyout_simple(
                 WIN_OVERLAY_B,
                 unbound_app::FlyoutDesc::floating_at(Vec2::new(400.0, 64.0))
@@ -868,7 +832,6 @@ fn overlay_stack_audit_passes_high_z_host_anchored_flyout_and_window_overlays() 
         .runtime_mut()
         .context_mut()
         .set_surface_style(unbound_theme::SurfaceStyle::Acrylic);
-    // 默认开启 `enforce_overlay_stack_audit`，帧末自动硬断言 4 条不变量。
     let _ = harness.step_frame(1.0 / 60.0);
     assert!(harness.overlay_stack_audit().is_clean());
 
@@ -907,9 +870,6 @@ fn overlay_stack_audit_passes_high_z_host_anchored_flyout_and_window_overlays() 
     );
 }
 
-/// #2199 回归 ③：DevTools（含 Frame 面板）右上角停靠下拉菜单在 Acrylic 主题下自动降级为
-/// 实色 `Token::OVERLAY_BG`（`opacity == 1.0`）、Z 高于子下拉菜单，且各停靠选项中心经
-/// `router.pick` 精确命中。
 #[test]
 fn devtools_frame_panel_dock_dropdown_solid_and_clickable_via_headless_runtime() {
     struct SimpleHostApp;
@@ -1010,8 +970,6 @@ fn devtools_frame_panel_dock_dropdown_solid_and_clickable_via_headless_runtime()
     }
 }
 
-/// #2199 回归 ④：Exploded View HUD 与 Inspector 在 Acrylic 模式下（`supports_backdrop = false`）
-/// 全部降级实色且不产生任何幽灵透明底板，通过 `HeadlessTestHarness` 默认 `OverlayStackAudit`。
 #[test]
 fn exploded_hud_and_inspector_under_acrylic_emit_no_ghost_surfaces() {
     struct LayeredApp;
@@ -1053,13 +1011,11 @@ fn exploded_hud_and_inspector_under_acrylic_emit_no_ghost_surfaces() {
         .context_mut()
         .set_surface_style(unbound_theme::SurfaceStyle::Acrylic);
 
-    // 1. 开启 Inspector 叠加层并步进帧：通过 OverlayStackAudit 零幽灵透明底板门禁。
     assert!(harness.runtime_mut().toggle_inspector());
     let _ = harness.step_frame(1.0 / 60.0);
     assert!(harness.overlay_stack_audit().is_clean());
     assert!(!harness.runtime_mut().toggle_inspector());
 
-    // 2. 开启 Exploded View HUD（需先激活 DevTools）并步进帧：通过 OverlayStackAudit。
     assert!(harness.runtime_mut().toggle_devtools());
     harness.runtime_mut().set_exploded_view_enabled(true);
     let _ = harness.step_frame(1.0 / 60.0);
@@ -1081,9 +1037,6 @@ fn exploded_hud_and_inspector_under_acrylic_emit_no_ghost_surfaces() {
     );
 }
 
-/// #2207 Review 回归：浮层域（`z_base >= PORTAL_Z_BASE`）内子容器设置显式 sub-portal `z_index`
-/// （例如 `z_index(120)`）时，`depth_z` 与 `surface_depth_z` 必须钳制在 `+52` 以内，
-/// 严禁击穿 `[z_base, z_base + 63]` 原子包络或反压内部子文本，且通过 `OverlayStackAudit`。
 #[test]
 fn portal_child_sub_portal_z_index_clamped_within_atomic_envelope() {
     const FLYOUT_KEY: u64 = 0x2207_4001;
@@ -1113,7 +1066,6 @@ fn portal_child_sub_portal_z_index_clamped_within_atomic_envelope() {
                     .with_width(unbound_app::FlyoutExtent::fixed(220.0))
                     .with_height(unbound_app::FlyoutExtent::fixed(96.0)),
                 |popup| {
-                    // 显式设置较大 sub-portal z_index(120)，验证浮层域内自动钳制至 +52。
                     let sub_desc = RawNodeDesc::container()
                         .column()
                         .z_index(unbound_abi::LayerDepth::local(120))
@@ -1183,13 +1135,6 @@ fn portal_child_sub_portal_z_index_clamped_within_atomic_envelope() {
     );
 }
 
-/// #2228 L2 回归：
-/// 1. `WindowContentOverlay`（`z=1020`）内部携带 `ExternalImage`、`ProceduralGrid`、`Checkerboard`、
-///    `Text` 与嵌套容器时，所有图元深度严格钳制在 `[1020, 1083]` 原子包络内，杜绝 `1020+690=1710` 跨层击穿；
-/// 2. 同帧挂载两个重叠的 `FloatingSurface`（`OverlayKind::FloatingChrome`）时，起始基线自动抬升至
-///    `>= 1020 + 128 = 1148` 与 `>= 1276`，且 `BoxSurface` / `BoxOutline` / `InteractiveHit` 跟随
-///    `local_z_offset` 正确随合批 `z_base` 同步抬升，彻底覆盖 `WindowContentOverlay` 内媒体；
-/// 3. 非 Portal 卡片容器（`SurfaceChrome::card`）不再将 `chrome.z` 写死为 `0`，而是沿用容器有效 `surface_z`。
 #[test]
 fn l2_window_content_overlay_media_clamped_below_floating_surface() {
     const CARD_KEY: u64 = 0x2228_0001;
@@ -1223,7 +1168,6 @@ fn l2_window_content_overlay_media_clamped_below_floating_surface() {
         }
 
         fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
-            // 非 Portal 普通流式卡片容器，用于验证 SurfaceChrome 保留容器有效 surface_z（而非 0）。
             let root_desc = RawNodeDesc::container()
                 .column()
                 .width(Dim::px(900.0))
@@ -1239,7 +1183,6 @@ fn l2_window_content_overlay_media_clamped_below_floating_surface() {
                 );
             });
 
-            // 窗口级内容覆盖层（关闭背景剔除以在同帧验证非 Portal 卡片与浮层共存）。
             let wco_desc = WindowContentOverlayDesc::new(WCO_KEY)
                 .below_title_bar()
                 .opaque_occludes_background(false);
@@ -1270,7 +1213,6 @@ fn l2_window_content_overlay_media_clamped_below_floating_surface() {
                 });
             });
 
-            // 两个重叠的 FloatingSurface（FloatingChrome）：验证相对 WindowContentOverlay 自动抬升并合批。
             let float_a = FloatingSurfaceDesc::new(Vec2::new(120.0, 120.0))
                 .with_width(FlyoutExtent::fixed(240.0))
                 .with_height(FlyoutExtent::fixed(120.0));
@@ -1308,7 +1250,6 @@ fn l2_window_content_overlay_media_clamped_below_floating_surface() {
     let rt = harness.runtime();
     let scene = rt.scene();
 
-    // 1. WindowContentOverlay 注册在 OverlayStack 中且基准 Z 对齐 WORKSPACE_Z_WINDOW_CONTENT_OVERLAY（1152）。
     assert!(
         rt.overlays()
             .stack()
@@ -1324,7 +1265,6 @@ fn l2_window_content_overlay_media_clamped_below_floating_surface() {
         unbound_abi::LayerTier::PageChrome
     );
 
-    // 2. WindowContentOverlay 内部所有媒体、表面与文本均严格钳制在 [1020, 1083]。
     let span_max_z = |key: u64| -> u16 {
         let span = scene
             .node_spans
@@ -1365,8 +1305,6 @@ fn l2_window_content_overlay_media_clamped_below_floating_surface() {
         );
     }
 
-    // 3. 两个 FloatingSurface 自动抬升至 >= 1020 + 128 = 1148 及 >= 1276，
-    //    且内部 BoxSurface / Text 跟随合批 z_base 同步抬升，严格高于 WindowContentOverlay 媒体。
     let float_a_min = span_min_z(FLOAT_A_KEY);
     let float_a_text_min = span_min_z(FLOAT_A_TEXT);
     let float_b_min = span_min_z(FLOAT_B_KEY);
@@ -1389,7 +1327,6 @@ fn l2_window_content_overlay_media_clamped_below_floating_surface() {
         "FloatingSurface B text z={float_b_text_min} must sit inside B's atomic envelope"
     );
 
-    // 验证 FloatingSurface A 内部容器的 BoxSurface（derived key）也随合批 z_base 同步抬升。
     let float_a_box_surf = FLOAT_A_BOX
         .wrapping_mul(0x9E37_79B9_7F4A_7C15)
         .wrapping_add(1);
@@ -1399,7 +1336,6 @@ fn l2_window_content_overlay_media_clamped_below_floating_surface() {
         "FloatingSurface A inner BoxSurface z={float_a_box_surf_z} must rebase cleanly with entry.z_base={float_a_min}"
     );
 
-    // 4. 非 Portal 卡片容器的 SurfaceChrome 不再被清零为 0，而是保留容器有效 surface_z (<= 680)。
     let card_min_z = span_min_z(CARD_KEY);
     assert!(
         card_min_z > 0 && card_min_z <= 680,
@@ -1407,8 +1343,6 @@ fn l2_window_content_overlay_media_clamped_below_floating_surface() {
     );
 }
 
-/// #2230 复合叠层场景：`WindowContentOverlay` 内含高饱和 `Image` / `ExternalImage` / `Video`，
-/// 同帧叠加 2 个重叠 `FloatingSurface` + 2 个重叠 `Flyout` + 1 个 `StandardModal`（共 5 层并发亚克力 Backdrop）。
 mod composite_wco_five_backdrop_regression {
     use super::*;
     use std::collections::BTreeSet;
@@ -1496,7 +1430,6 @@ mod composite_wco_five_backdrop_regression {
             let yellow_ext = self.yellow_ext;
             let video_handle = self.video_handle;
 
-            // 1. 全窗 WindowContentOverlay（z_base = 1020），内部并排铺满高饱和 Image / ExternalImage / Video。
             let wco = WindowContentOverlayDesc::new(WCO_KEY)
                 .full_window()
                 .opaque_occludes_background(true);
@@ -1531,7 +1464,6 @@ mod composite_wco_five_backdrop_regression {
                 });
             });
 
-            // 2. 第 1 / 2 层 Backdrop：两个轻微重叠的亚克力 FloatingSurface（强制拆出 2 个不同 WindowOverlay split_z）。
             let float_a = FloatingSurfaceDesc::new(Vec2::new(30.0, 30.0))
                 .with_width(FlyoutExtent::fixed(240.0))
                 .with_height(FlyoutExtent::fixed(130.0));
@@ -1546,7 +1478,6 @@ mod composite_wco_five_backdrop_regression {
                 fs.text_primary(FLOAT_B_TEXT, "Float B", 13.0, 500);
             });
 
-            // 3. 第 3 / 4 层 Backdrop：两个轻微重叠的亚克力 Flyout（强制拆出 2 个不同 Popup split_z）。
             let flyout_a = FlyoutDesc::floating_at(Vec2::new(340.0, 430.0))
                 .with_kind(OverlayKind::Popover)
                 .with_width(FlyoutExtent::fixed(240.0))
@@ -1567,7 +1498,6 @@ mod composite_wco_five_backdrop_regression {
                 });
             });
 
-            // 4. 第 5 层并发 Backdrop：StandardModal（LayerTier::ModalStack），触发 MAX_BACKDROP_TIERS=4 自动降级为不透明 Solid 实底。
             let modal = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm).title("Modal Layer");
             let _ = ui.modal(modal, |body| {
                 body.text_primary(MODAL_TEXT, "Modal Content", 13.0, 400);
@@ -1583,10 +1513,8 @@ mod composite_wco_five_backdrop_regression {
         CompositeFiveBackdropApp::ensure_media_uploaded(&mut rt);
         rt.frame(1.0 / 60.0);
 
-        // 1. 7 项浮层栈帧审计全部零违例。
         rt.last_frame_overlay_audit().assert_clean();
 
-        // 2. 去重正值 BackdropRequest split_z 严守 MAX_BACKDROP_TIERS = 4。
         let distinct_z: BTreeSet<u16> = rt
             .scene()
             .backdrops
@@ -1600,7 +1528,6 @@ mod composite_wco_five_backdrop_regression {
             "5 concurrent acrylic overlays must retain exactly MAX_BACKDROP_TIERS={MAX_BACKDROP_TIERS} backdrop splits, got {distinct_z:?}"
         );
 
-        // 3. WindowContentOverlay 内媒体全部钳制在 [1020, 1083]，严格低于所有上层浮层底板。
         let span_range = |key: u64| -> (u16, u16) {
             let (s, e) = rt.scene().node_spans[&key];
             let sl = &rt.scene().primitives[s as usize..e as usize];
@@ -1661,7 +1588,6 @@ mod composite_wco_five_backdrop_regression {
                 Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
             };
 
-        // 首帧挂载全部浮层并启动入场动效，次帧推进 0.5s 令 PopupSlide / ModalScale 进入稳态再做像素断言。
         let _ = harness
             .render_frame(1.0 / 60.0)
             .expect("render initial composite WCO + 5-backdrop overlay frame");
@@ -1675,8 +1601,6 @@ mod composite_wco_five_backdrop_regression {
             [frame.rgba[idx], frame.rgba[idx + 1], frame.rgba[idx + 2]]
         };
 
-        // 1. 参照点：WindowContentOverlay 中未被浮层面板遮挡的亮黄色 ExternalImage 区域 (450, 18)
-        //    （受 StandardModal 全窗半透明暗幕调制后仍呈高饱和黄色，如 [187, 160, 11]）。
         let ref_yellow = sample(450, 18);
         assert!(
             ref_yellow[0] > 150
@@ -1698,8 +1622,6 @@ mod composite_wco_five_backdrop_regression {
                 .bounds
         };
 
-        // 2. FloatingSurface B 非文字背景区域（右下角内侧，避开左上角文字），正下方是亮黄色 ExternalImage。
-        //    必须呈现深色亚克力底板而非被底层亮黄色直接覆盖（R 通道与黄蓝色差显著低于暴露媒体）。
         let float_b_bounds = entry_bounds(FLOAT_B_KEY);
         let fbx = (float_b_bounds.max().x - 24.0).clamp(310.0, 590.0).round() as u32;
         let fby = (float_b_bounds.max().y - 16.0).round() as u32;
@@ -1710,7 +1632,6 @@ mod composite_wco_five_backdrop_regression {
             "WCO yellow media bled through FloatingSurface B background at ({fbx}, {fby}) bounds={float_b_bounds:?}: bg={float_b_bg:?}, ref={ref_yellow:?}"
         );
 
-        // 3. Flyout A 非文字背景区域（右下角内侧，避开左上角文字），正下方是亮黄色 ExternalImage。
         let flyout_a_bounds = entry_bounds(FLYOUT_A_KEY);
         let fax = (flyout_a_bounds.max().x - 24.0).clamp(310.0, 590.0).round() as u32;
         let fay = (flyout_a_bounds.max().y - 16.0).round() as u32;
@@ -1721,8 +1642,6 @@ mod composite_wco_five_backdrop_regression {
             "WCO yellow media bled through Flyout A background at ({fax}, {fay}) bounds={flyout_a_bounds:?}: bg={flyout_a_bg:?}, ref={ref_yellow:?}"
         );
 
-        // 4. StandardModal（第 5 层并发 Backdrop，自动降级为不透明 Solid ACRYLIC_FALLBACK）
-        //    非文字背景区域（模态框右下角内侧避开标题与正文），正下方是亮黄色 ExternalImage。
         let modal_bounds = entry_bounds(MODAL_KEY);
         let mx = (modal_bounds.max().x - 24.0).round() as u32;
         let my = (modal_bounds.max().y - 24.0).round() as u32;
@@ -1764,7 +1683,6 @@ mod overlay_review_regressions {
 
         fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
             let mut wco = WindowContentOverlayDesc::new(WCO_HIGH_KEY).full_window();
-            // 故意传入超高 z_index，验证运行期自动封顶且不反向截断 FloatingSurface。
             wco.z_index = 9_999;
             let _ = ui.window_content_overlay(wco, |ov, _| {
                 ov.text_primary(0x7100_0003, "High Z WCO", 13.0, 400);
@@ -1845,7 +1763,6 @@ mod overlay_review_regressions {
         rt.frame(1.0 / 60.0);
         rt.last_frame_overlay_audit().assert_clean();
 
-        // 验证 ContextMenu、级联子菜单与 CommandPalette 的所有命中区 Z 均未二次叠加 z_base。
         let portal_hits: Vec<_> = rt
             .router()
             .regions()

@@ -1,37 +1,19 @@
-//! 全局表面材质体系核心领域模型（ADR-0085）。
-//!
-//! 本模块定义跨 `unbound-theme`、`unbound-widgets`、`unbound-app` 与 `unbound-ui` 四层共享的
-//! 表面材质契约，使应用内部容器（卡片、侧栏面板、浮层弹窗）与窗口级后景（`WindowBackdropMaterial`）
-//! 及自定义壁纸（`BackgroundSettings`）正交解耦：
-//! - [`SurfaceRole`]：四层语义表面角色（`Card` / `Panel` / `Overlay` / `Dialog`）；
-//! - [`SurfaceStyle`]：四档内置表面材质风格（`Acrylic` / `Solid` / `Translucent` / `Flat`）；
-//! - [`OverlayElevationTier`]：五档浮层解析阴影海拔阶梯（`Tooltip` / `Menu` / `Island` / `Flyout` / `Modal`）；
-//! - [`SurfaceOverride`]：局部控件材质覆写（仅允许锁定内置风格，严禁绕过无障碍降级闸门）；
-//! - [`SurfaceRecipe`]：经主题、风格、角色与系统透明策略确定性解析后的物理材质配方。
-
 use serde::{Deserialize, Serialize};
 
 use crate::{AcrylicPreset, ThemeKind, Token};
 
-/// 应用内部容器的四层语义表面角色（ADR-0085）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SurfaceRole {
-    /// 常规内容卡片、设置卡片与分组容器（`Acrylic` 下采用透底薄纱 + 1px 顶部高光，0 常驻模糊 Pass）。
     #[default]
     Card,
-    /// 侧栏、抽屉、工作台与浮岛等大面积结构面板（`Acrylic` 下启用 `Pane` 档应用内亚克力模糊）。
     Panel,
-    /// 菜单、Popover、ComboBox、HoverCard、OSD 等瞬态浮层（`Acrylic` 下启用 `Transient` 档应用内亚克力模糊）。
     Overlay,
-    /// 模态对话框与确认弹窗（浅色与深色主题下均解析为不透明高对比实底卡片，0 模糊 Pass，符合 Win11 Fluent 2 `ContentDialog`）。
     Dialog,
 }
 
 impl SurfaceRole {
-    /// 全部四类语义表面角色，用于矩阵测试与遍历。
     pub const ALL: [Self; 4] = [Self::Card, Self::Panel, Self::Overlay, Self::Dialog];
 
-    /// 角色稳定英文标识符。
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -43,25 +25,18 @@ impl SurfaceRole {
     }
 }
 
-/// 四档内置表面材质风格（ADR-0085）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SurfaceStyle {
-    /// 毛玻璃：`Overlay`/`Panel` 启用 ADR-0069 应用内实时亚克力模糊，`Card` 采用透底薄纱 + 1px 顶部微高光。
     #[default]
     Acrylic,
-    /// 不透明纯色：全站零模糊不透明实色表面 + 1px 描边 + 标准海拔阴影。
     Solid,
-    /// 半透明薄纱：保留通透透色感但不触发 GPU 模糊 Pass，无噪点、低功耗。
     Translucent,
-    /// 极简扁平：不透明实色 + 细描边 + 阴影归零，纯靠明度阶梯与描边分层。
     Flat,
 }
 
 impl SurfaceStyle {
-    /// 全部四档内置表面材质风格。
     pub const ALL: [Self; 4] = [Self::Acrylic, Self::Solid, Self::Translucent, Self::Flat];
 
-    /// 风格稳定英文标识符。
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -72,40 +47,25 @@ impl SurfaceStyle {
         }
     }
 
-    /// 该风格在正常系统透明策略下是否包含半透明或模糊透底效果。
     #[must_use]
     pub const fn uses_transparency(self) -> bool {
         matches!(self, Self::Acrylic | Self::Translucent)
     }
 }
 
-/// 悬浮组件五档解析阴影海拔阶梯（方案 A · WinUI 3 原生标准）。
-///
-/// 取代控件层碎片化魔数阴影，为 `unbound-widgets` 与 `unbound-app` 提供统一的海拔深度真源：
-/// - [`Self::Tooltip`]：`8.0dp`（`ToolTip`）；
-/// - [`Self::Menu`]：`18.0dp`（`MenuFlyout`、`ContextMenu`、`Select`、`ComboBox`、`CommandBarFlyout`、`Notice`）；
-/// - [`Self::Island`]：`20.0dp`（`FloatingSurface`、`CanvasToolbar`、`TaskHud`、`ScaleOsd`、`DragFeedbackHud`）；
-/// - [`Self::Flyout`]：`24.0dp`（`Flyout`、`Popover`、`Popconfirm`、`TeachingTip`、`Tour`、`CommandPalette`、`TabActionsFlyout`、`WorkspaceSpacesFlyout`）；
-/// - [`Self::Modal`]：`40.0dp`（`StandardModal`、`StandardAlertDialog`、`ContentDialog`、`drawer_left`、`drawer_right`）。
 #[derive(
     Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
 pub enum OverlayElevationTier {
-    /// 轻量提示浮层（`8.0dp`）。
     Tooltip,
-    /// 菜单、下拉列表与通知卡片（`18.0dp`）。
     Menu,
-    /// 悬浮工具岛、HUD 与 OSD（`20.0dp`）。
     Island,
-    /// 标准锚定浮层、命令面板与引导提示（`24.0dp`）。
     #[default]
     Flyout,
-    /// 模态对话框与停靠抽屉（`40.0dp`）。
     Modal,
 }
 
 impl OverlayElevationTier {
-    /// 全部五档阴影海拔阶梯，按海拔从低到高排列。
     pub const ALL: [Self; 5] = [
         Self::Tooltip,
         Self::Menu,
@@ -114,7 +74,6 @@ impl OverlayElevationTier {
         Self::Modal,
     ];
 
-    /// 返回该阶梯对应的标准解析阴影模糊半径（逻辑像素 `dp`）。
     #[must_use]
     pub const fn shadow_radius(self) -> f32 {
         match self {
@@ -126,7 +85,6 @@ impl OverlayElevationTier {
         }
     }
 
-    /// 返回该阶梯的稳定英文标识符。
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -139,46 +97,24 @@ impl OverlayElevationTier {
     }
 }
 
-/// 经主题、风格、表面角色与只读系统透明策略解析后的开放物理材质配方（ADR-0085）。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct SurfaceRecipe {
-    /// 前景底板填充语义令牌。
     pub fill_token: Token,
-    /// 前景底板填充不透明度 `[0.0, 1.0]`。
     pub fill_opacity: f32,
-    /// 边框描边语义令牌（[`Token::NONE`] 表示无描边）。
     pub border_token: Token,
-    /// 边框宽度（逻辑像素）。
     pub border_width: f32,
-    /// 可选顶部 1px 微高光描边语义令牌（[`Token::NONE`] 表示不绘制）。
     pub top_highlight_token: Token,
-    /// 海拔阴影缩放倍率（`1.0` 为标准阴影，`0.0` 为 `Flat` 风格消除阴影）。
     pub shadow_scale: f32,
-    /// 可选的应用内亚克力模糊预设（`Some` 触发 GPU Dual-Kawase 模糊 Pass，`None` 为 0 模糊 Pass）。
     pub acrylic_preset: Option<AcrylicPreset>,
-    /// 可选的逻辑像素模糊半径覆写（`None` 时按 `acrylic_preset.default_blur()`）。
     pub blur_radius: Option<f32>,
 }
 
-/// 局部控件表面材质覆写（ADR-0085）。
-///
-/// 供视频播放 HUD、拖拽/缩放过渡帧或特殊卡片局部锁定内置 [`SurfaceStyle`]，
-/// 避免被全局风格切换破坏；所有覆写仍强制经过高对比度与系统透明策略无障碍降级闸门，
-/// 不允许外部传入绕过闸门的自定义 [`SurfaceRecipe`]。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SurfaceOverride {
-    /// 局部锁定为指定内置风格（忽略全局 [`SurfaceStyle`]，仍遵循高对比度与系统透明策略降级闸门）。
     Style(SurfaceStyle),
 }
 
 impl SurfaceRecipe {
-    /// 按主题模式、全局风格、表面角色与只读系统透明策略确定性解析物理材质配方（ADR-0085）。
-    ///
-    /// - 当 `theme == ThemeKind::HighContrast` 或 `system_transparency_enabled == false` 时，
-    ///   无损回退至 [`SurfaceStyle::Solid`] 纯色配方，确保无障碍可读性且不篡改用户保存的风格偏好；
-    /// - `Acrylic` 下：`Overlay` / `Panel` 产出对应 [`AcrylicPreset`] 模糊请求，`Card` 保持 0 常驻模糊 Pass，
-    ///   采用半透明透底薄纱 + 1px 顶部微高光描边；
-    /// - `Solid` / `Translucent` / `Flat` 下全站 0 模糊 Pass，`Flat` 阴影倍率归零。
     #[must_use]
     pub const fn resolve(
         theme: ThemeKind,
@@ -197,8 +133,6 @@ impl SurfaceRecipe {
         match (effective_style, role) {
             (SurfaceStyle::Acrylic, SurfaceRole::Overlay) => Self {
                 fill_token: Token::ACRYLIC_TINT_TRANSIENT,
-                // 浅色瞬态浮层大幅下调二次白纱不透明度以防洗白；暗色按 OPT-4（#2316 / #2317）校准至 0.04
-                // （配合 Pass 2 防透脏内核与 0.32 透明下限），在透明云母上消除二次灰纱抹平并保留色度安全裕度（ADR-0127）。
                 fill_opacity: if is_light { 0.08 } else { 0.04 },
                 border_token: Token::FLYOUT_STROKE,
                 border_width: 1.0,
@@ -219,7 +153,6 @@ impl SurfaceRecipe {
             },
             (SurfaceStyle::Acrylic, SurfaceRole::Card) => Self {
                 fill_token: Token::CARD_BG,
-                // 卡片透明度由 CARD_BG* / EXPANDER_CONTENT_BG 语义令牌独占控制，避免着色器二次衰减（ADR-0128）。
                 fill_opacity: 1.0,
                 border_token: Token::CARD_BORDER,
                 border_width: 1.0,
@@ -249,7 +182,6 @@ impl SurfaceRecipe {
                 blur_radius: None,
             },
             (SurfaceStyle::Solid, SurfaceRole::Card) => Self {
-                // Win11 深色主题中 CARD_BG 为 5% 白薄纱，Solid 实底卡片必须使用全不透明的 SURFACE_RAISED。
                 fill_token: Token::SURFACE_RAISED,
                 fill_opacity: 1.0,
                 border_token: Token::CARD_BORDER,
@@ -281,7 +213,6 @@ impl SurfaceRecipe {
             },
             (SurfaceStyle::Translucent, SurfaceRole::Card) => Self {
                 fill_token: Token::CARD_BG,
-                // 卡片透明度由 CARD_BG* / EXPANDER_CONTENT_BG 语义令牌独占控制，避免着色器二次衰减（ADR-0128）。
                 fill_opacity: 1.0,
                 border_token: Token::CARD_BORDER,
                 border_width: 1.0,
@@ -311,7 +242,6 @@ impl SurfaceRecipe {
                 blur_radius: None,
             },
             (SurfaceStyle::Flat, SurfaceRole::Card) => Self {
-                // Flat 扁平实底卡片同样使用全不透明的 SURFACE_RAISED，避免 Win11 CARD_BG 薄纱透底。
                 fill_token: Token::SURFACE_RAISED,
                 fill_opacity: 1.0,
                 border_token: Token::CARD_BORDER,
@@ -325,7 +255,6 @@ impl SurfaceRecipe {
                 SurfaceStyle::Acrylic | SurfaceStyle::Solid | SurfaceStyle::Translucent,
                 SurfaceRole::Dialog,
             ) => Self {
-                // 模态对话框在深色遮罩之上始终采用不透明高对比实底与零模糊，避免浅色瞬态亚克力洗白透底。
                 fill_token: Token::ACRYLIC_FALLBACK,
                 fill_opacity: 1.0,
                 border_token: Token::FLYOUT_STROKE,
@@ -348,7 +277,6 @@ impl SurfaceRecipe {
         }
     }
 
-    /// 结合可选局部 [`SurfaceOverride`] 逃生舱解析物理材质配方。
     #[must_use]
     pub const fn resolve_with_override(
         theme: ThemeKind,
@@ -365,7 +293,6 @@ impl SurfaceRecipe {
         }
     }
 
-    /// 返回实际生效的逻辑像素模糊半径；无需模糊时返回 `None`。
     #[must_use]
     pub const fn effective_blur_radius(self) -> Option<f32> {
         match (self.acrylic_preset, self.blur_radius) {
@@ -515,7 +442,6 @@ mod tests {
                 )
             );
 
-            // 高对比度与关闭系统透明效果时，即使局部锁定 Acrylic 也必须强制降级为 Solid。
             let hc_override = SurfaceRecipe::resolve_with_override(
                 ThemeKind::HighContrast,
                 global_style,
@@ -659,7 +585,6 @@ mod tests {
             }
         }
 
-        // 确保 SurfaceRole::Overlay 面向菜单/Flyout/Popover 的既有配方零回归。
         let light_overlay = SurfaceRecipe::resolve(
             ThemeKind::Light,
             SurfaceStyle::Acrylic,

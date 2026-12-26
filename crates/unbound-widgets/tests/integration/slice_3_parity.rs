@@ -1,14 +1,3 @@
-//! 切片 3（集合与树形列表类控件）基准控件几何与渲染契约代码级测试守护。
-//!
-//! 依据 ADR 0016 与 Spec #79，本测试套件覆盖切片 3 全部 7 个基准控件：
-//! 1. `TreeView`：2 级展开结构 `Root`（首项选中态）+ 子节点 `Child`，折叠箭头、胶囊指示条与层级引导线；
-//! 2. `ListView`：三项标准列表行 `Item 1`、`Item 2`、`Item 3`，标准 40px 行高与选中 Accent 胶囊条；
-//! 3. `GridView`：2×2 网格布局（4 项），6px 圆角单元格、选中强调色高亮边框与右上角对勾指示条；
-//! 4. `ListBox`：经典单选列表框外观，内嵌标准列表行插桩与选中指示；
-//! 5. `FlipView`：翻页集合视图，内容卡片 `Page 1` 与左右翻页前后导航箭头；
-//! 6. `RefreshContainer`：下拉刷新容器，环形 ProgressRing 刷新指示器与内容区域卡片；
-//! 7. `AnnotatedScrollBar`：标注滚动条，8px 居中轨道、标准滑块与刻度指示。
-
 use unbound_gpu::data::PrimType;
 use unbound_math::Rect;
 use unbound_text::{GlyphCache, TextEngine};
@@ -25,7 +14,6 @@ use unbound_widgets::slot_fixture::{
 };
 use unbound_widgets::{TextCtx, WidgetOutput, primitive};
 
-/// 构造供纯代码级测试使用的测量上下文。
 fn with_test_ctx<F, R>(f: F) -> R
 where
     F: FnOnce(&mut TextCtx<'_>) -> R,
@@ -42,19 +30,13 @@ where
     f(&mut text_ctx)
 }
 
-// ---------------------------------------------------------------------------
-// 1. TreeView 树形视图 2 级展开与层级指示契约
-// ---------------------------------------------------------------------------
-
 #[test]
 fn tree_view_normal_and_disabled_and_focused_states() {
     with_test_ctx(|text_ctx| {
         let rect = Rect::new(0.0, 0.0, 220.0, 140.0);
 
-        // 1. 正常态契约：Root 根节点与缩进 40px 的 Child 子节点
         let normal = emit_canonical_tree_fixture(rect, FixtureState::normal(), text_ctx, 100);
         assert_eq!(normal.root_rect.height(), STANDARD_TREE_ITEM_HEIGHT);
-        // 根节点相对容器下移 2px，子节点沿用 2px 行间重叠，故落点为 2+32-2=32。
         assert_eq!(
             normal.child_rect.origin.y,
             rect.origin.y + STANDARD_TREE_ITEM_HEIGHT
@@ -65,7 +47,6 @@ fn tree_view_normal_and_disabled_and_focused_states() {
             "child row is indented by standard 40px"
         );
 
-        // 根节点具备 3×16px Accent 胶囊条
         let has_pill = normal.output.primitives.iter().any(|p| {
             p.prim_type() == PrimType::RoundedRect
                 && Token::new(p.fill_token_or_uv as u16) == Token::PRIMARY
@@ -74,7 +55,6 @@ fn tree_view_normal_and_disabled_and_focused_states() {
         });
         assert!(has_pill, "expanded root must have 3x16px Accent pill");
 
-        // 包含折线箭头；WinUI 参考形态没有层级引导线
         let curve_strokes = normal
             .output
             .primitives
@@ -90,14 +70,12 @@ fn tree_view_normal_and_disabled_and_focused_states() {
         });
         assert!(!has_guide_line, "WinUI TreeView has no depth guide line");
 
-        // 2. 聚焦态契约
         let focused = emit_canonical_tree_fixture(rect, FixtureState::focused(), text_ctx, 100);
         assert!(
             focused.output.focus_visual.is_some(),
             "focused TreeView must emit focus visual"
         );
 
-        // 3. 禁用态契约：按 WinUI 3 参考保留根节点胶囊指示条，文本与箭头仍变灰。
         let disabled = emit_canonical_tree_fixture(rect, FixtureState::disabled(), text_ctx, 100);
         let has_disabled_pill = disabled.output.primitives.iter().any(|p| {
             p.prim_type() == PrimType::RoundedRect
@@ -121,16 +99,11 @@ fn tree_view_normal_and_disabled_and_focused_states() {
     });
 }
 
-// ---------------------------------------------------------------------------
-// 2. ListView 列表集合视图
-// ---------------------------------------------------------------------------
-
 #[test]
 fn list_view_normal_and_disabled_and_focused_states() {
     with_test_ctx(|text_ctx| {
         let rect = Rect::new(0.0, 0.0, 220.0, 120.0);
 
-        // 1. 正常态契约：3 行标准列表项与首项 Accent 胶囊条
         let normal = emit_canonical_list_rows_fixture(rect, FixtureState::normal(), text_ctx, 100);
         assert_eq!(normal.item_rects.len(), CANONICAL_LIST_ITEMS.len());
 
@@ -149,7 +122,6 @@ fn list_view_normal_and_disabled_and_focused_states() {
             "selected ListView item must have 3x16px Accent pill"
         );
 
-        // 2. 聚焦态契约
         let focused =
             emit_canonical_list_rows_fixture(rect, FixtureState::focused(), text_ctx, 100);
         assert!(
@@ -157,7 +129,6 @@ fn list_view_normal_and_disabled_and_focused_states() {
             "focused ListView must emit focus visual"
         );
 
-        // 3. 禁用态契约：抑制胶囊指示条且文本变灰
         let disabled =
             emit_canonical_list_rows_fixture(rect, FixtureState::disabled(), text_ctx, 100);
         let has_disabled_pill = disabled.output.primitives.iter().any(|p| {
@@ -176,23 +147,17 @@ fn list_view_normal_and_disabled_and_focused_states() {
             .filter(|p| matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor))
             .map(|p| Token::new(p.fill_token_or_uv as u16))
             .collect();
-        // WinUI 参考截图中 ListViewItem 的墨水在禁用态仍保持主文本色。
         for tok in glyph_tokens {
             assert_eq!(tok, Token::TEXT_PRIMARY);
         }
     });
 }
 
-// ---------------------------------------------------------------------------
-// 3. GridView 2×2 网格集合视图
-// ---------------------------------------------------------------------------
-
 #[test]
 fn grid_view_normal_and_disabled_and_focused_states() {
     with_test_ctx(|text_ctx| {
         let rect = Rect::new(0.0, 0.0, STANDARD_GRID_WIDTH, STANDARD_GRID_HEIGHT);
 
-        // 1. 正常态契约：4 个网格单元、首项 PRIMARY 描边（无勾选徽章）
         let normal = emit_canonical_grid_fixture(rect, FixtureState::normal(), text_ctx, 100);
         assert_eq!(normal.cell_rects.len(), CANONICAL_GRID_ITEMS.len());
         assert_eq!(normal.total_size.x, STANDARD_GRID_WIDTH);
@@ -215,14 +180,12 @@ fn grid_view_normal_and_disabled_and_focused_states() {
         });
         assert!(!has_accent_badge, "GridView has no checkmark badge");
 
-        // 2. 聚焦态契约
         let focused = emit_canonical_grid_fixture(rect, FixtureState::focused(), text_ctx, 100);
         assert!(
             focused.output.focus_visual.is_some(),
             "focused GridView must emit focus visual"
         );
 
-        // 3. 禁用态契约：抑制强调色边框与徽章
         let disabled = emit_canonical_grid_fixture(rect, FixtureState::disabled(), text_ctx, 100);
         let has_disabled_badge = disabled.output.primitives.iter().any(|p| {
             p.prim_type() == PrimType::RoundedRect
@@ -235,16 +198,11 @@ fn grid_view_normal_and_disabled_and_focused_states() {
     });
 }
 
-// ---------------------------------------------------------------------------
-// 4. ListBox 经典单选列表框
-// ---------------------------------------------------------------------------
-
 #[test]
 fn list_box_normal_and_disabled_and_focused_states() {
     with_test_ctx(|text_ctx| {
         let rect = Rect::new(0.0, 0.0, 220.0, 120.0);
 
-        // 1. 正常态契约：外层 outlined 容器 + 内嵌标准 3 行列表行插桩
         let mut normal_out = WidgetOutput::default();
         normal_out.primitives.push(primitive::outlined(
             rect,
@@ -259,7 +217,6 @@ fn list_box_normal_and_disabled_and_focused_states() {
         normal_out.primitives.extend(rows.output.primitives);
         assert_eq!(rows.item_rects.len(), 3);
 
-        // 2. 禁用态契约：外框降级为 CONTROL_DISABLED_BG 与 CONTROL_DISABLED_BORDER
         let mut disabled_out = WidgetOutput::default();
         disabled_out.primitives.push(primitive::outlined(
             rect,
@@ -288,16 +245,11 @@ fn list_box_normal_and_disabled_and_focused_states() {
     });
 }
 
-// ---------------------------------------------------------------------------
-// 5. FlipView 翻页集合视图
-// ---------------------------------------------------------------------------
-
 #[test]
 fn flip_view_normal_and_disabled_states() {
     with_test_ctx(|text_ctx| {
         let rect = Rect::new(0.0, 0.0, STANDARD_FLIP_WIDTH, STANDARD_FLIP_HEIGHT);
 
-        // 1. 正常态契约：卡片、前后翻页按钮与导航箭头
         let normal = emit_canonical_flip_view_fixture(rect, FixtureState::normal(), text_ctx, 100);
         assert_eq!(normal.total_size.x, STANDARD_FLIP_WIDTH);
         assert_eq!(normal.total_size.y, STANDARD_FLIP_HEIGHT);
@@ -315,7 +267,6 @@ fn flip_view_normal_and_disabled_states() {
             "idle WinUI FlipView must not emit static nav chevron curves"
         );
 
-        // 2. 禁用态契约：箭头与文本降级为 TEXT_DISABLED
         let disabled =
             emit_canonical_flip_view_fixture(rect, FixtureState::disabled(), text_ctx, 100);
         for p in &disabled.output.primitives {
@@ -330,11 +281,6 @@ fn flip_view_normal_and_disabled_states() {
     });
 }
 
-// ---------------------------------------------------------------------------
-// 6. RefreshContainer 下拉刷新指示器容器
-// ---------------------------------------------------------------------------
-
-/// 采样 `WidgetOutput` 中全部 `PrimType::Curve` 图元的描边墨迹包围盒 `[min_x, min_y, max_x, max_y]`。
 fn sample_curve_ink_bbox(output: &WidgetOutput) -> [f32; 4] {
     let mut min_x = f32::INFINITY;
     let mut min_y = f32::INFINITY;
@@ -392,10 +338,8 @@ fn sample_curve_ink_bbox(output: &WidgetOutput) -> [f32; 4] {
 #[test]
 fn refresh_container_normal_and_disabled_states() {
     with_test_ctx(|text_ctx| {
-        // 对齐 parity 画布原点 `(16, 16)`，便于直接对照参考图 `x=[136..155], y=[56..75]`。
         let rect = Rect::new(16.0, 16.0, STANDARD_REFRESH_WIDTH, STANDARD_REFRESH_HEIGHT);
 
-        // 1. 正常态契约：24×24 指示器框内发射 6 条浅灰曲线（4 段圆弧 + 2 段 V 形箭头）
         let normal = emit_canonical_refresh_fixture(rect, FixtureState::normal(), text_ctx, 100);
         assert_eq!(normal.total_size.x, STANDARD_REFRESH_WIDTH);
         assert_eq!(normal.total_size.y, STANDARD_REFRESH_HEIGHT);
@@ -435,7 +379,6 @@ fn refresh_container_normal_and_disabled_states() {
         assert!(!normal_glyphs.is_empty());
         assert!(normal_glyphs.contains(&Token::TEXT_PRIMARY));
 
-        // 2. 禁用态契约：保留 6 条浅灰刷新曲线（恒定图元数不变量）且文本降级
         let disabled =
             emit_canonical_refresh_fixture(rect, FixtureState::disabled(), text_ctx, 100);
         let disabled_curves: Vec<Token> = disabled
@@ -472,7 +415,6 @@ fn refresh_container_normal_and_disabled_states() {
             "disabled RefreshContainer text must downgrade to Token::TEXT_DISABLED"
         );
 
-        // 3. 无头内容包围盒回归校验：曲线墨迹精确覆盖参考图 20×20px 区域 x=[136..155], y=[56..75]
         let normal_bbox = sample_curve_ink_bbox(&normal.output);
         let disabled_bbox = sample_curve_ink_bbox(&disabled.output);
         assert_eq!(
@@ -502,10 +444,6 @@ fn refresh_container_normal_and_disabled_states() {
     });
 }
 
-// ---------------------------------------------------------------------------
-// 7. AnnotatedScrollBar 标注滚动条
-// ---------------------------------------------------------------------------
-
 #[test]
 fn annotated_scroll_bar_normal_and_disabled_states() {
     with_test_ctx(|text_ctx| {
@@ -516,7 +454,6 @@ fn annotated_scroll_bar_normal_and_disabled_states() {
             STANDARD_SCROLL_BAR_HEIGHT,
         );
 
-        // 1. 正常态契约：8px 轨道、居中与滑块
         let normal = emit_canonical_annotated_scroll_bar_fixture(
             rect,
             FixtureState::normal(),
@@ -525,7 +462,6 @@ fn annotated_scroll_bar_normal_and_disabled_states() {
         );
         assert_eq!(normal.track_rect.width(), STANDARD_SCROLL_BAR_WIDTH);
         assert_eq!(normal.track_rect.height(), STANDARD_SCROLL_BAR_HEIGHT);
-        // WinUI 指示条为 3px 横向强调条，不再是旧版 8px 竖向滑块。
         assert_eq!(normal.thumb_rect.height(), 3.0);
 
         let has_thumb = normal.output.primitives.iter().any(|p| {
@@ -534,7 +470,6 @@ fn annotated_scroll_bar_normal_and_disabled_states() {
         });
         assert!(has_thumb, "must emit PRIMARY horizontal thumb");
 
-        // 2. 禁用态契约：WinUI 3 参考中横向指示条仍保持 PRIMARY，仅上下箭头降级为 TEXT_DISABLED
         let disabled = emit_canonical_annotated_scroll_bar_fixture(
             rect,
             FixtureState::disabled(),

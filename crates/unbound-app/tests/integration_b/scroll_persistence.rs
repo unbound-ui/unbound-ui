@@ -1,5 +1,3 @@
-//! `ScrollableArea` 持久化导出、延迟滚动恢复票据与用户中断优先无头集成测试（ADR-0062）。
-
 use std::cell::Cell;
 
 use unbound_app::{
@@ -92,7 +90,6 @@ fn sync_export_and_hydrate_roundtrip_excludes_ephemeral() {
         .expect("persisted key must exist");
     assert!((entry.y - 540.0).abs() < 1.0);
 
-    // 冷重启到新运行时并水合
     let mut rt2 = make_runtime(2000.0);
     rt2.hydrate_persisted_ui_state(snap);
     let _ = rt2.frame(1.0 / 60.0);
@@ -111,7 +108,6 @@ fn deferred_ticket_survives_zero_content_frames_and_applies_when_loaded() {
         PersistedScrollEntry::from_vec2(Vec2::new(0.0, 780.0)),
     );
 
-    // 冷启动首 3 帧异步目录尚未加载完成（content_height = 0）
     let mut rt = make_runtime(0.0);
     rt.hydrate_persisted_ui_state(snap);
     for _ in 0..3 {
@@ -122,11 +118,9 @@ fn deferred_ticket_survives_zero_content_frames_and_applies_when_loaded() {
         rt.has_pending_scroll_restore(&key),
         "ticket must remain pending while content_height is 0"
     );
-    // 未消费时导出快照必须保留原目标，不能回写为 0
     let mid_export = rt.export_persisted_ui_state();
     assert!((mid_export.scroll_offsets[&key].y - 780.0).abs() < 1.0);
 
-    // 第 4 帧异步内容加载完成
     rt.state_mut().content_height = 2400.0;
     let _ = rt.resize(Vec2::new(800.0, 600.0));
     let _ = rt.frame(1.0 / 60.0);
@@ -150,7 +144,6 @@ fn host_anchor_override_replaces_pending_scroll_target() {
     let _ = rt.frame(1.0 / 60.0);
     assert!(rt.has_pending_scroll_restore(&key));
 
-    // 内容加载后，宿主根据首可见条目锚点算出新偏移 912.0 并覆写票据
     rt.state_mut().content_height = 3000.0;
     rt.override_pending_scroll_target(&key, Vec2::new(0.0, 912.0));
     let _ = rt.resize(Vec2::new(800.0, 600.0));
@@ -170,20 +163,17 @@ fn user_wheel_interrupts_and_cancels_pending_ticket() {
         PersistedScrollEntry::from_vec2(Vec2::new(0.0, 820.0)),
     );
 
-    // 初始高度不足，票据处于等待状态
     let mut rt = make_runtime(300.0);
     rt.hydrate_persisted_ui_state(snap);
     let _ = rt.frame(1.0 / 60.0);
     assert!(rt.has_pending_scroll_restore(&key));
 
-    // 用户在恢复完成前主动滚轮交互
     let _ = rt.wheel(Vec2::new(100.0, 100.0), Vec2::new(0.0, -1.0));
     assert!(
         !rt.has_pending_scroll_restore(&key),
         "user wheel must immediately cancel pending scroll restore ticket"
     );
 
-    // 后续内容完全加载，绝不得跳回旧目标 820.0
     rt.state_mut().content_height = 2400.0;
     let _ = rt.resize(Vec2::new(800.0, 600.0));
     let _ = rt.frame(1.0 / 60.0);
@@ -205,14 +195,12 @@ fn timeout_and_content_ready_safely_clamp_and_consume_ticket() {
         PersistedScrollEntry::from_vec2(Vec2::new(0.0, 1500.0)),
     );
 
-    // 最终内容总高度只有 500.0（最大合法偏移 300.0），小于保存的 1500.0
     let mut rt = make_runtime(500.0);
     rt.set_scroll_restore_timeout_ms(500);
     rt.hydrate_persisted_ui_state(snap);
     let _ = rt.frame(1.0 / 60.0);
     assert!(rt.has_pending_scroll_restore(&key));
 
-    // 宿主显式标记内容已就绪（或超时后）应立即安全钳制至 300.0 并消费票据
     rt.mark_scroll_content_ready(&key);
     let _ = rt.tick_with_clock(0.6, 0.6);
     let _ = rt.frame(1.0 / 60.0);
@@ -296,7 +284,6 @@ fn scroll_to_and_reset_scroll_are_immediately_visible_before_flush() {
     let _ = rt.frame(1.0 / 60.0);
     assert_eq!(rt.context().scroll_offset(LIST_AREA_ID), Vec2::ZERO);
 
-    // 写入 scroll_to 后未经过下一帧 flush，立即读取应立即可见（且按当前 max_offset=1800 夹紧）
     rt.context_mut()
         .scroll_to(LIST_AREA_ID, Vec2::new(0.0, 480.0));
     assert_eq!(
@@ -305,7 +292,6 @@ fn scroll_to_and_reset_scroll_are_immediately_visible_before_flush() {
         "scroll_to write must be immediately readable before frame-end flush"
     );
 
-    // 超界写入应按已注册滚动区域边界夹紧（height=2000, viewport=200 -> max=1800）
     rt.context_mut()
         .scroll_to(LIST_AREA_ID, Vec2::new(50.0, 9999.0));
     assert_eq!(
@@ -314,7 +300,6 @@ fn scroll_to_and_reset_scroll_are_immediately_visible_before_flush() {
         "immediate scroll_to read-back must be clamped to scroll bounds"
     );
 
-    // 写入 reset_scroll 后未经过 flush，立即读取应立即归零
     rt.context_mut().reset_scroll(LIST_AREA_ID);
     assert_eq!(
         rt.context().scroll_offset(LIST_AREA_ID),
@@ -322,7 +307,6 @@ fn scroll_to_and_reset_scroll_are_immediately_visible_before_flush() {
         "reset_scroll write must immediately return zero before frame-end flush"
     );
 
-    // 再写入 scroll_to 并执行真实帧 flush，状态仍保持一致
     rt.context_mut()
         .scroll_to(LIST_AREA_ID, Vec2::new(0.0, 320.0));
     assert_eq!(

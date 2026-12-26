@@ -1,11 +1,3 @@
-//! `DagTable` 20,000 提交规模布局与单帧渲染路径 Criterion 基准测试。
-//!
-//! 覆盖：
-//! - `DagLayoutEngine::push_batch` 20,000 条多分支合并提交布局耗时；
-//! - 连续滚动视口（40 可见行 × 多帧）下 `merge_passthrough_runs_into` 零循环分配游程合并耗时；
-//! - 连续滚动视口（40 可见行 × 多帧）下 `emit_dag_table` 在实底（`Solid`）与透底（`transparent_background = true`）
-//!   两种模式下的单帧平均与 P99 耗时（目标 `< 1.5ms`）。
-
 use core::hint::black_box;
 use std::time::{Duration, Instant};
 
@@ -21,7 +13,6 @@ const TOTAL_COMMITS: usize = 20_000;
 const VISIBLE_ROWS: usize = 40;
 const SCROLL_FRAMES: usize = 200;
 
-/// 生成包含定期分叉与双层合并的 20,000 条多分支 DAG 父边表（拓扑新→旧顺序，所有分支均闭合无悬空泳道）。
 fn build_20k_parent_lists() -> Vec<Vec<DagNodeId>> {
     const BLOCK: usize = 20;
     let mut all_parents = Vec::with_capacity(TOTAL_COMMITS);
@@ -30,22 +21,20 @@ fn build_20k_parent_lists() -> Vec<Vec<DagNodeId>> {
         let base = (i / BLOCK) * BLOCK;
         let offset = i % BLOCK;
         let raw_targets: &[usize] = match offset {
-            // 顶部双父合并：分出 main(base+1) 与 featA(base+2)
             0 => &[base + 1, base + 2],
             1 => &[base + 3],
             2 => &[base + 4],
             3 => &[base + 5],
             4 => &[base + 6],
-            // featA 内部二次分叉：main(base+6), featA(base+7), featB(base+8)
             5 => &[base + 7, base + 8],
             6 => &[base + 9],
             7 => &[base + 10],
             8 => &[base + 11],
             9 => &[base + 12],
-            10 | 11 => &[base + 13], // featB 合流回 featA
+            10 | 11 => &[base + 13],
             12 => &[base + 14],
             13 => &[base + 15],
-            14 | 15 => &[base + 16], // featA 合流回 main
+            14 | 15 => &[base + 16],
             16 => &[base + 17],
             17 => &[base + 18],
             18 => &[base + 19],
@@ -142,7 +131,6 @@ fn bench_dag_table_scroll_window(c: &mut Criterion) {
         })
         .collect();
 
-    // 1. 游程合并零分配复用基准
     c.bench_function("dag_table_merge_passthrough_runs_into_40rows", |b| {
         let mut scratch = DagPassthroughScratch::new();
         let mut runs = Vec::with_capacity(64);
@@ -155,7 +143,6 @@ fn bench_dag_table_scroll_window(c: &mut Criterion) {
         });
     });
 
-    // 2. emit_dag_table 实底模式连续滚动基准
     c.bench_function("dag_table_emit_solid_40rows", |b| {
         let mut frame_idx = 0usize;
         b.iter(|| {
@@ -174,7 +161,6 @@ fn bench_dag_table_scroll_window(c: &mut Criterion) {
         });
     });
 
-    // 3. emit_dag_table 透底模式连续滚动基准
     c.bench_function("dag_table_emit_transparent_40rows", |b| {
         let mut frame_idx = 0usize;
         b.iter(|| {
@@ -193,7 +179,6 @@ fn bench_dag_table_scroll_window(c: &mut Criterion) {
         });
     });
 
-    // 输出单次 200 帧连续滚动的平均 / P99 实测报告（便于 CI / PR 归档）。
     let mut solid_samples = Vec::with_capacity(SCROLL_FRAMES);
     let mut trans_samples = Vec::with_capacity(SCROLL_FRAMES);
     let mut merge_samples = Vec::with_capacity(SCROLL_FRAMES);

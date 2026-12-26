@@ -1,4 +1,3 @@
-//! 单选按钮：中心带圆点的圆形控件。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -11,65 +10,44 @@ use crate::primitive::{glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 默认圆圈尺寸。对齐 WinUI `RadioButton` 的 OuterEllipse Width/Height = 20。
 pub const RADIO_SIZE: f32 = 20.0;
 
-/// 圆圈与标签之间的间距。WinUI 的圆圈列宽 20 + `Padding` 左边距 8。
 pub const RADIO_GAP: f32 = 28.0;
 
-/// 外圈描边宽度。对齐 WinUI `RadioButtonBorderThemeThickness = 1`。
 const RADIO_STROKE: f32 = 1.0;
 
-/// 选中圆点尺寸。对齐 WinUI `RadioButtonCheckGlyphSize = 12`。
 const RADIO_DOT: f32 = 12.0;
 
-/// 悬停时的圆点尺寸。对齐 WinUI `RadioButtonCheckGlyphPointerOverSize = 14`。
 const RADIO_DOT_HOVER: f32 = 14.0;
 
-/// 按下时的圆点尺寸。对齐 WinUI `RadioButtonCheckGlyphPressedOverSize = 10`。
 const RADIO_DOT_PRESSED: f32 = 10.0;
 
-/// 单选按钮绘制所用的颜色槽位。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RadioTokens {
-    /// 外圆背景。
     pub circle: Token,
-    /// 未选中圆圈的边框。
     pub border: Token,
-    /// 已选中圆圈的边框。
     pub border_selected: Token,
-    /// 中心圆点。
     pub dot: Token,
-    /// 禁用状态下的圆圈。
     pub circle_disabled: Token,
-    /// 禁用状态下的圆圈边框。
     pub border_disabled: Token,
-    /// 禁用且选中状态下的中心圆点。
     pub dot_disabled: Token,
-    /// 空闲状态的标签。
     pub label: Token,
-    /// 悬停状态的标签。
     pub label_hover: Token,
-    /// 禁用状态的标签。
     pub label_disabled: Token,
-    /// 键盘焦点环。
     pub focus_ring: Token,
 }
 
 impl RadioTokens {
-    /// 标准配色集。
     #[must_use]
     pub fn standard() -> Self {
         Self {
             circle: Token::CARD_BG,
-            // RadioButtonOuterEllipseStroke = ControlStrongStrokeColorDefault。
             border: Token::OUTLINE_STRONG,
             border_selected: Token::PRIMARY,
             dot: Token::PRIMARY,
             circle_disabled: Token::CONTROL_DISABLED_BG,
             border_disabled: Token::CONTROL_DISABLED_BORDER,
             dot_disabled: Token::CONTROL_DISABLED_THUMB,
-            // RadioButtonForeground = TextFillColorPrimary。
             label: Token::TEXT_PRIMARY,
             label_hover: Token::TEXT_PRIMARY,
             label_disabled: Token::TEXT_DISABLED,
@@ -78,27 +56,18 @@ impl RadioTokens {
     }
 }
 
-/// 单选按钮的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct RadioDesc {
-    /// 单选按钮占用的行矩形。
     pub rect: Rect,
-    /// 无障碍标签。
     pub label: String,
-    /// 该选项是否处于选中状态。
     pub selected: bool,
-    /// 圆圈尺寸。
     pub size: f32,
-    /// 圆圈与标签之间的距离。
     pub gap: f32,
-    /// 绘制顺序键。
     pub z: u16,
-    /// 控件级稀疏样式覆写补丁（最高优先级）。
     pub style_patch: crate::style_patch::StylePatch,
 }
 
 impl RadioDesc {
-    /// 使用默认尺寸创建的单选按钮。
     #[must_use]
     pub fn new(rect: Rect, label: impl Into<String>) -> Self {
         Self {
@@ -112,21 +81,18 @@ impl RadioDesc {
         }
     }
 
-    /// 设置控件级稀疏样式覆写补丁。
     #[must_use]
     pub const fn with_style_patch(mut self, patch: crate::style_patch::StylePatch) -> Self {
         self.style_patch = patch;
         self
     }
 
-    /// 更改所在矩形。
     #[must_use]
     pub fn with_selected(mut self, selected: bool) -> Self {
         self.selected = selected;
         self
     }
 
-    /// 圆圈矩形：左对齐并在行内垂直居中。
     #[must_use]
     pub fn circle_rect(&self) -> Rect {
         Rect::new(
@@ -137,7 +103,6 @@ impl RadioDesc {
         )
     }
 
-    /// 标签矩形。
     #[must_use]
     pub fn label_rect(&self) -> Rect {
         Rect::new(
@@ -149,52 +114,37 @@ impl RadioDesc {
     }
 }
 
-/// 单选按钮组可识别的按键。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RadioGroupKey {
-    /// 移动到上一个选项。
     Up,
-    /// 移动到下一个选项。
     Down,
-    /// 移动到上一个选项。
     Left,
-    /// 移动到下一个选项。
     Right,
 }
 
-/// 单选按钮组：选项列表及游走焦点索引。
-///
-/// 组是选中状态的*唯一*拥有者。单个单选按钮本身不持有焦点：
-/// 恰有一个选项（当前选中项）进入 Tab 顺序，方向键同时移动选中项与游走焦点。
 #[derive(Clone, Debug, PartialEq)]
 pub struct RadioGroupDesc {
-    /// 按视觉顺序排列的选项列表。
     pub items: Vec<RadioDesc>,
-    /// 当前选中的选项（若有）。
     pub selected: Option<usize>,
 }
 
 impl RadioGroupDesc {
-    /// 基于 `items` 及各自当前选中状态构建单选组。
     #[must_use]
     pub fn new(items: Vec<RadioDesc>) -> Self {
         let selected = items.iter().position(|item| item.selected);
         Self { items, selected }
     }
 
-    /// 选项数量。
     #[must_use]
     pub fn len(&self) -> usize {
         self.items.len()
     }
 
-    /// 组内是否没有选项。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
 
-    /// 构造单选组的声明式 [`unbound_input::FocusScope`]（`TabNavigationMode::Once` + 双向循环漫游）。
     #[must_use]
     pub const fn focus_scope(node: u64, enabled: bool) -> unbound_input::FocusScope {
         unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(node))
@@ -206,9 +156,6 @@ impl RadioGroupDesc {
             .with_enabled(enabled)
     }
 
-    /// 游走 Tab 停靠点：当前选中项；若尚未选中任何项，则为第一项。
-    ///
-    /// 并非所有单选按钮都参与 Tab 顺序——Tab 进入组一次，组内通过方向键移动。
     #[must_use]
     pub fn focus_order(&self) -> Vec<usize> {
         if self.items.is_empty() {
@@ -218,18 +165,12 @@ impl RadioGroupDesc {
     }
 }
 
-/// 单次状态归约的输出结果。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RadioGroupOutcome {
-    /// 按键后的选中索引。
     pub selected: Option<usize>,
-    /// 选中项是否发生了变化。
     pub changed: bool,
 }
 
-/// 响应方向键推进单选组状态，到达两端时循环回绕。
-///
-/// 上/左键选择上一项，下/右键选择下一项；若当前未选中任何项，则首次按键选中第一项。
 pub fn reduce_radio_group(group: &mut RadioGroupDesc, key: RadioGroupKey) -> RadioGroupOutcome {
     let len = group.items.len();
     if len == 0 {
@@ -256,7 +197,6 @@ pub fn reduce_radio_group(group: &mut RadioGroupDesc, key: RadioGroupKey) -> Rad
     }
 }
 
-/// 输出单选按钮：外圆、内点、标签与焦点环。
 #[must_use]
 pub fn emit_radio(
     node: u64,
@@ -268,7 +208,6 @@ pub fn emit_radio(
     emit_radio_with_defaults(node, desc, state, label, tokens, None)
 }
 
-/// 输出单选按钮并应用 4 级确定性样式优先级（局部 `StylePatch` > 应用级默认表 > Fluent 常量）。
 #[must_use]
 pub fn emit_radio_with_defaults(
     node: u64,
@@ -327,7 +266,6 @@ pub fn emit_radio_with_defaults(
             } else {
                 tokens.border
             },
-            // RadioButtonBorderThemeThickness = 1（各状态一致）。
             stroke_width,
             0.0,
             z,
@@ -335,9 +273,7 @@ pub fn emit_radio_with_defaults(
         .with_corner_exempt(),
     );
 
-    // 中心圆点：居中的较小圆形。
     if desc.selected {
-        // 常态 12、悬停 14、按下 10（WinUI 的 `RadioButtonCheckGlyph*Size`）。
         let dot_size = match state.phase {
             PointerPhase::Pressed => RADIO_DOT_PRESSED,
             PointerPhase::Hovered => RADIO_DOT_HOVER,
@@ -366,9 +302,6 @@ pub fn emit_radio_with_defaults(
         tokens.label
     };
     glyphs(label, label_color, z, &mut primitives, &mut payloads);
-
-    // 声明式键盘焦点视觉由统一 Focus Adorner Pass 在顶层绘制双层焦点框。
-    //
 
     let hit = (!state.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), desc.rect)
@@ -416,7 +349,6 @@ mod tests {
             output.primitives[0].border_token_or_tex,
             tokens.border.raw() as u32
         );
-        // 仅圆圈底板（焦点框由声明式 FocusVisualSpec 承担）。
         assert_eq!(output.primitives.len(), 1);
         assert!(
             output
@@ -441,7 +373,6 @@ mod tests {
             output.primitives[0].border_token_or_tex,
             tokens.border_selected.raw() as u32
         );
-        // 圆圈与圆点（焦点框由声明式 FocusVisualSpec 承担）。
         assert_eq!(output.primitives.len(), 2);
         assert_eq!(
             output.primitives[1].fill_token_or_uv,
@@ -454,7 +385,6 @@ mod tests {
         let desc = desc();
         let circle = desc.circle_rect();
         assert_eq!(circle.origin.x, 0.0);
-        // 20px 圆圈在 32px 行内垂直居中：(32 - 20) / 2 = 6。
         assert_eq!(circle.origin.y, 6.0);
     }
 

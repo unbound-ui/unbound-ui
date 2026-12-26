@@ -1,5 +1,3 @@
-//! `history_panel` 单元测试：覆盖投影展平、折叠展开、拓扑栈适配、虚拟窗口、悬浮钳制与事件编解码。
-
 use std::collections::BTreeSet;
 
 use unbound_i18n::Locale;
@@ -114,7 +112,6 @@ fn topology_undo_adapter_maps_undo_and_redo_slices_readonly() {
         Some("undo:0")
     );
 
-    // redo_entries 在栈内按压入顺序存储，适配器逆序展示以保持最近重做紧随当前节点。
     assert_eq!(snapshot.roots[1].id.as_str(), "redo:0");
     assert_eq!(snapshot.roots[1].scope_tag.as_deref(), Some("#88"));
     assert!(snapshot.roots[1].is_redo);
@@ -130,7 +127,6 @@ fn virtual_window_computes_overscan_spacers_and_dataset_epoch_guard() {
         overscan_rows: 2,
     };
 
-    // 首次渲染（无历史代际）：禁止 Ghost 动画。
     let initial = compute_virtual_window(100, 300.0, 150.0, &config, 1, None);
     assert_eq!(initial.start_index, 8);
     assert_eq!(initial.end_index, 17);
@@ -139,17 +135,14 @@ fn virtual_window_computes_overscan_spacers_and_dataset_epoch_guard() {
     assert_eq!(initial.bottom_spacer_px, 83.0 * 30.0);
     assert!(!initial.animate_transitions);
 
-    // 相同代际：允许平滑过渡。
     let steady = compute_virtual_window(100, 300.0, 150.0, &config, 1, Some(1));
     assert!(steady.animate_transitions);
 
-    // 代际变化：强制抑制 Ghost 动画。
     let reset = compute_virtual_window(100, 0.0, 150.0, &config, 2, Some(1));
     assert_eq!(reset.start_index, 0);
     assert_eq!(reset.end_index, 7);
     assert!(!reset.animate_transitions);
 
-    // 空数据集边界。
     let empty = compute_virtual_window(0, 120.0, 150.0, &config, 3, Some(3));
     assert!(empty.is_empty());
     assert_eq!(empty.top_spacer_px, 0.0);
@@ -185,7 +178,6 @@ fn clamp_floating_offset_respects_safe_insets_and_small_viewports() {
     );
     assert_eq!(clamped_nan, FloatingOffset::new(18.0, 42.0));
 
-    // 小视口不 panic，回退至左/上安全起点。
     let tiny = clamp_floating_offset(
         FloatingOffset::new(500.0, 500.0),
         ViewportSize::new(200.0, 200.0),
@@ -240,7 +232,6 @@ fn action_decoder_and_reducer_handle_all_history_events() {
             "group-1"
         )))
     );
-    // 非分组行与越界索引必须安全返回 None。
     assert_eq!(
         HistoryPanelActionDecoder::decode(HistoryPanelActionDecoder::toggle_group_key(1), &rows),
         None
@@ -414,7 +405,6 @@ fn history_panel_stable_node_keys_and_escape_event() {
         Some(HistoryPanelEvent::SetSearchQuery(String::new()))
     );
 
-    // Embedded 模式下 Escape 仅在有搜索过滤时清空搜索；Floating 模式下关闭面板。
     assert_eq!(HistoryPanelActionDecoder::escape_event(&state), None);
     state.search_query = "child".to_owned();
     assert_eq!(
@@ -563,7 +553,6 @@ fn deep_nested_history_tree_traversals_do_not_stack_overflow() {
     assert_eq!(flat[DEPTH].node_id, leaf_id);
     assert_eq!(flat[DEPTH].depth, DEPTH);
 
-    // 显式迭代析构深层节点链，避免默认递归 Drop 在调试态耗尽测试线程栈。
     let mut cur = snapshot.roots.pop();
     while let Some(mut item) = cur {
         cur = item.children.pop();

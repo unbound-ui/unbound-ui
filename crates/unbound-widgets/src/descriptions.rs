@@ -1,4 +1,3 @@
-//! 描述列表（Descriptions）：结构化多列只读键值对列表。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -11,10 +10,8 @@ use crate::button::BUTTON_LAYER;
 use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::{ControlState, WidgetOutput};
 
-/// 描述行默认高度。对齐 WinUI `TableViewRowMinHeightMedium = 32`。
 pub const DESCRIPTION_ROW_HEIGHT: f32 = 32.0;
 
-/// 单条描述项。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DescriptionItem {
     pub label: String,
@@ -31,7 +28,6 @@ impl DescriptionItem {
     }
 }
 
-/// 描述展示列表描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DescriptionsDesc {
     pub rect: Rect,
@@ -49,7 +45,7 @@ impl DescriptionsDesc {
             title: title.into(),
             items: Vec::new(),
             columns: 2,
-            radius: 4.0, // ControlCornerRadius = 4
+            radius: 4.0,
         }
     }
 
@@ -71,7 +67,6 @@ impl DescriptionsDesc {
     }
 }
 
-/// 描述列表状态。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DescriptionsState;
 
@@ -82,7 +77,6 @@ impl DescriptionsState {
     }
 }
 
-/// 发射描述列表块的图元与命中区域。
 #[must_use]
 pub fn emit_descriptions(
     node: u64,
@@ -93,7 +87,6 @@ pub fn emit_descriptions(
     emit_descriptions_with_glyphs(node, desc, state, control, &[])
 }
 
-/// 发射带文本字形的描述列表块图元与命中区域。
 #[must_use]
 pub fn emit_descriptions_with_glyphs(
     node: u64,
@@ -106,15 +99,13 @@ pub fn emit_descriptions_with_glyphs(
     let rect = desc.rect;
     let z = 700u16;
 
-    // 1. 外层背景
     out.primitives.push(surface(
         rect,
         desc.radius,
-        Token::CARD_BG, // CardBackgroundFillColorDefault
+        Token::CARD_BG,
         z,
     ));
 
-    // 2. 按实际条目数与列数动态绘制行分隔线（严格限制在容器高度内，绝不越界）
     let cols = desc.columns.max(1);
     let data_rows = desc.items.len().div_ceil(cols).max(1);
     let max_visible_rows = ((rect.height() / DESCRIPTION_ROW_HEIGHT).floor() as usize).max(1);
@@ -129,7 +120,7 @@ pub fn emit_descriptions_with_glyphs(
         out.primitives.push(surface(
             line_rect,
             0.0,
-            Token::DIVIDER, // DividerStrokeColorDefault
+            Token::DIVIDER,
             z + 1,
         ));
     }
@@ -144,7 +135,6 @@ pub fn emit_descriptions_with_glyphs(
         );
     }
 
-    // 3. 外层边框
     out.primitives.push(outlined(
         rect,
         desc.radius,
@@ -152,7 +142,7 @@ pub fn emit_descriptions_with_glyphs(
         if control.focused {
             Token::FOCUS_RING
         } else {
-            Token::CARD_BORDER // CardStrokeColorDefault
+            Token::CARD_BORDER
         },
         1.0,
         0.0,

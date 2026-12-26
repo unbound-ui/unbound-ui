@@ -1,19 +1,3 @@
-//! Unified Fluent 2 notice scheduler kernel, history archive, and suppression contract.
-//!
-//! This module provides the pure state-machine kernel shared across all four orthogonal
-//! notice channels (`Transient`, `SystemStack`, `InlineInfoBar`, and `History`):
-//!
-//! - [`NoticeManager`]: per-channel / per-anchor scheduling with priority protection,
-//!   deduplication (`MergeCount`, `ReplaceInPlace`, `DropDuplicate`), sliding-window
-//!   source storm throttling, pause freeze (`hovered || selection_active || !window_focused`),
-//!   exit animation keepalive (`Dismissing` + `reduced_motion` instant snap), and
-//!   automatic history archiving.
-//! - [`NotificationHistoryStore`]: bounded ring-buffer archive with read/unread state,
-//!   filtered queries, and automatic oldest-entry eviction.
-//! - Shared domain types ([`NoticeEntry`], [`NoticeAction`], [`NoticeCustomSlot`],
-//!   [`NoticeVariant`], [`NoticeChannel`], [`NoticeAnchor`], [`NoticePriority`],
-//!   [`NoticeSeverity`], [`DedupPolicy`]) reused by adaptive rendering and inline `InfoBar`.
-
 pub mod history;
 pub mod layout;
 pub mod manager;
@@ -66,37 +50,24 @@ pub use render::{
 };
 use unbound_math::{Rect, Vec2};
 
-/// Viewport anchor for floating notices, reusing the 9-grid [`RectAnchor`] primitive.
-///
-/// Supports `TopCenter`, `BottomCenter`, and all four corners (`TopLeft`, `TopRight`,
-/// `BottomLeft`, `BottomRight`).
 pub type NoticeAnchor = RectAnchor;
 
-/// Semantic severity level shared with inline `AlertDesc` / `InfoBar` and `ToastEntry`.
 pub type NoticeSeverity = Severity;
 
-/// Alias for [`NoticeCustomSlot`] matching the spec vocabulary.
 pub type CustomContentSlot = NoticeCustomSlot;
 
-/// Default floating anchor for standard transient cards.
 pub const DEFAULT_TRANSIENT_ANCHOR: NoticeAnchor = RectAnchor::BottomRight;
 
-/// Default floating anchor for compact transient pills.
 pub const DEFAULT_PILL_ANCHOR: NoticeAnchor = RectAnchor::BottomCenter;
 
-/// Default floating anchor for the top system status card stack.
 pub const DEFAULT_SYSTEM_STACK_ANCHOR: NoticeAnchor = RectAnchor::TopCenter;
 
-/// Default auto-dismiss duration for `CompactPill` notices (Info / Success).
 pub const DEFAULT_COMPACT_PILL_DURATION: Duration = Duration::from_millis(3_000);
 
-/// Default auto-dismiss duration for `StandardCard` notices (Info / Success).
 pub const DEFAULT_STANDARD_CARD_DURATION: Duration = Duration::from_millis(4_000);
 
-/// Default auto-dismiss duration for `Warning` notices.
 pub const DEFAULT_WARNING_DURATION: Duration = Duration::from_millis(6_000);
 
-/// Converts a legacy 4-corner [`ToastAnchor`] to the unified [`NoticeAnchor`].
 #[must_use]
 pub const fn notice_anchor_from_toast_anchor(anchor: ToastAnchor) -> NoticeAnchor {
     match anchor {
@@ -107,8 +78,6 @@ pub const fn notice_anchor_from_toast_anchor(anchor: ToastAnchor) -> NoticeAncho
     }
 }
 
-/// Returns whether an anchor is one of the six primary floating notice slots
-/// (`TopCenter`, `BottomCenter`, and the four viewport corners).
 #[must_use]
 pub const fn is_primary_notice_anchor(anchor: NoticeAnchor) -> bool {
     matches!(
@@ -122,37 +91,24 @@ pub const fn is_primary_notice_anchor(anchor: NoticeAnchor) -> bool {
     )
 }
 
-/// Orthogonal channel hosted by the unified notice engine.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum NoticeChannel {
-    /// Floating transient pills and standard notification cards at any [`NoticeAnchor`].
     #[default]
     Transient,
-    /// Top-center persistent / actionable global system status card stack.
     SystemStack,
-    /// Inline page/document info bar (`AlertDesc` / `BannerDesc`).
     InlineInfoBar,
-    /// Archived notification history channel (`NotificationHistoryStore`).
     History,
 }
 
-/// Visual layout variant for a floating notice entry.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum NoticeVariant {
-    /// Content-fitted compact transient pill (default `copyable = false`, not archived).
     CompactPill,
-    /// Standard notification card (default `copyable = true`).
     #[default]
     StandardCard,
-    /// Wide top-center global system status banner card (default `copyable = true`, persistent).
     SystemBannerCard,
 }
 
 impl NoticeVariant {
-    /// Tiered default for whether text selection and one-click copy are enabled.
-    ///
-    /// `StandardCard` and `SystemBannerCard` default to `true`; pure transient
-    /// `CompactPill` defaults to `false` to prevent recursive "Copied" pill loops.
     #[must_use]
     pub const fn default_copyable(self) -> bool {
         match self {
@@ -161,7 +117,6 @@ impl NoticeVariant {
         }
     }
 
-    /// Default anchor for this visual variant.
     #[must_use]
     pub const fn default_anchor(self) -> NoticeAnchor {
         match self {
@@ -171,7 +126,6 @@ impl NoticeVariant {
         }
     }
 
-    /// Default channel for this visual variant.
     #[must_use]
     pub const fn default_channel(self) -> NoticeChannel {
         match self {
@@ -181,25 +135,16 @@ impl NoticeVariant {
     }
 }
 
-/// Scheduling priority for visible-window protection.
-///
-/// Higher variants sort ahead of lower variants so `Critical` / `High` notices
-/// are never evicted by bursts of `Low` or `Normal` notices.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum NoticePriority {
-    /// Background / low-urgency feedback.
     Low = 0,
-    /// Standard informational or success feedback.
     #[default]
     Normal = 1,
-    /// Elevated warning or user-attention feedback.
     High = 2,
-    /// Critical failure or system error; protected from eviction.
     Critical = 3,
 }
 
 impl NoticePriority {
-    /// Maps a [`NoticeSeverity`] to its default [`NoticePriority`].
     #[must_use]
     pub const fn from_severity(severity: NoticeSeverity) -> Self {
         match severity {
@@ -210,39 +155,24 @@ impl NoticePriority {
     }
 }
 
-/// Visual emphasis level for a [`NoticeAction`] button.
-///
-/// Fluent 2 visual restraint limits each notice or banner to at most one
-/// [`NoticeActionEmphasis::Primary`] filled CTA; if two or more actions request
-/// `Primary`, [`normalize_notice_actions`] demotes all of them to `Standard`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum NoticeActionEmphasis {
-    /// Accent-filled primary call to action (at most one per notice).
     Primary,
-    /// Standard neutral control-fill button.
     #[default]
     Standard,
-    /// Subtle / text-style secondary action.
     Subtle,
 }
 
-/// Interactive remediation or follow-up action attached to a notice or inline `InfoBar`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NoticeAction {
-    /// Stable action identifier returned to the host when invoked.
     pub id: String,
-    /// Human-readable button label.
     pub label: String,
-    /// Optional monochrome or semantic leading icon.
     pub icon: Option<WidgetIcon>,
-    /// Visual emphasis tier (`Primary`, `Standard`, or `Subtle`).
     pub emphasis: NoticeActionEmphasis,
-    /// Whether invoking this action should dismiss the parent notice.
     pub dismiss_on_invoke: bool,
 }
 
 impl NoticeAction {
-    /// Creates a standard neutral action button.
     #[must_use]
     pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
         Self {
@@ -254,33 +184,28 @@ impl NoticeAction {
         }
     }
 
-    /// Creates a primary-emphasis action button.
     #[must_use]
     pub fn primary(id: impl Into<String>, label: impl Into<String>) -> Self {
         Self::new(id, label).with_emphasis(NoticeActionEmphasis::Primary)
     }
 
-    /// Creates a subtle-emphasis action button.
     #[must_use]
     pub fn subtle(id: impl Into<String>, label: impl Into<String>) -> Self {
         Self::new(id, label).with_emphasis(NoticeActionEmphasis::Subtle)
     }
 
-    /// Attaches an optional leading icon.
     #[must_use]
     pub fn with_icon(mut self, icon: WidgetIcon) -> Self {
         self.icon = Some(icon);
         self
     }
 
-    /// Overrides the button emphasis tier.
     #[must_use]
     pub const fn with_emphasis(mut self, emphasis: NoticeActionEmphasis) -> Self {
         self.emphasis = emphasis;
         self
     }
 
-    /// Sets whether invoking this action dismisses the notice.
     #[must_use]
     pub const fn with_dismiss_on_invoke(mut self, dismiss_on_invoke: bool) -> Self {
         self.dismiss_on_invoke = dismiss_on_invoke;
@@ -288,11 +213,6 @@ impl NoticeAction {
     }
 }
 
-/// Enforces the Fluent 2 single-primary-CTA invariant across a slice of actions.
-///
-/// When two or more actions are marked [`NoticeActionEmphasis::Primary`], all
-/// `Primary` actions are demoted to [`NoticeActionEmphasis::Standard`] so equal
-/// peer choices remain visually balanced.
 pub fn normalize_notice_actions(actions: &mut [NoticeAction]) {
     let primary_count = actions
         .iter()
@@ -307,7 +227,6 @@ pub fn normalize_notice_actions(actions: &mut [NoticeAction]) {
     }
 }
 
-/// Computes the effective emphasis for the action at `index` without mutating the slice.
 #[must_use]
 pub fn effective_action_emphasis(
     actions: &[NoticeAction],
@@ -328,22 +247,15 @@ pub fn effective_action_emphasis(
     }
 }
 
-/// Declarative custom content slot metadata for lightweight interactive controls
-/// embedded inside a notice (for example, quick rating controls or a read-only path strip).
 #[derive(Clone, Debug, PartialEq)]
 pub struct NoticeCustomSlot {
-    /// Stable slot identifier used by hosts to bind declarative child content.
     pub slot_id: String,
-    /// Minimum width hint in logical pixels for adaptive layout measurement.
     pub min_width: f32,
-    /// Minimum height hint in logical pixels for adaptive layout measurement.
     pub min_height: f32,
-    /// Optional accessibility description for the embedded slot.
     pub accessible_label: Option<String>,
 }
 
 impl NoticeCustomSlot {
-    /// Creates a custom content slot descriptor with zero minimum size hints.
     #[must_use]
     pub fn new(slot_id: impl Into<String>) -> Self {
         Self {
@@ -354,7 +266,6 @@ impl NoticeCustomSlot {
         }
     }
 
-    /// Sets the minimum width and height hints (clamped to non-negative finite values).
     #[must_use]
     pub fn with_min_size(mut self, min_width: f32, min_height: f32) -> Self {
         self.min_width = if min_width.is_finite() && min_width > 0.0 {
@@ -370,7 +281,6 @@ impl NoticeCustomSlot {
         self
     }
 
-    /// Sets an optional accessibility label for the custom slot.
     #[must_use]
     pub fn with_accessible_label(mut self, label: impl Into<String>) -> Self {
         self.accessible_label = Some(label.into());
@@ -378,37 +288,22 @@ impl NoticeCustomSlot {
     }
 }
 
-/// Deduplication behavior when an incoming notice matches an active `dedup_key`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum DedupPolicy {
-    /// Increment `repeat_count`, refresh timestamp and TTL on the existing active entry.
     #[default]
     MergeCount,
-    /// Replace title, body, details, actions, icon, and slot in place and refresh timestamp/TTL.
     ReplaceInPlace,
-    /// Ignore the incoming duplicate completely without modifying the existing entry.
     DropDuplicate,
 }
 
-/// Lifecycle phase of a managed notice entry.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum NoticeLifecycle {
-    /// Visible or queued and actively counting down TTL (unless persistent or paused).
     #[default]
     Active,
-    /// Playing exit animation before final removal and optional history archival.
     Dismissing,
-    /// Completed dismissal and removed from active queues.
     Dismissed,
 }
 
-/// Computes the default auto-dismiss duration for a `(severity, variant)` pair.
-///
-/// - `Severity::Error` always defaults to `None` (persistent).
-/// - `NoticeVariant::SystemBannerCard` defaults to `None` (persistent).
-/// - `Severity::Warning` defaults to `6s`.
-/// - `Severity::Info` / `Severity::Success` default to `3s` for `CompactPill`
-///   and `4s` for `StandardCard`.
 #[must_use]
 pub const fn default_notice_duration(
     severity: NoticeSeverity,
@@ -428,11 +323,6 @@ pub const fn default_notice_duration(
     }
 }
 
-/// Computes the default `archive_to_history` policy for a notice.
-///
-/// - Pure transient `CompactPill` defaults to `false`.
-/// - `Warning`, `Error`, or entries with one or more actions default to `true`.
-/// - Plain informational `StandardCard` without actions defaults to `false`.
 #[must_use]
 pub const fn default_archive_to_history(
     variant: NoticeVariant,
@@ -445,66 +335,36 @@ pub const fn default_archive_to_history(
     matches!(severity, Severity::Warning | Severity::Error) || has_actions
 }
 
-/// Single notice item managed by [`NoticeManager`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct NoticeEntry {
-    /// Unique stable identifier assigned by the caller or manager.
     pub id: u64,
-    /// Target channel (`Transient`, `SystemStack`, `InlineInfoBar`, or `History`).
     pub channel: NoticeChannel,
-    /// Target viewport anchor (`RectAnchor`, supporting `TopCenter`, `BottomCenter`, and corners).
     pub anchor: NoticeAnchor,
-    /// Visual presentation variant (`CompactPill`, `StandardCard`, or `SystemBannerCard`).
     pub variant: NoticeVariant,
-    /// Semantic severity (`Info`, `Success`, `Warning`, `Error`).
     pub severity: NoticeSeverity,
-    /// Scheduling priority used for visible-window protection.
     pub priority: NoticePriority,
-    /// Short primary title.
     pub title: String,
-    /// Optional descriptive body copy.
     pub body: String,
-    /// Optional extended diagnostic details.
     pub details: Option<String>,
-    /// Optional leading semantic or custom icon.
     pub icon: WidgetIcon,
-    /// Interactive action buttons (normalized to at most one `Primary` CTA).
     pub actions: Vec<NoticeAction>,
-    /// Optional declarative custom content slot metadata.
     pub custom_slot: Option<NoticeCustomSlot>,
-    /// Optional deduplication key evaluated with [`Self::dedup_policy`].
     pub dedup_key: Option<String>,
-    /// Policy applied when an active entry shares [`Self::dedup_key`].
     pub dedup_policy: DedupPolicy,
-    /// Optional emitter source key for sliding-window storm throttling.
     pub source_key: Option<String>,
-    /// Optional suppression key for host integration with `PromptDecisions` ("Don't show again").
     pub suppression_key: Option<String>,
-    /// Whether this entry is pinned (protected in ordering and exempt from TTL expiry).
     pub pinned: bool,
-    /// Whether the user can manually dismiss this notice.
     pub dismissible: bool,
-    /// Whether text selection and one-click copy are enabled.
     pub copyable: bool,
-    /// Whether this entry should be archived into [`NotificationHistoryStore`] upon dismissal/expiry.
     pub archive_to_history: bool,
-    /// Number of merged occurrences represented by this entry (starts at `1`).
     pub repeat_count: u32,
-    /// Current lifecycle phase (`Active`, `Dismissing`, or `Dismissed`).
     pub lifecycle: NoticeLifecycle,
-    /// Configured auto-dismiss duration (`None` means persistent until dismissed).
     pub duration: Option<Duration>,
-    /// Remaining TTL countdown (`None` when persistent).
     pub remaining: Option<Duration>,
-    /// Remaining exit animation duration while in [`NoticeLifecycle::Dismissing`].
     pub exit_remaining: Duration,
-    /// Monotonic manager clock timestamp when this entry was first created.
     pub created_at: Duration,
-    /// Monotonic manager clock timestamp when this entry was last pushed, merged, or replaced.
     pub updated_at: Duration,
 
-    // Internal override flags so fluent builders update derived defaults accurately
-    // unless the caller explicitly overrode them.
     priority_override: bool,
     copyable_override: bool,
     archive_override: bool,
@@ -514,7 +374,6 @@ pub struct NoticeEntry {
 }
 
 impl NoticeEntry {
-    /// Creates a new `StandardCard` notice entry with `Severity::Info` defaults.
     #[must_use]
     pub fn new(id: u64, title: impl Into<String>, body: impl Into<String>) -> Self {
         let variant = NoticeVariant::StandardCard;
@@ -557,28 +416,21 @@ impl NoticeEntry {
         }
     }
 
-    /// Creates a compact transient pill notice anchored at `BottomCenter`
-    /// (`copyable = false`, `archive_to_history = false`).
     #[must_use]
     pub fn compact_pill(id: u64, title: impl Into<String>) -> Self {
         Self::new(id, title, String::new()).with_variant(NoticeVariant::CompactPill)
     }
 
-    /// Creates a standard floating card notice anchored at `BottomRight`
-    /// (`copyable = true`).
     #[must_use]
     pub fn standard_card(id: u64, title: impl Into<String>, body: impl Into<String>) -> Self {
         Self::new(id, title, body).with_variant(NoticeVariant::StandardCard)
     }
 
-    /// Creates a top-center persistent system status banner card
-    /// (`SystemStack`, `TopCenter`, `copyable = true`, `duration = None`).
     #[must_use]
     pub fn system_banner(id: u64, title: impl Into<String>, body: impl Into<String>) -> Self {
         Self::new(id, title, body).with_variant(NoticeVariant::SystemBannerCard)
     }
 
-    /// Sets the target channel.
     #[must_use]
     pub const fn with_channel(mut self, channel: NoticeChannel) -> Self {
         self.channel = channel;
@@ -586,7 +438,6 @@ impl NoticeEntry {
         self
     }
 
-    /// Sets the viewport anchor.
     #[must_use]
     pub const fn with_anchor(mut self, anchor: NoticeAnchor) -> Self {
         self.anchor = anchor;
@@ -594,8 +445,6 @@ impl NoticeEntry {
         self
     }
 
-    /// Sets the visual variant and refreshes non-overridden defaults
-    /// (`channel`, `anchor`, `copyable`, `archive_to_history`, `duration`).
     #[must_use]
     pub fn with_variant(mut self, variant: NoticeVariant) -> Self {
         self.variant = variant;
@@ -612,8 +461,6 @@ impl NoticeEntry {
         self
     }
 
-    /// Sets the semantic severity and refreshes non-overridden defaults
-    /// (`priority`, `archive_to_history`, `duration`).
     #[must_use]
     pub fn with_severity(mut self, severity: NoticeSeverity) -> Self {
         self.severity = severity;
@@ -624,7 +471,6 @@ impl NoticeEntry {
         self
     }
 
-    /// Explicitly overrides the scheduling priority.
     #[must_use]
     pub const fn with_priority(mut self, priority: NoticePriority) -> Self {
         self.priority = priority;
@@ -632,21 +478,18 @@ impl NoticeEntry {
         self
     }
 
-    /// Sets extended diagnostic details.
     #[must_use]
     pub fn with_details(mut self, details: impl Into<String>) -> Self {
         self.details = Some(details.into());
         self
     }
 
-    /// Sets the leading icon.
     #[must_use]
     pub fn with_icon(mut self, icon: WidgetIcon) -> Self {
         self.icon = icon;
         self
     }
 
-    /// Appends an interactive action and enforces the single-primary-CTA invariant.
     #[must_use]
     pub fn with_action(mut self, action: NoticeAction) -> Self {
         self.actions.push(action);
@@ -655,7 +498,6 @@ impl NoticeEntry {
         self
     }
 
-    /// Replaces the action list and enforces the single-primary-CTA invariant.
     #[must_use]
     pub fn with_actions(mut self, mut actions: Vec<NoticeAction>) -> Self {
         normalize_notice_actions(&mut actions);
@@ -664,14 +506,12 @@ impl NoticeEntry {
         self
     }
 
-    /// Attaches a declarative custom content slot descriptor.
     #[must_use]
     pub fn with_custom_slot(mut self, slot: NoticeCustomSlot) -> Self {
         self.custom_slot = Some(slot);
         self
     }
 
-    /// Sets the deduplication key and policy.
     #[must_use]
     pub fn with_dedup(mut self, key: impl Into<String>, policy: DedupPolicy) -> Self {
         self.dedup_key = Some(key.into());
@@ -679,49 +519,42 @@ impl NoticeEntry {
         self
     }
 
-    /// Sets only the deduplication key (retaining current policy, default `MergeCount`).
     #[must_use]
     pub fn with_dedup_key(mut self, key: impl Into<String>) -> Self {
         self.dedup_key = Some(key.into());
         self
     }
 
-    /// Sets the deduplication policy.
     #[must_use]
     pub const fn with_dedup_policy(mut self, policy: DedupPolicy) -> Self {
         self.dedup_policy = policy;
         self
     }
 
-    /// Sets the emitter source key used for sliding-window storm throttling.
     #[must_use]
     pub fn with_source_key(mut self, source_key: impl Into<String>) -> Self {
         self.source_key = Some(source_key.into());
         self
     }
 
-    /// Sets the optional suppression key for `PromptDecisions` ("Don't show again").
     #[must_use]
     pub fn with_suppression_key(mut self, suppression_key: impl Into<String>) -> Self {
         self.suppression_key = Some(suppression_key.into());
         self
     }
 
-    /// Sets whether the notice is pinned.
     #[must_use]
     pub const fn with_pinned(mut self, pinned: bool) -> Self {
         self.pinned = pinned;
         self
     }
 
-    /// Sets whether the notice can be manually dismissed.
     #[must_use]
     pub const fn with_dismissible(mut self, dismissible: bool) -> Self {
         self.dismissible = dismissible;
         self
     }
 
-    /// Explicitly overrides whether text selection and one-click copy are enabled.
     #[must_use]
     pub const fn with_copyable(mut self, copyable: bool) -> Self {
         self.copyable = copyable;
@@ -729,7 +562,6 @@ impl NoticeEntry {
         self
     }
 
-    /// Explicitly overrides whether this entry is archived to history on dismissal/expiry.
     #[must_use]
     pub const fn with_archive_to_history(mut self, archive: bool) -> Self {
         self.archive_to_history = archive;
@@ -737,7 +569,6 @@ impl NoticeEntry {
         self
     }
 
-    /// Explicitly overrides the auto-dismiss duration (`None` = persistent).
     #[must_use]
     pub const fn with_duration(mut self, duration: Option<Duration>) -> Self {
         self.duration = duration;
@@ -746,31 +577,26 @@ impl NoticeEntry {
         self
     }
 
-    /// Returns whether this notice is persistent (exempt from TTL auto-expiry).
     #[must_use]
     pub const fn is_persistent(&self) -> bool {
         self.duration.is_none() || self.pinned
     }
 
-    /// Returns whether this notice is currently in the [`NoticeLifecycle::Active`] phase.
     #[must_use]
     pub const fn is_active(&self) -> bool {
         matches!(self.lifecycle, NoticeLifecycle::Active)
     }
 
-    /// Returns whether this notice is currently playing its exit animation.
     #[must_use]
     pub const fn is_dismissing(&self) -> bool {
         matches!(self.lifecycle, NoticeLifecycle::Dismissing)
     }
 
-    /// Returns whether this notice carries a suppression key for "Don't show again".
     #[must_use]
     pub const fn is_suppressible(&self) -> bool {
         self.suppression_key.is_some()
     }
 
-    /// Returns the display title formatted with `(xN)` suffix when `repeat_count > 1`.
     #[must_use]
     pub fn display_title(&self) -> String {
         if self.repeat_count > 1 {
@@ -793,7 +619,6 @@ impl NoticeEntry {
     }
 }
 
-/// 在通知卡片展开/收起滚动偏移下驱动正文划词归约。
 fn reduce_notice_entry_selection(
     entry: &crate::notice::NoticeEntry,
     state: &mut crate::notice::NoticeWidgetState,
@@ -854,7 +679,6 @@ impl UiWidget for NoticeEntry {
         event: &WidgetInputEvent,
         _ctx: &WidgetReduceCtx,
     ) -> WidgetReduceOutcome {
-        // 退场动画期间放行底层指针与交互事件，不再作为指针屏障。
         if self.is_dismissing() {
             return WidgetReduceOutcome::ignored();
         }
@@ -901,9 +725,6 @@ impl UiWidget for NoticeEntry {
                     }
                     return WidgetReduceOutcome::absorbed();
                 }
-                // 非退场态整卡指针屏障：即使未命中 5 类子按钮，只要落在卡片矩形内
-                // （含正文划词区、卡片留白/边框及 CompactPill，无论 copyable 真假），
-                // 仍按需驱动正文划词归约并一律返回强吸收，阻止穿透至底层控件。
                 if self.copyable {
                     let _ = reduce_notice_entry_selection(self, state, &layout, event);
                 }
@@ -990,7 +811,6 @@ impl UiWidget for NoticeEntry {
             }
         }
 
-        // Shape all button labels outside the scrollable body clip region.
         for action_layout in &layout.actions {
             if let Some(action) = self.actions.get(action_layout.index)
                 && !action.label.is_empty()

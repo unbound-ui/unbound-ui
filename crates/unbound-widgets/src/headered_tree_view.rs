@@ -1,7 +1,3 @@
-//! 带标题树视图控件（`HeaderedTreeView`）。
-//!
-//! 对齐 Windows Community Toolkit 8.2 `HeaderedTreeView`：在树形层级列表顶部
-//! 呈现统一标题（`header`），下方按缩进层级展示可展开/折叠的树节点。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,34 +10,22 @@ use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框圆角半径。
 const CONTAINER_RADIUS: f32 = 6.0;
-/// 标题区高度。
 const HEADER_HEIGHT: f32 = 24.0;
-/// 节点行高。
 const NODE_ROW_HEIGHT: f32 = 24.0;
-/// 每级缩进宽度。
 const INDENT_WIDTH: f32 = 16.0;
-/// 标题字号。
 const HEADER_FONT_SIZE: f32 = 13.0;
-/// 节点字号。
 const NODE_FONT_SIZE: f32 = 13.0;
 
-/// 带标题树视图中的单个节点项。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeaderedTreeItem {
-    /// 节点显示文本。
     pub label: String,
-    /// 缩进层级（0 为根节点）。
     pub depth: usize,
-    /// 是否有子节点。
     pub has_children: bool,
-    /// 是否处于展开态。
     pub expanded: bool,
 }
 
 impl HeaderedTreeItem {
-    /// 创建树节点项。
     #[must_use]
     pub fn new(
         label: impl Into<String>,
@@ -58,25 +42,17 @@ impl HeaderedTreeItem {
     }
 }
 
-/// 带标题树视图控件的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeaderedTreeViewDesc {
-    /// 控件外框矩形。
     pub rect: Rect,
-    /// 顶部标题文本。
     pub header: String,
-    /// 可见树节点列表（已按展开状态扁平化）。
     pub items: Vec<HeaderedTreeItem>,
-    /// 是否绘制外框容器。
     pub chrome: bool,
-    /// 无障碍名称。
     pub label: String,
-    /// 绘制深度。
     pub z: f32,
 }
 
 impl HeaderedTreeViewDesc {
-    /// 创建带标题树视图描述符。
     #[must_use]
     pub fn new(rect: Rect, header: impl Into<String>, items: Vec<HeaderedTreeItem>) -> Self {
         Self {
@@ -89,14 +65,12 @@ impl HeaderedTreeViewDesc {
         }
     }
 
-    /// 设置是否绘制外框容器。
     #[must_use]
     pub const fn with_chrome(mut self, chrome: bool) -> Self {
         self.chrome = chrome;
         self
     }
 
-    /// 与 WinUI 3 WCT `HeaderedTreeView` 1:1 像素对齐的默认样例描述符。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(
@@ -111,12 +85,10 @@ impl HeaderedTreeViewDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射带标题树视图图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_headered_tree_view(
     node: u64,
@@ -126,7 +98,6 @@ pub fn emit_headered_tree_view(
     emit_headered_tree_view_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射带标题树视图图元，并通过外部字形塑形回调绘制标题与节点文本。
 #[must_use]
 pub fn emit_headered_tree_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

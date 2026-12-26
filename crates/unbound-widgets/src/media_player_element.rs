@@ -1,7 +1,3 @@
-//! 媒体播放器元素（`MediaPlayerElement`）。
-//!
-//! 对齐 WinUI 3 `MediaPlayerElement`：由上方视频 poster 预览区与底部固定进度（默认 30%）
-//! 播放控制条组成，并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yNode};
@@ -14,36 +10,23 @@ use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 内部控件与进度条圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const CONTROL_RADIUS: f32 = 4.0;
-/// 直角分隔线圆角半径（`0.0`）。
 const SHARP_RADIUS: f32 = 0.0;
-/// 底部播放控制条高度（逻辑像素）。
 const TRANSPORT_HEIGHT: f32 = 34.0;
-/// 播放按钮槽位尺寸（逻辑像素）。
 const PLAY_BUTTON_SIZE: f32 = 22.0;
-/// 进度轨道高度（逻辑像素）。
 const TRACK_HEIGHT: f32 = 4.0;
-/// 标题字号（逻辑像素）。
 const TITLE_FONT_SIZE: f32 = 13.0;
 
-/// 媒体播放器元素描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct MediaPlayerElementDesc {
-    /// 播放器外框矩形。
     pub rect: Rect,
-    /// 媒体标题或预览说明文本。
     pub title: String,
-    /// 当前播放进度比例（`0.0..=1.0`）。
     pub progress: f32,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl MediaPlayerElementDesc {
-    /// 创建媒体播放器元素描述符。
     #[must_use]
     pub fn new(rect: Rect, title: impl Into<String>) -> Self {
         Self {
@@ -54,33 +37,28 @@ impl MediaPlayerElementDesc {
         }
     }
 
-    /// 设置播放进度比例（自动钳制到 `0.0..=1.0`）。
     #[must_use]
     pub fn with_progress(mut self, progress: f32) -> Self {
         self.progress = progress.clamp(0.0, 1.0);
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（`"Media Preview"`，固定进度 `30%`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "Media Preview").with_progress(0.3)
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射媒体播放器元素图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_media_player_element(
     node: u64,
@@ -90,7 +68,6 @@ pub fn emit_media_player_element(
     emit_media_player_element_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射媒体播放器元素图元，并通过外部字形塑形回调绘制媒体标题文本。
 #[must_use]
 pub fn emit_media_player_element_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

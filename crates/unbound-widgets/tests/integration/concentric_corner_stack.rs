@@ -1,5 +1,3 @@
-//! 向内同心圆角容器几何栈与单次结算集成测试（#2346）。
-
 use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance};
 use unbound_math::{Rect, f16};
 use unbound_theme::{CornerContext, CornerPreset, CornerRadiusScale, CornerSettings, Token};
@@ -24,7 +22,6 @@ fn container_stack_is_orthogonal_to_clip_stack_and_balances_with_closure_and_gua
     let outer = Rect::new(10.0, 20.0, 200.0, 100.0);
     let clip_rect = Rect::new(0.0, 0.0, 120.0, 80.0);
 
-    // 交错 push/pop 裁剪栈与容器圆角栈，二者互不干扰
     let _clip = collector.push_clip(
         GpuClipNode::from_aabb(clip_rect.to_min_max_array()),
         clip_rect,
@@ -36,7 +33,6 @@ fn container_stack_is_orthogonal_to_clip_stack_and_balances_with_closure_and_gua
     collector.pop_clip();
     assert_eq!(collector.current_container_corner(), Some(scope));
 
-    // Closure 嵌套作用域对称入栈/出栈
     collector.with_container_corner(Rect::new(14.0, 24.0, 192.0, 92.0), [4.0; 4], |c| {
         let inner = c
             .current_container_corner()
@@ -45,7 +41,6 @@ fn container_stack_is_orthogonal_to_clip_stack_and_balances_with_closure_and_gua
     });
     assert_eq!(collector.current_container_corner(), Some(scope));
 
-    // RAII Guard 析构自动出栈
     {
         let guard = collector.container_corner_guard(Rect::new(20.0, 30.0, 80.0, 40.0), [6.0; 4]);
         let guarded = guard
@@ -55,7 +50,6 @@ fn container_stack_is_orthogonal_to_clip_stack_and_balances_with_closure_and_gua
     }
     assert_eq!(collector.current_container_corner(), Some(scope));
 
-    // reset 清空容器栈
     collector.reset(1);
     assert_eq!(collector.current_container_corner(), None);
 }
@@ -75,7 +69,6 @@ fn single_settlement_avoids_double_scaling_preserves_curvature_and_never_sets_ex
     let middle_item = Rect::new(3.0, 36.0, 194.0, 28.0);
 
     collector.with_container_corner(outer, [8.0; 4], |c| {
-        // 贴角首项：R_outer_scaled = 8 * 1.5 = 12.0，gap = (3, 3) => TL/TR = 9.0，BL/BR 回退 4 * 1.5 = 6.0
         let mut first_prim = primitive::surface(first_item, 4.0, Token::ACCENT, 10);
         c.apply_concentric_inner_to_primitive(&mut first_prim, [4.0; 4]);
         assert!(!first_prim.is_corner_exempt());
@@ -85,7 +78,6 @@ fn single_settlement_avoids_double_scaling_preserves_curvature_and_never_sets_ex
         );
         assert!((first_prim.corner_n() - corner_ctx.settings.effective_n()).abs() < 0.05);
 
-        // 非贴角中间项：四角全部回退至缩放后的 fallback [6.0; 4]
         let mut mid_prim = primitive::surface(middle_item, 4.0, Token::ACCENT, 11);
         c.apply_concentric_inner_to_primitive(&mut mid_prim, [4.0; 4]);
         assert!(!mid_prim.is_corner_exempt());
@@ -93,7 +85,6 @@ fn single_settlement_avoids_double_scaling_preserves_curvature_and_never_sets_ex
         assert!((mid_prim.corner_n() - corner_ctx.settings.effective_n()).abs() < 0.05);
     });
 
-    // Sharp / None 档位强制归零
     collector.set_corner_context(CornerContext::new(CornerSettings {
         preset: CornerPreset::Sharp,
         radius_scale: CornerRadiusScale::Standard,
@@ -168,7 +159,6 @@ fn combobox_popup_rows_follow_concentric_invariants_across_scales() {
         let out = emit_combobox_popup(&desc, &state, popup, None, &mut []);
         collector.push(0xCB01, out);
 
-        // 筛选出 3 个行底板图元（按 y 坐标排序：首、中、尾）
         let mut rows: Vec<_> = collector
             .primitives
             .iter()
@@ -225,7 +215,6 @@ fn input_dropdown_compact_and_comfortable_avoid_degeneration_across_scales() {
     ];
 
     let density_cases = [
-        // (density, standard TL/TR, generous TL/TR, standard fallback, generous fallback)
         (InputDropdownDensity::Compact, 5.0, 9.0, 4.0, 6.0),
         (InputDropdownDensity::Comfortable, 3.0, 7.0, 4.0, 6.0),
     ];
@@ -322,9 +311,7 @@ fn autocomplete_live_overlay_uses_single_settled_concentric_corners() {
     assert_eq!(rows.len(), 3);
     assert!(!rows[0].is_corner_exempt());
     assert!((rows[0].corner_n() - corner_ctx.settings.effective_n()).abs() < 0.05);
-    // 非贴角中间项应回退到缩放后的 fallback = 4.0 * 1.5 = 6.0
     assert_eq!(f16::unpack_radii(rows[1].corner_radii), [6.0; 4]);
-    // 首项顶角应大于回退值或等于 `12.0 - max(gap_h, gap_v)`
     let top_r = f16::unpack_radii(rows[0].corner_radii);
     assert_eq!(top_r[0], top_r[1]);
     assert!(top_r[0] > 6.0 && top_r[0] <= 12.0);
@@ -343,7 +330,6 @@ fn menu_context_menu_and_select_follow_concentric_invariants() {
     ];
     let state = MenuState::new();
 
-    // 1. ContextMenu (panel_padding=4.0, item pill inset_y=2.0 => gap=(4.0, 6.0))
     let mut ctx_desc = MenuDesc::context_menu(Rect::new(40.0, 40.0, 220.0, 0.0), items.clone());
     ctx_desc.rect.size.y = ctx_desc.content_height();
 
@@ -395,7 +381,6 @@ fn menu_context_menu_and_select_follow_concentric_invariants() {
         assert!((pills[0].corner_n() - corner_ctx.settings.effective_n()).abs() < 0.05);
     }
 
-    // 2. SelectDesc::menu (委托 MenuDesc::new, panel_padding=0.0 => gap=(4.0, 2.0))
     let select_desc = SelectDesc::new(
         Rect::new(20.0, 20.0, 200.0, 32.0),
         vec!["One".into(), "Two".into(), "Three".into()],
@@ -426,7 +411,6 @@ fn menu_context_menu_and_select_follow_concentric_invariants() {
         .collect();
     pills.sort_by(|a, b| a.local_pos[1].total_cmp(&b.local_pos[1]));
     assert_eq!(pills.len(), 3, "expected 3 select menu item pills");
-    // R_outer = 12.0, gap = (4.0, 2.0) => max(gap) = 4.0 => 8.0, fallback = 6.0
     assert_eq!(
         f16::unpack_radii(pills[0].corner_radii),
         [8.0, 8.0, 6.0, 6.0]
@@ -492,7 +476,6 @@ fn all_five_migrated_controls_satisfy_concentric_invariants_across_all_scales() 
             }
         };
 
-        // 1. ComboBox (gap = (4.0, 4.0))
         {
             let desc = ComboboxDesc::new(
                 Rect::new(20.0, 20.0, 200.0, 32.0),
@@ -529,7 +512,6 @@ fn all_five_migrated_controls_satisfy_concentric_invariants_across_all_scales() 
             }
         }
 
-        // 2. InputDropdown (Compact)
         {
             let desc = InputDropdownDesc::new(Rect::new(40.0, 40.0, 260.0, 32.0), viewport)
                 .with_density(InputDropdownDensity::Compact)
@@ -557,7 +539,6 @@ fn all_five_migrated_controls_satisfy_concentric_invariants_across_all_scales() 
             assert_eq!(f16::unpack_radii(rows[1].corner_radii), [expected_fb; 4]);
         }
 
-        // 2b. Autocomplete (delegates to InputDropdown)
         {
             let desc = AutoCompleteDesc::new(Rect::new(20.0, 20.0, 220.0, 32.0), "a", 3)
                 .with_suggestions(vec!["alpha".into(), "beta".into(), "gamma".into()], true);
@@ -585,7 +566,6 @@ fn all_five_migrated_controls_satisfy_concentric_invariants_across_all_scales() 
             assert_eq!(f16::unpack_radii(rows[1].corner_radii), [expected_fb; 4]);
         }
 
-        // 3. Menu (ContextMenu)
         {
             let mut desc = MenuDesc::context_menu(
                 Rect::new(40.0, 40.0, 220.0, 0.0),
@@ -619,7 +599,6 @@ fn all_five_migrated_controls_satisfy_concentric_invariants_across_all_scales() 
             assert_eq!(f16::unpack_radii(pills[1].corner_radii), [expected_fb; 4]);
         }
 
-        // 4. Select (delegates to Menu)
         {
             let select_desc = SelectDesc::new(
                 Rect::new(20.0, 20.0, 200.0, 32.0),
@@ -651,7 +630,6 @@ fn all_five_migrated_controls_satisfy_concentric_invariants_across_all_scales() 
             assert_eq!(f16::unpack_radii(pills[1].corner_radii), [expected_fb; 4]);
         }
 
-        // 5. Segmented (inset = 2.0, frame = 4.0)
         {
             let desc = SegmentedDesc::new(
                 Rect::new(0.0, 0.0, 300.0, 32.0),
@@ -702,7 +680,6 @@ fn all_five_migrated_controls_satisfy_concentric_invariants_across_all_scales() 
                     [seg_fb, expected_edge, expected_edge, seg_fb],
                     "segmented last slot radii mismatch for {preset:?}/{scale:?}"
                 );
-                // 验证外扩描边严格在已结算内层圆角上叠加 expand（消除 Generous 4.0 vs 5.0 与 Compact 2.5 vs 2.0 偏差）。
                 let expand = (first_outline.size[0] - first.size[0]) * 0.5;
                 let expected_outline = |inner: [f32; 4]| inner.map(|r| r + expand);
                 assert_eq!(

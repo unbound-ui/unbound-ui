@@ -1,11 +1,3 @@
-//! 锚定气泡框与下拉容器。
-//!
-//! 气泡框由表面（surface）与 [`OverlayEntry`] 组成：几何位置由
-//! [`place_adaptive_popup`] 计算，确保不会超出窗口并在矮视口下自适应收缩；条目则交由
-//! [`OverlayStack`] 负责关闭、排序并随触发器一同清理。
-//!
-//! 内容由调用方输出；本模块负责绘制容器、边框、阴影及（可选的）背景模糊请求。
-//!
 
 use unbound_gpu::data::{GpuClipNode, GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{HitLayer, HitRegion};
@@ -17,37 +9,22 @@ use crate::primitive::instance;
 use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceOverride, SurfaceStyle};
 use crate::{ControlState, SceneCollector, WidgetDesc, WidgetOutput};
 
-/// 气泡框阴影模糊半径。对齐 WinUI 3 `FlyoutElevation`（24px 解析阴影）。
 pub const POPOVER_SHADOW: f32 = OverlayElevationTier::Flyout.shadow_radius();
-/// 气泡框默认圆角半径。对齐 WinUI `OverlayCornerRadius = 8`（FlyoutPresenter 的 CornerRadius）。
 pub const POPOVER_RADIUS: f32 = 8.0;
-/// 气泡框外描边厚度。对齐 WinUI 3 `SurfaceStroke`（1px 微描边）。
 pub const POPOVER_BORDER_WIDTH: f32 = 1.0;
-/// 箭头尖端深度与底边半宽。
 const ARROW_SIZE: f32 = 8.0;
-/// 箭头描边宽度。对齐 SurfaceStroke 的 1px 微描边。
 const ARROW_STROKE: f32 = 1.0;
 
-/// 锚定到触发器的气泡框描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PopoverDesc {
-    /// 触发器矩形。
     pub anchor: Rect,
-    /// 气泡框必须保持在内的视口矩形。
     pub viewport: Rect,
-    /// 气泡框的首选尺寸。
     pub size: Vec2,
-    /// 首选放置方向。
     pub placement: Placement,
-    /// 圆角半径。
     pub radius: f32,
-    /// 绘制顺序键。
     pub z: u16,
-    /// 气泡框背后的背景模糊半径；`0.0` 表示禁用该 Pass。
     pub backdrop_blur: f32,
-    /// 是否绘制指向锚点的箭头。
     pub show_arrow: bool,
-    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
     pub surface_override: Option<SurfaceOverride>,
 }
 
@@ -59,7 +36,6 @@ impl PopoverDesc {
             viewport,
             size,
             placement: Placement::BottomStart,
-            // 对齐 WinUI `OverlayCornerRadius = 8`（FlyoutPresenter 的 CornerRadius）。
             radius: 8.0,
             z: 900,
             backdrop_blur: crate::overlay::AcrylicPreset::Transient.default_blur(),
@@ -68,14 +44,12 @@ impl PopoverDesc {
         }
     }
 
-    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
     #[must_use]
     pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
         self.surface_override = Some(surface_override);
         self
     }
 
-    /// 已放置的弹窗信息，包含选定方向与箭头尖端（经 [`crate::overlay::place_adaptive_popup`] 自适应安全区定位）。
     #[must_use]
     pub fn placed(&self) -> PlacedPopup {
         let min_size = Vec2::new(self.size.x.min(120.0), self.size.y.min(64.0));
@@ -89,21 +63,16 @@ impl PopoverDesc {
         )
     }
 
-    /// 已放置的气泡框矩形。
     #[must_use]
     pub fn rect(&self) -> Rect {
         self.placed().rect
     }
 }
 
-/// 绑定了节点标识的气泡框描述符。
 #[derive(Clone, Debug)]
 pub struct PopoverWidget {
-    /// 气泡框自身的节点 ID。
     pub node: u64,
-    /// 触发器的节点 ID。
     pub anchor_node: u64,
-    /// 气泡框描述符。
     pub desc: PopoverDesc,
 }
 
@@ -121,18 +90,13 @@ impl WidgetDesc for PopoverWidget {
     }
 }
 
-/// 单个气泡框的输出结果。
 #[derive(Clone, Debug)]
 pub struct PopoverOutput {
-    /// 绘制的容器及其命中区域。
     pub output: WidgetOutput,
-    /// 调用方需推入栈的浮层条目。
     pub entry: OverlayEntry,
-    /// 当 `backdrop_blur > 0` 时的模糊请求。
     pub backdrop: Option<crate::overlay::BackdropRequest>,
 }
 
-/// 输出气泡框容器。
 #[must_use]
 pub fn emit_popover(
     node: u64,
@@ -199,15 +163,10 @@ pub fn emit_popover(
             )),
             rect,
         ),
-        // 背板模糊请求现由 `output.surfaces` 中的 `SurfaceChrome(SurfaceRole::Overlay)` 随运行时 `SurfaceContext` 统一产出。
         backdrop: None,
     }
 }
 
-/// 在同一作用域内输出气泡框及其子元素。
-///
-/// 先绘制容器，再在气泡框裁剪区域内收集子元素并提升至 [`HitLayer::TransientPopup`]，
-/// 使其在命中测试中优先于 Portal 下方的界面。
 pub fn emit_popover_scope<I>(
     collector: &mut SceneCollector,
     node: u64,
@@ -238,7 +197,6 @@ where
     output
 }
 
-/// 构成指向锚点箭头的两条二次曲线描边。
 fn arrow_edges(
     placement: Placement,
     tip: Vec2,
@@ -246,7 +204,6 @@ fn arrow_edges(
     primitives: &mut Vec<GpuPrimitiveInstance>,
     payloads: &mut Vec<GpuPayload>,
 ) {
-    // 从弹窗边缘指向弹窗内部的方向。
     let inward = match placement {
         Placement::BottomStart | Placement::BottomEnd | Placement::Bottom => Vec2::new(0.0, 1.0),
         Placement::TopStart | Placement::TopEnd | Placement::Top => Vec2::new(0.0, -1.0),
@@ -267,7 +224,6 @@ fn arrow_edges(
     }
 }
 
-/// 打包到紧凑局部包围盒中的单条二次曲线描边。
 fn curve_stroke(
     points: [Vec2; 3],
     width: f32,
@@ -339,7 +295,6 @@ mod tests {
 
         let mut collector = SceneCollector::new(0);
         collector.push(1, output.output);
-        // 亚克力浮层底板（顶部 1px 浮雕高光线已在 #2277 移除）。
         assert_eq!(collector.primitives.len(), 1);
         assert_eq!(collector.backdrops.len(), 1);
     }

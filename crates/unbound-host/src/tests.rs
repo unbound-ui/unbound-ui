@@ -1,10 +1,3 @@
-//! 由进程内 guest 虚表驱动的 host 测试。
-//!
-//! 模拟 guest 是真实的 `GuestPluginVTable`：相同的函数指针签名、
-//! 相同的所有权规则。这意味着状态移交路径的演练方式与真实 `cdylib`
-//! 完全一致，无需在测试内部触发编译器往返构建。
-//!
-
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -26,12 +19,8 @@ static IMPORTED: AtomicU32 = AtomicU32::new(0);
 static ON_LOAD: AtomicU32 = AtomicU32::new(0);
 static ON_UNLOAD: AtomicU32 = AtomicU32::new(0);
 
-/// 计数器为进程全局，而 `cargo test` 在多线程中并行运行同一二进制内的测试：
-/// 若无此锁，一个测试的 `reset_counters` 会在另一个测试重置与断言之间
-/// 清空其计数器。
 static COUNTER_LOCK: Mutex<()> = Mutex::new(());
 
-/// 获取计数器锁并重置计数器。
 fn reset_counters() -> MutexGuard<'static, ()> {
     let guard = COUNTER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     INITIALIZED.store(0, Ordering::SeqCst);
@@ -45,7 +34,6 @@ fn reset_counters() -> MutexGuard<'static, ()> {
     guard
 }
 
-/// guest 业务状态。
 struct TestState {
     count: i64,
     label: String,
@@ -89,18 +77,11 @@ unsafe extern "C" fn guest_export(state: GuestState, out: *mut ByteBuffer) {
     let mut bytes = Vec::with_capacity(16);
     bytes.extend_from_slice(&state.count.to_le_bytes());
     bytes.extend_from_slice(state.label.as_bytes());
-    // host 会询问两次：首次探测大小（不写回数据），
-    // 第二次填充缓冲区。只有第二次才是实际产出状态的导出，
-    // 因此仅对第二次计数。
     if write_bytes(out, &bytes) {
         EXPORTED.fetch_add(1, Ordering::SeqCst);
     }
 }
 
-/// 以真实 guest 的方式将 `bytes` 写入 host 缓冲区。
-///
-/// 返回是否成功写入字节；`false` 表示缓冲区过小，仅报告了所需长度。
-///
 fn write_bytes(out: &mut ByteBuffer, bytes: &[u8]) -> bool {
     let needed = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
     if out.capacity < needed || out.ptr.is_null() {
@@ -118,8 +99,6 @@ fn write_bytes(out: &mut ByteBuffer, bytes: &[u8]) -> bool {
 unsafe extern "C" fn guest_import(ptr: *const u8, len: usize) -> GuestState {
     IMPORTED.fetch_add(1, Ordering::SeqCst);
     let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
-    // 格式错误的缓冲区绝不能 panic：跨 `extern "C"` 函数栈展开会直接中止进程。
-    //
     let Some((count_bytes, label_bytes)) = bytes.split_at_checked(8) else {
         return core::ptr::null_mut();
     };
@@ -245,7 +224,6 @@ fn a_reload_with_the_same_schema_adopts_the_pointer() {
     assert_eq!(DROPPED.load(Ordering::SeqCst), 0, "state was handed over");
     assert_eq!(host.loads(), 2);
 
-    // 被接管的状态仍保留着计数器。
     host.build().unwrap();
     assert_eq!(host.arena().nodes()[1].text, "clicks: 1");
 }
@@ -382,7 +360,6 @@ unsafe extern "C" fn guest_build_oversized_text(_state: GuestState, ctx: *mut Ho
     let root = unsafe { ctx.push(RawNodeId::ROOT, &root_desc) };
     let sample = b"ok";
     unsafe { ctx.text(root, sample.as_ptr(), sample.len()) };
-    // 传入远超上限的长度（`usize::MAX`）必须被安全忽略，不覆盖既有文本且不触发 UB。
     unsafe { ctx.text(root, sample.as_ptr(), usize::MAX) };
     ctx.done(root);
 }
@@ -442,7 +419,6 @@ fn reload_zero_copy_invokes_old_on_unload_and_recovers_from_null_state() {
     assert!(matches!(host.build(), Err(HostError::NoGuest)));
     assert!(matches!(host.snapshot(), Err(HostError::NoGuest)));
 
-    // 同 schema 热重载在旧状态为空时必须回退至 `fresh.init_state` 并卸载旧 guest。
     let handoff = host.reload_vtable(vtable(42)).unwrap();
     assert_eq!(handoff, StateHandoff::ZeroCopy);
     assert_eq!(ON_UNLOAD.load(Ordering::SeqCst), 1);
@@ -459,7 +435,6 @@ fn system_allocator_realloc_rejects_invalid_new_size_and_alignment() {
     unsafe {
         let ptr = (alloc.alloc)(32, 8);
         assert!(!ptr.is_null());
-        // 非法对齐（非 2 的幂）与溢出 `isize::MAX` 的 `new_size` 必须安全返回 null。
         assert!((alloc.realloc)(ptr, 32, 3, 64).is_null());
         assert!((alloc.realloc)(ptr, 32, 8, usize::MAX).is_null());
         (alloc.dealloc)(ptr, 32, 8);

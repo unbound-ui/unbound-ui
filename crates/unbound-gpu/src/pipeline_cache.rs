@@ -1,18 +1,3 @@
-//! 磁盘持久化 `VkPipelineCache` 编解码、五元组失效键与原子落盘实现。
-//!
-//! 为避免冷启动阶段重复触发驱动级 SPIR-V 到硬件指令集编译，本模块将
-//! `VkPipelineCache` 二进制载荷以带完整性校验的轻量封装格式持久化至本地缓存目录。
-//!
-//! 缓存失效键覆盖全部五个正交维度：
-//! 1. `vendor_id`（物理设备厂商 ID）
-//! 2. `device_id`（物理设备型号 ID）
-//! 3. `driver_version`（驱动版本号）
-//! 4. `pipeline_cache_uuid`（Vulkan 16 字节管线缓存 UUID）
-//! 5. `spirv_sha256`（编译期全部内嵌 SPIR-V 模块的 SHA-256 聚合指纹）
-//!
-//! 任何维度变化、文件截断或载荷校验和不匹配都会被静默丢弃并重建空缓存，
-//! 绝不向驱动喂入损坏数据，也不阻塞启动路径。
-
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use std::fs;
@@ -23,36 +8,23 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use ash::vk;
 
-/// 磁盘管线缓存文件魔数（8 字节 ASCII）。
 const CACHE_MAGIC: [u8; 8] = *b"UBUIPCA1";
-/// 当前磁盘缓存头部封装格式版本。
 const CACHE_FORMAT_VERSION: u32 = 1;
-/// 固定头部字节长度：magic(8) + version(4) + vendor(4) + device(4) + driver(4)
-/// + uuid(16) + spirv_sha256(32) + payload_len(8) + payload_sha256(32) = 112。
 pub const CACHE_HEADER_BYTES: usize = 8 + 4 + 4 + 4 + 4 + 16 + 32 + 8 + 32;
-/// 磁盘缓存文件允许的最大载荷上限（64 MiB），防止异常文件撑爆宿主内存。
 const MAX_CACHE_PAYLOAD_BYTES: usize = 64 << 20;
 
-/// 原子写盘临时文件单调计数器，避免同进程多线程并发落盘文件名冲突。
 static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// `VkPipelineCache` 磁盘持久化五元组失效键。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PipelineCacheKey {
-    /// 物理设备厂商 ID（`VkPhysicalDeviceProperties::vendorID`）。
     pub vendor_id: u32,
-    /// 物理设备型号 ID（`VkPhysicalDeviceProperties::deviceID`）。
     pub device_id: u32,
-    /// 驱动版本号（`VkPhysicalDeviceProperties::driverVersion`）。
     pub driver_version: u32,
-    /// 驱动管线缓存 UUID（`VkPhysicalDeviceProperties::pipelineCacheUUID`）。
     pub pipeline_cache_uuid: [u8; vk::UUID_SIZE],
-    /// 编译期全部内嵌 SPIR-V 着色器字节流的聚合 SHA-256 指纹。
     pub spirv_sha256: [u8; 32],
 }
 
 impl PipelineCacheKey {
-    /// 从 Vulkan 物理设备属性与着色器指纹构造五元组失效键。
     #[must_use]
     pub const fn from_properties(
         properties: &vk::PhysicalDeviceProperties,
@@ -68,25 +40,19 @@ impl PipelineCacheKey {
     }
 }
 
-/// 磁盘管线缓存读取结果。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CacheLoadOutcome {
-    /// 缓存文件存在、五元组匹配且载荷 SHA-256 完整，返回可直接传入驱动的原始字节。
     Hit(Vec<u8>),
-    /// 缓存文件尚不存在（首次冷启动）。
     Miss,
-    /// 缓存文件损坏、截断、版本不符或五元组任一维度失效，已静默丢弃以待重建。
     Invalidated,
 }
 
 impl CacheLoadOutcome {
-    /// 是否成功命中有效缓存。
     #[must_use]
     pub const fn is_hit(&self) -> bool {
         matches!(self, Self::Hit(_))
     }
 
-    /// 取出命中时的载荷字节切片，未命中返回空切片。
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         match self {
@@ -98,21 +64,11 @@ impl CacheLoadOutcome {
 
 include!(concat!(env!("OUT_DIR"), "/spirv_fingerprint.rs"));
 
-/// 返回编译期全部内嵌 SPIR-V 模块的聚合 SHA-256 指纹。
-///
-/// 由 `build.rs` 在构建期按固定顺序哈希每个着色器的名称长度、名称、SPIR-V 字节长度与字节内容，
-/// 覆盖 `shader::all()` 中的全部内嵌着色器。
 #[must_use]
 pub const fn spirv_fingerprint() -> [u8; 32] {
     SPIRV_SHA256
 }
 
-/// 解析框架中立的默认磁盘 `VkPipelineCache` 路径（命名空间仅限 `unbound-ui`）。
-///
-/// - Windows：`%LOCALAPPDATA%\unbound-ui\pipeline_cache.bin`
-/// - macOS：`$HOME/Library/Caches/unbound-ui/pipeline_cache.bin`
-/// - Linux / Unix：`$XDG_CACHE_HOME/unbound-ui/pipeline_cache.bin`（回退 `$HOME/.cache/unbound-ui/pipeline_cache.bin`）
-/// - 若环境变量均不可用，回退至系统临时目录下的 `unbound-ui/pipeline_cache.bin`。
 #[must_use]
 pub fn default_pipeline_cache_path() -> Option<PathBuf> {
     let base = default_local_cache_dir()?;
@@ -146,7 +102,6 @@ fn default_local_cache_dir() -> Option<PathBuf> {
     }
 }
 
-/// 将五元组失效键与驱动管线缓存载荷编码为带完整性校验的磁盘字节流。
 #[must_use]
 pub fn encode_cache_file(key: &PipelineCacheKey, payload: &[u8]) -> Vec<u8> {
     let payload_sha256 = sha256(payload);
@@ -164,10 +119,6 @@ pub fn encode_cache_file(key: &PipelineCacheKey, payload: &[u8]) -> Vec<u8> {
     out
 }
 
-/// 解码并校验磁盘管线缓存字节流。
-///
-/// 若魔数、格式版本、五元组任一字段、载荷长度或载荷 SHA-256 不一致，
-/// 均返回 [`CacheLoadOutcome::Invalidated`]。
 #[must_use]
 pub fn decode_cache_file(raw: &[u8], expected: &PipelineCacheKey) -> CacheLoadOutcome {
     if raw.len() < CACHE_HEADER_BYTES {
@@ -215,10 +166,6 @@ pub fn decode_cache_file(raw: &[u8], expected: &PipelineCacheKey) -> CacheLoadOu
     CacheLoadOutcome::Hit(payload.to_vec())
 }
 
-/// 从磁盘加载并校验 `VkPipelineCache` 数据。
-///
-/// - 文件不存在返回 [`CacheLoadOutcome::Miss`]；
-/// - 文件不可读、损坏或五元组失配返回 [`CacheLoadOutcome::Invalidated`]（静默丢弃不报错）。
 #[must_use]
 pub fn load_pipeline_cache_blob(path: &Path, expected: &PipelineCacheKey) -> CacheLoadOutcome {
     let raw = match fs::read(path) {
@@ -229,12 +176,6 @@ pub fn load_pipeline_cache_blob(path: &Path, expected: &PipelineCacheKey) -> Cac
     decode_cache_file(&raw, expected)
 }
 
-/// 以「同目录临时文件 + 刷盘 + 原子重命名」方式持久化 `VkPipelineCache` 数据。
-///
-/// 载荷为空时直接跳过写盘并返回 `Ok(false)`；写入成功返回 `Ok(true)`。
-///
-/// # Errors
-/// 当创建目录、写入临时文件或重命名失败时返回底层 [`io::Error`]。
 pub fn save_pipeline_cache_blob(
     path: &Path,
     key: &PipelineCacheKey,
@@ -270,7 +211,6 @@ pub fn save_pipeline_cache_blob(
     }
 
     if let Err(rename_err) = fs::rename(&tmp_path, path) {
-        // Windows 上目标文件已存在时 `rename` 可能返回拒绝访问或已存在错误，尝试先删再移。
         #[cfg(windows)]
         {
             let _ = fs::remove_file(path);
@@ -285,13 +225,6 @@ pub fn save_pipeline_cache_blob(
     Ok(true)
 }
 
-/// 安全移除磁盘 `VkPipelineCache` 文件。
-///
-/// - 文件存在且删除成功时返回 `Ok(true)`；
-/// - 文件原本不存在（[`io::ErrorKind::NotFound`]）时视为幂等成功并返回 `Ok(false)`。
-///
-/// # Errors
-/// 当文件存在但因权限或占用等原因删除失败时返回底层 [`io::Error`]。
 pub fn remove_pipeline_cache_file(path: &Path) -> io::Result<bool> {
     match fs::remove_file(path) {
         Ok(()) => Ok(true),
@@ -300,9 +233,6 @@ pub fn remove_pipeline_cache_file(path: &Path) -> io::Result<bool> {
     }
 }
 
-/// 探测磁盘 `VkPipelineCache` 普通文件的字节体积。
-///
-/// 若路径不存在、非普通文件或无读取元数据权限则返回 `None`。
 #[must_use]
 pub fn pipeline_cache_file_size(path: &Path) -> Option<u64> {
     fs::metadata(path)
@@ -310,13 +240,6 @@ pub fn pipeline_cache_file_size(path: &Path) -> Option<u64> {
         .and_then(|meta| meta.is_file().then_some(meta.len()))
 }
 
-/// 在写盘互斥锁保护下原子置位 `skip_flush` 并安全移除磁盘管线缓存文件。
-///
-/// 先持锁置位跳过退出回写标志，再删除磁盘文件，确保与并发 `flush_pipeline_cache`
-/// 或退出销毁路径之间零竞态。
-///
-/// # Errors
-/// 当目标缓存文件存在但删除失败时返回底层 [`io::Error`]。
 pub fn invalidate_pipeline_cache_with_guard(
     save_lock: &Mutex<()>,
     skip_flush: &AtomicBool,
@@ -330,12 +253,6 @@ pub fn invalidate_pipeline_cache_with_guard(
     }
 }
 
-/// 在写盘互斥锁保护下检查 `skip_flush` 并按需原子落盘管线缓存载荷。
-///
-/// 若 `skip_flush` 已置位，则严格跳过写盘并返回 `Ok(false)`，绝不将内存旧缓存重新写回磁盘。
-///
-/// # Errors
-/// 当未置位跳过标志且底层目录创建/写入/原子重命名失败时返回 [`io::Error`]。
 pub fn flush_pipeline_cache_blob_with_guard(
     save_lock: &Mutex<()>,
     skip_flush: &AtomicBool,
@@ -350,7 +267,6 @@ pub fn flush_pipeline_cache_blob_with_guard(
     save_pipeline_cache_blob(path, key, payload)
 }
 
-/// 纯 Rust 无外部依赖的 FIPS 180-4 SHA-256 实现。
 #[derive(Clone, Debug)]
 struct Sha256 {
     state: [u32; 8],
@@ -551,7 +467,6 @@ impl Sha256 {
     }
 }
 
-/// 计算字节切片的 SHA-256 摘要。
 #[must_use]
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();
@@ -687,7 +602,6 @@ mod tests {
         let payload = b"0123456789abcdef-vulkan-cache-payload";
         let encoded = encode_cache_file(&key, payload);
 
-        // 截断头部与截断载荷。
         assert_eq!(
             decode_cache_file(&encoded[..CACHE_HEADER_BYTES - 1], &key),
             CacheLoadOutcome::Invalidated
@@ -697,7 +611,6 @@ mod tests {
             CacheLoadOutcome::Invalidated
         );
 
-        // 篡改魔数。
         let mut bad_magic = encoded.clone();
         bad_magic[0] ^= 0xFF;
         assert_eq!(
@@ -705,7 +618,6 @@ mod tests {
             CacheLoadOutcome::Invalidated
         );
 
-        // 篡改载荷单字节，SHA-256 校验应立即拦截。
         let mut bad_payload = encoded;
         let last = bad_payload.len() - 1;
         bad_payload[last] ^= 0x80;
@@ -730,14 +642,12 @@ mod tests {
             CacheLoadOutcome::Miss
         );
 
-        // 空载荷不写盘。
         assert!(!save_pipeline_cache_blob(&path, &key, &[]).expect("empty save"));
         assert_eq!(
             load_pipeline_cache_blob(&path, &key),
             CacheLoadOutcome::Miss
         );
 
-        // 首次原子落盘与二次覆盖写盘。
         let blob1 = b"first-generation-pipeline-cache-data";
         assert!(save_pipeline_cache_blob(&path, &key, blob1).expect("save blob1"));
         assert_eq!(
@@ -752,7 +662,6 @@ mod tests {
             CacheLoadOutcome::Hit(blob2.to_vec())
         );
 
-        // 损坏磁盘文件后静默判定失效。
         fs::write(&path, b"corrupted-garbage").expect("corrupt file");
         assert_eq!(
             load_pipeline_cache_blob(&path, &key),
@@ -802,7 +711,6 @@ mod tests {
         let save_lock = Mutex::new(());
         let skip_flush = AtomicBool::new(false);
 
-        // 未置位时正常落盘回写。
         let initial_blob = b"initial-pipeline-cache-generation";
         assert!(
             flush_pipeline_cache_blob_with_guard(
@@ -819,7 +727,6 @@ mod tests {
             CacheLoadOutcome::Hit(initial_blob.to_vec())
         );
 
-        // 作废后置位跳过回写标志并移除磁盘文件。
         assert!(
             invalidate_pipeline_cache_with_guard(&save_lock, &skip_flush, Some(&path))
                 .expect("invalidate existing")
@@ -831,7 +738,6 @@ mod tests {
             CacheLoadOutcome::Miss
         );
 
-        // 置位后再次触发 flush 必须严格跳过写盘，磁盘文件不得复活。
         let stale_blob = b"stale-in-memory-pipeline-cache-data";
         assert!(
             !flush_pipeline_cache_blob_with_guard(&save_lock, &skip_flush, &path, &key, stale_blob)
@@ -843,7 +749,6 @@ mod tests {
             CacheLoadOutcome::Miss
         );
 
-        // 重复作废保持幂等。
         assert!(
             !invalidate_pipeline_cache_with_guard(&save_lock, &skip_flush, Some(&path))
                 .expect("invalidate again")

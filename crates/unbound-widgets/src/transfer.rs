@@ -1,4 +1,3 @@
-//! 双栏穿梭框（Transfer），支持中文/拼音过滤与源/目标列表间的批量移动。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -15,28 +14,20 @@ use crate::text_input::{
 };
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// [`TransferDesc`] 中的单个条目。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransferItem {
-    /// 稳定条目标识键。
     pub key: u64,
-    /// 显示标签。
     pub label: String,
-    /// 该条目当前是否位于目标（右侧）列表。
     pub in_target: bool,
-    /// 该条目是否已勾选待批量移动。
     pub checked: bool,
 }
 
-/// [`TransferDesc`] 的交互状态。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TransferState {
-    /// 跨越两侧列表的所有条目。
     pub items: Vec<TransferItem>,
 }
 
 impl TransferState {
-    /// 将所有已勾选项移动到 `to_target`（`true` = 右侧，`false` = 左侧）并取消勾选。
     pub fn move_checked(&mut self, to_target: bool) -> usize {
         let mut moved = 0;
         for item in &mut self.items {
@@ -49,7 +40,6 @@ impl TransferState {
         moved
     }
 
-    /// 使用 [`SearchMatcher`] 按指定查询串过滤左侧或右侧列表条目，返回匹配条目与高亮结果。
     #[must_use]
     pub fn filter_pane_items<'a>(
         &'a self,
@@ -75,47 +65,34 @@ impl TransferState {
     }
 }
 
-/// “移动到目标（`>`）”按钮的确定性子节点键。
 #[must_use]
 pub const fn move_right_node(base: u64) -> u64 {
     base ^ 0x5452_4652_0001
 }
 
-/// “移动到源（`<`）”按钮的确定性子节点键。
 #[must_use]
 pub const fn move_left_node(base: u64) -> u64 {
     base ^ 0x5452_4652_0002
 }
 
-/// 单个 [`TransferItem`] 的确定性子节点键。
 #[must_use]
 pub const fn transfer_item_node(base: u64, item_key: u64) -> u64 {
     base ^ (item_key.wrapping_mul(0x9E37_79B9_7F4A_7C15))
 }
 
-/// 双列表 [`Transfer`] 穿梭框的描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TransferDesc {
-    /// 边界矩形。
     pub rect: Rect,
-    /// 左侧列表条目数。
     pub source_count: usize,
-    /// 右侧列表条目数。
     pub target_count: usize,
-    /// 两侧面板的全部条目。
     pub items: Vec<TransferItem>,
-    /// 左侧搜索过滤编辑器（支持 IME 与光标选区）。
     pub left_query: TextEditState,
-    /// 右侧搜索过滤编辑器（支持 IME 与光标选区）。
     pub right_query: TextEditState,
-    /// 无障碍标签。
     pub label: String,
-    /// 基础 z-index。
     pub z: u16,
 }
 
 impl TransferDesc {
-    /// 创建穿梭框描述符。
     #[must_use]
     pub fn new(rect: Rect, source_count: usize, target_count: usize) -> Self {
         Self {
@@ -130,7 +107,6 @@ impl TransferDesc {
         }
     }
 
-    /// 为穿梭框描述符附加条目列表。
     #[must_use]
     pub fn with_items(mut self, items: Vec<TransferItem>) -> Self {
         self.source_count = items.iter().filter(|i| !i.in_target).count();
@@ -139,7 +115,6 @@ impl TransferDesc {
         self
     }
 
-    /// 附加左右搜索过滤词。
     #[must_use]
     pub fn with_queries(mut self, left: impl Into<String>, right: impl Into<String>) -> Self {
         self.left_query = TextEditState::with_text(left);
@@ -147,29 +122,24 @@ impl TransferDesc {
         self
     }
 
-    /// 返回左侧搜索过滤词文本。
     #[must_use]
     pub fn left_query_text(&self) -> &str {
         self.left_query.text()
     }
 
-    /// 返回右侧搜索过滤词文本。
     #[must_use]
     pub fn right_query_text(&self) -> &str {
         self.right_query.text()
     }
 
-    /// 归约左侧过滤框文本/IME 输入事件。
     pub fn reduce_left_query(&mut self, event: TextInputEvent) -> TextInputOutcome {
         reduce_text_input(&TextInputDesc::new(Rect::ZERO), &mut self.left_query, &event)
     }
 
-    /// 归约右侧过滤框文本/IME 输入事件。
     pub fn reduce_right_query(&mut self, event: TextInputEvent) -> TextInputOutcome {
         reduce_text_input(&TextInputDesc::new(Rect::ZERO), &mut self.right_query, &event)
     }
 
-    /// 使用 [`SearchMatcher`] 按当前左右查询词过滤指定栏条目。
     #[must_use]
     pub fn filtered_pane_items(&self, in_target: bool) -> Vec<(&TransferItem, Option<SearchOutcome>)> {
         let query = if in_target {
@@ -193,7 +163,6 @@ impl TransferDesc {
             .collect()
     }
 
-    /// `>`（右移）与 `<`（左移）按钮的矩形。
     #[must_use]
     pub fn action_button_rects(&self) -> (Rect, Rect) {
         let pad = 6.0;
@@ -202,14 +171,12 @@ impl TransferDesc {
         let left_max_x = self.rect.origin.x + pad + pane_w;
         let mid_x = left_max_x + pad;
         let cy = self.rect.origin.y + self.rect.height() * 0.5;
-        // WinUI 默认 Button 高 32（ButtonPadding = 11,5,11,6），两枚按钮上下留 8px 间距。
         let right_btn = Rect::new(mid_x + 2.0, cy - 36.0, mid_w - 4.0, 32.0);
         let left_btn = Rect::new(mid_x + 2.0, cy + 4.0, mid_w - 4.0, 32.0);
         (right_btn, left_btn)
     }
 }
 
-/// 输出结构稳定的双栏穿梭框，带有独立的 `>`/`<` 与条目子命中区域。
 #[must_use]
 pub fn emit_transfer(
     node: u64,
@@ -223,12 +190,12 @@ pub fn emit_transfer(
     let hovered = state.phase == PointerPhase::Hovered;
     primitives.push(outlined(
         desc.rect,
-        4.0,            // ControlCornerRadius = 4
-        Token::CARD_BG, // CardBackgroundFillColorDefault
+        4.0,
+        Token::CARD_BG,
         if hovered || state.focused {
             Token::FOCUS_RING
         } else {
-            Token::CARD_BORDER // CardStrokeColorDefault
+            Token::CARD_BORDER
         },
         1.0,
         0.0,
@@ -255,9 +222,9 @@ pub fn emit_transfer(
     for pane in [left_r, right_r] {
         primitives.push(outlined(
             pane,
-            4.0,                   // ControlCornerRadius = 4
-            Token::CONTROL_FILL,   // ControlFillColorDefault
-            Token::CONTROL_STROKE, // ControlStrokeColorDefault
+            4.0,
+            Token::CONTROL_FILL,
+            Token::CONTROL_STROKE,
             1.0,
             0.0,
             desc.z + 1,
@@ -268,13 +235,13 @@ pub fn emit_transfer(
     for btn_r in [right_btn, left_btn] {
         primitives.push(outlined(
             btn_r,
-            4.0, // ControlCornerRadius = 4
+            4.0,
             if hovered {
-                Token::HOVER // SubtleFillColorSecondary
+                Token::HOVER
             } else {
-                Token::CONTROL_FILL // ControlFillColorDefault
+                Token::CONTROL_FILL
             },
-            Token::CONTROL_STROKE, // ControlStrokeColorDefault
+            Token::CONTROL_STROKE,
             1.0,
             0.0,
             desc.z + 2,
@@ -328,7 +295,6 @@ pub fn emit_transfer(
             true,
         );
 
-        // ListViewItemMinHeight = 40
         let row_h = 40.0;
         let mut left_idx = 0usize;
         let mut right_idx = 0usize;

@@ -1,25 +1,5 @@
-//! `unbound-text` — 工业级文本管线：塑形缓存、双格式图集与距离场。
-//!
-//! 各模块与里程碑交付物一一对应：
-//!
-//! | 模块 | 职责 |
-//! | :--- | :--- |
-//! | [`shared_font_db`] | 进程级共享字体库、核心 UI 字体直通冷启（`<5 ms`）与后台全量补全 |
-//! | [`shaping`] | `cosmic-text` 塑形 + 一级塑形缓存 + 二级换行缓存 + 缺字回退精准标脏重排 |
-//! | [`atlas`] | `Atlas_R8`（每个字形 8 个亚像素相位）+ `Atlas_RGBA8`，分页式，按帧 LRU 淘汰 |
-//! | [`glyph`] | 光栅化、图集驻留管理与四边形图元发射 |
-//! | [`settings`] | 渲染设置纯值结构收敛与三档失效判定模型 |
-//! | [`capabilities`] | 三态能力探测与环境/编译期支持查询 |
-//! | [`sdf`] | 面向可缩放画布文本的精确欧氏距离变换 |
-//! | [`pinyin`] | 全量汉字（全拼 + 6 套双拼 + 全拼/双拼首字母 + 多音字）运行时可调检索引擎 |
-//! | [`search`] | 统一检索匹配器（多词 AND、多字段加权、高亮区间切片、安全护栏与查询缓存） |
-//!
-//! 此处所有模块均不依赖 GPU，使整个文本栈可在无显示器的 CI 环境中
-//! 完成回归测试。
-
 #![forbid(unsafe_op_in_unsafe_fn)]
 
-// 零后端编译保护：必须至少启用一种文本光栅化后端。
 #[cfg(not(any(feature = "backend-directwrite", feature = "backend-swash")))]
 compile_error!(
     "At least one text rasterization backend must be enabled (`backend-directwrite` or `backend-swash`)."
@@ -88,8 +68,6 @@ pub use utf8::{
     starts_with_ignore_ascii_case, strip_prefix_ignore_ascii_case, strip_suffix_ignore_ascii_case,
     truncate_utf8_bytes,
 };
-
-// 亚像素相位档位运行期可切与整表失效支持。
 
 #[cfg(test)]
 mod tests {

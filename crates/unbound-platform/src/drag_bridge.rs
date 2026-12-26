@@ -1,19 +1,3 @@
-//! Windows 全权限双向文件拖拽闭环、本进程内直通路由、Text/Url 编解码与管理员 30ms 双门禁轮询。
-//!
-//! 本模块与 [`crate::ole_drag`]、[`crate::z_order`] 协同落地 ADR-0051 架构裁决：
-//! 1. **本进程内直通路由（`In-Process Fast Path`）**：无论当前进程是否为管理员权限，
-//!    同窗同 Tab、同窗跨 Tab 与跨窗口拖拽均走本进程内直通通道，保持 100% 实时路径、
-//!    悬停切页与 `HoldGate` 零降级；
-//! 2. **跨程序外拖 30ms 外部反馈探测**：周期采样外部目标进程名、`GetCursorInfo(IDC_NO)`
-//!    与目标完整性级别，精准识别非管理员向管理员外拖的 UIPI 硬禁止态并输出结构化反馈；
-//! 3. **跨程序拖入权限分流**：非管理员注册原生 OLE `IDropTarget`；管理员自动放行
-//!    `ChangeWindowMessageFilterEx(WM_DROPFILES / WM_COPYDATA / 0x0049)` 并调用
-//!    `RevokeDragDrop()` 触发降级，同时由受 `mouse_down_inside == false && ActiveDragKind == None`
-//!    双门禁保护的 30ms 非侵入式悬停轮询补齐实时视觉提示；
-//! 4. **多形态标准载荷编解码**：一期支持 `Files` (`CF_HDROP`)、`Text` (`CF_UNICODETEXT`)、
-//!    `Url` (`UniformResourceLocatorW` / `CF_UNICODETEXT` 回退)，并预留 `Image` 与 `VirtualFiles`
-//!    平台扩展位。
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -26,69 +10,43 @@ use crate::overlay_host::FileDragEffect;
 use crate::window::{Modifiers, PlatformError};
 use crate::z_order::{TopLevelWindowEntry, ZOrderHitTarget, ZOrderProbeFilter};
 
-/// Win32 标准剪贴板格式 `CF_UNICODETEXT`（值为 13）。
 pub const CF_UNICODETEXT_FORMAT: u16 = 13;
-/// Win32 标准剪贴板格式 `CF_HDROP`（值为 15）。
 pub const CF_HDROP_FORMAT: u16 = 15;
-/// Win32 标准剪贴板格式 `CF_DIB`（值为 8）。
 pub const CF_DIB_FORMAT: u16 = 8;
-/// Win32 标准剪贴板格式 `CF_DIBV5`（值为 17，图像扩展位）。
 pub const CF_DIBV5_FORMAT: u16 = 17;
-/// Win32 OLE `grfKeyState` 中的鼠标右键标志位（`MK_RBUTTON = 0x0002`）。
 pub const MK_RBUTTON_BIT: u32 = 0x0002;
-/// Windows 拖拽降级链路所需的未公开消息编号 `WM_COPYGLOBALDATA`（`0x0049`）。
 pub const WM_COPYGLOBALDATA: u32 = 0x0049;
 
-/// Windows 注册剪贴板格式名：宽字符 URL（`UniformResourceLocatorW`）。
 pub const UNIFORM_RESOURCE_LOCATOR_W_FORMAT_NAME: &str = "UniformResourceLocatorW";
-/// 虚拟文件描述符剪贴板格式名（`FileGroupDescriptorW`）。
 pub const CFSTR_FILEDESCRIPTORW_FORMAT_NAME: &str = "FileGroupDescriptorW";
-/// 虚拟文件内容流剪贴板格式名（`FileContents`）。
 pub const CFSTR_FILECONTENTS_FORMAT_NAME: &str = "FileContents";
-/// PNG 位图剪贴板格式名（`PNG`）。
 pub const PNG_CLIPBOARD_FORMAT_NAME: &str = "PNG";
-/// Windows Shell 首选拖放效果格式名（`Preferred DropEffect`）。
 pub const CFSTR_PREFERREDDROPEFFECT_FORMAT_NAME: &str = "Preferred DropEffect";
-/// Windows Shell 实际已执行拖放效果格式名（`Performed DropEffect`）。
 pub const CFSTR_PERFORMEDDROPEFFECT_FORMAT_NAME: &str = "Performed DropEffect";
-/// Windows Shell 逻辑已执行拖放效果格式名（`Logical Performed DropEffect`）。
 pub const CFSTR_LOGICALPERFORMEDDROPEFFECT_FORMAT_NAME: &str = "Logical Performed DropEffect";
 
-/// 跨程序外拖期间的外部目标与禁止态探测间隔（30ms）。
 pub const EXTERNAL_DRAG_PROBE_INTERVAL: Duration = Duration::from_millis(30);
-/// 管理员模式下非侵入式外部拖入悬停轮询间隔（30ms）。
 pub const ELEVATED_HOVER_POLL_INTERVAL: Duration = Duration::from_millis(30);
 
-/// 当前进程权限提权状态。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ProcessElevationLevel {
-    /// 非 Windows 或无法查询令牌状态时的保守回退。
     #[default]
     Unknown,
-    /// 标准用户权限（非管理员）。
     Standard,
-    /// 管理员提权进程（UAC Elevated）。
     Elevated,
 }
 
-/// Windows 强制完整性级别（Mandatory Integrity Level），用于判定 UIPI 跨权限拦截。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ProcessIntegrityLevel {
-    /// 无法获取或非 Windows 平台。
     #[default]
     Unknown,
-    /// 低完整性级别（`SECURITY_MANDATORY_LOW_RID = 0x1000`）。
     Low,
-    /// 中完整性级别（标准桌面进程，`SECURITY_MANDATORY_MEDIUM_RID = 0x2000`）。
     Medium,
-    /// 高完整性级别（管理员提权进程，`SECURITY_MANDATORY_HIGH_RID = 0x3000`）。
     High,
-    /// 系统完整性级别（`SECURITY_MANDATORY_SYSTEM_RID = 0x4000`）。
     System,
 }
 
 impl ProcessIntegrityLevel {
-    /// 根据 Windows Integrity SID 的 RID 数值映射为 [`ProcessIntegrityLevel`]。
     #[must_use]
     pub const fn from_win32_rid(rid: u32) -> Self {
         if rid >= 0x4000 {
@@ -104,7 +62,6 @@ impl ProcessIntegrityLevel {
         }
     }
 
-    /// 判断从当前源完整性级别向 `target` 投递 OLE/窗口消息是否会触发 UIPI 硬拦截。
     #[must_use]
     pub const fn is_uipi_blocked_targeting(self, target: Self) -> bool {
         matches!(
@@ -116,29 +73,19 @@ impl ProcessIntegrityLevel {
     }
 }
 
-/// 二期扩展位：平台层图像载荷（预留对接 `CF_DIBV5` / `PNG`）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlatformImagePayload {
-    /// 图像像素宽度。
     pub width: u32,
-    /// 图像像素高度。
     pub height: u32,
-    /// 负载格式 MIME（如 `image/png`、`image/bmp`）。
     pub mime: String,
-    /// 编码后的原始字节流。
     pub bytes: Vec<u8>,
 }
 
-/// 平台层虚拟文件流描述（对接 `CFSTR_FILEDESCRIPTORW` / `CFSTR_FILECONTENTS`）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlatformVirtualFileDescriptor {
-    /// 经 CVE-2019-0887 安全净化后的虚拟文件相对路径/文件名。
     pub file_name: String,
-    /// 可选字节长度。
     pub file_size: Option<u64>,
-    /// 是否为目录条目（含空目录）。
     pub is_directory: bool,
-    /// 可选 MIME 类型。
     pub mime: Option<String>,
 }
 
@@ -153,26 +100,16 @@ impl From<&crate::virtual_file::VirtualFileDescriptor> for PlatformVirtualFileDe
     }
 }
 
-/// 平台层统一多形态拖拽载荷。
-///
-/// 一期完整打通 `files` (`CF_HDROP`)、`text` (`CF_UNICODETEXT`) 与 `url`
-/// (`UniformResourceLocatorW` / `CF_UNICODETEXT` 回退)，同时预留 `image` 与 `virtual_files` 扩展位。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlatformDragPayload {
-    /// 本地文件路径列表（对应 `CF_HDROP`）。
     pub files: Vec<PathBuf>,
-    /// 纯文本内容（对应 `CF_UNICODETEXT`）。
     pub text: Option<String>,
-    /// URL 地址（对应 `UniformResourceLocatorW` 或文本回退）。
     pub url: Option<String>,
-    /// 二期扩展位：位图图像载荷。
     pub image: Option<PlatformImagePayload>,
-    /// 二期扩展位：虚拟文件流描述符列表。
     pub virtual_files: Vec<PlatformVirtualFileDescriptor>,
 }
 
 impl PlatformDragPayload {
-    /// 载荷是否完全为空。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.files.is_empty()
@@ -182,7 +119,6 @@ impl PlatformDragPayload {
             && self.virtual_files.is_empty()
     }
 
-    /// 构造仅包含文件路径列表的载荷。
     #[must_use]
     pub fn from_files(files: Vec<PathBuf>) -> Self {
         Self {
@@ -191,7 +127,6 @@ impl PlatformDragPayload {
         }
     }
 
-    /// 构造仅包含纯文本的载荷。
     #[must_use]
     pub fn from_text(text: impl Into<String>) -> Self {
         Self {
@@ -200,7 +135,6 @@ impl PlatformDragPayload {
         }
     }
 
-    /// 构造包含 URL（同时写入文本回退）的载荷。
     #[must_use]
     pub fn from_url(url: impl Into<String>) -> Self {
         let url_str = url.into();
@@ -212,10 +146,6 @@ impl PlatformDragPayload {
     }
 }
 
-/// 将字符串编码为 Win32 `CF_UNICODETEXT`（UTF-16LE，单 NUL 终止）字节流。
-///
-/// # Errors
-/// 当字符串包含内嵌 NUL 字符或超出 [`crate::clipboard::MAX_CLIPBOARD_BYTES`] 上限时返回 [`PlatformError::Window`]。
 pub fn encode_cf_unicodetext(text: &str) -> Result<Vec<u8>, PlatformError> {
     if text.len() > crate::clipboard::MAX_CLIPBOARD_BYTES {
         return Err(PlatformError::Window(
@@ -235,10 +165,6 @@ pub fn encode_cf_unicodetext(text: &str) -> Result<Vec<u8>, PlatformError> {
     Ok(bytes)
 }
 
-/// 从 Win32 `CF_UNICODETEXT`（UTF-16LE）字节流解码文本，遇首个 `0x0000` 终止。
-///
-/// # Errors
-/// 当输入字节长度为奇数或超出最大剪贴板 UTF-16 载荷上限时返回 [`PlatformError::Window`]。
 pub fn decode_cf_unicodetext(bytes: &[u8]) -> Result<String, PlatformError> {
     let max_utf16_bytes = crate::clipboard::MAX_CLIPBOARD_BYTES.saturating_mul(2);
     if bytes.len() > max_utf16_bytes {
@@ -272,7 +198,6 @@ fn starts_with_ascii_case(text: &str, prefix: &[u8]) -> bool {
         .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
 }
 
-/// 判断字符串是否符合常见 URL 方案前缀（用于 `CF_UNICODETEXT` 向 `Url` 回退识别）。
 #[must_use]
 pub fn looks_like_url(text: &str) -> bool {
     let trimmed = text.trim();
@@ -286,10 +211,6 @@ pub fn looks_like_url(text: &str) -> bool {
         || starts_with_ascii_case(trimmed, b"mailto:")
 }
 
-/// 将 URL 编码为 Windows `UniformResourceLocatorW`（UTF-16LE 单 NUL 终止）字节流。
-///
-/// # Errors
-/// 当 URL 为空、不含合法方案或包含内嵌 NUL 时返回 [`PlatformError::Window`]。
 pub fn encode_uniform_resource_locator_w(url: &str) -> Result<Vec<u8>, PlatformError> {
     let trimmed = url.trim();
     if !looks_like_url(trimmed) {
@@ -300,10 +221,6 @@ pub fn encode_uniform_resource_locator_w(url: &str) -> Result<Vec<u8>, PlatformE
     encode_cf_unicodetext(trimmed)
 }
 
-/// 从 Windows `UniformResourceLocatorW` 字节流解码 URL。
-///
-/// # Errors
-/// 当字节流格式非法或解码结果不是合法 URL 时返回 [`PlatformError::Window`]。
 pub fn decode_uniform_resource_locator_w(bytes: &[u8]) -> Result<String, PlatformError> {
     let decoded = decode_cf_unicodetext(bytes)?;
     let trimmed = decoded.trim();
@@ -315,7 +232,6 @@ pub fn decode_uniform_resource_locator_w(bytes: &[u8]) -> Result<String, Platfor
     Ok(trimmed.to_string())
 }
 
-/// 优先从 `UniformResourceLocatorW` 解析 URL，缺失时回退至 `CF_UNICODETEXT` 自动识别。
 #[must_use]
 pub fn extract_url_with_text_fallback(
     url_w_bytes: Option<&[u8]>,
@@ -337,43 +253,30 @@ pub fn extract_url_with_text_fallback(
     None
 }
 
-/// 本进程内文件拖拽直通路由的目标分类。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum InProcessDragRoute {
-    /// 指针位于发起拖拽的同一窗口上方（同窗同 Tab 或同窗跨 Tab 悬停切页）。
-    SameWindow { window_hwnd: isize },
-    /// 指针位于本进程的另一扇未被第三方遮挡的窗口上方（跨窗口直通）。
+    SameWindow {
+        window_hwnd: isize,
+    },
     CrossWindow {
         source_hwnd: isize,
         target_hwnd: isize,
     },
-    /// 指针已离开本应用窗口或位于第三方遮挡窗口上方，应转交跨程序 OLE 通道。
     External {
         target_hwnd: Option<isize>,
         target_process_id: Option<u32>,
     },
 }
 
-/// 本进程内文件拖拽释放后交付给目标窗口的直通载荷。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InProcessDragDropResult {
-    /// 发起拖拽的源窗口句柄。
     pub source_hwnd: isize,
-    /// 接收释放的目标窗口句柄。
     pub target_hwnd: isize,
-    /// 释放时的屏幕物理坐标。
     pub cursor_screen: (i32, i32),
-    /// 释放时的修饰键状态。
     pub modifiers: Modifiers,
-    /// 完整多形态拖拽载荷。
     pub payload: PlatformDragPayload,
 }
 
-/// 本进程内文件拖拽直通状态机（`In-Process Fast Path`）。
-///
-/// 无论当前进程运行在管理员还是非管理员权限下，只要指针停留在未被第三方遮挡的本应用窗口上，
-/// 均经本状态机保持 100% 完整实时路径、悬停切页与 `HoldGate` 零降级；仅当指针离开本应用窗口
-/// 进入第三方外部窗口或桌面空白区时，才标记需要切入跨程序 OLE 外拖。
 #[derive(Clone, Debug, Default)]
 pub struct InProcessFileDragSession {
     active: bool,
@@ -384,19 +287,16 @@ pub struct InProcessFileDragSession {
     cursor_screen: (i32, i32),
     modifiers: Modifiers,
     hold_gate_armed: bool,
-    /// 上层防误触守卫（`DragGuardSession::can_start_outbound_external_drag`）是否已放行系统级外拖交棒。
     outbound_guard_allowed: bool,
     external_ole_handed_off: bool,
 }
 
 impl InProcessFileDragSession {
-    /// 创建空闲态直通路由会话。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 在源窗口上启动一次进程内文件拖拽直通会话。
     pub fn begin(
         &mut self,
         source_hwnd: isize,
@@ -422,10 +322,6 @@ impl InProcessFileDragSession {
         true
     }
 
-    /// 以防误触外拖门控初始闭锁态启动进程内文件拖拽直通会话。
-    ///
-    /// 须待上层 `DragGuardSession::can_start_outbound_external_drag` 返回 `true` 并同步
-    /// [`Self::set_outbound_guard_allowed`] 后，才允许交棒系统级 OLE `DoDragDrop`。
     pub fn begin_guarded(
         &mut self,
         source_hwnd: isize,
@@ -440,7 +336,6 @@ impl InProcessFileDragSession {
         ok
     }
 
-    /// 基于最新屏幕坐标、修饰键与 OS 真实 Z 序探测结果更新当前直通路由。
     pub fn update_pointer(
         &mut self,
         cursor_screen: (i32, i32),
@@ -478,7 +373,6 @@ impl InProcessFileDragSession {
         Some(route)
     }
 
-    /// 经可注入的 [`PlatformDragProbe`] 探测当前坐标顶层窗口并更新直通路由。
     pub fn update_pointer_with_probe<P: PlatformDragProbe + ?Sized>(
         &mut self,
         probe: &P,
@@ -490,56 +384,44 @@ impl InProcessFileDragSession {
         self.update_pointer(cursor_screen, modifiers, &z_hit)
     }
 
-    /// 同步上层 `HoldGate` 武装状态（例如按住修饰键切换复制/移动预览时防止过早切出）。
     pub fn set_hold_gate_armed(&mut self, armed: bool) {
         self.hold_gate_armed = armed;
     }
 
-    /// 同步上层 `DragGuardSession::can_start_outbound_external_drag` 延迟外拖交棒门控状态。
     pub fn set_outbound_guard_allowed(&mut self, allowed: bool) {
         self.outbound_guard_allowed = allowed;
     }
 
-    /// 返回当前是否已获上层防误触守卫批准进行系统级外拖交棒。
     #[must_use]
     pub const fn is_outbound_guard_allowed(&self) -> bool {
         self.outbound_guard_allowed
     }
 
-    /// 当前是否处于活跃进程内直通会话中。
     #[must_use]
     pub const fn is_active(&self) -> bool {
         self.active
     }
 
-    /// 当前路由结果。
     #[must_use]
     pub const fn current_route(&self) -> Option<InProcessDragRoute> {
         self.route
     }
 
-    /// 当前会话载荷引用。
     #[must_use]
     pub const fn payload(&self) -> &PlatformDragPayload {
         &self.payload
     }
 
-    /// 当前会话允许的 `DROPEFFECT_*` 位掩码。
     #[must_use]
     pub const fn allowed_effect_mask(&self) -> u32 {
         self.allowed_effect_mask
     }
 
-    /// Returns `true` only when the pointer is confirmed to land on a non-process third-party
-    /// window (`target_hwnd: Some(_)`), `HoldGate` is not armed, and OLE has not yet been handed off.
-    /// Inter-window gaps (`ZOrderHitTarget::DesktopBlank`, `target_hwnd: None`) stay in-process and do not
-    /// trigger OLE `DoDragDrop`.
     #[must_use]
     pub const fn should_handoff_to_external_ole(&self) -> bool {
         self.should_handoff_to_external_ole_with_guard(self.outbound_guard_allowed)
     }
 
-    /// 结合上层 `DragGuardSession::can_start_outbound_external_drag` 显式门控结果判定是否允许交棒 OLE。
     #[must_use]
     pub const fn should_handoff_to_external_ole_with_guard(
         &self,
@@ -558,12 +440,10 @@ impl InProcessFileDragSession {
             )
     }
 
-    /// 标记本次会话已交由系统 OLE `DoDragDrop` 接管。
     pub fn mark_external_ole_handed_off(&mut self) {
         self.external_ole_handed_off = true;
     }
 
-    /// 在本应用窗口内释放指针，提交并返回直通落点载荷；若当前位于外部区域则返回 `None`。
     pub fn finish_drop(&mut self) -> Option<InProcessDragDropResult> {
         if !self.active {
             return None;
@@ -588,7 +468,6 @@ impl InProcessFileDragSession {
         })
     }
 
-    /// 取消当前进程内拖拽会话并清理全部状态。
     pub fn cancel(&mut self) {
         self.reset();
     }
@@ -605,35 +484,23 @@ impl InProcessFileDragSession {
     }
 }
 
-/// 跨程序外拖时外部目标拒绝接收的结构化原因（直接驱动 `DragFeedbackHud`）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ExternalDropRejectReason {
-    /// UIPI 权限隔离：当前进程完整性级别低于外部目标（例如非管理员拖向管理员窗口），系统强制禁止投递。
     UipiElevationBlocked,
-    /// 外部目标明确拒绝当前拖拽载荷（光标显示 `IDC_NO` 或协商效果为 `DROPEFFECT_NONE`）。
     TargetRejected,
 }
 
-/// 跨程序外拖期间每 30ms 采样得到的外部目标反馈快照。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExternalDragFeedback {
-    /// 当前命中的外部目标窗口句柄（若在桌面空白区或本应用窗口上方则为 `None`）。
     pub target_hwnd: Option<isize>,
-    /// 外部目标进程 ID。
     pub target_process_id: Option<u32>,
-    /// 外部目标进程可执行文件名（如 `explorer.exe`）。
     pub target_process_name: Option<String>,
-    /// 外部目标进程的完整性级别。
     pub target_integrity: ProcessIntegrityLevel,
-    /// 系统光标当前是否为禁止图标（`IDC_NO`）。
     pub cursor_is_no_drop: bool,
-    /// OLE `GiveFeedback` 协商后的有效拖放动作。
     pub negotiated_effect: FileDragEffect,
-    /// 若不可投递，给出明确原因；可投递时为 `None`。
     pub reject_reason: Option<ExternalDropRejectReason>,
 }
 
-/// 纯逻辑判定跨程序外拖反馈状态与 UIPI 禁止原因。
 #[must_use]
 pub fn classify_external_drag_feedback(
     source_integrity: ProcessIntegrityLevel,
@@ -667,17 +534,12 @@ pub fn classify_external_drag_feedback(
     }
 }
 
-/// 跨程序拖入通道的权限分流策略。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum InboundDropStrategy {
-    /// 非管理员进程：注册原生 OLE `IDropTarget` 接收文件/文本/URL 拖入与实时悬停。
     NativeOleDropTarget,
-    /// 管理员进程：放行 `ChangeWindowMessageFilterEx(WM_DROPFILES / WM_COPYDATA / 0x0049)`
-    /// 并调用 `RevokeDragDrop()` 触发降级，同时启用 30ms 双门禁非侵入式悬停轮询。
     ElevatedWmDropFilesFallback,
 }
 
-/// 按当前进程权限选择跨程序拖入通道策略。
 #[must_use]
 pub const fn select_inbound_drop_strategy(elevation: ProcessElevationLevel) -> InboundDropStrategy {
     match elevation {
@@ -688,68 +550,51 @@ pub const fn select_inbound_drop_strategy(elevation: ProcessElevationLevel) -> I
     }
 }
 
-/// 管理员模式下 30ms 非侵入式外部悬停轮询的双门禁状态。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct ElevatedHoverPollGate {
-    /// 鼠标左键是否在本应用窗口内部按下（为 `true` 时禁止外部悬停轮询）。
     pub mouse_down_inside: bool,
-    /// 进程级 `ActiveDragKind` 是否处于激活态（为 `true` 时禁止外部悬停轮询）。
     pub internal_drag_active: bool,
 }
 
 impl ElevatedHoverPollGate {
-    /// 双门禁全部放行（`mouse_down_inside == false && ActiveDragKind == None`）时返回 `true`。
     #[must_use]
     pub const fn allows_poll(self) -> bool {
         !self.mouse_down_inside && !self.internal_drag_active
     }
 }
 
-/// 管理员模式非侵入式外部悬停轮询的单次只读采样输入。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ElevatedHoverSample {
-    /// 当前采样时间戳。
     pub now: Instant,
-    /// 双门禁状态。
     pub gate: ElevatedHoverPollGate,
-    /// 操作系统全局鼠标左键当前是否处于按下态（`GetAsyncKeyState(VK_LBUTTON) < 0`）。
     pub left_button_down: bool,
-    /// 经真实 OS Z 序探测后指针命中的本应用目标窗口句柄（被第三方遮挡或在窗外时为 `None`）。
     pub cursor_over_app_window: Option<isize>,
-    /// 当前指针屏幕物理坐标。
     pub cursor_screen: (i32, i32),
 }
 
-/// 管理员模式 30ms 非侵入式外部悬停轮询的状态转换输出。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ElevatedHoverTransition {
-    /// 未达到轮询周期或悬停状态未发生变化。
     None,
-    /// 检测到外部拖拽进入本应用窗口上方。
     HoverEntered {
         target_hwnd: isize,
         cursor_screen: (i32, i32),
     },
-    /// 外部拖拽正在本应用窗口上方移动或切入另一扇本应用窗口。
     HoverMoved {
         target_hwnd: isize,
         cursor_screen: (i32, i32),
     },
-    /// 外部拖拽已离开本应用窗口、松手释放或被双门禁静默。
-    HoverLeft { previous_hwnd: isize },
+    HoverLeft {
+        previous_hwnd: isize,
+    },
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum ElevatedHoverArmState {
-    /// Must observe `left_button_down == false` while the gate is open before arming.
     WaitForRelease,
-    /// Gate is open and left button is released; ready to arm on an outside press.
     Idle,
-    /// Left button was pressed outside app windows; entering an app window emits `HoverEntered`.
     ArmedExternal,
 }
 
-/// Dual-gated 30ms non-intrusive external hover polling state machine for elevated mode.
 #[derive(Clone, Debug)]
 pub struct ElevatedDropHoverPoller {
     poll_interval: Duration,
@@ -766,7 +611,6 @@ impl Default for ElevatedDropHoverPoller {
 }
 
 impl ElevatedDropHoverPoller {
-    /// Creates a hover poller with the default 30ms throttle interval.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -778,7 +622,6 @@ impl ElevatedDropHoverPoller {
         }
     }
 
-    /// Creates a hover poller with a custom throttle interval.
     #[must_use]
     pub const fn with_interval(poll_interval: Duration) -> Self {
         Self {
@@ -790,27 +633,16 @@ impl ElevatedDropHoverPoller {
         }
     }
 
-    /// Returns the currently hovered target window handle, if any.
     #[must_use]
     pub const fn active_hover_hwnd(&self) -> Option<isize> {
         self.active_hwnd
     }
 
-    /// Clears active hover state after `WM_DROPFILES` delivery and waits for button release.
     pub fn clear_on_drop(&mut self) -> Option<isize> {
         self.arm_state = ElevatedHoverArmState::WaitForRelease;
         self.active_hwnd.take()
     }
 
-    /// Advances the non-intrusive hover state machine with one sample.
-    ///
-    /// - When the dual gate blocks polling, the poller resets to `WaitForRelease` and immediately
-    ///   emits `HoverLeft` if a hover was active.
-    /// - When the left button is released while the gate is open, the poller enters `Idle` and
-    ///   immediately emits `HoverLeft` if a hover was active.
-    /// - A new `HoverEntered` transition requires first observing `left_button_down == true`
-    ///   outside all app windows (`cursor_over_app_window.is_none()`) from `Idle`, then moving
-    ///   into an app window while the left button stays pressed.
     pub fn step(&mut self, sample: ElevatedHoverSample) -> ElevatedHoverTransition {
         if !sample.gate.allows_poll() {
             self.arm_state = ElevatedHoverArmState::WaitForRelease;
@@ -885,7 +717,6 @@ impl ElevatedDropHoverPoller {
         }
     }
 
-    /// 经可注入的 [`PlatformDragProbe`] 采样全局左键与 Z 序命中，并推进一次非侵入式悬停轮询。
     pub fn step_with_probe<P: PlatformDragProbe + ?Sized>(
         &mut self,
         probe: &P,
@@ -905,19 +736,11 @@ impl ElevatedDropHoverPoller {
     }
 }
 
-/// 可注入的高层平台拖拽权限、Z 序与悬停探测接缝（ADR-0052）。
-///
-/// 生产环境使用 [`NativePlatformDragProbe`] 透传系统原生查询；
-/// 无窗虚拟桌面宿主与跨权限测试使用 [`VirtualPlatformDnD`] 编程注入权限、光标、
-/// 第三方遮挡窗与外部目标反馈，在不依赖真实 OS 窗口的前提下全链路驱动 `drag_bridge`。
 pub trait PlatformDragProbe: Send + Sync {
-    /// 查询当前进程是否以管理员权限运行。
     fn current_process_elevation(&self) -> ProcessElevationLevel;
 
-    /// 查询当前进程的强制完整性级别。
     fn current_process_integrity(&self) -> ProcessIntegrityLevel;
 
-    /// 探测指定屏幕物理坐标处的最顶层有效实体窗口（防穿透第三方遮挡窗）。
     fn probe_topmost_window_at_point(
         &self,
         screen_x: i32,
@@ -925,7 +748,6 @@ pub trait PlatformDragProbe: Send + Sync {
         filter: &ZOrderProbeFilter,
     ) -> ZOrderHitTarget;
 
-    /// 执行一次跨程序外拖外部目标探测（采样目标窗口、进程名、禁止光标与 UIPI 完整性级别）。
     fn probe_external_drag_feedback(
         &self,
         cursor_screen: (i32, i32),
@@ -934,26 +756,20 @@ pub trait PlatformDragProbe: Send + Sync {
         filter: &ZOrderProbeFilter,
     ) -> ExternalDragFeedback;
 
-    /// 管理员模式下执行一次只读非侵入式全局左键与 Z 序采样。
-    ///
-    /// 返回 `(left_button_down, hovered_app_hwnd, cursor_screen)`。
     fn sample_elevated_drag_hover(
         &self,
         filter: &ZOrderProbeFilter,
     ) -> (bool, Option<isize>, (i32, i32));
 
-    /// 尝试按真实 OS Z 序自顶向下枚举顶层窗口快照；不支持跨进程探测的平台返回 `None`。
     fn enumerate_top_level_windows_z_order(&self) -> Option<Vec<TopLevelWindowEntry>> {
         None
     }
 
-    /// 按当前进程权限计算跨程序拖入通道策略（默认透传 [`select_inbound_drop_strategy`]）。
     fn inbound_drop_strategy(&self) -> InboundDropStrategy {
         select_inbound_drop_strategy(self.current_process_elevation())
     }
 }
 
-/// 生产环境默认平台拖拽探测实现，100% 透传现有原生平台查询函数（零回归）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct NativePlatformDragProbe;
 
@@ -1003,7 +819,6 @@ pub use crate::virtual_dnd::{
     VirtualExternalTarget, VirtualPlatformDnD, evaluate_drag_interrupt,
 };
 
-/// 查询当前进程是否以管理员权限运行（非 Windows 返回 [`ProcessElevationLevel::Unknown`]）。
 #[must_use]
 pub fn current_process_elevation() -> ProcessElevationLevel {
     #[cfg(windows)]
@@ -1016,7 +831,6 @@ pub fn current_process_elevation() -> ProcessElevationLevel {
     }
 }
 
-/// 查询当前进程的强制完整性级别（非 Windows 返回 [`ProcessIntegrityLevel::Unknown`]）。
 #[must_use]
 pub fn current_process_integrity() -> ProcessIntegrityLevel {
     #[cfg(windows)]
@@ -1029,9 +843,6 @@ pub fn current_process_integrity() -> ProcessIntegrityLevel {
     }
 }
 
-/// 执行一次跨程序外拖外部目标探测（采样 Z 序外部窗口、进程名、`GetCursorInfo(IDC_NO)` 与 UIPI 完整性级别）。
-///
-/// 非 Windows 平台返回空目标反馈。
 #[must_use]
 pub fn probe_external_drag_feedback(
     cursor_screen: (i32, i32),
@@ -1063,9 +874,6 @@ pub fn probe_external_drag_feedback(
     }
 }
 
-/// 管理员模式下执行一次只读非侵入式全局按键与 Z 序采样。
-///
-/// 返回 `(left_button_down, hovered_app_hwnd, cursor_screen)`。非 Windows 平台返回 `(false, None, (0, 0))`。
 #[must_use]
 pub fn sample_elevated_drag_hover(filter: &ZOrderProbeFilter) -> (bool, Option<isize>, (i32, i32)) {
     #[cfg(windows)]
@@ -1079,9 +887,6 @@ pub fn sample_elevated_drag_hover(filter: &ZOrderProbeFilter) -> (bool, Option<i
     }
 }
 
-/// 将窗口客户区物理像素坐标按窗口 DPI 缩放比换算为逻辑坐标。
-///
-/// 缩放比非有限或 `<= 0.0` 时安全回退为 `1.0`。
 #[must_use]
 pub fn physical_client_to_logical(client_x: i32, client_y: i32, scale_factor: f64) -> (f32, f32) {
     let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
@@ -1095,7 +900,6 @@ pub fn physical_client_to_logical(client_x: i32, client_y: i32, scale_factor: f6
     )
 }
 
-/// 将屏幕物理像素坐标相对于窗口客户区原点换算为窗口逻辑坐标。
 #[must_use]
 pub fn screen_physical_to_client_logical(
     screen_x: i32,
@@ -1111,9 +915,6 @@ pub fn screen_physical_to_client_logical(
     )
 }
 
-/// Hit-tests candidate in-process windows in unified virtual desktop physical pixel coordinates
-/// and converts the pointer into the matched window's client-local logical coordinates using its
-/// own Per-Monitor DPI v2 `scale_factor`.
 #[must_use]
 pub fn virtual_desktop_hit_to_client_logical(
     windows_in_z_order: &[(u64, crate::ScreenRect, f64)],
@@ -1136,13 +937,11 @@ pub fn virtual_desktop_hit_to_client_logical(
     None
 }
 
-/// 将 Win32 OLE `grfKeyState` 位掩码（`MK_SHIFT` / `MK_CONTROL` / `MK_ALT`）映射为 [`crate::window::Modifiers`]。
 #[must_use]
 pub const fn modifiers_from_ole_key_state(
     key_state: u32,
     meta_pressed: bool,
 ) -> crate::window::Modifiers {
-    // Win32 常量：MK_SHIFT = 0x0004, MK_CONTROL = 0x0008, MK_ALT = 0x0020。
     crate::window::Modifiers {
         shift: (key_state & 0x0004) != 0,
         control: (key_state & 0x0008) != 0,
@@ -1151,15 +950,6 @@ pub const fn modifiers_from_ole_key_state(
     }
 }
 
-/// 协商 Win32 OLE `IDropTarget` 的有效拖放动作位掩码（`DROPEFFECT_*`）。
-///
-/// 遵循桌面标准修饰键语义：
-/// - 载荷为空时固定返回 [`DROPEFFECT_NONE_MASK`]；
-/// - 按住 `Alt` 或 `Ctrl+Shift` 时优先返回 [`DROPEFFECT_LINK_MASK`]（若允许）；
-/// - 仅按住 `Ctrl` 时优先返回 [`DROPEFFECT_COPY_MASK`]（若允许）；
-/// - 仅按住 `Shift` 时优先返回 [`DROPEFFECT_MOVE_MASK`]（若允许）；
-/// - 无修饰键（或所请求效果不在允许集合内）时，优先尊重默认移动意图
-///   （`MOVE` -> `COPY` -> `LINK` -> `NONE`），并自动剥离非标准高位掩码。
 #[must_use]
 pub const fn negotiate_ole_effect_mask(
     allowed_mask: u32,
@@ -1189,22 +979,16 @@ pub const fn negotiate_ole_effect_mask(
     }
 }
 
-/// 跨平台外部拖放的单一协商结果效果。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum DropEffect {
-    /// 拒绝投放（光标显示禁止态）。
     #[default]
     None,
-    /// 复制（目标创建副本，不删除源）。
     Copy,
-    /// 移动（同卷优化移动或源删除）。
     Move,
-    /// 创建快捷方式/符号链接。
     Link,
 }
 
 impl DropEffect {
-    /// 转换为 Win32 OLE `DROPEFFECT_*` 位掩码。
     #[must_use]
     pub const fn to_win32_mask(self) -> u32 {
         match self {
@@ -1215,7 +999,6 @@ impl DropEffect {
         }
     }
 
-    /// 从 Win32 OLE `DROPEFFECT_*` 单一位解析 [`DropEffect`]（多位置位时按 `Copy > Move > Link` 解析）。
     #[must_use]
     pub const fn from_win32_mask(mask: u32) -> Option<Self> {
         if (mask & DROPEFFECT_COPY_MASK) != 0 {
@@ -1229,7 +1012,6 @@ impl DropEffect {
         }
     }
 
-    /// 转换为对应的单位 [`DropEffectMask`]。
     #[must_use]
     pub const fn to_mask(self) -> DropEffectMask {
         match self {
@@ -1241,49 +1023,37 @@ impl DropEffect {
     }
 }
 
-/// 跨平台拖放允许效果位掩码（对应 Windows `dwOKEffects` / Wayland `source_actions` / macOS mask）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct DropEffectMask(u8);
 
 impl DropEffectMask {
-    /// 空掩码（禁止任何投放动作）。
     pub const NONE: Self = Self(0);
-    /// 允许复制（`DROPEFFECT_COPY`）。
     pub const COPY: Self = Self(1 << 0);
-    /// 允许移动（`DROPEFFECT_MOVE`）。
     pub const MOVE: Self = Self(1 << 1);
-    /// 允许链接/快捷方式（`DROPEFFECT_LINK`）。
     pub const LINK: Self = Self(1 << 2);
-    /// 源请求询问用户（Wayland `ask` / Windows 右键拖拽 / XDND `ask`）。
     pub const ASK: Self = Self(1 << 3);
-    /// 标准三动作全集（`COPY | MOVE | LINK`）。
     pub const ALL: Self = Self((1 << 0) | (1 << 1) | (1 << 2));
 
-    /// 按位截断构造掩码。
     #[must_use]
     pub const fn from_bits_truncate(bits: u8) -> Self {
         Self(bits & 0x0F)
     }
 
-    /// 返回底层位表示。
     #[must_use]
     pub const fn bits(self) -> u8 {
         self.0
     }
 
-    /// 掩码是否为空。
     #[must_use]
     pub const fn is_empty(self) -> bool {
         self.0 == 0
     }
 
-    /// 当前掩码是否完整包含 `other` 中的所有置位。
     #[must_use]
     pub const fn contains(self, other: Self) -> bool {
         (self.0 & other.0) == other.0
     }
 
-    /// 当前掩码是否允许指定 [`DropEffect`]。
     #[must_use]
     pub const fn contains_effect(self, effect: DropEffect) -> bool {
         match effect {
@@ -1294,19 +1064,16 @@ impl DropEffectMask {
         }
     }
 
-    /// 计算与 `other` 的按位交集。
     #[must_use]
     pub const fn intersection(self, other: Self) -> Self {
         Self(self.0 & other.0)
     }
 
-    /// 计算与 `other` 的按位并集。
     #[must_use]
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
 
-    /// 从 Win32 `dwOKEffects` 构造 [`DropEffectMask`]（自动剥离非标准高位）。
     #[must_use]
     pub const fn from_win32_mask(mask: u32) -> Self {
         let mut bits = 0u8;
@@ -1322,7 +1089,6 @@ impl DropEffectMask {
         Self(bits)
     }
 
-    /// 转换为 Win32 `DROPEFFECT_*` 位掩码。
     #[must_use]
     pub const fn to_win32_mask(self) -> u32 {
         let mut out = DROPEFFECT_NONE_MASK;
@@ -1338,7 +1104,6 @@ impl DropEffectMask {
         out
     }
 
-    /// 若标准三动作位中仅置位单一动作，则返回该 [`DropEffect`]；否则返回 `None`。
     #[must_use]
     pub const fn only_effect(self) -> Option<DropEffect> {
         let core = self.0 & Self::ALL.0;
@@ -1379,22 +1144,16 @@ impl core::ops::BitAndAssign for DropEffectMask {
     }
 }
 
-/// 跨进程外部拖入无修饰键时的默认动作策略。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ExternalDropPolicy {
-    /// 跟随系统原生规则（同卷移动、跨卷复制，保留 `%TEMP%` 通用安全护栏）。
     #[default]
     FollowSystem,
-    /// 跨进程外部拖入无修饰键时一律默认复制（按住 `Shift` 显式移动）。
     AlwaysCopy,
 }
 
-/// 投放目标在当前指针位置的能力声明（零 I/O 纯内存查表结果）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TargetDropCapabilities {
-    /// 目标允许接受的动作集合（如可写目录为 `ALL`，只读/禁放区为 `NONE`）。
     pub allowed_effects: DropEffectMask,
-    /// 源与目标是否位于同一存储卷（仅当 `COPY | MOVE` 均允许且无偏好时生效）。
     pub same_volume: bool,
 }
 
@@ -1408,7 +1167,6 @@ impl Default for TargetDropCapabilities {
 }
 
 impl TargetDropCapabilities {
-    /// 禁止投放目标（如只读视图或非落点 Chrome 区域）。
     #[must_use]
     pub const fn none() -> Self {
         Self {
@@ -1417,7 +1175,6 @@ impl TargetDropCapabilities {
         }
     }
 
-    /// 仅支持复制的投放目标。
     #[must_use]
     pub const fn copy_only() -> Self {
         Self {
@@ -1426,7 +1183,6 @@ impl TargetDropCapabilities {
         }
     }
 
-    /// 可写目录投放目标（支持 `COPY | MOVE | LINK`，并指定是否同卷）。
     #[must_use]
     pub const fn writable_folder(same_volume: bool) -> Self {
         Self {
@@ -1436,26 +1192,16 @@ impl TargetDropCapabilities {
     }
 }
 
-/// 跨平台外部拖放协议上下文（无 OS 句柄依赖，供纯函数 [`negotiate_drop_effect`] 消费）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExternalDragContext {
-    /// 拖拽源声明的允许效果位掩码（Windows `dwOKEffects` / Wayland `source_actions`）。
     pub allowed_effects: DropEffectMask,
-    /// 拖拽源声明的首选默认效果（Windows `CFSTR_PREFERREDDROPEFFECT`）。
     pub preferred_effect: Option<DropEffect>,
-    /// 实时键盘修饰键状态。
     pub modifiers: Modifiers,
-    /// 是否为右键拖拽（Windows 需在 `DragEnter` / `DragOver` 捕获 `MK_RBUTTON` 并保留至 `Drop`）。
     pub is_right_drag: bool,
-    /// 载荷是否为虚拟文件（`CFSTR_FILEDESCRIPTORW` 且无本地 `CF_HDROP` 路径）。
     pub is_virtual_files: bool,
-    /// 源文件路径是否位于系统临时目录（`%TEMP%` 通用安全护栏）。
     pub is_from_temp_dir: bool,
 }
 
-/// 计算源允许掩码与目标能力的有效交集（虚拟文件强制收敛为仅 `COPY`）。
-///
-/// 供右键拖拽扩展菜单裁剪可用动作，以及 [`negotiate_drop_effect`] 前置交集复用。
 #[must_use]
 pub const fn effective_allowed_drop_effects(
     ctx: &ExternalDragContext,
@@ -1471,7 +1217,6 @@ pub const fn effective_allowed_drop_effects(
     allowed
 }
 
-/// 在无修饰键（或右键悬停预览）时根据精确 Windows Shell 优先级计算默认 [`DropEffect`]。
 #[must_use]
 const fn default_drop_effect_from_allowed(
     effective_allowed: DropEffectMask,
@@ -1516,18 +1261,6 @@ const fn default_drop_effect_from_allowed(
     }
 }
 
-/// 纯 Rust 跨平台外部拖放效果协商引擎（严格遵循 Windows Shell 协议优先级）。
-///
-/// 优先级顺序：
-/// 1. **能力交集硬前置**：`effective_allowed = ctx.allowed_effects & target_caps.allowed_effects`
-///    （虚拟文件进一步 `& DropEffectMask::COPY`）；为空时返回 [`DropEffect::None`]；
-/// 2. **右键拖拽**：只要 `effective_allowed` 非空即返回有效预览指示效果（绝不返回 `None`），
-///    实际动作集合由 [`effective_allowed_drop_effects`] 交由右键菜单裁剪；
-/// 3. **显式修饰键**：`Alt` 或 `Ctrl+Shift` → `Link`，`Ctrl` → `Copy`，`Shift` → `Move`；
-///    若请求效果不在 `effective_allowed` 内，**严格返回 [`DropEffect::None`]**（绝不在仅复制源上静默降级）；
-/// 4. **无修饰键默认**：单效果位直接命中 → 源 `preferred_effect` → `%TEMP%` 通用护栏降级 `Copy` →
-///    [`ExternalDropPolicy::AlwaysCopy`] 降级 `Copy` → [`ExternalDropPolicy::FollowSystem`]
-///    按同卷 `Move` / 跨卷 `Copy` 回落。
 #[must_use]
 pub const fn negotiate_drop_effect(
     ctx: &ExternalDragContext,
@@ -1564,7 +1297,6 @@ pub const fn negotiate_drop_effect(
     default_drop_effect_from_allowed(effective_allowed, ctx, target_caps, policy)
 }
 
-/// 零 I/O 词法路径标准化辅助（统一 `/`、剥离尾部 `/` 与 Windows 扩展前缀，供 `%TEMP%` 护栏使用）。
 fn normalize_lexical_path_for_prefix(path: &Path) -> String {
     let raw = path.to_string_lossy();
     let stripped = raw
@@ -1582,7 +1314,6 @@ fn normalize_lexical_path_for_prefix(path: &Path) -> String {
     normalized
 }
 
-/// 判断给定路径是否位于指定临时目录前缀下（纯词法零 I/O，按路径边界匹配避免前缀误伤）。
 #[must_use]
 pub fn is_path_under_dir_lexical(path: &Path, dir: &Path) -> bool {
     let norm_path = normalize_lexical_path_for_prefix(path);
@@ -1599,7 +1330,6 @@ pub fn is_path_under_dir_lexical(path: &Path, dir: &Path) -> bool {
     false
 }
 
-/// 零 I/O 判断路径是否位于当前系统临时目录（`std::env::temp_dir()` 或 `TEMP`/`TMP`）。
 #[must_use]
 pub fn is_path_in_temp_dir(path: &Path) -> bool {
     let sys_temp = std::env::temp_dir();
@@ -1617,13 +1347,11 @@ pub fn is_path_in_temp_dir(path: &Path) -> bool {
     false
 }
 
-/// 零 I/O 判断文件路径集合中是否存在位于系统临时目录的条目。
 #[must_use]
 pub fn is_any_path_in_temp_dir(paths: &[PathBuf]) -> bool {
     paths.iter().any(|p| is_path_in_temp_dir(p))
 }
 
-/// 按 `"PNG"` → `CF_DIBV5` → `CF_DIB` 优先级将原始字节解码为统一 [`PlatformImagePayload`]。
 #[must_use]
 pub fn extract_platform_image_from_bytes(
     png_bytes: Option<&[u8]>,
@@ -1655,45 +1383,29 @@ pub fn extract_platform_image_from_bytes(
     None
 }
 
-/// 跨程序入站拖放生命周期阶段。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum InboundDragPhase {
-    /// 外部载荷正在窗口上方悬停或移动（`DragEnter` / `DragOver`）。
     #[default]
     Hover,
-    /// 外部载荷已释放投递（`Drop` / `WM_DROPFILES`）。
     Drop,
-    /// 外部载荷已离开窗口且未投递（`DragLeave`）。
     Leave,
 }
 
-/// 单一权威跨程序入站拖放事件（完整携带 OS 协议上下文与多形态载荷）。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct InboundDragEvent {
-    /// 当前入站拖放阶段（悬停 / 投放 / 离开）。
     pub phase: InboundDragPhase,
-    /// 相对窗口客户区的逻辑坐标（DPI 缩放后）；无法获取或离开阶段为 `None`。
     pub pos: Option<(f32, f32)>,
-    /// 悬停或投放时的实时键盘修饰键状态。
     pub modifiers: Modifiers,
-    /// 拖拽源声明的允许效果掩码（Windows `dwOKEffects` / Wayland `source_actions`）。
     pub allowed_effects: DropEffectMask,
-    /// 拖拽源声明的首选默认效果（Windows `CFSTR_PREFERREDDROPEFFECT`）。
     pub preferred_effect: Option<DropEffect>,
-    /// 是否为右键拖拽（在 `DragEnter` / `DragOver` 捕获 `MK_RBUTTON` 并保留至 `Drop`）。
     pub is_right_drag: bool,
-    /// 平台层同期与宿主协商出的最终生效效果。
     pub negotiated_effect: DropEffect,
-    /// 统一多形态拖拽载荷（`files` / `virtual_files` / `image` / `text` / `url`）。
     pub payload: PlatformDragPayload,
-    /// 若本次 `Drop` 涉及虚拟文件流，提供异步/有界流式落盘句柄。
     pub virtual_file_drop: Option<crate::virtual_file::VirtualFileDropHandle>,
-    /// 若非异步虚拟文件源超出 `64 MiB` 上限或路径不安全被显式拒收，携带结构化原因。
     pub virtual_files_rejected_reason: Option<String>,
 }
 
 impl InboundDragEvent {
-    /// 构造离开取消事件（`InboundDragPhase::Leave`）。
     #[must_use]
     pub fn leave() -> Self {
         Self {
@@ -1702,13 +1414,11 @@ impl InboundDragEvent {
         }
     }
 
-    /// 兼容辅助：是否为投放事件（`phase == InboundDragPhase::Drop`）。
     #[must_use]
     pub const fn is_drop(&self) -> bool {
         matches!(self.phase, InboundDragPhase::Drop)
     }
 
-    /// 构造基于已有 [`InboundDragEvent`] 协议字段的 [`ExternalDragContext`]。
     #[must_use]
     pub fn to_external_drag_context(&self) -> ExternalDragContext {
         ExternalDragContext {
@@ -1723,10 +1433,6 @@ impl InboundDragEvent {
     }
 }
 
-/// O(1) 零 I/O 同步外部拖放效果协商回调签名。
-///
-/// 在 Win32 `IDropTarget::{DragEnter, DragOver, Drop}` 内同步调用，必须基于纯内存命中缓存与
-/// 卷/属性缓存即时返回生效 [`DropEffect`]，严禁执行任何同步磁盘或网络 I/O。
 pub type InboundDropNegotiator = Arc<
     dyn Fn(Option<(f32, f32)>, &ExternalDragContext, &PlatformDragPayload) -> DropEffect
         + Send
@@ -1738,7 +1444,6 @@ fn inbound_drop_negotiators() -> &'static Mutex<HashMap<isize, InboundDropNegoti
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// 为指定原生窗口句柄注册或移除 O(1) 零 I/O 同步外部拖放效果协商回调。
 pub fn register_inbound_drop_negotiator(hwnd: isize, negotiator: Option<InboundDropNegotiator>) {
     if let Ok(mut map) = inbound_drop_negotiators().lock() {
         match negotiator {
@@ -1752,7 +1457,6 @@ pub fn register_inbound_drop_negotiator(hwnd: isize, negotiator: Option<InboundD
     }
 }
 
-/// 查询指定原生窗口句柄已注册的同步外部拖放效果协商回调。
 #[must_use]
 pub fn lookup_inbound_drop_negotiator(hwnd: isize) -> Option<InboundDropNegotiator> {
     inbound_drop_negotiators()
@@ -1761,15 +1465,12 @@ pub fn lookup_inbound_drop_negotiator(hwnd: isize) -> Option<InboundDropNegotiat
         .and_then(|map| map.get(&hwnd).cloned())
 }
 
-/// 清理指定窗口句柄的同步效果协商回调（窗口销毁时调用）。
 pub fn clear_inbound_drop_negotiator(hwnd: isize) {
     register_inbound_drop_negotiator(hwnd, None);
 }
 
-/// 单次拖拽悬停采样的逻辑坐标与修饰键快照，用于 `DragOver` 节流去重。
 pub type DragHoverSnapshot = (Option<(f32, f32)>, crate::window::Modifiers);
 
-/// 判断连续 `DragOver` 采样与上次派发相比是否坐标与修饰键均未实质变化，用于节流去重避免高频刷屏。
 #[must_use]
 pub fn should_dedup_drag_hover(
     last: Option<DragHoverSnapshot>,
@@ -1786,25 +1487,19 @@ pub fn should_dedup_drag_hover(
     }
 }
 
-/// 窗口级跨程序拖入事件回调接口（供 Win32 OLE `IDropTarget` 同步协商与回传单一权威事件）。
 #[cfg(windows)]
 pub(crate) trait InboundDropSink: 'static {
-    /// O(1) 零 I/O 同步协商当前悬停或投放位置的生效 [`DropEffect`]，用于精确回写 `*pdwEffect`。
     fn negotiate(
         &self,
         pos: Option<(f32, f32)>,
         ctx: &ExternalDragContext,
         payload: &PlatformDragPayload,
     ) -> DropEffect;
-    /// 外部载荷悬停进入或移动时回调（单一权威 [`InboundDragEvent`]）。
     fn on_hover(&self, event: InboundDragEvent);
-    /// 外部载荷离开窗口时回调。
     fn on_leave(&self);
-    /// 外部载荷释放投递时回调（单一权威 [`InboundDragEvent`]）。
     fn on_drop(&self, event: InboundDragEvent);
 }
 
-/// 构造原生 Win32 OLE `IDropTarget` COM 对象（供窗口桥接与 Windows STA COM 集成测试直接驱动）。
 #[cfg(windows)]
 pub fn create_inbound_ole_drop_target<F>(
     hwnd: isize,
@@ -1817,7 +1512,6 @@ where
     win32::create_inbound_ole_drop_target(hwnd, negotiator, on_event)
 }
 
-/// 窗口已安装的跨程序拖入桥接句柄。
 #[cfg(windows)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct InboundDropRegistration {
@@ -2094,7 +1788,6 @@ mod win32 {
         };
         let handle = unsafe { open_process(PROCESS_QUERY_LIMITED_INFORMATION, BOOL(0), pid) };
         if handle.is_invalid() || handle.0.is_null() {
-            // 若标准用户（Medium IL）因权限不足无法打开目标进程，通常表明目标为高完整性/管理员进程。
             let inferred = if source_integrity == ProcessIntegrityLevel::Medium {
                 ProcessIntegrityLevel::High
             } else {
@@ -2107,7 +1800,6 @@ mod win32 {
         if integrity == ProcessIntegrityLevel::Unknown
             && source_integrity == ProcessIntegrityLevel::Medium
         {
-            // 若能打开进程句柄但无法查询其令牌，同样按 UIPI 高权限目标保守标记。
             integrity = ProcessIntegrityLevel::High;
         }
 
@@ -2297,11 +1989,9 @@ mod win32 {
         }
     }
 
-    /// 按 Microsoft Learn Shell 协议向源 `IDataObject` 回写执行结果，彻底防止优化移动双删。
     fn write_drop_effect_feedback_to_data_object(data_obj: &IDataObject, effect: DropEffect) {
         match effect {
             DropEffect::Move => {
-                // 优化移动协议：目标直接移动磁盘文件，回写 Performed = NONE + LogicalPerformed = MOVE。
                 write_dword_format_to_data_object(
                     data_obj,
                     CFSTR_PERFORMEDDROPEFFECT_FORMAT_NAME,
@@ -2350,7 +2040,6 @@ mod win32 {
             payload.files = paths;
         }
 
-        // 仅当无本地 CF_HDROP 路径时提取轻量虚拟文件描述符（零 CFSTR_FILECONTENTS 请求，绝不触发延迟渲染）。
         if payload.files.is_empty()
             && let Ok(descriptors) =
                 crate::virtual_file::extract_descriptors_from_data_object(data_obj)
@@ -2377,7 +2066,6 @@ mod win32 {
         }
         payload.url = extract_url_with_text_fallback(url_bytes.as_deref(), text_bytes.as_deref());
 
-        // 提取入站图像载荷（按 PNG -> CF_DIBV5 -> CF_DIB 优先级）。
         let png_fmt = register_clipboard_format(PNG_CLIPBOARD_FORMAT_NAME);
         let png_bytes = if png_fmt != 0 {
             read_hglobal_bytes(data_obj, png_fmt)
@@ -2567,7 +2255,6 @@ mod win32 {
                     is_virtual_files,
                     is_from_temp_dir,
                 };
-                // 每次 DragOver 均同步协商并写回 *pdwEffect，确保 OS 光标与目标命中实时同步。
                 let effect = self.sink.negotiate(pos, &ctx, &payload);
                 let last = *self.last_hover_state.borrow();
                 if !should_dedup_drag_hover(last, pos, modifiers) {
@@ -2628,7 +2315,6 @@ mod win32 {
             let allowed_effects = DropEffectMask::from_win32_mask(raw_allowed);
             let cached_payload = self.hovering_payload.borrow().clone();
             let cached_preferred = self.hovering_preferred_effect.get();
-            // `Drop` 时 `grfKeyState` 中的鼠标按键位已清零，必须继承 `DragEnter`/`DragOver` 捕获的 `MK_RBUTTON`。
             let is_right_drag =
                 self.hovering_is_right_drag.get() || ((grfkeystate.0 & MK_RBUTTON_BIT) != 0);
             self.clear_hover_state();
@@ -2672,7 +2358,6 @@ mod win32 {
                                 virtual_file_drop = Some(handle);
                             }
                             Err(err) => {
-                                // 非异步源超限（> 64 MiB）或安全校验失败时显式拒收，绝不阻塞 UI。
                                 effect = DropEffect::None;
                                 virtual_files_rejected_reason = Some(err.to_string());
                             }
@@ -2684,7 +2369,6 @@ mod win32 {
                     }
                 }
 
-                // 非右键菜单延迟决断时，立即向源 IDataObject 回写 Performed / LogicalPerformed 协议防双删。
                 if !is_right_drag && let Some(data_obj) = pdataobj.as_ref() {
                     write_drop_effect_feedback_to_data_object(data_obj, effect);
                 }
@@ -2784,7 +2468,6 @@ mod win32 {
         let strategy = select_inbound_drop_strategy(elevation);
         match strategy {
             InboundDropStrategy::ElevatedWmDropFilesFallback => {
-                // 管理员进程：放行 WM_DROPFILES / WM_COPYDATA / 0x0049 并显式撤销 OLE IDropTarget 触发降级。
                 // SAFETY: `hwnd` 为当前线程刚创建的有效窗口句柄。
                 unsafe {
                     let _ = ChangeWindowMessageFilterEx(hwnd, WM_DROPFILES, MSGFLT_ALLOW, None);
@@ -2804,7 +2487,6 @@ mod win32 {
                 // SAFETY: 当前线程已处于 OLE STA 套间，`hwnd` 为有效窗口句柄。
                 let ole_ok = unsafe { RegisterDragDrop(hwnd, &target) }.is_ok();
                 if !ole_ok {
-                    // 若 OLE 注册失败，自动安全回退到 WM_DROPFILES 通道。
                     unsafe {
                         DragAcceptFiles(hwnd, true);
                     }
@@ -2842,7 +2524,6 @@ mod tests {
 
     #[test]
     fn unicodetext_roundtrip_preserves_ascii_and_unicode() {
-        // 使用 Unicode 转义保持代码字符串字面量符合英文守卫。
         let sample = "Hello \u{4E2D}\u{6587} 123";
         let encoded = encode_cf_unicodetext(sample).expect("encode valid text");
         assert_eq!(encoded.len() % 2, 0);
@@ -2852,9 +2533,7 @@ mod tests {
             sample
         );
 
-        // 内嵌 NUL 必须拒绝编码
         assert!(encode_cf_unicodetext("bad\0text").is_err());
-        // 奇数长度字节必须拒绝解码
         assert!(decode_cf_unicodetext(&[0x41, 0x00, 0x42]).is_err());
     }
 
@@ -2867,18 +2546,15 @@ mod tests {
             url
         );
 
-        // 非法 URL 拒绝编码
         assert!(encode_uniform_resource_locator_w("not a url").is_err());
         assert!(encode_uniform_resource_locator_w("plain_filename.png").is_err());
 
-        // 当 UniformResourceLocatorW 缺失时，回退至 CF_UNICODETEXT 识别合法 URL
         let text_url = encode_cf_unicodetext("file:///C:/Users/demo/test.png").expect("encode");
         assert_eq!(
             extract_url_with_text_fallback(None, Some(&text_url)),
             Some("file:///C:/Users/demo/test.png".to_string())
         );
 
-        // 普通非 URL 文本不误判为 URL
         let plain_text = encode_cf_unicodetext("just normal prose").expect("encode");
         assert_eq!(
             extract_url_with_text_fallback(None, Some(&plain_text)),
@@ -2897,7 +2573,6 @@ mod tests {
         );
         assert!(!session.should_handoff_to_external_ole());
 
-        // 跨窗口移动至本进程另一扇未被遮挡窗口（hwnd=200）：直通不降级
         let route_cross = session.update_pointer(
             (500, 200),
             Modifiers::default(),
@@ -2915,7 +2590,6 @@ mod tests {
         );
         assert!(!session.should_handoff_to_external_ole());
 
-        // 移至第三方遮挡窗上方：切入 External 路由；若 HoldGate 武装则暂缓移交 OLE
         session.set_hold_gate_armed(true);
         let route_ext = session.update_pointer(
             (900, 300),
@@ -2938,7 +2612,6 @@ mod tests {
         session.set_hold_gate_armed(false);
         assert!(session.should_handoff_to_external_ole());
 
-        // 拖回本应用目标窗后直接松手完成进程内直通投递
         let _ = session.update_pointer(
             (450, 120),
             Modifiers {
@@ -2973,7 +2646,6 @@ mod tests {
             InboundDropStrategy::ElevatedWmDropFilesFallback
         );
 
-        // 非管理员（Medium）向管理员（High）外拖且光标为 IDC_NO -> UIPI 禁止态
         let uipi_blocked = classify_external_drag_feedback(
             ProcessIntegrityLevel::Medium,
             Some(555),
@@ -2992,7 +2664,6 @@ mod tests {
             Some("admin_tool.exe")
         );
 
-        // 同权限（Medium -> Medium）拒绝 -> 普通目标拒绝
         let normal_reject = classify_external_drag_feedback(
             ProcessIntegrityLevel::Medium,
             Some(556),
@@ -3007,7 +2678,6 @@ mod tests {
             Some(ExternalDropRejectReason::TargetRejected)
         );
 
-        // 管理员（High）向普通程序（Medium）投递成功 -> 无拒绝原因
         let high_to_medium_ok = classify_external_drag_feedback(
             ProcessIntegrityLevel::High,
             Some(557),
@@ -3025,7 +2695,6 @@ mod tests {
         let mut poller = ElevatedDropHoverPoller::new();
         let t0 = Instant::now();
 
-        // Gate 1 blocks polling while mouse_down_inside is true.
         assert_eq!(
             poller.step(ElevatedHoverSample {
                 now: t0,
@@ -3040,7 +2709,6 @@ mod tests {
             ElevatedHoverTransition::None
         );
 
-        // Gate 2 blocks polling while an internal drag is active.
         assert_eq!(
             poller.step(ElevatedHoverSample {
                 now: t0 + Duration::from_millis(40),
@@ -3055,7 +2723,6 @@ mod tests {
             ElevatedHoverTransition::None
         );
 
-        // Gate opens while left button is still held: must not false-trigger before release.
         let open_gate = ElevatedHoverPollGate {
             mouse_down_inside: false,
             internal_drag_active: false,
@@ -3071,7 +2738,6 @@ mod tests {
             ElevatedHoverTransition::None
         );
 
-        // Release left button to enter Idle, then press outside all app windows to arm.
         assert_eq!(
             poller.step(ElevatedHoverSample {
                 now: t0 + Duration::from_millis(90),
@@ -3093,7 +2759,6 @@ mod tests {
             ElevatedHoverTransition::None
         );
 
-        // Moving into an app window after arming outside enters hover.
         assert_eq!(
             poller.step(ElevatedHoverSample {
                 now: t0 + Duration::from_millis(160),
@@ -3108,7 +2773,6 @@ mod tests {
             }
         );
 
-        // 15ms later is still inside the 30ms throttle interval.
         assert_eq!(
             poller.step(ElevatedHoverSample {
                 now: t0 + Duration::from_millis(175),
@@ -3120,7 +2784,6 @@ mod tests {
             ElevatedHoverTransition::None
         );
 
-        // After 30ms with updated cursor coordinates -> HoverMoved.
         assert_eq!(
             poller.step(ElevatedHoverSample {
                 now: t0 + Duration::from_millis(195),
@@ -3135,7 +2798,6 @@ mod tests {
             }
         );
 
-        // Closing the gate immediately emits HoverLeft without waiting 30ms.
         assert_eq!(
             poller.step(ElevatedHoverSample {
                 now: t0 + Duration::from_millis(200),
@@ -3161,7 +2823,6 @@ mod tests {
             internal_drag_active: false,
         };
 
-        // Cold start with left button already pressed over an app window must not trigger.
         assert_eq!(
             poller.step(ElevatedHoverSample {
                 now: t0,
@@ -3173,7 +2834,6 @@ mod tests {
             ElevatedHoverTransition::None
         );
 
-        // Release left button, then press inside an app window: must not trigger.
         assert_eq!(
             poller.step(ElevatedHoverSample {
                 now: t0 + Duration::from_millis(35),
@@ -3194,7 +2854,6 @@ mod tests {
             }),
             ElevatedHoverTransition::None
         );
-        // Dragging outside and back inside while still holding an inside press must not trigger.
         assert_eq!(
             poller.step(ElevatedHoverSample {
                 now: t0 + Duration::from_millis(105),
@@ -3216,7 +2875,6 @@ mod tests {
             ElevatedHoverTransition::None
         );
 
-        // Release, press outside, drag inside -> HoverEntered -> HoverMoved -> HoverLeft.
         assert_eq!(
             poller.step(ElevatedHoverSample {
                 now: t0 + Duration::from_millis(150),
@@ -3274,7 +2932,6 @@ mod tests {
             ElevatedHoverTransition::HoverLeft { previous_hwnd: 10 }
         );
 
-        // Gate closes while holding left button; reopening gate must require release first.
         assert_eq!(
             poller.step(ElevatedHoverSample {
                 now: t0 + Duration::from_millis(325),
@@ -3312,7 +2969,6 @@ mod tests {
 
     #[test]
     fn high_dpi_ole_and_wm_dropfiles_coords_convert_to_logical() {
-        // 覆盖 1.25 / 1.5 / 2.0 高 DPI 下 WM_DROPFILES 客户区物理像素换算
         let (x125, y125) = physical_client_to_logical(250, 500, 1.25);
         assert!((x125 - 200.0).abs() < 1e-4);
         assert!((y125 - 400.0).abs() < 1e-4);
@@ -3325,7 +2981,6 @@ mod tests {
         assert!((x200 - 320.0).abs() < 1e-4);
         assert!((y200 - 180.0).abs() < 1e-4);
 
-        // 覆盖 OLE POINTL / 管理员轮询屏幕物理坐标相对窗口原点的逻辑坐标换算
         let (sx125, sy125) = screen_physical_to_client_logical(450, 700, 200, 200, 1.25);
         assert!((sx125 - 200.0).abs() < 1e-4);
         assert!((sy125 - 400.0).abs() < 1e-4);
@@ -3338,7 +2993,6 @@ mod tests {
         assert!((sx200 - 320.0).abs() < 1e-4);
         assert!((sy200 - 180.0).abs() < 1e-4);
 
-        // 非法缩放比回退 1.0
         assert_eq!(physical_client_to_logical(100, 200, 0.0), (100.0, 200.0));
         assert_eq!(
             physical_client_to_logical(100, 200, f64::NAN),
@@ -3369,7 +3023,6 @@ mod tests {
         let payload = PlatformDragPayload::from_files(vec![PathBuf::from("C:\\tmp\\item.png")]);
         assert!(session.begin(100, payload, 1, (50, 50)));
 
-        // Moving into an inter-window gap (`ZOrderHitTarget::DesktopBlank`) must NOT trigger OLE DoDragDrop.
         let gap_route = session.update_pointer(
             (850, 120),
             Modifiers::default(),
@@ -3384,7 +3037,6 @@ mod tests {
         );
         assert!(!session.should_handoff_to_external_ole());
 
-        // Crossing into second in-process window keeps fast path active without OLE.
         let win2_route = session.update_pointer(
             (1020, 140),
             Modifiers::default(),
@@ -3402,7 +3054,6 @@ mod tests {
         );
         assert!(!session.should_handoff_to_external_ole());
 
-        // Only landing on a confirmed non-process third-party window triggers delayed OLE.
         let ext_route = session.update_pointer(
             (2200, 300),
             Modifiers::default(),
@@ -3424,19 +3075,16 @@ mod tests {
 
     #[test]
     fn unified_virtual_desktop_mixed_dpi_hit_and_client_conversion() {
-        // Primary monitor at 100% DPI (1.0) and secondary monitor at 150% DPI (1.5) starting at x=1920.
         let windows = [
             (1u64, ScreenRect::new(100, 100, 800, 600), 1.0_f64),
             (2u64, ScreenRect::new(2020, 150, 1200, 900), 1.5_f64),
         ];
 
-        // Inter-window gap at physical (1500, 300) hits neither window.
         assert_eq!(
             virtual_desktop_hit_to_client_logical(&windows, 1500, 300),
             None
         );
 
-        // Hit on Window 2 on 150% DPI monitor converts using Window 2's own scale (1.5).
         let (hit_id, (lx, ly)) = virtual_desktop_hit_to_client_logical(&windows, 2320, 450)
             .expect("must hit secondary mixed-DPI window");
         assert_eq!(hit_id, 2);
@@ -3449,7 +3097,6 @@ mod tests {
         let all = DROPEFFECT_COPY_MASK | DROPEFFECT_MOVE_MASK | DROPEFFECT_LINK_MASK;
         let copy_and_move = DROPEFFECT_COPY_MASK | DROPEFFECT_MOVE_MASK;
 
-        // 无修饰键且同时允许移动与复制时，尊重默认移动意图，不再强制降级为复制。
         assert_eq!(
             negotiate_ole_effect_mask(all, 0, true),
             DROPEFFECT_MOVE_MASK
@@ -3459,7 +3106,6 @@ mod tests {
             DROPEFFECT_MOVE_MASK
         );
 
-        // 允许集合不含移动时按 COPY -> LINK -> NONE 回退。
         assert_eq!(
             negotiate_ole_effect_mask(DROPEFFECT_COPY_MASK | DROPEFFECT_LINK_MASK, 0, true),
             DROPEFFECT_COPY_MASK
@@ -3473,7 +3119,6 @@ mod tests {
             DROPEFFECT_NONE_MASK
         );
 
-        // 载荷为空时无论允许掩码或修饰键为何均返回 NONE。
         assert_eq!(
             negotiate_ole_effect_mask(all, 0, false),
             DROPEFFECT_NONE_MASK
@@ -3497,7 +3142,6 @@ mod tests {
         let all = DROPEFFECT_COPY_MASK | DROPEFFECT_MOVE_MASK | DROPEFFECT_LINK_MASK;
         let copy_and_move = DROPEFFECT_COPY_MASK | DROPEFFECT_MOVE_MASK;
 
-        // Ctrl -> 复制
         assert_eq!(
             negotiate_ole_effect_mask(all, MK_CONTROL_BIT, true),
             DROPEFFECT_COPY_MASK
@@ -3507,7 +3151,6 @@ mod tests {
             DROPEFFECT_COPY_MASK
         );
 
-        // Shift -> 移动
         assert_eq!(
             negotiate_ole_effect_mask(all, MK_SHIFT_BIT, true),
             DROPEFFECT_MOVE_MASK
@@ -3517,7 +3160,6 @@ mod tests {
             DROPEFFECT_MOVE_MASK
         );
 
-        // Alt 或 Ctrl+Shift -> 链接
         assert_eq!(
             negotiate_ole_effect_mask(all, MK_ALT_BIT, true),
             DROPEFFECT_LINK_MASK
@@ -3548,7 +3190,6 @@ mod tests {
             MK_CONTROL_BIT | MK_SHIFT_BIT,
         ];
 
-        // 仅允许单一效果时，所有修饰键均严格回退到允许集合内的唯一合法效果，且不携带非法位。
         for single in [
             DROPEFFECT_COPY_MASK,
             DROPEFFECT_MOVE_MASK,
@@ -3563,7 +3204,6 @@ mod tests {
             }
         }
 
-        // 仅包含非标准高位掩码时必须返回 NONE，绝不泄漏非法位掩码。
         for &keys in &key_states {
             assert_eq!(
                 negotiate_ole_effect_mask(INVALID_BITS, keys, true),
@@ -3571,7 +3211,6 @@ mod tests {
             );
         }
 
-        // 请求链接但允许集合不含链接时，回退至默认允许顺序（MOVE -> COPY）。
         let copy_and_move = DROPEFFECT_COPY_MASK | DROPEFFECT_MOVE_MASK;
         assert_eq!(
             negotiate_ole_effect_mask(copy_and_move, MK_ALT_BIT, true),
@@ -3598,7 +3237,6 @@ mod tests {
             DropEffect::None
         );
 
-        // 虚拟文件强制收敛为仅 COPY，即便源声明 ALL 且同卷亦不可 Move 或 Link。
         ctx.is_virtual_files = true;
         let writable_same = TargetDropCapabilities::writable_folder(true);
         assert_eq!(
@@ -3618,7 +3256,6 @@ mod tests {
 
     #[test]
     fn negotiate_drop_effect_copy_link_source_never_moves_and_rejects_shift() {
-        // 典型仅允许 COPY|LINK 源：同卷默认 COPY，按 Shift 严格返回 None。
         let mut ctx = ExternalDragContext {
             allowed_effects: DropEffectMask::COPY | DropEffectMask::LINK,
             ..Default::default()
@@ -3648,7 +3285,6 @@ mod tests {
         let same_vol = TargetDropCapabilities::writable_folder(true);
         let cross_vol = TargetDropCapabilities::writable_folder(false);
 
-        // 1. 源 preferred_effect 优先于默认同卷/策略，但受限于 effective_allowed。
         let pref_ctx = ExternalDragContext {
             allowed_effects: DropEffectMask::ALL,
             preferred_effect: Some(DropEffect::Copy),
@@ -3669,7 +3305,6 @@ mod tests {
             DropEffect::Copy
         );
 
-        // 2. %TEMP% 通用安全护栏：同卷无修饰键降级 COPY。
         let temp_ctx = ExternalDragContext {
             allowed_effects: DropEffectMask::ALL,
             is_from_temp_dir: true,
@@ -3680,7 +3315,6 @@ mod tests {
             DropEffect::Copy
         );
 
-        // 3. FollowSystem vs AlwaysCopy 策略切换。
         let normal_ctx = ExternalDragContext {
             allowed_effects: DropEffectMask::ALL,
             ..Default::default()
@@ -3698,7 +3332,6 @@ mod tests {
             DropEffect::Copy
         );
 
-        // 4. AlwaysCopy 下按住 Shift 仍允许显式 Move。
         let mut shift_ctx = normal_ctx;
         shift_ctx.modifiers.shift = true;
         assert_eq!(
@@ -3821,11 +3454,9 @@ mod tests {
                 rect: ScreenRect::new(800, 0, 500, 500),
             },
         );
-        // 未通过 DragGuard 武装或跨窗门控前严禁交棒系统级 OLE。
         assert!(!session.should_handoff_to_external_ole());
         assert!(!session.should_handoff_to_external_ole_with_guard(false));
 
-        // 通过 DragGuard 放行后才允许延迟交棒。
         session.set_outbound_guard_allowed(true);
         assert!(session.should_handoff_to_external_ole());
         assert!(session.should_handoff_to_external_ole_with_guard(true));

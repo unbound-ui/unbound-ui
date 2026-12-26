@@ -1,59 +1,28 @@
-//! lang-allow: CJK 区域日期模式串解析单测断言
-//! 跨平台操作系统日期时间格式只读探测与本地时区时间换算模块。
-//!
-//! 遵循「纯逻辑层 + 原生平台后端层」分层范式（零新增第三方依赖、零磁盘 I/O，符合 ADR-0062）：
-//! * 最高优先级支持 `UNBOUND_DATETIME_FORMAT` 环境变量覆写（便于跨平台无头测试与确定性验证）；
-//! * Windows：复用已开启的 `Win32_Globalization` 调用 `GetLocaleInfoEx`（用户默认区域）读取
-//!   `LOCALE_SSHORTDATE`、`LOCALE_SLONGDATE`、`LOCALE_SSHORTTIME`、`LOCALE_STIMEFORMAT` 与
-//!   `LOCALE_ITIME`，本地时间换算复用 `FileTimeToLocalFileTime` 与 `GetLocalTime`；
-//! * Unix：按 `LC_ALL` > `LC_TIME` > `LANG` 确定区域标签，结合 `libc::nl_langinfo_l` /
-//!   `libc::nl_langinfo`（`D_FMT` / `T_FMT` / `T_FMT_AMPM`）解析原生格式，本地时间换算使用
-//!   `libc::localtime_r`；
-//! * 遇到任意未知或畸形自定义格式串时一律安全降级至对应区域的内置默认规则，严禁 panic。
+// lang-allow: CJK 区域日期模式串解析单测断言
 
 use crate::system_locale::normalize_locale_tag;
 
-/// 平台原生短日期的年月日排列顺序。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PlatformDateOrder {
-    /// 年-月-日（如 `2026-12-16`、`2026/12/16`）。
     Ymd,
-    /// 月-日-年（如 `12/16/2026`）。
     Mdy,
-    /// 日-月-年（如 `16/12/2026`、`16.12.2026`）。
     Dmy,
 }
 
-/// 操作系统原生日期与时间格式的结构化只读快照。
-///
-/// 仅承载平台探测得到的纯数据字段，不依赖 `unbound-theme`，便于上层运行时零损耗映射。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PlatformDateTimeFormat {
-    /// 探测来源的规范化 BCP-47 区域标签（如 `"zh-CN"`、`"en-US"`、`"de-DE"`）。
     pub locale_tag: Option<String>,
-    /// 短日期的年月日排列顺序。
     pub date_order: PlatformDateOrder,
-    /// 短日期分隔符（如 `"-"`、`"/"`、`"."`）。
     pub date_separator: String,
-    /// 短日期中的月份是否补零（两位数，如 `MM` / `%m`）。
     pub pad_month: bool,
-    /// 短日期中的日期是否补零（两位数，如 `dd` / `%d`）。
     pub pad_day: bool,
-    /// 短日期年份是否使用 4 位数字（如 `yyyy` / `%Y` 为 `true`，`yy` / `%y` 为 `false`）。
     pub four_digit_year: bool,
-    /// 系统默认是否采用 24 小时制（`true` 为 24 小时制，`false` 为 12 小时制）。
     pub use_24_hour: bool,
-    /// 系统默认短时间格式是否包含秒数。
     pub show_seconds_by_default: bool,
-    /// 短时间小时字段是否补零（如 `HH` / `hh` / `%H` / `%I` 为 `true`，`H` / `h` / `%-H` / `%k` / `%l` 为 `false`）。
     pub zero_pad_hour: bool,
-    /// 操作系统返回的原始短日期模式串（如 Win32 `LOCALE_SSHORTDATE` 或 POSIX `D_FMT`）。
     pub short_date_pattern: Option<String>,
-    /// 操作系统返回的原始长日期模式串（如 Win32 `LOCALE_SLONGDATE`）。
     pub long_date_pattern: Option<String>,
-    /// 操作系统返回的原始短时间模式串（如 Win32 `LOCALE_SSHORTTIME`）。
     pub short_time_pattern: Option<String>,
-    /// 操作系统返回的原始完整时间模式串（如 Win32 `LOCALE_STIMEFORMAT` 或 POSIX `T_FMT`）。
     pub time_pattern: Option<String>,
 }
 
@@ -78,9 +47,6 @@ impl Default for PlatformDateTimeFormat {
 }
 
 impl PlatformDateTimeFormat {
-    /// 按给定 BCP-47 区域标签构造内置安全降级默认值。
-    ///
-    /// 当系统未返回格式串，或返回了未知/畸形的自定义模式串时，以本方法生成稳定回退基线。
     #[must_use]
     pub fn fallback_for_locale(locale_tag: Option<&str>) -> Self {
         let normalized = locale_tag.and_then(normalize_locale_tag);
@@ -137,24 +103,16 @@ impl PlatformDateTimeFormat {
     }
 }
 
-/// 平台本地时区换算得到的公历日期与挂钟时间纯值快照。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PlatformDateTimeParts {
-    /// 公历年份（如 `2026`）。
     pub year: i32,
-    /// 公历月份（`1..=12`）。
     pub month: u8,
-    /// 公历日期（`1..=31`）。
     pub day: u8,
-    /// 小时（`0..=23`）。
     pub hour: u8,
-    /// 分钟（`0..=59`）。
     pub minute: u8,
-    /// 秒数（`0..=59`）。
     pub second: u8,
 }
 
-/// 日期字段类型标记（内部用于按出现顺序推导 `PlatformDateOrder`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DateFieldKind {
     Year,
@@ -162,7 +120,6 @@ enum DateFieldKind {
     Day,
 }
 
-/// 单个日期模式解析结果。
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ParsedDatePattern {
     order: PlatformDateOrder,
@@ -172,7 +129,6 @@ struct ParsedDatePattern {
     four_digit_year: bool,
 }
 
-/// 时间模式解析结果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ParsedTimePattern {
     use_24_hour: Option<bool>,
@@ -180,7 +136,6 @@ struct ParsedTimePattern {
     zero_pad_hour: Option<bool>,
 }
 
-/// 将 3 个有序日期字段映射为 [`PlatformDateOrder`]。
 fn classify_date_order(fields: [DateFieldKind; 3]) -> Option<PlatformDateOrder> {
     match fields {
         [
@@ -202,10 +157,6 @@ fn classify_date_order(fields: [DateFieldKind; 3]) -> Option<PlatformDateOrder> 
     }
 }
 
-/// 规范化从模式串两个日期字段之间提取出的原始分隔符。
-///
-/// 仅接纳对称数字日期分隔标点与空格（`'-'`、`'.'`、`'/'`、`' '`），避免将 CJK 单位字
-/// （如 `"年"`、`"년"`）误提取为重复拼接分隔符。
 fn sanitize_date_separator(raw: &str) -> Option<String> {
     let cleaned: String = raw.chars().filter(|ch| !ch.is_control()).collect();
     let trimmed = cleaned.trim();
@@ -225,16 +176,12 @@ fn sanitize_date_separator(raw: &str) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
-/// 校验两段日期字段之间的分隔符是否对称一致，不一致或非标点时返回 `None` 以安全回退区域默认值。
 fn resolve_symmetric_date_separator(first: &str, second: &str) -> Option<String> {
     let sep1 = sanitize_date_separator(first)?;
     let sep2 = sanitize_date_separator(second)?;
     if sep1 == sep2 { Some(sep1) } else { None }
 }
 
-/// 解析 Win32 NLS 短日期模式串（如 `yyyy-MM-dd`、`M/d/yyyy`、`dd.MM.yyyy`）。
-///
-/// 跳过单引号 `'...'` 包裹的字面量，避免字面量中的 `y`/`M`/`d` 干扰字段顺序判定。
 fn parse_win32_short_date_pattern(pattern: &str) -> Option<ParsedDatePattern> {
     let mut fields: Vec<DateFieldKind> = Vec::with_capacity(3);
     let mut pad_month = true;
@@ -250,7 +197,6 @@ fn parse_win32_short_date_pattern(pattern: &str) -> Option<ParsedDatePattern> {
         let ch = chars[idx];
         if ch == '\'' {
             if in_quotes && chars.get(idx + 1) == Some(&'\'') {
-                // 连续两个单引号表示转义单引号字面量。
                 if fields.len() == 1 {
                     sep_between_first_two.push('\'');
                 } else if fields.len() == 2 {
@@ -285,7 +231,6 @@ fn parse_win32_short_date_pattern(pattern: &str) -> Option<ParsedDatePattern> {
                 idx += 1;
             }
             let run_len = idx - start;
-            // Win32 中 `ddd`/`dddd` 表示星期名而非日期数字，跳过以免干扰 `d`/`dd`。
             if kind == DateFieldKind::Day && run_len >= 3 {
                 continue;
             }
@@ -322,9 +267,6 @@ fn parse_win32_short_date_pattern(pattern: &str) -> Option<ParsedDatePattern> {
     })
 }
 
-/// 解析 Win32 NLS 时间模式串（如 `HH:mm`、`h:mm tt`、`HH:mm:ss`）。
-///
-/// 跳过单引号 `'...'` 包裹的字面量，提取 12/24 小时制标记与是否包含秒字段。
 fn parse_win32_time_pattern(pattern: &str) -> ParsedTimePattern {
     let mut use_24_hour = None;
     let mut has_seconds = false;
@@ -373,9 +315,6 @@ fn parse_win32_time_pattern(pattern: &str) -> ParsedTimePattern {
     }
 }
 
-/// 解析 Win32 NLS 原始区域格式信息为结构化 [`PlatformDateTimeFormat`]。
-///
-/// 任何缺失、未知或畸形模式串都会安全回退至对应区域的内置默认规则，绝不 panic。
 #[must_use]
 pub fn parse_win32_date_time_format(
     locale_tag: Option<&str>,
@@ -442,7 +381,6 @@ pub fn parse_win32_date_time_format(
     result
 }
 
-/// 解析 POSIX `strftime` 短日期格式串（`D_FMT`，如 `%Y-%m-%d`、`%m/%d/%Y`、`%d.%m.%Y`、`%F`、`%D`）。
 fn parse_posix_date_pattern(pattern: &str) -> Option<ParsedDatePattern> {
     let mut fields: Vec<DateFieldKind> = Vec::with_capacity(3);
     let mut pad_month = true;
@@ -479,7 +417,6 @@ fn parse_posix_date_pattern(pattern: &str) -> Option<ParsedDatePattern> {
             continue;
         }
 
-        // 跳过可选 POSIX/glibc 标志与宽度修饰符（如 `-`、`_`、`0`、`^`、`#`、数字、`E`、`O`）。
         let mut no_pad = false;
         while idx < chars.len() {
             match chars[idx] {
@@ -568,7 +505,6 @@ fn parse_posix_date_pattern(pattern: &str) -> Option<ParsedDatePattern> {
     })
 }
 
-/// 解析 POSIX `strftime` 时间格式串（`T_FMT` / `T_FMT_AMPM`）。
 fn parse_posix_time_pattern(pattern: &str) -> ParsedTimePattern {
     let mut use_24_hour = None;
     let mut has_seconds = false;
@@ -674,9 +610,6 @@ fn parse_posix_time_pattern(pattern: &str) -> ParsedTimePattern {
     }
 }
 
-/// 解析 POSIX `nl_langinfo` 返回的原始格式串为结构化 [`PlatformDateTimeFormat`]。
-///
-/// 任何缺失、未知或畸形格式串都会安全降级至对应区域的内置默认规则，严禁 panic。
 #[must_use]
 pub fn parse_posix_date_time_format(
     locale_tag: Option<&str>,
@@ -733,7 +666,6 @@ pub fn parse_posix_date_time_format(
     result
 }
 
-/// 按 POSIX `LC_ALL` > `LC_TIME` > `LANG` 优先级解析时间区域标签。
 #[must_use]
 pub fn parse_posix_time_locale_env(
     lc_all: Option<&str>,
@@ -748,7 +680,6 @@ pub fn parse_posix_time_locale_env(
     None
 }
 
-/// 解析布尔值配置字符串（支持 `true`/`false`/`1`/`0`/`yes`/`no`/`on`/`off`）。
 fn parse_bool_flag(raw: &str) -> Option<bool> {
     let trimmed = raw.trim();
     if trimmed.eq_ignore_ascii_case("true")
@@ -770,15 +701,6 @@ fn parse_bool_flag(raw: &str) -> Option<bool> {
     }
 }
 
-/// 解析 `UNBOUND_DATETIME_FORMAT` 环境变量覆写串。
-///
-/// 支持两类语法（均忽略空白与键名大小写）：
-/// 1. 简短预设名：`iso` / `iso8601`、`us` / `en-us`、`gb` / `uk` / `en-gb`、`zh-cn` / `cn`、`de-de` / `de`；
-/// 2. 分号或逗号分隔的键值对（如 `locale=en-US;order=ymd;sep=-;pad=true;clock=24;seconds=false`），
-///    支持 `locale`、`order`、`sep`、`pad`、`pad_month`、`pad_day`、`clock`、`24h`、`seconds`、
-///    `short_date`、`long_date`、`short_time`、`time`。
-///
-/// 若输入为空或不包含任何有效配置项，返回 `None` 以回退至原生操作系统探测。
 #[must_use]
 pub fn parse_datetime_format_override(raw: &str) -> Option<PlatformDateTimeFormat> {
     let trimmed = raw.trim();
@@ -818,7 +740,6 @@ pub fn parse_datetime_format_override(raw: &str) -> Option<PlatformDateTimeForma
         return None;
     }
 
-    // 若指定了 `locale`，先按该区域初始化默认基线，再依次应用显式字段覆写。
     let initial_locale = pairs
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("locale"))
@@ -919,7 +840,6 @@ pub fn parse_datetime_format_override(raw: &str) -> Option<PlatformDateTimeForma
         return None;
     }
 
-    // 若用户通过覆写提供了原始模式串但未显式指定对应结构字段，则自动解析补全。
     if let Some(pat) = format.short_date_pattern.as_deref() {
         let parsed = if pat.contains('%') {
             parse_posix_date_pattern(pat)
@@ -971,12 +891,6 @@ pub fn parse_datetime_format_override(raw: &str) -> Option<PlatformDateTimeForma
     Some(format)
 }
 
-/// 查询当前操作系统的原生日期时间格式快照。
-///
-/// 优先级：
-/// 1. 有效环境变量 `UNBOUND_DATETIME_FORMAT`；
-/// 2. 操作系统原生区域日期时间格式探测（Windows `GetLocaleInfoEx` / Unix `LC_TIME` + `nl_langinfo`）；
-/// 3. 安全降级至默认 ISO 格式。
 #[must_use]
 pub fn system_date_time_format() -> PlatformDateTimeFormat {
     if let Ok(raw) = std::env::var("UNBOUND_DATETIME_FORMAT")
@@ -1004,9 +918,6 @@ pub fn system_date_time_format() -> PlatformDateTimeFormat {
     }
 }
 
-/// 将相对 Unix 纪元（`1970-01-01T00:00:00`）的秒数按公历纯算术分解为 [`PlatformDateTimeParts`]。
-///
-/// 基于 Howard Hinnant `civil_from_days` 算法，支持 1970 年前后大范围日期且无浮点误差。
 #[must_use]
 pub fn civil_date_time_from_unix_secs(unix_secs: i64) -> Option<PlatformDateTimeParts> {
     const SECS_PER_DAY: i64 = 86_400;
@@ -1017,7 +928,6 @@ pub fn civil_date_time_from_unix_secs(unix_secs: i64) -> Option<PlatformDateTime
     let minute = u8::try_from((secs_of_day % 3_600) / 60).ok()?;
     let second = u8::try_from(secs_of_day % 60).ok()?;
 
-    // Howard Hinnant civil_from_days：以公元 0000-03-01 为纪元偏移 719_468 天。
     let z = days.checked_add(719_468)?;
     let era = z.div_euclid(146_097);
     let doe = u64::try_from(z.rem_euclid(146_097)).ok()?;
@@ -1043,14 +953,6 @@ pub fn civil_date_time_from_unix_secs(unix_secs: i64) -> Option<PlatformDateTime
     })
 }
 
-/// 将 Unix 时间戳（秒，UTC）按当前操作系统本地时区换算为 [`PlatformDateTimeParts`]。
-///
-/// 若时间戳超出平台本地时间 API 可表示范围则返回 `None`。
-///
-/// # 平台边界说明（ADR-0130）
-/// 在 Windows 上当前复用 `FileTimeToLocalFileTime` 而不额外引入 `Win32_System_Time` feature，
-/// 该 API 套用当前时刻的夏令时（DST）偏移，对跨夏令时季节的历史时间戳可能存在 1 小时偏差；
-/// 如后续开启 `Win32_System_Time`，可切换为 `FileTimeToSystemTime` + `SystemTimeToTzSpecificLocalTime`。
 #[must_use]
 pub fn local_date_time_from_unix_secs(unix_secs: i64) -> Option<PlatformDateTimeParts> {
     #[cfg(windows)]
@@ -1070,7 +972,6 @@ pub fn local_date_time_from_unix_secs(unix_secs: i64) -> Option<PlatformDateTime
     }
 }
 
-/// 读取当前操作系统本地时区的日期与挂钟时间。
 #[must_use]
 pub fn current_local_date_time() -> PlatformDateTimeParts {
     #[cfg(windows)]
@@ -1096,7 +997,6 @@ pub fn current_local_date_time() -> PlatformDateTimeParts {
     }
 }
 
-/// 将 UTC Unix 秒数换算为 Windows `FILETIME` 100ns 滴答数（纯逻辑，供跨平台单测验证）。
 #[cfg(any(windows, test))]
 fn unix_secs_to_filetime_ticks(unix_secs: i64) -> Option<u64> {
     const UNIX_TO_FILETIME_EPOCH_SECS: i64 = 11_644_473_600;
@@ -1106,7 +1006,6 @@ fn unix_secs_to_filetime_ticks(unix_secs: i64) -> Option<u64> {
     non_neg_secs.checked_mul(TICKS_PER_SEC)
 }
 
-/// 将 Windows `FILETIME` 100ns 滴答数换算回相对 Unix 纪元的整秒数（纯逻辑，供跨平台单测验证）。
 #[cfg(any(windows, test))]
 fn filetime_ticks_to_unix_secs(ticks: u64) -> Option<i64> {
     const UNIX_TO_FILETIME_EPOCH_SECS: i64 = 11_644_473_600;
@@ -1131,9 +1030,7 @@ mod win32 {
         filetime_ticks_to_unix_secs, parse_win32_date_time_format, unix_secs_to_filetime_ticks,
     };
 
-    /// 调用 `GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, lctype, ...)` 读取单个 NLS 字符串。
     fn query_user_locale_info(lctype: u32) -> Option<String> {
-        // Win32 C 头文件定义 `LOCALE_NAME_USER_DEFAULT = NULL`，即 `PCWSTR::null()`。
         // SAFETY: 首次调用传入 `None` 查询所需 UTF-16 缓冲区长度（含终止 NUL），无内存写入。
         let required = unsafe { GetLocaleInfoEx(PCWSTR::null(), lctype, None) };
         let Ok(required_len) = usize::try_from(required) else {
@@ -1181,7 +1078,6 @@ mod win32 {
         )
     }
 
-    /// 使用 `FileTimeToLocalFileTime` 换算本地时间（注意：套用当前 DST 偏移，对跨 DST 历史时间戳可能差 1 小时）。
     pub(super) fn local_date_time_from_unix_secs(unix_secs: i64) -> Option<PlatformDateTimeParts> {
         let utc_ticks = unix_secs_to_filetime_ticks(unix_secs)?;
         let utc_ft = FILETIME {
@@ -1220,7 +1116,6 @@ mod unix {
         parse_posix_time_locale_env,
     };
 
-    /// RAII 封装 POSIX `locale_t`，确保 `newlocale` 分配的区域句柄在离开作用域时释放。
     struct PosixLocaleGuard(libc::locale_t);
 
     impl PosixLocaleGuard {
@@ -1314,7 +1209,6 @@ mod unix {
         let day = u8::try_from(out_tm.tm_mday).ok()?.clamp(1, 31);
         let hour = u8::try_from(out_tm.tm_hour).ok()?.min(23);
         let minute = u8::try_from(out_tm.tm_min).ok()?.min(59);
-        // POSIX 允许 `tm_sec == 60` 表示闰秒，钳制到 `59` 保持纯挂钟值域不变量。
         let second = u8::try_from(out_tm.tm_sec).ok()?.min(59);
         Some(PlatformDateTimeParts {
             year,
@@ -1381,7 +1275,6 @@ mod tests {
 
     #[test]
     fn parse_win32_formats_covers_standard_and_user_customized_patterns() {
-        // 美式默认：M/d/yyyy + 12h 无秒
         let us = parse_win32_date_time_format(
             Some("en-US"),
             Some("M/d/yyyy"),
@@ -1398,7 +1291,6 @@ mod tests {
         assert!(!us.use_24_hour);
         assert!(!us.show_seconds_by_default);
 
-        // 英文区域下用户自定义 ISO 日期 + 24 小时制含秒
         let custom_us = parse_win32_date_time_format(
             Some("en-US"),
             Some("yyyy-MM-dd"),
@@ -1414,7 +1306,6 @@ mod tests {
         assert!(custom_us.use_24_hour);
         assert!(custom_us.show_seconds_by_default);
 
-        // 德语点号 DMY + 24h
         let de = parse_win32_date_time_format(
             Some("de-DE"),
             Some("dd.MM.yyyy"),
@@ -1430,7 +1321,6 @@ mod tests {
         assert!(de.use_24_hour);
         assert!(!de.show_seconds_by_default);
 
-        // 带单引号字面量与星期前缀 `ddd` 不干扰字段顺序解析
         let quoted = parse_win32_date_time_format(
             Some("zh-CN"),
             Some("ddd yyyy'/'MM'/'dd"),
@@ -1447,7 +1337,6 @@ mod tests {
 
     #[test]
     fn parse_win32_and_posix_malformed_patterns_degrade_gracefully_without_panic() {
-        // 异常、不完整、未闭合引号、纯非 ASCII 字符均不得 panic，且回退至对应区域默认规则。
         let bad_win = parse_win32_date_time_format(
             Some("de-DE"),
             Some("'unterminated yyyy"),
@@ -1512,7 +1401,6 @@ mod tests {
 
     #[test]
     fn parse_cjk_date_patterns_rejects_unit_characters_as_symmetric_separator() {
-        // glibc Linux 中文/日文 `D_FMT` 为 `%Y年%m月%d日`，不得把 `"年"` 提取为对称分隔符。
         let zh_posix = parse_posix_date_time_format(
             Some("zh_CN.UTF-8"),
             Some("%Y年%m月%d日"),
@@ -1527,7 +1415,6 @@ mod tests {
         assert!(zh_posix.use_24_hour);
         assert!(zh_posix.zero_pad_hour);
 
-        // glibc Linux 韩文 `D_FMT` 为 `%Y년 %m월 %d일`，回退至韩语默认分隔符 `"-"`。
         let ko_posix = parse_posix_date_time_format(
             Some("ko_KR.UTF-8"),
             Some("%Y년 %m월 %d일"),
@@ -1539,7 +1426,6 @@ mod tests {
         assert!(!ko_posix.use_24_hour);
         assert!(!ko_posix.zero_pad_hour);
 
-        // Win32 中文日期模式 `yyyy年M月d日` 同样不得把 `"年"` 误作对称分隔符。
         let zh_win = parse_win32_date_time_format(
             Some("zh-CN"),
             Some("yyyy年M月d日"),
@@ -1556,7 +1442,6 @@ mod tests {
         assert!(zh_win.use_24_hour);
         assert!(!zh_win.zero_pad_hour);
 
-        // 校验与 `unbound-theme` 对齐的区域回退默认值（zh-TW 12h、ko-KR `-`、zh-CN 不补零）。
         let tw = PlatformDateTimeFormat::fallback_for_locale(Some("zh-TW"));
         assert!(!tw.use_24_hour);
         assert!(!tw.zero_pad_hour);
@@ -1596,7 +1481,6 @@ mod tests {
             assert!(fmt.use_24_hour);
         }
 
-        // 无效或空覆写应安全回退至原生后端，不 panic。
         {
             let _unset = EnvRestoreGuard::remove("UNBOUND_DATETIME_FORMAT");
             let baseline = system_date_time_format();
@@ -1607,7 +1491,6 @@ mod tests {
 
     #[test]
     fn civil_and_filetime_helpers_match_known_reference_timestamps() {
-        // 1970-01-01 00:00:00 UTC
         assert_eq!(
             civil_date_time_from_unix_secs(0),
             Some(PlatformDateTimeParts {
@@ -1619,7 +1502,6 @@ mod tests {
                 second: 0,
             })
         );
-        // 2024-02-29 23:59:59 UTC（闰年闰日边界）
         assert_eq!(
             civil_date_time_from_unix_secs(1_709_251_199),
             Some(PlatformDateTimeParts {
@@ -1631,7 +1513,6 @@ mod tests {
                 second: 59,
             })
         );
-        // 1969-12-31 23:59:59 UTC（负 Unix 时间戳）
         assert_eq!(
             civil_date_time_from_unix_secs(-1),
             Some(PlatformDateTimeParts {
@@ -1644,7 +1525,6 @@ mod tests {
             })
         );
 
-        // FILETIME 往返校验
         let sample_secs = 1_765_872_470_i64;
         let ticks = unix_secs_to_filetime_ticks(sample_secs).expect("valid filetime ticks");
         assert_eq!(filetime_ticks_to_unix_secs(ticks), Some(sample_secs));
@@ -1660,7 +1540,6 @@ mod tests {
         assert!(now.minute <= 59);
         assert!(now.second <= 59);
 
-        // 2026-06-15 12:34:56 UTC 无论处于何种本地时区，年份与分钟/秒均落在有效区间。
         let converted = local_date_time_from_unix_secs(1_781_526_896).expect("valid timestamp");
         assert_eq!(converted.year, 2026);
         assert_eq!(converted.month, 6);

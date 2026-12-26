@@ -1,8 +1,3 @@
-//! `#1486` `[7/8]` 运行时集成单测：
-//! 覆盖 Step 2.5 浮层键盘会话、强模态 `Escape` 防穿透、安全默认动作首帧惯性抑制、
-//! 破坏性确认框 `CancelSafe` 默认动作、布局后自动 `BringIntoView`、Step 4 滚区翻页与
-//! `ActiveDescendant`/`active_modal_root` 无障碍门禁回流。
-
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yNode};
 use unbound_abi::{Dim, Edges, RawNodeDesc};
@@ -209,7 +204,6 @@ fn strong_modal_swallows_escape_without_penetrating_lower_overlay() {
     assert!(overlay_contains(&rt, POPOVER_KEY));
     assert!(overlay_contains(&rt, DIALOG_KEY));
 
-    // Destructive 弹窗默认策略应为 CancelSafe：进入下一帧且焦点移离按钮时，Enter 仅触发 Cancel。
     let _ = rt.frame(0.016);
     rt.focus_node(None);
     let (_, enter_consumed) = rt.key_with_repeat_consumed(AppKey::Enter, true, bare, false);
@@ -269,7 +263,6 @@ fn modal_default_action_first_frame_suppressed_and_respects_button_and_multiline
 
     let bare = Modifiers::default();
     let mut rt = AppRuntime::new(App, Vec2::new(640.0, 480.0));
-    // 第 1 帧：模态刚入栈（opened_frame_id == current_frame_id），首帧 Enter 必须被抑制。
     let _ = rt.frame(0.0);
     rt.focus_node(Some(SINGLE_INPUT));
     let (_, ff_consumed) = rt.key_with_repeat_consumed(AppKey::Enter, true, bare, false);
@@ -282,7 +275,6 @@ fn modal_default_action_first_frame_suppressed_and_respects_button_and_multiline
         "Enter on modal opening frame must be suppressed by first-frame inertia guard"
     );
 
-    // 推进到下一帧，先松开 Enter，再全新按下 Enter 应触发 Confirm 默认动作。
     let _ = rt.key_with_repeat_consumed(AppKey::Enter, false, bare, false);
     let _ = rt.frame(0.016);
     rt.focus_node(Some(SINGLE_INPUT));
@@ -291,18 +283,15 @@ fn modal_default_action_first_frame_suppressed_and_respects_button_and_multiline
     assert_eq!(rt.state().clicks, vec![CONFIRM_BTN]);
     let _ = rt.key_with_repeat_consumed(AppKey::Enter, false, bare, false);
 
-    // 连发 repeat=true 绝不触发默认动作。
     let _ = rt.key_with_repeat_consumed(AppKey::Enter, true, bare, true);
     assert_eq!(rt.state().clicks, vec![CONFIRM_BTN]);
     let _ = rt.key_with_repeat_consumed(AppKey::Enter, false, bare, false);
 
-    // 聚焦多行 TextArea 时，Enter 绝不越权触发默认动作。
     rt.focus_node(Some(MULTI_INPUT));
     let _ = rt.key_with_repeat_consumed(AppKey::Enter, true, bare, false);
     assert_eq!(rt.state().clicks, vec![CONFIRM_BTN]);
     let _ = rt.key_with_repeat_consumed(AppKey::Enter, false, bare, false);
 
-    // 聚焦普通 Button 时，Enter 激活聚焦按钮自身，绝不抢占为 Confirm。
     rt.focus_node(Some(OTHER_BTN));
     let _ = rt.key_with_repeat_consumed(AppKey::Enter, true, bare, false);
     assert_eq!(rt.state().clicks, vec![CONFIRM_BTN, OTHER_BTN]);
@@ -373,7 +362,6 @@ fn step25_context_menu_keyboard_session_navigates_submenu_typeahead_and_activate
     let _ = rt.frame(0.0);
     assert!(overlay_contains(&rt, MENU_KEY));
 
-    // Down 高亮首项（More 子菜单），Right 展开子菜单并更新 ActiveDescendant。
     let (_, c1) = rt.key_with_repeat_consumed(AppKey::Down, true, bare, false);
     assert!(c1);
     let (_, c2) = rt.key_with_repeat_consumed(AppKey::Right, true, bare, false);
@@ -384,7 +372,6 @@ fn step25_context_menu_keyboard_session_navigates_submenu_typeahead_and_activate
         Some(vec![0])
     );
 
-    // Left 收起子菜单；输入 'b' Typeahead 跳转至 "Beta Action"；Enter 激活并关闭菜单。
     let (_, c3) = rt.key_with_repeat_consumed(AppKey::Left, true, bare, false);
     assert!(c3);
     assert!(!rt.context_menu_submenu_paths.contains_key(&MENU_KEY));
@@ -449,7 +436,6 @@ fn bring_into_view_scrolls_on_a11y_and_step4_paging_works() {
                     .width(Dim::px(300.0))
                     .height(Dim::px(200.0));
                 col.container(SCROLL_KEY, scroll_desc, |inner| {
-                    // 在滚区下方 y=500 处放置可聚焦节点。
                     let item_desc = RawNodeDesc::container()
                         .absolute()
                         .inset(Edges {
@@ -474,7 +460,6 @@ fn bring_into_view_scrolls_on_a11y_and_step4_paging_works() {
     let _ = rt.frame(0.0);
     assert!(rt.state().scroll_events.is_empty());
 
-    // 通过无障碍 ScrollIntoView 触发自动 BringIntoView，下一帧收敛时应滚入安全视口。
     let _ = rt.a11y(ITEM_FAR, A11yAction::ScrollIntoView, None);
     let _ = rt.frame(0.016);
     let last_offset = rt
@@ -483,14 +468,12 @@ fn bring_into_view_scrolls_on_a11y_and_step4_paging_works() {
         .last()
         .map(|(_, off)| *off)
         .unwrap_or(Vec2::ZERO);
-    // 目标 bottom = 532 + 4(margin) = 536，安全底边 = 200 - 10(sticky_bottom) = 190 -> delta = 346
     assert!(
         (last_offset.y - 346.0).abs() < 1.0,
         "expected BringIntoView scroll offset ~346.0, got {:?}",
         last_offset
     );
 
-    // Step 4 滚区翻页：Home 回到 0，PageDown 翻页 0.85 * 200 = 170，End 滚到底部 800。
     rt.focus_node(Some(ITEM_FAR));
     let (_, c_home) = rt.key_with_repeat_consumed(AppKey::Home, true, Modifiers::default(), false);
     assert!(c_home);
@@ -553,7 +536,6 @@ fn a11y_modal_projection_prunes_background_and_gates_actions() {
     let mut rt = AppRuntime::new(App, Vec2::new(640.0, 480.0));
     let _ = rt.frame(0.0);
 
-    // 验证 Semantics 同帧同步 active_modal_root 并裁剪背景按钮。
     let update = rt
         .take_accessibility_update()
         .expect("expected initial AccessKit TreeUpdate");
@@ -569,7 +551,6 @@ fn a11y_modal_projection_prunes_background_and_gates_actions() {
         "background button must be pruned by Semantics::active_modal_root while modal is active"
     );
 
-    // 无障碍回流门禁：背景按钮 Click 被 InputArbiter 拦截，模态内按钮 Click 正常触发激活。
     let _ = rt.a11y(BG_BTN, A11yAction::Click, None);
     assert!(
         rt.state().clicks.is_empty(),
@@ -641,18 +622,15 @@ fn modal_first_frame_and_residual_enter_suppressed_when_button_focused() {
     let mut rt = AppRuntime::new(App, Vec2::new(640.0, 480.0));
     let _ = rt.frame(0.0);
 
-    // 按住 Enter 激活按钮呼出模态，模拟残留 Enter 按压态进入模态首帧。
     rt.focus_node(Some(OPEN_BTN));
     let (_, open_consumed) = rt.key_with_repeat_consumed(AppKey::Enter, true, bare, false);
     assert!(open_consumed);
     assert_eq!(rt.state().clicks, vec![OPEN_BTN]);
 
-    // 下一帧渲染模态入栈（此时 enter_key_held 仍为 true，会建立残留抑制并记录 opened_frame_id）。
     let _ = rt.frame(0.016);
     assert!(overlay_contains(&rt, MODAL_KEY));
     rt.focus_node(Some(MODAL_BTN));
 
-    // 首帧 Enter 落在模态按钮上：必须被抑制且返回 consumed == true，不触发按钮激活。
     let (_, first_frame_consumed) = rt.key_with_repeat_consumed(AppKey::Enter, true, bare, false);
     assert!(
         first_frame_consumed,
@@ -664,7 +642,6 @@ fn modal_first_frame_and_residual_enter_suppressed_when_button_focused() {
         "first-frame Enter must not activate focused modal button"
     );
 
-    // 推进到后续帧但仍未松开 Enter（残留按压态）：继续抑制按钮激活且消费该键。
     let _ = rt.frame(0.032);
     rt.focus_node(Some(MODAL_BTN));
     let (_, residual_consumed) = rt.key_with_repeat_consumed(AppKey::Enter, true, bare, true);
@@ -678,7 +655,6 @@ fn modal_first_frame_and_residual_enter_suppressed_when_button_focused() {
         "residual Enter must not activate focused modal button before release"
     );
 
-    // 松开 Enter 后再全新按下，按钮正常触发激活。
     let _ = rt.key_with_repeat_consumed(AppKey::Enter, false, bare, false);
     let (_, fresh_consumed) = rt.key_with_repeat_consumed(AppKey::Enter, true, bare, false);
     assert!(fresh_consumed);
@@ -756,7 +732,6 @@ fn capture_space_scope_allows_typing_space_in_focused_text_input() {
     let _ = rt.frame(0.0);
     rt.focus_node(Some(TEXT_INPUT_KEY));
 
-    // 在 CAPTURE_SPACE 作用域内聚焦 TextInput 键入 Space：Step 3.5 不应拦截，返回 consumed == false。
     let (_, space_consumed) = rt.key_with_repeat_consumed(AppKey::Space, true, bare, false);
     assert!(
         !space_consumed,
@@ -767,7 +742,6 @@ fn capture_space_scope_allows_typing_space_in_focused_text_input() {
         "CAPTURE_SPACE scope must not receive Space while TextInput is active"
     );
 
-    // 紧接着原生窗口补发 AppEvent::Text(" ")，文本框应正常收到空格。
     let _ = rt.text(" ");
     assert_eq!(
         rt.state().typed_text,

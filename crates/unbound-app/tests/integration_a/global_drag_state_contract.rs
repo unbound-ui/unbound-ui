@@ -1,5 +1,3 @@
-//! 全局拖拽状态上下文（`GlobalDragState`）单源汇流、世代递增与 `MemoContextStamp` 失效契约测试（#2145）。
-
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -72,7 +70,6 @@ fn view_context_remains_copy_and_in_app_data_drag_invalidates_memo_on_every_tran
         Vec2::new(800.0, 600.0),
     );
 
-    // 第 1 帧首次构建，第 2 帧无状态变化命中 Memo 缓存。
     let _ = rt.frame(0.016);
     assert_eq!(observed.borrow().memo_builds, 1);
     assert_eq!(observed.borrow().drag_generation, 0);
@@ -81,7 +78,6 @@ fn view_context_remains_copy_and_in_app_data_drag_invalidates_memo_on_every_tran
     let _ = rt.frame(0.016);
     assert_eq!(observed.borrow().memo_builds, 1);
 
-    // 起拖：generation 单调递增、MemoContextStamp 自动失效、仲裁器拒绝并发抢占。
     let summary = DragPayloadSummary::from_directory("Z:\\Assets\\references");
     rt.begin_data_drag(summary)
         .expect("begin_data_drag should succeed");
@@ -103,7 +99,6 @@ fn view_context_remains_copy_and_in_app_data_drag_invalidates_memo_on_every_tran
         Some(DragEntryKind::Directory)
     );
 
-    // 更新载荷与效果：generation 再次递增并失效缓存。
     let updated = DragPayloadSummary::from_files([DragPathEntry::file("Z:\\Assets\\hero.png")]);
     assert!(rt.update_data_drag(
         Some(updated),
@@ -123,7 +118,6 @@ fn view_context_remains_copy_and_in_app_data_drag_invalidates_memo_on_every_tran
         Some(DragEntryKind::File)
     );
 
-    // 正常结束：复位空闲态并递增 generation。
     assert!(rt.end_data_drag());
     let gen_after_end = rt.global_drag_state().generation();
     assert!(gen_after_end > gen_after_update);
@@ -134,7 +128,6 @@ fn view_context_remains_copy_and_in_app_data_drag_invalidates_memo_on_every_tran
     assert_eq!(observed.borrow().active_kind, ActiveDragKind::None);
     assert_eq!(observed.borrow().payload_label, None);
 
-    // 二次起拖 + 取消：同样单调递增 generation 并复位。
     rt.begin_data_drag(DragPayloadSummary::from_directory("/tmp/demo"))
         .expect("second begin_data_drag should succeed");
     let gen_second_begin = rt.global_drag_state().generation();
@@ -168,7 +161,6 @@ fn external_inbound_drag_and_async_probe_backfill_converge_into_global_drag_stat
     let gen_hover = rt.global_drag_state().generation();
     assert!(gen_hover > 0);
 
-    // 轮询后台异步探盘完成并回填 GlobalDragState。
     let deadline = Instant::now() + Duration::from_secs(2);
     while rt
         .global_drag_state()
@@ -197,7 +189,6 @@ fn external_inbound_drag_and_async_probe_backfill_converge_into_global_drag_stat
     );
     assert_eq!(observed.borrow().payload_probe_pending, Some(false));
 
-    // Leave 离开窗口：清空全局拖拽状态并再次递增 generation。
     let _ = rt.notify_inbound_drag_event(InboundDragEvent::leave());
     assert!(!rt.global_drag_state().is_active());
     assert!(rt.global_drag_state().generation() > gen_after_probe);

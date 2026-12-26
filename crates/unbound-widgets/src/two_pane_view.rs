@@ -1,7 +1,3 @@
-//! 自适应双栏视图（`TwoPaneView`）。
-//!
-//! 对齐 WinUI 3 `TwoPaneView`：依据容器可用宽高与 `min_wide_width` 阈值自动在
-//! 宽屏并排（`Wide`）、纵屏上下（`Tall`）与单栏折叠（`SinglePane`）三种模式间切换。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -15,47 +11,30 @@ use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 单个面板圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const PANE_RADIUS: f32 = 4.0;
-/// 外框内边距。
 const PANEL_PADDING: f32 = 4.0;
-/// 面板标题字号。
 const PANE_FONT_SIZE: f32 = 12.0;
 
-/// 自适应双栏视图的当前排布模式。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TwoPaneViewMode {
-    /// 仅展示主面板（容器尺寸不足以展开双栏）。
     SinglePane,
-    /// 左右并排展示双栏。
     Wide,
-    /// 上下堆叠展示双栏。
     Tall,
 }
 
-/// 自适应双栏视图描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TwoPaneViewDesc {
-    /// 视图外框矩形。
     pub rect: Rect,
-    /// 主面板长度（`Wide` 模式下为宽度，`Tall` 模式下为高度）。
     pub pane1_length: f32,
-    /// 触发双栏展开的最小宽度（或高度）阈值。
     pub min_wide_width: f32,
-    /// 两个面板之间的间距（逻辑像素）。
     pub pane_gap: f32,
-    /// 第一面板标签文本。
     pub pane1_label: String,
-    /// 第二面板标签文本。
     pub pane2_label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl TwoPaneViewDesc {
-    /// 创建自适应双栏视图描述符。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -69,28 +48,24 @@ impl TwoPaneViewDesc {
         }
     }
 
-    /// 设置主面板长度。
     #[must_use]
     pub fn with_pane1_length(mut self, length: f32) -> Self {
         self.pane1_length = length.max(0.0);
         self
     }
 
-    /// 设置触发双栏模式的最小尺寸阈值。
     #[must_use]
     pub fn with_min_wide_width(mut self, min_width: f32) -> Self {
         self.min_wide_width = min_width.max(0.0);
         self
     }
 
-    /// 设置双栏间距。
     #[must_use]
     pub fn with_pane_gap(mut self, gap: f32) -> Self {
         self.pane_gap = gap.max(0.0);
         self
     }
 
-    /// 设置两个面板的展示标签。
     #[must_use]
     pub fn with_labels(
         mut self,
@@ -102,14 +77,12 @@ impl TwoPaneViewDesc {
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（主栏 116px，阈值 160px，间距 8px）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect)
@@ -120,7 +93,6 @@ impl TwoPaneViewDesc {
     }
 }
 
-/// 纯数学求解双栏视图的排布模式及两个面板的矩形。
 #[must_use]
 pub fn solve_two_pane_rects(desc: &TwoPaneViewDesc) -> (TwoPaneViewMode, Rect, Rect) {
     let inner_x = desc.rect.origin.x + PANEL_PADDING;
@@ -148,18 +120,15 @@ pub fn solve_two_pane_rects(desc: &TwoPaneViewDesc) -> (TwoPaneViewMode, Rect, R
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射自适应双栏视图图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_two_pane_view(node: u64, desc: &TwoPaneViewDesc, state: ControlState) -> WidgetOutput {
     emit_two_pane_view_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射自适应双栏视图图元，并通过外部字形塑形回调绘制双栏标签。
 #[must_use]
 pub fn emit_two_pane_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -243,7 +212,6 @@ pub fn emit_two_pane_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad
         pane_z,
     ));
 
-    // 单栏模式下仍保留第二面板图元并将不透明度置零，保持图元拓扑恒定。
     let mut pane2_prim = outlined(
         pane2_rect,
         PANE_RADIUS,

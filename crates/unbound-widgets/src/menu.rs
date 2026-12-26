@@ -1,9 +1,3 @@
-//! 下拉菜单与上下文菜单（Menu）。
-//!
-//! 菜单即数据：包含菜单项、禁用状态、危险操作标记与快捷键。状态机（[`MenuState`]）仅持有当前高亮索引；
-//! `Up`/`Down` 会跳过分隔符与禁用项，`Enter` 上报选中的菜单项。
-//! 发射器绘制背景阴影、表面、每个菜单项的高亮胶囊、图标/标签/快捷键或子菜单箭头以及每条分隔符横线——
-//! 同样为固定描述符保持恒定的图元数量。
 
 use accesskit::{Role, Toggled};
 use unbound_a11y::{A11yAction, A11yNode};
@@ -36,105 +30,55 @@ use crate::shortcut_hint_popover::emit_shortcut_hint_popover_into_output_with_te
 use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::{ControlState, PointerPhase, WidgetDesc, WidgetOutput};
 
-/// 默认行高。
-///
-/// WinUI `MenuFlyoutItemThemePadding = 11,8,11,9` 叠加 20px 行高即 37px，
-/// 与下拉框选中项行高 [`crate::select::SELECT_ROW_HEIGHT`] 保持一致。
 pub const MENU_ITEM_HEIGHT: f32 = 37.0;
-/// Win11 上下文菜单默认项高（`36px`）。
 pub const CONTEXT_MENU_ITEM_HEIGHT: f32 = 36.0;
-/// 菜单面板四边内边距（`4px`，使标准 `8px` 外圆角下自然呈现流畅向内同心圆角）。
 pub const MENU_PANEL_PADDING: f32 = 4.0;
-/// 菜单项高亮胶囊非贴角回退基准圆角（`CornerRole::ItemSelected = 4px`）。
 pub const MENU_ITEM_RADIUS: f32 = 4.0;
-/// 菜单项前置图标槽尺寸（`16×16px`）。
 pub const MENU_ICON_SIZE: f32 = 16.0;
-/// 菜单项前置图标列右侧与标签文本之间的水平间距（`12px`）。
 pub const MENU_ICON_GAP: f32 = 12.0;
-/// 菜单项独立领先状态指示列槽宽（`12px`，用于单选圆点或勾选标记）。
 pub const MENU_INDICATOR_SLOT_WIDTH: f32 = 12.0;
-/// 菜单项独立领先状态指示列右侧间距（`6px`）。
 pub const MENU_INDICATOR_GAP: f32 = 6.0;
-/// 菜单项独立领先状态指示列水平步进（`12 + 6 = 18px`）。
 pub const MENU_INDICATOR_ADVANCE: f32 = MENU_INDICATOR_SLOT_WIDTH + MENU_INDICATOR_GAP;
-/// 菜单开关行右侧紧凑开关胶囊底轨宽度（`28px`）。
 pub const MENU_SWITCH_PILL_WIDTH: f32 = 28.0;
-/// 菜单开关行右侧紧凑开关胶囊底轨高度（`16px`）。
 pub const MENU_SWITCH_PILL_HEIGHT: f32 = 16.0;
-/// 菜单开关行右侧紧凑开关胶囊滑钮直径（`10px`，距底轨四边内缩 `3px`）。
 pub const MENU_SWITCH_KNOB_SIZE: f32 = 10.0;
-/// 菜单开关行主标签与右侧紧凑开关胶囊之间的最小水平间距（`12px`）。
 pub const MENU_SWITCH_PILL_GAP: f32 = 12.0;
-/// 菜单项单选实心圆点直径（`5×5px`，四角半径 `2.5px`）。
 pub const MENU_RADIO_DOT_SIZE: f32 = 5.0;
-/// 菜单项勾选图标尺寸（`12×12px`）。
 pub const MENU_CHECK_ICON_SIZE: f32 = 12.0;
-/// 菜单分隔线行高度（`9px`，居中绘制 `1px` `Token::DIVIDER`）。
 pub const MENU_SEPARATOR_HEIGHT: f32 = 9.0;
-/// 菜单浮层海拔阴影模糊半径。对齐 WinUI 3 `FlyoutElevation` / `MenuFlyout`（18px 解析阴影）。
 pub const MENU_SHADOW: f32 = OverlayElevationTier::Menu.shadow_radius();
-/// 菜单浮层圆角半径。对齐 WinUI `OverlayCornerRadius = 8`（MenuFlyoutPresenter 标准圆角）。
 pub const MENU_RADIUS: f32 = 8.0;
-/// 菜单浮层外描边厚度。对齐 WinUI `SurfaceStrokeColorFlyout`（1px 微描边）。
 pub const MENU_BORDER_WIDTH: f32 = 1.0;
-/// Win11 菜单亚克力毛玻璃模糊半径（逻辑像素，对齐 Fluent `AcrylicInAppFillColorDefault`）。
 pub const MENU_BACKDROP_BLUR: f32 = crate::overlay::AcrylicPreset::Transient.default_blur();
-/// Win11 菜单亚克力顶层釉面不透明度（真实明度/色调/噪点已由 GPU `backdrop.frag` 合成）。
 pub const MENU_ACRYLIC_SURFACE_OPACITY: f32 = crate::overlay::ACRYLIC_SURFACE_GLAZE_OPACITY;
-/// 子菜单指示箭头尺寸（`12×12px`）。
 const MENU_SUBMENU_ARROW_SIZE: f32 = 12.0;
-/// 默认预留给左侧主文案的最小可读宽度（逻辑像素）。
 pub const MENU_MIN_LABEL_WIDTH: f32 = 56.0;
-/// 左侧主文案与右侧快捷键提示之间的最小水平间距（逻辑像素）。
 pub const MENU_LABEL_SHORTCUT_GAP: f32 = 12.0;
-/// Win11 24H2 顶部横向快捷操作栏高度（逻辑像素）。
 pub const MENU_QUICK_BAR_HEIGHT: f32 = 56.0;
-/// 顶部快捷操作按钮图标尺寸（`18×18px`）。
 pub const MENU_QUICK_ACTION_ICON_SIZE: f32 = 18.0;
-/// 顶部快捷操作按钮文字标签字号（`12px`）。
 pub const MENU_QUICK_ACTION_LABEL_SIZE: f32 = 12.0;
-/// 顶部快捷操作按钮最小逻辑宽度（逻辑像素）。
 pub const MENU_QUICK_ACTION_MIN_WIDTH: f32 = 60.0;
-/// 菜单底部可选页脚配置（直接复用 [`crate::input_dropdown::InputDropdownFooter`] 的 Fluent 2 规范与底栏收敛语义）。
 pub type MenuFooter = crate::input_dropdown::InputDropdownFooter;
-/// 菜单底部页脚内容高度（逻辑像素，不含顶部 `1px` 分隔线）。
 pub const MENU_FOOTER_HEIGHT: f32 = crate::input_dropdown::INPUT_DROPDOWN_FOOTER_HEIGHT;
-/// 菜单底部页脚顶部 `1px` 分隔线高度（逻辑像素）。
 pub const MENU_FOOTER_DIVIDER_HEIGHT: f32 =
     crate::input_dropdown::INPUT_DROPDOWN_FOOTER_DIVIDER_HEIGHT;
-/// 菜单底部页脚右下角键盘图标触发热区边长（`28×28` 逻辑像素）。
 pub const MENU_FOOTER_KEYBOARD_BUTTON_SIZE: f32 =
     crate::input_dropdown::INPUT_DROPDOWN_KEYBOARD_BUTTON_SIZE;
-/// 菜单底部页脚兜底说明文案字号（`12px`）。
 pub const MENU_FOOTER_CAPTION_FONT_SIZE: f32 =
     crate::input_dropdown::INPUT_DROPDOWN_CAPTION_FONT_SIZE;
-/// 菜单嵌入式滑块行默认高度（`52px`：上半行 24px 标签与尾标 + 下半行 28px 轨道与拇指）。
 pub const MENU_SLIDER_ITEM_HEIGHT: f32 = 52.0;
-/// 菜单嵌入式滑块上半行标签区高度（`24px`）。
 pub const MENU_SLIDER_HEADER_HEIGHT: f32 = 24.0;
-/// 菜单嵌入式滑块轨道高度（对齐 `SliderDesc` 的 `4px`）。
 pub const MENU_SLIDER_TRACK_HEIGHT: f32 = crate::slider::SLIDER_TRACK;
-/// 菜单嵌入式滑块拇指外盘直径（`16px`）。
 pub const MENU_SLIDER_THUMB_SIZE: f32 = 16.0;
-/// 菜单嵌入式滑块拇指内圆点直径（`8px`）。
 pub const MENU_SLIDER_THUMB_DOT: f32 = 8.0;
-/// 菜单嵌入式滑块最小推荐宽度（逻辑像素）。
 pub const MENU_SLIDER_MIN_WIDTH: f32 = 220.0;
 
-/// 窄空间行布局仲裁结果（左侧主文案可用宽度 + 右侧 `ShortcutHint` 描述符）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct RowShortcutArbitration {
-    /// 仲裁后左侧主文案可用的最大逻辑宽度（保证至少保留最小可读宽度，且与右侧提示永不重叠）。
     pub label_max_width: f32,
-    /// 右侧快捷键提示描述符（若被隐藏或无有效快捷键则为 `None`）。
     pub shortcut_hint: Option<ShortcutHintDesc>,
 }
 
-/// 测量多行容器候选快捷键集合的自然最大列宽（逻辑像素）。
-///
-/// 按 `Full` 完整宽度逐项测量非空 [`ShortcutDisplaySpec`] 并取最大值；
-/// 若集合中无任何非空快捷键，返回 `0.0`。供多行菜单、命令面板、列表与树视图等宿主
-/// 配合 [`arbitrate_row_shortcut_aligned`] 实现右侧快捷键列整体左对齐并消除滚动抖动。
 #[must_use]
 pub fn measure_shortcut_column_width<I, S>(
     specs: I,
@@ -163,10 +107,6 @@ where
     max_w
 }
 
-/// 统一窄空间仲裁：先为左侧主文案预留最小可读宽度，再将剩余 `available_width`
-/// 注入右侧 `ShortcutHint` 触发四级渐进降级至隐藏，确保主文案与快捷键永不重叠。
-///
-/// 等价于以 `aligned_column_width = None` 调用 [`arbitrate_row_shortcut_aligned`]（单行右对齐）。
 #[must_use]
 #[expect(clippy::too_many_arguments)]
 pub fn arbitrate_row_shortcut(
@@ -198,14 +138,6 @@ pub fn arbitrate_row_shortcut(
     )
 }
 
-/// 支持可选右侧统一列宽左对齐的窄空间行级快捷键仲裁。
-///
-/// - 当 `aligned_column_width` 为 `Some(raw_col_w)`（且 `raw_col_w > 0.0`）时：
-///   将列宽钳制至容器允许的最大槽宽 `max_slot_w = (total_span - min_label_floor - gap).max(0.0)`，
-///   在统一列起点 `col_x = content_right - col_w` 左对齐起绘，并以 `available_width = Some(col_w)`
-///   执行四级渐进降级；若单行触发 `OverflowPolicy::Hide`，仅该行隐藏并回收整行标签宽度，
-///   不破坏同列其他行的对齐起点。
-/// - 当 `aligned_column_width` 为 `None` 时：回退为单行右对齐。
 #[must_use]
 #[expect(clippy::too_many_arguments)]
 pub fn arbitrate_row_shortcut_aligned(
@@ -287,7 +219,6 @@ pub fn arbitrate_row_shortcut_aligned(
     }
 }
 
-/// 行尾 `Plain` 快捷键槽位探测结果（供多行容器共享列宽钳制与左对齐起点计算）。
 pub(crate) struct TrailingShortcutSlot {
     pub(crate) hint_desc: ShortcutHintDesc,
     pub(crate) slot_width: f32,
@@ -295,9 +226,6 @@ pub(crate) struct TrailingShortcutSlot {
     pub(crate) dialect: KeyDisplayDialect,
 }
 
-/// 按可选共享列宽探测行尾 `Plain` 快捷键槽位（钳制至 `avail_w` 并执行 `OverflowPolicy::Hide` 降级）。
-///
-/// 若当前行在 `avail_w` 下触发隐藏则返回 `None`；否则返回可直接定位于 `right_edge - slot_width` 的槽位信息。
 #[must_use]
 pub(crate) fn resolve_trailing_shortcut_slot(
     spec: &ShortcutDisplaySpec,
@@ -336,31 +264,26 @@ pub(crate) fn resolve_trailing_shortcut_slot(
     })
 }
 
-/// 为菜单项生成确定性子热区节点键。
 #[must_use]
 pub const fn menu_item_node(menu_key: u64, index: usize) -> u64 {
     menu_key ^ 0x4D45_4E55_0000_0000u64 ^ (index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15u64) ^ 3
 }
 
-/// 为顶部快捷操作栏按钮生成确定性子热区节点键。
 #[must_use]
 pub const fn menu_quick_action_node(menu_key: u64, index: usize) -> u64 {
     menu_key ^ 0x5155_4943_4B00_0000u64 ^ (index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15u64) ^ 7
 }
 
-/// 为菜单底部页脚右下角键盘图标触发按钮派生稳定子节点键。
 #[must_use]
 pub const fn menu_footer_keyboard_node(menu_key: u64) -> u64 {
     menu_key ^ 0x4D46_4F4F_5445_5201u64
 }
 
-/// 为菜单底部页脚二级快捷键悬停弹窗派生稳定浮层节点键。
 #[must_use]
 pub const fn menu_footer_shortcut_popover_key(menu_key: u64) -> u64 {
     menu_key ^ 0x4D46_4F4F_5445_5202u64
 }
 
-/// 为级联子菜单面板生成确定性节点键（`path` 为空时返回根面板键 `menu_key`）。
 #[must_use]
 pub fn submenu_panel_node(menu_key: u64, path: &[usize]) -> u64 {
     if path.is_empty() {
@@ -375,11 +298,6 @@ pub fn submenu_panel_node(menu_key: u64, path: &[usize]) -> u64 {
     key
 }
 
-/// 计算级联子菜单面板在视口内的弹出矩形。
-///
-/// - 默认展开在父菜单项右侧，首项顶边与 `parent_item_rect` 对齐；
-/// - 若右侧超出 `viewport` 宽度，自动翻转至父菜单项左侧；
-/// - 水平与垂直方向均严格钳制在 `viewport` 内部。
 #[must_use]
 pub fn place_submenu_rect(
     parent_item_rect: Rect,
@@ -406,10 +324,6 @@ pub fn place_submenu_rect(
     Rect::new(x, y, w, h)
 }
 
-/// 判断菜单项列表中是否存在需要独立领先状态指示列（单选圆点或勾选标记）的条目。
-///
-/// 仅当存在至少 1 项非分隔符且非开关（`!is_switch`）的活跃单选或勾选项（`Some(true)`）时返回 `true`；
-/// 全未激活时自动折叠以回归 `16px` 紧凑左缘，开关行统一渲染于右侧尾槽。
 #[must_use]
 fn items_have_indicator_column(items: &[MenuItem]) -> bool {
     items.iter().any(|it| {
@@ -417,7 +331,6 @@ fn items_have_indicator_column(items: &[MenuItem]) -> bool {
     })
 }
 
-/// 计算菜单项主标签可用的右边界（按 `is_switch > has_submenu() > shortcut` 预留右侧尾槽）。
 #[must_use]
 fn row_content_right(pill_right: f32, label_left: f32, item: &MenuItem) -> f32 {
     if item.is_switch {
@@ -429,7 +342,6 @@ fn row_content_right(pill_right: f32, label_left: f32, item: &MenuItem) -> f32 {
     }
 }
 
-/// 计算开关菜单项右侧紧凑开关胶囊（Toggle Pill）的底轨矩形。
 #[must_use]
 fn switch_track_rect(pill: Rect, row: Rect) -> Rect {
     Rect::new(
@@ -440,7 +352,6 @@ fn switch_track_rect(pill: Rect, row: Rect) -> Rect {
     )
 }
 
-/// 判断菜单项列表中是否存在需要前置图标列的条目。
 #[must_use]
 fn items_have_icon_column(items: &[MenuItem]) -> bool {
     items
@@ -448,7 +359,6 @@ fn items_have_icon_column(items: &[MenuItem]) -> bool {
         .any(|it| !it.separator && it.widget_icon != WidgetIcon::None)
 }
 
-/// 根据菜单项标签、独立领先指示列、前置图标列、快捷键与子菜单箭头估算菜单面板的逻辑宽度。
 #[must_use]
 pub fn measure_menu_width(items: &[MenuItem], min_width: f32, max_width: f32) -> f32 {
     let min_w = min_width.max(1.0);
@@ -522,7 +432,6 @@ pub fn measure_menu_width(items: &[MenuItem], min_width: f32, max_width: f32) ->
     width.clamp(min_w, max_w)
 }
 
-/// 估算顶部快捷操作按钮单行短标签在 [`MENU_QUICK_ACTION_LABEL_SIZE`] 下的逻辑宽度（逻辑像素）。
 #[must_use]
 pub fn measure_quick_action_label_width(label: &str) -> f32 {
     label
@@ -537,43 +446,29 @@ pub fn measure_quick_action_label_width(label: &str) -> f32 {
         .sum()
 }
 
-/// 单个菜单项的预塑形字形与交互状态。
 #[derive(Clone, Debug, Default)]
 pub struct MenuItemRenderRow<'a> {
-    /// 左对齐主标签字形。
     pub label_glyphs: &'a [GlyphQuad],
-    /// 右对齐快捷键提示字形。
     pub shortcut_glyphs: &'a [GlyphQuad],
-    /// 该菜单项独立的指针交互阶段。
     pub phase: PointerPhase,
 }
 
-/// 顶部横向快捷操作按钮的预塑形字形与交互状态。
 #[derive(Clone, Debug, Default)]
 pub struct MenuQuickActionRender<'a> {
-    /// 居中短标签字形。
     pub label_glyphs: &'a [GlyphQuad],
-    /// 该快捷按钮独立的指针交互阶段。
     pub phase: PointerPhase,
 }
 
-/// Win11 24H2 上下文菜单顶部横向快捷操作按钮描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuQuickAction {
-    /// 稳定语义标识（点击后按此 ID 统一派发选中事件）。
     pub id: MenuItemId,
-    /// 图标下方的短文字标签。
     pub label: String,
-    /// 顶部图标（与 [`MenuItem`] 一致使用 [`WidgetIcon`]）。
     pub icon: WidgetIcon,
-    /// 是否可交互（禁用时置灰且不可命中）。
     pub enabled: bool,
-    /// 可选悬停提示文本。
     pub tooltip: Option<String>,
 }
 
 impl MenuQuickAction {
-    /// 构造默认启用的顶部快捷操作按钮。
     #[must_use]
     pub fn new(id: impl Into<MenuItemId>, label: impl Into<String>, icon: WidgetIcon) -> Self {
         Self {
@@ -585,14 +480,12 @@ impl MenuQuickAction {
         }
     }
 
-    /// 设置快捷按钮启用状态。
     #[must_use]
     pub const fn with_enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
     }
 
-    /// 附加悬停提示文本。
     #[must_use]
     pub fn with_tooltip(mut self, tooltip: impl Into<String>) -> Self {
         self.tooltip = Some(tooltip.into());
@@ -600,18 +493,15 @@ impl MenuQuickAction {
     }
 }
 
-/// 菜单项稳定语义标识（用于按语义 ID 路由激活与状态更新，彻底取代脆弱下标）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct MenuItemId(pub String);
 
 impl MenuItemId {
-    /// 构造语义菜单项标识。
     #[must_use]
     pub fn new(id: impl Into<String>) -> Self {
         Self(id.into())
     }
 
-    /// 以字符串切片访问内部标识。
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -636,19 +526,14 @@ impl core::fmt::Display for MenuItemId {
     }
 }
 
-/// 分段切换菜单行（`Segment`）的单个选项定义。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SegmentOption {
-    /// 选项对应的语义值。
     pub value: String,
-    /// 选项展示文案。
     pub label: String,
-    /// 可选前置图标。
     pub widget_icon: WidgetIcon,
 }
 
 impl SegmentOption {
-    /// 创建纯文本分段选项。
     #[must_use]
     pub fn new(value: impl Into<String>, label: impl Into<String>) -> Self {
         Self {
@@ -658,7 +543,6 @@ impl SegmentOption {
         }
     }
 
-    /// 附加统一前置图标。
     #[must_use]
     pub fn with_widget_icon(mut self, icon: WidgetIcon) -> Self {
         self.widget_icon = icon;
@@ -666,31 +550,22 @@ impl SegmentOption {
     }
 }
 
-/// 菜单嵌入式保活滑块条目规格（`MenuItem::slider`）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuSliderSpec {
-    /// 最小值。
     pub min: f32,
-    /// 最大值。
     pub max: f32,
-    /// 步进值（`<= 0.0` 表示连续滑动；键盘步进回退为总跨度的 `1%`）。
     pub step: f32,
-    /// 当前数值（已钳制在 `[min, max]`）。
     pub value: f32,
-    /// 可选右对齐数值尾标文案（未设置时按 `step` 精度自动格式化 `value`）。
     pub value_label: Option<String>,
-    /// 禁用态下右侧展示的提示文案（优先于 `value_label` 展示）。
     pub disabled_hint: Option<String>,
 }
 
 impl MenuSliderSpec {
-    /// 返回规范化后的有序闭区间 `(lo, hi)`。
     #[must_use]
     pub fn normalized_bounds(&self) -> (f32, f32) {
         (self.min.min(self.max), self.max.max(self.min))
     }
 
-    /// 将原始数值按 `step`（相对于区间下界）步进量化并钳制在 `[min, max]` 内。
     #[must_use]
     pub fn quantize(&self, raw: f32) -> f32 {
         let (lo, hi) = self.normalized_bounds();
@@ -703,7 +578,6 @@ impl MenuSliderSpec {
         }
     }
 
-    /// 返回当前数值在 `[min, max]` 中的归一化比例 `[0.0, 1.0]`。
     #[must_use]
     pub fn ratio(&self) -> f32 {
         let (lo, hi) = self.normalized_bounds();
@@ -715,7 +589,6 @@ impl MenuSliderSpec {
         }
     }
 
-    /// 按键盘方向（`-1` 减小，`+1` 增大）步进并返回钳制后的目标数值。
     #[must_use]
     pub fn step_delta(&self, direction: i32) -> f32 {
         let (lo, hi) = self.normalized_bounds();
@@ -727,7 +600,6 @@ impl MenuSliderSpec {
         self.quantize(self.value + delta * direction as f32)
     }
 
-    /// 将给定滑块轨道矩形与指针横坐标映射为步进量化后的数值（钳制在 `[min, max]`）。
     #[must_use]
     pub fn value_from_track_x(&self, track: Rect, pointer_x: f32) -> f32 {
         let (lo, hi) = self.normalized_bounds();
@@ -739,7 +611,6 @@ impl MenuSliderSpec {
         self.quantize(lo + ratio * (hi - lo))
     }
 
-    /// 计算滑块行右上角应显示的尾标文案（禁用态优先使用 `disabled_hint`）。
     #[must_use]
     pub fn display_trailing_text(&self, disabled: bool) -> String {
         if disabled {
@@ -760,58 +631,32 @@ impl MenuSliderSpec {
     }
 }
 
-/// 菜单中的单行条目。
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuItem {
-    /// 稳定语义标识（推荐所有可交互项显式设置，支持跨语言与级联深搜路由）。
     pub id: Option<MenuItemId>,
-    /// 可见标签。
     pub label: String,
-    /// 绘制在右侧的快捷键提示（兼容保留，推荐使用 `shortcut_spec` 或 `command_id`）。
     pub shortcut: String,
-    /// 结构化快捷键展示规格 IR（优先于 `shortcut` 字符串）。
     pub shortcut_spec: Option<ShortcutDisplaySpec>,
-    /// 关联的语义命令标识（用于随全局改键实时刷新）。
     pub command_id: Option<CommandId>,
-    /// 该行是否不可选择。
     pub disabled: bool,
-    /// 该行是分隔符而非操作项。
     pub separator: bool,
-    /// 该行是否为「当前值」。
-    ///
-    /// 与键盘/指针高亮不同：下拉框重新打开时，选中项即使不再被高亮也要保留
-    /// 左侧 3px 强调条，表明「当前选的是这一项」。
     pub selected: bool,
-    /// 该行是否为危险操作项（使用 `Token::ERROR` 前景色）。
     pub danger: bool,
-    /// 统一前置图标槽（支持内置矢量与外部彩色纹理）。
     pub widget_icon: WidgetIcon,
-    /// 可勾选行的勾选状态（`Some` 表示可勾选）。
     pub checked: Option<bool>,
-    /// 单选行的选中状态（`Some(true)` 在领先指示列绘制实心圆点，`Some(false)` 保留指示列对齐占位）。
     pub radio: Option<bool>,
-    /// 是否为开关切换行（默认开启 `keep_open` 保活语义，点击不解散菜单）。
     pub is_switch: bool,
-    /// 点击/激活该行后是否保持菜单打开（Zero-Dismiss on Toggle）。
     pub keep_open: bool,
-    /// 分段切换行的选项列表（非空时表示分段切换行）。
     pub segments: Option<Vec<SegmentOption>>,
-    /// 分段切换行当前激活的语义值。
     pub active_segment: Option<String>,
-    /// 嵌入式保活滑块规格（`Some` 表示滑块行，默认 `keep_open = true`）。
     pub slider: Option<MenuSliderSpec>,
-    /// 可选悬停提示文本。
     pub tooltip: Option<String>,
-    /// 按 `ArrowRight` 打开的嵌套子菜单（若有）。
     pub submenu: Option<Vec<MenuItem>>,
-    /// 是否为非交互轻量加载占位行（展示加载态视觉，点击不关闭菜单）。
     pub loading: bool,
-    /// 是否采用按需懒加载级联子菜单（悬停展开时触发宿主异步填充）。
     pub lazy_submenu: bool,
 }
 
 impl MenuItem {
-    /// 创建可选择的操作项。
     #[must_use]
     pub fn action(label: impl Into<String>) -> Self {
         Self {
@@ -839,13 +684,11 @@ impl MenuItem {
         }
     }
 
-    /// 创建单选菜单项（`checked = true` 时在领先指示列绘制实心圆点）。
     #[must_use]
     pub fn radio(label: impl Into<String>, checked: bool) -> Self {
         Self::action(label).with_radio(checked)
     }
 
-    /// 创建零解散保活开关行（`Switch`，默认 `keep_open = true`）。
     #[must_use]
     pub fn switch(id: impl Into<MenuItemId>, label: impl Into<String>, checked: bool) -> Self {
         Self {
@@ -873,7 +716,6 @@ impl MenuItem {
         }
     }
 
-    /// 创建零解散保活分段切换行（`Segment`，默认 `keep_open = true`）。
     #[must_use]
     pub fn segment(
         id: impl Into<MenuItemId>,
@@ -906,7 +748,6 @@ impl MenuItem {
         }
     }
 
-    /// 创建零解散保活嵌入式滑块行（默认 `keep_open = true`）。
     #[must_use]
     pub fn slider(
         id: impl Into<MenuItemId>,
@@ -950,7 +791,6 @@ impl MenuItem {
         }
     }
 
-    /// 创建水平分隔符。
     #[must_use]
     pub fn separator() -> Self {
         Self {
@@ -978,7 +818,6 @@ impl MenuItem {
         }
     }
 
-    /// 创建非交互轻量加载占位行（展示加载态视觉，点击不关闭菜单）。
     #[must_use]
     pub fn loading_placeholder(id: impl Into<MenuItemId>, label: impl Into<String>) -> Self {
         Self {
@@ -1009,42 +848,36 @@ impl MenuItem {
         }
     }
 
-    /// 绑定稳定语义标识。
     #[must_use]
     pub fn with_id(mut self, id: impl Into<MenuItemId>) -> Self {
         self.id = Some(id.into());
         self
     }
 
-    /// 配置点击该项后是否保持菜单打开。
     #[must_use]
     pub fn keep_open(mut self, keep_open: bool) -> Self {
         self.keep_open = keep_open;
         self
     }
 
-    /// 附加悬停提示文本。
     #[must_use]
     pub fn with_tooltip(mut self, tooltip: impl Into<String>) -> Self {
         self.tooltip = Some(tooltip.into());
         self
     }
 
-    /// 标记该行为当前值（下拉框选中项）。
     #[must_use]
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
         self
     }
 
-    /// 标记该菜单项为危险操作项（使用 `Token::ERROR` 前景色）。
     #[must_use]
     pub fn danger(mut self, danger: bool) -> Self {
         self.danger = danger;
         self
     }
 
-    /// 附加快捷键提示字符串（自动解析为结构化 [`ShortcutDisplaySpec`]）。
     #[must_use]
     pub fn with_shortcut(mut self, shortcut: impl Into<String>) -> Self {
         let raw = shortcut.into();
@@ -1055,7 +888,6 @@ impl MenuItem {
         self
     }
 
-    /// 附加结构化快捷键展示规格 IR。
     #[must_use]
     pub fn with_shortcut_spec(mut self, spec: ShortcutDisplaySpec) -> Self {
         if spec.is_empty() {
@@ -1068,14 +900,12 @@ impl MenuItem {
         self
     }
 
-    /// 关联语义命令标识（支持随全局改键实时刷新或解绑折叠）。
     #[must_use]
     pub fn with_command_id(mut self, command_id: CommandId) -> Self {
         self.command_id = Some(command_id);
         self
     }
 
-    /// 获取当前生效的结构化快捷键展示规格（优先 `shortcut_spec`，回退解析 `shortcut`）。
     #[must_use]
     pub fn effective_shortcut_spec(&self) -> Option<ShortcutDisplaySpec> {
         if let Some(spec) = self.shortcut_spec.as_ref().filter(|s| !s.is_empty()) {
@@ -1089,7 +919,6 @@ impl MenuItem {
         None
     }
 
-    /// 根据命令目录与键绑定覆盖表同步该菜单项及子菜单的快捷键展示规格。
     pub fn sync_shortcut(&mut self, registry: &CommandRegistry, overrides: &KeymapOverrides) {
         if let Some(ref cid) = self.command_id {
             self.shortcut_spec = registry.display_spec_for(cid, overrides);
@@ -1106,20 +935,17 @@ impl MenuItem {
         }
     }
 
-    /// 附加统一前置图标（支持内置矢量或外部彩色纹理）。
     #[must_use]
     pub fn with_widget_icon(mut self, icon: WidgetIcon) -> Self {
         self.widget_icon = icon;
         self
     }
 
-    /// 附加统一前置图标（[`Self::with_widget_icon`] 的链式别名）。
     #[must_use]
     pub fn with_icon(self, icon: WidgetIcon) -> Self {
         self.with_widget_icon(icon)
     }
 
-    /// 为嵌入式滑块行设置右对齐数值尾标文案（如 `"75%"`、`"1.5x"`）。
     #[must_use]
     pub fn with_value_label(mut self, label: impl Into<String>) -> Self {
         if let Some(spec) = self.slider.as_mut() {
@@ -1128,7 +954,6 @@ impl MenuItem {
         self
     }
 
-    /// 为嵌入式滑块行设置禁用态右侧提示文案（禁用时优先于数值尾标显示）。
     #[must_use]
     pub fn with_disabled_hint(mut self, hint: impl Into<String>) -> Self {
         if let Some(spec) = self.slider.as_mut() {
@@ -1137,98 +962,83 @@ impl MenuItem {
         self
     }
 
-    /// 设为可勾选行（已勾选或未勾选）。
     #[must_use]
     pub fn checked(mut self, checked: bool) -> Self {
         self.checked = Some(checked);
         self
     }
 
-    /// 设为单选行（已选中或未选中）。
     #[must_use]
     pub fn with_radio(mut self, checked: bool) -> Self {
         self.radio = Some(checked);
         self
     }
 
-    /// 附加嵌套子菜单。
     #[must_use]
     pub fn with_submenu(mut self, items: Vec<MenuItem>) -> Self {
         self.submenu = Some(items);
         self
     }
 
-    /// 标记该菜单项采用按需懒加载级联子菜单（悬停展开时由宿主异步填充）。
     #[must_use]
     pub const fn with_lazy_submenu(mut self, lazy: bool) -> Self {
         self.lazy_submenu = lazy;
         self
     }
 
-    /// 将菜单项设为禁用。
     #[must_use]
     pub fn disabled(mut self) -> Self {
         self.disabled = true;
         self
     }
 
-    /// 按布尔值配置菜单项的禁用状态。
     #[must_use]
     pub const fn with_disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 判断菜单项是否为嵌入式滑块行。
     #[must_use]
     pub const fn is_slider(&self) -> bool {
         self.slider.is_some()
     }
 
-    /// 只读访问嵌入式滑块规格（非滑块行返回 `None`）。
     #[must_use]
     pub const fn slider_spec(&self) -> Option<&MenuSliderSpec> {
         self.slider.as_ref()
     }
 
-    /// 判断菜单项是否为非交互加载占位行。
     #[must_use]
     pub const fn is_loading(&self) -> bool {
         self.loading
     }
 
-    /// 判断菜单项是否可被选中。
     #[must_use]
     pub fn selectable(&self) -> bool {
         !self.disabled && !self.separator && !self.loading
     }
 
-    /// 判断菜单项是否会打开嵌套子菜单（含非空静态子菜单或已声明按需懒加载）。
     #[must_use]
     pub fn has_submenu(&self) -> bool {
         self.lazy_submenu || self.submenu.as_ref().is_some_and(|items| !items.is_empty())
     }
 
-    /// 判断菜单项是否声明了懒加载且子菜单尚未填充。
     #[must_use]
     pub fn needs_lazy_submenu_load(&self) -> bool {
         self.lazy_submenu && self.submenu.as_ref().is_none_or(Vec::is_empty)
     }
 
-    /// 判断菜单项是否为可激活叶子行（非分隔符且无子菜单）。
     #[must_use]
     pub fn is_leaf(&self) -> bool {
         !self.separator && !self.has_submenu()
     }
 
-    /// 返回点击该行后是否应保持菜单不关闭。
     #[must_use]
     pub fn is_keep_open(&self) -> bool {
         self.keep_open || self.is_switch || self.segments.is_some() || self.slider.is_some()
     }
 }
 
-/// 在菜单项树（含嵌套子菜单）中按语义标识递归查找条目。
 #[must_use]
 pub fn find_menu_item_by_id<'a>(items: &'a [MenuItem], id: &str) -> Option<&'a MenuItem> {
     for item in items {
@@ -1248,7 +1058,6 @@ pub fn find_menu_item_by_id<'a>(items: &'a [MenuItem], id: &str) -> Option<&'a M
     None
 }
 
-/// 在菜单项树（含嵌套子菜单）中按语义标识递归查找其完整索引路径。
 #[must_use]
 pub fn find_menu_item_path_by_id(items: &[MenuItem], id: &str) -> Option<Vec<usize>> {
     fn walk(items: &[MenuItem], id: &str, prefix: &mut Vec<usize>) -> Option<Vec<usize>> {
@@ -1274,7 +1083,6 @@ pub fn find_menu_item_path_by_id(items: &[MenuItem], id: &str) -> Option<Vec<usi
     walk(items, id, &mut prefix)
 }
 
-/// 按多级索引路径在菜单项树中定位目标条目。
 #[must_use]
 pub fn find_menu_item_by_path<'a>(items: &'a [MenuItem], path: &[usize]) -> Option<&'a MenuItem> {
     let (&first, rest) = path.split_first()?;
@@ -1286,7 +1094,6 @@ pub fn find_menu_item_by_path<'a>(items: &'a [MenuItem], path: &[usize]) -> Opti
     }
 }
 
-/// 按多级索引路径在菜单项树中可变定位目标条目。
 #[must_use]
 pub fn find_menu_item_by_path_mut<'a>(
     items: &'a mut [MenuItem],
@@ -1301,7 +1108,6 @@ pub fn find_menu_item_by_path_mut<'a>(
     }
 }
 
-/// 按语义标识递归更新嵌入式滑块行的当前数值（步进量化并钳制至 `[min, max]`）。
 pub fn set_menu_item_slider_value_by_id(
     items: &mut [MenuItem],
     id: &str,
@@ -1329,7 +1135,6 @@ pub fn set_menu_item_slider_value_by_id(
     None
 }
 
-/// 按语义标识递归更新菜单项的勾选/开关状态，返回是否命中并更新。
 pub fn set_menu_item_checked_by_id(items: &mut [MenuItem], id: &str, checked: bool) -> bool {
     for item in items {
         if item
@@ -1349,7 +1154,6 @@ pub fn set_menu_item_checked_by_id(items: &mut [MenuItem], id: &str, checked: bo
     false
 }
 
-/// 按语义标识递归更新分段切换行的当前激活值，返回是否命中并更新。
 pub fn set_menu_item_segment_by_id(
     items: &mut [MenuItem],
     id: &str,
@@ -1381,7 +1185,6 @@ pub fn set_menu_item_segment_by_id(
     walk(items, id, &val)
 }
 
-/// 递归清理菜单项列表中的首尾分隔符与连续重复分隔符。
 #[must_use]
 pub fn sanitize_menu_separators(items: Vec<MenuItem>) -> Vec<MenuItem> {
     let mut out: Vec<MenuItem> = Vec::with_capacity(items.len());
@@ -1407,34 +1210,20 @@ pub fn sanitize_menu_separators(items: Vec<MenuItem>) -> Vec<MenuItem> {
     out
 }
 
-/// 菜单的纯描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuDesc {
-    /// 菜单矩形。
     pub rect: Rect,
-    /// Win11 24H2 顶部横向快捷操作按钮列表（默认空，不影响现有菜单）。
     pub quick_actions: Vec<MenuQuickAction>,
-    /// 从上到下排列的菜单行列表。
     pub items: Vec<MenuItem>,
-    /// 行高。
     pub item_height: f32,
-    /// 圆角半径。
     pub radius: f32,
-    /// 绘制顺序键。
     pub z: u16,
-    /// 已知时菜单必须保持在内的视口。
     pub viewport: Option<Rect>,
-    /// 面板上下内边距（`MenuDesc::new` 保持 `0.0` 向后兼容，`MenuDesc::context_menu` 默认 `MENU_PANEL_PADDING`）。
     panel_padding: f32,
-    /// 是否为分隔线行启用紧凑高度（`MENU_SEPARATOR_HEIGHT`）。
     compact_separators: bool,
-    /// 菜单亚克力毛玻璃模糊半径（`MenuDesc::context_menu` 默认启用 [`MENU_BACKDROP_BLUR`]）。
     backdrop_blur: f32,
-    /// 可选的局部表面材质覆写（ADR-0085；默认 `None`，跟随全局 `SurfaceStyle`）。
     pub surface_override: Option<SurfaceOverride>,
-    /// 菜单入场动效语义（默认 [`OverlayMotionKind::None`]，保证一级右键菜单与系统托盘菜单 0ms 瞬显）。
     pub motion: OverlayMotionKind,
-    /// 可选底部页脚配置（默认 `None`，保持无页脚菜单 0 额外图元与零布局开销）。
     pub footer: Option<MenuFooter>,
 }
 
@@ -1446,7 +1235,6 @@ impl MenuDesc {
             quick_actions: Vec::new(),
             items,
             item_height: MENU_ITEM_HEIGHT,
-            // `MenuFlyoutPresenter` 的 `CornerRadius = OverlayCornerRadius = 8`。
             radius: MENU_RADIUS,
             z: 905,
             viewport: None,
@@ -1459,8 +1247,6 @@ impl MenuDesc {
         }
     }
 
-    /// 创建符合 Win11 上下文菜单密度的描述符（无标题头、`item_height = CONTEXT_MENU_ITEM_HEIGHT (36.0)`、
-    /// 上下 `MENU_PANEL_PADDING (6.0)` 内边距、`MENU_SEPARATOR_HEIGHT (9.0)` 分隔线与 Win11 亚克力毛玻璃底板）。
     #[must_use]
     pub fn context_menu(rect: Rect, items: Vec<MenuItem>) -> Self {
         Self {
@@ -1480,69 +1266,59 @@ impl MenuDesc {
         }
     }
 
-    /// 配置底部可选页脚（含顶部 `1px` 分隔线、`36dp` 栏高与右下角快捷键悬停提示）。
     #[must_use]
     pub fn with_footer(mut self, footer: MenuFooter) -> Self {
         self.footer = Some(footer);
         self
     }
 
-    /// 以 `Option` 形式配置或清除底部可选页脚。
     #[must_use]
     pub fn with_footer_opt(mut self, footer: Option<MenuFooter>) -> Self {
         self.footer = footer;
         self
     }
 
-    /// 配置顶部横向图文快捷操作栏按钮列表。
     #[must_use]
     pub fn with_quick_actions(mut self, actions: Vec<MenuQuickAction>) -> Self {
         self.quick_actions = actions;
         self
     }
 
-    /// 覆写菜单项行高。
     #[must_use]
     pub fn with_item_height(mut self, height: f32) -> Self {
         self.item_height = height.max(1.0);
         self
     }
 
-    /// 返回菜单亚克力毛玻璃模糊半径（`0.0` 表示不透明常规表面）。
     #[must_use]
     pub const fn backdrop_blur(&self) -> f32 {
         self.backdrop_blur
     }
 
-    /// 覆写菜单亚克力毛玻璃模糊半径（`0.0` 关闭亚克力虚化）。
     #[must_use]
     pub fn with_backdrop_blur(mut self, blur: f32) -> Self {
         self.backdrop_blur = blur.max(0.0);
         self
     }
 
-    /// 显式锁定该菜单的表面材质覆写（ADR-0085）。
     #[must_use]
     pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
         self.surface_override = Some(surface_override);
         self
     }
 
-    /// 覆写菜单入场动效语义（例如左键触发的下拉菜单显式开启 [`OverlayMotionKind::PopupSlide`]）。
     #[must_use]
     pub const fn with_motion(mut self, motion: OverlayMotionKind) -> Self {
         self.motion = motion;
         self
     }
 
-    /// 构造带 DWM 标准圆角与浮层 Z 切分阈值的亚克力毛玻璃背板请求。
     #[must_use]
     pub fn backdrop_request(&self, node: u64) -> Option<crate::overlay::BackdropRequest> {
         crate::overlay::BackdropRequest::new(node, self.rect, self.backdrop_blur)
             .map(|req| req.with_corner_radius(self.radius).with_z(self.z))
     }
 
-    /// 返回单行的实际高度（分隔线采用 `MENU_SEPARATOR_HEIGHT`，滑块行采用 `MENU_SLIDER_ITEM_HEIGHT`）。
     #[must_use]
     fn row_height(&self, item: &MenuItem) -> f32 {
         if item.separator && self.compact_separators {
@@ -1554,39 +1330,32 @@ impl MenuDesc {
         }
     }
 
-    /// 根据命令目录与键绑定覆盖表实时同步所有菜单项及其子菜单的快捷键展示规格。
     pub fn sync_shortcuts(&mut self, registry: &CommandRegistry, overrides: &KeymapOverrides) {
         for item in &mut self.items {
             item.sync_shortcut(registry, overrides);
         }
     }
 
-    /// 在当前菜单树中按语义标识递归查找条目。
     #[must_use]
     pub fn find_by_id(&self, id: &str) -> Option<&MenuItem> {
         find_menu_item_by_id(&self.items, id)
     }
 
-    /// 按多级索引路径在当前菜单树中定位目标条目。
     #[must_use]
     pub fn item_at_path(&self, path: &[usize]) -> Option<&MenuItem> {
         find_menu_item_by_path(&self.items, path)
     }
 
-    /// 判断当前菜单是否需要为左侧独立领先状态指示列（单选圆点 / 勾选标记）保留统一对齐宽度。
     #[must_use]
     pub fn has_indicator_column(&self) -> bool {
         items_have_indicator_column(&self.items)
     }
 
-    /// 判断当前菜单是否需要为左侧前置图标列保留统一对齐宽度。
     #[must_use]
     pub fn has_icon_column(&self) -> bool {
         items_have_icon_column(&self.items)
     }
 
-    /// 计算菜单项主标签相对胶囊左缘（`pill.origin.x`）的水平起始偏移
-    /// （含左侧内缩 `10px`、独立领先指示列与前置图标列）。
     #[must_use]
     pub fn label_inset_x(&self) -> f32 {
         let indicator_advance = if self.has_indicator_column() {
@@ -1602,7 +1371,6 @@ impl MenuDesc {
         10.0 + indicator_advance + icon_advance
     }
 
-    /// 返回顶部横向快捷操作栏及其底部分隔线占用的总高度（无快捷操作时为 `0.0`）。
     #[must_use]
     pub fn quick_bar_height(&self) -> f32 {
         if self.quick_actions.is_empty() {
@@ -1614,7 +1382,6 @@ impl MenuDesc {
         }
     }
 
-    /// 返回顶部横向快捷操作栏内容区域矩形（无快捷操作时返回 `None`）。
     #[must_use]
     pub fn quick_bar_rect(&self) -> Option<Rect> {
         if self.quick_actions.is_empty() {
@@ -1628,7 +1395,6 @@ impl MenuDesc {
         ))
     }
 
-    /// 返回第 `index` 个顶部快捷操作按钮的均匀排列槽位矩形。
     #[must_use]
     pub fn quick_action_rect(&self, index: usize) -> Option<Rect> {
         let count = self.quick_actions.len();
@@ -1645,13 +1411,11 @@ impl MenuDesc {
         ))
     }
 
-    /// 获取指定坐标点下的顶部快捷操作按钮索引（若有）。
     #[must_use]
     pub fn quick_action_at(&self, point: unbound_math::Vec2) -> Option<usize> {
         self.quick_action_at_offset(point, unbound_math::Vec2::ZERO)
     }
 
-    /// 考虑滚动内容偏移量后，获取指定坐标点下的顶部快捷操作按钮索引。
     #[must_use]
     pub fn quick_action_at_offset(
         &self,
@@ -1668,7 +1432,6 @@ impl MenuDesc {
         })
     }
 
-    /// 返回底部页脚栏（含顶部 `1px` 分隔线）占用的总高度；无激活页脚时为 `0.0`。
     #[must_use]
     pub fn footer_height(&self) -> f32 {
         if self.footer.as_ref().is_some_and(MenuFooter::is_active) {
@@ -1678,7 +1441,6 @@ impl MenuDesc {
         }
     }
 
-    /// 返回底部页脚顶部 `1px` 分隔线矩形（无激活页脚时返回 `None`）。
     #[must_use]
     pub fn footer_divider_rect(&self) -> Option<Rect> {
         if !self.footer.as_ref().is_some_and(MenuFooter::is_active) {
@@ -1694,7 +1456,6 @@ impl MenuDesc {
         ))
     }
 
-    /// 返回底部页脚内容区域矩形（`36dp` 高，不含顶部 `1px` 分隔线；无激活页脚时返回 `None`）。
     #[must_use]
     pub fn footer_rect(&self) -> Option<Rect> {
         let divider = self.footer_divider_rect()?;
@@ -1703,7 +1464,6 @@ impl MenuDesc {
         Some(Rect::new(self.rect.origin.x, y, self.rect.width(), h))
     }
 
-    /// 返回底部页脚右下角 `28×28` 快捷键悬停触发图标按钮热区（无激活页脚或 `shortcuts` 为空时返回 `None`）。
     #[must_use]
     pub fn footer_keyboard_rect(&self) -> Option<Rect> {
         let footer = self.footer.as_ref().filter(|f| f.is_active())?;
@@ -1723,7 +1483,6 @@ impl MenuDesc {
         ))
     }
 
-    /// 返回菜单列表区（不含底部固定页脚与顶部分隔线）的视口裁剪矩形。
     #[must_use]
     pub fn list_viewport_rect(&self) -> Rect {
         let footer_h = self.footer_height();
@@ -1735,20 +1494,17 @@ impl MenuDesc {
         )
     }
 
-    /// 返回菜单列表区（不含底部固定页脚）的总内容高度。
     #[must_use]
     pub fn list_content_height(&self) -> f32 {
         let rows_h: f32 = self.items.iter().map(|item| self.row_height(item)).sum();
         self.panel_padding * 2.0 + self.quick_bar_height() + rows_h
     }
 
-    /// 所有行所需的总高度（含上下内边距、顶部快捷操作栏、分隔线行高与底部页脚高度）。
     #[must_use]
     pub fn content_height(&self) -> f32 {
         self.list_content_height() + self.footer_height()
     }
 
-    /// 按锚点与视口自适应定位菜单，并同步记录 `viewport` 与溢出滚动需求。
     pub fn place_adaptive(
         &mut self,
         anchor: Rect,
@@ -1774,11 +1530,6 @@ impl MenuDesc {
         content_h > self.rect.height() + f32::EPSILON
     }
 
-    /// 将菜单高度自适应约束到视口安全范围内。
-    ///
-    /// 返回行是否溢出（即是否需要滚动）：
-    /// - 视口充足时完整展开；
-    /// - 下方空间不足时优先在可用空间更大的一侧展开并保留安全边距。
     pub fn clamp_height(&mut self) -> bool {
         let content_h = self.content_height();
         let overflow = content_h > self.rect.height() + f32::EPSILON;
@@ -1835,7 +1586,6 @@ impl MenuDesc {
         content_h > self.rect.height() + f32::EPSILON
     }
 
-    /// 沿着从根开始的 `path` 获取嵌套层级的行切片。
     #[must_use]
     pub fn items_at(&self, path: &[usize]) -> Option<&[MenuItem]> {
         let mut level: &[MenuItem] = &self.items;
@@ -1845,7 +1595,6 @@ impl MenuDesc {
         Some(level)
     }
 
-    /// 单行的矩形。
     #[must_use]
     pub fn item_rect(&self, index: usize) -> Rect {
         let mut y = self.rect.origin.y + self.panel_padding + self.quick_bar_height();
@@ -1859,13 +1608,11 @@ impl MenuDesc {
         Rect::new(self.rect.origin.x, y, self.rect.width(), h)
     }
 
-    /// 获取指定坐标点下的行（若有）。
     #[must_use]
     pub fn item_at(&self, point: unbound_math::Vec2) -> Option<usize> {
         self.item_at_offset(point, unbound_math::Vec2::ZERO)
     }
 
-    /// 考虑滚动内容偏移量后，获取指定坐标点下的行。
     #[must_use]
     pub fn item_at_offset(
         &self,
@@ -1891,7 +1638,6 @@ impl MenuDesc {
         None
     }
 
-    /// 在给定滑块行矩形 `row` 内计算滑块轨道矩形（供渲染发射器与指针命中共用同一几何真相源）。
     #[must_use]
     pub fn slider_track_rect_in_row(&self, row: Rect) -> Rect {
         let pill_left = row.origin.x + MENU_PANEL_PADDING;
@@ -1910,9 +1656,6 @@ impl MenuDesc {
         )
     }
 
-    /// 计算指定索引滑块行在视口坐标系中的轨道矩形（已计入垂直滚动偏移 `scroll_offset_y`）。
-    ///
-    /// 非滑块行或越界索引返回 `None`。
     #[must_use]
     pub fn slider_track_rect_at(&self, index: usize, scroll_offset_y: f32) -> Option<Rect> {
         let item = self.items.get(index)?;
@@ -1923,7 +1666,6 @@ impl MenuDesc {
         Some(self.slider_track_rect_in_row(row))
     }
 
-    /// 将指针横坐标 `pointer_x` 映射到指定滑块行的步进量化数值（钳制至 `[min, max]`）。
     #[must_use]
     pub fn slider_value_from_pointer_x(
         &self,
@@ -1936,7 +1678,6 @@ impl MenuDesc {
         Some(spec.value_from_track_x(track, pointer_x))
     }
 
-    /// 为持有 `Semantics` 的调用方构造单行的无障碍节点。
     #[must_use]
     pub fn item_a11y(&self, index: usize) -> Option<A11yNode> {
         let item = self.items.get(index)?;
@@ -1995,21 +1736,12 @@ impl MenuDesc {
     }
 }
 
-/// 菜单的高亮行状态。
 #[derive(Clone, Debug, Default)]
 pub struct MenuState {
-    /// 当前高亮索引。
     pub highlighted: Option<usize>,
-    /// 已展开的子菜单索引路径，最外层在前。
     pub open_path: Vec<usize>,
-    /// 当菜单高于视口时的滚动状态。
-    ///
-    /// 行未溢出时为 `None`。由 [`Self::ensure_scroll`] 安装；滚动偏移量刻意不参与 `PartialEq`，
-    /// 因为它是实时指针状态，而非菜单选区的一部分。
     pub scroll: Option<ScrollState>,
-    /// 指针是否悬停在按需叠加滚动条热区上（不参与 `PartialEq`）。
     pub scrollbar_hovered: bool,
-    /// 滚动条滑块拖拽起始快照 `(start_pointer_y, start_offset_y)`（不参与 `PartialEq`）。
     pub scrollbar_drag: Option<(f32, f32)>,
 }
 
@@ -2021,10 +1753,6 @@ impl PartialEq for MenuState {
 
 impl Eq for MenuState {}
 
-/// 判断菜单项首字符 `first` 是否匹配单字符快速跳转键 `needle`（小写）。
-///
-/// 优先直接比对首字符大小写；若 `needle` 为 ASCII 小写字母且 `first` 为汉字，
-/// 则按当前全局 [`PinyinConfig`] 检查该字所有读音（含多音字）的全拼首字母与双拼声母键。
 fn matches_typeahead_initial(first: char, needle: char, pinyin_cfg: PinyinConfig) -> bool {
     if first.to_lowercase().next() == Some(needle) {
         return true;
@@ -2044,21 +1772,16 @@ fn matches_typeahead_initial(first: char, needle: char, pinyin_cfg: PinyinConfig
 }
 
 impl MenuState {
-    /// 创建无高亮行的菜单状态。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 获取当前打开层级的行切片。
     #[must_use]
     pub fn open_items<'a>(&self, desc: &'a MenuDesc) -> &'a [MenuItem] {
         desc.items_at(&self.open_path).unwrap_or(&desc.items)
     }
 
-    /// 移动高亮，自动跳过分隔符与禁用行。
-    ///
-    /// 返回新的高亮索引。
     pub fn move_highlight(&mut self, desc: &MenuDesc, forward: bool) -> Option<usize> {
         let items = self.open_items(desc);
         if items.is_empty() {
@@ -2082,7 +1805,6 @@ impl MenuState {
         None
     }
 
-    /// 高亮指针下方的行，并在需要时展开子菜单。
     pub fn hover(&mut self, desc: &MenuDesc, point: unbound_math::Vec2) -> Option<usize> {
         let index = desc.item_at_offset(point, self.scroll_offset())?;
         let item = desc.items.get(index)?;
@@ -2096,16 +1818,12 @@ impl MenuState {
         } else if self.open_path.is_empty() {
             self.highlighted = Some(index);
         } else {
-            // 在根层级悬停叶子项时会关闭已打开的子菜单。
             self.open_path.clear();
             self.highlighted = Some(index);
         }
         self.highlighted
     }
 
-    /// `ArrowRight`：展开高亮行的子菜单。
-    ///
-    /// 返回是否打开了子菜单。
     pub fn expand(&mut self, desc: &MenuDesc) -> bool {
         let Some(index) = self.highlighted else {
             return false;
@@ -2121,9 +1839,6 @@ impl MenuState {
         opens
     }
 
-    /// `ArrowLeft`：折叠最内层已打开的子菜单。
-    ///
-    /// 返回是否关闭了子菜单。
     pub fn collapse(&mut self) -> bool {
         let Some(parent) = self.open_path.pop() else {
             return false;
@@ -2132,11 +1847,6 @@ impl MenuState {
         true
     }
 
-    /// 高亮下一个标签首字符匹配 `ch` 的可选行。
-    ///
-    /// 搜索大小写不敏感，且从当前高亮之后开始，因此重复输入同一字母会在匹配项间循环。
-    /// 当 `ch` 为 ASCII 字母且菜单项首字符为汉字时，跟随全局 [`PinyinConfig`] 支持全拼首字母、
-    /// 双拼声母键以及常见多音字读音快速跳转。返回新的高亮索引。
     pub fn typeahead(&mut self, desc: &MenuDesc, ch: char) -> Option<usize> {
         let items = self.open_items(desc);
         if items.is_empty() || ch.is_control() {
@@ -2162,7 +1872,6 @@ impl MenuState {
         self.highlighted
     }
 
-    /// 提交当前高亮行。
     pub fn activate(&self, desc: &MenuDesc) -> Option<usize> {
         let index = self.highlighted?;
         self.open_items(desc)
@@ -2171,9 +1880,6 @@ impl MenuState {
             .map(|_| index)
     }
 
-    /// 安装（或移除）内嵌滚动状态。
-    ///
-    /// 返回行是否超出裁剪后的菜单高度。
     pub fn ensure_scroll(&mut self, desc: &MenuDesc) -> bool {
         let list_vp = desc.list_viewport_rect();
         let overflow = desc.list_content_height() > list_vp.height() + f32::EPSILON;
@@ -2185,7 +1891,6 @@ impl MenuState {
         overflow
     }
 
-    /// 当前滚动偏移量。
     #[must_use]
     pub fn scroll_offset(&self) -> unbound_math::Vec2 {
         self.scroll
@@ -2193,7 +1898,6 @@ impl MenuState {
             .map_or(unbound_math::Vec2::ZERO, ScrollState::offset)
     }
 
-    /// 按 `delta` 滚动打开的菜单，并限制在列表视口内容范围内（严格隔离底部页脚）。
     pub fn scroll_by(&mut self, desc: &MenuDesc, delta: unbound_math::Vec2) {
         self.ensure_scroll(desc);
         let list_vp = desc.list_viewport_rect();
@@ -2207,18 +1911,15 @@ impl MenuState {
         }
     }
 
-    /// 更新垂直叠加滚动条热区悬停状态。
     pub fn set_scrollbar_hovered(&mut self, hovered: bool) {
         self.scrollbar_hovered = hovered;
     }
 
-    /// 当前是否正在拖拽垂直叠加滚动条滑块。
     #[must_use]
     pub fn is_dragging_scrollbar(&self) -> bool {
         self.scrollbar_drag.is_some()
     }
 
-    /// 构造菜单面板右缘对应的垂直按需叠加滚动条描述符（轨道严格裁剪在页脚分隔线之上）。
     #[must_use]
     pub fn scrollbar_desc(&self, desc: &MenuDesc) -> ScrollBarDesc {
         let list_vp = desc.list_viewport_rect();
@@ -2231,7 +1932,6 @@ impl MenuState {
         bar
     }
 
-    /// 归约作用于溢出菜单垂直叠加滚动条的指针手势（滑块拖拽与点击轨道翻页）。
     pub fn reduce_scrollbar_pointer(&mut self, desc: &MenuDesc, event: ScrollPointerEvent) -> bool {
         let list_vp = desc.list_viewport_rect();
         let overflow = desc.list_content_height() > list_vp.height() + f32::EPSILON;
@@ -2278,16 +1978,11 @@ impl MenuState {
     }
 }
 
-/// 绑定了身份标识的菜单描述符。
 #[derive(Clone, Debug)]
 pub struct MenuWidget {
-    /// 菜单节点。
     pub node: u64,
-    /// 触发器节点。
     pub anchor_node: u64,
-    /// 菜单描述符。
     pub desc: MenuDesc,
-    /// 当前高亮行。
     pub state: MenuState,
 }
 
@@ -2305,7 +2000,6 @@ impl WidgetDesc for MenuWidget {
     }
 }
 
-/// 发射菜单、其命中区域与浮层栈条目（兼容入口，委托至 [`emit_menu_with_rows`]）。
 #[must_use]
 pub fn emit_menu(
     node: u64,
@@ -2317,7 +2011,6 @@ pub fn emit_menu(
     emit_menu_with_rows(node, anchor_node, desc, state, control, &[])
 }
 
-/// 发射完整的 Win11 `MenuFlyout` / `ContextMenu`（含图标、标签、快捷键、子菜单箭头与独立子热区）。
 #[must_use]
 pub fn emit_menu_with_rows(
     node: u64,
@@ -2330,7 +2023,6 @@ pub fn emit_menu_with_rows(
     emit_menu_with_rows_and_quick_actions(node, anchor_node, desc, state, control, rows, &[])
 }
 
-/// 发射完整的 Win11 24H2 `MenuFlyout` / `ContextMenu`（含顶部横向图文快捷操作栏与主列表）。
 #[must_use]
 pub fn emit_menu_with_rows_and_quick_actions(
     node: u64,
@@ -2347,9 +2039,6 @@ pub fn emit_menu_with_rows_and_quick_actions(
     let mut payloads = Vec::new();
     let mut out = WidgetOutput::default();
 
-    // 统一通过 `SurfaceChrome(SurfaceRole::Overlay)` 提交底板、描边、海拔阴影与按需毛玻璃请求；
-    // 显式将 `backdrop_blur` 设为 `0.0` 时降级为 `SurfaceStyle::Solid`（若未显式覆写），
-    // 禁用态通过不透明度衰减避免切换 `SurfaceStyle` 破坏 24 态图元数量恒定契约。
     let effective_override = desc.surface_override.or({
         if desc.backdrop_blur <= 0.0 {
             Some(SurfaceOverride::Style(SurfaceStyle::Solid))
@@ -2369,8 +2058,6 @@ pub fn emit_menu_with_rows_and_quick_actions(
         .with_override_opt(effective_override);
     out = out.with_surface(panel_chrome);
 
-    // 菜单行元素统一抬升至 `row_z = desc.z + 1`，与菜单底板严格分层：
-    // 面板阴影/底板(desc.z) < 行胶囊(row_z, Background) < 图标/字形/分隔线(row_z, Content) < 强调条/外框(row_z, Border)。
     let row_z = desc.z.saturating_add(1);
     let has_indicator_col = desc.has_indicator_column();
     let indicator_advance = if has_indicator_col {
@@ -2379,7 +2066,6 @@ pub fn emit_menu_with_rows_and_quick_actions(
         0.0
     };
 
-    // 顶部 Win11 24H2 横向图文快捷操作栏（仅在 `quick_actions` 非空时发射，空列表零额外图元）。
     if let Some(bar_rect) = desc.quick_bar_rect() {
         let translated_bar = bar_rect.translate(unbound_math::Vec2::new(0.0, -offset.y));
         let qa_count = desc.quick_actions.len();
@@ -2544,7 +2230,6 @@ pub fn emit_menu_with_rows_and_quick_actions(
                 SubElement::Content,
                 row_z,
             ));
-            // 保持行数恒定：为高亮保留一个不可见槽位。
             let mut placeholder = surface(Rect::ZERO, 0.0, Token::NONE, row_z);
             placeholder.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(row_z, 0.0);
             primitives.push(placeholder);
@@ -2561,7 +2246,6 @@ pub fn emit_menu_with_rows_and_quick_actions(
         } else {
             state.open_path.first() == Some(&index)
         };
-        // D 类项（普通命令、勾选、单选、开关）严禁点亮左侧选中指示条与静息选态浅底。
         let show_selection_indicator =
             item.selected && !item.is_switch && item.checked.is_none() && item.radio.is_none();
         let (pill_fill, pill_visible) = if !selectable {
@@ -2584,7 +2268,6 @@ pub fn emit_menu_with_rows_and_quick_actions(
             (Token::NONE, false)
         };
 
-        // `MenuFlyoutItemMargin = 4,2,4,2`：高亮胶囊与菜单边缘留 4 / 2。
         let pill = Rect::new(
             row.origin.x + MENU_PANEL_PADDING,
             row.origin.y + 2.0,
@@ -2618,7 +2301,6 @@ pub fn emit_menu_with_rows_and_quick_actions(
         let shortcut_glyphs = render_row.map_or(&[][..], |r| r.shortcut_glyphs);
 
         if label_glyphs.is_empty() {
-            // 兼容无字形调用方（如旧版 `emit_menu`）：保留固定内容槽占位图元。
             primitives.push(instance(
                 row,
                 [0.0; 4],
@@ -2640,8 +2322,6 @@ pub fn emit_menu_with_rows_and_quick_actions(
             );
         }
 
-        // 独立领先状态指示列（胶囊左侧内缩 10px，槽宽 12px + 右侧间距 6px = 18px 步进）：
-        // 仅对非开关行生效；优先绘制单选实心圆点（5×5px），其次绘制勾选标记（12×12px `FluentIcon::Check`）。
         if has_indicator_col && !item.is_switch {
             if item.radio == Some(true) {
                 let dot_rect = Rect::new(
@@ -2679,7 +2359,6 @@ pub fn emit_menu_with_rows_and_quick_actions(
             }
         }
 
-        // 统一前置图标列（16×16px）：存在领先指示列时紧接其后，否则保持 `pill.origin.x + 10.0` 零回归。
         if item.widget_icon != WidgetIcon::None {
             let icon_y = if item.slider.is_some() {
                 row.origin.y + 4.0 + (20.0 - MENU_ICON_SIZE) * 0.5
@@ -2708,7 +2387,6 @@ pub fn emit_menu_with_rows_and_quick_actions(
                     &mut out.icons,
                 );
             } else {
-                // 菜单列表前置图标硬锁定 M0（零动效绑定）。
                 push_widget_icon_command(
                     &item.widget_icon,
                     icon_rect,
@@ -2721,8 +2399,6 @@ pub fn emit_menu_with_rows_and_quick_actions(
             }
         }
 
-        // 右侧尾槽（优先级 `is_switch > has_submenu() > shortcut`）：
-        // 开关行按 Fluent 2 规范恒定发射 2 个 `RoundedRect` 图元（底轨 + 滑钮），严格满足 `Stable Shape`。
         if item.is_switch {
             let on = item.checked == Some(true);
             let track_rect = switch_track_rect(pill, row);
@@ -2837,8 +2513,6 @@ pub fn emit_menu_with_rows_and_quick_actions(
             );
         }
 
-        // 嵌入式滑块行下半区：按 Win11 Fluent 2 规范固定发射 4 个图元（底轨 + 激活填充 + 拇指外盘 + 拇指内点），
-        // 严格满足 24 态 `Stable Shape` 图元数恒定，禁用态仅切换主题令牌。
         if let Some(spec) = item.slider.as_ref() {
             let track = desc.slider_track_rect_in_row(row);
             let track_radius = MENU_SLIDER_TRACK_HEIGHT * 0.5;
@@ -2905,8 +2579,6 @@ pub fn emit_menu_with_rows_and_quick_actions(
             ));
         }
 
-        // 「当前值」标记：与高亮分开，键盘移到别的行时仍指示已选中的项；
-        // 恒定通过共享原语发射 1 个图元槽位（不可见态 opacity = 0.0），保障 24 态 Stable Shape 恒定。
         push_selection_indicator(
             &mut primitives,
             pill,
@@ -2919,7 +2591,6 @@ pub fn emit_menu_with_rows_and_quick_actions(
             row_z,
         );
 
-        // 为每个可用非分隔线项注册独立子热区与无障碍节点。
         if selectable {
             let item_key = menu_item_node(node, index);
             let item_hit = HitRegion::new(
@@ -2981,8 +2652,6 @@ pub fn emit_menu_with_rows_and_quick_actions(
         }
     }
 
-    // 面板外描边已由 `SurfaceChrome::overlay` 按当前 `SurfaceContext` 统一发射。
-    // 仅当菜单列表内容高度超出列表视口可用高度时启用列表视口裁剪与按需叠加滚动条；常规短菜单保持 0 额外开销。
     let list_viewport = desc.list_viewport_rect();
     let overflow = desc.list_content_height() > list_viewport.height() + f32::EPSILON;
     if overflow {
@@ -3046,7 +2715,6 @@ pub fn emit_menu_with_rows_and_quick_actions(
     (out, OverlayEntry::menu(node, anchor_node, rect))
 }
 
-/// 发射完整菜单并执行统一窄空间仲裁（左侧主文案省略 `…` + 右侧 `ShortcutHint` 四级降级）。
 #[must_use]
 #[expect(clippy::too_many_arguments)]
 pub fn emit_menu_with_text_ctx(
@@ -3072,7 +2740,6 @@ pub fn emit_menu_with_text_ctx(
     )
 }
 
-/// 发射含顶部横向图文快捷操作栏的完整菜单并执行统一窄空间仲裁（旧签名零破坏兼容，透传 `footer_popover = None`）。
 #[must_use]
 #[expect(clippy::too_many_arguments)]
 pub fn emit_menu_with_quick_actions_text_ctx(
@@ -3100,11 +2767,6 @@ pub fn emit_menu_with_quick_actions_text_ctx(
     )
 }
 
-/// 发射含顶部横向图文快捷操作栏与可选底部页脚的完整菜单并执行统一窄空间仲裁。
-///
-/// 当 `desc.footer` 为激活态且包含快捷键列表时，通过 `footer_popover` 驱动右下角 `28×28`
-/// 键盘图标触发按钮与二级 [`crate::ShortcutHintPopoverDesc`] 嵌套浮层；
-/// 传入 `None` 时仍以休眠态绘制页脚与静态图标（不展开二级弹窗）。
 #[must_use]
 #[expect(clippy::too_many_arguments)]
 pub fn emit_menu_with_quick_actions_and_footer_text_ctx(
@@ -3363,7 +3025,6 @@ pub fn emit_menu_with_quick_actions_and_footer_text_ctx(
         out.append_child_primitives(hint_out);
     }
 
-    // 底部可选页脚（默认 `None` 时 0 额外图元；与顶部列表裁剪严格隔离）。
     if let Some(footer) = desc.footer.as_ref().filter(|f| f.is_active()) {
         if let Some(divider_rect) = desc.footer_divider_rect() {
             out.primitives
@@ -3403,7 +3064,6 @@ pub fn emit_menu_with_quick_actions_and_footer_text_ctx(
             if let Some(popover_state) = footer_popover {
                 popover_state.close();
             }
-            // 仅当 `shortcuts` 为空时，在底栏左侧截断兜底绘制 `caption`。
             if let (Some(footer_rect), Some(caption)) = (
                 desc.footer_rect(),
                 footer
@@ -3452,7 +3112,6 @@ pub fn emit_menu_with_quick_actions_and_footer_text_ctx(
     (out, entry)
 }
 
-/// 菜单中的分隔符行。
 #[must_use]
 pub fn separator_indices(desc: &MenuDesc) -> Vec<usize> {
     desc.items
@@ -3628,7 +3287,6 @@ mod tests {
             sized.item_at(unbound_math::Vec2::new(40.0, r2.center().y)),
             Some(2)
         );
-        // 顶部内边距区不命中任何菜单项。
         assert_eq!(sized.item_at(unbound_math::Vec2::new(40.0, 31.0)), None);
 
         let custom = sized.with_item_height(36.0);
@@ -3725,7 +3383,6 @@ mod tests {
         assert_eq!(idle_out.primitives.len(), hover_out.primitives.len());
         assert_eq!(idle_out.primitives.len(), press_out.primitives.len());
 
-        // 仅可选非分隔线项（0、3、4）注册子热区，分隔线（1）与禁用项（2）不得注册。
         let sub_nodes: Vec<u64> = idle_out.sub_hits.iter().map(|h| h.node).collect();
         assert_eq!(
             sub_nodes,
@@ -3737,7 +3394,6 @@ mod tests {
         );
         assert!(idle_out.sub_hits.iter().all(|h| h.layer == HitLayer::TransientPopup));
 
-        // 悬停与按压胶囊填充令牌正确切换。
         assert!(
             hover_out
                 .primitives
@@ -3763,7 +3419,6 @@ mod tests {
                     && p.opacity() > 0.9)
         );
 
-        // 危险项字形使用 Token::ERROR，禁用项字形使用 Token::TEXT_DISABLED，快捷键使用 Token::TEXT_SECONDARY。
         assert!(idle_out.primitives.iter().any(|p| {
             p.prim_type() == PrimType::Glyph && p.fill_token_or_uv == u32::from(Token::ERROR.raw())
         }));
@@ -3775,7 +3430,6 @@ mod tests {
             p.prim_type() == PrimType::Glyph
                 && p.fill_token_or_uv == u32::from(Token::TEXT_SECONDARY.raw())
         }));
-        // 分隔线使用 Token::DIVIDER，外部彩色图标保持 Token::NONE 填充。
         assert!(idle_out.primitives.iter().any(|p| {
             p.prim_type() == PrimType::RoundedRect
                 && p.fill_token_or_uv == u32::from(Token::DIVIDER.raw())
@@ -3814,14 +3468,12 @@ mod tests {
 
         let mut collector = crate::SceneCollector::new(0);
         collector.push(42, out.clone());
-        // `SurfaceChrome::overlay` 展开为 1 个统一 SDF 面板图元（含阴影、半透明底板与描边）与 1 个毛玻璃请求。
         assert_eq!(collector.backdrops.len(), 1);
         assert_eq!(collector.backdrops[0].z, 1100);
         let panel_bg = collector.primitives[0];
         assert_eq!(panel_bg.depth_u16(), 1100);
         assert!(panel_bg.opacity() < 0.5);
 
-        // 首行胶囊应严格位于面板背景之上（desc.z + 1）。
         let row_pill = out.primitives[0];
         assert_eq!(row_pill.depth_u16(), 1101);
         assert_eq!(
@@ -3829,7 +3481,6 @@ mod tests {
             u32::from(SubElement::Background as u8)
         );
 
-        // 所有图标指令的 z 序均 >= row_pill.depth_u16()，且禁用项携带 disabled 标记与 TEXT_DISABLED 令牌。
         assert_eq!(out.icons.len(), 2);
         for cmd in &out.icons {
             assert!(cmd.options.z >= row_pill.depth_u16());
@@ -3855,7 +3506,6 @@ mod tests {
         let thumb_node = scrollbar_thumb_node(node, ScrollbarAxis::Vertical);
         let track_node = scrollbar_track_node(node, ScrollbarAxis::Vertical);
 
-        // 常规短菜单（不溢出）：0 滚动条图元与 0 滚动条命中区。
         let short_desc = desc();
         let short_state = MenuState::new();
         let short_out = emit_menu(node, 1, &short_desc, &short_state, ControlState::default()).0;
@@ -3866,14 +3516,12 @@ mod tests {
                 .any(|h| h.node == thumb_node || h.node == track_node)
         );
 
-        // 溢出菜单：20 项（740px > 200px）在面板右缘发射 2 个稳定槽位与轨道/滑块命中区。
         let items: Vec<MenuItem> = (0..20)
             .map(|i| MenuItem::action(format!("Item {i}")))
             .collect();
         let tall_desc = MenuDesc::new(Rect::new(40.0, 40.0, 220.0, 200.0), items);
         let mut tall_state = MenuState::new();
         let idle_out = emit_menu(node, 1, &tall_desc, &tall_state, ControlState::default()).0;
-        // 外框迁入 SurfaceChrome 后：20 行 * 3（背景 + 内容槽 + 选中指示条恒定槽位）+ 2 滚动条槽位 = 62。
         assert_eq!(idle_out.surfaces.len(), 1);
         assert_eq!(idle_out.primitives.len(), 62);
         let track_hit = idle_out
@@ -3893,7 +3541,6 @@ mod tests {
         assert_eq!(idle_out.primitives[60].opacity(), 0.0);
         assert!((idle_out.primitives[61].size[0] - SCROLLBAR_THUMB_IDLE_WIDTH).abs() < 0.01);
 
-        // 悬停展开为 6px 粗滑块与半透明轨道胶囊，图元总数保持恒定。
         tall_state.set_scrollbar_hovered(true);
         let hovered_out = emit_menu(node, 1, &tall_desc, &tall_state, ControlState::default()).0;
         assert_eq!(hovered_out.surfaces.len(), 1);
@@ -3901,7 +3548,6 @@ mod tests {
         assert!(hovered_out.primitives[60].opacity() > 0.0);
         assert!((hovered_out.primitives[61].size[0] - SCROLLBAR_THUMB_WIDTH).abs() < 0.01);
 
-        // 点击轨道翻页与拖拽滑块。
         let track_click = Vec2::new(track_hit.bounds.center().x, track_hit.bounds.max().y - 4.0);
         assert!(
             tall_state.reduce_scrollbar_pointer(&tall_desc, ScrollPointerEvent::Press(track_click))
@@ -3928,7 +3574,6 @@ mod tests {
             MenuItem::action("Very Long Menu Action Title").with_shortcut("Ctrl+Shift+P / F2");
         assert!(item.effective_shortcut_spec().is_some());
 
-        // 宽空间：完整保留主文案与快捷键。
         let wide = arbitrate_row_shortcut(
             14.0,
             260.0,
@@ -3945,7 +3590,6 @@ mod tests {
         let wide_hint = wide.shortcut_hint.expect("wide menu keeps shortcut hint");
         assert!(wide.label_max_width + MENU_LABEL_SHORTCUT_GAP <= wide_hint.rect.origin.x);
 
-        // 极窄空间：优先保留左侧最小可读宽度，右侧快捷键触发四级降级至隐藏。
         let narrow = arbitrate_row_shortcut(
             14.0,
             90.0,
@@ -4018,7 +3662,6 @@ mod tests {
         );
         assert!(long_hint.rect.max().x <= content_right + 0.01);
 
-        // 极窄容器：超长快捷键被独立隐藏并回收整行标签宽度，短快捷键仍保持统一列起点。
         let f2_spec = MenuItem::action("Rename")
             .with_shortcut("F2")
             .effective_shortcut_spec()
@@ -4297,7 +3940,6 @@ mod tests {
         assert_eq!(desc.quick_action_at(r0.center()), Some(0));
         assert_eq!(desc.quick_action_at(r1.center()), Some(1));
         assert_eq!(desc.quick_action_at(r2.center()), Some(2));
-        // 点击快捷操作栏时不得误命中下方主列表行。
         assert_eq!(desc.item_at(r0.center()), None);
 
         let item0 = desc.item_rect(0);
@@ -4361,7 +4003,6 @@ mod tests {
         .0;
         assert_eq!(idle_out.primitives.len(), active_out.primitives.len());
 
-        // 仅启用的快捷操作按钮（0、1）注册独立 HitRegion，禁用按钮（2）不注册。
         let qa0_node = menu_quick_action_node(menu_key, 0);
         let qa1_node = menu_quick_action_node(menu_key, 1);
         let qa2_node = menu_quick_action_node(menu_key, 2);
@@ -4369,7 +4010,6 @@ mod tests {
         assert!(idle_out.sub_hits.iter().any(|h| h.node == qa1_node));
         assert!(!idle_out.sub_hits.iter().any(|h| h.node == qa2_node));
 
-        // 2 条竖向分隔线 + 1 条底部横向分隔线 = 3 条 DIVIDER。
         let dividers = idle_out
             .primitives
             .iter()
@@ -4380,7 +4020,6 @@ mod tests {
             .count();
         assert_eq!(dividers, 3);
 
-        // 悬停与按下胶囊填充令牌生效。
         assert!(active_out.primitives.iter().any(|p| {
             p.prim_type() == PrimType::RoundedRect
                 && p.fill_token_or_uv == u32::from(Token::HOVER.raw())
@@ -4630,7 +4269,6 @@ mod tests {
         assert_eq!(MENU_QUICK_ACTION_ICON_SIZE, 18.0);
         assert_eq!(MENU_QUICK_ACTION_LABEL_SIZE, 12.0);
         assert_eq!(MENU_QUICK_ACTION_MIN_WIDTH, 60.0);
-        // 5 项快捷按钮最小保底总宽 = 5 * 60 + 4 * 2 = 308px。
         assert_eq!(
             5.0 * MENU_QUICK_ACTION_MIN_WIDTH + MENU_PANEL_PADDING * 2.0,
             308.0
@@ -4723,7 +4361,6 @@ mod tests {
                 .with_submenu(vec![MenuItem::action("Nested")]),
         ];
 
-        // 宽度测算需为右侧开关胶囊预留空间，且开关状态切换时总宽零跳动。
         let plain_w = measure_menu_width(&plain_items, 1.0, 600.0);
         let switch_single_w = measure_menu_width(&switch_off_items[..1], 1.0, 600.0);
         let expected_delta = (MENU_SWITCH_PILL_WIDTH + MENU_SWITCH_PILL_GAP) - 8.0;
@@ -4745,7 +4382,6 @@ mod tests {
             MenuDesc::context_menu(Rect::new(20.0, 30.0, 260.0, 0.0), switch_on_items);
         on_desc.rect = Rect::new(20.0, 30.0, 260.0, on_desc.content_height());
 
-        // 无论开或关，开关行绝不触发左侧指示列且水平位置零跳动。
         assert!(!off_desc.has_indicator_column());
         assert!(!on_desc.has_indicator_column());
         assert_eq!(off_desc.label_inset_x(), on_desc.label_inset_x());
@@ -4754,7 +4390,6 @@ mod tests {
         let off_out = emit_menu(820, 1, &off_desc, &state, ControlState::default()).0;
         let on_out = emit_menu(820, 1, &on_desc, &state, ControlState::default()).0;
 
-        // 零跳动：图标横坐标严格一致；零左勾选图标；尾槽优先级 `is_switch > has_submenu`。
         assert!((off_out.icons[0].rect.origin.x - on_out.icons[0].rect.origin.x).abs() < 0.01);
         assert!(
             !on_out
@@ -4771,7 +4406,6 @@ mod tests {
             "trailing slot priority must prefer switch Toggle Pill over submenu chevron"
         );
 
-        // 每条开关行恒定发射 2 个 `RoundedRect` 图元（底轨 + 滑钮），且开启时滑钮右移。
         let count_tracks = |out: &WidgetOutput| {
             out.primitives
                 .iter()
@@ -4803,7 +4437,6 @@ mod tests {
             "switch knob must slide right when toggled on"
         );
 
-        // `Stable Shape` 强守：开/关 × 静止/悬停/按下 × 启用/禁用全状态总图元数严格恒定。
         let baseline_count = off_out.primitives.len();
         assert_eq!(on_out.primitives.len(), baseline_count);
         for target_desc in [&off_desc, &on_desc] {
@@ -4841,7 +4474,6 @@ mod tests {
             }
         }
 
-        // `content_right` 必须为右侧开关胶囊留足间距，防止长文案与开关重叠。
         let row0 = on_desc.item_rect(0);
         let pill = Rect::new(
             row0.origin.x + MENU_PANEL_PADDING,
@@ -4857,7 +4489,6 @@ mod tests {
             "truncated label right boundary must stay clear of the switch Toggle Pill"
         );
 
-        // 即使同菜单存在非开关活跃项展开了左侧指示列，开关行仍不得在左侧绘制勾选图标。
         let mixed_items = vec![
             MenuItem::action("Active Check").checked(true),
             MenuItem::switch("opt.mixed", "Mixed Switch", true).with_widget_icon(icon),
@@ -4962,7 +4593,6 @@ mod tests {
         );
         assert!((left_margin - right_margin).abs() < 0.01);
 
-        // 指针命中换算与渲染轨道几何严格一致。
         assert!(
             (desc
                 .slider_value_from_pointer_x(1, 0.0, track.origin.x)
@@ -5092,12 +4722,10 @@ mod tests {
         assert!((kb_rect.height() - 28.0).abs() < 0.01);
         assert!((footer_rect.max().x - kb_rect.max().x - 6.0).abs() < 0.01);
 
-        // 命中测试严格隔离在页脚分隔线之上。
         assert!(desc.item_at(divider.center()).is_none());
         assert!(desc.item_at(footer_rect.center()).is_none());
         assert!(desc.item_at(kb_rect.center()).is_none());
 
-        // 滚动与叠加滚动条轨道均严格约束在列表视口内，不覆盖页脚。
         let mut state = MenuState::new();
         assert!(state.ensure_scroll(&desc));
         state.scroll_by(&desc, unbound_math::Vec2::new(0.0, 10_000.0));
@@ -5131,7 +4759,6 @@ mod tests {
             Some(&mut pop_state),
         );
         assert_eq!(out.clips.len(), 1);
-        // 页脚分隔线与触发底板图元不受列表视口裁剪。
         assert!(
             out.primitives
                 .iter()
@@ -5140,7 +4767,6 @@ mod tests {
                     && (p.local_pos[1] - divider.origin.y).abs() < 0.5),
             "footer divider must remain unclipped"
         );
-        // 菜单项子热区不得越过页脚分隔线。
         for hit in &out.sub_hits {
             if hit.node == menu_footer_keyboard_node(502) {
                 assert_eq!(hit.bounds, kb_rect);
@@ -5198,7 +4824,6 @@ mod tests {
         assert!(out_idle.overlays.is_empty());
         let kb_rect = desc.footer_keyboard_rect().expect("kb rect");
         let footer_rect = desc.footer_rect().expect("footer rect");
-        // 有快捷键时底栏不绘制 caption 字形。
         let footer_glyphs = out_idle
             .primitives
             .iter()
@@ -5206,7 +4831,6 @@ mod tests {
             .count();
         assert_eq!(footer_glyphs, 0);
 
-        // 悬停键盘图标展开二级弹窗：一级菜单图元数量严格恒定（1 槽位 Token::NONE -> Token::HOVER）。
         assert!(pop_state.update_pointer(kb_rect.center(), 1000));
         assert!(pop_state.open);
         let (out_open, _) = emit_menu_with_quick_actions_and_footer_text_ctx(
@@ -5237,7 +4861,6 @@ mod tests {
             "nested shortcut popover must use SurfaceChrome::overlay"
         );
 
-        // 无快捷键时：底栏左侧兜底绘制 caption，且不生成键盘热区。
         let caption_only = MenuFooter::new().with_caption("Caption only hint");
         let mut cap_desc =
             MenuDesc::context_menu(Rect::new(40.0, 40.0, 240.0, 0.0), items).with_footer(caption_only);
@@ -5332,7 +4955,6 @@ mod tests {
             "selection indicator must occupy a constant 1-primitive slot"
         );
 
-        // Row 0 (selected, enabled): NAV_SELECTED rest bg + 3x16 PRIMARY pill @ opacity 1.0
         assert_eq!(sel_out.primitives[0].fill_token_or_uv, u32::from(Token::NAV_SELECTED.raw()));
         assert!((sel_out.primitives[0].opacity() - 1.0).abs() < 0.01);
         let row0_ind = sel_out.primitives[2];
@@ -5342,13 +4964,11 @@ mod tests {
         assert!((row0_ind.size[1] - 16.0).abs() < 0.01);
         assert!((row0_ind.opacity() - 1.0).abs() < 0.01);
 
-        // Row 1 (selected, disabled): NAV_SELECTED bg + 3x16 PRIMARY pill @ opacity 0.30
         assert_eq!(sel_out.primitives[3].fill_token_or_uv, u32::from(Token::NAV_SELECTED.raw()));
         let row1_ind = sel_out.primitives[5];
         assert_eq!(row1_ind.fill_token_or_uv, u32::from(Token::PRIMARY.raw()));
         assert!((row1_ind.opacity() - 0.30).abs() < 0.02);
 
-        // Row 2 (unselected): hidden indicator @ opacity 0.0
         assert_eq!(sel_out.primitives[8].opacity(), 0.0);
     }
 }

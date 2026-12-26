@@ -1,5 +1,3 @@
-//! 通用 2D 交互式视口控制器与旋转感知小地图数学/交互契约测试。
-
 use unbound_anim::MotionPolicy;
 use unbound_gpu::data::{PrimFlags, PrimType};
 use unbound_math::{Rect, Vec2};
@@ -17,7 +15,6 @@ fn cursor_anchored_zoom_has_zero_drift_across_rotations_flips_and_damped_steps()
     for &deg in &[0.0_f32, 45.0, 90.0, 135.0, 225.0, 315.0] {
         for &fx in &[false, true] {
             for &fy in &[false, true] {
-                // 1. 瞬切模式（reduced_motion = true）
                 let mut ctrl = Viewport2DController::new(Vec2::new(2048.0, 1536.0));
                 ctrl.center = Vec2::new(180.0, -95.0);
                 ctrl.zoom = 0.75;
@@ -34,7 +31,6 @@ fn cursor_anchored_zoom_has_zero_drift_across_rotations_flips_and_damped_steps()
                     "instant zoom drift at deg={deg}, fx={fx}, fy={fy}"
                 );
 
-                // 2. 阻尼插值模式（reduced_motion = false），逐步推进至收敛
                 let mut damped = Viewport2DController::new(Vec2::new(2048.0, 1536.0));
                 damped.center = Vec2::new(180.0, -95.0);
                 damped.zoom = 0.75;
@@ -80,7 +76,6 @@ fn one_to_one_toggle_is_reversible_with_zero_cursor_drift_and_invalidation() {
                 let orig_zoom = ctrl.zoom;
                 let world_before = ctrl.screen_to_world(cursor, vp);
 
-                // 首次触发进入 1:1
                 assert!(ctrl.toggle_one_to_one(cursor, vp, MotionPolicy::reduced()));
                 assert!(ctrl.is_one_to_one_active());
                 assert!((ctrl.zoom - 1.0).abs() < 1e-5);
@@ -91,7 +86,6 @@ fn one_to_one_toggle_is_reversible_with_zero_cursor_drift_and_invalidation() {
                         && (screen_after.y - cursor.y).abs() < 1e-2
                 );
 
-                // 二次触发精准还原
                 assert!(!ctrl.toggle_one_to_one(cursor, vp, MotionPolicy::reduced()));
                 assert!(!ctrl.is_one_to_one_active());
                 assert!((ctrl.zoom - orig_zoom).abs() < 1e-5);
@@ -102,7 +96,6 @@ fn one_to_one_toggle_is_reversible_with_zero_cursor_drift_and_invalidation() {
         }
     }
 
-    // 用户主动拖拽平移应作废 1:1 快照
     let mut ctrl = Viewport2DController::new(Vec2::new(2000.0, 2000.0));
     ctrl.zoom = 0.5;
     assert!(ctrl.toggle_one_to_one(cursor, vp, MotionPolicy::reduced()));
@@ -122,7 +115,6 @@ fn rotation_aware_minimap_projection_clipping_and_inverse_scrub() {
     )
     .with_camera_transform(45.0, true, false);
 
-    // 1. 取景多边形保持精确斜率且裁剪后完全落入 [0, 1]^2
     let norm_poly = desc.viewport_polygon_norm();
     let e01 = ((norm_poly[1].0 - norm_poly[0].0).powi(2)
         + (norm_poly[1].1 - norm_poly[0].1).powi(2))
@@ -139,7 +131,6 @@ fn rotation_aware_minimap_projection_clipping_and_inverse_scrub() {
         assert!((0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v));
     }
 
-    // 2. 归一化擦洗反算与旋转取景多边形严格互逆
     let content_size = (1000.0_f32, 800.0_f32);
     let viewport_size = (400.0_f32, 300.0_f32);
     let scale = 2.0_f32;
@@ -157,7 +148,6 @@ fn rotation_aware_minimap_projection_clipping_and_inverse_scrub() {
                     fx,
                     fy,
                 );
-                // 取景多边形中心即主视口中心，必须严格等于 target_norm
                 let cx = (poly[0].0 + poly[1].0 + poly[2].0 + poly[3].0) * 0.25;
                 let cy = (poly[0].1 + poly[1].1 + poly[2].1 + poly[3].1) * 0.25;
                 assert!(
@@ -172,7 +162,6 @@ fn rotation_aware_minimap_projection_clipping_and_inverse_scrub() {
         }
     }
 
-    // 3. 双向拖拽/点击擦洗状态机：框内相对拖拽 vs 框外点击居中
     let mut state = MinimapState::new();
     let inside_pt = desc.project(desc.camera_viewport.center());
     assert!(desc.contains_viewport_point(inside_pt));
@@ -208,7 +197,7 @@ fn rotation_aware_minimap_projection_clipping_and_inverse_scrub() {
 fn viewport_2d_integrates_checkerboard_pixel_grid_and_pixel_inspector() {
     let vp = Rect::new(0.0, 0.0, 800.0, 600.0);
     let mut ctrl = Viewport2DController::new(Vec2::new(64.0, 64.0));
-    ctrl.zoom = 10.0; // 1000% > 800%，像素网格自动显现
+    ctrl.zoom = 10.0;
     ctrl.update_hover(Some(vp.center()), vp, Some([0x20, 0xA0, 0xFF, 0xFF]));
     assert_eq!(
         ctrl.hovered_pixel,

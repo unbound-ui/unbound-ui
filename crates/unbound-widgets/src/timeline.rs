@@ -1,4 +1,3 @@
-//! 时间线事件流，带状态节点、连接线与时间戳。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -15,32 +14,22 @@ use crate::{ControlState, PointerPhase, WidgetOutput};
 
 const MAX_TIMELINE_NODES: usize = 4;
 
-/// [`TimelineDesc`] 上的单条事件。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TimelineItem {
-    /// 事件标题。
     pub title: String,
-    /// 时间戳字符串。
     pub timestamp: String,
-    /// 状态严重级别。
     pub severity: Severity,
 }
 
-/// [`Timeline`] 的描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TimelineDesc {
-    /// 边界矩形。
     pub rect: Rect,
-    /// 按时间顺序排列的事件列表。
     pub items: Vec<TimelineItem>,
-    /// 无障碍标签。
     pub label: String,
-    /// 基础 z-index。
     pub z: u16,
 }
 
 impl TimelineDesc {
-    /// 创建时间线描述符。
     #[must_use]
     pub fn new(rect: Rect, items: Vec<TimelineItem>) -> Self {
         Self {
@@ -52,13 +41,11 @@ impl TimelineDesc {
     }
 }
 
-/// 时间线事件项的确定性子节点 ID（`0..4`）。
 #[must_use]
 pub const fn timeline_item_node(node: u64, index: usize) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0xE00 + index as u64)
 }
 
-/// 输出结构稳定的垂直时间线（1 个背景 + 1 条轨道线 + 4 个圆点 + 4 张行卡片 + 1 个焦点环 = 11 个图元）。
 #[must_use]
 pub fn emit_timeline(
     node: u64,
@@ -72,12 +59,12 @@ pub fn emit_timeline(
     let hovered = state.phase == PointerPhase::Hovered;
     primitives.push(outlined(
         desc.rect,
-        4.0,            // ControlCornerRadius = 4
-        Token::CARD_BG, // CardBackgroundFillColorDefault
+        4.0,
+        Token::CARD_BG,
         if hovered || state.focused {
             Token::FOCUS_RING
         } else {
-            Token::CARD_BORDER // CardStrokeColorDefault
+            Token::CARD_BORDER
         },
         1.0,
         0.0,
@@ -93,7 +80,7 @@ pub fn emit_timeline(
     primitives.push(surface(
         rail_r,
         1.0,
-        Token::DIVIDER, // DividerStrokeColorDefault
+        Token::DIVIDER,
         desc.z + 1,
     ));
 
@@ -126,13 +113,13 @@ pub fn emit_timeline(
         );
         let mut card = outlined(
             card_r,
-            4.0, // ControlCornerRadius = 4
+            4.0,
             if hovered {
-                Token::HOVER // SubtleFillColorSecondary
+                Token::HOVER
             } else {
-                Token::CARD_BG // CardBackgroundFillColorDefault
+                Token::CARD_BG
             },
-            Token::CARD_BORDER, // CardStrokeColorDefault
+            Token::CARD_BORDER,
             1.0,
             0.0,
             desc.z + 1,

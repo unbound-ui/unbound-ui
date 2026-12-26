@@ -1,7 +1,3 @@
-//! GridView：等宽网格集合视图。
-//!
-//! 每个单元始终输出「填充 + 选中描边」两个图元：选中与悬停只改令牌，
-//! 因此换行、改列或切换状态都不会让后续图元重新编号。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -19,36 +15,23 @@ use crate::{ControlState, FocusEmit, PointerPhase, WidgetOutput};
 use unbound_math::Vec2;
 use crate::ergonomics::{TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx};
 
-/// 网格单元间距。
 pub const GRID_VIEW_GAP: f32 = 8.0;
-/// 单元格圆角。
 pub const GRID_VIEW_CELL_RADIUS: f32 = 6.0;
 
-/// 网格集合视图描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct GridViewDesc {
-    /// 控件矩形。
     pub rect: Rect,
-    /// 列数（至少 1）。
     pub columns: usize,
-    /// 行数（至少 1）。
     pub rows: usize,
-    /// 单元间距。
     pub gap: f32,
-    /// 当前选中单元索引。
     pub selected: Option<usize>,
-    /// 当前悬停单元索引。
     pub hovered: Option<usize>,
-    /// 禁用交互。
     pub disabled: bool,
-    /// 可选显式稳定业务键（与单元索引一一对应，用于 `UiWidget` 运行时 FLIP 追踪）。
     pub item_keys: Vec<u64>,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl GridViewDesc {
-    /// 创建 `columns × rows` 的网格视图。
     #[must_use]
     pub fn new(rect: Rect, columns: usize, rows: usize) -> Self {
         Self {
@@ -64,41 +47,35 @@ impl GridViewDesc {
         }
     }
 
-    /// 绑定跨帧稳定的单元业务键，供运行时 FLIP 布局过渡消费。
     #[must_use]
     pub fn with_item_keys(mut self, item_keys: Vec<u64>) -> Self {
         self.item_keys = item_keys;
         self
     }
 
-    /// 设置选中单元。
     #[must_use]
     pub fn selected(mut self, index: usize) -> Self {
         self.selected = Some(index);
         self
     }
 
-    /// 设置悬停单元。
     #[must_use]
     pub fn hovered(mut self, index: usize) -> Self {
         self.hovered = Some(index);
         self
     }
 
-    /// 设置为禁用状态。
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 单元总数。
     #[must_use]
     pub fn cell_count(&self) -> usize {
         self.columns * self.rows
     }
 
-    /// 使用显式稳定业务键生成网格视图的声明式 FLIP 布局过渡快照。
     #[must_use]
     pub fn layout_transition_snapshot_with_keys(
         &self,
@@ -115,7 +92,6 @@ impl GridViewDesc {
                 self.rect.origin,
                 unbound_math::Vec2::ZERO,
             );
-            // 严禁回退视觉下标作为 FLIP 键：缺少稳定业务键的单元格显式跳过不参与 FLIP。
             let Some(&key) = item_keys.get(i) else {
                 continue;
             };
@@ -130,7 +106,6 @@ impl GridViewDesc {
         }
     }
 
-    /// 使用描述符内置稳定业务键生成网格视图的声明式 FLIP 布局过渡快照。
     #[must_use]
     pub fn layout_transition_snapshot(
         &self,
@@ -138,7 +113,6 @@ impl GridViewDesc {
         self.layout_transition_snapshot_with_keys(&self.item_keys)
     }
 
-    /// 第 `index` 个单元的矩形。
     #[must_use]
     pub fn cell_rect(&self, index: usize) -> Option<Rect> {
         if index >= self.cell_count() {
@@ -159,13 +133,11 @@ impl GridViewDesc {
     }
 }
 
-/// 网格集合视图第 `index` 单元对应的稳定子节点键。
 #[must_use]
 pub const fn grid_view_cell_node(node: u64, index: usize) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x600 + index as u64)
 }
 
-/// 归约网格集合视图键盘导航与激活意图（方向键、`Home`/`End`/`PageUp`/`PageDown`/`Enter`/`Space`）。
 pub fn reduce_grid_view_key(
     desc: &GridViewDesc,
     selected: &mut Option<usize>,
@@ -177,7 +149,6 @@ pub fn reduce_grid_view_key(
     }
     let cols = desc.columns.max(1);
     let page = cols.saturating_mul(desc.rows.clamp(1, 4));
-    // shortcut-gate: allow: 兼容旧版直接按键调用，命令化入口为 reduce_grid_view_command
     match chord.key {
         KeyName::Named("ArrowLeft") => {
             let next = selected.map_or(0, |cur| cur.saturating_sub(1));
@@ -229,7 +200,6 @@ pub fn reduce_grid_view_key(
     }
 }
 
-/// 归约网格集合视图命令事件（方向导航、首末项、翻页与确认激活）。
 pub fn reduce_grid_view_command(
     desc: &GridViewDesc,
     selected: &mut Option<usize>,
@@ -300,7 +270,6 @@ pub fn reduce_grid_view_command(
     }
 }
 
-/// 输出网格集合视图的图元、命中区域与语义节点。
 #[must_use]
 pub fn emit_grid_view(
     node: u64,
@@ -373,7 +342,6 @@ pub fn emit_grid_view(
             0.0,
             z + 1,
         ));
-        // 动态选中框采用纯外扩 Stroke（ADR-0084），不向内增厚侵占单元内容区；未选中时透明度为 0 保持图元数恒定。
         let outline_idx = primitives.len();
         primitives.push(outset_outline(
             cell,
@@ -505,7 +473,6 @@ impl UiWidget for GridViewDesc {
             WidgetInputEvent::Command { id, .. } => {
                 crate::grid_view::reduce_grid_view_command(&desc, state, id)
             }
-            // shortcut-gate: allow: 兼容既有网格键盘导航归约入口
             WidgetInputEvent::KeyDown(chord) => {
                 crate::grid_view::reduce_grid_view_key(&desc, state, chord)
             }
@@ -577,7 +544,6 @@ mod tests {
     fn a_selected_cell_uses_the_primary_soft_fill() {
         let d = desc().selected(2);
         let output = emit_grid_view(1, &d, ControlState::default(), &mut []);
-        // 外框占 1 个图元，随后每单元 2 个（填充在前）。
         let cell_fill = output.primitives[1 + 2 * 2].fill_token_or_uv as u16;
         assert_eq!(cell_fill, Token::PRIMARY_SOFT.raw());
     }
@@ -617,10 +583,8 @@ mod tests {
         let d = desc().selected(2);
         let cell = d.cell_rect(2).expect("cell 2");
         let output = emit_grid_view(1, &d, ControlState::default(), &mut []);
-        // 选中单元底板不再向内增厚描边。
         let cell_fill = output.primitives[1 + 2 * 2];
         assert_eq!(cell_fill.border_width, 0);
-        // 选中选框必须为纯外扩 PrimType::Stroke，内沿紧贴 cell 外边界。
         let outline = output.primitives[1 + 2 * 2 + 1];
         assert_eq!(outline.prim_type(), unbound_gpu::data::PrimType::Stroke);
         assert_eq!(outline.border_token_or_tex, u32::from(Token::PRIMARY.raw()));
@@ -634,7 +598,6 @@ mod tests {
             outline.corner_radii,
             unbound_math::f16::pack_radii([GRID_VIEW_CELL_RADIUS + 2.0; 4])
         );
-        // 未选中单元的选框槽位保持透明，维持恒定图元数。
         let idle_outline = output.primitives[1 + 1];
         assert_eq!(
             idle_outline.prim_type(),

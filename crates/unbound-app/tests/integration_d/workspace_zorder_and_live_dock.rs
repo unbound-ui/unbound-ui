@@ -1,14 +1,3 @@
-//! Spec #1137 / 工单 #1141：多窗 OS Z 序遮挡、嵌套与分屏拆窗、跨窗 ID 重映射、
-//! 无预览实时停靠防振荡与双真壳协同闭环的三层防假绿集成测试套件。
-//!
-//! 每个拆窗/渲染断言均强制通过三层防假绿硬断言：
-//! 1. 结构层：`validate_tree` 通过且全部叶子 `ContentId` 100% 存活；
-//! 2. 布局与回调层：装入真实 `WorkspaceWindowShell` + `AppRuntime` 跑多帧，断言每个可见叶子
-//!    `ContentId` 触发 `WorkspaceDelegate::render_content` 且宿主布局 `Rect` 宽高严格 `> 0`；
-//! 3. 绘制/像素防假绿层：断言场景中每个可见窗格均存在与其宿主 `Rect` 重叠的非背景色绘制图元
-//!    （离屏 GPU 用例额外断言非背景 RGB 像素色差与多色分布，绝不只判 `alpha > 200`），
-//!    且绝不发射已废弃的半透明 `LivePreviewBorderWidget` 边框图元。
-
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -38,7 +27,6 @@ use unbound_workspace::{
     WorkspaceLifecycleEvent, WorkspacePolicy, validate_tree,
 };
 
-/// 为每个业务 `ContentId` 分配确定性且非背景的主题色令牌，用于绘制层防假绿验证。
 fn content_accent_token(content_id: ContentId) -> Token {
     const PALETTE: [Token; 6] = [
         Token::PRIMARY,
@@ -51,17 +39,13 @@ fn content_accent_token(content_id: ContentId) -> Token {
     PALETTE[(content_id.raw() as usize) % PALETTE.len()]
 }
 
-/// 派生供三层防假绿断言定位的业务内容宿主节点键。
 const fn content_host_node_key(mount_key: u64) -> u64 {
     mount_key ^ 0x5A5A_1141
 }
 
-/// 记录每个可见页真实触发 `render_content` 的句柄映射。
 type RenderedContentLog = Arc<Mutex<FxHashMap<ContentId, u64>>>;
-/// 记录工作区生命周期事件的日志。
 type LifecycleEventLog = Arc<Mutex<Vec<WorkspaceLifecycleEvent>>>;
 
-/// 真实工作区代理：为每个可见页渲染带独立非背景主题色和可命中布局区域的宿主容器。
 struct ThreeLayerDelegate {
     rendered_mounts: RenderedContentLog,
     lifecycle_events: LifecycleEventLog,
@@ -129,7 +113,6 @@ impl WorkspaceDelegate for ThreeLayerDelegate {
     }
 }
 
-/// 真实单窗宿主应用：封装 `WorkspaceWindowShell` 与 `ThreeLayerDelegate`。
 struct LiveDockShellApp {
     shell: RefCell<WorkspaceWindowShell>,
     delegate: RefCell<ThreeLayerDelegate>,
@@ -211,7 +194,6 @@ impl Application for LiveDockShellApp {
     }
 }
 
-/// 供无头 `MultiWindowCoordinator` 使用的轻量空宿主。
 struct EmptyHostApp;
 
 impl Application for EmptyHostApp {
@@ -231,7 +213,6 @@ impl Application for EmptyHostApp {
     fn view(&mut self, _state: &Self::State, _ui: &mut ViewBuilder<'_>) {}
 }
 
-/// 构造包含指定内容列表的顶层单组工作区。
 fn make_workspace(
     win_id: u64,
     is_main: bool,
@@ -257,7 +238,6 @@ fn make_workspace(
     (ws, gid, slots)
 }
 
-/// 构造供 `LiveTabDragSession` / `WorkspaceDragCoordinator` 使用的窗口条目。
 fn make_live_entry(
     win_id: u64,
     is_main: bool,
@@ -277,7 +257,6 @@ fn make_live_entry(
     (entry, slots)
 }
 
-/// 构造窗口配置。
 fn make_window_config(title: &str, width: u32, height: u32) -> WindowConfig {
     WindowConfig {
         title: title.to_owned(),
@@ -288,7 +267,6 @@ fn make_window_config(title: &str, width: u32, height: u32) -> WindowConfig {
     }
 }
 
-/// 判断 GPU 图元包围盒是否与给定矩形相交。
 fn prim_overlaps_rect(prim: &GpuPrimitiveInstance, rect: Rect) -> bool {
     let px0 = prim.local_pos[0];
     let py0 = prim.local_pos[1];
@@ -302,12 +280,6 @@ fn prim_overlaps_rect(prim: &GpuPrimitiveInstance, rect: Rect) -> bool {
         && py0 < rect.max().y
 }
 
-/// 三层防假绿硬断言：
-/// 1. 结构层：`validate_tree` + 全量叶子 `ContentId` 存活；
-/// 2. 布局与回调层：真实 `WorkspaceWindowShell` + `AppRuntime` 跑多帧，断言所有可见页触发
-///    `render_content` 且宿主布局 `Rect` 宽高 `> 20dp` 且多窗格互不折叠；
-/// 3. 绘制/像素防假绿层：断言每个可见窗格存在与宿主 `Rect` 重叠的非背景主题色绘制图元，
-///    全场景存在多色非空白绘制，且绝不发射旧版半透明 Dock 预览边框。
 fn assert_three_layer_workspace_render(
     rt: &mut AppRuntime<LiveDockShellApp>,
     handles: &LiveDockShellHandles,
@@ -316,7 +288,6 @@ fn assert_three_layer_workspace_render(
     expected_visible_leaves: &[u64],
     label: &str,
 ) {
-    // 1. 结构层校验
     {
         let shell = rt.app().shell.borrow();
         let ws = shell.workspace();
@@ -335,7 +306,6 @@ fn assert_three_layer_workspace_render(
         );
     }
 
-    // 2. 布局与回调层校验（清空旧记录并强制重建视图后连续跑多帧确保稳定）
     handles
         .rendered_mounts
         .lock()
@@ -382,7 +352,6 @@ fn assert_three_layer_workspace_render(
         visible_rects.push((cid_raw, host_rect));
     }
 
-    // 多可见窗格不得折叠至同一矩形区域。
     for i in 0..visible_rects.len() {
         for j in (i + 1)..visible_rects.len() {
             let (cid_a, rect_a) = visible_rects[i];
@@ -398,7 +367,6 @@ fn assert_three_layer_workspace_render(
         }
     }
 
-    // 3. 绘制/像素防假绿层校验
     let primitives = &rt.scene().primitives;
     assert!(
         !primitives.is_empty(),
@@ -429,7 +397,6 @@ fn assert_three_layer_workspace_render(
         );
     }
 
-    // 确认无预览实时停靠模式不发射已移除的半透明预览边框图元。
     let forbidden_border_z = WorkspaceZLayer::DockingOverlay.z_base().saturating_add(1);
     assert!(
         !primitives
@@ -439,9 +406,6 @@ fn assert_three_layer_workspace_render(
     );
 }
 
-// ============================================================================
-// 门禁 1：第三方窗口 OS Z 序三明治遮挡、多自有窗堆叠与 Unsupported MRU 回退
-// ============================================================================
 #[test]
 fn gate_01_third_party_zorder_sandwich_blocks_penetration_and_unsupported_uses_mru() {
     let primary_cfg = make_window_config("AppWindowA", 800, 600);
@@ -462,10 +426,6 @@ fn gate_01_third_party_zorder_sandwich_blocks_penetration_and_unsupported_uses_m
     let virtual_dnd = Arc::new(VirtualPlatformDnD::new());
     let app_pid = std::process::id();
     let external_pid = app_pid.wrapping_add(777);
-    // 构造“底自有窗 A + 中第三方遮挡窗 X + 顶自有窗 B”三层堆叠夹具：
-    // - A: [0..800, 0..600] (hwnd 1001)
-    // - X: [100..600, 100..500] (hwnd 9999, 外部进程)
-    // - B: [400..1200, 100..700] (hwnd 1002)
     virtual_dnd.set_z_order_sandwich_fixture(
         app_pid,
         (1001, ScreenRect::new(0, 0, 800, 600)),
@@ -474,7 +434,6 @@ fn gate_01_third_party_zorder_sandwich_blocks_penetration_and_unsupported_uses_m
     );
     mw.set_drag_probe(Arc::clone(&virtual_dnd) as Arc<dyn unbound_platform::PlatformDragProbe>);
 
-    // 1. 指针位于第三方窗口 X 遮挡 A 的区域 (250, 250)：严格短路返回 None，绝不穿透到底层 A。
     assert_eq!(
         mw.hit_test_screen_window(Vec2::new(250.0, 250.0)),
         None,
@@ -485,19 +444,16 @@ fn gate_01_third_party_zorder_sandwich_blocks_penetration_and_unsupported_uses_m
         OsTopmostWindowHint::OccludedOrExternal
     );
 
-    // 2. 指针位于 A/X/B 重叠区 (500, 250)：严格命中顶层自有窗 B。
     let (hit_id, _) = mw
         .hit_test_screen_window(Vec2::new(500.0, 250.0))
         .expect("overlap region must hit top app window B");
     assert_eq!(hit_id, plat_b);
 
-    // 3. 指针位于 A 未被遮挡区域 (50, 50)：准确命中底层自有窗 A。
     let (hit_a, _) = mw
         .hit_test_screen_window(Vec2::new(50.0, 50.0))
         .expect("unoccluded region must hit bottom app window A");
     assert_eq!(hit_a, plat_a);
 
-    // 4. 在 WorkspaceDragCoordinator 实时拖页链路中验证 X 区域绝不触发 A 的停靠或标签栏吸回。
     let (win_a, slots_a) = make_live_entry(
         1,
         true,
@@ -531,7 +487,6 @@ fn gate_01_third_party_zorder_sandwich_blocks_penetration_and_unsupported_uses_m
         )
         .expect("begin live tab drag");
 
-    // 先拖到窗口 A 外部自由空间触发真窗拆出。
     let detached = coord
         .update_live_tab_drag_at(
             Point2D::new(250.0, 250.0),
@@ -544,7 +499,6 @@ fn gate_01_third_party_zorder_sandwich_blocks_penetration_and_unsupported_uses_m
         LiveTabDragAction::DetachedToNewLiveWindow { .. }
     ));
 
-    // 在第三方窗口 X 遮挡 A 的区域持续停留超过 80ms：绝不触发 A 的实时分屏或吸回。
     let occluded_step = coord
         .update_live_tab_drag_at(
             Point2D::new(250.0, 250.0),
@@ -566,7 +520,6 @@ fn gate_01_third_party_zorder_sandwich_blocks_penetration_and_unsupported_uses_m
         Some(LiveTabDragPhase::DetachedLiveWindow { .. })
     ));
 
-    // 5. Unsupported 模式（Wayland / 无头回退）：严格按 MRU 激活序而非注册序命中。
     virtual_dnd.set_z_order_unsupported(true);
     mw.record_window_activated(plat_a);
     mw.record_window_activated(plat_b);
@@ -575,7 +528,6 @@ fn gate_01_third_party_zorder_sandwich_blocks_penetration_and_unsupported_uses_m
         .expect("MRU fallback must hit recently activated B");
     assert_eq!(mru_hit_b, plat_b);
 
-    // 激活 A 后，即使 A 注册在 B 之前，同一重叠坐标也必须改命中最近激活的 A。
     mw.record_window_activated(plat_a);
     let (mru_hit_a, _) = mw
         .hit_test_screen_window(Vec2::new(500.0, 250.0))
@@ -583,13 +535,8 @@ fn gate_01_third_party_zorder_sandwich_blocks_penetration_and_unsupported_uses_m
     assert_eq!(mru_hit_a, plat_a);
 }
 
-// ============================================================================
-// 门禁 2：嵌套 Tab 组与 2/3 路分屏拖出成新副窗（三层防假绿硬断言）
-// ============================================================================
 #[test]
 fn gate_02_nested_tab_group_and_multiway_split_tear_out_three_layer_render() {
-    // Part A：通过 LiveTabDragSession 拖出内含 2 路分屏的 TabSlotKind::Nested 槽位，
-    // 自动解包外层嵌套壳后装入真实 WorkspaceWindowShell 跑三层防假绿断言。
     let (mut ws_main, root_gid, _) = make_workspace(1, true, &[10], WorkspacePolicy::default());
     let (nested_slot_id, inner_gid) = ws_main
         .create_nested_workbench(
@@ -678,8 +625,6 @@ fn gate_02_nested_tab_group_and_multiway_split_tear_out_three_layer_render() {
         "nested_2way_split_tear_out",
     );
 
-    // Part B：3 路分屏嵌套工作台经 detach_tab_for_transfer + from_detached_slot 解包成独立副窗，
-    // 装入真实 WorkspaceWindowShell 跑三层防假绿断言（全部 3 个可见窗格同时具备非零布局与独立绘制）。
     let (mut ws_three, root_gid3, _) = make_workspace(10, true, &[1], WorkspacePolicy::default());
     let (nested3_slot, inner3_g1) = ws_three
         .create_nested_workbench(
@@ -719,16 +664,11 @@ fn gate_02_nested_tab_group_and_multiway_split_tear_out_three_layer_render() {
     );
 }
 
-// ============================================================================
-// 门禁 3：含冲突 NodeId(1)/SlotId(1) 的分屏副窗与嵌套槽位跨窗回靠自动重映射
-// ============================================================================
 #[test]
 fn gate_03_colliding_node1_slot1_split_secondary_redock_and_nested_transfer() {
-    // 窗口 A（主窗）：独立创建，自然包含 NodeId(1) / SlotId(1)。
     let (ws_main, main_gid, _) = make_workspace(1, true, &[10, 20], WorkspacePolicy::default());
     assert!(ws_main.root().find_group(WorkspaceNodeId::new(1)).is_some());
 
-    // 窗口 B（副窗）：独立创建，同样包含冲突的 NodeId(1) / SlotId(1)，且内部含分屏 + 嵌套子工作台。
     let (mut ws_sec, sec_gid1, _) = make_workspace(2, false, &[30], WorkspacePolicy::default());
     assert!(ws_sec.root().find_group(WorkspaceNodeId::new(1)).is_some());
     let (sec_gid2, _, _) = ws_sec
@@ -747,8 +687,6 @@ fn gate_03_colliding_node1_slot1_split_secondary_redock_and_nested_transfer() {
     let mut rt = AppRuntime::new(app, viewport);
     rt.frame(0.0);
 
-    // Part A：经由唯一权威实时停靠引擎 begin_live_whole_window_drag 将分屏副窗实时合入主窗标签栏，
-    // 验证全子树 NodeId/SlotId 递归重映射零冲突。
     {
         let main_entry = rt
             .app()
@@ -788,7 +726,6 @@ fn gate_03_colliding_node1_slot1_split_secondary_redock_and_nested_transfer() {
 
         let mut shell = rt.app().shell.borrow_mut();
         *shell.workspace_mut() = main_after.workspace;
-        // 激活刚回靠的嵌套工作台槽位，确保其内部分屏在下一帧真实渲染。
         let docked_slot_id = shell
             .workspace()
             .root()
@@ -805,8 +742,6 @@ fn gate_03_colliding_node1_slot1_split_secondary_redock_and_nested_transfer() {
             .expect("activate docked nested workbench");
     }
 
-    // sec_gid2 在 create_nested_workbench 后激活的是内层嵌套工作台（当前激活页为 50），
-    // 因此回靠后可见叶子为左分屏 30 与右分屏内层嵌套首叶 50。
     assert_three_layer_workspace_render(
         &mut rt,
         &handles,
@@ -816,8 +751,6 @@ fn gate_03_colliding_node1_slot1_split_secondary_redock_and_nested_transfer() {
         "colliding_split_secondary_redock",
     );
 
-    // Part B：构造另一个含冲突 NodeId(1)/SlotId(1) 的 Nested 槽位，直接经 attach_slot_as_split
-    // 跨窗分屏合入主窗，校验递归重映射与三层渲染。
     let (ws_extra, _, _) = make_workspace(3, false, &[70, 80], WorkspacePolicy::default());
     let colliding_nested_slot = TabSlot {
         id: SlotId::new(1),
@@ -845,12 +778,8 @@ fn gate_03_colliding_node1_slot1_split_secondary_redock_and_nested_transfer() {
     );
 }
 
-// ============================================================================
-// 门禁 4：无预览实时停靠 20 次滞回零振荡、80ms 防掠过、跨窗回滚与单标签主窗隐藏保护
-// ============================================================================
 #[test]
 fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_protection() {
-    // Part A：80ms 防掠过 + 20 次 ±10dp (< 12dp 滞回带) 边界往返零振荡 + 撤销栈深度不变。
     let (win_a, slots_a) = make_live_entry(
         1,
         true,
@@ -894,7 +823,6 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
         )
         .expect("begin live drag");
 
-    // 拆出至窗口外。
     let detached = coord
         .update_live_tab_drag_at(
             Point2D::new(500.0, 200.0),
@@ -907,7 +835,6 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
         LiveTabDragAction::DetachedToNewLiveWindow { .. }
     ));
 
-    // 掠过窗口 B 右边缘（100ms 进入，140ms 仅经过 40ms < 80ms）：绝不误分屏。
     let skim_enter = coord
         .update_live_tab_drag_at(
             Point2D::new(1620.0, 300.0),
@@ -935,7 +862,6 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
         LayoutNode::TabGroup(_)
     ));
 
-    // 达到 80ms 驻留（100ms -> 190ms）：触发窗口 B 实时右分屏。
     let docked_b = coord
         .update_live_tab_drag_at(
             Point2D::new(1620.0, 300.0),
@@ -943,7 +869,6 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
             190,
         )
         .expect("apply live right split on B");
-    // 混合停靠下内容区 80ms 驻留仅激活 L2 悬停预览与被拖窗半透明（alpha = 0.65），不提前改树。
     assert!(!docked_b.live_dock_applied);
     assert!(docked_b.should_dim_dragged_window());
     {
@@ -960,7 +885,6 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
         );
     }
 
-    // 在窗口 B 右边缘内界 x = 1580 附近 ±10dp（< 12dp 退出滞回带）往返抖动 20 次：预览稳定零振荡、树零改写。
     for round in 0..20u64 {
         let x = if round % 2 == 0 { 1570.0 } else { 1588.0 };
         let step = coord
@@ -994,7 +918,6 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
         );
     }
 
-    // Part B：移出窗口 B 清除预览 -> 移入窗口 C 悬停预览 -> Esc 取消后 A/B/C 全量无损复原且撤销栈深度不变。
     let left_b = coord
         .update_live_tab_drag_at(
             Point2D::new(1750.0, 300.0),
@@ -1022,7 +945,6 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
         "leaving window B must keep B at pre-hover topology"
     );
 
-    // 进入窗口 C 左边缘并满足 80ms 驻留：激活窗口 C 内容区悬停预览。
     let _ = coord
         .update_live_tab_drag_at(
             Point2D::new(1860.0, 300.0),
@@ -1063,7 +985,6 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
         &initial_c_root
     );
 
-    // Esc 取消并验证全部三个窗口 A/B/C 原子回滚。
     let rollback = coord
         .cancel_live_tab_drag(DragCancelReason::EscapeKey)
         .expect("Esc cancel must emit RolledBack step");
@@ -1076,12 +997,10 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
             && restored_window_ids.contains(&WorkspaceWindowId::new(2))
             && restored_window_ids.contains(&WorkspaceWindowId::new(3))
     ));
-    // 校验原初快照仍然完整有效且与未改树结构一致。
     assert_eq!(initial_a_root.collect_content_ids().len(), 2);
     assert_eq!(initial_b_root.collect_content_ids().len(), 1);
     assert_eq!(initial_c_root.collect_content_ids().len(), 1);
 
-    // Part C：单标签主窗试停期间隐藏保护（不销毁、不排入关窗队列），Esc 取消后自动复显。
     let primary_cfg = make_window_config("SingleTabMain", 800, 600);
     let mut mw = MultiWindowCoordinator::new(
         primary_cfg.clone(),
@@ -1114,7 +1033,6 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
         &[20],
         Some(2002),
     );
-    // 注入确定性虚拟拖拽探针（登记 2001/2002 屏幕矩形与 Z 序），避免桌面热机或 Windows 真实窗口环境干扰。
     let single_virtual_dnd = Arc::new(VirtualPlatformDnD::new());
     let single_app_pid = std::process::id();
     single_virtual_dnd.set_z_order_windows(Some(vec![
@@ -1149,7 +1067,6 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
         )
         .expect("begin single-tab main window drag");
 
-    // 先拖出标签栏脱离阈值进入单标签整窗移动态，再直接拖入目标窗 B 标签栏（0ms 实时合入）验证保捕获视觉隐身。
     let _ = single_coord
         .update_live_tab_drag_at(
             Point2D::new(840.0, 300.0),
@@ -1208,7 +1125,6 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
         "single-tab main window must never be scheduled for close during trial live dock"
     );
 
-    // Esc 取消并同步回 MultiWindowCoordinator：单标签主窗必须立即复显。
     let cancel_step = single_coord
         .cancel_live_tab_drag(DragCancelReason::EscapeKey)
         .expect("cancel single-tab drag");
@@ -1241,7 +1157,6 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
         "single-tab main window must exit visual stealth after Esc cancel"
     );
 
-    // Part D：无预览模式下禁止停靠以 NotAllowed 光标替代旧半透明红框。
     let (ws_cursor, _, _) = make_workspace(9, true, &[1], WorkspacePolicy::default());
     let mut shell = WorkspaceWindowShell::new(ws_cursor, WorkspaceShellConfig::default());
     assert_eq!(shell.dock_cursor_override(), None);
@@ -1251,9 +1166,6 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
     assert_eq!(shell.dock_cursor_override(), None);
 }
 
-// ============================================================================
-// 门禁 5：双真实 WorkspaceWindowShell 共享协调器完成“嵌套/分屏拆出副窗 → 回靠主窗”闭环
-// ============================================================================
 #[test]
 fn gate_05_two_real_workspace_window_shells_shared_coordinator_end_to_end_loop() {
     let shared_coord = Arc::new(Mutex::new(WorkspaceDragCoordinator::new()));
@@ -1271,7 +1183,6 @@ fn gate_05_two_real_workspace_window_shells_shared_coordinator_end_to_end_loop()
     mw.register_headless_window(plat_main, primary_cfg);
     mw.set_window_screen_origin(plat_main, (0, 0));
 
-    // 主窗构造：普通页 300 + 含 2 路分屏（301 | 302）的嵌套工作台槽位。
     let (mut ws_main, main_gid, _) = make_workspace(1, true, &[300], WorkspacePolicy::default());
     let (nested_slot, inner_gid) = ws_main
         .create_nested_workbench(
@@ -1296,7 +1207,6 @@ fn gate_05_two_real_workspace_window_shells_shared_coordinator_end_to_end_loop()
     let mut rt_main = AppRuntime::new(app_main, main_viewport);
     rt_main.frame(0.0);
 
-    // 阶段 1：经由真实指针事件从主窗 WorkspaceWindowShell 拖出嵌套分屏槽位至窗外自由空间。
     let group_key = rt_main.app().shell.borrow().group_node_key(main_gid);
     let card_key = workspace_tab_card_node(group_key, nested_slot.raw());
     let card_rect = rt_main
@@ -1320,7 +1230,6 @@ fn gate_05_two_real_workspace_window_shells_shared_coordinator_end_to_end_loop()
     rt_main.pointer_up(drag_outside, PointerButton::Left);
     rt_main.frame(1.0 / 60.0);
 
-    // 实时停靠引擎已在拖出窗外瞬间完成拆离并自动解包嵌套分屏为独立真窗。
     let detached_entry = {
         let shell = rt_main.app().shell.borrow();
         let coord = shell.drag_coordinator().lock().expect("coord");
@@ -1367,7 +1276,6 @@ fn gate_05_two_real_workspace_window_shells_shared_coordinator_end_to_end_loop()
     );
     let mut rt_sec = AppRuntime::new(app_sec, sec_viewport);
 
-    // 阶段 2：双真实 WorkspaceWindowShell 各自独立通过三层防假绿硬断言。
     assert_three_layer_workspace_render(
         &mut rt_main,
         &handles_main,
@@ -1385,8 +1293,6 @@ fn gate_05_two_real_workspace_window_shells_shared_coordinator_end_to_end_loop()
         "dual_shell_secondary_split_after_tear_out",
     );
 
-    // 阶段 3：经由 begin_live_whole_window_drag 将第二个真实 WorkspaceWindowShell 的分屏树实时回靠至主窗，
-    // 验证回靠后主窗全量叶子存活、ID 无冲突且嵌套双分屏真实渲染通过三层防假绿断言。
     {
         let main_entry = rt_main
             .app()
@@ -1464,9 +1370,6 @@ fn gate_05_two_real_workspace_window_shells_shared_coordinator_end_to_end_loop()
     );
 }
 
-// ============================================================================
-// 门禁 6（离屏 GPU）：拆出分屏副窗真实 RGBA8 像素非背景色差防假绿断言
-// ============================================================================
 #[cfg(feature = "offscreen-test")]
 #[test]
 fn gate_06_offscreen_detached_split_window_pixel_variance_anti_false_green() {
@@ -1510,7 +1413,6 @@ fn gate_06_offscreen_detached_split_window_pixel_variance_anti_false_green() {
             app
         },
     ) else {
-        // 无可用 Vulkan 驱动时优雅跳过离屏 GPU 用例。
         return;
     };
 
@@ -1523,7 +1425,6 @@ fn gate_06_offscreen_detached_split_window_pixel_variance_anti_false_green() {
         .expect("offscreen split secondary window must render");
     assert!(img.width >= 640 && img.height >= 400);
 
-    // 严禁仅判 alpha > 200：校验真实 RGB 多色分布与相对角落背景色的显著差异像素占比。
     let bg = [img.rgba[0], img.rgba[1], img.rgba[2]];
     let mut unique_rgb: HashSet<[u8; 3]> = HashSet::new();
     let mut non_bg_pixels = 0usize;
@@ -1552,7 +1453,6 @@ fn gate_06_offscreen_detached_split_window_pixel_variance_anti_false_green() {
 
 #[test]
 fn gate_06_single_tab_source_reattach_commit_consumes_destroyed_windows_and_zero_ghosts() {
-    // 1. 构造双窗场景：窗口 A（单标签源窗）与窗口 B（多标签目标窗）。
     let (ws_a, _, slots_a) = make_workspace(1, false, &[101], WorkspacePolicy::default());
     let (ws_b, _, _slots_b) = make_workspace(2, true, &[201, 202], WorkspacePolicy::default());
 
@@ -1604,7 +1504,6 @@ fn gate_06_single_tab_source_reattach_commit_consumes_destroyed_windows_and_zero
         )
         .expect("begin single-tab secondary drag");
 
-    // 2. 越过脱离阈值进入整窗跟随，随后拖入窗口 B 标签条触发即时吸回（进入试停隐藏保活态）。
     let move_step = coord
         .update_live_tab_drag_at(
             Point2D::new(980.0, 120.0),
@@ -1653,14 +1552,12 @@ fn gate_06_single_tab_source_reattach_commit_consumes_destroyed_windows_and_zero
         },
     );
 
-    // 试停期：单标签源窗 A 走保捕获视觉隐身保活（不调用 SW_HIDE，仍在 window_map 且未排入延迟关窗队列），零幽灵窗。
     assert_eq!(mw.window_visible(plat_a), Some(true));
     assert_eq!(mw.window_visual_stealth(plat_a), Some(true));
     assert!(window_map.contains_key(&WorkspaceWindowId::new(1)));
     assert!(mw.drain_deferred_window_closes().is_empty());
     assert!(mw.drag_proxy_ghost().is_none());
 
-    // 3. 松手提交：必须消费 step.destroyed_windows，从 window_map 移除 A 并排入 schedule_deferred_window_close。
     let commit_step = coord.commit_live_tab_drag().expect("commit reattached tab");
     assert!(
         commit_step

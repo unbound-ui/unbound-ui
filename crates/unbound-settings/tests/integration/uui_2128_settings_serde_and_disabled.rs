@@ -1,6 +1,4 @@
 // lang-allow: bilingual Chinese test fixtures for declarative SelectOption and 5-locale disabled_reason contract
-//! 工单 #2128 集成测试：设置序列化 wire 契约快照、零静默吞错字段级容错、
-//! 全量内置设置 typed setter 往返与声明式/内置设置页条件禁用。
 
 use serde_json::{Value, json};
 use unbound_anim::MotionCategory;
@@ -148,7 +146,6 @@ impl Application for DeclarativeSelectTestApp {
 
 #[test]
 fn present_sync_mode_wire_contract_canonical_and_legacy_alias() {
-    // 1. StrictVSync 规范序列化必须输出 "strict_vsync"。
     let mut store = SettingsStore::new();
     store_set_frame_pacing_config(
         &mut store,
@@ -173,7 +170,6 @@ fn present_sync_mode_wire_contract_canonical_and_legacy_alias() {
         PresentSyncMode::StrictVSync
     );
 
-    // 2. 向后兼容旧版 "strict_v_sync" 持久化数据且不触发错误计数。
     reset_settings_deserialize_error_count();
     let _ = store.set_value(
         "display.frame_pacing",
@@ -189,7 +185,6 @@ fn present_sync_mode_wire_contract_canonical_and_legacy_alias() {
     assert_eq!(loaded.interactive_cap, InteractiveFrameRateCap::Unlimited);
     assert_eq!(settings_deserialize_error_count(), 0);
 
-    // 3. 锁定全部 PresentSyncMode 变体的 wire 字符串。
     for (mode, expected) in [
         (PresentSyncMode::Auto, "auto"),
         (PresentSyncMode::StrictVSync, "strict_vsync"),
@@ -220,13 +215,11 @@ fn all_snake_case_enums_wire_string_snapshots_locked() {
         assert_eq!(deserialized, value);
     }
 
-    // MirrorRuleValidationField
     assert_wire(MirrorRuleValidationField::Name, "name");
     assert_wire(MirrorRuleValidationField::MatchPatterns, "match_patterns");
     assert_wire(MirrorRuleValidationField::Target, "target");
     assert_wire(MirrorRuleValidationField::Mode, "mode");
 
-    // MirrorRuleValidationCode
     assert_wire(MirrorRuleValidationCode::EmptyTarget, "empty_target");
     assert_wire(
         MirrorRuleValidationCode::EmptyMatchPatterns,
@@ -266,7 +259,6 @@ fn all_snake_case_enums_wire_string_snapshots_locked() {
         "invalid_sample_url",
     );
 
-    // MirrorPresetCategory（含缩写词规范输出与旧版别名兼容）
     assert_wire(MirrorPresetCategory::GitHubReleases, "github_releases");
     assert_wire(MirrorPresetCategory::GitHubRaw, "github_raw");
     assert_wire(MirrorPresetCategory::HuggingFace, "hugging_face");
@@ -286,21 +278,17 @@ fn all_snake_case_enums_wire_string_snapshots_locked() {
         MirrorPresetCategory::PyPi
     );
 
-    // MirrorRoutingMode
     assert_wire(MirrorRoutingMode::Auto, "auto");
     assert_wire(MirrorRoutingMode::DirectOnly, "direct_only");
     assert_wire(MirrorRoutingMode::MirrorFirst, "mirror_first");
 
-    // PerformanceHealthStatus
     assert_wire(PerformanceHealthStatus::Healthy, "healthy");
     assert_wire(PerformanceHealthStatus::Degraded, "degraded");
     assert_wire(PerformanceHealthStatus::Critical, "critical");
 
-    // StorageMigrationStrategy
     assert_wire(StorageMigrationStrategy::MigrateCurrent, "migrate_current");
     assert_wire(StorageMigrationStrategy::UseExisting, "use_existing");
 
-    // InstallScope / InstallArtifact*
     assert_wire(InstallScope::PerUser, "per_user");
     assert_wire(InstallScope::PerMachine, "per_machine");
     assert_wire(InstallArtifactCategory::Shortcuts, "shortcuts");
@@ -324,7 +312,6 @@ fn all_snake_case_enums_wire_string_snapshots_locked() {
 fn deserialization_is_field_fault_tolerant_and_records_errors() {
     reset_settings_deserialize_error_count();
 
-    // 1. display.frame_pacing 单字段损坏时仅回退该字段，保留其余全部合法字段并递增诊断计数。
     let mut store = SettingsStore::new();
     let _ = store.set_value(
         "display.frame_pacing",
@@ -359,7 +346,6 @@ fn deserialization_is_field_fault_tolerant_and_records_errors() {
     assert!(!pacing.suspend_when_occluded);
     assert!(!pacing.suspend_when_minimized);
 
-    // 2. _ui_appearance 单字段类型错误时保留其余合法扩展字段并递增诊断计数。
     let _ = store.set_namespace(
         UI_APPEARANCE_EXT_NAMESPACE,
         &json!({
@@ -379,7 +365,6 @@ fn deserialization_is_field_fault_tolerant_and_records_errors() {
         "corrupted accent_brand must increment deserialize error count"
     );
 
-    // 3. _ui_background 单字段类型错误时保留 fit_span 并递增诊断计数。
     let _ = store.set_namespace(
         UI_BACKGROUND_EXT_NAMESPACE,
         &json!({
@@ -396,7 +381,6 @@ fn deserialization_is_field_fault_tolerant_and_records_errors() {
         "corrupted slideshow_shuffle must increment deserialize error count"
     );
 
-    // 4. _ui_prompts 单字段类型错误时保留另一字段并递增诊断计数。
     let _ = store.set_namespace(
         UI_PROMPTS_EXT_NAMESPACE,
         &json!({
@@ -418,7 +402,6 @@ fn all_builtin_typed_setters_round_trip_cleanly() {
     reset_settings_deserialize_error_count();
     let mut store = SettingsStore::new();
 
-    // Appearance
     store_set_theme_preference(&mut store, ThemePreference::HighContrast);
     assert_eq!(
         store_theme_preference(&store),
@@ -497,7 +480,6 @@ fn all_builtin_typed_setters_round_trip_cleanly() {
     assert_eq!(read_motion.reduced_motion, ReducedMotionMode::AlwaysOff);
     assert_eq!(read_motion.categories.scrolling.speed_scale, Some(0.5));
 
-    // Background（含 Span、blur 归一化钳制、scrim 与 slideshow_interval 显式写回）
     let bg = BackgroundSettings {
         mode: BackgroundMode::Slideshow,
         picture_path: Some("/tmp/wall.png".to_owned()),
@@ -522,13 +504,11 @@ fn all_builtin_typed_setters_round_trip_cleanly() {
     assert!((read_bg.scrim_strength - 0.35).abs() < 1e-5);
     assert!((read_bg.blur_strength - 0.5).abs() < 1e-5);
 
-    // 越界模糊度（例如误传像素值 64.0）应被规范钳制至 1.0。
     let mut overflow_bg = bg;
     overflow_bg.blur_strength = 64.0;
     store_set_background_settings(&mut store, &overflow_bg);
     assert!((store_background_settings(&store).blur_strength - 1.0).abs() < 1e-5);
 
-    // Display & Frame Pacing
     store_set_ui_scale(&mut store, 1.25);
     assert!((store_clamped_ui_scale(&store) - 1.25).abs() < 1e-5);
 
@@ -552,7 +532,6 @@ fn all_builtin_typed_setters_round_trip_cleanly() {
     store_set_frame_pacing_config(&mut store, pacing);
     assert_eq!(store_frame_pacing_config(&store), pacing);
 
-    // Language & DateTime
     store_set_locale_tag(&mut store, "zh-CN");
     assert_eq!(store_locale_tag(&store), "zh-CN");
 
@@ -565,7 +544,6 @@ fn all_builtin_typed_setters_round_trip_cleanly() {
     store_set_date_time_format_settings(&mut store, dt);
     assert_eq!(store_date_time_format_settings(&store), dt);
 
-    // Prompts & Behavior
     store_set_devtools_policy(&mut store, unbound_settings::DevToolsPolicy::Enabled);
     assert_eq!(
         store_devtools_policy(&store),
@@ -595,7 +573,6 @@ fn all_builtin_typed_setters_round_trip_cleanly() {
     store_set_loading_feedback(&mut store, lf.clone());
     assert_eq!(store_loading_feedback(&store), lf.normalized());
 
-    // Updates
     assert!(!store.builtin().updates.auto_download);
     store_set_update_settings(&mut store, &UpdateChannel::Preview, false, true, true);
     assert!(!store.builtin().updates.auto_check);
@@ -637,7 +614,6 @@ fn declarative_select_propagates_disabled_options_and_decoder_rejects_disabled()
     );
     store.register_schema_only(def.clone());
 
-    // 1. SettingsActionDecoder 必须拒绝解码被禁用的声明式选项，放行可用项。
     let ctrl_key = declarative_control_key("demo.render_backend");
     let registry = SettingsRegistry::with_default_modules();
     let mut view_state = SettingsViewState::default();
@@ -676,7 +652,6 @@ fn declarative_select_propagates_disabled_options_and_decoder_rejects_disabled()
         None
     );
 
-    // 2. 声明式渲染在无头运行时中不崩溃且完整渲染 Select 控件。
     let mut rt = AppRuntime::new(
         DeclarativeSelectTestApp {
             locale: Locale::ZhCn,
@@ -706,7 +681,6 @@ fn builtin_pages_conditional_disabled_reasons_cover_all_five_locales() {
         assert!(!s.frame_pacing_immediate_unsupported_reason.is_empty());
     }
 
-    // 1. 背景页：关闭透明/高对比度/平台不支持下渲染 SETTINGS_SELECT_BACKDROP_KEY 均无异常。
     for (transparent, supported, high_contrast) in [
         (false, true, false),
         (true, false, false),
@@ -734,7 +708,6 @@ fn builtin_pages_conditional_disabled_reasons_cover_all_five_locales() {
         assert!(rt.widget_rect(SETTINGS_SELECT_BACKDROP_KEY).is_some());
     }
 
-    // 2. 显示页：关闭 low_latency_interaction 与不支持 Immediate 时正常渲染并注册禁用提示。
     let mut store = SettingsStore::new();
     store_set_frame_pacing_config(
         &mut store,
@@ -795,7 +768,6 @@ fn network_download_concurrency_defaults_and_serde_roundtrip() {
     };
     use unbound_settings_core::{BuiltinModuleId, NetworkSection};
 
-    // 1. Default values and struct-level serde defaults resolve to Adaptive / 1 / 0.
     assert_eq!(
         DownloadConcurrencyMode::default(),
         DownloadConcurrencyMode::Adaptive
@@ -819,7 +791,6 @@ fn network_download_concurrency_defaults_and_serde_roundtrip() {
     assert_eq!(default_state.download_manual_threads, 1);
     assert_eq!(default_state.download_adaptive_max_threads, 0);
 
-    // 2. Manual mode serde roundtrip.
     let manual_section = NetworkSection {
         download_concurrency_mode: DownloadConcurrencyMode::Manual,
         download_manual_threads: 8,
@@ -834,7 +805,6 @@ fn network_download_concurrency_defaults_and_serde_roundtrip() {
         serde_json::from_value(manual_json).expect("deserialize manual");
     assert_eq!(manual_back, manual_section);
 
-    // 3. Adaptive mode serde roundtrip.
     let adaptive_state = NetworkSettingsState {
         download_concurrency_mode: DownloadConcurrencyMode::Adaptive,
         download_manual_threads: 4,
@@ -849,7 +819,6 @@ fn network_download_concurrency_defaults_and_serde_roundtrip() {
         serde_json::from_value(adaptive_json).expect("deserialize adaptive");
     assert_eq!(adaptive_back, adaptive_state);
 
-    // 4. store_sync_network_section writes normalized values.
     let mut store = SettingsStore::default();
     let draft = NetworkSettingsState {
         download_concurrency_mode: DownloadConcurrencyMode::Adaptive,
@@ -867,7 +836,6 @@ fn network_download_concurrency_defaults_and_serde_roundtrip() {
         assert_eq!(b.network.download_adaptive_max_threads, 2);
     });
 
-    // 5. Decoder maps mode and thread dropdown selections.
     let registry = SettingsRegistry::with_default_modules();
     let mut view_state = SettingsViewState::default();
     let switch_to_adaptive = SettingsActionDecoder::decode(

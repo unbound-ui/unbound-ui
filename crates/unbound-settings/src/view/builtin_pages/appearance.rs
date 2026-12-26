@@ -1,5 +1,3 @@
-//! 外观与动效内置模块（主题、表面材质、强调色、圆角系统、外框焦点与五分类动效）。
-
 use unbound_abi::{Align, Dim, RawNodeDesc};
 use unbound_app::mix_key;
 use unbound_app::settings::{SettingsIconSlot, SettingsPage};
@@ -45,7 +43,6 @@ pub(super) fn render_appearance_module(
 ) {
     let mod_key = mix_key(root_key, 0xa99e_a200);
     let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
-    // 分节 1：主题与材质（3 张卡片：应用主题预览卡、表面材质、强调色折叠卡）。
     page.section(
         mix_key(mod_key, 0x057a_c400),
         strings.appearance_section_theme_material,
@@ -60,7 +57,6 @@ pub(super) fn render_appearance_module(
                 );
             });
 
-            // 表面材质与窗口后景材质由语义化 SettingsCardGroup 自动管理 3px 卡间间距与显式图标槽位（ADR-0085）。
             stack.custom_row(mix_key(mod_key, 0x057a_c402), |col| {
                 col.settings_card_group(mix_key(mod_key, 0x10), |group| {
                     group.card_highlighted(
@@ -100,7 +96,6 @@ pub(super) fn render_appearance_module(
                 });
             });
 
-            // 强调色可动画折叠卡片（遵循 Win11 规范：折叠头内置「跟随系统 / 手动」下拉框，展开体直出响应式 48 色板与自定义 Hex）。
             stack.custom_row(mix_key(mod_key, 0x057a_c403), |col| {
                 let accent_expanded =
                     view_state.is_section_expanded(BuiltinExpander::Accent.section_id());
@@ -152,7 +147,6 @@ pub(super) fn render_appearance_module(
                             });
                         },
                         |card| {
-                            // 最近使用的自定义强调色：纯色块网格 + 右键菜单/焦点态 Delete/Backspace 移除单个颜色，保留全部清除与撤销。
                             let recent_colors = &store.builtin().appearance.recent_accent_colors;
                             if !recent_colors.is_empty()
                                 || view_state.last_deleted_recent_accent_colors.is_some()
@@ -226,7 +220,6 @@ pub(super) fn render_appearance_module(
                                 });
                             }
 
-                            // 48 色 Win11 标准强调色板（按可用宽度选择 48 的整除列数 12/8/6，避免末行残留孤儿色块）。
                             card.custom_row(mix_key(mod_key, 0x25), |row| {
                                 let viewport_w = row.viewport_rect().size.x;
                                 let sidebar_w = if config.show_sidebar
@@ -285,7 +278,6 @@ pub(super) fn render_appearance_module(
                                 });
                             });
 
-                            // 自定义颜色区域：Win11 风格 ColorPicker（二维色盘 + 色相滑块）与 #RRGGBB 输入框联动。
                             let mut picker_rgb =
                                 parse_hex_rgb(&view_state.hex_input).unwrap_or(fallback_manual_rgb);
                             card.custom_row(mix_key(mod_key, 0x260), |row| {
@@ -319,7 +311,6 @@ pub(super) fn render_appearance_module(
                                 });
                             });
 
-                            // 自定义 #RRGGBB Hex 输入与应用按钮（按钮文案随语言本地化，非法格式禁用应用并提示错误）。
                             let hex_trimmed = view_state.hex_input.trim();
                             let parsed_hex = parse_hex_rgb(hex_trimmed);
                             let hex_invalid = !hex_trimmed.is_empty() && parsed_hex.is_none();
@@ -380,7 +371,6 @@ pub(super) fn render_appearance_module(
                                 });
                             }
 
-                            // 标题栏与窗口边框强调色开关。
                             card.row_highlighted(
                                 mix_key(mod_key, 0x27),
                                 strings.accent_title_bar_label,
@@ -415,14 +405,11 @@ pub(super) fn render_appearance_module(
         },
     );
 
-    // 分节 2：界面与交互细节（4 张卡片：圆角系统、外框与焦点折叠卡、标签宽度模式、动画折叠卡）。
     page.section(
         mix_key(mod_key, 0x057a_c410),
         strings.appearance_section_details,
         |stack| {
-            // 圆角系统可动画折叠卡片（Win11 规范：保留 68px 折叠头与 28px 双基线 + 1px 分隔线，
             stack.custom_row(mix_key(mod_key, 0x057a_c404), |col| {
-                // 展开体内宽屏左控右预览双栏、窄屏 < 640px 自动上下堆叠）。
                 let corner_settings = store_corner_settings(store);
                 let corner_expanded = view_state
                     .is_section_expanded(BuiltinExpander::CornerSystem.section_id())
@@ -526,7 +513,6 @@ pub(super) fn render_appearance_module(
                                 split_desc.min_width = Dim::px(0.0);
 
                                 row.container(mix_key(mod_key, 0x310), split_desc, |split| {
-                                    // 左列（窄屏为上方）：圆角尺度下拉框 + 连续曲率滑块 + DWM 档位说明。
                                     let mut controls_desc = RawNodeDesc::container()
                                         .column()
                                         .gap(12.0)
@@ -543,7 +529,6 @@ pub(super) fn render_appearance_module(
                                         mix_key(mod_key, 0x311),
                                         controls_desc,
                                         |controls| {
-                                            // 圆角尺度选择行（无 / 紧凑 / 标准 / 宽松）。
                                             let mut scale_row_desc = RawNodeDesc::container()
                                                 .row()
                                                 .width(Dim::percent(100.0))
@@ -648,7 +633,6 @@ pub(super) fn render_appearance_module(
                                                 },
                                             );
 
-                                            // 连续曲率滑块（1.0..=10.0，步进 0.1，实时展示 n 与 CSS superellipse(K)）。
                                             controls.col_stretch(
                                                 mix_key(mod_key, 0x320),
                                                 6.0,
@@ -711,7 +695,6 @@ pub(super) fn render_appearance_module(
                                                 },
                                             );
 
-                                            // 超椭圆方程与 OS 窗口 DWM 离散档位说明文案。
                                             controls.text_muted_wrap(
                                                 mix_key(mod_key, 0x330),
                                                 strings.corner_curvature_note,
@@ -720,7 +703,6 @@ pub(super) fn render_appearance_module(
                                         },
                                     );
 
-                                    // 右列（窄屏为下方）：大尺寸超椭圆实时预览画布 + 实时参数读数与 n=2.0 参考线图例。
                                     let mut preview_col_desc = RawNodeDesc::container()
                                         .column()
                                         .gap(6.0)
@@ -779,9 +761,6 @@ pub(super) fn render_appearance_module(
                 });
             });
 
-            // 外观「外框与焦点」默认折叠卡片（ADR-0114 / ADR-0124 / ADR-0160）：
-            // 同族细粒度微调项（外框主宽度、外扩贴合间距、焦点显示策略）收口于默认折叠的
-            // `SettingsExpander`，头卡副标题展示实时摘要；搜索命中任一子项时自动展开。
             stack.custom_row(mix_key(mod_key, 0x057a_c405), |col| {
                 let outline_focus = store_outline_focus_settings(store);
                 let outline_metrics = outline_focus.metrics();
@@ -816,7 +795,6 @@ pub(super) fn render_appearance_module(
                         outline_focus_summary,
                         outline_focus_expanded,
                         |card| {
-                            // 子行 1：外框主宽度预设下拉。
                             let width_preset_idx =
                                 match_outline_primary_width_preset(current_width);
                             let show_custom_width = view_state.outline_primary_width_custom_active
@@ -888,7 +866,6 @@ pub(super) fn render_appearance_module(
                                 );
                             }
 
-                            // 子行 2：外扩贴合间距预设下拉。
                             let gap_preset_idx = match_outline_outset_gap_preset(current_gap);
                             let show_custom_gap = view_state.outline_outset_gap_custom_active
                                 || gap_preset_idx.is_none();
@@ -958,7 +935,6 @@ pub(super) fn render_appearance_module(
                                 );
                             }
 
-                            // 子行 3：焦点显示策略下拉。
                             card.row_highlighted(
                                 mix_key(mod_key, 0x531),
                                 strings.focus_visual_policy_label,
@@ -995,8 +971,6 @@ pub(super) fn render_appearance_module(
                 });
             });
 
-            // 外观「标签宽度模式（Tab Width Mode）」设置卡片组：
-            // 选择 Adaptive / Fixed 模式；仅当选中 Fixed 时条件展示固定宽度滑块（100..=280dp，步进 10dp）。
             stack.custom_row(mix_key(mod_key, 0x057a_c406), |col| {
                 col.settings_card_group(mix_key(mod_key, 0x60), |group| {
                     let tab_sizing = store_tab_sizing(store);
@@ -1077,7 +1051,6 @@ pub(super) fn render_appearance_module(
                 });
             });
 
-            // 外观「动画（Animations）」折叠块（ADR-0123：L3 单色 Sparkles、动态状态副标题、内联总开关与 6 条子行）。
             stack.custom_row(mix_key(mod_key, 0x057a_c407), |col| {
                 let os_reduced = config
                     .system_reduced_motion
@@ -1138,7 +1111,6 @@ pub(super) fn render_appearance_module(
                             });
                         },
                         |card| {
-                            // 第 1 行：减弱动态效果（总开关开启且减弱动态生效时必须保持可用，防锁死）。
                             card.row_highlighted(
                                 mix_key(mod_key, 0x41),
                                 strings.reduced_motion_label,
@@ -1189,7 +1161,6 @@ pub(super) fn render_appearance_module(
                                 },
                             );
 
-                            // 第 2 行：默认动画速度（0.5x..2.0x）。
                             card.row_highlighted(
                                 mix_key(mod_key, 0x42),
                                 strings.animation_speed_label,
@@ -1233,7 +1204,6 @@ pub(super) fn render_appearance_module(
                                 },
                             );
 
-                            // 第 3–7 行：五分类动效独立开关与速度覆写复合行（[速度 Select] + 8px + [ToggleSwitch]）。
                             let categories = [
                                 (
                                     unbound_anim::MotionCategory::Movement,
@@ -1380,7 +1350,6 @@ pub(super) fn render_appearance_module(
     );
 }
 
-/// 格式化动画速度倍率为紧凑英文后缀标签（如 `0.5x`、`0.75x`、`1.0x`）。
 fn format_animation_speed_label(speed: f32) -> String {
     let hundredths = (speed * 100.0).round() as i32;
     if hundredths % 10 == 0 {
@@ -1452,7 +1421,6 @@ mod tests {
         assert!(!view_state.accent_recent_context_menu.is_open());
         assert_eq!(view_state.accent_recent_context_target, None);
 
-        // 非法菜单项索引直接忽略并关闭菜单。
         open_recent_accent_context_menu(
             &mut view_state,
             (0, 0x112233),
@@ -1465,7 +1433,6 @@ mod tests {
         );
         assert!(!view_state.accent_recent_context_menu.is_open());
 
-        // 防漂移：打开菜单期间列表发生变动，RGB 不再匹配时拒绝误删。
         open_recent_accent_context_menu(
             &mut view_state,
             (0, 0x112233),
@@ -1587,7 +1554,6 @@ mod tests {
         let mut view_state = rt.state().1.clone();
         let registry = rt.state().2.clone();
 
-        // Escape 关闭已打开的最近强调色右键菜单。
         open_recent_accent_context_menu(
             &mut view_state,
             (0, 0x112233),
@@ -1607,7 +1573,6 @@ mod tests {
         assert!(!view_state.accent_recent_context_menu.is_open());
         assert_eq!(view_state.accent_recent_context_target, None);
 
-        // 聚焦色块时按 Delete / Backspace 返回删除事件。
         let k1 = encode_action_key(KIND_ACCENT_RECENT, 1);
         rt.focus_node(Some(k1));
         for key in [AppKey::Delete, AppKey::Backspace] {
@@ -1626,7 +1591,6 @@ mod tests {
             );
         }
 
-        // 带修饰键或越界索引时不触发删除。
         let ctrl_del = SettingsActionDecoder::handle_key_event_for_state(
             AppKey::Delete,
             Modifiers {

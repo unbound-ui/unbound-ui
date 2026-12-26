@@ -1,6 +1,3 @@
-//! Integration tests for 2D affine transform passthrough, ExternalImage UV/crop/transform
-//! emission, rotated OBB gizmo builder, and right-button drag vs context-menu flow.
-
 use unbound_abi::{NodeFlags, RawNodeDesc};
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ExternalTextureDesc,
@@ -64,7 +61,6 @@ fn non_identity_node_transform_pushes_gpu_transform_for_containers_and_leaves() 
                 },
             );
 
-            // Leaf widget with its own non-identity RawNodeDesc::transform.
             let leaf_tf = Affine2::translation(Vec2::new(12.0, 18.0));
             let leaf_desc = RawNodeDesc::container().size(60.0, 30.0).transform([
                 leaf_tf.m00,
@@ -90,7 +86,6 @@ fn non_identity_node_transform_pushes_gpu_transform_for_containers_and_leaves() 
     let _ = rt.frame(0.016);
     let scene = rt.scene();
 
-    // Slot 0 is identity; container and leaf each push one non-identity transform.
     assert!(
         scene.transforms.len() >= 3,
         "expected identity + container + leaf transforms, got {}",
@@ -166,8 +161,6 @@ fn external_image_emits_crop_uv_and_local_2d_rotation_flip_transform() {
     rt.asset_hub_mut()
         .commit_external_texture_slot(handle, Ok(42));
 
-    // 1. Pixel-space crop_rect (50, 25, 100, 50) on a 200x100 texture -> UV (0.25, 0.25)..(0.75, 0.75)
-    // plus horizontal flip and 90 deg rotation.
     rt.state_mut().desc = Some(
         ExternalTextureDesc::new(handle, Vec2::new(160.0, 80.0), ObjectFit::Fill)
             .with_crop_rect(Rect::new(50.0, 25.0, 100.0, 50.0))
@@ -196,7 +189,6 @@ fn external_image_emits_crop_uv_and_local_2d_rotation_flip_transform() {
     assert!((payload.p1[0] - 0.75).abs() < 1e-4);
     assert!((payload.p1[1] - 0.75).abs() < 1e-4);
 
-    // 2. Explicit sample_uv overrides crop_rect.
     rt.state_mut().desc = Some(
         ExternalTextureDesc::new(handle, Vec2::new(160.0, 80.0), ObjectFit::Fill)
             .with_crop_rect(Rect::new(50.0, 25.0, 100.0, 50.0))
@@ -325,7 +317,6 @@ fn right_button_drag_suppresses_context_menu_while_short_press_opens_it() {
     let mut rt = AppRuntime::new(RightDragApp, Vec2::new(640.0, 480.0));
     let _ = rt.frame(0.016);
 
-    // 1. Short right press below drag slop triggers ContextMenu and zero drag events.
     rt.pointer_down(Vec2::new(50.0, 50.0), PointerButton::Right);
     rt.pointer_move(Vec2::new(51.0, 50.0));
     rt.pointer_up(Vec2::new(51.0, 50.0), PointerButton::Right);
@@ -335,7 +326,6 @@ fn right_button_drag_suppresses_context_menu_while_short_press_opens_it() {
     assert_eq!(rt.state().drags, 0);
     assert!(rt.state().drag_ends.is_empty());
 
-    // 2. Right drag past drag slop emits DragStart -> Drag -> DragEnd and suppresses ContextMenu.
     rt.pointer_down(Vec2::new(50.0, 50.0), PointerButton::Right);
     rt.pointer_move(Vec2::new(80.0, 50.0));
     rt.pointer_move(Vec2::new(110.0, 70.0));

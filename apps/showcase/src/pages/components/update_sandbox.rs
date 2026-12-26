@@ -1,9 +1,4 @@
-//! Showcase `Components` 展厅的独立更新组件交互沙箱（`UpdateBanner` + `UpdateStatusBadge`）。
-//! lang-allow: bilingual showcase labels and update sandbox preview text
-//!
-//! 严格与真实设置页/应用更新状态隔离：本模块只消费 `DemoCtx` 提供的组件展厅沙箱旋钮，
-//! 供体验者点击切换 `Available` / `Downloading` / `ReadyToRestart` / `Failed` 模拟态并
-//! 实时预览横幅与徽标，绝不触发网络请求或污染真实更新状态。
+// lang-allow: bilingual showcase labels and update sandbox preview text
 
 use unbound_math::Rect;
 use unbound_theme::Token;
@@ -18,21 +13,15 @@ use unbound_widgets::{
 use crate::canvas::{AlignX, AlignY};
 use crate::pages::DemoCtx;
 
-/// 沙箱模拟态预设（与真实应用更新状态彻底隔离）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpdateSandboxPreset {
-    /// 发现新版本。
     Available,
-    /// 下载中。
     Downloading,
-    /// 已就绪待重启。
     ReadyToRestart,
-    /// 更新失败。
     Failed,
 }
 
 impl UpdateSandboxPreset {
-    /// 将分段旋钮索引映射为沙箱预设。
     #[must_use]
     pub const fn from_segment(idx: usize) -> Self {
         match idx % 4 {
@@ -43,7 +32,6 @@ impl UpdateSandboxPreset {
         }
     }
 
-    /// 构造对应的无状态 [`UpdateBannerState`] 模拟值。
     #[must_use]
     pub fn banner_state(self, progress_norm: f32) -> UpdateBannerState {
         let clamped = progress_norm.clamp(0.0, 1.0);
@@ -66,7 +54,6 @@ impl UpdateSandboxPreset {
         }
     }
 
-    /// 构造对应的无状态 [`UpdateStatusBadgeState`] 模拟值。
     #[must_use]
     pub fn badge_state(self, progress_norm: f32) -> UpdateStatusBadgeState {
         let clamped = progress_norm.clamp(0.0, 1.0);
@@ -81,7 +68,6 @@ impl UpdateSandboxPreset {
         }
     }
 
-    /// 返回当前沙箱态的英文说明标签。
     #[must_use]
     pub const fn caption(self) -> &'static str {
         match self {
@@ -93,7 +79,6 @@ impl UpdateSandboxPreset {
     }
 }
 
-/// 在组件展厅舞台中渲染 `UpdateBanner` + `UpdateStatusBadge` 联动模拟沙箱。
 #[must_use]
 pub fn render_update_banner_sandbox(
     ctx: &mut DemoCtx<'_, '_>,
@@ -134,7 +119,6 @@ pub fn render_update_banner_sandbox(
             .0
     });
 
-    // 在横幅下方并排展示对应的导航/状态栏 UpdateStatusBadge 与隔离说明，直观呈现联动效果。
     let row_y = banner_r.max().y + 12.0;
     let badge_size = UPDATE_STATUS_BADGE_DEFAULT_SIZE + 4.0;
     let badge_r = Rect::new(stage.origin.x + 8.0, row_y, badge_size, badge_size);
@@ -167,7 +151,6 @@ pub fn render_update_banner_sandbox(
     out
 }
 
-/// 在 `InfoBadge` 展厅舞台中渲染 `UpdateStatusBadge` 独立模拟沙箱。
 #[must_use]
 pub fn render_update_status_badge_sandbox(
     ctx: &mut DemoCtx<'_, '_>,
@@ -208,7 +191,6 @@ pub fn render_update_status_badge_sandbox(
     let ctrl = ctx.canvas.control_state(node, false, false);
     let mut out = emit_update_status_badge(node, &desc, ctrl, &[]);
 
-    // 底层模拟导航项/状态栏药丸背景
     out.primitives.insert(
         0,
         outlined(

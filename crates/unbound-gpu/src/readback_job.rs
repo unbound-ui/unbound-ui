@@ -1,10 +1,7 @@
-//! 异步离屏采样 Blit 读回任务句柄与资源清理逻辑。
-
 use ash::vk;
 
 use crate::device::{Buffer, DeviceLifetime};
 
-/// 计算 RGBA8 回读目标缓冲区的字节长度（饱和乘法防溢出）。
 #[must_use]
 pub(crate) const fn readback_byte_len(width: u32, height: u32) -> usize {
     (width as usize)
@@ -12,7 +9,6 @@ pub(crate) const fn readback_byte_len(width: u32, height: u32) -> usize {
         .saturating_mul(4)
 }
 
-/// 异步离屏采样 Blit 读回任务句柄（持有独立围栏与临时 Vulkan 资源，支持非阻塞轮询）。
 pub struct TextureReadbackJob {
     pub(crate) lifetime: DeviceLifetime,
     pub(crate) width: u32,
@@ -42,22 +38,16 @@ impl core::fmt::Debug for TextureReadbackJob {
 }
 
 impl TextureReadbackJob {
-    /// 返回本任务是否已完成并释放了临时 Vulkan 资源。
     #[must_use]
     pub(crate) const fn is_completed(&self) -> bool {
         self.completed
     }
 
-    /// 返回 RGBA8 读回结果的预期字节长度。
     #[must_use]
     pub(crate) const fn byte_len(&self) -> usize {
         readback_byte_len(self.width, self.height)
     }
 
-    /// 销毁所有临时 Vulkan 对象（幂等）。
-    ///
-    /// # Safety
-    /// 调用方必须确保本任务的独立围栏已就绪（或已完成等待），GPU 不再引用以下临时句柄。
     pub(crate) unsafe fn destroy_resources(&mut self) {
         if self.completed || !self.lifetime.is_alive() {
             self.completed = true;

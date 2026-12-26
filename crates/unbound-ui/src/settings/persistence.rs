@@ -1,16 +1,3 @@
-//! Layer 2 格式无关原子持久化适配器（[`FileSettingsPersistence`]）与内存伪后端
-//! （[`InMemorySettingsPersistence`]）。
-//!
-//! 严格遵循 ADR-0062 核心层零磁盘 I/O 红线：全部文件读写、原子落盘与备份保护均收敛于
-//! `unbound-ui` 门面层，向上衔接 `unbound-settings-core` 的 [`SettingsStore`] 与
-//! [`MigrationPipeline`]：
-//! - 默认支持美化 JSON 编解码，开启可选 `toml` feature 后支持 TOML 无损往返；
-//! - 原子写契约：同目录临时文件 → `File::sync_all()` → 原子 `rename`；
-//! - 升版迁移前自动写入 `.bak` 备份；
-//! - 解析或反序列化损坏时隔离至 `.corrupt` 并安全回退默认配置；
-//! - 首次发现未知字段时写入 `.unknown-fields.bak` 备份并无损保留未知字段；
-//! - 遇到磁盘高版本 `schema_version` 时立即触发明确拒写保护，绝不静默覆盖用户配置。
-
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File};
@@ -24,19 +11,15 @@ use unbound_settings_core::{
     MigrationError, MigrationPipeline, MigrationReport, SettingsStore, StoreError,
 };
 
-/// 配置文件持久化格式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum SettingsFormat {
-    /// 美化 JSON（默认内置，无需额外 feature）。
     #[default]
     Json,
-    /// 美化 TOML（需启用 `toml` feature）。
     #[cfg(feature = "toml")]
     Toml,
 }
 
 impl SettingsFormat {
-    /// 根据文件路径后缀推断持久化格式；未知后缀回退至 [`Self::Json`]。
     #[must_use]
     pub fn from_path(path: &Path) -> Self {
         #[cfg(feature = "toml")]
@@ -49,10 +32,6 @@ impl SettingsFormat {
         Self::Json
     }
 
-    /// 将 JSON 文档值编码为对应格式的文本字符串。
-    ///
-    /// # Errors
-    /// 底层格式编码失败时返回 [`PersistenceError::Codec`]。
     pub fn encode_value(self, value: &Value) -> Result<String, PersistenceError> {
         match self {
             Self::Json => serde_json::to_string_pretty(value)
@@ -68,10 +47,6 @@ impl SettingsFormat {
         }
     }
 
-    /// 将格式文本解码为通用 JSON 文档值（供 [`MigrationPipeline`] 与 [`SettingsStore`] 消费）。
-    ///
-    /// # Errors
-    /// 文本语法损坏或根节点不是对象/表时返回 [`PersistenceError::Codec`]。
     pub fn decode_value(self, raw: &str) -> Result<Value, PersistenceError> {
         let value = match self {
             Self::Json => serde_json::from_str::<Value>(raw)
@@ -92,24 +67,15 @@ impl SettingsFormat {
     }
 }
 
-/// 纯数据设置持久化快照（`Send + Sync`，可安全跨线程发送至后台防抖写盘线程）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsSnapshot {
-    /// 快照对应的 [`SettingsStore::revision`] 版本号。
     pub revision: u64,
-    /// 快照顶层 `schema_version`。
     pub schema_version: u32,
-    /// 包含内置段、扩展命名空间与无损未知字段的完整 JSON 文档。
     pub document: Value,
-    /// 快照中是否包含未知字段。
     pub has_unknown_fields: bool,
 }
 
 impl SettingsSnapshot {
-    /// 从 [`SettingsStore`] 捕获一份用于落盘的纯数据快照。
-    ///
-    /// # Errors
-    /// 核心存储序列化失败时返回 [`StoreError`]。
     pub fn from_store(store: &SettingsStore) -> Result<Self, StoreError> {
         let document = store.to_json_value()?;
         Ok(Self {
@@ -121,21 +87,11 @@ impl SettingsSnapshot {
     }
 }
 
-/// 持久化层错误。
 #[derive(Debug)]
 pub enum PersistenceError {
-    /// 磁盘文件高于当前支持版本，明确拒绝加载覆写以保护用户数据。
-    FutureSchemaVersion {
-        /// 磁盘上发现的更高版本号。
-        found: u32,
-        /// 当前引擎支持的最高版本号。
-        current: u32,
-    },
-    /// 编解码错误（JSON / TOML 语法或结构错误）。
+    FutureSchemaVersion { found: u32, current: u32 },
     Codec(String),
-    /// 迁移管线错误（除高版本外的注册/缺步/执行错误）。
     Migration(MigrationError),
-    /// 底层文件系统 I/O 错误。
     Io(io::Error),
 }
 
@@ -161,75 +117,46 @@ impl From<io::Error> for PersistenceError {
     }
 }
 
-/// 持久化加载状态分类。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LoadStatus {
-    /// 目标文件不存在，已回退为出厂默认 [`SettingsStore`]。
     CreatedDefault,
-    /// 成功读取且未触发迁移或损坏恢复。
     Loaded,
-    /// 成功读取并完成了有序版本迁移（已写入 `.bak` 升版前备份）。
     Migrated {
-        /// 原始版本号。
         from_version: u32,
-        /// 目标版本号。
         to_version: u32,
     },
-    /// 文件损坏或反序列化失败，已隔离至 `.corrupt` 并回退为默认配置。
     RecoveredFromCorrupt {
-        /// 隔离后的损坏文件备份路径。
         corrupt_backup_path: PathBuf,
-        /// 触发隔离的原始错误信息。
         reason: String,
     },
 }
 
-/// 从持久化后端加载设置后的完整结果。
 #[derive(Debug)]
 pub struct PersistenceLoadResult {
-    /// 已水合的设置存储实例。
     pub store: SettingsStore,
-    /// 本次加载的状态分类。
     pub status: LoadStatus,
-    /// 若执行了迁移校验，附带详细迁移报告。
     pub migration_report: Option<MigrationReport>,
-    /// 本次加载过程中生成的全部备份文件路径（`.bak` / `.corrupt` / `.unknown-fields.bak`）。
     pub backup_paths: Vec<PathBuf>,
 }
 
-/// 单次持久化写入回执。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PersistenceWriteReport {
-    /// 成功落盘的快照版本号。
     pub revision: u64,
-    /// 写入字节数。
     pub bytes_written: usize,
 }
 
-/// 可插拔持久化后端契约（支持真实文件后端 [`FileSettingsPersistence`] 与内存伪后端
-/// [`InMemorySettingsPersistence`]）。
 pub trait SettingsPersistenceBackend: Send + Sync {
-    /// 加载配置并按给定 [`MigrationPipeline`] 执行版本迁移与未知字段扫描。
-    ///
-    /// # Errors
-    /// 遇到高版本 schema、不可恢复迁移错误或底层 I/O 失败时返回 [`PersistenceError`]。
     fn load(&self, pipeline: &MigrationPipeline)
     -> Result<PersistenceLoadResult, PersistenceError>;
 
-    /// 将纯数据快照原子落盘。
-    ///
-    /// # Errors
-    /// 处于高版本拒写保护状态、编解码失败或底层 I/O 失败时返回 [`PersistenceError`]。
     fn save_snapshot(
         &self,
         snapshot: &SettingsSnapshot,
     ) -> Result<PersistenceWriteReport, PersistenceError>;
 
-    /// 当前后端是否已锁存高版本拒写保护。
     fn is_write_protected(&self) -> bool;
 }
 
-/// 基于目标路径追加同目录后缀（保留原文件名扩展，如 `settings.json` → `settings.json.bak`）。
 #[must_use]
 pub fn sibling_path_with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut os: OsString = path.as_os_str().to_os_string();
@@ -237,7 +164,6 @@ pub fn sibling_path_with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// 格式无关原子文件持久化适配器（默认 JSON，启用 `toml` feature 时支持 TOML）。
 pub struct FileSettingsPersistence {
     path: PathBuf,
     format: SettingsFormat,
@@ -255,8 +181,6 @@ impl fmt::Debug for FileSettingsPersistence {
 }
 
 impl FileSettingsPersistence {
-    /// 创建持久化适配器，并按文件后缀自动推断编解码格式（`.toml` 在启用 `toml` feature 时为 TOML，
-    /// 其余默认为 JSON）。
     #[must_use]
     pub fn new(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
@@ -268,7 +192,6 @@ impl FileSettingsPersistence {
         }
     }
 
-    /// 使用显式指定的 [`SettingsFormat`] 创建持久化适配器。
     #[must_use]
     pub fn with_format(path: impl Into<PathBuf>, format: SettingsFormat) -> Self {
         Self {
@@ -278,40 +201,31 @@ impl FileSettingsPersistence {
         }
     }
 
-    /// 返回目标配置文件路径。
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// 返回当前使用的持久化格式。
     #[must_use]
     pub const fn format(&self) -> SettingsFormat {
         self.format
     }
 
-    /// 返回升版前备份文件路径（`<path>.bak`）。
     #[must_use]
     pub fn migration_backup_path(&self) -> PathBuf {
         sibling_path_with_suffix(&self.path, ".bak")
     }
 
-    /// 返回损坏隔离备份文件路径（`<path>.corrupt`）。
     #[must_use]
     pub fn corrupt_backup_path(&self) -> PathBuf {
         sibling_path_with_suffix(&self.path, ".corrupt")
     }
 
-    /// 返回未知字段首次备份文件路径（`<path>.unknown-fields.bak`）。
     #[must_use]
     pub fn unknown_fields_backup_path(&self) -> PathBuf {
         sibling_path_with_suffix(&self.path, ".unknown-fields.bak")
     }
 
-    /// 便捷方法：直接捕获 [`SettingsStore`] 快照并原子落盘。
-    ///
-    /// # Errors
-    /// 序列化、高版本拒写保护或磁盘写入失败时返回 [`PersistenceError`]。
     pub fn save_store(
         &self,
         store: &SettingsStore,
@@ -487,10 +401,6 @@ impl SettingsPersistenceBackend for FileSettingsPersistence {
     }
 }
 
-/// 同目录临时文件 + `File::sync_all()` + 原子 `rename` 写入原语。
-///
-/// # Errors
-/// 创建父目录、写临时文件、刷盘同步或原子重命名失败时返回底层 [`io::Error`]。
 pub fn write_bytes_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = target.parent()
         && !parent.as_os_str().is_empty()
@@ -502,7 +412,6 @@ pub fn write_bytes_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("settings");
-    // 防止超长文件名叠加临时后缀超过 255 字节文件系统限制。
     let file_name = if raw_file_name.len() > 200 {
         "settings"
     } else {
@@ -535,7 +444,6 @@ pub fn write_bytes_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// 纯内存伪持久化后端（供无头测试与 [`crate::settings::SettingsController`] 协调单测使用）。
 #[derive(Debug, Default)]
 pub struct InMemorySettingsPersistence {
     inner: Mutex<InMemoryState>,
@@ -550,13 +458,11 @@ struct InMemoryState {
 }
 
 impl InMemorySettingsPersistence {
-    /// 创建空白内存伪持久化后端。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 预置初始 JSON 文档。
     #[must_use]
     pub fn with_initial_document(doc: Value) -> Self {
         Self {
@@ -569,27 +475,23 @@ impl InMemorySettingsPersistence {
         }
     }
 
-    /// 模拟高版本拒写保护。
     pub fn set_future_version_guard(&self, guard: Option<(u32, u32)>) {
         if let Ok(mut state) = self.inner.lock() {
             state.future_version_guard = guard;
         }
     }
 
-    /// 注入下一次写入的模拟 I/O 错误（消费后自动清空）。
     pub fn inject_next_io_error(&self, message: impl Into<String>) {
         if let Ok(mut state) = self.inner.lock() {
             state.injected_io_error = Some(message.into());
         }
     }
 
-    /// 返回累计成功写入次数。
     #[must_use]
     pub fn write_count(&self) -> usize {
         self.inner.lock().map_or(0, |s| s.writes.len())
     }
 
-    /// 返回已写入的全部快照历史（按写入先后排序）。
     #[must_use]
     pub fn recorded_writes(&self) -> Vec<SettingsSnapshot> {
         self.inner
@@ -597,7 +499,6 @@ impl InMemorySettingsPersistence {
             .map_or_else(|_| Vec::new(), |s| s.writes.clone())
     }
 
-    /// 返回最新一次成功写入的快照。
     #[must_use]
     pub fn latest_snapshot(&self) -> Option<SettingsSnapshot> {
         self.inner

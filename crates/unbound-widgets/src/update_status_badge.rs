@@ -1,14 +1,3 @@
-//! 无状态导航栏/状态栏更新状态徽标（[`UpdateStatusBadgeDesc`] / [`emit_update_status_badge`]）。
-//!
-//! 严格遵循纯视图零 I/O 边界与解析矢量描边红线：
-//! - `Hidden` 态不发射任何可见图元；
-//! - `AvailableDot` 态呈现克制式提醒：强调色小圆点 + 半透明强调色光环，
-//!   静止态尺寸恒定不跳动，仅在悬停/按下时让光环外扩 3dp 作为轻微邀请；
-//!   该态严禁使用 `ERROR` 系列令牌，避免把「有新版本」误读为错误（ADR-0121）；
-//! - `Failed` 态呈现紧凑错误点提醒；
-//! - `Downloading` 态严格采用单图元解析圆弧 [`crate::primitive::arc_stroke`] 绘制进度环；
-//! - `ReadyToRestart` 态呈现成功色状态点与勾选标记。
-
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use accesskit::{Live, Role};
@@ -22,45 +11,30 @@ use crate::primitive::{arc_stroke, curve_stroke, glyphs, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 更新状态徽标默认推荐尺寸（单位：dp）。
 pub const UPDATE_STATUS_BADGE_DEFAULT_SIZE: f32 = 16.0;
 
-/// 更新状态徽标的纯视图状态。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum UpdateStatusBadgeState {
-    /// 无更新提示，隐藏不绘制。
     #[default]
     Hidden,
-    /// 发现可用更新：导航/状态栏克制式强调色圆点（禁止错误色，ADR-0121）。
     AvailableDot,
-    /// 正在下载更新：解析圆弧进度徽标。
     Downloading {
-        /// 归一化进度（`0.0..=1.0`；`None` 表示不确定旋转弧）。
         progress: Option<f32>,
-        /// 不确定进度时的动画相位（`0.0..=1.0`）。
         phase: f32,
     },
-    /// 更新包已就绪等待重启：成功态提醒徽标。
     ReadyToRestart,
-    /// 更新失败：错误态提醒红点。
     Failed,
 }
 
-/// 无状态更新状态徽标描述符。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UpdateStatusBadgeDesc {
-    /// 徽标绘制矩形。
     pub rect: Rect,
-    /// 当前徽标状态。
     pub state: UpdateStatusBadgeState,
-    /// 是否以紧凑圆点形态绘制（适用于导航图标旁的小声量提示，ADR-0121）。
     pub compact_dot: bool,
-    /// 绘制层级 z-index。
     pub z: u16,
 }
 
 impl UpdateStatusBadgeDesc {
-    /// 构造默认更新状态徽标描述符。
     #[must_use]
     pub const fn new(rect: Rect, state: UpdateStatusBadgeState) -> Self {
         Self {
@@ -71,27 +45,23 @@ impl UpdateStatusBadgeDesc {
         }
     }
 
-    /// 切换紧凑圆点模式。
     #[must_use]
     pub const fn with_compact_dot(mut self, compact_dot: bool) -> Self {
         self.compact_dot = compact_dot;
         self
     }
 
-    /// 设置绘制层级 z-index。
     #[must_use]
     pub const fn with_z(mut self, z: u16) -> Self {
         self.z = z;
         self
     }
 
-    /// 当前状态是否需要绘制可见徽标。
     #[must_use]
     pub const fn is_visible(&self) -> bool {
         !matches!(self.state, UpdateStatusBadgeState::Hidden)
     }
 
-    /// 生成无障碍状态描述文案。
     #[must_use]
     pub fn a11y_label(&self) -> String {
         match self.state {
@@ -107,7 +77,6 @@ impl UpdateStatusBadgeDesc {
     }
 }
 
-/// 发射导航栏/状态栏更新状态徽标。
 #[must_use]
 pub fn emit_update_status_badge(
     node: u64,
@@ -128,9 +97,6 @@ pub fn emit_update_status_badge(
     match desc.state {
         UpdateStatusBadgeState::Hidden => {}
         UpdateStatusBadgeState::AvailableDot => {
-            // 可用更新属于被动提示（ADR-0121）：强调色小圆点 + 半透明强调色光环，
-            // 不使用 ERROR 红、不做周期动画；悬停/按下只让光环每侧外扩 3dp 作为轻微邀请，
-            // 从而把「细小的不一致」控制在既能被注意到、又不会打断注意力的范围。
             let hovered = matches!(state.phase, PointerPhase::Hovered | PointerPhase::Pressed);
             let dot_size = if desc.compact_dot {
                 (min_side * 0.35).clamp(6.0, 8.0)
@@ -138,7 +104,6 @@ pub fn emit_update_status_badge(
                 (min_side * 0.60).clamp(7.0, 10.0)
             }
             .min(min_side);
-            // 静止态光环每侧 2dp，悬停态每侧 5dp，差值恒为 3dp；超出槽位时按槽位夹紧。
             let halo_size = (dot_size + if hovered { 10.0 } else { 4.0 })
                 .min(min_side)
                 .max(dot_size);
@@ -158,7 +123,6 @@ pub fn emit_update_status_badge(
             primitives.push(surface(dot_r, dot_size * 0.5, Token::ACCENT, desc.z + 1));
         }
         UpdateStatusBadgeState::Downloading { progress, phase } => {
-            // 严格使用单图元解析圆弧 `arc_stroke` 绘制底轨与进度弧，描边线宽随尺寸按比例缩放。
             let thickness = (min_side * 0.14).clamp(1.5, 4.0);
             let radius = (min_side * 0.5 - thickness * 0.5 - 1.0).max(2.0);
             let c = [center.x, center.y];
@@ -179,7 +143,6 @@ pub fn emit_update_status_badge(
             let (start_angle, sweep_angle) = match progress {
                 Some(p) => {
                     let clamped = p.clamp(0.0, 1.0);
-                    // 从 12 点钟方向顺时针推进，保证极小非零进度也可见微弧。
                     let sweep = if clamped > 0.0 {
                         (clamped * TAU).max(0.18)
                     } else {

@@ -1,14 +1,3 @@
-//! 左上角「命名工作空间切换与管理」浮层控件（`WorkspaceSpacesFlyout`，ADR-0060 / ADR-0062 / ADR-0069 / ADR-0070）。
-//!
-//! 锚定于左上角工作空间按钮（或由「标签操作与搜索」浮层中的 `Manage workspaces` 入口唤起），
-//! 采用 `OverlaySurface::popover`（`LayerTier::TransientPopup`）+ `place_adaptive_popup` +
-//! `SurfaceChrome::overlay` 统一材质通道承载：
-//! - 空间列表区：使用 `ScrollableArea(ScrollPersistence::Ephemeral)` 展示所有命名工作空间
-//!   （图标、强调色点、名称、标签计数、当前激活勾选标记，以及新窗打开/编辑/删除动作）；
-//! - 内联新建/编辑区：直接复用 [`InlineEditableTextState`] / [`emit_inline_editable_text`]
-//!   与 [`ColorSwatchDesc`] / [`emit_color_swatch`] 实现名称编辑、图标切换与 Fluent 2 选色；
-//! - 底区入口：`New workspace` 一键触发内联创建流程。
-
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
@@ -36,96 +25,75 @@ use crate::{
 };
 use unbound_anim::{EnterDelayToken, IconMotionOverride};
 
-/// 浮层默认宽度（逻辑像素）。
 pub const WORKSPACE_SPACES_FLYOUT_WIDTH: f32 = 340.0;
-/// 浮层圆角半径（对齐 WinUI `OverlayCornerRadius`）。
 pub const WORKSPACE_SPACES_FLYOUT_RADIUS: f32 = 8.0;
-/// 浮层内边距（逻辑像素）。
 pub const WORKSPACE_SPACES_FLYOUT_PADDING: f32 = 8.0;
-/// 标题栏高度（逻辑像素）。
 pub const WORKSPACE_SPACES_HEADER_HEIGHT: f32 = 30.0;
-/// 单个工作空间行高度（逻辑像素）。
 pub const WORKSPACE_SPACES_ROW_HEIGHT: f32 = 38.0;
-/// 内联新建/编辑面板高度（逻辑像素）。
 pub const WORKSPACE_SPACES_EDITOR_HEIGHT: f32 = 124.0;
-/// 底区「New workspace」按钮行高度（逻辑像素）。
 pub const WORKSPACE_SPACES_FOOTER_HEIGHT: f32 = 36.0;
-/// 浮层应用内亚克力模糊半径（ADR-0069）。
 pub const WORKSPACE_SPACES_FLYOUT_BLUR: f32 = 16.0;
 
-/// 生成工作空间浮层 `OverlaySurface` 的确定性节点键。
 #[must_use]
 pub const fn workspace_spaces_flyout_overlay_node(base_key: u64) -> u64 {
     base_key ^ 0x5753_464C_0000_0001u64
 }
 
-/// 生成工作空间浮层 `ScrollableArea` 的确定性节点键。
 #[must_use]
 pub const fn workspace_spaces_flyout_scroll_node(base_key: u64) -> u64 {
     base_key ^ 0x5753_464C_0000_0002u64
 }
 
-/// 生成「New workspace」按钮的确定性节点键。
 #[must_use]
 pub const fn workspace_spaces_flyout_new_space_node(base_key: u64) -> u64 {
     base_key ^ 0x5753_464C_0000_0003u64
 }
 
-/// 生成内联名称输入框（`InlineEditableText`）的确定性节点键。
 #[must_use]
 pub const fn workspace_spaces_flyout_name_input_node(base_key: u64) -> u64 {
     base_key ^ 0x5753_464C_0000_0004u64
 }
 
-/// 生成内联编辑保存按钮的确定性节点键。
 #[must_use]
 pub const fn workspace_spaces_flyout_save_node(base_key: u64) -> u64 {
     base_key ^ 0x5753_464C_0000_0005u64
 }
 
-/// 生成内联编辑取消按钮的确定性节点键。
 #[must_use]
 pub const fn workspace_spaces_flyout_cancel_node(base_key: u64) -> u64 {
     base_key ^ 0x5753_464C_0000_0006u64
 }
 
-/// 生成工作空间单行主点击区（原地切换）的确定性节点键。
 #[must_use]
 pub const fn workspace_spaces_flyout_item_node(base_key: u64, space_id: u64) -> u64 {
     base_key ^ (0x5753_464C_1000_0000u64 + space_id)
 }
 
-/// 生成工作空间「在新窗口打开」按钮的确定性节点键。
 #[must_use]
 pub const fn workspace_spaces_flyout_new_win_node(base_key: u64, space_id: u64) -> u64 {
     base_key ^ (0x5753_464C_2000_0000u64 + space_id)
 }
 
-/// 生成工作空间「重命名/改色」按钮的确定性节点键。
 #[must_use]
 pub const fn workspace_spaces_flyout_edit_node(base_key: u64, space_id: u64) -> u64 {
     base_key ^ (0x5753_464C_3000_0000u64 + space_id)
 }
 
-/// 生成工作空间「删除」按钮的确定性节点键。
 #[must_use]
 pub const fn workspace_spaces_flyout_delete_node(base_key: u64, space_id: u64) -> u64 {
     base_key ^ (0x5753_464C_4000_0000u64 + space_id)
 }
 
-/// 生成工作空间内联图标选择钮的确定性节点键。
 #[must_use]
 pub const fn workspace_spaces_flyout_icon_node(base_key: u64, icon_idx: usize) -> u64 {
     base_key ^ (0x5753_464C_5000_0000u64 + icon_idx as u64)
 }
 
-/// 生成工作空间内联色块（`ColorSwatch`）的确定性节点键。
 #[must_use]
 pub const fn workspace_spaces_flyout_color_node(base_key: u64, color_idx: usize) -> u64 {
     base_key ^ (0x5753_464C_6000_0000u64 + color_idx as u64)
 }
 
-/// 将 [`WorkspaceSpaceIcon`] 映射为对应的 [`FluentIcon`]。
 #[must_use]
 pub const fn workspace_space_shell_icon(icon: WorkspaceSpaceIcon) -> FluentIcon {
     match icon {
@@ -139,7 +107,6 @@ pub const fn workspace_space_shell_icon(icon: WorkspaceSpaceIcon) -> FluentIcon 
     }
 }
 
-/// 将 [`TabGroupColor`] 映射为对应的主题色板 [`Token`]。
 #[must_use]
 pub const fn workspace_space_swatch_token(color: TabGroupColor) -> Token {
     match color {
@@ -156,7 +123,6 @@ pub const fn workspace_space_swatch_token(color: TabGroupColor) -> Token {
     }
 }
 
-/// 返回 [`TabGroupColor`] 预设色盘的英文标签。
 #[must_use]
 pub const fn workspace_space_color_label(color: TabGroupColor) -> &'static str {
     match color {
@@ -173,54 +139,33 @@ pub const fn workspace_space_color_label(color: TabGroupColor) -> &'static str {
     }
 }
 
-/// 浮层内单个命名工作空间的展示条目。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkspaceSpaceFlyoutEntry {
-    /// 工作空间唯一标识。
     pub id: WorkspaceSpaceId,
-    /// 工作空间名称。
     pub name: String,
-    /// 工作空间图标。
     pub icon: WorkspaceSpaceIcon,
-    /// 工作空间强调色。
     pub accent_color: TabGroupColor,
-    /// 该空间内的标签页数量。
     pub tab_count: usize,
-    /// 是否为不可删除的默认空间。
     pub is_default: bool,
-    /// 是否为当前窗口正在激活显示的工作空间。
     pub is_active_in_current_window: bool,
-    /// 是否已在另一独立窗口打开（单活提示）。
     pub open_in_other_window: bool,
 }
 
-/// 浮层内联新建或编辑模式。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkspaceSpaceEditMode {
-    /// 内联新建工作空间。
     Creating,
-    /// 内联编辑已有工作空间（重命名/改色/改图标）。
     Editing(WorkspaceSpaceId),
 }
 
-/// 「命名工作空间切换与管理」浮层状态机。
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkspaceSpacesFlyoutState {
-    /// 浮层是否打开。
     pub open: bool,
-    /// 空间列表区滚动偏移（逻辑像素）。
     pub scroll_y: f32,
-    /// 当前键盘/指针高亮行索引。
     pub highlighted_index: Option<usize>,
-    /// 当前悬停的工作空间标识。
     pub hovered_space: Option<WorkspaceSpaceId>,
-    /// 当前是否处于内联新建或编辑态。
     pub edit_mode: Option<WorkspaceSpaceEditMode>,
-    /// 内联名称输入框状态机（复用 `InlineEditableTextState`）。
     pub name_input: InlineEditableTextState,
-    /// 草稿图标选择。
     pub draft_icon: WorkspaceSpaceIcon,
-    /// 草稿强调色选择。
     pub draft_color: TabGroupColor,
 }
 
@@ -231,7 +176,6 @@ impl Default for WorkspaceSpacesFlyoutState {
 }
 
 impl WorkspaceSpacesFlyoutState {
-    /// 构造默认关闭的工作空间管理浮层状态机。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -247,21 +191,18 @@ impl WorkspaceSpacesFlyoutState {
         }
     }
 
-    /// 打开工作空间管理浮层并重置滚动与高亮状态。
     pub fn open(&mut self) {
         self.open = true;
         self.scroll_y = 0.0;
         self.highlighted_index = Some(0);
     }
 
-    /// 关闭工作空间管理浮层并退出内联编辑态。
     pub fn close(&mut self) {
         self.open = false;
         self.edit_mode = None;
         self.hovered_space = None;
     }
 
-    /// 进入内联新建工作空间模式。
     pub fn begin_create(&mut self, suggested_name: impl Into<String>) {
         let name = suggested_name.into();
         self.edit_mode = Some(WorkspaceSpaceEditMode::Creating);
@@ -271,7 +212,6 @@ impl WorkspaceSpacesFlyoutState {
         self.draft_color = TabGroupColor::Teal;
     }
 
-    /// 进入内联编辑已有工作空间模式（重命名/改色/改图标）。
     pub fn begin_edit(&mut self, entry: &WorkspaceSpaceFlyoutEntry) {
         self.edit_mode = Some(WorkspaceSpaceEditMode::Editing(entry.id));
         self.name_input =
@@ -281,49 +221,33 @@ impl WorkspaceSpacesFlyoutState {
         self.draft_color = entry.accent_color;
     }
 
-    /// 取消内联新建或编辑。
     pub fn cancel_edit(&mut self) {
         self.edit_mode = None;
         let _ = self.name_input.cancel();
     }
 }
 
-/// 工作空间浮层计算几何布局。
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkspaceSpacesFlyoutGeometry {
-    /// 浮层外框矩形。
     pub popup_rect: Rect,
-    /// 自适应定位最终选定的落位方向（贴底翻转时为 `Placement::TopStart`）。
     pub chosen_placement: Placement,
-    /// 顶区标题栏矩形。
     pub header_rect: Rect,
-    /// 列表滚动视口矩形。
     pub list_viewport: Rect,
-    /// 内联新建/编辑区域矩形（仅在编辑态存在）。
     pub editor_rect: Option<Rect>,
-    /// 底区「New workspace」按钮矩形。
     pub new_space_rect: Rect,
 }
 
-/// 「命名工作空间切换与管理」浮层控件。
 #[derive(Clone, Debug)]
 pub struct WorkspaceSpacesFlyoutWidget {
-    /// 壳层根键前缀。
     pub base_key: u64,
-    /// 触发按钮锚点矩形。
     pub anchor_rect: Rect,
-    /// 当前窗口逻辑视口矩形。
     pub viewport: Rect,
-    /// 当前是否处于暗色主题。
     pub dark_mode: bool,
-    /// 浮层交互状态。
     pub state: WorkspaceSpacesFlyoutState,
-    /// 所有可展示的工作空间列表。
     pub spaces: Vec<WorkspaceSpaceFlyoutEntry>,
 }
 
 impl WorkspaceSpacesFlyoutWidget {
-    /// 计算浮层各区域精确几何矩形。
     #[must_use]
     pub fn compute_geometry(&self) -> WorkspaceSpacesFlyoutGeometry {
         let pad = WORKSPACE_SPACES_FLYOUT_PADDING;
@@ -422,13 +346,11 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
 
         let geom = self.compute_geometry();
         let overlay_key = workspace_spaces_flyout_overlay_node(self.base_key);
-        // 1. 浮层应用内亚克力半透明底板与描边。
         let mut overlay =
             AnchoredFlyoutFrame::from_rect(geom.popup_rect, workspace_spaces_flyout_style())
                 .build_popover_surface(overlay_key)
                 .with_placement(geom.chosen_placement);
 
-        // 2. 顶区标题与空间数量摘要。
         let title_r = Rect::new(
             geom.header_rect.origin.x + 6.0,
             geom.header_rect.origin.y,
@@ -473,7 +395,6 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
             &mut overlay.payloads,
         );
 
-        // 3. 空间列表滚动区域：通过 FixedRowVirtualWindow 显式注册 ScrollPersistence::Ephemeral（ADR-0062）并裁剪视口。
         let row_h = WORKSPACE_SPACES_ROW_HEIGHT;
         let window = FixedRowVirtualWindow::new(
             geom.list_viewport,
@@ -504,7 +425,6 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 Token::NONE
             };
             overlay.primitives.push(surface(row_rect, 6.0, row_bg, 1));
-            // 空间列表不跟踪单行按压态，传 pressed = false 避免按压非活动行误微缩活动行竖条。
             push_selection_indicator(
                 &mut overlay.primitives,
                 row_rect,
@@ -517,7 +437,6 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 2,
             );
 
-            // 左侧强调色圆点 + 图标（圆点距左侧 x+2..5px 指示条保留 5px >= 4px 净空）。
             let dot_rect = Rect::new(row_rect.origin.x + 10.0, row_rect.origin.y + 14.0, 8.0, 8.0);
             let dot = surface(
                 dot_rect,
@@ -540,7 +459,6 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 IconRenderOptions::new(Token::TEXT_PRIMARY).with_z(3),
             ));
 
-            // 右侧动作按钮布局（新窗打开 / 编辑 / 删除 + 激活勾选标记）。
             let btn_size = 22.0_f32;
             let mut right_cursor = row_rect.max().x - 6.0;
 
@@ -653,7 +571,6 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 right_cursor -= 18.0;
             }
 
-            // 标签计数胶囊文字。
             let tab_label = if entry.tab_count == 1 {
                 "1 tab".to_owned()
             } else {
@@ -682,7 +599,6 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 &mut overlay.payloads,
             );
 
-            // 空间名称文字。
             let name_x = row_rect.origin.x + 46.0;
             let name_w = (tab_count_r.origin.x - 6.0 - name_x).max(24.0);
             let name_r = Rect::new(name_x, row_rect.origin.y, name_w, row_rect.height());
@@ -706,7 +622,6 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 &mut overlay.payloads,
             );
 
-            // 整行主切换点击命中（z 低于右侧动作按钮）。
             let row_main_r = Rect::new(
                 row_rect.origin.x,
                 row_rect.origin.y,
@@ -740,7 +655,6 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
             }
         }
 
-        // 4. 可选内联新建/编辑区：复用 InlineEditableText + ColorSwatch。
         if let Some(editor_r) = geom.editor_rect {
             overlay.primitives.push(outlined(
                 editor_r,
@@ -786,7 +700,6 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
             );
             overlay.append_child_output(input_node, edit_out);
 
-            // 图标选择行。
             let icon_y = editor_r.origin.y + 42.0;
             for (idx, icon) in WorkspaceSpaceIcon::presets().iter().enumerate() {
                 let icon_btn_r = Rect::new(
@@ -837,7 +750,6 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 ));
             }
 
-            // 颜色选择行：复用 ColorSwatchDesc + emit_color_swatch。
             let swatch_y = editor_r.origin.y + 72.0;
             for (idx, preset) in TabGroupColor::presets().iter().enumerate() {
                 let swatch_r = Rect::new(
@@ -858,7 +770,6 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 overlay.append_child_output(swatch_node, swatch_out);
             }
 
-            // 确认 / 取消按钮。
             let action_y = editor_r.origin.y + 96.0;
             let save_r = Rect::new(editor_r.max().x - 132.0, action_y, 60.0, 22.0);
             let cancel_r = Rect::new(editor_r.max().x - 68.0, action_y, 60.0, 22.0);
@@ -935,7 +846,6 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
             ));
         }
 
-        // 5. 底区「New workspace」入口按钮。
         let new_btn_node = workspace_spaces_flyout_new_space_node(self.base_key);
         overlay.primitives.push(outlined(
             geom.new_space_rect,
@@ -1292,7 +1202,6 @@ mod tests {
         );
         assert!((visible[0].size[1] - SELECTION_INDICATOR_HEIGHT).abs() < 1e-4);
 
-        // 保留右侧 FluentIcon::Check 语义补充。
         assert!(
             overlay
                 .icons
@@ -1300,7 +1209,6 @@ mod tests {
                 .any(|cmd| cmd.source == IconSource::fluent(FluentIcon::Check))
         );
 
-        // 左侧强调色圆点（8×8）与指示条右缘至少保持 4px 间距。
         let pill_right = visible[0].local_pos[0] + visible[0].size[0];
         let dots: Vec<_> = overlay
             .primitives

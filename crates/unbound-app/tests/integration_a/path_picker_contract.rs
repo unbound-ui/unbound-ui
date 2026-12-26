@@ -1,17 +1,3 @@
-//! End-to-end headless contract tests for unified responsive `PathPicker` and managed async file
-//! dialog orchestration (ADR-0095).
-//!
-//! Guards:
-//! 1. Nested `KeyScope` read/write/click alignment without `unscoped` workarounds.
-//! 2. Same-frame responsive width convergence with `20px` hysteresis (`>= 360px` expanded,
-//!    `< 340px` compact `32x32px` icon button, `340..360px` hysteresis) and `0x0px` vertical
-//!    zero layout shift when toggling between valid and invalid states.
-//! 3. Clipboard paste quote stripping (for `PathPicker` only, leaving plain `TextInput` raw),
-//!    `Enter` and dirty-only `Blur` `on_commit` semantics, and `Tab` focus order.
-//! 4. Managed async dialog orchestration (`path_picker_managed`) via platform mock stub:
-//!    reentrancy guard, cancel unlock without mutating value or firing callbacks, `append_subdir`
-//!    normalization, focus return to browse button, and `File` / `SaveFile` mode round-trips.
-
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -97,13 +83,11 @@ fn nested_key_scope_path_picker_read_write_and_browse_action_align() {
         .key(42u64);
     let scoped_browse = PathPickerDesc::browse_key(scoped_root);
 
-    // 1. 嵌套 KeyScope 下读取值与初始状态严格一致。
     assert_eq!(
         rt.context().path_picker_value(scoped_root).as_deref(),
         Some(r"C:\Workspace\Project")
     );
 
-    // 2. 通过作用域根键写入新路径后，立即读回一致。
     rt.context_mut()
         .set_path_picker_value(scoped_root, r"C:\Workspace\Updated");
     assert_eq!(
@@ -111,7 +95,6 @@ fn nested_key_scope_path_picker_read_write_and_browse_action_align() {
         Some(r"C:\Workspace\Updated")
     );
 
-    // 3. 点击派生浏览按钮键应准确触发绑定动作。
     let browse_rect = rt
         .widget_rect(scoped_browse)
         .expect("scoped browse button rect");
@@ -173,14 +156,12 @@ fn responsive_hysteresis_same_frame_switch_and_validation_zero_layout_shift() {
     let browse_key = PathPickerDesc::browse_key(100);
     let sibling_before = rt.widget_rect(200).expect("sibling rect before");
 
-    // 1. 400px (>= 360px)：宽形态按钮宽度明显大于紧凑 32px。
     let wide_w = rt.widget_rect(browse_key).expect("wide browse").size.x;
     assert!(
         wide_w > PATH_PICKER_BROWSE_BUTTON_WIDTH + 10.0,
         "expected expanded browse button at 400px, got {wide_w}"
     );
 
-    // 2. 合法态 <-> 校验错误态切换，下方兄弟控件矩形严格 0x0px 零位移。
     rt.state_mut().path = r"C:\Invalid*Path".to_owned();
     rt.context_mut()
         .set_path_picker_value(100, r"C:\Invalid*Path");
@@ -192,7 +173,6 @@ fn responsive_hysteresis_same_frame_switch_and_validation_zero_layout_shift() {
         "validation error toggle must cause 0x0px layout shift"
     );
 
-    // 3. 缩窄至 350px（340..360 滞回区间）：保持宽形态不抖动。
     rt.state_mut().width = 350.0;
     rt.request_full_rebuild();
     let _ = rt.frame(2.0 / 60.0);
@@ -202,7 +182,6 @@ fn responsive_hysteresis_same_frame_switch_and_validation_zero_layout_shift() {
         "expected hysteresis to keep expanded mode at 350px, got {hyst_wide_w}"
     );
 
-    // 4. 缩窄至 300px (< 340px)：单帧同帧收敛为 32x32px 紧凑图标按钮。
     rt.state_mut().width = 300.0;
     rt.request_full_rebuild();
     let _ = rt.frame(3.0 / 60.0);
@@ -213,7 +192,6 @@ fn responsive_hysteresis_same_frame_switch_and_validation_zero_layout_shift() {
         compact_rect.size.x
     );
 
-    // 5. 回到 350px（滞回区间）：保持窄形态不抖动。
     rt.state_mut().width = 350.0;
     rt.request_full_rebuild();
     let _ = rt.frame(4.0 / 60.0);
@@ -223,7 +201,6 @@ fn responsive_hysteresis_same_frame_switch_and_validation_zero_layout_shift() {
         "expected hysteresis to keep compact mode at 350px, got {hyst_compact_w}"
     );
 
-    // 6. 扩宽至 360px：切回宽形态。
     rt.state_mut().width = 360.0;
     rt.request_full_rebuild();
     let _ = rt.frame(5.0 / 60.0);
@@ -305,7 +282,6 @@ fn paste_quote_stripping_enter_blur_commit_dedup_and_tab_order() {
         ..Modifiers::default()
     };
 
-    // 1. 聚焦 PathPicker 输入框并粘贴带首尾引号与换行符的路径，应即时去引号并触发 on_change。
     rt.context_mut().request_focus = Some((input_key, FocusCause::Programmatic));
     let _ = rt.dispatch(AppEvent::Custom {
         id: 0,
@@ -321,19 +297,16 @@ fn paste_quote_stripping_enter_blur_commit_dedup_and_tab_order() {
     );
     assert!(rt.state().commits.is_empty());
 
-    // 2. 按 Enter 触发首次 on_commit。
     let _ = rt.key(AppKey::Enter, true, Modifiers::default());
     assert_eq!(
         rt.state().commits,
         vec![r"C:\Program Files\Demo App".to_owned()]
     );
 
-    // 3. 无变更时按 Tab 失焦：焦点落至浏览按钮，且不重复触发 on_commit。
     let _ = rt.key(AppKey::Tab, true, Modifiers::default());
     assert_eq!(rt.context().focused_raw(), Some(browse_key));
     assert_eq!(rt.state().commits.len(), 1);
 
-    // 4. 回到输入框修改后再按 Tab 失焦：触发第二次 on_commit 且焦点回到浏览按钮。
     rt.context_mut().request_focus = Some((input_key, FocusCause::Programmatic));
     let _ = rt.dispatch(AppEvent::Custom {
         id: 1,
@@ -351,7 +324,6 @@ fn paste_quote_stripping_enter_blur_commit_dedup_and_tab_order() {
         ]
     );
 
-    // 5. 普通 TextInput 粘贴带引号文本不应被去引号规则误伤。
     rt.context_mut().request_focus = Some((60, FocusCause::Programmatic));
     let _ = rt.dispatch(AppEvent::Custom {
         id: 2,
@@ -447,14 +419,12 @@ fn managed_path_picker_reentrancy_cancel_append_subdir_focus_return_and_modes() 
     let dir_browse = PathPickerDesc::browse_key(77);
     let save_browse = PathPickerDesc::browse_key(88);
 
-    // 阶段 A：通过平台模拟桩触发 Directory 模式 + append_subdir + 连点防重入。
     set_mock_dialog_path(Some(PathBuf::from(r"C:\Users\Demo")));
     let _ = rt.dispatch(AppEvent::Click {
         node: dir_browse,
         pos: Vec2::ZERO,
         count: 1,
     });
-    // 在首次请求尚未完成前连点第二次，应被防重入锁忽略。
     let _ = rt.dispatch(AppEvent::Click {
         node: dir_browse,
         pos: Vec2::ZERO,
@@ -466,7 +436,6 @@ fn managed_path_picker_reentrancy_cancel_append_subdir_focus_return_and_modes() 
         let _ = rt.poll_async();
         std::thread::sleep(Duration::from_millis(5));
     }
-    // 稍作等待并再次排空，确认连点不会冒出第二条完成事件。
     std::thread::sleep(Duration::from_millis(30));
     let _ = rt.poll_async();
 
@@ -482,7 +451,6 @@ fn managed_path_picker_reentrancy_cancel_append_subdir_focus_return_and_modes() 
     );
     assert_eq!(rt.context().focused_raw(), Some(dir_browse));
 
-    // 阶段 B：取消对话框（path: None）解锁防重入、不改原值、不触发回调且归还焦点。
     let _ = rt.dispatch(AppEvent::PathPickerDialogCompleted {
         key: 77,
         path: None,
@@ -494,7 +462,6 @@ fn managed_path_picker_reentrancy_cancel_append_subdir_focus_return_and_modes() 
     assert_eq!(rt.state().completed[1], (77, None));
     assert_eq!(rt.context().focused_raw(), Some(dir_browse));
 
-    // 取消解锁后再次点击可正常发起新对话框并完成回填。
     set_mock_dialog_path(Some(PathBuf::from(r"C:\Archive\Library")));
     let _ = rt.dispatch(AppEvent::Click {
         node: dir_browse,
@@ -506,11 +473,9 @@ fn managed_path_picker_reentrancy_cancel_append_subdir_focus_return_and_modes() 
         let _ = rt.poll_async();
         std::thread::sleep(Duration::from_millis(5));
     }
-    // 末尾已是 Library（大小写不敏感去重），不应重复追加。
     assert_eq!(rt.state().dir_path, r"C:\Archive\Library");
     assert_eq!(rt.state().dir_commits.len(), 2);
 
-    // 阶段 C：SaveFile 模式通过模拟桩异步回填并归还焦点。
     set_mock_dialog_path(Some(PathBuf::from(r"C:\Exports\report.json")));
     let _ = rt.dispatch(AppEvent::Click {
         node: save_browse,
@@ -602,14 +567,11 @@ fn path_picker_validation_focus_hover_bubble_zero_layout_shift_and_custom_error_
     let input_rect = rt.widget_rect(input_key).expect("input rect");
     let sibling_valid_rect = rt.widget_rect(200).expect("sibling rect valid");
 
-    // 1. 合法路径下不展示错误气泡。
     assert!(
         rt.widget_rect(tip_key).is_none(),
         "valid path must not show validation bubble"
     );
 
-    // 2. 聚焦输入框并键入裸乱码 "asdfgh"：立刻在正下方弹出 POINTER_THROUGH 气泡，
-    //    不抢焦点且后续兄弟控件严格保持 0x0px 零布局偏移。
     rt.context_mut().request_focus = Some((input_key, FocusCause::Programmatic));
     let _ = rt.dispatch(AppEvent::Custom {
         id: 0,
@@ -638,7 +600,6 @@ fn path_picker_validation_focus_hover_bubble_zero_layout_shift_and_custom_error_
         "switching valid -> invalid must produce 0x0px layout shift"
     );
 
-    // 3. 验证不完整盘符、不完整 UNC、文件末尾分隔符与扩展名不匹配均触发即时气泡。
     for bad in [
         "Z:",
         "Z:foo",
@@ -657,7 +618,6 @@ fn path_picker_validation_focus_hover_bubble_zero_layout_shift_and_custom_error_
         );
     }
 
-    // 4. 失焦且未悬停时隐藏气泡；悬停输入框（含尾部图标区）时重新展示气泡。
     let _ = rt.key(AppKey::Tab, true, Modifiers::default());
     let _ = rt.pointer_move(Vec2::new(600.0, 300.0));
     let _ = rt.frame(0.048);
@@ -674,7 +634,6 @@ fn path_picker_validation_focus_hover_bubble_zero_layout_shift_and_custom_error_
         "hovering trailing status icon area must show validation bubble"
     );
 
-    // 5. 业务侧 with_error_text / with_validation(Warning) 在合法路径上无缝复用同一气泡通道且零抖动。
     rt.state_mut().path = r"C:\Workspace\ok.png".to_owned();
     rt.context_mut()
         .set_path_picker_value(100, r"C:\Workspace\ok.png");
@@ -692,7 +651,6 @@ fn path_picker_validation_focus_hover_bubble_zero_layout_shift_and_custom_error_
         "business custom warning must preserve 0x0px layout shift"
     );
 
-    // 6. 开启 with_allow_relative(true) 且清除自定义错误后，相对路径通过校验并隐藏气泡。
     rt.state_mut().custom_error = None;
     rt.state_mut().custom_validation = ValidationState::None;
     rt.state_mut().allow_relative = true;
@@ -716,14 +674,12 @@ fn async_path_completer_debounce_seq_limit_and_mode_extension_filtering() {
     };
     use unbound_widgets::PathPickerMode;
 
-    // 1. 验证裸 UNC 保护与盘符补根纯函数契约。
     assert!(is_bare_unc_host(r"\\"));
     assert!(is_bare_unc_host(r"\\server"));
     assert!(is_bare_unc_host(r"\\server\"));
     assert!(!is_bare_unc_host(r"\\server\share"));
     assert_eq!(normalize_drive_prefix_input("C:"), r"C:\");
 
-    // 2. 创建临时目录（包含目录、匹配/不匹配扩展名文件、以及超过 64 条上限的条目）。
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
@@ -739,7 +695,6 @@ fn async_path_completer_debounce_seq_limit_and_mode_extension_filtering() {
     let query = format!("{}{}", temp_dir.display(), std::path::MAIN_SEPARATOR);
     let completer = AsyncPathCompleter::new();
 
-    // 3. 连续快速提交验证 80ms 防抖合并与单调 query_seq。
     let seq1 = completer.request(1, &query, PathPickerMode::Directory, Vec::new());
     let seq2 = completer.request(1, &query, PathPickerMode::File, vec!["png".to_owned()]);
     assert!(seq2 > seq1);
@@ -755,7 +710,6 @@ fn async_path_completer_debounce_seq_limit_and_mode_extension_filtering() {
         res.suggestions.len() <= PATH_COMPLETION_MAX_ENTRIES,
         "single directory results must be capped at 64 entries"
     );
-    // File 模式：目录置顶，扩展名过滤掉 `.txt`。
     assert!(
         res.suggestions[0].contains("alpha_dir"),
         "directories must sort before files"
@@ -769,7 +723,6 @@ fn async_path_completer_debounce_seq_limit_and_mode_extension_filtering() {
         "non-matching extensions must be filtered out"
     );
 
-    // 4. Directory 模式仅列目录。
     let dir_seq = completer.request(1, &query, PathPickerMode::Directory, Vec::new());
     let dir_res = completer
         .recv_timeout(Duration::from_secs(2))
@@ -777,7 +730,6 @@ fn async_path_completer_debounce_seq_limit_and_mode_extension_filtering() {
     assert_eq!(dir_res.query_seq, dir_seq);
     assert_eq!(dir_res.suggestions.len(), 2);
 
-    // 5. 裸 UNC 主机返回空结果且不阻塞。
     let unc_seq = completer.request(1, r"\\server", PathPickerMode::Directory, Vec::new());
     let unc_res = completer
         .recv_timeout(Duration::from_secs(2))
@@ -808,7 +760,6 @@ fn path_picker_managed_fs_completion_defaults_on_and_zero_io_shells_default_off(
         "with_fs_completion(false) must disable async fs completion"
     );
 
-    // 验证纯内存 PathPickerDesc 默认不携带任何磁盘扫描状态。
     let desc = PathPickerDesc::directory("");
     assert!(desc.completion_suggestions.is_empty());
     assert!(desc.history_paths.is_empty());
@@ -862,7 +813,6 @@ fn path_picker_dropdown_open_hides_focused_validation_bubble_with_zero_shift() {
     let tip_key = PathPickerDesc::validation_tooltip_key(100);
     let dropdown_key = PathPickerDesc::dropdown_key(100);
 
-    // 聚焦报错输入框且下拉关闭 -> 显示错误气泡。
     rt.focus_node(Some(input_key));
     rt.request_full_rebuild();
     let _ = rt.frame(0.016);
@@ -871,7 +821,6 @@ fn path_picker_dropdown_open_hides_focused_validation_bubble_with_zero_shift() {
         "focused invalid path picker must show validation bubble when dropdown is closed"
     );
 
-    // 展开补全下拉 -> 错误气泡自动暂隐（ADR-0143 互斥）且保持 0x0px 零布局偏移。
     let desc = PathPickerDesc::directory(r"C:\Invalid*Path")
         .with_completion_suggestions(vec![r"C:\Apps\".to_owned()]);
     {
@@ -962,7 +911,6 @@ fn path_picker_managed_end_to_end_completion_dropdown_history_persistence_and_es
     let dropdown_key = PathPickerDesc::dropdown_key(100);
     let overlay_key = PathPickerDesc::dropdown_overlay_key(100);
 
-    // 1. 聚焦并键入真实临时目录前缀 -> 自动触发 AsyncPathCompleter -> 渲染 InputDropdown(Compact) 浮层。
     rt.focus_node(Some(input_key));
     let _ = rt.text(format!("{base_prefix}a"));
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -984,7 +932,6 @@ fn path_picker_managed_end_to_end_completion_dropdown_history_persistence_and_es
         "open PathPicker completion dropdown must mount popover overlay"
     );
 
-    // 2. 第 1 下 Escape 仅关闭下拉，保留当前文本；ArrowDown 可重新展开。
     let (_, esc1_consumed) =
         rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     assert!(esc1_consumed);
@@ -992,7 +939,6 @@ fn path_picker_managed_end_to_end_completion_dropdown_history_persistence_and_es
     assert!(!rt.overlays().stack().contains(overlay_key));
     assert_eq!(rt.state().path, format!("{base_prefix}a"));
 
-    // 3. ArrowDown 显式高亮首个候选 + 智能 Enter 提交 -> 写入 MRU 历史与 PersistKey 快照。
     let _ = rt.key(AppKey::Down, true, Modifiers::default());
     let _ = rt.key(AppKey::Enter, true, Modifiers::default());
     let _ = rt.frame(0.064);
@@ -1007,7 +953,6 @@ fn path_picker_managed_end_to_end_completion_dropdown_history_persistence_and_es
         "history_persist_key must serialize into PersistedUiStateSnapshot::extensions"
     );
 
-    // 4. 在新运行时中水合快照 -> 空值获焦自动弹出已持久化的历史下拉，Shift+Delete 删除该历史。
     let mut rt2 = AppRuntime::new(E2eApp, Vec2::new(640.0, 360.0));
     rt2.hydrate_persisted_ui_state(snapshot);
     let _ = rt2.frame(0.0);

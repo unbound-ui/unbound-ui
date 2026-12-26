@@ -1,22 +1,3 @@
-//! 分层 UI 自动避让系统（ADR-0063）。
-//!
-//! 职责边界：
-//! - 以正交于 [`unbound_abi::LayerTier`] 的 [`AvoidanceLayerId`] 划分独立避让域：
-//!   同一避让层内的浮动元素互不重叠并按优先级与最近活跃序号（LRU）自动让位，
-//!   不同避让层之间完全互不干扰；
-//! - 支持单向跨层排除区 [`ExclusionZone`]：可将底栏、播控条等区域单向注入目标避让层，
-//!   被注入层内节点自动避开排除区，而排除区本身不受反向推挤；
-//! - 实现四级渐进退让阶梯：
-//!   1. 位姿滑移与镜像换边（[`AvoidancePlacementState::Full`]）；
-//!   2. 按 [`AvoidanceShrinkAxes`] 弹性压缩至 `min_size`（[`AvoidancePlacementState::Shrunk`]）；
-//!   3. 按序尝试 `degraded_variants` 降级形态（[`AvoidancePlacementState::Degraded`]）；
-//!   4. 按 [`OverflowPolicy`] 回退至安全区内最小重叠落位（[`AvoidancePlacementState::Overlapped`]）
-//!      或自动挂起并释放占位（[`AvoidancePlacementState::AutoSuspended`]）；
-//! - 求解结果仅输出临时渲染矩形 [`AvoidanceSolvedItem::resolved_rect`] 与偏移
-//!   [`AvoidanceSolvedItem::offset`]，绝不覆写调用方持久化坐标；
-//! - 支持 [`AvoidanceItem::keeps_footprint_when_hidden`]：处于自动隐藏态的浮动控件默认保留占位，
-//!   防止淡出/淡入引发同层可见兄弟控件位移跳动。
-
 use std::collections::HashMap;
 
 use unbound_anim::{MotionCategory, MotionPolicy};
@@ -26,64 +7,42 @@ use smallvec::SmallVec;
 
 use unbound_math::{Rect, RectAnchor, Vec2};
 
-/// 默认避让间距（逻辑像素）。
 pub const DEFAULT_AVOIDANCE_GAP: f32 = 8.0;
 
-/// 默认避让平滑归位阻尼速率（每秒指数衰减率）。
 pub const DEFAULT_AVOIDANCE_ANIMATION_SPEED: f32 = 16.0;
 
-/// 单个节点允许声明的降级形态最大档数。
 pub const MAX_DEGRADED_VARIANTS: usize = 3;
 
-/// 正交于 `LayerTier` 的语义避让层标识。
-///
-/// 同一 [`AvoidanceLayerId`] 内的浮动元素互相避让、避免重叠；不同层之间完全互不干扰
-/// （例如右键菜单、弹窗、Toast 属于另一层，不会推跑底层浮动 Chrome）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AvoidanceLayerId(pub u32);
 
 impl AvoidanceLayerId {
-    /// 常规浮动 Chrome / HUD 避让层。
     pub const CHROME: Self = Self(0);
-    /// 独立弹层 / 辅助工具条避让层。
     pub const POPUP: Self = Self(1);
-    /// 全局提示 / 状态浮岛避让层。
     pub const OVERLAY: Self = Self(2);
 
-    /// 构造自定义避让层标识。
     #[must_use]
     pub const fn custom(id: u32) -> Self {
         Self(id)
     }
 }
 
-/// 节点在同层避让中的移动角色。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum AvoidanceRole {
-    /// 固定硬障碍物：始终最先落位，不被拖拽中节点或可移动节点推走，仅收敛在安全区内。
     Fixed,
-    /// 拖拽中节点：严格受同层 `Fixed` 硬障碍与 `ExclusionZone` 及安全区约束，
-    /// 同时优先于同层所有 `Movable` 兄弟落位以实时推开让位。
     Dragging,
-    /// 可移动节点：遇到同层硬障碍、拖拽中节点或更高优先级已落位节点时按四级退让阶梯自动避让。
     #[default]
     Movable,
 }
 
-/// 避让首选位移方向。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum AvoidanceDirection {
-    /// 向上滑移。
     Up,
-    /// 向下滑移。
     Down,
-    /// 向左滑移。
     Left,
-    /// 向右滑移。
     Right,
 }
 
-/// 默认避让方向偏好顺序：优先向上，其次左右，最后向下。
 pub const DEFAULT_AVOIDANCE_DIRECTIONS: [AvoidanceDirection; 4] = [
     AvoidanceDirection::Up,
     AvoidanceDirection::Left,
@@ -91,80 +50,56 @@ pub const DEFAULT_AVOIDANCE_DIRECTIONS: [AvoidanceDirection; 4] = [
     AvoidanceDirection::Down,
 ];
 
-/// 第 2 级弹性压缩允许收缩的坐标轴。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AvoidanceShrinkAxes {
-    /// 不允许尺寸压缩（保持刚性尺寸）。
     #[default]
     None,
-    /// 仅允许水平方向压缩宽度。
     Horizontal,
-    /// 仅允许垂直方向压缩高度。
     Vertical,
-    /// 允许水平与垂直双向压缩。
     Both,
 }
 
 impl AvoidanceShrinkAxes {
-    /// 是否允许水平方向压缩宽度。
     #[must_use]
     pub const fn allows_horizontal(self) -> bool {
         matches!(self, Self::Horizontal | Self::Both)
     }
 
-    /// 是否允许垂直方向压缩高度。
     #[must_use]
     pub const fn allows_vertical(self) -> bool {
         matches!(self, Self::Vertical | Self::Both)
     }
 }
 
-/// 第 4 级溢出回退策略（当滑移、压缩与全部降级形态均无无冲突解时生效）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum OverflowPolicy {
-    /// 回退至安全区内总重叠面积最小的落位，绝不隐藏界面（保持 ADR-0063 默认契约）。
     #[default]
     OverlapFallback,
-    /// 标记节点为 [`AvoidancePlacementState::AutoSuspended`]，不占用同层 `placed` 空间。
     Suspend,
 }
 
-/// 单个节点经四级渐进退让求解后的最终落位状态。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AvoidancePlacementState {
-    /// 第 1 级：保持完整期望尺寸，通过首选位、滑移或镜像换边实现无冲突落位。
     #[default]
     Full,
-    /// 第 2 级：在 `shrink_axes` 与 `min_size` 约束内弹性压缩后实现无冲突落位。
     Shrunk,
-    /// 第 3 级：切换至第 `usize` 档降级形态（对应 `degraded_variants` 索引）后无冲突落位。
     Degraded(usize),
-    /// 第 4 级（`OverlapFallback`）：所有无冲突方案均容纳不下，回退至最小重叠落位。
     Overlapped,
-    /// 第 4 级（`Suspend`）：所有无冲突方案均容纳不下，自动挂起并释放同层占位。
     AutoSuspended,
 }
 
-/// 单向跨层排除区。
-///
-/// 将某一层（例如底部播控条、导航浮岛或顶部标题栏）占用的区域单向注入另一避让层：
-/// 被注入层内的可移动节点会自动避开该排除区，而排除区自身不反向受被注入层推挤。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ExclusionZone {
-    /// 排除区逻辑像素矩形。
     pub rect: Rect,
-    /// 相对该排除区的最小安全间距（`None` 时采用 [`AvoidanceLayoutConfig::default_gap`]）。
     pub gap: Option<f32>,
 }
 
 impl ExclusionZone {
-    /// 使用配置默认间距构造排除区。
     #[must_use]
     pub const fn new(rect: Rect) -> Self {
         Self { rect, gap: None }
     }
 
-    /// 为排除区指定专属最小安全间距。
     #[must_use]
     pub const fn with_gap(mut self, gap: f32) -> Self {
         self.gap = Some(gap);
@@ -178,41 +113,25 @@ impl From<Rect> for ExclusionZone {
     }
 }
 
-/// 参与分层自动避让求解的单个节点描述。
 #[derive(Clone, Debug, PartialEq)]
 pub struct AvoidanceItem {
-    /// 稳定节点标识（用于结果查询与平滑矩形追踪）。
     pub id: u64,
-    /// 所属避让层；仅同层节点之间互相避让。
     pub layer: AvoidanceLayerId,
-    /// 优先级（数值越大越先落位；高优先级不动，低优先级让位）。
     pub priority: i32,
-    /// 固定障碍或可移动避让角色。
     pub role: AvoidanceRole,
-    /// 节点未经避让的期望矩形（逻辑像素）。
     pub desired_rect: Rect,
-    /// 避让方向偏好顺序。
     pub preferred_directions: [AvoidanceDirection; 4],
-    /// 与同层其他节点之间的最小间距（逻辑像素；`None` 时采用配置默认值）。
     pub min_gap: Option<f32>,
-    /// 第 2 级弹性压缩允许收缩到的最小尺寸（`None` 表示刚性不压缩）。
     pub min_size: Option<Vec2>,
-    /// 第 2 级弹性压缩允许收缩的坐标轴。
     pub shrink_axes: AvoidanceShrinkAxes,
-    /// 第 3 级按序尝试的降级形态尺寸表（上限 [`MAX_DEGRADED_VARIANTS`] = 3 档）。
     pub degraded_variants: SmallVec<[Vec2; MAX_DEGRADED_VARIANTS]>,
-    /// 最近交互活跃序号（同优先级同角色时数值更大者优先保留，最久未交互 LRU 节点优先退让/淘汰）。
     pub last_active_seq: u64,
-    /// 第 4 级溢出回退策略（默认 [`OverflowPolicy::OverlapFallback`]）。
     pub overflow_policy: OverflowPolicy,
-    /// 当前是否处于视觉隐藏态（如空闲自动隐藏淡出）。
     pub hidden: bool,
-    /// 处于 `hidden == true` 时是否仍保留避让占位（默认 `true`，避免隐藏/显露导致兄弟控件跳动）。
     pub keeps_footprint_when_hidden: bool,
 }
 
 impl AvoidanceItem {
-    /// 创建默认可移动避让节点。
     #[must_use]
     pub const fn movable(
         id: u64,
@@ -238,7 +157,6 @@ impl AvoidanceItem {
         }
     }
 
-    /// 创建固定障碍节点（不被同层低优先级节点推走）。
     #[must_use]
     pub const fn fixed(
         id: u64,
@@ -264,8 +182,6 @@ impl AvoidanceItem {
         }
     }
 
-    /// 创建拖拽中节点：严格受同层 `Fixed` 硬障碍与 `ExclusionZone` 约束，
-    /// 同时高优落位以推开同层 `Movable` 兄弟节点。
     #[must_use]
     pub const fn dragging(id: u64, layer: AvoidanceLayerId, desired_rect: Rect) -> Self {
         Self {
@@ -286,7 +202,6 @@ impl AvoidanceItem {
         }
     }
 
-    /// 设置避让方向偏好顺序。
     #[must_use]
     pub const fn with_preferred_directions(
         mut self,
@@ -296,14 +211,12 @@ impl AvoidanceItem {
         self
     }
 
-    /// 设置节点专属最小避让间距。
     #[must_use]
     pub const fn with_min_gap(mut self, gap: f32) -> Self {
         self.min_gap = Some(gap);
         self
     }
 
-    /// 设置第 2 级弹性压缩最小尺寸；若当前 `shrink_axes` 为 `None`，自动启用 [`AvoidanceShrinkAxes::Both`]。
     #[must_use]
     pub const fn with_min_size(mut self, min_size: Vec2) -> Self {
         self.min_size = Some(min_size);
@@ -313,49 +226,42 @@ impl AvoidanceItem {
         self
     }
 
-    /// 配置第 2 级弹性压缩允许收缩的坐标轴。
     #[must_use]
     pub const fn with_shrink_axes(mut self, shrink_axes: AvoidanceShrinkAxes) -> Self {
         self.shrink_axes = shrink_axes;
         self
     }
 
-    /// 设置第 3 级降级形态尺寸列表（最多保留前 [`MAX_DEGRADED_VARIANTS`] 档）。
     #[must_use]
     pub fn with_degraded_variants(mut self, variants: impl IntoIterator<Item = Vec2>) -> Self {
         self.degraded_variants = variants.into_iter().take(MAX_DEGRADED_VARIANTS).collect();
         self
     }
 
-    /// 设置最近交互活跃序号（用于同优先级下的 LRU 淘汰排序）。
     #[must_use]
     pub const fn with_last_active_seq(mut self, seq: u64) -> Self {
         self.last_active_seq = seq;
         self
     }
 
-    /// 配置第 4 级溢出回退策略。
     #[must_use]
     pub const fn with_overflow_policy(mut self, policy: OverflowPolicy) -> Self {
         self.overflow_policy = policy;
         self
     }
 
-    /// 标记节点当前是否处于视觉隐藏态。
     #[must_use]
     pub const fn with_hidden(mut self, hidden: bool) -> Self {
         self.hidden = hidden;
         self
     }
 
-    /// 配置节点处于隐藏态时是否保留避让占位。
     #[must_use]
     pub const fn with_keeps_footprint_when_hidden(mut self, keeps: bool) -> Self {
         self.keeps_footprint_when_hidden = keeps;
         self
     }
 
-    /// 判断本节点是否应参与本次避让求解。
     #[must_use]
     pub fn participates(&self) -> bool {
         if self.desired_rect.is_empty() || !self.desired_rect.is_finite() {
@@ -365,19 +271,14 @@ impl AvoidanceItem {
     }
 }
 
-/// 分层自动避让全局布局配置。
 #[derive(Clone, Debug, PartialEq)]
 pub struct AvoidanceLayoutConfig {
-    /// 视口内允许浮动 UI 落位的安全区矩形（已扣除安全边距与顶部标题栏安全区）。
     pub safe_area: Rect,
-    /// 同层节点间默认最小间距（逻辑像素）。
     pub default_gap: f32,
-    /// 单向跨层排除区列表（所有避让层内的可移动节点均会自动避开这些区域）。
     pub exclusion_zones: Vec<ExclusionZone>,
 }
 
 impl AvoidanceLayoutConfig {
-    /// 基于安全区矩形构造配置，使用默认间距且不含额外排除区。
     #[must_use]
     pub const fn new(safe_area: Rect) -> Self {
         Self {
@@ -387,7 +288,6 @@ impl AvoidanceLayoutConfig {
         }
     }
 
-    /// 基于视口尺寸、四周安全边距与额外顶部安全区构造配置。
     #[must_use]
     pub fn from_viewport(
         viewport_width: f32,
@@ -409,21 +309,18 @@ impl AvoidanceLayoutConfig {
         }
     }
 
-    /// 注入单向跨层排除区列表（替换既有列表）。
     #[must_use]
     pub fn with_exclusion_zones(mut self, zones: impl IntoIterator<Item = ExclusionZone>) -> Self {
         self.exclusion_zones = zones.into_iter().collect();
         self
     }
 
-    /// 便捷注入矩形形式的单向跨层排除区（统一采用默认间距）。
     #[must_use]
     pub fn with_exclusion_rects(mut self, rects: impl IntoIterator<Item = Rect>) -> Self {
         self.exclusion_zones = rects.into_iter().map(ExclusionZone::new).collect();
         self
     }
 
-    /// 按上、右、下、左四边安全内缩量扣减当前 `safe_area`（用于跨层安全区扣减）。
     #[must_use]
     pub fn with_safe_insets(mut self, top: f32, right: f32, bottom: f32, left: f32) -> Self {
         let safe = sanitize_safe_area(self.safe_area);
@@ -440,76 +337,57 @@ impl AvoidanceLayoutConfig {
     }
 }
 
-/// 单个节点的避让求解结果。
 #[derive(Clone, Debug, PartialEq)]
 pub struct AvoidanceSolvedItem {
-    /// 节点标识。
     pub id: u64,
-    /// 所属避让层。
     pub layer: AvoidanceLayerId,
-    /// 原始期望矩形（永不被求解器修改）。
     pub desired_rect: Rect,
-    /// 避让求解后的最终安全区内矩形（`AutoSuspended` 态宽高为 `0`）。
     pub resolved_rect: Rect,
-    /// 相对期望矩形的临时渲染偏移量（`resolved_rect.origin - desired_rect.origin`）。
     pub offset: Vec2,
-    /// 本节点是否发生了位移（钳制或避让滑移）。
     pub displaced: bool,
-    /// 仅当安全区内无任何无重叠候选位、回退至最小重叠方案时为 `true`。
     pub overlapped: bool,
-    /// 与同层已落位节点及排除区的总重叠面积（无重叠或挂起态为 `0.0`）。
     pub overlap_area: f32,
-    /// 四级渐进退让最终命中的落位状态。
     pub placement_state: AvoidancePlacementState,
 }
 
 impl AvoidanceSolvedItem {
-    /// 当前节点是否在本次求解中进入自动挂起态。
     #[must_use]
     pub const fn is_suspended(&self) -> bool {
         matches!(self.placement_state, AvoidancePlacementState::AutoSuspended)
     }
 }
 
-/// 一次分层避让求解的完整输出。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AvoidanceSolution {
-    /// 求解结果列表（按输入节点顺序保序返回）。
     pub items: Vec<AvoidanceSolvedItem>,
 }
 
 impl AvoidanceSolution {
-    /// 按节点标识查找求解结果。
     #[must_use]
     pub fn get(&self, id: u64) -> Option<&AvoidanceSolvedItem> {
         self.items.iter().find(|item| item.id == id)
     }
 
-    /// 查询指定节点求解后的矩形。
     #[must_use]
     pub fn rect_of(&self, id: u64) -> Option<Rect> {
         self.get(id).map(|item| item.resolved_rect)
     }
 
-    /// 查询指定节点的临时渲染偏移量（未命中时返回零向量）。
     #[must_use]
     pub fn offset_of(&self, id: u64) -> Vec2 {
         self.get(id).map_or(Vec2::ZERO, |item| item.offset)
     }
 
-    /// 是否存在任一因空间不足回退到重叠的节点。
     #[must_use]
     pub fn any_overlapped(&self) -> bool {
         self.items.iter().any(|item| item.overlapped)
     }
 
-    /// 是否存在任一进入自动挂起态的节点。
     #[must_use]
     pub fn any_suspended(&self) -> bool {
         self.items.iter().any(AvoidanceSolvedItem::is_suspended)
     }
 
-    /// 检查结果中同一避让层内活跃节点是否存在实际几何重叠（忽略自动挂起节点）。
     #[must_use]
     pub fn has_same_layer_overlap(&self) -> bool {
         for (idx, a) in self.items.iter().enumerate() {
@@ -529,11 +407,9 @@ impl AvoidanceSolution {
     }
 }
 
-/// 分层 UI 自动避让纯几何求解器（无状态纯函数内核）。
 pub struct LayeredAvoidanceSolver;
 
 impl LayeredAvoidanceSolver {
-    /// 对给定节点集合按 [`AvoidanceLayerId`] 独立求解四级渐进退让布局。
     #[must_use]
     pub fn solve(config: &AvoidanceLayoutConfig, items: &[AvoidanceItem]) -> AvoidanceSolution {
         let safe_area = sanitize_safe_area(config.safe_area);
@@ -561,8 +437,6 @@ impl LayeredAvoidanceSolver {
         let mut solved_by_index: Vec<Option<AvoidanceSolvedItem>> = vec![None; items.len()];
 
         for mut indices in layer_buckets.into_values() {
-            // 同层内按角色分级（Fixed > Dragging > Movable）、优先级降序、最近活跃序号（LRU）降序、输入顺序保序稳定排序。
-            // 这确保拖拽中节点始终在所有 Fixed 硬障碍之后落位（受硬障碍约束），同时在所有 Movable 兄弟之前落位（可推开兄弟）。
             indices.sort_by(|&a, &b| {
                 let ia = &items[a];
                 let ib = &items[b];
@@ -628,11 +502,6 @@ impl LayeredAvoidanceSolver {
     }
 }
 
-/// 避让渲染矩形平滑过渡控制器。
-///
-/// 将 [`AvoidanceSolution`] 中各活跃节点的目标矩形（同时包含 `origin` 与 `size`）
-/// 随帧间隔平滑插值，兼容滑移、换边、弹性压缩与形态降级产生的尺寸变化，
-/// 并支持 `reduced_motion` 与 `snap_immediately` 瞬切模式（例如窗口连续缩放期间）。
 #[derive(Clone, Debug)]
 pub struct AvoidanceRectAnimator {
     rects: HashMap<u64, Rect>,
@@ -646,7 +515,6 @@ impl Default for AvoidanceRectAnimator {
 }
 
 impl AvoidanceRectAnimator {
-    /// 创建平滑矩形控制器（`speed` 为指数趋近速率，需大于 `0`）。
     #[must_use]
     pub fn new(speed: f32) -> Self {
         let clamped_speed = if speed.is_finite() && speed > 0.0 {
@@ -660,9 +528,6 @@ impl AvoidanceRectAnimator {
         }
     }
 
-    /// 使用最新求解结果按 `MotionCategory::Movement` 步进平滑矩形，返回是否仍有未收敛动画需要继续重绘。
-    ///
-    /// 当 `Movement` 分类瞬切或 `snap_immediately` 为 `true` 时直接瞬切至目标矩形并返回 `false`。
     pub fn step(
         &mut self,
         solution: &AvoidanceSolution,
@@ -676,7 +541,6 @@ impl AvoidanceRectAnimator {
             0.0
         };
 
-        // 清理已退出求解结果或已挂起的陈旧节点缓存。
         self.rects.retain(|id, _| {
             solution
                 .items
@@ -727,13 +591,11 @@ impl AvoidanceRectAnimator {
         animating
     }
 
-    /// 查询指定节点当前平滑后的渲染矩形。
     #[must_use]
     pub fn rect_of(&self, id: u64) -> Option<Rect> {
         self.rects.get(&id).copied()
     }
 
-    /// 返回指定求解节点本帧实际渲染矩形（未缓存时回退至其 `resolved_rect`）。
     #[must_use]
     pub fn animated_rect_of(&self, item: &AvoidanceSolvedItem) -> Rect {
         self.rects
@@ -742,43 +604,26 @@ impl AvoidanceRectAnimator {
             .unwrap_or(item.resolved_rect)
     }
 
-    /// 清空所有缓存矩形（如切换页面或重置视图时调用）。
     pub fn clear(&mut self) {
         self.rects.clear();
     }
 }
 
-/// 拖拽期遭遇硬障碍物时的碰撞约束策略。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DragBarrierPolicy {
-    /// 默认硬阻挡贴边滑移：严禁穿越硬障碍物，撞击后沿障碍物外扩 `gap` 边界严格贴边滑移。
     #[default]
     HardSlide,
-    /// 预留策略：在贴边滑移基础上允许满足条件时跨越障碍物（当前默认关闭，行为与 [`Self::HardSlide`] 一致）。
     SlideOrJumpOver,
 }
 
-/// 单帧拖拽硬阻挡约束求解结果。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct DragConstraintResult {
-    /// 经安全区与硬障碍约束后的合法矩形（逻辑像素）。
     pub rect: Rect,
-    /// 本帧 X 轴方向是否被硬障碍或安全区阻挡（未能完全抵达期望 X 坐标）。
     pub blocked_x: bool,
-    /// 本帧 Y 轴方向是否被硬障碍或安全区阻挡（未能完全抵达期望 Y 坐标）。
     pub blocked_y: bool,
-    /// 起手 `prev_valid` 本身已处于重叠或越界状态，首帧是否执行了最小位移投影脱困。
     pub escaped_initial_overlap: bool,
 }
 
-/// 连续扫掠拖拽硬阻挡约束求解（无状态纯几何原语，热路径零堆分配）。
-///
-/// 交互与几何契约：
-/// - 基于锚定起点的虚拟期望坐标 `desired_origin`（而非帧间增量累加）求解，
-///   指针深入障碍区后再回拉脱离阻挡区间时可零漂移恢复跟随；
-/// - 障碍物按 `gap` 外扩，与 [`LayeredAvoidanceSolver`] 间距口径严格一致，贴边松手零回弹；
-/// - 采用连续 Swept AABB（Minkowski 空间射线投射）沿轴与斜向贴边滑移，消除高速穿模与提前悬空卡死；
-/// - 若起手 `prev_valid` 已与硬障碍重叠或越出 `safe_area`，首帧先执行最小位移投影脱困至最近合法位。
 #[must_use]
 pub fn solve_drag_constraint(
     prev_valid: Rect,
@@ -788,7 +633,6 @@ pub fn solve_drag_constraint(
     hard_obstacles: &[Rect],
     policy: DragBarrierPolicy,
 ) -> DragConstraintResult {
-    // 预留策略位：当前 SlideOrJumpOver 默认关闭，与 HardSlide 保持一致。
     let _ = policy;
 
     let safe = sanitize_safe_area(safe_area);
@@ -823,7 +667,6 @@ pub fn solve_drag_constraint(
         };
     }
 
-    // 第 1 步：检测起手是否越界或已与硬障碍重叠；若存在冲突则执行最小位移投影脱困。
     let sweep_ctx = SweepContext {
         size,
         min_bound: Vec2::new(min_x, min_y),
@@ -852,9 +695,7 @@ pub fn solve_drag_constraint(
         (escaped, true)
     };
 
-    // 若安全区已被硬障碍完全覆盖且脱困后仍无法无冲突，则停留在最小重叠脱困位。
     if !conflicts_any_obstacle_with_gap(Rect::new(cur.x, cur.y, w, h), g, hard_obstacles) {
-        // 第 2 步：连续 Swept AABB + 严格贴边滑移，零堆分配迭代收敛。
         const MAX_SWEEP_ITERS: usize = 16;
         for _ in 0..MAX_SWEEP_ITERS {
             let rem = target - cur;
@@ -874,7 +715,6 @@ pub fn solve_drag_constraint(
                     ) {
                         cur = cand;
                     } else {
-                        // 极端数值边界兜底：拆分为单轴连续扫掠。
                         cur = try_axis_sweep_slide(
                             cur,
                             target,
@@ -897,7 +737,6 @@ pub fn solve_drag_constraint(
                     ) {
                         cur = Vec2::new(hit_x, hit_y);
                     }
-                    // X 轴受阻后沿 Y 轴贴边滑移。
                     cur = sweep_1d_y(cur, target.y, sweep_ctx);
                 }
                 SweepHitAxis::Y => {
@@ -913,7 +752,6 @@ pub fn solve_drag_constraint(
                     ) {
                         cur = Vec2::new(hit_x, hit_y);
                     }
-                    // Y 轴受阻后沿 X 轴贴边滑移。
                     cur = sweep_1d_x(cur, target.x, sweep_ctx);
                 }
                 SweepHitAxis::Both => {
@@ -932,7 +770,6 @@ pub fn solve_drag_constraint(
                     ) {
                         cur = Vec2::new(hit_x, hit_y);
                     }
-                    // 拐角同时受阻：优先沿剩余分量更大的轴尝试贴边滑移。
                     cur = try_axis_sweep_slide(cur, target, sweep_ctx, rem.x.abs() >= rem.y.abs());
                 }
             }
@@ -983,7 +820,6 @@ fn f32_step_down(v: f32) -> f32 {
     }
 }
 
-/// 连续扫掠与脱困共享只读上下文（避免多层辅助函数传递过长参数列表）。
 #[derive(Copy, Clone)]
 struct SweepContext<'a> {
     size: Vec2,
@@ -1118,7 +954,6 @@ fn sweep_segment(start: Vec2, delta: Vec2, ctx: SweepContext<'_>) -> SweepHit {
         let t_enter = tx_enter.max(ty_enter);
         let t_exit = tx_exit.min(ty_exit);
 
-        // 必须真正进入开区间 (fx0, fx1) x (fy0, fy1) 且发生在 [0, 1) 范围内。
         if t_exit <= t_enter + 1e-6 || t_exit <= 0.0 || t_enter >= 1.0 {
             continue;
         }
@@ -1244,8 +1079,6 @@ fn try_axis_sweep_slide(cur: Vec2, target: Vec2, ctx: SweepContext<'_>, x_first:
     }
 }
 
-/// 初始重叠最小位移投影脱困（零堆分配）：优先寻找安全区内距离 `p0` 最近的无冲突合法位，
-/// 若整个安全区均无法无冲突容纳，则回退至最小外扩重叠面积位置。
 fn escape_initial_overlap(p0: Vec2, ctx: SweepContext<'_>) -> Vec2 {
     let SweepContext {
         size,
@@ -1293,7 +1126,6 @@ fn escape_initial_overlap(p0: Vec2, ctx: SweepContext<'_>) -> Vec2 {
         }
     };
 
-    // 1. 安全区四角与正交投影。
     for (cx, cy) in [
         (min_bound.x, p0.y),
         (max_bound.x, p0.y),
@@ -1307,7 +1139,6 @@ fn escape_initial_overlap(p0: Vec2, ctx: SweepContext<'_>) -> Vec2 {
         consider(cx, cy, &mut best_clean, &mut best_fallback);
     }
 
-    // 2. 单障碍四边正交投影、四角以及与安全区边界的交点。
     for &obs in obstacles {
         if !obs.is_finite() || obs.is_empty() {
             continue;
@@ -1339,7 +1170,6 @@ fn escape_initial_overlap(p0: Vec2, ctx: SweepContext<'_>) -> Vec2 {
         }
     }
 
-    // 3. 若单障碍投影未能脱困（如嵌套/相交双障碍内角），补充双障碍 2D 交点候选。
     if best_clean.is_none() {
         for &obs_a in obstacles {
             if !obs_a.is_finite() || obs_a.is_empty() {
@@ -1415,7 +1245,6 @@ fn clamp_fixed_item_to_safe_area(item: &AvoidanceItem, safe: Rect) -> Rect {
             h = safe.height().clamp(min_h, h);
         }
     }
-    // 即使未配置 min_size，超大 Fixed 项也必须收敛至 safe_area 边界内。
     w = w.min(safe.width());
     h = h.min(safe.height());
     clamp_rect_to_safe_area(
@@ -1544,7 +1373,6 @@ fn collect_pose_candidates(
     let w = base.width();
     let h = base.height();
 
-    // 按偏好方向生成迭代滑移与针对每个障碍物的轴向紧贴候选位。
     for (dir_rank, &dir) in directions.iter().enumerate() {
         let slid = iterative_slide(base, safe, gap, dir, placed);
         candidates.push((slid, dir_rank));
@@ -1558,8 +1386,6 @@ fn collect_pose_candidates(
         }
     }
 
-    // 补齐双障碍 2D 交点候选 (obs_a.edge_x, obs_b.edge_y) 以及障碍边缘与安全区边界交点，
-    // 解决双障碍分别阻挡 X 与 Y 轴时单轴推挤漏掉无冲突斜向空位的问题。
     let safe_min_x = safe.origin.x;
     let safe_max_x = (safe.max().x - w).max(safe_min_x);
     let safe_min_y = safe.origin.y;
@@ -1605,7 +1431,6 @@ fn collect_pose_candidates(
         }
     }
 
-    // 生成安全区内镜像换边候选位（水平镜像、垂直镜像、对角镜像）与四角锚点。
     let mirror_x = safe.origin.x + safe.width() - (base.origin.x - safe.origin.x) - w;
     let mirror_y = safe.origin.y + safe.height() - (base.origin.y - safe.origin.y) - h;
     let extra_candidates = [
@@ -1657,7 +1482,6 @@ fn find_clean_placement(
     best_clean.map(|(rect, _, _)| rect)
 }
 
-/// 在给定固定水平范围 `[x, x + w]` 下，从 `safe` 垂直区间内剔除冲突障碍后返回全部空闲垂直段。
 fn free_vertical_intervals(
     x: f32,
     w: f32,
@@ -1680,7 +1504,6 @@ fn free_vertical_intervals(
     subtract_intervals(safe.origin.y, safe.max().y, blocked)
 }
 
-/// 在给定固定垂直范围 `[y, y + h]` 下，从 `safe` 水平区间内剔除冲突障碍后返回全部空闲水平段。
 fn free_horizontal_intervals(
     y: f32,
     h: f32,
@@ -1724,7 +1547,6 @@ fn subtract_intervals(start: f32, end: f32, mut blocked: Vec<(f32, f32)>) -> Vec
     free
 }
 
-/// 第 2 级弹性压缩求解：在 `shrink_axes` 与 `min_size` 约束内寻找保留面积最大且无冲突的落位。
 fn try_shrink_placement(
     item: &AvoidanceItem,
     base: Rect,
@@ -1789,7 +1611,6 @@ fn try_shrink_placement(
         }
     };
 
-    // 1. 纵向弹性压缩：固定宽度，沿候选 X 槽提取最大无冲突垂直区间。
     if allow_y {
         let w = desired_w.min(safe.width());
         if w >= min_w - 0.01 {
@@ -1817,7 +1638,6 @@ fn try_shrink_placement(
         }
     }
 
-    // 2. 横向弹性压缩：固定高度，沿候选 Y 槽提取最大无冲突水平区间。
     if allow_x {
         let h = desired_h.min(safe.height());
         if h >= min_h - 0.01 {
@@ -1845,7 +1665,6 @@ fn try_shrink_placement(
         }
     }
 
-    // 3. 双向协同压缩兜底：在安全区钳制尺寸、等比步进尺寸与最小尺寸上复跑无冲突位姿求解。
     if allow_x && allow_y {
         let clamped_w = desired_w.min(safe.width()).max(min_w);
         let clamped_h = desired_h.min(safe.height()).max(min_h);
@@ -1889,17 +1708,14 @@ fn solve_movable_item(
     gap: f32,
     placed: &[(Rect, f32)],
 ) -> (Rect, AvoidancePlacementState, bool, f32) {
-    // 第 1 级：完整期望尺寸下的首选位、方向滑移与镜像换边。
     if let Some(clean) = find_clean_placement(base, safe, gap, item.preferred_directions, placed) {
         return (clean, AvoidancePlacementState::Full, false, 0.0);
     }
 
-    // 第 2 级：按 shrink_axes 弹性压缩至 min_size。
     if let Some(shrunk) = try_shrink_placement(item, base, safe, gap, placed) {
         return (shrunk, AvoidancePlacementState::Shrunk, false, 0.0);
     }
 
-    // 第 3 级：按序尝试 degraded_variants 降级形态（最多 3 档），命中即早停。
     for (variant_idx, &variant_size) in item
         .degraded_variants
         .iter()
@@ -1934,7 +1750,6 @@ fn solve_movable_item(
         }
     }
 
-    // 第 4 级：按 overflow_policy 执行自动挂起或最小重叠回退。
     match item.overflow_policy {
         OverflowPolicy::Suspend => (
             Rect::new(base.origin.x, base.origin.y, 0.0, 0.0),
@@ -1972,7 +1787,6 @@ fn solve_movable_item(
                 }
             }
             let (fallback_rect, ov, _, _) = best_fallback;
-            // 零几何重叠但违反 min_gap 仍属冲突回退，不得误报为无冲突 Full。
             let has_conflict = ov > 0.01 || has_any_conflict(fallback_rect, gap, placed);
             let state = if has_conflict {
                 AvoidancePlacementState::Overlapped
@@ -1984,34 +1798,22 @@ fn solve_movable_item(
     }
 }
 
-/// 默认边缘磁吸阈值（逻辑像素）。
 pub const DEFAULT_EDGE_SNAP_THRESHOLD: f32 = 8.0;
 
-/// 浮动导轨抽屉中线判向的默认滞回死区半宽（逻辑像素）。
 pub const DEFAULT_DRAWER_SIDE_HYSTERESIS_HALF_WIDTH: f32 = 24.0;
 
-/// 拖动中浮岛在同层避让求解器中获得的临时最高优先级。
 pub const DRAGGING_AVOIDANCE_PRIORITY: i32 = 10_000;
 
-/// 浮岛在视口安全区内的九宫格/边缘吸附锚点。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum EdgeAnchor {
-    /// 左上角锚点。
     #[default]
     TopLeft,
-    /// 顶部水平居中锚点。
     TopCenter,
-    /// 右上角锚点。
     TopRight,
-    /// 左侧垂直居中锚点。
     CenterLeft,
-    /// 右侧垂直居中锚点。
     CenterRight,
-    /// 左下角锚点。
     BottomLeft,
-    /// 底部水平居中锚点。
     BottomCenter,
-    /// 右下角锚点。
     BottomRight,
 }
 
@@ -2031,24 +1833,14 @@ impl From<EdgeAnchor> for RectAnchor {
     }
 }
 
-/// 视口缩放稳定的浮岛边缘锚定偏移坐标。
-///
-/// `offset_x` / `offset_y` 始终以逻辑像素记录相对对应锚点基准位的增量：
-/// - 靠左/靠顶时正值向画布内侧偏移；
-/// - 靠右/靠底时负值向画布内侧偏移，正值向边缘方向；
-/// - 居中时表示相对水平/垂直中心线的微调偏移。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct EdgeAnchoredOffset {
-    /// 吸附锚点方位。
     pub anchor: EdgeAnchor,
-    /// 相对锚点基准位的水平偏移（逻辑像素）。
     pub offset_x: f32,
-    /// 相对锚点基准位的垂直偏移（逻辑像素）。
     pub offset_y: f32,
 }
 
 impl EdgeAnchoredOffset {
-    /// 构造指定锚点与偏移的浮岛坐标。
     #[must_use]
     pub const fn new(anchor: EdgeAnchor, offset_x: f32, offset_y: f32) -> Self {
         Self {
@@ -2058,13 +1850,11 @@ impl EdgeAnchoredOffset {
         }
     }
 
-    /// 构造贴合指定锚点零额外偏移的默认坐标。
     #[must_use]
     pub const fn at(anchor: EdgeAnchor) -> Self {
         Self::new(anchor, 0.0, 0.0)
     }
 
-    /// 将边缘锚定坐标解析为当前视口安全区内的绝对逻辑像素矩形，并钳制防越界。
     #[must_use]
     pub fn resolve_rect(self, viewport: Rect, size: Vec2, safe_margin: f32) -> Rect {
         let margin = fp_sanitize_non_negative(safe_margin);
@@ -2104,7 +1894,6 @@ impl EdgeAnchoredOffset {
         )
     }
 
-    /// 从拖拽结束时的绝对矩形反推出最近边缘锚点与磁吸后的相对偏移。
     #[must_use]
     pub fn from_rect(rect: Rect, viewport: Rect, safe_margin: f32, snap_threshold: f32) -> Self {
         let margin = fp_sanitize_non_negative(safe_margin);
@@ -2134,7 +1923,6 @@ impl EdgeAnchoredOffset {
         let d_vcenter = (y - center_y).abs();
         let d_bottom = (max_y - y).abs();
 
-        // 水平三选一：左 / 中 / 右
         let h_bucket = if d_hcenter <= d_left && d_hcenter <= d_right && d_hcenter <= snap * 2.5 {
             1u8
         } else if d_left <= d_right {
@@ -2143,7 +1931,6 @@ impl EdgeAnchoredOffset {
             2u8
         };
 
-        // 垂直三选一：顶 / 中 / 底（仅当水平贴左或贴右时允许垂直居中锚点）
         let v_bucket = if h_bucket != 1
             && d_vcenter <= d_top
             && d_vcenter <= d_bottom
@@ -2191,38 +1978,24 @@ impl EdgeAnchoredOffset {
     }
 }
 
-/// 一体化导轨抽屉浮岛的抽屉展开方向。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DrawerExpandSide {
-    /// 导轨位于视口左半区时，抽屉向右侧（画布内侧）展开。
     #[default]
     Right,
-    /// 导轨位于视口右半区时，抽屉向左侧（画布内侧）展开。
     Left,
 }
 
-/// 一体化「导轨 + 抽屉」耦合浮岛的求解几何结果。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct FloatingRailDrawerGeometry {
-    /// 抽屉相对导轨的展开方向。
     pub expand_side: DrawerExpandSide,
-    /// 导轨矩形（逻辑像素）。
     pub rail_rect: Rect,
-    /// 展开态抽屉矩形（未展开时宽为 0）。
     pub drawer_rect: Rect,
-    /// 整体耦合外接矩形（供避让求解器按单个整体浮岛参与避让）。
     pub union_rect: Rect,
 }
 
-/// 一体化「导轨 + 抽屉」耦合浮岛布局求解器。
 pub struct FloatingRailDrawerLayout;
 
 impl FloatingRailDrawerLayout {
-    /// 根据导轨期望矩形、抽屉尺寸与视口范围，无滞回自动判向展开并计算耦合外接矩形。
-    ///
-    /// 等价于调用 [`Self::resolve_with_hysteresis`] 并传入 `previous_side = None`、
-    /// `deadzone_half_width = 0.0`；如需在视口中线附近防止拖动或缩放抖动，请改用
-    /// [`Self::resolve_with_hysteresis`]。
     #[must_use]
     pub fn resolve(
         rail_rect: Rect,
@@ -2244,17 +2017,6 @@ impl FloatingRailDrawerLayout {
         )
     }
 
-    /// 根据导轨期望矩形、抽屉尺寸、视口范围与上一帧展开方向，带中线死区滞回地判向展开并计算耦合外接矩形。
-    ///
-    /// 有效死区半宽先经非负有限消毒，再钳制至安全视口可用宽度的 `25%`（`available_width * 0.25`）。
-    /// 当 `previous_side` 为 `Some(prev)` 且有效死区半宽大于 `0.0` 时：
-    /// - `rail_center_x > viewport_center_x + effective_half` 时切换为 [`DrawerExpandSide::Left`]；
-    /// - `rail_center_x < viewport_center_x - effective_half` 时切换为 [`DrawerExpandSide::Right`]；
-    /// - 导轨中心落在闭区间 `[viewport_center_x - effective_half, viewport_center_x + effective_half]`
-    ///   内时保持 `prev` 不变；
-    ///
-    /// 当 `previous_side` 为 `None` 或有效死区半宽为 `0.0` 时，退回无滞回中线判定
-    /// （`rail_center_x <= viewport_center_x` 判 `Right`，`>` 判 `Left`）。
     #[must_use]
     #[expect(
         clippy::too_many_arguments,
@@ -2362,11 +2124,6 @@ impl FloatingRailDrawerLayout {
     }
 }
 
-/// 构造参与分层避让的可拖动浮岛节点。
-///
-/// 当 `is_dragging == true` 时，将其标记为 [`AvoidanceRole::Dragging`]（优先级
-/// [`DRAGGING_AVOIDANCE_PRIORITY`]）：可高优推开同层 `Movable` 兄弟浮岛让位，
-/// 同时自身仍严格受同层 `Fixed` 硬障碍、`ExclusionZone` 与 `safe_area` 约束。
 #[must_use]
 pub const fn build_draggable_avoidance_item(
     id: u64,
@@ -2433,9 +2190,7 @@ mod tests {
         assert!(!fixed.displaced);
         assert!(movable.displaced);
         assert_eq!(movable.placement_state, AvoidancePlacementState::Full);
-        // 可移动浮条应向上滑移至固定障碍物上方并保留 >= 8px 间距。
         assert!(movable.resolved_rect.max().y <= fixed.resolved_rect.origin.y - 8.0 + 0.01);
-        // 原始期望矩形保持不变。
         assert_eq!(movable.desired_rect, Rect::new(460.0, 730.0, 360.0, 52.0));
     }
 
@@ -2456,7 +2211,6 @@ mod tests {
 
     #[test]
     fn narrow_viewport_falls_back_to_minimum_overlap_without_hiding_items() {
-        // 安全区仅 220x120，两个 200x100 刚性面板无法无重叠并存。
         let cfg = AvoidanceLayoutConfig::new(Rect::new(0.0, 0.0, 220.0, 120.0));
         let items = [
             AvoidanceItem::fixed(
@@ -2507,7 +2261,6 @@ mod tests {
 
         assert_eq!(visible_sol.rect_of(2), hidden_keep_sol.rect_of(2));
 
-        // 显式放弃隐藏态占位后，兄弟控件回到期望矩形。
         let hidden_release_sol = LayeredAvoidanceSolver::solve(
             &cfg,
             &[
@@ -2522,7 +2275,6 @@ mod tests {
 
     #[test]
     fn tier2_elastic_shrink_fits_within_remaining_slot_without_overlap() {
-        // 安全区宽 300、高 200；底部固定条占高 70 + 8 gap，上方剩余高度 122。
         let cfg = AvoidanceLayoutConfig::new(Rect::new(0.0, 0.0, 300.0, 200.0));
         let items = [
             AvoidanceItem::fixed(
@@ -2554,7 +2306,6 @@ mod tests {
 
     #[test]
     fn tier3_degraded_variants_selected_in_order_when_shrink_cannot_fit() {
-        // 安全区宽 260、高 160；固定障碍占右侧 160x160，左侧仅剩 92x160 可用空间。
         let cfg = AvoidanceLayoutConfig::new(Rect::new(0.0, 0.0, 260.0, 160.0));
         let items = [
             AvoidanceItem::fixed(
@@ -2572,9 +2323,9 @@ mod tests {
             .with_min_size(Vec2::new(140.0, 100.0))
             .with_shrink_axes(AvoidanceShrinkAxes::Both)
             .with_degraded_variants([
-                Vec2::new(120.0, 100.0), // 第 0 档仍超宽（120 > 92）
-                Vec2::new(84.0, 80.0),   // 第 1 档可无冲突放入左侧槽位
-                Vec2::new(40.0, 40.0),   // 第 2 档不应触发（早停）
+                Vec2::new(120.0, 100.0),
+                Vec2::new(84.0, 80.0),
+                Vec2::new(40.0, 40.0),
             ]),
         ];
 
@@ -2589,7 +2340,6 @@ mod tests {
 
     #[test]
     fn tier4_suspend_policy_marks_auto_suspended_and_releases_placed_space() {
-        // 安全区仅能放下一个固定面板（200x100）与一个迷你按钮（40x40），放不下大面板。
         let cfg = AvoidanceLayoutConfig::new(Rect::new(0.0, 0.0, 260.0, 120.0));
         let items = [
             AvoidanceItem::fixed(
@@ -2598,7 +2348,6 @@ mod tests {
                 100,
                 Rect::new(0.0, 0.0, 200.0, 120.0),
             ),
-            // 中等优先级大面板无法放入，配置 Suspend 后自动挂起且不占 placed。
             AvoidanceItem::movable(
                 2,
                 AvoidanceLayerId::CHROME,
@@ -2606,7 +2355,6 @@ mod tests {
                 Rect::new(0.0, 0.0, 180.0, 100.0),
             )
             .with_overflow_policy(OverflowPolicy::Suspend),
-            // 更低优先级小控件可利用右侧剩余 52x120 空间无冲突落位。
             AvoidanceItem::movable(
                 3,
                 AvoidanceLayerId::CHROME,
@@ -2635,10 +2383,8 @@ mod tests {
 
     #[test]
     fn same_priority_lru_evicts_least_recently_active_node_first() {
-        // 安全区仅够放下一个 160x100 面板，两个同优先级节点按 last_active_seq 决胜。
         let cfg = AvoidanceLayoutConfig::new(Rect::new(0.0, 0.0, 200.0, 120.0));
         let items = [
-            // 输入顺序靠前但 last_active_seq 较旧（LRU）
             AvoidanceItem::movable(
                 10,
                 AvoidanceLayerId::CHROME,
@@ -2647,7 +2393,6 @@ mod tests {
             )
             .with_last_active_seq(1)
             .with_overflow_policy(OverflowPolicy::Suspend),
-            // 输入顺序靠后但最近刚交互（last_active_seq 更大）
             AvoidanceItem::movable(
                 20,
                 AvoidanceLayerId::CHROME,
@@ -2688,7 +2433,6 @@ mod tests {
         assert!(!popup.overlapped);
         assert_eq!(overlap_area(popup.resolved_rect, bottom_dock), 0.0);
         assert!(popup.resolved_rect.max().y <= bottom_dock.origin.y - 8.0 + 0.01);
-        // 排除区本身不会作为节点出现在结果中。
         assert_eq!(sol.items.len(), 1);
     }
 
@@ -2728,11 +2472,9 @@ mod tests {
         );
 
         let mut anim = AvoidanceRectAnimator::default();
-        // 初始帧直接落定完整矩形。
         assert!(!anim.step(&full_sol, 0.016, MotionPolicy::normal(), false));
         assert_eq!(anim.rect_of(2), Some(desired));
 
-        // 障碍物出现后触发位移与高度压缩，中间帧同时插值 origin 与 size。
         let still_animating = anim.step(&shrunk_sol, 0.016, MotionPolicy::normal(), false);
         assert!(still_animating);
         let mid = anim.rect_of(2).expect("animated rect present");
@@ -2740,11 +2482,9 @@ mod tests {
         assert!(mid.height() < desired.height() && mid.height() > target.height());
         assert!(mid.origin.y < desired.origin.y && mid.origin.y > target.origin.y);
 
-        // snap_immediately 瞬切至目标矩形。
         assert!(!anim.step(&shrunk_sol, 0.016, MotionPolicy::normal(), true));
         assert_eq!(anim.rect_of(2), Some(target));
 
-        // reduced_motion 同样瞬切恢复。
         assert!(!anim.step(&full_sol, 0.016, MotionPolicy::reduced(), false));
         assert_eq!(anim.rect_of(2), Some(desired));
     }
@@ -2752,7 +2492,6 @@ mod tests {
     #[test]
     fn swept_drag_constraint_blocks_high_speed_tunneling_and_snaps_flush_at_gap() {
         let safe = Rect::new(0.0, 0.0, 1000.0, 600.0);
-        // 窄硬障碍（宽 40dp），单帧高速跨越 400dp 也不得穿模，且必须紧贴 min_gap 外缘无悬空卡死。
         let narrow_bar = Rect::new(300.0, 100.0, 40.0, 300.0);
         let panel = Rect::new(100.0, 200.0, 80.0, 60.0);
         let gap = 8.0;
@@ -2770,7 +2509,6 @@ mod tests {
         assert!(!res.escaped_initial_overlap);
         assert!(fits_inside_safe_area(res.rect, safe));
         assert!(!conflicts_with_gap(res.rect, narrow_bar, gap));
-        // 应紧贴障碍物左侧外扩 gap 边缘：300 - 80 - 8 = 212。
         assert!((res.rect.origin.x - 212.0).abs() < 0.01);
         assert!((res.rect.origin.y - 200.0).abs() < 0.01);
     }
@@ -2778,14 +2516,12 @@ mod tests {
     #[test]
     fn swept_drag_constraint_slides_smoothly_along_l_shaped_corner() {
         let safe = Rect::new(0.0, 0.0, 1000.0, 700.0);
-        // 由底部横条与右侧竖条构成的 L 型内角障碍。
         let horiz = Rect::new(200.0, 300.0, 240.0, 40.0);
         let vert = Rect::new(400.0, 120.0, 40.0, 180.0);
         let obstacles = [horiz, vert];
         let gap = 8.0;
         let start = Rect::new(180.0, 180.0, 80.0, 60.0);
 
-        // 斜向拖入 L 型内角：先撞横条贴边滑移，再撞竖条停在内角精确贴边位 (312, 232)。
         let corner = solve_drag_constraint(
             start,
             Vec2::new(500.0, 360.0),
@@ -2803,7 +2539,6 @@ mod tests {
         assert!((corner.rect.origin.x - 312.0).abs() < 0.01);
         assert!((corner.rect.origin.y - 232.0).abs() < 0.01);
 
-        // 从内角向上右方拉出：应沿竖条左侧平滑上滑并绕过顶端抵达目标。
         let around = solve_drag_constraint(
             corner.rect,
             Vec2::new(500.0, 40.0),
@@ -2825,7 +2560,6 @@ mod tests {
         let fixed_bar = Rect::new(400.0, 680.0, 480.0, 60.0);
         let start = Rect::new(500.0, 500.0, 200.0, 48.0);
 
-        // 拖拽贴紧固定障碍上边缘。
         let dragged = solve_drag_constraint(
             start,
             Vec2::new(500.0, 720.0),
@@ -2837,7 +2571,6 @@ mod tests {
         assert!(dragged.blocked_y);
         assert_eq!(overlap_area_with_gap(dragged.rect, fixed_bar, gap), 0.0);
 
-        // 松手后交给 LayeredAvoidanceSolver 复算，坐标应零回弹、零跳变。
         let cfg = AvoidanceLayoutConfig::new(safe);
         let sol = LayeredAvoidanceSolver::solve(
             &cfg,
@@ -2864,7 +2597,6 @@ mod tests {
         let size = Vec2::new(80.0, 60.0);
 
         let mut cur_rect = Rect::new(drag_origin.x, drag_origin.y, size.x, size.y);
-        // 指针先深入障碍内部，再原路回拉，最后脱离阻挡区间。
         let pointer_steps = [
             Vec2::new(360.0, 250.0),
             Vec2::new(520.0, 260.0),
@@ -2884,7 +2616,6 @@ mod tests {
             assert_eq!(overlap_area_with_gap(res.rect, obstacle, gap), 0.0);
             cur_rect = res.rect;
         }
-        // 脱离阻挡后应精确回到 drag_origin + (last_ptr - grab_pos) = (140, 230)，零漂移。
         let expected = drag_origin + (Vec2::new(180.0, 260.0) - grab_pos);
         assert!((cur_rect.origin.x - expected.x).abs() < 0.01);
         assert!((cur_rect.origin.y - expected.y).abs() < 0.01);
@@ -2895,7 +2626,6 @@ mod tests {
         let safe = Rect::new(0.0, 0.0, 1000.0, 600.0);
         let obstacle = Rect::new(300.0, 200.0, 200.0, 120.0);
         let gap = 8.0;
-        // 起手时面板已压在障碍物上边缘内侧（距上边缘最近）。
         let overlapping_start = Rect::new(360.0, 190.0, 80.0, 60.0);
 
         let res = solve_drag_constraint(
@@ -2909,7 +2639,6 @@ mod tests {
         assert!(res.escaped_initial_overlap);
         assert!(fits_inside_safe_area(res.rect, safe));
         assert_eq!(overlap_area_with_gap(res.rect, obstacle, gap), 0.0);
-        // 最近脱困位应向上投影至 y = 200 - 60 - 8 = 132，而非绕远到左右或下方。
         assert!((res.rect.origin.x - 360.0).abs() < 0.01);
         assert!((res.rect.origin.y - 132.0).abs() < 0.01);
     }
@@ -2922,7 +2651,6 @@ mod tests {
         let cfg =
             AvoidanceLayoutConfig::new(safe).with_exclusion_zones([ExclusionZone::new(exclusion)]);
 
-        // 拖拽节点企图压入底部 ExclusionZone，同时与同层高优先级 Movable 兄弟冲突。
         let dragged = build_draggable_avoidance_item(
             2,
             AvoidanceLayerId::CHROME,
@@ -2950,13 +2678,11 @@ mod tests {
 
         let s_drag = sol.get(2).expect("dragged solved");
         let s_sib = sol.get(3).expect("sibling solved");
-        // 拖拽节点不得穿透 ExclusionZone，被推回 y <= 520 - 50 - 8 = 462。
         assert!(s_drag.resolved_rect.max().y <= exclusion.origin.y - 8.0 + 0.01);
         assert_eq!(
             overlap_area_with_gap(s_drag.resolved_rect, exclusion, 8.0),
             0.0
         );
-        // 同层 Movable 兄弟即便基础优先级更高，也被拖拽节点推开让位。
         assert!(s_sib.displaced);
         assert_eq!(
             overlap_area_with_gap(s_drag.resolved_rect, s_sib.resolved_rect, 8.0),
@@ -2969,7 +2695,6 @@ mod tests {
         let safe = Rect::new(0.0, 0.0, 1200.0, 600.0);
         let cfg = AvoidanceLayoutConfig::new(safe);
         let mut items = Vec::new();
-        // 连续 6 个水平紧挨的固定障碍，链长超过原 4 步硬上限。
         for idx in 0..6u64 {
             items.push(AvoidanceItem::fixed(
                 idx + 1,
@@ -3003,11 +2728,9 @@ mod tests {
 
     #[test]
     fn dual_obstacle_2d_intersection_finds_diagonal_pocket_without_degrading() {
-        // 宽 340、高 260 安全区内放置左右/上下错开的障碍，仅存在斜向 2D 交点空位，单轴推挤与四角均不可用。
         let safe = Rect::new(0.0, 0.0, 340.0, 260.0);
         let cfg = AvoidanceLayoutConfig::new(safe);
         let items = [
-            // 堵住四角与单轴正交通道的障碍群，仅在 (120, 110) 附近留出 100x70 的斜向净空槽位。
             AvoidanceItem::fixed(
                 1,
                 AvoidanceLayerId::CHROME,
@@ -3032,7 +2755,6 @@ mod tests {
                 100,
                 Rect::new(108.0, 186.0, 116.0, 74.0),
             ),
-            // 期望位落在左上障碍内部，仅通过 (obs1.right + 8, obs2.bottom + 8) = (116, 106) 2D 交点可无冲突落位。
             AvoidanceItem::movable(
                 10,
                 AvoidanceLayerId::CHROME,
@@ -3053,7 +2775,6 @@ mod tests {
 
     #[test]
     fn overlap_fallback_reports_overlapped_when_min_gap_is_violated() {
-        // 安全区宽 204、高 100，两个 100x100 节点几何上可零重叠并排（间距仅 4 < 8），但违反 min_gap。
         let cfg = AvoidanceLayoutConfig::new(Rect::new(0.0, 0.0, 204.0, 100.0));
         let items = [
             AvoidanceItem::fixed(
@@ -3076,7 +2797,6 @@ mod tests {
             overlap_area(moved.resolved_rect, Rect::new(0.0, 0.0, 100.0, 100.0)),
             0.0
         );
-        // 违反 min_gap 不得误报为无冲突 Full。
         assert!(moved.overlapped);
         assert_eq!(moved.placement_state, AvoidancePlacementState::Overlapped);
     }
@@ -3156,7 +2876,6 @@ mod floating_panel_tests {
     fn edge_anchored_offset_snaps_within_threshold_and_survives_resize() {
         let vp1 = Rect::new(0.0, 0.0, 1280.0, 720.0);
         let size = Vec2::new(260.0, 44.0);
-        // 拖至右下角距安全边仅 4dp，应磁吸到 BottomRight (0, 0)
         let dropped = Rect::new(
             1280.0 - 12.0 - 260.0 - 4.0,
             720.0 - 12.0 - 44.0 - 3.0,
@@ -3168,7 +2887,6 @@ mod floating_panel_tests {
         assert_eq!(anchored.offset_x, 0.0);
         assert_eq!(anchored.offset_y, 0.0);
 
-        // 窗口放大到 1920x1080 后，浮岛应仍紧贴右下角安全边距
         let vp2 = Rect::new(0.0, 0.0, 1920.0, 1080.0);
         let resolved = anchored.resolve_rect(vp2, size, 12.0);
         assert!((resolved.origin.x - (1920.0 - 12.0 - 260.0)).abs() < 0.01);
@@ -3208,9 +2926,8 @@ mod floating_panel_tests {
         let vp = Rect::new(0.0, 0.0, 1000.0, 720.0);
         let drawer = Vec2::new(240.0, 400.0);
         let rail_w = 40.0;
-        let half = DEFAULT_DRAWER_SIDE_HYSTERESIS_HALF_WIDTH; // 24.0; viewport_center_x = 500.0
+        let half = DEFAULT_DRAWER_SIDE_HYSTERESIS_HALF_WIDTH;
 
-        // 导轨中心位于右死区闭边界 524.0 时，previous = Right 应保持 Right。
         let rail_at_upper = Rect::new(500.0 + half - rail_w * 0.5, 80.0, rail_w, 300.0);
         let hold_right = FloatingRailDrawerLayout::resolve_with_hysteresis(
             rail_at_upper,
@@ -3224,7 +2941,6 @@ mod floating_panel_tests {
         );
         assert_eq!(hold_right.expand_side, DrawerExpandSide::Right);
 
-        // 导轨中心越过右死区边界（524.5 > 524.0），应切换为 Left。
         let rail_past_upper = Rect::new(500.0 + half + 0.5 - rail_w * 0.5, 80.0, rail_w, 300.0);
         let flip_left = FloatingRailDrawerLayout::resolve_with_hysteresis(
             rail_past_upper,
@@ -3238,7 +2954,6 @@ mod floating_panel_tests {
         );
         assert_eq!(flip_left.expand_side, DrawerExpandSide::Left);
 
-        // 导轨中心位于左死区闭边界 476.0 时，previous = Left 应保持 Left。
         let rail_at_lower = Rect::new(500.0 - half - rail_w * 0.5, 80.0, rail_w, 300.0);
         let hold_left = FloatingRailDrawerLayout::resolve_with_hysteresis(
             rail_at_lower,
@@ -3252,7 +2967,6 @@ mod floating_panel_tests {
         );
         assert_eq!(hold_left.expand_side, DrawerExpandSide::Left);
 
-        // 导轨中心越过左死区边界（475.5 < 476.0），应切换为 Right。
         let rail_past_lower = Rect::new(500.0 - half - 0.5 - rail_w * 0.5, 80.0, rail_w, 300.0);
         let flip_right = FloatingRailDrawerLayout::resolve_with_hysteresis(
             rail_past_lower,
@@ -3269,12 +2983,10 @@ mod floating_panel_tests {
 
     #[test]
     fn rail_drawer_hysteresis_clamps_deadzone_to_quarter_available_width() {
-        // 视口宽 440、safe_margin = 20 -> available_width = 400 -> 最大死区半宽 = 100，中线 = 220。
         let vp = Rect::new(0.0, 0.0, 440.0, 600.0);
         let drawer = Vec2::new(160.0, 300.0);
         let rail_w = 40.0;
 
-        // 传入超大死区 500.0，在 center = 320.0（恰在 220 + 100 闭边界）处仍保持 Right。
         let at_clamped_bound = Rect::new(320.0 - rail_w * 0.5, 60.0, rail_w, 240.0);
         let held = FloatingRailDrawerLayout::resolve_with_hysteresis(
             at_clamped_bound,
@@ -3288,7 +3000,6 @@ mod floating_panel_tests {
         );
         assert_eq!(held.expand_side, DrawerExpandSide::Right);
 
-        // 导轨中心到 321.0（超过 220 + 100）后应立即翻转为 Left，证明上限被钳制在 25%。
         let beyond_clamped_bound = Rect::new(321.0 - rail_w * 0.5, 60.0, rail_w, 240.0);
         let flipped = FloatingRailDrawerLayout::resolve_with_hysteresis(
             beyond_clamped_bound,
@@ -3307,7 +3018,6 @@ mod floating_panel_tests {
     fn rail_drawer_hysteresis_sanitizes_invalid_deadzone_and_matches_resolve_when_none() {
         let vp = Rect::new(0.0, 0.0, 1000.0, 720.0);
         let drawer = Vec2::new(240.0, 400.0);
-        // 导轨中心在 505.0（仅超出中线 5px），无滞回时应直接判 Left。
         let rail_right_of_mid = Rect::new(485.0, 80.0, 40.0, 300.0);
         let baseline =
             FloatingRailDrawerLayout::resolve(rail_right_of_mid, true, drawer, vp, 12.0, 8.0);
@@ -3330,7 +3040,6 @@ mod floating_panel_tests {
             );
         }
 
-        // previous_side = None 时，即使 deadzone 有效也应退回无滞回中线判定并与 resolve 完全一致。
         let none_prev = FloatingRailDrawerLayout::resolve_with_hysteresis(
             rail_right_of_mid,
             true,
@@ -3350,7 +3059,6 @@ mod floating_panel_tests {
         let cfg = AvoidanceLayoutConfig::from_viewport(vp.size.x, vp.size.y, 12.0, 12.0, 8.0);
 
         let sibling_rect = Rect::new(12.0, 660.0, 220.0, 44.0);
-        // 低基础优先级浮岛正在被拖动并压到原本高优先级兄弟上
         let dragged = build_draggable_avoidance_item(
             2,
             AvoidanceLayerId::CHROME,
@@ -3426,7 +3134,6 @@ mod floating_panel_tests {
             );
         }
 
-        // 端到端扫掠回归：贴近 0.0 零点边界的障碍物不会触发 ULP 退化死循环且无冲突。
         let safe = Rect::new(-20.0, 0.0, 400.0, 200.0);
         let obs = Rect::new(30.755_117, 20.0, 40.0, 40.0);
         let prev = Rect::new(-10.0, 20.0, 14.754_909, 40.0);

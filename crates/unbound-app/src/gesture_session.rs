@@ -1,8 +1,3 @@
-//! 有状态手势会话状态机：统一驱动 L2/L3 与控制面的分阶段连续交互。
-//!
-//! 所有手势动作均穿透 [`AppRuntime`] 真实的 `pointer_move` / `pointer_down` /
-//! `pointer_up` / `key` / `wheel` / `tick` / `frame` 命中路由，严禁绕过命中伪造内部事件。
-
 use core::fmt;
 
 use unbound_input::PointerButton;
@@ -17,18 +12,13 @@ use crate::gesture::{
 };
 use crate::{AppKey, AppRuntime, Application, DirtyFlags, Modifiers};
 
-/// 手势会话生命周期阶段。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum GesturePhase {
-    /// 手势正在进行中（指针保持按下或捕获状态）。
     Active,
-    /// 手势已正常释放提交。
     Committed,
-    /// 手势已取消或被自动回滚。
     Cancelled(GestureCancelReason),
 }
 
-/// 单个活跃或刚结束的有状态手势会话。
 #[derive(Clone, Debug, PartialEq)]
 pub struct GestureSession {
     session_id: String,
@@ -42,115 +32,74 @@ pub struct GestureSession {
 }
 
 impl GestureSession {
-    /// 当前会话的唯一标识。
     #[must_use]
     pub fn session_id(&self) -> &str {
         &self.session_id
     }
 
-    /// 会话绑定的窗口 ID。
     #[must_use]
     pub const fn window_id(&self) -> u64 {
         self.window_id
     }
 
-    /// 会话按下的鼠标按键。
     #[must_use]
     pub const fn button(&self) -> PointerButton {
         self.button
     }
 
-    /// 会话当前指针逻辑坐标。
     #[must_use]
     pub const fn pointer(&self) -> Vec2 {
         self.pointer
     }
 
-    /// 会话当前修饰键状态。
     #[must_use]
     pub const fn modifiers(&self) -> Modifiers {
         self.modifiers
     }
 
-    /// 会话绑定的租约状态。
     #[must_use]
     pub const fn lease(&self) -> &GestureLeaseState {
         &self.lease
     }
 
-    /// 会话当前生命周期阶段。
     #[must_use]
     pub const fn phase(&self) -> GesturePhase {
         self.phase
     }
 
-    /// 已执行的有效步进次数。
     #[must_use]
     pub const fn step_count(&self) -> usize {
         self.step_count
     }
 }
 
-/// 手势被自动回滚或抢占取消的终止记录。
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GestureTermination {
-    /// 被终止的会话 ID。
     pub session_id: String,
-    /// 终止原因。
     pub reason: GestureCancelReason,
-    /// 终止发生时的时钟毫秒数。
     pub terminated_at_ms: u64,
 }
 
-/// 单步手势执行回执。
 #[derive(Clone, Debug, PartialEq)]
 pub struct GestureStepOutcome {
-    /// 本步关联的会话 ID（若无活跃会话则为 `None`）。
     pub session_id: Option<String>,
-    /// 本步动作名称。
     pub action: &'static str,
-    /// 本步结束时的指针位置。
     pub pointer: Vec2,
-    /// 本步合并后的运行时脏标志。
     pub dirty: DirtyFlags,
-    /// 本步消耗的虚拟/逻辑毫秒数。
     pub advanced_ms: u64,
-    /// 本步推进的帧数。
     pub frames_stepped: usize,
-    /// 若本步开启新会话前自动回滚了旧孤儿会话，记录其终止信息。
     pub preempted_orphan: Option<GestureTermination>,
-    /// 本步结束时的只读拖拽诊断快照。
     pub snapshot: DragDiagnosticsSnapshot,
 }
 
-/// 有状态手势会话执行错误。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GestureSessionError {
-    /// 当前不存在活跃的手势会话。
     NoActiveSession,
-    /// 语义树中未找到目标节点。
-    NodeMissing {
-        /// 目标节点 ID。
-        node: u64,
-    },
-    /// 目标节点尚未产生有效布局矩形。
-    NodeEmptyBounds {
-        /// 目标节点 ID。
-        node: u64,
-    },
-    /// 无法识别的按键名称。
-    InvalidKey {
-        /// 原始按键字符串。
-        key: String,
-    },
-    /// 会话租约已超时并已触发自动安全回滚。
-    LeaseExpired {
-        /// 已过期的会话 ID。
-        session_id: String,
-        /// 超出租约阈值的毫秒数。
-        overdue_ms: u64,
-    },
+    NodeMissing { node: u64 },
+    NodeEmptyBounds { node: u64 },
+    InvalidKey { key: String },
+    LeaseExpired { session_id: String, overdue_ms: u64 },
 }
 
 impl fmt::Display for GestureSessionError {
@@ -177,10 +126,6 @@ impl fmt::Display for GestureSessionError {
 
 impl std::error::Error for GestureSessionError {}
 
-/// 有状态手势会话管理器。
-///
-/// 负责维护唯一 `session_id` 分配、租约超时自动回滚、重入孤儿会话清理、
-/// 真机物理输入/`Esc` 抢占取消以及只读拖拽诊断快照采集。
 #[derive(Clone, Debug)]
 pub struct GestureSessionManager {
     next_session_seq: u64,
@@ -197,7 +142,6 @@ impl Default for GestureSessionManager {
 }
 
 impl GestureSessionManager {
-    /// 创建默认手势会话管理器（租约默认 30 秒，主窗口 ID 默认为 `1`）。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -209,50 +153,42 @@ impl GestureSessionManager {
         }
     }
 
-    /// 配置手势租约超时时长（毫秒）。
     #[must_use]
     pub const fn with_lease_timeout_ms(mut self, timeout_ms: u64) -> Self {
         self.lease_timeout_ms = timeout_ms;
         self
     }
 
-    /// 配置默认窗口 ID（用于诊断快照中的窗口摘要与命中标识）。
     #[must_use]
     pub const fn with_window_id(mut self, window_id: u64) -> Self {
         self.default_window_id = window_id;
         self
     }
 
-    /// 返回当前配置的租约超时毫秒数。
     #[must_use]
     pub const fn lease_timeout_ms(&self) -> u64 {
         self.lease_timeout_ms
     }
 
-    /// 动态调整后续新建会话的租约超时毫秒数。
     pub fn set_lease_timeout_ms(&mut self, timeout_ms: u64) {
         self.lease_timeout_ms = timeout_ms;
     }
 
-    /// 只读访问当前活跃的手势会话。
     #[must_use]
     pub const fn active_session(&self) -> Option<&GestureSession> {
         self.active.as_ref()
     }
 
-    /// 当前是否存在活跃的手势会话。
     #[must_use]
     pub const fn is_active(&self) -> bool {
         self.active.is_some()
     }
 
-    /// 返回最近一次取消/超时/抢占终止记录。
     #[must_use]
     pub const fn last_termination(&self) -> Option<&GestureTermination> {
         self.last_termination.as_ref()
     }
 
-    /// 将 [`SemanticAnchorTarget`] 解析为当前窗口逻辑坐标系下的精确落点。
     pub fn resolve_target<A: Application>(
         &self,
         target: &SemanticAnchorTarget,
@@ -283,7 +219,6 @@ impl GestureSessionManager {
         }
     }
 
-    /// 检查当前活跃会话的租约是否已超时；若已超时则立即自动回滚并返回终止记录。
     pub fn poll_lease<A: Application>(
         &mut self,
         runtime: &mut AppRuntime<A>,
@@ -301,7 +236,6 @@ impl GestureSessionManager {
         }
     }
 
-    /// 真机物理鼠标按下抢占钩子：若存在活跃控制面手势会话，立即安全回滚并归还控制权。
     pub fn on_physical_pointer_down<A: Application>(
         &mut self,
         runtime: &mut AppRuntime<A>,
@@ -318,7 +252,6 @@ impl GestureSessionManager {
         }
     }
 
-    /// 真机物理按键抢占钩子：检测到 `Esc` 按下时立即抢占取消活跃手势会话。
     pub fn on_physical_key_down<A: Application>(
         &mut self,
         key: AppKey,
@@ -336,7 +269,6 @@ impl GestureSessionManager {
         }
     }
 
-    /// 执行一条分阶段手势动作。
     pub fn execute<A: Application>(
         &mut self,
         action: StagedGestureAction,
@@ -374,10 +306,6 @@ impl GestureSessionManager {
         }
     }
 
-    /// 开启新的有状态手势会话。
-    ///
-    /// 若此前已有未关闭的孤儿会话，会先对其执行安全回滚（派发 `Esc` 与 `pointer_up`），
-    /// 再分配全新 `session_id` 并沿真实命中路由按下指针。
     pub fn begin<A: Application>(
         &mut self,
         target: &SemanticAnchorTarget,
@@ -431,7 +359,6 @@ impl GestureSessionManager {
         })
     }
 
-    /// 在活跃会话中按分段步数平滑移动指针至目标。
     pub fn move_to<A: Application>(
         &mut self,
         target: &SemanticAnchorTarget,
@@ -482,7 +409,6 @@ impl GestureSessionManager {
         })
     }
 
-    /// 在当前落点保持悬停并按确定性时钟推进 `ms` 毫秒（绝不调用 `sleep`）。
     pub fn hover<A: Application>(
         &mut self,
         ms: u64,
@@ -518,7 +444,6 @@ impl GestureSessionManager {
         })
     }
 
-    /// 切换手势期间的修饰键状态，并透传给 [`AppRuntime::set_modifiers`]。
     pub fn set_modifiers<A: Application>(
         &mut self,
         modifiers: Modifiers,
@@ -531,7 +456,6 @@ impl GestureSessionManager {
             .active
             .as_ref()
             .map_or(runtime.context().pointer, |session| session.pointer);
-        // 重新在当前坐标触发一次指针移动，让依赖修饰键的拖拽预览立即响应。
         let mut dirty = runtime.pointer_move(pointer);
         let dt = clock.sample_delta_secs();
         dirty = dirty.merge(runtime.tick(dt));
@@ -560,7 +484,6 @@ impl GestureSessionManager {
         })
     }
 
-    /// 在手势活跃期间向 [`AppRuntime::key`] 派发按键事件。
     pub fn key<A: Application>(
         &mut self,
         key_name: &str,
@@ -606,7 +529,6 @@ impl GestureSessionManager {
         })
     }
 
-    /// 在当前指针位置向 [`AppRuntime::wheel`] 派发滚轮增量。
     pub fn wheel<A: Application>(
         &mut self,
         dx: f32,
@@ -646,9 +568,6 @@ impl GestureSessionManager {
         })
     }
 
-    /// 采样当前手势与拖拽诊断状态。
-    ///
-    /// 严格只读：绝不结束活跃手势，也不执行任何可能抹掉瞬态预览的 `settle` 或额外帧推进。
     #[must_use]
     pub fn status<A: Application>(&self, runtime: &AppRuntime<A>) -> GestureStepOutcome {
         let snapshot = self.drag_snapshot(runtime);
@@ -668,7 +587,6 @@ impl GestureSessionManager {
         }
     }
 
-    /// 在当前指针位置释放按键并提交手势，结束会话。
     pub fn commit<A: Application>(
         &mut self,
         runtime: &mut AppRuntime<A>,
@@ -698,7 +616,6 @@ impl GestureSessionManager {
         })
     }
 
-    /// 显式取消当前活跃手势并执行安全回滚。
     pub fn cancel<A: Application>(
         &mut self,
         runtime: &mut AppRuntime<A>,
@@ -726,9 +643,6 @@ impl GestureSessionManager {
         })
     }
 
-    /// 采集当前单窗运行时的只读 [`DragDiagnosticsSnapshot`]。
-    ///
-    /// 该方法不修改运行时状态、不结束活跃会话、也不触发 `settle`。
     #[must_use]
     pub fn drag_snapshot<A: Application>(
         &self,
@@ -796,14 +710,12 @@ impl GestureSessionManager {
         }
     }
 
-    /// 分配进程内单调递增的唯一手势会话 ID。
     fn allocate_session_id(&mut self) -> String {
         let id = self.next_session_seq;
         self.next_session_seq = self.next_session_seq.wrapping_add(1).max(1);
         format!("gesture-{id}")
     }
 
-    /// 校验存在活跃会话且租约尚未超时；若已超时则立即自动回滚并返回 `LeaseExpired` 错误。
     fn ensure_active_and_valid_lease<A: Application>(
         &mut self,
         runtime: &mut AppRuntime<A>,
@@ -827,7 +739,6 @@ impl GestureSessionManager {
         }
     }
 
-    /// 安全回滚当前活跃会话：向运行时派发 `Esc`、在当前坐标释放指针并重置修饰键。
     fn rollback_active_session<A: Application>(
         &mut self,
         runtime: &mut AppRuntime<A>,

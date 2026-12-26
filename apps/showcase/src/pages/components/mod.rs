@@ -1,14 +1,4 @@
-//! 组件展厅：目录中的每个组件均由其真实发射器（emitter）绘制，并在侧边栏中一一列出。
-//! lang-allow: bilingual widget catalog labels; Chinese is the zh-CN half
-//!
-//! 每张卡片驱动 [`unbound_widgets::catalog::emit_widget`]——与支撑 Stable Shape 探针的
-//! 穷举式、无通配符匹配相同——因此表面、命中区域与语义节点全部来自真实的
-//! `unbound-widgets` 发射器，绝非手绘替身。帧会将组件记录在 `Canvas::emitted_widgets` 中，
-//! Showcase 覆盖率门禁读取该记录以证明目录已 100% 承载。
-//!
-//! [`showcase_entry_for_widget`]、[`SIDEBAR_COMPONENT_IDS`]、[`component_nav_label`] 与
-//! [`COMPONENT_EXAMPLES`] 由同一份 ID 列表生成，因此无法在不加入侧边栏与展厅入口函数的前提下
-//! 向 `WidgetCatalogId` 新增变体。下方的 `const` 断言在编译期将三者严格绑定到 `WidgetCatalogId::ALL`。
+// lang-allow: bilingual widget catalog labels; Chinese is the zh-CN half
 
 use crate::demo_i18n::DemoLocaleExt as _;
 use unbound_math::Rect;
@@ -87,7 +77,6 @@ const KNOBS_CALENDAR: &[KnobSpec] = &[
     KnobSpec::toggle("Blackout Dates", false),
 ];
 
-/// 为任意组件目录变体获取非空的属性旋钮。
 #[must_use]
 pub const fn knobs_for_id(id: WidgetCatalogId) -> &'static [KnobSpec] {
     if let Some(k) = basic_input::knobs_for(id) {
@@ -365,7 +354,6 @@ pub const fn knobs_for_id(id: WidgetCatalogId) -> &'static [KnobSpec] {
     }
 }
 
-/// 任意组件的惯用声明式 Unbound UI 代码。
 #[must_use]
 pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
     if let Some(c) = basic_input::code_for(id) {
@@ -1003,17 +991,12 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
     }
 }
 
-/// 由同一份 ID 列表生成展厅示例、侧边栏组件列表与穷举覆盖率门禁。
-/// 新增目录变体时必须在此补充条目（否则下方 `const` 断言会失败），
-/// 并在 `emit_widget` 中新增分支（`E0004`）。
 macro_rules! define_showcase_components {
     ($( $id:ident => $title:literal, $desc:literal, $height:literal ),+ $(,)?) => {
-        /// 侧边栏组件导航项顺序（与 `COMPONENT_EXAMPLES` 卡片一一对应）。
         pub const SIDEBAR_COMPONENT_IDS: [WidgetCatalogId; WidgetCatalogId::COUNT] = [
             $( WidgetCatalogId::$id, )+
         ];
 
-        /// 按目录顺序为每个目录组件生成一张卡片。
         pub const COMPONENT_EXAMPLES: &[ExampleDef] = &[
             $(
                 ExampleDef::new(
@@ -1032,10 +1015,6 @@ macro_rules! define_showcase_components {
             )+
         ];
 
-        /// 将每个目录组件映射到承载它的页面和演示。
-        ///
-        /// 穷举匹配：禁止 `_ =>` 通配符分支。新增的 `WidgetCatalogId` 变体
-        /// 在命名之前将无法通过此处编译，与 `unbound-widgets` 中的探针门禁一致。
         #[deny(unreachable_patterns)]
         pub const fn showcase_entry_for_widget(id: WidgetCatalogId) -> (super::PageId, DemoKind) {
             match id {
@@ -1048,7 +1027,6 @@ macro_rules! define_showcase_components {
             }
         }
 
-        /// 获取每个目录组件在侧边栏中显示的导航名称（穷举匹配，禁止遗漏）。
         #[must_use]
         #[deny(unreachable_patterns)]
         pub const fn component_nav_label(id: WidgetCatalogId) -> &'static str {
@@ -1059,7 +1037,6 @@ macro_rules! define_showcase_components {
             }
         }
 
-        /// 获取每个目录组件的英文简介（穷举匹配，禁止遗漏）。
         #[must_use]
         #[deny(unreachable_patterns)]
         pub const fn component_description(id: WidgetCatalogId) -> &'static str {
@@ -1308,7 +1285,6 @@ define_showcase_components! {
     PanelStack => "PanelStack", "Fluent 2 vertical collapsible and reorderable panel stack with Intrinsic/Flex sizing, Alt+Click solo/invert, and context menu.", 380.0,
 }
 
-/// 按激活语言返回目录组件的侧边栏与卡片标题。
 #[must_use]
 #[deny(unreachable_patterns)]
 pub const fn component_nav_label_localized(
@@ -1555,7 +1531,6 @@ pub const fn component_nav_label_localized(
     }
 }
 
-/// 按激活语言返回目录组件的卡片简介（穷举覆盖全部目录组件）。
 #[must_use]
 #[deny(unreachable_patterns)]
 pub const fn component_description_localized(
@@ -1830,7 +1805,6 @@ pub const fn component_description_localized(
     }
 }
 
-/// 每个目录组件的中英文搜索关键词（支持全拼、小鹤/多方案双拼与首字母检索）。
 #[must_use]
 #[deny(unreachable_patterns)]
 pub const fn component_search_keywords(id: WidgetCatalogId) -> &'static str {
@@ -2097,7 +2071,6 @@ pub const fn component_search_keywords(id: WidgetCatalogId) -> &'static str {
     }
 }
 
-/// 返回组件在 `COMPONENT_EXAMPLES` 中的卡片索引。
 #[must_use]
 pub const fn component_card_index(id: WidgetCatalogId) -> usize {
     let mut j = 0;
@@ -2110,24 +2083,19 @@ pub const fn component_card_index(id: WidgetCatalogId) -> usize {
     0
 }
 
-/// 计算滚动到 `PageId::Components` 上指定组件卡片顶部的精确垂直滚动偏移（逻辑像素）。
 #[must_use]
 pub fn component_scroll_offset(id: WidgetCatalogId) -> f32 {
     let target_idx = component_card_index(id);
     if target_idx == 0 {
         return 0.0;
     }
-    // 页头区高度：PAGE_PAD_TOP (26) + header (140) + PAGE_HEAD_GAP (6) = 172.0
     let mut offset = 172.0_f32;
     for example in COMPONENT_EXAMPLES.iter().take(target_idx) {
-        // 单张卡片高度：CARD_PAD_TOP(12) + CARD_HEAD(64) + stage_height + CODE_GAP(6) + CODE_BAR(30) + CARD_PAD_BOTTOM(10) = 122 + stage_height
-        // 加卡片间距 CARD_GAP(18) = 140 + stage_height
         offset += 140.0 + example.stage_height;
     }
     offset
 }
 
-/// `examples` 是否为 `id` 挂载了卡片（可 const 比较）。
 const fn hosts(examples: &[ExampleDef], id: WidgetCatalogId) -> bool {
     let mut j = 0;
     while j < examples.len() {
@@ -2141,8 +2109,6 @@ const fn hosts(examples: &[ExampleDef], id: WidgetCatalogId) -> bool {
     false
 }
 
-/// 编译期覆盖率门禁：每个目录组件都必须映射到目标页面实际挂载的演示、
-/// 出现在侧边栏列表 `SIDEBAR_COMPONENT_IDS` 中，且拥有非空的交互旋钮与导航标签。
 const _: () = {
     assert!(
         SIDEBAR_COMPONENT_IDS.len() == WidgetCatalogId::COUNT,
@@ -2174,7 +2140,6 @@ const _: () = {
     }
 };
 
-/// 使用真实发射器渲染单个组件卡片。
 pub fn component(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     if basic_input::render(ctx, id) {
         return;
@@ -2350,7 +2315,6 @@ pub fn component(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
         toggled: checked,
         click_count: clicks,
     };
-    // 记录真实舞台矩形，供点击归约与连续值映射共享同一份几何真源。
     ctx.state.sandbox.set_stage_rect(id, stage);
 
     if id == WidgetCatalogId::CalendarView || id == WidgetCatalogId::DateRangePicker {
@@ -2376,8 +2340,6 @@ pub fn component(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
         return;
     }
 
-    // 针对多子项与连续值控件直连真实发射器并按子热区传递精确 hover / pressed 状态，
-    // 彻底消除演示舞台 hover 与点击脱节。
     match id {
         WidgetCatalogId::Pivot => {
             let labels = ["Overview", "Activity", "Settings"];
@@ -2476,7 +2438,6 @@ pub fn component(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
             )
             .with_addable(true);
             let tabs_state = unbound_widgets::tabs::TabsState::new(active);
-            // 预先解析每个标签、关闭按钮与新建按钮的真实交互态，避免与可变借用 `text_ctx` 冲突。
             let tab_states: Vec<_> = (0..desc.count())
                 .map(|idx| {
                     ctx.canvas.control_state(
@@ -2505,7 +2466,6 @@ pub fn component(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
                 |idx| close_states[idx],
                 add_state,
             );
-            // 将内部子节点键映射为稳定的 `Target::Demo` 部件号，供 hover 与点击路由。
             let add_raw = unbound_widgets::tabs::tab_add_node(node);
             let add_part = ctx.part(200);
             for hit in &mut out.sub_hits {
@@ -2818,7 +2778,6 @@ pub fn component(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
             let desc = unbound_widgets::address_bar::AddressBarDesc::new(ab_r, segments);
             let mut ab_state = unbound_widgets::address_bar::AddressBarState::new();
             ab_state.editing = checked;
-            // 严格复用组件真实 `compute_layout`，避免硬编码坐标压住刷新键与溢出符号。
             let layout = unbound_widgets::address_bar::compute_layout(&desc);
             let mut glyphs = Vec::new();
             if ab_state.editing {
@@ -2851,7 +2810,6 @@ pub fn component(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
             return;
         }
         WidgetCatalogId::Slider => {
-            // 注册连续滑块拖拽区域，支持按住拖拽直达指针对应的滑块值。
             let ctrl_rect = Rect::new(
                 stage.origin.x,
                 stage.origin.y,
@@ -2868,10 +2826,6 @@ pub fn component(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     });
     ctx.canvas.widget_output(id, node, &output);
 }
-
-// ============================================================================
-// 分类索引页（Category Hub）与直观控件卡片（ADR 0036）
-// ============================================================================
 
 const HUB_FILTER_H: f32 = 34.0;
 const HUB_CAT_STRIP_H: f32 = 34.0;
@@ -2890,16 +2844,12 @@ fn hub_columns(width: f32) -> usize {
     }
 }
 
-/// 分类索引页卡片条目：已实现目录控件或规划中生态占位条目。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum HubEntry {
-    /// 已实现并拥有真实发射器的控件。
     Implemented(WidgetCatalogId),
-    /// 登记于 `ControlRoadmap` 的未实现规划条目（索引）。
     Planned(usize),
 }
 
-/// 按当前分类、来源层级、具体出处与规划开关过滤展台条目。
 #[must_use]
 pub fn filtered_hub_entries(state: &crate::state::GalleryState) -> Vec<HubEntry> {
     let mut entries: Vec<HubEntry> = filtered_hub_controls(state)
@@ -2934,7 +2884,6 @@ pub fn filtered_hub_entries(state: &crate::state::GalleryState) -> Vec<HubEntry>
     entries
 }
 
-/// 按当前分类、来源层级与具体出处项目过滤控件列表。
 #[must_use]
 pub fn filtered_hub_controls(state: &crate::state::GalleryState) -> Vec<WidgetCatalogId> {
     WidgetCatalogId::ALL
@@ -2966,7 +2915,6 @@ pub fn filtered_hub_controls(state: &crate::state::GalleryState) -> Vec<WidgetCa
         .collect()
 }
 
-/// 估算具体出处项目（`ControlOrigin`）筛选条在指定宽度下占用的行数。
 fn origin_strip_rows(width: f32, state: &crate::state::GalleryState) -> usize {
     let avail = width.max(240.0);
     let mut rows = 1usize;
@@ -3008,7 +2956,6 @@ fn origin_strip_rows(width: f32, state: &crate::state::GalleryState) -> usize {
     rows
 }
 
-/// 返回分类索引页在指定宽度下的总高度。
 #[must_use]
 pub fn hub_height(width: f32, state: &crate::state::GalleryState) -> f32 {
     if state.active_roadmap.is_some() {
@@ -3034,7 +2981,6 @@ pub fn hub_height(width: f32, state: &crate::state::GalleryState) -> f32 {
         + 16.0
 }
 
-/// 绘制单张直观控件卡片（首页快捷区与分类索引页统一复用）。
 pub fn draw_control_tile(
     canvas: &mut crate::canvas::Canvas<'_>,
     state: &crate::state::GalleryState,
@@ -3042,7 +2988,6 @@ pub fn draw_control_tile(
     id: WidgetCatalogId,
 ) {
     let palette = *canvas.palette;
-    // 使用内容区专属导航目标 `ContentNavComponent`，彻底隔离侧边栏 `NavComponent` 的 NodeId。
     let nav_node = crate::target::id(crate::target::Target::ContentNavComponent(id as u8));
     let visual = canvas.visual(nav_node, false);
     let bg = if visual.is_pressed() || visual.is_hovered() {
@@ -3056,10 +3001,8 @@ pub fn draw_control_tile(
         palette.card_border
     };
     canvas.rect(rect, 8.0, bg, border, 1.0, 0.0);
-    // 对卡片内部内容施加矩形裁剪，杜绝任何长文本越出卡片边界。
     canvas.begin_clip(rect);
 
-    // 左侧 T0 中性图标底座
     let cat = id.category();
     let icon_fg = palette.text;
     let icon_bg = unbound_theme::Token::SURFACE_SUNKEN.raw();
@@ -3078,7 +3021,6 @@ pub fn draw_control_tile(
         icon_bg,
     );
 
-    // 右上角收藏按钮：固定 24x24 点击热区，经统一图标指令渲染矢量星标
     let star_rect = Rect::new(rect.max().x - 32.0, rect.origin.y + 8.0, 24.0, 24.0);
     let starred = state.is_favorite(id);
     let star_node = crate::target::id(crate::target::Target::FavoriteToggle(id as u8));
@@ -3088,7 +3030,6 @@ pub fn draw_control_tile(
     } else {
         0
     };
-    // 始终发射背景图元（静止态传透明 0），保持悬停前后图元数恒定以走增量 patch 路径。
     canvas.rect(star_rect, 4.0, star_bg, 0, 0.0, 0.0);
     let star_fg = if starred || star_visual.is_hovered() {
         palette.warning
@@ -3113,7 +3054,6 @@ pub fn draw_control_tile(
         star_bg,
     );
 
-    // 静态出处元数据退回 L0 纯次级文本，紧贴星标左侧保留 8px 间距
     let origin_text = super::control_origin_badge(id.origin());
     let origin_w = (canvas.labels.measure(origin_text, 12.0).x + 4.0).min(rect.size.x * 0.42);
     let origin_x = star_rect.origin.x - 8.0 - origin_w;
@@ -3126,7 +3066,6 @@ pub fn draw_control_tile(
         AlignY::Center,
     );
 
-    // 控件规范名：严格钳制在出处文本左缘留白 8px 之内并执行省略号截断，杜绝任何重叠
     let label = component_nav_label_localized(id, state.locale);
     let title_x = icon_box.max().x + 10.0;
     let title_w = (origin_x - title_x - 8.0).max(24.0);
@@ -3138,7 +3077,6 @@ pub fn draw_control_tile(
         AlignX::Start,
         AlignY::Center,
     );
-    // 简介最多 2 行，严格限制在卡片内边距范围内
     let desc = super::category_localized_summary(cat, state.locale);
     let desc_w = (rect.max().x - title_x - 12.0).max(40.0);
     canvas.text_wrapped_clamped(
@@ -3150,7 +3088,6 @@ pub fn draw_control_tile(
     );
     canvas.end_clip();
 
-    // 主卡片命中区排除右上角 24x24 收藏星标，避免重叠误触
     let card_hit = Rect::new(
         rect.origin.x,
         rect.origin.y,
@@ -3181,7 +3118,6 @@ pub fn draw_control_tile(
     );
 }
 
-/// 沿矩形四边绘制虚线边框，用于区分未实现规划占位卡片与舞台。
 fn draw_dashed_border(canvas: &mut crate::canvas::Canvas<'_>, rect: Rect, color: u16) {
     let dash = 6.0_f32;
     let gap = 4.0_f32;
@@ -3221,7 +3157,6 @@ fn draw_dashed_border(canvas: &mut crate::canvas::Canvas<'_>, rect: Rect, color:
     }
 }
 
-/// 绘制单张未实现规划占位卡片（虚线边框 + 右上角克制管道元信息文本）。
 pub fn draw_planned_tile(
     canvas: &mut crate::canvas::Canvas<'_>,
     state: &crate::state::GalleryState,
@@ -3267,7 +3202,6 @@ pub fn draw_planned_tile(
         icon_bg,
     );
 
-    // 右上角克制纯文本元信息（去除双彩色胶囊，改以管道次级文本展示状态与来历）
     let status_label = if zh {
         "未实现" // lang-ok: zh-CN localized planned label
     } else {
@@ -3316,7 +3250,6 @@ pub fn draw_planned_tile(
     );
 }
 
-/// 绘制未实现规划控件的详情占位页（展示目标定位、参考出处、分类与梯队，不伪造交互控件）。
 fn draw_planned_detail(
     canvas: &mut crate::canvas::Canvas<'_>,
     state: &crate::state::GalleryState,
@@ -3399,7 +3332,6 @@ fn draw_planned_detail(
     }
 }
 
-/// 绘制分类索引页 / 全部控件总览页（脱离 `ExampleCard` 外框）。
 pub fn draw_category_hub(
     canvas: &mut crate::canvas::Canvas<'_>,
     state: &crate::state::GalleryState,
@@ -3415,7 +3347,6 @@ pub fn draw_category_hub(
     let zh = state.locale.is_zh();
     let mut y = body.origin.y;
 
-    // 1. 来源层级筛选条：All / WinUI 3 / Community / Unbound
     let scoped: Vec<WidgetCatalogId> = WidgetCatalogId::ALL
         .iter()
         .copied()
@@ -3496,7 +3427,6 @@ pub fn draw_category_hub(
             format!("Unbound ({})", fmt_count(n_ex, p_ex)),
         ),
     ];
-    // 第 1 排：Fluent 2 Segmented 轨道（r=4.0 + 选中柔底 + 2px 底部指示条）
     let filter_widths: Vec<f32> = filters
         .iter()
         .map(|(_, _, label)| canvas.labels.measure(label, 12.0).x + 20.0)
@@ -3562,7 +3492,6 @@ pub fn draw_category_hub(
     }
     fx = track_rect.max().x;
 
-    // 1.2 仅看已实现 / 含规划中 中性 r=4.0 柔底切换开关与生态进度统计
     let toggle_label = if zh {
         if state.include_planned_controls {
             format!("含规划中 (+{})", unbound_widgets::ControlRoadmap::COUNT) // lang-ok: zh-CN localized toggle
@@ -3661,7 +3590,6 @@ pub fn draw_category_hub(
     }
     y += HUB_FILTER_H + HUB_GAP;
 
-    // 1.5 第 2 排：具体出处项目（ControlOrigin）紧凑 r=4.0 中性细边筛选条（选中态柔底 + 2px 底条，自动换行）
     let mut ox = body.origin.x;
     let all_origins_label = if zh {
         format!("全部出处 ({})", fmt_count(n_all, p_all))
@@ -3742,7 +3670,6 @@ pub fn draw_category_hub(
             fmt_count(impl_count, plan_count)
         );
         let w = canvas.labels.measure(&label, 12.0).x + 16.0;
-        // 筛选项超出当前行宽时自动折行，确保 DevWinUI / WinUI.TableView / WinUIEx / LiveCharts2 / PowerToys 全部可见可点击。
         if ox > body.origin.x && ox + w > body.max().x {
             ox = body.origin.x;
             y += HUB_CAT_STRIP_H + 6.0;
@@ -3798,7 +3725,6 @@ pub fn draw_category_hub(
     }
     y += HUB_CAT_STRIP_H + HUB_GAP;
 
-    // 2. 第 3 排：在 All Controls 总览页提供无框 r=4.0 幽灵文本分类跳转链接行
     if state.active_category.is_none() && state.active_origin.is_none() {
         let mut cx = body.origin.x;
         for cat in unbound_widgets::ControlCategory::ALL {
@@ -3839,7 +3765,6 @@ pub fn draw_category_hub(
         y += HUB_CAT_STRIP_H + HUB_GAP;
     }
 
-    // 3. 响应式控件卡片网格（含已实现控件与可选规划占位卡片）
     let items = filtered_hub_entries(state);
     if items.is_empty() {
         let hidden_planned = if !state.include_planned_controls {
@@ -3893,7 +3818,6 @@ pub fn draw_category_hub(
     let visible_top = canvas.viewport.origin.y - 60.0;
     let visible_bottom = canvas.viewport.max().y + 60.0;
 
-    // ADR-0129 Direct-Rect FLIP：以稳定业务键对账过滤后的组件卡片网格。
     let mut flip_snapshot = crate::list_transitions::new_grid_snapshot(
         unbound_math::Vec2::new(body.size.x, canvas.viewport.size.y),
         state.content_scroll,

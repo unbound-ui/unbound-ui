@@ -1,8 +1,3 @@
-//! 动态矢量图标（`AnimatedIcon`）。
-//!
-//! 对齐 WinUI 3 `AnimatedIcon`：通过统一图标渲染管线发射 [`IconDrawCommand`]，
-//! 按 [`AnimatedIconPreset`]、`progress` 与 `reduced_motion` 渲染解析曲线动态图标，
-//! 在 24 态下维持恒定图元与图标指令数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -19,26 +14,18 @@ use crate::primitive::outlined;
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 图标容器圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const ICON_RADIUS: f32 = 4.0;
 
-/// 动态矢量图标描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnimatedIconDesc {
-    /// 图标外框矩形。
     pub rect: Rect,
-    /// 动画预设种类。
     pub preset: AnimatedIconPreset,
-    /// 关键帧插值进度（`0.0..=1.0`）。
     pub progress: f32,
-    /// 是否遵守系统减少动态效果（降级为静态关键帧）。
     pub reduced_motion: bool,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl AnimatedIconDesc {
-    /// 创建动态矢量图标描述符。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -50,7 +37,6 @@ impl AnimatedIconDesc {
         }
     }
 
-    /// 从统一图标源 [`AnimatedIconSource`] 创建动态图标描述符。
     #[must_use]
     pub fn from_source(rect: Rect, source: AnimatedIconSource) -> Self {
         Self {
@@ -62,67 +48,57 @@ impl AnimatedIconDesc {
         }
     }
 
-    /// 设置动画预设种类。
     #[must_use]
     pub const fn with_preset(mut self, preset: AnimatedIconPreset) -> Self {
         self.preset = preset;
         self
     }
 
-    /// 设置减少动态效果降级标志。
     #[must_use]
     pub const fn with_reduced_motion(mut self, reduced_motion: bool) -> Self {
         self.reduced_motion = reduced_motion;
         self
     }
 
-    /// 设置关键帧插值进度（自动钳制到 `0.0..=1.0`）。
     #[must_use]
     pub fn with_progress(mut self, progress: f32) -> Self {
         self.progress = progress.clamp(0.0, 1.0);
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（静止首帧 `progress = 0.0`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect).with_progress(0.0)
     }
 
-    /// 返回当前动态图标预设是否需要持续循环动画驱动。
     #[must_use]
     pub const fn is_continuous_animation(&self) -> bool {
         self.preset.is_continuous() && !self.reduced_motion
     }
 }
 
-/// [`AnimatedIconDesc`] 在声明式控件树中的自驱循环相位状态（ADR-0107）。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct AnimatedIconState {
     phase: f32,
 }
 
 impl AnimatedIconState {
-    /// 创建归零初始状态。
     #[must_use]
     pub const fn new() -> Self {
         Self { phase: 0.0 }
     }
 
-    /// 当前归一化循环相位 `[0.0, 1.0)`。
     #[must_use]
     pub const fn phase(&self) -> f32 {
         self.phase
     }
 
-    /// 按时间步长 `dt`（秒）与四分类动效策略（`MotionCategory::Decorative`）推进自驱循环相位（周期 1.2s）。
     pub fn tick(&mut self, dt: f32, policy: MotionPolicy) -> WidgetTickOutcome {
         if policy.should_snap_for(MotionCategory::Decorative, false) {
             if self.phase.abs() > f32::EPSILON {
@@ -184,12 +160,10 @@ impl UiWidget for AnimatedIconDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射动态矢量图标容器图元与延迟图标绘制指令。
 #[must_use]
 pub fn emit_animated_icon(
     node: u64,

@@ -1,15 +1,3 @@
-//! 左上角「标签操作与跨空间搜索」浮层控件（`TabActionsFlyout`，ADR-0060 / ADR-0064 / ADR-0069 / ADR-0070）。
-//!
-//! 锚定于标签栏左上角触发按钮（或由 `Ctrl+Shift+A` 唤起），采用 `OverlaySurface::popover`
-//! （`LayerTier::TransientPopup`）+ `place_adaptive_popup` + `SurfaceChrome::overlay` 统一材质通道承载：
-//! - 顶区标准动作：`Turn on/off vertical tabs`（接入 `ShortcutHint` 显示 `Ctrl+Shift+,`）、
-//!   可选 `Organize tabs`（仅当 `can_organize_tabs` 为 `true` 时显示）与 `Manage workspaces`；
-//! - 搜索区：直接复用 [`SearchBoxState`] + [`SearchMatcher`]（完整支持 `TextEditState`、
-//!   IME 组合态、拼音/双拼匹配、`TextSpan` 高亮与四段式 `Esc`）；
-//! - 分组结果列表：使用 `ScrollableArea(ScrollPersistence::Ephemeral)` 优先展示
-//!   「Open tabs」（含色彩组色点）与「Recently closed」（直连 `ClosedTabHistory` 四态复合记录），
-//!   并分组展示「Other workspaces」匹配项（预留 `external_space_tabs` 数据源）。
-
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{
@@ -52,33 +40,20 @@ use crate::{
     WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
 };
 
-/// 浮层默认宽度（逻辑像素）。
 pub const TAB_ACTIONS_FLYOUT_WIDTH: f32 = 336.0;
-/// 浮层圆角半径（对齐 WinUI `OverlayCornerRadius`）。
 pub const TAB_ACTIONS_FLYOUT_RADIUS: f32 = 8.0;
-/// 浮层内边距（逻辑像素）。
 pub const TAB_ACTIONS_FLYOUT_PADDING: f32 = 8.0;
-/// 顶区动作单行高度（逻辑像素）。
 pub const TAB_ACTIONS_ROW_HEIGHT: f32 = 32.0;
-/// 搜索框高度（逻辑像素）。
 pub const TAB_ACTIONS_SEARCH_HEIGHT: f32 = 32.0;
-/// 搜索结果区分组标题行高度（逻辑像素）。
 pub const TAB_ACTIONS_SECTION_HEADER_HEIGHT: f32 = 24.0;
-/// 搜索结果区列表行高度（逻辑像素）。
 pub const TAB_ACTIONS_RESULT_ROW_HEIGHT: f32 = 32.0;
-/// 浮层应用内亚克力模糊半径（ADR-0069）。
 pub const TAB_ACTIONS_FLYOUT_BLUR: f32 = 16.0;
 
-/// 浮层顶区标准动作类型。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TabActionsTopAction {
-    /// 切换水平/垂直标签栏（`Ctrl+Shift+,`）。
     ToggleVerticalTabs,
-    /// 切换标签页悬停预览开关。
     ToggleHoverPreview,
-    /// 由宿主代理执行「整理标签页」（仅 `can_organize_tabs() == true` 时可见）。
     OrganizeTabs,
-    /// 打开「管理工作空间」切换面板。
     ManageWorkspaces,
 }
 
@@ -93,43 +68,36 @@ impl TabActionsTopAction {
     }
 }
 
-/// 生成「标签操作与搜索」浮层 `OverlaySurface` 的确定性节点键。
 #[must_use]
 pub const fn tab_actions_flyout_overlay_node(base_key: u64) -> u64 {
     base_key ^ 0x5441_464C_0000_0001u64
 }
 
-/// 生成浮层顶区动作按钮的确定性节点键。
 #[must_use]
 pub const fn tab_actions_flyout_action_node(base_key: u64, action: TabActionsTopAction) -> u64 {
     base_key ^ (0x5441_464C_0000_0100u64 + action.stable_offset())
 }
 
-/// 生成浮层内嵌 `SearchBox` 的确定性节点键。
 #[must_use]
 pub const fn tab_actions_flyout_search_node(base_key: u64) -> u64 {
     base_key ^ 0x5441_464C_0000_0200u64
 }
 
-/// 生成浮层结果列表 `ScrollableArea` 的确定性节点键。
 #[must_use]
 pub const fn tab_actions_flyout_scroll_node(base_key: u64) -> u64 {
     base_key ^ 0x5441_464C_0000_0300u64
 }
 
-/// 生成浮层结果列表单行条目的确定性节点键。
 #[must_use]
 pub const fn tab_actions_flyout_item_node(base_key: u64, row_index: usize) -> u64 {
     base_key ^ (0x5441_464C_1000_0000u64 + row_index as u64)
 }
 
-/// 生成已打开标签行右侧行内关闭按钮（`×`）的确定性节点键。
 #[must_use]
 pub const fn tab_actions_flyout_item_close_node(base_key: u64, row_index: usize) -> u64 {
     base_key ^ (0x5441_464C_2000_0000u64 + row_index as u64)
 }
 
-/// 若 `node` 命中某个已打开标签行的行内关闭按钮，则返回对应行下标。
 #[must_use]
 pub const fn resolve_tab_actions_flyout_item_close_index(
     base_key: u64,
@@ -144,22 +112,16 @@ pub const fn resolve_tab_actions_flyout_item_close_index(
     if idx < row_count { Some(idx) } else { None }
 }
 
-/// 浮层结果列表的可折叠分组标识（纯内存 `Ephemeral` 态，ADR-0062）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TabFlyoutSection {
-    /// 当前工作空间已打开标签页。
     OpenTabs,
-    /// 最近关闭标签页。
     RecentlyClosed,
-    /// 其他命名工作空间标签页。
     OtherWorkspaces,
 }
 
 impl TabFlyoutSection {
-    /// 全部可折叠分组的固定显示顺序。
     pub const ALL: [Self; 3] = [Self::OpenTabs, Self::RecentlyClosed, Self::OtherWorkspaces];
 
-    /// 返回分组的英文展示标题。
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
@@ -169,7 +131,6 @@ impl TabFlyoutSection {
         }
     }
 
-    /// 返回按指定语种本地化的分组展示标题。
     #[must_use]
     pub const fn localized_title(self, locale: crate::Locale) -> &'static str {
         let cat =
@@ -190,13 +151,11 @@ impl TabFlyoutSection {
     }
 }
 
-/// 生成浮层分组标题行（可点击切换折叠）的确定性节点键。
 #[must_use]
 pub const fn tab_actions_flyout_section_node(base_key: u64, section: TabFlyoutSection) -> u64 {
     base_key ^ (0x5441_464C_0400_0000u64 + section.stable_offset())
 }
 
-/// 若 `node` 命中某个分组标题行，则返回对应分组标识。
 #[must_use]
 pub const fn resolve_tab_actions_flyout_section_node(
     base_key: u64,
@@ -213,16 +172,12 @@ pub const fn resolve_tab_actions_flyout_section_node(
     }
 }
 
-/// 浮层列表键盘激活（`Enter` / `Space`）语义结果。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum TabFlyoutKeyActivation {
-    /// 当前高亮为分组标题，已切换该分组的 `Ephemeral` 折叠态。
     ToggledSection(TabFlyoutSection),
-    /// 当前高亮为内容行，宿主应执行切换、恢复或跨空间跳转。
     ActivateRow(usize),
 }
 
-/// 从 [`CommandRegistry`] 动态解析 `TAB_SEARCH` 命令的快捷键展示文本（ADR-0046，零硬编码）。
 #[must_use]
 pub fn resolve_tab_search_shortcut_label(
     registry: &CommandRegistry,
@@ -235,120 +190,73 @@ pub fn resolve_tab_search_shortcut_label(
         .filter(|label| !label.trim().is_empty())
 }
 
-/// 当前窗口/工作空间已打开标签的浮层展示条目。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenTabFlyoutEntry {
-    /// 所属标签组数值键。
     pub group_id: u64,
-    /// 标签槽位数值键。
     pub slot_id: u64,
-    /// 内容页数值键。
     pub content_id: u64,
-    /// 标签标题。
     pub title: String,
-    /// 是否为当前激活标签。
     pub active: bool,
-    /// 是否处于固定区。
     pub pinned: bool,
-    /// 可选所属标签色彩组（用于在结果行绘制分组色点）。
     pub color_group: Option<WorkspaceTabColorGroupTag>,
 }
 
-/// 来自 `ClosedTabHistory` 四态复合记录的最近关闭条目。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecentlyClosedFlyoutEntry {
-    /// 对应 `ClosedEntry::entry_id()`。
     pub entry_id: u64,
-    /// 若来自 `BatchTabs` 子项，则为子项下标；否则为 `None`。
     pub batch_index: Option<usize>,
-    /// 展示标题。
     pub title: String,
-    /// 可选辅助说明（如 `"Pinned"`、`"Batch"` 或 `"Window"`）。
     pub subtitle: Option<String>,
-    /// 关闭时的 Unix 毫秒时间戳。
     pub closed_at_epoch_ms: u64,
 }
 
-/// 跨命名工作空间标签数据源条目（预留给「Other workspaces」分组展示与跳转）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExternalSpaceTabEntry {
-    /// 目标命名工作空间稳定标识。
     pub space_id: String,
-    /// 目标命名工作空间显示名称。
     pub space_name: String,
-    /// 目标标签稳定标识。
     pub tab_id: String,
-    /// 目标标签标题。
     pub title: String,
-    /// 可选副标题或路径提示。
     pub subtitle: Option<String>,
-    /// 可选附加检索关键词。
     pub keywords: Option<String>,
-    /// 可选工作空间强调色。
     pub accent_rgba: Option<[u8; 4]>,
 }
 
-/// 点击「Other workspaces」条目后向宿主发出的跨空间跳转请求。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CrossSpaceJumpRequest {
-    /// 目标命名工作空间稳定标识。
     pub space_id: String,
-    /// 目标命名工作空间显示名称。
     pub space_name: String,
-    /// 目标标签稳定标识。
     pub tab_id: String,
-    /// 目标标签标题。
     pub title: String,
 }
 
-/// 浮层结果列表中的单行语义类型。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TabFlyoutRowKind {
-    /// 可折叠分组标题行（可点击切换折叠，键盘 `Up`/`Down` 覆盖，`Enter`/`Space` 切换）。
     SectionHeader {
-        /// 分组稳定标识。
         section: TabFlyoutSection,
-        /// 显示标题文本。
         title: String,
-        /// 当前渲染态是否折叠（非空搜索词临时强制展开时为 `false`）。
         collapsed: bool,
     },
-    /// 当前工作空间已打开标签。
     OpenTab(OpenTabFlyoutEntry),
-    /// 最近关闭标签或复合关闭条目。
     RecentlyClosed(RecentlyClosedFlyoutEntry),
-    /// 其他命名工作空间标签。
     ExternalSpaceTab(ExternalSpaceTabEntry),
 }
 
-/// 解析过滤后的浮层列表单行数据（含 `SearchMatcher` 匹配高亮字符区间）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TabFlyoutRow {
-    /// 行语义类型与关联载荷。
     pub kind: TabFlyoutRowKind,
-    /// 主标题文本。
     pub title: String,
-    /// 可选右侧辅助副标题（如工作空间名、分组名或相对时间）。
     pub subtitle: Option<String>,
-    /// 命中的主标题字符区间（供 `build_highlight_spans` 渲染 `TextSpan` 高亮）。
     pub title_char_ranges: Vec<(usize, usize)>,
-    /// `SearchMatcher` 匹配得分。
     pub score: u32,
 }
 
 impl TabFlyoutRow {
-    /// 判断该行是否可点击/键盘选中（含可折叠分组标题行）。
     #[must_use]
     pub const fn is_interactive(&self) -> bool {
         true
     }
 }
 
-/// 将关闭时间戳与当前时间戳格式化为简短英文相对时间。
-///
-/// 规则：`0`（缺失或时钟异常）返回空字符串；`< 1 min` → `"Just now"`；
-/// `< 1 h` → `"Xm ago"`；`< 24 h` → `"Xh ago"`；
-/// `24 h..48 h` → `"Yesterday"`；`>= 48 h` → `"Xd ago"`。
 #[must_use]
 pub fn format_relative_closed_time(closed_at_epoch_ms: u64, now_epoch_ms: u64) -> String {
     if closed_at_epoch_ms == 0 {
@@ -371,8 +279,6 @@ pub fn format_relative_closed_time(closed_at_epoch_ms: u64, now_epoch_ms: u64) -
     }
 }
 
-/// 将最近关闭条目的既有 `subtitle` 与相对时间以 `" · "` 拼装。
-/// 当相对时间为空（如时间戳为 `0`）时省略该后缀。
 #[must_use]
 pub fn format_recently_closed_subtitle(
     subtitle: Option<&str>,
@@ -395,7 +301,6 @@ fn current_epoch_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-/// 从 [`ClosedTabHistory`] 提取可供浮层检索与恢复的「Recently closed」扁平列表。
 #[must_use]
 pub fn collect_recently_closed_entries(
     history: &ClosedTabHistory,
@@ -501,7 +406,6 @@ pub fn collect_recently_closed_entries(
     out
 }
 
-/// 返回指定语种下「标签操作与跨空间搜索」浮层顶区动作条目的本地化文案。
 #[must_use]
 pub const fn localized_top_action_label(
     action: TabActionsTopAction,
@@ -531,7 +435,6 @@ pub const fn localized_top_action_label(
     }
 }
 
-/// 返回指定语种下搜索框占位文案与空结果文案。
 #[must_use]
 const fn localized_search_placeholder(locale: crate::Locale) -> &'static str {
     crate::i18n::catalogs::tab_actions_flyout::TabActionsFlyoutCatalog::for_locale(locale)
@@ -544,7 +447,6 @@ const fn localized_empty_tabs_label(locale: crate::Locale) -> &'static str {
         .empty_tabs
 }
 
-/// 构造浮层内嵌 `SearchBox` 的标准描述符（`InlineFilter` 模式 + 拼音/双拼支持）。
 #[must_use]
 pub fn flyout_search_box_desc(rect: Rect) -> SearchBoxDesc {
     let placeholder = localized_search_placeholder(crate::i18n::global_locale());
@@ -555,28 +457,17 @@ pub fn flyout_search_box_desc(rect: Rect) -> SearchBoxDesc {
         .with_search_config(SearchConfig::new())
 }
 
-/// 「标签操作与跨空间搜索」浮层的交互状态机。
 #[derive(Clone, Debug)]
 pub struct TabActionsFlyoutState {
-    /// 浮层是否处于打开态。
     pub open: bool,
-    /// 复用的通用 `SearchBoxState`（承载 `TextEditState`、IME 组合态与查询缓存）。
     pub search: SearchBoxState,
-    /// 当前键盘/悬停高亮行索引（指向 `resolve_rows` 返回序列中的交互行，含可折叠分组标题行）。
     pub highlighted_row: Option<usize>,
-    /// 结果列表垂直滚动偏移量（逻辑像素）。
     pub scroll_y: f32,
-    /// 锚定打开时关联的目标标签组 ID（仅用于宿主识别重复点击收起）。
     pub tab_list_group_id: Option<u64>,
-    /// 可选锚定矩形覆写（用于紧贴触发按钮展开完整综合面板）。
     pub anchor_override: Option<Rect>,
-    /// 「Open tabs」分组是否折叠（纯内存 `Ephemeral` 态，ADR-0062）。
     pub open_tabs_collapsed: bool,
-    /// 「Recently closed」分组是否折叠（纯内存 `Ephemeral` 态，ADR-0062）。
     pub recently_closed_collapsed: bool,
-    /// 「Other workspaces」分组是否折叠（纯内存 `Ephemeral` 态，ADR-0062）。
     pub other_workspaces_collapsed: bool,
-    /// 当前是否已关闭标签页悬停预览（由宿主同步，用于展示「开启/关闭标签页悬停预览」文案）。
     pub hover_preview_suppressed: bool,
 }
 
@@ -587,7 +478,6 @@ impl Default for TabActionsFlyoutState {
 }
 
 impl TabActionsFlyoutState {
-    /// 创建初始闭合状态的浮层状态机（所有分组默认展开）。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -604,7 +494,6 @@ impl TabActionsFlyoutState {
         }
     }
 
-    /// 打开完整综合浮层并聚焦搜索输入框。
     pub fn open_and_focus(&mut self) {
         self.open = true;
         self.search.focused = true;
@@ -616,7 +505,6 @@ impl TabActionsFlyoutState {
         self.anchor_override = None;
     }
 
-    /// 打开完整综合浮层并锚定至指定触发按钮矩形。
     pub fn open_tab_list_anchored(&mut self, anchor_rect: Rect, group_id: u64) {
         self.open = true;
         self.search.focused = true;
@@ -628,7 +516,6 @@ impl TabActionsFlyoutState {
         self.anchor_override = Some(anchor_rect);
     }
 
-    /// 关闭浮层并重置临时检索状态（保留会话内纯内存分组折叠记忆）。
     pub fn close(&mut self) {
         self.open = false;
         self.search.focused = false;
@@ -641,7 +528,6 @@ impl TabActionsFlyoutState {
         self.anchor_override = None;
     }
 
-    /// 查询指定分组的用户折叠记忆状态（不考虑非空搜索词的临时强制展开）。
     #[must_use]
     pub const fn is_section_collapsed(&self, section: TabFlyoutSection) -> bool {
         match section {
@@ -651,7 +537,6 @@ impl TabActionsFlyoutState {
         }
     }
 
-    /// 切换指定分组的纯内存折叠状态（`Ephemeral`，ADR-0062）。
     pub fn toggle_section(&mut self, section: TabFlyoutSection) {
         match section {
             TabFlyoutSection::OpenTabs => {
@@ -667,9 +552,6 @@ impl TabActionsFlyoutState {
         self.scroll_y = 0.0;
     }
 
-    /// 判断指定分组在当前查询下是否实际展开。
-    ///
-    /// 当搜索词非空时临时强制展开命中分组，避免隐藏匹配结果，且不破坏用户原有折叠记忆。
     #[must_use]
     pub fn is_section_effectively_expanded(&self, section: TabFlyoutSection) -> bool {
         if !self.search.query().trim().is_empty() {
@@ -678,7 +560,6 @@ impl TabActionsFlyoutState {
         !self.is_section_collapsed(section)
     }
 
-    /// 转发输入事件给底层 `SearchBox` 状态机（含完整 `TextEditState` / IME / 四段式 `Esc`）。
     pub fn reduce_search(&mut self, rect: Rect, event: &SearchBoxEvent) -> SearchBoxOutcome {
         let desc = flyout_search_box_desc(rect);
         let outcome = reduce_search_box(&desc, &mut self.search, event);
@@ -692,7 +573,6 @@ impl TabActionsFlyoutState {
         outcome
     }
 
-    /// 快捷处理四段式 `Escape` 键。
     pub fn handle_escape(&mut self) -> Option<SearchBoxEscapeStage> {
         if !self.open {
             return None;
@@ -709,7 +589,6 @@ impl TabActionsFlyoutState {
         outcome.escape_stage
     }
 
-    /// 结合当前查询词与系统时间，使用 `SearchMatcher` 对三组数据源执行过滤、排序与高亮切片计算。
     #[must_use]
     pub fn resolve_rows(
         &self,
@@ -725,7 +604,6 @@ impl TabActionsFlyoutState {
         )
     }
 
-    /// 结合当前查询词与显式 `now_epoch_ms`，对三组数据源执行过滤、折叠、排序与高亮计算。
     #[must_use]
     pub fn resolve_rows_with_now(
         &self,
@@ -739,7 +617,6 @@ impl TabActionsFlyoutState {
         let mut rows = Vec::new();
 
         let locale = crate::i18n::global_locale();
-        // 1. 当前窗口/当前工作空间已打开标签（最高优先级）。
         let open_rows = match_open_tabs(open_tabs, trimmed, &matcher);
         if !open_rows.is_empty() {
             let collapsed = !self.is_section_effectively_expanded(TabFlyoutSection::OpenTabs);
@@ -762,7 +639,6 @@ impl TabActionsFlyoutState {
             }
         }
 
-        // 2. 最近关闭标签（直连 `ClosedTabHistory` 四态复合记录并附加相对时间）。
         let closed_rows = match_recently_closed(recently_closed, trimmed, &matcher, now_epoch_ms);
         if !closed_rows.is_empty() {
             let collapsed = !self.is_section_effectively_expanded(TabFlyoutSection::RecentlyClosed);
@@ -785,7 +661,6 @@ impl TabActionsFlyoutState {
             }
         }
 
-        // 3. 其他命名工作空间匹配项（`external_space_tabs` 数据源）。
         let external_rows = match_external_space_tabs(external_space_tabs, trimmed, &matcher);
         if !external_rows.is_empty() {
             let collapsed =
@@ -812,7 +687,6 @@ impl TabActionsFlyoutState {
         rows
     }
 
-    /// 将键盘高亮索引向上或向下移动一个交互行（覆盖可折叠分组标题行与内容行）。
     pub fn move_highlight(&mut self, rows: &[TabFlyoutRow], delta: isize) {
         let interactive_indices: Vec<usize> = rows
             .iter()
@@ -842,9 +716,6 @@ impl TabActionsFlyoutState {
         self.highlighted_row = Some(interactive_indices[next_pos]);
     }
 
-    /// 处理浮层列表上的 `Enter` / `Space` 键盘激活：
-    /// - 在 `SectionHeader` 上：`Enter` 切换对应分组折叠态；`Space` 仅在用户显式高亮该标题行时切换折叠态（避免未按方向键时误吞搜索空格）；
-    /// - 在内容行上：仅 `Enter` 返回 `ActivateRow(idx)`（`Space` 保留给搜索输入框输入）。
     pub fn handle_row_activation_key(
         &mut self,
         rows: &[TabFlyoutRow],
@@ -865,8 +736,6 @@ impl TabActionsFlyoutState {
         }
     }
 
-    /// 确保当前高亮行在结果列表中有效；若未显式高亮则优先回退到首个内容行，
-    /// 仅在全部分组折叠只剩分组标题行时回退到首个交互行。
     #[must_use]
     pub fn effective_highlighted_row(&self, rows: &[TabFlyoutRow]) -> Option<usize> {
         if let Some(idx) = self.highlighted_row {
@@ -1041,31 +910,20 @@ fn title_ranges_from_outcome(outcome: &SearchOutcome) -> Vec<(usize, usize)> {
         .unwrap_or_default()
 }
 
-/// 左上角「标签操作与跨空间搜索」浮层完整渲染控件（实现 [`UiWidget`]）。
 #[derive(Clone, Debug)]
 pub struct TabActionsFlyoutWidget {
-    /// 壳层派生节点基键。
     pub base_key: u64,
-    /// 锚定目标矩形（标签栏左上角按钮矩形）。
     pub anchor_rect: Rect,
-    /// 窗口视口矩形（供 `place_adaptive_popup` 防越界翻转与自适应伸缩）。
     pub viewport: Rect,
-    /// 当前是否处于垂直标签栏布局。
     pub vertical_tabs: bool,
-    /// 宿主代理是否支持「整理标签页」（`delegate.can_organize_tabs()`）。
     pub can_organize_tabs: bool,
-    /// 浮层当前状态快照。
     pub state: TabActionsFlyoutState,
-    /// 当前工作空间已打开标签列表。
     pub open_tabs: Vec<OpenTabFlyoutEntry>,
-    /// 最近关闭标签列表（来自 `ClosedTabHistory`）。
     pub recently_closed: Vec<RecentlyClosedFlyoutEntry>,
-    /// 其他命名工作空间标签列表。
     pub external_space_tabs: Vec<ExternalSpaceTabEntry>,
 }
 
 impl TabActionsFlyoutWidget {
-    /// 计算浮层定位矩形与内部搜索框/结果区视口几何。
     #[must_use]
     pub fn compute_geometry(&self, row_count: usize) -> TabActionsFlyoutGeometry {
         let top_actions = self.top_actions();
@@ -1148,20 +1006,13 @@ impl TabActionsFlyoutWidget {
     }
 }
 
-/// 浮层几何布局结果。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TabActionsFlyoutGeometry {
-    /// 浮层外框矩形。
     pub popup_rect: Rect,
-    /// 自适应定位最终选定的落位方向（贴底翻转时为 `Placement::TopStart`）。
     pub chosen_placement: Placement,
-    /// 顶区动作行及其命中矩形。
     pub action_rects: Vec<(TabActionsTopAction, Rect)>,
-    /// 顶区与搜索区之间的分割线矩形。
     pub divider_rect: Rect,
-    /// 内嵌 `SearchBox` 矩形。
     pub search_rect: Rect,
-    /// 列表滚动视口矩形。
     pub list_viewport: Rect,
 }
 
@@ -1207,13 +1058,11 @@ impl UiWidget for TabActionsFlyoutWidget {
         );
         let geom = self.compute_geometry(rows.len());
         let overlay_key = tab_actions_flyout_overlay_node(self.base_key);
-        // 1. 浮层半透明亚克力底板与描边。
         let mut overlay =
             AnchoredFlyoutFrame::from_rect(geom.popup_rect, tab_actions_flyout_style())
                 .build_popover_surface(overlay_key)
                 .with_placement(geom.chosen_placement);
 
-        // 2. 顶区操作条目（ToggleVerticalTabs + ShortcutHint / 可选 OrganizeTabs / ManageWorkspaces）。
         let registry = CommandRegistry::with_builtin_defaults();
         let overrides = KeymapOverrides::new();
         let dialect = KeyDisplayDialect::host_default();
@@ -1337,14 +1186,12 @@ impl UiWidget for TabActionsFlyoutWidget {
             ));
         }
 
-        // 3. 分割线（顶区有动作时绘制）。
         if geom.divider_rect.size.y > 0.0 {
             overlay
                 .primitives
                 .push(surface(geom.divider_rect, 0.0, Token::DIVIDER, 1));
         }
 
-        // 4. 搜索区：直接复用 SearchBox（InlineFilter）承载输入、IME 组合态、清空按钮与动态 TAB_SEARCH 快捷键提示。
         let search_node = tab_actions_flyout_search_node(self.base_key);
         let search_shortcut_label =
             resolve_tab_search_shortcut_label(&registry, &overrides, dialect);
@@ -1438,7 +1285,6 @@ impl UiWidget for TabActionsFlyoutWidget {
         );
         overlay.append_child_output(search_node, sb_out);
 
-        // 5. 结果区可滚动列表：通过 FixedRowVirtualWindow 显式注册 ScrollPersistence::Ephemeral（ADR-0062）并裁剪视口。
         let row_h = TAB_ACTIONS_RESULT_ROW_HEIGHT;
         let window =
             FixedRowVirtualWindow::new(geom.list_viewport, row_h, rows.len(), self.state.scroll_y);
@@ -1635,7 +1481,6 @@ fn emit_result_row(
     text_ctx: &mut TextCtx<'_>,
     overlay: &mut OverlaySurface,
 ) {
-    // 瞬态列表严格锚定单一活动高亮项；仅在无高亮时回退到当前活动标签，绝不同时亮起两条 PRIMARY 竖条。
     let show_indicator = is_highlighted || (!has_highlight && is_active);
     let fill = if show_indicator {
         Token::NAV_SELECTED
@@ -1644,7 +1489,6 @@ fn emit_result_row(
     } else {
         Token::NONE
     };
-    // 恒定发射行背景槽位（闲置态 Token::NONE），保证键盘高亮切换时图元数量严格恒定。
     overlay.primitives.push(surface(row_rect, 4.0, fill, 1));
     push_selection_indicator(
         &mut overlay.primitives,
@@ -1904,7 +1748,6 @@ mod tests {
         let closed = collect_recently_closed_entries(&hist, 12);
         let external = sample_external_tabs();
 
-        // 空查询时按 Open tabs -> Recently closed -> Other workspaces 顺序分组展示。
         let all_rows = state.resolve_rows(&open, &closed, &external);
         let headers: Vec<&str> = all_rows
             .iter()
@@ -1918,7 +1761,6 @@ mod tests {
             vec!["Open tabs", "Recently closed", "Other workspaces"]
         );
 
-        // 拼音首字母 / 全拼过滤「系统设置」与「调试控制台」并产出 TextSpan 高亮区间。
         state.reduce_search(
             Rect::new(0.0, 0.0, 280.0, 32.0),
             &SearchBoxEvent::Text(TextInputEvent::Insert("xtsz".to_owned())),
@@ -1931,7 +1773,6 @@ mod tests {
         assert_eq!(open_hit.title, "系统设置"); // lang-ok: pinyin test
         assert!(!open_hit.title_char_ranges.is_empty());
 
-        // 跨空间检索「spec」命中 Other workspaces。
         state.search.edit.set_text("spec");
         let ext_rows = state.resolve_rows(&open, &closed, &external);
         assert!(
@@ -1947,7 +1788,6 @@ mod tests {
         state.open_and_focus();
         let search_rect = Rect::new(0.0, 0.0, 280.0, 32.0);
 
-        // 先写入查询文本并进入 IME 组合态。
         state.reduce_search(
             search_rect,
             &SearchBoxEvent::Text(TextInputEvent::Insert("abc".to_owned())),
@@ -1961,13 +1801,11 @@ mod tests {
         );
         assert!(state.search.is_composing());
 
-        // ① ImeCancel
         assert_eq!(state.handle_escape(), Some(SearchBoxEscapeStage::ImeCancel));
         assert!(!state.search.is_composing());
         assert_eq!(state.search.query(), "abc");
         assert!(state.open);
 
-        // ② QueryCleared
         assert_eq!(
             state.handle_escape(),
             Some(SearchBoxEscapeStage::QueryCleared)
@@ -1975,7 +1813,6 @@ mod tests {
         assert!(state.search.query().is_empty());
         assert!(state.open);
 
-        // ③ DropdownClosed
         assert_eq!(
             state.handle_escape(),
             Some(SearchBoxEscapeStage::DropdownClosed)
@@ -1983,7 +1820,6 @@ mod tests {
         assert!(!state.search.open);
         assert!(state.open);
 
-        // ④ Blurred -> 关闭浮层
         assert_eq!(state.handle_escape(), Some(SearchBoxEscapeStage::Blurred));
         assert!(!state.open);
     }
@@ -2155,7 +1991,6 @@ mod tests {
             &widget.recently_closed,
             &widget.external_space_tabs,
         );
-        // Move highlight to "Highlighted Tab" (row index 2: 0=header, 1=Active, 2=Highlighted, 3=Idle)
         widget.state.highlighted_row = Some(2);
         assert_eq!(widget.state.effective_highlighted_row(&rows), Some(2));
 
@@ -2186,7 +2021,6 @@ mod tests {
                     && p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
             })
             .collect();
-        // 4 interactive rows (1 collapsible section header + 3 result rows) -> 4 constant indicator slots (only 1 visible: Highlighted; Active keeps subtle fill without a second pill)
         assert_eq!(indicators.len(), 4);
         let visible_count = indicators
             .iter()
@@ -2196,7 +2030,6 @@ mod tests {
         assert_eq!(visible_count, 1);
         assert_eq!(hidden_count, 3);
 
-        // Moving highlight back to the Active row must keep primitive count constant (Stable Shape).
         widget.state.highlighted_row = Some(1);
         let out_on_active = widget.emit_laid_out(
             0x3100,
@@ -2211,7 +2044,6 @@ mod tests {
             "moving highlight across active and non-active rows must keep primitive count constant"
         );
 
-        // Verify leading content starts at row_rect.origin.x + 10.0 (5px clear of indicator right edge x + 2 + 3 = x + 5)
         let indicator_right_x = indicators[0].local_pos[0] + indicators[0].size[0];
         let leading_dot = ov
             .primitives
@@ -2303,12 +2135,10 @@ mod tests {
             }
         )));
 
-        // Closing and reopening keeps session-only Ephemeral fold memory.
         state.close();
         state.open_and_focus();
         assert!(state.is_section_collapsed(TabFlyoutSection::OpenTabs));
 
-        // Non-empty query temporarily expands matching collapsed section without clearing fold memory.
         state.search.edit.set_text("Settings");
         assert!(state.is_section_effectively_expanded(TabFlyoutSection::OpenTabs));
         let query_rows = state.resolve_rows_with_now(&open, &closed, &external, 10_000);
@@ -2319,7 +2149,6 @@ mod tests {
         );
         assert!(state.is_section_collapsed(TabFlyoutSection::OpenTabs));
 
-        // Verify emitted chevron icons flip between ChevronUp (expanded) and ChevronDown (collapsed).
         state.search.edit.set_text("");
         let widget = TabActionsFlyoutWidget {
             base_key: 0x3300,
@@ -2529,28 +2358,22 @@ mod tests {
         state.open_and_focus();
         let open = sample_open_tabs();
         let rows = state.resolve_rows_with_now(&open, &[], &[], 10_000);
-        // Row 0 is Open tabs SectionHeader, rows 1..=2 are OpenTab entries.
         assert_eq!(rows.len(), 3);
         assert_eq!(state.highlighted_row, None);
-        // Default effective highlight skips SectionHeader and targets first content row.
         assert_eq!(state.effective_highlighted_row(&rows), Some(1));
 
-        // Space without explicit highlight must not collapse OpenTabs.
         assert_eq!(state.handle_row_activation_key(&rows, true), None);
         assert!(!state.is_section_collapsed(TabFlyoutSection::OpenTabs));
 
-        // Default Enter activates first content row instead of collapsing OpenTabs.
         assert_eq!(
             state.handle_row_activation_key(&rows, false),
             Some(TabFlyoutKeyActivation::ActivateRow(1))
         );
         assert!(!state.is_section_collapsed(TabFlyoutSection::OpenTabs));
 
-        // Explicit Down moves to SectionHeader (row 0); Space and Enter toggle collapse.
         state.move_highlight(&rows, 1);
         assert_eq!(state.highlighted_row, Some(0));
 
-        // Space on explicitly highlighted SectionHeader toggles collapse.
         assert_eq!(
             state.handle_row_activation_key(&rows, true),
             Some(TabFlyoutKeyActivation::ToggledSection(
@@ -2559,8 +2382,6 @@ mod tests {
         );
         assert!(state.is_section_collapsed(TabFlyoutSection::OpenTabs));
 
-        // With only SectionHeader visible and no explicit highlight, effective falls back to 0,
-        // but Space still refuses to toggle when highlighted_row is None.
         let collapsed_rows = state.resolve_rows_with_now(&open, &[], &[], 10_000);
         assert_eq!(collapsed_rows.len(), 1);
         state.highlighted_row = None;
@@ -2568,7 +2389,6 @@ mod tests {
         assert_eq!(state.handle_row_activation_key(&collapsed_rows, true), None);
         assert!(state.is_section_collapsed(TabFlyoutSection::OpenTabs));
 
-        // Enter on SectionHeader toggles expand back.
         state.highlighted_row = Some(0);
         assert_eq!(
             state.handle_row_activation_key(&rows, false),
@@ -2578,7 +2398,6 @@ mod tests {
         );
         assert!(!state.is_section_collapsed(TabFlyoutSection::OpenTabs));
 
-        // Down moves to content row 1; Space is ignored for content rows, Enter activates.
         state.move_highlight(&rows, 1);
         assert_eq!(state.highlighted_row, Some(1));
         assert_eq!(state.handle_row_activation_key(&rows, true), None);

@@ -1,6 +1,4 @@
-//! lang-allow: DevTools 四类面板中文全拼与双拼检索回归测试样本
-//! Spec #1477：验证 DOM 树、控制台、样式检查器与 VRAM 面板统一接入 `SearchMatcher`
-//! 后的英文、中文全拼、双拼、简拼首字母及空查询行为。
+// lang-allow: DevTools 四类面板中文全拼与双拼检索回归测试样本
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -24,10 +22,8 @@ use unbound_text::{
     set_global_shuangpin_scheme,
 };
 
-/// 串行化依赖全局拼音/双拼配置的用例，防止并发测试相互污染全局原子槽位。
 static GLOBAL_PINYIN_LOCK: Mutex<()> = Mutex::new(());
 
-/// RAII 守卫：锁定全局拼音测试互斥量，并在退出（含 panic）时恢复原全局配置。
 struct GlobalPinyinGuard {
     _lock: MutexGuard<'static, ()>,
     previous: PinyinConfig,
@@ -266,12 +262,10 @@ fn dom_tree_search_supports_english_pinyin_shuangpin_initials_and_empty_query() 
 
     let mut state = DevToolsState::new();
 
-    // 空查询或纯空白查询完整展示原树，且直接命中列表为空。
     state.search_edit.set_text("   ".to_owned());
     assert_eq!(state.visible_tree_row_indices(&nodes), vec![0, 1, 2]);
     assert!(state.matching_node_indices(&nodes).is_empty());
 
-    // 英文关键词、语义 ID 与 `#key` 均正常命中并保留祖先链。
     for query in ["FrameCounter", "perf.fps", "#3"] {
         state.search_edit.set_text(query.to_owned());
         assert_eq!(
@@ -286,7 +280,6 @@ fn dom_tree_search_supports_english_pinyin_shuangpin_initials_and_empty_query() 
         );
     }
 
-    // 中文全拼、简拼首字母与小鹤双拼命中节点 2（同时保留根节点 0 作为祖先）。
     for query in ["zhuoseqi", "zsqgx", "voseqi", "cdviqq"] {
         state.search_edit.set_text(query.to_owned());
         assert_eq!(
@@ -301,7 +294,6 @@ fn dom_tree_search_supports_english_pinyin_shuangpin_initials_and_empty_query() 
         );
     }
 
-    // 无关查询不命中任何节点。
     state.search_edit.set_text("zzz_unmatched_999".to_owned());
     assert!(state.matching_node_indices(&nodes).is_empty());
     assert!(state.visible_tree_row_indices(&nodes).is_empty());
@@ -316,25 +308,21 @@ fn console_search_supports_english_pinyin_shuangpin_initials_and_empty_query() {
 
     let mut state = DevToolsState::new();
 
-    // 空查询保留全部条目。
     state.console_search_edit.set_text("");
     assert!(state.console_matches_entry(&entry_zh));
     assert!(state.console_matches_entry(&entry_en));
     assert!(state.console_matches_entry_with_query(&entry_zh, Some("   ")));
 
-    // 英文关键词命中对应条目。
     state.console_search_edit.set_text("swapchain".to_owned());
     assert!(!state.console_matches_entry(&entry_zh));
     assert!(state.console_matches_entry(&entry_en));
 
-    // 中文全拼、首字母、小鹤双拼与跨字段多词 AND 命中中文条目。
     for query in ["zhuoseqi", "zsqgx", "voseqi", "cdviqq", "pipeline zsqgx"] {
         state.console_search_edit.set_text(query.to_owned());
         assert!(state.console_matches_entry(&entry_zh), "query={query}");
         assert!(!state.console_matches_entry(&entry_en), "query={query}");
     }
 
-    // 无关查询不命中。
     state
         .console_search_edit
         .set_text("zzz_unmatched_999".to_owned());
@@ -351,13 +339,11 @@ fn style_filter_supports_english_pinyin_shuangpin_initials_and_empty_query() {
     state.active_panel = DevToolsPanel::Elements;
     state.active_tab = DevToolsTab::StylesAndLayout;
 
-    // 空查询与纯空白查询保留全部 3 个分组。
     state.style_filter_edit.set_text("");
     let full_height = compute_detail_content_height(&snapshot, &state);
     state.style_filter_edit.set_text("   ".to_owned());
     assert!((compute_detail_content_height(&snapshot, &state) - full_height).abs() < f32::EPSILON);
 
-    // 无关查询过滤掉全部 3 个分组，仅剩基础高度。
     state
         .style_filter_edit
         .set_text("zzz_unmatched_999".to_owned());
@@ -367,7 +353,6 @@ fn style_filter_supports_english_pinyin_shuangpin_initials_and_empty_query() {
         "full_height ({full_height}) must exceed empty_height ({empty_height})"
     );
 
-    // 英文属性名、中文分组全拼、首字母、小鹤双拼及属性值全拼均精确命中 1 个分组。
     for query in [
         "background",
         "zhuoseqi",
@@ -401,13 +386,11 @@ fn vram_search_supports_english_pinyin_shuangpin_initials_subitems_and_empty_que
     state.locale = Locale::EnUs;
     state.vram.expanded_pages.insert(101);
 
-    // 空查询展示全部两个资源。
     state.vram.search_edit.set_text("");
     let all_rows = resolve_vram_visible_rows(&snapshot, &state);
     assert!(all_rows.contains(&VramVisibleRowKind::Resource(101)));
     assert!(all_rows.contains(&VramVisibleRowKind::Resource(202)));
 
-    // 英文名称、格式与 `#id` 精确过滤至资源 202。
     for query in ["ShadowMap", "R8_UNORM", "#202"] {
         state.vram.search_edit.set_text(query.to_owned());
         let rows = resolve_vram_visible_rows(&snapshot, &state);
@@ -421,7 +404,6 @@ fn vram_search_supports_english_pinyin_shuangpin_initials_subitems_and_empty_que
         );
     }
 
-    // 资源 debug_label 的中文全拼、首字母与小鹤双拼过滤至资源 101。
     for query in ["zhuoseqi", "zsqgx", "voseqi"] {
         state.vram.search_edit.set_text(query.to_owned());
         let rows = resolve_vram_visible_rows(&snapshot, &state);
@@ -444,7 +426,6 @@ fn vram_search_supports_english_pinyin_shuangpin_initials_subitems_and_empty_que
         );
     }
 
-    // 子项小鹤双拼 `cdviqq` 命中 `材质球_PBR`（下标 0），同时保留父资源 101 并过滤掉下标 1。
     state.vram.search_edit.set_text("cdviqq".to_owned());
     let sub_rows = resolve_vram_visible_rows(&snapshot, &state);
     assert!(sub_rows.contains(&VramVisibleRowKind::Resource(101)));
@@ -463,21 +444,17 @@ fn vram_search_supports_english_pinyin_shuangpin_initials_subitems_and_empty_que
 fn devtools_four_panels_follow_global_shuangpin_scheme_changes() {
     let _guard = GlobalPinyinGuard::with_scheme(ShuangpinScheme::Xiaohe);
 
-    // 切换全局双拼方案为紫光双拼（"着色器" -> "uoseqi"）。
     set_global_shuangpin_scheme(ShuangpinScheme::Ziguang);
 
-    // 1. DOM 树
     let nodes = vec![make_dom_node(1, None, "Button", "着色器管线", None, None)];
     let mut state = DevToolsState::new();
     state.search_edit.set_text("uoseqi".to_owned());
     assert_eq!(state.matching_node_indices(&nodes), vec![0]);
 
-    // 2. 控制台
     let entry = make_console_entry(1, "render", "着色器管线就绪");
     state.console_search_edit.set_text("uoseqi".to_owned());
     assert!(state.console_matches_entry(&entry));
 
-    // 3. 样式检查器
     let style_snapshot = make_style_snapshot();
     state.active_tab = DevToolsTab::StylesAndLayout;
     state
@@ -487,7 +464,6 @@ fn devtools_four_panels_follow_global_shuangpin_scheme_changes() {
     state.style_filter_edit.set_text("uoseqi".to_owned());
     assert!(compute_detail_content_height(&style_snapshot, &state) > empty_height);
 
-    // 4. VRAM 面板
     let vram_snapshot = make_vram_snapshot();
     state.active_panel = DevToolsPanel::Vram;
     state.vram.search_edit.set_text("uoseqi".to_owned());

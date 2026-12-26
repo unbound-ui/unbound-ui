@@ -1,11 +1,3 @@
-//! 展厅 `CustomViewport` 演示页的轻量纯 Vulkan 离屏渲染通道（`CustomViewportPass` v2）。
-//!
-//! 不依赖任何内置 3D 网格渲染器或外部着色器构建步骤：
-//! - `on_attach` / `on_detach` 分配并释放受控设备本地缓冲区，向 DevTools 显存盘点上报真实显存字节数；
-//! - `record_pass` 在宿主托管的 Dynamic Rendering Pass 内通过 `vkCmdClearAttachments` 绘制
-//!   多色带渐变背景与相位驱动的动态旋转几何图形（支持 4x/1x MSAA 与透明清屏合成）；
-//! - 严格遵守 0-FPS 休眠契约：动画相位仅在外部 `AppEvent::Tick` 主动推进，静止态零重绘。
-
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -14,28 +6,20 @@ use unbound_gpu::{
     ViewportPassContext, ViewportRenderPassDesc, vk,
 };
 
-/// 展厅 `CustomViewport` 演示视口的稳定唯一标识。
 pub const SHOWCASE_CUSTOM_VIEWPORT_ID: ViewportId = ViewportId::new(0x5348_4356);
 
-/// 演示用设备本地缓冲区大小（64 KiB，用于验证 `vram_bytes()` 与 DevTools VRAM 盘点）。
 pub const SHOWCASE_CUSTOM_VIEWPORT_BUFFER_BYTES: u64 = 64 * 1024;
 
-/// 展厅 `CustomViewport` 演示色板预设。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ShowcaseViewportPalette {
-    /// 极光蓝紫渐变。
     #[default]
     Aurora,
-    /// 日落暖橙渐变。
     Sunset,
-    /// 翡翠青绿渐变。
     Emerald,
-    /// 高对比单色灰阶。
     Mono,
 }
 
 impl ShowcaseViewportPalette {
-    /// 按旋钮索引解析色板预设。
     #[must_use]
     pub const fn from_index(index: usize) -> Self {
         match index {
@@ -46,7 +30,6 @@ impl ShowcaseViewportPalette {
         }
     }
 
-    /// 返回英文显示名称。
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -57,7 +40,6 @@ impl ShowcaseViewportPalette {
         }
     }
 
-    /// 返回 `(顶部色, 底部色, 几何前景强调色)` RGB 浮点三元组。
     #[must_use]
     pub const fn colors(self) -> ([f32; 3], [f32; 3], [f32; 3]) {
         match self {
@@ -69,18 +51,12 @@ impl ShowcaseViewportPalette {
     }
 }
 
-/// 跨 UI 线程与 GPU 渲染 Pass 共享的动态参数快照。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShowcaseViewportPassState {
-    /// 当前渐变色板。
     pub palette: ShowcaseViewportPalette,
-    /// 动态几何图形相位角（弧度，仅在 `AppEvent::Tick` 中推进）。
     pub phase: f32,
-    /// 请求的 MSAA 采样档位。
     pub msaa: ViewportMsaa,
-    /// 是否启用透明清屏合成（`alpha = 0.0`）。
     pub transparent_bg: bool,
-    /// 当前是否处于深色主题。
     pub is_dark: bool,
 }
 
@@ -96,7 +72,6 @@ impl Default for ShowcaseViewportPassState {
     }
 }
 
-/// 展厅 `CustomViewport` 演示页的轻量自定义 Vulkan 渲染 Pass。
 #[derive(Debug)]
 pub struct ShowcaseCustomViewportPass {
     viewport_id: ViewportId,
@@ -109,7 +84,6 @@ pub struct ShowcaseCustomViewportPass {
 }
 
 impl ShowcaseCustomViewportPass {
-    /// 构造绑定共享状态与显存观测计数器的自定义 Pass 实例。
     #[must_use]
     pub fn new(
         viewport_id: ViewportId,
@@ -232,7 +206,6 @@ impl CustomViewportPass for ShowcaseCustomViewportPass {
         let state = self.shared.lock().map(|s| *s).unwrap_or_default();
         let (top, bottom, accent) = state.palette.colors();
 
-        // 1. 非透明模式下绘制 24 级垂直线性渐变背景色带；透明模式下保留清屏透明底以便观察合成。
         if !state.transparent_bg {
             let bands = 24u32;
             for i in 0..bands {
@@ -274,7 +247,6 @@ impl CustomViewportPass for ShowcaseCustomViewportPass {
             }
         }
 
-        // 2. 绘制由 `phase` 驱动的动态旋转三角/菱形阶梯图元与轨道高光方块。
         let slices = 18u32;
         let cx = w as f32 * 0.5;
         let cy = h as f32 * 0.5;

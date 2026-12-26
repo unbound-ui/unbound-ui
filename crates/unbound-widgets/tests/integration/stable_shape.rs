@@ -1,25 +1,6 @@
-//! 每个标准控件在各状态下都保持恒定的图元数量。
-//!
-//! 渲染器可以通过修补发生变化的切片来修复*绘制*变更，但前提是场景结构保持不变：
-//! 图元的出现或消失会使其后所有图元重新编号，从而迫使整个图元池重写。
-//! 悬停控件是 UI 中最常见的操作，因此控件保证走低开销路径：
-//!
-//!
-//!
-//! > 控件的状态绝不会改变其输出的图元数量。
-//!
-//!
-//! 需要不同外观的状态仅修改图元的*字段*——颜色槽位、边框宽度、不透明度——而绝不改变图元数量。
-//!
-//!
-//!
-//! 该探针由目录驱动：[`unbound_widgets::catalog::probe_widget`] 运行每个组件的真实输出器，
-//! 其详尽 `match` 是编译期门禁，防止新组件绕过此契约。
-
 use unbound_widgets::catalog::probe_widget;
 use unbound_widgets::{ControlState, PointerPhase, WidgetCatalogId};
 
-/// 控件可能处于的每一种状态组合：阶段 × 聚焦 × 禁用 × 选中。
 fn states() -> Vec<ControlState> {
     let mut states = Vec::new();
     for phase in [
@@ -44,24 +25,6 @@ fn states() -> Vec<ControlState> {
     states
 }
 
-/// 悬停时合法不改变图元的组件列表。
-///
-/// 每个条目保持惰性都有明确记录的原因，而非疏漏：
-///
-/// * 装饰性 / 只读表面从不响应指针：
-///   `Divider`、`Skeleton`、`ProgressBar`、`Image`、`PersonPicture`、`RichTextBlock`、
-///   `Containers`、`Form`（仅布局与校验）。
-/// * 浮层外框响应 `disabled`/`focused`，但自身没有悬停底色：
-///   `ContentDialog`、`SplitView`、`AlertDialog`、`Flyout`、`ToolTip`、
-///   `HoverCard`、`InfoBar`（仅焦点环）、`Toast`（仅不透明度）。
-/// * 悬停高亮驻留在各自交互状态（如 `MenuState::highlighted`、`ChartState::hover`、
-///   `TableState`、`PropertyGridState` 等）而非 `ControlState::phase` 中的组件：
-///   `MenuFlyout`、`ContextMenu`、`Chart`、`Table`、`PropertyGrid`、`CommandPalette`、
-///   `BreadcrumbBar`、`ColorPicker`、`CurveEditor`、`Minimap`、
-///   `Gizmo`、`NodeGraph`、`Ruler`、`TaskHud`（子图标按钮悬停态由 `TaskHudControlStates::hovered_target` 独立追踪，避免整卡悬停串扰）。
-/// * `Overlay` 仅做定位/栈记账，不输出任何图元。
-/// * `Pivot` 的整排只有一个命中区域，`ControlState` 不携带「悬停在哪一项」，
-///   逐标签悬停反馈由调用方用独立命中区域自行维护。
 const INERT_BY_DESIGN: &[WidgetCatalogId] = &[
     WidgetCatalogId::InfoBar,
     WidgetCatalogId::AlertDialog,
@@ -208,9 +171,6 @@ const INERT_BY_DESIGN: &[WidgetCatalogId] = &[
     WidgetCatalogId::TransferStage,
 ];
 
-/// 在测试 crate 中镜像的编译期门禁：无通配符的详尽 `match`。
-/// 新变体在命名处理前无法通过编译，与 `catalog.rs` 中的探针一致。
-///
 fn component_name(id: WidgetCatalogId) -> &'static str {
     match id {
         WidgetCatalogId::ExpanderGroup => "accordion",
@@ -472,13 +432,6 @@ fn no_control_changes_its_primitive_count_between_states() {
     );
 }
 
-/// 探针不得流于形式：悬停必须实际改变*某些字段*。
-///
-/// 若所有状态绘制完全相同，上方的形状测试虽会通过却毫无意义，因此本测试断言契约的另一半：
-/// 状态变更即字段变更，这正是渲染器可直接修补的部分。
-/// 上方 [`INERT_BY_DESIGN`] 中列出的组件因已记录的原因豁免。
-///
-///
 #[test]
 fn every_interactive_control_paints_differently_when_hovered() {
     let idle = ControlState {
@@ -507,8 +460,6 @@ fn every_interactive_control_paints_differently_when_hovered() {
 fn the_probe_covers_every_component() {
     let mut probed = Vec::new();
     for &id in WidgetCatalogId::ALL {
-        // 详尽 match 是门禁；witness 证明探针确实运行了该组件的输出器。
-        //
         let name = component_name(id);
         assert_eq!(name, id.module_name());
         let probe = probe_widget(id, ControlState::default());
@@ -522,8 +473,6 @@ fn the_probe_covers_every_component() {
         WidgetCatalogId::COUNT,
         "the probe must cover every component exactly once"
     );
-    // 控件目录的条目数：这个数字是门禁——新增控件必须同步更新，
-    // 否则「每个控件都被探针覆盖」这句话就不再成立。
     assert_eq!(WidgetCatalogId::COUNT, 233);
 }
 
@@ -763,7 +712,6 @@ fn seven_core_interactive_widgets_expose_icon_motion_override_m3_cap_and_stable_
     let mut engine = TextEngine::new();
     let mut cache = GlyphCache::new();
 
-    // 1. ButtonDesc：支持 .with_icon_motion(...)，标准按钮槽位上限 M3，24 态 Stable Shape 恒定。
     let mut counts = Vec::new();
     for icon in [
         WidgetIcon::duotone_source(DuotonePreset::Delete),
@@ -806,7 +754,6 @@ fn seven_core_interactive_widgets_expose_icon_motion_override_m3_cap_and_stable_
     }
     assert!(counts[0] > 0 && counts[1] > 0);
 
-    // 2. IconButtonDesc：支持 .with_icon_motion(...)，标准 36px 按钮槽位 M3，24 态恒定。
     let mut ib_counts = Vec::new();
     for &st in &all_states {
         let desc = IconButtonDesc::new(WidgetIcon::custom_rig(custom_rig.clone()), "Custom")
@@ -841,7 +788,6 @@ fn seven_core_interactive_widgets_expose_icon_motion_override_m3_cap_and_stable_
     }
     assert!(ib_counts.windows(2).all(|w| w[0] == w[1]));
 
-    // 3. ToggleButtonDesc：支持 .with_icon_motion(...)，槽位 M3。
     let mut tb_counts = Vec::new();
     let toggle_state = ToggleButtonState::new(false);
     for &st in &all_states {
@@ -877,7 +823,6 @@ fn seven_core_interactive_widgets_expose_icon_motion_override_m3_cap_and_stable_
     }
     assert!(tb_counts.windows(2).all(|w| w[0] == w[1]));
 
-    // 4. SplitButtonDesc：支持 .with_icon_motion(...)，主图标槽位 M3。
     let mut sb_counts = Vec::new();
     let split_state = SplitButtonState::new();
     for &st in &all_states {
@@ -912,7 +857,6 @@ fn seven_core_interactive_widgets_expose_icon_motion_override_m3_cap_and_stable_
     }
     assert!(sb_counts.windows(2).all(|w| w[0] == w[1]));
 
-    // 5. AppBarButtonDesc：支持 .with_icon_motion(...)，槽位 M3。
     let mut ab_counts = Vec::new();
     for &st in &all_states {
         let desc = AppBarButtonDesc::new(Rect::new(0.0, 0.0, 68.0, 48.0), "Sync")
@@ -947,7 +891,6 @@ fn seven_core_interactive_widgets_expose_icon_motion_override_m3_cap_and_stable_
     }
     assert!(ab_counts.windows(2).all(|w| w[0] == w[1]));
 
-    // 6. ToolbarItem：支持 .with_icon_motion(...)，槽位 M3。
     let tb_desc = ToolbarDesc::new(
         Rect::new(0.0, 0.0, 320.0, 40.0),
         vec![
@@ -991,7 +934,6 @@ fn seven_core_interactive_widgets_expose_icon_motion_override_m3_cap_and_stable_
     }
     assert!(ti_counts.windows(2).all(|w| w[0] == w[1]));
 
-    // 7. NavigationViewItem：支持 .with_icon_motion(...) 并向导航项图标透传。
     let nav_desc = NavigationViewDesc::new(
         Rect::new(0.0, 0.0, 260.0, 320.0),
         vec![NavigationViewMenuItem::Item(

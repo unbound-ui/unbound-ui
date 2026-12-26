@@ -1,33 +1,18 @@
-//! 9-slice（九宫格）纯 CPU 几何与 UV 分割图元。
-//!
-//! 面向游戏 HUD 边框、可缩放对话框与面板底板：
-//! * 四个角区保持原始边距（乘以 `scale` 缩放保真系数），不随目标矩形宽高发生非均匀形变；
-//! * 四条边区严格单向拉伸或平铺（上下边仅水平方向伸缩，左右边仅垂直方向伸缩）；
-//! * 中心区按剩余内部区域缩放或平铺，并支持通过 `draw_center = false` 构造镂空边框；
-//! * 支持任意图集子区域 UV（`source_uv = [u0, v0, u1, v1]`），可直接与 Bindless 图集协作。
-
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use unbound_math::Rect;
 
-/// 单轴平铺模式允许生成的最大切片数量上限（防止极端微小中心尺寸触发内存暴涨）。
 pub const MAX_NINE_SLICE_TILES_PER_AXIS: usize = 256;
 
-/// 9-slice 四边像素/纹素切片边距。
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct NineSliceInsets {
-    /// 左边距（源纹理纹素）。
     pub left: f32,
-    /// 上边距（源纹理纹素）。
     pub top: f32,
-    /// 右边距（源纹理纹素）。
     pub right: f32,
-    /// 下边距（源纹理纹素）。
     pub bottom: f32,
 }
 
 impl NineSliceInsets {
-    /// 全零边距（退化为单个普通纹理四边形）。
     pub const ZERO: Self = Self {
         left: 0.0,
         top: 0.0,
@@ -35,7 +20,6 @@ impl NineSliceInsets {
         bottom: 0.0,
     };
 
-    /// 以四边各自边距构造。
     #[inline]
     #[must_use]
     pub const fn new(left: f32, top: f32, right: f32, bottom: f32) -> Self {
@@ -47,21 +31,18 @@ impl NineSliceInsets {
         }
     }
 
-    /// 以四边一致的统一边距构造。
     #[inline]
     #[must_use]
     pub const fn uniform(value: f32) -> Self {
         Self::new(value, value, value, value)
     }
 
-    /// 以水平与垂直对称边距构造。
     #[inline]
     #[must_use]
     pub const fn symmetric(horizontal: f32, vertical: f32) -> Self {
         Self::new(horizontal, vertical, horizontal, vertical)
     }
 
-    /// 清洗非法数值（非有限或负值归零）。
     #[inline]
     #[must_use]
     pub fn sanitized(self) -> Self {
@@ -74,41 +55,27 @@ impl NineSliceInsets {
     }
 }
 
-/// 边缘与中心区域的填充模式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum NineSliceFillMode {
-    /// 拉伸模式：将对应区域直接拉伸铺满目标跨度。
     #[default]
     Stretch,
-    /// 平铺模式：按源区域（乘以 `scale`）重复平铺，尾部不足一整块时按比例裁剪 UV。
     Tile,
 }
 
-/// 九宫格中单个切片的角色标识。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum NineSlicePatchRole {
-    /// 左上角（保持原始边距比例）。
     TopLeft,
-    /// 上边（仅水平方向伸缩）。
     Top,
-    /// 右上角（保持原始边距比例）。
     TopRight,
-    /// 左边（仅垂直方向伸缩）。
     Left,
-    /// 中心区（双向随目标尺寸伸缩）。
     Center,
-    /// 右边（仅垂直方向伸缩）。
     Right,
-    /// 左下角（保持原始边距比例）。
     BottomLeft,
-    /// 下边（仅水平方向伸缩）。
     Bottom,
-    /// 右下角（保持原始边距比例）。
     BottomRight,
 }
 
 impl NineSlicePatchRole {
-    /// 是否属于四个固定角区。
     #[inline]
     #[must_use]
     pub const fn is_corner(self) -> bool {
@@ -118,14 +85,12 @@ impl NineSlicePatchRole {
         )
     }
 
-    /// 是否属于四条单向边区。
     #[inline]
     #[must_use]
     pub const fn is_edge(self) -> bool {
         matches!(self, Self::Top | Self::Bottom | Self::Left | Self::Right)
     }
 
-    /// 是否属于中心区。
     #[inline]
     #[must_use]
     pub const fn is_center(self) -> bool {
@@ -133,58 +98,38 @@ impl NineSlicePatchRole {
     }
 }
 
-/// 九宫格布局生成的单个渲染切片四边形。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct NineSliceQuad {
-    /// 该切片在九宫格中的角色。
     pub role: NineSlicePatchRole,
-    /// 该切片在目标坐标系中的包围盒。
     pub bounds: Rect,
-    /// 该切片对应的归一化纹理采样 UV `[u0, v0, u1, v1]`。
     pub uv: [f32; 4],
 }
 
-/// 九宫格网格顶点（位置 + 归一化 UV）。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct NineSliceVertex {
-    /// 目标坐标系二维位置 `[x, y]`。
     pub position: [f32; 2],
-    /// 归一化纹理坐标 `[u, v]`。
     pub uv: [f32; 2],
 }
 
-/// 九宫格展开后的索引三角形网格（每切片 4 顶点、6 索引，逆时针绕序）。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NineSliceMesh {
-    /// 顶点数组。
     pub vertices: Vec<NineSliceVertex>,
-    /// 三角形索引数组（每 3 个构成一个三角形）。
     pub indices: Vec<u32>,
 }
 
-/// 9-slice（九宫格）拉伸原语描述。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct NineSlice {
-    /// 源精灵或纹理的原始像素尺寸 `[width, height]`。
     pub source_size: [f32; 2],
-    /// 源精灵在纹理或图集页中的归一化 UV 范围 `[u0, v0, u1, v1]`。
     pub source_uv: [f32; 4],
-    /// 四边切片边距（源纹理纹素）。
     pub insets: NineSliceInsets,
-    /// 中心区填充模式（拉伸或平铺）。
     pub center_mode: NineSliceFillMode,
-    /// 上下边缘填充模式（水平方向拉伸或平铺）。
     pub edge_x_mode: NineSliceFillMode,
-    /// 左右边缘填充模式（垂直方向拉伸或平铺）。
     pub edge_y_mode: NineSliceFillMode,
-    /// 边角缩放保真倍率（默认 `1.0`，用于 DPI 或参考分辨率等比缩放边角厚度）。
     pub scale: f32,
-    /// 是否绘制中心区（`false` 可用于纯 HUD 外框）。
     pub draw_center: bool,
 }
 
 impl NineSlice {
-    /// 使用完整纹理 UV `[0.0, 0.0, 1.0, 1.0]` 与默认拉伸模式构造九宫格原语。
     #[inline]
     #[must_use]
     pub const fn new(source_size: [f32; 2], insets: NineSliceInsets) -> Self {
@@ -200,7 +145,6 @@ impl NineSlice {
         }
     }
 
-    /// 绑定图集子区域归一化 UV `[u0, v0, u1, v1]`。
     #[inline]
     #[must_use]
     pub const fn with_source_uv(mut self, source_uv: [f32; 4]) -> Self {
@@ -208,7 +152,6 @@ impl NineSlice {
         self
     }
 
-    /// 设置中心区填充模式。
     #[inline]
     #[must_use]
     pub const fn with_center_mode(mut self, mode: NineSliceFillMode) -> Self {
@@ -216,7 +159,6 @@ impl NineSlice {
         self
     }
 
-    /// 分别设置上下边缘（水平）与左右边缘（垂直）的填充模式。
     #[inline]
     #[must_use]
     pub const fn with_edge_modes(
@@ -229,7 +171,6 @@ impl NineSlice {
         self
     }
 
-    /// 统一设置中心与四条边缘的填充模式。
     #[inline]
     #[must_use]
     pub const fn with_fill_mode(mut self, mode: NineSliceFillMode) -> Self {
@@ -239,7 +180,6 @@ impl NineSlice {
         self
     }
 
-    /// 设置边角缩放保真倍率（非有限或非正值在求值时自动回退为 `1.0`）。
     #[inline]
     #[must_use]
     pub const fn with_scale(mut self, scale: f32) -> Self {
@@ -247,7 +187,6 @@ impl NineSlice {
         self
     }
 
-    /// 设置是否绘制中心区。
     #[inline]
     #[must_use]
     pub const fn with_draw_center(mut self, draw_center: bool) -> Self {
@@ -255,10 +194,6 @@ impl NineSlice {
         self
     }
 
-    /// 将当前九宫格在目标矩形 `target` 内展开为有序切片四边形列表。
-    ///
-    /// 若 `target` 或 `source_size` 任一维度非正或非有限，返回空列表；
-    /// 当目标尺寸小于左右/上下边距之和时，边距按比例收缩以保证切片永不重叠或翻转。
     #[must_use]
     pub fn layout_quads(&self, target: Rect) -> Vec<NineSliceQuad> {
         let src_w = self.source_size[0];
@@ -388,7 +323,6 @@ impl NineSlice {
         quads
     }
 
-    /// 将当前九宫格在目标矩形 `target` 内构建为索引三角形网格。
     #[must_use]
     pub fn build_mesh(&self, target: Rect) -> NineSliceMesh {
         let quads = self.layout_quads(target);
@@ -427,13 +361,11 @@ impl NineSlice {
     }
 }
 
-/// 清洗单个边距数值：非有限或负值归零。
 #[inline]
 fn sanitize_non_negative(v: f32) -> f32 {
     if v.is_finite() && v > 0.0 { v } else { 0.0 }
 }
 
-/// 将一对非负边距 `(a, b)` 钳制至不超过总跨度 `span`，超限时按比例缩放。
 #[inline]
 fn clamp_pair_to_span(a: f32, b: f32, span: f32) -> (f32, f32) {
     let sum = a + b;
@@ -445,7 +377,6 @@ fn clamp_pair_to_span(a: f32, b: f32, span: f32) -> (f32, f32) {
     }
 }
 
-/// 按拉伸或平铺模式向输出列表追加单个区域的一个或多个切片四边形。
 fn emit_patch(
     out: &mut Vec<NineSliceQuad>,
     role: NineSlicePatchRole,
@@ -467,7 +398,6 @@ fn emit_patch(
     let count_x = ((w / step_x).ceil() as usize).clamp(1, MAX_NINE_SLICE_TILES_PER_AXIS);
     let count_y = ((h / step_y).ceil() as usize).clamp(1, MAX_NINE_SLICE_TILES_PER_AXIS);
 
-    // 若触发单轴平铺数量上限，自动放大步长以完整覆盖目标区域，不留空白缝隙。
     let eff_step_x = if tile_w.is_some() && count_x == MAX_NINE_SLICE_TILES_PER_AXIS {
         (w / count_x as f32).max(step_x)
     } else {
@@ -530,7 +460,6 @@ mod tests {
                 .expect("expected patch role")
         };
 
-        // 四个角区保持原始边距（不形变）。
         let tl = find(NineSlicePatchRole::TopLeft);
         assert_eq!(tl.bounds, Rect::new(100.0, 50.0, 8.0, 10.0));
         assert!(approx_eq(tl.uv[0], 0.0));
@@ -549,13 +478,11 @@ mod tests {
         let br = find(NineSlicePatchRole::BottomRight);
         assert_eq!(br.bounds, Rect::new(288.0, 164.0, 12.0, 6.0));
 
-        // 边缘仅沿单向拉伸。
         let top = find(NineSlicePatchRole::Top);
         assert_eq!(top.bounds, Rect::new(108.0, 50.0, 180.0, 10.0));
         let left = find(NineSlicePatchRole::Left);
         assert_eq!(left.bounds, Rect::new(100.0, 60.0, 8.0, 104.0));
 
-        // 中心区随目标尺寸缩放。
         let center = find(NineSlicePatchRole::Center);
         assert_eq!(center.bounds, Rect::new(108.0, 60.0, 180.0, 104.0));
         assert!(approx_eq(center.uv[0], 8.0 / 64.0));
@@ -577,7 +504,6 @@ mod tests {
     fn nine_slice_shrinks_corners_proportionally_when_target_is_smaller_than_insets() {
         let ns = NineSlice::new([64.0, 64.0], NineSliceInsets::new(20.0, 10.0, 20.0, 30.0));
         let quads = ns.layout_quads(Rect::new(0.0, 0.0, 20.0, 20.0));
-        // 中心与四条边退化为零面积，仅保留按比例收缩后的 4 个角区且互不重叠。
         assert_eq!(quads.len(), 4);
         assert!(quads.iter().all(|q| q.role.is_corner()));
         assert_eq!(quads[0].bounds, Rect::new(0.0, 0.0, 10.0, 5.0));
@@ -595,8 +521,6 @@ mod tests {
             .iter()
             .find(|q| q.role == NineSlicePatchRole::Center)
             .expect("center quad");
-        // 16/64 = 0.25 步进，映射到 [0.25..0.75] 宽 0.5 → [0.375..0.625]；
-        // 映射到 [0.5..1.0] 高 0.5 → [0.625..0.875]。
         assert!(approx_eq(center.uv[0], 0.375));
         assert!(approx_eq(center.uv[1], 0.625));
         assert!(approx_eq(center.uv[2], 0.625));
@@ -605,14 +529,12 @@ mod tests {
 
     #[test]
     fn nine_slice_tile_mode_emits_exact_tiled_subquads_with_clipped_remainder_uv() {
-        // 源 32×32，边距 8 → 中心源尺寸 16×16。目标 64×56 → 中心目标尺寸 48×40（水平 3 块，垂直 2.5 块）。
         let ns = NineSlice::new([32.0, 32.0], NineSliceInsets::uniform(8.0))
             .with_center_mode(NineSliceFillMode::Tile);
         let quads = ns.layout_quads(Rect::new(0.0, 0.0, 64.0, 56.0));
         let center_quads: Vec<_> = quads.iter().filter(|q| q.role.is_center()).collect();
         assert_eq!(center_quads.len(), 3 * 3);
 
-        // 最后一行（垂直 0.5 块）高度为 8，UV v 区间减半（0.25..0.50）。
         let last = center_quads.last().expect("last center tile");
         assert_eq!(last.bounds, Rect::new(40.0, 40.0, 16.0, 8.0));
         assert!(approx_eq(last.uv[0], 0.25));
@@ -626,7 +548,6 @@ mod tests {
         let ns =
             NineSlice::new([64.0, 64.0], NineSliceInsets::uniform(8.0)).with_draw_center(false);
         let mesh = ns.build_mesh(Rect::new(10.0, 20.0, 100.0, 80.0));
-        // 8 个边框切片 × 4 顶点 = 32 顶点，8 × 6 索引 = 48 索引。
         assert_eq!(mesh.vertices.len(), 32);
         assert_eq!(mesh.indices.len(), 48);
         assert!(

@@ -1,10 +1,3 @@
-//! Thin WCT 8.2 Parity delegate for `StackedNotificationsBehavior`.
-//!
-//! Preserves the public Windows Community Toolkit 8.2 `StackedNotificationsBehavior`
-//! contract while delegating queue scheduling to [`crate::notice::NoticeManager`] and
-//! front-card rendering to the unified inline [`crate::alert::AlertDesc`] / [`crate::alert::emit_alert`]
-//! primitives. Maintains a constant primitive count across all 24 `ControlState` combinations
-//! with zero `BadgeDesc` and zero `999.0` pill radii.
 
 use accesskit::{Live, Role};
 use unbound_a11y::A11yNode;
@@ -19,28 +12,19 @@ use crate::primitive::outlined;
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// Card corner radius (`4.0dp`, matching WinUI `ControlCornerRadius`).
 const CARD_RADIUS: f32 = 4.0;
-/// Active notification title font size in logical pixels.
 const TITLE_FONT_SIZE: f32 = 13.0;
-/// Queued summary font size in logical pixels.
 const DETAIL_FONT_SIZE: f32 = 11.0;
-/// Default channel used by the thin [`NoticeManager`] queue delegate.
 const PARITY_CHANNEL: NoticeChannel = NoticeChannel::Transient;
-/// Default anchor used by the thin [`NoticeManager`] queue delegate.
 const PARITY_ANCHOR: NoticeAnchor = NoticeAnchor::TopCenter;
 
-/// Single stacked notification item payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StackedNotificationItem {
-    /// Notification title.
     pub title: String,
-    /// Secondary copy or queued summary text.
     pub summary: String,
 }
 
 impl StackedNotificationItem {
-    /// Creates a new stacked notification item.
     #[must_use]
     pub fn new(title: impl Into<String>, summary: impl Into<String>) -> Self {
         Self {
@@ -50,11 +34,6 @@ impl StackedNotificationItem {
     }
 }
 
-/// Thin WCT 8.2 Parity queue delegate backed directly by [`NoticeManager`].
-///
-/// Configures the underlying [`NoticeManager`] with `max_visible = 1` so only the
-/// highest-priority active notification is displayed while remaining notifications
-/// stay queued and automatically promote when the active notification is dismissed.
 #[derive(Clone, Debug)]
 pub struct StackedNotificationsBehavior {
     manager: NoticeManager,
@@ -67,7 +46,6 @@ impl Default for StackedNotificationsBehavior {
 }
 
 impl StackedNotificationsBehavior {
-    /// Creates an empty WCT 8.2 stacked notification queue backed by [`NoticeManager`].
     #[must_use]
     pub fn new() -> Self {
         let manager = NoticeManager::new()
@@ -77,7 +55,6 @@ impl StackedNotificationsBehavior {
         Self { manager }
     }
 
-    /// Pushes a notification item into the underlying [`NoticeManager`] and returns its ID.
     pub fn push(&mut self, item: StackedNotificationItem) -> u64 {
         let id = self.manager.allocate_id();
         let entry = NoticeEntry::standard_card(id, item.title, item.summary)
@@ -89,7 +66,6 @@ impl StackedNotificationsBehavior {
         id
     }
 
-    /// Dismisses the currently active notification so the next queued item promotes immediately.
     pub fn dismiss_active(&mut self) -> bool {
         let Some(active_id) = self
             .manager
@@ -102,7 +78,6 @@ impl StackedNotificationsBehavior {
         self.manager.dismiss(active_id)
     }
 
-    /// Returns the currently active (top-of-stack) notification item, if any.
     #[must_use]
     pub fn active(&self) -> Option<StackedNotificationItem> {
         let entry = self
@@ -116,41 +91,34 @@ impl StackedNotificationsBehavior {
         ))
     }
 
-    /// Returns the number of queued notifications waiting behind the active item.
     #[must_use]
     pub fn queued_count(&self) -> usize {
         self.manager.hidden_count_for(PARITY_CHANNEL, PARITY_ANCHOR)
     }
 
-    /// Total number of active + queued notifications managed by the underlying [`NoticeManager`].
     #[must_use]
     pub fn len(&self) -> usize {
         self.manager.len()
     }
 
-    /// Returns whether there are no active or queued notifications.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.manager.is_empty()
     }
 
-    /// Clears all active and queued notifications.
     pub fn clear(&mut self) {
         self.manager.clear();
     }
 
-    /// Exposes a read-only reference to the backing [`NoticeManager`].
     #[must_use]
     pub const fn manager(&self) -> &NoticeManager {
         &self.manager
     }
 
-    /// Exposes a mutable reference to the backing [`NoticeManager`].
     pub fn manager_mut(&mut self) -> &mut NoticeManager {
         &mut self.manager
     }
 
-    /// Projects the current [`NoticeManager`] queue state into a [`StackedNotificationsBehaviorDesc`].
     #[must_use]
     pub fn to_desc(&self, rect: Rect) -> Option<StackedNotificationsBehaviorDesc> {
         StackedNotificationsBehaviorDesc::from_notice_manager(
@@ -162,23 +130,16 @@ impl StackedNotificationsBehavior {
     }
 }
 
-/// Pure-data descriptor for the WCT 8.2 `StackedNotificationsBehavior` control.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StackedNotificationsBehaviorDesc {
-    /// Outer notification stack bounds.
     pub rect: Rect,
-    /// Currently visible top-of-stack notification item.
     pub active: StackedNotificationItem,
-    /// Number of queued notifications waiting behind the active card.
     pub queued_count: usize,
-    /// Accessible control name.
     pub label: String,
-    /// Base draw-order key.
     pub z: f32,
 }
 
 impl StackedNotificationsBehaviorDesc {
-    /// Creates a stacked notification bar descriptor.
     #[must_use]
     pub fn new(rect: Rect, active: StackedNotificationItem, queued_count: usize) -> Self {
         Self {
@@ -190,21 +151,17 @@ impl StackedNotificationsBehaviorDesc {
         }
     }
 
-    /// Overrides the base draw-order key.
     #[must_use]
     pub const fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// Default WCT 8.2 `StackedNotificationsBehavior` parity fixture descriptor.
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, StackedNotificationItem::new("Saved", "2 queued"), 2)
     }
 
-    /// Projects the top visible entry and hidden queued count from a [`NoticeManager`] slot
-    /// into a [`StackedNotificationsBehaviorDesc`].
     #[must_use]
     pub fn from_notice_manager(
         rect: Rect,
@@ -228,8 +185,6 @@ impl StackedNotificationsBehaviorDesc {
         ))
     }
 
-    /// Materializes a thin [`NoticeManager`] snapshot representing this descriptor's active
-    /// notification and `queued_count` queued entries.
     #[must_use]
     pub fn to_notice_manager(&self) -> NoticeManager {
         let mut queue = StackedNotificationsBehavior::new();
@@ -244,12 +199,10 @@ impl StackedNotificationsBehaviorDesc {
     }
 }
 
-/// Clamps floating-point draw order into `u16`.
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// Emits stacked notification primitives without text glyph shaping.
 #[must_use]
 pub fn emit_stacked_notifications_behavior(
     node: u64,
@@ -259,9 +212,6 @@ pub fn emit_stacked_notifications_behavior(
     emit_stacked_notifications_behavior_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// Emits stacked notification primitives by delegating the front card to the unified inline
-/// [`AlertDesc`] / [`emit_alert`] renderer while placing a single subtle stack-depth card
-/// behind it to represent queued entries.
 #[must_use]
 pub fn emit_stacked_notifications_behavior_with_shaper<
     F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>,
@@ -291,7 +241,6 @@ pub fn emit_stacked_notifications_behavior_with_shaper<
         Token::CARD_BORDER
     };
 
-    // Subtle back card indicating stacked/queued notifications behind the active front card.
     let stack_offset = 6.0_f32;
     let back_rect = Rect::new(
         desc.rect.origin.x + 8.0,
@@ -309,7 +258,6 @@ pub fn emit_stacked_notifications_behavior_with_shaper<
         base_z,
     );
 
-    // Delegate the active top-of-stack card directly to the unified inline `AlertDesc` renderer.
     let front_h = (desc.rect.height() - stack_offset).max(0.0);
     let front_rect = Rect::new(desc.rect.origin.x, desc.rect.origin.y, desc.rect.width(), front_h);
     let mut front_alert = AlertDesc::new(front_rect, Severity::Success, desc.active.title.clone())

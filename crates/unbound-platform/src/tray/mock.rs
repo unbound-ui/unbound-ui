@@ -1,5 +1,3 @@
-//! 无头并发安全的内存托盘测试双替（零全局静态状态）。
-
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -14,61 +12,35 @@ use super::model::{
 };
 use super::{TrayBackend, TrayNotificationSeverity};
 
-/// 内存测试双替记录的一条气泡/桌面通知。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MockTrayNotification {
-    /// 发出通知的托盘实例标识。
     pub tray_id: TrayId,
-    /// 通知标题。
     pub title: String,
-    /// 通知正文。
     pub body: String,
-    /// 通知严重级别。
     pub severity: TrayNotificationSeverity,
 }
 
-/// 单个托盘实例的可观测只读快照。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MockTraySnapshot {
-    /// 托盘实例标识。
     pub id: TrayId,
-    /// 当前悬停提示文案。
     pub tooltip: String,
-    /// 当前图标来源。
     pub icon: TrayIconSource,
-    /// 当前运行状态。
     pub status: TrayStatus,
-    /// 当前可见性。
     pub visible: bool,
-    /// 当前常规菜单树。
     pub menu: TrayMenuModel,
-    /// 当前常规菜单修订号。
     pub menu_revision: u32,
-    /// 当前急救菜单树。
     pub rescue_menu: TrayMenuModel,
-    /// 当前急救菜单修订号。
     pub rescue_menu_revision: u32,
-    /// 当前左键点击触发策略。
     pub activation_policy: TrayActivationPolicy,
-    /// 当前托盘主题模式。
     pub theme: TrayThemeMode,
-    /// 当前心跳超时阈值（毫秒）。
     pub heartbeat_timeout_ms: u64,
-    /// 当前心跳是否处于停滞态。
     pub heartbeat_stalled: bool,
-    /// 累计收到主线程心跳上报次数。
     pub heartbeat_count: u64,
-    /// 当前上下文菜单呈现策略。
     pub menu_presentation_policy: TrayMenuPresentationPolicy,
-    /// 当前自定义菜单认领超时时间（毫秒）。
     pub custom_menu_timeout_ms: u64,
-    /// 当前自定义菜单票据认领状态。
     pub claim_state: TrayMenuClaimState,
-    /// 累计回退或直弹原生常规菜单的次数。
     pub native_normal_fallback_count: u64,
-    /// 累计 0ms 短路直弹原生急救菜单的次数。
     pub native_rescue_count: u64,
-    /// 累计宿主成功认领自定义菜单的次数。
     pub custom_claimed_count: u64,
 }
 
@@ -107,11 +79,9 @@ struct MockTrayInner {
     wake_count: AtomicUsize,
     state: Mutex<MockTrayState>,
     waker: Mutex<Option<TrayWaker>>,
-    /// 独立分锁存储急救回调，保证触发急救回调时不占用主状态锁。
     rescue_callbacks: Mutex<HashMap<(TrayId, TrayMenuId), RescueCallback>>,
 }
 
-/// 可克隆、并发安全、零全局静态状态的内存托盘后端实现。
 #[derive(Clone)]
 pub struct MockTrayBackend {
     inner: Arc<MockTrayInner>,
@@ -133,7 +103,6 @@ impl core::fmt::Debug for MockTrayBackend {
 }
 
 impl MockTrayBackend {
-    /// 创建全新的隔离内存托盘后端实例。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -149,7 +118,6 @@ impl MockTrayBackend {
         }
     }
 
-    /// 配置该模拟宿主是否支持独立左键激活（用于验证受限宿主的诚实降级）。
     #[must_use]
     pub fn with_separate_activate(self, supported: bool) -> Self {
         self.inner
@@ -158,7 +126,6 @@ impl MockTrayBackend {
         self
     }
 
-    /// 配置该模拟后端是否支持自定义上下文菜单渲染（默认 `true`）。
     #[must_use]
     pub fn with_custom_menu_support(self, supported: bool) -> Self {
         self.inner
@@ -187,7 +154,6 @@ impl MockTrayBackend {
         }
     }
 
-    /// 直接向事件队列注入一条托盘事件，并在安装了 waker 时立即唤醒主循环。
     pub fn inject_event(&self, event: TrayEvent) {
         {
             let mut state = self.lock_state();
@@ -196,7 +162,6 @@ impl MockTrayBackend {
         self.notify_waker();
     }
 
-    /// 模拟用户主点击指定托盘实例，按实例触发策略与宿主能力解析并推入事件。
     pub fn simulate_activate(&self, id: TrayId) -> Option<TrayEvent> {
         let policy = {
             let state = self.lock_state();
@@ -213,9 +178,6 @@ impl MockTrayBackend {
         Some(event)
     }
 
-    /// 模拟用户选中托盘菜单命令：
-    /// 若命中该实例注册的同步急救回调，则在释放锁后同步执行并返回 `true`；
-    /// 否则推入 [`TrayEvent::MenuCommand`] 并触发 waker，返回 `false`。
     pub fn simulate_menu_command(&self, id: TrayId, menu_id: TrayMenuId) -> bool {
         let callback = {
             let map = self
@@ -233,7 +195,6 @@ impl MockTrayBackend {
         false
     }
 
-    /// 模拟桌面面板或任务栏重启：对所有存活且可见的托盘实例派发 [`TrayEvent::Reattached`]。
     pub fn simulate_reattach_all(&self) -> Vec<TrayId> {
         let reattached: Vec<TrayId> = {
             let mut state = self.lock_state();
@@ -253,11 +214,6 @@ impl MockTrayBackend {
         reattached
     }
 
-    /// 模拟用户触发指定托盘实例的上下文菜单，并按三态分流规则更新状态。
-    ///
-    /// - 心跳停滞且急救菜单非空：0ms 计入 `native_rescue_count`；
-    /// - 有效策略为 `NativeOnly`：计入 `native_normal_fallback_count`；
-    /// - 有效策略为 `CustomWithNativeFallback`：签发票据、推入自定义菜单请求队列并唤醒 waker。
     pub fn simulate_context_menu(
         &self,
         id: TrayId,
@@ -313,14 +269,12 @@ impl MockTrayBackend {
         Some(kind)
     }
 
-    /// 推进模拟后端的虚拟心跳时钟（毫秒），返回推进后的当前时间戳。
     pub fn advance_heartbeat_ms(&self, delta_ms: u64) -> u64 {
         let mut state = self.lock_state();
         state.now_ms = state.now_ms.saturating_add(delta_ms);
         state.now_ms
     }
 
-    /// 推进模拟后端虚拟时钟（毫秒），自动将所有到期 `Pending` 票据切为 `FallbackToNative` 并递增回退计数。
     pub fn advance_claim_clock_ms(&self, delta_ms: u64) -> Vec<(TrayId, TrayMenuRequestId)> {
         let mut state = self.lock_state();
         state.now_ms = state.now_ms.saturating_add(delta_ms);
@@ -336,7 +290,6 @@ impl MockTrayBackend {
         expired
     }
 
-    /// 返回指定托盘实例当前应当展示的菜单树（停滞时自动切换急救菜单）。
     #[must_use]
     pub fn active_menu(&self, id: TrayId) -> Option<TrayMenuModel> {
         let state = self.lock_state();
@@ -352,14 +305,12 @@ impl MockTrayBackend {
         )
     }
 
-    /// 返回当前所有存活托盘实例的有序标识列表。
     #[must_use]
     pub fn live_ids(&self) -> Vec<TrayId> {
         let state = self.lock_state();
         state.instances.keys().copied().collect()
     }
 
-    /// 返回指定托盘实例的完整状态快照。
     #[must_use]
     pub fn snapshot(&self, id: TrayId) -> Option<MockTraySnapshot> {
         let state = self.lock_state();
@@ -388,14 +339,12 @@ impl MockTrayBackend {
         })
     }
 
-    /// 返回自创建以来记录的全部托盘通知副本。
     #[must_use]
     pub fn notifications(&self) -> Vec<MockTrayNotification> {
         let state = self.lock_state();
         state.notifications.clone()
     }
 
-    /// 返回已触发 waker 唤醒回调的总次数。
     #[must_use]
     pub fn wake_count(&self) -> usize {
         self.inner.wake_count.load(Ordering::SeqCst)

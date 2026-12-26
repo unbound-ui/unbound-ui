@@ -1,10 +1,4 @@
-//! 07_async_assets_and_i18n：异步资产加载、图像与原生多语言切换示例。
-//! lang-allow: i18n 示例的双语词条，中文是演示数据
-//!
-//! 演示内容：
-//! - 后台异步解码与暂存环（staging ring）资产管线。
-//! - 基于 `AppContext::i18n` 与 `ViewBuilder::t` / `t_args` / `t_plural` 的原生多语言本地化（默认 `English`，支持 `简体中文`）。
-//! - 图像四边形渲染与加载指示器。
+// lang-allow: i18n 示例的双语词条，中文是演示数据
 
 use unbound_app::prelude::*;
 use unbound_input::PointerButton;
@@ -135,7 +129,6 @@ pub fn run_headless_check() {
     assert_eq!(runtime.state().language, Language::English);
     assert_eq!(runtime.context().locale(), Locale::EnUs);
 
-    // 切换至简体中文
     let btn_rect = runtime
         .widget_rect(BTN_LANG_ZH)
         .expect("Chinese button mounted");

@@ -1,10 +1,3 @@
-//! Showcase `CustomViewport` 组件页 L3 离屏 GPU 像素回归测试。
-//!
-//! 通过 [`OffscreenTestHarness`] 驱动真实 Vulkan / Lavapipe 离屏渲染管线，验证：
-//! 1. 展厅 `CustomViewport` 组件页动态注册纯 Vulkan `CustomViewportPass` 后，合成非纯色渐变与几何像素并上报真实显存；
-//! 2. 切换色板旋钮（`Aurora` -> `Sunset`）、推进动画相位与点击覆盖层 HUD 按钮后，视口区域像素产生显著差分且覆盖层可靠拦截点击；
-//! 3. 切换 `MSAA`（4x -> 1x）与 `render_scale`（1.0 -> 0.5）后无泄漏重挂并保持有效输出，默认静止态严格遵守 0-FPS 休眠契约。
-
 use rustc_hash::FxHashSet;
 use showcase::custom_viewport_pass::{
     SHOWCASE_CUSTOM_VIEWPORT_BUFFER_BYTES, SHOWCASE_CUSTOM_VIEWPORT_ID,
@@ -18,7 +11,6 @@ use unbound_app::testing::{OffscreenInitError, OffscreenTestHarness, RgbaImage};
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
 
-/// 初始化已切至 `CustomViewport` 组件详情页的 L3 离屏测试宿主；无可用 Vulkan/软光栅设备时跳过。
 fn init_custom_viewport_harness() -> Option<OffscreenTestHarness<GalleryApp>> {
     let mut app = GalleryApp::new();
     app.open_custom_viewport_page();
@@ -32,7 +24,6 @@ fn init_custom_viewport_harness() -> Option<OffscreenTestHarness<GalleryApp>> {
     }
 }
 
-/// 驱动离屏宿主直至 `CustomViewport` Bindless 槽位提交就绪，返回最新回读帧与视口逻辑矩形。
 fn render_until_viewport_ready(
     harness: &mut OffscreenTestHarness<GalleryApp>,
 ) -> (RgbaImage, Rect) {
@@ -76,7 +67,6 @@ fn render_until_viewport_ready(
     (frame, vp_rect)
 }
 
-/// 裁取自定义视口舞台内部核心采样子矩形（避开边框与顶部 HUD 按钮）。
 fn interior_sample_rect(vp_rect: Rect) -> Rect {
     let left = vp_rect.origin.x + 16.0;
     let top = vp_rect.origin.y + 52.0;
@@ -85,7 +75,6 @@ fn interior_sample_rect(vp_rect: Rect) -> Rect {
     Rect::new(left, top, width, height)
 }
 
-/// 统计给定矩形区域内量化后不同 RGB 颜色桶数量。
 fn count_distinct_quantized_colors(image: &RgbaImage, rect: Rect) -> usize {
     let x0 = (rect.origin.x.floor().max(0.0) as u32).min(image.width);
     let y0 = (rect.origin.y.floor().max(0.0) as u32).min(image.height);
@@ -138,7 +127,6 @@ fn showcase_custom_viewport_renders_pass_pixels_and_reports_vram() {
         harness.runtime().app().state.custom_viewport.attach_count() >= 1,
         "custom viewport pass must have executed on_attach"
     );
-    // 默认静止态（Animate = false）严格遵守 0-FPS 休眠契约。
     assert!(
         !harness
             .runtime_mut()
@@ -174,7 +162,6 @@ fn showcase_custom_viewport_palette_phase_and_hud_overlay_produce_pixel_diffs() 
     let (aurora_frame, vp_rect) = render_until_viewport_ready(&mut harness);
     let sample_rect = interior_sample_rect(vp_rect);
 
-    // 1. 切换色板旋钮（Aurora -> Sunset），验证离屏像素发生显著变化。
     harness
         .runtime_mut()
         .application_mut()
@@ -195,7 +182,6 @@ fn showcase_custom_viewport_palette_phase_and_hud_overlay_produce_pixel_diffs() 
         "switching Palette to Sunset should significantly change pixels (ratio={palette_diff:.4}, max_delta={palette_max_delta})"
     );
 
-    // 2. 开启 Animate 并推进若干 Tick 帧，验证相位推进引起像素差分；随后关闭并确认恢复 0-FPS 休眠。
     let phase_before = harness.runtime().app().state.custom_viewport.phase();
     harness
         .runtime_mut()
@@ -236,7 +222,6 @@ fn showcase_custom_viewport_palette_phase_and_hud_overlay_produce_pixel_diffs() 
         "disabling Animate must restore 0-FPS idle sleep"
     );
 
-    // 3. 点击覆盖层 HUD 的第一个按钮（位于 vp_rect 左上角内缩 12px 处，尺寸 124x30），验证覆盖层拦截点击。
     let hud_btn_center = Vec2::new(
         vp_rect.origin.x + 12.0 + 62.0,
         vp_rect.origin.y + 12.0 + 15.0,
@@ -274,7 +259,6 @@ fn showcase_custom_viewport_msaa_and_render_scale_switch_cleanly() {
     let (_base_frame, vp_rect) = render_until_viewport_ready(&mut harness);
     let attaches_before = harness.runtime().app().state.custom_viewport.attach_count();
 
-    // 切换 MSAA 为 1x、render_scale 为 0.5，验证 Pass 重新挂载与有效输出。
     harness
         .runtime_mut()
         .application_mut()

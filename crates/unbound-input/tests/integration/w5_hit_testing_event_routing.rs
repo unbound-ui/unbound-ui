@@ -1,14 +1,3 @@
-//! Wave-5 hit-testing, pointer capture, and event routing boundary regression tests.
-//!
-//! Covers:
-//! 1. Overlapping z-order hit priority (`HitLayer`, `z`, explicit `order`, registration order).
-//! 2. Clip rect outside click pass-through (rect, rounded/superellipse, and degenerate clips).
-//! 3. Disabled / invisible / pass-through node skipping (zero-size, negative-size, `receive_events = false`).
-//! 4. Pointer capture lifecycle, capture/bubble dispatch order, `stop_propagation` blocking,
-//!    ancestor hover bubbling isolation, and `InputRoutingPipeline` / `WheelBoundaryPolicy` arbitration.
-//! 5. Extreme coordinate (`negative`, `huge`, `NaN`, `±Inf`, zero-width/zero-height) zero-panic
-//!    sanitization and double-run determinism verification.
-
 use unbound_abi::LayerTier;
 use unbound_input::{
     Buttons, ClipRect, CursorKind, DEBUG_LAYER, HitLayer, HitPolicyFlags, HitRegion,
@@ -31,8 +20,6 @@ enum DispatchPhase {
     Bubble,
 }
 
-/// Dispatches an event along a top-to-bottom pick stack in DOM-style capture -> target -> bubble
-/// order, halting further propagation as soon as `handler` returns `true` (`stop_propagation`).
 fn dispatch_capture_then_bubble<F>(
     pick_stack_top_first: &[&HitRegion],
     mut handler: F,
@@ -45,7 +32,6 @@ where
         return trace;
     };
 
-    // Capture phase: outermost ancestor -> innermost ancestor.
     for ancestor in ancestors_top_first.iter().rev() {
         trace.push((DispatchPhase::Capture, ancestor.node));
         if handler(DispatchPhase::Capture, ancestor.node) {
@@ -53,13 +39,11 @@ where
         }
     }
 
-    // Target phase.
     trace.push((DispatchPhase::Target, target.node));
     if handler(DispatchPhase::Target, target.node) {
         return trace;
     }
 
-    // Bubble phase: innermost ancestor -> outermost ancestor.
     for ancestor in ancestors_top_first {
         trace.push((DispatchPhase::Bubble, ancestor.node));
         if handler(DispatchPhase::Bubble, ancestor.node) {
@@ -75,7 +59,6 @@ fn w5_overlapping_z_order_layer_order_and_registration_priority() {
     let probe = Vec2::new(50.0, 50.0);
     let bounds = rect(0.0, 0.0, 100.0, 100.0);
 
-    // 1. Strict layer precedence overrides arbitrarily large z, order, and node IDs.
     let regions = vec![
         HitRegion::new(u64::MAX, HitLayer::Canvas, u32::MAX, bounds).with_order(u32::MAX),
         HitRegion::new(10, HitLayer::Flow, 500, bounds).with_order(50),
@@ -91,7 +74,6 @@ fn w5_overlapping_z_order_layer_order_and_registration_priority() {
     assert_eq!(pick(&regions, probe).map(|r| r.node), Some(60));
     assert_eq!(pick_index(&regions, probe), Some(6));
 
-    // 2. Within same layer: z > explicit order > registration index (never node ID hash).
     let same_layer = vec![
         HitRegion::ui(999, 10, bounds).with_order(5),
         HitRegion::ui(1, 10, bounds).with_order(5),
@@ -107,7 +89,6 @@ fn w5_overlapping_z_order_layer_order_and_registration_priority() {
     assert_eq!(pick(&same_layer, probe).map(|r| r.node), Some(3));
     assert_eq!(pick_index(&same_layer, probe), Some(3));
 
-    // Router pick / pick_all / hover must agree with free hit functions.
     let mut router = Router::default();
     router.set_regions(same_layer);
     let _ = router.pointer_move(probe);
@@ -147,20 +128,16 @@ fn w5_clip_rect_outside_clicks_pass_through_to_underlying_node() {
         zero_clip_node,
     ]);
 
-    // Inside rounded clip interior -> hits 300; zero-area clip node 400 is skipped.
     let inside_center = Vec2::new(60.0, 60.0);
     let _ = router.pointer_move(inside_center);
     assert_eq!(router.hover(), Some(300));
     assert_eq!(router.cursor(), CursorKind::Grab);
 
-    // Inside rectangular clip (20..100)^2 but cut off by rounded clip corner at (21, 21) ->
-    // passes through 300 and hits 200.
     let rounded_corner_miss = Vec2::new(21.0, 21.0);
     let _ = router.pointer_move(rounded_corner_miss);
     assert_eq!(router.hover(), Some(200));
     assert_eq!(router.cursor(), CursorKind::Pointer);
 
-    // Outside both clip rects at (150, 150) -> passes through 400, 300, 200 and clicks 100.
     let outside_clip = Vec2::new(150.0, 150.0);
     let down = router.pointer_down(outside_clip, 1.0);
     assert!(matches!(
@@ -188,14 +165,11 @@ fn w5_disabled_invisible_and_zero_size_nodes_are_skipped() {
     let active_base =
         HitRegion::ui(1, 1, rect(0.0, 0.0, 100.0, 100.0)).with_cursor(CursorKind::Pointer);
 
-    // Simulated disabled / pointer-events:none overlay above active_base.
     let disabled_passthrough =
         HitRegion::new(2, HitLayer::ModalStack, 99, rect(0.0, 0.0, 100.0, 100.0))
             .pass_through()
             .with_cursor(CursorKind::NotAllowed);
 
-    // Collapsed / invisible zero-width, zero-height, zero-area, and negative-size nodes positioned
-    // right on the probe coordinate.
     let zero_width = HitRegion::ui(3, 50, rect(40.0, 0.0, 0.0, 100.0));
     let zero_height = HitRegion::ui(4, 51, rect(0.0, 40.0, 100.0, 0.0));
     let zero_area_rounded =
@@ -262,7 +236,6 @@ fn w5_pointer_capture_eviction_cancel_and_drag_isolation() {
         HitRegion::ui(20, 2, rect(120.0, 0.0, 100.0, 100.0)).with_cursor(CursorKind::Pointer),
     ]);
 
-    // 1. Press node 10, cross drag slop outside viewport -> capture stays on 10.
     let down = router.pointer_down(Vec2::new(50.0, 50.0), 1.0);
     assert!(matches!(
         down,
@@ -285,21 +258,18 @@ fn w5_pointer_capture_eviction_cancel_and_drag_isolation() {
     ));
     assert_eq!(router.cursor(), CursorKind::Grabbing);
 
-    // Secondary button press/release during active left drag must not break primary capture.
     let _ = router.pointer_down_button(Vec2::new(155.0, 50.0), PointerButton::Right, 1.05);
     let sec_up = router.pointer_up_button(Vec2::new(155.0, 50.0), PointerButton::Right, 1.08);
     assert_eq!(sec_up.len(), 1);
     assert!(router.pointer().is_dragging());
     assert_eq!(router.pointer().capture(), Some(10));
 
-    // Drag continues to negative coordinates outside all regions.
     let drag_out = router.pointer_move(Vec2::new(-50.0, -25.0));
     assert!(matches!(
         drag_out,
         Some(PointerEvent::Drag { target: 10, .. })
     ));
 
-    // Primary release emits Up + DragEnd (no Click) and re-resolves hover.
     let up = router.pointer_up(Vec2::new(150.0, 50.0), 1.2);
     assert!(up.iter().any(|e| matches!(
         e,
@@ -314,7 +284,6 @@ fn w5_pointer_capture_eviction_cancel_and_drag_isolation() {
     assert_eq!(router.hover(), Some(20));
     assert_eq!(router.cursor(), CursorKind::Pointer);
 
-    // 2. Explicit grab_capture eviction and release_capture.
     assert_eq!(router.grab_capture(10), None);
     assert_eq!(
         router.grab_capture(20),
@@ -326,7 +295,6 @@ fn w5_pointer_capture_eviction_cancel_and_drag_isolation() {
     );
     assert_eq!(router.pointer().capture(), None);
 
-    // 3. Sub-slop release outside pressed target withholds Click and resets double-click sequence.
     let _ = router.pointer_down(Vec2::new(99.0, 50.0), 2.0);
     let miss_up = router.pointer_up(Vec2::new(101.0, 50.0), 2.05);
     assert!(!miss_up.iter().any(|e| matches!(
@@ -343,7 +311,6 @@ fn w5_pointer_capture_eviction_cancel_and_drag_isolation() {
         })
     ));
 
-    // 4. Physical button sync self-heals stuck capture.
     let lost = router.sync_pointer_buttons(Buttons::default());
     assert_eq!(lost, Some(PointerEvent::CaptureLost { target: 10 }));
     assert_eq!(router.pointer().capture(), None);
@@ -354,8 +321,6 @@ fn w5_event_capture_bubble_order_and_stop_propagation_barriers() {
     let probe = Vec2::new(50.0, 50.0);
     let bounds = rect(0.0, 0.0, 100.0, 100.0);
 
-    // Hierarchy (bottom -> top): root(1) -> card(2, ancestor_hover) -> panel(3, block_ancestor_hover)
-    // -> inner_group(4, ancestor_hover) -> leaf(5).
     let mut router = Router::default();
     router.set_regions(vec![
         HitRegion::ui(1, 1, bounds).with_ancestor_hover(true),
@@ -367,8 +332,6 @@ fn w5_event_capture_bubble_order_and_stop_propagation_barriers() {
         HitRegion::ui(5, 5, bounds),
     ]);
 
-    // 1. Ancestor hover bubbling stops at block_ancestor_hover barrier (node 3):
-    // 5 is direct hover, 4 and 3 receive ancestor hover, 2 and 1 are blocked.
     let _ = router.pointer_move(probe);
     assert_eq!(router.hover(), Some(5));
     assert_eq!(router.hovered_ancestors(), &[4, 3]);
@@ -378,7 +341,6 @@ fn w5_event_capture_bubble_order_and_stop_propagation_barriers() {
     assert!(!router.is_hovered(2));
     assert!(!router.is_hovered(1));
 
-    // 2. Capture -> Target -> Bubble order and stop_propagation at capture/target/bubble stages.
     let stack = router.pick_all(probe);
     assert_eq!(
         stack.iter().map(|r| r.node).collect::<Vec<_>>(),
@@ -401,7 +363,6 @@ fn w5_event_capture_bubble_order_and_stop_propagation_barriers() {
         ]
     );
 
-    // Stop during capture at node 2 -> prevents reaching 3, 4, target 5, and bubble phase.
     let stop_in_capture = dispatch_capture_then_bubble(&stack, |phase, node| {
         phase == DispatchPhase::Capture && node == 2
     });
@@ -410,7 +371,6 @@ fn w5_event_capture_bubble_order_and_stop_propagation_barriers() {
         vec![(DispatchPhase::Capture, 1), (DispatchPhase::Capture, 2)]
     );
 
-    // Stop at target node 5 -> prevents bubble phase.
     let stop_at_target = dispatch_capture_then_bubble(&stack, |phase, node| {
         phase == DispatchPhase::Target && node == 5
     });
@@ -425,7 +385,6 @@ fn w5_event_capture_bubble_order_and_stop_propagation_barriers() {
         ]
     );
 
-    // Stop during bubble at node 3 -> prevents bubbling to 2 and 1.
     let stop_in_bubble = dispatch_capture_then_bubble(&stack, |phase, node| {
         phase == DispatchPhase::Bubble && node == 3
     });
@@ -442,7 +401,6 @@ fn w5_event_capture_bubble_order_and_stop_propagation_barriers() {
         ]
     );
 
-    // 3. Cross-LayerTier & Cross-HitLayer isolation for ancestor hover bubbling.
     let tier_popup_z = u32::from(LayerTier::TransientPopup.base());
     router.set_regions(vec![
         HitRegion::ui(10, 1, bounds).with_ancestor_hover(true),
@@ -455,7 +413,6 @@ fn w5_event_capture_bubble_order_and_stop_propagation_barriers() {
         "ancestor hover must not cross LayerTier boundary"
     );
 
-    // 4. Unified routing pipeline arbitration & wheel boundary hard-stop.
     let modal_escape = InputRoutingPipeline::plan(
         &InputRoutingSnapshot {
             modal_trap_active: true,
@@ -506,18 +463,14 @@ struct DeterminismTrace {
 
 fn run_extreme_and_routing_scenario() -> DeterminismTrace {
     let regions = vec![
-        // Negative coordinate region.
         HitRegion::ui(1, 1, rect(-1_000_000.0, -1_000_000.0, 500_000.0, 500_000.0))
             .with_cursor(CursorKind::Pointer)
             .with_ancestor_hover(true),
-        // Huge finite coordinate region.
         HitRegion::ui(2, 2, rect(1.0e12, 1.0e12, 1.0e6, 1.0e6)).with_cursor(CursorKind::Grab),
-        // Standard origin region with clip and policy flags.
         HitRegion::ui(3, 5, rect(0.0, 0.0, 120.0, 80.0))
             .with_clip(ClipRect::rounded(rect(0.0, 0.0, 120.0, 80.0), 12.0))
             .with_policy(HitPolicyFlags::CONSUME_WHEEL.union(HitPolicyFlags::PRE_DISPATCH_WHEEL))
             .with_cursor(CursorKind::Text),
-        // Malformed / degenerate regions: zero width, zero height, negative size, NaN, ±Inf.
         HitRegion::ui(10, 99, rect(10.0, 10.0, 0.0, 50.0)),
         HitRegion::ui(11, 99, rect(10.0, 10.0, 50.0, 0.0)),
         HitRegion::ui(12, 99, rect(10.0, 10.0, -50.0, -50.0)),
@@ -591,8 +544,6 @@ fn run_extreme_and_routing_scenario() -> DeterminismTrace {
         trace.cursors.push(router.cursor());
     }
 
-    // Valid press on node 3, poisoned NaN move/refresh/wheel, then non-finite release must finish
-    // cleanly with finite fallback position and never leave the button stuck.
     let down = router.pointer_down(Vec2::new(40.0, 40.0), 1.0);
     trace.events.push(down.into_iter().collect());
     assert_eq!(
@@ -624,7 +575,6 @@ fn run_extreme_and_routing_scenario() -> DeterminismTrace {
     assert_eq!(router.pointer().capture(), None);
     trace.events.push(up_events);
 
-    // Valid wheel on node 3 still works cleanly after malformed inputs.
     let ok_wheel = router.wheel(Vec2::new(0.0, -2.0), Vec2::new(40.0, 40.0));
     assert_eq!(ok_wheel.first().map(|r| r.node), Some(3));
     trace.last_wheels.push(router.last_wheel());
@@ -634,7 +584,6 @@ fn run_extreme_and_routing_scenario() -> DeterminismTrace {
 
 #[test]
 fn w5_extreme_coordinates_zero_panic_sanitization_and_double_run_determinism() {
-    // 1. Direct geometry helpers must never panic and must reject non-finite / zero-size inputs.
     let bad_points = [
         Vec2::new(f32::NAN, 0.0),
         Vec2::new(0.0, f32::NAN),
@@ -662,7 +611,6 @@ fn w5_extreme_coordinates_zero_panic_sanitization_and_double_run_determinism() {
         assert_eq!(resize_edge(p, Vec2::new(800.0, 600.0), 6.0, 12.0), None);
     }
 
-    // Zero-size SDF and non-finite resize parameters must be rejected.
     assert_eq!(
         rounded_rect_sdf(rect(10.0, 10.0, 0.0, 50.0), [4.0; 4], Vec2::new(10.0, 20.0)),
         f32::INFINITY
@@ -685,7 +633,6 @@ fn w5_extreme_coordinates_zero_panic_sanitization_and_double_run_determinism() {
         Some(ResizeEdge::NorthWest)
     );
 
-    // PointerState direct non-finite sanitization check.
     let mut ps = PointerState::new(PointerConfig::default());
     let down = ps.on_down(
         Some(7),
@@ -708,7 +655,6 @@ fn w5_extreme_coordinates_zero_panic_sanitization_and_double_run_determinism() {
         Some(PointerEvent::Up { position, .. }) if position.is_finite()
     ));
 
-    // 2. Double-run determinism: two independent executions must produce bit-identical traces.
     let run_a = run_extreme_and_routing_scenario();
     let run_b = run_extreme_and_routing_scenario();
     assert_eq!(
@@ -716,9 +662,6 @@ fn w5_extreme_coordinates_zero_panic_sanitization_and_double_run_determinism() {
         "double-run hit-testing and event routing trace must be strictly deterministic"
     );
 
-    // Sanity check key hits from the scenario:
-    // probe 0 (-750k, -750k) -> node 1; probe 1 (1e12+500, 1e12+500) -> node 2;
-    // probe 2 (40, 40) -> node 3; malformed probes 4..8 -> None without poisoning hover.
     assert_eq!(run_a.picks[0], Some(1));
     assert_eq!(run_a.picks[1], Some(2));
     assert_eq!(run_a.picks[2], Some(3));
@@ -726,7 +669,6 @@ fn w5_extreme_coordinates_zero_panic_sanitization_and_double_run_determinism() {
     assert_eq!(run_a.picks[5], None);
     assert_eq!(run_a.picks[6], None);
     assert_eq!(run_a.picks[7], None);
-    // Hover stays on last valid target (node 3) after malformed NaN/Inf pointer moves.
     assert_eq!(run_a.hovers[2], Some(3));
     assert_eq!(run_a.hovers[4], Some(3));
     assert_eq!(run_a.hovers[5], Some(3));

@@ -1,9 +1,3 @@
-//! 性能诊断中心内置界面模块（载体无关、零磁盘 I/O）。
-//!
-//! 严格复用 `unbound_widgets::performance_monitor::telemetry_types` 与
-//! `unbound_app::performance` 的只读遥测快照、RAM/VRAM 账本与消费者定义，
-//! 开放宿主扩展槽与纯内存实验开关（零落盘契约）。
-
 pub mod event;
 pub mod model;
 pub mod state;

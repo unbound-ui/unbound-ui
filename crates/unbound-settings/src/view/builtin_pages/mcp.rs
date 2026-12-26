@@ -1,8 +1,3 @@
-//! MCP 服务条件内置模块（总开关、Stdio IPC、传输模式、监听地址/端口、Token 鉴权、白名单与分级能力权限）。
-//!
-//! 默认安全收口：远程暴露（`CrossDeviceHttp`）与底层 UI 操控（`ui_control_enabled`）默认关闭，
-//! 开启时必须经标准化不透明 `StandardAlertDialog` 二次确认。
-
 use unbound_app::mix_key;
 use unbound_app::settings::{SettingsIconSlot, SettingsPage};
 use unbound_icons::FluentIcon;
@@ -59,7 +54,6 @@ pub(super) fn render_mcp_module(
     let mcp = &store.builtin().mcp;
     let rt = &view_state.mcp_runtime;
 
-    // 1. 总开关、Stdio IPC 与传输模式
     page.card_group(mix_key(mod_key, 0x10), |group| {
         let status_label = if rt.server_running {
             strings.format_mcp_status_running(&rt.endpoint_url, rt.active_sessions)
@@ -201,7 +195,6 @@ pub(super) fn render_mcp_module(
         );
     });
 
-    // 2. 回环 Token 强制鉴权与 Allowed Hosts / Origins 白名单
     page.card_group(mix_key(mod_key, 0x20), |group| {
         let base_token = mcp.clone();
         let token_preview = if rt.masked_token_preview.is_empty() {
@@ -274,7 +267,6 @@ pub(super) fn render_mcp_module(
         );
     });
 
-    // 3. 分级能力权限（UI 操控开启经二次确认弹窗）
     page.card_group(mix_key(mod_key, 0x30), |group| {
         let base_ro = mcp.clone();
         group.card_highlighted(

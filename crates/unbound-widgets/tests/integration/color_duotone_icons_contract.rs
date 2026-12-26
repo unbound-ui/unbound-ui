@@ -1,15 +1,3 @@
-//! 彩色与双色图标系统（Spec #1151 / PR #1158）边界与跨控件回归测试套件。
-//!
-//! 仅依赖公开 API，重点守卫以下四类高风险边界：
-//! 1. 高对比度全链路边界：`FluentColorIcon` + `Disabled` + `HighContrast` 叠加态、
-//!    `Layered` 内嵌外部 `Svg(Multicolor)` 叠加 `HighContrast` / `Disabled` 组合态、
-//!    以及 `HighContrast` 切回常规主题后的原彩恢复与缓存命中；
-//! 2. `direct_color` 分层保护边界：`FluentColorIcon`、`DuotonePreset`、`Layered` 前景/辅助层、
-//!    3 语义槽 `SemanticTokens` SVG 与非法/空 SVG 的安全回退；
-//! 3. 滤波模式边界：`IconFilterMode::Auto`（`transform_idx == 0` vs `!= 0`）与显式
-//!    `Nearest` / `Bilinear` 覆写跨 `FluentColorIcon`、外部 `Svg(Multicolor)` 与 `Layered`；
-//! 4. 跨控件回归：10 个核心控件在启用/禁用与高对比度切换/恢复下的确定性输出与图元数恒定。
-
 use unbound_gpu::data::{ExternalTextureFilter, PrimFlags, PrimType};
 use unbound_icons::{
     DuotonePreset, FluentColorIcon, FluentIcon, IconAtlas, IconFilterMode, IconLayer,
@@ -73,7 +61,6 @@ fn fluent_color_disabled_high_contrast_and_restore_roundtrip() {
     let source = IconSource::fluent_color(FluentColorIcon::Settings);
     let mut atlas = IconAtlas::new();
 
-    // 1. 常规主题 + 启用态 -> PrimType::Image，Token::NONE，不透明度 1.0。
     atlas.begin_frame(1);
     let mut prims = Vec::new();
     let mut payloads = Vec::new();
@@ -91,7 +78,6 @@ fn fluent_color_disabled_high_contrast_and_restore_roundtrip() {
     assert_eq!(atlas.stats().rgba8_entries, 1);
     assert_eq!(atlas.stats().r8_entries, 0);
 
-    // 2. 常规主题 + 禁用态 -> 保持 PrimType::Image，仅应用 WINUI_DISABLED_OPACITY。
     atlas.begin_frame(2);
     prims.clear();
     payloads.clear();
@@ -111,7 +97,6 @@ fn fluent_color_disabled_high_contrast_and_restore_roundtrip() {
         prims[0].opacity()
     );
 
-    // 3. 高对比度 + 启用态 -> 降级为 R8 PrimType::Glyph + Token::TEXT_PRIMARY + opacity 1.0。
     atlas.begin_frame(3);
     prims.clear();
     payloads.clear();
@@ -133,7 +118,6 @@ fn fluent_color_disabled_high_contrast_and_restore_roundtrip() {
     assert!((prims[0].opacity() - 1.0).abs() < 0.02);
     assert_eq!(atlas.stats().r8_entries, 1);
 
-    // 4. 高对比度 + 禁用态叠加 -> R8 PrimType::Glyph + Token::TEXT_DISABLED，且绝不叠加双重透明度衰减。
     atlas.begin_frame(4);
     prims.clear();
     payloads.clear();
@@ -158,7 +142,6 @@ fn fluent_color_disabled_high_contrast_and_restore_roundtrip() {
         prims[0].opacity()
     );
 
-    // 5. 高对比度切回常规主题 -> 恢复原彩 PrimType::Image 且直接命中首次 RGBA8 缓存（零新增光栅化）。
     let rasterizations_before_restore = atlas.stats().rasterizations;
     let hits_before_restore = atlas.stats().cache_hits;
     atlas.begin_frame(5);
@@ -215,7 +198,6 @@ fn layered_embedded_multicolor_svg_high_contrast_disabled_and_restore() {
         prims
     };
 
-    // 常规 + 启用：层 0 为单色 Glyph，层 1 为原彩 Image。
     let normal_enabled = emit_case(&mut atlas, 1, false, false);
     assert_eq!(normal_enabled.len(), 2);
     assert_eq!(normal_enabled[0].prim_type(), PrimType::Glyph);
@@ -226,7 +208,6 @@ fn layered_embedded_multicolor_svg_high_contrast_disabled_and_restore() {
     assert_eq!(normal_enabled[1].prim_type(), PrimType::Image);
     assert!((normal_enabled[1].opacity() - 1.0).abs() < 0.02);
 
-    // 常规 + 禁用：层 0 走 TEXT_DISABLED，层 1 原彩应用 WINUI_DISABLED_OPACITY。
     let normal_disabled = emit_case(&mut atlas, 2, false, true);
     assert_eq!(normal_disabled.len(), 2);
     assert_eq!(normal_disabled[0].prim_type(), PrimType::Glyph);
@@ -237,7 +218,6 @@ fn layered_embedded_multicolor_svg_high_contrast_disabled_and_restore() {
     assert_eq!(normal_disabled[1].prim_type(), PrimType::Image);
     assert!((normal_disabled[1].opacity() - WINUI_DISABLED_OPACITY).abs() < 0.02);
 
-    // 高对比度 + 启用：层 1 多色 SVG 降级为 R8 Glyph + TEXT_PRIMARY，不透明度 1.0。
     let hc_enabled = emit_case(&mut atlas, 3, true, false);
     assert_eq!(hc_enabled.len(), 2);
     assert_eq!(hc_enabled[0].prim_type(), PrimType::Glyph);
@@ -248,7 +228,6 @@ fn layered_embedded_multicolor_svg_high_contrast_disabled_and_restore() {
     );
     assert!((hc_enabled[1].opacity() - 1.0).abs() < 0.02);
 
-    // 高对比度 + 禁用：两层均为 R8 Glyph + TEXT_DISABLED，且无双重透明度衰减。
     let hc_disabled = emit_case(&mut atlas, 4, true, true);
     assert_eq!(hc_disabled.len(), 2);
     for (idx, prim) in hc_disabled.iter().enumerate() {
@@ -260,7 +239,6 @@ fn layered_embedded_multicolor_svg_high_contrast_disabled_and_restore() {
         );
     }
 
-    // 切回常规主题 + 启用：原彩恢复且命中已有缓存零重光栅化。
     let rasters_before = atlas.stats().rasterizations;
     let restored = emit_case(&mut atlas, 5, false, false);
     assert_eq!(restored.len(), 2);
@@ -280,7 +258,6 @@ fn direct_color_protects_fluent_color_duotone_presets_and_three_slot_semantic_sv
     let mut atlas = IconAtlas::new();
     atlas.begin_frame(1);
 
-    // 1. FluentColorIcon：绝不染色 PRIM_IMAGE。
     let mut cmds = vec![
         IconDrawCommand::centered(
             IconSource::fluent_color(FluentColorIcon::Folder),
@@ -303,7 +280,6 @@ fn direct_color_protects_fluent_color_duotone_presets_and_three_slot_semantic_sv
     assert_eq!(prims[0].prim_type_and_flags & direct_flag, 0);
     assert_eq!(prims[0].fill_token_or_uv, Token::NONE.index() as u32);
 
-    // 2. DuotonePreset（含 Accent / AccentSoft / Secondary 层）：非前景强调/次级/柔和层绝不被 direct_color 污染。
     for (preset, expected_layer1_token) in [
         (DuotonePreset::Copy, Token::ICON_ACCENT),
         (DuotonePreset::FolderAccent, Token::ICON_ACCENT_SOFT),
@@ -334,7 +310,6 @@ fn direct_color_protects_fluent_color_duotone_presets_and_three_slot_semantic_sv
         );
         assert_eq!(prims[0].prim_type(), PrimType::Glyph);
         assert_eq!(prims[1].prim_type(), PrimType::Glyph);
-        // 第 2 层（Accent / AccentSoft）绝不被 direct_color 污染。
         assert_eq!(
             prims[1].prim_type_and_flags & direct_flag,
             0,
@@ -344,7 +319,6 @@ fn direct_color_protects_fluent_color_duotone_presets_and_three_slot_semantic_sv
             prims[1].fill_token_or_uv,
             expected_layer1_token.index() as u32
         );
-        // HiddenItems 与 Star 的第 0 层为 IconLayerColor::Secondary，同样绝不被污染。
         if matches!(preset, DuotonePreset::HiddenItems | DuotonePreset::Star) {
             assert_eq!(prims[0].prim_type_and_flags & direct_flag, 0);
             assert_eq!(
@@ -354,7 +328,6 @@ fn direct_color_protects_fluent_color_duotone_presets_and_three_slot_semantic_sv
         }
     }
 
-    // 3. 3 语义槽 SemanticTokens SVG：direct_color 仅作用于第 0 槽 primary，第 1/2 槽保持语义令牌不被污染。
     let semantic_src = IconSource::Svg(SvgIconSource::semantic_static(
         TRI_SLOT_SEMANTIC_SVG,
         Token::ICON_PRIMARY,
@@ -397,7 +370,6 @@ fn direct_color_protects_fluent_color_duotone_presets_and_three_slot_semantic_sv
         Token::ICON_SECONDARY.index() as u32
     );
 
-    // 4. 非法/空 SVG 在 3 种 SvgColorMode 下通过 IconEmitContext 发射均不 panic、发射 0 图元且不污染图集。
     let mut clean_atlas = IconAtlas::new();
     clean_atlas.begin_frame(1);
     let broken_sources = [
@@ -452,14 +424,12 @@ fn icon_filter_mode_auto_and_explicit_overrides_across_sources() {
 
     for (label, source) in &sources {
         let mut cmds = vec![
-            // Auto + transform_idx == 0 -> Nearest
             IconDrawCommand::centered(
                 source.clone(),
                 rect,
                 20.0,
                 IconRenderOptions::default().with_filter(IconFilterMode::Auto),
             ),
-            // Auto + transform_idx != 0 -> Bilinear
             IconDrawCommand::centered(
                 source.clone(),
                 rect,
@@ -467,7 +437,6 @@ fn icon_filter_mode_auto_and_explicit_overrides_across_sources() {
                 IconRenderOptions::default().with_filter(IconFilterMode::Auto),
             )
             .with_transform(2),
-            // Explicit Nearest + transform_idx != 0 -> Nearest
             IconDrawCommand::centered(
                 source.clone(),
                 rect,
@@ -475,7 +444,6 @@ fn icon_filter_mode_auto_and_explicit_overrides_across_sources() {
                 IconRenderOptions::default().with_filter(IconFilterMode::Nearest),
             )
             .with_transform(5),
-            // Explicit Bilinear + transform_idx == 0 -> Bilinear
             IconDrawCommand::centered(
                 source.clone(),
                 rect,
@@ -524,7 +492,6 @@ fn icon_filter_mode_auto_and_explicit_overrides_across_sources() {
         );
     }
 
-    // 高对比度下即使带非零 transform_idx 与显式 Bilinear，仍降级为 R8 PrimType::Glyph。
     let mut hc_cmds = vec![
         IconDrawCommand::centered(
             IconSource::fluent_color(FluentColorIcon::Home),
@@ -554,7 +521,6 @@ fn navigation_view_and_vertical_tab_strip_high_contrast_and_disabled_contract() 
     let mut engine = TextEngine::new();
     let mut cache = GlyphCache::new();
 
-    // 1. NavigationView：2 枚 FluentColorIcon（其中 1 枚禁用）+ 1 枚 DuotonePreset。
     let nav_desc = NavigationViewDesc::new(
         Rect::new(0.0, 0.0, 960.0, 600.0),
         vec![
@@ -635,7 +601,6 @@ fn navigation_view_and_vertical_tab_strip_high_contrast_and_disabled_contract() 
         "NavigationView primitive count must stay constant across enabled/disabled/high-contrast: {nav_counts:?}"
     );
 
-    // 2. VerticalTabStrip：2 枚 FluentColorIcon + 1 枚 DuotonePreset。
     let mut pinned = WorkspaceTabVisualItem::new(1, "Pinned").with_icon(FluentColorIcon::Folder);
     pinned.pinned = true;
     let regular_color =
@@ -672,7 +637,6 @@ fn navigation_view_and_vertical_tab_strip_high_contrast_and_disabled_contract() 
             &state,
             &mut text_ctx,
         );
-        // 垂直标签组头折叠箭头已升级为矢量 Chevron 图标（#2593），图标总数由 5 增至 6。
         assert_eq!(out.icons.len(), 6);
         IconEmitContext::new(&mut atlas, 1.0)
             .with_high_contrast(high_contrast)
@@ -786,7 +750,6 @@ fn command_and_button_widgets_high_contrast_and_disabled_contract() {
             );
         };
 
-    // 1. ToolbarItem
     let tb_desc = ToolbarDesc::new(
         Rect::new(0.0, 0.0, 220.0, 32.0),
         vec![ToolbarItem::button(1, "Folder").with_icon(FluentColorIcon::Folder)],
@@ -803,7 +766,6 @@ fn command_and_button_widgets_high_contrast_and_disabled_contract() {
         }),
     );
 
-    // 2. AppBarButtonDesc
     let app_bar_btn = AppBarButtonDesc::new(rect, "Files").with_icon(FluentColorIcon::FolderOpen);
     check_color_icon_widget(
         "AppBarButtonDesc",
@@ -811,7 +773,6 @@ fn command_and_button_widgets_high_contrast_and_disabled_contract() {
         Box::new(move |ctrl| emit_app_bar_button(1, &app_bar_btn, ctrl, &mut [])),
     );
 
-    // 3. AppBarToggleButtonDesc
     let app_bar_toggle =
         AppBarToggleButtonDesc::new(rect, "Pin", true).with_icon(FluentColorIcon::Favorites);
     check_color_icon_widget(
@@ -820,7 +781,6 @@ fn command_and_button_widgets_high_contrast_and_disabled_contract() {
         Box::new(move |ctrl| emit_app_bar_toggle_button(2, &app_bar_toggle, ctrl, &mut [])),
     );
 
-    // 4. SplitButtonDesc
     let split_desc = SplitButtonDesc::new(rect, "New").with_icon(FluentColorIcon::Workspace);
     let split_state = SplitButtonState::new();
     check_color_icon_widget(
@@ -829,7 +789,6 @@ fn command_and_button_widgets_high_contrast_and_disabled_contract() {
         Box::new(move |ctrl| emit_split_button(3, &split_desc, &split_state, ctrl)),
     );
 
-    // 5. ToggleButtonDesc
     let toggle_desc =
         ToggleButtonDesc::new(rect, "Settings", true).with_icon(FluentColorIcon::Settings);
     let toggle_state = ToggleButtonState::new(true);
@@ -839,7 +798,6 @@ fn command_and_button_widgets_high_contrast_and_disabled_contract() {
         Box::new(move |ctrl| emit_toggle_button(4, &toggle_desc, &toggle_state, ctrl)),
     );
 
-    // 6. DropDownButtonDesc
     let drop_down_desc = DropDownButtonDesc::new(rect, "Drive").with_icon(FluentColorIcon::Drive);
     let drop_down_state = DropDownButtonState::new();
     check_color_icon_widget(
@@ -850,7 +808,6 @@ fn command_and_button_widgets_high_contrast_and_disabled_contract() {
         }),
     );
 
-    // 7. Breadcrumb::Crumb
     let crumb_desc = BreadcrumbDesc::new(
         Rect::new(0.0, 0.0, 400.0, 24.0),
         vec![
@@ -879,7 +836,6 @@ fn alert_and_toast_override_vs_default_severity_high_contrast_and_disabled_contr
         (false, false),
     ];
 
-    // 1. AlertDesc：默认 Severity vs 覆写 FluentColorIcon。
     let alert_rect = Rect::new(0.0, 0.0, 420.0, 56.0);
     let default_alert = AlertDesc::new(alert_rect, Severity::Warning, "Disk almost full");
     let override_alert = AlertDesc::new(alert_rect, Severity::Warning, "Disk almost full")
@@ -948,7 +904,6 @@ fn alert_and_toast_override_vs_default_severity_high_contrast_and_disabled_contr
     assert!(default_alert_counts.windows(2).all(|w| w[0] == w[1]));
     assert!(override_alert_counts.windows(2).all(|w| w[0] == w[1]));
 
-    // 2. ToastEntry：默认语义图标 vs 覆写 FluentColorIcon（顶层 OverlaySurface::toast 通道）。
     let toast_rect = Rect::new(900.0, 600.0, 320.0, 68.0);
     let mut default_toast = ToastEntry::new(20, "Sync finished", Severity::Success).copyable(true);
     default_toast.y_spring.value = 0.0;
@@ -1035,7 +990,6 @@ fn alert_and_toast_override_vs_default_severity_high_contrast_and_disabled_contr
             assert_eq!(icon_prim.fill_token_or_uv, expected.index() as u32);
         } else {
             assert_eq!(icon_prim.prim_type(), PrimType::Image);
-            // Toast 禁用态下图标仅由渲染管线执行单次 WINUI_DISABLED_OPACITY 衰减，不与卡片 0.6 叠加。
             let expected_opacity = if disabled {
                 WINUI_DISABLED_OPACITY
             } else {

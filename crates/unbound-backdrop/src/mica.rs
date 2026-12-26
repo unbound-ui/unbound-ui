@@ -1,26 +1,12 @@
-//! Mica 纹理生成：壁纸 cover 取样 → 降采样 → 磨砂 → 主题色调。
-
 use crate::rgba_image::RgbaImage;
 
 use crate::selection::MaterialKind;
 use crate::wallpaper::{WallpaperQuery, load_wallpaper_for_query};
 
-/// 生成宽度上限：磨砂后降到 640 宽无感知，显著降低模糊、编码与上传成本
-/// （1920×1080 → 640×360）。
 pub const DEFAULT_MAX_WIDTH: u32 = 640;
 
-/// 磨砂 sigma，单位是**屏幕物理像素**。
-///
-/// Mica 是「轻柔化 + 淡化」，不是 Acrylic 的重磨砂：保留壁纸构图，只做低频
-/// 柔化。强度锚定屏幕物理像素后，1080p 屏与 4K 屏上的磨砂半径一样宽，
-/// 壁纸分辨率、屏幕分辨率与显示缩放都不再改变观感。
-///
-/// 标定值 16.0：以屏幕物理像素计，16 像素的半径已能把壁纸的硬边与内部笔触
-/// 摊成渐变（8 像素时轮廓仍清晰可辨），而继续加大只会把壁纸压成一片单色
-/// ——那是 Acrylic 的做法，Mica 要保留构图与明暗层次。
 pub const DEFAULT_SIGMA: f32 = 16.0;
 
-/// 规范化磨砂 sigma：非有限值（`NaN` / `±Inf`）与非正值统一归零，防止模糊半径溢出或触发 NaN 传播。
 #[inline]
 #[must_use]
 pub(crate) fn sanitize_sigma(sigma: f32) -> f32 {
@@ -31,7 +17,6 @@ pub(crate) fn sanitize_sigma(sigma: f32) -> f32 {
     }
 }
 
-/// 规范化纹理最大宽度：`0` 统一回落到 [`DEFAULT_MAX_WIDTH`]。
 #[inline]
 #[must_use]
 pub(crate) const fn effective_max_width(max_width: u32) -> u32 {
@@ -42,31 +27,20 @@ pub(crate) const fn effective_max_width(max_width: u32) -> u32 {
     }
 }
 
-/// 一次生成请求。
 #[derive(Clone, Copy, Debug)]
 pub struct MicaRequest {
-    /// 主屏物理宽。
     pub screen_width: u32,
-    /// 主屏物理高。
     pub screen_height: u32,
-    /// 主屏 DPI 缩放；缩放变化会改变逻辑构图，必须使纹理失效。
     pub dpi_scale: f32,
-    /// 深色主题。
     pub dark: bool,
-    /// 纹理最大宽度（0 视为 [`DEFAULT_MAX_WIDTH`]）。
     pub max_width: u32,
-    /// 磨砂 sigma，单位是屏幕物理像素（0 表示不模糊）。
     pub sigma: f32,
-    /// 壁纸源指纹；壁纸切换后旧纹理必须失效。
     pub wallpaper: Option<crate::wallpaper::WallpaperStamp>,
-    /// 实际生效的材质种类；它决定色调配方，切换材质必须重建纹理。
     pub material: MaterialKind,
-    /// 可选窗口/显示器上下文，用于多屏与虚拟桌面独立壁纸取样。
     pub query: WallpaperQuery,
 }
 
 impl MicaRequest {
-    /// 按主屏尺寸与主题创建请求，其余参数取默认值。
     #[must_use]
     pub fn new(screen_width: u32, screen_height: u32, dark: bool) -> Self {
         Self {
@@ -82,7 +56,6 @@ impl MicaRequest {
         }
     }
 
-    /// 从后景计划给出的纹理规格与壁纸指纹构造请求。
     #[must_use]
     pub fn from_texture(
         texture: &crate::plan::WallpaperTexture,
@@ -105,11 +78,6 @@ impl MicaRequest {
         }
     }
 
-    /// 两个请求是否产出视觉等价的结果。
-    ///
-    /// 纹理覆盖整块主屏，因此窗口位置与窗口尺寸都不参与比较：移动窗口只更新
-    /// 取样 UV，不重新生成纹理。只有主屏尺寸、DPI、主题、材质、纹理参数或
-    /// 壁纸源变化才使旧纹理失效。
     #[must_use]
     pub fn matches(&self, other: &Self) -> bool {
         if self.material != other.material {
@@ -141,7 +109,6 @@ impl MicaRequest {
         self.wallpaper == other.wallpaper && self.query == other.query
     }
 
-    /// 附加窗口/显示器查询上下文（多屏与虚拟桌面独立壁纸解析）。
     #[must_use]
     pub const fn with_query(mut self, query: WallpaperQuery) -> Self {
         self.query = query;
@@ -149,25 +116,13 @@ impl MicaRequest {
     }
 }
 
-/// 生成结果：PNG 字节 + 实际纹理尺寸。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MicaImage {
-    /// 纹理像素宽。
     pub width: u32,
-    /// 纹理像素高。
     pub height: u32,
-    /// 编码后的 PNG。
     pub png: Vec<u8>,
 }
 
-/// 按请求生成一张覆盖整块主屏的 Mica 纹理。
-///
-/// 纹理属于“壁纸空间”，窗口之后只从中采样自己的那块子矩形；因此窗口位置与
-/// 尺寸不进入请求，移动窗口不会触发重新生成。
-///
-/// 返回 `None` 表示拿不到静态壁纸或主屏尺寸（调用方回退纯色底）。
-/// 该函数会读盘并做 CPU 密集运算，只应在工作线程调用。
-/// 从内存中的壁纸 RGBA8 像素直接生成 Mica / MicaAlt 纹理（供离屏测试与无盘壁纸路径复用）。
 #[must_use]
 pub fn generate_from_rgba8(
     wallpaper_width: u32,
@@ -214,39 +169,26 @@ pub fn generate(request: &MicaRequest) -> Option<MicaImage> {
     encode(image)
 }
 
-/// 把像素图编码为 PNG。
 fn encode(image: RgbaImage) -> Option<MicaImage> {
     let (width, height) = image.dimensions();
     let png = image.encode_png()?;
     Some(MicaImage { width, height, png })
 }
 
-/// 渲染结果：磨砂后的纹理、降采样参考纹理与纹理几何。
 pub(crate) struct RenderedTexture {
-    /// 磨砂后的纹理像素（未叠加主题色调）。
     pub blurred: RgbaImage,
-    /// 降采样后未磨砂的纹理像素，用作色偏参考。
     pub reference: RgbaImage,
-    /// 纹理几何。
     pub geometry: TextureGeometry,
 }
 
-/// 纹理几何：cover 裁剪、降采样尺寸与屏幕跨度。
-///
-/// 这些数字把「壁纸像素」「纹理像素」「屏幕物理像素」三种尺度接在一起，
-/// 磨砂强度只有经过它们换算，才能锚定在屏幕上。
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TextureGeometry {
-    /// cover 放大倍数：一个壁纸像素对应多少屏幕物理像素。
     pub scale: f64,
-    /// 裁剪区域尺寸（壁纸像素）。
     pub crop_size: (u32, u32),
-    /// 降采样后的纹理尺寸（纹理像素）。
     pub target_size: (u32, u32),
 }
 
 impl TextureGeometry {
-    /// 裁剪区域在屏幕物理像素中的跨度。
     pub fn screen_span(&self) -> (f64, f64) {
         (
             f64::from(self.crop_size.0) * self.scale,
@@ -254,7 +196,6 @@ impl TextureGeometry {
         )
     }
 
-    /// 一个纹理像素对应多少屏幕物理像素。
     pub fn screen_per_texture(&self) -> (f64, f64) {
         if self.target_size.0 == 0 || self.target_size.1 == 0 {
             return (0.0, 0.0);
@@ -266,11 +207,6 @@ impl TextureGeometry {
         )
     }
 
-    /// 屏幕物理像素的 sigma 换算成纹理像素的 sigma。
-    ///
-    /// 磨砂半径必须锚定屏幕物理像素：同一个 sigma 在 1080p 屏上宽 16 像素，
-    /// 在 4K 屏上也必须宽 16 像素，否则壁纸或屏幕分辨率一变观感就跟着漂。
-    /// 换算按「一个纹理像素等于多少屏幕像素」的比例反推。
     pub fn texture_sigma(&self, sigma_screen: f32) -> f32 {
         let sigma_screen = sanitize_sigma(sigma_screen);
         if sigma_screen == 0.0 {
@@ -285,16 +221,6 @@ impl TextureGeometry {
     }
 }
 
-/// 按真实配方渲染一块纹理：cover 裁剪 → 降采样 → 屏幕锚定磨砂。
-///
-/// 生成路径与纹理统计接缝共用这一份配方，统计量因此反映真实产物，而不是
-/// 另算一套近似。
-///
-/// 降采样先于模糊：Triangle 低通 + 小图模糊与原分辨率模糊视觉一致，成本低
-/// 一个量级；模糊半径按屏幕锚定换算，缩小不会削弱磨砂。
-/// 裁剪并降采样到目标纹理尺寸，同时产出纹理几何。
-///
-/// 当 cover 裁剪正好覆盖整张壁纸时直接零拷贝借用原图，避免多余整图复制。
 fn prepare_small_texture(
     wallpaper: &RgbaImage,
     screen: (u32, u32),
@@ -329,7 +255,6 @@ fn prepare_small_texture(
     Some((small, geometry))
 }
 
-/// 仅产出磨砂后纹理（供生产生成路径复用，避免保留未使用的参考副本并原地执行模糊）。
 fn render_blurred_only(
     wallpaper: &RgbaImage,
     screen: (u32, u32),
@@ -365,20 +290,12 @@ pub(crate) fn render_texture(
     })
 }
 
-/// cover 裁剪结果：壁纸像素中的可见矩形与放大倍数。
 #[derive(Clone, Copy, Debug)]
 struct CoverCrop {
-    /// 可见矩形 `(left, top, right, bottom)`，壁纸像素。
     rect: (u32, u32, u32, u32),
-    /// cover 放大倍数：一个壁纸像素对应多少屏幕像素。
     scale: f64,
 }
 
-/// 计算视口矩形在壁纸像素坐标中的可见区域与 cover 放大倍数。
-///
-/// cover 规则：壁纸等比放大到覆盖主屏，居中裁掉溢出部分。放大倍数同时给出
-/// 「壁纸像素 → 屏幕像素」的比例，调用方据此把锚定屏幕的磨砂强度换算到
-/// 纹理像素。
 fn cover_crop(
     wallpaper: (u32, u32),
     screen: (f64, f64),
@@ -410,41 +327,21 @@ fn cover_crop(
     })
 }
 
-/// 自绘材质的色调配方：一层明度压缩，外加一层可选的向更深基准的压缩。
-///
-/// 配方把「磨砂之后怎么上色」的全部自由度收在一处：明度基准、明度区间、
-/// 明度保留系数、色偏保留量与限幅，以及第二层压缩的深度。磨砂强度与锚定
-/// 方式不在这里——它们属于纹理几何，对所有材质完全一致。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ToneRecipe {
-    /// 明度压缩的基准色（WinUI `SolidBackgroundFillColorBase`）。
     base: f32,
-    /// 明度区间下沿。
     minimum: f32,
-    /// 明度区间上沿。
     maximum: f32,
-    /// 明度向基准色压缩的保留系数，等价于 `LuminosityOpacity`。
     luminance_keep: f32,
-    /// 色偏稀释系数。
     chroma_keep: f32,
-    /// 色偏限幅。
     chroma_limit: f32,
-    /// 第二层压缩的基准色，比第一层更深。
     depth_base: f32,
-    /// 第二层压缩的保留系数；`1.0` 表示不追加这一层。
     depth_keep: f32,
 }
 
 impl ToneRecipe {
-    /// 按材质种类与主题取色调配方。
-    ///
-    /// 只有云母变体偏离标准云母配方：它在同一套磨砂锚点上再叠一层更深的
-    /// 明度压缩，呈现更低、更窄的明度区间。其余材质（无、跟随系统、亚克力、
-    /// 沉浸式）在自绘路径上不会产出纹理，一律按标准云母处理。
     pub(crate) const fn for_material(material: MaterialKind, dark: bool) -> Self {
         if matches!(material, MaterialKind::MicaAlt) {
-            // 云母变体：明度保留系数降到 0.10，区间更靠下、更窄，再向更深的
-            // 基准压缩一次，得到标准云母看不到的深层色调。
             if dark {
                 Self {
                     base: 32.0,
@@ -469,8 +366,6 @@ impl ToneRecipe {
                 }
             }
         } else if dark {
-            // 标准云母：WinUI `SolidBackgroundFillColorBase` #202020，
-            // 明度区间窄到 28..48，再亮的壁纸也不能把窗口烧出高光。
             Self {
                 base: 32.0,
                 minimum: 28.0,
@@ -482,7 +377,6 @@ impl ToneRecipe {
                 depth_keep: 1.0,
             }
         } else {
-            // 标准云母亮色：基准 #F3F3F3，明度区间 228..255。
             Self {
                 base: 243.0,
                 minimum: 228.0,
@@ -497,16 +391,6 @@ impl ToneRecipe {
     }
 }
 
-/// 按配方给磨砂纹理上色：明度向基准色压缩，色偏稀释后叠加回去。
-///
-/// 只做「按比例向基准色混合」会把彩色壁纸整片染成暖棕，正是 Win11 不会
-/// 出现的效果。这里分别处理明度与色度：
-///
-/// - 明度以基准色为轴压缩，保留系数由配方给出，保证任何壁纸上的文字对比度；
-/// - 色偏按配方比例稀释并限幅，保留壁纸的低频色调，但不铺开彩雾；
-/// - 配方需要更深层次时再向第二层基准压缩一次。
-///
-/// 原地执行以消除额外整图堆分配。
 pub(crate) fn tint_in_place(image: &mut RgbaImage, recipe: &ToneRecipe) {
     for pixel in image.as_bytes_mut().chunks_exact_mut(4) {
         let (r, g, b) = (
@@ -517,7 +401,6 @@ pub(crate) fn tint_in_place(image: &mut RgbaImage, recipe: &ToneRecipe) {
         let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
         let compressed = (recipe.base + (luminance - recipe.base) * recipe.luminance_keep)
             .clamp(recipe.minimum, recipe.maximum);
-        // 第二层向更深的基准压缩：标准云母的保留系数为 1，这一步是恒等变换。
         let depth = recipe.depth_base + (compressed - recipe.depth_base) * recipe.depth_keep;
         let mix = |channel: f32| {
             let bias = ((channel - luminance) * recipe.chroma_keep)
@@ -538,10 +421,6 @@ pub(crate) fn tint(image: &RgbaImage, recipe: &ToneRecipe) -> RgbaImage {
     out
 }
 
-/// 磨砂模糊：三次 box blur 近似高斯，O(n) 前缀和滑动窗口。
-///
-/// 原地复用单一前缀和缓冲区完成全部 3 轮水平/垂直模糊，将整图克隆与前缀缓冲分配
-/// 从 10 次压降至 1 次；同时对非有限与超大 `sigma` 按图像最大边长安全钳制，杜绝整数溢出。
 fn blur_in_place(image: &mut RgbaImage, sigma: f32) {
     let (width, height) = image.dimensions();
     let (width, height) = (width as usize, height as usize);
@@ -553,8 +432,6 @@ fn blur_in_place(image: &mut RgbaImage, sigma: f32) {
         return;
     }
     let max_dim = width.max(height);
-    // 三次 box blur 的等效方差 ≈ r(r+1)，反解 r ≈ sigma·√(3/4)+0.5；
-    // 超过 max_dim 的半径在边界钳制窗口下与 max_dim 完全等价，直接封顶消除溢出。
     let scaled = (f64::from(sigma) * 0.866).min(max_dim as f64);
     let radius = ((scaled as usize).saturating_add(1)).clamp(1, max_dim);
 
@@ -572,7 +449,6 @@ fn blur(image: &RgbaImage, sigma: f32) -> RgbaImage {
     result
 }
 
-/// 单次原地 box blur（水平 + 垂直各一遍），边界 clamp 复制，前缀和实现 O(1) 窗口均值。
 fn box_blur_pass_in_place(
     data: &mut [u8],
     width: usize,
@@ -583,7 +459,6 @@ fn box_blur_pass_in_place(
     let radius = radius.max(1);
     let stride = width * 4;
 
-    // 水平 pass（整行先累加进 prefix，再从 prefix 原地写回该行）
     for y in 0..height {
         let row = &mut data[y * stride..(y + 1) * stride];
         prefix[0] = [0; 4];
@@ -609,7 +484,6 @@ fn box_blur_pass_in_place(
         }
     }
 
-    // 垂直 pass（整列先累加进 prefix，再从 prefix 原地写回该列）
     for x in 0..width {
         let col_offset = x * 4;
         prefix[0] = [0; 4];
@@ -646,7 +520,6 @@ mod tests {
 
     #[test]
     fn a_centered_viewport_maps_to_the_whole_wallpaper() {
-        // 3840×2160 wallpaper on 1920×1080: exact cover, no offsets.
         let crop = cover_crop((3840, 2160), (1920.0, 1080.0), (0, 0, 1920, 1080)).unwrap();
         assert_eq!(crop.rect, (0, 0, 3840, 2160));
         assert_eq!(crop.scale, 0.5);
@@ -654,8 +527,6 @@ mod tests {
 
     #[test]
     fn a_taller_screen_crops_the_wallpaper_sides() {
-        // 3840×2160 on 1920×1200: scale 1200/2160, cover width ≈ 2133,
-        // so the visible region starts at x ≈ 192 and ends at x ≈ 3648.
         let crop = cover_crop((3840, 2160), (1920.0, 1200.0), (0, 0, 1920, 1200)).unwrap();
         assert_eq!((crop.rect.0, crop.rect.1), (192, 0));
         assert_eq!((crop.rect.2, crop.rect.3), (3648, 2160));
@@ -672,12 +543,10 @@ mod tests {
         assert!(cover_crop((100, 100), (0.0, 0.0), (0, 0, 10, 10)).is_none());
     }
 
-    /// 按材质与主题给一张图上色。
     fn tint_with(image: &RgbaImage, material: MaterialKind, dark: bool) -> RgbaImage {
         tint(image, &ToneRecipe::for_material(material, dark))
     }
 
-    /// 一张纹理的平均明度。
     fn mean_luminance(image: &RgbaImage) -> f64 {
         let sum: f64 = image
             .pixels()
@@ -722,7 +591,6 @@ mod tests {
 
     #[test]
     fn the_mica_variant_lays_a_deeper_tone_over_standard_mica() {
-        // 同一张中灰壁纸：变体必须比标准云母更暗，且明度区间更窄。
         let image = RgbaImage::from_pixel(2, 2, [128, 128, 128, 255]);
         let standard = tint_with(&image, MaterialKind::Mica, true);
         let variant = tint_with(&image, MaterialKind::MicaAlt, true);
@@ -763,14 +631,11 @@ mod tests {
         )
         .expect("the wallpaper must render");
 
-        // 磨砂发生在色调之前：两档材质拿到的纹理像素是同一份输入，
-        // 纹理空间的 sigma 也只有一个来源——差异只在配方，不在磨砂锚点。
         let sigma = rendered.geometry.texture_sigma(DEFAULT_SIGMA);
         assert!(
             sigma > 0.0,
             "the calibrated blur must stay anchored on the screen"
         );
-        // 重复渲染必须逐位相同：锚点换算不依赖任何材质状态。
         let repeated = render_texture(
             &wallpaper_at(1920, 1080),
             screen,
@@ -851,7 +716,6 @@ mod tests {
         }
     }
 
-    /// 两张纹理的平均绝对差（0..255）。
     fn mean_absolute_difference(left: &RgbaImage, right: &RgbaImage) -> f64 {
         let mut sum = 0.0;
         let mut count = 0.0;
@@ -877,7 +741,6 @@ mod tests {
             len: 300,
         });
 
-        // 窗口位置与尺寸不在请求里：同一屏幕参数必须视为可复用。
         assert!(base.matches(&base));
         assert!(base.matches(&MicaRequest {
             dpi_scale: 1.50001,
@@ -896,7 +759,6 @@ mod tests {
         light.dark = false;
         assert!(!base.matches(&light));
 
-        // 材质决定色调配方：换变体必须使旧纹理失效。
         assert_eq!(base.material, MaterialKind::Mica);
         let mut variant = base;
         variant.material = MaterialKind::MicaAlt;
@@ -957,14 +819,12 @@ mod tests {
             );
         }
 
-        // max_width == 0 等价于 DEFAULT_MAX_WIDTH
         let mut zero_width = base;
         zero_width.max_width = 0;
         let mut default_width = base;
         default_width.max_width = DEFAULT_MAX_WIDTH;
         assert!(zero_width.matches(&default_width));
 
-        // 极端与非有限 sigma 经 generate_from_rgba8 与 blur 均不得 panic
         let wallpaper = RgbaImage::from_pixel(16, 16, [80, 120, 200, 255]);
         for sigma in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, 1.0e20] {
             let mut req = MicaRequest::new(16, 16, true);

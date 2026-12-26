@@ -1,5 +1,4 @@
-//! lang-allow: 独立测试审计：SettingsSearchIndex 6 套双拼全局切换、多词 AND 与边界测试样本
-//! Spec #1477 独立测试子 Agent 增补审计套件（覆盖 `SettingsSearchIndex` 公开契约与异常边界）。
+// lang-allow: 独立测试审计：SettingsSearchIndex 6 套双拼全局切换、多词 AND 与边界测试样本
 
 use std::sync::{Mutex, MutexGuard};
 
@@ -62,7 +61,6 @@ fn settings_search_global_all_six_shuangpin_schemes_switch_immediately() {
     let _guard = GlobalPinyinGuard::lock();
     let registry = registry_with_security_item();
 
-    // 逐一通过全局切换函数遍历全部 6 套双拼方案，验证 SettingsSearchIndex::search 立即生效。
     let cases = [
         (ShuangpinScheme::Xiaohe, "bnmmcdvi", "anqrcelt", "bbmfcpui"),
         (ShuangpinScheme::Natural, "bcmmclvi", "anqrcelt", "ojqrcelv"),
@@ -116,7 +114,6 @@ fn settings_search_multi_term_and_positive_negative_and_truncation() {
     let _guard = GlobalPinyinGuard::lock();
     let registry = registry_with_security_item();
 
-    // 多词 AND 正向：跨语种（英文模块 + 中文首字母）与双拼组合。
     let cross_and = SettingsSearchIndex::search(&registry, "appearance bmcz", Locale::EnUs, 10);
     assert_eq!(
         cross_and.first().map(|h| h.item_id.as_str()),
@@ -130,7 +127,6 @@ fn settings_search_multi_term_and_positive_negative_and_truncation() {
         Some("appearance.security_policy")
     );
 
-    // 多词 AND 负向：任一词未命中即淘汰，不得返回部分命中项。
     assert!(
         SettingsSearchIndex::search(&registry, "zhuti nonexistent_term_xyz", Locale::ZhCn, 10)
             .is_empty()
@@ -140,7 +136,6 @@ fn settings_search_multi_term_and_positive_negative_and_truncation() {
             .is_empty()
     );
 
-    // 结果截断边界：max_results == 1 仅保留最高分首项；max_results == 0 返回空集。
     let top_one = SettingsSearchIndex::search(&registry, "appearance", Locale::EnUs, 1);
     assert_eq!(top_one.len(), 1);
     assert!(SettingsSearchIndex::search(&registry, "appearance", Locale::EnUs, 0).is_empty());
@@ -151,13 +146,11 @@ fn settings_search_special_symbols_and_whitespace_boundaries() {
     let _guard = GlobalPinyinGuard::lock();
     let registry = registry_with_security_item();
 
-    // 纯空白与空串必须返回空列表。
     for ws in ["", " ", "   ", "\t\n\r "] {
         assert!(SettingsSearchIndex::search(&registry, ws, Locale::ZhCn, 10).is_empty());
         assert!(SettingsSearchIndex::search(&registry, ws, Locale::EnUs, 10).is_empty());
     }
 
-    // 特殊符号与正则元字符不得触发 panic，且无字面匹配时返回空集。
     for sym in ["!@#$%^&*()[]{}|;:'\"<>?/", "---", "___", "...", "\\+?*"] {
         assert!(
             SettingsSearchIndex::search(&registry, sym, Locale::ZhCn, 10).is_empty(),

@@ -1,5 +1,3 @@
-//! 气泡框、工具提示外壳、右键上下文菜单与全局命令面板的延迟发射逻辑。
-
 use super::EmitCtx;
 use super::z_resolver::ZResolver;
 use crate::ActiveContextMenu;
@@ -25,7 +23,6 @@ use unbound_math::Rect;
 use unbound_math::Vec2;
 
 impl<A: Application> AppRuntime<A> {
-    /// 发射纯展示富内容或托管快捷键工具提示浮层外壳。
     #[inline(never)]
     pub(super) fn emit_tooltip_shell(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::TooltipShell {
@@ -46,14 +43,12 @@ impl<A: Application> AppRuntime<A> {
             caret_blink_visible: true,
         };
         let mut desc = desc.clone();
-        // 浮层外壳固定落在所属 `OverlayKind::Tooltip` 的基准层级，避免遮挡低 `z` 自定义子内容。
         desc.z = entry.z_base;
         let (mut out, _) = if *render_content {
             desc.render_with_text_ctx(entry.key, *anchor_key, state, &mut text_ctx)
         } else {
             unbound_widgets::emit_tooltip(entry.key, *anchor_key, &desc, state)
         };
-        // 工具提示浮层外壳严格保持鼠标穿透与不可聚焦。
         out.hit = None;
         out.sub_hits.clear();
         out.focusable = false;
@@ -70,7 +65,6 @@ impl<A: Application> AppRuntime<A> {
         );
     }
 
-    /// 发射内置文本/卡片右键菜单（按 `Selectable` / `CopyOnly` 经 `MenuComposer` 装配）。
     #[inline(never)]
     pub(super) fn emit_builtin_text_context_menu(&mut self, raster_scale: f32) {
         let Some(menu) = self.builtin_text_context_menu.clone() else {
@@ -154,7 +148,6 @@ impl<A: Application> AppRuntime<A> {
         );
     }
 
-    /// 发射多级右键上下文菜单并登记本帧菜单几何信息。
     #[inline(never)]
     pub(super) fn emit_context_menu(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::ContextMenu(spec) = &entry.spec else {
@@ -231,8 +224,6 @@ impl<A: Application> AppRuntime<A> {
                 unbound_widgets::Placement::BottomStart,
                 unbound_widgets::TOOLTIP_VIEWPORT_MARGIN,
             );
-            // 右键菜单以光标点为锚点，不保留控件间 `POPUP_GAP`：按最终落位方向收回单倍间距，
-            // 避免向下偏离光标或向上翻转时产生双倍 `POPUP_GAP` 偏移，并保持在视口安全区内。
             let mut rect = placed.rect;
             let safe_top = viewport_rect.origin.y + unbound_widgets::TOOLTIP_VIEWPORT_MARGIN;
             let safe_bottom =
@@ -354,8 +345,6 @@ impl<A: Application> AppRuntime<A> {
         if out.a11y.is_none() {
             out.a11y = Some(A11yNode::new(Role::Menu, "ContextMenu", desc.rect));
         }
-        // `emit_menu` 已基于含 `entry.z_base` 的 `desc.z` 写入 `hit.z` 与 `sub_hit.z`，
-        // 此处仅抬升至 `PORTAL_LAYER`，严禁二次累加 `entry.z_base`。
         ZResolver::ensure_portal_hit_layer(&mut out, desc.z.max(entry.z_base));
         let high_contrast = self.ctx.theme == unbound_theme::ThemeKind::HighContrast;
         if desc.motion == unbound_widgets::OverlayMotionKind::PopupSlide {
@@ -466,7 +455,6 @@ impl<A: Application> AppRuntime<A> {
                 .collect(),
         });
 
-        // 逐级展开级联子菜单浮层（支持 2~3+ 级嵌套），复用同一 OverlaySurface / Popup 通道。
         let viewport_rect = desc
             .viewport
             .unwrap_or_else(|| Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y));
@@ -536,8 +524,6 @@ impl<A: Application> AppRuntime<A> {
                 &mut text_ctx,
             );
             ZResolver::ensure_portal_hit_layer(&mut sub_out, sub_desc.z.max(entry.z_base));
-            // 二级及更深层级联子菜单默认统一启用 `PopupSlide` + `SlideEdge::FromTop` 滑出动效，
-            // 并将面板与子项热区归属至根菜单节点，确保轻关闭不会误判子菜单为外部点击。
             let sub_high_contrast = self.ctx.theme == unbound_theme::ThemeKind::HighContrast;
             crate::overlay_motion::with_popup_slide_scope_with_group(
                 &mut self.overlay_motion,
@@ -625,9 +611,6 @@ impl<A: Application> AppRuntime<A> {
         });
     }
 
-    /// 当托管工具提示当前激活锚点命中活跃上下文菜单（含快捷栏与级联子菜单）时，
-    /// 发射置顶、鼠标穿透、不抢焦点且不触发外部点击误关闭的 `OverlayKind::Tooltip` 浮层；
-    /// 否则自动注销上一帧残留的上下文菜单工具提示浮层。
     #[inline(never)]
     pub(super) fn emit_active_context_menu_tooltip(&mut self) {
         let active_tip = if self.ctx.window_focused {
@@ -692,7 +675,6 @@ impl<A: Application> AppRuntime<A> {
             unbound_widgets::ControlState::default(),
             &mut text_ctx,
         );
-        // 严格保证鼠标穿透与不可聚焦，绝不抢焦或触发菜单外部点击误关闭。
         tip_out.hit = None;
         tip_out.sub_hits.clear();
         tip_out.focusable = false;
@@ -709,13 +691,11 @@ impl<A: Application> AppRuntime<A> {
         );
         let mut entry =
             unbound_widgets::overlay::OverlayEntry::tooltip(tip_key, active_anchor, bounds);
-        // 由 `active_context_menu_tooltip_overlay` 精确托管生命周期，避免声明式锚点裁剪误删。
         entry.lifecycle_anchor = None;
         let _ = self.overlays.open(entry, &mut self.focus);
         self.active_context_menu_tooltip_overlay = Some(tip_key);
     }
 
-    /// 发射全局命令面板及其结果项命中区。
     #[inline(never)]
     pub(super) fn emit_command_palette(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::CommandPalette(spec) = &entry.spec else {
@@ -741,7 +721,6 @@ impl<A: Application> AppRuntime<A> {
         if out.a11y.is_none() {
             out.a11y = Some(A11yNode::new(Role::Dialog, "CommandPalette", desc.rect));
         }
-        // `emit_command_palette` 已基于含 `entry.z_base` 的 `desc.z` 写入 `hit.z`，仅抬升至 `PORTAL_LAYER`。
         ZResolver::ensure_portal_hit_layer(&mut out, desc.z.max(entry.z_base));
         push_resolved_widget_output(
             &mut self.collector,

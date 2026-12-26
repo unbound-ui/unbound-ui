@@ -1,5 +1,3 @@
-//! L2 无头交互回归测试：命令目录、上下文栈冒泡、增量覆盖表与安全护栏（#340）。
-
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -67,7 +65,6 @@ fn multi_instance_context_stack_routes_and_guards_ime_and_text_input() {
     let scope_b = KeyScope::new("input_b").key("box");
     assert_ne!(scope_a, scope_b);
 
-    // 1. 多实例 TextInput 共享同一 CommandId，仅派发给当前焦点实例 scope_b
     let mut stack = ShortcutContextStack::new();
     stack.push("Window", Some(1));
     stack.push("TextInput", Some(scope_b));
@@ -89,12 +86,10 @@ fn multi_instance_context_stack_routes_and_guards_ime_and_text_input() {
         Some(TextInputEvent::Copy)
     );
 
-    // 2. TextInput 聚焦态下裸字符 'a' 隔离放行给文本输入，不触发全局 'a' 命令
     rt.key(AppKey::Character('a'), true, Modifiers::default());
     assert_eq!(rt.app().commands_received.len(), 1);
     assert_eq!(rt.app().keys_received, vec![AppKey::Character('a')]);
 
-    // 3. IME 组合态激活时屏蔽快捷键（Ctrl+C 不触发命令）
     rt.ime(ImeUpdate {
         enabled: true,
         preedit: "zhong".to_owned(),
@@ -118,7 +113,6 @@ fn overrides_callback_left_click_guard_and_ecosystem_sync() {
         assert!(!ov.entries.is_empty());
     });
 
-    // 全局无修饰左键单击必须被拦截
     let blocked = rt.apply_keymap_override(
         CommandId::new(builtin_commands::PALETTE_TOGGLE),
         InputSequence::single(InputChord::mouse(MouseButton::Left)),
@@ -128,7 +122,6 @@ fn overrides_callback_left_click_guard_and_ecosystem_sync() {
     assert!(!blocked);
     assert_eq!(*callback_count.borrow(), 0);
 
-    // 合法改键触发回调并同步更新 CommandPalette / ShortcutBar
     let ok = rt.apply_keymap_override(
         CommandId::new(builtin_commands::PALETTE_TOGGLE),
         InputSequence::single(InputChord::function(1)),
@@ -168,7 +161,6 @@ fn overrides_callback_left_click_guard_and_ecosystem_sync() {
             .any(|e| e.action_id == builtin_commands::PALETTE_TOGGLE && e.chord == "F1")
     );
 
-    // 再修改一次并通过 sync_shortcuts 同步
     let ok2 = rt.apply_keymap_override(
         CommandId::new(builtin_commands::PALETTE_TOGGLE),
         InputSequence::single(InputChord::function(2)),

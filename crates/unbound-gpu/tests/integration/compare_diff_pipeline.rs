@@ -1,17 +1,3 @@
-//! GPU 双纹理视觉对比差值管线（64B `GpuCompareDiffParams` + `scratch_bda4`）
-//! 逐像素 `<= 2 LSB` 离屏 Vulkan 回归测试（ADR-0144，工单 #2189）。
-//!
-//! 完整覆盖：
-//! 1. 5 档差值算子（Signed / Abs / Squared / RelAbs / Tolerance）× 4 档视觉映射
-//!    （Grayscale / PosNeg 含色盲友好 / Turbo / FalseColorLog）× 方向翻转与 EV 增益；
-//! 2. 全部 7 态 `HdrChannelMode`（先通道掩码再求差）及独立 Alpha 差异棋盘格底；
-//! 3. 全部 5 档混合对比模式（Wipe 水平与垂直 / Blend / Blink / Checkerboard / Diff）；
-//! 4. 副源越界 UV（`uv ∉ [0, 1]`）自动返回透明零值，杜绝边缘钳制伪差异；
-//! 5. 双 8-bit SDR（sRGB 码值口径）与 HDR `Rgba16Float`（线性浮点口径）及混合源双口径；
-//! 6. `IMAGE_FLAG_COMPARE_DIFF | IMAGE_FLAG_EXTENDED_INSPECTOR | IMAGE_FLAG_SUBRECT_TILE`
-//!    三标志位正交共存；
-//! 7. 主图形 `uber` 与爆炸视图 `exploded_uber` 双片元管线逐像素一致性。
-
 use unbound_gpu::compare_diff::{
     CompareColorMap, CompareDiffOp, CompareDiffParams, CompareMode, evaluate_compare_texels,
 };
@@ -37,7 +23,6 @@ const VIEWPORT_W: u32 = 128;
 const VIEWPORT_H: u32 = 128;
 const PIXEL_TOLERANCE: u8 = 2;
 
-/// 创建清屏色为纯线性黑 `[0.0, 0.0, 0.0, 1.0]` 的离屏渲染器，确保半透明合成可精确解析。
 fn create_test_renderer() -> Option<Renderer> {
     let gpu = test_device()?;
     let mut renderer =
@@ -50,7 +35,6 @@ fn create_test_renderer() -> Option<Renderer> {
     Some(renderer)
 }
 
-/// 打包 8-bit SDR `Rgba8Unorm` 纹理字节流，并同步返回归一化 sRGB 码值 `[f32; 4]` 供参考求值。
 fn pack_rgba8_texels(texels: &[[u8; 4]]) -> (Vec<u8>, Vec<[f32; 4]>) {
     let mut bytes = Vec::with_capacity(texels.len() * 4);
     let mut normalized = Vec::with_capacity(texels.len());
@@ -66,7 +50,6 @@ fn pack_rgba8_texels(texels: &[[u8; 4]]) -> (Vec<u8>, Vec<[f32; 4]>) {
     (bytes, normalized)
 }
 
-/// 打包 `Rgba16Float` 线性浮点纹理字节流，并同步返回经 f16 量化后的精确 `f32` 纹素数组。
 fn pack_rgba16f_texels(texels: &[[f32; 4]]) -> (Vec<u8>, Vec<[f32; 4]>) {
     let mut packed = Vec::with_capacity(texels.len());
     let mut quantized = Vec::with_capacity(texels.len());
@@ -89,7 +72,6 @@ fn pack_rgba16f_texels(texels: &[[f32; 4]]) -> (Vec<u8>, Vec<[f32; 4]>) {
     (bytes.to_vec(), quantized)
 }
 
-/// 构造无边缘抗锯齿的图像图元实例，避免边缘 1px AA 衰减干扰逐像素精度验证。
 fn image_quad(x: f32, y: f32, w: f32, h: f32, slot: u32, payload_idx: u32) -> GpuPrimitiveInstance {
     GpuPrimitiveInstance {
         chunk_id: [0, 0],
@@ -112,7 +94,6 @@ fn image_quad(x: f32, y: f32, w: f32, h: f32, slot: u32, payload_idx: u32) -> Gp
     }
 }
 
-/// 构造挂载 64B 双纹理对比参数（以及可选 64B 扩展检视参数）的图像载荷。
 fn compare_payload(
     filter: ExternalTextureFilter,
     address_mode: TextureAddressMode,
@@ -135,7 +116,6 @@ fn compare_payload(
     payload
 }
 
-/// 渲染单个绑定双纹理对比参数（可选叠加扩展检视参数）的图像四边形并回读 BGRA8 像素缓冲。
 #[expect(clippy::too_many_arguments)]
 fn render_compare_quad(
     renderer: &mut Renderer,
@@ -180,7 +160,6 @@ fn render_compare_quad(
     renderer.read_pixels().expect("pixel readback failed")
 }
 
-/// 从 BGRA8 回读缓冲采样指定像素并转换为 RGBA8。
 fn sample_rgba(pixels: &[u8], x: u32, y: u32) -> [u8; 4] {
     let idx = ((y * VIEWPORT_W + x) * 4) as usize;
     [
@@ -213,7 +192,6 @@ fn unit_to_u8(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
-/// 将显示域 sRGB `[r, g, b, a]` 换算为纯黑背景上硬件 `SRC_ALPHA, ONE_MINUS_SRC_ALPHA` 混合后的 RGBA8。
 fn expected_rgba8_over_black(eval_rgba: [f32; 4]) -> [u8; 4] {
     let alpha = eval_rgba[3].clamp(0.0, 1.0);
     if alpha >= 1.0 - 1.0e-5 {
@@ -246,7 +224,6 @@ fn assert_pixel_near(actual: [u8; 4], expected: [u8; 4], tol: u8, ctx: &str) {
     }
 }
 
-/// 上传 8x8 竖条纹测试纹理（每列 16px 宽投影到 128px 视口，中心像素无插值模糊）。
 fn upload_sdr_columns(renderer: &mut Renderer, cols: &[[u8; 4]; 8]) -> (u32, Vec<[f32; 4]>) {
     let mut raw = Vec::with_capacity(64);
     for _y in 0..8 {
@@ -262,7 +239,6 @@ fn upload_sdr_columns(renderer: &mut Renderer, cols: &[[u8; 4]; 8]) -> (u32, Vec
     (slot, norm)
 }
 
-/// 上传 8x8 竖条纹 HDR `Rgba16Float` 测试纹理。
 fn upload_hdr_columns(renderer: &mut Renderer, cols: &[[f32; 4]; 8]) -> (u32, Vec<[f32; 4]>) {
     let mut raw = Vec::with_capacity(64);
     for _y in 0..8 {
@@ -279,8 +255,6 @@ fn upload_hdr_columns(renderer: &mut Renderer, cols: &[[f32; 4]; 8]) -> (u32, Ve
     (slot, quantized)
 }
 
-/// 必测项 1：5 种差值算子 × 4 种视觉映射（共 20 组合）+ 方向翻转 + 色盲友好配色 + EV 增益，
-/// 在双 8-bit SDR（sRGB 码值）口径下逐像素与 `evaluate_compare_texels` 对齐（`<= 2 LSB`）。
 #[test]
 fn compare_diff_five_ops_four_colormaps_sdr_match_cpu_reference() {
     let _guard = gpu_test_guard();
@@ -288,7 +262,6 @@ fn compare_diff_five_ops_four_colormaps_sdr_match_cpu_reference() {
         return;
     };
 
-    // 8 列覆盖零差值、1 LSB 极微差值、正向中差、负向中差、饱和大差、单通道差与半透明差。
     let cols_a: [[u8; 4]; 8] = [
         [100, 100, 100, 255],
         [128, 128, 128, 255],
@@ -386,7 +359,6 @@ fn compare_diff_five_ops_four_colormaps_sdr_match_cpu_reference() {
         }
     }
 
-    // 验证 1 LSB 极微差值在 +6 EV 增益下可被清晰放大，且与参考求值器一致。
     let lsb_params = CompareDiffParams {
         mode: CompareMode::Diff,
         diff_op: CompareDiffOp::Abs,
@@ -421,7 +393,6 @@ fn compare_diff_five_ops_four_colormaps_sdr_match_cpu_reference() {
         "1 LSB diff at +6 EV should amplify to ~64, got {act_lsb:?}"
     );
 
-    // 验证 Signed + PosNeg 方向翻转（A-B vs B-A）与色盲友好蓝/橙配色。
     let posneg_ab = CompareDiffParams {
         mode: CompareMode::Diff,
         diff_op: CompareDiffOp::Signed,
@@ -461,7 +432,6 @@ fn compare_diff_five_ops_four_colormaps_sdr_match_cpu_reference() {
         generation,
     );
 
-    // col 2 为 A > B：默认 PosNeg 呈纯绿，翻转+色盲友好后为负差橙色（R>G>B）。
     let col2_ab = sample_rgba(&px_ab, 40, 64);
     let col2_ba_cb = sample_rgba(&px_ba_cb, 40, 64);
     let exp_col2_ba_cb = expected_rgba8_over_black(evaluate_compare_texels(
@@ -491,7 +461,6 @@ fn compare_diff_five_ops_four_colormaps_sdr_match_cpu_reference() {
     renderer.destroy();
 }
 
-/// 必测项 2：全部 7 态 `HdrChannelMode`（先通道掩码再求差）及独立 Alpha 差异棋盘格底。
 #[test]
 fn compare_diff_all_seven_channel_modes_and_alpha_checkerboard_match_cpu_reference() {
     let _guard = gpu_test_guard();
@@ -499,13 +468,6 @@ fn compare_diff_all_seven_channel_modes_and_alpha_checkerboard_match_cpu_referen
         return;
     };
 
-    // 4 组特征列（重复填满 8 列）：
-    // col 0: 仅 R 不同
-    // col 1: 仅 G 不同
-    // col 2: 仅 B 不同
-    // col 3: 仅 A 不同（A=240 vs B=80）
-    // col 4: 全通道相同（用于验证 Alpha 零差值下的棋盘格底对比）
-    // col 5..7: 混合 RGB+A 差值
     let cols_a: [[u8; 4]; 8] = [
         [220, 100, 100, 255],
         [100, 220, 100, 255],
@@ -569,7 +531,6 @@ fn compare_diff_all_seven_channel_modes_and_alpha_checkerboard_match_cpu_referen
         generation += 1;
 
         for col in 0..8usize {
-            // 每列宽 16px，采样左右两个相邻 8px 棋盘格单元中心以同时验证奇偶格。
             for dx in [4u32, 12u32] {
                 let sx = (col as u32) * 16 + dx;
                 let sy = 4u32;
@@ -593,7 +554,6 @@ fn compare_diff_all_seven_channel_modes_and_alpha_checkerboard_match_cpu_referen
             }
         }
 
-        // 排除假阳性：Alpha 零差值列（col 4）启用棋盘格底时，奇偶 8px 格必须呈现明暗对比。
         if channel_mode == HdrChannelMode::Alpha {
             let light_cell = sample_rgba(&pixels, 4 * 16 + 4, 4);
             let dark_cell = sample_rgba(&pixels, 4 * 16 + 12, 4);
@@ -604,7 +564,6 @@ fn compare_diff_all_seven_channel_modes_and_alpha_checkerboard_match_cpu_referen
         }
     }
 
-    // 关闭 alpha_checkerboard 后，col 4 零 Alpha 差值必须归零为纯黑。
     let alpha_no_bg = CompareDiffParams {
         mode: CompareMode::Diff,
         diff_op: CompareDiffOp::Abs,
@@ -636,7 +595,6 @@ fn compare_diff_all_seven_channel_modes_and_alpha_checkerboard_match_cpu_referen
     renderer.destroy();
 }
 
-/// 必测项 3：全部 5 种混合模式（Wipe 水平/垂直、Blend、Blink、Checkerboard、Diff）逐像素对齐。
 #[test]
 fn compare_diff_five_blend_modes_wipe_blend_blink_checkerboard_diff_match_cpu_reference() {
     let _guard = gpu_test_guard();
@@ -781,8 +739,6 @@ fn compare_diff_five_blend_modes_wipe_blend_blink_checkerboard_diff_match_cpu_re
     renderer.destroy();
 }
 
-/// 必测项 4：副源越界 UV（`align_offset_uv` / 扩域 `second_uv0..1`）严格返回透明零值，
-/// 杜绝边缘钳制伪差异。
 #[test]
 fn compare_diff_oob_second_uv_returns_transparent_zero_without_edge_clamp() {
     let _guard = gpu_test_guard();
@@ -790,7 +746,6 @@ fn compare_diff_oob_second_uv_returns_transparent_zero_without_edge_clamp() {
         return;
     };
 
-    // 主纹理为中灰，副纹理为全亮品红；若发生错误边界钳制，越界区会暴露品红而非透明零值。
     let cols_a = [[128u8, 128, 128, 255]; 8];
     let cols_b = [[255u8, 0, 255, 255]; 8];
     let (slot_a, norm_a) = upload_sdr_columns(&mut renderer, &cols_a);
@@ -802,10 +757,6 @@ fn compare_diff_oob_second_uv_returns_transparent_zero_without_edge_clamp() {
         None,
     );
 
-    // 偏移 align_offset_uv = [+0.5, +0.25]：
-    // local_uv = (0.25, 0.25) -> second_uv = (0.75, 0.50) 界内
-    // local_uv = (0.75, 0.25) -> second_uv = (1.25, 0.50) 越界（返回 [0, 0, 0, 0]）
-    // local_uv = (0.25, 0.85) -> second_uv = (0.75, 1.10) 越界（返回 [0, 0, 0, 0]）
     let blink_b_params = CompareDiffParams {
         mode: CompareMode::Blink,
         split_or_alpha: 1.0,
@@ -901,7 +852,6 @@ fn compare_diff_oob_second_uv_returns_transparent_zero_without_edge_clamp() {
     renderer.destroy();
 }
 
-/// 必测项 5：双 HDR `Rgba16Float`（线性浮点口径）、混合 SDR+HDR 与双 SDR sRGB/Linear 切换对齐。
 #[test]
 fn compare_diff_hdr_linear_float_and_mixed_sdr_hdr_spaces_match_cpu_reference() {
     let _guard = gpu_test_guard();
@@ -963,7 +913,6 @@ fn compare_diff_hdr_linear_float_and_mixed_sdr_hdr_spaces_match_cpu_reference() 
 
     let mut generation = 1u64;
 
-    // 5.1 双 HDR 线性浮点差值（FalseColorLog 与 RelAbs + Turbo）
     for (label, diff_op, color_map) in [
         (
             "hdr_false_color_log",
@@ -1027,7 +976,6 @@ fn compare_diff_hdr_linear_float_and_mixed_sdr_hdr_spaces_match_cpu_reference() 
         }
     }
 
-    // 5.2 混合源：SDR 主纹理 + HDR 副纹理，在线性空间归一化求差
     let mixed_params = CompareDiffParams {
         mode: CompareMode::Diff,
         diff_op: CompareDiffOp::Abs,
@@ -1072,7 +1020,6 @@ fn compare_diff_hdr_linear_float_and_mixed_sdr_hdr_spaces_match_cpu_reference() 
         );
     }
 
-    // 5.3 双 SDR 对比 sRGB 码值口径 vs 显式线性口径：暗部差值应有可观测区分且各自对齐参考求值器
     let sdr_srgb_space = CompareDiffParams {
         mode: CompareMode::Diff,
         diff_op: CompareDiffOp::Abs,
@@ -1149,8 +1096,6 @@ fn compare_diff_hdr_linear_float_and_mixed_sdr_hdr_spaces_match_cpu_reference() 
     renderer.destroy();
 }
 
-/// 必测项 6：`IMAGE_FLAG_COMPARE_DIFF | IMAGE_FLAG_EXTENDED_INSPECTOR | IMAGE_FLAG_SUBRECT_TILE`
-/// 三标志位正交共存，主纹理 2x2 子区平铺 + 双纹理对比 + 64B 扩展 HDR 检视管线逐像素对齐。
 #[test]
 fn compare_diff_orthogonal_coexistence_with_extended_inspector_and_subrect_tile() {
     let _guard = gpu_test_guard();
@@ -1158,7 +1103,6 @@ fn compare_diff_orthogonal_coexistence_with_extended_inspector_and_subrect_tile(
         return;
     };
 
-    // 主纹理为 2x2 象限异色 SDR 纹理，经 2x2 Repeat 平铺后在 128x128 画布上周期重复。
     let primary_2x2: [[u8; 4]; 4] = [
         [220, 40, 40, 255],
         [40, 220, 40, 255],
@@ -1174,7 +1118,6 @@ fn compare_diff_orthogonal_coexistence_with_extended_inspector_and_subrect_tile(
         .upload_external_texture(primary_desc, &primary_bytes)
         .expect("upload 2x2 primary failed");
 
-    // 副纹理为均匀中灰，确保平铺重复产生的不同主纹素与副纹理的差值在各象限可区分。
     let second_2x2 = [[100u8, 100, 100, 255]; 4];
     let (second_bytes, second_norm) = pack_rgba8_texels(&second_2x2);
     let slot_b = renderer
@@ -1189,7 +1132,6 @@ fn compare_diff_orthogonal_coexistence_with_extended_inspector_and_subrect_tile(
     )
     .with_image_subrect_tiling([0.0, 0.0], [2.0, 2.0]);
 
-    // 锁定三标志位按位正交共存。
     let triple_mask =
         IMAGE_FLAG_COMPARE_DIFF | IMAGE_FLAG_EXTENDED_INSPECTOR | IMAGE_FLAG_SUBRECT_TILE;
     assert_eq!(payload.flags & triple_mask, triple_mask);
@@ -1223,9 +1165,6 @@ fn compare_diff_orthogonal_coexistence_with_extended_inspector_and_subrect_tile(
         1,
     );
 
-    // 验证主纹理 2x2 Repeat 平铺：
-    // tile_grid = tile * 2.0 -> resolved_tile = fract(tile * 2.0)
-    // (16, 16) 与 (80, 80) 均命中 primary_2x2[0]；(48, 16) 命中 primary_2x2[1]。
     for &(sx, sy, primary_idx) in &[
         (16u32, 16u32, 0usize),
         (48u32, 16u32, 1usize),
@@ -1262,7 +1201,6 @@ fn compare_diff_orthogonal_coexistence_with_extended_inspector_and_subrect_tile(
         );
     }
 
-    // 同一平铺周期内对应象限像素必须完全一致（误差 <= 2 LSB）。
     assert_pixel_near(
         sample_rgba(&pixels, 16, 16),
         sample_rgba(&pixels, 80, 80),
@@ -1275,7 +1213,6 @@ fn compare_diff_orthogonal_coexistence_with_extended_inspector_and_subrect_tile(
     renderer.destroy();
 }
 
-/// 必测项 7：`uber` 与 `exploded_uber` 双片元管线在相同双纹理对比参数下输出一致（`<= 2 LSB`）。
 #[test]
 fn compare_diff_uber_and_exploded_uber_pixel_parity() {
     let _guard = gpu_test_guard();
@@ -1283,7 +1220,6 @@ fn compare_diff_uber_and_exploded_uber_pixel_parity() {
         return;
     };
 
-    // 使用均匀纯色主/副纹理，消除 3D 透视投影缩放引入的 UV 坐标偏移，专注验证片元着色器数学一致性。
     let cols_a = [[210u8, 120, 60, 255]; 8];
     let cols_b = [[70u8, 160, 200, 255]; 8];
     let (slot_a, norm_a) = upload_sdr_columns(&mut renderer, &cols_a);
@@ -1332,8 +1268,6 @@ fn compare_diff_uber_and_exploded_uber_pixel_parity() {
         ),
     ];
 
-    // 构造正对画布中心的爆炸视图相机（yaw = 0, pitch = 0, z_spacing = 0），
-    // 确保画布中心像素 (64, 64) 稳定命中该图像图元内部。
     let fov_y = 35.0_f32.to_radians();
     let target = [VIEWPORT_W as f32 * 0.5, VIEWPORT_H as f32 * 0.5, 0.0];
     let eye = exploded_orbit_eye(target, 0.0, 0.0, 260.0);
@@ -1363,7 +1297,6 @@ fn compare_diff_uber_and_exploded_uber_pixel_parity() {
             ext_params.as_ref().map(|_| 0),
         );
 
-        // 1. 主 2D `uber` 路径渲染
         renderer.set_exploded_view(None);
         let px_uber = render_compare_quad(
             &mut renderer,
@@ -1378,7 +1311,6 @@ fn compare_diff_uber_and_exploded_uber_pixel_parity() {
         );
         generation += 1;
 
-        // 2. 爆炸视图 3D `exploded_uber` 路径渲染
         renderer.set_exploded_view(Some(exploded_cfg.clone()));
         let px_exploded = render_compare_quad(
             &mut renderer,
@@ -1396,7 +1328,6 @@ fn compare_diff_uber_and_exploded_uber_pixel_parity() {
         let center_uber = sample_rgba(&px_uber, 64, 64);
         let center_exploded = sample_rgba(&px_exploded, 64, 64);
 
-        // 与 CPU 参考求值器及 uber 自身双重比对（<= 2 LSB）
         let cmp_srgb = evaluate_compare_texels(
             norm_a[0],
             Some(norm_b[0]),

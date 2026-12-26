@@ -1,7 +1,3 @@
-//! 带说明文本的复选框（`CheckBoxWithDescription`）。
-//!
-//! 对齐 DevWinUI `CheckBoxWithDescription`：左侧绘制标准复选框与勾选矢量钩，
-//! 右侧上下排列主标签与次级说明文本，支持禁用态与危险语义强调，并在所有交互状态下维持恒定图元数。
 
 use accesskit::{Role, Toggled};
 use unbound_a11y::A11yNode;
@@ -14,52 +10,33 @@ use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 外框与复选框圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const BOX_RADIUS: f32 = 4.0;
-/// 复选框尺寸（对齐 WinUI `CheckBoxSize = 20.0`）。
 pub(crate) const CHECK_SIZE: f32 = 20.0;
-/// 卡片水平内边距（逻辑像素）。
 pub(crate) const PADDING_X: f32 = 10.0;
-/// 复选框与文本列之间的间距（逻辑像素）。
 pub(crate) const TEXT_GAP: f32 = 10.0;
-/// 主标签字号（逻辑像素）。
 pub(crate) const TITLE_FONT_SIZE: f32 = 13.0;
-/// 副标题说明字号（逻辑像素）。
 pub(crate) const DESC_FONT_SIZE: f32 = 11.0;
 
-/// 带说明文本复选框的语义强调色调。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CheckBoxWithDescriptionTone {
-    /// 标准中性卡片样式（默认）。
     #[default]
     Default,
-    /// 不可逆或高风险破坏性选项的柔和危险强调样式（柔和危险底色与危险描边）。
     Danger,
 }
 
-/// 带说明文本的复选框描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CheckBoxWithDescriptionDesc {
-    /// 控件外框矩形。
     pub rect: Rect,
-    /// 主标签文本。
     pub title: String,
-    /// 次级说明文本。
     pub description: String,
-    /// 是否处于勾选状态。
     pub checked: bool,
-    /// 是否处于禁用状态（柔和禁用视觉、阻断交互、无障碍禁用语义）。
     pub disabled: bool,
-    /// 卡片语义强调色调（默认中性；不可逆危险选项可切换为 [`CheckBoxWithDescriptionTone::Danger`]）。
     pub tone: CheckBoxWithDescriptionTone,
-    /// 无障碍名称。
     pub label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl CheckBoxWithDescriptionDesc {
-    /// 创建带说明文本的复选框描述符。
     #[must_use]
     pub fn new(rect: Rect, title: impl Into<String>, description: impl Into<String>) -> Self {
         Self {
@@ -74,54 +51,46 @@ impl CheckBoxWithDescriptionDesc {
         }
     }
 
-    /// 设置勾选状态。
     #[must_use]
     pub const fn with_checked(mut self, checked: bool) -> Self {
         self.checked = checked;
         self
     }
 
-    /// 设置禁用状态（柔和禁用视觉、阻断指针与焦点交互，并同步无障碍禁用语义）。
     #[must_use]
     pub const fn with_disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 设置语义强调色调（例如不可逆破坏性选项使用 [`CheckBoxWithDescriptionTone::Danger`]）。
     #[must_use]
     pub const fn with_tone(mut self, tone: CheckBoxWithDescriptionTone) -> Self {
         self.tone = tone;
         self
     }
 
-    /// 设置无障碍名称。
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 与 DevWinUI `CheckBoxWithDescription` 对齐的默认样例描述符。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "Auto Save", "Save changes automatically").with_checked(true)
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射带说明文本的复选框图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_checkbox_with_description(
     node: u64,
@@ -131,7 +100,6 @@ pub fn emit_checkbox_with_description(
     emit_checkbox_with_description_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射带说明文本的复选框图元，并通过外部字形塑形回调绘制主标签与说明文本。
 #[must_use]
 pub fn emit_checkbox_with_description_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -250,7 +218,6 @@ pub fn emit_checkbox_with_description_with_shaper<F: FnMut(&str, Vec2, f32) -> V
         layer_z,
     ));
 
-    // 恒定发射两条勾选折线（未勾选时使用 Token::NONE），确保 Stable Shape。
     let x = check_rect.origin.x;
     let y = check_rect.origin.y;
     curve_stroke(
@@ -448,7 +415,6 @@ mod tests {
         assert_eq!(a11y.toggled, Some(Toggled::True));
         assert_eq!(a11y.description, "Core binaries are always removed.");
 
-        // 卡片背景与边框进入柔和禁用态令牌。
         assert_eq!(
             out.primitives[0].fill_token_or_uv,
             u32::from(Token::CONTROL_DISABLED_BG.raw())
@@ -475,7 +441,6 @@ mod tests {
         assert!(out.focusable);
         assert_eq!(out.focus_emits.len(), 1);
 
-        // 卡片使用柔和危险底色与危险描边，勾选框使用危险主色与高对比度前景色。
         assert_eq!(
             out.primitives[0].fill_token_or_uv,
             u32::from(Token::ERROR_SOFT.raw())
@@ -497,7 +462,6 @@ mod tests {
             u32::from(Token::ON_ERROR.raw())
         );
 
-        // 当同时禁用与危险语义时，禁用态视觉优先且交互被阻断。
         let disabled_danger = desc.with_disabled(true);
         let disabled_out =
             emit_checkbox_with_description(9, &disabled_danger, ControlState::default());

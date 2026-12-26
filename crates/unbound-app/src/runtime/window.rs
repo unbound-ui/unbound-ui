@@ -1,5 +1,3 @@
-//! `AppRuntime` 的 `window` 域实现。
-
 use crate::ActiveContentAnimations;
 use crate::AnimationDemandTracker;
 use crate::AppContext;
@@ -77,7 +75,6 @@ use unbound_workspace::GlobalDragState;
 use unbound_world::UiWorld;
 
 impl<A: Application> AppRuntime<A> {
-    /// 使用指定托管托盘后端构建运行时并初始化应用状态（便于无头测试在 `init` 前注入双替）。
     pub fn with_tray_backend(
         app: A,
         viewport: Vec2,
@@ -91,7 +88,6 @@ impl<A: Application> AppRuntime<A> {
         )
     }
 
-    /// 使用指定托管托盘后端与显式宿主能力基座构建运行时并初始化应用状态。
     pub fn with_tray_backend_and_host_capabilities(
         mut app: A,
         viewport: Vec2,
@@ -444,28 +440,22 @@ impl<A: Application> AppRuntime<A> {
             last_programmatic_focus_key: None,
             host_capabilities,
         };
-        // 按单窗宿主能力同步跨窗停靠开关。
         runtime
             .ctx
             .set_dock_drop_enabled(host_capabilities.cross_window_docking);
-        // `init` 中调度的定时器相对于零时钟可能已到期；
-        // 在首帧推进越过它之前先将其入队，并同步 `init` 期间入队的 3D 网格视口命令。
         runtime.collect_timer_requests();
         runtime.collect_custom_viewport_requests();
         runtime
     }
 
-    /// 替换托管系统托盘后端实现（并自动继承当前已安装的事件循环唤醒器）。
     pub fn set_tray_backend(&mut self, backend: Arc<dyn unbound_platform::TrayBackend>) {
         self.tray_host.borrow_mut().set_backend(backend);
     }
 
-    /// 排空托管托盘事件队列并逐条派发为 [`AppEvent::Tray`]。
     pub fn drain_tray_events(&mut self) -> DirtyFlags {
         self.drain_tray_events_with_list().0
     }
 
-    /// 排空托管托盘事件队列、逐条派发为 [`AppEvent::Tray`] 并返回本次排空的原始事件列表。
     pub fn drain_tray_events_with_list(
         &mut self,
     ) -> (DirtyFlags, Vec<unbound_platform::TrayEvent>) {
@@ -478,59 +468,49 @@ impl<A: Application> AppRuntime<A> {
         (dirty, events)
     }
 
-    /// 对全部存活托管托盘实例上报主线程活跃心跳。
     pub fn report_tray_heartbeats(&self) {
         self.tray_host.borrow().report_heartbeats();
     }
 
-    /// 返回当前是否存在至少一个存活的托管系统托盘实例。
     #[must_use]
     pub fn has_live_tray(&self) -> bool {
         self.tray_host.borrow().has_live_tray()
     }
 
-    /// 设置当前运行时的声明式窗口关闭策略（默认 [`WindowClosePolicy::ExitOnLastWindow`]）。
     pub fn set_window_close_policy(&mut self, policy: WindowClosePolicy) {
         self.ctx.set_window_close_policy(policy);
     }
 
-    /// 返回当前运行时的声明式窗口关闭策略。
     #[must_use]
     pub const fn window_close_policy(&self) -> WindowClosePolicy {
         self.ctx.window_close_policy()
     }
 
-    /// 只读借用托管系统托盘宿主。
     #[must_use]
     pub fn tray_host(&self) -> core::cell::Ref<'_, ManagedTrayHost> {
         self.tray_host.borrow()
     }
 
-    /// 克隆托管托盘宿主的共享引用句柄，便于与文本引擎可变借用分离。
     #[must_use]
     pub(crate) fn tray_host_handle(&self) -> Rc<RefCell<ManagedTrayHost>> {
         Rc::clone(&self.tray_host)
     }
 
-    /// 可变借用托管系统托盘宿主。
     #[must_use]
     pub fn tray_host_mut(&self) -> RefMut<'_, ManagedTrayHost> {
         self.tray_host.borrow_mut()
     }
 
-    /// 供宿主将 `TAB_CLOSE_TARGET` 命令的 `target` 节点反解为 `TabsDesc` 的 `(tabs_key, TabHitTarget)`。
     #[must_use]
     pub fn resolve_tab_close_target(&self, node: u64) -> Option<(u64, TabHitTarget)> {
         self.resolve_tab_middle_close_target(node)
     }
 
-    /// 性能监测器是否处于激活状态（用于联动 `unbound-gpu` 按需开启非阻塞 GPU 时间戳）。
     #[must_use]
     pub const fn is_performance_monitor_active(&self) -> bool {
         self.performance.is_active()
     }
 
-    /// 执行 `F9` 独立性能监测器控制项激活（含紧凑/展开、暂停/继续、切换指标、切换停靠角与复制摘要）。
     pub(crate) fn handle_perf_monitor_control_action(
         &mut self,
         target_key: u64,
@@ -561,7 +541,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 携带窗口 DPI 缩放因子、窗口标题与逻辑尺寸，取出按物理像素换算的 AccessKit 增量更新。
     pub fn take_accessibility_update_for_window(
         &mut self,
         scale_factor: f32,
@@ -575,13 +554,11 @@ impl<A: Application> AppRuntime<A> {
             .take_accessibility_update(scale_factor, window_title, logical_size)
     }
 
-    /// 内部辅助：视口尺寸变化时激活缩放锁并刷新静默自动解锁截止时间。
     pub(crate) fn begin_viewport_resize(&mut self) {
         self.avoidance_session.set_resizing(true);
         self.resize_settle_deadline_ms = Some(self.now_ms().saturating_add(180));
     }
 
-    /// 处理逻辑视口尺寸调整（无头测试或直接指定逻辑尺寸时调用；同步更新物理视口基准）。
     pub fn resize(&mut self, size: Vec2) -> DirtyFlags {
         let size = Vec2::new(size.x.max(1.0), size.y.max(1.0));
         let prev_full = self.full_viewport;
@@ -608,13 +585,11 @@ impl<A: Application> AppRuntime<A> {
         flags
     }
 
-    /// 只读访问共享弹窗拖拽缩放会话引擎。
     #[must_use]
     pub const fn popup_resize_session(&self) -> &PopupResizeSession {
         &self.popup_resize_session
     }
 
-    /// 启动弹窗拖拽缩放会话，立即锁定对应方向的缩放光标并置位原生弹出窗切换抑制标志。
     #[expect(clippy::too_many_arguments)]
     pub fn begin_popup_resize(
         &mut self,
@@ -641,7 +616,6 @@ impl<A: Application> AppRuntime<A> {
         cursor
     }
 
-    /// 拖拽移动过程中更新弹窗预览尺寸（仅更新 Preview 态，不写作用域存储，不置持久化脏标）。
     pub fn update_popup_resize_preview(&mut self, current_pointer: Vec2) -> Option<Vec2> {
         let preview = self.popup_resize_session.drag_to_preview(current_pointer)?;
         if let Some(cursor) = self.popup_resize_session.active_cursor() {
@@ -653,7 +627,6 @@ impl<A: Application> AppRuntime<A> {
         Some(preview)
     }
 
-    /// 指针释放时一次性提交弹窗缩放结果至目标 `UiStateScope` 存储，并释放光标锁定与原生窗抑制。
     pub fn commit_popup_resize(&mut self) -> Option<PopupResizeCommit> {
         let commit = {
             let mut store = self.widget_state.borrow_mut();
@@ -667,7 +640,6 @@ impl<A: Application> AppRuntime<A> {
         Some(commit)
     }
 
-    /// 取消当前进行中的弹窗拖拽缩放会话（丢弃预览尺寸，不写存储且不置脏标）。
     pub fn cancel_popup_resize(&mut self) -> bool {
         if self.popup_resize_session.cancel_drag().is_none() {
             return false;
@@ -679,24 +651,20 @@ impl<A: Application> AppRuntime<A> {
         true
     }
 
-    /// 取出并清空本帧经事件冒泡或应用显式请求产出的待执行窗口控制命令。
     pub fn drain_window_commands(&mut self) -> Vec<WindowCommand> {
         let mut cmds = core::mem::take(&mut self.window_commands);
         cmds.append(&mut self.ctx.pending_window_commands);
         cmds
     }
 
-    /// 请求多窗口协调器打开一个辅助窗口。
     pub fn open_window(&mut self, config: unbound_platform::WindowConfig) {
         self.window_commands.push(WindowCommand::OpenWindow(config));
     }
 
-    /// 请求多窗口协调器关闭指定标识的窗口。
     pub fn close_window(&mut self, id: unbound_platform::WindowId) {
         self.window_commands.push(WindowCommand::CloseWindow(id));
     }
 
-    /// 请求多窗口协调器按给定配置与可选定位策略打开幽灵窗或悬浮浮岛。
     pub fn open_floating_window(
         &mut self,
         config: unbound_platform::WindowConfig,
@@ -706,7 +674,6 @@ impl<A: Application> AppRuntime<A> {
             .push(WindowCommand::OpenFloatingWindow { config, placement });
     }
 
-    /// 请求多窗口协调器按给定配置、可选定位策略与关联 `tag` 打开幽灵窗或悬浮浮岛。
     pub fn open_floating_window_with_tag(
         &mut self,
         config: unbound_platform::WindowConfig,
@@ -721,7 +688,6 @@ impl<A: Application> AppRuntime<A> {
             });
     }
 
-    /// 请求以无激活方式显示或隐藏指定浮窗。
     pub fn set_window_visible_no_activate(
         &mut self,
         id: unbound_platform::WindowId,
@@ -731,30 +697,25 @@ impl<A: Application> AppRuntime<A> {
             .push(WindowCommand::SetWindowVisibleNoActivate { id, visible });
     }
 
-    /// Requests setting the current native window outer top-left position in physical pixels.
     pub fn set_window_outer_position(&mut self, x: i32, y: i32) {
         self.window_commands
             .push(WindowCommand::SetOuterPosition { x, y });
     }
 
-    /// 原子设置当前标准窗口外框物理矩形（单次系统调用，避免双帧闪烁）。
     pub fn set_window_outer_rect_current(&mut self, rect: unbound_platform::ScreenRect) {
         self.window_commands.push(WindowCommand::SetOuterRect(rect));
     }
 
-    /// 运行时动态更新当前窗口最小逻辑尺寸（`None` 表示取消限制）。
     pub fn set_window_min_size(&mut self, min_size: Option<(u32, u32)>) {
         self.window_commands
             .push(WindowCommand::SetMinSize(min_size));
     }
 
-    /// 运行时动态更新当前窗口最大逻辑尺寸（`None` 表示取消限制）。
     pub fn set_window_max_size(&mut self, max_size: Option<(u32, u32)>) {
         self.window_commands
             .push(WindowCommand::SetMaxSize(max_size));
     }
 
-    /// 设置当前原生窗口最大化或还原状态。
     pub fn set_window_maximized(&mut self, maximized: bool) {
         self.window_commands.push(WindowCommand::SetMaximized {
             maximized,
@@ -762,7 +723,6 @@ impl<A: Application> AppRuntime<A> {
         });
     }
 
-    /// 设置当前原生窗口最大化或还原状态，并可选附带正常态物理外框（无闪烁退最大化落位）。
     pub fn set_window_maximized_with_bounds(
         &mut self,
         maximized: bool,
@@ -774,19 +734,16 @@ impl<A: Application> AppRuntime<A> {
         });
     }
 
-    /// 设置当前原生窗口的物理像素裁剪区域；传入 `None` 时清除裁剪并恢复完整窗口外形。
     pub fn set_window_region(&mut self, region: Option<WindowRegion>) {
         self.window_commands
             .push(WindowCommand::SetWindowRegion(region));
     }
 
-    /// Requests toggling runtime always-on-top for the specified window (standard or floating).
     pub fn set_window_always_on_top(&mut self, id: unbound_platform::WindowId, topmost: bool) {
         self.window_commands
             .push(WindowCommand::SetWindowAlwaysOnTop { id, topmost });
     }
 
-    /// 请求更新指定浮窗的屏幕物理外框矩形。
     pub fn set_window_outer_rect(
         &mut self,
         id: unbound_platform::WindowId,
@@ -796,7 +753,6 @@ impl<A: Application> AppRuntime<A> {
             .push(WindowCommand::SetWindowOuterRect { id, rect });
     }
 
-    /// 请求将指定浮窗按边缘阈值吸附至所属显示器工作区边界。
     pub fn snap_floating_window(
         &mut self,
         id: unbound_platform::WindowId,
@@ -811,13 +767,11 @@ impl<A: Application> AppRuntime<A> {
             });
     }
 
-    /// 请求关闭指定标识的幽灵窗或悬浮浮岛。
     pub fn close_floating_window(&mut self, id: unbound_platform::WindowId) {
         self.window_commands
             .push(WindowCommand::CloseFloatingWindow(id));
     }
 
-    /// 同步宿主窗口客户区在屏幕物理坐标系下的原点与窗口标识，用于换算越界原生弹出窗位置。
     pub fn set_window_screen_origin(
         &mut self,
         origin: (i32, i32),
@@ -830,33 +784,26 @@ impl<A: Application> AppRuntime<A> {
         self.ctx.window_outer_bounds.y = origin.1;
     }
 
-    /// Synchronizes the host window outer bounds in physical screen coordinates into `AppContext`.
     pub fn set_window_outer_bounds(&mut self, bounds: unbound_platform::ScreenRect) {
         self.ctx.window_outer_bounds = bounds;
     }
 
-    /// 更新宿主窗口在非最大化普通状态下的外框矩形。
     pub fn set_window_normal_bounds(&mut self, bounds: Option<unbound_platform::ScreenRect>) {
         self.ctx.window_normal_bounds = bounds;
     }
 
-    /// 同步当前窗口所在显示器标识至只读 [`AppContext::monitor_id`]（非 Windows 传入 `None`）。
     pub fn set_monitor_id(&mut self, monitor_id: Option<u64>) {
         self.ctx.monitor_id = monitor_id.filter(|&id| id != 0);
     }
 
-    /// 向应用层派发 [`AppEvent::CloseRequested`] 并返回完整归约结果（含 [`Propagation`]），
-    /// 供运行器与多窗口协调器判定应用是否拦截了默认关窗行为。
     pub fn request_close_outcome(&mut self) -> EventOutcome {
         self.dispatch_outcome(AppEvent::CloseRequested)
     }
 
-    /// 向应用层派发 [`AppEvent::CloseRequested`]，由应用决定拦截或显式下发关闭命令。
     pub fn request_close(&mut self) -> DirtyFlags {
         self.request_close_outcome().dirty
     }
 
-    /// 同步窗口外框位置并去重派发 [`AppEvent::Moved`]；若坐标与上次相同则直接跳过。
     pub fn window_moved(&mut self, x: i32, y: i32) -> DirtyFlags {
         self.ctx.window_outer_bounds.x = x;
         self.ctx.window_outer_bounds.y = y;
@@ -867,29 +814,24 @@ impl<A: Application> AppRuntime<A> {
         self.dispatch(AppEvent::Moved { x, y })
     }
 
-    /// Synchronizes the in-process multi-window geometry snapshot into `AppContext`.
     pub fn set_all_window_geometries(&mut self, geometries: Arc<Vec<WindowGeometry>>) {
         self.ctx.all_window_geometries = geometries;
     }
 
-    /// 将当前运行期缓存的多显示器物理工作区与 DPI 缩放快照同步至 `AppContext`。
     pub fn set_monitor_work_areas(&mut self, areas: Arc<Vec<unbound_platform::MonitorWorkArea>>) {
         self.ctx.monitor_work_areas = areas;
     }
 
-    /// 返回当前运行期缓存的多显示器物理工作区与 DPI 缩放快照。
     #[must_use]
     pub fn monitor_work_areas(&self) -> &[unbound_platform::MonitorWorkArea] {
         self.ctx.monitor_work_areas()
     }
 
-    /// Returns physical screen geometry snapshots for all registered windows in this process.
     #[must_use]
     pub fn all_window_geometries(&self) -> &[WindowGeometry] {
         self.ctx.all_window_geometries()
     }
 
-    /// Hit-tests all visible, non-click-through windows in this process at physical screen coordinates.
     #[must_use]
     pub fn window_at_screen_pos(
         &self,
@@ -899,13 +841,11 @@ impl<A: Application> AppRuntime<A> {
         self.ctx.window_at_screen_pos(screen_x, screen_y)
     }
 
-    /// Queues a command to close the cross-screen drag proxy ghost window.
     pub fn close_drag_proxy_ghost(&mut self) {
         self.window_commands
             .push(WindowCommand::CloseDragProxyGhost);
     }
 
-    /// Queues a command to move a specific target window's outer origin in physical screen coordinates.
     pub fn set_target_window_outer_position(
         &mut self,
         target: unbound_platform::WindowId,
@@ -916,13 +856,11 @@ impl<A: Application> AppRuntime<A> {
             .push(WindowCommand::SetTargetOuterPosition { target, x, y });
     }
 
-    /// Queues a command to show or hide a specific target window without stealing focus.
     pub fn set_target_window_visible(&mut self, target: unbound_platform::WindowId, visible: bool) {
         self.window_commands
             .push(WindowCommand::SetTargetVisible { target, visible });
     }
 
-    /// 排队切换指定目标窗口的保捕获视觉隐身状态（绝不触发 `SW_HIDE` 破坏鼠标捕获）。
     pub fn set_target_window_visual_stealth(
         &mut self,
         target: unbound_platform::WindowId,
@@ -932,7 +870,6 @@ impl<A: Application> AppRuntime<A> {
             .push(WindowCommand::SetTargetVisualStealth { target, stealth });
     }
 
-    /// 排队设置指定目标窗口的保捕获视觉不透明度（`0.0..=1.0`，绝不破坏鼠标捕获）。
     pub fn set_target_window_visual_opacity(
         &mut self,
         target: unbound_platform::WindowId,
@@ -942,13 +879,11 @@ impl<A: Application> AppRuntime<A> {
             .push(WindowCommand::SetTargetVisualOpacity { target, opacity });
     }
 
-    /// Queues a command to activate and bring a specific target window to the foreground.
     pub fn activate_target_window(&mut self, target: unbound_platform::WindowId) {
         self.window_commands
             .push(WindowCommand::ActivateTargetWindow { target });
     }
 
-    /// 同步窗口遮挡状态并在状态变化时向应用单发 [`AppEvent::WindowOccluded`]。
     pub fn set_window_occluded(&mut self, occluded: bool) -> DirtyFlags {
         if self.ctx.window_occluded == occluded {
             return DirtyFlags::NONE;
@@ -957,7 +892,6 @@ impl<A: Application> AppRuntime<A> {
         self.dispatch(AppEvent::WindowOccluded(occluded))
     }
 
-    /// 同步窗口最小化状态并在状态变化时向应用派发 [`AppEvent::WindowMinimized`]。
     pub fn set_window_minimized(&mut self, minimized: bool) -> DirtyFlags {
         if self.ctx.window_minimized == minimized {
             return DirtyFlags::NONE;
@@ -980,7 +914,6 @@ impl<A: Application> AppRuntime<A> {
         flags
     }
 
-    /// 同步窗口可见性并在状态变化时向应用派发 [`AppEvent::WindowVisibilityChanged`]。
     pub fn set_window_visible(&mut self, visible: bool) -> DirtyFlags {
         if self.ctx.window_visible == visible {
             return DirtyFlags::NONE;
@@ -989,7 +922,6 @@ impl<A: Application> AppRuntime<A> {
         self.dispatch(AppEvent::WindowVisibilityChanged(visible))
     }
 
-    /// 响应窗口跨屏移动事件：同步 [`AppContext::monitor_id`] 并派发 [`AppEvent::MonitorChanged`]。
     pub fn notify_monitor_changed(&mut self, monitor_id: isize) -> DirtyFlags {
         self.ctx.monitor_id = normalize_monitor_id(monitor_id);
         let flags = self
@@ -999,13 +931,11 @@ impl<A: Application> AppRuntime<A> {
         flags
     }
 
-    /// 当前顶层原生窗口是否处于激活态（与客户区键盘焦点解耦；嵌入式子窗口让渡焦点时仍为 `true`）。
     #[must_use]
     pub const fn window_active(&self) -> bool {
         self.ctx.window_active
     }
 
-    /// 同步顶层原生窗口激活态；变化时仅标记重绘，不清除键盘/IME/浮层焦点。
     pub fn set_window_active(&mut self, active: bool) -> DirtyFlags {
         if self.ctx.window_active != active {
             self.ctx.window_active = active;
@@ -1015,7 +945,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// Synchronizes the runtime always-on-top state snapshot and triggers a rebuild on change.
     pub fn sync_window_always_on_top(&mut self, topmost: bool) {
         if self.ctx.window_always_on_top != topmost {
             self.ctx.window_always_on_top = topmost;
@@ -1024,14 +953,12 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 请求切换指定窗口的系统级真全屏状态。
     pub fn set_window_fullscreen(&mut self, id: unbound_platform::WindowId, fullscreen: bool) {
         self.ctx
             .pending_window_commands
             .push(WindowCommand::SetWindowFullscreen { id, fullscreen });
     }
 
-    /// 同步运行时的系统级真全屏状态快照，并在变化时触发视图重绘。
     pub fn sync_window_fullscreen(&mut self, fullscreen: bool) {
         if self.ctx.window_fullscreen != fullscreen {
             self.ctx.window_fullscreen = fullscreen;
@@ -1040,7 +967,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 同步运行时的最大化状态快照，并在变化时触发视图重绘。
     pub fn sync_window_maximized(&mut self, maximized: bool) {
         if self.ctx.window_maximized != maximized {
             self.ctx.window_maximized = maximized;
@@ -1049,18 +975,15 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 同步当前窗口后端是否支持客户端显式指定全局屏幕坐标定位。
     pub fn sync_supports_global_window_positioning(&mut self, supported: bool) {
         self.ctx.supports_global_window_positioning = supported;
     }
 
-    /// 返回当前窗口后端是否支持客户端显式指定全局屏幕坐标定位。
     #[must_use]
     pub const fn supports_global_window_positioning(&self) -> bool {
         self.ctx.supports_global_window_positioning
     }
 
-    /// 按 `(z_order, seq)` 最大值确定性选取当前帧的主标题栏绑定。
     #[must_use]
     pub(crate) fn primary_title_bar_binding(&self) -> Option<TitleBarBinding> {
         self.title_bar_bindings
@@ -1069,21 +992,17 @@ impl<A: Application> AppRuntime<A> {
             .copied()
     }
 
-    /// 返回当前激活主标题栏的（最小化、最大化、关闭）按钮节点键，供平台同步原生热区。
     #[must_use]
     pub fn primary_title_bar_buttons(&self) -> Option<(u64, u64, u64)> {
         self.primary_title_bar_binding()
             .map(|b| (b.minimize_id, b.maximize_id, b.close_id))
     }
 
-    /// 返回当前帧主标题栏的逻辑高度（未注册标题栏时返回 `0.0`）。
     #[must_use]
     pub fn active_title_bar_height(&self) -> f32 {
         self.primary_title_bar_binding().map_or(0.0, |b| b.height)
     }
 
-    /// 返回 F9 性能监测浮层的安全区内边距：在标题栏安全区基础上，兼容仅通过
-    /// `set_devtools_top_inset` 上报自绘标题栏高度的宿主壳层（如 showcase）。
     #[must_use]
     pub fn perf_monitor_safe_insets(&self) -> Edges {
         let mut insets = self.ctx.title_bar_safe_insets();
@@ -1094,9 +1013,6 @@ impl<A: Application> AppRuntime<A> {
         insets
     }
 
-    /// 仅对包含实际交互命中区的标题栏紧缩插槽发射低优先级吸收热区（独立栈帧以减轻 `layout_pending` 栈占用）。
-    ///
-    /// 纯展示插槽（如仅含徽章、图标或文本）不发射吸收热区，保留点击冒泡至标题栏拖拽的行为。
     #[inline(never)]
     pub(crate) fn finalize_title_bar_slot_shields(
         &mut self,
@@ -1159,8 +1075,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 帧布局完成后校验由指针启动的弹窗缩放会话目标是否仍在当前帧存活；
-    /// 若弹窗已被外部状态卸载，则自动取消会话并清理光标锁定与原生弹出窗同步抑制。
     pub(crate) fn reconcile_active_popup_resize_after_layout(&mut self) {
         if self.active_flyout_resize_drag.is_none() && !self.active_modal_resize_drag {
             return;
@@ -1186,7 +1100,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 反解鼠标中键点击命中的可关闭标签目标。
     pub(crate) fn resolve_tab_middle_close_target(&self, node: u64) -> Option<(u64, TabHitTarget)> {
         match self.resolve_tab_sub_hit(node)? {
             (

@@ -1,7 +1,3 @@
-//! 可选/可移除令牌胶囊视图（`TokenView`）。
-//!
-//! 对齐 Windows Community Toolkit `TokenView`：横向排列可选与可移除的令牌胶囊，
-//! 支持选中态高亮与关闭叉号绘制，并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,36 +10,23 @@ use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const CONTAINER_RADIUS: f32 = 8.0;
-/// 令牌胶囊圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const PILL_RADIUS: f32 = 4.0;
-/// 容器内边距（逻辑像素）。
 const CONTAINER_PADDING: f32 = 4.0;
-/// 令牌之间的水平间距（逻辑像素）。
 const TOKEN_GAP: f32 = 6.0;
-/// 令牌文本字号（逻辑像素）。
 const TOKEN_FONT_SIZE: f32 = 12.0;
-/// 移除图标描边线宽（逻辑像素）。
 const CLOSE_STROKE_WIDTH: f32 = 1.25;
 
-/// 令牌胶囊视图描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TokenViewDesc {
-    /// 容器外框矩形。
     pub rect: Rect,
-    /// 令牌标签列表。
     pub tokens: Vec<String>,
-    /// 当前选中令牌的索引（若有）。
     pub selected_index: Option<usize>,
-    /// 是否显示移除关闭标记。
     pub removable: bool,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl TokenViewDesc {
-    /// 创建令牌胶囊视图描述符。
     #[must_use]
     pub fn new(rect: Rect, tokens: Vec<String>) -> Self {
         Self {
@@ -55,28 +38,24 @@ impl TokenViewDesc {
         }
     }
 
-    /// 设置当前选中的令牌索引。
     #[must_use]
     pub fn with_selected_index(mut self, selected_index: Option<usize>) -> Self {
         self.selected_index = selected_index;
         self
     }
 
-    /// 设置令牌是否显示移除图标。
     #[must_use]
     pub fn with_removable(mut self, removable: bool) -> Self {
         self.removable = removable;
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（适配 `220x36`，3 枚令牌，默认选中第 0 项）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(
@@ -88,18 +67,15 @@ impl TokenViewDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射令牌胶囊视图图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_token_view(node: u64, desc: &TokenViewDesc, state: ControlState) -> WidgetOutput {
     emit_token_view_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射令牌胶囊视图图元，并通过外部字形塑形回调绘制令牌文本。
 #[must_use]
 pub fn emit_token_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

@@ -1,8 +1,3 @@
-//! 带快捷预设档位的数字输入框（`PresetNumberInput`）。
-//!
-//! 直接复用 [`crate::number_input::NumberInputDesc`] 与 [`crate::number_input::NumberInputState`]
-//! 的步进、小数精度、单位后缀与范围钳制逻辑，并在其上集成常用预设档位（支持通过
-//! [`crate::overlay::OverlayStack`] 弹出下拉菜单或内联胶囊高亮当前命中档位）。
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode};
@@ -20,19 +15,14 @@ use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, OverlayElevationTier, PointerPhase, SurfaceChrome, WidgetOutput};
 
-/// 单个数值预设档位。
 #[derive(Clone, Debug, PartialEq)]
 pub struct NumberPreset {
-    /// 预设显示标签（例如 `"60 FPS"`、`"1024 px"`）。
     pub label: String,
-    /// 对应的数值。
     pub value: f64,
-    /// 可选补充说明（例如 `"Standard refresh"`）。
     pub description: Option<String>,
 }
 
 impl NumberPreset {
-    /// 创建数值预设档位。
     #[must_use]
     pub fn new(label: impl Into<String>, value: f64) -> Self {
         Self {
@@ -42,7 +32,6 @@ impl NumberPreset {
         }
     }
 
-    /// 附加说明文案。
     #[must_use]
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
@@ -50,41 +39,31 @@ impl NumberPreset {
     }
 }
 
-/// 预设档位的呈现模式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PresetDisplayMode {
-    /// 通过 `OverlayStack` 弹出下拉档位菜单（默认）。
     #[default]
     PopupMenu,
-    /// 在输入框右侧/下方渲染内联预设胶囊并高亮命中项。
     InlinePills,
 }
 
-/// 预设下拉触发按钮的确定性子节点 ID。
 #[must_use]
 pub const fn preset_dropdown_node(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xA401
 }
 
-/// 预设档位项的确定性子节点 ID。
 #[must_use]
 pub const fn preset_item_node(node: u64, index: usize) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xA480 ^ (index as u64)
 }
 
-/// 带预设档位的数字输入框状态机（组合复用 [`NumberInputState`]）。
 #[derive(Clone, Debug)]
 pub struct PresetNumberInputState {
-    /// 复用的底层数字输入状态机。
     pub number: NumberInputState,
-    /// 弹出菜单是否打开。
     pub popup_open: bool,
-    /// 键盘导航高亮的预设索引。
     pub highlighted_preset: Option<usize>,
 }
 
 impl PresetNumberInputState {
-    /// 创建初始值为 `value` 的预设数字输入状态。
     #[must_use]
     pub fn new(value: f64) -> Self {
         Self {
@@ -94,13 +73,11 @@ impl PresetNumberInputState {
         }
     }
 
-    /// 当前数值。
     #[must_use]
     pub fn value(&self) -> f64 {
         self.number.value()
     }
 
-    /// 查找与当前数值匹配的预设档位索引（按容差 `1e-6` 比较）。
     #[must_use]
     pub fn matched_preset_index(&self, presets: &[NumberPreset]) -> Option<usize> {
         let current = self.number.value();
@@ -109,7 +86,6 @@ impl PresetNumberInputState {
             .position(|preset| (preset.value - current).abs() <= 1e-6)
     }
 
-    /// 选中指定索引的预设档位（通过 `NumberInputState::set_value` 执行步进/范围钳制）并关闭弹出层。
     pub fn select_preset(&mut self, index: usize, desc: &PresetNumberInputDesc) -> bool {
         let Some(preset) = desc.presets.get(index) else {
             return false;
@@ -120,7 +96,6 @@ impl PresetNumberInputState {
         changed
     }
 
-    /// 打开预设弹出层并初始化高亮索引。
     pub fn open_popup(&mut self, presets: &[NumberPreset]) {
         if presets.is_empty() {
             return;
@@ -129,12 +104,10 @@ impl PresetNumberInputState {
         self.highlighted_preset = self.matched_preset_index(presets).or(Some(0));
     }
 
-    /// 关闭预设弹出层。
     pub fn close_popup(&mut self) {
         self.popup_open = false;
     }
 
-    /// 切换预设弹出层开关。
     pub fn toggle_popup(&mut self, presets: &[NumberPreset]) {
         if self.popup_open {
             self.close_popup();
@@ -143,7 +116,6 @@ impl PresetNumberInputState {
         }
     }
 
-    /// 响应统一命令系统的下拉展开/收起命令（`DROPDOWN_OPEN` / `DROPDOWN_CLOSE`）。
     pub fn handle_command(
         &mut self,
         id: &unbound_input::CommandId,
@@ -162,9 +134,6 @@ impl PresetNumberInputState {
         }
     }
 
-    /// 响应基础键盘导航按键：
-    /// - 菜单打开时：`ArrowDown`/`ArrowUp` 循环高亮预设，`Enter` 选中高亮预设，`Escape` 关闭菜单；
-    /// - 菜单关闭时：`ArrowUp`/`ArrowDown` 复用 `NumberInputState::step_by` 微调数值。
     pub fn handle_named_key(
         &mut self,
         key: &str,
@@ -213,7 +182,6 @@ impl PresetNumberInputState {
         }
     }
 
-    /// 将预设下拉菜单挂载到 [`OverlayStack`]（关闭或非菜单模式时自动卸载）。
     pub fn sync_overlay(
         &self,
         stack: &mut OverlayStack,
@@ -233,29 +201,19 @@ impl PresetNumberInputState {
     }
 }
 
-/// 带快捷预设档位的数字输入框描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PresetNumberInputDesc {
-    /// 复用的底层数字输入框描述符（持有范围、步长、精度、单位后缀等约束）。
     pub number: NumberInputDesc,
-    /// 可选预设档位列表。
     pub presets: Vec<NumberPreset>,
-    /// 预设呈现模式（弹出菜单或内联胶囊）。
     pub mode: PresetDisplayMode,
-    /// 弹出菜单是否展开。
     pub popup_open: bool,
-    /// 当前命中或高亮的预设索引。
     pub active_preset: Option<usize>,
-    /// 当前格式化值文本（供无障碍播报与展示）。
     pub value_text: String,
-    /// 无障碍标签。
     pub label: String,
-    /// 绘制 z-index。
     pub z: u16,
 }
 
 impl PresetNumberInputDesc {
-    /// 创建带范围约束与预设档位的描述符。
     #[must_use]
     pub fn new(rect: Rect, min: f64, max: f64, presets: Vec<NumberPreset>) -> Self {
         Self {
@@ -270,35 +228,30 @@ impl PresetNumberInputDesc {
         }
     }
 
-    /// 设置当前格式化值文本。
     #[must_use]
     pub fn with_value_text(mut self, value_text: impl Into<String>) -> Self {
         self.value_text = value_text.into();
         self
     }
 
-    /// 设置呈现模式（弹出菜单或内联胶囊）。
     #[must_use]
     pub const fn with_mode(mut self, mode: PresetDisplayMode) -> Self {
         self.mode = mode;
         self
     }
 
-    /// 设置无障碍标签。
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self
     }
 
-    /// 同步底层 [`NumberInputDesc`] 配置（步长、小数精度、单位后缀等）。
     #[must_use]
     pub fn with_number_desc(mut self, number: NumberInputDesc) -> Self {
         self.number = number;
         self
     }
 
-    /// 设置弹出层展开与高亮状态。
     #[must_use]
     pub const fn with_popup_state(mut self, open: bool, active: Option<usize>) -> Self {
         self.popup_open = open;
@@ -306,7 +259,6 @@ impl PresetNumberInputDesc {
         self
     }
 
-    /// 右侧下拉触发按钮矩形。
     #[must_use]
     pub fn dropdown_button_rect(&self) -> Rect {
         let r = self.number.rect;
@@ -319,7 +271,6 @@ impl PresetNumberInputDesc {
         )
     }
 
-    /// 按窗口可用高度自适应计算预设下拉菜单在视口内的停靠矩形。
     #[must_use]
     pub fn popup_rect(&self, viewport: Rect) -> Rect {
         let rows = self.presets.len().max(1) as f32;
@@ -338,7 +289,6 @@ impl PresetNumberInputDesc {
     }
 }
 
-/// 发射带预设档位的数字输入框（24 态恒定图元数：主输入框 + 底部强调线 + 下拉触发器 + 2 条箭头线段 + 焦点环 = 6 个固定图元，再加内联胶囊）。
 #[must_use]
 pub fn emit_preset_number_input(
     node: u64,
@@ -365,7 +315,6 @@ pub fn emit_preset_number_input(
     };
     primitives.push(outlined(r, NUMBER_RADIUS, fill, border, 1.0, 0.0, z));
 
-    // 聚焦底部强调线。
     let mut accent = surface(
         Rect::new(
             r.origin.x + 1.0,
@@ -387,7 +336,6 @@ pub fn emit_preset_number_input(
     );
     primitives.push(accent);
 
-    // 下拉触发按钮。
     let btn_r = desc.dropdown_button_rect();
     let btn_fill = if state.disabled {
         Token::CONTROL_DISABLED_BG
@@ -434,7 +382,6 @@ pub fn emit_preset_number_input(
         &mut payloads,
     );
 
-    // 内联胶囊预设行（仅 InlinePills 模式，数量由 desc.presets 决定，与 24 态无关）。
     let mut inline_pill_rects: Vec<Rect> = Vec::new();
     if desc.mode == PresetDisplayMode::InlinePills && !desc.presets.is_empty() {
         let mut px = r.origin.x;
@@ -575,7 +522,6 @@ pub fn emit_preset_number_input(
     out
 }
 
-/// 发射挂载在 [`OverlayStack`] 中的预设档位下拉菜单。
 #[must_use]
 pub fn emit_preset_number_popup(
     node: u64,
@@ -610,7 +556,6 @@ pub fn emit_preset_number_popup(
             (popup_r.width() - 8.0).max(24.0),
             28.0,
         );
-        // 矮视口收缩后跳过超出浮层底缘的预设项，防止越界绘制与误命中。
         if row_r.max().y > popup_r.max().y - 4.0 + 0.5 {
             break;
         }
@@ -675,7 +620,6 @@ mod tests {
         let mut st = PresetNumberInputState::new(60.0);
         assert_eq!(st.matched_preset_index(&desc.presets), Some(1));
 
-        // DROPDOWN_OPEN 打开菜单并同步到 OverlayStack。
         assert!(st.handle_command(
             &unbound_input::CommandId::new(
                 unbound_input::commands::builtin_commands::DROPDOWN_OPEN
@@ -692,7 +636,6 @@ mod tests {
         );
         assert!(stack.contains(500));
 
-        // ArrowDown -> 120 FPS -> Enter 选中并关闭弹出层。
         assert!(st.handle_named_key("ArrowDown", false, &desc));
         assert_eq!(st.highlighted_preset, Some(2));
         assert!(st.handle_named_key("Enter", false, &desc));

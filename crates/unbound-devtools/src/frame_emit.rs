@@ -1,12 +1,3 @@
-//! DevTools 顶层 `Frame`（帧调试）面板发射器与三档响应式布局引擎。
-//!
-//! 布局三档响应式断点（遵循 `ADR-0116` / `#1499`）：
-//! * **宽屏（`panel_width >= 960.0`）**：经典三栏（左 Event 树 220..360px | 中共享 `TextureInspector` | 右 Pipeline/Resources/Pixel 检查器 260..420px）；
-//! * **中屏（`640.0 <= panel_width < 960.0`）**：两栏（左共享 `TextureInspector` | 右上下折叠 Event 树 + 检查器）；
-//! * **窄屏（`panel_width < 640.0`）**：顶部 28px 事件步进条 + 常驻纹理画布 + 底部 4 Tab 抽屉（Events / Pipeline / Resources / Pixel）。
-//!
-//! 所有滚动区均显式注册 `ScrollPersistence::Ephemeral`（ADR-0062），裁剪全走 `output.clips`。
-
 use unbound_gpu::data::{BlendMode, GpuClipNode, PrimType};
 use unbound_gpu::{
     CaptureMode, GpuMetricAvailability, PassEventKind, PixelHistoryKind, PixelRejectReason,
@@ -78,9 +69,7 @@ use super::{
     devtools_frame_unpin_rt_key, devtools_panel_key,
 };
 
-/// 宽屏三栏响应式断点（逻辑像素）。
 pub const FRAME_WIDE_BREAKPOINT: f32 = 960.0;
-/// 中屏两栏响应式断点（逻辑像素）。
 pub const FRAME_MEDIUM_BREAKPOINT: f32 = 640.0;
 
 const FRAME_SUB_TOOLBAR_HEIGHT: f32 = 30.0;
@@ -90,19 +79,14 @@ const FRAME_TAB_BAR_HEIGHT: f32 = 28.0;
 const FRAME_SEARCH_HEIGHT: f32 = 28.0;
 const FRAME_EVENT_ROW_HEIGHT: f32 = 24.0;
 
-/// `Frame` 面板三档响应式布局档位。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum FrameLayoutTier {
-    /// `>= 960px`：左 Event 树 | 中 TextureInspector | 右 Inspector。
     Wide,
-    /// `640..960px`：左 TextureInspector | 右上下 Event 树 + Inspector。
     Medium,
-    /// `< 640px`：步进条 + 常驻画布 + 底部 4 Tab 抽屉。
     Narrow,
 }
 
 impl FrameLayoutTier {
-    /// 根据面板逻辑宽度判定响应式档位。
     #[must_use]
     pub fn from_width(panel_width: f32) -> Self {
         if panel_width >= FRAME_WIDE_BREAKPOINT {
@@ -115,38 +99,23 @@ impl FrameLayoutTier {
     }
 }
 
-/// `Frame` 面板各语义分区矩形布局（供命中测试、滚动夹紧与单元测试断言）。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FramePanelLayout {
-    /// 当前生效的响应式档位。
     pub tier: Option<FrameLayoutTier>,
-    /// 二级操作条（Capture / Timing Only / History / Pick Pixel）。
     pub sub_toolbar_rect: Rect,
-    /// 非阻断告警徽标条（无告警时高度为 `0`）。
     pub warning_bar_rect: Rect,
-    /// 窄屏顶部事件步进条（仅 `Narrow` 非零）。
     pub stepper_rect: Rect,
-    /// 左侧或右上 Event 树区域（含搜索框 + 滚动列表）。
     pub events_rect: Rect,
-    /// 中央或主共享纹理检视器区域。
     pub canvas_pane_rect: Rect,
-    /// 右侧或底部属性检查器 Tab 栏。
     pub inspector_tab_bar_rect: Rect,
-    /// 右侧或底部属性检查器可滚动内容视口。
     pub inspector_body_rect: Rect,
-    /// 左栏分隔拖拽条（仅 `Wide` 非零）。
     pub left_splitter_rect: Rect,
-    /// 右栏分隔拖拽条（`Wide` / `Medium` 非零）。
     pub right_splitter_rect: Rect,
-    /// 双槽卷帘对比异分辨率角标矩形（同分辨率或未启用对比时为 `None`）。
     pub compare_res_mismatch_badge_rect: Option<Rect>,
-    /// 双槽卷帘对比异分辨率角标文案（同分辨率或未启用对比时为 `None`）。
     pub compare_res_mismatch_badge_text: Option<String>,
-    /// 纹理在中间画布中的实际绘制矩形（供宿主统一归一化 `compare_wipe` 拖拽比例）。
     pub full_tex_rect: Rect,
 }
 
-/// 判断给定抓帧是否存在任一非阻断状态告警（视口缩放、资源过期、时间戳截断或 RT 预算截断）。
 #[must_use]
 pub fn capture_has_warnings(capture: Option<&RenderFrameCapture>) -> bool {
     capture.is_some_and(|c| {
@@ -157,7 +126,6 @@ pub fn capture_has_warnings(capture: Option<&RenderFrameCapture>) -> bool {
     })
 }
 
-/// 构造 `Frame` 面板的共享纹理检视器热区键表。
 #[must_use]
 pub fn frame_texture_inspector_keys() -> TextureInspectorKeys {
     TextureInspectorKeys {
@@ -192,7 +160,6 @@ pub fn frame_texture_inspector_keys() -> TextureInspectorKeys {
     }
 }
 
-/// 计算 `Frame` 面板外壳布局（外框、抽屉拖拽柄与顶部统一工具栏）。
 #[must_use]
 pub fn compute_frame_shell_layout(viewport: Vec2, state: &DevToolsState) -> DevToolsPanelLayout {
     let panel_rect = state.panel_rect(viewport);
@@ -269,7 +236,6 @@ pub fn compute_frame_shell_layout(viewport: Vec2, state: &DevToolsState) -> DevT
     }
 }
 
-/// 根据当前面板尺寸与告警状态，计算 `Frame` 面板的三档响应式内部几何切分。
 #[must_use]
 pub fn compute_frame_panel_layout(
     shell: &DevToolsPanelLayout,
@@ -398,7 +364,6 @@ pub fn compute_frame_panel_layout(
     layout
 }
 
-/// 根据搜索词与折叠状态解析当前可见的事件树扁平列表（返回 `(event_slice_index, depth)`）。
 #[must_use]
 pub fn resolve_visible_frame_events(
     capture: &RenderFrameCapture,
@@ -450,7 +415,6 @@ pub fn resolve_visible_frame_events(
     visible
 }
 
-/// 发射 `DevToolsPanel::Frame` 完整顶层面板。
 pub(super) fn emit_frame_panel(
     snapshot: &DevToolsSnapshot,
     state: &DevToolsState,
@@ -473,7 +437,6 @@ pub(super) fn emit_frame_panel(
     let z_chrome = DevToolsZLayer::Chrome.z();
     let z_handle = DevToolsZLayer::Handle.z();
 
-    // 1. 面板主底板 + 背景拦截热区。
     out.primitives.push(outlined(
         shell.panel_rect,
         0.0,
@@ -490,10 +453,8 @@ pub(super) fn emit_frame_panel(
         shell.panel_rect,
     ));
 
-    // 抽屉外边缘拖拽柄（统一经 emit_splitter_bar 渲染）。
     emit_dock_resize_splitter(&shell, state, z_handle, &mut out, &mut emitter);
 
-    // 2. 顶部统一 5-Tab 工具栏。
     let toolbar_anchors = emit_top_panel_toolbar(
         shell.toolbar_rect,
         snapshot,
@@ -505,7 +466,6 @@ pub(super) fn emit_frame_panel(
         &mut tooltips,
     );
 
-    // 3. Frame 二级操作条（Capture Inspect / Timing Only / History / Pick Pixel）。
     let history_btn_rect = emit_frame_sub_toolbar(
         frame_layout.sub_toolbar_rect,
         snapshot,
@@ -518,7 +478,6 @@ pub(super) fn emit_frame_panel(
         &mut tooltips,
     );
 
-    // 4. 非阻断状态告警徽标条。
     if has_warnings
         && frame_layout.warning_bar_rect.size.y > 2.0
         && let Some(cap) = capture
@@ -533,7 +492,6 @@ pub(super) fn emit_frame_panel(
         );
     }
 
-    // 5. 窄屏事件步进条。
     if frame_layout.stepper_rect.size.y > 2.0 {
         emit_narrow_stepper(
             frame_layout.stepper_rect,
@@ -548,7 +506,6 @@ pub(super) fn emit_frame_panel(
         );
     }
 
-    // Frame 左/右双内部分割条（统一经 emit_splitter_bar 渲染）。
     emit_internal_splitter(
         devtools_frame_left_splitter_key(),
         frame_layout.left_splitter_rect,
@@ -584,7 +541,6 @@ pub(super) fn emit_frame_panel(
         &mut emitter,
     );
 
-    // 6. 中央/主共享纹理检视器（全开 TextureInspectorCaps::FRAME + F6 画布地标）。
     let has_canvas_landmark =
         frame_layout.canvas_pane_rect.size.x > 4.0 && frame_layout.canvas_pane_rect.size.y > 4.0;
     if has_canvas_landmark {
@@ -634,7 +590,6 @@ pub(super) fn emit_frame_panel(
     frame_layout.compare_res_mismatch_badge_rect = tex_res.compare_res_mismatch_badge_rect;
     frame_layout.compare_res_mismatch_badge_text = tex_res.compare_res_mismatch_badge_text;
 
-    // 7. 事件树（Wide 左栏 / Medium 右上 / Narrow Events 抽屉）。
     let events_content_h =
         if frame_layout.events_rect.size.x > 4.0 && frame_layout.events_rect.size.y > 4.0 {
             emit_frame_events_pane(
@@ -652,7 +607,6 @@ pub(super) fn emit_frame_panel(
             0.0
         };
 
-    // 8. 右栏/底栏属性检查器 Tab 栏与内容区（含 F6 检查器地标）。
     let has_inspector_landmark = (frame_layout.inspector_tab_bar_rect.size.x > 4.0
         && frame_layout.inspector_tab_bar_rect.size.y > 4.0)
         || (frame_layout.inspector_body_rect.size.x > 4.0
@@ -712,7 +666,6 @@ pub(super) fn emit_frame_panel(
         emitter.focus_payload.end_scope();
     }
 
-    // 9. 下拉菜单（历史抓帧、窄屏通道、溢出更多菜单、卷帘对比 B 槽、Dock、TargetWindow）。
     if state.frame.history_dropdown_open && history_btn_rect.size.x > 1.0 {
         let mut items: Vec<(u64, String, bool, bool, Option<FluentIcon>)> = Vec::new();
         for (idx, item) in snapshot.frame_history.iter().enumerate() {
@@ -867,7 +820,6 @@ pub(super) fn emit_frame_panel(
         &mut emitter,
     );
 
-    // 10. 非阻断 Toast 轻提示。
     if let Some((msg, frames)) = state.frame.toast.as_ref()
         && *frames > 0
         && shell.panel_rect.size.x >= 180.0
@@ -899,7 +851,6 @@ pub(super) fn emit_frame_panel(
         );
     }
 
-    // 10.5 Frame 事件树级联右键菜单（位于 DEBUG_LAYER 顶层，自动视口边界夹紧）。
     let (
         context_menu_rect,
         context_menu_item_rects,
@@ -917,7 +868,6 @@ pub(super) fn emit_frame_panel(
         (Rect::ZERO, Vec::new(), None, Vec::new())
     };
 
-    // 11. 悬停 Tooltip。
     if !state.dock_menu_open
         && !state.target_menu_open
         && !state.panel_add_menu_open
@@ -998,7 +948,6 @@ fn emit_frame_sub_toolbar(
     let h = (rect.size.y - 6.0).max(18.0);
     let max_x = rect.max().x - 8.0;
 
-    // 1. Capture (Inspect) 主按钮。
     let cap_w = (emitter.measure_width(strings.frame_capture_inspect, 10.5, 600) + 18.0).max(88.0);
     if x + cap_w <= max_x {
         let r = Rect::new(x, y, cap_w, h);
@@ -1032,7 +981,6 @@ fn emit_frame_sub_toolbar(
         x += cap_w + 6.0;
     }
 
-    // 2. Timing Only 按钮。
     let tim_w = (emitter.measure_width(strings.frame_capture_timing, 10.5, 500) + 16.0).max(74.0);
     if x + tim_w <= max_x {
         let r = Rect::new(x, y, tim_w, h);
@@ -1066,7 +1014,6 @@ fn emit_frame_sub_toolbar(
         x += tim_w + 6.0;
     }
 
-    // 3. History 下拉选择器。
     let mut history_btn_rect = Rect::ZERO;
     let hist_label = if let Some(cap) = snapshot.active_frame_capture.as_ref() {
         format!("{} #{} ▾", strings.frame_history_label, cap.frame_index)
@@ -1110,7 +1057,6 @@ fn emit_frame_sub_toolbar(
         x += hist_w + 6.0;
     }
 
-    // 4. Pick Pixel 全局互斥按钮。
     let pick_w = (emitter.measure_width(strings.frame_pick_pixel, 10.5, 600) + 18.0).max(76.0);
     if x + pick_w <= max_x {
         let r = Rect::new(x, y, pick_w, h);
@@ -1162,7 +1108,6 @@ fn emit_frame_sub_toolbar(
         x += pick_w + 6.0;
     }
 
-    // 5. Before/After 单步重放阶段切换（选中事件且未钉选 RT 时可见）。
     if state.frame.selected_event_id.is_some() && state.frame.selected_rt_snapshot.is_none() {
         let stage_label = if state.frame.replay_before_event {
             strings.frame_replay_before
@@ -1477,7 +1422,6 @@ fn emit_frame_events_pane(
         None,
     );
 
-    // 独立裁剪节点 + ADR-0062 显式瞬态滚动注册。
     let list_clip_idx = out.clips.len() as u32;
     let list_clip = ClipRect::new(list_rect);
     out.clips.push(GpuClipNode::from_aabb([
@@ -2392,7 +2336,6 @@ fn emit_inspector_body(
                         y += 20.0;
                     }
 
-                    // Dual color swatches: before_rgba -> after_rgba + numeric values
                     let sw_y = y + 2.0;
                     push_rgba_rect(
                         &mut out.primitives,
@@ -2678,7 +2621,6 @@ pub fn resolve_frame_texture_source(
     (slot_a, slot_b)
 }
 
-/// 构造卷帘对比 B 槽可选目标列表（供菜单发射与点击索引复用）。
 #[must_use]
 pub fn build_compare_slot_b_options(
     snapshot: &DevToolsSnapshot,

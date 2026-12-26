@@ -1,5 +1,3 @@
-//! 有界布局后收敛（`on_after_layout`）与 BC7 压缩资产 GPU 可采样就绪态契约回归测试。
-
 use unbound_app::prelude::*;
 use unbound_app::{
     AtlasPageId, CompressedPixelFormat, CompressedTextureCapabilities, CompressedTexturePayload,
@@ -52,7 +50,6 @@ impl Application for AdaptiveGridApp {
             .width(Dim::px(vp.width()))
             .height(Dim::px(vp.height()));
         view.container(0x7001_0000, root_desc, |row| {
-            // 固定 200dp 侧栏，右侧弹性内容区随窗口尺寸变化
             let mut sidebar = RawNodeDesc::container()
                 .width(Dim::px(200.0))
                 .height(Dim::percent(1.0));
@@ -102,12 +99,10 @@ impl Application for AdaptiveGridApp {
 fn single_shot_resize_converges_in_same_frame_without_lag() {
     let mut rt = AppRuntime::new(AdaptiveGridApp, Vec2::new(600.0, 400.0));
     let _ = rt.frame(0.0);
-    // 600 - 200 侧栏 = 400dp -> 4 列，首帧即通过 on_after_layout 同帧收敛
     assert!((rt.state().observed_width - 400.0).abs() < 1.0);
     assert_eq!(rt.state().columns, 4);
     assert!(rt.widget_rect(KEY_GRID_CARD_BASE + 3).is_some());
 
-    // 模拟单次窗口最大化跳变（600 -> 1600），仅执行 1 帧必须同帧收敛至 14 列
     let _ = rt.sync_physical_viewport(Vec2::new(1600.0, 900.0), 1.0);
     let _ = rt.frame(0.0);
     assert!((rt.state().observed_width - 1400.0).abs() < 1.0);
@@ -128,7 +123,6 @@ fn on_after_layout_is_strictly_capped_at_one_convergence_pass_per_frame() {
 
     let _ = rt.sync_physical_viewport(Vec2::new(1000.0, 600.0), 1.0);
     let _ = rt.frame(0.0);
-    // 每帧 on_after_layout 最多触发 1 次（禁止震荡死循环）
     assert_eq!(rt.state().after_layout_calls, 1);
 }
 
@@ -155,19 +149,16 @@ fn bc7_asset_readiness_lifecycle_and_newly_ready_notifications() {
         .submit_compressed_bc7(payload)
         .expect("enqueue bc7 payload");
 
-    // 1) 刚入队尚未 poll：处于 Queued，不可采样
     assert_eq!(hub.bc7_asset_state(id), CompressedAssetState::Queued);
     assert!(!hub.is_bc7_ready(id));
     assert!(hub.take_newly_ready_bc7_assets().is_empty());
 
-    // 2) poll 后分配到新图集页，但 GPU 尚未回写 Bindless 槽位：处于 PendingGpu
     let mut text = unbound_text::TextEngine::new();
     let _ = hub.poll(&mut text);
     assert_eq!(hub.bc7_asset_state(id), CompressedAssetState::PendingGpu);
     assert!(!hub.is_bc7_ready(id));
     assert!(hub.take_newly_ready_bc7_assets().is_empty());
 
-    // 3) GPU 回写图集页 Bindless 槽位后：进入 Ready，并出现在 newly_ready 通知队列
     let ops = hub.take_bc7_ops();
     let page_id = ops
         .iter()
@@ -183,7 +174,6 @@ fn bc7_asset_readiness_lifecycle_and_newly_ready_notifications() {
     assert_eq!(hub.take_newly_ready_bc7_assets(), vec![id]);
     assert!(hub.take_newly_ready_bc7_assets().is_empty());
 
-    // 4) 设备恢复清空图集页后：退化为 Evicted
     hub.invalidate_all_bc7_pages();
     assert_eq!(hub.bc7_asset_state(id), CompressedAssetState::Evicted);
     assert!(!hub.is_bc7_ready(id));

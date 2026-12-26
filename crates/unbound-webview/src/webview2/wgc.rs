@@ -1,5 +1,3 @@
-//! Windows D3D11 + WinRT WGC 离屏帧捕获与 L1 共享纹理 / L2 CPU 回读降级管线。
-
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -42,7 +40,6 @@ use crate::capture_policy::{
 use crate::error::{WebViewError, WebViewResult};
 use crate::types::{WebViewFrame, WebViewWakeCallback};
 
-/// D3D11 设备及 LUID 元数据包。
 pub(crate) struct D3d11CaptureDevice {
     pub(crate) device: ID3D11Device,
     pub(crate) context: ID3D11DeviceContext,
@@ -53,7 +50,6 @@ pub(crate) struct D3d11CaptureDevice {
 }
 
 impl D3d11CaptureDevice {
-    /// 创建带 BGRA 支持与多线程保护的 D3D11 设备（优先物理硬件，排除软件渲染适配器后回退 WARP）。
     pub(crate) fn create() -> WebViewResult<Self> {
         let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
         let mut device: Option<ID3D11Device> = None;
@@ -104,7 +100,6 @@ impl D3d11CaptureDevice {
             reason: String::from("D3D11CreateDevice returned no immediate context"),
         })?;
 
-        // 开启 D3D11 即时上下文多线程保护，防止 WGC 自由线程回调与 UI 线程并发访问产生竞争。
         let multithread: ID3D10Multithread =
             device.cast().map_err(|err| WebViewError::BackendFailure {
                 reason: format!("failed to cast ID3D11Device to ID3D10Multithread: {err}"),
@@ -120,7 +115,6 @@ impl D3d11CaptureDevice {
             })?;
 
         let (adapter_luid, adapter_is_software) = query_dxgi_adapter_info(&dxgi_device);
-        // 显式通过 `DXGI_ADAPTER_FLAG_SOFTWARE` 排除 Microsoft Basic Render Driver。
         let is_hardware = hw_driver_selected && !adapter_is_software;
 
         let winrt_device: IDirect3DDevice = unsafe {
@@ -145,7 +139,6 @@ impl D3d11CaptureDevice {
     }
 }
 
-/// 查询 DXGI 设备对应的 8 字节小端序适配器 LUID 与软件渲染标记。
 fn query_dxgi_adapter_info(dxgi_device: &IDXGIDevice) -> (Option<[u8; 8]>, bool) {
     let Ok(adapter): Result<IDXGIAdapter, _> = (unsafe { dxgi_device.GetAdapter() }) else {
         return (None, true);
@@ -179,7 +172,6 @@ fn query_dxgi_adapter_info(dxgi_device: &IDXGIDevice) -> (Option<[u8; 8]>, bool)
     (luid, false)
 }
 
-/// 托管 L1 共享纹理及其 Win32 NT Handle 的资源持有者（Drop 时自动释放句柄）。
 pub(crate) struct SharedTextureSlot {
     texture: ID3D11Texture2D,
     keyed_mutex: IDXGIKeyedMutex,
@@ -189,7 +181,6 @@ pub(crate) struct SharedTextureSlot {
 }
 
 impl SharedTextureSlot {
-    /// 创建可供 `VK_KHR_external_memory_win32` + `VK_KHR_win32_keyed_mutex` 导入的 D3D11 共享纹理。
     fn create(device: &ID3D11Device, width: u32, height: u32) -> Option<Self> {
         let desc = D3D11_TEXTURE2D_DESC {
             Width: width,
@@ -255,10 +246,6 @@ impl Drop for SharedTextureSlot {
     }
 }
 
-/// L1 共享纹理导出租约（RAII 守卫）。
-///
-/// 只要调用方仍持有本租约，底层的 D3D11 共享纹理及其 Win32 NT Handle 不会被提前 `CloseHandle`，
-/// 防止 WGC 尺寸变更或会话重建导致 Vulkan 导入端拿到悬空句柄。
 #[derive(Clone)]
 pub struct SharedTextureLease {
     _slot: Arc<SharedTextureSlot>,
@@ -266,14 +253,12 @@ pub struct SharedTextureLease {
 }
 
 impl SharedTextureLease {
-    /// 返回受本租约保护的共享纹理导出元数据（NT Handle、尺寸、适配器 LUID 与代次）。
     #[must_use]
     pub const fn info(&self) -> SharedTextureExportInfo {
         self.info
     }
 }
 
-/// 跨线程共享的最新捕获帧与 L1 共享纹理导出状态。
 #[derive(Default)]
 pub(crate) struct CaptureMailbox {
     pub(crate) latest_rgba_frame: Option<WebViewFrame>,
@@ -281,7 +266,6 @@ pub(crate) struct CaptureMailbox {
     pub(crate) active_tier: Option<OffscreenCaptureTier>,
 }
 
-/// 活跃中的 WGC 离屏捕获会话封装。
 pub(crate) struct WgcCaptureSession {
     frame_pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
@@ -290,10 +274,6 @@ pub(crate) struct WgcCaptureSession {
 }
 
 impl WgcCaptureSession {
-    /// 启动针对离屏 WinRT `ContainerVisual` 的 WGC 捕获会话。
-    ///
-    /// 自动根据 `L1InteropEligibility` 决定启用 L1 共享纹理或 L2 Staging CPU 回读，
-    /// 并遵循 `readback_policy` 确保 `take_latest_frame()` 稳定产出 RGBA8 帧。
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn start(
         root_visual: &ContainerVisual,
@@ -415,7 +395,6 @@ impl WgcCaptureSession {
         })
     }
 
-    /// 停止捕获会话并释放帧池。
     pub(crate) fn stop(&self) {
         self.active_flag.store(false, Ordering::Relaxed);
         let _ = self.session.Close();
@@ -472,7 +451,6 @@ fn create_staging_texture(
     })
 }
 
-/// 处理单帧 WGC 纹理：按 `CaptureReadbackPolicy` 同步保障 L2 RGBA8 帧可得，并在新帧就绪时触发 `on_wake`。
 fn process_captured_texture(
     state: &mut CaptureGpuState,
     src_tex: &ID3D11Texture2D,
@@ -488,8 +466,6 @@ fn process_captured_texture(
 
     let generation = generation_counter.fetch_add(1, Ordering::Relaxed) + 1;
 
-    // L1 路径：将帧拷贝到受 `Arc<SharedTextureSlot>` 与 KeyedMutex 保护的共享纹理；
-    // 若尺寸变更重建或 `AcquireSync` 失败，立即释放旧共享槽并降级回 L2。
     let mut l1_lease = None;
     if let Some(ref slot) = state.shared_slot {
         if slot.width != src_desc.Width || slot.height != src_desc.Height {
@@ -512,14 +488,11 @@ fn process_captured_texture(
                     info: slot.export_info(state.adapter_luid, generation),
                 });
             } else {
-                // `AcquireSync` 超时或设备丢失：放弃失效共享槽，触发平滑降级至 L2。
                 state.shared_slot = None;
             }
         }
     }
 
-    // 按捕获回读策略决定是否产出 CPU 可消费的 RGBA8 帧，默认 `AlwaysRgba8` 防止 L1 激活时静默白屏；
-    // 若检出全帧 `alpha == 0` 的未合成透明空帧，直接整帧丢弃且不更新邮箱或唤醒主循环。
     let rgba_frame = if state
         .readback_policy
         .should_readback_rgba8(l1_lease.is_some())
@@ -552,18 +525,12 @@ fn process_captured_texture(
     }
 }
 
-/// L2 D3D11 Staging 回读结果分类。
 enum StagingReadbackOutcome {
-    /// 已合成的有效 RGBA8 帧（至少存在一个 `alpha > 0` 的像素）。
     Frame(WebViewFrame),
-    /// 全帧所有像素 `alpha == 0` 的未合成透明空帧，应直接丢弃。
     EmptyTransparentFrame,
-    /// 因纹理重建失败、`Map` 失败或步长非法而安全跳过。
     Skipped,
 }
 
-/// 将 `B8G8R8A8_UNORM` 行缓冲转换为紧凑 `RGBA8`，保留源纹理真实 alpha 通道；
-/// 若整帧所有像素 `alpha == 0`（未合成空帧）或尺寸/步长非法则返回 `None`。
 fn convert_bgra8_rows_to_rgba8_if_composited(
     src_bytes: &[u8],
     row_pitch: usize,
@@ -607,7 +574,6 @@ fn convert_bgra8_rows_to_rgba8_if_composited(
     has_non_zero_alpha.then_some(rgba)
 }
 
-/// 执行 L2 D3D11 Staging CPU 回读（保留真实 alpha、拦截全零透明空帧，步长非法时安全跳过）。
 fn readback_staging_rgba8(
     state: &mut CaptureGpuState,
     src_tex: &ID3D11Texture2D,
@@ -693,19 +659,13 @@ mod tests {
 
     #[test]
     fn colored_rgb_with_zero_alpha_frame_is_filtered_out() {
-        let bgra = [
-            0x20, 0x40, 0x80, 0x00, // alpha == 0
-            0xFF, 0xAA, 0x55, 0x00, // alpha == 0
-        ];
+        let bgra = [0x20, 0x40, 0x80, 0x00, 0xFF, 0xAA, 0x55, 0x00];
         assert!(convert_bgra8_rows_to_rgba8_if_composited(&bgra, 8, 2, 1).is_none());
     }
 
     #[test]
     fn pure_black_opaque_page_frame_passes_through() {
-        let bgra = [
-            0x00, 0x00, 0x00, 0xFF, // 纯黑不透明像素
-            0x00, 0x00, 0x00, 0xFF,
-        ];
+        let bgra = [0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0xFF];
         let rgba = convert_bgra8_rows_to_rgba8_if_composited(&bgra, 8, 2, 1)
             .expect("opaque black frame must not be dropped");
         assert_eq!(rgba, vec![0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0xFF]);
@@ -713,21 +673,14 @@ mod tests {
 
     #[test]
     fn bgra_to_rgba_preserves_true_alpha_and_handles_row_pitch() {
-        // 宽度 2（8 字节），row_pitch 12（行尾 4 字节对齐填充），末行无尾填充
         let bgra = [
-            // 第 0 行：像素 (B=10, G=20, R=30, A=128) 与 (B=0, G=0, R=0, A=0) + 4 字节填充
-            10, 20, 30, 128, 0, 0, 0, 0, 0xDE, 0xAD, 0xBE, 0xEF,
-            // 第 1 行：像素 (B=1, G=2, R=3, A=64) 与 (B=4, G=5, R=6, A=255)
-            1, 2, 3, 64, 4, 5, 6, 255,
+            10, 20, 30, 128, 0, 0, 0, 0, 0xDE, 0xAD, 0xBE, 0xEF, 1, 2, 3, 64, 4, 5, 6, 255,
         ];
         let rgba = convert_bgra8_rows_to_rgba8_if_composited(&bgra, 12, 2, 2)
             .expect("composited frame with non-zero alpha must pass");
         assert_eq!(
             rgba,
-            vec![
-                30, 20, 10, 128, 0, 0, 0, 0, // 第 0 行保留真实 alpha
-                3, 2, 1, 64, 6, 5, 4, 255, // 第 1 行保留真实 alpha
-            ]
+            vec![30, 20, 10, 128, 0, 0, 0, 0, 3, 2, 1, 64, 6, 5, 4, 255,]
         );
     }
 }

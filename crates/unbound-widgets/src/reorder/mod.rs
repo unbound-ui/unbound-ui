@@ -1,14 +1,3 @@
-//! 跨控件共享的通用拖拽排序引擎、双层布局覆盖层与无损调和模块（ADR-0125）。
-//!
-//! 本模块保持零渲染依赖与零磁盘 I/O（遵循 ADR-0062），为 `NavigationView`、`unbound-settings`
-//! 侧边栏、`ColumnHeaderBar`、`ListBox` 与 `Toolbar` 提供统一的数据模型与交互内核：
-//! - [`overlay`]：层级覆盖层 [`ReorderLayoutOverlay`]、一维覆盖层 [`LinearOrderOverlay`] 及
-//!   持久化联合体 [`PersistedReorderLayout`]；
-//! - [`keys`]：确定性稳定键派生与 `user_sep:{n}` / `user_grp:{n}` 单调命名空间隔离；
-//! - [`reconcile`]：无损调和四条不变量与水合安全清洗（深度硬限、防环、`<= 128` 节点上限）；
-//! - [`drag`]：`4dp` 阈值拖拽状态机、`25%/50%/25%` 落点分区与 `24dp` 边缘自动滚动；
-//! - [`menu`]：ADR-0078 单色右键菜单动作模型与可注入本地化文案钩子。
-
 pub mod drag;
 pub mod keys;
 pub mod menu;

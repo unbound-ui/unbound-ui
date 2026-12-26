@@ -1,11 +1,4 @@
 // lang-allow: bilingual Chinese search index and i18n copy contract test
-//! Spec #1945 / 工单 #1949（ADR-0136）黑盒契约测试：`unbound-settings` 帧率调度透明设置卡片。
-//!
-//! 仅通过 `unbound-settings` 公开 API 验证：
-//! 1. 状态归约、非法边界钳制、JSON 序列化/历史缺省兼容、`Display` 模块级重置与 `apply_settings_to_context` 热同步；
-//! 2. `SettingsActionDecoder` 对折叠卡、开关与全部 4 个下拉框选项的确定性事件派发；
-//! 3. 中英文双语搜索索引命中（“帧率”“限帧”“垂直同步”“主动交互”“frame pacing”“vsync”等）与五语种词条非空；
-//! 4. 无头视图渲染：默认态、自定义 144 Hz 遥测态（含探测刷新率/实际呈现模式/实测 FPS/交互加速状态）与 `StrictVSync` 透明硬件钳制提示。
 
 use unbound_app::i18n::Locale;
 use unbound_app::settings::select_option_key;
@@ -155,7 +148,6 @@ fn frame_pacing_state_reduction_sanitization_serde_reset_and_context_sync() {
         ]
     );
 
-    // 1. 合法配置归约并同步至 AppContext。
     let custom = FramePacingConfig {
         base_cap: FrameRateCap::Fixed(144),
         low_latency_interaction: true,
@@ -178,7 +170,6 @@ fn frame_pacing_state_reduction_sanitization_serde_reset_and_context_sync() {
     apply_settings_to_context(&store, &mut ctx, true, None);
     assert_eq!(ctx.frame_pacing_config(), custom);
 
-    // 2. JSON 往返序列化与旧版本缺省字段无损回退。
     let json = store
         .to_json_value()
         .expect("serialize SettingsStore with frame_pacing");
@@ -209,7 +200,6 @@ fn frame_pacing_state_reduction_sanitization_serde_reset_and_context_sync() {
         InteractiveFrameRateCap::Unlimited
     );
 
-    // 2b. 旧版显式保存的 FollowInputWithCap(240) 保持向后兼容，不被静默覆写。
     let legacy_explicit_240 = SettingsStore::from_json_value_with_migrations(
         serde_json::json!({
             "schema_version": unbound_settings_core::CURRENT_SCHEMA_VERSION,
@@ -231,7 +221,6 @@ fn frame_pacing_state_reduction_sanitization_serde_reset_and_context_sync() {
         InteractiveFrameRateCap::FollowInputWithCap(240)
     );
 
-    // 2c. 仅包含部分字段的 frame_pacing JSON 缺省 interactive_cap 时默认落 Unlimited。
     let partial_frame_pacing = SettingsStore::from_json_value_with_migrations(
         serde_json::json!({
             "schema_version": unbound_settings_core::CURRENT_SCHEMA_VERSION,
@@ -252,7 +241,6 @@ fn frame_pacing_state_reduction_sanitization_serde_reset_and_context_sync() {
         InteractiveFrameRateCap::Unlimited
     );
 
-    // 3. 极端非法值边界钳制。
     let invalid = FramePacingConfig {
         base_cap: FrameRateCap::Fixed(0),
         low_latency_interaction: false,
@@ -279,7 +267,6 @@ fn frame_pacing_state_reduction_sanitization_serde_reset_and_context_sync() {
     assert_eq!(sanitized.unfocused_idle_fps, Some(MIN_UNFOCUSED_IDLE_FPS));
     assert_eq!(sanitized.idle_grace_ms, MAX_IDLE_GRACE_MS);
 
-    // 4. Display 模块级重置仅恢复 display（含 frame_pacing），不波及 network。
     apply_event(
         &mut store,
         &mut view_state,
@@ -298,7 +285,6 @@ fn frame_pacing_action_decoder_dispatches_expander_switch_and_all_selects() {
     let mut view_state = SettingsViewState::default();
     let registry = SettingsRegistry::with_default_modules();
 
-    // 1. 折叠卡展开/收起切换。
     assert!(view_state.is_section_expanded("display.frame_pacing"));
     let ev = SettingsActionDecoder::decode_with_locale(
         SETTINGS_EXPANDER_FRAME_PACING_KEY,
@@ -310,7 +296,6 @@ fn frame_pacing_action_decoder_dispatches_expander_switch_and_all_selects() {
     assert!(ev.is_none());
     assert!(!view_state.is_section_expanded("display.frame_pacing"));
 
-    // 2. 主动交互低延迟开关。
     let ev = SettingsActionDecoder::decode_with_locale(
         SETTINGS_SWITCH_LOW_LATENCY_INTERACTION_KEY,
         &store,
@@ -322,7 +307,6 @@ fn frame_pacing_action_decoder_dispatches_expander_switch_and_all_selects() {
     apply_event(&mut store, &mut view_state, &ev);
     assert!(!store_frame_pacing_config(&store).low_latency_interaction);
 
-    // 3. 常规与动画帧率上限下拉选择（选中 Fixed(144)）。
     let idx_144 = BASE_FRAME_RATE_CAP_PRESETS
         .iter()
         .position(|&p| p == FrameRateCap::Fixed(144))
@@ -341,7 +325,6 @@ fn frame_pacing_action_decoder_dispatches_expander_switch_and_all_selects() {
         FrameRateCap::Fixed(144)
     );
 
-    // 4. 主动交互频率上限下拉选择（选中 Unlimited）。
     let idx_unlimited = INTERACTIVE_FRAME_RATE_CAP_PRESETS
         .iter()
         .position(|&p| p == InteractiveFrameRateCap::Unlimited)
@@ -360,7 +343,6 @@ fn frame_pacing_action_decoder_dispatches_expander_switch_and_all_selects() {
         InteractiveFrameRateCap::Unlimited
     );
 
-    // 5. 呈现同步模式下拉选择（选中 StrictVSync）。
     let idx_strict = PRESENT_SYNC_MODE_PRESETS
         .iter()
         .position(|&p| p == PresentSyncMode::StrictVSync)
@@ -379,7 +361,6 @@ fn frame_pacing_action_decoder_dispatches_expander_switch_and_all_selects() {
         PresentSyncMode::StrictVSync
     );
 
-    // 6. 后台失焦降帧下拉选择：遍历全部预设（含 5 FPS），验证均无损往返且不被 MIN_FPS_LIMIT 静默钳制。
     assert!(
         UNFOCUSED_IDLE_FPS_PRESETS.contains(&Some(5)),
         "5 FPS preset must remain selectable in UNFOCUSED_IDLE_FPS_PRESETS"
@@ -497,7 +478,6 @@ fn frame_pacing_headless_view_renders_telemetry_and_strict_vsync_notice() {
         ..FramePacingTelemetry::default()
     };
 
-    // 1. 默认 Auto 模式下展示探测 144 Hz、实际呈现模式与交互加速态，且不出现 StrictVSync 钳制横幅。
     let store_auto = SettingsStore::new();
     let rt_auto = render_display_settings(Locale::ZhCn, store_auto, Some(telemetry), true);
     let texts_auto = collect_semantic_texts(&rt_auto);
@@ -527,7 +507,6 @@ fn frame_pacing_headless_view_renders_telemetry_and_strict_vsync_notice() {
         "Auto mode must not render StrictVSync hardware clamp notice"
     );
 
-    // 2. 切换至 StrictVSync 后透明呈现硬件钳制提示横幅（中英文均覆盖）。
     let mut store_strict = SettingsStore::new();
     store_set_frame_pacing_config(
         &mut store_strict,

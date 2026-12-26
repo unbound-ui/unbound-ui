@@ -1,9 +1,3 @@
-//! 气泡框箭头与 Portal 子作用域测试。
-//!
-//! `show_arrow` 添加两条在 [`PlacedPopup::arrow_tip`] 交汇的贝塞尔边，
-//! `emit_popover_scope` 则在气泡裁剪区域内收集子元素并将其提升到 Portal 命中测试层。
-//!
-
 use unbound_gpu::data::{CLIP_NONE, PrimType};
 use unbound_input::HitLayer;
 use unbound_math::{Rect, Vec2};
@@ -48,8 +42,6 @@ fn an_arrow_adds_two_bezier_edges_that_start_at_the_arrow_tip() {
     let placed = desc.placed();
     let tip = placed.arrow_tip;
     assert_eq!(tip.y, placed.rect.origin.y, "points up at the anchor");
-    // 曲线包围盒按半线宽 + 1.5px 外扩以避免描边端点被裁剪，因此箭头尖落在
-    // 四边形上边缘内侧，而不是恰好等于 local_pos.y。
     assert!(
         edges
             .iter()
@@ -107,7 +99,6 @@ fn the_scope_clips_children_and_lifts_them_onto_the_portal_layer() {
         ]
     );
 
-    // 容器自身不被裁剪，但子元素会被裁剪。
     let container = collector.span(1).expect("container emitted");
     assert!(
         container
@@ -122,7 +113,6 @@ fn the_scope_clips_children_and_lifts_them_onto_the_portal_layer() {
         "every child primitive inherits the popover clip"
     );
 
-    // 子元素被提升到基础界面之上参与命中测试。
     let region = collector
         .regions
         .iter()

@@ -1,7 +1,3 @@
-//! Spec #1953 回归测试：`unbound-settings` 真实 `Appearance` 页展开态 `SettingsExpander`
-//! 头卡多点按压必须对称触发 `Token::CARD_BG_PRESSED`，且点击头卡内右侧 `Select` 时受
-//! `stop_pointer_bubble()` 隔离不得误点亮头卡按压态。
-
 use unbound_anim::MotionPolicy;
 use unbound_app::i18n::Locale;
 use unbound_app::{
@@ -109,7 +105,6 @@ fn expanded_accent_expander_header_multipoint_press_emits_card_bg_pressed_and_is
     rt.set_motion_policy(MotionPolicy::normal());
     let _ = rt.frame(1.0 / 60.0);
 
-    // 1. 定位 Accent color 折叠头并真实点击展开。
     let collapsed_header = rt
         .widget_rect(SETTINGS_EXPANDER_ACCENT_KEY)
         .expect("accent expander header rect before expand");
@@ -122,7 +117,6 @@ fn expanded_accent_expander_header_multipoint_press_emits_card_bg_pressed_and_is
     let _ = rt.pointer_up(click_pt, PointerButton::Left);
     let _ = rt.frame(1.0 / 60.0);
 
-    // 推进展开动画超过 0.25s 达到完全展开稳态。
     for _ in 0..20 {
         let _ = rt.tick(0.02);
         let _ = rt.frame(0.02);
@@ -140,7 +134,6 @@ fn expanded_accent_expander_header_multipoint_press_emits_card_bg_pressed_and_is
         .widget_rect(SETTINGS_SELECT_ACCENT_MODE_KEY)
         .expect("accent mode select rect inside header");
 
-    // 2. 在展开态头卡左/中/右（避开右侧 Select）三个点位分别执行悬停与按压，均须发射 CARD_BG_PRESSED。
     let probes = [
         (
             "left_icon_area",
@@ -176,7 +169,6 @@ fn expanded_accent_expander_header_multipoint_press_emits_card_bg_pressed_and_is
             "expanded header press at {label} must emit CARD_BG_PRESSED"
         );
 
-        // 移出头卡后再松开，保持展开态以继续下一测点。
         let outside = Vec2::new(4.0, 4.0);
         let _ = rt.pointer_move(outside);
         let _ = rt.pointer_up(outside, PointerButton::Left);
@@ -187,7 +179,6 @@ fn expanded_accent_expander_header_multipoint_press_emits_card_bg_pressed_and_is
         );
     }
 
-    // 3. 在头卡内右侧 Select 上按压：受 stop_pointer_bubble() 隔断，头卡不得误进入 CARD_BG_PRESSED。
     let select_center = select_rect.center();
     let _ = rt.pointer_move(select_center);
     let _ = rt.pointer_down(select_center, PointerButton::Left);

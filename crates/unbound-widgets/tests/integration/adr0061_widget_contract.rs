@@ -1,10 +1,3 @@
-//! ADR-0061 控件层外部行为契约集成测试（工单 #515 / #516 / #517）。
-//!
-//! 严格从外部契约、几何不变量与边界破坏输入出发，验证：
-//! - #515：`Draw2dCommand::SolidRectRgba` 与 `Draw2dCommand::ExternalImage` 批量发射、零透明跳过与异常参数钳制；
-//! - #516：`ScrollBarStyle` 人机厚度（14/4/10）、静止/展开态厚度对比、`Hidden` 策略与轨道点击拦截；
-//! - #517：`place_submenu_rect` 右展开/左翻转/视口钳制、`measure_menu_width` 宽度边界与 `submenu_panel_node` 确定性唯一键。
-
 use std::collections::HashSet;
 
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimFlags, PrimType, pack_rgba8};
@@ -21,7 +14,6 @@ fn solid_rect_rgba_batch_1500_emits_exact_count_and_skips_zero_alpha_and_degener
     let bounds = Rect::new(24.0, 48.0, 1200.0, 800.0);
     let mut commands = Vec::with_capacity(1506);
 
-    // 构造 1500 条合法的实心 RGBA8 矩形命令，覆盖全不透明与半透明样本。
     for idx in 0..1500usize {
         let col = (idx % 50) as f32;
         let row = (idx / 50) as f32;
@@ -32,7 +24,6 @@ fn solid_rect_rgba_batch_1500_emits_exact_count_and_skips_zero_alpha_and_degener
         commands.push(Draw2dCommand::solid_rect_rgba(rect, rgba, radius));
     }
 
-    // 混入零透明与退化尺寸边界命令，验证它们不会污染输出图元列表。
     commands.push(Draw2dCommand::solid_rect_rgba(
         Rect::new(0.0, 0.0, 40.0, 40.0),
         [255, 0, 0, 0],
@@ -61,7 +52,6 @@ fn solid_rect_rgba_batch_1500_emits_exact_count_and_skips_zero_alpha_and_degener
         "clipped draw list must push a single shared AABB clip node"
     );
 
-    // 校验所有图元共享裁剪节点、使用直接 RGBA 通道并具有正尺寸与有效世界偏移。
     for prim in &output.primitives {
         let (ty, _, flags) = GpuPrimitiveInstance::unpack_type(prim.prim_type_and_flags);
         assert_eq!(ty, PrimType::RoundedRect);
@@ -72,7 +62,6 @@ fn solid_rect_rgba_batch_1500_emits_exact_count_and_skips_zero_alpha_and_degener
         assert!(prim.local_pos[1] >= bounds.origin.y);
     }
 
-    // 抽检首尾图元的打包颜色与坐标平移不变量。
     let first = &output.primitives[0];
     assert_eq!(first.local_pos, [bounds.origin.x, bounds.origin.y]);
     assert_eq!(first.fill_token_or_uv, pack_rgba8([0, 0, 96, 255]));
@@ -114,7 +103,6 @@ fn solid_rect_rgba_clamps_negative_nan_and_infinite_radii() {
     let output = emit_draw_list(bounds, &commands, 10, false);
     assert_eq!(output.primitives.len(), 5);
 
-    // 前四个异常圆角（负数、NaN、正/负无穷）必须安全钳制为 0.0。
     for (idx, prim) in output.primitives.iter().enumerate().take(4) {
         for raw_r in prim.corner_radii {
             let r = f16_to_f32(raw_r);
@@ -123,7 +111,6 @@ fn solid_rect_rgba_clamps_negative_nan_and_infinite_radii() {
         }
     }
 
-    // 正常正圆角必须保留（允许 f16 量化误差）。
     for raw_r in output.primitives[4].corner_radii {
         let r = f16_to_f32(raw_r);
         assert!(
@@ -137,7 +124,6 @@ fn solid_rect_rgba_clamps_negative_nan_and_infinite_radii() {
 fn external_image_clamps_uv_opacity_and_radius_and_skips_invalid_entries() {
     let bounds = Rect::new(10.0, 20.0, 600.0, 400.0);
     let commands = vec![
-        // 0: 合法标准命令
         Draw2dCommand::external_image(
             Rect::new(0.0, 0.0, 100.0, 80.0),
             7,
@@ -145,7 +131,6 @@ fn external_image_clamps_uv_opacity_and_radius_and_skips_invalid_entries() {
             8.0,
             0.6,
         ),
-        // 1: 越界 UV + 超上限透明度 + 负圆角
         Draw2dCommand::external_image(
             Rect::new(120.0, 0.0, 100.0, 80.0),
             9,
@@ -153,7 +138,6 @@ fn external_image_clamps_uv_opacity_and_radius_and_skips_invalid_entries() {
             -4.0,
             2.5,
         ),
-        // 2: 倒置 UV（u_max < u_min, v_max < v_min）+ NaN 圆角
         Draw2dCommand::external_image(
             Rect::new(240.0, 0.0, 100.0, 80.0),
             11,
@@ -161,7 +145,6 @@ fn external_image_clamps_uv_opacity_and_radius_and_skips_invalid_entries() {
             f32::NAN,
             0.5,
         ),
-        // 3: 含 NaN 的 UV（应回退到合法有限单位区间）
         Draw2dCommand::external_image(
             Rect::new(360.0, 0.0, 100.0, 80.0),
             13,
@@ -169,7 +152,6 @@ fn external_image_clamps_uv_opacity_and_radius_and_skips_invalid_entries() {
             4.0,
             1.0,
         ),
-        // 以下均为非法跳过项：零透明、负透明、NaN 透明、退化尺寸、越界句柄
         Draw2dCommand::external_image(
             Rect::new(0.0, 100.0, 50.0, 50.0),
             15,
@@ -215,7 +197,6 @@ fn external_image_clamps_uv_opacity_and_radius_and_skips_invalid_entries() {
     );
     assert_eq!(output.payloads.len(), 4);
 
-    // 校验图元 0：正常 UV、纹理槽位、透明度与正圆角。
     let p0 = &output.primitives[0];
     assert_eq!(p0.prim_type(), PrimType::Image);
     assert_eq!(p0.border_token_or_tex, 7);
@@ -225,7 +206,6 @@ fn external_image_clamps_uv_opacity_and_radius_and_skips_invalid_entries() {
     assert!((pay0.p0[0] - 0.25).abs() < 1e-5 && (pay0.p0[1] - 0.1).abs() < 1e-5);
     assert!((pay0.p1[0] - 0.75).abs() < 1e-5 && (pay0.p1[1] - 0.9).abs() < 1e-5);
 
-    // 校验图元 1：越界 UV 钳制到 [0, 1]，超上限透明度钳制到 1.0，负圆角钳制为 0.0。
     let p1 = &output.primitives[1];
     assert_eq!(p1.border_token_or_tex, 9);
     assert!((p1.opacity() - 1.0).abs() < 1e-4);
@@ -234,14 +214,12 @@ fn external_image_clamps_uv_opacity_and_radius_and_skips_invalid_entries() {
     assert_eq!(pay1.p0, [0.0, 0.0]);
     assert_eq!(pay1.p1, [1.0, 1.0]);
 
-    // 校验图元 2：倒置 UV 按单调钳制（#2337/#2338）收紧为 p1 >= p0 且落在 [0, 1]，且圆角非负有限。
     let p2 = &output.primitives[2];
     let pay2 = &output.payloads[p2.extra_payload_idx as usize];
     assert_eq!(pay2.p0, [0.8, 0.7]);
     assert_eq!(pay2.p1, [0.8, 0.7]);
     assert_eq!(f16_to_f32(p2.corner_radii[0]), 0.0);
 
-    // 校验图元 3：含 NaN / 无穷的 UV 必须回退到有限 [0, 1] 区间。
     let p3 = &output.primitives[3];
     let pay3 = &output.payloads[p3.extra_payload_idx as usize];
     for v in [pay3.p0[0], pay3.p0[1], pay3.p1[0], pay3.p1[1]] {
@@ -264,7 +242,6 @@ fn scrollbar_style_custom_14_4_10_geometry_and_idle_vs_expanded_thickness() {
     let viewport = Rect::new(20.0, 30.0, 320.0, 200.0);
     let owner = 0x5160_0001;
 
-    // 垂直滚动条：静止态（4px）与悬停展开态（10px），热区宽度均为 14px。
     let mut idle_v = ScrollBarDesc::vertical(viewport, 1200.0, 120.0).with_style(custom_style);
     idle_v.hovered = false;
     idle_v.dragging = false;
@@ -313,7 +290,6 @@ fn scrollbar_style_custom_14_4_10_geometry_and_idle_vs_expanded_thickness() {
         visible_idle_v.width()
     );
 
-    // 水平滚动条对称验证：热区高度 14px，静止 4px -> 展开 10px。
     let mut idle_h = ScrollBarDesc::horizontal(viewport, 1200.0, 80.0).with_style(custom_style);
     let out_idle_h = emit_scrollbar(owner, &idle_h);
     idle_h.visibility = ScrollBarVisibility::AlwaysExpanded;
@@ -331,7 +307,6 @@ fn scrollbar_style_custom_14_4_10_geometry_and_idle_vs_expanded_thickness() {
             < 1e-3
     );
 
-    // Hidden 策略：即使内容严重溢出也必须完全不发射任何图元与命中区。
     let mut hidden_v = idle_v;
     hidden_v.visibility = ScrollBarVisibility::Hidden;
     let out_hidden = emit_scrollbar(owner, &hidden_v);
@@ -373,7 +348,6 @@ fn scrollbar_intercept_track_click_blocks_paging_while_preserving_thumb_drag() {
     let thumb = desc_intercept.thumb_rect(Vec2::ZERO, false);
     assert!((track.width() - 14.0).abs() < 1e-3);
 
-    // 选取滑块下方明确的空白滑道点击点。
     let blank_track_pos = Vec2::new(
         track.origin.x + track.width() * 0.5,
         (thumb.max().y + track.max().y) * 0.5,
@@ -381,7 +355,6 @@ fn scrollbar_intercept_track_click_blocks_paging_while_preserving_thumb_drag() {
     assert!(track.contains_point(blank_track_pos));
     assert!(!thumb.contains_point(blank_track_pos));
 
-    // 对照组：intercept_track_click = false 时空白滑道点击应执行内部翻页。
     let mut state_default = ScrollState::new();
     let default_changed =
         state_default.reduce_pointer(&desc_default, ScrollPointerEvent::Press(blank_track_pos));
@@ -395,7 +368,6 @@ fn scrollbar_intercept_track_click_blocks_paging_while_preserving_thumb_drag() {
         "default scrollbar offset must advance after blank track click"
     );
 
-    // 拦截组：intercept_track_click = true 时空白滑道点击不得触发内部翻页。
     let mut state_intercept = ScrollState::new();
     let intercept_changed =
         state_intercept.reduce_pointer(&desc_intercept, ScrollPointerEvent::Press(blank_track_pos));
@@ -411,7 +383,6 @@ fn scrollbar_intercept_track_click_blocks_paging_while_preserving_thumb_drag() {
         "offset must remain unchanged after intercepted blank track click"
     );
 
-    // 同一拦截配置下，直接拖拽滑块仍须正常工作。
     let thumb_center = Vec2::new(
         thumb.origin.x + thumb.width() * 0.5,
         thumb.origin.y + thumb.height() * 0.5,
@@ -439,7 +410,6 @@ fn place_submenu_rect_handles_right_expansion_left_flip_and_viewport_clamping() 
     let viewport = Rect::new(0.0, 0.0, 800.0, 600.0);
     let submenu_size = Vec2::new(160.0, 140.0);
 
-    // 右侧空间充足：子菜单展开于父项右侧且留在视口内。
     let parent_left = Rect::new(100.0, 120.0, 180.0, 32.0);
     let right_placed = place_submenu_rect(parent_left, submenu_size, viewport);
     assert!(
@@ -448,7 +418,6 @@ fn place_submenu_rect_handles_right_expansion_left_flip_and_viewport_clamping() 
     );
     assert!(viewport.contains_rect(&right_placed));
 
-    // 右侧贴边越界：自动向左翻转至父项左侧且不越出视口。
     let parent_right_edge = Rect::new(660.0, 120.0, 130.0, 32.0);
     let flipped_left = place_submenu_rect(parent_right_edge, submenu_size, viewport);
     assert!(
@@ -457,14 +426,12 @@ fn place_submenu_rect_handles_right_expansion_left_flip_and_viewport_clamping() 
     );
     assert!(viewport.contains_rect(&flipped_left));
 
-    // 底部越界：垂直方向必须向上钳制在视口底边以内。
     let parent_bottom = Rect::new(120.0, 550.0, 180.0, 32.0);
     let bottom_clamped = place_submenu_rect(parent_bottom, Vec2::new(160.0, 240.0), viewport);
     assert!(bottom_clamped.origin.y >= viewport.origin.y);
     assert!(bottom_clamped.max().y <= viewport.max().y);
     assert!(viewport.contains_rect(&bottom_clamped));
 
-    // 顶部边界与超大尺寸子菜单：不得越出视口四边。
     let parent_top = Rect::new(120.0, 0.0, 180.0, 32.0);
     let top_clamped = place_submenu_rect(parent_top, Vec2::new(160.0, 120.0), viewport);
     assert!(top_clamped.origin.y >= viewport.origin.y);
@@ -478,7 +445,6 @@ fn place_submenu_rect_handles_right_expansion_left_flip_and_viewport_clamping() 
 
 #[test]
 fn measure_menu_width_clamps_bounds_and_submenu_panel_node_is_deterministic_unique() {
-    // 宽度钳制：极短项与纯分隔线钳制到 min_width，超长标签钳制到 max_width。
     let short_items = vec![MenuItem::action("OK")];
     let sep_only = vec![MenuItem::separator()];
     let long_items = vec![MenuItem::action(
@@ -503,7 +469,6 @@ fn measure_menu_width_clamps_bounds_and_submenu_panel_node_is_deterministic_uniq
     );
     assert!((80.0..=320.0).contains(&w_sub));
 
-    // 子菜单面板节点键：空路径返回根键，非空路径具备确定性与跨路径/跨菜单唯一性。
     let menu_a = 0x5170_0001;
     let menu_b = 0x5170_0002;
     assert_eq!(submenu_panel_node(menu_a, &[]), menu_a);

@@ -1,10 +1,3 @@
-//! `unbound-ui` 门面默认安装产物桥接重导出与零样板接线集成测试。
-//!
-//! 验证：
-//! 1. `unbound-ui` 默认启用并重导出 `unbound_installer_bridge` 及核心类型，完全不依赖 `updater` feature；
-//! 2. `bind_install_artifacts_wake` 与 `WakeHandle` 联动在后台线程探测完成后触发唤醒；
-//! 3. `route_settings_event_with_install_artifacts` 自动分流安装产物事件与常规设置事件。
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -74,14 +67,12 @@ impl InstallArtifactsBackend for FacadeStubBackend {
 fn facade_reexports_installer_bridge_and_wires_wake_handle_without_updater_feature() {
     assert_eq!(BuiltinSettingsModule::Installation.id(), "installation");
 
-    // 验证默认构造器在测试/开发态（无收据）下安全完成探测且保持不可用隐藏态。
     let default_bridge = create_default_install_artifacts_bridge(None);
     assert!(default_bridge.wait_idle(Duration::from_secs(5)));
     let mut dev_view_state = SettingsViewState::new();
     default_bridge.sync(&mut dev_view_state);
     assert!(!dev_view_state.install_artifacts.is_available());
 
-    // 验证 WakeHandle 绑定与统一事件路由辅助。
     let wake_hits = Arc::new(AtomicUsize::new(0));
     let wake_hits_clone = Arc::clone(&wake_hits);
     let wake = WakeHandle::new();
@@ -109,7 +100,6 @@ fn facade_reexports_installer_bridge_and_wires_wake_handle_without_updater_featu
         InstallArtifactsPhase::Ready
     );
 
-    // 常规设置事件走回落归约，返回 false。
     let handled_theme = route_settings_event_with_install_artifacts(
         &bridge,
         &SettingsEvent::ThemeChanged(ThemePreference::Dark),
@@ -122,7 +112,6 @@ fn facade_reexports_installer_bridge_and_wires_wake_handle_without_updater_featu
         unbound_settings_core::ThemeMode::Dark
     );
 
-    // 安装产物事件由桥接器消费，返回 true 并在后台应用。
     let handled_artifact = route_settings_event_with_install_artifacts(
         &bridge,
         &SettingsEvent::InstallArtifactSetEnabled {

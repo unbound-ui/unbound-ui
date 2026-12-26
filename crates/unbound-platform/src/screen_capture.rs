@@ -1,26 +1,8 @@
-//! 屏幕设备上下文捕获通道。
-//!
-//! 渲染器回读只能看到本进程提交的交换链内容，看不到桌面合成器把系统材质
-//! （云母、亚克力）与壁纸合成之后的结果。本模块直接从屏幕设备上下文取样，
-//! 因此原生路径与自绘路径可以在同一窗口位置下并排对照。
-//!
-//! 坐标约定：
-//!
-//! * 捕获矩形与它携带的原点都使用屏幕物理像素，原点可以不是 `(0, 0)`；
-//! * 自绘后景纹理以主屏矩形为画布，屏幕像素映射到纹理 UV 前必须减去主屏原点，
-//!   见 [`screen_rect_uv`]；
-//! * 越界部分按主屏边界钳制；完全无交集时明确报错，绝不伪造像素。
-//!
-//! 非 Windows 平台返回 [`CaptureError::Unsupported`]，而不是崩溃或空白图像。
-
 use crate::window::ScreenRect;
 
-/// 屏幕捕获的失败原因。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CaptureError {
-    /// 当前平台或运行环境不提供屏幕设备上下文。
     Unsupported(String),
-    /// 系统调用失败或捕获区域无效。
     Failed(String),
 }
 
@@ -34,30 +16,20 @@ impl core::fmt::Display for CaptureError {
 
 impl std::error::Error for CaptureError {}
 
-/// 一次屏幕捕获的结果。
-///
-/// `origin` 是实际取样区域在屏幕坐标系中的左上角，`width` / `height` 是同一区域的
-/// 物理像素尺寸。`bgra` 为行优先的 BGRA 字节，长度等于 `width * height * 4`。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CapturedScreen {
-    /// 捕获区域的屏幕物理矩形（已按主屏钳制）。
     pub origin: ScreenRect,
-    /// 像素宽度。
     pub width: u32,
-    /// 像素高度。
     pub height: u32,
-    /// 行优先 BGRA 字节。
     pub bgra: Vec<u8>,
 }
 
 impl CapturedScreen {
-    /// 是否没有捕获到任何像素。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.width == 0 || self.height == 0 || self.bgra.is_empty()
     }
 
-    /// 某个屏幕物理像素在捕获图像中的下标（`None` 表示不在捕获区域内）。
     #[must_use]
     pub fn index_of(&self, x: i32, y: i32) -> Option<usize> {
         let local_x = x.checked_sub(self.origin.x)?;
@@ -77,10 +49,6 @@ impl CapturedScreen {
     }
 }
 
-/// 把请求矩形与屏幕矩形求交。
-///
-/// 部分越界时按屏幕边界钳制；任一矩形为空或完全无交集时返回 `None`。
-/// 该函数只做整数运算，不假设任何一个矩形的原点为 `(0, 0)`。
 #[must_use]
 pub fn clamp_to_screen(requested: ScreenRect, screen: ScreenRect) -> Option<ScreenRect> {
     if requested.is_empty() || screen.is_empty() {
@@ -103,11 +71,6 @@ pub fn clamp_to_screen(requested: ScreenRect, screen: ScreenRect) -> Option<Scre
     ))
 }
 
-/// 把屏幕物理矩形映射为自绘纹理的归一化 UV 子矩形。
-///
-/// 纹理以主屏矩形为画布，因此分子必须减去**屏幕矩形自己的原点**，不能假设
-/// 屏幕从 `(0, 0)` 开始。部分越界按边界钳制；完全无交集时退回整张纹理，
-/// 保证采样区域始终有效。
 #[must_use]
 pub fn screen_rect_uv(rect: ScreenRect, screen: ScreenRect) -> [f32; 4] {
     let Some(clamped) = clamp_to_screen(rect, screen) else {
@@ -121,7 +84,6 @@ pub fn screen_rect_uv(rect: ScreenRect, screen: ScreenRect) -> [f32; 4] {
     ]
 }
 
-/// 将 X11 32 位 `ZPixmap`（BGRX）字节流规范化为不透明 BGRA（每像素 alpha 置为 `0xFF`）。
 #[must_use]
 pub fn normalize_x11_bgrx_to_bgra(src: &[u8]) -> Vec<u8> {
     let mut out = src.to_vec();
@@ -131,14 +93,6 @@ pub fn normalize_x11_bgrx_to_bgra(src: &[u8]) -> Vec<u8> {
     out
 }
 
-/// 捕获主屏上的指定区域。
-///
-/// 请求会先按主屏矩形钳制，因此返回的 [`CapturedScreen::origin`] 可能与请求不同。
-/// 自绘后景纹理只覆盖主屏，所以捕获也以主屏为界，两者才能落到同一套 UV 坐标。
-///
-/// # Errors
-/// Wayland 会话或不支持截屏的平台返回 [`CaptureError::Unsupported`]；
-/// 拿不到屏幕上下文、捕获区域无交集、位块复制失败或读回字节数不符时返回 [`CaptureError::Failed`]。
 pub fn capture_screen_region(requested: ScreenRect) -> Result<CapturedScreen, CaptureError> {
     #[cfg(windows)]
     {
@@ -302,7 +256,6 @@ fn capture_impl(requested: ScreenRect) -> Result<CapturedScreen, CaptureError> {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
             biWidth: width,
-            // 负高度表示自上而下的行序，与 PNG 的行优先顺序一致。
             biHeight: -height,
             biPlanes: 1,
             biBitCount: 32,
@@ -419,7 +372,6 @@ mod tests {
         assert_eq!(captured.index_of(1919, 0), None);
         assert_eq!(captured.index_of(1930, 0), None);
 
-        // 截断缓冲绝不返回越界字节偏移。
         let truncated = CapturedScreen {
             origin: ScreenRect::new(0, 0, 10, 10),
             width: 10,
@@ -429,7 +381,6 @@ mod tests {
         assert_eq!(truncated.index_of(0, 0), Some(0));
         assert_eq!(truncated.index_of(2, 0), None);
 
-        // 极端负原点屏幕求 UV 不发生 i32 减法溢出。
         let uv = screen_rect_uv(
             ScreenRect::new(0, 0, 100, 100),
             ScreenRect::new(i32::MIN, i32::MIN, u32::MAX, u32::MAX),

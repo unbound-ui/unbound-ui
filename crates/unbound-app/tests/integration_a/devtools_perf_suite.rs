@@ -1,12 +1,3 @@
-//! DevTools Performance 套件端到端集成测试（Spec #878 / 工单 #883）。
-//!
-//! 覆盖五大架构契约：
-//! 1. 三档按需采集（`Off` / `Live` / `Recording`）与多消费者位掩码解耦；
-//! 2. 观察者效应硬隔离：停靠 DevTools 与 F9 浮层不污染 `host_primitive_count()` 与 `FrameCaptureSnapshot::total_primitives`；
-//! 3. 显存 TLSF 块级拓扑桶投影与跨平台 RAM / VRAM 显式 `Unavailable` 降级契约；
-//! 4. 纯 CPU 单帧渲染解剖（`FrameCaptureSnapshot`）的 Pass、图元与 Overdraw 瓦片一致性；
-//! 5. Control Plane 性能观测（快照、内存、两段式录制、单帧捕获、基线 Diff）与 `DevToolsNavigate` 联动闭环。
-
 use unbound_abi::{Dim, Edges, RawNodeDesc};
 use unbound_app::testing::{HeadlessTestHarness, InteractionDriver};
 use unbound_app::{
@@ -46,11 +37,9 @@ const ROOT_KEY: u64 = 9000;
 const PRIMARY_BTN_KEY: u64 = 9001;
 const SECONDARY_BTN_KEY: u64 = 9002;
 
-/// 端到端性能测试用无头应用状态。
 #[derive(Default)]
 struct PerfSuiteState;
 
-/// 构造固定宽度左侧布局的无头测试应用，确保停靠 DevTools 切分视口时不引起宿主图元数漂移。
 #[derive(Default)]
 struct PerfSuiteApp;
 
@@ -93,7 +82,6 @@ impl Application for PerfSuiteApp {
     }
 }
 
-/// 在当前帧命中区域表中查找指定 DevTools 热区键的可点击中心点。
 fn devtools_hit_center<A: Application>(rt: &AppRuntime<A>, key: u64) -> Vec2 {
     let region = rt
         .router()
@@ -122,7 +110,6 @@ fn telemetry_three_tier_modes_and_consumer_decoupling() {
     let mut harness = HeadlessTestHarness::new(PerfSuiteApp, 1280, 800);
     harness.step_frames(1, 1.0 / 60.0);
 
-    // 1. 默认关闭态：无活跃消费者，模式为 `Off`，`is_active() == false`。
     assert_eq!(harness.runtime().performance().mode(), TelemetryMode::Off);
     assert!(!harness.runtime().performance().is_active());
     assert!(!harness.runtime().is_performance_monitor_active());
@@ -131,8 +118,6 @@ fn telemetry_three_tier_modes_and_consumer_decoupling() {
         TelemetryConsumers::NONE
     );
 
-    // 2. 仅打开 DevTools（默认停留在 Elements 面板）：采集器仍保持 `Off`。
-    // 放宽右侧停靠抽屉宽度以在英文 TabView 顶栏中完整露出 Performance 页签（#2056 顶栏组件化后默认 380px 仅露出前两项）。
     harness.runtime_mut().devtools_state_mut().panel_size = 560.0;
     harness.key_tap(AppKey::F(12), Modifiers::default());
     harness.step_frames(1, 1.0 / 60.0);
@@ -151,8 +136,6 @@ fn telemetry_three_tier_modes_and_consumer_decoupling() {
             .contains_consumer(TelemetryConsumer::DevToolsPerf)
     );
 
-    // 3. 点击顶层 Performance 页签：自动激活 `TelemetryConsumer::DevToolsPerf` 并进入 `Live` 态，
-    //    同时不强制打开 F9 浮层（消费者解耦）。
     let perf_tab_pos = devtools_hit_center(
         harness.runtime(),
         devtools_panel_tab_key(DevToolsPanel::Performance),
@@ -174,7 +157,6 @@ fn telemetry_three_tier_modes_and_consumer_decoupling() {
     assert!(harness.runtime().performance().is_active());
     assert!(!harness.runtime().performance().is_overlay_visible());
 
-    // 4. 切回 Elements 页签：自动注销 `DevToolsPerf` 并回落至 `Off`。
     let elements_tab_pos = devtools_hit_center(
         harness.runtime(),
         devtools_panel_tab_key(DevToolsPanel::Elements),
@@ -195,7 +177,6 @@ fn telemetry_three_tier_modes_and_consumer_decoupling() {
     assert_eq!(harness.runtime().performance().mode(), TelemetryMode::Off);
     assert!(!harness.runtime().performance().is_active());
 
-    // 5. 再次切至 Performance 后直接关闭 DevTools：自动注销消费者并回落 `Off`。
     let perf_tab_pos = devtools_hit_center(
         harness.runtime(),
         devtools_panel_tab_key(DevToolsPanel::Performance),
@@ -210,7 +191,6 @@ fn telemetry_three_tier_modes_and_consumer_decoupling() {
     assert_eq!(harness.runtime().performance().mode(), TelemetryMode::Off);
     assert!(!harness.runtime().performance().is_active());
 
-    // 6. 验证 F9 浮层与 DevTools Performance 消费者叠加共存及各自独立退出。
     harness.key_tap(
         AppKey::Character('o'),
         Modifiers {
@@ -229,7 +209,6 @@ fn telemetry_three_tier_modes_and_consumer_decoupling() {
             .contains_consumer(TelemetryConsumer::F9Hud)
     );
 
-    // 重新打开 DevTools（保留上次 active_panel == Performance）后双消费者并存。
     harness.key_tap(AppKey::F(12), Modifiers::default());
     harness.step_frames(1, 1.0 / 60.0);
     assert!(
@@ -247,7 +226,6 @@ fn telemetry_three_tier_modes_and_consumer_decoupling() {
             .contains_consumer(TelemetryConsumer::DevToolsPerf)
     );
 
-    // 关闭 DevTools 后 F9 仍维持 `Live`；再关闭 F9 后彻底回落 `Off`。
     harness.key_tap(AppKey::F(12), Modifiers::default());
     harness.step_frames(1, 1.0 / 60.0);
     assert_eq!(harness.runtime().performance().mode(), TelemetryMode::Live);
@@ -277,7 +255,6 @@ fn observer_effect_isolation_excludes_devtools_and_f9_overlay() {
     let mut harness = HeadlessTestHarness::new(PerfSuiteApp, 1280, 800);
     harness.step_frames(1, 1.0 / 60.0);
 
-    // 1. 记录关闭 F9 与 DevTools 时的纯宿主基线图元数与单帧捕获统计。
     let baseline_total = harness
         .last_report()
         .expect("baseline frame report must exist")
@@ -295,7 +272,6 @@ fn observer_effect_isolation_excludes_devtools_and_f9_overlay() {
         "baseline host_primitives slice must match host_primitive_count"
     );
 
-    // 2. 同时开启停靠 DevTools（Performance 面板）与 F9 浮层。
     harness.runtime_mut().devtools_state_mut().panel_size = 560.0;
     harness.key_tap(AppKey::F(12), Modifiers::default());
     harness.step_frames(1, 1.0 / 60.0);
@@ -319,7 +295,6 @@ fn observer_effect_isolation_excludes_devtools_and_f9_overlay() {
     assert!(harness.runtime().inspector().enabled());
     assert!(harness.runtime().performance().is_overlay_visible());
 
-    // 3. 验证总发射图元数显著增加，但宿主基线图元数与单帧捕获图元数严格零污染。
     let with_overlays_total = harness
         .last_report()
         .expect("overlay frame report must exist")
@@ -343,7 +318,6 @@ fn observer_effect_isolation_excludes_devtools_and_f9_overlay() {
 
 #[test]
 fn tlsf_bucket_projection_and_cross_platform_ram_vram_degradation() {
-    // 1. 无头空拓扑投影：全部桶显式落为 `Free`（占比 1.0）。
     let empty_topology = TlsfTopologySnapshot::default();
     let empty_buckets = empty_topology.project_buckets(16);
     assert_eq!(empty_buckets.len(), 16);
@@ -354,7 +328,6 @@ fn tlsf_bucket_projection_and_cross_platform_ram_vram_degradation() {
         assert!(cell.quarantined_ratio.abs() < 1e-5);
     }
 
-    // 2. 三态 TLSF 物理块拓扑（Allocated / Quarantined / Free）精确投影与比例守恒。
     let topology = TlsfTopologySnapshot {
         generation: 3,
         capacity_bytes: 4096,
@@ -395,7 +368,6 @@ fn tlsf_bucket_projection_and_cross_platform_ram_vram_degradation() {
     assert_eq!(aligned_cells[3].dominant_state, TlsfBlockState::Free);
     assert!((aligned_cells[3].free_ratio - 1.0).abs() < 1e-5);
 
-    // 非整除格子数下各桶三态占比之和必须守恒为 1.0。
     let non_divisible_cells = topology.project_buckets(7);
     assert_eq!(non_divisible_cells.len(), 7);
     for cell in &non_divisible_cells {
@@ -406,7 +378,6 @@ fn tlsf_bucket_projection_and_cross_platform_ram_vram_degradation() {
         );
     }
 
-    // 3. 无头环境下 VRAM 显式降级为 `Unavailable`，绝不伪造 `Available`。
     let explicit_unavailable = VramLedgerSnapshot::unavailable("headless_no_gpu");
     assert!(!explicit_unavailable.availability.is_available());
     assert_eq!(
@@ -425,7 +396,6 @@ fn tlsf_bucket_projection_and_cross_platform_ram_vram_degradation() {
         "headless runtime must not fabricate Available VRAM ledger"
     );
 
-    // 4. 跨平台 `sample_process_ram()` 契约：当前 OS 返回有效字节数或显式 `Unavailable`。
     let ram = sample_process_ram();
     match &ram.process_availability {
         MetricAvailability::Available => {
@@ -443,7 +413,6 @@ fn tlsf_bucket_projection_and_cross_platform_ram_vram_degradation() {
             assert!(ram.working_set_bytes.is_none());
         }
     }
-    // 未注入宿主分配器统计提供者时，分配器槽必须显式报告不可用。
     assert!(!ram.allocator.availability.is_available());
 }
 
@@ -458,7 +427,6 @@ fn render_capture_store_works_in_telemetry_off_l2_and_migrates_private_vram_expo
     let mut harness = HeadlessTestHarness::new(PerfSuiteApp, 1280, 800);
     harness.step_frames(1, 1.0 / 60.0);
 
-    // 1. TelemetryMode::Off 状态下触发单帧捕获：绝不改变 TelemetryMode，不置位空闲空转。
     assert_eq!(harness.runtime().performance().mode(), TelemetryMode::Off);
     let now = Instant::now();
     let arm = harness
@@ -493,7 +461,6 @@ fn render_capture_store_works_in_telemetry_off_l2_and_migrates_private_vram_expo
         "must not emit duplicate redraw requests"
     );
 
-    // 2. L2 无 GPU 环境诚实返回 GpuMetricAvailability::Unavailable，完成后回归 Idle 零唤醒。
     let host_prims = harness.runtime().host_primitive_count();
     let capture_id = harness
         .runtime_mut()
@@ -523,7 +490,6 @@ fn render_capture_store_works_in_telemetry_off_l2_and_migrates_private_vram_expo
     assert_eq!(entry.host_primitive_count, host_prims);
     assert_eq!(harness.runtime().performance().mode(), TelemetryMode::Off);
 
-    // 3. vram_export_dir 默认已迁移至用户私有目录 <runtime_base>/render-captures/<pid>/vram-exports/。
     let vram_dir = harness.runtime().vram_export_dir_or_default();
     assert!(
         vram_dir.starts_with(default_private_capture_dir()),
@@ -653,7 +619,6 @@ fn control_plane_perf_observability_and_devtools_navigate_roundtrip() {
         )
     });
 
-    // 1. PerfSnapshot：初始关闭态应为 `Off`，VRAM 显式不可用。
     let (status, body) = raw_http_request(&addr, "GET", "/perf/snapshot", &addr, &auth, None);
     assert_eq!(status, 200, "GET /perf/snapshot failed: {body}");
     let initial_snap: PerfSnapshotResponse =
@@ -662,7 +627,6 @@ fn control_plane_perf_observability_and_devtools_navigate_roundtrip() {
     assert!(!initial_snap.is_recording);
     assert!(!initial_snap.vram_availability.is_available());
 
-    // 2. PerfMemory：校验 RAM / VRAM 账本响应与无头降级语义。
     let (status, body) =
         raw_http_request(&addr, "GET", "/perf/memory?buckets=32", &addr, &auth, None);
     assert_eq!(status, 200, "GET /perf/memory failed: {body}");
@@ -678,7 +642,6 @@ fn control_plane_perf_observability_and_devtools_navigate_roundtrip() {
         }
     }
 
-    // 3. PerfRecordStart -> PerfRecordStop：两段式非阻塞录制闭环。
     let start_req = serde_json::to_string(&PerfRecordStartRequest {
         label: Some("suite-bench".to_owned()),
     })
@@ -697,7 +660,6 @@ fn control_plane_perf_observability_and_devtools_navigate_roundtrip() {
     assert!(start_resp.recording);
     assert_eq!(start_resp.label.as_deref(), Some("suite-bench"));
 
-    // 确定性等待 UI 线程在 Recording 态下至少采集 3 帧样本，避免慢速机器偶发抖动。
     let deadline = Instant::now() + Duration::from_secs(2);
     while recorded_frames.load(Ordering::Relaxed) < 3 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
@@ -725,7 +687,6 @@ fn control_plane_perf_observability_and_devtools_navigate_roundtrip() {
     assert_eq!(summary.label.as_deref(), Some("suite-bench"));
     assert!(summary.frame_count >= 3);
 
-    // 停止录制后无其它消费者激活，采集模式必须干净回落至 `Off`。
     let (status, body) = raw_http_request(&addr, "GET", "/perf/snapshot", &addr, &auth, None);
     assert_eq!(status, 200);
     let stopped_snap: PerfSnapshotResponse =
@@ -733,7 +694,6 @@ fn control_plane_perf_observability_and_devtools_navigate_roundtrip() {
     assert_eq!(stopped_snap.telemetry_mode, TelemetryMode::Off);
     assert!(!stopped_snap.is_recording);
 
-    // 4. 旧 POST /perf/capture-frame 已由 #1502 零兼容债彻底删除，必须返回 HTTP 404。
     let (status, _body) = raw_http_request(
         &addr,
         "POST",
@@ -747,7 +707,6 @@ fn control_plane_perf_observability_and_devtools_navigate_roundtrip() {
         "legacy POST /perf/capture-frame must return 404"
     );
 
-    // 5. PerfDiff：先保存命名基线，再对比增量 Diff。
     let save_req = serde_json::to_string(&PerfDiffRequest {
         action: Some(PerfDiffAction::SaveBaseline {
             name: "baseline-v1".to_owned(),
@@ -786,7 +745,6 @@ fn control_plane_perf_observability_and_devtools_navigate_roundtrip() {
         .expect("PerfDiff compare must return PerformanceDiffReport");
     assert_eq!(report.baseline_name, "baseline-v1");
 
-    // 6. DevToolsNavigate：打开 DevTools、切换至 Performance / MemoryVram 并高亮图元 0。
     let nav_req = serde_json::to_string(&DevToolsNavigateRequest {
         open: Some(true),
         panel: Some(DevToolsPanelTarget::Performance),
@@ -811,7 +769,6 @@ fn control_plane_perf_observability_and_devtools_navigate_roundtrip() {
     assert_eq!(nav_resp.panel, DevToolsPanelTarget::Performance);
     assert_eq!(nav_resp.perf_view, PerformanceSubViewTarget::MemoryVram);
 
-    // 停止 UI 线程并验证 `devtools_state()` 内部真实生效状态。
     stop.store(true, Ordering::Relaxed);
     let (final_open, final_panel, final_perf_view, final_prim) =
         ui_thread.join().expect("join UI thread");

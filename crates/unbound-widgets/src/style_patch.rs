@@ -1,66 +1,30 @@
-//! 稀疏控件样式覆写（[`StylePatch`]）与应用级全局默认表（[`WidgetStyleDefaults`]）。
-//!
-//! 本模块提供纯数据、零堆分配、可 `Copy` 的 4 级确定性样式覆盖机制：
-//! 1. 局部控件级 `StylePatch`（最高优先级）
-//! 2. 存量兼容覆写（如 `ButtonDesc::tokens_override`，同字段冲突时以 `StylePatch` 为准）
-//! 3. 应用级全局默认表 `Arc<WidgetStyleDefaults>`（对应控件扁平槽位）
-//! 4. Fluent 内置标准常量（最低优先级，零开销回退）
-
 use unbound_theme::Token;
 
-/// 控件级稀疏样式覆写描述符（纯数据、`Copy`、零堆分配）。
-///
-/// 仅包含 `Option<Token>` 语义颜色槽位与 `Option<f32>` 几何度量覆写；
-/// 未指定的字段（`None`）在合并时严格回退到下一优先级。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct StylePatch {
-    /// 静息背景 / 填充色。
     pub bg: Option<Token>,
-    /// 悬停背景 / 填充色。
     pub bg_hover: Option<Token>,
-    /// 按压背景 / 填充色。
     pub bg_pressed: Option<Token>,
-    /// 禁用背景 / 填充色。
     pub bg_disabled: Option<Token>,
-    /// 选中 / 开启 / 已勾选状态背景色。
     pub bg_checked: Option<Token>,
-    /// 前景 / 主文本 / 图标色。
     pub fg: Option<Token>,
-    /// 悬停前景 / 文本色。
     pub fg_hover: Option<Token>,
-    /// 禁用前景 / 文本色。
     pub fg_disabled: Option<Token>,
-    /// 默认边框色。
     pub border: Option<Token>,
-    /// 悬停边框色。
     pub border_hover: Option<Token>,
-    /// 禁用边框色。
     pub border_disabled: Option<Token>,
-    /// 选中态边框色。
     pub border_selected: Option<Token>,
-    /// 强调色（进度填充、选中指示条、聚焦底线等）。
     pub accent: Option<Token>,
-    /// 轨道背景色（开关轨道、进度条轨道等）。
     pub track: Option<Token>,
-    /// 滑块 / 圆点 / 勾选标记色。
     pub thumb: Option<Token>,
-    /// 开启态滑块色。
     pub thumb_on: Option<Token>,
-    /// 禁用态滑块 / 标记色。
     pub thumb_disabled: Option<Token>,
-    /// 键盘焦点环色。
     pub focus_ring: Option<Token>,
-    /// 圆角半径覆写（逻辑像素）。
     pub radius: Option<f32>,
-    /// 边框线宽覆写（逻辑像素）。
     pub border_width: Option<f32>,
-    /// 水平内边距覆写（逻辑像素）。
     pub padding_x: Option<f32>,
-    /// 垂直内边距覆写（逻辑像素）。
     pub padding_y: Option<f32>,
-    /// 高度覆写（逻辑像素）。
     pub height: Option<f32>,
-    /// 关键几何尺寸覆写（如复选框方框边长、单选圆圈直径、进度条粗细等）。
     pub size: Option<f32>,
 }
 
@@ -71,7 +35,6 @@ const fn or_token(primary: Option<Token>, fallback: Option<Token>) -> Option<Tok
     }
 }
 
-/// 清洗非负有限几何度量：拦截 `NaN`、`±Inf` 与负值，并将 `-0.0` 规范化为 `+0.0`。
 const fn sanitize_non_negative_f32(value: f32) -> Option<f32> {
     if value.is_finite() && value >= 0.0 {
         Some(if value == 0.0 { 0.0 } else { value })
@@ -94,10 +57,8 @@ const fn or_f32(primary: Option<f32>, fallback: Option<f32>) -> Option<f32> {
 }
 
 impl StylePatch {
-    /// 空覆写补丁（全部字段为 `None`）。
     pub const EMPTY: Self = Self::new();
 
-    /// 创建全部字段为 `None` 的空覆写补丁。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -128,7 +89,6 @@ impl StylePatch {
         }
     }
 
-    /// 合并两份补丁：`self` 优先，仅在 `self` 为 `None` 时回退到 `fallback`。
     #[must_use]
     pub const fn merge(self, fallback: Self) -> Self {
         Self {
@@ -159,7 +119,6 @@ impl StylePatch {
         }
     }
 
-    /// 判断是否所有字段均为 `None`。
     #[must_use]
     pub const fn is_empty(self) -> bool {
         self.bg.is_none()
@@ -188,225 +147,181 @@ impl StylePatch {
             && self.size.is_none()
     }
 
-    /// 覆写静息背景 / 填充色。
     #[must_use]
     pub const fn with_bg(mut self, token: Token) -> Self {
         self.bg = Some(token);
         self
     }
 
-    /// 覆写悬停背景 / 填充色。
     #[must_use]
     pub const fn with_bg_hover(mut self, token: Token) -> Self {
         self.bg_hover = Some(token);
         self
     }
 
-    /// 覆写按压背景 / 填充色。
     #[must_use]
     pub const fn with_bg_pressed(mut self, token: Token) -> Self {
         self.bg_pressed = Some(token);
         self
     }
 
-    /// 覆写禁用背景 / 填充色。
     #[must_use]
     pub const fn with_bg_disabled(mut self, token: Token) -> Self {
         self.bg_disabled = Some(token);
         self
     }
 
-    /// 覆写选中 / 开启 / 已勾选状态背景色。
     #[must_use]
     pub const fn with_bg_checked(mut self, token: Token) -> Self {
         self.bg_checked = Some(token);
         self
     }
 
-    /// 覆写前景 / 文本色。
     #[must_use]
     pub const fn with_fg(mut self, token: Token) -> Self {
         self.fg = Some(token);
         self
     }
 
-    /// 覆写悬停前景 / 文本色。
     #[must_use]
     pub const fn with_fg_hover(mut self, token: Token) -> Self {
         self.fg_hover = Some(token);
         self
     }
 
-    /// 覆写禁用前景 / 文本色。
     #[must_use]
     pub const fn with_fg_disabled(mut self, token: Token) -> Self {
         self.fg_disabled = Some(token);
         self
     }
 
-    /// 覆写默认边框色。
     #[must_use]
     pub const fn with_border(mut self, token: Token) -> Self {
         self.border = Some(token);
         self
     }
 
-    /// 覆写悬停边框色。
     #[must_use]
     pub const fn with_border_hover(mut self, token: Token) -> Self {
         self.border_hover = Some(token);
         self
     }
 
-    /// 覆写禁用边框色。
     #[must_use]
     pub const fn with_border_disabled(mut self, token: Token) -> Self {
         self.border_disabled = Some(token);
         self
     }
 
-    /// 覆写选中态边框色。
     #[must_use]
     pub const fn with_border_selected(mut self, token: Token) -> Self {
         self.border_selected = Some(token);
         self
     }
 
-    /// 覆写强调色。
     #[must_use]
     pub const fn with_accent(mut self, token: Token) -> Self {
         self.accent = Some(token);
         self
     }
 
-    /// 覆写轨道背景色。
     #[must_use]
     pub const fn with_track(mut self, token: Token) -> Self {
         self.track = Some(token);
         self
     }
 
-    /// 覆写滑块 / 圆点 / 勾选标记色。
     #[must_use]
     pub const fn with_thumb(mut self, token: Token) -> Self {
         self.thumb = Some(token);
         self
     }
 
-    /// 覆写开启态滑块色。
     #[must_use]
     pub const fn with_thumb_on(mut self, token: Token) -> Self {
         self.thumb_on = Some(token);
         self
     }
 
-    /// 覆写禁用态滑块 / 标记色。
     #[must_use]
     pub const fn with_thumb_disabled(mut self, token: Token) -> Self {
         self.thumb_disabled = Some(token);
         self
     }
 
-    /// 覆写键盘焦点环色。
     #[must_use]
     pub const fn with_focus_ring(mut self, token: Token) -> Self {
         self.focus_ring = Some(token);
         self
     }
 
-    /// 覆写圆角半径。
     #[must_use]
     pub const fn with_radius(mut self, radius: f32) -> Self {
         self.radius = Some(radius);
         self
     }
 
-    /// 覆写边框宽度。
     #[must_use]
     pub const fn with_border_width(mut self, border_width: f32) -> Self {
         self.border_width = Some(border_width);
         self
     }
 
-    /// 覆写水平内边距。
     #[must_use]
     pub const fn with_padding_x(mut self, padding_x: f32) -> Self {
         self.padding_x = Some(padding_x);
         self
     }
 
-    /// 覆写垂直内边距。
     #[must_use]
     pub const fn with_padding_y(mut self, padding_y: f32) -> Self {
         self.padding_y = Some(padding_y);
         self
     }
 
-    /// 覆写高度。
     #[must_use]
     pub const fn with_height(mut self, height: f32) -> Self {
         self.height = Some(height);
         self
     }
 
-    /// 覆写关键几何尺寸。
     #[must_use]
     pub const fn with_size(mut self, size: f32) -> Self {
         self.size = Some(size);
         self
     }
 
-    /// 返回清洗掉所有非有限或负值几何度量后的规范化补丁（保留全部合法令牌与几何覆写）。
     #[must_use]
     pub const fn sanitized(self) -> Self {
         self.merge(Self::EMPTY)
     }
 }
 
-/// 首批支持 [`WidgetStyleDefaults`] 的 8 个核心基础控件槽位枚举。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WidgetStyleKind {
-    /// 按钮（`ButtonDesc`）。
     Button,
-    /// 复选框（`CheckboxDesc`）。
     Checkbox,
-    /// 开关（`SwitchDesc`）。
     Switch,
-    /// 单选框（`RadioDesc`）。
     Radio,
-    /// 分段控件（`SegmentedDesc`）。
     Segmented,
-    /// 进度条 / 进度环（`ProgressDesc`）。
     Progress,
-    /// 卡片容器（`CardDesc`）。
     Card,
-    /// 单行文本输入框（`TextInputDesc`）。
     TextInput,
 }
 
-/// 应用级不可变扁平全局样式默认表（供 `Arc<WidgetStyleDefaults>` 共享持有，稳态帧零分配）。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WidgetStyleDefaults {
-    /// 按钮默认覆写补丁。
     pub button: StylePatch,
-    /// 复选框默认覆写补丁。
     pub checkbox: StylePatch,
-    /// 开关默认覆写补丁。
     pub switch: StylePatch,
-    /// 单选框默认覆写补丁。
     pub radio: StylePatch,
-    /// 分段控件默认覆写补丁。
     pub segmented: StylePatch,
-    /// 进度条 / 进度环默认覆写补丁。
     pub progress: StylePatch,
-    /// 卡片容器默认覆写补丁。
     pub card: StylePatch,
-    /// 单行文本输入框默认覆写补丁。
     pub text_input: StylePatch,
 }
 
 impl WidgetStyleDefaults {
-    /// 创建全部槽位为空的应用级默认表。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -421,7 +336,6 @@ impl WidgetStyleDefaults {
         }
     }
 
-    /// 按控件类型直接读取对应扁平槽位。
     #[must_use]
     pub const fn get(&self, kind: WidgetStyleKind) -> StylePatch {
         match kind {
@@ -436,7 +350,6 @@ impl WidgetStyleDefaults {
         }
     }
 
-    /// 按控件类型写入对应扁平槽位。
     #[must_use]
     pub const fn with_kind(mut self, kind: WidgetStyleKind, patch: StylePatch) -> Self {
         match kind {
@@ -452,104 +365,88 @@ impl WidgetStyleDefaults {
         self
     }
 
-    /// 读取按钮槽位。
     #[must_use]
     pub const fn button(&self) -> StylePatch {
         self.button
     }
 
-    /// 读取复选框槽位。
     #[must_use]
     pub const fn checkbox(&self) -> StylePatch {
         self.checkbox
     }
 
-    /// 读取开关槽位。
     #[must_use]
     pub const fn switch(&self) -> StylePatch {
         self.switch
     }
 
-    /// 读取单选框槽位。
     #[must_use]
     pub const fn radio(&self) -> StylePatch {
         self.radio
     }
 
-    /// 读取分段控件槽位。
     #[must_use]
     pub const fn segmented(&self) -> StylePatch {
         self.segmented
     }
 
-    /// 读取进度条 / 进度环槽位。
     #[must_use]
     pub const fn progress(&self) -> StylePatch {
         self.progress
     }
 
-    /// 读取卡片槽位。
     #[must_use]
     pub const fn card(&self) -> StylePatch {
         self.card
     }
 
-    /// 读取单行文本输入框槽位。
     #[must_use]
     pub const fn text_input(&self) -> StylePatch {
         self.text_input
     }
 
-    /// 设置按钮默认补丁。
     #[must_use]
     pub const fn with_button(mut self, patch: StylePatch) -> Self {
         self.button = patch;
         self
     }
 
-    /// 设置复选框默认补丁。
     #[must_use]
     pub const fn with_checkbox(mut self, patch: StylePatch) -> Self {
         self.checkbox = patch;
         self
     }
 
-    /// 设置开关默认补丁。
     #[must_use]
     pub const fn with_switch(mut self, patch: StylePatch) -> Self {
         self.switch = patch;
         self
     }
 
-    /// 设置单选框默认补丁。
     #[must_use]
     pub const fn with_radio(mut self, patch: StylePatch) -> Self {
         self.radio = patch;
         self
     }
 
-    /// 设置分段控件默认补丁。
     #[must_use]
     pub const fn with_segmented(mut self, patch: StylePatch) -> Self {
         self.segmented = patch;
         self
     }
 
-    /// 设置进度条 / 进度环默认补丁。
     #[must_use]
     pub const fn with_progress(mut self, patch: StylePatch) -> Self {
         self.progress = patch;
         self
     }
 
-    /// 设置卡片默认补丁。
     #[must_use]
     pub const fn with_card(mut self, patch: StylePatch) -> Self {
         self.card = patch;
         self
     }
 
-    /// 设置单行文本输入框默认补丁。
     #[must_use]
     pub const fn with_text_input(mut self, patch: StylePatch) -> Self {
         self.text_input = patch;
@@ -557,11 +454,6 @@ impl WidgetStyleDefaults {
     }
 }
 
-/// 4 级确定性颜色槽位解析辅助函数：
-/// 1. `local`（控件级 `StylePatch`）
-/// 2. `legacy`（存量兼容覆写，如 `ButtonDesc::tokens_override`）
-/// 3. `default_slot`（应用级 `WidgetStyleDefaults` 对应槽位）
-/// 4. `fluent`（Fluent 内置标准常量）
 #[must_use]
 pub const fn resolve_four_level_token(
     local: Option<Token>,
@@ -580,11 +472,6 @@ pub const fn resolve_four_level_token(
     }
 }
 
-/// 4 级确定性几何度量解析辅助函数：
-/// 1. `local`（控件级 `StylePatch`）
-/// 2. `legacy`（存量兼容覆写）
-/// 3. `default_slot`（应用级 `WidgetStyleDefaults` 对应槽位）
-/// 4. `fluent`（Fluent 内置标准常量）
 #[must_use]
 pub const fn resolve_four_level_f32(
     local: Option<f32>,
@@ -614,7 +501,6 @@ pub const fn resolve_four_level_f32(
     }
 }
 
-/// 将局部 `StylePatch` 与可选应用级默认表对应槽位合并（局部优先）。
 #[must_use]
 pub const fn resolve_patch_with_defaults(
     local: StylePatch,
@@ -737,7 +623,6 @@ mod tests {
         assert_eq!(resolve_four_level_f32(None, None, Some(6.0), 4.0), 6.0);
         assert_eq!(resolve_four_level_f32(None, None, None, 4.0), 4.0);
 
-        // 非有限与负值几何覆写必须被拦截并无损回退至下层合法值
         assert_eq!(
             resolve_four_level_f32(Some(f32::NAN), Some(8.0), Some(6.0), 4.0),
             8.0
@@ -780,7 +665,6 @@ mod tests {
         let rect = Rect::new(0.0, 0.0, 120.0, 36.0);
         let base_tokens = ButtonDesc::new(rect, "OK").tokens();
 
-        // 4. Fluent 默认
         let out_fluent = emit_button_with_defaults(
             1,
             &ButtonDesc::new(rect, "OK"),
@@ -793,7 +677,6 @@ mod tests {
             base_tokens.fill.raw() as u32
         );
 
-        // 3. 全局默认表
         let defaults = WidgetStyleDefaults::new().with_button(
             StylePatch::new()
                 .with_bg(Token::custom(10))
@@ -815,7 +698,6 @@ mod tests {
             Token::custom(11).raw() as u32
         );
 
-        // 2. tokens_override 高于全局默认表
         let legacy = ButtonTokens {
             fill: Token::custom(20),
             border: Token::custom(21),
@@ -837,7 +719,6 @@ mod tests {
             Token::custom(21).raw() as u32
         );
 
-        // 1. StylePatch 高于 tokens_override，同字段冲突严格以 StylePatch 为准
         let out_local = emit_button_with_defaults(
             1,
             &ButtonDesc::new(rect, "OK")
@@ -851,7 +732,6 @@ mod tests {
             out_local.primitives[0].fill_token_or_uv,
             Token::custom(30).raw() as u32
         );
-        // 未被 local 覆写的 border 仍保留 tokens_override 的值
         assert_eq!(
             out_local.primitives[0].border_token_or_tex,
             Token::custom(21).raw() as u32
@@ -862,7 +742,6 @@ mod tests {
     fn checkbox_switch_radio_apply_style_patch_and_defaults() {
         let rect = Rect::new(0.0, 0.0, 180.0, 32.0);
 
-        // Checkbox
         let chk_defaults = WidgetStyleDefaults::new().with_checkbox(
             StylePatch::new()
                 .with_bg(Token::custom(40))
@@ -900,7 +779,6 @@ mod tests {
             Token::custom(41).raw() as u32
         );
 
-        // Switch
         let sw_defaults = WidgetStyleDefaults::new().with_switch(
             StylePatch::new()
                 .with_track(Token::custom(50))
@@ -936,7 +814,6 @@ mod tests {
             Token::custom(51).raw() as u32
         );
 
-        // Radio
         let rad_defaults = WidgetStyleDefaults::new().with_radio(
             StylePatch::new()
                 .with_bg(Token::custom(60))
@@ -978,7 +855,6 @@ mod tests {
     fn segmented_progress_card_text_input_apply_style_patch_and_defaults() {
         let rect = Rect::new(0.0, 0.0, 240.0, 36.0);
 
-        // Segmented
         let seg_defaults = WidgetStyleDefaults::new().with_segmented(
             StylePatch::new()
                 .with_bg(Token::custom(70))
@@ -1010,7 +886,6 @@ mod tests {
             Token::custom(71).raw() as u32
         );
 
-        // Progress
         let prg_defaults = WidgetStyleDefaults::new().with_progress(
             StylePatch::new()
                 .with_track(Token::custom(80))
@@ -1042,7 +917,6 @@ mod tests {
             Token::custom(82).raw() as u32
         );
 
-        // Card
         let card_defaults = WidgetStyleDefaults::new().with_card(
             StylePatch::new()
                 .with_bg(Token::custom(90))
@@ -1069,7 +943,6 @@ mod tests {
             Some(Token::custom(91))
         );
 
-        // TextInput
         let txt_defaults = WidgetStyleDefaults::new().with_text_input(
             StylePatch::new()
                 .with_bg(Token::custom(100))

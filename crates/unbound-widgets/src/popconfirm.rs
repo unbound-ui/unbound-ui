@@ -1,4 +1,3 @@
-//! Popconfirm 锚定式轻量确认气泡。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -13,32 +12,21 @@ use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 气泡圆角半径。对齐 WinUI `OverlayCornerRadius = 8`（`FlyoutPresenter` 的 `CornerRadius`）。
 const POPCONFIRM_RADIUS: f32 = 8.0;
-/// 按钮圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
 const POPCONFIRM_BUTTON_RADIUS: f32 = 4.0;
-/// 按钮高度上限。对齐 WinUI 标准 `Button` 的 `MinHeight = 32`。
 const POPCONFIRM_BUTTON_HEIGHT: f32 = 32.0;
-/// 两个按钮之间的间距。对齐 WinUI 对话框按钮的 8px 间距。
 const POPCONFIRM_BUTTON_GAP: f32 = 8.0;
 
-/// [`Popconfirm`] 锚定气泡的描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PopconfirmDesc {
-    /// 边界矩形。
     pub rect: Rect,
-    /// 确认提示标题。
     pub title: String,
-    /// 确认按钮文本。
     pub confirm_label: String,
-    /// 取消按钮文本。
     pub cancel_label: String,
-    /// 基础 z-index。
     pub z: u16,
 }
 
 impl PopconfirmDesc {
-    /// 创建确认气泡描述符。
     #[must_use]
     pub fn new(rect: Rect, title: impl Into<String>) -> Self {
         Self {
@@ -50,7 +38,6 @@ impl PopconfirmDesc {
         }
     }
 
-    /// 设置取消与确认按钮文案。
     #[must_use]
     pub fn with_actions(mut self, cancel: impl Into<String>, confirm: impl Into<String>) -> Self {
         self.cancel_label = cancel.into();
@@ -58,33 +45,28 @@ impl PopconfirmDesc {
         self
     }
 
-    /// 按指定 [`crate::Locale`] 注入默认取消/确认按钮文案。
     #[must_use]
     pub fn with_locale(self, locale: crate::Locale) -> Self {
         let labels = crate::BuiltinWidgetLabels::for_locale(locale);
         self.with_actions(labels.cancel, labels.confirm)
     }
 
-    /// 判断当前确认气泡是否已显式覆盖默认按钮文案。
     #[must_use]
     pub fn has_custom_actions(&self) -> bool {
         self.cancel_label != "Cancel" || self.confirm_label != "Confirm"
     }
 }
 
-/// 确认气泡取消按钮的确定性子节点 ID。
 #[must_use]
 pub const fn popconfirm_cancel_node(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x101
 }
 
-/// 确认气泡确认按钮的确定性子节点 ID。
 #[must_use]
 pub const fn popconfirm_confirm_node(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x102
 }
 
-/// 输出结构稳定的确认气泡（`SurfaceChrome::overlay` 底板 + 1 个悬停层 + 取消按钮 + 确认按钮 + 1 个焦点环）。
 #[must_use]
 pub fn emit_popconfirm(
     node: u64,
@@ -96,7 +78,6 @@ pub fn emit_popconfirm(
     let mut payloads = Vec::with_capacity(label_glyphs.len());
 
     let hovered = state.phase == PointerPhase::Hovered;
-    // 卡片底板统一经 `SurfaceChrome::overlay` 解析，响应全局 `SurfaceStyle`。
     let mut chrome = SurfaceChrome::overlay(desc.rect, desc.z)
         .with_node(node)
         .with_radius(POPCONFIRM_RADIUS)
@@ -106,7 +87,6 @@ pub fn emit_popconfirm(
         chrome = chrome.with_opacity(crate::WINUI_DISABLED_OPACITY);
     }
 
-    // 悬停层：`SubtleFillColorSecondary`；未悬停时靠不透明度隐藏，保持图元数量恒定。
     let mut hover_layer = surface(desc.rect, POPCONFIRM_RADIUS, Token::HOVER, desc.z);
     if !hovered {
         hover_layer.z_and_opacity =
@@ -125,7 +105,6 @@ pub fn emit_popconfirm(
         btn_h,
     );
 
-    // 次按钮：`ButtonBackground` = `ControlFillColorDefault`，与控件表面同档。
     primitives.push(outlined(
         cancel_r,
         POPCONFIRM_BUTTON_RADIUS,

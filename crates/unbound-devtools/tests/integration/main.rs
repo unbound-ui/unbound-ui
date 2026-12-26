@@ -1,9 +1,3 @@
-//! Consolidated integration test entry point for `unbound-devtools`.
-//!
-//! Aggregates integration test modules into a single test binary to reduce
-//! repeated link overhead. Filter by module with
-//! `cargo nextest run -p unbound-devtools --test integration <module>`.
-
 mod console_panel;
 mod exploded_layers_2322;
 mod exploded_view_1544;

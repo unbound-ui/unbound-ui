@@ -1,8 +1,3 @@
-//! Sharded `unbound-app` integration test binary (`integration_a`).
-//!
-//! Split from the monolithic 80k-line `integration` binary into 4 balanced shards
-//! to avoid 16 GiB Linux OOMs during rustc codegen while keeping link count minimal.
-
 mod animation_keepalive_regression;
 mod app_overlay_host_adaptive_contract;
 mod bc7_atlas_pipeline;

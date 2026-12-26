@@ -1,13 +1,3 @@
-//! 外部纹理无限平铺几何计算与单四边形着色器寻址/GPU 实例化无缝发射。
-//!
-//! 支持任意旋转角度下的正交基向量投影、四向/双向水平/双向垂直/镜像/半砖错位平铺，以及两类渲染路径：
-//! - **着色器 `IMAGE_FLAG_SUBRECT_TILE` 零缝隙单图元路径**：当采用 `Repeat` 配合重复模式
-//!   （`FourWay`/`HorizontalTwoWay`/`VerticalTwoWay`）或 `MirroredRepeat` 配合镜像模式
-//!   （`Mirror`/`HorizontalTwoWayMirror`/`VerticalTwoWayMirror`）时，无论整图或子矩形、正置或
-//!   顺时针 90° 预旋转，均发射单个扩展四边形并由片元着色器完成连续周期折叠采样，彻底消除接缝且不污染共享纹理采样器；
-//! - **GPU 实例化平铺路径**：当使用 `ClampToEdge`、非匹配寻址模式或 `HalfBrick` 模式时，
-//!   按可见晶格范围发射逐图块实例并共享旋转变换。
-
 use unbound_gpu::data::{
     BlendMode, ExternalTextureFilter, GpuClipNode, GpuPayload, GpuPrimitiveInstance,
     ImageChannelMask, PrimFlags, PrimType, SubElement,
@@ -19,33 +9,22 @@ use unbound_theme::Token;
 use crate::WidgetOutput;
 use crate::primitive::instance;
 
-/// 单次实例化平铺允许发射的最大图块实例上限（防止极小瓦片在大视口下导致内存暴涨）。
 pub const MAX_TILING_INSTANCES: usize = 4096;
 
-/// 外部纹理平铺模式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TilingMode {
-    /// 不平铺，仅绘制原始单张纹理。
     #[default]
     None,
-    /// 四向无限平铺（沿旋转后的局部 X 轴与 Y 轴双向延展）。
     FourWay,
-    /// 水平双向无限平铺（仅沿旋转后的局部 X 轴双向延展）。
     HorizontalTwoWay,
-    /// 垂直双向无限平铺（仅沿旋转后的局部 Y 轴双向延展）。
     VerticalTwoWay,
-    /// 四向镜像平铺（相邻瓦片沿局部 X/Y 轴交替翻转 UV，消除边缘接缝）。
     Mirror,
-    /// 水平双向镜像平铺（仅沿局部 X 轴双向延展，相邻瓦片交替水平翻转 UV）。
     HorizontalTwoWayMirror,
-    /// 垂直双向镜像平铺（仅沿局部 Y 轴双向延展，相邻瓦片交替垂直翻转 UV）。
     VerticalTwoWayMirror,
-    /// 四向半砖错位平铺（奇数行沿局部 X 轴错位半个瓦片宽度）。
     HalfBrick,
 }
 
 impl TilingMode {
-    /// 是否沿局部 X 轴平铺。
     #[inline]
     #[must_use]
     pub const fn repeats_x(self) -> bool {
@@ -59,7 +38,6 @@ impl TilingMode {
         )
     }
 
-    /// 是否沿局部 Y 轴平铺。
     #[inline]
     #[must_use]
     pub const fn repeats_y(self) -> bool {
@@ -73,24 +51,18 @@ impl TilingMode {
         )
     }
 
-    /// 是否在局部 X 轴方向对奇数瓦片交替水平镜像翻转 UV。
     #[inline]
     #[must_use]
     pub const fn mirrors_x(self) -> bool {
         matches!(self, Self::Mirror | Self::HorizontalTwoWayMirror)
     }
 
-    /// 是否在局部 Y 轴方向对奇数瓦片交替垂直镜像翻转 UV。
     #[inline]
     #[must_use]
     pub const fn mirrors_y(self) -> bool {
         matches!(self, Self::Mirror | Self::VerticalTwoWayMirror)
     }
 
-    /// 是否允许与 `TextureAddressMode::Repeat` 组合走着色器 `IMAGE_FLAG_SUBRECT_TILE` 单四边形平铺路径。
-    ///
-    /// [`Self::Mirror`] 系列需与 `TextureAddressMode::MirroredRepeat` 组合走单四边形镜像折叠，
-    /// [`Self::HalfBrick`]（奇数行半格错位）需走 GPU 实例化瓦片路径。
     #[inline]
     #[must_use]
     pub const fn supports_hardware_repeat(self) -> bool {
@@ -100,7 +72,6 @@ impl TilingMode {
         )
     }
 
-    /// 是否允许与 `TextureAddressMode::MirroredRepeat` 组合走着色器 `IMAGE_FLAG_SUBRECT_TILE` 单四边形镜像平铺路径。
     #[inline]
     #[must_use]
     pub const fn supports_hardware_mirror_repeat(self) -> bool {
@@ -111,23 +82,16 @@ impl TilingMode {
     }
 }
 
-/// 旋转后平铺晶格的正交基向量（世界/视口逻辑像素空间）。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct TilingBasis {
-    /// 基准瓦片中心点。
     pub origin_center: Vec2,
-    /// 局部 X 轴单位方向向量 `(cos θ, sin θ)`。
     pub axis_u: Vec2,
-    /// 局部 Y 轴单位方向向量 `(-sin θ, cos θ)`。
     pub axis_v: Vec2,
-    /// 单个瓦片宽度（逻辑像素）。
     pub tile_width: f32,
-    /// 单个瓦片高度（逻辑像素）。
     pub tile_height: f32,
 }
 
 impl TilingBasis {
-    /// 由基准瓦片矩形与顺时针旋转角（弧度）构造平铺基向量。
     #[must_use]
     pub fn from_rect_and_rotation(tile_rect: Rect, rotation_rad: f32) -> Self {
         let angle = if rotation_rad.is_finite() {
@@ -145,21 +109,18 @@ impl TilingBasis {
         }
     }
 
-    /// 沿局部 X 轴步进一个瓦片的位移向量。
     #[inline]
     #[must_use]
     pub fn step_u(self) -> Vec2 {
         self.axis_u * self.tile_width
     }
 
-    /// 沿局部 Y 轴步进一个瓦片的位移向量。
     #[inline]
     #[must_use]
     pub fn step_v(self) -> Vec2 {
         self.axis_v * self.tile_height
     }
 
-    /// 计算晶格坐标 `(ix, iy)` 处瓦片在世界空间中的中心点。
     #[inline]
     #[must_use]
     pub fn tile_center(self, ix: i32, iy: i32) -> Vec2 {
@@ -167,7 +128,6 @@ impl TilingBasis {
     }
 }
 
-/// 覆盖目标视口所需的闭合晶格索引范围 `[min_x..=max_x] × [min_y..=max_y]`。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct TilingRange {
     pub min_x: i32,
@@ -177,7 +137,6 @@ pub struct TilingRange {
 }
 
 impl TilingRange {
-    /// 仅包含中心单瓦片 `(0, 0)` 的范围。
     pub const SINGLE: Self = Self {
         min_x: 0,
         max_x: 0,
@@ -185,7 +144,6 @@ impl TilingRange {
         max_y: 0,
     };
 
-    /// X 方向覆盖的瓦片数量。
     #[inline]
     #[must_use]
     pub const fn count_x(self) -> usize {
@@ -196,7 +154,6 @@ impl TilingRange {
         }
     }
 
-    /// Y 方向覆盖的瓦片数量。
     #[inline]
     #[must_use]
     pub const fn count_y(self) -> usize {
@@ -207,7 +164,6 @@ impl TilingRange {
         }
     }
 
-    /// 范围内的总瓦片数量。
     #[inline]
     #[must_use]
     pub const fn total_tiles(self) -> usize {
@@ -215,9 +171,6 @@ impl TilingRange {
     }
 }
 
-/// 计算任意旋转基向量下完全覆盖 `viewport` 所需的最小整数晶格索引范围。
-///
-/// 将视口四角投影到旋转后的正交基 `(axis_u, axis_v)`，保证任意旋转角度下均无边角漏白。
 #[must_use]
 pub fn compute_tiling_range(basis: TilingBasis, viewport: Rect, mode: TilingMode) -> TilingRange {
     if mode == TilingMode::None
@@ -255,8 +208,6 @@ pub fn compute_tiling_range(basis: TilingBasis, viewport: Rect, mode: TilingMode
     }
 
     let (min_x, max_x) = if mode.repeats_x() {
-        // 瓦片中心在整数 `i` 处覆盖 `[i - 0.5, i + 0.5]`，额外外扩 0.5 防止浮点边界漏缝；
-        // 半砖模式奇数行沿 +X 偏移 0.5 个瓦片，左边界多外扩 0.5 格确保奇数行左侧无漏白。
         let extra_left = if mode == TilingMode::HalfBrick {
             1.0
         } else {
@@ -283,42 +234,24 @@ pub fn compute_tiling_range(basis: TilingBasis, viewport: Rect, mode: TilingMode
     }
 }
 
-/// 外部平铺图像发射描述符。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct TiledImageDesc {
-    /// 基准单瓦片在视口空间中的未旋转矩形。
     pub tile_rect: Rect,
-    /// 可见裁剪视口（平铺延展的目标覆盖范围）。
     pub viewport: Rect,
-    /// 外部纹理 Bindless 槽位。
     pub texture_layer: u32,
-    /// 平铺模式。
     pub tiling_mode: TilingMode,
-    /// 采样器寻址模式。
     pub address_mode: TextureAddressMode,
-    /// 顺时针旋转角（弧度，绕 `tile_rect.center()` 旋转）。
     pub rotation: f32,
-    /// 水平镜像标志。
     pub flip_x: bool,
-    /// 垂直镜像标志。
     pub flip_y: bool,
-    /// 可选采样子矩形（归一化 UV）。
     pub sample_uv: Option<Rect>,
-    /// 着色色调（`Token::NONE` 保持原色）。
     pub tint: Token,
-    /// RGBA 通道隔离掩码。
     pub channel_mask: ImageChannelMask,
-    /// 是否启用 Alpha 混合。
     pub enable_alpha: bool,
-    /// 7 档采样重建滤波模式（默认 [`ExternalTextureFilter::Bilinear`]）。
     pub filter: ExternalTextureFilter,
-    /// 纹理底层像素是否以顺时针 90° 预旋转方式存储（默认 `false`）。
     pub pre_rotated_cw90: bool,
-    /// 整体不透明度。
     pub opacity: f32,
-    /// 绘制顺序键。
     pub z: u16,
-    /// 可选 64B 扩展 HDR 检视参数（与单四边形子区平铺标志位正交共存，默认 `None`）。
     pub hdr_inspector: Option<HdrInspectorParams>,
 }
 
@@ -347,14 +280,12 @@ impl Default for TiledImageDesc {
 }
 
 impl TiledImageDesc {
-    /// 设置 64B 扩展 HDR 检视参数。
     #[must_use]
     pub const fn with_hdr_inspector(mut self, params: HdrInspectorParams) -> Self {
         self.hdr_inspector = Some(params);
         self
     }
 
-    /// 设置可选 64B 扩展 HDR 检视参数（传入 `None` 关闭扩展检视）。
     #[must_use]
     pub const fn hdr_inspector(mut self, params: Option<HdrInspectorParams>) -> Self {
         self.hdr_inspector = params;
@@ -362,19 +293,6 @@ impl TiledImageDesc {
     }
 }
 
-/// 发射无限平铺外部纹理的 GPU 图元集合，并同时返回需推入渲染收集器的局部旋转变换（若存在）。
-///
-/// 返回 `(WidgetOutput, Option<Affine2>)`：
-/// - 当 `address_mode == TextureAddressMode::Repeat` 且 `tiling_mode.supports_hardware_repeat()`，
-///   或 `address_mode == TextureAddressMode::MirroredRepeat` 且
-///   `tiling_mode.supports_hardware_mirror_repeat()` 时，
-///   统一使用单个扩展四边形并编码 `IMAGE_FLAG_SUBRECT_TILE` 着色器平铺寻址实现零缝隙无限平铺；
-/// - 否则（如 `ClampToEdge` 或 `HalfBrick` 奇数行半格错位）按可见晶格范围发射 GPU 实例化瓦片
-///   （受 [`MAX_TILING_INSTANCES`] 保护）。
-///
-/// 注意：返回的 `output.clips[0]` 为未旋转的父/视口坐标系 `desc.viewport` 裁剪框；
-/// 向 [`crate::SceneCollector`] 提交时应使用 [`crate::SceneCollector::push_tiled_image`]
-/// （或先于 `local_tf` 推入裁剪作用域），避免 `viewport` 被 `local_tf` 二次旋转或偏心移位。
 #[must_use]
 pub fn emit_tiled_image(desc: &TiledImageDesc) -> (WidgetOutput, Option<Affine2>) {
     if desc.tile_rect.width() <= 0.0
@@ -407,9 +325,6 @@ pub fn emit_tiled_image(desc: &TiledImageDesc) -> (WidgetOutput, Option<Affine2>
     });
 
     if supports_single_quad {
-        // 统一单扩展四边形着色器平铺管线：
-        // 整图与图集子区、正置与顺时针 90° 预旋转均编码为 `IMAGE_FLAG_SUBRECT_TILE`，
-        // 由片元着色器在 `[p0, p1]` 内完成连续折叠与隐式 LOD 采样，零几何接缝且不依赖硬件采样器改写。
         let span_x = range.count_x() as f32;
         let span_y = range.count_y() as f32;
         let expanded_rect = Rect::new(
@@ -418,7 +333,6 @@ pub fn emit_tiled_image(desc: &TiledImageDesc) -> (WidgetOutput, Option<Affine2>
             span_x * desc.tile_rect.width(),
             span_y * desc.tile_rect.height(),
         );
-        // 锚定 `(0, 0)` 基准瓦片在任意起止晶格下恒精确映射至 `[0, 1]`（未翻转）或 `[1, 0]`（翻转）。
         let (u0, u1) = if desc.flip_x {
             (1.0 - range.min_x as f32, -(range.max_x as f32))
         } else {
@@ -477,7 +391,6 @@ pub fn emit_tiled_image(desc: &TiledImageDesc) -> (WidgetOutput, Option<Affine2>
         return (output, local_tf);
     }
 
-    // 实例化平铺路径：按可见晶格逐图块发射实例，共享单一旋转变换。
     let uv = desc.sample_uv.unwrap_or(Rect::new(0.0, 0.0, 1.0, 1.0));
     let u_min = uv.origin.x;
     let u_max = uv.origin.x + uv.width();
@@ -490,9 +403,6 @@ pub fn emit_tiled_image(desc: &TiledImageDesc) -> (WidgetOutput, Option<Affine2>
     let is_half_brick = desc.tiling_mode == TilingMode::HalfBrick;
 
     if is_mirror {
-        // 预建 4 组 UV 翻转组合：索引 = (flip_x as u32) | ((flip_y as u32) << 1)。
-        // 当 `pre_rotated_cw90` 置位时，片元着色器先执行 `vec2(1.0 - tile.y, tile.x)` 再 `mix(p0, p1)`，
-        // 故逻辑翻转 `(fx, fy)` 对应存储 UV 翻转 `(uv_flip_u = fy, uv_flip_v = fx)`。
         for fy in [false, true] {
             for fx in [false, true] {
                 let (uv_flip_u, uv_flip_v) = if desc.pre_rotated_cw90 {
@@ -741,7 +651,6 @@ mod tests {
         assert!(tf.is_none());
         assert!(out.primitives.len() >= 3);
         assert_eq!(out.payloads.len(), 1);
-        // 水平镜像翻转 UV 端点。
         assert_eq!(out.payloads[0].p0[0], 1.0);
         assert_eq!(out.payloads[0].p1[0], 0.0);
     }
@@ -771,7 +680,6 @@ mod tests {
         assert!(tf.is_none());
         assert!(out.primitives.len() >= 5);
         for prim in &out.primitives {
-            // 仅沿 Y 轴扩展，所有瓦片的 X 坐标与宽度保持与基准瓦片一致。
             assert!((prim.local_pos[0] - 80.0).abs() < 1e-4);
             assert!((prim.size[0] - 50.0).abs() < 1e-4);
         }
@@ -784,7 +692,6 @@ mod tests {
             viewport: Rect::new(0.0, 0.0, 200.0, 200.0),
             texture_layer: 62,
             tiling_mode: TilingMode::Mirror,
-            // 即使传入 Repeat 也必须走实例化路径，以保证相邻瓦片 UV 镜像翻转。
             address_mode: TextureAddressMode::Repeat,
             rotation: 0.0,
             flip_x: false,
@@ -814,15 +721,11 @@ mod tests {
             (pl.p0, pl.p1)
         };
 
-        // (ix=0, iy=0) 基准瓦片：正向 UV。
         assert_eq!(find_uv(100.0, 100.0), ([0.0, 0.0], [1.0, 1.0]));
-        // (ix=1, iy=0) 与 (ix=-1, iy=0)：水平翻转。
         assert_eq!(find_uv(150.0, 100.0), ([1.0, 0.0], [0.0, 1.0]));
         assert_eq!(find_uv(50.0, 100.0), ([1.0, 0.0], [0.0, 1.0]));
-        // (ix=0, iy=1) 与 (ix=0, iy=-1)：垂直翻转。
         assert_eq!(find_uv(100.0, 150.0), ([0.0, 1.0], [1.0, 0.0]));
         assert_eq!(find_uv(100.0, 50.0), ([0.0, 1.0], [1.0, 0.0]));
-        // (ix=1, iy=1)：水平与垂直同时翻转。
         assert_eq!(find_uv(150.0, 150.0), ([1.0, 1.0], [0.0, 0.0]));
     }
 
@@ -913,7 +816,6 @@ mod tests {
             viewport: Rect::new(0.0, 0.0, 180.0, 120.0),
             texture_layer: 63,
             tiling_mode: TilingMode::HalfBrick,
-            // 即使传入 Repeat 也必须走实例化路径，以保证奇数行半格错位。
             address_mode: TextureAddressMode::Repeat,
             rotation: 0.0,
             flip_x: false,
@@ -949,7 +851,6 @@ mod tests {
         assert!(even_row_xs.contains(&0.0));
         assert!(even_row_xs.contains(&60.0));
         assert!(even_row_xs.contains(&120.0));
-        // 奇数行（iy=1, y=40）沿 +X 错位半个瓦片宽度（30px），且左边界应覆盖 x=0（含 -30.0）。
         assert!(odd_row_xs.contains(&-30.0));
         assert!(odd_row_xs.contains(&30.0));
         assert!(odd_row_xs.contains(&90.0));
@@ -1078,7 +979,6 @@ mod tests {
         assert_eq!(collector.primitives.len(), 1);
         let prim = collector.primitives[0];
         let clip = collector.clips[prim.clip_idx as usize];
-        // 裁剪框仅随父平移偏移 (+100, +50)，不被瓦片 45° local_tf 旋转变形。
         let expected = [120.0, 60.0, 520.0, 310.0];
         for (i, (&actual, &exp)) in clip.aabb_clip.iter().zip(expected.iter()).enumerate() {
             assert!(
@@ -1129,7 +1029,6 @@ mod tests {
 
     #[test]
     fn single_quad_flip_uv_anchors_origin_tile_across_even_and_odd_spans() {
-        // 构造不同起止晶格（奇数/偶数跨度），验证 `(0, 0)` 基准瓦片在翻转与未翻转下均精确锚定。
         let cases = [
             (
                 Rect::new(100.0, 100.0, 50.0, 50.0),
@@ -1238,7 +1137,6 @@ mod tests {
             ..TiledImageDesc::default()
         };
         let (out, _) = emit_tiled_image(&desc);
-        // `ClampToEdge` 显式回退至多 Quad 实例化路径。
         assert!(out.primitives.len() > 1);
         assert_eq!(out.payloads.len(), 4);
 
@@ -1252,8 +1150,6 @@ mod tests {
             );
         }
 
-        // 载荷索引 `u32::from(fx) | (u32::from(fy) << 1)`：
-        // `pre_rotated_cw90` 下逻辑 `fx` 映射到 V 轴翻转，逻辑 `fy` 映射到 U 轴翻转。
         let (u_min, u_max) = (0.2_f32, 0.6_f32);
         let (v_min, v_max) = (0.1_f32, 0.4_f32);
         let approx =
@@ -1263,22 +1159,18 @@ mod tests {
             assert_eq!(pl.image_filter(), ExternalTextureFilter::Mitchell);
             assert!(pl.image_rotate_ccw90());
         }
-        // idx 0: fx=false, fy=false -> u正向, v正向
         assert!(
             approx(out.payloads[0].p0, [u_min, v_min])
                 && approx(out.payloads[0].p1, [u_max, v_max])
         );
-        // idx 1: fx=true, fy=false -> u正向, v翻转
         assert!(
             approx(out.payloads[1].p0, [u_min, v_max])
                 && approx(out.payloads[1].p1, [u_max, v_min])
         );
-        // idx 2: fx=false, fy=true -> u翻转, v正向
         assert!(
             approx(out.payloads[2].p0, [u_max, v_min])
                 && approx(out.payloads[2].p1, [u_min, v_max])
         );
-        // idx 3: fx=true, fy=true -> u翻转, v翻转
         assert!(
             approx(out.payloads[3].p0, [u_max, v_max])
                 && approx(out.payloads[3].p1, [u_min, v_min])
@@ -1311,7 +1203,6 @@ mod tests {
         assert_eq!(pl.image_extended_inspector_idx(), Some(0));
         assert!(pl.image_linear_input());
 
-        // 多 Quad 实例化路径应共享单条检视参数并全部携带相同索引。
         let instanced = single_quad.hdr_inspector(Some(hdr));
         let instanced = TiledImageDesc {
             tiling_mode: TilingMode::Mirror,

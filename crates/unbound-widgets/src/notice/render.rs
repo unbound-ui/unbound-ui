@@ -1,18 +1,3 @@
-//! Fluent 2 notice card renderer, glyph isolation, and independent sub-control state.
-//!
-//! Renders [`NoticeEntry`] across all three visual variants (`CompactPill`, `StandardCard`,
-//! and `SystemBannerCard`) exclusively through `SurfaceChrome::overlay` (`8.0dp` outer
-//! corner radius, `1px Token::CARD_BORDER`, zero `BadgeDesc`, zero `999.0` pill radius).
-//!
-//! Key rendering invariants:
-//! - Scrollable body glyphs are clipped to `layout.body_rect`, while action, details, and
-//!   expand button glyphs are emitted in a separate pass outside the body clip region.
-//! - Each sub-control (`close`, `copy`, `details`, `expand`, and every `actions[i]`)
-//!   carries an independent [`ControlState`] so hovering the card never bleeds hover/press
-//!   feedback into child buttons.
-//! - At most one `Token::PRIMARY` filled CTA is emitted per notice card; peer primary
-//!   actions are automatically demoted to `Token::CONTROL_FILL`.
-
 use accesskit::{Live, Role};
 use smallvec::SmallVec;
 use unbound_a11y::A11yNode;
@@ -39,63 +24,48 @@ use crate::{
     SurfaceOverride, WidgetOutput,
 };
 
-/// Returns the sub-control hit node ID for a notice's close button.
 #[must_use]
 pub const fn notice_close_node(node: u64) -> u64 {
     node ^ (1 << 62)
 }
 
-/// Returns the sub-control hit node ID for a notice's compact copy button.
 #[must_use]
 pub const fn notice_copy_node(node: u64) -> u64 {
     node ^ (1 << 60)
 }
 
-/// Returns the sub-control hit node ID for a notice's Details button.
 #[must_use]
 pub const fn notice_details_node(node: u64) -> u64 {
     node ^ (1 << 59)
 }
 
-/// Returns the sub-control hit node ID for a notice's Expand / Collapse button.
 #[must_use]
 pub const fn notice_expand_node(node: u64) -> u64 {
     node ^ (1 << 58)
 }
 
-/// Returns the sub-control hit node ID for a notice's custom content slot.
 #[must_use]
 pub const fn notice_custom_slot_node(node: u64) -> u64 {
     node ^ (1 << 57)
 }
 
-/// Returns a distinct, deterministic sub-control hit node ID for `actions[index]`.
 #[must_use]
 pub const fn notice_action_node(node: u64, index: usize) -> u64 {
     let idx = (index as u64).wrapping_add(1);
     node ^ (1 << 61) ^ idx.wrapping_mul(0x9E37_79B9_7F4A_7C15)
 }
 
-/// Independent interaction states for a notice card and all of its interactive child buttons.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NoticeControlStates {
-    /// Outer card state (governs disabled opacity and overall availability).
     pub card: ControlState,
-    /// Independent state for the close button.
     pub close: ControlState,
-    /// Independent state for the compact copy button.
     pub copy: ControlState,
-    /// Independent state for the Details button.
     pub details: ControlState,
-    /// Independent state for the Expand / Collapse button.
     pub expand: ControlState,
-    /// Independent state for each action button indexed by `NoticeEntry::actions`.
     pub actions: SmallVec<[ControlState; 4]>,
 }
 
 impl NoticeControlStates {
-    /// Creates a state set with `card` set and all child buttons isolated in the idle state
-    /// (inheriting only `card.disabled`, never hover or press).
     #[must_use]
     pub fn card_only(card: ControlState) -> Self {
         let child = Self::idle_child(card.disabled);
@@ -109,7 +79,6 @@ impl NoticeControlStates {
         }
     }
 
-    /// Creates an idle child button state inheriting only `disabled`.
     #[must_use]
     pub const fn idle_child(disabled: bool) -> ControlState {
         ControlState {
@@ -121,35 +90,30 @@ impl NoticeControlStates {
         }
     }
 
-    /// Sets the independent close button state.
     #[must_use]
     pub const fn with_close(mut self, close: ControlState) -> Self {
         self.close = close;
         self
     }
 
-    /// Sets the independent copy button state.
     #[must_use]
     pub const fn with_copy(mut self, copy: ControlState) -> Self {
         self.copy = copy;
         self
     }
 
-    /// Sets the independent Details button state.
     #[must_use]
     pub const fn with_details(mut self, details: ControlState) -> Self {
         self.details = details;
         self
     }
 
-    /// Sets the independent Expand / Collapse button state.
     #[must_use]
     pub const fn with_expand(mut self, expand: ControlState) -> Self {
         self.expand = expand;
         self
     }
 
-    /// Sets the independent state for `actions[index]`.
     #[must_use]
     pub fn with_action(mut self, index: usize, state: ControlState) -> Self {
         if self.actions.len() <= index {
@@ -160,14 +124,12 @@ impl NoticeControlStates {
         self
     }
 
-    /// Replaces the action button states from an iterator.
     #[must_use]
     pub fn with_actions(mut self, states: impl IntoIterator<Item = ControlState>) -> Self {
         self.actions = states.into_iter().collect();
         self
     }
 
-    /// Returns the effective [`ControlState`] for `actions[index]`.
     #[must_use]
     pub fn action_state(&self, index: usize) -> ControlState {
         self.actions
@@ -183,46 +145,27 @@ impl From<ControlState> for NoticeControlStates {
     }
 }
 
-/// Interactive child target hit inside a [`NoticeCardLayout`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NoticeHitTarget {
-    /// Close / dismiss button.
     Close,
-    /// Built-in compact copy button.
     Copy,
-    /// Details utility button.
     Details,
-    /// Expand / Collapse body button.
     Expand,
-    /// Action button at the given index into `NoticeEntry::actions`.
     Action(usize),
 }
 
-/// Persistent widget state for [`NoticeEntry`] when mounted via `UiWidget`.
-///
-/// Combines text selection / copy / body-scroll state ([`NoticeCopyState`]) with
-/// independent per-button hover/press tracking ([`NoticeControlStates`]) and local
-/// expand/collapse state.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NoticeWidgetState {
-    /// Shared text selection, clipboard copy, and body scroll state.
     pub copy_state: NoticeCopyState,
-    /// Whether the body is currently expanded.
     pub expanded: bool,
-    /// Currently hovered sub-button target (if any).
     pub hovered_target: Option<NoticeHitTarget>,
-    /// Currently pressed sub-button target (if any).
     pub pressed_target: Option<NoticeHitTarget>,
-    /// Last invoked action ID awaiting consumption by a host.
     pub pending_action_id: Option<String>,
-    /// Whether a dismiss click was recorded and awaits consumption by a host.
     pub dismiss_requested: bool,
-    /// Whether a details click was recorded and awaits consumption by a host.
     pub details_requested: bool,
 }
 
 impl NoticeWidgetState {
-    /// Creates a fresh widget state.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -236,7 +179,6 @@ impl NoticeWidgetState {
         }
     }
 
-    /// Hit-tests `pos` against all interactive child buttons in `layout`.
     #[must_use]
     pub fn hit_test_target(layout: &NoticeCardLayout, pos: Vec2) -> Option<NoticeHitTarget> {
         if layout.close_rect.is_some_and(|r| r.contains_point(pos)) {
@@ -259,8 +201,6 @@ impl NoticeWidgetState {
         None
     }
 
-    /// Builds per-button [`NoticeControlStates`] from the current hover/press targets
-    /// without allowing card-level hover to bleed into child buttons.
     #[must_use]
     pub fn control_states(&self, card: ControlState, action_count: usize) -> NoticeControlStates {
         let mut states = NoticeControlStates::card_only(card);
@@ -293,52 +233,35 @@ impl NoticeWidgetState {
         states
     }
 
-    /// Takes the last invoked action ID, if any.
     pub fn take_pending_action_id(&mut self) -> Option<String> {
         self.pending_action_id.take()
     }
 
-    /// Consumes the pending dismiss flag.
     pub fn take_dismiss_requested(&mut self) -> bool {
         core::mem::take(&mut self.dismiss_requested)
     }
 
-    /// Consumes the pending details flag.
     pub fn take_details_requested(&mut self) -> bool {
         core::mem::take(&mut self.details_requested)
     }
 }
 
-/// Separated glyph buckets guaranteeing that title and button labels are never clipped by `body_rect`.
 #[derive(Clone, Debug, Default)]
 pub struct NoticeGlyphSet {
-    /// Title glyphs rendered outside the scrollable `body_rect` clip region with `Token::TEXT_PRIMARY`.
     pub title_glyphs: Vec<GlyphQuad>,
-    /// Scrollable body glyphs scrolled by `body_scroll_y` and hardware-clipped to `body_rect`.
     pub body_glyphs: Vec<GlyphQuad>,
-    /// Neutral / subtle button glyphs (standard/subtle actions, details, expand) rendered
-    /// outside the scrollable `body_rect` clip region with `Token::TEXT_PRIMARY`.
     pub button_glyphs: Vec<GlyphQuad>,
-    /// Primary CTA button glyphs rendered outside `body_rect` with `Token::ON_PRIMARY`.
     pub primary_button_glyphs: Vec<GlyphQuad>,
 }
 
-/// Rendering options for [`emit_notice`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NoticeRenderOptions {
-    /// Overall card opacity in `[0.0, 1.0]`.
     pub opacity: f32,
-    /// Vertical animation displacement in logical pixels (entry/exit/reflow spring offset).
     pub offset_y: f32,
-    /// Whether the card body is expanded.
     pub expanded: bool,
-    /// Vertical body scroll offset in logical pixels when `expanded == true`.
     pub body_scroll_y: f32,
-    /// Whether the built-in copy button is currently showing the copied checkmark state.
     pub copied: bool,
-    /// Whether to draw the `3dp` left semantic accent bar on `StandardCard`/`SystemBannerCard`.
     pub show_accent_bar: bool,
-    /// Optional local surface material override (ADR-0085).
     pub surface_override: Option<SurfaceOverride>,
 }
 
@@ -356,28 +279,18 @@ impl Default for NoticeRenderOptions {
     }
 }
 
-/// Output emitted by [`emit_notice`].
 #[derive(Clone, Debug)]
 pub struct NoticeRenderOutput {
-    /// Top-most `OverlaySurface::toast` payload, primitives, icons, hits, and a11y tree.
     pub output: WidgetOutput,
-    /// Resolved card layout (in unshifted card coordinates).
     pub layout: NoticeCardLayout,
-    /// Close button hit region (when `dismissible == true`).
     pub close: Option<HitRegion>,
-    /// Copy button hit region (when `copyable == true`).
     pub copy: Option<HitRegion>,
-    /// Details button hit region (when `details.is_some()`).
     pub details: Option<HitRegion>,
-    /// Expand / Collapse button hit region (when `layout.expandable == true`).
     pub expand: Option<HitRegion>,
-    /// Action button hit regions in the same order as `NoticeEntry::actions`.
     pub actions: Vec<HitRegion>,
-    /// Shifted custom content slot rectangle for declarative child mounting.
     pub custom_slot: Option<Rect>,
 }
 
-/// Returns the default monochrome Fluent semantic icon for a [`Severity`].
 #[must_use]
 pub const fn default_notice_severity_icon(severity: Severity) -> FluentIcon {
     match severity {
@@ -388,7 +301,6 @@ pub const fn default_notice_severity_icon(severity: Severity) -> FluentIcon {
     }
 }
 
-/// Returns the Expand / Collapse accessible label for a notice.
 #[must_use]
 pub const fn notice_expand_label(expanded: bool) -> &'static str {
     if expanded { "Collapse" } else { "Expand" }
@@ -403,8 +315,6 @@ const fn shift_rect(rect: Rect, offset_y: f32) -> Rect {
     )
 }
 
-/// Emits a Fluent 2 notice card (`CompactPill`, `StandardCard`, or `SystemBannerCard`)
-/// onto the top-most `OverlaySurface::toast` channel.
 #[must_use]
 pub fn emit_notice(
     node: u64,
@@ -418,7 +328,6 @@ pub fn emit_notice(
     emit_notice_with_layout(node, entry, layout, glyphs, controls, options)
 }
 
-/// Emits a Fluent 2 notice card using a pre-computed [`NoticeCardLayout`].
 #[must_use]
 pub fn emit_notice_with_layout(
     node: u64,
@@ -435,8 +344,6 @@ pub fn emit_notice_with_layout(
     let shifted_card = shift_rect(layout.card_rect, offset_y);
     let accent = entry.severity.accent();
 
-    // Sole permitted overlay surface emitter: `SurfaceChrome::overlay` with `8.0dp` radius
-    // and `1px Token::CARD_BORDER`.
     let mut overlay = OverlaySurface::toast(node, shifted_card)
         .with_clip_to_bounds(false)
         .with_surface_chrome(
@@ -450,7 +357,6 @@ pub fn emit_notice_with_layout(
                 .with_override_opt(options.surface_override),
         );
 
-    // Optional 3dp left semantic accent bar (StandardCard / SystemBannerCard only).
     if options.show_accent_bar
         && let Some(bar_r) = layout.accent_bar_rect
         && !matches!(entry.variant, NoticeVariant::CompactPill)
@@ -465,7 +371,6 @@ pub fn emit_notice_with_layout(
             .push(surface(shift_rect(bar_r, offset_y), 2.0, bar_color, 1));
     }
 
-    // 1. Leading semantic or custom icon (16dp monochrome / dual-coded with text).
     let leading_icon_color = if controls.card.disabled {
         Token::TEXT_DISABLED
     } else {
@@ -495,7 +400,6 @@ pub fn emit_notice_with_layout(
         ));
     }
 
-    // 2. Optional close button (independent controls.close).
     let close_hit = layout.close_rect.map(|r| {
         let shifted = shift_rect(r, offset_y);
         let (fill, icon_color) = if controls.close.disabled {
@@ -523,7 +427,6 @@ pub fn emit_notice_with_layout(
             .with_cursor(CursorKind::Pointer)
     });
 
-    // 3. Optional compact copy button (independent controls.copy).
     let copy_hit = layout.copy_rect.map(|r| {
         let shifted = shift_rect(r, offset_y);
         emit_compact_copy_button(
@@ -539,7 +442,6 @@ pub fn emit_notice_with_layout(
             .with_cursor(CursorKind::Pointer)
     });
 
-    // 4. Optional Details utility button (independent controls.details).
     let details_hit = layout.details_rect.map(|r| {
         let shifted = shift_rect(r, offset_y);
         let fill = if controls.details.disabled {
@@ -563,7 +465,6 @@ pub fn emit_notice_with_layout(
         .with_cursor(CursorKind::Pointer)
     });
 
-    // 5. Optional Expand / Collapse button (independent controls.expand).
     let expand_hit = layout.expand_rect.map(|r| {
         let shifted = shift_rect(r, offset_y);
         let fill = if controls.expand.disabled {
@@ -582,7 +483,6 @@ pub fn emit_notice_with_layout(
             .with_cursor(CursorKind::Pointer)
     });
 
-    // 6. Action buttons (single-primary-CTA restraint + independent controls.action_state(i)).
     let mut action_hits = Vec::with_capacity(layout.actions.len());
     for action_layout in &layout.actions {
         let shifted = shift_rect(action_layout.rect, offset_y);
@@ -674,8 +574,6 @@ pub fn emit_notice_with_layout(
         );
     }
 
-    // 7. Pass A1: Title glyphs emitted OUTSIDE `body_rect` clip (never scrolled or body-clipped),
-    // but hardware-clipped to `layout.title_rect` (clamped away from copy/close icons and card border).
     let text_color = if controls.card.disabled {
         Token::TEXT_DISABLED
     } else {
@@ -736,8 +634,6 @@ pub fn emit_notice_with_layout(
         }
     }
 
-    // 7b. Pass A2: Scrollable body glyphs — coarse-cull only completely disjoint quads and
-    // apply pixel-accurate hardware clipping via `OverlaySurface.clips` (`GpuClipNode`).
     let body_view = layout.body_rect;
     let scroll = if options.expanded {
         options.body_scroll_y.max(0.0)
@@ -784,8 +680,6 @@ pub fn emit_notice_with_layout(
         }
     }
 
-    // 8. Pass B: Button glyphs (actions, details, expand) emitted OUTSIDE `body_rect` clip,
-    // hardware-clipped to the card safe region (excluding top-row icon buttons when inline).
     if !glyphs.button_glyphs.is_empty() || !glyphs.primary_button_glyphs.is_empty() {
         let btn_clip_left = (shifted_card.origin.x + 2.0).min(shifted_card.max().x);
         let mut btn_clip_right = shifted_card.max().x - 2.0;
@@ -863,7 +757,6 @@ pub fn emit_notice_with_layout(
         }
     }
 
-    // 9. Optional expanded-body scrollbar thumb when scrollable.
     let body_scroll_max = notice_max_body_scroll(entry, &layout, options.expanded);
     if body_scroll_max > 0.5 {
         let thumb_view = shift_rect(layout.body_rect, offset_y);
@@ -881,13 +774,11 @@ pub fn emit_notice_with_layout(
         overlay.primitives.push(thumb);
     }
 
-    // Apply uniform card opacity to all emitted primitives.
     for primitive in &mut overlay.primitives {
         primitive.z_and_opacity =
             GpuPrimitiveInstance::pack_z_opacity(primitive.depth_u16(), effective_opacity);
     }
 
-    // 10. Hit regions and accessibility tree.
     let live = match entry.severity {
         Severity::Error | Severity::Warning => Live::Assertive,
         Severity::Info | Severity::Success => Live::Polite,
@@ -905,7 +796,6 @@ pub fn emit_notice_with_layout(
         .with_value(entry.severity.label())
         .with_live(live);
 
-    // 退场态通知完全停止发射本体与子按钮命中区，实现指针穿透且不改变光标。
     let dismissing = entry.is_dismissing();
     if !dismissing {
         overlay.hits.push(
@@ -1005,7 +895,6 @@ mod tests {
             .with_action(NoticeAction::primary("open", "Open"));
         let rect = Rect::new(900.0, 560.0, 360.0, 140.0);
 
-        // 活跃态应发射本体及全部子按钮命中区。
         let active_out = emit_notice(
             42,
             &entry,
@@ -1021,7 +910,6 @@ mod tests {
         assert!(active_out.expand.is_some());
         assert_eq!(active_out.actions.len(), 1);
 
-        // 退场态必须零命中（本体与所有子按钮均穿透），但仍保留退场视觉图元。
         entry.lifecycle = NoticeLifecycle::Dismissing;
         let dismissing_out = emit_notice(
             42,

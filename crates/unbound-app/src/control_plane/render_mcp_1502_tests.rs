@@ -1,7 +1,3 @@
-//! #1502 一等公民 `render_*` 三端协议矩阵、多窗路由、5 类错误码与跨设备安全防线集成测试。
-//!
-//! 独立测试文件，与并行工单 `#1501` 零文件交集。
-
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
@@ -117,7 +113,6 @@ fn parse_mcp_text_json(resp: &Value) -> Value {
     serde_json::from_str(text).expect("parse MCP tool JSON text")
 }
 
-/// 可定制的测试宿主钩子：支持模拟最小化/不可渲染、自定义回读像素与实时 GPU 等待队列。
 #[derive(Default)]
 struct TestRenderHooks {
     minimized: bool,
@@ -156,7 +151,6 @@ impl ScopedHostHooks<MinimalApp> for TestRenderHooks {
         _node_spans: &[unbound_gpu::NodePrimitiveSpan],
         _custom_viewports: &[unbound_gpu::CustomViewportPlacement],
     ) -> Option<Result<Vec<PixelHistoryEntry>, String>> {
-        // 返回 150 条模拟像素历史以验证 128 硬截断上限。
         let mut entries = Vec::with_capacity(150);
         for i in 0..150u32 {
             entries.push(PixelHistoryEntry {
@@ -251,7 +245,6 @@ fn render_1502_full_three_tier_matrix_and_zero_legacy_debt() {
         height: 480,
     });
 
-    // 为窗口 1 构造 1024x1024 纯色 RGBA 回读以测试 inline_png <= 512 缩放钳位。
     let mut hooks1 = TestRenderHooks::default();
     let mut rgba_big = vec![0u8; 640 * 640 * 4];
     for px in rgba_big.chunks_exact_mut(4) {
@@ -266,7 +259,6 @@ fn render_1502_full_three_tier_matrix_and_zero_legacy_debt() {
     let pump1 = spawn_pump_thread(1, handle1, hooks1, Arc::clone(&stop));
     let pump2 = spawn_pump_thread(2, handle2, TestRenderHooks::default(), Arc::clone(&stop));
 
-    // 1. 零兼容债校验：POST /perf/capture-frame 返回 404，MCP tools/list 无 perf_capture_frame，含全部 8 个 render_*。
     let (st, _) = raw_http_request(&addr, "POST", "/perf/capture-frame", &auth, Some("{}"));
     assert_eq!(st, 404, "legacy POST /perf/capture-frame must be deleted");
 
@@ -297,7 +289,6 @@ fn render_1502_full_three_tier_matrix_and_zero_legacy_debt() {
         assert!(names.contains(&required), "missing MCP tool `{required}`");
     }
 
-    // 2. render_capture（MCP 与 REST 对等），响应严格 <= 8 KiB 且含 captureId 与告警。
     let cap1_mcp = mcp_call(
         &addr,
         &auth,
@@ -320,7 +311,6 @@ fn render_1502_full_three_tier_matrix_and_zero_legacy_debt() {
     assert_eq!(cap1.gpu_timing_availability, "unavailable");
     assert!(cap1.warnings.iter().any(|w| w == "gpu_timing_unavailable"));
 
-    // 再抓一帧以便后续 diff。
     let (st, cap2_body) = raw_http_request(
         &addr,
         "POST",
@@ -334,7 +324,6 @@ fn render_1502_full_three_tier_matrix_and_zero_legacy_debt() {
     assert_eq!(cap2.window_id, 1);
     assert_ne!(cap1.capture_id, cap2.capture_id);
 
-    // 3. render_list_captures
     let (st, caps_body) = raw_http_request(&addr, "GET", "/render/captures", &auth, None);
     assert_eq!(st, 200);
     let caps: RenderListCapturesResponse =
@@ -342,7 +331,6 @@ fn render_1502_full_three_tier_matrix_and_zero_legacy_debt() {
     assert_eq!(caps.window_id, 1);
     assert_eq!(caps.captures.len(), 2);
 
-    // 4. render_list_events（limit=999 硬钳位 <= 200）
     let ev_resp_val = mcp_call(
         &addr,
         &auth,
@@ -355,7 +343,6 @@ fn render_1502_full_three_tier_matrix_and_zero_legacy_debt() {
     assert_eq!(ev_resp.limit, RENDER_LIST_EVENTS_MAX_LIMIT);
     assert!(!ev_resp.events.is_empty());
 
-    // 5. render_inspect_event（primitiveLimit=200 硬钳位 <= 50）
     let first_ev_id = ev_resp.events[0].event_id;
     let insp_val = mcp_call(
         &addr,
@@ -374,7 +361,6 @@ fn render_1502_full_three_tier_matrix_and_zero_legacy_debt() {
     let prim_page = insp.primitives.expect("primitives page present");
     assert_eq!(prim_page.limit, RENDER_INSPECT_PRIMITIVES_MAX_LIMIT);
 
-    // 6. render_pixel_history（150 条模拟命中被硬截断至 128）
     let px_val = mcp_call(
         &addr,
         &auth,
@@ -389,7 +375,6 @@ fn render_1502_full_three_tier_matrix_and_zero_legacy_debt() {
     assert_eq!(px.entries.len(), RENDER_PIXEL_HISTORY_MAX_ENTRIES);
     assert!(px.truncated);
 
-    // 7. render_readback_target：默认 png_path 落盘服务端私有目录；inline_png 钳位 <= 512；stats_only 不落盘。
     let rb_path_val = mcp_call(
         &addr,
         &auth,
@@ -421,7 +406,6 @@ fn render_1502_full_three_tier_matrix_and_zero_legacy_debt() {
     assert!(rb_inline.inline_width.unwrap_or(0) <= RENDER_READBACK_INLINE_MAX_DIM);
     assert!(rb_inline.inline_height.unwrap_or(0) <= RENDER_READBACK_INLINE_MAX_DIM);
 
-    // 8. render_diff_captures
     let diff_val = mcp_call(
         &addr,
         &auth,
@@ -434,7 +418,6 @@ fn render_1502_full_three_tier_matrix_and_zero_legacy_debt() {
     assert_eq!(diff.base_capture_id, cap1.capture_id);
     assert_eq!(diff.target_capture_id, cap2.capture_id);
 
-    // 9. render_set_diagnostic_mode
     let diag_val = mcp_call(
         &addr,
         &auth,
@@ -447,7 +430,6 @@ fn render_1502_full_three_tier_matrix_and_zero_legacy_debt() {
     assert_eq!(diag.mode, "overdraw");
     assert_eq!(diag.surface, "live_viewport");
 
-    // 10. devtools_navigate 升级：panel="frame" + captureId/eventId/pixel 联动共享 RenderCaptureStore
     let nav_req = serde_json::to_string(&DevToolsNavigateRequest {
         open: Some(true),
         panel: Some(DevToolsPanelTarget::Frame),
@@ -467,13 +449,10 @@ fn render_1502_full_three_tier_matrix_and_zero_legacy_debt() {
     assert_eq!(nav_resp.event_id, Some(first_ev_id));
     assert_eq!(nav_resp.pixel, Some([10, 20]));
 
-    // 旧 frameCapture 值必须被反序列化拒绝。
     assert!(
         serde_json::from_str::<DevToolsNavigateRequest>(r#"{"perfView":"frameCapture"}"#).is_err()
     );
 
-    // 11. 多窗自动路由 & CAPTURE_WINDOW_MISMATCH & Undocked DevTools 聚焦回退
-    // 切换焦点到窗口 2，但省略 window 查询属于窗口 1 的 cap1 -> 自动路由到窗口 1！
     gateway.set_focused_window(2);
     let auto_route = mcp_call(
         &addr,
@@ -486,7 +465,6 @@ fn render_1502_full_three_tier_matrix_and_zero_legacy_debt() {
         serde_json::from_value(parse_mcp_text_json(&auto_route)).expect("parse auto-routed events");
     assert_eq!(auto_ev.window_id, 1);
 
-    // 显式传错窗口 window="2" -> 确定性报错 CAPTURE_WINDOW_MISMATCH
     let (st, mismatch_body) = raw_http_request(
         &addr,
         "POST",
@@ -506,7 +484,6 @@ fn render_1502_full_three_tier_matrix_and_zero_legacy_debt() {
     assert_eq!(mismatch_json["expectedWindowId"], 1);
     assert_eq!(mismatch_json["requestedWindowId"], 2);
 
-    // Undocked DevTools 独立窗（ID=99）绑定宿主窗 1 并获得焦点 -> window="focused" 自动回退到宿主窗 1！
     gateway.bind_undocked_devtools_host(99, 1);
     gateway.set_focused_window(99);
     let (st, undocked_body) = raw_http_request(
@@ -521,7 +498,6 @@ fn render_1502_full_three_tier_matrix_and_zero_legacy_debt() {
         serde_json::from_str(&undocked_body).expect("parse undocked cap");
     assert_eq!(undocked_cap.window_id, 1);
 
-    // 12. CAPTURE_EXPIRED 附带存活 captureIds（严禁静默回退）
     let (st, expired_body) = raw_http_request(
         &addr,
         "POST",
@@ -539,7 +515,6 @@ fn render_1502_full_three_tier_matrix_and_zero_legacy_debt() {
         "CAPTURE_EXPIRED must include activeCaptureIds: {expired_body}"
     );
 
-    // 13. CrossDeviceHttp 禁用 png_path（REST 403 + MCP isError），允许 stats_only
     let mut settings = McpSection {
         transport: McpTransportMode::CrossDeviceHttp,
         ui_control_enabled: true,
@@ -578,7 +553,6 @@ fn render_1502_full_three_tier_matrix_and_zero_legacy_debt() {
         "stats_only must succeed in CrossDeviceHttp: {stats_ok_body}"
     );
 
-    // 14. 权限档位防线：关闭 UiControl 后全部 8 个 render_* 工具在 tools/list 消失
     settings.ui_control_enabled = false;
     gateway.apply_mcp_settings(&settings, None);
     let (st, hidden_body) = raw_http_request(
@@ -626,7 +600,6 @@ fn render_1502_window_not_renderable_and_abort_error_codes() {
     let addr = gateway.tcp_addr().expect("addr").to_string();
     let auth = gateway.token().expect("token").to_owned();
 
-    // 窗口 1：最小化不可渲染 -> WINDOW_NOT_RENDERABLE
     let h_min = gateway.register_window(WindowSummary {
         id: 1,
         title: "Minimized".to_owned(),
@@ -653,7 +626,6 @@ fn render_1502_window_not_renderable_and_abort_error_codes() {
     let v: Value = serde_json::from_str(&body).expect("parse not renderable");
     assert_eq!(v["code"], ERR_CODE_WINDOW_NOT_RENDERABLE);
 
-    // 窗口 2：模拟 live GPU 挂起捕获被 Resize 中止 -> CAPTURE_ABORTED_RESIZE
     let h_resize = gateway.register_window(WindowSummary {
         id: 2,
         title: "ResizeAbort".to_owned(),
@@ -690,7 +662,6 @@ fn render_1502_window_not_renderable_and_abort_error_codes() {
     let v: Value = serde_json::from_str(&body).expect("parse resize abort");
     assert_eq!(v["code"], ERR_CODE_CAPTURE_ABORTED_RESIZE);
 
-    // 窗口 3：模拟 live GPU 挂起捕获被 DeviceLost 中止 -> CAPTURE_ABORTED_DEVICE_LOST
     let h_lost = gateway.register_window(WindowSummary {
         id: 3,
         title: "DeviceLostAbort".to_owned(),
@@ -800,7 +771,6 @@ fn render_1502_cli_argument_parsers_parity() {
     .expect("parse readback");
     assert_eq!(rb["format"], "inline_png");
     assert_eq!(rb["maxDim"], 256);
-    // 严禁客户端传入输出路径参数。
     assert!(
         parse_render_readback_args(&[
             "--capture".to_owned(),
@@ -848,7 +818,6 @@ fn render_1502_cli_argument_parsers_parity() {
     assert_eq!(nav.event_id, Some(3));
     assert_eq!(nav.pixel, Some([10, 20]));
 
-    // 旧 --perf-view frame-capture 必须被彻底拒绝。
     assert!(
         parse_devtools_navigate_args(&["--perf-view".to_owned(), "frame-capture".to_owned()])
             .is_err()
@@ -857,10 +826,6 @@ fn render_1502_cli_argument_parsers_parity() {
     let _ = (Instant::now(), GpuMetricAvailability::Unavailable);
 }
 
-/// 回归测试（P1-4 / P1-6）：
-/// 1. `execute_render_pixel_history` 必须将 `StoredRenderCapture` 中冻结的真实 `node_spans` 与
-///    `custom_viewports` 原样透传至 `ScopedHostHooks::query_pixel_history`（严禁硬编码空切片）；
-/// 2. `unbind_undocked_devtools_host` 解除绑定后，焦点切回窗口 2 时 `window: "focused"` 应准确命中窗口 2。
 #[test]
 fn render_pixel_history_forwards_stored_metadata_and_undocked_unbind_restores_focus() {
     use crate::control_plane::bridge::BridgeResponse;
@@ -965,7 +930,6 @@ fn render_pixel_history_forwards_stored_metadata_and_undocked_unbind_restores_fo
     assert_eq!(hooks.seen_custom_viewports.len(), 1);
     assert_eq!(hooks.seen_custom_viewports[0].viewport_id, cv.viewport_id);
 
-    // 验证 Undocked 绑定 -> 回退到宿主窗 1 -> 解绑并切焦点至窗 2 -> 命中窗 2。
     let runtime_dir =
         std::env::temp_dir().join(format!("uui-cp-1506-undocked-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&runtime_dir);

@@ -1,15 +1,3 @@
-//! 11_custom_theming_minimal：零 Fluent 预设残留的自定义主题端到端最小示例。
-//!
-//! 演示内容：
-//! - 零 `ProductPreset` / `AccentBrand` 预设依赖，直接使用 [`CustomPaletteSet`]
-//!   成对注入自定义 Light / Dark 调色板（`high_contrast: None` 以验证内置高对比度回退）。
-//! - 使用 [`Token::custom(0)`] 与 [`Token::custom(1)`] 定义应用专属品牌色与卡片底色。
-//! - 应用级 `Arc<WidgetStyleDefaults>` 与控件级 [`StylePatch`] 稀疏覆写。
-//! - [`ControlBehavior`] 零渲染交互核纯语义状态机验证。
-//! - [`ViewBuilder::custom_layout_widget`] 中经 [`CustomLayoutEmitContext::resolve_token`]
-//!   只读解析标准令牌与 `Token::custom(...)`。
-//! - 浅色 / 深色主题切换按钮与清除自定义调色板演示。
-
 use std::sync::Arc;
 
 use unbound_app::prelude::*;
@@ -27,9 +15,7 @@ const BTN_ACTION: u64 = 1103;
 const INPUT_NOTE: u64 = 1104;
 const SWATCH_CUSTOM: u64 = 1105;
 
-/// 应用级自定义品牌强调色槽位（LUT 256）。
 const TOKEN_APP_BRAND: Token = Token::custom(0);
-/// 应用级自定义卡片底色槽位（LUT 257）。
 const TOKEN_APP_SURFACE: Token = Token::custom(1);
 
 fn build_custom_palettes() -> CustomPaletteSet {
@@ -43,7 +29,6 @@ fn build_custom_palettes() -> CustomPaletteSet {
         .with_custom_color(0, Color::from_srgb8(0x2D, 0xD4, 0xBF, 0xFF))
         .with_custom_color(1, Color::from_srgb8(0x0F, 0x29, 0x26, 0xFF));
 
-    // `high_contrast: None`：高对比度模式下自动强制回退框架内置高对比度调色板。
     CustomPaletteSet::new(light, dark)
 }
 
@@ -102,7 +87,6 @@ impl Application for CustomThemingApp {
         ctx.set_custom_palettes(build_custom_palettes());
         ctx.set_widget_style_defaults(build_style_defaults());
 
-        // 演示 ControlBehavior 零渲染交互核纯函数语义
         let behavior = ControlBehavior::button();
         let focused = ControlState {
             focused: true,
@@ -245,7 +229,6 @@ impl Application for CustomThemingApp {
                             .with_style_patch(StylePatch::new().with_border(TOKEN_APP_BRAND)),
                     );
 
-                    // 在 custom_layout_widget 中通过 resolve_token 只读解析标准令牌与 Token::custom(...)
                     card.custom_layout_widget(
                         SWATCH_CUSTOM,
                         RawNodeDesc::default()
@@ -287,7 +270,6 @@ pub fn run_headless_check() {
     assert_eq!(TOKEN_APP_BRAND.raw(), 256);
     assert_eq!(TOKEN_APP_SURFACE.raw(), 257);
 
-    // 切换主题 Dark -> Light
     if let Some(rect) = runtime.widget_rect(BTN_TOGGLE_THEME) {
         let p = rect.center();
         runtime.pointer_move(p);
@@ -297,7 +279,6 @@ pub fn run_headless_check() {
         assert_eq!(runtime.state().theme, ThemeKind::Light);
     }
 
-    // 清除自定义调色板与默认样式表
     if let Some(rect) = runtime.widget_rect(BTN_TOGGLE_CUSTOM) {
         let p = rect.center();
         runtime.pointer_move(p);

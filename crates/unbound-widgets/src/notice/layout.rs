@@ -1,25 +1,3 @@
-//! Adaptive Fluent 2 geometry and layout calculation for the unified notice system.
-//!
-//! Covers all three floating notice variants ([`NoticeVariant::CompactPill`],
-//! [`NoticeVariant::StandardCard`], and [`NoticeVariant::SystemBannerCard`]) plus
-//! multi-anchor stack placement via [`NoticeAnchor`] (`unbound_math::RectAnchor`).
-//!
-//! Key layout invariants enforced by this module:
-//! - `CompactPill`: fit-content width clamped to `[min(160, avail_w), min(520, avail_w)]`
-//!   where `avail_w = (viewport_w - 32.0).max(0.0)`, `8.0dp` overlay corner radius
-//!   (never `999.0` pill radius), single-row icon + message + inline actions + close,
-//!   auto-wrapping actions onto a bottom row when inline space is insufficient.
-//! - `StandardCard` (`360.0dp` default) and `SystemBannerCard` (`520.0dp` default,
-//!   clamped to `[min(320, avail_w), min(640, avail_w)]`): content-measured height clamped
-//!   to [`TOAST_COLLAPSED_MAX_HEIGHT`] / [`TOAST_EXPANDED_MAX_HEIGHT`] and `40%` of
-//!   viewport height.
-//! - Zero-overlap invariant: `content_rect.max().x <= details_rect.origin.x` (and
-//!   strictly left of `copy_rect` and `close_rect`) across all viewport widths.
-//! - Width-accurate expandability: `is_notice_expandable` measures body wrapping against
-//!   the actual card width rather than a hardcoded constant.
-//! - Flexible `actions: Vec<NoticeAction>`: dynamically measured button widths with
-//!   automatic bottom-row wrapping and at-most-one `Primary` CTA emphasis.
-
 use core::ops::Range;
 
 use unbound_math::{Rect, RectAnchor, Vec2};
@@ -36,133 +14,71 @@ use crate::toast::{
     TOAST_DETAILS_ONLY_CHARS, TOAST_EXPANDED_MAX_HEIGHT,
 };
 
-/// Outer corner radius for all floating notices (`8.0dp`, aligned with Fluent 2
-/// `OverlayCornerRadius`; never `999.0` full-pill radius).
 pub const NOTICE_RADIUS: f32 = ACRYLIC_OVERLAY_RADIUS;
-/// Inner control corner radius (`4.0dp`, aligned with WinUI `ControlCornerRadius`).
 pub const NOTICE_CONTROL_RADIUS: f32 = TOAST_CONTROL_RADIUS;
-/// Minimum content-fitted width for `CompactPill` notices in logical pixels.
 pub const NOTICE_COMPACT_PILL_MIN_WIDTH: f32 = 160.0;
-/// Maximum content-fitted width for `CompactPill` notices in logical pixels.
 pub const NOTICE_COMPACT_PILL_MAX_WIDTH: f32 = 520.0;
-/// Default single-row height for `CompactPill` notices in logical pixels (`40..=48dp`).
 pub const NOTICE_COMPACT_PILL_HEIGHT: f32 = 44.0;
-/// Default width for `StandardCard` notices in logical pixels.
 pub const NOTICE_STANDARD_CARD_WIDTH: f32 = 360.0;
-/// Minimum width for `SystemBannerCard` notices in logical pixels.
 pub const NOTICE_SYSTEM_BANNER_MIN_WIDTH: f32 = 320.0;
-/// Default width for `SystemBannerCard` notices in logical pixels.
 pub const NOTICE_SYSTEM_BANNER_DEFAULT_WIDTH: f32 = 520.0;
-/// Maximum width for `SystemBannerCard` notices in logical pixels.
 pub const NOTICE_SYSTEM_BANNER_MAX_WIDTH: f32 = 640.0;
-/// Minimum height for multi-line standard/system notice cards in logical pixels.
 pub const NOTICE_CARD_MIN_HEIGHT: f32 = 68.0;
-/// Viewport safe margin on each edge (`16dp`, leaving `viewport_w - 32dp` available).
 pub const NOTICE_VIEWPORT_MARGIN: f32 = 16.0;
-/// Vertical gap between stacked notice cards in logical pixels.
 pub const NOTICE_STACK_GAP: f32 = 8.0;
-/// Horizontal padding inside a notice card.
 pub const NOTICE_PAD_X: f32 = 16.0;
-/// Vertical padding inside a notice card.
 pub const NOTICE_PAD_Y: f32 = 12.0;
-/// Leading semantic icon optical size (`16dp`).
 pub const NOTICE_ICON_SIZE: f32 = 16.0;
-/// Gap between the leading icon and text content.
 pub const NOTICE_ICON_GAP: f32 = 10.0;
-/// Left semantic accent bar width (`3.0dp`) on `StandardCard` / `SystemBannerCard`.
 pub const NOTICE_ACCENT_BAR_WIDTH: f32 = 3.0;
-/// Close button square hit size (`24dp`).
 pub const NOTICE_CLOSE_SIZE: f32 = 24.0;
-/// Close button vector icon size (`12dp`).
 pub const NOTICE_CLOSE_ICON_SIZE: f32 = 12.0;
-/// Minimum width of a notice action button (`56dp`).
 pub const NOTICE_ACTION_MIN_WIDTH: f32 = 56.0;
-/// Fixed height of a notice action button (`32dp`, aligned with WinUI `Button`).
 pub const NOTICE_ACTION_HEIGHT: f32 = 32.0;
-/// Horizontal inner padding per side inside an action button (`12dp`, `24dp` total).
 pub const NOTICE_ACTION_PAD_X: f32 = 12.0;
-/// Horizontal and vertical gap between action buttons (`8dp`).
 pub const NOTICE_ACTION_GAP: f32 = 8.0;
-/// Vertical spacing between stacked sections inside a notice card.
 pub const NOTICE_SECTION_GAP: f32 = 8.0;
-/// Title font size in logical pixels.
 pub const NOTICE_TITLE_SIZE: f32 = 13.5;
-/// Body font size in logical pixels.
 pub const NOTICE_BODY_SIZE: f32 = 12.0;
-/// Action and utility button label font size in logical pixels.
 pub const NOTICE_BUTTON_FONT_SIZE: f32 = 12.0;
-/// Title line height in logical pixels.
 pub const NOTICE_TITLE_LINE_HEIGHT: f32 = 18.0;
-/// Body line height in logical pixels.
 pub const NOTICE_BODY_LINE_HEIGHT: f32 = 18.0;
-/// Vertical gap between title and body lines.
 pub const NOTICE_TITLE_BODY_GAP: f32 = 2.0;
-/// Fixed height of the Expand / Collapse toggle row.
 pub const NOTICE_EXPAND_ROW_HEIGHT: f32 = 24.0;
-/// Height of the `"N more notifications"` overflow summary bar.
 pub const NOTICE_MORE_ROW_HEIGHT: f32 = 26.0;
-/// Minimum width of the Details utility button.
 pub const NOTICE_DETAILS_MIN_WIDTH: f32 = 56.0;
-/// Height of the Details utility button in the top-right utility strip.
 pub const NOTICE_DETAILS_HEIGHT: f32 = 24.0;
-/// Default label shown on the Details utility button.
 pub const NOTICE_DETAILS_DEFAULT_LABEL: &str = "Details";
-/// Minimum card height floor when viewport is very small.
 const NOTICE_MIN_VIEWPORT_HEIGHT_CAP: f32 = 120.0;
-/// Maximum viewport height ratio for a single notice card (`40%`).
 const NOTICE_VIEWPORT_HEIGHT_RATIO: f32 = 0.4;
 
-/// Laid-out position and effective Fluent 2 emphasis for a single [`NoticeAction`] button.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NoticeActionLayout {
-    /// Original index into [`NoticeEntry::actions`].
     pub index: usize,
-    /// Bounding rectangle of this action button in card coordinates.
     pub rect: Rect,
-    /// Effective emphasis after enforcing the single-primary-CTA invariant.
     pub emphasis: NoticeActionEmphasis,
-    /// Zero-based action row index (`0` for the first row, `1+` when wrapped).
     pub row: usize,
 }
 
-/// Complete resolved geometry for a single rendered [`NoticeEntry`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct NoticeCardLayout {
-    /// Outer card bounding rectangle.
     pub card_rect: Rect,
-    /// Optional `3dp` left semantic accent bar (`StandardCard` / `SystemBannerCard`).
     pub accent_bar_rect: Option<Rect>,
-    /// Leading semantic or custom icon rectangle (`16x16dp`).
     pub icon_rect: Rect,
-    /// Safe text content column strictly to the left of `details_rect`, `copy_rect`,
-    /// `close_rect`, and any inline pill actions.
     pub content_rect: Rect,
-    /// Title line bounding rectangle inside `content_rect`.
     pub title_rect: Rect,
-    /// Scrollable body viewport rectangle below `title_rect`.
     pub body_rect: Rect,
-    /// Optional declarative custom content slot bounding rectangle.
     pub custom_slot_rect: Option<Rect>,
-    /// Laid-out action buttons (inline on `CompactPill` when space permits, otherwise
-    /// wrapped in a dedicated bottom action strip).
     pub actions: Vec<NoticeActionLayout>,
-    /// Whether the action buttons are placed on a dedicated bottom action row.
     pub actions_wrapped_to_bottom: bool,
-    /// Optional close button rectangle (`dismissible == true`).
     pub close_rect: Option<Rect>,
-    /// Optional compact copy button rectangle (`copyable == true`).
     pub copy_rect: Option<Rect>,
-    /// Optional Details utility button rectangle (`details.is_some()`).
     pub details_rect: Option<Rect>,
-    /// Optional Expand / Collapse button rectangle when body exceeds 4 lines.
     pub expand_rect: Option<Rect>,
-    /// Whether the body exceeds the collapsed line budget at this card width.
     pub expandable: bool,
-    /// Whether the body exceeds [`TOAST_DETAILS_ONLY_CHARS`] and falls back to details only.
     pub details_only: bool,
 }
 
-/// Estimates single-line text width in logical pixels without a font shaper.
 #[must_use]
 pub fn estimate_notice_text_width(text: &str, font_size: f32) -> f32 {
     text.chars()
@@ -170,11 +86,6 @@ pub fn estimate_notice_text_width(text: &str, font_size: f32) -> f32 {
         .sum()
 }
 
-/// Computes the adaptive card height ceiling for a notice entry.
-///
-/// Reuses the whitelisted [`TOAST_COLLAPSED_MAX_HEIGHT`] (`168dp`) and
-/// [`TOAST_EXPANDED_MAX_HEIGHT`] (`280dp`) ceilings and clamps both against
-/// `max(120dp, viewport_height * 0.4)`.
 #[must_use]
 pub fn notice_max_height(expanded: bool, viewport_height: f32) -> f32 {
     let viewport_cap = (viewport_height.max(0.0) * NOTICE_VIEWPORT_HEIGHT_RATIO)
@@ -186,7 +97,6 @@ pub fn notice_max_height(expanded: bool, viewport_height: f32) -> f32 {
     }
 }
 
-/// Greedily wraps `text` into visual byte ranges using the shared character-advance model.
 #[must_use]
 pub fn wrap_notice_text_ranges(text: &str, font_size: f32, max_width: f32) -> Vec<Range<usize>> {
     if text.is_empty() {
@@ -228,7 +138,6 @@ pub fn wrap_notice_text_ranges(text: &str, font_size: f32, max_width: f32) -> Ve
     ranges
 }
 
-/// Measures a single [`NoticeAction`] button width from its label and optional leading icon.
 #[must_use]
 pub fn measure_notice_action_width<F>(
     action: &NoticeAction,
@@ -250,11 +159,6 @@ where
     raw.max(min_w).min(avail)
 }
 
-/// Lays out a slice of [`NoticeAction`] buttons inside a wrapping bottom strip starting at
-/// `area_origin` within `available_width`.
-///
-/// Returns `(laid_out_buttons, total_strip_height)` and enforces the Fluent 2
-/// single-primary-CTA invariant via [`effective_action_emphasis`].
 #[must_use]
 pub fn layout_notice_actions<F>(
     actions: &[NoticeAction],
@@ -297,14 +201,11 @@ where
     (out, total_height)
 }
 
-/// Returns whether the notice body exceeds the details-only threshold.
 #[must_use]
 pub fn is_notice_details_only(entry: &NoticeEntry) -> bool {
     entry.body.chars().count() > TOAST_DETAILS_ONLY_CHARS
 }
 
-/// Computes the top-right utility strip rectangles (`close_rect`, `copy_rect`, `details_rect`)
-/// and the guaranteed safe right boundary for `content_rect`.
 fn compute_utility_strip<F>(
     entry: &NoticeEntry,
     card_rect: Rect,
@@ -365,7 +266,6 @@ where
     (close_rect, copy_rect, details_rect, safe_right)
 }
 
-/// Computes the available content column width for `entry` at a given `card_width`.
 fn content_width_for_card<F>(
     entry: &NoticeEntry,
     card_width: f32,
@@ -389,10 +289,6 @@ where
     (safe_right - left).max(1.0)
 }
 
-/// Determines whether `entry` can expand/collapse at the actual `card_width`.
-///
-/// Unlike legacy fixed-width checks, this measures body line wrapping against
-/// `card_width` (after deducting the icon and utility strip including `details_rect`).
 #[must_use]
 pub fn is_notice_expandable_with<F>(
     entry: &NoticeEntry,
@@ -413,17 +309,11 @@ where
         > TOAST_COLLAPSED_MAX_LINES
 }
 
-/// Determines whether `entry` is expandable at `card_width` using estimated character advances.
 #[must_use]
 pub fn is_notice_expandable(entry: &NoticeEntry, card_width: f32) -> bool {
     is_notice_expandable_with(entry, card_width, estimate_notice_text_width)
 }
 
-/// Measures the adaptive target width for `entry` within `viewport_width`.
-///
-/// - `CompactPill`: fit-content width clamped to `[min(160, avail_w), min(520, avail_w)]`.
-/// - `StandardCard`: `min(360, avail_w)`.
-/// - `SystemBannerCard`: `520` clamped to `[min(320, avail_w), min(640, avail_w)]`.
 #[must_use]
 pub fn measure_notice_width_with<F>(
     entry: &NoticeEntry,
@@ -494,13 +384,11 @@ where
     }
 }
 
-/// Measures the adaptive target width using estimated character advances.
 #[must_use]
 pub fn measure_notice_width(entry: &NoticeEntry, viewport_width: f32) -> f32 {
     measure_notice_width_with(entry, viewport_width, estimate_notice_text_width)
 }
 
-/// Measures the adaptive card size `(width, height)` for `entry` within `viewport`.
 #[must_use]
 pub fn measure_notice_size_with<F>(
     entry: &NoticeEntry,
@@ -522,13 +410,11 @@ where
     Vec2::new(width, height)
 }
 
-/// Measures the adaptive card size using estimated character advances.
 #[must_use]
 pub fn measure_notice_size(entry: &NoticeEntry, viewport: Rect, expanded: bool) -> Vec2 {
     measure_notice_size_with(entry, viewport, expanded, estimate_notice_text_width)
 }
 
-/// Measures the content-fitted, viewport-clamped height of `entry` at a concrete `card_width`.
 #[must_use]
 pub fn measure_notice_height_with<F>(
     entry: &NoticeEntry,
@@ -671,13 +557,6 @@ where
     sum + NOTICE_ACTION_GAP * (actions.len().saturating_sub(1)) as f32
 }
 
-/// Computes the complete internal layout of a [`NoticeEntry`] inside `card_rect`.
-///
-/// Guarantees:
-/// - `content_rect.max().x <= details_rect.origin.x` (when `details_rect` is present),
-/// - `content_rect.max().x <= copy_rect.origin.x` (when `copy_rect` is present),
-/// - `content_rect.max().x <= close_rect.origin.x` (when `close_rect` is present),
-/// - bottom-row actions never overlap `body_rect`, `expand_rect`, or `custom_slot_rect`.
 #[must_use]
 pub fn layout_notice_card_with<F>(
     entry: &NoticeEntry,
@@ -873,8 +752,6 @@ where
         };
     }
 
-    // StandardCard / SystemBannerCard layout:
-    // Top-down vertical stack with guaranteed non-overlapping bottom action strip.
     let content_x = content_left.min(safe_right).max(card_rect.origin.x);
     let content_w = (safe_right - content_x).max(0.0);
     let details_only = is_notice_details_only(entry);
@@ -888,7 +765,6 @@ where
     let expandable =
         !entry.body.is_empty() && !details_only && body_line_count > TOAST_COLLAPSED_MAX_LINES;
 
-    // Reserve bottom strips first so `body_rect` never collides with custom slot or actions.
     let mut bottom_cursor = card_rect.max().y - pad_y;
     let (actions, actions_wrapped_to_bottom) = if !entry.actions.is_empty() {
         let (_, strip_h) = layout_notice_actions(
@@ -983,7 +859,6 @@ where
     }
 }
 
-/// Computes the complete internal layout of a [`NoticeEntry`] using estimated character advances.
 #[must_use]
 pub fn layout_notice_card(
     entry: &NoticeEntry,
@@ -993,14 +868,12 @@ pub fn layout_notice_card(
     layout_notice_card_with(entry, card_rect, expanded, estimate_notice_text_width)
 }
 
-/// Returns the copyable plain text for a [`NoticeEntry`].
 #[must_use]
 pub fn notice_copy_text(entry: &NoticeEntry) -> String {
     let title = entry.display_title();
     format_copyable_notice_text(&title, &entry.body)
 }
 
-/// Computes the maximum vertical body scroll offset for an expanded [`NoticeEntry`].
 #[must_use]
 pub fn notice_max_body_scroll(
     entry: &NoticeEntry,
@@ -1015,7 +888,6 @@ pub fn notice_max_body_scroll(
     (total_h - layout.body_rect.height()).max(0.0)
 }
 
-/// Builds selectable visual text lines (title + visible body lines) for a [`NoticeEntry`].
 #[must_use]
 pub fn notice_entry_selectable_lines(
     entry: &NoticeEntry,
@@ -1083,22 +955,15 @@ pub fn notice_entry_selectable_lines(
     (full_text, lines)
 }
 
-/// Multi-anchor stack layout calculator for floating notices supporting `TopCenter`,
-/// `BottomCenter`, and all four viewport corners via [`NoticeAnchor`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NoticeStackLayout {
-    /// Viewport bounds within which the stack is anchored.
     pub viewport: Rect,
-    /// Anchor slot on the 9-grid [`NoticeAnchor`].
     pub anchor: NoticeAnchor,
-    /// Vertical spacing between stacked cards.
     pub gap: f32,
-    /// Edge margin from the viewport boundary.
     pub margin: f32,
 }
 
 impl NoticeStackLayout {
-    /// Creates a new stack layout for `viewport` and `anchor`.
     #[must_use]
     pub const fn new(viewport: Rect, anchor: NoticeAnchor) -> Self {
         Self {
@@ -1109,14 +974,12 @@ impl NoticeStackLayout {
         }
     }
 
-    /// Overrides the vertical gap between stacked notices.
     #[must_use]
     pub const fn with_gap(mut self, gap: f32) -> Self {
         self.gap = gap;
         self
     }
 
-    /// Overrides the viewport safe margin.
     #[must_use]
     pub const fn with_margin(mut self, margin: f32) -> Self {
         self.margin = margin;
@@ -1144,7 +1007,6 @@ impl NoticeStackLayout {
         )
     }
 
-    /// Places variable-size cards along the configured anchor edge (`index 0` closest to edge).
     #[must_use]
     pub fn slots_for_sizes(&self, sizes: &[Vec2]) -> Vec<Rect> {
         let mut rects = Vec::with_capacity(sizes.len());
@@ -1173,7 +1035,6 @@ impl NoticeStackLayout {
         rects
     }
 
-    /// Computes slot rectangles for a slice of [`NoticeEntry`] items using estimated sizes.
     #[must_use]
     pub fn slots_for_entries(&self, entries: &[&NoticeEntry]) -> Vec<Rect> {
         let sizes: Vec<Vec2> = entries
@@ -1183,7 +1044,6 @@ impl NoticeStackLayout {
         self.slots_for_sizes(&sizes)
     }
 
-    /// Computes the bounding rectangle of the `"N more notifications"` overflow summary bar.
     #[must_use]
     pub fn summary_rect(&self, visible_slots: &[Rect], width: f32) -> Rect {
         let w = width
@@ -1203,7 +1063,6 @@ impl NoticeStackLayout {
         Rect::new(x, y, w, NOTICE_MORE_ROW_HEIGHT)
     }
 
-    /// Computes the union bounding box covering all laid-out slots (for `ExclusionZone`).
     #[must_use]
     pub fn stack_bounds(&self, slots: &[Rect]) -> Option<Rect> {
         let first = *slots.first()?;

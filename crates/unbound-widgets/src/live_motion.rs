@@ -1,21 +1,3 @@
-//! 实时动效（LiveMotion）可插拔渲染器注册表与 10 款低 GPU 开销程序化预设。
-//!
-//! 预设清单：
-//! - AI 向量精密系列（支持 2D/3D 切换，默认 3D）：
-//!   1. `vector_field` — 精密向量场（默认）
-//!   2. `neural_topology` — 神经张量拓扑
-//!   3. `latent_manifold` — 潜空间点云
-//!   4. `attention_matrix` — 注意力微阵
-//! - 极简氛围系列：
-//!   5. `dot_matrix` — 点阵波场（支持 2D/3D，默认 3D）
-//!   6. `topo_contours` — 等高线波纹（支持 2D/3D，默认 3D）
-//!   7. `fluid_mesh` — 流体色域（纯 2D）
-//!   8. `silk_ribbons` — 丝绸波浪（纯 2D）
-//!   9. `prism_facets` — 棱镜折射（纯 2D）
-//!   10. `ambient_drift` — 微尘景深（支持 2D/3D，默认 3D）
-//!
-//! 全部曲线与线条统一直接发射解析 GPU `PrimType::Curve` / `PrimType::Surface` 图元，
-//! 严禁在循环内贴点近似，严格控制每帧图元数以保持极低 GPU 压力。
 
 use unbound_gpu::data::{
     BlendMode, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement, pack_rgba8,
@@ -28,46 +10,29 @@ use unbound_theme::{
 
 use crate::primitive::instance;
 
-/// 实时动效调色板（兼容预览卡渐变与无着色器回退路径）。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct LiveMotionFallbackPalette {
-    /// 背景线性渐变起始色（sRGB8）。
     pub start_rgba: [u8; 4],
-    /// 背景线性渐变结束色（sRGB8）。
     pub end_rgba: [u8; 4],
-    /// 主线条 / 柔光层颜色（sRGB8）。
     pub glow_rgba: [u8; 4],
-    /// 次级波纹 / 高光点缀色（sRGB8）。
     pub accent_rgba: [u8; 4],
-    /// 装饰柔光层不透明度（`0.0..=1.0`）。
     pub deco_opacity: f32,
 }
 
-/// 实时动效每帧渲染上下文。
 #[derive(Copy, Clone, Debug)]
 pub struct LiveMotionRenderContext<'a> {
-    /// 目标绘制区域（逻辑像素）。
     pub rect: Rect,
-    /// 当前生效主题（Light / Dark / HighContrast）。
     pub theme_kind: ThemeKind,
-    /// 当前主题强调色（sRGB8）。
     pub accent_rgba: [u8; 4],
-    /// 用户实时动效配置。
     pub settings: &'a LiveMotionSettings,
-    /// 动画时钟秒数（当 `reduced_motion == true` 时内部强制冻结为 `0.0`）。
     pub time_secs: f32,
-    /// 上层背景内容不透明度（`0.0..=1.0`）。
     pub opacity: f32,
-    /// 图元基础 z 顺序。
     pub z_base: u16,
-    /// 是否处于减弱动态效果或装饰动画关闭状态。
     pub reduced_motion: bool,
-    /// 是否为设置预览卡等小尺寸场景（适当降低采样段数保持极致轻量）。
     pub is_preview: bool,
 }
 
 impl<'a> LiveMotionRenderContext<'a> {
-    /// 返回受速率与减弱动态效果约束后的生效相位时间。
     #[must_use]
     pub fn effective_time(&self) -> f32 {
         if self.reduced_motion {
@@ -77,28 +42,22 @@ impl<'a> LiveMotionRenderContext<'a> {
         }
     }
 
-    /// 返回实际生效的维度（纯 2D 预设下强制为 `Dim2D`）。
     #[must_use]
     pub fn is_3d(&self) -> bool {
         self.settings.effective_dimension() == LiveMotionDimension::Dim3D
     }
 
-    /// 返回实际生效的 3D 旋转开关（严格约束：2D 模式下强制返回 `false`）。
     #[must_use]
     pub fn rotate_3d(&self) -> bool {
         self.settings.effective_rotate_3d()
     }
 }
 
-/// 实时动效（LiveMotion）可插拔渲染器契约。
 pub trait LiveMotionRenderer: Send + Sync {
-    /// 该渲染器对应的预设标识。
     fn preset_id(&self) -> &'static str;
 
-    /// 该预设是否支持 3D 透视维度切换。
     fn supports_3d(&self) -> bool;
 
-    /// 生成预览卡与主窗口回退路径使用的色调化调色板。
     fn fallback_palette(
         &self,
         theme_kind: ThemeKind,
@@ -106,7 +65,6 @@ pub trait LiveMotionRenderer: Send + Sync {
         settings: &LiveMotionSettings,
     ) -> LiveMotionFallbackPalette;
 
-    /// 将当前预设的程序化解析矢量场景写入 GPU 图元与载荷缓冲。
     fn emit_scene(
         &self,
         ctx: &LiveMotionRenderContext<'_>,
@@ -131,7 +89,6 @@ fn mix_rgba(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
     ]
 }
 
-/// 按色调模式与主题明暗计算统一的克制调色板（兼容深浅色与高对比度）。
 fn resolve_toned_palette(
     theme_kind: ThemeKind,
     accent_rgba: [u8; 4],
@@ -203,7 +160,6 @@ fn resolve_toned_palette(
     }
 }
 
-/// 发射单个解析圆角矩形（`PrimType::RoundedRect`）图元。
 fn push_rect_rgba(
     rect: Rect,
     radius: f32,
@@ -247,7 +203,6 @@ fn push_rect_rgba(
     primitives.push(prim);
 }
 
-/// 发射单个二次贝塞尔解析描边图元（`PrimType::Curve`），使用显式 RGBA8 颜色。
 #[expect(clippy::too_many_arguments)]
 fn push_quad_rgba(
     p0: [f32; 2],
@@ -340,7 +295,6 @@ fn density_count(base: usize, settings: &LiveMotionSettings, is_preview: bool) -
         .max(3.0) as usize
 }
 
-/// 统一的 10 款内置预设描述符与渲染逻辑。
 #[derive(Copy, Clone, Debug)]
 struct BuiltinLiveMotionPreset {
     id: &'static str,
@@ -971,7 +925,6 @@ static PRISM_FACETS: BuiltinLiveMotionPreset = BuiltinLiveMotionPreset::new(
 static AMBIENT_DRIFT: BuiltinLiveMotionPreset =
     BuiltinLiveMotionPreset::new("ambient_drift", true, [62, 76, 106, 255], [46, 58, 82, 255]);
 
-/// 全部 10 款内置实时动效渲染器注册表。
 pub const ALL_LIVE_MOTION_RENDERERS: [&'static dyn LiveMotionRenderer; 10] = [
     &VECTOR_FIELD,
     &NEURAL_TOPOLOGY,
@@ -985,7 +938,6 @@ pub const ALL_LIVE_MOTION_RENDERERS: [&'static dyn LiveMotionRenderer; 10] = [
     &AMBIENT_DRIFT,
 ];
 
-/// 按 `preset_id` 解析对应的实时动效渲染器（未知或旧 `"placeholder"` 回退为 `"vector_field"`）。
 #[must_use]
 pub fn resolve_live_motion_renderer(preset_id: &str) -> &'static dyn LiveMotionRenderer {
     let normalized = normalize_live_motion_preset_id(preset_id);
@@ -997,7 +949,6 @@ pub fn resolve_live_motion_renderer(preset_id: &str) -> &'static dyn LiveMotionR
     &VECTOR_FIELD
 }
 
-/// 量化后的缓存键：字段未变化时直接复用上帧图元与载荷缓冲，实现 O(1) 零分配零重算。
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct LiveMotionCacheKey {
     preset_id: &'static str,
@@ -1015,15 +966,11 @@ struct LiveMotionCacheKey {
     reduced_motion: bool,
 }
 
-/// 实时动效主窗口背景层的帧调度策略（严格协同 `FramePacer` 与 `reduced_motion`）。
 pub struct LiveMotionFrameSchedule;
 
 impl LiveMotionFrameSchedule {
-    /// 前台与失焦均保持流畅步进间隔（约 60 FPS）；失焦时由 [`LiveMotionClock`] 平滑放慢播放速度，
-    /// 而非降低帧率导致观感卡顿。
     pub const ACTIVE_STEP: core::time::Duration = core::time::Duration::from_millis(16);
 
-    /// 返回下一次离散唤醒的间隔；`None` 表示定格静态帧并停止连续重绘。
     #[must_use]
     pub const fn next_step_delay(
         reduced_motion: bool,
@@ -1038,11 +985,6 @@ impl LiveMotionFrameSchedule {
     }
 }
 
-/// 实时动效增量相位时钟（防跳变积分）。
-///
-/// 采用 `phase += dt * base_speed * smoothed_factor` 进行增量积分，并对聚焦/失焦倍率做
-/// 指数平滑插值（失焦时平滑过渡至 `UNFOCUSED_SPEED_FACTOR`，聚焦时平滑恢复至 `1.0`），
-/// 彻底避免 `elapsed_time * current_speed` 在失焦/聚焦切换瞬间导致的画面回跳或瞬移。
 #[derive(Clone, Debug)]
 pub struct LiveMotionClock {
     phase_secs: f64,
@@ -1061,26 +1003,20 @@ impl Default for LiveMotionClock {
 }
 
 impl LiveMotionClock {
-    /// 窗口失焦且开启 `slow_when_unfocused` 时的目标速度倍率。
     pub const UNFOCUSED_SPEED_FACTOR: f64 = 0.28;
-    /// 聚焦/失焦速度倍率指数平滑衰减率（每秒）。
     pub const FACTOR_DECAY_RATE: f64 = 4.5;
-    /// 单步最大积分 `dt`（防止休眠/断点唤醒时相位暴跳）。
     pub const MAX_DT_SECS: f64 = 0.1;
 
-    /// 当前累计的平滑相位时间（秒）。
     #[must_use]
     pub const fn phase_secs(&self) -> f64 {
         self.phase_secs
     }
 
-    /// 当前平滑过渡后的聚焦/失焦速度倍率（`0.28..=1.0`）。
     #[must_use]
     pub const fn smoothed_factor(&self) -> f64 {
         self.smoothed_factor
     }
 
-    /// 推进相位并返回当前用于渲染的平滑相位时间（已包含用户 `speed` 倍率）。
     pub fn advance(
         &mut self,
         elapsed_secs: f64,
@@ -1127,10 +1063,6 @@ impl LiveMotionClock {
     }
 }
 
-/// 主窗口「实时动效」背景层的零拷贝复用缓存。
-///
-/// 内部预分配并复用 `primitives` / `payloads` 缓冲，避免每帧堆分配；
-/// 仅在参数、视口尺寸或量化相位变化时重新生成解析矢量场景与薄纱层。
 #[derive(Clone, Debug, Default)]
 pub struct LiveMotionLayerCache {
     primitives: Vec<GpuPrimitiveInstance>,
@@ -1140,7 +1072,6 @@ pub struct LiveMotionLayerCache {
 }
 
 impl LiveMotionLayerCache {
-    /// 创建带预留容量的空缓存，避免首帧与切换档位时频繁扩容。
     #[must_use]
     pub fn with_default_capacity() -> Self {
         Self {
@@ -1151,25 +1082,17 @@ impl LiveMotionLayerCache {
         }
     }
 
-    /// 累计实际重建场景的次数（用于测试与遥测验证缓存命中）。
     #[must_use]
     pub const fn rebuild_count(&self) -> u64 {
         self.rebuild_count
     }
 
-    /// 释放缓存内容并重置键（保留堆容量）。
     pub fn clear(&mut self) {
         self.primitives.clear();
         self.payloads.clear();
         self.last_key = None;
     }
 
-    /// 更新并在必要时重建主窗口背景层（含 `opacity` 与可读性薄纱 `scrim`）。
-    ///
-    /// - `phase_secs` 应来自 [`LiveMotionClock::advance`]，已内含速率与失焦平滑放慢倍率，
-    ///   避免在渲染层二次乘以 `speed` 造成失焦切换跳变。
-    /// - 当 `reduced_motion == true` 或 `!anim_decorative` 时，相位强制冻结为 `0.0`。
-    /// - 命中缓存键时直接返回借用切片，CPU 开销为 O(1) 且零堆分配。
     #[expect(
         clippy::too_many_arguments,
         reason = "explicit frame parameters avoid heap-allocated request structs on hot path"
@@ -1206,7 +1129,6 @@ impl LiveMotionLayerCache {
         let renderer = resolve_live_motion_renderer(&settings.preset_id);
         let eff_dim = settings.effective_dimension();
         let eff_rot = settings.effective_rotate_3d();
-        // 统一 60Hz 量化相位（失焦放慢速度由 LiveMotionClock 的增量积分平滑控制）。
         let time_q = if freeze {
             0
         } else {
@@ -1245,7 +1167,6 @@ impl LiveMotionLayerCache {
         } else {
             (time_q as f64 / 60.0) as f32
         };
-        // 相位已包含 speed 与失焦平滑倍率，此处临时将 speed 设为 1.0 避免二次相乘。
         let unit_speed_settings = LiveMotionSettings {
             speed: 1.0,
             ..settings.clone()
@@ -1263,7 +1184,6 @@ impl LiveMotionLayerCache {
         };
         renderer.emit_scene(&ctx, &mut self.primitives, &mut self.payloads);
 
-        // 双层叠加可读性薄纱（scrim）：置于实时动效之上、业务 UI 之下。
         if clamped_scrim > 0.001 {
             let scrim_rgb = match theme_kind {
                 ThemeKind::Light => [244, 246, 250],
@@ -1287,9 +1207,6 @@ impl LiveMotionLayerCache {
     }
 }
 
-/// 将 [`LiveMotionSettings`]、时钟相位与主题参数编码为 48 字节 Vulkan [`unbound_gpu::LiveMotionPushConstants`]。
-///
-/// 供主窗口渲染管线直接提交全屏程序化片元着色器 Pass（零顶点缓冲、零描述符集、零每帧缓冲分配）。
 #[must_use]
 #[expect(clippy::too_many_arguments)]
 pub fn build_live_motion_push_constants(
@@ -1367,7 +1284,6 @@ mod tests {
             let renderer = resolve_live_motion_renderer(id);
             assert_eq!(renderer.preset_id(), id);
 
-            // 2D 模式下即使 rotate_3d=true 也必须强制不旋转。
             let s_2d_rot = LiveMotionSettings {
                 preset_id: id.to_owned(),
                 dimension: LiveMotionDimension::Dim2D,
@@ -1454,7 +1370,6 @@ mod tests {
             }
             let p1_len = p1.len();
             let rebuilds_after_first = cache.rebuild_count();
-            // 相同量化帧再次查询必须命中缓存且零重建。
             let (p2, _) = cache.update_and_get(
                 rect,
                 ThemeKind::Dark,
@@ -1533,7 +1448,6 @@ mod tests {
         assert!((pc.accent_rgb[2] - (0xCC as f32 / 255.0)).abs() < 1e-5);
         assert_ne!(pc.flags & unbound_gpu::LIVE_MOTION_FLAG_SYNC_ACCENT, 0);
 
-        // 同步主题强调色开启时必须忽略 custom_color_rgb。
         let synced = LiveMotionSettings {
             sync_accent_color: true,
             ..base_settings
@@ -1578,7 +1492,6 @@ mod tests {
         let mut clock = LiveMotionClock::default();
         let mut t = 0.0;
         let dt = 1.0 / 60.0;
-        // 聚焦运行 1 秒。
         for _ in 0..60 {
             t += dt;
             clock.advance(t, 1.0, true, true, false, true);
@@ -1586,13 +1499,11 @@ mod tests {
         let phase_before_blur = clock.phase_secs();
         assert!((clock.smoothed_factor() - 1.0).abs() < 1e-6);
 
-        // 失焦瞬间相位必须单调递增且无回跳/瞬移。
         t += dt;
         let phase_first_blur = clock.advance(t, 1.0, true, false, false, true);
         let first_delta = phase_first_blur - phase_before_blur;
         assert!(first_delta > 0.0 && first_delta <= dt + 1e-6);
 
-        // 继续失焦 2 秒，速度倍率应平滑收敛至约 0.28x。
         for _ in 0..120 {
             t += dt;
             let p = clock.advance(t, 1.0, true, false, false, true);
@@ -1604,14 +1515,12 @@ mod tests {
             clock.smoothed_factor()
         );
 
-        // 关闭 slow_when_unfocused 时，失焦倍率应平滑恢复到 1.0。
         for _ in 0..120 {
             t += dt;
             clock.advance(t, 1.0, false, false, false, true);
         }
         assert!((clock.smoothed_factor() - 1.0).abs() < 0.01);
 
-        // 减弱动态效果时必须冻结并返回 0.0。
         let frozen = clock.advance(t + dt, 1.0, true, true, true, true);
         assert_eq!(frozen, 0.0);
     }
@@ -1634,7 +1543,6 @@ mod tests {
                 density: 1.38,
                 ..Default::default()
             };
-            // Warm up buffer capacity.
             let (p0, py0) = cache.update_and_get(
                 rect,
                 ThemeKind::Dark,

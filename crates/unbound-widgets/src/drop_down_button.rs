@@ -1,8 +1,3 @@
-//! DropDownButton：右侧固定 Chevron 的菜单触发器按钮。
-//!
-//! 与 [`crate::split_button::SplitButton`] 的区别在于语义：分裂按钮左侧是
-//! 「执行主操作」、右侧才是下拉；本控件整块都可点击，点击只负责打开菜单，
-//! 因此只有单一命中区域，展开状态通过 `selected` 与 `expanded` 语义及箭头配色表达。
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yNode};
@@ -19,49 +14,31 @@ use unbound_anim::{EnterDelayToken, IconMotionOverride};
 use crate::shell::{WidgetIcon, push_widget_icon_command_with_motion, widget_icon_motion_action};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
 pub const DROP_DOWN_BUTTON_RADIUS: f32 = 4.0;
-/// 标准控件高度。对齐 WinUI `DropDownButton` 的 32px。
 pub const DROP_DOWN_BUTTON_HEIGHT: f32 = 32.0;
-/// 右侧下拉箭头距控件右沿的距离。
 pub const DROP_DOWN_BUTTON_CHEVRON_INSET: f32 = 18.0;
-/// 下拉按钮前置图标默认光学尺寸。
 pub const DROP_DOWN_BUTTON_ICON_SIZE: f32 = 16.0;
-/// 下拉按钮前置图标与标签之间的水平间距。
 pub const DROP_DOWN_BUTTON_ICON_GAP: f32 = 8.0;
 
-/// 下拉按钮支持的键盘按键。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DropDownButtonKey {
-    /// Enter 键：切换菜单展开状态。
     Enter,
-    /// Space 键：切换菜单展开状态。
     Space,
-    /// 下箭头（或 Alt+Down）：展开菜单。
     ArrowDown,
-    /// Escape 键：收起关闭菜单。
     Escape,
 }
 
-/// 下拉按钮描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DropDownButtonDesc {
-    /// 控件矩形。
     pub rect: Rect,
-    /// 无障碍标签与显示文本。
     pub label: String,
-    /// 可选前置统一图标（默认 [`WidgetIcon::None`]）。
     pub icon: WidgetIcon,
-    /// 圆角半径。
     pub radius: f32,
-    /// 禁用交互。
     pub disabled: bool,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl DropDownButtonDesc {
-    /// 使用默认度量创建下拉按钮。
     #[must_use]
     pub fn new(rect: Rect, label: impl Into<String>) -> Self {
         Self {
@@ -74,34 +51,29 @@ impl DropDownButtonDesc {
         }
     }
 
-    /// 使用标准高度便捷构造。
     #[must_use]
     pub fn label(label: impl Into<String>) -> Self {
         Self::new(Rect::new(0.0, 0.0, 120.0, DROP_DOWN_BUTTON_HEIGHT), label)
     }
 
-    /// 附加前置统一图标（支持单色、双色预设与多色图标）。
     #[must_use]
     pub fn with_icon(mut self, icon: impl Into<WidgetIcon>) -> Self {
         self.icon = icon.into();
         self
     }
 
-    /// 设置圆角半径。
     #[must_use]
     pub fn with_radius(mut self, radius: f32) -> Self {
         self.radius = radius;
         self
     }
 
-    /// 设置为禁用状态。
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 设置绘制图层顺序键。
     #[must_use]
     pub fn with_z(mut self, z: u16) -> Self {
         self.z = z;
@@ -109,36 +81,29 @@ impl DropDownButtonDesc {
     }
 }
 
-/// 下拉按钮状态：菜单是否展开。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DropDownButtonState {
-    /// 菜单是否展开。
     pub open: bool,
 }
 
 impl DropDownButtonState {
-    /// 创建收起的菜单状态。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 切换展开状态。
     pub fn toggle(&mut self) {
         self.open = !self.open;
     }
 
-    /// 展开菜单。
     pub fn open(&mut self) {
         self.open = true;
     }
 
-    /// 收起关闭菜单。
     pub fn close(&mut self) {
         self.open = false;
     }
 
-    /// 处理键盘按键交互。若状态发生改变则返回 `true`。
     pub fn handle_key(&mut self, key: DropDownButtonKey) -> bool {
         match key {
             DropDownButtonKey::Enter | DropDownButtonKey::Space => {
@@ -165,7 +130,6 @@ impl DropDownButtonState {
     }
 }
 
-/// 将键盘激活折叠进视觉状态。
 #[must_use]
 pub fn keyboard_activation(state: ControlState, space_or_enter_down: bool) -> ControlState {
     if space_or_enter_down && state.focused && !state.disabled {
@@ -178,7 +142,6 @@ pub fn keyboard_activation(state: ControlState, space_or_enter_down: bool) -> Co
     }
 }
 
-/// 输出下拉按钮的图元、命中区域与语义节点。
 #[must_use]
 pub fn emit_drop_down_button(
     node: u64,
@@ -193,8 +156,6 @@ pub fn emit_drop_down_button(
     let disabled = control.disabled || desc.disabled;
     let open = state.open || control.selected;
 
-    // DropDownButtonBackground：静息 `ControlFillColorDefault`，
-    // 悬停 `ControlFillColorSecondary`，按下/展开 `ControlFillColorTertiary`。
     let fill = if disabled {
         Token::CONTROL_DISABLED_BG
     } else if control.phase == PointerPhase::Pressed || open {
@@ -226,7 +187,6 @@ pub fn emit_drop_down_button(
     let mut payloads = Vec::with_capacity(glyphs.len() + 2);
     let mut icons = Vec::new();
 
-    // 填充与 1px 四边基描边合并为单个背景图元，复用 `uber.frag` 互斥分环公式消除圆弧暗缝与叠亮。
     primitives.push(outlined(rect, desc.radius, fill, border, 1.0, 0.0, z));
     let suppress_bottom_elevation = disabled || control.phase == PointerPhase::Pressed;
     if !suppress_bottom_elevation {
@@ -236,7 +196,6 @@ pub fn emit_drop_down_button(
             (rect.width() - desc.radius * 2.0).max(0.0),
             1.0,
         );
-        // 残差 alpha 系数（0.67）抵消四边基描边与底边叠画的双层过黑（ADR-0128 / #1984）。
         let mut bottom_prim = surface(
             bottom_line,
             0.0,
@@ -249,7 +208,6 @@ pub fn emit_drop_down_button(
         primitives.push(surface(Rect::ZERO, 0.0, Token::NONE, z + 1));
     }
 
-    // 固定右侧 Chevron：共享包围盒的对称下行描边。
     let center = Vec2::new(
         rect.max().x - DROP_DOWN_BUTTON_CHEVRON_INSET,
         rect.center().y,
@@ -323,7 +281,6 @@ pub fn emit_drop_down_button(
             .with_cursor(CursorKind::Pointer)
     });
 
-    // 整块按钮只有一个命中区域：点击任意位置都打开/关闭菜单。
     let a11y_label = if desc.label.is_empty() {
         "Menu".to_owned()
     } else {
@@ -416,9 +373,7 @@ impl UiWidget for DropDownButtonDesc {
                     };
                     key.is_some_and(|k| state.handle_key(k))
                 }
-                // shortcut-gate: allow: Space 无对应 CommandId，保持空格触发语义
                 WidgetInputEvent::KeyDown(chord) => {
-                    // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
                     matches!(chord.key, KeyName::Named("Space") | KeyName::Char(' '))
                         && state.handle_key(DropDownButtonKey::Space)
                 }
@@ -438,8 +393,6 @@ impl UiWidget for DropDownButtonDesc {
     ) -> WidgetOutput {
         let mut desc = self.clone();
         desc.rect = rect;
-        // WinUI 为右侧 chevron 预留 32px 列，内容列左边距 12px，超出部分在 chevron 之前裁切；
-        // 参考截图因此显示为 `DropDownB`。
         let has_icon = desc.icon != WidgetIcon::None;
         let icon_offset = if has_icon {
             DROP_DOWN_BUTTON_ICON_SIZE + DROP_DOWN_BUTTON_ICON_GAP
@@ -573,7 +526,6 @@ mod tests {
         state.open();
         assert!(state.open);
 
-        // 键盘按键驱动
         assert!(state.handle_key(DropDownButtonKey::Escape));
         assert!(!state.open);
         assert!(state.handle_key(DropDownButtonKey::ArrowDown));
@@ -639,7 +591,6 @@ mod tests {
             ControlState::default(),
             &mut [],
         );
-        // 1 个背景图元 + 1 个底边增强图元 + 2 条下拉箭头线段。
         assert_eq!(out.primitives.len(), 4);
         let bg = &out.primitives[0];
         assert_eq!(bg.local_pos, [d.rect.origin.x, d.rect.origin.y]);

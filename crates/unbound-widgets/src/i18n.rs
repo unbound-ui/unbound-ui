@@ -1,7 +1,3 @@
-//! 为 `unbound-widgets` 内置组件提供由 `locales/` 下 7 语种 TOML 词典编译期生成的本地化文案表。
-//!
-//! 以 [`Locale::EnUs`] 为最终回退语种，并保持调用方显式覆写（`.with_labels(...)` 等）优先。
-
 pub use unbound_theme::{Locale, global_locale, set_global_locale};
 
 use crate::drag_hud::DragHudLabels;
@@ -14,9 +10,6 @@ use crate::shortcut_manager::ShortcutManagerLabels;
 use crate::title_bar::WindowCaptionLabels;
 use crate::update_banner::UpdateBannerLabels;
 
-/// 由 `unbound-i18n-codegen` 在编译期生成到 `OUT_DIR` 的多语种词典模块集合。
-///
-/// 每个词典独立置于子模块中，避免多个 `cow_override(true)` 生成文件内的辅助函数重名。
 #[allow(dead_code)]
 pub(crate) mod catalogs {
     pub(crate) mod builtin_widget {
@@ -81,14 +74,12 @@ impl Default for BuiltinWidgetLabels {
 }
 
 impl BuiltinWidgetLabels {
-    /// 读取当前全局激活 [`Locale`] 对应的内置通用文案表。
     #[must_use]
     pub fn current() -> Self {
         Self::for_locale(global_locale())
     }
 }
 
-/// 单遍占位符渲染辅助函数（仅在调用方显式覆写了自定义模板字符串时使用，避免二次替换）。
 pub(crate) fn render_custom_template(tpl: &str, args: &[(&str, &dyn std::fmt::Display)]) -> String {
     let mut out = String::with_capacity(tpl.len());
     let mut chars = tpl.chars().peekable();
@@ -136,8 +127,6 @@ pub(crate) fn render_custom_template(tpl: &str, args: &[(&str, &dyn std::fmt::Di
     out
 }
 
-/// 查找与当前模板字符串完全匹配的内置语种，并调用对应的强类型 `fmt_<field>` 方法；
-/// 若为调用方自定义覆写模板，则走单遍无二次替换渲染。
 macro_rules! format_via_catalog {
     ($catalog_ty:ty, $field:ident, $fmt_method:ident, $tpl:expr, $call_args:tt, $custom_args:expr) => {{
         let tpl_str: &str = $tpl;
@@ -161,7 +150,6 @@ macro_rules! format_via_catalog {
 }
 
 impl PathPickerLabels {
-    /// 返回指定 [`Locale`] 对应的内置路径选择器本地化文案表（英文为最终回退）。
     #[must_use]
     pub fn for_locale(locale: Locale) -> Self {
         let c = catalogs::path_picker::PathPickerCatalog::for_locale(locale);
@@ -247,7 +235,6 @@ impl PathPickerLabels {
 }
 
 impl WindowCaptionLabels {
-    /// 返回指定 [`Locale`] 对应的窗口控制按钮无障碍文案集合。
     #[must_use]
     pub const fn for_locale(locale: Locale) -> Self {
         let c = catalogs::window_caption::WindowCaptionCatalog::for_locale(locale);
@@ -261,7 +248,6 @@ impl WindowCaptionLabels {
 }
 
 impl DragHudLabels {
-    /// 返回指定 [`Locale`] 对应的拖拽反馈 HUD 本地化文案表。
     #[must_use]
     pub fn for_locale(locale: Locale) -> Self {
         let c = catalogs::drag_hud::DragHudCatalog::for_locale(locale);
@@ -491,7 +477,6 @@ impl DragHudLabels {
 }
 
 impl ReorderMenuLabels {
-    /// 返回指定 [`Locale`] 对应的排序右键菜单本地化文案表。
     #[must_use]
     pub fn for_locale(locale: Locale) -> Self {
         let c = catalogs::reorder_menu::ReorderMenuCatalog::for_locale(locale);
@@ -512,7 +497,6 @@ impl ReorderMenuLabels {
 }
 
 impl ShortcutManagerLabels {
-    /// 返回指定 [`Locale`] 对应的快捷键管理面板本地化文案表。
     #[must_use]
     pub fn for_locale(locale: Locale) -> Self {
         let c = catalogs::shortcut_manager::ShortcutManagerCatalog::for_locale(locale);
@@ -541,7 +525,6 @@ impl ShortcutManagerLabels {
 }
 
 impl UpdateBannerLabels {
-    /// 返回指定 [`Locale`] 对应的更新横幅本地化文案表。
     #[must_use]
     pub fn for_locale(locale: Locale) -> Self {
         let c = catalogs::update_banner::UpdateBannerCatalog::for_locale(locale);
@@ -561,7 +544,6 @@ impl UpdateBannerLabels {
 }
 
 impl SchemaInheritanceLabels {
-    /// 返回指定 [`Locale`] 对应的 Schema 继承状态后缀本地化文案表。
     #[must_use]
     pub fn for_locale(locale: Locale) -> Self {
         let c = catalogs::schema_inheritance::SchemaInheritanceCatalog::for_locale(locale);
@@ -573,7 +555,6 @@ impl SchemaInheritanceLabels {
 }
 
 impl PerfStatusLabels {
-    /// 返回指定 [`Locale`] 对应的状态栏性能监视器本地化文案表。
     #[must_use]
     pub fn for_locale(locale: Locale) -> Self {
         let c = catalogs::perf_status::PerfStatusCatalog::for_locale(locale);
@@ -596,7 +577,6 @@ impl PerfStatusLabels {
 }
 
 impl PanelStackLabels {
-    /// 返回指定 [`Locale`] 对应的面板栈右键菜单与无障碍本地化文案表（7 语种全覆盖）。
     #[must_use]
     pub fn for_locale(locale: Locale) -> Self {
         let c = catalogs::panel_stack::PanelStackCatalog::for_locale(locale);
@@ -638,7 +618,6 @@ impl PanelStackLabels {
         )
     }
 
-    /// 读取当前全局激活 [`Locale`] 对应的面板栈本地化文案表。
     #[must_use]
     pub fn current() -> Self {
         Self::for_locale(global_locale())
@@ -761,7 +740,6 @@ mod tests {
             assert!(tba.fmt_update_popover_error("err").contains("err"));
         }
 
-        // 默认英语表与 Default 严格一致
         assert_eq!(
             PathPickerLabels::for_locale(Locale::EnUs),
             PathPickerLabels::default()

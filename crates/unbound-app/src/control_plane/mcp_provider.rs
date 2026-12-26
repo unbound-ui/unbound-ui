@@ -1,9 +1,3 @@
-//! 将 `unbound-app` 既有的底层 UI 控制面能力封装为标准 `unbound_mcp::ToolProvider`。
-//!
-//! 所有 UI 控制面工具统一归入 [`McpCapabilityTier::UiControl`] 高危权限档位，
-//! 受运行时 [`unbound_mcp::McpPolicyStore`] 策略过滤：关闭时在 `tools/list` 隐藏且 `tools/call` 被拒，
-//! 开启后按原有语义与返回格式执行。
-
 use std::sync::Weak;
 
 use serde_json::{Value, json};
@@ -33,17 +27,12 @@ use super::server::{
     try_call_gateway_extension,
 };
 
-/// `unbound-app` 原生底层 UI 控制面工具提供者。
-///
-/// 统一暴露窗口状态、语义树、节点动作、截屏、手势、键鼠/剪贴板/视口注入、性能遥测与控制台日志工具，
-/// 所有工具均要求 [`McpCapabilityTier::UiControl`] 权限档位。
 #[derive(Clone)]
 pub struct UiControlToolProvider {
     state: Weak<GatewayState>,
 }
 
 impl UiControlToolProvider {
-    /// 绑定指定网关共享状态弱引用构造 `UiControlToolProvider`（避免与 `GatewayState` 形成强引用环）。
     #[must_use]
     pub(crate) fn new(state: Weak<GatewayState>) -> Self {
         Self { state }

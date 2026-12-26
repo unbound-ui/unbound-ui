@@ -1,11 +1,3 @@
-//! 通用 `CustomViewport` 容器、通用布局回调控件原语与输入仲裁集成测试（#1350）。
-//!
-//! 覆盖：
-//! 1. `UiBuilder::custom_viewport_with_overlay` 覆盖层 Z 抬升点击拦截（无头 + Lavapipe L3）；
-//! 2. `UiBuilder::custom_layout_widget` Taffy 布局回调、实时悬停状态与跨边界指针捕获；
-//! 3. 嵌套在 `ScrollArea` 内的 `CustomViewport` 通过声明式标志与 `AppContext::stop_pointer_propagation()`
-//!    可靠抑制中键自动滚动与父级滚轮冒泡（含未抑制对照组）。
-
 use std::sync::{Arc, Mutex};
 
 use unbound_abi::{Edges, RawNodeDesc};
@@ -29,10 +21,6 @@ const SCROLL_AREA_KEY: u64 = 0x1350_0001;
 const VIEWPORT_KEY: u64 = 0x1350_0002;
 const OVERLAY_BTN_KEY: u64 = 0x1350_0003;
 const CUSTOM_WIDGET_KEY: u64 = 0x1350_0004;
-
-// =============================================================================
-// 1. 覆盖层 Z 抬升点击拦截 + 布局回调控件命中与跨边界指针捕获
-// =============================================================================
 
 #[derive(Default)]
 struct OverlayAndLayoutState {
@@ -184,7 +172,6 @@ fn custom_viewport_overlay_intercepts_clicks_and_layout_widget_captures_drag() {
         ViewportId::new(101)
     );
 
-    // 点击覆盖层按钮：按钮位于 (8 + 12, 8 + 12) = (20, 20)，尺寸 120x32，中心约 (80, 36)。
     let btn_center = Vec2::new(80.0, 36.0);
     rt.pointer_move(btn_center);
     rt.pointer_down(btn_center, PointerButton::Left);
@@ -200,7 +187,6 @@ fn custom_viewport_overlay_intercepts_clicks_and_layout_widget_captures_drag() {
         "underlying custom viewport must not receive click intercepted by overlay button"
     );
 
-    // 点击视口空白区域（按钮下方，例如 (220, 150)）：应命中底层 CustomViewport。
     let vp_blank = Vec2::new(220.0, 150.0);
     rt.pointer_down(vp_blank, PointerButton::Left);
     rt.pointer_up(vp_blank, PointerButton::Left);
@@ -210,7 +196,6 @@ fn custom_viewport_overlay_intercepts_clicks_and_layout_widget_captures_drag() {
         "clicking uncovered viewport region must hit custom viewport"
     );
 
-    // 验证通用布局回调控件收到 Taffy 求解出的真实矩形（位于视口下方：y = 8 + 220 + 8 = 236）。
     let last_rect = *rt
         .state()
         .observed_rects
@@ -222,7 +207,6 @@ fn custom_viewport_overlay_intercepts_clicks_and_layout_widget_captures_drag() {
     assert!((last_rect.size.y - 48.0).abs() < 0.5);
     assert!(last_rect.origin.y >= 230.0);
 
-    // 悬停 + 按下 + 拖出边界 + 抬起，验证悬停状态与跨边界指针捕获。
     let widget_center = Vec2::new(
         last_rect.origin.x + last_rect.size.x * 0.5,
         last_rect.origin.y + last_rect.size.y * 0.5,
@@ -260,17 +244,10 @@ fn custom_viewport_overlay_intercepts_clicks_and_layout_widget_captures_drag() {
     assert_eq!(rt.state().custom_widget_ups, 1);
 }
 
-// =============================================================================
-// 2. 嵌套于 ScrollArea 内的中键自动滚动与滚轮冒泡抑制（声明式 / 编程式 / 对照组）
-// =============================================================================
-
 #[derive(Clone, Copy)]
 enum ArbitrationMode {
-    /// 声明式标志：`suppress_middle_auto_scroll = true` + `consume_wheel = true`。
     Declarative,
-    /// 编程式拦截：标志均为 `false`，但在 `PointerDown(Middle)` 与 `Wheel` 中调用 `ctx.stop_pointer_propagation()`。
     ProgrammaticStop,
-    /// 对照组：标志均为 `false` 且不拦截，验证外层 `ScrollArea` 正常滚动。
     PassThrough,
 }
 
@@ -346,7 +323,6 @@ fn custom_viewport_suppresses_middle_auto_scroll_and_parent_wheel_declaratively_
  {
     let vp_center = Vec2::new(160.0, 100.0);
 
-    // 路径 A：声明式标志
     let mut rt_decl = AppRuntime::new(
         ScrollArbitrationApp {
             mode: ArbitrationMode::Declarative,
@@ -369,7 +345,6 @@ fn custom_viewport_suppresses_middle_auto_scroll_and_parent_wheel_declaratively_
         "declarative consume_wheel must prevent parent ScrollArea from scrolling"
     );
 
-    // 路径 B：编程式 AppContext::stop_pointer_propagation()
     let mut rt_prog = AppRuntime::new(
         ScrollArbitrationApp {
             mode: ArbitrationMode::ProgrammaticStop,
@@ -393,7 +368,6 @@ fn custom_viewport_suppresses_middle_auto_scroll_and_parent_wheel_declaratively_
         "AppContext::stop_pointer_propagation() in Wheel must prevent parent ScrollArea from scrolling"
     );
 
-    // 对照组：未设置标志且未停止传播时，父级 ScrollArea 正常滚动且中键自动滚动正常启动
     let mut rt_pass = AppRuntime::new(
         ScrollArbitrationApp {
             mode: ArbitrationMode::PassThrough,
@@ -413,10 +387,6 @@ fn custom_viewport_suppresses_middle_auto_scroll_and_parent_wheel_declaratively_
         "without suppression flags or stop_pointer_propagation, middle click must start auto-scroll"
     );
 }
-
-// =============================================================================
-// 3. Lavapipe L3 OffscreenTestHarness 离屏像素合成与覆盖层验收
-// =============================================================================
 
 #[cfg(feature = "offscreen")]
 #[derive(Debug)]
@@ -472,14 +442,12 @@ fn offscreen_custom_viewport_with_overlay_composites_pixels_and_intercepts_click
         .render_frame(0.016)
         .expect("render composited frame");
 
-    // 视口空白区域中心 (220, 150) 应采样到绿色离屏渲染目标。
     let px = frame.pixel(220, 150);
     assert!(
         px[1] > 160 && px[1] > px[0] + 60 && px[1] > px[2] + 60,
         "expected green custom viewport pixel at (220, 150), got {px:?}"
     );
 
-    // 验证覆盖层按钮点击仍可可靠拦截。
     let btn_center = Vec2::new(80.0, 36.0);
     harness.runtime_mut().pointer_move(btn_center);
     harness

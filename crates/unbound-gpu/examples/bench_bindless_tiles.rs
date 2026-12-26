@@ -1,12 +1,3 @@
-//! GPU benchmark comparing Bindless tiled atlas pages vs Bindless per-tile external slots.
-//!
-//! Tile specification: 512x512 RGBA8 (`R8G8B8A8_UNORM`, 1 MiB per tile).
-//! Variants:
-//!   - A-2048: 2048x2048 atlas pages (16 tiles/page, 16 MiB/page, 1 Bindless slot/page)
-//!   - A-4096: 4096x4096 atlas pages (64 tiles/page, 64 MiB/page, 1 Bindless slot/page)
-//!   - B1:     Per-tile 512x512 VkImage + VkImageView + Bindless slot (dynamic create/destroy on LRU)
-//!   - B2:     Per-tile 512x512 VkImage + VkImageView + Bindless slot (pooled in-place overwrite on LRU)
-
 use std::collections::VecDeque;
 use std::time::Instant;
 
@@ -15,7 +6,7 @@ use unbound_gpu::pipeline::{EXTERNAL_TEXTURE_SLOTS, ExternalTextureSlots, Pipeli
 use unbound_gpu::{Buffer, Gpu, GpuConfig, GpuError, MemoryKind, TestGpuMode, TimestampScope};
 
 const TILE_DIM: u32 = 512;
-const TILE_BYTES: usize = (TILE_DIM as usize) * (TILE_DIM as usize) * 4; // 1 MiB
+const TILE_BYTES: usize = (TILE_DIM as usize) * (TILE_DIM as usize) * 4;
 const FRAMES_IN_FLIGHT: usize = 2;
 const COLD_START_TILES: usize = 64;
 const COLD_START_ITERS: usize = 5;
@@ -198,7 +189,6 @@ impl BenchHarness {
             });
         }
 
-        // Deterministic non-zero tile payload (1 MiB) so driver/DMA transfers real data.
         let mut tile_payload = vec![0u8; TILE_BYTES];
         for (i, b) in tile_payload.iter_mut().enumerate() {
             *b = ((i.wrapping_mul(31).wrapping_add(17)) & 0xFF) as u8;
@@ -285,7 +275,6 @@ fn record_and_submit_copies(
     let payload = &harness.tile_payload;
     let slot = &mut harness.slots[slot_idx];
 
-    // 1. Write tile payloads into persistent HostVisible staging buffer.
     let mut cursor: u64 = 0;
     let mut offsets: Vec<u64> = Vec::with_capacity(copies.len());
     unsafe {
@@ -302,7 +291,6 @@ fn record_and_submit_copies(
         gpu.flush(&slot.staging, 0, cursor);
     }
 
-    // 2. Reset fence + command buffer and record timestamped transfer + barriers.
     unsafe {
         gpu.device
             .reset_fences(&[slot.fence])
@@ -326,7 +314,6 @@ fn record_and_submit_copies(
         slot.timestamp
             .write_at(gpu, slot.cmd, 0, vk::PipelineStageFlags::TOP_OF_PIPE);
 
-        // Deduplicate touched images for pre/post barriers and group BufferImageCopy per image.
         let mut unique_images: Vec<(vk::Image, vk::ImageLayout)> = Vec::new();
         let mut copy_groups: Vec<(vk::Image, Vec<vk::BufferImageCopy>)> = Vec::new();
 
@@ -702,7 +689,6 @@ fn run_stream_atlas(
         pages.push(img);
     }
 
-    // Populate initial 64 resident tiles into SHADER_READ_ONLY_OPTIMAL.
     {
         let mut init_copies = Vec::with_capacity(STREAM_RESIDENT_TILES);
         for tile_idx in 0..STREAM_RESIDENT_TILES {
@@ -796,7 +782,6 @@ fn run_stream_external_dynamic(
     let mut resident: VecDeque<ManagedImage> = VecDeque::with_capacity(STREAM_RESIDENT_TILES);
     let mut deferred_destroy: [Vec<ManagedImage>; FRAMES_IN_FLIGHT] = [Vec::new(), Vec::new()];
 
-    // Create initial 64 resident tiles.
     {
         let mut init_copies = Vec::with_capacity(STREAM_RESIDENT_TILES);
         for _ in 0..STREAM_RESIDENT_TILES {
@@ -836,14 +821,12 @@ fn run_stream_external_dynamic(
         }
 
         let cpu_t0 = Instant::now();
-        // 1. Reclaim retired images from this frame slot (2 frames ago).
         for old in deferred_destroy[frame_slot].drain(..) {
             let s = old.bindless_slot;
             unsafe { old.destroy(gpu) };
             ext_slots.release(s);
         }
 
-        // 2. Evict K oldest tiles and create+bind K brand-new VkImages.
         let mut copies = Vec::with_capacity(tiles_per_frame);
         for _ in 0..tiles_per_frame {
             let victim = resident.pop_front().unwrap();
@@ -867,7 +850,6 @@ fn run_stream_external_dynamic(
         }
 
         record_and_submit_copies(gpu, harness, frame_slot, &copies)?;
-        // Newly created images transition to SHADER_READ_ONLY_OPTIMAL after this batch.
         let len = resident.len();
         for img in resident.iter_mut().skip(len - tiles_per_frame) {
             img.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
@@ -917,7 +899,6 @@ fn run_stream_external_pooled(
     let mut ext_slots = ExternalTextureSlots::new();
     let mut pool: Vec<ManagedImage> = Vec::with_capacity(STREAM_RESIDENT_TILES);
 
-    // Pre-allocate 64 independent VkImages and bind them once.
     {
         let mut init_copies = Vec::with_capacity(STREAM_RESIDENT_TILES);
         for _ in 0..STREAM_RESIDENT_TILES {
@@ -1090,7 +1071,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!();
 
     let pipelines = Pipelines::new(&gpu)?;
-    // 64 MiB + alignment headroom per frame slot so all 64-tile batches fit in one staging buffer.
     let staging_cap = (COLD_START_TILES as u64) * (TILE_BYTES as u64) + (4 << 20);
     let mut harness = BenchHarness::new(&gpu, staging_cap)?;
 

@@ -1,10 +1,3 @@
-//! 多语义 SVG 节点级拆层与异常回退契约测试（公开 API）。
-//!
-//! 覆盖：
-//! 1. 多层嵌套 `<g>` 属性继承、内联 `style` 优先级覆写、`fill="inherit"`/`fill="none"` 边界；
-//! 2. 3 语义槽（`primary` / `accent` / `secondary`）的全部等价别名与单/双引号属性；
-//! 3. 空字符串、空白、截断 XML、非法标记、仅 `<defs>` 与零尺寸 SVG 的无 panic 安全回退。
-
 use unbound_icons::{
     FluentColorIcon, FluentIcon, IconAtlas, IconCacheKey, IconRasterMode, IconVariant, StockIconId,
     Symbol, hash_bytes_fnv1a64, rasterize_svg_r8, rasterize_svg_rgba8, split_semantic_svg_layers,
@@ -16,10 +9,6 @@ fn alpha_at(mask: &[u8], phys_w: usize, x: usize, y: usize) -> u8 {
 
 #[test]
 fn nested_group_inheritance_and_inline_style_precedence_split_cleanly_into_three_slots() {
-    // 外层 <g> 指定 primary，中层 <g> 覆盖为 secondary，子图形分别测试：
-    // - 显式 fill="inherit" 继承 secondary；
-    // - 同元素 presentation fill="currentColor" 被内联 style="fill: var(--icon-accent)" 覆写为 accent；
-    // - 显式 fill="none" 搭配内联 stroke="var(--primary-color)" 仅落入 primary 描边槽。
     let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
         <g fill="currentColor">
             <rect x="1" y="2" width="5" height="20"/>
@@ -41,22 +30,18 @@ fn nested_group_inheritance_and_inline_style_precedence_split_cleanly_into_three
     let accent_mask = rasterize_svg_r8(&layers.accent, 24, 24).expect("accent mask");
     let secondary_mask = rasterize_svg_r8(secondary, 24, 24).expect("secondary mask");
 
-    // 左侧矩形 (3, 12) 仅属于 primary。
     assert!(alpha_at(&primary_mask, 24, 3, 12) > 200);
     assert_eq!(alpha_at(&accent_mask, 24, 3, 12), 0);
     assert_eq!(alpha_at(&secondary_mask, 24, 3, 12), 0);
 
-    // 中间矩形 (10, 12) 通过 fill="inherit" 继承 secondary，仅属于 secondary。
     assert_eq!(alpha_at(&primary_mask, 24, 10, 12), 0);
     assert_eq!(alpha_at(&accent_mask, 24, 10, 12), 0);
     assert!(alpha_at(&secondary_mask, 24, 10, 12) > 200);
 
-    // 右侧矩形 (17, 12) 内联 style 优先级高于 presentation fill，仅属于 accent。
     assert_eq!(alpha_at(&primary_mask, 24, 17, 12), 0);
     assert!(alpha_at(&accent_mask, 24, 17, 12) > 200);
     assert_eq!(alpha_at(&secondary_mask, 24, 17, 12), 0);
 
-    // 最右竖线 (22, 12) 仅属于 primary 描边槽。
     assert!(alpha_at(&primary_mask, 24, 22, 12) > 200);
     assert_eq!(alpha_at(&accent_mask, 24, 22, 12), 0);
     assert_eq!(alpha_at(&secondary_mask, 24, 22, 12), 0);
@@ -126,7 +111,6 @@ fn malformed_empty_and_zero_sized_svgs_fallback_without_panic() {
         );
     }
 
-    // 仅含 <defs> 的合法空 SVG：拆层不 panic、无 secondary 槽，光栅化返回全透明掩码。
     let defs_only = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><defs><linearGradient id="g"><stop offset="0" stop-color="#fff"/></linearGradient></defs></svg>"##;
     let defs_layers = split_semantic_svg_layers(defs_only);
     assert!(defs_layers.secondary.is_none());
@@ -177,7 +161,6 @@ fn fluent_settings_uses_continuous_closed_gear_contour_and_diverges_from_sun() {
     let settings_spec = FluentIcon::Settings.spec();
     let sun_spec = FluentIcon::Sun.spec();
 
-    // Regular 与 Filled 均应包含连续封闭外齿廓与封闭中心圆（两条闭合子路径，无太阳射线式断开线段）。
     assert_eq!(
         settings_spec.regular_d.matches('Z').count(),
         2,
@@ -198,7 +181,6 @@ fn fluent_settings_uses_continuous_closed_gear_contour_and_diverges_from_sun() {
         let sun_svg = FluentIcon::Sun.to_svg(variant);
         assert_ne!(settings_svg, sun_svg);
 
-        // 16px 与 24px 栅格均必须非空且有效。
         for size in [16u32, 24u32] {
             let mask = rasterize_svg_r8(&settings_svg, size, size)
                 .expect("FluentIcon::Settings must rasterize cleanly");
@@ -209,7 +191,6 @@ fn fluent_settings_uses_continuous_closed_gear_contour_and_diverges_from_sun() {
             );
         }
 
-        // 20px 基准尺寸下中心孔保持透明，齿轮环带实体非空，且与 FluentIcon::Sun 存在显著像素差异。
         let settings_20 = rasterize_svg_r8(&settings_svg, 20, 20).expect("settings 20px");
         let sun_20 = rasterize_svg_r8(&sun_svg, 20, 20).expect("sun 20px");
         assert_eq!(
@@ -228,7 +209,6 @@ fn fluent_settings_uses_continuous_closed_gear_contour_and_diverges_from_sun() {
         );
     }
 
-    // 统一路由验证：Symbol::Settings、StockIconId::Settings 与 FluentColorIcon::Settings 回退均指向新齿轮路径。
     assert_eq!(Symbol::Settings.fallback_fluent(), FluentIcon::Settings);
     assert_eq!(
         StockIconId::Settings.default_fallback_fluent(),

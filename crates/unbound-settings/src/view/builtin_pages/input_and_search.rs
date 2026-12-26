@@ -1,5 +1,3 @@
-//! 输入与搜索内置模块（滚轮倍率、拖拽防抖、单击冷却、右键菜单模式与拼音/双拼/首字母检索）。
-
 use unbound_app::mix_key;
 use unbound_app::settings::{SettingsIconSlot, SettingsPage};
 use unbound_icons::FluentIcon;
@@ -26,7 +24,6 @@ const DRAG_GUARD_MUTATING_CHAIN_DWELL_MS_PRESETS: [u64; 6] = [40, 50, 80, 140, 1
 const DRAG_GUARD_DESTRUCTIVE_HOLD_MS_PRESETS: [u64; 5] = [250, 350, 500, 700, 900];
 const DRAG_GUARD_ORIGIN_CANCEL_RADIUS_DP_PRESETS: [f64; 5] = [8.0, 10.0, 14.0, 18.0, 24.0];
 
-/// 防误拖拽高级参数折叠区稳定标识。
 pub const DRAG_GUARD_ADVANCED_SECTION_ID: &str = "input_and_search.drag_guard.advanced";
 
 const CONTEXT_MENU_MODE_VARIANTS: [ContextMenuMode; 2] =
@@ -93,9 +90,6 @@ fn shuangpin_scheme_label(scheme: ShuangpinScheme, strings: &SettingsStrings) ->
     }
 }
 
-/// 渲染可复用的防误拖拽设置卡片组（主开关 + 预设档位 + 可折叠高级参数与恢复默认）。
-///
-/// 供内置「输入与搜索」页与宿主自定义设置分区共源调用，避免同一页面并列重复的拖拽阈值控件。
 pub fn render_drag_guard_settings_group(
     page: &mut SettingsPage<'_, '_>,
     root_key: u64,
@@ -110,7 +104,6 @@ pub fn render_drag_guard_settings_group(
     let advanced_expanded = view_state.is_section_expanded(DRAG_GUARD_ADVANCED_SECTION_ID);
 
     page.card_group(mix_key(group_key, 0x10), |group| {
-        // 1. 防误拖拽总开关（关闭时保留预设与高级微调值，且保留 DropCommitGrant / 自落 / Esc 取消底线）
         let base_enabled = cfg.clone();
         group.card_highlighted(
             mix_key(group_key, 0x101),
@@ -135,7 +128,6 @@ pub fn render_drag_guard_settings_group(
             },
         );
 
-        // 2. 防误拖拽预设档位（Relaxed / Standard / Strict）
         let base_preset = cfg.clone();
         group.card_highlighted(
             mix_key(group_key, 0x102),
@@ -170,7 +162,6 @@ pub fn render_drag_guard_settings_group(
         );
     });
 
-    // 3. 可折叠高级参数与恢复默认
     page.custom_block(mix_key(group_key, 0x20), |col| {
         col.unscoped(|ui| {
             ui.settings_expander_with_icon_slot(
@@ -180,7 +171,6 @@ pub fn render_drag_guard_settings_group(
                 strings.drag_guard_advanced_desc,
                 advanced_expanded,
                 |card| {
-                    // 3.1 drag_start_dp
                     let base_start = cfg.clone();
                     card.row_highlighted(
                         mix_key(group_key, 0x301),
@@ -222,7 +212,6 @@ pub fn render_drag_guard_settings_group(
                         },
                     );
 
-                    // 3.2 min_intent_ms
                     let base_intent = cfg.clone();
                     card.row_highlighted(
                         mix_key(group_key, 0x302),
@@ -262,7 +251,6 @@ pub fn render_drag_guard_settings_group(
                         },
                     );
 
-                    // 3.3 mutating_dwell_ms
                     let base_mut_dwell = cfg.clone();
                     card.row_highlighted(
                         mix_key(group_key, 0x303),
@@ -302,7 +290,6 @@ pub fn render_drag_guard_settings_group(
                         },
                     );
 
-                    // 3.4 mutating_chain_dwell_ms
                     let base_mut_chain = cfg.clone();
                     card.row_highlighted(
                         mix_key(group_key, 0x304),
@@ -344,7 +331,6 @@ pub fn render_drag_guard_settings_group(
                         },
                     );
 
-                    // 3.5 destructive_hold_ms
                     let base_dest = cfg.clone();
                     card.row_highlighted(
                         mix_key(group_key, 0x305),
@@ -384,7 +370,6 @@ pub fn render_drag_guard_settings_group(
                         },
                     );
 
-                    // 3.6 origin_cancel_radius_dp
                     let base_origin = cfg.clone();
                     card.row_highlighted(
                         mix_key(group_key, 0x306),
@@ -429,7 +414,6 @@ pub fn render_drag_guard_settings_group(
                         },
                     );
 
-                    // 3.7 恢复默认（当前已是默认配置时禁用按钮并提示原因，避免空操作）
                     let is_default = *dg == DragGuardSettings::default();
                     let base_reset = cfg.clone();
                     card.row_highlighted(
@@ -487,7 +471,6 @@ pub(super) fn render_input_and_search_module(
     render_drag_guard_settings_group(page, mod_key, store, view_state, strings);
 
     page.card_group(mix_key(mod_key, 0x10), |group| {
-        // 1. 滚轮倍率
         let base_wheel = cfg.clone();
         group.card_highlighted(
             mix_key(mod_key, 0x101),
@@ -522,7 +505,6 @@ pub(super) fn render_input_and_search_module(
             },
         );
 
-        // 2. 单击误触冷却
         let base_click = cfg.clone();
         group.card_highlighted(
             mix_key(mod_key, 0x103),
@@ -567,7 +549,6 @@ pub(super) fn render_input_and_search_module(
             },
         );
 
-        // 4. 默认右键菜单模式
         let base_menu = cfg.clone();
         group.card_highlighted(
             mix_key(mod_key, 0x104),
@@ -600,7 +581,6 @@ pub(super) fn render_input_and_search_module(
             },
         );
 
-        // 5. 输入下拉快捷键提示页脚
         let base_footer = cfg.clone();
         group.card_highlighted(
             mix_key(mod_key, 0x105),
@@ -624,7 +604,6 @@ pub(super) fn render_input_and_search_module(
         );
     });
 
-    // 6. 拼音 / 6 套双拼 / 首字母检索配置（直接赋能 SettingsSearchIndex）
     page.card_group(mix_key(mod_key, 0x20), |group| {
         let base_qp = cfg.clone();
         group.card_highlighted(

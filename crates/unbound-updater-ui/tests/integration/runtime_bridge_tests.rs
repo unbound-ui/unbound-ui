@@ -1,12 +1,3 @@
-//! `AppUpdaterRuntime` 与 `UpdateSettingsBridge` 离线端到端集成测试。
-//!
-//! 通过 [`UpdaterBackend`] 高层策略接缝隔离真实网络与进程启动，确定性验证：
-//! - 启动 `auto_check` 幂等触发与唤醒回调；
-//! - 完整增量检查 -> 下载暂存 -> 重启交接 / `on_exit` 延迟交接闭环；
-//! - 下载暂停、断点保留与恢复续传；
-//! - 三类安装权限边界（`WritableUserOrPortable` / `RequiresElevationUac` / `ManagedReadOnly`）；
-//! - 全部 `SettingsEvent::Network*` 与 `SettingsEvent::Update*` 事件分发及代理热重载。
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -260,7 +251,6 @@ impl UpdaterBackend for FakeBackend {
     }
 }
 
-/// 构造一套真实的 v1 -> v2 增量发布资产并装入内存 URL 映射表。
 fn build_v1_to_v2_fixture(
     root: &Path,
 ) -> (PathBuf, PathBuf, PathBuf, String, BTreeMap<String, Vec<u8>>) {
@@ -344,7 +334,6 @@ fn startup_auto_check_fires_once_projects_available_and_banner_badge() {
     let bridge = UpdateSettingsBridge::new(Arc::clone(&runtime));
 
     assert!(bridge.maybe_trigger_startup_auto_check());
-    // 第二次调用应保持幂等不重复触发
     assert!(!bridge.maybe_trigger_startup_auto_check());
     assert!(runtime.wait_for_idle(Duration::from_secs(5)));
     assert!(wakes.load(Ordering::Relaxed) >= 1);
@@ -423,10 +412,8 @@ fn full_download_stage_commit_restart_and_exit_handoff_lifecycle() {
             requires_elevation: false
         }
     );
-    // 暂存完成时绝不提前拉起外部更新器
     assert!(backend.launched_plans().is_empty());
 
-    // 关闭 apply_on_exit 时退出钩子不拉起更新器
     assert_eq!(
         bridge.handle_event(
             &SettingsEvent::UpdateSettingsChanged {
@@ -443,7 +430,6 @@ fn full_download_stage_commit_restart_and_exit_handoff_lifecycle() {
     assert!(bridge.on_exit().unwrap().is_none());
     assert!(backend.launched_plans().is_empty());
 
-    // 显式点击“立即重启”应拉起外部更新器并请求宿主退出
     let outcome = bridge.handle_event(
         &SettingsEvent::UpdateRestartNowRequested,
         &mut store,
@@ -519,7 +505,6 @@ fn pause_and_resume_preserves_partial_download_and_completes() {
         UpdateStatusBadgeSnapshot::Progress { paused: true, .. }
     ));
 
-    // 恢复下载应完成并进入 ReadyToRestart
     bridge.handle_event(
         &SettingsEvent::UpdateResumeRequested,
         &mut store,
@@ -539,7 +524,6 @@ fn install_capability_three_boundaries_uac_and_managed_readonly() {
     let (app_dir, updates_dir, relaunch_exe, manifest_url, urls) =
         build_v1_to_v2_fixture(tmp.path());
 
-    // 1. RequiresElevationUac：允许增量暂存，且 ReadyToRestart 标记 requires_elevation = true
     let mut uac_cfg =
         AppUpdaterConfig::new("unbound-ui/unbound-ui", "demo-app", "1.0.0", "demo-updater")
             .with_paths(app_dir.clone(), updates_dir.clone(), relaunch_exe.clone())
@@ -581,7 +565,6 @@ fn install_capability_three_boundaries_uac_and_managed_readonly() {
         }
     );
 
-    // 2. ManagedReadOnly：允许检查更新并展示手动下载链接，严格阻断原地下载与交接
     let mut ro_cfg =
         AppUpdaterConfig::new("unbound-ui/unbound-ui", "demo-app", "1.0.0", "demo-updater")
             .with_paths(app_dir, tmp.path().join("updates-ro"), relaunch_exe)
@@ -652,14 +635,12 @@ fn network_settings_events_save_hot_reload_discard_probe_connectivity_and_restor
     let mut view_state = SettingsViewState::default();
     bridge.sync(&mut view_state);
 
-    // 切至应用独立覆盖档案，避免污染系统默认共享路径
     bridge.handle_event(
         &SettingsEvent::NetworkProfileModeChanged(SettingsNetworkProfileMode::Independent),
         &mut store,
         &mut view_state,
     );
 
-    // 修改草稿 -> 保存 -> 热重载生效
     let mut draft = view_state.network_draft.clone();
     draft.proxy.mode = SettingsProxyMode::Manual;
     draft.proxy.host = String::from("127.0.0.1");
@@ -690,7 +671,6 @@ fn network_settings_events_save_hot_reload_discard_probe_connectivity_and_restor
     assert_eq!(active.proxy.manual.port, 8088);
     assert!(active.mirror_rules.iter().any(|r| r.id == "custom-mirror"));
 
-    // 探测系统代理 + 连通性自检 + 单条/全部镜像测速
     bridge.handle_event(
         &SettingsEvent::NetworkDetectSystemProxyRequested,
         &mut store,
@@ -737,7 +717,6 @@ fn network_settings_events_save_hot_reload_discard_probe_connectivity_and_restor
         MirrorProbeStatus::Reachable { latency_ms: 35 }
     );
 
-    // 导出脱敏 TOML
     let export = bridge.handle_event(
         &SettingsEvent::NetworkExportProfileRequested,
         &mut store,
@@ -748,7 +727,6 @@ fn network_settings_events_save_hot_reload_discard_probe_connectivity_and_restor
         BridgeEventOutcome::HostAction(BridgeHostAction::ExportNetworkProfileFile { .. })
     ));
 
-    // 恢复内置公开 HTTPS GitHub 镜像预设
     bridge.handle_event(
         &SettingsEvent::NetworkRestoreBuiltinMirrorsRequested,
         &mut store,
@@ -756,7 +734,6 @@ fn network_settings_events_save_hot_reload_discard_probe_connectivity_and_restor
     );
     assert!(view_state.network_draft.mirror_rules.len() >= 2);
 
-    // 放弃草稿应回退至已持久化状态
     let mut dirty = view_state.network_draft.clone();
     dirty.proxy.port = 9999;
     bridge.handle_event(
@@ -859,7 +836,6 @@ fn startup_auto_check_failure_suppresses_global_banner_and_badge_while_preservin
     config.target_platform = Some(String::from("linux-x64"));
     config.app_network_profile_path = Some(tmp.path().join("app-net.toml"));
 
-    // 模拟真实上游网络故障（HTTP 503）：检查更新应进入 Failed（区别于 404 资产未就绪的静默 UpToDate）
     let backend = Arc::new(FakeBackend::with_network_error(
         "upstream 503 service unavailable",
     ));
@@ -868,7 +844,6 @@ fn startup_auto_check_failure_suppresses_global_banner_and_badge_while_preservin
     let mut store = SettingsStore::new();
     let mut view_state = SettingsViewState::default();
 
-    // 1. 启动后台自动检查失败：保留设置页 Failed 诊断详情，但静默抑制全局横幅与错误徽标
     assert!(bridge.maybe_trigger_startup_auto_check());
     assert!(runtime.wait_for_idle(Duration::from_secs(5)));
     bridge.sync(&mut view_state);
@@ -885,7 +860,6 @@ fn startup_auto_check_failure_suppresses_global_banner_and_badge_while_preservin
     assert_eq!(bridge.banner_snapshot(), UpdateBannerSnapshot::Hidden);
     assert_eq!(bridge.badge_snapshot(), UpdateStatusBadgeSnapshot::None);
 
-    // 2. 用户主动点击「检查更新」失败：恢复展示顶部全局横幅并点亮 Error 徽标
     assert_eq!(
         bridge.handle_event(
             &SettingsEvent::UpdateCheckRequested,
@@ -906,7 +880,6 @@ fn startup_auto_check_failure_suppresses_global_banner_and_badge_while_preservin
     ));
     assert_eq!(bridge.badge_snapshot(), UpdateStatusBadgeSnapshot::Error);
 
-    // 3. 用户主动下载更新失败：照常展示失败横幅与 Error 徽标
     assert_eq!(
         bridge.handle_event(
             &SettingsEvent::UpdateDownloadRequested,
@@ -923,7 +896,6 @@ fn startup_auto_check_failure_suppresses_global_banner_and_badge_while_preservin
     ));
     assert_eq!(bridge.badge_snapshot(), UpdateStatusBadgeSnapshot::Error);
 
-    // 4. 用户主动暂存本地安装包失败：照常展示失败横幅与 Error 徽标
     assert_eq!(
         bridge.handle_event(
             &SettingsEvent::UpdateInstallLocalPackageRequested {
@@ -941,7 +913,6 @@ fn startup_auto_check_failure_suppresses_global_banner_and_badge_while_preservin
     ));
     assert_eq!(bridge.badge_snapshot(), UpdateStatusBadgeSnapshot::Error);
 
-    // 5. 用户主动重启应用更新（尚无暂存事务）失败：照常展示失败横幅与 Error 徽标
     assert_eq!(
         bridge.handle_event(
             &SettingsEvent::UpdateRestartNowRequested,
@@ -1095,7 +1066,6 @@ fn mirror_probe_routes_manifest_url_only_when_valid_and_matching_rule() {
         &mut view_state,
     );
 
-    // 1. 批量测速：命中规则传真实 manifest_url，未命中规则传 None
     bridge.handle_event(
         &SettingsEvent::NetworkProbeMirrorsRequested,
         &mut store,
@@ -1117,7 +1087,6 @@ fn mirror_probe_routes_manifest_url_only_when_valid_and_matching_rule() {
         );
     }
 
-    // 2. 单条测速：同样严格遵循 manifest_url 匹配路由
     recorded.lock().unwrap().clear();
     bridge.handle_event(
         &SettingsEvent::NetworkProbeSingleMirrorRequested(String::from("gh-match")),
@@ -1142,7 +1111,6 @@ fn mirror_probe_routes_manifest_url_only_when_valid_and_matching_rule() {
         );
     }
 
-    // 3. 无效 manifest_url 时回退 None
     let mut bad_cfg =
         AppUpdaterConfig::new("unbound-ui/unbound-ui", "demo-app", "1.0.0", "demo-updater")
             .with_paths(app_dir.clone(), updates_dir, app_dir.join("demo-app"))
@@ -1262,14 +1230,12 @@ fn bridge_mirror_presets_path_template_edit_validation_preview_and_undo_delete()
     let mut view_state = SettingsViewState::default();
     bridge.sync(&mut view_state);
 
-    // 切到应用覆盖档案避免影响默认共享路径
     bridge.handle_event(
         &SettingsEvent::NetworkProfileModeChanged(SettingsNetworkProfileMode::Independent),
         &mut store,
         &mut view_state,
     );
 
-    // 1. 预设库非空且包含常见多源预设
     let presets = bridge.mirror_source_presets();
     assert!(
         presets
@@ -1283,7 +1249,6 @@ fn bridge_mirror_presets_path_template_edit_validation_preview_and_undo_delete()
     );
     assert!(presets.iter().any(|p| p.preset_id == "preset-pypi-tuna"));
 
-    // 2. 一键添加 Crates.io PathTemplate 预设并实时预览
     let added = bridge
         .add_mirror_rule_from_preset("preset-crates-rsproxy", &mut view_state)
         .expect("add crates preset");
@@ -1314,7 +1279,6 @@ fn bridge_mirror_presets_path_template_edit_validation_preview_and_undo_delete()
         "https://rsproxy.cn/api/v1/crates/serde/1.0.210/download?sig=1"
     );
 
-    // 3. 编辑规则为非法模板时，草稿校验与保存均应明确拦截
     bridge
         .edit_mirror_rule(
             &added.id,
@@ -1346,7 +1310,6 @@ fn bridge_mirror_presets_path_template_edit_validation_preview_and_undo_delete()
     assert_eq!(draft_errors.len(), 1);
     assert_eq!(draft_errors[0].0, added.id);
 
-    // 保存应被拦截且保留 is_dirty = true 与错误提示
     bridge.handle_event(
         &SettingsEvent::NetworkSaveRequested,
         &mut store,
@@ -1362,7 +1325,6 @@ fn bridge_mirror_presets_path_template_edit_validation_preview_and_undo_delete()
             .contains("Failed to save network profile")
     );
 
-    // 4. 修复为合法模板后保存，PathTemplate 模式应无损持久化
     bridge
         .edit_mirror_rule(
             &added.id,
@@ -1407,7 +1369,6 @@ fn bridge_mirror_presets_path_template_edit_validation_preview_and_undo_delete()
     assert_eq!(saved_rule.mode, MirrorRuleMode::PathTemplate);
     assert_eq!(saved_rule.name, "Edited Crates Template");
 
-    // 5. 防误删与撤销恢复：删除后恢复原索引且保留 PathTemplate 模式
     let original_idx = view_state
         .network_draft
         .mirror_rules
@@ -1447,7 +1408,6 @@ fn bridge_mirror_presets_path_template_edit_validation_preview_and_undo_delete()
     );
     assert!(bridge.last_deleted_mirror_rule().is_none());
 
-    // 6. 直接修改 UI 草稿中的 MirrorRewriteMode（如设置页下拉框切换）并保存，应无损持久化
     view_state.network_draft.mirror_rules[original_idx].mode =
         unbound_settings::MirrorRewriteMode::HostReplace;
     view_state.network_draft.mirror_rules[original_idx].target = String::from("https://rsproxy.cn");
@@ -1516,9 +1476,6 @@ fn channel_switch_discovers_preview_release_and_skips_unready_platform_assets_si
     })
     .unwrap();
 
-    // 构造 GitHub Releases API 响应：
-    // - v2.1.0（stable）仅上传了 windows-x64 资产，linux-x64 尚未就绪
-    // - v2.0.0-rc.1（prerelease）已上传 linux-x64 清单资产
     let releases_json = format!(
         r#"[
             {{
@@ -1572,7 +1529,6 @@ fn channel_switch_discovers_preview_release_and_skips_unready_platform_assets_si
     let runtime = Arc::new(AppUpdaterRuntime::with_backend(config, backend).unwrap());
     let bridge = UpdateSettingsBridge::new(Arc::clone(&runtime));
 
-    // 1. Stable 通道：v2.1.0 的 linux-x64 资产尚未就绪，应静默返回 UpToDate 而非 Failed
     assert!(runtime.check_for_updates());
     assert!(runtime.wait_for_idle(Duration::from_secs(5)));
     let mut view_state = SettingsViewState::default();
@@ -1583,7 +1539,6 @@ fn channel_switch_discovers_preview_release_and_skips_unready_platform_assets_si
         "unready platform asset on Stable must silently report UpToDate"
     );
 
-    // 2. 切换至 Preview 通道：应发现资产齐备的 v2.0.0-rc.1
     runtime.update_preferences(UpdateChannel::Preview, true, false, true);
     assert!(runtime.check_for_updates());
     assert!(runtime.wait_for_idle(Duration::from_secs(5)));
@@ -1614,7 +1569,6 @@ fn manifest_404_silently_reports_up_to_date_without_network_error() {
     ));
     config.app_network_profile_path = Some(tmp.path().join("app-net.toml"));
 
-    // 空 URL 映射表会返回 HTTP 404
     let backend = Arc::new(FakeBackend::new(BTreeMap::new()));
     let runtime = Arc::new(AppUpdaterRuntime::with_backend(config, backend).unwrap());
     let bridge = UpdateSettingsBridge::new(Arc::clone(&runtime));
@@ -1781,7 +1735,6 @@ fn network_download_concurrency_profile_bridge_roundtrip_and_normalize() {
 
     let base_profile = SharedNetworkProfile::default();
 
-    // 1. Default: Adaptive, 1 manual thread, adaptive max 0 (auto).
     let default_view =
         profile_to_network_settings(&base_profile, ProfileInheritMode::InheritShared);
     assert_eq!(
@@ -1793,7 +1746,6 @@ fn network_download_concurrency_profile_bridge_roundtrip_and_normalize() {
     let back_default = network_settings_to_profile(&default_view, &base_profile);
     assert_eq!(back_default.download, NetworkDownloadConfig::default());
 
-    // 2. Manual 8 threads roundtrip.
     let mut manual_profile = base_profile.clone();
     manual_profile.download = NetworkDownloadConfig {
         mode: ProfileMode::Manual,
@@ -1808,7 +1760,6 @@ fn network_download_concurrency_profile_bridge_roundtrip_and_normalize() {
     let back_manual = network_settings_to_profile(&manual_view, &base_profile);
     assert_eq!(back_manual.download, manual_profile.download);
 
-    // 3. Adaptive auto (0) roundtrip.
     let mut adaptive_auto_profile = base_profile.clone();
     adaptive_auto_profile.download = NetworkDownloadConfig {
         mode: ProfileMode::Adaptive,
@@ -1825,7 +1776,6 @@ fn network_download_concurrency_profile_bridge_roundtrip_and_normalize() {
     let back_adaptive_auto = network_settings_to_profile(&adaptive_auto_view, &base_profile);
     assert_eq!(back_adaptive_auto.download, adaptive_auto_profile.download);
 
-    // 4. Adaptive explicit cap 16 roundtrip.
     let mut adaptive_16_profile = base_profile.clone();
     adaptive_16_profile.download = NetworkDownloadConfig {
         mode: ProfileMode::Adaptive,
@@ -1843,7 +1793,6 @@ fn network_download_concurrency_profile_bridge_roundtrip_and_normalize() {
     let back_adaptive_16 = network_settings_to_profile(&adaptive_16_view, &base_profile);
     assert_eq!(back_adaptive_16.download, adaptive_16_profile.download);
 
-    // 5. Boundary normalization (out-of-range values clamped safely).
     let out_of_range_view = NetworkSettingsState {
         download_concurrency_mode: SettingsMode::Manual,
         download_manual_threads: 0,
@@ -2242,7 +2191,6 @@ fn resume_download_hits_manifest_cache_and_channel_switch_invalidates_it() {
     let bridge = UpdateSettingsBridge::new(Arc::clone(&runtime));
     let mut view_state = SettingsViewState::default();
 
-    // 1. 首次检查拉取并验签清单，写入内存缓存。
     assert!(runtime.check_for_updates());
     assert!(runtime.wait_for_idle(Duration::from_secs(5)));
     bridge.sync(&mut view_state);
@@ -2252,7 +2200,6 @@ fn resume_download_hits_manifest_cache_and_channel_switch_invalidates_it() {
     ));
     assert_eq!(manifest_fetches.load(Ordering::SeqCst), 1);
 
-    // 2. 启动下载后暂停：命中缓存不应重复拉取清单。
     assert!(runtime.download_update());
     let mut waited = 0;
     while !entered.load(Ordering::Acquire) && waited < 400 {
@@ -2273,7 +2220,6 @@ fn resume_download_hits_manifest_cache_and_channel_switch_invalidates_it() {
     ));
     assert_eq!(manifest_fetches.load(Ordering::SeqCst), 1);
 
-    // 3. 调用 resume_download() 续传：命中已验签清单缓存直接完成暂存，不重复拉取清单。
     assert!(runtime.resume_download());
     assert!(runtime.wait_for_idle(Duration::from_secs(5)));
     bridge.sync(&mut view_state);
@@ -2287,7 +2233,6 @@ fn resume_download_hits_manifest_cache_and_channel_switch_invalidates_it() {
         "resume_download must reuse verified manifest cache without re-fetching"
     );
 
-    // 4. 切换渠道应显式清空缓存；再切回原渠道检查时必须重新拉取清单（防 A -> B -> A 误命中）。
     runtime.update_preferences(UpdateChannel::Preview, true, false, true);
     assert!(runtime.check_for_updates());
     assert!(runtime.wait_for_idle(Duration::from_secs(5)));

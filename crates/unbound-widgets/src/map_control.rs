@@ -1,7 +1,3 @@
-//! 地图瓦片视口控件（`MapControl`）。
-//!
-//! 对齐 WinUI 3 `MapControl`（归类为 `HostOrHardwareDependent`）：
-//! 提供地图瓦片网格视口、路网矢量示意、中心定位标记点与地名标签，并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,32 +10,21 @@ use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 内部视口与标记圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const INNER_RADIUS: f32 = 4.0;
-/// 容器内边距（逻辑像素）。
 const PANEL_PADDING: f32 = 6.0;
-/// 地点标签字号（逻辑像素）。
 const LABEL_FONT_SIZE: f32 = 12.0;
 
-/// 地图瓦片视口描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct MapControlDesc {
-    /// 地图容器外框矩形。
     pub rect: Rect,
-    /// 当前中心标记点名称。
     pub location_label: String,
-    /// 标记点归一化水平位置（`0.0..=1.0`）。
     pub pin_x: f32,
-    /// 标记点归一化垂直位置（`0.0..=1.0`）。
     pub pin_y: f32,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl MapControlDesc {
-    /// 创建地图瓦片视口描述符。
     #[must_use]
     pub fn new(rect: Rect, location_label: impl Into<String>) -> Self {
         Self {
@@ -51,7 +36,6 @@ impl MapControlDesc {
         }
     }
 
-    /// 设置标记点归一化坐标（自动钳制到 `0.0..=1.0`）。
     #[must_use]
     pub fn with_pin(mut self, pin_x: f32, pin_y: f32) -> Self {
         self.pin_x = pin_x.clamp(0.0, 1.0);
@@ -59,32 +43,27 @@ impl MapControlDesc {
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（`"Map Viewport"`，中心标记点）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "Map Viewport").with_pin(0.5, 0.5)
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射地图瓦片视口图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_map_control(node: u64, desc: &MapControlDesc, state: ControlState) -> WidgetOutput {
     emit_map_control_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射地图瓦片视口图元，并通过外部字形塑形回调绘制地点标签。
 #[must_use]
 pub fn emit_map_control_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -163,7 +142,6 @@ pub fn emit_map_control_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
 
     primitives.push(surface(vp_rect, INNER_RADIUS, map_bg, layer_z));
 
-    // 瓦片分隔线与斜向主干道矢量示意。
     let mid_x = vp_rect.origin.x + vp_rect.width() * 0.5;
     let mid_y = vp_rect.origin.y + vp_rect.height() * 0.5;
     curve_stroke(
@@ -194,7 +172,6 @@ pub fn emit_map_control_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         &mut payloads,
     );
 
-    // 地图定位标记点。
     let px = vp_rect.origin.x + vp_rect.width() * desc.pin_x.clamp(0.0, 1.0);
     let py = vp_rect.origin.y + vp_rect.height() * desc.pin_y.clamp(0.0, 1.0);
     let pin_rect = Rect::new(px - 6.0, py - 6.0, 12.0, 12.0);

@@ -1,12 +1,3 @@
-//! 窗口外观意图账本与系统写入去重接缝。
-//!
-//! 职责恰好三件：
-//! 1. 把外观意图、平台能力与当前主题收敛成一份后景计划（复用既有的 [`BackdropPlan::derive`]）；
-//! 2. 把后景计划翻译成系统写入请求与状态标记；
-//! 3. 按「已下发值」逐帧去重，仅输出需要执行的写入增量（[`AppearanceDiff`]）。
-//!
-//! 组件本身纯值进、Diff 出，不执行任何系统调用或 GPU 操作，在无窗口、无 GPU 环境下可完全自动化断言。
-
 use unbound_backdrop::{
     BackdropInputs, BackdropPlan, BackdropSelection, BackdropSource, DEFAULT_BACKDROP_STRENGTH,
     DwmMaterial, MaterialKind, sanitize_backdrop_strength,
@@ -17,35 +8,21 @@ use unbound_platform::{
 };
 use unbound_theme::ThemeKind;
 
-/// 平台后景通道请求。
-///
-/// 具备互斥语义：
-/// - `Dwm(material)`：走 `DWMWA_SYSTEMBACKDROP_TYPE` 通道，执行方先清除 accent policy 再设置 DWM；
-/// - `AccentTint(argb)`：走 `SetWindowCompositionAttribute` 的 accent policy 通道，执行方不碰 DWM；
-/// - `Off`：关闭后景，执行方清除 accent policy 并将 DWM 材质设为 None。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum BackdropChannel {
-    /// 走 `DWMWA_SYSTEMBACKDROP_TYPE` 系统材质通道。
     Dwm(WindowBackdropMaterial),
-    /// 走 `SetWindowCompositionAttribute` 的 accent policy 通道（ABGR 格式）。
     AccentTint(u32),
-    /// 关闭后景通道（恢复不透明）。
     Off,
 }
 
-/// 窗口外观意图账本所需的平台能力输入（纯值，无系统查询）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct AppearanceCaps {
-    /// Windows 系统内部版本构建号（如 22621）。
     pub windows_build: Option<u32>,
-    /// 当前 Vulkan 表面是否支持/启用了预乘 Alpha 合成。
     pub premultiplied_alpha_supported: bool,
-    /// `SetWindowCompositionAttribute`（accent policy）导出函数是否可用。
     pub accent_policy_export: bool,
 }
 
 impl AppearanceCaps {
-    /// 构造新的外观能力集。
     #[must_use]
     pub const fn new(
         windows_build: Option<u32>,
@@ -59,7 +36,6 @@ impl AppearanceCaps {
         }
     }
 
-    /// 自动探测宿主系统的外观能力集（Windows 构建号与 Accent Policy 导出可用性）。
     #[must_use]
     pub fn detect(premultiplied_alpha_supported: bool) -> Self {
         Self {
@@ -70,37 +46,26 @@ impl AppearanceCaps {
     }
 }
 
-/// 一次外观同步需要执行的系统写入；`None` 表示与已下发值一致，不必再写。
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppearanceDiff {
-    /// 系统后景通道变更；`None` 表示通道与参数无变化。
     pub channel: Option<BackdropChannel>,
-    /// 沉浸式深色模式标记；`None` 表示深色状态无变化。
     pub dark_mode: Option<bool>,
-    /// 清屏 Alpha；`None` 表示清屏透明度无变化。
     pub clear_alpha: Option<f32>,
 }
 
 impl AppearanceDiff {
-    /// 是否存在任何需要执行的变更。
     #[must_use]
     pub fn has_changes(&self) -> bool {
         self.channel.is_some() || self.dark_mode.is_some() || self.clear_alpha.is_some()
     }
 }
 
-/// 外观意图种类。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum AppearanceIntent {
-    /// 标准 DWM 材质意图（`None` 或 `Some(WindowBackdropMaterial::None)` 表示关闭）。
     Material(Option<WindowBackdropMaterial>),
-    /// 亚克力自定义色调（走 accent policy 通道，ABGR 格式）。
     AccentTint(u32),
-    /// 完整后景选择（支持指定来源：Auto / Native / SelfDrawn / Off 与可选自定义色调）。
     Selection {
-        /// 后景选择项（材质种类与来源路径）。
         selection: BackdropSelection,
-        /// 可选的自定义色调（ABGR 格式）。
         accent_tint: Option<u32>,
     },
 }
@@ -123,7 +88,6 @@ impl From<(BackdropSelection, u32)> for AppearanceIntent {
     }
 }
 
-/// 将 DWM 内部材质枚举映射为平台层公开的 [`WindowBackdropMaterial`]。
 #[must_use]
 pub const fn dwm_material_to_platform(dwm: DwmMaterial) -> WindowBackdropMaterial {
     match dwm {
@@ -136,7 +100,6 @@ pub const fn dwm_material_to_platform(dwm: DwmMaterial) -> WindowBackdropMateria
     }
 }
 
-/// 把后景计划翻译为平台后景通道请求。
 #[must_use]
 pub fn backdrop_channel_request(plan: &BackdropPlan) -> BackdropChannel {
     if let Some(argb) = plan.accent_tint {
@@ -153,9 +116,6 @@ pub fn backdrop_channel_request(plan: &BackdropPlan) -> BackdropChannel {
     }
 }
 
-/// 窗口外观意图账本。
-///
-/// 维护当前窗口的外观意图与已下发状态，通过 [`Self::set`] 纯值输入推导并产生增量 Diff。
 #[derive(Clone, Debug)]
 pub struct WindowAppearance {
     applied_channel: BackdropChannel,
@@ -182,40 +142,33 @@ impl Default for WindowAppearance {
 }
 
 impl WindowAppearance {
-    /// 创建初始外观意图账本。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 设置宿主显式指定的清屏 Alpha（供兼容与自绘路径使用；当意图开启且生效时被计划派生值覆盖）。
     pub fn set_host_clear_alpha(&mut self, alpha: f32) {
         self.host_clear_alpha = Some(alpha.clamp(0.0, 1.0));
     }
 
-    /// 设置后景效果强度（`0.0..=1.0`，默认 `1.0`；非有限值自动回退 `1.0` 并钳制）。
     pub fn set_backdrop_strength(&mut self, strength: f32) {
         self.backdrop_strength = sanitize_backdrop_strength(strength);
     }
 
-    /// 当前后景效果强度。
     #[must_use]
     pub const fn backdrop_strength(&self) -> f32 {
         self.backdrop_strength
     }
 
-    /// 设置顶层窗口激活态（默认 `true`；与客户区键盘焦点解耦）。
     pub fn set_window_active(&mut self, active: bool) {
         self.window_active = active;
     }
 
-    /// 当前顶层窗口激活态。
     #[must_use]
     pub const fn window_active(&self) -> bool {
         self.window_active
     }
 
-    /// 最近一次推导计划的自绘后景绘制不透明度（非自绘路径或尚无计划时为 `0.0`）。
     #[must_use]
     pub fn self_drawn_opacity(&self) -> f32 {
         self.plan
@@ -223,19 +176,16 @@ impl WindowAppearance {
             .map_or(0.0, |plan| plan.self_drawn_opacity)
     }
 
-    /// 最近一次推导的后景计划引用（供自绘路径判断是否需要纹理）。
     #[must_use]
     pub fn plan(&self) -> Option<&BackdropPlan> {
         self.plan.as_ref()
     }
 
-    /// 当前实际生效的清屏 Alpha。
     #[must_use]
     pub const fn applied_clear_alpha(&self) -> f32 {
         self.applied_clear_alpha
     }
 
-    /// 核心同步入口：输入意图、能力与主题，计算并返回本次需要执行的系统写入增量。
     pub fn set(
         &mut self,
         intent: Option<WindowBackdropMaterial>,
@@ -245,7 +195,6 @@ impl WindowAppearance {
         self.set_intent(AppearanceIntent::Material(intent), caps, theme)
     }
 
-    /// 亚克力自定义色调快捷入口。
     pub fn set_accent_tint(
         &mut self,
         argb: u32,
@@ -255,7 +204,6 @@ impl WindowAppearance {
         self.set_intent(AppearanceIntent::AccentTint(argb), caps, theme)
     }
 
-    /// 完整后景选择快捷入口。
     pub fn set_selection(
         &mut self,
         selection: BackdropSelection,
@@ -273,7 +221,6 @@ impl WindowAppearance {
         )
     }
 
-    /// 直接从已推导的后景计划同步外观。
     pub fn set_plan(
         &mut self,
         plan: &BackdropPlan,
@@ -284,7 +231,6 @@ impl WindowAppearance {
         self.sync_with_plan(plan, is_open, caps, theme)
     }
 
-    /// 全功能意图同步入口。
     pub fn set_intent(
         &mut self,
         intent: AppearanceIntent,
@@ -386,7 +332,6 @@ impl WindowAppearance {
         self.sync_with_plan(&plan, is_open, caps, theme)
     }
 
-    /// 使用后景计划与平台能力执行增量比对与状态更新。
     fn sync_with_plan(
         &mut self,
         plan: &BackdropPlan,
@@ -396,7 +341,6 @@ impl WindowAppearance {
     ) -> AppearanceDiff {
         let target_channel = backdrop_channel_request(plan);
 
-        // 优先级：意图关闭 -> 保留宿主设置值（默认 1.0）；意图开启 -> 计划派生值，且非预乘强制 1.0。
         let target_clear_alpha = if is_open {
             if !caps.premultiplied_alpha_supported {
                 1.0
@@ -410,7 +354,6 @@ impl WindowAppearance {
         self.sync_targets(plan, target_channel, target_clear_alpha, theme)
     }
 
-    /// 按已解析的目标通道与清屏 Alpha 执行增量比对与账本落账。
     fn sync_targets(
         &mut self,
         plan: &BackdropPlan,
@@ -418,8 +361,6 @@ impl WindowAppearance {
         target_clear_alpha: f32,
         theme: ThemeKind,
     ) -> AppearanceDiff {
-        // Windows 窗口沉浸式深色模式（DWMWA_USE_IMMERSIVE_DARK_MODE）是所有窗口通用的系统外观，
-        // 无论是否开启原生后景材质，深色标记都必须在首帧或主题切换时正常同步并逐帧去重。
         let target_dark_mode = matches!(theme, ThemeKind::Dark | ThemeKind::HighContrast);
 
         let diff_channel = if target_channel != self.applied_channel {
@@ -453,12 +394,7 @@ impl WindowAppearance {
     }
 }
 
-/// 将外观差异中的操作系统平台级设置下发到 Win32 原生窗口。
-///
-/// 涵盖 DWM 后景材质、Accent Policy 自定义色调与 DWM 沉浸式深色模式。
-/// 注意：`diff.clear_alpha` 属于 GPU 渲染器状态，由调用方在持有渲染器可变引用时单独设置。
 pub fn apply_appearance_diff_to_platform(diff: &AppearanceDiff, hwnd: isize) {
-    // 优先同步 DWM 沉浸式深色模式，避免开启系统后景材质的首帧出现浅色闪白。
     if let Some(dark) = diff.dark_mode {
         set_window_dark_mode(hwnd, dark);
     }
@@ -480,12 +416,7 @@ pub fn apply_appearance_diff_to_platform(diff: &AppearanceDiff, hwnd: isize) {
     }
 }
 
-/// 将外观差异中的平台级设置通过跨平台 [`NativeWindow`] 下发到原生窗口。
-///
-/// Windows 侧转发至 DWM / Accent Policy / 沉浸式深色模式；Linux/Wayland 侧对不支持的
-/// 原生后景能力安全无操作，不向业务层暴露裸 `hwnd`。
 pub fn apply_appearance_diff_to_window(diff: &AppearanceDiff, window: &NativeWindow) {
-    // 优先同步 DWM 沉浸式深色模式，避免开启系统后景材质的首帧出现浅色闪白。
     if let Some(dark) = diff.dark_mode {
         window.set_dark_mode(dark);
     }
@@ -519,7 +450,6 @@ mod tests {
         let light = set.palette(ThemeKind::Light);
         let dark = set.palette(ThemeKind::Dark);
 
-        // 初始 Light 状态。
         let init = ledger.set_intent(
             AppearanceIntent::Material(Some(WindowBackdropMaterial::Mica)),
             caps,
@@ -530,7 +460,6 @@ mod tests {
         let mut tr = unbound_theme::ThemeTransition::new(light);
         assert!(tr.begin(dark, 0.0, 0.24));
 
-        // 修订后 ADR 0034：t = 0 起跑立即下发一次 DWM 深色标记，与系统 Mica 渐变同步起跑。
         assert!(tr.advance_with_policy(0.01, unbound_anim::MotionPolicy::normal()));
         let start = ledger.set_intent(
             AppearanceIntent::Material(Some(WindowBackdropMaterial::Mica)),
@@ -539,7 +468,6 @@ mod tests {
         );
         assert_eq!(start.dark_mode, Some(true));
 
-        // 后续中间帧与终态帧继续去重，不再重复下发。
         assert!(tr.advance_with_policy(0.12, unbound_anim::MotionPolicy::normal()));
         let mid = ledger.set_intent(
             AppearanceIntent::Material(Some(WindowBackdropMaterial::Mica)),
@@ -574,7 +502,6 @@ mod tests {
         assert_eq!(to_transparent.clear_alpha, Some(0.0));
         assert_eq!(ledger.applied_clear_alpha(), 0.0);
 
-        // 重复同步幂等零写入。
         let repeat = ledger.set_intent(
             AppearanceIntent::Material(Some(WindowBackdropMaterial::Transparent)),
             caps,
@@ -582,7 +509,6 @@ mod tests {
         );
         assert!(!repeat.has_changes());
 
-        // 切换至 Tabbed：通道切换且清屏保持 0.0。
         let to_tabbed = ledger.set_intent(
             AppearanceIntent::Material(Some(WindowBackdropMaterial::Tabbed)),
             caps,
@@ -594,7 +520,6 @@ mod tests {
         );
         assert_eq!(to_tabbed.clear_alpha, None);
 
-        // 切回 Transparent：清屏仍为 0.0。
         let back_transparent = ledger.set_intent(
             AppearanceIntent::Material(Some(WindowBackdropMaterial::Transparent)),
             caps,
@@ -606,7 +531,6 @@ mod tests {
         );
         assert_eq!(back_transparent.clear_alpha, None);
 
-        // 切换至 None：恢复不透明清屏 1.0。
         let to_none = ledger.set_intent(
             AppearanceIntent::Material(Some(WindowBackdropMaterial::None)),
             caps,
@@ -616,7 +540,6 @@ mod tests {
         assert_eq!(to_none.clear_alpha, Some(1.0));
         assert_eq!(ledger.applied_clear_alpha(), 1.0);
 
-        // 表面不支持预乘 Alpha 时，Transparent 安全回退为 Off + clear_alpha = 1.0。
         let opaque_caps = AppearanceCaps::new(Some(22631), false, true);
         let mut opaque_ledger = WindowAppearance::new();
         let fallback = opaque_ledger.set_intent(
@@ -634,7 +557,6 @@ mod tests {
         let caps = AppearanceCaps::new(Some(22631), true, true);
         let mut ledger = WindowAppearance::new();
 
-        // 初始 Dark + Mica：下发 dark_mode = true。
         let init = ledger.set_intent(
             AppearanceIntent::Material(Some(WindowBackdropMaterial::Mica)),
             caps,
@@ -643,7 +565,6 @@ mod tests {
         assert_eq!(init.dark_mode, Some(true));
         assert_eq!(init.clear_alpha, Some(0.0));
 
-        // 切入 HighContrast + None：保持 dark_mode = true（不反向翻白闪烁）。
         let to_hc = ledger.set_intent(
             AppearanceIntent::Material(Some(WindowBackdropMaterial::None)),
             caps,
@@ -653,7 +574,6 @@ mod tests {
         assert_eq!(to_hc.channel, Some(BackdropChannel::Off));
         assert_eq!(to_hc.clear_alpha, Some(1.0));
 
-        // 切回 Dark + Mica：依然保持 dark_mode = true。
         let back_dark = ledger.set_intent(
             AppearanceIntent::Material(Some(WindowBackdropMaterial::Mica)),
             caps,
@@ -666,7 +586,6 @@ mod tests {
         );
         assert_eq!(back_dark.clear_alpha, Some(0.0));
 
-        // Light -> HighContrast：正确下发 dark_mode = true。
         let mut light_ledger = WindowAppearance::new();
         let light_init = light_ledger.set_intent(
             AppearanceIntent::Material(Some(WindowBackdropMaterial::Mica)),
@@ -687,7 +606,6 @@ mod tests {
         let caps = AppearanceCaps::new(Some(22631), true, true);
         let mut ledger = WindowAppearance::new();
 
-        // 默认强度 1.0：下发 DWM 材质、深色标记与 clear_alpha = 0.0。
         let init = ledger.set(Some(WindowBackdropMaterial::Mica), caps, ThemeKind::Dark);
         assert_eq!(
             init.channel,
@@ -697,7 +615,6 @@ mod tests {
         assert_eq!(init.clear_alpha, Some(0.0));
         assert_eq!(ledger.applied_clear_alpha(), 0.0);
 
-        // 强度降至 0.5：仅下发 clear_alpha = 0.5，通道均去重。
         ledger.set_backdrop_strength(0.5);
         let half = ledger.set(Some(WindowBackdropMaterial::Mica), caps, ThemeKind::Dark);
         assert_eq!(half.channel, None);
@@ -705,11 +622,9 @@ mod tests {
         assert_eq!(half.clear_alpha, Some(0.5));
         assert!((ledger.applied_clear_alpha() - 0.5).abs() < 1e-6);
 
-        // 相同强度重复同步：完全幂等零写入。
         let repeat_half = ledger.set(Some(WindowBackdropMaterial::Mica), caps, ThemeKind::Dark);
         assert!(!repeat_half.has_changes());
 
-        // 拖拽触底至 0.0：保留 DWM 材质通道（不关闭 DWM 通道），仅清屏回到 1.0。
         ledger.set_backdrop_strength(0.0);
         let zero = ledger.set(Some(WindowBackdropMaterial::Mica), caps, ThemeKind::Dark);
         assert_eq!(zero.channel, None);
@@ -719,14 +634,12 @@ mod tests {
         assert_eq!(zero_plan.material, DwmMaterial::Mica);
         assert!(!zero_plan.root_background_transparent);
 
-        // 从 0.0 回拉至 0.25：无通道重建，仅下发 clear_alpha = 0.75。
         ledger.set_backdrop_strength(0.25);
         let pull_back = ledger.set(Some(WindowBackdropMaterial::Mica), caps, ThemeKind::Dark);
         assert_eq!(pull_back.channel, None);
         assert_eq!(pull_back.clear_alpha, Some(0.75));
         assert!((ledger.applied_clear_alpha() - 0.75).abs() < 1e-6);
 
-        // 非有限值回退 1.0，越界值钳制到 [0.0, 1.0]。
         ledger.set_backdrop_strength(f32::NAN);
         assert_eq!(ledger.backdrop_strength(), 1.0);
         ledger.set_backdrop_strength(-0.5);
@@ -759,7 +672,6 @@ mod tests {
         let caps = AppearanceCaps::new(Some(22631), true, true);
         let tint = 0xCCD07800;
 
-        // 1. AccentTint 失活：保留通道不闪烁，清屏 alpha 覆盖为 1.0；重新激活恢复 0.0。
         let mut accent_ledger = WindowAppearance::new();
         let d_on = accent_ledger.set_accent_tint(tint, caps, ThemeKind::Dark);
         assert_eq!(d_on.channel, Some(BackdropChannel::AccentTint(tint)));
@@ -776,7 +688,6 @@ mod tests {
         assert_eq!(d_back.channel, None);
         assert_eq!(d_back.clear_alpha, Some(0.0));
 
-        // 2. 原生 DWM（Mica）失活：不强写 clear_alpha，交给 Win11 DWM 原生过渡。
         let mut mica_ledger = WindowAppearance::new();
         let m_on = mica_ledger.set(Some(WindowBackdropMaterial::Mica), caps, ThemeKind::Dark);
         assert_eq!(m_on.clear_alpha, Some(0.0));
@@ -786,7 +697,6 @@ mod tests {
         assert_eq!(m_off.clear_alpha, None);
         assert_eq!(mica_ledger.applied_clear_alpha(), 0.0);
 
-        // 3. 自绘路径失活：self_drawn_opacity 归零，重新激活恢复原强度。
         let mut self_ledger = WindowAppearance::new();
         self_ledger.set_backdrop_strength(0.6);
         let _ = self_ledger.set_selection(

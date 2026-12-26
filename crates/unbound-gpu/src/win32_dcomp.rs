@@ -1,71 +1,40 @@
-//! Win32 DirectComposition (`Win32DComp`) 交换链后端与跨平台选型/偏移纯逻辑。
-//!
-//! 方案要点（ADR-0156）：
-//! - D3D11 + `IDXGIFactory2::CreateSwapChainForComposition`（`DXGI_FORMAT_B8G8R8A8_UNORM`，
-//!   `DXGI_SWAP_EFFECT_FLIP_DISCARD`，`DXGI_SCALING_STRETCH`）。
-//! - 离屏 D3D11 共享纹理（`DXGI_FORMAT_B8G8R8A8_TYPELESS` + `SHARED_NTHANDLE | SHARED_KEYEDMUTEX`），
-//!   Vulkan 侧以 `VK_FORMAT_B8G8R8A8_SRGB` + `MUTABLE_FORMAT` 导入并通过 `vkCmdCopyImage` raw-byte
-//!   拷贝（保持 ADR-0128 零二次 gamma 转换契约），D3D11 `CopyResource` 写入交换链背缓冲。
-//! - 轻量线程安全控制器 [`Win32DCompVisualController`] 可跨 `Swapchain` 重建稳定持有，
-//!   供 `WM_NCCALCSIZE` 直接执行 `SetOffsetX/Y + Commit()` 锚定不动边，以及供视觉隐身切换
-//!   `SetOpacity + Commit()`，全程不阻塞 `DwmFlush()` / `WaitForCommitCompletion()` / 全局 `gpu.wait_idle()`。
-
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use crate::device::Gpu;
 use crate::swapchain::CompositeAlphaMode;
 use std::sync::{Arc, Mutex};
 
-/// D3D11 / Vulkan KeyedMutex 交替所有权键：初始创建与 D3D11 释放后为 `0`，由 Vulkan 获取。
 pub const KEYED_MUTEX_VULKAN_ACQUIRE_KEY: u64 = 0;
-/// Vulkan 写完共享纹理后释放为 `1`，由 D3D11 获取并拷贝至 DXGI 交换链背缓冲。
 pub const KEYED_MUTEX_VULKAN_RELEASE_KEY: u64 = 1;
-/// D3D11 获取共享纹理的键（与 Vulkan 释放键一致）。
 pub const KEYED_MUTEX_D3D11_ACQUIRE_KEY: u64 = KEYED_MUTEX_VULKAN_RELEASE_KEY;
-/// D3D11 拷贝完成后归还给 Vulkan 的键。
 pub const KEYED_MUTEX_D3D11_RELEASE_KEY: u64 = KEYED_MUTEX_VULKAN_ACQUIRE_KEY;
 
-/// `DXGI_ALPHA_MODE_PREMULTIPLIED` 数值常量（跨平台单测可校验）。
 pub const DXGI_ALPHA_MODE_PREMULTIPLIED_VALUE: u32 = 1;
-/// `DXGI_ALPHA_MODE_IGNORE` 数值常量（跨平台单测可校验）。
 pub const DXGI_ALPHA_MODE_IGNORE_VALUE: u32 = 3;
 
-/// `Swapchain` 内部呈像后端类型。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SwapchainBackend {
-    /// 既有 Vulkan `VK_KHR_swapchain` 后端（跨平台默认与回退路径）。
     #[default]
     VulkanKhr,
-    /// Windows 硬件 DirectComposition 后端（零抖动边缘缩放锚定 + Visual Opacity）。
     Win32DComp,
 }
 
 impl SwapchainBackend {
-    /// 当前后端是否为 `Win32DComp`。
     #[must_use]
     pub const fn is_win32_dcomp(self) -> bool {
         matches!(self, Self::Win32DComp)
     }
 }
 
-/// 决定 [`SwapchainBackend`] 选型的纯输入快照。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct SwapchainBackendInputs {
-    /// 是否运行在 Windows 平台。
     pub is_windows: bool,
-    /// 当前设备是否为软光栅（例如 Lavapipe / SwiftShader）。
     pub is_software_rasterizer: bool,
-    /// 设备是否已启用 `VK_KHR_external_memory_win32`。
     pub has_external_memory_win32: bool,
-    /// 设备是否已启用 `VK_KHR_win32_keyed_mutex`。
     pub has_win32_keyed_mutex: bool,
-    /// 调用方（窗口策略）是否允许启用 `Win32DComp`（幽灵窗/纯穿透浮窗应置 `false`）。
     pub allow_win32_dcomp: bool,
 }
 
-/// 根据平台、驱动能力与窗口策略选择交换链后端。
-///
-/// 软光栅、非 Windows、缺失任一互操作扩展或窗口未显式启用时一律安全回退 [`SwapchainBackend::VulkanKhr`]。
 #[must_use]
 pub const fn select_swapchain_backend(inputs: SwapchainBackendInputs) -> SwapchainBackend {
     if inputs.is_windows
@@ -80,7 +49,6 @@ pub const fn select_swapchain_backend(inputs: SwapchainBackendInputs) -> Swapcha
     }
 }
 
-/// 查询当前 `Gpu` 是否具备启用硬件 `Win32DComp` 后端的前置能力。
 #[must_use]
 pub fn supports_win32_dcomp(gpu: &Gpu) -> bool {
     select_swapchain_backend(SwapchainBackendInputs {
@@ -93,10 +61,6 @@ pub fn supports_win32_dcomp(gpu: &Gpu) -> bool {
     .is_win32_dcomp()
 }
 
-/// 计算拖拽上/左边缘缩放时锚定右/下不动边所需的 DirectComposition Visual 偏移 `(dx, dy)`。
-///
-/// 当 `WM_NCCALCSIZE` 将窗口左上角从 `(old_left, old_top)` 移动到 `(new_left, new_top)` 时，
-/// 需要将旧画面视觉节点反向平移 `(old_left - new_left, old_top - new_top)`，直至新帧呈像时原子归零。
 #[must_use]
 pub const fn compute_dcomp_anchor_offset(
     old_left: i32,
@@ -110,10 +74,6 @@ pub const fn compute_dcomp_anchor_offset(
     )
 }
 
-/// 将交换链合成模式映射为 DXGI 合成透明模式枚举值。
-///
-/// ADR-0128：`PreMultiplied` 映射为 `DXGI_ALPHA_MODE_PREMULTIPLIED` (1)，
-/// `Opaque` 映射为 `DXGI_ALPHA_MODE_IGNORE` (3)。
 #[must_use]
 pub const fn dxgi_alpha_mode_value(mode: CompositeAlphaMode) -> u32 {
     match mode {
@@ -122,10 +82,6 @@ pub const fn dxgi_alpha_mode_value(mode: CompositeAlphaMode) -> u32 {
     }
 }
 
-/// 跨 `Swapchain` 重建稳定持有的轻量 DirectComposition Visual 同步控制器。
-///
-/// `unbound-platform` 可在 `WM_NCCALCSIZE` 回调中直接调用 [`Self::set_offset`]（含 `Commit()`）
-/// 锚定旧帧，或在视觉隐身切换时调用 [`Self::set_opacity`]（含 `Commit()`），无需借用 `&mut Swapchain`。
 pub struct Win32DCompVisualController {
     state: Mutex<ControllerState>,
 }
@@ -164,7 +120,6 @@ impl Default for Win32DCompVisualController {
 }
 
 impl Win32DCompVisualController {
-    /// 创建尚未绑定任何原生 DComp 节点的控制器。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -177,13 +132,11 @@ impl Win32DCompVisualController {
         }
     }
 
-    /// 以 `Arc` 形式创建控制器便于跨层共享。
     #[must_use]
     pub fn new_shared() -> Arc<Self> {
         Arc::new(Self::new())
     }
 
-    /// 当前控制器是否已绑定到存活的 DComp visual。
     #[must_use]
     pub fn is_attached(&self) -> bool {
         self.state.lock().is_ok_and(|guard| {
@@ -199,21 +152,16 @@ impl Win32DCompVisualController {
         })
     }
 
-    /// 返回当前记录的 visual 偏移 `(dx, dy)`。
     #[must_use]
     pub fn current_offset(&self) -> (f32, f32) {
         self.state.lock().map_or((0.0, 0.0), |guard| guard.offset)
     }
 
-    /// 返回当前记录的 visual 不透明度 `[0.0, 1.0]`。
     #[must_use]
     pub fn current_opacity(&self) -> f32 {
         self.state.lock().map_or(1.0, |guard| guard.opacity)
     }
 
-    /// 设置 visual 偏移并在已绑定时立即提交 DComp batch（无 `DwmFlush`）。
-    ///
-    /// 返回是否实际向底层 DComp visual 下发并提交成功。
     pub fn set_offset(&self, dx: f32, dy: f32) -> bool {
         let Ok(mut guard) = self.state.lock() else {
             return false;
@@ -230,14 +178,10 @@ impl Win32DCompVisualController {
         false
     }
 
-    /// 将 visual 偏移归零并在已绑定时立即提交。
     pub fn reset_offset(&self) -> bool {
         self.set_offset(0.0, 0.0)
     }
 
-    /// 设置 visual 不透明度（钳制至 `[0.0, 1.0]`）并在已绑定时立即提交 DComp batch。
-    ///
-    /// 返回是否实际向底层 DComp visual 下发并提交成功。
     pub fn set_opacity(&self, opacity: f32) -> bool {
         let Ok(mut guard) = self.state.lock() else {
             return false;
@@ -257,7 +201,6 @@ impl Win32DCompVisualController {
         false
     }
 
-    /// 显式提交当前挂起的 DComp 事务。
     pub fn commit(&self) -> bool {
         let Ok(guard) = self.state.lock() else {
             return false;
@@ -331,7 +274,6 @@ pub(crate) mod platform {
     const D3D11_KEYED_MUTEX_TIMEOUT_MS: u32 = 1000;
     const VK_FENCE_WAIT_TIMEOUT_NS: u64 = 1_000_000_000;
 
-    /// 供 [`Win32DCompVisualController`] 持有的 COM visual 绑定句柄。
     pub(crate) struct DCompVisualBinding {
         device: IDCompositionDevice,
         visual: IDCompositionVisual,
@@ -387,7 +329,6 @@ pub(crate) mod platform {
         }
     }
 
-    /// 单个尺寸的 D3D11 + Vulkan 离屏共享纹理与本地渲染目标资源组。
     struct SharedTargetResources {
         shared_texture: ID3D11Texture2D,
         keyed_mutex: IDXGIKeyedMutex,
@@ -417,7 +358,6 @@ pub(crate) mod platform {
         }
     }
 
-    /// `Win32DComp` 交换链后端运行时状态。
     pub(crate) struct Win32DCompBackend {
         controller: Arc<Win32DCompVisualController>,
         d3d_device: ID3D11Device,
@@ -443,7 +383,6 @@ pub(crate) mod platform {
     }
 
     impl Win32DCompBackend {
-        /// 初始化硬件 D3D11 + DXGI Composition SwapChain + DirectComposition 树 + 共享纹理。
         pub(crate) fn new(
             gpu: &Gpu,
             hwnd: isize,
@@ -631,7 +570,6 @@ pub(crate) mod platform {
             Ok((res.vk_render_image, res.vk_render_view))
         }
 
-        /// 等待本交换链自身上一帧拷贝围栏（不调用全局 `gpu.wait_idle()`）。
         fn wait_copy_fence(&mut self, gpu: &Gpu) -> Result<(), GpuError> {
             if !self.fence_in_flight {
                 return Ok(());
@@ -649,7 +587,6 @@ pub(crate) mod platform {
             Ok(())
         }
 
-        /// 通过 `ResizeBuffers` 与离屏共享纹理重建完成缩放（不调用全局 `gpu.wait_idle()`）。
         pub(crate) fn resize(
             &mut self,
             gpu: &Gpu,
@@ -680,7 +617,6 @@ pub(crate) mod platform {
             Ok(())
         }
 
-        /// 触发 `available` 信号量以便既有渲染管线按标准 `acquire -> render -> present` 契约衔接。
         pub(crate) fn signal_acquire_semaphore(
             &mut self,
             available: vk::Semaphore,
@@ -699,8 +635,6 @@ pub(crate) mod platform {
             }
         }
 
-        /// raw-byte 拷贝 Vulkan 渲染图至共享纹理，经 `KeyedMutex` 移交 D3D11 `CopyResource`，
-        /// 调用 `Present(0, 0)` 并原子归零 DComp Visual 偏移后 `Commit()`。
         pub(crate) fn present(
             &mut self,
             gpu: &Gpu,
@@ -852,7 +786,6 @@ pub(crate) mod platform {
             }
             self.fence_in_flight = true;
 
-            // 仅等待本帧拷贝批次完成，不调用全局 `gpu.wait_idle()`。
             self.wait_copy_fence(gpu)?;
 
             let res = self
@@ -888,15 +821,12 @@ pub(crate) mod platform {
                 }
             }
 
-            // 与 Present 同一同步点将 visual 偏移原子归零并 Commit（严禁 DwmFlush / WaitForCommitCompletion）。
-            // `reset_offset()` 内部已调用 `set_offset_and_commit(0.0, 0.0)`，仅在返回 false 时兜底 Commit。
             if !self.controller.reset_offset() {
                 let _ = unsafe { self.dcomp_device.Commit() };
             }
             Ok(PresentOutcome::Optimal)
         }
 
-        /// 销毁 `Win32DComp` 后端与关联 Vulkan 资源，并解除控制器绑定。
         pub(crate) fn destroy(mut self, gpu: &Gpu) {
             self.controller.detach();
             let _ = self.wait_copy_fence(gpu);
@@ -1169,7 +1099,6 @@ mod tests {
         );
         assert!(select_swapchain_backend(full_hw).is_win32_dcomp());
 
-        // 非 Windows 一律回退 VulkanKhr
         assert_eq!(
             select_swapchain_backend(SwapchainBackendInputs {
                 is_windows: false,
@@ -1177,7 +1106,6 @@ mod tests {
             }),
             SwapchainBackend::VulkanKhr
         );
-        // 软光栅（Lavapipe）一律回退 VulkanKhr
         assert_eq!(
             select_swapchain_backend(SwapchainBackendInputs {
                 is_software_rasterizer: true,
@@ -1185,7 +1113,6 @@ mod tests {
             }),
             SwapchainBackend::VulkanKhr
         );
-        // 缺失 VK_KHR_external_memory_win32 回退 VulkanKhr
         assert_eq!(
             select_swapchain_backend(SwapchainBackendInputs {
                 has_external_memory_win32: false,
@@ -1193,7 +1120,6 @@ mod tests {
             }),
             SwapchainBackend::VulkanKhr
         );
-        // 缺失 VK_KHR_win32_keyed_mutex 回退 VulkanKhr
         assert_eq!(
             select_swapchain_backend(SwapchainBackendInputs {
                 has_win32_keyed_mutex: false,
@@ -1201,7 +1127,6 @@ mod tests {
             }),
             SwapchainBackend::VulkanKhr
         );
-        // 窗口策略未启用（如幽灵窗/纯穿透浮窗）回退 VulkanKhr
         assert_eq!(
             select_swapchain_backend(SwapchainBackendInputs {
                 allow_win32_dcomp: false,
@@ -1219,7 +1144,6 @@ mod tests {
             (-20.0, -50.0)
         );
         assert_eq!(compute_dcomp_anchor_offset(100, 200, 100, 200), (0.0, 0.0));
-        // 极值饱和防溢出
         assert_eq!(
             compute_dcomp_anchor_offset(i32::MIN, i32::MAX, 1, -1),
             (i32::MIN as f32, i32::MAX as f32)
@@ -1331,7 +1255,6 @@ mod dcomp_warp_tests {
 
     #[test]
     fn win32_dcomp_warp_lifecycle_offset_opacity_resize_and_print_window() {
-        // 1. 创建真实隐藏顶层 HWND（带 WS_EX_NOREDIRECTIONBITMAP）。
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_NOREDIRECTIONBITMAP,
@@ -1351,7 +1274,6 @@ mod dcomp_warp_tests {
         .expect("CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP) failed");
         let _scoped_hwnd = ScopedHwnd(hwnd);
 
-        // 2. 使用 D3D_DRIVER_TYPE_WARP 创建真实 ID3D11Device 与上下文。
         let feature_levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
         let mut d3d_device: Option<ID3D11Device> = None;
         let mut d3d_context: Option<ID3D11DeviceContext> = None;
@@ -1372,7 +1294,6 @@ mod dcomp_warp_tests {
         let d3d_device = d3d_device.expect("WARP d3d_device is null");
         let d3d_context = d3d_context.expect("WARP d3d_context is null");
 
-        // 3. 创建 IDCompositionDevice、Target、Visual、EffectGroup 与 Composition SwapChain。
         let dxgi_device: IDXGIDevice = d3d_device.cast().expect("cast IDXGIDevice failed");
         let dxgi_factory: IDXGIFactory2 =
             unsafe { CreateDXGIFactory1() }.expect("CreateDXGIFactory1 failed");
@@ -1415,7 +1336,6 @@ mod dcomp_warp_tests {
             dcomp_device.Commit().expect("initial DComp Commit failed");
         }
 
-        // 4. 绑定 Win32DCompVisualController，实测偏移锚定与视觉隐身。
         let controller = Win32DCompVisualController::new_shared();
         controller.attach(DCompVisualBinding::new(
             dcomp_device.clone(),
@@ -1436,7 +1356,6 @@ mod dcomp_warp_tests {
         assert_eq!(controller.current_opacity(), 1.0);
         assert!(controller.commit());
 
-        // 5. 实测 ResizeBuffers + 清屏渲染 + Present(0, 0) + 同批次归零 offset & Commit。
         unsafe {
             dxgi_swapchain
                 .ResizeBuffers(
@@ -1466,7 +1385,6 @@ mod dcomp_warp_tests {
         assert_eq!(controller.current_offset(), (0.0, 0.0));
         assert!(controller.commit());
 
-        // 6. 实测 PrintWindow(PW_RENDERFULLCONTENT) 调用安全无崩溃且返回有效 BOOL。
         let print_window = resolve_print_window().expect("resolve PrintWindow failed");
         unsafe {
             let screen_dc = GetDC(Some(hwnd));
@@ -1483,7 +1401,6 @@ mod dcomp_warp_tests {
             let _ = ReleaseDC(Some(hwnd), screen_dc);
         }
 
-        // 7. 解除绑定并有序销毁 COM 对象与 HWND（由 _scoped_hwnd 自动 DestroyWindow）。
         controller.detach();
         assert!(!controller.is_attached());
         drop(dcomp_effect_group);

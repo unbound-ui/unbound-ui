@@ -1,13 +1,4 @@
-//! 通用 DAG 泳道表格与行内多徽标折叠条交互演示页（`PageId::DagTable`，#2205 / ADR-0145）。
-//! lang-allow: bilingual dag table showcase page labels; Chinese is the zh-CN half
-//!
-//! 领域无关的实时交互舞台，演示：
-//! - Balanced（`32px`）与 Compact（`28px`）双视觉密度切换；
-//! - Light / Dark / HighContrast 三主题与高对比度 `2.5px` 线宽 + 节点几何双编码；
-//! - 第 0 列冻结泳道列拖拽调宽与自动推荐列宽封顶 `min(viewport/3, 240px)`；
-//! - `InlineBadgeStrip` 单枚 `140px` 省略、`<= 45%` 主列预算与 `+N` 溢出胶囊点击/悬停提示；
-//! - 单选 / 扩展多选（`Single` / `Extended`）、悬停高亮、双击、右键菜单事件日志与 `ScrollNearEnd` 增量追加批次；
-//! - `FluentIcon::GitBranch` 标准 T0 单色图标展示。
+// lang-allow: bilingual dag table showcase page labels; Chinese is the zh-CN half
 
 use std::cell::Cell;
 
@@ -30,38 +21,23 @@ use crate::canvas::{AlignX, AlignY, Canvas};
 use crate::pages::{ExampleDef, PageInfo};
 use crate::state::GalleryState;
 
-/// `DagTable` 主控件节点键。
 pub const KEY_DAG_TABLE: u64 = 0x5348_DA60_0001;
-/// 行内多徽标条节点键基址（按行索引异或派生，保证全页命中键唯一）。
 pub const KEY_DAG_BADGE_STRIP_BASE: u64 = 0x5348_DA62_0000_0000;
 
-/// 工具栏按钮：切换 Balanced（`32px`）密度。
 pub const KEY_DAG_DENSITY_BALANCED: u64 = 0x5348_DA60_1001;
-/// 工具栏按钮：切换 Compact（`28px`）密度。
 pub const KEY_DAG_DENSITY_COMPACT: u64 = 0x5348_DA60_1002;
-/// 工具栏按钮：切换 Light 主题。
 pub const KEY_DAG_THEME_LIGHT: u64 = 0x5348_DA60_1003;
-/// 工具栏按钮：切换 Dark 主题。
 pub const KEY_DAG_THEME_DARK: u64 = 0x5348_DA60_1004;
-/// 工具栏按钮：切换 HighContrast 主题。
 pub const KEY_DAG_THEME_HC: u64 = 0x5348_DA60_1005;
-/// 工具栏按钮：切换扩展多选（`Extended`）模式。
 pub const KEY_DAG_SEL_EXTENDED: u64 = 0x5348_DA60_1006;
-/// 工具栏按钮：切换单选（`Single`）模式。
 pub const KEY_DAG_SEL_SINGLE: u64 = 0x5348_DA60_1007;
-/// 工具栏按钮：重置冻结泳道列宽为自动推荐值。
 pub const KEY_DAG_RESET_LANE_WIDTH: u64 = 0x5348_DA60_1008;
-/// 工具栏按钮：滚动至接近末尾触发 `ScrollNearEnd` 增量追加。
 pub const KEY_DAG_SCROLL_NEAR_END: u64 = 0x5348_DA60_1009;
-/// 工具栏按钮：手动增量追加下一批拓扑节点。
 pub const KEY_DAG_APPEND_BATCH: u64 = 0x5348_DA60_100A;
 
-/// 每次增量追加的拓扑批次行数。
 const BATCH_SIZE: usize = 16;
-/// 事件日志保留条数上限。
 const MAX_EVENT_LOG: usize = 6;
 
-/// 静态页面元数据。
 pub const DAG_TABLE_INFO: PageInfo = PageInfo {
     title: "DAG lane table & inline badge strip",
     short: "DAG lane table",
@@ -70,16 +46,13 @@ pub const DAG_TABLE_INFO: PageInfo = PageInfo {
     keywords: "dag lane table graph topology pipeline inline badge strip overflow elide virtualized scroll",
 };
 
-/// DAG 泳道表格演示页采用整页定制交互舞台，不使用旧版静态画布卡片数组。
 pub const DAG_TABLE_EXAMPLES: &[ExampleDef] = &[];
 
-/// 计算指定行对应的行内徽标折叠条节点键。
 #[must_use]
 pub const fn dag_badge_strip_node(row_index: usize) -> u64 {
     KEY_DAG_BADGE_STRIP_BASE ^ (row_index as u64)
 }
 
-/// 反向解析命中节点是否为某行的 `DagTable` 行键。
 #[must_use]
 pub fn decode_dag_row_node(node: u64, total_rows: usize) -> Option<usize> {
     let base = dag_row_node(KEY_DAG_TABLE, 0);
@@ -87,7 +60,6 @@ pub fn decode_dag_row_node(node: u64, total_rows: usize) -> Option<usize> {
     (idx < total_rows && dag_row_node(KEY_DAG_TABLE, idx) == node).then_some(idx)
 }
 
-/// 反向解析命中节点是否为某行 `InlineBadgeStrip` 的 `+N` 溢出胶囊键。
 #[must_use]
 pub fn decode_dag_overflow_node(node: u64, total_rows: usize) -> Option<usize> {
     let base = inline_badge_overflow_node(dag_badge_strip_node(0));
@@ -96,56 +68,33 @@ pub fn decode_dag_overflow_node(node: u64, total_rows: usize) -> Option<usize> {
         .then_some(idx)
 }
 
-/// 单行领域无关拓扑演示记录。
 #[derive(Clone, Debug)]
 pub struct DagDemoEntry {
-    /// 稳定逻辑节点标识。
     pub id: DagNodeId,
-    /// 来自 `unbound-dag-layout` 的预计算行级泳道布局。
     pub layout: unbound_ui::widgets::DagRowLayout,
-    /// 主列摘要文案（严格通用领域词汇）。
     pub summary: String,
-    /// 负责流水线/团队名称。
     pub owner: String,
-    /// 阶段标识。
     pub stage: String,
-    /// 相对时间戳标签。
     pub timestamp: String,
-    /// 行级视觉强调级别。
     pub emphasis: RowEmphasis,
-    /// 行内多徽标折叠条输入项。
     pub badges: Vec<InlineBadgeItem>,
 }
 
-/// DAG 泳道表格演示页交互状态。
 #[derive(Clone, Debug)]
 pub struct DagTableDemoState {
     engine: DagLayoutEngine,
-    /// 当前已加载的全部拓扑行（按展示行序排列）。
     pub rows: Vec<DagDemoEntry>,
-    /// 与 `rows` 对齐的稳定节点标识列表（供 `DagTableState` 交互查询）。
     pub ordered_ids: Vec<DagNodeId>,
-    /// 当前活跃最大泳道数。
     pub max_lanes: u16,
-    /// 已增量加载的批次数。
     pub batches_loaded: usize,
-    /// 下一个待分配节点编号（自顶向下递减构造逆拓扑序）。
     next_id: u64,
-    /// 视觉密度（Balanced `32px` / Compact `28px`）。
     pub density: DagTableDensity,
-    /// 选区交互模式（Extended / Single）。
     pub selection_mode: DagSelectionMode,
-    /// 单滚动宿主 `DagTableState` 状态机。
     pub table_state: DagTableState,
-    /// 最近一帧渲染时的表格外框矩形（供事件处理器构造一致 `DagTableDesc`）。
     pub last_table_rect: Cell<Rect>,
-    /// 最近一次指针/键盘交互捕获的修饰键状态。
     pub last_modifiers: SelectionModifiers,
-    /// 当前激活的 `+N` 溢出胶囊隐藏徽标提示（行索引 + 被折叠完整文案列表）。
     pub active_overflow_tooltip: Option<(usize, Vec<String>)>,
-    /// 实时事件日志（最新在末尾）。
     pub event_log: Vec<String>,
-    /// 各类解耦事件累计触发次数（便于交互回显与集成测试验证）。
     pub click_count: usize,
     pub double_click_count: usize,
     pub selection_change_count: usize,
@@ -184,7 +133,6 @@ impl Default for DagTableDemoState {
 }
 
 impl DagTableDemoState {
-    /// 追加一条结构化事件日志（保持最新 `MAX_EVENT_LOG` 条）。
     pub fn push_log(&mut self, entry: impl Into<String>) {
         if self.event_log.len() >= MAX_EVENT_LOG {
             self.event_log.remove(0);
@@ -192,7 +140,6 @@ impl DagTableDemoState {
         self.event_log.push(entry.into());
     }
 
-    /// 构造与当前视口几何同步的 [`DagTableDesc`]。
     #[must_use]
     pub fn build_desc(&self, rect: Rect, high_contrast: bool) -> DagTableDesc {
         let lane_cap = recommended_lane_column_width(self.max_lanes, self.density, rect.size.x);
@@ -222,7 +169,6 @@ impl DagTableDemoState {
         .with_near_end_threshold_rows(6)
     }
 
-    /// 记录并消费 `DagTableState` 产出的解耦事件。
     pub fn record_events(&mut self, events: Vec<DagTableEvent>) {
         for ev in events {
             match ev {
@@ -283,7 +229,6 @@ impl DagTableDemoState {
         }
     }
 
-    /// 初始化首批 24 行多泳道拓扑数据（覆盖主干、并行流水线分叉、收敛合并、虚线占位节点与多徽标折叠）。
     fn append_initial_batch(&mut self) {
         let base = self.next_id;
         type InitialNodeSpec<'a> = (
@@ -601,7 +546,6 @@ impl DagTableDemoState {
         self.batches_loaded = 1;
     }
 
-    /// 通过 `DagLayoutEngine::push_batch` 增量追加下一批 16 行拓扑节点。
     pub fn append_next_batch(&mut self) {
         let batch_no = self.batches_loaded + 1;
         let base = self.next_id;
@@ -703,7 +647,6 @@ impl DagTableDemoState {
     }
 }
 
-/// 为首批演示行生成领域无关的多优先级行内徽标数据（含超 140px 长标签与多枚溢出 `+N` 场景）。
 fn sample_badges_for_row(row_index: usize, color: LaneColorSlot) -> Vec<InlineBadgeItem> {
     match row_index {
         0 => vec![
@@ -757,12 +700,10 @@ fn sample_badges_for_row(row_index: usize, color: LaneColorSlot) -> Vec<InlineBa
     }
 }
 
-/// 按当前激活语言返回双语文案。
 const fn tr(locale: Locale, en: &'static str, zh: &'static str) -> &'static str {
     if locale.is_zh() { zh } else { en }
 }
 
-/// 在 `Canvas` 上绘制一枚标准 Fluent 按钮并注册其命中与无障碍节点。
 fn draw_toolbar_button(
     canvas: &mut Canvas<'_>,
     node: u64,
@@ -789,7 +730,6 @@ fn draw_toolbar_button(
     x + w + 8.0
 }
 
-/// 在 `Canvas` 上绘制完整的 DAG 泳道表格与行内多徽标折叠条交互演示页。
 pub fn draw_dag_table_page(canvas: &mut Canvas<'_>, state: &GalleryState, content_rect: Rect) {
     let locale = state.locale;
     let demo = &state.dag_table_demo;
@@ -803,7 +743,6 @@ pub fn draw_dag_table_page(canvas: &mut Canvas<'_>, state: &GalleryState, conten
 
     let mut y = content_rect.origin.y + 16.0;
 
-    // 1. 页头区：左侧展示标准 T0 单色 `FluentIcon::GitBranch`，右侧展示标题与说明。
     let icon_box = Rect::new(inner_x, y + 2.0, 32.0, 32.0);
     canvas.rect(
         icon_box,
@@ -846,7 +785,6 @@ pub fn draw_dag_table_page(canvas: &mut Canvas<'_>, state: &GalleryState, conten
     );
     y += 46.0;
 
-    // 2. 控制工具栏（两行自适应防止窄窗越界）：密度 / 三主题 / 选区模式 / 列宽重置与增量批次。
     let mut bx = inner_x;
     bx = draw_toolbar_button(
         canvas,
@@ -927,7 +865,6 @@ pub fn draw_dag_table_page(canvas: &mut Canvas<'_>, state: &GalleryState, conten
     let _ = draw_toolbar_button(canvas, KEY_DAG_APPEND_BATCH, bx2, y, "Append Batch", false);
     y += 36.0;
 
-    // 3. 遥测状态条与 `+N` 溢出胶囊提示条。
     let high_contrast = state.theme == ThemeKind::HighContrast;
     let footer_h = 104.0;
     let telemetry_h = 30.0;
@@ -983,11 +920,9 @@ pub fn draw_dag_table_page(canvas: &mut Canvas<'_>, state: &GalleryState, conten
         AlignY::Center,
     );
 
-    // 4. 主舞台：真实 `emit_dag_table` + 每行 `InlineBadgeStrip` 测量与发射。
     let visible_range = demo.table_state.visible_range(&desc, demo.rows.len());
     let scroll_y = demo.table_state.scroll_y_f64();
 
-    // 塑形表头字形（第 0 列冻结泳道表头 + 4 个数据列表头）。
     let header_rect = desc.header_rect();
     let mut header_glyphs = Vec::new();
     let (lane_hdr_q, _) = canvas.layout_text(
@@ -1027,7 +962,6 @@ pub fn draw_dag_table_page(canvas: &mut Canvas<'_>, state: &GalleryState, conten
         col_x += col.width;
     }
 
-    // 逐可见行测量 `InlineBadgeStrip` 并塑形数据列文本字形。
     let mut visible_indices = Vec::with_capacity(visible_range.len());
     let mut row_glyph_vecs = Vec::with_capacity(visible_range.len());
     let mut pending_strips = Vec::new();
@@ -1038,7 +972,6 @@ pub fn draw_dag_table_page(canvas: &mut Canvas<'_>, state: &GalleryState, conten
         };
         let mut cell_glyphs = Vec::new();
 
-        // 数据列 0：Summary（前置 `InlineBadgeStrip`，正文紧接 `remaining_text_x`）。
         if let Some(summary_cell) = desc.data_cell_rect(idx, 0, scroll_y, lane_col_w) {
             let inset_rect = Rect::new(
                 summary_cell.origin.x + 8.0,
@@ -1110,7 +1043,6 @@ pub fn draw_dag_table_page(canvas: &mut Canvas<'_>, state: &GalleryState, conten
             cell_glyphs.extend(q);
         }
 
-        // 数据列 1：Owner。
         if let Some(cell) = desc.data_cell_rect(idx, 1, scroll_y, lane_col_w) {
             let (q, _) = canvas.layout_text(
                 &entry.owner,
@@ -1127,7 +1059,6 @@ pub fn draw_dag_table_page(canvas: &mut Canvas<'_>, state: &GalleryState, conten
             cell_glyphs.extend(q);
         }
 
-        // 数据列 2：Stage。
         if let Some(cell) = desc.data_cell_rect(idx, 2, scroll_y, lane_col_w) {
             let (q, _) = canvas.layout_text(
                 &entry.stage,
@@ -1144,7 +1075,6 @@ pub fn draw_dag_table_page(canvas: &mut Canvas<'_>, state: &GalleryState, conten
             cell_glyphs.extend(q);
         }
 
-        // 数据列 3：Timestamp。
         if let Some(cell) = desc.data_cell_rect(idx, 3, scroll_y, lane_col_w) {
             let (q, _) = canvas.layout_text(
                 &entry.timestamp,
@@ -1188,7 +1118,6 @@ pub fn draw_dag_table_page(canvas: &mut Canvas<'_>, state: &GalleryState, conten
     );
     canvas.control_output(KEY_DAG_TABLE, &table_out);
 
-    // 发射各可见行的 `InlineBadgeStrip`（裁剪在表格主体视口内）。
     canvas.begin_clip(desc.body_rect());
     for (strip_node, strip_desc, strip_layout, vis_glyphs, ov_glyphs) in &pending_strips {
         let vis_slices: Vec<&[unbound_text::GlyphQuad]> =
@@ -1204,7 +1133,6 @@ pub fn draw_dag_table_page(canvas: &mut Canvas<'_>, state: &GalleryState, conten
     }
     canvas.end_clip();
 
-    // 5. 底部解耦事件日志卡（实时回显 6 类事件与累计计数）。
     let log_y = table_rect.max().y + 10.0;
     let log_rect = Rect::new(inner_x, log_y, inner_w, footer_h);
     canvas.rect(
@@ -1255,12 +1183,10 @@ pub fn draw_dag_table_page(canvas: &mut Canvas<'_>, state: &GalleryState, conten
     }
 }
 
-/// 记录最近一次交互修饰键，供点击多选与区间连选复用。
 pub fn update_dag_table_modifiers(primary: bool, shift: bool, state: &mut GalleryState) {
     state.dag_table_demo.last_modifiers = SelectionModifiers { primary, shift };
 }
 
-/// 处理 `PageId::DagTable` 页面点击（工具栏按钮、表格行选区、`+N` 溢出胶囊），返回是否已消费。
 pub fn handle_dag_table_click(node: u64, state: &mut GalleryState) -> bool {
     let high_contrast = state.theme == ThemeKind::HighContrast;
     match node {
@@ -1373,7 +1299,6 @@ pub fn handle_dag_table_click(node: u64, state: &mut GalleryState) -> bool {
     }
 }
 
-/// 处理表格行双击事件，返回是否已消费。
 pub fn handle_dag_table_double_click(node: u64, state: &mut GalleryState) -> bool {
     let total = state.dag_table_demo.rows.len();
     if let Some(row_idx) = decode_dag_row_node(node, total) {
@@ -1391,7 +1316,6 @@ pub fn handle_dag_table_double_click(node: u64, state: &mut GalleryState) -> boo
     false
 }
 
-/// 处理表格行右键上下文菜单请求事件，返回是否已消费。
 pub fn handle_dag_table_context_menu(node: u64, pos: Vec2, state: &mut GalleryState) -> bool {
     let total = state.dag_table_demo.rows.len();
     if let Some(row_idx) = decode_dag_row_node(node, total) {
@@ -1408,7 +1332,6 @@ pub fn handle_dag_table_context_menu(node: u64, pos: Vec2, state: &mut GallerySt
     false
 }
 
-/// 处理冻结泳道列拖拽调宽开始，返回是否已消费。
 pub fn handle_dag_table_drag_start(node: u64, pos: Vec2, state: &mut GalleryState) -> bool {
     if node != dag_lane_resize_node(KEY_DAG_TABLE) {
         return false;
@@ -1436,7 +1359,6 @@ pub fn handle_dag_table_drag_start(node: u64, pos: Vec2, state: &mut GalleryStat
     true
 }
 
-/// 处理冻结泳道列拖拽调宽更新，返回是否已消费。
 pub fn handle_dag_table_drag_move(pos: Vec2, state: &mut GalleryState) -> bool {
     if !state.dag_table_demo.table_state.is_resizing_lane_column() {
         return false;
@@ -1455,7 +1377,6 @@ pub fn handle_dag_table_drag_move(pos: Vec2, state: &mut GalleryState) -> bool {
     true
 }
 
-/// 结束冻结泳道列拖拽调宽，返回是否已消费。
 pub fn handle_dag_table_pointer_up(state: &mut GalleryState) -> bool {
     if !state.dag_table_demo.table_state.is_resizing_lane_column() {
         return false;
@@ -1476,7 +1397,6 @@ pub fn handle_dag_table_pointer_up(state: &mut GalleryState) -> bool {
     true
 }
 
-/// 处理表格行与 `+N` 溢出胶囊悬停进入事件。
 pub fn handle_dag_table_node_enter(node: u64, state: &mut GalleryState) -> bool {
     let total = state.dag_table_demo.rows.len();
     if let Some(row_idx) = decode_dag_row_node(node, total) {
@@ -1497,7 +1417,6 @@ pub fn handle_dag_table_node_enter(node: u64, state: &mut GalleryState) -> bool 
     false
 }
 
-/// 处理表格行悬停离开事件。
 pub fn handle_dag_table_node_leave(node: u64, state: &mut GalleryState) -> bool {
     let total = state.dag_table_demo.rows.len();
     if let Some(row_idx) = decode_dag_row_node(node, total) {
@@ -1512,7 +1431,6 @@ pub fn handle_dag_table_node_leave(node: u64, state: &mut GalleryState) -> bool 
     false
 }
 
-/// 处理表格视口内滚轮滚动，触发 `ScrollNearEnd` 时自动追加下一批拓扑数据。
 pub fn handle_dag_table_wheel(pos: Vec2, delta_y: f32, state: &mut GalleryState) -> bool {
     let rect = state.dag_table_demo.last_table_rect.get();
     if !rect.contains_point(pos) {
@@ -1534,7 +1452,6 @@ pub fn handle_dag_table_wheel(pos: Vec2, delta_y: f32, state: &mut GalleryState)
     true
 }
 
-/// 处理键盘上下焦点导航（含 `Shift` 区间连选）。
 pub fn handle_dag_table_key_nav(
     delta: isize,
     extend_selection: bool,
@@ -1555,7 +1472,6 @@ pub fn handle_dag_table_key_nav(
     false
 }
 
-/// 收集指定行被 `InlineBadgeStrip` 折叠隐藏的原始徽标文案列表。
 fn collect_overflow_labels(
     demo: &DagTableDemoState,
     row_index: usize,

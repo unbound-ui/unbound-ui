@@ -1,8 +1,3 @@
-//! Showcase 托管系统托盘图标生成、声明式菜单树与命令常量定义。
-//!
-//! 本模块无外部资产依赖：通过纯代码生成 16x16 与 32x32 多 DPI RGBA8 徽章帧，
-//! 并基于 [`GalleryState`] 构建常规右键菜单树与心跳急救菜单树。
-
 use unbound_platform::{
     TrayIconSource, TrayMenuId, TrayMenuModel, TrayMenuNode, TrayMenuPresentationPolicy,
     TrayRgbaFrame, TrayStatus,
@@ -10,50 +5,31 @@ use unbound_platform::{
 
 use crate::state::{GalleryState, TrayIconMode};
 
-/// 托盘菜单命令：显示或隐藏主窗口。
 pub const MENU_TOGGLE_WINDOW: TrayMenuId = TrayMenuId::new(100);
-/// 托盘菜单子菜单：主题切换分组。
 pub const MENU_THEME_SUBMENU: TrayMenuId = TrayMenuId::new(200);
-/// 托盘菜单单选项：浅色主题。
 pub const MENU_THEME_LIGHT: TrayMenuId = TrayMenuId::new(201);
-/// 托盘菜单单选项：深色主题。
 pub const MENU_THEME_DARK: TrayMenuId = TrayMenuId::new(202);
-/// 托盘菜单子菜单：核心页面跳转分组。
 pub const MENU_NAV_SUBMENU: TrayMenuId = TrayMenuId::new(300);
-/// 托盘菜单动作：跳转到首页。
 pub const MENU_NAV_HOME: TrayMenuId = TrayMenuId::new(301);
-/// 托盘菜单动作：跳转到组件目录页。
 pub const MENU_NAV_COMPONENTS: TrayMenuId = TrayMenuId::new(302);
-/// 托盘菜单动作：跳转到系统集成页。
 pub const MENU_NAV_SYSTEMS: TrayMenuId = TrayMenuId::new(303);
-/// 托盘菜单动作：跳转到后景对照页。
 pub const MENU_NAV_BACKDROP: TrayMenuId = TrayMenuId::new(304);
-/// 托盘菜单可勾选项：启用通知检查。
 pub const MENU_CHECK_NOTIFICATIONS: TrayMenuId = TrayMenuId::new(400);
-/// 托盘菜单动态增删项：验证声明式 diff 与 revision 递增。
 pub const MENU_DYNAMIC_EXTRA: TrayMenuId = TrayMenuId::new(401);
-/// 托盘菜单可勾选项：切换仅原生托盘菜单策略（`NativeOnly` / `CustomWithNativeFallback`）。
 pub const MENU_USE_NATIVE_TRAY_MENU: TrayMenuId = TrayMenuId::new(402);
-/// 托盘菜单动作：发送系统测试通知。
 pub const MENU_SEND_NOTIFICATION: TrayMenuId = TrayMenuId::new(500);
-/// 托盘菜单可勾选项：模拟主线程心跳停滞以演示急救菜单。
 pub const MENU_TOGGLE_HEARTBEAT_STALL: TrayMenuId = TrayMenuId::new(501);
-/// 托盘菜单动作：彻底退出 Showcase。
 pub const MENU_QUIT: TrayMenuId = TrayMenuId::new(900);
 
-/// 急救菜单命令：恢复心跳并解除停滞覆盖（注册零锁同步回调）。
 pub const RESCUE_RESUME_HEARTBEAT: TrayMenuId = TrayMenuId::new(9901);
-/// 急救菜单命令：强制退出进程（注册零锁同步回调）。
 pub const RESCUE_FORCE_EXIT: TrayMenuId = TrayMenuId::new(9902);
 
-/// 悬停提示文案预设列表。
 pub const TOOLTIP_PRESETS: [&str; 3] = [
     "Unbound UI Showcase — Managed Tray",
     "Unbound UI Showcase — Background Ready",
     "Unbound UI Showcase — Attention Check",
 ];
 
-/// 根据当前图标模式与托盘状态生成 [`TrayIconSource`]。
 #[must_use]
 pub fn build_showcase_icon_source(mode: TrayIconMode, status: TrayStatus) -> TrayIconSource {
     match mode {
@@ -63,7 +39,6 @@ pub fn build_showcase_icon_source(mode: TrayIconMode, status: TrayStatus) -> Tra
     }
 }
 
-/// 纯代码生成 16x16 与 32x32 多 DPI Fluent 蓝圆角徽章 RGBA8 帧（零外部资产依赖）。
 #[must_use]
 pub fn build_showcase_tray_icon_frames(status: TrayStatus) -> Vec<TrayRgbaFrame> {
     vec![
@@ -72,7 +47,6 @@ pub fn build_showcase_tray_icon_frames(status: TrayStatus) -> Vec<TrayRgbaFrame>
     ]
 }
 
-/// 按给定边长与状态光栅化单帧圆角徽章与白色 `U` 字形图标。
 fn render_badge_frame(size: u32, status: TrayStatus) -> TrayRgbaFrame {
     let pixel_count = (size as usize).saturating_mul(size as usize);
     let mut rgba = vec![0u8; pixel_count.saturating_mul(4)];
@@ -89,14 +63,12 @@ fn render_badge_frame(size: u32, status: TrayStatus) -> TrayRgbaFrame {
     let radius = (fsize * 0.22).max(2.0);
     let inner_extent = (half_extent - radius).max(0.0);
 
-    // 白色 `U` 字形的归一化边界参数。
     let u_left = fsize * 0.28;
     let u_right = fsize * 0.72;
     let u_top = fsize * 0.24;
     let u_bottom = fsize * 0.76;
     let stroke = (fsize * 0.13).max(2.0);
 
-    // 需要关注状态在右上角叠加红色提醒圆点。
     let dot_cx = fsize * 0.78;
     let dot_cy = fsize * 0.22;
     let dot_r = (fsize * 0.16).max(2.0);
@@ -118,7 +90,6 @@ fn render_badge_frame(size: u32, status: TrayStatus) -> TrayRgbaFrame {
             let mut b = bg_b;
             let a = (coverage * 255.0).round() as u8;
 
-            // 绘制白色 `U` 字形左右竖笔与底部横笔。
             let in_left_stem =
                 px >= u_left && px <= u_left + stroke && py >= u_top && py <= u_bottom;
             let in_right_stem =
@@ -153,7 +124,6 @@ fn render_badge_frame(size: u32, status: TrayStatus) -> TrayRgbaFrame {
     TrayRgbaFrame::new(size, size, rgba)
 }
 
-/// 基于当前 [`GalleryState`] 构建声明式常规托盘右键菜单树。
 #[must_use]
 pub fn build_showcase_tray_menu(state: &GalleryState) -> TrayMenuModel {
     let dark = crate::theme::is_dark(state.theme);
@@ -217,7 +187,6 @@ pub fn build_showcase_tray_menu(state: &GalleryState) -> TrayMenuModel {
     TrayMenuModel::new(items)
 }
 
-/// 构建主线程心跳停滞时展示的急救菜单树。
 #[must_use]
 pub fn build_showcase_rescue_menu() -> TrayMenuModel {
     TrayMenuModel::new(vec![

@@ -1,7 +1,3 @@
-//! 手风琴组件（Accordion）：由一组标题栏堆叠而成，各自展开对应内容区。
-//!
-//! 内容区高度由弹簧驱动而非布尔值。折叠时会动画过渡至零，一旦动画高度
-//! 低于 1 像素，调用方即可跳过构建子节点，因此关闭的分区不产生绘制与布局开销。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -16,25 +12,18 @@ use crate::primitive::{curve_stroke, glyphs, instance, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 默认标题栏高度。对齐 WinUI `ExpanderMinHeight = 48`。
 pub const ACCORDION_HEADER: f32 = 48.0;
 
-/// 低于此高度的内容区视为完全折叠。
 pub const ACCORDION_COLLAPSE_EPSILON: f32 = 0.5;
 
-/// 手风琴中的单个分区。
 #[derive(Clone, Debug, PartialEq)]
 pub struct AccordionSection {
-    /// 稳定标识，同时用作标题栏节点。
     pub id: u64,
-    /// 标题文本。
     pub title: String,
-    /// 完全展开时内容区占用的高度。
     pub content_height: f32,
 }
 
 impl AccordionSection {
-    /// 创建具有指定标题和展开高度的分区。
     #[must_use]
     pub fn new(id: u64, title: impl Into<String>, content_height: f32) -> Self {
         Self {
@@ -45,23 +34,16 @@ impl AccordionSection {
     }
 }
 
-/// 手风琴的纯描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct AccordionDesc {
-    /// 整体堆叠容器。
     pub rect: Rect,
-    /// 从上到下排列的分区列表。
     pub sections: Vec<AccordionSection>,
-    /// 是否允许同时展开多个分区。
     pub allow_multiple: bool,
-    /// 单个标题栏的高度。
     pub header_height: f32,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl AccordionDesc {
-    /// 使用指定分区创建手风琴。
     #[must_use]
     pub fn new(rect: Rect, sections: Vec<AccordionSection>) -> Self {
         Self {
@@ -73,14 +55,12 @@ impl AccordionDesc {
         }
     }
 
-    /// 限制同一时间仅允许展开一个分区。
     #[must_use]
     pub fn exclusive(mut self) -> Self {
         self.allow_multiple = false;
         self
     }
 
-    /// 指定分区的标题栏矩形。
     #[must_use]
     pub fn header_rect(&self, state: &AccordionState, index: usize) -> Rect {
         let y = self.section_origin(state, index);
@@ -92,7 +72,6 @@ impl AccordionDesc {
         )
     }
 
-    /// 指定分区的可见内容区矩形。
     #[must_use]
     pub fn body_rect(&self, state: &AccordionState, index: usize) -> Rect {
         let header = self.header_rect(state, index);
@@ -102,7 +81,6 @@ impl AccordionDesc {
         Rect::new(header.origin.x, header.max().y, header.size.x, height)
     }
 
-    /// 指定分区的顶部边缘位置（位于所有前置内容区高度之后）。
     #[must_use]
     pub fn section_origin(&self, state: &AccordionState, index: usize) -> f32 {
         let mut y = self.rect.origin.y;
@@ -112,7 +90,6 @@ impl AccordionDesc {
         y
     }
 
-    /// 包含标题栏与动画内容区在内的总布局高度。
     #[must_use]
     pub fn content_height(&self, state: &AccordionState) -> f32 {
         let headers = self.sections.len() as f32 * self.header_height;
@@ -123,16 +100,13 @@ impl AccordionDesc {
     }
 }
 
-/// 手风琴的实时状态。
 #[derive(Clone, Debug, PartialEq)]
 pub struct AccordionState {
-    /// 每个分区的展开状态位。
     pub open_mask: u64,
     heights: Vec<Spring>,
 }
 
 impl AccordionState {
-    /// 创建包含 `count` 个分区的状态，初始全部关闭。
     #[must_use]
     pub fn new(count: usize) -> Self {
         Self {
@@ -143,19 +117,16 @@ impl AccordionState {
         }
     }
 
-    /// 判断指定分区是否处于展开（或正在展开）状态。
     #[must_use]
     pub fn is_open(&self, index: usize) -> bool {
         index < u64::BITS as usize && (self.open_mask >> index) & 1 == 1
     }
 
-    /// 判断指定分区的内容区是否已完全折叠，可跳过构建。
     #[must_use]
     pub fn is_collapsed(&self, index: usize) -> bool {
         self.body_height(index) < ACCORDION_COLLAPSE_EPSILON
     }
 
-    /// 指定分区的当前动画内容区高度。
     #[must_use]
     pub fn body_height(&self, index: usize) -> f32 {
         self.heights
@@ -163,9 +134,6 @@ impl AccordionState {
             .map_or(0.0, |spring| spring.value.max(0.0))
     }
 
-    /// 指定分区的动画展开度，`0.0..=1.0`。
-    ///
-    /// 用于旋转展开箭头：与内容区共用同一弹簧，因此箭头与面板进度始终一致。
     #[must_use]
     pub fn progress(&self, desc: &AccordionDesc, index: usize) -> f32 {
         let full = desc
@@ -178,10 +146,6 @@ impl AccordionState {
         (self.body_height(index) / full).clamp(0.0, 1.0)
     }
 
-    /// 展开指定分区。
-    ///
-    /// 在互斥模式下会关闭其余所有分区；调用方仍需运行
-    /// [`Self::advance`]，使关闭中的内容区以动画收起而非直接消失。
     pub fn open(&mut self, desc: &AccordionDesc, index: usize) -> bool {
         if index >= desc.sections.len() {
             return false;
@@ -195,7 +159,6 @@ impl AccordionState {
         !was_open
     }
 
-    /// 关闭指定分区。
     pub fn close(&mut self, desc: &AccordionDesc, index: usize) -> bool {
         if !self.is_open(index) {
             return false;
@@ -205,7 +168,6 @@ impl AccordionState {
         true
     }
 
-    /// 切换指定分区的展开状态。
     pub fn toggle(&mut self, desc: &AccordionDesc, index: usize) -> bool {
         if self.is_open(index) {
             self.close(desc, index)
@@ -214,8 +176,6 @@ impl AccordionState {
         }
     }
 
-    /// 归约手风琴标题键盘操作：`Enter`/`Space` 切换展开并产出 `WidgetIntent::Expanded`，
-    /// `ArrowUp`/`ArrowDown`/`Home`/`End` 移动聚焦分区索引。
     #[must_use]
     pub fn handle_key(
         &mut self,
@@ -231,7 +191,6 @@ impl AccordionState {
             return crate::ergonomics::WidgetReduceOutcome::ignored();
         }
         let last = desc.sections.len() - 1;
-        // shortcut-gate: allow: 兼容旧版直接按键调用，命令化入口为 handle_command
         match chord.key {
             unbound_input::KeyName::Named("ArrowUp") => {
                 *focused_index = focused_index.saturating_sub(1);
@@ -264,7 +223,6 @@ impl AccordionState {
         }
     }
 
-    /// 处理已解析的命令事件（手风琴导航与确认切换）。
     #[must_use]
     pub fn handle_command(
         &mut self,
@@ -303,7 +261,6 @@ impl AccordionState {
         }
     }
 
-    /// 将所有弹簧目标设为各自对应的展开或关闭高度。
     pub fn sync_targets(&mut self, desc: &AccordionDesc) {
         if self.heights.len() < desc.sections.len() {
             self.heights.resize_with(desc.sections.len(), || {
@@ -320,7 +277,6 @@ impl AccordionState {
         }
     }
 
-    /// 在给定 [`MotionPolicy`] 下按 `MotionCategory::Movement` 步进所有弹簧；返回是否仍有内容区在运动。
     pub fn advance_with_policy(&mut self, dt: f32, policy: MotionPolicy) -> bool {
         let mut moving = false;
         for spring in &mut self.heights {
@@ -329,13 +285,11 @@ impl AccordionState {
         moving
     }
 
-    /// 是否仍有内容区正在播放动画。
     #[must_use]
     pub fn is_animating(&self) -> bool {
         self.heights.iter().any(|spring| !spring.is_settled())
     }
 
-    /// 直接将所有内容区置于目标位置，无动画过渡。
     pub fn snap(&mut self, desc: &AccordionDesc) {
         self.sync_targets(desc);
         for spring in &mut self.heights {
@@ -344,51 +298,38 @@ impl AccordionState {
     }
 }
 
-/// 手风琴绘制使用的颜色槽位。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AccordionTokens {
-    /// 内容区背景色。
     pub body: Token,
-    /// 闲置标题栏背景色。
     pub header: Token,
-    /// 悬停标题栏背景色。
     pub header_hover: Token,
-    /// 按下标题栏背景色。
     pub header_pressed: Token,
-    /// 展开状态标题栏背景色。
     pub header_open: Token,
-    /// 标题文字颜色。
     pub text: Token,
-    /// 展开状态下的标题文字颜色。
     pub text_open: Token,
-    /// 折叠指示箭头颜色。
     pub chevron: Token,
-    /// 标题栏下方细分隔线颜色。
     pub divider: Token,
-    /// 键盘焦点环颜色。
     pub focus_ring: Token,
 }
 
 impl AccordionTokens {
-    /// 标准配色方案。
     #[must_use]
     pub fn standard() -> Self {
         Self {
-            body: Token::CARD_BG,             // Expander background = CardBackgroundFillColorDefault
-            header: Token::CARD_BG,           // ExpanderHeaderBackground = CardBackgroundFillColorDefault
-            header_hover: Token::CARD_BG_HOVER, // 卡片悬停柔白/提亮薄纱
-            header_pressed: Token::CARD_BG_PRESSED, // 卡片按压薄纱
-            header_open: Token::CARD_BG,      // ExpanderHeaderBackground（展开态同色）
-            text: Token::TEXT_PRIMARY, // ExpanderHeaderForeground = TextFillColorPrimary
+            body: Token::CARD_BG,
+            header: Token::CARD_BG,
+            header_hover: Token::CARD_BG_HOVER,
+            header_pressed: Token::CARD_BG_PRESSED,
+            header_open: Token::CARD_BG,
+            text: Token::TEXT_PRIMARY,
             text_open: Token::TEXT_PRIMARY,
-            chevron: Token::TEXT_PRIMARY, // ExpanderChevronForeground = TextFillColorPrimary
-            divider: Token::DIVIDER,      // DividerStrokeColorDefault
+            chevron: Token::TEXT_PRIMARY,
+            divider: Token::DIVIDER,
             focus_ring: Token::FOCUS_RING,
         }
     }
 }
 
-/// 发射单个标题栏：包含背景、标题、旋转箭头及命中区域。
 #[must_use]
 pub fn emit_accordion_header(
     desc: &AccordionDesc,
@@ -426,7 +367,7 @@ pub fn emit_accordion_header(
         tokens.header
     };
     primitives.push(surface(
-        rect, 4.0, // ControlCornerRadius = 4
+        rect, 4.0,
         fill, desc.z,
     ));
     glyphs(
@@ -437,7 +378,6 @@ pub fn emit_accordion_header(
         &mut payloads,
     );
 
-    // 箭头随驱动内容区高度的同一弹簧从 ">" 旋转为 "v"。
     let progress = state.progress(desc, index);
     let angle = progress * std::f32::consts::FRAC_PI_2;
     let cx = rect.origin.x + 16.0;
@@ -510,10 +450,6 @@ pub fn emit_accordion_header(
     out
 }
 
-/// 发射单个分区的内容区表面。
-///
-/// 调用方将子节点裁剪到此矩形内；发射的表面使半展开状态
-/// 的内容区呈现为完整面板，而非空白缺口。
 #[must_use]
 pub fn emit_accordion_body(
     desc: &AccordionDesc,
@@ -528,7 +464,7 @@ pub fn emit_accordion_body(
     WidgetOutput {
         primitives: vec![outlined(
             rect,
-            4.0, // ControlCornerRadius = 4
+            4.0,
             tokens.body,
             tokens.divider,
             1.0,

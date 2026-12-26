@@ -1,15 +1,3 @@
-//! `#1497` 动态时间戳池、`PassScope` 事件树、Indirect 回读与混合 RT 截存底座 Lavapipe 离屏集成测试。
-//!
-//! 在 Mesa Lavapipe（`UNBOUND_TEST_GPU=cpu`）或原生 Vulkan 1.3 设备上强断言验证：
-//! 1. `Off` 模式零查询/零拷贝；`TimingOnly` 模式零 RT 拷贝、Indirect 256B `draw_count` 精确一致，
-//!    且 `FrameTiming` 与事件树派生值 100% 单源一致；
-//! 2. `Inspect` 模式 `D32_SFLOAT` Reverse-Z 深度回读（背景 `0.0`、前景不透明图元非零）、`FinalColor` 与
-//!    `BackdropPreComposite` 锚点截存，以及一次性捕获自动回退 `Off`；
-//! 3. 无 `TRANSFER_SRC` 的外部颜色目标（模拟不支持 `TRANSFER_SRC` 的 Swapchain）自动走离屏镜像兜底并保持像素精确；
-//! 4. `CustomViewportPass` 零签名改动下自动生成父/子事件节点并截存颜色与深度附件；
-//! 5. `DynamicTimestampPool` 单帧超过 128 marks 时安全截断（不 panic、`timestamps_truncated == true`、`raw_ticks` 单调递增）；
-//! 6. 双预览槽（槽 0 / 槽 1）独立绑定与 `wait_all_in_flight_and_unbind_preview` 安全解绑。
-
 use ash::vk;
 use unbound_gpu::capture::{
     CAPTURE_SCHEMA_VERSION, CaptureMode, DualLayerEpoch, GpuMetricAvailability, PassEventKind,
@@ -74,19 +62,16 @@ fn build_scene<'a>(
     }
 }
 
-/// 读取 `B8G8R8A8` 像素缓冲中 `(x, y)` 处 `(r, g, b, a)`。
 fn bgra_pixel(bytes: &[u8], width: u32, x: u32, y: u32) -> (u8, u8, u8, u8) {
     let idx = ((y * width + x) * 4) as usize;
     (bytes[idx + 2], bytes[idx + 1], bytes[idx], bytes[idx + 3])
 }
 
-/// 读取 `R8G8B8A8` 像素缓冲中 `(x, y)` 处 `(r, g, b, a)`。
 fn rgba_pixel(bytes: &[u8], width: u32, x: u32, y: u32) -> (u8, u8, u8, u8) {
     let idx = ((y * width + x) * 4) as usize;
     (bytes[idx], bytes[idx + 1], bytes[idx + 2], bytes[idx + 3])
 }
 
-/// 测试 `Off` 模式零查询/零拷贝，以及 `TimingOnly` 模式零 RT 拷贝、Indirect 256B 精确回读与单源 `FrameTiming`。
 #[test]
 fn off_mode_zero_capture_and_timing_only_indirect_and_single_source_timing() {
     let _guard = gpu_test_guard();
@@ -110,7 +95,6 @@ fn off_mode_zero_capture_and_timing_only_indirect_and_single_source_timing() {
     ];
     let transforms = [GpuTransform::IDENTITY];
 
-    // 1. 默认 `Off` 模式：零时间戳、零捕获结果。
     assert_eq!(renderer.capture_mode(), CaptureMode::Off);
     assert!(!renderer.timing_enabled());
     let scene_off = build_scene(width, height, &prims, &transforms, &[], 1);
@@ -118,7 +102,6 @@ fn off_mode_zero_capture_and_timing_only_indirect_and_single_source_timing() {
     let off_cap = renderer.read_last_capture_blocking().expect("off readback");
     assert!(off_cap.is_none(), "Off mode must not produce a capture");
 
-    // 2. `TimingOnly` 模式：零 RT 拷贝、强断言 Indirect 256B `draw_count` 与 `visible_primitives`。
     let epoch = DualLayerEpoch::new(7, 3);
     renderer.set_capture_epoch(epoch);
     assert_eq!(renderer.capture_epoch(), epoch);
@@ -147,7 +130,6 @@ fn off_mode_zero_capture_and_timing_only_indirect_and_single_source_timing() {
     assert!(cap.used_timestamp_marks > 0);
     assert!(cap.used_timestamp_marks <= MAX_QUERIES_PER_FRAME);
 
-    // 验证关键 Pass 节点完备性。
     assert!(
         cap.events
             .iter()
@@ -179,7 +161,6 @@ fn off_mode_zero_capture_and_timing_only_indirect_and_single_source_timing() {
             .any(|e| matches!(e.kind, PassEventKind::UiPass { .. }))
     );
 
-    // 强断言 Indirect 256B 回读精确值（3 个不透明矩形合批为 1 次 draw，6 顶点/实例）。
     let indirect_node = cap
         .events
         .iter()
@@ -195,7 +176,6 @@ fn off_mode_zero_capture_and_timing_only_indirect_and_single_source_timing() {
     assert_eq!(indirect.commands[0].vertex_count, 4);
     assert_eq!(indirect.commands[0].instance_count, 3);
 
-    // 强断言 `FrameTiming` 与事件树派生 100% 单源一致。
     let derived = derive_frame_timing_from_events(&cap.events);
     assert_eq!(cap.frame_timing, derived);
     if renderer.gpu.timestamp_supported() {
@@ -213,7 +193,6 @@ fn off_mode_zero_capture_and_timing_only_indirect_and_single_source_timing() {
     }
 }
 
-/// 测试 `Inspect` 模式下的 Reverse-Z `D32_SFLOAT` 深度回读、`FinalColor`、`BackdropPreComposite` 与一次性自动回退。
 #[test]
 fn inspect_mode_captures_exact_reverse_z_depth_final_color_and_backdrop_anchor() {
     let _guard = gpu_test_guard();
@@ -229,8 +208,6 @@ fn inspect_mode_captures_exact_reverse_z_depth_final_color_and_backdrop_anchor()
     theme[4] = Color::from_srgb8(255, 0, 0, 255).to_rgba16f();
     renderer.write_theme(&theme).expect("write theme");
 
-    // 位于右侧 `(64..112, 32..96)` 的不透明核心纯红矩形（z = 120 > split_z = 100，在终末 Pass 写入 Reverse-Z 深度），
-    // 以及位于左侧 `(16..56, 16..56)` 的后景模糊浮层。
     let mut fg_rect = make_rect(56.0, 32.0, 64.0, 72.0, 4, 120);
     fg_rect.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
         PrimType::RoundedRect,
@@ -253,7 +230,6 @@ fn inspect_mode_captures_exact_reverse_z_depth_final_color_and_backdrop_anchor()
         fade_opacity: 1.0,
     }];
 
-    // 从 `Off` 武装一次性 `Inspect` 捕获。
     assert_eq!(renderer.capture_mode(), CaptureMode::Off);
     renderer
         .arm_one_shot_capture(CaptureMode::Inspect)
@@ -270,7 +246,6 @@ fn inspect_mode_captures_exact_reverse_z_depth_final_color_and_backdrop_anchor()
     assert!(!res.capture.used_swapchain_mirror);
     assert!(!res.rt_textures.is_empty());
 
-    // 验证 `BackdropPreComposite`、`FinalDepth`、`FinalColor` 锚点齐全。
     assert!(
         res.rt_textures
             .iter()
@@ -289,7 +264,6 @@ fn inspect_mode_captures_exact_reverse_z_depth_final_color_and_backdrop_anchor()
         .expect("FinalDepth anchor");
     assert_eq!(final_depth.meta.format, vk::Format::D32_SFLOAT);
 
-    // 强断言 `FinalColor` 像素（不透明红矩形内部 `(80, 64)` 应为纯红）。
     let color_bytes = final_color
         .readback_color_bytes(&renderer.gpu)
         .expect("readback FinalColor");
@@ -299,7 +273,6 @@ fn inspect_mode_captures_exact_reverse_z_depth_final_color_and_backdrop_anchor()
         "got ({r},{g},{b},{a})"
     );
 
-    // 强断言 `D32_SFLOAT` Reverse-Z 深度（背景 `(4, 4)` 精确为 `0.0`，不透明前景 `(80, 64)` 严格大于 `0.0` 且 `<= 1.0`）。
     let depth_f32 = final_depth
         .readback_depth_f32(&renderer.gpu)
         .expect("readback FinalDepth");
@@ -311,12 +284,10 @@ fn inspect_mode_captures_exact_reverse_z_depth_final_color_and_backdrop_anchor()
         "Reverse-Z opaque foreground depth must be in (0.0, 1.0], got {fg_depth}"
     );
 
-    // 释放截存纹理资源。
     unsafe {
         res.destroy_textures(&renderer.gpu);
     }
 
-    // 验证一次性 `Inspect` 在下一帧自动回退为 `Off`。
     let scene2 = build_scene(width, height, &prims, &transforms, &[], 2);
     renderer.render(&scene2).expect("post-oneshot render");
     let post = renderer
@@ -328,7 +299,6 @@ fn inspect_mode_captures_exact_reverse_z_depth_final_color_and_backdrop_anchor()
     );
 }
 
-/// 测试无 `TRANSFER_SRC` 外部颜色目标（模拟不支持 `TRANSFER_SRC` 的 Swapchain）自动走离屏镜像兜底。
 #[test]
 fn inspect_swapchain_without_transfer_src_uses_offscreen_mirror_fallback() {
     let _guard = gpu_test_guard();
@@ -343,7 +313,6 @@ fn inspect_swapchain_without_transfer_src_uses_offscreen_mirror_fallback() {
     theme[7] = Color::from_srgb8(0, 255, 0, 255).to_rgba16f();
     renderer.write_theme(&theme).expect("write theme");
 
-    // 显式创建不带 `TRANSFER_SRC` 标志的外部颜色图像（仅 `COLOR_ATTACHMENT | TRANSFER_DST`）。
     let (ext_img, ext_mem, ext_view) = unsafe {
         let img = renderer
             .gpu
@@ -462,7 +431,6 @@ fn inspect_swapchain_without_transfer_src_uses_offscreen_mirror_fallback() {
     }
 }
 
-/// 零签名改动验证用的最小自定义视口 Pass（宿主自动生成 `pre_render` + `record_pass` 子事件节点）。
 #[derive(Debug)]
 struct InspectProbeViewportPass {
     id: ViewportId,
@@ -482,7 +450,6 @@ impl CustomViewportPass for InspectProbeViewportPass {
     fn record_pass(&mut self, _ctx: &ViewportPassContext<'_>) {}
 }
 
-/// 测试 `CustomViewportPass` 在零公开 trait 签名改动下自动记录父/子事件节点并截存颜色与深度 RT。
 #[test]
 fn custom_viewport_auto_records_child_events_and_captures_color_and_depth() {
     let _guard = gpu_test_guard();
@@ -566,7 +533,6 @@ fn custom_viewport_auto_records_child_events_and_captures_color_and_depth() {
     }
 }
 
-/// 测试 `DynamicTimestampPool` 单帧写入超过 128 marks 时安全截断不 panic，并保持 0..128 单调递增。
 #[test]
 fn dynamic_timestamp_pool_truncates_past_128_marks_without_panic() {
     let _guard = gpu_test_guard();
@@ -668,7 +634,6 @@ fn dynamic_timestamp_pool_truncates_past_128_marks_without_panic() {
     }
 }
 
-/// 测试双预览槽（槽 0 / 槽 1）独立 Bindless 绑定与 `wait_all_in_flight_and_unbind_preview` 安全解绑。
 #[test]
 fn dual_preview_slots_bind_distinct_slots_and_unbind_cleanly() {
     let _guard = gpu_test_guard();
@@ -677,7 +642,6 @@ fn dual_preview_slots_bind_distinct_slots_and_unbind_cleanly() {
     };
     let mut renderer = Renderer::new(gpu, 64, 64).expect("renderer");
 
-    // 创建两张最小 4x4 纹理作为双预览槽绑定目标。
     let create_tiny_tex = || unsafe {
         let img = renderer
             .gpu
@@ -768,8 +732,6 @@ fn dual_preview_slots_bind_distinct_slots_and_unbind_cleanly() {
     }
 }
 
-/// 验证仅开启一次性 `Inspect` 抓帧且常驻计时为 `false` 时，调用 `set_timing_enabled(false)`
-/// 不得清空在飞 `DynamicTimestampPool`，待最后一笔抓帧退役后自动回落关闭。
 #[test]
 fn one_shot_inspect_survives_set_timing_disabled_and_auto_retires_to_off() {
     let _guard = gpu_test_guard();
@@ -787,14 +749,12 @@ fn one_shot_inspect_survives_set_timing_disabled_and_auto_retires_to_off() {
     let transforms = [GpuTransform::IDENTITY];
     let scene = build_scene(width, height, &prims, &transforms, &[], 1);
 
-    // 模拟仅打开 F12 Frame 面板（perf_active == false）：先武装一次性抓帧，再渲染帧 N。
     assert_eq!(renderer.capture_mode(), CaptureMode::Off);
     renderer
         .arm_one_shot_capture(CaptureMode::Inspect)
         .expect("arm one-shot inspect");
     renderer.render(&scene).expect("render frame N");
 
-    // 紧接着在退役前调用 set_timing_enabled(false)（模拟主循环 perf_active == false）。
     let still_active = renderer
         .set_timing_enabled(false)
         .expect("set_timing_enabled(false)");
@@ -803,7 +763,6 @@ fn one_shot_inspect_survives_set_timing_disabled_and_auto_retires_to_off() {
         "in-flight one-shot capture must keep DynamicTimestampPool enabled until retirement"
     );
 
-    // 驱动槽位退役并取回抓帧结果。
     let mut completed = None;
     for scene_gen in 2..=6 {
         let next_scene = build_scene(width, height, &prims, &transforms, &[], scene_gen);
@@ -843,7 +802,6 @@ fn one_shot_inspect_survives_set_timing_disabled_and_auto_retires_to_off() {
         assert!(cap.total_gpu_ms.is_some_and(|ms| ms >= 0.0));
     }
 
-    // 最后一笔在飞抓帧退役且无常驻消费者后，池状态必须自动回落关闭。
     assert!(
         !renderer.timing_enabled(),
         "DynamicTimestampPool must automatically fall back to Off after last capture retires"

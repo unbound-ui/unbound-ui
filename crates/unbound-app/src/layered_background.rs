@@ -1,16 +1,3 @@
-//! 统一分层背景与云母合成宿主（Layered Background + Mica Host）。
-//!
-//! 职责：将窗口底层后景材质（原生 DWM 与自绘 [`MicaBackdrop`] 回退）、上层背景内容
-//! （纯色、图片、幻灯片、实时动效 `LiveMotion`、视频）与前景可读性薄纱收敛到单一管线，
-//! 并同步产出结构化的 [`BackdropDegradationReason`] 供设置页内联展示。
-//!
-//! 设计红线：
-//! - 默认 `BackgroundMode::None` 透出底层云母/后景材质，严禁在非 `SolidColor` 模式下
-//!   绘制硬编码 `alpha = 1.0` 的不透明底板遮死云母；
-//! - 绝不擅自改写用户显式持久化的 `opacity = 1.0`：当 `mode != BackgroundMode::None`
-//!   且 `opacity >= 1.0` 时，自动挂起底层 DWM 合成开销并通过
-//!   [`BackdropDegradationReason::OccludedByOpaqueContent`] 向用户透明解释原因。
-
 use unbound_backdrop::{
     BackdropDegradationReason, BackdropInputs, BackdropPlan, BackdropSelection, BackdropSource,
     FallbackReason, MaterialKind, PixelRect, UnavailableReason, primary_screen_rect,
@@ -27,10 +14,6 @@ use crate::appearance::AppearanceCaps;
 use crate::backdrop::MicaBackdrop;
 use crate::{AppEventSender, ViewBuilder, mix_key};
 
-/// 将设置层的 [`BackdropPreference`] 映射为后景计划层的 [`BackdropSelection`]。
-///
-/// 默认使用 [`BackdropSource::Auto`]，确保原生 DWM 可用时走系统原生通道、
-/// 不可用时平滑回退至 [`MicaBackdrop`] 自绘云母而不退化成死板纯色。
 #[must_use]
 pub const fn backdrop_preference_to_selection(preference: BackdropPreference) -> BackdropSelection {
     match preference {
@@ -52,10 +35,6 @@ pub const fn backdrop_preference_to_selection(preference: BackdropPreference) ->
     }
 }
 
-/// 综合用户请求的材质偏好、主题、系统透明策略、上层背景配置与 [`BackdropPlan`]
-/// 推导出结构化退化原因（6 态，零自由文本拼装）。
-///
-/// 仅当用户显式请求了非 `None` / 非 `Transparent` 材质时返回 `Some(reason)`。
 #[must_use]
 pub fn derive_backdrop_degradation_reason(
     requested_preference: BackdropPreference,
@@ -106,50 +85,29 @@ pub fn derive_backdrop_degradation_reason(
     }
 }
 
-/// 分层背景宿主同步输入（纯值，无系统调用）。
 #[derive(Copy, Clone, Debug)]
 pub struct LayeredBackgroundInputs<'a> {
-    /// 用户持久化的窗口后景材质偏好。
     pub backdrop_preference: BackdropPreference,
-    /// 用户持久化的后景效果强度（`0.0..=1.0`）。
     pub backdrop_strength: f32,
-    /// 托管背景配置节（直接嵌入，禁止手工投影）。
     pub background: &'a BackgroundSettings,
-    /// 当前解析生效的主题类型。
     pub theme: ThemeKind,
-    /// 操作系统全局透明效果开关。
     pub system_transparency_enabled: bool,
-    /// 当前窗口与渲染管线能力。
     pub caps: AppearanceCaps,
-    /// 窗口在桌面坐标系中的物理矩形（用于自绘云母 UV 裁切）。
     pub window_screen_rect: Option<PixelRect>,
-    /// 窗口当前是否处于激活前景态。
     pub window_active: bool,
 }
 
-/// 单帧分层背景合成计划（供窗口清屏、根背景绘制、LiveMotion 激活与设置页退化提示统一消费）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayeredBackgroundFrame {
-    /// 经双层叠加规则解析后的运行期生效后景材质偏好。
     pub effective_backdrop: BackdropPreference,
-    /// 后景计划（含清屏 Alpha、DWM 材质请求、自绘纹理参数与 UV）。
     pub plan: BackdropPlan,
-    /// 根背景是否必须透明以透出底层云母或 GPU LiveMotion Pass。
     pub root_background_transparent: bool,
-    /// 上层实时动效（LiveMotion）是否处于活跃可见状态。
     pub live_motion_active: bool,
-    /// 纯色模式上层叠色与不透明度（仅 `BackgroundMode::SolidColor` 且 `opacity > 0.001` 时为 `Some`）。
     pub solid_overlay: Option<([u8; 4], f32)>,
-    /// 自定义媒体模式下的前景可读性保护薄纱（颜色与不透明度）。
     pub readability_scrim: Option<(Color, f32)>,
-    /// 结构化后景退化原因（`None` 表示后景按预期生效，零退化）。
     pub degradation_reason: Option<BackdropDegradationReason>,
 }
 
-/// 统一分层背景与云母合成宿主。
-///
-/// 封装 [`MicaBackdrop`] 自绘云母回退、双层后景计划推导、退化原因计算与上层按 `opacity` 混合，
-/// 供所有桌面应用宿主直接复用，消除各应用手写背景底板导致的云母遮挡与状态漂移。
 #[derive(Debug, Default)]
 pub struct LayeredBackgroundHost {
     mica: MicaBackdrop,
@@ -157,7 +115,6 @@ pub struct LayeredBackgroundHost {
 }
 
 impl LayeredBackgroundHost {
-    /// 创建新的分层背景合成宿主。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -166,18 +123,15 @@ impl LayeredBackgroundHost {
         }
     }
 
-    /// 只读访问内置自绘云母背板。
     #[must_use]
     pub fn mica(&self) -> &MicaBackdrop {
         &self.mica
     }
 
-    /// 可变访问内置自绘云母背板（用于壁纸变更失效通知等）。
     pub fn mica_mut(&mut self) -> &mut MicaBackdrop {
         &mut self.mica
     }
 
-    /// 仅推导本帧分层背景计划（不触发异步纹理生成，适合无头单元测试与纯值推导）。
     #[must_use]
     pub fn evaluate(&self, inputs: LayeredBackgroundInputs<'_>) -> LayeredBackgroundFrame {
         let opacity = inputs.background.clamped_opacity();
@@ -255,7 +209,6 @@ impl LayeredBackgroundHost {
         }
     }
 
-    /// 同步后景计划并驱动自绘云母异步生成管线，返回本帧完整合成计划。
     pub fn sync(
         &mut self,
         inputs: LayeredBackgroundInputs<'_>,
@@ -269,12 +222,10 @@ impl LayeredBackgroundHost {
         frame
     }
 
-    /// 在视图树最底层绘制自绘云母背板（当走自绘路径时返回 `true`）。
     pub fn draw_mica_layer(&mut self, view: &mut ViewBuilder<'_>, root_key: u64) -> bool {
         self.mica.draw(view, mix_key(root_key, 0x4D49_4341))
     }
 
-    /// 计算根背景矩形应使用的填充令牌（云母或实时动效透出时强制返回透明槽位 `Token::NONE`）。
     #[must_use]
     pub const fn root_fill_token(
         frame: &LayeredBackgroundFrame,
@@ -287,8 +238,6 @@ impl LayeredBackgroundHost {
         }
     }
 
-    /// 构造 `SolidColor` 模式的上层按 `opacity` 混合图元输出（非纯色模式或透明度为 0 时返回 `None`，
-    /// 严禁在非纯色模式下绘制硬编码 `alpha = 1.0` 底板遮死云母）。
     #[must_use]
     pub fn build_solid_overlay_output(
         viewport: Rect,

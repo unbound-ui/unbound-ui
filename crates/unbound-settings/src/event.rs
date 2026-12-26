@@ -1,9 +1,3 @@
-//! 设置系统强类型事件流、视图状态与纯函数状态归约器。
-//!
-//! 严格遵循 ADR-0062 状态持久化红线：
-//! - 所有 [`ScrollableArea`] 均显式声明 [`ScrollPersistence`]（导航栏 `Persist`，内容区与全页搜索 `Ephemeral`）；
-//! - 所有文件选择、网络探针与更新下载/重启操作仅发射意图事件，框架核心零磁盘 I/O 与零阻塞对话框。
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
@@ -68,96 +62,63 @@ use super::state::{
     store_set_window_close_policy, store_surface_style, store_tab_sizing, store_theme_preference,
 };
 
-/// 侧边导航栏滚动区的稳定持久化语义键（ADR-0062）。
 pub const NAV_SCROLL_PERSIST_KEY: &str = "settings_system.nav_scroll";
 
-/// 设置主内容区滚动区的节点哈希基键（ADR-0062 / ADR-0151：当前策略为 `Ephemeral`，保留常量供兼容导出与路由哈希派生）。
 pub const CONTENT_SCROLL_PERSIST_KEY: &str = "settings_system.content_scroll";
 
-/// 全页搜索结果滚动区的节点哈希基键（ADR-0062 / ADR-0151：当前策略为 `Ephemeral`，保留常量供兼容导出与查询词哈希派生）。
 pub const FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY: &str = "settings_system.search_results_scroll";
 
-/// 全局全部重置二次确认模态弹窗标识。
 pub const MODAL_ID_CONFIRM_RESET_ALL: &str = "settings.confirm_reset_all";
 
-/// 按页/按域重置二次确认模态弹窗标识前缀（后接目标域 ID）。
 pub const MODAL_ID_CONFIRM_RESET_DOMAIN_PREFIX: &str = "settings.confirm_reset_domain:";
 
-/// 破坏性重置与清理目标二次确认模态弹窗标识。
 pub const MODAL_ID_CONFIRM_RESET_TARGETS: &str = "settings.confirm_reset_targets";
 
-/// MCP 管理员高危权限二次确认模态弹窗标识（G2 BG-03）。
 pub const MODAL_ID_CONFIRM_MCP_ADMIN: &str = "settings.confirm_mcp_admin";
 
-/// 已记忆弹窗决策「全部清除」二次确认模态弹窗标识（G2 BG-05）。
 pub const MODAL_ID_CONFIRM_PROMPT_CLEAR_ALL: &str = "settings.confirm_prompt_clear_all";
 
-/// 脏草稿 / 待提交队列离开守卫三钮模态弹窗标识（G2 BG-16）。
 pub const MODAL_ID_LEAVE_GUARD: &str = "settings.leave_guard";
 
-/// 更新下载取消确认模态弹窗标识（G2 BG-12）。
 pub const MODAL_ID_CONFIRM_UPDATE_CANCEL: &str = "settings.confirm_update_cancel";
 
-/// 快捷键 JSON 导入模态弹窗标识（G1 BG-02）。
 pub const MODAL_ID_SHORTCUTS_IMPORT_JSON: &str = "settings.shortcuts_import_json";
 
-/// 脏草稿 / 待提交队列离开守卫挂起目标上下文（G2 BG-16）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingNavigationGuard {
-    /// 用户试图前往的目标模块标识。
     pub target_module: SettingsModuleId,
-    /// 可选目标子页面标识。
     pub target_subpage: Option<String>,
-    /// 离开前是否存在未保存的网络设置草稿。
     pub has_network_draft: bool,
-    /// 离开前是否存在未提交的安装产物变更队列。
     pub has_install_pending: bool,
 }
 
-/// 统一搜索命中或跨表面跳转产出的导航意图。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingsNavigationIntent {
-    /// 位于主设置中心页内：自动切换模块/子页、展开父折叠卡并滚动定位高亮目标项。
     NavigateSettingsPage {
-        /// 目标模块标识。
         module_id: SettingsModuleId,
-        /// 可选子页面标识。
         subpage_id: Option<String>,
-        /// 可选所属折叠卡/分节标识（用于自动展开父 `SettingsExpander`）。
         section_id: Option<String>,
-        /// 目标设置项稳定 ID（用于滚动定位与短暂高亮）。
         item_id: String,
     },
-    /// 位于外部独立弹窗或工具栏内：交由宿主拉起目标弹窗并高亮目标项。
     OpenExternalPopup {
-        /// 外部弹窗表面唯一标识。
         surface_id: String,
-        /// 目标设置项稳定 ID。
         item_id: String,
     },
 }
 
-/// `SoftRestart` 设置项变更后的三态提交栏状态。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SoftRestartBannerState {
-    /// 当前无待软重启变更且无需提示。
     #[default]
     Hidden,
-    /// 存在尚未生效的 `SoftRestart` 更改，展示完整操作栏（立即重启 / 稍后 / 撤销更改）。
     PendingChanges {
-        /// 待重启生效的设置项数量。
         count: usize,
     },
-    /// 用户已选择稍后重启，收敛为轻量提醒态并保留立即重启入口。
     RestartDeferred {
-        /// 待重启生效的设置项数量。
         count: usize,
     },
-    /// 软重启已确认应用完成，展示简洁已应用反馈态。
     Applied,
 }
 
-/// 默认展开的核心设置折叠卡标识列表。
 pub const DEFAULT_EXPANDED_SECTIONS: [&str; 8] = [
     "appearance.theme",
     "appearance.accent",
@@ -169,429 +130,224 @@ pub const DEFAULT_EXPANDED_SECTIONS: [&str; 8] = [
     "motion.effects",
 ];
 
-/// 设置系统对外发射的强类型事件流。
-///
-/// 严格区分两类变体：
-/// 1. **纯内存状态归约变体**：宿主可直接调用 [`apply_event`] 确定性更新 [`SettingsStore`] 与 [`SettingsViewState`]；
-/// 2. **异步操作意图变体**：`apply_event` 中为空操作，由宿主或 Layer 2 更新/网络协调器异步承接。
 #[derive(Clone, Debug, PartialEq)]
 pub enum SettingsEvent {
-    /// 切换主题模式（跟随系统 / 浅色 / 深色 / 高对比度）。
     ThemeChanged(ThemePreference),
-    /// 独立切换应用内部表面材质风格（Acrylic / Solid / Translucent / Flat，ADR-0085）。
     SurfaceStyleChanged(SurfaceStyle),
-    /// 切换全局圆角曲率预设（Sharp / CssRound / XiaomiAlive / IosSquircle / Custom）。
     CornerPresetChanged(CornerPreset),
-    /// 切换全局圆角半径缩放尺度（None / Compact / Standard / Generous）。
     CornerRadiusScaleChanged(CornerRadiusScale),
-    /// 拖动连续曲率滑块调整自定义超椭圆指数（自动切换至 `CornerPreset::Custom` 并钳制到 `[1.0, 10.0]`）。
     CornerCustomNChanged(f32),
-    /// 调节选中外框与焦点外框主宽度（逻辑像素，自动钳制到 `1.0..=4.0`，非有限值回退默认 `2.0`）。
     OutlinePrimaryWidthChanged(f32),
-    /// 调节外框相对内层控件边界的外扩贴合间距（逻辑像素，自动钳制到 `0.0..=4.0`，非有限值回退默认 `0.0`）。
     OutlineOutsetGapChanged(f32),
-    /// 切换焦点环视觉显示策略（`Auto` 仅键盘触发 / `Always` 始终显示，不隐藏选中外框）。
     FocusVisualPolicyChanged(FocusVisualPolicy),
-    /// 切换强调色来源（系统 / 品牌预设 / 自定义十六进制色）。
     AccentModeChanged(AccentMode),
-    /// 切换窗口后景材质偏好（Mica / Tabbed / Acrylic / None）。
     BackdropChanged(BackdropPreference),
-    /// 拖动连续滑块调整窗口后景效果强度（自动规范化到 `0.0..=1.0`，非有限值回退 `1.0`）。
     BackdropStrengthChanged(f32),
-    /// 切换内容页面背景渲染模式（跟随窗口 / 纯色）。
     PageBackgroundModeChanged(PageBackgroundMode),
-    /// 切换是否在标题栏与窗口边框上显示强调色。
     ShowAccentOnTitleBarChanged(bool),
-    /// 切换工作区标签宽度排布模式（自适应 `Adaptive` / 固定宽度 `Fixed`）。
     TabWidthModeChanged(TabWidthModePreference),
-    /// 调整固定宽度模式下的目标标签宽度（逻辑像素，自动钳制到 `100.0..=280.0`，非有限值回退 `140.0`）。
     TabFixedWidthChanged(f32),
-    /// 整体更新工作区标签宽度与尺寸约束配置（自动执行 `sanitize()` 规范化）。
     TabSizingChanged(TabSizingSettings),
-    /// 更新窗口背景个性化配置。
     BackgroundChanged(BackgroundSettings),
-    /// 请求宿主弹出系统文件对话框以选择背景图片（零阻塞 I/O 契约）。
     BrowsePictureRequested,
-    /// 请求宿主弹出系统目录对话框以选择幻灯片图片目录（零阻塞 I/O 契约）。
     BrowseSlideshowFolderRequested,
-    /// 请求切换到幻灯片下一张图片（由视图状态推进计数器并供宿主消费）。
     SlideshowNextRequested,
-    /// 请求宿主弹出系统文件对话框以选择动态背景视频（零阻塞 I/O 契约）。
     BrowseVideoRequested,
-    /// 变更应用 UI 缩放比例。
     UiScaleChanged(f32),
-    /// 变更字体族与字号缩放配置。
     FontChanged(FontSettings),
-    /// 变更帧率节拍、主动交互低延迟、呈现同步模式与后台失焦降帧配置（ADR-0136）。
     FramePacingChanged(FramePacingConfig),
-    /// 变更当前显示语言的 BCP-47 标签。
     LocaleChanged(String),
-    /// 变更日期与时间显示格式配置（四维正交设置整体归约）。
     DateTimeFormatChanged(DateTimeFormatSettings),
-    /// 变更动效速度、减弱动态效果与平滑滚动配置。
     MotionChanged(MotionSettings),
-    /// 变更全局加载占位防闪烁延迟策略配置（规范化钳制至 `0..=2000ms`）。
     LoadingFeedbackChanged(LoadingFeedbackSettings),
 
-    // ── 更新模块：纯内存归约变体 ──
-    /// 变更更新偏好配置（发布通道、自动检查开关、后台自动下载开关、退出时自动应用）。
     UpdateSettingsChanged {
-        /// 目标发布通道。
         channel: UpdateChannel,
-        /// 是否自动检查更新。
         auto_check: bool,
-        /// 发现新版本后是否在后台静默自动下载更新包。
         auto_download: bool,
-        /// 暂存就绪后是否在退出时自动交接更新。
         apply_on_exit: bool,
     },
-    /// 切换变更日志折叠卡展开态。
     UpdateReleaseNotesToggled(bool),
-    /// 切换手动下载引导折叠卡展开态。
     UpdateManualDownloadToggled(bool),
-    /// 切换「从本地安装包更新」折叠卡展开态。
     UpdateLocalPackageToggled(bool),
-    /// 更新本地离线安装包路径文本。
     UpdateLocalPackagePathChanged(String),
-    /// 更新本地离线安装包可选 SHA-256 校验和文本。
     UpdateLocalPackageSha256Changed(String),
 
-    // ── 更新模块：异步操作意图变体 ──
-    /// 请求检查新版本更新。
     UpdateCheckRequested,
-    /// 请求下载并暂存当前可用更新。
     UpdateDownloadRequested,
-    /// 请求暂停当前下载任务（保留磁盘断点与上下文）。
     UpdatePauseRequested,
-    /// 请求从磁盘断点恢复或重试下载任务。
     UpdateResumeRequested,
-    /// 请求取消当前在途更新检查或下载任务。
     UpdateCancelRequested,
-    /// 请求立即重启并交接外部更新器应用已暂存更新。
     UpdateRestartNowRequested,
-    /// 请求将指定手动下载链接复制到系统剪贴板。
     UpdateCopyDownloadLinkRequested(String),
-    /// 请求使用系统默认浏览器打开指定手动下载链接。
     UpdateOpenDownloadLinkRequested(String),
-    /// 请求宿主异步弹出系统文件选择框以选择本地离线安装包（零阻塞 I/O 契约）。
     UpdateBrowseLocalPackageRequested,
-    /// 请求宿主在后台线程校验并暂存指定本地离线安装包（零阻塞 I/O 契约）。
     UpdateInstallLocalPackageRequested {
-        /// 本地归档包路径（`.zip` / `.tar.gz` / `.tgz`）。
         path: String,
-        /// 可选参考 SHA-256 校验和（空字符串归一化为 `None`）。
         expected_sha256: Option<String>,
     },
 
-    // ── 网络模块：纯内存归约变体 ──
-    /// 切换网络档案来源模式（共享档案 / 本应用独立覆盖）。
     NetworkProfileModeChanged(NetworkProfileMode),
-    /// 更新网络设置表单草稿（进入脏状态，等待用户保存生效）。
     NetworkSettingsDraftChanged(NetworkSettingsState),
-    /// 调整 URL 镜像重写规则优先级顺序。
     MirrorRuleReordered {
-        /// 原索引。
         from: usize,
-        /// 目标索引。
         to: usize,
     },
-    /// 按最近一次测速延迟升序自动重排镜像规则。
     MirrorRulesSortedByLatency,
 
-    // ── 网络模块：异步操作意图变体 ──
-    /// 请求保存当前网络配置草稿并热重载生效。
     NetworkSaveRequested,
-    /// 请求放弃未保存的网络草稿并回退至已持久化快照。
     NetworkDiscardDraftRequested,
-    /// 请求重新探测操作系统代理配置。
     NetworkDetectSystemProxyRequested,
-    /// 请求使用当前配置快照执行网络连通性自检。
     NetworkTestConnectivityRequested,
-    /// 请求手动探针测速全部已启用镜像规则。
     NetworkProbeMirrorsRequested,
-    /// 请求手动探针测速指定 ID 的单条镜像规则。
     NetworkProbeSingleMirrorRequested(String),
-    /// 请求导入外部网络档案（`.toml` / `.json`）。
     NetworkImportProfileRequested,
-    /// 请求导出当前网络档案（默认剥离代理密码）。
     NetworkExportProfileRequested,
-    /// 请求从用户自填 URL 导入镜像规则集。
     NetworkImportRulesFromUrlRequested(String),
-    /// 请求恢复内置公开 HTTPS GitHub 镜像预设。
     NetworkRestoreBuiltinMirrorsRequested,
 
-    // ── 提示与行为模块：纯内存归约变体 ──
-    /// 记住或修改单条弹窗决策（`NeverSuppress` 写入将被存储层静默拒绝）。
     PromptDecisionChanged {
-        /// 目标弹窗决策键。
         prompt_id: String,
-        /// 目标合法动作标识。
         action_id: String,
-        /// 生效的抑制作用域（`Persistent` 或 `SessionOnly`）。
         scope: PromptSuppressionScope,
     },
-    /// 移除单条已记忆弹窗决策（恢复为“每次询问”或清除未注册残留旧键）。
     PromptDecisionForgotten(String),
-    /// 清空通用列表中可见的已记忆弹窗决策（所见即所清：仅包含 `GenericList` 与未注册残留旧键，不含 `DedicatedControl`）。
     PromptDecisionsCleared {
-        /// 待清除的通用列表决策键集合。
         prompt_ids: Vec<String>,
     },
-    /// 更新主窗口关闭行为单一真相源（`None` 表示每次询问，`Some("minimize_to_tray" | "exit")` 表示记住动作）。
     WindowCloseBehaviorChanged(Option<String>),
-    /// 切换 UI 调试工具（DevTools）启用策略。
     DevToolsPolicyChanged(DevToolsPolicy),
 
-    // ── 提示与行为模块：运行时操作意图变体 ──
-    /// 请求立即打开或切换 UI 调试工具面板（对应「打开 (F12)」按钮）。
     DevToolsOpenRequested,
 
-    // ── 安装产物模块：纯内存草稿与异步维护意图变体 ──
-    /// 请求后台重新探测安装产物状态（`artifacts query --json`）。
     InstallArtifactRefresh,
-    /// 请求启用或禁用指定安装产物（`PerUser` 立即异步应用；Windows `PerMachine` 暂存草稿）。
     InstallArtifactSetEnabled {
-        /// 目标产物稳定唯一标识。
         id: String,
-        /// 目标启用态（`true` 启用，`false` 禁用）。
         enabled: bool,
     },
-    /// 请求修复缺失或漂移的安装产物（`PerUser` 立即异步修复；Windows `PerMachine` 暂存草稿）。
     InstallArtifactRepair {
-        /// 目标产物稳定唯一标识。
         id: String,
     },
-    /// 请求以单次管理员提权（UAC）批量提交暂存的安装产物变更计划。
     InstallArtifactApplyBatch {
-        /// 待执行的有序产物变更操作列表。
         operations: Vec<InstallArtifactOperation>,
     },
-    /// 放弃全部尚未提交的安装产物暂存草稿变更（纯内存归约）。
     InstallArtifactDiscardPending,
 
-    /// 导航切换至指定模块与可选子页面。
     ModuleNavigated {
-        /// 目标模块标识。
         module_id: SettingsModuleId,
-        /// 可选目标子页面标识。
         subpage_id: Option<String>,
     },
-    /// 请求重置设置（`None` 重置全部内置模块，`Some(m)` 仅重置单个模块）。
     ResetRequested(Option<BuiltinSettingsModule>),
 
-    // ── 声明式 Schema 表单、统一导航意图、三档重置与反馈闭环变体 ──
-    /// 声明式表单控件发生值变更（经 `SettingsStore::set_value` 校验钳制并递增 `revision`）。
     DeclarativeValueChanged {
-        /// 目标设置项点分键名。
         key: String,
-        /// 新值（JSON 值表示）。
         value: Value,
     },
-    /// 请求对单个声明式设置项执行单项重置（经 `ResetLevel::Item` 恢复默认值）。
     DeclarativeItemResetRequested(String),
-    /// 声明式交互型设置项动作触发（如快捷键录制器或宿主自定义控件动作）。
     DeclarativeActionTriggered {
-        /// 目标设置项点分键名。
         key: String,
     },
-    /// 统一导航意图（覆盖页内定位与外部弹窗表面 `OpenExternalPopup`）。
     NavigationIntent(SettingsNavigationIntent),
-    /// 请求打开指定域/页面的二次确认重置弹窗。
     ResetDomainRequested(String),
-    /// 请求打开全局全部重置的二次确认弹窗。
     ResetAllRequested,
-    /// 已在二次确认弹窗中确认重置指定域（经 `ResetLevel::Domain` 执行）。
     ResetDomainConfirmed(String),
-    /// 已在二次确认弹窗中确认全局全部重置（经 `ResetLevel::All` 执行）。
     ResetAllConfirmed,
-    /// 请求脱敏导出当前设置快照（异步意图，交由 Layer 2 或宿主落盘/剪贴板）。
     ExportSettingsRequested,
-    /// 请求导入外部设置快照（异步意图，交由 Layer 2 或宿主选文件并调用 `import_redacted`）。
     ImportSettingsRequested,
-    /// 请求立即软重启以应用挂起的 `SoftRestart` 更改（异步意图，交由宿主执行）。
     SoftRestartRequested,
-    /// 用户选择稍后重启（三态提交栏收敛至 `RestartDeferred` 态）。
     SoftRestartDeferred,
-    /// 请求撤销所有挂起的 `SoftRestart` 更改并精确恢复至启动基线值（纯内存归约）。
     SoftRestartRevertRequested,
-    /// 标记挂起的 `SoftRestart` 更改已应用生效（清空挂起集并切换至 `Applied` 态）。
     SoftRestartApplied,
-    /// 切换 `SoftRestart` 提示条多项变更详情列表的展开/收起状态（纯内存归约）。
     SoftRestartDetailsToggled,
-    /// 切换纯色背景自定义拾色面板的展开/收起状态（纯内存归约）。
     BackgroundSolidPickerToggled,
-    /// 切换实时动效自定义主色拾色面板的展开/收起状态（纯内存归约）。
     BackgroundLiveMotionPickerToggled,
-    /// 用户已在首次未知字段告警弹窗中确认“保留并继续”（置位不再重复弹出）。
     UnknownFieldsAcknowledged,
-    /// 用户取消或关闭当前设置确认弹窗。
     ModalClosed,
-    /// 工作区与标签页配置变更。
     WorkspaceChanged(WorkspaceSection),
-    /// 输入与搜索配置变更（滚轮倍率、防抖、冷却、右键菜单与拼音/双拼检索）。
     InputAndSearchChanged(InputAndSearchSection),
-    /// 存储与缓存常规配置变更（缓存目录、容量上限与自动清理）。
     StorageChanged(StorageSection),
-    /// 请求切换数据根目录模式（触发迁移冲突二次确认弹窗）。
     StorageDataRootSwitchRequested {
-        /// 目标数据根模式。
         mode: DataRootMode,
-        /// 自定义数据根路径（仅 `Custom` 模式有效）。
         custom_path: String,
-        /// 目标目录已有文件条目数量估算（用于弹窗文案）。
         existing_entries: u32,
     },
-    /// 用户已在二次确认弹窗中确认存储数据根迁移策略。
     StorageMigrationConfirmed(StorageMigrationStrategy),
-    /// 切换快捷键预设方案。
     ShortcutsPresetSelected(String),
-    /// 切换快捷键作用域筛选（`None` 表示全部）。
     ShortcutsScopeFilterChanged(Option<String>),
-    /// 切换仅显示冲突快捷键筛选。
     ShortcutsConflictsOnlyToggled(bool),
-    /// 快捷键页内关键词/拼音搜索词变更。
     ShortcutsSearchQueryChanged(String),
-    /// 开始录制指定命令的新键位组合。
     ShortcutsRecordStarted(String),
-    /// 取消当前快捷键录制态。
     ShortcutsRecordCancelled,
-    /// 提交为指定命令录制的新键位组合（存在同域冲突且开启确认时进入冲突确认弹窗）。
     ShortcutsBindingSubmitted {
-        /// 目标命令标识。
         command_id: String,
-        /// 新键位组合文本。
         chord: String,
     },
-    /// 用户已在二次确认弹窗中确认覆盖冲突快捷键。
     ShortcutsConflictOverrideConfirmed,
-    /// 请求弹出恢复默认快捷键二次确认弹窗。
     ShortcutsResetDefaultRequested,
-    /// 用户已在二次确认弹窗中确认恢复全部默认快捷键。
     ShortcutsResetDefaultConfirmed,
-    /// 请求从 JSON 文本导入快捷键配置。
     ShortcutsImportJsonRequested(String),
-    /// 请求导出 Markdown 快捷键速查表。
     ShortcutsExportMarkdownRequested,
-    /// 诊断与性能配置变更。
     DiagnosticsChanged(DiagnosticsSection),
-    /// 请求打开运行日志目录（由 `DiagnosticsBridge` 执行）。
     DiagnosticsOpenLogDirRequested,
-    /// 请求打开应用内 DevTools 控制台（由 `DiagnosticsBridge` 执行）。
     DiagnosticsOpenDevToolsRequested,
-    /// 请求导出离线脱敏诊断包（由 `DiagnosticsBridge` 执行）。
     DiagnosticsExportBundleRequested,
-    /// MCP 常规配置变更（安全字段及关闭高危能力）。
     McpChanged(McpSection),
-    /// 请求开启 MCP 高危 UI 操控能力（触发二次确认弹窗）。
     McpEnableUiControlRequested,
-    /// 用户已在二次确认弹窗中确认开启 MCP 高危 UI 操控能力。
     McpEnableUiControlConfirmed,
-    /// 请求开启 MCP 跨设备远程 HTTP 暴露（触发二次确认弹窗）。
     McpEnableRemoteExposureRequested,
-    /// 用户已在二次确认弹窗中确认开启 MCP 跨设备远程 HTTP 暴露。
     McpEnableRemoteExposureConfirmed,
-    /// 请求轮换 MCP Bearer Token（由 `McpSettingsBridge` 执行）。
     McpRotateTokenRequested,
-    /// 系统集成与权限常规配置变更（开机自启、托盘与隐私开关）。
     SystemAndPermissionsChanged(SystemAndPermissionsSection),
-    /// 请求重新打开首启欢迎页（由 `SystemIntegrationBridge` 执行）。
     SystemReopenWelcomeRequested,
-    /// 授权或撤销指定通用应用能力权限。
     SystemPermissionToggled {
-        /// 目标权限标识。
         permission_id: String,
-        /// 目标授权状态。
         granted: bool,
     },
-    /// 切换 `Storage` 页「重置与清理」区块中单个目标的勾选状态。
     ResetTargetSelectionToggled {
-        /// 目标 ID。
         target_id: String,
-        /// 是否勾选。
         selected: bool,
     },
-    /// 请求执行统一重置预设（`Safe` / `SoftReset` / `HardReset`）。
-    ///
-    /// 若预设展开结果包含 `DestructiveData` 或 `requires_irreversible_ack` 目标，
-    /// 归约器将自动拉起二次确认弹窗并等待用户显式确认。
     ResetPresetRequested(ResetPreset),
-    /// 请求执行一组显式勾选的重置/清理目标 ID。
-    ///
-    /// 若包含 `DestructiveData` 或 `requires_irreversible_ack` 目标，
-    /// 归约器将自动拉起二次确认弹窗并等待用户显式确认。
     ResetTargetsRequested(Vec<String>),
-    /// 切换破坏性确认弹窗中「我已知晓此操作不可恢复」勾选框状态。
     ResetIrreversibleAckToggled(bool),
-    /// 用户在破坏性确认弹窗中确认执行目标集合。
     ResetTargetsConfirmed(Vec<String>),
-    /// 宿主通过 `ResetBridge` 完成执行后回传结果报告与可选冷清理计划。
     ResetTargetsExecuted {
-        /// 各目标执行结果汇总报告。
         report: ResetExecutionReport,
-        /// 若包含 `OnRestartCold` 目标，则返回待交接的重启冷清理计划。
         pending_plan: Option<PendingResetPlan>,
     },
-    /// 按索引移除单条最近使用强调色（G1 BG-06）。
     RecentAccentColorRemoved {
-        /// 目标索引。
         index: usize,
     },
-    /// 清空全部最近使用强调色（G1 BG-06）。
     RecentAccentColorsCleared,
-    /// 从撤销快照恢复最近使用强调色列表（G1 BG-06）。
     RecentAccentColorsRestored(Vec<u32>),
-    /// 按索引移除单条最近使用背景图片（G1 BG-07）。
     RecentPictureRemoved {
-        /// 目标索引。
         index: usize,
     },
-    /// 清空全部最近使用背景图片（G1 BG-07）。
     RecentPicturesCleared,
-    /// 从撤销快照恢复最近使用背景图片列表（G1 BG-07）。
     RecentPicturesRestored(Vec<String>),
-    /// 解绑单个命令的指定快捷键组合（G1 BG-03）。
     ShortcutsBindingRemoved {
-        /// 目标命令标识。
         command_id: String,
-        /// 待解绑的键位组合文本。
         chord: String,
     },
-    /// 将单个命令的快捷键恢复为默认绑定（G1 BG-03）。
     ShortcutsCommandResetDefault(String),
-    /// 打开快捷键 JSON 导入弹窗（G1 BG-02）。
     ShortcutsImportModalOpened,
-    /// 更新快捷键 JSON 导入弹窗中的输入缓冲文本（G1 BG-02）。
     ShortcutsImportJsonDraftChanged(String),
-    /// 未知字段告警弹窗被「取消 / Esc」关闭（仅本会话延后提示，不写入永久抑制，G2 BG-04）。
     UnknownFieldsDismissed,
-    /// 请求打开已记忆弹窗决策「全部清除」破坏性二次确认弹窗（G2 BG-05）。
     PromptClearAllRequested {
-        /// 待清除的通用列表决策键集合。
         prompt_ids: Vec<String>,
     },
-    /// 用户已在二次确认弹窗中确认清空已记忆弹窗决策（G2 BG-05）。
     PromptClearAllConfirmed,
-    /// 撤销最近一次「全部清除」已记忆弹窗决策操作（G2 BG-05）。
     PromptClearAllUndoRequested,
-    /// 请求开启 MCP 管理员高危权限（触发二次确认弹窗，G2 BG-03）。
     McpEnableAdminRequested,
-    /// 用户已在二次确认弹窗中确认开启 MCP 管理员高危权限（G2 BG-03）。
     McpEnableAdminConfirmed,
-    /// 请求打开更新下载取消确认弹窗（含断点续传提示，G2 BG-12）。
     UpdateCancelConfirmRequested,
-    /// 用户已在更新下载取消确认弹窗中确认取消下载（G2 BG-12）。
     UpdateCancelConfirmed,
-    /// 在脏草稿离开守卫弹窗中选择「留在当前页」（G2 BG-16）。
     NavigationGuardStay,
-    /// 在脏草稿离开守卫弹窗中选择「放弃并离开」（G2 BG-16）。
     NavigationGuardDiscardAndLeave,
-    /// 在脏草稿离开守卫弹窗中选择「保存并离开」（G2 BG-16）。
     NavigationGuardSaveAndLeave,
-    /// 用户在存储数据根迁移弹窗中切换迁移策略单选选项（G2 BG-02）。
     StorageMigrationStrategySelected(StorageMigrationStrategy),
 }
 
-/// 基于模块 ID 与子页面栈计算确定性路由哈希，驱动内置页面转场状态机。
 fn compute_settings_route_id(module_id: &SettingsModuleId, subpage_stack: &[String]) -> u64 {
     let mut hash = const_fnv1a_hash("settings_route", 0, 0);
     for b in module_id.id_str().as_bytes() {
@@ -609,198 +365,102 @@ fn compute_settings_route_id(module_id: &SettingsModuleId, subpage_stack: &[Stri
     hash
 }
 
-/// 设置页面交互与视图瞬态状态（纯内存 UI 瞬态 + 运行期投影状态，绝不作为配置真相源）。
 #[derive(Clone, Debug)]
 pub struct SettingsViewState {
-    /// 当前激活的设置模块。
     pub active_module: SettingsModuleId,
-    /// 当前模块下的面包屑钻入子页面栈（栈顶为当前子页面）。
     pub subpage_stack: Vec<String>,
-    /// 与 `subpage_stack` 同步维护的来源钻入卡焦点键栈（返回父页时自动恢复焦点）。
     pub subpage_return_focus_stack: Vec<Option<u64>>,
-    /// 二级钻入子页返回父页后待恢复焦点的来源钻入卡节点键。
     pub pending_subpage_return_focus_key: Option<u64>,
-    /// 全局搜索框当前输入文本。
     pub search_query: String,
-    /// 搜索联想结果浮层是否展开。
     pub search_dropdown_open: bool,
-    /// 搜索下拉浮层当前键盘高亮行索引（`ArrowDown` / `ArrowUp` 切换，`Enter` 激活）。
     pub search_highlighted_index: Option<usize>,
-    /// 搜索跳转后的高亮定位目标设置项 ID。
     pub highlighted_item_id: Option<String>,
-    /// 待消费的页内滚动定位目标设置项 ID（scroll-into-view 请求）。
     pub pending_scroll_target: Option<String>,
-    /// 待消费的自动展开父折叠卡（`SettingsExpander`）分节标识。
     pub pending_expand_section: Option<String>,
-    /// 搜索/深链跳转触发的轻量聚焦脉冲高亮状态（无全屏遮罩、自动消退）。
     pub focus_pulse: FocusPulseState,
-    /// 待消费的统一导航意图（例如 `OpenExternalPopup` 供宿主专用输出通道轮询）。
     pub pending_navigation_intent: Option<SettingsNavigationIntent>,
-    /// `SoftRestart` 三态提交栏是否已由用户选择“稍后重启”。
     pub soft_restart_deferred: bool,
-    /// `SoftRestart` 三态提交栏是否刚完成软重启应用反馈。
     pub soft_restart_applied: bool,
-    /// `Applied` 绿色回执栏的可选自定义摘要文本（为空时回退至五语种标准文案）。
     pub soft_restart_applied_summary: Option<String>,
-    /// `SoftRestart` 提示条多项变更明细列表是否处于展开状态。
     pub soft_restart_details_expanded: bool,
-    /// 未知字段首次告警弹窗是否已在本视图会话中被用户确认。
     pub unknown_fields_acknowledged: bool,
-    /// 当前打开的设置中心模态弹窗标识（如确认弹窗、未知字段告警弹窗）。
     pub active_modal: Option<String>,
-    /// 最近一次同步到控件状态的 [`SettingsStore::revision`] 版本号。
     pub last_synced_store_revision: Option<u64>,
-    /// 当前处于展开状态的折叠分组卡片标识集合。
     pub expanded_sections: BTreeSet<String>,
-    /// 自定义强调色十六进制输入框缓冲文本。
     pub hex_input: String,
-    /// 自定义背景纯色十六进制输入框缓冲文本。
     pub bg_hex_input: String,
-    /// 实时动效自定义主色十六进制输入框缓冲文本。
     pub bg_lm_hex_input: String,
-    /// 纯色背景拾色面板是否处于展开状态。
     pub bg_solid_picker_open: bool,
-    /// 实时动效自定义主色拾色面板是否处于展开状态。
     pub bg_lm_picker_open: bool,
-    /// 跟随桌面壁纸只读解析缓存（`None` 未查询、`Some(None)` 未检测到、`Some(Some(path))` 已解析路径）。
     pub resolved_desktop_wallpaper_path: Option<Option<String>>,
-    /// 实时动效画面密度滑块的最新瞬态值缓冲（`0.4..=3.0`）。
     pub bg_lm_density_input: f32,
-    /// 实时动效速率滑块的最新瞬态值缓冲（`0.25..=2.5`）。
     pub bg_lm_speed_input: f32,
-    /// 上层背景内容不透明度滑块的最新瞬态值缓冲（`0.0..=1.0`）。
     pub bg_opacity_input: f32,
-    /// 自定义媒体背景模糊强度滑块的最新瞬态值缓冲（`0.0..=1.0`）。
     pub bg_blur_input: f32,
-    /// 前景可读性薄纱强度滑块的最新瞬态值缓冲（`0.0..=1.0`）。
     pub bg_scrim_input: f32,
-    /// 手动代理主机输入框缓冲文本。
     pub proxy_host_input: String,
-    /// 手动代理端口输入框缓冲文本。
     pub proxy_port_input: String,
-    /// 代理绕过列表输入框缓冲文本（逗号分隔）。
     pub proxy_bypass_input: String,
-    /// 本地离线安装包路径输入框缓冲文本。
     pub local_package_path_input: String,
-    /// 本地离线安装包可选 SHA-256 输入框缓冲文本。
     pub local_package_sha256_input: String,
-    /// 自定义单图背景路径输入框缓冲文本。
     pub background_picture_path_input: String,
-    /// 自定义幻灯片背景文件夹路径输入框缓冲文本。
     pub background_slideshow_folder_input: String,
-    /// 自定义动态视频背景路径输入框缓冲文本。
     pub background_video_path_input: String,
-    /// 左侧模块导航列表滚动区（显式声明 ADR-0062 持久化键）。
     pub nav_scroll: ScrollableArea,
-    /// 右侧设置内容面板滚动区（显式声明 ADR-0062 `Ephemeral`，渲染时按路由派生独立节点 ID）。
     pub content_scroll: ScrollableArea,
-    /// 全页搜索结果面板滚动区（显式声明 ADR-0062 `Ephemeral`，渲染时按查询词派生独立节点 ID）。
     pub search_results_scroll: ScrollableArea,
-    /// 历史页面转场状态机字段（内容区转场由 `content_transition_host` 统一自动托管）。
     pub page_transition: PageTransitionState,
-    /// 标记已请求清空搜索框文本，待下一帧 `sync_text_inputs` 同步回写 `WidgetStateStore`。
     pub(crate) search_clear_pending: bool,
-    /// 窄窗口折叠导航抽屉当前是否展开。
     pub nav_drawer_open: bool,
-    /// 圆角系统自定义超椭圆曲率滑块的最新瞬态值缓冲。
     pub corner_custom_n_input: f32,
-    /// 外框主宽度滑块的最新瞬态值缓冲。
     pub outline_primary_width_input: f32,
-    /// 外扩贴合间距滑块的最新瞬态值缓冲。
     pub outline_outset_gap_input: f32,
-    /// 外框主宽度「自定义」下拉模式的非持久化粘性标志（选中自定义后即使数值等于预设或拖过预设也不收起）。
     pub outline_primary_width_custom_active: bool,
-    /// 外扩贴合间距「自定义」下拉模式的非持久化粘性标志（选中自定义后即使数值等于预设或拖过预设也不收起）。
     pub outline_outset_gap_custom_active: bool,
-    /// 窗口后景效果强度滑块的最新瞬态值缓冲。
     pub backdrop_strength_input: f32,
-    /// 全局加载占位延迟滑块的最新瞬态值缓冲（毫秒，`0..=1000`）。
     pub loading_delay_ms_input: u32,
-    /// 固定标签宽度滑块的最新瞬态值缓冲（逻辑像素，`100.0..=280.0`）。
     pub tab_fixed_width_input: f32,
-    /// URL 镜像重写规则列表的正交可重排控制器（ADR-0122）。
     pub mirror_reorder: ReorderableListController,
-    /// 各镜像规则匹配域名输入框的原始文本缓冲（按 `rule.id` 索引，避免输入逗号时被提前标准化覆盖）。
     pub mirror_hosts_inputs: BTreeMap<String, String>,
-    /// 最近一次删除的镜像规则快照（原始索引 + 规则本体），用于单步撤销恢复。
     pub last_deleted_mirror_rule: Option<(usize, MirrorRuleView)>,
-    /// 新建镜像规则后待下一帧自动聚焦的目标输入框节点键。
     pub pending_mirror_focus_key: Option<u64>,
-    /// 保存拦截或表单校验失败时的最近一次错误摘要（纯内存瞬态）。
     pub network_save_error: Option<String>,
-    /// 设置侧边栏与镜像规则列表的瞬态排序交互状态（拖拽预览、右键菜单、内联重命名）。
     pub sidebar_reorder: SettingsSidebarReorderState,
-    /// 上次切页进入「安装」模块触发自动防抖刷新的单调毫秒时间戳（纯内存）。
     pub last_install_artifacts_refresh_ms: Option<u64>,
-    /// 记录上一轮轮询时活跃模块是否包含「安装」模块（用于识别进页边沿）。
     pub(crate) was_on_installation_module: bool,
-    /// 用户主动触发「下一张幻灯片」的递增序号（纯内存，供宿主检测并推进当前图片）。
     pub slideshow_advance_count: u64,
-    /// 网络模块运行期探测、测速与未保存编辑草稿（持久化配置真相源位于 [`SettingsStore`]）。
     pub network_draft: NetworkSettingsState,
-    /// 应用更新模块运行期进度、版本信息、变更日志与离线包输入态（持久化通道/开关位于 [`SettingsStore`]）。
     pub updates_runtime: UpdateSettingsState,
-    /// 安装产物管理纯内存运行态（由运行期安装目录探测填充，零磁盘 I/O 且不序列化落盘）。
     pub install_artifacts: InstallArtifactsState,
-    /// 会话级（`SessionOnly`）弹窗抑制决策（持久化决策位于 [`SettingsStore`]）。
     pub session_prompt_decisions: PromptDecisionStore,
-    /// 快捷键条件模块纯内存运行态（未激活时侧栏与搜索隐藏）。
     pub shortcuts_runtime: ShortcutsRuntimeState,
-    /// 诊断与性能条件模块纯内存运行态（未激活时侧栏与搜索隐藏）。
     pub diagnostics_runtime: DiagnosticsRuntimeState,
-    /// MCP 服务条件模块纯内存运行态（未激活时侧栏与搜索隐藏）。
     pub mcp_runtime: McpRuntimeState,
-    /// 系统集成与权限条件模块纯内存运行态（未激活时侧栏与搜索隐藏）。
     pub system_integration_runtime: SystemIntegrationRuntimeState,
-    /// 统一重置与清理纯内存运行态（默认预注册框架内置目标）。
     pub reset_runtime: ResetRuntimeState,
-    /// 待确认的存储数据根迁移冲突上下文。
     pub pending_storage_migration: Option<StorageMigrationConflict>,
-    /// 存储缓存目录输入框缓冲文本。
     pub storage_cache_dir_input: String,
-    /// 存储自定义数据根路径输入框缓冲文本。
     pub storage_custom_root_input: String,
-    /// 快捷键页内搜索输入框缓冲文本。
     pub shortcuts_search_input: String,
-    /// 显示与排版模块的系统字体搜索过滤输入框缓冲文本。
     pub font_search_input: String,
-    /// MCP 监听地址输入框缓冲文本。
     pub mcp_bind_host_input: String,
-    /// MCP 监听端口输入框缓冲文本。
     pub mcp_port_input: String,
-    /// MCP 允许的 Host 白名单输入框缓冲文本（逗号分隔）。
     pub mcp_allowed_hosts_input: String,
-    /// MCP 允许的 Origin 白名单输入框缓冲文本（逗号分隔）。
     pub mcp_allowed_origins_input: String,
-    /// 删除镜像规则的多槽 LIFO 撤销栈（G2 BG-13a；栈顶镜像同步至 `last_deleted_mirror_rule`）。
     pub deleted_mirror_rules_stack: Vec<(usize, MirrorRuleView)>,
-    /// 最近一次删除/清空前的最近使用强调色快照（G1 BG-06 撤销缓冲）。
     pub last_deleted_recent_accent_colors: Option<Vec<u32>>,
-    /// 最近一次删除/清空前的最近使用背景图片快照（G1 BG-07 撤销缓冲）。
     pub last_deleted_recent_pictures: Option<Vec<String>>,
-    /// 最近一次「全部清除」已记忆弹窗决策的撤销快照（G2 BG-05）。
     pub last_cleared_prompt_decisions: Vec<(String, String, PromptSuppressionScope)>,
-    /// 待二次确认清除的通用弹窗决策 ID 列表（G2 BG-05）。
     pub pending_prompt_clear_ids: Vec<String>,
-    /// 脏草稿 / 待提交队列离开守卫挂起上下文（G2 BG-16）。
     pub pending_navigation_guard: Option<PendingNavigationGuard>,
-    /// 存储数据根迁移弹窗当前选中的策略（G2 BG-02）。
     pub selected_storage_migration_strategy: StorageMigrationStrategy,
-    /// 最近一次确认执行的存储数据根迁移策略（G2 BG-02，供宿主消费）。
     pub last_storage_migration_strategy: Option<StorageMigrationStrategy>,
-    /// 快捷键 JSON 导入弹窗中的输入缓冲文本（G1 BG-02）。
     pub shortcuts_import_json_input: String,
-    /// 快捷键 JSON 导入弹窗中的行内解析错误摘要（G1 BG-02）。
     pub shortcuts_import_error: Option<String>,
-    /// 最近使用自定义强调色色块右键菜单的实时状态（纯内存 UI 瞬态）。
     pub accent_recent_context_menu: ContextMenuState,
-    /// 打开最近使用强调色右键菜单时锁定的目标 `(index, rgb)`（防止菜单打开期间列表变动删错色块）。
     pub accent_recent_context_target: Option<(usize, u32)>,
-    /// 最近使用背景图片缩略图卡片右键菜单的实时状态（纯内存 UI 瞬态）。
     pub bg_recent_picture_context_menu: ContextMenuState,
-    /// 打开最近使用背景图片右键菜单时锁定的目标 `(index, path)`（防止菜单打开期间列表变动删错图片）。
     pub bg_recent_picture_context_target: Option<(usize, String)>,
-    /// 最近使用背景图片的异步缩略图缓存（仅内存缓存，绝不阻塞 UI 线程）。
     pub recent_picture_thumbnails: crate::recent_picture_thumbs::RecentPictureThumbnailCache,
 }
 
@@ -1033,7 +693,6 @@ impl PartialEq for SettingsViewState {
     }
 }
 
-/// 将节点键解析为最近使用自定义强调色右键菜单目标 `(index, rgb)`。
 #[must_use]
 pub fn resolve_recent_accent_context_target(
     node_key: u64,
@@ -1048,14 +707,12 @@ pub fn resolve_recent_accent_context_target(
     Some((index, rgb))
 }
 
-/// 打开最近使用自定义强调色右键菜单，并与侧栏右键菜单保持互斥。
 pub fn open_recent_accent_context_menu(
     view_state: &mut SettingsViewState,
     target: (usize, u32),
     anchor: Vec2,
     target_node_key: Option<u64>,
 ) {
-    // 与侧边栏及最近背景图右键菜单保持互斥，打开前先关闭其它菜单。
     view_state.sidebar_reorder.close_context_menu();
     dismiss_recent_picture_context_menu(view_state);
     view_state.accent_recent_context_target = Some(target);
@@ -1064,7 +721,6 @@ pub fn open_recent_accent_context_menu(
         .open_at(anchor, target_node_key.unwrap_or(0), None);
 }
 
-/// 关闭最近使用自定义强调色右键菜单并清空目标上下文。
 pub fn dismiss_recent_accent_context_menu(view_state: &mut SettingsViewState) -> bool {
     let was_open = view_state.accent_recent_context_menu.is_open()
         || view_state.accent_recent_context_target.is_some();
@@ -1077,7 +733,6 @@ pub fn dismiss_recent_accent_context_menu(view_state: &mut SettingsViewState) ->
     was_open
 }
 
-/// 激活最近使用自定义强调色右键菜单项：校验 `(index, rgb)` 防漂移后关闭菜单并返回删除事件。
 pub fn activate_recent_accent_context_menu_action(
     view_state: &mut SettingsViewState,
     store: &SettingsStore,
@@ -1101,7 +756,6 @@ pub fn activate_recent_accent_context_menu_action(
     Some(SettingsEvent::RecentAccentColorRemoved { index })
 }
 
-/// 将节点键解析为最近使用背景图片缩略图卡片右键菜单目标 `(index, path)`。
 #[must_use]
 pub fn resolve_recent_picture_context_target(
     node_key: u64,
@@ -1117,7 +771,6 @@ pub fn resolve_recent_picture_context_target(
     Some((index, path))
 }
 
-/// 打开最近使用背景图片卡片右键菜单，并与侧栏/强调色右键菜单保持互斥。
 pub fn open_recent_picture_context_menu(
     view_state: &mut SettingsViewState,
     target: (usize, String),
@@ -1132,7 +785,6 @@ pub fn open_recent_picture_context_menu(
         .open_at(anchor, target_node_key.unwrap_or(0), None);
 }
 
-/// 关闭最近使用背景图片卡片右键菜单并清空目标上下文。
 pub fn dismiss_recent_picture_context_menu(view_state: &mut SettingsViewState) -> bool {
     let was_open = view_state.bg_recent_picture_context_menu.is_open()
         || view_state.bg_recent_picture_context_target.is_some();
@@ -1145,7 +797,6 @@ pub fn dismiss_recent_picture_context_menu(view_state: &mut SettingsViewState) -
     was_open
 }
 
-/// 激活最近使用背景图片卡片右键菜单项：校验 `(index, path)` 防漂移后关闭菜单并返回移除事件。
 pub fn activate_recent_picture_context_menu_action(
     view_state: &mut SettingsViewState,
     store: &SettingsStore,
@@ -1166,50 +817,41 @@ pub fn activate_recent_picture_context_menu_action(
 }
 
 impl SettingsViewState {
-    /// 创建默认视图状态。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 计算当前激活模块与面包屑子页栈对应的确定性路由哈希键。
     #[must_use]
     pub fn current_route_id(&self) -> u64 {
         compute_settings_route_id(&self.active_module, &self.subpage_stack)
     }
 
-    /// 请求在渲染后将内容区滚动定位至指定设置项。
     pub fn request_scroll_to(&mut self, item_id: impl Into<String>) {
         self.pending_scroll_target = Some(item_id.into());
     }
 
-    /// 消费并取出待执行的页内滚动定位请求。
     pub fn take_pending_scroll_target(&mut self) -> Option<String> {
         self.pending_scroll_target.take()
     }
 
-    /// 打开指定标识的模态弹窗。
     pub fn open_modal(&mut self, modal_id: impl Into<String>) {
         self.active_modal = Some(modal_id.into());
     }
 
-    /// 关闭当前激活的模态弹窗。
     pub fn close_modal(&mut self) {
         self.active_modal = None;
         self.reset_runtime.pending_confirmation = None;
     }
 
-    /// 消费并取出待展开的父 `SettingsExpander` 分节标识。
     pub fn take_pending_expand_section(&mut self) -> Option<String> {
         self.pending_expand_section.take()
     }
 
-    /// 消费并取出待处理的统一导航意图（如外部弹窗跳转意图）。
     pub fn take_pending_navigation_intent(&mut self) -> Option<SettingsNavigationIntent> {
         self.pending_navigation_intent.take()
     }
 
-    /// 打开按域/按页重置二次确认弹窗。
     pub fn open_reset_domain_confirm(&mut self, domain: impl Into<String>) {
         self.active_modal = Some(format!(
             "{MODAL_ID_CONFIRM_RESET_DOMAIN_PREFIX}{}",
@@ -1217,12 +859,10 @@ impl SettingsViewState {
         ));
     }
 
-    /// 打开全局全部重置二次确认弹窗。
     pub fn open_reset_all_confirm(&mut self) {
         self.active_modal = Some(MODAL_ID_CONFIRM_RESET_ALL.to_owned());
     }
 
-    /// 打开破坏性重置与清理目标二次确认弹窗（初始未勾选不可恢复确认框）。
     pub fn open_reset_targets_confirm(
         &mut self,
         target_ids: Vec<String>,
@@ -1238,7 +878,6 @@ impl SettingsViewState {
         self.active_modal = Some(MODAL_ID_CONFIRM_RESET_TARGETS.to_owned());
     }
 
-    /// 若当前激活模态弹窗为按域重置确认弹窗，返回目标域标识。
     #[must_use]
     pub fn reset_confirm_domain(&self) -> Option<&str> {
         self.active_modal
@@ -1246,90 +885,75 @@ impl SettingsViewState {
             .and_then(|id| id.strip_prefix(MODAL_ID_CONFIRM_RESET_DOMAIN_PREFIX))
     }
 
-    /// 当前激活模态弹窗是否为全局全部重置二次确认弹窗。
     #[must_use]
     pub fn is_reset_all_confirm_open(&self) -> bool {
         self.active_modal.as_deref() == Some(MODAL_ID_CONFIRM_RESET_ALL)
     }
 
-    /// 当前激活模态弹窗是否为破坏性重置目标二次确认弹窗。
     #[must_use]
     pub fn is_reset_targets_confirm_open(&self) -> bool {
         self.active_modal.as_deref() == Some(MODAL_ID_CONFIRM_RESET_TARGETS)
     }
 
-    /// 打开 MCP 管理员高危权限二次确认弹窗（G2 BG-03）。
     pub fn open_mcp_admin_confirm(&mut self) {
         self.active_modal = Some(MODAL_ID_CONFIRM_MCP_ADMIN.to_owned());
     }
 
-    /// 当前激活模态弹窗是否为 MCP 管理员高危权限二次确认弹窗。
     #[must_use]
     pub fn is_mcp_admin_confirm_open(&self) -> bool {
         self.active_modal.as_deref() == Some(MODAL_ID_CONFIRM_MCP_ADMIN)
     }
 
-    /// 打开已记忆弹窗决策「全部清除」破坏性二次确认弹窗（G2 BG-05）。
     pub fn open_prompt_clear_all_confirm(&mut self, prompt_ids: Vec<String>) {
         self.pending_prompt_clear_ids = prompt_ids;
         self.active_modal = Some(MODAL_ID_CONFIRM_PROMPT_CLEAR_ALL.to_owned());
     }
 
-    /// 当前激活模态弹窗是否为已记忆弹窗决策「全部清除」确认弹窗。
     #[must_use]
     pub fn is_prompt_clear_all_confirm_open(&self) -> bool {
         self.active_modal.as_deref() == Some(MODAL_ID_CONFIRM_PROMPT_CLEAR_ALL)
     }
 
-    /// 打开更新下载取消确认弹窗（G2 BG-12）。
     pub fn open_update_cancel_confirm(&mut self) {
         self.active_modal = Some(MODAL_ID_CONFIRM_UPDATE_CANCEL.to_owned());
     }
 
-    /// 当前激活模态弹窗是否为更新下载取消确认弹窗。
     #[must_use]
     pub fn is_update_cancel_confirm_open(&self) -> bool {
         self.active_modal.as_deref() == Some(MODAL_ID_CONFIRM_UPDATE_CANCEL)
     }
 
-    /// 打开快捷键 JSON 导入弹窗（G1 BG-02）。
     pub fn open_shortcuts_import_modal(&mut self) {
         self.shortcuts_import_error = None;
         self.active_modal = Some(MODAL_ID_SHORTCUTS_IMPORT_JSON.to_owned());
     }
 
-    /// 当前激活模态弹窗是否为快捷键 JSON 导入弹窗。
     #[must_use]
     pub fn is_shortcuts_import_modal_open(&self) -> bool {
         self.active_modal.as_deref() == Some(MODAL_ID_SHORTCUTS_IMPORT_JSON)
     }
 
-    /// 当前激活模态弹窗是否为脏草稿 / 待提交队列离开守卫弹窗（G2 BG-16）。
     #[must_use]
     pub fn is_leave_guard_open(&self) -> bool {
         self.active_modal.as_deref() == Some(MODAL_ID_LEAVE_GUARD)
     }
 
-    /// 将删除的镜像规则压入多槽 LIFO 撤销栈，并同步更新栈顶兼容字段 `last_deleted_mirror_rule`（G2 BG-13a）。
     pub fn push_deleted_mirror_rule(&mut self, index: usize, rule: MirrorRuleView) {
         self.deleted_mirror_rules_stack.push((index, rule));
         self.last_deleted_mirror_rule = self.deleted_mirror_rules_stack.last().cloned();
     }
 
-    /// 从多槽 LIFO 撤销栈弹出最近删除的镜像规则，并同步更新栈顶兼容字段（G2 BG-13a）。
     pub fn pop_deleted_mirror_rule(&mut self) -> Option<(usize, MirrorRuleView)> {
         let popped = self.deleted_mirror_rules_stack.pop();
         self.last_deleted_mirror_rule = self.deleted_mirror_rules_stack.last().cloned();
         popped
     }
 
-    /// 清空全部镜像规则删除撤销槽位，并同步清空栈顶兼容字段（G2 BG-13a）。
     pub fn clear_deleted_mirror_rules(&mut self) {
         self.deleted_mirror_rules_stack.clear();
         self.last_deleted_mirror_rule = None;
     }
 
-    /// 返回当前是否存在未保存的网络草稿或未提交的安装产物变更队列（G2 BG-16）。
     #[must_use]
     pub fn has_unsaved_navigation_state(&self) -> (bool, bool) {
         let network_dirty = self.active_module
@@ -1341,10 +965,6 @@ impl SettingsViewState {
         (network_dirty, install_pending)
     }
 
-    /// 带脏草稿 / 待提交队列离开守卫的导航入口（G2 BG-16）。
-    ///
-    /// - 若无未保存草稿或目标即为当前模块，立即执行 [`Self::navigate_to`] 并返回 `true`；
-    /// - 若存在脏网络草稿或待提交安装产物队列，挂起目标并打开离开守卫弹窗，返回 `false`。
     pub fn navigate_to_guarded(
         &mut self,
         module_id: impl Into<SettingsModuleId>,
@@ -1366,7 +986,6 @@ impl SettingsViewState {
         true
     }
 
-    /// 计算当前 `SoftRestart` 三态提交栏应呈现的状态。
     #[must_use]
     pub fn soft_restart_banner_state(&self, store: &SettingsStore) -> SoftRestartBannerState {
         let count = store.pending_soft_restart_keys().len();
@@ -1383,14 +1002,12 @@ impl SettingsViewState {
         }
     }
 
-    /// 为指定设置项挂起轻量聚焦脉冲高亮（绑定当前路由，等待目标矩形就绪后启动）。
     pub fn arm_focus_pulse(&mut self, item_id: impl Into<String>) {
         let route_id = self.current_route_id();
         self.focus_pulse
             .arm(item_id, Some(route_id), &FocusPulseConfig::default());
     }
 
-    /// 推进聚焦脉冲动画时钟；若脉冲自然结束且对应当前高亮项，一并清除 `highlighted_item_id`。
     pub fn tick_focus_pulse(&mut self, dt_secs: f32) -> bool {
         if !dt_secs.is_finite() || dt_secs < 0.0 {
             return self.focus_pulse.is_active();
@@ -1406,7 +1023,6 @@ impl SettingsViewState {
         still_active
     }
 
-    /// 通知用户已交互目标控件；若与当前脉冲目标匹配则立即消退高亮。
     pub fn notify_target_interacted(&mut self, item_id: &str) -> bool {
         let dismissed = self.focus_pulse.on_target_interaction(item_id);
         if dismissed && self.highlighted_item_id.as_deref() == Some(item_id) {
@@ -1415,7 +1031,6 @@ impl SettingsViewState {
         dismissed
     }
 
-    /// 显式清除当前聚焦脉冲状态。
     pub fn clear_focus_pulse(&mut self) {
         self.focus_pulse.clear();
     }
@@ -1426,13 +1041,10 @@ impl SettingsViewState {
         }
     }
 
-    /// 向当前模块的面包屑栈压入子页面（忽略空白字符串，且不重复压入相同栈顶）；
-    /// 页面转场由 `content_transition_host` 基于路由 `active_page_id` 自动托管。
     pub fn push_subpage(&mut self, subpage_id: impl Into<String>) {
         self.push_subpage_with_focus(subpage_id, None);
     }
 
-    /// 向当前模块的面包屑栈压入子页面，并记录来源钻入卡节点键以便返回父页时自动恢复键盘焦点。
     pub fn push_subpage_with_focus(
         &mut self,
         subpage_id: impl Into<String>,
@@ -1453,8 +1065,6 @@ impl SettingsViewState {
         self.dismiss_pulse_if_route_changed(new_route);
     }
 
-    /// 弹出当前最深层子页面并返回其标识；若已处于模块顶层则返回 `None`。
-    /// 若该层记录了来源钻入卡节点键，自动写入 `pending_subpage_return_focus_key` 供父页恢复焦点。
     pub fn pop_subpage(&mut self) -> Option<String> {
         let popped = self.subpage_stack.pop()?;
         let return_focus = self.subpage_return_focus_stack.pop().flatten();
@@ -1466,15 +1076,11 @@ impl SettingsViewState {
         Some(popped)
     }
 
-    /// 返回当前所处的最深层子页面标识（若位于模块根页则返回 `None`）。
     #[must_use]
     pub fn current_subpage(&self) -> Option<&str> {
         self.subpage_stack.last().map(String::as_str)
     }
 
-    /// 沿面包屑段索引回退至目标层级：`0` 表示返回当前模块根页，`k` 表示保留前 `k` 层子页。
-    ///
-    /// 若层级确实发生回退则返回 `true`；否则返回 `false`。
     pub fn navigate_to_breadcrumb(&mut self, segment_index: usize) -> bool {
         if segment_index >= self.subpage_stack.len() {
             return false;
@@ -1494,7 +1100,6 @@ impl SettingsViewState {
         true
     }
 
-    /// 导航至指定模块及可选子页面，自动重置原有面包屑栈。
     pub fn navigate_to(
         &mut self,
         module_id: impl Into<SettingsModuleId>,
@@ -1521,7 +1126,6 @@ impl SettingsViewState {
         }
     }
 
-    /// 清空全局搜索查询、重置键盘高亮索引并收起搜索浮层，同时标记同步清空输入框缓冲。
     pub fn clear_search(&mut self) {
         self.search_query.clear();
         self.search_dropdown_open = false;
@@ -1529,11 +1133,6 @@ impl SettingsViewState {
         self.search_clear_pending = true;
     }
 
-    /// 根据搜索命中项执行多入口定位，并返回对应 [`SettingsNavigationIntent`]。
-    ///
-    /// - 命中 `SettingSurface::SettingsPage`：自动切换目标页面/子页、展开父 `SettingsExpander`、
-    ///   设置高亮与 `pending_scroll_target` 滚动定位目标，并挂起轻量聚焦脉冲；
-    /// - 命中 `SettingSurface::ExternalPopup`：记录 `OpenExternalPopup` 导航意图交由宿主拉起目标弹窗。
     pub fn navigate_to_hit(&mut self, hit: &SettingsSearchHit) -> SettingsNavigationIntent {
         let intent = match &hit.surface {
             SettingSurface::ExternalPopup { surface_id, .. } => {
@@ -1565,23 +1164,19 @@ impl SettingsViewState {
         intent
     }
 
-    /// 兼容存根：设置内容区转场现已由 `content_transition_host` 统一自动托管，无需宿主手动推进时钟，恒返回 `false`。
     pub fn tick_page_transition(&mut self, _dt_s: f32) -> bool {
         false
     }
 
-    /// 兼容存根：设置内容区转场现已由 `content_transition_host` 统一自动托管，无需宿主手动推进时钟，恒返回 `false`。
     pub fn tick_page_transition_with_policy(&mut self, _dt_s: f32, _policy: MotionPolicy) -> bool {
         false
     }
 
-    /// 兼容存根：恒返回静止恒等变换（内容区转场由 `content_transition_host` 统一托管）。
     #[must_use]
     pub fn page_transition_transform(&self) -> PageTransitionTransform {
         self.page_transition.current_transform()
     }
 
-    /// 切换指定折叠卡片的展开状态，返回切换后是否处于展开态。
     pub fn toggle_section(&mut self, section_id: impl Into<String>) -> bool {
         let id = section_id.into();
         if self.expanded_sections.contains(&id) {
@@ -1593,13 +1188,11 @@ impl SettingsViewState {
         }
     }
 
-    /// 查询指定折叠卡片当前是否展开。
     #[must_use]
     pub fn is_section_expanded(&self, section_id: &str) -> bool {
         self.expanded_sections.contains(section_id)
     }
 
-    /// 判定在给定单调毫秒时钟下，是否满足安装产物进页防抖刷新窗口；满足时更新时间戳并返回 `true`。
     pub fn try_trigger_install_artifacts_refresh(&mut self, now_ms: u64, debounce_ms: u64) -> bool {
         if !self.install_artifacts.is_available() || self.install_artifacts.phase.is_busy() {
             return false;
@@ -1613,9 +1206,6 @@ impl SettingsViewState {
         true
     }
 
-    /// 轮询“切页进入「安装」模块”边沿并在防抖窗口外自动发射 [`SettingsEvent::InstallArtifactRefresh`]。
-    ///
-    /// 停留在同一页面期间不会重复发射；离开并重新切入时受 [`INSTALL_ARTIFACTS_REFRESH_DEBOUNCE_MS`] 防抖保护。
     #[must_use]
     pub fn poll_install_artifacts_enter_refresh(
         &mut self,
@@ -1639,7 +1229,6 @@ impl SettingsViewState {
         }
     }
 
-    /// 判断指定条件内置模块在当前视图运行态下是否已激活（未激活时侧栏投影与全局搜索完全隐藏）。
     #[must_use]
     pub fn is_builtin_conditional_active(&self, builtin: BuiltinSettingsModule) -> bool {
         match builtin {
@@ -1652,32 +1241,27 @@ impl SettingsViewState {
         }
     }
 
-    /// 查询 MCP 高危 UI 操控二次确认弹窗是否打开。
     #[must_use]
     pub fn is_mcp_ui_control_confirm_open(&self) -> bool {
         self.active_modal.as_deref() == Some("mcp_enable_ui_control")
     }
 
-    /// 查询 MCP 跨设备远程暴露二次确认弹窗是否打开。
     #[must_use]
     pub fn is_mcp_remote_exposure_confirm_open(&self) -> bool {
         self.active_modal.as_deref() == Some("mcp_enable_remote_exposure")
     }
 
-    /// 查询快捷键冲突覆盖二次确认弹窗是否打开。
     #[must_use]
     pub fn is_shortcuts_conflict_confirm_open(&self) -> bool {
         self.active_modal.as_deref() == Some("shortcuts_conflict_override")
             && self.shortcuts_runtime.pending_conflict.is_some()
     }
 
-    /// 查询快捷键恢复默认二次确认弹窗是否打开。
     #[must_use]
     pub fn is_shortcuts_reset_confirm_open(&self) -> bool {
         self.active_modal.as_deref() == Some("shortcuts_reset_default")
     }
 
-    /// 查询存储数据根迁移冲突二次确认弹窗是否打开。
     #[must_use]
     pub fn is_storage_migration_confirm_open(&self) -> bool {
         self.active_modal.as_deref() == Some("storage_migration_conflict")
@@ -1685,7 +1269,6 @@ impl SettingsViewState {
     }
 }
 
-/// 将指定内置模块重置为出厂默认值（同步更新 [`SettingsStore`] 与 [`SettingsViewState`]）。
 pub fn reset_builtin_module(
     store: &mut SettingsStore,
     view_state: &mut SettingsViewState,
@@ -1791,7 +1374,6 @@ pub fn reset_builtin_module(
     }
 }
 
-/// 将全部内置设置重置为出厂默认值（保留运行期探测到的安装产物快照并清空未提交草稿）。
 pub fn reset_all_settings(store: &mut SettingsStore, view_state: &mut SettingsViewState) {
     let _ = store.reset(&ResetLevel::All);
     for m in BuiltinModuleId::ALL {
@@ -1820,7 +1402,6 @@ pub(crate) fn probe_existing_entries(path: &str) -> usize {
     }
 }
 
-/// 纯函数状态归约器：将 [`SettingsEvent`] 确定性地应用到 [`SettingsStore`] 与 [`SettingsViewState`]。
 pub fn apply_event(
     store: &mut SettingsStore,
     view_state: &mut SettingsViewState,
@@ -2565,7 +2146,6 @@ pub fn apply_event(
         }
         SettingsEvent::McpChanged(section) => {
             let mut next = section.clone();
-            // 高危权限与远程暴露只能通过二次确认事件开启，此处防御性保持当前状态避免绕过确认。
             if !store.builtin().mcp.ui_control_enabled {
                 next.ui_control_enabled = false;
             }
@@ -2658,7 +2238,6 @@ pub fn apply_event(
                     Some(preset.as_str().to_owned()),
                 );
             } else {
-                // 安全预设 / 无需确认的计划直接执行并回写报告（G2 BG-07）。
                 let (report, pending_plan) = execute_safe_reset_plan(&plan, store);
                 view_state.reset_runtime.last_status_notice = None;
                 view_state.reset_runtime.last_status_message = None;
@@ -2697,7 +2276,6 @@ pub fn apply_event(
                 && pending.requires_irreversible_ack
                 && !pending.irreversible_acked
             {
-                // 安全门禁：未勾选「我已知晓此操作不可恢复」前禁止确认并保持弹窗打开。
                 return;
             }
             view_state.close_modal();
@@ -2819,7 +2397,6 @@ pub fn apply_event(
             view_state.shortcuts_import_error = None;
         }
         SettingsEvent::UnknownFieldsDismissed => {
-            // 仅本会话延后提示，严禁调用 store.unknown_fields_mut().acknowledge_warning()（G2 BG-04）。
             view_state.unknown_fields_acknowledged = true;
             view_state.active_modal = None;
         }
@@ -2949,7 +2526,6 @@ pub fn apply_event(
     }
 }
 
-/// 纯内存执行无需确认的安全重置/清理计划（G2 BG-07）。
 fn execute_safe_reset_plan(
     plan: &unbound_settings_core::maintenance::ResetTargetPlan,
     store: &mut SettingsStore,
@@ -2997,8 +2573,6 @@ fn execute_safe_reset_plan(
     (report, pending_plan)
 }
 
-/// 将 [`SettingsStore`] 中的主题、强调色、窗口后景材质与效果强度、界面缩放、动效速度、
-/// 减弱动态效果与平滑滚动统一同步到 [`unbound_app::AppContext`]，作为框架级标准同步入口。
 pub fn apply_settings_to_context(
     store: &SettingsStore,
     ctx: &mut unbound_app::AppContext,
@@ -3090,11 +2664,9 @@ mod guidance_pulse_tests {
         assert_eq!(view.focus_pulse.target_id(), Some("display.ui_scale"));
         assert!(!view.focus_pulse.is_active());
 
-        // 锚点矩形未就绪前不消耗时长
         assert!(!view.tick_focus_pulse(1.0));
         assert!(view.focus_pulse.is_armed());
 
-        // 锚点矩形就绪后启动，播完 1.8s 自动消退并清除高亮
         let mut anchors = TargetAnchorRegistry::new();
         anchors.register("display.ui_scale", Rect::new(20.0, 80.0, 240.0, 48.0));
         assert!(view.focus_pulse.start_if_ready(&anchors).is_some());
@@ -3118,11 +2690,9 @@ mod guidance_pulse_tests {
         view.highlighted_item_id = Some("appearance.theme".to_owned());
         view.arm_focus_pulse("appearance.theme");
 
-        // 无关目标交互不会清除
         assert!(!view.notify_target_interacted("appearance.accent"));
         assert!(view.focus_pulse.is_armed());
 
-        // 交互目标控件立即消退
         assert!(view.notify_target_interacted("appearance.theme"));
         assert!(!view.focus_pulse.is_armed());
         assert_eq!(view.highlighted_item_id, None);
@@ -3131,7 +2701,6 @@ mod guidance_pulse_tests {
             Some(FocusPulseDismissReason::TargetInteraction)
         );
 
-        // 切换子页立即消退
         view.highlighted_item_id = Some("appearance.corner".to_owned());
         view.arm_focus_pulse("appearance.corner");
         view.push_subpage("detail");
@@ -3142,7 +2711,6 @@ mod guidance_pulse_tests {
             Some(FocusPulseDismissReason::RouteChanged)
         );
 
-        // 切换模块立即消退
         view.highlighted_item_id = Some("appearance.detail_opt".to_owned());
         view.arm_focus_pulse("appearance.detail_opt");
         view.navigate_to(

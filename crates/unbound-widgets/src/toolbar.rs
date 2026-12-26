@@ -1,9 +1,3 @@
-//! 工具栏与状态栏：密集排列的小型控件行。
-//!
-//! 空间不足时，工具栏会将尾部折叠进一个“»”溢出按钮，而非将每个按钮缩小到无法点击。
-//! 状态栏采用相同的行布局逻辑但无交互：仅含左对齐或右对齐的标签与分隔符。
-//!
-//!
 
 use accesskit::Role;
 use rustc_hash::FxHashSet;
@@ -40,68 +34,38 @@ use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 use unbound_anim::{EnterDelayToken, IconMotionOverride};
 
-/// 工具栏中按钮的默认宽度（高低同宽，正方形）。
-///
-/// 对齐 WinUI CommandBar 中的 `AppBarButton` 紧凑图标按钮 32 × 32。
 pub const TOOLBAR_BUTTON: f32 = 32.0;
 
-/// 工具栏默认高度。
-///
-/// WinUI `AppBarThemeCompactHeight` = 48（`CommandBar_themeresources.xaml`）。
 pub const TOOLBAR_HEIGHT: f32 = 48.0;
 
-/// 紧凑工具栏高度。
-///
-/// WinUI `MediaTransportControls` 将 `AppBarThemeCompactHeight` 覆写为 40。
 pub const TOOLBAR_HEIGHT_COMPACT: f32 = 40.0;
 
-/// 分隔符宽度。
-///
-/// 对齐 WinUI `AppBarSeparatorWidth` = 1（`AppBarSeparator_themeresources.xaml`）。
 pub const TOOLBAR_SEPARATOR: f32 = 1.0;
 
-/// 工具栏项的类型。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolbarItemKind {
-    /// 瞬时触发操作按钮。
     Button,
-    /// 双态切换按钮。
     Toggle,
-    /// 垂直分隔线。
     Separator,
-    /// 弹性空白占位符。
     Spacer,
-    /// 纯文本标签。
     Label,
 }
 
-/// 单个工具栏项。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolbarItem {
-    /// 稳定标识；分隔符与占位符为 0。
     pub id: u64,
-    /// 项类型。
     pub kind: ToolbarItemKind,
-    /// 标签或工具提示文本。
     pub label: String,
-    /// 可选统一图标槽位（默认 [`WidgetIcon::None`]）。
     pub icon: WidgetIcon,
-    /// 是否固定在右侧主操作区（窄窗下永不折叠进 `...` 溢出菜单）。
     pub pinned_right: bool,
-    /// 可选显式宽度覆盖（如带文本标签的命令按钮）。
     pub custom_width: Option<f32>,
-    /// 可选托管工具提示快捷键展示规格（由托管 ToolTip 消费，不影响工具栏 24 态图元）。
     pub tooltip_shortcut: Option<ShortcutDisplaySpec>,
-    /// 可选关联命令标识（供托管 ToolTip 运行时动态解析快捷键）。
     pub shortcut_command: Option<CommandId>,
-    /// 可选稳定持久化键（默认 `None`，未设置时按 `item:{id}` 或分隔线/标签序号确定性派生）。
     pub persist_id: Option<String>,
-    /// 图标交互微动效覆写模式（默认 [`IconMotionOverride::Default`]）。
     pub icon_motion: IconMotionOverride,
 }
 
 impl ToolbarItem {
-    /// 创建瞬时操作按钮。
     #[must_use]
     pub fn button(id: u64, label: impl Into<String>) -> Self {
         Self {
@@ -118,7 +82,6 @@ impl ToolbarItem {
         }
     }
 
-    /// 创建切换按钮。
     #[must_use]
     pub fn toggle(id: u64, label: impl Into<String>) -> Self {
         Self {
@@ -135,7 +98,6 @@ impl ToolbarItem {
         }
     }
 
-    /// 创建垂直分隔线。
     #[must_use]
     pub fn separator() -> Self {
         Self {
@@ -152,7 +114,6 @@ impl ToolbarItem {
         }
     }
 
-    /// 创建弹性空白占位符。
     #[must_use]
     pub fn spacer() -> Self {
         Self {
@@ -169,7 +130,6 @@ impl ToolbarItem {
         }
     }
 
-    /// 创建非交互标签。
     #[must_use]
     pub fn label(text: impl Into<String>) -> Self {
         Self {
@@ -186,69 +146,59 @@ impl ToolbarItem {
         }
     }
 
-    /// 为工具栏项附加统一图标（支持单色、双色预设与多色图标）。
     #[must_use]
     pub fn with_icon(mut self, icon: impl Into<WidgetIcon>) -> Self {
         self.icon = icon.into();
         self
     }
 
-    /// 覆写工具栏项图标的交互微动效模式（默认 [`IconMotionOverride::Default`]）。
     #[must_use]
     pub const fn with_icon_motion(mut self, icon_motion: IconMotionOverride) -> Self {
         self.icon_motion = icon_motion;
         self
     }
 
-    /// 标记为右侧固定主操作区项（窄窗溢出时优先保留，不进入 `...` 菜单）。
     #[must_use]
     pub fn pinned_right(mut self) -> Self {
         self.pinned_right = true;
         self
     }
 
-    /// 配置是否固定在右侧主操作区。
     #[must_use]
     pub fn with_pinned_right(mut self, pinned: bool) -> Self {
         self.pinned_right = pinned;
         self
     }
 
-    /// 显式指定该项的固定宽度。
     #[must_use]
     pub fn with_width(mut self, width: f32) -> Self {
         self.custom_width = Some(width.max(0.0));
         self
     }
 
-    /// 为托管工具提示声明一等快捷键展示规格（空规格自动退化为 `None`）。
     #[must_use]
     pub fn with_tooltip_shortcut(mut self, shortcut: ShortcutDisplaySpec) -> Self {
         self.tooltip_shortcut = (!shortcut.is_empty()).then_some(shortcut);
         self
     }
 
-    /// 为托管工具提示声明可选快捷键展示规格。
     #[must_use]
     pub fn with_tooltip_shortcut_opt(mut self, shortcut: Option<ShortcutDisplaySpec>) -> Self {
         self.tooltip_shortcut = shortcut.filter(|spec| !spec.is_empty());
         self
     }
 
-    /// 通过安全字符串解析器为托管工具提示声明快捷键（空串或无效语法静默忽略）。
     #[must_use]
     pub fn with_tooltip_shortcut_str(self, raw: &str) -> Self {
         self.with_tooltip_shortcut_opt(parse_shortcut_str(raw).ok())
     }
 
-    /// 绑定关联命令标识，供托管工具提示运行时动态求值当前快捷键。
     #[must_use]
     pub fn with_shortcut_command(mut self, command_id: impl Into<CommandId>) -> Self {
         self.shortcut_command = Some(command_id.into());
         self
     }
 
-    /// 显式指定工具栏项的稳定持久化键（零破坏可选扩展）。
     #[must_use]
     pub fn with_persist_id(mut self, id: impl Into<String>) -> Self {
         let raw = id.into();
@@ -256,7 +206,6 @@ impl ToolbarItem {
         self
     }
 
-    /// 解析当前生效的托管工具提示快捷键（优先从 `CommandRegistry` 动态求值，否则回退静态声明）。
     #[must_use]
     pub fn resolved_tooltip_shortcut(
         &self,
@@ -271,44 +220,31 @@ impl ToolbarItem {
             .filter(|spec| !spec.is_empty())
     }
 
-    /// 该项是否可点击。
     #[must_use]
     pub fn interactive(&self) -> bool {
         matches!(self.kind, ToolbarItemKind::Button | ToolbarItemKind::Toggle)
     }
 }
 
-/// 工具栏的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolbarDesc {
-    /// 工具栏矩形。
     pub rect: Rect,
-    /// 从左到右排列的项列表。
     pub items: Vec<ToolbarItem>,
-    /// 按钮尺寸。
     pub button_size: Vec2,
-    /// 项之间的间距。
     pub gap: f32,
-    /// 绘制顺序键。
     pub z: u16,
-    /// 可选窗口逻辑视口矩形（供溢出菜单经 [`place_adaptive_popup`] 自适应翻转与压缩）。
     pub viewport: Option<Rect>,
-    /// 是否允许主区非 `pinned_right` 项与分隔线水平拖拽及键盘重排（默认 `true`）。
     pub allow_reorder: bool,
-    /// 可选排序持久化键（默认 `None` 对应 `Session` 作用域，传入 `PersistKey` 即持久化）。
     pub persist_key: Option<PersistKey>,
 }
 
 impl ToolbarDesc {
-    /// 使用默认尺寸创建的工具栏（默认 `allow_reorder = true`）。
     #[must_use]
     pub fn new(rect: Rect, items: Vec<ToolbarItem>) -> Self {
         Self {
             rect,
             items,
-            // WinUI `AppBarButton` 为 32 × 32 的正方形，图标 `AppBarButtonContentHeight` = 16。
             button_size: Vec2::new(TOOLBAR_BUTTON, rect.size.y.min(TOOLBAR_BUTTON)),
-            // WinUI CommandBar 分组间距 4（`AppBarSeparatorMargin` 两侧各 2）。
             gap: 4.0,
             z: 680,
             viewport: None,
@@ -317,21 +253,18 @@ impl ToolbarDesc {
         }
     }
 
-    /// 控制是否允许主区工具项与分隔线拖拽及键盘重排。
     #[must_use]
     pub const fn with_allow_reorder(mut self, allow: bool) -> Self {
         self.allow_reorder = allow;
         self
     }
 
-    /// 绑定工具栏排序持久化键（传入即接入 `PersistedReorderLayout` 持久化并启用脏标追踪）。
     #[must_use]
     pub fn with_persist_key(mut self, key: impl Into<PersistKey>) -> Self {
         self.persist_key = Some(key.into());
         self
     }
 
-    /// 为全部主区（非 `pinned_right`）项派生确定性稳定键序列 `(source_index, key)`。
     #[must_use]
     pub fn resolved_main_item_keys(&self) -> Vec<(usize, String)> {
         let mut source_indices = Vec::new();
@@ -364,14 +297,12 @@ impl ToolbarDesc {
         source_indices.into_iter().zip(keys).collect()
     }
 
-    /// 设置溢出菜单定位所依据的窗口视口矩形。
     #[must_use]
     pub const fn with_viewport(mut self, viewport: Rect) -> Self {
         self.viewport = Some(viewport);
         self
     }
 
-    /// 单个项的自然宽度。
     #[must_use]
     pub fn item_width(&self, item: &ToolbarItem) -> f32 {
         if let Some(w) = item.custom_width {
@@ -385,10 +316,6 @@ impl ToolbarDesc {
         }
     }
 
-    /// 布局所有项，并将超出部分折叠进溢出按钮。
-    ///
-    /// 返回的向量与 [`Self::items`] 对齐；被隐藏的项没有矩形。
-    /// 溢出点之前的弹性空白会吸收剩余宽度，因此带有一个弹性空白的工具栏外观与以往一致。
     #[must_use]
     pub fn layout(&self) -> ToolbarLayout {
         if self.items.iter().any(|item| item.pinned_right) {
@@ -456,7 +383,6 @@ impl ToolbarDesc {
         let button_height = self.button_size.y.min(self.rect.size.y);
         for index in 0..visible_count.min(count) {
             let width = widths[index];
-            // 按钮按 `AppBarButton` 的 32 × 32 尺寸在工具栏内垂直居中，其余项铺满整行。
             let (y, height) = if self.items[index].interactive() {
                 (
                     self.rect.origin.y + (self.rect.size.y - button_height) * 0.5,
@@ -484,7 +410,6 @@ impl ToolbarDesc {
         }
     }
 
-    /// 区分左侧/中间可溢出动作组与右侧固定主操作区的双区自适应布局。
     fn layout_with_pinned_right(&self) -> ToolbarLayout {
         let available = self.rect.size.x.max(0.0);
         let count = self.items.len();
@@ -618,48 +543,32 @@ impl ToolbarDesc {
     }
 }
 
-/// 溢出弹出菜单内边距（`4px`）。
 const OVERFLOW_MENU_PADDING: f32 = 4.0;
-/// 溢出弹出菜单单行高度（`32px`）。
 const OVERFLOW_MENU_ROW_HEIGHT: f32 = 32.0;
-/// 溢出弹出菜单最小宽度（`140px`）。
 const OVERFLOW_MENU_MIN_WIDTH: f32 = 140.0;
-/// 溢出菜单文本字符估算宽度（`8px`）。
 const OVERFLOW_MENU_CHAR_WIDTH: f32 = 8.0;
-/// 溢出菜单行水平内边距总和（`32px`）。
 const OVERFLOW_MENU_HORIZONTAL_PAD: f32 = 32.0;
 
-/// 溢出弹出菜单中的单个菜单项几何布局。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ToolbarOverflowMenuItem {
-    /// 在 [`ToolbarDesc::items`] 中的原始索引。
     pub index: usize,
-    /// 该项在溢出菜单中的行矩形。
     pub rect: Rect,
 }
 
-/// 工具栏溢出弹出菜单的几何布局。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolbarOverflowMenuLayout {
-    /// 弹出菜单容器矩形（锚定于 `...` 溢出按钮下方）。
     pub popup_rect: Rect,
-    /// 每个被隐藏项在菜单中的行布局。
     pub item_rects: Vec<ToolbarOverflowMenuItem>,
 }
 
-/// 工具栏布局结果。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolbarLayout {
-    /// 每个项对应的可选矩形。
     pub rects: Vec<Option<Rect>>,
-    /// 当空间不足时出现的溢出按钮矩形。
     pub overflow: Option<Rect>,
-    /// 被隐藏的项索引列表。
     pub hidden: Vec<usize>,
 }
 
 impl ToolbarLayout {
-    /// 计算展开后的 `...` 溢出弹出菜单几何布局（经 [`place_adaptive_popup`] 按视口安全区自适应翻转与伸缩）。
     #[must_use]
     pub fn overflow_menu_layout(&self, desc: &ToolbarDesc) -> Option<ToolbarOverflowMenuLayout> {
         let ov_r = self.overflow?;
@@ -727,57 +636,37 @@ impl ToolbarLayout {
     }
 }
 
-/// 工具栏离散交互与重排事件。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolbarEvent {
-    /// 点击或激活了指定 `id` 的工具栏按钮或切换按钮。
     ItemClicked {
-        /// 被点击工具栏项的稳定数字标识。
         id: u64,
     },
-    /// 主区非 `pinned_right` 工具项或分隔线通过拖拽/键盘提交了新顺序。
     ItemReordered {
-        /// 被移动项在原始 `desc.items` 中的源索引。
         item_index: usize,
-        /// 移动前在主区中的视觉索引。
         from_visual_index: usize,
-        /// 移动后在主区中的视觉索引。
         to_visual_index: usize,
     },
-    /// 切换了 `...` 溢出弹出菜单展开状态。
     OverflowToggled {
-        /// 切换后的溢出菜单是否处于打开状态。
         open: bool,
     },
 }
 
-/// 工具栏的实时状态。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolbarState {
-    /// 当前处于开启状态的切换按钮集合。
     pub toggles: FxHashSet<u64>,
-    /// 溢出菜单是否处于打开状态。
     pub overflow_open: bool,
-    /// 溢出菜单列表纵向滚动偏移（逻辑像素）。
     pub overflow_scroll_y: f32,
-    /// 当前聚焦的工具栏项源索引（键盘重排时焦点跟随被移动项）。
     pub focused_item_index: Option<usize>,
-    /// 主区一维排序覆盖层（仅覆盖非 `pinned_right` 项与分隔线，`None` 表示默认顺序）。
     #[doc(hidden)]
     pub reorder_overlay: Option<LinearOrderOverlay>,
-    /// 主区水平拖拽排序瞬态会话（Preview 与 Commit 严格隔离）。
     #[doc(hidden)]
     pub reorder_drag: ReorderDragSession,
-    /// 当前按下的右侧固定区项源索引（豁免排序，仅触发普通点击）。
     #[doc(hidden)]
     pub pressed_pinned_item: Option<usize>,
-    /// 持久化排序脏标记（仅在绑定 `PersistKey` 且发生 Commit 时置位）。
     #[doc(hidden)]
     pub persisted_reorder_dirty: bool,
-    /// 持久化排序提交修订号（水合与 `Esc` 取消不递增）。
     #[doc(hidden)]
     pub persisted_reorder_revision: u64,
-    /// 待业务层消费的离散交互事件队列。
     #[doc(hidden)]
     pub events: Vec<ToolbarEvent>,
 }
@@ -800,41 +689,34 @@ impl Default for ToolbarState {
 }
 
 impl ToolbarState {
-    /// 创建所有切换按钮均关闭的工具栏状态。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 取出并清空当前累积的离散交互事件。
     pub fn drain_events(&mut self) -> Vec<ToolbarEvent> {
         std::mem::take(&mut self.events)
     }
 
-    /// 当前是否正处于主区项水平拖拽排序 Preview 态。
     #[must_use]
     pub const fn is_reordering(&self) -> bool {
         self.reorder_drag.is_dragging()
     }
 
-    /// 返回当前拖拽 Preview 投放目标。
     #[must_use]
     pub const fn reorder_drop_target(&self) -> Option<&ReorderDropTarget> {
         self.reorder_drag.drop_target()
     }
 
-    /// 设置当前聚焦的工具栏项源索引。
     pub fn set_focused_item(&mut self, item_index: Option<usize>) {
         self.focused_item_index = item_index;
     }
 
-    /// 返回当前聚焦的工具栏项源索引。
     #[must_use]
     pub const fn focused_item(&self) -> Option<usize> {
         self.focused_item_index
     }
 
-    /// 返回经无损调和后的主区（非 `pinned_right`）视觉项源索引序列。
     #[must_use]
     pub fn projected_main_item_indices(&self, desc: &ToolbarDesc) -> Vec<usize> {
         let main_keys = desc.resolved_main_item_keys();
@@ -854,7 +736,6 @@ impl ToolbarState {
         indices
     }
 
-    /// 生成应用当前主区排序覆盖层后的投影 [`ToolbarDesc`]（`pinned_right` 固定区始终锚定不变）。
     #[must_use]
     pub fn projected_desc(&self, desc: &ToolbarDesc) -> ToolbarDesc {
         let Some(overlay) = &self.reorder_overlay else {
@@ -889,7 +770,6 @@ impl ToolbarState {
         }
     }
 
-    /// 从持久化布局快照水合主区排序覆盖层（静默清洗，绝不置脏标、不递增 `revision`）。
     pub fn hydrate_reorder_layout(&mut self, layout: &PersistedReorderLayout) -> bool {
         let PersistedReorderLayout::Linear(overlay) = layout else {
             return false;
@@ -902,7 +782,6 @@ impl ToolbarState {
         true
     }
 
-    /// 导出当前主区排序的无损持久化快照（保留已移除项的孤立引用并纳入新增项）。
     #[must_use]
     pub fn export_reorder_layout(&self, desc: &ToolbarDesc) -> Option<PersistedReorderLayout> {
         let overlay = self.reorder_overlay.as_ref()?;
@@ -912,7 +791,6 @@ impl ToolbarState {
         Some(PersistedReorderLayout::Linear(reconciled.export_overlay))
     }
 
-    /// 恢复开发者默认工具栏顺序；若此前存在自定义顺序且绑定了 `PersistKey` 则置脏并递增修订号。
     pub fn reset_reorder_layout(&mut self, desc: &ToolbarDesc) -> bool {
         self.reorder_drag.cancel();
         let changed = self.reorder_overlay.take().is_some();
@@ -922,24 +800,20 @@ impl ToolbarState {
         changed
     }
 
-    /// 查询是否存在尚未刷盘的持久化排序变更。
     #[must_use]
     pub const fn is_persisted_reorder_dirty(&self) -> bool {
         self.persisted_reorder_dirty
     }
 
-    /// 取出并清零持久化排序脏标记。
     pub fn take_persisted_reorder_dirty(&mut self) -> bool {
         std::mem::replace(&mut self.persisted_reorder_dirty, false)
     }
 
-    /// 返回持久化排序单调递增提交修订号。
     #[must_use]
     pub const fn persisted_reorder_revision(&self) -> u64 {
         self.persisted_reorder_revision
     }
 
-    /// 中止并回滚当前拖拽预览态（如按下 `Esc`），绝不置持久化脏标。
     pub fn cancel_reorder_drag(&mut self) -> bool {
         let cancelled = self.reorder_drag.cancel();
         self.pressed_pinned_item = None;
@@ -951,13 +825,11 @@ impl ToolbarState {
         self.persisted_reorder_revision = self.persisted_reorder_revision.saturating_add(1);
     }
 
-    /// 查询切换按钮是否开启。
     #[must_use]
     pub fn is_on(&self, id: u64) -> bool {
         self.toggles.contains(&id)
     }
 
-    /// 翻转切换按钮状态并返回新状态。
     pub fn toggle(&mut self, id: u64) -> bool {
         if self.toggles.contains(&id) {
             self.toggles.remove(&id);
@@ -968,14 +840,12 @@ impl ToolbarState {
         }
     }
 
-    /// 切换溢出菜单开关状态。
     pub fn toggle_overflow(&mut self) -> bool {
         self.overflow_open = !self.overflow_open;
         self.overflow_scroll_y = 0.0;
         self.overflow_open
     }
 
-    /// 处理溢出弹出菜单滚轮滚动增量（仅在溢出菜单展开且内容超限时生效，偏移变化时返回 `true`）。
     pub fn handle_wheel(&mut self, desc: &ToolbarDesc, delta_y: f32) -> bool {
         if !self.overflow_open || !delta_y.is_finite() {
             return false;
@@ -1001,7 +871,6 @@ impl ToolbarState {
         }
     }
 
-    /// 将宿主 `ScrollableArea` 的绝对纵向偏移同步写入溢出菜单状态并自动钳制。
     pub fn sync_overflow_scroll(&mut self, desc: &ToolbarDesc, scroll_y: f32) {
         let layout = desc.layout();
         let Some(menu) = layout.overflow_menu_layout(desc) else {
@@ -1018,7 +887,6 @@ impl ToolbarState {
         };
     }
 
-    /// 处理工具栏与溢出菜单的点击事件；命中可交互项时返回其 `id`（命中 `...` 按钮则切换溢出菜单并返回 `None`）。
     pub fn handle_click(&mut self, desc: &ToolbarDesc, point: Vec2) -> Option<u64> {
         let layout = desc.layout();
         if self.overflow_open {
@@ -1081,8 +949,6 @@ impl ToolbarState {
         None
     }
 
-    /// 统一处理工具栏指针事件：主区非 `pinned_right` 项与分隔线支持 `4dp` 阈值水平拖拽换序，
-    /// 未超阈值点击正常触发按钮动作，`pinned_right` 固定区完全豁免排序。
     pub fn handle_pointer_event(&mut self, desc: &ToolbarDesc, event: PointerEvent, now_ms: u64) -> bool {
         match event {
             PointerEvent::Down {
@@ -1210,9 +1076,6 @@ impl ToolbarState {
         }
     }
 
-    /// 响应内置键盘重排命令（`REORDER_MOVE_{UP,DOWN,TOP,BOTTOM}` 水平映射为左/右/首/尾）。
-    ///
-    /// 仅对非 `pinned_right` 主区项与分隔线生效，`pinned_right` 项豁免返回 `false`。
     pub fn handle_reorder_command(&mut self, desc: &ToolbarDesc, command_id: &str) -> bool {
         if !desc.allow_reorder {
             return false;
@@ -1227,8 +1090,6 @@ impl ToolbarState {
         self.reorder_focused_item(desc, direction)
     }
 
-    /// 处理工具栏键盘事件：`Esc` 回滚拖拽预览态（零脏标），`Ctrl+Shift+方向/Home/End` 触发水平重排。
-    // shortcut-gate: allow: 兼容直接按键调用，主路径已通过 handle_reorder_command 收编至 CommandId
     pub fn handle_key_event(&mut self, desc: &ToolbarDesc, chord: &KeyChord) -> bool {
         if chord.key == KeyName::Named("Escape")
             && !chord.ctrl
@@ -1391,7 +1252,6 @@ impl ToolbarState {
                 return Some(ReorderDropTarget::new(key.clone(), placement));
             }
         }
-        // 指针落在项间 gap 中时吸附至最近的左/右项
         let mut best: Option<(&str, Rect, f32)> = None;
         for (key, rect) in &visible_main {
             let center_x = rect.origin.x + rect.size.x * 0.5;
@@ -1529,40 +1389,27 @@ impl ToolbarState {
     }
 }
 
-/// 工具栏绘制所用的颜色槽位。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ToolbarTokens {
-    /// 工具栏背景。
     pub bar: Token,
-    /// 底部细分隔线。
     pub border: Token,
-    /// 空闲按钮。
     pub item: Token,
-    /// 悬停按钮。
     pub item_hover: Token,
-    /// 按下的切换按钮。
     pub item_on: Token,
-    /// 图标与标签。
     pub icon: Token,
-    /// 按下状态切换按钮的图标。
     pub icon_on: Token,
-    /// 分隔符。
     pub separator: Token,
-    /// 标签文本。
     pub text: Token,
-    /// 键盘焦点环。
     pub focus_ring: Token,
 }
 
 impl ToolbarTokens {
-    /// 标准配色集。
     #[must_use]
     pub fn standard() -> Self {
         Self {
             bar: Token::HEADER_BG,
             border: Token::DIVIDER,
             item: Token::NONE,
-            // WinUI `AppBarButton` 的指针悬停底色为 `SubtleFillColorSecondaryBrush`，即 HOVER 令牌。
             item_hover: Token::HOVER,
             item_on: Token::PRIMARY_SOFT,
             icon: Token::TEXT_SECONDARY,
@@ -1574,7 +1421,6 @@ impl ToolbarTokens {
     }
 }
 
-/// 构造工具栏的声明式 [`unbound_input::FocusScope`]（`TabNavigationMode::Once` + 水平循环漫游）。
 #[must_use]
 pub const fn toolbar_focus_scope(node: u64) -> unbound_input::FocusScope {
     unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(node))
@@ -1585,7 +1431,6 @@ pub const fn toolbar_focus_scope(node: u64) -> unbound_input::FocusScope {
         )
 }
 
-/// 输出工具栏背景及其底部细分隔线。
 #[must_use]
 pub fn emit_toolbar(desc: &ToolbarDesc, tokens: ToolbarTokens) -> WidgetOutput {
     let mut primitives = Vec::with_capacity(2);
@@ -1621,7 +1466,6 @@ pub fn emit_toolbar(desc: &ToolbarDesc, tokens: ToolbarTokens) -> WidgetOutput {
     }
 }
 
-/// 输出工具栏主区拖拽 Preview 态的 `2px Token::PRIMARY` 垂直插入指示线（静态默认零图元）。
 #[must_use]
 pub fn render_toolbar_reorder_indicator(desc: &ToolbarDesc, state: &ToolbarState) -> WidgetOutput {
     if !desc.allow_reorder || !state.is_reordering() {
@@ -1691,9 +1535,6 @@ pub fn render_toolbar_reorder_indicator(desc: &ToolbarDesc, state: &ToolbarState
     }
 }
 
-/// 输出单个工具栏项。
-///
-/// 分隔符、空白占位符与标签仅输出装饰图元；按钮与切换按钮还会输出命中区域与语义节点。
 #[must_use]
 pub fn emit_toolbar_item(
     desc: &ToolbarDesc,
@@ -1761,7 +1602,6 @@ pub fn emit_toolbar_item(
             } else {
                 tokens.icon
             };
-            // WinUI `ControlCornerRadius` = 4。
             primitives.push(outlined(rect, 4.0, fill, Token::NONE, 0.0, 0.0, desc.z));
             if item.icon != WidgetIcon::None {
                 let icon_size = 16.0_f32
@@ -1848,7 +1688,6 @@ pub fn emit_toolbar_item(
     }
 }
 
-/// 输出“...”溢出按钮（对齐 Win11 CommandBar 三点更多图标）。
 #[must_use]
 pub fn emit_toolbar_overflow(
     node: u64,
@@ -1858,7 +1697,6 @@ pub fn emit_toolbar_overflow(
     z: u16,
 ) -> WidgetOutput {
     let disabled = control.disabled;
-    // WinUI `AppBarButton` 悬停态使用 `SubtleFillColorSecondaryBrush`，即 HOVER 令牌。
     let fill = if control.phase == PointerPhase::Hovered {
         Token::HOVER
     } else {
@@ -1866,7 +1704,6 @@ pub fn emit_toolbar_overflow(
     };
     let mut primitives = Vec::with_capacity(1);
     let mut icons = Vec::with_capacity(1);
-    // WinUI `ControlCornerRadius` = 4。
     primitives.push(outlined(rect, 4.0, fill, Token::NONE, 0.0, 0.0, z));
     let more_src = IconSource::fluent(FluentIcon::MoreHorizontal);
     icons.push(
@@ -1917,7 +1754,6 @@ pub fn emit_toolbar_overflow(
     out
 }
 
-/// 输出展开后的 `...` 溢出弹出菜单（含浮层底板、行高光与可点击子命中区）。
 #[must_use]
 pub fn emit_toolbar_overflow_menu(
     desc: &ToolbarDesc,
@@ -1958,7 +1794,6 @@ pub fn emit_toolbar_overflow_menu(
         state.overflow_scroll_y,
     );
     let mut out = WidgetOutput::default();
-    // 显式声明 ScrollPersistence::Ephemeral（ADR-0062），超限时激活按需滚动。
     vwin.register_popup_ephemeral_scroll(overlay_key ^ 0x5343_524C, menu.popup_rect, &mut out);
     let clip_idx = vwin.push_viewport_clip(&mut overlay);
     let prim_start = overlay.primitives.len();
@@ -2024,29 +1859,21 @@ pub fn emit_toolbar_overflow_menu(
     out
 }
 
-/// 状态栏分段贴靠的边缘。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StatusAlign {
-    /// 左边缘。
     #[default]
     Left,
-    /// 右边缘。
     Right,
 }
 
-/// 单个状态栏分段。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatusSegment {
-    /// 稳定标识，同时用作节点 ID。
     pub id: u64,
-    /// 可见文本。
     pub label: String,
-    /// 分段贴靠的边缘。
     pub align: StatusAlign,
 }
 
 impl StatusSegment {
-    /// 创建左对齐分段。
     #[must_use]
     pub fn left(id: u64, label: impl Into<String>) -> Self {
         Self {
@@ -2056,7 +1883,6 @@ impl StatusSegment {
         }
     }
 
-    /// 创建右对齐分段。
     #[must_use]
     pub fn right(id: u64, label: impl Into<String>) -> Self {
         Self {
@@ -2067,21 +1893,15 @@ impl StatusSegment {
     }
 }
 
-/// 状态栏的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct StatusBarDesc {
-    /// 状态栏矩形。
     pub rect: Rect,
-    /// 分段列表。
     pub segments: Vec<StatusSegment>,
-    /// 单个分段内部的水平内边距。
     pub padding: f32,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl StatusBarDesc {
-    /// 使用指定分段列表创建状态栏。
     #[must_use]
     pub fn new(rect: Rect, segments: Vec<StatusSegment>) -> Self {
         Self {
@@ -2092,7 +1912,6 @@ impl StatusBarDesc {
         }
     }
 
-    /// 每个分段的测量或估算宽度。
     #[must_use]
     pub fn widths(&self) -> Vec<f32> {
         self.segments
@@ -2101,8 +1920,6 @@ impl StatusBarDesc {
             .collect()
     }
 
-    /// 布局所有分段：左对齐分段从左向右排布，右对齐分段从右向左排布。
-    /// 两组永不重叠；若发生冲突，则丢弃靠后的分段。
     #[must_use]
     pub fn layout(&self, widths: &[f32]) -> Vec<Option<Rect>> {
         let mut rects = vec![None; self.segments.len()];
@@ -2136,7 +1953,6 @@ impl StatusBarDesc {
     }
 }
 
-/// 输出状态栏背景及其顶部细分隔线。
 #[must_use]
 pub fn emit_status_bar(desc: &StatusBarDesc, tokens: ToolbarTokens) -> WidgetOutput {
     let primitives = vec![
@@ -2164,7 +1980,6 @@ pub fn emit_status_bar(desc: &StatusBarDesc, tokens: ToolbarTokens) -> WidgetOut
     }
 }
 
-/// 输出单个状态分段。
 #[must_use]
 pub fn emit_status_segment(
     desc: &StatusBarDesc,
@@ -2221,7 +2036,6 @@ mod tests {
         assert!(!layout.hidden.is_empty());
         let overflow = layout.overflow.expect("overflow");
         assert_eq!(overflow.max().x, 100.0);
-        // 任何可见项均不与溢出按钮重叠。
         for rect in layout.rects.iter().flatten() {
             assert!(rect.max().x <= overflow.origin.x);
         }
@@ -2326,9 +2140,6 @@ mod tests {
         let widths = desc.widths();
         let rects = desc.layout(&widths);
         assert_eq!(rects[0].expect("left").origin.x, 0.0);
-        // 右对齐分段从右边缘向内排布，因此第一个右分段紧贴边缘，下一个位于其左侧。
-        //
-        //
         assert_eq!(rects[1].expect("right").max().x, 400.0);
         assert_eq!(
             rects[2].expect("right").max().x,
@@ -2391,7 +2202,6 @@ mod tests {
                 .pinned_right(),
         ];
 
-        // 1600px 宽屏：所有项均可见，无溢出按钮，右侧固定项紧贴右边界且零裁切
         let wide_desc =
             ToolbarDesc::new(Rect::new(0.0, 0.0, 1600.0, TOOLBAR_HEIGHT), items.clone());
         assert!((4.0..=8.0).contains(&wide_desc.gap));
@@ -2403,7 +2213,6 @@ mod tests {
         assert!((p101_wide.max().x - 1600.0).abs() < 1e-3);
         assert!(p100_wide.max().x <= p101_wide.origin.x);
 
-        // 960px 窄窗：中间低频项自动收进 `...` 溢出菜单，右侧固定项零裁切且零重叠
         let narrow_desc = ToolbarDesc::new(Rect::new(0.0, 0.0, 960.0, TOOLBAR_HEIGHT), items);
         let narrow_layout = narrow_desc.layout();
         let ov_r = narrow_layout.overflow.expect("overflow button at 960");
@@ -2424,7 +2233,6 @@ mod tests {
             }
         }
 
-        // 点击 `...` 展开溢出菜单、验证菜单发射输出并点击其中被折叠项触发对应 id
         let mut state = ToolbarState::new();
         assert_eq!(state.handle_click(&narrow_desc, ov_r.center()), None);
         assert!(state.overflow_open);
@@ -2555,7 +2363,6 @@ mod tests {
         let toggle_hit = toggle.hit.clone().expect("toggle hit");
         assert_eq!(toggle_hit.z, 121);
 
-        // 即使按钮先于工具栏背景推送，按钮仍因 z + 1 胜出；空白间隙则由背景屏障拦截，不穿透至底层舞台。
         let mut collector = crate::SceneCollector::default();
         let stage_hit =
             HitRegion::new(9000, CONTROL_LAYER, 10, desc.rect).with_ancestor_hover(true);
@@ -2576,13 +2383,11 @@ mod tests {
         assert_eq!(router.hover(), Some(1));
         assert!(!router.is_hovered(9000));
 
-        // 悬停在分隔符所在空白处：命中工具栏背景屏障，且不向底层舞台传播祖先悬停。
         let sep_rect = layout.rects[2].expect("separator");
         let _ = router.pointer_move(sep_rect.center());
         assert_eq!(router.hover(), Some(0));
         assert!(!router.is_hovered(9000));
 
-        // 确认点击按钮同样不会被后推送的背景吞掉。
         let _ = router.pointer_down(btn_rect.center(), 0.0);
         assert_eq!(router.hover(), Some(1));
     }
@@ -2658,7 +2463,6 @@ mod tests {
         assert!(d.allow_reorder);
         let mut state = ToolbarState::new();
 
-        // 1. 未超 4dp 阈值点击按钮正常触发 ItemClicked，不置脏标
         let layout = d.layout();
         let btn1 = layout.rects[0].expect("btn1");
         let btn1_center = Vec2::new(btn1.origin.x + 16.0, btn1.origin.y + 16.0);
@@ -2697,7 +2501,6 @@ mod tests {
         );
         assert!(!state.is_persisted_reorder_dirty());
 
-        // 2. pinned_right 项不可拖拽重排，仅触发普通点击
         let pinned_rect = layout.rects[4].expect("pinned");
         let pinned_center = Vec2::new(pinned_rect.origin.x + 16.0, pinned_rect.origin.y + 16.0);
         assert!(state.handle_pointer_event(
@@ -2735,7 +2538,6 @@ mod tests {
         );
         assert!(!state.is_persisted_reorder_dirty());
 
-        // 3. pinned_right 项聚焦时键盘重排也豁免
         state.set_focused_item(Some(4));
         assert!(!state.handle_reorder_command(&d, builtin_commands::REORDER_MOVE_UP));
         assert!(!state.is_persisted_reorder_dirty());
@@ -2757,14 +2559,12 @@ mod tests {
         let mut state = ToolbarState::new();
         let layout = d.layout();
 
-        // 静态未拖拽时插入指示线零图元
         assert!(
             render_toolbar_reorder_indicator(&d, &state)
                 .primitives
                 .is_empty()
         );
 
-        // 拖拽主区按钮 New(0) 越过 Save(3) 后方
         let btn1 = layout.rects[0].expect("btn1");
         let btn3 = layout.rects[3].expect("btn3");
         assert!(state.handle_pointer_event(
@@ -2812,12 +2612,10 @@ mod tests {
         assert_eq!(state.projected_main_item_indices(&d), vec![1, 2, 3, 0]);
         assert!(state.take_persisted_reorder_dirty());
 
-        // 验证 pinned_right 仍锚定在投影尾部
         let projected = state.projected_desc(&d);
         assert_eq!(projected.items.last().map(|i| i.id), Some(99));
         assert!(projected.items.last().is_some_and(|i| i.pinned_right));
 
-        // 验证分隔线(源索引 1)支持同构键盘重排且焦点跟随
         state.set_focused_item(Some(1));
         assert!(state.handle_reorder_command(&d, builtin_commands::REORDER_MOVE_DOWN));
         assert_eq!(state.projected_main_item_indices(&d), vec![2, 1, 3, 0]);
@@ -2840,12 +2638,10 @@ mod tests {
         let mut state = ToolbarState::new();
         state.set_focused_item(Some(2));
 
-        // 键盘移至首位
         assert!(state.handle_reorder_command(&d, builtin_commands::REORDER_MOVE_TOP));
         assert_eq!(state.projected_main_item_indices(&d), vec![2, 0, 1]);
         assert!(state.take_persisted_reorder_dirty());
 
-        // 拖拽中按 Esc 回滚且绝不置脏标
         let layout = state.projected_desc(&d).layout();
         let first = layout.rects[0].expect("first");
         assert!(state.handle_pointer_event(
@@ -2873,7 +2669,6 @@ mod tests {
         assert!(!state.is_persisted_reorder_dirty());
         assert_eq!(state.projected_main_item_indices(&d), vec![2, 0, 1]);
 
-        // 持久化导出与水合（零脏标）
         let exported = state.export_reorder_layout(&d).expect("exported");
         let mut restored = ToolbarState::new();
         assert!(restored.hydrate_reorder_layout(&exported));
@@ -2881,7 +2676,6 @@ mod tests {
         assert_eq!(restored.persisted_reorder_revision(), 0);
         assert_eq!(restored.projected_main_item_indices(&d), vec![2, 0, 1]);
 
-        // FocusNode：主区项激活 REORDERABLE_ITEM，pinned_right 项不激活
         let tokens = ToolbarTokens::standard();
         let main_out = emit_toolbar_item(
             &d,

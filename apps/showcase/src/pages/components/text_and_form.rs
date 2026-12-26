@@ -1,5 +1,4 @@
-//! `text_and_form` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
-//! lang-allow: bilingual showcase labels and widget API snippets
+// lang-allow: bilingual showcase labels and widget API snippets
 
 use crate::demo_i18n::DemoLocaleExt as _;
 use unbound_input::{HitLayer, HitRegion};
@@ -75,7 +74,6 @@ use crate::editor::{caret_x, preedit_underline, selection_span};
 use crate::pages::{DemoCtx, KnobSpec};
 use crate::state::ComponentSandboxState;
 
-// 各组件的专属属性旋钮定义。
 const KNOBS_TEXT_BOX: &[KnobSpec] = &[
     KnobSpec::segmented("Validation", &["None", "Warning", "Error"], 0),
     KnobSpec::toggle("Clearable", true),
@@ -225,7 +223,6 @@ const KNOBS_EXPRESSION_NUMBER_BOX: &[KnobSpec] = &[
     KnobSpec::toggle("Disabled", false),
 ];
 
-/// 返回该分类下各组件的专属属性旋钮；未覆盖时返回 `None` 走默认回退。
 #[must_use]
 pub const fn knobs_for(id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
     match id {
@@ -258,7 +255,6 @@ pub const fn knobs_for(id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
     }
 }
 
-/// 返回该分类下各组件的真实 API 示例代码；未覆盖时返回 `None` 走默认回退。
 #[must_use]
 pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
     match id {
@@ -341,7 +337,6 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
     }
 }
 
-/// 读取控件当前的真实编辑状态；尚未进入编辑态时以默认演示文案初始化（光标置于末尾）。
 fn resolve_edit_state(sandbox: &ComponentSandboxState, id: WidgetCatalogId) -> TextEditState {
     if let Some(edit) = sandbox.text_edit(id) {
         return edit.clone();
@@ -351,7 +346,6 @@ fn resolve_edit_state(sandbox: &ComponentSandboxState, id: WidgetCatalogId) -> T
     TextEditState::with_text(text)
 }
 
-/// 计算单行输入框的光标、选区与 IME 预编辑下划线几何。
 fn build_single_line_visual(
     labels: &mut crate::gallery::Labels,
     edit: &TextEditState,
@@ -391,7 +385,6 @@ fn build_single_line_visual(
     }
 }
 
-/// 向未内置光标槽位的控件输出追加 1.5px 文本插入符。
 fn append_caret(out: &mut WidgetOutput, x: f32, y: f32, height: f32, z: u16) {
     out.primitives.push(surface(
         Rect::new(x, y, 1.5, height.max(12.0)),
@@ -401,7 +394,6 @@ fn append_caret(out: &mut WidgetOutput, x: f32, y: f32, height: f32, z: u16) {
     ));
 }
 
-/// 生成舞台顶部简洁的状态标题（无任何点击计数垃圾文案）。
 fn stage_header_text(ctx: &DemoCtx<'_, '_>, id: WidgetCatalogId) -> String {
     let module = id.module_name();
     match id {
@@ -451,7 +443,6 @@ fn stage_header_text(ctx: &DemoCtx<'_, '_>, id: WidgetCatalogId) -> String {
     }
 }
 
-/// 渲染该分类下组件的真实交互舞台；已处理返回 `true`，否则返回 `false` 走默认回退。
 #[allow(clippy::too_many_lines)]
 pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
     if knobs_for(id).is_none() {
@@ -688,7 +679,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 } else if reveal {
                     cur
                 } else {
-                    // 掩码模式下每个字符等宽映射为圆点符号，按字符数换算字节偏移。
                     let char_count = raw.get(..cur).unwrap_or("").chars().count();
                     display
                         .char_indices()
@@ -943,7 +933,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 );
             }
 
-            // 在工具栏右侧显示当前激活的富文本格式摘要，便于直观验证旋钮生效。
             let status_txt = format!(
                 "{}{}{}",
                 if bold { "Bold " } else { "" },
@@ -1166,7 +1155,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             }
             let tags = &ctx.state.sandbox.tag_input;
             let box_w = stage.size.x.min(460.0);
-            // 与 state.rs 中 TagInput 点击命中测试使用完全一致的字符宽度估算，确保 × 按钮像素级对齐。
             let measure_tag = |tag: &str| tag.chars().count() as f32 * 7.2;
             let probe_desc = TagInputDesc::new(Rect::new(
                 stage.origin.x,
@@ -1226,7 +1214,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             }
 
             let mut out = emit_tag_input(node, &desc, tags, state, &layout, &mut glyphs);
-            // `emit_tag_input` 仅在行内编辑器为空时绘制内置光标；非空键入态在此补充真实光标位置。
             if focused && !inline_text.is_empty() {
                 let cx = (layout.input.origin.x
                     + 2.0
@@ -2021,7 +2008,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 );
             }
 
-            // 命中前缀触发词或开启预览开关时，展示候选提及浮层。
             let trigger = extract_prefix_trigger(text, edit.cursor(), prefix);
             if !disabled && (show_popup || trigger.is_some()) && stage.size.y >= 110.0 {
                 let pool: &[&str] = match prefix {
@@ -2166,7 +2152,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     108,
                 );
             }
-            // 在输入框下方展示实时算术表达式求值结果（或语法错误提示）。
             if ctrl_rect.max().y + 24.0 <= stage.max().y {
                 let (eval_text, eval_token) = match desc.evaluated() {
                     Some(v) => {

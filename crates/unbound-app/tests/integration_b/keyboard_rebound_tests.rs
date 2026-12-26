@@ -1,5 +1,3 @@
-//! L2 无头集成测试：Widget-scoped 快捷键管线、L0 护栏、祖先上下文收集与动态重绑定（ADR-0119 / #1660）。
-
 use std::sync::{Arc, Mutex};
 
 use unbound_app::prelude::*;
@@ -14,7 +12,6 @@ use unbound_widgets::{
     WidgetReduceOutcome,
 };
 
-/// 通用命令接收测试控件：声明指定 `shortcut_context` 与 `TextInputMode`，记录收到的 `Command` 与原始 `KeyDown`。
 #[derive(Clone, Debug)]
 struct CommandProbeWidget {
     shortcut_context: Option<&'static str>,
@@ -157,7 +154,6 @@ fn focus_node_and_scope_contexts_collect_and_rebind_widget_commands() {
     let _ = rt.frame(0.016);
     rt.focus_node(Some(WIDGET_KEY));
 
-    // 1. 活跃上下文栈自动包含外层 FocusScope 与最内层 FocusNode（外层在前、内层在后）。
     let stack = rt.active_shortcut_context_stack();
     assert_eq!(
         stack.context_names(),
@@ -175,7 +171,6 @@ fn focus_node_and_scope_contexts_collect_and_rebind_widget_commands() {
         Some(WIDGET_KEY)
     );
 
-    // 2. 默认 Space 触发 MEDIA_PLAY_PAUSE，被挂载控件在 Step 2.8 直接消费，不落入 Step 3 原始 KeyDown 或 Step 5 AppEvent::Command。
     rt.key(AppKey::Space, true, Modifiers::default());
     {
         let cmds = widget_cmds.lock().expect("lock widget_cmds");
@@ -185,7 +180,6 @@ fn focus_node_and_scope_contexts_collect_and_rebind_widget_commands() {
     assert!(widget_keys.lock().expect("lock widget_keys").is_empty());
     assert!(rt.app().app_commands.is_empty());
 
-    // 3. 祖先 FocusScope("ReorderableItem") 声明的 Ctrl+Shift+Up 同样自动命中并路由到聚焦控件。
     let ctrl_shift = Modifiers {
         ctrl: true,
         shift: true,
@@ -198,7 +192,6 @@ fn focus_node_and_scope_contexts_collect_and_rebind_widget_commands() {
         assert_eq!(cmds[1].0.as_str(), builtin_commands::REORDER_MOVE_UP);
     }
 
-    // 4. 动态重绑定 MEDIA_PLAY_PAUSE 至字符 'k'：旧键 Space 不再触发命令，新键 'k' 立即生效。
     assert!(rt.apply_keymap_override(
         CommandId::new(builtin_commands::MEDIA_PLAY_PAUSE),
         InputSequence::single(InputChord::character('k')),
@@ -216,7 +209,6 @@ fn focus_node_and_scope_contexts_collect_and_rebind_widget_commands() {
         assert_eq!(cmds[2].0.as_str(), builtin_commands::MEDIA_PLAY_PAUSE);
     }
 
-    // 5. 恢复默认绑定后 Space 重新触发 MEDIA_PLAY_PAUSE。
     rt.reset_keymap_override(&CommandId::new(builtin_commands::MEDIA_PLAY_PAUSE));
     rt.key(AppKey::Space, true, Modifiers::default());
     assert_eq!(widget_cmds.lock().expect("lock widget_cmds").len(), 4);
@@ -245,7 +237,6 @@ fn unconsumed_widget_command_falls_back_to_step3_and_step5_without_double_eval()
     let _ = rt.frame(0.016);
     rt.focus_node(Some(WIDGET_KEY));
 
-    // 1. 单步全局命令 Ctrl+Shift+P：控件不消费，依次经过 Step 3 原始 KeyDown，最终在 Step 5 派发唯一一次 AppEvent::Command。
     let ctrl_shift = Modifiers {
         ctrl: true,
         shift: true,
@@ -260,7 +251,6 @@ fn unconsumed_widget_command_falls_back_to_step3_and_step5_without_double_eval()
         builtin_commands::PALETTE_TOGGLE
     );
 
-    // 2. 多步序列命令 Ctrl+K, Ctrl+S：验证 Step 2.8 与 Step 5 绝不重复驱动状态机，第二步精准命中一次。
     let ctrl = Modifiers {
         ctrl: true,
         ..Default::default()
@@ -321,7 +311,6 @@ fn l0_guardrail_protects_text_edit_ime_tab_and_escape_from_single_key_hijack() {
     let _ = rt.frame(0.016);
     rt.focus_node(Some(WIDGET_KEY));
 
-    // 1. 文本编辑态下，裸字符/退格/方向键/Tab/Escape 均被 L0 护栏拦下，绝不触发任何单键命令。
     for key in [
         AppKey::Character('a'),
         AppKey::Backspace,
@@ -336,7 +325,6 @@ fn l0_guardrail_protects_text_edit_ime_tab_and_escape_from_single_key_hijack() {
         "L0 guardrail must prevent single-key command hijacking in TextInputMode::Active"
     );
 
-    // 2. 同在文本编辑态下，带 Ctrl 修饰的 TEXT_COPY（Ctrl+C）正常通过 L0 护栏并送达控件。
     let ctrl = Modifiers {
         ctrl: true,
         ..Default::default()
@@ -348,7 +336,6 @@ fn l0_guardrail_protects_text_edit_ime_tab_and_escape_from_single_key_hijack() {
         assert_eq!(cmds[0].0.as_str(), builtin_commands::TEXT_COPY);
     }
 
-    // 3. IME 组合预编辑态下，连 Ctrl+C 也必须被 L0 护栏屏蔽。
     rt.ime(ImeUpdate {
         enabled: true,
         preedit: "ni".to_owned(),
@@ -400,7 +387,6 @@ fn a_class_text_input_rebind_and_unbind_clipboard_commands() {
         ..Default::default()
     };
 
-    // 1. 默认 Ctrl+V 粘贴 + Ctrl+A 全选 + Ctrl+C 复制写入剪贴板。
     rt.clipboard_set("hello-uui-1663");
     rt.key(AppKey::Character('v'), true, ctrl);
     rt.clipboard_clear();
@@ -408,7 +394,6 @@ fn a_class_text_input_rebind_and_unbind_clipboard_commands() {
     rt.key(AppKey::Character('c'), true, ctrl);
     assert_eq!(rt.clipboard_get().as_deref(), Some("hello-uui-1663"));
 
-    // 2. 动态改键 TEXT_COPY -> Ctrl+Shift+Y：旧键 Ctrl+C 失效，新键生效。
     rt.clipboard_clear();
     assert!(rt.apply_keymap_override(
         CommandId::new(builtin_commands::TEXT_COPY),
@@ -422,7 +407,6 @@ fn a_class_text_input_rebind_and_unbind_clipboard_commands() {
     rt.key(AppKey::Character('y'), true, ctrl_shift);
     assert_eq!(rt.clipboard_get().as_deref(), Some("hello-uui-1663"));
 
-    // 3. 解绑 TEXT_COPY：旧键与新键均不触发复制。
     rt.clipboard_clear();
     let mut overrides = rt.keymap_overrides().clone();
     overrides.unbind(CommandId::new(builtin_commands::TEXT_COPY));
@@ -467,7 +451,6 @@ fn host_exploded_view_and_devtools_commands_rebind_and_unbind() {
         ..Default::default()
     };
 
-    // 1. DEVTOOLS_TOGGLE 默认 F12 打开，改键至 Alt+F11 后旧键 F12 失效、新键生效。
     assert!(!rt.devtools_state_mut().open);
     press(&mut rt, AppKey::F(12), Modifiers::default());
     assert!(rt.devtools_state_mut().open);
@@ -482,12 +465,10 @@ fn host_exploded_view_and_devtools_commands_rebind_and_unbind() {
     press(&mut rt, AppKey::F(11), alt);
     assert!(!rt.devtools_state_mut().open);
 
-    // 2. EXPLODED_VIEW_TOGGLE 默认无快捷键绑定：Ctrl+Shift+E 不再触发爆炸视图。
     assert!(!rt.exploded_view_mut().is_active());
     press(&mut rt, AppKey::Character('e'), ctrl_shift);
     assert!(!rt.exploded_view_mut().is_active());
 
-    // 3. 动态改键 EXPLODED_VIEW_TOGGLE -> Alt+F10：支持用户自定义重绑打开并关闭。
     assert!(rt.apply_keymap_override(
         CommandId::new(builtin_commands::EXPLODED_VIEW_TOGGLE),
         InputSequence::single(InputChord::function(10).with_alt()),
@@ -499,7 +480,6 @@ fn host_exploded_view_and_devtools_commands_rebind_and_unbind() {
     press(&mut rt, AppKey::F(10), alt);
     assert!(rt.exploded_view_mut().is_active());
 
-    // 4. 解绑 EXPLODED_VIEW_TOGGLE：Alt+F10 不再切换爆炸视图，Escape 安全退出仍保留。
     let mut overrides = rt.keymap_overrides().clone();
     overrides.unbind(CommandId::new(builtin_commands::EXPLODED_VIEW_TOGGLE));
     rt.set_keymap_overrides(overrides);
@@ -508,7 +488,6 @@ fn host_exploded_view_and_devtools_commands_rebind_and_unbind() {
     press(&mut rt, AppKey::Escape, Modifiers::default());
     assert!(!rt.exploded_view_mut().is_active());
 
-    // 5. PERF_MONITOR_TOGGLE 默认由 F9 迁移至 Ctrl+Shift+O：F9 不再触发，Ctrl+Shift+O 正常切换。
     assert!(!rt.performance().is_overlay_visible());
     press(&mut rt, AppKey::F(9), Modifiers::default());
     assert!(!rt.performance().is_overlay_visible());
@@ -579,7 +558,6 @@ fn b_class_widgets_respect_dynamic_keymap_rebind_and_reset() {
     rt.register_builtin_commands();
     let _ = rt.frame(0.016);
 
-    // 1. SliderDesc（步进控件）：默认 ArrowRight 步进 +5，重绑定 NAV_RIGHT -> 'l' 后旧 ArrowRight 失效、'l' 生效。
     rt.focus_node(Some(SLIDER_KEY));
     rt.key(AppKey::Right, true, Modifiers::default());
     let slider_val = rt.with_state::<f32, _>(SLIDER_KEY, |s| *s);
@@ -600,7 +578,6 @@ fn b_class_widgets_respect_dynamic_keymap_rebind_and_reset() {
     assert!((slider_after_new - 60.0).abs() < f32::EPSILON);
     rt.reset_keymap_override(&CommandId::new(builtin_commands::NAV_RIGHT));
 
-    // 2. SettingsExpanderDesc（展开折叠控件）：默认 Enter 切换展开，重绑定 NAV_CONFIRM -> 'o' 后旧 Enter 失效、'o' 生效。
     rt.focus_node(Some(EXPANDER_KEY));
     rt.key(AppKey::Enter, true, Modifiers::default());
     assert!(rt.with_state::<SettingsExpanderState, _>(EXPANDER_KEY, |s| s.expanded));
@@ -616,7 +593,6 @@ fn b_class_widgets_respect_dynamic_keymap_rebind_and_reset() {
     assert!(!rt.with_state::<SettingsExpanderState, _>(EXPANDER_KEY, |s| s.expanded));
     rt.reset_keymap_override(&CommandId::new(builtin_commands::NAV_CONFIRM));
 
-    // 3. MediaTransportControlsDesc（媒体播放控件）：默认 Space 切换播放，重绑定 MEDIA_PLAY_PAUSE -> 'k' 后旧 Space 失效、'k' 生效。
     rt.focus_node(Some(MEDIA_KEY));
     rt.key(AppKey::Space, true, Modifiers::default());
     assert!(rt.with_state::<MediaTransportControlsState, _>(MEDIA_KEY, |s| s.playing));
@@ -632,7 +608,6 @@ fn b_class_widgets_respect_dynamic_keymap_rebind_and_reset() {
     assert!(!rt.with_state::<MediaTransportControlsState, _>(MEDIA_KEY, |s| s.playing));
     rt.reset_keymap_override(&CommandId::new(builtin_commands::MEDIA_PLAY_PAUSE));
 
-    // 4. TabsDesc（标签页控件）：重绑定 TAB_NEXT -> 'n' 后新键切换至下一标签页。
     let tab0 = unbound_widgets::tabs::tab_item_node(TABS_KEY, 0);
     rt.focus_node(Some(tab0));
     assert!(rt.apply_keymap_override(

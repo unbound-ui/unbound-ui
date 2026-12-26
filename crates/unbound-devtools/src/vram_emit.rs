@@ -1,8 +1,3 @@
-//! DevTools `VRAM` 顶层面板发射器、响应式布局与显存摘要格式化。
-//!
-//! 严格遵守单向隔离约束：本模块仅依赖 `unbound-gpu` 只读盘点类型、`unbound-math`、
-//! `unbound-icons` 与 `unbound-widgets` 内部工具，绝不依赖 `unbound-app` 或执行任何磁盘 I/O。
-
 use std::cmp::Ordering;
 
 use unbound_anim::{LayoutItemSnapshot, LayoutTransitionAxis};
@@ -81,29 +76,24 @@ use unbound_widgets::{
     TreeRowBadge, TreeRowIcon, TreeRowOptions, TreeViewTokens, WidgetOutput,
 };
 
-/// 12 类显存资源标准调色板（按 [`VramCategory::ALL`] 索引顺序一一对应）。
 pub const VRAM_CATEGORY_COLORS: [[u8; 4]; 12] = [
-    [56, 189, 248, 235],  // 0 GlyphAtlas (Sky)
-    [59, 130, 246, 235],  // 1 ImageAtlas (Blue)
-    [99, 102, 241, 235],  // 2 TileAtlas (Indigo)
-    [139, 92, 246, 235],  // 3 Bc7Atlas (Violet)
-    [168, 85, 247, 235],  // 4 ExternalTexture (Purple)
-    [236, 72, 153, 235],  // 5 VideoSurface (Pink)
-    [244, 63, 94, 235],   // 6 CustomViewport (Rose)
-    [249, 115, 22, 235],  // 7 BackdropBlur (Orange)
-    [245, 158, 11, 235],  // 8 Swapchain (Amber)
-    [34, 197, 94, 235],   // 9 PersistentPool (Green)
-    [20, 184, 166, 235],  // 10 TransientRing (Teal)
-    [148, 163, 184, 235], // 11 Staging (Slate)
+    [56, 189, 248, 235],
+    [59, 130, 246, 235],
+    [99, 102, 241, 235],
+    [139, 92, 246, 235],
+    [168, 85, 247, 235],
+    [236, 72, 153, 235],
+    [244, 63, 94, 235],
+    [249, 115, 22, 235],
+    [245, 158, 11, 235],
+    [34, 197, 94, 235],
+    [20, 184, 166, 235],
+    [148, 163, 184, 235],
 ];
 
-/// VRAM 树/列表单行固定高度（逻辑像素，用于 `O(visible rows)` 虚拟滚动）。
 pub const VRAM_ROW_HEIGHT: f32 = 24.0;
-/// 虚拟滚动上下额外缓冲行数。
 pub const VRAM_VIRTUAL_OVERSCAN: usize = 4;
-/// 单页图集装箱子项默认显示软上限（超过后展示内联计分条与「Show all」按钮）。
 pub const VRAM_PAGE_SOFT_CAP: usize = 512;
-/// 预览区图集子项叠加框线每帧发射硬上限（超限后显示溢出角标提示）。
 pub const VRAM_MAX_OVERLAY_BOUNDS: usize = 512;
 
 const VRAM_RESPONSIVE_BREAKPOINT: f32 = 720.0;
@@ -126,52 +116,32 @@ const BUDGET_WARN_RGBA: [u8; 4] = [245, 158, 11, 235];
 const BUDGET_CRIT_RGBA: [u8; 4] = [239, 68, 68, 235];
 const BUDGET_OK_RGBA: [u8; 4] = [34, 197, 94, 235];
 
-/// VRAM 预览画布向宿主传递的零拷贝纹理绑定逻辑描述符。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct VramPreviewBinding {
-    /// 目标资源 ID。
     pub resource_id: u64,
-    /// 物理资源细分类别（宿主据此区分 `AtlasR8` / `AtlasRgba8` / `ExternalSlot`）。
     pub kind: VramResourceKind,
-    /// 外部纹理绑定的 Bindless 槽位（若适用）。
     pub bindless_slot: Option<u32>,
-    /// 内部 `AtlasSet` 图集页层索引（若适用）。
     pub layer_index: Option<u32>,
-    /// 预览画布中纹理绘制的目标矩形（逻辑像素）。
     pub dest_rect: Rect,
-    /// 当前可视区域归一化 UV 起点。
     pub uv_min: [f32; 2],
-    /// 当前可视区域归一化 UV 终点。
     pub uv_max: [f32; 2],
-    /// 当前 7 态通道过滤模式。
     pub channel: VramChannelFilter,
-    /// 当前采样滤波模式（缩放 `>= 2.0x` 自动切换为 `Nearest`）。
     pub filter: ExternalTextureFilter,
-    /// 是否属于线性源格式（置位 `IMAGE_FLAG_LINEAR_SOURCE`）。
     pub linear_source: bool,
 }
 
-/// VRAM 树/列表可见行解析结果（供宿主点击热区 `VramRow(idx)` / `VramRowToggle(idx)` 映射到业务目标）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum VramVisibleRowKind {
-    /// 12 类显存分类行。
     Category(VramCategory),
-    /// 单资源或图集页行（携带 `VramResourceSummary::id`）。
     Resource(u64),
-    /// 展开图集页下的子项行。
     SubItem {
-        /// 所属图集页资源 ID。
         resource_id: u64,
-        /// 子项下标。
         sub_item_index: u32,
     },
-    /// 「Show all」放开 `512` 软上限按钮行（携带所属图集页资源 ID）。
     UncapPage(u64),
-    /// 空分类占位行。
     EmptyCategory,
 }
 
-/// 解析当前筛选/排序/搜索状态下的全部可见行目标，与发射期 `VramRow(idx)` 下标严格一致。
 #[must_use]
 pub fn resolve_vram_visible_rows(
     snapshot: &super::DevToolsSnapshot,
@@ -208,7 +178,6 @@ pub fn resolve_vram_visible_rows(
         .collect()
 }
 
-/// 计算 VRAM 面板右下角紧凑属性卡区域矩形（供滚轮滚动命中判定）。
 #[must_use]
 pub fn vram_props_area_rect(layout: &DevToolsPanelLayout) -> Rect {
     let rect = layout.detail_rect;
@@ -230,7 +199,6 @@ pub fn vram_props_area_rect(layout: &DevToolsPanelLayout) -> Rect {
     )
 }
 
-/// 计算 VRAM 面板右下角属性卡可滚动正文区矩形（扣除了 24px 标题栏与复制按钮）。
 #[must_use]
 pub fn vram_props_body_rect(layout: &DevToolsPanelLayout) -> Rect {
     let area = vram_props_area_rect(layout);
@@ -246,7 +214,6 @@ pub fn vram_props_body_rect(layout: &DevToolsPanelLayout) -> Rect {
     )
 }
 
-/// 返回 12 类显存分类的本地化显示名称。
 #[must_use]
 pub const fn vram_category_label(
     category: VramCategory,
@@ -268,7 +235,6 @@ pub const fn vram_category_label(
     }
 }
 
-/// 生成显存资源的本地化显示名称（`debug_label` 非空优先，缺失时按类别与尺寸/ID 合成）。
 #[must_use]
 pub fn format_vram_resource_display_name(
     res: &VramResourceSummary,
@@ -294,7 +260,6 @@ pub fn format_vram_resource_display_name(
     }
 }
 
-/// 返回显存资源在树视图中的优先图标：先判 `VideoSurface` 返回 `Video`，再判可预览返回 `Image`，否则 `Cpu`。
 #[must_use]
 pub const fn vram_resource_icon(res: &VramResourceSummary) -> FluentIcon {
     if matches!(res.category, VramCategory::VideoSurface) {
@@ -306,13 +271,11 @@ pub const fn vram_resource_icon(res: &VramResourceSummary) -> FluentIcon {
     }
 }
 
-/// 生成分类过滤下拉「全部 (N)」标签（展示真实追踪资源总数）。
 #[must_use]
 fn format_vram_all_categories_label(strings: &DevToolsStrings, total_resources: usize) -> String {
     format!("{} ({total_resources})", strings.vram_category_all)
 }
 
-/// 导出当前筛选/排序后的显存账本摘要为全量本地化 Markdown 表格（中文界面输出中文，英文界面输出英文）。
 #[must_use]
 pub fn format_vram_summary_markdown(
     snapshot: &GpuVramInventorySnapshot,
@@ -415,7 +378,6 @@ pub fn format_vram_summary_markdown(
     out
 }
 
-/// 导出当前筛选/排序后的显存账本摘要为 JSON（保持稳定英文键名）。
 #[must_use]
 pub fn format_vram_summary_json(
     snapshot: &GpuVramInventorySnapshot,
@@ -495,7 +457,6 @@ pub fn format_vram_summary_json(
     out
 }
 
-/// 格式化当前选中项的属性卡紧凑文本摘要（供一键复制）。
 #[must_use]
 pub fn format_vram_selected_props_summary(
     snapshot: &GpuVramInventorySnapshot,
@@ -607,7 +568,6 @@ fn escape_json_str(s: &str) -> String {
     out
 }
 
-/// 计算 `DevToolsPanel::Vram` 的响应式几何切分（`720px` 宽/窄断点）。
 #[must_use]
 pub(super) fn compute_vram_panel_layout(
     state: &DevToolsState,
@@ -741,7 +701,6 @@ pub(super) fn compute_vram_panel_layout(
     }
 }
 
-/// 树/列表可见行模型。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum VramVisibleRow {
     Category {
@@ -859,7 +818,6 @@ fn filtered_sorted_resource_indices(
         .collect();
 
     if state.sort_by == VramSortBy::Name {
-        // 按名称排序时仅预格式化一次展示名（O(N) 替代 O(N log N) 次格式化与小写化）。
         let mut keyed: Vec<(usize, String)> = indices
             .into_iter()
             .map(|i| {
@@ -1234,7 +1192,6 @@ pub(super) fn build_visible_rows_with_subs(
     rows
 }
 
-/// 发射完整的 `DevToolsPanel::Vram` 主工作区。
 #[expect(clippy::too_many_arguments)]
 pub(super) fn emit_vram_panel(
     layout: &DevToolsPanelLayout,
@@ -1254,13 +1211,11 @@ pub(super) fn emit_vram_panel(
     let strings = &DevToolsStrings::for_locale(state.locale);
     let mut local_tooltips: Vec<(u64, Rect, &'static str)> = toolbar_tooltips.to_vec();
 
-    // 兜底补齐 VRAM 面板停靠外边缘拖拽热区与视觉条（若调用方尚未提前发射）。
     let resize_key = devtools_resize_handle_key();
     if !out.sub_hits.iter().any(|h| h.node == resize_key) {
         emit_dock_resize_splitter(layout, state, z_handle, &mut out, &mut emitter);
     }
 
-    // 1. 顶部总览区 + VRAM 工具栏。
     let overview_h = if layout.panel_rect.size.x >= VRAM_OVERVIEW_WRAP_WIDTH {
         VRAM_OVERVIEW_HEIGHT_WIDE
     } else {
@@ -1330,7 +1285,6 @@ pub(super) fn emit_vram_panel(
         &mut local_tooltips,
     );
 
-    // 2. 左侧/上方：Tree / List 虚拟滚动区（F6 地标分区 + 容器级单 FocusNode）。
     let has_list_landmark = layout.tree_rect.size.x > 4.0 && layout.tree_rect.size.y > 4.0;
     if has_list_landmark {
         emitter
@@ -1393,8 +1347,6 @@ pub(super) fn emit_vram_panel(
         emitter.focus_payload.end_scope();
     }
 
-    // 显式声明 ScrollPersistence::Ephemeral（ADR-0062）：
-    // Tree 模式已由 `TreeView` 发射垂直+水平滚动条，此处注册双向滚动容器；List 模式保持垂直表格滚动。
     if state.vram.view_mode == VramViewMode::Tree && snapshot.vram_inventory.is_some() {
         out.scroll_areas.push(ScrollableArea::both(
             devtools_vram_list_scroll_key(),
@@ -1424,7 +1376,6 @@ pub(super) fn emit_vram_panel(
             ));
     }
 
-    // 3. 内部分割条（列表/预览区，统一经 emit_splitter_bar 渲染）。
     if layout.splitter_rect.size.x > 0.0 && layout.splitter_rect.size.y > 0.0 {
         let axis = if layout.splitter_rect.size.x <= layout.splitter_rect.size.y {
             ScrollAxis::Horizontal
@@ -1458,7 +1409,6 @@ pub(super) fn emit_vram_panel(
         );
     }
 
-    // 4. 右侧/下方：预览区 + 底部紧凑属性卡。
     if layout.detail_rect.size.x > 0.0 && layout.detail_rect.size.y > 0.0 {
         out.primitives
             .push(surface(layout.detail_rect, 0.0, Token::SURFACE, z_bg + 2));
@@ -1506,7 +1456,6 @@ pub(super) fn emit_vram_panel(
             z_content_text + 6,
         ));
 
-    // 5. 顶栏与 VRAM 下拉菜单。
     if state.dock_menu_open || state.target_menu_open || state.panel_add_menu_open {
         emit_toolbar_active_dropdown(
             state,
@@ -1557,7 +1506,6 @@ pub(super) fn emit_vram_panel(
         );
     }
 
-    // 5.5 VRAM 上下文菜单（资源行 / 纹理预览画布 / 属性卡右键或 Shift+F10/Menu 唤起）。
     let (
         context_menu_rect,
         context_menu_item_rects,
@@ -1575,7 +1523,6 @@ pub(super) fn emit_vram_panel(
         (Rect::ZERO, Vec::new(), None, Vec::new())
     };
 
-    // 6. 轻量原生 Toast（导出反馈或复制反馈，严格锚定在右侧预览画布区内，绝不遮挡属性面板或越入左侧资源树）。
     let toast_bounds = if preview_canvas_rect.size.x >= 80.0 && preview_canvas_rect.size.y >= 36.0 {
         preview_canvas_rect
     } else {
@@ -1589,7 +1536,6 @@ pub(super) fn emit_vram_panel(
         &mut emitter,
     );
 
-    // 7. 悬停 Tooltip（含堆叠条悬停分段 Tooltip）。
     if !state.dock_menu_open
         && !state.target_menu_open
         && !state.panel_add_menu_open
@@ -1689,7 +1635,6 @@ fn emit_vram_overview_strip(
     let inner_w = (rect.size.x - pad_x * 2.0).max(0.0);
     let top_y = rect.origin.y + 6.0;
 
-    // 左侧指标行：Tracked Total + Driver Usage/Budget + Delta + SW Badge。
     let mut cur_x = inner_x;
     let tracked_str = format!(
         "{}: {}",
@@ -1813,7 +1758,6 @@ fn emit_vram_overview_strip(
         }
     }
 
-    // 12 类彩色堆叠占比条（极小非零段保底 3px）。
     let bar_y = rect.max().y - 18.0;
     let bar_rect = Rect::new(inner_x, bar_y, inner_w, 10.0);
     out.primitives.push(outlined(
@@ -1931,7 +1875,6 @@ fn emit_vram_controls_bar(
     );
 
     let mut x = rect.origin.x + 8.0;
-    // Tree / List 原生切换按钮组。
     for mode in VramViewMode::ALL {
         let label = match mode {
             VramViewMode::Tree => strings.vram_view_tree,
@@ -1969,7 +1912,6 @@ fn emit_vram_controls_bar(
         x += bw + 4.0;
     }
 
-    // 原生 TextInput 搜索框 + 搜索图标 + Subtle 清除按钮。
     let right_reserve = if wrapped { 12.0 } else { 318.0 };
     let search_w = ((rect.max().x - right_reserve) - x).clamp(72.0, 200.0);
     let search_rect = Rect::new(x, row1_y, search_w, btn_h);
@@ -2013,8 +1955,6 @@ fn emit_vram_controls_bar(
         z_chrome + 1,
         None,
     );
-    // 搜索框已由 `finalize_devtools_focus_payload` 以 `DEVTOOLS_VRAM_SEARCH_FOCUS_ID` 作为独立 Tab 停点声明，
-    // 此处移除其底层热区键对应的重复 FocusNode，避免并入工具栏 Roving 作用域。
     let search_hit_fid = FocusId::new(search_key);
     emitter
         .focus_payload
@@ -2064,7 +2004,6 @@ fn emit_vram_controls_bar(
         search_rect.max().x + 6.0
     };
 
-    // 原生分类过滤下拉按钮（未筛选时显示「全部 (N)」真实资源总数）。
     let all_cat_label = format_vram_all_categories_label(strings, total_resource_count);
     let cat_label = state
         .vram
@@ -2175,7 +2114,6 @@ fn emit_vram_controls_bar(
         x2 += 20.0;
     }
 
-    // 原生排序下拉按钮。
     let sort_field = match state.vram.sort_by {
         VramSortBy::Bytes => strings.vram_sort_bytes,
         VramSortBy::Name => strings.vram_sort_name,
@@ -2242,7 +2180,6 @@ fn emit_vram_controls_bar(
     );
     x2 += sort_w + 6.0;
 
-    // 原生刷新按钮。
     let refresh_rect = Rect::new(x2, row2_y, 24.0, btn_h);
     let refresh_key = devtools_vram_refresh_key();
     let refresh_desc = ButtonDesc::new(refresh_rect, "")
@@ -2272,7 +2209,6 @@ fn emit_vram_controls_bar(
     tooltips.push((refresh_key, refresh_rect, strings.vram_refresh_tooltip));
     x2 += 28.0;
 
-    // 原生 Live/Frozen 切换按钮。
     let freeze_label = if state.vram.frozen {
         strings.vram_frozen
     } else {
@@ -2334,7 +2270,6 @@ fn emit_vram_controls_bar(
     tooltips.push((freeze_key, freeze_rect, strings.vram_freeze_tooltip));
     x2 += freeze_w + 4.0;
 
-    // 原生 Copy MD / JSON 按钮。
     for (fmt, label) in [
         (VramExportFormat::Markdown, strings.vram_copy_md),
         (VramExportFormat::Json, strings.vram_copy_json),
@@ -2375,7 +2310,6 @@ fn emit_vram_controls_bar(
     (cat_btn_rect, sort_btn_rect)
 }
 
-/// 构建 VRAM 列表视图（过滤与排序）的 ADR-0129 FLIP 布局快照（使用 `resource.id` 作为稳定业务键）。
 pub(crate) fn build_vram_list_layout_snapshot(
     rect: Rect,
     snapshot: &super::DevToolsSnapshot,
@@ -2486,7 +2420,6 @@ fn emit_vram_list_pane(
         rect
     };
 
-    // 表头在裁剪区之外发射，仅列表正文图元纳入 tree_primitive_range，避免表头被 list_viewport 裁掉。
     let body_start = out.primitives.len();
 
     if rows.is_empty() {
@@ -2512,7 +2445,6 @@ fn emit_vram_list_pane(
     let content_height = (rows.len() as f32) * VRAM_ROW_HEIGHT;
     let scroll_y = state.vram.list_scroll.offset().y.max(0.0);
 
-    // Tree 视图迁移至通用 `unbound-widgets::TreeView`（保留 List 表格视图不变）。
     if !is_list {
         let desc = super::tree_bridge::vram_tree_desc(list_viewport, z_content);
         let (forest, _, _) = build_vram_tree_forest(snapshot, state);
@@ -3233,7 +3165,6 @@ fn emit_vram_list_pane(
     )
 }
 
-/// 按可用宽度自适应分配 VRAM 列表视图 4 列（名称 / 分类 / 格式与尺寸 / 显存占用），保证任意宽度下零重叠。
 #[must_use]
 pub fn compute_vram_list_columns(rect: Rect) -> [(f32, f32); 4] {
     let pad_left = 6.0_f32;
@@ -3395,7 +3326,6 @@ fn emit_vram_list_cells(
         if cw <= 2.0 {
             continue;
         }
-        // 第 1 列（名称）右侧保留 >= 10px 截断安全留白，防止长名称紧贴第 2 列。
         let right_pad = if idx == 0 { 10.0 } else { 2.0 };
         let text_w = (cw - 2.0 - right_pad).max(0.0);
         let display = ellipsize_text_line(emitter.text_ctx_mut(), val, 9.5, weight, text_w);
@@ -3466,8 +3396,6 @@ fn emit_vram_right_pane(
 
     let selected_res = find_selected_resource(snapshot, state);
 
-    // 右上纹理预览画布 F6 地标分区：画布焦点节点声明 ActivationPolicy::Custom 并排在首位，
-    // 采用外扩 FocusVisualMargin::Standard 避免焦点环遮挡纹理像素。
     let has_preview_landmark = preview_area.size.x > 4.0 && preview_area.size.y > 4.0;
     if has_preview_landmark {
         emitter.focus_payload.begin_scope(
@@ -3555,7 +3483,6 @@ fn emit_vram_right_pane(
         emitter.focus_payload.end_scope();
     }
 
-    // 右下属性卡 F6 地标分区。
     let has_props_landmark = props_area.size.x > 4.0 && props_area.size.y > 4.0;
     if has_props_landmark {
         emitter.focus_payload.begin_scope(
@@ -3735,7 +3662,6 @@ fn emit_vram_preview_area(
         ((clip_y1 - full_tex_rect.origin.y) / draw_h).clamp(0.0, 1.0),
     ];
 
-    // 图集子项框线叠加（按可见 UV 裁剪 + 512 硬上限）。
     if state.vram.overlay_bounds
         && let Some(subs) = snapshot.vram_sub_items.get(&res.id)
     {
@@ -4209,7 +4135,6 @@ fn emit_vram_properties_card(
             z_content + 2,
             None,
         );
-        // BG-09: 显式关闭预览 / 取消选中按钮。
         if state.vram.selection.is_some() {
             let close_lbl = strings.vram_close_preview;
             let close_w = (emitter.measure_width(close_lbl, 9.5, 500) + 12.0).max(48.0);
@@ -4253,7 +4178,6 @@ fn emit_vram_properties_card(
         area.size.x,
         (area.size.y - hdr_h).max(0.0),
     );
-    // 仅从属性正文行开始纳入裁剪区，避免 24px 标题栏与 Copy Summary 按钮被 body_rect 裁掉。
     let body_prim_start = out.primitives.len();
     let Some(res) = selected_res else {
         return (body_rect, 0.0, body_prim_start);
@@ -4537,7 +4461,6 @@ fn emit_vram_toast(
         w,
         h,
     );
-    // 与 emit_native_toast 保持一致：预留 12px 左内边距 + 32px 关闭按钮区 + 12px 安全留白（>= 10px）。
     let display = ellipsize_text_line(
         emitter.text_ctx_mut(),
         text,
@@ -4905,7 +4828,6 @@ mod tests {
     #[test]
     fn search_filter_recomputes_category_group_bytes_and_dropdown_shows_real_total() {
         let mut snapshot = make_mock_snapshot(5);
-        // 资源 0（Main Image Atlas）为 4 MiB，资源 1（ImageAtlas）为 4 MiB，资源 2..5 为其他分类
         let inv = snapshot.vram_inventory.as_mut().expect("vram inventory");
         inv.resources[0].allocation_bytes = 2 * 1024 * 1024;
         inv.resources[1].allocation_bytes = 6 * 1024 * 1024;
@@ -4929,8 +4851,6 @@ mod tests {
             },
         );
 
-        // S2 #11：搜索过滤后，ImageAtlas 分组标题右侧必须显示过滤后子项字节（2.00 MiB），
-        // 绝不能继续显示未过滤全量值（8.00 MiB）。
         assert!(
             emitted_texts.iter().any(|t| t == "2.00 MiB"),
             "filtered category group must display recomputed 2.00 MiB, got: {emitted_texts:?}"
@@ -4940,7 +4860,6 @@ mod tests {
             "filtered category group must not display unfiltered 8.00 MiB, got: {emitted_texts:?}"
         );
 
-        // S2 #12：分类下拉按钮在未选过滤时必须显示真实追踪资源总数 `All (5)`，绝不是硬编码 `All (12)`。
         assert!(
             emitted_texts.iter().any(|t| t == "All (2)"),
             "category filter button must show real tracked resource count All (2), got: {emitted_texts:?}"
@@ -4950,7 +4869,6 @@ mod tests {
             "category filter button must never show hardcoded (12), got: {emitted_texts:?}"
         );
 
-        // 中文模式下分类下拉菜单展开项同样显示真实资源总数而非 12。
         state.locale = Locale::ZhCn;
         state.vram.category_dropdown_open = true;
         let strings_zh = &DevToolsStrings::for_locale(Locale::ZhCn);
@@ -5021,7 +4939,6 @@ mod tests {
             emitted.layout.tree_rect
         );
 
-        // QA-1：全部 4 个列表列标题均已塑形并发射在 tree_primitive_range 之前，绝不被 tree_clip_rect 裁掉。
         for expected_col in [
             strings.vram_col_name,
             strings.vram_col_category,
@@ -5063,7 +4980,6 @@ mod tests {
             "no list header glyph may be placed inside clipped tree_primitive_range"
         );
 
-        // QA-2：第 1 列（名称）单元格文本右侧至少保留 10px 截断安全留白，防止紧贴第 2 列。
         let cols = compute_vram_list_columns(emitted.layout.tree_rect);
         let col0_right = cols[0].0 + cols[0].1;
         let name_cell_rect = shaped_calls
@@ -5122,7 +5038,7 @@ mod tests {
             })
             .expect("expected native Toast background");
         let toast_right = toast_bg.local_pos[0] + toast_bg.size[0];
-        let close_btn_left = toast_right - 32.0; // TOAST_CLOSE_SIZE(24) + 8px right inset
+        let close_btn_left = toast_right - 32.0;
         let text_rect = toast_text_rect.expect("expected shaped toast text rect");
         assert!(
             close_btn_left - text_rect.max().x >= 10.0 - 0.1,

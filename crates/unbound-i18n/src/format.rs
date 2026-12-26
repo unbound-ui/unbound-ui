@@ -1,19 +1,9 @@
-//! 纯规则区域数字格式化。
-
 use std::fmt::Write as _;
 
 use crate::tag::primary_subtag_raw;
 
-/// 防止极端 `decimals` 参数导致异常大内存分配的安全上限。
 const MAX_FORMAT_DECIMALS: usize = 128;
 
-/// 按 BCP-47 语言标签习惯的千分位与小数点分隔符，将数字格式化并追加写入调用方缓冲区 `out`。
-///
-/// 边界语义：
-/// - `NaN` 统一输出 `"NaN"`（不带负号）；
-/// - `+∞` / `-∞` 分别输出 `"inf"` / `"-inf"`；
-/// - 极大 `decimals` 自动钳制至 `128`，避免异常内存分配；
-/// - 负值四舍五入后全零（如 `-0.0` 或 `-0.001` 保留 2 位小数）不输出前导负号。
 pub fn format_number_into(locale_tag: &str, value: f64, decimals: usize, out: &mut String) {
     if value.is_nan() {
         out.push_str("NaN");
@@ -59,7 +49,6 @@ pub fn format_number_into(locale_tag: &str, value: f64, decimals: usize, out: &m
         out.push('-');
     }
 
-    // 单趟正向写入整数部分与千分位分隔符，消除临时反转缓冲区分配。
     let first_group = match int_part.len() % 3 {
         0 => 3,
         rem => rem,
@@ -79,7 +68,6 @@ pub fn format_number_into(locale_tag: &str, value: f64, decimals: usize, out: &m
     }
 }
 
-/// 按 BCP-47 语言标签习惯的千分位与小数点分隔符格式化数字。
 #[must_use]
 pub fn format_number(locale_tag: &str, value: f64, decimals: usize) -> String {
     let mut out = String::new();
@@ -114,14 +102,11 @@ mod tests {
         assert_eq!(format_number("de-DE", -f64::NAN, 2), "NaN");
         assert_eq!(format_number("en-US", f64::INFINITY, 2), "inf");
         assert_eq!(format_number("de-DE", f64::NEG_INFINITY, 2), "-inf");
-        // 四舍五入后全零的极小负数不输出 `-0.00`。
         assert_eq!(format_number("en-US", -0.000_1, 2), "0.00");
-        // 极端小数位参数受安全上限保护，不触发 OOM。
         let extreme = format_number("en-US", 1.5, usize::MAX);
         assert!(extreme.starts_with("1.5000"));
         assert!(extreme.len() <= 2 + MAX_FORMAT_DECIMALS);
 
-        // 缓冲区复用追加语义。
         let mut buf = String::from("Total: ");
         format_number_into("de-DE", 12_345.6, 1, &mut buf);
         assert_eq!(buf, "Total: 12.345,6");

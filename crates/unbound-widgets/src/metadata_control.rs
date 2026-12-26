@@ -1,7 +1,3 @@
-//! 元数据条目栏（`MetadataControl`）。
-//!
-//! 对齐 Windows Community Toolkit 8.2 `MetadataControl`：
-//! 将多条轻量元数据标签以分隔符（默认 `" • "`）拼接为单行摘要栏，并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,24 +10,17 @@ use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 外框圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const BAR_RADIUS: f32 = 4.0;
-/// 水平内边距（逻辑像素）。
 const BAR_PADDING_X: f32 = 8.0;
-/// 元数据文本字号（逻辑像素）。
 const META_FONT_SIZE: f32 = 12.0;
 
-/// 单条元数据项。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MetadataItem {
-    /// 展示文本。
     pub label: String,
-    /// 可选无障碍朗读标签。
     pub accessible_label: Option<String>,
 }
 
 impl MetadataItem {
-    /// 创建一个元数据项。
     #[must_use]
     pub fn new(label: impl Into<String>) -> Self {
         Self {
@@ -40,7 +29,6 @@ impl MetadataItem {
         }
     }
 
-    /// 设置自定义无障碍朗读标签。
     #[must_use]
     pub fn with_accessible_label(mut self, label: impl Into<String>) -> Self {
         self.accessible_label = Some(label.into());
@@ -48,23 +36,16 @@ impl MetadataItem {
     }
 }
 
-/// 元数据条目栏的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct MetadataControlDesc {
-    /// 条目栏外框矩形。
     pub rect: Rect,
-    /// 元数据条目列表。
     pub items: Vec<MetadataItem>,
-    /// 条目之间的分隔符（默认 `" • "`）。
     pub separator: String,
-    /// 无障碍名称。
     pub label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl MetadataControlDesc {
-    /// 创建指定外框与条目列表的元数据条目栏描述符。
     #[must_use]
     pub fn new(rect: Rect, items: Vec<MetadataItem>) -> Self {
         Self {
@@ -76,21 +57,18 @@ impl MetadataControlDesc {
         }
     }
 
-    /// 设置条目分隔符。
     #[must_use]
     pub fn with_separator(mut self, separator: impl Into<String>) -> Self {
         self.separator = separator.into();
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 拼接全部非空条目为单行展示字符串。
     #[must_use]
     pub fn formatted_text(&self) -> String {
         let mut out = String::new();
@@ -106,7 +84,6 @@ impl MetadataControlDesc {
         out
     }
 
-    /// 与 WinUI 3 WCT `MetadataControl` 对齐的默认样例描述符。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(
@@ -120,12 +97,10 @@ impl MetadataControlDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射元数据条目栏图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_metadata_control(
     node: u64,
@@ -135,7 +110,6 @@ pub fn emit_metadata_control(
     emit_metadata_control_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射元数据条目栏图元，并通过外部字形塑形回调绘制拼接后的元数据文本。
 #[must_use]
 pub fn emit_metadata_control_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

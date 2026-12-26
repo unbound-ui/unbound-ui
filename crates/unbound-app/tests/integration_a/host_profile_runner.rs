@@ -1,14 +1,3 @@
-//! 单窗与多窗运行器按单窗粒度宿主能力装配与控制面边界集成测试（Spec #2910 / #2917）。
-//!
-//! 覆盖：
-//! 1. 单窗 `WindowedRunOptions` / `WindowedRunner` 显式宿主装配：尊重 `decorations`、
-//!    `BareSurface` 跳过默认图标/桌面预热/托管拖拽 HUD/跨窗停靠，以及 `platform_file_drop`
-//!    与 `external_drag_hud` 独立解耦；
-//! 2. 多窗纯多屏 `BareSurface` 与混合拓扑（`BareSurface` 主窗 + `DesktopApp` 次窗/独立调试窗）
-//!    的按单窗粒度能力装配；
-//! 3. `allow_headless_routing` 与 `ControlPlanePolicy::Disabled` 在单窗/多窗无头宿主下的
-//!    零监听强制拦截与启动/停机生命周期校验。
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -118,7 +107,6 @@ fn single_window_options_preserve_decorations_and_apply_host_capabilities() {
         "Explicit decorations=false must remain false"
     );
 
-    // 单调合取：调用方显式关闭 file_drop/a11y 时，DesktopApp 不得强行重开。
     let caller_opted_out = WindowConfig::default()
         .with_file_drop(false)
         .with_a11y(false);
@@ -157,7 +145,6 @@ fn single_window_runner_bare_surface_disables_icon_hud_docking_and_decouples_fil
     assert!(desktop_runner.has_app_icon());
     assert!(desktop_runner.runtime().runtime_accepts_dock_drop());
 
-    // 独立解耦：开启平台文件拖放但禁用托管外部拖拽 HUD。
     let decoupled_caps = HostCapabilities::bare_surface()
         .with_platform_file_drop(true)
         .with_external_drag_hud(false);
@@ -251,7 +238,6 @@ fn headless_routing_and_control_plane_policy_obey_host_capabilities() {
 
 #[test]
 fn multi_window_pure_bare_surface_and_hybrid_devtools_assembly() {
-    // 1. 纯多屏 BareSurface：主窗与次窗均无默认图标、禁用跨窗停靠，且保留 decorations。
     let primary_cfg = WindowConfig {
         title: "Primary Bare".to_owned(),
         decorations: true,
@@ -298,7 +284,6 @@ fn multi_window_pure_bare_surface_and_hybrid_devtools_assembly() {
             .runtime_accepts_dock_drop()
     );
 
-    // 2. 混合拓扑：BareSurface 主窗 + DesktopApp 次窗（通过 Factory 覆写）+ 独立调试窗。
     let mut hybrid_harness = VirtualDesktopHarness::new_with_host(
         primary_cfg,
         HostCapabilities::bare_surface(),
@@ -544,14 +529,6 @@ mod control_plane_host_profile_tests {
     }
 }
 
-/// 端到端验证 `HostProfile::BareSurface` 未经显式覆写时的完整零桌面泄漏基线（Spec #2910 / #2918）：
-/// 1. 零桌面右键注入（普通只读文本右键不弹出内置复制菜单）；
-/// 2. 零桌面与调试快捷键拦截（`F6`、`F9`、`F12`、`Ctrl+F`、`Ctrl+Shift+P/I/C/O`、`Ctrl+=`、`Ctrl+0` 100% 透传）；
-/// 3. 零 `Ctrl+滚轮` 缩放与零 `ScaleOsd`；
-/// 4. 零外部拖拽 HUD；
-/// 5. 零 OLE 拖放注册与零默认无障碍装配（同时完整保留调用方 `decorations`）；
-/// 6. 零跨窗停靠（单窗与多窗运行器均不装配停靠能力）；
-/// 7. 零控制面监听（Release 常规启动 `Auto` 零监听，`Disabled` 不可被启动参数覆写）及 `CrashPreset::BareSurface` 预设契约。
 #[test]
 fn bare_surface_e2e_zero_desktop_leakage_matrix() {
     use unbound_abi::{Dim, RawNodeDesc};
@@ -602,7 +579,6 @@ fn bare_surface_e2e_zero_desktop_leakage_matrix() {
         }
     }
 
-    // 1. 单窗与多窗显式宿主配置：零 OLE 拖放、零默认无障碍、完整保留 decorations。
     let raw_win_cfg = WindowConfig {
         title: "Bare E2E".to_owned(),
         decorations: true,
@@ -639,7 +615,6 @@ fn bare_surface_e2e_zero_desktop_leakage_matrix() {
     assert!(!resolved_multi.enable_file_drop);
     assert!(!resolved_multi.enable_a11y);
 
-    // 2. 运行器级零默认图标、零外部拖拽 HUD、零跨窗停靠。
     let caps = HostProfile::BareSurface.capabilities();
     let runner = WindowedRunner::with_host_capabilities(DummyHostApp, &resolved_single, caps);
     assert!(!runner.has_app_icon());
@@ -664,7 +639,6 @@ fn bare_surface_e2e_zero_desktop_leakage_matrix() {
             .cross_window_docking
     );
 
-    // 3. 运行时端到端输入、右键、缩放与外部拖拽 HUD 零泄漏验证。
     let mut rt = AppRuntime::with_host_capabilities(
         BareHudApp {
             received_wheels: 0,
@@ -675,7 +649,6 @@ fn bare_surface_e2e_zero_desktop_leakage_matrix() {
     );
     let _ = rt.frame(0.016);
 
-    // 3a. 零桌面右键注入（普通只读文本右键不弹出复制兜底菜单）。
     let hud_rect = rt.widget_rect(HUD_TEXT_KEY).expect("HUD text rect");
     let pos = hud_rect.center();
     rt.pointer_move(pos);
@@ -687,7 +660,6 @@ fn bare_surface_e2e_zero_desktop_leakage_matrix() {
         "BareSurface must not open desktop copy fallback menu on plain HUD text"
     );
 
-    // 3b. 零 Ctrl+滚轮缩放与零 ScaleOsd。
     assert!(!rt.context().scale_osd_config().enabled);
     assert!(!rt.context().scale_osd_config().ctrl_wheel_zoom);
     let ctrl = Modifiers {
@@ -705,12 +677,10 @@ fn bare_surface_e2e_zero_desktop_leakage_matrix() {
     assert!((rt.context().ui_scale() - 1.0).abs() < f32::EPSILON);
     rt.set_modifiers(Modifiers::default());
 
-    // 3c. 零外部拖拽 HUD 与零跨窗停靠准入。
     assert!(rt.active_managed_external_drag_hud_spec().is_none());
     assert!(!rt.dock_drop_enabled());
     assert!(!rt.runtime_accepts_dock_drop());
 
-    // 3d. 零桌面与调试快捷键拦截（100% 透传）。
     let desktop_and_debug_probes = [
         (AppKey::F(6), Modifiers::default()),
         (AppKey::F(9), Modifiers::default()),
@@ -731,7 +701,6 @@ fn bare_surface_e2e_zero_desktop_leakage_matrix() {
         );
     }
 
-    // 4. 零控制面监听基线（Release 常规启动零监听，Disabled 不可被启动参数覆写）。
     let empty_args = vec!["bare-host".to_owned()];
     let ctl_args = vec!["bare-host".to_owned(), "--ctl".to_owned()];
     let normal_launch = LaunchOptions::default();
@@ -759,7 +728,6 @@ fn bare_surface_e2e_zero_desktop_leakage_matrix() {
         "ControlPlanePolicy::Disabled must never be overridden by flags or env"
     );
 
-    // 5. CrashPreset::BareSurface 默认关闭交互弹窗、剪贴板、全内存转储与看门狗，保留原生崩溃守卫。
     let crash_policy = CrashPreset::BareSurface.default_policy();
     assert!(!crash_policy.interactive_dialog);
     assert!(!crash_policy.copy_to_clipboard);

@@ -1,14 +1,3 @@
-//! 统一应用更新运行时（[`AppUpdaterRuntime`]）与设置事件桥接器（[`UpdateSettingsBridge`]）。
-//!
-//! 本模块位于 Layer 2（`unbound-updater`），向下单向依赖 `unbound-settings` 的纯内存状态与事件定义，
-//! 向上向桌面宿主提供开箱即用的应用级更新闭环：
-//! - 仅需注入 [`AppUpdaterConfig`] 即可托管后台检查/下载/本地包暂存线程、镜像测速与代理热重载；
-//! - 统一处理启动 `auto_check` 触发与退出 `on_exit` 延迟交接；
-//! - 将 [`UpdateCoordinator`] 与共享网络档案投影至 [`SettingsViewState`]、[`UpdateBannerSnapshot`] 与
-//!   [`UpdateStatusBadgeSnapshot`]；
-//! - 完整分发全部 `SettingsEvent::Network*` 与 `SettingsEvent::Update*` 意图事件，并严守三类安装权限边界
-//!   （用户可写、Windows UAC 提权、Linux 只读受管目录阻断原地覆写并保留三联手动下载链接）。
-
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -64,33 +53,25 @@ use crate::staging_hygiene::{
     validate_staged_update,
 };
 
-/// 默认只读受管安装目录的外部更新提示文案。
 pub const DEFAULT_MANAGED_READONLY_HINT: &str =
     "Installed in a read-only or package-managed directory. Download the latest package manually.";
 
-/// 后台自动下载可恢复错误的默认会话级退避延迟序列（首次重试 30 秒，第二次重试 120 秒，总计最多 3 次尝试）。
 pub const DEFAULT_AUTO_DOWNLOAD_RETRY_DELAYS: [Duration; 2] =
     [Duration::from_secs(30), Duration::from_secs(120)];
 
-/// 后台自动检查更新失败后的默认有界退避延迟序列（首次重试 30 秒，第二次 120 秒，第三次 600 秒）。
 pub const DEFAULT_AUTO_CHECK_RETRY_DELAYS: [Duration; 3] = [
     Duration::from_secs(30),
     Duration::from_secs(120),
     Duration::from_secs(600),
 ];
 
-/// 后台自动检查成功后的默认低频周期重查间隔（6 小时）。
 pub const DEFAULT_PERIODIC_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
-/// 发现高水位线持久化文件名（位于 `updates_dir` 下，按仓库隔离）。
 pub const DISCOVERY_HIGH_WATER_FILENAME: &str = "discovery-high-water.json";
 
-/// 单行 UI 展示文案默认字符上限（防止超长远端字段撑爆布局）。
 const MAX_UI_TEXT_CHARS: usize = 512;
-/// 外部 HTTP/HTTPS 链接最大字节长度。
 const MAX_EXTERNAL_URL_BYTES: usize = 4096;
 
-/// 判断字符是否属于 ASCII/C1 控制字符或 Unicode BiDi 双向欺骗控制符。
 #[inline]
 const fn is_unsafe_ui_control(ch: char) -> bool {
     matches!(
@@ -105,7 +86,6 @@ const fn is_unsafe_ui_control(ch: char) -> bool {
     )
 }
 
-/// 清洗外部来源单行 UI 文案：剥离控制字符与 BiDi 注入符，将换行/制表折叠为空格并按字符边界安全截断。
 fn sanitize_single_line_text(raw: &str, max_chars: usize) -> String {
     let mut out = String::with_capacity(raw.len().min(max_chars.saturating_mul(4)));
     let mut count = 0usize;
@@ -143,7 +123,6 @@ fn sanitize_single_line_text(raw: &str, max_chars: usize) -> String {
     out
 }
 
-/// 校验并归一化外部可打开链接，仅允许含非空主机的 `http://` 与 `https://` 方案，阻断危险协议与控制符注入。
 fn sanitize_external_http_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
@@ -162,7 +141,6 @@ fn sanitize_external_http_url(raw: &str) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
-/// 将浮点下载进度比值安全转换为 `0..=100` 百分比；非有限值（`NaN`/`Inf`/`-Inf`）返回 `None`。
 #[inline]
 fn sanitize_progress_ratio(ratio: Option<f32>) -> Option<u8> {
     let value = ratio?;
@@ -173,86 +151,52 @@ fn sanitize_progress_ratio(ratio: Option<f32>) -> Option<u8> {
     Some(((clamped * 100.0).round() as u8).min(100))
 }
 
-/// 将百分比值安全钳制在 `0..=100` 范围内。
 #[inline]
 fn clamp_progress_percent(percent: Option<u8>) -> Option<u8> {
     percent.map(|p| p.min(100))
 }
 
-/// 使用指定的 [`ResolvedDateTimeFormat`] 按本地时区格式化更新时间戳（RFC3339 / ISO-8601）；
-/// 若输入为空或非标准格式则优雅回退至清洗后的原串（绝不 panic）。
 #[must_use]
 pub fn format_updater_timestamp_with(resolved: &ResolvedDateTimeFormat, raw: &str) -> String {
     format_rfc3339_local_with(resolved, raw, SecondsOverride::FollowPreference)
         .unwrap_or_else(|| sanitize_single_line_text(raw, 128))
 }
 
-/// 按全局当前生效格式与本地时区格式化更新时间戳（RFC3339 / ISO-8601）；
-/// 解析失败时优雅回退至原串（绝不 panic）。
 #[must_use]
 pub fn format_updater_timestamp(raw: &str) -> String {
     let resolved = global_date_time_format();
     format_updater_timestamp_with(&resolved, raw)
 }
 
-/// 应用级更新运行时配置（下游宿主仅需填写此配置即可零样板接入完整更新闭环）。
 #[derive(Clone)]
 pub struct AppUpdaterConfig {
-    /// 公开 GitHub 发布仓库（格式 `"owner/repo"`）。
     pub repo: String,
-    /// 应用标识名称（用于 HTTP User-Agent 与网络档案命名空间）。
     pub app_name: String,
-    /// 当前已安装语义化版本号（例如 `"0.1.0"`）。
     pub current_version: String,
-    /// 初始订阅发布通道。
     pub channel: UpdateChannel,
-    /// 同目录外部更新器可执行文件名（如 `"app-updater"` 或 `"app-updater.exe"`）。
     pub external_updater_name: String,
-    /// 可选 Ed25519 清单签名校验器。
     pub signature_verifier: Option<Arc<dyn ManifestSignatureVerifier + Send + Sync>>,
-    /// 编译期发布公钥缺失或非法时记录的 Fail-Closed 错误（`not(debug_assertions)` 下运行时拒绝启动）。
     signature_key_error: Option<String>,
-    /// 可选目标平台标识覆盖（缺省按当前编译目标自动推导，如 `windows-x64` / `linux-x64`）。
     pub target_platform: Option<String>,
-    /// 可选应用安装根目录覆盖（缺省取当前可执行文件父目录）。
     pub app_dir: Option<PathBuf>,
-    /// 可选更新工作目录覆盖（缺省取 `app_dir/updates`）。
     pub updates_dir: Option<PathBuf>,
-    /// 可选重拉主程序路径覆盖（缺省取 `std::env::current_exe()`）。
     pub relaunch_exe: Option<PathBuf>,
-    /// 可选发布资产基址覆盖（未设置时通过 GitHub Releases 资产就绪发现动态解析目标 Tag 资产基址）。
     pub asset_base_url_override: Option<String>,
-    /// 可选显式清单 URL 覆盖（便于自定义发布端点或离线测试）。
     pub manifest_url_override: Option<String>,
-    /// 宿主配置的自定义静态通道索引 URL 列表（`update-channels.json`，走镜像池 + 直连）。
     pub channel_index_urls: Vec<String>,
-    /// 可选签名远程镜像目录 URL（`mirrors.json`，必须配合 `signature_verifier` 验签后方可生效）。
     pub remote_mirrors_url: Option<String>,
-    /// 可选共享网络档案命名空间覆盖。
     pub network_namespace: Option<String>,
-    /// 可选本应用独立网络档案路径覆盖。
     pub app_network_profile_path: Option<PathBuf>,
-    /// 可选安装权限形态覆盖（便于确定性测试三类权限边界）。
     pub install_capability_override: Option<InstallCapability>,
-    /// 可选只读受管目录提示文案。
     pub managed_readonly_hint: Option<String>,
-    /// 是否默认开启启动自动检查更新。
     pub auto_check: bool,
-    /// 后台自动检查失败后的会话级有界退避延迟序列（默认 `[30s, 120s, 600s]`，单测可注入毫秒级延迟）。
     pub auto_check_retry_delays: Vec<Duration>,
-    /// 后台自动检查成功后的低频周期重查间隔（默认 `Some(6h)`；`None` 表示关闭周期重查）。
     pub periodic_check_interval: Option<Duration>,
-    /// 是否默认开启发现新版本后后台静默自动下载（默认 `false`）。
     pub auto_download: bool,
-    /// 后台自动下载可恢复错误的会话级退避延迟序列（默认 `[30s, 120s]`，单测可注入毫秒级延迟）。
     pub auto_download_retry_delays: Vec<Duration>,
-    /// 是否默认开启应用正常退出时自动交接已暂存更新。
     pub apply_on_exit: bool,
-    /// 多文件增量更新最大并发下载线程数（默认 [`DEFAULT_MAX_CONCURRENT_FILES`]）。
     pub max_concurrent_downloads: usize,
-    /// 单文件多线程 HTTP `Range` 分片最大并发连接数（默认 [`DEFAULT_DOWNLOAD_CONNECTIONS`]）。
     pub max_connections_per_file: usize,
-    /// 后台线程状态变化时触发的唤醒回调（宿主可传入 `WakeHandle::wake()`）。
     pub on_wake: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
@@ -287,7 +231,6 @@ impl std::fmt::Debug for AppUpdaterConfig {
 }
 
 impl AppUpdaterConfig {
-    /// 使用最核心的四个宿主参数构造默认应用更新配置。
     #[must_use]
     pub fn new(
         repo: impl Into<String>,
@@ -336,14 +279,12 @@ impl AppUpdaterConfig {
         }
     }
 
-    /// 设置初始发布通道。
     #[must_use]
     pub fn with_channel(mut self, channel: UpdateChannel) -> Self {
         self.channel = channel;
         self
     }
 
-    /// 配置宿主自定义静态通道索引 URL 列表（`update-channels.json`）。
     #[must_use]
     pub fn with_channel_index_urls(mut self, urls: Vec<String>) -> Self {
         self.channel_index_urls = urls
@@ -354,7 +295,6 @@ impl AppUpdaterConfig {
         self
     }
 
-    /// 配置签名远程镜像目录 URL（`mirrors.json`），用于动态刷新内置镜像池。
     #[must_use]
     pub fn with_remote_mirrors_url(mut self, url: impl Into<String>) -> Self {
         let trimmed = url.into().trim().to_string();
@@ -366,7 +306,6 @@ impl AppUpdaterConfig {
         self
     }
 
-    /// 注入可选 Ed25519 清单签名校验器。
     #[must_use]
     pub fn with_signature_verifier(
         mut self,
@@ -377,11 +316,6 @@ impl AppUpdaterConfig {
         self
     }
 
-    /// Configures the built-in Ed25519 manifest signature verifier from an optional
-    /// 64-character hex public key.
-    ///
-    /// Invalid keys, empty strings, or the RFC 8032 all-zero seed public key clear
-    /// the verifier (`None`) rather than trusting an invalid key.
     #[must_use]
     pub fn with_ed25519_public_key_hex(mut self, raw_hex: Option<&str>) -> Self {
         self.signature_verifier = Ed25519ManifestVerifier::from_public_key_hex(raw_hex)
@@ -390,7 +324,6 @@ impl AppUpdaterConfig {
         self
     }
 
-    /// Explicitly disables manifest signature verification (primarily for tests or unsigned builds).
     #[must_use]
     pub fn without_signature_verifier(mut self) -> Self {
         self.signature_verifier = None;
@@ -398,7 +331,6 @@ impl AppUpdaterConfig {
         self
     }
 
-    /// 显式指定安装目录、更新工作目录与重拉主程序路径。
     #[must_use]
     pub fn with_paths(
         mut self,
@@ -412,21 +344,18 @@ impl AppUpdaterConfig {
         self
     }
 
-    /// 注入后台状态更新唤醒回调。
     #[must_use]
     pub fn with_wake(mut self, on_wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         self.on_wake = Some(on_wake);
         self
     }
 
-    /// 覆盖自动探测到的安装目录权限形态（常用于跨平台集成测试）。
     #[must_use]
     pub const fn with_install_capability(mut self, capability: InstallCapability) -> Self {
         self.install_capability_override = Some(capability);
         self
     }
 
-    /// 设置初始启动自动检查、后台自动下载与退出自动交接开关。
     #[must_use]
     pub const fn with_lifecycle_flags(
         mut self,
@@ -440,35 +369,30 @@ impl AppUpdaterConfig {
         self
     }
 
-    /// 设置初始后台自动下载开关（默认 `false`）。
     #[must_use]
     pub const fn with_auto_download(mut self, auto_download: bool) -> Self {
         self.auto_download = auto_download;
         self
     }
 
-    /// 注入后台自动下载可恢复错误的退避延迟序列（供单测注入毫秒级延迟以确定性运行）。
     #[must_use]
     pub fn with_auto_download_retry_delays(mut self, delays: Vec<Duration>) -> Self {
         self.auto_download_retry_delays = delays;
         self
     }
 
-    /// 注入后台自动检查失败后的有界退避延迟序列（供单测注入毫秒级延迟以确定性运行）。
     #[must_use]
     pub fn with_auto_check_retry_delays(mut self, delays: Vec<Duration>) -> Self {
         self.auto_check_retry_delays = delays;
         self
     }
 
-    /// 设置后台自动检查成功后的低频周期重查间隔（`None` 表示关闭周期重查）。
     #[must_use]
     pub const fn with_periodic_check_interval(mut self, interval: Option<Duration>) -> Self {
         self.periodic_check_interval = interval;
         self
     }
 
-    /// 设置多线程并发下载参数（多文件并发线程数与单文件分片连接数，自动安全钳制）。
     #[must_use]
     pub fn with_download_concurrency(
         mut self,
@@ -480,7 +404,6 @@ impl AppUpdaterConfig {
         self
     }
 
-    /// 推导当前生效的目标平台标识（如 `windows-x64`、`linux-x64`、`macos-arm64`）。
     #[must_use]
     pub fn resolved_target_platform(&self) -> String {
         if let Some(ref explicit) = self.target_platform {
@@ -498,8 +421,6 @@ impl AppUpdaterConfig {
         format!("{os}-{arch}")
     }
 
-    /// 推导发布资产基址 URL（显式覆盖时返回自定义基址，否则返回仓库 Releases 根地址，
-    /// 实际发布 Tag 资产基址由 `unbound-updater` 的资产就绪发现动态解析）。
     #[must_use]
     pub fn resolved_asset_base_url(&self) -> String {
         if let Some(ref explicit) = self.asset_base_url_override {
@@ -511,9 +432,6 @@ impl AppUpdaterConfig {
         )
     }
 
-    /// 推导用于 GitHub Releases 资产就绪发现的 `owner/repo` 标识。
-    ///
-    /// 若已显式配置 `asset_base_url_override` 或 `manifest_url_override`，返回 `None` 以尊重自定义源。
     #[must_use]
     pub fn resolved_github_repo(&self) -> Option<String> {
         if self.asset_base_url_override.is_some() || self.manifest_url_override.is_some() {
@@ -523,7 +441,6 @@ impl AppUpdaterConfig {
         (!trimmed.is_empty()).then(|| trimmed.to_owned())
     }
 
-    /// 推导符合 RFC 9110 可见 ASCII 规范的 HTTP User-Agent。
     #[must_use]
     pub fn user_agent(&self) -> String {
         unbound_updater::sanitize_http_user_agent(&format!(
@@ -532,7 +449,6 @@ impl AppUpdaterConfig {
         ))
     }
 
-    /// 推导应用安装根目录。
     #[must_use]
     pub fn resolved_app_dir(&self) -> PathBuf {
         if let Some(ref dir) = self.app_dir {
@@ -544,7 +460,6 @@ impl AppUpdaterConfig {
             .unwrap_or_else(|| PathBuf::from("."))
     }
 
-    /// 推导更新工作目录（`updates/`）。
     #[must_use]
     pub fn resolved_updates_dir(&self) -> PathBuf {
         if let Some(ref dir) = self.updates_dir {
@@ -553,7 +468,6 @@ impl AppUpdaterConfig {
         self.resolved_app_dir().join("updates")
     }
 
-    /// 推导重启拉起的主程序路径。
     #[must_use]
     pub fn resolved_relaunch_exe(&self) -> PathBuf {
         if let Some(ref exe) = self.relaunch_exe {
@@ -562,7 +476,6 @@ impl AppUpdaterConfig {
         std::env::current_exe().unwrap_or_else(|_| self.resolved_app_dir().join(&self.app_name))
     }
 
-    /// 推导同目录外部更新器可执行文件路径。
     #[must_use]
     pub fn resolved_updater_binary(&self) -> PathBuf {
         let candidate = PathBuf::from(&self.external_updater_name);
@@ -574,83 +487,49 @@ impl AppUpdaterConfig {
     }
 }
 
-/// 面向全局 `UpdateBanner` 纯视图组件的无 I/O 状态快照投影。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateBannerSnapshot {
-    /// 当前无需展示横幅（空闲、检查中、已是最新或已取消）。
     Hidden,
-    /// 发现可用更新（或只读受管目录引导手动下载）。
     Available {
-        /// 目标版本号。
         target_version: String,
-        /// 预计下载字节数。
         download_bytes: u64,
-        /// 等效整包字节数。
         full_package_bytes: u64,
-        /// 是否走增量差分更新。
         is_incremental: bool,
-        /// 是否处于只读受管目录（需要引导手动下载）。
         managed_readonly: bool,
     },
-    /// 正在下载、暂停、校验或暂存更新。
     Downloading {
-        /// 目标版本号。
         target_version: String,
-        /// 真实下载进度百分比（`0..=100`，未知总长时为 `None`）。
         progress_percent: Option<u8>,
-        /// 当前是否处于暂停态。
         paused: bool,
-        /// 当前阶段细分文案。
         stage_detail: String,
     },
-    /// 已暂存校验完成，等待重启交接。
     ReadyToRestart {
-        /// 目标版本号。
         target_version: String,
-        /// 是否需要管理员 UAC 提权。
         requires_elevation: bool,
     },
-    /// 更新失败（保留网络故障与可续传标志）。
     Failed {
-        /// 错误摘要。
         summary: String,
-        /// 是否属于网络故障。
         is_network_related: bool,
-        /// 是否可从断点继续下载。
         can_resume: bool,
     },
 }
 
-/// 面向导航栏/状态栏 `UpdateStatusBadge` 纯视图组件的无 I/O 徽标快照投影。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateStatusBadgeSnapshot {
-    /// 无徽标提示。
     None,
-    /// 有可用更新的红点提示。
     AvailableDot {
-        /// 目标版本号。
         target_version: String,
     },
-    /// 正在下载或暂停的进度徽标。
     Progress {
-        /// 真实下载进度百分比（`0..=100`，未知总长时为 `None`）。
         progress_percent: Option<u8>,
-        /// 当前是否已暂停。
         paused: bool,
     },
-    /// 已就绪待重启的高亮徽标。
     ReadyToRestart {
-        /// 是否需要 UAC 提权。
         requires_elevation: bool,
     },
-    /// 更新失败警示徽标。
     Error,
 }
 
-/// 将 [`UpdateSettingsState`] 纯函数投影为 [`UpdateBannerSnapshot`]。
-///
-/// 静默启动失败抑制由 [`AppUpdaterRuntime::banner_snapshot`] 与 [`UpdateSettingsBridge`] 快照方法施加，
-/// 直接调用本纯函数不应用静默抑制。
 #[must_use]
 pub fn project_banner_snapshot(updates: &UpdateSettingsState) -> UpdateBannerSnapshot {
     project_banner_snapshot_with_context(updates, false, false, None)
@@ -662,8 +541,6 @@ fn project_banner_snapshot_with_context(
     is_background_download: bool,
     staged_ready: Option<&StagedReadyRecord>,
 ) -> UpdateBannerSnapshot {
-    // ADR-0121 静默后台下载分层：后台下载/校验/暂存期抑制全宽横幅；
-    // 若已有影子保底 staged_ready(v1.1)，维持就绪态横幅避免界面闪烁。
     if is_background_download
         && matches!(
             updates.phase,
@@ -783,10 +660,6 @@ fn project_banner_snapshot_with_context(
     }
 }
 
-/// 将 [`UpdateSettingsState`] 纯函数投影为 [`UpdateStatusBadgeSnapshot`]。
-///
-/// 静默启动失败抑制由 [`AppUpdaterRuntime::badge_snapshot`] 与 [`UpdateSettingsBridge`] 快照方法施加，
-/// 直接调用本纯函数不应用静默抑制。
 #[must_use]
 pub fn project_badge_snapshot(updates: &UpdateSettingsState) -> UpdateStatusBadgeSnapshot {
     project_badge_snapshot_with_context(updates, false, None)
@@ -855,7 +728,6 @@ fn project_badge_snapshot_with_context(
     }
 }
 
-/// 映射安装目录权限形态到 `unbound-settings` 视图枚举。
 #[must_use]
 pub const fn map_install_capability(capability: InstallCapability) -> UpdateInstallCapability {
     match capability {
@@ -867,7 +739,6 @@ pub const fn map_install_capability(capability: InstallCapability) -> UpdateInst
     }
 }
 
-/// 映射手动下载链接集合到 `unbound-settings` 视图结构（仅放行合法 `http://` / `https://` 链接）。
 #[must_use]
 pub fn map_download_links(links: &UpdateDownloadLinks) -> SettingsDownloadLinks {
     SettingsDownloadLinks {
@@ -886,7 +757,6 @@ pub fn map_download_links(links: &UpdateDownloadLinks) -> SettingsDownloadLinks 
     }
 }
 
-/// 映射增量下载指标到 `unbound-settings` 视图结构。
 #[must_use]
 pub const fn map_delta_metrics(delta: &UpdateDeltaMetrics) -> UpdateDeltaSummary {
     UpdateDeltaSummary {
@@ -897,7 +767,6 @@ pub const fn map_delta_metrics(delta: &UpdateDeltaMetrics) -> UpdateDeltaSummary
     }
 }
 
-/// 将共享网络档案转换为 `unbound-settings` 的 [`NetworkSettingsState`] 视图态。
 #[must_use]
 pub fn profile_to_network_settings(
     profile: &SharedNetworkProfile,
@@ -973,7 +842,6 @@ pub fn profile_to_network_settings(
     }
 }
 
-/// 将 `unbound-settings` 的网络表单草稿写回 [`SharedNetworkProfile`]（保留未改动的已存代理密码）。
 #[must_use]
 pub fn network_settings_to_profile(
     view: &NetworkSettingsState,
@@ -1042,16 +910,13 @@ pub fn network_settings_to_profile(
     profile
 }
 
-/// 应用更新运行时后端策略接缝（隔离真实 HTTP、镜像测速、系统代理探测与外部进程拉起）。
 pub trait UpdaterBackend: Send + Sync {
-    /// 基于当前生效的网络档案构造制品下载器。
     fn build_fetcher(
         &self,
         profile: &SharedNetworkProfile,
         user_agent: &str,
     ) -> UpdaterResult<Arc<dyn ArtifactFetcher>>;
 
-    /// 对单条镜像规则执行主动探针测速。
     fn probe_mirror(
         &self,
         profile: &SharedNetworkProfile,
@@ -1059,9 +924,6 @@ pub trait UpdaterBackend: Send + Sync {
         rule: &UrlMirrorRule,
     ) -> MirrorProbeResult;
 
-    /// 对单条镜像规则执行带指定原始探针 URL 的主动测速。
-    ///
-    /// 默认实现委托至 [`Self::probe_mirror`]，确保仅实现旧接口的下游替身零破坏兼容。
     fn probe_mirror_with_origin(
         &self,
         profile: &SharedNetworkProfile,
@@ -1072,7 +934,6 @@ pub trait UpdaterBackend: Send + Sync {
         self.probe_mirror(profile, user_agent, rule)
     }
 
-    /// 使用当前网络档案执行连通性自检，返回面向用户的脱敏摘要。
     fn test_connectivity(
         &self,
         profile: &SharedNetworkProfile,
@@ -1080,8 +941,6 @@ pub trait UpdaterBackend: Send + Sync {
         probe_url: &str,
     ) -> Result<String, String>;
 
-    /// 使用分层连通性自检 API 探测目标 URL，并在 HTTP 404 时回退默认探针区分
-    /// 「网络与镜像可达但清单 404」与「网络/TLS 不可达」。
     fn check_connectivity(
         &self,
         profile: &SharedNetworkProfile,
@@ -1122,10 +981,8 @@ pub trait UpdaterBackend: Send + Sync {
         }
     }
 
-    /// 探测当前操作系统代理配置。
     fn detect_system_proxy(&self) -> DetectedSystemProxy;
 
-    /// 从用户指定 URL 拉取镜像规则文本（TOML / JSON）。
     fn fetch_rules_document(
         &self,
         profile: &SharedNetworkProfile,
@@ -1133,9 +990,6 @@ pub trait UpdaterBackend: Send + Sync {
         url: &str,
     ) -> UpdaterResult<String>;
 
-    /// 从签名远程镜像目录 URL 拉取并应用镜像目录，返回合并后的网络档案与实际应用条数。
-    ///
-    /// 默认委托 [`MirrorHttpClient::fetch_signed_mirror_catalog`]，测试后端可覆写以离线验证静默刷新流程。
     fn fetch_and_apply_signed_mirrors(
         &self,
         profile: &SharedNetworkProfile,
@@ -1150,11 +1004,8 @@ pub trait UpdaterBackend: Send + Sync {
         Ok((merged, applied_count))
     }
 
-    /// 返回外部更新器进程启动器。
     fn process_launcher(&self) -> Arc<dyn ProcessLauncher>;
 
-    /// 将已暂存交接元数据原子写入 `updates/staged-meta.json`（默认委托 [`StagedMeta::write_from_handoff`]，
-    /// 测试后端可覆写以确定性注入落盘失败并验证原子回滚）。
     fn write_staged_meta(
         &self,
         updates_dir: &Path,
@@ -1165,7 +1016,6 @@ pub trait UpdaterBackend: Send + Sync {
     }
 }
 
-/// 生产环境默认更新后端实现（委托 [`MirrorHttpClient`] 与 [`SystemProcessLauncher`]）。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct DefaultUpdaterBackend;
 
@@ -1276,56 +1126,34 @@ impl UpdaterBackend for DefaultUpdaterBackend {
     }
 }
 
-/// 分层连通性自检的面向用户摘要与可复制技术诊断详情。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectivityDiagnostic {
-    /// 分层判定状态。
     pub status: ConnectivityCheckStatus,
-    /// 面向用户的分类摘要（用于主提示正文）。
     pub summary: String,
-    /// 可复制的完整技术诊断详情（保留状态码、探针 URL、镜像与底层错误）。
     pub technical_detail: String,
 }
 
-/// 面向设置页局部编辑单条镜像规则的补丁结构。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MirrorRulePatch {
-    /// 可选更新规则名称。
     pub name: Option<String>,
-    /// 可选更新启用状态。
     pub enabled: Option<bool>,
-    /// 可选更新重写模式（支持 `PrefixWrap` / `HostReplace` / `PathTemplate`）。
     pub mode: Option<MirrorRuleMode>,
-    /// 可选更新匹配源域名/前缀列表。
     pub match_patterns: Option<Vec<String>>,
-    /// 可选更新目标地址或路径模板。
     pub target: Option<String>,
-    /// 可选更新绕过代理开关。
     pub bypass_proxy: Option<bool>,
-    /// 可选更新失败回退开关。
     pub fallback_to_origin: Option<bool>,
 }
 
-/// 删除单条镜像规则时的可撤销快照（供设置页撤销恢复使用）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeletedMirrorRuleSnapshot {
-    /// 被删除的完整镜像规则。
     pub rule: UrlMirrorRule,
-    /// 删除前在列表中的原始索引位置。
     pub original_index: usize,
 }
 
-/// 独立维护的已校验暂存就绪真源（影子保底记录）。
-///
-/// 与当前瞬态 UI 阶段解耦：当已存在有效 `staged_ready(v1.1)` 且后台追新 `v1.2` 失败、被取消或
-/// 关闭自动下载开关时，运行时据此无损回退展示 `ReadyToRestart(v1.1)`。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StagedReadyRecord {
-    /// 已校验就绪的目标版本号。
     pub target_version: String,
-    /// 交接安装是否需要管理员提权（UAC）。
     pub requires_elevation: bool,
-    /// 暂存包所属发布通道。
     pub channel: UpdateChannel,
 }
 
@@ -1356,17 +1184,11 @@ struct RuntimeSharedState {
     active_download_gen: u64,
     waiting_for_retry_backoff: bool,
     bg_cancel_restore_available: bool,
-    /// 当前安装目录的更新权限形态（延迟水合完成后由后台线程回填）。
     install_capability: InstallCapability,
-    /// 是否已完成冷启动磁盘状态水合（同步构造路径为 `true`）。
     hydrated: bool,
-    /// 是否已启动后台水合任务（确保幂等触发）。
     hydration_started: bool,
 }
 
-/// 统一应用级更新与网络设置运行时。
-///
-/// 封装全部后台线程调度、代理热重载、镜像测速、权限三分类边界、启动 `auto_check`、后台自动下载与退出 `on_exit` 交接。
 pub struct AppUpdaterRuntime {
     config: AppUpdaterConfig,
     coordinator: Arc<UpdateCoordinator>,
@@ -1393,17 +1215,14 @@ impl std::fmt::Debug for AppUpdaterRuntime {
 }
 
 impl AppUpdaterRuntime {
-    /// 使用生产默认后端初始化应用更新运行时。
     pub fn new(config: AppUpdaterConfig) -> UpdaterResult<Self> {
         Self::with_backend(config, Arc::new(DefaultUpdaterBackend))
     }
 
-    /// 使用生产默认后端以延迟水合模式初始化运行时（构造期零磁盘 I/O）。
     pub fn new_deferred(config: AppUpdaterConfig) -> UpdaterResult<Self> {
         Self::with_backend_deferred(config, Arc::new(DefaultUpdaterBackend))
     }
 
-    /// 使用自定义 [`UpdaterBackend`] 接缝初始化运行时（供确定性离线测试使用）。
     pub fn with_backend(
         config: AppUpdaterConfig,
         backend: Arc<dyn UpdaterBackend>,
@@ -1454,9 +1273,6 @@ impl AppUpdaterRuntime {
                     .unwrap_or_else(|| String::from(DEFAULT_MANAGED_READONLY_HINT)),
             };
         } else {
-            // 冷启动同源 5 步快速完整性水合：
-            // 仅在非阻塞获取 `.updater.lock` 成功时执行失效清理与孤儿目录回收；
-            // 拿锁失败（另一实例正在写入窗口）时仅执行只读校验，绝不删除磁盘暂存文件。
             let (outcome, maybe_lock) = validate_staged_with_optional_lock(
                 &updates_dir,
                 &config.current_version,
@@ -1549,10 +1365,6 @@ impl AppUpdaterRuntime {
         })
     }
 
-    /// 使用自定义 [`UpdaterBackend`] 接缝以延迟水合模式初始化运行时（构造期零磁盘 I/O）。
-    ///
-    /// 调用方应在首帧渲染完成后调用 [`Self::hydrate_in_background`] 执行磁盘清理、权限探测、
-    /// 网络档案读取与已暂存包校验，并将结果无损回填至共享状态。
     pub fn with_backend_deferred(
         config: AppUpdaterConfig,
         backend: Arc<dyn UpdaterBackend>,
@@ -1655,17 +1467,12 @@ impl AppUpdaterRuntime {
         })
     }
 
-    /// 返回是否已完成冷启动磁盘状态水合。
     #[must_use]
     pub fn is_hydrated(&self) -> bool {
         let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
         guard.hydrated
     }
 
-    /// 在后台线程中幂等执行冷启动 4 项磁盘 I/O 水合并回填共享状态。
-    ///
-    /// 若已完成水合或已启动后台水合线程，则直接返回 `false`。
-    /// 写回阶段不会覆盖用户已发起的检查更新、下载或网络配置变更。
     pub fn hydrate_in_background(&self) -> bool {
         {
             let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1770,7 +1577,6 @@ impl AppUpdaterRuntime {
                         if guard.staged_ready.is_none() {
                             guard.staged_ready = Some(record.clone());
                         }
-                        // 仅当用户尚未发起检查更新/下载时才回填 ReadyToRestart，避免竞态覆盖活跃操作。
                         if matches!(guard.updates.phase, UpdatePhaseState::Idle) {
                             guard.active_target_version = Some(record.target_version.clone());
                             guard.updates.staged_verification_level =
@@ -1796,61 +1602,52 @@ impl AppUpdaterRuntime {
         true
     }
 
-    /// 返回当前生效的运行时配置引用。
     #[must_use]
     pub fn config(&self) -> &AppUpdaterConfig {
         &self.config
     }
 
-    /// 返回底层 [`UpdateCoordinator`] 引用。
     #[must_use]
     pub fn coordinator(&self) -> &Arc<UpdateCoordinator> {
         &self.coordinator
     }
 
-    /// 返回当前安装目录的更新权限形态。
     #[must_use]
     pub fn install_capability(&self) -> InstallCapability {
         let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
         guard.install_capability
     }
 
-    /// 返回当前是否正在执行后台静默自动下载（含退避等待期）。
     #[must_use]
     pub fn is_background_download(&self) -> bool {
         let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
         guard.is_background_download || guard.waiting_for_retry_backoff
     }
 
-    /// 返回当前已校验通过的影子保底暂存记录（若存在）。
     #[must_use]
     pub fn staged_ready(&self) -> Option<StagedReadyRecord> {
         let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
         guard.staged_ready.clone()
     }
 
-    /// 返回经防抖后的主导下载源名称（直连原站或空闲时为 `None`）。
     #[must_use]
     pub fn active_mirror_name(&self) -> Option<String> {
         let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
         guard.active_mirror_name.clone()
     }
 
-    /// 返回当前活跃传输源数量（直连原站计为独立源；非下载或未统计时为 `None`）。
     #[must_use]
     pub fn active_source_count(&self) -> Option<usize> {
         let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
         guard.active_source_count
     }
 
-    /// 返回最近一次分层连通性自检的结构化诊断（含面向用户摘要与可复制技术详情）。
     #[must_use]
     pub fn last_connectivity_diagnostic(&self) -> Option<ConnectivityDiagnostic> {
         let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
         guard.last_connectivity_diagnostic.clone()
     }
 
-    /// 返回当前生效的共享网络档案快照。
     #[must_use]
     pub fn active_profile(&self) -> SharedNetworkProfile {
         self.active_profile
@@ -1859,7 +1656,6 @@ impl AppUpdaterRuntime {
             .clone()
     }
 
-    /// 基于当前生效的网络/代理/镜像档案构造统一 [`MirrorHttpClient`]，供宿主应用复用同一网络栈。
     pub fn build_http_client(&self, user_agent: Option<&str>) -> UpdaterResult<MirrorHttpClient> {
         let ua = user_agent
             .filter(|s| !s.trim().is_empty())
@@ -1870,17 +1666,10 @@ impl AppUpdaterRuntime {
         Ok(client)
     }
 
-    /// 构造绑定当前更新运行时网络与代理配置的 [`crate::UnifiedDownloadClient`]。
     pub fn build_download_client(&self) -> UpdaterResult<crate::UnifiedDownloadClient> {
         crate::UnifiedDownloadClient::from_runtime(self)
     }
 
-    /// 在应用启动阶段按 `auto_check` 偏好触发后台更新检查，并在成功检查后按 `periodic_check_interval` 触发低频周期重查。
-    ///
-    /// 启动检查失败后不再永久锁死：后台会自动按 `auto_check_retry_delays` 有界退避重试，
-    /// 宿主亦可在网络恢复时调用 [`Self::notify_network_recovered`] 立即触发重查。
-    ///
-    /// 返回 `true` 表示本次调用成功启动了后台检查；否则返回 `false`。
     pub fn maybe_trigger_startup_auto_check(&self) -> bool {
         let should_run = {
             let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1909,9 +1698,6 @@ impl AppUpdaterRuntime {
         }
     }
 
-    /// 通知运行时网络已恢复：若启动/后台自动检查尚未成功且已开启 `auto_check`，立即中断退避等待并触发一次静默重查。
-    ///
-    /// 返回 `true` 表示成功拉起了重查线程；若未开启 `auto_check`、检查已成功或当前协调器忙碌则返回 `false`。
     pub fn notify_network_recovered(&self) -> bool {
         let should_run = {
             let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1933,9 +1719,7 @@ impl AppUpdaterRuntime {
         }
     }
 
-    /// 在后台线程中检查远端增量更新清单（只读预检，不写入安装目录）。
     pub fn check_for_updates(&self) -> bool {
-        // 手动检查立即中断后台自动检查退避等待
         {
             let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
             guard.auto_check_retry_pending = false;
@@ -1999,7 +1783,6 @@ impl AppUpdaterRuntime {
             let mut active_worker_guard = Some(worker_guard);
             let mut profile = initial_profile;
 
-            // 若配置了签名远程镜像目录与验签器，在后台检查前静默尝试刷新一次（失败不影响主更新流程）。
             if should_refresh_mirrors
                 && let (Some(url), Some(verifier)) =
                     (remote_mirrors_url.as_deref(), signature_verifier.as_deref())
@@ -2035,7 +1818,6 @@ impl AppUpdaterRuntime {
                     Err(err) => {
                         handle_check_failure(&shared, &coordinator, &err, is_background_check);
                         notify_wake(&wake);
-                        // 退避等待期间释放活跃工作线程计数，避免 wait_for_idle 与退出流程阻塞 30s+。
                         drop(active_worker_guard.take());
                         if !wait_for_auto_check_retry(
                             &shared,
@@ -2067,7 +1849,6 @@ impl AppUpdaterRuntime {
                     match check_result {
                         Ok(summary) => {
                             let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
-                            // 若检查期间用户切换了通道，放弃过期检查结果避免串味。
                             if guard.updates.channel != attempt_channel {
                                 None
                             } else {
@@ -2124,7 +1905,6 @@ impl AppUpdaterRuntime {
                                     .clone()
                                     .filter(|s| s.channel == attempt_channel)
                                 {
-                                    // 已存在有效影子保底 staged_ready：同版本或更旧直接复用 ReadyToRestart，绝不重复下载。
                                     if !is_strictly_newer_version(
                                         &summary.target_version,
                                         &staged.target_version,
@@ -2155,7 +1935,6 @@ impl AppUpdaterRuntime {
                                                 summary.target_version.clone(),
                                             ));
                                         }
-                                        // 保底阶段维持 ReadyToRestart(v1.1)，直到追新 v1.2 下载进度接管或原子切换完成。
                                         guard.updates.phase = UpdatePhaseState::ReadyToRestart {
                                             target_version: staged.target_version,
                                             requires_elevation: staged.requires_elevation,
@@ -2214,7 +1993,6 @@ impl AppUpdaterRuntime {
                         Err(err) => {
                             handle_check_failure(&shared, &coordinator, &err, is_background_check);
                             notify_wake(&wake);
-                            // 退避等待期间释放活跃工作线程计数，避免 wait_for_idle 与退出流程阻塞 30s+。
                             drop(active_worker_guard.take());
                             if wait_for_auto_check_retry(
                                 &shared,
@@ -2243,7 +2021,6 @@ impl AppUpdaterRuntime {
                 auto_check_retry_cvar.notify_all();
                 notify_wake(&wake);
 
-                // 若满足自动下载条件，在同一工作线程内无缝衔接后台下载与有界退避，消除 wait_for_idle 竞态空隙。
                 if let Some((expected_gen, worker_gen, expected_channel, target_version)) =
                     chain_auto_download
                 {
@@ -2272,9 +2049,6 @@ impl AppUpdaterRuntime {
         true
     }
 
-    /// 在后台线程中执行增量下载、校验与隔离暂存（支持断点续传；只读受管目录直接阻断并引导手动下载）。
-    ///
-    /// 用户显式发起的前台下载会清零当前会话退避抑制并展示完整横幅反馈。
     pub fn download_update(&self) -> bool {
         self.spawn_download_with_mode(false)
     }
@@ -2306,7 +2080,6 @@ impl AppUpdaterRuntime {
         let (expected_gen, worker_gen, expected_channel, target_version_hint) = {
             let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
             if !is_background {
-                // 用户手动触发/重试：立即中断在途后台退避等待、清零抑制并切回前台显式模式。
                 guard.backoff_generation = guard.backoff_generation.wrapping_add(1);
                 guard.dismissed_auto_download_version = None;
                 guard.retry_exhausted_version = None;
@@ -2377,8 +2150,6 @@ impl AppUpdaterRuntime {
         true
     }
 
-    /// 暂停当前正在进行的下载或后台退避任务（保留磁盘 `.part` 与下载缓存以支持续传，
-    /// 并抑制本会话对该版本的自动恢复）。
     pub fn pause_download(&self) -> bool {
         let interrupted_backoff = {
             let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2429,13 +2200,10 @@ impl AppUpdaterRuntime {
         }
     }
 
-    /// 从磁盘断点恢复或重试下载任务（显式切回前台模式并清零会话退避抑制）。
     pub fn resume_download(&self) -> bool {
         self.download_update()
     }
 
-    /// 取消当前正在进行的检查、下载或后台退避任务（记入本会话 `dismissed_auto_download_version` 抑制自动重拉；
-    /// 若存在 `staged_ready` 保底则无损回退展示就绪态）。
     pub fn cancel_active(&self) -> bool {
         let interrupted_backoff = {
             let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2485,7 +2253,6 @@ impl AppUpdaterRuntime {
         }
     }
 
-    /// 在后台线程中校验并暂存用户选择的本地离线安装包。
     pub fn stage_local_package(&self, path: PathBuf, expected_sha256: Option<String>) -> bool {
         let capability = self.install_capability();
         if capability == InstallCapability::ManagedReadOnly {
@@ -2655,10 +2422,6 @@ impl AppUpdaterRuntime {
         }
     }
 
-    /// 显式提交已暂存更新并拉起外部更新器进程（Windows 受保护目录自动走 UAC 提权）。
-    ///
-    /// 若后台正在追新更高版本（如 `v1.2`），先取消在途后台下载再执行与冷启动同源的 5 步快速完整性复验，
-    /// 复验通过后安全交接已就绪版本（如 `v1.1`）；若暂存现场已被破坏，自动清理并返回可恢复错误。
     pub fn commit_and_restart(&self) -> UpdaterResult<ExternalUpdaterLaunchPlan> {
         let capability = self.install_capability();
         if capability == InstallCapability::ManagedReadOnly {
@@ -2727,8 +2490,6 @@ impl AppUpdaterRuntime {
         )
     }
 
-    /// 宿主正常退出钩子：若开启了 `apply_on_exit` 且存在通过同源 5 步快速完整性复验的已暂存更新，
-    /// 则先取消在途后台追新下载并在退出临界区拉起外部更新器进程；若暂存已失效则清理并安全跳过。
     pub fn on_exit(&self) -> UpdaterResult<Option<ExternalUpdaterLaunchPlan>> {
         self.cancel_background_download_for_handoff();
 
@@ -2770,7 +2531,6 @@ impl AppUpdaterRuntime {
             .on_exit(&updates_dir, launcher.as_ref(), Some(capability))
     }
 
-    /// 保存网络配置草稿至活跃档案并立即热重载生效。
     pub fn save_network_settings(&self, draft: &NetworkSettingsState) -> UpdaterResult<()> {
         let existing = self.active_profile();
         let updated = network_settings_to_profile(draft, &existing);
@@ -2805,13 +2565,11 @@ impl AppUpdaterRuntime {
         Ok(())
     }
 
-    /// 将单条视图规则无损还原为完整的 [`UrlMirrorRule`]。
     #[must_use]
     pub fn resolve_mirror_rule_from_view(&self, view: &MirrorRuleView) -> UrlMirrorRule {
         mirror_view_to_rule(view)
     }
 
-    /// 批量校验网络设置草稿中的全部镜像规则并返回 `(rule_id, error)` 列表。
     #[must_use]
     pub fn validate_network_draft(
         &self,
@@ -2827,7 +2585,6 @@ impl AppUpdaterRuntime {
         errors
     }
 
-    /// 放弃未保存的网络设置草稿并恢复为当前已持久化的网络档案快照。
     #[must_use]
     pub fn discard_network_draft(&self) -> NetworkSettingsState {
         let (profile, mode) = {
@@ -2862,7 +2619,6 @@ impl AppUpdaterRuntime {
         view
     }
 
-    /// 切换网络档案模式（共享档案 / 应用独立覆盖）并加载对应档案。
     pub fn set_network_profile_mode(
         &self,
         mode: SettingsNetworkProfileMode,
@@ -2898,7 +2654,6 @@ impl AppUpdaterRuntime {
         view
     }
 
-    /// 异步探测操作系统代理配置并写回状态。
     pub fn detect_system_proxy_async(&self) {
         let backend = Arc::clone(&self.backend);
         let shared = Arc::clone(&self.shared);
@@ -2917,7 +2672,6 @@ impl AppUpdaterRuntime {
         });
     }
 
-    /// 使用当前生效配置异步执行网络连通性自检。
     pub fn test_connectivity_async(&self) {
         let backend = Arc::clone(&self.backend);
         let shared = Arc::clone(&self.shared);
@@ -2958,7 +2712,6 @@ impl AppUpdaterRuntime {
         });
     }
 
-    /// 异步对全部启用镜像规则执行探针测速。
     pub fn probe_all_mirrors_async(&self) {
         let backend = Arc::clone(&self.backend);
         let shared = Arc::clone(&self.shared);
@@ -3010,7 +2763,6 @@ impl AppUpdaterRuntime {
         });
     }
 
-    /// 异步对指定 ID 的单条镜像规则执行探针测速。
     pub fn probe_single_mirror_async(&self, rule_id: String) {
         let backend = Arc::clone(&self.backend);
         let shared = Arc::clone(&self.shared);
@@ -3055,7 +2807,6 @@ impl AppUpdaterRuntime {
         });
     }
 
-    /// 恢复内置公开 HTTPS GitHub 镜像预设并热重载保存。
     pub fn restore_builtin_mirrors(&self) -> UpdaterResult<NetworkSettingsState> {
         let mut profile = self.active_profile();
         let _ = profile.restore_builtin_github_mirrors();
@@ -3088,7 +2839,6 @@ impl AppUpdaterRuntime {
         Ok(view)
     }
 
-    /// 从 TOML / JSON 文本导入网络档案并热重载生效。
     pub fn import_network_profile_str(&self, raw: &str) -> UpdaterResult<NetworkSettingsState> {
         let imported = SharedNetworkProfile::import_from_str(raw)?;
         imported.validate()?;
@@ -3120,14 +2870,10 @@ impl AppUpdaterRuntime {
         Ok(view)
     }
 
-    /// 导出脱敏后的当前网络档案 TOML 文本（默认剥离代理密码）。
     pub fn export_network_profile_toml(&self) -> UpdaterResult<String> {
         self.active_profile().export_toml_redacted()
     }
 
-    /// 从配置的 `remote_mirrors_url` 拉取并验证 Ed25519 签名远程镜像目录，更新内置镜像节点池。
-    ///
-    /// 严格 Fail-Closed：若未配置 `signature_verifier` 或 `remote_mirrors_url`，直接拒绝执行。
     pub fn refresh_signed_mirrors_from_remote(&self) -> UpdaterResult<usize> {
         let Some(ref verifier) = self.config.signature_verifier else {
             return Err(UpdaterError::InvalidConfig(
@@ -3181,7 +2927,6 @@ impl AppUpdaterRuntime {
         Ok(applied_count)
     }
 
-    /// 从用户指定 URL 异步导入镜像规则集并更新当前档案（仅允许合法 `http://` / `https://` URL）。
     pub fn import_mirror_rules_from_url_async(&self, url: String) {
         let Some(safe_url) = sanitize_external_http_url(&url) else {
             {
@@ -3257,11 +3002,6 @@ impl AppUpdaterRuntime {
         });
     }
 
-    /// 将更新偏好变更同步到运行时（通道、启动自动检查、后台自动下载、退出自动交接）。
-    ///
-    /// - 切换通道：立即取消在途后台下载/退避、清理旧通道暂存与 `staged_ready` 并持锁回收孤儿目录后归位 `Idle`；
-    /// - 关闭 `auto_download`：仅取消在途后台自动下载或退避等待，绝不打断用户手动发起的下载；
-    /// - 开启 `auto_download`：清零本会话抑制，并在 `Available` 或存在更新版本时立即拉起后台下载（受 `ManagedReadOnly` 门控）。
     pub fn update_preferences(
         &self,
         channel: UpdateChannel,
@@ -3355,7 +3095,6 @@ impl AppUpdaterRuntime {
                 let _ = self.coordinator.cancel_active();
                 let _ = self.wait_for_idle(Duration::from_secs(2));
             }
-            // 渠道切换后清空已验签清单内存缓存，避免往返切换命中旧渠道缓存。
             self.coordinator.invalidate_manifest_cache();
             let updates_dir = self.config.resolved_updates_dir();
             if let Ok(lock) = UpdaterProcessLock::try_acquire(&updates_dir) {
@@ -3378,8 +3117,6 @@ impl AppUpdaterRuntime {
         }
     }
 
-    /// 当底层 [`UpdateCoordinator`] 已进入下载阶段但首个分块回调尚未到达时，
-    /// 及时将 `Checking` / `Available` 过渡态推进至 `Downloading`，避免首字节前残留陈旧投影。
     fn sync_active_downloading_from_coordinator(&self) {
         if let CoordinatorPhase::Downloading { target_version, .. } = self.coordinator.phase() {
             let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
@@ -3405,12 +3142,10 @@ impl AppUpdaterRuntime {
         }
     }
 
-    /// 将运行时权威状态投影同步至 [`SettingsViewState`]（保留用户尚未保存的网络草稿编辑）。
     pub fn sync_to_settings(&self, view_state: &mut SettingsViewState) {
         self.sync_active_downloading_from_coordinator();
         let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
 
-        // 同步更新状态（保留用户 UI 折叠与输入框缓冲状态，使用 `mem::take` 避免冗余克隆）
         let prev_notes_expanded = view_state.updates_runtime.release_notes_expanded;
         let prev_manual_expanded = view_state.updates_runtime.manual_download_expanded;
         let prev_local_path = std::mem::take(&mut view_state.updates_runtime.local_package_path);
@@ -3435,7 +3170,6 @@ impl AppUpdaterRuntime {
         view_state.updates_runtime.local_package_path = prev_local_path;
         view_state.updates_runtime.local_package_sha256 = prev_local_sha;
 
-        // 同步网络状态：若用户正在编辑未保存草稿，仅同步测速、连通性与系统代理探测结果
         if view_state.network_draft.is_dirty {
             view_state.network_draft.probing_all = guard.network.probing_all;
             view_state.network_draft.connectivity_status =
@@ -3451,7 +3185,6 @@ impl AppUpdaterRuntime {
         }
     }
 
-    /// 获取当前面向 `UpdateBanner` 的纯数据状态快照。
     #[must_use]
     pub fn banner_snapshot(&self) -> UpdateBannerSnapshot {
         self.sync_active_downloading_from_coordinator();
@@ -3464,7 +3197,6 @@ impl AppUpdaterRuntime {
         )
     }
 
-    /// 获取当前面向 `UpdateStatusBadge` 的纯数据状态快照。
     #[must_use]
     pub fn badge_snapshot(&self) -> UpdateStatusBadgeSnapshot {
         self.sync_active_downloading_from_coordinator();
@@ -3476,7 +3208,6 @@ impl AppUpdaterRuntime {
         )
     }
 
-    /// 等待所有后台工作线程完成（主要用于集成测试确定性同步）。
     pub fn wait_for_idle(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
@@ -3530,154 +3261,113 @@ impl Drop for AppUpdaterRuntime {
     }
 }
 
-/// 需要宿主平台壳层配合执行的边界动作（剪贴板、系统浏览器、原生文件框、应用退出）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BridgeHostAction {
-    /// 将指定链接写入系统剪贴板。
     CopyToClipboard(String),
-    /// 使用系统默认浏览器打开指定 URL。
     OpenExternalUrl(String),
-    /// 弹出系统文件选择框以选择本地离线安装包。
     BrowseLocalPackageFile,
-    /// 弹出系统文件选择框以导入外部网络档案。
     ImportNetworkProfileFile,
-    /// 弹出系统保存对话框以导出脱敏网络档案 TOML。
-    ExportNetworkProfileFile {
-        /// 已脱敏的 TOML 文本内容。
-        suggested_toml: String,
-    },
-    /// 已成功拉起外部更新器，宿主应立即优雅退出整个主进程。
-    ///
-    /// 多窗口宿主应调用 `AppContext::exit_app()`（发出 `WindowCommand::ExitApp`）而非单窗
-    /// `WindowCommand::Close`，确保关闭全部标准窗/浮窗并注销托管系统托盘，避免外部更新器
-    /// 等待主进程 PID 退出时超时卡死。
+    ExportNetworkProfileFile { suggested_toml: String },
     RequestAppExitAfterHandoff(ExternalUpdaterLaunchPlan),
 }
 
-/// [`UpdateSettingsBridge::handle_event`] 的分发结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BridgeEventOutcome {
-    /// 事件已由更新/网络桥接器内部消费处理。
     Handled,
-    /// 非更新/网络事件，交由宿主常规设置归约流程处理。
     Ignored,
-    /// 已完成内部状态处理，并请求宿主执行特定平台动作。
     HostAction(BridgeHostAction),
 }
 
-/// 面向 `unbound-settings` 的统一事件桥接器。
-///
-/// 宿主在事件循环中直接将 [`SettingsEvent`] 交给 [`UpdateSettingsBridge::handle_event`]，
-/// 并在渲染前调用 [`UpdateSettingsBridge::sync`] 即可零样板打通全部 `Network*` 与 `Update*` 事件。
 #[derive(Debug, Clone)]
 pub struct UpdateSettingsBridge {
     runtime: Arc<AppUpdaterRuntime>,
 }
 
 impl UpdateSettingsBridge {
-    /// 使用 [`AppUpdaterRuntime`] 构造设置事件桥接器。
     #[must_use]
     pub fn new(runtime: Arc<AppUpdaterRuntime>) -> Self {
         Self { runtime }
     }
 
-    /// 便捷构造：直接通过 [`AppUpdaterConfig`] 初始化运行时与桥接器。
     pub fn from_config(config: AppUpdaterConfig) -> UpdaterResult<Self> {
         let runtime = Arc::new(AppUpdaterRuntime::new(config)?);
         Ok(Self::new(runtime))
     }
 
-    /// 便捷构造：以延迟水合模式初始化运行时与桥接器（构造期零磁盘 I/O）。
     pub fn from_config_deferred(config: AppUpdaterConfig) -> UpdaterResult<Self> {
         let runtime = Arc::new(AppUpdaterRuntime::new_deferred(config)?);
         Ok(Self::new(runtime))
     }
 
-    /// 返回底层 [`AppUpdaterRuntime`] 引用。
     #[must_use]
     pub fn runtime(&self) -> &Arc<AppUpdaterRuntime> {
         &self.runtime
     }
 
-    /// 返回当前生效的共享网络档案快照（代理、超时、镜像与下载并发策略）。
     #[must_use]
     pub fn active_profile(&self) -> SharedNetworkProfile {
         self.runtime.active_profile()
     }
 
-    /// 基于当前设置中心的网络与代理档案构造统一 [`MirrorHttpClient`]。
     pub fn build_http_client(&self, user_agent: Option<&str>) -> UpdaterResult<MirrorHttpClient> {
         self.runtime.build_http_client(user_agent)
     }
 
-    /// 构造绑定当前设置中心网络与代理配置的 [`crate::UnifiedDownloadClient`]。
     pub fn build_download_client(&self) -> UpdaterResult<crate::UnifiedDownloadClient> {
         self.runtime.build_download_client()
     }
 
-    /// 在后台线程中幂等执行冷启动磁盘状态水合。
     pub fn hydrate_in_background(&self) -> bool {
         self.runtime.hydrate_in_background()
     }
 
-    /// 启动阶段按 `auto_check` 触发一次自动更新检查。
     pub fn maybe_trigger_startup_auto_check(&self) -> bool {
         self.runtime.maybe_trigger_startup_auto_check()
     }
 
-    /// 应用退出钩子：交接已暂存待应用的更新事务。
     pub fn on_exit(&self) -> UpdaterResult<Option<ExternalUpdaterLaunchPlan>> {
         self.runtime.on_exit()
     }
 
-    /// 将最新运行时状态同步投影至 [`SettingsViewState`]。
     pub fn sync(&self, view_state: &mut SettingsViewState) {
         self.runtime.sync_to_settings(view_state);
     }
 
-    /// 获取当前 `UpdateBanner` 纯数据状态快照。
     #[must_use]
     pub fn banner_snapshot(&self) -> UpdateBannerSnapshot {
         self.runtime.banner_snapshot()
     }
 
-    /// 获取当前 `UpdateStatusBadge` 纯数据状态快照。
     #[must_use]
     pub fn badge_snapshot(&self) -> UpdateStatusBadgeSnapshot {
         self.runtime.badge_snapshot()
     }
 
-    /// 返回当前是否正在执行后台静默自动下载（含退避等待期）。
     #[must_use]
     pub fn is_background_download(&self) -> bool {
         self.runtime.is_background_download()
     }
 
-    /// 返回经防抖后的主导下载源名称（直连原站或空闲时为 `None`）。
     #[must_use]
     pub fn active_mirror_name(&self) -> Option<String> {
         self.runtime.active_mirror_name()
     }
 
-    /// 返回当前活跃传输源数量（直连原站计为独立源；非下载或未统计时为 `None`）。
     #[must_use]
     pub fn active_source_count(&self) -> Option<usize> {
         self.runtime.active_source_count()
     }
 
-    /// 返回最近一次分层连通性自检的结构化诊断（含面向用户摘要与可复制技术详情）。
     #[must_use]
     pub fn last_connectivity_diagnostic(&self) -> Option<ConnectivityDiagnostic> {
         self.runtime.last_connectivity_diagnostic()
     }
 
-    /// 返回面向设置界面的多源/多版本内置镜像预设库。
     #[must_use]
     pub fn mirror_source_presets(&self) -> Vec<MirrorSourcePreset> {
         UrlMirrorRule::multi_source_presets()
     }
 
-    /// 基于预设 ID 一键构造不冲突的新镜像规则，写入草稿并标记 `is_dirty = true`。
     pub fn add_mirror_rule_from_preset(
         &self,
         preset_id: &str,
@@ -3697,7 +3387,6 @@ impl UpdateSettingsBridge {
         self.add_custom_mirror_rule(rule, view_state)
     }
 
-    /// 向当前设置草稿新增一条自定义镜像规则（自动保证 ID 唯一并记录完整重写模式）。
     pub fn add_custom_mirror_rule(
         &self,
         mut rule: UrlMirrorRule,
@@ -3737,7 +3426,6 @@ impl UpdateSettingsBridge {
         Ok(rule)
     }
 
-    /// 按规则 ID 局部编辑镜像规则的名称、匹配域名、重写模式、目标地址/模板及开关，返回更新后的完整规则。
     pub fn edit_mirror_rule(
         &self,
         rule_id: &str,
@@ -3783,7 +3471,6 @@ impl UpdateSettingsBridge {
         Ok(rule)
     }
 
-    /// 查询当前草稿中指定镜像规则的完整重写模式（准确区分 `PrefixWrap` / `HostReplace` / `PathTemplate`）。
     #[must_use]
     pub fn mirror_rule_mode(
         &self,
@@ -3798,7 +3485,6 @@ impl UpdateSettingsBridge {
         Some(self.runtime.resolve_mirror_rule_from_view(view).mode)
     }
 
-    /// 严格校验单条镜像规则（名称/匹配域名/重写模式/目标地址或路径模板）。
     pub fn validate_mirror_rule(
         &self,
         rule: &UrlMirrorRule,
@@ -3806,7 +3492,6 @@ impl UpdateSettingsBridge {
         rule.validate()
     }
 
-    /// 校验当前草稿中指定 ID 的镜像规则，返回可供设置页展示的结构化错误。
     pub fn validate_mirror_rule_in_draft(
         &self,
         rule_id: &str,
@@ -3829,7 +3514,6 @@ impl UpdateSettingsBridge {
         rule.validate()
     }
 
-    /// 批量校验网络设置草稿中的全部镜像规则并返回 `(rule_id, error)` 列表。
     #[must_use]
     pub fn validate_network_draft(
         &self,
@@ -3838,7 +3522,6 @@ impl UpdateSettingsBridge {
         self.runtime.validate_network_draft(draft)
     }
 
-    /// 对指定规则执行纯内存重写预览（未传 `sample_url` 时自动使用规则默认探针 URL）。
     pub fn preview_mirror_rewrite(
         &self,
         rule: &UrlMirrorRule,
@@ -3862,7 +3545,6 @@ impl UpdateSettingsBridge {
         rule.preview_rewrite_checked(sample)
     }
 
-    /// 对当前草稿中指定 ID 的规则执行实时重写预览，失败时返回结构化校验错误。
     pub fn preview_mirror_rule_in_draft(
         &self,
         rule_id: &str,
@@ -3886,7 +3568,6 @@ impl UpdateSettingsBridge {
         self.preview_mirror_rewrite(&rule, sample_url)
     }
 
-    /// 从当前草稿中移除指定 ID 的镜像规则并写入撤销槽位（供设置页提供防误删撤销）。
     pub fn remove_mirror_rule(
         &self,
         rule_id: &str,
@@ -3916,7 +3597,6 @@ impl UpdateSettingsBridge {
         Some(snapshot)
     }
 
-    /// 撤销最近一次删除的镜像规则，将其恢复至原始索引位置并重新编号优先级。
     pub fn undo_remove_mirror_rule(
         &self,
         view_state: &mut SettingsViewState,
@@ -3941,7 +3621,6 @@ impl UpdateSettingsBridge {
         Some(snapshot.rule)
     }
 
-    /// 查询当前是否存在可撤销恢复的最近删除镜像规则快照。
     #[must_use]
     pub fn last_deleted_mirror_rule(&self) -> Option<DeletedMirrorRuleSnapshot> {
         let guard = self
@@ -3952,7 +3631,6 @@ impl UpdateSettingsBridge {
         guard.last_deleted_mirror.clone()
     }
 
-    /// 统一处理全部 `SettingsEvent::Network*` 与 `SettingsEvent::Update*` 事件。
     pub fn handle_event(
         &self,
         event: &SettingsEvent,
@@ -3960,7 +3638,6 @@ impl UpdateSettingsBridge {
         view_state: &mut SettingsViewState,
     ) -> BridgeEventOutcome {
         match event {
-            // ── 更新模块：纯内存偏好、重置回推与折叠状态 ──
             SettingsEvent::UpdateSettingsChanged {
                 channel,
                 auto_check,
@@ -4025,7 +3702,6 @@ impl UpdateSettingsBridge {
                 BridgeEventOutcome::Handled
             }
 
-            // ── 更新模块：异步操作意图 ──
             SettingsEvent::UpdateCheckRequested => {
                 let _ = self.runtime.check_for_updates();
                 self.runtime.sync_to_settings(view_state);
@@ -4125,7 +3801,6 @@ impl UpdateSettingsBridge {
                 BridgeEventOutcome::Handled
             }
 
-            // ── 网络模块：纯内存草稿归约（仅在显式保存时同步至 live SettingsStore）──
             SettingsEvent::NetworkProfileModeChanged(mode) => {
                 let mut loaded = self.runtime.set_network_profile_mode(*mode);
                 loaded.is_dirty = true;
@@ -4139,7 +3814,6 @@ impl UpdateSettingsBridge {
                 BridgeEventOutcome::Handled
             }
 
-            // ── 网络模块：异步操作意图 ──
             SettingsEvent::NetworkSaveRequested => {
                 match self
                     .runtime
@@ -4237,9 +3911,6 @@ impl Drop for WorkerCounterGuard {
     }
 }
 
-/// 在尝试非阻塞获取跨进程锁的前提下执行同源 5 步快速完整性校验：
-/// - 拿锁成功时在持锁状态下执行失效清理，并返回 `(outcome, Some(lock))`；
-/// - 拿锁失败（另一实例正处于写入窗口）时仅执行只读校验，严禁删除任何磁盘文件。
 fn validate_staged_with_optional_lock(
     updates_dir: &Path,
     current_version: &str,
@@ -4265,18 +3936,11 @@ fn validate_staged_with_optional_lock(
     }
 }
 
-/// 读取当前 `updates/pending-update.json` 原始字节快照（不存在时返回 `None`），
-/// 供 `StagedMeta::write_from_handoff` 失败时原子回滚恢复旧保底交接文件。
 fn snapshot_pending_handoff_bytes(updates_dir: &Path) -> Option<Vec<u8>> {
     let path = PendingUpdateHandoff::file_path(updates_dir);
     std::fs::read(&path).ok()
 }
 
-/// 在 `StagedMeta::write_from_handoff` 失败后，清理本次失败的新版本暂存目录，
-/// 并原子还原旧 `pending-update.json`。
-///
-/// 返回 `true` 表示磁盘状态已与既有 `staged_ready` 保持一致（存在旧快照且还原成功）；
-/// 返回 `false` 表示不存在旧快照或还原失败（调用方应清空内存 `staged_ready` 避免假就绪态）。
 fn rollback_failed_meta_write(
     updates_dir: &Path,
     previous_pending_bytes: Option<&[u8]>,
@@ -4331,7 +3995,6 @@ fn run_download_worker(ctx: DownloadWorkerContext) {
     let mut attempt: usize = 0;
 
     loop {
-        // 每轮尝试前检查退避代数、工作代际、开关与通道是否已被外部动作失效。
         {
             let mut guard = ctx.shared.lock().unwrap_or_else(PoisonError::into_inner);
             let superseded = guard.active_download_gen != ctx.worker_gen;
@@ -4358,12 +4021,10 @@ fn run_download_worker(ctx: DownloadWorkerContext) {
             }
         }
 
-        // 1. 尝试获取 OS 级跨进程非阻塞独占文件锁（updates/.updater.lock）。
         let lock = match UpdaterProcessLock::try_acquire(&ctx.req.updates_dir) {
             Ok(lock) => lock,
             Err(lock_err) => {
                 if ctx.is_background && lock_err.is_locked_by_other_instance() {
-                    // 后台自动下载拿锁失败：静默跳过，不报错、不消耗退避次数。
                     let should_wake = {
                         let mut guard = ctx.shared.lock().unwrap_or_else(PoisonError::into_inner);
                         if guard.active_download_gen != ctx.worker_gen {
@@ -4405,7 +4066,6 @@ fn run_download_worker(ctx: DownloadWorkerContext) {
             }
         };
 
-        // 2. 构造制品拉取器。
         let fetcher = match ctx.backend.build_fetcher(&ctx.profile, &ctx.user_agent) {
             Ok(f) => f,
             Err(err) => {
@@ -4416,14 +4076,12 @@ fn run_download_worker(ctx: DownloadWorkerContext) {
             }
         };
 
-        // 3. 在上游覆写 pending-update.json 前备份旧字节快照，执行增量下载、校验与隔离暂存。
         let previous_pending_bytes = snapshot_pending_handoff_bytes(&ctx.req.updates_dir);
         match ctx
             .coordinator
             .stage_incremental_update(fetcher.as_ref(), &ctx.req, None)
         {
             Ok(report) => {
-                // 若下载期间用户已切换通道或已被新任务接管，放弃旧产物不覆写状态。
                 let still_active = {
                     let guard = ctx.shared.lock().unwrap_or_else(PoisonError::into_inner);
                     guard.updates.channel == ctx.expected_channel
@@ -4440,8 +4098,6 @@ fn run_download_worker(ctx: DownloadWorkerContext) {
                     return;
                 }
 
-                // 原子落盘 updates/staged-meta.json（含 channel + target_version + file_sizes）；
-                // 若落盘失败则原子回滚旧 pending-update.json 并清理本次失败暂存目录，维系影子保底磁盘一致性。
                 if let Err(meta_err) = ctx.backend.write_staged_meta(
                     &ctx.req.updates_dir,
                     &ctx.expected_channel,
@@ -4474,7 +4130,6 @@ fn run_download_worker(ctx: DownloadWorkerContext) {
 
                 let requires_elevation =
                     report.handoff.requires_elevation || ctx.capability.requires_elevation();
-                // 先原子升级 staged_ready 至新版本，再在持锁条件下清理旧版本 staging/* 与 downloads/*。
                 {
                     let mut guard = ctx.shared.lock().unwrap_or_else(PoisonError::into_inner);
                     guard.is_background_download = false;
@@ -4537,7 +4192,6 @@ fn run_download_worker(ctx: DownloadWorkerContext) {
                 let should_wake = {
                     let mut guard = ctx.shared.lock().unwrap_or_else(PoisonError::into_inner);
                     if guard.active_download_gen != ctx.worker_gen {
-                        // 已被新启动的下载/暂存任务接管：旧代际线程静默退出，绝不覆写新任务状态。
                         false
                     } else {
                         let restore_avail = std::mem::take(&mut guard.bg_cancel_restore_available);
@@ -4545,9 +4199,7 @@ fn run_download_worker(ctx: DownloadWorkerContext) {
                         guard.suppress_failure_alert = false;
                         guard.silent_failure_fallback_version = None;
                         if guard.updates.channel != ctx.expected_channel {
-                            // 通道已切换：保留由 update_preferences 设置的 Idle/ExternallyManaged 态。
                         } else if let Some(staged) = guard.staged_ready.clone() {
-                            // 影子保底不变量：取消追新 v1.2 时无损回退展示 ReadyToRestart(v1.1)。
                             guard.active_target_version = Some(staged.target_version.clone());
                             guard.updates.phase = UpdatePhaseState::ReadyToRestart {
                                 target_version: staged.target_version,
@@ -4567,7 +4219,6 @@ fn run_download_worker(ctx: DownloadWorkerContext) {
                 return;
             }
             Err(err) => {
-                // 退避等待期间释放进程锁，避免阻塞其他实例。
                 drop(lock);
                 let (can_resume, coord_retry_count, coord_mirror_name) =
                     extract_coordinator_failure_context(&ctx.coordinator);
@@ -4648,7 +4299,6 @@ fn handle_download_attempt_failure(
             .or_else(|| guard.active_target_version.clone());
         guard.retry_exhausted_version = target_ver.clone();
 
-        // 若存在影子保底 staged_ready(v1.1)，追新 v1.2 失败无损回退 ReadyToRestart(v1.1)。
         if let Some(staged) = guard.staged_ready.clone() {
             guard.suppress_failure_alert = false;
             guard.silent_failure_fallback_version = None;
@@ -4661,7 +4311,6 @@ fn handle_download_attempt_failure(
         }
         let mirror = coord_mirror_name.or_else(|| guard.active_mirror_name.clone());
         drop(guard);
-        // 无保底时进入静默失败：横幅 Hidden、侧栏徽标降级 AvailableDot，设置页保留脱敏诊断与手动重试。
         record_runtime_failure_with_context(
             &ctx.shared,
             err,
@@ -4731,9 +4380,6 @@ fn handle_check_failure(
     );
 }
 
-/// 按 `retry_delays` 执行后台自动检查的可中断有界退避等待。
-///
-/// 返回 `true` 表示退避到期且未被中断、应继续执行下一次重试；返回 `false` 表示不可重试、已耗尽或被主动中断。
 fn wait_for_auto_check_retry(
     shared: &Arc<Mutex<RuntimeSharedState>>,
     auto_check_retry_cvar: &Condvar,
@@ -4977,7 +4623,6 @@ fn apply_progress_snapshot(shared: &Arc<Mutex<RuntimeSharedState>>, snap: &Updat
         | UpdateProgressPhase::ReadyToRestart
         | UpdateProgressPhase::Failed
         | UpdateProgressPhase::Cancelled => {
-            // 终态由任务完成分支写入完整元数据（含 requires_elevation、delta 与诊断摘要）
             guard.active_source_count = None;
         }
     }
@@ -5022,7 +4667,6 @@ fn map_update_channel_to_release_channel(channel: &UpdateChannel) -> ReleaseChan
     }
 }
 
-/// 将分层连通性自检结果格式化为面向用户的分类摘要与可复制的技术诊断详情。
 #[must_use]
 pub fn format_connectivity_diagnostic(result: &ConnectivityCheckResult) -> ConnectivityDiagnostic {
     use std::fmt::Write as _;
@@ -5085,13 +4729,11 @@ pub fn format_connectivity_diagnostic(result: &ConnectivityCheckResult) -> Conne
     }
 }
 
-/// 将 [`UpdaterError`] 映射为面向用户的分类友好摘要（默认英文），避免将原始 Rust Debug 文本暴露至主提示正文。
 #[must_use]
 pub fn format_friendly_error_summary(err: &UpdaterError) -> String {
     format_friendly_error_summary_for_locale(err, unbound_settings::Locale::EnUs)
 }
 
-/// 将 [`UpdaterError`] 映射为指定语种（7 语种编译期词典）的分类友好摘要，底层原始错误应保存在诊断详情中供复制。
 #[must_use]
 pub fn format_friendly_error_summary_for_locale(
     err: &UpdaterError,
@@ -5423,7 +5065,6 @@ mod tests {
         assert_eq!(restored.mirror_rules[1].mode, MirrorRuleMode::HostReplace);
         assert_eq!(restored.mirror_rules[2].mode, MirrorRuleMode::PathTemplate);
 
-        // Switching mode in the UI view must persist directly without stale fallback heuristics.
         settings_view.mirror_rules[2].mode = MirrorRewriteMode::HostReplace;
         settings_view.mirror_rules[2].target = String::from("https://mirror.example.com");
         settings_view.mirror_rules[1].mode = MirrorRewriteMode::PathTemplate;
@@ -5474,17 +5115,14 @@ mod tests {
             SystemDateTimeFormat::from_locale(Locale::DeDe),
         );
 
-        // 纯 ISO 日期按生效日期格式输出。
         assert_eq!(
             format_updater_timestamp_with(&resolved, "2026-12-16"),
             "16.12.2026"
         );
-        // 无时区偏移壁钟时间按生效日期时间格式输出。
         assert_eq!(
             format_updater_timestamp_with(&resolved, "2026-12-16T14:30:05"),
             "16.12.2026 14:30"
         );
-        // 带 UTC 时区偏移的 RFC3339 换算至本地时区后格式化。
         let expected_utc = local_date_time_from_unix_secs(1_765_843_200)
             .map(|parts| {
                 resolved
@@ -5496,7 +5134,6 @@ mod tests {
             format_updater_timestamp_with(&resolved, "2025-12-16T00:00:00Z"),
             expected_utc
         );
-        // 非标准或空字符串安全回退原串，绝不 panic。
         assert_eq!(
             format_updater_timestamp_with(&resolved, "not-a-date"),
             "not-a-date"
@@ -5592,7 +5229,6 @@ mod tests {
         assert_eq!(runtime.active_mirror_name(), None);
         assert_eq!(runtime.active_source_count(), None);
 
-        // 并发下载阶段：透传防抖主导源与活跃源计数
         let multi = UpdateProgressSnapshot::new(
             1,
             UpdateProgressPhase::Downloading,
@@ -5610,7 +5246,6 @@ mod tests {
         );
         assert_eq!(runtime.active_source_count(), Some(3));
 
-        // 统计器激活状态下主导源切换为直连原站（None）时必须覆盖旧镜像名
         let direct = UpdateProgressSnapshot::new(
             1,
             UpdateProgressPhase::Downloading,
@@ -5625,7 +5260,6 @@ mod tests {
         assert_eq!(runtime.active_mirror_name(), None);
         assert_eq!(runtime.active_source_count(), Some(1));
 
-        // 进入校验阶段时清空活跃源计数
         let verifying = UpdateProgressSnapshot::new(
             1,
             UpdateProgressPhase::Verifying,
@@ -5661,7 +5295,6 @@ mod tests {
         let server_err = UpdaterError::http_status("bad gateway", 502);
         assert!(format_friendly_error_summary(&server_err).contains("HTTP 502"));
 
-        // 中文 locale 下输出中文错误摘要，不暴露原始英文调试文本
         assert!(
             format_friendly_error_summary_for_locale(&tls, unbound_settings::Locale::ZhCn)
                 .contains("TLS/证书校验失败") // lang-ok: localized zh error summary
@@ -5692,7 +5325,6 @@ mod tests {
                 .contains("Network connection failed")
         );
 
-        // record_runtime_failure_with_context 必须将原始 Debug 隔离在 diagnostic_detail
         let tmp = std::env::temp_dir().join(format!(
             "unbound-updater-error-layer-test-{}",
             std::process::id()
@@ -5797,7 +5429,6 @@ mod tests {
         std::fs::create_dir_all(&app_dir).expect("create app_dir");
         std::fs::create_dir_all(&updates_dir).expect("create updates_dir");
 
-        // 预先放入一个旧版遗留目录/文件，验证延迟构造期不会同步清理，后台水合后才执行。
         let legacy_file = updates_dir.join("legacy-artifact.tmp");
         std::fs::write(&legacy_file, b"legacy").expect("write legacy file");
 
@@ -5820,7 +5451,6 @@ mod tests {
         assert_eq!(runtime.banner_snapshot(), UpdateBannerSnapshot::Hidden);
 
         assert!(runtime.hydrate_in_background());
-        // 幂等性：重复调用不得拉起第二个后台水合线程。
         assert!(!runtime.hydrate_in_background());
         assert!(runtime.wait_for_idle(Duration::from_secs(5)));
         assert!(runtime.is_hydrated());

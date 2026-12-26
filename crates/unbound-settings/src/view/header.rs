@@ -1,5 +1,3 @@
-//! 设置视图内容区面板、[`ContentTransitionHostDesc`] 单一转场驱动、极简冻结标题头与滚动区首尾槽位。
-
 use unbound_abi::{Align, Dim, Edges, Justify, NodeFlags, RawNodeDesc};
 use unbound_app::i18n::Locale;
 use unbound_app::settings::{SettingsIconSlot, SettingsPage};
@@ -112,8 +110,6 @@ pub(super) fn render_content_pane(
 
     root.landmark_scope(ScopeId::from_raw(mix_key(root_key, 0xc017_f600)), |root| {
         root.container(mix_key(root_key, 0xc017_a000), pane_desc, |pane| {
-            // 极简冻结标题头：顶层模块页、二级子页（返回 + 面包屑）与全页搜索结果页共享同一冻结容器，
-            // 严格仅渲染单行大标题或面包屑，杜绝滚动区外横幅、副标题、操作槽与预览卡制造假底错觉。
             let mut header_wrap = RawNodeDesc::container()
                 .column()
                 .width(Dim::percent(100.0))
@@ -207,10 +203,6 @@ pub(super) fn render_content_pane(
                                             mix_key(root_key, 0xc017_c010),
                                             config.max_content_width,
                                             |page| {
-                                                // 滚动区首部依次承载（无内容时均零占位）：
-                                                // 1. 内置 SoftRestart 三态提交栏；
-                                                // 2. 宿主 SettingsExtensionSlot::PageTopBanner；
-                                                // 3. 模块描述文字 module_subtitle（空串或子页零占位）。
                                                 render_soft_restart_banner(
                                                     page,
                                                     root_key,
@@ -237,7 +229,6 @@ pub(super) fn render_content_pane(
                                                     });
                                                 }
 
-                                                // 优先允许宿主接管任意模块的子页面渲染；返回 `false` 时回退内置复合子页或默认渲染。
                                                 let mut subpage_handled = view_state
                                                     .current_subpage()
                                                     .is_some_and(|subpage_id| {
@@ -368,7 +359,6 @@ pub(super) fn render_content_pane(
                                                             );
                                                         }
 
-                                                        // 次级内置子模块按 Win11 渐进钻入规范收拢为标准钻入卡（`>`），点击进入 `builtin:<id>` 二级子页。
                                                         if builtins.len() >= 2 {
                                                             let drill_group_key =
                                                                 mix_key(root_key, 0xc017_d211);
@@ -542,7 +532,6 @@ pub(super) fn render_content_pane(
                                                     }
                                                 }
 
-                                                // 滚动区底部统一标准页尾动作区（覆盖内置、复合与自定义模块）。
                                                 render_page_footer_actions(
                                                     page, root_key, config, store, view_state,
                                                     registry, strings,
@@ -560,9 +549,6 @@ pub(super) fn render_content_pane(
     });
 }
 
-/// 将设置模块与面包屑子页栈映射为 `content_transition_host` 的确定性页面 ID：
-/// - 处于模块顶层（`subpage_stack` 为空）时直接复用 [`settings_module_page_id`]，保持侧栏导航序一致；
-/// - 处于任意子页时将模块 ID 与子页路径编码为高位标签 `0x4000_0000_0000_0000` 的确定性哈希，统一承载父子页托管转场。
 fn settings_route_page_id(module_id: &SettingsModuleId, subpage_stack: &[String]) -> u64 {
     let base = settings_module_page_id(module_id);
     if subpage_stack.is_empty() {
@@ -581,7 +567,6 @@ fn settings_route_page_id(module_id: &SettingsModuleId, subpage_stack: &[String]
     0x4000_0000_0000_0000 | (hash & 0x3FFF_FFFF_FFFF_FFFF)
 }
 
-/// 将设置模块标识映射为确定性内容切换页面 ID（内置模块 `1..=15`，自定义模块高位 FNV-1a 哈希）。
 fn settings_module_page_id(module_id: &SettingsModuleId) -> u64 {
     match module_id {
         SettingsModuleId::Builtin(builtin) => u64::from(builtin_module_index(*builtin)) + 1,
@@ -596,9 +581,6 @@ fn settings_module_page_id(module_id: &SettingsModuleId) -> u64 {
     }
 }
 
-/// 渲染全页搜索结果列表视图（`SettingsSearchResultMode::DropdownAndFullPage`），
-/// 显式声明 ADR-0062 `ScrollPersistence::Ephemeral`（按查询词隔离节点 ID），顶部共享极简冻结大标题，
-/// 滚动区首部依次承载 `SoftRestart` 横幅、`PageTopBanner` 插槽与搜索命中摘要。
 #[expect(clippy::too_many_arguments)]
 fn render_full_page_search_results(
     trans: &mut ViewBuilder<'_>,
@@ -786,7 +768,6 @@ pub(super) fn builtin_module_display_title(
     }
 }
 
-/// 根据搜索命中项的承载表面生成对应导航事件。
 pub(super) fn search_hit_event(hit: &SettingsSearchHit) -> SettingsEvent {
     match &hit.surface {
         SettingSurface::ExternalPopup { surface_id, .. } => {
@@ -832,9 +813,6 @@ fn single_module_has_modified_settings(
     })
 }
 
-/// 判断当前激活模块下是否存在偏离默认值的设置项（用于本页重置按钮启用态判定）。
-///
-/// 对复合模块（[`SettingsModuleKind::Composite`]）同步展开检查其所有内置子模块域。
 pub(super) fn module_has_modified_settings(
     store: &SettingsStore,
     module_id: &SettingsModuleId,
@@ -853,8 +831,6 @@ pub(super) fn module_has_modified_settings(
     false
 }
 
-/// 渲染极简冻结标题头：顶层模块页仅渲染单行大标题，二级子页仅渲染「返回按钮 + 面包屑大标题」，
-/// 全页搜索结果页仅渲染单行搜索结果大标题；严禁包含描述文字、右侧操作槽、横幅或预览卡。
 #[expect(clippy::too_many_arguments)]
 fn render_minimal_sticky_header(
     col: &mut ViewBuilder<'_>,
@@ -971,7 +947,6 @@ fn render_minimal_sticky_header(
     });
 }
 
-/// 渲染滚动区底部的统一标准页尾动作区（默认仅呈现脏态徽章与本页重置按钮，随正文自然滚动）。
 fn render_page_footer_actions(
     page: &mut SettingsPage<'_, '_>,
     root_key: u64,
@@ -1084,16 +1059,6 @@ fn render_page_footer_actions(
     });
 }
 
-/// 渲染框架级可复用「配置导入、导出与全局重置」标准卡片组（供宿主按需挂载至存储或运维类模块）。
-///
-/// 卡片内操作按钮分配独立于页尾动作区的专属动作键（即使同一模块同时启用
-/// [`SettingsPageFooterActionsConfig::all`] 也不会发生节点键冲突），自动绑定并解码为
-/// [`SettingsEvent::ImportSettingsRequested`]、[`SettingsEvent::ExportSettingsRequested`] 与
-/// [`SettingsEvent::ResetAllRequested`]（全局重置继续走标准化二次确认弹窗）。
-///
-/// 当宿主未接入 [`crate::reset::ResetBridge`] 时，保持既有 `store.modified_keys().is_empty()` 禁用语义；
-/// 若需在配置全部为默认值但存在可清理目标时仍允许触发，请使用
-/// [`render_settings_backup_and_reset_section_with_targets`]。
 pub fn render_settings_backup_and_reset_section(
     page: &mut SettingsPage<'_, '_>,
     key: u64,
@@ -1103,8 +1068,6 @@ pub fn render_settings_backup_and_reset_section(
     render_settings_backup_and_reset_section_with_targets(page, key, store, strings, false);
 }
 
-/// 同 [`render_settings_backup_and_reset_section`]，但在 `has_cleanable_targets` 为 `true` 时
-/// 解除对 `store.modified_keys().is_empty()` 的禁用。
 pub fn render_settings_backup_and_reset_section_with_targets(
     page: &mut SettingsPage<'_, '_>,
     key: u64,
@@ -1182,13 +1145,6 @@ pub fn render_settings_backup_and_reset_section_with_targets(
     });
 }
 
-/// 独立渲染设置搜索框及其锚定联想下拉浮层（复用 [`SETTINGS_SEARCH_INPUT_KEY`] 与
-/// [`SETTINGS_SEARCH_DROPDOWN_KEY`]，供宿主在融合标题栏等外部槽位中直接挂载）。
-///
-/// 当 `max_width` 或 `input_height` 为 `None` 时保留默认自适应宽度与标准输入框高度；
-/// 传入紧凑高度（如 `Some(28.0)`）可适配融合标题栏内联槽位。
-/// 联想下拉面板经 `OverlaySurface::popover` 输出至独立浮层通道，不会被带
-/// `NodeFlags::CLIP` 的父容器裁剪。
 #[expect(clippy::too_many_arguments)]
 pub fn render_settings_search_bar(
     parent: &mut ViewBuilder<'_>,
@@ -1401,9 +1357,6 @@ pub(super) fn render_settings_search_bar_with_strings(
     });
 }
 
-/// 计算搜索联想浮层首帧回退锚点：
-/// - 宽屏且启用内置侧栏时锚定至左侧边栏标题下方（`x = viewport.x + SETTINGS_SIDEBAR_PADDING_X`）；
-/// - 窄屏抽屉态或无侧栏时回退左对齐至内容区左缘，消除首帧浮层跨区瞬移闪烁。
 fn compute_search_anchor_fallback(
     viewport_rect: Rect,
     show_sidebar: bool,
@@ -1420,7 +1373,6 @@ fn compute_search_anchor_fallback(
             Some(max_w) => net_w.min(max_w.max(120.0)),
             None => net_w,
         };
-        // 侧栏顶部内边距 16px + TITLE_LARGE 标题行约 36px + 头部间距 10px = 62px。
         return Rect::new(
             viewport_rect.origin.x + pad_x,
             viewport_rect.origin.y + 62.0,
@@ -1440,7 +1392,6 @@ fn compute_search_anchor_fallback(
     Rect::new(x, viewport_rect.origin.y + 24.0, w, h)
 }
 
-/// 判断搜索联想下拉浮层是否应显示（`DropdownAndFullPage` 全页搜索激活时互斥隐藏下拉，G1 BG-12）。
 const fn should_show_search_dropdown(
     dropdown_open: bool,
     has_query: bool,
@@ -1464,7 +1415,6 @@ mod t04_header_tests {
     #[test]
     fn search_anchor_fallback_left_aligns_wide_and_narrow() {
         let wide = Rect::new(0.0, 0.0, 1280.0, 800.0);
-        // 宽屏侧栏态：锚定至左侧边栏标题行下方，左缘齐平 12px，宽度占满侧栏净宽 (260 - 24 = 236)。
         let anchor_sidebar = compute_search_anchor_fallback(wide, true, 260.0, None, None);
         assert_eq!(
             anchor_sidebar.origin.x,
@@ -1473,7 +1423,6 @@ mod t04_header_tests {
         assert_eq!(anchor_sidebar.width(), 236.0);
         assert!(anchor_sidebar.origin.y > 24.0);
 
-        // 宽屏无侧栏态：回退至内容区左缘。
         let anchor_no_sidebar =
             compute_search_anchor_fallback(wide, false, 260.0, Some(480.0), None);
         assert_eq!(
@@ -1482,7 +1431,6 @@ mod t04_header_tests {
         );
         assert_eq!(anchor_no_sidebar.width(), 480.0);
 
-        // 窄屏抽屉态：回退至内容区左缘（窄屏内边距）。
         let narrow = Rect::new(0.0, 0.0, 400.0, 720.0);
         let anchor_narrow = compute_search_anchor_fallback(narrow, true, 240.0, Some(480.0), None);
         assert_eq!(

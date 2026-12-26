@@ -1,14 +1,3 @@
-//! 应用内后景两 Pass 精确预乘合成（`backdrop_erase` + `backdrop_composite`）L3 离屏渲染回归测试。
-//!
-//! 在 Mesa Lavapipe 或本机 Vulkan 1.3 设备上验证：
-//! 1. `clear_alpha = 0.0` 透明底 + 稀疏锐利高对比前景 + 应用内亚克力浮层：
-//!    - 圆角内部零未模糊 `SHARP_DST` 透射；
-//!    - 保留半透明有效 Alpha 供 DWM 云母透出；
-//!    - 圆角边界具备平滑单调几何抗锯齿（AA），且圆角外部完全不受影响。
-//! 2. 不透明实底 + 亚克力浮层：棋盘格被充分平滑且圆角内部 Alpha 保持 `255`。
-//! 3. 纯模糊回退分支（`tint/luminosity/noise/saturation` 全零）：在透明底下按 `texel * cov`
-//!    正确预乘合成，无未模糊锐利边缘残留。
-
 use unbound_gpu::data::{
     BlendMode, CLIP_NONE, GpuPrimitiveInstance, GpuTransform, PassLayer, PrimFlags, PrimType,
     SubElement,
@@ -63,7 +52,6 @@ fn build_scene<'a>(
     }
 }
 
-/// 读取 `B8G8R8A8_SRGB` 缓冲中 `(x, y)` 像素，返回 `(r, g, b, a)`。
 fn pixel_rgba(pixels: &[u8], width: u32, x: u32, y: u32) -> (u8, u8, u8, u8) {
     let idx = ((y * width + x) * 4) as usize;
     (
@@ -95,10 +83,6 @@ fn region_luma_stddev(pixels: &[u8], width: u32, rect: (u32, u32, u32, u32)) -> 
     (sum_sq / count - mean * mean).max(0.0).sqrt() as f32
 }
 
-/// 验证透明底（`clear_alpha = 0`）+ 稀疏锐利高对比笔画 + 亚克力浮层：
-/// 1. 浮层圆角内部无未模糊 `SHARP_DST` 锐利笔画透射；
-/// 2. 浮层仍输出半透明预乘 Alpha（保留 DWM 云母通透感）；
-/// 3. 圆角边界存在平滑单调几何 AA，且圆角外像素保持完全透明。
 #[test]
 fn transparent_clear_alpha_zero_acrylic_erases_sharp_underlying_strokes_and_preserves_corner_aa() {
     let _guard = gpu_test_guard();
@@ -114,18 +98,15 @@ fn transparent_clear_alpha_zero_acrylic_erases_sharp_underlying_strokes_and_pres
     theme[5] = Color::from_srgb8(255, 255, 255, 255).to_rgba16f();
     renderer.write_theme(&theme).expect("write theme");
 
-    // 稀疏 4px 锐利白色竖条（模拟透明底卡片上清晰的文字笔画，位于浮层正下方）。
     let prims = [make_rect(78.0, 16.0, 4.0, 128.0, 5, 10)];
     let transforms = [GpuTransform::IDENTITY];
 
-    // 先验证无浮层时，竖条处为纯白不透明、邻近处为全透明。
     let base_scene = build_scene(width, height, &prims, &transforms, &[], 1);
     renderer.render(&base_scene).expect("baseline render");
     let baseline = renderer.read_pixels().expect("baseline readback");
     assert_eq!(pixel_rgba(&baseline, width, 79, 80), (255, 255, 255, 255));
     assert_eq!(pixel_rgba(&baseline, width, 86, 80), (0, 0, 0, 0));
 
-    // 叠加圆角应用内亚克力浮层（关闭噪点以便精确观测平滑度与 AA）。
     let backdrops = [BackdropRequest {
         rect: [24.0, 24.0, 112.0, 112.0],
         radius: 24.0,
@@ -143,8 +124,6 @@ fn transparent_clear_alpha_zero_acrylic_erases_sharp_underlying_strokes_and_pres
     renderer.render(&overlay_scene).expect("overlay render");
     let pixels = renderer.read_pixels().expect("overlay readback");
 
-    // 1. 断言零锐利底像素透射：竖条中心 (79, 80) 与 7px 旁 (86, 80) 亮度/通道差极小，
-    //    若存在旧单 Pass `(1 - eff_a) * SHARP_DST` 透射，两者红通道差将超过 70。
     let on_stroke = pixel_rgba(&pixels, width, 79, 80);
     let near_stroke = pixel_rgba(&pixels, width, 86, 80);
     let r_jump = on_stroke.0.abs_diff(near_stroke.0);
@@ -155,14 +134,12 @@ fn transparent_clear_alpha_zero_acrylic_erases_sharp_underlying_strokes_and_pres
         "sharp underlying stroke leaked through acrylic overlay: on_stroke={on_stroke:?}, near_stroke={near_stroke:?}"
     );
 
-    // 2. 断言保留半透明有效 Alpha（未退化为强制不透明 255，也未清零）。
     let far_interior = pixel_rgba(&pixels, width, 48, 80);
     assert!(
         far_interior.3 >= 100 && far_interior.3 <= 225,
         "expected translucent premultiplied alpha over transparent clear_alpha=0, got {far_interior:?}"
     );
 
-    // 3. 断言圆角外部不受影响，且圆角对角线边缘具备平滑几何 AA（非硬切）。
     let outside_corner = pixel_rgba(&pixels, width, 26, 26);
     assert_eq!(
         outside_corner,
@@ -170,8 +147,6 @@ fn transparent_clear_alpha_zero_acrylic_erases_sharp_underlying_strokes_and_pres
         "pixel outside rounded corner must remain transparent"
     );
 
-    // 左上角圆心位于 (44, 44)，半径 20；沿水平扫描线 y = 27（|dsd/dx| < 1）从圆角外向内扫描，
-    // 应单调非递减并包含中间覆盖率的平滑几何 AA 像素。
     let mut prev_alpha = 0u8;
     let mut intermediate_aa_count = 0usize;
     for x in 24..=44u32 {
@@ -199,8 +174,6 @@ fn transparent_clear_alpha_zero_acrylic_erases_sharp_underlying_strokes_and_pres
     renderer.destroy();
 }
 
-/// 验证不透明实底（`clear_alpha = 1`）+ 亚克力浮层：
-/// 底层棋盘格被显著平滑，圆角内部 Alpha 严格保持 255，圆角外部棋盘格保持锐利。
 #[test]
 fn opaque_background_acrylic_preserves_full_alpha_and_blurs_checkerboard() {
     let _guard = gpu_test_guard();
@@ -264,7 +237,6 @@ fn opaque_background_acrylic_preserves_full_alpha_and_blurs_checkerboard() {
         "acrylic backdrop must smooth underlying checkerboard: before={before}, after={after}"
     );
 
-    // 实底上 `bg_cov == 1.0`，圆角内部每像素 Alpha 必须精确保持 255。
     for y in 48..208 {
         for x in 48..208 {
             let p = pixel_rgba(&pixels, width, x, y);
@@ -275,15 +247,12 @@ fn opaque_background_acrylic_preserves_full_alpha_and_blurs_checkerboard() {
         }
     }
 
-    // 浮层外左上角棋盘格（(4, 4) 白块、(12, 4) 黑块）必须保持原样。
     assert_eq!(pixel_rgba(&pixels, width, 4, 4), (255, 255, 255, 255));
     assert_eq!(pixel_rgba(&pixels, width, 12, 4), (0, 0, 0, 255));
 
     renderer.destroy();
 }
 
-/// 验证纯模糊回退分支（`tint/luminosity/noise/saturation` 全零）在透明底下按 `texel * cov`
-/// 正确替换圆角内锐利内容，无未模糊边缘残留。
 #[test]
 fn pure_blur_fallback_premultiplied_output_eliminates_sharp_dst_on_transparent_bg() {
     let _guard = gpu_test_guard();
@@ -299,7 +268,6 @@ fn pure_blur_fallback_premultiplied_output_eliminates_sharp_dst_on_transparent_b
     theme[5] = Color::from_srgb8(255, 255, 255, 255).to_rgba16f();
     renderer.write_theme(&theme).expect("write theme");
 
-    // 透明底上的 4px 锐利白色竖条。
     let prims = [make_rect(62.0, 16.0, 4.0, 96.0, 5, 10)];
     let transforms = [GpuTransform::IDENTITY];
 
@@ -320,8 +288,6 @@ fn pure_blur_fallback_premultiplied_output_eliminates_sharp_dst_on_transparent_b
     renderer.render(&scene).expect("pure blur render");
     let pixels = renderer.read_pixels().expect("pure blur readback");
 
-    // 模糊后竖条中心 (64, 64) 应当明显被扩散稀释（不再是接近 255 的锐利白条），
-    // 且与 6px 外 (70, 64) 之间平滑过渡。
     let center = pixel_rgba(&pixels, width, 64, 64);
     let adjacent = pixel_rgba(&pixels, width, 70, 64);
     assert!(
@@ -336,10 +302,6 @@ fn pure_blur_fallback_premultiplied_output_eliminates_sharp_dst_on_transparent_b
     renderer.destroy();
 }
 
-/// 验证 `fade_opacity` 在应用内亚克力与纯模糊回退分支中均严格调制两 Pass 预乘合成：
-/// 1. `fade_opacity = 0.0` 完全不改写底层像素（与无浮层基线逐像素一致）；
-/// 2. `fade_opacity = 0.5` 在实底上保持 `alpha == 255` 且平滑过渡，在透明底上按比例衰减预乘 Alpha；
-/// 3. `fade_opacity = 1.0` 恢复全强度亚克力效果。
 #[test]
 fn fade_opacity_modulates_acrylic_and_pure_blur_smoothly() {
     let _guard = gpu_test_guard();
@@ -355,7 +317,6 @@ fn fade_opacity_modulates_acrylic_and_pure_blur_smoothly() {
     theme[6] = Color::from_srgb8(0, 0, 0, 255).to_rgba16f();
     renderer.write_theme(&theme).expect("write theme");
 
-    // 1. 透明底（clear_alpha = 0.0）下验证 fade_opacity = 0.0 / 0.5 / 1.0 的预乘 Alpha 比例关系。
     renderer.set_clear_alpha(0.0);
     let bar = [make_rect(78.0, 16.0, 4.0, 128.0, 5, 10)];
     let transforms = [GpuTransform::IDENTITY];
@@ -415,7 +376,6 @@ fn fade_opacity_modulates_acrylic_and_pure_blur_smoothly() {
         p_half.3
     );
 
-    // 2. 纯模糊回退分支：fade_opacity = 0.0 不改写底图，fade_opacity = 0.5 介于锐利底图与全模糊之间。
     let pure_zero = [BackdropRequest {
         rect: [24.0, 24.0, 112.0, 112.0],
         radius: 16.0,
@@ -445,8 +405,6 @@ fn fade_opacity_modulates_acrylic_and_pure_blur_smoothly() {
         "pure blur fallback with fade_opacity=0.0 must preserve baseline pixels"
     );
 
-    // 3. 实底（clear_alpha = 1.0）下 fade_opacity = 0.5 必须严格维持圆角内 Alpha == 255，
-    //    且平滑度介于锐利棋盘格与全强度亚克力之间。
     renderer.set_clear_alpha(1.0);
     let mut checker = Vec::new();
     for y in 0..20 {

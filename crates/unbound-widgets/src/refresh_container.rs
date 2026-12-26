@@ -1,7 +1,3 @@
-//! RefreshContainer：下拉刷新容器。
-//!
-//! 顶部指示器始终存在：下拉进度控制其直径与填充，刷新中则取强调色。
-//! 图元数量固定为「内容外框、指示器轨道、指示器填充、内容分隔线、焦点环」五项。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,30 +10,20 @@ use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 指示器最大直径。
 pub const REFRESH_INDICATOR_SIZE: f32 = 24.0;
-/// 内容圆角。
 pub const REFRESH_RADIUS: f32 = 8.0;
 
-/// 下拉刷新容器描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct RefreshContainerDesc {
-    /// 控件矩形。
     pub rect: Rect,
-    /// 下拉进度 `0.0..=1.0`。
     pub pull: f32,
-    /// 是否正在刷新。
     pub refreshing: bool,
-    /// 圆角半径。
     pub radius: f32,
-    /// 禁用交互。
     pub disabled: bool,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl RefreshContainerDesc {
-    /// 创建未下拉的刷新容器。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -50,28 +36,24 @@ impl RefreshContainerDesc {
         }
     }
 
-    /// 设置下拉进度，自动夹紧到 `0.0..=1.0`。
     #[must_use]
     pub fn pull(mut self, pull: f32) -> Self {
         self.pull = pull.clamp(0.0, 1.0);
         self
     }
 
-    /// 设置刷新中状态。
     #[must_use]
     pub fn refreshing(mut self, refreshing: bool) -> Self {
         self.refreshing = refreshing;
         self
     }
 
-    /// 设置为禁用状态。
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 指示器直径：随下拉进度放大，刷新中固定为最大直径。
     #[must_use]
     pub fn indicator_size(&self) -> f32 {
         if self.refreshing {
@@ -81,7 +63,6 @@ impl RefreshContainerDesc {
         }
     }
 
-    /// 指示器矩形，水平居中于容器顶部。
     #[must_use]
     pub fn indicator_rect(&self) -> Rect {
         let size = self.indicator_size();
@@ -93,7 +74,6 @@ impl RefreshContainerDesc {
         )
     }
 
-    /// 内容区矩形。
     #[must_use]
     pub fn content_rect(&self) -> Rect {
         Rect::new(
@@ -105,7 +85,6 @@ impl RefreshContainerDesc {
     }
 }
 
-/// 输出下拉刷新容器的图元、命中区域与语义节点。
 #[must_use]
 pub fn emit_refresh_container(
     node: u64,

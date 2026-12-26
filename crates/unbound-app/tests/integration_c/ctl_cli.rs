@@ -1,5 +1,3 @@
-//! L2 `<app> ctl` 控制端 CLI 参数解析、6 组子命令、截图落盘与 stdio MCP 桥接测试。
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -92,10 +90,8 @@ fn ctl_cli_executes_all_subcommands_against_headless_host() {
             }
             other => Err(format!("unknown extension `{other}`")),
         });
-        let shot: ScreenshotCallback<CtlDemoApp> = Box::new(|_rt| {
-            // 2x2 纯色 RGBA8 像素用于验证 PNG 编码与落盘闭环
-            Ok((2, 2, vec![255u8; 2 * 2 * 4]))
-        });
+        let shot: ScreenshotCallback<CtlDemoApp> =
+            Box::new(|_rt| Ok((2, 2, vec![255u8; 2 * 2 * 4])));
         run_headless_control_host(
             CtlDemoApp,
             cfg,
@@ -195,7 +191,6 @@ fn ctl_cli_executes_enhanced_gesture_dnd_clock_and_drag_status_with_dump_dir() {
         run_ctl_args(&args, Some("ctl-cli-enhanced"))
     };
 
-    // 1. 分阶段手势 + --dump-dir 编号落盘
     run(&[
         "gesture",
         "begin",
@@ -240,7 +235,6 @@ fn ctl_cli_executes_enhanced_gesture_dnd_clock_and_drag_status_with_dump_dir() {
     ])
     .expect("gesture move outside-window");
 
-    // 原始坐标缺少 --allow-raw-coords 必须被拒绝
     assert!(
         run(&[
             "gesture",
@@ -269,11 +263,9 @@ fn ctl_cli_executes_enhanced_gesture_dnd_clock_and_drag_status_with_dump_dir() {
     .expect("gesture move raw-window with flag");
     run(&["gesture", "commit", "--dump-dir", &dump_str]).expect("gesture commit");
 
-    // 验证 cancel
     run(&["gesture", "begin", "--node", "9101"]).expect("gesture begin for cancel");
     run(&["gesture", "cancel"]).expect("gesture cancel");
 
-    // 验证 --dump-dir 落盘了编号 JSON 与 PNG 截图
     assert!(dump_dir.join("step-001-begin.json").exists());
     assert!(dump_dir.join("step-001-begin.png").exists());
     assert!(dump_dir.join("step-002-move.json").exists());
@@ -282,7 +274,6 @@ fn ctl_cli_executes_enhanced_gesture_dnd_clock_and_drag_status_with_dump_dir() {
     let png_bytes = std::fs::read(dump_dir.join("step-001-begin.png")).expect("read step png");
     assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
 
-    // 2. 虚拟平台拖拽注入与全部 5 类系统中断
     run(&[
         "dnd",
         "inject-enter",
@@ -329,7 +320,6 @@ fn ctl_cli_executes_enhanced_gesture_dnd_clock_and_drag_status_with_dump_dir() {
     run(&["dnd", "interrupt", "--right-click"]).expect("dnd interrupt right-click");
     run(&["dnd", "interrupt", "--lock"]).expect("dnd interrupt lock");
 
-    // 3. 虚拟时钟推进与只读拖拽状态
     run(&["--json", "clock", "advance", "--ms", "250"]).expect("clock advance");
     run(&["drag", "status"]).expect("drag status");
 

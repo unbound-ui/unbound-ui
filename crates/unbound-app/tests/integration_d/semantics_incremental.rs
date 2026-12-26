@@ -1,5 +1,3 @@
-//! 多帧增量 `Semantics` 与 AccessKit 更新无头集成测试。
-
 use accesskit::NodeId as AkNodeId;
 use unbound_abi::{Align, Dim, Edges, RawNodeDesc};
 use unbound_app::{
@@ -81,7 +79,6 @@ fn steady_repaint_frame_emits_no_redundant_accesskit_update() {
     assert!(rt.semantics().is_initialized());
     assert_eq!(rt.semantics().updates(), 1);
 
-    // 稳态重绘帧不应产生冗余 AccessKit 更新。
     rt.invalidate_paint();
     let _ = rt.frame(0.016);
     assert!(
@@ -90,7 +87,6 @@ fn steady_repaint_frame_emits_no_redundant_accesskit_update() {
     );
     assert_eq!(rt.semantics().updates(), 1);
 
-    // 即使触发完整重建但界面语义完全一致，仍应零冗余下发。
     rt.invalidate();
     let _ = rt.frame(0.016);
     assert!(
@@ -110,7 +106,6 @@ fn single_button_label_change_emits_o1_incremental_update() {
         .expect("first frame must emit initial AccessKit snapshot");
     assert!(initial.tree.is_some());
 
-    // 仅改变主按钮标签，次按钮位置与内容均不变：应仅增量下发 1 个脏节点。
     rt.state_mut().primary_label = "Bravo";
     rt.invalidate_paint();
     let _ = rt.frame(0.016);
@@ -123,7 +118,6 @@ fn single_button_label_change_emits_o1_incremental_update() {
     assert_eq!(delta.nodes[0].0, AkNodeId(BTN_PRIMARY_KEY));
     assert_eq!(delta.nodes[0].1.label(), Some("Bravo"));
 
-    // 后续稳态帧应再次静默。
     rt.invalidate_paint();
     let _ = rt.frame(0.016);
     assert!(rt.take_accessibility_update().is_none());
@@ -138,7 +132,6 @@ fn vanished_widget_is_swept_and_emits_removal_update() {
         .expect("first frame must emit initial AccessKit snapshot");
     assert!(rt.semantics().get(BTN_SECONDARY_KEY).is_some());
 
-    // 卸载次按钮：end_frame 应清扫该节点并通过父节点下发结构增量更新。
     rt.state_mut().show_secondary = false;
     rt.invalidate();
     let _ = rt.frame(0.016);
@@ -166,7 +159,6 @@ fn vanished_widget_is_swept_and_emits_removal_update() {
         "surviving widget must remain attached to root children"
     );
 
-    // 移除后的下一稳态帧应再次静默。
     rt.invalidate_paint();
     let _ = rt.frame(0.016);
     assert!(rt.take_accessibility_update().is_none());

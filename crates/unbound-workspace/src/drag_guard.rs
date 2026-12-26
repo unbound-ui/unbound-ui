@@ -1,18 +1,3 @@
-//! 框架级多层防误触拖拽守卫状态机与强类型落盘门禁（ADR-0140）。
-//!
-//! 本模块纯逻辑、零平台、零渲染、零磁盘 I/O，严禁读取系统实时墙钟或任何测试期门控绕过，
-//! 全程由显式单调时间戳 `now_ms: u64` 确定性驱动。
-//!
-//! 四层正交防误触架构：
-//! 1. **起拖消歧层（Source Gate）**：高风险载荷默认 `8.0dp`（重排 `6.0dp`），保留 `280ms` 双击防抖护栏并在位移 `>= 18.0dp` 时提前解锁，越阈值即刻跟手预览；
-//! 2. **意图武装层（Intent Arming Guard）**：越阈值后进入 `Arming` 态，须同时满足拖拽持续时长 `>= 280ms` 且有效离原点位移 `>= 16.0dp` 才晋升 `Armed`，未武装松手裁决 `AccidentalQuickRelease`；
-//! 3. **目标切换防抖与分级停留层（Target Dwell + Risk-Tiered Hold）**：切换稳定 [`DropTargetId`] 重置驻留计时，按 [`DropSafetyClass`] 分级执行停留门控（含 `3500ms` 连拖记忆窗口，且 `Copy` 语义自动将 `Mutating` 降档为 `Reversible`）；
-//! 4. **原点取消与自落拦截层（Origin Cancel Zone & Self-Drop Guard）**：落回原点 `<= 14.0dp` 裁决 `ReturnedToOrigin`，落点与源条目或源容器同源裁决 `SelfDrop`。
-//!
-//! 类型安全门禁：
-//! - [`DropCommitGrant`] 采用私有字段构造，**唯一签发入口**为 [`DragGuardSession::evaluate_release`]，
-//!   下游应用与内置控件的最终落盘执行函数消费该凭证即可在编译期杜绝绕过守卫的旁路提交。
-
 use serde::{Deserialize, Serialize};
 
 use crate::drag::{
@@ -20,202 +5,120 @@ use crate::drag::{
     DragSessionArbitrator, DropEffect, DropResponse, DropSafetyClass, resolve_effective_safety,
 };
 
-// ============================================================================
-// 默认参数与安全下限常量（ADR-0140）
-// ============================================================================
-
-/// `DataPayload` / `InteractiveMenu` 默认起拖位移阈值（dp）。
 pub const DEFAULT_GUARD_DRAG_START_DP: f64 = 8.0;
 
-/// `LayoutReorder` 默认起拖位移阈值（dp）。
 pub const DEFAULT_GUARD_REORDER_DRAG_START_DP: f64 = 6.0;
 
-/// 双击防抖窗口内大位移提前解锁起拖阈值（dp）。
 pub const DEFAULT_GUARD_DOUBLE_CLICK_EARLY_UNLOCK_DP: f64 = 18.0;
 
-/// `DataPayload` 意图武装最小拖拽持续时长（ms）。
 pub const DEFAULT_GUARD_INTENT_MS: u64 = 280;
 
-/// `LayoutReorder` 意图武装最小拖拽持续时长（ms）。
 pub const DEFAULT_GUARD_REORDER_INTENT_MS: u64 = 120;
 
-/// `DataPayload` 意图武装最小有效离原点位移（dp）。
 pub const DEFAULT_GUARD_INTENT_DISTANCE_DP: f64 = 16.0;
 
-/// 原点取消区半径（dp，含边界 `<= 14.0dp`）。
 pub const DEFAULT_GUARD_ORIGIN_CANCEL_RADIUS_DP: f64 = 14.0;
 
-/// `Destructive` 高危落点首次停留确认时长（ms）。
 pub const DEFAULT_GUARD_DESTRUCTIVE_HOLD_MS: u64 = 500;
 
-/// `Destructive` 高危落点连拖窗口内停留确认时长（ms）。
 pub const DEFAULT_GUARD_DESTRUCTIVE_CHAIN_HOLD_MS: u64 = 200;
 
-/// `Mutating` 变更落点首次停留确认时长（ms）。
 pub const DEFAULT_GUARD_MUTATING_DWELL_MS: u64 = 220;
 
-/// `Mutating` 变更落点连拖窗口内停留确认时长（ms）。
 pub const DEFAULT_GUARD_MUTATING_CHAIN_DWELL_MS: u64 = 140;
 
-/// `Reversible` 可逆落点首次停留确认时长（ms）。
 pub const DEFAULT_GUARD_REVERSIBLE_DWELL_MS: u64 = 60;
 
-/// `Reversible` 可逆落点连拖窗口内停留确认时长（ms）。
 pub const DEFAULT_GUARD_REVERSIBLE_CHAIN_DWELL_MS: u64 = 40;
 
-/// `ExternalInbound` 外部拖入针对 `Mutating` 目标的切换防抖时长（ms）。
 pub const DEFAULT_GUARD_EXTERNAL_MUTATING_DWELL_MS: u64 = 80;
 
-/// `ExternalInbound` 外部拖入针对 `Reversible` 或连拖 `Mutating` 目标的切换防抖时长（ms）。
 pub const DEFAULT_GUARD_EXTERNAL_REVERSIBLE_DWELL_MS: u64 = 40;
 
-/// 快速连拖记忆窗口默认时长（ms）。
 pub const DEFAULT_GUARD_CHAIN_WINDOW_MS: u64 = DEFAULT_HOLD_GATE_CHAIN_WINDOW_MS;
 
-/// 安全下限：起拖位移阈值（dp）。
 pub const MIN_GUARD_DRAG_START_DP: f64 = 5.0;
 
-/// 安全下限：意图武装最小时长（ms）。
 pub const MIN_GUARD_INTENT_MS: u64 = 120;
 
-/// 安全下限：意图武装最小有效位移（dp）。
 pub const MIN_GUARD_INTENT_DISTANCE_DP: f64 = 10.0;
 
-/// 安全下限：常规目标切换停留防抖时长（ms）。
 pub const MIN_GUARD_TARGET_DWELL_MS: u64 = 40;
 
-/// 安全下限：`Destructive` 高危落点首次停留时长（ms）。
 pub const MIN_GUARD_DESTRUCTIVE_HOLD_MS: u64 = 250;
 
-/// 安全下限：`Destructive` 高危落点连拖停留时长（ms）。
 pub const MIN_GUARD_DESTRUCTIVE_CHAIN_HOLD_MS: u64 = 100;
 
-/// 安全下限：原点取消半径（dp）。
 pub const MIN_GUARD_ORIGIN_CANCEL_RADIUS_DP: f64 = 8.0;
 
-/// 安全下限：双击期提前解锁位移（dp）。
 pub const MIN_GUARD_DOUBLE_CLICK_EARLY_UNLOCK_DP: f64 = 12.0;
 
-// ============================================================================
-// 基础标识、档位与视觉态类型
-// ============================================================================
-
-/// 投放目标的稳定唯一标识（用于目标切换防抖计时重置与自落拦截）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DropTargetId(pub u64);
 
 impl DropTargetId {
-    /// 构造稳定投放目标标识。
     #[must_use]
     pub const fn new(raw: u64) -> Self {
         Self(raw)
     }
 
-    /// 返回底层数值标识。
     #[must_use]
     pub const fn raw(self) -> u64 {
         self.0
     }
 }
 
-/// 六档正交拖拽防误触策略档案。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum DragGuardProfile {
-    /// 直接操纵控件（`Slider`、`SplitPane`、`ScrollBar`、`ColumnHeaderBar`、`Marquee`、画布平移缩放、文本框选）：
-    /// 0ms 豁免延迟，仅接入 [`DragSessionArbitrator`] 互斥防串台。
     DirectManipulation,
-    /// 工作区拓扑拖拽（`TabDrag`、`WindowDrag`）：
-    /// 维持 ADR-0067 独立真窗视觉与 `36dp / 80ms / 12dp` 滞回，仅对齐全局仲裁与 `Esc` 取消。
     WorkspaceTopology,
-    /// 布局与列表项重排（`ItemReorder`、`ReorderableList`、导航树/收藏/列头/工具栏重排）：
-    /// 轻量防误触（`6.0dp` 起拖 + `120ms` 意图时长 + 原点取消 + 强制 `Esc` 取消）。
     LayoutReorder,
-    /// 进程内文件、资产与数据载荷拖拽：完整四层正交防误触门控。
     #[default]
     DataPayload,
-    /// 操作系统外部拖入（含提权 `WM_DROPFILES`）：
-    /// 初始即 `Armed`，但强制保留目标切换防抖（`80ms`/`40ms`）与 `Destructive` 完整长按武装（`500ms`/`200ms`）。
     ExternalInbound,
-    /// 交互菜单模式拖拽（右键拖拽或 `Alt` 菜单模式拖拽）：
-    /// 仅保留 `8.0dp` 起拖防抖动，豁免意图时长与落点停留门控（松手即弹确认菜单）。
     InteractiveMenu,
 }
 
-/// 框架级防误触拖拽守卫灵敏度预设（与 [`DragGuardConfig::enabled`] 显式开关正交，严禁提供 `Off` 或 `Disabled` 档位）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum DragGuardPreset {
-    /// 默认平衡档位（ADR-0140 标准参数）。
     #[default]
     Standard,
-    /// 严格防护档位（更长的意图武装与停留确认时长，适合高危资产库或触控板防误触）。
     Strict,
-    /// 敏捷防护档位（贴近安全下限但仍强制执行完整四层门控，适合高频整理场景）。
     Relaxed,
 }
 
-/// [`DragGuardSession`] 的公开生命周期阶段。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum DragGuardPhase {
-    /// 空闲态，无活跃手势。
     #[default]
     Idle,
-    /// 已按下指针，等待越过起拖消歧门控（此时松手保留单击）。
     Pending,
-    /// 已越过起拖门控并展示跟手预览，但尚未同时满足意图时长与有效位移（松手裁决 `AccidentalQuickRelease`）。
     Arming,
-    /// 已完成意图武装（跨本进程窗口或折返原窗均不得回退至 `Arming`）。
     Armed,
 }
 
-/// 投射给 `DragFeedbackHud` 的结构化防误触守卫视觉状态。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum DragGuardVisualState {
-    /// 意图武装阶段（`progress` 为 `0.0..=1.0`，取时长与位移进度的较小值）。
-    Arming {
-        /// 武装进度（`0.0..=1.0`）。
-        progress: f32,
-    },
-    /// 会话已武装就绪，当前无未完成的目标停留计时。
+    Arming { progress: f32 },
     Armed,
-    /// 正在目标落点执行切换防抖或高危长按停留确认。
-    DwellConfirming {
-        /// 停留确认进度（`0.0..=1.0`）。
-        progress: f32,
-        /// 当前是否为 `Destructive` 高危目标（驱动警示样式）。
-        destructive: bool,
-    },
-    /// 指针回到起拖原点取消区内（松手将静默取消）。
+    DwellConfirming { progress: f32, destructive: bool },
     OriginCancel,
 }
 
-/// 防误触拖拽守卫裁决取消的具体原因。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DragGuardCancelReason {
-    /// 当前无活跃拖拽会话或尚未越过起拖阈值（保留单击语义）。
     NotDragging,
-    /// 在 `Arming` 意图武装阶段提前松手（拦截 80–279ms 或短距快速误甩）。
     AccidentalQuickRelease,
-    /// 指针在目标落点上的稳定驻留时长未达到该风险等级所需阈值（拦截末帧擦边误落或高危误松手）。
     TargetDwellNotMet,
-    /// 松手时指针落回起拖原点取消半径内（默认 `<= 14.0dp`）。
     ReturnedToOrigin,
-    /// 落点与源条目或源容器同源（自落拦截）。
     SelfDrop,
-    /// 目标协商结果为 [`DropResponse::Ignore`]、[`DropResponse::Reject`] 或缺少目标标识。
     TargetRejected,
-    /// 被用户或系统信号显式取消（如 `Esc`、右键取消、`CaptureLost`、看门狗中断）。
     ExplicitCancel,
 }
-
-// ============================================================================
-// 纯内存可序列化配置与构造期安全下限钳制（ADR-0062 / ADR-0140）
-// ============================================================================
 
 const fn default_true() -> bool {
     true
 }
 
-/// 反序列化中介结构，确保外部 JSON/TOML 恢复配置时同样强制执行安全下限钳制。
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(default)]
 struct DragGuardConfigRaw {
@@ -266,7 +169,6 @@ impl Default for DragGuardConfigRaw {
     }
 }
 
-/// 纯内存可序列化防误触拖拽守卫配置（零磁盘 I/O，全部字段在构造与反序列化期强制安全下限钳制）。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(from = "DragGuardConfigRaw")]
 pub struct DragGuardConfig {
@@ -323,7 +225,6 @@ impl From<DragGuardConfigRaw> for DragGuardConfig {
     }
 }
 
-/// 将有限浮点阈值钳制至安全下限；若为 `NaN`/无穷大则回退至默认值。
 #[must_use]
 fn clamp_dp_floor(value: f64, floor: f64, fallback: f64) -> f64 {
     if value.is_finite() {
@@ -334,7 +235,6 @@ fn clamp_dp_floor(value: f64, floor: f64, fallback: f64) -> f64 {
 }
 
 impl DragGuardConfig {
-    /// 按预设档位创建已满足全部安全下限的守卫配置。
     #[must_use]
     pub const fn from_preset(preset: DragGuardPreset) -> Self {
         match preset {
@@ -401,26 +301,22 @@ impl DragGuardConfig {
         }
     }
 
-    /// 创建一个关闭时间与位移防误触门控的配置（仍保留 `DropCommitGrant`、自落拦截、目标校验与显式取消底线）。
     #[must_use]
     pub const fn disabled() -> Self {
         Self::from_preset(DragGuardPreset::Standard).with_enabled(false)
     }
 
-    /// 设置防误触时间与位移门控开关（保留原有预设与微调参数，重新开启可无损恢复）。
     #[must_use]
     pub const fn with_enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
     }
 
-    /// 返回防误触时间与位移门控开关状态。
     #[must_use]
     pub const fn enabled(&self) -> bool {
         self.enabled
     }
 
-    /// 强制对全部配置项执行安全下限钳制，杜绝构造出零延迟或绕过门控的非法配置。
     #[must_use]
     pub fn sanitized(mut self) -> Self {
         self.drag_start_dp = clamp_dp_floor(
@@ -475,21 +371,18 @@ impl DragGuardConfig {
         self
     }
 
-    /// 设置载荷起拖位移阈值（dp，自动钳制 `>= 5.0`）。
     #[must_use]
     pub fn with_drag_start_dp(mut self, dp: f64) -> Self {
         self.drag_start_dp = dp;
         self.sanitized()
     }
 
-    /// 设置布局重排起拖位移阈值（dp，自动钳制 `>= 5.0`）。
     #[must_use]
     pub fn with_reorder_drag_start_dp(mut self, dp: f64) -> Self {
         self.reorder_drag_start_dp = dp;
         self.sanitized()
     }
 
-    /// 设置双击防抖窗口（ms）与大位移提前解锁阈值（dp）。
     #[must_use]
     pub fn with_double_click_guard(mut self, guard_ms: u64, early_unlock_dp: f64) -> Self {
         self.double_click_guard_ms = guard_ms;
@@ -497,7 +390,6 @@ impl DragGuardConfig {
         self.sanitized()
     }
 
-    /// 设置意图武装最小时长（ms，自动钳制 `>= 120`）与最小离原点位移（dp）。
     #[must_use]
     pub fn with_intent_guard(mut self, min_intent_ms: u64, min_intent_distance_dp: f64) -> Self {
         self.min_intent_ms = min_intent_ms;
@@ -505,14 +397,12 @@ impl DragGuardConfig {
         self.sanitized()
     }
 
-    /// 设置原点取消区半径（dp，自动钳制 `>= 8.0`）。
     #[must_use]
     pub fn with_origin_cancel_radius_dp(mut self, radius_dp: f64) -> Self {
         self.origin_cancel_radius_dp = radius_dp;
         self.sanitized()
     }
 
-    /// 设置 `Destructive` 高危落点首次与连拖停留时长（ms，首次自动钳制 `>= 250`）。
     #[must_use]
     pub fn with_destructive_hold_ms(mut self, initial_ms: u64, chain_ms: u64) -> Self {
         self.destructive_hold_ms = initial_ms;
@@ -520,7 +410,6 @@ impl DragGuardConfig {
         self.sanitized()
     }
 
-    /// 设置 `Mutating` 落点首次与连拖停留时长（ms，自动钳制 `>= 40`）。
     #[must_use]
     pub fn with_mutating_dwell_ms(mut self, initial_ms: u64, chain_ms: u64) -> Self {
         self.mutating_dwell_ms = initial_ms;
@@ -528,7 +417,6 @@ impl DragGuardConfig {
         self.sanitized()
     }
 
-    /// 设置 `Reversible` 落点首次与连拖停留时长（ms，自动钳制 `>= 40`）。
     #[must_use]
     pub fn with_reversible_dwell_ms(mut self, initial_ms: u64, chain_ms: u64) -> Self {
         self.reversible_dwell_ms = initial_ms;
@@ -536,124 +424,98 @@ impl DragGuardConfig {
         self.sanitized()
     }
 
-    /// 设置连拖记忆窗口时长（ms）。
     #[must_use]
     pub fn with_chain_window_ms(mut self, window_ms: u64) -> Self {
         self.chain_window_ms = window_ms;
         self.sanitized()
     }
 
-    /// 返回 `DataPayload` / `InteractiveMenu` 起拖位移阈值（dp）。
     #[must_use]
     pub const fn drag_start_dp(&self) -> f64 {
         self.drag_start_dp
     }
 
-    /// 返回 `LayoutReorder` 起拖位移阈值（dp）。
     #[must_use]
     pub const fn reorder_drag_start_dp(&self) -> f64 {
         self.reorder_drag_start_dp
     }
 
-    /// 返回双击防抖窗口时长（ms）。
     #[must_use]
     pub const fn double_click_guard_ms(&self) -> u64 {
         self.double_click_guard_ms
     }
 
-    /// 返回双击窗口内大位移提前解锁阈值（dp）。
     #[must_use]
     pub const fn double_click_early_unlock_dp(&self) -> f64 {
         self.double_click_early_unlock_dp
     }
 
-    /// 返回 `DataPayload` 意图武装最小时长（ms）。
     #[must_use]
     pub const fn min_intent_ms(&self) -> u64 {
         self.min_intent_ms
     }
 
-    /// 返回 `LayoutReorder` 意图武装最小时长（ms）。
     #[must_use]
     pub const fn reorder_min_intent_ms(&self) -> u64 {
         self.reorder_min_intent_ms
     }
 
-    /// 返回 `DataPayload` 意图武装最小有效位移（dp）。
     #[must_use]
     pub const fn min_intent_distance_dp(&self) -> f64 {
         self.min_intent_distance_dp
     }
 
-    /// 返回原点取消区半径（dp）。
     #[must_use]
     pub const fn origin_cancel_radius_dp(&self) -> f64 {
         self.origin_cancel_radius_dp
     }
 
-    /// 返回快速连拖记忆窗口时长（ms）。
     #[must_use]
     pub const fn chain_window_ms(&self) -> u64 {
         self.chain_window_ms
     }
 
-    /// 返回 `Destructive` 落点首次停留时长（ms）。
     #[must_use]
     pub const fn destructive_hold_ms(&self) -> u64 {
         self.destructive_hold_ms
     }
 
-    /// 返回 `Destructive` 落点连拖停留时长（ms）。
     #[must_use]
     pub const fn destructive_chain_hold_ms(&self) -> u64 {
         self.destructive_chain_hold_ms
     }
 
-    /// 返回 `Mutating` 落点首次停留时长（ms）。
     #[must_use]
     pub const fn mutating_dwell_ms(&self) -> u64 {
         self.mutating_dwell_ms
     }
 
-    /// 返回 `Mutating` 落点连拖停留时长（ms）。
     #[must_use]
     pub const fn mutating_chain_dwell_ms(&self) -> u64 {
         self.mutating_chain_dwell_ms
     }
 
-    /// 返回 `Reversible` 落点首次停留时长（ms）。
     #[must_use]
     pub const fn reversible_dwell_ms(&self) -> u64 {
         self.reversible_dwell_ms
     }
 
-    /// 返回 `Reversible` 落点连拖停留时长（ms）。
     #[must_use]
     pub const fn reversible_chain_dwell_ms(&self) -> u64 {
         self.reversible_chain_dwell_ms
     }
 
-    /// 返回外部拖入 `Mutating` 目标切换防抖时长（ms）。
     #[must_use]
     pub const fn external_mutating_dwell_ms(&self) -> u64 {
         self.external_mutating_dwell_ms
     }
 
-    /// 返回外部拖入 `Reversible`（及连拖 `Mutating`）目标切换防抖时长（ms）。
     #[must_use]
     pub const fn external_reversible_dwell_ms(&self) -> u64 {
         self.external_reversible_dwell_ms
     }
 }
 
-// ============================================================================
-// 私有构造提交凭证与松手裁决（类型系统防绕过门禁）
-// ============================================================================
-
-/// 私有构造的拖拽落盘提交凭证。
-///
-/// 仅能由 [`DragGuardSession::evaluate_release`] 在全部防误触门控通过后签发，
-/// 外部模块与下游应用无法直接构造，从编译期保证所有落盘执行路径必经守卫审核。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DropCommitGrant {
     target_id: DropTargetId,
@@ -667,66 +529,54 @@ pub struct DropCommitGrant {
 }
 
 impl DropCommitGrant {
-    /// 返回已通过审核的投放目标标识。
     #[must_use]
     pub const fn target_id(&self) -> DropTargetId {
         self.target_id
     }
 
-    /// 返回协商生效的操作语义。
     #[must_use]
     pub const fn effect(&self) -> DropEffect {
         self.effect
     }
 
-    /// 返回目标声明的原始 [`DropSafetyClass`]。
     #[must_use]
     pub const fn declared_safety(&self) -> DropSafetyClass {
         self.declared_safety
     }
 
-    /// 返回经 `Copy` 自动降档后的实际生效 [`DropSafetyClass`]。
     #[must_use]
     pub const fn effective_safety(&self) -> DropSafetyClass {
         self.effective_safety
     }
 
-    /// 返回签发该凭证时的拖拽档案。
     #[must_use]
     pub const fn profile(&self) -> DragGuardProfile {
         self.profile
     }
 
-    /// 返回凭证签发时的单调时间戳（ms）。
     #[must_use]
     pub const fn issued_at_ms(&self) -> u64 {
         self.issued_at_ms
     }
 
-    /// 返回对应拖拽会话的代次号。
     #[must_use]
     pub const fn session_generation(&self) -> u64 {
         self.session_generation
     }
 }
 
-/// 松手瞬间由 [`DragGuardSession::evaluate_release`] 产出的最终提交裁决。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DropCommitVerdict {
-    /// 全部防误触门控已通过，签发唯一提交凭证 [`DropCommitGrant`]。
     Commit(DropCommitGrant),
-    /// 门控未通过或命中取消条件，静默取消并说明原因。
     Cancel(DragGuardCancelReason),
 }
 
 impl DropCommitVerdict {
-    /// 判断本次松手是否获准提交。
     #[must_use]
     pub const fn is_commit(&self) -> bool {
         matches!(self, Self::Commit(_))
     }
 
-    /// 消费裁决并提取提交凭证（仅在 `Commit` 时返回 `Some`）。
     #[must_use]
     pub fn into_grant(self) -> Option<DropCommitGrant> {
         match self {
@@ -735,7 +585,6 @@ impl DropCommitVerdict {
         }
     }
 
-    /// 若被取消则返回取消原因，否则返回 `None`。
     #[must_use]
     pub const fn cancel_reason(&self) -> Option<DragGuardCancelReason> {
         match self {
@@ -745,11 +594,6 @@ impl DropCommitVerdict {
     }
 }
 
-// ============================================================================
-// 框架级四层正交防误触拖拽守卫状态机（DragGuardSession）
-// ============================================================================
-
-/// 当前正在稳定驻留计时的悬停落点状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct HoveredDropTarget {
     target_id: DropTargetId,
@@ -760,10 +604,6 @@ struct HoveredDropTarget {
     required_dwell_ms: u64,
 }
 
-/// 框架级多层防误触拖拽守卫状态机。
-///
-/// 串联起拖消歧、意图武装、目标切换防抖与风险分级停留、原点取消与自落拦截四层门控，
-/// 并通过 [`DragGuardSession::evaluate_release`] 作为 [`DropCommitGrant`] 的唯一签发入口。
 #[derive(Debug, Clone, PartialEq)]
 pub struct DragGuardSession {
     config: DragGuardConfig,
@@ -790,19 +630,16 @@ impl Default for DragGuardSession {
 }
 
 impl DragGuardSession {
-    /// 使用默认 `Standard` 预设创建防误触拖拽守卫会话。
     #[must_use]
     pub const fn new() -> Self {
         Self::with_config(DragGuardConfig::from_preset(DragGuardPreset::Standard))
     }
 
-    /// 使用指定预设档位创建防误触拖拽守卫会话。
     #[must_use]
     pub const fn with_preset(preset: DragGuardPreset) -> Self {
         Self::with_config(DragGuardConfig::from_preset(preset))
     }
 
-    /// 使用已钳制的自定义配置创建防误触拖拽守卫会话。
     #[must_use]
     pub const fn with_config(config: DragGuardConfig) -> Self {
         Self {
@@ -824,13 +661,11 @@ impl DragGuardSession {
         }
     }
 
-    /// 返回当前生效的守卫配置。
     #[must_use]
     pub const fn config(&self) -> &DragGuardConfig {
         &self.config
     }
 
-    /// 运行期更新配置（自动经 [`DragGuardConfig::sanitized`] 执行安全下限钳制）。
     pub fn set_config(&mut self, config: DragGuardConfig) {
         self.config = config.sanitized();
         if !self.config.enabled
@@ -840,37 +675,31 @@ impl DragGuardSession {
         }
     }
 
-    /// 返回当前拖拽档案。
     #[must_use]
     pub const fn profile(&self) -> DragGuardProfile {
         self.profile
     }
 
-    /// 返回当前守卫生命周期阶段。
     #[must_use]
     pub const fn phase(&self) -> DragGuardPhase {
         self.phase
     }
 
-    /// 当前是否已越过起拖门控并处于活跃拖拽（`Arming` 或 `Armed`）。
     #[must_use]
     pub const fn is_dragging(&self) -> bool {
         matches!(self.phase, DragGuardPhase::Arming | DragGuardPhase::Armed)
     }
 
-    /// 当前是否已处于意图武装就绪态（`Armed`）。
     #[must_use]
     pub const fn is_armed(&self) -> bool {
         matches!(self.phase, DragGuardPhase::Armed)
     }
 
-    /// 返回会话代次号（每次开启新会话递增）。
     #[must_use]
     pub const fn session_generation(&self) -> u64 {
         self.session_generation
     }
 
-    /// 返回当前指针相对起拖原点的欧氏距离（dp）。
     #[must_use]
     pub fn current_distance_dp(&self) -> f64 {
         let dx = self.current[0] - self.origin[0];
@@ -878,7 +707,6 @@ impl DragGuardSession {
         dx.hypot(dy)
     }
 
-    /// 判断 `now_ms` 时刻是否处于上次成功落盘后的快速连拖记忆窗口（默认 `3500ms`）内。
     #[must_use]
     pub const fn in_fast_chain_window(&self, now_ms: u64) -> bool {
         match self.last_commit_at_ms {
@@ -887,7 +715,6 @@ impl DragGuardSession {
         }
     }
 
-    /// 返回当前悬停目标标识（若有）。
     #[must_use]
     pub const fn hovered_target_id(&self) -> Option<DropTargetId> {
         match self.hovered_target {
@@ -896,11 +723,6 @@ impl DragGuardSession {
         }
     }
 
-    /// 在指针按下时刻启动一次进程内拖拽监测会话。
-    ///
-    /// - `DirectManipulation` 与 `WorkspaceTopology`：0ms 豁免，直接进入 `Armed`；
-    /// - `ExternalInbound`：建议使用 [`Self::begin_external_inbound`]，若通过本入口启动亦直接进入 `Armed`；
-    /// - `DataPayload` / `LayoutReorder` / `InteractiveMenu`：进入 `Pending` 起拖消歧阶段。
     pub fn begin_pointer_down(
         &mut self,
         profile: DragGuardProfile,
@@ -936,8 +758,6 @@ impl DragGuardSession {
         self.phase
     }
 
-    /// 启动操作系统外部拖入会话（`ExternalInbound`）：初始即 `Armed`，
-    /// 但强制保留目标切换防抖与 `Destructive` 完整长按武装。
     pub fn begin_external_inbound(&mut self, pointer: [f64; 2], now_ms: u64) -> DragGuardPhase {
         self.begin_pointer_down(
             DragGuardProfile::ExternalInbound,
@@ -949,7 +769,6 @@ impl DragGuardSession {
         )
     }
 
-    /// 推进指针移动并按显式单调时间戳 `now_ms` 驱动起拖消歧与意图武装状态转换。
     pub fn on_pointer_move(&mut self, pos: [f64; 2], now_ms: u64) -> DragGuardPhase {
         if self.phase == DragGuardPhase::Idle {
             return DragGuardPhase::Idle;
@@ -971,7 +790,6 @@ impl DragGuardSession {
                 | DragGuardProfile::ExternalInbound => 0.0,
             };
 
-            // 双击（及以上）按下后的防抖窗口内屏蔽中小幅抖动；位移达到提前解锁阈值时立即放行。
             let in_double_click_guard = self.click_count >= 2
                 && now_ms.saturating_sub(self.pressed_at_ms) < self.config.double_click_guard_ms;
             if in_double_click_guard && distance < self.config.double_click_early_unlock_dp {
@@ -998,22 +816,15 @@ impl DragGuardSession {
         self.phase
     }
 
-    /// 无指针移动时仅按显式时钟推进意图武装与驻留进度（例如静止悬停等待武装或停留确认）。
     pub fn tick(&mut self, now_ms: u64) -> DragGuardPhase {
         self.maybe_promote_to_armed(now_ms);
         self.phase
     }
 
-    /// 通知跨本进程窗口或延迟外拖折返原窗事件。
-    ///
-    /// 严格维持跨窗连续性不变量：已进入 `Armed` 的会话绝不因跨窗或回窗回退至 `Arming`。
     pub fn notify_window_transition(&mut self, inside_own_window: bool) {
         self.outbound_window_exited = !inside_own_window;
     }
 
-    /// 判断当前是否满足延迟系统级外拖（Win32 OLE `DoDragDrop` / Linux XDND）交棒条件。
-    ///
-    /// 规则：须已进入 `Armed` 态，或已通过起拖门控进入 `Arming` 且显式越出本窗边界。
     #[must_use]
     pub const fn can_start_outbound_external_drag(&self, exited_source_window: bool) -> bool {
         match self.phase {
@@ -1023,7 +834,6 @@ impl DragGuardSession {
         }
     }
 
-    /// 更新当前指针命中的投放目标及其协商响应，驱动目标切换防抖与分级停留计时。
     pub fn update_hover(
         &mut self,
         target_id: Option<DropTargetId>,
@@ -1045,7 +855,6 @@ impl DragGuardSession {
 
         match self.hovered_target {
             Some(prev) if prev.target_id == tid => {
-                // 同一稳定目标保留初次进入时间戳，动态同步修饰键切换后的降档/升档所需时长。
                 self.hovered_target = Some(HoveredDropTarget {
                     target_id: tid,
                     entered_at_ms: prev.entered_at_ms,
@@ -1056,7 +865,6 @@ impl DragGuardSession {
                 });
             }
             _ => {
-                // 切换至新稳定目标立即重置驻留计时器，阻断末帧擦边误落。
                 self.hovered_target = Some(HoveredDropTarget {
                     target_id: tid,
                     entered_at_ms: now_ms,
@@ -1069,9 +877,6 @@ impl DragGuardSession {
         }
     }
 
-    /// 评估松手时刻的全部四层防误触门控，为 [`DropCommitGrant`] 的**唯一签发入口**。
-    ///
-    /// 调用结束后无论提交或取消，均原子复位本次会话活跃态（提交成功时同步刷新 `3500ms` 连拖记忆窗口）。
     pub fn evaluate_release(
         &mut self,
         release_pos: [f64; 2],
@@ -1091,26 +896,21 @@ impl DragGuardSession {
         }
         self.maybe_promote_to_armed(now_ms);
 
-        // 1. 原点取消区拦截（DataPayload 与 LayoutReorder 生效）：
-        //    已 Armed 或曾拖出原点取消半径后再折返 <= 14.0dp 松手，裁决 ReturnedToOrigin。
         if self.uses_origin_cancel() && self.is_in_origin_cancel_zone() {
             self.clear_active_session_fields();
             return DropCommitVerdict::Cancel(DragGuardCancelReason::ReturnedToOrigin);
         }
 
-        // 2. 意图武装层拦截：仍在 Arming 态松手一律裁决 AccidentalQuickRelease。
         if self.phase == DragGuardPhase::Arming {
             self.clear_active_session_fields();
             return DropCommitVerdict::Cancel(DragGuardCancelReason::AccidentalQuickRelease);
         }
 
-        // 3. 目标协商校验。
         let (Some(tid), DropResponse::Accept { effect, safety, .. }) = (target_id, response) else {
             self.clear_active_session_fields();
             return DropCommitVerdict::Cancel(DragGuardCancelReason::TargetRejected);
         };
 
-        // 4. 自落拦截：落点与源条目或源容器同源裁决 SelfDrop。
         if self.uses_self_drop_guard()
             && (self.source_item_id == Some(tid) || self.source_container_id == Some(tid))
         {
@@ -1118,7 +918,6 @@ impl DragGuardSession {
             return DropCommitVerdict::Cancel(DragGuardCancelReason::SelfDrop);
         }
 
-        // 5. 目标切换防抖与风险分级停留校验。
         let effective_safety = resolve_effective_safety(*safety, *effect);
         let required_dwell_ms = self.required_dwell_ms_for(effective_safety, now_ms);
         if required_dwell_ms > 0 {
@@ -1134,7 +933,6 @@ impl DragGuardSession {
             }
         }
 
-        // 6. 全部门控通过：签发唯一私有构造凭证 DropCommitGrant 并刷新连拖记忆窗口。
         let grant = DropCommitGrant {
             target_id: tid,
             effect: *effect,
@@ -1150,11 +948,6 @@ impl DragGuardSession {
         DropCommitVerdict::Commit(grant)
     }
 
-    /// 计算当前时刻投射给 `DragFeedbackHud` 的结构化视觉状态。
-    ///
-    /// - `Idle` / `Pending` 或 `DirectManipulation` / `WorkspaceTopology` 返回 `None`
-    ///   （遵循 ADR-0067：工作区标签拖拽严禁叠加 HUD，直接操纵控件保持零干扰）；
-    /// - 返回的进度值始终严格落在 `0.0..=1.0`。
     #[must_use]
     pub fn visual_state(&self, now_ms: u64) -> Option<DragGuardVisualState> {
         if !self.is_dragging() {
@@ -1208,7 +1001,6 @@ impl DragGuardSession {
         Some(DragGuardVisualState::Armed)
     }
 
-    /// 返回当前悬停目标所需的停留确认总时长（ms）；无悬停目标时返回 `None`。
     #[must_use]
     pub const fn current_required_dwell_ms(&self) -> Option<u64> {
         match self.hovered_target {
@@ -1217,13 +1009,11 @@ impl DragGuardSession {
         }
     }
 
-    /// 显式取消当前拖拽会话（如 `Esc`、右键取消、`CaptureLost`、看门狗信号），保留连拖记忆窗口。
     pub fn cancel(&mut self) -> DragGuardCancelReason {
         self.clear_active_session_fields();
         DragGuardCancelReason::ExplicitCancel
     }
 
-    /// 原子取消当前守卫会话与进程级 [`DragSessionArbitrator`]，杜绝双侧状态粘滞。
     pub fn cancel_with_arbitrator(
         &mut self,
         arbitrator: &mut DragSessionArbitrator,
@@ -1232,13 +1022,11 @@ impl DragGuardSession {
         arbitrator.force_cancel()
     }
 
-    /// 清空全部状态（含连拖历史时间戳）。
     pub fn reset_all(&mut self) {
         self.clear_active_session_fields();
         self.last_commit_at_ms = None;
     }
 
-    /// 在 `Arming` 阶段检查是否已同时满足意图时长与有效位移条件，满足则晋升 `Armed`。
     fn maybe_promote_to_armed(&mut self, now_ms: u64) {
         if self.phase != DragGuardPhase::Arming {
             return;
@@ -1264,7 +1052,6 @@ impl DragGuardSession {
         }
     }
 
-    /// 计算当前档案对应的意图武装最小时长（ms）。
     #[must_use]
     const fn required_intent_ms(&self) -> u64 {
         if !self.config.enabled {
@@ -1280,7 +1067,6 @@ impl DragGuardSession {
         }
     }
 
-    /// 按当前档案、有效安全分级与连拖记忆窗口计算所需目标停留确认时长（ms）。
     #[must_use]
     const fn required_dwell_ms_for(&self, effective_safety: DropSafetyClass, now_ms: u64) -> u64 {
         if !self.config.enabled {
@@ -1337,7 +1123,6 @@ impl DragGuardSession {
         }
     }
 
-    /// 当前档案是否启用原点取消区。
     #[must_use]
     const fn uses_origin_cancel(&self) -> bool {
         self.config.enabled
@@ -1347,7 +1132,6 @@ impl DragGuardSession {
             )
     }
 
-    /// 当前档案是否启用自落拦截。
     #[must_use]
     const fn uses_self_drop_guard(&self) -> bool {
         matches!(
@@ -1358,7 +1142,6 @@ impl DragGuardSession {
         )
     }
 
-    /// 判断当前指针是否处于原点取消区内（仅对已 `Armed` 或曾越出取消半径后折返的场景生效）。
     #[must_use]
     fn is_in_origin_cancel_zone(&self) -> bool {
         let within_radius = self.current_distance_dp() <= self.config.origin_cancel_radius_dp;
@@ -1367,7 +1150,6 @@ impl DragGuardSession {
                 || self.max_distance_dp > self.config.origin_cancel_radius_dp)
     }
 
-    /// 复位单次活跃会话状态（保留 `last_commit_at_ms` 与 `session_generation`）。
     fn clear_active_session_fields(&mut self) {
         self.phase = DragGuardPhase::Idle;
         self.origin = [0.0, 0.0];
@@ -1382,10 +1164,6 @@ impl DragGuardSession {
         self.outbound_window_exited = false;
     }
 }
-
-// ============================================================================
-// 确定性单调时钟全边界单元测试矩阵
-// ============================================================================
 
 #[cfg(test)]
 mod tests {
@@ -1417,7 +1195,6 @@ mod tests {
         let target = DropTargetId::new(100);
         let resp = accept(DropEffect::Move, DropSafetyClass::Mutating);
 
-        // 1. 位移未越 8.0dp 起拖阈值直接松手 -> NotDragging（保留单击语义）。
         assert_eq!(
             guard.begin_pointer_down(
                 DragGuardProfile::DataPayload,
@@ -1438,7 +1215,6 @@ mod tests {
             DropCommitVerdict::Cancel(DragGuardCancelReason::NotDragging)
         );
 
-        // 2. 越过 8.0dp 立即进入 Arming（允许跟手预览），但 279ms 即使位移 40dp 松手仍被拦截。
         guard.begin_pointer_down(
             DragGuardProfile::DataPayload,
             [0.0, 0.0],
@@ -1461,7 +1237,6 @@ mod tests {
             DropCommitVerdict::Cancel(DragGuardCancelReason::AccidentalQuickRelease)
         );
 
-        // 3. 时长满 280ms 但位移仅 15.9dp（< 16.0dp）仍保持 Arming，松手拦截。
         guard.begin_pointer_down(
             DragGuardProfile::DataPayload,
             [0.0, 0.0],
@@ -1497,7 +1272,6 @@ mod tests {
         );
         assert_eq!(guard.visual_state(1_000), None);
 
-        // 过 8.0dp 即进入 Arming，显示进度。
         assert_eq!(
             guard.on_pointer_move([8.0, 0.0], 1_010),
             DragGuardPhase::Arming
@@ -1507,16 +1281,13 @@ mod tests {
             Some(DragGuardVisualState::Arming { progress: 0.5 })
         );
 
-        // 位移达 16.0dp 但时长差 1ms（279ms）仍为 Arming。
         assert_eq!(
             guard.on_pointer_move([16.0, 0.0], 1_289),
             DragGuardPhase::Arming
         );
-        // 精确 280ms + 16.0dp -> 晋升 Armed。
         assert_eq!(guard.tick(1_290), DragGuardPhase::Armed);
         assert_eq!(guard.visual_state(1_290), Some(DragGuardVisualState::Armed));
 
-        // 悬停 Mutating 目标未满 220ms -> DwellConfirming，满 220ms -> Armed 并签发凭证。
         guard.update_hover(Some(target), &resp, 1_290);
         assert_eq!(
             guard.visual_state(1_400),
@@ -1554,11 +1325,9 @@ mod tests {
         guard.on_pointer_move([30.0, 0.0], 1_010);
         assert_eq!(guard.tick(1_290), DragGuardPhase::Armed);
 
-        // 在 folder_a 停留满 220ms 已就绪。
         guard.update_hover(Some(folder_a), &resp_a, 1_290);
         assert_eq!(guard.visual_state(1_510), Some(DragGuardVisualState::Armed));
 
-        // 末帧 16ms 擦过回收站并松手 -> 切换目标重置计时，拦截！
         guard.update_hover(Some(trash), &resp_trash, 1_510);
         assert_eq!(
             guard.visual_state(1_526),
@@ -1578,7 +1347,6 @@ mod tests {
         let mut guard = DragGuardSession::new();
         let target = DropTargetId::new(10);
 
-        // 1. Destructive 首次需 500ms（499ms 拦截，500ms 放行）。
         let destructive = accept(DropEffect::Move, DropSafetyClass::Destructive);
         guard.begin_pointer_down(DragGuardProfile::DataPayload, [0.0, 0.0], 0, 1, None, None);
         guard.on_pointer_move([20.0, 0.0], 10);
@@ -1606,7 +1374,6 @@ mod tests {
                 .is_commit()
         );
 
-        // 2. 3500ms 连拖窗口内：Destructive 缩短至 200ms（199ms 拦截，200ms 放行）。
         guard.begin_pointer_down(
             DragGuardProfile::DataPayload,
             [0.0, 0.0],
@@ -1640,7 +1407,6 @@ mod tests {
                 .is_commit()
         );
 
-        // 3. 连拖窗口内 Mutating(Move) 为 140ms，Mutating(Copy) 自动降档为 Reversible 40ms。
         let mutating_move = accept(DropEffect::Move, DropSafetyClass::Mutating);
         guard.begin_pointer_down(
             DragGuardProfile::DataPayload,
@@ -1677,7 +1443,6 @@ mod tests {
         assert_eq!(grant.declared_safety(), DropSafetyClass::Mutating);
         assert_eq!(grant.effective_safety(), DropSafetyClass::Reversible);
 
-        // 4. 超过 3500ms 连拖窗口后，Mutating(Copy) 恢复首次 Reversible 60ms；Destructive(Copy) 不降档仍需 500ms。
         guard.begin_pointer_down(
             DragGuardProfile::DataPayload,
             [0.0, 0.0],
@@ -1712,7 +1477,6 @@ mod tests {
             DropCommitVerdict::Cancel(DragGuardCancelReason::TargetDwellNotMet)
         );
 
-        // 5. InteractiveMenu 目标在 Armed 后 0ms 放行。
         let menu_resp = accept(DropEffect::Move, DropSafetyClass::InteractiveMenu);
         guard.begin_pointer_down(
             DragGuardProfile::DataPayload,
@@ -1739,7 +1503,6 @@ mod tests {
         let other = DropTargetId::new(13);
         let resp = accept(DropEffect::Move, DropSafetyClass::Reversible);
 
-        // 1. 已 Armed 后拖回原点 <= 14.0dp 半径内松手 -> ReturnedToOrigin。
         guard.begin_pointer_down(
             DragGuardProfile::DataPayload,
             [100.0, 100.0],
@@ -1761,7 +1524,6 @@ mod tests {
             DropCommitVerdict::Cancel(DragGuardCancelReason::ReturnedToOrigin)
         );
 
-        // 2. 落点与源条目同源 -> SelfDrop。
         guard.begin_pointer_down(
             DragGuardProfile::DataPayload,
             [100.0, 100.0],
@@ -1778,7 +1540,6 @@ mod tests {
             DropCommitVerdict::Cancel(DragGuardCancelReason::SelfDrop)
         );
 
-        // 3. 落点与源容器同源 -> SelfDrop。
         guard.begin_pointer_down(
             DragGuardProfile::DataPayload,
             [100.0, 100.0],
@@ -1800,7 +1561,6 @@ mod tests {
     fn double_click_guard_unlocks_early_at_18dp_or_after_280ms() {
         let mut guard = DragGuardSession::new();
 
-        // 1. 双击窗口内 10.0dp（>= 8.0dp 但 < 18.0dp）仍保持 Pending；移动至 18.0dp 立即提前解锁。
         guard.begin_pointer_down(
             DragGuardProfile::DataPayload,
             [0.0, 0.0],
@@ -1819,7 +1579,6 @@ mod tests {
         );
         guard.cancel();
 
-        // 2. 双击窗口内 10.0dp 等满 280ms 后正常解锁。
         guard.begin_pointer_down(
             DragGuardProfile::DataPayload,
             [0.0, 0.0],
@@ -1856,11 +1615,9 @@ mod tests {
             None,
             None,
         );
-        // Pending 阶段绝不允许拉起系统外拖。
         assert!(!guard.can_start_outbound_external_drag(false));
         assert!(!guard.can_start_outbound_external_drag(true));
 
-        // Arming 阶段仅在显式越出本窗后允许拉起系统外拖。
         assert_eq!(
             guard.on_pointer_move([20.0, 0.0], 1_010),
             DragGuardPhase::Arming
@@ -1868,7 +1625,6 @@ mod tests {
         assert!(!guard.can_start_outbound_external_drag(false));
         assert!(guard.can_start_outbound_external_drag(true));
 
-        // 进入 Armed 后，跨本进程窗与折返原窗绝不回退 Arming。
         assert_eq!(guard.tick(1_290), DragGuardPhase::Armed);
         guard.notify_window_transition(false);
         assert_eq!(guard.phase(), DragGuardPhase::Armed);
@@ -1876,7 +1632,6 @@ mod tests {
         guard.notify_window_transition(true);
         assert_eq!(guard.phase(), DragGuardPhase::Armed);
 
-        // 原子取消同时清零守卫与进程仲裁器。
         assert_eq!(guard.cancel_with_arbitrator(&mut arb), data_drag);
         assert_eq!(guard.phase(), DragGuardPhase::Idle);
         assert_eq!(arb.active(), ActiveDragKind::None);
@@ -1887,7 +1642,6 @@ mod tests {
         let mut guard = DragGuardSession::new();
         let target = DropTargetId::new(50);
 
-        // 1. DirectManipulation: 0ms 豁免，无 HUD 视觉态。
         assert_eq!(
             guard.begin_pointer_down(
                 DragGuardProfile::DirectManipulation,
@@ -1911,7 +1665,6 @@ mod tests {
                 .is_commit()
         );
 
-        // 2. WorkspaceTopology: 0ms 豁免且严禁叠加 HUD。
         assert_eq!(
             guard.begin_pointer_down(
                 DragGuardProfile::WorkspaceTopology,
@@ -1926,7 +1679,6 @@ mod tests {
         assert_eq!(guard.visual_state(200), None);
         guard.cancel();
 
-        // 3. LayoutReorder: 6.0dp 起拖 + 120ms 意图时长 + 原点取消 + 免目标停留。
         guard.begin_pointer_down(
             DragGuardProfile::LayoutReorder,
             [0.0, 0.0],
@@ -1956,7 +1708,6 @@ mod tests {
                 .is_commit()
         );
 
-        // 4. ExternalInbound: 初始即 Armed，强制保留目标切换防抖（Mutating 80ms，Destructive 500ms）。
         guard.reset_all();
         assert_eq!(
             guard.begin_external_inbound([0.0, 0.0], 5_000),
@@ -1983,7 +1734,6 @@ mod tests {
                 .is_commit()
         );
 
-        // 5. InteractiveMenu: 仅保留 8.0dp 起拖防抖，越阈值即 Armed 且 0ms 停留放行。
         guard.begin_pointer_down(
             DragGuardProfile::InteractiveMenu,
             [0.0, 0.0],
@@ -2014,7 +1764,6 @@ mod tests {
 
     #[test]
     fn config_clamps_security_floors_on_builders_and_serde_deserialization() {
-        // 1. Builder 传入 0 / 负数 / NaN 均必须强制钳制至安全下限。
         let clamped = DragGuardConfig::from_preset(DragGuardPreset::Relaxed)
             .with_drag_start_dp(0.0)
             .with_reorder_drag_start_dp(-10.0)
@@ -2050,7 +1799,6 @@ mod tests {
             MIN_GUARD_TARGET_DWELL_MS
         );
 
-        // 2. 反序列化被篡改为全 0 的 JSON 同样强制钳制至安全下限。
         let tampered_json = r#"{
             "drag_start_dp": 0.0,
             "reorder_drag_start_dp": 0.0,
@@ -2085,7 +1833,6 @@ mod tests {
             MIN_GUARD_TARGET_DWELL_MS
         );
 
-        // 3. 三档预设精确参数、序列化往返保持一致，且 Relaxed < Standard < Strict 严格单调。
         let strict = DragGuardConfig::from_preset(DragGuardPreset::Strict);
         let standard = DragGuardConfig::from_preset(DragGuardPreset::Standard);
         let relaxed = DragGuardConfig::from_preset(DragGuardPreset::Relaxed);
@@ -2121,7 +1868,6 @@ mod tests {
         let other = DropTargetId::new(13);
         let accept_destructive = accept(DropEffect::Move, DropSafetyClass::Destructive);
 
-        // 1. 起拖直接 Armed，跳过位移阈值、意图时长、停留确认与原点取消区，仍签发 DropCommitGrant。
         assert_eq!(
             guard.begin_pointer_down(
                 DragGuardProfile::DataPayload,
@@ -2143,7 +1889,6 @@ mod tests {
         assert_eq!(grant.target_id(), other);
         assert_eq!(grant.effective_safety(), DropSafetyClass::Destructive);
 
-        // 2. 自落（源条目与源容器）仍强制拦截 SelfDrop。
         guard.begin_pointer_down(
             DragGuardProfile::DataPayload,
             [100.0, 100.0],
@@ -2175,7 +1920,6 @@ mod tests {
             DropCommitVerdict::Cancel(DragGuardCancelReason::SelfDrop)
         );
 
-        // 3. 目标拒绝/缺失目标标识仍强制拦截 TargetRejected。
         guard.begin_pointer_down(
             DragGuardProfile::DataPayload,
             [100.0, 100.0],
@@ -2209,7 +1953,6 @@ mod tests {
             DropCommitVerdict::Cancel(DragGuardCancelReason::TargetRejected)
         );
 
-        // 4. 显式取消语义依然生效。
         guard.begin_pointer_down(
             DragGuardProfile::DataPayload,
             [100.0, 100.0],
@@ -2225,7 +1968,6 @@ mod tests {
             DropCommitVerdict::Cancel(DragGuardCancelReason::NotDragging)
         );
 
-        // 5. 会话中途关闭开关可立即晋升 Pending/Arming 至 Armed。
         let mut mid = DragGuardSession::new();
         assert_eq!(
             mid.begin_pointer_down(

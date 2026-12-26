@@ -1,11 +1,3 @@
-//! Spec #1830（#1832 + #1834）独立回归测试：
-//! 1. `CornerPreset::Sharp` 与 `CornerRadiusScale::None` 下真实 `SettingsExpander` 嵌套 +
-//!    滚动平移 + Overlay 偏移绝不产生未平移有限裁剪框导致内容裁空；
-//! 2. 非零圆角（`8px`）在滚动平移与 Overlay 偏移下仍保持有限圆角裁剪并精确同步平移；
-//! 3. `SettingsCard` / `SettingsExpander` 浅色悬停/按下/禁用/不可点击状态矩阵验证消费
-//!    `CARD_BG_HOVER` / `CARD_BG_PRESSED` 且绝不回退纯黑 `Token::HOVER`；
-//! 4. `Select` / `ComboBox` 鼠标展开、键盘焦点、禁用状态边框与底边辅助描边完整矩阵。
-
 use unbound_gpu::data::{CLIP_NONE, GpuClipNode, GpuPrimitiveInstance, GpuTransform};
 use unbound_math::{Rect, f16};
 use unbound_text::{GlyphCache, TextEngine};
@@ -70,7 +62,6 @@ fn sharp_and_none_corner_modes_nested_settings_expander_scroll_and_overlay_never
         let mut collector = SceneCollector::new(1);
         collector.set_corner_context(corner);
 
-        // 视口 y = 80..680，模拟向下滚动 260px。
         let viewport = Rect::new(0.0, 80.0, 800.0, 600.0);
         collector.push_scroll_clip(
             GpuClipNode::from_aabb(viewport.to_min_max_array()),
@@ -80,7 +71,6 @@ fn sharp_and_none_corner_modes_nested_settings_expander_scroll_and_overlay_never
         scroll_tf.translation = [0.0, -260.0];
         collector.push_transform(scroll_tf);
 
-        // 3 层嵌套布局裁剪（外层卡片容器 -> 展开体容器 -> 内部子卡片容器），模拟多层 SettingsExpander。
         let outer_rect = Rect::new(24.0, 360.0, 620.0, 300.0);
         let mid_rect = Rect::new(32.0, 420.0, 604.0, 232.0);
         let inner_rect = Rect::new(40.0, 432.0, 588.0, 200.0);
@@ -105,7 +95,6 @@ fn sharp_and_none_corner_modes_nested_settings_expander_scroll_and_overlay_never
             assert_eq!(clip.rounded_clip_1, NOOP_ROUNDED_CLIP);
         }
 
-        // 在最内层压入真实展开的 SettingsExpander，验证其全部裁剪节点均归零为哨兵且 AABB 正确平移。
         let mut exp_desc = SettingsExpanderDesc::new(inner_rect, "Nested Expander");
         exp_desc.expanded = true;
         exp_desc.items = vec![
@@ -127,7 +116,6 @@ fn sharp_and_none_corner_modes_nested_settings_expander_scroll_and_overlay_never
                         && !is_finite_rounded_clip(clip.rounded_clip_1),
                     "zero-radius mode must never leave finite rounded_clip slot: {clip:?}"
                 );
-                // 滚动后的内部图元垂直中心必须落在平移后的 AABB 内。
                 let center_y = prim.local_pos[1] + prim.size[1] * 0.5 + scroll_tf.translation[1];
                 assert!(
                     center_y >= clip.aabb_clip[1] - 1.0 && center_y <= clip.aabb_clip[3] + 1.0,
@@ -137,7 +125,6 @@ fn sharp_and_none_corner_modes_nested_settings_expander_scroll_and_overlay_never
             }
         }
 
-        // 附加位于滚动区内的 OverlaySurface，验证 delta 平移下同样不残留未平移有限圆角矩形。
         let overlay_rect = Rect::new(48.0, 500.0, 260.0, 120.0);
         let mut overlay = OverlaySurface::popover(702, overlay_rect);
         overlay.clips.push(rounded_clip(overlay_rect, 8.0));
@@ -183,7 +170,6 @@ fn nonzero_rounded_corner_8px_preserves_finite_rounded_clip_and_translates_under
     scroll_tf.translation = [0.0, -180.0];
     collector.push_transform(scroll_tf);
 
-    // 1. 两层 8px 非零圆角裁剪在滚动下必须同时保留非零半径、有限圆角矩形并正确施加 -180px 平移。
     let outer_rect = Rect::new(20.0, 300.0, 500.0, 220.0);
     let inner_rect = Rect::new(36.0, 340.0, 468.0, 160.0);
     let outer_idx =
@@ -215,7 +201,6 @@ fn nonzero_rounded_corner_8px_preserves_finite_rounded_clip_and_translates_under
         inner_clip.rounded_clip_1
     );
 
-    // 2. 非零 8px 圆角 Overlay 在滚动平移下同样保持有限圆角槽位并施加精确 delta 平移。
     let overlay_rect = Rect::new(60.0, 360.0, 240.0, 100.0);
     let mut overlay = OverlaySurface::popover(801, overlay_rect);
     overlay.clips.push(rounded_clip(overlay_rect, 8.0));
@@ -246,7 +231,6 @@ fn nonzero_rounded_corner_8px_preserves_finite_rounded_clip_and_translates_under
 fn settings_card_and_expander_light_hover_pressed_and_disabled_contracts() {
     let rect = Rect::new(0.0, 0.0, 480.0, 68.0);
 
-    // 1. 可点击 SettingsCard：Hovered -> CARD_BG_HOVER，Pressed -> CARD_BG_PRESSED。
     let mut clickable = SettingsCardDesc::new(rect, "Clickable Card");
     clickable.is_click_enabled = true;
     let hover_out = emit_settings_card(
@@ -286,7 +270,6 @@ fn settings_card_and_expander_light_hover_pressed_and_disabled_contracts() {
         u32::from(Token::CARD_BG_PRESSED.raw())
     );
 
-    // 2. 不可点击 SettingsCard 与禁用 SettingsCard 悬停/按下必须维持 CARD_BG。
     let non_clickable = SettingsCardDesc::new(rect, "Static Card");
     let static_hover = emit_settings_card(
         2,
@@ -326,7 +309,6 @@ fn settings_card_and_expander_light_hover_pressed_and_disabled_contracts() {
         u32::from(Token::CARD_BG.raw())
     );
 
-    // 3. 折叠态 SettingsExpander 悬停/按下消费 CARD_BG_HOVER / CARD_BG_PRESSED，禁用态保持 CARD_BG。
     let collapsed = SettingsExpanderDesc::new(rect, "Collapsed Expander");
     let (exp_hover, exp_press, exp_disabled) = with_text_ctx(|text_ctx| {
         (
@@ -382,7 +364,6 @@ fn settings_card_and_expander_light_hover_pressed_and_disabled_contracts() {
         u32::from(Token::CARD_BG.raw())
     );
 
-    // 4. 浅色调色板下 CARD_BG_HOVER 为柔白半透明纱，绝非纯黑 Token::HOVER。
     let light = unbound_theme::win11::light();
     let card_hover = light.color(Token::CARD_BG_HOVER);
     let generic_hover = light.color(Token::HOVER);
@@ -401,7 +382,6 @@ fn select_and_combobox_border_and_accent_stroke_matrix() {
     let mut select_open = SelectState::new();
     select_open.open();
 
-    // Select: 鼠标展开（focused=true, focus_visible=false, open=true）保留 CONTROL_STROKE + 底边 CONTROL_STROKE_SECONDARY。
     let s_mouse_open = emit_select(
         10,
         &select_desc,
@@ -422,7 +402,6 @@ fn select_and_combobox_border_and_accent_stroke_matrix() {
     );
     assert!(s_mouse_open.focus_visual.is_none());
 
-    // Select: 键盘焦点展开（focus_visible=true, open=true）切 OUTLINE_STRONG 且隐藏底边次描边。
     let s_kb_open = emit_select(
         10,
         &select_desc,
@@ -443,7 +422,6 @@ fn select_and_combobox_border_and_accent_stroke_matrix() {
     );
     assert!(s_kb_open.focus_visual.is_some());
 
-    // Select: 禁用态优先级高于 focus_visible。
     let s_disabled = emit_select(
         10,
         &select_desc,
@@ -464,7 +442,6 @@ fn select_and_combobox_border_and_accent_stroke_matrix() {
         u32::from(Token::NONE.raw())
     );
 
-    // ComboBox: 同样验证鼠标展开、键盘展开与禁用优先级。
     let combo_desc = ComboboxDesc::new(
         rect,
         vec![ComboItem::new("a", "Alpha"), ComboItem::new("b", "Beta")],
@@ -575,7 +552,6 @@ fn collapsible_zero_double_card_bg_tokens_and_24_state_stable_shape() {
             &[],
         );
 
-        // 1. 单表面所有权（ADR-0132）：外框无填充，杜绝与 Header/Body 的双层 CARD_BG 叠绘。
         assert_eq!(
             idle.primitives[0].fill_token_or_uv,
             u32::from(Token::NONE.raw())
@@ -589,7 +565,6 @@ fn collapsible_zero_double_card_bg_tokens_and_24_state_stable_shape() {
             u32::from(Token::NONE.raw())
         );
 
-        // 2. 外框边框：Idle 使用 CARD_BORDER，Hovered/Pressed 使用 CARD_BORDER_HOVER（非 FOCUS_RING）。
         assert_eq!(
             idle.primitives[0].border_token_or_tex,
             u32::from(Token::CARD_BORDER.raw())
@@ -603,7 +578,6 @@ fn collapsible_zero_double_card_bg_tokens_and_24_state_stable_shape() {
             u32::from(Token::CARD_BORDER_HOVER.raw())
         );
 
-        // 3. Header 消费 CARD_BG / CARD_BG_HOVER / CARD_BG_PRESSED，Body 消费 EXPANDER_CONTENT_BG。
         assert_eq!(
             idle.primitives[1].fill_token_or_uv,
             u32::from(Token::CARD_BG.raw())
@@ -625,7 +599,6 @@ fn collapsible_zero_double_card_bg_tokens_and_24_state_stable_shape() {
             u32::from(Token::EXPANDER_CONTENT_BG.raw())
         );
 
-        // 4. 24 态 stable_shape 图元数恒定。
         let expected_len = idle.primitives.len();
         for phase in [
             PointerPhase::Idle,
@@ -659,7 +632,6 @@ fn collapsible_zero_double_card_bg_tokens_and_24_state_stable_shape() {
 fn surface_chrome_card_zero_attenuation_and_control_pressed_button_slots() {
     let rect = Rect::new(0.0, 0.0, 220.0, 32.0);
 
-    // 1. SurfaceChrome::card 在 Acrylic / Translucent 双主题下均保持 opacity == 1.0。
     for theme in [ThemeKind::Light, ThemeKind::Dark] {
         for style in [SurfaceStyle::Acrylic, SurfaceStyle::Translucent] {
             let resolved = SurfaceChrome::card(rect, 50).resolve(SurfaceContext {
@@ -672,7 +644,6 @@ fn surface_chrome_card_zero_attenuation_and_control_pressed_button_slots() {
         }
     }
 
-    // 2. Button(Secondary) 按压态消费半透明 CONTROL_PRESSED（非不透明 SURFACE_SUNKEN）。
     let mut secondary = ButtonDesc::new(rect, "Apply");
     secondary.variant = ButtonVariant::Secondary;
     let sec_pressed = emit_button(
@@ -689,7 +660,6 @@ fn surface_chrome_card_zero_attenuation_and_control_pressed_button_slots() {
         u32::from(Token::CONTROL_PRESSED.raw())
     );
 
-    // 3. Button(Subtle) 悬停/按压态消费经校准的 HOVER / PRESSED（非亮白 CONTROL_HOVER）。
     let mut subtle = ButtonDesc::new(rect, "Cancel");
     subtle.variant = ButtonVariant::Subtle;
     let sub_hover = emit_button(
@@ -719,7 +689,6 @@ fn surface_chrome_card_zero_attenuation_and_control_pressed_button_slots() {
         u32::from(Token::PRESSED.raw())
     );
 
-    // 4. Select 与 ComboBox 按压态统一消费 CONTROL_PRESSED。
     let select_desc = SelectDesc::new(rect, vec!["Light".into(), "Dark".into()]);
     let select_closed = SelectState::new();
     let s_pressed = emit_select(

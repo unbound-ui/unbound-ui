@@ -1,12 +1,3 @@
-//! 键盘分发、声明式激活会话、复合子键路由、Step 3.5 让渡契约与单向意图桥接（ADR-0108）。
-//!
-//! 本模块从 `crates/unbound-app/src/lib.rs` 中物理抽离键盘输入核心运行时链路，
-//! 将纯决策逻辑拆分至三个无状态子模块以支持高覆盖率无头单测：
-//! - [`activation`]：声明式 `ActivationPolicy` 仲裁、逐窗 `PressedKeySession` 与幽灵空格抑制；
-//! - [`key_capture`]：Step 3.5 `KeyCapturePolicy` 沿祖先 `FocusScope` 链由内向外让渡；
-//! - [`routing`]：复合子键透明路由 `(host_key, active_sub_key)`、双模 `RovingActivation`
-//!   与 `WidgetIntent` 绑定目标解析。
-
 pub mod activation;
 pub mod bring_into_view;
 pub mod key_capture;
@@ -53,19 +44,16 @@ use crate::{
 use unbound_input::ScopeId;
 
 impl<A: Application> AppRuntime<A> {
-    /// 查询当前窗口活跃的键盘按压激活会话（逐窗隔离）。
     #[must_use]
     pub const fn pressed_key_session(&self) -> Option<PressedKeySession> {
         self.pressed_key_session
     }
 
-    /// 写入当前窗口的 `PressedKeySession`（供无头键盘测试构造按压会话场景）。
     pub(crate) fn set_pressed_key_session(&mut self, session: Option<PressedKeySession>) {
         self.pressed_key_session = session;
         self.ctx.pressed = self.effective_pressed_node();
     }
 
-    /// 返回当前应对渲染/控件暴露的按压节点键（指针按压优先，其次键盘 `PressedKeySession`）。
     #[must_use]
     pub(crate) fn effective_pressed_node(&self) -> Option<u64> {
         self.router
@@ -74,7 +62,6 @@ impl<A: Application> AppRuntime<A> {
             .or_else(|| self.pressed_key_session.map(|session| session.node))
     }
 
-    /// 原子清零当前窗口的 `PressedKeySession`，并在视觉按压态变化时请求重绘。
     pub(crate) fn clear_pressed_key_session(&mut self) -> bool {
         if self.pressed_key_session.take().is_some() {
             self.ctx.pressed = self.effective_pressed_node();
@@ -85,7 +72,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 监测模态焦点陷阱栈变更；新模态入栈时原子清零残留的 `PressedKeySession`。
     pub(crate) fn sync_modal_stack_press_guard(&mut self) -> bool {
         let current_modal = self.focus.active_modal_scope();
         let modal_pushed = current_modal.is_some() && current_modal != self.last_active_modal_scope;
@@ -100,7 +86,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 判断当前聚焦节点是否为多行文本输入控件（`TextArea` / `CodeEditor` / `TextInputMode::MultiLine`）。
     fn is_focused_multiline_text_input(&self, focused_key: Option<u64>) -> bool {
         let Some(key) = focused_key else {
             return false;
@@ -125,7 +110,6 @@ impl<A: Application> AppRuntime<A> {
             })
     }
 
-    /// 冒泡末位兜底评估顶层模态的 `DefaultActionPolicy`（带首帧惯性抑制、连发抑制与残余按压抑制）。
     fn try_trigger_modal_default_action(
         &mut self,
         key: AppKey,
@@ -169,15 +153,12 @@ impl<A: Application> AppRuntime<A> {
         Some(dirty)
     }
 
-    /// Step 2.5：顶层上下文菜单键盘会话分发（完整支持上下/Home/End/左右子菜单/Typeahead/Enter/Space/Esc）。
     fn try_dispatch_step25_context_menu(
         &mut self,
         key: AppKey,
         pressed: bool,
         modifiers: Modifiers,
     ) -> Option<DirtyFlags> {
-        // `Escape` 交由 Step 4 `OverlayManager` 统一按 ADR-0061 契约关闭全部菜单层级并同步清理受管 Tooltip；
-        // 逐级收起子菜单由 `Left` 方向键经 `handle_keyboard_session` 完成。
         if !pressed || key == AppKey::Escape || self.active_context_menus.is_empty() {
             return None;
         }
@@ -292,7 +273,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// Step 2.5：顶层展开态 `Select` 弹层键盘会话分发（截获导航/确认/关闭并同步 `ActiveDescendant`）。
     fn try_dispatch_step25_select_popup(
         &mut self,
         key: AppKey,
@@ -302,8 +282,6 @@ impl<A: Application> AppRuntime<A> {
         if !pressed || !should_select_session_intercept(key, modifiers) {
             return None;
         }
-        // 仅允许当前顶层模态（若存在）子树内的展开态 `Select` 抢占键盘会话，并按 `(popup_z, idx)` 择优，
-        // 避免底层 `Flyout` 内的 `Select` 越权截获 `Escape` 导致上层 `Modal` 无法退栈。
         let top_modal = self.overlays.top_modal_node();
         let popup = self
             .active_select_popups
@@ -420,7 +398,6 @@ impl<A: Application> AppRuntime<A> {
         Some(dirty)
     }
 
-    /// Step 2.5：展开态 `Combobox` 键盘会话分发（仅截获导航与确认键，放行字符与编辑键给输入框）。
     fn try_dispatch_step25_combobox(
         &mut self,
         key: AppKey,
@@ -523,7 +500,6 @@ impl<A: Application> AppRuntime<A> {
         Some(dirty)
     }
 
-    /// 将命中的主热区键、子热区键或子焦点键解析为 `(host_key, active_sub_key)` 透明路由。
     pub(crate) fn resolve_mounted_widget_route(&self, key: u64) -> Option<MountedWidgetRoute> {
         resolve_mounted_widget_route(
             key,
@@ -532,7 +508,6 @@ impl<A: Application> AppRuntime<A> {
         )
     }
 
-    /// 识别已挂载宿主控件的类型提示，用于将 `WidgetIntent::SelectIndex` 映射至对应子键。
     fn intent_host_kind(&self, host_key: u64) -> IntentHostKind {
         let Some((_, widget)) = self.mounted_widgets.get(&host_key) else {
             return IntentHostKind::Generic;
@@ -549,7 +524,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 以目标节点中心（无矩形时回退当前指针坐标）合成一次标准 `AppEvent::Click` 冒泡。
     pub(crate) fn synthesize_keyboard_click(&mut self, target_key: u64) -> DirtyFlags {
         if let Some(perf_dirty) = self.handle_perf_monitor_control_action(target_key) {
             return perf_dirty;
@@ -569,9 +543,6 @@ impl<A: Application> AppRuntime<A> {
         click_dirty
     }
 
-    /// 将 `UiWidget::reduce` 或 `RovingActivation::FollowFocus` 产出的 `WidgetIntent`
-    /// 统一桥接至 `form_bindings`（`bind_*`）与现有 `bind_action` / `select_action` /
-    /// `segmented_action` / `AppEvent::Click` 链路。
     pub(crate) fn dispatch_widget_intent(
         &mut self,
         host_key: u64,
@@ -641,7 +612,6 @@ impl<A: Application> AppRuntime<A> {
         dirty
     }
 
-    /// 响应宿主级内置调试与视口命令（DevTools、性能监测浮层、爆炸视图，ADR-0119）。
     pub(crate) fn try_dispatch_host_command(
         &mut self,
         command_id: &unbound_input::CommandId,
@@ -706,10 +676,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 将单条命中的语义命令优先路由至目标（或聚焦）已挂载 `UiWidget` 的 `reduce`（ADR-0119）。
-    ///
-    /// 若目标控件消费了命令，同步应用 `WidgetIntent` / `form_bindings` 并返回 `Some(dirty)`；
-    /// 否则返回 `None`，由调用方回落 Step 3 原始 `KeyDown` 与 Step 5 应用级 `AppEvent::Command`。
     pub(crate) fn try_dispatch_command_to_mounted_widget(
         &mut self,
         target_key: u64,
@@ -775,7 +741,6 @@ impl<A: Application> AppRuntime<A> {
         Some(dirty)
     }
 
-    /// 键盘分发核心管线：严格按 Step 1 → Step 2 → Step 2.5 → Step 2.8（Widget Command）→ Step 3 → Step 3.5 → Step 4 → Step 5 → Step 6 全序仲裁。
     pub(crate) fn key_inner_with_consumed(
         &mut self,
         key: AppKey,
@@ -804,7 +769,6 @@ impl<A: Application> AppRuntime<A> {
         self.sync_performance_commands_from_ctx();
         let no_mods = !modifiers.ctrl && !modifiers.shift && !modifiers.alt && !modifiers.meta;
 
-        // ── 统一十级全序路由管线计划（由单一快照函数与 InputRoutingPipeline::plan 生成）──
         let text_input_active = self.ctx.is_text_input_active();
         let hotkey_recording = self.ctx.focused_raw().is_some_and(|fk| {
             self.widget_state
@@ -868,7 +832,6 @@ impl<A: Application> AppRuntime<A> {
         );
         let routing_plan = InputArbiter::plan_key(&routing_snapshot, key, modifiers);
 
-        // ── 第 1 级（EngineTransient）：瞬态交互安全逃生与快捷键录制 ──
         if routing_plan.allows_stage(InputRoutingStage::EngineTransient)
             && pressed
             && key == AppKey::Escape
@@ -924,7 +887,6 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // ── 第 3 级（ImeCapture）：IME 组合态保护（preedit 非空时独占 Esc/Enter/方向键/字符键）──
         if routing_plan.allows_stage(InputRoutingStage::ImeCapture)
             && self.ctx.ime_preedit_active
             && InputArbiter::is_ime_exclusive_key(key, modifiers)
@@ -956,18 +918,15 @@ impl<A: Application> AppRuntime<A> {
             return (flags, true);
         }
 
-        // 若存在活跃键盘按压会话，按下 `Escape` 立即原子取消按压态并消费本次按键，杜绝松手误触发。
         if pressed && key == AppKey::Escape && self.clear_pressed_key_session() {
             flags = flags.merge(DirtyFlags::PAINT);
             self.mark(flags);
             return (flags, true);
         }
 
-        // ── 第 4 级（OverlaySession / ModalTrap）：顶层浮层键盘会话（ContextMenu / Select / Combobox）──
         let plan_allows_overlay_or_modal = routing_plan
             .allows_stage(InputRoutingStage::OverlaySession)
             || routing_plan.allows_stage(InputRoutingStage::ModalTrap);
-        // 上下文菜单嵌入式滑块行优先处理左右方向键步进。
         if plan_allows_overlay_or_modal && pressed && matches!(key, AppKey::Left | AppKey::Right) {
             let direction = if key == AppKey::Right { 1 } else { -1 };
             if let Some(slider_dirty) = self.try_step_focused_context_menu_slider(direction) {
@@ -999,7 +958,6 @@ impl<A: Application> AppRuntime<A> {
             return (flags, consumed);
         }
 
-        // 浮层与聚焦控件的 Escape 三段降级（含 EscapePolicy::StrongModal 零穿透硬屏障）：
         if pressed && key == AppKey::Escape {
             if self.cancel_active_panel_stack_drag() {
                 self.force_rebuild = true;
@@ -1033,9 +991,6 @@ impl<A: Application> AppRuntime<A> {
                         .is_some_and(|fk| self.is_node_descendant_of_overlay(fk, modal_key)),
                     crate::overlay_manager::OverlayEscapeResult::PassThrough => false,
                 };
-                // 若顶层可退栈浮层是直接锚定在当前聚焦输入控件上的附着型 Popover，
-                // 须遵循三段降级：先由非空输入控件（如 SearchBox）消费首次 Escape 清空文本，
-                // 未消费时再回落由顶层浮层退栈关闭；其余外部浮层与强模态仍优先拦截。
                 let focused_is_attached_popover_anchor = match (escape_peek, focused_raw) {
                     (
                         crate::overlay_manager::OverlayEscapeResult::Dismissed(top_overlay),
@@ -1057,9 +1012,6 @@ impl<A: Application> AppRuntime<A> {
                     }
                     _ => false,
                 };
-                // 若焦点位于 `AddressBar`（受控或非受控）且顶层可退栈浮层正是该地址栏自身的下拉/快捷气泡，
-                // 则优先交给 `AddressBar` 执行两段式 `Esc`（第 1 下关闭下拉并保留编辑态与文本，第 2 下退出编辑态），
-                // 避免 `OverlayManager` 抢先短路造成失同步；强模态与外部无关浮层优先级不受影响。
                 let focused_address_bar_host = focused_raw.and_then(|fk| {
                     let route = self.resolve_mounted_widget_route(fk)?;
                     let is_active_bar = self
@@ -1136,7 +1088,6 @@ impl<A: Application> AppRuntime<A> {
                         .map(|st| (st.dropdown_open, st.is_breadcrumb_dropdown_open()));
                     drop(store);
                     if outcome.is_consumed() {
-                        // 若 `AddressBar` 自行消费 `Esc` 并关闭了自身下拉，立即同步退栈 `OverlayManager` 登记。
                         if let (Some((was_dd, was_bdd)), Some((now_dd, now_bdd))) =
                             (prev_bar_ov, next_bar_ov)
                         {
@@ -1200,16 +1151,12 @@ impl<A: Application> AppRuntime<A> {
                         }
                     }
                     crate::overlay_manager::OverlayEscapeResult::Dismissed(_) => {
-                        // 若上方非模态 Popover 让权给聚焦输入控件后仍未被消费，则在此直接关闭顶层浮层，
-                        // 防止未消费的 Escape 继续穿透到 app.reduce。
                         let overlay_above_focus = self.overlays.has_escape_dismissible_above_focus(
                             focused_raw,
                             |focused, top_overlay| {
                                 self.is_node_descendant_of_overlay(focused, top_overlay)
                             },
                         );
-                        // 顶层为非模态浮层（如叠于 Modal 之上的 Popover）且未由聚焦文本控件消费时，
-                        // 直接按 OverlaySession 契约退栈，避免落入下层 ModalTrap 的 FocusedControl 冒泡泄漏至 app.reduce。
                         let top_is_non_modal_overlay = self
                             .overlays
                             .top_escape_dismissible_kind()
@@ -1244,7 +1191,6 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // ── 停靠态 DevTools Step 2.5–5 窗口无关 InputArbiter 统一驱动（严格位于宿主 Step 2 IME 与 Step 2.5 强模态之后）──
         if let Some((devtools_flags, consumed)) = self.dispatch_devtools_key_via_arbiter(
             crate::devtools_input_host::DevToolsSurfaceMode::Docked,
             key,
@@ -1254,7 +1200,6 @@ impl<A: Application> AppRuntime<A> {
             return (devtools_flags, consumed);
         }
 
-        // ── 第 2.8 级：受 L0 文本/IME/安全逃生护栏保护的 Widget Command 优先分派（ADR-0119）──
         let text_input_active = self.ctx.is_text_input_active();
         let text_edit_protected =
             text_input_active && InputArbiter::is_text_edit_protected_key(key, modifiers);
@@ -1372,7 +1317,6 @@ impl<A: Application> AppRuntime<A> {
             step28_active_stack = Some(active_stack);
         }
 
-        // ── 第 6 级（FocusedControl）：文本编辑保护与聚焦节点冒泡（聚焦节点 → 祖先链，支持 Propagation::Stop）──
         let mut stopped = false;
         let mut dispatched_to_app = false;
         let mut visited_in_step3: Vec<u64> = Vec::new();
@@ -1410,7 +1354,6 @@ impl<A: Application> AppRuntime<A> {
             return (flags, true);
         }
 
-        // ── 第 7 级（ScopeCapture）：祖先 FocusScope 链由内向外检查 KeyCapturePolicy 作用域让渡契约 ──
         if pressed
             && routing_plan.allows_stage(InputRoutingStage::ScopeCapture)
             && let Some(capture_target) = scope_capture_hit
@@ -1433,7 +1376,6 @@ impl<A: Application> AppRuntime<A> {
             return (flags, true);
         }
 
-        // 模态安全默认动作兜底（单行 TextInput 按 Enter 且 Step 3 未消费时，绝不越权抢占多行 TextArea/IME）。
         if pressed && key == AppKey::Enter && text_edit_protected {
             let focused_key = self
                 .ctx
@@ -1456,8 +1398,6 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // 文本编辑保护键（裸字符 / Shift+字符 / 编辑导航键）在文本输入激活态下不再继续落入 L4/L5 快捷键；
-        // 但返回 `consumed = false`，确保原生窗口层（如 `window_host_core`）继续向运行时补发 `AppEvent::Text`。
         if pressed && text_edit_protected {
             if !dispatched_to_app && !occludes_workspace && !focused_in_devtools {
                 let outcome = self.dispatch_outcome(AppEvent::Key {
@@ -1474,10 +1414,8 @@ impl<A: Application> AppRuntime<A> {
             return (flags, false);
         }
 
-        // ── 第 8 级（NavOrRoving）：L1 框架托管导航、浮层 Esc 与声明式 ActivationPolicy 激活 ──
         let plan_allows_nav = routing_plan.allows_stage(InputRoutingStage::NavOrRoving);
         if pressed {
-            // 4a. 严格三段降级 Esc：顶层强模态硬吞没 / 可关闭浮层退栈 → Scale OSD；无浮层时绝不擅自 blur()。
             if key == AppKey::Escape {
                 match self
                     .overlays
@@ -1517,8 +1455,6 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
 
-            // 4b. Tab / Shift+Tab（严格要求 !ctrl && !alt && !meta）强制消费短路；
-            // 在裸表面或局部输入直通域无 UI 焦点且无模态时透传给宿主。
             if (plan_allows_nav || plan_allows_overlay_or_modal)
                 && !self.effective_bare_surface_tab_passthrough()
                 && let Some(focus_key) = InputArbiter::framework_tab_key(key, modifiers)
@@ -1559,7 +1495,6 @@ impl<A: Application> AppRuntime<A> {
                 return (flags, true);
             }
 
-            // 4c. F6 / Shift+F6 区域循环（模态强隔离 + 非模态 Landmark 自适应；裸表面或局部直通域默认放行）。
             if (plan_allows_nav || plan_allows_overlay_or_modal)
                 && self.effective_landmark_f6_enabled()
                 && let Some(backwards) = InputArbiter::framework_f6_backwards(key, modifiers)
@@ -1599,8 +1534,6 @@ impl<A: Application> AppRuntime<A> {
                         return (flags, true);
                     }
                     F6Result::PassThrough => {
-                        // 当宿主未显式声明独立 Landmark 且 F9 性能浮层在 `!click_through` 下作为唯一地标存在时，
-                        // 支持 `F6` / `Shift+F6` 在宿主区域与 F9 性能浮层地标之间双向切入与切出。
                         if self.performance.managed_overlay
                             && self.performance.is_overlay_visible()
                             && !self.performance.click_through
@@ -1648,7 +1581,6 @@ impl<A: Application> AppRuntime<A> {
                                 return (flags, true);
                             }
                         }
-                        // 当 3D 爆炸视图 HUD 作为唯一非模态地标存在时，支持 `F6` / `Shift+F6` 在宿主与爆炸 HUD 地标间切入切出。
                         if self.exploded_view.is_active()
                             && self.focus.active_modal_scope().is_none()
                             && let Some(hud_first) =
@@ -1688,7 +1620,6 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
 
-            // 4d. Shift+F10 / ContextMenu 键盘触发上下文菜单事件（与鼠标右键共享回退 helper）。
             if (plan_allows_nav || routing_plan.allows_stage(InputRoutingStage::ShortcutScope))
                 && InputArbiter::is_context_menu_key(key, modifiers)
             {
@@ -1716,7 +1647,6 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
 
-            // 4e. RovingPolicy 方向键 / Home / End 组内漫游（区分 FollowFocus 与 ManualActivate）。
             if (plan_allows_nav || plan_allows_overlay_or_modal)
                 && let Some(rk) = InputArbiter::framework_roving_key(key, modifiers)
             {
@@ -1773,7 +1703,6 @@ impl<A: Application> AppRuntime<A> {
                     return (flags, true);
                 }
 
-                // 4e.5 opt-in XYFocus 方向键 2D 空间导航（严格位于 Step 3、Step 3.5 CAPTURE_ARROWS 与 Step 4e RovingPolicy 之后）。
                 let xy_enabled = self.focus.focused().is_some_and(|fid| {
                     self.collector
                         .focus_tree()
@@ -1802,13 +1731,10 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // 4f. 声明式 ActivationPolicy + 逐窗 PressedKeySession（覆盖 KeyDown 与 KeyUp）。
         let active_focused_key = self
             .ctx
             .focused_raw()
             .filter(|_| !occludes_workspace || focused_in_active_overlay);
-        // 模态入栈首帧或残留 Enter 惯性抑制期间，若焦点位于顶层模态内，
-        // 阻断首帧/残留 Enter 触发按钮或容器激活，直接消费并短路返回。
         if pressed
             && key == AppKey::Enter
             && let Some(session) = self.overlays.top_modal_session()
@@ -1871,7 +1797,6 @@ impl<A: Application> AppRuntime<A> {
             ActivationDecision::Ignore => {}
         }
 
-        // 兼容通过 `container_dyn` + `NodeFlags::FOCUSABLE` 注册且未声明显式策略的可聚焦交互容器。
         if pressed
             && no_mods
             && !text_input_active
@@ -1890,7 +1815,6 @@ impl<A: Application> AppRuntime<A> {
             return (flags, true);
         }
 
-        // 4f+. 3D 爆炸视口与双胶囊 HUD 作用域专属键盘交互（`[`/`]`/`S`/裸 `R`/视角预设/相机键鼠操控）。
         if let Some(exploded_key_dirty) = self.handle_exploded_viewport_key(key, pressed, modifiers)
         {
             flags = flags.merge(exploded_key_dirty);
@@ -1898,7 +1822,6 @@ impl<A: Application> AppRuntime<A> {
             return (flags, true);
         }
 
-        // 4g. 模态安全默认动作冒泡末位兜底（不抢占已激活的 Button/Link/focusable_container）。
         if pressed
             && key == AppKey::Enter
             && let Some(default_dirty) = self.try_trigger_modal_default_action(
@@ -1915,7 +1838,6 @@ impl<A: Application> AppRuntime<A> {
             return (flags, true);
         }
 
-        // 4h. 最近可滚祖先 `ScrollableArea` 的键盘翻页（`PageUp`/`PageDown` = 0.85 * viewport、`Home`/`End`）。
         if pressed
             && !text_input_active
             && (plan_allows_nav || plan_allows_overlay_or_modal)
@@ -1928,7 +1850,6 @@ impl<A: Application> AppRuntime<A> {
         }
 
         if pressed {
-            // ── 第 9 级（ShortcutScope）：作用域局部快捷键（沿 FocusScope 祖先链由内向外）→ 全局快捷键 ──
             if step28_shortcut_evaluated {
                 if !step28_unconsumed_matches.is_empty() {
                     let active_stack = step28_active_stack
@@ -2013,8 +1934,6 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // ── 第 10 级（AppFallback）：无焦点兜底广播（仅在未被模态、覆盖层或硬阻断阶段拦截且前序未消费时执行）──
-        // 当焦点位于停靠态 DevTools 内部时，未消费按键严禁泄漏至宿主应用。
         let blocked_by_modal = self.overlays.is_modal_active();
         let block_unfocused_key = self.window_content_overlay.blocks_unfocused_keys();
         let hard_blocked_by_plan = !routing_plan.allows_stage(InputRoutingStage::AppFallback);
@@ -2071,7 +1990,6 @@ mod tests {
         Modifiers, ViewBuilder,
     };
 
-    /// 通用声明式激活测试控件：可自定义 `ActivationPolicy`、是否消费按键以及语义意图。
     #[derive(Clone, Debug)]
     struct PolicyFixtureWidget {
         policy: ActivationPolicy,
@@ -2235,7 +2153,6 @@ mod tests {
         let _ = rt_a.frame(0.0);
         let _ = rt_b.frame(0.0);
 
-        // 1. Button: Enter KeyDown 单次激活 + repeat 过滤 + Space 按压态 + 幽灵空格抑制 + KeyUp 唯一 Click。
         rt_a.focus_node(Some(BTN_KEY));
         let (_, consumed_enter) = rt_a.key_with_repeat_consumed(AppKey::Enter, true, bare, false);
         assert!(consumed_enter);
@@ -2252,11 +2169,9 @@ mod tests {
         assert_eq!(rt_b.pressed_key_session(), None);
         assert_eq!(rt_a.state().clicks, vec![BTN_KEY]);
 
-        // Space 按压期间抑制紧随的 `AppEvent::Text(" ")`。
         let _ = rt_a.text(" ");
         assert!(rt_a.state().texts.is_empty());
 
-        // 松手后合成唯一 Click 并清空按压会话。
         let (_, consumed_space_up) =
             rt_a.key_with_repeat_consumed(AppKey::Space, false, bare, false);
         assert!(consumed_space_up);
@@ -2264,7 +2179,6 @@ mod tests {
         assert_eq!(rt_a.context().pressed, None);
         assert_eq!(rt_a.state().clicks, vec![BTN_KEY, BTN_KEY]);
 
-        // 2. 原子清零测试：set_window_focused(false)、Esc、焦点变更、模态入栈与 PointerDown。
         let _ = rt_a.key_with_repeat_consumed(AppKey::Space, true, bare, false);
         assert!(rt_a.pressed_key_session().is_some());
         let _ = rt_a.set_window_focused(false);
@@ -2299,7 +2213,6 @@ mod tests {
         let _ = rt_a.pointer_down(Vec2::new(500.0, 400.0), PointerButton::Left);
         assert!(rt_a.pressed_key_session().is_none());
 
-        // 3. Toggle / Link / Custom / Step 3 防双触发。
         rt_a.focus_node(Some(TOGGLE_KEY));
         let (_, enter_on_toggle) = rt_a.key_with_repeat_consumed(AppKey::Enter, true, bare, false);
         assert!(!enter_on_toggle);
@@ -2320,7 +2233,6 @@ mod tests {
         let _ = rt_a.key_with_repeat_consumed(AppKey::Space, false, bare, false);
         assert_eq!(rt_a.state().clicks.len(), clicks_before_custom);
 
-        // Step 3 控件已消费 Enter 时，框架绝不二次合成 Click。
         rt_a.focus_node(Some(CONSUMING_BTN));
         let (_, consumed_by_widget) =
             rt_a.key_with_repeat_consumed(AppKey::Enter, true, bare, false);
@@ -2692,7 +2604,6 @@ mod tests {
         let mut rt = AppRuntime::new(CaptureRovingApp, Vec2::new(640.0, 480.0));
         let _ = rt.frame(0.0);
 
-        // Step 3.5: CAPTURE_TAB 抑制焦点迁移，CAPTURE_SPACE 抑制按钮按压激活，TYPE_TO_FILTER 捕获裸字符。
         rt.focus_node(Some(CAPTURE_ITEM));
         let (_, tab_consumed) = rt.key_with_repeat_consumed(AppKey::Tab, true, bare, false);
         assert!(tab_consumed);
@@ -2714,28 +2625,24 @@ mod tests {
             ]
         );
 
-        // 聚焦文本输入态时 TYPE_TO_FILTER 零误触，返回 consumed = false 放行 Text 输入。
         rt.focus_node(Some(TEXT_ITEM));
         let (_, text_char_consumed) =
             rt.key_with_repeat_consumed(AppKey::Character('z'), true, bare, false);
         assert!(!text_char_consumed);
         assert_eq!(rt.state().captured_targets.len(), 3);
 
-        // FollowFocus 漫游移焦后同帧触发目标激活点击。
         rt.focus_node(Some(FOLLOW_A));
         let (_, follow_moved) = rt.key_with_repeat_consumed(AppKey::Right, true, bare, false);
         assert!(follow_moved);
         assert_eq!(rt.context().focused_raw(), Some(FOLLOW_B));
         assert_eq!(rt.state().clicks, vec![FOLLOW_B]);
 
-        // ManualActivate 仅移焦，不合成 Click。
         rt.focus_node(Some(MANUAL_A));
         let (_, manual_moved) = rt.key_with_repeat_consumed(AppKey::Right, true, bare, false);
         assert!(manual_moved);
         assert_eq!(rt.context().focused_raw(), Some(MANUAL_B));
         assert_eq!(rt.state().clicks, vec![FOLLOW_B]);
 
-        // 验证键盘按压态同步暴露至 AppContext::pressed 供绘制/控件呈现 PointerPhase::Pressed。
         let _ = rt.key_with_repeat_consumed(AppKey::Space, true, bare, false);
         assert_eq!(rt.context().pressed, Some(MANUAL_B));
         let _ = rt.frame(0.016);
@@ -2800,7 +2707,6 @@ mod tests {
         let mut rt = AppRuntime::new(FocusLogApp::default(), Vec2::new(400.0, 200.0));
         let _ = rt.frame(0.016);
 
-        // 1. from == to 不发射且不返回任何脏标记。
         let same = FocusChanged {
             from: Some(FocusId::new(101)),
             to: Some(FocusId::new(101)),
@@ -2811,7 +2717,6 @@ mod tests {
         assert_eq!(rt.emit_focus_changed(same), DirtyFlags::NONE);
         assert!(rt.app.events.is_empty());
 
-        // 2. from != to 发射且仅透传宿主返回的 PAINT（不强制附加 LAYOUT）。
         let diff = FocusChanged {
             from: Some(FocusId::new(101)),
             to: Some(FocusId::new(201)),
@@ -2825,7 +2730,6 @@ mod tests {
         assert_eq!(rt.app.events.len(), 1);
         rt.app.events.clear();
 
-        // 3. 公开程序化聚焦入口 focus_node 触发 FocusChanged，重复聚焦同一节点不重复发射。
         rt.focus_node(Some(101));
         assert_eq!(rt.app.events.len(), 1);
         assert_eq!(rt.app.events[0].from, None);
@@ -2838,7 +2742,6 @@ mod tests {
         rt.focus_node(Some(101));
         assert_eq!(rt.app.events.len(), 1);
 
-        // 4. 真实 F6 按键切换地标触发 FocusChanged（含 left_scopes / entered_scopes）。
         let bare = crate::Modifiers::default();
         let (_, f6_consumed) = rt.key_with_repeat_consumed(AppKey::F(6), true, bare, false);
         assert!(f6_consumed);
@@ -2855,7 +2758,6 @@ mod tests {
             &[ScopeId::from_raw(20)]
         );
 
-        // 5. 真实 PointerDown { target: None } 空白点击失焦触发 FocusChanged。
         let _ = rt.dispatch(AppEvent::PointerDown {
             pos: Vec2::new(390.0, 190.0),
             target: None,

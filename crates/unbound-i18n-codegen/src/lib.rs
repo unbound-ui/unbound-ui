@@ -1,16 +1,4 @@
-//! lang-allow: i18n-codegen 单元测试样例包含多语种 TOML 词条
-//! 纯 `build-dependencies` 的 TOML 词典编译期校验与 Rust 代码生成器。
-//!
-//! 实现 8 条 error 级硬拦截规则：
-//! 1. 缺失必选语种文件（或分片目录）；
-//! 2. 重复 key（含单文件内、跨分片重复及生成方法名碰撞）；
-//! 3. 相对基准语种缺 key；
-//! 4. 多余/僵尸 key；
-//! 5. 空值或纯空白值；
-//! 6. `{name}` 占位符集合跨语种严格一致（支持 `{{`/`}}` 字面量花括号转义）；
-//! 7. 复数表 `.zero`/`.one`/`.other` 契约（`.other` 必选；基准内与跨语种占位符对齐；
-//!    基准未定义 `.zero` 时允许其他语种 `.zero` 省略 `{count}`）；
-//! 8. 禁止译文值裸露原始点分键名（如 `toast.clipboard.copy_badge`）。
+// lang-allow: i18n-codegen 单元测试样例包含多语种 TOML 词条
 
 mod codegen;
 mod config;
@@ -23,7 +11,6 @@ use std::path::PathBuf;
 
 pub use config::{CatalogConfig, DEFAULT_BUILTIN_LOCALES, LocaleType};
 
-/// 词典校验或代码生成错误集合。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CodegenError {
     pub errors: Vec<String>,
@@ -42,7 +29,6 @@ impl fmt::Display for CodegenError {
 impl std::error::Error for CodegenError {}
 
 impl CatalogConfig {
-    /// 纯函数校验与代码生成入口，返回 `(generated_rust_source, loaded_toml_files)`。
     pub fn generate_code(&self) -> Result<(String, Vec<PathBuf>), CodegenError> {
         let mut errors = Vec::new();
         if let Err(msg) = parser::validate_struct_name(&self.struct_name) {
@@ -119,14 +105,10 @@ impl CatalogConfig {
         }
     }
 
-    /// 仅执行编译期词典校验并返回已加载的 TOML 文件列表（不生成 Rust 源码）。
     pub fn validate_only(&self) -> Result<Vec<PathBuf>, CodegenError> {
         self.generate_code().map(|(_, files)| files)
     }
 
-    /// 在 `build.rs` 中生成代码至 `OUT_DIR/<out_file>` 并发射精确的文件级 `cargo:rerun-if-changed`。
-    ///
-    /// 若校验失败，向 stderr 输出完整 `[unbound-i18n-codegen ERROR]` 详情并立即退出进程（状态码 1）。
     pub fn generate_to_out_dir(&self, out_file: impl Into<PathBuf>) {
         let out_file = out_file.into();
         if let Err(msg) = parser::validate_out_file(&out_file) {
@@ -152,7 +134,6 @@ impl CatalogConfig {
         for file in &files {
             println!("cargo:rerun-if-changed={}", file.display());
         }
-        // 也监听语种目录与分片目录，确保新增分片文件时能触发重跑。
         println!("cargo:rerun-if-changed={}", self.locales_dir.display());
 
         let dest = out_dir.join(&out_file);
@@ -174,7 +155,6 @@ impl CatalogConfig {
         }
     }
 
-    /// 使用当前配置的 [`Self::out_file`] 调用 [`Self::generate_to_out_dir`]。
     pub fn generate(&self) {
         self.generate_to_out_dir(self.out_file.clone());
     }
@@ -267,9 +247,7 @@ other = "{count} Elemente"
         assert!(code.contains("::unbound_i18n::Locale::EnUs"));
         assert!(code.contains("::unbound_i18n::Locale::ZhCn"));
         assert!(code.contains("::unbound_i18n::Locale::DeDe"));
-        // 转义字面量还原为单花括号 `{url}`。
         assert!(code.contains("\"Use {url} and {host}\""));
-        // 强类型 fmt 方法。
         assert!(code.contains("pub fn fmt_greeting(&self, count: impl ::std::fmt::Display, name: impl ::std::fmt::Display) -> String"));
         assert!(code.contains("pub fn fmt_item_count(&self, count: usize) -> String"));
     }
@@ -598,7 +576,6 @@ other = "{count} 项"
         assert!(msg.contains("[rule 8: raw_key_leak]"));
         assert!(msg.contains("toast.clipboard.copy_badge"));
 
-        // 显式关闭后允许放行（保持向后兼容与特例逃生舱）。
         let files = CatalogConfig::new("ToastStrings", &dir.0)
             .required_locales(["en-US", "zh-CN"])
             .reject_raw_key_values(false)

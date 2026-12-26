@@ -1,9 +1,3 @@
-//! 运行时必须在无窗口、无 GPU 的环境下驱动真实应用。
-//!
-//! 这是“单事件循环”重构的验收测试：计数器应用通过窗口外壳使用的同一个
-//! [`AppRuntime`] 构建、点击与聚焦，并在场景层面断言报告结果。
-//!
-
 use unbound_app::{AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, Modifiers};
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::PointerButton;
@@ -50,7 +44,6 @@ impl Application for Counter {
     }
 
     fn view(&mut self, state: &Self::State, view: &mut unbound_app::ViewBuilder) {
-        // 静态背景图元与按钮并存：单图元按钮合并后按钮仅占 2 个图元，需保留未变更背景以验证悬停仅重绘按钮 span（< 50% 阈值）。
         let mut bg = WidgetOutput::default();
         bg.primitives.push(unbound_widgets::primitive::surface(
             Rect::new(0.0, 0.0, 800.0, 600.0),
@@ -87,8 +80,6 @@ fn runtime() -> AppRuntime<Counter> {
     AppRuntime::new(Counter, Vec2::new(800.0, 600.0))
 }
 
-/// 包含 5,000 个静态背景图元与单个预留 span 的文本字段，
-/// 使得打字不会移动背景图元。
 #[derive(Default)]
 struct TypingScene;
 
@@ -158,7 +149,6 @@ impl Application for TypingScene {
     }
 }
 
-/// 唯一交互节点刻意小于 24px 下限的视图。
 #[derive(Default)]
 struct TinyTarget;
 
@@ -207,7 +197,6 @@ fn inspector_overlay_renders_on_debug_layer_and_reports_hovered_node_box_model()
         "a 6×6 interactive target must fail the touch-target rule"
     );
 
-    // 检查器按帧运行：下一帧会再次报告相同的违规项。
     runtime.frame(1.0 / 60.0);
     assert_eq!(runtime.inspector().violations().len(), violations);
 
@@ -447,7 +436,6 @@ fn clipboard_and_file_drop_events_flow_through_runtime() {
     assert!(runtime.state().hover_cancelled);
 }
 
-/// 用于验证 `TreeView` 展开箭头悬停保活与滚动条按需显隐的无头测试应用。
 #[derive(Default)]
 struct TreeInteractionApp;
 
@@ -496,7 +484,6 @@ fn tree_view_keeps_row_highlighted_on_toggle_hover_and_hides_scrollbar_when_idle
     let mut rt = AppRuntime::new(TreeInteractionApp, Vec2::new(800.0, 600.0));
     rt.frame(0.0);
 
-    // 1. 内容溢出但指针未悬停且未滚动时，按 ADR-0031 渲染克制的 2px 半透明细指示条（轨道胶囊透明）
     let sb_key = TREE_KEY ^ 0x5452_4545_0003;
     let (sb_start, sb_end) = rt.scene().node_spans[&sb_key];
     let sb_prims = &rt.scene().primitives[sb_start as usize..sb_end as usize];
@@ -520,7 +507,6 @@ fn tree_view_keeps_row_highlighted_on_toggle_hover_and_hides_scrollbar_when_idle
         "idle overflowing tree scrollbar must use restrained idle opacity"
     );
 
-    // 2. 将指针移至第 1 行的展开箭头热区 `tree_toggle_node(1)`，验证整行仍保持 NAV_HOVER 高亮且滚动条显露
     let toggle_key = unbound_widgets::tree_toggle_node(1);
     let toggle_region = rt
         .router()
@@ -592,7 +578,6 @@ fn tree_view_row_and_background_hover_reveals_thin_scrollbar_without_expanding()
     rt.frame(0.0);
     let sb_key = TREE_KEY ^ 0x5452_4545_0003;
 
-    // 1. 指针悬停树条目行中心（远离右侧滚动条轨道）：唤醒 2px 细线可见态，但不展开为粗滑块与轨道胶囊。
     let row1_bounds = rt
         .router()
         .regions()
@@ -623,7 +608,6 @@ fn tree_view_row_and_background_hover_reveals_thin_scrollbar_without_expanding()
         "hovering a tree row must reveal the thin scrollbar indicator"
     );
 
-    // 2. 指针悬停树视口背景（第 1 行与第 2 行之间的分区分隔空隙）：同样仅保持 2px 细线可见且不展开。
     let row2_bounds = rt
         .router()
         .regions()
@@ -687,7 +671,6 @@ fn tree_view_scrollbar_hover_and_drag_expands_scrollbar() {
         .expect("vertical scrollbar thumb hit region")
         .bounds;
 
-    // 1. 悬停垂直滚动条轨道（滑块下方轨道处）：展开轨道胶囊与粗滑块。
     let track_only_pos = Vec2::new(track_bounds.center().x, track_bounds.max().y - 4.0);
     rt.pointer_move(track_only_pos);
     rt.frame(1.0 / 60.0);
@@ -703,7 +686,6 @@ fn tree_view_scrollbar_hover_and_drag_expands_scrollbar() {
         "hovering the overflowing scrollbar track must expand the thumb width"
     );
 
-    // 2. 悬停垂直滚动条滑块：保持展开态。
     rt.pointer_move(thumb_bounds.center());
     rt.frame(1.0 / 60.0);
     let (sb_start, sb_end) = rt.scene().node_spans[&sb_key];
@@ -718,7 +700,6 @@ fn tree_view_scrollbar_hover_and_drag_expands_scrollbar() {
         "hovering the scrollbar thumb must expand the thumb width"
     );
 
-    // 3. 按下并向轨道外侧拖拽滑块：拖拽期间仍维持展开态。
     rt.pointer_down(thumb_bounds.center(), PointerButton::Left);
     rt.pointer_move(Vec2::new(60.0, thumb_bounds.center().y + 24.0));
     rt.frame(1.0 / 60.0);
@@ -734,7 +715,6 @@ fn tree_view_scrollbar_hover_and_drag_expands_scrollbar() {
         "dragging the scrollbar thumb must keep the thumb expanded"
     );
 
-    // 4. 松开并移出树视口后恢复未展开细线态。
     rt.pointer_up(
         Vec2::new(60.0, thumb_bounds.center().y + 24.0),
         PointerButton::Left,
@@ -809,7 +789,6 @@ fn tree_view_wheel_and_keyboard_scroll_reveals_thin_scrollbar_without_expanding(
     rt.frame(0.0);
     let sb_key = TREE_KEY ^ 0x5452_4545_0003;
 
-    // 1. 滚轮在树行区滚动并将指针移出树视口：细线滚动条保持可见，但绝不误触发悬停展开。
     rt.wheel(Vec2::new(80.0, 60.0), Vec2::new(0.0, -1.0));
     rt.pointer_move(Vec2::new(500.0, 500.0));
     rt.frame(1.0 / 60.0);
@@ -830,7 +809,6 @@ fn tree_view_wheel_and_keyboard_scroll_reveals_thin_scrollbar_without_expanding(
         "wheel scroll must reveal the thin scrollbar indicator"
     );
 
-    // 2. 等待细线淡出回静止态，再触发键盘翻页滚动：再次唤醒细线可见态且不误触发悬停展开。
     for _ in 0..4 {
         rt.frame(1.0);
     }
@@ -854,7 +832,6 @@ fn tree_view_wheel_and_keyboard_scroll_reveals_thin_scrollbar_without_expanding(
     );
 }
 
-/// 用于验证 `AddressBar` 在无头运行时自动追踪子热区悬停/按压态的测试应用。
 #[derive(Default)]
 struct AddressBarAutoTrackApp;
 
@@ -917,7 +894,6 @@ fn address_bar_automatically_tracks_sub_hit_hover_press_and_outer_border() {
         .expect("RootChevron sub hit region")
         .bounds;
 
-    // 悬停 RootChevron：业务层未手动写 hovered_hit，但运行时应自动高亮 RootChevron 且地址框外边框保持 OUTLINE_STRONG
     rt.pointer_move(rc_bounds.center());
     rt.frame(1.0 / 60.0);
 
@@ -942,7 +918,6 @@ fn address_bar_automatically_tracks_sub_hit_hover_press_and_outer_border() {
         "address box outer border must remain OUTLINE_STRONG while hovering RootChevron"
     );
 
-    // 按下 RootChevron：运行时自动派生 pressed_hit 并切换为 Token::PRESSED
     rt.pointer_down(rc_bounds.center(), PointerButton::Left);
     rt.frame(1.0 / 60.0);
 

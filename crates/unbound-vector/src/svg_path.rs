@@ -1,5 +1,3 @@
-//! SVG Path（`M/L/H/V/C/S/Q/T/A/Z`）解析器与二次贝塞尔降阶（S5.6）。
-
 use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
@@ -9,47 +7,33 @@ use unbound_math::Vec2;
 
 use crate::{QuadSegment, cubic_to_quads_stack, is_finite_vec2, sanitize_tolerance};
 
-/// 单条 SVG 路径允许产出的二次贝塞尔线段硬上限，防止畸形输入引发无界内存分配（DoS）。
 pub const MAX_SVG_SEGMENTS: usize = 65_536;
 
-/// SVG 路径 `d` 属性格式错误时返回的错误类型。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SvgPathError {
-    /// 语法错误附近的字节偏移量。
     pub offset: usize,
-    /// 人类可读的错误原因。
     pub message: &'static str,
 }
 
-/// 从 SVG 路径中提取的单条闭合或开放子路径。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SvgSubpath {
-    /// 在 [`SvgPath::segments`] 中的起始索引。
     pub start: usize,
-    /// 该子路径包含的 [`QuadSegment`] 数量。
     pub len: usize,
-    /// 该子路径是否由 `Z`/`z` 闭合。
     pub closed: bool,
 }
 
-/// 已解析并降阶为二次贝塞尔的 SVG 路径。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SvgPath {
-    /// [`Self::segments`] 中的子路径切片范围。
     pub subpaths: Vec<SvgSubpath>,
-    /// 按顺序排列的所有二次贝塞尔线段。
     pub segments: Vec<QuadSegment>,
-    /// 所有控制点的轴对齐 `(min, max)` 包围盒。
     pub bounds: (Vec2, Vec2),
 }
 
 impl SvgPath {
-    /// 解析 SVG `d` 字符串，并在 `tolerance` 容差内将所有三次曲线/圆弧降阶为二次曲线。
     pub fn parse(d: &str, tolerance: f32) -> Result<Self, SvgPathError> {
         parse_svg_path(d, tolerance)
     }
 
-    /// 在保持宽高比的前提下，将所有线段缩放并平移至目标矩形内。
     #[must_use]
     pub fn scaled_into(
         &self,
@@ -88,12 +72,10 @@ impl SvgPath {
     }
 }
 
-/// 供 [`SvgPathCache`] 借用查询的复合键 trait，避免缓存命中时分配 `String`。
 trait SvgPathCacheKey {
     fn key_parts(&self) -> (&str, u32);
 }
 
-/// [`SvgPathCache`] 内部持有的所有权缓存键。
 #[derive(Debug, PartialEq, Eq)]
 struct OwnedSvgPathKey(String, u32);
 
@@ -137,18 +119,12 @@ impl<'a> Borrow<dyn SvgPathCacheKey + 'a> for OwnedSvgPathKey {
     }
 }
 
-/// 以 `(d_string, quantised_tolerance)` 为键的有界 LRU [`SvgPath`] 解析缓存。
 #[derive(Debug)]
 pub struct SvgPathCache {
-    /// 缓存最大条目数（至少为 1，确保 [`Self::get_or_parse`] 始终能返回借用）。
     max_entries: usize,
-    /// 单调递增的访问时钟，用于淘汰最久未使用（LRU）槽位。
     access_clock: u64,
-    /// 键到 [`Self::paths`] / [`Self::last_used`] 槽位索引的映射，支持 `&str` 借用单次查询且命中零分配。
     index: HashMap<OwnedSvgPathKey, usize>,
-    /// 已解析路径的紧凑存储表。
     paths: Vec<SvgPath>,
-    /// 与 [`Self::paths`] 一一对应的最近访问时钟值。
     last_used: Vec<u64>,
 }
 
@@ -159,10 +135,8 @@ impl Default for SvgPathCache {
 }
 
 impl SvgPathCache {
-    /// 默认最大缓存条目数。
     pub const DEFAULT_CAPACITY: usize = 512;
 
-    /// 创建指定条目上限的缓存；上限至少夹紧为 `1`。
     #[must_use]
     pub fn with_capacity(max_entries: usize) -> Self {
         let cap = max_entries.max(1);
@@ -175,25 +149,21 @@ impl SvgPathCache {
         }
     }
 
-    /// 返回缓存允许的最大条目数。
     #[must_use]
     pub fn capacity(&self) -> usize {
         self.max_entries
     }
 
-    /// 返回当前已缓存的条目数。
     #[must_use]
     pub fn len(&self) -> usize {
         self.index.len()
     }
 
-    /// 返回缓存是否为空。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.index.is_empty()
     }
 
-    /// 查询指定 `(d, tolerance)` 是否命中缓存（不更新 LRU 访问顺序）。
     #[must_use]
     pub fn contains(&self, d: &str, tolerance: f32) -> bool {
         let q_tol = quantise_tolerance(tolerance);
@@ -201,7 +171,6 @@ impl SvgPathCache {
         self.index.contains_key(lookup)
     }
 
-    /// 清空所有缓存条目并归零访问时钟。
     pub fn clear(&mut self) {
         self.index.clear();
         self.paths.clear();
@@ -209,7 +178,6 @@ impl SvgPathCache {
         self.access_clock = 0;
     }
 
-    /// 解析 `d` 或返回此前缓存的 [`SvgPath`]；超上限时淘汰最久未使用的条目。
     pub fn get_or_parse(&mut self, d: &str, tolerance: f32) -> Result<&SvgPath, SvgPathError> {
         let q_tol = quantise_tolerance(tolerance);
         let lookup: &dyn SvgPathCacheKey = &(d, q_tol);
@@ -256,7 +224,6 @@ impl SvgPathCache {
     }
 }
 
-/// 将浮点容差量化为整型缓存键分量。
 #[inline]
 fn quantise_tolerance(tolerance: f32) -> u32 {
     let tol = sanitize_tolerance(tolerance, 1e-4).min(1_000_000.0);
@@ -447,7 +414,6 @@ fn extend_cubic_bounded(
     Ok(())
 }
 
-/// 将 SVG 路径 `d` 属性解析为二次贝塞尔线段。
 pub fn parse_svg_path(d: &str, tolerance: f32) -> Result<SvgPath, SvgPathError> {
     let tol = sanitize_tolerance(tolerance, 1e-3);
     let mut scan = Scanner::new(d);
@@ -477,7 +443,6 @@ pub fn parse_svg_path(d: &str, tolerance: f32) -> Result<SvgPath, SvgPathError> 
             scan.pos += 1;
             active_cmd = Some(cmd);
         } else if active_cmd.is_some() && scan.has_more_numbers() {
-            // 重复上一条命令（M/m 除外，后续坐标转为 L/l）。
             if active_cmd == Some(b'M') {
                 active_cmd = Some(b'L');
             } else if active_cmd == Some(b'm') {
@@ -666,7 +631,6 @@ pub fn parse_svg_path(d: &str, tolerance: f32) -> Result<SvgPath, SvgPathError> 
     })
 }
 
-/// 将 SVG 椭圆弧转换为三次贝塞尔线段，再降阶为二次贝塞尔线段。
 #[allow(clippy::too_many_arguments)]
 fn arc_to_quads(
     p0: Vec2,

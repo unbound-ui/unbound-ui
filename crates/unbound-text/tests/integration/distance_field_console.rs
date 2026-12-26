@@ -1,5 +1,3 @@
-// 距离场与合成组及解除 DirectWrite 距离场绑定的无头集成测试。
-
 use unbound_math::Vec2;
 use unbound_text::{
     BlendSpace, CapabilityStatus, DistanceFieldMode, GlyphCache, InvalidationTier, LayerMode,
@@ -14,7 +12,6 @@ fn distance_field_modes_and_composition_settings_roundtrip() {
     assert_eq!(settings.layer_mode, LayerMode::Direct);
     assert!(!settings.use_sdf);
 
-    // 修改距离场与合成组设置
     settings.distance_field = DistanceFieldMode::Sdf;
     settings.use_sdf = true;
     settings.blend_space = BlendSpace::Linear;
@@ -37,12 +34,10 @@ fn distance_field_active_locks_phase_to_one() {
         use_sdf: true,
         ..Default::default()
     };
-    // 互斥规则生效：强制锁定相位为 1（整像素对齐）
     settings.enforce_constraints();
     assert_eq!(settings.phase_mode, PhaseMode::One);
     assert!(settings.snap_phases());
 
-    // 验证 apply_settings 同样强制锁定 snap_phases 为 true
     let mut engine = TextEngine::new();
     let mut cache = GlyphCache::new();
     let mut sdf_settings = cache.settings().clone();
@@ -75,7 +70,6 @@ fn directwrite_coverage_generates_distance_field() {
     let mut engine = TextEngine::new();
     let mut cache = GlyphCache::with_backend(RasterBackend::DirectWrite);
 
-    // 启用距离场
     let mut settings = cache.settings().clone();
     settings.raster_backend = RasterBackend::DirectWrite;
     settings.distance_field = DistanceFieldMode::Sdf;
@@ -91,7 +85,6 @@ fn directwrite_coverage_generates_distance_field() {
     let initial_resident = cache.resident_glyphs();
     assert_eq!(initial_resident, 1);
 
-    // 检查待上传更新队列，SDF 产物必须送入 RGBA 图集（AtlasTarget::Color）
     let updates = cache.take_updates();
     assert!(!updates.is_empty(), "must have atlas updates");
     let has_color_update = updates

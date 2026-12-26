@@ -1,6 +1,4 @@
-//! 首页落地页（Landing）：无示例外框、无旋钮与代码折叠条，专注品牌首屏、引擎核心能力、
-//! 最近访问/收藏快捷区与 10 大功能分类导览网格（ADR 0036）。
-//! lang-allow: bilingual home landing copy; Chinese is the zh-CN half
+// lang-allow: bilingual home landing copy; Chinese is the zh-CN half
 
 use accesskit::Role;
 use unbound_app::Locale;
@@ -31,10 +29,8 @@ pub const INFO: PageInfo = PageInfo {
     keywords: "overview hero gallery start home controls categories",
 };
 
-/// 首屏 CTA 跳转的目标页面。
 pub const HERO_TARGETS: [PageId; 2] = [PageId::Components, PageId::Viewport];
 
-/// 首次打开且尚无最近访问记录时展示的精选推荐控件。
 pub const FEATURED_CONTROLS: [WidgetCatalogId; 4] = [
     WidgetCatalogId::Button,
     WidgetCatalogId::NavigationView,
@@ -42,7 +38,6 @@ pub const FEATURED_CONTROLS: [WidgetCatalogId; 4] = [
     WidgetCatalogId::NodeGraph,
 ];
 
-/// 四项核心引擎特性展示。
 pub const CAPABILITIES: [(&str, &str, PageId, Icon); 4] = [
     (
         "Typography",
@@ -70,7 +65,6 @@ pub const CAPABILITIES: [(&str, &str, PageId, Icon); 4] = [
     ),
 ];
 
-/// 按当前语言返回四项核心特性的本地化标题与副标题。
 const fn localized_capability(index: usize, locale: Locale) -> (&'static str, &'static str) {
     match locale {
         Locale::EnUs | Locale::JaJp | Locale::KoKr | Locale::DeDe | Locale::FrFr => {
@@ -85,7 +79,6 @@ const fn localized_capability(index: usize, locale: Locale) -> (&'static str, &'
     }
 }
 
-/// 保留兼容导出：指向核心引擎专题页。
 pub const INDEX_PAGES: [PageId; 12] = [
     PageId::Colors,
     PageId::Typography,
@@ -101,8 +94,6 @@ pub const INDEX_PAGES: [PageId; 12] = [
     PageId::A11y,
 ];
 
-/// 保留非空元数据以兼容现有静态检查；实际首页走 [`draw_landing`] 落地页模板，
-/// 不再套用 `ExampleCard` 外框、旋钮与代码折叠条。
 pub const EXAMPLES: &[ExampleDef] = &[ExampleDef::new(
     "Unbound UI Gallery",
     "Landing page rendered directly without ExampleCard chrome.",
@@ -145,7 +136,6 @@ fn quick_columns(width: f32) -> usize {
     }
 }
 
-/// 计算首页落地页在指定宽度与状态下的总高度（逻辑像素）。
 #[must_use]
 pub fn landing_height(width: f32, state: &GalleryState) -> f32 {
     let cap_cols = if width >= 760.0 {
@@ -195,7 +185,6 @@ pub fn landing_height(width: f32, state: &GalleryState) -> f32 {
         + 16.0
 }
 
-/// 返回首页快捷访问区当前展示的控件列表。
 #[must_use]
 pub fn quick_access_items(state: &GalleryState) -> Vec<WidgetCatalogId> {
     if state.home_quick_tab == 1 {
@@ -207,18 +196,15 @@ pub fn quick_access_items(state: &GalleryState) -> Vec<WidgetCatalogId> {
     }
 }
 
-/// 绘制首页落地页（无 `ExampleCard` 外框、无旋钮、无代码折叠条）。
 pub fn draw_landing(canvas: &mut Canvas<'_>, state: &GalleryState, body: Rect) {
     let mut y = body.origin.y;
     let width = body.size.x;
     let zh = state.locale.is_zh();
 
-    // 1. Compact Unbound Hero 首屏
     let hero_rect = Rect::new(body.origin.x, y, width, HERO_HEIGHT);
     draw_landing_hero(canvas, state, hero_rect, zh);
     y += HERO_HEIGHT + SECTION_GAP;
 
-    // 1.5 Standalone Window Demos（独立窗口旗舰演示一键启动区）
     draw_section_heading(
         canvas,
         Rect::new(body.origin.x, y, width, SECTION_HEAD_H),
@@ -327,7 +313,6 @@ pub fn draw_landing(canvas: &mut Canvas<'_>, state: &GalleryState, body: Rect) {
         + (demo_rows.saturating_sub(1)) as f32 * GRID_GAP
         + SECTION_GAP;
 
-    // 2. Engine Highlights（4 张引擎能力横卡）
     draw_section_heading(
         canvas,
         Rect::new(body.origin.x, y, width, SECTION_HEAD_H),
@@ -374,7 +359,6 @@ pub fn draw_landing(canvas: &mut Canvas<'_>, state: &GalleryState, body: Rect) {
     y +=
         cap_rows as f32 * CAP_CARD_H + (cap_rows.saturating_sub(1)) as f32 * GRID_GAP + SECTION_GAP;
 
-    // 3. Quick Access（Recent | Favorites 快捷访问区）
     draw_quick_access_header(
         canvas,
         state,
@@ -429,7 +413,6 @@ pub fn draw_landing(canvas: &mut Canvas<'_>, state: &GalleryState, body: Rect) {
             + SECTION_GAP;
     }
 
-    // 4. Explore by Category（10 大功能分类导览网格）
     draw_section_heading(
         canvas,
         Rect::new(body.origin.x, y, width, SECTION_HEAD_H),
@@ -475,7 +458,6 @@ pub fn draw_landing(canvas: &mut Canvas<'_>, state: &GalleryState, body: Rect) {
             palette.card_border
         };
         canvas.rect(cell, 8.0, bg, border, 1.0, 0.0);
-        // 裁剪分类卡片内部内容，防止长标题或简介溢出卡片边界。
         canvas.begin_clip(cell);
 
         let icon_fg = palette.text;
@@ -594,7 +576,6 @@ fn draw_quick_access_header(canvas: &mut Canvas<'_>, state: &GalleryState, rect:
         AlignY::Center,
     );
 
-    // Recent | Favorites 轻量分段切换条（Fluent 2 r=4.0 柔底 + 2px 底部指示条）
     let tabs = [
         (0u8, if zh { "最近" } else { "Recent" }),
         (1u8, if zh { "收藏" } else { "Favorites" }),
@@ -669,7 +650,6 @@ fn draw_landing_hero(canvas: &mut Canvas<'_>, state: &GalleryState, rect: Rect, 
         rect.size.y - pad_y * 2.0,
     );
 
-    // 首页 Hero 采用 Fluent 2 沉静中性卡片基底（r=8.0 + 1px CARD_BORDER），移除高饱和装饰色块与波浪。
     canvas.rect(rect, 8.0, palette.card_bg, palette.card_border, 1.0, 0.0);
     let left_w = if compact {
         rect.size.x - pad_x * 2.0
@@ -752,7 +732,6 @@ fn draw_landing_hero(canvas: &mut Canvas<'_>, state: &GalleryState, rect: Rect, 
         );
     }
 
-    // 右侧实时引擎状态子卡（使用下沉中性表面避免与 Hero 卡片同色叠压）
     if !compact {
         canvas.rect(
             stat,
@@ -853,7 +832,6 @@ fn draw_landing_hero(canvas: &mut Canvas<'_>, state: &GalleryState, rect: Rect, 
     );
 }
 
-/// 为 10 个功能分类返回直观的展台矢量图标。
 #[must_use]
 pub const fn category_widget_icon(cat: ControlCategory) -> Icon {
     match cat {
@@ -870,12 +848,10 @@ pub const fn category_widget_icon(cat: ControlCategory) -> Icon {
     }
 }
 
-/// 兼容旧分派入口（当以 `DemoKind::Hero` 单独调用时）。
 pub fn hero(ctx: &mut DemoCtx<'_, '_>) {
     draw_landing_hero(ctx.canvas, ctx.state, ctx.rect, ctx.state.locale.is_zh());
 }
 
-/// 兼容旧分派入口。
 pub fn capability_grid(ctx: &mut DemoCtx<'_, '_>) {
     let rect = ctx.rect;
     let columns = if rect.size.x >= 620.0 { 2 } else { 1 };
@@ -906,7 +882,6 @@ pub fn capability_grid(ctx: &mut DemoCtx<'_, '_>) {
     }
 }
 
-/// 兼容旧分派入口。
 pub fn control_index(ctx: &mut DemoCtx<'_, '_>) {
     let rect = ctx.rect;
     let cols = category_columns(rect.size.x);

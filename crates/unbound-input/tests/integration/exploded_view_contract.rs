@@ -1,5 +1,3 @@
-//! 爆炸视图 3D 轨道相机与按层双通道射线求交契约测试（#1543）。
-
 use std::time::Instant;
 
 use unbound_input::{
@@ -30,7 +28,6 @@ fn camera_presets_reset_and_parameter_clamping() {
     assert_eq!(cam.fov_y_deg, EXPLODED_FOV_Y_DEG);
     assert_eq!(cam.projection, ExplodedProjection::Perspective);
 
-    // 偏航角支持 360° 自由绕转，俯仰角钳制在 [-85°, +85°]。
     cam.orbit_by(360.0 + 15.0, 200.0);
     assert!((cam.yaw_deg - 47.0).abs() < 1e-4);
     assert_eq!(cam.pitch_deg, EXPLODED_PITCH_MAX_DEG);
@@ -39,7 +36,6 @@ fn camera_presets_reset_and_parameter_clamping() {
     assert!((cam.yaw_deg - 307.0).abs() < 1e-4);
     assert_eq!(cam.pitch_deg, EXPLODED_PITCH_MIN_DEG);
 
-    // 缩放每格 1.12x，并钳制于 [0.25, 4.0]。
     cam.set_zoom(1.0);
     cam.zoom_by_steps(1.0);
     assert!((cam.zoom - EXPLODED_ZOOM_STEP).abs() < 1e-5);
@@ -48,20 +44,17 @@ fn camera_presets_reset_and_parameter_clamping() {
     cam.zoom_by_steps(-100.0);
     assert_eq!(cam.zoom, EXPLODED_ZOOM_MIN);
 
-    // Pan 钳制在宿主尺寸 ±1.5x 内。
     let vp_size = Vec2::new(1000.0, 600.0);
     cam.pan_by(Vec2::new(5000.0, -5000.0), vp_size);
     assert_eq!(cam.pan_offset.x, vp_size.x * EXPLODED_PAN_LIMIT_FACTOR);
     assert_eq!(cam.pan_offset.y, -vp_size.y * EXPLODED_PAN_LIMIT_FACTOR);
 
-    // 预设视角 Top / Side / Iso。
     cam.apply_preset(ExplodedCameraPreset::Top);
     assert_eq!((cam.yaw_deg, cam.pitch_deg), (0.0, 0.0));
     cam.apply_preset(ExplodedCameraPreset::Side);
     assert_eq!((cam.yaw_deg, cam.pitch_deg), (75.0, 0.0));
     assert!(!cam.is_grazing_view());
 
-    // Reset 恢复 Iso、zoom=1.0、pan=(0,0) 并按层数自适应计算 z_spacing。
     cam.reset(40);
     assert_eq!((cam.yaw_deg, cam.pitch_deg), (32.0, 24.0));
     assert_eq!(cam.zoom, 1.0);
@@ -84,7 +77,6 @@ fn persp_to_ortho_switch_has_zero_jump_on_center_plane_and_roundtrips_rays() {
     let mut ortho = persp;
     ortho.set_projection(ExplodedProjection::Orthographic);
 
-    // 在目标中心平面（z = target_z）上，Persp 与 Ortho 投影尺寸严格零跳变。
     let sample_points = [
         Vec2::new(120.0, 90.0),
         Vec2::new(480.0, 360.0),
@@ -100,7 +92,6 @@ fn persp_to_ortho_switch_has_zero_jump_on_center_plane_and_roundtrips_rays() {
         assert_vec2_close(p_persp, p_ortho, 1e-3);
     }
 
-    // 倾斜视角（Iso + 缩放 + 平移）下，两种投影模式的投影与射线逆投影精确互逆。
     for projection in [
         ExplodedProjection::Perspective,
         ExplodedProjection::Orthographic,
@@ -155,11 +146,9 @@ fn reverse_z_depth_ordering_maps_nearer_planes_to_larger_ndc_z() {
 
 #[test]
 fn front_and_back_360_views_hit_foreground_layer_and_respect_visible_range() {
-    // 模拟 DevTools 停靠左侧（host_offset = (300, 0)），验证 host_pos 与 window_pos 双坐标输出。
     let vp = Rect::new(300.0, 0.0, 900.0, 600.0);
     let host_offset = vp.origin;
 
-    // 三个重叠层：L0、L2、L5，均覆盖宿主中心区域 [350..550, 200..400]（全窗口 [650..850, 200..400]）。
     let regions = vec![
         HitRegion::ui(
             100,
@@ -183,7 +172,6 @@ fn front_and_back_360_views_hit_foreground_layer_and_respect_visible_range() {
     ];
     let index = ExplodedLayerIndex::build(&regions);
 
-    // 1. 正面视角（yaw = 0°, pitch = 0°）：高 layer_id（L5）更近，必须命中节点 300。
     let mut front_cam = ExplodedCamera::default();
     front_cam.apply_preset(ExplodedCameraPreset::Top);
     front_cam.set_z_spacing(24.0);
@@ -199,7 +187,6 @@ fn front_and_back_360_views_hit_foreground_layer_and_respect_visible_range() {
     assert_vec2_close(hit.plane.host_pos, Vec2::new(450.0, 300.0), 1e-2);
     assert_vec2_close(hit.plane.window_pos, center_screen, 1e-2);
 
-    // 2. 可见层过滤：仅显示 0..=2 时，必须同步跳过 L5，命中 L2（节点 200）。
     let filtered_resolver = front_resolver.clone().with_visible_layers(0, 2);
     let filtered_hit = filtered_resolver
         .pick_host_region(&regions, Some(&index), center_screen)
@@ -207,7 +194,6 @@ fn front_and_back_360_views_hit_foreground_layer_and_respect_visible_range() {
     assert_eq!(filtered_hit.region.node, 200);
     assert_eq!(filtered_hit.plane.layer, 2);
 
-    // 3. 背面 360° 视角（yaw = 180°, pitch = 0°）：低 layer_id（L0）更近，必须命中节点 100。
     let mut back_cam = front_cam;
     back_cam.orbit_by(180.0, 0.0);
     assert!(back_cam.is_back_view());
@@ -218,7 +204,6 @@ fn front_and_back_360_views_hit_foreground_layer_and_respect_visible_range() {
     assert_eq!(back_hit.region.node, 100);
     assert_eq!(back_hit.plane.layer, 0);
 
-    // 背面视角叠加可见层过滤 2..=5：跳过 L0，命中 L2（节点 200）。
     let back_filtered = back_resolver.with_visible_layers(2, 5);
     let back_filtered_hit = back_filtered
         .pick_host_region(&regions, Some(&index), center_screen)
@@ -233,7 +218,6 @@ fn grazing_angle_and_behind_camera_never_produce_nan_and_clamp_locked_plane() {
     let regions =
         vec![HitRegion::ui(1, 1, Rect::new(100.0, 50.0, 800.0, 600.0)).with_exploded_layer(0)];
 
-    // 1. 精确掠射角（yaw = 90°, pitch = 0° => |forward.z| = 0 < 1e-3）。
     let grazing_cam = ExplodedCamera {
         yaw_deg: 90.0,
         pitch_deg: 0.0,
@@ -251,7 +235,6 @@ fn grazing_angle_and_behind_camera_never_produce_nan_and_clamp_locked_plane() {
         "grazing dead zone must suppress new host clicks"
     );
 
-    // 单平面锁面在掠射奇异态安全沿用 last_valid_host_pos，绝不输出 NaN。
     let fallback = Vec2::new(320.0, 240.0);
     let locked_fallback = grazing_resolver
         .intersect_locked_plane(screen_center, 0, Some(fallback))
@@ -260,12 +243,10 @@ fn grazing_angle_and_behind_camera_never_produce_nan_and_clamp_locked_plane() {
     assert_vec2_close(locked_fallback.host_pos, fallback, 1e-4);
     assert_vec2_close(locked_fallback.window_pos, fallback + vp.origin, 1e-4);
 
-    // 2. 相机背后平面（t <= 0.0）：layer 位于相机后方时必须被拒绝并安全回退。
     let mut behind_cam = ExplodedCamera::default();
     behind_cam.apply_preset(ExplodedCameraPreset::Top);
     behind_cam.set_zoom(4.0);
     behind_cam.set_z_spacing(96.0);
-    // 此时 cam_dist ≈ (300 / tan(17.5°)) / 4 ≈ 237px，而 layer 10 位于 z = 960px > cam_pos.z。
     let behind_resolver = ExplodedRaycastResolver::new(behind_cam, vp, vec![10]);
     assert!(
         behind_resolver
@@ -278,7 +259,6 @@ fn grazing_angle_and_behind_camera_never_produce_nan_and_clamp_locked_plane() {
         .expect("behind-camera locked plane should fall back cleanly");
     assert_vec2_close(locked_behind.host_pos, fallback, 1e-4);
 
-    // 3. 单平面锁面 ±2x 缓冲带钳制：极端视口外屏幕点绝不产生飞点。
     let mut iso_cam = ExplodedCamera::default();
     iso_cam.apply_preset(ExplodedCameraPreset::Iso);
     iso_cam.set_projection(ExplodedProjection::Orthographic);
@@ -303,21 +283,18 @@ fn dual_channel_inspector_hits_closer_visible_node_before_farther_hit_region() {
     cam.apply_preset(ExplodedCameraPreset::Top);
     cam.set_z_spacing(20.0);
 
-    // 底层 L0 有按钮 HitRegion（node 10），前景层 L3 是无热区但有可见背景的静态卡片（node 30）。
     let regions =
         vec![HitRegion::ui(10, 10, Rect::new(200.0, 200.0, 200.0, 200.0)).with_exploded_layer(0)];
     let index = ExplodedLayerIndex::build(&regions);
     let resolver = ExplodedRaycastResolver::new(cam, vp, vec![0, 3]);
     let pt = Vec2::new(300.0, 300.0);
 
-    // 宿主事件通道穿透无热区前景 L3，命中 L0 按钮。
     let host_hit = resolver
         .pick_host_region(&regions, Some(&index), pt)
         .expect("host channel should pass through non-interactive L3 to L0 button");
     assert_eq!(host_hit.region.node, 10);
     assert_eq!(host_hit.plane.layer, 0);
 
-    // 检查器通道逐层联合判定：先测 L3，虽无 HitRegion 但命中可见静态卡片 30，不被底层 L0 按钮抢走。
     let inspector_hit = resolver
         .pick_inspector_channel(&regions, Some(&index), pt, |plane| {
             if plane.layer == 3
@@ -347,7 +324,6 @@ fn router_2d_zero_regression_and_exploded_hover_recalculation() {
     assert!(router.exploded_resolver().is_none());
     assert!(router.exploded_layer_index().is_none());
 
-    // 常规 2D 模式：完全保持原有拾取与悬停行为。
     let regions = vec![
         HitRegion::ui(1, 10, Rect::new(100.0, 100.0, 120.0, 80.0))
             .with_cursor(CursorKind::Pointer)
@@ -363,7 +339,6 @@ fn router_2d_zero_regression_and_exploded_hover_recalculation() {
     assert_eq!(router.hover(), Some(2));
     assert_eq!(router.cursor(), CursorKind::Text);
 
-    // 开启爆炸视图并旋转至 Iso 视角：L4 在屏幕空间位移，set_regions / refresh_at 必须经由 3D 射线重算。
     let mut cam = ExplodedCamera::default();
     cam.apply_preset(ExplodedCameraPreset::Iso);
     cam.set_z_spacing(40.0);
@@ -379,7 +354,6 @@ fn router_2d_zero_regression_and_exploded_hover_recalculation() {
     router.set_exploded_resolver(Some(resolver.clone()));
     assert!(router.exploded_layer_index().is_some());
 
-    // 移动到 L4 投影处，Router 悬停与 pick_by_layer_ray 一致命中节点 2。
     router.refresh_at(l4_screen);
     assert_eq!(router.hover(), Some(2));
     assert_eq!(router.cursor(), CursorKind::Text);
@@ -389,19 +363,16 @@ fn router_2d_zero_regression_and_exploded_hover_recalculation() {
     assert_eq!(direct_hit.region.node, 2);
     assert_eq!(direct_hit.plane.layer, 4);
 
-    // 若可见层过滤为 0..=0，刷新 set_regions 后不闪回 2D 坐标，且在 L0 投影处命中节点 1。
     router.set_exploded_resolver(Some(resolver.with_visible_layers(0, 0)));
     router.set_regions(regions.clone());
     router.refresh_at(l0_screen);
     assert_eq!(router.hover(), Some(1));
     assert_eq!(router.cursor(), CursorKind::Pointer);
 
-    // 2D 调试层（HUD）在原始屏幕坐标优先拦截，不参与 3D 爆炸变换。
     router.refresh_at(Vec2::new(50.0, 16.0));
     assert_eq!(router.hover(), Some(99));
     assert_eq!(router.cursor(), CursorKind::Grab);
 
-    // 关闭爆炸视图后索引立即释放，恢复常规 2D 行为。
     router.set_exploded_resolver(None);
     assert!(router.exploded_layer_index().is_none());
     router.refresh_at(Vec2::new(150.0, 140.0));
@@ -412,7 +383,7 @@ fn router_2d_zero_regression_and_exploded_hover_recalculation() {
 fn raycast_performance_30_layers_thousands_of_regions_under_half_ms() {
     let vp = Rect::new(0.0, 0.0, 1440.0, 900.0);
     let layer_count: u16 = 30;
-    let per_layer: usize = 120; // 30 * 120 = 3,600 HitRegions
+    let per_layer: usize = 120;
     let mut regions = Vec::with_capacity(usize::from(layer_count) * per_layer);
     let mut active_layers = Vec::with_capacity(usize::from(layer_count));
     let mut node_id: u64 = 1;
@@ -437,7 +408,6 @@ fn raycast_performance_30_layers_thousands_of_regions_under_half_ms() {
     let resolver = ExplodedRaycastResolver::new(cam, vp, active_layers);
     let index = ExplodedLayerIndex::build(&regions);
 
-    // 预热一次，再连续执行 200 次全层扫描求交取单次平均耗时（含命中与穿透路径）。
     let probe_points = [
         Vec2::new(720.0, 450.0),
         Vec2::new(360.0, 220.0),
@@ -504,7 +474,6 @@ fn fit_to_stack_centers_target_z_fits_all_8_corners_in_hud_safe_area_and_clamps_
                 "fitted zoom must be clamped to [0.25, 1.0], got {fitted}"
             );
 
-            // 验证 8 个 3D 包围盒顶点全部落入扣除上下 HUD 与边距后的安全区。
             for &x in &[0.0_f32, vp.size.x] {
                 for &y in &[0.0_f32, vp.size.y] {
                     for &z in &[0.0_f32, max_z] {
@@ -527,21 +496,18 @@ fn fit_to_stack_centers_target_z_fits_all_8_corners_in_hud_safe_area_and_clamps_
         }
     }
 
-    // 极端高堆叠必须钳制在下限 EXPLODED_ZOOM_MIN (0.25)，不得产生 NaN 或过小值。
     let mut tall_cam = ExplodedCamera::default();
     tall_cam.apply_preset(ExplodedCameraPreset::Iso);
     let tall_zoom = tall_cam.fit_to_stack(vp.size, 20_000.0, hud_top, hud_bottom, margin);
     assert_eq!(tall_zoom, EXPLODED_ZOOM_MIN);
     assert!((tall_cam.target_z - 10_000.0).abs() < 1e-3);
 
-    // 无堆叠、无 HUD、无边距的 Top 正俯视应保持 zoom = 1.0 与 target_z = 0.0。
     let mut flat_cam = ExplodedCamera::default();
     flat_cam.apply_preset(ExplodedCameraPreset::Top);
     let flat_zoom = flat_cam.fit_to_stack(vp.size, 0.0, 0.0, 0.0, 0.0);
     assert_eq!(flat_zoom, 1.0);
     assert_eq!(flat_cam.target_z, 0.0);
 
-    // 非有限输入（NaN / 负值）必须安全兜底，不污染相机状态。
     let mut nan_cam = ExplodedCamera::default();
     let safe_zoom = nan_cam.fit_to_stack(vp.size, f32::NAN, -10.0, f32::INFINITY, f32::NAN);
     assert!(safe_zoom.is_finite() && (EXPLODED_ZOOM_MIN..=1.0).contains(&safe_zoom));
@@ -550,14 +516,12 @@ fn fit_to_stack_centers_target_z_fits_all_8_corners_in_hud_safe_area_and_clamps_
 
 #[test]
 fn router_3d_click_and_double_click_emit_host_coords_without_double_projection() {
-    // DevTools 停靠左侧（origin.x = 300），验证 screen_pos / window_pos / host_pos 三者严格分离。
     let vp = Rect::new(300.0, 0.0, 900.0, 600.0);
     let mut cam = ExplodedCamera::default();
     cam.apply_preset(ExplodedCameraPreset::Iso);
     cam.set_z_spacing(36.0);
     cam.fit_to_stack(vp.size, 4.0 * 36.0, 48.0, 48.0, 0.08);
 
-    // L0 按钮（node 10）与 L4 按钮（node 20），bounds 位于全窗口坐标（host + vp.origin）。
     let btn_host_center = Vec2::new(420.0, 260.0);
     let regions = vec![
         HitRegion::ui(10, 10, Rect::new(vp.origin.x + 80.0, 80.0, 140.0, 60.0))
@@ -575,10 +539,8 @@ fn router_3d_click_and_double_click_emit_host_coords_without_double_projection()
     let l4_screen = cam
         .project_host_point(btn_host_center, 4.0 * cam.z_spacing, vp)
         .expect("L4 button center should project to screen");
-    // 确认 3D 屏幕坐标显著偏离 2D 宿主坐标，确保测试真实覆盖投影差异。
     assert!((l4_screen - btn_host_center).length() > 20.0);
 
-    // 1. 悬停移动应返回 2D 宿主逻辑坐标并命中节点 20。
     let move_ev = router
         .pointer_move(l4_screen)
         .expect("pointer_move should emit Move");
@@ -592,7 +554,6 @@ fn router_3d_click_and_double_click_emit_host_coords_without_double_projection()
         other => panic!("expected Move, got {other:?}"),
     }
 
-    // 2. 完整按下 → 抬起链路必须稳定产出 Down / Up / Click，且 position 为 L4 的 2D 宿主坐标。
     let down1 = router
         .pointer_down_button(l4_screen, PointerButton::Left, 0.10)
         .expect("pointer_down_button should emit Down");
@@ -642,7 +603,6 @@ fn router_3d_click_and_double_click_emit_host_coords_without_double_projection()
         "first 3D click must emit Up and Click: {up1:?}"
     );
 
-    // 3. 在双击窗口内再次点击同一 3D 屏幕坐标，必须稳定产出 Click(2) 与 DoubleClick。
     let down2 = router
         .pointer_down_button(l4_screen, PointerButton::Left, 0.25)
         .expect("second pointer_down_button should emit Down");
@@ -668,7 +628,6 @@ fn router_3d_click_and_double_click_emit_host_coords_without_double_projection()
         "second 3D click within window must emit DoubleClick: {up2:?}"
     );
 
-    // 4. 按下在节点 20、松手移至空白处时，应正常扣留 Click 与 DoubleClick。
     let empty_screen = cam
         .project_host_point(Vec2::new(820.0, 540.0), 0.0, vp)
         .expect("empty point should project");
@@ -717,7 +676,6 @@ fn router_3d_drag_sequence_locks_plane_and_emits_2d_host_coords() {
     let _ = router.pointer_down_button(p0_screen, PointerButton::Left, 0.0);
     assert_eq!(router.exploded_capture_layer(), Some(3));
 
-    // 首次大幅移动越过 drag_slop 触发 DragStart，坐标为 L3 锁定平面的 2D 宿主坐标。
     let drag_start = router
         .pointer_move(p1_screen)
         .expect("crossing drag_slop must emit DragStart");
@@ -731,7 +689,6 @@ fn router_3d_drag_sequence_locks_plane_and_emits_2d_host_coords() {
         other => panic!("expected DragStart, got {other:?}"),
     }
 
-    // 后续移动继续在 L3 锁面求交，产生 Drag 且 position 与 delta 均为 2D 宿主逻辑像素。
     let drag_move = router
         .pointer_move(p2_screen)
         .expect("subsequent drag move must emit Drag");
@@ -748,7 +705,6 @@ fn router_3d_drag_sequence_locks_plane_and_emits_2d_host_coords() {
         other => panic!("expected Drag, got {other:?}"),
     }
 
-    // 抬起产出 DragEnd 与 Up，坐标均为 L3 锁定平面的 p2_host，且释放层锁。
     let up_events = router.pointer_up_button(p2_screen, PointerButton::Left, 0.2);
     assert_eq!(router.exploded_capture_layer(), None);
     let mut saw_drag_end = false;
@@ -801,7 +757,6 @@ fn router_3d_resolved_api_avoids_double_projection_and_2d_zero_regression() {
         .project_host_point(host_pt, 2.0 * cam.z_spacing, vp)
         .expect("L2 point should project");
 
-    // 使用显式分离坐标的 *_resolved API：screen_pt 仅做一次射线求交，host_pt 直接落入事件。
     let _ = router.pointer_move_resolved(screen_pt, host_pt);
     assert_eq!(router.hover(), Some(55));
     assert_eq!(router.last_exploded_host_position(), Some(host_pt));
@@ -831,7 +786,6 @@ fn router_3d_resolved_api_avoids_double_projection_and_2d_zero_regression() {
         "pointer_up_button_resolved must preserve Click without double projection: {up:?}"
     );
 
-    // 关闭爆炸视图后恢复 2D 零回归热路径：状态清空且坐标原样透传。
     router.set_exploded_resolver(None);
     assert_eq!(router.exploded_capture_layer(), None);
     assert_eq!(router.last_exploded_host_position(), None);
@@ -898,7 +852,6 @@ fn router_wheel_resolved_preserves_screen_last_position_and_layer_visibility() {
         "wheel_resolved must filter out hidden layer 2"
     );
 
-    // 紧接 set_regions 重放时，last_position 仍保持原始屏幕坐标，不会触发二次投影错位。
     let r0_again = HitRegion::ui(10, 10, Rect::new(vp.origin.x + 250.0, 150.0, 300.0, 300.0))
         .with_exploded_layer(0);
     router.set_regions(vec![r0_again]);

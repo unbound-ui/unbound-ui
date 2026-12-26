@@ -1,11 +1,3 @@
-//! 零异步运行时依赖的 Streamable HTTP / SSE MCP 服务端。
-//!
-//! 基于标准库 `std::net::TcpListener` 实现，支持：
-//! - 仅本机回环模式（`LoopbackOnly`）与跨设备固定端口 + 高熵持久令牌模式（`CrossDevice`）；
-//! - `POST /mcp` JSON-RPC 2.0 响应（支持常规 `application/json` 与 Streamable HTTP `text/event-stream`）；
-//! - `GET /mcp` SSE 端点握手与 `GET /health` 健康检查；
-//! - `Host`/`Origin` 防护与常量时间 Bearer Token 热轮换鉴权。
-
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
@@ -21,16 +13,10 @@ use crate::auth::{HttpAuthPolicy, NetworkExposureMode, TokenStore, TransportPeer
 use crate::dispatcher::{McpDispatcher, is_valid_jsonrpc_id};
 use crate::protocol::{JsonRpcError, jsonrpc_err_response};
 
-/// 单次 HTTP 请求体初始预分配上限（64 KiB），防范恶意超大 `Content-Length` 声明在未收到真实数据前触发 OOM。
 const INITIAL_BODY_PREALLOC_CAP: usize = 64 * 1024;
 
-/// 跨设备 HTTP 监听模式下拦截 `render_readback_target` 暴露本机 `png_path` 路径时返回的错误码。
 pub const CROSS_DEVICE_PNG_PATH_FORBIDDEN_CODE: &str = "PNG_PATH_DISABLED_CROSS_DEVICE";
 
-/// 判断指定 MCP 工具调用在跨设备模式下是否会暴露本机 `png_path` 绝对路径。
-///
-/// `render_readback_target` 默认格式为 `png_path`（省略 `format` 时亦按 `png_path` 处理），
-/// 在跨设备 HTTP 模式下默认禁止该格式以防止泄露宿主机本地绝对路径。
 #[must_use]
 pub fn is_cross_device_blocked_readback(tool_name: &str, arguments: &Value) -> bool {
     if tool_name != "render_readback_target" {
@@ -46,9 +32,6 @@ pub fn is_cross_device_blocked_readback(tool_name: &str, arguments: &Value) -> b
     }
 }
 
-/// 在跨设备 HTTP 模式下对已解析的 JSON-RPC `tools/call` 请求对象实施本机 `png_path` 路径防泄露拦截。
-///
-/// 复用单次 JSON 解析结果并按引用读取 `arguments`，避免跨设备路径重复解析与深拷贝。
 fn intercept_cross_device_readback_value(req: &Value) -> Option<Value> {
     let obj = req.as_object()?;
     if obj.get("method").and_then(Value::as_str) != Some("tools/call") {
@@ -80,44 +63,29 @@ fn intercept_cross_device_readback_value(req: &Value) -> Option<Value> {
     Some(jsonrpc_err_response(safe_id, &err))
 }
 
-/// 默认最大 HTTP 请求体大小（16 MiB）。
 pub const DEFAULT_MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
-/// 默认单连接读取超时。
 pub const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// 默认单行 HTTP 请求行 / 请求头最大字节数（8 KiB）。
 pub const DEFAULT_MAX_HEADER_BYTES: usize = 8 * 1024;
 
-/// 默认单次 HTTP 请求允许的最大请求头数量。
 pub const DEFAULT_MAX_HEADERS: usize = 64;
 
-/// 默认最大并发连接数上限。
 pub const DEFAULT_MAX_CONCURRENT_CONNECTIONS: usize = 64;
 
-/// Streamable HTTP / SSE MCP 服务端配置。
 #[derive(Clone, Debug)]
 pub struct McpHttpConfig {
-    /// 监听绑定地址（回环模式通常为 `127.0.0.1:0` 或固定端口；跨设备模式为固定监听地址）。
     pub bind_addr: SocketAddr,
-    /// MCP 协议路由路径（默认 `"/mcp"`）。
     pub endpoint_path: String,
-    /// 网络暴露模式（本机回环 / 跨设备）。
     pub exposure: NetworkExposureMode,
-    /// 本机回环模式下是否同样强制要求 Bearer Token 鉴权（跨设备模式始终强制要求）。
     pub require_token_on_loopback: bool,
-    /// 跨设备模式下允许的 `Host` 白名单（留空则放行匹配监听端口的合法 Host）。
     pub allowed_hosts: Vec<String>,
-    /// 除本机回环外额外允许的 `Origin` 白名单。
     pub allowed_origins: Vec<String>,
-    /// 单次 HTTP 请求体最大允许字节数。
     pub max_body_bytes: usize,
-    /// 连接读取超时。
     pub read_timeout: Duration,
 }
 
 impl McpHttpConfig {
-    /// 构造仅本机回环监听配置（`port = 0` 表示系统分配空闲端口）。
     #[must_use]
     pub fn loopback(port: u16) -> Self {
         Self {
@@ -132,7 +100,6 @@ impl McpHttpConfig {
         }
     }
 
-    /// 构造跨设备监听配置（强制要求非空持久化/高熵 Bearer Token）。
     #[must_use]
     pub fn cross_device(bind_addr: SocketAddr) -> Self {
         Self {
@@ -147,28 +114,24 @@ impl McpHttpConfig {
         }
     }
 
-    /// 设置允许的 `Host` 白名单。
     #[must_use]
     pub fn with_allowed_hosts(mut self, hosts: Vec<String>) -> Self {
         self.allowed_hosts = hosts;
         self
     }
 
-    /// 设置额外允许的 `Origin` 白名单。
     #[must_use]
     pub fn with_allowed_origins(mut self, origins: Vec<String>) -> Self {
         self.allowed_origins = origins;
         self
     }
 
-    /// 设置本机回环模式下是否强制要求 Bearer Token 鉴权。
     #[must_use]
     pub const fn with_require_token_on_loopback(mut self, required: bool) -> Self {
         self.require_token_on_loopback = required;
         self
     }
 
-    /// 自定义 MCP 协议路由路径。
     #[must_use]
     pub fn with_endpoint_path(mut self, path: impl Into<String>) -> Self {
         self.endpoint_path = path.into();
@@ -197,9 +160,6 @@ impl Drop for ActiveConnectionGuard {
     }
 }
 
-/// 运行中的 Streamable HTTP / SSE MCP 服务端句柄。
-///
-/// 离开作用域时自动触发优雅关闭并等待监听线程退出。
 pub struct McpHttpServer {
     local_addr: SocketAddr,
     shared: Arc<ServerShared>,
@@ -207,9 +167,6 @@ pub struct McpHttpServer {
 }
 
 impl McpHttpServer {
-    /// 启动 Streamable HTTP / SSE MCP 服务端。
-    ///
-    /// 跨设备模式下会强制校验 `token_store` 必须持有非空高熵令牌，否则拒绝启动。
     pub fn start(
         config: McpHttpConfig,
         dispatcher: Arc<McpDispatcher>,
@@ -313,25 +270,21 @@ impl McpHttpServer {
         })
     }
 
-    /// 返回实际绑定的本地套接字地址。
     #[must_use]
     pub const fn local_addr(&self) -> SocketAddr {
         self.local_addr
     }
 
-    /// 返回完整 MCP 端点 URL（例如 `http://127.0.0.1:18420/mcp`）。
     #[must_use]
     pub fn endpoint_url(&self) -> String {
         format!("http://{}{}", self.local_addr, self.shared.endpoint_path)
     }
 
-    /// 获取关联的令牌存储（支持运行期立即轮换令牌）。
     #[must_use]
     pub fn token_store(&self) -> &TokenStore {
         &self.shared.auth_policy.token_store
     }
 
-    /// 主动通知服务端停止接受新连接并等待监听线程退出。
     pub fn shutdown(&mut self) {
         self.shared.shutdown.store(true, Ordering::Release);
         if let Some(handle) = self.accept_thread.take() {

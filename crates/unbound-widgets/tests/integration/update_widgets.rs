@@ -1,11 +1,3 @@
-//! `UpdateBanner` 与 `UpdateStatusBadge` 纯视图组件无头集成测试。
-//!
-//! 覆盖：
-//! - `UpdateBanner` 四态（`Available` / `Downloading` / `ReadyToRestart` / `Failed`）渲染与进度几何；
-//! - 多部件命中区域（主动作、次动作、关闭）与 `update_banner_action_for_hit` 动作派发；
-//! - `UpdateStatusBadge` 隐藏态、克制强调色圆点、解析圆弧进度态与就绪/失败态；
-//! - `unbound-widgets` 严守零 I/O 与零 `unbound-updater` 反向依赖契约。
-
 use std::path::PathBuf;
 
 use accesskit::Role;
@@ -153,7 +145,6 @@ fn update_banner_dispatches_sub_hit_actions_and_respects_disabled_or_non_dismiss
     );
     assert_eq!(update_banner_action_for_hit(base, base), None);
 
-    // 关闭 dismissible 与 secondary 后，仅保留主动作命中区
     let minimal = desc.clone().with_dismissible(false).with_secondary(false);
     let out_min = emit_update_banner(
         base,
@@ -169,7 +160,6 @@ fn update_banner_dispatches_sub_hit_actions_and_respects_disabled_or_non_dismiss
         Some(UpdateBannerAction::Primary)
     );
 
-    // 整体禁用态不注册任何命中区且不可聚焦
     let disabled_states = UpdateBannerPartStates {
         container: ControlState {
             disabled: true,
@@ -193,7 +183,6 @@ fn update_status_badge_switches_between_hidden_dot_and_analytic_progress_arc() {
     );
     let state = ControlState::default();
 
-    // Hidden 态不发射可见图元与语义节点
     let hidden = UpdateStatusBadgeDesc::new(rect, UpdateStatusBadgeState::Hidden);
     assert!(!hidden.is_visible());
     let out_hidden = emit_update_status_badge(200, &hidden, state, &[]);
@@ -201,7 +190,6 @@ fn update_status_badge_switches_between_hidden_dot_and_analytic_progress_arc() {
     assert!(out_hidden.hit.is_none());
     assert!(out_hidden.a11y.is_none());
 
-    // AvailableDot 克制态：强调色小圆点 + 强调色光环，严禁错误红（ADR-0121）
     let dot = UpdateStatusBadgeDesc::new(rect, UpdateStatusBadgeState::AvailableDot)
         .with_compact_dot(true);
     let out_dot = emit_update_status_badge(201, &dot, state, &[]);
@@ -224,7 +212,6 @@ fn update_status_badge_switches_between_hidden_dot_and_analytic_progress_arc() {
         "available dot must never use error tokens, got {fills:?}"
     );
 
-    // 悬停只让光环每侧外扩 3dp，不改变图元数量与命中区域，保持「安静但可发现」的克制提示
     let hovered = ControlState {
         phase: PointerPhase::Hovered,
         ..ControlState::default()
@@ -239,7 +226,6 @@ fn update_status_badge_switches_between_hidden_dot_and_analytic_progress_arc() {
     assert!(out_hover.primitives[0].size[0] <= rect.width() + 1e-4);
     assert!(out_hover.hit.is_some());
 
-    // Downloading 态必须使用解析圆弧 PrimType::Arc（遵守解析矢量描边红线）
     let dl = UpdateStatusBadgeDesc::new(
         rect,
         UpdateStatusBadgeState::Downloading {
@@ -259,7 +245,6 @@ fn update_status_badge_switches_between_hidden_dot_and_analytic_progress_arc() {
     );
     assert!(dl.a11y_label().contains("60%"));
 
-    // ReadyToRestart 与 Failed 态
     let ready = UpdateStatusBadgeDesc::new(rect, UpdateStatusBadgeState::ReadyToRestart);
     let out_ready = emit_update_status_badge(203, &ready, state, &[]);
     assert!(!out_ready.primitives.is_empty());

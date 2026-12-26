@@ -1,9 +1,3 @@
-//! Consolidated integration test entry point for `unbound-gpu`.
-//!
-//! Aggregates integration test modules into a single test binary to reduce
-//! repeated link overhead. Filter by module with
-//! `cargo nextest run -p unbound-gpu --test integration <module>`.
-
 mod backdrop_two_pass_composite;
 mod capture_core_1497;
 mod compare_diff_pipeline;

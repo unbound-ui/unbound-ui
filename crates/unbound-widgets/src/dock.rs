@@ -1,8 +1,3 @@
-//! 停靠区（DockArea）：支持可重排的分割面板与标签页树。
-//!
-//! 树采用扁平竞技场（arena）结构——[`DockNode::Split`] 持有两个子节点索引，
-//! [`DockNode::Tabs`] 持有标签页列表——因此拖拽操作无需在事件循环中搬移递归结构。
-//! 分割面板时将其节点克隆到新的竞技场槽位，并用新分割节点覆写旧槽位，从而保持既有子节点索引有效。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -18,37 +13,22 @@ use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 标签栏高度（逻辑像素）。
 pub const DOCK_TAB_BAR: f32 = 32.0;
 
-/// 面板边框与分隔线厚度。
-///
-/// WinUI `SplitViewLeftBorderThemeThickness` 的 1px：停靠面板之间只留一条极细分界，
-/// 而不是把面板包成粗框。
 const DOCK_BORDER: f32 = 1.0;
 
-/// 面板与标签的圆角半径。
-///
-/// WinUI `ControlCornerRadius = 4,4,4,4`：卡片、按钮、页签统一 4px，
-/// 停靠面板沿用同一档，避免在 Fluent 界面里出现方角硬边。
 const DOCK_CORNER: f32 = 4.0;
 
-/// 拖拽分割条时任意一侧可占用的最小比例。
 const SPLIT_LIMIT: f32 = 0.1;
 
-/// 单个可停靠标签页。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DockTab {
-    /// 稳定标识，同时用作标签页的语义与命中节点。
     pub id: u64,
-    /// 可见标题。
     pub title: String,
-    /// 标签页是否可关闭。
     pub closable: bool,
 }
 
 impl DockTab {
-    /// 创建可关闭的标签页。
     #[must_use]
     pub fn new(id: u64, title: impl Into<String>) -> Self {
         Self {
@@ -58,7 +38,6 @@ impl DockTab {
         }
     }
 
-    /// 创建不可关闭的同款标签页。
     #[must_use]
     pub fn pinned(mut self) -> Self {
         self.closable = false;
@@ -66,31 +45,21 @@ impl DockTab {
     }
 }
 
-/// 停靠竞技场中的单个节点。
 #[derive(Clone, Debug, PartialEq)]
 pub enum DockNode {
-    /// 由可拖拽分割条隔开的两个子节点。
     Split {
-        /// `Horizontal` 表示左右并排放置两个子节点。
         axis: ScrollAxis,
-        /// `first` 子节点所占比例。
         ratio: f32,
-        /// 左/上侧子节点。
         first: usize,
-        /// 右/下侧子节点。
         second: usize,
     },
-    /// 共享同一面板的一组标签页。
     Tabs {
-        /// 从左到右排列的标签页列表。
         tabs: Vec<DockTab>,
-        /// 当前可见的标签页索引。
         active: usize,
     },
 }
 
 impl DockNode {
-    /// 当节点为 `Tabs` 时返回其标签页列表。
     #[must_use]
     pub fn tabs(&self) -> Option<&[DockTab]> {
         match self {
@@ -99,7 +68,6 @@ impl DockNode {
         }
     }
 
-    /// 当节点为 `Tabs` 时返回其当前激活的标签页索引。
     #[must_use]
     pub fn active(&self) -> Option<usize> {
         match self {
@@ -109,42 +77,32 @@ impl DockNode {
     }
 }
 
-/// 停靠面板的扁平树。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DockTree {
-    /// 所有节点；子节点索引指向此向量。
     pub nodes: Vec<DockNode>,
-    /// 根节点索引。
     pub root: usize,
-    /// 所有分割条的槽宽。
     pub handle: f32,
 }
 
 impl DockTree {
-    /// 创建包含单个标签组的停靠树。
     #[must_use]
     pub fn new(tabs: Vec<DockTab>) -> Self {
         Self {
             nodes: vec![DockNode::Tabs { tabs, active: 0 }],
             root: 0,
-            // 分割条的可交互厚度 8：视觉上相邻面板各留 1px 边框（DOCK_BORDER），
-            // 中间的空隙只用于指针命中——WinUI 的分隔线本身只有 1px。
             handle: 8.0,
         }
     }
 
-    /// 获取 `index` 处的节点（若存在）。
     #[must_use]
     pub fn node(&self, index: usize) -> Option<&DockNode> {
         self.nodes.get(index)
     }
 
-    /// 可变获取 `index` 处的节点。
     pub fn node_mut(&mut self, index: usize) -> Option<&mut DockNode> {
         self.nodes.get_mut(index)
     }
 
-    /// 按竞技场顺序返回所有标签组。
     #[must_use]
     pub fn tab_groups(&self) -> Vec<usize> {
         self.nodes
@@ -154,7 +112,6 @@ impl DockTree {
             .collect()
     }
 
-    /// 按标识定位标签页。
     #[must_use]
     pub fn find_tab(&self, id: u64) -> Option<(usize, usize)> {
         for (index, node) in self.nodes.iter().enumerate() {
@@ -167,7 +124,6 @@ impl DockTree {
         None
     }
 
-    /// 计算所有标签组的面板矩形。
     #[must_use]
     pub fn layout(&self, rect: Rect) -> Vec<DockPane> {
         let mut out = Vec::new();
@@ -223,9 +179,6 @@ impl DockTree {
         }
     }
 
-    /// 分割目标面板并将 `tabs` 放入新分出的半区。
-    ///
-    /// `Center` 则改为将标签页合并进目标组。返回新标签组的索引，若目标不是面板则返回 `None`。
     pub fn insert(&mut self, target: usize, zone: DockZone, tabs: Vec<DockTab>) -> Option<usize> {
         let node = self.nodes.get(target)?.clone();
         if !matches!(node, DockNode::Tabs { .. }) {
@@ -262,10 +215,6 @@ impl DockTree {
         Some(fresh)
     }
 
-    /// 将标签页移动至目标面板与停靠区域。
-    ///
-    /// 拖放到自身所在组的 `Center` 区域保持原地不动；移入新组时会从旧组移除。
-    /// 空组保留在原地：光标下突然消失的面板比等待接收新标签页的空面板更糟糕。
     pub fn move_tab(&mut self, id: u64, target: usize, zone: DockZone) -> bool {
         let Some((source, position)) = self.find_tab(id) else {
             return false;
@@ -286,7 +235,6 @@ impl DockTree {
         self.insert(target, zone, vec![tab]).is_some()
     }
 
-    /// 移除标签页。返回该标签页是否存在。
     pub fn close_tab(&mut self, id: u64) -> bool {
         let Some((group, position)) = self.find_tab(id) else {
             return false;
@@ -301,7 +249,6 @@ impl DockTree {
         true
     }
 
-    /// 将拖拽比例应用到分割节点。
     pub fn set_split_ratio(&mut self, index: usize, ratio: f32) -> bool {
         let Some(DockNode::Split { ratio: slot, .. }) = self.nodes.get_mut(index) else {
             return false;
@@ -311,23 +258,16 @@ impl DockTree {
     }
 }
 
-/// 单个已布局的面板。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DockPane {
-    /// 该标签组的竞技场索引。
     pub node: usize,
-    /// 面板矩形。
     pub rect: Rect,
-    /// 组内的标签页切片。
     pub tabs: Vec<DockTab>,
-    /// 当前可见标签页索引。
     pub active: usize,
-    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
     pub surface_override: Option<SurfaceOverride>,
 }
 
 impl DockPane {
-    /// 面板内部的标签栏矩形。
     #[must_use]
     pub fn tab_bar(&self) -> Rect {
         Rect::new(
@@ -338,7 +278,6 @@ impl DockPane {
         )
     }
 
-    /// 标签栏下方的内容区域矩形。
     #[must_use]
     pub fn content(&self) -> Rect {
         let bar = self.tab_bar();
@@ -350,7 +289,6 @@ impl DockPane {
         )
     }
 
-    /// 单个标签页的矩形，已裁剪到标签栏范围内。
     #[must_use]
     pub fn tab_rect(&self, index: usize, width: f32) -> Rect {
         let bar = self.tab_bar();
@@ -362,7 +300,6 @@ impl DockPane {
         )
     }
 
-    /// 单个标签页的关闭控件矩形。
     #[must_use]
     pub fn close_rect(&self, index: usize, width: f32) -> Rect {
         let tab = self.tab_rect(index, width);
@@ -375,13 +312,11 @@ impl DockPane {
         )
     }
 
-    /// 当前可见的标签页（若组内存在）。
     #[must_use]
     pub fn active_tab(&self) -> Option<&DockTab> {
         self.tabs.get(self.active)
     }
 
-    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
     #[must_use]
     pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
         self.surface_override = Some(surface_override);
@@ -389,23 +324,16 @@ impl DockPane {
     }
 }
 
-/// 拖拽中的标签页在面板内的落点区域。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DockZone {
-    /// 分割面板并将标签页置于上方。
     Top,
-    /// 分割面板并将标签页置于下方。
     Bottom,
-    /// 分割面板并将标签页置于左侧。
     Left,
-    /// 分割面板并将标签页置于右侧。
     Right,
-    /// 合并到当前面板的标签组中。
     Center,
 }
 
 impl DockZone {
-    /// 该落点区域产生的分割轴方向。
     #[must_use]
     pub fn axis(self) -> ScrollAxis {
         match self {
@@ -415,10 +343,6 @@ impl DockZone {
         }
     }
 
-    /// 对面板内的指针位置进行区域分类。
-    ///
-    /// 每条边的外侧四分之一为分割区，中间为合并区。
-    /// 距离最近的一条边胜出，因此靠近角落的指针仍能选中更明确的方向。
     #[must_use]
     pub fn from_pointer(rect: Rect, pointer: Vec2) -> Self {
         if rect.size.x <= 0.0 || rect.size.y <= 0.0 || !rect.contains_point(pointer) {
@@ -450,7 +374,6 @@ impl DockZone {
         best
     }
 
-    /// 该落点区域绘制的半透明预览矩形。
     #[must_use]
     pub fn preview(self, rect: Rect) -> Rect {
         match self {
@@ -473,45 +396,29 @@ impl DockZone {
     }
 }
 
-/// 停靠区绘制使用的颜色槽位。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DockTokens {
-    /// 面板背景色。
     pub panel: Token,
-    /// 面板边框色。
     pub border: Token,
-    /// 标签栏背景色。
     pub tab_bar: Token,
-    /// 闲置标签页背景色。
     pub tab: Token,
-    /// 悬停标签页背景色。
     pub tab_hover: Token,
-    /// 激活标签页背景色。
     pub tab_active: Token,
-    /// 激活标签页文字颜色。
     pub tab_text_active: Token,
-    /// 闲置标签页文字颜色。
     pub tab_text: Token,
-    /// 拖放预览填充色。
     pub preview: Token,
-    /// 拖放预览边框色。
     pub preview_border: Token,
-    /// 键盘焦点环颜色。
     pub focus_ring: Token,
 }
 
 impl DockTokens {
-    /// 标准配色方案。
     #[must_use]
     pub fn standard() -> Self {
         Self {
-            // 面板底色使用与窗口 `SURFACE` 存在明确明度阶梯的抬升面板语义色（与 `SurfaceChrome::panel` 默认语义对齐）。
             panel: Token::SURFACE_RAISED,
             border: Token::OUTLINE,
             tab_bar: Token::HEADER_BG,
             tab: Token::NONE,
-            // 悬停用 WinUI 的 `SubtleFillColorSecondary` 系列薄纱（= `HOVER`），
-            // 而不是实心控件表面色：页签只是被「点亮」一档，不应抢走激活页签的视觉重量。
             tab_hover: Token::HOVER,
             tab_active: Token::CARD_BG,
             tab_text_active: Token::TEXT_PRIMARY,
@@ -523,7 +430,6 @@ impl DockTokens {
     }
 }
 
-/// 发射面板框架：表面、边框与标签栏。
 #[must_use]
 pub fn emit_dock_pane(pane: &DockPane, tokens: DockTokens, z: u16) -> WidgetOutput {
     let mut chrome = SurfaceChrome::panel(pane.rect, z)
@@ -537,11 +443,8 @@ pub fn emit_dock_pane(pane: &DockPane, tokens: DockTokens, z: u16) -> WidgetOutp
         chrome = chrome.with_border_token(tokens.border);
     }
     let mut primitives = Vec::with_capacity(2);
-    // 标签栏是面板内部的横向条带，保持方角：面板的圆角描边在它外侧，
-    // 条带若也画圆角，底边会在面板底色上留下两处多余的缺口。
     primitives.push(surface(pane.tab_bar(), 0.0, tokens.tab_bar, z));
     if pane.active_tab().is_some() {
-        // 激活标签页下方以强调色描线，这是停靠区唯一的常驻状态提示。
         let width = DOCK_TAB_BAR * 4.0;
         let rect = pane.tab_rect(pane.active, width);
         let line = Rect::new(rect.origin.x, rect.max().y - 2.0, rect.size.x, 2.0);
@@ -568,10 +471,6 @@ pub fn emit_dock_pane(pane: &DockPane, tokens: DockTokens, z: u16) -> WidgetOutp
     .with_surface(chrome)
 }
 
-/// 发射单个停靠标签页。
-///
-/// 每个标签页拥有独立节点标识：标签栏是一组控件列表，而非带子区域的单个控件，
-/// 因此辅助技术可以独立枚举并激活每个标签页。
 #[must_use]
 pub fn emit_dock_tab(
     desc: &DockPane,
@@ -598,7 +497,6 @@ pub fn emit_dock_tab(
     } else {
         tokens.tab
     };
-    // 页签取 4px 圆角（WinUI `TabViewItem` 的 `CornerRadius` = `ControlCornerRadius`）。
     primitives.push(outlined(rect, DOCK_CORNER, fill, Token::NONE, 0.0, 0.0, z));
     glyphs(
         label,
@@ -698,7 +596,6 @@ mod tests {
         let preview = tree
             .insert(0, DockZone::Bottom, vec![DockTab::new(9, "Preview")])
             .expect("split");
-        // 分割操作会将原标签组克隆到新槽位，因此源组不再位于索引 0。
         let source = tree
             .tab_groups()
             .into_iter()

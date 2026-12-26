@@ -1,12 +1,3 @@
-//! 浮层/下拉菜单外部点击自动轻关闭无头集成回归测试：
-//! 1. `Flyout(Popover)` + 内嵌 `SelectDesc` + 后挂载 `FloatingSurface(FloatingChrome)` 组合：
-//!    - 点 `Select` 外但在 `Flyout` 内仅关闭 `Select`，保留 `Flyout`；
-//!    - 点 `Flyout` 外（分别测左键、右键、中键）两者全关并派发 `AppEvent::OverlayDismissed`，
-//!      且右键/中键触发轻退时不吞噬后续事件路由；
-//!    - 点 `FloatingSurface` 自身区域同样关闭下层 `Flyout`；
-//! 2. 冷却期内快速点击外部正常触发轻退；
-//! 3. 点击可见 `Toast` 自身保持 ADR-0150 交互保护不关下层 `Popover`，点击 `Toast` 外空白处正常关闭。
-
 use std::cell::RefCell;
 
 use unbound_app::{
@@ -91,7 +82,6 @@ impl Application for DismissRegressionApp {
             );
         }
 
-        // 后挂载的 FloatingSurface（FloatingChrome）：order 高于 Flyout(Popover)。
         if state.mount_floating_chrome {
             let desc = FloatingSurfaceDesc::row(Vec2::new(620.0, 60.0));
             ui.floating_surface(FLOATING_CHROME_KEY, desc, |fs| {
@@ -148,14 +138,12 @@ fn select_is_open(rt: &mut AppRuntime<DismissRegressionApp>) -> bool {
 }
 
 fn open_flyout_and_select_with_late_chrome(rt: &mut AppRuntime<DismissRegressionApp>) {
-    // 1. 先打开 Flyout(Popover)
     rt.state_mut().flyout_open = true;
     rt.state_mut().mount_floating_chrome = false;
     rt.state_mut().dismissed_overlays.clear();
     rt.invalidate();
     let _ = rt.frame(0.016);
 
-    // 2. 点击内嵌 Select 触发器展开下拉弹层
     let select_center = rt
         .widget_rect(SELECT_KEY)
         .expect("embedded Select must have layout rect")
@@ -165,7 +153,6 @@ fn open_flyout_and_select_with_late_chrome(rt: &mut AppRuntime<DismissRegression
     let _ = rt.frame(0.016);
     assert!(select_is_open(rt), "embedded Select popup must be open");
 
-    // 3. 后挂载 FloatingSurface(FloatingChrome)，使其在 OverlayStack 中 order 高于 Flyout
     rt.state_mut().mount_floating_chrome = true;
     rt.invalidate();
     let _ = rt.frame(0.016);
@@ -181,7 +168,6 @@ fn flyout_with_embedded_select_and_late_floating_chrome_dismisses_across_buttons
 
     let blank_outside = Vec2::new(880.0, 560.0);
 
-    // 场景 A：点 Select 外但在 Flyout 内（左键）-> 仅关闭 Select，保留 Flyout。
     open_flyout_and_select_with_late_chrome(&mut rt);
     let inside_flyout_outside_select = rt
         .widget_rect(FLYOUT_PAD_KEY)
@@ -200,8 +186,6 @@ fn flyout_with_embedded_select_and_late_floating_chrome_dismisses_across_buttons
     );
     assert!(rt.state().dismissed_overlays.is_empty());
 
-    // 场景 B：点 Flyout 外（分别测左键、右键、中键）-> Select 与 Flyout 全部关闭并派发 OverlayDismissed，
-    // 且右键/中键不被吞噬，后续事件正常路由。
     for button in [
         PointerButton::Left,
         PointerButton::Right,
@@ -244,7 +228,6 @@ fn flyout_with_embedded_select_and_late_floating_chrome_dismisses_across_buttons
         }
     }
 
-    // 场景 C：点击 FloatingSurface(FloatingChrome) 自身按钮区域 -> 同样关闭下层 Flyout。
     open_flyout_and_select_with_late_chrome(&mut rt);
     let chrome_btn_center = rt
         .widget_rect(FLOATING_BTN_KEY)
@@ -271,14 +254,12 @@ fn fast_outside_click_during_left_click_cooldown_dismisses_flyout_and_select() {
         .center();
     let blank_outside = Vec2::new(880.0, 560.0);
 
-    // 点击触发按钮打开 Flyout（写入左键冷却锚点）。
     let _ = rt.pointer_down(trigger_center, PointerButton::Left);
     let _ = rt.frame(0.010);
     let _ = rt.pointer_up(trigger_center, PointerButton::Left);
     let _ = rt.frame(0.016);
     assert!(rt.state().flyout_open);
 
-    // 仅过 20ms（远小于 120ms 冷却期）即快速点击外部空白处：不得被冷却期吞噬，必须正常轻退。
     let _ = rt.frame(0.020);
     let _ = rt.pointer_down(blank_outside, PointerButton::Left);
     let _ = rt.pointer_up(blank_outside, PointerButton::Left);
@@ -296,7 +277,6 @@ fn toast_hit_preserves_popover_per_adr0150_while_outside_blank_dismisses_popover
     rt.set_motion_policy(unbound_anim::MotionPolicy::disabled());
     let _ = rt.frame(0.016);
 
-    // 先打开 Flyout(Popover)，再推入顶层可见 Toast（order 高于 Flyout）。
     rt.state_mut().flyout_open = true;
     rt.invalidate();
     let _ = rt.frame(0.016);
@@ -320,7 +300,6 @@ fn toast_hit_preserves_popover_per_adr0150_while_outside_blank_dismisses_popover
         .bounds;
     assert!(!toast_bounds.is_empty());
 
-    // 1. 点击可见 Toast 自身区域：维持 ADR-0150 保护契约，不关闭下层 Flyout(Popover)。
     let toast_center = toast_bounds.center();
     let _ = rt.pointer_down(toast_center, PointerButton::Left);
     let _ = rt.pointer_up(toast_center, PointerButton::Left);
@@ -331,7 +310,6 @@ fn toast_hit_preserves_popover_per_adr0150_while_outside_blank_dismisses_popover
     );
     assert!(rt.state().dismissed_overlays.is_empty());
 
-    // 2. 点击 Toast 与 Flyout 之外的空白处：Toast 透明跳过，下层 Flyout 正常轻退。
     let blank_outside = Vec2::new(880.0, 560.0);
     assert!(!toast_bounds.contains_point(blank_outside));
     let _ = rt.pointer_down(blank_outside, PointerButton::Left);

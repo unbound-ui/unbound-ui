@@ -1,9 +1,3 @@
-//! Windows Community Toolkit 风格 Markdown 富文本渲染控件（`MarkdownTextBlock`）。
-//!
-//! 提供独立的块级/行内 Markdown 解析器（[`parse_markdown_document`]），支持标题（H1–H6）、
-//! 段落、有序/无序列表、围栏代码块、引用块、Markdown 表格、水平分割线以及行内加粗、
-//! 斜体、代码与链接；配合 [`MarkdownTextBlockState`] 支持纯文本选区复制提取
-//! （[`MarkdownTextBlockState::selected_plain_text`]）与链接点击命中测试。
 
 use std::ops::Range;
 
@@ -24,61 +18,40 @@ use crate::rich_text_line::{ColoredGlyphQuad, RichTextLineDesc, SpanDecoration};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput, sanitize_widget_zoom};
 
-/// 默认正文行高（逻辑像素）。
 pub const MARKDOWN_LINE_HEIGHT: f32 = 22.0;
-/// 默认块间距（逻辑像素）。
 pub const MARKDOWN_BLOCK_GAP: f32 = 10.0;
-/// 默认列表与引用块左缩进（逻辑像素）。
 pub const MARKDOWN_INDENT: f32 = 20.0;
-/// 估算单字符平均宽度（用于无文本塑形器时的链接热区与选区近似布局）。
 const APPROX_CHAR_WIDTH: f32 = 7.5;
-/// 块容器圆角半径（对齐 WinUI 3 `ControlCornerRadius = 4`）。
 const BLOCK_RADIUS: f32 = 4.0;
-/// 表格单行默认高度（逻辑像素）。
 const TABLE_ROW_HEIGHT: f32 = 28.0;
 
-/// 生成 Markdown 链接子热区的确定性节点 ID。
 #[must_use]
 pub const fn markdown_link_node(node: u64, link_id: u32) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x6D00_0000 | link_id as u64)
 }
 
-/// Markdown 表格列对齐方式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum MarkdownAlignment {
-    /// 左对齐（默认）。
     #[default]
     Left,
-    /// 居中对齐。
     Center,
-    /// 右对齐。
     Right,
 }
 
-/// Markdown 行内片段。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MarkdownInline {
-    /// 普通文本。
     Text(String),
-    /// 加粗文本（`**text**` 或 `__text__`）。
     Bold(String),
-    /// 斜体文本（`*text*` 或 `_text_`）。
     Italic(String),
-    /// 行内代码（`` `code` ``）。
     Code(String),
-    /// 超链接（`[label](url)`）。
     Link {
-        /// 链接显示文本。
         label: String,
-        /// 链接目标地址。
         url: String,
-        /// 文档内唯一链接编号（从 1 开始递增）。
         link_id: u32,
     },
 }
 
 impl MarkdownInline {
-    /// 返回该行内片段对应的可见纯文本。
     #[must_use]
     pub fn plain_text(&self) -> &str {
         match self {
@@ -88,92 +61,58 @@ impl MarkdownInline {
     }
 }
 
-/// 已解析的 Markdown 块级节点。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MarkdownBlock {
-    /// ATX 标题（`level` 范围 `1..=6`）。
     Heading {
-        /// 标题级别（1 至 6）。
         level: u8,
-        /// 行内片段列表。
         inlines: Vec<MarkdownInline>,
     },
-    /// 普通段落。
     Paragraph {
-        /// 行内片段列表。
         inlines: Vec<MarkdownInline>,
     },
-    /// 有序或无序列表。
     List {
-        /// `true` 表示有序列表，`false` 表示无序列表。
         ordered: bool,
-        /// 有序列表起始编号（无序列表为 1）。
         start: u32,
-        /// 每个列表项对应的行内片段序列。
         items: Vec<Vec<MarkdownInline>>,
     },
-    /// 围栏代码块（`` ```lang ... ``` ``）。
     CodeBlock {
-        /// 可选语言标识（如 `"rust"`）。
         language: Option<String>,
-        /// 原始代码内容。
         code: String,
     },
-    /// 引用块（`> ...`）。
     BlockQuote {
-        /// 行内片段列表。
         inlines: Vec<MarkdownInline>,
     },
-    /// Markdown 管道表格。
     Table {
-        /// 表头各列行内片段。
         headers: Vec<Vec<MarkdownInline>>,
-        /// 各列对齐方式。
         alignments: Vec<MarkdownAlignment>,
-        /// 数据行集合（每行包含各列的行内片段）。
         rows: Vec<Vec<Vec<MarkdownInline>>>,
     },
-    /// 水平分割线（`---` / `***` / `___`）。
     ThematicBreak,
 }
 
-/// 文档内已索引的超链接元数据。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MarkdownLink {
-    /// 文档内唯一链接编号。
     pub id: u32,
-    /// 链接可见标签。
     pub label: String,
-    /// 链接目标 URL。
     pub url: String,
-    /// 所在块索引。
     pub block_index: usize,
-    /// 在整篇文档纯文本缓存中的字节范围。
     pub plain_range: Range<usize>,
 }
 
-/// 布局完成后的链接可点击热区。
 #[derive(Clone, Debug, PartialEq)]
 pub struct MarkdownLinkRect {
-    /// 链接元数据。
     pub link: MarkdownLink,
-    /// 链接命中矩形。
     pub rect: Rect,
 }
 
-/// `MarkdownTextBlock` 布局结果。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MarkdownLayout {
-    /// 每个块对应的布局矩形（与 `blocks` 一一对应）。
     pub block_rects: Vec<Rect>,
-    /// 所有可见链接的命中热区。
     pub link_rects: Vec<MarkdownLinkRect>,
-    /// 文档总内容高度。
     pub content_height: f32,
 }
 
 impl MarkdownBlock {
-    /// 提取当前块的纯文本（去除 Markdown 语法标记）。
     #[must_use]
     pub fn plain_text(&self) -> String {
         match self {
@@ -224,7 +163,6 @@ impl MarkdownBlock {
         }
     }
 
-    /// 估算当前块的布局高度（逻辑像素，不考虑容器折行，按 `line_height` 相对默认行高推导缩放比例）。
     #[must_use]
     pub fn estimated_height(&self, line_height: f32) -> f32 {
         let safe_lh = if line_height.is_finite() && line_height > 0.0 {
@@ -236,7 +174,6 @@ impl MarkdownBlock {
         self.estimated_height_for_width(safe_lh, inferred_zoom, f32::INFINITY)
     }
 
-    /// 结合容器可用宽度、有效行高与局部缩放倍率估算当前块的布局高度（含折行估算，避免缩放后块重叠）。
     #[must_use]
     pub fn estimated_height_for_width(
         &self,
@@ -294,10 +231,6 @@ impl MarkdownBlock {
     }
 }
 
-/// 解析 Markdown 源文本为结构化块列表。
-///
-/// 支持 ATX 标题（H1–H6）、段落、有序/无序列表、围栏代码块、引用块、
-/// Markdown 表格、水平分割线以及行内加粗、斜体、代码与链接。
 #[must_use]
 pub fn parse_markdown_document(source: &str) -> Vec<MarkdownBlock> {
     let lines: Vec<&str> = source.lines().collect();
@@ -313,7 +246,6 @@ pub fn parse_markdown_document(source: &str) -> Vec<MarkdownBlock> {
             continue;
         }
 
-        // 1. 围栏代码块。
         if let Some(fence_rest) = trimmed.strip_prefix("```") {
             let lang_str = fence_rest.trim();
             let language = (!lang_str.is_empty()).then(|| lang_str.to_owned());
@@ -334,14 +266,12 @@ pub fn parse_markdown_document(source: &str) -> Vec<MarkdownBlock> {
             continue;
         }
 
-        // 2. 水平分割线（须在列表判定之前，避免 `---` 或 `***` 被误判）。
         if is_thematic_break(trimmed) {
             blocks.push(MarkdownBlock::ThematicBreak);
             idx += 1;
             continue;
         }
 
-        // 3. ATX 标题（H1–H6）。
         if let Some((level, heading_text)) = parse_heading_line(trimmed) {
             let inlines = parse_inline_markdown(heading_text, &mut next_link_id);
             blocks.push(MarkdownBlock::Heading { level, inlines });
@@ -349,7 +279,6 @@ pub fn parse_markdown_document(source: &str) -> Vec<MarkdownBlock> {
             continue;
         }
 
-        // 4. Markdown 表格（表头行 + 对齐分隔行 + 数据行）。
         if idx + 1 < lines.len() {
             if let Some(alignments) = parse_table_separator(lines[idx + 1]) {
                 let header_cells = split_table_row(raw);
@@ -387,7 +316,6 @@ pub fn parse_markdown_document(source: &str) -> Vec<MarkdownBlock> {
             }
         }
 
-        // 5. 引用块（合并连续 `>` 行）。
         if trimmed.starts_with('>') {
             let mut quote_lines = Vec::new();
             while idx < lines.len() {
@@ -405,7 +333,6 @@ pub fn parse_markdown_document(source: &str) -> Vec<MarkdownBlock> {
             continue;
         }
 
-        // 6. 无序列表。
         if let Some(first_item) = strip_unordered_list_prefix(trimmed) {
             let mut items = vec![parse_inline_markdown(first_item, &mut next_link_id)];
             idx += 1;
@@ -426,7 +353,6 @@ pub fn parse_markdown_document(source: &str) -> Vec<MarkdownBlock> {
             continue;
         }
 
-        // 7. 有序列表。
         if let Some((start_num, first_item)) = strip_ordered_list_prefix(trimmed) {
             let mut items = vec![parse_inline_markdown(first_item, &mut next_link_id)];
             idx += 1;
@@ -447,7 +373,6 @@ pub fn parse_markdown_document(source: &str) -> Vec<MarkdownBlock> {
             continue;
         }
 
-        // 8. 普通段落（合并连续普通文本行直至空行或新块起始符）。
         let mut para_lines = vec![trimmed];
         idx += 1;
         while idx < lines.len() {
@@ -474,7 +399,6 @@ pub fn parse_markdown_document(source: &str) -> Vec<MarkdownBlock> {
     blocks
 }
 
-/// 解析单段文本内的行内 Markdown 语法（加粗、斜体、行内代码、超链接）。
 #[must_use]
 #[expect(
     clippy::string_slice,
@@ -488,7 +412,6 @@ pub fn parse_inline_markdown(text: &str, next_link_id: &mut u32) -> Vec<Markdown
     while idx < text.len() {
         let rest = &text[idx..];
 
-        // 行内代码：`...`
         if let Some(after_tick) = rest.strip_prefix('`') {
             if let Some(close) = after_tick.find('`') {
                 push_inline_text(&mut out, &text[plain_start..idx]);
@@ -499,7 +422,6 @@ pub fn parse_inline_markdown(text: &str, next_link_id: &mut u32) -> Vec<Markdown
             }
         }
 
-        // 超链接：[label](url)
         if let Some(after_open) = rest.strip_prefix('[') {
             if let Some(close_bracket) = after_open.find(']') {
                 let after_bracket = &after_open[close_bracket + 1..];
@@ -521,7 +443,6 @@ pub fn parse_inline_markdown(text: &str, next_link_id: &mut u32) -> Vec<Markdown
             }
         }
 
-        // 加粗：**...** 或 __...__
         if let Some(after_bold) = rest.strip_prefix("**") {
             if let Some(close) = after_bold.find("**") {
                 if close > 0 {
@@ -545,7 +466,6 @@ pub fn parse_inline_markdown(text: &str, next_link_id: &mut u32) -> Vec<Markdown
             }
         }
 
-        // 斜体：*...* 或 _..._
         if let Some(after_italic) = rest.strip_prefix('*') {
             if !after_italic.starts_with('*') {
                 if let Some(close) = after_italic.find('*') {
@@ -688,9 +608,6 @@ fn parse_table_separator(line: &str) -> Option<Vec<MarkdownAlignment>> {
     Some(alignments)
 }
 
-/// `MarkdownTextBlock` 交互状态机。
-///
-/// 维护已解析块列表、纯文本缓存、字符选区（支持复制提取）与链接索引/点击命中记录。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MarkdownTextBlockState {
     blocks: Vec<MarkdownBlock>,
@@ -703,7 +620,6 @@ pub struct MarkdownTextBlockState {
 }
 
 impl MarkdownTextBlockState {
-    /// 从 Markdown 源字符串构造状态机。
     #[must_use]
     pub fn from_markdown(source: &str) -> Self {
         let mut state = Self::default();
@@ -711,7 +627,6 @@ impl MarkdownTextBlockState {
         state
     }
 
-    /// 重新解析 Markdown 源文本并重置选区与链接命中状态。
     pub fn set_markdown(&mut self, source: &str) {
         self.blocks = parse_markdown_document(source);
         self.rebuild_plain_text_and_links();
@@ -721,25 +636,21 @@ impl MarkdownTextBlockState {
         self.last_clicked_link = None;
     }
 
-    /// 返回解析后的块列表。
     #[must_use]
     pub fn blocks(&self) -> &[MarkdownBlock] {
         &self.blocks
     }
 
-    /// 返回展平后的文档纯文本。
     #[must_use]
     pub fn plain_text(&self) -> &str {
         &self.plain_text_cache
     }
 
-    /// 返回文档内所有已解析的超链接列表。
     #[must_use]
     pub fn links(&self) -> &[MarkdownLink] {
         &self.links
     }
 
-    /// 设置文本选区（自动对齐到合法 UTF-8 字符边界，支持反向拖拽选区）。
     pub fn set_selection(&mut self, anchor: usize, focus: usize) {
         let a = snap_to_char_boundary(&self.plain_text_cache, anchor);
         let f = snap_to_char_boundary(&self.plain_text_cache, focus);
@@ -747,7 +658,6 @@ impl MarkdownTextBlockState {
         self.selection_focus = Some(f);
     }
 
-    /// 全选文档纯文本。
     pub fn select_all(&mut self) {
         if !self.plain_text_cache.is_empty() {
             self.selection_anchor = Some(0);
@@ -755,13 +665,11 @@ impl MarkdownTextBlockState {
         }
     }
 
-    /// 清除当前文本选区。
     pub fn clear_selection(&mut self) {
         self.selection_anchor = None;
         self.selection_focus = None;
     }
 
-    /// 返回归一化后的非空选区字节范围。
     #[must_use]
     pub fn selection_range(&self) -> Option<Range<usize>> {
         let (a, f) = (self.selection_anchor?, self.selection_focus?);
@@ -770,14 +678,12 @@ impl MarkdownTextBlockState {
         (end > start).then_some(start..end)
     }
 
-    /// 提取当前选区对应的纯文本切片（供复制命令写入剪贴板）。
     #[must_use]
     pub fn selected_plain_text(&self) -> Option<&str> {
         let range = self.selection_range()?;
         self.plain_text_cache.get(range)
     }
 
-    /// 按纯文本字节偏移查询命中的超链接。
     #[must_use]
     pub fn link_at_offset(&self, plain_offset: usize) -> Option<&MarkdownLink> {
         self.links
@@ -785,7 +691,6 @@ impl MarkdownTextBlockState {
             .find(|link| link.plain_range.contains(&plain_offset))
     }
 
-    /// 按屏幕坐标在布局结果中查询命中的超链接。
     #[must_use]
     pub fn hit_test_link<'a>(
         &self,
@@ -799,19 +704,16 @@ impl MarkdownTextBlockState {
             .map(|entry| &entry.link)
     }
 
-    /// 更新当前指针悬停链接并返回悬停链接 ID。
     pub fn update_hover(&mut self, point: Vec2, layout: &MarkdownLayout) -> Option<u32> {
         self.hovered_link_id = self.hit_test_link(point, layout).map(|link| link.id);
         self.hovered_link_id
     }
 
-    /// 返回当前悬停的链接 ID。
     #[must_use]
     pub const fn hovered_link_id(&self) -> Option<u32> {
         self.hovered_link_id
     }
 
-    /// 在指定坐标执行链接点击命中；若命中则记录并返回该链接元数据。
     pub fn click_link_at(&mut self, point: Vec2, layout: &MarkdownLayout) -> Option<MarkdownLink> {
         let hit = self.hit_test_link(point, layout).cloned();
         if let Some(ref link) = hit {
@@ -820,7 +722,6 @@ impl MarkdownTextBlockState {
         hit
     }
 
-    /// 返回最近一次点击命中的链接。
     #[must_use]
     pub fn last_clicked_link(&self) -> Option<&MarkdownLink> {
         self.last_clicked_link.as_ref()
@@ -956,27 +857,18 @@ fn snap_to_char_boundary(s: &str, byte_idx: usize) -> usize {
     idx
 }
 
-/// `MarkdownTextBlock` 的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct MarkdownTextBlockDesc {
-    /// 控件内容区域矩形。
     pub rect: Rect,
-    /// 块间垂直间距。
     pub block_gap: f32,
-    /// 正文行高。
     pub line_height: f32,
-    /// 列表与引用块左缩进。
     pub indent: f32,
-    /// 局部缩放倍率（默认 `1.0`，钳制在 `0.5..=3.0`）。
     pub zoom: f32,
-    /// 无障碍名称。
     pub label: String,
-    /// 绘制深度键。
     pub z: u16,
 }
 
 impl MarkdownTextBlockDesc {
-    /// 创建默认 Markdown 文本块描述符。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -990,74 +882,63 @@ impl MarkdownTextBlockDesc {
         }
     }
 
-    /// 设置块间垂直间距。
     #[must_use]
     pub const fn with_block_gap(mut self, gap: f32) -> Self {
         self.block_gap = gap;
         self
     }
 
-    /// 设置正文行高。
     #[must_use]
     pub const fn with_line_height(mut self, line_height: f32) -> Self {
         self.line_height = line_height;
         self
     }
 
-    /// 设置列表与引用块左缩进。
     #[must_use]
     pub const fn with_indent(mut self, indent: f32) -> Self {
         self.indent = indent;
         self
     }
 
-    /// 设置无障碍名称。
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self
     }
 
-    /// 设置绘制深度键。
     #[must_use]
     pub const fn with_z(mut self, z: u16) -> Self {
         self.z = z;
         self
     }
 
-    /// 设置局部缩放倍率（非有限值回退 `1.0`，钳制到 `0.5..=3.0`）。
     #[must_use]
     pub fn with_zoom(mut self, zoom: f32) -> Self {
         self.zoom = sanitize_widget_zoom(zoom);
         self
     }
 
-    /// 返回归一化后的有效局部缩放倍率。
     #[must_use]
     pub fn effective_zoom(&self) -> f32 {
         sanitize_widget_zoom(self.zoom)
     }
 
-    /// 返回缩放后的正文字号（逻辑像素）。
     #[must_use]
     pub fn effective_font_size(&self) -> f32 {
         RICH_TEXT_SIZE * self.effective_zoom()
     }
 
-    /// 返回缩放后的标题字号（逻辑像素）。
     #[must_use]
     pub fn effective_heading_font_size(&self, level: u8) -> f32 {
         let scale = HEADING_SCALE[(level.clamp(1, 6) - 1) as usize];
         self.effective_font_size() * scale
     }
 
-    /// 返回缩放后的围栏代码块字号（逻辑像素）。
     #[must_use]
     pub fn effective_code_font_size(&self) -> f32 {
         ((RICH_TEXT_SIZE - 1.5).max(11.0) * self.effective_zoom()).max(5.5)
     }
 
-    /// 返回缩放后的正文行高（逻辑像素）。
     #[must_use]
     pub fn effective_line_height(&self) -> f32 {
         let base = if self.line_height.is_finite() && self.line_height > 0.0 {
@@ -1068,7 +949,6 @@ impl MarkdownTextBlockDesc {
         base * self.effective_zoom()
     }
 
-    /// 返回缩放后的块间垂直间距（逻辑像素）。
     #[must_use]
     pub fn effective_block_gap(&self) -> f32 {
         let base = if self.block_gap.is_finite() && self.block_gap >= 0.0 {
@@ -1079,7 +959,6 @@ impl MarkdownTextBlockDesc {
         base * self.effective_zoom()
     }
 
-    /// 返回缩放后的列表与引用块左缩进（逻辑像素）。
     #[must_use]
     pub fn effective_indent(&self) -> f32 {
         let base = if self.indent.is_finite() && self.indent >= 0.0 {
@@ -1090,25 +969,21 @@ impl MarkdownTextBlockDesc {
         base * self.effective_zoom()
     }
 
-    /// 返回缩放后的表格行高（逻辑像素）。
     #[must_use]
     pub fn effective_table_row_height(&self) -> f32 {
         TABLE_ROW_HEIGHT * self.effective_zoom()
     }
 
-    /// 返回缩放后的估算单字符平均宽度（逻辑像素）。
     #[must_use]
     pub fn effective_approx_char_width(&self) -> f32 {
         APPROX_CHAR_WIDTH * self.effective_zoom()
     }
 
-    /// 返回缩放后的块级容器圆角半径（逻辑像素）。
     #[must_use]
     pub fn effective_block_radius(&self) -> f32 {
         BLOCK_RADIUS * self.effective_zoom()
     }
 
-    /// 计算所有块与链接的确定性布局矩形。
     #[must_use]
     pub fn layout(&self, state: &MarkdownTextBlockState) -> MarkdownLayout {
         let mut block_rects = Vec::with_capacity(state.blocks().len());
@@ -1134,7 +1009,6 @@ impl MarkdownTextBlockDesc {
             let block_rect = Rect::new(self.rect.origin.x + indent, y, block_width, height);
             block_rects.push(block_rect);
 
-            // 为该块内的每个链接估算行内命中矩形。
             self.collect_block_link_rects(block, block_index, block_rect, state, &mut link_rects);
             y += height + eff_gap;
         }
@@ -1280,10 +1154,6 @@ fn collect_inline_row_links(
     }
 }
 
-/// 使用统一多语言语法引擎对文档内所有围栏代码块（`MarkdownBlock::CodeBlock`）进行高亮与富文本塑形。
-///
-/// 逐块解析语言标签 [`SyntaxLanguage::from_tag`]，跨行推进 [`LineHighlightState`]，
-/// 通过 [`spans_to_text_spans`] 与 [`TextCtx::shape_rich_line`] 生成彩色字形与装饰矩形。
 #[must_use]
 pub fn shape_markdown_code_blocks(
     desc: &MarkdownTextBlockDesc,
@@ -1334,7 +1204,6 @@ pub fn shape_markdown_code_blocks(
     (colored_glyphs, decorations)
 }
 
-/// 发射 `MarkdownTextBlock` 块级装饰图元、选区高亮、文本字形与链接子热区（向后兼容接口）。
 #[must_use]
 pub fn emit_markdown_text_block(
     node: u64,
@@ -1346,7 +1215,6 @@ pub fn emit_markdown_text_block(
     emit_markdown_text_block_colored(node, desc, state, control, text_glyphs, &[], &[])
 }
 
-/// 借助 [`TextCtx`] 自动为围栏代码块执行多语言语法高亮与富文本塑形并完成发射。
 #[must_use]
 pub fn emit_markdown_text_block_with_text_ctx(
     node: u64,
@@ -1369,7 +1237,6 @@ pub fn emit_markdown_text_block_with_text_ctx(
     )
 }
 
-/// 发射带多色语法字形与片段装饰的 `MarkdownTextBlock`。
 #[must_use]
 pub fn emit_markdown_text_block_colored(
     node: u64,
@@ -1396,7 +1263,6 @@ pub fn emit_markdown_text_block_colored(
     let eff_table_row_h = desc.effective_table_row_height();
     let eff_char_w = desc.effective_approx_char_width();
 
-    // 1. 块级背景与结构装饰图元。
     for (block, rect) in state.blocks().iter().zip(&layout.block_rects) {
         if rect.origin.y >= desc.rect.max().y {
             break;
@@ -1474,7 +1340,6 @@ pub fn emit_markdown_text_block_colored(
                     0.0,
                     desc.z,
                 ));
-                // 表头背景行。
                 primitives.push(surface(
                     Rect::new(
                         rect.origin.x + 1.0,
@@ -1486,7 +1351,6 @@ pub fn emit_markdown_text_block_colored(
                     Token::HEADER_BG,
                     desc.z + 1,
                 ));
-                // 水平行分隔线。
                 for row_idx in 1..=rows.len() {
                     let sep_y = rect.origin.y + (row_idx as f32) * eff_table_row_h;
                     primitives.push(surface(
@@ -1496,7 +1360,6 @@ pub fn emit_markdown_text_block_colored(
                         desc.z + 2,
                     ));
                 }
-                // 垂直列分隔线。
                 let col_count = headers.len();
                 if col_count > 1 {
                     let col_w = rect.size.x / (col_count as f32);
@@ -1523,7 +1386,6 @@ pub fn emit_markdown_text_block_colored(
         }
     }
 
-    // 2. 文本选区高亮（当存在非空选区时）。
     if let Some(range) = state.selection_range() {
         let total = state.plain_text().len().max(1) as f32;
         let start_frac = (range.start as f32 / total).clamp(0.0, 1.0);
@@ -1538,7 +1400,6 @@ pub fn emit_markdown_text_block_colored(
         primitives.push(surface(sel_rect, 2.0 * zoom, Token::SELECTION, desc.z + 2));
     }
 
-    // 3. 链接下划线装饰。
     for entry in &layout.link_rects {
         let is_hovered = state.hovered_link_id() == Some(entry.link.id);
         primitives.push(surface(
@@ -1558,7 +1419,6 @@ pub fn emit_markdown_text_block_colored(
         ));
     }
 
-    // 4. 围栏代码块片段装饰、多色语法字形、普通文本字形与焦点环。
     for dec in decorations {
         let color = if control.disabled {
             SpanColor::Token(Token::SURFACE_SUNKEN)
@@ -1636,7 +1496,6 @@ pub fn emit_markdown_text_block_colored(
         focus_visual,
     };
 
-    // 5. 注册链接独立命中区域与无障碍节点。
     if !control.disabled {
         for entry in &layout.link_rects {
             let link_node = markdown_link_node(node, entry.link.id);
@@ -1794,7 +1653,6 @@ fn answer() -> u32 { 42 }
         assert_eq!(state.links()[0].label, "Guide");
         assert_eq!(state.links()[0].url, "https://example.com/guide");
 
-        // 正向与反向选区均能正确提取纯文本。
         let start = state
             .plain_text()
             .find("Guide")
@@ -1807,7 +1665,6 @@ fn answer() -> u32 { 42 }
             Some("https://example.com/guide")
         );
 
-        // 布局后可通过坐标命中并记录链接点击。
         let desc = MarkdownTextBlockDesc::new(Rect::new(10.0, 20.0, 400.0, 300.0));
         let layout = desc.layout(&state);
         assert_eq!(layout.link_rects.len(), 1);
@@ -1818,7 +1675,6 @@ fn answer() -> u32 { 42 }
         assert_eq!(clicked.url, "https://example.com/guide");
         assert_eq!(state.last_clicked_link().map(|l| l.id), Some(clicked.id));
 
-        // 发射器应包含文档主热区、链接子热区与选区图元。
         let out = emit_markdown_text_block(200, &desc, &state, idle(), &[]);
         assert!(out.hit.is_some());
         assert_eq!(out.sub_hits.len(), 1);

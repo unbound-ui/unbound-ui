@@ -1,9 +1,3 @@
-//! `#1487` `[8/8]` `unbound-settings` 受控控件纯键盘防回弹集成测试。
-//!
-//! 通过真实 [`KeyboardA11yHarness`] 渲染 `BuiltinSettingsModule::Appearance`，
-//! 验证 `Select`（`select_action`）、`SettingsExpander`（折叠卡）、`Slider`（连续曲率滑块）
-//! 与 `Switch`（`bind_action`）在纯键盘操作后，与业务模型保持一致并在后续多帧 `sync_state` 中零回弹。
-
 use unbound_app::{
     AppContext, AppEvent, AppKey, Application, DirtyFlags, EventOutcome, KeyboardA11yHarness,
     Modifiers, ViewBuilder,
@@ -58,8 +52,6 @@ impl Application for AppearanceSettingsApp {
         }
         match event {
             AppEvent::Click { node, .. } => {
-                // 优先读取由 AppRuntime 桥接的 bind_action / select_action 强类型动作，
-                // 再回退至 SettingsActionDecoder（如 SettingsExpander 折叠切换）。
                 if let Some(ev) = ctx.take_action::<SettingsEvent>(node) {
                     apply_event(&mut state.settings, &mut state.view_state, &ev);
                     state.applied_events.push(ev);
@@ -97,15 +89,12 @@ impl Application for AppearanceSettingsApp {
 
 #[test]
 fn settings_controlled_select_expander_slider_and_bind_action_zero_rebound() {
-    // 标题栏强调色开关确定性键（对应 view.rs 中 KIND_TITLE_BAR_ACCENT = 0x0018, payload = 0）。
     const TITLE_BAR_ACCENT_SWITCH_KEY: u64 = encode_action_key(0x0018, 0);
 
     let bare = Modifiers::default();
     let mut h = KeyboardA11yHarness::new(AppearanceSettingsApp, 960, 1200);
     let _ = h.settle_frame();
 
-    // 1. SettingsExpander + bind_action Switch：纯键盘 Enter 展开强调色折叠卡，
-    //    再通过 Space 切换标题栏强调色开关，验证 bind_action 同步业务模型且多帧零回弹。
     if !h
         .state()
         .view_state
@@ -139,7 +128,6 @@ fn settings_controlled_select_expander_slider_and_bind_action_zero_rebound() {
         "Controlled Switch bound via bind_action must not rebound after subsequent sync_state frames"
     );
 
-    // 2. select_action 下拉框（SurfaceStyle）：Enter 展开 -> Down -> Enter 提交，多帧零回弹。
     let initial_surface = crate::store_surface_style(&h.state().settings);
     h.runtime_mut()
         .focus_node(Some(SETTINGS_SELECT_SURFACE_STYLE_KEY));
@@ -161,7 +149,6 @@ fn settings_controlled_select_expander_slider_and_bind_action_zero_rebound() {
         "Controlled Select must not rebound on subsequent sync_state frames"
     );
 
-    // 3. SettingsExpander（圆角系统折叠卡）：键盘 Enter 切换展开并保持展开态零回弹。
     let was_expanded = h
         .state()
         .view_state
@@ -178,7 +165,6 @@ fn settings_controlled_select_expander_slider_and_bind_action_zero_rebound() {
         now_expanded, was_expanded,
         "SettingsExpander keyboard Enter must toggle expanded state"
     );
-    // 若原先为展开被收起，则再按一次 Enter 确保展开以便测试内部连续曲率 Slider。
     if !now_expanded {
         let _ = h.enter();
         let _ = h.settle_frame();
@@ -196,7 +182,6 @@ fn settings_controlled_select_expander_slider_and_bind_action_zero_rebound() {
         "SettingsExpander must stay expanded without rebounding across frames"
     );
 
-    // 4. Slider（连续曲率滑块）：纯键盘 ArrowRight 步进调值，多帧 sync_state 零回弹。
     let initial_n = crate::store_corner_settings(&h.state().settings).effective_n();
     h.runtime_mut()
         .focus_node(Some(SETTINGS_SLIDER_CORNER_N_KEY));

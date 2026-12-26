@@ -1,10 +1,3 @@
-//! 声明式表面材质原语（`SurfaceChrome`，ADR-0085）。
-//!
-//! 控件层只需声明自身语义角色（`Card` / `Panel` / `Overlay` / `Dialog`）、几何矩形、圆角、
-//! 海拔阴影、深度键与可选的局部 [`SurfaceOverride`] 逃生舱；由 [`SceneCollector`]
-//! 与运行时结合当前 [`SurfaceContext`]（`ThemeKind` + `SurfaceStyle` + 只读系统透明策略）
-//! 一次性解析并产出填充、描边、海拔阴影与按需的 [`BackdropRequest`]。
-
 use smallvec::SmallVec;
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_math::Rect;
@@ -17,22 +10,12 @@ pub use unbound_theme::{
 use crate::overlay::BackdropRequest;
 use crate::primitive::instance;
 
-/// 运行时表面材质解析上下文，由宿主每帧同步至 [`crate::SceneCollector`]。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct SurfaceContext {
-    /// 当前生效的主题模式（`Light` / `Dark` / `HighContrast`）。
     pub theme: ThemeKind,
-    /// 用户选择的全局表面材质风格（`Acrylic` / `Solid` / `Translucent` / `Flat`）。
     pub style: SurfaceStyle,
-    /// 只读操作系统透明效果策略信号（Windows `EnableTransparency` 等）。
     pub system_transparency_enabled: bool,
-    /// 全局圆角解析上下文（控制圆角半径缩放、直角归零与超椭圆曲率指数）。
     pub corner: CornerContext,
-    /// 当前渲染管线是否已接通毛玻璃背板模糊合成通道（`SceneCollector::backdrops`）。
-    ///
-    /// 默认值为 `false`：未接通背板合成的独立渲染路径（如 DevTools、HUD、检查器与托盘菜单）
-    /// 在有效材质为 `Acrylic` 时自动降级为不透明 `SurfaceStyle::Solid`，避免丢弃 `backdrop`
-    /// 后出现近乎全透明的幽灵底板。
     pub supports_backdrop: bool,
 }
 
@@ -49,14 +32,12 @@ impl Default for SurfaceContext {
 }
 
 impl SurfaceContext {
-    /// 链式设置全局圆角解析上下文。
     #[must_use]
     pub const fn with_corner(mut self, corner: CornerContext) -> Self {
         self.corner = corner;
         self
     }
 
-    /// 链式设置当前渲染管线是否支持实时毛玻璃背板合成。
     #[must_use]
     pub const fn with_supports_backdrop(mut self, supports_backdrop: bool) -> Self {
         self.supports_backdrop = supports_backdrop;
@@ -64,47 +45,30 @@ impl SurfaceContext {
     }
 }
 
-/// 声明式表面材质原语（ADR-0085）。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct SurfaceChrome {
-    /// 归属节点键（为 `0` 时由 [`crate::SceneCollector`] 自动回填为所属控件键或浮层键）。
     pub node: u64,
-    /// 表面语义角色（`Card` / `Panel` / `Overlay` / `Dialog`）。
     pub role: SurfaceRole,
-    /// 逻辑像素边界矩形。
     pub rect: Rect,
-    /// 四角圆角半径 `[top_left, top_right, bottom_right, bottom_left]`。
     pub corner_radii: [f32; 4],
-    /// 基础海拔阴影模糊半径（逻辑像素；`Flat` 风格下按 `shadow_scale = 0.0` 自动归零）。
     pub elevation_shadow: f32,
-    /// 绘制深度键（在 `OverlaySurface` 中为相对局部深度，收集时自动叠加 `overlay_z`）。
     pub z: u16,
-    /// 可选局部填充令牌覆写（例如选中态或特殊变体底色）。
     pub fill_override: Option<Token>,
-    /// 可选局部描边令牌覆写。
     pub border_override: Option<Token>,
-    /// 可选局部描边宽度覆写（逻辑像素）。
     pub border_width_override: Option<f32>,
-    /// 可选局部材质覆写逃生舱（忽略全局 [`SurfaceStyle`]）。
     pub surface_override: Option<SurfaceOverride>,
-    /// 整体淡入淡出透明度 `[0.0, 1.0]`（默认 `1.0`，同步作用于底板图元与背板模糊请求）。
     pub opacity: f32,
 }
 
-/// [`SurfaceChrome`] 经 [`SurfaceContext`] 解析后产出的最终图元与背板模糊请求。
 #[must_use]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedSurfaceChrome {
-    /// 最终生效的物理表面配方。
     pub recipe: SurfaceRecipe,
-    /// 解析产出的底板图元（主表面）。
     pub primitives: SmallVec<[GpuPrimitiveInstance; 2]>,
-    /// 按需产出的应用内亚克力背板模糊请求（非模糊角色或非亚克力风格时为 `None`）。
     pub backdrop: Option<BackdropRequest>,
 }
 
 impl SurfaceChrome {
-    /// 按指定语义角色、边界矩形与深度键构造表面声明。
     #[must_use]
     pub const fn new(role: SurfaceRole, rect: Rect, z: u16) -> Self {
         Self {
@@ -122,101 +86,86 @@ impl SurfaceChrome {
         }
     }
 
-    /// 构造 [`SurfaceRole::Card`] 语义卡片表面声明。
     #[must_use]
     pub const fn card(rect: Rect, z: u16) -> Self {
         Self::new(SurfaceRole::Card, rect, z)
     }
 
-    /// 构造 [`SurfaceRole::Panel`] 语义面板表面声明。
     #[must_use]
     pub const fn panel(rect: Rect, z: u16) -> Self {
         Self::new(SurfaceRole::Panel, rect, z)
     }
 
-    /// 构造 [`SurfaceRole::Overlay`] 语义浮层表面声明。
     #[must_use]
     pub const fn overlay(rect: Rect, z: u16) -> Self {
         Self::new(SurfaceRole::Overlay, rect, z)
     }
 
-    /// 构造 [`SurfaceRole::Dialog`] 语义模态对话框表面声明（全主题不透明高对比实底，0 模糊 Pass）。
     #[must_use]
     pub const fn dialog(rect: Rect, z: u16) -> Self {
         Self::new(SurfaceRole::Dialog, rect, z)
     }
 
-    /// 绑定显式归属节点键。
     #[must_use]
     pub const fn with_node(mut self, node: u64) -> Self {
         self.node = node;
         self
     }
 
-    /// 设置四角等值圆角半径（逻辑像素）。
     #[must_use]
     pub const fn with_radius(mut self, radius: f32) -> Self {
         self.corner_radii = [radius; 4];
         self
     }
 
-    /// 分别设置四角圆角半径 `[tl, tr, br, bl]`（逻辑像素）。
     #[must_use]
     pub const fn with_corner_radii(mut self, corner_radii: [f32; 4]) -> Self {
         self.corner_radii = corner_radii;
         self
     }
 
-    /// 设置基础海拔阴影模糊半径（逻辑像素）。
     #[must_use]
     pub const fn with_shadow(mut self, elevation_shadow: f32) -> Self {
         self.elevation_shadow = elevation_shadow;
         self
     }
 
-    /// 按五档浮层解析阴影阶梯（[`OverlayElevationTier`]）设置基础海拔阴影模糊半径。
     #[must_use]
     pub const fn with_elevation(mut self, tier: OverlayElevationTier) -> Self {
         self.elevation_shadow = tier.shadow_radius();
         self
     }
 
-    /// 局部覆写填充语义令牌。
     #[must_use]
     pub const fn with_fill_token(mut self, token: Token) -> Self {
         self.fill_override = Some(token);
         self
     }
 
-    /// 局部覆写描边语义令牌。
     #[must_use]
     pub const fn with_border_token(mut self, token: Token) -> Self {
         self.border_override = Some(token);
         self
     }
 
-    /// 局部覆写描边宽度（逻辑像素）。
     #[must_use]
     pub const fn with_border_width(mut self, width: f32) -> Self {
         self.border_width_override = Some(width);
         self
     }
 
-    /// 附加局部材质覆写逃生舱。
     #[must_use]
     pub const fn with_override(mut self, surface_override: SurfaceOverride) -> Self {
         self.surface_override = Some(surface_override);
         self
     }
 
-    /// 附加可选局部材质覆写逃生舱。
     #[must_use]
     pub const fn with_override_opt(mut self, surface_override: Option<SurfaceOverride>) -> Self {
         self.surface_override = surface_override;
         self
     }
 
-    /// 设置整体淡入淡出透明度（钳制至 `[0.0, 1.0]`，非有限值回退 `1.0`）。
     #[must_use]
     pub fn with_opacity(mut self, opacity: f32) -> Self {
         self.opacity = if opacity.is_finite() {
@@ -227,7 +176,6 @@ impl SurfaceChrome {
         self
     }
 
-    /// 结合当前运行时 [`SurfaceContext`] 解析最终图元与背板模糊请求。
     #[must_use = "resolved surface primitives and backdrop request must be submitted to SceneCollector"]
     pub fn resolve(&self, ctx: SurfaceContext) -> ResolvedSurfaceChrome {
         let mut recipe = SurfaceRecipe::resolve_with_override(
@@ -237,7 +185,6 @@ impl SurfaceChrome {
             ctx.system_transparency_enabled,
             self.surface_override,
         );
-        // 未接通背板模糊合成通道时，将依赖毛玻璃背板的表面自动降级为实色 Solid，杜绝低透明度幽灵底板。
         if !ctx.supports_backdrop && recipe.acrylic_preset.is_some() {
             recipe = SurfaceRecipe::resolve(
                 ctx.theme,

@@ -1,5 +1,4 @@
-//! `basic_input` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
-//! lang-allow: bilingual showcase labels and widget API snippets
+// lang-allow: bilingual showcase labels and widget API snippets
 
 use crate::demo_i18n::DemoLocaleExt as _;
 use unbound_icons::FluentIcon;
@@ -63,8 +62,6 @@ use unbound_widgets::{PointerPhase, WidgetCatalogId, WidgetIcon, WidgetOutput};
 
 use crate::canvas::{AlignX, AlignY};
 use crate::pages::{DemoCtx, KnobSpec};
-
-// ── 27 个 BasicInput 组件专属属性旋钮 ──────────────────────────────────────
 
 const KNOBS_BUTTON: &[KnobSpec] = &[
     KnobSpec::toggle("Disabled", false),
@@ -226,7 +223,6 @@ const KNOBS_SHORTCUT_KEY_VISUAL: &[KnobSpec] = &[
     KnobSpec::segmented("Dialect", &["Windows", "macOS"], 0),
 ];
 
-/// 返回该分类下各组件的专属属性旋钮；未覆盖时返回 `None` 走默认回退。
 #[must_use]
 pub const fn knobs_for(id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
     match id {
@@ -261,7 +257,6 @@ pub const fn knobs_for(id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
     }
 }
 
-/// 返回该分类下各组件的真实 API 示例代码；未覆盖时返回 `None` 走默认回退。
 #[must_use]
 pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
     match id {
@@ -412,14 +407,12 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
     }
 }
 
-/// 在给定矩形中居中塑形文本。
 fn shape_centered(ctx: &mut DemoCtx<'_, '_>, text: &str, rect: Rect, size: f32) -> Vec<GlyphQuad> {
     ctx.canvas
         .layout_text(text, rect, size, AlignX::Center, AlignY::Center)
         .0
 }
 
-/// 在给定矩形中左对齐并垂直居中塑形文本。
 fn shape_centered_y(
     ctx: &mut DemoCtx<'_, '_>,
     text: &str,
@@ -438,14 +431,12 @@ fn shape_centered_y(
         .0
 }
 
-/// 在给定矩形中右对齐并垂直居中塑形文本。
 fn shape_right_y(ctx: &mut DemoCtx<'_, '_>, text: &str, rect: Rect, size: f32) -> Vec<GlyphQuad> {
     ctx.canvas
         .layout_text(text, rect, size, AlignX::End, AlignY::Center)
         .0
 }
 
-/// 合并子控件输出到主输出，保留子命中区域、无障碍节点与浮层。
 fn merge_child(dst: &mut WidgetOutput, child_node: u64, mut src: WidgetOutput) {
     if let Some(mut hit) = src.hit.take() {
         hit.node = child_node;
@@ -458,17 +449,14 @@ fn merge_child(dst: &mut WidgetOutput, child_node: u64, mut src: WidgetOutput) {
     dst.append_child_primitives(src);
 }
 
-/// 将离散旋钮浮点值安全转换为索引。
 fn knob_index(ctx: &DemoCtx<'_, '_>, idx: usize) -> usize {
     ctx.knob(idx).round().max(0.0) as usize
 }
 
-/// 读取沙盒内由真实点击写入的选中索引（未点击过时返回 `None`，避免盲目叠加旋钮索引）。
 fn sandbox_selected_opt(ctx: &DemoCtx<'_, '_>, id: WidgetCatalogId) -> Option<usize> {
     ctx.state.sandbox.selected_indices.get(&(id as u8)).copied()
 }
 
-/// 构造点击触发类按钮的顶部标题文本（按需附加点击计数与附加状态）。
 fn click_title(
     ctx: &DemoCtx<'_, '_>,
     id: WidgetCatalogId,
@@ -490,7 +478,6 @@ fn click_title(
     parts.join(" • ")
 }
 
-/// 渲染该分类下组件的真实交互舞台；已处理返回 `true`，否则返回 `false` 走默认回退。
 pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
     if knobs_for(id).is_none() {
         return false;
@@ -550,7 +537,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let mut glyphs = shape_centered(ctx, "Save Changes", btn_r, 13.0);
             let mut out = emit_button(node, &desc, state, &mut glyphs);
 
-            // 右侧并排展示带图标的次要按钮，覆盖 `emit_button_with_tokens` 用法。
             let avail_w = (stage.size.x - btn_w - 12.0).max(0.0);
             if avail_w >= 80.0 {
                 let btn2_w = avail_w.min(136.0);
@@ -665,7 +651,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let dd_r = Rect::new(o.x, o.y, stage.size.x.min(180.0), stage.size.y.min(34.0));
             let desc = DropDownButtonDesc::new(dd_r, "Options").disabled(disabled);
             let dd_state = DropDownButtonState { open };
-            // 为右侧固定下拉箭头预留宽度，避免文字与箭头重叠。
             let text_r = Rect::new(
                 dd_r.origin.x + 12.0,
                 dd_r.origin.y,
@@ -732,7 +717,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
         }
 
         WidgetCatalogId::CheckBox => {
-            // 点击在未选/已选间自然切换；三态由旋钮显式指定，点击半选态转为已选。
             let check_state = match (knob_index(ctx, 1) % 3, sandbox_toggle) {
                 (0, false) | (1, true) => CheckState::Unchecked,
                 (1, false) | (0, true) | (2, true) => CheckState::Checked,
@@ -856,7 +840,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let desc = SwitchDesc::new(sw_r, "Hardware Acceleration")
                 .with_on(is_on)
                 .with_layout(layout);
-            // Row 排版文字与轨道同行居左；Header 排版文字独占顶部标题行，避免覆盖下方轨道。
             let label_r = match layout {
                 SwitchLayout::Row => Rect::new(
                     sw_r.origin.x,
@@ -949,7 +932,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 .get(&(id as u8))
                 .copied()
                 .unwrap_or_else(|| ctx.knob(1));
-            // 启用双区防重叠布局所需的 44px 高度，标签居顶部 20px 区域，轨道与刻度居下方。
             let ctrl_r = Rect::new(
                 o.x,
                 o.y,
@@ -1062,7 +1044,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let mut glyphs = Vec::new();
             match orientation {
                 StepperOrientation::Horizontal => {
-                    // 水平模式圆点分布在左/中/右端，标签置于轨道下方对齐对应圆点，避免压住圆点。
                     let lbl_y = stp_r.max().y + 6.0;
                     let slot_w = (stp_r.width() / 3.0).max(40.0);
                     let left_r = Rect::new(stp_r.origin.x, lbl_y, slot_w, 18.0);
@@ -1364,7 +1345,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 1 => SwipeSide::Left,
                 _ => SwipeSide::Right,
             };
-            // 左右留出滑动平移余量，确保 `content_rect` 向左/向右滑出时仍位于舞台内。
             let sw_w = if stage.size.x >= 360.0 {
                 (stage.size.x - 192.0).clamp(160.0, 300.0)
             } else {
@@ -1385,7 +1365,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 content.origin.x + 12.0,
                 12.5,
             );
-            // 仅在对应操作槽真实露出时绘制槽位文字，避免关闭态或被遮挡槽位的文字穿透内容卡片。
             match side {
                 SwipeSide::Closed => {}
                 SwipeSide::Left => {
@@ -1454,7 +1433,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
         _ => return false,
     };
 
-    // 卡片顶部标题与实时状态反馈（仅按钮类控件展示点击计数，其余控件展示清晰状态值）。
     ctx.canvas.text(
         &title_text,
         Rect::new(

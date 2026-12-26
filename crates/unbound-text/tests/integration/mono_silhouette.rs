@@ -1,13 +1,3 @@
-//! 单色剪影（`EmojiPresentation::Mono`）的跨后端一致性断言。
-//!
-//! 验收目标是「`Mono` 是基字形剪影」，不是「把彩色位图转成灰度」：
-//!
-//! * 深色 Emoji（🖤 / 🎱）的基字形轮廓是实心的，剪影的平均覆盖率应当很高；
-//!   若仍按亮度取灰，这两颗字会几乎全黑，平均覆盖率接近 0。
-//! * DirectWrite 与 swash 两个后端对同一字形的剪影应当在尺寸与填充率上接近。
-//!
-//! 需要系统装有 Segoe UI Emoji 与 DirectWrite；其他环境整体跳过。
-
 use unbound_math::Vec2;
 use unbound_text::{
     AtlasTarget, EmojiBackend, EmojiPresentation, GlyphCache, RasterBackend, TextEngine,
@@ -23,7 +13,6 @@ fn cache_with(backend: RasterBackend, presentation: EmojiPresentation) -> (TextE
     (engine, cache)
 }
 
-/// 渲染一个字形，返回 R8 覆盖率位图与其尺寸。
 fn render_mono(backend: RasterBackend, text: &str) -> (Vec<u8>, u32, u32) {
     let (mut engine, mut cache) = cache_with(backend, EmojiPresentation::Mono);
     let style = TextStyle {
@@ -45,7 +34,6 @@ fn render_mono(backend: RasterBackend, text: &str) -> (Vec<u8>, u32, u32) {
     (update.data.clone(), update.width, update.height)
 }
 
-/// 位图的平均覆盖率与非零像素占比。
 fn coverage_stats(data: &[u8]) -> (f32, f32) {
     let sum: u64 = data.iter().map(|v| u64::from(*v)).sum();
     let non_zero = data.iter().filter(|v| **v > 0).count();
@@ -53,12 +41,6 @@ fn coverage_stats(data: &[u8]) -> (f32, f32) {
     (sum as f32 / (255.0 * len), non_zero as f32 / len)
 }
 
-/// 验收：深色 Emoji 的 `Mono` 必须是实心剪影，而不是亮度灰度。
-///
-/// 判别力来自色彩本身：🖤 与 🎱 几乎全黑，取亮度得到的位图接近全 0；
-/// 基字形剪影把整块区域填满，平均覆盖率接近「包围盒填充率」。
-/// 依赖带基字形轮廓的 COLR/CPAL 字体（如 Windows 的 Segoe UI Emoji）；
-/// Linux 常见 CBDT/CBLC 纯位图字体无基字形轮廓，按设计回退至占位框。
 #[cfg(windows)]
 #[test]
 fn mono_presentation_draws_a_solid_silhouette_for_dark_emoji() {
@@ -78,10 +60,6 @@ fn mono_presentation_draws_a_solid_silhouette_for_dark_emoji() {
     }
 }
 
-/// 验收：两个后端对同一 `Mono` 设置的位图在容差内一致。
-///
-/// 只比较「包围盒填充率」与「宽高比」这类形状指标，不逐像素比对：
-/// 两个光栅器的抗锯齿实现不同，逐像素比会长期飘红。
 #[test]
 fn mono_bitmap_shape_matches_across_backends() {
     if !cfg!(all(windows, feature = "backend-directwrite")) || !cfg!(feature = "backend-swash") {
@@ -106,7 +84,6 @@ fn mono_bitmap_shape_matches_across_backends() {
     );
 }
 
-/// 验收：`Mono` 报告不再带跨后端差异，且不产生彩色图集条目。
 #[test]
 fn mono_report_has_no_cross_backend_deviation() {
     let (mut engine, mut cache) = cache_with(RasterBackend::default(), EmojiPresentation::Mono);
@@ -127,8 +104,6 @@ fn mono_report_has_no_cross_backend_deviation() {
         report.fallback_count, 0,
         "the emoji font must not record a fallback in mono mode"
     );
-    // 非 Windows 平台常见 CBDT/CBLC 纯位图字体（如 Noto Color Emoji）缺少基字形轮廓，
-    // Mono 模式下回退至占位框并记账属于预期行为。
     #[cfg(not(windows))]
     if report.fallback_count > 0 {
         assert!(
@@ -140,7 +115,6 @@ fn mono_report_has_no_cross_backend_deviation() {
             report.last_fallback_reason
         );
     }
-    // 只有「无 swash 构建 + 显式选 Swash 回退」才允许有已知差异。
     if cfg!(feature = "backend-swash") {
         assert_eq!(report.known_deviation, None);
     }
@@ -153,11 +127,6 @@ fn mono_report_has_no_cross_backend_deviation() {
     assert_eq!(cache.settings().emoji_backend, EmojiBackend::Follow);
 }
 
-/// 验收：`Color` → `Mono` 的回退与直接选 `Mono` 得到同一张图。
-///
-/// 用 `UNBOUND_TEXT_FORCE_DW_INIT_FAIL` 之外的确定性方式构造回退：直接比较
-/// 「`Mono` 呈现 + `EmojiFallback::Mono`」与「`Mono` 呈现 + 默认回退」两条设置，
-/// 只要 `Mono` 不依赖彩色层，两者必然一致——它们执行的是同一条光栅路径。
 #[test]
 fn mono_bitmap_is_independent_of_emoji_fallback_policy() {
     use unbound_text::EmojiFallback;

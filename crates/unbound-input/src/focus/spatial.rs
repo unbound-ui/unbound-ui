@@ -1,31 +1,16 @@
-//! 确定性 2D 空间焦点寻路（`Spatial2D`）。
-//!
-//! 基于候选节点布局矩形 `[x, y, width, height]` 的几何中心、方向向量角度锥权重、
-//! 侧轴重叠边界分级、显式四向邻居覆写与按 `FocusId::raw()` 升序的平票确定性决胜规则，
-//! 支持手柄十字键与左摇杆在非网格 HUD / 菜单中自然且可复现地跳焦。
-
 use serde::{Deserialize, Serialize};
 
 use super::types::{FocusDirection, FocusId};
 
-/// 节点显式四向邻居覆写表。
-///
-/// 当源节点在请求方向上声明了显式邻居，且该邻居存在于当前候选集合中且边界合法时，
-/// 优先直接跳转至显式邻居，绕过几何评分；否则回退至 `Spatial2D` 几何寻路。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SpatialNeighbors {
-    /// 向上显式邻居。
     pub up: Option<FocusId>,
-    /// 向下显式邻居。
     pub down: Option<FocusId>,
-    /// 向左显式邻居。
     pub left: Option<FocusId>,
-    /// 向右显式邻居。
     pub right: Option<FocusId>,
 }
 
 impl SpatialNeighbors {
-    /// 构造空显式邻居表。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -36,35 +21,30 @@ impl SpatialNeighbors {
         }
     }
 
-    /// 设置向上显式邻居。
     #[must_use]
     pub const fn with_up(mut self, target: FocusId) -> Self {
         self.up = Some(target);
         self
     }
 
-    /// 设置向下显式邻居。
     #[must_use]
     pub const fn with_down(mut self, target: FocusId) -> Self {
         self.down = Some(target);
         self
     }
 
-    /// 设置向左显式邻居。
     #[must_use]
     pub const fn with_left(mut self, target: FocusId) -> Self {
         self.left = Some(target);
         self
     }
 
-    /// 设置向右显式邻居。
     #[must_use]
     pub const fn with_right(mut self, target: FocusId) -> Self {
         self.right = Some(target);
         self
     }
 
-    /// 按方向设置显式邻居。
     #[must_use]
     pub const fn with_direction(mut self, direction: FocusDirection, target: FocusId) -> Self {
         match direction {
@@ -76,7 +56,6 @@ impl SpatialNeighbors {
         self
     }
 
-    /// 查询指定方向的显式邻居。
     #[must_use]
     pub const fn get(self, direction: FocusDirection) -> Option<FocusId> {
         match direction {
@@ -88,20 +67,15 @@ impl SpatialNeighbors {
     }
 }
 
-/// 参与 2D 空间焦点寻路的节点描述符（稳定标识 + 布局矩形 + 可选显式邻居）。
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SpatialNode {
-    /// 节点稳定焦点标识。
     pub id: FocusId,
-    /// 节点布局边界矩形 `[x, y, width, height]`。
     pub rect: [f32; 4],
-    /// 可选显式四向邻居覆写。
     #[serde(default)]
     pub neighbors: SpatialNeighbors,
 }
 
 impl SpatialNode {
-    /// 以布局矩形构造无显式邻居覆写的空间寻路节点。
     #[must_use]
     pub const fn new(id: FocusId, rect: [f32; 4]) -> Self {
         Self {
@@ -111,40 +85,30 @@ impl SpatialNode {
         }
     }
 
-    /// 附加完整显式邻居覆写表。
     #[must_use]
     pub const fn with_neighbors(mut self, neighbors: SpatialNeighbors) -> Self {
         self.neighbors = neighbors;
         self
     }
 
-    /// 附加单个方向的显式邻居覆写。
     #[must_use]
     pub const fn with_neighbor(mut self, direction: FocusDirection, target: FocusId) -> Self {
         self.neighbors = self.neighbors.with_direction(direction, target);
         self
     }
 
-    /// 返回节点的几何中心 `[cx, cy]`；若矩形非有限或宽高非正则返回 `None`。
     #[must_use]
     pub fn center(self) -> Option<[f32; 2]> {
         rect_center(self.rect)
     }
 }
 
-/// 2D 空间焦点寻路（[`Spatial2D`]）的几何评分与角度锥参数配置。
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Spatial2DConfig {
-    /// 方向角度锥最小余弦阈值（`cos(theta)`，默认 `0.15`，约 ±81°），
-    /// 低于该阈值的近乎垂直或背向候选将被过滤。
     pub min_direction_cos: f32,
-    /// 侧轴无重叠间隙惩罚权重（默认 `2.5`）。
     pub cross_gap_weight: f32,
-    /// 侧轴中心偏移惩罚权重（默认 `0.35`）。
     pub cross_center_weight: f32,
-    /// 方向角度偏离惩罚权重（`(1.0 - cos_theta) * dist * angle_weight`，默认 `1.5`）。
     pub angle_weight: f32,
-    /// 主轴中心投影距离微权重（默认 `0.1`）。
     pub primary_center_weight: f32,
 }
 
@@ -160,29 +124,17 @@ impl Default for Spatial2DConfig {
     }
 }
 
-/// 确定性 2D 空间焦点寻路器。
-///
-/// 评分与决胜规则（严格全序、与输入切片顺序无关）：
-/// 1. 若源节点在请求方向声明了有效显式邻居（位于 `candidates` 内且矩形合法），直接返回该邻居；
-/// 2. 仅接受位于请求方向正半平面且满足角度锥余弦阈值 `cos(theta) >= min_direction_cos` 的候选；
-/// 3. 侧轴投影存在重叠的候选（tier `0`）严格优于无重叠候选（tier `1`）；
-/// 4. 同 tier 内按综合几何代价升序选择（融合主轴边间隙、侧轴边间隙、侧轴中心偏移、
-///    角度锥偏离惩罚与主轴中心投影距离）；
-/// 5. 平票时按 `FocusId::raw()` 升序确定性决胜。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Spatial2D {
-    /// 寻路评分与角度锥配置。
     pub config: Spatial2DConfig,
 }
 
 impl Spatial2D {
-    /// 使用指定配置构造 [`Spatial2D`] 寻路器。
     #[must_use]
     pub const fn new(config: Spatial2DConfig) -> Self {
         Self { config }
     }
 
-    /// 按四向离散方向（十字键 / 方向键）在候选节点中寻找最佳下一焦点。
     #[must_use]
     pub fn find_next(
         &self,
@@ -193,7 +145,6 @@ impl Spatial2D {
         find_spatial_2d_candidate(origin, direction, candidates, self.config)
     }
 
-    /// 按任意二维方向向量（左摇杆连续方向）在候选节点中寻找最佳下一焦点。
     #[must_use]
     pub fn find_next_by_vector(
         &self,
@@ -204,7 +155,6 @@ impl Spatial2D {
         find_spatial_2d_candidate_by_vector(origin, direction_vec, candidates, self.config)
     }
 
-    /// 直接基于 `(FocusId, [x, y, width, height])` 切片执行四向 2D 空间寻路。
     #[must_use]
     pub fn find_next_from_rects(
         &self,
@@ -227,7 +177,6 @@ impl Spatial2D {
     }
 }
 
-/// 按四向离散方向执行确定性 2D 空间焦点寻路（支持显式邻居覆写、角度锥权重、重叠分级与平票决胜）。
 #[must_use]
 pub fn find_spatial_2d_candidate(
     origin: &SpatialNode,
@@ -239,7 +188,6 @@ pub fn find_spatial_2d_candidate(
         return None;
     }
 
-    // 1. 优先尊重源节点声明的显式四向邻居覆写。
     if let Some(explicit) = origin.neighbors.get(direction)
         && explicit != origin.id
         && candidates
@@ -259,9 +207,6 @@ pub fn find_spatial_2d_candidate(
     )
 }
 
-/// 按任意二维方向向量执行确定性 2D 空间焦点寻路（适用于手柄摇杆连续方向）。
-///
-/// 若 `direction_vec` 非有限或模长近零（`<= 1e-6`），直接返回 `None`。
 #[must_use]
 pub fn find_spatial_2d_candidate_by_vector(
     origin: &SpatialNode,
@@ -282,7 +227,6 @@ pub fn find_spatial_2d_candidate_by_vector(
     }
     let unit = [vx / len, vy / len];
 
-    // 若方向向量严格对齐四向主轴，同样支持显式邻居覆写。
     let aligned_dir = aligned_cardinal_direction(unit);
     if let Some(dir) = aligned_dir
         && let Some(explicit) = origin.neighbors.get(dir)
@@ -303,14 +247,12 @@ pub fn find_spatial_2d_candidate_by_vector(
     )
 }
 
-/// 校验布局矩形 `[x, y, width, height]` 是否有限且宽高严格为正。
 #[inline]
 fn is_valid_rect(rect: [f32; 4]) -> bool {
     let [x, y, w, h] = rect;
     x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0
 }
 
-/// 计算合法矩形的几何中心。
 #[inline]
 fn rect_center(rect: [f32; 4]) -> Option<[f32; 2]> {
     if !is_valid_rect(rect) {
@@ -319,7 +261,6 @@ fn rect_center(rect: [f32; 4]) -> Option<[f32; 2]> {
     Some([rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5])
 }
 
-/// 将四向枚举映射为单位方向向量（屏幕坐标系：+X 向右，+Y 向下）。
 #[inline]
 const fn direction_unit_vec(direction: FocusDirection) -> [f32; 2] {
     match direction {
@@ -330,7 +271,6 @@ const fn direction_unit_vec(direction: FocusDirection) -> [f32; 2] {
     }
 }
 
-/// 判断单位向量是否精确对齐四向主轴（用于轴向精确间隙与显式邻居匹配）。
 #[inline]
 fn aligned_cardinal_direction(unit: [f32; 2]) -> Option<FocusDirection> {
     const AXIS_EPS: f32 = 1e-5;
@@ -353,7 +293,6 @@ fn aligned_cardinal_direction(unit: [f32; 2]) -> Option<FocusDirection> {
     None
 }
 
-/// 对候选迭代器执行统一几何评分与全序决胜。
 fn score_candidates_iter<I>(
     origin: &SpatialNode,
     cardinal: Option<FocusDirection>,
@@ -449,7 +388,6 @@ where
                 ),
             }
         } else {
-            // 任意 2D 向量：将两个 AABB 沿主轴 (ux, uy) 与法轴 (-uy, ux) 投影计算边间隙与重叠量。
             let c_hx = cw * 0.5;
             let c_hy = ch * 0.5;
             let o_prim_r = o_hx * ux.abs() + o_hy * uy.abs();

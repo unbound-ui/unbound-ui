@@ -1,12 +1,3 @@
-//! `unbound-mcp`：零 GUI 依赖的原生 Model Context Protocol (MCP) JSON-RPC 2.0 协议层与双传输鉴权运行时。
-//!
-//! 本 crate 严禁依赖任何窗口、渲染、音频、异步运行时或平台 GUI crate，
-//! 可独立嵌入后端网关、轻量 CLI 或桌面应用控制面，统一提供：
-//! - MCP JSON-RPC 2.0 生命周期调度（`initialize`、`notifications/initialized`、`ping`、`tools/list`、`tools/call`）；
-//! - 可扩展 [`ToolProvider`] 接口与动态 [`McpToolRegistry`] 工具注册表；
-//! - [`McpCapabilityTier`] 分级权限档位与运行时策略过滤器；
-//! - 通用 `stdio` JSON-RPC 桥接器与 Streamable HTTP/SSE 服务端（支持仅本机回环模式与跨设备固定端口持久化可轮换高熵 Bearer Token 鉴权模式）。
-
 pub mod auth;
 pub mod dispatcher;
 pub mod http;

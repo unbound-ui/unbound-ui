@@ -1,5 +1,3 @@
-//! `#1922` `AppRuntime` 稀疏托管 `IconMotionController` 与 0-FPS 休眠局部重绘集成测试。
-
 use std::time::Duration;
 
 use unbound_anim::{
@@ -150,7 +148,6 @@ fn pending_delay_keeps_zero_fps_and_early_leave_cancels_without_repaint() {
     assert_eq!(rt.next_wake_in(), None);
     assert_eq!(rt.icon_motions().len(), 2);
 
-    // 悬停进入节点 A，进入 Intent (40ms) PendingDelay 等待期。
     let _ = rt.pointer_move(Vec2::new(56.0, 56.0));
     assert!(
         !rt.has_active_animations(),
@@ -164,7 +161,6 @@ fn pending_delay_keeps_zero_fps_and_early_leave_cancels_without_repaint() {
         "expected discrete wake <= 45ms, got {wake:?}"
     );
 
-    // 消费一次悬停指针进入引发的静止态同步帧，随后在等待期内（t=20ms < 40ms）推进：严格零重绘。
     let _ = rt.frame(0.01);
     assert!(!rt.has_active_animations());
     assert!(rt.next_wake_in().is_some());
@@ -179,12 +175,10 @@ fn pending_delay_keeps_zero_fps_and_early_leave_cancels_without_repaint() {
     assert!(!rt.has_active_animations());
     assert!(rt.next_wake_in().is_some());
 
-    // 在 40ms 到期前划出节点 A：离散定时器立刻取消。
     let _ = rt.pointer_move(Vec2::new(500.0, 500.0));
     assert!(!rt.has_active_animations());
     assert_eq!(rt.next_wake_in(), None);
 
-    // 即使继续推进超过 40ms，也不会被旧定时器唤醒或重绘。
     let _ = rt.frame(0.01);
     let after_leave = rt.frame(0.05);
     assert_eq!(
@@ -228,7 +222,6 @@ fn tier_a_and_tier_b_active_motion_hit_local_damage_and_converge_to_identity_zer
         );
 
         let _ = rt.pointer_move(Vec2::new(56.0, 56.0));
-        // 越过防抖延迟触发点（Intent=40ms / Micro=24ms）并步进至动画中段。
         let _ = rt.frame(0.045);
         let active_report = rt.frame(0.03);
 
@@ -259,7 +252,6 @@ fn tier_a_and_tier_b_active_motion_hit_local_damage_and_converge_to_identity_zer
             "{label}: active frame must emit animated GpuTransform with TRANSFORM_ANIMATED_BIT"
         );
 
-        // 持续步进直至自然收敛。
         let mut converged = false;
         for _ in 0..60 {
             let _ = rt.frame(0.016);
@@ -275,7 +267,6 @@ fn tier_a_and_tier_b_active_motion_hit_local_damage_and_converge_to_identity_zer
             "{label}: convergence final frame must reset transform_idx == 0"
         );
 
-        // 收敛后下一帧严格 0-FPS 静止（零重绘）。
         let idle = rt.frame(0.016);
         assert_eq!(idle.diff, SceneDiff::Identical);
     }
@@ -292,14 +283,12 @@ fn window_blur_minimize_hard_suppress_and_unmount_gc_reclaims_slots() {
     let _ = rt.frame(0.0);
     assert_eq!(rt.icon_motions().len(), 2);
 
-    // 悬停主节点 A 并跨过 40ms 延迟，进入连续播放态。
     let _ = rt.pointer_move(Vec2::new(56.0, 56.0));
     let _ = rt.frame(0.045);
     let _ = rt.frame(0.02);
     assert!(rt.has_active_animations());
     assert_eq!(rt.icon_motions().active_hover_count(), 1);
 
-    // 窗口失焦：立刻广播 HardSuppress，归零且清空定时器。
     let _ = rt.set_window_focused(false);
     assert!(!rt.has_active_animations());
     assert_eq!(rt.next_wake_in(), None);
@@ -307,7 +296,6 @@ fn window_blur_minimize_hard_suppress_and_unmount_gc_reclaims_slots() {
     let _ = rt.frame(0.016);
     assert!(rt.host_primitives().iter().all(|p| p.transform_idx == 0));
 
-    // 重新聚焦并悬停复合控件独立子热区 SUB_TRIGGER_B，进入 PendingDelay 后窗口最小化。
     let _ = rt.set_window_focused(true);
     let _ = rt.frame(0.016);
     let _ = rt.pointer_move(Vec2::new(292.0, 56.0));
@@ -323,7 +311,6 @@ fn window_blur_minimize_hard_suppress_and_unmount_gc_reclaims_slots() {
         "WindowMinimized(true) must clear pending icon motion timers"
     );
 
-    // 卸载两个节点后，帧末纪元 GC 必须立刻回收稀疏表与 LRU 计数归零。
     rt.state_mut().show_a = false;
     rt.state_mut().show_b = false;
     rt.invalidate();
@@ -346,13 +333,11 @@ fn motion_policy_decorative_and_reduced_motion_take_effect_immediately() {
     );
     let _ = rt.frame(0.0);
 
-    // 启动 Decorative 悬停动画（Intent=40ms 延迟，Short=167ms 播放）。
     let _ = rt.pointer_move(Vec2::new(56.0, 56.0));
     let _ = rt.frame(0.045);
     let _ = rt.frame(0.02);
     assert!(rt.has_active_animations());
 
-    // 实时关闭 Decorative 分类开关：下一帧立即收敛归零并停止连续唤醒。
     let mut cats = [CategoryMotionPolicy::normal(); 5];
     cats[MotionCategory::Decorative.index()] = CategoryMotionPolicy::new(false, 1.0);
     let no_decorative = MotionPolicy::with_categories(true, false, 1.0, cats);
@@ -364,7 +349,6 @@ fn motion_policy_decorative_and_reduced_motion_take_effect_immediately() {
     );
     assert!(rt.host_primitives().iter().all(|p| p.transform_idx == 0));
 
-    // 切换至 reduced_motion：再次悬停独立子热区 B 不得进入播放态。
     rt.context_mut().set_motion_policy(MotionPolicy::reduced());
     let _ = rt.pointer_move(Vec2::new(292.0, 56.0));
     let _ = rt.frame(0.05);
@@ -429,7 +413,6 @@ fn animated_icon_active_loop_advances_and_pauses_on_minimize_and_disabled() {
     );
     assert!(rt.icon_motions().has_continuous_animations());
 
-    // Advance multiple frames: progress must advance continuously (not overwritten to 0.0).
     let payloads_0 = rt.scene().payloads.clone();
     let f1 = rt.frame(0.05);
     let payloads_1 = rt.scene().payloads.clone();
@@ -455,7 +438,6 @@ fn animated_icon_active_loop_advances_and_pauses_on_minimize_and_disabled() {
     );
     assert!(rt.has_active_animations());
 
-    // WindowMinimized(true) must pause the active loop cleanly.
     let _ = rt.set_window_minimized(true);
     assert!(
         !rt.has_active_animations(),
@@ -463,7 +445,6 @@ fn animated_icon_active_loop_advances_and_pauses_on_minimize_and_disabled() {
     );
     assert!(!rt.icon_motions().has_continuous_animations());
 
-    // Disabled AnimatedIcon must stay at M0 silent without continuous animations.
     let mut rt_disabled = AppRuntime::new(SpinnerApp { disabled: true }, Vec2::new(400.0, 300.0));
     let _ = rt_disabled.frame(0.0);
     assert!(
@@ -584,7 +565,6 @@ fn all_nine_icon_motion_profiles_evaluate_differentiated_curves_hit_local_damage
         let idx = (anim_prim.transform_idx & unbound_gpu::data::TRANSFORM_INDEX_MASK) as usize;
         active_transforms.push(rt.scene().transforms[idx]);
 
-        // 自然收敛至 0-FPS 且 transform_idx 归零。
         let mut converged = false;
         for _ in 0..60 {
             let _ = rt.frame(0.016);
@@ -600,7 +580,6 @@ fn all_nine_icon_motion_profiles_evaluate_differentiated_curves_hit_local_damage
         );
     }
 
-    // 确认不同曲线确实生成了差异化仿射矩阵（而非全部退化为同一种曲线）。
     let lift_mat = active_transforms[0];
     let spin_mat = active_transforms[2];
     let nudge_mat = active_transforms[6];
@@ -661,7 +640,6 @@ fn custom_rig_duotone_and_hover_spin_buttons_hit_local_damage_and_clamp_per_laye
         }
     }
 
-    // 故意填入超限 90 度旋转（非 FullSpin）+ opacity_mul=0.5，验证逐层 max_tier 硬钳制。
     let rig = CustomIconRig::builder()
         .with_layer(
             CustomIconRigLayer::from_path(
@@ -687,7 +665,6 @@ fn custom_rig_duotone_and_hover_spin_buttons_hit_local_damage_and_clamp_per_laye
     let _ = rt.frame(0.0);
     assert!(rt.host_primitives().iter().all(|p| p.transform_idx == 0));
 
-    // 1. 悬停 CustomIconRig 按钮：局部脏区命中，逐层旋转被钳制在 M3 25° 内，且收敛归零。
     let _ = rt.pointer_move(Vec2::new(38.0, 38.0));
     let _ = rt.frame(0.03);
     let rig_active = rt.frame(0.08);
@@ -717,7 +694,6 @@ fn custom_rig_duotone_and_hover_spin_buttons_hit_local_damage_and_clamp_per_laye
     assert!(!rt.has_active_animations());
     assert!(rt.host_primitives().iter().all(|p| p.transform_idx == 0));
 
-    // 2. 悬停 DuotonePreset::Delete 按钮：触发 Tier B 拆层动效且命中局部脏区，结束后归零。
     let _ = rt.pointer_move(Vec2::new(118.0, 38.0));
     let _ = rt.frame(0.03);
     let dt_active = rt.frame(0.05);
@@ -735,7 +711,6 @@ fn custom_rig_duotone_and_hover_spin_buttons_hit_local_damage_and_clamp_per_laye
     assert!(!rt.has_active_animations());
     assert!(rt.host_primitives().iter().all(|p| p.transform_idx == 0));
 
-    // 3. 悬停 Refresh 按钮：放行单次旋转（非 M4 持续循环），收敛后归零 0-FPS。
     let _ = rt.pointer_move(Vec2::new(198.0, 38.0));
     let _ = rt.frame(0.03);
     let rf_active = rt.frame(0.05);
@@ -779,7 +754,6 @@ fn default_motion_profile_routes_differentiated_motions_under_default_override()
             EventOutcome::new(DirtyFlags::NONE)
         }
         fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
-            // 严格使用 IconMotionOverride::Default，验证 shell.rs 与 IconMotionController 默认路由接线。
             let desc = IconButtonDesc::new(self.icon.clone(), "Action")
                 .with_rect(Rect::new(40.0, 40.0, 36.0, 36.0));
             view.push(
@@ -863,7 +837,6 @@ fn default_motion_profile_routes_differentiated_motions_under_default_override()
     let flip_h = samples[4].1;
     let duotone_refresh = samples[5].1;
 
-    // 1. RotateCcw 为逆时针全旋（rot < 0 且放行突破 25°）；DuotonePreset::Refresh 为顺时针全旋（rot > 0）。
     let ccw_deg = rotate_ccw.linear[1]
         .atan2(rotate_ccw.linear[0])
         .to_degrees();
@@ -884,7 +857,6 @@ fn default_motion_profile_routes_differentiated_motions_under_default_override()
         "Undo under Default override must execute QuarterTurn CCW, got {undo_deg} deg"
     );
 
-    // 2. ArrowLeft 为左向轻推（零旋转、负 X 位移），与 Home 上浮明显区分。
     let arrow_deg = arrow_left.linear[1]
         .atan2(arrow_left.linear[0])
         .to_degrees();
@@ -895,7 +867,6 @@ fn default_motion_profile_routes_differentiated_motions_under_default_override()
     );
     assert_ne!(home.translation, arrow_left.translation);
 
-    // 3. FlipHorizontal 为水平缩放翻转（scale_x < 1.0, scale_y ≈ 1.0），不再退化为 Lift。
     assert!(
         flip_h.linear[0] < 0.995 && (flip_h.linear[3] - 1.0).abs() < 1e-3,
         "FlipHorizontal under Default override must shrink X scale, got linear={:?}",

@@ -1,5 +1,3 @@
-//! `ViewBuilder` 的 `widgets` 域方法实现。
-
 use crate::ActiveSelectPopup;
 use crate::AppContext;
 use crate::AppEventSender;
@@ -160,42 +158,27 @@ use unbound_world::NodeId;
 use unbound_world::UiWorld;
 
 impl<'a> ViewBuilder<'a> {
-    /// 零拷贝只读访问当前帧唯一运行时 [`AppContext`]。
     #[must_use]
     pub const fn app_context(&self) -> &AppContext {
         self.app_ctx
     }
 
-    /// 零拷贝只读访问当前窗口单一事实源的全局拖拽状态快照。
     #[must_use]
     pub const fn global_drag_state(&self) -> &GlobalDragState {
         self.global_drag_state
     }
 
-    /// 上报本帧 DevTools 右侧停靠抽屉的顶部标题栏避让高度（逻辑像素）。
-    ///
-    /// 由 `WorkspaceWindowShell` 等自绘标题栏外壳在 `view()` 期间调用；若宿主已通过
-    /// [`AppRuntime::set_devtools_top_inset`] 显式覆盖，则以显式覆盖为准。
     pub fn set_devtools_top_inset(&mut self, inset: f32) {
         if inset.is_finite() {
             self.devtools_top_inset_hint = Some(inset.max(0.0));
         }
     }
 
-    /// 可变访问当前窗口的唯一共享图标图集（遵循 ADR-0078 单窗口单一图标图集真相源）。
-    ///
-    /// 供自绘外壳或自定义图元流在 `view()` 期间直接向运行时 `IconAtlas` 光栅化图标；
-    /// 所有新增纹素上传由 `AppRuntime::frame` 自动汇聚，禁止宿主另建私有 `IconAtlas`
-    /// 覆写相同的 `AtlasSet` 层号与坐标。
     #[must_use]
     pub fn icon_atlas_mut(&mut self) -> &mut unbound_icons::IconAtlas {
         self.icon_atlas
     }
 
-    /// 可变访问当前窗口唯一共享的文本引擎、字形缓存、图标图集及帧淘汰时钟（遵循 ADR-0044 / ADR-0078）。
-    ///
-    /// 供自绘宿主或适配器在 `view()` 期间直接向运行时共享图集光栅化文字与图标，
-    /// 所有新增纹素上传由 `AppRuntime::frame` 自动汇聚至 `FrameReport::atlas_uploads`。
     #[must_use]
     pub fn text_and_icon_atlas_mut(
         &mut self,
@@ -213,10 +196,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 同时返回只读 [`AppContext`] 与运行时唯一共享的文本引擎、字形缓存、图标图集及帧淘汰时钟。
-    ///
-    /// 通过单次拆借同时提供只读上下文与可变图集引用，供 `FacadeAppAdapter` 在
-    /// `view()` 与 `draw_scale_osd()` 中零克隆借用共享图集。
     #[must_use]
     pub fn context_and_shared_atlases_mut(
         &mut self,
@@ -236,50 +215,35 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 将应用自持图集缓存（字形、图标或演示纹理）产出的上传批次汇入本帧 `FrameReport::atlas_uploads`。
     pub fn push_atlas_uploads(&mut self, uploads: impl IntoIterator<Item = AtlasUpload>) {
         self.extra_atlas_uploads.extend(uploads);
     }
 
-    /// 访问只读国际化资源包。
     #[must_use]
     pub fn i18n(&self) -> core::cell::Ref<'_, I18nBundle> {
         self.i18n.borrow()
     }
 
-    /// 在声明式视图构建期按键翻译文本。
     #[must_use]
     pub fn t(&self, key: &str) -> String {
         self.i18n.borrow().t(key).to_owned()
     }
 
-    /// 在声明式视图构建期按键与命名参数插值翻译文本。
     #[must_use]
     pub fn t_args(&self, key: &str, args: &[(&str, &str)]) -> String {
         self.i18n.borrow().format(key, args)
     }
 
-    /// 在声明式视图构建期按数量单复数规则翻译文本。
     #[must_use]
     pub fn t_plural(&self, key: &str, count: usize) -> String {
         self.i18n.borrow().format_plural(key, count)
     }
 
-    /// 按键返回控件在**上一帧布局**中的世界坐标矩形。
-    ///
-    /// 视图构建发生在布局求解之前，因此这里给出的是上一帧算出的矩形：
-    /// 浮层（如下拉菜单弹层）用它做锚点时，弹层正好贴在用户看到的控件下方。
-    /// 控件在当前帧首次挂载时还没有布局结果，返回 `None`。
-    ///
-    /// 与 [`AppRuntime::widget_rect`] 的区别：后者读的是本帧挂载表（含控件自身的
-    /// 布局矩形），只能在帧外访问；本方法供视图构建期使用。
-    /// 返回当前视图构建期关联的 [`UiWorld`] 只读引用，供调用方按需直读活节点几何。
     #[must_use]
     pub fn world(&self) -> &UiWorld {
         self.world
     }
 
-    /// 仅从当前布局树活节点读取控件未裁剪逻辑矩形，不回退到 `sub_widget_rects`。
     #[must_use]
     pub fn widget_live_rect(&self, key: u64) -> Option<Rect> {
         let effective_key = if !self.key_scope.is_root() && key != 0 {
@@ -336,7 +300,6 @@ impl<'a> ViewBuilder<'a> {
             .or_else(|| live_sub_widget_rect(self.sub_widget_rects, self.layout_revision, key))
     }
 
-    /// 仅从当前布局树活节点读取经全部祖先 `SCROLL` / `CLIP` 视口裁剪后的可见矩形，不回退到 `sub_widget_rects`。
     #[must_use]
     pub fn widget_live_clipped_rect(&self, key: u64) -> Option<Rect> {
         let effective_key = if !self.key_scope.is_root() && key != 0 {
@@ -390,12 +353,6 @@ impl<'a> ViewBuilder<'a> {
         Some(rect)
     }
 
-    /// 查询上一帧控件经全部祖先 `SCROLL` / `CLIP` 视口逐级裁剪后的可见屏幕矩形。
-    ///
-    /// - 保持 [`Self::widget_rect`] 原有未裁剪逻辑坐标语义不变；
-    /// - 沿祖先链自底向上累加滚动偏移并与每个 `SCROLL` / `CLIP` 祖先视口矩形求交；
-    /// - 活节点未命中时仅采信当前布局修订号内的 `sub_widget_rects`，过期条目返回 `None`；
-    /// - 当节点尚未布局、自身矩形为空或完全滚出/被裁剪出视口时返回 `None`。
     #[must_use]
     pub fn widget_clipped_rect(&self, key: u64) -> Option<Rect> {
         if let Some(rect) = self.widget_live_clipped_rect(key) {
@@ -411,18 +368,10 @@ impl<'a> ViewBuilder<'a> {
             .filter(|r| !r.is_empty())
     }
 
-    /// 为指定命中节点注册指针命中目标上下文（ADR-0046）。
-    ///
-    /// 当指针命中该节点时，快捷键仲裁会将该目标上下文压入最内层；
-    /// 按下时锁定目标身份，仅在松手未拖拽且仍命中同一目标时触发 `TriggerPhase::Click` 命令。
     pub fn register_pointer_target_context(&mut self, node: u64, target: PointerTargetContext) {
         self.pointer_target_contexts.insert(node, target);
     }
 
-    /// 控件键对应的局部状态。
-    ///
-    /// 该键会被记录为已渲染，因此停止调用此方法的键将在帧末被卸载并回收其值。
-    ///
     pub fn use_state<T: Default + Send + Sync + 'static>(&mut self, key: u64) -> RefMut<'_, T> {
         let effective_key = if !self.key_scope.is_root() && key != 0 {
             self.key_scope.key(key)
@@ -434,7 +383,6 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 使用当前帧共享图标图集与系统符号字体塑形器解析 `WidgetOutput` 及其浮层的延迟图标指令。
     fn resolve_output_icons(&mut self, owner_key: u64, output: &mut WidgetOutput) {
         if output.icons.is_empty() && output.overlays.iter().all(|ov| ov.icons.is_empty()) {
             return;
@@ -465,13 +413,11 @@ impl<'a> ViewBuilder<'a> {
         );
     }
 
-    /// 取出上一帧连续文本 Arena 缓冲区供 `UiCanvas::with_text_arena_bufs` 复用容量。
     #[must_use]
     pub fn take_text_arena_bufs(&mut self) -> (String, Vec<TextHitSpan>) {
         self.frame_text_arena.take_bufs()
     }
 
-    /// 写回本帧 `UiCanvas` 记录的连续文本 Arena 与裁剪 AABB 快照（同帧共存追加，不覆盖既有条目）。
     pub fn set_frame_text_arena(
         &mut self,
         text: String,
@@ -482,7 +428,6 @@ impl<'a> ViewBuilder<'a> {
             .extend_from_bufs(text, spans, clip_aabbs);
     }
 
-    /// 追加带 64B 双纹理对比参数表的控件输出（自动重定位 `compare_diff_idx` 索引，ADR-0144）。
     pub fn push_with_compare_diff(
         &mut self,
         key: u64,
@@ -511,10 +456,8 @@ impl<'a> ViewBuilder<'a> {
         self.push(key, output);
     }
 
-    /// 追加控件的输出。
     pub fn push(&mut self, key: u64, mut output: WidgetOutput) {
         if self.in_tooltip_overlay {
-            // 工具提示浮层严格保持纯展示与鼠标穿透，绝不注册命中区域或焦点节点。
             output.hit = None;
             output.sub_hits.clear();
             output.focusable = false;
@@ -536,7 +479,6 @@ impl<'a> ViewBuilder<'a> {
         }
     }
 
-    /// 查询指定树形视图中某可见行在最近一次标签塑形时是否发生文本截断（省略或视口裁剪）。
     #[must_use]
     pub fn is_tree_row_label_truncated(&self, tree_key: u64, row_key: u64) -> bool {
         let effective_key = self.scoped_key(tree_key);
@@ -546,7 +488,6 @@ impl<'a> ViewBuilder<'a> {
             .is_some_and(|sync| sync.truncated_row_labels.contains(&row_key))
     }
 
-    /// 挂载非交互外部拖拽代理卡片（用于 `TearOut` 或跨窗拖拽跟随反馈）。
     pub fn drag_proxy(
         &mut self,
         key: u64,
@@ -586,16 +527,6 @@ impl<'a> ViewBuilder<'a> {
         }
     }
 
-    /// 声明某个控件的语义。
-    ///
-    /// 这是**框架层通用**的标注通道：它只描述「这个控件在语义上是什么」，
-    /// 不含任何业务知识——业务语义由应用通过本方法注入。
-    ///
-    /// 标注在布局求解**之后**生效，因此控件的最终矩形会一并写入语义节点。
-    /// 自绘控件（不走原生控件 API）由此获得与原生控件同等的语义地位：
-    /// 它们同样能被屏幕阅读器朗读、被 Agent 按角色与名称定位。
-    ///
-    /// 同一控件重复声明时，后一次覆盖前一次。
     pub fn declare_semantics(&mut self, key: u64, intent: SemanticIntent) {
         let effective_key = if !self.key_scope.is_root() && key != 0 {
             self.key_scope.key(key)
@@ -607,17 +538,10 @@ impl<'a> ViewBuilder<'a> {
         self.semantic_intents.insert(effective_key, intent);
     }
 
-    /// 声明某个控件的语义角色与名称。
-    ///
-    /// [`Self::declare_semantics`] 的简写形式。
     pub fn declare_semantic(&mut self, key: u64, role: Role, label: impl Into<String>) {
         self.declare_semantics(key, SemanticIntent::new(role, label));
     }
 
-    /// 为自绘/批绘通道向唯一 AccessKit 语义树上报一个领域无关逻辑子区。
-    ///
-    /// 该子区在布局求解与世界树语义层级重建之后直接写入 `SceneCollector`，
-    /// 不新增任何 Taffy 布局节点，也不产生任何额外 GPU 绘制图元。
     pub fn register_semantic_region(&mut self, mut region: SemanticRegion) {
         if !self.key_scope.is_root() && region.key != 0 {
             region.key = self.key_scope.key(region.key);
@@ -625,11 +549,6 @@ impl<'a> ViewBuilder<'a> {
         self.semantic_regions.push((Some(self.parent), region));
     }
 
-    /// 在指定判别值的作用域命名空间下声明子视图。
-    ///
-    /// 作用域内部的所有容器、控件与文本节点将自动基于父作用域哈希
-    /// 派生出确定性、互不碰撞的命名空间键，彻底消除调用方手动计算
-    /// 基址与步长（如 `base + idx * 30 + offset`）的算术负担。
     pub fn scope<R>(
         &mut self,
         discriminator: impl KeyDiscriminator,
@@ -642,7 +561,6 @@ impl<'a> ViewBuilder<'a> {
         result
     }
 
-    /// 临时脱离当前层级作用域，在无作用域（根级）命名空间下声明子视图。
     pub fn unscoped<R>(&mut self, build: impl FnOnce(&mut Self) -> R) -> R {
         let prev_scope = self.key_scope;
         self.key_scope = KeyScope::root();
@@ -651,19 +569,16 @@ impl<'a> ViewBuilder<'a> {
         result
     }
 
-    /// 获取当前生效的作用域 64 位哈希（若位于根作用域则返回 0）。
     #[must_use]
     pub fn current_scope(&self) -> u64 {
         self.key_scope.raw()
     }
 
-    /// 在当前作用域下派生叶子节点的全局有效键（不触碰世界树节点）。
     #[must_use]
     pub fn scoped_key(&self, discriminator: impl KeyDiscriminator) -> u64 {
         self.key_scope.key(discriminator)
     }
 
-    /// [`Self::bind_action`] 的语义别名，明确表达点击交互意图。
     pub fn on_click<A: Clone + Send + Sync + 'static>(
         &mut self,
         key: impl KeyDiscriminator,
@@ -672,7 +587,6 @@ impl<'a> ViewBuilder<'a> {
         self.bind_action(key, action);
     }
 
-    /// 声明绑定了强类型 Action 的按钮快捷方式。
     pub fn button_action<A: Clone + Send + Sync + 'static>(
         &mut self,
         key: impl KeyDiscriminator,
@@ -681,7 +595,6 @@ impl<'a> ViewBuilder<'a> {
     ) -> NodeId {
         let raw_key = key.into_u64();
         let node = self.button(raw_key, desc);
-        // 必须在节点建树之后读取实际落盘键（若发生重键去重，确保动作绑定到真实命中键上）
         let actual_key = self.world.get(node).map_or(raw_key, |n| n.desc.key);
         self.widget_state
             .borrow_mut()
@@ -690,7 +603,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 声明绑定了强类型 Action 的图标按钮快捷方式。
     pub fn icon_button_action<A: Clone + Send + Sync + 'static>(
         &mut self,
         key: impl KeyDiscriminator,
@@ -707,7 +619,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 声明绑定了强类型 Action 的颜色色块快捷方式。
     pub fn color_swatch_action<A: Clone + Send + Sync + 'static>(
         &mut self,
         key: impl KeyDiscriminator,
@@ -723,8 +634,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 以固定图元预留空间追加控件输出，使动态字形序列不会移动后续控件的 span。
-    ///
     pub fn push_with_capacity(
         &mut self,
         key: u64,
@@ -736,21 +645,14 @@ impl<'a> ViewBuilder<'a> {
             .push_with_capacity(key, output, reserved_slots);
     }
 
-    /// 声明无边框窗口的默认标题栏（包含标题文本、最小化、最大化/还原与关闭按钮）。
     pub fn title_bar(&mut self, title: impl Into<String>) -> NodeId {
         self.title_bar_with(unbound_widgets::TitleBarDesc::new(title))
     }
 
-    /// 使用自定义配置声明无边框窗口标题栏。
     pub fn title_bar_with(&mut self, desc: unbound_widgets::TitleBarDesc) -> NodeId {
         self.title_bar_custom(desc, TitleBarSlots::default())
     }
 
-    /// 声明支持多段式自定义插槽（`leading` / `left` / `center` / `actions`）的无边框窗口标题栏。
-    ///
-    /// 右上角固定渲染与 Showcase 一致的贴边几何窗口控制按钮（最小化 / 最大化 / 关闭），
-    /// 并自动同步 `AppContext::window_maximized` 与 `AppContext::backdrop_active` 状态；
-    /// 其余控件通过插槽注入，空白区域自动回落为系统原生拖拽、双击最大化与右键系统菜单。
     #[track_caller]
     pub fn title_bar_custom(
         &mut self,
@@ -786,7 +688,6 @@ impl<'a> ViewBuilder<'a> {
             .height(Dim::px(desc.height))
             .align(unbound_abi::Align::Center)
             .gap(8.0);
-        // 禁止标题栏在 `column` + `fr(1.0)` 弹性布局下被压扁。
         bar_desc.flex_shrink = 0.0;
         bar_desc.min_height = Dim::px(desc.height);
         self.container(root_key, bar_desc, |bar| {
@@ -794,7 +695,6 @@ impl<'a> ViewBuilder<'a> {
                 bar.parent,
                 NodeDebugMeta::new("TitleBar").with_role_name("TitleBar"),
             );
-            // 背景绝对定位铺满整条标题栏，不随左右插槽的内边距偏移。
             let chrome_desc = RawNodeDesc::container()
                 .absolute()
                 .inset(unbound_abi::Edges::all(0.0))
@@ -813,9 +713,6 @@ impl<'a> ViewBuilder<'a> {
                 )
                 .with_theme_lut(&theme_lut),
             );
-            // 左区为可压缩的等权伸缩容器（`flex_grow = 1` + `min_width = 68`）：
-            // 空间充足时它与右区等分留白，使 `center` 插槽保持视觉居中；
-            // 空间不足时先压缩左侧留白，绝不挤走上方的窗口控制按钮。
             let left_padding = if !desc.show_bottom_divider && !desc.show_title {
                 4.0
             } else {
@@ -828,7 +725,6 @@ impl<'a> ViewBuilder<'a> {
                 .gap(8.0)
                 .flags(unbound_abi::NodeFlags::CLIP)
                 .flex_grow(1.0);
-            // 保留左侧最小安全宽度（容纳导航折叠按钮与品牌徽标），超出部分由 `CLIP` 裁剪。
             left_desc.min_width = Dim::px(68.0);
             bar.container(mix_key(root_key, 2), left_desc, |left| {
                 if let Some(build_leading) = slots.leading {
@@ -930,8 +826,6 @@ impl<'a> ViewBuilder<'a> {
                 right.window_caption_buttons(mix_key(root_key, 7), caption);
             });
             if let Some(build_center_in_window) = slots.center_in_window {
-                // 外层全宽透明壳仅负责绝对水平居中定位，严禁挂载 shield，
-                // 确保两侧空白区域的拖拽、双击最大化与系统菜单穿透到底层 TitleBarChrome。
                 let overlay_desc = RawNodeDesc::container()
                     .absolute()
                     .inset(unbound_abi::Edges::all(0.0))
@@ -958,7 +852,6 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 为当前非空紧缩插槽容器挂载非拖拽吸收热区，避免子控件间隙误触标题栏拖拽或系统菜单。
     fn attach_title_bar_slot_shield(&mut self, fallback_key: u64) {
         let node = self.parent;
         let effective_key = self
@@ -978,10 +871,6 @@ impl<'a> ViewBuilder<'a> {
         });
     }
 
-    /// 挂载独立的窗口控制按钮组（[`unbound_widgets::WindowCaptionButtons`]，ADR-0029）。
-    ///
-    /// 供标准标题栏与自定义顶栏共同复用：按 Win11 规范无间隔横向排布可见按钮、禁止 Flex 压缩，
-    /// 并自动跟随 `AppContext::window_maximized` 同步最大化/还原图标。
     #[track_caller]
     pub fn window_caption_buttons(
         &mut self,
@@ -1002,7 +891,6 @@ impl<'a> ViewBuilder<'a> {
             .row()
             .align(unbound_abi::Align::Center)
             .gap(0.0);
-        // 窗口控制按钮（最小化/最大化/关闭）严禁被 Flex 压缩或挤出视口右边界。
         caption_row_desc.flex_shrink = 0.0;
         self.container(key, caption_row_desc, |btns| {
             for (button_id, widget) in desc.buttons(window_maximized) {
@@ -1017,7 +905,6 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 声明最多包含 8 条显式列轨道的网格容器。
     #[track_caller]
     pub fn grid(&mut self, key: u64, columns: &[Dim], build: impl FnOnce(&mut Self)) -> NodeId {
         let desc = RawNodeDesc::container()
@@ -1027,10 +914,6 @@ impl<'a> ViewBuilder<'a> {
         self.container(key, desc, build)
     }
 
-    /// 为撞上保留键的控件推导一个可用键。
-    ///
-    /// 结果保证非零、不等于语义根键，且本帧尚未被占用。
-    /// 调用方负责把它登记进 `seen_keys`。
     fn derive_reserved_key(&self, base: u64) -> u64 {
         let mut salt = 1u64;
         loop {
@@ -1067,14 +950,9 @@ impl<'a> ViewBuilder<'a> {
             }
         }
         if effective_key == ROOT {
-            // 语义根键是保留键。控件占用它会让语义根成为自身的子节点，
-            // 树遍历随即死循环；此处把控件改派到一个未被占用的派生键上。
             effective_key = self.derive_reserved_key(mix_key(effective_key, 0x9E37_79B9_7F4A_7C15));
         }
         if effective_key != 0 && !self.seen_keys.insert(effective_key) {
-            // 当调用方在循环体或复用辅助函数内使用无参 `ui_key!()` 时，同一帧会出现重复键；
-            // 若直接覆盖 `node_keys` 并因父节点不同执行 `world.remove(existing)`，会把前序循环项
-            // 的整棵子树误删。此处结合当前父节点键与递增序号派生确定性去重键，保证所有循环项完整保留。
             let parent_key = self
                 .world
                 .get(self.parent)
@@ -1125,7 +1003,6 @@ impl<'a> ViewBuilder<'a> {
         (effective_key, node)
     }
 
-    /// 使用显式语义调试元数据声明布局容器（自动将 `meta` 挂接到该容器节点）。
     #[track_caller]
     pub fn named_container(
         &mut self,
@@ -1139,7 +1016,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 按当前帧已对账的节点键挂接语义调试元数据，支持对 `container` / `scroll_view` / `virtual_list` 等追加语义名。
     pub fn set_node_debug_meta(&mut self, key: u64, meta: NodeDebugMeta) {
         let effective_key = if !self.key_scope.is_root() && key != 0 {
             self.key_scope.key(key)
@@ -1155,13 +1031,11 @@ impl<'a> ViewBuilder<'a> {
         }
     }
 
-    /// 直接为当前父容器节点挂接语义调试元数据（适用于在容器构建闭包内部标注当前节点）。
     pub fn annotate_current_node(&mut self, meta: NodeDebugMeta) {
         let current = self.parent;
         self.world.set_debug_meta(current, meta);
     }
 
-    /// 声明带无障碍语义标注的布局容器（自动与容器最终作用域键对齐，无需手写配对的 `declare_semantics`）。
     #[track_caller]
     #[inline]
     pub fn container_semantic(
@@ -1186,7 +1060,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 声明地标（Landmark）语义容器（例如 `Role::Main`、`Role::Navigation`、`Role::Banner`、`Role::Complementary`）。
     #[track_caller]
     #[inline]
     pub fn landmark(
@@ -1213,12 +1086,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// `container` 的非泛型类型擦除内核，避免数千处容器闭包调用点触发单态化编译内存爆炸。
-    ///
-    /// 当有效键 `effective_key` 已出现在 `bound_action_keys`（例如先前已调用 `bind_action`）
-    /// 且未显式声明 `NodeFlags::POINTER_THROUGH` 时，自动提升 `emits_interactive_hit = true`
-    /// （优先沿用显式 `declared_cursor`，缺省使用 `CursorKind::Pointer`）。
-    /// 显式 `NodeFlags::POINTER_THROUGH` 优先级严格高于 `bound_action` 自动提升。
     pub(crate) fn container_dyn(
         &mut self,
         key: u64,
@@ -1247,9 +1114,6 @@ impl<'a> ViewBuilder<'a> {
             0
         };
         let base_depth_z = container_depth_z_offset(next_z_base, self.depth);
-        // 浮层域（`next_z_base >= PORTAL_Z_BASE`）内子容器的显式 sub-portal `z_index`
-        // 严格钳制在原子包络容器上界 `52`（`4 + 48`），防止击穿 `[z_base, z_base + 63]` 并反压内部子文本；
-        // 主内容树（`next_z_base < PORTAL_Z_BASE`）保持 `LayerTier::FLOW_MAX` / `680` 原有契约零扰动。
         let (depth_z, surface_depth_z) = if i32::from(next_z_base) >= PORTAL_Z_BASE {
             let clamped = base_depth_z.saturating_add(sub_portal_z).min(52);
             (clamped, clamped)
@@ -1279,8 +1143,6 @@ impl<'a> ViewBuilder<'a> {
             });
         }
         let declared_cursor = cursor_kind_from_node_icon(desc.resolved_cursor_icon());
-        // 门户层 `Token::SCRIM` 全屏遮罩的底板与命中区锁定在 `next_z_base`（`50_000`），
-        // 避免遮罩的 `surface_depth_z` / `depth_z` 反向压过 `card_z = overlay.z_base + 10` 的模态卡片。
         let is_portal_scrim = has_surface
             && !pointer_through
             && i32::from(next_z_base) >= PORTAL_Z_BASE
@@ -1289,8 +1151,6 @@ impl<'a> ViewBuilder<'a> {
         let receive_ancestor_hover = desc.has(NodeFlags::RECEIVE_ANCESTOR_HOVER);
         let is_portal_barrier =
             desc.has(NodeFlags::PORTAL_ROOT) || !self.owner_scope_stack.is_empty();
-        // 已绑定强类型动作且未显式声明 `POINTER_THROUGH` 的容器自动提升为交互命中，
-        // 避免调用方在 `bind_action` + `container` 场景下漏标 `NodeFlags::INTERACTIVE`。
         let has_bound_action =
             effective_key != 0 && self.bound_action_keys.contains(&effective_key);
         let emits_interactive_hit = (is_interactive
@@ -1315,9 +1175,6 @@ impl<'a> ViewBuilder<'a> {
                 depth_z: container_depth_z_offset(next_z_base, self.depth.saturating_sub(1)),
             });
         } else if has_surface && !pointer_through && !hit_scrim && desc.opacity > 0.0 {
-            // 具备可见背景表面的容器默认注册不透明命中拦截（保持默认光标），
-            // 防止浮层/菜单/面板/卡片漏加 `NodeFlags::INTERACTIVE` 时指针穿透到底层舞台；
-            // 纯透明无填充的布局包装容器（`!has_surface`）与显式标注 `NodeFlags::POINTER_THROUGH` 的容器不拦截指针。
             let barrier_key = if effective_key != 0 {
                 effective_key
             } else {
@@ -1410,15 +1267,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 声明式事务视图错误边界：以 `catch_unwind` 隔离局部子树构建期 Panic。
-    ///
-    /// 若 `build` 正常完成则返回 `true`；若捕获 Panic，会立即回滚作用域游标、
-    /// `pending` 队列（防止未闭合 `ClipScopeBegin` / `TransformScopeBegin` / `OpacityScopeBegin`
-    /// 泄漏污染同窗其他分屏）、以及当前父节点在 `declared_children` 中新增的半成品子节点，
-    /// 声明式子树记忆化边界：当 `generation`、环境上下文指纹与交互状态指纹均未变化时，
-    /// 跳过 `build` 闭包并直接复用已对账的世界树节点与延迟控件切片。
-    ///
-    /// 返回 `true` 表示命中缓存（跳过了 `build`），返回 `false` 表示执行了重建。
     #[track_caller]
     #[inline]
     pub fn memo(&mut self, key: u64, generation: u64, build: impl FnOnce(&mut Self)) -> bool {
@@ -1430,7 +1278,6 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// `memo` 的非泛型类型擦除内核，避免多处闭包调用点触发单态化膨胀。
     fn memo_dyn(&mut self, key: u64, generation: u64, build: &mut dyn FnMut(&mut Self)) -> bool {
         let mut effective_memo_key = self.scoped_key(key);
         if effective_memo_key == 0 || effective_memo_key == ROOT {
@@ -1616,8 +1463,6 @@ impl<'a> ViewBuilder<'a> {
         }
     }
 
-    /// 通过 [`crate::crash::report_runtime_fault`] 上报 [`crate::crash::RuntimeFaultKind::ViewPanic`]，
-    /// 随后调用 `fallback(&summary, self)` 渲染降级 UI 并返回 `false`。
     pub fn with_error_boundary<F, G>(&mut self, key: u64, build: F, fallback: G) -> bool
     where
         F: FnOnce(&mut Self),
@@ -1669,7 +1514,6 @@ impl<'a> ViewBuilder<'a> {
                     .borrow_mut()
                     .restore_touch_capture_state(saved_widget_touch_state);
 
-                // 回滚当前父节点下新增的半成品子节点，并清理其子树索引与世界节点。
                 let rolled_back_children: Vec<NodeId> =
                     if let Some(children) = self.declared_children.get_mut(&saved_parent) {
                         if children.len() > saved_parent_children_len {
@@ -1719,7 +1563,6 @@ impl<'a> ViewBuilder<'a> {
         }
     }
 
-    /// 声明式不透明度作用域：将 `opacity`（`0.0..=1.0`）累乘透传给子树内所有节点与图层图元。
     pub fn opacity(&mut self, key: u64, opacity: f32, build: impl FnOnce(&mut Self)) -> NodeId {
         let clamped = if opacity.is_finite() {
             opacity.clamp(0.0, 1.0)
@@ -1729,7 +1572,6 @@ impl<'a> ViewBuilder<'a> {
         self.container_with_opacity(key, RawNodeDesc::container(), clamped, build)
     }
 
-    /// 声明式带不透明度作用域的布局容器：同时将 `opacity` 透传给自身表面与全部子孙图元。
     #[track_caller]
     pub fn container_with_opacity(
         &mut self,
@@ -1743,7 +1585,6 @@ impl<'a> ViewBuilder<'a> {
         } else {
             1.0
         };
-        // 将容器自身不透明度保持为 1.0，交由外层 `OpacityScopeBegin` 统一累乘，避免表面被二次缩放。
         desc.opacity = 1.0;
         let z_base = self.z_base;
         let anchor_node = self.parent;
@@ -1765,18 +1606,12 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 返回当前是否处于不透明表面作用域内（[`Self::with_opaque_surface`] 或底层 [`SceneCollector::with_opaque_surface`]）。
     #[inline]
     #[must_use]
     pub const fn in_opaque_surface_scope(&self) -> bool {
         self.opaque_surface_depth > 0 || self.collector.in_opaque_surface_scope()
     }
 
-    /// 进入可嵌套的不透明表面作用域（ADR-0128）。
-    ///
-    /// 在 `f` 执行期间通过 [`ViewBuilder`] 声明或直接发射的全部图元（含容器、卡片、按钮、文本、
-    /// 图标、边框及焦点饰框）会在收集/发射时自动置位 `PrimFlags::OPAQUE_SURFACE`，使其在透明云母
-    /// 窗口中采样未校准的不透明副主题 LUT；退出作用域（含提前返回或 panic 展开）时自动恢复嵌套深度并闭合作用域标记。
     pub fn with_opaque_surface<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         struct OpaqueSurfaceGuard<'v, 'a> {
             view: &'v mut ViewBuilder<'a>,
@@ -1823,7 +1658,6 @@ impl<'a> ViewBuilder<'a> {
         f(guard.view)
     }
 
-    /// 统一弹层滑出入场作用域（供 `Select`、`settings::overflow_menu`、`WorkspaceShell` 溢出菜单等托管容器弹层复用）。
     pub(crate) fn popup_slide_scope<R>(
         &mut self,
         panel_key: u64,
@@ -1858,9 +1692,6 @@ impl<'a> ViewBuilder<'a> {
         result
     }
 
-    /// 默认内置 FLIP 布局过渡的声明式统一列表原语（默认纵向堆叠，直接复用既有 `layout_transition_scope/item` 状态机）。
-    ///
-    /// 强制入参确定性 `scope_id`、[`LayoutTransitionConfig`] 与稳定业务键闭包 `item_key: impl Fn(&T) -> u64`。
     #[track_caller]
     pub fn list<T>(
         &mut self,
@@ -1880,7 +1711,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 支持纵向、横向与自动换行流式布局配置的声明式统一列表原语（内置 FLIP 与 Ghost 退场，零双轨状态机）。
     #[track_caller]
     pub fn list_with_config<T>(
         &mut self,
@@ -1921,7 +1751,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 声明式多图层交叉淡入淡出宿主：按 [`LayerCrossFadeState`] 的渲染顺序逐层建立独立 `opacity` 作用域。
     pub fn cross_fade_layers<K: Clone + PartialEq>(
         &mut self,
         base_key: u64,
@@ -1939,7 +1768,6 @@ impl<'a> ViewBuilder<'a> {
         }
     }
 
-    /// 在当前容器中放置控件；实际发射在布局完成后进行。
     #[track_caller]
     pub fn widget(&mut self, key: u64, mut desc: RawNodeDesc, spec: WidgetSpec) -> NodeId {
         desc.key = key;
@@ -2066,7 +1894,6 @@ impl<'a> ViewBuilder<'a> {
             | WidgetSpec::CanvasTileLayer { .. } => None,
         };
         if let Some(size) = intrinsic {
-            // 仅在对应轴仍为 `DimUnit::Auto` 时回填固有尺寸，保留调用方显式声明的布局宽高约束。
             if desc.width.kind() == DimUnit::Auto {
                 desc.width = Dim::px(size.x);
             }
@@ -2118,7 +1945,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 计算节点在当前上下文中的有效绘制基准深度（兼容 Portal 提权）。
     pub(crate) fn resolved_node_z_base(&self, desc: &RawNodeDesc) -> u16 {
         if desc.z_index >= PORTAL_Z_BASE {
             u16::try_from(desc.z_index)
@@ -2129,10 +1955,6 @@ impl<'a> ViewBuilder<'a> {
         }
     }
 
-    /// 当节点声明可见外框时发射脱离布局的 [`WidgetSpec::BoxOutline`] 图元（ADR-0084）。
-    ///
-    /// 供 `container_dyn`、`widget` 与 `add_with_layout` 共享调用，确保容器与全部声明式叶子控件
-    /// 均遵守纯外扩同心圆角、逃逸自身 `ClipScopeEnd` 且继承祖先滚动视口裁剪的统一契约。
     pub(crate) fn emit_node_outline_if_visible(
         &mut self,
         effective_key: u64,
@@ -2172,7 +1994,6 @@ impl<'a> ViewBuilder<'a> {
         });
     }
 
-    /// 切换当前是否处于设置卡片右侧控件槽位作用域（用于注入语义标准宽，并在全宽槽位显式关闭）。
     pub(crate) fn with_settings_trailing_slot<R>(
         &mut self,
         active: bool,
@@ -2185,10 +2006,6 @@ impl<'a> ViewBuilder<'a> {
         out
     }
 
-    /// 窄容器安全填充滑动条原语（`width: 100%`, `min_width: 0`, `flex_shrink: 1.0`, `NodeFlags::CLIP`）。
-    ///
-    /// 彻底避免在窄容器或弹性行中撞穿 [`unbound_widgets::slider::SLIDER_DEFAULT_LENGTH`]（`160px`）
-    /// 导致覆盖相邻按钮；同时保持既有 [`Self::slider`] 与默认长度不变。
     #[track_caller]
     pub fn slider_fill(&mut self, key: u64, desc: SliderDesc) -> NodeId {
         let mut layout = RawNodeDesc::container()
@@ -2199,10 +2016,6 @@ impl<'a> ViewBuilder<'a> {
         self.add_with_layout(key, layout, desc)
     }
 
-    /// 带首选像素宽度且允许窄视口安全收缩与裁剪的滑动条原语。
-    ///
-    /// 内部强制 `min_width: 0`、`flex_shrink: 1.0` 与 `NodeFlags::CLIP`，
-    /// 即使 `width_px < 160.0` 也不会被默认固有长度撑穿。
     #[track_caller]
     pub fn slider_sized(&mut self, key: u64, desc: SliderDesc, width_px: f32) -> NodeId {
         let clamped_w = if width_px.is_finite() {
@@ -2218,7 +2031,6 @@ impl<'a> ViewBuilder<'a> {
         self.add_with_layout(key, layout, desc)
     }
 
-    /// 声明式文本输入框快捷方式。
     #[track_caller]
     pub fn text_input(&mut self, key: u64, desc: unbound_widgets::TextInputDesc) -> NodeId {
         let node = self.add(key, desc);
@@ -2229,10 +2041,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 窄容器安全填充文本输入框原语（`width: 100%`, `min_width: 0`, `flex_shrink: 1.0`, `NodeFlags::CLIP`）。
-    ///
-    /// 彻底避免在窄容器或弹性行中撞穿 [`unbound_widgets::TextInputDesc`] 默认 `160px` 固有宽度导致
-    /// 兄弟重叠或父卡片右溢；同时开启 `NodeFlags::CLIP` 防止长文本字形越界。
     #[track_caller]
     pub fn text_input_fill(&mut self, key: u64, desc: unbound_widgets::TextInputDesc) -> NodeId {
         let mut layout = RawNodeDesc::container()
@@ -2248,10 +2056,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 带首选像素宽度且允许窄视口安全收缩与裁剪的文本输入框原语。
-    ///
-    /// 内部强制 `min_width: 0`、`flex_shrink: 1.0` 与 `NodeFlags::CLIP`，
-    /// 即使 `width_px < 160.0` 也不会被 `TextInputDesc::intrinsic_size` 的 `160px` 默认下限撑穿。
     #[track_caller]
     pub fn text_input_sized(
         &mut self,
@@ -2277,10 +2081,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 窄容器安全的数值步进器组合原语（`-` 按钮 + 自适应裁剪输入框 + `+` 按钮 + 可选单位）。
-    ///
-    /// 输入框通过 [`Self::text_input_sized`] 强制 `min_width = 0`、`flex_shrink = 1.0` 与 `NodeFlags::CLIP`，
-    /// 确保在窄容器或设置行右槽中与 `+`/`-` 按钮零重叠且不越出卡片右边界。
     #[track_caller]
     #[expect(clippy::too_many_arguments)]
     pub fn number_stepper<A: Clone + Send + Sync + 'static>(
@@ -2331,7 +2131,6 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 声明式搜索框快捷方式（支持行内过滤 `SearchBoxMode::InlineFilter`、搜索图标与一键清除按钮）。
     #[track_caller]
     pub fn search_box(&mut self, key: u64, desc: unbound_widgets::SearchBoxDesc) -> NodeId {
         let node = self.add(key, desc);
@@ -2342,7 +2141,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 声明式只读可选中复制输入框快捷方式（只读不可编辑，支持选区复制与尾部内嵌复制按钮 1500ms 反馈）。
     #[track_caller]
     pub fn read_only_input(
         &mut self,
@@ -2352,7 +2150,6 @@ impl<'a> ViewBuilder<'a> {
         self.add(key, desc)
     }
 
-    /// 声明式通用只读划词可选文本控件（供自定义通知卡片等直接复用拖选、双击选词、三击全选、`Ctrl+C` 与右键复制/全选）。
     #[track_caller]
     pub fn selectable_text(
         &mut self,
@@ -2362,10 +2159,6 @@ impl<'a> ViewBuilder<'a> {
         self.add(key, desc)
     }
 
-    /// 声明式双向绑定文本输入框快捷方式。
-    ///
-    /// 渲染文本框的同时建立与应用状态的双向写回绑定。当文本框编辑内容发生变化时，
-    /// 运行时将在 `reduce()` 调用前自动触发 `setter` 将新字符串写回 `&mut State`。
     pub fn text_input_bound<S: 'static>(
         &mut self,
         key: u64,
@@ -2378,7 +2171,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 在当前作用域下解析 `PathPicker` 的生效根键。
     #[inline]
     fn resolve_path_picker_root(&self, key: u64) -> u64 {
         if !self.key_scope.is_root() && key != 0 {
@@ -2388,12 +2180,6 @@ impl<'a> ViewBuilder<'a> {
         }
     }
 
-    /// 声明式通用路径/文件夹选择输入组件（单一统一组件，内置容器宽度响应式收敛与 `0×0px` 零布局偏移）。
-    ///
-    /// 入口先将 `key` 解析为 `effective_root`，再以 `unscoped` 方式派生并注册
-    /// [`unbound_widgets::PathPickerDesc::input_key`] / [`unbound_widgets::PathPickerDesc::browse_key`] /
-    /// [`unbound_widgets::PathPickerDesc::helper_key`]，保证任意嵌套 `KeyScope` 下
-    /// `AppContext::path_picker_value(scope.key(k))` 与点击事件键严格一致。
     #[track_caller]
     pub fn path_picker(&mut self, key: u64, mut desc: unbound_widgets::PathPickerDesc) -> NodeId {
         let effective_root = self.resolve_path_picker_root(key);
@@ -2469,9 +2255,6 @@ impl<'a> ViewBuilder<'a> {
             }
         };
 
-        // 阶段 1 按 `DropAcceptance` 前置语义过滤：仅 `DataDrag`（含 `Arming` 起拖即亮）且
-        // 未被模态阻断时参与判定；`Compatible`/`Optimistic` 亮起 `Standby`，已知不兼容保持静默
-        // `Normal`，仅光标悬停其上时切换为 `HoverReject(reason)` 告知具体拒绝原因。
         let drop_visual_state = desc.resolve_drop_visual_state(
             self.global_drag_state,
             self.global_drag_state.hovered_target() == Some(effective_root),
@@ -2529,15 +2312,12 @@ impl<'a> ViewBuilder<'a> {
                     .gap(if is_drop_morphed { 0.0 } else { row_gap });
                 col.container(row_key, row_desc, |row| {
                     if let Some(dz_desc) = drop_zone_desc {
-                        // 阶段 2 原位 Fluent DropZone 变形：隐藏输入框与浏览按钮，严格继承原外盒高度
-                        // （32px < 48px 单行水平紧凑排布，52px >= 48px 双行垂直居中排布，0×0px 零抖动）。
                         let mut dz_layout = RawNodeDesc::container()
                             .height(Dim::px(total_outer_height))
                             .flex_grow(1.0);
                         dz_layout.min_width = Dim::px(0.0);
                         row.add_with_layout(drop_zone_key, dz_layout, dz_desc);
                     } else {
-                        // Tab 顺序固定为「路径输入框 -> 浏览按钮」。
                         let mut input_layout = RawNodeDesc::container()
                             .height(Dim::px(input_height))
                             .flex_grow(1.0);
@@ -2555,7 +2335,6 @@ impl<'a> ViewBuilder<'a> {
                         row.add_with_layout(browse_key, btn_layout, browse_desc);
 
                         if let Some(outline_desc) = standby_outline_desc {
-                            // 阶段 1 浅主色虚线提示框：绝对定位覆盖输入行，不拦截指针且 0×0px 零抖动。
                             let hint_layout = RawNodeDesc::container()
                                 .absolute()
                                 .width(Dim::percent(100.0))
@@ -2592,7 +2371,6 @@ impl<'a> ViewBuilder<'a> {
             });
 
             if !is_drop_morphed {
-                // 窄形态浏览图标按钮绑定托管 Tooltip（同时已透传 accessible_name）。
                 if compact && !browse_tooltip.is_empty() {
                     let _ = ui.tooltip_for(
                         browse_key,
@@ -2604,7 +2382,6 @@ impl<'a> ViewBuilder<'a> {
                     );
                 }
 
-                // 补全/历史下拉浮层（固定 Compact 32px 行高，ADR-0149）与下方错误气泡互斥（ADR-0143）。
                 let dropdown_key = unbound_widgets::PathPickerDesc::dropdown_key(effective_root);
                 let dropdown_render_data =
                     if !desc.disabled && !ui.blocked_path_picker_roots.contains(&effective_root) {
@@ -2695,9 +2472,6 @@ impl<'a> ViewBuilder<'a> {
                     });
                 }
 
-                // 无常驻 helper_text 且未开启 reserve_helper_height 时，存在校验错误/警告时：
-                // 在输入框聚焦（键入期间）或悬停图标/输入框时，通过 POINTER_THROUGH 不抢焦点浮层
-                // 锚定输入框正下方即刻展示轻量错误提示气泡，严守 ADR-0095 0×0px 零布局偏移与 ADR-0126 LayerTier 规范。
                 if !show_helper_slot
                     && !desc.disabled
                     && validation != unbound_widgets::text_input::ValidationState::None
@@ -2755,7 +2529,6 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 声明式双向绑定路径选择器：自动将输入框文本变更写回应用状态 `&mut S`。
     #[track_caller]
     pub fn path_picker_bound<S: 'static>(
         &mut self,
@@ -2769,7 +2542,6 @@ impl<'a> ViewBuilder<'a> {
         self.path_picker(key, desc)
     }
 
-    /// 声明式双向绑定路径选择器（同时注册实时 `on_change` 与提交 `on_commit` 回调）。
     #[track_caller]
     pub fn path_picker_bound_with_commit<S: 'static>(
         &mut self,
@@ -2786,7 +2558,6 @@ impl<'a> ViewBuilder<'a> {
         self.path_picker(key, desc)
     }
 
-    /// 声明式路径选择器（双向文本绑定 + 右侧浏览按钮强类型 Action 绑定）。
     #[track_caller]
     pub fn path_picker_action<S: 'static, A: Clone + Send + Sync + 'static>(
         &mut self,
@@ -2805,11 +2576,6 @@ impl<'a> ViewBuilder<'a> {
         self.path_picker(key, desc)
     }
 
-    /// 声明式托管异步文件/目录对话框路径选择器：
-    ///
-    /// 点击浏览按钮（或聚焦后按 `Enter`/`Space`）时由运行时自动防重入、零 I/O 解析初始目录并派发至后台工作线程；
-    /// 选中后自动执行可选 `append_subdir_if_missing`、回填输入框、触发 `on_change` 与 `on_commit`、
-    /// 归还焦点至浏览按钮，并透传 [`AppEvent::PathPickerDialogCompleted`]。
     #[track_caller]
     pub fn path_picker_managed<S: 'static>(
         &mut self,
@@ -2843,7 +2609,6 @@ impl<'a> ViewBuilder<'a> {
         self.path_picker(key, desc)
     }
 
-    /// [`Self::path_picker_managed`] 的提交回调重载：同时注册 `on_change` 与 `on_commit`。
     #[track_caller]
     pub fn path_picker_managed_with_commit<S: 'static>(
         &mut self,
@@ -2860,10 +2625,6 @@ impl<'a> ViewBuilder<'a> {
         self.path_picker_managed(key, desc, options, on_change)
     }
 
-    /// 声明式文件拖放区（[`unbound_widgets::FileDropDesc`]），开箱接入单一事实源 [`GlobalDragState`]。
-    ///
-    /// 当全局处于 `ActiveDragKind::DataDrag`（含 `DragGuardPhase::Arming`）且未被模态阻断时，
-    /// 兼容或异步探测乐观兼容载荷会自动点亮引导高亮态；已知不兼容载荷与非 `DataDrag` 拖拽保持静默。
     #[track_caller]
     pub fn file_drop(&mut self, key: u64, desc: unbound_widgets::FileDropDesc) -> NodeId {
         let effective_key = self.scoped_key(key);
@@ -2891,10 +2652,6 @@ impl<'a> ViewBuilder<'a> {
         self.add_with_layout(key, layout, desc)
     }
 
-    /// 声明式双向绑定滑块快捷方式。
-    ///
-    /// 渲染滑块的同时建立与应用状态的双向写回绑定。当滑块拖拽或点击改变数值时，
-    /// 运行时将在 `reduce()` 调用前自动触发 `setter` 将新浮点值写回 `&mut State`。
     pub fn slider_bound<S: 'static>(
         &mut self,
         key: u64,
@@ -2907,11 +2664,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 声明式 Action 绑定滑块快捷方式。
-    ///
-    /// 当滑块因指针按下、连续拖拽、键盘步进或无障碍调值改变数值时，运行时会在
-    /// `Application::reduce()` 之前自动以最新 `f32` 调用 `action_fn` 并刷新节点上的强类型 Action；
-    /// 外部受控值发生变化（例如重置默认值）时自动同步滑块拇指位置，且不会在拖拽或键盘步进期间回弹。
     #[track_caller]
     pub fn slider_action<A: Clone + Send + Sync + 'static>(
         &mut self,
@@ -2927,7 +2679,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 声明式 Action 绑定滑块快捷方式（指定固定宽度）。
     #[track_caller]
     pub fn slider_action_sized<A: Clone + Send + Sync + 'static>(
         &mut self,
@@ -2944,7 +2695,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 声明式 Action 绑定滑块快捷方式（带自定义节点布局）。
     #[track_caller]
     pub fn slider_action_with_layout<A: Clone + Send + Sync + 'static>(
         &mut self,
@@ -2988,8 +2738,6 @@ impl<'a> ViewBuilder<'a> {
             if let Some(prev) = prev_controlled
                 && (clamped_controlled - prev).abs() > 1e-5
             {
-                // 仅当外部模型值相对上一帧发生实质变更时回写滑块内部位置，
-                // 确保「恢复默认」等外部重置即时同步且不干扰拖拽与键盘步进。
                 store.insert_state(effective_key, clamped_controlled);
             }
             store.insert_state(effective_key, ControlledSliderValue(clamped_controlled));
@@ -3003,10 +2751,6 @@ impl<'a> ViewBuilder<'a> {
             .insert_slider_action::<A>(effective_key, action_fn);
     }
 
-    /// 声明式双向绑定开关快捷方式。
-    ///
-    /// 渲染开关的同时建立与应用状态的双向写回绑定。当开关点击改变状态时，
-    /// 运行时将在 `reduce()` 调用前自动触发 `setter` 将新布尔值写回 `&mut State`。
     pub fn switch_bound<S: 'static>(
         &mut self,
         key: u64,
@@ -3019,18 +2763,11 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 声明式下拉选择框快捷方式。
     #[track_caller]
     pub fn select(&mut self, key: u64, desc: unbound_widgets::SelectDesc) -> NodeId {
-        // `self.add` 内部已自动将 `SelectDesc` 注册到 `registered_selects`，无需重复 push。
         self.add(key, desc)
     }
 
-    /// 声明式双向绑定下拉选择框快捷方式。
-    ///
-    /// 渲染选择框的同时建立与应用状态的双向写回绑定。当用户展开浮层并选择新选项时，
-    /// 运行时将在 `reduce()` 调用前自动触发 `setter` 将新选中索引写回 `&mut State`，
-    /// 并自动轻关闭选项浮层。
     pub fn select_bound<S: 'static>(
         &mut self,
         key: impl KeyDiscriminator,
@@ -3044,7 +2781,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 声明式双向绑定下拉选择框快捷方式（带自定义节点布局）。
     #[track_caller]
     pub fn select_bound_with_layout<S: 'static>(
         &mut self,
@@ -3054,16 +2790,12 @@ impl<'a> ViewBuilder<'a> {
         setter: impl FnMut(&mut S, usize) + 'static,
     ) -> NodeId {
         let raw_key = key.into_u64();
-        // `self.add_with_layout` 内部已自动注册 `SelectDesc`，无需重复 push。
         let node = self.add_with_layout(raw_key, layout, desc);
         let effective_key = self.world.get(node).map_or(raw_key, |n| n.desc.key);
         self.form_bindings.insert_select::<S>(effective_key, setter);
         node
     }
 
-    /// 声明式 Action 绑定下拉选择框快捷方式。
-    ///
-    /// 为下拉框的各个选项预绑定派生 Action。
     pub fn select_action<A: Clone + Send + Sync + 'static>(
         &mut self,
         key: impl KeyDiscriminator,
@@ -3081,7 +2813,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 声明式 Action 绑定下拉选择框快捷方式（带自定义节点布局，如统一最小宽度）。
     #[track_caller]
     pub fn select_action_with_layout<A: Clone + Send + Sync + 'static>(
         &mut self,
@@ -3101,16 +2832,11 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 声明式分段选择控件快捷方式。
     #[track_caller]
     pub fn segmented(&mut self, key: u64, desc: unbound_widgets::SegmentedDesc) -> NodeId {
         self.add(key, desc)
     }
 
-    /// 声明式 Action 绑定分段选择控件快捷方式。
-    ///
-    /// 为分段控件的每个可用槽位预绑定派生 Action；禁用槽位跳过绑定并清理残留 Action，
-    /// 点击禁用槽位不会触发任何状态变更。
     #[track_caller]
     pub fn segmented_action<A: Clone + Send + Sync + 'static>(
         &mut self,
@@ -3123,9 +2849,6 @@ impl<'a> ViewBuilder<'a> {
         let disabled_mask = desc.disabled_mask;
         let node = self.segmented(raw_key, desc);
         let effective_key = self.world.get(node).map_or(raw_key, |n| n.desc.key);
-        // `effective_key` 已包含当前 `KeyScope` 加盐，且 `SegmentedDesc::emit_laid_out`
-        // 直接以 `segmented_slot_node(effective_key, idx)` 注册子控件命中热区；
-        // 因此在根作用域下绑定 Action，避免 `bind_action` 再次叠加当前 `key_scope`。
         self.unscoped(|ui| {
             for idx in 0..slot_count {
                 let slot_key = unbound_widgets::segmented_slot_node(effective_key, idx);
@@ -3140,11 +2863,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 声明式切换分裂按钮快捷方式（左侧主区与右侧 `▾` 下拉区分别绑定独立字符串动作）。
-    ///
-    /// 点击左侧主操作区派发 `primary_action`（`String`），点击右侧下拉区派发
-    /// `dropdown_action`（`String`），宿主在 `reduce` 中通过 `event.action::<String>(ctx)` 读取。
-    /// 当 `desc.disabled == true` 时，禁用态下两个区域均不派发动作。
     #[track_caller]
     pub fn toggle_split_button(
         &mut self,
@@ -3156,11 +2874,6 @@ impl<'a> ViewBuilder<'a> {
         self.toggle_split_button_action(key, desc, primary_action.into(), dropdown_action.into())
     }
 
-    /// 声明式切换分裂按钮强类型 Action 绑定快捷方式。
-    ///
-    /// 分别为左侧主操作区（[`unbound_widgets::toggle_split_main_node`]）与右侧下拉区
-    /// （[`unbound_widgets::toggle_split_dropdown_node`]）预绑定独立强类型 Action；
-    /// 禁用态下跳过绑定并清理残留 Action，确保两侧均不派发动作。
     #[track_caller]
     pub fn toggle_split_button_action<A: Clone + Send + Sync + 'static>(
         &mut self,
@@ -3175,9 +2888,6 @@ impl<'a> ViewBuilder<'a> {
         let effective_key = self.world.get(node).map_or(raw_key, |n| n.desc.key);
         let main_key = unbound_widgets::toggle_split_main_node(effective_key);
         let dropdown_key = unbound_widgets::toggle_split_dropdown_node(effective_key);
-        // `effective_key` 已包含当前 `KeyScope` 加盐，且 `ToggleSplitButtonDesc`
-        // 直接以 `toggle_split_main_node(effective_key)` 与 `toggle_split_dropdown_node(effective_key)`
-        // 注册子热区；因此在根作用域下绑定 Action，避免 `bind_action` 再次叠加当前 `key_scope`。
         self.unscoped(|ui| {
             if disabled {
                 let mut store = ui.widget_state.borrow_mut();
@@ -3191,19 +2901,16 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 声明式顶部全宽状态横幅快捷方式。
     #[track_caller]
     pub fn banner(&mut self, key: u64, desc: unbound_widgets::BannerDesc) -> NodeId {
         self.add(key, desc)
     }
 
-    /// 声明式向导进度步进快捷方式（一条线串联圆形节点，默认撑满父容器宽度）。
     #[track_caller]
     pub fn wizard_steps(&mut self, key: u64, desc: unbound_widgets::WizardStepsDesc) -> NodeId {
         self.add(key, desc)
     }
 
-    /// 声明式复制按钮快捷方式（图标 + 可选可读文字，由控件内部自行塑形）。
     #[track_caller]
     pub fn copy_button(&mut self, key: u64, mut desc: unbound_widgets::CopyButtonDesc) -> NodeId {
         if !desc.has_custom_labels() {
@@ -3212,19 +2919,16 @@ impl<'a> ViewBuilder<'a> {
         self.add(key, desc)
     }
 
-    /// 声明式瞬态通知 Toast 卡片快捷方式。
     #[track_caller]
     pub fn toast(&mut self, key: u64, entry: unbound_widgets::ToastEntry) -> NodeId {
         self.add(key, entry)
     }
 
-    /// 声明式增强媒体进度条快捷方式（支持悬停比例预览浮窗、动态 Contain 尺寸与内嵌波形插槽）。
     #[track_caller]
     pub fn media_progress_bar(&mut self, key: u64, desc: MediaProgressBarDesc) -> NodeId {
         self.add(key, desc)
     }
 
-    /// 声明式增强媒体进度条快捷方式（带自定义布局约束）。
     #[track_caller]
     pub fn media_progress_bar_with_layout(
         &mut self,
@@ -3235,7 +2939,6 @@ impl<'a> ViewBuilder<'a> {
         self.add_with_layout(key, layout, desc)
     }
 
-    /// 声明式媒体传输控制条快捷方式（支持 Video / Audio / AnimatedImage 三种能力裁剪模式）。
     #[track_caller]
     pub fn media_transport_controls(
         &mut self,
@@ -3245,7 +2948,6 @@ impl<'a> ViewBuilder<'a> {
         self.add(key, desc)
     }
 
-    /// 声明式媒体传输控制条快捷方式（带自定义布局约束）。
     #[track_caller]
     pub fn media_transport_controls_with_layout(
         &mut self,
@@ -3256,67 +2958,56 @@ impl<'a> ViewBuilder<'a> {
         self.add_with_layout(key, layout, desc)
     }
 
-    /// 声明式快捷键录制框快捷方式。
     #[track_caller]
     pub fn hotkey_input(&mut self, key: u64, desc: unbound_widgets::HotkeyInputDesc) -> NodeId {
         self.add(key, desc)
     }
 
-    /// 声明式颜色选择器快捷方式。
     #[track_caller]
     pub fn color_picker(&mut self, key: u64, desc: unbound_widgets::ColorPickerDesc) -> NodeId {
         self.add(key, desc)
     }
 
-    /// 声明式颜色色块快捷方式（Win11 设置应用「个性化 > 颜色」里的色块网格单元）。
     #[track_caller]
     pub fn color_swatch(&mut self, key: u64, desc: unbound_widgets::ColorSwatchDesc) -> NodeId {
         self.add(key, desc)
     }
 
-    /// 声明式语法高亮只读代码块快捷方式。
     #[track_caller]
     pub fn code_block(&mut self, key: u64, desc: unbound_widgets::CodeBlockDesc) -> NodeId {
         self.add(key, desc)
     }
 
-    /// 声明式代码编辑器快捷方式。
     #[track_caller]
     pub fn code_editor(&mut self, key: u64, desc: unbound_widgets::CodeEditorDesc) -> NodeId {
         self.add(key, desc)
     }
 
-    /// 声明式数字输入框快捷方式。
     #[track_caller]
     pub fn number_input(&mut self, key: u64, desc: unbound_widgets::NumberInputDesc) -> NodeId {
         self.add(key, desc)
     }
 
-    /// 声明式可搜索组合框快捷方式。
     #[track_caller]
     pub fn combobox(&mut self, key: u64, desc: unbound_widgets::ComboboxDesc) -> NodeId {
         self.add(key, desc)
     }
 
-    /// 声明式自动补全输入框快捷方式。
     #[track_caller]
     pub fn autocomplete(&mut self, key: u64, desc: unbound_widgets::AutoCompleteDesc) -> NodeId {
         self.add(key, desc)
     }
 
-    /// 声明式标签页栏快捷方式。
     #[track_caller]
     pub fn tabs(&mut self, key: u64, desc: unbound_widgets::TabsDesc) -> NodeId {
         self.add(key, desc)
     }
 
-    /// 声明式折线/柱状/面积图表快捷方式。
     #[track_caller]
     pub fn chart(&mut self, key: u64, desc: unbound_widgets::ChartDesc) -> NodeId {
         self.add(key, desc)
     }
 
-    /// 声明式泛型数据表快捷方式。
     #[track_caller]
     pub fn generic_data_table(
         &mut self,
@@ -3326,13 +3017,11 @@ impl<'a> ViewBuilder<'a> {
         self.add(key, desc)
     }
 
-    /// 声明式终端日志视图快捷方式。
     #[track_caller]
     pub fn terminal_view(&mut self, key: u64, desc: unbound_widgets::TerminalViewDesc) -> NodeId {
         self.add(key, desc)
     }
 
-    /// 声明式后台任务进度悬浮浮卡（挂载至 `LayerTier::GlobalIsland` 右下角独立定位，不占用流式布局）。
     #[track_caller]
     pub fn task_hud(&mut self, key: u64, mut desc: unbound_widgets::TaskHudDesc) -> NodeId {
         if desc.hidden || (desc.tasks.is_empty() && desc.total_task_count == 0) {
@@ -3347,9 +3036,6 @@ impl<'a> ViewBuilder<'a> {
         desc.rect = floating_rect;
         desc.z = overlay_z;
 
-        // 经由统一 `overlay_layer` 通道向 `OverlayManager` 登记为非阻断 `FloatingChrome` 悬浮面：
-        // 挂载至 `LayerTier::GlobalIsland`，不设遮罩 scrim、不抢占焦点、不抑制托管 Tooltip，
-        // 外部区域完全透传指针与滚轮事件。
         let container_key = key.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(0x7A5C);
         let entry = unbound_widgets::overlay::OverlayEntry::floating_chrome(0, floating_rect);
         let mut hud_node = self.world.root();
@@ -3365,7 +3051,6 @@ impl<'a> ViewBuilder<'a> {
         hud_node
     }
 
-    /// 声明式独立性能监测器快捷方式（ADR-0071）。
     #[track_caller]
     pub fn performance_monitor(
         &mut self,
@@ -3375,13 +3060,6 @@ impl<'a> ViewBuilder<'a> {
         self.add(key, desc)
     }
 
-    /// 声明式状态栏性能监视器快捷方式（Issue #799）。
-    ///
-    /// - 若 `desc.viewport` 为零，自动填充当前窗口逻辑视口矩形；
-    /// - 通过 [`unbound_widgets::TextCtx`] 精确测量胶囊宽度并设置不可收缩布局约束，
-    ///   同步写入 `fill`/`outline_color` 令牌供外部布局与诊断检查可见（外框不进入 Taffy 盒模型）；
-    /// - 支持链式调用 `bind_action(key, action)` 绑定点击跳转完整性能面板动作，
-    ///   鼠标悬停时自动展开鼠标穿透亚克力详情浮层，离开即隐藏且空载零自激重绘。
     #[track_caller]
     pub fn perf_status_bar_item(
         &mut self,
@@ -3432,31 +3110,26 @@ impl<'a> ViewBuilder<'a> {
         self.add_with_layout(key, layout, desc)
     }
 
-    /// 声明式流水线阶段条快捷方式。
     #[track_caller]
     pub fn pipeline_view(&mut self, key: u64, desc: unbound_widgets::PipelineViewDesc) -> NodeId {
         self.add(key, desc)
     }
 
-    /// 声明式几何矢量外壳图标快捷方式。
     #[track_caller]
     pub fn shell_icon(&mut self, key: u64, desc: unbound_widgets::ShellIconDesc) -> NodeId {
         self.add(key, desc)
     }
 
-    /// 声明式几何矢量图标按钮快捷方式。
     #[track_caller]
     pub fn icon_button(&mut self, key: u64, desc: unbound_widgets::IconButtonDesc) -> NodeId {
         self.add(key, desc)
     }
 
-    /// 声明式应用品牌徽标（圆角渐变色块 + 中心字母）快捷方式。
     #[track_caller]
     pub fn brand_badge(&mut self, key: u64, desc: unbound_widgets::AppBrandBadgeDesc) -> NodeId {
         self.add(key, desc)
     }
 
-    /// 声明式 Showcase 风格特性入口卡片快捷方式。
     #[track_caller]
     pub fn feature_card(&mut self, key: u64, desc: unbound_widgets::FeatureCardDesc) -> NodeId {
         let mut layout = RawNodeDesc::container()
@@ -3466,7 +3139,6 @@ impl<'a> ViewBuilder<'a> {
         self.add_with_layout(key, layout, desc)
     }
 
-    /// 声明式程序化 SDF 网格控件（单图元解析抗锯齿次/主两级网格）。
     pub fn procedural_grid(
         &mut self,
         key: u64,
@@ -3482,7 +3154,6 @@ impl<'a> ViewBuilder<'a> {
         self.procedural_grid_with_layout(key, node_desc, desc)
     }
 
-    /// 带自定义布局描述符的声明式程序化 SDF 网格控件。
     #[track_caller]
     pub fn procedural_grid_with_layout(
         &mut self,
@@ -3493,7 +3164,6 @@ impl<'a> ViewBuilder<'a> {
         self.widget(key, layout, WidgetSpec::ProceduralGrid(desc))
     }
 
-    /// 声明式四向自定义双色 GPU 渐变表面。
     pub fn gradient_surface(
         &mut self,
         key: u64,
@@ -3509,7 +3179,6 @@ impl<'a> ViewBuilder<'a> {
         self.gradient_surface_with_layout(key, node_desc, desc)
     }
 
-    /// 带自定义布局描述符的声明式四向自定义双色 GPU 渐变表面。
     #[track_caller]
     pub fn gradient_surface_with_layout(
         &mut self,
@@ -3520,7 +3189,6 @@ impl<'a> ViewBuilder<'a> {
         self.widget(key, layout, WidgetSpec::GradientSurface(desc))
     }
 
-    /// 声明式严格像素级正方形程序化棋盘格表面。
     pub fn checkerboard(&mut self, key: u64, desc: unbound_widgets::CheckerboardDesc) -> NodeId {
         let mut node_desc = RawNodeDesc::container();
         if desc.rect.width() > 0.0 {
@@ -3532,7 +3200,6 @@ impl<'a> ViewBuilder<'a> {
         self.checkerboard_with_layout(key, node_desc, desc)
     }
 
-    /// 带自定义布局描述符的声明式严格像素级正方形程序化棋盘格表面。
     #[track_caller]
     pub fn checkerboard_with_layout(
         &mut self,
@@ -3543,12 +3210,10 @@ impl<'a> ViewBuilder<'a> {
         self.widget(key, layout, WidgetSpec::Checkerboard(desc))
     }
 
-    /// Declarative transform gizmo supporting axis-aligned or rotated OBB handles.
     pub fn gizmo(&mut self, key: u64, desc: unbound_widgets::GizmoDesc) -> NodeId {
         self.gizmo_with_preview(key, desc, None, Vec::new())
     }
 
-    /// Declarative transform gizmo with an active drag preview and snap guides.
     #[track_caller]
     pub fn gizmo_with_preview(
         &mut self,
@@ -3570,14 +3235,12 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明式视频表面控件：未就绪或已驱逐时绘制受控圆角占位图元，就绪后发射 `PRIM_IMAGE` 采样绑定槽位。
     #[track_caller]
     pub fn video_surface(&mut self, key: u64, desc: VideoSurfaceDesc) -> NodeId {
         let node_desc = RawNodeDesc::container().size(desc.size.x.max(0.0), desc.size.y.max(0.0));
         self.widget(key, node_desc, WidgetSpec::VideoSurface(desc))
     }
 
-    /// 声明式 Win11 设置实时预览卡（自动通过 `AssetHub` 解析真实壁纸图片与共享视频表面句柄）。
     #[track_caller]
     pub fn settings_preview_card_with_layout(
         &mut self,
@@ -3588,7 +3251,6 @@ impl<'a> ViewBuilder<'a> {
         self.widget(key, layout_desc, WidgetSpec::SettingsPreviewCard(desc))
     }
 
-    /// 声明式超椭圆圆角实时预览控件（默认只读指针穿透，不截获滚轮与焦点）。
     #[track_caller]
     pub fn corner_preview(&mut self, key: u64, desc: unbound_widgets::CornerPreviewDesc) -> NodeId {
         let size = desc.effective_size();
@@ -3598,7 +3260,6 @@ impl<'a> ViewBuilder<'a> {
         self.corner_preview_with_layout(key, layout, desc)
     }
 
-    /// 声明式超椭圆圆角实时预览控件（允许传入自定义布局约束，并强制开启只读指针穿透）。
     #[track_caller]
     pub fn corner_preview_with_layout(
         &mut self,
@@ -3609,7 +3270,6 @@ impl<'a> ViewBuilder<'a> {
         self.add_with_layout(key, layout_desc.pointer_through(), desc)
     }
 
-    /// 声明式轻量级 2D 批量绘制列表（单 Taffy 节点承载高频 2D 矢量图元，默认启用容器 AABB 裁剪）。
     #[track_caller]
     pub fn canvas_draw_list(
         &mut self,
@@ -3626,12 +3286,10 @@ impl<'a> ViewBuilder<'a> {
         self.canvas_draw_list_with_layout(id, desc, bounds_hint, commands)
     }
 
-    /// 在视图构建期间设置活跃的 2D 画布世界相机（`None` 清除画布相机）。
     pub fn set_canvas_camera(&mut self, camera: Option<CanvasCamera2D>) {
         self.canvas_camera_override = Some(camera);
     }
 
-    /// 声明式轻量级 2D 批量绘制列表（允许传入自定义布局容器约束）。
     #[track_caller]
     pub fn canvas_draw_list_with_layout(
         &mut self,
@@ -3647,10 +3305,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明式轻量级 2D 批量绘制列表（支持指定 [`unbound_gpu::data::PassLayer`] 通道）。
-    ///
-    /// 当 `pass_layer == PassLayer::Canvas` 时默认关闭 UI 容器裁剪，使世界空间图元直接由
-    /// [`CanvasCamera2D`] 驱动渲染；`PassLayer::Ui` 保持默认布局与裁剪语义不变。
     #[track_caller]
     pub fn canvas_draw_list_with_layer(
         &mut self,
@@ -3671,7 +3325,6 @@ impl<'a> ViewBuilder<'a> {
         self.canvas_draw_list_desc(id, node_desc, desc)
     }
 
-    /// 使用 [`Draw2dListDesc`] 提交声明式轻量级 2D 批量绘制列表（支持 `PassLayer` 与 chunked 原点）。
     #[track_caller]
     pub fn canvas_draw_list_desc(
         &mut self,
@@ -3696,21 +3349,14 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 零 Taffy 节点的画布瓦片直通层（ADR-0020 / ADR-0063）。
-    ///
-    /// 直接挂载到当前父容器（不创建任何 Taffy 布局节点），在第二遍发射时自动解析
-    /// 外部纹理句柄与异步资源图集，并通过 [`SceneCollector`] 批量发射瓦片图元、仿射变换、
-    /// 7 档采样滤波与可选过期加载半透明暗罩（默认按父容器 AABB 裁剪）。
     pub fn canvas_tile_layer(&mut self, tiles: Vec<CanvasTileDraw>) {
         self.canvas_tile_layer_with_clip(tiles, true);
     }
 
-    /// 零 Taffy 节点的画布瓦片直通层（允许控制是否按父容器 AABB 裁剪）。
     pub fn canvas_tile_layer_with_clip(&mut self, tiles: Vec<CanvasTileDraw>, clip: bool) {
         self.canvas_tile_layer_desc(CanvasTileLayerDesc::new(tiles).with_clip(clip));
     }
 
-    /// 零 Taffy 节点的画布瓦片直通层（支持显式指定 [`unbound_gpu::data::PassLayer`] 通道与裁剪）。
     pub fn canvas_tile_layer_with_layer(
         &mut self,
         tiles: Vec<CanvasTileDraw>,
@@ -3724,7 +3370,6 @@ impl<'a> ViewBuilder<'a> {
         );
     }
 
-    /// 使用 [`CanvasTileLayerDesc`] 提交零 Taffy 节点的画布瓦片直通层。
     pub fn canvas_tile_layer_desc(&mut self, desc: CanvasTileLayerDesc) {
         if desc.tiles.is_empty() {
             return;
@@ -3747,7 +3392,6 @@ impl<'a> ViewBuilder<'a> {
         });
     }
 
-    /// 声明式领域无关外部 GPU 视口容器控件。
     #[track_caller]
     pub fn custom_viewport(
         &mut self,
@@ -3768,12 +3412,6 @@ impl<'a> ViewBuilder<'a> {
         self.custom_viewport_with_layout(key, node_desc, desc)
     }
 
-    /// 计算 `CustomViewport` 在当前节点深度与所属 `LayerTier` 下的有效相对 Z 偏移。
-    ///
-    /// 以当前节点深度对应的祖先容器 `InteractiveHit` 深度上限（`base_depth_z + 1`）作为
-    /// 相对 Z 保底下限，从框架层杜绝带填充色或 `NodeFlags::INTERACTIVE` 的祖先容器反杀
-    /// 子 `CustomViewport`；同时将其绝对深度封顶于所属 `LayerTier` 上界之内（预留 1 档给
-    /// 视口边框图元 `z + 1`），严禁跨带越界压过更高层级。
     pub(crate) fn effective_custom_viewport_z(&self, requested_z: u16) -> u16 {
         let base_depth_z = container_depth_z_offset(self.z_base, self.depth);
         let min_rel_z = base_depth_z.saturating_add(1);
@@ -3787,7 +3425,6 @@ impl<'a> ViewBuilder<'a> {
         requested_z.max(min_rel_z).min(max_rel_z)
     }
 
-    /// 带自定义容器布局约束的声明式外部 GPU 视口控件。
     #[track_caller]
     pub fn custom_viewport_with_layout(
         &mut self,
@@ -3801,12 +3438,6 @@ impl<'a> ViewBuilder<'a> {
         self.widget(raw_key, node_desc, spec)
     }
 
-    /// 通用布局回调自定义控件原语。
-    ///
-    /// 在 Taffy 求解出最终布局矩形后回调 `emit`，传入 [`CustomLayoutEmitContext`]
-    /// （含最终矩形、实时 [`unbound_widgets::ControlState`]、当前主题与基准 Z 层级）
-    /// 与 [`unbound_widgets::TextCtx`]，并将返回的 [`WidgetOutput`] 纳入通用命中、
-    /// 指针捕获与无障碍管线。
     #[track_caller]
     pub fn custom_layout_widget(
         &mut self,
@@ -3826,7 +3457,6 @@ impl<'a> ViewBuilder<'a> {
         self.widget(raw_key, node_desc, spec)
     }
 
-    /// 声明式虚拟树形视图控件。
     #[track_caller]
     pub fn tree_view(
         &mut self,
@@ -3837,8 +3467,6 @@ impl<'a> ViewBuilder<'a> {
         let effective_key = self.scoped_key(key);
         let prev_rect = self.widget_rect(effective_key);
         let has_explicit_size = desc.rect.width() > 0.0 && desc.rect.height() > 0.0;
-        // 使用上一帧已知布局尺寸（或首帧视口尺寸）作为虚拟窗口采样矩形，但不写回 `desc.rect`，
-        // 避免零尺寸弹性树视图被锁死为固定像素尺寸；最终绘制坐标在布局求解后按真实 `rect` 重算。
         let mut query_desc = desc.clone();
         if !has_explicit_size {
             query_desc.rect = prev_rect
@@ -3854,9 +3482,6 @@ impl<'a> ViewBuilder<'a> {
                 );
             }
         }
-        // 仅当运行时 `ScrollState.offset()` 相对上次同步水位发生变化时，
-        // 才将二维滚轮/`Shift+Wheel`/滚动条增量同步到 `TreeViewState`，
-        // 避免覆盖调用方通过 `scroll_by` / `scroll_to_row` / `ensure_row_horizontally_visible` 设置的程序化滚动。
         {
             let mut store = self.widget_state.borrow_mut();
             let wheel_offset = store
@@ -3879,7 +3504,6 @@ impl<'a> ViewBuilder<'a> {
                 };
                 let delta_y = wheel.y - last_wheel_y;
                 if delta_x.abs() > 0.01 || delta_y.abs() > 0.01 {
-                    // 使用含独立分区分隔行在内的完整内容尺寸，防止拖拽滑块到底部/右端时被错误截断。
                     let full_content_h = state.content_height_with_row_height(desc.row_height);
                     let full_content_w = if desc.horizontal_scroll {
                         state.content_width_for_desc(&query_desc)
@@ -3954,8 +3578,6 @@ impl<'a> ViewBuilder<'a> {
                 }
             })
             .collect();
-        // 在 `state.rows(&query_desc)` 刷新缩进策略缓存与消费首帧 `pending_reveal` 后再采样滚动偏移与内容尺寸，
-        // 避免首帧虚拟探测视口宽度污染 `content_width` 或遗漏刚触发的水平定位偏移。
         let scroll_x = if desc.horizontal_scroll {
             state.scroll_offset_x()
         } else {
@@ -3977,7 +3599,6 @@ impl<'a> ViewBuilder<'a> {
                 let id = c.row.id;
                 let mut options = c.options;
                 options.opacity = (options.opacity * c.opacity).clamp(0.0, 1.0);
-                // 优先消费折叠快照截取瞬间固化的元数据，仅当快照未携带时再回查当前状态表。
                 let label = c.label.or_else(|| state.row_label(id).map(str::to_owned));
                 let icon = if matches!(c.icon, unbound_widgets::TreeRowIcon::None) {
                     state.row_icon(id)
@@ -4037,11 +3658,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明式单滚动宿主虚拟化 DAG 泳道表格控件。
-    ///
-    /// - 第 0 列为冻结泳道列，与右侧数据列共享单一 `ScrollState`（显式声明 [`unbound_widgets::ScrollPersistence`]）。
-    /// - 文本列默认启用 [`TextOverflow::Ellipsis`] 省略裁剪，且 A11y 语义树保留完整原文。
-    /// - 行内徽标条（[`DagTableRowInput::badges`]）在无溢出时纯装饰穿透，不拦断父行 hover/点击。
     #[track_caller]
     pub fn dag_table(
         &mut self,
@@ -4061,8 +3677,6 @@ impl<'a> ViewBuilder<'a> {
                 .filter(|r| r.width() > 0.0 && r.height() > 0.0)
                 .unwrap_or_else(|| self.viewport_rect());
         }
-        // 仅当运行时 `ScrollState.offset().y` 相对上次同步水位发生变化时才回写 `DagTableState`，
-        // 避免每帧用旧滚轮偏移覆盖调用方发起的程序化滚动。
         {
             let mut store = self.widget_state.borrow_mut();
             let wheel_y = store
@@ -4118,10 +3732,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明式行内多徽标溢出折叠条控件。
-    ///
-    /// - 无溢出项时仅发射装饰图元（零命中区），严格遵循指针穿透契约，不拦断父行 hover/点击。
-    /// - 存在溢出折叠时仅 `+N` 计数胶囊发射独立子命中节点供挂载 `ToolTip` / `Flyout`。
     #[track_caller]
     pub fn inline_badge_strip(
         &mut self,
@@ -4144,7 +3754,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明式双模路径地址栏控件。
     #[track_caller]
     pub fn address_bar(
         &mut self,
@@ -4175,7 +3784,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明式通用表头控件（支持列对齐、1px 竖分隔线、独立排序矢量箭头、边界拖拽调宽、列尾过滤按钮与横向滚动联动）。
     #[track_caller]
     pub fn column_header_bar(
         &mut self,
@@ -4206,7 +3814,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明式画布缩略导航小地图控件。
     #[track_caller]
     pub fn minimap(
         &mut self,
@@ -4228,26 +3835,22 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 将当前弹层键压入隐式归属栈（供 `flyout` / `modal` / `overlay` / `select` / `menu` 等闭包使用）。
     #[inline]
     pub(crate) fn push_owner_scope(&mut self, owner_key: u64) {
         self.owner_scope_stack.push(owner_key);
     }
 
-    /// 弹出隐式归属栈顶弹层键。
     #[inline]
     pub(crate) fn pop_owner_scope(&mut self) -> Option<u64> {
         self.owner_scope_stack.pop()
     }
 
-    /// 返回当前隐式归属栈顶弹层键（子浮层默认自动捕获为 `owner`）。
     #[inline]
     #[must_use]
     pub(crate) fn current_owner_scope(&self) -> Option<u64> {
         self.owner_scope_stack.last().copied()
     }
 
-    /// 在隐式归属作用域内执行弹层构建闭包，保证异常早退外也能配对 push/pop。
     pub(crate) fn with_owner_scope<R>(
         &mut self,
         owner_key: u64,
@@ -4259,7 +3862,6 @@ impl<'a> ViewBuilder<'a> {
         result
     }
 
-    /// 按 [`LayerTier`] 计算声明式浮层的确定性基准绘制深度（彻底取代旧 `ZBand` 与自造 `LAYER_STRIDE = 1_000`）。
     #[must_use]
     pub(crate) fn resolve_layer_tier_z(
         kind: unbound_widgets::overlay::OverlayKind,
@@ -4294,7 +3896,6 @@ impl<'a> ViewBuilder<'a> {
         }
     }
 
-    /// 查询节点键是否已在本帧或节点映射表中挂载，并返回强类型 [`unbound_widgets::overlay::MountedKey`]。
     #[inline]
     #[must_use]
     pub fn mounted_key(&self, key: u64) -> Option<unbound_widgets::overlay::MountedKey> {
@@ -4308,7 +3909,6 @@ impl<'a> ViewBuilder<'a> {
         }
     }
 
-    /// 在指定权威 [`unbound_abi::LayerTier`] 分层档位下声明子树，自动设置并恢复基础 `z_base`。
     pub fn with_layer_tier<R>(
         &mut self,
         tier: unbound_abi::LayerTier,
@@ -4320,7 +3920,6 @@ impl<'a> ViewBuilder<'a> {
         out
     }
 
-    /// 声明底层工作区内容子树；若当前已激活不透明 [`WindowContentOverlayDesc`]，则直接跳过构建与布局提交。
     pub fn workspace_content(&mut self, build: impl FnOnce(&mut Self)) {
         if self.window_content_overlay.is_occluding_background() {
             self.window_content_overlay.record_workspace_skipped();
@@ -4334,8 +3933,6 @@ impl<'a> ViewBuilder<'a> {
             .record_workspace_built(end.saturating_sub(start));
     }
 
-    /// 声明式命令面板托管浮层：打开时自动接入 [`OverlayManager`] 模态焦点陷阱、
-    /// 自动入焦、`Esc` 退栈与关闭后焦点归还，表面统一经由 `SurfaceChrome::overlay` 渲染。
     #[track_caller]
     pub fn command_palette(
         &mut self,
@@ -4413,10 +4010,6 @@ impl<'a> ViewBuilder<'a> {
         overlay_node
     }
 
-    /// 自定义子项构建闭包的可变行高虚拟列表容器（原生内置稳定业务键 FLIP 过渡）。
-    ///
-    /// 仅对与当前视口（含上下 `overscan` 行余量）相交的索引区间调用 `build_item`，
-    /// 前后不可见区域不构造任何子节点；`item_key(idx)` 必须返回跨帧稳定的业务键。
     #[track_caller]
     pub fn virtual_list(
         &mut self,
@@ -4444,7 +4037,6 @@ impl<'a> ViewBuilder<'a> {
             .height(Dim::percent(100.0))
             .column()
             .flags(NodeFlags::CLIP | NodeFlags::SCROLL_Y);
-        // 满高容器在纵向父容器里必须禁止收缩，否则同层还有其它满高兄弟时会被压扁。
         desc.flex_shrink = 0.0;
         let (_, scroll_node) = self.reconcile_node(key, desc, core::panic::Location::caller());
         self.world.set_debug_meta_if_absent(
@@ -4484,8 +4076,6 @@ impl<'a> ViewBuilder<'a> {
         self.parent = content_node;
         let prev_depth = self.depth;
         self.depth = self.depth.saturating_add(1);
-        // 使用 `height: auto` 内层作用域节点挂载 FLIP：过滤导致 `total_height` 收缩时不会误触发 Resize 抑制，
-        // 而外层视口尺寸、窗口尺寸、交叉轴宽度与滚动偏移变更仍由抑制门控自动 0ms 瞬切。
         let lt_scope_node_key = mix_key(effective_key, 0x564C_4C54);
         let lt_scope_desc = RawNodeDesc::container().width(Dim::percent(100.0));
         let z_base = self.z_base;
@@ -4547,14 +4137,6 @@ impl<'a> ViewBuilder<'a> {
         scroll_node
     }
 
-    /// 声明式虚拟视口 / `f64` 逻辑滚动容器。
-    ///
-    /// - 子节点直接布局在视口自身 `[0, viewport_w] × [0, viewport_h]` 的小 `f32` 局部坐标系内，
-    ///   不构造任何物理假占位节点，也不会施加物理内容平移变换；
-    /// - 外层自动附加 `NodeFlags::CLIP` 裁剪与 `f64` 逻辑叠加滚动条；
-    /// - 滚动条滑块拖拽、空白轨道点击与视口原始像素滚轮分别通过
-    ///   [`AppEvent::LogicalScrollRatioChanged`] 与 [`AppEvent::LogicalScrollWheel`] 回调宿主；
-    /// - 强制调用方通过 [`VirtualViewportConfig`] 显式传入 [`unbound_widgets::ScrollPersistence`]（ADR-0062）。
     #[track_caller]
     pub fn virtual_viewport(
         &mut self,
@@ -4601,10 +4183,6 @@ impl<'a> ViewBuilder<'a> {
         vp_node
     }
 
-    /// 自定义外层布局与滚动条样式的固定行高虚拟列表容器（原生内置稳定业务键 FLIP 过渡）。
-    ///
-    /// 以 O(1) 几何计算得出当前视口（含上下 `overscan` 行余量）的可见索引区间，
-    /// 仅对可见条目调用 `build_item`，前后不可见区域不构造任何子节点；`item_key(idx)` 必须返回跨帧稳定的业务键。
     #[track_caller]
     #[expect(clippy::too_many_arguments)]
     pub fn virtual_list_fixed_with(
@@ -4732,7 +4310,6 @@ impl<'a> ViewBuilder<'a> {
         scroll_node
     }
 
-    /// 固定行高虚拟列表容器快捷方式（默认全宽高、自动滚动条、`overscan = 2` 与内置稳定业务键 FLIP）。
     #[track_caller]
     pub fn virtual_list_fixed(
         &mut self,
@@ -4745,8 +4322,6 @@ impl<'a> ViewBuilder<'a> {
         let mut desc = RawNodeDesc::container()
             .width(Dim::percent(100.0))
             .height(Dim::fr(1.0));
-        // 使用 flex_basis=0 / flex_grow=1 并显式归零 min_height 与允许收缩，
-        // 防止嵌套在 flex_grow 列容器内时被数千像素内容撑开导致 max_scroll_y == 0。
         desc.min_height = Dim::px(0.0);
         desc.flex_shrink = 1.0;
         self.virtual_list_fixed_with(
@@ -4762,10 +4337,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 自定义子项构建闭包的多列虚拟瀑布流容器。
-    ///
-    /// 按最短列优先排布全部条目矩形，但仅对与当前视口（含上下 `overscan` 逻辑像素余量）
-    /// 相交的条目调用 `build_item`。
     #[track_caller]
     pub fn virtual_masonry(
         &mut self,
@@ -4945,11 +4516,6 @@ impl<'a> ViewBuilder<'a> {
         self.container(key, desc, build)
     }
 
-    /// 声明式 Showcase 风格章节卡片容器（`radius = 12.0`, 标题 + 右侧徽标位 + 副标题 + 内容区）。
-    ///
-    /// # Fluent 2 视觉克制约束
-    /// * 建议 `badges` 切片长度控制在 **`<= 1` 枚中性/柔底徽标**（优先 `BadgeVariant::Neutral`）；
-    /// * 多项只读元信息请直接收敛至 `subtitle` 管道文本（`字段A | 字段B`），避免堆叠多枚高饱和彩色胶囊或 `BadgeVariant::Primary` 实心色块。
     #[track_caller]
     pub fn showcase_card(
         &mut self,
@@ -4993,11 +4559,6 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 声明式 Showcase 风格页面大标题头部（22px 粗体标题 + 副标题 + 顶部徽标位 + 右侧动作栏）。
-    ///
-    /// # Fluent 2 视觉克制约束
-    /// * 建议 `pills` 切片长度控制在 **`<= 1` 枚中性/柔底徽标**（优先 `BadgeVariant::Neutral`）；
-    /// * 多项页面元信息请收敛进 `subtitle` 管道文本，避免在标题下方堆砌一排彩色大药丸与页面主 CTA 抢夺焦点。
     pub fn page_header(
         &mut self,
         key: u64,
@@ -5011,8 +4572,6 @@ impl<'a> ViewBuilder<'a> {
         self.col_stretch(key, 4.0, |hdr| {
             hdr.row_between(mix_key(key, 1), |top| {
                 top.col_grow(mix_key(key, 2), 6.0, |left| {
-                    // Win11 的内容页大标题：28px / 600，与副标题之间只留 2px 的呼吸，
-                    // 让「标题 + 一句说明」读成一个整体，而不是两行各自为政。
                     left.text_primary(
                         mix_key(key, 3),
                         title_str,
@@ -5042,9 +4601,6 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 声明右侧滑出抽屉浮层容器（[`StandardModal::drawer_right`] 的语义化薄包装，
-    /// 保持 `SurfaceRole::Panel` 亚克力透底与 `OverlayElevationTier::Modal` 阴影，
-    /// 统一走 `FocusTrapLevel::Modal`、`EscapePolicy` 与 `DefaultActionPolicy`）。
     #[track_caller]
     pub fn drawer_right(
         &mut self,
@@ -5059,8 +4615,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明左侧滑出抽屉浮层容器（[`StandardModal::drawer_left`] 的语义化薄包装，
-    /// 与 [`Self::drawer_right`] 在材质、内边距、焦点陷阱与退栈策略上完全对称）。
     #[track_caller]
     pub fn drawer_left(
         &mut self,
@@ -5075,12 +4629,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明式响应式导航壳层（宽屏左侧常驻侧栏，窄屏自动折叠为顶部汉堡菜单按钮 + 左侧浮层抽屉）。
-    ///
-    /// - 当 `viewport_rect().size.x >= breakpoint` 时：左侧常驻 `sidebar_width` 侧栏 + 右侧主内容区；
-    /// - 当 `viewport_rect().size.x < breakpoint` 时：隐藏常驻侧栏，主内容区占满全宽并在顶部左侧渲染
-    ///   汉堡菜单按钮（[`unbound_icons::FluentIcon::Menu`]，绑定 `toggle_key`）；
-    ///   当 `drawer_open == true` 时通过 [`Self::drawer_left`] 以浮层抽屉覆盖展开侧栏（遮罩绑定 `scrim_key`）。
     #[track_caller]
     #[expect(clippy::too_many_arguments)]
     #[inline]
@@ -5224,7 +4772,6 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 声明式卡片容器快捷方式（自动绘制 `CARD_BG` 背景、`CARD_BORDER` 边框与圆角）。
     #[track_caller]
     pub fn card(
         &mut self,
@@ -5270,15 +4817,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 声明式托管垂直可折叠、可排序面板栈容器（ADR-0141）。
-    ///
-    /// - 强制显式声明 [`UiStateScope`] 与外层 [`ScrollPersistence`]；
-    /// - 标题栏采用物理分槽 `Row`：左侧主热区（`flex_grow(1.0)`）独立处理左键折叠、`Alt+Click` 与
-    ///   `4dp` 拖拽起手，右侧可选 `header_trailing` 物理独立零穿透；
-    /// - 支持 [`unbound_widgets::PanelSizing::Intrinsic`] 与 [`unbound_widgets::PanelSizing::Flex`]
-    ///   混合高度分配，折叠进度 `< 0.01` 时跳过构建 `body`，高度不足时由外层滚动区兜底；
-    /// - 拖拽期间经 `OverlayManager` 顶层浮层渲染插入指示线与幽灵条，右键菜单通过 `ContextMenuService`
-    ///   自动吸收内置动作并转发宿主自定义扩展项。
     #[track_caller]
     pub fn panel_stack(
         &mut self,
@@ -5305,8 +4843,6 @@ impl<'a> ViewBuilder<'a> {
         let show_dividers = config.show_dividers;
         let panel_gap = config.effective_panel_gap();
         let viewport_rect = self.viewport_rect();
-        // 注意：`self.widget_rect` 内部会自动叠加当前 `key_scope`，此处必须传入原始未加域键，
-        // 避免二次 scoping 导致永远查不到真实视口高度；且不得回退到内层内容列 `key`（会锁死旧内容高度）。
         let scroll_viewport_rect = self.widget_rect(scroll_raw_key);
         let viewport_height = scroll_viewport_rect
             .map(|r| r.height())
@@ -5314,7 +4850,6 @@ impl<'a> ViewBuilder<'a> {
             .unwrap_or_else(|| viewport_rect.height().max(0.0));
         let stack_rect = scroll_viewport_rect.unwrap_or(viewport_rect);
 
-        // 先采集上一帧观测到的各内容体内层高度（避免与 widget_state 可变借用冲突）。
         let measured_heights: Vec<(String, f32)> = items_meta
             .iter()
             .filter_map(|item| {
@@ -5378,7 +4913,6 @@ impl<'a> ViewBuilder<'a> {
                     }
                 }
 
-                // 消费上一帧由 SplitterBar 回调收集的垂直拖拽调高操作。
                 let ops: Vec<PanelStackResizeOp> = ps
                     .pending_resize_ops
                     .lock()
@@ -5755,8 +5289,6 @@ impl<'a> ViewBuilder<'a> {
                             header_height + rendered_body_h + if has_sidebar_divider { 1.0 } else { 0.0 };
 
                         let item_node = stack.container(item_raw_key, item_desc, |panel_ui| {
-                            // 标题栏物理分槽 Row：整行承载统一圆角悬停/按压/拖拽底板（完整包住左侧主热区与右侧 trailing 徽标/动作按钮），
-                            // 同时右侧 trailing 独立交互控件仍可单独悬停与点击，不误触折叠或拖拽。
                             let eff_header_row = panel_ui.scoped_key(header_row_raw_key);
                             let eff_header_main = panel_ui.scoped_key(header_main_raw_key);
                             let eff_header_trailing = panel_ui.scoped_key(header_trailing_raw_key);
@@ -5827,7 +5359,6 @@ impl<'a> ViewBuilder<'a> {
                                 row_desc,
                                 SemanticIntent::new(Role::Group, entry.item.title.clone()),
                                 |row| {
-                                    // 以派生 FocusScope 包裹整行，使 header_main 与 header_trailing 子树内任意聚焦节点均能点亮 row_active。
                                     row.focus_scope(FocusScope::new(header_row_scope_id), |row| {
                                         let mut main_desc = RawNodeDesc::container()
                                             .flex_grow(1.0)
@@ -5938,7 +5469,6 @@ impl<'a> ViewBuilder<'a> {
                                 },
                             );
 
-                            // 内容体槽位：progress < 0.01（Skipped）严格跳过构建 body 闭包。
                             match body_height {
                                 PanelBodySlotHeight::Skipped => {}
                                 PanelBodySlotHeight::Auto {
@@ -5989,8 +5519,6 @@ impl<'a> ViewBuilder<'a> {
                                 }
                             }
 
-                            // Sidebar 变体在启用分割线时于面板最底部绘整宽 1px Token::DIVIDER；
-                            // 关闭分割线（show_dividers = false）时跳过绘制，由外层 4px 组间垂直呼吸间距替代。
                             if has_sidebar_divider {
                                 let div_raw_key = mix_key(item_raw_key, 0xD171_0001);
                                 let mut div_desc = RawNodeDesc::container()
@@ -6025,8 +5553,6 @@ impl<'a> ViewBuilder<'a> {
                         }
 
                         cursor_y += panel_est_h;
-                        // 跨折叠面板配对：跳过中间折叠面板，向后查找下一个展开的 Flex 面板；
-                        // 若遇到展开的非 Flex 面板或直至底部均无展开 Flex 面板，则不生成分割条。
                         if resizable_panels
                             && snap.is_flex
                             && snap.expanded
@@ -6056,10 +5582,6 @@ impl<'a> ViewBuilder<'a> {
                         cursor_y += panel_gap;
                     }
 
-                    // 在展开的 Flex 面板与其下方下一个展开的 Flex 面板（可跨折叠面板）之间叠加垂直拖拽分割条
-                    // （8.0dp 热区、恒定图元数、Role::Splitter）。
-                    // 局部 Z 序契约由 crate::panel_stack::PANEL_STACK_SPLITTER_{Z,HIT_Z}（800/801）统一定义，
-                    // 严禁在此手动叠加 stack.z_base，统一交由 apply_z_base_with_depth 单次叠加。
                     if !splitter_pairs.is_empty() {
                         let splitter_w = stack_rect.width().max(16.0);
                         let (grip_style, splitter_tokens) = if show_dividers {
@@ -6068,8 +5590,6 @@ impl<'a> ViewBuilder<'a> {
                                 unbound_widgets::SplitterBarTokens::standard(),
                             )
                         } else {
-                            // show_dividers = false 时空闲态不绘贯穿硬分割线，仅显示柔和居中短抓手；
-                            // 悬停/按压/拖拽时高亮 2px Token::PRIMARY 并切换 ResizeNorthSouth 光标。
                             (
                                 unbound_widgets::SplitGripStyle::Pill,
                                 unbound_widgets::SplitterBarTokens {
@@ -6156,8 +5676,6 @@ impl<'a> ViewBuilder<'a> {
                         }
                     }
 
-                    // 键盘重排无障碍 LiveRegion（Polite）：绝对定位脱离文档流，
-                    // 避免在 `gap(panel_gap)` 启用时于末面板后额外产生一段幽灵间距导致外层滚动条误现。
                     let mut live_desc = RawNodeDesc::container()
                         .width(Dim::px(0.0))
                         .height(Dim::px(0.0))
@@ -6174,7 +5692,6 @@ impl<'a> ViewBuilder<'a> {
             },
         );
 
-        // 活跃拖拽态：经 OverlayManager LayerTier::TopMost 渲染 2px 强调色插入指示线与紧凑幽灵条（逃逸父滚动裁剪）。
         if let Some((source_title, pointer, drop_target)) = drag_overlay_info {
             if let Some((target_id, placement)) = drop_target {
                 let target_eff_key = self.scoped_key(panel_stack_item_key(key, &target_id));
@@ -6220,7 +5737,6 @@ impl<'a> ViewBuilder<'a> {
             }
         }
 
-        // 右键上下文菜单托管浮层。
         if let Some((menu_desc, menu_state)) = context_menu_snapshot {
             self.context_menu(context_menu_raw_key, menu_desc, &menu_state);
         }
@@ -6228,7 +5744,6 @@ impl<'a> ViewBuilder<'a> {
         root_node
     }
 
-    /// 声明宽屏居中最大宽度阅读列容器（避免超宽显示器下表单与列表横向拉爆或偏左失衡）。
     #[track_caller]
     pub fn centered_reading_column(
         &mut self,
@@ -6253,11 +5768,6 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 声明 Win11 风格面板卡片。
-    ///
-    /// Win11 的分组卡片是**近乎方角**的 4px 圆角 + 一层极细描边，
-    /// 层次来自「同一张云母上叠一层薄纱」，而不是大圆角加投影——
-    /// 后者是 Material / Fluent 旧版观感。这里刻意不发射阴影。
     #[track_caller]
     pub fn panel_card(
         &mut self,
@@ -6278,7 +5788,6 @@ impl<'a> ViewBuilder<'a> {
         self.container(key, desc, build)
     }
 
-    /// 声明深色内凹舞台容器框（适用于代码预览、路径框、子列表）。
     #[track_caller]
     pub fn sunken_box(
         &mut self,
@@ -6299,12 +5808,6 @@ impl<'a> ViewBuilder<'a> {
         self.container(key, desc, build)
     }
 
-    /// 声明 Win11 设置应用风格的分组卡片。
-    ///
-    /// 与 [`Self::panel_card`] 的关键差别：卡片**不承载内边距**，行与行之间
-    /// 靠 1px 分隔线而不是留白隔开——这正是 Win11 设置页「一张卡片里排若干行」
-    /// 的读法。卡片本身是 4px 圆角的薄纱加细描边，没有阴影。
-    /// 内置 [`SettingsCard`] 包装器，自动管理设置行排版与连续多行间的 1px 分隔线。
     #[track_caller]
     pub fn settings_card(
         &mut self,
@@ -6333,10 +5836,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 声明设置卡片内的一行（扁平排布：标题在上、说明在下，右侧可放行内控件）。
-    ///
-    /// 文字左缩进恒为 57px（`SETTINGS_ROW_TEXT_INSET`）——与 Win11 原生一致：
-    /// 不论该行有没有前置图标，标题与副标题都落在同一条竖线上。
     #[track_caller]
     pub fn settings_row(&mut self, key: u64, build: impl FnOnce(&mut Self)) -> NodeId {
         let mut desc = RawNodeDesc::container()
@@ -6353,7 +5852,6 @@ impl<'a> ViewBuilder<'a> {
         self.container(key, desc, build)
     }
 
-    /// 声明带前置图标槽的设置行（左侧留出图标位，文字缩进与无图标行对齐）。
     #[track_caller]
     pub fn settings_row_with_icon(&mut self, key: u64, build: impl FnOnce(&mut Self)) -> NodeId {
         let mut desc = RawNodeDesc::container()
@@ -6370,10 +5868,6 @@ impl<'a> ViewBuilder<'a> {
         self.container(key, desc, build)
     }
 
-    /// 声明两端对齐的水平行容器（`width: 100%`, `min_width: 0`, `Justify::SpaceBetween`, `Align::Center`）。
-    ///
-    /// 内置 `min_width: 0` 防溢约束；若左侧包含可变长文本或嵌套列，请配合 [`Self::col_grow`]
-    /// （或改用 [`Self::row_space_between_safe`]），避免左列以 `width: 100%` 撑爆整行并将右侧操作控件挤出可视区。
     #[track_caller]
     pub fn row_between(&mut self, key: u64, build: impl FnOnce(&mut Self)) -> NodeId {
         let mut desc = RawNodeDesc::container()
@@ -6387,10 +5881,6 @@ impl<'a> ViewBuilder<'a> {
         self.container(key, desc, build)
     }
 
-    /// 声明防溢出的两端对齐水平行容器（`width: 100%`, `min_width: 0`, `NodeFlags::CLIP`）。
-    ///
-    /// 适用于与 [`Self::col_grow`] 组合承载左侧自适应标题与右侧固定操作区的场景，
-    /// 防止子项固有最小宽度反向撑破父容器。
     pub fn row_space_between_safe(
         &mut self,
         key: impl KeyDiscriminator,
@@ -6410,7 +5900,6 @@ impl<'a> ViewBuilder<'a> {
         self.container(raw_key, desc, build)
     }
 
-    /// 结合上一帧槽位矩形对单行文本执行末尾省略号截断，防止窄容器内文字溢出。
     fn elide_for_slot(&mut self, slot_key: u64, text: &str, font_size: f32, weight: u16) -> String {
         if text.is_empty() {
             return String::new();
@@ -6444,10 +5933,6 @@ impl<'a> ViewBuilder<'a> {
         elided.display
     }
 
-    /// 在同时进入 `WidgetStateStore` 冻结作用域与声明式键作用域的上下文中构建子视图。
-    ///
-    /// 该作用域内所有通过 `use_state` 访问的控件状态键均会自动归属于 `scope_id`，
-    /// 使内容切换宿主在切离休眠时可按 `scope_id` 无损冻结与恢复。
     pub fn with_state_scope<R>(&mut self, scope_id: u64, build: impl FnOnce(&mut Self) -> R) -> R {
         struct StateScopeExitGuard {
             widget_state: Rc<RefCell<WidgetStateStore>>,
@@ -6469,7 +5954,6 @@ impl<'a> ViewBuilder<'a> {
         self.scope(scope_id, build)
     }
 
-    /// 渲染单个内容页面（自动协同 `LoadingGateState` 防闪烁门控、`SkeletonPreset` 与 `Spinner` 回退）。
     pub(crate) fn emit_content_page_with_loading(
         &mut self,
         page_id: u64,
@@ -6539,7 +6023,6 @@ impl<'a> ViewBuilder<'a> {
             return;
         }
 
-        // `Revealing` 衔接阶段：真实内容微升/淡入，同时占位符以绝对定位平滑淡出。
         let reveal_offset_y = gate.content_offset_y(policy);
         let reveal_opacity = gate.content_opacity();
         let mut content_layer = RawNodeDesc::container()
@@ -6572,7 +6055,6 @@ impl<'a> ViewBuilder<'a> {
         self.add_with_layout(mix_key(page_id, 0x10AD_0003), ph_layout, placeholder_widget);
     }
 
-    /// 声明水平标签页内容切换宿主快捷方式（自动按索引差推导左右滑动方向）。
     #[track_caller]
     pub fn tab_content_host(
         &mut self,
@@ -6588,7 +6070,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明导航视图内容切换宿主快捷方式（按 `NavigationViewPaneDisplayMode` 自动推导横/纵向转场方向）。
     #[track_caller]
     pub fn navigation_content_host(
         &mut self,
@@ -6605,10 +6086,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明导航内容区标准可滚动页面容器（默认水平居中并按 `READABLE_FORM_MAX_WIDTH` 限宽）。
-    ///
-    /// - 默认居中常态：视口宽度大于 `config.max_width` 时自动水平居中，窄屏下随父容器等宽收缩；
-    /// - 全宽逃生舱：通过 `NavigationContentPageConfig::default().full_width()` 显式关闭居中限宽。
     #[track_caller]
     pub fn navigation_content_page(
         &mut self,
@@ -6668,7 +6145,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 以默认水平居中限宽配置声明导航内容区可滚动页面（零样板快捷方式）。
     #[track_caller]
     pub fn navigation_content_page_default(
         &mut self,
@@ -6683,11 +6159,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 在右侧内容列内组合顶部外置固定静态 Header 锚点槽位（`flex_shrink = 0`）与下方
-    /// [`Self::content_transition_host`]（`flex_grow = 1, min_height = 0`）。
-    ///
-    /// Header 严格位于转场容器与滚动容器外部，切页时无动画、滚动时不偏移，
-    /// 保持稳定的页面视觉注意力锚点。
     #[track_caller]
     pub fn navigation_content_host_with_header(
         &mut self,
@@ -6722,11 +6193,6 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 响应式导航脚手架 + 外置固定静态 Header 锚点槽位 + 内容切换宿主的一体化快捷入口。
-    ///
-    /// 在右侧内容列内以垂直列放置静态 Header 槽位（`flex_shrink = 0`，严格位于转场容器外部）
-    /// 与下方 [`Self::content_transition_host`]（`flex_grow = 1, min_height = 0`），
-    /// 确保切页无动画、滚动不偏移。
     #[track_caller]
     #[expect(clippy::too_many_arguments)]
     pub fn navigation_scaffold_with_static_header(
@@ -6762,10 +6228,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明默认继承 `ctx.loading_feedback_policy()` 的独立加载作用域。
-    ///
-    /// 当 `preset` 为 `Some(preset)` 时展示结构化骨架屏，为 `None` 时展示解析矢量 `Spinner`；
-    /// 延迟显现阈值与最短停留时长自动跟随运行时全局加载反馈策略。
     #[track_caller]
     pub fn loading_scope_default(
         &mut self,
@@ -6782,12 +6244,6 @@ impl<'a> ViewBuilder<'a> {
         self.loading_scope(key, loading, tier_policy, content)
     }
 
-    /// 声明独立容器/组件级分级加载作用域（脱离 `ContentTransitionHost` 独立使用 `LoadingTierPolicy` 与内置骨架）。
-    ///
-    /// - 静默延迟期（`PendingDelay`）保持 0-FPS 休眠，仅登记精确单次唤醒；
-    /// - 可见占位期自动按 `LoadingTierPolicy` 在 T1（如 `Spinner`）与 T2（如 `SkeletonPreset`）间升级，
-    ///   且同阶段流光/旋转走 Tier 2 原地覆写，不触发 `app.view()` 重建；
-    /// - 数据就绪后平滑衔接至真实内容并彻底回落 0-FPS。
     #[track_caller]
     pub fn loading_scope(
         &mut self,
@@ -6810,7 +6266,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明支持 `LoadingVisualStrategy::Custom` 自定义占位构建器的分级加载作用域。
     #[track_caller]
     pub fn loading_scope_with_custom(
         &mut self,
@@ -6923,7 +6378,6 @@ impl<'a> ViewBuilder<'a> {
                 return;
             }
 
-            // `Revealing` 衔接阶段：真实内容淡入微升，占位符绝对定位平滑淡出。
             let reveal_offset_y = gate.content_offset_y(motion);
             let reveal_opacity = gate.content_opacity();
             let mut content_layer = RawNodeDesc::container()
@@ -6970,7 +6424,6 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 构造红框投影作用域使用的 [`unbound_widgets::RedactionMode`]（自动复用全局 `shimmer_phase` 与 `MotionPolicy` 降级）。
     #[must_use]
     pub(crate) fn build_redaction_mode_for_scope(
         policy: unbound_anim::MotionPolicy,
@@ -6983,7 +6436,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 构造红框投影外层容器的唯一无障碍播报意图（`Role::Status` + `Live::Polite` + 可选 `busy`）。
     #[must_use]
     pub(crate) fn build_redaction_status_intent(
         label: impl Into<String>,
@@ -6996,12 +6448,6 @@ impl<'a> ViewBuilder<'a> {
         intent
     }
 
-    /// 声明轨道 2 红框投影骨架作用域：
-    ///
-    /// - 接入 `LoadingGateState` / `LoadingTierPolicy` 与窗口级全局 `shimmer_phase` / `motion_policy`；
-    /// - 未进入占位态（且数据就绪）时正常渲染 `content`；
-    /// - 进入占位态时在外层容器发射唯一 `Role::Status` + `Live::Polite` + `busy` 无障碍节点，
-    ///   并在 panic 安全的 `SceneCollector` 红框作用域内收集模板子树（不变量 I1 & I2）。
     #[track_caller]
     pub fn redacted_skeleton_scope(
         &mut self,
@@ -7103,7 +6549,6 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 声明通用结构化骨架屏预设快捷方式（自动接入窗口级统一扫光相位与 Tier 2 原地覆写）。
     #[track_caller]
     pub fn skeleton_preset(
         &mut self,
@@ -7130,7 +6575,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明单个骨架块快捷方式（自动接入窗口级统一扫光相位与 Tier 2 原地覆写）。
     #[track_caller]
     pub fn skeleton_box(
         &mut self,
@@ -7154,7 +6598,6 @@ impl<'a> ViewBuilder<'a> {
         self.add_with_layout(raw_key, layout, SkeletonBoxWidget::new(desc, policy))
     }
 
-    /// 声明单行圆角骨架条快捷原语（自动接入全局同步相位与 Tier 2）。
     #[track_caller]
     pub fn skeleton_row(
         &mut self,
@@ -7174,7 +6617,6 @@ impl<'a> ViewBuilder<'a> {
         self.skeleton_box(key, desc)
     }
 
-    /// 声明圆形头像/图标骨架块快捷原语（自动接入全局同步相位与 Tier 2）。
     #[track_caller]
     pub fn skeleton_circle(&mut self, key: impl KeyDiscriminator, diameter: f32) -> NodeId {
         let size = diameter.max(1.0);
@@ -7184,7 +6626,6 @@ impl<'a> ViewBuilder<'a> {
         self.skeleton_box(key, desc)
     }
 
-    /// 声明多行段落文本骨架快捷原语（末行自然收尾至 65% 宽度，自动接入全局同步相位与 Tier 2）。
     #[track_caller]
     pub fn skeleton_text(
         &mut self,
@@ -7224,7 +6665,6 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 声明解析矢量加载环快捷方式（统一走 `UiWidget::tick` 与 Tier 2 直写，自动消费全局同步相位与 `MotionPolicy`）。
     #[track_caller]
     pub fn spinner(
         &mut self,
@@ -7259,13 +6699,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明 Win11 设置页标准 28px SemiBold 面包屑页头（如 `Apps > Installed apps`）。
-    ///
-    /// - 除末尾活跃段外，所有父级段均为可点击交互区，节点键由
-    ///   [`win11_breadcrumb_segment_key`] 确定性派生；静息态为 `Token::TEXT_SECONDARY`，
-    ///   悬停/按下高亮为 `Token::TEXT_PRIMARY`；
-    /// - 段间绘制清晰的 16px `FluentIcon::ChevronRight` 矢量分隔符；
-    /// - 末尾活跃段使用 `Token::TEXT_PRIMARY` 28px SemiBold 且不可点击。
     pub fn win11_breadcrumb_header(
         &mut self,
         key: impl KeyDiscriminator,
@@ -7363,12 +6796,6 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 声明 Win11 设置页左侧无边框透明侧栏项（高度 36px，圆角 4px，零外框描边）。
-    ///
-    /// - 静息态全透明，悬停态 `Token::NAV_HOVER`，按下态 `Token::PRESSED`，选中态 `Token::NAV_SELECTED`；
-    /// - 选中态在左侧绘制 `3px × 16px` 圆角 `Token::PRIMARY` 垂直指示条，未选中态以等宽透明槽占位，
-    ///   确保图标与文本在切换选中时零水平跳动；
-    /// - 内部承载可选 20px 设置侧栏图标（`SETTINGS_NAV_ICON_SIZE`）与 14px 单行自动省略标题，点击通过 `AppEvent::Click { node, .. }` 命中 `key`。
     pub fn win11_nav_sidebar_item(
         &mut self,
         key: impl KeyDiscriminator,
@@ -7379,7 +6806,6 @@ impl<'a> ViewBuilder<'a> {
         self.win11_nav_sidebar_item_with_trailing(key, icon, label, selected, |_| {})
     }
 
-    /// 声明支持尾部自定义内容（如红点或数字徽标）的 Win11 设置页左侧无边框透明侧栏项。
     pub fn win11_nav_sidebar_item_with_trailing(
         &mut self,
         key: impl KeyDiscriminator,
@@ -7436,7 +6862,6 @@ impl<'a> ViewBuilder<'a> {
         let display_label = self.elide_for_slot(label_slot_key, label, font_size, font_weight);
 
         self.container_semantic(raw_key, item_desc, nav_intent, |ui| {
-            // 左侧 3px × 16px 垂直指示条（未选中态透明占位以保持图标横坐标恒定）。
             let mut pill_desc = RawNodeDesc::container()
                 .width(Dim::px(
                     unbound_theme::typography::geometry::NAV_INDICATOR_WIDTH,
@@ -7495,13 +6920,6 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 声明 Win11 设置页标准可点击钻入卡片（`SettingsCard` 质感）。
-    ///
-    /// - 外观采用 `Token::CARD_BG` + `1px Token::CARD_BORDER` + `4px` 圆角 + `16px/12px` 内边距；
-    ///   悬停切换为 `Token::CARD_BG_HOVER`，按下切换为 `Token::CARD_BG_PRESSED`，交互态边框切换为 `Token::CARD_BORDER_HOVER`；
-    /// - 左侧可选 16px 图标，中间 14px 主标题与 12px `TEXT_SECONDARY` 副标题均支持单行自动省略不溢出，
-    ///   右侧承载可选次要提示文本与 12px `FluentIcon::ChevronRight` 矢量箭头；
-    /// - 点击通过 `AppEvent::Click { node, .. }` 精准命中 `key`。
     pub fn win11_drill_in_card(
         &mut self,
         key: impl KeyDiscriminator,
@@ -7620,11 +7038,6 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 声明左对齐的满宽水平行容器（`width: 100%`, `Justify::FlexStart`, `Align::Center`）。
-    ///
-    /// 与 [`Self::row_between`] 的差别：两端对齐会把「图标 + 文字」这一组整体
-    /// 推到最左、把行内控件推到最右；左对齐版本让中间的 `col_grow` 自然吸收
-    /// 剩余宽度，于是**文字紧跟在图标之后**——这正是 Win11 设置行的读法。
     #[track_caller]
     pub fn row_start(&mut self, key: u64, gap: f32, build: impl FnOnce(&mut Self)) -> NodeId {
         let mut desc = RawNodeDesc::container()
@@ -7638,11 +7051,6 @@ impl<'a> ViewBuilder<'a> {
         self.container(key, desc, build)
     }
 
-    /// 声明水平弹性左槽容器（`flex_grow = 1.0`, `flex_shrink = 1.0`, `flex_basis = 0`, `min_width = 0`）。
-    ///
-    /// 与 [`Self::row_start`]（固定占满 `width: 100%` 且不可收缩，仅适合独占整行）严格区分：
-    /// 当左侧内容组需要与右侧操作按钮共享同一个 `.row()` / [`Self::row_between`] 父容器时，
-    /// 必须使用本方法以吸收剩余宽度而不把右侧兄弟挤出边界。
     #[track_caller]
     pub fn row_start_grow(&mut self, key: u64, gap: f32, build: impl FnOnce(&mut Self)) -> NodeId {
         let mut desc = RawNodeDesc::container()
@@ -7657,7 +7065,6 @@ impl<'a> ViewBuilder<'a> {
         self.container(key, desc, build)
     }
 
-    /// 声明垂直居中的水平行容器（`Align::Center`）。
     #[track_caller]
     pub fn row_center(&mut self, key: u64, gap: f32, build: impl FnOnce(&mut Self)) -> NodeId {
         let mut desc = RawNodeDesc::container()
@@ -7668,7 +7075,6 @@ impl<'a> ViewBuilder<'a> {
         self.container(key, desc, build)
     }
 
-    /// 声明自动换行的水平流式容器（适用于筛选项胶囊组、工具栏按钮组）。
     #[track_caller]
     pub fn row_wrap(&mut self, key: u64, gap: f32, build: impl FnOnce(&mut Self)) -> NodeId {
         let mut desc = RawNodeDesc::container()
@@ -7681,7 +7087,6 @@ impl<'a> ViewBuilder<'a> {
         self.container(key, desc, build)
     }
 
-    /// 声明占满宽度的纵向堆叠容器。
     #[track_caller]
     pub fn col_stretch(&mut self, key: u64, gap: f32, build: impl FnOnce(&mut Self)) -> NodeId {
         let mut desc = RawNodeDesc::container()
@@ -7692,13 +7097,6 @@ impl<'a> ViewBuilder<'a> {
         self.container(key, desc, build)
     }
 
-    /// 声明弹性填充剩余空间的纵向分栏（`flex_grow = 1.0`，最小宽高 `0`）。
-    ///
-    /// 与 [`Self::col_stretch`] 的区别：`col_stretch` 直接声明 `width: 100%`，
-    /// 只适合独占整行的列。当左列要与右侧操作区共享同一个 `row` / `row_between` 时
-    /// 必须改用本方法，否则左列会吃掉整行宽度，把右侧按钮挤出可视区；同时默认补齐
-    /// `min_height = Dim::px(0.0)`，防止 Taffy `min-height: auto` 撑破纵向父容器
-    /// 导致底部状态栏等兄弟节点被挤出视口。
     #[track_caller]
     pub fn col_grow(&mut self, key: u64, gap: f32, build: impl FnOnce(&mut Self)) -> NodeId {
         let mut desc = RawNodeDesc::container().column().gap(gap);
@@ -7709,7 +7107,6 @@ impl<'a> ViewBuilder<'a> {
         self.container(key, desc, build)
     }
 
-    /// 声明式分栏容器快捷方式（内置可拖拽分隔条与比例状态）。
     pub fn split_pane(
         &mut self,
         key: u64,
@@ -7725,7 +7122,6 @@ impl<'a> ViewBuilder<'a> {
         self.split_pane_with(key, pane, first, second)
     }
 
-    /// 构造分栏外层容器描述（按方向排列，并在未指定显式尺寸时填满父容器）。
     fn build_split_pane_outer_desc(desc: &unbound_widgets::SplitPaneDesc) -> RawNodeDesc {
         let outer_desc = if desc.is_horizontal() {
             RawNodeDesc::container().row()
@@ -7741,7 +7137,6 @@ impl<'a> ViewBuilder<'a> {
         }
     }
 
-    /// 解析分栏作用域键与上一帧有效矩形，并同步受控模式下的 [`unbound_widgets::SplitPaneState`] 比例。
     fn resolve_split_pane_state(
         &self,
         key: u64,
@@ -7752,8 +7147,6 @@ impl<'a> ViewBuilder<'a> {
         } else {
             key
         };
-        // 使用 `effective_key` 读取上一帧已布局矩形；首帧若尚未布局且未指定显式尺寸，则回退到视口矩形，
-        // 避免首帧以 `Rect::ZERO` 跳过最小像素钳制而与布局求解后的 `spacer_desc` 发生偏移。
         let prev_rect = self
             .widget_rect(effective_key)
             .filter(|r| r.width() > 0.0 && r.height() > 0.0)
@@ -7778,7 +7171,6 @@ impl<'a> ViewBuilder<'a> {
                     clamped_desc.clamp_ratio(split_pane.initial_ratio),
                 );
             } else if !state.dragging {
-                // 受控模式单一事实源：非拖动期间每帧同步外部受控比例，确保外部变更或撤销立即生效。
                 state.sync_controlled_ratio(&clamped_desc, split_pane.initial_ratio);
             }
             state.effective_ratio(&clamped_desc)
@@ -7786,7 +7178,6 @@ impl<'a> ViewBuilder<'a> {
         (effective_key, clamped_desc, ratio)
     }
 
-    /// 带完整配置（比例范围、热区/细线尺寸、配色与比例变更回调）的可交互分栏容器。
     #[track_caller]
     pub fn split_pane_with(
         &mut self,
@@ -7800,8 +7191,6 @@ impl<'a> ViewBuilder<'a> {
         let handle_size = split_pane.desc.handle_size;
         let outer_desc = Self::build_split_pane_outer_desc(&split_pane.desc);
         let node = self.container(key, outer_desc, |ui| {
-            // 显式归零最小宽高并开启 `NodeFlags::CLIP`：防止 Taffy 默认 `min-width/height: auto`
-            // 被宽子节点撑破 `ratio` 分配并将另一侧面板挤出视口。
             let mut first_desc = RawNodeDesc::container().flags(NodeFlags::CLIP);
             first_desc.min_width = Dim::px(0.0);
             first_desc.min_height = Dim::px(0.0);
@@ -7838,16 +7227,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 声明式对称可折叠分栏容器（运行时自动托管 [`CollapsiblePaneRuntimeState`]，ADR-0129 / ADR-0161）。
-    ///
-    /// - 对称支持 [`unbound_widgets::SplitSide::First`]（左/上）与 [`unbound_widgets::SplitSide::Second`]
-    ///   （右/下，内层定宽且 `inner_axial_offset = 0.0` 贴紧分隔条零回流裁切展开）；
-    /// - 全收起模式（`collapsed_extent == 0.0`）关闭当帧立即卸载真实子树并释放 `HitRegion`/焦点，
-    ///   非抑制态以只读 Ghost 快照完成退场（同键重开沿当前进度平滑反相）；
-    /// - 方向切换（`Vertical ↔ Horizontal`）走只读 Ghost 交叉淡出（`scale_x = scale_y = 1.0`），
-    ///   与开合切换并发时抢占合并为方向切换；
-    /// - 过渡期间自动向子树压栈广播 [`Self::is_in_layout_transition`] 以抑制次级 FLIP；
-    /// - 中间帧走 `Tier1ZeroLayout`（仅 `DirtyFlags::PAINT`），收敛帧补 1 次布局对齐。
     #[track_caller]
     #[expect(clippy::too_many_arguments)]
     pub fn collapsible_split_pane(
@@ -8051,12 +7430,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 基于稳定 `pane_key` 的声明式动态多栏一等原语（ADR-0161）。
-    ///
-    /// - 识别新增、移除、重排与方向变更（与工作区 `SplitOrientation` 拓扑对齐）；
-    /// - 移除分栏当帧立即卸载真实子树并释放 `HitRegion`/焦点，非抑制态以只读 Ghost 退场；
-    /// - 方向切换走只读 Ghost 交叉淡出（`scale_x = scale_y = 1.0`），抢占合并并发拓扑变更；
-    /// - 受 `MAX_ANIMATED_ITEMS = 96` 预算护栏约束，活跃期自动向子树广播 `ParentTransitionActive`。
     #[track_caller]
     pub fn dynamic_split_panes<'b>(
         &mut self,
@@ -8172,12 +7545,6 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 声明式非分栏通用可折叠侧栏（支持 `Push` 推挤与 `Overlay` 贴边覆盖两种模式，ADR-0129 / ADR-0161）。
-    ///
-    /// 底层已迁移复用与 [`Self::use_presence_motion`] 相同的 [`PresenceRuntimeState`]（[`unbound_anim::PresenceMotion`]）
-    /// 状态机，消除零尺寸借壳与双份状态机漂移；过渡期间自动向子树压栈广播
-    /// [`Self::is_in_layout_transition`] 以抑制次级 FLIP，支持四边方向（`Left`/`Right`/`Top`/`Bottom`）
-    /// 与 `collapsed_extent > 0.0` 紧凑图标条平滑展开/折叠。
     #[track_caller]
     #[expect(clippy::too_many_arguments)]
     pub fn collapsible_side_pane(
@@ -8359,8 +7726,6 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 声明由运行时自动托管 [`unbound_widgets::DrawerState`] 并消费 [`unbound_anim::MotionPolicy`]
-    /// 的边缘滑出抽屉容器（支持四边方向、`reduced_motion` 0ms 瞬切、倍速响应与 `ScopedFreeze` 自动吸附）。
     #[track_caller]
     pub fn drawer(
         &mut self,
@@ -8481,7 +7846,6 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 放置支持自动换行与自定义语义颜色令牌的文本段落（无长度阈值，始终参与换行测量）。
     #[track_caller]
     pub fn text_wrap_colored(
         &mut self,
@@ -8511,7 +7875,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 放置主前景色（`TEXT_PRIMARY`）自动换行文本段落。
     #[track_caller]
     pub fn text_primary_wrap(
         &mut self,
@@ -8522,7 +7885,6 @@ impl<'a> ViewBuilder<'a> {
         self.text_wrap_colored(key, text, style, unbound_theme::Token::TEXT_PRIMARY)
     }
 
-    /// 放置次级柔和色（`TEXT_SECONDARY`）自动换行文本段落。
     #[track_caller]
     pub fn text_muted_wrap(
         &mut self,
@@ -8533,7 +7895,6 @@ impl<'a> ViewBuilder<'a> {
         self.text_wrap_colored(key, text, style, unbound_theme::Token::TEXT_SECONDARY)
     }
 
-    /// 放置带语义颜色令牌的单行自适应宽度文本标签。
     #[track_caller]
     pub fn text_inline(
         &mut self,
@@ -8545,10 +7906,6 @@ impl<'a> ViewBuilder<'a> {
         self.text_inline_with_overflow(key, text, style, color, TextOverflow::Clip)
     }
 
-    /// 放置带语义颜色令牌与显式溢出策略的单行文本标签。
-    ///
-    /// - [`TextOverflow::Clip`]：保持 `flex_shrink = 0.0`，不随父容器收缩；
-    /// - [`TextOverflow::Ellipsis`]：启用 `flex_shrink = 1.0` 与 `min_width = 0`，超出可用宽度时以省略号截断。
     #[track_caller]
     pub fn text_inline_with_overflow(
         &mut self,
@@ -8566,7 +7923,6 @@ impl<'a> ViewBuilder<'a> {
         self.text_inline_with_overflow_shrink(key, text, style, color, overflow, flex_shrink)
     }
 
-    /// 放置支持单行省略号截断（[`TextOverflow::Ellipsis`]）的语义颜色文本标签。
     #[track_caller]
     pub fn text_elided(
         &mut self,
@@ -8613,7 +7969,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// `text_inline` 的语义别名。
     #[track_caller]
     pub fn text_colored(
         &mut self,
@@ -8625,7 +7980,6 @@ impl<'a> ViewBuilder<'a> {
         self.text_inline(key, text, style, color)
     }
 
-    /// 放置主前景色（`TEXT_PRIMARY`）单行文本。
     #[track_caller]
     pub fn text_primary(
         &mut self,
@@ -8639,14 +7993,12 @@ impl<'a> ViewBuilder<'a> {
         self.text_inline(key, text, style, unbound_theme::Token::TEXT_PRIMARY)
     }
 
-    /// 放置次级柔和色（`TEXT_SECONDARY`）单行文本。
     #[track_caller]
     pub fn text_muted(&mut self, key: u64, text: impl Into<String>, size: f32) -> NodeId {
         let style = TextStyle::sized(size);
         self.text_inline(key, text, style, unbound_theme::Token::TEXT_SECONDARY)
     }
 
-    /// 放置强调色（`PRIMARY`）单行文本。
     #[track_caller]
     pub fn text_accent(
         &mut self,
@@ -8660,7 +8012,6 @@ impl<'a> ViewBuilder<'a> {
         self.text_inline(key, text, style, unbound_theme::Token::PRIMARY)
     }
 
-    /// `text_elided` 的语义别名，显式以 [`TextOverflow::Ellipsis`] 发射带颜色单行省略文本。
     #[track_caller]
     pub fn text_colored_elided(
         &mut self,
@@ -8672,7 +8023,6 @@ impl<'a> ViewBuilder<'a> {
         self.text_elided(key, text, style, color)
     }
 
-    /// 检查当前父链上下文是否带有 [`NodeFlags::POINTER_THROUGH`] 或处于纯展示 Tooltip 浮层内。
     fn has_ancestor_pointer_through(&self) -> bool {
         if self.in_tooltip_overlay {
             return true;
@@ -8687,14 +8037,6 @@ impl<'a> ViewBuilder<'a> {
         false
     }
 
-    /// Place a rich text widget rendering colored [`unbound_text::TextSpan`] runs.
-    ///
-    /// 默认为非交互纯展示（不发射命中区、不改光标、不抢父级 hover）；仅当显式
-    /// `.with_selectable(true)` 且节点与祖先上下文均未声明 [`NodeFlags::POINTER_THROUGH`] 时
-    /// 才发射 `CursorKind::Text` 命中区。
-    ///
-    /// 当 `desc.word_wrap == true` 时自动设置 `width: 100%`、`min_width: 0px`、`flex_shrink: 1.0`
-    /// 与 [`NodeFlags::WRAP`]，使布局器在求解期按父容器可用宽度动态折行测量真实高度。
     #[track_caller]
     pub fn rich_text_line(
         &mut self,
@@ -8736,7 +8078,6 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// Place a single-line rich text widget from raw text, colored spans, and a base text style.
     #[track_caller]
     pub fn rich_text_spans(
         &mut self,
@@ -8750,7 +8091,6 @@ impl<'a> ViewBuilder<'a> {
         self.rich_text_line(key, desc)
     }
 
-    /// 放置支持自动换行的彩色富文本控件，随父容器可用宽度动态折行并以顶部对齐绘制多行内容。
     #[track_caller]
     pub fn rich_text_spans_wrapped(
         &mut self,
@@ -8766,7 +8106,6 @@ impl<'a> ViewBuilder<'a> {
         self.rich_text_line(key, desc)
     }
 
-    /// Place a monospace single-line rich text widget (for syntax-highlighted code or logs).
     #[track_caller]
     pub fn rich_text_line_mono(
         &mut self,
@@ -8781,28 +8120,19 @@ impl<'a> ViewBuilder<'a> {
         self.rich_text_line(key, desc)
     }
 
-    /// 直接访问收集器，供需要追加变换或裁剪的控件使用。
     pub fn collector(&mut self) -> &mut SceneCollector {
         self.collector
     }
 
-    /// 跨线程事件投递句柄：后台任务完成后可用它唤醒 UI 线程。
-    ///
-    /// 未安装异步通道时返回 `None`；调用方应把“无句柄”视为“本帧不需要唤醒”。
     #[must_use]
     pub fn event_sender(&self) -> Option<AppEventSender> {
         self.event_sender.clone()
     }
 
-    /// 提交一张 PNG 供运行时异步解码并打包进图集，返回资源句柄。
-    ///
-    /// 解码发生在工作线程，本帧不会阻塞；调用方应在后续帧用
-    /// [`Self::backdrop_image`] 或 [`unbound_widgets::emit_image_with_assets`] 绘制它。
     pub fn request_png(&mut self, bytes: Vec<u8>) -> unbound_asset::AssetId {
         self.assets.request_png(bytes)
     }
 
-    /// Uploads an external RGBA8 texture to the runtime asset hub, returning its handle.
     pub fn upload_external_rgba8(
         &mut self,
         width: u32,
@@ -8813,7 +8143,6 @@ impl<'a> ViewBuilder<'a> {
         self.assets.upload_external_rgba8(width, height, srgb, rgba)
     }
 
-    /// Uploads an external RGBA8 texture with custom sampling filter and address mode.
     pub fn upload_external_rgba8_with_sampler(
         &mut self,
         width: u32,
@@ -8833,11 +8162,6 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 请求渲染器在 `rect` 后方执行背景模糊通道。
-    ///
-    /// 覆盖层发射器返回 `BackdropRequest`；将其转发至此会写入帧报告，
-    /// 渲染器据此激活毛玻璃管线。列表为空时渲染图将完全跳过模糊通道。
-    ///
     pub fn request_backdrop(&mut self, request: BackdropRequest) {
         self.collector
             .set_active_z_guard(Some((self.z_base, z_band_for_base(self.z_base))));
@@ -8845,17 +8169,11 @@ impl<'a> ViewBuilder<'a> {
         self.collector.set_active_z_guard(None);
     }
 
-    /// 以原点为基准的视口矩形。
     #[must_use]
     pub fn viewport_rect(&self) -> Rect {
         Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y)
     }
 
-    /// 注册自定义标题栏冒泡兜底绑定（供 [`WorkspaceWindowShell`] 壳层融合标题栏使用）。
-    ///
-    /// 注册后，未消费的空白拖动区双击将自动发出 `WindowCommand::ToggleMaximize`，
-    /// 按压拖动发出 `WindowCommand::StartDrag`，右键弹出系统菜单，
-    /// 点击对应控制钮发出最小化/最大化/关闭命令。
     pub fn register_title_bar_binding(
         &mut self,
         root_key: u64,
@@ -8875,10 +8193,6 @@ impl<'a> ViewBuilder<'a> {
         );
     }
 
-    /// 注册带 Z 序与高度元数据的自定义标题栏冒泡兜底绑定。
-    ///
-    /// 运行时按 `(z_order, seq)` 最大值确定性选取当前帧的主标题栏，
-    /// 同步 Win11 Snap Layout 热区与 `AppContext::active_title_bar_height`。
     #[expect(clippy::too_many_arguments)]
     pub fn register_title_bar_binding_with_meta(
         &mut self,
@@ -8902,10 +8216,6 @@ impl<'a> ViewBuilder<'a> {
         );
     }
 
-    /// 注册带 Z 序、高度与窗口控制按钮组动态宽度的标题栏绑定。
-    ///
-    /// `caption_buttons_width` 须动态来源于 `WindowCaptionButtons::total_width()`，
-    /// 供运行时同步至 `AppContext` / `ViewContext` 的安全区查询 API（ADR-0029）。
     #[expect(clippy::too_many_arguments)]
     pub fn register_title_bar_binding_with_caption_width(
         &mut self,
@@ -8943,7 +8253,6 @@ impl<'a> ViewBuilder<'a> {
         );
     }
 
-    /// 为本帧挂载且处于展开态（`open == true`）的下拉选择框自动在顶层渲染选项列表浮层。
     #[track_caller]
     pub fn render_open_select_popups(&mut self) {
         let registered = core::mem::take(self.registered_selects);
@@ -9017,7 +8326,6 @@ impl<'a> ViewBuilder<'a> {
             let slide_edge = crate::overlay_motion::slide_edge_from_placement(Some(
                 placed_popup.chosen_placement,
             ));
-            // 帧末 `owner_scope_stack` 已弹出，优先沿挂载树祖先回溯所属宿主浮层，保证 `Modal`/`Flyout` 内 `Select` 正确归属。
             let mut owner_key = self.current_owner_scope();
             let mut owner_modal_z: Option<u16> = None;
             if let Some(mut cur) = self.world.find_key(select_key) {

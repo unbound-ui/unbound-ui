@@ -1,13 +1,3 @@
-//! 原生 Wayland 平台后端（基于 `smithay-client-toolkit` 0.19）。
-//!
-//! 覆盖一期 Spec（#204/#205/#206）：
-//! - `xdg_toplevel` 主窗与多窗（`Second Window`）生命周期；
-//! - `wl_pointer`、`wl_keyboard`（含软件按键重复）、`wl_output` 主屏几何/缩放采集；
-//! - 高分辨率单调时钟帧等待（`ppoll` 纳秒级超时）与 `wl_surface::frame` 驱动的可见性节流；
-//! - CSD 自绘标题栏拖拽移动、四边/四角拖拽缩放、窗口控制按钮与 `ThemedPointer` 光标映射；
-//! - `wl_data_device` 系统剪贴板文本读写桥接；
-//! - `xdg_popup` + `xdg_positioner` 越界浮层（自动翻转/滑动/压缩，ToolTip 鼠标穿透不抢焦点）。
-
 use core::ffi::c_void;
 use core::ptr::NonNull;
 use std::collections::HashMap;
@@ -83,7 +73,6 @@ use crate::window::{
 const WAYLAND_CLIPBOARD_MIME: &str = "text/plain;charset=utf-8";
 const WAYLAND_CSD_RESIZE_BORDER: f64 = 8.0;
 
-/// 应用侧向 Wayland 事件循环发送的窗口控制命令。
 enum WaylandCommand {
     SetTitle {
         id: isize,
@@ -173,7 +162,6 @@ enum WaylandCommand {
     },
 }
 
-/// 线程安全的管道唤醒信号句柄（持锁写入并在释放时持锁关闭，彻底消除 FD 复用竞态）。
 #[derive(Clone)]
 struct WakeSignal(Arc<Mutex<Option<RawFd>>>);
 
@@ -193,7 +181,6 @@ impl WakeSignal {
     }
 }
 
-/// 跨线程唤醒事件循环的管道，释放时持锁摘除写端再关闭描述符。
 struct WakePipe {
     read_fd: RawFd,
     write_fd: Arc<Mutex<Option<RawFd>>>,
@@ -254,7 +241,6 @@ impl Drop for WakePipe {
     }
 }
 
-/// RAII 守卫：确保 `run_event_loop` 任意正常或异常退出路径都注销全局 Wayland 剪贴板桥接。
 struct ClipboardRegistrationGuard;
 
 impl Drop for ClipboardRegistrationGuard {
@@ -300,7 +286,6 @@ impl crate::linux_dnd::LinuxOutboundDragBackend for WaylandOutboundDragBridge {
             return Ok(crate::ole_drag::OutboundFileDragOutcome::Cancelled);
         }
         self.wake_signal.signal();
-        // 若由事件循环自身线程调用，严禁同步阻塞等待，避免自死锁：拖拽已在命令队列排队，直接返回已启动结果。
         if std::thread::current().id() == self.event_loop_thread {
             let effect = if request.allow_copy {
                 crate::overlay_host::FileDragEffect::Copy
@@ -315,13 +300,11 @@ impl crate::linux_dnd::LinuxOutboundDragBackend for WaylandOutboundDragBridge {
     }
 }
 
-/// 轻量探测当前环境是否可建立 Wayland 合成器连接（供 `auto` 后端回退决策使用）。
 #[must_use]
 pub(crate) fn can_connect_wayland() -> bool {
     Connection::connect_to_env().is_ok()
 }
 
-/// 窗口句柄与事件循环共享的状态快照。
 struct WaylandWindowShared {
     id: isize,
     display_ptr: usize,
@@ -345,7 +328,6 @@ struct WaylandWindowShared {
     wake_signal: WakeSignal,
 }
 
-/// Wayland 原生窗口句柄（由 [`NativeWindow`] 包装并暴露给上层应用）。
 #[derive(Clone)]
 pub(crate) struct WaylandWindowHandle {
     shared: Arc<WaylandWindowShared>,
@@ -384,7 +366,6 @@ impl WaylandWindowHandle {
     }
 
     pub(crate) fn client_rect_on_screen(&self) -> ScreenRect {
-        // Wayland 不暴露全局绝对坐标，客户区原点始终以局部 (0, 0) 对齐主屏壁纸采样。
         let size = self.inner_size();
         ScreenRect::new(0, 0, size.width, size.height)
     }
@@ -460,7 +441,6 @@ impl WaylandWindowHandle {
     }
 
     pub(crate) fn set_always_on_top(&self, topmost: bool) {
-        // Wayland `xdg_toplevel` does not support client-driven always-on-top; degrade safely.
         let _ = topmost;
     }
 
@@ -484,7 +464,6 @@ impl WaylandWindowHandle {
     }
 
     pub(crate) fn set_visual_stealth(&self, stealth: bool) {
-        // Wayland 协议不支持全局透明隐身与跨窗捕获，仅安全维护状态机并同步输入穿透区域。
         let prev = self.shared.visual_stealth.swap(stealth, Ordering::AcqRel);
         if prev == stealth {
             return;
@@ -515,12 +494,10 @@ impl WaylandWindowHandle {
     }
 
     pub(crate) fn set_window_region(&self, region: Option<&WindowRegion>) {
-        // Wayland `xdg_toplevel` 不提供任意窗口裁剪外形接口，安全无操作。
         let _ = region;
     }
 
     pub(crate) fn set_outer_rect(&self, rect: ScreenRect) {
-        // Wayland `xdg_toplevel` 不暴露全局坐标定位，安全无操作。
         let _ = rect;
     }
 
@@ -662,9 +639,7 @@ impl HasDisplayHandle for WaylandWindowHandle {
     }
 }
 
-/// 跨线程 Wayland 剪贴板桥接实现，挂接到 [`crate::SystemClipboard`]。
 struct WaylandClipboardBridge {
-    /// 最近一次读取或写入的缓存文本，供同步读路径无阻塞返回。
     cached_text: Arc<Mutex<Option<String>>>,
     cached_files: Arc<
         Mutex<(
@@ -770,7 +745,6 @@ impl WaylandClipboardBackend for WaylandClipboardBridge {
     }
 }
 
-/// 映射框架光标枚举至 `cursor_icon::CursorIcon`（供 `ThemedPointer` 统一走 `cursor-shape-v1` / `wl_cursor`）。
 const fn to_sctk_cursor(icon: CursorIcon) -> smithay_client_toolkit::seat::pointer::CursorIcon {
     use smithay_client_toolkit::seat::pointer::CursorIcon as SctkIcon;
     match icon {
@@ -789,7 +763,6 @@ const fn to_sctk_cursor(icon: CursorIcon) -> smithay_client_toolkit::seat::point
     }
 }
 
-/// 映射框架缩放方向至 `xdg_toplevel::ResizeEdge`。
 const fn to_xdg_resize_edge(dir: ResizeDirection) -> xdg_toplevel::ResizeEdge {
     match dir {
         ResizeDirection::North => xdg_toplevel::ResizeEdge::Top,
@@ -803,7 +776,6 @@ const fn to_xdg_resize_edge(dir: ResizeDirection) -> xdg_toplevel::ResizeEdge {
     }
 }
 
-/// Linux 鼠标按钮编码（`linux/input-event-codes.h`）映射。
 const fn translate_linux_button(button: u32) -> MouseButton {
     match button {
         0x110 => MouseButton::Left,
@@ -815,7 +787,6 @@ const fn translate_linux_button(button: u32) -> MouseButton {
     }
 }
 
-/// 顶层窗口运行时条目。
 struct ToplevelEntry {
     id: isize,
     sctk_window: SctkWindow,
@@ -838,9 +809,6 @@ struct ToplevelEntry {
     a11y: Option<crate::a11y_platform::PlatformA11y>,
 }
 
-/// 根据 Wayland 窗口当前进入的 `wl_output` 刷新率列表与主屏兜底值解析窗口有效刷新率（Hz）。
-///
-/// 当窗口跨屏进入多个输出时取合法刷新率的最大值（高刷屏优先），全部缺失或异常时兜底 `60.0 Hz`。
 pub(crate) fn resolve_wayland_window_refresh_hz(
     entered_output_hz: &[f32],
     primary_fallback_hz: Option<f32>,
@@ -853,7 +821,6 @@ pub(crate) fn resolve_wayland_window_refresh_hz(
     crate::pacing::resolve_display_refresh_hz(best_entered.or(primary_fallback_hz))
 }
 
-/// 越界原生弹出窗（`xdg_popup`）运行时条目。
 struct PopupEntry {
     owner_window_id: isize,
     popup: Popup,
@@ -865,9 +832,6 @@ struct PopupEntry {
     dismissed: bool,
 }
 
-/// Wayland 客户端交互缩放兜底状态：优先调用 `xdg_toplevel::resize` 交由合成器接管；
-/// 若合成器（如 WSLg Weston RDP RAIL）忽略无边框窗口的交互缩放请求而继续向本客户端派发
-/// `PointerEventKind::Motion`，则客户端实时驱动 `set_window_geometry` 与 `Resized` 完成平滑缩放。
 struct WaylandActiveResize {
     window_id: isize,
     dir: ResizeDirection,
@@ -881,7 +845,6 @@ struct WaylandActiveResize {
     max_h: Option<u32>,
 }
 
-/// Wayland 事件循环主状态（实现所有 `sctk` Handler trait）。
 struct WaylandState {
     registry_state: RegistryState,
     seat_state: SeatState,
@@ -958,7 +921,6 @@ impl WaylandState {
         self.window_by_id_mut(win_id)
     }
 
-    /// 向当前 `wl_pointer` 下发光标样式；自定义位图光标走 `wl_shm` 表面，失败时安全回退至默认光标。
     fn apply_cursor(&mut self, conn: &Connection, qh: &QueueHandle<Self>, cursor: CursorIcon) {
         if matches!(cursor, CursorIcon::Hidden) {
             if let (Some(pointer), Some(serial)) =
@@ -1224,7 +1186,6 @@ impl WaylandState {
         let surface_proto_id = surface_obj_id.protocol_id();
         let surface_ptr = surface_obj_id.as_ptr() as usize;
 
-        // ToolTip 等鼠标穿透浮层：设置空 `wl_region` 输入区，严格保持鼠标穿透且不抢焦点。
         if config.click_through {
             if let Ok(region) =
                 smithay_client_toolkit::compositor::Region::new(&self.compositor_state)
@@ -1633,8 +1594,6 @@ impl WaylandState {
         }
     }
 
-    /// Prepares a `wl_shm` premultiplied `Argb8888` icon surface for `wl_data_device::start_drag`,
-    /// returning `None` when no bitmap is staged or allocation fails.
     fn prepare_dnd_icon_surface(
         &mut self,
         qh: &QueueHandle<Self>,
@@ -1948,11 +1907,6 @@ impl PopupHandler for WaylandState {
 }
 
 impl WaylandState {
-    /// 确保主 `wl_seat` 及其依赖的 `wl_data_device` / `zwp_text_input_v3` 已完成绑定。
-    ///
-    /// `sctk` 的 `SeatState::new` 会在首轮 `roundtrip` 前同步绑定已有座席，因此不会对初始座席
-    /// 回调 `SeatHandler::new_seat`；必须在 `new_capability` 与首轮 `roundtrip` 后兜底绑定，
-    /// 否则 `self.seat` 恒为 `None`，导致拖拽移动、边缘缩放、剪贴板、DnD 与 IME 全部失效。
     fn ensure_seat_bound(&mut self, qh: &QueueHandle<Self>, seat: &wl_seat::WlSeat) {
         if self.seat.is_none() {
             self.seat = Some(seat.clone());
@@ -2037,7 +1991,6 @@ impl PointerHandler for WaylandState {
             let proto_id = event.surface.id().protocol_id();
             let (lx, ly) = event.position;
 
-            // 先检查是否命中弹出窗表面
             if let Some(&popup_id) = self.surface_to_popup.get(&proto_id) {
                 if let Some(pentry) = self.popups.get_mut(&popup_id) {
                     let scale = pentry.native_window.scale_factor();
@@ -2916,7 +2869,6 @@ delegate_xdg_popup!(WaylandState);
 delegate_data_device!(WaylandState);
 delegate_registry!(WaylandState);
 
-/// 使用高分辨率 `ppoll` 阻塞等待 Wayland 套接字事件、应用唤醒管道或精确单调帧截止时间。
 fn wait_wayland_or_deadline(wayland_fd: RawFd, wake_read_fd: RawFd, wait: Option<Duration>) {
     let mut pollfds = [
         libc::pollfd {
@@ -2948,10 +2900,6 @@ fn wait_wayland_or_deadline(wayland_fd: RawFd, wake_read_fd: RawFd, wait: Option
     }
 }
 
-/// 运行原生 Wayland 事件循环直至全部顶层窗口关闭或应用返回 [`Flow::Exit`]。
-///
-/// # Errors
-/// 无法连接 Wayland 合成器（如未设置 `WAYLAND_DISPLAY`）或必需协议全局对象缺失时返回 [`PlatformError`]。
 pub(crate) fn run_event_loop<A: PlatformApp>(
     config: WindowConfig,
     mut app: A,
@@ -2987,7 +2935,6 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
     let clipboard_files_cache = Arc::new(Mutex::new((Vec::new(), None)));
     let clipboard_image_cache = Arc::new(Mutex::new(None));
 
-    // 注册全局 Wayland 剪贴板后端，使 `SystemClipboard` 在 Linux/WSLg 下透明读写。
     let _clipboard_guard = ClipboardRegistrationGuard;
     crate::linux_backend::set_active_linux_backend(Some(
         crate::linux_backend::LinuxBackendKind::Wayland,
@@ -3062,18 +3009,15 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
         exit_requested: false,
     };
 
-    // 首轮往返以采集 `wl_output`、Seat 与初始全局对象。
     let _ = event_queue.roundtrip(&mut wl);
     if let Some(initial_seat) = wl.seat_state.seats().next() {
         wl.ensure_seat_bound(&qh, &initial_seat);
     }
     wl.refresh_primary_output();
 
-    // 安装跨线程事件循环唤醒回调。
     let waker_sig = wake_signal.clone();
     app.attach_waker(Arc::new(move || waker_sig.signal()));
 
-    // 订阅桌面门户深色模式变更，异步通过命令通道与唤醒管道通知事件循环
     let theme_tx = Mutex::new(wl.cmd_tx.clone());
     let theme_wake = wake_signal.clone();
     crate::linux_dbus::register_theme_change_listener(Arc::new(move |dark| {
@@ -3109,7 +3053,6 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             }
         }));
 
-    // 创建主顶层窗口并等待首次 configure。
     wl.create_toplevel(&qh, &config)?;
     let _ = event_queue.roundtrip(&mut wl);
 
@@ -3123,12 +3066,10 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
         let _ = event_queue.dispatch_pending(&mut wl);
         let woke = wake_pipe.drain();
 
-        // 1. 消费应用侧通过 `NativeWindow` 发来的异步控制命令。
         while let Ok(cmd) = cmd_rx.try_recv() {
             wl.apply_command(&conn, &qh, cmd);
         }
 
-        // 2. 处理软件按键重复到期。
         let now = Instant::now();
         if let Some((rep_key, _rep_text)) = wl.key_repeat.poll_repeat(now) {
             if let Some(proto_id) = wl.focused_surface_id {
@@ -3144,7 +3085,6 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             }
         }
 
-        // 3. 派发所有顶层窗口的待处理事件；关闭请求统一交由应用层拦截或通过 `take_window_close_requests` 放行。
         for idx in 0..wl.windows.len() {
             let events: Vec<PlatformEvent> = std::mem::take(&mut wl.windows[idx].pending_events);
             let ev_now = Instant::now();
@@ -3169,7 +3109,6 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             break;
         }
 
-        // 4. 派发所有越界弹出窗事件，并回收合成器已 `done` 关闭的弹出窗。
         let popup_ids: Vec<u64> = wl.popups.keys().copied().collect();
         let mut dismissed_popups: Vec<(u64, isize)> = Vec::new();
         for pid in popup_ids {
@@ -3213,7 +3152,6 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             }
         }
 
-        // 5. 处理应用请求的新副窗（`Second Window`）与关闭请求。
         while let Some(new_cfg) = app.take_window_request() {
             if let Ok(idx) = wl.create_toplevel(&qh, &new_cfg) {
                 let _ = event_queue.roundtrip(&mut wl);
@@ -3269,7 +3207,6 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                 );
             }
         }
-        // 6. 同步越界原生弹出窗（`xdg_popup` + `xdg_positioner`）。
         for (pid, pcfg) in app.take_popup_sync_requests() {
             let created = wl.sync_popup(&qh, pid, &pcfg);
             if created {
@@ -3288,7 +3225,6 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             }
         }
 
-        // 7. 可见性驱动节流与出帧（仅在状态跃迁至 Suspended 时边沿触发 `app.suspended`）。
         crate::heartbeat::MainLoopHeartbeat::global()
             .set_phase(crate::heartbeat::MainLoopPhase::Rendering);
         let frame_now = Instant::now();
@@ -3305,7 +3241,6 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                 wl.windows[idx].was_suspended = false;
             }
             if throttle_suspended || pacer_suspended {
-                // 0 FPS 休眠态收到跨线程唤醒（如托盘事件）时执行一次无提交驱动，供应用排空事件或恢复窗口。
                 if woke {
                     let entry = &mut wl.windows[idx];
                     if app.frame(&mut entry.state, &entry.native_window) == Flow::Exit {
@@ -3370,7 +3305,6 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             break;
         }
 
-        // 弹出窗出帧（同样受 `FramePacer::should_render` 门控）
         let active_pids: Vec<u64> = wl.popups.keys().copied().collect();
         for pid in active_pids {
             if let Some(pentry) = wl.popups.get_mut(&pid) {
@@ -3389,7 +3323,6 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             }
         }
 
-        // 汇总全部未挂起窗口（多屏异构刷新率）与离散定时器的全局最早唤醒时刻。
         let sleep_now = Instant::now();
         for entry in &mut wl.windows {
             if entry.shared.redraw_requested.swap(false, Ordering::AcqRel) {
@@ -3431,7 +3364,6 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
         }
     }
 
-    // 严格遵守 Vulkan 表面销毁契约：先通知应用销毁全部 `VkSurfaceKHR`，再释放 `wl_surface`/`wl_display`。
     for (_, pentry) in wl.popups.drain() {
         pentry.shared.destroyed.store(true, Ordering::Release);
         app.window_closing(&pentry.native_window);

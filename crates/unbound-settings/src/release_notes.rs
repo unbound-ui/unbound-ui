@@ -1,15 +1,5 @@
-//! Release Notes 渲染前二次防呆净化器（纯内存、确定性、零外部依赖）。
-//!
-//! 在更新页面渲染变更日志前对原始 Markdown 或预解析分组执行严格净化：
-//! - 整行剔除 `Full Changelog` 与 compare 链接行；
-//! - 禁用原始 HTML 标签与 Markdown 外链图片（`![alt](url)`）；
-//! - 剥离行内 `by @<handle>`、独立 `@<handle>` 提及以及内部单号 `(#\d+)`；
-//! - 仅放行 `https://` 外链，且对指向非当前配置公开 release 仓库的
-//!   `/pull/`、`/issues/`、`/commit/`、`/compare/` 链接自动降级剥离 URL。
-
 use super::state::ReleaseNotesGroup;
 
-/// 对预分组的 [`ReleaseNotesGroup`] 执行渲染前二次防呆净化，自动丢弃净化后为空的条目与分组。
 #[must_use]
 pub fn sanitize_release_notes_groups(
     groups: &[ReleaseNotesGroup],
@@ -30,7 +20,6 @@ pub fn sanitize_release_notes_groups(
     sanitized
 }
 
-/// 将原始 Release Notes Markdown 文本解析为结构化分组并执行严格净化。
 #[must_use]
 pub fn sanitize_release_notes_markdown(
     raw: &str,
@@ -74,7 +63,6 @@ pub fn sanitize_release_notes_markdown(
     groups
 }
 
-/// 对单行 Release Notes 条目执行确定性净化；若整行应丢弃或净化后为空则返回 `None`。
 #[must_use]
 pub fn sanitize_release_notes_line(
     raw_line: &str,
@@ -85,19 +73,12 @@ pub fn sanitize_release_notes_line(
         return None;
     }
 
-    // 1. 剥离 Markdown 外链图片 `![alt](url)`（禁止自动加载外部图片）。
     let no_images = strip_markdown_images(trimmed);
-    // 2. 剥离原始 HTML 标签（禁止原始 HTML 注入）。
     let no_html = strip_html_tags(&no_images);
-    // 3. 处理 Markdown 链接 `[label](url)`：仅放行合规 `https://` 链接，其余降级为纯文本。
     let links_cleaned = sanitize_markdown_links(&no_html, allowed_release_repo);
-    // 4. 剥离裸露的 `in https://.../pull/123` 及不合规裸 URL。
     let urls_cleaned = sanitize_bare_urls(&links_cleaned, allowed_release_repo);
-    // 5. 剥离 `by @handle` 与独立 `@handle` 提及。
     let handles_cleaned = strip_at_handles(&urls_cleaned);
-    // 6. 剥离内部单号 `(#123)`。
     let pr_nums_cleaned = strip_parenthesized_issue_numbers(&handles_cleaned);
-    // 7. 规范化空白与残留标点。
     let normalized = normalize_whitespace_and_tail(&pr_nums_cleaned);
 
     if normalized.is_empty() {
@@ -107,13 +88,11 @@ pub fn sanitize_release_notes_line(
     }
 }
 
-/// 判断整行是否为 `Full Changelog` 或 `/compare/` 对比链接行。
 fn is_full_changelog_or_compare_line(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
     lower.contains("full changelog") || lower.contains("/compare/")
 }
 
-/// 解析 `##` / `###` Markdown 分组标题。
 fn parse_markdown_heading(line: &str) -> Option<&str> {
     if let Some(rest) = line.strip_prefix("###") {
         let text = rest.trim();
@@ -129,7 +108,6 @@ fn parse_markdown_heading(line: &str) -> Option<&str> {
     None
 }
 
-/// 剥离行首常见列表项目符号。
 fn strip_bullet_prefix(line: &str) -> &str {
     for prefix in ["- ", "* ", "+ ", "\u{2022} "] {
         if let Some(rest) = line.strip_prefix(prefix) {
@@ -139,13 +117,11 @@ fn strip_bullet_prefix(line: &str) -> &str {
     line
 }
 
-/// 净化分组标题中的 HTML 与多余空白。
 fn sanitize_heading(heading: &str) -> String {
     let no_html = strip_html_tags(heading);
     normalize_whitespace_and_tail(&no_html)
 }
 
-/// 在 Markdown 链接或图片目标中查找与开括号匹配的闭括号位置（支持 URL 内嵌平衡括号）。
 fn find_matching_close_paren(input: &str) -> Option<usize> {
     let mut depth = 0usize;
     for (idx, ch) in input.char_indices() {
@@ -163,7 +139,6 @@ fn find_matching_close_paren(input: &str) -> Option<usize> {
     None
 }
 
-/// 剥离 Markdown 图片语法 `![alt](url)`。
 #[expect(
     clippy::string_slice,
     reason = "markdown image scanner slices only at ASCII '![', '](', and ')' find offsets"
@@ -188,7 +163,6 @@ fn strip_markdown_images(input: &str) -> String {
     out
 }
 
-/// 剥离原始 HTML 标签 `<...>`（含 `<script>`、`<img ...>` 等）。
 fn strip_html_tags(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut in_tag = false;
@@ -208,10 +182,6 @@ fn strip_html_tags(input: &str) -> String {
     out
 }
 
-/// 校验外链 URL 是否允许保留：
-/// - 仅放行 `https://`，拒绝空白字符、控制字符、空主机与含 `@` userinfo 的 URL；
-/// - 含 `/pull/`、`/issues/`、`/commit/`、`/compare/` 的仓库内部链接仅在主机为
-///   `github.com` / `www.github.com` 且路径紧跟 `/{allowed_release_repo}/` 时放行，否则剥离 URL。
 fn is_url_allowed(url: &str, allowed_release_repo: Option<&str>) -> bool {
     let trimmed = url.trim();
     if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
@@ -256,7 +226,6 @@ fn is_url_allowed(url: &str, allowed_release_repo: Option<&str>) -> bool {
     path_only.starts_with(&prefix)
 }
 
-/// 处理 Markdown 链接 `[label](url)`：放行合规链接保留纯文本，其余降级剥离 URL。
 #[expect(
     clippy::string_slice,
     reason = "markdown link sanitizer slices only at ASCII '[', '](', ')', and '#' offsets"
@@ -298,7 +267,6 @@ fn sanitize_markdown_links(input: &str, allowed_release_repo: Option<&str>) -> S
     out
 }
 
-/// 剥离行内不合规裸 URL（如非 `https://` 协议或内部 `/pull/\d+`、`/issues/`、`/commit/`、`/compare/`）。
 fn sanitize_bare_urls(input: &str, allowed_release_repo: Option<&str>) -> String {
     let tokens: Vec<&str> = input.split_whitespace().collect();
     let mut out: Vec<&str> = Vec::with_capacity(tokens.len());
@@ -317,7 +285,6 @@ fn sanitize_bare_urls(input: &str, allowed_release_repo: Option<&str>) -> String
                 .last()
                 .is_some_and(|prev| prev.eq_ignore_ascii_case("in"))
             {
-                // 同步清理 GitHub 自动生成的 `"in https://.../pull/123"` 前置介词 `"in"`。
                 out.pop();
             }
         } else {
@@ -327,7 +294,6 @@ fn sanitize_bare_urls(input: &str, allowed_release_repo: Option<&str>) -> String
     out.join(" ")
 }
 
-/// 剥离 `by @<handle>` 与独立 `@<handle>` 提及。
 fn strip_at_handles(input: &str) -> String {
     let tokens: Vec<&str> = input.split_whitespace().collect();
     let mut out: Vec<&str> = Vec::with_capacity(tokens.len());
@@ -351,7 +317,6 @@ fn strip_at_handles(input: &str) -> String {
     out.join(" ")
 }
 
-/// 判断单个分词是否为 `@<handle>` 提及。
 fn is_at_handle_token(token: &str) -> bool {
     let core = token.trim_matches(|c: char| matches!(c, '(' | ')' | ',' | ';' | ':' | '.'));
     let Some(rest) = core.strip_prefix('@') else {
@@ -363,7 +328,6 @@ fn is_at_handle_token(token: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// 剥离形如 `(#123)` 的括号内内部单号。
 #[expect(
     clippy::string_slice,
     reason = "issue number stripper slices only at ASCII '(#' and ')' find offsets"
@@ -388,7 +352,6 @@ fn strip_parenthesized_issue_numbers(input: &str) -> String {
     out
 }
 
-/// 合并多余空格并清理因剥离提及/链接而产生的孤立尾部连接词或空括号。
 fn normalize_whitespace_and_tail(input: &str) -> String {
     let collapsed = input
         .replace("()", "")

@@ -1,5 +1,3 @@
-//! 可折叠面板动效原语（[`CollapsiblePaneAnimator`]）与面板折叠令牌契约测试。
-
 use unbound_anim::{
     CategoryMotionPolicy, CollapsiblePaneAnimator, CollapsiblePaneTransition, DurationToken,
     EasingToken, MAX_SPEED_SCALE, MIN_SPEED_SCALE, MotionCategory, MotionPolicy, MotionToken,
@@ -69,7 +67,6 @@ fn settled_initialization_clamps_inputs_and_never_wakes() {
 fn appear_expand_and_collapse_use_distinct_durations_and_curves() {
     let normal = MotionPolicy::normal();
 
-    // Appear：220 ms / Decelerate
     let mut appear = CollapsiblePaneAnimator::settled(0.0);
     appear.appear();
     assert!(appear.is_animating());
@@ -91,13 +88,11 @@ fn appear_expand_and_collapse_use_distinct_durations_and_curves() {
     );
     assert!(appear.is_animating());
 
-    // 精确收敛帧返回 true，随后严格返回 false。
     assert!(appear.step(0.11, normal));
     assert!(!appear.is_animating());
     assert_eq!(appear.progress(), 1.0);
     assert!(!appear.step(0.016, normal));
 
-    // Expand：180 ms / FastOutSlowIn
     let mut expand = CollapsiblePaneAnimator::settled(0.0);
     expand.expand();
     assert!((expand.duration_secs() - 0.18).abs() < 1e-6);
@@ -110,7 +105,6 @@ fn appear_expand_and_collapse_use_distinct_durations_and_curves() {
         "expand midpoint mismatch: got {}, expected {expected_expand_mid}",
         expand.progress()
     );
-    // Decelerate 与 FastOutSlowIn 在中点处的曲线值存在明显差异。
     assert!(
         (expected_appear_mid - expected_expand_mid).abs() > 0.05,
         "Decelerate and FastOutSlowIn must be distinguishable at midpoint"
@@ -120,7 +114,6 @@ fn appear_expand_and_collapse_use_distinct_durations_and_curves() {
     assert_eq!(expand.progress(), 1.0);
     assert!(!expand.step(0.016, normal));
 
-    // Collapse：160 ms / FastOutSlowIn
     let mut collapse = CollapsiblePaneAnimator::settled(1.0);
     collapse.collapse();
     assert!(collapse.is_animating());
@@ -138,7 +131,6 @@ fn appear_expand_and_collapse_use_distinct_durations_and_curves() {
     );
     assert!(collapse.should_mount_content());
 
-    // 折叠收敛帧返回 true，此时 progress == 0.0 且允许宿主卸载内容；下一帧严格返回 false。
     assert!(collapse.step(0.08, normal));
     assert!(!collapse.is_animating());
     assert_eq!(collapse.progress(), 0.0);
@@ -150,7 +142,6 @@ fn appear_expand_and_collapse_use_distinct_durations_and_curves() {
 fn mid_flight_reversal_preserves_progress_and_scales_remaining_duration() {
     let normal = MotionPolicy::normal();
 
-    // Expand 中途反相为 Collapse。
     let mut anim = CollapsiblePaneAnimator::settled(0.0);
     anim.expand();
     assert!(anim.step(0.06, normal));
@@ -174,7 +165,6 @@ fn mid_flight_reversal_preserves_progress_and_scales_remaining_duration() {
         Some(CollapsiblePaneTransition::Collapse)
     );
 
-    // 推进半程后再次反相为 Expand。
     assert!(anim.step(expected_collapse_duration * 0.5, normal));
     let mid_collapse = anim.progress();
     assert!(mid_collapse > 0.0 && mid_collapse < mid_expand);
@@ -192,7 +182,6 @@ fn mid_flight_reversal_preserves_progress_and_scales_remaining_duration() {
     );
     assert!(anim.is_expanded_target());
 
-    // 在缩放后的剩余时长处精确收敛。
     assert!(anim.step(expected_expand_duration * 0.5, normal));
     assert!(anim.is_animating());
     assert!(anim.step(expected_expand_duration * 0.5 + 1e-5, normal));
@@ -209,12 +198,10 @@ fn reduced_motion_snaps_in_zero_ms_and_idle_frames_return_false() {
     anim.appear();
     assert!(anim.is_animating());
 
-    // 即使 dt == 0.0，减弱动画也必须 0 ms 瞬切至终态并在收敛帧返回 true。
     assert!(anim.step(0.0, reduced));
     assert!(!anim.is_animating());
     assert_eq!(anim.progress(), 1.0);
     assert!(anim.should_mount_content());
-    // 收敛帧后继续 step 严格返回 false。
     assert!(!anim.step(0.016, reduced));
 
     anim.collapse();
@@ -227,7 +214,6 @@ fn reduced_motion_snaps_in_zero_ms_and_idle_frames_return_false() {
 
 #[test]
 fn speed_scale_scales_advancement_and_clamps_bounds() {
-    // 2.0x 倍速：160 ms Collapse 仅需 80 ms 收敛。
     let fast = MotionPolicy::new(false, MAX_SPEED_SCALE);
     let mut fast_anim = CollapsiblePaneAnimator::settled(1.0);
     fast_anim.collapse();
@@ -238,12 +224,10 @@ fn speed_scale_scales_advancement_and_clamps_bounds() {
     assert_eq!(fast_anim.progress(), 0.0);
     assert!(!fast_anim.step(0.016, fast));
 
-    // 0.05x 极慢速（下界钳制）：传入 0.001 会被钳制至 MIN_SPEED_SCALE = 0.05。
     let slow = MotionPolicy::new(false, 0.001);
     assert!((slow.clamped_speed_scale() - MIN_SPEED_SCALE).abs() < f32::EPSILON);
     let mut slow_anim = CollapsiblePaneAnimator::settled(0.0);
     slow_anim.expand();
-    // 180 ms / 0.05 = 3.6 s；推进 1.8 s 恰为半程。
     assert!(slow_anim.step(1.8, slow));
     assert!(slow_anim.is_animating());
     let expected_mid = EasingToken::FastOutSlowIn.sample(0.5);
@@ -257,11 +241,9 @@ fn speed_scale_scales_advancement_and_clamps_bounds() {
     assert_eq!(slow_anim.progress(), 1.0);
     assert!(!slow_anim.step(0.016, slow));
 
-    // 超出上界（10.0）按 MAX_SPEED_SCALE = 2.0 钳制；NaN 回退 1.0。
     let over_fast = MotionPolicy::new(false, 10.0);
     let mut over_anim = CollapsiblePaneAnimator::settled(0.0);
     over_anim.expand();
-    // 180 ms / 2.0 = 90 ms；推进 45 ms 恰为半程。
     assert!(over_anim.step(0.045, over_fast));
     assert!(over_anim.is_animating());
     assert!((over_anim.progress() - expected_mid).abs() < 1e-4);
@@ -281,7 +263,6 @@ fn snap_to_preempts_animation_and_halts_subsequent_steps() {
     assert!(anim.step(0.04, normal));
     assert!(anim.is_animating());
 
-    // 模拟用户按下分隔条拖拽抢占，立即吸附至 1.0。
     anim.snap_to(1.0);
     assert!(!anim.is_animating());
     assert_eq!(anim.progress(), 1.0);
@@ -290,7 +271,6 @@ fn snap_to_preempts_animation_and_halts_subsequent_steps() {
     assert_eq!(anim.active_transition(), None);
     assert!(!anim.step(0.016, normal));
 
-    // 吸附至 0.0 后允许卸载内容且不唤醒。
     anim.snap_to(0.0);
     assert!(!anim.is_animating());
     assert_eq!(anim.progress(), 0.0);
@@ -298,7 +278,6 @@ fn snap_to_preempts_animation_and_halts_subsequent_steps() {
     assert!(!anim.should_mount_content());
     assert!(!anim.step(0.016, normal));
 
-    // 非有限与越界输入安全钳制。
     anim.snap_to(f32::NAN);
     assert_eq!(anim.progress(), 0.0);
     anim.snap_to(5.0);
@@ -309,13 +288,11 @@ fn snap_to_preempts_animation_and_halts_subsequent_steps() {
 fn idempotent_triggers_and_invalid_dt_preserve_state() {
     let normal = MotionPolicy::normal();
 
-    // 已在目标位时重复触发不得启动冗余动画。
     let mut anim = CollapsiblePaneAnimator::settled(1.0);
     anim.set_expanded(true);
     assert!(!anim.is_animating());
     assert!(!anim.step(0.016, normal));
 
-    // 过渡中重复触发同一过渡类型不得重置进度。
     anim.set_expanded(false);
     assert!(anim.step(0.08, normal));
     let before = anim.progress();
@@ -323,7 +300,6 @@ fn idempotent_triggers_and_invalid_dt_preserve_state() {
     assert!((anim.progress() - before).abs() < 1e-6);
     assert!((anim.duration_secs() - 0.16).abs() < 1e-6);
 
-    // 零值、负值与非有限 dt 不会破坏进度，保持活跃等待有效 dt。
     for bad_dt in [0.0_f32, -0.05, f32::NAN, f32::INFINITY] {
         assert!(anim.step(bad_dt, normal));
         assert!((anim.progress() - before).abs() < 1e-6);
@@ -351,7 +327,6 @@ fn collapsible_pane_follows_movement_category_policy_independently() {
         MotionCategory::Movement
     );
 
-    // 关闭 Movement 分类时立即瞬切，即使 SurfaceFade / Scrolling 保持开启。
     let no_movement = MotionPolicy::normal().with_category(
         MotionCategory::Movement,
         CategoryMotionPolicy::new(false, 1.0),
@@ -363,7 +338,6 @@ fn collapsible_pane_follows_movement_category_policy_independently() {
     assert_eq!(anim.progress(), 1.0);
     assert!(!anim.step(0.016, no_movement));
 
-    // 仅调节 Movement 分类速度为 2.0x（全局为 1.0x）：180ms Expand 在 90ms 内收敛。
     let fast_movement = MotionPolicy::normal().with_category(
         MotionCategory::Movement,
         CategoryMotionPolicy::new(true, 2.0),

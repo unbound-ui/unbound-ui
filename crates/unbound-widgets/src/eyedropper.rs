@@ -1,7 +1,3 @@
-//! 屏幕取色滴管放大镜（`Eyedropper`）。
-//!
-//! 对齐 WCT `Eyedropper`：提供放大镜外框、中心十字准星、采样色环与当前 HEX 标签，
-//! 并在 24 态下维持恒定图元数。
 
 use std::f32::consts::TAU;
 
@@ -16,32 +12,21 @@ use crate::primitive::{arc_stroke, curve_stroke, glyphs as emit_glyphs, outlined
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 内部徽章与色块圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const INNER_RADIUS: f32 = 4.0;
-/// 外框内边距（逻辑像素）。
 const PANEL_PADDING: f32 = 8.0;
-/// 底部 HEX 标签栏高度（逻辑像素）。
 const HEX_BAR_HEIGHT: f32 = 22.0;
-/// HEX 标签字号（逻辑像素）。
 const HEX_FONT_SIZE: f32 = 11.0;
 
-/// 屏幕取色滴管放大镜描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct EyedropperDesc {
-    /// 控件外框矩形。
     pub rect: Rect,
-    /// 当前采样颜色的十六进制文本（默认 `"#0078D4"`）。
     pub sampled_hex: String,
-    /// 无障碍名称。
     pub label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl EyedropperDesc {
-    /// 创建屏幕取色滴管放大镜描述符。
     #[must_use]
     pub fn new(rect: Rect, sampled_hex: impl Into<String>) -> Self {
         Self {
@@ -52,14 +37,12 @@ impl EyedropperDesc {
         }
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 计算放大镜十字准星中心坐标。
     #[must_use]
     pub fn reticle_center(&self) -> Vec2 {
         let lens_h = (self.rect.height() - PANEL_PADDING * 2.0 - HEX_BAR_HEIGHT - 4.0).max(0.0);
@@ -69,25 +52,21 @@ impl EyedropperDesc {
         )
     }
 
-    /// 与 WCT `Eyedropper` 对齐的默认样例描述符（`"#0078D4"`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "#0078D4")
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射屏幕取色滴管图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_eyedropper(node: u64, desc: &EyedropperDesc, state: ControlState) -> WidgetOutput {
     emit_eyedropper_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射屏幕取色滴管图元，并通过外部字形塑形回调绘制 HEX 标签。
 #[must_use]
 pub fn emit_eyedropper_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -164,7 +143,6 @@ pub fn emit_eyedropper_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
 
     primitives.push(surface(lens_rect, INNER_RADIUS, lens_bg, layer_z));
 
-    // 采样色环与中心十字准星。
     let center = desc.reticle_center();
     let ring_r = (inner_w.min(lens_h) * 0.34).max(8.0);
     arc_stroke(
@@ -199,7 +177,6 @@ pub fn emit_eyedropper_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
         &mut payloads,
     );
 
-    // 底部 HEX 采样标签栏。
     let bar_y = desc.rect.origin.y + desc.rect.height() - PANEL_PADDING - HEX_BAR_HEIGHT;
     let bar_rect = Rect::new(inner_x, bar_y, inner_w, HEX_BAR_HEIGHT);
     primitives.push(outlined(

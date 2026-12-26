@@ -1,5 +1,3 @@
-//! `unbound-mcp` 协议层与双传输鉴权运行时集成测试。
-
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Cursor, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
@@ -16,7 +14,6 @@ use unbound_mcp::{
     TransportPeerKind, constant_time_eq, run_stdio_bridge, run_stdio_with_dispatcher,
 };
 
-/// 内存业务工具提供者测试桩：覆盖公开、只读、写入、高危 UI 操控与自定义业务档位。
 struct MockBusinessProvider {
     id: String,
     namespace: Option<String>,
@@ -308,7 +305,6 @@ fn jsonrpc_lifecycle_roundtrip_with_in_memory_provider() {
     let parsed_inner: Value = serde_json::from_str(content_text).expect("valid JSON text");
     assert_eq!(parsed_inner["echo"], "hello-mcp");
 
-    // 标准 JSON-RPC 错误码校验。
     let parse_err = dispatcher
         .handle_bytes(b"{not-valid-json")
         .expect("parse error response");
@@ -349,7 +345,6 @@ fn jsonrpc_lifecycle_roundtrip_with_in_memory_provider() {
 fn capability_tier_policy_hides_and_denies_unauthorized_tools_and_supports_custom_scope() {
     let dispatcher = build_test_dispatcher(McpPolicy::default());
 
-    // 默认策略下 UiControl 与 Custom("vault.read") 既不在 tools/list 暴露，也在 tools/call 拒绝。
     let list_before = dispatcher
         .handle_value(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
         .expect("list response");
@@ -382,7 +377,6 @@ fn capability_tier_policy_hides_and_denies_unauthorized_tools_and_supports_custo
         .expect("denied vault_read response");
     assert_eq!(denied_custom["error"]["code"], ERR_UNAUTHORIZED_TIER);
 
-    // 运行期动态开启 UiControl 与自定义业务档位后立即生效。
     dispatcher
         .policy()
         .enable_tier(McpCapabilityTier::UiControl);
@@ -412,7 +406,6 @@ fn capability_tier_policy_hides_and_denies_unauthorized_tools_and_supports_custo
         .expect("allowed ui_click response");
     assert!(ok_ui.get("error").is_none());
 
-    // 挂载自定义调用期守卫（模拟隐私锁拦截）。
     dispatcher.policy().update(|p| {
         p.set_call_guard(Some(Arc::new(|spec, _args| {
             if spec.name == "vault_read" {
@@ -491,7 +484,6 @@ fn http_loopback_mode_enforces_host_origin_auth_and_supports_sse() {
     }))
     .expect("serialize ping");
 
-    // 1. 拒绝非法 Host（防 DNS Rebinding）。
     let bad_host = send_raw_http(
         addr,
         "POST",
@@ -501,7 +493,6 @@ fn http_loopback_mode_enforces_host_origin_auth_and_supports_sse() {
     );
     assert_eq!(bad_host.status, 403);
 
-    // 2. 拒绝非法 Origin（防跨站探测）。
     let bad_origin = send_raw_http(
         addr,
         "POST",
@@ -515,11 +506,9 @@ fn http_loopback_mode_enforces_host_origin_auth_and_supports_sse() {
     );
     assert_eq!(bad_origin.status, 403);
 
-    // 3. 拒绝缺失或错误 Bearer Token。
     let missing_auth = send_raw_http(addr, "POST", "/mcp", &[("Host", &host)], Some(&ping_body));
     assert_eq!(missing_auth.status, 401);
 
-    // 4. 正常 JSON POST 往返。
     let ok_json = send_raw_http(
         addr,
         "POST",
@@ -537,7 +526,6 @@ fn http_loopback_mode_enforces_host_origin_auth_and_supports_sse() {
     assert_eq!(resp_json["id"], 10);
     assert_eq!(resp_json["result"], json!({}));
 
-    // 5. 通知返回 202 Accepted。
     let notif_body = serde_json::to_vec(&json!({
         "jsonrpc": "2.0",
         "method": "notifications/initialized"
@@ -552,7 +540,6 @@ fn http_loopback_mode_enforces_host_origin_auth_and_supports_sse() {
     );
     assert_eq!(notif_resp.status, 202);
 
-    // 6. Streamable HTTP POST 响应 text/event-stream。
     let sse_post = send_raw_http(
         addr,
         "POST",
@@ -575,7 +562,6 @@ fn http_loopback_mode_enforces_host_origin_auth_and_supports_sse() {
     assert!(sse_text.contains("event: message\n"));
     assert!(sse_text.contains("\"id\":10"));
 
-    // 7. Streamable HTTP GET /mcp SSE 端点握手与 GET /health。
     let sse_get = send_raw_http(
         addr,
         "GET",
@@ -605,7 +591,6 @@ fn http_loopback_mode_enforces_host_origin_auth_and_supports_sse() {
 fn http_cross_device_mode_persistent_token_rotation_invalidates_old_token() {
     let dispatcher = build_test_dispatcher(McpPolicy::default());
 
-    // 跨设备模式严禁以无鉴权令牌启动。
     let rejected = McpHttpServer::start(
         McpHttpConfig::cross_device(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)),
         Arc::clone(&dispatcher),
@@ -617,7 +602,6 @@ fn http_cross_device_mode_persistent_token_rotation_invalidates_old_token() {
     let store_first = TokenStore::load_or_create(&token_path).expect("create persistent token");
     let initial_token = store_first.current_token().expect("initial token");
 
-    // 重新加载同路径文件应读取到相同持久化令牌。
     let store_reloaded = TokenStore::load_or_create(&token_path).expect("reload persistent token");
     assert_eq!(
         store_reloaded.current_token().as_deref(),
@@ -640,7 +624,6 @@ fn http_cross_device_mode_persistent_token_rotation_invalidates_old_token() {
     }))
     .expect("serialize ping");
 
-    // 初始令牌 + 白名单 Host/Origin 通过。
     let ok_before = send_raw_http(
         addr,
         "POST",
@@ -654,7 +637,6 @@ fn http_cross_device_mode_persistent_token_rotation_invalidates_old_token() {
     );
     assert_eq!(ok_before.status, 200);
 
-    // 轮换令牌后旧令牌立即失效，新令牌立即生效并落盘。
     let rotated_token = server.token_store().rotate().expect("rotate token");
     assert_ne!(rotated_token, initial_token);
 
@@ -753,7 +735,6 @@ fn stdio_bridge_handles_multi_turn_requests_notifications_and_errors() {
         .map(|l| serde_json::from_str(l).expect("valid JSON line"))
         .collect();
 
-    // 6 条输入中 1 条为通知不回包，其余 5 条产生 5 行响应。
     assert_eq!(lines.len(), 5);
     assert_eq!(lines[0]["id"], 1);
     assert_eq!(lines[0]["result"]["serverInfo"]["name"], "unbound-mcp-test");
@@ -770,7 +751,6 @@ fn stdio_bridge_handles_multi_turn_requests_notifications_and_errors() {
     assert_eq!(lines[4]["id"], 4);
     assert_eq!(lines[4]["error"]["code"], ERR_UNAUTHORIZED_TIER);
 
-    // 验证自定义转发回调报错时写回 -32603 而不中止会话。
     let mut err_output = Vec::new();
     run_stdio_bridge(
         Cursor::new(b"{\"jsonrpc\":\"2.0\",\"id\":77,\"method\":\"ping\"}\n".as_slice()),
@@ -807,7 +787,6 @@ fn loopback_require_token_enforces_bearer_and_rejects_malformed_ipv6_hosts() {
         Ok(())
     );
 
-    // Reject IPv6 hosts with non-colon trailing characters after closing bracket.
     assert!(!unbound_mcp::is_host_allowed(
         Some("[::1]trailing"),
         &[],
@@ -883,7 +862,6 @@ fn http_server_rejects_oversized_header_lines_and_too_many_headers() {
     .expect("start loopback server");
     let addr = server.local_addr();
 
-    // Oversized header line (> 8 KiB)
     let long_val = "a".repeat(unbound_mcp::DEFAULT_MAX_HEADER_BYTES + 128);
     let mut stream = std::net::TcpStream::connect(addr).expect("connect");
     use std::io::{Read as _, Write as _};
@@ -958,7 +936,6 @@ fn cross_device_http_blocks_render_readback_png_path_and_allows_stats_only() {
     let host = addr.to_string();
     let auth = format!("Bearer {token}");
 
-    // 1. 默认省略 format（即 png_path）必须被 CrossDeviceHttp 拦截并返回 PNG_PATH_DISABLED_CROSS_DEVICE。
     let default_body = serde_json::to_vec(&json!({
         "jsonrpc": "2.0",
         "id": 101,
@@ -988,7 +965,6 @@ fn cross_device_http_blocks_render_readback_png_path_and_allows_stats_only() {
         unbound_mcp::CROSS_DEVICE_PNG_PATH_FORBIDDEN_CODE
     );
 
-    // 2. 显式传入 format="png_path" 同样被拦截。
     let explicit_body = serde_json::to_vec(&json!({
         "jsonrpc": "2.0",
         "id": 102,
@@ -1018,7 +994,6 @@ fn cross_device_http_blocks_render_readback_png_path_and_allows_stats_only() {
         unbound_mcp::CROSS_DEVICE_PNG_PATH_FORBIDDEN_CODE
     );
 
-    // 3. format="stats_only" 与 format="inline_png" 放行。
     for fmt in ["stats_only", "inline_png"] {
         let ok_body = serde_json::to_vec(&json!({
             "jsonrpc": "2.0",
@@ -1065,7 +1040,6 @@ fn wave20_dispatcher_rejects_oversized_payload_and_non_scalar_id() {
     assert_eq!(err["error"]["code"], ERR_INVALID_REQUEST);
     assert_eq!(err["id"], Value::Null);
 
-    // Non-scalar JSON-RPC `id` (object / array) must be rejected without echoing payload.
     let obj_id_err = dispatcher
         .handle_value(json!({
             "jsonrpc": "2.0",
@@ -1091,7 +1065,6 @@ fn wave20_dispatcher_rejects_oversized_payload_and_non_scalar_id() {
 fn wave20_stdio_bridge_enforces_line_limit_and_recovers_on_subsequent_requests() {
     let dispatcher = build_test_dispatcher(McpPolicy::default());
     let mut input = Vec::new();
-    // 1. Oversized line (> 96 bytes) must be drained without OOM and yield -32600.
     input.extend_from_slice(
         format!(
             r#"{{"jsonrpc":"2.0","id":1,"method":"ping","pad":"{}"}}"#,
@@ -1100,9 +1073,7 @@ fn wave20_stdio_bridge_enforces_line_limit_and_recovers_on_subsequent_requests()
         .as_bytes(),
     );
     input.push(b'\n');
-    // 2. Invalid UTF-8 line must yield -32700 and NOT abort the loop.
     input.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"bad\":\xFF\xFE}\n");
-    // 3. Subsequent valid request must still succeed cleanly.
     input.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n");
 
     let mut output = Vec::new();
@@ -1134,7 +1105,6 @@ fn wave20_http_rejects_smuggling_headers_and_truncated_huge_content_length() {
     .expect("start loopback server");
     let addr = server.local_addr();
 
-    // 1. Conflicting duplicate Content-Length headers -> 400 Bad Request.
     {
         let mut stream = TcpStream::connect(addr).expect("connect");
         let req = format!(
@@ -1147,7 +1117,6 @@ fn wave20_http_rejects_smuggling_headers_and_truncated_huge_content_length() {
         assert!(resp.starts_with("HTTP/1.1 400 Bad Request"), "resp={resp}");
     }
 
-    // 2. Unsupported Transfer-Encoding: chunked -> 400 Bad Request.
     {
         let mut stream = TcpStream::connect(addr).expect("connect");
         let req = format!(
@@ -1160,7 +1129,6 @@ fn wave20_http_rejects_smuggling_headers_and_truncated_huge_content_length() {
         assert!(resp.starts_with("HTTP/1.1 400 Bad Request"), "resp={resp}");
     }
 
-    // 3. Large Content-Length (15 MiB) with immediate EOF must not OOM and must return 400.
     {
         let mut stream = TcpStream::connect(addr).expect("connect");
         let req = format!(
@@ -1189,7 +1157,6 @@ fn wave20_auth_loopback_host_and_origin_edge_cases() {
         Some("[::1]:8080"),
         8080
     ));
-    // Reject leading zeros and signed ports.
     assert!(!unbound_mcp::is_valid_loopback_host(
         Some("127.0.0.1:08080"),
         8080
@@ -1203,7 +1170,6 @@ fn wave20_auth_loopback_host_and_origin_edge_cases() {
         8080
     ));
 
-    // Loopback origin case-insensitive scheme/host and port validation.
     assert!(unbound_mcp::is_loopback_origin("HTTP://LOCALHOST:3000"));
     assert!(unbound_mcp::is_loopback_origin("http://[::1]"));
     assert!(!unbound_mcp::is_loopback_origin("http://localhost:99999"));
@@ -1217,7 +1183,6 @@ fn wave20_auth_loopback_host_and_origin_edge_cases() {
 fn wave40_dispatcher_rejects_deep_json_nesting_and_oversized_id_string() {
     let dispatcher = build_test_dispatcher(McpPolicy::default());
 
-    // 超过 MAX_JSON_NESTING_DEPTH（64）的深层嵌套 JSON 必须被迭代守卫拦截并返回 -32600。
     let mut nested = json!(1);
     for _ in 0..80 {
         nested = json!([nested]);
@@ -1234,7 +1199,6 @@ fn wave40_dispatcher_rejects_deep_json_nesting_and_oversized_id_string() {
     assert_eq!(deep_resp["error"]["code"], ERR_INVALID_REQUEST);
     assert_eq!(deep_resp["id"], Value::Null);
 
-    // 超长字符串 id（> 256 字节）必须被拒绝且不回显载荷，防范反射放大。
     let huge_id = "k".repeat(512);
     let id_resp = dispatcher
         .handle_value(json!({
@@ -1258,7 +1222,6 @@ fn wave40_http_rejects_duplicate_security_headers_and_invalid_ipc_host() {
     .expect("start loopback server");
     let addr = server.local_addr();
 
-    // 重复 Host 安全头必须被拒绝返回 400 Bad Request。
     {
         let mut stream = TcpStream::connect(addr).expect("connect");
         let req = format!(
@@ -1271,7 +1234,6 @@ fn wave40_http_rejects_duplicate_security_headers_and_invalid_ipc_host() {
         assert!(resp.starts_with("HTTP/1.1 400 Bad Request"), "resp={resp}");
     }
 
-    // IPC Host 校验拒绝非法端口、注入字符与控制字符。
     assert!(unbound_mcp::is_valid_ipc_host(Some("localhost")));
     assert!(unbound_mcp::is_valid_ipc_host(Some("unbound-ipc")));
     assert!(unbound_mcp::is_valid_ipc_host(Some("127.0.0.1:8080")));
@@ -1294,13 +1256,11 @@ fn wave40_token_store_rejects_oversized_file_and_symlink() {
     let dir = std::env::temp_dir().join(unique);
     std::fs::create_dir_all(&dir).expect("create temp dir");
 
-    // 1. 超过 4 KiB 的令牌文件必须被拒绝。
     let big_path = dir.join("big.token");
     std::fs::write(&big_path, vec![b'a'; 8192]).expect("write big file");
     let err = TokenStore::load_or_create(&big_path).expect_err("oversized token file must fail");
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
 
-    // 2. Unix 下指向外部文件的符号链接必须被拒绝。
     #[cfg(unix)]
     {
         let target = dir.join("target.token");
@@ -1420,7 +1380,6 @@ fn dynamic_provider_tools_added_and_removed_after_registration_are_visible_and_c
         policy,
     );
 
-    // 注册后动态追加工具，必须立即可被注册表查询与 MCP tools/list、tools/call 感知。
     provider
         .tools
         .write()
@@ -1479,7 +1438,6 @@ fn dynamic_provider_tools_added_and_removed_after_registration_are_visible_and_c
         "called:app.dynamic_stats"
     );
 
-    // 动态移除工具后，必须立即可感知消失，不得命中陈旧缓存。
     provider
         .tools
         .write()

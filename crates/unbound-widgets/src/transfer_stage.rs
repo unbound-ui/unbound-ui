@@ -1,20 +1,3 @@
-//! 顶层通用 Fluent 景深叠层迁移流转舞台组件（`TransferStage`）。
-//!
-//! 采用「Fluent 景深叠层（Isometric Deck Portal）」设计语言，用于软件安装、版本升级、
-//! 资产库迁移、备份同步等全生命周期流转场景：
-//!
-//! - **未配置 / 设置就绪（`Unconfigured` / `Setup`）**：双端默认柔和变淡待命，中央展示
-//!   静态 Fluent 方向图标，绝不分散设置表单注意力；
-//! - **扫描 / 预演（`Probing`）**：仅源文件夹激活清晰态并在其上方呈现动态巡检放大镜，
-//!   目标文件夹保持变淡，中间传输轨道保持静止低存在感（不播放流光与飞渡卡片）；
-//! - **正在迁移（`Active`）**：源与目标文件夹双端均激活清晰，内部多格式微缩文件叠层随
-//!   `progress` 消长；中间轨道播放流光，微缩玻璃文件卡片从源端抽出沿弧线飞渡至目标端；
-//! - **速率通道语义**：支持 [`TransferPace::StandardCopy`] 与 [`TransferPace::FastLink`]（如硬链接零拷贝），
-//!   并严格响应 [`MotionPolicy::reduced()`] 降级；
-//! - **暂停 / 完成 / 异常（`Paused` / `Done` / `Error`）**：切换对应语义令牌、中心状态徽标与目标端完成勾选。
-//!
-//! 图元数量与 payload 数量在全部阶段与帧相位下保持严格恒定（`Stable Shape` / ADR-0031），
-//! 通过不透明度与几何变换驱动。
 
 use accesskit::{Live, Role};
 use unbound_a11y::A11yNode;
@@ -34,69 +17,47 @@ use crate::primitive::{
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetIcon, WidgetOutput};
 
-/// 组件推荐默认高度（逻辑像素）。
 pub const TRANSFER_STAGE_DEFAULT_HEIGHT: f32 = 168.0;
-/// 组件最小宽度（逻辑像素）。
 pub const TRANSFER_STAGE_MIN_WIDTH: f32 = 340.0;
-/// 每个文件夹内部的纸页叠层最大槽位数（保持恒定图元数）。
 pub const TRANSFER_STAGE_SHEET_SLOTS: usize = 4;
-/// 同时在光桥上流转的微缩玻璃文件卡槽位数（保持恒定图元数）。
 pub const TRANSFER_STAGE_FLYER_SLOTS: usize = 4;
 
-/// 非激活端点文件夹的柔和变淡不透明度（类禁用态，激活时恢复 `1.0`）。
 const ENDPOINT_DIMMED_ALPHA: f32 = 0.48;
 
-/// 迁移流转舞台生命周期阶段。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TransferStagePhase {
-    /// 尚未选定完整源/目标路径：双端柔暗静默，中央静态箭头。
     #[default]
     Unconfigured,
-    /// 路径与策略已就绪（设置阶段）：双端柔和变淡待命，中央静态强调箭头，零位移动效。
     Setup,
-    /// 只读扫描或预演校验中：仅源端激活并在源图标上方展示动态放大镜，中间传输条保持静止。
     Probing,
-    /// 正在迁移流转：双端激活清晰，中间传输条播流光，多格式叠层动态消长且微缩文件卡持续飞渡。
     Active,
-    /// 已暂停（支持断点续传）：保留当前叠层比例与容量进度，中心显示暂停徽标。
     Paused,
-    /// 全部完成：双端清晰，目标叠层满载并显示成功勾选。
     Done,
-    /// 发生异常：中心切换错误语义徽标。
     Error,
 }
 
 impl TransferStagePhase {
-    /// 当前阶段是否需要持续动画保活。
     #[must_use]
     pub const fn is_animated(self) -> bool {
         matches!(self, Self::Probing | Self::Active)
     }
 }
 
-/// 流转速率通道语义。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TransferPace {
-    /// 标准复制通道（稳健柔和的飞页节奏）。
     #[default]
     StandardCopy,
-    /// 高速通道（如同卷硬链接/零拷贝，更轻快密集的流转节奏）。
     FastLink,
 }
 
-/// 迁移流转舞台的单侧端点描述（源端或目标端）。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TransferEndpoint {
-    /// 端点主标题（如 `"Source Library"` 或文件夹名称）。
     pub title: String,
-    /// 端点副标题（如路径摘要或条目统计）。
     pub subtitle: String,
-    /// 可选端点图标（支持系统文件夹纹理句柄或 Fluent 图标）；为 `None` 时显示纯玻璃文件夹叠层。
     pub icon: WidgetIcon,
 }
 
 impl TransferEndpoint {
-    /// 构造迁移端点描述。
     #[must_use]
     pub fn new(title: impl Into<String>, subtitle: impl Into<String>) -> Self {
         Self {
@@ -106,7 +67,6 @@ impl TransferEndpoint {
         }
     }
 
-    /// 绑定端点图标（支持 `ExternalTexture` / `Fluent` / `FluentColor` 等）。
     #[must_use]
     pub fn with_icon(mut self, icon: WidgetIcon) -> Self {
         self.icon = icon;
@@ -114,27 +74,18 @@ impl TransferEndpoint {
     }
 }
 
-/// 迁移流转舞台描述符（[`TransferStageDesc`]）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TransferStageDesc {
-    /// 绘制区域（声明式挂载由布局引擎自动填充）。
     pub rect: Rect,
-    /// 源端描述。
     pub source: TransferEndpoint,
-    /// 目标端描述。
     pub target: TransferEndpoint,
-    /// 当前生命周期阶段。
     pub phase: TransferStagePhase,
-    /// 落盘/传输通道节奏。
     pub pace: TransferPace,
-    /// 当前进度（`0.0..=1.0`）；`None` 表示不定长进度（按稳态流动）。
     pub progress: Option<f32>,
-    /// 底部或状态徽标辅助说明文案（可选）。
     pub caption: Option<String>,
 }
 
 impl TransferStageDesc {
-    /// 以源/目标端点构造默认迁移舞台描述符（默认处于 [`TransferStagePhase::Setup`] 静态待命）。
     #[must_use]
     pub fn new(source: TransferEndpoint, target: TransferEndpoint) -> Self {
         Self {
@@ -148,7 +99,6 @@ impl TransferStageDesc {
         }
     }
 
-    /// 构造用于目录展台与基线测试的默认描述符。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self {
@@ -162,35 +112,30 @@ impl TransferStageDesc {
         }
     }
 
-    /// 指定绘制区域。
     #[must_use]
     pub const fn with_rect(mut self, rect: Rect) -> Self {
         self.rect = rect;
         self
     }
 
-    /// 设置生命周期阶段。
     #[must_use]
     pub const fn with_phase(mut self, phase: TransferStagePhase) -> Self {
         self.phase = phase;
         self
     }
 
-    /// 设置传输通道节奏。
     #[must_use]
     pub const fn with_pace(mut self, pace: TransferPace) -> Self {
         self.pace = pace;
         self
     }
 
-    /// 设置归一化进度（`0.0..=1.0`）。
     #[must_use]
     pub fn with_progress(mut self, progress: Option<f32>) -> Self {
         self.progress = progress.map(|p| p.clamp(0.0, 1.0));
         self
     }
 
-    /// 设置状态说明文案。
     #[must_use]
     pub fn with_caption(mut self, caption: impl Into<String>) -> Self {
         let text = caption.into();
@@ -203,15 +148,12 @@ impl TransferStageDesc {
     }
 }
 
-/// 迁移流转舞台运行期动画状态（存储在 `WidgetStateStore`）。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TransferStageState {
-    /// 连续归一化相位计时器（秒）。
     pub phase_time: f32,
 }
 
 impl TransferStageState {
-    /// 构造初始动画状态。
     #[must_use]
     pub const fn new() -> Self {
         Self { phase_time: 0.0 }
@@ -279,14 +221,12 @@ impl UiWidget for TransferStageDesc {
     }
 }
 
-/// 辅助构建带自定义透明度的圆角表面图元。
 fn surface_alpha(rect: Rect, radius: f32, fill: Token, alpha: f32, z: u16) -> GpuPrimitiveInstance {
     let mut prim = surface(rect, radius, fill, z);
     prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, alpha.clamp(0.0, 1.0));
     prim
 }
 
-/// 辅助构建带阴影与自定义透明度的描边面板图元。
 #[expect(clippy::too_many_arguments)]
 fn glass_panel(
     rect: Rect,
@@ -313,7 +253,6 @@ fn glass_panel(
     prim
 }
 
-/// 辅助构建带自定义透明度的直线段描边。
 #[expect(clippy::too_many_arguments)]
 fn stroke_alpha(
     start: [f32; 2],
@@ -332,7 +271,6 @@ fn stroke_alpha(
     }
 }
 
-/// 根据阶段与进度计算源端/目标端叠层充盈度（`0.0..=1.0`）。
 fn resolve_deck_fills(phase: TransferStagePhase, progress: Option<f32>) -> (f32, f32) {
     let p = progress.unwrap_or(0.5).clamp(0.0, 1.0);
     match phase {
@@ -345,7 +283,6 @@ fn resolve_deck_fills(phase: TransferStagePhase, progress: Option<f32>) -> (f32,
     }
 }
 
-/// 根据生命周期阶段决定源端与目标端是否处于激活清晰态（非激活端柔和变淡）。
 const fn resolve_endpoint_activity(phase: TransferStagePhase) -> (bool, bool) {
     match phase {
         TransferStagePhase::Probing => (true, false),
@@ -357,7 +294,6 @@ const fn resolve_endpoint_activity(phase: TransferStagePhase) -> (bool, bool) {
     }
 }
 
-/// 单侧文件夹叠层渲染参数。
 struct FolderDeckParams<'a> {
     center: Vec2,
     folder_w: f32,
@@ -371,12 +307,6 @@ struct FolderDeckParams<'a> {
     z_base: u16,
 }
 
-/// 绘制文件夹内部单张微缩多格式文件卡片（每张固定槽位拥有独立视觉语义与严谨 Z-order）。
-///
-/// - 槽位 `0`（最底层）：归档/辅助资料卡（顶部色带 + 标签块 + 横条）；
-/// - 槽位 `1`（次底层）：图片文件卡（缩略画框 + 太阳圆点 + 山峰折线）；
-/// - 槽位 `2`（中前层）：媒体/视频文件卡（视窗色带 + 进度条 + 播放标记）；
-/// - 槽位 `3`（最前层）：文档文件卡（标题强调条 + 两行正文骨架线）。
 #[expect(clippy::too_many_arguments)]
 fn emit_internal_format_card(
     slot: usize,
@@ -394,7 +324,6 @@ fn emit_internal_format_card(
     let w = card_rect.size.x;
     let h = card_rect.size.y;
 
-    // 卡片纸面底板
     primitives.push(glass_panel(
         card_rect,
         4.5,
@@ -407,7 +336,6 @@ fn emit_internal_format_card(
     ));
 
     match slot {
-        // 0: 归档/辅助卡片（顶部色带 + 左侧标签块 + 右侧短条）
         0 => {
             primitives.push(surface_alpha(
                 Rect::new(x + 3.5, y + 3.5, (w - 7.0).max(4.0), 4.0),
@@ -431,7 +359,6 @@ fn emit_internal_format_card(
                 z_detail,
             ));
         }
-        // 1: 图片文件卡（缩略画框 + 高光圆点 + 山峰折线）
         1 => {
             let thumb_x = x + 3.5;
             let thumb_y = y + 3.5;
@@ -444,7 +371,6 @@ fn emit_internal_format_card(
                 a * 0.95,
                 z_detail,
             ));
-            // 太阳/亮点圆标
             let sun_d = (thumb_h * 0.28).clamp(3.0, 4.4);
             primitives.push(surface_alpha(
                 Rect::new(
@@ -458,7 +384,6 @@ fn emit_internal_format_card(
                 a * 0.92,
                 z_detail,
             ));
-            // 山峰轮廓（两段折线）
             let base_y = thumb_y + thumb_h - 2.2;
             let peak_x = thumb_x + thumb_w * 0.42;
             let peak_y = thumb_y + thumb_h * 0.34;
@@ -483,7 +408,6 @@ fn emit_internal_format_card(
                 payloads,
             );
         }
-        // 2: 媒体/视频文件卡（视窗色带 + 底部进度条 + 播放尖角）
         2 => {
             let view_x = x + 3.5;
             let view_y = y + 3.5;
@@ -496,7 +420,6 @@ fn emit_internal_format_card(
                 a * 0.95,
                 z_detail,
             ));
-            // 底部播放进度强调条
             primitives.push(surface_alpha(
                 Rect::new(view_x + 2.5, view_y + view_h - 3.2, view_w * 0.52, 2.0),
                 1.0,
@@ -504,7 +427,6 @@ fn emit_internal_format_card(
                 a * 0.95,
                 z_detail,
             ));
-            // 居中播放标记（> 形状）
             let play_cx = view_x + view_w * 0.5;
             let play_cy = view_y + view_h * 0.44;
             let play_r = (view_h * 0.22).clamp(2.2, 3.4);
@@ -529,7 +451,6 @@ fn emit_internal_format_card(
                 payloads,
             );
         }
-        // 3: 文档文件卡（标题强调块 + 两行正文横线）
         _ => {
             primitives.push(surface_alpha(
                 Rect::new(x + 4.0, y + 4.0, (w * 0.46).max(6.0), 3.0),
@@ -556,11 +477,6 @@ fn emit_internal_format_card(
     }
 }
 
-/// 绘制单侧三层景深玻璃文件夹（恒定 26 个图元、6 个 payload）。
-///
-/// 严格 Z-order：`z_base` 背板 `<` `z_base + 1..=8` 四张错落多格式文件卡
-/// `<` `z_base + 9` 磨砂玻璃前袋 `<` `z_base + 10..=11` 前袋顶部高光与容量条
-/// `<` `z_base + 12..=13` 完成勾选角标。
 fn emit_folder_deck(
     params: &FolderDeckParams<'_>,
     primitives: &mut Vec<GpuPrimitiveInstance>,
@@ -579,7 +495,6 @@ fn emit_folder_deck(
     };
     let z = params.z_base;
 
-    // 1. 第一层：简洁文件夹背板（无左上角多余圆角胶囊）
     let back_fill = if params.is_target {
         Token::ACCENT_SOFT
     } else {
@@ -596,14 +511,13 @@ fn emit_folder_deck(
         z,
     ));
 
-    // 2. 第二层：内部 4 张多格式微缩文件卡（错落叠放，严格背板 < 文件卡 < 前袋）
     let visible_sheets = (params.fill_level * TRANSFER_STAGE_SHEET_SLOTS as f32).round() as usize;
     let first_visible = TRANSFER_STAGE_SHEET_SLOTS.saturating_sub(visible_sheets);
     let slot_layouts: [(f32, f32, f32); TRANSFER_STAGE_SHEET_SLOTS] = [
-        (-5.5, 11.5, 0.72), // 槽位 0：归档卡（靠左最高）
-        (5.5, 8.5, 0.80),   // 槽位 1：图片卡（靠右次高）
-        (-3.5, 5.0, 0.88),  // 槽位 2：媒体卡（偏左中层）
-        (2.0, 1.5, 0.96),   // 槽位 3：文档卡（居中微偏右最前）
+        (-5.5, 11.5, 0.72),
+        (5.5, 8.5, 0.80),
+        (-3.5, 5.0, 0.88),
+        (2.0, 1.5, 0.96),
     ];
     let card_w = (folder_w * 0.66).max(26.0);
     let card_h = (folder_h * 0.58).max(22.0);
@@ -630,7 +544,6 @@ fn emit_folder_deck(
         );
     }
 
-    // 3. 第三层：磨砂玻璃前袋（无高亮边框，统一采用中性轮廓色）
     let pocket_h = folder_h * 0.68;
     let pocket_y = center.y + folder_h * 0.5 - pocket_h;
     let pocket_rect = Rect::new(x - 1.5, pocket_y, folder_w + 3.0, pocket_h);
@@ -645,7 +558,6 @@ fn emit_folder_deck(
         z + 9,
     ));
 
-    // 4. 第四层：前袋顶部 1px 镜面高光条 + 内置容量进度槽与充盈条
     primitives.push(surface_alpha(
         Rect::new(x + 10.0, pocket_y + 1.0, (folder_w - 20.0).max(6.0), 1.0),
         0.5,
@@ -683,7 +595,6 @@ fn emit_folder_deck(
         z + 11,
     ));
 
-    // 如果外部注入了真实文件夹/应用图标，在前袋上方居中呈现（不遮挡容量槽）
     if let WidgetIcon::Source(ref source) = *params.icon {
         let icon_box = Rect::new(center.x - 10.0, pocket_y + 4.0, 20.0, 20.0);
         icon_commands.push(IconDrawCommand::centered(
@@ -694,7 +605,6 @@ fn emit_folder_deck(
         ));
     }
 
-    // 5. 第五层：目标端完成勾选角标（恒定图元数，非完成态 alpha = 0）
     let check_alpha = if params.show_check { 1.0 } else { 0.0 };
     let badge_cx = x + folder_w - 3.0;
     let badge_cy = pocket_y + 3.0;
@@ -727,9 +637,6 @@ fn emit_folder_deck(
     );
 }
 
-/// 绘制源端扫描态动态放大镜（恒定 3 个图元、2 个 payload，严格置于前袋与高光条之上）。
-///
-/// 仅在 `Probing` 相位下可见（`alpha = 1.0`），其余相位保持 `alpha = 0.0` 以严守 ADR-0031。
 #[expect(clippy::too_many_arguments)]
 fn emit_probe_magnifier(
     source_center: Vec2,
@@ -753,7 +660,6 @@ fn emit_probe_magnifier(
     let rim_thickness = (lens_r * 0.22).max(2.0);
     let handle_thickness = (lens_r * 0.26).max(2.4);
 
-    // 1. 半透明镜片底色
     primitives.push(surface_alpha(
         Rect::new(
             lens_cx - lens_r,
@@ -767,7 +673,6 @@ fn emit_probe_magnifier(
         z_base,
     ));
 
-    // 2. 单图元解析圆环镜框（`PRIM_ARC`）
     arc_stroke(
         [lens_cx, lens_cy],
         lens_r,
@@ -781,7 +686,6 @@ fn emit_probe_magnifier(
         payloads,
     );
 
-    // 3. 右下 45° 镜柄
     let diag = core::f32::consts::FRAC_1_SQRT_2;
     let start_r = lens_r + rim_thickness * 0.2;
     let end_r = lens_r + lens_r * 0.92;
@@ -797,7 +701,6 @@ fn emit_probe_magnifier(
     );
 }
 
-/// 绘制飞渡微缩玻璃文件卡片（恒定 4 个图元：底座、类型色条、两行骨架线）。
 fn emit_mini_file_card(
     center: Vec2,
     w: f32,
@@ -811,7 +714,6 @@ fn emit_mini_file_card(
     let y = center.y - h * 0.5;
     let a = alpha.clamp(0.0, 1.0);
 
-    // 卡片毛玻璃底座
     primitives.push(glass_panel(
         Rect::new(x, y, w, h),
         5.0,
@@ -822,7 +724,6 @@ fn emit_mini_file_card(
         a,
         z_base,
     ));
-    // 顶部文件类型强调色条
     primitives.push(surface_alpha(
         Rect::new(x + 4.0, y + 4.5, (w * 0.44).max(4.0), 2.8),
         1.4,
@@ -830,7 +731,6 @@ fn emit_mini_file_card(
         a,
         z_base + 1,
     ));
-    // 内容骨架线 1
     primitives.push(surface_alpha(
         Rect::new(x + 4.0, y + 10.0, (w - 8.0).max(4.0), 2.0),
         1.0,
@@ -838,7 +738,6 @@ fn emit_mini_file_card(
         a * 0.75,
         z_base + 1,
     ));
-    // 内容骨架线 2
     primitives.push(surface_alpha(
         Rect::new(x + 4.0, y + 14.2, (w * 0.62).max(4.0), 2.0),
         1.0,
@@ -848,7 +747,6 @@ fn emit_mini_file_card(
     ));
 }
 
-/// 绘制中央静态/状态徽标（恒定图元数：圆形背板 + 4 条 `curve_stroke` 矢量笔画覆盖箭头/暂停/勾选/错误）。
 fn emit_center_badge(
     center: Vec2,
     phase: TransferStagePhase,
@@ -886,7 +784,6 @@ fn emit_center_badge(
         accent_token
     };
 
-    // 通过 4 条恒定笔画 slot 表达不同静态状态图标（未用 slot 置 alpha = 0）
     let (s0, s1, s2, s3) = match phase {
         TransferStagePhase::Done => (
             (
@@ -964,7 +861,6 @@ fn emit_center_badge(
     }
 }
 
-/// 发射迁移流转舞台（支持外部自定义文字排版闭包）。
 #[must_use]
 pub fn emit_transfer_stage_with_shaper<F>(
     _node: u64,
@@ -1006,7 +902,6 @@ where
     let mut icon_commands = Vec::with_capacity(2);
     let z_base = u16::from(CONTROL_LAYER.as_u8());
 
-    // 1. 外框隐形容器（保持语义矩形清晰与可选焦点环）
     if control.focused && control.focus_visible {
         primitives.push(outlined_exempt(
             rect,
@@ -1021,7 +916,6 @@ where
         primitives.push(surface_alpha(rect, 12.0, Token::SURFACE, 0.0, z_base));
     }
 
-    // 2. 中间传输轨道与流光滑块（恒定 2 个图元；仅 Active 态播放流光，Probing 保持静止低存在感）
     let bridge_x = left_x + folder_w * 0.34;
     let bridge_w = (span - folder_w * 0.68).max(24.0);
     let bridge_alpha = if is_active {
@@ -1045,7 +939,6 @@ where
         z_base + 1,
     ));
 
-    // 中间传输流光高亮滑块（仅 Active 态可见并移动，Probing 等其余阶段 alpha = 0）
     let pulse_u = ((state.phase_time * 0.7).sin() + 1.0) * 0.5;
     let pulse_w = (bridge_w * 0.28).max(20.0);
     let pulse_x = bridge_x + pulse_u * (bridge_w - pulse_w).max(0.0);
@@ -1057,7 +950,6 @@ where
         z_base + 2,
     ));
 
-    // 3. 左右双端三层玻璃文件夹（恒定图元与 payload）
     let z_deck = z_base + 3;
     emit_folder_deck(
         &FolderDeckParams {
@@ -1095,7 +987,6 @@ where
         &mut icon_commands,
     );
 
-    // 4. 源端扫描态动态放大镜（恒定 3 图元、2 payload，位于源文件夹前袋之上）
     emit_probe_magnifier(
         Vec2::new(left_x, cy),
         folder_w,
@@ -1108,7 +999,6 @@ where
         &mut payloads,
     );
 
-    // 5. 飞渡的微缩玻璃文件卡片（恒定 4 槽位，仅 Active 态可见）
     let visible_flyers = if is_active {
         match desc.pace {
             TransferPace::FastLink => 4,
@@ -1170,7 +1060,6 @@ where
         );
     }
 
-    // 6. 中央静态状态徽标（非 Active 时展示）
     emit_center_badge(
         Vec2::new(cx, cy),
         desc.phase,
@@ -1180,7 +1069,6 @@ where
         &mut payloads,
     );
 
-    // 7. 端点标题与副标题文本排版（与端点激活/变淡状态协调）
     let label_y = cy + folder_h * 0.5 + 8.0;
     let label_w = (span * 0.55).max(110.0);
     let src_title_rect = Rect::new(left_x - label_w * 0.5, label_y, label_w, 18.0);
@@ -1234,7 +1122,6 @@ where
         &mut payloads,
     );
 
-    // 8. 底部状态胶囊（恒定 2 个背景图元：胶囊底 + 前导状态点）
     let has_caption = desc.caption.is_some();
     let pill_alpha = if has_caption { 1.0 } else { 0.0 };
     let pill_w = (rect.size.x * 0.52).clamp(180.0, 360.0);
@@ -1293,7 +1180,6 @@ where
         );
     }
 
-    // 9. 无障碍语义节点
     let phase_word = match desc.phase {
         TransferStagePhase::Unconfigured => "unconfigured",
         TransferStagePhase::Setup => "ready",
@@ -1334,7 +1220,6 @@ where
     }
 }
 
-/// 发射迁移流转舞台（直接传入空文字回调或预排版版本；声明式推荐使用 `view.add(key, desc)`）。
 #[must_use]
 pub fn emit_transfer_stage(
     node: u64,
@@ -1349,19 +1234,12 @@ pub fn emit_transfer_stage(
 mod tests {
     use super::*;
 
-    /// 单侧文件夹固定发射图元数（背板 1 + 内部四卡 18 + 前袋 1 + 高光/容量 3 + 完成标 3）。
     const FOLDER_DECK_PRIM_COUNT: usize = 26;
-    /// 中间传输流光滑块在无文字发射输出中的固定图元索引。
     const IDX_BRIDGE_PULSE: usize = 2;
-    /// 源端文件夹背板图元索引。
     const IDX_SRC_DECK_START: usize = 3;
-    /// 目标端文件夹背板图元索引。
     const IDX_DST_DECK_START: usize = IDX_SRC_DECK_START + FOLDER_DECK_PRIM_COUNT;
-    /// 源端放大镜图元起始索引（镜片底 + 圆环镜框 + 镜柄，共 3 个图元）。
     const IDX_MAGNIFIER_START: usize = IDX_DST_DECK_START + FOLDER_DECK_PRIM_COUNT;
-    /// 飞渡微缩文件卡片图元起始索引（4 槽位 × 4 图元 = 16 个图元）。
     const IDX_FLYERS_START: usize = IDX_MAGNIFIER_START + 3;
-    /// 单侧文件夹中前袋图元相对偏移（背板 1 + 四张内部多格式卡 18 = 19）。
     const DECK_OFFSET_POCKET: usize = 19;
 
     fn prim_z(prim: &GpuPrimitiveInstance) -> u16 {
@@ -1472,7 +1350,6 @@ mod tests {
             &TransferStageState { phase_time: 0.45 },
         );
 
-        // 源端背板清晰不变淡，目标端背板保持柔和变淡
         let src_alpha = prim_opacity(&out_t0.primitives[IDX_SRC_DECK_START]);
         let dst_alpha = prim_opacity(&out_t0.primitives[IDX_DST_DECK_START]);
         assert!(
@@ -1484,7 +1361,6 @@ mod tests {
             "target should be dimmed in Probing, got {dst_alpha}"
         );
 
-        // 源端放大镜可见（镜片底 + 圆环镜框 + 镜柄），且随时间移动
         let mag_t0 = &out_t0.primitives[IDX_MAGNIFIER_START..IDX_MAGNIFIER_START + 3];
         let mag_t1 = &out_t1.primitives[IDX_MAGNIFIER_START..IDX_MAGNIFIER_START + 3];
         assert!(prim_opacity(&mag_t0[0]) > 0.4);
@@ -1495,7 +1371,6 @@ mod tests {
             "probing magnifier should move smoothly over time"
         );
 
-        // 中间传输流光与全部 4 张飞渡卡片在 Probing 阶段严格不可见（alpha == 0）
         assert_eq!(
             prim_opacity(&out_t0.primitives[IDX_BRIDGE_PULSE]),
             0.0,
@@ -1518,7 +1393,6 @@ mod tests {
             &TransferStageState { phase_time: 0.4 },
         );
 
-        // 源端与目标端双双处于激活清晰态（不变淡）
         let src_alpha = prim_opacity(&out.primitives[IDX_SRC_DECK_START]);
         let dst_alpha = prim_opacity(&out.primitives[IDX_DST_DECK_START]);
         assert!(
@@ -1530,14 +1404,12 @@ mod tests {
             "target should be active in Active phase, got {dst_alpha}"
         );
 
-        // 放大镜在 Active 阶段隐藏
         let mag = &out.primitives[IDX_MAGNIFIER_START..IDX_MAGNIFIER_START + 3];
         assert!(
             mag.iter().all(|p| prim_opacity(p) == 0.0),
             "magnifier must be hidden during Active phase"
         );
 
-        // 中间流光与飞渡文件卡在 Active 阶段可见
         assert!(
             prim_opacity(&out.primitives[IDX_BRIDGE_PULSE]) > 0.5,
             "bridge pulse must be visible during Active phase"
@@ -1566,7 +1438,6 @@ mod tests {
         let mag_lens_z = prim_z(&out.primitives[IDX_MAGNIFIER_START]);
         let mag_rim_z = prim_z(&out.primitives[IDX_MAGNIFIER_START + 1]);
 
-        // 背板 < 内部全部多格式文件图元 < 磨砂玻璃前袋 < 前袋高光/容量条 < 放大镜
         for prim in &src_deck[1..DECK_OFFSET_POCKET] {
             let z = prim_z(prim);
             assert!(

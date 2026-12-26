@@ -1,10 +1,3 @@
-//! 无状态应用更新提示横幅（[`UpdateBannerDesc`] / [`emit_update_banner`]）。
-//!
-//! 严格遵循纯视图零 I/O 边界：本模块不持有网络、磁盘或定时器状态，也不反向依赖
-//! `unbound-updater`。外部更新运行时仅需将当前更新阶段投影为 [`UpdateBannerState`]，
-//! 即可跨应用复用一致的 Fluent 2 紧凑四态更新横幅（`Available` / `Downloading` /
-//! `ReadyToRestart` / `Failed`）。
-
 use accesskit::{Live, Role};
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{CLIP_NONE, GpuClipNode};
@@ -18,35 +11,27 @@ use crate::primitive::{curve_stroke, glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 更新横幅默认推荐高度（单位：dp）。
 pub const UPDATE_BANNER_DEFAULT_HEIGHT: f32 = 44.0;
 
-/// 主动作按钮子节点 ID 偏移。
 const PRIMARY_NODE_SALT: u64 = 0x5550_4442_0000_0001;
-/// 次动作按钮子节点 ID 偏移。
 const SECONDARY_NODE_SALT: u64 = 0x5550_4442_0000_0002;
-/// 关闭按钮子节点 ID 偏移。
 const DISMISS_NODE_SALT: u64 = 0x5550_4442_0000_0003;
 
-/// 推导主动作按钮的稳定子节点 ID。
 #[must_use]
 pub const fn update_banner_primary_node(base: u64) -> u64 {
     base.wrapping_add(PRIMARY_NODE_SALT)
 }
 
-/// 推导次动作按钮的稳定子节点 ID。
 #[must_use]
 pub const fn update_banner_secondary_node(base: u64) -> u64 {
     base.wrapping_add(SECONDARY_NODE_SALT)
 }
 
-/// 推导关闭按钮的稳定子节点 ID。
 #[must_use]
 pub const fn update_banner_dismiss_node(base: u64) -> u64 {
     base.wrapping_add(DISMISS_NODE_SALT)
 }
 
-/// 将命中的子节点 ID 映射为 [`UpdateBannerAction`]。
 #[must_use]
 pub const fn update_banner_action_for_hit(base: u64, hit_node: u64) -> Option<UpdateBannerAction> {
     if hit_node == update_banner_primary_node(base) {
@@ -60,70 +45,43 @@ pub const fn update_banner_action_for_hit(base: u64, hit_node: u64) -> Option<Up
     }
 }
 
-/// 更新横幅的四态纯视图状态。
 #[derive(Clone, Debug, PartialEq)]
 pub enum UpdateBannerState {
-    /// 发现可用新版本，引导用户开始更新或稍后处理。
     Available {
-        /// 新版本号标签（例如 `"v1.4.0"`）。
         version: String,
-        /// 可选简短版本摘要。
         summary: Option<String>,
     },
-    /// 正在后台下载更新包，展示紧凑进度条与取消入口。
     Downloading {
-        /// 目标版本号标签。
         version: String,
-        /// 归一化下载进度（`0.0..=1.0`；`None` 表示不确定进度）。
         progress: Option<f32>,
-        /// 可选速率或字节数详情（例如 `"12.4 / 24.0 MB"`）。
         detail: Option<String>,
     },
-    /// 更新包已校验就绪，引导用户立即重启应用完成安装。
     ReadyToRestart {
-        /// 已就绪版本号标签。
         version: String,
     },
-    /// 更新检查或下载失败，展示错误摘要并提供重试入口。
     Failed {
-        /// 面向用户的错误摘要。
         reason: String,
     },
 }
 
-/// 更新横幅的用户点击动作。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UpdateBannerAction {
-    /// 主动作（`Available` 开始更新、`Downloading` 取消、`ReadyToRestart` 立即重启、`Failed` 重试）。
     Primary,
-    /// 次动作（例如稍后提醒）。
     Secondary,
-    /// 关闭或忽略当前横幅。
     Dismiss,
 }
 
-/// 更新横幅的可本地化文案表（默认英文，宿主可按语言覆写）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateBannerLabels {
-    /// `Available` 态标题前缀。
     pub available_prefix: String,
-    /// `Downloading` 态标题前缀。
     pub downloading_prefix: String,
-    /// `ReadyToRestart` 态标题前缀。
     pub ready_prefix: String,
-    /// `Failed` 态标题前缀。
     pub failed_prefix: String,
-    /// `Available` 态主按钮文案。
     pub action_update: String,
-    /// `Downloading` 态主按钮文案。
     pub action_cancel: String,
-    /// `ReadyToRestart` 态主按钮文案。
     pub action_restart: String,
-    /// `Failed` 态主按钮文案。
     pub action_retry: String,
-    /// 次动作按钮文案。
     pub action_later: String,
-    /// 关闭按钮无障碍标签。
     pub action_dismiss: String,
 }
 
@@ -144,57 +102,36 @@ impl Default for UpdateBannerLabels {
     }
 }
 
-/// 更新横幅各交互子部件的视觉状态。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UpdateBannerPartStates {
-    /// 横幅整体状态（禁用与焦点环）。
     pub container: ControlState,
-    /// 主动作按钮状态。
     pub primary: ControlState,
-    /// 次动作按钮状态。
     pub secondary: ControlState,
-    /// 关闭按钮状态。
     pub dismiss: ControlState,
 }
 
-/// 更新横幅几何布局切分结果。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UpdateBannerLayout {
-    /// 左侧 16×16 圆形状态徽章区域。
     pub badge_rect: Rect,
-    /// 中间主文案区域。
     pub text_rect: Rect,
-    /// 下载态进度条底轨区域（非下载态为 `None`）。
     pub progress_track_rect: Option<Rect>,
-    /// 下载态进度条填充区域（非下载态为 `None`）。
     pub progress_fill_rect: Option<Rect>,
-    /// 右侧主动作按钮区域。
     pub primary_button_rect: Rect,
-    /// 可选次动作按钮区域。
     pub secondary_button_rect: Option<Rect>,
-    /// 可选关闭按钮区域。
     pub dismiss_button_rect: Option<Rect>,
 }
 
-/// 无状态更新横幅描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct UpdateBannerDesc {
-    /// 横幅外框矩形。
     pub rect: Rect,
-    /// 当前四态更新视图状态。
     pub state: UpdateBannerState,
-    /// 本地化文案表。
     pub labels: UpdateBannerLabels,
-    /// 是否显示右侧关闭按钮（默认 `true`）。
     pub dismissible: bool,
-    /// 是否在适用状态（`Available` / `ReadyToRestart`）显示次动作按钮（默认 `true`）。
     pub show_secondary: bool,
-    /// 基础绘制层级 z-index。
     pub z: u16,
 }
 
 impl UpdateBannerDesc {
-    /// 构造默认配置的更新横幅描述符。
     #[must_use]
     pub fn new(rect: Rect, state: UpdateBannerState) -> Self {
         Self {
@@ -207,47 +144,40 @@ impl UpdateBannerDesc {
         }
     }
 
-    /// 替换本地化文案表。
     #[must_use]
     pub fn with_labels(mut self, labels: UpdateBannerLabels) -> Self {
         self.labels = labels;
         self
     }
 
-    /// 按指定 [`crate::Locale`] 注入内置本地化文案表。
     #[must_use]
     pub fn with_locale(self, locale: crate::Locale) -> Self {
         self.with_labels(UpdateBannerLabels::for_locale(locale))
     }
 
-    /// 判断当前更新横幅是否已显式覆盖默认文案表。
     #[must_use]
     pub fn has_custom_labels(&self) -> bool {
         self.labels != UpdateBannerLabels::default()
     }
 
-    /// 设置是否显示关闭按钮。
     #[must_use]
     pub fn with_dismissible(mut self, dismissible: bool) -> Self {
         self.dismissible = dismissible;
         self
     }
 
-    /// 设置是否显示次动作按钮。
     #[must_use]
     pub fn with_secondary(mut self, show_secondary: bool) -> Self {
         self.show_secondary = show_secondary;
         self
     }
 
-    /// 设置基础绘制层级 z-index。
     #[must_use]
     pub fn with_z(mut self, z: u16) -> Self {
         self.z = z;
         self
     }
 
-    /// 返回当前状态对应的语义严重级别。
     #[must_use]
     pub const fn severity(&self) -> Severity {
         match self.state {
@@ -259,7 +189,6 @@ impl UpdateBannerDesc {
         }
     }
 
-    /// 生成面向用户的紧凑标题文本。
     #[must_use]
     pub fn headline_text(&self) -> String {
         match &self.state {
@@ -299,7 +228,6 @@ impl UpdateBannerDesc {
         }
     }
 
-    /// 返回当前状态对应的主动作按钮文案。
     #[must_use]
     pub fn primary_label(&self) -> &str {
         match self.state {
@@ -310,7 +238,6 @@ impl UpdateBannerDesc {
         }
     }
 
-    /// 返回当前状态对应的可选次动作按钮文案。
     #[must_use]
     pub fn secondary_label(&self) -> Option<&str> {
         if !self.show_secondary {
@@ -324,7 +251,6 @@ impl UpdateBannerDesc {
         }
     }
 
-    /// 计算横幅内部各子区域几何布局。
     #[must_use]
     pub fn layout(&self) -> UpdateBannerLayout {
         let r = self.rect;
@@ -408,7 +334,6 @@ impl UpdateBannerDesc {
     }
 }
 
-/// 发射无状态更新横幅图元、多部件命中区域与无障碍节点。
 #[must_use]
 pub fn emit_update_banner(
     node: u64,
@@ -438,7 +363,6 @@ pub fn emit_update_banner(
         Severity::Error => (Token::ERROR_SOFT, Token::ERROR),
     };
 
-    // 1. 横幅主容器：对齐 WinUI InfoBar 的 4px 圆角与柔和语义底色。
     primitives.push(outlined(
         desc.rect,
         4.0,
@@ -449,7 +373,6 @@ pub fn emit_update_banner(
         desc.z,
     ));
 
-    // 2. 左侧 16×16 语义圆形徽章与状态符号。
     primitives.push(surface(
         layout.badge_rect,
         layout.badge_rect.size.x * 0.5,
@@ -460,7 +383,6 @@ pub fn emit_update_banner(
     let by = layout.badge_rect.center().y;
     match desc.state {
         UpdateBannerState::Available { .. } | UpdateBannerState::Downloading { .. } => {
-            // 向下箭头符号，清晰表达“有更新/下载中”。
             curve_stroke(
                 [bx, by - 3.6],
                 [bx, by + 3.2],
@@ -490,7 +412,6 @@ pub fn emit_update_banner(
             );
         }
         UpdateBannerState::ReadyToRestart { .. } => {
-            // 勾选符号，表达更新包已验证就绪。
             curve_stroke(
                 [bx - 3.5, by + 0.2],
                 [bx - 1.0, by + 2.8],
@@ -511,7 +432,6 @@ pub fn emit_update_banner(
             );
         }
         UpdateBannerState::Failed { .. } => {
-            // 叉号符号，表达更新失败。
             curve_stroke(
                 [bx - 3.0, by - 3.0],
                 [bx + 3.0, by + 3.0],
@@ -533,7 +453,6 @@ pub fn emit_update_banner(
         }
     }
 
-    // 3. 下载态紧凑进度条（仅 Downloading 态绘制）。
     if let Some(track) = layout.progress_track_rect {
         primitives.push(surface(track, 1.5, Token::SURFACE_SUNKEN, desc.z + 1));
     }
@@ -546,7 +465,6 @@ pub fn emit_update_banner(
     let mut sub_hits = smallvec::SmallVec::new();
     let mut sub_a11y = smallvec::SmallVec::new();
 
-    // 4. 次动作按钮（Subtle 风格）。
     if let (Some(sec_rect), Some(sec_label)) =
         (layout.secondary_button_rect, desc.secondary_label())
     {
@@ -598,7 +516,6 @@ pub fn emit_update_banner(
         ));
     }
 
-    // 5. 主动作按钮（强调色或柔和按钮）。
     let pri_disabled = states.container.disabled || states.primary.disabled;
     let is_cancel = matches!(desc.state, UpdateBannerState::Downloading { .. });
     let (pri_fill, pri_ink, pri_border) = if pri_disabled {
@@ -663,7 +580,6 @@ pub fn emit_update_banner(
         .disabled(pri_disabled),
     ));
 
-    // 6. 右侧关闭按钮（Subtle 风格）。
     if let Some(close_r) = layout.dismiss_button_rect {
         let close_disabled = states.container.disabled || states.dismiss.disabled;
         let close_fill = if close_disabled {
@@ -721,7 +637,6 @@ pub fn emit_update_banner(
         ));
     }
 
-    // 7. 焦点环与主文案字形（硬件裁剪在文本安全区内，避开左侧徽章与右侧按钮/关闭按钮）。
     let focus_visual =
         (states.container.focus_visible).then(|| crate::FocusVisualSpec::standard(desc.rect, 4.0));
     let clip_left = (layout.text_rect.origin.x - 1.0)
@@ -788,7 +703,6 @@ pub fn emit_update_banner(
     }
 }
 
-/// 借助调用方提供的字形塑形闭包直接发射完整更新横幅。
 #[must_use]
 pub fn emit_update_banner_with_shaper<F>(
     node: u64,

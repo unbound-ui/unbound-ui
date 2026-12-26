@@ -1,55 +1,19 @@
-//! 双格式分页字形图集，支持按帧代际 LRU 淘汰。
-//!
-//! 两个独立的 `Texture2DArray`：
-//!
-//! * `Atlas_R8` —— 每像素 1 字节，每个字形包含 8 个水平亚像素相位（⅛ px）。
-//!   标准 UI 文本仅需覆盖率，为其分配每纹素 4 字节会使图集体积膨胀四倍
-//!   却无任何视觉收益。
-//! * `Atlas_RGBA8` —— 彩色 Emoji 与多通道距离场，必须使用四通道存储。
-//!
-//!
-//! 页内采用架子（shelf）分配策略并维护空闲矩形列表，使被淘汰的字形留下
-//! 可复用的空洞而非永久碎片。淘汰依据**帧代际**而非挂钟时间：上一帧刚用过的
-//! 字形绝不会比一千帧未用的字形先被淘汰，无论那些帧实际耗时多久。
-//!
-//!
-
 use rustc_hash::FxHashMap;
 
 use crate::settings::PhaseMode;
 
-/// 标识单个已光栅化的字形变体。
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct GlyphKey {
-    /// 字体内的字形 ID。
     pub glyph_id: u16,
-    /// 水平亚像素相位（0..7，步长 ⅛ px）；非亚像素图集为 0。
     pub phase: u8,
-    /// 1 表示距离场，0 表示普通覆盖率位图。
     pub sdf: u8,
-    /// 舍入到 ¼ px 的字号，使 0.1px 的动画步进不会引发缓存抖动。
     pub size_q4: u16,
-    /// 字形所属的字体（face）。
     pub face: u32,
-    /// 光栅化该字形时使用的字重。
-    ///
-    /// 光栅化结果取决于字重，因此必须纳入键中：同一字形的两种字重对应两张不同图像。
-    ///
     pub weight: u16,
-    /// 当字形使用合成斜体倾斜光栅化时为 1。
-    ///
-    /// 即使字形 ID 与字体相同，倾斜后的光栅结果也是与正体不同的图像。
-    ///
     pub italic: u8,
-    /// Emoji 呈现模式（0: 彩色, 1: 单色）。
     pub presentation: u8,
-    /// 调色板索引（用于彩色 Emoji 调色板区分）。
     pub palette_index: u16,
-    /// 彩色簇标识（簇内字形 id 的哈希）；`0` 表示单字形路径。
-    ///
-    /// 一个簇可能由多个字形组成，位图属于整簇而不是其中某个字形，
-    /// 因此不能只按 `glyph_id` 缓存——那会让共享前缀的不同序列串味。
     pub cluster_hash: u64,
 }
 
@@ -59,7 +23,6 @@ impl GlyphKey {
         Self::styled(glyph_id, size, phase, sdf, face, 400, false)
     }
 
-    /// 完整缓存键，包含字重、斜体倾斜标记与亚像素相位档位掩码。
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub fn styled_with_mode(
@@ -88,17 +51,12 @@ impl GlyphKey {
         }
     }
 
-    /// 标记该键属于一个多字形彩色簇。
-    ///
-    /// `cluster_hash` 由 [`crate::composite::cluster_hash`] 产出；传 `0` 或单字形簇的
-    /// 哈希（同样是 `0`）等价于单字形路径。
     #[must_use]
     pub fn with_cluster(mut self, cluster_hash: u64) -> Self {
         self.cluster_hash = cluster_hash;
         self
     }
 
-    /// 完整缓存键，包含字重与斜体倾斜标记（默认 8 相位）。
     #[must_use]
     pub fn styled(
         glyph_id: u16,
@@ -124,7 +82,6 @@ impl GlyphKey {
     }
 }
 
-/// 字形在图集中的驻留位置。
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct GlyphSlot {
@@ -133,9 +90,7 @@ pub struct GlyphSlot {
     pub y: u32,
     pub w: u32,
     pub h: u32,
-    /// 归一化纹理坐标 `[u0, v0, u1, v1]`。
     pub uv: [f32; 4],
-    /// 最近一次请求该槽位的帧号。
     pub last_used: u64,
 }
 
@@ -146,24 +101,18 @@ impl GlyphSlot {
     }
 }
 
-/// 图集尺寸与容量配置。
 #[derive(Copy, Clone, Debug)]
 pub struct AtlasConfig {
     pub page_size: u32,
     pub max_layers: u32,
-    /// 字形间的透明边距，防止双线性采样将相邻字形混入当前字形。
-    ///
     pub padding: u32,
 }
 
 impl Default for AtlasConfig {
     fn default() -> Self {
         Self {
-            // 与 `unbound-gpu::atlas::INITIAL_PAGE_SIZE`（512）对齐，避免首页 UV 缩小 4 倍。
             page_size: 512,
             max_layers: 8,
-            // ADR-0120：字形级四周已带 2 px 透明边距，槽位级右/下收紧至 1 px，
-            // 维持 5 px 墨迹总间距与 1 px UV 间隙，零渗色前提下提升小字号装箱密度。
             padding: 1,
         }
     }
@@ -173,7 +122,6 @@ impl Default for AtlasConfig {
 struct Shelf {
     y: u32,
     height: u32,
-    /// 当前架子上可分配的下一个 x 坐标。
     cursor: u32,
 }
 
@@ -189,11 +137,9 @@ struct FreeRect {
 #[derive(Debug, Default)]
 struct Page {
     shelves: Vec<Shelf>,
-    /// 可新建架子的下一个 y 坐标（位于最后一个架子下方）。
     next_y: u32,
 }
 
-/// 单一格式的图集：`max_layers` 页，每页 `page_size²` 纹素。
 #[derive(Debug)]
 pub struct Atlas {
     config: AtlasConfig,
@@ -202,7 +148,6 @@ pub struct Atlas {
     free: Vec<FreeRect>,
     clock: u64,
     evictions: u64,
-    /// 当前已分配的纹素存储字节数（页数 × page_size² × bpp）。
     pub bytes_per_texel: u32,
 }
 
@@ -220,7 +165,6 @@ impl Atlas {
         }
     }
 
-    /// 推进帧时钟并将指定槽位标记为已使用。
     pub fn begin_frame(&mut self, frame: u64) {
         self.clock = frame;
     }
@@ -235,7 +179,6 @@ impl Atlas {
         self.pages.len() as u32
     }
 
-    /// 当前已分配的图集页数（层数）。
     #[must_use]
     pub fn page_count(&self) -> usize {
         self.pages.len()
@@ -246,7 +189,6 @@ impl Atlas {
         self.slots.len()
     }
 
-    /// 枚举指定图集层中所有已装箱字形的只读槽位与键信息（按 `(y, x)` 升序）。
     #[must_use]
     pub fn layer_slots(&self, layer: u32) -> Vec<(GlyphKey, GlyphSlot)> {
         let mut entries: Vec<(GlyphKey, GlyphSlot)> = self
@@ -268,7 +210,6 @@ impl Atlas {
         self.evictions
     }
 
-    /// 迄今已预留的纹素内存字节数。
     #[must_use]
     pub fn memory_bytes(&self) -> u64 {
         u64::from(self.pages.len() as u32)
@@ -277,7 +218,6 @@ impl Atlas {
             * u64::from(self.bytes_per_texel)
     }
 
-    /// 查找已存在的槽位并刷新其帧代际。
     pub fn touch(&mut self, key: &GlyphKey) -> Option<GlyphSlot> {
         let clock = self.clock;
         let slot = self.slots.get_mut(key)?;
@@ -285,12 +225,6 @@ impl Atlas {
         Some(*slot)
     }
 
-    /// 为 `key` 预留 `w × h` 空间，空间不足时淘汰最冷槽位。
-    ///
-    /// 仅当请求尺寸无法放入单页时返回 `None`。
-    ///
-    /// 被淘汰字形的键会追加到 `evicted`，以便调用方清理自身缓存条目。
-    ///
     pub fn allocate(
         &mut self,
         key: GlyphKey,
@@ -314,21 +248,11 @@ impl Atlas {
             return Some(existing);
         }
 
-        // 首先尝试在不淘汰任何条目的情况下分配。
         if let Some(slot) = self.try_place(need_w, need_h, w, h) {
             self.slots.insert(key, slot);
             return Some(slot);
         }
 
-        // 空间不足：释放足够多的最冷槽位以容纳当前请求。当新字形比最冷常驻字形
-        // 更宽时，单次淘汰并不够——48 px 的字形无法塞进句号的 8 px 矩形中——
-        // 若此时直接放弃，会导致该字形从本帧中悄然丢失。
-        //
-        //
-        //
-        // 批量淘汰具有事务性：仅当放置成功后才向调用方报告淘汰列表，
-        // 若分配最终失败，则将所有槽位（及所有空闲矩形）原样回滚。
-        //
         const MAX_EVICTIONS_PER_ALLOCATION: usize = 16;
         let free_before = self.free.clone();
         let mut batch: Vec<(GlyphKey, GlyphSlot)> = Vec::new();
@@ -342,8 +266,6 @@ impl Atlas {
             match self.evict_coldest() {
                 Some(entry) => {
                     batch.push(entry);
-                    // 相邻空洞只有合并后才有用：16 个独立的 8 px 矩形依然放不下 48 px 字形。
-                    //
                     self.coalesce_free_rects();
                 }
                 None => break None,
@@ -354,8 +276,6 @@ impl Atlas {
             evicted.extend(batch.into_iter().map(|(key, _)| key));
             return Some(slot);
         }
-        // 最后手段：清空最冷的一整页。请求已确认能放入单页，
-        // 因此空白页必定能够接纳它。
         if need_w <= self.config.page_size
             && need_h <= self.config.page_size
             && self.reset_coldest_page(&mut batch)
@@ -380,12 +300,6 @@ impl Atlas {
         None
     }
 
-    /// 合并共享同一条边的空闲矩形。
-    ///
-    /// 淘汰会按字形逐个归还矩形，释放一连串相邻字形后往往会留下一排大字形
-    /// 无法使用的小空洞。将它们合并（水平方向同行等高，垂直方向同列等宽）
-    /// 可将这些碎片重新整理为可用空间。
-    ///
     fn coalesce_free_rects(&mut self) {
         let mut merged = true;
         while merged {
@@ -426,11 +340,6 @@ impl Atlas {
         }
     }
 
-    /// 淘汰最近最少使用（LRU）页上的所有字形并将该页置空。
-    ///
-    /// 仅当任意有界次数的单条目淘汰都无法满足请求（即图集确实已满）时触发。
-    /// 若没有可重置的页则返回 `false`。
-    ///
     fn reset_coldest_page(&mut self, batch: &mut Vec<(GlyphKey, GlyphSlot)>) -> bool {
         let mut best: Option<(u64, usize)> = None;
         for (index, page) in self.pages.iter().enumerate() {
@@ -474,7 +383,6 @@ impl Atlas {
     fn try_place(&mut self, need_w: u32, need_h: u32, w: u32, h: u32) -> Option<GlyphSlot> {
         let page_size = self.config.page_size;
 
-        // 1. 从回收的空闲矩形中执行最佳适配（Best-fit）。
         let mut best: Option<usize> = None;
         for (i, r) in self.free.iter().enumerate() {
             if r.w >= need_w && r.h >= need_h {
@@ -512,8 +420,6 @@ impl Atlas {
             return Some(self.make_slot(r.layer, r.x, r.y, w, h));
         }
 
-        // 2. 现有架子（首次适配）。先按索引找到目标，使 `self.pages` 的可变借用
-        //    只发生一次。
         let mut hit: Option<(usize, usize, u32, u32)> = None;
         'outer: for (layer, page) in self.pages.iter().enumerate() {
             for (si, shelf) in page.shelves.iter().enumerate() {
@@ -528,7 +434,6 @@ impl Atlas {
             return Some(self.make_slot(layer as u32, x, y, w, h));
         }
 
-        // 3. 在现有页底部新建一个架子。
         let mut new_shelf: Option<(usize, u32)> = None;
         for (layer, page) in self.pages.iter().enumerate() {
             if page.next_y + need_h <= page_size {
@@ -547,7 +452,6 @@ impl Atlas {
             return Some(self.make_slot(layer as u32, 0, y, w, h));
         }
 
-        // 4. 分配全新的纹理层。
         if (self.pages.len() as u32) < self.config.max_layers {
             let mut page = Page::default();
             page.shelves.push(Shelf {
@@ -582,13 +486,6 @@ impl Atlas {
         }
     }
 
-    /// 淘汰最近最少使用的槽位，并将其矩形归还空闲池。
-    ///
-    /// 同时返回被淘汰的键与槽位，以便调用方上报淘汰记录并在后续分配仍失败时
-    /// 放回该字形：矩形归还空闲池后会立即分配给下一个字形，因此陈旧缓存项
-    /// 会指向别人的纹素数据。
-    ///
-    ///
     fn evict_coldest(&mut self) -> Option<(GlyphKey, GlyphSlot)> {
         let (&key, &slot) = self
             .slots
@@ -607,7 +504,6 @@ impl Atlas {
         Some((key, slot))
     }
 
-    /// 丢弃指定字形（例如字体已被卸载）。
     pub fn remove(&mut self, key: &GlyphKey) -> Option<GlyphSlot> {
         let slot = self.slots.remove(key)?;
         let pad = self.config.padding;
@@ -621,7 +517,6 @@ impl Atlas {
         Some(slot)
     }
 
-    /// 已分配纹理层的占用率，范围 `0..=1`。
     #[must_use]
     pub fn occupancy(&self) -> f32 {
         if self.pages.is_empty() {
@@ -634,7 +529,6 @@ impl Atlas {
         used as f32 / total as f32
     }
 
-    /// 清空图集内已分配的页、架子与已分配槽位，并释放底层堆容量。
     pub fn clear(&mut self) {
         self.pages.clear();
         self.pages.shrink_to_fit();
@@ -646,37 +540,23 @@ impl Atlas {
     }
 }
 
-/// 图集生效状态只读报告。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct AtlasReport {
-    /// R8 覆盖率图集占用显存字节数。
     pub r8_bytes: u64,
-    /// RGBA8 图集是否已开辟。
     pub rgba_allocated: bool,
-    /// RGBA8 图集占用显存字节数。
     pub rgba_bytes: u64,
-    /// 总显存字节数。
     pub total_bytes: u64,
 }
 
-/// 渲染器绑定的一对图集（`Atlas_R8` + `Atlas_RGBA8`）。
 #[derive(Debug)]
 pub struct GlyphAtlas {
-    /// 图集初始配置（用于按需懒分配 RGBA 图集）。
     config: AtlasConfig,
-    /// 覆盖率图集，每纹素 1 字节；同一字形按 [`SUBPIXEL_PHASES`] 个亚像素相位各存一份。
     pub r8: Atlas,
-    /// 彩色 Emoji 与距离场，每纹素 4 字节；按需懒分配。
     pub rgba: Option<Box<Atlas>>,
-    /// 渲染器每帧递增的代际计数器。
     pub frame: u64,
-    /// 输出到 GPU `AtlasSet` 时的起始层偏移（默认 `0`，供多缓存共享同一 `AtlasSet` 时物理隔离层段）。
     base_layer: u32,
 }
 
-/// R8 图集存储的水平亚像素相位数。
-///
-/// 必须与 [`GlyphKey`] 的相位掩码保持一致：八相位时键里只留 3 位。
 pub const SUBPIXEL_PHASES: u8 = 8;
 
 impl Default for GlyphAtlas {
@@ -697,41 +577,34 @@ impl GlyphAtlas {
         }
     }
 
-    /// 获取图集配置。
     #[must_use]
     pub fn config(&self) -> AtlasConfig {
         self.config
     }
 
-    /// 返回输出到 GPU `AtlasSet` 时的层索引基址偏移。
     #[must_use]
     pub const fn base_layer(&self) -> u32 {
         self.base_layer
     }
 
-    /// 设置输出到 GPU `AtlasSet` 时的层索引基址偏移。
     pub fn set_base_layer(&mut self, base_layer: u32) {
         self.base_layer = base_layer;
     }
 
-    /// 获取 RGBA 图集只读引用（若已分配）。
     #[must_use]
     pub fn rgba(&self) -> Option<&Atlas> {
         self.rgba.as_deref()
     }
 
-    /// 获取 RGBA 图集可变引用（若已分配）。
     pub fn rgba_mut(&mut self) -> Option<&mut Atlas> {
         self.rgba.as_deref_mut()
     }
 
-    /// 是否已开辟 RGBA 图集。
     #[must_use]
     pub fn has_rgba(&self) -> bool {
         self.rgba.is_some()
     }
 
-    /// 导出 R8 图集指定层的只读装箱子项矩形与字形键列表。
     #[must_use]
     pub fn packing_snapshot_r8(&self, layer: u32) -> Vec<(GlyphKey, GlyphSlot)> {
         let Some(local_layer) = layer.checked_sub(self.base_layer) else {
@@ -740,7 +613,6 @@ impl GlyphAtlas {
         self.r8.layer_slots(local_layer)
     }
 
-    /// 导出 RGBA8 图集指定层的只读装箱子项矩形与字形键列表。
     #[must_use]
     pub fn packing_snapshot_rgba(&self, layer: u32) -> Vec<(GlyphKey, GlyphSlot)> {
         let Some(local_layer) = layer.checked_sub(self.base_layer) else {
@@ -751,7 +623,6 @@ impl GlyphAtlas {
             .map_or_else(Vec::new, |rgba| rgba.layer_slots(local_layer))
     }
 
-    /// 按需初始化并返回 RGBA 图集的可变引用。
     pub fn ensure_rgba(&mut self) -> &mut Atlas {
         let config = self.config;
         let frame = self.frame;
@@ -762,7 +633,6 @@ impl GlyphAtlas {
         })
     }
 
-    /// 开始新一帧；同时刷新淘汰时钟。
     pub fn begin_frame(&mut self, frame: u64) {
         self.frame = frame;
         self.r8.begin_frame(frame);
@@ -771,9 +641,6 @@ impl GlyphAtlas {
         }
     }
 
-    /// 为指定亚像素相位下的字形分配覆盖率存储空间。
-    ///
-    /// 被淘汰字形的键会追加到 `evicted`，以便调用方清理自身缓存条目。
     pub fn allocate_coverage(
         &mut self,
         key: GlyphKey,
@@ -784,13 +651,6 @@ impl GlyphAtlas {
         self.r8.allocate(key, w, h, evicted)
     }
 
-    /// 分配 RGBA 存储空间（彩色 Emoji）。
-    ///
-    /// 键中携带相位、字重与斜体倾斜标记，因为不同相位（或字重、倾斜度）
-    /// 生成的光栅结果是完全不同的图像。遗漏其中任意一项都会导致两个变体
-    /// 共享同一图集矩形，第二次上传将覆盖第一次的纹素。
-    ///
-    /// 被淘汰字形的键会追加到 `evicted`，以便调用方清理自身缓存条目。
     pub fn allocate_color(
         &mut self,
         key: GlyphKey,
@@ -801,9 +661,6 @@ impl GlyphAtlas {
         self.ensure_rgba().allocate(key, w, h, evicted)
     }
 
-    /// 分配 SDF 欧氏距离场存储空间。
-    ///
-    /// 被淘汰字形的键会追加到 `evicted`，以便调用方清理自身缓存条目。
     pub fn allocate_sdf(
         &mut self,
         key: GlyphKey,
@@ -814,34 +671,27 @@ impl GlyphAtlas {
         self.ensure_rgba().allocate(key, w, h, evicted)
     }
 
-    /// 当前已分配的图集纹素内存字节数。未分配 RGBA 时仅计入 R8 显存大小。
     #[must_use]
     pub fn allocated_bytes(&self) -> u64 {
         self.r8.memory_bytes() + self.rgba.as_ref().map_or(0, |a| a.memory_bytes())
     }
 
-    /// 两个图集占用的总纹素内存。未分配 RGBA 时仅计入 R8 显存大小。
     #[must_use]
     pub fn memory_bytes(&self) -> u64 {
         self.allocated_bytes()
     }
 
-    /// 渲染器必须绑定的纹理层数。
     #[must_use]
     pub fn layer_count(&self) -> u32 {
         let rgba_layers = self.rgba.as_ref().map_or(0, |a| a.layer_count());
         self.r8.layer_count().max(rgba_layers)
     }
 
-    /// 两个图集已分配的总页数。
     #[must_use]
     pub fn page_count(&self) -> usize {
         self.r8.page_count() + self.rgba.as_ref().map_or(0, |a| a.page_count())
     }
 
-    /// 清空图集。
-    ///
-    /// 若 `self.rgba` 为 `Some(ref mut page)`，清空其条目；若为 `None` 则无操作。
     pub fn clear(&mut self) {
         self.r8.clear();
         if let Some(rgba) = self.rgba.as_mut() {
@@ -849,7 +699,6 @@ impl GlyphAtlas {
         }
     }
 
-    /// 应用渲染设置，按需重置或保持图集配置。
     pub fn apply_settings(&mut self, settings: &crate::settings::TextRenderSettings) {
         if self.config.padding != settings.padding {
             self.config.padding = settings.padding;
@@ -857,7 +706,6 @@ impl GlyphAtlas {
         }
     }
 
-    /// 应用新图集配置，并在配置变化时清空图集。
     pub fn apply_config(&mut self, config: AtlasConfig) {
         if self.config.page_size != config.page_size
             || self.config.max_layers != config.max_layers
@@ -873,7 +721,6 @@ impl GlyphAtlas {
         }
     }
 
-    /// 获取图集生效状态只读报告。
     #[must_use]
     pub fn report(&self) -> AtlasReport {
         let r8_bytes = self.r8.memory_bytes();
@@ -962,7 +809,6 @@ mod tests {
             },
             1,
         );
-        // 用 16x16 字形填满单个 64x64 页。
         a.begin_frame(1);
         let mut keys = Vec::new();
         for i in 0..16u16 {
@@ -973,7 +819,6 @@ mod tests {
             );
             keys.push(key);
         }
-        // 访问除字形 0 以外的所有字形，使字形 0 成为最冷条目。
         a.begin_frame(2);
         for key in keys.iter().skip(1) {
             assert!(a.allocate(*key, 16, 16, &mut evicted).is_some());
@@ -1028,13 +873,6 @@ mod tests {
         assert_ne!((s0.x, s0.y), (s2.x, s2.y));
     }
 
-    /// 字重和斜体倾斜会改变光栅结果，因此必须作为键的一部分。
-    ///
-    ///
-    /// `FAKE_ITALIC` 会使 swash 从同一字体 ID 生成**倾斜**的光栅结果，
-    /// 因此同一字形的斜体与正体在键的其余部分完全相同。若键中不含倾斜标记，
-    /// 两者将共享同一个图集矩形，后者会覆盖前者。
-    ///
     #[test]
     fn weight_and_italic_are_part_of_the_key() {
         let mut evicted = Vec::new();
@@ -1049,12 +887,6 @@ mod tests {
         assert_ne!((s0.x, s0.y), (s2.x, s2.y), "bold must not share a slot");
     }
 
-    /// 彩色图集也必须将亚像素相位纳入键中。
-    ///
-    /// 在不同亚像素相位下光栅化的距离场（或彩色 Emoji）是不同的图像。
-    /// 遗漏相位曾导致两个相位共享同一矩形，第二次上传覆盖了第一次的纹素。
-    ///
-    ///
     #[test]
     fn the_colour_atlas_keys_on_the_phase() {
         let mut evicted = Vec::new();
@@ -1071,9 +903,6 @@ mod tests {
         );
     }
 
-    /// 被淘汰的字形必须上报，以便调用方清理缓存条目：矩形归还空闲池后
-    /// 会被分配给下一个字形。
-    ///
     #[test]
     fn eviction_reports_the_evicted_key() {
         let mut evicted = Vec::new();
@@ -1103,10 +932,6 @@ mod tests {
         assert_eq!(evicted[0], keys[0], "the coldest glyph is evicted");
     }
 
-    /// 失败的分配绝不能破坏已存活的字形。
-    ///
-    /// 为腾出空间而执行的淘汰具有破坏性：若重试依然失败，一个无关且完好的
-    /// 字形就会白白丢失。
     #[test]
     fn a_failed_allocation_leaves_the_atlas_untouched() {
         let mut evicted = Vec::new();
@@ -1119,17 +944,12 @@ mod tests {
             1,
         );
         a.begin_frame(1);
-        // 16 px 字形加上 1 px 边距：每条 64 px 架子可放 3 个，每页可放 3 条架子，
-        // 因此 9 个字形恰好填满整页。
         for i in 0..9u16 {
             let key = GlyphKey::new(i, 16.0, 0, false, 1);
             assert!(a.allocate(key, 16, 16, &mut evicted).is_some());
         }
         let before = a.len();
         assert_eq!(before, 9);
-        // 64 px 加上 1 px 边距比整页更宽，因此该请求永远无法满足：
-        // 途中尝试的所有淘汰都必须全部回滚。
-        //
         let impossible = GlyphKey::new(999, 16.0, 0, false, 1);
         assert!(a.allocate(impossible, 64, 16, &mut evicted).is_none());
         assert_eq!(
@@ -1141,11 +961,6 @@ mod tests {
         assert_eq!(a.evictions(), 0);
     }
 
-    /// 批量淘汰使大于所有冷槽位的新字形也能成功分配。
-    ///
-    /// 单次淘汰仅释放最冷字形（通常是小标点符号）的矩形，重试仍会失败，
-    /// 这曾导致新字形从该帧中完全丢失。
-    ///
     #[test]
     fn a_glyph_larger_than_every_cold_slot_still_fits() {
         let mut evicted = Vec::new();
@@ -1270,15 +1085,12 @@ mod tests {
         assert_eq!(rgba_items[0].0, k_rgba);
         assert_eq!((rgba_items[0].1.x, rgba_items[0].1.y), (s_rgba.x, s_rgba.y));
         assert!(atlas.packing_snapshot_r8(99).is_empty());
-        // 小于 base_layer 的全局层索引绝不能 saturating_sub 成 local_layer == 0 而越界混叠。
         assert!(atlas.packing_snapshot_r8(0).is_empty());
         assert!(atlas.packing_snapshot_r8(7).is_empty());
         assert!(atlas.packing_snapshot_rgba(0).is_empty());
         assert!(atlas.packing_snapshot_rgba(7).is_empty());
     }
 
-    /// 默认 `AtlasConfig` 采用 1 px 槽位边距（ADR-0120）：配合 `GlyphCache` 的
-    /// 2 px 字形四周透明边距，相邻墨迹总间距仍达 5 px、UV 间隙 1 px，零渗色且提升小字号密度。
     #[test]
     fn default_atlas_config_uses_1px_slot_padding() {
         let cfg = AtlasConfig::default();
@@ -1336,7 +1148,6 @@ mod tests {
         assert!(atlas.allocate(existing_key, 16, 16, &mut evicted).is_some());
         assert!(evicted.is_empty());
 
-        // `w = 64` 叠加 `padding = 1` 后需要 65 px > 64，必须立即失败且不得触发任何淘汰。
         let oversized_key = GlyphKey::new(2, 64.0, 0, false, 1);
         assert!(
             atlas

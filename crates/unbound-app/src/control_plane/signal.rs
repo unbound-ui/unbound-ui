@@ -1,19 +1,10 @@
-//! 零外部依赖的跨平台优雅退出信号监听（ADR-0082）。
-//!
-//! 在 Unix 平台安装 `SIGINT`（2）与 `SIGTERM`（15）处理函数，在 Windows 平台注册
-//! `SetConsoleCtrlHandler` 回调，触发时仅置位全局原子标志 [`SHUTDOWN_REQUESTED`]，
-//! 供无头宿主主循环安全跳出并执行 `ControlPlaneGateway::drop` 清理实例发现清单。
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// 进程级单向置位优雅退出信号标志（一旦由操作系统信号置为 `true`，在进程剩余生命周期内保持为 `true`）。
 static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
 
-/// 保证操作系统信号处理器在进程生命周期内仅安装一次。
 static SIGNAL_HANDLER_INSTALLED: AtomicBool = AtomicBool::new(false);
 
-/// 安装跨平台优雅退出信号处理器（幂等，零外部依赖）。
 pub fn install_graceful_shutdown_handler() {
     if SIGNAL_HANDLER_INSTALLED
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -29,7 +20,6 @@ pub fn install_graceful_shutdown_handler() {
     install_windows_ctrl_handler();
 }
 
-/// 判定是否已收到优雅退出请求（操作系统信号或调用方显式传入的 `stop_signal`）。
 #[must_use]
 pub fn is_shutdown_requested(stop_signal: Option<&Arc<AtomicBool>>) -> bool {
     if SHUTDOWN_REQUESTED.load(Ordering::Relaxed) {

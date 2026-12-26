@@ -1,7 +1,3 @@
-//! 上下文菜单（ContextMenu）：带锚点定位的 [`MenuDesc`] 及关闭原因。
-//!
-//! 渲染刻意委托给 [`unbound_widgets::menu`]。本模块仅负责上下文菜单与菜单栏弹出菜单的差异部分：
-//! 锚点位置、目标节点、焦点恢复以及供调用方播报的关闭原因。
 
 use core::sync::atomic::{AtomicU8, Ordering};
 
@@ -19,49 +15,33 @@ use crate::menu::{
 };
 use crate::overlay::{Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup};
 
-/// 上下文菜单关闭的原因。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContextClose {
-    /// 按下 Escape 或触发返回手势。
     Escape,
-    /// 点击了菜单外部区域。
     ClickOutside,
-    /// 某个菜单项被激活。
     Selection,
-    /// 菜单下方的表面发生了滚动。
     Scroll,
 }
 
-/// 单会话上下文菜单的 64 位单调递增会话令牌（防止延迟事件或陈旧回调串台）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SessionToken(pub u64);
 
 impl SessionToken {
-    /// 返回底层 64 位无符号数值。
     #[must_use]
     pub const fn raw(self) -> u64 {
         self.0
     }
 }
 
-/// 单会话上下文菜单收敛后的 8 类解散原因。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ContextMenuDismissReason {
-    /// 按下 Escape 或键盘退出。
     Escape,
-    /// 点击菜单有效几何区域之外。
     ClickOutside,
-    /// 成功激活普通叶子项后自动解散。
     Activated,
-    /// 菜单下方表面发生滚动。
     Scroll,
-    /// 主窗失焦或应用切换至后台。
     FocusLost,
-    /// 停靠/分栏/拖拽会话开始。
     DockMutation,
-    /// 在已开启状态下由新一次 `open` 原子替换。
     Replaced,
-    /// 调用方宿主销毁或切换。
     HostGone,
 }
 
@@ -76,43 +56,24 @@ impl From<ContextClose> for ContextMenuDismissReason {
     }
 }
 
-/// 单会话上下文菜单交互结果。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MenuInteraction {
-    /// 普通动作项被激活（若为非保活项，服务已同步解散）。
     Activated {
-        /// 被激活条目的稳定语义标识。
         id: MenuItemId,
-        /// 触发本次交互的会话令牌。
         token: SessionToken,
     },
-    /// 开关/保活勾选行切换完成（保持菜单开启，不解散）。
     Toggled {
-        /// 被切换条目的稳定语义标识。
         id: MenuItemId,
-        /// 切换后的新勾选态。
         checked: bool,
-        /// 触发本次交互的会话令牌。
         token: SessionToken,
     },
-    /// 分段切换行选中新值（保持菜单开启，不解散）。
     SegmentSelected {
-        /// 分段行条目的稳定语义标识。
         id: MenuItemId,
-        /// 选中的分段语义值。
         value: String,
-        /// 触发本次交互的会话令牌。
         token: SessionToken,
     },
 }
 
-/// 进程/应用级单会话上下文菜单协调服务。
-///
-/// 统一托管当前唯一活跃菜单会话：
-/// - 拒绝空菜单或纯分隔符菜单；
-/// - 重复打开时自动以 [`ContextMenuDismissReason::Replaced`] 原子替换旧会话并递增 [`SessionToken`]；
-/// - 所有激活与切换调用均强校验令牌与启用/叶子态，陈旧令牌静默无副作用；
-/// - 支持 `Switch` / `Segment` / `keep_open` 行零解散保活（Zero-Dismiss on Toggle）。
 #[derive(Clone, Debug, Default)]
 pub struct ContextMenuService {
     open: bool,
@@ -121,92 +82,74 @@ pub struct ContextMenuService {
     quick_actions: Vec<MenuQuickAction>,
     items: Vec<MenuItem>,
     state: ContextMenuState,
-    /// 可选的局部表面材质覆写（ADR-0085；透传至生成的 [`MenuDesc`]）。
     surface_override: Option<SurfaceOverride>,
-    /// 当前会话可选的底部页脚（透传至 [`MenuDesc`]，`patch_items` / `patch_submenu` 保活，`dismiss` 清空）。
     footer: Option<MenuFooter>,
 }
 
 impl ContextMenuService {
-    /// 创建初始关闭状态的单会话上下文菜单服务。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 设置或清除上下文菜单的局部表面材质覆写（ADR-0085）。
     pub fn set_surface_override(&mut self, surface_override: Option<SurfaceOverride>) {
         self.surface_override = surface_override;
     }
 
-    /// 链式配置上下文菜单的局部表面材质覆写（ADR-0085）。
     #[must_use]
     pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
         self.surface_override = Some(surface_override);
         self
     }
 
-    /// 当前是否存在打开的菜单会话。
     #[must_use]
     pub const fn is_open(&self) -> bool {
         self.open
     }
 
-    /// 返回当前会话令牌（从未打开时为 `SessionToken(0)`）。
     #[must_use]
     pub const fn session_token(&self) -> SessionToken {
         self.session_token
     }
 
-    /// 返回最近一次解散原因。
     #[must_use]
     pub const fn last_dismiss_reason(&self) -> Option<ContextMenuDismissReason> {
         self.last_dismiss_reason
     }
 
-    /// 返回当前菜单打开锚点。
     #[must_use]
     pub const fn open_anchor(&self) -> Vec2 {
         self.state.anchor
     }
 
-    /// 只读访问底层 [`ContextMenuState`]（供 `ViewBuilder::context_menu` 渲染）。
     #[must_use]
     pub const fn state(&self) -> &ContextMenuState {
         &self.state
     }
 
-    /// 可变访问底层 [`ContextMenuState`]。
     pub fn state_mut(&mut self) -> &mut ContextMenuState {
         &mut self.state
     }
 
-    /// 只读访问当前会话持有的顶部快捷操作按钮切片。
     #[must_use]
     pub fn quick_actions(&self) -> &[MenuQuickAction] {
         &self.quick_actions
     }
 
-    /// 只读访问当前会话持有的已清理菜单项切片。
     #[must_use]
     pub fn items(&self) -> &[MenuItem] {
         &self.items
     }
 
-    /// 只读访问当前会话配置的可选底部页脚。
     #[must_use]
     pub const fn footer(&self) -> Option<&MenuFooter> {
         self.footer.as_ref()
     }
 
-    /// 设置或清除当前上下文菜单会话的可选底部页脚。
     pub fn set_footer(&mut self, footer: Option<MenuFooter>) {
         self.footer = footer;
     }
 
-    /// 打开或原子替换当前上下文菜单会话。
-    ///
-    /// 若清理分隔符后没有任何非分隔项，返回 `None` 且不改变原状态与令牌。
     pub fn open(
         &mut self,
         anchor: Vec2,
@@ -217,9 +160,6 @@ impl ContextMenuService {
         self.open_with_quick_actions(anchor, target, return_focus, Vec::new(), items)
     }
 
-    /// 打开或原子替换带顶部横向快捷操作栏的上下文菜单会话。
-    ///
-    /// 若 `quick_actions` 为空且清理分隔符后没有任何非分隔项，返回 `None` 且不改变原状态与令牌。
     pub fn open_with_quick_actions(
         &mut self,
         anchor: Vec2,
@@ -246,9 +186,6 @@ impl ContextMenuService {
         Some(self.session_token)
     }
 
-    /// 打开或原子替换带可选底部页脚的上下文菜单会话。
-    ///
-    /// 若清理分隔符后没有任何非分隔项，返回 `None` 且不改变原状态、页脚与令牌。
     pub fn open_with_footer(
         &mut self,
         anchor: Vec2,
@@ -262,9 +199,6 @@ impl ContextMenuService {
         Some(token)
     }
 
-    /// 围绕触发控件矩形按指定 [`Placement`] 打开或原子替换上下文菜单会话（自动视口防裁切）。
-    ///
-    /// 若清理分隔符后没有任何非分隔项，返回 `None` 且不改变原状态与令牌。
     pub fn open_anchored(
         &mut self,
         anchor_rect: Rect,
@@ -292,7 +226,6 @@ impl ContextMenuService {
         Some(self.session_token)
     }
 
-    /// 当 `token` 匹配当前活跃会话时原地修补主菜单项列表（不关闭菜单、不重置会话令牌与方向锁）。
     pub fn patch_items(&mut self, token: SessionToken, items: Vec<MenuItem>) -> bool {
         if !self.open || token != self.session_token {
             return false;
@@ -305,7 +238,6 @@ impl ContextMenuService {
         true
     }
 
-    /// 当 `token` 匹配当前活跃会话时原地修补指定父项的级联子菜单项（不关闭菜单、不重置会话令牌）。
     pub fn patch_submenu(
         &mut self,
         token: SessionToken,
@@ -319,7 +251,6 @@ impl ContextMenuService {
         patch_submenu_by_id(&mut self.items, parent_id.as_str(), cleaned)
     }
 
-    /// 按指定原因关闭当前菜单会话，返回被关闭的会话令牌（未打开时返回 `None`）。
     pub fn dismiss(&mut self, reason: ContextMenuDismissReason) -> Option<SessionToken> {
         if !self.open {
             return None;
@@ -343,7 +274,6 @@ impl ContextMenuService {
         Some(self.session_token)
     }
 
-    /// 按稳定语义标识激活菜单项或顶部快捷操作按钮（支持级联子菜单深搜与零解散保活）。
     pub fn activate_by_id(&mut self, id: &str, token: SessionToken) -> Option<MenuInteraction> {
         if !self.open || token != self.session_token {
             return None;
@@ -394,7 +324,6 @@ impl ContextMenuService {
         })
     }
 
-    /// 按多级索引路径桥接激活菜单项（供 `AppEvent::ContextMenuAction { path }` 无缝接入）。
     pub fn activate_by_path(
         &mut self,
         path: &[usize],
@@ -411,7 +340,6 @@ impl ContextMenuService {
         self.activate_by_id(&id, token)
     }
 
-    /// 显式切换保活开关行的布尔状态（保持菜单打开，校验会话令牌）。
     pub fn toggle_by_id(
         &mut self,
         id: &str,
@@ -434,7 +362,6 @@ impl ContextMenuService {
         })
     }
 
-    /// 切换分段切换行的当前激活值（保持菜单打开，校验会话令牌与选项合法性）。
     pub fn select_segment(
         &mut self,
         id: &str,
@@ -460,7 +387,6 @@ impl ContextMenuService {
         })
     }
 
-    /// 按多级索引路径更新嵌入式滑块条目的当前数值（保持菜单打开，校验会话令牌）。
     pub fn set_slider_value_by_path(
         &mut self,
         path: &[usize],
@@ -480,7 +406,6 @@ impl ContextMenuService {
         Some(quantized)
     }
 
-    /// 基于当前会话项自动测宽并在视口内锚定构造 Win11 上下文菜单描述符。
     #[must_use]
     pub fn current_desc(&self, min_width: f32, max_width: f32, viewport: Rect) -> Option<MenuDesc> {
         if !self.open || (self.items.is_empty() && self.quick_actions.is_empty()) {
@@ -497,7 +422,6 @@ impl ContextMenuService {
         )
     }
 
-    /// 构造当前打开上下文菜单的根 `Role::Menu` 与可见子项无障碍节点集合。
     #[must_use]
     pub fn current_a11y_nodes(
         &self,
@@ -535,7 +459,6 @@ impl ContextMenuService {
     }
 }
 
-/// 在菜单项树中按父项语义标识递归定位并原地替换其子菜单项列表。
 fn patch_submenu_by_id(items: &mut [MenuItem], parent_id: &str, new_sub: Vec<MenuItem>) -> bool {
     for item in items {
         if item
@@ -555,36 +478,27 @@ fn patch_submenu_by_id(items: &mut [MenuItem], parent_id: &str, new_sub: Vec<Men
     false
 }
 
-/// 菜单语义分组定义（决定相邻组间的自动分隔符与排序权重）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MenuSection {
-    /// 稳定分组标识（用于合并来自不同贡献者的同组条目）。
     pub id: &'static str,
-    /// 分组排序权重（数值越小越靠前）。
     pub order: i32,
 }
 
 impl MenuSection {
-    /// 创建语义菜单分组。
     #[must_use]
     pub const fn new(id: &'static str, order: i32) -> Self {
         Self { id, order }
     }
 }
 
-/// 单条声明式菜单贡献记录。
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuContribution {
-    /// 目标语义分组。
     pub section: MenuSection,
-    /// 组内排序权重（数值越小越靠前）。
     pub order: i32,
-    /// 具体菜单项（可含语义 ID、快捷键、保活开关或级联子菜单）。
     pub item: MenuItem,
 }
 
 impl MenuContribution {
-    /// 构造归属于指定分组与组内权重的菜单贡献。
     #[must_use]
     pub fn new(section: MenuSection, order: i32, item: MenuItem) -> Self {
         Self {
@@ -595,11 +509,7 @@ impl MenuContribution {
     }
 }
 
-/// 上下文菜单贡献者接口。
-///
-/// 实现方根据泛型上下文 `Ctx` 决定是否产出条目，框架层零业务耦合。
 pub trait MenuContributor<Ctx> {
-    /// 针对给定上下文向输出缓冲区追加菜单贡献。
     fn contribute(&self, ctx: &Ctx, out: &mut Vec<MenuContribution>);
 }
 
@@ -617,7 +527,6 @@ where
     }
 }
 
-/// 泛型声明式上下文菜单装配引擎（支持含生命周期借用的上下文类型）。
 pub struct MenuComposer<'a, Ctx> {
     contributors: Vec<Box<dyn MenuContributor<Ctx> + 'a>>,
 }
@@ -629,7 +538,6 @@ impl<'a, Ctx: 'a> Default for MenuComposer<'a, Ctx> {
 }
 
 impl<'a, Ctx: 'a> MenuComposer<'a, Ctx> {
-    /// 创建空的菜单装配引擎。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -637,7 +545,6 @@ impl<'a, Ctx: 'a> MenuComposer<'a, Ctx> {
         }
     }
 
-    /// 注册一个实现了 [`MenuContributor`] 的菜单贡献者。
     pub fn register<C>(&mut self, contributor: C) -> &mut Self
     where
         C: MenuContributor<Ctx> + 'a,
@@ -646,7 +553,6 @@ impl<'a, Ctx: 'a> MenuComposer<'a, Ctx> {
         self
     }
 
-    /// 以闭包形式注册轻量菜单贡献者。
     pub fn register_fn<F>(&mut self, func: F) -> &mut Self
     where
         F: Fn(&Ctx, &mut Vec<MenuContribution>) + 'a,
@@ -658,13 +564,11 @@ impl<'a, Ctx: 'a> MenuComposer<'a, Ctx> {
         self
     }
 
-    /// 返回当前已注册的贡献者数量。
     #[must_use]
     pub fn contributor_count(&self) -> usize {
         self.contributors.len()
     }
 
-    /// 针对给定上下文执行全部贡献者，完成排序、分组插分隔符与首尾/连续分隔符清理。
     #[must_use]
     pub fn compose(&self, ctx: &Ctx) -> Vec<MenuItem> {
         let mut raw: Vec<MenuContribution> = Vec::new();
@@ -675,7 +579,6 @@ impl<'a, Ctx: 'a> MenuComposer<'a, Ctx> {
     }
 }
 
-/// 将一组原始 [`MenuContribution`] 排序、按分组插入分隔符并清理多余分隔符。
 #[must_use]
 pub fn compose_contributions(contributions: Vec<MenuContribution>) -> Vec<MenuItem> {
     if contributions.is_empty() {
@@ -711,87 +614,54 @@ pub fn compose_contributions(contributions: Vec<MenuContribution>) -> Vec<MenuIt
     sanitize_menu_separators(assembled)
 }
 
-/// 上下文菜单识别的按键。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContextKey {
-    /// 高亮上一个可选菜单项。
     Up,
-    /// 高亮下一个可选菜单项。
     Down,
-    /// 跳至当前层级首个可选菜单项。
     Home,
-    /// 跳至当前层级末尾可选菜单项。
     End,
-    /// 打开高亮项的子菜单。
     Right,
-    /// 关闭当前子菜单层级或整个菜单。
     Left,
-    /// 激活当前高亮项（若为子菜单项则展开子菜单）。
     Enter,
-    /// 空格激活当前高亮项（若为子菜单项则展开子菜单）。
     Space,
-    /// 关闭当前子菜单层级或在根层关闭整个菜单。
     Escape,
-    /// 首字母快速定位（Typeahead）。
     Char(char),
 }
 
-/// 上下文菜单键盘会话的显式动作归约结果。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ContextMenuKeyAction {
-    /// 高亮项在当前菜单层级内移动。
     Moved(Option<usize>),
-    /// 展开了子菜单并自动定位首个可选子项。
     SubmenuOpened {
-        /// 展开后的完整子菜单路径。
         open_path: Vec<usize>,
-        /// 子菜单中自动高亮的首个可选子项索引。
         highlighted: Option<usize>,
     },
-    /// 收起了最内层子菜单并恢复父级高亮。
     SubmenuClosed {
-        /// 收起后的剩余子菜单路径。
         open_path: Vec<usize>,
-        /// 恢复高亮的父菜单项索引。
         highlighted: Option<usize>,
     },
-    /// 激活了叶子菜单项，返回 `(open_path, item_index)` 且菜单已关闭。
     Activated {
-        /// 被激活项所在的子菜单路径（根层为空）。
         open_path: Vec<usize>,
-        /// 被激活项在当前层级中的索引。
         item_index: usize,
     },
-    /// 根层 `Escape` 或 `Left` 关闭了整个菜单。
     Dismissed,
-    /// 按键未产生状态变化。
     Ignored,
 }
 
-/// 上下文菜单水平展开方向。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MenuHorizontalDirection {
-    /// 从锚点向右展开（默认）。
     Right,
-    /// 从锚点向左展开。
     Left,
 }
 
-/// 上下文菜单垂直展开方向。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MenuVerticalDirection {
-    /// 从锚点向下展开（默认）。
     Down,
-    /// 从锚点向上展开。
     Up,
 }
 
-/// 会话首次弹出布局确定的展开方向锁。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MenuDirectionLock {
-    /// 锁定的水平展开方向。
     pub horizontal: MenuHorizontalDirection,
-    /// 锁定的垂直展开方向。
     pub vertical: MenuVerticalDirection,
 }
 
@@ -841,7 +711,6 @@ impl MenuDirectionLock {
     }
 }
 
-/// 线程安全的方向锁原子单元（使 `&ContextMenuState` 首次布局即可锁定展开方向）。
 #[derive(Default)]
 struct DirectionLockCell(AtomicU8);
 
@@ -874,28 +743,17 @@ impl core::fmt::Debug for DirectionLockCell {
     }
 }
 
-/// 上下文菜单的实时状态。
 #[derive(Clone, Debug)]
 pub struct ContextMenuState {
-    /// 菜单是否可见。
     pub open: bool,
-    /// 打开菜单时的指针位置。
     pub anchor: Vec2,
-    /// 可选触发控件锚定矩形（设置后按 `placement` 执行自适应弹出定位与视口防裁切）。
     pub anchor_rect: Option<Rect>,
-    /// 矩形锚定模式下的期望展开方向（默认 [`Placement::BottomStart`]）。
     pub placement: Placement,
-    /// 菜单所作用的节点。
     pub target: Option<u64>,
-    /// 菜单打开前持有焦点的节点。
     pub return_focus: Option<u64>,
-    /// 嵌套菜单状态，直接复用自 menu 组件。
     pub menu: MenuState,
-    /// 菜单关闭原因，供调用方消费。
     pub close_reason: Option<ContextClose>,
-    /// 当前活跃菜单会话令牌（用于关联异步修补与懒加载子菜单事件）。
     pub session_token: SessionToken,
-    /// 首次弹出布局确定的展开方向锁（后续原地修补改变高度时严禁翻转）。
     direction_lock: DirectionLockCell,
 }
 
@@ -906,7 +764,6 @@ impl Default for ContextMenuState {
 }
 
 impl ContextMenuState {
-    /// 创建关闭状态的上下文菜单。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -923,7 +780,6 @@ impl ContextMenuState {
         }
     }
 
-    /// 在指针位置打开菜单，并记录目标节点与原焦点所有者。
     pub fn open_at(&mut self, anchor: Vec2, target: u64, return_focus: Option<u64>) {
         self.open = true;
         self.anchor = anchor;
@@ -937,7 +793,6 @@ impl ContextMenuState {
         self.direction_lock.set(None);
     }
 
-    /// 围绕指定控件锚定矩形按 [`Placement`] 打开菜单，并记录目标节点与原焦点所有者。
     pub fn open_anchored(
         &mut self,
         anchor_rect: Rect,
@@ -957,28 +812,23 @@ impl ContextMenuState {
         self.direction_lock.set(None);
     }
 
-    /// 显式同步当前会话令牌（由 [`ContextMenuService`] 调用）。
     pub fn set_session_token(&mut self, token: SessionToken) {
         self.session_token = token;
     }
 
-    /// 读取当前会话首次布局锁定的展开方向（尚未布局时返回 `None`）。
     #[must_use]
     pub fn direction_lock(&self) -> Option<MenuDirectionLock> {
         self.direction_lock.get()
     }
 
-    /// 显式设置或清除展开方向锁。
     pub fn set_direction_lock(&mut self, lock: Option<MenuDirectionLock>) {
         self.direction_lock.set(lock);
     }
 
-    /// 清除展开方向锁，使下一次布局重新计算展开方向。
     pub fn reset_direction_lock(&mut self) {
         self.direction_lock.set(None);
     }
 
-    /// 关闭菜单并记录关闭原因。
     pub fn close(&mut self, reason: ContextClose) {
         if !self.open {
             return;
@@ -991,22 +841,15 @@ impl ContextMenuState {
         self.direction_lock.set(None);
     }
 
-    /// 一次性读取并消费关闭原因。
     pub fn take_close_reason(&mut self) -> Option<ContextClose> {
         self.close_reason.take()
     }
 
-    /// 菜单当前是否可见。
     #[must_use]
     pub fn is_open(&self) -> bool {
         self.open
     }
 
-    /// 将指定尺寸的菜单放置在锚点旁，并在会话首次布局时锁定展开方向。
-    ///
-    /// - 首次弹出时：若菜单超出视口则自动向上或向左翻转，若上下均无法完整容纳则选可用高度更大的一侧；
-    /// - 方向锁定后：后续 `patch_items` 改变菜单高度时严格维持首次展开方向，仅在视口边界裁剪高度并启用滚动，
-    ///   绝不从光标下方突然翻转到上方导致误点。
     #[must_use]
     pub fn place(&self, size: Vec2, viewport: Rect) -> Rect {
         self.place_with_min_height(
@@ -1016,7 +859,6 @@ impl ContextMenuState {
         )
     }
 
-    /// 将指定尺寸的菜单放置在锚点旁，并显式指定自适应折叠的最小保底高度（例如计入页脚高度）。
     #[must_use]
     pub fn place_with_min_height(&self, size: Vec2, min_height: f32, viewport: Rect) -> Rect {
         if let Some(anchor_rect) = self.anchor_rect {
@@ -1128,7 +970,6 @@ impl ContextMenuState {
         Rect::new(x, y, width, height)
     }
 
-    /// 用锚定后的矩形填充菜单描述符。
     #[must_use]
     pub fn desc_at(&self, mut desc: MenuDesc, viewport: Rect) -> MenuDesc {
         let size = Vec2::new(desc.rect.size.x, desc.content_height());
@@ -1138,7 +979,6 @@ impl ContextMenuState {
         desc
     }
 
-    /// 结合菜单项快捷键与标签自动测宽后，在视口内锚定填充上下文菜单描述符。
     #[must_use]
     pub fn desc_at_auto_width(
         &self,
@@ -1170,7 +1010,6 @@ impl ContextMenuState {
         desc
     }
 
-    /// 通过统一自适应浮层定位原语执行放置。
     #[must_use]
     pub fn placed(&self, size: Vec2, viewport: Rect) -> Rect {
         let min_h = (crate::menu::CONTEXT_MENU_ITEM_HEIGHT * 3.0 + 8.0).min(size.y.max(0.0));
@@ -1188,12 +1027,6 @@ impl ContextMenuState {
         .rect
     }
 
-    /// 归约浮层键盘会话单次按键，返回包含子菜单路径与展开/收起/激活语义的 [`ContextMenuKeyAction`]。
-    ///
-    /// - `Up`/`Down`/`Home`/`End`/`Char(ch)`：在当前展开层级内高亮导航或首字母定位；
-    /// - `Right`：若高亮项含子菜单则展开并自动高亮首个可选子项；
-    /// - `Enter`/`Space`：若高亮项含子菜单则展开，否则返回 `Activated { open_path, item_index }` 并关闭菜单；
-    /// - `Left`/`Escape`：逐级收起子菜单；仅在根层关闭整个菜单并返回 `Dismissed`。
     pub fn handle_keyboard_session(
         &mut self,
         desc: &MenuDesc,
@@ -1281,7 +1114,6 @@ impl ContextMenuState {
         }
     }
 
-    /// 归约单次按键并在激活叶子项时返回 `(open_path, item_index)`。
     pub fn key_with_path(
         &mut self,
         desc: &MenuDesc,
@@ -1296,9 +1128,6 @@ impl ContextMenuState {
         }
     }
 
-    /// 归约单次按键（向后兼容签名，内部委托至 [`Self::handle_keyboard_session`]）。
-    ///
-    /// 当 `Enter`/`Space` 激活叶子项时返回被激活项在当前层级的索引；`Escape` 逐级收起或在根层关闭菜单。
     pub fn key(&mut self, desc: &MenuDesc, key: ContextKey) -> Option<usize> {
         self.key_with_path(desc, key).map(|(_, index)| index)
     }
@@ -1437,11 +1266,9 @@ mod tests {
             )
             .expect("open submenu");
 
-        // 点击父项不激活
         assert!(svc.activate_by_id("gen", token).is_none());
         assert!(svc.is_open());
 
-        // 切换开关项保持菜单开启
         assert_eq!(
             svc.activate_by_path(&[0, 0], token),
             Some(MenuInteraction::Toggled {
@@ -1452,7 +1279,6 @@ mod tests {
         );
         assert!(svc.is_open());
 
-        // 切换分段项保持菜单开启
         assert_eq!(
             svc.select_segment("gen.quality", "high", token),
             Some(MenuInteraction::SegmentSelected {
@@ -1463,7 +1289,6 @@ mod tests {
         );
         assert!(svc.is_open());
 
-        // 激活普通叶子项后自动解散
         assert_eq!(
             svc.activate_by_path(&[0, 3], token),
             Some(MenuInteraction::Activated {
@@ -1512,7 +1337,6 @@ mod tests {
         let desc = desc();
         state.key(&desc, ContextKey::Down);
         state.key(&desc, ContextKey::Down);
-        // 从未选中状态步进两步会落在“Copy”（索引 2）；中间的分隔符不可选中。
         assert_eq!(state.menu.highlighted, Some(2));
     }
 
@@ -1644,7 +1468,6 @@ mod tests {
             )
             .expect("open succeeds");
 
-        // 陈旧令牌不得修补。
         assert!(!svc.patch_items(
             SessionToken(token.raw() + 99),
             vec![MenuItem::action("Bad")]
@@ -1655,7 +1478,6 @@ mod tests {
             vec![MenuItem::action("Editor").with_id("editor")],
         ));
 
-        // 匹配令牌原地修补主列表：不关闭菜单、不重置会话令牌。
         assert!(svc.patch_items(
             token,
             vec![
@@ -1670,7 +1492,6 @@ mod tests {
         assert_eq!(svc.items().len(), 2);
         assert_eq!(svc.items()[0].label, "Open");
 
-        // 匹配令牌原地修补子菜单：不关闭菜单、不重置会话令牌。
         assert!(svc.patch_submenu(
             token,
             &MenuItemId::new("open_with"),
@@ -1685,14 +1506,12 @@ mod tests {
         assert!(!parent.needs_lazy_submenu_load());
         assert_eq!(parent.submenu.as_ref().map(Vec::len), Some(2));
 
-        // 不存在的父项返回 false。
         assert!(!svc.patch_submenu(
             token,
             &MenuItemId::new("missing"),
             vec![MenuItem::action("X")],
         ));
 
-        // 激活填充后的子菜单项成功并关闭菜单。
         let interaction = svc.activate_by_id("app.code", token);
         assert_eq!(
             interaction,
@@ -1708,7 +1527,6 @@ mod tests {
     fn direction_lock_prevents_flipping_above_cursor_after_patch_items_grows_height() {
         let viewport = Rect::new(0.0, 0.0, 800.0, 600.0);
         let mut svc = ContextMenuService::new();
-        // 锚点位于 y = 400：初始 2 项高度约 72px，向下展开完全容纳并锁定 Down。
         let token = svc
             .open(
                 Vec2::new(120.0, 400.0),
@@ -1733,7 +1551,6 @@ mod tests {
             })
         );
 
-        // 异步修补为 10 项（自然高度约 328px，若无方向锁则会翻转到光标上方 y = 72）。
         let expanded: Vec<MenuItem> = (0..10)
             .map(|i| MenuItem::action(format!("Action {i}")).with_id(format!("act.{i}")))
             .collect();
@@ -1754,7 +1571,6 @@ mod tests {
             "overflowing patched menu should clamp height to enable scrolling"
         );
 
-        // 关闭并重新打开后方向锁清零，新会话按新锚点重新判定。
         let _ = svc.dismiss(ContextMenuDismissReason::Escape);
         assert_eq!(svc.state().direction_lock(), None);
         let _ = svc
@@ -1804,11 +1620,9 @@ mod tests {
             .expect("current desc");
         assert_eq!(desc.quick_actions.len(), 2);
 
-        // 禁用快捷按钮不可激活且不关闭菜单。
         assert_eq!(svc.activate_by_id("qa.paste", token), None);
         assert!(svc.is_open());
 
-        // 启用快捷按钮激活后关闭菜单并返回 Activated。
         assert_eq!(
             svc.activate_by_id("qa.copy", token),
             Some(MenuInteraction::Activated {
@@ -1829,7 +1643,6 @@ mod tests {
         state.open_at(Vec2::new(40.0, 40.0), 1, None);
         let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
 
-        // 5 项短标签快捷按钮应保底 5 * 60 + 4 * 2 = 308px。
         let short_actions = vec![
             MenuQuickAction::new("qa.cut", "Cut", crate::WidgetIcon::None),
             MenuQuickAction::new("qa.copy", "Copy", crate::WidgetIcon::None),
@@ -1850,7 +1663,6 @@ mod tests {
             short_desc.rect.width()
         );
 
-        // 4 字中文短标签（4 * 12 + 16 = 64px/格 -> 5 * 64 + 8 = 328px），单格可用文本宽严格大于标签宽，零截断。
         let cjk_four = "\u{590D}\u{5236}\u{8DEF}\u{5F84}";
         let cjk_actions = vec![
             MenuQuickAction::new("qa.1", "\u{526A}\u{5207}", crate::WidgetIcon::None),
@@ -1879,7 +1691,6 @@ mod tests {
             "4-char CJK label must fit without ellipsis: usable={usable_label_w}, measured={measured_cjk_w}"
         );
 
-        // 宽英文标签按实测宽 + 16px 自动扩张，同样不截断。
         let wide_label = "Copy Full Path";
         let wide_actions = vec![
             MenuQuickAction::new("qa.a", "Cut", crate::WidgetIcon::None),
@@ -1907,7 +1718,6 @@ mod tests {
         let mut svc = ContextMenuService::new();
         let viewport = Rect::new(0.0, 0.0, 800.0, 600.0);
 
-        // 传统 open 默认无页脚。
         let t0 = svc
             .open(
                 Vec2::new(100.0, 100.0),
@@ -1921,7 +1731,6 @@ mod tests {
         assert!(desc0.footer.is_none());
         assert_eq!(desc0.footer_height(), 0.0);
 
-        // set_footer 动态挂载页脚并自动透传至 current_desc。
         let footer = MenuFooter::new()
             .with_shortcut_popover_title("Shortcuts")
             .with_shortcuts(vec![crate::ShortcutHintItem::new("Open", "Enter")]);
@@ -1931,7 +1740,6 @@ mod tests {
         assert_eq!(desc1.footer.as_ref(), Some(&footer));
         assert!((desc1.footer_height() - 37.0).abs() < 0.01);
 
-        // open_with_footer 打开新会话并挂载页脚。
         let t1 = svc
             .open_with_footer(
                 Vec2::new(120.0, 120.0),
@@ -1949,7 +1757,6 @@ mod tests {
         assert_ne!(t1, t0);
         assert_eq!(svc.footer(), Some(&footer));
 
-        // patch_items 与 patch_submenu 原地修补期间保活 footer。
         assert!(svc.patch_items(
             t1,
             vec![
@@ -1967,7 +1774,6 @@ mod tests {
         ));
         assert_eq!(svc.footer(), Some(&footer));
 
-        // dismiss 同步清空 footer。
         assert_eq!(svc.dismiss(ContextMenuDismissReason::Escape), Some(t1));
         assert!(svc.footer().is_none());
     }

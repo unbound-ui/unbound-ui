@@ -1,11 +1,3 @@
-//! 文本渲染与构建档位裁剪自动化性能基线套件。
-//!
-//! 自动化评测并归档四大核心基准指标：
-//! 1. 产物体积：Release 构建下最终二进制与依赖解耦增量（纯 DirectWrite vs 纯 Swash vs 全量构建）；
-//! 2. 显存峰值：8 / 4 / 1 相位下渲染 3500 个常用汉字的图集显存（验证 12 MiB / 8 MiB / 4 MiB 阶梯关系与 RGBA8 懒开辟）；
-//! 3. 首帧冷启动：首次渲染 100 个典型 UI 字形的解析、光栅化与上传耗时（DW ≤ 3 ms，Swash ≤ 5 ms）；
-//! 4. 运行期切换吞吐：连续 100 次 `apply_settings` 后端切换的耗时与内存/显存回归验证（无内存泄漏，耗时线性）。
-
 use std::time::Instant;
 use unbound_math::Vec2;
 use unbound_text::{
@@ -15,21 +7,18 @@ use unbound_text::{
 
 static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// 3500 个常用汉字样本（取自 Unicode CJK 统一表意文字基本区起始段）。
 fn generate_3500_cjk_characters() -> String {
     (0..3500)
         .filter_map(|i| char::from_u32(0x4E00 + i))
         .collect()
 }
 
-/// 100 个典型 UI 文本字形（覆盖高频控件文案、中英文混排、数字与符号）。
 #[cfg(any(
     feature = "backend-swash",
     all(windows, feature = "backend-directwrite")
 ))]
 const TYPICAL_UI_100_GLYPHS: &str = "确定 取消 应用 设置 文件 编辑 查看 帮助 搜索 窗口 终端 运行 调试 提交 0123456789 OK Cancel Save Edit Find Run Debug Status Ready!"; // lang-ok: CJK UI sample text for cold start benchmark
 
-/// 基准 1：构建档位与 Cargo Features 矩阵解耦验证。
 #[test]
 fn baseline_features_matrix_isolation() {
     let caps = TextCapabilities::probe();
@@ -85,12 +74,10 @@ fn baseline_features_matrix_isolation() {
     }
 }
 
-/// 基准 2：8 / 4 / 1 相位下渲染 3500 个常用汉字的图集显存峰值（12 MiB / 8 MiB / 4 MiB 阶梯关系与 RGBA 懒分配）。
 #[test]
 fn baseline_vram_peak_chinese_characters_phase_ladder() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|p| p.into_inner());
 
-    // 1. 单相位（PhaseMode::One）：3500 个汉字全部对齐整像素相位 0，严格占用 1 页 R8 图集（4 MiB）
     {
         let config = AtlasConfig {
             page_size: 2048,
@@ -116,7 +103,7 @@ fn baseline_vram_peak_chinese_characters_phase_ladder() {
             assert!(slot.is_some(), "allocation for 1-phase slot must succeed");
         }
 
-        const EXPECTED_1_PHASE_BYTES: u64 = 4 * 1024 * 1024; // 4 MiB
+        const EXPECTED_1_PHASE_BYTES: u64 = 4 * 1024 * 1024;
         assert_eq!(
             atlas.allocated_bytes(),
             EXPECTED_1_PHASE_BYTES,
@@ -133,7 +120,6 @@ fn baseline_vram_peak_chinese_characters_phase_ladder() {
         );
     }
 
-    // 2. 四相位（PhaseMode::Four）：3500 个汉字 × 4 亚像素相位 = 14,000 个字形槽位，严格占用 2 页 R8 图集（8 MiB）
     {
         let config = AtlasConfig {
             page_size: 2048,
@@ -161,7 +147,7 @@ fn baseline_vram_peak_chinese_characters_phase_ladder() {
             }
         }
 
-        const EXPECTED_4_PHASE_BYTES: u64 = 8 * 1024 * 1024; // 8 MiB
+        const EXPECTED_4_PHASE_BYTES: u64 = 8 * 1024 * 1024;
         assert_eq!(
             atlas.allocated_bytes(),
             EXPECTED_4_PHASE_BYTES,
@@ -178,7 +164,6 @@ fn baseline_vram_peak_chinese_characters_phase_ladder() {
         );
     }
 
-    // 3. 八相位（PhaseMode::Eight）：3500 个汉字 × 8 亚像素相位 = 28,000 个字形槽位，严格占用 3 页 R8 图集（12 MiB）
     {
         let config = AtlasConfig {
             page_size: 2048,
@@ -206,7 +191,7 @@ fn baseline_vram_peak_chinese_characters_phase_ladder() {
             }
         }
 
-        const EXPECTED_8_PHASE_BYTES: u64 = 12 * 1024 * 1024; // 12 MiB
+        const EXPECTED_8_PHASE_BYTES: u64 = 12 * 1024 * 1024;
         assert_eq!(
             atlas.allocated_bytes(),
             EXPECTED_8_PHASE_BYTES,
@@ -223,7 +208,6 @@ fn baseline_vram_peak_chinese_characters_phase_ladder() {
         );
     }
 
-    // 4. 端到端渲染验证：验证通过 GlyphCache 实际塑形渲染 3500 个汉字不会触发 RGBA 分配
     {
         let cjk_text = generate_3500_cjk_characters();
         let mut engine = TextEngine::new();
@@ -245,20 +229,17 @@ fn baseline_vram_peak_chinese_characters_phase_ladder() {
     }
 }
 
-/// 基准 3：首帧冷启动耗时（100 个典型 UI 字形解析、光栅化与图集上传；DW ≤ 3 ms，Swash ≤ 5 ms）。
 #[test]
 fn baseline_first_frame_cold_start_latency() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|p| p.into_inner());
     let caps = TextCapabilities::probe();
     let _ = &caps;
 
-    // 预热字体引擎以消除底层 OS 首次加载系统字体库的冷启动系统调用干扰
     {
         let mut warm_engine = TextEngine::new();
         let _ = warm_engine.shape("warmup", &TextStyle::sized(14.0));
     }
 
-    // DirectWrite 冷启动基准
     #[cfg(all(windows, feature = "backend-directwrite"))]
     if caps.directwrite.is_available() {
         let mut dw_engine = TextEngine::new();
@@ -286,7 +267,6 @@ fn baseline_first_frame_cold_start_latency() {
             total_ms, shape_ms, raster_ms
         );
 
-        // 首次渲染光栅化与上传耗时：DW 目标 ≤ 3.0 ms（仅在 Release 下执行绝对耗时门禁）
         #[cfg(not(debug_assertions))]
         assert!(
             raster_ms <= 3.0,
@@ -295,7 +275,6 @@ fn baseline_first_frame_cold_start_latency() {
         );
     }
 
-    // Swash (Cosmic) 冷启动基准
     #[cfg(feature = "backend-swash")]
     if caps.cosmic.is_available() {
         let mut swash_engine = TextEngine::new();
@@ -323,7 +302,6 @@ fn baseline_first_frame_cold_start_latency() {
             total_ms, shape_ms, raster_ms
         );
 
-        // 首次渲染光栅化与上传耗时：Swash 目标 ≤ 5.0 ms（仅在 Release 下执行绝对耗时门禁）
         #[cfg(not(debug_assertions))]
         assert!(
             raster_ms <= 5.0,
@@ -333,7 +311,6 @@ fn baseline_first_frame_cold_start_latency() {
     }
 }
 
-/// 基准 4：运行期切换吞吐与内存无泄漏验证（连续 100 次 `apply_settings` 后端切换耗时线性且无显存泄漏）。
 #[test]
 fn baseline_runtime_switch_throughput_and_leak_freedom() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|p| p.into_inner());
@@ -361,7 +338,6 @@ fn baseline_runtime_switch_throughput_and_leak_freedom() {
 
         let tier = cache.apply_settings(&settings, Some(&mut engine));
 
-        // 仅在实际发生后端变更时产生 Bitmap 级失效
         if prev_backend != target_backend
             && caps.directwrite.is_available()
             && caps.cosmic.is_available()
@@ -373,13 +349,11 @@ fn baseline_runtime_switch_throughput_and_leak_freedom() {
             );
         }
 
-        // 塑形与解析一小段文本，保证图集被再次填充与清空
         let shaped = engine.shape(text, &style);
         let quads = cache.quads_for(&mut engine, &shaped, Vec2::ZERO, 400, false);
         assert!(!quads.is_empty());
         let _ = cache.take_updates();
 
-        // 验证显存分配受控：每次清空后重新分配不得超过单页 R8（4 MiB）
         assert!(
             cache.atlas.allocated_bytes() <= 4 * 1024 * 1024,
             "Memory after switch must stay within 4 MiB for short text"
@@ -399,7 +373,6 @@ fn baseline_runtime_switch_throughput_and_leak_freedom() {
         total_ms, avg_us
     );
 
-    // 100 次切换（含塑形与解析）总耗时应小于 50 ms（Release 模式），即单次切换耗时严格呈亚毫秒级线性
     #[cfg(not(debug_assertions))]
     assert!(
         total_ms <= 50.0,
@@ -408,8 +381,6 @@ fn baseline_runtime_switch_throughput_and_leak_freedom() {
     );
 }
 
-/// L1 回归：验证 `letter_spacing` 按像素换算为 `em`（1 px 不得被误当成 1 em = 20 px），
-/// 且在 `shape`、`shape_wrapped` 与 `shape_laid_out` 三条路径下均保持一致的逐字形步进增量。
 #[test]
 fn regression_letter_spacing_px_to_em_conversion() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|p| p.into_inner());
@@ -468,7 +439,6 @@ fn regression_letter_spacing_px_to_em_conversion() {
     }
 }
 
-/// L1 回归：验证两个独立的 `TextEngine` 实例拥有互不干扰的 `TextRenderSettings`。
 #[test]
 fn regression_text_engine_settings_isolation() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|p| p.into_inner());
@@ -504,8 +474,6 @@ fn regression_text_engine_settings_isolation() {
     );
 }
 
-/// 基准 5：验证 ADR-0120 收紧 `AtlasConfig::default().padding = 1` 后的单页小字号装箱密度收益
-/// 与 `GlyphCache::padding = 2` 不变量。
 #[test]
 fn baseline_default_slot_padding_improves_small_glyph_density() {
     let config = AtlasConfig::default();
@@ -527,8 +495,6 @@ fn baseline_default_slot_padding_improves_small_glyph_density() {
         );
     }
 
-    // 18x18 字形槽位在 padding=1 时步进 19 px，2048/19 = 107，单页可容纳 107*107 = 11,449 个
-    // （相比 padding=2 时的 102*102 = 10,404 个提升约 10.0%）。
     let mut atlas = GlyphAtlas::new(AtlasConfig {
         page_size: 2048,
         ..config

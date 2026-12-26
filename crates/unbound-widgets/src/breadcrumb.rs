@@ -1,7 +1,3 @@
-//! 面包屑导航（Breadcrumb）：指向当前节点的路径，从左侧折叠。
-//!
-//! 当空间不足时，隐藏的是*中间*部分而非末尾：首项与最后几项保持可见，
-//! 隐藏的头部折叠为省略号，点击可打开与首项相同的下拉菜单。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -15,41 +11,27 @@ use crate::shell::{WidgetIcon, icon_motion_m1_dense, push_widget_icon_command_wi
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
 
-/// 面包屑项前置图标默认光学尺寸（标准样式）。
 pub const CRUMB_ICON_SIZE: f32 = 16.0;
-/// 面包屑项前置图标与文本之间的水平间距。
 pub const CRUMB_ICON_GAP: f32 = 6.0;
 
-/// 单个分隔符两侧的间距。
-///
-/// WinUI 的 chevron 文本块 `BreadcrumbBarChevronPadding = 2,0`，叠加面包屑项
-/// 自身的左右各 1px 内边距，视觉上分隔符与两侧文字相距约 8px。
 pub const CRUMB_GAP: f32 = 8.0;
 
-/// 为省略号面包屑预留的宽度。
 pub const CRUMB_ELLIPSIS: f32 = 24.0;
 
-/// Win11 页头面包屑（[`BreadcrumbStyle::PageHeader`]）分隔符两侧间距（10px）。
 pub const CRUMB_PAGE_HEADER_GAP: f32 = 10.0;
 
-/// Win11 页头面包屑字号（28px）。
 pub const CRUMB_PAGE_HEADER_FONT_SIZE: f32 = 28.0;
 
-/// Win11 页头面包屑字重（SemiBold = 600）。
 pub const CRUMB_PAGE_HEADER_FONT_WEIGHT: u16 = 600;
 
-/// 面包屑导航视觉样式变体。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BreadcrumbStyle {
-    /// 标准紧凑面包屑栏（14px Regular，默认）。
     #[default]
     Standard,
-    /// Win11 设置页头面包屑（28px SemiBold，父级 `TEXT_SECONDARY` 可点击，末项 `TEXT_PRIMARY` 不可点击，间距 10px）。
     PageHeader,
 }
 
 impl BreadcrumbStyle {
-    /// 当前样式对应的文本字号（逻辑像素）。
     #[must_use]
     pub const fn font_size(self) -> f32 {
         match self {
@@ -58,7 +40,6 @@ impl BreadcrumbStyle {
         }
     }
 
-    /// 当前样式对应的文本字重。
     #[must_use]
     pub const fn font_weight(self) -> u16 {
         match self {
@@ -67,7 +48,6 @@ impl BreadcrumbStyle {
         }
     }
 
-    /// 当前样式默认的分隔符两侧间距。
     #[must_use]
     pub const fn default_gap(self) -> f32 {
         match self {
@@ -76,7 +56,6 @@ impl BreadcrumbStyle {
         }
     }
 
-    /// 当前样式默认的分隔符宽度。
     #[must_use]
     pub const fn default_separator_width(self) -> f32 {
         match self {
@@ -86,19 +65,14 @@ impl BreadcrumbStyle {
     }
 }
 
-/// 单个面包屑项。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Crumb {
-    /// 稳定标识，同时用作节点。
     pub id: u64,
-    /// 可见标签文本。
     pub label: String,
-    /// 可选前置统一图标（默认 [`WidgetIcon::None`]）。
     pub icon: WidgetIcon,
 }
 
 impl Crumb {
-    /// 创建带标签的面包屑项。
     #[must_use]
     pub fn new(id: u64, label: impl Into<String>) -> Self {
         Self {
@@ -108,7 +82,6 @@ impl Crumb {
         }
     }
 
-    /// 为面包屑项附加前置统一图标（支持单色、双色预设与多色图标）。
     #[must_use]
     pub fn with_icon(mut self, icon: impl Into<WidgetIcon>) -> Self {
         self.icon = icon.into();
@@ -116,25 +89,17 @@ impl Crumb {
     }
 }
 
-/// 面包屑导航的纯描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct BreadcrumbDesc {
-    /// 面包屑矩形区域。
     pub rect: Rect,
-    /// 面包屑列表，根节点在前。
     pub crumbs: Vec<Crumb>,
-    /// 每个分隔符两侧的间距。
     pub gap: f32,
-    /// 分隔符字形的宽度。
     pub separator_width: f32,
-    /// 面包屑视觉样式变体。
     pub style: BreadcrumbStyle,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl BreadcrumbDesc {
-    /// 使用默认分隔符创建面包屑导航。
     #[must_use]
     pub fn new(rect: Rect, crumbs: Vec<Crumb>) -> Self {
         Self {
@@ -147,7 +112,6 @@ impl BreadcrumbDesc {
         }
     }
 
-    /// 切换面包屑视觉样式（`PageHeader` 自动采用 10px 间距与 12px 分隔符槽宽）。
     #[must_use]
     pub const fn style(mut self, style: BreadcrumbStyle) -> Self {
         self.style = style;
@@ -156,9 +120,6 @@ impl BreadcrumbDesc {
         self
     }
 
-    /// 单个已布局的槽位。
-    ///
-    /// 省略号槽位时 `crumb` 为 `None`。
     #[must_use]
     pub fn layout(&self, widths: &[f32]) -> Vec<CrumbSlot> {
         let count = self.crumbs.len();
@@ -196,8 +157,6 @@ impl BreadcrumbDesc {
             return out;
         }
 
-        // 从左侧折叠：优先保留最后能放下的面包屑，首项及其余隐藏项
-        // 一并折叠进省略号。若连尾部也放不下，则仅显示一个省略号和最后一项。
         let mut visible = Vec::new();
         let mut used = step(CRUMB_ELLIPSIS);
         for index in (0..count).rev() {
@@ -248,7 +207,6 @@ impl BreadcrumbDesc {
         out
     }
 
-    /// 所有被折叠进省略号的面包屑索引。
     #[must_use]
     pub fn hidden_indices(&self, widths: &[f32]) -> Vec<usize> {
         let visible: Vec<usize> = self
@@ -262,43 +220,33 @@ impl BreadcrumbDesc {
     }
 }
 
-/// 单个面包屑槽位。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CrumbSlot {
-    /// 面包屑索引，省略号槽位时为 `None`。
     pub crumb: Option<usize>,
-    /// 槽位矩形。
     pub rect: Rect,
-    /// 该槽位后是否跟随分隔符。
     pub separator: bool,
 }
 
-/// 面包屑导航的实时状态。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BreadcrumbState {
-    /// 溢出下拉菜单是否展开。
     pub overflow_open: bool,
 }
 
 impl BreadcrumbState {
-    /// 创建关闭状态的面包屑。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 切换溢出下拉菜单的展开状态。
     pub fn toggle_overflow(&mut self) -> bool {
         self.overflow_open = !self.overflow_open;
         self.overflow_open
     }
 
-    /// 关闭溢出下拉菜单。
     pub fn close(&mut self) {
         self.overflow_open = false;
     }
 
-    /// 归约面包屑键盘导航：支持 `ArrowLeft`/`ArrowRight`/`Home`/`End` 定位与 `Enter` 激活。
     #[must_use]
     pub fn handle_key(
         &mut self,
@@ -314,7 +262,6 @@ impl BreadcrumbState {
             return crate::ergonomics::WidgetReduceOutcome::ignored();
         }
         let max_focusable = desc.crumbs.len().saturating_sub(2);
-        // shortcut-gate: allow: 兼容旧版直接按键调用，命令化入口为 handle_command
         match chord.key {
             unbound_input::KeyName::Named("ArrowLeft") => {
                 *focused_index = focused_index.saturating_sub(1);
@@ -353,7 +300,6 @@ impl BreadcrumbState {
         }
     }
 
-    /// 归约面包屑命令事件（左右导航、首末项、确认激活与取消关闭溢出）。
     #[must_use]
     pub fn handle_command(
         &mut self,
@@ -399,7 +345,6 @@ impl BreadcrumbState {
     }
 }
 
-/// 构造面包屑导航栏的声明式 [`unbound_input::FocusScope`]（水平 `ManualActivate` 漫游）。
 #[must_use]
 pub const fn breadcrumb_focus_scope(node: u64) -> unbound_input::FocusScope {
     unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(node))
@@ -414,38 +359,27 @@ pub const fn breadcrumb_focus_scope(node: u64) -> unbound_input::FocusScope {
         )
 }
 
-/// 面包屑绘制使用的颜色槽位。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BreadcrumbTokens {
-    /// 面包屑文本颜色。
     pub text: Token,
-    /// 最后一项（当前节点）文本颜色。
     pub text_current: Token,
-    /// 分隔符颜色。
     pub separator: Token,
-    /// 省略号文本颜色。
     pub ellipsis: Token,
-    /// 键盘焦点环颜色。
     pub focus_ring: Token,
 }
 
 impl BreadcrumbTokens {
-    /// 标准配色方案。
     #[must_use]
     pub fn standard() -> Self {
         Self {
-            // `BreadcrumbBarNormalForegroundBrush` = TextFillColorPrimary。
             text: Token::TEXT_PRIMARY,
-            // `BreadcrumbBarCurrentNormalForegroundBrush` = TextFillColorPrimary。
             text_current: Token::TEXT_PRIMARY,
-            // chevron 使用 `BreadcrumbBarNormalForegroundBrush`（TextFillColorPrimary）。
             separator: Token::TEXT_PRIMARY,
             ellipsis: Token::TEXT_SECONDARY,
             focus_ring: Token::FOCUS_RING,
         }
     }
 
-    /// Win11 设置页头面包屑配色（父级 `TEXT_SECONDARY`，当前末项 `TEXT_PRIMARY`）。
     #[must_use]
     pub fn page_header() -> Self {
         Self {
@@ -457,7 +391,6 @@ impl BreadcrumbTokens {
         }
     }
 
-    /// 按 [`BreadcrumbStyle`] 返回对应默认配色方案。
     #[must_use]
     pub fn for_style(style: BreadcrumbStyle) -> Self {
         match style {
@@ -467,7 +400,6 @@ impl BreadcrumbTokens {
     }
 }
 
-/// 发射两个槽位之间的分隔符。
 #[must_use]
 pub fn emit_crumb_separator(
     desc: &BreadcrumbDesc,
@@ -506,7 +438,6 @@ pub fn emit_crumb_separator(
     }
 }
 
-/// 发射单个面包屑项。
 #[must_use]
 pub fn emit_crumb(
     desc: &BreadcrumbDesc,
@@ -605,7 +536,6 @@ pub fn emit_crumb(
     out
 }
 
-/// 发射用于展开隐藏头部的省略号。
 #[must_use]
 pub fn emit_crumb_ellipsis(
     node: u64,
@@ -653,7 +583,6 @@ pub fn emit_crumb_ellipsis(
     }
 }
 
-/// 发射完整的 Win11 页头面包屑（28px SemiBold，父级 `TEXT_SECONDARY` 可点击，末项 `TEXT_PRIMARY` 不可点击，`10px` 间距与 `>` 矢量分隔符）。
 #[must_use]
 pub fn emit_breadcrumb_header(
     desc: &BreadcrumbDesc,
@@ -893,7 +822,6 @@ mod tests {
             &[],
             tokens,
         );
-        // 字形列表为空且焦点框改由声明式 FocusVisualSpec 承担，本地不产生僵尸图元。
         assert_eq!(output.primitives.len(), 0);
     }
 

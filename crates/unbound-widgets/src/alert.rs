@@ -1,16 +1,3 @@
-//! Inline notification banner (`Alert` / canonical Fluent 2 `InfoBar`).
-//!
-//! `AlertDesc` is an in-page persistent status and remediation banner: unlike floating toasts
-//! it does not auto-expire, and unlike modal dialogs it does not block the user's workflow.
-//! Severity is communicated simultaneously through semantic `WidgetIcon` + text dual coding,
-//! a soft semantic fill with `1px Token::CARD_BORDER` outline (matching WinUI 3 Fluent 2 `InfoBar`
-//! without a left accent stripe), and an accessible live region.
-//!
-//! Fluent 2 visual restraint invariants:
-//! - Zero `BadgeDesc` usage and zero `999.0` full-pill radii (`4.0dp` banner and action corners).
-//! - At most one `Token::PRIMARY` filled CTA per banner; two or more equal-emphasis primary
-//!   actions automatically demote to neutral `Token::CONTROL_FILL`.
-//! - Default `copyable = true` with selectable text and one-click copy support.
 
 use core::ops::Range;
 
@@ -33,96 +20,60 @@ use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// Horizontal banner padding (`16dp`, matching WinUI `InfoBarContentRootPadding`).
 pub const ALERT_PADDING: f32 = 16.0;
-/// Semantic severity icon diameter (`16dp`, matching WinUI `InfoBarIconFontSize`).
 pub const ALERT_ICON_SIZE: f32 = 16.0;
-/// Close button square size (`38dp`, matching WinUI `InfoBarCloseButtonSize`).
 pub const ALERT_CLOSE_SIZE: f32 = 38.0;
-/// Outer margin of the close button from top/right edges (`5dp`).
 const ALERT_CLOSE_MARGIN: f32 = 5.0;
-/// Close cross stroke inset (`38 - 2*11 = 16dp` glyph size).
 const ALERT_CLOSE_INSET: f32 = 11.0;
-/// Banner corner radius (`4dp`, matching WinUI `ControlCornerRadius`).
 pub const ALERT_RADIUS: f32 = 4.0;
-/// Title font size in logical pixels.
 pub const ALERT_TITLE_FONT_SIZE: f32 = 13.5;
-/// Title font weight (SemiBold, avoiding Bold 700).
 pub const ALERT_TITLE_WEIGHT: u16 = 600;
-/// Single-line title height in logical pixels.
 pub const ALERT_TITLE_LINE_HEIGHT: f32 = 18.0;
-/// Body message font size in logical pixels.
 pub const ALERT_MESSAGE_FONT_SIZE: f32 = 12.0;
-/// Body message font weight.
 pub const ALERT_MESSAGE_WEIGHT: u16 = 400;
-/// Single-line body message height in logical pixels.
 pub const ALERT_MESSAGE_LINE_HEIGHT: f32 = 18.0;
-/// Vertical gap between title and body message blocks.
 pub const ALERT_SECTION_GAP: f32 = 4.0;
-/// Symmetric vertical padding in logical pixels.
 pub const ALERT_VERTICAL_PADDING: f32 = 12.0;
-/// Local clip-table index for the alert text content region.
 pub const ALERT_CONTENT_CLIP_IDX: u32 = 0;
 
-/// Minimum action button width in logical pixels.
 pub const ALERT_ACTION_MIN_WIDTH: f32 = 56.0;
-/// Action button height in logical pixels.
 pub const ALERT_ACTION_HEIGHT: f32 = 32.0;
-/// Action button corner radius (`4dp`, never `999.0` full-pill).
 pub const ALERT_ACTION_RADIUS: f32 = 4.0;
-/// Horizontal and vertical gap between action buttons.
 pub const ALERT_ACTION_GAP: f32 = 8.0;
-/// Horizontal inner padding on each side of an action button label.
 pub const ALERT_ACTION_PAD_X: f32 = 12.0;
-/// Action button label font size in logical pixels.
 pub const ALERT_ACTION_FONT_SIZE: f32 = 12.5;
-/// Action button label font weight (Medium 500, avoiding Bold 700).
 pub const ALERT_ACTION_FONT_WEIGHT: u16 = 500;
-/// Leading icon size inside an action button.
 pub const ALERT_ACTION_ICON_SIZE: f32 = 14.0;
-/// Gap between an action button's leading icon and its label.
 pub const ALERT_ACTION_ICON_GAP: f32 = 6.0;
-/// Vertical gap between text content and wrapped bottom-row action buttons.
 pub const ALERT_ACTION_ROW_TOP_GAP: f32 = 10.0;
-/// Minimum comfortable inline text width before actions wrap to a bottom row.
 const ALERT_MIN_INLINE_TEXT_WIDTH: f32 = 180.0;
-/// Top header band height used to vertically align chrome icons when actions wrap to bottom.
 const ALERT_HEADER_BAND_HEIGHT: f32 = 48.0;
 
-/// Returns the deterministic sub-control node key for the built-in copy button.
 #[must_use]
 pub const fn alert_copy_node(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xA1E7
 }
 
-/// Returns the deterministic sub-control node key for the action button at `index`.
 #[must_use]
 pub const fn alert_action_node(node: u64, index: usize) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0xA1AC_0000_u64.wrapping_add(index as u64))
 }
 
-/// Maps a hit sub-control node key back to its action index, if it belongs to `node`.
 #[must_use]
 pub fn alert_action_index_for_hit(node: u64, hit_node: u64, action_count: usize) -> Option<usize> {
     (0..action_count).find(|&idx| alert_action_node(node, idx) == hit_node)
 }
 
-/// Semantic severity category for inline alerts, banners, and notices.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Severity {
-    /// Neutral informational status.
     #[default]
     Info,
-    /// Completed or healthy state.
     Success,
-    /// Attention needed before failure occurs.
     Warning,
-    /// Error or failure state.
     Error,
 }
 
 impl Severity {
-    /// Low-saturation banner surface fill token.
     #[must_use]
     pub fn fill(self) -> Token {
         match self {
@@ -133,7 +84,6 @@ impl Severity {
         }
     }
 
-    /// Semantic accent token used for the leading icon.
     #[must_use]
     pub fn accent(self) -> Token {
         match self {
@@ -144,7 +94,6 @@ impl Severity {
         }
     }
 
-    /// Screen-reader severity prefix announced alongside the title.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -156,38 +105,22 @@ impl Severity {
     }
 }
 
-/// Computed layout for multi-action buttons inside an inline `InfoBar` or `Banner`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AlertActionLayout {
-    /// Bounding rectangles for each action in `desc.actions` order.
     pub rects: Vec<Rect>,
-    /// Whether the actions wrapped onto a dedicated bottom row below the text block.
     pub wrapped_to_bottom: bool,
-    /// Total vertical height occupied by the wrapped bottom action rows (`0.0` when inline or empty).
     pub bottom_rows_height: f32,
 }
 
-/// Per-sub-control interaction states for [`AlertDesc::render_with_actions`].
-///
-/// Keeping separate `ControlState` entries per interactive part prevents hovering or
-/// pressing one button from collapsing into a whole-banner hover/press state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AlertControlStates {
-    /// Banner container state (disabled and focus ring).
     pub container: ControlState,
-    /// Independent state for the optional dismiss close button.
     pub close: ControlState,
-    /// Independent state for the optional built-in copy button.
     pub copy: ControlState,
-    /// Independent states for each action button in `desc.actions` order.
     pub actions: Vec<ControlState>,
 }
 
 impl AlertControlStates {
-    /// Builds legacy-compatible states from a single container [`ControlState`].
-    ///
-    /// Action buttons inherit only `disabled` so hovering the banner surface does not
-    /// highlight every action button simultaneously.
     #[must_use]
     pub fn from_container(control: ControlState, action_count: usize) -> Self {
         let idle_action = ControlState {
@@ -202,8 +135,6 @@ impl AlertControlStates {
         }
     }
 
-    /// Builds container-only states where sub-controls stay idle (preserving `disabled`)
-    /// unless explicitly overridden.
     #[must_use]
     pub fn container_only(control: ControlState, action_count: usize) -> Self {
         let idle_sub = ControlState {
@@ -218,7 +149,6 @@ impl AlertControlStates {
         }
     }
 
-    /// Returns the interaction state for the action at `index`.
     #[must_use]
     pub fn action_state(&self, index: usize) -> ControlState {
         let mut st = self.actions.get(index).copied().unwrap_or_default();
@@ -229,35 +159,22 @@ impl AlertControlStates {
     }
 }
 
-/// Inline notification banner (`InfoBar`) descriptor.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AlertDesc {
-    /// Outer banner rectangle.
     pub rect: Rect,
-    /// Semantic severity category.
     pub severity: Severity,
-    /// Primary title text.
     pub title: String,
-    /// Optional descriptive body message.
     pub message: String,
-    /// Optional custom semantic icon; replaces the default severity mark when non-`None`.
     pub icon: WidgetIcon,
-    /// Remediation or follow-up action buttons (normalized to at most one `Primary` CTA).
     pub actions: Vec<NoticeAction>,
-    /// Whether the dismiss close button is shown.
     pub dismissible: bool,
-    /// Whether the built-in one-click copy button is shown (defaults to `true`).
     pub copyable: bool,
-    /// Whether the built-in copy button is currently showing the 1500ms copied checkmark.
     pub copied: bool,
-    /// Banner corner radius (`4.0dp` by default).
     pub radius: f32,
-    /// Base draw-order key.
     pub z: u16,
 }
 
 impl AlertDesc {
-    /// Creates an inline `AlertDesc` (`InfoBar`) with default `copyable = true`.
     #[must_use]
     pub fn new(rect: Rect, severity: Severity, title: impl Into<String>) -> Self {
         Self {
@@ -275,21 +192,18 @@ impl AlertDesc {
         }
     }
 
-    /// Attaches a custom semantic icon (replaces the default severity geometry when non-`None`).
     #[must_use]
     pub fn with_icon(mut self, icon: impl Into<WidgetIcon>) -> Self {
         self.icon = icon.into();
         self
     }
 
-    /// Attaches descriptive body copy.
     #[must_use]
     pub fn with_message(mut self, message: impl Into<String>) -> Self {
         self.message = message.into();
         self
     }
 
-    /// Appends an action button and enforces the Fluent 2 single-primary-CTA restraint.
     #[must_use]
     pub fn with_action(mut self, action: NoticeAction) -> Self {
         self.actions.push(action);
@@ -297,7 +211,6 @@ impl AlertDesc {
         self
     }
 
-    /// Replaces the action list and enforces the Fluent 2 single-primary-CTA restraint.
     #[must_use]
     pub fn with_actions(mut self, mut actions: Vec<NoticeAction>) -> Self {
         normalize_notice_actions(&mut actions);
@@ -305,34 +218,29 @@ impl AlertDesc {
         self
     }
 
-    /// Enables the dismiss close button.
     #[must_use]
     pub fn dismissible(mut self) -> Self {
         self.dismissible = true;
         self
     }
 
-    /// Configures whether the built-in one-click copy button is displayed (default `true`).
     #[must_use]
     pub const fn copyable(mut self, copyable: bool) -> Self {
         self.copyable = copyable;
         self
     }
 
-    /// Sets whether the built-in copy button displays the copied checkmark state.
     #[must_use]
     pub const fn with_copied(mut self, copied: bool) -> Self {
         self.copied = copied;
         self
     }
 
-    /// Returns the full text written to the clipboard on one-click copy.
     #[must_use]
     pub fn copy_text(&self) -> String {
         format_copyable_notice_text(&self.title, &self.message)
     }
 
-    /// Vertical alignment band height for leading/trailing chrome controls.
     fn chrome_band_height(&self) -> f32 {
         if !self.actions.is_empty() && self.rect.height() > ALERT_HEADER_BAND_HEIGHT + 16.0 {
             ALERT_HEADER_BAND_HEIGHT
@@ -341,7 +249,6 @@ impl AlertDesc {
         }
     }
 
-    /// Leading severity icon rectangle.
     #[must_use]
     pub fn icon_rect(&self) -> Rect {
         let band_h = self.chrome_band_height();
@@ -353,7 +260,6 @@ impl AlertDesc {
         )
     }
 
-    /// Dismiss close button rectangle when `dismissible == true`.
     #[must_use]
     pub fn close_rect(&self) -> Option<Rect> {
         self.dismissible.then(|| {
@@ -368,7 +274,6 @@ impl AlertDesc {
         })
     }
 
-    /// Built-in compact copy button rectangle when `copyable == true`.
     #[must_use]
     pub fn copy_rect(&self) -> Option<Rect> {
         self.copyable.then(|| {
@@ -387,7 +292,6 @@ impl AlertDesc {
         })
     }
 
-    /// Right boundary available for header text or inline actions (left of copy/close chrome).
     fn header_right_edge(&self) -> f32 {
         if let Some(copy) = self.copy_rect() {
             copy.origin.x - 8.0
@@ -398,7 +302,6 @@ impl AlertDesc {
         }
     }
 
-    /// Computes dynamic action button layout using measured label widths from `engine`.
     #[must_use]
     pub fn layout_actions(&self, engine: &mut TextEngine) -> AlertActionLayout {
         if self.actions.is_empty() {
@@ -408,8 +311,6 @@ impl AlertDesc {
         self.layout_actions_with_widths(&widths)
     }
 
-    /// Computes dynamic action button layout using a heuristic width estimate when no
-    /// [`TextEngine`] is available.
     #[must_use]
     pub fn layout_actions_estimated(&self) -> AlertActionLayout {
         if self.actions.is_empty() {
@@ -419,7 +320,6 @@ impl AlertDesc {
         self.layout_actions_with_widths(&widths)
     }
 
-    /// Computes inline or bottom-row wrapped action button rectangles for pre-measured label widths.
     #[must_use]
     pub fn layout_actions_with_widths(&self, label_widths: &[f32]) -> AlertActionLayout {
         let text_left = self.icon_rect().max().x + 10.0;
@@ -437,7 +337,6 @@ impl AlertDesc {
         )
     }
 
-    /// Text content rectangle excluding leading chrome, trailing chrome, and laid-out actions.
     #[must_use]
     pub fn content_rect_with_actions(&self, action_layout: &AlertActionLayout) -> Rect {
         let icon = self.icon_rect();
@@ -458,7 +357,6 @@ impl AlertDesc {
         Rect::new(left, top, (right - left).max(0.0), (bottom - top).max(0.0))
     }
 
-    /// Symmetric text content area between the leading icon and trailing controls.
     #[must_use]
     pub fn content_rect(&self) -> Rect {
         if self.actions.is_empty() {
@@ -477,7 +375,6 @@ impl AlertDesc {
         self.content_rect_with_actions(&action_layout)
     }
 
-    /// Total horizontal width consumed by non-text chrome (icon, padding, copy/close).
     #[must_use]
     pub fn chrome_horizontal_inset(&self) -> f32 {
         let right_inset = match (self.copyable, self.dismissible) {
@@ -491,7 +388,6 @@ impl AlertDesc {
         ALERT_PADDING + ALERT_ICON_SIZE + 10.0 + right_inset
     }
 
-    /// Computes available horizontal text width for a given outer banner width.
     #[must_use]
     pub fn content_width_for(&self, total_width: f32) -> f32 {
         let mut probe = self.clone();
@@ -499,8 +395,6 @@ impl AlertDesc {
         probe.content_rect().width()
     }
 
-    /// Measures required width and height for `max_width`, including text wrapping and
-    /// inline vs bottom-row wrapped action buttons.
     #[must_use]
     pub fn measure_for_width(&self, max_width: f32, engine: &mut TextEngine) -> Vec2 {
         let outer_w = if self.rect.width() > 0.0 {
@@ -585,8 +479,6 @@ impl AlertDesc {
         Vec2::new(measured_w, total_h)
     }
 
-    /// Wraps title and message into `content_r.width()` and returns selectable text lines
-    /// aligned with [`Self::copy_text`].
     #[must_use]
     pub fn wrapped_selectable_lines(
         &self,
@@ -672,7 +564,6 @@ impl AlertDesc {
     }
 }
 
-/// Measures label widths for a slice of [`NoticeAction`] using `engine`.
 pub(crate) fn measure_action_label_widths(
     actions: &[NoticeAction],
     engine: &mut TextEngine,
@@ -685,7 +576,6 @@ pub(crate) fn measure_action_label_widths(
         .collect()
 }
 
-/// Estimates label widths for a slice of [`NoticeAction`] without a [`TextEngine`].
 pub(crate) fn estimate_action_label_widths(actions: &[NoticeAction]) -> Vec<f32> {
     actions
         .iter()
@@ -693,7 +583,6 @@ pub(crate) fn estimate_action_label_widths(actions: &[NoticeAction]) -> Vec<f32>
         .collect()
 }
 
-/// Computes the button width for a single [`NoticeAction`].
 pub(crate) fn compute_action_button_width(
     action: &NoticeAction,
     label_width: f32,
@@ -709,7 +598,6 @@ pub(crate) fn compute_action_button_width(
     raw.min(max_row_width.max(ALERT_ACTION_MIN_WIDTH)).ceil()
 }
 
-/// Shared inline-or-bottom-wrap action button layout for `AlertDesc` and `BannerDesc`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn layout_notice_actions_in_bar(
     actions: &[NoticeAction],
@@ -754,7 +642,6 @@ pub(crate) fn layout_notice_actions_in_bar(
         };
     }
 
-    // Wrap into one or more bottom rows flowing left-to-right from `text_left` to `row_right`.
     let mut rows: Vec<Vec<f32>> = Vec::new();
     let mut cur_row: Vec<f32> = Vec::new();
     let mut cur_w = 0.0_f32;
@@ -800,7 +687,6 @@ pub(crate) fn layout_notice_actions_in_bar(
     }
 }
 
-/// Computes the label rectangle inside an action button (accounting for an optional leading icon).
 #[must_use]
 pub(crate) fn action_button_label_rect(btn_rect: Rect, action: &NoticeAction) -> Rect {
     let has_icon = matches!(&action.icon, Some(icon) if !matches!(icon, WidgetIcon::None));
@@ -817,7 +703,6 @@ pub(crate) fn action_button_label_rect(btn_rect: Rect, action: &NoticeAction) ->
     )
 }
 
-/// Resolves Fluent 2 fill, border, border-width, and foreground tokens for an action button.
 pub(crate) fn action_button_tokens(
     emphasis: NoticeActionEmphasis,
     state: ControlState,
@@ -876,7 +761,6 @@ pub(crate) fn action_button_tokens(
     }
 }
 
-/// Emits multi-action buttons, icons, glyphs (unclipped), and sub-control hit/a11y nodes.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_notice_action_buttons(
     node: u64,
@@ -946,8 +830,6 @@ pub(crate) fn emit_notice_action_buttons(
     }
 }
 
-/// Wraps a single paragraph to `max_width`, hard-breaking spaceless runs (such as CJK prose,
-/// long paths, or URLs) at UTF-8 character boundaries so no line exceeds `max_width`.
 pub(crate) fn wrap_text_ranges(
     engine: &mut TextEngine,
     text: &str,
@@ -1022,8 +904,6 @@ pub(crate) fn wrap_text_ranges(
     (ranges, max_line_w.min(limit))
 }
 
-/// Greedily splits an over-wide spaceless text run at UTF-8 character boundaries so every
-/// emitted line fits within `limit` (always consuming at least one character).
 fn hard_break_byte_ranges(
     engine: &mut TextEngine,
     text: &str,
@@ -1045,7 +925,6 @@ fn hard_break_byte_ranges(
         if char_ends.is_empty() {
             break;
         }
-        // Binary search for the longest prefix within `limit` (minimum 1 character).
         let mut lo = 1usize;
         let mut hi = char_ends.len();
         let mut best_len = 1usize;
@@ -1076,7 +955,6 @@ fn hard_break_byte_ranges(
     }
 }
 
-/// Emits an inline alert (`InfoBar`) using legacy single-control state and estimated action widths.
 #[must_use]
 pub fn emit_alert(
     node: u64,
@@ -1090,8 +968,6 @@ pub fn emit_alert(
 }
 
 impl AlertDesc {
-    /// Emits an inline alert (`InfoBar`) with measured multi-action layout, independently shaped
-    /// action button glyphs (kept outside the text clip region), and per-sub-control states.
     #[must_use]
     pub fn render_with_actions(
         &self,
@@ -1109,7 +985,6 @@ impl AlertDesc {
     let mut payloads = Vec::with_capacity(alert_glyphs.len() + action_glyph_count);
     let accent = desc.severity.accent();
 
-    // Fluent 2 InfoBar surface: soft semantic tint + 1px `Token::CARD_BORDER` outline.
     primitives.push(outlined(
         desc.rect,
         desc.radius,
@@ -1314,7 +1189,6 @@ impl AlertDesc {
     }
 }
 
-/// Small geometric severity mark drawn inside the default leading circle.
 fn severity_mark(
     severity: Severity,
     icon: Rect,
@@ -1385,7 +1259,6 @@ fn severity_mark(
     }
 }
 
-/// Straight line segment encoded as a degenerate quadratic Bezier curve.
 #[allow(clippy::too_many_arguments)]
 fn stroke(
     from: (f32, f32),
@@ -1467,7 +1340,6 @@ mod tests {
         let icon = alert.icon_rect();
         assert_eq!(icon.origin.x, alert.rect.origin.x + ALERT_PADDING);
         let output = emit_alert(1, &alert, &[], ControlState::default());
-        // 背景底板（索引 0）之后直接是圆形语义图标底圆（索引 1），不再绘制左侧 4dp 竖条。
         assert_eq!(output.primitives[1].local_pos, [icon.origin.x, icon.origin.y]);
         assert_eq!(output.primitives[1].size, [icon.size.x, icon.size.y]);
     }
@@ -1526,7 +1398,6 @@ mod tests {
             let alert = AlertDesc::new(Rect::new(0.0, 0.0, 400.0, 64.0), severity, "x");
             let output = emit_alert(1, &alert, &[], ControlState::default());
             let icon = alert.icon_rect();
-            // Background and icon circle occupy indices 0..=1; marks are 2..4.
             let marks = &output.primitives[2..4];
             for primitive in marks {
                 let bounds = Rect::new(
@@ -1588,7 +1459,6 @@ mod tests {
             default_out.icons[0].source,
             IconSource::fluent(FluentIcon::Copy)
         );
-        // Background + icon circle + 2 severity marks + copy button surface = 5.
         assert_eq!(default_out.primitives.len(), 5);
 
         let mut copied_alert = desc();
@@ -1620,7 +1490,6 @@ mod tests {
                             selected,
                         };
                         let mut out = emit_alert(9, &custom_alert, &[], control);
-                        // Custom icon skips default circle + 2 marks: background + copy = 2.
                         assert_eq!(out.primitives.len(), 2);
                         assert_eq!(out.icons.len(), 2);
                         assert_eq!(out.icons[0].rect, custom_alert.icon_rect());
@@ -1800,7 +1669,6 @@ mod tests {
             NoticeAction::new("details", "Inspect log"),
         ];
 
-        // Wide single-line alert keeps actions inline to the right of title.
         let wide = AlertDesc::new(
             Rect::new(0.0, 0.0, 680.0, 56.0),
             Severity::Warning,
@@ -1814,7 +1682,6 @@ mod tests {
         assert!(wide_content.max().x <= wide_layout.rects[0].origin.x);
         assert!(wide_layout.rects[0].max().x <= wide_layout.rects[1].origin.x);
 
-        // Narrow alert wraps actions onto a dedicated bottom row and expands measured height.
         let narrow = AlertDesc::new(Rect::ZERO, Severity::Warning, "Sync paused")
             .with_message("Network adapter disconnected while syncing.")
             .with_actions(actions);
@@ -1844,7 +1711,6 @@ mod tests {
         .with_action(NoticeAction::primary("keep_local", "Keep local"))
         .with_action(NoticeAction::primary("use_remote", "Use remote"));
 
-        // Two primary actions must both demote to Standard (zero Token::PRIMARY fills).
         assert!(
             alert
                 .actions
@@ -1871,7 +1737,6 @@ mod tests {
             .filter(|p| p.fill_token_or_uv == u32::from(Token::CONTROL_FILL.raw()))
             .count();
         assert_eq!(control_fill_count, 2);
-        // Zero 999.0 pill radii anywhere in the emitted primitives.
         assert!(
             out.primitives
                 .iter()
@@ -1910,7 +1775,6 @@ mod tests {
         states.actions[1].phase = PointerPhase::Hovered;
 
         let out = alert.render_with_actions(99, &[], &layout, &[], &states);
-        // Action 0 is Primary idle (Token::PRIMARY); Action 1 is Standard hovered (Token::CONTROL_HOVER).
         assert!(
             out.primitives
                 .iter()
@@ -1927,7 +1791,6 @@ mod tests {
                 .any(|p| p.fill_token_or_uv == u32::from(Token::PRIMARY_HOVER.raw()))
         );
 
-        // UiWidget adapter shapes action glyphs outside ALERT_CONTENT_CLIP_IDX and dispatches click.
         let mut widget_state = alert.initial_state();
         let laid_out = alert.emit_laid_out(
             99,
@@ -2041,7 +1904,6 @@ mod tests {
         };
         let rect = Rect::new(0.0, 0.0, 420.0, 72.0);
 
-        // Default copyable = true: copy button hit, text cursor hit, selectable lines, and click queues copy.
         let copyable_alert = AlertDesc::new(rect, Severity::Error, "Network error")
             .with_message("Connection reset by peer");
         assert!(copyable_alert.copyable);
@@ -2082,7 +1944,6 @@ mod tests {
             Some("Network error\nConnection reset by peer")
         );
 
-        // Explicit .copyable(false): hides copy button hit, disables text cursor hit and drag selection.
         let static_alert = copyable_alert.copyable(false);
         let mut static_state = static_alert.initial_state();
         let out_static = static_alert.emit_laid_out(

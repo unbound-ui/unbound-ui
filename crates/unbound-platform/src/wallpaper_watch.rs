@@ -1,44 +1,22 @@
-//! 按需启停的操作系统壁纸与虚拟桌面变更监听控制器（事件驱动、零轮询）。
-//!
-//! Windows 端使用单条轻量后台线程配合 `WaitForMultipleObjects` + `RegNotifyChangeKeyValue`
-//! 阻塞等待注册表内核事件（空载 0% CPU、零定时器唤醒），并内置 150ms 尾沿防抖合并：
-//!
-//! 1. `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops`（含子键，
-//!    捕获 `CurrentVirtualDesktop` 切换与 `Desktops\{GUID}\Wallpaper` 变更）；
-//! 2. `HKCU\Control Panel\Desktop`（捕获 `WallPaper` / `TranscodedImageCache` 变更，
-//!    兜底 Windows Spotlight 与幻灯片静默换壁纸）；
-//! 3. `HKCU\Control Panel\Colors`（捕获系统纯色桌面背景 `Background` 变更）。
-//!
-//! 非 Windows 平台提供同名轻量桩实现，保证跨平台 API 一致与零额外开销。
-
 use std::sync::Arc;
 use std::time::Duration;
 
-/// 注册表事件合并防抖窗口（毫秒）。
 pub const DEFAULT_DEBOUNCE_MS: u32 = 150;
 
-/// 后台壁纸监听器上报的事件类型。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WallpaperWatchEvent {
-    /// 系统桌面壁纸文件、纯色背景或缓存键发生变更。
     WallpaperChanged,
-    /// 当前虚拟桌面切换或其独立壁纸键发生变更。
     VirtualDesktopChanged,
 }
 
-/// Windows 注册表监听键规格（纯逻辑声明，供后台监听线程与跨平台单测共用）。
 #[cfg(any(target_os = "windows", test))]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WatchedRegistrySpec {
-    /// 相对 `HKCU` 的子键路径。
     pub(crate) subkey: &'static str,
-    /// 是否递归监听子键变更。
     pub(crate) watch_subtree: bool,
-    /// 变更后上报的事件类型。
     pub(crate) kind: WallpaperWatchEvent,
 }
 
-/// Windows 下 `WallpaperWatcher` 监听的 `HKCU` 注册表键清单。
 #[cfg(any(target_os = "windows", test))]
 pub(crate) const WATCHED_REGISTRY_SPECS: &[WatchedRegistrySpec] = &[
     WatchedRegistrySpec {
@@ -58,7 +36,6 @@ pub(crate) const WATCHED_REGISTRY_SPECS: &[WatchedRegistrySpec] = &[
     },
 ];
 
-/// 尾沿防抖合流状态机（纯逻辑接缝，供跨平台单元测试与 Windows 线程共用）。
 #[cfg(any(target_os = "windows", test))]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DebounceCoalescer {
@@ -68,7 +45,6 @@ pub(crate) struct DebounceCoalescer {
 
 #[cfg(any(target_os = "windows", test))]
 impl DebounceCoalescer {
-    /// 记录一次到达的底层事件。
     pub(crate) fn record(&mut self, event: WallpaperWatchEvent) {
         match event {
             WallpaperWatchEvent::WallpaperChanged => self.pending_wallpaper = true,
@@ -76,14 +52,11 @@ impl DebounceCoalescer {
         }
     }
 
-    /// 是否存在尚未刷出的合并事件。
     #[must_use]
     pub(crate) const fn has_pending(&self) -> bool {
         self.pending_wallpaper || self.pending_virtual_desktop
     }
 
-    /// 按当前挂起状态计算 `WaitForMultipleObjects` 等待超时（毫秒）：
-    /// 有挂起事件时返回防抖窗口，空载时返回 `None`（无限期阻塞等待）。
     #[must_use]
     pub(crate) const fn next_timeout_ms(&self, debounce_ms: u32) -> Option<u32> {
         if self.has_pending() {
@@ -93,7 +66,6 @@ impl DebounceCoalescer {
         }
     }
 
-    /// 刷出本轮合并后的事件列表并清空挂起标记。
     pub(crate) fn flush(&mut self) -> Vec<WallpaperWatchEvent> {
         let mut out = Vec::new();
         if self.pending_virtual_desktop {
@@ -108,7 +80,6 @@ impl DebounceCoalescer {
     }
 }
 
-/// 壁纸与虚拟桌面注册表监听控制器（支持按需启动与幂等停止）。
 pub struct WallpaperWatcher {
     #[cfg(target_os = "windows")]
     inner: Option<win32_impl::ActiveWatcher>,
@@ -131,7 +102,6 @@ impl std::fmt::Debug for WallpaperWatcher {
 }
 
 impl WallpaperWatcher {
-    /// 创建尚未启动的监听器实例。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -142,7 +112,6 @@ impl WallpaperWatcher {
         }
     }
 
-    /// 以默认 150ms 防抖窗口启动后台监听；若已在运行则先停止旧线程再重启。
     pub fn start<F>(&mut self, callback: F) -> bool
     where
         F: Fn(WallpaperWatchEvent) + Send + Sync + 'static,
@@ -153,9 +122,6 @@ impl WallpaperWatcher {
         )
     }
 
-    /// 以指定防抖窗口启动后台监听。
-    ///
-    /// 返回 `true` 表示后台事件线程已启动；非 Windows 平台返回 `false`（轻量无操作桩）。
     pub fn start_with_debounce<F>(&mut self, debounce: Duration, callback: F) -> bool
     where
         F: Fn(WallpaperWatchEvent) + Send + Sync + 'static,
@@ -180,7 +146,6 @@ impl WallpaperWatcher {
         }
     }
 
-    /// 停止后台监听并回收内核句柄与线程（幂等）。
     pub fn stop(&mut self) {
         #[cfg(target_os = "windows")]
         {
@@ -194,7 +159,6 @@ impl WallpaperWatcher {
         }
     }
 
-    /// 监听器当前是否处于活跃运行状态。
     #[must_use]
     pub fn is_active(&self) -> bool {
         #[cfg(target_os = "windows")]
@@ -231,7 +195,6 @@ mod win32_impl {
 
     use super::{DebounceCoalescer, WATCHED_REGISTRY_SPECS, WallpaperWatchEvent};
 
-    /// 跨线程传递 Win32 内核事件句柄的安全封装（由 `ActiveWatcher` 保证关闭顺序）。
     #[derive(Copy, Clone)]
     struct SendHandle(HANDLE);
 
@@ -257,7 +220,6 @@ mod win32_impl {
             let join = thread::Builder::new()
                 .name("unbound-wallpaper-watch".to_owned())
                 .spawn(move || {
-                    // Force capturing SendHandle as a whole instead of disjointly capturing *mut c_void.
                     let worker_stop = worker_stop;
                     watch_loop(worker_stop.0, debounce_ms, &*callback);
                 })
@@ -397,13 +359,11 @@ mod win32_impl {
                     continue;
                 }
             }
-            // 发生未知等待错误时退出循环，避免空转。
             break;
         }
     }
 }
 
-/// 解析 `file://` URI 或本地路径字符串（自动剥离外层引号、解码 `%XX` 字节序列）。
 #[cfg(any(not(target_os = "windows"), test))]
 pub(crate) fn parse_file_uri(raw: &str) -> Option<std::path::PathBuf> {
     let trimmed = raw.trim().trim_matches('\'').trim_matches('"').trim();
@@ -457,13 +417,11 @@ const fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-/// 解析 GNOME `gsettings get org.gnome.desktop.background picture-uri*` 输出。
 #[cfg(any(all(unix, not(target_os = "macos"), not(target_os = "android")), test))]
 pub(crate) fn parse_gsettings_wallpaper_output(stdout: &str) -> Option<std::path::PathBuf> {
     parse_file_uri(stdout)
 }
 
-/// 解析 KDE Plasma `plasma-org.kde.plasma.desktop-appletsrc` 配置中的 `Image=` 项。
 #[cfg(any(all(unix, not(target_os = "macos"), not(target_os = "android")), test))]
 pub(crate) fn parse_kde_wallpaper_appletsrc(content: &str) -> Option<std::path::PathBuf> {
     let mut in_wallpaper_section = false;
@@ -483,7 +441,6 @@ pub(crate) fn parse_kde_wallpaper_appletsrc(content: &str) -> Option<std::path::
     None
 }
 
-/// 解析 macOS `osascript` 返回的桌面壁纸路径。
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn parse_osascript_wallpaper_output(stdout: &str) -> Option<std::path::PathBuf> {
     let trimmed = stdout.trim();
@@ -493,15 +450,6 @@ pub(crate) fn parse_osascript_wallpaper_output(stdout: &str) -> Option<std::path
     Some(std::path::PathBuf::from(trimmed))
 }
 
-/// 只读解析当前操作系统桌面壁纸文件路径。
-///
-/// - **Windows**：优先 `SystemParametersInfoW(SPI_GETDESKWALLPAPER)`，
-///   回退 `HKCU\Control Panel\Desktop\WallPaper` 与 `%APPDATA%\Microsoft\Windows\Themes\TranscodedWallpaper`。
-/// - **macOS**：通过 `osascript` 只读查询当前桌面壁纸路径。
-/// - **Linux**：依次尝试 GNOME `gsettings`（`picture-uri-dark` / `picture-uri`）、
-///   KDE `plasma-org.kde.plasma.desktop-appletsrc` 与常见用户壁纸路径回退。
-///
-/// 仅执行只读查询，绝不修改系统设置或覆盖用户配置；失败或无桌面环境时返回 `None`。
 #[must_use]
 pub fn resolve_desktop_wallpaper_path() -> Option<std::path::PathBuf> {
     #[cfg(target_os = "windows")]
@@ -537,7 +485,6 @@ fn resolve_windows_wallpaper() -> Option<std::path::PathBuf> {
     };
     use ::windows::core::{HSTRING, PCWSTR};
 
-    // 1. 优先调用 SystemParametersInfoW(SPI_GETDESKWALLPAPER)。
     let mut buf = vec![0u16; 1024];
     // SAFETY: `buf` 为可写 UTF-16 缓冲区，长度显式传入，无越界风险。
     let ok = unsafe {
@@ -560,7 +507,6 @@ fn resolve_windows_wallpaper() -> Option<std::path::PathBuf> {
         }
     }
 
-    // 2. 回退读取 HKCU\Control Panel\Desktop\WallPaper。
     let subkey = HSTRING::from("Control Panel\\Desktop");
     let value_name = HSTRING::from("WallPaper");
     let mut hkey = HKEY::default();
@@ -610,7 +556,6 @@ fn resolve_windows_wallpaper() -> Option<std::path::PathBuf> {
         }
     }
 
-    // 3. 回退 TranscodedWallpaper 缓存文件。
     if let Ok(appdata) = std::env::var("APPDATA") {
         let transcoded = std::path::PathBuf::from(appdata)
             .join("Microsoft")
@@ -643,7 +588,6 @@ fn resolve_macos_wallpaper() -> Option<std::path::PathBuf> {
 
 #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
 fn resolve_linux_wallpaper() -> Option<std::path::PathBuf> {
-    // 1. GNOME gsettings（优先深色主题 URI，其次默认 URI）。
     for key in ["picture-uri-dark", "picture-uri"] {
         if let Ok(output) = std::process::Command::new("gsettings")
             .args(["get", "org.gnome.desktop.background", key])
@@ -659,7 +603,6 @@ fn resolve_linux_wallpaper() -> Option<std::path::PathBuf> {
         }
     }
 
-    // 2. KDE Plasma appletsrc 配置。
     if let Ok(home) = std::env::var("HOME") {
         let home_path = std::path::PathBuf::from(&home);
         let kde_rc = home_path
@@ -672,7 +615,6 @@ fn resolve_linux_wallpaper() -> Option<std::path::PathBuf> {
             return Some(path);
         }
 
-        // 3. 常见桌面壁纸路径回退。
         for rel in [
             ".config/wallpaper",
             ".config/wallpaper.jpg",

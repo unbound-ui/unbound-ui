@@ -1,11 +1,3 @@
-//! 共享可拖拽调尺寸弹窗协议与 Preview/Commit 缩放会话引擎（ADR-0118）。
-//!
-//! 统一服务 `Flyout` 与 `StandardModal` 等可缩放浮层原语：
-//! - [`ResizeHandle`] / [`ResizeEdges`]：支持按锚点方位自动推导自由侧边/角，或显式 8 向位掩码；
-//! - [`ResizableSpec`]：强制显式声明 [`UiStateScope`]，提供最小/最大尺寸约束与双击复位开关；
-//! - [`PopupResizeSession`]：实现 `SplitPane` 风格的 Preview vs Commit 隔离、拖拽态光标锁定
-//!   与原生弹出窗切换抑制标志。
-
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use unbound_abi::NodeCursorIcon;
@@ -17,44 +9,29 @@ use crate::mix_key;
 use crate::persistence::AxisDesiredSize;
 use crate::ui_state_scope::{PopupSizeStore, UiStateScope};
 
-/// 默认边缘拖拽热区厚度（逻辑像素，6–8dp 规范取 6dp）。
 pub const DEFAULT_RESIZE_EDGE_THICKNESS_DP: f32 = 6.0;
 
-/// 默认角点拖拽热区边长（逻辑像素，12×12dp）。
 pub const DEFAULT_RESIZE_CORNER_SIZE_DP: f32 = 12.0;
 
-/// 默认可缩放弹窗最小逻辑尺寸（dp）。
 pub const DEFAULT_RESIZABLE_MIN_SIZE: Vec2 = Vec2::new(200.0, 120.0);
 
-/// 默认可缩放弹窗内容适应上限之外的留白距离（8dp 网格倍数，dp）。
 pub const DEFAULT_RESIZABLE_BREATHING_ROOM: Vec2 = Vec2::new(64.0, 48.0);
 
-/// 弹窗手柄节点键派生盐值基址。
 const RESIZE_HANDLE_KEY_SALT: u64 = 0x5253_5A48_0000_0000;
 
-/// 弹窗可拖拽缩放的 8 个方向手柄（4 条边 + 4 个角）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ResizeHandle {
-    /// 上边。
     Top,
-    /// 下边。
     Bottom,
-    /// 左边。
     Left,
-    /// 右边。
     Right,
-    /// 左上角。
     TopLeft,
-    /// 右上角。
     TopRight,
-    /// 左下角。
     BottomLeft,
-    /// 右下角。
     BottomRight,
 }
 
 impl ResizeHandle {
-    /// 全部 8 个方向手柄的确定性顺序列表（角点优先于边，便于热区命中优先级排列）。
     pub const ALL: [Self; 8] = [
         Self::TopLeft,
         Self::TopRight,
@@ -66,7 +43,6 @@ impl ResizeHandle {
         Self::Right,
     ];
 
-    /// 返回该手柄在 8 位掩码中的位标志。
     #[must_use]
     pub const fn bit(self) -> u8 {
         match self {
@@ -81,7 +57,6 @@ impl ResizeHandle {
         }
     }
 
-    /// 返回该手柄在 [`Self::ALL`] 中的稳定索引。
     #[must_use]
     pub const fn discriminant_u64(self) -> u64 {
         match self {
@@ -96,7 +71,6 @@ impl ResizeHandle {
         }
     }
 
-    /// 是否为角点手柄。
     #[must_use]
     pub const fn is_corner(self) -> bool {
         matches!(
@@ -105,7 +79,6 @@ impl ResizeHandle {
         )
     }
 
-    /// 水平方向增量符号（左侧边/角为 `-1.0`，右侧边/角为 `+1.0`，纯垂直边为 `0.0`）。
     #[must_use]
     pub const fn horizontal_sign(self) -> f32 {
         match self {
@@ -115,7 +88,6 @@ impl ResizeHandle {
         }
     }
 
-    /// 垂直方向增量符号（顶部边/角为 `-1.0`，底部边/角为 `+1.0`，纯水平边为 `0.0`）。
     #[must_use]
     pub const fn vertical_sign(self) -> f32 {
         match self {
@@ -125,19 +97,16 @@ impl ResizeHandle {
         }
     }
 
-    /// 该手柄拖拽是否调整宽度轴（左右边及四角为 `true`，纯上下边为 `false`）。
     #[must_use]
     pub const fn affects_width(self) -> bool {
         !matches!(self, Self::Top | Self::Bottom)
     }
 
-    /// 该手柄拖拽是否调整高度轴（上下边及四角为 `true`，纯左右边为 `false`）。
     #[must_use]
     pub const fn affects_height(self) -> bool {
         !matches!(self, Self::Left | Self::Right)
     }
 
-    /// 返回该手柄对应的指针缩放光标形态。
     #[must_use]
     pub const fn cursor(self) -> CursorKind {
         match self {
@@ -148,7 +117,6 @@ impl ResizeHandle {
         }
     }
 
-    /// 返回该手柄对应的 ABI 节点光标枚举。
     #[must_use]
     pub const fn node_cursor(self) -> NodeCursorIcon {
         match self {
@@ -159,13 +127,11 @@ impl ResizeHandle {
         }
     }
 
-    /// 为指定弹窗节点键派生确定性的手柄子节点键（用于 Light-Dismiss 子树保护与命中反解）。
     #[must_use]
     pub const fn handle_node_key(self, popup_key: u64) -> u64 {
         mix_key(popup_key, RESIZE_HANDLE_KEY_SALT | self.discriminant_u64())
     }
 
-    /// 尝试从子节点键反解出对应的弹窗缩放手柄方向。
     #[must_use]
     pub const fn decode_handle_node_key(popup_key: u64, node_key: u64) -> Option<Self> {
         let mut idx = 0;
@@ -180,48 +146,30 @@ impl ResizeHandle {
     }
 }
 
-/// 可拖拽缩放边/角集合配置。
-///
-/// 支持按浮层锚定方位自动推导自由侧（[`Self::AutoFromPlacement`]），
-/// 也支持通过 8 位掩码（[`Self::Mask`]）显式指定启用的边与角。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ResizeEdges {
-    /// 按浮层定位方位自动启用自由侧边/角（锚定浮层锁定锚点不漂移；浮动与居中模态默认 8 向）。
     #[default]
     AutoFromPlacement,
-    /// 显式 8 向位掩码集合（位序见 [`ResizeHandle::bit`]）。
     Mask(u8),
 }
 
 impl ResizeEdges {
-    /// 不启用任何可拖拽边/角。
     pub const NONE: Self = Self::Mask(0);
-    /// 仅上边。
     pub const TOP: Self = Self::Mask(ResizeHandle::Top.bit());
-    /// 仅下边。
     pub const BOTTOM: Self = Self::Mask(ResizeHandle::Bottom.bit());
-    /// 仅左边。
     pub const LEFT: Self = Self::Mask(ResizeHandle::Left.bit());
-    /// 仅右边。
     pub const RIGHT: Self = Self::Mask(ResizeHandle::Right.bit());
-    /// 仅左上角。
     pub const TOP_LEFT: Self = Self::Mask(ResizeHandle::TopLeft.bit());
-    /// 仅右上角。
     pub const TOP_RIGHT: Self = Self::Mask(ResizeHandle::TopRight.bit());
-    /// 仅左下角。
     pub const BOTTOM_LEFT: Self = Self::Mask(ResizeHandle::BottomLeft.bit());
-    /// 仅右下角。
     pub const BOTTOM_RIGHT: Self = Self::Mask(ResizeHandle::BottomRight.bit());
-    /// 全部 8 向边与角。
     pub const ALL: Self = Self::Mask(0xFF);
 
-    /// 从原始 8 位掩码构造。
     #[must_use]
     pub const fn from_mask(bits: u8) -> Self {
         Self::Mask(bits)
     }
 
-    /// 从手柄切片构造显式掩码。
     #[must_use]
     pub fn from_handles(handles: &[ResizeHandle]) -> Self {
         let mut bits = 0u8;
@@ -231,7 +179,6 @@ impl ResizeEdges {
         Self::Mask(bits)
     }
 
-    /// 合并两个显式掩码（若任一侧为 `AutoFromPlacement`，则保留显式掩码或回退 `AutoFromPlacement`）。
     #[must_use]
     pub const fn union(self, other: Self) -> Self {
         match (self, other) {
@@ -242,7 +189,6 @@ impl ResizeEdges {
         }
     }
 
-    /// 追加单个方向手柄至显式掩码。
     #[must_use]
     pub const fn with_handle(self, handle: ResizeHandle) -> Self {
         match self {
@@ -251,7 +197,6 @@ impl ResizeEdges {
         }
     }
 
-    /// 判断显式掩码中是否包含指定手柄（`AutoFromPlacement` 需先按定位解析）。
     #[must_use]
     pub const fn contains(self, handle: ResizeHandle) -> bool {
         match self {
@@ -260,10 +205,6 @@ impl ResizeEdges {
         }
     }
 
-    /// 返回锚定方位在 `AutoFromPlacement` 下对应的自由侧边/角位掩码。
-    ///
-    /// 锁定贴近锚点与对齐基准的边，仅开放自由扩展侧边与角点（例如 `TopEnd` 锚定右下角上方时，
-    /// 仅启用 `Left`、`Top`、`TopLeft` 3 向）。
     #[must_use]
     pub const fn anchored_free_mask(placement: Placement) -> u8 {
         match placement {
@@ -330,7 +271,6 @@ impl ResizeEdges {
         }
     }
 
-    /// 针对锚定浮层方位解析出实际启用的 8 位手柄掩码。
     #[must_use]
     pub const fn resolve_mask_for_anchored(self, placement: Placement) -> u8 {
         match self {
@@ -339,7 +279,6 @@ impl ResizeEdges {
         }
     }
 
-    /// 针对自由浮动浮层解析出实际启用的 8 位手柄掩码（`AutoFromPlacement` 默认 8 向全开）。
     #[must_use]
     pub const fn resolve_mask_for_floating(self) -> u8 {
         match self {
@@ -348,7 +287,6 @@ impl ResizeEdges {
         }
     }
 
-    /// 针对居中模态弹窗解析出实际启用的 8 位手柄掩码（`AutoFromPlacement` 默认 8 向全开）。
     #[must_use]
     pub const fn resolve_mask_for_centered_modal(self) -> u8 {
         match self {
@@ -357,7 +295,6 @@ impl ResizeEdges {
         }
     }
 
-    /// 将 8 位掩码展开为确定性顺序的手柄列表（角点在前、边在后）。
     #[must_use]
     pub fn handles_from_mask(mask: u8) -> Vec<ResizeHandle> {
         ResizeHandle::ALL
@@ -367,31 +304,17 @@ impl ResizeEdges {
     }
 }
 
-/// 拖拽缩放的尺寸增量应用模式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ResizeBehaviorMode {
-    /// 单侧扩展（适用于 `FlyoutPlacement::Anchored` 与 `FlyoutPlacement::Floating`）：
-    /// 拖拽左/上边时增量符号反转，沿自由侧扩展 `1× delta`。
     #[default]
     SingleEdge,
-    /// 八向对称缩放（适用于居中 `StandardModal`）：
-    /// 拖拽任意边/角时按 `2× delta` 对称扩展宽高以保持弹窗视觉居中。
     SymmetricCenter,
 }
 
-/// 可缩放弹窗动态最大尺寸上限策略（ADR-0118）。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum PopupMaxSizePolicy {
-    /// 默认策略：单轴动态上限 = `min(content_fit + breathing_room, safe_area_max)`。
-    ///
-    /// 当长列表或宽内容超过安全区时，自动退化为 `safe_area_max`。
-    ContentFit {
-        /// 在内容适应宽高之外允许额外展开的留白距离（逻辑像素）。
-        breathing_room: Vec2,
-    },
-    /// 仅受扣除 `ExclusionZone`（`Flyout`）或视口边距（`StandardModal`）后的安全区上限约束。
+    ContentFit { breathing_room: Vec2 },
     SafeArea,
-    /// 显式逻辑像素上限（仍与 `safe_area_max` 取最小值，仅用于极少数硬上限特例）。
     Fixed(Vec2),
 }
 
@@ -404,7 +327,6 @@ impl Default for PopupMaxSizePolicy {
 }
 
 impl PopupMaxSizePolicy {
-    /// 按策略与当帧内容适应尺寸、安全区上限求解有效最大尺寸（每轴保底 `1.0`）。
     #[must_use]
     pub fn resolve_max(self, content_fit: Vec2, safe_area_max: Vec2) -> Vec2 {
         let safe_w = sanitize_upper_limit(safe_area_max.x);
@@ -445,22 +367,14 @@ impl PopupMaxSizePolicy {
     }
 }
 
-/// 当帧唯一真值的弹窗缩放边界（由待决布局阶段结合安全区、内容适应尺寸与策略统一产出）。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ResolvedResizeBounds {
-    /// 允许缩小的最小逻辑尺寸（dp）；当默认避让渲染尺寸小于 `spec.min_size` 时向下兼容至默认尺寸。
     pub min: Vec2,
-    /// 允许放大的最大逻辑尺寸（dp）；严格受当前安全区与 [`PopupMaxSizePolicy`] 约束。
     pub max: Vec2,
-    /// 当帧默认自适应或避让渲染尺寸（dp）。
     pub default_size: Vec2,
 }
 
 impl ResolvedResizeBounds {
-    /// 结合 [`ResizableSpec`]、内容适应尺寸、默认渲染尺寸与有效安全区上限计算当帧唯一缩放边界。
-    ///
-    /// - `max = policy_max.min(safe_area_max)`（各轴独立取小且保底 `1.0`）；
-    /// - `min = spec.min_size.min(default_rendered_size).min(max)`（消除起手跳变并允许拖回默认尺寸）。
     #[must_use]
     pub fn resolve(
         spec: &ResizableSpec,
@@ -492,7 +406,6 @@ impl ResolvedResizeBounds {
         }
     }
 
-    /// 便捷构造：以 `viewport_size - 2 * safe_margin` 为安全区上限、`default_size` 同时作为内容适应基准求解边界。
     #[must_use]
     pub fn from_viewport(
         spec: &ResizableSpec,
@@ -518,7 +431,6 @@ impl ResolvedResizeBounds {
         Self::resolve(spec, default_size, default_size, Vec2::new(safe_w, safe_h))
     }
 
-    /// 将二维逻辑尺寸安全钳制到 `[self.min, self.max]`。
     #[must_use]
     pub fn clamp_size(&self, size: Vec2) -> Vec2 {
         let min_w = sanitize_min_extent(self.min.x);
@@ -538,7 +450,6 @@ impl ResolvedResizeBounds {
         Vec2::new(w, h)
     }
 
-    /// 对逐轴期望尺寸中的已锁定轴按 `[self.min, self.max]` 钳制，未锁定轴保持 `None`。
     #[must_use]
     pub fn clamp_axis_desired(&self, desired: AxisDesiredSize) -> AxisDesiredSize {
         let min_w = sanitize_min_extent(self.min.x);
@@ -557,7 +468,6 @@ impl ResolvedResizeBounds {
         }
     }
 
-    /// 结合 `self.default_size` 解析逐轴期望尺寸为当帧有效二维渲染尺寸（不污染持久化存储）。
     #[must_use]
     pub fn resolve_effective_size(&self, desired: AxisDesiredSize) -> Vec2 {
         let merged = desired.resolve_with_fallback(self.default_size);
@@ -565,26 +475,16 @@ impl ResolvedResizeBounds {
     }
 }
 
-/// 统一声明式弹窗可缩放规格配置（ADR-0118）。
-///
-/// 刻意不实现 `Default`，强制调用方显式传入 [`UiStateScope`]，
-/// 确保每处可缩放弹窗都明确声明其状态生命周期。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResizableSpec {
-    /// 弹窗期望尺寸的状态生命周期作用域。
     pub scope: UiStateScope,
-    /// 启用的可拖拽边/角集合（默认 [`ResizeEdges::AutoFromPlacement`]）。
     pub edges: ResizeEdges,
-    /// 允许缩小的最小逻辑尺寸（dp）。
     pub min_size: Vec2,
-    /// 动态最大尺寸上限策略（默认 [`PopupMaxSizePolicy::ContentFit`] 叠加 [`DEFAULT_RESIZABLE_BREATHING_ROOM`]）。
     pub max_size_policy: PopupMaxSizePolicy,
-    /// 是否允许双击可拖拽边缘或角点复位为默认尺寸（默认 `true`）。
     pub double_click_reset: bool,
 }
 
 impl ResizableSpec {
-    /// 使用显式 [`UiStateScope`] 构造可缩放规格（默认 `AutoFromPlacement`、`ContentFit` 留白策略、`double_click_reset = true`）。
     #[must_use]
     pub const fn new(scope: UiStateScope) -> Self {
         Self {
@@ -598,42 +498,36 @@ impl ResizableSpec {
         }
     }
 
-    /// 配置启用的可拖拽边/角集合。
     #[must_use]
     pub const fn with_edges(mut self, edges: ResizeEdges) -> Self {
         self.edges = edges;
         self
     }
 
-    /// 配置最小逻辑尺寸。
     #[must_use]
     pub const fn with_min_size(mut self, min_size: Vec2) -> Self {
         self.min_size = min_size;
         self
     }
 
-    /// 配置动态最大尺寸上限策略。
     #[must_use]
     pub const fn with_max_size_policy(mut self, policy: PopupMaxSizePolicy) -> Self {
         self.max_size_policy = policy;
         self
     }
 
-    /// 配置 `ContentFit` 策略下内容适应宽高之外的留白距离（逻辑像素）。
     #[must_use]
     pub const fn with_breathing_room(mut self, breathing_room: Vec2) -> Self {
         self.max_size_policy = PopupMaxSizePolicy::ContentFit { breathing_room };
         self
     }
 
-    /// 配置是否启用双击边缘/角点复位默认尺寸。
     #[must_use]
     pub const fn with_double_click_reset(mut self, enabled: bool) -> Self {
         self.double_click_reset = enabled;
         self
     }
 
-    /// 结合内容适应尺寸、默认渲染尺寸与有效安全区上限解析当帧唯一 [`ResolvedResizeBounds`]。
     #[must_use]
     pub fn resolve_bounds(
         &self,
@@ -644,7 +538,6 @@ impl ResizableSpec {
         ResolvedResizeBounds::resolve(self, content_fit, default_rendered_size, safe_area_max)
     }
 
-    /// 基于当帧 [`ResolvedResizeBounds`] 钳制逐轴期望尺寸（纯计算，绝不回写或污染已保存的 `desired_size`）。
     #[must_use]
     pub fn resolve_effective_size(
         &self,
@@ -655,7 +548,6 @@ impl ResizableSpec {
     }
 }
 
-/// 根据拖拽起点尺寸、手柄方向、指针位移与缩放模式计算新的预览尺寸（钳制至 `[min_size, max_size]`）。
 #[must_use]
 pub fn compute_resized_size(
     start_size: Vec2,
@@ -702,10 +594,6 @@ pub fn compute_resized_size(
     Vec2::new(raw_w.clamp(min_w, max_w), raw_h.clamp(min_h, max_h))
 }
 
-/// 为弹窗矩形生成完全位于 `popup_rect` 内部的边/角拖拽热区矩形列表。
-///
-/// 热区严格内嵌于弹窗边界之内（配合作为 `top.node` 子节点挂载），确保点击边缘拖拽绝不误触
-/// Light-Dismiss 关闭或被模态外侧指针拦截。
 #[must_use]
 pub fn compute_handle_rects(
     popup_rect: Rect,
@@ -816,29 +704,19 @@ pub fn compute_handle_rects(
     rects
 }
 
-/// 正在进行中的弹窗拖拽缩放会话状态（Preview 态）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActivePopupResizeDrag {
-    /// 正在缩放的弹窗节点键。
     pub popup_key: u64,
-    /// 关联的状态生命周期作用域。
     pub scope: UiStateScope,
-    /// 当前抓取的边/角手柄。
     pub handle: ResizeHandle,
-    /// 尺寸增量应用模式（单侧扩展或居中对称）。
     pub mode: ResizeBehaviorMode,
-    /// 按下拖拽起始时的指针位置（逻辑像素）。
     pub start_pointer: Vec2,
-    /// 按下拖拽起始时的弹窗真实渲染尺寸（逻辑像素，起手零跳变保留）。
     pub start_size: Vec2,
-    /// 拖拽过程中实时更新的预览尺寸（仅 Preview，未提交至作用域存储）。
     pub preview_size: Vec2,
-    /// 本次拖拽当帧唯一真值缩放边界。
     pub bounds: ResolvedResizeBounds,
 }
 
 impl ActivePopupResizeDrag {
-    /// 返回本次拖拽所涉及轴的预览期望尺寸（单边拖拽仅填充目标轴，另一轴为 `None`；角点填充双轴）。
     #[must_use]
     pub const fn preview_axes(&self) -> AxisDesiredSize {
         AxisDesiredSize {
@@ -856,52 +734,38 @@ impl ActivePopupResizeDrag {
     }
 }
 
-/// 拖拽缩放提交结果（指针释放时一次性返回）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PopupResizeCommit {
-    /// 已提交缩放的弹窗节点键。
     pub popup_key: u64,
-    /// 目标生命周期作用域。
     pub scope: UiStateScope,
-    /// 最终提交的逐轴逻辑像素期望尺寸（单边拖拽保留未触及轴原状）。
     pub committed_size: AxisDesiredSize,
-    /// 本次提交是否触发了 `Persistent` 持久化脏标。
     pub marked_persistent_dirty: bool,
 }
 
-/// 双击边缘/角点复位默认尺寸的结果。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PopupResizeReset {
-    /// 已复位的弹窗节点键。
     pub popup_key: u64,
-    /// 目标生命周期作用域。
     pub scope: UiStateScope,
-    /// 复位前作用域内是否实际存有用户尺寸。
     pub removed_existing: bool,
-    /// 本次复位是否触发了 `Persistent` 持久化脏标。
     pub marked_persistent_dirty: bool,
 }
 
-/// 共享弹窗拖拽缩放会话引擎（Preview vs Commit 隔离、逐轴独立期望尺寸、光标锁定与原生弹出窗切换抑制）。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PopupResizeSession {
     active: Option<ActivePopupResizeDrag>,
 }
 
 impl PopupResizeSession {
-    /// 创建空闲的缩放会话引擎。
     #[must_use]
     pub const fn new() -> Self {
         Self { active: None }
     }
 
-    /// 当前是否正处于任意弹窗的拖拽缩放会话中。
     #[must_use]
     pub const fn is_dragging(&self) -> bool {
         self.active.is_some()
     }
 
-    /// 当前是否正在拖拽缩放指定弹窗节点（供 `FlyoutDesc::is_dragging_or_resizing` 材质降级联动）。
     #[must_use]
     pub const fn is_dragging_popup(&self, popup_key: u64) -> bool {
         match &self.active {
@@ -910,13 +774,11 @@ impl PopupResizeSession {
         }
     }
 
-    /// 只读访问当前活跃拖拽会话详情。
     #[must_use]
     pub const fn active(&self) -> Option<&ActivePopupResizeDrag> {
         self.active.as_ref()
     }
 
-    /// 返回当前拖拽期需要锁定的缩放光标形态（空闲时为 `None`）。
     #[must_use]
     pub const fn active_cursor(&self) -> Option<CursorKind> {
         match &self.active {
@@ -925,13 +787,11 @@ impl PopupResizeSession {
         }
     }
 
-    /// 当前是否需要抑制 `SyncNativePopup` 原生弹出窗切换（拖拽期间强制锁死，防止指针捕获丢失）。
     #[must_use]
     pub const fn suppresses_native_popup_sync(&self) -> bool {
         self.active.is_some()
     }
 
-    /// 查询指定弹窗当前正在进行的预览二维尺寸（仅当该弹窗正处于拖拽态时返回 `Some`）。
     #[must_use]
     pub const fn preview_size_for(&self, popup_key: u64) -> Option<Vec2> {
         match &self.active {
@@ -940,7 +800,6 @@ impl PopupResizeSession {
         }
     }
 
-    /// 查询指定弹窗当前拖拽所涉及轴的预览期望尺寸（未触及轴为 `None`）。
     #[must_use]
     pub const fn preview_axes_for(&self, popup_key: u64) -> Option<AxisDesiredSize> {
         match &self.active {
@@ -949,7 +808,6 @@ impl PopupResizeSession {
         }
     }
 
-    /// 拖拽期间动态刷新当帧 [`ResolvedResizeBounds`]（例如视口或安全区发生变化时）。
     pub fn update_bounds(&mut self, popup_key: u64, bounds: ResolvedResizeBounds) {
         if let Some(drag) = self.active.as_mut()
             && drag.popup_key == popup_key
@@ -958,7 +816,6 @@ impl PopupResizeSession {
         }
     }
 
-    /// 启动一次弹窗拖拽缩放会话，零跳变保留 `start_size` 并返回应立即锁定的缩放光标形态。
     #[expect(clippy::too_many_arguments)]
     pub fn begin_drag(
         &mut self,
@@ -982,7 +839,6 @@ impl PopupResizeSession {
                 sanitize_min_extent(bounds.default_size.y)
             },
         );
-        // 保证有效下限不高于起手真实渲染尺寸，确保起手零跳变且放大后可平滑拖回原尺寸。
         let min_w = sanitize_min_extent(bounds.min.x).min(safe_start.x);
         let min_h = sanitize_min_extent(bounds.min.y).min(safe_start.y);
         let max_w = sanitize_max_extent(bounds.max.x, min_w);
@@ -1006,7 +862,6 @@ impl PopupResizeSession {
         cursor
     }
 
-    /// 拖拽移动中更新预览尺寸（实时按 `ResolvedResizeBounds` 钳制，仅修改 Preview 态，绝不写入 [`PopupSizeStore`] 或置位持久化脏标）。
     pub fn drag_to_preview(&mut self, current_pointer: Vec2) -> Option<Vec2> {
         let drag = self.active.as_mut()?;
         let delta = current_pointer - drag.start_pointer;
@@ -1034,12 +889,6 @@ impl PopupResizeSession {
         Some(next_size)
     }
 
-    /// 指针释放时一次性将预览尺寸按轴合并并提交至目标 [`UiStateScope`] 存储。
-    ///
-    /// - 仅拖拽水平边时写入 `width`，保留 `height` 原状；
-    /// - 仅拖拽垂直边时写入 `height`，保留 `width` 原状；
-    /// - 拖拽角点时同时写入双轴；
-    /// - 仅当作用域为 [`UiStateScope::Persistent`] 且值发生变更时触发持久化脏标。
     pub fn commit_drag(&mut self, store: &mut PopupSizeStore) -> Option<PopupResizeCommit> {
         let drag = self.active.take()?;
         let existing = store
@@ -1059,12 +908,10 @@ impl PopupResizeSession {
         })
     }
 
-    /// 取消当前拖拽会话（丢弃预览尺寸，不写入存储、不置位脏标）。
     pub fn cancel_drag(&mut self) -> Option<ActivePopupResizeDrag> {
         self.active.take()
     }
 
-    /// 双击边缘/角点时复位弹窗默认尺寸（一键清空双轴；若 `spec.double_click_reset` 为 `false` 则忽略）。
     pub fn double_click_reset(
         &mut self,
         popup_key: u64,
@@ -1089,7 +936,6 @@ impl PopupResizeSession {
         })
     }
 
-    /// 解析指定弹窗当帧应采用的逐轴期望尺寸（Preview 优先并按轴叠加，拖拽期间屏蔽外部受控覆盖）。
     #[must_use]
     pub fn resolve_desired_size(
         &self,
@@ -1108,7 +954,6 @@ impl PopupResizeSession {
     }
 }
 
-/// 清洗最小尺寸下限为有限正数。
 #[inline]
 #[must_use]
 fn sanitize_min_extent(value: f32) -> f32 {
@@ -1119,7 +964,6 @@ fn sanitize_min_extent(value: f32) -> f32 {
     }
 }
 
-/// 清洗最大尺寸上限，保证不小于 `min_extent`。
 #[inline]
 #[must_use]
 fn sanitize_max_extent(value: f32, min_extent: f32) -> f32 {
@@ -1136,7 +980,6 @@ fn sanitize_max_extent(value: f32, min_extent: f32) -> f32 {
     }
 }
 
-/// 清洗安全区可用边界或策略显式上限，有限值保底 `1.0`，`+Inf`/`NaN` 视为无额外限制。
 #[inline]
 #[must_use]
 fn sanitize_upper_limit(value: f32) -> f32 {

@@ -1,15 +1,3 @@
-//! 全控件默认态背景审计与单一底板所有权门禁（ADR-0132 / #1872）。
-//!
-//! 守卫以下外部可观测契约：
-//! 1. 12 处 A 级控件在 Dark 与 Light 双主题默认态下不再发射与父级 `Token::SURFACE` 同色的全幅不透明背景，
-//!    同时保留背景图元槽位以守住 24 态恒定图元数（`stable_shape`）。
-//! 2. `GenericDataTable` 外框与偶数行均透明透出父级底板（保留 1px 外描边与奇数行 `SURFACE_SUNKEN` 斑马纹），
-//!    消除单控件自嵌套同色叠压。
-//! 3. `TitleBarChrome` 在透明 `HEADER_BG` 主题（Dark / Light）下不再回退发射 `Token::SURFACE`，
-//!    在非透明 `HEADER_BG` 主题（HighContrast）下正常绘制实色底板。
-//! 4. `DockPane` 默认面板底色在 Dark / Light 双主题下与 `Token::SURFACE` 保持清晰明度阶梯。
-//! 5. `ScrollViewer` 与 `ScrollPresenter` 默认透明无边框，且显式开启 `show_card_chrome` 后恢复卡片底板与边框。
-
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType};
 use unbound_math::{Color, Rect};
 use unbound_text::{GlyphCache, TextEngine};
@@ -36,7 +24,6 @@ use unbound_widgets::{
     TextCtx, UiWidget, WidgetCatalogId,
 };
 
-/// 构造全部 24 种控件状态组合（阶段 × 聚焦 × 禁用 × 选中）。
 fn all_24_states() -> Vec<ControlState> {
     let mut states = Vec::with_capacity(24);
     for phase in [
@@ -61,7 +48,6 @@ fn all_24_states() -> Vec<ControlState> {
     states
 }
 
-/// 解析图元的可见填充颜色（`Token::NONE` 或有效透明度 `<= 0.001` 时返回 `None`）。
 fn resolve_visible_fill(prim: &GpuPrimitiveInstance, lut: &ThemeLut) -> Option<Color> {
     let opacity = prim.opacity();
     if opacity <= 0.001 {
@@ -77,7 +63,6 @@ fn resolve_visible_fill(prim: &GpuPrimitiveInstance, lut: &ThemeLut) -> Option<C
     if color.a <= 0.001 { None } else { Some(color) }
 }
 
-/// 判断两个 RGBA 颜色在视觉上是否完全同色。
 fn colors_match(a: Color, b: Color) -> bool {
     (a.r - b.r).abs() <= 1e-3
         && (a.g - b.g).abs() <= 1e-3
@@ -85,13 +70,11 @@ fn colors_match(a: Color, b: Color) -> bool {
         && (a.a - b.a).abs() <= 1e-3
 }
 
-/// 计算线性 RGB 颜色在 sRGB 感知空间的相对亮度。
 fn perceptual_luma(c: Color) -> f32 {
     use unbound_math::color::linear_to_srgb;
     0.2126 * linear_to_srgb(c.r) + 0.7152 * linear_to_srgb(c.g) + 0.0722 * linear_to_srgb(c.b)
 }
 
-/// 断言控件输出中不存在显式 `Token::SURFACE` 填充，且不存在覆盖全幅背景的同色实底。
 fn assert_no_redundant_surface_background(
     widget_name: &str,
     primitives: &[GpuPrimitiveInstance],
@@ -129,13 +112,11 @@ fn class_a_widgets_do_not_emit_opaque_surface_backgrounds_in_dark_and_light() {
     let dark_lut = ThemeLut::from_palette(&win11::dark());
     let light_lut = ThemeLut::from_palette(&win11::light());
 
-    // 校验标准令牌默认背景已归零为 Token::NONE。
     assert_eq!(TabsTokens::standard().strip, Token::NONE);
     assert_eq!(TreeViewTokens::standard().background, Token::NONE);
     assert_eq!(VirtualRowTokens::standard().row, Token::NONE);
     assert_eq!(PropertyGridTokens::standard().background, Token::NONE);
 
-    // 通过目录探针审计 9 个 A 级控件在默认态（Idle）下的所有输出图元。
     let class_a_catalog_ids = [
         WidgetCatalogId::TabView,
         WidgetCatalogId::TreeView,
@@ -168,7 +149,6 @@ fn class_a_widgets_do_not_emit_opaque_surface_backgrounds_in_dark_and_light() {
         );
     }
 
-    // 显式核验 VirtualGrid 外框填充透明并保留 1px 描边。
     let grid_desc = VirtualGridDesc::new(Rect::new(0.0, 0.0, 480.0, 240.0), 8);
     let grid_state = VirtualGridState::default();
     let grid_out = emit_virtual_grid(1, &grid_desc, &grid_state, ControlState::default(), &[]);
@@ -185,7 +165,6 @@ fn class_a_widgets_do_not_emit_opaque_surface_backgrounds_in_dark_and_light() {
         assert_no_redundant_surface_background("VirtualGrid", &grid_out.primitives, kind, lut);
     }
 
-    // 显式核验 TabView::Standard 默认条带背景为透明占位槽位。
     let tabs_desc = TabsDesc::new(Rect::new(0.0, 0.0, 480.0, 36.0), &["Home", "Files"]);
     assert_eq!(tabs_desc.style, TabViewStyle::Standard);
     let tabs_out = emit_tabs_strip(&tabs_desc, &TabsState::default(), TabsTokens::standard());
@@ -202,7 +181,6 @@ fn class_a_widgets_do_not_emit_opaque_surface_backgrounds_in_dark_and_light() {
         );
     }
 
-    // 显式核验 VirtualRow 常态透明、悬停/选中态正常绘制 HOVER 薄纱。
     let row_rect = Rect::new(0.0, 0.0, 320.0, 32.0);
     let row_idle = emit_virtual_row(
         row_rect,
@@ -240,7 +218,6 @@ fn generic_data_table_has_transparent_outer_and_even_rows_with_sunken_zebra_odd_
     let state = GenericDataTableState::new();
     let out = emit_generic_data_table(1, &desc, &state, ControlState::default(), &[]);
 
-    // 外框填充透明且保留 1px 外描边。
     let outer = &out.primitives[0];
     assert_eq!(outer.fill_token_or_uv, u32::from(Token::NONE.raw()));
     assert_eq!(
@@ -249,7 +226,6 @@ fn generic_data_table_has_transparent_outer_and_even_rows_with_sunken_zebra_odd_
     );
     assert_eq!(outer.border_width(), 1.0);
 
-    // 偶数行透明（Token::NONE），奇数行保持 SURFACE_SUNKEN 斑马纹，无自嵌套同色叠压。
     let row_base = 2 + desc.columns.len();
     for slot_idx in 0..desc.visible_row_slots {
         let row_prim = &out.primitives[row_base + slot_idx * 2];
@@ -306,7 +282,6 @@ fn title_bar_chrome_respects_header_bg_transparency_without_surface_fallback() {
         assert_no_redundant_surface_background("TitleBarChrome", &out.primitives, kind, &lut);
     }
 
-    // 高对比度主题 HEADER_BG 非透明时正常绘制实色底板。
     let hc_lut = ThemeLut::from_palette(theme_set.palette(ThemeKind::HighContrast));
     assert!(hc_lut.color(Token::HEADER_BG).a > 0.001);
     assert_eq!(
@@ -373,7 +348,6 @@ fn scroll_containers_are_transparent_by_default_and_preserve_24_state_shape() {
     let sp_default = ScrollPresenterDesc::default_parity(Rect::new(0.0, 0.0, 220.0, 108.0));
     let sp_card = sp_default.clone().with_card_chrome(true);
 
-    // 默认态透明无边框，opt-in 后恢复 CARD_BG / CARD_BORDER 与 1px 描边。
     let sv_out = emit_scroll_viewer(1, &sv_default, ControlState::default());
     assert_eq!(
         sv_out.primitives[0].fill_token_or_uv,
@@ -425,7 +399,6 @@ fn scroll_containers_are_transparent_by_default_and_preserve_24_state_shape() {
         assert_no_redundant_surface_background("ScrollPresenter", &sp_out.primitives, kind, lut);
     }
 
-    // 24 态恒定图元数（含默认透明态与 opt-in 卡片态）。
     let states = all_24_states();
     assert_eq!(states.len(), 24);
     fn assert_24_state_stable_shape(
@@ -484,7 +457,6 @@ fn modified_widgets_preserve_24_state_stable_shape() {
         );
     }
 
-    // 同步校验 VirtualGrid 24 态恒定图元数。
     let grid_desc = VirtualGridDesc::new(Rect::new(0.0, 0.0, 480.0, 240.0), 8);
     let grid_state = VirtualGridState::default();
     let grid_counts: Vec<usize> = states
@@ -517,8 +489,6 @@ fn shell_chrome_tabs_attached_and_detached_contract_across_dark_and_light_themes
     let detached_desc = attached_desc.clone().with_shell_detached_chrome(true);
     let state = TabsState::new(1);
 
-    // 1) 默认 attached 模式回归校验：保留外凹圆角与 CHROME_SURFACE，默认 shell_bottom_divider == false
-    //    隐藏局部底线（双线段槽位 opacity 归零以守住 3 图元 stable_shape 与 ADR-0132 透明占位豁免）。
     assert!(
         !attached_desc.shell_bottom_divider,
         "ShellChrome must default to hiding bottom divider"
@@ -530,7 +500,6 @@ fn shell_chrome_tabs_attached_and_detached_contract_across_dark_and_light_themes
     assert_eq!(attached_strip.primitives[1].opacity(), 0.0);
     assert_eq!(attached_strip.primitives[2].opacity(), 0.0);
 
-    // 显式启用 shell_bottom_divider(true) 恢复 attached 底边分段分隔线并避让激活标签外凹圆角。
     let attached_divided = attached_desc.clone().with_shell_bottom_divider(true);
     let attached_divided_strip = emit_tabs_strip(
         &attached_divided,
@@ -569,8 +538,6 @@ fn shell_chrome_tabs_attached_and_detached_contract_across_dark_and_light_themes
     assert_eq!(attached_tab.primitives[5].opacity(), 1.0);
     assert_eq!(attached_tab.primitives[6].opacity(), 1.0);
 
-    // 2) 无底部横带 detached 模式：默认同样隐藏局部底线（3 图元且双线段 opacity == 0.0），
-    //    显式启用 shell_bottom_divider(true) 后完整闭合底边 1px 分隔线。
     assert!(!detached_desc.shell_bottom_divider);
     let detached_tokens = TabsTokens::for_desc(&detached_desc);
     let detached_strip = emit_tabs_strip(&detached_desc, &state, detached_tokens);
@@ -627,7 +594,6 @@ fn shell_chrome_tabs_attached_and_detached_contract_across_dark_and_light_themes
     assert_eq!(detached_tab.primitives[5].opacity(), 0.0);
     assert_eq!(detached_tab.primitives[6].opacity(), 0.0);
 
-    // 3) Dark / Light 双主题（含默认调色板与 Win11 调色板）下，detached 选中态实色与窗口底色 SURFACE 清晰区分。
     let themes = ThemeSet::default_set();
     let luts = [
         (
@@ -649,14 +615,12 @@ fn shell_chrome_tabs_attached_and_detached_contract_across_dark_and_light_themes
             !colors_match(active_color, surface),
             "{name}: detached active tab color {active_color:?} must differ from Token::SURFACE {surface:?}"
         );
-        // 底板占位槽位在双主题下均不可见，不会叠加冗余 SURFACE 底板。
         assert!(
             resolve_visible_fill(&detached_strip.primitives[0], &lut).is_none(),
             "{name}: detached strip background slot must remain transparent"
         );
     }
 
-    // 4) 24 态恒定图元数回归校验。
     let states = all_24_states();
     let counts: Vec<usize> = states
         .iter()

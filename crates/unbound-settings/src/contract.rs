@@ -1,14 +1,3 @@
-//! 设置系统交互契约测试套件（Dead-Click 检测与 Zero-Rebound 零回弹验证）。
-//!
-//! 本模块同时供 `unbound-settings` 内部测试与下游宿主应用集成测试直接复用，
-//! 用于在 CI 阶段硬拦截两类反复复发的设置交互退化：
-//!
-//! 1. **Dead-Click（死点击）**：下拉框或静态内置控件的选项键发生槽位碰撞、越界或缺失解码分支，
-//!    导致点击后无法产生有效 [`SettingsEvent`]；
-//! 2. **Zero-Rebound（零回弹）**：宿主在收到 [`SettingsEvent::BackgroundChanged`] 或
-//!    [`SettingsEvent::BackdropChanged`] 后若手工逐字段投影漏掉新增字段，再将配置回写到
-//!    [`SettingsStore`] 时会把刚选中的值静默弹回默认值。
-
 use std::collections::BTreeMap;
 
 use unbound_app::settings::select_option_key;
@@ -29,7 +18,6 @@ use crate::view::{
     SETTINGS_SELECT_MIRROR_PRESET_KEY, SettingsActionDecoder,
 };
 
-/// 动态长度下拉选择框的显式白名单（仅允许选项数随运行期状态变化的下拉框处于 `BuiltinSelect` 之外）。
 pub const DYNAMIC_SELECT_WHITELIST: [(&str, u64); 3] = [
     ("SETTINGS_SELECT_LOCALE_KEY", SETTINGS_SELECT_LOCALE_KEY),
     (
@@ -42,11 +30,6 @@ pub const DYNAMIC_SELECT_WHITELIST: [(&str, u64); 3] = [
     ),
 ];
 
-/// 校验全部 [`BuiltinSelect`] 静态下拉键与动态白名单的槽位严格互斥、可逆映射，
-/// 且每个选项索引均可通过 [`BuiltinSelect::decode_option_key`] 唯一无碰撞反解（防 Dead-Click）。
-///
-/// # Panics
-/// 当出现槽位碰撞、越界、反查失败或选项键映射歧义时立即 panic 并给出冲突详情。
 pub fn assert_builtin_selects_unique_and_decodable() {
     let mut seen_keys: BTreeMap<u64, String> = BTreeMap::new();
     for &select in BuiltinSelect::ALL {
@@ -74,7 +57,6 @@ pub fn assert_builtin_selects_unique_and_decodable() {
                 "Dead-Click risk: option {idx} of {name} decoded to {decoded:?} instead of Some(({select:?}, {idx}))"
             );
         }
-        // 越界索引必须返回 None，避免误吞其他控件键。
         let oob_key = select_option_key(key, count);
         assert_eq!(
             select.decode_option_index(oob_key),
@@ -95,17 +77,11 @@ pub fn assert_builtin_selects_unique_and_decodable() {
     }
 }
 
-/// 校验背景页全部静态下拉框在点击任意合法选项时均不出现 Dead-Click，
-/// 且经过 `decode -> apply_event -> store` 往返后不会发生静默回弹（Zero-Rebound）。
-///
-/// # Panics
-/// 当任一选项点击未能解码为有效 [`SettingsEvent`]，或应用后状态未发生预期更新时 panic。
 pub fn assert_builtin_background_selects_no_dead_click_and_zero_rebound() {
     let registry = SettingsRegistry::with_default_modules();
     let mut store = SettingsStore::default();
     let mut view_state = SettingsViewState::default();
 
-    // 1. 切换背景模式到 LiveMotion，验证不死点击且不回弹。
     let ev_mode = SettingsActionDecoder::decode(
         select_option_key(BuiltinSelect::BgMode.action_key(), 4),
         &store,
@@ -120,7 +96,6 @@ pub fn assert_builtin_background_selects_no_dead_click_and_zero_rebound() {
         "Zero-Rebound violated for BgMode::LiveMotion"
     );
 
-    // 2. 逐项点击全部实时动效预设，验证每一项都产生事件并保持选中。
     for (idx, &expected_preset) in LIVE_MOTION_PRESET_IDS.iter().enumerate() {
         let ev = SettingsActionDecoder::decode(
             select_option_key(BuiltinSelect::BgLiveMotionPreset.action_key(), idx),
@@ -139,7 +114,6 @@ pub fn assert_builtin_background_selects_no_dead_click_and_zero_rebound() {
         );
     }
 
-    // 3. 在支持 3D 的预设下切换 2D / 3D 渲染维度。
     let ev_preset_3d = SettingsActionDecoder::decode(
         select_option_key(BuiltinSelect::BgLiveMotionPreset.action_key(), 0),
         &store,
@@ -177,7 +151,6 @@ pub fn assert_builtin_background_selects_no_dead_click_and_zero_rebound() {
         "Zero-Rebound violated for BgLiveMotionDimension::Dim3D"
     );
 
-    // 4. 在 Picture / SolidColor / Slideshow 三个支持来源切换的模式下逐一验证 BgSource。
     for mode in [
         BackgroundMode::Picture,
         BackgroundMode::SolidColor,
@@ -212,7 +185,6 @@ pub fn assert_builtin_background_selects_no_dead_click_and_zero_rebound() {
         }
     }
 
-    // 5. 逐项切换 BackdropPreference（Mica / Tabbed / Acrylic / None）。
     for (idx, expected_pref) in [
         (0, BackdropPreference::Mica),
         (1, BackdropPreference::Tabbed),
@@ -235,15 +207,6 @@ pub fn assert_builtin_background_selects_no_dead_click_and_zero_rebound() {
     }
 }
 
-/// 供下游宿主应用直接调用的 **Zero-Rebound（零回弹）契约门禁**。
-///
-/// 模拟完整的 `click/event -> host apply -> host sync_to_store -> re-read` 闭环，
-/// 验证宿主在处理 [`SettingsEvent::BackgroundChanged`] 与 [`SettingsEvent::BackdropChanged`] 后，
-/// 将配置回写到 [`SettingsStore`] 时不会静默丢弃 `live_motion`、`*_source`、`opacity`、`blur_strength`、
-/// `scrim_strength` 等任何托管背景字段。
-///
-/// # Panics
-/// 当任一事件在经过 `apply` + `sync_to_store` 后从 [`SettingsStore`] 读回的值与目标值不一致（发生回弹或丢字段）时 panic。
 pub fn assert_host_background_zero_rebound<Host, Apply, SyncStore>(
     host: &mut Host,
     mut apply: Apply,
@@ -254,7 +217,6 @@ pub fn assert_host_background_zero_rebound<Host, Apply, SyncStore>(
 {
     let mut store = SettingsStore::default();
 
-    // 1. LiveMotion 模式 + 非默认预设 + 2D 维度 + 非默认速率/密度/不透明度
     let lm_bg = BackgroundSettings {
         mode: BackgroundMode::LiveMotion,
         opacity: 0.68,
@@ -290,7 +252,6 @@ pub fn assert_host_background_zero_rebound<Host, Apply, SyncStore>(
         synced_lm.opacity
     );
 
-    // 2. Picture 模式 + FollowDesktop 来源 + 自定义模糊与薄纱
     let mut pic_bg = lm_bg.clone();
     pic_bg.mode = BackgroundMode::Picture;
     pic_bg.picture_source = BackgroundSource::FollowDesktop;
@@ -334,7 +295,6 @@ pub fn assert_host_background_zero_rebound<Host, Apply, SyncStore>(
         "Zero-Rebound violated: switching to Picture must not erase persisted live_motion settings"
     );
 
-    // 3. BackdropPreference 切换往返
     for expected in [
         BackdropPreference::Mica,
         BackdropPreference::Tabbed,

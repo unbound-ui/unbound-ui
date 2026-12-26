@@ -1,11 +1,5 @@
-//! 52 种语言的声明式静态词法规范与编译期严格字典序关键字表。
-//!
-//! 所有静态切片均按 UTF-8 字节序严格递增排列，运行时直接通过 `slice::binary_search`
-//! 以 `O(log k)` 零堆分配查询，避免任何运行期 `HashMap` 初始化开销。
-
 use super::language::SyntaxLanguage;
 
-/// 词法扫描家族分类（8 大可复用扫描路径）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum LexerFamily {
     CFamily,
@@ -24,7 +18,6 @@ pub(crate) enum LexerFamily {
     PlainText,
 }
 
-/// 单语言声明式词法规格表。
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct LanguageSpec {
     pub family: LexerFamily,
@@ -2142,7 +2135,6 @@ const SPEC_CSV: LanguageSpec = LanguageSpec::base(LexerFamily::Csv);
 const SPEC_HEX: LanguageSpec = LanguageSpec::base(LexerFamily::Hex);
 const SPEC_PLAIN: LanguageSpec = LanguageSpec::base(LexerFamily::PlainText);
 
-/// 按 [`SyntaxLanguage`] 返回对应的静态词法规范。
 #[must_use]
 pub(crate) const fn spec_for(lang: SyntaxLanguage) -> &'static LanguageSpec {
     match lang {
@@ -2201,7 +2193,6 @@ pub(crate) const fn spec_for(lang: SyntaxLanguage) -> &'static LanguageSpec {
     }
 }
 
-/// 在严格字典序静态表中执行二分查找；当 `case_insensitive` 为 `true` 时支持栈上 ASCII 小写归一（零堆分配）。
 #[must_use]
 pub(crate) fn table_contains(table: &[&str], word: &str, case_insensitive: bool) -> bool {
     if table.is_empty() {

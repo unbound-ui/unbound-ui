@@ -1,13 +1,3 @@
-//! 内置集合、表格、树与搜索控件 FLIP 布局过渡与手动拖拽抑制离屏集成测试（工单 `#1828`）。
-//!
-//! 覆盖验收标准：
-//! 1. 内置列表/搜索/命令面板/表格/树控件接入声明式 FLIP 作用域与稳定业务键，程序化排序、过滤与搜索重排
-//!    触发平滑 FLIP 过渡并严格受 `MotionCategory::LayoutTransition` 与 `MotionPolicy::reduced()` 控制；
-//! 2. 虚拟化集合控件（`VirtualGrid`）在高速滚动与滚入/滚出视口时不误触 FLIP，稳定业务键跨帧追踪准确；
-//! 3. ADR-0125（`ListBox`、`ColumnHeaderBar`）与 ADR-0122（`ReorderableListController`）在拖拽过程、
-//!    键盘抓起及落点提交帧 100% 0ms 瞬切，无回弹或重复播动画，次帧自动恢复程序化 FLIP；
-//! 4. `ToastStack` 显式排除在 FLIP 作用域外，保持既有独立 `ToastSpring` 堆叠动画行为不受影响。
-
 use std::cell::RefCell;
 
 use unbound_abi::{Dim, RawNodeDesc};
@@ -129,11 +119,9 @@ fn command_palette_search_filter_triggers_flip_and_respects_layout_transition_po
     let snap0 = desc.layout_transition_snapshot(&cp);
     let mut rt = make_host_runtime(snap0);
 
-    // 首帧建立基线，不误播
     let _ = rt.frame(1.0 / 60.0);
     assert!(!rt.has_active_layout_transitions());
 
-    // 实时搜索过滤：仅保留 Save 相关命令且按相关性重排，触发 FLIP + Ghost 退场
     cp.set_query("save");
     rt.state_mut().snapshot = desc.layout_transition_snapshot(&cp);
     rt.invalidate();
@@ -144,7 +132,6 @@ fn command_palette_search_filter_triggers_flip_and_respects_layout_transition_po
             || rt.active_layout_transition_ghost_count(SCOPE_KEY) > 0
     );
 
-    // 关闭 MotionCategory::LayoutTransition 分类开关时 0ms 瞬切
     let mut cats = [CategoryMotionPolicy::normal(); 5];
     cats[MotionCategory::LayoutTransition.index()].enabled = false;
     let disabled = MotionPolicy::with_categories(true, false, 1.0, cats);
@@ -166,7 +153,6 @@ fn virtual_grid_high_speed_scroll_never_false_triggers_flip_while_sort_animates(
     let _ = rt.frame(1.0 / 60.0);
     assert!(!rt.has_active_layout_transitions());
 
-    // 连续高速滚动多帧，可见窗大幅滚入/滚出，绝不误触 FLIP
     for step in 1..=6 {
         vg_state.scroll_by(180.0, &desc);
         rt.state_mut().snapshot = desc.layout_transition_snapshot_with_keys(&vg_state, &keys);
@@ -178,7 +164,6 @@ fn virtual_grid_high_speed_scroll_never_false_triggers_flip_while_sort_animates(
         );
     }
 
-    // 停稳后对当前可见区内的前两个稳定业务键程序化交换顺序：准确触发 FLIP
     let win = desc.window(vg_state.scroll_y);
     assert!(win.item_range.len() >= 2);
     let a = win.item_range.start;
@@ -196,7 +181,6 @@ fn virtual_grid_high_speed_scroll_never_false_triggers_flip_while_sort_animates(
 
 #[test]
 fn adr0125_list_box_and_column_header_bar_drag_and_drop_snap_0ms() {
-    // --- ListBox ADR-0125 拖拽与落位提交 ---
     let lb_rect = Rect::new(0.0, 0.0, 260.0, 160.0);
     let mut lb_desc = ListBoxDesc::from_items(
         lb_rect,
@@ -213,7 +197,6 @@ fn adr0125_list_box_and_column_header_bar_drag_and_drop_snap_0ms() {
     let _ = rt.frame(1.0 / 60.0);
     assert!(!rt.has_active_layout_transitions());
 
-    // 1. 按下第 0 行并拖拽超过 4dp 阈值进入 Dragging 态
     assert!(lb_state.handle_pointer_event(
         &lb_desc,
         PointerEvent::Down {
@@ -243,7 +226,6 @@ fn adr0125_list_box_and_column_header_bar_drag_and_drop_snap_0ms() {
         "active ADR-0125 ListBox drag must suppress FLIP"
     );
 
-    // 2. 松手落位提交（DragFinish::Drop）：顺序发生变化，但同帧 100% 0ms 瞬切、无回放动画
     assert!(lb_state.handle_pointer_event(
         &lb_desc,
         PointerEvent::Up {
@@ -265,7 +247,6 @@ fn adr0125_list_box_and_column_header_bar_drag_and_drop_snap_0ms() {
         "ADR-0125 ListBox drop commit frame must snap at 0ms without replaying FLIP"
     );
 
-    // 3. 下一帧进行程序化排序（非拖拽）：恢复正常 FLIP 平滑过渡
     let mut lb_sorted = ListBoxDesc::from_items(
         lb_rect,
         vec![
@@ -276,11 +257,9 @@ fn adr0125_list_box_and_column_header_bar_drag_and_drop_snap_0ms() {
     );
     lb_sorted.allow_reorder = true;
     let fresh_state = ListBoxState::new();
-    // 先将基线对齐后再测程序化反转
     rt.state_mut().snapshot = lb_sorted.layout_transition_snapshot(Some(&fresh_state));
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
-    // 此处 fresh_state commit_revision 回到 0 相对上一帧变更会先瞬切；再做一次纯程序化重排
     let lb_sorted_2 = ListBoxDesc::from_items(
         lb_rect,
         vec![
@@ -297,7 +276,6 @@ fn adr0125_list_box_and_column_header_bar_drag_and_drop_snap_0ms() {
         "programmatic sort after manual drag should resume FLIP smoothly"
     );
 
-    // --- ColumnHeaderBar ADR-0125 水平列拖拽与落位提交 ---
     let ch_desc = ColumnHeaderBarDesc::new(
         Rect::new(0.0, 0.0, 360.0, 32.0),
         vec![
@@ -388,7 +366,6 @@ fn adr0122_reorderable_list_drag_and_keyboard_commit_snap_0ms() {
     let _ = rt.frame(1.0 / 60.0);
     assert!(!rt.has_active_layout_transitions());
 
-    // 1. 指针拖拽超过 5dp 阈值并落位提交
     ctrl.begin_pointer_press_at(order[0], 0, Vec2::new(10.0, 20.0), "Rule A", false, 1_000);
     let slot_rects = vec![
         (order[0], Rect::new(0.0, 0.0, 320.0, 40.0)),
@@ -413,7 +390,6 @@ fn adr0122_reorderable_list_drag_and_keyboard_commit_snap_0ms() {
         "ADR-0122 pointer drop commit must snap at 0ms"
     );
 
-    // 2. 键盘重排提交同样 0ms 瞬切
     let kb_outcome = ctrl.move_in_direction(order[0], "Rule B", &order, ReorderDirection::Down);
     let kb_mv = kb_outcome.moved.expect("keyboard move should commit");
     assert!(kb_mv.apply_to(&mut order));
@@ -425,7 +401,6 @@ fn adr0122_reorderable_list_drag_and_keyboard_commit_snap_0ms() {
         "ADR-0122 keyboard reorder commit must snap at 0ms"
     );
 
-    // 3. 后续程序化排序（非拖拽提交）正常恢复 FLIP
     order.reverse();
     rt.state_mut().snapshot = build_snap(&order, ctrl.layout_transition_suppression());
     rt.invalidate();
@@ -441,7 +416,6 @@ fn toast_stack_is_explicitly_excluded_from_flip_and_keeps_independent_animator()
     const { assert!(TOAST_STACK_EXCLUDES_LAYOUT_TRANSITION) };
     assert!(!ToastStack::uses_layout_transition());
 
-    // 即使关闭 MotionCategory::LayoutTransition，ToastStack 自身独立弹簧动画仍独立运行
     let mut cats = [CategoryMotionPolicy::normal(); 5];
     cats[MotionCategory::LayoutTransition.index()].enabled = false;
     let policy = MotionPolicy::with_categories(true, false, 1.0, cats);
@@ -504,7 +478,6 @@ fn real_command_palette_view_builder_search_triggers_flip_and_ghost() {
     let _ = rt.frame(1.0 / 60.0);
     assert!(!rt.has_active_layout_transitions());
 
-    // 通过真实 view.command_palette(...) 管线驱动搜索过滤与重排。
     rt.state_mut().cp.set_query("save");
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
@@ -523,11 +496,9 @@ fn real_command_palette_view_builder_search_triggers_flip_and_ghost() {
         "real command_palette FLIP must inject non-identity GpuTransform"
     );
 
-    // 后续动画帧保持 ZeroLayout。
     let _ = rt.frame(0.04);
     assert!(!rt.last_frame_ran_layout());
 
-    // 关闭 LayoutTransition 分类时 0ms 瞬切。
     let mut cats = [CategoryMotionPolicy::normal(); 5];
     cats[MotionCategory::LayoutTransition.index()].enabled = false;
     let disabled = MotionPolicy::with_categories(true, false, 1.0, cats);
@@ -583,7 +554,6 @@ fn real_column_header_bar_view_builder_manual_drag_snaps_and_programmatic_reorde
     let _ = rt.frame(1.0 / 60.0);
     assert!(!rt.has_active_layout_transitions());
 
-    // 1. 程序化列重排（非手动拖拽）：通过真实 view.column_header_bar(...) 管线触发平滑 FLIP 变换。
     rt.state_mut().columns.reverse();
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
@@ -600,7 +570,6 @@ fn real_column_header_bar_view_builder_manual_drag_snaps_and_programmatic_reorde
     }
     assert!(!rt.has_active_layout_transitions());
 
-    // 2. 通过真实 view.column_header_bar(...) 执行 ADR-0125 手动拖拽与落位提交：必须 0ms 瞬切。
     let ch_desc =
         ColumnHeaderBarDesc::new(Rect::new(0.0, 0.0, 360.0, 32.0), rt.state().columns.clone());
     assert!(rt.state_mut().header_state.handle_pointer_event(
@@ -716,7 +685,6 @@ fn real_generic_data_table_and_list_box_view_builder_flip_and_drag_snap() {
     let _ = rt.frame(1.0 / 60.0);
     assert!(!rt.has_active_layout_transitions());
 
-    // 1. 通过真实 view.generic_data_table(...) 的列排序触发 FLIP 并注入 GpuTransform。
     let _ = rt.dispatch(AppEvent::NodePointerEnter {
         node: REAL_GDT_KEY,
         local_pos: Vec2::ZERO,
@@ -732,7 +700,6 @@ fn real_generic_data_table_and_list_box_view_builder_flip_and_drag_snap() {
         "real generic_data_table FLIP must inject non-identity GpuTransform"
     );
 
-    // 推进至收敛。
     for _ in 0..15 {
         let _ = rt.frame(0.02);
         if !rt.has_active_layout_transitions() {
@@ -741,7 +708,6 @@ fn real_generic_data_table_and_list_box_view_builder_flip_and_drag_snap() {
     }
     assert!(!rt.has_active_layout_transitions());
 
-    // 2. 通过真实 view.add(REAL_LB_KEY, ListBoxDesc) 执行程序化重排触发 FLIP。
     rt.state_mut().lb_items.reverse();
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
@@ -801,7 +767,6 @@ impl Application for RealTreeViewApp {
 #[test]
 fn real_tree_view_view_builder_collapse_triggers_flip_and_ghost() {
     let mut rt = AppRuntime::new(RealTreeViewApp, Vec2::new(400.0, 320.0));
-    // 关闭 Movement 令原生 SubtreeTransition 瞬切，验证独立 LayoutTransition 分类仍驱动 TreeView FLIP 与 Ghost。
     let layout_only = MotionPolicy::normal().with_category(
         MotionCategory::Movement,
         unbound_anim::CategoryMotionPolicy::new(false, 1.0),
@@ -811,7 +776,6 @@ fn real_tree_view_view_builder_collapse_triggers_flip_and_ghost() {
     let _ = rt.frame(1.0 / 60.0);
     assert!(!rt.has_active_layout_transitions());
 
-    // 折叠父节点 1：子节点 11/12 退场 Ghost，兄弟节点 2 上移 FLIP。
     {
         use unbound_world::TreeRow;
         let roots = vec![TreeRow::new(1, 0, true), TreeRow::new(2, 0, false)];
@@ -921,8 +885,6 @@ fn tree_view_toggle_chevron_blocks_double_click_while_row_body_keeps_double_clic
         toggle_bounds.origin.y + toggle_bounds.size.y * 0.5,
     );
 
-    // 在 500ms 双击窗口内快速连续点击展开/折叠箭头两次：
-    // 框架应派发两次 Click(1) / Click(2)，但绝不派发 DoubleClick。
     let _ = rt.pointer_move(toggle_center);
     let _ = rt.pointer_down(toggle_center, PointerButton::Left);
     let _ = rt.pointer_up(toggle_center, PointerButton::Left);
@@ -940,7 +902,6 @@ fn tree_view_toggle_chevron_blocks_double_click_while_row_body_keeps_double_clic
         "tree_toggle_node must never dispatch AppEvent::DoubleClick"
     );
 
-    // 超过 500ms 双击窗口后双击树行本体（远离箭头热区），应正常派发 DoubleClick。
     let _ = rt.frame(0.60);
     let row_bounds = rt
         .semantics()
@@ -973,7 +934,6 @@ fn tree_view_active_subtree_transition_suppresses_flip_and_forbids_node_id_fallb
     let mut rt = AppRuntime::new(RealTreeViewApp, Vec2::new(400.0, 320.0));
     rt.set_motion_policy(MotionPolicy::normal());
 
-    // 令子节点 11 带标签，子节点 12 显式无标签，验证快照保留与严禁回退 `Node <u64>`。
     {
         let mut ts = rt.state().tree_state.borrow_mut();
         ts.clear_row_labels();
@@ -982,7 +942,6 @@ fn tree_view_active_subtree_transition_suppresses_flip_and_forbids_node_id_fallb
         ts.set_row_label(2, "Sibling B");
     }
     let _ = rt.frame(1.0 / 60.0);
-    // 推进至初始展开态完全静息。
     {
         let mut ts = rt.state().tree_state.borrow_mut();
         let _ = ts.step_animations(0.30, MotionPolicy::normal());
@@ -997,7 +956,6 @@ fn tree_view_active_subtree_transition_suppresses_flip_and_forbids_node_id_fallb
     );
     assert!(!rt.has_active_layout_transitions());
 
-    // 1. 正常开启动效时折叠父节点 1，并立即清空 row_labels 模拟宿主同步行为。
     {
         let roots = vec![TreeRow::new(1, 0, true), TreeRow::new(2, 0, false)];
         let mut ts = rt.state().tree_state.borrow_mut();
@@ -1029,7 +987,6 @@ fn tree_view_active_subtree_transition_suppresses_flip_and_forbids_node_id_fallb
         "active SubtreeTransition must emit zero FLIP exiting Ghosts"
     );
 
-    // 验证折叠快照行 11 保留了 "Documents" 字形图元，而无标签的 12 零字形（绝不回退 `Node 12`）。
     let collapse_span_11 = rt.scene().node_spans[&(11 ^ 0x5452_4545_0003)];
     let glyphs_11 = rt.scene().primitives[collapse_span_11.0 as usize..collapse_span_11.1 as usize]
         .iter()
@@ -1050,7 +1007,6 @@ fn tree_view_active_subtree_transition_suppresses_flip_and_forbids_node_id_fallb
         "unlabeled collapsing row must omit text rather than falling back to `Node <id>`"
     );
 
-    // 2. 收敛尾帧后 FLIP 仍应保持静息，不因残余像素差误触 Reorder 弹簧。
     {
         let mut ts = rt.state().tree_state.borrow_mut();
         let _ = ts.step_animations(0.30, MotionPolicy::normal());
@@ -1068,7 +1024,6 @@ fn tree_view_active_subtree_transition_suppresses_flip_and_forbids_node_id_fallb
         "settling SubtreeTransition must snap FLIP baseline without tail Reorder spring"
     );
 
-    // 3. 再次展开父节点 1：展开过渡期同样抑制 FLIP。
     {
         let roots = vec![TreeRow::new(1, 0, true), TreeRow::new(2, 0, false)];
         let mut ts = rt.state().tree_state.borrow_mut();
@@ -1093,10 +1048,6 @@ fn tree_view_active_subtree_transition_suppresses_flip_and_forbids_node_id_fallb
         "expanding SubtreeTransition must also suppress FLIP"
     );
 }
-
-// =========================================================================
-// 工单 #2088：InputDropdown / AddressBar 三浮层与下拉控件族原生 Overlay-aware FLIP
-// =========================================================================
 
 const AB_OVERLAY_TEST_KEY: u64 = 0x2088_0001;
 
@@ -1168,11 +1119,9 @@ fn address_bar_breadcrumb_dropdown_flip_segment_epoch_snap_and_close_clear() {
     );
     rt.set_motion_policy(MotionPolicy::normal());
 
-    // 1. 初始关闭态：零 FLIP 活动。
     let _ = rt.frame(1.0 / 60.0);
     assert!(!rt.has_active_layout_transitions());
 
-    // 2. closed -> open 首帧：0ms 静默建基线，绝不与 overlay_motion 叠播。
     rt.state_mut().ab_state.breadcrumb_dropdown_anchor = Some(BreadcrumbDropdownAnchor::Segment(1));
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
@@ -1181,7 +1130,6 @@ fn address_bar_breadcrumb_dropdown_flip_segment_epoch_snap_and_close_clear() {
         "breadcrumb dropdown first open must snap baseline at 0ms"
     );
 
-    // 3. 同一段（segment 1）实时过滤移除 Beta/Gamma，Delta 上移：触发 FLIP 与退场 Ghost。
     rt.state_mut().desc.breadcrumb_dropdown_items = vec![
         BreadcrumbDropdownItem::new("Alpha", "/Workspace/Projects/Alpha"),
         BreadcrumbDropdownItem::new("Delta", "/Workspace/Projects/Delta"),
@@ -1198,7 +1146,6 @@ fn address_bar_breadcrumb_dropdown_flip_segment_epoch_snap_and_close_clear() {
         "breadcrumb dropdown overlay scope must carry active FLIP items or ghosts"
     );
 
-    // 4. 切换面包屑段（segment 1 -> segment 0）：dataset_epoch 变更执行 0ms 瞬切。
     rt.state_mut().ab_state.breadcrumb_dropdown_anchor = Some(BreadcrumbDropdownAnchor::Segment(0));
     rt.state_mut().desc.breadcrumb_dropdown_items = vec![
         BreadcrumbDropdownItem::new("Docs", "/Workspace/Docs"),
@@ -1211,7 +1158,6 @@ fn address_bar_breadcrumb_dropdown_flip_segment_epoch_snap_and_close_clear() {
         "switching breadcrumb segment must snap at 0ms via dataset_epoch"
     );
 
-    // 5. open -> closed 立即清空作用域，后续重新打开仍为 0ms 静默首帧。
     rt.state_mut().ab_state.breadcrumb_dropdown_anchor = None;
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
@@ -1269,7 +1215,6 @@ fn address_bar_history_delete_flip_and_mode_switch_epoch_snap() {
     let _ = rt.frame(1.0 / 60.0);
     assert!(!rt.has_active_layout_transitions());
 
-    // 1. 历史下拉首帧展开：0ms 静默建基线。
     rt.state_mut().ab_state.dropdown_open = true;
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
@@ -1278,7 +1223,6 @@ fn address_bar_history_delete_flip_and_mode_switch_epoch_snap() {
         "history dropdown first open must snap baseline at 0ms"
     );
 
-    // 2. 历史下拉单条删除（移除 Beta）：Gamma/Delta 上移并触发退场 Ghost。
     rt.state_mut().desc.history_paths = vec![
         "/Workspace/Alpha".to_owned(),
         "/Workspace/Gamma".to_owned(),
@@ -1299,7 +1243,6 @@ fn address_bar_history_delete_flip_and_mode_switch_epoch_snap() {
         "deleted history row should produce a clip-safe exiting Ghost"
     );
 
-    // 3. History -> Completion 模式切换（dataset_epoch 从 1 切至 2）：0ms 瞬切。
     rt.state_mut().ab_state.editing = true;
     rt.state_mut().ab_state.dropdown_open = true;
     rt.invalidate();
@@ -1309,7 +1252,6 @@ fn address_bar_history_delete_flip_and_mode_switch_epoch_snap() {
         "switching between History and Completion modes must snap at 0ms"
     );
 
-    // 4. Completion 模式下实时过滤（移除 CompA，CompB/CompC 上移）：触发 FLIP。
     rt.state_mut().desc.completion_suggestions =
         vec!["/Workspace/CompB".to_owned(), "/Workspace/CompC".to_owned()];
     rt.invalidate();
@@ -1323,7 +1265,6 @@ fn address_bar_history_delete_flip_and_mode_switch_epoch_snap() {
             || rt.active_layout_transition_ghost_count(dd_scope) > 0
     );
 
-    // 5. 关闭下拉后立即清理作用域。
     rt.state_mut().ab_state.dropdown_open = false;
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
@@ -1389,7 +1330,6 @@ impl Application for DropdownFamilyApp {
         use unbound_widgets::search_box::{SearchBoxDesc, SearchBoxMode};
         use unbound_widgets::select::SelectDesc;
 
-        // 贴底布局（y = 216, viewport 高 260），强制触发向上翻转以验证真实几何与视口透传。
         view.add_with_layout(
             COMBO_OVERLAY_KEY,
             RawNodeDesc::container()
@@ -1467,11 +1407,9 @@ fn dropdown_widgets_overlay_flip_real_geometry_flip_up_and_scroll() {
     let mut rt = AppRuntime::new(DropdownFamilyApp, Vec2::new(760.0, 260.0));
     rt.set_motion_policy(MotionPolicy::normal());
 
-    // 1. 初始全部关闭：零 FLIP 活动。
     let _ = rt.frame(1.0 / 60.0);
     assert!(!rt.has_active_layout_transitions());
 
-    // 2. 同时打开五个下拉浮层（含贴底翻转向上）：首帧 0ms 静默。
     let combo_desc = ComboboxDesc::new(
         Rect::new(20.0, 216.0, 220.0, 32.0),
         rt.state().combo_items.clone(),
@@ -1510,7 +1448,6 @@ fn dropdown_widgets_overlay_flip_real_geometry_flip_up_and_scroll() {
         "all five dropdown overlays must snap baseline at 0ms on first open"
     );
 
-    // 2.5 纯滚动 Combobox 列表（贴底翻转向上 + 非零 scroll_offset_y）：滚动帧必须 0ms 抑制，绝不误触 FLIP。
     {
         let mut store = rt.context().state_store_mut();
         if let Some(cb) = store.get_mut::<ComboboxState>(COMBO_OVERLAY_KEY) {
@@ -1533,7 +1470,6 @@ fn dropdown_widgets_overlay_flip_real_geometry_flip_up_and_scroll() {
     let _ = rt.frame(1.0 / 60.0);
     assert!(!rt.has_active_layout_transitions());
 
-    // 3. 五个控件同步执行实时过滤/重排：各自独立 overlay_key 均应准确触发 FLIP。
     {
         let mut store = rt.context().state_store_mut();
         if let Some(cb) = store.get_mut::<ComboboxState>(COMBO_OVERLAY_KEY) {
@@ -1572,7 +1508,6 @@ fn dropdown_widgets_overlay_flip_real_geometry_flip_up_and_scroll() {
         );
     }
 
-    // 4. 全部关闭：所有浮层作用域立即清理。
     {
         let mut store = rt.context().state_store_mut();
         if let Some(cb) = store.get_mut::<ComboboxState>(COMBO_OVERLAY_KEY) {
@@ -1722,7 +1657,6 @@ fn tier_b_six_widgets_runtime_flip_ghost_and_reduced_motion() {
     let mut rt = AppRuntime::new(TierBWidgetsApp, Vec2::new(960.0, 440.0));
     rt.set_motion_policy(MotionPolicy::normal());
 
-    // 1. 打开 RichSuggestBox 下拉并渲染首帧：6 个控件首帧均 0ms 静默建基线。
     {
         let mut store = rt.context().state_store_mut();
         let mut rsb = SearchBoxState::new();
@@ -1735,7 +1669,6 @@ fn tier_b_six_widgets_runtime_flip_ghost_and_reduced_motion() {
         "first frame of all 6 Tier B widgets must establish a 0ms silent baseline"
     );
 
-    // 2. 6 个控件同步执行过滤/重排/删除：均触发真实运行时 FLIP 与退场 Ghost。
     {
         let st = rt.state_mut();
         st.grid_keys = vec![4, 2, 1];
@@ -1770,7 +1703,6 @@ fn tier_b_six_widgets_runtime_flip_ghost_and_reduced_motion() {
         );
     }
 
-    // 3. 关闭 RichSuggestBox 浮层立即清空其作用域。
     {
         let mut store = rt.context().state_store_mut();
         if let Some(rsb) = store.get_mut::<SearchBoxState>(TIER_B_RSB_KEY) {
@@ -1782,7 +1714,6 @@ fn tier_b_six_widgets_runtime_flip_ghost_and_reduced_motion() {
     assert_eq!(rt.active_layout_transition_item_count(rsb_scope), 0);
     assert_eq!(rt.active_layout_transition_ghost_count(rsb_scope), 0);
 
-    // 4. reduced_motion 下全部 6 个控件 0ms 瞬切。
     rt.set_motion_policy(MotionPolicy::reduced());
     {
         let mut store = rt.context().state_store_mut();
@@ -1849,11 +1780,9 @@ fn task_hud_runtime_flip_add_exit_reorder_collapse_close_and_reduced_motion() {
     let mut rt = AppRuntime::new(TaskHudFlipApp, Vec2::new(1024.0, 640.0));
     rt.set_motion_policy(MotionPolicy::normal());
 
-    // 1. 初始空队列：零 FLIP。
     let _ = rt.frame(1.0 / 60.0);
     assert!(!rt.has_active_layout_transitions());
 
-    // 2. 折叠态挂入多任务：摘要胶囊不建立列表 FLIP 动画。
     rt.state_mut().tasks = vec![
         TaskActivityItem::new(1, "Compile Shaders", 0.4),
         TaskActivityItem::new(2, "Export Archive", 0.2),
@@ -1864,7 +1793,6 @@ fn task_hud_runtime_flip_add_exit_reorder_collapse_close_and_reduced_motion() {
     let _ = rt.frame(1.0 / 60.0);
     assert!(!rt.has_active_layout_transitions());
 
-    // 3. 折叠 -> 展开首帧：0ms 静默建立基线，绝不乱飞。
     rt.state_mut().collapsed = false;
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
@@ -1873,7 +1801,6 @@ fn task_hud_runtime_flip_add_exit_reorder_collapse_close_and_reduced_motion() {
         "TaskHud expand first frame must snap baseline at 0ms"
     );
 
-    // 4. 任务状态排序重排（1, 2, 3 -> 3, 1, 2）：触发真实运行时 FLIP 位移动画。
     rt.state_mut().tasks = vec![
         TaskActivityItem::new(3, "Sync Index", 0.8),
         TaskActivityItem::new(1, "Compile Shaders", 0.5),
@@ -1887,7 +1814,6 @@ fn task_hud_runtime_flip_add_exit_reorder_collapse_close_and_reduced_motion() {
         "reordering TaskHud items must animate displaced rows"
     );
 
-    // 5. 任务完成退场（移除任务 3）：剩余任务上移 + 退场 Ghost 且 Ghost 严格绑定浮层裁切。
     rt.state_mut().tasks = vec![
         TaskActivityItem::new(1, "Compile Shaders", 0.7),
         TaskActivityItem::new(2, "Export Archive", 0.5),
@@ -1910,7 +1836,6 @@ fn task_hud_runtime_flip_add_exit_reorder_collapse_close_and_reduced_motion() {
         "TaskHud FLIP/Ghost primitives must carry list viewport clip_idx"
     );
 
-    // 6. 折叠或清空队列关闭：立即清场；再次展开首帧仍为 0ms 静默基线。
     rt.state_mut().tasks.clear();
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
@@ -1930,7 +1855,6 @@ fn task_hud_runtime_flip_add_exit_reorder_collapse_close_and_reduced_motion() {
         "reopening TaskHud after close must start from a clean 0ms baseline"
     );
 
-    // 7. reduced_motion 下新增与重排任务强制 0ms 瞬切。
     rt.set_motion_policy(MotionPolicy::reduced());
     rt.state_mut().tasks = vec![
         TaskActivityItem::new(4, "Verify Checksum", 0.1),

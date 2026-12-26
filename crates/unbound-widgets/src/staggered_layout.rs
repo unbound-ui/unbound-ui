@@ -1,7 +1,3 @@
-//! 瀑布流交错布局（`StaggeredLayout`）。
-//!
-//! 对齐 Windows Community Toolkit 8.2 `StaggeredLayout`：按期望列宽划分等宽列，
-//! 依次将不等高卡片落入当前最短列，并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,22 +10,16 @@ use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 瀑布流卡片圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const CARD_RADIUS: f32 = 4.0;
-/// 卡片文本字号（逻辑像素）。
 const CARD_FONT_SIZE: f32 = 12.0;
 
-/// 瀑布流布局中的单个不等高子项。
 #[derive(Clone, Debug, PartialEq)]
 pub struct StaggeredLayoutItem {
-    /// 卡片展示标签。
     pub label: String,
-    /// 卡片固有高度（逻辑像素）。
     pub height: f32,
 }
 
 impl StaggeredLayoutItem {
-    /// 创建一个瀑布流卡片子项。
     #[must_use]
     pub fn new(label: impl Into<String>, height: f32) -> Self {
         Self {
@@ -39,27 +29,18 @@ impl StaggeredLayoutItem {
     }
 }
 
-/// 瀑布流交错布局的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct StaggeredLayoutDesc {
-    /// 容器外框矩形。
     pub rect: Rect,
-    /// 期望列宽（逻辑像素，用于推导列数）。
     pub desired_column_width: f32,
-    /// 列间距（逻辑像素）。
     pub column_spacing: f32,
-    /// 同列卡片垂直间距（逻辑像素）。
     pub row_spacing: f32,
-    /// 瀑布流子项列表。
     pub items: Vec<StaggeredLayoutItem>,
-    /// 无障碍名称。
     pub label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl StaggeredLayoutDesc {
-    /// 创建指定外框与子项列表的瀑布流布局描述符。
     #[must_use]
     pub fn new(rect: Rect, items: Vec<StaggeredLayoutItem>) -> Self {
         Self {
@@ -73,14 +54,12 @@ impl StaggeredLayoutDesc {
         }
     }
 
-    /// 设置期望列宽。
     #[must_use]
     pub const fn with_desired_column_width(mut self, width: f32) -> Self {
         self.desired_column_width = width;
         self
     }
 
-    /// 设置列间距与行间距。
     #[must_use]
     pub const fn with_spacing(mut self, column_spacing: f32, row_spacing: f32) -> Self {
         self.column_spacing = column_spacing;
@@ -88,14 +67,12 @@ impl StaggeredLayoutDesc {
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 与 WinUI 3 WCT `StaggeredLayout` 对齐的默认样例描述符（4 张不等高卡片）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(
@@ -112,7 +89,6 @@ impl StaggeredLayoutDesc {
     }
 }
 
-/// 纯数学求解瀑布流布局中每张卡片的矩形位置。
 #[must_use]
 pub fn solve_staggered_layout(desc: &StaggeredLayoutDesc) -> Vec<Rect> {
     if desc.items.is_empty() {
@@ -149,12 +125,10 @@ pub fn solve_staggered_layout(desc: &StaggeredLayoutDesc) -> Vec<Rect> {
     out
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射瀑布流布局图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_staggered_layout(
     node: u64,
@@ -164,7 +138,6 @@ pub fn emit_staggered_layout(
     emit_staggered_layout_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射瀑布流布局图元，并通过外部字形塑形回调绘制各卡片标签。
 #[must_use]
 pub fn emit_staggered_layout_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

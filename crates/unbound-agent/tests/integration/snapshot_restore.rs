@@ -1,10 +1,3 @@
-//! 快照与恢复验收：探索 → 回到原样。
-//!
-//! Agent 探索界面时免不了顺手点一点。快照与恢复要回答的是：
-//! **「回到刚才那个状态再看看别的分支」到底行不行？**
-//!
-//! 验收标准不是「不报错」，而是**逐字段相同**：语义树相同，像素相同。
-
 use std::any::Any;
 use std::sync::Arc;
 
@@ -28,7 +21,6 @@ const STATUS_NAME: &str = "Click count";
 const VIEW_WIDTH: u32 = 640;
 const VIEW_HEIGHT: u32 = 480;
 
-/// 支持状态快照的应用。
 struct SnapshotApp;
 
 #[derive(Clone)]
@@ -61,11 +53,9 @@ impl Application for SnapshotApp {
 
     fn view(&mut self, state: &Self::State, view: &mut ViewBuilder) {
         view.column(LAYOUT_KEY, |col| {
-            // 语义节点必须挂在真实存在的控件上：先建控件，再标注语义。
             col.text_primary(STATUS_KEY, format!("count {}", state.clicks), 14.0, 400);
             col.button(BUTTON_KEY, ButtonDesc::label(BUTTON_TEXT));
         });
-        // 计数进语义树的取值：恢复后这个值必须一并回到原样。
         view.declare_semantics(
             STATUS_KEY,
             SemanticIntent::new(Role::Status, STATUS_NAME)
@@ -84,7 +74,6 @@ impl Application for SnapshotApp {
     }
 }
 
-/// 不支持状态快照的应用：沿用框架的默认实现。
 struct PlainApp;
 
 impl Application for PlainApp {
@@ -108,14 +97,12 @@ impl Application for PlainApp {
     }
 }
 
-/// 准备一个离屏像素源；无 GPU 设备时返回 `None`（测试跳过而非失败）。
 fn offscreen_source() -> Option<OffscreenPixelSource> {
     let _guard = gpu_test_guard();
     let gpu = test_device()?;
     OffscreenPixelSource::with_gpu(gpu, VIEW_WIDTH, VIEW_HEIGHT, 1.0).ok()
 }
 
-/// 快照 → 探索 → 恢复：语义树与像素都必须回到原样。
 #[test]
 fn restoring_brings_the_interface_back() {
     let Some(mut source) = offscreen_source() else {
@@ -139,7 +126,6 @@ fn restoring_brings_the_interface_back() {
         .pixels
         .to_vec();
 
-    // 探索：点一下按钮，界面必须真的变样，否则后面的对比毫无意义。
     let button = session
         .find(Role::Button, BUTTON_TEXT)
         .expect("the button must exist");
@@ -150,7 +136,6 @@ fn restoring_brings_the_interface_back() {
         "the click must change the semantics tree"
     );
 
-    // 恢复。
     session
         .restore(&snapshot)
         .expect("the restore must succeed");
@@ -172,7 +157,6 @@ fn restoring_brings_the_interface_back() {
     );
 }
 
-/// 应用不提供状态快照时，恢复必须明确失败，而不是悄悄恢复一半。
 #[test]
 fn restoring_without_state_support_fails_loudly() {
     let mut runtime = AppRuntime::new(PlainApp, Vec2::new(VIEW_WIDTH as f32, VIEW_HEIGHT as f32));

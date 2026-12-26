@@ -1,5 +1,4 @@
-//! 集合控件：虚拟化行与流式资源网格。
-//! lang-allow: bilingual showcase page copy; Chinese is the zh-CN half
+// lang-allow: bilingual showcase page copy; Chinese is the zh-CN half
 
 use crate::demo_i18n::DemoLocaleExt as _;
 use accesskit::Role;
@@ -81,7 +80,6 @@ pub const ASSET_EXAMPLES: &[ExampleDef] = &[ExampleDef::new(
 )
 .with_height(300.0)];
 
-/// 虚拟化列表。
 pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
@@ -276,10 +274,6 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
         AlignX::Start,
         AlignY::Center,
     );
-    // 滚动交互控件——真实控件而非装饰。滑块可拖拽、轨道可点击；
-    // 滚轮区域为*视口*（不含表头），以便钳制能触及最后一行而非差 38px。
-    // 每张卡片拥有独立的区域标签和滚动偏移。
-    //
     let track = Rect::new(
         list.max().x - 10.0,
         viewport.origin.y + 4.0,
@@ -393,7 +387,6 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
         );
         registered += 1;
     }
-    // 滚动条视觉与交互均覆盖在列表行右侧之上，需在行控件之后注册命中区。
     ctx.control(
         200,
         Rect::new(track.origin.x - 4.0, track.origin.y, 14.0, track.size.y),
@@ -415,7 +408,6 @@ fn format_count(value: usize) -> String {
     out
 }
 
-/// 流式资源图块。
 pub fn asset_grid(ctx: &mut DemoCtx<'_, '_>) {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;

@@ -1,15 +1,4 @@
-//! 像素一致性差分器：官方 WinUI 参考图 vs unbound-ui 渲染图（基于有效对比区 ROI 与四重门禁）。
-//!
-//! 输入是 `tools/winui-reference/captures`（`<控件>_<状态>_<主题>[_<后景>].png` 与同名 JSON），
-//! 输出是本框架按相同边界、相同画布渲染的 PNG，以及基于**有效对比区（ROI）**的指标、热力图与 JSON 报告。
-//!
-//! 四重门禁判定口径（ADR 0008）：
-//! 1. **内容包围盒对齐（`bbox_matches`）**：内容包围盒逐边相差 `≤ 1px`（含阴影与焦点环）；
-//! 2. **固有尺寸对齐（`intrinsic_matches`）**：在未显式指定固定宽高的自由维度上，固有尺寸相差 `≤ 1px`；
-//! 3. **ROI 色差均值与分位数**：仅在 `union(reference_bbox, ours_bbox, controlBounds)` 外扩 `2px` 的有效对比区内统计，`mean_de <= 1.5` 且 `p95_de <= 4.0`；
-//! 4. **显著色差像素占比（`over_limit_ratio`）**：ROI 内 `ΔE2000 > 5.0` 的像素占比 `≤ 2.0%`（防止圆角、描边或图标漏画被面积稀释）。
-//!
-//! lang-allow: 豁免登记（EXEMPT_CASES）的 reason 为 zh-CN 复核记录文案
+// lang-allow: 豁免登记（EXEMPT_CASES）的 reason 为 zh-CN 复核记录文案
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -19,28 +8,15 @@ use unbound_math::Rect;
 use crate::parity::{ParityCase, ParitySession};
 use crate::shot::{self, Image};
 
-/// 有效对比区（ROI）内 ΔE2000 均值上限。
 pub const MEAN_LIMIT: f64 = 1.5;
-/// 有效对比区（ROI）内第 95 百分位 ΔE2000 上限。
 pub const P95_LIMIT: f64 = 4.0;
-/// 显著色差单像素判定阈值（用于统计 `over_limit_ratio`）。
 pub const SIGNIFICANT_DE_THRESHOLD: f64 = 5.0;
-/// 有效对比区内超过 [`SIGNIFICANT_DE_THRESHOLD`] 的最大允许像素占比（2%）。
 pub const OVER_LIMIT_RATIO_MAX: f64 = 0.02;
-/// 兼容旧常量名。
 pub const P99_LIMIT: f64 = SIGNIFICANT_DE_THRESHOLD;
-/// 有效对比区在联合包围盒四周额外扩展的出血像素数。
 pub const ROI_MARGIN_PX: i64 = 2;
-/// 有效用例要求的最小内容像素占比（0.1%），低于该值视为采集/渲染无效。
 pub const MIN_CONTENT_COVERAGE: f64 = 0.001;
-/// 参考宿主钉死的 WinUI 3 默认 Fluent 强调色（浅色 / 深色），与 Catalog.PinnedAccentColor 一致。
 pub const REFERENCE_PINNED_ACCENT: &str = "#005FB8/#60CDFF";
 
-/// 检查参考目录里哪些用例缺少「钉死强调色」元数据。
-///
-/// 旧版采集宿主没有记录 `pinnedAccent`，且没有在指纹里绑定系统强调色，
-/// 因此切换系统个性化强调色后会继续复用被污染的旧图（典型症状：.checked 态出现红/紫色填充）。
-/// 这里在差分前明确提示重采，避免把「缓存没清干净」误判为渲染器色值错误。
 pub fn accent_stale_references(reference_dir: &str) -> Result<Vec<String>, String> {
     let mut stale = Vec::new();
     for entry in std::fs::read_dir(reference_dir)
@@ -74,22 +50,15 @@ pub fn accent_stale_references(reference_dir: &str) -> Result<Vec<String>, Strin
     Ok(stale)
 }
 
-/// 单个用例的四态判定结果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaseStatus {
-    /// 四重门禁全部通过且内容有效。
     Pass,
-    /// 内容有效但至少一门禁未通过。
     Fail,
-    /// 内容或采集本身无效，不参与通过率统计。
     Invalid,
-    /// 几何、尺寸与整体色差已对齐，仅剩经视觉复核确认、已在
-    /// [`EXEMPT_CASES`] 登记理由的已知差异（不限于抗锯齿）。
     Exempt,
 }
 
 impl CaseStatus {
-    /// 报告与终端展示用的短名称。
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -101,17 +70,6 @@ impl CaseStatus {
     }
 }
 
-/// 经视觉复核、登记在案的豁免用例。
-///
-/// 豁免不限于抗锯齿：任何「结构性差异已修复、剩余差异无法通过参数对齐」的用例
-/// 都可登记，但必须写明 [`ExemptCase::reason`]，供后续复核与重新评估。
-///
-/// 豁免条件不是“放宽阈值”，而是同时满足：
-/// - 内容包围盒与固有尺寸已对齐；
-/// - `mean_de <= EXEMPT_MEAN_LIMIT`，即整体颜色与几何已经一致；
-/// - 剩余差异为登记理由所述的已知类型（人工放大复核）。
-///
-/// 新增条目必须附带参考/我方放大图的复核记录，见 ADR 0010 / ADR 0028。
 pub const EXEMPT_CASES: &[ExemptCase] = &[
     ExemptCase {
         name: "RatingControl_normal_light",
@@ -139,9 +97,6 @@ pub const EXEMPT_CASES: &[ExemptCase] = &[
         name: "CalendarDatePicker_normal_dark",
         reason: "同 normal_light：字形 AA 墨量差与图标字形光栅化差异",
     },
-    // CalendarView 已按 ADR-0043 直连真实 emit_calendar_view 控件；下列状态经参考/我方/
-    // 热力图三列放大复核，布局、字形折行、年份序列、选中项与禁用色均已对齐，
-    // 残差仅为 DirectWrite 与灰度字形光栅化的亚像素 AA / 半透明边缘墨量差。
     ExemptCase {
         name: "CalendarView_normal_light",
         reason: "标题/星期表头/日期数字的行分布完全对齐；残差为数字字形亚像素 \
@@ -296,8 +251,6 @@ pub const EXEMPT_CASES: &[ExemptCase] = &[
         name: "ContentPresenter_disabled_light",
         reason: "包围盒与固有尺寸 0px 对齐（mean=1.12），残差来自禁用态正文基线与 DirectWrite 字形边缘混合",
     },
-    // T1 第三批 / 第四批集合、滚动、浮层与媒体控件：包围盒与固有尺寸严格对齐且均值 ΔE2000 <= 2.0，
-    // 残差仅为 DirectWrite 禁用态字形 AA 墨量差与圆角边框亚像素混合。
     ExemptCase {
         name: "ItemsControl_disabled_light",
         reason: "包围盒与固有尺寸 0px 对齐（mean=0.85），残差来自禁用态列表项字形边缘与卡片描边混合",
@@ -324,72 +277,43 @@ pub const EXEMPT_CASES: &[ExemptCase] = &[
     },
 ];
 
-/// 单个豁免用例的登记条目。
 pub struct ExemptCase {
-    /// 用例名（不含扩展名）。
     pub name: &'static str,
-    /// 豁免理由：说明已修复什么、剩余差异的性质为何无法对齐。
     pub reason: &'static str,
 }
 
-/// 豁免允许的有效对比区 ΔE2000 均值上限。
-///
-/// 比正常门禁略宽，用于容纳轮廓覆盖差异带来的整体抬升，但仍明显低于失败区间。
 pub const EXEMPT_MEAN_LIMIT: f64 = 2.0;
 
-/// 单个用例的对比结果。
 pub struct CaseMetrics {
-    /// 用例名（不含扩展名）。
     pub name: String,
-    /// 控件名。
     pub control: String,
-    /// 状态。
     pub state: String,
-    /// 主题。
     pub theme: String,
-    /// 后景合成底板类型（`solid` / `mica` / `mica_alt` / `acrylic`）。
     pub backdrop: String,
-    /// 有效对比区（ROI）ΔE2000 均值。
     pub mean_de: f64,
-    /// 有效对比区（ROI）ΔE2000 第 95 百分位。
     pub p95_de: f64,
-    /// 有效对比区（ROI）ΔE2000 第 99 百分位。
     pub p99_de: f64,
-    /// 有效对比区（ROI）ΔE2000 最大值。
     pub max_de: f64,
-    /// 有效对比区（ROI）内 ΔE 超过 [`SIGNIFICANT_DE_THRESHOLD`] 的像素占比。
     pub over_limit_ratio: f64,
-    /// 参考图内容包围盒 `[min_x, min_y, max_x, max_y]`（含端点）。
     pub reference_bbox: [i64; 4],
-    /// 本框架内容包围盒 `[min_x, min_y, max_x, max_y]`（含端点）。
     pub ours_bbox: [i64; 4],
-    /// 实际参与色差统计的有效对比区（ROI）`[min_x, min_y, max_x, max_y]`（含端点）。
     pub roi_bbox: [i64; 4],
-    /// 本框架固有尺寸 `[width, height]`。
     pub intrinsic: [f32; 2],
-    /// 参考 JSON 给出的控件边界尺寸 `[width, height]`。
     pub reference_size: [f32; 2],
-    /// 参考用例是否显式指定了固定宽度（若为 true，固有尺寸门禁只校验高度）。
     pub explicit_width: bool,
-    /// 本次运行是否命中了本框架源码指纹缓存。
     pub cache_hit: bool,
-    /// 参考图非背景像素占比。
     pub reference_content_coverage: f64,
-    /// 本框架图非背景像素占比。
     pub ours_content_coverage: f64,
-    /// 用例无效原因；`Some` 时判定为 [`CaseStatus::Invalid`]。
     pub invalid_reason: Option<String>,
 }
 
 impl CaseMetrics {
-    /// 有效用例的内容覆盖率取两侧较小值（任一侧过低即无效）。
     #[must_use]
     pub fn content_coverage(&self) -> f64 {
         self.reference_content_coverage
             .min(self.ours_content_coverage)
     }
 
-    /// 四态判定：无效优先于四门禁，未过门禁但已登记豁免的用例判为 [`CaseStatus::Exempt`]。
     #[must_use]
     pub fn status(&self) -> CaseStatus {
         if self.invalid_reason.is_some() {
@@ -403,10 +327,6 @@ impl CaseMetrics {
         }
     }
 
-    /// 是否属于已登记豁免的用例。
-    ///
-    /// 豁免不放宽几何与整体色差要求：包围盒、固有尺寸与 `EXEMPT_MEAN_LIMIT`
-    /// 仍必须对齐，且用例在 [`EXEMPT_CASES`] 名单内（附登记理由）。
     #[must_use]
     pub fn is_exempt(&self) -> bool {
         EXEMPT_CASES
@@ -417,7 +337,6 @@ impl CaseMetrics {
             && self.mean_de <= EXEMPT_MEAN_LIMIT
     }
 
-    /// 门禁 1：内容包围盒是否逐边相等（允许 ±1px 字体亚像素抗锯齿溢出）。
     #[must_use]
     pub fn bbox_matches(&self) -> bool {
         self.reference_bbox
@@ -426,7 +345,6 @@ impl CaseMetrics {
             .all(|(reference, ours)| (reference - ours).abs() <= 1)
     }
 
-    /// 门禁 2：固有尺寸是否与 WinUI 自然尺寸对齐（允许 ±1px；固定宽度的控件只校验固有高度）。
     #[must_use]
     pub fn intrinsic_matches(&self) -> bool {
         let height_ok = (self.intrinsic[1] - self.reference_size[1]).abs() <= 1.0;
@@ -435,7 +353,6 @@ impl CaseMetrics {
         width_ok && height_ok
     }
 
-    /// 四重门禁是否全部通过。
     #[must_use]
     pub fn passes(&self) -> bool {
         self.bbox_matches()
@@ -446,20 +363,14 @@ impl CaseMetrics {
     }
 }
 
-/// 批量结果。
 pub struct BatchSummary {
-    /// 全部用例。
     pub cases: Vec<CaseMetrics>,
-    /// 报告目录。
     pub out_dir: PathBuf,
-    /// 命中源码指纹缓存跳过的渲染次数。
     pub cache_hits: usize,
-    /// 被 `--control` / `--theme` / `--only-failed` 等筛选条件跳过的用例数。
     pub filtered_out: usize,
 }
 
 impl BatchSummary {
-    /// 通过数（仅统计内容有效且四门禁全过的用例）。
     #[must_use]
     pub fn passed(&self) -> usize {
         self.cases
@@ -468,7 +379,6 @@ impl BatchSummary {
             .count()
     }
 
-    /// 失败数（内容有效但门禁未过）。
     #[must_use]
     pub fn failed(&self) -> usize {
         self.cases
@@ -477,7 +387,6 @@ impl BatchSummary {
             .count()
     }
 
-    /// 无效数（空内容、覆盖率过低或参考边界越界）。
     #[must_use]
     pub fn invalid(&self) -> usize {
         self.cases
@@ -486,7 +395,6 @@ impl BatchSummary {
             .count()
     }
 
-    /// 已登记豁免的用例数。
     #[must_use]
     pub fn exempt(&self) -> usize {
         self.cases
@@ -496,13 +404,8 @@ impl BatchSummary {
     }
 }
 
-/// 差分筛选：只重渲关心的用例，其余直接跳过（不渲染、不写产物、不计入统计）。
-///
-/// 空列表表示「不限」，因此 `ParityFilter::default()` 等于全量差分。
-/// `names` 用于 `--only-failed`：名字通常来自上一份 `report.json` 的失败清单。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ParityFilter {
-    /// 用例名（即参考图文件基名）。
     pub names: Vec<String>,
     pub controls: Vec<String>,
     pub states: Vec<String>,
@@ -511,7 +414,6 @@ pub struct ParityFilter {
 }
 
 impl ParityFilter {
-    /// 是否放行了任何限制条件。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.names.is_empty()
@@ -521,7 +423,6 @@ impl ParityFilter {
             && self.backdrops.is_empty()
     }
 
-    /// 用例是否命中筛选。
     #[must_use]
     pub fn matches(
         &self,
@@ -542,9 +443,6 @@ impl ParityFilter {
     }
 }
 
-/// 从上一份 `report.json` 里挑出未通过（`fail` / `invalid`）的用例名。
-///
-/// 报告由本模块写出，每个用例固定占一行，因此逐行读取即可，无需引入 JSON 解析器。
 #[must_use]
 pub fn failed_case_names(report_json: &str) -> Vec<String> {
     let mut names: Vec<String> = report_json
@@ -560,12 +458,10 @@ pub fn failed_case_names(report_json: &str) -> Vec<String> {
     names
 }
 
-/// 对参考目录中的每个用例 PNG 渲染本框架对应控件并计算有效对比区（ROI）指标（默认启用缓存）。
 pub fn run_batch(reference_dir: &str, out_dir: &str) -> Result<BatchSummary, String> {
     run_batch_with_options(reference_dir, out_dir, true)
 }
 
-/// 带缓存开关的批量差分入口（全量）。
 pub fn run_batch_with_options(
     reference_dir: &str,
     out_dir: &str,
@@ -579,7 +475,6 @@ pub fn run_batch_with_options(
     )
 }
 
-/// 带缓存开关与筛选条件的批量差分入口。
 pub fn run_batch_filtered(
     reference_dir: &str,
     out_dir: &str,
@@ -614,8 +509,6 @@ pub fn run_batch_filtered(
         ));
     }
 
-    // 强调色过期预警：旧参考图没有钉死色元数据，可能是切换系统强调色前的污染产物。
-    // 只提示不阻断，方便诊断历史基线；真正修复必须重采。
     match accent_stale_references(&reference_dir.to_string_lossy()) {
         Ok(stale) if !stale.is_empty() => eprintln!(
             "parity: WARNING {} reference(s) missing pinnedAccent={} ({}...). \
@@ -629,7 +522,6 @@ pub fn run_batch_filtered(
         Ok(_) => {}
     }
 
-    // 整个批量差分只创建一次 Vulkan 渲染会话
     let mut session = ParitySession::new(420, 160)?;
     let mut cases = Vec::new();
     let mut cache_hits = 0;
@@ -661,7 +553,6 @@ pub fn run_batch_filtered(
         let theme = json_string(&meta, "theme").ok_or_else(|| format!("{name}: missing theme"))?;
         let backdrop = json_string(&meta, "backdrop").unwrap_or_else(|| "solid".to_string());
 
-        // 筛选放在最前：未命中的用例不进渲染器、不写渲染产物。
         if !filter.matches(&name, &control, &state, &theme, &backdrop) {
             filtered_out += 1;
             continue;
@@ -789,8 +680,6 @@ fn default_explicit_width(control: &str) -> bool {
     matches!(control, "Button" | "Slider" | "ComboBox" | "TextBox")
 }
 
-/// 计算有效对比区（ROI）：取 `reference_bbox`、`ours_bbox` 与 `control_px_bbox` 的并集，
-/// 再向外扩展 [`ROI_MARGIN_PX`] 并钳制在图像像素范围内。
 #[must_use]
 pub fn compute_roi_bbox(
     reference_bbox: [i64; 4],
@@ -824,7 +713,6 @@ pub fn compute_roi_bbox(
     ]
 }
 
-/// 逐像素指标（仅在有效对比区 ROI 内统计）。
 struct PixelMetrics {
     mean_de: f64,
     p95_de: f64,
@@ -871,13 +759,11 @@ fn compare_roi(reference: &Image, candidate: &Image, roi: [i64; 4]) -> PixelMetr
     }
 }
 
-/// 单张图的内容统计：非背景像素包围盒（空图为 `None`）与内容像素占比。
 struct ContentStats {
     bbox: Option<[i64; 4]>,
     coverage: f64,
 }
 
-/// 统计与左上角背景色差异超过阈值的像素：包围盒与内容覆盖率。
 fn content_stats(image: &Image) -> ContentStats {
     let background = image.rgb(0, 0);
     let mut min_x = i64::MAX;
@@ -913,7 +799,6 @@ fn content_stats(image: &Image) -> ContentStats {
     }
 }
 
-/// 汇总任一无效条件：空内容、覆盖率过低或参考 `controlBounds` 越界。
 fn invalid_reason(
     reference: &ContentStats,
     ours: &ContentStats,
@@ -945,7 +830,6 @@ fn invalid_reason(
     (!reasons.is_empty()).then(|| reasons.join("; "))
 }
 
-/// 写入 ΔE 热力图：黑→蓝→绿→黄→红，`ΔE = 30` 封顶，并用暗青色 1px 框标出有效对比区（ROI）边界。
 fn write_heat(
     path: &Path,
     reference: &Image,
@@ -981,9 +865,6 @@ fn write_heat(
     )
 }
 
-/// 把 `0..30` 的色差映射为黑→蓝→绿→黄→红的五段配色。
-///
-/// 后景对照热力图复用同一套配色，但色差来源不同；颜色映射本身必须只有一处。
 pub(crate) fn heat_color(delta: f64) -> [u8; 3] {
     let t = (delta / 30.0).clamp(0.0, 1.0) as f32;
     const STOPS: [[f32; 3]; 5] = [
@@ -1056,10 +937,6 @@ fn write_report(summary: &BatchSummary) -> Result<(), String> {
     std::fs::write(&json_path, json).map_err(|error| error.to_string())
 }
 
-// ============================================================================
-// 宽松 JSON 读取：参考元数据由本项目生成，字段固定，无需引入完整解析器。
-// ============================================================================
-
 fn json_string(text: &str, key: &str) -> Option<String> {
     let rest = find_value(text, key)?;
     let rest = rest.strip_prefix('"')?;
@@ -1108,10 +985,6 @@ fn find_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     let start = text.find(&needle)? + needle.len();
     text.get(start..).map(str::trim_start)
 }
-
-// ============================================================================
-// 色差：sRGB → CIE Lab (D65) → CIEDE2000
-// ============================================================================
 
 fn rgb_to_lab(rgb: [u8; 3]) -> [f32; 3] {
     let linear = rgb.map(|channel| {
@@ -1230,8 +1103,6 @@ mod tests {
 
     #[test]
     fn roi_excludes_background_dilution() {
-        // 420x160 大画布，仅中心 20x10 区域有明显色差（蓝 vs 红），其余全为相同浅灰背景。
-        // 全画布均值会被稀释到 < 1.0，但有效对比区（ROI）必须抓出高色差。
         let width = 420_u32;
         let height = 160_u32;
         let mut ref_rgba = vec![243_u8; (width * height * 4) as usize];
@@ -1292,7 +1163,6 @@ mod tests {
         assert!(m.passes());
         assert_eq!(m.status(), CaseStatus::Pass);
 
-        // 若本框架固有高度算成 36px 而 WinUI 标准高度为 32px，固有尺寸门禁必须拦截
         m.intrinsic = [80.0, 36.0];
         assert!(!m.intrinsic_matches());
         assert!(!m.passes());
@@ -1327,24 +1197,20 @@ mod tests {
         assert!(m.is_exempt());
         assert_eq!(m.status(), CaseStatus::Exempt);
 
-        // 未列入豁免名单的用例，即使指标完全相同也必须判失败。
         m.name = "RatingControl_hover_light".into();
         assert_eq!(m.status(), CaseStatus::Fail);
 
-        // 名单内但整体色差超出豁免上限，仍判失败。
         m.name = "RatingControl_normal_light".into();
         m.mean_de = 2.4;
         assert!(!m.is_exempt());
         assert_eq!(m.status(), CaseStatus::Fail);
 
-        // 名单内但几何未对齐，豁免不生效。
         m.mean_de = 1.2;
         m.reference_bbox = [16, 24, 127, 39];
         m.ours_bbox = [16, 24, 127, 41];
         assert!(!m.is_exempt());
     }
 
-    /// 生成指定背景色的纯色图。
     fn solid_image(width: u32, height: u32, rgb: [u8; 3]) -> Image {
         let mut rgba = Vec::with_capacity((width * height * 4) as usize);
         for _ in 0..width * height {
@@ -1401,7 +1267,6 @@ mod tests {
             }
         }
         let stats = content_stats(&content);
-        // 参考 controlBounds 向右越出 64px 画布。
         let reason = invalid_reason(&stats, &stats, [8, 8, 96, 56], 64, 64);
         assert!(
             reason
@@ -1467,7 +1332,6 @@ mod tests {
 
     #[test]
     fn accent_stale_detector_flags_missing_and_mismatched_pinned_accent() {
-        // 固定临时目录名，避免并行测试互相覆盖。
         let dir = std::env::temp_dir().join("unbound_png_diff_accent_stale_test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

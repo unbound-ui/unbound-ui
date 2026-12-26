@@ -1,7 +1,3 @@
-//! 布局变换容器（`LayoutTransformControl`）。
-//!
-//! 对齐 Windows Community Toolkit 8.2 `LayoutTransformControl`：
-//! 按旋转角度与 X/Y 缩放因子计算变换后包围盒并在容器内居中呈现，在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,36 +10,23 @@ use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 内部变换内容卡片圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const CONTENT_RADIUS: f32 = 4.0;
-/// 容器内边距（逻辑像素）。
 const PANEL_PADDING: f32 = 8.0;
-/// 内容标签字号（逻辑像素）。
 const LABEL_FONT_SIZE: f32 = 13.0;
 
-/// 布局变换容器的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayoutTransformControlDesc {
-    /// 容器外框矩形。
     pub rect: Rect,
-    /// 顺时针旋转角度（度）。
     pub angle_degrees: f32,
-    /// 水平缩放因子。
     pub scale_x: f32,
-    /// 垂直缩放因子。
     pub scale_y: f32,
-    /// 内部展示文本。
     pub content_label: String,
-    /// 无障碍名称。
     pub label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl LayoutTransformControlDesc {
-    /// 创建指定外框与内容文本的布局变换容器描述符。
     #[must_use]
     pub fn new(rect: Rect, content_label: impl Into<String>) -> Self {
         Self {
@@ -57,14 +40,12 @@ impl LayoutTransformControlDesc {
         }
     }
 
-    /// 设置旋转角度（度）。
     #[must_use]
     pub const fn with_angle(mut self, angle_degrees: f32) -> Self {
         self.angle_degrees = angle_degrees;
         self
     }
 
-    /// 设置水平与垂直缩放因子。
     #[must_use]
     pub const fn with_scale(mut self, scale_x: f32, scale_y: f32) -> Self {
         self.scale_x = scale_x;
@@ -72,14 +53,12 @@ impl LayoutTransformControlDesc {
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 计算应用缩放与旋转后的内容包围盒（居中对齐并钳制在容器内边距范围之内）。
     #[must_use]
     pub fn transformed_content_rect(&self) -> Rect {
         let avail_w = (self.rect.width() - PANEL_PADDING * 2.0).max(0.0);
@@ -99,7 +78,6 @@ impl LayoutTransformControlDesc {
         )
     }
 
-    /// 与 WinUI 3 WCT `LayoutTransformControl` 对齐的默认样例描述符。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "Transform")
@@ -108,12 +86,10 @@ impl LayoutTransformControlDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射布局变换容器图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_layout_transform_control(
     node: u64,
@@ -123,7 +99,6 @@ pub fn emit_layout_transform_control(
     emit_layout_transform_control_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射布局变换容器图元，并通过外部字形塑形回调绘制内容文本。
 #[must_use]
 pub fn emit_layout_transform_control_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

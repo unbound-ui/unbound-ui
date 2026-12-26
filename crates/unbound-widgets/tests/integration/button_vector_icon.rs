@@ -1,9 +1,3 @@
-//! 按钮统一图标槽（[`FluentIcon`]）单元测试。
-//!
-//! 验证带有 `FluentIcon::Play` 与 `FluentIcon::MoreHorizontal` 的按钮在
-//! 默认、悬停、按下、聚焦与禁用态下延迟图标指令与解析后图元数量保持恒定，
-//! 前景色随状态切换，且图标与标签均严格落在按钮矩形内、互不重叠。
-
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimFlags, PrimType, SubElement};
 use unbound_icons::IconAtlas;
 use unbound_math::Rect;
@@ -175,7 +169,6 @@ fn assert_constant_count_and_non_overlapping(desc: &ButtonDesc, expected_icon: F
             "icon primitive {icon_r:?} must fall inside button rect {:?}",
             desc.rect
         );
-        // 单色图标在禁用态下经 `IconRenderOptions::effective_color()` 统一衰减为 `Token::TEXT_DISABLED`。
         let expected_resolved_token = if state.disabled {
             Token::TEXT_DISABLED
         } else {

@@ -1,5 +1,3 @@
-//! 画布绘制列表、瓦片直通层、变换 Gizmo 与缩略小地图的延迟发射逻辑。
-
 use super::EmitCtx;
 use super::ZResolver;
 use crate::AppRuntime;
@@ -17,7 +15,6 @@ use unbound_widgets::CanvasTileTexture;
 use unbound_widgets::Draw2dCommand;
 
 impl<A: Application> AppRuntime<A> {
-    /// 发射变换 Gizmo 控件及其拖拽预览与吸附参考线。
     #[inline(never)]
     pub(super) fn emit_gizmo(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::Gizmo {
@@ -79,7 +76,6 @@ impl<A: Application> AppRuntime<A> {
         );
     }
 
-    /// 发射缩略导航小地图控件。
     #[inline(never)]
     pub(super) fn emit_minimap(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::Minimap { desc, items } = &entry.spec else {
@@ -128,7 +124,6 @@ impl<A: Application> AppRuntime<A> {
         );
     }
 
-    /// 发射轻量级 2D 批量绘制列表。
     #[inline(never)]
     pub(super) fn emit_canvas_draw_list(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::CanvasDrawList {
@@ -309,9 +304,6 @@ impl<A: Application> AppRuntime<A> {
                 self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
             );
         }
-        // 交互式或可聚焦的 `CanvasDrawList` 若未显式声明语义，补齐默认 `Role::Region`
-        // 语义节点（调用方若通过 `declare_semantics` 显式声明，将在随后的
-        // `apply_semantic_intents` 中覆盖本默认值）。
         if entry.key != 0 {
             if let Some(node_data) = self.world.get(entry.node) {
                 let interactive = node_data.desc.has(unbound_abi::NodeFlags::INTERACTIVE);
@@ -333,7 +325,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 发射零 Taffy 节点画布瓦片直通层。
     #[inline(never)]
     pub(super) fn emit_canvas_tile_layer(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::CanvasTileLayer {

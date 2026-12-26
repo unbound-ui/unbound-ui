@@ -1,7 +1,3 @@
-//! ImageCropper：图像裁剪框与九宫格手柄。
-//!
-//! 裁剪框内部绘制图像表面与四条遮罩带；框边输出 8 个手柄（四角 + 四边中点）。
-//! 手柄数量固定，悬停只改变框边与手柄的填充令牌。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,30 +10,20 @@ use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 手柄边长。
 pub const CROP_HANDLE_SIZE: f32 = 10.0;
-/// 遮罩带厚度。
 pub const CROP_SCRIM_BAND: f32 = 10.0;
 
-/// 图像裁剪器描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImageCropperDesc {
-    /// 控件矩形。
     pub rect: Rect,
-    /// 裁剪框相对控件矩形的内缩量。
     pub inset: f32,
-    /// 手柄边长。
     pub handle: f32,
-    /// 无障碍标签。
     pub label: String,
-    /// 禁用交互。
     pub disabled: bool,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl ImageCropperDesc {
-    /// 创建内缩 24px 的裁剪框。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -50,21 +36,18 @@ impl ImageCropperDesc {
         }
     }
 
-    /// 覆盖裁剪框内缩量。
     #[must_use]
     pub fn with_inset(mut self, inset: f32) -> Self {
         self.inset = inset.max(0.0);
         self
     }
 
-    /// 设置为禁用状态。
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 裁剪框矩形。
     #[must_use]
     pub fn crop_rect(&self) -> Rect {
         let inset = self
@@ -79,7 +62,6 @@ impl ImageCropperDesc {
         )
     }
 
-    /// 第 `index` 个手柄的矩形（0..4 为四角，4..8 为四边中点）。
     #[must_use]
     pub fn handle_rect(&self, index: usize) -> Rect {
         let crop = self.crop_rect();
@@ -98,7 +80,6 @@ impl ImageCropperDesc {
         Rect::new(x - half, y - half, size, size)
     }
 
-    /// 遮罩带矩形：上、下、左、右四条。
     #[must_use]
     pub fn scrim_rects(&self) -> [Rect; 4] {
         let crop = self.crop_rect();
@@ -131,7 +112,6 @@ impl ImageCropperDesc {
     }
 }
 
-/// 输出图像裁剪器的图元、命中区域与语义节点。
 #[must_use]
 pub fn emit_image_cropper(
     node: u64,
@@ -233,7 +213,6 @@ mod tests {
         for index in 0..8 {
             let handle = d.handle_rect(index);
             assert_eq!(handle.size.x, d.handle);
-            // 手柄以裁剪框边界为中心，因此最多外溢半个手柄。
             assert!(handle.center().x >= crop.origin.x - 0.01);
             assert!(handle.center().x <= crop.max().x + 0.01);
         }

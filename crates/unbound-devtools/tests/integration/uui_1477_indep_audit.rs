@@ -1,5 +1,4 @@
-//! lang-allow: 独立测试审计：DevTools 四类面板 6 套双拼全局切换、多词 AND 与边界测试样本
-//! Spec #1477 独立测试子 Agent 增补审计套件（覆盖 DOM / 控制台 / 样式 / VRAM 面板公开契约）。
+// lang-allow: 独立测试审计：DevTools 四类面板 6 套双拼全局切换、多词 AND 与边界测试样本
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -271,7 +270,6 @@ fn devtools_four_panels_all_six_shuangpin_schemes_switch_immediately() {
         let mut state = DevToolsState::new();
         state.locale = Locale::EnUs;
 
-        // 1. DOM 树：新方案立即命中对应节点并拒绝旧方案。
         state.search_edit.set_text(surface_code.to_owned());
         assert_eq!(
             state.matching_node_indices(&nodes),
@@ -290,7 +288,6 @@ fn devtools_four_panels_all_six_shuangpin_schemes_switch_immediately() {
             "{scheme:?} DOM stale"
         );
 
-        // 2. 控制台：新方案立即命中并拒绝旧方案。
         state.console_search_edit.set_text(surface_code.to_owned());
         assert!(
             state.console_matches_entry(&entry_surface),
@@ -311,7 +308,6 @@ fn devtools_four_panels_all_six_shuangpin_schemes_switch_immediately() {
             "{scheme:?} console stale"
         );
 
-        // 3. 样式检查器：新方案高度高于空态，旧方案回落至空态高度。
         state.active_panel = DevToolsPanel::Elements;
         state.active_tab = DevToolsTab::StylesAndLayout;
         state.style_filter_edit.set_text(surface_code.to_owned());
@@ -331,7 +327,6 @@ fn devtools_four_panels_all_six_shuangpin_schemes_switch_immediately() {
             "{scheme:?} style stale"
         );
 
-        // 4. VRAM 面板：新方案精准过滤资源 301 / 302，旧方案不命中。
         state.active_panel = DevToolsPanel::Vram;
         state.vram.search_edit.set_text(surface_code.to_owned());
         let rows_surface = resolve_vram_visible_rows(&vram_snapshot, &state);
@@ -378,13 +373,11 @@ fn devtools_four_panels_multi_term_and_positive_and_negative() {
     let mut state = DevToolsState::new();
     state.active_tab = DevToolsTab::StylesAndLayout;
 
-    // 1. DOM 树多词 AND：tag + 拼音首字母命中节点 2；跨节点组合词返回空。
     state.search_edit.set_text("Panel bmcz".to_owned());
     assert_eq!(state.matching_node_indices(&nodes), vec![1]);
     state.search_edit.set_text("Panel aqcl".to_owned());
     assert!(state.matching_node_indices(&nodes).is_empty());
 
-    // 2. 控制台多词 AND：target + 正文拼音正向命中；缺词负向淘汰。
     state
         .console_search_edit
         .set_text("surface bmcz".to_owned());
@@ -394,7 +387,6 @@ fn devtools_four_panels_multi_term_and_positive_and_negative() {
         .set_text("surface nonexistent_token".to_owned());
     assert!(!state.console_matches_entry(&entry));
 
-    // 3. 样式检查器多词 AND：属性名拼音 + 属性值正向命中单组；跨组缺词回落空态。
     state
         .style_filter_edit
         .set_text("zzz_unmatched_999".to_owned());
@@ -413,7 +405,6 @@ fn devtools_four_panels_multi_term_and_positive_and_negative() {
         (compute_detail_content_height(&style_snapshot, &state) - empty_h).abs() < f32::EPSILON
     );
 
-    // 4. VRAM 面板多词 AND：中文首字母 + 格式正向命中 301；跨资源组合词不命中。
     state.active_panel = DevToolsPanel::Vram;
     state.vram.search_edit.set_text("bmcz r8g8b8a8".to_owned());
     let hit_rows = resolve_vram_visible_rows(&vram_snapshot, &state);
@@ -447,7 +438,6 @@ fn devtools_four_panels_special_symbols_and_whitespace_boundaries() {
         .set_text("zzz_unmatched_999".to_owned());
     let empty_style_h = compute_detail_content_height(&style_snapshot, &state);
 
-    // 1. 纯空白查询在四类面板均等价于未过滤。
     for ws in ["", "   ", "\t\n\r "] {
         state.search_edit.set_text(ws.to_owned());
         assert_eq!(state.visible_tree_row_indices(&nodes), vec![0, 1]);
@@ -468,7 +458,6 @@ fn devtools_four_panels_special_symbols_and_whitespace_boundaries() {
         assert!(rows.contains(&VramVisibleRowKind::Resource(302)));
     }
 
-    // 2. 特殊符号与正则元字符查询不崩溃且在无字面匹配时稳定返回空集。
     for sym in ["!@#$%^&*()[]{}|;:'\"<>?/", "---", "___", "...", "#999999"] {
         state.search_edit.set_text(sym.to_owned());
         assert!(state.matching_node_indices(&nodes).is_empty());
@@ -488,7 +477,6 @@ fn devtools_four_panels_special_symbols_and_whitespace_boundaries() {
         assert!(!rows.contains(&VramVisibleRowKind::Resource(302)));
     }
 
-    // 3. 合法特殊符号字面量（#HEX 颜色值与 :: 命名空间）保持精确命中。
     state.style_filter_edit.set_text("#38BDF8".to_owned());
     assert!(compute_detail_content_height(&style_snapshot, &state) > empty_style_h);
     state

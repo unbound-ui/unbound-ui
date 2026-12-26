@@ -1,5 +1,3 @@
-//! ADR-0063 纯同步契约测试：CustomCursorRegistry pin 淘汰保护与 QuantizedRotatedCursorCache。
-
 use unbound_input::RotatedCursorKind;
 use unbound_platform::{
     CustomCursorRegistry, DEFAULT_ROTATED_CURSOR_LOGICAL_SIZE, QuantizedRotatedCursorCache,
@@ -18,7 +16,6 @@ fn solid_cursor_rgba(tag: u8) -> Vec<u8> {
 fn custom_cursor_registry_preserves_pinned_slots_and_evicts_oldest_unpinned() {
     let mut reg = CustomCursorRegistry::with_capacity(3);
 
-    // 1. 注册 3 个条目：id_a (pinned), id_b (unpinned), id_c (unpinned)
     let id_a = reg
         .register_pinned(&solid_cursor_rgba(10), 4, 4, 2, 2)
         .expect("register pinned a");
@@ -34,7 +31,6 @@ fn custom_cursor_registry_preserves_pinned_slots_and_evicts_oldest_unpinned() {
     assert_eq!(reg.pinned_len(), 1);
     assert_eq!(reg.len(), 3);
 
-    // 2. 再注册 id_d：必须跳过最旧但已 pin 的 id_a，淘汰最旧未 pin 的 id_b
     let id_d = reg
         .register(&solid_cursor_rgba(40), 4, 4, 2, 2)
         .expect("register d evicts oldest unpinned b");
@@ -49,7 +45,6 @@ fn custom_cursor_registry_preserves_pinned_slots_and_evicts_oldest_unpinned() {
     assert!(reg.lookup_bitmap(id_c).is_some(), "id_c must survive");
     assert!(reg.lookup_bitmap(id_d).is_some(), "id_d must be present");
 
-    // 3. 将 id_c 与 id_d 也 pin 住：全满且全 pin 时注册新条目必须安全返回 None，绝不淘汰任何 pinned 槽位
     assert!(reg.pin(id_c));
     assert!(reg.pin(id_d));
     assert_eq!(reg.pinned_len(), 3);
@@ -58,7 +53,6 @@ fn custom_cursor_registry_preserves_pinned_slots_and_evicts_oldest_unpinned() {
     assert!(reg.lookup_bitmap(id_c).is_some());
     assert!(reg.lookup_bitmap(id_d).is_some());
 
-    // 4. 解除 id_a 的 pin 后，再注册 id_e 应能淘汰最旧的 id_a
     assert!(reg.unpin(id_a));
     assert!(!reg.is_pinned(id_a));
     let id_e = reg
@@ -78,7 +72,6 @@ fn quantized_rotated_cursor_cache_buckets_hotspot_distinct_bitmaps_and_dpr_rebui
     assert_eq!(cache.dpr_percent(), 100);
     assert_eq!(cache.pixel_size(), DEFAULT_ROTATED_CURSOR_LOGICAL_SIZE);
 
-    // 1. 同一个 5° 角度桶内的角度必须命中同一缓存槽位（0° 与 359° 均落入 0° 桶）
     let rot_0 = cache
         .rotate_cursor_in(&mut reg, 0.0, 1.0)
         .expect("rotate cursor 0 deg");
@@ -98,7 +91,6 @@ fn quantized_rotated_cursor_cache_buckets_hotspot_distinct_bitmaps_and_dpr_rebui
         "13° and 15° must share the 15° 5-deg bucket"
     );
 
-    // 2. 验证热点居中，且不同角度产出非全零且有差异的 RGBA8 位图
     let rot_45 = cache
         .rotate_cursor_in(&mut reg, 45.0, 1.0)
         .expect("rotate cursor 45 deg");
@@ -131,7 +123,6 @@ fn quantized_rotated_cursor_cache_buckets_hotspot_distinct_bitmaps_and_dpr_rebui
     assert_ne!(bmp_0.rgba, bmp_45.rgba, "0° and 45° bitmaps must differ");
     assert_ne!(bmp_45.rgba, bmp_90.rgba, "45° and 90° bitmaps must differ");
 
-    // 3. Resize 双向缩放光标：不同角度（0° vs 45°）生成非全零且有差异的 RGBA8 位图
     let res_0 = cache
         .get_or_insert_in(&mut reg, RotatedCursorKind::Resize, 0.0, 1.0)
         .expect("resize 0 deg");
@@ -143,7 +134,6 @@ fn quantized_rotated_cursor_cache_buckets_hotspot_distinct_bitmaps_and_dpr_rebui
     assert!(res_bmp_0.rgba.iter().any(|&b| b != 0));
     assert_ne!(res_bmp_0.rgba, res_bmp_45.rgba);
 
-    // 4. DPR 变化（1.0 -> 2.0）自动注销旧桶并按新物理尺寸重建
     let rebuilt_rot_0 = cache
         .rotate_cursor_in(&mut reg, 0.0, 2.0)
         .expect("rebuild rotate 0 deg at 2.0x DPR");

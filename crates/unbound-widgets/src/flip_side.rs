@@ -1,7 +1,3 @@
-//! 双面翻转卡片容器（`FlipSide`）。
-//!
-//! 对齐 DevWinUI `FlipSide`：支持正面（`"Front Face"`）与背面（`"Back Face"`）切换状态、
-//! 翻转指示胶囊与卡片表面区分，并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,34 +10,22 @@ use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const CARD_RADIUS: f32 = 8.0;
-/// 内部面与指示徽章圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const INNER_RADIUS: f32 = 4.0;
-/// 容器内边距（逻辑像素）。
 const CARD_PADDING: f32 = 8.0;
-/// 卡片主标签字号（逻辑像素）。
 const FACE_FONT_SIZE: f32 = 13.0;
 
-/// 双面翻转卡片容器描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct FlipSideDesc {
-    /// 卡片外框矩形。
     pub rect: Rect,
-    /// 正面内容标签。
     pub front_label: String,
-    /// 背面内容标签。
     pub back_label: String,
-    /// 当前是否翻转至背面。
     pub is_flipped: bool,
-    /// 无障碍名称。
     pub label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl FlipSideDesc {
-    /// 创建双面翻转卡片容器描述符。
     #[must_use]
     pub fn new(rect: Rect, front_label: impl Into<String>, back_label: impl Into<String>) -> Self {
         Self {
@@ -54,21 +38,18 @@ impl FlipSideDesc {
         }
     }
 
-    /// 设置是否翻转至背面。
     #[must_use]
     pub const fn with_flipped(mut self, is_flipped: bool) -> Self {
         self.is_flipped = is_flipped;
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 返回当前可见面的文本标签。
     #[must_use]
     pub fn active_face_label(&self) -> &str {
         if self.is_flipped {
@@ -78,25 +59,21 @@ impl FlipSideDesc {
         }
     }
 
-    /// 与 DevWinUI `FlipSide` 对齐的默认样例描述符（`"Front Face"` / `"Back Face"`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "Front Face", "Back Face").with_flipped(false)
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射双面翻转卡片图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_flip_side(node: u64, desc: &FlipSideDesc, state: ControlState) -> WidgetOutput {
     emit_flip_side_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射双面翻转卡片图元，并通过外部字形塑形回调绘制当前面文本。
 #[must_use]
 pub fn emit_flip_side_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -172,7 +149,6 @@ pub fn emit_flip_side_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
 
     primitives.push(surface(face_rect, INNER_RADIUS, face_bg, layer_z));
 
-    // 右上角正反面翻转状态指示胶囊。
     let badge_rect = Rect::new(
         (face_rect.origin.x + face_rect.width() - 22.0).max(face_rect.origin.x),
         face_rect.origin.y + 6.0,

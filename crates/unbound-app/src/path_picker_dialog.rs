@@ -1,26 +1,13 @@
-//! 路径选择器托管异步对话框编排选项、运行时状态与零 I/O 初始目录解析。
-//!
-//! 遵循 ADR-0062 与 ADR-0095：
-//! - 渲染与构建阶段严禁任何磁盘 I/O；
-//! - 仅在用户显式点击浏览按钮时由后台线程唤起原生文件/目录对话框；
-//! - 底层直接复用 `unbound_platform::*_async`，自动兼容 `set_mock_dialog_path` 与
-//!   `UNBOUND_E2E_DIALOG_PATH` 无头 E2E 模拟桩。
-
 use std::path::{Path, PathBuf};
 
 use unbound_platform::FileDialogConfig;
 use unbound_widgets::{PathPickerMode, normalize_path_input};
 
-/// 托管异步文件/目录对话框编排选项（由 `ViewBuilder::path_picker_managed` 消费）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PathPickerDialogOptions {
-    /// 底层平台对话框配置（标题、初始目录、默认文件名、扩展名过滤器等）。
     pub config: FileDialogConfig,
-    /// 选中目录后若末尾分段不是该名称（不区分大小写）则自动追加的子目录名。
     pub append_subdir: Option<String>,
-    /// 是否默认启用后台异步文件系统路径补全（`path_picker_managed` 默认 `true`）。
     pub fs_completion: bool,
-    /// 可选的历史记录持久化键（默认 `None`，仅内存 MRU；遵循 ADR-0062）。
     pub history_persist_key: Option<unbound_widgets::PersistKey>,
 }
 
@@ -36,48 +23,41 @@ impl Default for PathPickerDialogOptions {
 }
 
 impl PathPickerDialogOptions {
-    /// 创建默认对话框编排选项（默认开启后台异步文件系统补全）。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 直接指定底层 [`FileDialogConfig`]。
     #[must_use]
     pub fn with_config(mut self, config: FileDialogConfig) -> Self {
         self.config = config;
         self
     }
 
-    /// 设置对话框窗口标题。
     #[must_use]
     pub fn with_title(mut self, title: impl Into<String>) -> Self {
         self.config = self.config.title(title);
         self
     }
 
-    /// 设置回退初始目录（当输入框为空或无法解析父目录时生效）。
     #[must_use]
     pub fn with_initial_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.config = self.config.initial_dir(dir);
         self
     }
 
-    /// 设置保存文件对话框的默认文件名。
     #[must_use]
     pub fn with_default_name(mut self, name: impl Into<String>) -> Self {
         self.config = self.config.default_name(name);
         self
     }
 
-    /// 追加文件类型过滤器（例如 `("Archive", "*.zip;*.tar.gz")`）。
     #[must_use]
     pub fn with_filter(mut self, label: impl Into<String>, pattern: impl Into<String>) -> Self {
         self.config = self.config.filter(label, pattern);
         self
     }
 
-    /// 设置选中目录后自动补全的末尾子目录名（空串视为禁用）。
     #[must_use]
     pub fn with_append_subdir(mut self, subdir: impl Into<String>) -> Self {
         let s = subdir.into();
@@ -85,14 +65,12 @@ impl PathPickerDialogOptions {
         self
     }
 
-    /// 控制是否启用后台异步文件系统路径补全（`path_picker_managed` 默认 `true`）。
     #[must_use]
     pub const fn with_fs_completion(mut self, enabled: bool) -> Self {
         self.fs_completion = enabled;
         self
     }
 
-    /// 显式指定历史路径的持久化键（遵循 ADR-0062，默认 `None` 仅内存 MRU）。
     #[must_use]
     pub fn with_history_persist_key(mut self, key: unbound_widgets::PersistKey) -> Self {
         self.history_persist_key = Some(key);
@@ -100,43 +78,25 @@ impl PathPickerDialogOptions {
     }
 }
 
-/// 路径选择器在 `WidgetStateStore` 中按 `effective_root` 缓存的已收敛布局与提交状态。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PathPickerRuntimeState {
-    /// 当前已收敛形态是否为窄形态（`< 340px` 切窄，`>= 360px` 切宽，`340..360px` 滞回保持）。
     pub compact: bool,
-    /// 是否已完成首次容器宽度测量收敛。
     pub layout_initialized: bool,
-    /// 上一次触发 `on_commit` 时的规范化路径值，用于 Blur 失焦时判重。
     pub last_committed: Option<String>,
 }
 
-/// 托管路径选择器在单帧内注册的对话框编排绑定信息。
 #[derive(Clone, Debug)]
 pub(crate) struct ManagedPathPickerBinding {
-    /// 作用域解析后的根键。
     pub root_key: u64,
-    /// 内部输入框派生键。
     pub input_key: u64,
-    /// 路径选择模式（目录 / 打开文件 / 保存文件）。
     pub mode: PathPickerMode,
-    /// 允许的文件扩展名白名单（用于异步补全过滤）。
     pub accept_extensions: Vec<String>,
-    /// 对话框配置与目录补全选项。
     pub options: PathPickerDialogOptions,
-    /// 是否启用后台异步文件系统路径补全。
     pub fs_completion: bool,
-    /// 可选的历史记录持久化键。
     pub history_persist_key: Option<unbound_widgets::PersistKey>,
-    /// 控件是否处于禁用态（禁用时禁止唤起异步对话框）。
     pub disabled: bool,
 }
 
-/// 零磁盘 I/O 解析原生对话框的初始目录。
-///
-/// - `Directory` 模式：优先直接采用规范化后的当前输入文本（由平台工作线程安全校验目录存在性）；
-/// - `File` / `SaveFile` 模式：纯字符串提取最后一层路径分隔符之前的父目录，无分隔符时回退至 `fallback`；
-/// - 输入为空时直接回退至 `fallback`。
 #[must_use]
 pub fn resolve_dialog_initial_dir(
     mode: PathPickerMode,
@@ -160,7 +120,6 @@ pub fn resolve_dialog_initial_dir(
     }
 }
 
-/// 纯字符串提取路径父目录（不访问文件系统，兼容 Windows 盘符、UNC 与 POSIX 根路径）。
 fn extract_parent_dir_str(path: &str) -> Option<&str> {
     let trimmed = path.trim_end_matches(['/', '\\']);
     if trimmed.is_empty() {
@@ -171,7 +130,6 @@ fn extract_parent_dir_str(path: &str) -> Option<&str> {
         return trimmed.get(..1);
     }
     let prefix = trimmed.get(..idx)?;
-    // Windows 盘符根路径（例如 `C:\file.txt` -> `C:\`）。
     let bytes = prefix.as_bytes();
     if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
         return trimmed.get(..=idx);
@@ -179,8 +137,6 @@ fn extract_parent_dir_str(path: &str) -> Option<&str> {
     Some(prefix)
 }
 
-/// 包装共享 [`unbound_widgets::InputDropdownDesc`] 为零占位的锚定浮层 [`unbound_widgets::UiWidget`]，
-/// 承载 `PathPicker` 补全与历史下拉渲染（与 `PathPickerCompletionState` 键隔离，行命中键对齐 `row_base_key`）。
 #[derive(Clone, Debug)]
 pub(crate) struct PathPickerDropdownWidget {
     row_base_key: u64,
@@ -401,12 +357,10 @@ mod tests {
         let expected_input = PathPickerDesc::input_key(expected_root);
         let expected_browse = PathPickerDesc::browse_key(expected_root);
 
-        // 1. 嵌套 KeyScope 下读写完全一致。
         assert_eq!(
             rt.context().path_picker_value(expected_root).as_deref(),
             Some(r"C:\Apps\Demo")
         );
-        // 420px >= 360px：宽形态按钮宽度应大于紧凑 32px。
         let wide_btn_w = rt
             .mounted_widgets
             .get(&expected_browse)
@@ -418,7 +372,6 @@ mod tests {
             "expected expanded button, got width {wide_btn_w}"
         );
 
-        // 2. 零布局偏移：合法态 -> 校验错误态切换，下方按钮 Y 坐标严格 0×0px 不变，且错误信息挂载至托管 Tooltip。
         let below_y_valid = rt.mounted_widgets.get(&200).expect("below btn").0.origin.y;
         rt.state_mut().path = r"C:\Bad*Dir".to_owned();
         rt.context_mut()
@@ -437,7 +390,6 @@ mod tests {
             "invalid path without helper_text must register managed tooltip on input"
         );
 
-        // 3. 缩窄至 280px (< 340px)：单帧同帧收敛为紧凑 32px 图标按钮并挂载 browse_tooltip。
         rt.state_mut().container_width = 280.0;
         rt.force_rebuild = true;
         let _ = rt.frame(2.0 / 60.0);
@@ -458,7 +410,6 @@ mod tests {
             "compact browse button must register managed tooltip"
         );
 
-        // 4. 滞回区间 350px（340..360）：从窄态进入 350px 保持窄态不震荡。
         rt.state_mut().container_width = 350.0;
         rt.force_rebuild = true;
         let _ = rt.frame(3.0 / 60.0);
@@ -468,7 +419,6 @@ mod tests {
             "expected hysteresis to stay compact at 350px, got {hyst_compact_w}"
         );
 
-        // 5. 扩宽至 360px 切回宽态，再回到 350px 滞回保持宽态。
         rt.state_mut().container_width = 360.0;
         rt.force_rebuild = true;
         let _ = rt.frame(4.0 / 60.0);
@@ -538,7 +488,6 @@ mod tests {
         let input_key = PathPickerDesc::input_key(50);
         let browse_key = PathPickerDesc::browse_key(50);
 
-        // 聚焦输入框并粘贴带双引号与换行符的路径，应立即去引号并触发 on_change。
         rt.context_mut().request_focus = Some((input_key, FocusCause::Programmatic));
         let _ = rt.dispatch(AppEvent::Custom {
             id: 0,
@@ -559,19 +508,16 @@ mod tests {
         );
         assert!(rt.state().commits.is_empty());
 
-        // Enter 提交触发 on_commit。
         let _ = rt.key(AppKey::Enter, true, Modifiers::default());
         assert_eq!(
             rt.state().commits,
             vec![r"C:\Program Files\My App".to_owned()]
         );
 
-        // 无变更时按 Tab 失焦不应重复触发 on_commit，且焦点应落到浏览按钮（Tab 顺序：输入框 -> 浏览按钮）。
         let _ = rt.key(AppKey::Tab, true, Modifiers::default());
         assert_eq!(rt.context().focused_raw(), Some(browse_key));
         assert_eq!(rt.state().commits.len(), 1);
 
-        // 切回输入框并追加字符后失焦，应触发第二次 on_commit。
         rt.context_mut().request_focus = Some((input_key, FocusCause::Programmatic));
         let _ = rt.dispatch(AppEvent::Custom {
             id: 1,
@@ -658,13 +604,11 @@ mod tests {
 
         let browse_key = PathPickerDesc::browse_key(77);
 
-        // 校验中文 i18n 自动注入与英文默认值区分生效。
         let zh_labels = crate::path_picker_labels(Locale::ZhCn);
         let en_labels = crate::path_picker_labels(Locale::EnUs);
         assert!(!zh_labels.browse_label.is_empty());
         assert_ne!(zh_labels.browse_label, en_labels.browse_label);
 
-        // 1. E2E Mock 异步对话框回填 + append_subdir_if_missing + 防重入。
         unbound_platform::set_mock_dialog_path(Some(PathBuf::from(r"C:\Program Files")));
         let _ = rt.dispatch(AppEvent::Click {
             node: browse_key,
@@ -672,7 +616,6 @@ mod tests {
             count: 1,
         });
         assert!(rt.in_flight_path_pickers.contains_key(&77));
-        // 连点第二次应被防重入锁忽略，不产生第二条事件。
         let _ = rt.dispatch(AppEvent::Click {
             node: browse_key,
             pos: Vec2::ZERO,
@@ -697,10 +640,8 @@ mod tests {
         );
         assert_eq!(rt.state().completed_events.len(), 1);
         assert_eq!(rt.state().completed_events[0].0, 77);
-        // 焦点归还至浏览按钮。
         assert_eq!(rt.context().focused_raw(), Some(browse_key));
 
-        // 2. 取消对话框（path: None）：解锁防重入、归还焦点、不改动原值、不触发回调。
         rt.in_flight_path_pickers
             .insert(77, Some("MyApp".to_owned()));
         let _ = rt.dispatch(AppEvent::PathPickerDialogCompleted {
@@ -773,7 +714,6 @@ mod tests {
         let mut rt = AppRuntime::new(GuardApp, Vec2::new(500.0, 240.0));
         let _ = rt.frame(0.0);
 
-        // 1. 普通 TextInput 首次获焦后未编辑直接 Blur，不应误触发 on_commit。
         rt.context_mut().request_focus = Some((301, FocusCause::Programmatic));
         let _ = rt.dispatch(AppEvent::Custom {
             id: 0,
@@ -792,7 +732,6 @@ mod tests {
             rt.state().commits
         );
 
-        // 2. 再次获焦并修改文本后 Blur，应触发一次 on_commit 并标脏。
         rt.context_mut().request_focus = Some((301, FocusCause::Programmatic));
         let _ = rt.dispatch(AppEvent::Custom {
             id: 2,
@@ -804,7 +743,6 @@ mod tests {
         assert_eq!(rt.state().commits, vec!["initial!".to_owned()]);
         assert!(rt.dirty().contains(DirtyFlags::LAYOUT));
 
-        // 3. 禁用态 path_picker_managed 点击浏览按钮绝不唤起异步对话框。
         let disabled_browse = PathPickerDesc::browse_key(310);
         let _ = rt.dispatch(AppEvent::Click {
             node: disabled_browse,

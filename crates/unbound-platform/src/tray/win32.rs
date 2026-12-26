@@ -1,18 +1,3 @@
-//! Windows 平台原生多实例系统托盘、暗色原生菜单、外壳自愈、心跳急救与任务栏进度条实现。
-//!
-//! 核心架构要点：
-//! - **零进程级全局静态单例**：所有多实例状态、`uID` 映射、事件队列、唤醒器与分锁急救回调表
-//!   均由 [`Win32TrayBackend`] 持有的 `Arc<Win32TrayInner>` 独占管理；
-//! - **独立后台消息线程 `"unbound-tray"`**：首次创建托盘实例时按需惰性拉起，运行独立
-//!   `GetMessageW` 循环并托管隐藏消息窗口；通过 `GWLP_USERDATA` 安全绑定上下文，
-//!   在 `Drop` 时发送关闭消息并清理全部 `NOTIFYICONDATAW` 与 GDI 句柄；
-//! - **多 DPI RGBA 图标转换与默认回退**：经 `CreateDIBSection` + 单色掩码 + `CreateIconIndirect`
-//!   生成 32-bit BGRA 原生 `HICON`，未指定或转换失败时回退可执行文件图标或 `IDI_APPLICATION`；
-//! - **声明式原生 `HMENU` 与动态 `uxtheme.dll` 深浅色适配**：支持操作项、禁用态、快捷键提示、
-//!   勾选、单选、多级子菜单、分隔线与预乘 BGRA 菜单图标，通过序号 `#135`/`#136` 动态切换菜单主题；
-//! - **`TaskbarCreated` 多实例自愈与零锁同步急救回调**：任务栏重启后自动重挂全部存活实例并派发
-//!   `TrayEvent::Reattached`；主线程心跳停滞时切换渲染急救菜单并在托盘线程零主状态锁执行急救回调。
-
 use core::cell::{Cell, RefCell};
 use core::ffi::c_void;
 use core::mem::size_of;
@@ -69,28 +54,20 @@ use super::model::{
 use super::{TaskbarProgressState, TrayBackend, TrayNotificationSeverity};
 use crate::ScreenRect;
 
-/// 同进程内托盘实例递增 `uID` 的起始编号。
 const INITIAL_TRAY_UID: u32 = 1001;
 
-/// 系统托盘图标鼠标交互回调消息。
 const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
 
-/// 通知后台消息线程排空并执行待处理托盘命令队列。
 const WM_TRAY_COMMAND: u32 = WM_APP + 2;
 
-/// 通知后台消息线程注销全部托盘图标并退出消息循环。
 const WM_TRAY_SHUTDOWN: u32 = WM_APP + 3;
 
-/// `uxtheme.dll` 未公开序号 `#135`：`SetPreferredAppMode`。
 const UXTHEME_ORDINAL_SET_PREFERRED_APP_MODE: usize = 135;
 
-/// `uxtheme.dll` 未公开序号 `#136`：`FlushMenuThemes`。
 const UXTHEME_ORDINAL_FLUSH_MENU_THEMES: usize = 136;
 
-/// 当系统指标无法读取时的默认小托盘图标边长（像素）。
 const FALLBACK_SMALL_ICON_PX: u32 = 16;
 
-/// 容忍 Win32 系统时钟粒度导致 `WM_TIMER` 提前到达的宽限窗口（毫秒）。
 const TIMER_EARLY_TOLERANCE_MS: u64 = 16;
 
 type SetPreferredAppModeFn = unsafe extern "system" fn(i32) -> i32;
@@ -101,7 +78,6 @@ fn hwnd_from_isize(raw: isize) -> HWND {
     HWND(raw as *mut c_void)
 }
 
-/// 更新指定 Win32 窗口的任务栏进度条状态与进度值。
 pub(super) fn update_taskbar_progress(
     hwnd: isize,
     completed: u64,
@@ -135,19 +111,14 @@ pub(super) fn update_taskbar_progress(
     }
 }
 
-/// Windows `uxtheme.dll` 未公开序号 `#135`（`SetPreferredAppMode`）模式枚举。
 #[repr(i32)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum PreferredAppMode {
-    /// 跟随操作系统明暗主题（`AllowDark = 1`）。
     AllowDark = 1,
-    /// 强制深色原生菜单（`ForceDark = 2`）。
     ForceDark = 2,
-    /// 强制浅色原生菜单（`ForceLight = 3`）。
     ForceLight = 3,
 }
 
-/// 将跨平台托盘主题模式映射为 Windows `SetPreferredAppMode` 枚举值。
 #[must_use]
 const fn theme_mode_to_preferred_app_mode(theme: TrayThemeMode) -> PreferredAppMode {
     match theme {
@@ -157,15 +128,11 @@ const fn theme_mode_to_preferred_app_mode(theme: TrayThemeMode) -> PreferredAppM
     }
 }
 
-/// 判定托盘实例在 Windows 通知区域中是否应标记 `NIS_HIDDEN`。
 #[must_use]
 const fn is_tray_hidden(visible: bool, status: TrayStatus) -> bool {
     !visible || matches!(status, TrayStatus::Passive)
 }
 
-/// 将未预乘 RGBA8 像素序列转换为 Win32 32-bit BGRA 像素序列（供 `HICON` 使用）。
-///
-/// 尾部不足 4 字节的残留数据会被安全忽略。
 #[must_use]
 fn rgba_to_bgra(rgba: &[u8]) -> Vec<u8> {
     let pixel_count = rgba.len() / 4;
@@ -179,9 +146,6 @@ fn rgba_to_bgra(rgba: &[u8]) -> Vec<u8> {
     out
 }
 
-/// 将未预乘 RGBA8 像素序列转换为预乘 Alpha 的 32-bit BGRA 像素序列（供 `HMENU` 位图图标使用）。
-///
-/// Windows 原生菜单在绘制带 Alpha 通道的 `hbmpItem` 位图时依赖预乘格式。
 #[must_use]
 fn rgba_to_premultiplied_bgra(rgba: &[u8]) -> Vec<u8> {
     let pixel_count = rgba.len() / 4;
@@ -199,7 +163,6 @@ fn rgba_to_premultiplied_bgra(rgba: &[u8]) -> Vec<u8> {
     out
 }
 
-/// 按 Win32 菜单惯例拼接菜单项标题与可选快捷键提示（使用 `KeyDisplayDialect::Windows` 统一格式化）。
 #[must_use]
 fn format_menu_label(label: &str, shortcut_hint: Option<&str>) -> String {
     match shortcut_hint.map(str::trim).filter(|s| !s.is_empty()) {
@@ -214,7 +177,6 @@ fn format_menu_label(label: &str, shortcut_hint: Option<&str>) -> String {
     }
 }
 
-/// 将 UTF-8 字符串编码为以 `\0` 结尾的 UTF-16 宽字符缓冲区。
 #[must_use]
 fn encode_wide_null(text: &str) -> Vec<u16> {
     let mut wide: Vec<u16> = text.encode_utf16().collect();
@@ -222,7 +184,6 @@ fn encode_wide_null(text: &str) -> Vec<u16> {
     wide
 }
 
-/// 将 UTF-8 字符串截断写入固定长度的 UTF-16 缓冲区，始终保留末尾 `\0` 终止符。
 fn write_wide_truncated(src: &str, dst: &mut [u16]) {
     dst.fill(0);
     if dst.len() <= 1 {
@@ -234,25 +195,21 @@ fn write_wide_truncated(src: &str, dst: &mut [u16]) {
     }
 }
 
-/// 将 Win32 托盘 `uID` 映射为 `SetTimer` / `KillTimer` 使用的定时器标识。
 #[must_use]
 const fn timer_id_for_uid(uid: u32) -> usize {
     uid as usize
 }
 
-/// 将 `WM_TIMER` 的 `wParam` 还原为托盘 `uID`（超出 `u32` 范围或为 `0` 时返回 `None`）。
 #[must_use]
 fn uid_from_timer_id(timer_id: usize) -> Option<u32> {
     u32::try_from(timer_id).ok().filter(|&uid| uid != 0)
 }
 
-/// 将自定义菜单认领超时毫秒数钳制到 Win32 `SetTimer` 合法区间 `1..=u32::MAX`。
 #[must_use]
 fn clamp_timer_timeout_ms(timeout_ms: u64) -> u32 {
     timeout_ms.clamp(1, u64::from(u32::MAX)) as u32
 }
 
-/// 将 Win32 左右上下像素边界转换为非空 [`ScreenRect`]（无效或零面积矩形返回 `None`）。
 #[must_use]
 fn screen_rect_from_ltrb(left: i32, top: i32, right: i32, bottom: i32) -> Option<ScreenRect> {
     let width = right
@@ -265,7 +222,6 @@ fn screen_rect_from_ltrb(left: i32, top: i32, right: i32, bottom: i32) -> Option
     (!rect.is_empty()).then_some(rect)
 }
 
-/// 计算用于查询目标显示器的参考点：优先取托盘图标几何中心，缺失时回退光标坐标。
 #[must_use]
 fn anchor_probe_point(icon_rect: Option<ScreenRect>, cursor_pos: (i32, i32)) -> (i32, i32) {
     match icon_rect {
@@ -278,13 +234,11 @@ fn anchor_probe_point(icon_rect: Option<ScreenRect>, cursor_pos: (i32, i32)) -> 
     }
 }
 
-/// 将 Win32 DPI 值换算为缩放因子（96 DPI 对应 `1.0`，非法零值安全回退 `1.0`）。
 #[must_use]
 fn dpi_to_scale_factor(dpi: u32) -> f32 {
     if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
 }
 
-/// 组装托盘菜单弹出锚点，对无效矩形或非正/非有限缩放因子执行安全回退。
 #[must_use]
 fn build_tray_anchor(
     cursor_pos: (i32, i32),
@@ -307,18 +261,13 @@ fn build_tray_anchor(
     anchor.with_scale_factor(safe_scale)
 }
 
-/// `WM_TIMER` 触发时对自定义菜单票据认领状态机的纯逻辑判定结果。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum TimerExpireOutcome {
-    /// 票据已原子切为 `FallbackToNative`，应立即弹出原生常规菜单。
     FallbackNative(TrayMenuRequestId),
-    /// 存在更新且尚未到期的待决票据，需按剩余毫秒重新武装定时器。
     Rearm(u32),
-    /// 无待决票据（已被认领、主动退票或取消），忽略此次定时触发。
     Ignore,
 }
 
-/// 在 `WM_TIMER` 到达时对票据认领状态机执行原子超时判定。
 fn evaluate_timer_expiration(
     tracker: &mut TrayMenuClaimTracker,
     now_ms: u64,
@@ -341,7 +290,6 @@ fn evaluate_timer_expiration(
     TimerExpireOutcome::Rearm(clamp_timer_timeout_ms(remaining_ms))
 }
 
-/// 托盘实例 `TrayId` 与 Win32 `NOTIFYICONDATAW.uID` 的双向映射注册表。
 #[derive(Debug)]
 struct TrayUidRegistry {
     next_uid: u32,
@@ -365,7 +313,6 @@ impl TrayUidRegistry {
         }
     }
 
-    /// 为指定 `TrayId` 分配并记录唯一递增的 `uID`（若已存在则直接返回原值）。
     fn register(&mut self, id: TrayId) -> u32 {
         if let Some(&existing) = self.id_to_uid.get(&id) {
             return existing;
@@ -380,30 +327,23 @@ impl TrayUidRegistry {
         candidate
     }
 
-    /// 注销指定 `TrayId` 的双向映射并返回其曾绑定的 `uID`。
     fn unregister(&mut self, id: TrayId) -> Option<u32> {
         let uid = self.id_to_uid.remove(&id)?;
         self.uid_to_id.remove(&uid);
         Some(uid)
     }
 
-    /// 根据 `TrayId` 查询对应的 Win32 `uID`。
     #[must_use]
     fn uid_for(&self, id: TrayId) -> Option<u32> {
         self.id_to_uid.get(&id).copied()
     }
 
-    /// 根据 Win32 `uID` 反向查询对应的 `TrayId`。
     #[must_use]
     fn id_for(&self, uid: u32) -> Option<TrayId> {
         self.uid_to_id.get(&uid).copied()
     }
 }
 
-/// Win32 菜单命令编号（`1..`）到声明式 [`TrayMenuId`] 的纯逻辑映射表。
-///
-/// 因 `TrackPopupMenuEx` 以 `0` 表示用户取消菜单，所有可执行菜单项均分配从 `1` 起的
-/// 递增命令编号，从而安全支持 `TrayMenuId(0)` 以及任意嵌套子菜单。
 #[derive(Debug, Default)]
 struct MenuCommandTable {
     next_cmd_id: u32,
@@ -419,7 +359,6 @@ impl MenuCommandTable {
         }
     }
 
-    /// 为单个可点击菜单节点分配唯一的非零 Win32 命令 ID。
     fn allocate(&mut self, menu_id: TrayMenuId) -> u32 {
         let cmd_id = self.next_cmd_id;
         self.next_cmd_id = self.next_cmd_id.saturating_add(1);
@@ -427,13 +366,11 @@ impl MenuCommandTable {
         cmd_id
     }
 
-    /// 根据 Win32 返回的命令 ID 查找对应的声明式 [`TrayMenuId`]。
     #[must_use]
     fn resolve(&self, cmd_id: u32) -> Option<TrayMenuId> {
         self.cmd_to_menu_id.get(&cmd_id).copied()
     }
 
-    /// 纯逻辑遍历整棵菜单树并构建完整命令映射表（用于 L1 单元测试校验）。
     #[cfg(test)]
     #[must_use]
     fn from_model(model: &TrayMenuModel) -> Self {
@@ -460,7 +397,6 @@ impl MenuCommandTable {
     }
 }
 
-/// 单个托盘实例在内存中的状态快照。
 struct Win32TrayInstance {
     uid: u32,
     tooltip: String,
@@ -478,7 +414,6 @@ struct Win32TrayInstance {
     pending_custom_anchor: Option<(TrayMenuRequestId, TrayMenuAnchor)>,
 }
 
-/// 渲染或更新系统托盘图标所需的只读快照。
 struct TrayVisualSnapshot {
     id: TrayId,
     uid: u32,
@@ -488,30 +423,23 @@ struct TrayVisualSnapshot {
     visible: bool,
 }
 
-/// 由主线程/业务线程发往 `"unbound-tray"` 后台消息线程的指令。
 enum TrayCommand {
-    /// 首次注册托盘图标（`NIM_ADD`）。
     Add(TrayId),
-    /// 注销指定 `TrayId` 与对应 `uID` 的托盘图标（`NIM_DELETE`）。
-    Remove { id: TrayId, uid: u32 },
-    /// 仅更新悬停提示文案（`NIM_MODIFY` + `NIF_TIP`）。
+    Remove {
+        id: TrayId,
+        uid: u32,
+    },
     UpdateTooltip(TrayId),
-    /// 重建并替换图标句柄（`NIM_MODIFY` + `NIF_ICON`）。
     UpdateIcon(TrayId),
-    /// 更新可见性与状态标记（`NIM_MODIFY` + `NIF_STATE`）。
     UpdateState(TrayId),
-    /// 立即向 `uxtheme.dll` 应用最新深浅色菜单模式。
     ApplyTheme(TrayThemeMode),
-    /// 通过指定托盘实例弹出气泡通知（`NIM_MODIFY` + `NIF_INFO`）。
     ShowNotification {
         id: TrayId,
         title: String,
         body: String,
         severity: TrayNotificationSeverity,
     },
-    /// 取消指定托盘实例正在等待的自定义菜单认领超时定时器。
     CancelCustomTimer(TrayId),
-    /// 宿主主动退回自定义菜单票据后，在后台线程 0ms 零等待回退弹出原生常规菜单。
     FallbackNativeMenu {
         id: TrayId,
         request_id: TrayMenuRequestId,
@@ -571,13 +499,11 @@ impl Win32TrayState {
     }
 }
 
-/// 跨线程共享的后端内部状态（由每个 [`Win32TrayBackend`] 独立持有，零全局单例）。
 struct Win32TrayInner {
     next_id: AtomicU64,
     taskbar_created_msg: AtomicU32,
     state: Mutex<Win32TrayState>,
     waker: Mutex<Option<TrayWaker>>,
-    /// 独立物理分锁存储急救回调，保证触发急救回调时零主状态锁依赖。
     rescue_callbacks: Mutex<HashMap<(TrayId, TrayMenuId), RescueCallback>>,
     commands: Mutex<VecDeque<TrayCommand>>,
 }
@@ -628,13 +554,11 @@ impl Win32TrayInner {
     }
 }
 
-/// 后台 `"unbound-tray"` 线程的运行句柄。
 struct WorkerHandle {
     hwnd: isize,
     join_handle: Option<JoinHandle<()>>,
 }
 
-/// Windows 平台原生多实例托管系统托盘后端（零进程级全局静态单例）。
 pub struct Win32TrayBackend {
     inner: Arc<Win32TrayInner>,
     worker: Mutex<Option<WorkerHandle>>,
@@ -656,7 +580,6 @@ impl core::fmt::Debug for Win32TrayBackend {
 }
 
 impl Win32TrayBackend {
-    /// 创建独立的 Windows 托盘后端实例（后台消息线程在首次 `create` 时按需惰性拉起）。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -665,7 +588,6 @@ impl Win32TrayBackend {
         }
     }
 
-    /// 惰性启动 `"unbound-tray"` 独立后台消息线程并返回隐藏消息窗口句柄。
     fn ensure_worker_started(&self) -> Result<isize, String> {
         let mut guard = self
             .worker
@@ -703,7 +625,6 @@ impl Win32TrayBackend {
         }
     }
 
-    /// 将指令入队并唤醒后台消息线程（若线程尚未启动则静默忽略）。
     fn enqueue_command(&self, command: TrayCommand) {
         let hwnd = {
             let guard = self
@@ -757,7 +678,6 @@ impl Drop for Win32TrayBackend {
                 }
             }
             if let Some(join_handle) = handle.join_handle.take() {
-                // 防止在托盘急救回调线程内析构自身导致自连接死锁。
                 if thread::current().id() != join_handle.thread().id() {
                     let _ = join_handle.join();
                 }
@@ -1103,7 +1023,6 @@ impl TrayBackend for Win32TrayBackend {
     }
 }
 
-/// 包装原生 `HICON` 及其所有权标记（仅销毁自行创建的图标，避免误毁系统共享图标）。
 #[derive(Copy, Clone)]
 struct OwnedIcon {
     handle: HICON,
@@ -1121,7 +1040,6 @@ impl OwnedIcon {
     }
 }
 
-/// 动态解析的 `uxtheme.dll` 深浅色菜单导出函数表。
 #[derive(Copy, Clone)]
 struct UxThemeApi {
     set_preferred_app_mode: SetPreferredAppModeFn,
@@ -1129,7 +1047,6 @@ struct UxThemeApi {
 }
 
 impl UxThemeApi {
-    /// 动态尝试加载 `uxtheme.dll` 并按序号解析 `#135` 与 `#136`；低版本或加载失败安全返回 `None`。
     fn load() -> Option<Self> {
         // SAFETY: 仅查询系统 DLL `uxtheme.dll` 的已知未公开序号导出；缺失时返回 `None` 安全降级。
         unsafe {
@@ -1163,10 +1080,8 @@ impl UxThemeApi {
     }
 }
 
-/// 独立 `"unbound-tray"` 后台消息线程持有的窗口上下文（经 `GWLP_USERDATA` 绑定）。
 struct WorkerContext {
     inner: Arc<Win32TrayInner>,
-    /// 各托盘实例当前活跃的原生图标与 `uID` 映射（仅在消息线程访问，绝不跨模态调用持有借用）。
     live_icons: RefCell<HashMap<TrayId, (u32, OwnedIcon)>>,
     uxtheme: Cell<Option<UxThemeApi>>,
     uxtheme_probed: Cell<bool>,
@@ -1197,7 +1112,6 @@ impl WorkerContext {
     }
 }
 
-/// `"unbound-tray"` 独立后台线程入口：注册唯一窗口类、创建隐藏消息窗口并运行 `GetMessageW` 循环。
 fn run_tray_worker_thread(
     inner: Arc<Win32TrayInner>,
     ready_tx: mpsc::SyncSender<Result<isize, String>>,
@@ -1211,13 +1125,11 @@ fn run_tray_worker_thread(
     };
     let hinstance = HINSTANCE(hmodule.0);
 
-    // 注册 TaskbarCreated 广播消息编号用于 explorer.exe 重启后多实例自愈。
     let taskbar_msg = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
     inner
         .taskbar_created_msg
         .store(taskbar_msg, Ordering::Release);
 
-    // 为每个后端实例生成唯一窗口类名，避免同进程多 Win32TrayBackend 冲突。
     let class_name_str = format!("UnboundTrayMsgWnd_{:p}", Arc::as_ptr(&inner));
     let class_name_wide = encode_wide_null(&class_name_str);
 
@@ -1240,9 +1152,6 @@ fn run_tray_worker_thread(
     let ctx = WorkerContext::new(Arc::clone(&inner));
     let ctx_ptr = (&ctx as *const WorkerContext) as isize;
 
-    // 使用隐藏顶层工具弹出窗口（不传入 `HWND_MESSAGE`）以接收 `HWND_BROADCAST` 的
-    // `TaskbarCreated` 广播；严禁设置 `WS_EX_NOACTIVATE`，否则按 KB Q135788 调用
-    // `SetForegroundWindow(hwnd)` + `TrackPopupMenuEx` 弹出原生急救菜单时会激活失败。
     let hwnd = match unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0),
@@ -1285,7 +1194,6 @@ fn run_tray_worker_thread(
         }
     }
 
-    // 兜底释放任何残留的原生图标句柄；若窗口尚未经历 `WM_DESTROY` 则先清零 `GWLP_USERDATA` 并销毁窗口，再注销窗口类。
     cleanup_all_icons(hwnd, &ctx);
     if !ctx.window_destroyed.get() {
         // SAFETY: 消息循环退出后若窗口仍存活，先摘除栈上下文指针再销毁窗口，避免悬挂指针与 `UnregisterClassW` 失败。
@@ -1299,7 +1207,6 @@ fn run_tray_worker_thread(
     }
 }
 
-/// 隐藏消息窗口过程函数：处理托盘鼠标回调、命令队列、`TaskbarCreated` 自愈与安全关闭。
 unsafe extern "system" fn tray_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -1373,7 +1280,6 @@ unsafe fn tray_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-/// 排空并顺序执行来自外部线程的全部托盘命令。
 fn process_pending_commands(hwnd: HWND, ctx: &WorkerContext) {
     let drained: Vec<TrayCommand> = {
         let mut queue = ctx
@@ -1451,7 +1357,6 @@ fn process_pending_commands(hwnd: HWND, ctx: &WorkerContext) {
     }
 }
 
-/// 收到 `TaskbarCreated` 广播后重挂全部存活托盘实例并派发 `TrayEvent::Reattached`。
 fn handle_taskbar_created(hwnd: HWND, ctx: &WorkerContext) {
     let snapshots = ctx.inner.lock_state().all_visual_snapshots();
     if snapshots.is_empty() {
@@ -1476,7 +1381,6 @@ fn handle_taskbar_created(hwnd: HWND, ctx: &WorkerContext) {
     }
 }
 
-/// 取消指定 `uID` 关联的自定义菜单超时定时器（若未启动则静默忽略）。
 fn kill_custom_menu_timer(hwnd: HWND, uid: u32) {
     // SAFETY: `hwnd` 为当前后台消息线程持有的有效消息窗口句柄。
     unsafe {
@@ -1484,7 +1388,6 @@ fn kill_custom_menu_timer(hwnd: HWND, uid: u32) {
     }
 }
 
-/// 采集托盘自定义菜单弹出所需的锚点、图标矩形、目标显示器工作区与 DPI 缩放因子。
 fn capture_tray_anchor(hwnd: HWND, uid: u32) -> TrayMenuAnchor {
     let mut cursor_pt = POINT::default();
     // SAFETY: 读取当前光标在虚拟桌面坐标系中的物理像素坐标。
@@ -1552,7 +1455,6 @@ fn capture_tray_anchor(hwnd: HWND, uid: u32) -> TrayMenuAnchor {
     build_tray_anchor(cursor_pos, icon_rect, work_area, scale_factor)
 }
 
-/// 处理 `WM_TIMER` 超时消息：仅当票据原子切为 `FallbackToNative` 时弹出原生常规菜单。
 fn handle_custom_menu_timer(hwnd: HWND, ctx: &WorkerContext, timer_id: usize) {
     // SAFETY: 定时器触发后立即销毁，确保单次触发语义。
     unsafe {
@@ -1602,8 +1504,6 @@ fn handle_custom_menu_timer(hwnd: HWND, ctx: &WorkerContext, timer_id: usize) {
             id,
             cursor_override,
         } => {
-            // 主线程未在 `custom_menu_timeout_ms` 内认领自定义菜单，说明主循环已卡顿或无响应：
-            // 优先弹出原生急救菜单（若未配置急救菜单则由 `select_active_menu` 自动回退常规菜单）。
             show_native_context_menu(hwnd, ctx, id, true, cursor_override);
         }
         TimerAction::Rearm(remaining_ms) => {
@@ -1616,7 +1516,6 @@ fn handle_custom_menu_timer(hwnd: HWND, ctx: &WorkerContext, timer_id: usize) {
     }
 }
 
-/// 处理托盘图标鼠标交互消息并按需弹出自定义/原生菜单或派发事件唤醒主循环。
 fn handle_tray_callback(hwnd: HWND, ctx: &WorkerContext, uid: u32, mouse_msg: u32) {
     let resolved = {
         let state = ctx.inner.lock_state();
@@ -1662,7 +1561,6 @@ fn handle_tray_callback(hwnd: HWND, ctx: &WorkerContext, uid: u32, mouse_msg: u3
     }
 }
 
-/// 依据心跳停滞态与菜单呈现策略执行双模分流：0ms 急救/原生直弹，或签发票据请求自定义菜单。
 fn show_context_menu(
     hwnd: HWND,
     ctx: &WorkerContext,
@@ -1776,7 +1674,6 @@ fn show_context_menu(
     }
 }
 
-/// 构建原生 `HMENU`、应用 `uxtheme` 深浅色并弹出模态上下文菜单。
 fn show_native_context_menu(
     hwnd: HWND,
     ctx: &WorkerContext,
@@ -1795,7 +1692,6 @@ fn show_native_context_menu(
     }
     let _active_guard = ActiveMenuReset(&ctx.native_menu_active);
 
-    // 仅短暂持有主状态锁以读取菜单快照与主题模式，随后立即释放锁。
     let snapshot = {
         let state = ctx.inner.lock_state();
         state.instances.get(&id).map(|inst| {
@@ -1820,7 +1716,6 @@ fn show_native_context_menu(
         return;
     }
 
-    // 弹菜单前刷新深浅色原生菜单外观（失败静默降级）。
     ctx.apply_theme(theme);
 
     let Ok(root_menu) = (unsafe { CreatePopupMenu() }) else {
@@ -1857,7 +1752,6 @@ fn show_native_context_menu(
         cmd
     };
 
-    // 菜单关闭后立即释放原生菜单与全部临时位图，防止 USER/GDI 句柄泄漏。
     // SAFETY: `root_menu` 会连同挂接的子菜单一并销毁，随后逐一释放菜单项临时位图。
     unsafe {
         let _ = DestroyMenu(root_menu);
@@ -1871,7 +1765,6 @@ fn show_native_context_menu(
     if selected.0 > 0 {
         let cmd_id = selected.0 as u32;
         if let Some(menu_id) = cmd_table.resolve(cmd_id) {
-            // 先查物理分锁的急救回调表：命中时在托盘后台线程零主状态锁同步执行。
             if let Some(callback) = ctx.inner.lookup_rescue_callback(id, menu_id) {
                 callback();
             } else {
@@ -1882,7 +1775,6 @@ fn show_native_context_menu(
     }
 }
 
-/// 递归将声明式 [`TrayMenuNode`] 列表写入原生 Win32 `HMENU`。
 fn populate_hmenu(
     hmenu: HMENU,
     nodes: &[TrayMenuNode],
@@ -2014,7 +1906,6 @@ fn populate_hmenu(
     }
 }
 
-/// 向原生 `HMENU` 插入单个叶节点条目（Action / CheckItem / RadioItem）。
 #[expect(
     clippy::too_many_arguments,
     reason = "centralizes Win32 MENUITEMINFOW construction for leaf menu items"
@@ -2064,7 +1955,6 @@ fn insert_leaf_menu_item(
     }
 }
 
-/// 将可选菜单项图标转换为 32-bit 预乘 BGRA 顶向下 `HBITMAP`。
 fn create_menu_icon_bitmap(icon: Option<&TrayMenuIcon>) -> Option<HBITMAP> {
     let TrayMenuIcon::Rgba(frame) = icon? else {
         return None;
@@ -2076,7 +1966,6 @@ fn create_menu_icon_bitmap(icon: Option<&TrayMenuIcon>) -> Option<HBITMAP> {
     create_bgra_dib_bitmap(frame.width, frame.height, &premul_bgra)
 }
 
-/// 根据图标来源创建或回退加载原生 `HICON`。
 fn resolve_tray_icon(source: &TrayIconSource) -> OwnedIcon {
     if let TrayIconSource::Rgba { frames, .. } = source {
         let target_px = query_system_small_icon_px();
@@ -2092,7 +1981,6 @@ fn resolve_tray_icon(source: &TrayIconSource) -> OwnedIcon {
     load_default_app_icon()
 }
 
-/// 读取当前系统托盘小图标推荐像素边长（`SM_CXSMICON`），失败时回退 16px。
 fn query_system_small_icon_px() -> u32 {
     // SAFETY: `GetSystemMetrics` 为无副作用系统指标查询。
     let metric = unsafe { GetSystemMetrics(SM_CXSMICON) };
@@ -2102,7 +1990,6 @@ fn query_system_small_icon_px() -> u32 {
         .unwrap_or(FALLBACK_SMALL_ICON_PX)
 }
 
-/// 创建 32-bit BGRA 顶向下 DIB 位图（调用方负责通过 `DeleteObject` 释放）。
 fn create_bgra_dib_bitmap(width: u32, height: u32, bgra: &[u8]) -> Option<HBITMAP> {
     let expected_len = (width as usize)
         .checked_mul(height as usize)?
@@ -2146,7 +2033,6 @@ fn create_bgra_dib_bitmap(width: u32, height: u32, bgra: &[u8]) -> Option<HBITMA
     Some(hbm)
 }
 
-/// 将单帧 RGBA8 像素数据转换为原生 `HICON`（函数内部即时释放两个临时 `HBITMAP`）。
 fn create_hicon_from_rgba_frame(frame: &TrayRgbaFrame) -> Option<HICON> {
     if !frame.is_valid() {
         return None;
@@ -2156,7 +2042,6 @@ fn create_hicon_from_rgba_frame(frame: &TrayRgbaFrame) -> Option<HICON> {
     let bgra = rgba_to_bgra(&frame.rgba);
     let hbm_color = create_bgra_dib_bitmap(frame.width, frame.height, &bgra)?;
 
-    // 创建 1bpp 单色掩码位图（全 0 表示透明度由 32-bit 彩色位图的 Alpha 通道控制）。
     // SAFETY: `width_i32` 与 `height_i32` 为正整数。
     let hbm_mask = unsafe { CreateBitmap(width_i32, height_i32, 1, 1, None) };
     if hbm_mask.is_invalid() {
@@ -2184,7 +2069,6 @@ fn create_hicon_from_rgba_frame(frame: &TrayRgbaFrame) -> Option<HICON> {
     hicon.filter(|icon| !icon.is_invalid())
 }
 
-/// 加载当前可执行文件内嵌小图标，失败时回退系统默认 `IDI_APPLICATION`。
 fn load_default_app_icon() -> OwnedIcon {
     let mut path_buf = vec![0u16; 1024];
     // SAFETY: 查询当前进程可执行文件完整路径，并从索引 0 提取首个小图标。
@@ -2210,7 +2094,6 @@ fn load_default_app_icon() -> OwnedIcon {
     }
 }
 
-/// 向系统托盘注册或重挂单个托盘实例（`NIM_ADD`）。
 fn add_or_reattach_icon(hwnd: HWND, ctx: &WorkerContext, snap: &TrayVisualSnapshot) -> bool {
     let new_icon = resolve_tray_icon(&snap.icon);
     let mut nid = NOTIFYICONDATAW {
@@ -2242,7 +2125,6 @@ fn add_or_reattach_icon(hwnd: HWND, ctx: &WorkerContext, snap: &TrayVisualSnapsh
     ok
 }
 
-/// 替换已有托盘实例的原生图标句柄（先 `NIM_MODIFY` 再销毁旧图标，防止 Shell 引用悬空句柄）。
 fn replace_tray_icon(hwnd: HWND, ctx: &WorkerContext, snap: &TrayVisualSnapshot) {
     let new_icon = resolve_tray_icon(&snap.icon);
     let nid = NOTIFYICONDATAW {
@@ -2266,7 +2148,6 @@ fn replace_tray_icon(hwnd: HWND, ctx: &WorkerContext, snap: &TrayVisualSnapshot)
     }
 }
 
-/// 更新指定托盘实例的悬停提示文案（`NIM_MODIFY` + `NIF_TIP`）。
 fn modify_tray_tooltip(hwnd: HWND, uid: u32, tooltip: &str) {
     let mut nid = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
@@ -2282,7 +2163,6 @@ fn modify_tray_tooltip(hwnd: HWND, uid: u32, tooltip: &str) {
     }
 }
 
-/// 更新指定托盘实例的隐藏/显示状态（`NIM_MODIFY` + `NIF_STATE`）。
 fn modify_tray_state(hwnd: HWND, uid: u32, visible: bool, status: TrayStatus) {
     let nid = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
@@ -2303,7 +2183,6 @@ fn modify_tray_state(hwnd: HWND, uid: u32, visible: bool, status: TrayStatus) {
     }
 }
 
-/// 通过指定托盘实例弹出系统托盘气泡通知（`NIM_MODIFY` + `NIF_INFO`）。
 fn show_balloon_notification(
     hwnd: HWND,
     uid: u32,
@@ -2332,7 +2211,6 @@ fn show_balloon_notification(
     }
 }
 
-/// 注销单个托盘实例并释放其关联的原生 `HICON` 与自定义菜单定时器。
 fn remove_tray_icon(hwnd: HWND, ctx: &WorkerContext, id: TrayId, uid: u32) {
     kill_custom_menu_timer(hwnd, uid);
     let nid = NOTIFYICONDATAW {
@@ -2350,7 +2228,6 @@ fn remove_tray_icon(hwnd: HWND, ctx: &WorkerContext, id: TrayId, uid: u32) {
     }
 }
 
-/// 清理当前后端实例残留的全部托盘图标与原生 `HICON` 句柄。
 fn cleanup_all_icons(hwnd: HWND, ctx: &WorkerContext) {
     let entries: Vec<(u32, OwnedIcon)> = ctx
         .live_icons
@@ -2399,21 +2276,14 @@ mod tests {
 
     #[test]
     fn rgba_to_premultiplied_bgra_scales_rgb_channels_by_alpha() {
-        // 像素 0: 完全透明 -> RGB 归零；
-        // 像素 1: 完全不透明 -> RGB 原值保留并转为 BGRA；
-        // 像素 2: 半透明 (alpha=128) -> 按 (c * 128 + 127) / 255 四舍五入预乘。
         let rgba = [
-            0xFF, 0x80, 0x40, 0x00, // transparent
-            0x12, 0x34, 0x56, 0xFF, // opaque
-            0xFF, 0x80, 0x00, 0x80, // half-transparent
+            0xFF, 0x80, 0x40, 0x00, 0x12, 0x34, 0x56, 0xFF, 0xFF, 0x80, 0x00, 0x80,
         ];
         let premul = rgba_to_premultiplied_bgra(&rgba);
         assert_eq!(
             premul,
             vec![
-                0x00, 0x00, 0x00, 0x00, // transparent
-                0x56, 0x34, 0x12, 0xFF, // opaque
-                0x00, 0x40, 0x80, 0x80, // half-transparent
+                0x00, 0x00, 0x00, 0x00, 0x56, 0x34, 0x12, 0xFF, 0x00, 0x40, 0x80, 0x80,
             ]
         );
     }
@@ -2456,7 +2326,6 @@ mod tests {
         ]);
 
         let table = MenuCommandTable::from_model(&model);
-        // 0 保留给取消菜单，所有可执行节点从 1 起连续递增且支持 TrayMenuId(0)。
         assert_eq!(table.resolve(0), None);
         assert_eq!(table.resolve(1), Some(TrayMenuId(0)));
         assert_eq!(table.resolve(2), Some(TrayMenuId(2)));
@@ -2510,7 +2379,6 @@ mod tests {
         let uid_b = reg.register(id_b);
         assert_eq!(uid_a, INITIAL_TRAY_UID);
         assert_eq!(uid_b, INITIAL_TRAY_UID + 1);
-        // 重复注册同一 TrayId 幂等返回原 uID。
         assert_eq!(reg.register(id_a), uid_a);
 
         assert_eq!(reg.uid_for(id_a), Some(uid_a));
@@ -2523,7 +2391,6 @@ mod tests {
         assert_eq!(reg.id_for(uid_a), None);
         assert_eq!(reg.unregister(id_a), None);
 
-        // 注销旧实例后新实例继续单调递增分配唯一 uID。
         let uid_c = reg.register(id_c);
         assert_eq!(uid_c, INITIAL_TRAY_UID + 2);
         assert_eq!(reg.id_for(uid_c), Some(id_c));
@@ -2590,7 +2457,6 @@ mod tests {
         assert_eq!(anchor.work_area, Some(work));
         assert!((anchor.scale_factor - 1.5).abs() < f32::EPSILON);
 
-        // 非法空矩形与非正/NaN 缩放因子应安全回退。
         let fallback = build_tray_anchor(
             (300, 400),
             Some(ScreenRect::new(0, 0, 0, 0)),
@@ -2611,7 +2477,6 @@ mod tests {
             TimerExpireOutcome::Ignore
         );
 
-        // 尚未到截止时间且超出提前宽限窗口时，要求按剩余时间重新武装定时器。
         let req1 = tracker.begin_request(1_000, 200);
         assert_eq!(
             evaluate_timer_expiration(&mut tracker, 1_050),
@@ -2619,20 +2484,17 @@ mod tests {
         );
         assert_eq!(tracker.pending_request_id(), Some(req1));
 
-        // 落在 OS 定时器提前宽限窗口内时，原子转为 FallbackToNative。
         assert_eq!(
             evaluate_timer_expiration(&mut tracker, 1_200 - TIMER_EARLY_TOLERANCE_MS),
             TimerExpireOutcome::FallbackNative(req1)
         );
         assert_eq!(tracker.state(), TrayMenuClaimState::FallbackToNative(req1));
 
-        // 重复触发定时回调时幂等忽略，绝不二次回退。
         assert_eq!(
             evaluate_timer_expiration(&mut tracker, 1_300),
             TimerExpireOutcome::Ignore
         );
 
-        // 已被宿主认领的票据即使定时器延迟到达也必须忽略。
         let req2 = tracker.begin_request(2_000, 200);
         assert!(tracker.claim(req2));
         assert_eq!(
@@ -2702,7 +2564,6 @@ mod tests {
         };
         let hwnd = HWND(hwnd_raw as *mut c_void);
 
-        // 1. 验证隐藏托盘消息窗绝未设置 WS_EX_NOACTIVATE
         let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
         assert_eq!(
             ex_style & WS_EX_NOACTIVATE.0,
@@ -2710,7 +2571,6 @@ mod tests {
             "tray message window must not have WS_EX_NOACTIVATE, got ex_style=0x{ex_style:08x}"
         );
 
-        // 2. 健康空闲态（MainLoopHeartbeat 处于 IdleSleep）即使心跳阈值设极小，仍应走自定义菜单请求
         crate::heartbeat::MainLoopHeartbeat::global()
             .set_phase(crate::heartbeat::MainLoopPhase::IdleSleep);
         assert!(backend.set_heartbeat_timeout_ms(id, 50));
@@ -2768,7 +2628,6 @@ mod tests {
             None
         };
 
-        // 3. 主线程未响应场景 A（超时回退：< 3s 卡顿，未认领自定义菜单票据 -> 120ms 后自动弹出原生急救菜单）
         assert!(backend.set_heartbeat_timeout_ms(id, 3_000));
         unsafe {
             let _ = PostMessageW(
@@ -2809,7 +2668,6 @@ mod tests {
         );
         let _ = backend.drain_custom_menu_requests();
 
-        // 4. 主线程未响应场景 B（心跳已停滞 >= 3s：右键必须 0ms 直弹原生急救菜单且不签发自定义请求）
         rescue_fired.store(false, Ordering::SeqCst);
         assert!(backend.set_heartbeat_stalled_override(id, Some(true)));
         assert!(backend.is_heartbeat_stalled(id));
@@ -2893,7 +2751,6 @@ mod tests {
             )
         }
 
-        // 1. 在独立线程上创建一个真实的可见前景窗口，模拟主 UI 线程在未响应时彻底停止泵消息
         let (ready_tx, ready_rx) = mpsc::channel::<isize>();
         let (unfreeze_tx, unfreeze_rx) = mpsc::channel::<()>();
         let ui_thread = std::thread::spawn(move || {
@@ -2933,7 +2790,6 @@ mod tests {
                 }
             }
             let _ = ready_tx.send(ui_hwnd.0 as isize);
-            // 真实卡死：阻塞等待解除信号，期间完全不泵任何 Win32 消息！
             let _ = unfreeze_rx.recv();
             unsafe {
                 let _ = DestroyWindow(ui_hwnd);
@@ -3008,7 +2864,6 @@ mod tests {
             None
         };
 
-        // 2. 通过真实的 MainLoopHeartbeat::global() 进入 EventDispatch 并超过 100ms 阈值（不使用 override）
         crate::heartbeat::MainLoopHeartbeat::global()
             .set_phase(crate::heartbeat::MainLoopPhase::EventDispatch);
         std::thread::sleep(Duration::from_millis(140));
@@ -3017,7 +2872,6 @@ mod tests {
             "EventDispatch exceeding heartbeat_timeout_ms must be detected as stalled"
         );
 
-        // 3. 在同进程前景窗口真实卡死的情况下右键托盘：必须立即弹出原生急救菜单且零死锁执行急救回调
         unsafe {
             let _ = PostMessageW(
                 Some(hwnd),
@@ -3037,8 +2891,6 @@ mod tests {
             backend.drain_custom_menu_requests().is_empty(),
             "stalled EventDispatch must bypass custom menu request completely"
         );
-        // 给 Win32 原生 #32768 弹出菜单短暂就绪时间，并在等待窗口内周期性重试方向键+回车，
-        // 避免高负载 Windows CI Runner 上首次 PostMessage 早于 TrackPopupMenuEx 模态泵就绪被丢弃。
         std::thread::sleep(Duration::from_millis(30));
         let cb_deadline = Instant::now() + Duration::from_secs(3);
         let mut last_send = Instant::now() - Duration::from_secs(1);
@@ -3065,7 +2917,6 @@ mod tests {
             "rescue callback must execute while foreground UI window is still frozen"
         );
 
-        // 4. 恢复健康：主循环切回 IdleSleep，再次右键必须恢复走自定义 Fluent UI 菜单
         crate::heartbeat::MainLoopHeartbeat::global()
             .set_phase(crate::heartbeat::MainLoopPhase::IdleSleep);
         assert!(

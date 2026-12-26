@@ -1,11 +1,3 @@
-//! 工单 `#2013`（父 Spec `#2009` / ADR-0137）集成回归测试：
-//!
-//! 1. 统一运行时 `effective_scale` 上限 `[0.5, 4.0]` 与逻辑视口 `.max(1.0)` 保底；
-//! 2. 极端窄视口（`64×64dp` / `160×120dp` / `320×180dp`）× 高缩放（`3.5x` UI / `4.0x` effective）
-//!    × DevTools 停靠（Right / Bottom / Left）与独立窗口（Undocked）切换与动态 Resize 回归；
-//! 3. 无锁 `#[repr(C)]` `FrameFlightRecorder` 零堆分配快照、字节编解码、并发 Seqlock 压测、
-//!    FFI panic 闸门观测联动与 `export_breadcrumbs_for_host()` 契约。
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -90,7 +82,6 @@ fn effective_scale_is_unified_to_four_and_logical_viewport_has_one_dp_floor() {
         rt.context().effective_scale()
     );
 
-    // 极小物理视口（2x2px）叠加 4.0x 有效缩放时逻辑视口必须保底 >= 1.0dp。
     rt.context_mut().set_ui_scale_silent(3.5);
     let _ = rt.sync_physical_viewport(Vec2::new(2.0, 2.0), 2.0);
     let logical = rt.context().viewport;
@@ -167,14 +158,12 @@ fn extreme_narrow_viewports_high_zoom_and_devtools_dock_undock_resize_never_pani
         }
     }
 
-    // 确认黑匣子已随主循环实时采样最近帧状态与缩放倍率。
     let snap = capture_flight_snapshot();
     assert!(snap.is_consistent());
     assert!(snap.frame_number > 0);
     assert!((snap.effective_scale - 4.0).abs() < 1e-5);
     assert!(snap.is_devtools_open());
 
-    // 关闭 DevTools 后再跑一帧验证停靠态回落至 Closed。
     assert!(!harness.runtime_mut().toggle_devtools());
     harness.runtime_mut().request_full_rebuild();
     let _ = harness.runtime_mut().frame(1.0 / 60.0);
@@ -236,7 +225,6 @@ fn flight_recorder_snapshot_layout_bytes_and_fields_are_exact() {
     assert_eq!(snap.ffi_panic_count, 2);
     assert_eq!(snap.last_ffi_callback_str(), "wnd_proc");
 
-    // 固定字节布局编解码往返一致，破坏魔数后安全拒绝。
     let mut encoded = snap.to_le_bytes();
     let decoded = FrameFlightSnapshot::from_le_bytes(&encoded).expect("valid snapshot bytes");
     assert_eq!(decoded, snap);

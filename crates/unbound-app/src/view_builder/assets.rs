@@ -1,5 +1,3 @@
-//! `ViewBuilder` 的 `assets` 域方法实现。
-
 use crate::ExternalTextureDesc;
 use crate::ViewBuilder;
 use crate::WidgetSpec;
@@ -13,7 +11,6 @@ use unbound_widgets::ControlState;
 use unbound_world::NodeId;
 
 impl<'a> ViewBuilder<'a> {
-    /// 声明式图像控件（支持图集层与异步资产中心解析）。
     #[track_caller]
     pub fn image(&mut self, key: u64, desc: unbound_widgets::ImageDesc) -> NodeId {
         let mut node_desc = RawNodeDesc::container();
@@ -26,7 +23,6 @@ impl<'a> ViewBuilder<'a> {
         self.widget(key, node_desc, WidgetSpec::Image(desc))
     }
 
-    /// 声明式外部纹理图像控件：外部纹理未就绪时自动绘制同尺寸占位框，就绪后绑定真实外部槽位与 UV。
     pub fn image_external(
         &mut self,
         key: u64,
@@ -37,13 +33,11 @@ impl<'a> ViewBuilder<'a> {
         self.image_external_with(key, ExternalTextureDesc::new(handle, size, fit))
     }
 
-    /// Declarative external texture image widget with full UV, crop, and 2D transform options.
     pub fn image_external_with(&mut self, key: u64, desc: ExternalTextureDesc) -> NodeId {
         let node_desc = RawNodeDesc::container().size(desc.size.x.max(0.0), desc.size.y.max(0.0));
         self.image_external_with_layout(key, node_desc, desc)
     }
 
-    /// Declarative external texture image widget with custom layout descriptor and UV/transform options.
     #[track_caller]
     pub fn image_external_with_layout(
         &mut self,
@@ -54,21 +48,15 @@ impl<'a> ViewBuilder<'a> {
         self.widget(key, node_desc, WidgetSpec::ExternalImage(desc))
     }
 
-    /// 运行时资产中心（只读）：查询已解码位图、字体等资源。
     #[must_use]
     pub fn assets(&self) -> &AssetHub {
         self.assets
     }
 
-    /// 在整窗最底层绘制一张位图（云母/壁纸背板）。
-    ///
-    /// 图元在本次视图构建的最开头压入收集器，因此位于所有容器与卡片之下；
-    /// 资源仍在解码时返回 `false` 且什么都不画——占位符会把整窗涂成内凹灰块。
     pub fn backdrop_image(&mut self, key: u64, asset: unbound_asset::AssetId) -> bool {
         self.backdrop_image_sampled_with_opacity(key, asset, None, 1.0)
     }
 
-    /// 以指定不透明度将资产纹理绘制在整窗最底层，供自绘后景双纹理叠化过渡使用。
     pub fn backdrop_image_sampled_with_opacity(
         &mut self,
         key: u64,
@@ -87,7 +75,6 @@ impl<'a> ViewBuilder<'a> {
         if let Some(uv) = sample_uv {
             desc = desc.with_sample_uv(uv);
         }
-        // z = 0：位列所有容器与卡片之下（图元按 z 排序，卡片背景在 1 以上）。
         desc.z = 0;
         let mut output = unbound_widgets::emit_image_with_assets(
             key,

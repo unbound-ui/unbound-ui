@@ -1,5 +1,3 @@
-//! 外部纹理整图半纹素边缘钳制双保险与多级 Mipmap 平铺隐式 LOD 离屏 GPU 回归测试（工单 #1085）。
-
 use core::f32::consts::FRAC_PI_6;
 
 use unbound_gpu::data::{
@@ -69,11 +67,6 @@ fn sample_rgba(bgra_pixels: &[u8], x: u32, y: u32) -> [u8; 4] {
     ]
 }
 
-/// 构造 8x8 四象限高对比非对称 RGBA8 纹理，使上下左右四条边缘对侧颜色互斥：
-/// - 左上：纯红 `[240, 20, 20, 255]`
-/// - 右上：纯蓝 `[20, 40, 240, 255]`
-/// - 左下：纯绿 `[20, 220, 20, 255]`
-/// - 右下：亮黄 `[240, 220, 20, 255]`
 fn build_quadrant_asymmetric_8x8() -> Vec<u8> {
     let mut rgba = Vec::with_capacity(8 * 8 * 4);
     for y in 0..8u32 {
@@ -172,8 +165,6 @@ fn assert_quadrant_edges_zero_wrap_bleed(pixels: &[u8], ox: u32, oy: u32, size: 
     }
 }
 
-/// 场景 3（防御性双保险）：通过公开 API 显式将外部纹理硬件采样器设为 `Repeat` / `MirroredRepeat`，
-/// 以非平铺整图 `[0, 1]` + `ClampToEdge` 放大 8x 渲染时，四条边缘像素仍严格保持本侧颜色、零回绕渗色。
 #[test]
 fn forced_repeat_and_mirrored_hardware_samplers_clamp_full_image_edges() {
     let _guard = gpu_test_guard();
@@ -239,11 +230,6 @@ fn forced_repeat_and_mirrored_hardware_samplers_clamp_full_image_edges() {
     renderer.destroy();
 }
 
-/// 场景 4（多级 Mipmap 纹理平铺隐式 LOD 与零接缝）：
-/// 构造 32x32 含完整 6 级 Mipmap 链的外部纹理（Mip 0..=1 为红，Mip 2 为绿，Mip 3..=5 为蓝），
-/// 验证单四边形 `subrect_tile` 在 4x 缩小平铺（含 `Repeat`、`MirroredRepeat`、`rotate_ccw90`
-/// 与旋转变换）下正确走连续导数隐式 LOD 采样到缩小层级且瓦片接缝零撕裂/异常色带，
-/// 并在 1:1 比例对照下命中 Mip 0 红色以排除假阳性。
 #[test]
 fn mipmap_external_texture_subrect_tiling_uses_implicit_lod_with_zero_seams() {
     let _guard = gpu_test_guard();
@@ -270,7 +256,6 @@ fn mipmap_external_texture_subrect_tiling_uses_implicit_lod_with_zero_seams() {
         .upload_external_texture_mips(desc, &[&mip0, &mip1, &mip2, &mip3, &mip4, &mip5])
         .expect("upload 32x32 6-level mipmap external texture");
 
-    // 1. 对照基准：64x64 区域平铺 2x2（每瓦片 32x32 = 1:1 比例，隐式 LOD = 0），应采样 Mip 0 红色。
     let baseline_payload = GpuPayload::image_sampled(
         [0.0, 0.0],
         [1.0, 1.0],
@@ -312,8 +297,6 @@ fn mipmap_external_texture_subrect_tiling_uses_implicit_lod_with_zero_seams() {
         }
     }
 
-    // 2. 4x 缩小平铺（64x64 区域平铺 8x8，每瓦片 8x8 像素 -> 隐式 LOD ≈ 2.0）：
-    //    覆盖 Repeat、MirroredRepeat 与 pre_rotated_cw90 三种正交路径，逐像素检查含全部瓦片接缝零撕裂。
     let minified_cases = [
         (
             2u64,
@@ -392,7 +375,6 @@ fn mipmap_external_texture_subrect_tiling_uses_implicit_lod_with_zero_seams() {
         }
     }
 
-    // 3. 30 度旋转变换下的 4x 缩小平铺：验证中心完全覆盖区域内所有像素（含倾斜瓦片接缝）命中缩小层级且零撕裂。
     let rot_transform = GpuTransform::from_affine(Affine2::around(
         Vec2::new(64.0, 64.0),
         Vec2::new(1.0, 1.0),
@@ -447,14 +429,8 @@ fn mipmap_external_texture_subrect_tiling_uses_implicit_lod_with_zero_seams() {
     renderer.destroy();
 }
 
-/// 场景 5（图集子区非 ClampToEdge 寻址必须置位 `subrect_tile` 回归护栏，工单 #1700 / ADR-0117）：
-/// 1. 契约层验证：`Repeat` / `MirroredRepeat`（`Non-CLAMP_TO_EDGE`）搭配 `with_image_subrect_tiling`
-///    严格保持 `image_subrect_tiling().is_some()` 且保留目标寻址模式；
-/// 2. 离屏 GPU 实测：构造 0px padding 图集页（左上 8×8 子区为高对比绿色，右/下紧邻槽位为品红警戒色），
-///    在 `Repeat` 与 `MirroredRepeat` 下置位 `subrect_tile` 渲染 3×3 平铺，逐像素断言零品红邻格渗色。
 #[test]
 fn non_clamp_to_edge_address_modes_require_subrect_tiling_for_zero_bleed_atlas_subrect() {
-    // 1. 纯 CPU 载荷契约守卫：Non-CLAMP_TO_EDGE 必须置位 subrect_tile。
     for mode in [
         TextureAddressMode::Repeat,
         TextureAddressMode::MirroredRepeat,
@@ -483,13 +459,11 @@ fn non_clamp_to_edge_address_modes_require_subrect_tiling_for_zero_bleed_atlas_s
         );
     }
 
-    // 2. 离屏 GPU 0px padding 图集子区平铺零邻格渗色回归校验。
     let _guard = gpu_test_guard();
     let Some(mut renderer) = create_test_renderer() else {
         return;
     };
 
-    // 16×16 模拟 0px padding 图集页：左上 8×8 为有效子区（纯绿），其余紧邻槽位为品红警戒色。
     let mut atlas_rgba = Vec::with_capacity(16 * 16 * 4);
     for y in 0..16u32 {
         for x in 0..16u32 {
@@ -586,10 +560,6 @@ fn non_clamp_to_edge_address_modes_require_subrect_tiling_for_zero_bleed_atlas_s
     renderer.destroy();
 }
 
-/// 场景 6（极小/极大非整数缩放下单 Quad `subrect_tile` 零接缝）：
-/// 使用纯绿色 8×8 纹理（0px padding 置于 16×16 图集左上角，其余为品红警戒色）搭配
-/// `Repeat` 与 `MirroredRepeat`，在 `0.37x`、`1.37x`、`16.0x`、`32.0x` 四个非整数/极端倍率下
-/// 验证单 Quad `subrect_tile`（`uber.vert` 跳过外框整数物理像素取整）全区域零品红/背景接缝渗漏。
 #[test]
 fn subrect_tile_non_integer_scales_zero_seams() {
     let _guard = gpu_test_guard();
@@ -655,7 +625,6 @@ fn subrect_tile_non_integer_scales_zero_seams() {
                 .expect("render non-integer scale subrect tiling");
             let pixels = renderer.read_pixels().expect("read pixels");
 
-            // 检查完全覆盖的内部区域（避开最外层 quad 自身 1px 抗锯齿外框）。
             for y in 18..111u32 {
                 for x in 18..111u32 {
                     let px = sample_rgba(&pixels, x, y);
@@ -674,10 +643,6 @@ fn subrect_tile_non_integer_scales_zero_seams() {
     renderer.destroy();
 }
 
-/// 场景 7（多级 Mipmap 非整数 LOD 三线性平滑过渡）：
-/// 构造 32×32 6 级 Mipmap（Mip 0..=1 红，Mip 2 绿，Mip 3..=5 蓝），
-/// 验证 `implicit_lod ≈ 1.5` 时平滑混出红绿中间色、`implicit_lod ≈ 2.5` 时平滑混出绿蓝中间色，
-/// 而非旧版 `floor(lod + 0.5)` 产生的硬阶跃纯色。
 #[test]
 fn subrect_tile_trilinear_mipmap_smooth_transition_at_non_integer_lod() {
     let _guard = gpu_test_guard();
@@ -704,7 +669,6 @@ fn subrect_tile_trilinear_mipmap_smooth_transition_at_non_integer_lod() {
         .upload_external_texture_mips(desc, &[&mip0, &mip1, &mip2, &mip3, &mip4, &mip5])
         .expect("upload 32x32 6-level mipmap texture");
 
-    // 1. implicit_lod = 1.5 => 32px / 2^1.5 = 11.313708px per tile
     let rep_1_5 = 64.0 / (32.0 / 2.0f32.powf(1.5));
     let payload_1_5 = GpuPayload::image_sampled(
         [0.0, 0.0],
@@ -743,7 +707,6 @@ fn subrect_tile_trilinear_mipmap_smooth_transition_at_non_integer_lod() {
         );
     }
 
-    // 2. implicit_lod = 2.5 => 32px / 2^2.5 = 5.656854px per tile
     let rep_2_5 = 64.0 / (32.0 / 2.0f32.powf(2.5));
     let payload_2_5 = GpuPayload::image_sampled(
         [0.0, 0.0],
@@ -788,11 +751,6 @@ fn subrect_tile_trilinear_mipmap_smooth_transition_at_non_integer_lod() {
     renderer.destroy();
 }
 
-/// 场景 8（`PrimFlags::NO_AA` 紧贴 `PRIM_IMAGE` 零 25% 背景渗漏回归）：
-/// 在亮品红背景下放置两张紧贴于非整数边界 `x = 64.5` 的纯绿 `PRIM_IMAGE`（启用 `animated` 位防止
-/// `uber.vert` 整像素吸附遮掩问题）：
-/// - `no_aa = false` 时，`x = 64` 接缝列会渗漏背景品红；
-/// - `no_aa = true`（`PrimFlags::NO_AA`）时，`x = 64` 接缝列及全部内部像素零品红混入。
 #[test]
 fn adjacent_images_no_aa_eliminates_subpixel_background_leak() {
     let _guard = gpu_test_guard();
@@ -849,7 +807,6 @@ fn adjacent_images_no_aa_eliminates_subpixel_background_leak() {
         p
     };
 
-    // 1. no_aa = false: verify seam column x=64 leaks magenta background (R or B noticeably elevated).
     {
         let left = make_tile(32.0, 32.5, false);
         let right = make_tile(64.5, 31.5, false);
@@ -876,7 +833,6 @@ fn adjacent_images_no_aa_eliminates_subpixel_background_leak() {
         );
     }
 
-    // 2. no_aa = true: verify seam column x=64 and entire interior have zero magenta bleed.
     {
         let left = make_tile(32.0, 32.5, true);
         let right = make_tile(64.5, 31.5, true);
@@ -913,7 +869,6 @@ fn adjacent_images_no_aa_eliminates_subpixel_background_leak() {
     renderer.destroy();
 }
 
-/// 生成 2x2 盒式下采样 RGBA8 Mipmap 链（覆盖奇数尺寸 `max(dim / 2, 1)`）。
 fn build_box_mip_chain(base_w: u32, base_h: u32, base: Vec<u8>) -> Vec<(u32, u32, Vec<u8>)> {
     let mut chain = vec![(base_w, base_h, base)];
     while let Some((pw, ph, prev)) = chain.last() {
@@ -949,8 +904,6 @@ fn build_box_mip_chain(base_w: u32, base_h: u32, base: Vec<u8>) -> Vec<(u32, u32
     chain
 }
 
-/// 构造 `w x h` 图集测试层：在保守内收 `[ceil(uv_lo*w - 1e-4), floor(uv_hi*h + 1e-4))` 内填充纯绿，
-/// 其外全部填充洋红毒边 `[255, 0, 255, 255]`。
 fn build_poisoned_subrect_level(
     w: u32,
     h: u32,
@@ -973,7 +926,6 @@ fn build_poisoned_subrect_level(
     rgba
 }
 
-/// 构造四边异色高对比非均匀纹理（上红、下青、左黄、右蓝、内部深棕）。
 fn build_four_edge_non_uniform(w: u32, h: u32) -> Vec<u8> {
     let red = [235u8, 40, 40, 255];
     let cyan = [30u8, 210, 220, 255];
@@ -1001,7 +953,6 @@ fn build_four_edge_non_uniform(w: u32, h: u32) -> Vec<u8> {
     rgba
 }
 
-/// 构造单次 `subrect_tile` 渲染用的带变换/翻转的 `GpuPayload`。
 fn subrect_tile_payload(
     uv_lo: [f32; 2],
     uv_hi: [f32; 2],
@@ -1024,10 +975,6 @@ fn subrect_tile_payload(
         .with_image_subrect_tiling(tile_uv0, tile_uv1)
 }
 
-/// 场景 9（半纹素错位图集子区洋红毒边零渗色）：
-/// 在 `66x66` 图集内取 `uv=[0.25, 0.25, 0.75, 0.75]`（理论边界 `16.5..49.5`，`0.5px` 半纹素错位），
-/// 跨 11 档缩放（`0.25x..32.0x`）× `Repeat`/`MirroredRepeat` × `Bilinear`/`Nearest`/`Bicubic`/`Lanczos3`
-/// × 有/无 Mipmap 断言 **0 洋红渗色像素、0 异色接缝像素**。
 #[test]
 fn subrect_tile_half_texel_atlas_poison_border_zero_magenta_bleed_all_scales() {
     let _guard = gpu_test_guard();
@@ -1083,7 +1030,6 @@ fn subrect_tile_half_texel_atlas_poison_border_zero_magenta_bleed_all_scales() {
                 ExternalTextureFilter::Lanczos3,
             ] {
                 for scale in scales {
-                    // 高阶核在极小缩放下耗时偏高，保留代表性缩放矩阵。
                     if matches!(
                         filter,
                         ExternalTextureFilter::Bicubic | ExternalTextureFilter::Lanczos3
@@ -1147,7 +1093,6 @@ fn subrect_tile_half_texel_atlas_poison_border_zero_magenta_bleed_all_scales() {
     renderer.destroy();
 }
 
-/// 场景 10（四边异色高对比偶/奇尺寸纹理 × 全缩放 × 旋转 × 翻转 × 滤波模式零背景渗漏与零异常接缝）。
 #[test]
 fn non_uniform_four_edge_texture_mirror_repeat_rotations_flips_and_filters() {
     let _guard = gpu_test_guard();
@@ -1198,7 +1143,6 @@ fn non_uniform_four_edge_texture_mirror_repeat_rotations_flips_and_filters() {
     ];
     let mut generation = 1u64;
 
-    // 1. 全 11 档缩放 × 偶/奇 × 有/无 Mipmap：断言内部零背景渗漏。
     for &(name, w, h, slot) in &textures {
         for scale in scales {
             let rep_x = 96.0 / (w as f32 * scale);
@@ -1245,7 +1189,6 @@ fn non_uniform_four_edge_texture_mirror_repeat_rotations_flips_and_filters() {
         }
     }
 
-    // 2. 旋转 (0/15/45/90/180/270°) × 翻转 × Repeat/MirroredRepeat × Bilinear/Nearest/Lanczos3。
     let (_, _, _, rot_slot) = textures[3];
     let center = Vec2::new(64.0, 64.0);
     for deg in [0.0f32, 15.0, 45.0, 90.0, 180.0, 270.0] {
@@ -1262,7 +1205,6 @@ fn non_uniform_four_edge_texture_mirror_repeat_rotations_flips_and_filters() {
                     ExternalTextureFilter::Nearest,
                     ExternalTextureFilter::Lanczos3,
                 ] {
-                    // 仅对关键角度跑 Lanczos3，保持软渲染耗时紧凑。
                     if filter == ExternalTextureFilter::Lanczos3
                         && !matches!(deg as i32, 0 | 45 | 90)
                     {
@@ -1323,7 +1265,6 @@ fn non_uniform_four_edge_texture_mirror_repeat_rotations_flips_and_filters() {
     renderer.destroy();
 }
 
-/// 场景 11（真实 `NV12` → `video_convert.comp` → `MirroredRepeat` 多缩放比例像素级零接缝回归）。
 #[test]
 fn video_surface_nv12_mirror_tiling_zero_seam_multi_scale() {
     let _guard = gpu_test_guard();
@@ -1334,7 +1275,6 @@ fn video_surface_nv12_mirror_tiling_zero_seam_multi_scale() {
     let w = 64u32;
     let h = 64u32;
     let mut nv12 = vec![0u8; (w * h * 3 / 2) as usize];
-    // Y 平面：四周高对比边界与内部暗色块，确保镜像接缝可见。
     for y in 0..h {
         for x in 0..w {
             let luma = if x >= w - 8 {
@@ -1349,7 +1289,6 @@ fn video_surface_nv12_mirror_tiling_zero_seam_multi_scale() {
             nv12[(y * w + x) as usize] = luma;
         }
     }
-    // UV 平面：左右/上下色度分区。
     let uv_offset = (w * h) as usize;
     for cy in 0..(h / 2) {
         for cx in 0..(w / 2) {
@@ -1428,9 +1367,6 @@ fn video_surface_nv12_mirror_tiling_zero_seam_multi_scale() {
     renderer.destroy();
 }
 
-/// 静态 SPIR-V 二进制不变量守卫（Issue #2471）：
-/// 断言 `uber.frag.spv` 与 `exploded_uber.frag.spv` 不含任何 `OpSRem`（opcode 139），
-/// 彻底杜绝 GLSL 4.60 §5.9 有符号负数取余 UB 在桌面 GPU 驱动上引发镜像平铺 `u=0/v=0` 异色接缝。
 #[test]
 fn uber_frag_spirv_has_zero_signed_rem_instructions() {
     const OP_SREM: u32 = 139;
@@ -1454,7 +1390,7 @@ fn uber_frag_spirv_has_zero_signed_rem_instructions() {
             .chunks_exact(4)
             .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
             .collect();
-        let mut idx = 5usize; // skip 5-word SPIR-V header
+        let mut idx = 5usize;
         let mut srem_count = 0usize;
         while idx < words.len() {
             let word = words[idx];
@@ -1472,10 +1408,6 @@ fn uber_frag_spirv_has_zero_signed_rem_instructions() {
     }
 }
 
-/// 场景 12（Issue #2471 1D RGB 镜像接缝剖面回归）：
-/// 在非 2 的幂尺寸（13×11）、图集子区毒边（32×32 含品红毒边）与 `pre_rotated_cw90` 组合下，
-/// 跨 `nomip` / `mip` × 全部 7 档滤波 × 多倍率缩放（0.25x / 1.0x / 1.37x / 8.0x / 16.0x），
-/// 断言 `u=0/1` 与 `v=0/1` 镜像交界 1D RGB 剖面零 V 形异色接缝（`max(|ΔR|,|ΔG|,|ΔB|) <= 1`）且零品红毒边渗色。
 #[test]
 fn subrect_tile_mirror_seam_1d_profile_zero_bleed_all_filters_and_npot_dims() {
     let _guard = gpu_test_guard();
@@ -1483,8 +1415,6 @@ fn subrect_tile_mirror_seam_1d_profile_zero_bleed_all_filters_and_npot_dims() {
         return;
     };
 
-    // 构造 13×11 非 2 的幂纹理：顶 4 行纯暖黄绿 [200,192,127]，中 3 行蓝灰 [103,134,168]，底 4 行深蓝 [40,110,220]。
-    // 顶/底各 4 行纯色保证即使是 6-tap Lanczos3 在 v=0 / v=1 接缝处也应精确等于边缘纯色，无任何对侧或中段渗色。
     let top_rgb = [200u8, 192, 127];
     let mid_rgb = [103u8, 134, 168];
     let bot_rgb = [40u8, 110, 220];
@@ -1513,7 +1443,6 @@ fn subrect_tile_mirror_seam_1d_profile_zero_bleed_all_filters_and_npot_dims() {
     let mip2 = build_banded(3, 2);
     let mip3 = solid_rgba8_slice(1, 1, mid_rgb_rgba(mid_rgb));
 
-    // 同时构造带品红毒边 [255,0,255] 的 32×32 图集，内嵌 13×11 非 4 倍数子区（偏移 (5, 7)）。
     let atlas_w = 32u32;
     let atlas_h = 32u32;
     let sub_x = 5u32;
@@ -1585,8 +1514,6 @@ fn subrect_tile_mirror_seam_1d_profile_zero_bleed_all_filters_and_npot_dims() {
 
     let mut frame_gen = 1u64;
 
-    // 1. 高倍率放大（~1600% 缩放）下，跨 v=0 与 v=1 镜像交界扫描 1D RGB 剖面：
-    //    tile_uv = [-0.25, 0.25] 使 v=0 精确落在视口纵轴中线 y=64，上下区域均处于顶/底 4 行纯色域。
     for (slot_label, slot, uv0, uv1) in [
         ("npot_nomip", slot_npot_nomip, [0.0, 0.0], [1.0, 1.0]),
         ("npot_mip", slot_npot_mip, [0.0, 0.0], [1.0, 1.0]),
@@ -1624,7 +1551,6 @@ fn subrect_tile_mirror_seam_1d_profile_zero_bleed_all_filters_and_npot_dims() {
                 frame_gen += 1;
                 renderer.render(&scene).expect("render 1D seam profile");
                 let pixels = renderer.read_pixels().expect("read pixels");
-                // 扫描经过 u=0 (x=64) 与 v=0/1 (y=64) 交界带的一维剖面（y=48..80, x=48..80）
                 for y in 48..80u32 {
                     for x in 48..80u32 {
                         let px = sample_rgba(&pixels, x, y);
@@ -1642,7 +1568,6 @@ fn subrect_tile_mirror_seam_1d_profile_zero_bleed_all_filters_and_npot_dims() {
         }
     }
 
-    // 2. 多倍率缩放（0.25x / 1.0x / 1.37x / 8.0x）含 `pre_rotated_cw90` 覆盖：断言图集子区零品红毒边渗色。
     for &scale in &[0.25f32, 1.0, 1.37, 8.0] {
         for &rotate_ccw90 in &[false, true] {
             let rep_x = 96.0 / (npot_w as f32 * scale);
@@ -1678,7 +1603,6 @@ fn subrect_tile_mirror_seam_1d_profile_zero_bleed_all_filters_and_npot_dims() {
             for y in 18..110u32 {
                 for x in 18..110u32 {
                     let px = sample_rgba(&pixels, x, y);
-                    // 毒边品红特征：R 高、B 高、G 极低；纹理三色均满足 G >= 110。
                     assert!(
                         px[1] >= 100 && px[3] >= 250,
                         "atlas subrect scale={scale} rot={rotate_ccw90} pixel ({x},{y}) leaked poison border: {px:?}"

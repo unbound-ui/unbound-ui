@@ -1,14 +1,3 @@
-//! 富文本与 Markdown 块渲染。
-//!
-//! Markdown 被解析为多个 [`RichBlock`]，每个块携带行内 [`TextSpan`]——
-//! 包括粗体、行内代码与链接——由文本引擎一次性排版。
-//! 控件自身仅绘制块级表面背景；调用方传入塑形后的字形，与其他文本控件一致。
-//!
-//!
-//! 链接在此不生成独立命中区域：单个段落通常包含多个链接，而 [`WidgetOutput`] 仅携带一个区域。
-//! 相反，[`RichBlock::link_at`] 用于回答“该字节偏移处是哪个链接？”，
-//! 再由应用程序将其转换为光标样式切换与点击动作。
-//!
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -21,35 +10,23 @@ use crate::primitive::{glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput, sanitize_widget_zoom};
 
-/// 已解析 Markdown 的默认正文字号。
 pub const RICH_TEXT_SIZE: f32 = 14.0;
-/// 应用于标题层级的缩放比例。
 pub const HEADING_SCALE: [f32; 6] = [1.9, 1.6, 1.4, 1.25, 1.15, 1.05];
 
-/// 正文行高：14px 正文配 20px，与只读代码块的 `CODE_LINE_HEIGHT` 保持同一节奏。
 const RICH_LINE_HEIGHT: f32 = 20.0;
-/// 块级表面圆角，对齐 WinUI `ControlCornerRadius`（4）。
 const BLOCK_RADIUS: f32 = 4.0;
-/// 代码块描边宽度，对齐 WinUI `TextControlBorderThemeThickness`（1）。
 const BLOCK_BORDER: f32 = 1.0;
 
-/// Markdown 块的类型。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockKind {
-    /// ATX 标题，`1..=6`。
     Heading(u8),
-    /// 段落行。
     Paragraph,
-    /// 无序列表项。
     Bullet,
-    /// 引用块。
     Quote,
-    /// 围栏代码块。
     Code,
 }
 
 impl BlockKind {
-    /// 块的行高（逻辑像素）。
     #[must_use]
     pub fn line_height(self) -> f32 {
         match self {
@@ -60,13 +37,11 @@ impl BlockKind {
         }
     }
 
-    /// 按局部缩放倍率派生的块行高（逻辑像素）。
     #[must_use]
     pub fn line_height_for_zoom(self, zoom: f32) -> f32 {
         self.line_height() * sanitize_widget_zoom(zoom)
     }
 
-    /// 该块是否在文本背后绘制表面背景。
     #[must_use]
     pub fn background(self) -> Option<Token> {
         match self {
@@ -77,19 +52,14 @@ impl BlockKind {
     }
 }
 
-/// 单个已解析的块。
 #[derive(Clone, Debug, PartialEq)]
 pub struct RichBlock {
-    /// 块类型。
     pub kind: BlockKind,
-    /// 去除 Markdown 标记后的源文本。
     pub text: String,
-    /// 覆盖 `text` 的行内片段列表。
     pub spans: Vec<TextSpan>,
 }
 
 impl RichBlock {
-    /// 获取字节偏移处的链接。
     #[must_use]
     pub fn link_at(&self, offset: usize) -> Option<u32> {
         self.spans.iter().find_map(|span| {
@@ -97,13 +67,11 @@ impl RichBlock {
         })
     }
 
-    /// 应用行内覆盖之前的块基础样式。
     #[must_use]
     pub fn base_style(&self) -> TextStyle {
         self.base_style_for_zoom(1.0)
     }
 
-    /// 按局部缩放倍率派生的块基础样式。
     #[must_use]
     pub fn base_style_for_zoom(&self, zoom: f32) -> TextStyle {
         let z = sanitize_widget_zoom(zoom);
@@ -120,15 +88,12 @@ impl RichBlock {
     }
 }
 
-/// 已解析的 Markdown 文档。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RichDocument {
-    /// 按源顺序排列的块列表。
     pub blocks: Vec<RichBlock>,
 }
 
 impl RichDocument {
-    /// 链接总数。
     #[must_use]
     pub fn link_count(&self) -> usize {
         self.blocks
@@ -139,8 +104,6 @@ impl RichDocument {
     }
 }
 
-/// 解析 Markdown 子集：标题、段落、无序列表、引用块与围栏代码块。
-/// 行内片段支持粗体、行内代码与链接。
 #[must_use]
 pub fn parse_markdown(markdown: &str) -> RichDocument {
     let mut blocks = Vec::new();
@@ -225,7 +188,6 @@ fn split_heading(line: &str) -> Option<(u8, &str)> {
     Some((u8::try_from(hashes).ok()?, rest))
 }
 
-/// 将单行拆分为普通文本、粗体、行内代码与链接片段。
 #[expect(
     clippy::string_slice,
     reason = "rich text inline parser advances index strictly by char::len_utf8 and ASCII marker offsets"
@@ -293,25 +255,17 @@ fn push_plain(spans: &mut Vec<TextSpan>, start: usize, end: usize, base: &TextSt
     }
 }
 
-/// 富文本块堆栈的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct RichTextDesc {
-    /// 内容区域矩形。
     pub rect: Rect,
-    /// 无障碍名称。
     pub label: String,
-    /// 块与块之间的间距。
     pub gap: f32,
-    /// 列表项与引用块的前导缩进。
     pub indent: f32,
-    /// 局部缩放倍率（默认 `1.0`，钳制在 `0.5..=3.0`）。
     pub zoom: f32,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl RichTextDesc {
-    /// 创建块间距为 8 px 的富文本描述符。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -324,33 +278,28 @@ impl RichTextDesc {
         }
     }
 
-    /// 设置无障碍名称。
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self
     }
 
-    /// 设置局部缩放倍率（非有限值回退 `1.0`，钳制到 `0.5..=3.0`）。
     #[must_use]
     pub fn with_zoom(mut self, zoom: f32) -> Self {
         self.zoom = sanitize_widget_zoom(zoom);
         self
     }
 
-    /// 返回归一化后的有效局部缩放倍率。
     #[must_use]
     pub fn effective_zoom(&self) -> f32 {
         sanitize_widget_zoom(self.zoom)
     }
 
-    /// 返回缩放后的基准正文字号（逻辑像素）。
     #[must_use]
     pub fn effective_font_size(&self) -> f32 {
         RICH_TEXT_SIZE * self.effective_zoom()
     }
 
-    /// 返回缩放后的块间垂直间距（逻辑像素）。
     #[must_use]
     pub fn effective_gap(&self) -> f32 {
         let base = if self.gap.is_finite() && self.gap >= 0.0 {
@@ -361,7 +310,6 @@ impl RichTextDesc {
         base * self.effective_zoom()
     }
 
-    /// 返回缩放后的列表与引用块前导缩进（逻辑像素）。
     #[must_use]
     pub fn effective_indent(&self) -> f32 {
         let base = if self.indent.is_finite() && self.indent >= 0.0 {
@@ -372,25 +320,21 @@ impl RichTextDesc {
         base * self.effective_zoom()
     }
 
-    /// 返回缩放后的块级表面圆角半径（逻辑像素）。
     #[must_use]
     pub fn effective_block_radius(&self) -> f32 {
         BLOCK_RADIUS * self.effective_zoom()
     }
 
-    /// 返回按当前局部缩放倍率派生的指定块类型行高。
     #[must_use]
     pub fn line_height_for_block(&self, kind: BlockKind) -> f32 {
         kind.line_height_for_zoom(self.effective_zoom())
     }
 
-    /// 返回按当前局部缩放倍率派生的指定块基础文本样式。
     #[must_use]
     pub fn base_style_for_block(&self, block: &RichBlock) -> TextStyle {
         block.base_style_for_zoom(self.effective_zoom())
     }
 
-    /// 根据已测量的各块高度进行布局。
     #[must_use]
     pub fn layout(&self, document: &RichDocument, heights: &[f32]) -> Vec<Rect> {
         let mut out = Vec::with_capacity(document.blocks.len());
@@ -417,7 +361,6 @@ impl RichTextDesc {
     }
 }
 
-/// 输出块表面与字形。
 #[must_use]
 pub fn emit_rich_text(
     node: u64,
@@ -436,8 +379,6 @@ pub fn emit_rich_text(
     let quote_radius = 1.5 * zoom;
     for (block, rect) in document.blocks.iter().zip(layout) {
         if let Some(fill) = block.kind.background() {
-            // 围栏代码块与代码容器同规格：4px 基准圆角 + 1px `ControlStrokeColorDefault` 描边；
-            // 引用块只是次级表面，保持无描边。
             if block.kind == BlockKind::Code {
                 primitives.push(outlined(
                     *rect,

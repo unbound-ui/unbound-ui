@@ -1,7 +1,3 @@
-//! 步骤条与向导内容容器（`StepBarWizard`）。
-//!
-//! 对齐 DevWinUI `StepBar / MorphingWizard`：顶部展示多步骤进度指示节点与连接线，
-//! 下方呈现当前步骤的向导内容卡片，并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,38 +10,24 @@ use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 步骤节点与向导内容槽圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const INNER_RADIUS: f32 = 4.0;
-/// 容器内边距（逻辑像素）。
 const PANEL_PADDING: f32 = 8.0;
-/// 顶部步骤栏高度（逻辑像素）。
 const STEP_BAR_HEIGHT: f32 = 28.0;
-/// 步骤节点尺寸（逻辑像素）。
 const NODE_SIZE: f32 = 16.0;
-/// 步骤与正文文本字号（逻辑像素）。
 const TEXT_FONT_SIZE: f32 = 11.0;
 
-/// 步骤条向导容器描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct StepBarWizardDesc {
-    /// 容器外框矩形。
     pub rect: Rect,
-    /// 步骤标题列表。
     pub steps: Vec<String>,
-    /// 当前激活步骤索引（0-based）。
     pub active_step: usize,
-    /// 向导内容区说明文本。
     pub content_text: String,
-    /// 无障碍名称。
     pub label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl StepBarWizardDesc {
-    /// 创建步骤条向导容器描述符。
     #[must_use]
     pub fn new(rect: Rect, steps: Vec<String>, active_step: usize) -> Self {
         Self {
@@ -58,28 +40,24 @@ impl StepBarWizardDesc {
         }
     }
 
-    /// 设置当前激活步骤索引。
     #[must_use]
     pub const fn with_active_step(mut self, active_step: usize) -> Self {
         self.active_step = active_step;
         self
     }
 
-    /// 设置向导内容区文本。
     #[must_use]
     pub fn with_content_text(mut self, content_text: impl Into<String>) -> Self {
         self.content_text = content_text.into();
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 返回钳制后的当前激活步骤索引。
     #[must_use]
     pub fn resolved_active_step(&self) -> usize {
         if self.steps.is_empty() {
@@ -89,7 +67,6 @@ impl StepBarWizardDesc {
         }
     }
 
-    /// 与 DevWinUI `StepBar / MorphingWizard` 对齐的默认样例描述符。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(
@@ -100,12 +77,10 @@ impl StepBarWizardDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射步骤条向导容器图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_step_bar_wizard(
     node: u64,
@@ -115,7 +90,6 @@ pub fn emit_step_bar_wizard(
     emit_step_bar_wizard_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射步骤条向导容器图元，并通过外部字形塑形回调绘制步骤标题与内容区文本。
 #[must_use]
 pub fn emit_step_bar_wizard_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -180,7 +154,6 @@ pub fn emit_step_bar_wizard_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQu
     let text_z = base_z.saturating_add(2);
     let active_idx = desc.resolved_active_step();
 
-    // 顶部步骤节点与连接线。
     if step_count > 0 {
         let slot_w = inner_w / step_count as f32;
         let node_y = inner_y + (STEP_BAR_HEIGHT - NODE_SIZE).max(0.0) * 0.5;
@@ -242,7 +215,6 @@ pub fn emit_step_bar_wizard_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQu
         }
     }
 
-    // 下方向导内容卡片区。
     let content_y = inner_y + STEP_BAR_HEIGHT + 6.0;
     let content_h = (desc.rect.origin.y + desc.rect.height() - PANEL_PADDING - content_y).max(0.0);
     let content_rect = Rect::new(inner_x, content_y, inner_w, content_h);

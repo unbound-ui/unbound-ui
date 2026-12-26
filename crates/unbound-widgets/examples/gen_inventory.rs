@@ -1,5 +1,3 @@
-//! 生成或校验 `docs/winui3-control-inventory.md` 清单文档。
-
 use std::path::PathBuf;
 use std::process::ExitCode;
 

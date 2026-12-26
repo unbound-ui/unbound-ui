@@ -1,5 +1,3 @@
-//! 设置视图强类型动作与键盘事件解码器（[`SettingsActionDecoder`]）。
-
 use serde_json::Value;
 use unbound_app::i18n::Locale;
 use unbound_app::prompt_decisions::{
@@ -44,14 +42,9 @@ use super::declarative::{
 use super::keys::*;
 use super::{SettingsKeyOutcome, SettingsViewConfig};
 
-/// 设置视图强类型动作解码器。
-///
-/// 宿主在事件归约阶段将命中的 `action_key` 传入 [`Self::decode`]，
-/// 即可直接获取强类型 [`SettingsEvent`] 并调用 [`super::event::apply_event`] 更新状态。
 #[derive(Copy, Clone, Debug, Default)]
 pub struct SettingsActionDecoder;
 
-/// 将按键与修饰键格式化为稳定的快捷键组合文本（如 `"Ctrl+Shift+P"`，G1 BG-01）。
 fn format_recorded_shortcut_chord(key: AppKey, modifiers: Modifiers) -> Option<String> {
     let key_label = match key {
         AppKey::F(n) => format!("F{n}"),
@@ -81,7 +74,6 @@ fn format_recorded_shortcut_chord(key: AppKey, modifiers: Modifiers) -> Option<S
 }
 
 impl SettingsActionDecoder {
-    /// 判断指定 `action_key` 是否属于支持连续拖拽实时预览的设置页交互控件（如滑块、色盘）。
     #[must_use]
     pub const fn is_draggable_control_key(action_key: u64) -> bool {
         matches!(
@@ -103,8 +95,6 @@ impl SettingsActionDecoder {
         )
     }
 
-    /// 从 [`AppContext`] 同步设置视图内文本输入框（搜索框、Hex 颜色输入框、路径与代理输入框）
-    /// 的最新编辑值到 `view_state`（统一通过 [`SettingsRegistry::module_contains_builtin`] 识别单模块与复合模块）。
     pub fn sync_text_inputs(
         ctx: &AppContext,
         view_state: &mut SettingsViewState,
@@ -183,7 +173,6 @@ impl SettingsActionDecoder {
             }
         }
         if has_background {
-            // 纯色背景 Hex 与拾色器双向同步（同外观强调色范式）。
             let mut bg_hex_changed = false;
             if let Some(hex) = ctx.text_input_value(SETTINGS_BG_HEX_INPUT_KEY) {
                 if view_state.bg_hex_input != hex {
@@ -214,7 +203,6 @@ impl SettingsActionDecoder {
                 }
             }
 
-            // 实时动效自定义主色 Hex 与拾色器双向同步。
             let mut lm_hex_changed = false;
             if let Some(hex) = ctx.text_input_value(SETTINGS_BG_LM_HEX_INPUT_KEY) {
                 if view_state.bg_lm_hex_input != hex {
@@ -300,7 +288,6 @@ impl SettingsActionDecoder {
                     0.55
                 };
             }
-            // 进入背景页后在后台线程异步执行一次只读系统壁纸路径查询，避免 UI 线程同步拉起子进程。
             if view_state.resolved_desktop_wallpaper_path.is_none() {
                 if let Some(resolved) = poll_desktop_wallpaper_probe() {
                     view_state.resolved_desktop_wallpaper_path = Some(resolved);
@@ -403,7 +390,6 @@ impl SettingsActionDecoder {
         let _ = SettingsSidebarReorderOps::sync_inline_rename(ctx, view_state, registry, config);
     }
 
-    /// 双向同步每条镜像规则的名称、匹配域名与目标地址输入框到 `SettingsStore`（支持实时预览与编辑保真）。
     pub fn sync_mirror_rule_inputs(
         ctx: &AppContext,
         _state: &mut SettingsStore,
@@ -464,7 +450,6 @@ impl SettingsActionDecoder {
             .retain(|id, _| active_ids.contains(id));
     }
 
-    /// 消费新建镜像规则产生的待聚焦目标键，并向 [`AppContext`] 发起聚焦与滚动可见请求。
     pub fn apply_pending_mirror_focus(
         ctx: &mut AppContext,
         view_state: &mut SettingsViewState,
@@ -475,7 +460,6 @@ impl SettingsActionDecoder {
         Some(key)
     }
 
-    /// 消费二级钻入子页返回父页后挂起的来源钻入卡焦点键，并向 [`AppContext`] 发起聚焦与滚动可见请求。
     pub fn apply_pending_subpage_return_focus(
         ctx: &mut AppContext,
         view_state: &mut SettingsViewState,
@@ -486,9 +470,6 @@ impl SettingsActionDecoder {
         Some(key)
     }
 
-    /// 执行声明式表单控件与 [`SettingsStore`] 的双向同步：
-    /// 1. 仅当 `store.revision()` 变化时，将最新设置值投影至 `AppContext` 声明式控件；
-    /// 2. 读取用户在声明式控件上的编辑值并写回 `SettingsStore`（自动递增 `revision`），返回变更事件列表。
     pub fn sync_declarative_store(
         ctx: &AppContext,
         store: &mut SettingsStore,
@@ -498,7 +479,6 @@ impl SettingsActionDecoder {
         sync_declarative_inputs_to_store(ctx, store, view_state)
     }
 
-    /// 消费搜索命中产生的待展开父折叠卡与待滚动定位目标，向 [`AppContext`] 发起 `request_bring_into_view`。
     pub fn apply_pending_scroll_target(
         ctx: &mut AppContext,
         view_state: &mut SettingsViewState,
@@ -512,7 +492,6 @@ impl SettingsActionDecoder {
         Some(key)
     }
 
-    /// 将应用事件归约至镜像规则正交可重排容器，并在重排提交时返回 [`SettingsEvent::MirrorRuleReordered`]。
     pub fn handle_mirror_reorder_event(
         _store: &SettingsStore,
         view_state: &mut SettingsViewState,
@@ -548,7 +527,6 @@ impl SettingsActionDecoder {
         })
     }
 
-    /// 处理设置搜索框聚焦时的键盘导航事件（`ArrowDown` / `ArrowUp` 切换高亮、`Enter` 跳转、`Esc` 清空）。
     #[must_use]
     pub fn handle_key_event(
         key: AppKey,
@@ -569,7 +547,6 @@ impl SettingsActionDecoder {
         )
     }
 
-    /// 结合运行期 [`SettingsStore`] 处理设置搜索框聚焦时的键盘导航事件。
     #[must_use]
     pub fn handle_key_event_for_state(
         key: AppKey,
@@ -592,7 +569,6 @@ impl SettingsActionDecoder {
         )
     }
 
-    /// 结合运行期 [`SettingsStore`] 并指定最大搜索联想条数处理设置搜索框键盘事件。
     #[must_use]
     #[expect(clippy::too_many_arguments)]
     pub fn handle_key_event_for_state_with_max_results(
@@ -617,7 +593,6 @@ impl SettingsActionDecoder {
         )
     }
 
-    /// 指定最大搜索联想条数处理设置搜索框键盘事件（`ArrowDown` / `ArrowUp` / `Enter` / `Esc`）。
     #[must_use]
     pub fn handle_key_event_with_max_results(
         key: AppKey,
@@ -705,7 +680,6 @@ impl SettingsActionDecoder {
                 }
             }
         }
-        // 快捷键录制态优先接管键盘输入：Escape 取消录制，其余有效按键提交绑定组合（G1 BG-01）。
         if let Some(command_id) = view_state.shortcuts_runtime.recording_command_id.clone() {
             if key == AppKey::Escape
                 && !modifiers.ctrl
@@ -726,7 +700,6 @@ impl SettingsActionDecoder {
             }
             return SettingsKeyOutcome::Consumed;
         }
-        // 二级钻入子页支持 Alt+Left 直接出栈返回上一级。
         if key == AppKey::Left
             && modifiers.alt
             && !modifiers.ctrl
@@ -744,7 +717,6 @@ impl SettingsActionDecoder {
         let search_focused =
             registry.search_enabled() && ctx.focused_raw() == Some(SETTINGS_SEARCH_INPUT_KEY);
         if !search_focused || modifiers.ctrl || modifiers.alt || modifiers.meta {
-            // 无活跃浮层/拖拽/搜索态时，处于二级子页按 Escape 出栈返回上一级。
             if key == AppKey::Escape
                 && !modifiers.ctrl
                 && !modifiers.alt
@@ -875,7 +847,6 @@ impl SettingsActionDecoder {
         }
     }
 
-    /// 处理侧边栏与镜像规则列表指针按下事件（开启 `4dp` 延迟拖拽会话，未超阈值抬起保持原点击切页/展开语义）。
     #[must_use]
     pub fn handle_reorder_pointer_down(
         hit_key: u64,
@@ -896,10 +867,6 @@ impl SettingsActionDecoder {
         )
     }
 
-    /// 将设置视图内控件点击产生的 `action_key` 解码为强类型 [`SettingsEvent`]。
-    ///
-    /// 若 `action_key` 属于导航/搜索命中或返回面包屑操作，将同步更新 `view_state`
-    /// 并返回对应的 [`SettingsEvent::ModuleNavigated`]。
     #[must_use]
     pub fn decode(
         action_key: u64,
@@ -910,7 +877,6 @@ impl SettingsActionDecoder {
         Self::decode_with_locale(action_key, store, view_state, registry, Locale::EnUs)
     }
 
-    /// 解码设置系统内置 `Select` 下拉菜单选项键（`select_option_key(select_key, idx)`）。
     fn decode_select_option(
         action_key: u64,
         store: &SettingsStore,
@@ -1292,7 +1258,6 @@ impl SettingsActionDecoder {
                 }
             };
         }
-        // 以下仅保留动态长度内置下拉（locale、download_threads、mirror_preset）与参数化列表控件。
         let match_idx = |select_key: u64, len: usize| -> Option<usize> {
             (0..len).find(|&idx| select_option_key(select_key, idx) == action_key)
         };
@@ -1418,7 +1383,6 @@ impl SettingsActionDecoder {
         None
     }
 
-    /// 指定当前界面语言执行解码（确保搜索命中排序与界面展示严格一致）。
     #[must_use]
     pub fn decode_with_locale(
         action_key: u64,
@@ -2521,10 +2485,6 @@ impl SettingsActionDecoder {
     }
 }
 
-/// 后台一次性非阻塞探测系统桌面壁纸路径（避免在 UI 线程同步拉起 `osascript`/`gsettings`）。
-///
-/// 返回 `None` 表示后台探测仍在进行中；返回 `Some(None)` 表示未检测到可用壁纸；
-/// 返回 `Some(Some(path))` 表示已成功解析到只读路径字符串。
 fn poll_desktop_wallpaper_probe() -> Option<Option<String>> {
     use std::sync::{Mutex, OnceLock, mpsc};
 

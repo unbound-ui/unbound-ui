@@ -1,15 +1,3 @@
-//! 原生后景与自绘后景的并排对照。
-//!
-//! 对照必须来自**屏幕合成结果**：渲染器回读只能看到本进程提交的像素，看不到
-//! 桌面合成器把系统材质与壁纸合成之后的样子。因此本模块在同一窗口、同一位置下
-//! 先切到系统原生后景并等待稳定，再从屏幕设备上下文取样；随后切到引擎自绘后景，
-//! 等纹理真正可见后再取样，最后合成并排图与差分热力图。
-//!
-//! 坐标约定：捕获结果使用屏幕物理像素，并带上实际取样原点；自绘纹理以主屏矩形
-//! 为画布，屏幕像素映射到 UV 时必须先减去主屏原点。详细换算见平台层屏幕捕获模块。
-//!
-//! 本模块只服务人工验收：它需要真实窗口与桌面合成器，不参与任何自动化门禁。
-
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -23,24 +11,17 @@ use crate::png_diff::heat_color;
 use crate::shell::GalleryApp;
 use crate::shot;
 
-/// 切换到一条路径后至少等待的渲染帧数。
 const WARMUP_FRAMES: u32 = 10;
-/// 切换到一条路径后至少等待的墙钟时间，覆盖桌面合成器的过渡动画。
 const WARMUP_TIME: Duration = Duration::from_millis(600);
 
-/// 纯 CPU 的 BGRA 图像，供并排与差分合成使用。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BgraImage {
-    /// 像素宽度。
     pub width: u32,
-    /// 像素高度。
     pub height: u32,
-    /// 行优先 BGRA 字节，长度 = `width * height * 4`。
     pub bgra: Vec<u8>,
 }
 
 impl BgraImage {
-    /// 从一次屏幕捕获复制出图像。
     #[must_use]
     pub fn from_captured(captured: &CapturedScreen) -> Self {
         Self {
@@ -63,13 +44,6 @@ impl BgraImage {
     }
 }
 
-/// 把两张同高的 BGRA 图左右拼接。
-///
-/// 共同原点取两张图各自的左上角。尺寸不一致时直接报错，而不是裁剪或缩放：
-/// 对照的前提是两次捕获覆盖同一块屏幕区域，尺寸不同说明前提已经失效。
-///
-/// # Errors
-/// 任一图像为空，或高度不一致时返回错误说明。
 pub fn side_by_side(left: &BgraImage, right: &BgraImage) -> Result<BgraImage, String> {
     if left.is_empty() || right.is_empty() {
         return Err("side-by-side composition needs two non-empty images".to_string());
@@ -102,13 +76,6 @@ pub fn side_by_side(left: &BgraImage, right: &BgraImage) -> Result<BgraImage, St
     })
 }
 
-/// 计算两张同尺寸 BGRA 图的差分热力图。
-///
-/// 每个像素取 B/G/R 三个通道差值的最大值，映射到与一致性差分相同的
-/// 黑→蓝→绿→黄→红配色，`30` 为满量程。尺寸不一致时直接报错。
-///
-/// # Errors
-/// 任一图像为空，或尺寸不一致时返回错误说明。
 pub fn difference_heat(reference: &BgraImage, candidate: &BgraImage) -> Result<BgraImage, String> {
     if reference.is_empty() || candidate.is_empty() {
         return Err("difference heat needs two non-empty images".to_string());
@@ -136,45 +103,28 @@ pub fn difference_heat(reference: &BgraImage, candidate: &BgraImage) -> Result<B
     Ok(heat)
 }
 
-/// 一次对照运行当前所处的阶段。
 enum Phase {
-    /// 写入材质选择与原生来源，等待宿主解析。
     Prepare,
-    /// 原生路径预热，等待桌面合成器稳定。
     NativeWarmup { frames: u32, since: Instant },
-    /// 自绘路径预热，等待壁纸纹理真正可见。
     SelfDrawnWarmup { frames: u32, since: Instant },
 }
 
-/// 对照运行的结果。
 pub struct CompareReport {
-    /// 产物目录。
     pub out_dir: PathBuf,
-    /// 原生后景截图。
     pub native: PathBuf,
-    /// 自绘后景截图。
     pub self_drawn: PathBuf,
-    /// 并排对比图。
     pub side_by_side: PathBuf,
-    /// 差分热力图。
     pub heat: PathBuf,
-    /// 捕获区域的屏幕物理原点（两次捕获一致）。
     pub capture_origin: ScreenRect,
-    /// 捕获尺寸。
     pub capture_size: (u32, u32),
-    /// 捕获区域在主屏纹理中的归一化 UV。
     pub texture_uv: [f32; 4],
 }
 
-/// 单帧推进的结果。
 pub enum CompareStep {
-    /// 还在等待渲染或纹理就绪。
     Pending,
-    /// 已完成；`Err` 表示无法完成对照。
     Finished(Result<CompareReport, String>),
 }
 
-/// 原生与自绘后景的并排对照运行器。
 pub struct BackdropCompareRun {
     name: String,
     material: MaterialKind,
@@ -184,9 +134,6 @@ pub struct BackdropCompareRun {
 }
 
 impl BackdropCompareRun {
-    /// 构造一次对照运行。
-    ///
-    /// `name` 是产物文件名前缀，`material` 是被对照的材质种类，`out_dir` 是产物目录。
     #[must_use]
     pub fn new(name: String, material: MaterialKind, out_dir: PathBuf) -> Self {
         Self {
@@ -198,9 +145,6 @@ impl BackdropCompareRun {
         }
     }
 
-    /// 在每个已呈现的帧末尾推进一次。
-    ///
-    /// 调用方应在返回 [`CompareStep::Pending`] 时继续请求下一帧。
     pub fn step(&mut self, app: &mut GalleryApp, window: &NativeWindow) -> CompareStep {
         match self.phase {
             Phase::Prepare => self.prepare(app),

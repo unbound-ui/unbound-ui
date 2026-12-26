@@ -1,8 +1,3 @@
-//! 双段式状态徽章（`Shield`）。
-//!
-//! 对齐 DevWinUI `Shield`：采用 Shields.io 风格左右双段徽章结构，
-//! 左段呈现主题标签（如 `"build"`），右段呈现语义状态高亮（如 `"passing"`），
-//! 并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -15,32 +10,21 @@ use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 徽章外框与右段圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const SHIELD_RADIUS: f32 = 4.0;
-/// 内部拼缝直角圆角半径（`0.0`）。
 const SHARP_RADIUS: f32 = 0.0;
-/// 徽章文本字号（逻辑像素）。
 const SHIELD_FONT_SIZE: f32 = 12.0;
 
-/// 双段式状态徽章描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShieldDesc {
-    /// 徽章外框矩形。
     pub rect: Rect,
-    /// 左段主题标签文本。
     pub subject: String,
-    /// 右段语义状态文本。
     pub status: String,
-    /// 左段占比（`0.2..=0.8`）。
     pub split_ratio: f32,
-    /// 无障碍名称。
     pub label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl ShieldDesc {
-    /// 创建双段式状态徽章描述符。
     #[must_use]
     pub fn new(rect: Rect, subject: impl Into<String>, status: impl Into<String>) -> Self {
         Self {
@@ -53,21 +37,18 @@ impl ShieldDesc {
         }
     }
 
-    /// 设置左段宽度占比（自动钳制到 `0.2..=0.8`）。
     #[must_use]
     pub fn with_split_ratio(mut self, split_ratio: f32) -> Self {
         self.split_ratio = split_ratio.clamp(0.2, 0.8);
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 计算左段与右段的子矩形。
     #[must_use]
     pub fn segment_rects(&self) -> (Rect, Rect) {
         let inner_x = self.rect.origin.x + 1.0;
@@ -82,25 +63,21 @@ impl ShieldDesc {
         )
     }
 
-    /// 与 DevWinUI `Shield` 对齐的默认样例描述符（`"build"` / `"passing"`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "build", "passing").with_split_ratio(0.45)
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射双段式状态徽章图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_shield(node: u64, desc: &ShieldDesc, state: ControlState) -> WidgetOutput {
     emit_shield_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射双段式状态徽章图元，并通过外部字形塑形回调绘制左右双段文本。
 #[must_use]
 pub fn emit_shield_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

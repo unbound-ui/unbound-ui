@@ -1,36 +1,18 @@
-//! 进程级 `stdout` / `stderr` 无控制台管道重定向与 UTF-8 跨块流式解码。
-//!
-//! 面向 `#![windows_subsystem = "windows"]` 或无终端宿主场景，将标准输出与标准错误
-//! 重定向至匿名管道并由后台线程持续读取，通过回调向应用层日志仓库投递 UTF-8 文本块：
-//! - Windows 同时重定向 Win32 `STD_OUTPUT_HANDLE`/`STD_ERROR_HANDLE` 与 UCRT 文件描述符
-//!   `1`/`2`，确保 Rust `println!`/`eprintln!` 与 C/C++ `printf`/`fprintf` 均可被捕获；
-//! - Unix 通过 `fcntl(F_DUPFD_CLOEXEC)`、`pipe`、`FD_CLOEXEC` 与 `dup2`（自动重试 `EINTR`）
-//!   完成重定向，并在写回原句柄遭遇 `EPIPE`/`EBADF` 时立即关闭 tee，避免管道断开引发死锁；
-//! - 后台读取线程内严禁调用 `println!`/`eprintln!`/`log::*`/`tracing::*`，彻底杜绝自递归反馈回路。
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// 重定向流解码回调类型别名（避免跨平台辅助函数重复书写复杂 trait 对象签名）。
 type StdioChunkCallback = Arc<dyn Fn(StdioStream, &str) + Send + Sync>;
 
-/// 被捕获的标准流类型。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum StdioStream {
-    /// 标准输出流（FD 1 / `STD_OUTPUT_HANDLE`）。
     Stdout,
-    /// 标准错误流（FD 2 / `STD_ERROR_HANDLE`）。
     Stderr,
 }
 
-/// 标准流管道重定向配置。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct StdioCaptureConfig {
-    /// 是否捕获 `stdout`（默认 `true`）。
     pub capture_stdout: bool,
-    /// 是否捕获 `stderr`（默认 `true`）。
     pub capture_stderr: bool,
-    /// 若启动时原标准句柄/描述符有效，是否将读取到的原始字节同步 tee 回原流（默认 `true`）。
     pub tee_to_original: bool,
 }
 
@@ -44,11 +26,6 @@ impl Default for StdioCaptureConfig {
     }
 }
 
-/// 流式 UTF-8 跨块边界解码器。
-///
-/// 管道按固定缓冲（如 4 KiB）读取时，多字节 UTF-8 字符可能被截断在相邻两次读取边界上。
-/// 本解码器在内部缓存最多 3 字节未闭合尾序列，待下一块到达后无损拼接；对真正非法的字节
-/// 序列则按标准替换为 `U+FFFD`。
 #[derive(Clone, Debug, Default)]
 pub struct Utf8StreamDecoder {
     pending: [u8; 4],
@@ -56,7 +33,6 @@ pub struct Utf8StreamDecoder {
 }
 
 impl Utf8StreamDecoder {
-    /// 创建空的流式 UTF-8 解码器。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -65,13 +41,11 @@ impl Utf8StreamDecoder {
         }
     }
 
-    /// 喂入一段原始字节切片，并将完整解码后的 UTF-8 文本追加到 `out`。
     pub fn push(&mut self, bytes: &[u8], out: &mut String) {
         if bytes.is_empty() {
             return;
         }
 
-        // 先尝试补齐上一次遗留的不完整 UTF-8 序列。
         let mut slice = bytes;
         if self.pending_len > 0 {
             let mut combined = [0u8; 8];
@@ -101,7 +75,6 @@ impl Utf8StreamDecoder {
                             let from_slice = consumed - orig_pending;
                             slice = &slice[from_slice..];
                         } else {
-                            // 错误字节完全落在旧 pending 内部，剩余旧字节放回并继续消费当前块。
                             let rem = orig_pending - consumed;
                             let mut next_pending = [0u8; 4];
                             next_pending[..rem].copy_from_slice(&combined[consumed..orig_pending]);
@@ -111,7 +84,6 @@ impl Utf8StreamDecoder {
                             return;
                         }
                     } else {
-                        // 整个 `combined[valid_up_to..total]` 仍是不完整尾序列（至多 3 字节）。
                         let rem = total - valid_up_to;
                         if rem <= 3 {
                             self.pending[..rem].copy_from_slice(&combined[valid_up_to..total]);
@@ -128,7 +100,6 @@ impl Utf8StreamDecoder {
             }
         }
 
-        // 处理剩余主切片。
         while !slice.is_empty() {
             match std::str::from_utf8(slice) {
                 Ok(valid) => {
@@ -157,7 +128,6 @@ impl Utf8StreamDecoder {
         }
     }
 
-    /// 刷新流末尾残留的不完整字节（输出 `U+FFFD` 并清空内部缓存）。
     pub fn finish(&mut self, out: &mut String) {
         if self.pending_len > 0 {
             self.pending_len = 0;
@@ -166,7 +136,6 @@ impl Utf8StreamDecoder {
     }
 }
 
-/// 标准流重定向句柄；安装后会保持后台管道读取线程活跃直至进程退出或句柄释放。
 pub struct StdioPipeRedirector {
     stdout_active: bool,
     stderr_active: bool,
@@ -174,10 +143,6 @@ pub struct StdioPipeRedirector {
 }
 
 impl StdioPipeRedirector {
-    /// 按配置安装进程级 `stdout` / `stderr` 管道重定向。
-    ///
-    /// 回调函数 `on_chunk` 在后台读取线程中被调用，参数为流类别与解码后的 UTF-8 文本块。
-    /// 调用方在 `on_chunk` 内部**严禁**触发 `println!`/`eprintln!`/`log`/`tracing`。
     pub fn install<F>(config: StdioCaptureConfig, on_chunk: F) -> Result<Self, String>
     where
         F: Fn(StdioStream, &str) + Send + Sync + 'static,
@@ -213,13 +178,11 @@ impl StdioPipeRedirector {
         })
     }
 
-    /// `stdout` 重定向是否已激活。
     #[must_use]
     pub const fn stdout_active(&self) -> bool {
         self.stdout_active
     }
 
-    /// `stderr` 重定向是否已激活。
     #[must_use]
     pub const fn stderr_active(&self) -> bool {
         self.stderr_active
@@ -227,10 +190,7 @@ impl StdioPipeRedirector {
 }
 
 impl Drop for StdioPipeRedirector {
-    fn drop(&mut self) {
-        // 进程级 stdio 管道重定向在未恢复原句柄前不可关闭读端，否则后续 `println!` 会触发 BrokenPipe/EPIPE；
-        // 保持后台读取线程继续排空管道直至进程退出或管道写端 EOF。
-    }
+    fn drop(&mut self) {}
 }
 
 #[cfg(windows)]
@@ -272,14 +232,12 @@ fn install_stream(
         }
     }
 
-    // Win32 当前进程伪句柄固定为 `(HANDLE)-1`，无需关闭。
     let current_proc = HANDLE((-1isize) as *mut c_void);
     let (std_id, crt_target_fd, thread_name) = match stream {
         StdioStream::Stdout => (STD_OUTPUT_HANDLE, 1i32, "unbound-stdio-stdout"),
         StdioStream::Stderr => (STD_ERROR_HANDLE, 2i32, "unbound-stdio-stderr"),
     };
 
-    // 1. 检测并复制原标准句柄用于可选 tee（无控制台 GUI 启动时原句柄无效则跳过）。
     let orig_handle: Option<SendHandle> = if tee_to_original {
         let raw_orig = unsafe { GetStdHandle(std_id) }.ok();
         match raw_orig {
@@ -313,7 +271,6 @@ fn install_stream(
         None
     };
 
-    // 2. 创建 64 KiB 匿名管道（`lpPipeAttributes = None` 默认 `bInheritHandle = FALSE`）。
     let mut read_handle = HANDLE::default();
     let mut write_handle = HANDLE::default();
     if let Err(err) = unsafe { CreatePipe(&mut read_handle, &mut write_handle, None, 64 * 1024) } {
@@ -323,7 +280,6 @@ fn install_stream(
         return Err(format!("CreatePipe failed: {err}"));
     }
 
-    // 3. 复制一份写句柄交给 UCRT，然后同步重定向 Win32 StdHandle 与 UCRT FD 1/2。
     let mut crt_write_handle = HANDLE::default();
     let crt_dup_ok = unsafe {
         DuplicateHandle(
@@ -360,7 +316,6 @@ fn install_stream(
         }
     }
 
-    // 4. 启动后台读取线程（严禁内部触发 println!/eprintln!/log/tracing）。
     let read_send = SendHandle::from_handle(read_handle);
     let spawn_res = std::thread::Builder::new()
         .name(thread_name.to_owned())
@@ -388,7 +343,6 @@ fn install_stream(
                 }
                 let chunk = &buf[..bytes_read as usize];
 
-                // 若启用 tee，写回原句柄；失败时立即禁用并关闭，防止断开的父管道阻塞或死锁。
                 if let Some(tee_h) = tee {
                     let mut written: u32 = 0;
                     let w_res = unsafe {
@@ -444,7 +398,6 @@ fn install_stream(
         StdioStream::Stderr => (libc::STDERR_FILENO, "unbound-stdio-stderr"),
     };
 
-    // 1. 检测原 FD 有效性并复制为带 FD_CLOEXEC 的备份描述符，供可选 tee 使用。
     let orig_fd: Option<i32> = if tee_to_original {
         let valid = unsafe { libc::fcntl(target_fd, libc::F_GETFD) } != -1;
         if valid {
@@ -457,7 +410,6 @@ fn install_stream(
         None
     };
 
-    // 2. 创建匿名管道并为两端设置 FD_CLOEXEC，防止子进程继承读端导致永不 EOF。
     let mut fds = [-1i32; 2];
     if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
         if let Some(fd) = orig_fd {
@@ -474,7 +426,6 @@ fn install_stream(
         }
     }
 
-    // 3. 将写端复制到目标标准 FD（自动重试 EINTR），随即关闭临时写端 FD。
     loop {
         let rc = unsafe { libc::dup2(write_fd, target_fd) };
         if rc >= 0 {
@@ -493,7 +444,6 @@ fn install_stream(
     }
     let _ = unsafe { libc::close(write_fd) };
 
-    // 4. 启动后台读取线程（重试 EINTR，遇 EPIPE/EBADF 立即禁用 tee，严禁内部打印日志）。
     let spawn_res = std::thread::Builder::new()
         .name(thread_name.to_owned())
         .spawn(move || {

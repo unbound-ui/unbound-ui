@@ -1,13 +1,3 @@
-//! Single-line rich text widget rendering colored [`TextSpan`] runs directly.
-//!
-//! Unlike [`crate::rich_text::RichTextDesc`] which parses multi-block Markdown and emits
-//! monochrome glyph runs, [`RichTextLineDesc`] consumes pre-tokenized [`TextSpan`] slices
-//! (for example syntax-highlighted code lines, log lines, or styled inline labels) and
-//! preserves each span's semantic [`Token`] color without falling back to monochrome text.
-//!
-//! Supports optional monospace font resolution and optional per-span background/underline
-//! decorations while maintaining a strictly constant primitive count across all
-//! [`ControlState`] transitions (`Stable Shape` invariant).
 
 use unbound_a11y::A11yNode;
 use unbound_input::{CursorKind, HitRegion, Shape};
@@ -20,65 +10,41 @@ use crate::primitive::{glyphs_colored, surface_colored};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
 
-/// 单行富文本默认字号（逻辑像素）。
 pub const RICH_TEXT_LINE_DEFAULT_SIZE: f32 = 14.0;
 
-/// ANSI SGR `2m` 弱化（dim）属性对应的字形不透明度。
 pub const DIM_GLYPH_OPACITY: f32 = 0.58;
 
-/// 单个已光栅化字形四边形及其解析后的前景颜色与不透明度。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ColoredGlyphQuad {
-    /// 逻辑坐标系下已定位且映射至图集的字形四边形。
     pub quad: GlyphQuad,
-    /// 由所属 [`TextSpan`]（或行默认色）解析出的前景颜色（主题令牌或直接 RGBA8）。
     pub color: SpanColor,
-    /// 字形不透明度（正常为 `1.0`，SGR `dim` 为 `0.58`）。
     pub opacity: f32,
 }
 
-/// 可选的按片段装饰矩形（行内背景高亮、下划线或删除线）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpanDecoration {
-    /// 逻辑像素坐标下的装饰区域。
     pub rect: Rect,
-    /// 填充装饰表面的颜色（主题令牌或直接 RGBA8）。
     pub color: SpanColor,
 }
 
-/// Pure data descriptor for a single colored [`TextSpan`] rich text line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RichTextLineDesc {
-    /// Bounding rectangle for alignment, clipping, and accessibility.
     pub rect: Rect,
-    /// Source UTF-8 line text referenced by `spans` byte ranges.
     pub text: String,
-    /// Styled inline spans covering byte ranges within `text`.
     pub spans: Vec<TextSpan>,
-    /// Base text style applied to gaps not covered by any span.
     pub base_style: TextStyle,
-    /// 未被任何片段覆盖时的默认前景色（主题令牌或直接 RGBA8）。
     pub default_color: SpanColor,
-    /// When `true`, resolves unspecified font families to the system monospace font.
     pub monospace: bool,
-    /// Horizontal alignment within `rect`.
     pub align_x: AlignX,
-    /// Vertical alignment within `rect`.
     pub align_y: AlignY,
-    /// Optional accessibility label override (defaults to `text`).
     pub label: Option<String>,
-    /// Base draw-order Z key.
     pub z: u16,
-    /// 是否启用自动换行（默认 `false`，保持单行向后兼容）。
     pub word_wrap: bool,
-    /// 自动换行时的显式最大宽度（逻辑像素；`None` 表示在 `word_wrap == true` 时取 `rect.width()`）。
     pub max_width: Option<f32>,
-    /// 是否允许文本选择与 I-beam 光标交互（默认 `false`，纯展示不发射命中区、不拦截父级 hover）。
     pub selectable: bool,
 }
 
 impl RichTextLineDesc {
-    /// Create a new rich text line descriptor with default typography and left-middle alignment.
     #[must_use]
     pub fn new(rect: Rect, text: impl Into<String>, spans: Vec<TextSpan>) -> Self {
         Self {
@@ -98,34 +64,29 @@ impl RichTextLineDesc {
         }
     }
 
-    /// 构造默认开启自动换行与顶部对齐的富文本描述符（适用于卡片正文、更新说明等容器内长文本）。
     #[must_use]
     pub fn wrapped(text: impl Into<String>, spans: Vec<TextSpan>) -> Self {
         Self::new(Rect::ZERO, text, spans).with_word_wrap(true)
     }
 
-    /// Override the base text style.
     #[must_use]
     pub fn with_base_style(mut self, style: TextStyle) -> Self {
         self.base_style = style;
         self
     }
 
-    /// 覆写默认回退文本颜色（支持主题令牌或直接 RGBA8）。
     #[must_use]
     pub fn with_default_color(mut self, color: impl Into<SpanColor>) -> Self {
         self.default_color = color.into();
         self
     }
 
-    /// Enable or disable monospace font resolution for unspecified families.
     #[must_use]
     pub const fn with_monospace(mut self, monospace: bool) -> Self {
         self.monospace = monospace;
         self
     }
 
-    /// Set horizontal and vertical alignment within `rect`.
     #[must_use]
     pub const fn with_align(mut self, align_x: AlignX, align_y: AlignY) -> Self {
         self.align_x = align_x;
@@ -133,22 +94,18 @@ impl RichTextLineDesc {
         self
     }
 
-    /// Set an explicit accessibility label.
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
         self
     }
 
-    /// Set the base draw-order Z key.
     #[must_use]
     pub const fn with_z(mut self, z: u16) -> Self {
         self.z = z;
         self
     }
 
-    /// 启用或禁用自动换行；开启时自动将默认垂直对齐从居中调整为顶部对齐（[`AlignY::Top`]），
-    /// 避免多行折行文本在容器内被垂直居中偏移。
     #[must_use]
     pub const fn with_word_wrap(mut self, word_wrap: bool) -> Self {
         self.word_wrap = word_wrap;
@@ -158,24 +115,18 @@ impl RichTextLineDesc {
         self
     }
 
-    /// 显式设置自动换行时的最大宽度（逻辑像素）。
     #[must_use]
     pub const fn with_max_width(mut self, max_width: Option<f32>) -> Self {
         self.max_width = max_width;
         self
     }
 
-    /// 显式开启或关闭文本选区交互（仅当为 `true` 时发射 `CONTROL_LAYER` + `CursorKind::Text` 命中区）。
     #[must_use]
     pub const fn with_selectable(mut self, selectable: bool) -> Self {
         self.selectable = selectable;
         self
     }
 
-    /// 计算当前描述符生效的折行最大宽度（逻辑像素）。
-    ///
-    /// 当 `word_wrap == false` 时返回 `None`；当 `word_wrap == true` 时优先使用有效的
-    /// `max_width`，否则回退到 `rect.width()`。
     #[must_use]
     pub fn effective_max_width(&self) -> Option<f32> {
         if !self.word_wrap {
@@ -189,7 +140,6 @@ impl RichTextLineDesc {
             })
     }
 
-    /// Return the effective base style with monospace family applied when `monospace` is enabled.
     #[must_use]
     pub fn effective_base_style(&self) -> TextStyle {
         let mut style = self.base_style.clone();
@@ -199,7 +149,6 @@ impl RichTextLineDesc {
         style
     }
 
-    /// Return effective spans with monospace family inherited when `monospace` is enabled.
     #[must_use]
     pub fn effective_spans(&self) -> Vec<TextSpan> {
         if !self.monospace {
@@ -217,13 +166,11 @@ impl RichTextLineDesc {
             .collect()
     }
 
-    /// 按 UTF-8 字节偏移解析对应位置的颜色（主题令牌或直接 RGBA8）。
     #[must_use]
     pub fn color_at(&self, byte_offset: usize) -> SpanColor {
         self.color_and_opacity_at(byte_offset).0
     }
 
-    /// 按 UTF-8 字节偏移同时解析颜色与不透明度（`dim` 片段返回 `0.58`，其余返回 `1.0`）。
     #[must_use]
     pub fn color_and_opacity_at(&self, byte_offset: usize) -> (SpanColor, f32) {
         for span in &self.spans {
@@ -235,7 +182,6 @@ impl RichTextLineDesc {
         (self.default_color, 1.0)
     }
 
-    /// 将带字节簇偏移的字形列表配对为彩色字形四边形。
     #[must_use]
     pub fn resolve_colored_quads(
         &self,
@@ -255,12 +201,6 @@ impl RichTextLineDesc {
     }
 }
 
-/// Emit GPU primitives for a single colored [`TextSpan`] rich text line.
-///
-/// Every glyph quad is emitted with its resolved per-span [`Token`] color (or
-/// [`Token::TEXT_DISABLED`] when disabled), avoiding any monochrome fallback.
-/// The total primitive count is strictly `decorations.len() + colored_quads.len()`
-/// across all [`ControlState`] values.
 #[must_use]
 pub fn emit_rich_text_line(
     node: u64,
@@ -404,7 +344,6 @@ mod tests {
             u32::from(Token::WARNING.raw())
         );
 
-        // Stable shape across interactive & disabled states.
         let hovered = ControlState {
             phase: PointerPhase::Hovered,
             ..ControlState::default()

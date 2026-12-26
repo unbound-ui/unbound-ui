@@ -1,5 +1,4 @@
-//! `collections_and_data` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
-//! lang-allow: bilingual showcase labels and widget API snippets
+// lang-allow: bilingual showcase labels and widget API snippets
 
 use unbound_icons::FluentIcon;
 use unbound_input::{HitLayer, HitRegion};
@@ -69,10 +68,6 @@ use unbound_world::virtualize::TreeRow;
 
 use crate::canvas::{AlignX, AlignY};
 use crate::pages::{DemoCtx, KnobSpec};
-
-// ----------------------------------------------------------------------------
-// 专属属性旋钮定义（每个旋钮均在 `render` 中 100% 驱动真实 `Desc` / `State`）
-// ----------------------------------------------------------------------------
 
 const KNOBS_LIST_VIEW: &[KnobSpec] = &[
     KnobSpec::segmented("Density", &["Comfort", "Normal", "Dense"], 1),
@@ -228,7 +223,6 @@ const KNOBS_LIVE_CHARTS_SUITE: &[KnobSpec] = &[
     KnobSpec::slider("Peak Scale", 0.4, 1.0, 0.1, 0.85, ""),
 ];
 
-/// 返回该分类下各组件的专属属性旋钮；未覆盖时返回 `None` 走默认回退。
 #[must_use]
 pub const fn knobs_for(id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
     match id {
@@ -264,7 +258,6 @@ pub const fn knobs_for(id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
     }
 }
 
-/// 返回该分类下各组件的真实 API 示例代码；未覆盖时返回 `None` 走默认回退。
 #[must_use]
 pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
     match id {
@@ -356,7 +349,6 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
     }
 }
 
-/// 渲染该分类下组件的真实交互舞台；已处理返回 `true`，否则返回 `false` 走默认回退。
 pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
     if knobs_for(id).is_none() {
         return false;
@@ -787,7 +779,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let expand_children = ctx.knob_on(0);
             let sort_mode = ctx.knob(1).round().clamp(0.0, 2.0) as usize;
             let radius = ctx.knob(2).clamp(0.0, 12.0);
-            // `emit_tree_table_with_glyphs` 固定输出 4 行可见槽位，按精确表头+4 行高度贴合避免留白。
             let ideal_h = TREE_TABLE_HEADER_HEIGHT + TREE_TABLE_ROW_HEIGHT * 4.0 + 2.0;
             let tt_r = Rect::new(o.x, o.y, stage.size.x.min(560.0), ideal_h.min(stage.size.y));
             let col0_w = (tt_r.size.x * 0.48).max(140.0);
@@ -1071,7 +1062,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let active_col = (ctx.knob(2).round() as usize).min(3);
             let header_h = 34.0;
             let row_h = 38.0;
-            let total_rows = 6usize; // 1 表头 + 5 数据行
+            let total_rows = 6usize;
             let dg_h = (header_h + row_h * (total_rows - 1) as f32).min(stage.size.y);
             let dg_r = Rect::new(o.x, o.y, stage.size.x.min(580.0), dg_h);
             let gutter_w = 18.0;
@@ -1101,7 +1092,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             desc.gutter_width = gutter_w;
             desc.header_height = Some(header_h);
             desc.row_height = Some(row_h);
-            // 始终以聚焦态绘制，确保右侧 Active Row / Active Col 旋钮立即高亮当前激活单元格。
             state.focused = true;
 
             let mut glyphs = Vec::new();
@@ -1302,7 +1292,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let s = VirtualMasonryState::new();
             let mut vm_out = emit_virtual_masonry(node, &desc, &s, state);
 
-            // 与 `emit_virtual_masonry` 保持完全一致的 6 槽位交错几何，确保标签精准居中。
             let pad = 8.0;
             let inner_w = (vm_r.width() - pad * 2.0).max(20.0);
             let col_w = ((inner_w - gap * (cols as f32 - 1.0)) / cols as f32).max(12.0);
@@ -1465,7 +1454,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 },
             ];
             let items: Vec<TimelineItem> = all_items.into_iter().take(count).collect();
-            // 与 `emit_timeline` 保持完全一致的 4 槽位垂直步进，避免文本偏移出卡片。
             let row_h = ((tl_r.height() - 16.0) / 4.0).max(14.0);
             let mut glyphs = Vec::new();
             for (idx, item) in items.iter().enumerate() {

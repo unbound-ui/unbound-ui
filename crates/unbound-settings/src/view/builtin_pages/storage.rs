@@ -1,7 +1,3 @@
-//! 存储与缓存内置模块（通用缓存目录、最大缓存上限、缺失资源自动清理与数据根模式切换）。
-//!
-//! 严格不含任何具体数据库引擎实现；数据根切换通过标准化 `StandardAlertDialog` 迁移冲突弹窗确认。
-
 use unbound_app::mix_key;
 use unbound_app::settings::{SettingsIconSlot, SettingsPage};
 use unbound_icons::FluentIcon;
@@ -48,7 +44,6 @@ pub(super) fn render_reset_cleanup_section(
     let runtime = &view_state.reset_runtime;
 
     page.section(reset_key, strings.storage_reset_section_title, |sec| {
-        // 预设快捷入口：Safe / SoftReset / HardReset
         sec.card(
             mix_key(reset_key, 0x101),
             SettingsIconSlot::fluent(FluentIcon::Refresh),
@@ -101,7 +96,6 @@ pub(super) fn render_reset_cleanup_section(
             },
         );
 
-        // 执行当前勾选目标与结果状态反馈
         let selected_ids: Vec<String> = runtime.selected_target_ids.iter().cloned().collect();
         let selected_count = selected_ids.len();
         let run_desc = if let Some(report) = runtime.last_report.as_ref() {
@@ -145,7 +139,6 @@ pub(super) fn render_reset_cleanup_section(
         );
     });
 
-    // 按风险等级分层渲染分项选择列表
     let grouped = runtime.registry.grouped_by_tier();
     for (tier_idx, tier) in [
         ResetRiskTier::SafeCache,
@@ -222,7 +215,6 @@ pub(super) fn render_storage_module(
     let st = &store.builtin().storage;
 
     page.card_group(mix_key(mod_key, 0x10), |group| {
-        // 1. 通用缓存目录
         let base_cache = st.clone();
         let cache_dir_draft = view_state.storage_cache_dir_input.trim().to_owned();
         let cache_subtitle = if st.cache_dir.trim().is_empty() {
@@ -256,7 +248,6 @@ pub(super) fn render_storage_module(
             },
         );
 
-        // 2. 最大缓存上限
         let base_limit = st.clone();
         group.card_highlighted(
             mix_key(mod_key, 0x102),
@@ -287,7 +278,6 @@ pub(super) fn render_storage_module(
             },
         );
 
-        // 3. 缺失资源自动清理
         let base_clean = st.clone();
         group.card_highlighted(
             mix_key(mod_key, 0x103),
@@ -311,7 +301,6 @@ pub(super) fn render_storage_module(
         );
     });
 
-    // 4. 数据根模式切换与迁移冲突决策弹窗骨架
     page.card_group(mix_key(mod_key, 0x20), |group| {
         let custom_root_draft = view_state.storage_custom_root_input.trim().to_owned();
         let current_mode = st.data_root_mode;
@@ -384,7 +373,6 @@ pub(super) fn render_storage_module(
         );
     });
 
-    // 5. 统一重置与清理区块（按风险分层：SafeCache / PreferenceState / DestructiveData；严格单入口）
     if registry.reset_cleanup_host_module()
         == Some(SettingsModuleId::Builtin(BuiltinSettingsModule::Storage))
     {

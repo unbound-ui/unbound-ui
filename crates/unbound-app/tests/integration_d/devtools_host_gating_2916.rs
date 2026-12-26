@@ -1,11 +1,3 @@
-//! `#2916` 审查拦截模式、统一性能浮层收口与爆炸视图宿主门控验收测试。
-//!
-//! 覆盖工单 `#2916` 全部验收标准：
-//! 1. `BareSurface` 下 DevTools 默认关闭；显式开启时禁用单键 `F12`、支持 `Ctrl+Shift+I`/`Ctrl+Shift+C`；`DesktopApp` 保留原有热键；
-//! 2. 审查拦截模式默认关闭（普通模式零右键注入、零 `Shift+RightClick` 劫持），开启后视口内全部鼠标事件与调试右键零穿透，`Esc`/关闭开关/关闭 DevTools 立即退出并恢复 100% 透传；
-//! 3. 统一性能浮层淘汰旧 `managed_hotkey` 旁路并收口至 `CommandRegistry`（`Ctrl+Shift+O`），`BareSurface` 默认隐藏且启用 `click_through`（零焦点/`F6` 抢占），`PerformanceCollector::snapshot()` 保持稳定只读契约；
-//! 4. `Exploded View` 受 `host_capabilities.devtools` 总开关门控，在 `BareSurface` 激活期间鼠标交互完全隔离不穿透，按 `Esc` 退出恢复。
-
 use unbound_abi::{NodeFlags, RawNodeDesc};
 use unbound_app::{
     AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome,
@@ -125,7 +117,6 @@ fn bare_surface_default_disables_devtools_hotkeys_and_exploded_view() {
     assert!(!rt.is_inspect_intercept_active());
     assert!(!rt.is_exploded_view_active());
 
-    // F12 / Ctrl+Shift+I / Ctrl+Shift+C 全部透传且不开启 DevTools。
     let (_, consumed_f12) = rt.key_with_repeat_consumed(AppKey::F(12), true, bare_mods(), false);
     assert!(!rt.inspector().enabled());
     assert_eq!(rt.state().f12_keys, 1);
@@ -138,7 +129,6 @@ fn bare_surface_default_disables_devtools_hotkeys_and_exploded_view() {
     assert!(!rt.inspector().enabled());
     assert!(!rt.is_inspect_intercept_active());
 
-    // 显式 API 调用亦受 host_capabilities.devtools 硬门控。
     rt.set_devtools_policy(DevToolsPolicy::Enabled);
     assert_eq!(rt.devtools_policy(), DevToolsPolicy::Disabled);
     assert!(!rt.toggle_devtools());
@@ -156,7 +146,6 @@ fn bare_surface_explicit_devtools_disables_f12_and_supports_ctrl_shift_i_c() {
     assert!(!rt.devtools_policy().injects_context_menu_item());
     assert!(!rt.devtools_policy().allows_shift_right_click());
 
-    // BareSurface 下单键 F12 禁用并透传给宿主应用。
     let _ = rt.key_with_repeat_consumed(AppKey::F(12), true, bare_mods(), false);
     assert!(
         !rt.inspector().enabled(),
@@ -164,14 +153,12 @@ fn bare_surface_explicit_devtools_disables_f12_and_supports_ctrl_shift_i_c() {
     );
     assert_eq!(rt.state().f12_keys, 1);
 
-    // Ctrl+Shift+I 开关 DevTools 面板。
     let (_, consumed_i) =
         rt.key_with_repeat_consumed(AppKey::Character('i'), true, ctrl_shift(), false);
     assert!(consumed_i);
     assert!(rt.inspector().enabled());
     assert!(!rt.is_inspect_intercept_active());
 
-    // 普通模式下 Shift+RightClick 不劫持宿主右键。
     rt.set_modifiers(Modifiers {
         shift: true,
         ..Modifiers::default()
@@ -183,13 +170,11 @@ fn bare_surface_explicit_devtools_disables_f12_and_supports_ctrl_shift_i_c() {
     assert_eq!(rt.state().right_downs, 1);
     assert!(!rt.inspector().devtools().context_menu.open);
 
-    // Ctrl+Shift+C 切换审查拦截模式。
     let (_, consumed_c) =
         rt.key_with_repeat_consumed(AppKey::Character('c'), true, ctrl_shift(), false);
     assert!(consumed_c);
     assert!(rt.is_inspect_intercept_active());
 
-    // DesktopApp 保留原有热键（F12、Ctrl+Shift+I、Ctrl+Shift+C）。
     let mut desktop = new_runtime(HostCapabilities::desktop_app());
     assert_eq!(desktop.devtools_policy(), DevToolsPolicy::Enabled);
     let (_, d_f12) = desktop.key_with_repeat_consumed(AppKey::F(12), true, bare_mods(), false);
@@ -214,7 +199,6 @@ fn inspect_intercept_mode_absorbs_all_viewport_pointer_events_and_restores_passt
     let mut rt = new_runtime(HostCapabilities::bare_surface().with_devtools(true));
     let btn_pos = Vec2::new(60.0, 40.0);
 
-    // 1. 默认非拦截模式：左键、滚轮与右键正常透传给宿主。
     rt.pointer_move(btn_pos);
     rt.pointer_down(btn_pos, PointerButton::Left);
     rt.pointer_up(btn_pos, PointerButton::Left);
@@ -222,7 +206,6 @@ fn inspect_intercept_mode_absorbs_all_viewport_pointer_events_and_restores_passt
     assert_eq!(rt.state().left_clicks, 1);
     assert_eq!(rt.state().wheel_events, 1);
 
-    // 2. 开启审查拦截模式（Ctrl+Shift+C）。
     let (_, consumed_c) =
         rt.key_with_repeat_consumed(AppKey::Character('c'), true, ctrl_shift(), false);
     assert!(consumed_c);
@@ -235,7 +218,6 @@ fn inspect_intercept_mode_absorbs_all_viewport_pointer_events_and_restores_passt
     let moves_before = rt.state().pointer_moves;
     let wheels_before = rt.state().wheel_events;
 
-    // 视口内全部鼠标事件（move/left/middle/wheel）严格由 DevTools 吸收，零穿透至宿主。
     rt.pointer_move(btn_pos);
     rt.pointer_down(btn_pos, PointerButton::Left);
     rt.pointer_up(btn_pos, PointerButton::Left);
@@ -252,7 +234,6 @@ fn inspect_intercept_mode_absorbs_all_viewport_pointer_events_and_restores_passt
         "left-click pick in inspect intercept mode must keep intercept lock active"
     );
 
-    // 视口内右键：零穿透至宿主，弹出 DevTools 独立调试右键菜单。
     rt.pointer_down(btn_pos, PointerButton::Right);
     rt.pointer_up(btn_pos, PointerButton::Right);
     assert_eq!(rt.state().right_downs, rights_before);
@@ -274,7 +255,6 @@ fn inspect_intercept_mode_absorbs_all_viewport_pointer_events_and_restores_passt
     assert!(actions.contains(&DevToolsContextAction::LocateInFrame));
     assert!(actions.contains(&DevToolsContextAction::ToggleExplodedView));
 
-    // 3. 按 Esc 立即退出审查拦截模式并关闭调试右键菜单，恢复 100% 透传。
     let (_, esc_consumed) = rt.key_with_repeat_consumed(AppKey::Escape, true, bare_mods(), false);
     assert!(esc_consumed);
     assert!(!rt.is_inspect_intercept_active());
@@ -288,7 +268,6 @@ fn inspect_intercept_mode_absorbs_all_viewport_pointer_events_and_restores_passt
     assert_eq!(rt.state().left_clicks, clicks_before + 1);
     assert_eq!(rt.state().wheel_events, wheels_before + 1);
 
-    // 4. 再次开启后通过关闭 DevTools 面板同步退出拦截锁并恢复透传。
     assert!(rt.toggle_inspect_intercept_mode());
     assert!(rt.is_inspect_intercept_active());
     assert!(!rt.toggle_devtools());
@@ -303,7 +282,6 @@ fn inspect_intercept_mode_absorbs_all_viewport_pointer_events_and_restores_passt
 
 #[test]
 fn perf_overlay_command_registry_gating_click_through_and_snapshot_contract() {
-    // 1. BareSurface 默认 perf_overlay=false：Ctrl+Shift+O 透传，浮层不可显，snapshot() 仍可读。
     let mut bare_off = new_runtime(HostCapabilities::bare_surface());
     assert!(!bare_off.performance().managed_overlay);
     assert!(bare_off.performance().click_through);
@@ -315,7 +293,6 @@ fn perf_overlay_command_registry_gating_click_through_and_snapshot_contract() {
     let snap = bare_off.performance().snapshot();
     assert!(snap.fps >= 0.0);
 
-    // 2. BareSurface 显式开启 perf_overlay=true：默认隐藏、默认鼠标穿透、Ctrl+Shift+O 切换、零焦点抢占。
     let mut bare_on = new_runtime(HostCapabilities::bare_surface().with_perf_overlay(true));
     assert!(bare_on.performance().managed_overlay);
     assert!(bare_on.performance().click_through);
@@ -327,7 +304,6 @@ fn perf_overlay_command_registry_gating_click_through_and_snapshot_contract() {
     assert!(bare_on.performance().is_overlay_visible());
     bare_on.frame(1.0 / 60.0);
 
-    // click_through == true 时，F6 不抢占焦点进入性能浮层。
     let _ = bare_on.key_with_repeat_consumed(AppKey::F(6), true, bare_mods(), false);
     assert!(
         !bare_on
@@ -337,13 +313,11 @@ fn perf_overlay_command_registry_gating_click_through_and_snapshot_contract() {
         "click-through perf overlay must never steal F6 landmark focus"
     );
 
-    // 再次按 Ctrl+Shift+O 隐藏浮层。
     let (_, consumed_o2) =
         bare_on.key_with_repeat_consumed(AppKey::Character('o'), true, ctrl_shift(), false);
     assert!(consumed_o2);
     assert!(!bare_on.performance().is_overlay_visible());
 
-    // 3. DesktopApp 下 Ctrl+Shift+O 切换浮层，旧 F9 旁路已彻底淘汰。
     let mut desktop = new_runtime(HostCapabilities::desktop_app());
     assert!(desktop.performance().managed_overlay);
     assert!(!desktop.performance().click_through);
@@ -363,7 +337,6 @@ fn exploded_view_host_gating_bare_surface_isolation_and_escape_exit() {
     let mut rt = new_runtime(HostCapabilities::bare_surface().with_devtools(true));
     let btn_pos = Vec2::new(60.0, 40.0);
 
-    // 开启爆炸视图。
     assert!(rt.toggle_exploded_view());
     assert!(rt.is_exploded_view_active());
     rt.frame(1.0 / 60.0);
@@ -371,7 +344,6 @@ fn exploded_view_host_gating_bare_surface_isolation_and_escape_exit() {
     let clicks_before = rt.state().left_clicks;
     let wheels_before = rt.state().wheel_events;
 
-    // BareSurface 爆炸视图激活期间，鼠标点击与滚轮完全隔离不穿透宿主。
     rt.pointer_move(btn_pos);
     rt.pointer_down(btn_pos, PointerButton::Left);
     rt.pointer_up(btn_pos, PointerButton::Left);
@@ -379,7 +351,6 @@ fn exploded_view_host_gating_bare_surface_isolation_and_escape_exit() {
     assert_eq!(rt.state().left_clicks, clicks_before);
     assert_eq!(rt.state().wheel_events, wheels_before);
 
-    // 按 Esc 立即触发退出爆炸视图，推进退场过渡帧后完全恢复宿主交互。
     let (_, esc_consumed) = rt.key_with_repeat_consumed(AppKey::Escape, true, bare_mods(), false);
     assert!(esc_consumed);
     for _ in 0..10 {

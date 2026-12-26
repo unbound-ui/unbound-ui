@@ -1,5 +1,3 @@
-//! `AvoidanceSession` 运行时接线、P0/P1 避让根治与拖拽障碍快照多帧无头集成测试。
-
 use unbound_abi::{Align, Dim, Justify, RawNodeDesc};
 use unbound_app::prelude::{ButtonDesc, TextStyle};
 use unbound_app::{
@@ -111,7 +109,6 @@ impl Application for AvoidanceIntegrationApp {
                 });
             }
             Mode::LiveNodeKeyExclusion => {
-                // 使用 Taffy Flex 布局自动贴底的 80dp 底栏，测试窗口缩放同帧零滞后解析。
                 let root_col = RawNodeDesc::container()
                     .width(Dim::percent(100.0))
                     .height(Dim::percent(100.0))
@@ -130,7 +127,6 @@ impl Application for AvoidanceIntegrationApp {
                     layer: AvoidanceLayerId::CHROME,
                     ..Default::default()
                 };
-                // 期望位置在窗口底部，迫使其实时避开 BOTTOM_BAR_KEY。
                 let desired_y = (ui.ctx.viewport.y - 60.0).max(0.0);
                 let desc = FlyoutDesc::floating(Vec2::new(120.0, desired_y), 180.0)
                     .with_sizing(FlyoutSizing::fixed(180.0, 50.0))
@@ -161,7 +157,6 @@ impl Application for AvoidanceIntegrationApp {
                 });
             }
             Mode::SafeMarginNoDoubleSubtract => {
-                // 底部居中 400x60 排除区（位于 x=200..600），左侧 x=0..200 保持空闲。
                 ui.register_avoidance_exclusion_zone(
                     ExclusionZone::new(Rect::new(200.0, 540.0, 400.0, 60.0)).with_gap(8.0),
                 );
@@ -237,7 +232,6 @@ impl Application for AvoidanceIntegrationApp {
                 );
             }
             Mode::EmptyContainerOnly => {
-                // 纯容器帧（无 pending 控件、无浮层），用于验证 layout_pending 早退路径仍能同步刷新/清空帧级排除区。
                 if state.with_frame_exclusion {
                     ui.register_avoidance_exclusion_zone(
                         ExclusionZone::new(Rect::new(0.0, 500.0, 800.0, 100.0)).with_gap(8.0),
@@ -274,7 +268,6 @@ fn auto_suspended_flyout_emits_zero_primitives_and_zero_hits() {
     let visible_bounds = overlay_bounds(&rt, FLYOUT_MAIN_KEY);
     assert!(!visible_bounds.is_empty());
 
-    // 用覆盖全视口的排除区迫使浮层进入 AutoSuspended。
     rt.state_mut().with_frame_exclusion = true;
     rt.state_mut().frame_exclusion_rect = Rect::new(0.0, 0.0, 800.0, 600.0);
     rt.invalidate();
@@ -291,7 +284,6 @@ fn auto_suspended_flyout_emits_zero_primitives_and_zero_hits() {
         "AutoSuspended flyout bounds must be zeroed"
     );
 
-    // 在挂起浮层原期望位置中心点击，不得触发内部按钮的 Click。
     let center = Vec2::new(
         visible_bounds.origin.x + visible_bounds.width() * 0.5,
         visible_bounds.origin.y + visible_bounds.height() * 0.5,
@@ -326,7 +318,6 @@ fn frame_exclusion_zone_clears_immediately_and_preserves_persistent_zone() {
         "expected flyout pushed above bottom bar (<= 472), got {pushed_bounds:?}"
     );
 
-    // 下一帧不再声明帧级排除区：帧级排除区必须立即清空，持久排除区保持不变，浮层回到期望底部位置。
     rt.state_mut().with_frame_exclusion = false;
     rt.invalidate();
     rt.frame(0.016);
@@ -351,7 +342,6 @@ fn node_key_exclusion_zone_resolves_live_world_rect_with_zero_frame_lag() {
     rt.invalidate();
     rt.frame(0.016);
 
-    // 首帧（800x600）：底栏位于 y=520..600，浮层首帧即避让至 max.y <= 512。
     let zones_1 = rt.avoidance_session().frame_exclusion_zones();
     assert_eq!(zones_1.len(), 1);
     assert!((zones_1[0].rect.origin.y - 520.0).abs() < 1.0);
@@ -361,7 +351,6 @@ fn node_key_exclusion_zone_resolves_live_world_rect_with_zero_frame_lag() {
         "frame 1 flyout should clear y=520 bar with 8dp gap, got {bounds_1:?}"
     );
 
-    // 窗口缩放至 800x400 的同一帧：底栏实时解析为 y=320..400，浮层同帧即避让至 max.y <= 312（零帧滞后）。
     rt.resize(Vec2::new(800.0, 400.0));
     rt.frame(0.016);
     let zones_2 = rt.avoidance_session().frame_exclusion_zones();
@@ -380,7 +369,6 @@ fn node_key_exclusion_zone_resolves_live_world_rect_with_zero_frame_lag() {
 
 #[test]
 fn avoidance_animation_respects_reduced_motion_and_wakes_until_settled() {
-    // 1. 普通模式（reduced_motion = false）：障碍出现后平滑过渡并调度唤醒，收敛后停止空转。
     let mut rt = AppRuntime::new(AvoidanceIntegrationApp, Vec2::new(800.0, 600.0));
     rt.set_reduced_motion(false);
     rt.state_mut().mode = Mode::AnimatedAvoidance;
@@ -404,7 +392,6 @@ fn avoidance_animation_respects_reduced_motion_and_wakes_until_settled() {
         "expected intermediate animated y between 192 and 280, got {mid_bounds:?}"
     );
 
-    // 推进若干帧直至动画收敛，随后 next_wake_in 必须恢复 None。
     for _ in 0..40 {
         rt.frame(0.05);
     }
@@ -419,7 +406,6 @@ fn avoidance_animation_respects_reduced_motion_and_wakes_until_settled() {
         "settled avoidance animation must not keep waking"
     );
 
-    // 2. 减弱动态效果（reduced_motion = true）：障碍出现当帧即瞬切至目标位，不产生持续唤醒。
     let mut rt_rm = AppRuntime::new(AvoidanceIntegrationApp, Vec2::new(800.0, 600.0));
     rt_rm.set_reduced_motion(true);
     rt_rm.state_mut().mode = Mode::AnimatedAvoidance;
@@ -454,14 +440,12 @@ fn runtime_resize_drives_avoidance_resizing_lock_and_auto_settles() {
         "active resize settle timer must schedule wake"
     );
 
-    // 超过 180ms 静默期后自动解除缩放锁。
     rt.frame(0.20);
     assert!(
         !rt.avoidance_session().is_resizing(),
         "resizing lock must auto-clear after settle window"
     );
 
-    // 显式接口同样可即时切换。
     rt.set_viewport_resizing(true);
     assert!(rt.avoidance_session().is_resizing());
     rt.set_viewport_resizing(false);
@@ -478,12 +462,10 @@ fn floating_avoidance_respects_safe_margin_without_double_subtracting_exclusion(
     rt.frame(0.016);
 
     let bounds = overlay_bounds(&rt, FLYOUT_MAIN_KEY);
-    // 尊重节点 safe_margin = 20.0（左缘被钳制到 x >= 20.0）。
     assert!(
         (bounds.origin.x - 20.0).abs() < 1.0,
         "expected x=20 respecting safe_margin, got {bounds:?}"
     );
-    // 底部居中排除区在 x=200..600，左侧空位不应被 compute_safe_viewport 全宽切掉造成双重扣减。
     assert!(
         (bounds.origin.y - 520.0).abs() < 1.0,
         "expected y=520 in left side of bottom bar without double subtraction, got {bounds:?}"
@@ -505,11 +487,9 @@ fn runtime_drag_barrier_snapshot_matches_live_frame_obstacles() {
     let snap = rt.drag_barrier_snapshot(AvoidanceLayerId::CHROME, Some(FLYOUT_FIXED_A_KEY));
     assert_eq!(snap.safe_area, Rect::new(8.0, 8.0, 784.0, 584.0));
     assert_eq!(snap.exclusion_zones.len(), 2);
-    // 仅包含同层 Fixed B（排除 Fixed A，且不含 Dragging）。
     assert_eq!(snap.fixed_obstacles.len(), 1);
     assert!((snap.fixed_obstacles[0].origin.x - 620.0).abs() < 1.0);
 
-    // 将快照直接喂给 solve_drag_constraint：试图把 Dragging 浮层拖进底栏排除区应被硬阻挡在 y + h <= 540 - 8。
     let prev = Rect::new(300.0, 400.0, 120.0, 60.0);
     let desired_into_bar = Vec2::new(300.0, 520.0);
     let hard = snap.hard_obstacles();
@@ -538,7 +518,6 @@ fn pure_container_early_return_frame_clears_stale_frame_exclusion_zones() {
     rt.frame(0.016);
     assert_eq!(rt.avoidance_session().frame_exclusion_zones().len(), 1);
 
-    // 下一帧不再声明任何排除区且走纯容器早退分支：旧帧级排除区必须立即清空。
     rt.state_mut().with_frame_exclusion = false;
     rt.invalidate();
     rt.frame(0.016);

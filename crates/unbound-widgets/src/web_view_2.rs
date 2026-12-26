@@ -1,7 +1,3 @@
-//! 嵌入式 Web 视图宿主表面（`WebView2`）。
-//!
-//! 对齐 WinUI 3 `WebView2`（归类为 `HostOrHardwareDependent`）：
-//! 提供嵌入式浏览器宿主表面占位、地址栏预览条与视口区域，并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,34 +10,22 @@ use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 内部地址栏与视口圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const INNER_RADIUS: f32 = 4.0;
-/// 容器内边距（逻辑像素）。
 const PANEL_PADDING: f32 = 8.0;
-/// 地址栏预览条高度（逻辑像素）。
 const ADDRESS_BAR_HEIGHT: f32 = 24.0;
-/// 地址栏字号（逻辑像素）。
 const URL_FONT_SIZE: f32 = 12.0;
-/// 状态说明字号（逻辑像素）。
 const STATUS_FONT_SIZE: f32 = 13.0;
 
-/// 嵌入式 Web 视图宿主描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct WebView2Desc {
-    /// 宿主表面外框矩形。
     pub rect: Rect,
-    /// 当前目标地址字符串。
     pub source_url: String,
-    /// 宿主视口占位说明文本。
     pub status_label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl WebView2Desc {
-    /// 创建嵌入式 Web 视图宿主描述符。
     #[must_use]
     pub fn new(
         rect: Rect,
@@ -56,32 +40,27 @@ impl WebView2Desc {
         }
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（`"https://example.invalid"` / `"WebView2 Host Surface"`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "https://example.invalid", "WebView2 Host Surface")
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射嵌入式 Web 视图宿主表面图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_web_view_2(node: u64, desc: &WebView2Desc, state: ControlState) -> WidgetOutput {
     emit_web_view_2_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射嵌入式 Web 视图宿主表面图元，并通过外部字形塑形回调绘制地址与状态文本。
 #[must_use]
 pub fn emit_web_view_2_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

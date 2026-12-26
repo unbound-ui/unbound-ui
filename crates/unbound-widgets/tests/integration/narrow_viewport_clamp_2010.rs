@@ -1,5 +1,3 @@
-//! 工单 #2010：窄视口与非法范围下 `VerticalTabStrip`、`TooltipDesc` 与 `SchemaForm` 防崩溃回归测试。
-
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
 use unbound_text::{GlyphCache, TextEngine};
@@ -27,7 +25,6 @@ fn vertical_tab_strip_color_group_pill_survives_narrow_widths() {
     let t2 = WorkspaceTabVisualItem::new(2, "Beta").with_color_group(Some(cg));
     let items = vec![t1, t2];
 
-    // 触发旧版 `inner_w - act_sz * 2.0 - 10.0 < 40.0` 导致 `.clamp(40.0, max_pill_w)` panic 的极窄宽度。
     for width in [0.0_f32, 12.0, 32.0, 48.0, 64.0, 88.0] {
         let layout = VerticalTabStripLayout::compute(
             Rect::new(0.0, 0.0, width, 240.0),
@@ -64,7 +61,6 @@ fn tooltip_measured_and_shaper_survive_tiny_max_width() {
         caret_blink_visible: true,
     };
 
-    // 使 `max_content_width()` 落在 `[1.0, 16.0)`，覆盖 `TooltipDesc::measured_with_text_ctx` 与 `measured_with_shaper` 全部 6 处钳制。
     for max_w in [0.0_f32, 4.0, 18.0, 24.0, 30.0] {
         let plain = TooltipDesc::labeled(anchor, viewport, "Save Workspace").with_max_width(max_w);
         let m_plain = plain.measured_with_text_ctx(&mut text_ctx);

@@ -1,9 +1,4 @@
-//! 展厅的单一事实来源（Single Source of Truth）。
-//! lang-allow: bilingual showcase i18n bundle; Chinese is the zh-CN half
-//!
-//! 导航、环境开关、旋钮值与实时演示状态全部集中于此。页面是该状态的纯函数，
-//! 这使得整个外壳无需窗口即可进行测试。
-//!
+// lang-allow: bilingual showcase i18n bundle; Chinese is the zh-CN half
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -53,20 +48,15 @@ use crate::standalone_demo::StandaloneDemoKind;
 
 pub use unbound_theme::ThemeKind;
 
-/// 托盘图标来源展示模式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TrayIconMode {
-    /// 纯代码生成的多 DPI RGBA8 圆角徽章帧。
     #[default]
     CustomRgba,
-    /// 桌面环境图标主题名称。
     ThemeName,
-    /// 应用默认可执行文件图标。
     AppDefault,
 }
 
 impl TrayIconMode {
-    /// 依次循环切换下一种图标来源模式。
     #[must_use]
     pub const fn next(self) -> Self {
         match self {
@@ -76,7 +66,6 @@ impl TrayIconMode {
         }
     }
 
-    /// 返回适合控台展示的简短英文模式标签。
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -87,57 +76,32 @@ impl TrayIconMode {
     }
 }
 
-/// 托盘事件日志最大保留条数。
 pub const TRAY_EVENT_LOG_CAP: usize = 6;
 
-/// Showcase 托管系统托盘演示与交互控台状态。
 #[derive(Clone, Debug)]
 pub struct TrayDemoState {
-    /// 已挂载的托管托盘实例标识。
     pub tray_id: Option<TrayId>,
-    /// 托盘是否处于已挂载状态（启动默认 `true`）。
     pub mounted: bool,
-    /// 托盘图标可见性（默认 `true`）。
     pub visible: bool,
-    /// 当前托盘运行状态（默认 `Active`）。
     pub status: TrayStatus,
-    /// 当前图标来源模式。
     pub icon_mode: TrayIconMode,
-    /// 当前悬停提示预设索引。
     pub tooltip_preset: usize,
-    /// 当前悬停提示文案。
     pub tooltip: String,
-    /// 是否启用关闭主窗隐藏至托盘策略（同步 `WindowClosePolicy::HideToTray` vs `ExitOnLastWindow`）。
     pub close_to_tray: bool,
-    /// 主窗口当前是否已隐藏至系统托盘。
     pub window_hidden_to_tray: bool,
-    /// 托盘右键菜单可勾选条目状态。
     pub menu_checked_option: bool,
-    /// 是否在托盘右键菜单中插入动态增删条目。
     pub extra_menu_item: bool,
-    /// 当前常规菜单的声明式修订号。
     pub menu_revision: u32,
-    /// 是否处于模拟主线程心跳停滞状态（触发急救菜单）。
     pub heartbeat_stalled: bool,
-    /// 累计发送的托盘测试通知次数。
     pub notification_count: u32,
-    /// 累计触发的同步急救回调次数。
     pub rescue_trigger_count: u32,
-    /// 当前底层托管托盘后端名称。
     pub backend_name: String,
-    /// 最近托盘事件日志队列（头部最新，最多保留 6 条）。
     pub event_log: VecDeque<String>,
-    /// 控台点击请求：待发送一次测试通知。
     pub pending_notification: bool,
-    /// 控台点击请求：待将主窗口隐藏至托盘。
     pub pending_hide_window: bool,
-    /// 托盘上下文菜单呈现策略（默认自绘优先、失败回退原生）。
     pub menu_presentation_policy: TrayMenuPresentationPolicy,
-    /// 自定义托盘菜单认领超时时间（毫秒）。
     pub custom_menu_timeout_ms: u64,
-    /// 最近一次托盘上下文菜单呈现结果（同步自 `AppContext::last_presentation_outcome()`）。
     pub last_presentation_outcome: Option<TrayMenuPresentationOutcome>,
-    /// 当前底层托盘后端是否支持自定义上下文菜单（同步自 `AppContext::supports_custom_menu()`）。
     pub supports_custom_menu: bool,
 }
 
@@ -172,7 +136,6 @@ impl Default for TrayDemoState {
 }
 
 impl TrayDemoState {
-    /// 向事件日志头部写入一条新记录，并裁剪至最多 [`TRAY_EVENT_LOG_CAP`] 条。
     pub fn push_log(&mut self, entry: impl Into<String>) {
         self.event_log.push_front(entry.into());
         while self.event_log.len() > TRAY_EVENT_LOG_CAP {
@@ -180,13 +143,11 @@ impl TrayDemoState {
         }
     }
 
-    /// 依次循环切换预设 Tooltip 文案。
     pub fn cycle_tooltip(&mut self) {
         self.tooltip_preset = (self.tooltip_preset + 1) % crate::tray::TOOLTIP_PRESETS.len();
         self.tooltip = crate::tray::TOOLTIP_PRESETS[self.tooltip_preset].to_owned();
     }
 
-    /// 依次循环切换托盘运行状态（`Active` -> `Passive` -> `NeedsAttention`）。
     pub fn cycle_status(&mut self) {
         self.status = match self.status {
             TrayStatus::Active => TrayStatus::Passive,
@@ -195,12 +156,10 @@ impl TrayDemoState {
         };
     }
 
-    /// 依次循环切换图标来源模式。
     pub fn cycle_icon_mode(&mut self) {
         self.icon_mode = self.icon_mode.next();
     }
 
-    /// 返回当前托盘状态的简短英文标签。
     #[must_use]
     pub const fn status_label(&self) -> &'static str {
         match self.status {
@@ -210,7 +169,6 @@ impl TrayDemoState {
         }
     }
 
-    /// 在自绘优先与仅原生菜单呈现策略之间切换。
     pub fn toggle_menu_presentation_policy(&mut self) {
         self.menu_presentation_policy = match self.menu_presentation_policy {
             TrayMenuPresentationPolicy::CustomWithNativeFallback => {
@@ -222,7 +180,6 @@ impl TrayDemoState {
         };
     }
 
-    /// 返回当前托盘菜单呈现策略的简短英文标签。
     #[must_use]
     pub const fn menu_presentation_policy_label(&self) -> &'static str {
         match self.menu_presentation_policy {
@@ -231,7 +188,6 @@ impl TrayDemoState {
         }
     }
 
-    /// 返回最近一次托盘菜单呈现结果的简短英文标签。
     #[must_use]
     pub const fn last_presentation_outcome_label(&self) -> &'static str {
         match self.last_presentation_outcome {
@@ -243,39 +199,25 @@ impl TrayDemoState {
     }
 }
 
-/// 一个可选的 UI 缩放档位。
 pub const ZOOM_STEPS: [f32; 4] = [1.0, 1.25, 1.5, 2.0];
 
-/// 遥测图表保留的最近帧数。
 pub const FRAME_HISTORY_CAP: usize = 96;
 
-/// 单帧记录，送入遥测图表的滑动窗口。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FrameSample {
-    /// 帧耗时（毫秒）。
     pub ms: f32,
-    /// 本帧上传的字节数。
     pub upload: f32,
-    /// 本帧发出的绘制调用次数。
     pub draws: f32,
 }
 
-/// 展厅内所有单行文本编辑器共享的编辑状态。
-///
-/// 搜索框、演示输入框与 FPS 输入框都只保存这一份真实缓冲区，光标、选区、
-/// 滚动、撤销和 IME 组合全部由 `TextEditState` 承担，页面不再维护字符串镜像。
 #[derive(Clone, Debug, Default)]
 pub struct TextEditor {
-    /// 真实编辑缓冲区。
     pub edit: TextEditState,
-    /// 是否持有键盘焦点。
     pub focused: bool,
-    /// 自上次光标相位归零以来经过的秒数。
     pub blink: f32,
 }
 
 impl TextEditor {
-    /// 创建带初始文本的编辑器。
     #[must_use]
     pub fn new(text: impl Into<String>) -> Self {
         Self {
@@ -285,57 +227,46 @@ impl TextEditor {
         }
     }
 
-    /// 当前缓冲区文本（包含正在组合的 IME 内容）。
     #[must_use]
     pub fn text(&self) -> &str {
         self.edit.text()
     }
 
-    /// 获取焦点并重置光标相位。
     pub fn focus(&mut self) {
         self.focused = true;
         self.blink = 0.0;
     }
 
-    /// 释放焦点、折叠选区并丢弃未提交的 IME 组合。
     pub fn blur(&mut self) {
         self.focused = false;
         self.blink = 0.0;
         self.edit.cancel_composition();
-        // 锚点与光标相等即无选区：失焦后悬停不得再复现旧的选区。
         self.edit.set_cursor(self.edit.cursor(), false);
     }
 
-    /// 用户交互后重置光标闪烁相位。
     pub fn touch(&mut self) {
         self.blink = 0.0;
     }
 
-    /// 推进光标闪烁时钟。
     pub fn tick(&mut self, dt: f32) {
         if self.focused {
             self.blink = (self.blink + dt).rem_euclid(1.06);
         }
     }
 
-    /// 插入符当前是否处于可见相位（约 530ms 亮 / 530ms 灭）。
     #[must_use]
     pub fn caret_visible(&self) -> bool {
         self.focused && self.blink < 0.53
     }
 }
 
-/// 展厅顶栏全局搜索框状态包装：内嵌 [`SearchBoxState`] 并保留光标闪烁时钟与兼容访问器。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ShowcaseSearchBox {
-    /// `unbound-widgets` 通用搜索框状态机。
     pub inner: SearchBoxState,
-    /// 自上次光标相位归零以来经过的秒数。
     pub blink: f32,
 }
 
 impl ShowcaseSearchBox {
-    /// 创建带初始查询文本的搜索框状态（供测试与初始化使用）。
     #[must_use]
     pub fn with_text(text: impl Into<String>) -> Self {
         let mut inner = SearchBoxState::new();
@@ -343,19 +274,16 @@ impl ShowcaseSearchBox {
         Self { inner, blink: 0.0 }
     }
 
-    /// 当前缓冲区文本（包含正在组合的 IME 内容）。
     #[must_use]
     pub fn text(&self) -> &str {
         self.inner.edit.text()
     }
 
-    /// 获取焦点并重置光标相位。
     pub fn focus(&mut self) {
         self.inner.focused = true;
         self.blink = 0.0;
     }
 
-    /// 释放焦点、收起浮层、折叠选区并丢弃未提交的 IME 组合。
     pub fn blur(&mut self) {
         self.inner.focused = false;
         self.inner.open = false;
@@ -365,7 +293,6 @@ impl ShowcaseSearchBox {
         self.inner.edit.set_cursor(self.inner.edit.cursor(), false);
     }
 
-    /// 清空查询文本并失效查询缓存。
     pub fn clear_query(&mut self) {
         self.inner.edit.set_text(String::new());
         self.inner.open = false;
@@ -374,19 +301,16 @@ impl ShowcaseSearchBox {
         self.inner.cache.invalidate();
     }
 
-    /// 用户交互后重置光标闪烁相位。
     pub fn touch(&mut self) {
         self.blink = 0.0;
     }
 
-    /// 推进光标闪烁时钟。
     pub fn tick(&mut self, dt: f32) {
         if self.inner.focused {
             self.blink = (self.blink + dt).rem_euclid(1.06);
         }
     }
 
-    /// 插入符当前是否处于可见相位（约 530ms 亮 / 530ms 灭）。
     #[must_use]
     pub fn caret_visible(&self) -> bool {
         self.inner.focused && self.blink < 0.53
@@ -407,19 +331,14 @@ impl core::ops::DerefMut for ShowcaseSearchBox {
     }
 }
 
-/// 展厅内可编辑文本的标识。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum EditorId {
-    /// 顶栏全局搜索框。
     Search,
-    /// 文本输入框演示（TextField 页与 Fonts 沙盒共享）。
     Demo,
-    /// 自定义 FPS 上限输入框。
     Fps,
 }
 
 impl EditorId {
-    /// 在 `editor_views` 中的下标。
     #[must_use]
     pub const fn index(self) -> usize {
         match self {
@@ -430,41 +349,22 @@ impl EditorId {
     }
 }
 
-/// 非示例定义派生的运行时状态。
-/// `workspace_spaces` 演示中的单个持久化标签条目。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkspaceSpaceTab {
-    /// 稳定标签编号。
     pub id: u64,
-    /// 标签显示标题。
     pub title: String,
-    /// 所属 Fluent 2 标签色彩组颜色。
     pub group_color: TabGroupColor,
 }
 
-/// `DragDrop` 页卡 2（`panel_stack`）的持久化交互状态。
-///
-/// 由真实 [`unbound_widgets::panel_stack::PanelStackState`] 驱动，演示固定属性面板与
-/// 弹性滚动列表混排、标题栏右侧 `header_trailing` 计数徽章与 `+` 按钮、
-/// `Alt + Left Click` 独奏/反转、拖拽重排浮层、带宿主项的右键开关菜单，以及
-/// `Sidebar` / `Card` 双变体与三档密度实时切换。
 #[derive(Clone, Debug)]
 pub struct PanelStackDemoState {
-    /// 真实面板栈状态机（排序、展开态、互斥模式与拖拽会话）。
     pub stack: unbound_widgets::panel_stack::PanelStackState,
-    /// 面板条目定义列表。
     pub items: Vec<unbound_widgets::panel_stack::PanelStackItem>,
-    /// 表面变体（`Sidebar` / `Card`）。
     pub variant: unbound_widgets::panel_stack::PanelStackVariant,
-    /// 信息密度（`Compact` / `Balanced` / `Spacious`）。
     pub density: unbound_widgets::panel_stack::PanelStackDensity,
-    /// `Scene Layers` 弹性面板的动态图层列表。
     pub layers: Vec<String>,
-    /// `Asset Library` 弹性面板的动态资产列表。
     pub assets: Vec<String>,
-    /// 最近一次交互状态反馈。
     pub last_action: String,
-    /// 上一帧各面板外框矩形（供指针拖拽命中与 `50%` 中线投放判定复用）。
     pub panel_rects: std::cell::RefCell<Vec<(String, Rect)>>,
 }
 
@@ -520,7 +420,6 @@ impl Default for PanelStackDemoState {
 }
 
 impl PanelStackDemoState {
-    /// 按当前排序返回面板条目列表。
     #[must_use]
     pub fn ordered_items(&self) -> Vec<unbound_widgets::panel_stack::PanelStackItem> {
         let ids = self.stack.ordered_ids(&self.items);
@@ -529,7 +428,6 @@ impl PanelStackDemoState {
             .collect()
     }
 
-    /// 在指定面板的 `header_trailing` `+` 按钮点击时追加条目（绝不折叠面板）。
     pub fn add_trailing_item(&mut self, panel_id: &str) {
         match panel_id {
             "layers" => {
@@ -546,7 +444,6 @@ impl PanelStackDemoState {
         }
     }
 
-    /// 返回面板在 `header_trailing` 中展示的条目计数（无计数时返回 `None`）。
     #[must_use]
     pub fn trailing_count(&self, panel_id: &str) -> Option<usize> {
         match panel_id {
@@ -557,25 +454,14 @@ impl PanelStackDemoState {
     }
 }
 
-/// `DragDrop` 页卡 1（`workspace_spaces`）的持久化交互状态。
-///
-/// 在 `DemoState` 中持久维护真实 [`WorkspaceSpaceManager`]、各空间标签集合、活动标签索引、
-/// 垂直/水平标签栏切换开关与最近动作反馈，彻底替代原先每帧在栈上临时重建的假演示。
 #[derive(Clone, Debug)]
 pub struct WorkspaceSpacesDemoState {
-    /// 真实的工作空间管理器（包含 Default / Design / Backend 三个命名空间）。
     pub manager: WorkspaceSpaceManager,
-    /// 当前激活的工作空间索引（`0..manager.spaces().len()`）。
     pub active_space: usize,
-    /// 每个工作空间独立维护的标签列表（切换空间后保留各自新增的标签）。
     pub space_tabs: Vec<Vec<WorkspaceSpaceTab>>,
-    /// 每个工作空间各自的活动标签索引。
     pub active_tabs: Vec<usize>,
-    /// 是否使用垂直标签栏（`true` 为垂直，`false` 为水平）。
     pub vertical_tabs: bool,
-    /// 动态新建标签的自增编号。
     pub next_tab_id: u64,
-    /// 最近一次交互反馈文案。
     pub last_action: String,
 }
 
@@ -660,7 +546,6 @@ impl Default for WorkspaceSpacesDemoState {
 }
 
 impl WorkspaceSpacesDemoState {
-    /// 返回当前活动工作空间的标签列表切片。
     #[must_use]
     pub fn current_tabs(&self) -> &[WorkspaceSpaceTab] {
         self.space_tabs
@@ -669,7 +554,6 @@ impl WorkspaceSpacesDemoState {
             .unwrap_or(&[])
     }
 
-    /// 返回当前活动工作空间的活动标签索引。
     #[must_use]
     pub fn current_active_tab(&self) -> usize {
         let len = self.current_tabs().len();
@@ -683,7 +567,6 @@ impl WorkspaceSpacesDemoState {
             .min(len - 1)
     }
 
-    /// 切换当前活动工作空间。
     pub fn select_space(&mut self, idx: usize) {
         let count = self.manager.spaces().len();
         if count == 0 {
@@ -696,7 +579,6 @@ impl WorkspaceSpacesDemoState {
         }
     }
 
-    /// 切换当前工作空间内的活动标签。
     pub fn select_tab(&mut self, tab_idx: usize) {
         let tabs = self.current_tabs();
         if tab_idx < tabs.len() {
@@ -708,7 +590,6 @@ impl WorkspaceSpacesDemoState {
         }
     }
 
-    /// 在当前工作空间内动态新建一个标签并激活（循环分配 Fluent 2 色彩组颜色）。
     pub fn add_tab(&mut self) {
         const MAX_TABS_PER_SPACE: usize = 8;
         let Some(tabs) = self.space_tabs.get_mut(self.active_space) else {
@@ -735,7 +616,6 @@ impl WorkspaceSpacesDemoState {
         self.last_action = format!("Added {title}");
     }
 
-    /// 切换垂直/水平标签栏排布。
     pub fn toggle_orientation(&mut self) {
         self.vertical_tabs = !self.vertical_tabs;
         self.last_action = if self.vertical_tabs {
@@ -746,18 +626,12 @@ impl WorkspaceSpacesDemoState {
     }
 }
 
-/// Overlays 页卡 2（可缩放锚定 `Flyout` 与居中对称 `StandardModal`）的实时交互状态。
 #[derive(Debug)]
 pub struct ResizablePopupDemoState {
-    /// 按四级 `UiStateScope` 分层存储弹窗期望尺寸（`desired_size`）的真实框架存储。
     pub store: unbound_app::PopupSizeStore,
-    /// 共享 Preview vs Commit 弹窗拖拽缩放会话引擎。
     pub session: unbound_app::PopupResizeSession,
-    /// 最近一次交互反馈（拖拽预览、释放提交、双击复位、Scoped 级联释放）。
     pub last_feedback: String,
-    /// 累计复位次数（双击热区或点击 Reset 按钮）。
     pub reset_count: u32,
-    /// 累计 `release_scope` 清理次数。
     pub scope_release_count: u32,
 }
 
@@ -774,7 +648,6 @@ impl Default for ResizablePopupDemoState {
     }
 }
 
-/// 自动显隐 Presence、Overlay 退场与动态分栏演练状态（ADR-0161）。
 #[derive(Debug, Clone)]
 pub struct PresenceDynamicSplitDemoState {
     pub popup_motion: unbound_anim::PopupSlideMotion,
@@ -863,30 +736,18 @@ impl PresenceDynamicSplitDemoState {
     }
 }
 
-/// `PageId::Icons`「Icon Motion」专题区的交互状态与实时遥测快照（ADR-0134）。
 #[derive(Debug, Clone)]
 pub struct IconMotionDemoState {
-    /// 标杆 `PasswordBox` 明/密文显隐态（驱动 Tier C `Eye`/`EyeOff` 斜杠 `StateMorph`）。
     pub password_revealed: bool,
-    /// 标杆 `ColumnHeaderBar` 与 50 行压测表当前排序列索引（0 = Name, 1 = Type, 2 = Modified）。
     pub sort_col: usize,
-    /// 排序方向：0 = 未排序，1 = 升序，2 = 降序。
     pub sort_dir: u8,
-    /// 标杆 `CopyButton` 是否处于已复制勾选态（Tier C `Copy` → `Check`）。
     pub copied: bool,
-    /// 标杆 `Rating` 当前选中星级（1..=5）。
     pub rating_stars: u8,
-    /// M2 `SettingsExpander` 展开态（180° `StateMorph` 旋转）。
     pub expander_open: bool,
-    /// 50 行虚拟列表/表格压测区当前窗口起始行索引（0..=40）。
     pub table_offset: usize,
-    /// F12 GPU Damage 脏区可视化辅助叠加开关。
     pub damage_overlay: bool,
-    /// 来自 `IconMotionController::active_hover_count()` 的实时活跃悬停并发槽位数（硬上限 <= 4）。
     pub active_hover_count: usize,
-    /// 来自 `IconMotionController::len()` 的实时托管槽位总数。
     pub tracked_slot_count: usize,
-    /// 来自 `IconMotionController::has_continuous_animations()` 的实时保活状态（false 即 0-FPS 休眠）。
     pub has_continuous: bool,
 }
 
@@ -910,9 +771,7 @@ impl Default for IconMotionDemoState {
 
 #[derive(Debug)]
 pub struct DemoState {
-    /// 文本输入框演示的共享编辑状态。
     pub text: TextEditor,
-    /// Overlays 演示中的下拉框 / 模态框。
     pub dropdown_open: bool,
     pub modal_open: bool,
     pub toggle_a: bool,
@@ -926,19 +785,12 @@ pub struct DemoState {
     pub drag_position: Option<Vec2>,
     pub list_scroll: [f32; 2],
     pub list_selected: [Option<usize>; 2],
-    /// 每个列表卡片对应的真实槽位复用虚拟化器。
     pub virtual_lists: [VirtualList; 2],
-    /// 来自 `virtual_lists` 的最新更新遥测。
     pub virtual_updates: [WindowUpdate; 2],
-    /// 资源流式加载网格的异步 PNG 解码中心（延迟启动）。
     pub asset_hub: Option<AssetHub>,
-    /// 为流式图块向 `asset_hub` 请求的资源 ID。
     pub asset_ids: Vec<AssetId>,
-    /// 资源流式加载演示使用的暂存环（staging ring）。
     pub asset_ring: StagingRing,
-    /// WinUI 3 像素对照报告（进入报告页时延迟载入一次）。
     pub parity_report: Option<crate::pages::parity_report::ParityReport>,
-    /// 报告页刷新按钮按下后置位：下一帧重新读取差分产物，并复用未变化的纹理。
     pub parity_reload: bool,
     pub canvas_pan: Vec2,
     pub canvas_zoom: f32,
@@ -946,21 +798,14 @@ pub struct DemoState {
     pub selected_nodes: [bool; 12],
     pub history: Vec<&'static str>,
     pub history_index: usize,
-    /// 来自 `unbound-canvas` 的真实写时复制（CoW）事务栈。
     pub undo_stack: UndoStack,
     pub spring: Spring,
-    /// 分段胶囊控件的动画槽位位置。
     pub pill_spring: Spring,
     pub spring_high: bool,
-    /// 可折叠分栏演示动效状态机。
     pub collapsible_pane: unbound_anim::CollapsiblePaneAnimator,
-    /// 可折叠分栏左侧树视图演示状态（含箭头平滑旋转）。
     pub collapsible_tree: unbound_widgets::TreeViewState,
-    /// 可折叠分栏目标展开比例。
     pub collapsible_ratio: f32,
-    /// 自动显隐 Presence、Overlay 退场与动态分栏演练状态（ADR-0161）。
     pub presence_split: PresenceDynamicSplitDemoState,
-    /// `PageId::Icons`「Icon Motion」专题区实时交互与遥测状态（ADR-0134）。
     pub icon_motion: IconMotionDemoState,
     pub a11y_focus: usize,
     pub frame_ms: f32,
@@ -969,30 +814,19 @@ pub struct DemoState {
     pub primitive_count: u32,
     pub draw_calls: u32,
     pub elapsed: f32,
-    /// 按钮演示的激活次数。
     pub clicks: u32,
-    /// i18n 教学页演示的任务计数增量。
     pub i18n_counter: u32,
-    /// 图标变体中上次选中的图标按钮。
     pub selected_icon: usize,
-    /// 系统专页中当前选中的子系统索引（`0..SubsystemId::COUNT`）。
     pub selected_subsystem: usize,
-    /// 进度条演示的缓动条显示值。
     pub progress_bar: ProgressState,
     pub shortcut_registry: unbound_input::CommandRegistry,
     pub shortcut_overrides: unbound_input::KeymapOverrides,
     pub shortcut_manager: unbound_widgets::ShortcutManagerState,
-    /// 进度条演示的缓动圆环显示值。
     pub progress_ring: ProgressState,
-    /// 送入遥测图表的最近帧滑动窗口。
     pub frame_history: VecDeque<FrameSample>,
-    /// 缓动演示的交互式三次贝塞尔控制点。
     pub curve_editor: CurveEditorState,
-    /// `DragDrop` 卡 1（`workspace_spaces`）的持久化工作空间与标签状态。
     pub workspace_spaces: WorkspaceSpacesDemoState,
-    /// `DragDrop` 卡 2（`panel_stack`）的垂直可折叠、可排序面板栈交互状态。
     pub panel_stack: PanelStackDemoState,
-    /// `Overlays` 卡 2（可缩放锚定 `Flyout` 与居中对称 `StandardModal`）的实时交互状态。
     pub resizable_popups: ResizablePopupDemoState,
 }
 
@@ -1000,8 +834,6 @@ impl Default for DemoState {
     fn default() -> Self {
         let mut spring = Spring::new(SpringPreset::Snappy, 0.0);
         spring.set_target(0.0);
-        // 默认胶囊位于槽位 1（"All"），因此弹簧从该处起步，
-        // 而不是在首帧从左侧滑入。
         let mut pill_spring = Spring::new(SpringPreset::Snappy, 1.0);
         pill_spring.snap_to(1.0);
         Self {
@@ -1097,14 +929,11 @@ impl Default for DemoState {
 }
 
 impl DemoState {
-    /// 使用滑动胶囊选中一个分段槽位。
     pub fn set_pill(&mut self, index: usize) {
         self.pill_choice = index;
         self.pill_spring.set_target(index as f32);
     }
 
-    /// 延迟启动流式网格的异步资源管线并轮询已完成的解码。
-    ///
     pub fn poll_assets(&mut self, text: &mut unbound_text::TextEngine) {
         let hub = self.asset_hub.get_or_insert_with(AssetHub::new);
         if self.asset_ids.is_empty() {
@@ -1128,7 +957,6 @@ impl DemoState {
         let _ = hub.poll(text);
     }
 
-    /// 延迟载入像素对照报告，并为参考 / 本框架 / 热力图三组截图提交异步解码。
     pub fn poll_parity(&mut self, text: &mut unbound_text::TextEngine) {
         let hub = self.asset_hub.get_or_insert_with(AssetHub::new);
         if self.parity_reload || self.parity_report.is_none() {
@@ -1142,10 +970,6 @@ impl DemoState {
         let _ = hub.poll(text);
     }
 
-    /// 取出演示资产中心累积的图集上传任务。
-    ///
-    /// 该中心独立于运行时内置的资产管线，因此宿主必须在每帧重建后主动排空，
-    /// 否则解码完成的截图永远不会写入 GPU 图集。
     pub fn take_asset_uploads(&mut self) -> Vec<unbound_gpu::atlas::AtlasUpload> {
         self.asset_hub
             .as_mut()
@@ -1178,60 +1002,36 @@ fn procedural_tile_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
     bytes
 }
 
-/// 完整的展厅状态。
-/// 侧边栏组件目录导航视图模式（ADR-0048）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub enum NavTreeMode {
-    /// 按 10 大功能分类分组浏览。
     #[default]
     ByCategory,
-    /// 按具体出处项目（`ControlOrigin`）分组浏览。
     ByOrigin,
 }
 
-/// `CustomViewport` 组件页全部旋钮的强类型解析快照。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CustomViewportKnobValues {
-    /// 当前自定义 Pass 渐变色板预设。
     pub palette: ShowcaseViewportPalette,
-    /// 离屏渲染多重采样抗锯齿档位（4x / 1x）。
     pub msaa: unbound_gpu::ViewportMsaa,
-    /// 离屏渲染分辨率倍率（`0.25..=1.0`）。
     pub render_scale: f32,
-    /// 是否开启动态相位动画（默认关闭以严格遵守 0-FPS 休眠契约）。
     pub animate: bool,
-    /// 是否启用透明清屏合成（`alpha = 0.0`）。
     pub transparent_bg: bool,
-    /// 是否接受指针交互。
     pub interactive: bool,
-    /// 是否处于禁用态。
     pub disabled: bool,
-    /// 视口整体不透明度。
     pub opacity: f32,
-    /// 视口边框宽度（逻辑像素）。
     pub border_width: f32,
 }
 
-/// 展厅 `CustomViewport` 演示页的共享 Pass 参数、HUD 交互计数与 GPU 同步状态。
 #[derive(Debug, Clone)]
 pub struct CustomViewportDemoState {
-    /// 展厅演示视口的唯一标识。
     pub viewport_id: unbound_gpu::ViewportId,
-    /// 跨 UI 与 Vulkan 渲染 Pass 共享的参数快照。
     pub pass_state: Arc<Mutex<ShowcaseViewportPassState>>,
-    /// 外部 Pass `on_attach` 上报的实时设备本地显存占用（字节）。
     pub vram_bytes: Arc<AtomicU64>,
-    /// 外部 Pass `on_attach` 累计调用次数（可用于观测 `DeviceLost` 重建恢复）。
     pub attach_count: Arc<AtomicU64>,
-    /// 最近一帧主视口的舞台内容矩形（供 `ViewBuilder::custom_viewport_with_overlay` 定位）。
     pub last_viewport_rect: Cell<Option<Rect>>,
-    /// 覆盖层 HUD 按钮累计点击次数。
     pub hud_clicks: u32,
-    /// 视口未遮挡空白区累计点击次数。
     pub viewport_clicks: u32,
-    /// 已注册至 GPU 的 `(msaa, transparent_bg, is_dark_theme)` 配置快照。
     pub registered_config: Option<(unbound_gpu::ViewportMsaa, bool, bool)>,
-    /// 当前是否已向 GPU 注册该自定义视口 Pass。
     pub registered: bool,
 }
 
@@ -1252,32 +1052,27 @@ impl Default for CustomViewportDemoState {
 }
 
 impl CustomViewportDemoState {
-    /// 读取外部 Pass 当前上报的设备本地显存占用（字节）。
     #[must_use]
     pub fn reported_vram_bytes(&self) -> u64 {
         self.vram_bytes.load(Ordering::Relaxed)
     }
 
-    /// 读取外部 Pass 累计挂载次数。
     #[must_use]
     pub fn attach_count(&self) -> u64 {
         self.attach_count.load(Ordering::Relaxed)
     }
 
-    /// 按指定步长推进动态几何相位（弧度）。
     pub fn advance_phase(&self, delta_rad: f32) {
         if let Ok(mut guard) = self.pass_state.lock() {
             guard.phase = (guard.phase + delta_rad).rem_euclid(core::f32::consts::TAU);
         }
     }
 
-    /// 读取当前相位角（弧度）。
     #[must_use]
     pub fn phase(&self) -> f32 {
         self.pass_state.lock().map(|g| g.phase).unwrap_or(0.0)
     }
 
-    /// 注销自定义视口后清空 GPU 同步缓存，便于下次进入页面重新注册。
     pub fn reset_gpu_sync(&mut self) {
         self.registered = false;
         self.registered_config = None;
@@ -1287,129 +1082,63 @@ impl CustomViewportDemoState {
 #[derive(Debug)]
 pub struct GalleryState {
     pub active_page: PageId,
-    /// 用户的后景选择：材质种类与来源两个正交维度。
-    ///
-    /// 默认是「标准云母 + 自动来源」。
     pub backdrop_selection: BackdropSelection,
-    /// 宿主按平台能力解析后的实际生效组合。
-    ///
-    /// 它由宿主在下一帧回写：包含实际生效的材质与来源，以及回退原因与
-    /// 机器能力不足的原因。
     pub backdrop_combination: BackdropCombination,
-    /// 由路径、能力、屏幕几何与主题共同推导出的完整后景计划。
-    ///
-    /// 启动、运行期切换与自绘生成只消费这一份结果，不再各自推导清屏 alpha、
-    /// 根背景透明性或纹理取样区域。
     pub backdrop_plan: BackdropPlan,
-    /// 图形表面是否支持预乘 alpha 合成。
-    ///
-    /// 与构建号一起构成逐档材质门槛所需的全部平台能力。
     pub premultiplied_alpha_supported: bool,
-    /// 运行时能否解析出未公开的 accent policy 导出。
-    ///
-    /// 这是亚克力自定义色调子档的专属能力，只影响该档的可用性。
     pub accent_policy_export: bool,
-    /// 亚克力自定义色调（ABGR）。
     pub backdrop_accent_tint: u32,
-    /// 窗口后景效果混合强度（`0.0..=1.0`，默认 `1.0`）。
     pub backdrop_strength: f32,
-    /// 顶层窗口是否处于激活态（默认 `true`；与客户区键盘焦点解耦）。
     pub window_active: bool,
-    /// Windows 构建号；`None` 表示非 Windows 环境或探测失败。
     pub windows_build: Option<u32>,
-    /// 客户区在屏幕坐标系中的物理矩形（后景锚点）。
-    ///
-    /// 由平台层在移动、尺寸与 DPI 变化时写入；布局不使用它，只有依赖屏幕位置的
-    /// 自绘后景取样会读取。
     pub window_screen_rect: Option<unbound_platform::ScreenRect>,
-    /// 当通过侧边栏或索引页进入某个单控件详情页时记录该组件 ID。
     pub active_component: Option<WidgetCatalogId>,
-    /// 当浏览分类索引页时记录当前激活的功能分类；`None` 表示 All Controls 总览页。
     pub active_category: Option<ControlCategory>,
-    /// 侧边栏组件树视图模式（按功能分类 / 按组件来历）。
     pub nav_tree_mode: NavTreeMode,
-    /// 当按组件来历浏览具体出处分组时记录当前激活的 `ControlOrigin`。
     pub active_origin: Option<ControlOrigin>,
-    /// 分类索引页的来源层级筛选；`None` 表示全部。
     pub control_origin_filter: Option<ControlClass>,
-    /// 分类索引页的具体出处项目筛选；`None` 表示全部。
     pub control_specific_origin_filter: Option<ControlOrigin>,
-    /// 是否在列表与侧边栏中包含 `ControlRoadmap` 未实现规划控件。
     pub include_planned_controls: bool,
-    /// 当前正在查看的未实现规划控件在 `ControlRoadmap::ALL` 中的索引。
     pub active_roadmap: Option<usize>,
-    /// 最近访问的目录控件列表（头部最新，上限 12 项）。
     pub recent_controls: VecDeque<WidgetCatalogId>,
-    /// 用户星标收藏的目录控件列表。
     pub favorite_controls: Vec<WidgetCatalogId>,
-    /// 首页快捷访问区当前标签（`0` = Recent，`1` = Favorites）。
     pub home_quick_tab: u8,
-    /// 像素对照检视台交互状态（筛选、排序、视图模式、卷帘与缩放）。
     pub parity_inspector: ParityInspectorState,
-    /// 顶栏全局搜索框的共享状态机（由 `unbound_widgets::SearchBoxState` 驱动）。
     pub search: ShowcaseSearchBox,
-    /// 内存 MRU 搜索历史条目 ID 到展厅导航目标的映射。
     pub search_history_targets: HashMap<String, SearchHit>,
-    /// 各编辑器最近一帧的文本视口宽度，用于保持插入符可见。
     pub editor_views: [core::cell::Cell<f32>; 3],
-    /// 最近一帧记录的插入符位置（IME 候选框锚点）。
     pub ime_anchor: core::cell::Cell<Vec2>,
-    /// 当前激活的界面语言区域（默认 `Locale::EnUs`，支持 `Locale::ZhCn`）。
     pub locale: Locale,
-    /// 外壳内建的原生国际化资源包。
     pub i18n: I18nBundle,
-    /// 标题栏语言下拉菜单是否处于展开状态。
     pub lang_dropdown_open: bool,
-    /// 标题栏窗口缩放下拉菜单是否处于展开状态。
     pub zoom_dropdown_open: bool,
-    /// 当前实际生效的主题类型（原生三态：`Light` / `Dark` / `HighContrast`）。
     pub theme: ThemeKind,
-    /// 最近一次操作系统深浅色状态（供 `ThemePreference::System` 实时跟随解析）。
     pub system_dark: bool,
-    /// 最近一次操作系统强调色（供设置页 `AccentMode::System` 实时解析与预览）。
     pub system_accent: Option<unbound_math::Color>,
-    /// 只读操作系统透明效果策略信号（`false` 时无损降级纯色，不改写用户外观偏好）。
     pub system_transparency_enabled: bool,
-    /// 统一声明式 Win11 设置控制器（托管 `SettingsStore`、`SettingsRegistry`、`SettingsViewState`、防抖持久化与四大沙箱 Bridge）。
     pub settings_controller: SettingsController,
-    /// 统一重置与清理纯内存演示桥接器（预注册全部框架内置目标）。
     pub reset_bridge: unbound_ui::reset::InMemoryResetBridge,
-    /// 外部弹窗表面演示浮层瞬态状态（响应 `SettingsNavigationIntent::OpenExternalPopup`）。
     pub external_popup_demo: crate::pages::settings::ExternalPopupDemoState,
-    /// 设置页连续 UI 缩放覆写（`None` 时按 `zoom_step` 查表）。
     pub custom_ui_scale: Option<f32>,
     pub zoom_step: usize,
-    /// 是否启用像素网格对齐。
     pub pixel_snap: bool,
-    /// 帧率上限（FPS）；`0` 表示无限制。
     pub fps_limit: u32,
-    /// 自定义 FPS 上限的共享编辑状态。
     pub fps_input: TextEditor,
     pub show_hud: bool,
-    /// 当前内置 UI DevTools 面板是否处于开启状态（镜像运行时状态，用于顶栏按钮高亮）。
     pub show_devtools: bool,
-    /// 统一运行时性能采集器（ADR-0071），供浮层 HUD 与 Telemetry 专页共享真实快照。
     pub perf: unbound_app::PerformanceCollector,
     pub content_scroll: f32,
     pub knobs: HashMap<u32, f32>,
     pub expanded_code: HashSet<(u8, u8)>,
     pub demo: DemoState,
     pub sandbox: ComponentSandboxState,
-    /// 文本渲染控制台持久页面状态。
     pub text_render: crate::pages::text_render::TextRenderPageState,
-    /// 托管系统托盘演示与系统集成页控台状态。
     pub tray: TrayDemoState,
-    /// 3D 视口与方向轴指示器的实景渲染与交互状态。
     pub custom_viewport: CustomViewportDemoState,
-    /// 展厅过滤网格（组件目录 Hub、图标目录）的 ADR-0129 FLIP 布局过渡控制器。
     pub list_transitions: core::cell::RefCell<crate::list_transitions::ShowcaseListTransitions>,
-    /// 路径选择器与全局拖拽引导演示页状态。
     pub path_picker_demo: crate::pages::path_picker::PathPickerDemoState,
-    /// 通用 DAG 泳道表格与行内多徽标折叠条交互演示页状态。
     pub dag_table_demo: crate::pages::dag_table::DagTableDemoState,
-    /// 每次状态变更时递增，使窗口可跳过完全相同的帧。
     pub revision: u64,
-    /// 将演示动画重建节流到约 30 Hz 的累加器。
     animation_clock: f32,
 }
 
@@ -1467,14 +1196,11 @@ impl Default for GalleryState {
             pixel_snap: true,
             fps_limit: 120,
             fps_input: TextEditor::new("120"),
-            // HUD 是从顶栏打开的浮动弹出层；默认显示会在 960×600 下遮挡首屏卡片。
-            //
             show_hud: false,
             show_devtools: false,
             perf: {
                 let mut collector = unbound_app::PerformanceCollector::new();
                 collector.set_fps_limit(120);
-                // Showcase 浮层默认以紧凑胶囊态出现，避免遮挡右侧选项面板，可一键展开至标准/完整态。
                 collector.monitor_state.mode = unbound_widgets::PerformanceMonitorMode::Compact;
                 collector
             },
@@ -1497,7 +1223,6 @@ impl Default for GalleryState {
     }
 }
 
-/// 构建 Showcase 外壳的原生中英双语资源包（默认 `en-US` 并以其作为回退语言）。
 #[must_use]
 pub fn build_showcase_i18n(locale: Locale) -> I18nBundle {
     let mut bundle = I18nBundle::with_locale(locale);
@@ -1780,10 +1505,6 @@ pub fn build_showcase_i18n(locale: Locale) -> I18nBundle {
 }
 
 impl GalleryState {
-    /// 写入后景的材质种类选择；返回是否发生变化。
-    ///
-    /// 机器承载不了的材质会被拒绝：禁用按钮即便因为命中区域仍然收到点击，
-    /// 也不会改变选择。实际生效组合由宿主在下一帧解析回写。
     pub fn set_backdrop_material(&mut self, material: MaterialKind) -> bool {
         if self.backdrop_selection.material == material {
             return false;
@@ -1796,7 +1517,6 @@ impl GalleryState {
         true
     }
 
-    /// 写入后景的来源选择；返回是否发生变化。
     pub fn set_backdrop_source(&mut self, source: BackdropSource) -> bool {
         if self.backdrop_selection.source == source {
             return false;
@@ -1806,7 +1526,6 @@ impl GalleryState {
         true
     }
 
-    /// 当前平台能力快照：后景逐档门槛所需的全部事实。
     #[must_use]
     pub fn backdrop_capabilities(&self) -> BackdropCapabilities {
         BackdropCapabilities {
@@ -1816,9 +1535,6 @@ impl GalleryState {
         }
     }
 
-    /// 写入 accent policy 通道的可用性；返回是否发生变化。
-    ///
-    /// 它只影响亚克力自定义色调子档，其它材质的门槛完全不受影响。
     pub fn set_backdrop_accent_capability(&mut self, available: bool) -> bool {
         if self.accent_policy_export == available {
             return false;
@@ -1828,7 +1544,6 @@ impl GalleryState {
         true
     }
 
-    /// 写入亚克力自定义色调（ABGR）；返回是否发生变化。
     pub fn set_backdrop_accent_tint(&mut self, argb: u32) -> bool {
         if self.backdrop_accent_tint == argb {
             return false;
@@ -1838,7 +1553,6 @@ impl GalleryState {
         true
     }
 
-    /// 写入窗口后景效果混合强度（`0.0..=1.0`，非有限值回退 `1.0`）；返回是否发生变化。
     pub fn set_backdrop_strength(&mut self, strength: f32) -> bool {
         let sanitized = sanitize_backdrop_strength(strength);
         let changed = (self.backdrop_strength - sanitized).abs() > f32::EPSILON;
@@ -1863,9 +1577,6 @@ impl GalleryState {
         changed
     }
 
-    /// 某个材质在当前来源与平台能力下是否能被选中。
-    ///
-    /// 展台按钮的禁用态直接取自它；来源为「引擎自绘」时永不因缺少自绘变体而禁用。
     #[must_use]
     pub fn backdrop_material_selectable(&self, material: MaterialKind) -> bool {
         selectable(
@@ -1875,16 +1586,11 @@ impl GalleryState {
         )
     }
 
-    /// 当前用户选择是否是「组合非法但允许选中」。
-    ///
-    /// 只有显式自绘来源撞上没有自绘变体的材质才算非法；机器能力不足不是非法，
-    /// 它表现为禁用。展台据此在选中的材质按钮上标出非法组合。
     #[must_use]
     pub fn backdrop_combination_illegal(&self) -> bool {
         is_illegal_combination(self.backdrop_selection)
     }
 
-    /// 用户选择的材质种类在这台机器上能否走原生路径。
     #[must_use]
     pub fn backdrop_native_available(&self) -> bool {
         native_available(
@@ -1893,8 +1599,6 @@ impl GalleryState {
         )
     }
 
-    /// 应用已解析的运行时语言至 Showcase、内置 `I18nBundle` 与全局语言状态，
-    /// 不覆写设置状态中的 `locale_tag`（以保留 `"auto"` 跟随系统哨兵值）。
     pub fn apply_resolved_locale(&mut self, locale: Locale) {
         set_global_locale(locale);
         self.locale = locale;
@@ -1903,7 +1607,6 @@ impl GalleryState {
         self.bump();
     }
 
-    /// 切换 Showcase 激活语言并同步更新内置 `I18nBundle`、设置状态与全局语言状态。
     pub fn set_locale(&mut self, locale: Locale) {
         let tag = locale.tag().to_owned();
         let _ = self.settings_controller.update_builtin(
@@ -1916,47 +1619,39 @@ impl GalleryState {
         self.apply_resolved_locale(locale);
     }
 
-    /// 按键查询当前语言下的外壳文案。
     #[must_use]
     pub fn t<'a>(&'a self, key: &'a str) -> &'a str {
         self.i18n.t(key)
     }
 
-    /// 将状态标记为脏。
     pub fn bump(&mut self) {
         self.revision = self.revision.wrapping_add(1);
     }
 
-    /// 当前 UI 缩放。
     #[must_use]
     pub fn zoom(&self) -> f32 {
         self.custom_ui_scale
             .unwrap_or_else(|| ZOOM_STEPS[self.zoom_step.min(ZOOM_STEPS.len() - 1)])
     }
 
-    /// 记录编辑器最近一帧的文本视口宽度。
     pub fn set_editor_view(&self, id: EditorId, width: f32) {
         self.editor_views[id.index()].set(width.max(24.0));
     }
 
-    /// 编辑器最近一帧的文本视口宽度。
     #[must_use]
     pub fn editor_view(&self, id: EditorId) -> f32 {
         self.editor_views[id.index()].get().max(24.0)
     }
 
-    /// 记录最近一帧的插入符位置（IME 候选框锚点）。
     pub fn set_ime_anchor(&self, position: Vec2) {
         self.ime_anchor.set(position);
     }
 
-    /// 最近一帧的插入符位置（IME 候选框锚点）。
     #[must_use]
     pub fn ime_anchor(&self) -> Vec2 {
         self.ime_anchor.get()
     }
 
-    /// 释放所有文本编辑器的焦点并取消未提交的 IME 组合。
     pub fn blur_editors(&mut self) {
         self.search.blur();
         self.demo.text.blur();
@@ -1964,7 +1659,6 @@ impl GalleryState {
         self.sandbox.blur_text_widget();
     }
 
-    /// 返回当前激活页面应使用的顶层布局模板（ADR 0036）。
     #[must_use]
     pub const fn page_template(&self) -> PageTemplate {
         match self.active_page {
@@ -1975,7 +1669,6 @@ impl GalleryState {
         }
     }
 
-    /// 导航到指定页面；重置内容滚动位置以使页头可见。
     pub fn navigate(&mut self, page: PageId) {
         if self.active_page != page
             || self.active_component.is_some()
@@ -2000,7 +1693,6 @@ impl GalleryState {
         }
     }
 
-    /// 导航到指定功能分类索引页（`None` 表示全部 134 个控件总览页）。
     pub fn navigate_to_category(&mut self, category: Option<ControlCategory>) {
         self.active_page = PageId::Components;
         self.active_component = None;
@@ -2018,7 +1710,6 @@ impl GalleryState {
         self.bump();
     }
 
-    /// 导航到指定具体出处项目索引页。
     pub fn navigate_to_origin(&mut self, origin: ControlOrigin) {
         self.active_page = PageId::Components;
         self.active_component = None;
@@ -2036,8 +1727,6 @@ impl GalleryState {
         self.bump();
     }
 
-    /// 导航到指定目录控件的独立详情页，并记录到最近访问列表。
-    /// 导航到指定未实现规划控件的详情占位页。
     pub fn navigate_to_roadmap(&mut self, index: usize) {
         if let Some(entry) = ControlRoadmap::ALL.get(index) {
             self.active_page = PageId::Components;
@@ -2075,13 +1764,11 @@ impl GalleryState {
         self.bump();
     }
 
-    /// 查询控件是否已加入收藏。
     #[must_use]
     pub fn is_favorite(&self, id: WidgetCatalogId) -> bool {
         self.favorite_controls.contains(&id)
     }
 
-    /// 切换指定控件的收藏状态。
     pub fn toggle_favorite(&mut self, id: WidgetCatalogId) {
         if let Some(pos) = self.favorite_controls.iter().position(|&item| item == id) {
             self.favorite_controls.remove(pos);
@@ -2091,11 +1778,6 @@ impl GalleryState {
         self.bump();
     }
 
-    /// 设置帧率上限。
-    ///
-    /// `0` 为无限制；其他值会被钳制到引擎的 60 FPS 下限。
-    /// 文本缓冲区会被规范化，使 UI 始终显示实际生效的值。
-    ///
     pub fn set_fps_limit(&mut self, fps: u32) {
         self.fps_limit = if fps == 0 {
             0
@@ -2107,11 +1789,6 @@ impl GalleryState {
         self.bump();
     }
 
-    /// 帧率控制（pacer）当前应使用的上限。
-    ///
-    /// 当用户在输入 `"144"` 的过程中先键入 `"1"` 时，该非零部分值会被提升到
-    /// 60 FPS 下限，避免渲染器卡在 1 FPS。
-    ///
     #[must_use]
     pub fn effective_fps_limit(&self) -> u32 {
         if !self.fps_input.focused {
@@ -2124,7 +1801,6 @@ impl GalleryState {
         }
     }
 
-    /// 应用自定义输入：规范化文本并提交上限。
     pub fn commit_fps_input(&mut self) {
         let parsed = self
             .fps_input
@@ -2136,7 +1812,6 @@ impl GalleryState {
         self.fps_input.blur();
     }
 
-    /// 与当前上限匹配的 FPS 预设索引（如有）。
     #[must_use]
     pub fn fps_preset(&self) -> Option<u8> {
         match self.fps_limit {
@@ -2149,13 +1824,11 @@ impl GalleryState {
         }
     }
 
-    /// 单个旋钮的键。
     #[must_use]
     pub fn knob_key(page: PageId, card: usize, knob: usize) -> u32 {
         ((page.index() as u32) << 16) | ((card as u32) << 8) | knob as u32
     }
 
-    /// 旋钮的当前值，缺省时回退到其声明的默认值。
     #[must_use]
     pub fn knob(&self, page: PageId, card: usize, knob: usize, spec: &KnobSpec) -> f32 {
         self.knobs
@@ -2164,7 +1837,6 @@ impl GalleryState {
             .unwrap_or_else(|| spec.default_value())
     }
 
-    /// 单个示例的所有旋钮值。
     #[must_use]
     pub fn knob_values(&self, page: PageId, card: usize, example: &ExampleDef) -> Vec<f32> {
         example
@@ -2175,7 +1847,6 @@ impl GalleryState {
             .collect()
     }
 
-    /// 写入旋钮值。
     pub fn set_knob(&mut self, page: PageId, card: usize, knob: usize, value: f32) {
         self.knobs.insert(Self::knob_key(page, card, knob), value);
         if page == PageId::DragDrop && card == 1 {
@@ -2238,7 +1909,6 @@ impl GalleryState {
         self.bump();
     }
 
-    /// 解析 `CustomViewport` 组件页当前所有旋钮的强类型配置。
     #[must_use]
     pub fn custom_viewport_knobs(&self) -> CustomViewportKnobValues {
         let card = crate::pages::components::component_card_index(WidgetCatalogId::CustomViewport);
@@ -2270,9 +1940,6 @@ impl GalleryState {
         }
     }
 
-    /// 按 0-FPS 休眠契约推进 `CustomViewport` 演示动画相位。
-    ///
-    /// 仅在当前处于 `PageId::Components`、激活 `CustomViewport` 且用户显式开启 `Animate` 旋钮时推进并返回 `true`。
     pub fn tick_custom_viewport(&mut self, dt: f32) -> bool {
         if self.active_page != PageId::Components
             || self.active_component != Some(WidgetCatalogId::CustomViewport)
@@ -2294,7 +1961,6 @@ impl GalleryState {
         true
     }
 
-    /// 切换代码面板的展开/收起。
     pub fn toggle_code(&mut self, page: PageId, card: u8) {
         let key = (page.index() as u8, card);
         if !self.expanded_code.remove(&key) {
@@ -2303,17 +1969,13 @@ impl GalleryState {
         self.bump();
     }
 
-    /// 代码面板是否处于打开状态。
     #[must_use]
     pub fn code_open(&self, page: PageId, card: u8) -> bool {
         self.expanded_code.contains(&(page.index() as u8, card))
     }
 
-    /// 推进时间驱动的演示。只要有元素移动则返回 `true`。
     pub fn tick(&mut self, dt: f32) -> bool {
         self.demo.elapsed = (self.demo.elapsed + dt).rem_euclid(3600.0);
-        // 记录实时帧统计数据，使遥测图表绘制真实测量值而非合成曲线。
-        //
         self.demo.frame_history.push_back(FrameSample {
             ms: self.demo.frame_ms,
             upload: self.demo.upload_bytes as f32,
@@ -2322,9 +1984,6 @@ impl GalleryState {
         if self.demo.frame_history.len() > FRAME_HISTORY_CAP {
             self.demo.frame_history.pop_front();
         }
-        // 进度条演示通过真实的 `ProgressState` 将条和圆环缓动到时钟驱动的目标值，
-        // 因此数值跳变会表现为平滑移动。暂停会同时冻结目标值与不确定态扫描动画。
-        //
         let progress_example = &PageId::Sliders.examples()[1];
         let progress_knobs = self.knob_values(PageId::Sliders, 1, progress_example);
         let paused = progress_knobs.get(1).copied().unwrap_or(0.0) > 0.5;
@@ -2384,11 +2043,8 @@ impl GalleryState {
         if self.list_transitions.borrow_mut().step(dt) {
             moving = true;
         }
-        // 以约 30 Hz 重新塑形并重绘动画页面。静态页面永不重建，
-        // 这正是展厅在空闲时保持低功耗的原因。
         let animated = match self.active_page {
             PageId::Assets | PageId::Sliders | PageId::Telemetry | PageId::Springs => true,
-            // 对照报告只在截图仍在解码时保持重建，纹理到齐后即恢复空闲。
             PageId::Parity => self
                 .demo
                 .asset_hub
@@ -2407,7 +2063,6 @@ impl GalleryState {
         moving
     }
 
-    /// 向撤销时间线推入一个新操作。
     pub fn push_history(&mut self, label: &'static str) {
         self.demo.history.truncate(self.demo.history_index);
         self.demo.history.push(label);
@@ -2427,7 +2082,6 @@ impl GalleryState {
         self.bump();
     }
 
-    /// 撤销一步操作。
     pub fn undo(&mut self) {
         if self.demo.history_index > 0 {
             self.demo.history_index -= 1;
@@ -2436,7 +2090,6 @@ impl GalleryState {
         }
     }
 
-    /// 重做一步操作。
     pub fn redo(&mut self) {
         if self.demo.history_index < self.demo.history.len() {
             self.demo.history_index += 1;
@@ -2445,7 +2098,6 @@ impl GalleryState {
         }
     }
 
-    /// 按搜索查询词过滤页面目录。
     #[must_use]
     pub fn search_results(&self) -> Vec<PageId> {
         let query = self.search.text().trim().to_lowercase();
@@ -2460,7 +2112,6 @@ impl GalleryState {
             .collect()
     }
 
-    /// 记录一次搜索激活对应的 MRU 历史导航目标。
     pub fn record_search_history_target(&mut self, query_to_record: &str, hit: SearchHit) {
         let trimmed = query_to_record.trim();
         if trimmed.is_empty() {
@@ -2470,7 +2121,6 @@ impl GalleryState {
             .insert(format!("history:{trimmed}"), hit);
     }
 
-    /// 将 `SearchBoxOutcome::submitted` 的条目 ID 解析为展厅导航目标（支持普通项与历史项）。
     #[must_use]
     pub fn resolve_search_target(&self, item_id: &str) -> Option<SearchHit> {
         if let Some(hit) = parse_search_item_id(item_id) {
@@ -2504,14 +2154,12 @@ impl GalleryState {
     }
 }
 
-/// 搜索命中条目：页面或标准组件。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum SearchHit {
     Page(PageId),
     Component(WidgetCatalogId),
 }
 
-/// 为展厅全局 `SearchBox` 构建按 `"Pages"` 与 `"Components"` 分组的候选条目列表。
 #[must_use]
 pub fn build_showcase_search_items(locale: Locale, component_prefix: &str) -> Vec<SearchItem> {
     let mut items = Vec::with_capacity(2 + PageId::ALL.len() + WidgetCatalogId::ALL.len());
@@ -2563,7 +2211,6 @@ pub fn build_showcase_search_items(locale: Locale, component_prefix: &str) -> Ve
     items
 }
 
-/// 解析 `SearchBox` 条目 ID（`"page:<idx>"` 或 `"component:<idx>"`）。
 #[must_use]
 pub fn parse_search_item_id(id: &str) -> Option<SearchHit> {
     if let Some(rest) = id.strip_prefix("page:") {
@@ -2581,117 +2228,65 @@ pub fn parse_search_item_id(id: &str) -> Option<SearchHit> {
     None
 }
 
-/// 组件展示沙盒的实时交互状态。
 #[derive(Clone, Debug)]
 pub struct ComponentSandboxState {
     pub click_counts: HashMap<u8, u32>,
     pub toggles: HashMap<u8, bool>,
     pub selected_indices: HashMap<u8, usize>,
     pub text_buffers: HashMap<u8, String>,
-    /// 各可编辑控件的真实 `TextEditState`（支持键盘输入、退格、光标移动、选区与 IME）。
     pub text_edits: HashMap<u8, unbound_widgets::text_input::TextEditState>,
-    /// 当前在组件详情页持有真实键盘/IME 焦点的可编辑控件。
     pub active_text_widget: Option<WidgetCatalogId>,
-    /// `TagInput` 详情页的真实标签输入状态（支持芯片关闭、输入与回车/逗号提交）。
     pub tag_input: unbound_widgets::tag_input::TagInputState,
-    /// 最近一帧 `TagInput` 控件实际渲染矩形（供芯片关闭按钮精确命中）。
     pub tag_input_stage_rect: Cell<Option<Rect>>,
-    /// `HotkeyInput` 详情页实时捕获的快捷键文本。
     pub hotkey_text: String,
     pub slider_values: HashMap<u8, f32>,
-    /// `CalendarView` 详情页的真实交互状态。
     pub calendar_view: CalendarState,
-    /// `DateRangePicker` 详情页的真实 Range 交互状态。
     pub date_range_picker: CalendarState,
-    /// `CalendarDatePicker` 详情页的真实交互状态（含展开浮层与持久化日历视图）。
     pub calendar_date_picker: unbound_widgets::calendar_date_picker::CalendarDatePickerState,
-    /// 最近一帧 `CalendarView` 舞台实际渲染矩形（供指针命中与悬停路由）。
     pub calendar_stage_rect: Cell<Option<Rect>>,
-    /// 最近一帧 `DateRangePicker` 舞台实际渲染矩形。
     pub date_range_stage_rect: Cell<Option<Rect>>,
-    /// 最近一帧 `CalendarDatePicker` 触发器实际渲染矩形（供展开浮层与日历点击路由）。
     pub calendar_date_picker_stage_rect: Cell<Option<Rect>>,
-    /// 最近一帧各组件演示舞台的实际渲染矩形（供精确指针命中与连续值映射）。
     pub stage_rects: RefCell<HashMap<u8, Rect>>,
-    /// `TabView` 演示的当前标签标题列表（支持点击选中、关闭单个标签与新增恢复）。
     pub tab_view_tabs: Vec<String>,
-    /// `TabView` 新增标签的递增编号。
     pub tab_view_next_id: usize,
-    /// `TabView` 悬停预览托管会话（400ms 延迟、300ms 同组零延迟切换、关闭按钮归属与移入卡片保活）。
     pub tab_hover_preview: RefCell<unbound_widgets::HoverPreviewSession>,
-    /// 最近一帧 `TabView` 构造的标签悬停预览目标列表（供帧循环实时驱动）。
     pub tab_hover_preview_targets: RefCell<Vec<unbound_widgets::HoverPreviewTarget>>,
-    /// 最近一帧 `TabView` 悬停预览浮层卡片命中节点键（用于 Interactive Bridge 保活）。
     pub tab_hover_preview_card_node: Cell<Option<u64>>,
-    /// `TabView` 悬停预览开关状态（与 `HoverPreview` 旋钮实时同步）。
     pub tab_hover_preview_enabled: Cell<bool>,
-    /// `TabView` 演示当前激活页的托管实时 ROI 捕获目标（由 `navigation.rs` 写入、宿主同步至 `AppRuntime`）。
     pub tab_hover_preview_capture_target: Cell<Option<unbound_app::ActivePreviewCaptureTarget>>,
-    /// `TabView` 当前悬停目标对应的快照缓存键（由宿主解析 L1 托管热快照媒体）。
     pub tab_hover_preview_hovered_key: Cell<Option<unbound_app::SnapshotCacheKey>>,
-    /// 宿主最新解析的 `TabView` 悬停预览媒体（L1 托管热快照或 L3 元数据兜底）。
     pub tab_hover_preview_media: Cell<unbound_widgets::TabPreviewMedia>,
-    /// `NavigationView` 演示窗格的展开/折叠状态。
     pub nav_demo_pane_open: bool,
-    /// `AddressBar` 演示当前激活的路径段深度（兼容字段）。
     pub address_bar_depth: usize,
-    /// `AddressBar` 当前完整路径段列表。
     pub address_bar_segments: Vec<String>,
-    /// `AddressBar` 导航历史栈（支持后退/前进）。
     pub address_bar_history: Vec<Vec<String>>,
-    /// `AddressBar` 当前历史栈游标。
     pub address_bar_history_pos: usize,
-    /// `AddressBar` 是否处于路径文本编辑态。
     pub address_bar_editing: bool,
-    /// `AddressBar` 刷新计数。
     pub address_bar_refresh_count: u32,
-    /// `RatingControl` 演示的当前评分（`0.5..=5.0`，支持半星精度）。
     pub rating_value: f32,
-    /// `PipsPager` 演示的当前页码（`1..=12`）。
     pub pips_page: usize,
-    /// 组件卡片点击“启动独立演示窗口”按钮后暂存的待触发独立演示类型。
     pub pending_standalone_demo: Option<StandaloneDemoKind>,
-    /// `Dock` 卡片当前激活的标签索引（`0..3`）。
     pub dock_active_tab: usize,
-    /// `Dock` 卡片右侧分屏预览开关。
     pub dock_split_right: bool,
-    /// `Dock` 卡片停靠预览方向（`0=Left, 1=Right, 2=Bottom, 3=Center`）。
     pub dock_preview_zone: usize,
-    /// `AppWindow` 卡片窗口材质/主题预览索引（`0=Mica, 1=Acrylic, 2=Solid`）。
     pub app_window_theme_idx: usize,
-    /// `AppWindow` 卡片三键状态反馈（`0=Normal, 1=Minimized, 2=Maximized, 3=Close Requested`）。
     pub app_window_caption_state: u8,
-    /// `AppWindow` 卡片缩微侧栏选中索引（`0..3`）。
     pub app_window_nav_idx: usize,
-    /// `SplitPane` 卡片持久化的分栏比例（`0.15..=0.85`）。
     pub split_pane_ratio: f32,
-    /// `MultiSplit` 卡片当前快捷比例预设索引（`0..4`）。
     pub multi_split_preset: usize,
-    /// `MultiSplit` 卡片持久化的归一化权重数组。
     pub multi_split_weights: Vec<f32>,
-    /// `TitleBar` 卡片最近一次触发的按钮或区域动作反馈。
     pub title_bar_last_action: &'static str,
-    /// `TitleBar` 卡片当前模拟最大化状态。
     pub title_bar_maximized: bool,
-    /// `AlertDialog` 卡片对话框是否打开。
     pub alert_dialog_open: bool,
-    /// `AlertDialog` 卡片最近一次用户决策结果（`"Awaiting action"` / `"Confirmed"` / `"Cancelled"`）。
     pub alert_dialog_result: &'static str,
-    /// `Popconfirm` 卡片确认气泡是否打开。
     pub popconfirm_open: bool,
-    /// `Popconfirm` 卡片最近一次用户决策结果（`"Awaiting action"` / `"Confirmed"` / `"Cancelled"`）。
     pub popconfirm_result: &'static str,
-    /// `Toast` 卡片通知是否可见。
     pub toast_visible: bool,
-    /// `Toast` 卡片累计触发次数。
     pub toast_count: u32,
-    /// `Toast` 卡片最近一次操作反馈（`"Visible"` / `"Triggered"` / `"Action Confirmed"` / `"Dismissed"`）。
     pub toast_last_action: &'static str,
-    /// `TerminalView` 卡片持久化的滚动、光标与检索缓存状态。
     pub terminal_view_state: RefCell<unbound_widgets::TerminalViewState>,
 }
 
-/// 组件卡片内触发独立演示窗口的统一 `part` ID 基准（`900 + StandaloneDemoKind::index()`）。
 pub const COMPONENT_PART_LAUNCH_DEMO_BASE: u16 = 900;
 
 impl Default for ComponentSandboxState {
@@ -2788,12 +2383,10 @@ impl Default for ComponentSandboxState {
 }
 
 impl ComponentSandboxState {
-    /// 取出并清空组件卡片请求的独立演示窗口类型。
     pub fn take_pending_standalone_demo(&mut self) -> Option<StandaloneDemoKind> {
         self.pending_standalone_demo.take()
     }
 
-    /// 按目标分栏数生成与当前 `multi_split_preset` 对齐的持久化权重数组。
     #[must_use]
     pub fn multi_split_weights_for_count(&self, count: usize) -> Vec<f32> {
         let count = count.clamp(2, 4);
@@ -2814,7 +2407,6 @@ impl ComponentSandboxState {
         }
     }
 
-    /// 应用指定的 `MultiSplit` 比例预设并持久化权重。
     pub fn apply_multi_split_preset(&mut self, preset: usize) {
         self.multi_split_preset = preset % 4;
         self.multi_split_weights = match self.multi_split_preset {
@@ -2840,7 +2432,6 @@ impl ComponentSandboxState {
         self.selected_indices.get(&(id as u8)).copied().unwrap_or(0)
     }
 
-    /// 返回各可编辑控件的默认演示文本，确保首次点击聚焦时保留真实初始内容而非清空或拼接假文本。
     #[must_use]
     pub const fn default_text_for(id: WidgetCatalogId) -> &'static str {
         match id {
@@ -2870,7 +2461,6 @@ Type here to edit formatted notes."
         }
     }
 
-    /// 判断控件是否支持回车插入换行符。
     #[must_use]
     pub const fn is_multiline_widget(id: WidgetCatalogId) -> bool {
         matches!(
@@ -2882,13 +2472,11 @@ Type here to edit formatted notes."
         )
     }
 
-    /// 判断指定可编辑控件当前是否持有键盘焦点。
     #[must_use]
     pub fn is_text_focused(&self, id: WidgetCatalogId) -> bool {
         self.active_text_widget == Some(id)
     }
 
-    /// 聚焦指定可编辑控件并按需初始化其真实编辑状态。
     pub fn focus_text_widget(&mut self, id: WidgetCatalogId, default: &str) {
         self.active_text_widget = Some(id);
         if id != WidgetCatalogId::TagInput && id != WidgetCatalogId::HotkeyInput {
@@ -2896,7 +2484,6 @@ Type here to edit formatted notes."
         }
     }
 
-    /// 清除当前组件沙盒内可编辑控件的键盘焦点。
     pub fn blur_text_widget(&mut self) {
         if let Some(prev) = self.active_text_widget.take() {
             if prev == WidgetCatalogId::AddressBar {
@@ -2905,7 +2492,6 @@ Type here to edit formatted notes."
         }
     }
 
-    /// 读取指定控件的只读 `TextEditState`（未初始化时返回 `None`）。
     #[must_use]
     pub fn text_edit(
         &self,
@@ -2914,7 +2500,6 @@ Type here to edit formatted notes."
         self.text_edits.get(&(id as u8))
     }
 
-    /// 获取或以默认内容初始化指定控件的 `TextEditState`。
     pub fn text_edit_mut(
         &mut self,
         id: WidgetCatalogId,
@@ -2934,7 +2519,6 @@ Type here to edit formatted notes."
         })
     }
 
-    /// 导航 `AddressBar` 到指定路径段并压入历史栈。
     pub fn navigate_address_bar(&mut self, segments: Vec<String>) {
         if segments.is_empty() {
             return;
@@ -2956,7 +2540,6 @@ Type here to edit formatted notes."
         );
     }
 
-    /// 读取指定控件当前文本（优先返回真实 `TextEditState` 缓冲，其次兼容 `text_buffers`，最后回退 `default`）。
     #[must_use]
     pub fn get_text<'a>(&'a self, id: WidgetCatalogId, default: &'a str) -> &'a str {
         let key = id as u8;
@@ -2977,18 +2560,15 @@ Type here to edit formatted notes."
             .unwrap_or(default)
     }
 
-    /// 记录指定组件最近一帧的演示舞台矩形。
     pub fn set_stage_rect(&self, id: WidgetCatalogId, rect: Rect) {
         self.stage_rects.borrow_mut().insert(id as u8, rect);
     }
 
-    /// 读取指定组件最近一帧的演示舞台矩形。
     #[must_use]
     pub fn stage_rect(&self, id: WidgetCatalogId) -> Option<Rect> {
         self.stage_rects.borrow().get(&(id as u8)).copied()
     }
 
-    /// 切换 `CalendarView` 沙盒的示例禁选日期列表（当前浏览月的 12、19、26 日）。
     pub fn set_calendar_blackouts_enabled(&mut self, enabled: bool) {
         self.calendar_view.blackout_dates.clear();
         if enabled {
@@ -3002,7 +2582,6 @@ Type here to edit formatted notes."
     }
 }
 
-/// 展厅中任意组件卡片用户交互的穷举式状态归约。
 #[deny(unreachable_patterns)]
 pub fn reduce_showcase_component(
     id: WidgetCatalogId,
@@ -3022,7 +2601,6 @@ pub fn reduce_showcase_component(
     let stage = stage_rect.or_else(|| sandbox.stage_rect(id));
     let sub_idx = (part >= 1000).then(|| (part - 1000) as usize);
     match id {
-        // 仅真正具有点击触发语义的按钮类控件累加点击计数，禁止非按钮/展示类控件点击暗改内容。
         WidgetCatalogId::Button
         | WidgetCatalogId::SplitButton
         | WidgetCatalogId::HyperlinkButton
@@ -3033,13 +2611,11 @@ pub fn reduce_showcase_component(
             *count = count.wrapping_add(1);
             true
         }
-        // 具有勾选/翻转/开关语义的控件。
         WidgetCatalogId::CheckBoxWithDescription | WidgetCatalogId::FlipSide => {
             let on = sandbox.toggles.entry(key).or_insert(false);
             *on = !*on;
             true
         }
-        // 分段选择器按点击 X 坐标精确命中对应分段，而非盲目自增。
         WidgetCatalogId::Segmented => {
             if let Some(idx) = sub_idx {
                 sandbox.selected_indices.insert(key, idx % 3);
@@ -3054,7 +2630,6 @@ pub fn reduce_showcase_component(
                 false
             }
         }
-        // `Dock`：卡片内切换标签、停靠预览方向与右侧分屏开关（支持顶部按钮启动独立 Dock 窗口）。
         WidgetCatalogId::Dock => match part {
             10..=12 => {
                 sandbox.dock_active_tab = (part - 10) as usize;
@@ -3083,7 +2658,6 @@ pub fn reduce_showcase_component(
                 true
             }
         },
-        // `AppWindow`：卡片内切换窗口材质主题、缩微侧栏与三键状态反馈（支持启动多窗口协作演示）。
         WidgetCatalogId::AppWindow => match part {
             40..=42 => {
                 sandbox.app_window_nav_idx = (part - 40) as usize;
@@ -3114,7 +2688,6 @@ pub fn reduce_showcase_component(
                 true
             }
         },
-        // `SplitPane`：支持快捷比例预设（30/70、50/50、70/30）与点击分隔条/舞台实时调整分栏比例。
         WidgetCatalogId::SplitPane => match part {
             50 => {
                 sandbox.split_pane_ratio = 0.30;
@@ -3144,7 +2717,6 @@ pub fn reduce_showcase_component(
                 true
             }
         },
-        // `MultiSplit`：支持快捷比例预设按钮与点击分隔条实时切换多栏权重。
         WidgetCatalogId::MultiSplit => match part {
             60..=63 => {
                 sandbox.apply_multi_split_preset((part - 60) as usize);
@@ -3156,7 +2728,6 @@ pub fn reduce_showcase_component(
                 true
             }
         },
-        // `TitleBar`：响应拖拽区与最小化/最大化/关闭三键点击反馈（支持启动标题栏与材质窗口）。
         WidgetCatalogId::TitleBar => match part {
             70 => {
                 sandbox.title_bar_last_action = "Drag Region";
@@ -3207,7 +2778,6 @@ pub fn reduce_showcase_component(
                 true
             }
         },
-        // `AlertDialog`：支持触发打开并区分确认与取消动作反馈。
         WidgetCatalogId::AlertDialog => match part {
             80 => {
                 sandbox.alert_dialog_open = true;
@@ -3243,7 +2813,6 @@ pub fn reduce_showcase_component(
                 true
             }
         },
-        // `Popconfirm`：支持点击触发打开/收起气泡并区分确认与取消反馈。
         WidgetCatalogId::Popconfirm => match part {
             83 => {
                 sandbox.popconfirm_open = !sandbox.popconfirm_open;
@@ -3281,7 +2850,6 @@ pub fn reduce_showcase_component(
                 true
             }
         },
-        // `Toast`：支持点击触发显示、点击动作确认与点击关闭/取消。
         WidgetCatalogId::Toast => match part {
             86 => {
                 sandbox.toast_visible = true;
@@ -3317,7 +2885,6 @@ pub fn reduce_showcase_component(
                 true
             }
         },
-        // `NodeGraph`：点击循环/切换选中节点（None -> Input -> Output -> Both）并同步激活连线高亮。
         WidgetCatalogId::NodeGraph => {
             let next = match part {
                 10 => 1,
@@ -3333,19 +2900,16 @@ pub fn reduce_showcase_component(
             sandbox.toggles.insert(key, next >= 2);
             true
         }
-        // `Minimap`：点击循环切换视口框锚定区域（4 个象限 + 中心共 5 档跳转）。
         WidgetCatalogId::Minimap => {
             let next = (sandbox.get_selected(id) + 1) % 5;
             sandbox.selected_indices.insert(key, next);
             true
         }
-        // `Gizmo`：点击循环切换 Translate / Rotate / Scale 操纵轴模式并同步视觉状态。
         WidgetCatalogId::Gizmo => {
             let next = (sandbox.get_selected(id) + 1) % 3;
             sandbox.selected_indices.insert(key, next);
             true
         }
-        // `InkCanvas`：点击切换笔刷工具（Pen / Highlighter / Eraser）并更新笔画预览计数。
         WidgetCatalogId::InkCanvas => {
             let next = (sandbox.get_selected(id) + 1) % 3;
             sandbox.selected_indices.insert(key, next);
@@ -3353,7 +2917,6 @@ pub fn reduce_showcase_component(
             *strokes = if next == 2 { 0 } else { (*strokes + 1).min(6) };
             true
         }
-        // `MapControl`：点击循环切换选中地标点与缩放档位。
         WidgetCatalogId::MapControl => {
             let next = (sandbox.get_selected(id) + 1) % 4;
             sandbox.selected_indices.insert(key, next);
@@ -3361,7 +2924,6 @@ pub fn reduce_showcase_component(
             *zoom_tier = (*zoom_tier + 1) % 4;
             true
         }
-        // `MediaTransportControls`：点击切换播放/暂停、静音状态并步进播放进度。
         WidgetCatalogId::MediaTransportControls => {
             if part == 11 {
                 let muted = (sandbox.get_selected(id) + 1) % 2;
@@ -3381,7 +2943,6 @@ pub fn reduce_showcase_component(
             }
             true
         }
-        // `MediaPlayerElement`：点击切换播放/暂停态并步进播放进度。
         WidgetCatalogId::MediaPlayerElement => {
             let playing = sandbox.toggles.entry(key).or_insert(false);
             *playing = !*playing;
@@ -3391,7 +2952,6 @@ pub fn reduce_showcase_component(
             }
             true
         }
-        // `ScrollViewer`：点击切换滚动偏移位置（Top / Mid / Bottom）实时更新滑块位置。
         WidgetCatalogId::ScrollViewer => {
             let next = (sandbox.get_selected(id) + 1) % 3;
             sandbox.selected_indices.insert(key, next);
@@ -3403,7 +2963,6 @@ pub fn reduce_showcase_component(
             sandbox.slider_values.insert(key, pct);
             true
         }
-        // `AnnotatedScrollBar`：点击切换当前高亮章节标注并同步滚动条位置。
         WidgetCatalogId::AnnotatedScrollBar => {
             let next = if (10..15).contains(&part) {
                 (part - 10) as usize
@@ -3414,7 +2973,6 @@ pub fn reduce_showcase_component(
             sandbox.slider_values.insert(key, next as f32 * 25.0);
             true
         }
-        // `CommandPalette`：点击选中/执行下一条命令或切换命令面板展开与收起。
         WidgetCatalogId::CommandPalette => {
             if part == 20 {
                 let open = sandbox.toggles.entry(key).or_insert(true);
@@ -3432,7 +2990,6 @@ pub fn reduce_showcase_component(
             *count = count.wrapping_add(1);
             true
         }
-        // `CommandBarFlyout`：点击切换溢出展开状态或触发动作项并展示反馈。
         WidgetCatalogId::CommandBarFlyout => {
             if part == 20 {
                 let expanded = sandbox.toggles.entry(key).or_insert(false);
@@ -3454,7 +3011,6 @@ pub fn reduce_showcase_component(
             *count = count.wrapping_add(1);
             true
         }
-        // `SplitMenuFlyoutItem`：区分主动作区点击触发与右侧下拉区切换子菜单展开态。
         WidgetCatalogId::SplitMenuFlyoutItem => match part {
             10 => {
                 let count = sandbox.click_counts.entry(key).or_insert(0);
@@ -3486,7 +3042,6 @@ pub fn reduce_showcase_component(
                 true
             }
         },
-        // `TabbedCommandBar`：点击切换顶部命令标签页（Home / Insert / View）并同步工具栏内容。
         WidgetCatalogId::TabbedCommandBar => {
             let next = if (10..13).contains(&part) {
                 (part - 10) as usize
@@ -3503,7 +3058,6 @@ pub fn reduce_showcase_component(
             sandbox.selected_indices.insert(key, next);
             true
         }
-        // `StepBarWizard`：点击推进向导当前步骤（循环 `0..=3`）并更新完成态。
         WidgetCatalogId::StepBarWizard => {
             let next = if (10..14).contains(&part) {
                 (part - 10) as usize
@@ -3513,7 +3067,6 @@ pub fn reduce_showcase_component(
             sandbox.selected_indices.insert(key, next);
             true
         }
-        // `Tour`：点击推进引导卡片步骤（下一步 / 上一步 / 重置）并同步当前步骤索引。
         WidgetCatalogId::Tour => {
             let cur = sandbox.get_selected(id) % 3;
             let next = match part {
@@ -3524,7 +3077,6 @@ pub fn reduce_showcase_component(
             sandbox.selected_indices.insert(key, next);
             true
         }
-        // `ExcelColumnFilterTable`：点击切换排序方向或 Status 列筛选激活态。
         WidgetCatalogId::ExcelColumnFilterTable => match part {
             10 => {
                 let next = (sandbox.get_selected(id) + 1) % 3;
@@ -3553,7 +3105,6 @@ pub fn reduce_showcase_component(
                 true
             }
         },
-        // `PropertyGrid`：点击切换选中属性行并在命中布尔属性行时翻转 `Visible` 布尔值。
         WidgetCatalogId::PropertyGrid => {
             let next = if (10..14).contains(&part) {
                 (part - 10) as usize
@@ -3567,7 +3118,6 @@ pub fn reduce_showcase_component(
             }
             true
         }
-        // `ColorPickerButton`：点击弹出/切换预设色板颜色并同步色块与色值文案。
         WidgetCatalogId::ColorPickerButton => {
             if (10..14).contains(&part) {
                 sandbox.selected_indices.insert(key, (part - 10) as usize);
@@ -3580,13 +3130,11 @@ pub fn reduce_showcase_component(
             *open = !*open;
             true
         }
-        // `Eyedropper`：点击切换取色采样点并更新当前采样色块与 Hex 读数。
         WidgetCatalogId::Eyedropper => {
             let next = (sandbox.get_selected(id) + 1) % 4;
             sandbox.selected_indices.insert(key, next);
             true
         }
-        // 纯展示、容器、排版与只读类控件：点击舞台不暗改假内容，全部由右侧可调参数或自身子控件驱动。
         WidgetCatalogId::Descriptions
         | WidgetCatalogId::InfoBar
         | WidgetCatalogId::InfoBadge
@@ -3770,7 +3318,6 @@ pub fn reduce_showcase_component(
             }
         }
         WidgetCatalogId::TabView => {
-            // 关闭按钮热区：`100..200`；新增按钮热区：`200`；标签选中热区：`10..100`。
             let close_idx = if (100..200).contains(&part) {
                 Some((part - 100) as usize)
             } else if let (Some(pos), Some(rect)) = (click_pos, stage) {
@@ -3931,7 +3478,6 @@ pub fn reduce_showcase_component(
                     return true;
                 }
                 for row in &layout.rows {
-                    // 遵循视口热区裁剪契约：主菜单行仅在 `menu_viewport_rect` 内响应点击。
                     let in_viewport = layout.is_top
                         || matches!(
                             row.kind,
@@ -4243,7 +3789,6 @@ pub fn reduce_showcase_component(
                 false
             }
         }
-        // 仅在显式命中子项热区（sub_idx）时更新选中项，禁止任意点击盲目 `(sel + 1) % 5` 循环切换。
         WidgetCatalogId::TreeTable
         | WidgetCatalogId::VirtualMasonry
         | WidgetCatalogId::MenuFlyout
@@ -4333,7 +3878,6 @@ pub fn reduce_showcase_component(
                 false
             }
         }
-        // 仅真正的连续拖拽/取色/裁剪控件按指针 X 位置更新数值；展示型进度条/仪表盘不再点击跳变。
         WidgetCatalogId::RangeSelector
         | WidgetCatalogId::ScrollView
         | WidgetCatalogId::ColorPicker
@@ -4360,7 +3904,6 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::PixelInspector
         | WidgetCatalogId::Viewport2D
         | WidgetCatalogId::CustomViewport => false,
-        // `TagInput`：点击芯片关闭按钮删除该标签，点击芯片选中，点击空白区聚焦真实输入框。
         WidgetCatalogId::TagInput => {
             if let (Some(pos), Some(rect)) =
                 (click_pos, sandbox.tag_input_stage_rect.get().or(stage))
@@ -4386,7 +3929,6 @@ pub fn reduce_showcase_component(
             sandbox.focus_text_widget(WidgetCatalogId::TagInput, "");
             true
         }
-        // 所有可编辑文本/数值/快捷键输入控件：点击仅获取真实键盘与 IME 焦点，绝不篡改文本内容。
         WidgetCatalogId::TextBox
         | WidgetCatalogId::TerminalView
         | WidgetCatalogId::TextBoxMultiline
@@ -4407,7 +3949,6 @@ pub fn reduce_showcase_component(
     }
 }
 
-/// 可折叠分栏演示树视图的顶层分支节点。
 pub fn collapsible_demo_tree_roots() -> Vec<unbound_world::virtualize::TreeRow> {
     use unbound_world::virtualize::TreeRow;
     vec![
@@ -4417,7 +3958,6 @@ pub fn collapsible_demo_tree_roots() -> Vec<unbound_world::virtualize::TreeRow> 
     ]
 }
 
-/// 可折叠分栏演示树视图的子节点查询函数。
 pub fn collapsible_demo_tree_children(id: u64) -> Vec<unbound_world::virtualize::TreeRow> {
     use unbound_world::virtualize::TreeRow;
     match id {
@@ -4459,7 +3999,6 @@ mod search_tests {
             "搜索 Accordion 应命中对应组件卡片"
         );
 
-        // 支持中文、全拼、小鹤双拼（如 "dzl" / "ulki"）检索组件
         let _ = reduce_search_box(
             &desc,
             &mut state.search.inner,

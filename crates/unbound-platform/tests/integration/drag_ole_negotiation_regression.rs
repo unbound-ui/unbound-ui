@@ -1,11 +1,3 @@
-//! Win32 OLE 拖拽效果协商、全真值表策略回归、单轨入站上下文与 Windows STA COM `NativeOleDropTarget` 集成测试。
-//!
-//! 严格围绕公开导出验证外部可观测契约：
-//! - [`unbound_platform::negotiate_ole_effect_mask`] 与 [`unbound_platform::modifiers_from_ole_key_state`]；
-//! - [`unbound_platform::negotiate_drop_effect`] 与 [`unbound_platform::effective_allowed_drop_effects`] 全真值表；
-//! - `%TEMP%` 词法安全护栏、单轨 [`unbound_platform::InboundDragEvent`] 上下文保真与去重；
-//! - Windows 真实 STA COM 进程内 `IDataObject` 直驱 `NativeOleDropTarget::{DragEnter, DragOver, DragLeave, Drop}`。
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -29,7 +21,6 @@ const MK_MBUTTON_BIT: u32 = 0x0010;
 const MK_ALT_BIT: u32 = 0x0020;
 const DROPEFFECT_SCROLL_BIT: u32 = 0x8000_0000;
 
-/// 根据独立外部规格表计算预期协商结果（不复用被测实现逻辑）。
 fn expected_effect_from_spec(allowed_subset: u32, key_state: u32) -> u32 {
     let has_copy = (allowed_subset & DROPEFFECT_COPY_MASK) != 0;
     let has_move = (allowed_subset & DROPEFFECT_MOVE_MASK) != 0;
@@ -40,7 +31,6 @@ fn expected_effect_from_spec(allowed_subset: u32, key_state: u32) -> u32 {
     let alt = (key_state & MK_ALT_BIT) != 0;
 
     let preference: [u32; 3] = match (ctrl, shift, alt) {
-        // Alt 或 Ctrl+Shift 优先 Link；若同时按 Ctrl+Alt（无 Shift）且不支持 Link，次选 Copy。
         (true, false, true) => [
             DROPEFFECT_LINK_MASK,
             DROPEFFECT_COPY_MASK,
@@ -51,13 +41,11 @@ fn expected_effect_from_spec(allowed_subset: u32, key_state: u32) -> u32 {
             DROPEFFECT_MOVE_MASK,
             DROPEFFECT_COPY_MASK,
         ],
-        // 仅 Ctrl 优先 Copy，不支持时回退 Move -> Link。
         (true, false, false) => [
             DROPEFFECT_COPY_MASK,
             DROPEFFECT_MOVE_MASK,
             DROPEFFECT_LINK_MASK,
         ],
-        // 无修饰键或仅 Shift：尊重默认 Move -> Copy -> Link。
         (false, _, false) => [
             DROPEFFECT_MOVE_MASK,
             DROPEFFECT_COPY_MASK,
@@ -79,7 +67,6 @@ fn expected_effect_from_spec(allowed_subset: u32, key_state: u32) -> u32 {
     DROPEFFECT_NONE_MASK
 }
 
-/// 独立外部 Shell 协议真值表预言机，用于全组合穷举校验 `negotiate_drop_effect`。
 fn shell_spec_oracle(
     ctx: &ExternalDragContext,
     target_caps: TargetDropCapabilities,
@@ -87,7 +74,7 @@ fn shell_spec_oracle(
 ) -> DropEffect {
     let mut eff_bits = ctx.allowed_effects.bits() & target_caps.allowed_effects.bits() & 0b111;
     if ctx.is_virtual_files {
-        eff_bits &= 0b001; // 仅保留 COPY
+        eff_bits &= 0b001;
     }
     if eff_bits == 0 {
         return DropEffect::None;
@@ -187,7 +174,6 @@ fn ole_negotiation_full_64_state_matrix_matches_desktop_spec() {
                 actual, expected,
                 "mismatch for allowed=0x{allowed:x}, key_state=0x{mods:x}"
             );
-            // 结果必须是单一标准效果位或 NONE，且必定是 allowed 的子集。
             assert!(actual.count_ones() <= 1);
             assert_eq!(actual & !allowed, 0);
         }
@@ -371,7 +357,6 @@ fn negotiate_drop_effect_exhaustive_shell_truth_table() {
         ..Modifiers::default()
     };
 
-    // 1. COPY | LINK 只读/受管库源：即便同卷也绝不允许 MOVE，按 Shift 严格返回 None。
     let cl_base = ExternalDragContext {
         allowed_effects: copy_link,
         ..ExternalDragContext::default()
@@ -414,7 +399,6 @@ fn negotiate_drop_effect_exhaustive_shell_truth_table() {
         DropEffect::Link
     );
 
-    // 2. COPY | MOVE | LINK 文件系统源：FollowSystem 同卷 Move / 跨卷 Copy，AlwaysCopy 同卷 Copy + Shift Move。
     let cml_base = ExternalDragContext {
         allowed_effects: DropEffectMask::ALL,
         ..ExternalDragContext::default()
@@ -443,7 +427,6 @@ fn negotiate_drop_effect_exhaustive_shell_truth_table() {
         DropEffect::Move
     );
 
-    // 3. 虚拟文件强制收敛为仅 COPY（即使源宣称 ALL 且 preferred_effect=Move 且同卷）。
     let vf_ctx = ExternalDragContext {
         allowed_effects: DropEffectMask::ALL,
         preferred_effect: Some(DropEffect::Move),
@@ -481,7 +464,6 @@ fn negotiate_drop_effect_exhaustive_shell_truth_table() {
         DropEffect::None
     );
 
-    // 4. %TEMP% 通用安全护栏：FollowSystem 同卷默认降级 Copy，显式 Shift 仍允许 Move。
     let temp_ctx = ExternalDragContext {
         allowed_effects: DropEffectMask::ALL,
         is_from_temp_dir: true,
@@ -503,7 +485,6 @@ fn negotiate_drop_effect_exhaustive_shell_truth_table() {
         DropEffect::Move
     );
 
-    // 5. 右键拖拽：只要交集非空绝不返回 None（即便按住被禁修饰键），交集直接提供右键菜单裁剪子集。
     let rdrag_cl_shift = ExternalDragContext {
         allowed_effects: copy_link,
         modifiers: shift_only,
@@ -523,7 +504,6 @@ fn negotiate_drop_effect_exhaustive_shell_truth_table() {
         DropEffect::None
     );
 
-    // 6. 全状态穷举交叉验证（独立真值表预言机覆盖 8×4×5×2×2×2×4×2 = 10,240 种组合）。
     let target_caps_list = [forbidden, copy_only, same_vol, cross_vol];
     let modifiers_list = [
         Modifiers::default(),
@@ -586,7 +566,6 @@ fn negotiate_drop_effect_exhaustive_shell_truth_table() {
 
 #[test]
 fn temp_dir_guardrail_and_single_track_inbound_event_context_preservation() {
-    // 词法边界匹配：防止 `/tmp2` 误命中 `/tmp`，并正确剥离 `\\?\` 扩展前缀。
     assert!(is_path_under_dir_lexical(
         Path::new("/tmp/extract/a.png"),
         Path::new("/tmp")
@@ -607,7 +586,6 @@ fn temp_dir_guardrail_and_single_track_inbound_event_context_preservation() {
         sys_temp_file.clone(),
     ]));
 
-    // 单轨 InboundDragEvent 完整上下文保真与 ExternalDragContext 投影。
     let mods = Modifiers {
         control: true,
         shift: false,
@@ -653,7 +631,6 @@ fn temp_dir_guardrail_and_single_track_inbound_event_context_preservation() {
     assert_eq!(leave.phase, InboundDragPhase::Leave);
     assert!(!leave.is_drop());
 
-    // Hover 节流去重边界。
     assert!(should_dedup_drag_hover(
         Some((Some((10.0, 20.0)), mods)),
         Some((10.2, 20.1)),
@@ -670,7 +647,6 @@ fn temp_dir_guardrail_and_single_track_inbound_event_context_preservation() {
         Modifiers::default()
     ));
 
-    // O(1) 同步协商器注册表生命周期。
     let fake_hwnd: isize = 0x7FFF_1731;
     clear_inbound_drop_negotiator(fake_hwnd);
     assert!(lookup_inbound_drop_negotiator(fake_hwnd).is_none());
@@ -879,7 +855,6 @@ mod win32_sta_com_drop_target {
         in_operation: AtomicBool,
     }
 
-    /// 进程内模拟 `IDataObject` + `IDataObjectAsyncCapability`，记录全部 `SetData` 回写与异步生命周期。
     #[implement(IDataObject, IDataObjectAsyncCapability)]
     struct MockDragDataObject {
         hdrop_bytes: Option<Vec<u8>>,
@@ -1126,7 +1101,6 @@ mod win32_sta_com_drop_target {
                 },
             );
 
-            // 场景 A: COPY | LINK 只读源（同卷协商器下仍绝不 Move，Shift -> NONE，Alt -> LINK，Drop 回写 COPY）。
             let events_a: Rc<RefCell<Vec<InboundDragEvent>>> = Rc::new(RefCell::new(Vec::new()));
             let events_a_cb = Rc::clone(&events_a);
             let target_a =
@@ -1163,7 +1137,6 @@ mod win32_sta_com_drop_target {
             }
             assert_eq!(eff.0, DROPEFFECT_COPY_MASK);
 
-            // Shift 在 COPY | LINK 源上必须同步写回 DROPEFFECT_NONE。
             let mut eff_shift = DROPEFFECT(copy_link);
             unsafe {
                 target_a
@@ -1176,7 +1149,6 @@ mod win32_sta_com_drop_target {
             }
             assert_eq!(eff_shift.0, DROPEFFECT_NONE_MASK);
 
-            // Alt 在 COPY | LINK 源上同步写回 DROPEFFECT_LINK。
             let mut eff_alt = DROPEFFECT(copy_link);
             unsafe {
                 target_a
@@ -1189,7 +1161,6 @@ mod win32_sta_com_drop_target {
             }
             assert_eq!(eff_alt.0, DROPEFFECT_LINK_MASK);
 
-            // Drop（无修饰键）同步写回 COPY，且仅派发 1 次 Drop 事件（零双派发）。
             let mut eff_drop = DROPEFFECT(copy_link);
             unsafe {
                 target_a
@@ -1224,8 +1195,6 @@ mod win32_sta_com_drop_target {
             assert_eq!(drop_a.negotiated_effect, DropEffect::Copy);
             assert!(!drop_a.is_right_drag);
 
-            // 场景 B: COPY | MOVE | LINK 同卷优化移动，验证防双删协议：
-            // CFSTR_PERFORMEDDROPEFFECT == DROPEFFECT_NONE && CFSTR_LOGICALPERFORMEDDROPEFFECT == DROPEFFECT_MOVE。
             let events_b: Rc<RefCell<Vec<InboundDragEvent>>> = Rc::new(RefCell::new(Vec::new()));
             let events_b_cb = Rc::clone(&events_b);
             let target_b =
@@ -1284,7 +1253,6 @@ mod win32_sta_com_drop_target {
                 );
             }
 
-            // 场景 C: 右键拖拽 MK_RBUTTON 跨 Drop 保持（Drop 时 grfKeyState=0 仍保留 is_right_drag=true 且不提前写 SetData）。
             let events_c: Rc<RefCell<Vec<InboundDragEvent>>> = Rc::new(RefCell::new(Vec::new()));
             let events_c_cb = Rc::clone(&events_c);
             let target_c =
@@ -1336,8 +1304,6 @@ mod win32_sta_com_drop_target {
                 "right-drag Drop must defer SetData until context menu selection"
             );
 
-            // 场景 D: IDataObjectAsyncCapability 异步虚拟文件源：DragEnter 零 FileContents 请求，
-            // Drop 调用 StartOperation 并交接 VirtualFileDropHandle，后台流式落盘后配对 EndOperation。
             let events_d: Rc<RefCell<Vec<InboundDragEvent>>> = Rc::new(RefCell::new(Vec::new()));
             let events_d_cb = Rc::clone(&events_d);
             let target_d =

@@ -1,54 +1,30 @@
-//! 64 位深度排序键及 GPU OneSweep 基数排序 + 间接命令压缩的 CPU 参考实现。
-//!
-//! 实际计算在 GPU 上完成；保留本模块基于三个原因：
-//!
-//! 1. 将位布局集中定义在唯一位置，供计算着色器与测试共享；
-//! 2. 提供 CPU 参考实现，使单元测试可逐比特校验 GPU 输出；
-//! 3. [`build_indirect_runs`] 精确记录了排序后的键如何折叠为单帧提交的少量
-//!    `VkDrawIndirectCommand`。
-
 use crate::data::{DrawIndirectCommand, PassLayer, SubElement};
 
-/// 64 位排序键的位布局定义。
 pub mod bits {
-    /// 8 位 Pass / Portal 图层。
     pub const PASS_SHIFT: u32 = 56;
     pub const PASS_MASK: u64 = 0xff << PASS_SHIFT;
-    /// 16 位渲染图屏障 ID。
     pub const BARRIER_SHIFT: u32 = 40;
     pub const BARRIER_MASK: u64 = 0xffff << BARRIER_SHIFT;
-    /// 4 位管线变体。
     pub const VARIANT_SHIFT: u32 = 36;
     pub const VARIANT_MASK: u64 = 0xf << VARIANT_SHIFT;
-    /// 16 位拓扑 `z16` 序（位 `[35..20]`，与 `cull.comp` 单一布局对齐）。
     pub const Z_SHIFT: u32 = 20;
     pub const Z_MASK: u64 = 0xffff << Z_SHIFT;
-    /// 3 位子元素顺序（位 `[19..17]`，有效范围 `0..=7`）。
     pub const SUB_SHIFT: u32 = 17;
     pub const SUB_MASK: u64 = 0x7 << SUB_SHIFT;
     pub const MAX_Z: u32 = 0xffff;
     pub const MAX_SUB: u8 = 0x7;
     pub const MAX_BARRIER: u16 = 0xffff;
     pub const MAX_VARIANT: u8 = 0x0f;
-    /// `cull.comp` 16 位 Z 序偏移（位 `[35..20]`）。
     pub const CULL_Z_SHIFT: u32 = 20;
-    /// `cull.comp` 3 位子元素顺序偏移（位 `[19..17]`）。
     pub const CULL_SUB_SHIFT: u32 = 17;
-    /// `cull.comp` 17 位原始发射序号掩码（位 `[16..0]`，上限 `131_071`）。
     pub const CULL_ORDER_MASK: u32 = 0x1_ffff;
 }
 
-/// 打包后的 64 位深度排序键。
-///
-/// 升序排列可在同一 Pass 图层内得到严格由后向前的画家顺序，
-/// 且 Pass/Portal 图层始终排在画布图层之上。
 #[repr(transparent)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SortKey(pub u64);
 
 impl SortKey {
-    /// 构建与 `cull.comp` 一致的 16 位 `z16` 排序键：
-    /// `[layer 8 | barrier 16 | variant 4 | z16 16 | sub 3 | order 17]`。
     #[must_use]
     pub const fn new(layer: u8, barrier: u16, variant: u8, z: u32, sub: u8) -> Self {
         debug_assert!(sub <= bits::MAX_SUB, "sub must fit in 3 bits (0..=7)");
@@ -72,17 +48,11 @@ impl SortKey {
         )
     }
 
-    /// 根据语义图层与子元素类型构建排序键。
     #[must_use]
     pub const fn simple(layer: PassLayer, z: u32, sub: SubElement) -> Self {
         Self::new(layer as u8, 0, 0, z, sub as u8)
     }
 
-    /// 构造与 `cull.comp` 逐比特一致的 64 位剔除排序键：
-    /// `[layer 8 | barrier 16 | variant 4 | z16 16 | sub 3 | order 17]`。
-    ///
-    /// 将原始图元发射顺序编入低 17 位，确保同 `(z, SubElement)` 重叠图元即便被并发
-    /// `atomicAdd` 无序写入槽位，经基数排序后仍严格恢复 CPU 发射顺序。
     #[must_use]
     pub const fn from_cull(prefix: u64, z16: u16, sub: SubElement, emission_order: u32) -> Self {
         let order = if emission_order > bits::CULL_ORDER_MASK {
@@ -135,20 +105,17 @@ impl SortKey {
         ((self.0 & bits::SUB_MASK) >> bits::SUB_SHIFT) as u8
     }
 
-    /// 替换 Z 序同时保留其余字段。
     #[must_use]
     pub const fn with_z(self, z: u32) -> Self {
         let z = if z > bits::MAX_Z { bits::MAX_Z } else { z };
         Self((self.0 & !bits::Z_MASK) | ((z as u64) << bits::Z_SHIFT))
     }
 
-    /// 替换屏障 ID。
     #[must_use]
     pub const fn with_barrier(self, barrier: u16) -> Self {
         Self((self.0 & !bits::BARRIER_MASK) | ((barrier as u64) << bits::BARRIER_SHIFT))
     }
 
-    /// 定义单个间接绘制批次的 `(layer, barrier, variant)` 三元组。
     #[inline]
     #[must_use]
     pub const fn run_id(self) -> u32 {
@@ -156,15 +123,10 @@ impl SortKey {
     }
 }
 
-/// CPU 参考实现：基于 8 位数字的 LSD 基数排序。
-///
-/// 稳定、复杂度 O(8n) 且分配有界（仅一个暂存向量）。供测试校验 GPU 实现，
-/// 并在设备不支持 `shaderInt64` 时作为回退路径。
 pub fn radix_sort_u64(keys: &mut [u64]) {
     radix_sort_by(keys, |k| *k);
 }
 
-/// 带键提取器的稳定基数排序（允许直接排序 `(key, payload)` 对而无需二次间接寻址）。
 pub fn radix_sort_by<T, F>(items: &mut [T], key_of: F)
 where
     T: Copy + Default,
@@ -182,7 +144,6 @@ where
             let digit = ((key_of(item) >> shift) & 0xff) as usize;
             counts[digit] += 1;
         }
-        // 提前退出：仅有一个非空桶说明本趟排序无需搬移数据。
         if counts.iter().filter(|c| **c > 0).count() == 1 {
             continue;
         }
@@ -202,10 +163,6 @@ where
     items.copy_from_slice(&src);
 }
 
-/// 将已排序键数组折叠为连续的间接绘制批次。
-///
-/// 每当 `(pass, barrier, variant)` 三元组变化时即开启新批次——这正是渲染图
-/// 需要插入屏障或切换管线的位置，因此每个批次对应一条 `vkCmdDrawIndirect`。
 #[must_use]
 pub fn build_indirect_runs(keys: &[SortKey]) -> Vec<DrawIndirectCommand> {
     let mut runs: Vec<DrawIndirectCommand> = Vec::new();
@@ -226,7 +183,6 @@ pub fn build_indirect_runs(keys: &[SortKey]) -> Vec<DrawIndirectCommand> {
     runs
 }
 
-/// 批次列表覆盖的实例总数（用于压缩结果合理性校验）。
 #[must_use]
 pub fn total_instances(runs: &[DrawIndirectCommand]) -> u32 {
     runs.iter().map(|r| r.instance_count).sum()
@@ -298,7 +254,6 @@ mod tests {
         let overlay = SortKey::simple(PassLayer::Overlay, 1, SubElement::Background);
         assert!(behind < front);
         assert!(front < overlay, "portals always paint above the UI layer");
-        // 同一元素内部顺序：阴影 < 背景 < 内容 < 边框。
         let shadow = SortKey::simple(PassLayer::Ui, 10, SubElement::Shadow);
         let border = SortKey::simple(PassLayer::Ui, 10, SubElement::Border);
         assert!(shadow < behind);
@@ -372,7 +327,6 @@ mod tests {
     #[test]
     fn indirect_runs_cover_every_instance_exactly_once() {
         let mut keys: Vec<SortKey> = Vec::new();
-        // 3 个 UI 面板（各含 100 个图元）外加 50 个浮层项。
         for panel in 0..3u32 {
             for i in 0..100u32 {
                 keys.push(SortKey::simple(
@@ -415,7 +369,6 @@ mod tests {
     #[test]
     fn cull_sort_key_preserves_emission_order_across_concurrent_shuffle() {
         let prefix = (PassLayer::Ui as u64) << bits::PASS_SHIFT;
-        // 模拟同 (z, SubElement::Background) 多个重叠图元在 cull.comp 中被并发 atomicAdd 乱序写入。
         let shuffled_indices = [7u32, 2, 5, 0, 9, 1, 8, 3, 6, 4];
         let mut pairs: Vec<(u64, u32)> = shuffled_indices
             .iter()
@@ -446,7 +399,6 @@ mod tests {
         assert!(content_early < border_early);
         assert!(border_early < next_z_shadow);
 
-        // 超过 17 位上限的发射序号必须钳制而非溢出进 sub/z 位域。
         let clamped = SortKey::from_cull(prefix, 100, SubElement::Background, u32::MAX);
         assert!(clamped < content_early);
         assert_eq!(clamped.run_id(), content_early.run_id());

@@ -1,5 +1,3 @@
-//! L3 控制面网关离屏截图与 `settle` 像素/语义树一致性集成测试。
-
 #![cfg(all(feature = "control-plane", feature = "offscreen-test"))]
 
 use std::io::{Read, Write};
@@ -177,7 +175,6 @@ fn control_plane_settle_keeps_tree_and_offscreen_screenshot_consistent() {
 
     let client = std::thread::spawn(move || {
         let _guard = StopOnDrop(stop_bg);
-        // 1. 初始树与初始截图
         let (st, tree_before) = http_req(&addr_bg, &auth_bg, "GET", "/tree", None);
         assert_eq!(st, 200);
         assert!(tree_before.contains("Active OFF"));
@@ -188,7 +185,6 @@ fn control_plane_settle_keeps_tree_and_offscreen_screenshot_consistent() {
         let png_before =
             decode_base64(shot_before["base64"].as_str().expect("base64")).expect("decode png");
 
-        // 2. 点击切换按钮并等待 settle 帧稳定
         let (st, act_res) = http_req(
             &addr_bg,
             &auth_bg,
@@ -200,7 +196,6 @@ fn control_plane_settle_keeps_tree_and_offscreen_screenshot_consistent() {
         assert!(act_res.contains("Active ON"));
 
         std::thread::sleep(Duration::from_millis(50));
-        // 3. 再次截图（通过 MCP tools/call 验证）
         let (st, mcp_shot) = http_req(
             &addr_bg,
             &auth_bg,
@@ -223,7 +218,6 @@ fn control_plane_settle_keeps_tree_and_offscreen_screenshot_consistent() {
         );
     });
 
-    // 在当前线程用 OffscreenTestHarness 驱动运行时并响应截图回读
     let latest_frame = std::sync::Arc::new(std::sync::Mutex::new(
         harness.render_frame(0.0).expect("initial render_frame"),
     ));
@@ -338,14 +332,12 @@ fn headless_offscreen_single_window_staged_gesture_and_ctl_screenshots() {
     let token = manifest.token.clone().expect("bearer token");
     let auth = format!("Bearer {token}");
 
-    // 1. 校验 /status 正确暴露 headless 与 offscreen 状态
     let (st, status_body) = http_req(&addr, &auth, "GET", "/status", None);
     assert_eq!(st, 200);
     let status_json: Value = serde_json::from_str(&status_body).expect("status json");
     assert_eq!(status_json["headless"], Value::Bool(true));
     assert_eq!(status_json["offscreen"], Value::Bool(true));
 
-    // 2. 通过 ctl 执行分阶段手势：begin -> move（中途保持手势活跃并落盘 --desktop 证据）
     let begin_args: Vec<String> = vec![
         "--addr",
         &addr,
@@ -383,7 +375,6 @@ fn headless_offscreen_single_window_staged_gesture_and_ctl_screenshots() {
     .collect();
     run_ctl_args(&move_args, Some("l3-headless-single")).expect("ctl gesture move");
 
-    // 3. 在拖拽中途分别抓取单窗截屏与 --desktop 虚拟桌面合成截屏
     let (st, win_shot_body) = http_req(&addr, &auth, "GET", "/screenshot", None);
     assert_eq!(st, 200);
     let win_shot: DesktopScreenshotResult =
@@ -410,7 +401,6 @@ fn headless_offscreen_single_window_staged_gesture_and_ctl_screenshots() {
     assert_eq!(meta.windows[0].purpose, "main");
     assert!(meta.windows[0].visible);
 
-    // 4. 通过 ctl screenshot --desktop 落盘 PNG 并校验头与尺寸
     let shot_cli_args: Vec<String> = vec![
         "--addr",
         &addr,
@@ -427,7 +417,6 @@ fn headless_offscreen_single_window_staged_gesture_and_ctl_screenshots() {
     let disk_png = std::fs::read(&out_png).expect("read saved desktop png");
     assert_valid_png_bytes(&disk_png, 320, 260);
 
-    // 5. 校验 MCP screenshot 工具支持 desktop=true 并返回图像与元数据 JSON
     let (st, mcp_body) = http_req(
         &addr,
         &auth,
@@ -451,7 +440,6 @@ fn headless_offscreen_single_window_staged_gesture_and_ctl_screenshots() {
         serde_json::from_str(mcp_meta_text).expect("parse mcp desktop metadata");
     assert_eq!(mcp_meta.windows.len(), 1);
 
-    // 6. 校验 --dump-dir --desktop 落盘的合成截图与诊断 JSON
     let move_png = std::fs::read(dump_dir.join("step-002-move.png")).expect("read dump png");
     assert_valid_png_bytes(&move_png, 320, 260);
     let move_json_text =
@@ -464,7 +452,6 @@ fn headless_offscreen_single_window_staged_gesture_and_ctl_screenshots() {
     );
     assert!(move_json["desktopMetadata"]["windows"].is_array());
 
-    // 7. 提交手势并清理宿主线程
     let commit_args: Vec<String> = vec!["--addr", &addr, "--token", &token, "gesture", "commit"]
         .into_iter()
         .map(str::to_owned)
@@ -534,7 +521,6 @@ fn headless_offscreen_multi_window_virtual_desktop_composite_screenshot() {
     let token = manifest.token.clone().expect("bearer token");
     let auth = format!("Bearer {token}");
 
-    // 等待多窗宿主完成全部 3 个虚拟桌面窗口向网关的初始同步注册。
     let mut status_json: Value = Value::Null;
     for _ in 0..80 {
         let (st, status_body) = http_req(&addr, &auth, "GET", "/status", None);
@@ -553,7 +539,6 @@ fn headless_offscreen_multi_window_virtual_desktop_composite_screenshot() {
         "all 3 virtual desktop windows must be registered"
     );
 
-    // 启动分阶段手势并在拖拽中途抓取单窗与多窗 Z 序虚拟桌面合成图
     let (st, _) = http_req(
         &addr,
         &auth,
@@ -578,7 +563,6 @@ fn headless_offscreen_multi_window_virtual_desktop_composite_screenshot() {
     let move_json: Value = serde_json::from_str(&move_body).expect("move json");
     assert_eq!(move_json["active"], Value::Bool(true));
 
-    // 单窗截屏（320x240）
     let (st, single_body) = http_req(&addr, &auth, "GET", "/screenshot?window=main", None);
     assert_eq!(st, 200);
     let single_shot: DesktopScreenshotResult =
@@ -587,7 +571,6 @@ fn headless_offscreen_multi_window_virtual_desktop_composite_screenshot() {
     let single_png = decode_base64(&single_shot.base64).expect("decode single png");
     assert_valid_png_bytes(&single_png, 320, 240);
 
-    // POST /screenshot scope="desktop" 多窗 Z 序虚拟桌面合成截屏（画布应为 600x240）
     let (st, comp_body) = http_req(
         &addr,
         &auth,

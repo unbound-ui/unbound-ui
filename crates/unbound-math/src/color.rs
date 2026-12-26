@@ -1,17 +1,8 @@
-//! 线性光色彩、sRGB 传输函数、Oklab 与 RGBA16F LUT 打包。
-//!
-//! 所有颜色标记均位于**线性空间**中，使半透明叠加、
-//! 渐变插值与抗锯齿边缘按物理规律正确混合，避免产生暗边。提供 Oklab
-//! 用于**调色**（感知均匀的亮度渐变），在送入 GPU 前均会转换回线性空间。
-//!
-//!
-
 use bytemuck::{Pod, Zeroable};
 use core::ops::{Add, Mul, Sub};
 
 use crate::f16::f32_to_f16;
 
-/// 8-bit sRGB 分量到线性光的编译期精确查找表（与 `srgb_to_linear(i as f32 / 255.0)` 逐位一致）。
 const SRGB8_TO_LINEAR_LUT: [f32; 256] = [
     0.0_f32,
     0.000303527_f32,
@@ -271,8 +262,6 @@ const SRGB8_TO_LINEAR_LUT: [f32; 256] = [
     1.0_f32,
 ];
 
-/// 线性光 RGBA，各分量标称范围为 `[0, 1]`，但不做截断，以便 HDR 广色域
-/// 交换链承载大于 1 的值。
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable, serde::Serialize, serde::Deserialize)]
 pub struct Color {
@@ -305,7 +294,6 @@ impl Color {
         Self::new(r, g, b, 1.0)
     }
 
-    /// 从 8 位 **sRGB** 分量构建（即设计师输入的值）。
     #[inline]
     #[must_use]
     pub fn from_srgb8(r: u8, g: u8, b: u8, a: u8) -> Self {
@@ -317,7 +305,6 @@ impl Color {
         )
     }
 
-    /// 从 `#RRGGBB` / `#RRGGBBAA` 十六进制字面量（sRGB）构建。
     #[must_use]
     pub fn from_hex(hex: u32) -> Self {
         Self::from_srgb8(
@@ -349,33 +336,27 @@ impl Color {
         [self.r, self.g, self.b, self.a]
     }
 
-    /// 预乘 Alpha 形式，用于直通 Alpha 混合管线。
     #[inline]
     #[must_use]
     pub fn premultiplied(self) -> Self {
         Self::new(self.r * self.a, self.g * self.a, self.b * self.a, self.a)
     }
 
-    /// Oklab 表示形式（感知均匀）。
     #[must_use]
     pub fn to_oklab(self) -> Oklab {
         Oklab::from_linear(self)
     }
 
-    /// 感知亮度，范围 `[0, 1]`（Oklab `L` 分量）。
     #[must_use]
     pub fn luminance_perceptual(self) -> f32 {
         self.to_oklab().l
     }
 
-    /// 相对亮度（WCAG 标准），线性空间。
     #[must_use]
     pub fn luminance(self) -> f32 {
         0.2126 * self.r + 0.7152 * self.g + 0.0722 * self.b
     }
 
-    /// 打包为四个 IEEE binary16 字——对应 `RGBA16F` 主题 LUT 元素布局
-    /// （`theme_lut_bda`）。
     #[inline]
     #[must_use]
     pub fn to_rgba16f(self) -> [u16; 4] {
@@ -387,8 +368,6 @@ impl Color {
         ]
     }
 
-    /// 线性空间线性插值（切勿在 sRGB 中插值，否则会导致渐变发灰）。
-    ///
     #[must_use]
     pub fn lerp(self, other: Self, t: f32) -> Self {
         Self::new(
@@ -399,8 +378,6 @@ impl Color {
         )
     }
 
-    /// Oklab 插值——用于渐变和主题过渡的感知均匀色阶。
-    ///
     #[must_use]
     pub fn lerp_oklab(self, other: Self, t: f32) -> Self {
         self.to_oklab().lerp(other.to_oklab(), t).to_linear()
@@ -446,7 +423,6 @@ impl Sub for Color {
     }
 }
 
-/// 8 位 sRGB 颜色，主题文件的编写与存储格式。
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
 pub struct Srgba {
@@ -470,7 +446,6 @@ impl Srgba {
     }
 }
 
-/// sRGB 电光传输函数（EOTF）。
 #[inline]
 #[must_use]
 pub fn srgb_to_linear(c: f32) -> f32 {
@@ -481,7 +456,6 @@ pub fn srgb_to_linear(c: f32) -> f32 {
     }
 }
 
-/// 逆 sRGB 传输函数（OETF）。
 #[inline]
 #[must_use]
 pub fn linear_to_srgb(c: f32) -> f32 {
@@ -492,7 +466,6 @@ pub fn linear_to_srgb(c: f32) -> f32 {
     }
 }
 
-/// 感知均匀的 Oklab 颜色。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Oklab {
     pub l: f32,
@@ -502,7 +475,6 @@ pub struct Oklab {
 }
 
 impl Oklab {
-    /// 将线性 sRGB 转换为 Oklab（Björn Ottosson 矩阵）。
     #[must_use]
     pub fn from_linear(c: Color) -> Self {
         let l = 0.412_221_47 * c.r + 0.536_332_55 * c.g + 0.051_445_99 * c.b;
@@ -521,7 +493,6 @@ impl Oklab {
         }
     }
 
-    /// 转换回线性 sRGB。
     #[must_use]
     pub fn to_linear(self) -> Color {
         let l_ = self.l + 0.396_337_78 * self.a + 0.215_803_76 * self.b;
@@ -540,7 +511,6 @@ impl Oklab {
         )
     }
 
-    /// 在 Oklab 空间插值（用于渐变色阶与主题淡入淡出）。
     #[must_use]
     pub fn lerp(self, other: Self, t: f32) -> Self {
         Self {
@@ -551,15 +521,12 @@ impl Oklab {
         }
     }
 
-    /// 感知亮度差——主题逻辑据此判断表面是否为“深色”，从而决定是否需要
-    /// 笔画加粗补偿（stem darkening）。
     #[must_use]
     pub fn is_dark(self) -> bool {
         self.l < 0.5
     }
 }
 
-/// 极坐标形式的感知均匀色彩空间（OKLCH：亮度 `l`、色度 `c`、色相角 `h_deg` 度、透明度 `alpha`）。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Oklch {
     pub l: f32,
@@ -575,7 +542,6 @@ impl Oklch {
         Self { l, c, h_deg, alpha }
     }
 
-    /// 从 [`Oklab`] 转换至 [`Oklch`]。
     #[must_use]
     pub fn from_oklab(lab: Oklab) -> Self {
         let c_sq = lab.a * lab.a + lab.b * lab.b;
@@ -599,7 +565,6 @@ impl Oklch {
         }
     }
 
-    /// 转换回 [`Oklab`]。
     #[inline]
     #[must_use]
     pub fn to_oklab(self) -> Oklab {
@@ -612,13 +577,11 @@ impl Oklch {
         }
     }
 
-    /// 从线性 sRGB [`Color`] 构建。
     #[must_use]
     pub fn from_linear(c: Color) -> Self {
         Self::from_oklab(c.to_oklab())
     }
 
-    /// 转换回线性 sRGB [`Color`]（超出色域时固定 `L` 与 `H` 二分降彩度，保色相映射至 sRGB 色域边界）。
     #[must_use]
     pub fn to_linear(self) -> Color {
         #[inline]
@@ -649,7 +612,6 @@ impl Oklch {
             );
         }
 
-        // 仅计算一次 sin_cos 并复用于初始直算与超色域二分阶段。
         let (sin_h, cos_h) = self.h_deg.to_radians().sin_cos();
         let raw = Oklab {
             l: self.l,
@@ -661,11 +623,6 @@ impl Oklch {
         if in_srgb_gamut(raw) {
             return Color::new(raw.r, raw.g, raw.b, alpha);
         }
-
-        // 线性 RGB 超出 [0, 1] 时禁止直接逐通道 clamp（会导致高饱和红/橙/蓝明显偏色相），
-        // 改为固定亮度 L 与色相 H，在 [0, min(self.c, 0.5)] 上二分查找 sRGB 色域边界最大合法彩度：
-        // sRGB 色域在 Oklab 内的最大彩度不超过 ~0.35，将上界封顶于 0.5 可防止极大有限彩度
-        // （如 1e30 / f32::MAX）引发中点溢出或 24 轮二分无法收敛而坍缩为灰色。
 
         let mut lo = 0.0_f32;
         let mut hi = self.c.min(0.5);
@@ -714,13 +671,11 @@ impl Color {
         }
     }
 
-    /// 从 [`Oklch`] 构建线性 [`Color`]。
     #[must_use]
     pub fn from_oklch(l: f32, c: f32, h_deg: f32, a: f32) -> Self {
         Oklch::new(l, c, h_deg, a).to_linear()
     }
 
-    /// 转换至 [`Oklch`]。
     #[must_use]
     pub fn to_oklch(self) -> Oklch {
         Oklch::from_linear(self)
@@ -785,19 +740,14 @@ mod tests {
 
     #[test]
     fn oklab_lightness_of_srgb_mid_grey_is_about_0_6() {
-        // Oklab 的 L 为感知亮度，因此 sRGB 0.5 落在约 0.5987 而非 0.5——
-        // 这正是将其用于渐变色阶的意义所在。
         let l = Color::from_srgb8(128, 128, 128, 255).to_oklab().l;
         assert!((l - 0.598_7).abs() < 0.01, "L = {l}");
     }
 
     #[test]
     fn interpolation_never_produces_dark_fringe() {
-        // 黑到白的线性空间插值必须等于算术平均值。
         let mid = Color::BLACK.lerp(Color::WHITE, 0.5);
         assert!((mid.r - 0.5).abs() < 1e-6);
-        // sRGB 空间插值会得到 0.5 sRGB == 0.214 线性值；断言当前结果
-        // 明显高于该值。
         assert!(mid.r > srgb_to_linear(0.5));
     }
 
@@ -824,7 +774,6 @@ mod tests {
             d.min(360.0 - d)
         }
 
-        // 高饱和红、橙、蓝在目标亮度下均超出 sRGB 色域，二分降彩度后应保持亮度与色相角不变。
         let cases = [
             ("red", Oklch::new(0.65, 0.30, 29.0, 1.0)),
             ("orange", Oklch::new(0.72, 0.26, 55.0, 1.0)),
@@ -910,21 +859,18 @@ mod tests {
             assert!((0.0..=1.0).contains(&c.a));
         }
 
-        // 极大有限彩度（如 1e30 / f32::MAX）应收敛到 sRGB 色域边界而非溢出或坍缩为中性灰。
         for extreme_c in [1.0e30_f32, f32::MAX] {
             let mapped = Oklch::new(0.65, extreme_c, 30.0, 1.0).to_linear();
             assert!(mapped.is_finite());
             assert!((0.0..=1.0).contains(&mapped.r));
             assert!((0.0..=1.0).contains(&mapped.g));
             assert!((0.0..=1.0).contains(&mapped.b));
-            // 30° 暖红色相在色域边界处 R 通道必须明显高于 B 通道，不得坍缩为灰色。
             assert!(
                 mapped.r - mapped.b > 0.1,
                 "extreme chroma {extreme_c} must map to gamut boundary, got {mapped:?}"
             );
         }
 
-        // Oklab -> Oklch 在极大有限分量（平方溢出 f32::MAX）时仍应返回有限彩度。
         let huge_lab = Oklab {
             l: 0.5,
             a: 3.0e30,

@@ -1,9 +1,3 @@
-//! 工具提示延迟计时、Win11 默认样式、自动换行与富内容容器集成测试。
-//!
-//! 本 crate 尚无定时器队列，因此 [`TooltipDelay`] 是本地截止时间值：
-//! 通过 `schedule` 注册，每帧通过 `poll` 读取。此处使用模拟时钟测试这两部分，
-//! 并覆盖 ADR-0030 要求的 Win11 Fluent 默认外观与纯展示富内容容器契约。
-
 use unbound_input::HitRegion;
 use unbound_math::{Rect, Vec2};
 use unbound_text::{GlyphCache, TextEngine};
@@ -50,7 +44,6 @@ fn scheduling_registers_the_delay_and_polling_opens_the_bubble() {
     assert!(state.visible());
     assert_eq!(state.hovered_ms(), 400.0);
 
-    // 每帧重复注册同一节点会保留原始截止时间。
     state.schedule(&desc, Some(7), 1_500.0);
     assert_eq!(state.delay(), Some(TooltipDelay::start(1_000.0, 400.0)));
     assert!(!state.poll(1_500.0), "the visibility did not change again");
@@ -163,7 +156,6 @@ fn win11_fluent_default_shell_uses_card_border_and_asymmetric_padding() {
     );
     assert_eq!(collector.primitives[0].border_width(), TOOLTIP_BORDER_WIDTH);
 
-    // 兼容既有 Vec2 对称内边距调用方。
     let symmetric = d.with_padding(Vec2::new(10.0, 6.0));
     assert_eq!(symmetric.padding, TooltipPadding::new(10.0, 6.0, 10.0, 6.0));
 }
@@ -191,7 +183,6 @@ fn rich_tooltip_container_composes_kbd_and_enforces_pointer_passthrough() {
         let mut kbd = KbdDesc::sized_at(content.origin, "Ctrl", KbdSize::Sm);
         kbd.z = z;
         let mut child: WidgetOutput = emit_kbd(51, &kbd, ControlState::default(), &[]);
-        // 即使内部误带命中区域与焦点能力，纯展示契约也必须剥离。
         child.hit = Some(HitRegion::ui(51, u32::from(z), content));
         child.focusable = true;
         child

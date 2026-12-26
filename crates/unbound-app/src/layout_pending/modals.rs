@@ -1,14 +1,3 @@
-//! `StandardModal` 单帧内容适应测量、局部子树重排与居中热区同步阶段（ADR-0118）。
-//!
-//! 在 `layout_pending` 首趟 Taffy 求解结束之后、图元发射循环开始之前运行：
-//! 1. 基于首趟自然测量尺寸与内部 `adaptive_scroll_view_with` 未裁切内容尺寸计算真实 `content_fit`；
-//! 2. 严格按整窗扣除 `DIALOG_VIEWPORT_INSET`（不扣除底层非模态 `ExclusionZone`）计算居中对称安全区，
-//!    并产出当帧唯一 [`ResolvedResizeBounds`]；
-//! 3. 仅当用户期望尺寸（拖拽预览优先于持久化存储）与首趟测量尺寸存在偏差时，传入显式安全区
-//!    `available_space` 执行单次局部子树重排，保持未锁轴自适应跟随折行变化；
-//! 4. 按 [`ModalPlacement`] 同步平移卡片子树至精确居中或贴边坐标，并基于最终卡片矩形同步 8 向
-//!    缩放热区、`OverlayStack` 边界与 `RegisteredResizableModal` 注册记录。
-
 use unbound_abi::Dim;
 use unbound_math::{Rect, Vec2};
 use unbound_world::{NodeId, UiWorld};
@@ -26,7 +15,6 @@ use crate::{AppRuntime, Application};
 const MODAL_ANCHOR_GAP: f32 = 8.0;
 
 impl<A: Application> AppRuntime<A> {
-    /// 单帧解析所有可缩放 `StandardModal` 的内容适应边界、局部重排、居中坐标与 8 向缩放热区。
     #[inline(never)]
     pub(super) fn resolve_resizable_modals(&mut self, font_scale: f32) {
         self.registered_resizable_modals.clear();
@@ -38,7 +26,6 @@ impl<A: Application> AppRuntime<A> {
         let viewport = self.ctx.viewport;
         let vp_w = viewport.x.max(0.0);
         let vp_h = viewport.y.max(0.0);
-        // 居中模态框严格遵循整窗对称安全区，绝不扣除底层非模态工具条 `ExclusionZone`。
         let safe_size = Vec2::new(
             (vp_w - DIALOG_VIEWPORT_INSET).max(1.0).min(vp_w.max(1.0)),
             (vp_h - DIALOG_VIEWPORT_INSET).max(1.0).min(vp_h.max(1.0)),
@@ -117,7 +104,6 @@ impl<A: Application> AppRuntime<A> {
             let final_card_rect =
                 Rect::new(final_origin.x, final_origin.y, final_size.x, final_size.y);
 
-            // 基于最终卡片矩形同步更新 8 向缩放热区节点，彻底消除首帧或高度自适应变化时的热区漂移。
             let registered_handles = sync_resize_handle_nodes(
                 &mut self.world,
                 final_card_rect,
@@ -142,7 +128,6 @@ impl<A: Application> AppRuntime<A> {
     }
 }
 
-/// 为可缩放 `StandardModal` 覆写卡片根节点局部重排样式：锁定轴写为 `Dim::px`，未锁轴保持自适应或默认尺寸。
 fn apply_modal_relayout_desc(
     world: &mut UiWorld,
     card_node: NodeId,
@@ -188,7 +173,6 @@ fn apply_modal_relayout_desc(
     world.set_desc(card_node, desc);
 }
 
-/// 按 [`ModalPlacement`] 与最终尺寸计算模态卡片在视口内的精确左上角坐标。
 fn resolve_modal_origin(placement: ModalPlacement, viewport: Vec2, size: Vec2) -> Vec2 {
     let vp_w = viewport.x.max(0.0);
     let vp_h = viewport.y.max(0.0);

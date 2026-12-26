@@ -1,9 +1,3 @@
-//! L2 无头集成测试：通过真实指针坐标流验证受控 `SplitPane` 分隔条拖拽、双钳制、
-//! 等分磁吸、双击复位、顶部死区与外部受控权重回写同步。
-//!
-//! 本测试严禁手工伪造 `AppEvent::Drag`，全部交互严格经由
-//! `pointer_move -> pointer_down(x, y) -> pointer_move(x', y') -> pointer_up` 真实坐标流驱动。
-
 use std::sync::{Arc, Mutex};
 
 use unbound_abi::RawNodeDesc;
@@ -33,7 +27,6 @@ struct ControlledSplitApp {
     on_handle_double_click: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
-/// 共享分屏比例与回调日志类型别名。
 type SharedRatio = Arc<Mutex<f32>>;
 type RatioLog = Arc<Mutex<Vec<f32>>>;
 
@@ -79,7 +72,6 @@ impl Application for ControlledSplitApp {
         _event: AppEvent,
         _ctx: &mut AppContext,
     ) -> EventOutcome {
-        // 同步外部写回的最新受控权重。
         let synced = *self.shared_ratio.lock().expect("lock");
         if (state.ratio - synced).abs() > 1e-6 {
             state.ratio = synced;
@@ -88,7 +80,6 @@ impl Application for ControlledSplitApp {
     }
 
     fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
-        // 外部受控比例作为单一事实源传入 `with_ratio`。
         let external_ratio = *self.shared_ratio.lock().expect("lock");
         let ratio = if (external_ratio - state.ratio).abs() > 1e-6 {
             external_ratio
@@ -139,14 +130,12 @@ fn real_pointer_drag_on_6px_divider_updates_preview_and_commits_on_release() {
     let start = spacer.center();
     assert!((start.x - 500.0).abs() < 0.5);
 
-    // 真实坐标流：移至 6px 分隔条中心 -> 按下 -> 拖动至 x=650（先跨过 drag_slop 再移动到位）。
     rt.pointer_move(start);
     rt.pointer_down(start, PointerButton::Left);
     rt.pointer_move(Vec2::new(520.0, start.y));
     rt.pointer_move(Vec2::new(650.0, start.y));
     rt.frame(1.0 / 60.0);
 
-    // 拖动过程中实时预览跟随，但松手前不得触发 commit。
     let first_during_drag = rt.widget_rect(FIRST_KEY).expect("first pane rect");
     assert!(
         (first_during_drag.width() - 647.0).abs() < 4.0,
@@ -162,7 +151,6 @@ fn real_pointer_drag_on_6px_divider_updates_preview_and_commits_on_release() {
         "commit callback must not fire before pointer release"
     );
 
-    // 松手后触发单次提交并写回外部受控比例。
     rt.pointer_up(Vec2::new(650.0, start.y), PointerButton::Left);
     rt.frame(1.0 / 60.0);
 
@@ -172,7 +160,6 @@ fn real_pointer_drag_on_6px_divider_updates_preview_and_commits_on_release() {
     assert!((committed - 647.0 / 994.0).abs() < 0.01);
     assert!((*shared_ratio.lock().expect("lock") - committed).abs() < 1e-5);
 
-    // 再推进一帧验证受控同步保持稳定。
     rt.frame(1.0 / 60.0);
     let first_after = rt.widget_rect(FIRST_KEY).expect("first pane rect");
     assert!((first_after.width() - committed * 994.0).abs() < 1.5);
@@ -180,7 +167,6 @@ fn real_pointer_drag_on_6px_divider_updates_preview_and_commits_on_release() {
 
 #[test]
 fn real_pointer_drag_enforces_dual_clamping_ratio_min_pixels_and_degradation() {
-    // 1. 宽视口（1000px，净宽 994px）：180/994=0.181 < 0.20，比例钳制 [0.20, 0.80] 主导。
     let (app_wide, _, _, commit_wide) = ControlledSplitApp::new(0.5, 6.0, 0.0);
     let mut rt_wide = AppRuntime::new(app_wide, Vec2::new(1000.0, 600.0));
     rt_wide.frame(0.0);
@@ -207,7 +193,6 @@ fn real_pointer_drag_enforces_dual_clamping_ratio_min_pixels_and_degradation() {
         "wide viewport should clamp at min_ratio=0.20"
     );
 
-    // 2. 中等视口（600px，净宽 594px）：180/594=0.303 > 0.20，最小 180px 主导。
     let (app_mid, _, _, commit_mid) = ControlledSplitApp::new(0.5, 6.0, 0.0);
     let mut rt_mid = AppRuntime::new(app_mid, Vec2::new(600.0, 400.0));
     rt_mid.frame(0.0);
@@ -227,7 +212,6 @@ fn real_pointer_drag_enforces_dual_clamping_ratio_min_pixels_and_degradation() {
         (*commit_mid.lock().expect("lock").last().expect("commit") - 180.0 / 594.0).abs() < 1e-3
     );
 
-    // 3. 窄视口（300px，净宽 294px）：2 * 180 = 360 > 294，自动退化为等分 147px。
     let (app_narrow, _, _, _) = ControlledSplitApp::new(0.5, 6.0, 0.0);
     let mut rt_narrow = AppRuntime::new(app_narrow, Vec2::new(300.0, 400.0));
     rt_narrow.frame(0.0);
@@ -252,7 +236,6 @@ fn real_pointer_drag_magnetic_snap_double_click_reset_and_controlled_sync() {
     let spacer = rt.widget_rect(SPACER_KEY).expect("spacer");
     let start_x = spacer.center().x;
 
-    // 1. 顶部死区验证（y=20 < 40）：拖动不得生效。
     rt.pointer_move(Vec2::new(start_x, 20.0));
     rt.pointer_down(Vec2::new(start_x, 20.0), PointerButton::Left);
     rt.pointer_move(Vec2::new(700.0, 20.0));
@@ -263,7 +246,6 @@ fn real_pointer_drag_magnetic_snap_double_click_reset_and_controlled_sync() {
         "dragging inside top_dead_zone must be ignored"
     );
 
-    // 2. 等分磁吸验证（handle=6px -> 阈值 12px）：拖至 x=508（距中线 500 仅 8px <= 12px）应吸附至 0.5。
     rt.pointer_move(Vec2::new(start_x, 300.0));
     rt.pointer_down(Vec2::new(start_x, 300.0), PointerButton::Left);
     rt.pointer_move(Vec2::new(508.0, 300.0));
@@ -275,7 +257,6 @@ fn real_pointer_drag_magnetic_snap_double_click_reset_and_controlled_sync() {
         *shared_ratio.lock().expect("lock")
     );
 
-    // 3. 拖离磁吸区至 x=720，再通过真实双击坐标流一键复位 0.5。
     let mid_x = rt.widget_rect(SPACER_KEY).expect("spacer").center().x;
     rt.pointer_move(Vec2::new(mid_x, 300.0));
     rt.pointer_down(Vec2::new(mid_x, 300.0), PointerButton::Left);
@@ -284,7 +265,6 @@ fn real_pointer_drag_magnetic_snap_double_click_reset_and_controlled_sync() {
     rt.frame(1.0 / 60.0);
     assert!(*shared_ratio.lock().expect("lock") > 0.70);
 
-    // 推进 0.6s 避免与上次交互重叠，随后执行连续两次真实点击触发双击复位。
     rt.frame(0.6);
     let moved_center = Vec2::new(
         rt.widget_rect(SPACER_KEY).expect("spacer").center().x,
@@ -306,7 +286,6 @@ fn real_pointer_drag_magnetic_snap_double_click_reset_and_controlled_sync() {
     let second_reset = rt.widget_rect(SECOND_KEY).expect("second pane");
     assert!((first_reset.width() - second_reset.width()).abs() < 1.0);
 
-    // 4. 外部受控权重直接变更（模拟外部布局切换/撤销），下一帧应立即同步反映。
     *shared_ratio.lock().expect("lock") = 0.30;
     rt.state_mut().ratio = 0.30;
     rt.invalidate();
@@ -325,7 +304,6 @@ fn child_focus_arrow_keys_do_not_resize_enclosing_split_pane() {
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
     rt.frame(0.0);
 
-    // 聚焦第二个子窗格（而非 SplitPane 分隔条自身），按下左右方向键绝不应触发分栏比例变更。
     let second_center = rt.widget_rect(SECOND_KEY).expect("second pane").center();
     rt.pointer_move(second_center);
     rt.pointer_down(second_center, PointerButton::Left);
@@ -366,7 +344,6 @@ fn custom_handle_double_click_overrides_default_reset_while_preserving_drag_and_
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
     rt.frame(0.0);
 
-    // 1. 真实双击分隔条：触发自定义双击回调并跳过均分 0.5 复位。
     let center = rt.widget_rect(SPACER_KEY).expect("spacer").center();
     rt.pointer_move(center);
     rt.pointer_down(center, PointerButton::Left);
@@ -400,7 +377,6 @@ fn custom_handle_double_click_overrides_default_reset_while_preserving_drag_and_
         first_after_dbl.width()
     );
 
-    // 2. 推进 0.6s 结束双击窗口后，单击拖拽仍正常预览与提交，不误触发双击回调。
     rt.frame(0.6);
     let drag_start = rt.widget_rect(SPACER_KEY).expect("spacer").center();
     rt.pointer_move(drag_start);
@@ -414,7 +390,6 @@ fn custom_handle_double_click_overrides_default_reset_while_preserving_drag_and_
     assert_eq!(commit_log.lock().expect("lock").len(), 1);
     assert!(*shared_ratio.lock().expect("lock") > 0.60);
 
-    // 3. 分隔条保持焦点时，键盘方向键微调仍正常工作且不误触发双击回调。
     let ratio_before_key = *shared_ratio.lock().expect("lock");
     rt.key(AppKey::Right, true, Modifiers::default());
     rt.frame(1.0 / 60.0);

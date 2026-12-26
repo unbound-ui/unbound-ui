@@ -1,9 +1,3 @@
-//! 轻量级 2D 批量绘制原语列表。
-//!
-//! 面向高频 2D 矢量图元（波形柱、刻度线、网格、折线、圆点等）提供零 Taffy 子节点开销的
-//! 批量发射通道：所有命令坐标均以宿主容器 `bounds.origin` 为原点，经 [`emit_draw_list`]
-//! 直接打包为 [`GpuPrimitiveInstance`] 与 [`GpuPayload`] 并可选挂载单一 AABB 裁剪节点。
-
 use std::borrow::Cow;
 use unbound_canvas::ResolvedTileDraw;
 use unbound_gpu::HdrInspectorParams;
@@ -22,17 +16,13 @@ use crate::ergonomics::{AlignX, AlignY, TextCtx};
 use crate::surface_fill::GradientDirection;
 use crate::{WidgetOutput, primitive};
 
-/// Color source for 2D draw list commands (geometry, glyphs, and text).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Draw2dColor {
-    /// Theme palette token resolved dynamically on the GPU.
     Token(Token),
-    /// Direct sRGB RGBA8 color passed via `PrimFlags::DIRECT_RGBA_FILL` / `DIRECT_RGBA_BORDER`.
     Rgba([u8; 4]),
 }
 
 impl Draw2dColor {
-    /// Returns `true` if this color is fully transparent and produces no visible output.
     #[must_use]
     pub const fn is_transparent(self) -> bool {
         match self {
@@ -54,10 +44,8 @@ impl From<[u8; 4]> for Draw2dColor {
     }
 }
 
-/// 单条 2D 批量绘制命令（坐标均相对于容器 `bounds.origin`）。
 #[derive(Clone, Debug, PartialEq)]
 pub enum Draw2dCommand {
-    /// 直角矩形（支持填充、描边或纯描边）。
     Rect {
         rect: Rect,
         fill: Draw2dColor,
@@ -65,7 +53,6 @@ pub enum Draw2dCommand {
         stroke_width: f32,
         opacity: f32,
     },
-    /// 四角独立圆角矩形（支持填充、描边或纯描边）。
     RoundedRect {
         rect: Rect,
         radii: [f32; 4],
@@ -74,7 +61,6 @@ pub enum Draw2dCommand {
         stroke_width: f32,
         opacity: f32,
     },
-    /// 单段直线（通过退化二次 Bézier 曲线解析抗锯齿渲染）。
     Line {
         start: Vec2,
         end: Vec2,
@@ -82,7 +68,6 @@ pub enum Draw2dCommand {
         width: f32,
         opacity: f32,
     },
-    /// 折线或多边形轮廓（支持可选闭合）。
     Polyline {
         points: Vec<Vec2>,
         color: Draw2dColor,
@@ -90,7 +75,6 @@ pub enum Draw2dCommand {
         closed: bool,
         opacity: f32,
     },
-    /// 圆形（支持填充、描边或纯描边）。
     Circle {
         center: Vec2,
         radius: f32,
@@ -99,13 +83,11 @@ pub enum Draw2dCommand {
         stroke_width: f32,
         opacity: f32,
     },
-    /// 半透明任意简单多边形填充（支持凸/凹多边形与直接 sRGB RGBA8 颜色）。
     FillPolygon {
         points: Vec<Vec2>,
         color: [u8; 4],
         opacity: f32,
     },
-    /// 四向自定义双色 GPU 渐变矩形。
     GradientRect {
         rect: Rect,
         direction: GradientDirection,
@@ -115,7 +97,6 @@ pub enum Draw2dCommand {
         radii: [f32; 4],
         opacity: f32,
     },
-    /// 严格像素级正方形程序化棋盘格矩形。
     CheckerboardRect {
         rect: Rect,
         cell_size: f32,
@@ -125,23 +106,16 @@ pub enum Draw2dCommand {
         radii: [f32; 4],
         opacity: f32,
     },
-    /// 任意直接 RGBA8 实心圆角矩形（经 `DIRECT_RGBA_FILL` 直传颜色通道，零额外 Taffy 子节点）。
     SolidRectRgba {
         rect: Rect,
         rgba: [u8; 4],
         radius: f32,
     },
-    /// 任意直接 RGBA8 四角独立圆角实心矩形（`[TL, TR, BR, BL]`）。
     SolidRectRgbaRadii {
         rect: Rect,
         rgba: [u8; 4],
         radii: [f32; 4],
     },
-    /// 外部纹理批量绘制命令（支持归一化 UV 裁切 `[u_min, v_min, u_max, v_max]`、圆角、不透明度、
-    /// 可选局部 2D 仿射变换、通道隔离掩码、Alpha 开关、7 档重建采样滤波与 Halo UV 内缩标志）。
-    ///
-    /// 在 `unbound-app` 视图管线中传入 `ExternalTextureHandle.0` 时，运行时会在发射前自动解析为
-    /// GPU Bindless 纹理槽位；直接调用 [`emit_draw_list`] 时 `handle` 作为已解析槽位索引发射。
     ExternalImage {
         rect: Rect,
         handle: u64,
@@ -156,10 +130,6 @@ pub enum Draw2dCommand {
         rotate_ccw90: bool,
         hdr_inspector: Option<HdrInspectorParams>,
     },
-    /// 异步资源图集图像批量绘制命令（传入 `AssetId.0`，支持归一化 UV 裁切、圆角与不透明度）。
-    ///
-    /// 在 `unbound-app` 视图管线中会在发射前通过 `ImageAssetResolver` 解析为图集槽位与子区域 UV；
-    /// 资源尚未就绪时自动跳过，直接调用 [`emit_draw_list`] 时亦安全忽略。
     AssetImage {
         rect: Rect,
         asset_id: u64,
@@ -167,12 +137,6 @@ pub enum Draw2dCommand {
         radius: f32,
         opacity: f32,
     },
-    /// Single glyph or symbol string rendered through the shared glyph atlas.
-    ///
-    /// Coordinates in `bounds` are relative to the host container's `bounds.origin`.
-    /// When emitted via [`emit_draw_list_with_text`] or `unbound-app`'s `CanvasDrawList`,
-    /// identical `(glyph, font_size, phase)` entries reuse a single atlas slot and batch
-    /// into the existing MDI pipeline without allocating extra layout nodes.
     Glyph {
         bounds: Rect,
         glyph: String,
@@ -184,10 +148,6 @@ pub enum Draw2dCommand {
         family: Option<String>,
         opacity: f32,
     },
-    /// Single-line text rendered through the shared text shaper and glyph atlas.
-    ///
-    /// Coordinates in `bounds` are relative to the host container's `bounds.origin`.
-    /// Supports horizontal/vertical alignment inside `bounds` and optional width elision.
     Text {
         bounds: Rect,
         text: String,
@@ -203,7 +163,6 @@ pub enum Draw2dCommand {
 }
 
 impl Draw2dCommand {
-    /// 构造默认不透明度 `1.0`、无描边的填充直角矩形命令。
     #[must_use]
     pub fn rect(rect: Rect, fill: impl Into<Draw2dColor>) -> Self {
         Self::Rect {
@@ -215,7 +174,6 @@ impl Draw2dCommand {
         }
     }
 
-    /// 构造默认不透明度 `1.0`、无描边的填充圆角矩形命令。
     #[must_use]
     pub fn rounded_rect(rect: Rect, radii: [f32; 4], fill: impl Into<Draw2dColor>) -> Self {
         Self::RoundedRect {
@@ -228,7 +186,6 @@ impl Draw2dCommand {
         }
     }
 
-    /// 构造默认不透明度 `1.0` 的直线命令。
     #[must_use]
     pub fn line(start: Vec2, end: Vec2, color: impl Into<Draw2dColor>, width: f32) -> Self {
         Self::Line {
@@ -240,7 +197,6 @@ impl Draw2dCommand {
         }
     }
 
-    /// 构造默认不透明度 `1.0` 的折线命令。
     #[must_use]
     pub fn polyline(
         points: Vec<Vec2>,
@@ -257,7 +213,6 @@ impl Draw2dCommand {
         }
     }
 
-    /// 构造默认不透明度 `1.0`、无描边的填充圆命令。
     #[must_use]
     pub fn circle(center: Vec2, radius: f32, fill: impl Into<Draw2dColor>) -> Self {
         Self::Circle {
@@ -270,7 +225,6 @@ impl Draw2dCommand {
         }
     }
 
-    /// 构造默认不透明度 `1.0` 的任意多边形填充命令（支持直接 RGBA8 半透明颜色）。
     #[must_use]
     pub fn fill_polygon(points: Vec<Vec2>, color: [u8; 4]) -> Self {
         Self::FillPolygon {
@@ -280,7 +234,6 @@ impl Draw2dCommand {
         }
     }
 
-    /// 构造默认不透明度 `1.0` 的四向自定义双色渐变矩形命令。
     #[must_use]
     pub const fn gradient_rect(
         rect: Rect,
@@ -299,7 +252,6 @@ impl Draw2dCommand {
         }
     }
 
-    /// 构造默认不透明度 `1.0` 的像素级正方形程序化棋盘格矩形命令。
     #[must_use]
     pub const fn checkerboard_rect(
         rect: Rect,
@@ -318,19 +270,16 @@ impl Draw2dCommand {
         }
     }
 
-    /// 构造任意直接 RGBA8 实心圆角矩形命令。
     #[must_use]
     pub const fn solid_rect_rgba(rect: Rect, rgba: [u8; 4], radius: f32) -> Self {
         Self::SolidRectRgba { rect, rgba, radius }
     }
 
-    /// 构造任意直接 RGBA8 四角独立圆角实心矩形命令（`[TL, TR, BR, BL]`）。
     #[must_use]
     pub const fn solid_rect_rgba_radii(rect: Rect, rgba: [u8; 4], radii: [f32; 4]) -> Self {
         Self::SolidRectRgbaRadii { rect, rgba, radii }
     }
 
-    /// 构造外部纹理批量绘制命令（`uv_rect` 为 `[u_min, v_min, u_max, v_max]`）。
     #[must_use]
     pub const fn external_image(
         rect: Rect,
@@ -355,7 +304,6 @@ impl Draw2dCommand {
         }
     }
 
-    /// 构造异步资源图集图像批量绘制命令（`uv_rect` 为 `[u_min, v_min, u_max, v_max]`）。
     #[must_use]
     pub const fn asset_image(
         rect: Rect,
@@ -373,7 +321,6 @@ impl Draw2dCommand {
         }
     }
 
-    /// Constructs a centered glyph command with default weight `400` and opacity `1.0`.
     #[must_use]
     pub fn glyph(
         bounds: Rect,
@@ -394,7 +341,6 @@ impl Draw2dCommand {
         }
     }
 
-    /// Constructs a centered single-codepoint glyph command with default weight `400` and opacity `1.0`.
     #[must_use]
     pub fn glyph_char(
         bounds: Rect,
@@ -405,7 +351,6 @@ impl Draw2dCommand {
         Self::glyph(bounds, codepoint.to_string(), font_size, color)
     }
 
-    /// Constructs a single-line text command aligned `(Left, Middle)` with default weight `400` and opacity `1.0`.
     #[must_use]
     pub fn text(
         bounds: Rect,
@@ -427,7 +372,6 @@ impl Draw2dCommand {
         }
     }
 
-    /// 为矩形、圆角矩形或圆形附加描边颜色与线宽（其他命令保持不变）。
     #[must_use]
     pub fn with_stroke(mut self, stroke: impl Into<Draw2dColor>, stroke_width: f32) -> Self {
         let stroke = stroke.into();
@@ -465,7 +409,6 @@ impl Draw2dCommand {
         self
     }
 
-    /// 覆写当前命令的不透明度（发射时钳制到 `[0.0, 1.0]`）。
     #[must_use]
     pub fn with_opacity(mut self, opacity: f32) -> Self {
         match &mut self {
@@ -495,7 +438,6 @@ impl Draw2dCommand {
         self
     }
 
-    /// 为 [`Self::ExternalImage`] 设置可选局部 2D 仿射变换（作用于容器局部坐标系；其他命令保持不变）。
     #[must_use]
     pub fn with_transform(mut self, transform: Affine2) -> Self {
         if let Self::ExternalImage {
@@ -507,7 +449,6 @@ impl Draw2dCommand {
         self
     }
 
-    /// 为 [`Self::ExternalImage`] 设置绕矩形中心的顺时针旋转（弧度）与水平/垂直镜像。
     #[must_use]
     pub fn with_rotation_flip(mut self, rotation: f32, flip_x: bool, flip_y: bool) -> Self {
         if let Self::ExternalImage {
@@ -530,7 +471,6 @@ impl Draw2dCommand {
         self
     }
 
-    /// 为 [`Self::ExternalImage`] 设置 RGBA 通道隔离掩码。
     #[must_use]
     pub fn with_channel_mask(mut self, channel_mask: ImageChannelMask) -> Self {
         if let Self::ExternalImage {
@@ -542,7 +482,6 @@ impl Draw2dCommand {
         self
     }
 
-    /// 为 [`Self::ExternalImage`] 设置是否启用源纹理 Alpha 混合。
     #[must_use]
     pub fn with_enable_alpha(mut self, enable_alpha: bool) -> Self {
         if let Self::ExternalImage {
@@ -554,7 +493,6 @@ impl Draw2dCommand {
         self
     }
 
-    /// 为 [`Self::ExternalImage`] 设置 7 档采样重建滤波模式。
     #[must_use]
     pub fn with_filter(mut self, filter: ExternalTextureFilter) -> Self {
         if let Self::ExternalImage { filter: slot, .. } = &mut self {
@@ -563,7 +501,6 @@ impl Draw2dCommand {
         self
     }
 
-    /// 为 [`Self::ExternalImage`] 设置 Halo UV 内缩标志（启用时允许高阶重建核采样至物理 Halo 区）。
     #[must_use]
     pub fn with_halo_uv(mut self, halo_uv: bool) -> Self {
         if let Self::ExternalImage { halo_uv: slot, .. } = &mut self {
@@ -572,7 +509,6 @@ impl Draw2dCommand {
         self
     }
 
-    /// 为 [`Self::ExternalImage`] 设置逆时针 90° UV 还原标志（用于顺时针 90° 预旋转纹理）。
     #[must_use]
     pub fn with_rotate_ccw90(mut self, rotate_ccw90: bool) -> Self {
         if let Self::ExternalImage {
@@ -584,7 +520,6 @@ impl Draw2dCommand {
         self
     }
 
-    /// 为 [`Self::ExternalImage`] 设置 64B 扩展 HDR 检视参数。
     #[must_use]
     pub fn with_hdr_inspector(mut self, params: HdrInspectorParams) -> Self {
         if let Self::ExternalImage {
@@ -597,7 +532,6 @@ impl Draw2dCommand {
         self
     }
 
-    /// 为 [`Self::ExternalImage`] 设置可选 64B 扩展 HDR 检视参数（传入 `None` 关闭扩展检视）。
     #[must_use]
     pub fn hdr_inspector(mut self, params: Option<HdrInspectorParams>) -> Self {
         if let Self::ExternalImage {
@@ -610,7 +544,6 @@ impl Draw2dCommand {
         self
     }
 
-    /// Sets horizontal and vertical alignment for [`Self::Glyph`] and [`Self::Text`] commands.
     #[must_use]
     pub fn with_align(mut self, align_x: AlignX, align_y: AlignY) -> Self {
         match &mut self {
@@ -632,7 +565,6 @@ impl Draw2dCommand {
         self
     }
 
-    /// Sets font weight for [`Self::Glyph`] and [`Self::Text`] commands.
     #[must_use]
     pub fn with_weight(mut self, weight: u16) -> Self {
         match &mut self {
@@ -644,7 +576,6 @@ impl Draw2dCommand {
         self
     }
 
-    /// Sets optional width elision mode for [`Self::Text`] commands.
     #[must_use]
     pub fn with_elide(mut self, elide: Option<ElideMode>) -> Self {
         if let Self::Text { elide: slot, .. } = &mut self {
@@ -653,7 +584,6 @@ impl Draw2dCommand {
         self
     }
 
-    /// Sets an explicit font family override for [`Self::Glyph`] and [`Self::Text`] commands.
     #[must_use]
     pub fn with_font_family(mut self, family: impl Into<String>) -> Self {
         match &mut self {
@@ -666,47 +596,29 @@ impl Draw2dCommand {
     }
 }
 
-/// 画布瓦片直通层的纹理来源。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CanvasTileTexture {
-    /// 外部托管纹理句柄（`ExternalTextureHandle.0`；在纯控件层直接作为 GPU 槽位索引）。
     External(u64),
-    /// 异步资源图集句柄（`AssetId.0`；在 `unbound-app` 运行时解析为图集页与子区域 UV）。
     Asset(u64),
-    /// 已绑定的 GPU Bindless 纹理槽位索引（如 `TileAtlasPool` 返回的 `bindless_slot`），
-    /// 直接透传给渲染管线而无需二次句柄解析。
     BindlessSlot(u32),
 }
 
-/// 单张画布瓦片的直通绘制描述符（ADR-0020 / ADR-0063）。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct CanvasTileDraw {
-    /// 瓦片纹理来源（外部托管纹理或异步资源图集）。
     pub texture: CanvasTileTexture,
-    /// 瓦片在宿主容器局部坐标系（或世界坐标系）中的目标矩形。
     pub rect: Rect,
-    /// 归一化采样 UV 矩形 `[u_min, v_min, u_max, v_max]`（通常已包含 Halo 内缩或祖先回退子区）。
     pub uv_rect: [f32; 4],
-    /// 是否启用 Halo UV 内缩标志（默认 `true`）。
     pub halo_uv: bool,
-    /// 可选局部 2D 仿射变换（旋转或镜像）；`None` 表示单位变换。
     pub transform: Option<Affine2>,
-    /// 7 档采样重建滤波模式（默认 [`ExternalTextureFilter::Bilinear`]）。
     pub filter: ExternalTextureFilter,
-    /// RGBA 通道隔离掩码（默认 [`ImageChannelMask::Rgba`]）。
     pub channel_mask: ImageChannelMask,
-    /// 是否启用源纹理 Alpha 混合（默认 `true`）。
     pub enable_alpha: bool,
-    /// 瓦片不透明度（`0.0..=1.0`，默认 `1.0`）。
     pub opacity: f32,
-    /// 是否由粗级祖先瓦片回退或处于过期加载状态。
     pub is_fallback: bool,
-    /// 可选过期/加载中半透明暗罩 RGBA8（`Some(rgba)` 且 `rgba[3] > 0` 时在瓦片上方叠加一层同变换暗罩）。
     pub stale_dim_rgba: Option<[u8; 4]>,
 }
 
 impl CanvasTileDraw {
-    /// 构造指向外部纹理句柄的瓦片绘制描述符（默认启用 `halo_uv = true`）。
     #[must_use]
     pub const fn external(handle: u64, rect: Rect, uv_rect: [f32; 4]) -> Self {
         Self {
@@ -724,7 +636,6 @@ impl CanvasTileDraw {
         }
     }
 
-    /// 构造指向异步资源图集 `AssetId` 的瓦片绘制描述符（默认 `halo_uv = false`）。
     #[must_use]
     pub const fn asset(asset_id: u64, rect: Rect, uv_rect: [f32; 4]) -> Self {
         Self {
@@ -742,7 +653,6 @@ impl CanvasTileDraw {
         }
     }
 
-    /// 构造直接指向已绑定 GPU Bindless 槽位的瓦片绘制描述符（默认 `halo_uv = false`）。
     #[must_use]
     pub const fn bindless_slot(slot: u32, rect: Rect, uv_rect: [f32; 4]) -> Self {
         Self {
@@ -760,7 +670,6 @@ impl CanvasTileDraw {
         }
     }
 
-    /// 直接从 [`unbound_canvas::ResolvedTileDraw`] 与纹理来源构造瓦片绘制描述符。
     #[must_use]
     pub fn from_resolved(resolved: &ResolvedTileDraw, texture: CanvasTileTexture) -> Self {
         let uv_max = resolved.sample_uv.max();
@@ -784,14 +693,12 @@ impl CanvasTileDraw {
         }
     }
 
-    /// 设置可选局部 2D 仿射变换。
     #[must_use]
     pub const fn with_transform(mut self, transform: Affine2) -> Self {
         self.transform = Some(transform);
         self
     }
 
-    /// 设置绕瓦片矩形中心的旋转（弧度）与水平/垂直镜像。
     #[must_use]
     pub fn with_rotation_flip(mut self, rotation: f32, flip_x: bool, flip_y: bool) -> Self {
         let angle = if rotation.is_finite() { rotation } else { 0.0 };
@@ -812,56 +719,48 @@ impl CanvasTileDraw {
         self
     }
 
-    /// 设置 7 档采样重建滤波模式。
     #[must_use]
     pub const fn with_filter(mut self, filter: ExternalTextureFilter) -> Self {
         self.filter = filter;
         self
     }
 
-    /// 设置 RGBA 通道隔离掩码。
     #[must_use]
     pub const fn with_channel_mask(mut self, channel_mask: ImageChannelMask) -> Self {
         self.channel_mask = channel_mask;
         self
     }
 
-    /// 设置是否启用源纹理 Alpha 混合。
     #[must_use]
     pub const fn with_enable_alpha(mut self, enable_alpha: bool) -> Self {
         self.enable_alpha = enable_alpha;
         self
     }
 
-    /// 设置瓦片不透明度（发射时钳制到 `0.0..=1.0`）。
     #[must_use]
     pub const fn with_opacity(mut self, opacity: f32) -> Self {
         self.opacity = opacity;
         self
     }
 
-    /// 设置是否启用 Halo UV 内缩标志。
     #[must_use]
     pub const fn with_halo_uv(mut self, halo_uv: bool) -> Self {
         self.halo_uv = halo_uv;
         self
     }
 
-    /// 标记当前瓦片是否为粗级回退/过期占位瓦片。
     #[must_use]
     pub const fn with_fallback(mut self, is_fallback: bool) -> Self {
         self.is_fallback = is_fallback;
         self
     }
 
-    /// 为当前瓦片显式附加过期/加载中半透明暗罩 RGBA8。
     #[must_use]
     pub const fn with_stale_dim(mut self, rgba: [u8; 4]) -> Self {
         self.stale_dim_rgba = Some(rgba);
         self
     }
 
-    /// 仅当 `is_fallback == true` 时附加过期/加载中半透明暗罩 RGBA8。
     #[must_use]
     pub const fn with_fallback_dim(mut self, rgba: [u8; 4]) -> Self {
         if self.is_fallback {
@@ -871,7 +770,6 @@ impl CanvasTileDraw {
     }
 }
 
-/// 轻量级 2D 批量绘制列表描述（支持显式路由至 [`PassLayer::Canvas`] 与世界 chunk 原点）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Draw2dListDesc {
     pub commands: Vec<Draw2dCommand>,
@@ -879,7 +777,6 @@ pub struct Draw2dListDesc {
     pub clip: bool,
     pub pass_layer: PassLayer,
     pub chunk_id: [i32; 2],
-    /// 可选显式相对深度偏移（为 `None` 时沿用容器层级默认 `depth_z`）。
     pub z: Option<u16>,
 }
 
@@ -897,7 +794,6 @@ impl Default for Draw2dListDesc {
 }
 
 impl Draw2dListDesc {
-    /// 构造默认归属 [`PassLayer::Ui`] 的 2D 绘制列表描述。
     #[must_use]
     pub fn new(commands: Vec<Draw2dCommand>) -> Self {
         Self {
@@ -906,7 +802,6 @@ impl Draw2dListDesc {
         }
     }
 
-    /// 构造直接归属 [`PassLayer::Canvas`] 世界空间通道的 2D 绘制列表描述（默认关闭 UI 容器裁剪）。
     #[must_use]
     pub fn canvas(commands: Vec<Draw2dCommand>) -> Self {
         Self {
@@ -946,7 +841,6 @@ impl Draw2dListDesc {
         self
     }
 
-    /// 显式指定相对当前堆叠上下文 `z_base` 的深度偏移。
     #[must_use]
     pub const fn with_z(mut self, z: u16) -> Self {
         self.z = Some(z);
@@ -954,14 +848,12 @@ impl Draw2dListDesc {
     }
 }
 
-/// 零 Taffy 节点的画布瓦片直通层描述（支持显式路由至 [`PassLayer::Canvas`] 与世界 chunk 原点）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CanvasTileLayerDesc {
     pub tiles: Vec<CanvasTileDraw>,
     pub clip: bool,
     pub pass_layer: PassLayer,
     pub chunk_id: [i32; 2],
-    /// 可选显式相对深度偏移（为 `None` 时沿用容器层级默认 `depth_z`）。
     pub z: Option<u16>,
 }
 
@@ -978,7 +870,6 @@ impl Default for CanvasTileLayerDesc {
 }
 
 impl CanvasTileLayerDesc {
-    /// 构造默认归属 [`PassLayer::Ui`] 的瓦片直通层描述。
     #[must_use]
     pub fn new(tiles: Vec<CanvasTileDraw>) -> Self {
         Self {
@@ -987,7 +878,6 @@ impl CanvasTileLayerDesc {
         }
     }
 
-    /// 构造直接归属 [`PassLayer::Canvas`] 世界空间通道的瓦片直通层描述（默认关闭 UI 容器裁剪）。
     #[must_use]
     pub fn canvas(tiles: Vec<CanvasTileDraw>) -> Self {
         Self {
@@ -1020,7 +910,6 @@ impl CanvasTileLayerDesc {
         self
     }
 
-    /// 显式指定相对当前堆叠上下文 `z_base` 的深度偏移。
     #[must_use]
     pub const fn with_z(mut self, z: u16) -> Self {
         self.z = Some(z);
@@ -1028,7 +917,6 @@ impl CanvasTileLayerDesc {
     }
 }
 
-/// 将 2D 绘制命令批次发射到指定渲染通道与 chunk 原点的 [`WidgetOutput`]。
 #[must_use]
 pub fn emit_draw_list_in_layer(
     bounds: Rect,
@@ -1048,8 +936,6 @@ pub fn emit_draw_list_in_layer(
     output
 }
 
-/// Emits a 2D draw list into the specified pass layer and chunk origin, shaping any
-/// [`Draw2dCommand::Glyph`] and [`Draw2dCommand::Text`] commands through `text_ctx`.
 #[must_use]
 pub fn emit_draw_list_in_layer_with_text(
     bounds: Rect,
@@ -1070,7 +956,6 @@ pub fn emit_draw_list_in_layer_with_text(
     output
 }
 
-/// 将画布瓦片直通层批次发射到指定渲染通道与 chunk 原点的 [`WidgetOutput`]。
 #[must_use]
 pub fn emit_canvas_tile_layer_in_layer(
     bounds: Rect,
@@ -1100,8 +985,6 @@ pub fn emit_draw_list(
     emit_draw_list_inner(bounds, commands, z_base, clip, None)
 }
 
-/// Emits a 2D draw list while shaping [`Draw2dCommand::Glyph`] and [`Draw2dCommand::Text`]
-/// commands through the shared [`TextCtx`] (reusing its `TextEngine` and `GlyphCache`).
 #[must_use]
 pub fn emit_draw_list_with_text(
     bounds: Rect,
@@ -1542,7 +1425,6 @@ fn emit_draw_list_inner(
                 output.primitives.push(prim);
             }
             Draw2dCommand::AssetImage { .. } => {
-                // 未经运行时解析的异步资产引用在纯控件层安全忽略。
                 continue;
             }
             Draw2dCommand::Glyph {
@@ -1712,7 +1594,6 @@ fn emit_draw_list_inner(
     output
 }
 
-/// Emits shaped glyph quads into `output` with draw-list clipping, opacity, and optional direct RGBA color.
 fn emit_draw_list_glyph_quads(
     output: &mut WidgetOutput,
     quads: &[GlyphQuad],
@@ -1746,10 +1627,6 @@ fn emit_draw_list_glyph_quads(
     }
 }
 
-/// 将 [`CanvasTileDraw`] 瓦片直通列表直接批量发射为 [`WidgetOutput`]（零 Taffy 子节点开销）。
-///
-/// - 发射已解析的 [`CanvasTileTexture::External`] 与 [`CanvasTileTexture::BindlessSlot`] 槽位（未解析的 [`CanvasTileTexture::Asset`] 在纯控件层安全跳过）；
-/// - 携带 `stale_dim_rgba: Some(rgba)`（且 `rgba[3] > 0`）的瓦片会在同一变换与裁剪作用域下叠加一层 `z_base + 1` 的半透明暗罩。
 #[must_use]
 pub fn emit_canvas_tile_layer(
     bounds: Rect,
@@ -1774,8 +1651,6 @@ pub fn emit_canvas_tile_layer(
 
     let origin = bounds.origin;
     let dim_z = z_base.saturating_add(1);
-    // 瓦片图元紧密拼接：显式禁用 SDF 边缘抗锯齿（NO_AA），防止相邻瓦片在非整数屏幕边界处
-    // 因双侧半透明覆盖叠乘导致覆盖率跌至 ~0.75 并透出 1px 背景缝隙。
     let tile_type_flags = GpuPrimitiveInstance::pack_type(
         PrimType::Image,
         BlendMode::Normal,
@@ -1884,8 +1759,6 @@ fn sanitize_uv_rect(uv_rect: [f32; 4]) -> [f32; 4] {
 #[inline]
 fn sanitize_mirrored_uv_rect(uv_rect: [f32; 4]) -> [f32; 4] {
     if uv_rect.iter().all(|v| v.is_finite()) {
-        // 保留 `u0 > u1` / `v0 > v1` 反向镜像 UV（片元着色器 `min/max(p0, p1)` 原生支持），
-        // 避免将周期镜像瓦片塌缩为单纹素拉伸条带。
         [
             uv_rect[0].clamp(0.0, 1.0),
             uv_rect[1].clamp(0.0, 1.0),
@@ -1991,7 +1864,6 @@ fn emit_box_primitive(
         apply_fill_color(&mut prim, fill);
         if effective_stroke > 0.0 {
             apply_border_color(&mut prim, stroke);
-            // Set border_width directly because `primitive::instance` zeroes it when `border == Token::NONE`.
             prim.border_width = unbound_math::f16::f32_to_f16(effective_stroke);
         }
         prim.clip_idx = clip_idx;
@@ -2065,13 +1937,11 @@ fn emit_segment(
     output.primitives.push(prim);
 }
 
-/// 2D 向量叉积 `(b - a) × (c - a)`。
 #[inline]
 fn cross2d(a: Vec2, b: Vec2, c: Vec2) -> f32 {
     (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
 }
 
-/// 计算简单多边形的 2 倍有向面积（逆时针为正、顺时针为负）。
 #[must_use]
 fn signed_area2(points: &[Vec2]) -> f32 {
     let n = points.len();
@@ -2087,7 +1957,6 @@ fn signed_area2(points: &[Vec2]) -> f32 {
     sum
 }
 
-/// 判断点 `p` 是否严格位于或落于逆时针三角形 `(a, b, c)` 内部（排除顶点重合）。
 #[inline]
 fn point_in_ccw_triangle(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
     let c0 = cross2d(a, b, p);
@@ -2096,12 +1965,8 @@ fn point_in_ccw_triangle(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
     c0 >= -1e-5 && c1 >= -1e-5 && c2 >= -1e-5
 }
 
-/// 使用耳切法（Ear Clipping）将任意简单多边形（凸或凹）剖分为互不重叠的三角形索引列表。
-///
-/// 自动清理相邻重复点并兼容顺时针与逆时针绕序；退化（少于 3 个有效顶点或面积近似为零）时返回空。
 #[must_use]
 pub fn triangulate_polygon(points: &[Vec2]) -> Vec<[usize; 3]> {
-    // 过滤非有限坐标与相邻重复顶点。
     let mut ring: Vec<usize> = Vec::with_capacity(points.len());
     for (idx, pt) in points.iter().enumerate() {
         if !pt.x.is_finite() || !pt.y.is_finite() {
@@ -2175,7 +2040,6 @@ pub fn triangulate_polygon(points: &[Vec2]) -> Vec<[usize; 3]> {
             }
         }
         if !ear_found {
-            // 存在共线顶点时剥离一个面积接近零的顶点以继续推进。
             let mut removed_collinear = false;
             for i in 0..len {
                 let prev = ring[(i + len - 1) % len];
@@ -2188,7 +2052,6 @@ pub fn triangulate_polygon(points: &[Vec2]) -> Vec<[usize; 3]> {
                 }
             }
             if !removed_collinear {
-                // 极端自交输入回退为扇形收尾，避免死循环。
                 break;
             }
         }
@@ -2203,7 +2066,6 @@ pub fn triangulate_polygon(points: &[Vec2]) -> Vec<[usize; 3]> {
     triangles
 }
 
-/// 判断无向边 `(u, v)` 是否位于原始闭合多边形的外轮廓上。
 #[inline]
 fn is_polygon_boundary_edge(u: usize, v: usize, vertex_count: usize) -> bool {
     if vertex_count < 3 {
@@ -2325,7 +2187,6 @@ mod tests {
         ];
 
         let out = emit_draw_list(bounds, &commands, 120, true);
-        // 1 个矩形 + 1 个纯描边圆角矩形 + 1 条直线 + 3 段闭合折线 + 1 个圆形 = 7
         assert_eq!(out.primitives.len(), 7);
         assert_eq!(out.payloads.len(), 4);
         assert_eq!(out.clips.len(), 1);
@@ -2335,19 +2196,16 @@ mod tests {
             assert_eq!(prim.depth_u16(), 120);
         }
 
-        // Rect 坐标偏移到世界空间。
         assert_eq!(out.primitives[0].prim_type(), PrimType::RoundedRect);
         assert_eq!(out.primitives[0].local_pos, [110.0, 70.0]);
         assert_eq!(out.primitives[0].size, [30.0, 40.0]);
 
-        // 纯描边圆角矩形应走 PrimType::Stroke。
         assert_eq!(out.primitives[1].prim_type(), PrimType::Stroke);
         assert_eq!(
             out.primitives[1].border_token_or_tex,
             u32::from(Token::CARD_BORDER.raw())
         );
 
-        // 直线与折线均走 PrimType::Curve 且使用 fill_token_or_uv 着色。
         assert_eq!(out.primitives[2].prim_type(), PrimType::Curve);
         assert_eq!(
             out.primitives[2].fill_token_or_uv,
@@ -2356,7 +2214,6 @@ mod tests {
         assert_eq!(out.primitives[2].extra_payload_idx, 0);
         assert_eq!(out.primitives[5].extra_payload_idx, 3);
 
-        // 圆形尺寸为 2r x 2r。
         assert_eq!(out.primitives[6].prim_type(), PrimType::RoundedRect);
         assert_eq!(out.primitives[6].local_pos, [288.0, 138.0]);
         assert_eq!(out.primitives[6].size, [24.0, 24.0]);
@@ -2395,7 +2252,6 @@ mod tests {
     #[test]
     fn handles_high_volume_batch_of_over_1000_primitives() {
         let mut commands = Vec::with_capacity(1100);
-        // 800 条柱状图矩形 + 200 条刻度线 + 1 条 101 点折线（100 段）= 1100 图元。
         for i in 0..800 {
             let x = i as f32 * 2.0;
             let h = 10.0 + ((i % 50) as f32);
@@ -2432,7 +2288,6 @@ mod tests {
     #[test]
     fn fill_polygon_triangulates_convex_and_concave_shapes_with_direct_rgba() {
         let bounds = Rect::new(10.0, 20.0, 200.0, 200.0);
-        // 凹 L 形 6 边形（顺时针绕序），应剖分为 4 个互不重叠三角形。
         let l_shape = vec![
             Vec2::new(0.0, 0.0),
             Vec2::new(80.0, 0.0),
@@ -2443,7 +2298,6 @@ mod tests {
         ];
         let tris = triangulate_polygon(&l_shape);
         assert_eq!(tris.len(), 4);
-        // 校验三角剖分总面积精确等于 L 形真实面积：80*20 + 20*60 = 2800。
         let total_area: f32 = tris
             .iter()
             .map(|&[i0, i1, i2]| cross2d(l_shape[i0], l_shape[i1], l_shape[i2]).abs() * 0.5)
@@ -2466,7 +2320,6 @@ mod tests {
             assert_eq!(prim.depth_u16(), 77);
         }
 
-        // 退化多边形（少于 3 点或透明色）应跳过发射。
         let degenerate = vec![
             Draw2dCommand::fill_polygon(vec![Vec2::ZERO, Vec2::new(10.0, 0.0)], rgba),
             Draw2dCommand::fill_polygon(
@@ -2539,7 +2392,6 @@ mod tests {
         assert_eq!(pl.image_filter(), ExternalTextureFilter::Lanczos3);
         assert!(pl.image_has_halo_uv());
 
-        // 推入 SceneCollector 后，局部变换索引必须映射到全局变换表并保留旋转/镜像矩阵。
         let mut collector = crate::SceneCollector::new(1);
         collector.push(10, out);
         assert_eq!(collector.primitives.len(), 1);
@@ -2571,7 +2423,6 @@ mod tests {
 
         let mut collector = crate::SceneCollector::new(1);
         collector.push_canvas_tile_layer(0, bounds, &[tile0, tile1], 120, true);
-        // tile0 (Image + stale dim RoundedRect) + tile1 (Image) = 3 primitives
         assert_eq!(collector.primitives.len(), 3);
         assert_eq!(collector.payloads.len(), 2);
         assert_eq!(collector.transforms.len(), 2);
@@ -2650,7 +2501,6 @@ mod tests {
             );
         }
 
-        // 验证 emit_canvas_tile_layer_in_layer 透传时保留 NO_AA 标志位
         let layered =
             emit_canvas_tile_layer_in_layer(bounds, &tiles, 20, true, PassLayer::Canvas, [1, -2]);
         let layered_images: Vec<&GpuPrimitiveInstance> = layered
@@ -2700,7 +2550,6 @@ mod tests {
                 direct_rgba,
             )
             .with_elide(Some(ElideMode::End)),
-            // Degenerate commands must be skipped safely.
             Draw2dCommand::glyph(Rect::new(0.0, 0.0, 20.0, 20.0), "", 16.0, Token::ACCENT),
             Draw2dCommand::glyph_char(Rect::new(0.0, 0.0, 20.0, 20.0), 'X', 0.0, Token::ACCENT),
             Draw2dCommand::text(
@@ -2717,7 +2566,6 @@ mod tests {
             ),
         ];
 
-        // Plain emit_draw_list without TextCtx must safely skip Glyph and Text.
         let without_text = emit_draw_list(bounds, &commands, 60, true);
         assert!(without_text.primitives.is_empty());
 
@@ -2822,8 +2670,6 @@ mod tests {
         );
         assert!(out.primitives.len() > 1000, "got {}", out.primitives.len());
 
-        // All 300 identical 'A' glyphs (placed at integer-aligned bounds with identical font_size)
-        // must hit the exact same atlas layer and UV slot.
         let a_glyphs: Vec<&GpuPrimitiveInstance> = out
             .primitives
             .iter()
@@ -2841,7 +2687,6 @@ mod tests {
             assert_eq!(pl.p0, first_pl.p0);
             assert_eq!(pl.p1, first_pl.p1);
         }
-        // Only a handful of unique glyphs ('A', 'O', 'K') should be resident in the atlas.
         assert!(
             cache.resident_glyphs() <= 8,
             "expected shared atlas reuse, got {} resident glyphs",
@@ -2895,27 +2740,22 @@ mod tests {
         let circle_stroke_rgba = [40, 40, 60, 255];
 
         let commands = vec![
-            // Token-based (From<Token> zero-break compatibility)
             Draw2dCommand::rect(Rect::new(0.0, 0.0, 40.0, 20.0), Token::ACCENT)
                 .with_stroke(Token::CARD_BORDER, 2.0),
-            // Direct RGBA fill + stroke on Rect
             Draw2dCommand::rect(Rect::new(50.0, 0.0, 40.0, 20.0), fill_rgba)
                 .with_stroke(stroke_rgba, 3.0),
-            // Stroke-only RoundedRect with RGBA stroke
             Draw2dCommand::rounded_rect(
                 Rect::new(100.0, 0.0, 40.0, 20.0),
                 [6.0; 4],
                 Draw2dColor::Token(Token::NONE),
             )
             .with_stroke(Draw2dColor::Rgba(stroke_rgba), 1.5),
-            // Direct RGBA Line
             Draw2dCommand::line(
                 Vec2::new(0.0, 40.0),
                 Vec2::new(60.0, 40.0),
                 Draw2dColor::Rgba(line_rgba),
                 2.0,
             ),
-            // Direct RGBA Polyline (open, 3 points -> 2 segments)
             Draw2dCommand::polyline(
                 vec![
                     Vec2::new(0.0, 80.0),
@@ -2926,10 +2766,8 @@ mod tests {
                 2.0,
                 false,
             ),
-            // Direct RGBA Circle with fill + stroke
             Draw2dCommand::circle(Vec2::new(100.0, 100.0), 16.0, circle_fill_rgba)
                 .with_stroke(circle_stroke_rgba, 2.5),
-            // Transparent RGBA (alpha == 0) must be skipped safely
             Draw2dCommand::rect(Rect::new(200.0, 0.0, 20.0, 20.0), [255, 0, 0, 0]),
             Draw2dCommand::line(
                 Vec2::new(200.0, 40.0),
@@ -2940,10 +2778,8 @@ mod tests {
         ];
 
         let out = emit_draw_list(bounds, &commands, 10, false);
-        // 1 token rect + 1 rgba rect + 1 stroke-only rounded rect + 1 line + 2 polyline segments + 1 circle = 7
         assert_eq!(out.primitives.len(), 7);
 
-        // 0: Token Rect
         let p_token = &out.primitives[0];
         let (_, _, f_token) = GpuPrimitiveInstance::unpack_type(p_token.prim_type_and_flags);
         assert_eq!(f_token & PrimFlags::DIRECT_RGBA_FILL.bits(), 0);
@@ -2955,7 +2791,6 @@ mod tests {
         );
         assert_ne!(p_token.border_width, 0);
 
-        // 1: RGBA Rect fill + stroke
         let p_rect = &out.primitives[1];
         let (_, _, f_rect) = GpuPrimitiveInstance::unpack_type(p_rect.prim_type_and_flags);
         assert_ne!(f_rect & PrimFlags::DIRECT_RGBA_FILL.bits(), 0);
@@ -2964,7 +2799,6 @@ mod tests {
         assert_eq!(p_rect.border_token_or_tex, pack_rgba8(stroke_rgba));
         assert_ne!(p_rect.border_width, 0);
 
-        // 2: Stroke-only RoundedRect with RGBA stroke
         let p_stroke = &out.primitives[2];
         let (pt_stroke, _, f_stroke) =
             GpuPrimitiveInstance::unpack_type(p_stroke.prim_type_and_flags);
@@ -2973,20 +2807,17 @@ mod tests {
         assert_ne!(f_stroke & PrimFlags::DIRECT_RGBA_BORDER.bits(), 0);
         assert_eq!(p_stroke.border_token_or_tex, pack_rgba8(stroke_rgba));
 
-        // 3: RGBA Line
         let p_line = &out.primitives[3];
         let (_, _, f_line) = GpuPrimitiveInstance::unpack_type(p_line.prim_type_and_flags);
         assert_ne!(f_line & PrimFlags::DIRECT_RGBA_FILL.bits(), 0);
         assert_eq!(p_line.fill_token_or_uv, pack_rgba8(line_rgba));
 
-        // 4, 5: RGBA Polyline (2 segments)
         for seg in &out.primitives[4..6] {
             let (_, _, f_seg) = GpuPrimitiveInstance::unpack_type(seg.prim_type_and_flags);
             assert_ne!(f_seg & PrimFlags::DIRECT_RGBA_FILL.bits(), 0);
             assert_eq!(seg.fill_token_or_uv, pack_rgba8(poly_rgba));
         }
 
-        // 6: RGBA Circle fill + stroke
         let p_circle = &out.primitives[6];
         let (_, _, f_circle) = GpuPrimitiveInstance::unpack_type(p_circle.prim_type_and_flags);
         assert_ne!(f_circle & PrimFlags::DIRECT_RGBA_FILL.bits(), 0);

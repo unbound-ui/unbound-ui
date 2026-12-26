@@ -1,26 +1,14 @@
-//! 内置原创 MIT 多色渐变图标目录（`FluentColorIcon`）：覆盖设置全分类与文件/工作区身份（ADR-0078）。
-//!
-//! 契约要点：
-//! - 全量 44 项均为原创精简 MIT `20×20` 多色渐变矢量 SVG（每项 `<= 6` 图形元素、`<= 2` 渐变）；
-//! - 浅色与深色常规主题共用同一套兼顾双表面对比度的 SVG，走 `u_atlas_rgba[40..48]` + `PRIM_IMAGE`（零重光栅化）；
-//! - 高对比度模式下由编译期穷举的 [`FluentColorIcon::fallback_fluent`] 确定性回退至单色 `FluentIcon`。
-
 use crate::fluent::FluentIcon;
 
-/// 内置多色渐变图标分类（供 Showcase 彩色图标浏览器筛选）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum FluentColorCategory {
-    /// 设置侧边栏与系统模块分类（21 项）。
     Settings,
-    /// 文件资源管理器与工作区身份分类（23 项）。
     FilesAndWorkspace,
 }
 
 impl FluentColorCategory {
-    /// 全部分类清单。
     pub const ALL: &'static [Self] = &[Self::Settings, Self::FilesAndWorkspace];
 
-    /// 英文分类标签。
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -30,10 +18,8 @@ impl FluentColorCategory {
     }
 }
 
-/// 内置原创 MIT 多色渐变图标枚举（共 44 项，编译期穷举绑定 `fallback_fluent()`）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum FluentColorIcon {
-    // ── Settings（21 项）──
     Home,
     System,
     Appearance,
@@ -56,7 +42,6 @@ pub enum FluentColorIcon {
     About,
     Advanced,
 
-    // ── Files & Workspace（23 项）──
     Folder,
     FolderOpen,
     FolderDesktop,
@@ -83,7 +68,6 @@ pub enum FluentColorIcon {
 }
 
 impl FluentColorIcon {
-    /// 全部 44 项内置多色渐变图标清单（供 Showcase 展厅与全覆盖光栅化单测遍历）。
     pub const ALL: &'static [Self] = &[
         Self::Home,
         Self::System,
@@ -131,7 +115,6 @@ impl FluentColorIcon {
         Self::Settings,
     ];
 
-    /// 返回可读英文图标名。
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -182,7 +165,6 @@ impl FluentColorIcon {
         }
     }
 
-    /// 返回图标所属语义分类。
     #[must_use]
     pub const fn category(self) -> FluentColorCategory {
         match self {
@@ -233,7 +215,6 @@ impl FluentColorIcon {
         }
     }
 
-    /// 返回高对比度模式下的确定性单色线框回退图标（编译期穷举）。
     #[must_use]
     pub const fn fallback_fluent(self) -> FluentIcon {
         match self {
@@ -284,11 +265,9 @@ impl FluentColorIcon {
         }
     }
 
-    /// 返回原创精简 MIT `20×20` 多色渐变 SVG 文档（每项 `<= 6` 路径/图形、`<= 2` 渐变）。
     #[must_use]
     pub const fn svg(self) -> &'static str {
         match self {
-            // ── Settings（21 项）──
             Self::Home => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><defs><linearGradient id="a" x1="2" y1="2" x2="18" y2="18" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#38BDF8"/><stop offset="1" stop-color="#2563EB"/></linearGradient><linearGradient id="b" x1="8" y1="10" x2="12" y2="17" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FDE047"/><stop offset="1" stop-color="#F59E0B"/></linearGradient></defs><path d="M3.5 9.2L10 3.2L16.5 9.2V16A1.5 1.5 0 0 1 15 17.5H5A1.5 1.5 0 0 1 3.5 16V9.2Z" fill="url(#a)"/><path d="M2 9.6L10 2.4L18 9.6" fill="none" stroke="#1D4ED8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><rect x="8" y="11.5" width="4" height="6" rx="1" fill="url(#b)"/></svg>"##
             }
@@ -353,7 +332,6 @@ impl FluentColorIcon {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><defs><linearGradient id="a" x1="3" y1="4" x2="17" y2="16" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#818CF8"/><stop offset="1" stop-color="#2563EB"/></linearGradient></defs><path d="M3 6H17M3 10H17M3 14H17" stroke="#94A3B8" stroke-width="1.8" stroke-linecap="round"/><circle cx="7" cy="6" r="2.1" fill="url(#a)"/><circle cx="13" cy="10" r="2.1" fill="#34D399"/><circle cx="8.5" cy="14" r="2.1" fill="#F59E0B"/></svg>"##
             }
 
-            // ── Files & Workspace（23 项）──
             Self::Folder => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><defs><linearGradient id="a" x1="2" y1="4" x2="18" y2="16" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FDE047"/><stop offset="1" stop-color="#F59E0B"/></linearGradient><linearGradient id="b" x1="2" y1="7" x2="18" y2="16.5" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FBBF24"/><stop offset="1" stop-color="#D97706"/></linearGradient></defs><path d="M2.5 5.5A1.8 1.8 0 0 1 4.3 3.7H7.8L9.5 5.5H15.7A1.8 1.8 0 0 1 17.5 7.3V14.7A1.8 1.8 0 0 1 15.7 16.5H4.3A1.8 1.8 0 0 1 2.5 14.7V5.5Z" fill="url(#a)"/><rect x="2.5" y="7.5" width="15" height="9" rx="1.6" fill="url(#b)"/></svg>"##
             }

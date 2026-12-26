@@ -1,22 +1,3 @@
-//! 声明式常驻/半常驻非阻断悬浮面原语（[`FloatingSurfaceDesc`] 与 [`ViewBuilder::floating_surface`]）。
-//!
-//! 面向画布浮岛、悬浮工具条、媒体播控条与常驻状态 HUD，统一收敛以下能力（ADR-0126）：
-//! 1. **非阻断浮层通道（[`OverlayKind::FloatingChrome`]）**：显式注册至 [`crate::OverlayManager`]，
-//!    保证不抑制宿主窗口及浮岛内部控件的托管 Tooltip、不抢占焦点、不触发外部点击轻关闭、
-//!    不消费默认 `Escape`，亦不拦截兄弟或底层常规滚动区滚轮；
-//! 2. **统一表面材质（[`SurfaceChrome::overlay`]）**：自动响应全局 `SurfaceStyle`（Acrylic /
-//!    Translucent / Solid / Flat）与高对比/无透明降级，彻底消除手写底板与非 Portal Z 序补丁；
-//! 3. **Z 域硬分区（[`LayerTier`]）**：默认落入 [`LayerTier::GlobalIsland`]（`12_288..=16_383`），
-//!    严格高于常规流与 `ImmersiveStage`、低于 `TransientPopup`/`GlobalNotice`/`ModalStack`，并支持按需切至 [`LayerTier::TopMost`]；
-//! 4. **可选分层避让与空闲自动隐藏**：按需组合 [`FlyoutAvoidanceConfig`]（接入视口级
-//!    [`crate::avoidance_session::AvoidanceSession`]）与 [`IdleAutoHideController`]（空闲淡出与
-//!    隐藏态零命中穿透），以及三档语义内边距 [`OverlayPaddingPreset`] 与动效契约 [`OverlayMotionKind`]。
-//! 5. **36dp 单行紧凑浮岛预设（[`FloatingSurfaceDesc::compact_toolbar`]）**：统一收敛
-//!    `36dp` 高度、`OverlayPaddingPreset::Compact`、`28×28` 幽灵图标按钮（[`CompactToolbarButtonDesc`]）、
-//!    `1px×16dp` 竖分割线（[`ViewBuilder::compact_toolbar_divider`]）与柔底 + `2px` 底部 Accent 激活态。
-//! 6. **全圆角胶囊预设（[`FloatingSurfaceDesc::pill`]）**：构造时自动锁定 `radius = height * 0.5`，
-//!    继续经 [`SurfaceChrome::overlay`] 统一叠加材质，且保持 `radius` 私有。
-
 use unbound_a11y::A11yNode;
 use unbound_abi::{Align, Dim, Edges, FlexDirection, Justify, LayerTier, NodeFlags, RawNodeDesc};
 use unbound_gpu::data::GpuPrimitiveInstance;
@@ -44,48 +25,27 @@ use crate::flyout::{
 use crate::idle_auto_hide::{IdleAutoHideController, IdleAutoHidePhase};
 use crate::{PendingWidget, ViewBuilder, WidgetSpec};
 
-/// 默认常驻悬浮面子项间距（逻辑像素）。
 pub const DEFAULT_FLOATING_SURFACE_GAP: f32 = 6.0;
-/// 36dp 单行紧凑悬浮工具岛固定高度（逻辑像素）。
 pub const COMPACT_TOOLBAR_HEIGHT: f32 = 36.0;
-/// 36dp 紧凑浮岛内置幽灵图标按钮边长（`28×28dp`）。
 pub const COMPACT_TOOLBAR_BUTTON_SIZE: f32 = 28.0;
-/// 36dp 紧凑浮岛内置幽灵图标按钮圆角（`4dp`）。
 pub const COMPACT_TOOLBAR_BUTTON_RADIUS: f32 = 4.0;
-/// 36dp 紧凑浮岛子项间距（`4dp`）。
 pub const COMPACT_TOOLBAR_GAP: f32 = 4.0;
-/// 36dp 紧凑浮岛内置竖分割线高度（`1px×16dp`）。
 pub const COMPACT_TOOLBAR_DIVIDER_HEIGHT: f32 = 16.0;
-/// 36dp 紧凑浮岛激活态底部 Accent 指示条高度（`2px`）。
 pub const COMPACT_TOOLBAR_ACTIVE_INDICATOR_HEIGHT: f32 = 2.0;
-/// 36dp 紧凑浮岛激活态底部 Accent 指示条水平内缩（逻辑像素）。
 const COMPACT_TOOLBAR_ACTIVE_INDICATOR_INSET_X: f32 = 6.0;
 
-/// 36dp 紧凑悬浮工具岛内置 `28×28` 幽灵图标按钮描述符。
-///
-/// - 非激活态保持 `Token::NONE` 透明幽灵底，仅在悬停/按压时显现微柔底；
-/// - 激活态采用 `Token::PRIMARY_SOFT` 柔底 + 底部 `2px` `Token::PRIMARY` Accent 指示条，
-///   严禁实心蓝底，确保工具岛内多工具切换保持轻量克制且图元序列在各状态间恒定。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompactToolbarButtonDesc {
-    /// 图标源（支持单色 `FluentIcon` 或主题感知 `DuotonePreset`）。
     pub icon: WidgetIcon,
-    /// 无障碍标签与提示文本。
     pub label: String,
-    /// 是否处于激活/选中态（渲染 `Token::PRIMARY_SOFT` 柔底 + `2px` 底部 Accent 指示条）。
     pub active: bool,
-    /// 是否禁用交互。
     pub disabled: bool,
-    /// 按钮方形边长（固定默认 `28.0dp`）。
     pub size: f32,
-    /// 按钮圆角（固定默认 `4.0dp`）。
     pub radius: f32,
-    /// 基础绘制深度。
     pub z: u16,
 }
 
 impl CompactToolbarButtonDesc {
-    /// 创建 `28×28` 紧凑工具岛幽灵图标按钮描述符。
     #[must_use]
     pub fn new(icon: impl Into<WidgetIcon>, label: impl Into<String>) -> Self {
         Self {
@@ -99,14 +59,12 @@ impl CompactToolbarButtonDesc {
         }
     }
 
-    /// 设置激活态（启用柔底 `Token::PRIMARY_SOFT` + `2px` 底部 `Token::PRIMARY` 指示条）。
     #[must_use]
     pub const fn active(mut self, active: bool) -> Self {
         self.active = active;
         self
     }
 
-    /// 设置禁用状态。
     #[must_use]
     pub const fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
@@ -149,7 +107,6 @@ impl UiWidget for CompactToolbarButtonDesc {
         let disabled = self.disabled || control.disabled;
         let active = !disabled && (self.active || control.selected);
 
-        // 恒定 2 图元序列（底板 + 2px 底部 Accent 指示条），保证各状态间零拓扑重排。
         let mut primitives = Vec::with_capacity(2);
         let fill = if disabled {
             Token::NONE
@@ -227,53 +184,33 @@ impl UiWidget for CompactToolbarButtonDesc {
     }
 }
 
-/// 声明式常驻/半常驻非阻断悬浮面描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct FloatingSurfaceDesc {
-    /// 视口坐标下的期望左上角位置（配置 `avoidance` 时作为避让求解的期望位置）。
     pub origin: Vec2,
-    /// 容器主轴排布方向（默认横向 [`FlexDirection::Row`]，适用于悬浮工具条与浮岛）。
     pub direction: FlexDirection,
-    /// 宽、高独立尺寸策略（默认自适应内容尺寸）。
     pub sizing: FlyoutSizing,
-    /// 三档语义内边距（默认 [`OverlayPaddingPreset::Compact`]）。
     pub padding: OverlayPaddingPreset,
-    /// 子控件间距（逻辑像素，默认 `6.0dp`）。
     pub gap: f32,
-    /// 锁定浮层圆角半径（常规预设固定 `8.0dp`，[`Self::pill`] 预设锁定 `height * 0.5`；私有字段禁止外部裸覆写）。
     radius: f32,
-    /// 锁定浮层阴影档位（固定 [`OverlayElevationTier::Island`] = `20.0dp`，私有字段禁止外部裸覆写）。
     elevation: OverlayElevationTier,
-    /// 目标 Z 域分区（默认 [`LayerTier::GlobalIsland`]；支持 [`LayerTier::TopMost`] 顶层状态反馈）。
     pub z_band: LayerTier,
-    /// 可选显式表面材质覆写（未设置时遵循全局 `SurfaceStyle`）。
     pub surface_override: Option<SurfaceOverride>,
-    /// 可选视口级分层避让配置（接入 [`crate::avoidance_session::AvoidanceSession`]）。
     pub avoidance: Option<FlyoutAvoidanceConfig>,
-    /// 相对视口安全区的边缘留白（逻辑像素，默认 `8.0dp`）。
     pub safe_margin: f32,
-    /// 入退场语义动效类型（默认 [`OverlayMotionKind::Fade`]）。
     pub motion: OverlayMotionKind,
-    /// 交叉轴对齐方式。
     pub align: Align,
-    /// 主轴对齐方式。
     pub justify: Justify,
-    /// 当前可见不透明度（`0.0..=1.0`；由 [`Self::with_idle_auto_hide`] 同步或默认 `1.0`）。
     pub idle_opacity: f32,
-    /// 是否处于空闲自动隐藏后的完全隐藏态（为 `true` 时不挂载视觉与命中区，实现完全穿透）。
     pub idle_hidden: bool,
-    /// 是否处于拖拽或缩放过渡帧（为 `true` 时自动经 `SurfaceOverride` 跳过模糊 Pass）。
     pub is_dragging_or_resizing: bool,
 }
 
 impl FloatingSurfaceDesc {
-    /// 创建默认横向非阻断悬浮面描述符（默认 `Compact` 内边距、`LayerTier::GlobalIsland`、`Fade` 动效）。
     #[must_use]
     pub fn new(origin: Vec2) -> Self {
         Self::row(origin)
     }
 
-    /// 创建横向悬浮工具条/浮岛描述符。
     #[must_use]
     pub fn row(origin: Vec2) -> Self {
         Self {
@@ -300,12 +237,6 @@ impl FloatingSurfaceDesc {
         }
     }
 
-    /// 创建 `36dp` 单行紧凑悬浮工具岛预设。
-    ///
-    /// 固定 `36.0dp` 高度、`OverlayPaddingPreset::Compact`（四周 `4dp`）、`4.0dp` 子项间距、
-    /// `8.0dp` 圆角与 [`OverlayElevationTier::Island`]（`20.0dp`）阴影；
-    /// 配合 [`ViewBuilder::compact_toolbar_button`]（`28×28` 幽灵图标按钮 + 柔底/`2px` Accent 激活态）
-    /// 与 [`ViewBuilder::compact_toolbar_divider`]（`1px×16dp` 竖分割线）开箱即用。
     #[must_use]
     pub fn compact_toolbar(origin: Vec2) -> Self {
         Self {
@@ -332,11 +263,6 @@ impl FloatingSurfaceDesc {
         }
     }
 
-    /// 创建全圆角胶囊横向悬浮面预设。
-    ///
-    /// 构造时固定高度 `height`（非正数或非有限值回退为 [`COMPACT_TOOLBAR_HEIGHT`]），
-    /// 并自动将私有 `radius` 字段锁定为 `height * 0.5`，继续经 [`SurfaceChrome::overlay`]
-    /// 统一叠加材质与 [`OverlayElevationTier::Island`] 阴影，不暴露任意魔法圆角 setter。
     #[must_use]
     pub fn pill(origin: Vec2, height: f32) -> Self {
         let h = if height.is_finite() && height > 0.0 {
@@ -350,7 +276,6 @@ impl FloatingSurfaceDesc {
         desc
     }
 
-    /// 创建纵向悬浮面板/浮岛描述符。
     #[must_use]
     pub fn column(origin: Vec2) -> Self {
         let mut desc = Self::row(origin);
@@ -359,67 +284,57 @@ impl FloatingSurfaceDesc {
         desc
     }
 
-    /// 只读返回锁定的浮层圆角半径（常规预设固定 `8.0dp`，[`Self::pill`] 预设为 `height * 0.5`）。
     #[must_use]
     pub const fn radius(&self) -> f32 {
         self.radius
     }
 
-    /// 只读返回锁定的五档阴影语义层级（固定 [`OverlayElevationTier::Island`]）。
     #[must_use]
     pub const fn elevation(&self) -> OverlayElevationTier {
         self.elevation
     }
 
-    /// 只读返回由 [`OverlayElevationTier::Island`] 推导的海拔阴影模糊半径（`20.0dp`）。
     #[must_use]
     pub const fn elevation_shadow(&self) -> f32 {
         self.elevation.shadow_radius()
     }
 
-    /// 设置主轴排布方向。
     #[must_use]
     pub const fn with_direction(mut self, direction: FlexDirection) -> Self {
         self.direction = direction;
         self
     }
 
-    /// 设置宽、高独立尺寸策略。
     #[must_use]
     pub const fn with_sizing(mut self, sizing: FlyoutSizing) -> Self {
         self.sizing = sizing;
         self
     }
 
-    /// 设置宽度尺寸策略。
     #[must_use]
     pub const fn with_width(mut self, width: FlyoutExtent) -> Self {
         self.sizing.width = width;
         self
     }
 
-    /// 设置高度尺寸策略。
     #[must_use]
     pub const fn with_height(mut self, height: FlyoutExtent) -> Self {
         self.sizing.height = height;
         self
     }
 
-    /// 设置三档语义内边距预设。
     #[must_use]
     pub const fn with_padding_preset(mut self, preset: OverlayPaddingPreset) -> Self {
         self.padding = preset;
         self
     }
 
-    /// 设置子控件间距（逻辑像素）。
     #[must_use]
     pub const fn with_gap(mut self, gap: f32) -> Self {
         self.gap = gap;
         self
     }
 
-    /// 设置目标 Z 域（仅允许非模态悬浮带 `GlobalIsland` 或 `TopMost`，其余自动归位至 `GlobalIsland`）。
     #[must_use]
     pub const fn with_z_band(mut self, band: LayerTier) -> Self {
         self.z_band = match band {
@@ -429,56 +344,48 @@ impl FloatingSurfaceDesc {
         self
     }
 
-    /// 设置显式表面材质覆写。
     #[must_use]
     pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
         self.surface_override = Some(surface_override);
         self
     }
 
-    /// 绑定视口级 [`crate::avoidance_session::AvoidanceSession`] 分层避让配置。
     #[must_use]
     pub fn with_avoidance(mut self, avoidance: FlyoutAvoidanceConfig) -> Self {
         self.avoidance = Some(avoidance);
         self
     }
 
-    /// 设置相对视口安全区的边缘留白（逻辑像素）。
     #[must_use]
     pub const fn with_safe_margin(mut self, margin: f32) -> Self {
         self.safe_margin = margin;
         self
     }
 
-    /// 设置入退场语义动效类型。
     #[must_use]
     pub const fn with_motion(mut self, motion: OverlayMotionKind) -> Self {
         self.motion = motion;
         self
     }
 
-    /// 设置交叉轴对齐方式。
     #[must_use]
     pub const fn with_align(mut self, align: Align) -> Self {
         self.align = align;
         self
     }
 
-    /// 设置主轴对齐方式。
     #[must_use]
     pub const fn with_justify(mut self, justify: Justify) -> Self {
         self.justify = justify;
         self
     }
 
-    /// 标记当前处于拖拽或缩放过渡帧（自动经 `SurfaceOverride` 跳过模糊 Pass）。
     #[must_use]
     pub const fn with_dragging_or_resizing(mut self, active: bool) -> Self {
         self.is_dragging_or_resizing = active;
         self
     }
 
-    /// 组合 [`IdleAutoHideController`] 状态，同步不透明度与隐藏态穿透语义。
     #[must_use]
     pub fn with_idle_auto_hide(mut self, controller: &IdleAutoHideController) -> Self {
         self.idle_opacity = controller.opacity().clamp(0.0, 1.0);
@@ -487,19 +394,16 @@ impl FloatingSurfaceDesc {
         self
     }
 
-    /// 在给定全局 `reduced_motion` 偏好下解析生效动效契约。
     #[must_use]
     pub const fn resolved_motion(&self, reduced_motion: bool) -> ResolvedOverlayMotion {
         self.motion.resolve(reduced_motion)
     }
 
-    /// 当前悬浮面是否可见且应参与渲染与命中测试。
     #[must_use]
     pub fn is_visible(&self) -> bool {
         !self.idle_hidden && self.idle_opacity.is_finite() && self.idle_opacity > 0.01
     }
 
-    /// 解析悬浮面底板基准绘制深度（严格落入目标 [`LayerTier`]）。
     #[must_use]
     pub const fn effective_z_base(&self) -> u16 {
         match self.z_band {
@@ -520,7 +424,6 @@ impl FloatingSurfaceDesc {
 }
 
 impl ViewBuilder<'_> {
-    /// 在 `36dp` 紧凑悬浮工具岛内放置 `28×28` 幽灵图标按钮（支持柔底 + `2px` 底部 Accent 激活态）。
     #[track_caller]
     pub fn compact_toolbar_button(&mut self, key: u64, desc: CompactToolbarButtonDesc) -> NodeId {
         let node = self.add(key, desc);
@@ -531,7 +434,6 @@ impl ViewBuilder<'_> {
         node
     }
 
-    /// 在 `36dp` 紧凑悬浮工具岛内插入 `1px×16dp` 竖向微分割线（`Token::DIVIDER`）。
     #[track_caller]
     pub fn compact_toolbar_divider(&mut self, key: u64) -> NodeId {
         let mut div_desc = RawNodeDesc::container()
@@ -547,12 +449,6 @@ impl ViewBuilder<'_> {
         node
     }
 
-    /// 声明式挂载非阻断常驻/半常驻悬浮面（[`OverlayKind::FloatingChrome`]）。
-    ///
-    /// - 当关联的 [`IdleAutoHideController`] 处于完全隐藏态时，不挂载浮层条目、底板与命中热区并返回 `None`；
-    /// - 挂载时统一经 [`SurfaceChrome::overlay`] 渲染底板，并自动接入 `AvoidanceSession` 与 `split_z` 合批；
-    /// - 保证不抑制宿主与浮岛内部控件的托管 Tooltip、不抢占焦点、不触发轻关闭且不拦截兄弟滚动区滚轮；
-    /// - 内部自由子树自动启用单 `Token::PRIMARY` 主 CTA 运行时守卫（第 2 个起降级为 `Secondary`）。
     #[track_caller]
     pub fn floating_surface(
         &mut self,

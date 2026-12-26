@@ -1,7 +1,3 @@
-//! RangeSelector：双拇指区间滑块。
-//!
-//! 轨道、已选区间与两个 Fluent 双层拇指（22px 白色外盘带细描边 + 12px 强调色/禁用灰内圆）
-//! 构成固定图元结构，外加焦点环。拇指位置由低频 / 高频两个端点归一化得到，端点顺序在构造时即被夹紧。
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yNode};
@@ -14,36 +10,23 @@ use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 轨道厚度。
 pub const RANGE_TRACK_HEIGHT: f32 = 4.0;
-/// 拇指外盘边长（对齐 WinUI 3 Fluent 滑块 22px 外径）。
 pub const RANGE_THUMB_SIZE: f32 = 22.0;
-/// 拇指内圆点直径（对齐 WinUI 3 Fluent 滑块 12px 内圆）。
 pub const RANGE_THUMB_DOT: f32 = 10.0;
 
-/// 区间选择器描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct RangeSelectorDesc {
-    /// 控件矩形。
     pub rect: Rect,
-    /// 最小值。
     pub min: f32,
-    /// 最大值。
     pub max: f32,
-    /// 低端点。
     pub low: f32,
-    /// 高端点。
     pub high: f32,
-    /// 无障碍标签。
     pub label: String,
-    /// 禁用交互。
     pub disabled: bool,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl RangeSelectorDesc {
-    /// 创建覆盖整个取值范围的区间选择器。
     #[must_use]
     pub fn new(rect: Rect, min: f32, max: f32) -> Self {
         let min = min.min(max);
@@ -60,7 +43,6 @@ impl RangeSelectorDesc {
         }
     }
 
-    /// 设置两个端点，顺序颠倒时自动交换并夹紧。
     #[must_use]
     pub fn with_range(mut self, low: f32, high: f32) -> Self {
         let (low, high) = if low <= high {
@@ -73,33 +55,28 @@ impl RangeSelectorDesc {
         self
     }
 
-    /// 设置无障碍标签。
     #[must_use]
     pub fn label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self
     }
 
-    /// 设置为禁用状态。
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 取值跨度，保证非零。
     #[must_use]
     fn span(&self) -> f32 {
         (self.max - self.min).abs().max(f32::EPSILON)
     }
 
-    /// 数值的归一化位置。
     #[must_use]
     pub fn fraction_of(&self, value: f32) -> f32 {
         ((value - self.min) / self.span()).clamp(0.0, 1.0)
     }
 
-    /// 轨道矩形。
     #[must_use]
     pub fn track_rect(&self) -> Rect {
         Rect::new(
@@ -110,7 +87,6 @@ impl RangeSelectorDesc {
         )
     }
 
-    /// 已选区间矩形。
     #[must_use]
     pub fn active_rect(&self) -> Rect {
         let track = self.track_rect();
@@ -125,7 +101,6 @@ impl RangeSelectorDesc {
         )
     }
 
-    /// 端点 `index`（0=低、1=高）的拇指矩形。
     #[must_use]
     pub fn thumb_rect(&self, index: usize) -> Rect {
         let track = self.track_rect();
@@ -140,7 +115,6 @@ impl RangeSelectorDesc {
     }
 }
 
-/// 输出区间选择器的图元、命中区域与语义节点。
 #[must_use]
 pub fn emit_range_selector(
     node: u64,

@@ -1,5 +1,3 @@
-//! 诊断与性能条件内置模块（日志级别、日志落盘、日志目录、DevTools、遥测、脱敏诊断包与性能门禁）。
-
 use unbound_app::mix_key;
 use unbound_app::settings::{SettingsIconSlot, SettingsPage};
 use unbound_icons::FluentIcon;
@@ -67,7 +65,6 @@ pub(super) fn render_diagnostics_module(
     let diag = &store.builtin().diagnostics;
     let rt = &view_state.diagnostics_runtime;
 
-    // 1. 性能门禁健康胶囊与目标档位
     page.card_group(mix_key(mod_key, 0x10), |group| {
         let health_label = perf_health_label(rt.performance_health, strings);
         let perf_summary =
@@ -109,7 +106,6 @@ pub(super) fn render_diagnostics_module(
         );
     });
 
-    // 2. 运行日志级别、日志落盘与打开日志目录
     page.card_group(mix_key(mod_key, 0x20), |group| {
         let base_level = diag.clone();
         group.card_highlighted(
@@ -177,7 +173,6 @@ pub(super) fn render_diagnostics_module(
         );
     });
 
-    // 3. 匿名遥测与离线脱敏诊断包导出（DevTools 策略与打开入口统一收敛于「提示与行为」页单一真源）。
     page.card_group(mix_key(mod_key, 0x30), |group| {
         let base_telemetry = diag.clone();
         group.card_highlighted(

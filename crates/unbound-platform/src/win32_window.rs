@@ -1,8 +1,3 @@
-//! 原生 Win32 窗口句柄与操作封装。
-//!
-//! 替代 `winit::window::Window`，基于官方 `windows` crate（0.62.2）直接管理窗口状态、
-//! 光标、IME 候选框位置、原生标题栏拖拽/边缘调整大小以及平滑关闭请求。
-
 use std::cell::Cell;
 use std::num::NonZeroIsize;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
@@ -27,15 +22,12 @@ use crate::floating::{
 use crate::resize::Extent;
 use crate::window::{PlatformError, ScreenRect, WindowRegion};
 
-/// 用于从后台线程唤醒 Win32 消息循环的自定义窗口消息。
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) const WM_APP_WAKE: u32 = 0x8001; // WM_APP + 1
+pub(crate) const WM_APP_WAKE: u32 = 0x8001;
 
-/// 原生窗口唯一标识（对应 Win32 `HWND` 整数值）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct WindowId(pub isize);
 
-/// 窗口物理像素尺寸。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct PhysicalSize {
     pub width: u32,
@@ -58,7 +50,6 @@ impl From<Extent> for PhysicalSize {
     }
 }
 
-/// 窗口物理像素位置。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct PhysicalPosition {
     pub x: i32,
@@ -72,7 +63,6 @@ impl PhysicalPosition {
     }
 }
 
-/// 窗口光标图标。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum CursorIcon {
     #[default]
@@ -88,17 +78,13 @@ pub enum CursorIcon {
     NwseResize,
     NeswResize,
     NotAllowed,
-    /// 隐藏光标（沉浸式视口静止自动隐藏时使用）。
     Hidden,
-    /// 已注册的自定义 RGBA 位图光标 ID。
     Custom(u16),
 }
 
 impl CursorIcon {
-    /// 自定义光标在原子 `u32` 编码中的高位标记。
     const CUSTOM_TAG: u32 = 0x1_0000;
 
-    /// 将 [`CursorIcon`] 编码为原子 `u32`（标准光标占 `0..=11`，自定义光标为 `0x10000 | id`）。
     #[must_use]
     pub const fn to_u32(self) -> u32 {
         match self {
@@ -119,7 +105,6 @@ impl CursorIcon {
         }
     }
 
-    /// 从原子 `u32` 编码还原 [`CursorIcon`]；未知编码安全回退至 [`Self::Default`]。
     #[must_use]
     pub const fn from_u32(raw: u32) -> Self {
         if (raw & 0xFFFF_0000) == Self::CUSTOM_TAG {
@@ -143,7 +128,6 @@ impl CursorIcon {
     }
 }
 
-/// 窗口边缘调整方向。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ResizeDirection {
     North,
@@ -156,54 +140,39 @@ pub enum ResizeDirection {
     SouthEast,
 }
 
-/// Win32 跨 DPI 程序化外框防覆写守卫的默认有效窗口期。
 pub const DEFAULT_PROGRAMMATIC_BOUNDS_GUARD_TTL: Duration = Duration::from_millis(500);
 
-/// `WM_DPICHANGED` 回调在评估一次性防覆写守卫后的外框处置决策。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum DpiChangeBoundsDecision {
-    /// 守卫未命中（未挂载、已消费、已主动失效或已超时），按系统默认采用 `suggested` 矩形。
     UseSystemSuggested,
-    /// 守卫命中并已一次性消费：拒收系统 `suggested` 矩形，维持程序下发的目标外框。
     PreserveProgrammaticRect(ScreenRect),
 }
 
-/// Win32 跨 DPI 程序化原子改窗的一次性防覆写守卫。
-///
-/// 当程序主动调用 `set_outer_rect` 或带 `normal_bounds` 的退最大化落位跨越 DPI 边界时，
-/// 系统会在同帧内触发 `WM_DPICHANGED` 并携带可能偏移的 `suggested` 矩形；本守卫确保
-/// 仅在程序化下发后的短暂窗口内拦截这一次系统覆写，并在消费、超时或用户开始手动拖拽
-/// （`WM_ENTERSIZEMOVE`）后立即恢复默认行为。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProgrammaticBoundsGuard {
     armed: Option<(ScreenRect, Instant)>,
 }
 
 impl ProgrammaticBoundsGuard {
-    /// 创建初始未挂载状态的防覆写守卫。
     #[must_use]
     pub const fn new() -> Self {
         Self { armed: None }
     }
 
-    /// 挂载（或覆写刷新）一次性目标物理外框与挂载时间戳。
     pub fn arm(&mut self, target_rect: ScreenRect, now: Instant) {
         self.armed = Some((target_rect, now));
     }
 
-    /// 主动失效当前守卫（例如进入用户手动拖拽 `WM_ENTERSIZEMOVE` 时调用）。
     pub fn invalidate(&mut self) {
         self.armed = None;
     }
 
-    /// 在指定时刻与有效期下查询守卫是否处于有效挂载状态。
     #[must_use]
     pub fn is_armed_at(&self, now: Instant, ttl: Duration) -> bool {
         self.armed
             .is_some_and(|(_, armed_at)| now.saturating_duration_since(armed_at) <= ttl)
     }
 
-    /// 响应 `WM_DPICHANGED` 并按一次性消费语义返回外框处置决策。
     pub fn on_dpi_changed(&mut self, now: Instant, ttl: Duration) -> DpiChangeBoundsDecision {
         let Some((target_rect, armed_at)) = self.armed.take() else {
             return DpiChangeBoundsDecision::UseSystemSuggested;
@@ -216,21 +185,15 @@ impl ProgrammaticBoundsGuard {
     }
 }
 
-/// Win32 窗口逻辑尺寸约束状态（与 `WM_GETMINMAXINFO` 共享）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Win32WindowSizeConstraints {
-    /// 最小逻辑宽度（`0` 表示不限制）。
     pub min_width: u32,
-    /// 最小逻辑高度（`0` 表示不限制）。
     pub min_height: u32,
-    /// 最大逻辑宽度（`None` 或 `Some(0)` 表示不限制）。
     pub max_width: Option<u32>,
-    /// 最大逻辑高度（`None` 或 `Some(0)` 表示不限制）。
     pub max_height: Option<u32>,
 }
 
 impl Win32WindowSizeConstraints {
-    /// 以给定的初始最小/最大逻辑尺寸构造约束。
     #[must_use]
     pub const fn new(
         min_width: u32,
@@ -254,14 +217,12 @@ impl Win32WindowSizeConstraints {
         }
     }
 
-    /// 运行时更新最小逻辑尺寸（`None` 表示清除最小尺寸限制）。
     pub fn set_min_size(&mut self, min_size: Option<(u32, u32)>) {
         let (w, h) = min_size.unwrap_or((0, 0));
         self.min_width = w;
         self.min_height = h;
     }
 
-    /// 运行时更新最大逻辑尺寸（`None` 表示清除最大尺寸限制；单轴 `0` 同样视为不限制）。
     pub fn set_max_size(&mut self, max_size: Option<(u32, u32)>) {
         match max_size {
             Some((w, h)) => {
@@ -276,21 +237,15 @@ impl Win32WindowSizeConstraints {
     }
 }
 
-/// `WM_GETMINMAXINFO` 物理跟踪尺寸计算结果。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Win32MinMaxTrackSizes {
-    /// 最小跟踪物理宽度（`None` 表示保留系统默认值）。
     pub min_track_x: Option<i32>,
-    /// 最小跟踪物理高度（`None` 表示保留系统默认值）。
     pub min_track_y: Option<i32>,
-    /// 最大跟踪物理宽度（`None` 表示保留系统默认值）。
     pub max_track_x: Option<i32>,
-    /// 最大跟踪物理高度（`None` 表示保留系统默认值）。
     pub max_track_y: Option<i32>,
 }
 
 impl Win32MinMaxTrackSizes {
-    /// 是否存在任一需要写入 `MINMAXINFO` 的约束项。
     #[must_use]
     pub const fn has_any(&self) -> bool {
         self.min_track_x.is_some()
@@ -300,11 +255,6 @@ impl Win32MinMaxTrackSizes {
     }
 }
 
-/// 根据窗口逻辑 min/max 约束、当前 DPI 缩放因子与非客户区边框增量计算 `WM_GETMINMAXINFO` 物理跟踪尺寸。
-///
-/// - 无边框窗口（`decorations == false`）忽略非客户区增量；
-/// - 非法或非正的 `scale_factor` 自动回退至 `1.0`；
-/// - 若同时设置了最小与最大约束且最大值小于最小值，则将最大值钳制至不低于最小值。
 #[must_use]
 pub fn compute_win32_minmax_track_sizes(
     constraints: Win32WindowSizeConstraints,
@@ -346,9 +296,6 @@ pub fn compute_win32_minmax_track_sizes(
     }
 }
 
-/// 根据 `AdjustWindowRectExForDpi`（或等效外框调整结果）计算非客户区边框宽高差值。
-///
-/// 无边框窗口（`decorated == false`）恒返回 `(0, 0)`；有装饰窗口返回外框与客户区宽高之差并钳制非负。
 #[must_use]
 pub const fn compute_non_client_frame_extra(
     decorated: bool,
@@ -368,7 +315,6 @@ pub const fn compute_non_client_frame_extra(
     )
 }
 
-/// 与 `wnd_proc` 共享的 Win32 窗口几何控制状态（尺寸约束 + 跨 DPI 防覆写守卫）。
 #[derive(Debug, Default)]
 pub(crate) struct Win32WindowGeometryControl {
     pub(crate) constraints: Win32WindowSizeConstraints,
@@ -386,65 +332,41 @@ impl Win32WindowGeometryControl {
     }
 }
 
-/// Win32 `SetLayeredWindowAttributes` / `GetLayeredWindowAttributes` 透明度属性标志位（`LWA_ALPHA`）。
 pub const WIN32_LWA_ALPHA: u32 = 0x0000_0002;
 
-/// Win32 分层窗口属性快照（保存进入保捕获视觉隐身前的 `GetLayeredWindowAttributes` 状态）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Win32LayeredAttributesSnapshot {
-    /// 原始颜色键（`COLORREF`）。
     pub color_key: u32,
-    /// 原始不透明度（`0..=255`）。
     pub alpha: u8,
-    /// 原始分层属性标志位（`LWA_COLORKEY` / `LWA_ALPHA` 组合）。
     pub flags: u32,
 }
 
-/// Win32 保捕获视觉隐身前的窗口扩展样式与透明度快照。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Win32VisualStealthSnapshot {
-    /// 进入视觉隐身前的 `GWL_EXSTYLE` 原始值。
     pub original_ex_style: u32,
-    /// 若进入隐身前窗口已带有 `WS_EX_LAYERED` 且成功读取分层属性，则保留该快照。
     pub original_layered_attributes: Option<Win32LayeredAttributesSnapshot>,
-    /// 进入视觉隐身前的显式鼠标穿透状态，用于退出时判断隐身期间是否被外部改写。
     pub initial_explicit_click_through: bool,
 }
 
-/// Win32 保捕获视觉隐身状态迁移指令。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Win32VisualStealthTransition {
-    /// 目标状态与当前状态一致，幂等无操作。
     Noop,
-    /// 进入保捕获视觉隐身：附加 `WS_EX_LAYERED | WS_EX_TRANSPARENT` 并将透明度置为 `0`，
-    /// 全程严禁调用 `ShowWindow(SW_HIDE)`，确保源窗 `SetCapture` 不断裂。
     EnterStealth {
-        /// 需写入 `GWL_EXSTYLE` 的扩展样式值。
         target_ex_style: u32,
-        /// 需写入 `SetLayeredWindowAttributes` 的透明度（固定为 `0`）。
         stealth_alpha: u8,
     },
-    /// 退出保捕获视觉隐身并幂等还原扩展样式与透明度。
     ExitStealth {
-        /// 需写回 `GWL_EXSTYLE` 的扩展样式值（尊重隐身期间的显式鼠标穿透切换）。
         restore_ex_style: u32,
-        /// 还原后若窗口仍带有 `WS_EX_LAYERED`，需恢复的分层属性。
         restore_layered_attributes: Option<Win32LayeredAttributesSnapshot>,
-        /// 退出隐身清除了临时附加的 `WS_EX_LAYERED` 时为 `true`，指示重刷无边框 DWM 帧材质。
         needs_dwm_frame_refresh: bool,
     },
 }
 
-/// Win32 保捕获视觉隐身、半透明跟随与显式鼠标穿透协同状态机（纯逻辑，无 OS 依赖，可跨平台单测）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Win32VisualStealthStateMachine {
-    /// 进入保捕获透明/隐身前保存的原始扩展样式与透明度快照；`Some` 表示已临时接管分层样式。
     snapshot: Option<Win32VisualStealthSnapshot>,
-    /// 外部调用方显式请求的鼠标穿透状态（独立于视觉隐身附加的临时穿透）。
     explicit_click_through: bool,
-    /// 当前是否处于保捕获完全隐身态（`alpha = 0` + 穿透）。
     stealth: bool,
-    /// 当前目标保捕获不透明度（`0..=255`，`255` 表示不施加半透明覆写）。
     opacity_u8: u8,
 }
 
@@ -455,7 +377,6 @@ impl Default for Win32VisualStealthStateMachine {
 }
 
 impl Win32VisualStealthStateMachine {
-    /// 以指定的初始显式鼠标穿透状态构造状态机。
     #[must_use]
     pub const fn new(initial_click_through: bool) -> Self {
         Self {
@@ -466,51 +387,41 @@ impl Win32VisualStealthStateMachine {
         }
     }
 
-    /// 当前是否处于保捕获视觉隐身态。
     #[must_use]
     pub const fn is_stealth(&self) -> bool {
         self.stealth
     }
 
-    /// 当前是否处于任一保捕获分层覆写态（完全隐身或半透明跟随）。
     #[must_use]
     pub const fn is_layered_override_active(&self) -> bool {
         self.snapshot.is_some()
     }
 
-    /// 当前目标保捕获不透明度（`0.0..=1.0`，默认 `1.0`）。
     #[must_use]
     pub fn visual_opacity(&self) -> f32 {
         f32::from(self.opacity_u8) / 255.0
     }
 
-    /// 外部调用方显式设置的鼠标穿透开关状态。
     #[must_use]
     pub const fn is_explicit_click_through(&self) -> bool {
         self.explicit_click_through
     }
 
-    /// 窗口当前实际生效的鼠标穿透状态（显式穿透或视觉隐身任一激活即为 `true`）。
     #[must_use]
     pub const fn effective_click_through(&self) -> bool {
         self.explicit_click_through || self.stealth
     }
 
-    /// 读取当前保存的视觉隐身快照（仅在保捕获分层覆写态为 `Some`）。
     #[must_use]
     pub const fn snapshot(&self) -> Option<Win32VisualStealthSnapshot> {
         self.snapshot
     }
 
-    /// 更新外部显式鼠标穿透开关；返回是否应立即下发至原生 `GWL_EXSTYLE`。
-    ///
-    /// 若窗口正处于保捕获视觉隐身或半透明态，则延迟至退出覆写态时统一生效，避免破坏分层样式。
     pub fn set_explicit_click_through(&mut self, click_through: bool) -> bool {
         self.explicit_click_through = click_through;
         !self.is_layered_override_active()
     }
 
-    /// 切换保捕获视觉隐身状态，返回幂等迁移指令。
     pub fn set_stealth(
         &mut self,
         stealth: bool,
@@ -524,7 +435,6 @@ impl Win32VisualStealthStateMachine {
         self.reconcile(current_ex_style, current_layered_attributes)
     }
 
-    /// 更新保捕获半透明跟随不透明度（`0..=255`），返回幂等迁移指令。
     pub fn set_opacity_u8(
         &mut self,
         opacity_u8: u8,
@@ -536,7 +446,6 @@ impl Win32VisualStealthStateMachine {
         }
         self.opacity_u8 = opacity_u8;
         if self.stealth {
-            // 处于完全隐身态时优先维持 `alpha = 0`，待退出隐身后再按 `opacity_u8` 收敛。
             return Win32VisualStealthTransition::Noop;
         }
         self.reconcile(current_ex_style, current_layered_attributes)
@@ -586,7 +495,6 @@ impl Win32VisualStealthStateMachine {
         } else {
             snap.original_ex_style & !stealth_mask
         };
-        // 仅按位还原 `WS_EX_LAYERED | WS_EX_TRANSPARENT`，保留覆写期间对 `WS_EX_TOPMOST` 等其他扩展样式位的实时修改。
         let restore_ex_style = (current_ex_style & !stealth_mask) | (restored_bits & stealth_mask);
 
         let keeps_layered = (restore_ex_style & WIN32_WS_EX_LAYERED) != 0;
@@ -610,14 +518,11 @@ impl Win32VisualStealthStateMachine {
         }
     }
 
-    /// DComp 无重定向位图模式下更新显式鼠标穿透开关，不触发 `WS_EX_LAYERED` 快照。
     pub fn set_explicit_click_through_dcomp(&mut self, click_through: bool) -> bool {
         self.explicit_click_through = click_through;
         self.effective_click_through()
     }
 
-    /// DComp 无重定向位图模式下的视觉隐身切换：仅更新状态机并返回 `(effective_click_through, target_opacity)`，
-    /// 不动态切换 `WS_EX_LAYERED`。
     pub fn set_stealth_dcomp(&mut self, stealth: bool) -> Option<(bool, f32)> {
         if self.stealth == stealth {
             return None;
@@ -627,8 +532,6 @@ impl Win32VisualStealthStateMachine {
         Some((self.effective_click_through(), target_opacity))
     }
 
-    /// DComp 无重定向位图模式下的透明度切换：仅更新状态机并返回需下发的不透明度，
-    /// 隐身态下保持 `0.0` 不被覆写。
     pub fn set_opacity_u8_dcomp(&mut self, opacity_u8: u8) -> Option<f32> {
         if self.opacity_u8 == opacity_u8 {
             return None;
@@ -641,8 +544,6 @@ impl Win32VisualStealthStateMachine {
     }
 }
 
-/// 为启用 `WS_EX_NOREDIRECTIONBITMAP` 的 DComp 窗口仅切换 `WS_EX_TRANSPARENT` 穿透位，
-/// 保留其他扩展样式并绝不动态修改 `WS_EX_LAYERED`。
 #[must_use]
 pub const fn win32_dcomp_click_through_ex_style(current_ex_style: u32, click_through: bool) -> u32 {
     use crate::floating::WIN32_WS_EX_TRANSPARENT;
@@ -653,34 +554,22 @@ pub const fn win32_dcomp_click_through_ex_style(current_ex_style: u32, click_thr
     }
 }
 
-/// 原生 Win32 窗口句柄包装。
 pub struct Window {
     hwnd: isize,
     hinstance: isize,
     decorated: bool,
     popup_id: Option<u64>,
     cursor: Arc<AtomicU32>,
-    /// 与 `wnd_proc` 共享的鼠标穿透状态，用于 `WM_NCHITTEST` 即时返回 `HTTRANSPARENT`。
     click_through: Arc<AtomicBool>,
-    /// 与 `wnd_proc` 共享的系统级真全屏状态标记。
     fullscreen: Arc<AtomicBool>,
-    /// 与 `wnd_proc` 共享的尺寸约束与跨 DPI 防覆写守卫。
     geometry_control: Arc<Mutex<Win32WindowGeometryControl>>,
-    /// 与 `wnd_proc` 共享的内容护盾策略、Cloak 状态与 Iconic 位图缓存。
     content_shield: Arc<Mutex<WindowContentShieldControl>>,
-    /// 与 `wnd_proc` 共享的拖拽缩放不动边锚点位标志（[`crate::resize::ResizeAnchor`]）。
     resize_anchor: Arc<AtomicU8>,
-    /// 窗口是否在 `CreateWindowExW` 创建时启用了 `WS_EX_NOREDIRECTIONBITMAP`（DComp 无重定向位图模式）。
     no_redirection_bitmap: bool,
-    /// 与 `wnd_proc` / `FrameHitMetrics` 共享的 DirectComposition 轻量回调钩子槽。
     composition_hook: crate::resize::SharedWin32CompositionHook,
-    /// 系统级真全屏状态机（保存全屏前的常规样式、外框与最大化状态）。
     fullscreen_state: Cell<FullscreenStateMachine>,
-    /// 保捕获视觉隐身与显式鼠标穿透协同状态机。
     visual_stealth: Cell<Win32VisualStealthStateMachine>,
-    /// 缓存最近一次同步到 Win32 的 IME 允许状态（`None` 表示尚未显式下发）。
     ime_allowed: Cell<Option<bool>>,
-    /// 缓存正常（非最大化）窗口几何，用于最大化/还原时写入 `WINDOWPLACEMENT.rcNormalPosition`。
     normal_bounds_cache: Cell<Option<ScreenRect>>,
     redraw_requested: Arc<AtomicBool>,
     destroyed: Arc<AtomicBool>,
@@ -723,7 +612,6 @@ impl Window {
         }
     }
 
-    /// 将当前窗口标记为指定业务浮层 ID 对应的原生弹出窗宿主。
     #[must_use]
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn with_popup_id(mut self, popup_id: u64) -> Self {
@@ -731,7 +619,6 @@ impl Window {
         self
     }
 
-    /// 绑定与 `wnd_proc` 共享的内容护盾运行态容器。
     #[must_use]
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn with_content_shield(
@@ -742,7 +629,6 @@ impl Window {
         self
     }
 
-    /// 绑定与 `wnd_proc` 共享的拖拽缩放不动边锚点状态。
     #[must_use]
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn with_resize_anchor(mut self, resize_anchor: Arc<AtomicU8>) -> Self {
@@ -750,7 +636,6 @@ impl Window {
         self
     }
 
-    /// 标记当前窗口在 `CreateWindowExW` 创建时是否启用了 `WS_EX_NOREDIRECTIONBITMAP`。
     #[must_use]
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn with_no_redirection_bitmap(mut self, enabled: bool) -> Self {
@@ -758,7 +643,6 @@ impl Window {
         self
     }
 
-    /// 绑定与 `wnd_proc` / `FrameHitMetrics` 共享的 DirectComposition 回调钩子槽。
     #[must_use]
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn with_composition_hook(
@@ -769,60 +653,50 @@ impl Window {
         self
     }
 
-    /// 查询当前窗口是否启用了 `WS_EX_NOREDIRECTIONBITMAP`。
     #[must_use]
     pub fn no_redirection_bitmap(&self) -> bool {
         self.no_redirection_bitmap
     }
 
-    /// 安装或清除 DirectComposition 轻量回调钩子。
     pub fn set_composition_hook(&self, hook: Option<Arc<dyn crate::resize::Win32CompositionHook>>) {
         crate::resize::store_composition_hook(&self.composition_hook, hook);
     }
 
-    /// 返回与 `wnd_proc` 共享的 DirectComposition 回调钩子槽句柄。
     #[must_use]
     pub fn composition_hook_slot(&self) -> crate::resize::SharedWin32CompositionHook {
         Arc::clone(&self.composition_hook)
     }
 
-    /// 读取当前活跃的拖拽缩放不动边锚点。
     #[must_use]
     pub fn resize_anchor(&self) -> crate::resize::ResizeAnchor {
         crate::resize::ResizeAnchor::from_bits(self.resize_anchor.load(Ordering::Acquire))
     }
 
-    /// 当前窗口是否为无激活越界原生弹出窗。
     #[must_use]
     pub fn is_popup(&self) -> bool {
         self.popup_id.is_some()
     }
 
-    /// 若当前窗口为原生弹出窗，返回其绑定的业务浮层 ID。
     #[must_use]
     pub fn popup_id(&self) -> Option<u64> {
         self.popup_id
     }
 
-    /// 返回窗口唯一标识。
     #[must_use]
     pub fn id(&self) -> WindowId {
         WindowId(self.hwnd)
     }
 
-    /// 返回原生 Win32 `HWND`（以 `isize` 表示）。
     #[must_use]
     pub fn hwnd(&self) -> isize {
         self.hwnd
     }
 
-    /// 获取当前选中的光标样式。
     #[must_use]
     pub fn current_cursor(&self) -> CursorIcon {
         CursorIcon::from_u32(self.cursor.load(Ordering::Acquire))
     }
 
-    /// 获取客户区物理像素尺寸。
     #[must_use]
     pub fn inner_size(&self) -> PhysicalSize {
         #[cfg(windows)]
@@ -835,9 +709,6 @@ impl Window {
         }
     }
 
-    /// 获取客户区在屏幕坐标系中的物理矩形。
-    ///
-    /// 供依赖屏幕锚点的后景（例如按主屏壁纸取样的自绘纹理）使用；布局仍只消费逻辑视口。
     #[must_use]
     pub fn client_rect_on_screen(&self) -> ScreenRect {
         #[cfg(windows)]
@@ -851,7 +722,6 @@ impl Window {
         }
     }
 
-    /// 获取窗口当前 DPI 缩放因子（`1.0` 对应 96 DPI）。
     #[must_use]
     pub fn scale_factor(&self) -> f64 {
         #[cfg(windows)]
@@ -864,7 +734,6 @@ impl Window {
         }
     }
 
-    /// 获取窗口所在显示器的垂直刷新率（Hz，已钳制至 `24.0..=1000.0`，查询失败时兜底 `60.0`）。
     #[must_use]
     pub fn refresh_rate_hz(&self) -> Option<f32> {
         #[cfg(windows)]
@@ -877,7 +746,6 @@ impl Window {
         }
     }
 
-    /// 窗口当前是否可见。
     #[must_use]
     pub fn is_visible(&self) -> Option<bool> {
         #[cfg(windows)]
@@ -890,7 +758,6 @@ impl Window {
         }
     }
 
-    /// 窗口当前是否处于最大化状态。
     #[must_use]
     pub fn is_maximized(&self) -> bool {
         #[cfg(windows)]
@@ -903,7 +770,6 @@ impl Window {
         }
     }
 
-    /// 窗口当前是否处于最小化状态。
     #[must_use]
     pub fn is_minimized(&self) -> bool {
         #[cfg(windows)]
@@ -916,7 +782,6 @@ impl Window {
         }
     }
 
-    /// 获取窗口外框左上角在屏幕物理坐标系中的位置。
     #[must_use]
     pub fn outer_position(&self) -> Option<(i32, i32)> {
         #[cfg(windows)]
@@ -929,11 +794,6 @@ impl Window {
         }
     }
 
-    /// 获取窗口在非最大化普通状态下的外框矩形（Windows 下通过 `GetWindowPlacement` 查询）。
-    ///
-    /// 当窗口尚未可见或已处于最大化态且内部缓存持有显式记录的常规外框时，优先返回缓存，
-    /// 防止隐藏延迟最大化预置路径中的 `SetWindowPos(..., work_rect)` 污染还原几何；
-    /// 当窗口处于可见且非最大化态时，读取原生 `rcNormalPosition` 并同步刷新缓存。
     #[must_use]
     pub fn normal_bounds(&self) -> Option<ScreenRect> {
         #[cfg(windows)]
@@ -958,7 +818,6 @@ impl Window {
         }
     }
 
-    /// 设置窗口外框左上角在屏幕物理坐标系中的位置。
     pub fn set_outer_position(&self, x: i32, y: i32) {
         #[cfg(windows)]
         win32::set_outer_position(self.hwnd, x, y);
@@ -966,7 +825,6 @@ impl Window {
         let _ = (x, y);
     }
 
-    /// 设置窗口客户区物理像素尺寸。
     pub fn set_inner_size(&self, width: u32, height: u32) {
         #[cfg(windows)]
         win32::set_inner_size(self.hwnd, width, height);
@@ -974,19 +832,16 @@ impl Window {
         let _ = (width, height);
     }
 
-    /// 恢复隐藏或最小化的窗口并将其激活置顶到前台。
     pub fn activate_foreground(&self) {
         #[cfg(windows)]
         win32::activate_foreground(self.hwnd);
     }
 
-    /// 窗口是否使用系统原生装饰（标题栏与边框）。
     #[must_use]
     pub fn is_decorated(&self) -> bool {
         self.decorated
     }
 
-    /// 设置窗口可见性。
     pub fn set_visible(&self, visible: bool) {
         #[cfg(windows)]
         win32::set_visible(self.hwnd, visible);
@@ -994,7 +849,6 @@ impl Window {
         let _ = visible;
     }
 
-    /// 设置窗口可见性且不抢占前台焦点。
     pub fn set_visible_no_activate(&self, visible: bool) {
         #[cfg(windows)]
         win32::set_visible_no_activate(self.hwnd, visible);
@@ -1002,7 +856,6 @@ impl Window {
         let _ = visible;
     }
 
-    /// 运行时无闪烁切换窗口是否全局置顶。
     pub fn set_always_on_top(&self, topmost: bool) {
         #[cfg(windows)]
         win32::set_always_on_top(self.hwnd, topmost);
@@ -1010,7 +863,6 @@ impl Window {
         let _ = topmost;
     }
 
-    /// Returns whether this window currently has the `WS_EX_TOPMOST` style bit set.
     #[must_use]
     pub fn is_always_on_top(&self) -> bool {
         #[cfg(windows)]
@@ -1023,7 +875,6 @@ impl Window {
         }
     }
 
-    /// 运行时无闪烁切换窗口鼠标穿透状态。
     pub fn set_click_through(&self, click_through: bool) {
         if self.no_redirection_bitmap {
             let mut sm = self.visual_stealth.get();
@@ -1047,15 +898,11 @@ impl Window {
         let _ = apply_now;
     }
 
-    /// 查询窗口当前是否显式启用了鼠标穿透开关。
     #[must_use]
     pub fn is_click_through(&self) -> bool {
         self.visual_stealth.get().is_explicit_click_through()
     }
 
-    /// 切换保捕获视觉隐身状态（Win32 传统路径通过 `WS_EX_LAYERED` + `alpha=0` + `WS_EX_TRANSPARENT`，
-    /// DComp 无重定向位图路径通过 `Win32CompositionHook::set_visual_opacity` + 仅 `WS_EX_TRANSPARENT`，
-    /// 全程不调用 `SW_HIDE` 以保留源窗 `SetCapture`，且不耦合 `DWMWA_CLOAK`）。
     pub fn set_visual_stealth(&self, stealth: bool) {
         if self.no_redirection_bitmap {
             let mut sm = self.visual_stealth.get();
@@ -1097,13 +944,11 @@ impl Window {
         let _ = transition;
     }
 
-    /// 查询窗口当前是否处于保捕获视觉隐身状态。
     #[must_use]
     pub fn is_visual_stealth(&self) -> bool {
         self.visual_stealth.get().is_stealth()
     }
 
-    /// 设置保捕获半透明跟随不透明度（`0.0..=1.0`，`1.0` 幂等还原原始样式与不透明度）。
     pub fn set_visual_opacity(&self, opacity: f32) {
         let clamped = if opacity.is_finite() {
             opacity.clamp(0.0, 1.0)
@@ -1142,13 +987,11 @@ impl Window {
         let _ = transition;
     }
 
-    /// 查询窗口当前保捕获不透明度（`0.0..=1.0`，默认 `1.0`）。
     #[must_use]
     pub fn visual_opacity(&self) -> f32 {
         self.visual_stealth.get().visual_opacity()
     }
 
-    /// 设置原生窗口的物理像素裁剪区域；传入 `None` 时清除裁剪并恢复完整窗口外形。
     pub fn set_window_region(&self, region: Option<&WindowRegion>) {
         #[cfg(windows)]
         win32::set_window_region(self.hwnd, self.decorated, region);
@@ -1156,25 +999,18 @@ impl Window {
         let _ = region;
     }
 
-    /// 运行时动态更新窗口最小逻辑尺寸（`None` 表示取消最小尺寸限制）。
     pub fn set_min_size(&self, min_size: Option<(u32, u32)>) {
         if let Ok(mut ctrl) = self.geometry_control.lock() {
             ctrl.constraints.set_min_size(min_size);
         }
     }
 
-    /// 运行时动态更新窗口最大逻辑尺寸（`None` 表示取消最大尺寸限制）。
     pub fn set_max_size(&self, max_size: Option<(u32, u32)>) {
         if let Ok(mut ctrl) = self.geometry_control.lock() {
             ctrl.constraints.set_max_size(max_size);
         }
     }
 
-    /// 运行时设置窗口外框在屏幕坐标系中的物理矩形（不激活窗口）。
-    ///
-    /// 调用 `SetWindowPos` 前会挂载一次性 `programmatic_bounds_guard` 并在进入 Win32
-    /// 调用前释放锁（避免同步重入 `WM_DPICHANGED` 死锁），防止跨 DPI 移动时被系统
-    /// `suggested` 矩形覆写目标外框。
     pub fn set_outer_rect(&self, rect: ScreenRect) {
         if let Ok(mut ctrl) = self.geometry_control.lock() {
             ctrl.programmatic_bounds_guard.arm(rect, Instant::now());
@@ -1183,13 +1019,11 @@ impl Window {
         win32::set_outer_rect(self.hwnd, rect);
     }
 
-    /// 查询当前窗口后端的浮窗能力描述。
     #[must_use]
     pub fn capabilities(&self) -> FloatingWindowCapabilities {
         FloatingWindowCapabilities::win32_full()
     }
 
-    /// 查询当前窗口所在显示器的工作区与 DPI 信息。
     #[must_use]
     pub fn work_area(&self) -> Option<MonitorWorkArea> {
         #[cfg(windows)]
@@ -1202,22 +1036,16 @@ impl Window {
         }
     }
 
-    /// 查询当前窗口所在显示器的完整物理边界（`rcMonitor`）与工作区（`rcWork`）。
     #[must_use]
     pub fn monitor_bounds(&self) -> Option<MonitorBounds> {
         self.work_area().map(MonitorBounds::from)
     }
 
-    /// 当前窗口是否处于系统级真全屏状态。
     #[must_use]
     pub fn is_fullscreen(&self) -> bool {
         self.fullscreen.load(Ordering::Acquire)
     }
 
-    /// 切换系统级真全屏状态。
-    ///
-    /// 进入全屏前会记录常规外框、样式与最大化状态并切换无边框铺满所在显示器 `rcMonitor`；
-    /// 退出全屏时无损还原进入前的样式、外框与最大化状态。
     pub fn set_fullscreen(&self, fullscreen: bool) {
         let mut sm = self.fullscreen_state.get();
         if fullscreen {
@@ -1259,7 +1087,6 @@ impl Window {
         }
     }
 
-    /// 最小化或恢复窗口。
     pub fn set_minimized(&self, minimized: bool) {
         #[cfg(windows)]
         win32::set_minimized(self.hwnd, minimized);
@@ -1267,20 +1094,14 @@ impl Window {
         let _ = minimized;
     }
 
-    /// 显式记录或更新正常窗口几何（供后续最大化与还原保留 `rcNormalPosition`）。
     pub fn set_normal_bounds(&self, bounds: ScreenRect) {
         self.normal_bounds_cache.set(Some(bounds));
     }
 
-    /// 最大化或恢复窗口（保留已记录的正常窗口几何）。
     pub fn set_maximized(&self, maximized: bool) {
         self.set_maximized_with_bounds(maximized, None);
     }
 
-    /// 最大化或恢复窗口，并可显式同步 `WINDOWPLACEMENT.rcNormalPosition`。
-    ///
-    /// 退出最大化且携带目标 `normal_bounds` 时，同样提前挂载一次性
-    /// `programmatic_bounds_guard`，防止跨 DPI 退最大化直落时被系统 `WM_DPICHANGED` 覆写。
     pub fn set_maximized_with_bounds(&self, maximized: bool, normal_bounds: Option<ScreenRect>) {
         let effective_normal = normal_bounds.or_else(|| self.normal_bounds_cache.get());
         if let Some(b) = normal_bounds {
@@ -1299,7 +1120,6 @@ impl Window {
         let _ = (maximized, effective_normal);
     }
 
-    /// 更新窗口标题（同步显示在任务栏与 Alt+Tab 切换器中）。
     pub fn set_title(&self, title: &str) {
         #[cfg(windows)]
         win32::set_title(self.hwnd, title);
@@ -1307,33 +1127,28 @@ impl Window {
         let _ = title;
     }
 
-    /// 更新窗口光标样式。
     pub fn set_cursor(&self, cursor: CursorIcon) {
         self.cursor.store(cursor.to_u32(), Ordering::Release);
         #[cfg(windows)]
         win32::apply_cursor(cursor);
     }
 
-    /// 请求在下一轮循环重绘一帧。
     pub fn request_redraw(&self) {
         self.redraw_requested.store(true, Ordering::Release);
         #[cfg(windows)]
         win32::wake_redraw(self.hwnd);
     }
 
-    /// 向窗口投递原生 `WM_CLOSE`，走统一关闭流程。
     pub fn request_close(&self) {
         #[cfg(windows)]
         win32::post_close(self.hwnd);
     }
 
-    /// 窗口是否已被销毁。
     #[must_use]
     pub fn is_destroyed(&self) -> bool {
         self.destroyed.load(Ordering::Acquire)
     }
 
-    /// 启动系统原生标题栏拖拽移动（支持 Aero Snap）。
     pub fn drag_window(&self) -> Result<(), PlatformError> {
         #[cfg(windows)]
         {
@@ -1348,7 +1163,6 @@ impl Window {
         }
     }
 
-    /// 启动系统原生窗口边缘拖拽缩放。
     pub fn drag_resize_window(&self, direction: ResizeDirection) -> Result<(), PlatformError> {
         #[cfg(windows)]
         {
@@ -1364,9 +1178,6 @@ impl Window {
         }
     }
 
-    /// 在指定逻辑坐标处弹出 Win32 原生系统窗口菜单（还原 / 移动 / 大小 / 最小化 / 最大化 / 关闭）。
-    ///
-    /// 当 `logical_pos` 为 `None` 时回退至当前鼠标屏幕位置（若查询失败则回退至客户区左上角）。
     pub fn show_system_menu(&self, logical_pos: Option<(f32, f32)>) {
         #[cfg(windows)]
         show_system_menu_for_hwnd(win32::hwnd_from_isize(self.hwnd), logical_pos);
@@ -1374,7 +1185,6 @@ impl Window {
         let _ = logical_pos;
     }
 
-    /// 启用或禁用输入法（IME）组合输入。
     pub fn set_ime_allowed(&self, allowed: bool) {
         if self.ime_allowed.get() == Some(allowed) {
             return;
@@ -1384,7 +1194,6 @@ impl Window {
         win32::set_ime_allowed(self.hwnd, allowed);
     }
 
-    /// 设置输入法候选框位置（物理像素坐标）。
     pub fn set_ime_cursor_area(&self, position: PhysicalPosition, size: PhysicalSize) {
         #[cfg(windows)]
         win32::set_ime_cursor_area(self.hwnd, position, size);
@@ -1392,19 +1201,16 @@ impl Window {
         let _ = (position, size);
     }
 
-    /// 拖拽期显式启用原生窗口鼠标捕获（`SetCapture`），防止快速拖出客户区触发假性离窗中断。
     pub fn set_mouse_capture(&self) {
         #[cfg(windows)]
         win32::set_mouse_capture(self.hwnd);
     }
 
-    /// 释放本窗口持有的原生鼠标捕获（`ReleaseCapture`）。
     pub fn release_mouse_capture(&self) {
         #[cfg(windows)]
         win32::release_mouse_capture(self.hwnd);
     }
 
-    /// 查询当前窗口是否正持有原生鼠标捕获（`GetCapture() == hwnd`）。
     #[must_use]
     pub fn has_mouse_capture(&self) -> bool {
         #[cfg(windows)]
@@ -1417,7 +1223,6 @@ impl Window {
         }
     }
 
-    /// 切换窗口的 `DWMWA_CLOAK` 视觉隐身状态（非 Windows 或无效句柄安全降级返回 `false`）。
     pub fn set_dwm_cloaked(&self, cloaked: bool) -> bool {
         let applied = set_window_dwm_cloaked(self.hwnd, cloaked);
         if let Ok(mut ctrl) = self.content_shield.lock() {
@@ -1426,7 +1231,6 @@ impl Window {
         applied
     }
 
-    /// 查询窗口当前是否由框架施加了 `DWMWA_CLOAK` 隐身标记。
     #[must_use]
     pub fn is_dwm_cloaked(&self) -> bool {
         self.content_shield
@@ -1435,20 +1239,17 @@ impl Window {
             .unwrap_or(false)
     }
 
-    /// 向系统查询窗口当前的 `DWMWA_CLOAKED` 归因状态（区分 `APP`、`SHELL` 与 `INHERITED`）。
     #[must_use]
     pub fn query_dwm_cloak_state(&self) -> DwmCloakState {
         query_window_dwm_cloak_state(self.hwnd)
     }
 
-    /// 设置窗口的自动内容护盾触发策略。
     pub fn set_content_shield_policy(&self, policy: WindowContentShieldPolicy) {
         if let Ok(mut ctrl) = self.content_shield.lock() {
             ctrl.policy = policy;
         }
     }
 
-    /// 读取当前生效的自动内容护盾触发策略。
     #[must_use]
     pub fn content_shield_policy(&self) -> WindowContentShieldPolicy {
         self.content_shield
@@ -1457,7 +1258,6 @@ impl Window {
             .unwrap_or_default()
     }
 
-    /// 查询窗口是否已被标记为「解除 Cloak 前必须先完成干净帧呈像」。
     #[must_use]
     pub fn needs_clean_present_before_uncloak(&self) -> bool {
         self.content_shield
@@ -1466,14 +1266,12 @@ impl Window {
             .unwrap_or(false)
     }
 
-    /// 显式置位或清除「解除 Cloak 前必须先完成干净帧呈像」标记。
     pub fn set_needs_clean_present_before_uncloak(&self, needs: bool) {
         if let Ok(mut ctrl) = self.content_shield.lock() {
             ctrl.needs_clean_present_before_uncloak = needs;
         }
     }
 
-    /// 启用或停用窗口的 DWM Iconic 自定义占位缩略图接管（并可选更新占位外观规格）。
     pub fn set_iconic_representation(
         &self,
         enabled: bool,
@@ -1491,7 +1289,6 @@ impl Window {
         set_window_iconic_representation(self.hwnd, enabled)
     }
 
-    /// 查询窗口当前是否启用了 DWM Iconic 自定义占位缩略图。
     #[must_use]
     pub fn is_iconic_representation_enabled(&self) -> bool {
         self.content_shield
@@ -1500,7 +1297,6 @@ impl Window {
             .unwrap_or(false)
     }
 
-    /// 更新 Iconic 占位缩略图外观规格；若当前已启用 Iconic 占位且规格变化，同步通知 DWM 失效旧缓存。
     pub fn set_iconic_placeholder_spec(&self, spec: IconicPlaceholderSpec) {
         let should_invalidate = if let Ok(mut ctrl) = self.content_shield.lock() {
             let changed = ctrl.iconic_spec != spec;
@@ -1514,7 +1310,6 @@ impl Window {
         }
     }
 
-    /// 读取当前配置的 Iconic 占位缩略图外观规格。
     #[must_use]
     pub fn iconic_placeholder_spec(&self) -> IconicPlaceholderSpec {
         self.content_shield
@@ -1523,7 +1318,6 @@ impl Window {
             .unwrap_or_default()
     }
 
-    /// 主动通知 DWM 失效窗口的 Iconic 缩略图与实时预览位图缓存。
     pub fn invalidate_iconic_bitmaps(&self) -> bool {
         invalidate_window_iconic_bitmaps(self.hwnd)
     }
@@ -1609,11 +1403,6 @@ pub(crate) mod win32 {
         HWND(raw as *mut c_void)
     }
 
-    /// 查询窗口所在显示器的垂直刷新率（Hz），钳制至 `24.0..=1000.0 Hz`（兜底 `60.0 Hz`）。
-    ///
-    /// 优先通过 `MonitorFromWindow` + `GetMonitorInfoW(MONITORINFOEXW)` +
-    /// `EnumDisplaySettingsW(ENUM_CURRENT_SETTINGS)` 精确读取当前窗口所在屏幕刷新率，
-    /// 避免多屏异构刷新率下 `GetDeviceCaps(VREFRESH)` 退化为主屏数值。
     pub(crate) fn refresh_rate_hz(hwnd: isize) -> Option<f32> {
         let hwnd = hwnd_from_isize(hwnd);
         // SAFETY: `MonitorFromWindow` / `GetMonitorInfoW` / `EnumDisplaySettingsW` 均为只读查询，
@@ -1676,7 +1465,6 @@ pub(crate) mod win32 {
         if ok.is_err() {
             return ScreenRect::new(0, 0, 1, 1);
         }
-        // `GetClientRect` 的左上角始终是 (0, 0)，需要借助客户区原点的屏幕坐标补上位置。
         let mut origin = POINT { x: 0, y: 0 };
         let mapped = unsafe { ClientToScreen(hwnd, &mut origin) };
         if !mapped.as_bool() {
@@ -1788,8 +1576,6 @@ pub(crate) mod win32 {
                 return;
             }
 
-            // 后台进程/托盘/全局钩子唤醒时可能受 Windows 前台锁拦截：
-            // 先尝试临时附着当前前台窗口线程输入队列以完成前台交接。
             let fg_hwnd = GetForegroundWindow();
             let cur_tid = GetCurrentThreadId();
             let fg_tid = if !fg_hwnd.0.is_null() {
@@ -1810,8 +1596,6 @@ pub(crate) mod win32 {
                 }
             }
 
-            // 若当前前台窗口处于更高完整性级别（UIPI 阻止 AttachThreadInput）或仍受前台锁限制，
-            // 通过注入无副作用的 Alt 抬起事件 + 短暂 Z 序置顶抬升解锁前台切换权限。
             let _ = AllowSetForegroundWindow(ASFW_ANY);
             let alt_up = [INPUT {
                 r#type: INPUT_KEYBOARD,
@@ -1854,7 +1638,6 @@ pub(crate) mod win32 {
         }
     }
 
-    /// 枚举当前系统所有显示器的工作区物理矩形、DPI 缩放与主屏标记。
     pub(crate) fn enumerate_monitor_work_areas() -> Vec<crate::window::DisplayWorkArea> {
         unsafe extern "system" fn enum_proc(
             monitor: HMONITOR,
@@ -1993,8 +1776,6 @@ pub(crate) mod win32 {
             let has_layered = (updated & WS_EX_LAYERED.0) != 0;
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, updated as isize);
             if click_through && !had_layered && has_layered {
-                // 动态首次附加 `WS_EX_LAYERED` 后必须显式写入 `alpha = 255`，
-                // 避免阶段 1 临时活窗在开启穿透时因未初始化分层属性而不可见。
                 let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
             }
             let _ = SetWindowPos(
@@ -2126,7 +1907,6 @@ pub(crate) mod win32 {
         }
     }
 
-    /// 清除 Win32 窗口的原生 GDI 裁剪区域，并在无边框模式下重刷 DWM 帧属性后请求客户区重绘。
     fn clear_window_region(raw_hwnd: isize, decorated: bool) {
         if raw_hwnd == 0 {
             return;
@@ -2134,7 +1914,6 @@ pub(crate) mod win32 {
         let plan = super::plan_clear_window_region(decorated);
         let hwnd = hwnd_from_isize(raw_hwnd);
         unsafe {
-            // 传入 `bRedraw = false`，避免在 DWM 帧属性刷新前同步触发 GDI 非客户区重绘。
             let _ = SetWindowRgn(hwnd, None, plan.set_window_rgn_redraw);
         }
         match plan.frame_refresh {
@@ -2158,7 +1937,6 @@ pub(crate) mod win32 {
         }
     }
 
-    /// 设置 Win32 窗口的原生 GDI 裁剪区域（`SetWindowRgn`）。
     pub(crate) fn set_window_region(
         raw_hwnd: isize,
         decorated: bool,
@@ -2173,8 +1951,6 @@ pub(crate) mod win32 {
         };
         let hwnd = hwnd_from_isize(raw_hwnd);
 
-        // `SetWindowRgn` 以窗口外框左上角为原点，而上游传入的裁剪形状基于客户区物理坐标；
-        // 无边框/最大化窗口常存在 7–8px 不可见非客户区边框，先将客户区原点换算为窗口外框偏移。
         let mut win_rect = RECT::default();
         let mut client_origin = POINT { x: 0, y: 0 };
         let offset = if unsafe {
@@ -2231,8 +2007,6 @@ pub(crate) mod win32 {
 
         match combined {
             Some(rgn) => unsafe {
-                // `SetWindowRgn` 成功时由系统接管 `HRGN` 所有权，不得再释放；
-                // 仅在返回 `0`（失败）时手动 `DeleteObject` 防止 GDI 句柄泄漏。
                 if SetWindowRgn(hwnd, Some(rgn), true) == 0 {
                     let _ = DeleteObject(HGDIOBJ(rgn.0));
                 }
@@ -2243,7 +2017,6 @@ pub(crate) mod win32 {
         }
     }
 
-    /// 采集进入系统级真全屏前的常规样式、外框与目标显示器 `rcMonitor`。
     pub(crate) fn capture_fullscreen_snapshot(
         hwnd: isize,
     ) -> Option<(Win32FullscreenSnapshot, ScreenRect)> {
@@ -2283,7 +2056,6 @@ pub(crate) mod win32 {
         ))
     }
 
-    /// 应用 Win32 系统级真全屏：切换无边框样式并铺满目标显示器完整边界 `rcMonitor`。
     pub(crate) fn apply_fullscreen_enter(
         hwnd: isize,
         transition: Win32FullscreenTransition,
@@ -2309,7 +2081,6 @@ pub(crate) mod win32 {
         }
     }
 
-    /// 退出 Win32 系统级真全屏：无损还原进入前的常规样式、外框矩形与最大化状态。
     pub(crate) fn apply_fullscreen_exit(hwnd: isize, restore: Win32FullscreenRestore) {
         let hwnd = hwnd_from_isize(hwnd);
         let rect = restore.outer_rect;
@@ -2542,11 +2313,6 @@ pub(crate) mod win32 {
         }
     }
 
-    /// 在指定逻辑坐标处为目标 `HWND` 弹出原生系统窗口菜单并转发选中命令至 `WM_SYSCOMMAND`。
-    ///
-    /// 若窗口带有 `WS_SYSMENU`，直接复用 `GetSystemMenu` 返回的系统菜单；
-    /// 若为无边框窗口（显式移除 `WS_SYSMENU` 以防止 DWM 绘制重复系统按钮），
-    /// 则动态创建临时 `CreatePopupMenu` 填充标准系统命令并在关闭后销毁，不改动窗口样式位。
     pub(crate) fn show_system_menu_for_hwnd(hwnd: HWND, logical_pos: Option<(f32, f32)>) {
         if hwnd.0.is_null() {
             return;
@@ -2647,12 +2413,6 @@ pub(crate) mod win32 {
     pub(crate) fn set_ime_allowed(hwnd: isize, allowed: bool) {
         unsafe {
             let hwnd = hwnd_from_isize(hwnd);
-            // 与 winit 的 Windows 后端保持一致：启用时关联线程默认输入上下文，
-            // 禁用时用 IACE_CHILDREN 把上下文从本窗口摘掉（但保留线程级上下文）。
-            //
-            // 注意不能用 dwFlags = 0：那不是“解除关联”，而是“什么都不做”，
-            // 会让禁用形同虚设；也不能顺手 ImmSetOpenStatus(true)，
-            // 那会盖掉用户用 Shift / Ctrl+Space 切换的中英文状态。
             let flags = if allowed { IACE_DEFAULT } else { IACE_CHILDREN };
             let associated = ImmAssociateContextEx(hwnd, HIMC(core::ptr::null_mut()), flags);
             ime_trace(format!(
@@ -2660,7 +2420,6 @@ pub(crate) mod win32 {
                 ::windows::Win32::Foundation::GetLastError()
             ));
             if allowed {
-                // 组合窗位置属于“上一次会话”的状态，重新启用后要重新上报。
                 IME_APPLIED.with(|cell| cell.set(None));
             } else {
                 destroy_win32_caret();
@@ -2668,7 +2427,6 @@ pub(crate) mod win32 {
         }
     }
 
-    /// 输入法诊断日志（临时）。
     fn ime_trace(message: impl core::fmt::Display) {
         if std::env::var_os("UNBOUND_IME_TRACE").is_none()
             && !std::env::temp_dir().join("unbound-ime.trace").exists()
@@ -2687,18 +2445,14 @@ pub(crate) mod win32 {
     }
 
     thread_local! {
-        /// 宿主最近一次上报的插入符：客户区物理像素 (x, y, 宽, 高)。
         static IME_CARET: core::cell::Cell<Option<(i32, i32, u32, u32)>> =
             const { core::cell::Cell::new(None) };
-        /// 已经写入 IMM 的插入符区域；与 `IME_CARET` 相同则跳过重复调用。
         static IME_APPLIED: core::cell::Cell<Option<(i32, i32, u32, u32)>> =
             const { core::cell::Cell::new(None) };
-        /// 当前线程已创建的 Win32 系统 Caret 尺寸签名 `(hwnd, height)`。
         static CARET_SIZE: core::cell::Cell<Option<(isize, i32)>> =
             const { core::cell::Cell::new(None) };
     }
 
-    /// 销毁当前线程上的 Win32 系统 Caret（输入框失焦或窗口失去焦点时调用）。
     pub(crate) fn destroy_win32_caret() {
         if CARET_SIZE.with(|cell| cell.take()).is_some() {
             unsafe {
@@ -2723,18 +2477,12 @@ pub(crate) mod win32 {
         }
     }
 
-    /// 宿主最近一次上报的插入符（客户区坐标，物理像素）与行高。
-    ///
-    /// 自绘组合串的应用要用它回答 `IMR_QUERYCHARPOSITION`，否则候选窗无法锚定。
     pub(crate) fn ime_caret_client() -> Option<(i32, i32, u32)> {
         IME_CARET
             .with(|cell| cell.get())
             .map(|(x, y, _, h)| (x, y, h))
     }
 
-    /// 组合开始时重新应用组合窗 / 候选窗位置。
-    ///
-    /// 输入法在每次组合开始时重新建立自己的 UI，因此即使区域没变也要再写一次。
     pub(crate) fn reapply_ime_area(hwnd: isize) {
         let Some(area) = IME_CARET.with(|cell| cell.get()) else {
             return;
@@ -2779,11 +2527,7 @@ pub(crate) mod win32 {
         let area = (position.x, position.y, size.width, size.height);
         IME_CARET.with(|cell| cell.set(Some(area)));
         let raw_hwnd = hwnd_from_isize(hwnd);
-        // 同步 Win32 系统 Caret 位置供无障碍与第三方输入法查询（不调用 ShowCaret，避免遮挡 GPU 自绘光标）。
         sync_win32_caret(raw_hwnd, position.x, position.y, size.height);
-        // 只在区域真正变化时才写 IMM。宿主每个事件后都会重报插入符，
-        // 若每帧无条件调 ImmSetCompositionWindow，输入法会持续重排、重绘，
-        // 表现为 WM_IME_NOTIFY / IMR_QUERYCHARPOSITION 无休止循环。
         if IME_APPLIED.with(|cell| cell.get()) == Some(area) {
             return;
         }
@@ -2792,7 +2536,6 @@ pub(crate) mod win32 {
     }
 }
 
-/// 将 [`ScreenRect`] 换算为 Win32 `WINDOWPLACEMENT.rcNormalPosition` 的 `(left, top, right, bottom)`。
 #[cfg(any(target_os = "windows", test))]
 #[inline]
 pub(crate) fn placement_rect_from_bounds(bounds: ScreenRect) -> (i32, i32, i32, i32) {
@@ -2806,7 +2549,6 @@ pub(crate) fn placement_rect_from_bounds(bounds: ScreenRect) -> (i32, i32, i32, 
     )
 }
 
-/// 将输入法光标区域规范化为 Win32 `CreateCaret` / `SetCaretPos` 几何 `(x, y, width, height)`。
 #[cfg(any(target_os = "windows", test))]
 #[inline]
 pub(crate) fn caret_rect_from_area(
@@ -2820,9 +2562,6 @@ pub(crate) fn caret_rect_from_area(
     (x, y, w, h)
 }
 
-/// 将平台客户区矩形与最小化状态归一化为物理像素尺寸：
-/// 窗口处于最小化图标态（`IsIconic`）或客户区为空时严格返回 `(0, 0)`，
-/// 避免把最小化过渡态尺寸钳制为非零值并误触发交换链重建或视口缩框。
 #[cfg(any(windows, test))]
 #[must_use]
 pub(crate) const fn resolve_client_extent(
@@ -2837,9 +2576,6 @@ pub(crate) const fn resolve_client_extent(
     }
 }
 
-/// 将 [`crate::window::WindowRegionRect`] 规范化为 Win32 `CreateRectRgn` 所需的
-/// `(left, top, right, bottom)`；空矩形返回 `None`，右/下边界采用无符号饱和加法防止 `i32::MAX` 溢出。
-/// 计算客户区左上角相对于窗口外框左上角的物理像素偏移 `(offset_x, offset_y)`。
 #[cfg(any(windows, test))]
 #[must_use]
 #[inline]
@@ -2855,8 +2591,6 @@ pub(crate) const fn client_to_window_region_offset(
     )
 }
 
-/// 将 [`crate::window::WindowRegionRect`] 规范化为 Win32 `CreateRectRgn` 所需的
-/// `(left, top, right, bottom)`；空矩形返回 `None`，右/下边界采用无符号饱和加法防止 `i32::MAX` 溢出。
 #[cfg(any(windows, test))]
 #[must_use]
 #[inline]
@@ -2875,7 +2609,6 @@ pub(crate) const fn win32_region_rect_bounds(
     }
 }
 
-/// 将客户区物理坐标矩形平移 `(offset_x, offset_y)` 至窗口外框坐标系并规范化为 `CreateRectRgn` 边界。
 #[cfg(any(windows, test))]
 #[must_use]
 #[inline]
@@ -2896,7 +2629,6 @@ pub(crate) const fn translate_region_rect_bounds(
     ))
 }
 
-/// 将客户区物理坐标点平移 `(offset_x, offset_y)` 至窗口外框坐标系（饱和防溢出）。
 #[cfg(any(windows, test))]
 #[must_use]
 #[inline]
@@ -2904,11 +2636,6 @@ pub(crate) const fn translate_region_point(x: i32, y: i32, offset: (i32, i32)) -
     (x.saturating_add(offset.0), y.saturating_add(offset.1))
 }
 
-/// 解析窗口应上报的常规（非最大化）外框，并返回是否应将原生结果回写至缓存。
-///
-/// 隐藏延迟最大化预置路径会在显窗前调用 `SetWindowPos(..., work_rect)`，导致 Win32 内核
-/// 覆写 `WINDOWPLACEMENT.rcNormalPosition`。因此当窗口尚未可见或已处于最大化态、且缓存
-/// 已持有显式常规外框时优先返回缓存；仅在可见且非最大化态读取原生值并刷新缓存。
 #[cfg(any(windows, test))]
 #[must_use]
 #[inline]
@@ -2927,33 +2654,21 @@ pub(crate) const fn resolve_normal_bounds(
     (cached, false)
 }
 
-/// `set_window_region(None)` 或空裁剪区域触发清理时的帧刷新策略。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[cfg(any(windows, test))]
 pub(crate) enum RegionClearFrameRefresh {
-    /// 带原生系统装饰的窗口：通过 `SetWindowPos(..., SWP_FRAMECHANGED)` 通知系统重算非客户区。
     DecoratedFrameChanged,
-    /// 无边框窗口：通过 `refresh_borderless_dwm_frame` 重刷 DWM 圆角、帧扩展与后景材质。
     BorderlessDwmRefresh,
 }
 
-/// 清除原生 GDI 窗口裁剪区域的执行计划契约。
-///
-/// 回归护栏约束：
-/// - `set_window_rgn_redraw` 必须为 `false`，避免在刷新 DWM 帧属性前同步触发经典 GDI 非客户区绘制；
-/// - `invalidate_erase_bg` 必须为 `false`，仅请求客户区重绘而不执行 GDI 背景擦除。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[cfg(any(windows, test))]
 pub(crate) struct WindowRegionClearPlan {
-    /// 传入 `SetWindowRgn(hwnd, None, bRedraw)` 的重绘标志。
     pub(crate) set_window_rgn_redraw: bool,
-    /// 清除区域后的框架刷新路径（区分原生装饰窗口与无边框 DWM 窗口）。
     pub(crate) frame_refresh: RegionClearFrameRefresh,
-    /// 传入 `InvalidateRect(Some(hwnd), None, bErase)` 的擦除背景标志。
     pub(crate) invalidate_erase_bg: bool,
 }
 
-/// 生成清除窗口裁剪区域的执行计划。
 #[cfg(any(windows, test))]
 #[must_use]
 #[inline]
@@ -2969,7 +2684,6 @@ pub(crate) const fn plan_clear_window_region(decorated: bool) -> WindowRegionCle
     }
 }
 
-/// 判定给定裁剪区域是否为空或无有效图元（应走区域清除路径）。
 #[cfg(any(windows, test))]
 #[must_use]
 #[inline]
@@ -3014,7 +2728,6 @@ mod tests {
     fn win32_region_rect_bounds_filters_empty_and_saturates_overflow() {
         use crate::window::WindowRegionRect;
 
-        // 零宽、零高、双零均返回 None（跳过空 GDI 区域创建）。
         assert_eq!(
             win32_region_rect_bounds(WindowRegionRect::new(10, 20, 0, 50)),
             None
@@ -3025,7 +2738,6 @@ mod tests {
         );
         assert_eq!(win32_region_rect_bounds(WindowRegionRect::default()), None);
 
-        // 常规正坐标与跨越原点的负坐标。
         assert_eq!(
             win32_region_rect_bounds(WindowRegionRect::new(10, 20, 300, 150)),
             Some((10, 20, 310, 170))
@@ -3035,7 +2747,6 @@ mod tests {
             Some((-50, -30, 70, 50))
         );
 
-        // 极值与 i32::MAX 饱和运算，严禁有符号整数回绕。
         assert_eq!(
             win32_region_rect_bounds(WindowRegionRect::new(
                 i32::MIN,
@@ -3059,7 +2770,6 @@ mod tests {
     fn client_to_window_region_offset_translates_rect_and_polygon_points() {
         use crate::window::WindowRegionRect;
 
-        // 模拟无边框/最大化状态下 8px 非客户区边框（窗口外框位于 (-8, -8)，客户区原点位于 (0, 0)）。
         let offset = client_to_window_region_offset(-8, -8, 0, 0);
         assert_eq!(offset, (8, 8));
 
@@ -3073,7 +2783,6 @@ mod tests {
         );
         assert_eq!(translate_region_point(12, 34, offset), (20, 42));
 
-        // 负坐标副屏与 7px 细边框场景。
         let secondary_offset = client_to_window_region_offset(-1927, 93, -1920, 100);
         assert_eq!(secondary_offset, (7, 7));
         assert_eq!(
@@ -3081,7 +2790,6 @@ mod tests {
             Some((17, 27, 317, 227))
         );
 
-        // 零偏移与饱和保护。
         assert_eq!(client_to_window_region_offset(100, 200, 100, 200), (0, 0));
         assert_eq!(
             translate_region_point(i32::MAX - 2, i32::MIN + 2, (8, -8)),
@@ -3095,28 +2803,23 @@ mod tests {
         let work_area = ScreenRect::new(0, 0, 2560, 1400);
         let real_native = ScreenRect::new(220, 120, 1440, 900);
 
-        // 隐藏 + 最大化（延迟显窗预置）：必须返回缓存且不回写，防止整屏 work_area 污染常规外框。
         assert_eq!(
             resolve_normal_bounds(false, true, Some(cached), Some(work_area)),
             (Some(cached), false)
         );
-        // 隐藏 + 非最大化：尚未显窗时同样优先保留已记录缓存，不被中间定位覆写。
         assert_eq!(
             resolve_normal_bounds(false, false, Some(cached), Some(work_area)),
             (Some(cached), false)
         );
-        // 可见 + 最大化：保持缓存中的常规外框，不回写。
         assert_eq!(
             resolve_normal_bounds(true, true, Some(cached), Some(work_area)),
             (Some(cached), false)
         );
-        // 可见 + 非最大化：采用真实 native 外框并要求回写刷新缓存。
         assert_eq!(
             resolve_normal_bounds(true, false, Some(cached), Some(real_native)),
             (Some(real_native), true)
         );
 
-        // 缓存为空时，任意可见/最大化组合均回退至 native 并触发缓存回写。
         for (visible, maximized) in [(false, false), (false, true), (true, false), (true, true)] {
             assert_eq!(
                 resolve_normal_bounds(visible, maximized, None, Some(real_native)),
@@ -3125,7 +2828,6 @@ mod tests {
             );
         }
 
-        // native 为空时，任意组合均回退至缓存且不覆写；两者皆空返回 (None, false)。
         for (visible, maximized) in [(false, false), (false, true), (true, false), (true, true)] {
             assert_eq!(
                 resolve_normal_bounds(visible, maximized, Some(cached), None),
@@ -3167,7 +2869,6 @@ mod tests {
         borderless.set_normal_bounds(updated);
         assert_eq!(borderless.normal_bounds(), Some(updated));
 
-        // 空句柄下清理裁剪区域在无边框与装饰窗口下均应安全无 panic。
         borderless.set_window_region(None);
         let decorated = make_window(true);
         decorated.set_window_region(None);
@@ -3175,7 +2876,6 @@ mod tests {
 
     #[test]
     fn window_region_clear_plan_suppresses_gdi_redraw_and_routes_frame_refresh() {
-        // 无边框窗口清除区域必须禁用 SetWindowRgn/InvalidateRect 的 GDI 重绘并走 DWM 帧重刷。
         assert_eq!(
             plan_clear_window_region(false),
             WindowRegionClearPlan {
@@ -3184,7 +2884,6 @@ mod tests {
                 invalidate_erase_bg: false,
             }
         );
-        // 原生装饰窗口清除区域走 SWP_FRAMECHANGED，同时同样抑制前置 GDI 重绘与背景擦除。
         assert_eq!(
             plan_clear_window_region(true),
             WindowRegionClearPlan {
@@ -3231,14 +2930,12 @@ mod tests {
         let t0 = Instant::now();
         let target = ScreenRect::new(1920, 120, 1440, 900);
 
-        // 未挂载时默认采用系统 suggested 矩形
         assert!(!guard.is_armed_at(t0, DEFAULT_PROGRAMMATIC_BOUNDS_GUARD_TTL));
         assert_eq!(
             guard.on_dpi_changed(t0, DEFAULT_PROGRAMMATIC_BOUNDS_GUARD_TTL),
             DpiChangeBoundsDecision::UseSystemSuggested
         );
 
-        // 挂载后在有效期内首次 WM_DPICHANGED 命中并拒收 suggested
         guard.arm(target, t0);
         assert!(guard.is_armed_at(
             t0 + Duration::from_millis(50),
@@ -3252,7 +2949,6 @@ mod tests {
             DpiChangeBoundsDecision::PreserveProgrammaticRect(target)
         );
 
-        // 消费后立即恢复默认行为，避免干扰后续用户拖拽跨屏
         assert!(!guard.is_armed_at(
             t0 + Duration::from_millis(51),
             DEFAULT_PROGRAMMATIC_BOUNDS_GUARD_TTL
@@ -3265,7 +2961,6 @@ mod tests {
             DpiChangeBoundsDecision::UseSystemSuggested
         );
 
-        // 超过 TTL 后自动失效并恢复系统 suggested 行为
         guard.arm(target, t0);
         assert_eq!(
             guard.on_dpi_changed(
@@ -3275,7 +2970,6 @@ mod tests {
             DpiChangeBoundsDecision::UseSystemSuggested
         );
 
-        // 手动拖拽（WM_ENTERSIZEMOVE）主动失效后不拦截 DPI 变更
         guard.arm(target, t0);
         guard.invalidate();
         assert_eq!(
@@ -3289,7 +2983,6 @@ mod tests {
 
     #[test]
     fn compute_win32_minmax_track_sizes_scales_constraints_and_frame_deltas() {
-        // 有装饰窗口：按 DPI 缩放并叠加非客户区边框增量
         let decorated = compute_win32_minmax_track_sizes(
             Win32WindowSizeConstraints::new(640, 400, Some(1600), Some(1000)),
             1.5,
@@ -3308,7 +3001,6 @@ mod tests {
         );
         assert!(decorated.has_any());
 
-        // 无边框窗口：严格忽略非客户区边框增量
         let borderless = compute_win32_minmax_track_sizes(
             Win32WindowSizeConstraints::new(640, 400, Some(1200), None),
             2.0,
@@ -3326,7 +3018,6 @@ mod tests {
             }
         );
 
-        // max 小于 min 时钳制到不低于 min，且无约束时 has_any 为 false
         let clamped = compute_win32_minmax_track_sizes(
             Win32WindowSizeConstraints::new(800, 600, Some(500), Some(400)),
             1.0,
@@ -3349,17 +3040,14 @@ mod tests {
 
     #[test]
     fn compute_non_client_frame_extra_handles_decorated_and_borderless_across_dpi() {
-        // 无边框窗口恒为零差值
         assert_eq!(
             compute_non_client_frame_extra(false, (-8, -31, 8, 8), (0, 0)),
             (0, 0)
         );
-        // 96 DPI 有装饰窗口：左右各 8px，上 31px，下 8px -> (16, 39)
         assert_eq!(
             compute_non_client_frame_extra(true, (-8, -31, 8, 8), (0, 0)),
             (16, 39)
         );
-        // 144 DPI（150%）有装饰窗口：边框与标题栏增厚
         assert_eq!(
             compute_non_client_frame_extra(true, (-12, -46, 12, 12), (0, 0)),
             (24, 58)
@@ -3393,7 +3081,6 @@ mod tests {
             );
         }
 
-        // 清除上限与下限
         win.set_max_size(None);
         win.set_min_size(None);
         {
@@ -3401,7 +3088,6 @@ mod tests {
             assert_eq!(ctrl.constraints, Win32WindowSizeConstraints::default());
         }
 
-        // set_outer_rect 应挂载一次性防覆写守卫
         let rect_a = ScreenRect::new(2000, 100, 1280, 720);
         win.set_outer_rect(rect_a);
         {
@@ -3413,7 +3099,6 @@ mod tests {
             );
         }
 
-        // 退出最大化并传入 normal_bounds 时应挂载一次性防覆写守卫
         let rect_b = ScreenRect::new(-1600, 80, 1024, 768);
         win.set_maximized_with_bounds(false, Some(rect_b));
         {
@@ -3436,7 +3121,6 @@ mod tests {
         assert!(!sm.is_explicit_click_through());
         assert!(!sm.effective_click_through());
 
-        // 退出未激活的隐身态应为幂等 Noop。
         assert_eq!(
             sm.set_stealth(false, base_ex, None),
             Win32VisualStealthTransition::Noop
@@ -3455,7 +3139,6 @@ mod tests {
             assert!(sm.effective_click_through());
             assert!(!sm.is_explicit_click_through());
 
-            // 重复开启隐身态不得覆盖快照，必须返回 Noop。
             assert_eq!(
                 sm.set_stealth(
                     true,
@@ -3469,7 +3152,6 @@ mod tests {
                 Win32VisualStealthTransition::Noop
             );
 
-            // 退出隐身态必须 100% 还原原始扩展样式且不残留 LAYERED/TRANSPARENT。
             let exit = sm.set_stealth(
                 false,
                 base_ex | WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT,
@@ -3497,7 +3179,6 @@ mod tests {
     fn win32_visual_stealth_preserves_existing_layered_alpha_and_explicit_click_through() {
         use crate::floating::{WIN32_WS_EX_LAYERED, WIN32_WS_EX_TRANSPARENT};
 
-        // 1. 原本已带 WS_EX_LAYERED 与自定义透明度的窗口：退出后应精确还原原 alpha 与 color_key。
         let layered_ex = 0x0000_0200 | WIN32_WS_EX_LAYERED;
         let orig_attrs = Win32LayeredAttributesSnapshot {
             color_key: 0x0011_2233,
@@ -3521,8 +3202,6 @@ mod tests {
             }
         );
 
-        // 2. 阶段 1 临时活窗原本开启了显式鼠标穿透，隐身期间落定并关闭穿透：
-        //    关闭穿透在隐身期间延迟应用，退出隐身时一次性清掉 LAYERED/TRANSPARENT。
         let base_ex = 0x0000_0100;
         let ct_ex = base_ex | WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT;
         let mut sm_ct = Win32VisualStealthStateMachine::new(true);
@@ -3535,11 +3214,9 @@ mod tests {
                 stealth_alpha: 0,
             }
         );
-        // 隐身期间关闭显式穿透应延迟生效（返回 false），且当前仍保持有效穿透。
         assert!(!sm_ct.set_explicit_click_through(false));
         assert!(!sm_ct.is_explicit_click_through());
         assert!(sm_ct.effective_click_through());
-        // 退出隐身时应同时清掉 LAYERED 与 TRANSPARENT，不残留穿透或 0 透明。
         assert_eq!(
             sm_ct.set_stealth(false, ct_ex, None),
             Win32VisualStealthTransition::ExitStealth {
@@ -3570,19 +3247,15 @@ mod tests {
         assert!(!win.is_visual_stealth());
         assert!(!click_through.load(Ordering::Acquire));
 
-        // 开启保捕获视觉隐身：共享 `click_through` 原子位同步置 true（供 WM_NCHITTEST 穿透），
-        // 但显式穿透开关保持 false。
         win.set_visual_stealth(true);
         assert!(win.is_visual_stealth());
         assert!(!win.is_click_through());
         assert!(click_through.load(Ordering::Acquire));
 
-        // 关闭视觉隐身后原子位立即恢复 false。
         win.set_visual_stealth(false);
         assert!(!win.is_visual_stealth());
         assert!(!click_through.load(Ordering::Acquire));
 
-        // 独立鼠标穿透开关可单独开启与清除。
         win.set_click_through(true);
         assert!(win.is_click_through());
         assert!(click_through.load(Ordering::Acquire));
@@ -3595,8 +3268,6 @@ mod tests {
     fn win32_visual_stealth_exit_preserves_other_ex_style_bits_modified_during_stealth() {
         use crate::floating::{WIN32_WS_EX_LAYERED, WIN32_WS_EX_TOPMOST, WIN32_WS_EX_TRANSPARENT};
 
-        // 场景 A：隐身期间通过 set_always_on_top 新增 WS_EX_TOPMOST，退出隐身必须保留该位，
-        // 仅按位清理 WS_EX_LAYERED 与 WS_EX_TRANSPARENT。
         let base_ex = 0x0000_0100;
         let mut sm = Win32VisualStealthStateMachine::new(false);
         let enter = sm.set_stealth(true, base_ex, None);
@@ -3618,7 +3289,6 @@ mod tests {
             }
         );
 
-        // 场景 B：进入隐身前带有 WS_EX_TOPMOST，隐身期间取消置顶，退出隐身不得回滚恢复置顶位。
         let topmost_ex = base_ex | WIN32_WS_EX_TOPMOST;
         let _ = sm.set_stealth(true, topmost_ex, None);
         let current_without_topmost = base_ex | WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT;
@@ -3639,7 +3309,6 @@ mod tests {
         let base_ex = 0x0000_0100;
         let mut sm = Win32VisualStealthStateMachine::new(false);
 
-        // 1. 拖拽预览期间进入半透明跟随（0.65 -> alpha = 166）：叠加 WS_EX_LAYERED 但不加 WS_EX_TRANSPARENT。
         let dim = sm.set_opacity_u8(166, base_ex, None);
         assert_eq!(
             dim,
@@ -3650,13 +3319,11 @@ mod tests {
         );
         assert!((sm.visual_opacity() - (166.0 / 255.0)).abs() < 1e-3);
 
-        // 2. 幂等重复写入 166 必须为 Noop。
         assert_eq!(
             sm.set_opacity_u8(166, base_ex | WIN32_WS_EX_LAYERED, None),
             Win32VisualStealthTransition::Noop
         );
 
-        // 3. 半透明态再叠视觉隐身（stealth = true）：优先降为 alpha = 0 + WS_EX_TRANSPARENT。
         let stealth = sm.set_stealth(true, base_ex | WIN32_WS_EX_LAYERED, None);
         assert_eq!(
             stealth,
@@ -3666,7 +3333,6 @@ mod tests {
             }
         );
 
-        // 4. 退出视觉隐身且同步恢复不透明度 255（1.0）：必须干净剥离 WS_EX_LAYERED 与 WS_EX_TRANSPARENT。
         let _ = sm.set_opacity_u8(
             255,
             base_ex | WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT,
@@ -3707,7 +3373,6 @@ mod tests {
         assert_eq!(disabled, base);
         assert_eq!(disabled & WIN32_WS_EX_LAYERED, 0);
 
-        // 即使原本带 WS_EX_LAYERED，也绝不清除或修改该位。
         let with_layered = base | WIN32_WS_EX_LAYERED;
         assert_eq!(
             win32_dcomp_click_through_ex_style(with_layered, true),
@@ -3752,21 +3417,17 @@ mod tests {
 
         assert!(win.no_redirection_bitmap());
 
-        // 半透明 -> 回调收到目标透明度，不触发点击穿透。
         win.set_visual_opacity(0.5);
         assert!(!click_through.load(Ordering::Acquire));
 
-        // 隐身 -> 回调收到 0.0，点击穿透开启；重复隐身幂等跳过。
         win.set_visual_stealth(true);
         win.set_visual_stealth(true);
         assert!(click_through.load(Ordering::Acquire));
         assert!(win.is_visual_stealth());
 
-        // 隐身期间改透明度不覆盖 0.0。
         win.set_visual_opacity(0.75);
         assert!(win.is_visual_stealth());
 
-        // 退出隐身 -> 恢复为隐身期间记录的透明度，且退出隐身穿透。
         win.set_visual_stealth(false);
         assert!(!click_through.load(Ordering::Acquire));
         assert!(!win.is_visual_stealth());

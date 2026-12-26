@@ -1,9 +1,3 @@
-//! 帧态扁平 Arena 焦点拓扑树（[`FocusTree`]）。
-//!
-//! 每帧视图采集期通过 [`FocusTree::clear`] 复用底层容量（热路径零堆分配），
-//! 按声明顺序写入 [`FocusScope`] 与 [`FocusNode`]，并同步维护增量拓扑指纹，
-//! 供 [`FocusManager::reconcile`](super::FocusManager::reconcile) 执行 O(1) 脏跳过。
-
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
@@ -12,28 +6,21 @@ use super::types::{
     RovingOrientation, RovingPolicy, ScopeId, TabNavigationMode, TextInputMode,
 };
 
-/// FNV-1a 64-bit 偏移基值，用于增量拓扑指纹计算。
 const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-/// FNV-1a 64-bit 质数乘子。
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
-/// Arena 内子项引用目标。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ChildTarget {
-    /// 指向 `FocusTree::nodes` 的索引。
     Node(u32),
-    /// 指向 `FocusTree::scopes` 的索引。
     Scope(u32),
 }
 
-/// 扁平单向链表节点，避免每个作用域各自持有独立 `Vec`。
 #[derive(Copy, Clone, Debug)]
 struct ChildLink {
     target: ChildTarget,
     next: Option<u32>,
 }
 
-/// Arena 中的作用域条目。
 #[derive(Copy, Clone, Debug)]
 struct ScopeEntry {
     config: FocusScope,
@@ -44,7 +31,6 @@ struct ScopeEntry {
     effective_enabled: bool,
 }
 
-/// Arena 中的叶子节点条目。
 #[derive(Copy, Clone, Debug)]
 struct NodeEntry {
     config: FocusNode,
@@ -52,20 +38,14 @@ struct NodeEntry {
     effective_enabled: bool,
 }
 
-/// 扁平化 `Tab` 停点遍历结果，供 `handle_tab` 与 `focus_*_outside_scope` 复用。
 #[derive(Debug, Default)]
 pub(crate) struct TabStopWalk {
-    /// 按遍历顺序收集的合法 `Tab` 停点。
     pub stops: Vec<FocusId>,
-    /// 当前焦点若本身在 `stops` 中，记录其索引。
     pub current_stop_index: Option<usize>,
-    /// 当前焦点（即便 `tab_stop == false`）在遍历流中的逻辑插入位置。
     pub current_insert_index: Option<usize>,
-    /// 若指定了要逃出的作用域，记录该作用域在 `stops` 中占据的半开区间 `[start, end)`。
     pub escape_scope_range: Option<(usize, usize)>,
 }
 
-/// 每帧构建的扁平 Arena 焦点拓扑树。
 #[derive(Debug)]
 pub struct FocusTree {
     scopes: Vec<ScopeEntry>,
@@ -73,11 +53,8 @@ pub struct FocusTree {
     child_links: Vec<ChildLink>,
     scope_map: FxHashMap<ScopeId, u32>,
     node_map: FxHashMap<FocusId, u32>,
-    /// 正在构建中的作用域栈；`None` 表示重复注册而被忽略的嵌套层，确保 `end_scope` 配对安全。
     scope_stack: Vec<Option<u32>>,
-    /// 标记调用方是否显式打开了 `ScopeId::ROOT`。
     explicit_root_open: bool,
-    /// 当前帧拓扑增量指纹。
     fingerprint: u64,
 }
 
@@ -88,7 +65,6 @@ impl Default for FocusTree {
 }
 
 impl FocusTree {
-    /// 创建包含隐式根作用域（[`ScopeId::ROOT`]，默认 [`TabNavigationMode::Cycle`]）的空焦点树。
     #[must_use]
     pub fn new() -> Self {
         let mut tree = Self {
@@ -105,7 +81,6 @@ impl FocusTree {
         tree
     }
 
-    /// 清空当前帧数据并保留所有底层容器容量，实现跨帧零堆分配复用。
     pub fn clear(&mut self) {
         self.scopes.clear();
         self.nodes.clear();
@@ -118,7 +93,6 @@ impl FocusTree {
         self.reset_root();
     }
 
-    /// 初始化索引 `0` 的隐式根作用域。
     fn reset_root(&mut self) {
         let root_config = FocusScope::new(ScopeId::ROOT).with_navigation(TabNavigationMode::Cycle);
         self.scopes.push(ScopeEntry {
@@ -134,9 +108,6 @@ impl FocusTree {
         self.mix_scope_fingerprint(1, &root_config);
     }
 
-    /// 打开一个子 [`FocusScope`]。
-    ///
-    /// 若在根层级显式传入 [`ScopeId::ROOT`]，则原地覆盖根作用域配置（例如调整根域导航模式或地标属性）。
     pub fn begin_scope(&mut self, scope: FocusScope) {
         if scope.id == ScopeId::ROOT && self.scope_stack.len() == 1 && !self.explicit_root_open {
             if let Some(root) = self.scopes.first_mut() {
@@ -181,7 +152,6 @@ impl FocusTree {
         self.mix_scope_fingerprint(3, &scope);
     }
 
-    /// 关闭当前栈顶的 [`FocusScope`]。
     pub fn end_scope(&mut self) {
         if self.scope_stack.len() > 1 {
             if let Some(Some(closed_idx)) = self.scope_stack.pop() {
@@ -201,9 +171,6 @@ impl FocusTree {
         }
     }
 
-    /// 在当前栈顶作用域下追加一个 [`FocusNode`]。
-    ///
-    /// 若同一帧内重复推送相同 [`FocusId`]，仅保留首次声明以确保确定性。
     pub fn push_node(&mut self, node: FocusNode) {
         if self.node_map.contains_key(&node.id) {
             return;
@@ -234,51 +201,43 @@ impl FocusTree {
         self.mix_node_fingerprint(&node);
     }
 
-    /// 返回当前帧拓扑的 64 位增量指纹。
     #[must_use]
     pub const fn fingerprint(&self) -> u64 {
         self.fingerprint
     }
 
-    /// 返回当前树中的叶子节点总数。
     #[must_use]
     pub fn node_count(&self) -> usize {
         self.nodes.len()
     }
 
-    /// 返回当前树中的作用域总数（含隐式根作用域）。
     #[must_use]
     pub fn scope_count(&self) -> usize {
         self.scopes.len()
     }
 
-    /// 底层节点 Arena 容量（便于验证跨帧复用）。
     #[must_use]
     pub fn node_capacity(&self) -> usize {
         self.nodes.capacity()
     }
 
-    /// 底层作用域 Arena 容量（便于验证跨帧复用）。
     #[must_use]
     pub fn scope_capacity(&self) -> usize {
         self.scopes.capacity()
     }
 
-    /// 查询某 [`ScopeId`] 的配置。
     #[must_use]
     pub fn scope(&self, id: ScopeId) -> Option<&FocusScope> {
         let &idx = self.scope_map.get(&id)?;
         self.scopes.get(idx as usize).map(|entry| &entry.config)
     }
 
-    /// 查询某 [`FocusId`] 的叶子节点配置。
     #[must_use]
     pub fn node(&self, id: FocusId) -> Option<&FocusNode> {
         let &idx = self.node_map.get(&id)?;
         self.nodes.get(idx as usize).map(|entry| &entry.config)
     }
 
-    /// 判断 `id` 是否存在于当前树中（作为节点或可自聚焦的作用域）。
     #[must_use]
     pub fn contains(&self, id: FocusId) -> bool {
         if self.node_map.contains_key(&id) {
@@ -290,7 +249,6 @@ impl FocusTree {
             .is_some_and(|entry| entry.config.self_focusable)
     }
 
-    /// 判断 `id` 在当前帧是否合法可聚焦。
     #[must_use]
     pub fn is_focusable(&self, id: FocusId) -> bool {
         if let Some(&node_idx) = self.node_map.get(&id) {
@@ -302,7 +260,6 @@ impl FocusTree {
         false
     }
 
-    /// 判断 `id` 是否为可参与 `Tab` 遍历的停点。
     #[must_use]
     pub fn is_tab_stop(&self, id: FocusId) -> bool {
         if let Some(&node_idx) = self.node_map.get(&id) {
@@ -314,9 +271,6 @@ impl FocusTree {
         false
     }
 
-    /// 返回 `id` 所属的直接父作用域。
-    ///
-    /// 对于叶子节点返回包裹它的作用域；对于自聚焦作用域返回其上层父作用域。
     #[must_use]
     pub fn parent_scope(&self, id: FocusId) -> Option<ScopeId> {
         if let Some(&node_idx) = self.node_map.get(&id) {
@@ -337,9 +291,6 @@ impl FocusTree {
         None
     }
 
-    /// 返回 `id` 的祖先作用域链（由内向外，包含自聚焦作用域自身）。
-    ///
-    /// 供 Step 5 作用域快捷键由内向外冒泡匹配与 `is_focus_within` 查询使用。
     #[must_use]
     pub fn ancestors(&self, id: FocusId) -> SmallVec<[ScopeId; 8]> {
         let mut chain = SmallVec::new();
@@ -364,7 +315,6 @@ impl FocusTree {
         chain
     }
 
-    /// 查询节点或自聚焦作用域自身声明的快捷键语义上下文（ADR-0119）。
     #[must_use]
     pub fn node_shortcut_context(&self, id: FocusId) -> Option<&'static str> {
         if let Some(&node_idx) = self.node_map.get(&id) {
@@ -382,10 +332,6 @@ impl FocusTree {
         None
     }
 
-    /// 沿焦点祖先链自动收集快捷键语义上下文列表（外层在前、内层在后，每项携带声明者的 [`FocusId`]）。
-    ///
-    /// 顺序严格对应：根祖先 `FocusScope` → 嵌套 `FocusScope` → 当前聚焦 `FocusNode`（最内层）；
-    /// 若内外层声明了同名上下文，保留更内层声明者的条目以符合由内向外冒泡路由（ADR-0119）。
     #[must_use]
     pub fn shortcut_contexts(&self, id: FocusId) -> SmallVec<[(&'static str, FocusId); 8]> {
         let mut contexts: SmallVec<[(&'static str, FocusId); 8]> = SmallVec::new();
@@ -414,7 +360,6 @@ impl FocusTree {
         contexts
     }
 
-    /// 判断作用域 `scope` 自身或其任意祖先作用域是否标记为局部输入直通域。
     #[must_use]
     pub fn is_scope_in_input_passthrough(&self, scope: ScopeId) -> bool {
         let mut cursor = self.scope_map.get(&scope).copied();
@@ -430,7 +375,6 @@ impl FocusTree {
         false
     }
 
-    /// 判断节点 `id` 自身（含自聚焦作用域）或其任意祖先作用域是否标记为局部输入直通域。
     #[must_use]
     pub fn is_node_in_input_passthrough(&self, id: FocusId) -> bool {
         if let Some(&node_idx) = self.node_map.get(&id)
@@ -454,7 +398,6 @@ impl FocusTree {
         self.is_scope_in_input_passthrough(ScopeId::new(id))
     }
 
-    /// 判断节点 `id` 是否位于作用域 `scope` 内部（包含自聚焦作用域自身）。
     #[must_use]
     pub fn is_within_scope(&self, id: FocusId, scope: ScopeId) -> bool {
         let mut cursor = if let Some(&scope_idx) = self.scope_map.get(&ScopeId::new(id)) {
@@ -480,13 +423,11 @@ impl FocusTree {
         false
     }
 
-    /// 判断 `focused` 是否落在指定作用域 `scope` 内。
     #[must_use]
     pub fn is_focus_within(&self, focused: Option<FocusId>, scope: ScopeId) -> bool {
         focused.is_some_and(|id| self.is_within_scope(id, scope))
     }
 
-    /// 判断作用域 `child` 是否等于或嵌套在 `ancestor` 之内。
     #[must_use]
     pub fn is_scope_within(&self, child: ScopeId, ancestor: ScopeId) -> bool {
         let Some(&start_idx) = self.scope_map.get(&child) else {
@@ -506,9 +447,6 @@ impl FocusTree {
         false
     }
 
-    /// 查询节点 `id` 的文本输入与 IME 模式。
-    ///
-    /// 若节点不存在或处于禁用态（即便设置了 `focusable_when_disabled`），统一返回 [`TextInputMode::None`]。
     #[must_use]
     pub fn text_input_mode(&self, id: FocusId) -> TextInputMode {
         if let Some(&node_idx) = self.node_map.get(&id) {
@@ -545,11 +483,6 @@ impl FocusTree {
         TextInputMode::None
     }
 
-    /// 收集有效叶子地标作用域（Landmark），并按 `landmark_order` 升序稳定排序。
-    ///
-    /// 若某个地标作用域的子树内已存在有效子地标，则父地标会被折叠，仅保留有效子地标；
-    /// 若无有效子地标且父作用域有效并包含可聚焦目标，则父地标自动退化为有效叶子地标。
-    /// 当 `trap_root` 为 `Some(scope)` 时，仅收集并折叠该模态子树内的地标。
     #[must_use]
     pub fn landmarks(&self, trap_root: Option<ScopeId>) -> SmallVec<[ScopeId; 8]> {
         let mut out = SmallVec::new();
@@ -580,7 +513,6 @@ impl FocusTree {
         out
     }
 
-    /// 判断作用域自身是否处于可聚焦状态（与同名叶子节点冲突时以叶子节点为准）。
     #[must_use]
     pub(crate) fn is_scope_self_focusable(&self, scope: ScopeId) -> bool {
         let scope_focus_id = scope.as_focus_id();
@@ -592,7 +524,6 @@ impl FocusTree {
                 .is_some_and(|idx| self.is_scope_entry_self_focusable(idx))
     }
 
-    /// 判断作用域在树中存在且有效启用。
     #[must_use]
     pub(crate) fn is_scope_enabled(&self, scope: ScopeId) -> bool {
         self.scope_map
@@ -601,7 +532,6 @@ impl FocusTree {
             .is_some_and(|entry| entry.effective_enabled)
     }
 
-    /// 返回某作用域的父作用域。
     #[must_use]
     pub(crate) fn scope_parent(&self, scope: ScopeId) -> Option<ScopeId> {
         let &idx = self.scope_map.get(&scope)?;
@@ -611,7 +541,6 @@ impl FocusTree {
             .map(|entry| entry.config.id)
     }
 
-    /// 返回焦点节点在同直接作用域内的 `(direct_scope, prev_sibling, next_sibling)` 快照。
     #[must_use]
     pub(crate) fn direct_sibling_snapshot(
         &self,
@@ -657,14 +586,12 @@ impl FocusTree {
         (Some(parent_scope), prev, next)
     }
 
-    /// 查找作用域内首个可聚焦目标（按局部 `tab_index` 顺序深度优先；无子节点时回退到自聚焦自身）。
     #[must_use]
     pub fn first_focusable_in_scope(&self, scope: ScopeId) -> Option<FocusId> {
         let &scope_idx = self.scope_map.get(&scope)?;
         self.first_focusable_in_scope_idx(scope_idx, true, 0)
     }
 
-    /// 查找作用域内首个满足谓词 `predicate` 的可聚焦目标（不含作用域自身，但包含可自聚焦子作用域）。
     #[must_use]
     pub(crate) fn first_focusable_child_in_scope_matching<F>(
         &self,
@@ -678,7 +605,6 @@ impl FocusTree {
         self.first_focusable_in_scope_idx_matching(scope_idx, false, 0, predicate)
     }
 
-    /// 查找作用域内首个满足谓词 `predicate` 的可聚焦目标（无子节点时可回退至自聚焦自身）。
     #[must_use]
     pub(crate) fn first_focusable_in_scope_matching<F>(
         &self,
@@ -692,7 +618,6 @@ impl FocusTree {
         self.first_focusable_in_scope_idx_matching(scope_idx, true, 0, predicate)
     }
 
-    /// 查找包含 `id` 且距离最近的带 [`RovingPolicy`] 的祖先作用域（不越过 `modal_root`）。
     #[must_use]
     pub fn nearest_roving_scope(
         &self,
@@ -716,7 +641,6 @@ impl FocusTree {
         None
     }
 
-    /// 查找包含 `id` 且距离最近的启用了 2D 空间导航（XYFocus）的祖先作用域（不越过 `modal_root`）。
     #[must_use]
     pub fn nearest_directional_scope(
         &self,
@@ -739,7 +663,6 @@ impl FocusTree {
         None
     }
 
-    /// 收集漫游作用域内有序的可聚焦条目列表。
     #[must_use]
     pub fn roving_items(&self, scope: ScopeId) -> SmallVec<[FocusId; 16]> {
         let mut items = SmallVec::new();
@@ -770,7 +693,6 @@ impl FocusTree {
         items
     }
 
-    /// 查找 `id` 在 `effective_root` 内部最近的 [`TabNavigationMode::Cycle`] 祖先作用域。
     #[must_use]
     pub(crate) fn nearest_cycle_scope(&self, id: FocusId, effective_root: ScopeId) -> ScopeId {
         for anc in self.ancestors(id) {
@@ -789,7 +711,6 @@ impl FocusTree {
         effective_root
     }
 
-    /// 扁平化收集 `traversal_root` 下的 `Tab` 停点列表。
     pub(crate) fn collect_tab_stops<F>(
         &self,
         traversal_root: ScopeId,
@@ -816,11 +737,8 @@ impl FocusTree {
         walk
     }
 
-    /// Maximum recursive traversal depth in [`FocusTree`] to prevent call-stack
-    /// overflow on pathologically deep scope hierarchies.
     const MAX_TRAVERSAL_DEPTH: usize = 256;
 
-    /// 递归遍历作用域并按 `Local` / `Cycle` / `Once` 与局部 `tab_index` 产出 `Tab` 停点。
     #[expect(
         clippy::too_many_arguments,
         reason = "internal traversal helper carries bounded recursion depth"
@@ -851,14 +769,12 @@ impl FocusTree {
         let is_escape_target = escape_scope == Some(scope_id);
         let escape_start = walk.stops.len();
 
-        // 非遍历根的 `Once` 作用域折叠为单个 Tab 停点。
         if !is_traversal_root && entry.config.navigation == TabNavigationMode::Once {
             let rep = if let Some(cur) = current_focused {
                 if self.is_within_scope(cur, scope_id) {
                     if self.is_focusable(cur) {
                         Some(cur)
                     } else {
-                        // 当前焦点虽仍位于该 `Once` 域内但已失活，记录插入点并尝试挑选仍存活的代表停点。
                         walk.current_insert_index = Some(walk.stops.len());
                         self.pick_once_representative(scope_idx, scope_id, last_focused_lookup)
                     }
@@ -884,7 +800,6 @@ impl FocusTree {
             return;
         }
 
-        // 自聚焦作用域自身在子节点之前作为一个停点（避免与同 ID 叶子节点重复）。
         if entry.config.self_focusable {
             let scope_focus_id = scope_id.as_focus_id();
             if !self.node_map.contains_key(&scope_focus_id) {
@@ -934,7 +849,6 @@ impl FocusTree {
         }
     }
 
-    /// 为 [`TabNavigationMode::Once`] 作用域挑选代表停点：优先 `last_focused`，否则首个可聚焦目标。
     fn pick_once_representative<F>(
         &self,
         scope_idx: u32,
@@ -952,7 +866,6 @@ impl FocusTree {
         self.first_focusable_in_scope_idx(scope_idx, true, 0)
     }
 
-    /// 递归查找作用域内首个可聚焦目标。
     fn first_focusable_in_scope_idx(
         &self,
         scope_idx: u32,
@@ -962,7 +875,6 @@ impl FocusTree {
         self.first_focusable_in_scope_idx_matching(scope_idx, allow_self, depth, &|_| true)
     }
 
-    /// 递归查找作用域内首个满足谓词 `predicate` 的可聚焦目标。
     fn first_focusable_in_scope_idx_matching<F>(
         &self,
         scope_idx: u32,
@@ -1011,7 +923,6 @@ impl FocusTree {
         None
     }
 
-    /// 递归按后序收集有效叶子 Landmark（子地标有效时折叠父地标）。
     fn collect_landmarks_recursive(
         &self,
         scope_idx: u32,
@@ -1049,7 +960,6 @@ impl FocusTree {
         }
     }
 
-    /// 返回指定作用域的子项列表；全 `tab_index == 0` 时走免排序快路径，否则执行稳定升序排序。
     fn ordered_children(&self, scope_idx: u32) -> SmallVec<[ChildTarget; 16]> {
         let mut children = SmallVec::new();
         let Some(entry) = self.scopes.get(scope_idx as usize) else {
@@ -1076,7 +986,6 @@ impl FocusTree {
         children
     }
 
-    /// 向父作用域的扁平子链表尾部追加一个子项。
     fn append_child(&mut self, parent_idx: u32, target: ChildTarget) {
         let Ok(link_idx) = u32::try_from(self.child_links.len()) else {
             return;
@@ -1287,7 +1196,6 @@ mod shortcut_context_tests {
         for _ in 0..depth {
             tree.end_scope();
         }
-        // None of the recursive traversals may overflow the stack.
         let walk = tree.collect_tab_stops(ScopeId::ROOT, None, None, &|_| None);
         assert!(walk.stops.is_empty());
         assert_eq!(tree.first_focusable_in_scope(ScopeId::ROOT), None);

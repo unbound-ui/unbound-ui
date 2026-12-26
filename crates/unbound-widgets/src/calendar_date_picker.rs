@@ -1,8 +1,3 @@
-//! CalendarDatePicker：收起态像输入框、右侧带日历图标的日期选择器。
-//!
-//! 收起时只绘制文本框与右侧的日历 glyph 触发器；点击后语义上展开一个
-//! 弹出面板（[`CalendarDatePickerState::open`]）。面板内容由调用方后续补充，
-//! 这里先绘制浮层外壳，保证展开状态在场景中有可见反馈。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -22,56 +17,35 @@ use crate::{
     UiWidget, WidgetInputEvent, WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
 };
 
-/// 标准高度。对齐 WinUI `TextControlThemeMinHeight = 32`。
 pub const CALENDAR_DATE_PICKER_HEIGHT: f32 = 32.0;
-/// 圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
 pub const CALENDAR_DATE_PICKER_RADIUS: f32 = 4.0;
-/// 默认字号。
 pub const CALENDAR_DATE_PICKER_FONT_SIZE: f32 = 14.0;
-/// 右侧日历图标触发器的宽度。
 pub const CALENDAR_DATE_PICKER_ICON_WIDTH: f32 = 32.0;
-/// 右侧日历符号图标字形（WinUI 3 `Calendar` 码点 `U+E787`）。
 pub const CALENDAR_DATE_PICKER_ICON_GLYPH: &str = "\u{E787}";
-/// 右侧日历符号图标字号（对齐 WinUI 3 `CalendarDatePickerCalendarGlyph` 的 12px 尺寸）。
 pub const CALENDAR_DATE_PICKER_ICON_FONT_SIZE: f32 = 12.0;
-/// 弹出日历面板默认宽度。
 pub const CALENDAR_DATE_PICKER_PANEL_WIDTH: f32 = 280.0;
-/// 弹出日历面板默认高度（容纳 6×7 完整 CalendarView 零越界）。
 pub const CALENDAR_DATE_PICKER_PANEL_HEIGHT: f32 = 280.0;
-/// 弹出面板圆角半径。对齐 WinUI `OverlayCornerRadius = 8`。
 pub const CALENDAR_DATE_PICKER_PANEL_RADIUS: f32 = 8.0;
-/// 弹出面板阴影模糊半径。
 pub const CALENDAR_DATE_PICKER_PANEL_SHADOW: f32 = 24.0;
-/// 未选日期时浮层日历的默认基准日期。
 const DEFAULT_CALENDAR_DATE: NaiveDate = NaiveDate {
     year: 2024,
     month: 3,
     day: 15,
 };
 
-/// 日历日期选择器描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CalendarDatePickerDesc {
-    /// 控件矩形。
     pub rect: Rect,
-    /// 无障碍标签。
     pub label: String,
-    /// 未选择日期时显示的占位文本。
     pub placeholder: String,
-    /// 禁用交互。
     pub disabled: bool,
-    /// 绘制顺序键。
     pub z: u16,
-    /// 圆角半径。
     pub radius: f32,
-    /// 字号（供调用方塑形时使用）。
     pub font_size: f32,
-    /// 可选窗口逻辑视口矩形（供弹出日历经 [`place_adaptive_popup`] 自适应翻转与矮窗压缩）。
     pub viewport: Option<Rect>,
 }
 
 impl CalendarDatePickerDesc {
-    /// 使用默认度量创建日历日期选择器。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -86,63 +60,54 @@ impl CalendarDatePickerDesc {
         }
     }
 
-    /// 构造带默认 200px 宽度与 32px 高度的日历日期选择器。
     #[must_use]
     pub fn date_picker(placeholder: impl Into<String>) -> Self {
         Self::new(Rect::new(0.0, 0.0, 200.0, CALENDAR_DATE_PICKER_HEIGHT))
             .with_placeholder(placeholder)
     }
 
-    /// 设置绘制深度。
     #[must_use]
     pub fn with_z(mut self, z: u16) -> Self {
         self.z = z;
         self
     }
 
-    /// 设置圆角半径。
     #[must_use]
     pub fn with_radius(mut self, radius: f32) -> Self {
         self.radius = radius;
         self
     }
 
-    /// 设置字号。
     #[must_use]
     pub fn with_font_size(mut self, font_size: f32) -> Self {
         self.font_size = font_size;
         self
     }
 
-    /// 设置占位文本。
     #[must_use]
     pub fn with_placeholder(mut self, placeholder: impl Into<String>) -> Self {
         self.placeholder = placeholder.into();
         self
     }
 
-    /// 设置无障碍标签。
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self
     }
 
-    /// 设置为禁用状态。
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 设置弹出日历定位所依据的窗口视口矩形。
     #[must_use]
     pub const fn with_viewport(mut self, viewport: Rect) -> Self {
         self.viewport = Some(viewport);
         self
     }
 
-    /// 右侧日历图标触发器矩形。
     #[must_use]
     pub fn icon_rect(&self) -> Rect {
         let width = CALENDAR_DATE_PICKER_ICON_WIDTH.min(self.rect.size.x);
@@ -154,7 +119,6 @@ impl CalendarDatePickerDesc {
         )
     }
 
-    /// 弹出日历面板矩形（优先使用 [`Self::viewport`]，未提供时回退至默认逻辑视口尺寸）。
     #[must_use]
     pub fn panel_rect(&self) -> Rect {
         let vp = self.viewport.unwrap_or_else(|| {
@@ -170,7 +134,6 @@ impl CalendarDatePickerDesc {
         self.panel_rect_in_viewport_rect(vp)
     }
 
-    /// 在指定视口高度下计算弹出日历面板矩形（经 [`place_adaptive_popup`] 参与安全区翻转与矮窗压缩）。
     #[must_use]
     pub fn panel_rect_in_viewport(&self, viewport_height: f32) -> Rect {
         let vp = match self.viewport {
@@ -187,8 +150,6 @@ impl CalendarDatePickerDesc {
         self.panel_rect_in_viewport_rect(vp)
     }
 
-    /// 在指定视口矩形内经 [`place_adaptive_popup`] 计算弹出日历面板矩形：
-    /// 高窗下保持 6×7 月历固有高度（不虚撑），矮窗下自动翻转并在安全区内压缩零溢出。
     #[must_use]
     pub fn panel_rect_in_viewport_rect(&self, viewport: Rect) -> Rect {
         let w = self.rect.size.x.max(CALENDAR_DATE_PICKER_PANEL_WIDTH);
@@ -206,14 +167,10 @@ impl CalendarDatePickerDesc {
     }
 }
 
-/// 日历日期选择器状态：是否展开、已选日期与持久化浮层日历状态。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CalendarDatePickerState {
-    /// 弹出面板是否展开。
     pub open: bool,
-    /// 已选日期。
     pub date: Option<NaiveDate>,
-    /// 弹出日历面板的持久化状态（保留翻页月份与视图钻取层级）。
     pub calendar: CalendarState,
 }
 
@@ -228,13 +185,11 @@ impl Default for CalendarDatePickerState {
 }
 
 impl CalendarDatePickerState {
-    /// 创建收起且未选日期的状态。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 创建已选日期的收起状态。
     #[must_use]
     pub fn with_date(date: NaiveDate) -> Self {
         let mut calendar = CalendarState::new(date, CalendarSelectionMode::Single);
@@ -246,13 +201,11 @@ impl CalendarDatePickerState {
         }
     }
 
-    /// 设置已选日期，并同步对齐内部浮层日历的选中项与浏览月份。
     pub fn set_date(&mut self, date: Option<NaiveDate>) {
         self.date = date;
         self.sync_calendar_to_date();
     }
 
-    /// 将内部浮层日历的选中项与浏览月份对齐至 `self.date`。
     pub fn sync_calendar_to_date(&mut self) {
         self.calendar.selected = self.date;
         if let Some(date) = self.date {
@@ -260,7 +213,6 @@ impl CalendarDatePickerState {
         }
     }
 
-    /// 切换展开状态。
     pub fn toggle(&mut self) {
         if self.open {
             self.collapse();
@@ -269,7 +221,6 @@ impl CalendarDatePickerState {
         }
     }
 
-    /// 展开面板，并将浮层日历对齐至当前已选日期（若有）。
     pub fn expand(&mut self) {
         if !self.open {
             self.open = true;
@@ -277,18 +228,15 @@ impl CalendarDatePickerState {
         }
     }
 
-    /// 收起面板。
     pub fn collapse(&mut self) {
         self.open = false;
     }
 
-    /// 已选日期按全局生效 [`DateTimeFormatter`] 格式化后的展示文本；未选择时为空串。
     #[must_use]
     pub fn selected_text(&self) -> String {
         self.selected_text_with(&DateTimeFormatter::from_global())
     }
 
-    /// 使用指定的 [`DateTimeFormatter`] 格式化已选日期展示文本；未选择时为空串。
     #[must_use]
     pub fn selected_text_with(&self, formatter: &DateTimeFormatter) -> String {
         self.date
@@ -296,7 +244,6 @@ impl CalendarDatePickerState {
             .unwrap_or_default()
     }
 
-    /// 处理统一命令系统的下拉展开/收起命令（`DROPDOWN_OPEN` / `DROPDOWN_CLOSE`）。
     pub fn handle_command(&mut self, id: &unbound_input::CommandId) -> bool {
         match id.as_str() {
             unbound_input::commands::builtin_commands::DROPDOWN_OPEN if !self.open => {
@@ -311,9 +258,7 @@ impl CalendarDatePickerState {
         }
     }
 
-    /// 处理基础键盘导航与确认取消输入，若状态改变则返回 `true`。
     pub fn handle_key(&mut self, chord: &KeyChord) -> bool {
-        // shortcut-gate: allow: 兼容旧版直接按键调用，UiWidget::reduce 已收编至 CommandId
         if self.open {
             return match chord.key {
                 KeyName::Named("Escape") => {
@@ -333,7 +278,6 @@ impl CalendarDatePickerState {
                 }
             };
         }
-        // shortcut-gate: allow: 兼容旧版直接按键调用，UiWidget::reduce 已收编至 CommandId
         match chord.key {
             KeyName::Named("Enter") | KeyName::Named("Space") => {
                 self.expand();
@@ -423,7 +367,6 @@ impl UiWidget for CalendarDatePickerDesc {
                 WidgetInputEvent::Wheel { delta } if state.open => {
                     state.calendar.handle_wheel(delta.y)
                 }
-                // shortcut-gate: allow: Space 无对应 CommandId，保持空格展开日历
                 WidgetInputEvent::KeyDown(chord)
                     if !state.open
                         && matches!(chord.key, KeyName::Named("Space") | KeyName::Char(' ')) =>
@@ -465,8 +408,6 @@ impl UiWidget for CalendarDatePickerDesc {
             AlignX::Left,
             AlignY::Middle,
         );
-        // WinUI CalendarDatePicker 日期数字采用等宽表格式步进；Segoe UI Variable Text
-        // 默认比例数字 '1' 步进偏窄约 2px，导致 '1' 及后续字符整体左移。
         if state.date.is_some() && text.is_ascii() && glyphs.len() == text.len() {
             let mut shift = 0.0_f32;
             for (ch, quad) in text.bytes().zip(glyphs.iter_mut()) {
@@ -478,7 +419,6 @@ impl UiWidget for CalendarDatePickerDesc {
                 }
             }
         }
-        // 右侧日历图标优先通过平台感知符号字体塑形；不可用或被禁用时回退 FluentIcon::Calendar。
         let icon_glyphs = text_ctx
             .shape_symbol_glyph(
                 CALENDAR_DATE_PICKER_ICON_GLYPH,
@@ -498,19 +438,16 @@ impl UiWidget for CalendarDatePickerDesc {
     }
 }
 
-/// 弹出日历视图的确定性子节点键。
 #[must_use]
 pub const fn calendar_popup_node(node: u64) -> u64 {
     node ^ 0x4341_4C50_4F50
 }
 
-/// 日历图标触发器的确定性子节点键。
 #[must_use]
 pub const fn calendar_icon_node(node: u64) -> u64 {
     node ^ 0x4341_4C45_4E44
 }
 
-/// 输出日历日期选择器的图元、命中区域与语义节点（无符号字形时自动回退 [`unbound_icons::FluentIcon::Calendar`]）。
 #[must_use]
 pub fn emit_calendar_date_picker(
     node: u64,
@@ -522,7 +459,6 @@ pub fn emit_calendar_date_picker(
     emit_calendar_date_picker_with_icon(node, desc, state, control, glyphs, &[], None)
 }
 
-/// 输出日历日期选择器的图元、命中区域与语义节点，支持传入已塑形的右侧日历符号字形。
 #[must_use]
 fn emit_calendar_date_picker_with_icon(
     node: u64,
@@ -539,7 +475,6 @@ fn emit_calendar_date_picker_with_icon(
     let disabled = control.disabled || desc.disabled;
     let icon = desc.icon_rect();
 
-    // 收起态与 TextBox 同色；展开时叠加一档悬停色，提示面板已打开。
     let fill = if disabled {
         Token::CONTROL_DISABLED_BG
     } else if control.phase == PointerPhase::Hovered || state.open {
@@ -569,8 +504,6 @@ fn emit_calendar_date_picker_with_icon(
     let mut payloads = Vec::with_capacity(glyphs.len() + icon_glyphs.len() + 2);
     let mut icons = Vec::new();
 
-    // 填充与 1px 四边基描边合并为单个背景图元，复用 `uber.frag` 互斥分环公式消除半透明描边叠亮；
-    // 聚焦强调线、底边强调线与图标/文本均位于 z + 1 / z + 2 层不被背景遮挡。
     primitives.push(outlined(rect, desc.radius, fill, border, 1.0, 0.0, z));
     primitives.push(focus_underline(
         rect,
@@ -583,7 +516,6 @@ fn emit_calendar_date_picker_with_icon(
         },
     ));
 
-    // 底边强调线在所有状态保留图元槽位，禁用/聚焦态以 NONE 隐藏，维持恒定形状契约。
     primitives.push(surface(
         Rect::new(
             rect.origin.x + 3.0,
@@ -600,7 +532,6 @@ fn emit_calendar_date_picker_with_icon(
         z + 1,
     ));
 
-    // 右侧日历图标：优先发射符号字体字形；无可用符号字体时回退统一图标源 FluentIcon::Calendar。
     if !icon_glyphs.is_empty() {
         emit_glyphs(icon_glyphs, icon_ink, z + 2, &mut primitives, &mut payloads);
     } else {
@@ -630,7 +561,6 @@ fn emit_calendar_date_picker_with_icon(
     let focus_visual = (control.focus_visible && !disabled)
         .then(|| crate::FocusVisualSpec::standard(rect, desc.radius));
 
-    // 展开态准备浮层矩形（后续统一通过 OverlaySurface + SurfaceChrome::overlay 提交）。
     let panel_rect = state.open.then(|| desc.panel_rect());
 
     let hit = (!disabled).then(|| {
@@ -922,7 +852,6 @@ mod tests {
         let d = desc();
         let mut state = CalendarDatePickerState::with_date(date());
 
-        // 点击右侧图标展开浮层，初始视图应与已选日期 2024-03 对齐。
         let opened = d
             .reduce(
                 &mut state,
@@ -946,7 +875,6 @@ mod tests {
             }
         );
 
-        // 点击浮层下一月按钮：浮层保持展开且视图持续推进，不弹回原月份。
         let cal_desc = DatePickerDesc::new(d.panel_rect());
         let paged = d
             .reduce(
@@ -994,7 +922,6 @@ mod tests {
             }
         );
 
-        // 点击钻取标题切换到 Year 视图：浮层保持展开且模式持久化。
         let drilled = d
             .reduce(
                 &mut state,
@@ -1023,7 +950,6 @@ mod tests {
             ControlState::default(),
             &mut [],
         );
-        // 0=bg+border, 1=focus_underline, 2=bottom_line。
         assert_eq!(out.primitives.len(), 3);
         let bg = &out.primitives[0];
         assert_eq!(bg.local_pos, [d.rect.origin.x, d.rect.origin.y]);

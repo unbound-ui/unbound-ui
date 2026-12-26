@@ -1,14 +1,3 @@
-//! Spec #1818 / 工单 #1821：L1 高保真 OS 仿真无头回归矩阵。
-//!
-//! 本套件通过高保真 OS 仿真底座（`HighFidelityOsSim`）彻底消除传统无头测试盲区：
-//! - 强制为全部窗口分配非零 `HWND`，严禁 `native_handle = None` 短路；
-//! - 支持 100% / 150% / 200% 混合 DPI 双屏物理 `screen_px` 精确校验；
-//! - 阶段 1 临时活窗真实占据最顶层 Z 序，若未开启 `click_through` 或未排除句柄必然自遮挡；
-//! - 对持有 `SetCapture` 的捕获源窗误调 `SetTargetVisible(false)`（`SW_HIDE`）自动触发
-//!   `Focused(false) + CaptureLost` 陷阱并由看门狗强制回滚；
-//! - 同步驱动 `MultiWindowCoordinator`，逐帧校验 `window_visual_stealth` / `window_click_through`
-//!   离屏状态表与 `FloatingLiveSync` 队列零残留。
-
 use std::sync::{Arc, Mutex};
 
 use rustc_hash::FxHashMap;
@@ -63,7 +52,6 @@ impl WorkspaceDelegate for SimDelegate {
     }
 }
 
-/// 仿真 OS 单个原生窗口状态记录。
 #[derive(Clone, Debug)]
 struct SimOsWindow {
     plat_id: PlatformWindowId,
@@ -76,7 +64,6 @@ struct SimOsWindow {
     has_capture: bool,
 }
 
-/// 仿真第三方外部应用窗口。
 #[derive(Clone, Debug)]
 struct SimExternalWindow {
     hwnd: isize,
@@ -85,7 +72,6 @@ struct SimExternalWindow {
     z_order: u64,
 }
 
-/// 高保真 OS 仿真共享状态，同时作为 `PlatformDragProbe` 真源。
 #[derive(Default)]
 struct OsSimState {
     windows: FxHashMap<PlatformWindowId, SimOsWindow>,
@@ -138,7 +124,6 @@ impl PlatformDragProbe for HighFidelityOsProbe {
         let mut best_z = 0u64;
         let mut best_target = ZOrderHitTarget::DesktopBlank;
 
-        // 扫描自有窗口（按真实 Win32 z_order.rs 语义跳过隐藏/隐身/穿透/排除集，否则真实参与 Z 序占位）。
         for win in guard.windows.values() {
             assert_ne!(win.hwnd, 0, "L1 OS sim forbids zero/null HWND shortcut");
             if !win.visible || win.visual_stealth || win.click_through {
@@ -164,7 +149,6 @@ impl PlatformDragProbe for HighFidelityOsProbe {
             }
         }
 
-        // 扫描第三方外部应用窗口（绝不穿透）。
         for ext in &guard.external_windows {
             if contains(ext.rect_px) && ext.z_order >= best_z {
                 best_z = ext.z_order;
@@ -205,7 +189,6 @@ impl PlatformDragProbe for HighFidelityOsProbe {
     }
 }
 
-/// 综合驱动 `MultiWindowWorkspaceHost` + `MultiWindowCoordinator` + `HighFidelityOsSim` 的 L1 测试夹具。
 struct L1DragRig {
     host: MultiWindowWorkspaceHost<SimDelegate>,
     coord: MultiWindowCoordinator<DummyApp>,
@@ -334,13 +317,11 @@ impl L1DragRig {
         }
     }
 
-    /// 排空宿主 `WindowCommand`：同步推进高保真仿真 OS（含 `SW_HIDE` 捕获取消陷阱）与 `MultiWindowCoordinator`。
     fn flush_commands(&mut self) -> Vec<WindowCommand> {
         let cmds = self.host.drain_window_commands();
         for cmd in &cmds {
             self.apply_cmd_to_sim_and_coord(cmd);
         }
-        // 清理协调器本轮挂起的同步，避免跨步堆积。
         let _ = self.coord.take_pending_floating_syncs();
         let _ = self.coord.take_pending_window_activations();
         cmds
@@ -366,7 +347,6 @@ impl L1DragRig {
                 {
                     let mut s = self.sim.lock().expect("os sim lock");
                     let z = s.next_z();
-                    // 阶段 1 临时活窗真实以最高 Z 序占位，验证穿透与句柄排除是否防自遮挡。
                     s.windows.insert(
                         plat_id,
                         SimOsWindow {
@@ -382,7 +362,6 @@ impl L1DragRig {
                     );
                 }
                 let _ = self.host.complete_window_launch(token, plat_id, Some(hwnd));
-                // 排空 complete_window_launch 可能追加的穿透命令。
                 let followups = self.host.drain_window_commands();
                 for f in &followups {
                     self.apply_cmd_to_sim_and_coord(f);
@@ -401,7 +380,6 @@ impl L1DragRig {
                 let mut s = self.sim.lock().expect("os sim lock");
                 if let Some(w) = s.windows.get_mut(target) {
                     w.visible = *visible;
-                    // SW_HIDE 捕获取消陷阱：对持有 SetCapture 的窗口调 SW_HIDE 必触发失焦+失捕！
                     if !*visible && w.has_capture {
                         w.has_capture = false;
                         s.sw_hide_capture_trap_hits += 1;
@@ -415,7 +393,6 @@ impl L1DragRig {
                     .set_target_window_visual_stealth(*target, *stealth);
                 let mut s = self.sim.lock().expect("os sim lock");
                 if let Some(w) = s.windows.get_mut(target) {
-                    // 保捕获视觉隐身绝不修改 w.visible，也绝不破坏 w.has_capture！
                     w.visual_stealth = *stealth;
                 }
             }
@@ -556,14 +533,12 @@ fn l1_full_continuous_drag_cycle_tear_out_reattach_redetach_80ms_split_12dp_exit
     let (ws1, _s1, s2) = make_two_tab_workspace(1, 101, 102);
     let (ws2, _s3) = make_single_tab_workspace(2, 201);
 
-    // 真实 80ms 边缘防掠过驻留 + 12dp 退出滞回带。
     let policy = DragPolicy::default();
     assert_eq!(policy.live_dock_dwell_ms, 80);
 
     let mut rig = L1DragRig::new(ws1, LayoutRect::new(0.0, 0.0, 800.0, 600.0), policy, None);
     rig.add_window(win2, ws2, LayoutRect::new(900.0, 0.0, 800.0, 600.0));
 
-    // 1. 起拖并撕出为阶段 1 临时活窗（开启穿透 + 非零 HWND 排除，绝不自遮挡）。
     rig.host
         .begin_tab_drag(win1, s2, Point2D::new(220.0, 16.0), false, 0)
         .expect("begin tab drag");
@@ -589,7 +564,6 @@ fn l1_full_continuous_drag_cycle_tear_out_reattach_redetach_80ms_split_12dp_exit
     assert!(rig.host.is_window_click_through(temp1));
     assert_eq!(rig.coord.window_click_through(temp1_plat), Some(true));
 
-    // 2. 不断手拖回原窗 W1 标签栏（±8dp 磁吸带 0ms 即时吸回）。
     let step_reattach = rig
         .host
         .update_drag(
@@ -615,7 +589,6 @@ fn l1_full_continuous_drag_cycle_tear_out_reattach_redetach_80ms_split_12dp_exit
     ));
     let _ = rig.flush_commands();
 
-    // 3. 不断手再次撕出（复用临时窗，仍保持穿透与 Z 序排除）。
     let step_redetach = rig
         .host
         .update_drag(
@@ -631,7 +604,6 @@ fn l1_full_continuous_drag_cycle_tear_out_reattach_redetach_80ms_split_12dp_exit
     assert!(rig.host.is_window_click_through(temp2));
     let _ = rig.flush_commands();
 
-    // 4. 移至他窗 W2 右缘：未满 80ms 不应提前分屏；满 80ms 后实时分屏。
     let _ = rig
         .host
         .update_drag(
@@ -677,7 +649,6 @@ fn l1_full_continuous_drag_cycle_tear_out_reattach_redetach_80ms_split_12dp_exit
     assert!((rig.host.window_visual_opacity(temp2) - 0.65).abs() < 1e-3);
     let _ = rig.flush_commands();
 
-    // 5. 拖出 12dp 滞回带（移到 W2 右侧外部自由空间 x=1740）：清除预览并幂等复原临时窗透明度 1.0。
     let exit_step = rig
         .host
         .update_drag(
@@ -702,7 +673,6 @@ fn l1_full_continuous_drag_cycle_tear_out_reattach_redetach_80ms_split_12dp_exit
     );
     let _ = rig.flush_commands();
 
-    // 6. 拖入 W2 标签栏 0ms 吸回并松手落定。
     let _ = rig
         .host
         .update_drag(
@@ -768,7 +738,6 @@ fn l1_ephemeral_window_commit_in_place_clears_click_through_and_activates() {
     assert!(rig.host.is_window_click_through(temp_id));
     assert_eq!(rig.coord.window_click_through(temp_plat), Some(true));
 
-    // 松手原地落定：必须发出 SetTargetClickThrough(false) 并清除穿透后激活。
     let committed = rig.host.commit_drag().expect("commit in place");
     assert!(matches!(
         committed.action,
@@ -814,13 +783,11 @@ fn l1_single_tab_window_tentative_dock_uses_visual_stealth_never_sw_hide() {
     let (win2_plat, _win2_hwnd) =
         rig.add_window(win2, ws2, LayoutRect::new(900.0, 0.0, 800.0, 600.0));
 
-    // 独立单标签窗 W2 持有鼠标捕获起拖。
     rig.host
         .begin_tab_drag(win2, s2, Point2D::new(1020.0, 16.0), false, 0)
         .expect("begin single tab window drag");
     rig.set_capture_owner(Some(win2));
 
-    // 先越过脱离阈值进入单标签整窗拖动（StartedSingleTabWindowMove），再拖入 W1 右缘试停。
     let _ = rig
         .host
         .update_drag(
@@ -831,7 +798,6 @@ fn l1_single_tab_window_tentative_dock_uses_visual_stealth_never_sw_hide() {
         .expect("start single tab window move");
     let _ = rig.flush_commands();
 
-    // 1. 拖入 W1 内容区右缘悬停预览：W2 进入保捕获半透明（alpha = 0.65），绝不触发 SW_HIDE 陷阱。
     let _ = rig
         .host
         .update_drag(
@@ -853,7 +819,6 @@ fn l1_single_tab_window_tentative_dock_uses_visual_stealth_never_sw_hide() {
     );
     assert_eq!(rig.sim.lock().unwrap().sw_hide_capture_trap_hits, 0);
 
-    // 2. 拖入 W1 标签栏 0ms 实时合入：W2 必须走保捕获视觉隐身，绝不触发 SW_HIDE 陷阱。
     let _ = rig
         .host
         .update_drag(
@@ -888,7 +853,6 @@ fn l1_single_tab_window_tentative_dock_uses_visual_stealth_never_sw_hide() {
     assert_eq!(rig.sim.lock().unwrap().sw_hide_capture_trap_hits, 0);
     assert!(rig.take_sw_hide_trap_and_tick_watchdog(20).is_none());
 
-    // 拖出至 W1 右侧外部 x=840：W2 瞬时退出隐身复显且捕获存活。
     let _ = rig
         .host
         .update_drag(
@@ -911,7 +875,6 @@ fn l1_single_tab_window_tentative_dock_uses_visual_stealth_never_sw_hide() {
     assert!(!rig.host.is_window_visual_stealth(win2));
     assert_eq!(rig.coord.window_visual_stealth(win2_plat), Some(false));
 
-    // 再次拖入 W1 标签栏并松手合并，验证 W2 安全延迟回收且零陷阱触发。
     let _ = rig
         .host
         .update_drag(
@@ -951,7 +914,6 @@ fn l1_whole_window_dock_visual_stealth_and_sw_hide_trap_counterproof() {
     let (win2_plat, _win2_hwnd) =
         rig.add_window(win2, ws2, LayoutRect::new(900.0, 0.0, 800.0, 600.0));
 
-    // 整窗标题栏拖拽 W2 实时合入 W1 标签栏：正常走保捕获视觉隐身，陷阱 0 触发。
     let _ = rig
         .host
         .begin_titlebar_drag(win2, Point2D::new(1100.0, 16.0), 0)
@@ -970,8 +932,6 @@ fn l1_whole_window_dock_visual_stealth_and_sw_hide_trap_counterproof() {
     assert!(rig.host.is_window_visual_stealth(win2));
     assert_eq!(rig.sim.lock().unwrap().sw_hide_capture_trap_hits, 0);
 
-    // 陷阱反证：模拟错误下发 SetTargetVisible(false) 给持有 SetCapture 的 W2，
-    // 仿真 OS 必须触发 Focused(false)+CaptureLost 并由看门狗强制原子回滚！
     rig.apply_cmd_to_sim_and_coord(&WindowCommand::SetTargetVisible {
         target: win2_plat,
         visible: false,
@@ -994,7 +954,6 @@ fn l1_whole_window_dock_visual_stealth_and_sw_hide_trap_counterproof() {
 
 #[test]
 fn l1_mixed_dpi_100_150_200_physical_screen_px_probe_alignment() {
-    // 构造 100%（主屏 0..1920x1080）+ 150%（副屏 1920..3840x1080）+ 200%（三屏 3840..5760x1080）混合 DPI 拓扑。
     let monitors = [
         MonitorWorkArea {
             monitor_bounds: ScreenRect::new(0, 0, 1920, 1080),
@@ -1017,7 +976,6 @@ fn l1_mixed_dpi_100_150_200_physical_screen_px_probe_alignment() {
     ];
     let converter = DragDpiConverter::from_monitors(&monitors);
 
-    // 逻辑坐标：主屏 [0, 1920), 150% 副屏 [1920, 3200), 200% 三屏 [3200, 4160)。
     let win1 = WorkspaceWindowId::new(1);
     let win2 = WorkspaceWindowId::new(2);
     let win3 = WorkspaceWindowId::new(3);
@@ -1043,7 +1001,6 @@ fn l1_mixed_dpi_100_150_200_physical_screen_px_probe_alignment() {
         .expect("begin drag on 100% primary");
     rig.set_capture_owner(Some(win1));
 
-    // 先在主屏自由空间越过 36dp 阈值撕出阶段 1 临时活窗，再跨屏拖入 150% / 200% 副屏。
     let _ = rig
         .host
         .update_drag(
@@ -1054,7 +1011,6 @@ fn l1_mixed_dpi_100_150_200_physical_screen_px_probe_alignment() {
         .expect("tear out on primary monitor");
     let _ = rig.flush_commands();
 
-    // 1. 经 DragDpiConverter 自动换算跨入 150% 副屏 W2 右缘（逻辑 2740, 400 -> 物理 1920 + 820*1.5 = 3150, 600）。
     let dp_150 = Point2D::new(2740.0, 400.0);
     let px_150_pt = converter.logical_dp_to_screen_px(dp_150);
     let expected_px_150 = (px_150_pt.x.round() as i32, px_150_pt.y.round() as i32);
@@ -1085,7 +1041,6 @@ fn l1_mixed_dpi_100_150_200_physical_screen_px_probe_alignment() {
         "150% monitor W2 must display L2 docking preview on content edge hover"
     );
 
-    // 2. 经 update_drag_with_screen_px 显式物理坐标跨入 200% 三屏 W3 右缘（逻辑 3940, 350 -> 物理 3840 + 740*2 = 5320, 700）。
     let dp_200 = Point2D::new(3940.0, 350.0);
     let px_200_pt = converter.logical_dp_to_screen_px(dp_200);
     let expected_px_200 = (px_200_pt.x.round() as i32, px_200_pt.y.round() as i32);
@@ -1142,7 +1097,6 @@ fn l1_external_occlusion_and_abort_paths_rollback_with_zero_stealth_or_click_thr
     };
     let mut rig = L1DragRig::new(ws1, LayoutRect::new(0.0, 0.0, 800.0, 600.0), policy, None);
     rig.add_window(win2, ws2, LayoutRect::new(900.0, 0.0, 800.0, 600.0));
-    // 在 W1 左半区（0..350）叠加第三方外部进程窗口，验证绝不穿透。
     rig.add_external_window(0x00DE_AD01, ScreenRect::new(0, 0, 350, 600));
 
     let undo_before = rig
@@ -1153,7 +1107,6 @@ fn l1_external_occlusion_and_abort_paths_rollback_with_zero_stealth_or_click_thr
         .undo_stack()
         .undo_len();
 
-    // 场景 A：第三方外部窗遮挡不穿透，并验证右缘试停 → 外部窗遮挡回滚。
     let _ = rig
         .host
         .begin_titlebar_drag(win2, Point2D::new(1100.0, 16.0), 0)
@@ -1175,7 +1128,6 @@ fn l1_external_occlusion_and_abort_paths_rollback_with_zero_stealth_or_click_thr
     ));
     assert!(rig.host.is_window_visual_stealth(win2));
 
-    // 移入第三方外部窗区域 (150, 300)：不穿透且原子回滚、退出隐身。
     let _ = rig
         .host
         .update_drag(
@@ -1191,7 +1143,6 @@ fn l1_external_occlusion_and_abort_paths_rollback_with_zero_stealth_or_click_thr
     ));
     assert!(!rig.host.is_window_visual_stealth(win2));
 
-    // 场景 B：依次验证 Esc / 右键 / 外部进程 Alt+Tab 失焦 / 真实外部 CaptureLost 均原子回滚且零残留。
     let abort_cases: [(&str, WatchdogTickInput, DragCancelReason); 4] = [
         (
             "escape",

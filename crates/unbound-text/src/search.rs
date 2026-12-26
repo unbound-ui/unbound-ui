@@ -1,16 +1,3 @@
-//! 统一检索匹配器（`SearchMatcher`）、Unicode 安全高亮切片与查询版本缓存。
-//!
-//! 在 [`crate::pinyin::PinyinMatcher`] 之上提供面向命令面板、全局搜索框与表格过滤的
-//! 统一检索能力：
-//! * **空文本与空查询边界**：空文本在非空查询下恒返回 `None`；空白查询恒返回 `None`；
-//! * **多词 `AND` 与多字段加权**：空白分词后要求每个词至少命中一个字段，取最佳加权字段得分并合并同字段高亮区间；
-//! * **严格单调分档**：精确前缀 > 连续子串 > 全拼/双拼 > 简拼 > 离散子序列；
-//! * **连接符容错**：可选剥离 `-`/`_`/`/` 并精确映射回原字符串字符区间；
-//! * **全 Unicode 标量安全**：所有索引基于 `char` 下标，`char_ranges_to_byte_ranges` 与
-//!   `build_highlight_spans` 对中英混排、Emoji 与多字节 UTF-8 零 panic；
-//! * **有界安全护栏**：对 `max_query_chars` 与 `max_backtrack_steps` 施加明确上限，防止超长或恶意输入卡死；
-//! * **查询版本缓存**：[`SearchCache`] 绑定查询串、[`SearchConfig`] 与全局拼音配置版本号，消除每帧重复全量扫描。
-
 use std::ops::Range;
 
 use unbound_theme::Token;
@@ -20,29 +7,20 @@ use crate::pinyin::{
 };
 use crate::shaping::{TextSpan, TextStyle};
 
-/// 单字段内部分档基准分（相邻档位间隔 `2000`，保证单字段内严格单调排序）。
 const SCORE_EXACT_PREFIX: u32 = 10_000;
 const SCORE_CONTIGUOUS_SUBSTR: u32 = 8_000;
 const SCORE_PINYIN_FULL_OR_SP: u32 = 6_000;
 const SCORE_PINYIN_INITIALS: u32 = 4_000;
 const SCORE_FUZZY_SUBSEQ: u32 = 2_000;
 
-/// 统一检索匹配器配置。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SearchConfig {
-    /// 显式指定的拼音/双拼配置；为 `None` 时实时读取 [`global_pinyin_config()`]。
     pub pinyin: Option<PinyinConfig>,
-    /// 是否启用拼音与双拼匹配（默认 `true`，路径/代码等纯字面场景可关闭）。
     pub enable_pinyin: bool,
-    /// 是否容错忽略 `-`/`_`/`/` 连接符（默认 `true`，如 `searchbox` 命中 `search_box`）。
     pub ignore_separators: bool,
-    /// 是否启用英文/通用离散子序列回退（默认 `true`，供命令面板等使用）。
     pub enable_fuzzy_subsequence: bool,
-    /// 最大查询字符数上限（默认 `128`，超出部分安全截断并标记 `truncated`）。
     pub max_query_chars: usize,
-    /// 拼音递归匹配最大回溯步数上限（默认 `4096`，防止恶意/超长输入触发指数回溯）。
     pub max_backtrack_steps: usize,
-    /// `recency` 权重乘数（默认 `100`）。
     pub recency_weight: u32,
 }
 
@@ -53,7 +31,6 @@ impl Default for SearchConfig {
 }
 
 impl SearchConfig {
-    /// 创建默认配置（实时跟随全局拼音配置，开启连接符容错、离散子序列与安全护栏）。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -67,116 +44,93 @@ impl SearchConfig {
         }
     }
 
-    /// 覆写实例级拼音与双拼配置。
     #[must_use]
     pub const fn with_pinyin_config(mut self, config: PinyinConfig) -> Self {
         self.pinyin = Some(config);
         self
     }
 
-    /// 覆写实例级双拼方案（其余拼音开关保持默认开启）。
     #[must_use]
     pub const fn with_shuangpin_scheme(mut self, scheme: ShuangpinScheme) -> Self {
         self.pinyin = Some(PinyinConfig::new().with_scheme(scheme));
         self
     }
 
-    /// 开关拼音与双拼匹配。
     #[must_use]
     pub const fn with_enable_pinyin(mut self, enabled: bool) -> Self {
         self.enable_pinyin = enabled;
         self
     }
 
-    /// 开关 `-`/`_`/`/` 连接符容错。
     #[must_use]
     pub const fn with_ignore_separators(mut self, enabled: bool) -> Self {
         self.ignore_separators = enabled;
         self
     }
 
-    /// 开关离散子序列模糊回退。
     #[must_use]
     pub const fn with_enable_fuzzy_subsequence(mut self, enabled: bool) -> Self {
         self.enable_fuzzy_subsequence = enabled;
         self
     }
 
-    /// 设置最大查询字符数上限。
     #[must_use]
     pub const fn with_max_query_chars(mut self, max_chars: usize) -> Self {
         self.max_query_chars = max_chars;
         self
     }
 
-    /// 设置拼音回溯步数上限。
     #[must_use]
     pub const fn with_max_backtrack_steps(mut self, max_steps: usize) -> Self {
         self.max_backtrack_steps = max_steps;
         self
     }
 
-    /// 设置最近使用（`recency`）加权系数。
     #[must_use]
     pub const fn with_recency_weight(mut self, weight: u32) -> Self {
         self.recency_weight = weight;
         self
     }
 
-    /// 获取当前生效的拼音配置（未覆写时读取 [`global_pinyin_config()`]）。
     #[must_use]
     pub fn effective_pinyin_config(&self) -> PinyinConfig {
         self.pinyin.unwrap_or_else(global_pinyin_config)
     }
 }
 
-/// 待检索的单个加权字段。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct SearchField<'a> {
-    /// 字段文本内容。
     pub text: &'a str,
-    /// 字段权重（如标题 `100` > 副标题 `60` > 关键词 `40`）。
     pub weight: u32,
 }
 
 impl<'a> SearchField<'a> {
-    /// 构造一个带权重的检索字段。
     #[must_use]
     pub const fn new(text: &'a str, weight: u32) -> Self {
         Self { text, weight }
     }
 }
 
-/// 单个字段的命中详情。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FieldMatch {
-    /// 命中字段在输入切片中的下标。
     pub field_index: usize,
-    /// 该字段累计加权得分。
     pub score: u32,
-    /// 合并排序去重后的字符索引半开区间 `[start_char, end_char)` 列表。
     pub char_ranges: Vec<(usize, usize)>,
 }
 
-/// 统一检索匹配结果。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchOutcome {
-    /// 综合得分（所有词最佳加权字段得分之和，加上可选 `recency` 权重）。
     pub score: u32,
-    /// 各命中字段的高亮与得分明细（按 `field_index` 升序排列）。
     pub field_matches: Vec<FieldMatch>,
-    /// 是否触发了 `max_query_chars` 截断或 `max_backtrack_steps` 回溯上限保护。
     pub truncated: bool,
 }
 
-/// 统一检索匹配器。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct SearchMatcher {
     config: SearchConfig,
 }
 
 impl SearchMatcher {
-    /// 使用默认配置创建匹配器。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -184,26 +138,20 @@ impl SearchMatcher {
         }
     }
 
-    /// 使用指定配置创建匹配器。
     #[must_use]
     pub const fn with_config(config: SearchConfig) -> Self {
         Self { config }
     }
 
-    /// 获取当前匹配器配置。
     #[must_use]
     pub const fn config(&self) -> &SearchConfig {
         &self.config
     }
 
-    /// 运行时更新匹配器配置。
     pub fn set_config(&mut self, config: SearchConfig) {
         self.config = config;
     }
 
-    /// 对单段文本执行匹配（默认字段权重为 `100`）。
-    ///
-    /// * 当 `text.is_empty()` 或 `query.trim().is_empty()` 时返回 `None`。
     #[must_use]
     pub fn match_text(&self, text: &str, query: &str) -> Option<SearchOutcome> {
         if text.is_empty() {
@@ -213,15 +161,11 @@ impl SearchMatcher {
         self.match_fields_with_recency(&fields, query, None)
     }
 
-    /// 对多字段候选执行多词 `AND` 匹配。
-    ///
-    /// * 当 `query.trim().is_empty()` 或所有字段均为空时返回 `None`。
     #[must_use]
     pub fn match_fields(&self, fields: &[SearchField<'_>], query: &str) -> Option<SearchOutcome> {
         self.match_fields_with_recency(fields, query, None)
     }
 
-    /// 对多字段候选执行多词 `AND` 匹配，并叠加可选 `recency` 权重。
     #[must_use]
     pub fn match_fields_with_recency(
         &self,
@@ -234,7 +178,6 @@ impl SearchMatcher {
             return None;
         }
 
-        // 1. 按 Unicode 标量截断超长查询，绝不在非字符边界切片
         let (active_query, query_truncated) = truncate_chars(trimmed, self.config.max_query_chars);
         let active_query = active_query.trim();
         if active_query.is_empty() {
@@ -246,7 +189,6 @@ impl SearchMatcher {
             return None;
         }
 
-        // 2. 预构建每个非空字段的字符视图，避免多词重复扫描 UTF-8
         let prepared_fields: Vec<Option<PreparedField>> = fields
             .iter()
             .map(|f| {
@@ -273,7 +215,6 @@ impl SearchMatcher {
         let mut field_acc: Vec<Option<FieldAccum>> = vec![None; fields.len()];
         let mut total_score: u64 = 0;
 
-        // 3. 多词空白分隔按 AND 求值：每个词必须在至少一个字段命中，取最佳加权字段
         for token in tokens {
             let mut best_for_token: Option<(usize, FieldAccum)> = None;
 
@@ -310,13 +251,11 @@ impl SearchMatcher {
             }
         }
 
-        // 4. 叠加可选 recency 权重
         if let Some(r) = recency {
             let bonus = u64::from(r).saturating_mul(u64::from(self.config.recency_weight));
             total_score = total_score.saturating_add(bonus);
         }
 
-        // 5. 整理每个命中字段的 char_ranges（合并排序去重，绝不交叉或越界）
         let mut field_matches = Vec::new();
         for (idx, acc) in field_acc.into_iter().enumerate() {
             if let Some((f_score, mut ranges)) = acc {
@@ -339,9 +278,6 @@ impl SearchMatcher {
     }
 }
 
-/// 轻量通用的查询结果缓存（绑定 `query`、[`SearchConfig`] 与全局拼音配置快照版本号）。
-///
-/// 避免 UI 层（如顶栏搜索框、下拉候选列表）在输入与配置未变化时每帧重复全量扫描。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchCache<K, V = SearchOutcome> {
     query: String,
@@ -352,7 +288,6 @@ pub struct SearchCache<K, V = SearchOutcome> {
     results: Vec<(K, V)>,
 }
 
-/// [`SearchCache`] 的兼容别名。
 pub type QueryCache<K, V = SearchOutcome> = SearchCache<K, V>;
 
 impl<K, V> Default for SearchCache<K, V> {
@@ -362,7 +297,6 @@ impl<K, V> Default for SearchCache<K, V> {
 }
 
 impl<K, V> SearchCache<K, V> {
-    /// 创建一个空的未命中缓存。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -375,7 +309,6 @@ impl<K, V> SearchCache<K, V> {
         }
     }
 
-    /// 判断当前缓存是否仍然有效（查询串、实例配置及全局拼音版本号均一致）。
     #[must_use]
     pub fn is_valid(&self, query: &str, config: &SearchConfig) -> bool {
         if !self.valid || self.query != query || self.config != *config {
@@ -388,7 +321,6 @@ impl<K, V> SearchCache<K, V> {
         true
     }
 
-    /// 若缓存有效则返回缓存的结果切片，否则返回 `None`。
     #[must_use]
     pub fn get(&self, query: &str, config: &SearchConfig) -> Option<&[(K, V)]> {
         if self.is_valid(query, config) {
@@ -398,7 +330,6 @@ impl<K, V> SearchCache<K, V> {
         }
     }
 
-    /// 写入新一轮检索结果并刷新版本快照。
     pub fn update(&mut self, query: impl Into<String>, config: SearchConfig, results: Vec<(K, V)>) {
         self.query = query.into();
         self.config = config;
@@ -408,42 +339,32 @@ impl<K, V> SearchCache<K, V> {
         self.valid = true;
     }
 
-    /// 主动使缓存失效并清空内部结果。
     pub fn invalidate(&mut self) {
         self.valid = false;
         self.results.clear();
     }
 
-    /// 返回最近一次缓存的查询字符串。
     #[must_use]
     pub fn query(&self) -> &str {
         &self.query
     }
 
-    /// 返回当前缓存的结果切片（不检查有效性）。
     #[must_use]
     pub fn results(&self) -> &[(K, V)] {
         &self.results
     }
 
-    /// 当前缓存条目数量。
     #[must_use]
     pub fn len(&self) -> usize {
         self.results.len()
     }
 
-    /// 当前缓存是否为空。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.results.is_empty()
     }
 }
 
-/// 将半开字符索引区间 `[start_char, end_char)` 列表安全转换为 UTF-8 字节区间 `Range<usize>`。
-///
-/// * 自动过滤空区间与反转区间，并将越界索引安全钳位到 `text` 末尾；
-/// * 自动排序并合并重叠或相邻区间；
-/// * 所有返回值均严格对齐 UTF-8 字符边界，对中英混排与 Emoji 零 panic。
 #[must_use]
 pub fn char_ranges_to_byte_ranges(text: &str, char_ranges: &[(usize, usize)]) -> Vec<Range<usize>> {
     if text.is_empty() || char_ranges.is_empty() {
@@ -463,11 +384,6 @@ pub fn char_ranges_to_byte_ranges(text: &str, char_ranges: &[(usize, usize)]) ->
         .collect()
 }
 
-/// 根据字符高亮区间将 `text` 切分为连续覆盖全文的 [`TextSpan`] 列表。
-///
-/// * 非高亮段使用 `base_color` 与 `background: None`；
-/// * 高亮段使用 `highlight_color` 与 `highlight_bg`；
-/// * 所有 `span.range` 严格对齐 UTF-8 字符边界且无缝覆盖 `0..text.len()`。
 #[must_use]
 pub fn build_highlight_spans(
     text: &str,
@@ -511,10 +427,6 @@ pub fn build_highlight_spans(
 
     spans
 }
-
-// ---------------------------------------------------------------------------
-// 内部实现：字段预处理、分级匹配、连接符映射与有界回溯
-// ---------------------------------------------------------------------------
 
 struct PreparedField {
     chars: Vec<char>,
@@ -594,12 +506,10 @@ fn match_token_on_field(
         return None;
     }
 
-    // 1. 原文精确前缀 / 连续子串匹配（最高两档）
     if let Some(m) = match_direct(&field.lower, &q_chars, 0) {
         return Some(m);
     }
 
-    // 2. 连接符容错：剥离 `-`/`_`/`/` 后匹配精确前缀 / 连续子串，并映射回原字符索引
     let q_stripped: Vec<char> = if config.ignore_separators {
         q_chars
             .iter()
@@ -623,7 +533,6 @@ fn match_token_on_field(
         }
     }
 
-    // 3. 拼音 / 双拼 / 简拼匹配（仅当字段含可查拼音的汉字时触发）
     if config.enable_pinyin && field.has_pinyin {
         if let Some(m) = match_pinyin_on_slice(&field.chars, &q_chars, pinyin_cfg, budget) {
             return Some(m);
@@ -640,7 +549,6 @@ fn match_token_on_field(
         }
     }
 
-    // 4. 可选离散子序列模糊回退（最低档）
     if config.enable_fuzzy_subsequence {
         if let Some(m) = match_fuzzy_subsequence(&field.chars, &field.lower, &q_chars) {
             return Some(m);
@@ -706,7 +614,6 @@ fn match_pinyin_on_slice(
         return None;
     }
 
-    // 3a. 连续拼音/双拼/首字母递归匹配（受 max_backtrack_steps 保护）
     for start in 0..chars.len() {
         if budget.exhausted {
             break;
@@ -729,7 +636,6 @@ fn match_pinyin_on_slice(
         }
     }
 
-    // 3b. 离散首字母缩写线性扫描（O(N) 无回溯，要求至少命中 1 个汉字读音且英文仅词首命中）
     if cfg.enable_full_initials || cfg.enable_shuangpin_initials {
         let mut matched_indices = Vec::new();
         let mut q_idx = 0usize;
@@ -790,7 +696,6 @@ fn match_from_bounded(
 
     let ch = chars[char_idx];
 
-    // A. 原字符直接匹配（支持中英混输，如 "pbrczq"）
     let mut buf = [0u8; 4];
     let ch_str: &str = fold_char(ch).encode_utf8(&mut buf);
     if let Some(rest) = remaining_query.strip_prefix(ch_str) {
@@ -804,7 +709,6 @@ fn match_from_bounded(
         return None;
     }
 
-    // B. 汉字全拼或末尾不完整音节前缀匹配
     if cfg.enable_full_pinyin {
         for &py in readings {
             if budget.exhausted {
@@ -822,7 +726,6 @@ fn match_from_bounded(
         }
     }
 
-    // C. 汉字双拼（2 键）或双拼末尾单键前缀匹配
     if cfg.enable_shuangpin {
         for &py in readings {
             if budget.exhausted {
@@ -841,7 +744,6 @@ fn match_from_bounded(
                         return Some((char_idx + 1, remaining_query.len() > 1));
                     }
                 }
-                // 微软/搜狗/紫光双拼中 `ing` 韵母支持分号键 `;`
                 if matches!(
                     cfg.shuangpin_scheme,
                     ShuangpinScheme::Microsoft | ShuangpinScheme::Sogou | ShuangpinScheme::Ziguang
@@ -862,7 +764,6 @@ fn match_from_bounded(
         }
     }
 
-    // D. 全拼首字母匹配
     if cfg.enable_full_initials {
         for &py in readings {
             if budget.exhausted {
@@ -881,7 +782,6 @@ fn match_from_bounded(
         }
     }
 
-    // E. 双拼首字母匹配
     if cfg.enable_shuangpin_initials {
         for &py in readings {
             if budget.exhausted {

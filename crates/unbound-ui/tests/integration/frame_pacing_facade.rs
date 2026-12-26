@@ -1,7 +1,3 @@
-//! 工单 #1948 回归测试：`unbound-ui` 门面层的 `AppConfig::frame_pacing`、
-//! `AppContext::{set_frame_pacing_config, notify_interactive, frame_pacing_telemetry}`
-//! 与 `FacadeAppAdapter` 透传契约。
-
 use unbound_app::AppRuntime;
 use unbound_math::Vec2;
 use unbound_ui::canvas::UiCanvas;
@@ -66,10 +62,8 @@ fn facade_adapter_propagates_initial_and_runtime_frame_pacing_config() {
     let mut rt = AppRuntime::new(adapter, Vec2::new(400.0, 240.0));
     let _ = rt.frame(0.0);
 
-    // init() 必须把 AppConfig::frame_pacing 同步到 RuntimeAppContext。
     assert_eq!(rt.context().frame_pacing_config(), initial);
 
-    // 指针事件中通过 unbound_ui::AppContext 更新配置并声明交互，应透传至 RuntimeAppContext。
     let _ = rt.pointer_move(Vec2::new(50.0, 50.0));
     assert_eq!(rt.context().frame_pacing_config(), updated);
     assert!(rt.context().frame_pacing_telemetry().display_refresh_hz > 0.0);
@@ -142,7 +136,6 @@ fn facade_click_syncs_frame_pacing_without_bypassing_pacer_gate() {
         "switching Auto -> StrictVSync in on_click must mark swapchain recreate"
     );
     assert_eq!(pacer.pacing_config(), target);
-    // 语义化 note_dirty / note_interaction 不得像 request_immediate 那样击穿节拍门控。
     assert!(
         !pacer.should_render(t_click),
         "click pacing sync must respect FramePacer::should_render instead of bypassing with request_immediate"
@@ -159,7 +152,6 @@ fn app_config_default_frame_pacing_uses_unlimited_interactive_cap_and_retains_es
         "AppConfig::default().frame_pacing must default to InteractiveFrameRateCap::Unlimited"
     );
 
-    // 验证 notify_interactive() 作为非输入驱动场景逃生舱仍完整可用并透传至 RuntimeAppContext。
     let adapter = FacadeAppAdapter::new(
         default_cfg,
         FramePacingFacadeApp {

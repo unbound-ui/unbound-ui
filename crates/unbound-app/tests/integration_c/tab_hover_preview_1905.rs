@@ -1,15 +1,3 @@
-//! 托管快照缓存池、悬停预览会话、三层退化卡片、DragProxy 与浮层卫生独立集成测试（#1905）。
-//!
-//! 覆盖公开契约与可观测行为：
-//! 1. `SnapshotCachePool` 字节（16 MiB）+ Bindless 槽位（`<= 48`）双硬顶 LRU 淘汰与跨窗零拷贝共享；
-//! 2. `PreviewCaptureGate` 拒捕短路、`purge_all()` 单帧显存归零与外部显存压力动态预算收紧；
-//! 3. 原位覆写维持 `Tier1ZeroLayout`（`boundaries_solved == 0 && nodes_visited == 0`）纯 `PAINT` 局部脏区；
-//! 4. `DeviceLost` 恢复期间平滑退化 L3 元数据卡不闪黑，恢复后新设备捕获恢复 L1；
-//! 5. `HoverPreviewSession` 全量时序与抑制契约（400ms 延迟 / 300ms 同组零延迟切换 / 组隔离 /
-//!    子节点归属防闪烁 / 指针移入卡片保活 / 拖拽与垂直栏非稳态抑制）；
-//! 6. `TabHoverPreviewCard` L1/L2/L3 渲染契约、`DragProxy`（`capture_element_snapshot`）端到端色彩保真与
-//!    `scripts/check_overlay_hygiene.py` 静态门禁验证。
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -39,7 +27,6 @@ use unbound_widgets::{
     DragSnapshotCompositeConfig, IconSource, ObjectFit, OverlayMotionKind, Placement, TextCtx,
 };
 
-/// 生成一张确定性纯色 `SharedSnapshotTexture`（经 GPU 真实离屏光栅化）。
 fn make_solid_snapshot(
     renderer: &mut Renderer,
     width: u32,
@@ -106,10 +93,6 @@ fn assert_rgb_within(actual: [u8; 4], expected: [u8; 3], max_delta: u8, label: &
     );
 }
 
-// ---------------------------------------------------------------------------
-// 1. 字节（16 MiB）+ Bindless 槽位（<= 48）双硬顶 LRU 淘汰与跨窗零拷贝共享
-// ---------------------------------------------------------------------------
-
 #[test]
 fn snapshot_cache_pool_dual_hard_cap_lru_bytes_and_slots() {
     let gpu = match shared_offscreen_gpu() {
@@ -128,7 +111,6 @@ fn snapshot_cache_pool_dual_hard_cap_lru_bytes_and_slots() {
     let env = SnapshotEnvironment::from_window_metrics(1, 1.0, [1280.0, 720.0], 0);
     let mut frame_gen = 1u64;
 
-    // A. 字节硬顶严格 LRU 淘汰：每张 128x100 = 51_200 B，硬顶 3 张容量 = 153_600 B。
     let tex_bytes = 128 * 100 * 4;
     let byte_pool = SnapshotCachePool::new(SnapshotCachePoolConfig::new(
         tex_bytes * 3,
@@ -143,10 +125,8 @@ fn snapshot_cache_pool_dual_hard_cap_lru_bytes_and_slots() {
     assert_eq!(byte_pool.used_slots(), 3);
     assert_eq!(byte_pool.used_bytes(), tex_bytes * 3);
 
-    // 触碰键 1 使其成为最新访问，键 2 成为最久未用（LRU）。
     assert!(byte_pool.get(SnapshotCacheKey::new(1)).is_some());
 
-    // 插入键 4：必须淘汰键 2 并保留键 1/3/4，且总字节 <= 硬顶。
     let tex4 = make_solid_snapshot(&mut renderer, 128, 100, [0x3B, 0x82, 0xF6], frame_gen);
     frame_gen += 1;
     let out4 = byte_pool.insert_or_overwrite(SnapshotCacheKey::new(4), tex4, 4, env);
@@ -165,7 +145,6 @@ fn snapshot_cache_pool_dual_hard_cap_lru_bytes_and_slots() {
     assert!(byte_pool.peek(SnapshotCacheKey::new(4)).is_some());
     assert_eq!(byte_pool.drain_retired_textures().len(), 1);
 
-    // 跨窗零拷贝共享验证：Clone 句柄指向同一份 Arc 池，两窗同时观测到同一份键 4 纹理。
     let shared_clone = byte_pool.clone();
     let hit_a = byte_pool.peek(SnapshotCacheKey::new(4)).expect("win A hit");
     let hit_b = shared_clone
@@ -173,8 +152,6 @@ fn snapshot_cache_pool_dual_hard_cap_lru_bytes_and_slots() {
         .expect("win B hit");
     assert!(Arc::ptr_eq(&hit_a.texture, &hit_b.texture));
 
-    // B. Bindless 槽位硬顶（<= 48）：即使传入 128 槽也必须被夹紧为 48；
-    //    连续插入 52 张 16x16 小纹理（总字节远低于 16 MiB），必须严格停在 48 槽并淘汰最早 4 项。
     let slot_pool = SnapshotCachePool::new(SnapshotCachePoolConfig::new(
         DEFAULT_SNAPSHOT_POOL_MAX_BYTES,
         128,
@@ -209,10 +186,6 @@ fn snapshot_cache_pool_dual_hard_cap_lru_bytes_and_slots() {
     slot_pool.flush_retired_to_renderer(&mut renderer);
     renderer.destroy();
 }
-
-// ---------------------------------------------------------------------------
-// 2. PreviewCaptureGate 拒捕短路、purge_all() 单帧归零、外部显存压力动态缩容
-// ---------------------------------------------------------------------------
 
 struct DynamicGate {
     block_odd: AtomicBool,
@@ -265,7 +238,6 @@ fn snapshot_cache_pool_gate_purge_all_and_memory_pressure_shrink() {
     let env = SnapshotEnvironment::from_window_metrics(1, 1.0, [1280.0, 720.0], 0);
     let mut frame_gen = 1u64;
 
-    // 1. PreviewCaptureGate 拒捕短路
     let gate = Arc::new(DynamicGate {
         block_odd: AtomicBool::new(true),
     });
@@ -278,7 +250,6 @@ fn snapshot_cache_pool_gate_purge_all_and_memory_pressure_shrink() {
     assert_eq!(pool.used_slots(), 0);
     assert_eq!(pool.used_bytes(), 0);
 
-    // 允许偶数键入池
     let tex_bytes = 64 * 64 * 4;
     for raw_k in [2u64, 4, 6, 8] {
         let tex = make_solid_snapshot(&mut renderer, 64, 64, [0x3B, 0x82, 0xF6], frame_gen);
@@ -289,7 +260,6 @@ fn snapshot_cache_pool_gate_purge_all_and_memory_pressure_shrink() {
     assert_eq!(pool.used_slots(), 4);
     assert_eq!(pool.used_bytes(), tex_bytes * 4);
 
-    // 2. 外部显存压力动态缩容：4 张 -> 2 张 -> 1 张 -> 0 B
     let budget = Arc::new(DynamicBudget {
         budget_bytes: AtomicUsize::new(tex_bytes * 2),
     });
@@ -312,7 +282,6 @@ fn snapshot_cache_pool_gate_purge_all_and_memory_pressure_shrink() {
     assert_eq!(pool.used_slots(), 0);
     assert_eq!(pool.used_bytes(), 0);
 
-    // 恢复预算并验证 purge_all() 单帧显存与窗口槽位归零
     pool.clear_memory_pressure_budget_callback();
     let mut runtime = AppRuntime::new(DummyApp, Vec2::new(320.0, 200.0));
     runtime.attach_snapshot_cache_pool(pool.clone());
@@ -333,7 +302,6 @@ fn snapshot_cache_pool_gate_purge_all_and_memory_pressure_shrink() {
     assert_eq!(pool.used_slots(), 0);
     assert_eq!(pool.purge_epoch(), epoch_before + 1);
 
-    // 单帧同步即可释放窗口侧全部绑定句柄并退化为 L3
     let sync_report = runtime.sync_snapshot_cache_pool();
     assert_eq!(sync_report.released_handles, 2);
     assert_eq!(
@@ -344,10 +312,6 @@ fn snapshot_cache_pool_gate_purge_all_and_memory_pressure_shrink() {
     pool.flush_retired_to_renderer(&mut renderer);
     renderer.destroy();
 }
-
-// ---------------------------------------------------------------------------
-// 3. 原位覆写保持 Tier1ZeroLayout 纯 PAINT 局部脏区且像素真实更新
-// ---------------------------------------------------------------------------
 
 #[derive(Default)]
 struct InPlaceOverwriteState {
@@ -411,7 +375,6 @@ fn in_place_overwrite_preserves_tier1_zero_layout_paint_only() {
         .runtime_mut()
         .attach_snapshot_cache_pool(pool.clone());
 
-    // 帧 1：写入深灰 #2B2B2B 快照并绑定至视图
     let tex1 = {
         let (_, renderer_opt) = harness.runtime_and_renderer_mut();
         make_solid_snapshot(
@@ -436,7 +399,6 @@ fn in_place_overwrite_preserves_tier1_zero_layout_paint_only() {
         "initial snapshot #2B2B2B",
     );
 
-    // 帧 2：原位覆写为蓝色 #3B82F6，断言同句柄复用、Tier1ZeroLayout（零 Taffy 求解）且像素变为蓝色
     let tex2 = {
         let (_, renderer_opt) = harness.runtime_and_renderer_mut();
         make_solid_snapshot(
@@ -474,10 +436,6 @@ fn in_place_overwrite_preserves_tier1_zero_layout_paint_only() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 4. DeviceLost 恢复退化 L3 不闪黑，恢复后新捕获恢复 L1
-// ---------------------------------------------------------------------------
-
 #[derive(Default)]
 struct DeviceLostPreviewState {
     l1_handle: Option<ExternalTextureHandle>,
@@ -511,7 +469,6 @@ impl Application for DeviceLostPreviewApp {
                 .padding(Edges::all(16.0))
                 .gap(16.0),
             |ui| {
-                // 左侧活内容源区（供主帧后 ROI Blit 捕获）
                 ui.container(
                     0x1905_2002,
                     RawNodeDesc::container()
@@ -519,7 +476,6 @@ impl Application for DeviceLostPreviewApp {
                         .fill(u32::from(Token::ACCENT.raw())),
                     |_| {},
                 );
-                // 右侧预览区：L1 就绪时渲染快照纹理，缺失/DeviceLost 时退化为 L3 元数据卡
                 ui.container(
                     0x1905_2003,
                     RawNodeDesc::container()
@@ -564,7 +520,6 @@ fn device_lost_recovery_degrades_to_l3_without_black_flash_and_recovers() {
         .runtime_mut()
         .attach_snapshot_cache_pool(pool.clone());
 
-    // 帧 1：预约主帧后 ROI Blit 捕获左侧 Token::ACCENT 源区
     let env0 =
         SnapshotEnvironment::from_window_metrics(1, 1.0, [480.0, 240.0], pool.device_epoch());
     harness
@@ -587,7 +542,6 @@ fn device_lost_recovery_degrades_to_l3_without_black_flash_and_recovers() {
         "post-frame ROI capture must populate pool"
     );
 
-    // 帧 2：绑定 L1 纹理渲染并校验右侧预览区与左侧源区色彩一致
     let handle_before = match harness.runtime_mut().resolve_preview_source(key, None) {
         ResolvedPreviewTexture::L1WarmSnapshot(h) => h.handle,
         other => panic!("expected L1WarmSnapshot before device lost, got {other:?}"),
@@ -601,7 +555,6 @@ fn device_lost_recovery_degrades_to_l3_without_black_flash_and_recovers() {
         "L1 preview must match live source ROI",
     );
 
-    // 模拟恢复窗口期（on_device_lost 期间）：查询退化为 L3、新插入被拒绝
     let epoch_before = pool.device_epoch();
     let _ = pool.on_device_lost();
     assert!(pool.is_recovering_from_device_lost());
@@ -612,7 +565,6 @@ fn device_lost_recovery_degrades_to_l3_without_black_flash_and_recovers() {
         ResolvedPreviewTexture::L3MetadataFallback
     );
 
-    // 执行完整 DeviceLost GPU 设备重建与恢复
     harness
         .simulate_device_lost_recovery()
         .expect("simulate_device_lost_recovery");
@@ -623,7 +575,6 @@ fn device_lost_recovery_degrades_to_l3_without_black_flash_and_recovers() {
         ResolvedPreviewTexture::L3MetadataFallback
     );
 
-    // 恢复首帧：右侧切换至 L3 元数据卡，断言非纯黑（零黑块闪屏）
     harness.runtime_mut().state_mut().l1_handle = None;
     let frame_l3 = harness
         .render_frame(1.0 / 60.0)
@@ -638,7 +589,6 @@ fn device_lost_recovery_degrades_to_l3_without_black_flash_and_recovers() {
         "L3 fallback card must render structured metadata content"
     );
 
-    // 恢复后重新执行主帧 ROI Blit 捕获，验证新设备 L1 恢复正常
     let env_new =
         SnapshotEnvironment::from_window_metrics(1, 1.0, [480.0, 240.0], pool.device_epoch());
     harness
@@ -670,21 +620,16 @@ fn device_lost_recovery_degrades_to_l3_without_black_flash_and_recovers() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 5. HoverPreviewSession 全量交互状态机契约
-// ---------------------------------------------------------------------------
-
 #[test]
 fn hover_preview_session_timing_groups_children_bridge_and_suppression() {
     let mut session = HoverPreviewSession::new();
     let targets = [
-        HoverPreviewTarget::new(1, 101, 1001).with_owned_node(2001), // 组 1 标签 A + 关闭按钮 2001
-        HoverPreviewTarget::new(1, 102, 1002).with_owned_node(2002), // 组 1 标签 B
-        HoverPreviewTarget::new(1, 103, 1003),                       // 组 1 标签 C
-        HoverPreviewTarget::new(2, 201, 1101),                       // 组 2 标签 D
+        HoverPreviewTarget::new(1, 101, 1001).with_owned_node(2001),
+        HoverPreviewTarget::new(1, 102, 1002).with_owned_node(2002),
+        HoverPreviewTarget::new(1, 103, 1003),
+        HoverPreviewTarget::new(2, 201, 1101),
     ];
 
-    // 1. 400ms 延迟触发：399ms 仍处于 Pending，满 400ms 进入 Visible。
     let t0 = session.step(HoverPreviewStepInput::new(Some(1001), &targets, 0.0));
     assert!(!session.is_visible());
     assert!(matches!(session.phase(), HoverPreviewPhase::Pending { .. }));
@@ -698,13 +643,11 @@ fn hover_preview_session_timing_groups_children_bridge_and_suppression() {
     assert!(t_show.visibility_changed);
     assert_eq!(session.active_tab(), Some((1, 101)));
 
-    // 2. 子节点归属防闪烁：指针移入标签 A 的关闭按钮 2001，保持 Visible 不断开。
     let t_child = session.step(HoverPreviewStepInput::new(Some(2001), &targets, 50.0));
     assert!(session.is_visible());
     assert!(!t_child.visibility_changed);
     assert_eq!(session.active_tab(), Some((1, 101)));
 
-    // 3. 移入预览卡片保活（Interactive Bridge）：离开标签进入桥接宽限期，再命中预览卡保持常亮。
     let _ = session.step(HoverPreviewStepInput::new(None, &targets, 80.0));
     assert!(
         session.is_visible(),
@@ -718,13 +661,11 @@ fn hover_preview_session_timing_groups_children_bridge_and_suppression() {
     );
     assert_eq!(session.active_tab(), Some((1, 101)));
 
-    // 4. 同组零延迟直接切换：从标签 A 切至同组标签 B（0ms 即刻切换）。
     let t_switch = session.step(HoverPreviewStepInput::new(Some(1002), &targets, 0.0));
     assert!(session.is_visible());
     assert!(t_switch.active_tab_changed);
     assert_eq!(session.active_tab(), Some((1, 102)));
 
-    // 5. 300ms 组预热窗口：离开后 200ms (<300ms) 进入同组标签 C 零延迟弹出。
     let _ = session.step(HoverPreviewStepInput::new(None, &targets, 200.0));
     assert!(
         !session.is_visible(),
@@ -742,7 +683,6 @@ fn hover_preview_session_timing_groups_children_bridge_and_suppression() {
     );
     assert_eq!(session.active_tab(), Some((1, 103)));
 
-    // 6. 组隔离：组 1 活跃/预热期间，进入组 2 标签 D 必须重新等待 400ms。
     let _ = session.step(HoverPreviewStepInput::new(Some(1101), &targets, 0.0));
     assert!(
         !session.is_visible(),
@@ -752,9 +692,8 @@ fn hover_preview_session_timing_groups_children_bridge_and_suppression() {
     assert!(session.is_visible());
     assert_eq!(session.active_tab(), Some((2, 201)));
 
-    // 7. 超过 300ms 冷却后，组 2 重新进入需完整等待 400ms。
-    let _ = session.step(HoverPreviewStepInput::new(None, &targets, 200.0)); // 超过 180ms 宽限，触发收起并开始 300ms 预热计时
-    let _ = session.step(HoverPreviewStepInput::new(None, &targets, 320.0)); // 超过 300ms 预热窗口
+    let _ = session.step(HoverPreviewStepInput::new(None, &targets, 200.0));
+    let _ = session.step(HoverPreviewStepInput::new(None, &targets, 320.0));
     assert!(!session.is_group_warm(2));
     let _ = session.step(HoverPreviewStepInput::new(Some(1101), &targets, 0.0));
     assert!(
@@ -762,7 +701,6 @@ fn hover_preview_session_timing_groups_children_bridge_and_suppression() {
         "expired warmup must require full 400ms delay"
     );
 
-    // 8. 拖拽抑制（is_hover_preview_suppressed）与垂直栏展开非稳态抑制（is_expand_steady=false）
     let _ = session.step(HoverPreviewStepInput::new(Some(1101), &targets, 400.0));
     assert!(session.is_visible());
     let t_drag = session
@@ -770,7 +708,6 @@ fn hover_preview_session_timing_groups_children_bridge_and_suppression() {
     assert!(!session.is_visible());
     assert!(t_drag.visibility_changed);
 
-    // 解除拖拽后恢复显示（Hidden -> Pending -> Visible），再测垂直栏非稳态抑制
     let _ = session.step(HoverPreviewStepInput::new(Some(1101), &targets, 0.0));
     let _ = session.step(HoverPreviewStepInput::new(Some(1101), &targets, 400.0));
     assert!(session.is_visible());
@@ -784,17 +721,12 @@ fn hover_preview_session_timing_groups_children_bridge_and_suppression() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 6. TabHoverPreviewCard L1/L2/L3 契约、DragProxy 色彩保真与浮层卫生门禁
-// ---------------------------------------------------------------------------
-
 #[test]
 fn tab_hover_preview_card_tiers_and_l2_static_sdr_resolution() {
     let mut rt = AppRuntime::new(DummyApp, Vec2::new(640.0, 400.0));
     let pool = SnapshotCachePool::with_defaults();
     rt.attach_snapshot_cache_pool(pool);
 
-    // 注册一张静态标准 SDR 外部纹理并提交就绪槽位 12，验证 L2 零拷贝解析
     let sdr_rgba = [0x3B, 0x82, 0xF6, 0xFF].repeat(32 * 32);
     let sdr_handle = rt
         .asset_hub_mut()
@@ -810,7 +742,6 @@ fn tab_hover_preview_card_tiers_and_l2_static_sdr_resolution() {
     let media_l2 = resolve_tab_preview_media(resolved_l2, rt.asset_hub());
     assert_eq!(media_l2.effective_tier(), TabPreviewTier::L2StaticSdr);
 
-    // 无 L1 且无 L2 时自动退化 L3 元数据卡
     let resolved_l3 = rt.resolve_preview_source(SnapshotCacheKey::new(999), None);
     assert_eq!(resolved_l3, ResolvedPreviewTexture::L3MetadataFallback);
     let media_l3 = resolve_tab_preview_media(resolved_l3, rt.asset_hub());
@@ -819,7 +750,6 @@ fn tab_hover_preview_card_tiers_and_l2_static_sdr_resolution() {
         TabPreviewTier::L3MetadataFallback
     );
 
-    // 验证 emit_tab_hover_preview_card 在 L1 / L2 / L3 三层均产出规范浮层与正确线性源标志
     let mut text_engine = TextEngine::new();
     let mut glyph_cache = GlyphCache::new();
     let mut text_ctx = TextCtx {
@@ -832,7 +762,6 @@ fn tab_hover_preview_card_tiers_and_l2_static_sdr_resolution() {
     let anchor = Rect::new(40.0, 12.0, 160.0, 32.0);
     let viewport = Rect::new(0.0, 0.0, 640.0, 400.0);
 
-    // L1（硬件 sRGB -> IMAGE_FLAG_LINEAR_SOURCE 必须置位）
     let l1_desc = TabHoverPreviewCardDesc::new(anchor, viewport, "Active Tab")
         .with_placement(Placement::BottomStart)
         .with_subtitle("Live ROI Blit")
@@ -885,7 +814,6 @@ fn tab_hover_preview_card_tiers_and_l2_static_sdr_resolution() {
         "L1 preview media_rect must not emit inner stroke primitive"
     );
 
-    // L2（静态标准 SDR -> linear_source=false）
     let l2_desc =
         TabHoverPreviewCardDesc::new(anchor, viewport, "Static Media").with_media(media_l2);
     let (l2_out, _, l2_layout) = emit_tab_hover_preview_card(9002, 1002, &l2_desc, &mut text_ctx);
@@ -910,7 +838,6 @@ fn tab_hover_preview_card_tiers_and_l2_static_sdr_resolution() {
         "L2 standard SDR external texture must keep linear_source=false"
     );
 
-    // L3（元数据兜底 -> 不发射 PrimType::Image，绝无纯黑占位块）
     let l3_desc = TabHoverPreviewCardDesc::new(anchor, viewport, "Cold Tab")
         .with_subtitle("Metadata only")
         .with_badge("Cold")
@@ -965,7 +892,6 @@ impl Application for DragProxyColorApp {
                 .padding(Edges::all(16.0))
                 .gap(16.0),
             |ui| {
-                // 源元素：由 capture_element_snapshot 捕获
                 ui.container(
                     0x1905_3002,
                     RawNodeDesc::container()
@@ -973,7 +899,6 @@ impl Application for DragProxyColorApp {
                         .fill(u32::from(Token::ACCENT.raw())),
                     |_| {},
                 );
-                // 渲染捕获后的 DragProxy 纹理以校验全局硬件 sRGB 采样保真
                 if let Some(handle) = state.drag_handle {
                     let desc = ExternalTextureDesc::sharp(
                         handle,
@@ -1039,9 +964,6 @@ fn drag_proxy_capture_element_snapshot_end_to_end_color_fidelity() {
     );
 }
 
-/// 场景 6（P0-1 回归）：同设备内发生 `purge_all()` 导致 `purge_epoch` 失配时，
-/// `finish_post_frame_roi_capture` 必须将在飞 ROI 纹理交由 `DeferredDestroyQueue` 延迟退役，
-/// 严禁早退直接 drop 触发同步 `destroy_now()`。
 #[test]
 fn purge_epoch_mismatch_retires_in_flight_roi_texture_via_deferred_queue() {
     let mut harness = match OffscreenTestHarness::try_new(DeviceLostPreviewApp, 480, 240) {
@@ -1072,7 +994,6 @@ fn purge_epoch_mismatch_retires_in_flight_roi_texture_via_deferred_queue() {
             scheduled_at_ms: 100.0,
         });
 
-    // 模拟同帧内并发/跨窗触发 `purge_all()`，递增 `purge_epoch` 但保持同一 `device_epoch`。
     let _ = pool.purge_all();
     assert_ne!(pool.purge_epoch(), stale_purge_epoch);
 
@@ -1094,7 +1015,6 @@ fn purge_epoch_mismatch_retires_in_flight_roi_texture_via_deferred_queue() {
         );
     }
 
-    // 推进后续帧确认延迟销毁队列按 `frames_in_flight` 安全排空。
     for _ in 0..4 {
         let _ = harness.render_frame(1.0 / 60.0).expect("drain frame");
     }
@@ -1105,10 +1025,6 @@ fn purge_epoch_mismatch_retires_in_flight_roi_texture_via_deferred_queue() {
         "DeferredDestroyQueue must drain after subsequent frames"
     );
 }
-
-// ---------------------------------------------------------------------------
-// 7. AppRuntime 托管实时预览：内容 A -> 弹窗打开 -> 弹窗关闭 + 内容变更 B 尾帧必达与零自激
-// ---------------------------------------------------------------------------
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum LivePreviewContentPhase {
@@ -1166,7 +1082,6 @@ impl Application for ManagedLivePreviewApp {
                 .padding(Edges::all(16.0))
                 .gap(16.0),
             |ui| {
-                // 左侧内容区 ROI（z < 1000，属于 Flow 内容层）
                 ui.container(
                     0x2008_1002,
                     RawNodeDesc::container()
@@ -1174,7 +1089,6 @@ impl Application for ManagedLivePreviewApp {
                         .fill(u32::from(content_token.raw())),
                     |_| {},
                 );
-                // 右侧预览显示区（呈现 L1 托管热快照）
                 ui.container(
                     0x2008_1003,
                     RawNodeDesc::container()
@@ -1192,7 +1106,6 @@ impl Application for ManagedLivePreviewApp {
                         }
                     },
                 );
-                // 模态弹窗浮层（z = MODAL_BASE = 50000 >= 1000，严格位于预浮层截断之上）
                 if state.dialog_open {
                     ui.container(
                         0x2008_1005,
@@ -1234,7 +1147,6 @@ fn managed_live_preview_dialog_close_trailing_edge_and_zero_self_excitation() {
             ActivePreviewCaptureTarget::new(key, roi).with_hovering_active_tab(true),
         ));
 
-    // 1. 内容 A 首帧：0ms 零延迟立即捕获入池，随后静止停表（next_deadline_ms == None）。
     let frame_a = harness.render_frame(0.0).expect("render content A frame");
     let color_a = frame_a.pixel(116, 96);
     assert_eq!(
@@ -1254,7 +1166,6 @@ fn managed_live_preview_dialog_close_trailing_edge_and_zero_self_excitation() {
             .pending_trailing_capture()
     );
 
-    // 绑定 L1 句柄并在右侧渲染预览，验证预览与内容 A 一致。
     let handle = match harness.runtime_mut().resolve_preview_source(key, None) {
         ResolvedPreviewTexture::L1WarmSnapshot(h) => h.handle,
         other => panic!("expected L1WarmSnapshot for content A, got {other:?}"),
@@ -1274,8 +1185,6 @@ fn managed_live_preview_dialog_close_trailing_edge_and_zero_self_excitation() {
         "binding L1 preview outside ROI must not self-trigger recapture"
     );
 
-    // 2. 弹窗打开（z = MODAL_BASE = 50000 覆盖 ROI 中心，但 z < 1000 内容层未变）：
-    //    主帧中心为弹窗色，但预浮层内容指纹不变，严禁触发重捕或唤醒。
     harness.runtime_mut().state_mut().dialog_open = true;
     harness.runtime_mut().invalidate();
     let frame_dialog = harness.render_frame(0.050).expect("render dialog open");
@@ -1292,8 +1201,6 @@ fn managed_live_preview_dialog_close_trailing_edge_and_zero_self_excitation() {
     );
     assert_eq!(harness.runtime().active_preview_next_deadline_ms(), None);
 
-    // 3. 在弹窗开启期间触发一次内容变更为 C（间隔 >= 33ms 立即捕获），
-    //    随后 10ms 内（落入 33ms 节流窗）关闭弹窗并发生最终内容变更 B 后静止。
     harness.runtime_mut().state_mut().phase = LivePreviewContentPhase::ContentC;
     harness.runtime_mut().invalidate_paint();
     let _ = harness.render_frame(0.050).expect("render content C");
@@ -1303,7 +1210,6 @@ fn managed_live_preview_dialog_close_trailing_edge_and_zero_self_excitation() {
         "content C after idle must capture immediately"
     );
 
-    // 弹窗关闭 + 内容变更 B（距上次捕获仅 10ms < 33ms 悬停节流窗），落入节流窗后静止。
     harness.runtime_mut().state_mut().dialog_open = false;
     harness.runtime_mut().state_mut().phase = LivePreviewContentPhase::ContentB;
     harness.runtime_mut().invalidate();
@@ -1338,7 +1244,6 @@ fn managed_live_preview_dialog_close_trailing_edge_and_zero_self_excitation() {
     );
     assert!(trailing_deadline > 0.0);
 
-    // 4. 按 next_wake_in() 推进至尾帧截止时刻：自动补捕内容 B 并立即停表。
     let wake_dt = harness
         .runtime()
         .next_wake_in()
@@ -1364,7 +1269,6 @@ fn managed_live_preview_dialog_close_trailing_edge_and_zero_self_excitation() {
         "timer must stop immediately after trailing-edge convergence"
     );
 
-    // 同步原位覆写后的 L1 纹理并渲染验证预览严格收敛为内容 B（非旧弹窗、非旧内容 A/C）。
     let frame_b_preview = harness
         .render_frame(0.016)
         .expect("render converged B preview");
@@ -1375,7 +1279,6 @@ fn managed_live_preview_dialog_close_trailing_edge_and_zero_self_excitation() {
         "converged L1 preview must strictly match content B",
     );
 
-    // 5. 静止稳态 + sync_snapshot_cache_pool 纯 PAINT 重绘：连续 5 帧零自激重捕、零唤醒。
     for _ in 0..5 {
         let _ = harness.runtime_mut().sync_snapshot_cache_pool();
         harness.runtime_mut().invalidate_paint();
@@ -1388,7 +1291,6 @@ fn managed_live_preview_dialog_close_trailing_edge_and_zero_self_excitation() {
     );
     assert_eq!(harness.runtime().active_preview_next_deadline_ms(), None);
 
-    // 6. purge_all() 1 帧内将池字节与渲染器回收池字节双双归零。
     let _ = pool.purge_all();
     let _ = harness
         .render_frame(0.016)
@@ -1443,7 +1345,6 @@ fn c1_c2_short_circuit_gate_trailing_capture_redraw_and_idle_purge() {
         has_active_live_motion: false,
     };
 
-    // 1. 首帧建立基线后进入静态稳态：has_pending_post_frame_roi_capture_work 应为 false，允许短路。
     let _ = harness.render_frame(0.016).expect("render initial frame");
     assert!(
         !harness.runtime().has_pending_post_frame_roi_capture_work(),
@@ -1456,7 +1357,6 @@ fn c1_c2_short_circuit_gate_trailing_capture_redraw_and_idle_purge() {
         }
     ));
 
-    // C2: 悬停激活页或已绑定快照键时，提交新快照必须请求一次重绘以刷新预览卡片。
     assert!(
         harness
             .runtime()
@@ -1470,7 +1370,6 @@ fn c1_c2_short_circuit_gate_trailing_capture_redraw_and_idle_purge() {
         "unbound non-hovered key must not trigger spurious redraw"
     );
 
-    // 2. 落入 33ms 节流窗的变化会挂起 trailing_deadline_ms；到期前可短路，到期后必须阻断短路！
     harness.runtime_mut().state_mut().phase = LivePreviewContentPhase::ContentB;
     harness.runtime_mut().invalidate_paint();
     let _ = harness.render_frame(0.010).expect("render throttled B");
@@ -1485,7 +1384,6 @@ fn c1_c2_short_circuit_gate_trailing_capture_redraw_and_idle_purge() {
         "before trailing deadline expires, identical frames may short-circuit"
     );
 
-    // 推进逻辑时钟越过 trailing_deadline_ms（但不改内容，模拟 SceneDiff::Identical 静态唤醒帧）。
     let wake_dt = harness
         .runtime()
         .next_wake_in()
@@ -1504,13 +1402,11 @@ fn c1_c2_short_circuit_gate_trailing_capture_redraw_and_idle_purge() {
         }
     ));
 
-    // 执行尾帧渲染后，尾帧完成补捕且停表，再次允许短路（零空转唤醒）。
     let _ = harness.render_frame(0.001).expect("render trailing frame");
     assert_eq!(pool.stats().total_in_place_overwrites, 1);
     assert_eq!(harness.runtime().active_preview_next_deadline_ms(), None);
     assert!(!harness.runtime().has_pending_post_frame_roi_capture_work());
 
-    // 3. 空闲态调用 purge_all()，即使不走渲染也通过 maintain_snapshot_cache_pool_before_present 1 帧归零回收池。
     let _ = pool.purge_all();
     {
         let (runtime, renderer_opt) = harness.runtime_and_renderer_mut();
@@ -1551,12 +1447,8 @@ fn m1_multi_window_purge_all_delayed_unwrap_never_resurrects_recycle_pool() {
         ));
 
     let _ = harness.render_frame(0.016).expect("initial capture");
-    // 模拟另一个窗口持有同一共享纹理的强引用。
     let peer_window_hold = pool.peek(key).expect("snapshot in pool").texture;
 
-    // 触发 purge_all()，此时 retired_textures 记为 non-recyclable；
-    // 先递增回收世代号（模拟窗口 B 在窗口 A 解绑前先观测到 purge_epoch），
-    // 再释放 peer 强引用并经由 flush_retired_to_renderer 退役。
     let _ = pool.purge_all();
     {
         let (_, renderer_opt) = harness.runtime_and_renderer_mut();
@@ -1566,7 +1458,6 @@ fn m1_multi_window_purge_all_delayed_unwrap_never_resurrects_recycle_pool() {
         pool.flush_retired_to_renderer(renderer);
     }
 
-    // 推进 4 帧使围栏退役生效，回收池字节必须仍保持 0（不可复活回流）。
     harness
         .runtime_mut()
         .set_active_preview_capture_target(None);
@@ -1637,7 +1528,6 @@ fn tab_hover_preview_card_topmost_z_interactive_bridge_and_roi_cutoff_regression
                             c.button(TAB_KEY, ButtonDesc::label("Document.pdf"));
                         },
                     );
-                    // 模拟窗口级高优先级浮动抽屉（WindowOverlay z = 1_170 与 5_000）。
                     root.container(
                         DRAWER_LOW_KEY,
                         RawNodeDesc::container()
@@ -1661,13 +1551,11 @@ fn tab_hover_preview_card_topmost_z_interactive_bridge_and_roi_cutoff_regression
                 },
             );
 
-            // 托管 Tooltip（落入 LayerTier::TopMost 高段 62_000+）。
             ui.tooltip_for(
                 TAB_KEY,
                 TooltipDesc::labeled(Rect::new(0.0, 0.0, 0.0, 0.0), self.viewport, "Close tab"),
             );
 
-            // 通过单一真源 TabHoverPreviewCardDesc::overlay_entry 挂载悬停预览卡片。
             let entry = desc.overlay_entry(PREVIEW_KEY, TAB_KEY);
             let entry_bounds = entry.bounds;
             assert_eq!(entry.kind, OverlayKind::HoverPreview);
@@ -1691,7 +1579,6 @@ fn tab_hover_preview_card_topmost_z_interactive_bridge_and_roi_cutoff_regression
     );
     let _ = rt.frame(0.0);
 
-    // 1. 悬停标签激活托管 Tooltip，使 WindowOverlay(1_170 / 5_000)、HoverPreview(60_000) 与 Tooltip(62_000+) 同帧共存。
     let tab_center = anchor.center();
     rt.pointer_move(tab_center);
     let _ = rt.tick_with_clock(0.1, 0.50);
@@ -1707,7 +1594,6 @@ fn tab_hover_preview_card_topmost_z_interactive_bridge_and_roi_cutoff_regression
         .expect("TabHoverPreviewCard overlay entry must be mounted");
     assert_eq!(preview_entry.kind, OverlayKind::HoverPreview);
 
-    // 2. 验证 Z 序全序：WindowOverlay(1_170 / 5_000) < HoverPreview(60_000) < Tooltip(62_000+)。
     let preview_node_id = rt
         .world()
         .find_key(PREVIEW_KEY)
@@ -1772,7 +1658,6 @@ fn tab_hover_preview_card_topmost_z_interactive_bridge_and_roi_cutoff_regression
         "Tooltip(z={tooltip_z}) must strictly sit above TabHoverPreviewCard(z={preview_z})"
     );
 
-    // 3. 验证 Interactive Bridge 命中热区保活（非 POINTER_THROUGH）：指针移入预览卡片中心可命中预览子树节点。
     let preview_center = preview_entry.bounds.center();
     rt.pointer_move(preview_center);
     let _ = rt.frame(0.032);
@@ -1781,7 +1666,6 @@ fn tab_hover_preview_card_topmost_z_interactive_bridge_and_roi_cutoff_regression
             || rt.context().is_hovered(PREVIEW_INNER_KEY),
         "pointer inside TabHoverPreviewCard must hit preview node for Interactive Bridge"
     );
-    // 验证 emit_tab_hover_preview_card 产出的 OverlaySurface 同样落入 TopMost 低段且保留命中热区。
     let mut text_engine = TextEngine::new();
     let mut glyph_cache = GlyphCache::new();
     let mut text_ctx = TextCtx {
@@ -1803,7 +1687,6 @@ fn tab_hover_preview_card_topmost_z_interactive_bridge_and_roi_cutoff_regression
             .any(|h| h.node == PREVIEW_KEY)
     );
 
-    // 4. 验证 DEFAULT_PRE_OVERLAY_Z_CUTOFF 仍锁定为 1_000，且 HoverPreview (60_000) 自动被预浮层 ROI 捕获排除。
     assert_eq!(unbound_gpu::DEFAULT_PRE_OVERLAY_Z_CUTOFF, 1_000);
     assert!(
         preview_z >= i32::from(unbound_gpu::DEFAULT_PRE_OVERLAY_Z_CUTOFF),
@@ -1856,7 +1739,6 @@ fn multi_target_split_live_preview_pre_overlay_z_isolation_and_paint_only_redraw
                 0x2301_1000,
                 RawNodeDesc::container().size(560.0, 240.0),
                 |root| {
-                    // 左分屏面板内容区。
                     root.container(
                         0x2301_1001,
                         RawNodeDesc::container()
@@ -1865,7 +1747,6 @@ fn multi_target_split_live_preview_pre_overlay_z_isolation_and_paint_only_redraw
                             .fill(left_fill),
                         |_| {},
                     );
-                    // 右分屏面板内容区。
                     root.container(
                         0x2301_1002,
                         RawNodeDesc::container()
@@ -1874,7 +1755,6 @@ fn multi_target_split_live_preview_pre_overlay_z_isolation_and_paint_only_redraw
                             .fill(right_fill),
                         |_| {},
                     );
-                    // 外部预览验证区域（位于右侧 ROI 之外）。
                     if let Some(h) = state.l1_left_handle {
                         root.container(
                             0x2301_1003,
@@ -1909,7 +1789,6 @@ fn multi_target_split_live_preview_pre_overlay_z_isolation_and_paint_only_redraw
                             },
                         );
                     }
-                    // 悬停预览卡片自身处于 z >= DEFAULT_PRE_OVERLAY_Z_CUTOFF（1000），覆盖左面板上方。
                     if state.hover_card_visible {
                         let card_desc = TabHoverPreviewCardDesc::new(
                             Rect::new(16.0, 0.0, 100.0, 24.0),
@@ -1964,7 +1843,6 @@ fn multi_target_split_live_preview_pre_overlay_z_isolation_and_paint_only_redraw
         ActivePreviewCaptureTarget::new(key_right, roi_right).with_hovering_active_tab(true),
     ]);
 
-    // 1. 第 1 帧：单帧至多 1 个 ROI Blit 票据，按优先级由 hovering 的右面板先行捕获，左面板挂起尾帧。
     let frame1 = harness.render_frame(0.0).expect("render split frame 1");
     let left_color_0 = frame1.pixel(100, 96);
     let right_color_0 = frame1.pixel(300, 96);
@@ -1990,7 +1868,6 @@ fn multi_target_split_live_preview_pre_overlay_z_isolation_and_paint_only_redraw
     );
     assert!(harness.runtime().next_wake_in().is_some());
 
-    // 2. 第 2 帧：左面板自动尾帧补捕完成后双面板均已入池并停表。
     let _ = harness.render_frame(0.016).expect("render split frame 2");
     assert_eq!(
         pool.used_slots(),
@@ -2001,7 +1878,6 @@ fn multi_target_split_live_preview_pre_overlay_z_isolation_and_paint_only_redraw
     assert_eq!(harness.runtime().active_preview_next_deadline_ms(), None);
     assert!(!harness.runtime().has_pending_post_frame_roi_capture_work());
 
-    // 3. 绑定双面板 L1 预览并打开 z >= 1000 悬停预览卡：校验像素一致且纯 PAINT 重绘不触发自激重捕。
     let h_left = match harness.runtime_mut().resolve_preview_source(key_left, None) {
         ResolvedPreviewTexture::L1WarmSnapshot(h) => h.handle,
         other => panic!("expected L1WarmSnapshot for left pane, got {other:?}"),
@@ -2054,7 +1930,6 @@ fn multi_target_split_live_preview_pre_overlay_z_isolation_and_paint_only_redraw
         "pure PAINT redraws after commit must never self-excite recapture"
     );
 
-    // 4. 分屏拖拽仅改变左面板 roi_logical 宽度（整窗视口不变）：必触发左面板重捕。
     harness.runtime_mut().state_mut().left_width = 140.0;
     harness.runtime_mut().set_active_preview_capture_targets([
         ActivePreviewCaptureTarget::new(key_left, [16.0, 16.0, 140.0, 160.0])
@@ -2071,7 +1946,6 @@ fn multi_target_split_live_preview_pre_overlay_z_isolation_and_paint_only_redraw
         "split ROI resize must trigger recapture even when full window viewport is unchanged"
     );
 
-    // 5. 移除挂起尾帧的旧目标后，其定时唤醒必须立即清理不泄漏。
     harness.runtime_mut().state_mut().left_alt = true;
     harness.runtime_mut().invalidate_paint();
     let _ = harness
@@ -2223,15 +2097,12 @@ fn tick_tab_switch_does_not_overwrite_previous_tab_snapshot_with_new_tab() {
         .runtime_mut()
         .attach_snapshot_cache_pool(pool.clone());
 
-    // 1. 初始在标签 A（ACCENT）渲染并捕获入池。
     let frame_a = harness.render_frame(0.0).expect("render tab A frame");
     let color_a = frame_a.pixel(140, 100);
     let entry_a_before = pool.peek(key_a).expect("tab A snapshot must be captured");
     let rev_a_before = entry_a_before.content_revision;
     assert!(pool.peek(key_b).is_none());
 
-    // 2. 模拟在 `on_before_render` 之后的 `AppEvent::Tick` 中切换激活标签到 B（返回 DirtyFlags::LAYOUT）：
-    //    当帧渲染的已是标签 B，绝不能用旧目标键 `key_a` 把标签 B 覆写进 `key_a`！
     harness.runtime_mut().state_mut().pending_switch_to = Some(1);
     let frame_switch = harness
         .render_frame(0.016)
@@ -2253,7 +2124,6 @@ fn tick_tab_switch_does_not_overwrite_previous_tab_snapshot_with_new_tab() {
         "stale target on tick-switch frame must not overwrite tab A in place"
     );
 
-    // 3. 下一帧 `on_before_render` 更新目标为 `key_b` 并捕获标签 B，同时保留标签 A 原貌。
     let _ = harness
         .render_frame(0.016)
         .expect("render post-switch frame to capture tab B");
@@ -2267,7 +2137,6 @@ fn tick_tab_switch_does_not_overwrite_previous_tab_snapshot_with_new_tab() {
         "tab A must still never have been overwritten"
     );
 
-    // 4. 同时把标签 A 与标签 B 的 L1 快照绘制到浮层，验证两者像素分别忠实还原 A 与 B，零串页。
     let h_a = match harness.runtime_mut().resolve_preview_source(key_a, None) {
         ResolvedPreviewTexture::L1WarmSnapshot(h) => h.handle,
         other => panic!("expected L1WarmSnapshot for tab A, got {other:?}"),
@@ -2431,13 +2300,10 @@ fn content_transition_fade_in_does_not_capture_mid_transition_blank_frame() {
         .runtime_mut()
         .attach_snapshot_cache_pool(pool.clone());
 
-    // 1. 初始页面 1 稳定渲染入池。
     let frame_a = harness.render_frame(0.0).expect("render initial page 1");
     let color_a = frame_a.pixel(140, 100);
     assert!(pool.peek(key_a).is_some(), "page 1 snapshot must be cached");
 
-    // 2. 切到页面 2，触发 SingleEnter 入场淡入转场（首帧 opacity = 0.0）：
-    //    转场进行期间绝不能捕获透明/半透明过渡帧入池。
     harness.runtime_mut().state_mut().active_page = 2;
     harness.runtime_mut().invalidate();
     let _ = harness
@@ -2448,7 +2314,6 @@ fn content_transition_fade_in_does_not_capture_mid_transition_blank_frame() {
         "mid-transition SingleEnter frame (opacity ~ 0) must NOT be captured into snapshot pool"
     );
 
-    // 3. 推进至转场收敛（opacity = 1.0），自动补捕页面 2 的完整不透明画面。
     let mut settled_color_b = [0u8; 4];
     for _ in 0..30 {
         let f = harness.render_frame(0.016).expect("advance transition");
@@ -2462,7 +2327,6 @@ fn content_transition_fade_in_does_not_capture_mid_transition_blank_frame() {
         "page 2 must be captured automatically once ContentTransitionHost settles"
     );
 
-    // 4. 校验两页 L1 预览各自还原真实色彩，无空白、无串页。
     let h_a = match harness.runtime_mut().resolve_preview_source(key_a, None) {
         ResolvedPreviewTexture::L1WarmSnapshot(h) => h.handle,
         other => panic!("expected L1WarmSnapshot for page 1, got {other:?}"),

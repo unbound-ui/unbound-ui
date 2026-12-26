@@ -1,5 +1,3 @@
-//! 视口裁剪查询、子树悬停归属、窗口句柄透传与设置侧栏 20px 图标规格集成测试（#1200）。
-
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -51,14 +49,12 @@ impl Application for ClipQueryApp {
             .width(Dim::px(300.0))
             .height(Dim::px(260.0));
         view.container(0x1200_0000, root_desc, |root| {
-            // 顶部 60px 工具栏，模拟真实顶部工具栏占位
             let mut toolbar = RawNodeDesc::container()
                 .width(Dim::px(300.0))
                 .height(Dim::px(60.0));
             toolbar.flex_shrink = 0.0;
             root.container(0x1200_0002, toolbar, |_| {});
 
-            // 100px 高垂直滚动视口（y = 60..160）
             let mut scroll_desc = RawNodeDesc::container()
                 .width(Dim::px(300.0))
                 .height(Dim::px(100.0));
@@ -83,7 +79,6 @@ impl Application for ClipQueryApp {
                 },
             );
 
-            // 非滚动纯 CLIP 裁剪容器（y = 160..210，宽 100px），子节点宽 200px 溢出右侧
             let mut clip_box = RawNodeDesc::container()
                 .width(Dim::px(100.0))
                 .height(Dim::px(50.0))
@@ -97,7 +92,6 @@ impl Application for ClipQueryApp {
                 box_ui.container(CLIP_CHILD_KEY, child, |_| {});
             });
 
-            // 采集上一帧布局的未裁剪逻辑矩形与裁剪可见矩形
             let mut snap = self.snapshot.borrow_mut();
             for (idx, &card_key) in CARD_KEYS.iter().enumerate() {
                 snap.unclipped[idx] = root.widget_rect(card_key);
@@ -119,7 +113,6 @@ fn widget_clipped_rect_intersects_scroll_and_clip_ancestors_without_mutating_wid
         Vec2::new(300.0, 260.0),
     );
 
-    // 首帧完成布局，第二帧在 view() 内观测上一帧矩形
     runtime.frame(0.0);
     runtime.invalidate();
     runtime.frame(1.0 / 60.0);
@@ -129,10 +122,8 @@ fn widget_clipped_rect_intersects_scroll_and_clip_ancestors_without_mutating_wid
         let c0 = snap.clipped[0].expect("card 0 should be visible at scroll 0");
         assert!((c0.origin.y - 60.0).abs() < 0.5);
         assert!((c0.height() - 50.0).abs() < 0.5);
-        // 卡片 2 位于 y=160..210，完全在滚动视口 [60, 160] 之外
         assert!(snap.unclipped[2].is_some());
         assert!(snap.clipped[2].is_none());
-        // 纯 CLIP 容器把 200px 宽子节点裁剪到 100px，同时保留 widget_rect 未裁剪宽度
         let child_raw = snap
             .clip_child_unclipped
             .expect("clip child raw rect exists");
@@ -143,11 +134,6 @@ fn widget_clipped_rect_intersects_scroll_and_clip_ancestors_without_mutating_wid
         assert!((child_clipped.width() - 100.0).abs() < 0.5);
     }
 
-    // 向下滚动 75px：
-    // - 卡片 0：逻辑 y = -15..35（完全滚出视口上方 -> clipped 为 None，widget_rect 仍为 -15..35）
-    // - 卡片 1：逻辑 y = 35..85（与 [60, 160] 求交得 60..85，高 25px）
-    // - 卡片 2：逻辑 y = 85..135（完全可见，高 50px）
-    // - 卡片 3：逻辑 y = 135..185（与 [60, 160] 求交得 135..160，高 25px）
     runtime
         .context_mut()
         .scroll_to(SCROLL_KEY, Vec2::new(0.0, 75.0));
@@ -233,7 +219,6 @@ impl Application for HoverSubtreeApp {
                 .height(Dim::px(200.0));
             pane_desc.flex_shrink = 0.0;
             root.container(BROWSER_PANE_KEY, pane_desc, |pane| {
-                // 中间夹一层匿名容器（key = 0），验证父链穿透匿名节点回溯
                 let anon = RawNodeDesc::container()
                     .column()
                     .width(Dim::px(400.0))
@@ -251,7 +236,6 @@ impl Application for HoverSubtreeApp {
                     );
                 });
 
-                // 挂载在浏览窗格内的 PORTAL 浮层，应与底层子树悬停归属隔离
                 let portal_desc = RawNodeDesc::container()
                     .absolute()
                     .bounds(220.0, 60.0, 140.0, 48.0)
@@ -278,12 +262,10 @@ fn is_hovered_in_subtree_tracks_layout_parent_chain_and_isolates_siblings_and_po
     let mut runtime = AppRuntime::new(HoverSubtreeApp, Vec2::new(400.0, 300.0));
     runtime.frame(0.0);
 
-    // 初始无悬停
     assert!(!runtime.context().is_hovered_in_subtree(0));
     assert!(!runtime.context().is_hovered_in_subtree(BROWSER_PANE_KEY));
     assert!(!runtime.context().is_hovered_in_subtree(TOOLBAR_KEY));
 
-    // 悬停在浏览窗格内的卡片按钮（中间隔着匿名容器）
     let card_rect = runtime
         .widget_rect(BROWSER_CARD_KEY)
         .expect("browser card rect exists");
@@ -295,7 +277,6 @@ fn is_hovered_in_subtree_tracks_layout_parent_chain_and_isolates_siblings_and_po
     assert!(!runtime.context().is_hovered_in_subtree(TOOLBAR_KEY));
     assert!(!runtime.context().is_hovered_in_subtree(PORTAL_KEY));
 
-    // 悬停在兄弟工具栏按钮上，不应归属浏览窗格子树
     let tb_rect = runtime
         .widget_rect(TOOLBAR_BTN_KEY)
         .expect("toolbar button rect exists");
@@ -306,7 +287,6 @@ fn is_hovered_in_subtree_tracks_layout_parent_chain_and_isolates_siblings_and_po
     assert!(runtime.context().is_hovered_in_subtree(SUBTREE_ROOT_KEY));
     assert!(!runtime.context().is_hovered_in_subtree(BROWSER_PANE_KEY));
 
-    // 悬停在 PORTAL 浮层按钮上：归属 PORTAL 子树，但不穿透至底层 BROWSER_PANE 子树
     let portal_rect = runtime
         .widget_rect(PORTAL_BTN_KEY)
         .expect("portal button rect exists");
@@ -355,7 +335,6 @@ fn app_context_exposes_readonly_native_hwnd_and_monitor_id_and_syncs_on_monitor_
         Vec2::new(320.0, 200.0),
     );
 
-    // 默认无头/非 Windows 状态均为 None
     assert_eq!(runtime.context().native_hwnd(), None);
     assert_eq!(runtime.context().monitor_id(), None);
 
@@ -364,13 +343,11 @@ fn app_context_exposes_readonly_native_hwnd_and_monitor_id_and_syncs_on_monitor_
     assert_eq!(runtime.context().native_hwnd(), Some(0x1234_5678));
     assert_eq!(runtime.context().monitor_id(), Some(0x00AB_CDEF));
 
-    // 零句柄自动归一化为 None
     runtime.set_native_hwnd(Some(0));
     runtime.set_monitor_id(Some(0));
     assert_eq!(runtime.context().native_hwnd(), None);
     assert_eq!(runtime.context().monitor_id(), None);
 
-    // 跨屏事件派发前同步更新 AppContext::monitor_id
     let _ = runtime.notify_monitor_changed(0x4242);
     assert_eq!(runtime.context().monitor_id(), Some(0x4242));
     assert_eq!(*observed.borrow(), vec![(0x4242, Some(0x4242))]);

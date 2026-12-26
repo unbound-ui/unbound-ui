@@ -1,10 +1,3 @@
-//! 旋转与镜像感知画布小地图（Minimap）。
-//!
-//! 小地图是观察同一世界的第二个相机：它以等比缩放将 `world_bounds` 映射到自身矩形内，
-//! 为每个元素绘制一个色块，并勾勒出主相机当前可见的区域。支持：
-//! - 任意旋转角度与水平/垂直镜像下的取景多边形投影；
-//! - Sutherland-Hodgman 单位正方形与画布矩形裁剪（保持任意旋转角下的精确边斜率）；
-//! - 双向拖拽与点击擦洗（框内相对增量拖拽 + 框外点击居中擦洗）。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -19,23 +12,17 @@ use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
 
-/// 小地图内世界边界四周保留的空白边距。
 pub const MINIMAP_INSET: f32 = 6.0;
 
-/// 小地图显示模式（对应配置项 `Hidden` / `Always` / `Auto`）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum MinimapDisplayMode {
-    /// 始终隐藏小地图。
     Hidden,
-    /// 始终显示小地图。
     Always,
-    /// 仅当当前缩放导致内容超出视口时自动显示。
     #[default]
     Auto,
 }
 
 impl MinimapDisplayMode {
-    /// 从配置字符串（`"hidden"` / `"never"` / `"always"` / `"auto"`）解析显示模式。
     #[must_use]
     pub fn from_config_str(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
@@ -46,23 +33,16 @@ impl MinimapDisplayMode {
     }
 }
 
-/// 小地图指针擦洗交互模式（区分框内相对增量拖拽与框外点击居中）。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum MinimapScrubMode {
-    /// 未处于擦洗交互中。
     #[default]
     None,
-    /// 按住旋转取景多边形内部进行相对增量拖拽（移出卡片不断流）。
     InsideRelativeDrag {
-        /// 上一帧指针在归一化坐标系中的位置。
         last_norm: (f32, f32),
     },
-    /// 点击取景框外部进行居中对齐擦洗。
     OutsideCenterScrub,
 }
 
-/// 使用 Sutherland-Hodgman 算法将任意多边形裁剪到单位正方形 `[0.0, 1.0]^2`，
-/// 保持任意旋转角下的精确边斜率。
 #[must_use]
 pub fn clip_polygon_unit_square(vertices: &[(f32, f32)]) -> Vec<(f32, f32)> {
     if vertices.is_empty() {
@@ -139,7 +119,6 @@ pub fn clip_polygon_unit_square(vertices: &[(f32, f32)]) -> Vec<(f32, f32)> {
     output
 }
 
-/// 使用 Sutherland-Hodgman 算法将屏幕多边形裁剪到指定轴对齐矩形 `bounds` 内。
 #[must_use]
 pub fn clip_polygon_rect(vertices: &[Vec2], bounds: Rect) -> Vec<Vec2> {
     if vertices.is_empty() || bounds.size.x <= 0.0 || bounds.size.y <= 0.0 {
@@ -157,7 +136,6 @@ pub fn clip_polygon_rect(vertices: &[Vec2], bounds: Rect) -> Vec<Vec2> {
         .collect()
 }
 
-/// 计算内容在指定画布内等比居中的区域 `(x, y, w, h)`（与 `Contain` 几何一致）。
 #[must_use]
 pub fn compute_minimap_aspect_rect(
     content_size: (f32, f32),
@@ -184,8 +162,6 @@ pub fn compute_minimap_aspect_rect(
     (left, top, draw_w, draw_h)
 }
 
-/// 计算主视口四角在内容归一化坐标系 `[0, 1]^2` 下的旋转与镜像感知 4 顶点取景多边形
-/// （顺时针：左上、右上、右下、左下；不独立钳制顶点，保持任意旋转角下的精确边斜率）。
 #[must_use]
 pub fn compute_rotated_viewport_polygon(
     content_size: (f32, f32),
@@ -242,8 +218,6 @@ pub fn compute_rotated_viewport_polygon(
     poly
 }
 
-/// 双向拖拽擦洗：将归一化坐标 `norm_pos` 精确反算为主视口平移量 `(pan_x, pan_y)`，
-/// 使目标像素点对齐至主视口中心，支持任意旋转角度与水平/垂直镜像翻转。
 #[must_use]
 pub fn compute_norm_scrub_pan(
     norm_pos: (f32, f32),
@@ -276,7 +250,6 @@ pub fn compute_norm_scrub_pan(
     ((-s * rx) as f32, (-s * ry) as f32)
 }
 
-/// 判定点 `p` 是否位于凸四边形 `poly` 内部（含边界）。
 #[must_use]
 pub fn point_in_convex_quad(p: (f32, f32), poly: &[(f32, f32); 4]) -> bool {
     let mut has_pos = false;
@@ -297,7 +270,6 @@ pub fn point_in_convex_quad(p: (f32, f32), poly: &[(f32, f32); 4]) -> bool {
     true
 }
 
-/// 将取景框内相对增量 `(du, dv)` 换算为带边界钳制的主视口平移 `(pan_x, pan_y)`。
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn compute_inside_relative_pan_delta(
@@ -337,36 +309,24 @@ pub fn compute_inside_relative_pan_delta(
     )
 }
 
-/// 单个小地图色块。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MinimapItem {
-    /// 元素在世界空间中的边界。
     pub bounds: Rect,
-    /// 色块颜色。
     pub token: Token,
 }
 
-/// 小地图描述符（支持旋转与镜像感知的取景多边形投影与双向擦洗）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MinimapDesc {
-    /// 小地图矩形（屏幕空间）。
     pub rect: Rect,
-    /// 小地图覆盖的世界矩形。
     pub world_bounds: Rect,
-    /// 主相机当前的世界矩形（未旋转基矩形，中心为相机焦点）。
     pub camera_viewport: Rect,
-    /// 主相机顺时针旋转角度（度）。
     pub rotation_deg: f32,
-    /// 主相机是否水平镜像。
     pub flip_x: bool,
-    /// 主相机是否垂直镜像。
     pub flip_y: bool,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl MinimapDesc {
-    /// 构造无旋转/无镜像的标准小地图描述符。
     #[must_use]
     pub fn new(rect: Rect, world_bounds: Rect, camera_viewport: Rect) -> Self {
         Self {
@@ -380,21 +340,18 @@ impl MinimapDesc {
         }
     }
 
-    /// 设置绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: u16) -> Self {
         self.z = z;
         self
     }
 
-    /// 设置主相机顺时针旋转角度（度）。
     #[must_use]
     pub const fn with_rotation_deg(mut self, rotation_deg: f32) -> Self {
         self.rotation_deg = rotation_deg;
         self
     }
 
-    /// 设置主相机水平/垂直镜像状态。
     #[must_use]
     pub const fn with_flip(mut self, flip_x: bool, flip_y: bool) -> Self {
         self.flip_x = flip_x;
@@ -402,7 +359,6 @@ impl MinimapDesc {
         self
     }
 
-    /// 一次性设置主相机旋转角与水平/垂直镜像状态。
     #[must_use]
     pub const fn with_camera_transform(
         mut self,
@@ -416,7 +372,6 @@ impl MinimapDesc {
         self
     }
 
-    /// 世界到小地图的统一缩放比例。
     #[must_use]
     pub fn scale(&self) -> f32 {
         let inner = self.inner_rect();
@@ -428,13 +383,11 @@ impl MinimapDesc {
             .max(0.0)
     }
 
-    /// 世界内容映射入的目标区域。
     #[must_use]
     pub fn inner_rect(&self) -> Rect {
         self.rect.inflate(-MINIMAP_INSET)
     }
 
-    /// 将世界坐标点投影到小地图。
     #[must_use]
     pub fn project(&self, point: Vec2) -> Vec2 {
         let scale = self.scale();
@@ -450,7 +403,6 @@ impl MinimapDesc {
         offset + (point - self.world_bounds.min()) * scale
     }
 
-    /// 将世界矩形投影到小地图。
     #[must_use]
     pub fn project_rect(&self, rect: Rect) -> Rect {
         let min = self.project(rect.min());
@@ -463,7 +415,6 @@ impl MinimapDesc {
         )
     }
 
-    /// 将小地图坐标点反投影回世界空间。
     #[must_use]
     pub fn unproject(&self, point: Vec2) -> Vec2 {
         let scale = self.scale();
@@ -474,7 +425,6 @@ impl MinimapDesc {
         self.world_bounds.min() + (point - min) / scale
     }
 
-    /// 位于小地图中心的世界坐标点（点击时的相机目标点）。
     #[must_use]
     pub fn camera_target(&self, point: Vec2) -> Vec2 {
         let centre = self.unproject(point);
@@ -488,7 +438,6 @@ impl MinimapDesc {
         )
     }
 
-    /// 将世界坐标转换为相对于 `world_bounds` 的归一化坐标 `(u, v)`。
     #[must_use]
     pub fn world_to_norm(&self, point: Vec2) -> (f32, f32) {
         let w = self.world_bounds.size.x.max(1e-6);
@@ -497,7 +446,6 @@ impl MinimapDesc {
         ((point.x - min.x) / w, (point.y - min.y) / h)
     }
 
-    /// 将归一化坐标 `(u, v)` 还原为世界坐标。
     #[must_use]
     pub fn norm_to_world(&self, norm: (f32, f32)) -> Vec2 {
         let min = self.world_bounds.min();
@@ -507,19 +455,16 @@ impl MinimapDesc {
         )
     }
 
-    /// 将小地图屏幕坐标转换为相对于 `world_bounds` 的归一化坐标。
     #[must_use]
     pub fn screen_to_norm(&self, screen_pt: Vec2) -> (f32, f32) {
         self.world_to_norm(self.unproject(screen_pt))
     }
 
-    /// 将归一化坐标投影为小地图屏幕坐标。
     #[must_use]
     pub fn norm_to_screen(&self, norm: (f32, f32)) -> Vec2 {
         self.project(self.norm_to_world(norm))
     }
 
-    /// 计算旋转与镜像感知的主视口四角在世界空间中的精确坐标（顺时针：左上、右上、右下、左下）。
     #[must_use]
     pub fn viewport_polygon_world(&self) -> [Vec2; 4] {
         let center = self.camera_viewport.center();
@@ -544,7 +489,6 @@ impl MinimapDesc {
         out
     }
 
-    /// 计算主视口四角在 `world_bounds` 归一化坐标系 `[0, 1]^2` 下的 4 顶点取景多边形。
     #[must_use]
     pub fn viewport_polygon_norm(&self) -> [(f32, f32); 4] {
         let w = self.viewport_polygon_world();
@@ -556,13 +500,11 @@ impl MinimapDesc {
         ]
     }
 
-    /// 使用 Sutherland-Hodgman 算法将旋转取景多边形裁剪至 `[0, 1]^2` 归一化世界边界内。
     #[must_use]
     pub fn clipped_viewport_polygon_norm(&self) -> Vec<(f32, f32)> {
         clip_polygon_unit_square(&self.viewport_polygon_norm())
     }
 
-    /// 计算主视口四角在小地图屏幕坐标系中的 4 顶点取景多边形（不裁剪）。
     #[must_use]
     pub fn viewport_polygon_screen(&self) -> [Vec2; 4] {
         let w = self.viewport_polygon_world();
@@ -574,7 +516,6 @@ impl MinimapDesc {
         ]
     }
 
-    /// 将旋转取景多边形经 Sutherland-Hodgman 裁剪后投影至小地图屏幕坐标系。
     #[must_use]
     pub fn clipped_viewport_polygon_screen(&self) -> Vec<Vec2> {
         self.clipped_viewport_polygon_norm()
@@ -583,7 +524,6 @@ impl MinimapDesc {
             .collect()
     }
 
-    /// 判断小地图屏幕坐标点是否落在当前旋转取景多边形内部。
     #[must_use]
     pub fn contains_viewport_point(&self, screen_pt: Vec2) -> bool {
         let poly = self.viewport_polygon_screen();
@@ -596,7 +536,6 @@ impl MinimapDesc {
         point_in_convex_quad((screen_pt.x, screen_pt.y), &pts)
     }
 
-    /// 将小地图屏幕拖拽增量换算为主相机在世界空间中的目标中心位移增量。
     #[must_use]
     pub fn scrub_delta_to_world_delta(&self, screen_delta: Vec2) -> Vec2 {
         let scale = self.scale();
@@ -607,30 +546,22 @@ impl MinimapDesc {
     }
 }
 
-/// 单个小地图的拖拽与双向擦洗状态。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MinimapState {
-    /// 指针是否正在拖拽相机。
     pub dragging: bool,
-    /// 当前擦洗模式（框内相对拖拽 vs 框外点击居中）。
     pub scrub_mode: MinimapScrubMode,
 }
 
 impl MinimapState {
-    /// 创建空闲态小地图状态。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 开始相机拖拽（兼容入口）。
     pub fn begin(&mut self) {
         self.dragging = true;
     }
 
-    /// 在小地图屏幕坐标 `screen_pt` 处开始双向擦洗交互，自动判定框内相对拖拽或框外居中。
-    ///
-    /// 若落在框外，立即返回应居中的世界目标中心坐标；落在框内则记录起点并返回 `None`。
     pub fn begin_at(&mut self, desc: &MinimapDesc, screen_pt: Vec2) -> Option<Vec2> {
         self.dragging = true;
         let norm = desc.screen_to_norm(screen_pt);
@@ -643,7 +574,6 @@ impl MinimapState {
         }
     }
 
-    /// 推进小地图双向拖拽擦洗，返回本帧主相机应移动到的新世界中心坐标。
     pub fn update_drag(
         &mut self,
         desc: &MinimapDesc,
@@ -675,14 +605,12 @@ impl MinimapState {
         }
     }
 
-    /// 结束拖拽与擦洗会话。
     pub fn end(&mut self) {
         self.dragging = false;
         self.scrub_mode = MinimapScrubMode::None;
     }
 }
 
-/// 发射小地图及其命中区域。
 #[must_use]
 pub fn emit_minimap(
     node: u64,
@@ -735,7 +663,6 @@ pub fn emit_minimap(
         }
     }
 
-    // 拖拽/焦点轮廓线始终占用一个槽位；仅通过不透明度控制可见性，因此图元数量永不变化。
     let mut ring = outlined(
         desc.rect,
         ACRYLIC_OVERLAY_RADIUS,
@@ -852,7 +779,6 @@ mod tests {
             output.hit.as_ref().unwrap().cursor,
             Some(CursorKind::Pointer)
         );
-        // 浮岛底板/阴影/描边由 `SurfaceChrome::overlay` 承载；图元包含一个色块、一个视口轮廓线以及拖拽/焦点环槽位。
         assert_eq!(output.surfaces.len(), 1);
         assert_eq!(output.primitives.len(), 3);
         assert!(
@@ -921,20 +847,17 @@ mod tests {
     fn rotated_viewport_polygon_sutherland_hodgman_and_bidirectional_scrub() {
         let d = desc().with_camera_transform(45.0, true, false);
         let poly = d.viewport_polygon_norm();
-        // 45° 旋转下四顶点应保持矩形正交边长相等且在非退化范围
         let e01 = ((poly[1].0 - poly[0].0).powi(2) + (poly[1].1 - poly[0].1).powi(2)).sqrt();
         let e12 = ((poly[2].0 - poly[1].0).powi(2) + (poly[2].1 - poly[1].1).powi(2)).sqrt();
         assert!((e01 - 0.4).abs() < 1e-4);
         assert!((e12 - 0.3).abs() < 1e-4);
 
-        // 裁剪后所有点必在 [0, 1]^2 内
         let clipped = d.clipped_viewport_polygon_norm();
         assert!(clipped.len() >= 4);
         for (u, v) in clipped {
             assert!((0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v));
         }
 
-        // 框内点击命中 & 相对拖拽
         let center_screen = d.project(d.camera_viewport.center());
         assert!(d.contains_viewport_point(center_screen));
         let mut state = MinimapState::new();
@@ -954,7 +877,6 @@ mod tests {
         assert!(moved.y < d.camera_viewport.center().y);
         state.end();
 
-        // 框外点击居中
         let outside = d.project(Vec2::new(900.0, 900.0));
         assert!(!d.contains_viewport_point(outside));
         let target = state

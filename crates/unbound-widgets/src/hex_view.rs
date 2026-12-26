@@ -1,7 +1,3 @@
-//! 虚拟化十六进制查看器（HexView），支持百万字节级缓冲切片与按页回调。
-//!
-//! 每行渲染三列：偏移地址列（`0x00000000`）、16 字节分组对齐 Hex 列、ASCII 可打印字符列；
-//! 支持结构体/字段字节范围高亮标注（[`HexFieldSpan`]）与选中字节/行偏移定位。
 
 use std::sync::Arc;
 
@@ -19,46 +15,33 @@ use crate::primitive::{glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput, sanitize_widget_zoom};
 
-/// 每行固定显示的字节数（16 字节分组对齐：前 8 字节 + 间隔 + 后 8 字节）。
 pub const HEX_VIEW_BYTES_PER_ROW: usize = 16;
-/// 默认正文字号（逻辑像素）。
 pub const HEX_VIEW_DEFAULT_FONT_SIZE: f32 = 13.0;
-/// 默认行高（逻辑像素）。
 pub const HEX_VIEW_DEFAULT_LINE_HEIGHT: f32 = 20.0;
-/// 顶部/底部内边距（逻辑像素）。
 pub const HEX_VIEW_PADDING_Y: f32 = 6.0;
-/// 左侧/列间水平内边距（逻辑像素）。
 pub const HEX_VIEW_PADDING_X: f32 = 10.0;
 
 const HEX_VIEW_RADIUS: f32 = 4.0;
 const HEX_VIEW_BORDER: f32 = 1.0;
 const HEX_VIEW_A11Y_MAX_BYTES: usize = 2048;
 
-/// 分页读取回调类型别名。
 pub type HexPageReader = Arc<dyn Fn(usize, usize) -> Vec<u8> + Send + Sync>;
 
-/// 十六进制查看器数据源：支持零拷贝共享字节切片或按需分页读取回调。
 #[derive(Clone)]
 pub enum HexDataSource {
-    /// 共享只读字节切片（适合百万字节级内存缓冲）。
     Bytes(Arc<[u8]>),
-    /// 按页/按区间读取回调（适合超大流式缓冲或按页懒加载）。
     Paged {
-        /// 数据总字节长度。
         total_len: usize,
-        /// 给定 `(offset, len)` 返回对应字节切片的回调。
         read_range: HexPageReader,
     },
 }
 
 impl HexDataSource {
-    /// 从共享字节切片构造数据源。
     #[must_use]
     pub fn from_bytes(bytes: impl Into<Arc<[u8]>>) -> Self {
         Self::Bytes(bytes.into())
     }
 
-    /// 从分页读取回调构造数据源。
     #[must_use]
     pub fn from_paged(
         total_len: usize,
@@ -70,7 +53,6 @@ impl HexDataSource {
         }
     }
 
-    /// 数据总字节数。
     #[must_use]
     pub fn len(&self) -> usize {
         match self {
@@ -79,19 +61,16 @@ impl HexDataSource {
         }
     }
 
-    /// 数据源是否为空。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// 按每行 16 字节计算总行数。
     #[must_use]
     pub fn row_count(&self) -> usize {
         self.len().div_ceil(HEX_VIEW_BYTES_PER_ROW)
     }
 
-    /// 读取 `[offset, offset + len)` 范围内的字节（自动钳制到总长度）。
     #[must_use]
     pub fn read_range(&self, offset: usize, len: usize) -> Vec<u8> {
         let total = self.len();
@@ -150,21 +129,15 @@ impl PartialEq for HexDataSource {
     }
 }
 
-/// 字节范围/结构体字段高亮标注。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HexFieldSpan {
-    /// 起始字节偏移（0-based）。
     pub offset: usize,
-    /// 字段字节长度。
     pub len: usize,
-    /// 字段语义标签（例如 `"Magic"`、`"Header.Flags"`）。
     pub label: String,
-    /// 高亮颜色令牌。
     pub color_token: Token,
 }
 
 impl HexFieldSpan {
-    /// 创建结构体字段高亮标注。
     #[must_use]
     pub fn new(offset: usize, len: usize, label: impl Into<String>, color_token: Token) -> Self {
         Self {
@@ -175,26 +148,22 @@ impl HexFieldSpan {
         }
     }
 
-    /// 结束字节偏移（不含）。
     #[must_use]
     pub const fn end(&self) -> usize {
         self.offset.saturating_add(self.len)
     }
 
-    /// 判断给定字节偏移是否落在该字段区间内。
     #[must_use]
     pub const fn contains(&self, byte_offset: usize) -> bool {
         self.len > 0 && byte_offset >= self.offset && byte_offset < self.end()
     }
 }
 
-/// 格式化偏移地址列（`0x00000000`）。
 #[must_use]
 pub fn format_hex_offset(offset: usize) -> String {
     format!("0x{offset:08X}")
 }
 
-/// 格式化单行（最多 16 字节）为分组对齐的 Hex 字符串（前 8 字节 + 双空格 + 后 8 字节）。
 #[must_use]
 pub fn format_hex_row_bytes(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(49);
@@ -215,7 +184,6 @@ pub fn format_hex_row_bytes(bytes: &[u8]) -> String {
     out
 }
 
-/// 格式化单行（最多 16 字节）为 ASCII 可打印字符列（不可打印字节显示为 `.`）。
 #[must_use]
 pub fn format_ascii_row(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(HEX_VIEW_BYTES_PER_ROW);
@@ -243,7 +211,6 @@ fn effective_hex_line_height(line_height: f32, rect_height: f32) -> f32 {
     }
 }
 
-/// 按滚动偏移、视口高度与垂直内边距计算可见行区间 `[first_row, end_row)`（O(1) 虚拟裁剪）。
 #[must_use]
 pub fn visible_hex_row_range_with_padding(
     rect_height: f32,
@@ -277,7 +244,6 @@ pub fn visible_hex_row_range_with_padding(
     (first_row, end_row)
 }
 
-/// 按滚动偏移与视口高度计算可见行区间 `[first_row, end_row)`（O(1) 虚拟裁剪）。
 #[must_use]
 pub fn visible_hex_row_range(
     rect_height: f32,
@@ -294,31 +260,20 @@ pub fn visible_hex_row_range(
     )
 }
 
-/// [`HexViewDesc`] 的预计算列几何布局。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct HexViewLayout {
-    /// 偏移地址槽宽度。
     pub gutter_w: f32,
-    /// 单字符等宽列步进。
     pub col_w: f32,
-    /// 有效行高。
     pub line_h: f32,
-    /// 有效水平内边距。
     pub padding_x: f32,
-    /// 有效垂直内边距。
     pub padding_y: f32,
-    /// 偏移地址列起始 X。
     pub offset_x: f32,
-    /// Hex 数据列起始 X。
     pub hex_x: f32,
-    /// ASCII 字符列起始 X。
     pub ascii_x: f32,
-    /// 当前可见行范围 `[first_row, end_row)`。
     pub visible_rows: (usize, usize),
 }
 
 impl HexViewLayout {
-    /// 计算给定描述符的列布局与可见行范围。
     #[must_use]
     pub fn compute(desc: &HexViewDesc) -> Self {
         let eff_font_size = desc.effective_font_size();
@@ -335,7 +290,6 @@ impl HexViewLayout {
         };
         let offset_x = desc.rect.origin.x + padding_x;
         let hex_x = desc.rect.origin.x + gutter_w + padding_x - scroll_x;
-        // 16 字节分组 Hex 列共占 48 列字符宽（16*2 + 15 单空格 + 1 分组空格），留 2 列间距后接 ASCII 列。
         let ascii_x = hex_x + 50.0 * col_w;
         let visible_rows = visible_hex_row_range_with_padding(
             desc.rect.height(),
@@ -357,27 +311,23 @@ impl HexViewLayout {
         }
     }
 
-    /// 第 `col_in_row`（`0..16`）个字节在 Hex 列中的字符起始列偏移（含 8 字节分组间隙）。
     #[must_use]
     pub const fn hex_char_col(col_in_row: usize) -> usize {
         col_in_row * 3 + if col_in_row >= 8 { 1 } else { 0 }
     }
 
-    /// 第 `col_in_row`（`0..16`）个字节在 Hex 列中的 X 矩形区间 `(x, width)`。
     #[must_use]
     pub fn hex_byte_x_span(&self, col_in_row: usize) -> (f32, f32) {
         let x = self.hex_x + Self::hex_char_col(col_in_row) as f32 * self.col_w;
         (x, 2.0 * self.col_w)
     }
 
-    /// 第 `col_in_row`（`0..16`）个字节在 ASCII 列中的 X 矩形区间 `(x, width)`。
     #[must_use]
     pub fn ascii_byte_x_span(&self, col_in_row: usize) -> (f32, f32) {
         let x = self.ascii_x + col_in_row as f32 * self.col_w;
         (x, self.col_w)
     }
 
-    /// 将屏幕坐标命中测试为字节偏移（支持点击 Hex 列或 ASCII 列）。
     #[must_use]
     pub fn hit_test_byte_offset(
         &self,
@@ -423,22 +373,14 @@ impl HexViewLayout {
     }
 }
 
-/// [`HexViewDesc`] 的交互状态。
 #[derive(Clone, Debug, PartialEq)]
 pub struct HexViewState {
-    /// 垂直滚动偏移（逻辑像素）。
     pub scroll_y: f32,
-    /// 水平滚动偏移（逻辑像素）。
     pub scroll_x: f32,
-    /// 当前选中的字节偏移（0-based）。
     pub selected_byte: Option<usize>,
-    /// 当前选中的字节区间 `(start, end)`（不含 `end`）。
     pub selection_range: Option<(usize, usize)>,
-    /// 行高（逻辑像素）。
     pub line_height: f32,
-    /// 字号（逻辑像素）。
     pub font_size: f32,
-    /// 局部缩放倍率（默认 `1.0`，钳制在 `0.5..=3.0`）。
     pub zoom: f32,
 }
 
@@ -457,13 +399,11 @@ impl Default for HexViewState {
 }
 
 impl HexViewState {
-    /// 创建默认十六进制查看器状态。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 选中单个字节偏移（自动钳制至合法范围）。
     pub fn select_byte(&mut self, offset: usize, total_len: usize) {
         if total_len == 0 {
             self.selected_byte = None;
@@ -475,7 +415,6 @@ impl HexViewState {
         self.selection_range = Some((clamped, clamped + 1));
     }
 
-    /// 选中字节区间 `[start, start + len)`（自动钳制至合法范围）。
     pub fn select_range(&mut self, start: usize, len: usize, total_len: usize) {
         if total_len == 0 || len == 0 || start >= total_len {
             self.selected_byte = None;
@@ -487,13 +426,11 @@ impl HexViewState {
         self.selection_range = Some((start, end));
     }
 
-    /// 返回当前选中字节所在的 0-based 行号。
     #[must_use]
     pub fn selected_row(&self) -> Option<usize> {
         self.selected_byte.map(|b| b / HEX_VIEW_BYTES_PER_ROW)
     }
 
-    /// 计算当前状态在给定视口高度下的有效行高（含局部缩放）。
     #[must_use]
     fn effective_line_height(&self, viewport_height: f32) -> f32 {
         let zoom = sanitize_widget_zoom(self.zoom);
@@ -505,13 +442,11 @@ impl HexViewState {
         effective_hex_line_height(base * zoom, viewport_height)
     }
 
-    /// 计算当前状态的有效垂直内边距（含局部缩放）。
     #[must_use]
     fn effective_padding_y(&self) -> f32 {
         HEX_VIEW_PADDING_Y * sanitize_widget_zoom(self.zoom)
     }
 
-    /// 将视口滚动到指定字节偏移所在行。
     pub fn scroll_to_offset(&mut self, offset: usize, viewport_height: f32, total_len: usize) {
         if total_len == 0 {
             self.scroll_y = 0.0;
@@ -535,7 +470,6 @@ impl HexViewState {
         }
     }
 
-    /// 按行数增量垂直滚动视口。
     pub fn scroll_by_rows(&mut self, delta_rows: f32, viewport_height: f32, row_count: usize) {
         if !delta_rows.is_finite() || row_count == 0 {
             return;
@@ -553,39 +487,24 @@ impl HexViewState {
     }
 }
 
-/// 虚拟化十六进制查看器描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct HexViewDesc {
-    /// 边界矩形。
     pub rect: Rect,
-    /// 数据源（字节切片或分页回调）。
     pub data: HexDataSource,
-    /// 地址列显示的基址偏移（默认 `0`）。
     pub base_address: usize,
-    /// 结构体字段/字节范围高亮列表。
     pub field_spans: Vec<HexFieldSpan>,
-    /// 当前选中的字节偏移。
     pub selected_byte: Option<usize>,
-    /// 当前选中的字节区间 `(start, end)`。
     pub selection_range: Option<(usize, usize)>,
-    /// 水平/垂直滚动偏移。
     pub scroll: Vec2,
-    /// 正文字号（逻辑像素）。
     pub font_size: f32,
-    /// 行高（逻辑像素）。
     pub line_height: f32,
-    /// 局部缩放倍率（默认 `1.0`，钳制在 `0.5..=3.0`）。
     pub zoom: f32,
-    /// 是否由调用方显式指定过行高（未显式设置时调整字号自动派生行高）。
     line_height_explicit: bool,
-    /// 无障碍标签。
     pub label: String,
-    /// 基础 z-index。
     pub z: u16,
 }
 
 impl HexViewDesc {
-    /// 基于任意 [`HexDataSource`] 创建十六进制查看器描述符。
     #[must_use]
     pub fn new(rect: Rect, data: HexDataSource) -> Self {
         Self {
@@ -605,48 +524,41 @@ impl HexViewDesc {
         }
     }
 
-    /// 从共享字节切片创建十六进制查看器描述符。
     #[must_use]
     pub fn from_bytes(rect: Rect, bytes: impl Into<Arc<[u8]>>) -> Self {
         Self::new(rect, HexDataSource::from_bytes(bytes))
     }
 
-    /// 设置地址列显示基址。
     #[must_use]
     pub fn with_base_address(mut self, base_address: usize) -> Self {
         self.base_address = base_address;
         self
     }
 
-    /// 附加结构体字段/字节范围高亮列表。
     #[must_use]
     pub fn with_field_spans(mut self, field_spans: Vec<HexFieldSpan>) -> Self {
         self.field_spans = field_spans;
         self
     }
 
-    /// 设置当前选中的字节偏移。
     #[must_use]
     pub fn with_selected_byte(mut self, selected_byte: Option<usize>) -> Self {
         self.selected_byte = selected_byte;
         self
     }
 
-    /// 设置当前选中的字节区间 `(start, end)`。
     #[must_use]
     pub fn with_selection_range(mut self, selection_range: Option<(usize, usize)>) -> Self {
         self.selection_range = selection_range;
         self
     }
 
-    /// 设置滚动偏移。
     #[must_use]
     pub fn with_scroll(mut self, scroll: Vec2) -> Self {
         self.scroll = scroll;
         self
     }
 
-    /// 设置字号；若尚未显式调用 [`Self::with_line_height`]，按默认行高比自动派生行高。
     #[must_use]
     pub fn with_font_size(mut self, font_size: f32) -> Self {
         self.font_size = font_size;
@@ -657,7 +569,6 @@ impl HexViewDesc {
         self
     }
 
-    /// 设置行高（显式覆盖自动派生行高）。
     #[must_use]
     pub fn with_line_height(mut self, line_height: f32) -> Self {
         self.line_height = line_height;
@@ -665,20 +576,17 @@ impl HexViewDesc {
         self
     }
 
-    /// 设置局部缩放倍率（非有限值回退 `1.0`，钳制到 `0.5..=3.0`）。
     #[must_use]
     pub fn with_zoom(mut self, zoom: f32) -> Self {
         self.zoom = sanitize_widget_zoom(zoom);
         self
     }
 
-    /// 返回归一化后的有效局部缩放倍率。
     #[must_use]
     pub fn effective_zoom(&self) -> f32 {
         sanitize_widget_zoom(self.zoom)
     }
 
-    /// 返回按局部缩放倍率联动后的有效字号（逻辑像素）。
     #[must_use]
     pub fn effective_font_size(&self) -> f32 {
         let base = if self.font_size.is_finite() && self.font_size > 0.0 {
@@ -689,7 +597,6 @@ impl HexViewDesc {
         base * self.effective_zoom()
     }
 
-    /// 返回按局部缩放倍率联动后的未钳制行高（逻辑像素）。
     #[must_use]
     pub fn effective_line_height_unclamped(&self) -> f32 {
         let base = if self.line_height.is_finite() && self.line_height > 0.0 {
@@ -700,44 +607,37 @@ impl HexViewDesc {
         base * self.effective_zoom()
     }
 
-    /// 返回在当前矩形高度下钳制后的有效行高（逻辑像素）。
     #[must_use]
     pub fn effective_line_height(&self) -> f32 {
         effective_hex_line_height(self.effective_line_height_unclamped(), self.rect.height())
     }
 
-    /// 返回按局部缩放倍率联动后的水平内边距（逻辑像素）。
     #[must_use]
     pub fn effective_padding_x(&self) -> f32 {
         HEX_VIEW_PADDING_X * self.effective_zoom()
     }
 
-    /// 返回按局部缩放倍率联动后的垂直内边距（逻辑像素）。
     #[must_use]
     pub fn effective_padding_y(&self) -> f32 {
         HEX_VIEW_PADDING_Y * self.effective_zoom()
     }
 
-    /// 返回按局部缩放倍率联动后的容器圆角半径（逻辑像素）。
     #[must_use]
     pub fn effective_radius(&self) -> f32 {
         HEX_VIEW_RADIUS * self.effective_zoom()
     }
 
-    /// 设置无障碍标签。
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self
     }
 
-    /// 总行数（按每行 16 字节计算）。
     #[must_use]
     pub fn row_count(&self) -> usize {
         self.data.row_count()
     }
 
-    /// 计算当前视口可见行区间 `[first_row, end_row)`。
     #[must_use]
     pub fn visible_row_range(&self) -> (usize, usize) {
         visible_hex_row_range_with_padding(
@@ -749,7 +649,6 @@ impl HexViewDesc {
         )
     }
 
-    /// 查询覆盖指定字节偏移的第一个字段高亮标注。
     #[must_use]
     pub fn field_at(&self, byte_offset: usize) -> Option<&HexFieldSpan> {
         self.field_spans
@@ -757,7 +656,6 @@ impl HexViewDesc {
             .find(|span| span.contains(byte_offset))
     }
 
-    /// 将屏幕坐标命中测试为字节偏移。
     #[must_use]
     pub fn hit_test_byte_offset(&self, pos: Vec2) -> Option<usize> {
         HexViewLayout::compute(self).hit_test_byte_offset(
@@ -802,7 +700,6 @@ fn emit_byte_range_strips(
     let col_start = lo - row_start;
     let col_end = hi - row_start;
 
-    // Hex 列高亮条带（若跨越第 8 字节分组间隙则按连续覆盖条带绘制）。
     let (hx0, _) = layout.hex_byte_x_span(col_start);
     let (hx1_start, hx1_w) = layout.hex_byte_x_span(col_end - 1);
     if let Some((cx, cw)) = clip_x_span(hx0, (hx1_start + hx1_w) - hx0, clip_left, clip_right) {
@@ -816,7 +713,6 @@ fn emit_byte_range_strips(
         primitives.push(prim);
     }
 
-    // ASCII 列高亮条带。
     let (ax0, _) = layout.ascii_byte_x_span(col_start);
     let (ax1_start, ax1_w) = layout.ascii_byte_x_span(col_end - 1);
     if let Some((cx, cw)) = clip_x_span(ax0, (ax1_start + ax1_w) - ax0, clip_left, clip_right) {
@@ -831,7 +727,6 @@ fn emit_byte_range_strips(
     }
 }
 
-/// 发射虚拟化十六进制查看器图元（容器 + 偏移槽 + 可见行字段高亮/选区 + 焦点环 + 分桶字形）。
 #[must_use]
 pub fn emit_hex_view(
     node: u64,
@@ -873,7 +768,6 @@ pub fn emit_hex_view(
         desc.z,
     ));
 
-    // 地址槽底板。
     primitives.push(surface(
         Rect::new(
             desc.rect.origin.x + 2.0,
@@ -886,7 +780,6 @@ pub fn emit_hex_view(
         desc.z + 1,
     ));
 
-    // 仅针对当前可见行范围发射结构体字段与选区高亮条带（O(视口行数)）。
     let (first_row, end_row) = layout.visible_rows;
     let active_sel = desc
         .selection_range
@@ -1207,7 +1100,6 @@ impl UiWidget for HexViewDesc {
                     continue;
                 }
 
-                // 1. 偏移地址列（`0x00000000`）。
                 let addr_str = format_hex_offset(desc.base_address.saturating_add(row_offset));
                 let addr_r = Rect::new(
                     layout.offset_x,
@@ -1225,7 +1117,6 @@ impl UiWidget for HexViewDesc {
                 );
                 push_hex_token_quads(&mut buckets, Token::TEXT_SECONDARY, addr_quads);
 
-                // 2. 16 字节 Hex 列（分组对齐）。
                 let hex_str = format_hex_row_bytes(row_slice);
                 let hex_r = Rect::new(
                     layout.hex_x,
@@ -1246,7 +1137,6 @@ impl UiWidget for HexViewDesc {
                     .filter(|q| q.rect.max().x > clip_left && q.rect.origin.x < clip_right);
                 push_hex_token_quads(&mut buckets, Token::CODE_TEXT, hex_quads);
 
-                // 3. ASCII 可打印字符列。
                 let ascii_str = format_ascii_row(row_slice);
                 let ascii_r = Rect::new(
                     layout.ascii_x,

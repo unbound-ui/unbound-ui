@@ -1,4 +1,3 @@
-//! 多级联动选择器（Cascader）。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -19,19 +18,14 @@ use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, Wid
 
 const MAX_LEVELS: usize = 3;
 
-/// [`CascaderDesc`] 的层级选项节点。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CascaderOption {
-    /// 选项值/ID。
     pub value: String,
-    /// 显示标签。
     pub label: String,
-    /// 嵌套子选项。
     pub children: Vec<CascaderOption>,
 }
 
 impl CascaderOption {
-    /// 创建叶子选项。
     #[must_use]
     pub fn leaf(value: impl Into<String>, label: impl Into<String>) -> Self {
         Self {
@@ -41,7 +35,6 @@ impl CascaderOption {
         }
     }
 
-    /// 创建带子选项的分支选项。
     #[must_use]
     pub fn branch(
         value: impl Into<String>,
@@ -56,39 +49,27 @@ impl CascaderOption {
     }
 }
 
-/// 级联选择器展平后的单条完整路径结果。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CascaderFlatPath {
-    /// 从根到叶子的值路径（选中后直接回填到 `CascaderState::path`）。
     pub values: Vec<String>,
-    /// 从根到叶子的展示标签路径。
     pub labels: Vec<String>,
-    /// 拼接后的展示路径字符串（例如 `"Region / Province / City"`）。
     pub display_path: String,
-    /// [`SearchMatcher`] 匹配得分（未过滤时为 `0`）。
     pub score: u32,
-    /// 高亮字符半开区间 `[start_char, end_char)` 列表。
     pub char_ranges: Vec<(usize, usize)>,
 }
 
-/// [`CascaderDesc`] 的交互状态。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CascaderState {
-    /// 跨层级选中的值路径。
     pub path: Vec<String>,
-    /// 多列弹出面板是否展开。
     pub open: bool,
-    /// 全局路径搜索模式下复用的搜索框状态。
     pub search: SearchBoxState,
 }
 
 impl CascaderState {
-    /// 更新全局路径搜索查询词。
     pub fn set_search_query(&mut self, query: impl Into<String>) {
         self.search.edit = TextEditState::with_text(query);
     }
 
-    /// 选中展平路径条目，回填完整值路径并收起面板、清空搜索词。
     pub fn select_flat_path(&mut self, flat: &CascaderFlatPath) {
         self.path = flat.values.clone();
         self.open = false;
@@ -96,31 +77,20 @@ impl CascaderState {
     }
 }
 
-/// [`Cascader`] 描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CascaderDesc {
-    /// 边界矩形。
     pub rect: Rect,
-    /// 根级选项列表。
     pub options: Vec<CascaderOption>,
-    /// 当前选中路径。
     pub path: Vec<String>,
-    /// 是否启用全局路径搜索模式（默认 `false`）。
     pub searchable: bool,
-    /// 全局路径搜索下拉单行高度（dp，默认 `32.0`）。
     pub row_height: f32,
-    /// 全局路径搜索下拉纵向滚动偏移（dp）。
     pub scroll_offset_y: f32,
-    /// 可选窗口视口矩形（供搜索路径下拉浮层自适应向上翻转与防越界钳制）。
     pub viewport: Option<Rect>,
-    /// 无障碍标签。
     pub label: String,
-    /// 基础 z-index。
     pub z: u16,
 }
 
 impl CascaderDesc {
-    /// 创建级联选择器描述符。
     #[must_use]
     pub fn new(rect: Rect, options: Vec<CascaderOption>, path: Vec<String>) -> Self {
         Self {
@@ -136,35 +106,30 @@ impl CascaderDesc {
         }
     }
 
-    /// 开启或关闭全局路径搜索模式。
     #[must_use]
     pub const fn with_searchable(mut self, searchable: bool) -> Self {
         self.searchable = searchable;
         self
     }
 
-    /// 设置全局路径搜索下拉单行高度（dp）。
     #[must_use]
     pub const fn with_row_height(mut self, row_height: f32) -> Self {
         self.row_height = row_height.max(1.0);
         self
     }
 
-    /// 设置全局路径搜索下拉纵向滚动偏移（dp）。
     #[must_use]
     pub const fn with_scroll_offset_y(mut self, offset: f32) -> Self {
         self.scroll_offset_y = offset.max(0.0);
         self
     }
 
-    /// 设置窗口视口矩形（供搜索路径下拉浮层自适应向上翻转与防越界钳制）。
     #[must_use]
     pub const fn with_viewport(mut self, viewport: Rect) -> Self {
         self.viewport = Some(viewport);
         self
     }
 
-    /// 将多级 [`CascaderOption`] 展平为完整叶子路径列表。
     #[must_use]
     pub fn flatten_paths(&self) -> Vec<CascaderFlatPath> {
         let mut out = Vec::new();
@@ -176,13 +141,11 @@ impl CascaderDesc {
         out
     }
 
-    /// 在全局路径搜索模式下使用 [`SearchMatcher`] 过滤并排序展平路径。
     #[must_use]
     pub fn search_paths(&self, query: &str) -> Vec<CascaderFlatPath> {
         self.search_paths_with_config(query, SearchConfig::new())
     }
 
-    /// 使用指定 [`SearchConfig`] 搜索展平路径。
     #[must_use]
     pub fn search_paths_with_config(
         &self,
@@ -214,8 +177,6 @@ impl CascaderDesc {
         matched
     }
 
-    /// 构建可搜索级联路径下拉的共享 [`crate::input_dropdown::InputDropdownDesc`]，
-    /// 供真实布局、渲染与 FLIP 快照共用单一事实源。
     #[must_use]
     pub fn searchable_dropdown_desc(
         &self,
@@ -252,7 +213,6 @@ impl CascaderDesc {
         dd
     }
 
-    /// 基于真实 `InputDropdown` 布局几何（含向上翻转与滚动偏移）生成级联搜索下拉 FLIP 快照。
     #[must_use]
     pub fn layout_transition_snapshot(
         &self,
@@ -268,7 +228,6 @@ impl CascaderDesc {
         dd_desc.layout_transition_snapshot(&dd_state)
     }
 
-    /// 生成供原生 Overlay-aware FLIP 通道消费的级联搜索下拉浮层快照。
     #[must_use]
     pub fn overlay_layout_transition_snapshot(
         &self,
@@ -299,7 +258,6 @@ impl CascaderDesc {
         ))
     }
 
-    /// 复用统一 [`crate::input_dropdown::emit_input_dropdown_with_shaper`] 发射级联搜索下拉浮层。
     #[must_use]
     pub fn render_searchable_dropdown_overlay(
         &self,
@@ -350,7 +308,6 @@ impl CascaderDesc {
     }
 }
 
-/// 级联搜索下拉浮层的确定性表面键。
 #[must_use]
 pub const fn cascader_overlay_key(node: u64) -> u64 {
     node ^ 0x4341_5343_0001u64
@@ -381,13 +338,11 @@ fn flatten_option(
     labels.pop();
 }
 
-/// 级联选择器面包屑层级胶囊（`0..3`）的确定性子节点 ID。
 #[must_use]
 pub const fn cascader_level_node(node: u64, level: usize) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0xA00 + level as u64)
 }
 
-/// 发射固定形状的级联选择器（1 触发器 + 3 层级胶囊 + 1 箭头 + 1 焦点环 = 6 个图元）。
 #[must_use]
 pub fn emit_cascader(
     node: u64,
@@ -399,16 +354,12 @@ pub fn emit_cascader(
     let mut payloads = Vec::with_capacity(label_glyphs.len());
 
     let hovered = state.phase == PointerPhase::Hovered;
-    // 无原生 WinUI 对应控件；触发器对齐 ComboBox：
-    // CornerRadius = ControlCornerRadius = 4，底色 ControlFillColorDefault。
     primitives.push(outlined(
         desc.rect,
         4.0,
         if state.disabled {
-            // ComboBoxBackgroundDisabled = ControlFillColorDisabled。
             Token::CONTROL_DISABLED_BG
         } else if hovered {
-            // ComboBoxBackgroundPointerOver = ControlFillColorSecondary。
             Token::CONTROL_HOVER
         } else {
             Token::CONTROL_FILL
@@ -416,10 +367,8 @@ pub fn emit_cascader(
         if state.disabled {
             Token::CONTROL_DISABLED_BORDER
         } else if state.focused {
-            // ComboBoxBackgroundBorderBrushFocused = FocusStrokeColorOuter。
             Token::OUTLINE_STRONG
         } else {
-            // ComboBoxBorderBrush = ControlElevationBorderBrush。
             Token::CONTROL_STROKE
         },
         1.0,
@@ -453,7 +402,6 @@ pub fn emit_cascader(
         primitives.push(inst);
     }
 
-    // 展开箭头：与 ComboBox 一致，12×12 图标距右沿 14px，故中心在右沿内 20px。
     let chev_cx = desc.rect.max().x - 20.0;
     let chev_cy = desc.rect.origin.y + desc.rect.height() * 0.5;
     curve_stroke(

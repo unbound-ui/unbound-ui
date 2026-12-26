@@ -1,17 +1,3 @@
-//! 自定义 UI Shader 钩子、SPIR-V 校验注册表与参数 Uniform 绑定契约。
-//!
-//! 严格遵循 `unbound-gpu` 既有的 Vulkan 1.3（`ash`）+ SPIR-V + [`CustomViewportPass`] 架构
-//! （不引入 `wgpu` 或 `naga` 冗余后端），面向游戏 HUD 冷却扇形遮罩、描边、流光与自定义血条等效果提供：
-//! * [`UiShaderSpirv`] 与 [`validate_spirv_bytes`]：在触碰 Vulkan 驱动前完成 SPIR-V 魔数、
-//!   4 字节对齐、最小头长与指纹哈希校验；
-//! * [`UiShaderDesc`] 与 [`UiShaderRegistry`]：支持离线编译 SPIR-V 产物注册、
-//!   Push Constants / Uniform Buffer 布局校验与安全热重载；
-//! * [`UiShaderParamBlock`]：面向 `bytemuck::Pod` 的零 `unsafe` 强类型参数载荷封装；
-//! * [`CustomUiShaderHook`]、[`CustomUiShaderPipeline`] 与 [`CustomUiShaderPass`]：
-//!   直接对接 `Renderer::register_viewport_pass` 的安全 Vulkan 1.3 Dynamic Rendering 管线钩子，
-//!   按 `frames_in_flight` 隔离逐帧持久映射 UBO 槽位，并固定 `set = 0`（UBO/占位）与
-//!   `set = 1`（宿主只读 Bindless 图集）描述符集索引契约。
-
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use std::collections::BTreeMap;
@@ -29,25 +15,18 @@ use crate::custom_pass::{
 use crate::device::{GpuError, MemoryKind};
 use crate::shader;
 
-/// SPIR-V 二进制小端序魔数（`0x07230203`）。
 pub const SPIRV_MAGIC: u32 = 0x0723_0203;
 
-/// SPIR-V 最小头部长度（5 个 32 位字 = 20 字节：Magic / Version / Generator / Bound / Schema）。
 pub const SPIRV_MIN_HEADER_BYTES: usize = 20;
 
-/// 自定义 UI Shader Push Constants 最大允许字节数（对齐 Vulkan 1.3 最小保证上限 128B）。
 pub const MAX_UI_SHADER_PUSH_CONSTANT_BYTES: u32 = 128;
 
-/// 自定义 UI Shader 单个 Uniform Buffer 最大允许字节数（64 KiB，对齐 Vulkan `maxUniformBufferRange` 最小保证）。
 pub const MAX_UI_SHADER_UNIFORM_BYTES: u32 = 65_536;
 
-/// 自定义 UI Shader Uniform Buffer 固定的描述符集索引（`set = 0, binding = 0`）。
 pub const UI_SHADER_UBO_SET_INDEX: u32 = 0;
 
-/// 宿主只读 Bindless 图集固定的描述符集索引（`set = 1`，与 `custom_pass` 约定一致）。
 pub const UI_SHADER_BINDLESS_SET_INDEX: u32 = 1;
 
-/// 计算单个在飞帧 UBO 槽位按硬件 `minUniformBufferOffsetAlignment` 向上对齐后的步长（字节）。
 #[must_use]
 pub const fn align_ubo_slot_stride(ubo_size: u64, min_alignment: u64) -> u64 {
     let align = if min_alignment == 0 { 1 } else { min_alignment };
@@ -59,12 +38,10 @@ pub const fn align_ubo_slot_stride(ubo_size: u64, min_alignment: u64) -> u64 {
     }
 }
 
-/// 自定义 UI Shader 强类型唯一标识。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct UiShaderId(pub u64);
 
 impl UiShaderId {
-    /// 返回底层原始 `u64` 数值。
     #[inline]
     #[must_use]
     pub const fn raw(self) -> u64 {
@@ -72,22 +49,16 @@ impl UiShaderId {
     }
 }
 
-/// 自定义 UI Shader 颜色混合模式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum UiShaderBlendMode {
-    /// 预乘 Alpha 混合（默认，匹配主 UI 与 `LiveMotionPipeline` 约定）。
     #[default]
     PremultipliedAlpha,
-    /// 标准非预乘 Alpha 混合（`SrcAlpha / OneMinusSrcAlpha`）。
     AlphaBlend,
-    /// 加法混合（适合流光、发光特效）。
     Additive,
-    /// 关闭混合（直接覆写颜色目标）。
     Opaque,
 }
 
 impl UiShaderBlendMode {
-    /// 转换为 Vulkan 颜色附件混合状态。
     pub fn vk_color_blend_attachment(self) -> vk::PipelineColorBlendAttachmentState {
         let base = vk::PipelineColorBlendAttachmentState::default()
             .color_write_mask(vk::ColorComponentFlags::RGBA);
@@ -121,32 +92,19 @@ impl UiShaderBlendMode {
     }
 }
 
-/// 自定义 UI Shader 校验、管线构建与运行时录制错误。
 #[derive(Debug)]
 pub enum UiShaderError {
-    /// SPIR-V 字节流为空或不足 20 字节头部长度。
     SpirvTooShort { actual: usize },
-    /// SPIR-V 字节长度不是 4 的整数倍。
     SpirvUnaligned { actual: usize },
-    /// SPIR-V 头部魔数不等于 `0x07230203`。
     InvalidSpirvMagic { found: u32 },
-    /// 着色器名称或入口点为空或含非法 NUL 字节。
     InvalidEntryPoint(String),
-    /// Push Constant 字节数超出上限或未按 4 字节对齐。
     InvalidPushConstantSize { size: u32 },
-    /// Uniform Buffer 字节数超出上限或未按 16 字节对齐。
     InvalidUniformBufferSize { size: u32 },
-    /// 传入参数块大小超过着色器声明的绑定容量。
     ParameterSizeMismatch { expected: usize, actual: usize },
-    /// 着色器声明启用宿主 Bindless 图集，但宿主上下文缺少有效的描述符集布局或句柄。
     MissingHostBindlessAtlas,
-    /// 传入的在飞帧槽位超出管线分配的 UBO 槽位数量。
     InvalidFrameSlot { slot: usize, slot_count: usize },
-    /// 管线尚未构建或已销毁。
     PipelineNotReady,
-    /// 指定的着色器 ID 未在注册表中注册。
     UnknownShader(UiShaderId),
-    /// 底层 Vulkan 错误。
     Gpu(GpuError),
 }
 
@@ -202,10 +160,6 @@ impl From<GpuError> for UiShaderError {
     }
 }
 
-/// 校验离线编译 SPIR-V 字节流并解码为 `Vec<u32>` 字数组。
-///
-/// # Errors
-/// 当字节流为空、过短、未按 4 字节对齐或魔数不匹配时返回 [`UiShaderError`]。
 pub fn validate_spirv_bytes(bytes: &[u8]) -> Result<Vec<u32>, UiShaderError> {
     if bytes.len() < SPIRV_MIN_HEADER_BYTES {
         return Err(UiShaderError::SpirvTooShort {
@@ -227,7 +181,6 @@ pub fn validate_spirv_bytes(bytes: &[u8]) -> Result<Vec<u32>, UiShaderError> {
     })
 }
 
-/// 已通过合法性校验的不可变 SPIR-V 着色器字节码载体。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UiShaderSpirv {
     words: Vec<u32>,
@@ -235,24 +188,18 @@ pub struct UiShaderSpirv {
 }
 
 impl UiShaderSpirv {
-    /// 从离线编译的 SPIR-V 字节切片构造并完成合法性校验。
-    ///
-    /// # Errors
-    /// 当 SPIR-V 字节流非法时返回 [`UiShaderError`]。
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, UiShaderError> {
         let words = validate_spirv_bytes(bytes)?;
         let hash = fnv1a_64_words(&words);
         Ok(Self { words, hash })
     }
 
-    /// 返回解码后的 SPIR-V 32 位字切片（可直接传给 `vkCreateShaderModule`）。
     #[inline]
     #[must_use]
     pub fn words(&self) -> &[u32] {
         &self.words
     }
 
-    /// 返回确定性 64 位 FNV-1a 内容指纹哈希（用于管线缓存键与热重载变更判定）。
     #[inline]
     #[must_use]
     pub const fn hash(&self) -> u64 {
@@ -260,42 +207,27 @@ impl UiShaderSpirv {
     }
 }
 
-/// 自定义 UI Shader 的描述符集布局规划（固定 `set = 0` / `set = 1` 契约，避免 set 索引漂移）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct UiShaderDescriptorPlan {
-    /// `set = 0` 是否包含真实 UBO 绑定（`binding = 0`）。
     pub has_ubo_binding: bool,
-    /// 无 UBO 但启用宿主 Bindless 时，`set = 0` 是否使用空描述符集布局占位以保持 Bindless 固定在 `set = 1`。
     pub needs_empty_set0_placeholder: bool,
-    /// `set = 1` 是否绑定宿主只读 Bindless 图集描述符集。
     pub bind_host_bindless: bool,
-    /// `VkPipelineLayoutCreateInfo::pSetLayouts` 的固定长度（`0`、`1` 或 `2`）。
     pub set_layout_count: usize,
 }
 
-/// 自定义 UI Shader 描述符（离线 SPIR-V 产物 + 混合模式 + 参数绑定布局）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UiShaderDesc {
-    /// 便于诊断与 DevTools 显示的着色器名称。
     pub name: String,
-    /// 着色器入口函数名（默认 `"main"`）。
     pub entry_point: String,
-    /// 可选自定义顶点着色器 SPIR-V；为 `None` 时默认复用内置全屏三角形 `backdrop.vert`。
     pub vertex_spirv: Option<UiShaderSpirv>,
-    /// 自定义片元着色器 SPIR-V。
     pub fragment_spirv: UiShaderSpirv,
-    /// 颜色混合模式。
     pub blend_mode: UiShaderBlendMode,
-    /// Push Constants 字节大小（`0` 表示不使用；非零须 4 字节对齐且 `<= 128`）。
     pub push_constant_size: u32,
-    /// Uniform Buffer 字节大小（`0` 表示不使用；非零须 16 字节对齐且 `<= 65536`，固定绑定于 `set = 0, binding = 0`）。
     pub uniform_buffer_size: u32,
-    /// 是否绑定宿主只读 Bindless 图集描述符集（始终固定于 `set = 1`，与 `custom_pass` 约定一致）。
     pub use_host_bindless_atlas: bool,
 }
 
 impl UiShaderDesc {
-    /// 以片元 SPIR-V 构造默认全屏三角形自定义 UI Shader 描述符。
     #[must_use]
     pub fn new(name: impl Into<String>, fragment_spirv: UiShaderSpirv) -> Self {
         Self {
@@ -310,42 +242,36 @@ impl UiShaderDesc {
         }
     }
 
-    /// 指定自定义顶点着色器 SPIR-V。
     #[must_use]
     pub fn with_vertex_spirv(mut self, vertex_spirv: UiShaderSpirv) -> Self {
         self.vertex_spirv = Some(vertex_spirv);
         self
     }
 
-    /// 指定颜色混合模式。
     #[must_use]
     pub const fn with_blend_mode(mut self, blend_mode: UiShaderBlendMode) -> Self {
         self.blend_mode = blend_mode;
         self
     }
 
-    /// 声明 Push Constants 参数块大小（字节）。
     #[must_use]
     pub const fn with_push_constants(mut self, size_bytes: u32) -> Self {
         self.push_constant_size = size_bytes;
         self
     }
 
-    /// 声明 Uniform Buffer 参数块大小（字节，固定绑定于 `set = 0, binding = 0`）。
     #[must_use]
     pub const fn with_uniform_buffer(mut self, size_bytes: u32) -> Self {
         self.uniform_buffer_size = size_bytes;
         self
     }
 
-    /// 声明是否绑定宿主只读 Bindless 图集描述符集（固定绑定于 `set = 1`）。
     #[must_use]
     pub const fn with_host_bindless_atlas(mut self, enabled: bool) -> Self {
         self.use_host_bindless_atlas = enabled;
         self
     }
 
-    /// 返回当前着色器描述符对应的固定描述符集槽位规划。
     #[must_use]
     pub const fn descriptor_plan(&self) -> UiShaderDescriptorPlan {
         let has_ubo_binding = self.uniform_buffer_size > 0;
@@ -366,10 +292,6 @@ impl UiShaderDesc {
         }
     }
 
-    /// 校验描述符中的入口点与参数布局约束。
-    ///
-    /// # Errors
-    /// 当入口点非法或 Push Constant / UBO 大小越界未对齐时返回 [`UiShaderError`]。
     pub fn validate(&self) -> Result<(), UiShaderError> {
         if self.entry_point.is_empty() || self.entry_point.as_bytes().contains(&0) {
             return Err(UiShaderError::InvalidEntryPoint(self.entry_point.clone()));
@@ -391,10 +313,6 @@ impl UiShaderDesc {
         Ok(())
     }
 
-    /// 校验参数块字节长度是否与当前着色器声明的 Push Constants / Uniform Buffer 布局兼容。
-    ///
-    /// # Errors
-    /// 当参数块超出声明容量或 Push Constants 未按 4 字节对齐时返回 [`UiShaderError`]。
     pub fn validate_param_block(&self, params: &UiShaderParamBlock) -> Result<(), UiShaderError> {
         validate_push_constant_payload(self.push_constant_size, params.push_constants())?;
         let ubo_cap = self.uniform_buffer_size as usize;
@@ -408,7 +326,6 @@ impl UiShaderDesc {
     }
 }
 
-/// 强类型自定义 UI Shader 参数块载体（支持 `bytemuck::Pod` 零 `unsafe` 序列化）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UiShaderParamBlock {
     push_constants: Vec<u8>,
@@ -417,7 +334,6 @@ pub struct UiShaderParamBlock {
 }
 
 impl UiShaderParamBlock {
-    /// 创建空参数块。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -427,7 +343,6 @@ impl UiShaderParamBlock {
         }
     }
 
-    /// 以 `Pod` 结构体初始化 Push Constants 参数块。
     #[must_use]
     pub fn from_push_constants_pod<T: Pod>(value: &T) -> Self {
         Self {
@@ -437,7 +352,6 @@ impl UiShaderParamBlock {
         }
     }
 
-    /// 以 `Pod` 结构体初始化 Uniform Buffer 参数块。
     #[must_use]
     pub fn from_uniform_pod<T: Pod>(value: &T) -> Self {
         Self {
@@ -447,7 +361,6 @@ impl UiShaderParamBlock {
         }
     }
 
-    /// 写入新的 Push Constants `Pod` 参数并递增修订号。
     pub fn set_push_constants_pod<T: Pod>(&mut self, value: &T) {
         self.push_constants.clear();
         self.push_constants
@@ -455,7 +368,6 @@ impl UiShaderParamBlock {
         self.revision = self.revision.saturating_add(1);
     }
 
-    /// 写入新的 Uniform Buffer `Pod` 参数并递增修订号。
     pub fn set_uniform_pod<T: Pod>(&mut self, value: &T) {
         self.uniform_bytes.clear();
         self.uniform_bytes
@@ -463,21 +375,18 @@ impl UiShaderParamBlock {
         self.revision = self.revision.saturating_add(1);
     }
 
-    /// 返回当前 Push Constants 字节视图。
     #[inline]
     #[must_use]
     pub fn push_constants(&self) -> &[u8] {
         &self.push_constants
     }
 
-    /// 返回当前 Uniform Buffer 字节视图。
     #[inline]
     #[must_use]
     pub fn uniform_bytes(&self) -> &[u8] {
         &self.uniform_bytes
     }
 
-    /// 返回参数块单调递增的修订号。
     #[inline]
     #[must_use]
     pub const fn revision(&self) -> u64 {
@@ -485,18 +394,13 @@ impl UiShaderParamBlock {
     }
 }
 
-/// 注册表中的单条自定义 UI Shader 记录。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegisteredUiShader {
-    /// 稳定着色器 ID。
     pub id: UiShaderId,
-    /// 热重载修订号（初始为 `1`，每次热重载单调自增）。
     pub revision: u64,
-    /// 校验通过的着色器描述符。
     pub desc: UiShaderDesc,
 }
 
-/// 纯 CPU 确定性自定义 UI Shader 注册表（支持注册、查询、热重载与注销）。
 #[derive(Debug, Default)]
 pub struct UiShaderRegistry {
     next_id: u64,
@@ -504,7 +408,6 @@ pub struct UiShaderRegistry {
 }
 
 impl UiShaderRegistry {
-    /// 创建空注册表。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -513,10 +416,6 @@ impl UiShaderRegistry {
         }
     }
 
-    /// 注册一个新的自定义 UI Shader 描述符（先校验入口点与绑定布局）。
-    ///
-    /// # Errors
-    /// 当描述符校验失败时返回 [`UiShaderError`]。
     pub fn register(&mut self, desc: UiShaderDesc) -> Result<UiShaderId, UiShaderError> {
         desc.validate()?;
         let id = UiShaderId(self.next_id);
@@ -532,10 +431,6 @@ impl UiShaderRegistry {
         Ok(id)
     }
 
-    /// 热重载已有自定义 UI Shader 的 SPIR-V 与绑定布局，返回最新修订号。
-    ///
-    /// # Errors
-    /// 当 ID 不存在或新描述符校验失败时返回 [`UiShaderError`]。
     pub fn hot_reload(&mut self, id: UiShaderId, desc: UiShaderDesc) -> Result<u64, UiShaderError> {
         desc.validate()?;
         let entry = self
@@ -547,50 +442,40 @@ impl UiShaderRegistry {
         Ok(entry.revision)
     }
 
-    /// 注销指定自定义 UI Shader。
     pub fn unregister(&mut self, id: UiShaderId) -> bool {
         self.entries.remove(&id).is_some()
     }
 
-    /// 按 ID 查询已注册着色器条目。
     #[must_use]
     pub fn get(&self, id: UiShaderId) -> Option<&RegisteredUiShader> {
         self.entries.get(&id)
     }
 
-    /// 返回当前已注册着色器数量。
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
-    /// 判断注册表是否为空。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 }
 
-/// 自定义 UI Shader 帧级参数钩子契约（用于冷却遮罩、血条、流光等每帧动态驱动）。
 pub trait CustomUiShaderHook: Send + Sync + fmt::Debug {
-    /// 返回该钩子绑定的着色器描述符。
     fn shader_desc(&self) -> &UiShaderDesc;
 
-    /// 每帧录制前回调，允许钩子根据帧号更新内部 Uniform / Push Constants 参数。
     fn prepare_frame(&mut self, _frame_index: u64) {}
 
-    /// 返回本帧要绑定的 Push Constants 字节视图。
     fn push_constant_bytes(&self) -> &[u8] {
         &[]
     }
 
-    /// 返回本帧要上传的 Uniform Buffer 字节视图。
     fn uniform_bytes(&self) -> &[u8] {
         &[]
     }
 }
 
-/// 静态参数块实现的内置 [`CustomUiShaderHook`]。
 #[derive(Clone, Debug)]
 struct StaticUiShaderHook {
     desc: UiShaderDesc,
@@ -611,7 +496,6 @@ impl CustomUiShaderHook for StaticUiShaderHook {
     }
 }
 
-/// 指向 `HostVisible | HostCoherent` 帧级环形 UBO 显存的持久映射裸指针包装。
 #[derive(Copy, Clone, Debug)]
 struct MappedUboPtr(*mut u8);
 
@@ -631,7 +515,6 @@ impl MappedUboPtr {
     }
 }
 
-/// 自定义 UI Shader 管线与帧级环形 Uniform Buffer 的 Vulkan 1.3 运行时资源。
 #[derive(Debug)]
 pub struct CustomUiShaderPipeline {
     ubo_set_layout: vk::DescriptorSetLayout,
@@ -656,7 +539,6 @@ impl Default for CustomUiShaderPipeline {
 }
 
 impl CustomUiShaderPipeline {
-    /// 创建尚未挂载设备的空管线占位实例。
     #[must_use]
     pub const fn empty() -> Self {
         Self {
@@ -676,15 +558,6 @@ impl CustomUiShaderPipeline {
         }
     }
 
-    /// 在受控设备上下文中根据 [`UiShaderDesc`] 编译 Vulkan 1.3 Dynamic Rendering 管线并分配帧级环形 UBO。
-    ///
-    /// * 当声明 `uniform_buffer_size > 0` 时，按 `dev.frames_in_flight.max(1)` 分配互不相交的
-    ///   持久映射 UBO 槽位（每槽位按 `minUniformBufferOffsetAlignment` 对齐）与独立 `DescriptorSet`；
-    /// * 当声明 `use_host_bindless_atlas == true` 时，强制要求 `dev.bindless_set_layout` 非空，
-    ///   且始终将其固定于 `set = 1`（无 UBO 时在 `set = 0` 放入空描述符集布局占位）。
-    ///
-    /// # Errors
-    /// 当描述符非法、缺失宿主 Bindless 布局、SPIR-V 不可用、显存分配或管线编译失败时返回 [`GpuError`]。
     pub fn build(
         dev: &ViewportDeviceContext<'_>,
         desc: &UiShaderDesc,
@@ -719,8 +592,6 @@ impl CustomUiShaderPipeline {
         out.use_host_bindless_atlas = desc.use_host_bindless_atlas;
 
         let build_result: Result<(), GpuError> = (|| {
-            // 1. 构建 `set = 0`：存在 UBO 时按 `frames_in_flight` 创建持久映射环形槽位与每帧描述符集；
-            //    无 UBO 但启用宿主 Bindless 时创建空布局占位，确保 Bindless 始终固定在 `set = 1`。
             if plan.has_ubo_binding {
                 let slot_count = dev.frames_in_flight.max(1);
                 let ubo_size = u64::from(desc.uniform_buffer_size);
@@ -838,7 +709,6 @@ impl CustomUiShaderPipeline {
                 };
             }
 
-            // 2. 在栈上组装 PipelineLayout（固定 `set = 0` 为 UBO/占位、`set = 1` 为宿主 Bindless）。
             let mut set_layouts = [vk::DescriptorSetLayout::null(); 2];
             let mut set_layout_count = 0usize;
             if plan.has_ubo_binding || plan.needs_empty_set0_placeholder {
@@ -871,7 +741,6 @@ impl CustomUiShaderPipeline {
                 )?
             };
 
-            // 3. 创建临时 ShaderModule 并构建 Dynamic Rendering 图形管线。
             // SAFETY: `vert_words` 与 `frag_words` 均通过 SPIR-V 魔数与对齐校验。
             let vert_module = unsafe {
                 device.create_shader_module(
@@ -979,38 +848,30 @@ impl CustomUiShaderPipeline {
         Ok(out)
     }
 
-    /// 返回当前管线分配的设备显存字节数（仅统计已分配的 UBO 显存）。
     #[inline]
     #[must_use]
     pub const fn vram_bytes(&self) -> u64 {
         self.ubo_allocation_bytes
     }
 
-    /// 返回已分配的帧级 UBO 槽位数量（未声明 UBO 时为 `0`）。
     #[inline]
     #[must_use]
     pub fn ubo_slot_count(&self) -> usize {
         self.ubo_sets.len()
     }
 
-    /// 返回单个 UBO 槽位按硬件对齐后的字节步长（未声明 UBO 时为 `0`）。
     #[inline]
     #[must_use]
     pub const fn ubo_slot_stride(&self) -> u64 {
         self.ubo_slot_stride
     }
 
-    /// 判断 Vulkan 图形管线是否已就绪。
     #[inline]
     #[must_use]
     pub fn is_ready(&self) -> bool {
         self.pipeline != vk::Pipeline::null()
     }
 
-    /// 将 CPU 侧 Uniform 字节写入指定 `frame_slot` 对应的持久映射 UBO 槽位。
-    ///
-    /// # Errors
-    /// 当传入非空 Uniform 数据但管线未分配 UBO、字节数超出声明容量，或 `frame_slot` 越界时返回 [`UiShaderError`]。
     pub fn write_uniforms(&self, frame_slot: usize, bytes: &[u8]) -> Result<(), UiShaderError> {
         if bytes.is_empty() {
             return Ok(());
@@ -1053,11 +914,6 @@ impl CustomUiShaderPipeline {
         Ok(())
     }
 
-    /// 在活跃 Dynamic Rendering Pass 内录制全屏三角形绘制并绑定参数（热路径零堆分配）。
-    ///
-    /// # Errors
-    /// 当管线未就绪、Push Constants / Uniform 越界或未对齐、`frame_slot` 越界，或声明启用宿主
-    /// Bindless 图集但 `ctx.frame.bindless_set` 为空时返回 [`UiShaderError`]。
     pub fn record_fullscreen_draw(
         &self,
         ctx: &ViewportPassContext<'_>,
@@ -1162,7 +1018,6 @@ impl CustomUiShaderPipeline {
         Ok(())
     }
 
-    /// 确定性销毁全部 Vulkan 管线与 UBO 资源（幂等）。
     pub fn destroy(&mut self, device: &ash::Device) {
         // SAFETY: 调用方保证在 `on_detach` 或构建失败回滚路径执行，无在飞命令引用。
         unsafe {
@@ -1202,7 +1057,6 @@ impl CustomUiShaderPipeline {
     }
 }
 
-/// 将任意 [`CustomUiShaderHook`] 桥接为 [`CustomViewportPass`] 的即插即用渲染 Pass。
 #[derive(Debug)]
 pub struct CustomUiShaderPass {
     viewport_desc: ViewportRenderPassDesc,
@@ -1212,7 +1066,6 @@ pub struct CustomUiShaderPass {
 }
 
 impl CustomUiShaderPass {
-    /// 以静态 [`UiShaderDesc`] 与 [`UiShaderParamBlock`] 构造自定义 UI Shader Pass。
     #[must_use]
     pub fn new(
         viewport_id: ViewportId,
@@ -1232,7 +1085,6 @@ impl CustomUiShaderPass {
         }
     }
 
-    /// 以动态 [`CustomUiShaderHook`] 实现构造自定义 UI Shader Pass。
     #[must_use]
     pub fn from_hook(
         viewport_desc: ViewportRenderPassDesc,
@@ -1246,21 +1098,18 @@ impl CustomUiShaderPass {
         }
     }
 
-    /// 返回当前关联的 [`ViewportRenderPassDesc`]。
     #[inline]
     #[must_use]
     pub const fn viewport_desc(&self) -> &ViewportRenderPassDesc {
         &self.viewport_desc
     }
 
-    /// 判断内部 Vulkan 管线是否已完成挂载编译。
     #[inline]
     #[must_use]
     pub fn is_pipeline_ready(&self) -> bool {
         self.pipeline.is_ready()
     }
 
-    /// 返回最近一次 `record_pass` 录制中捕获的参数或绑定错误（无错时返回 `None`）。
     #[inline]
     #[must_use]
     pub fn last_record_error(&self) -> Option<&UiShaderError> {
@@ -1318,7 +1167,6 @@ impl CustomViewportPass for CustomUiShaderPass {
     }
 }
 
-/// 校验运行时 Push Constants 载荷字节长度与 4 字节对齐约束（禁止静默截断）。
 fn validate_push_constant_payload(declared_size: u32, payload: &[u8]) -> Result<(), UiShaderError> {
     if payload.is_empty() {
         return Ok(());
@@ -1338,7 +1186,6 @@ fn validate_push_constant_payload(declared_size: u32, payload: &[u8]) -> Result<
     Ok(())
 }
 
-/// 确定性 64 位 FNV-1a 哈希（用于 SPIR-V 字数组指纹计算）。
 fn fnv1a_64_words(words: &[u32]) -> u64 {
     const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0000_0100_0000_01b3;
@@ -1394,7 +1241,6 @@ mod tests {
         let frag_a = UiShaderSpirv::from_bytes(shader::live_motion_frag().spirv).expect("frag A");
         let frag_b = UiShaderSpirv::from_bytes(shader::backdrop_frag().spirv).expect("frag B");
 
-        // 校验 Push Constants 与 UBO 边界守卫。
         let bad_pc = UiShaderDesc::new("bad_pc", frag_a.clone()).with_push_constants(132);
         assert!(matches!(
             bad_pc.validate(),
@@ -1415,7 +1261,6 @@ mod tests {
         assert_eq!(registry.len(), 1);
         assert_eq!(registry.get(id).expect("entry").revision, 1);
 
-        // 热重载更新 SPIR-V 与参数布局。
         let updated = UiShaderDesc::new("hud_cooldown_mask_v2", frag_b)
             .with_blend_mode(UiShaderBlendMode::Additive)
             .with_push_constants(16);
@@ -1493,7 +1338,6 @@ mod tests {
             }
         );
 
-        // 无 UBO 但启用 Bindless：必须在 set = 0 放入空布局占位，确保 Bindless 仍位于 set = 1。
         let bindless_only = UiShaderDesc::new("bindless_only", frag.clone())
             .with_host_bindless_atlas(true)
             .descriptor_plan();
@@ -1530,7 +1374,6 @@ mod tests {
         assert_eq!(align_ubo_slot_stride(64, 64), 64);
         assert_eq!(align_ubo_slot_stride(48, 0), 48);
 
-        // 空管线写入非空 UBO 数据应显式报错而非静默忽略。
         let empty = CustomUiShaderPipeline::empty();
         assert!(empty.write_uniforms(0, &[]).is_ok());
         assert!(matches!(
@@ -1541,7 +1384,6 @@ mod tests {
             })
         ));
 
-        // Push Constants 越界或非 4 字节对齐应显式报错，绝不静默截断。
         assert!(validate_push_constant_payload(16, &[]).is_ok());
         assert!(validate_push_constant_payload(16, &[0u8; 16]).is_ok());
         assert!(matches!(

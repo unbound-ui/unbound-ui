@@ -1,8 +1,3 @@
-//! 变换操纵器（TransformGizmo）：八个缩放手柄、一个旋转手柄与实时尺寸气泡。
-//!
-//! 该操纵器按契约处于*屏幕空间*：无论画布如何缩放，其边框与手柄始终保持固定像素大小，
-//! 因此绘制前需先按调用方的缩放倍率转换边界。每个手柄均上报各自带有对应缩放光标的命中区域，
-//! 从而可从任意手柄发起拖拽。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -17,29 +12,18 @@ use crate::primitive::{curve_stroke, glyphs, instance, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
 
-/// 手柄正方形尺寸。
 pub const GRIP_SIZE: f32 = 8.0;
-/// 旋转手柄直径。
 pub const ROTATE_GRIP: f32 = 10.0;
-/// 顶边与旋转手柄之间的间距。
 pub const ROTATE_OFFSET: f32 = 22.0;
-/// 尺寸气泡高度。
 pub const SIZE_BUBBLE: f32 = 20.0;
 
-/// 操纵器描述符。`bounds` 位于**屏幕**空间。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GizmoDesc {
-    /// 选区边界，已投影至屏幕空间。
     pub bounds: Rect,
-    /// 画布缩放倍率，用于保持描边为 1 像素宽。
     pub zoom: f32,
-    /// 旋转手柄偏移距离。
     pub rotate_offset: f32,
-    /// Clockwise OBB rotation angle in radians around `bounds.center()`.
     pub rotation: f32,
-    /// 是否绘制尺寸气泡。
     pub show_size: bool,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
@@ -56,40 +40,34 @@ impl GizmoDesc {
         }
     }
 
-    /// Set the clockwise OBB rotation angle in radians around `bounds.center()`.
     #[must_use]
     pub fn with_rotation(mut self, radians: f32) -> Self {
         self.rotation = if radians.is_finite() { radians } else { 0.0 };
         self
     }
 
-    /// Set the draw order key.
     #[must_use]
     pub fn with_z(mut self, z: u16) -> Self {
         self.z = z;
         self
     }
 
-    /// 隐藏尺寸气泡的同款操纵器。
     #[must_use]
     pub fn without_size(mut self) -> Self {
         self.show_size = false;
         self
     }
 
-    /// 屏幕像素下恒定的细线宽度。
     #[must_use]
     pub fn line_width(&self) -> f32 {
         (1.0 / self.zoom).clamp(0.5, 2.0)
     }
 
-    /// 静息状态下单个手柄的矩形区域。
     #[must_use]
     pub fn grip_rect(&self, handle: Handle) -> Rect {
         grip_rect_rotated(self.bounds, self.rotation, self.rotate_offset, handle)
     }
 
-    /// 在 `radius` 范围内查找 `point` 命中的手柄。
     #[must_use]
     pub fn grip_at(&self, point: Vec2, radius: f32) -> Option<Handle> {
         Handle::hit_rotated(
@@ -101,7 +79,6 @@ impl GizmoDesc {
         )
     }
 
-    /// 尺寸气泡矩形。
     #[must_use]
     pub fn size_bubble_rect(&self, width: f32) -> Rect {
         let max_y = if self.rotation.abs() > 1e-6 {
@@ -121,13 +98,11 @@ impl GizmoDesc {
     }
 }
 
-/// `bounds` 周围 `handle` 对应的手柄矩形。
 #[must_use]
 pub fn grip_rect_for(bounds: Rect, rotate_offset: f32, handle: Handle) -> Rect {
     grip_rect_rotated(bounds, 0.0, rotate_offset, handle)
 }
 
-/// Screen-space grip rectangle for `handle` on an OBB rotated by `rotation` radians.
 #[must_use]
 pub fn grip_rect_rotated(bounds: Rect, rotation: f32, rotate_offset: f32, handle: Handle) -> Rect {
     let centre = handle.position_rotated(bounds, rotation, rotate_offset);
@@ -139,21 +114,13 @@ pub fn grip_rect_rotated(bounds: Rect, rotation: f32, rotate_offset: f32, handle
     Rect::new(centre.x - size * 0.5, centre.y - size * 0.5, size, size)
 }
 
-/// 单个操纵器的发射结果。
 #[derive(Clone, Debug)]
 pub struct GizmoOutput {
-    /// 轮廓线、手柄、辅助线与气泡。
     pub output: WidgetOutput,
-    /// 按 [`Handle::ALL`] 顺序排列的各手柄命中区域。
     pub hits: Vec<(Handle, HitRegion)>,
-    /// 尺寸气泡（若绘制）。
     pub bubble: Option<Rect>,
 }
 
-/// 发射操纵器、当前拖拽预览与尺寸气泡。
-///
-/// `preview` 为来自调用方 [`unbound_canvas::HandleDrag`] 的 `(handle, bounds)`；
-/// 存在时轮廓线跟随预览变化，且被拖拽的手柄高亮显示。
 #[must_use]
 pub fn emit_gizmo(
     node: u64,
@@ -238,7 +205,6 @@ pub fn emit_gizmo(
             Token::OUTLINE_STRONG
         };
         primitives.push(surface(grip.inflate(width), radius + width, ink, desc.z));
-        // 东南角手柄始终预留焦点环槽位；聚焦仅改变其不透明度，使图元数量与状态无关。
         if handle == Handle::SouthEast {
             focus_visual = control
                 .focus_visible
@@ -406,7 +372,6 @@ mod tests {
         let desc = desc().with_rotation(angle);
         let center = desc.bounds.center();
 
-        // 90 deg CW sends North (0, -50) to (+50, 0) and Rotate to (+50 + rotate_offset, 0).
         let rot_grip = desc.grip_rect(Handle::Rotate);
         assert!((rot_grip.center().x - (center.x + 50.0 + desc.rotate_offset)).abs() < 1e-4);
         assert!((rot_grip.center().y - center.y).abs() < 1e-4);
@@ -424,7 +389,6 @@ mod tests {
             .expect("rotate hit");
         assert!((rot_hit.1.bounds.center().x - rot_grip.center().x).abs() < 1e-4);
         assert!((rot_hit.1.bounds.center().y - rot_grip.center().y).abs() < 1e-4);
-        // 4 OBB edges + 1 rotate stem emitted as curve strokes.
         let curve_count = output
             .output
             .primitives

@@ -1,7 +1,3 @@
-//! 支持内联四则表达式求值的增强数值输入框（`ExpressionNumberBox`）。
-//!
-//! 对齐 WinUIEx `ExpressionNumberBox`：内置纯函数四则表达式求值器
-//! [`eval_simple_expression`]，搭配上下步进按钮，在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yNode};
@@ -14,18 +10,12 @@ use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 输入框与步进按钮圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const INPUT_RADIUS: f32 = 4.0;
-/// 底部强调线圆角半径。
 const BAR_RADIUS: f32 = 0.0;
-/// 单个步进按钮宽度（逻辑像素）。
 const STEPPER_WIDTH: f32 = 28.0;
-/// 输入框文本字号（逻辑像素）。
 const INPUT_FONT_SIZE: f32 = 14.0;
-/// 步进箭头描边线宽（逻辑像素）。
 const CHEVRON_STROKE: f32 = 1.25;
 
-/// 递归下降四则表达式解析器。
 struct ExprParser<'a> {
     bytes: &'a [u8],
     pos: usize,
@@ -135,9 +125,6 @@ impl<'a> ExprParser<'a> {
     }
 }
 
-/// 纯函数求值简单四则算术表达式（支持 `+`、`-`、`*`、`/`、括号与一元符号）。
-///
-/// 语法非法、除零或结果非有限值时返回 `None`。
 #[must_use]
 pub fn eval_simple_expression(expr: &str) -> Option<f64> {
     let mut parser = ExprParser::new(expr);
@@ -149,19 +136,14 @@ pub fn eval_simple_expression(expr: &str) -> Option<f64> {
     Some(result)
 }
 
-/// 表达式数值输入框描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExpressionNumberBoxDesc {
-    /// 输入框外框矩形。
     pub rect: Rect,
-    /// 当前输入的算术表达式文本。
     pub expression: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl ExpressionNumberBoxDesc {
-    /// 创建表达式数值输入框描述符。
     #[must_use]
     pub fn new(rect: Rect, expression: impl Into<String>) -> Self {
         Self {
@@ -171,32 +153,27 @@ impl ExpressionNumberBoxDesc {
         }
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 计算当前表达式的求值结果。
     #[must_use]
     pub fn evaluated(&self) -> Option<f64> {
         eval_simple_expression(&self.expression)
     }
 
-    /// 构造标准对等展示示例（适配 `200x36`，表达式 `"120 + 48"`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "120 + 48")
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射表达式数值输入框图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_expression_number_box(
     node: u64,
@@ -206,7 +183,6 @@ pub fn emit_expression_number_box(
     emit_expression_number_box_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射表达式数值输入框图元，并通过外部字形塑形回调绘制表达式文本。
 #[must_use]
 pub fn emit_expression_number_box_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -373,7 +349,6 @@ pub fn emit_expression_number_box_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<G
         &mut primitives,
         &mut payloads,
     );
-
 
     WidgetOutput {
         primitives,

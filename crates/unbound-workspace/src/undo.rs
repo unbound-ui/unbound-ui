@@ -1,41 +1,25 @@
-//! 单窗拓扑撤销栈（`TopologyUndoStack`）。
-//!
-//! 仅记录分屏、合并、同窗停靠与松手提交的分割比例等拓扑变更；
-//! 明确不记录切换激活标签、切换聚焦窗格、拖动预览偏移，且跨窗迁移不做跨窗反向拉回。
-
 use serde::{Deserialize, Serialize};
 
 use crate::id::NodeId;
 use crate::tree::LayoutNode;
 
-/// 拓扑撤销栈默认最大深度。
 pub const DEFAULT_TOPOLOGY_UNDO_LIMIT: usize = 64;
 
-/// 触发拓扑撤销记录的变更类别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TopologyChangeKind {
-    /// 分屏新增窗格。
     Split,
-    /// 合并或关闭窗格导致拓扑坍缩。
     Merge,
-    /// 同窗内标签停靠迁移。
     DockWithinWindow,
-    /// 分隔条拖动松手后的权重提交。
     ResizeCommit,
 }
 
-/// 单窗拓扑快照。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TopologySnapshot {
-    /// 变更前的完整布局树。
     pub root: LayoutNode,
-    /// 变更前的聚焦标签组标识。
     pub focused_group_id: NodeId,
-    /// 本条快照对应的拓扑变更类型。
     pub kind: TopologyChangeKind,
 }
 
-/// 单窗拓扑撤销/重做栈。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TopologyUndoStack {
     undo_entries: Vec<TopologySnapshot>,
@@ -50,7 +34,6 @@ impl Default for TopologyUndoStack {
 }
 
 impl TopologyUndoStack {
-    /// 创建指定最大容量的拓扑撤销栈。
     pub fn new(max_depth: usize) -> Self {
         Self {
             undo_entries: Vec::new(),
@@ -59,7 +42,6 @@ impl TopologyUndoStack {
         }
     }
 
-    /// 压入一条新的拓扑变更快照，并清空已失效的重做分支。
     pub fn push(&mut self, snapshot: TopologySnapshot) {
         self.redo_entries.clear();
         let effective_max = self.max_depth.max(1);
@@ -75,7 +57,6 @@ impl TopologyUndoStack {
         self.undo_entries.push(snapshot);
     }
 
-    /// 执行一次撤销：弹出最近快照并将当前状态压入重做栈。
     pub fn undo(
         &mut self,
         current_root: LayoutNode,
@@ -90,7 +71,6 @@ impl TopologyUndoStack {
         Some(prev)
     }
 
-    /// 执行一次重做：弹出重做快照并将当前状态压回撤销栈。
     pub fn redo(
         &mut self,
         current_root: LayoutNode,
@@ -105,37 +85,30 @@ impl TopologyUndoStack {
         Some(next)
     }
 
-    /// 判断当前是否存在可撤销记录。
     pub fn can_undo(&self) -> bool {
         !self.undo_entries.is_empty()
     }
 
-    /// 判断当前是否存在可重做记录。
     pub fn can_redo(&self) -> bool {
         !self.redo_entries.is_empty()
     }
 
-    /// 返回撤销栈当前条目数。
     pub fn undo_len(&self) -> usize {
         self.undo_entries.len()
     }
 
-    /// 返回重做栈当前条目数。
     pub fn redo_len(&self) -> usize {
         self.redo_entries.len()
     }
 
-    /// 返回撤销栈当前条目的只读切片（按入栈顺序，从最旧到最新）。
     pub fn undo_entries(&self) -> &[TopologySnapshot] {
         &self.undo_entries
     }
 
-    /// 返回重做栈当前条目的只读切片（按压入顺序，从最旧到最新）。
     pub fn redo_entries(&self) -> &[TopologySnapshot] {
         &self.redo_entries
     }
 
-    /// 清空全部撤销与重做历史。
     pub fn clear(&mut self) {
         self.undo_entries.clear();
         self.redo_entries.clear();
@@ -185,7 +158,6 @@ mod tests {
         assert_eq!(stack.undo_entries(), &[s1.clone(), s2.clone(), s3.clone()]);
         assert!(stack.redo_entries().is_empty());
 
-        // 撤销两次：最近快照弹出，当前状态按撤销顺序压入重做栈
         let undone1 = stack.undo(sample_root(10), NodeId::new(10));
         assert_eq!(undone1.as_ref(), Some(&s3));
         assert_eq!(stack.undo_entries(), &[s1.clone(), s2.clone()]);
@@ -201,7 +173,6 @@ mod tests {
             &[expected_redo_1.clone(), expected_redo_2.clone()]
         );
 
-        // 重做一次：弹出最新重做快照，并将当前状态压回撤销栈
         let redone = stack.redo(sample_root(30), NodeId::new(30));
         assert_eq!(redone.as_ref(), Some(&expected_redo_2));
         let expected_undo_after_redo = sample_snapshot(30, TopologyChangeKind::DockWithinWindow);
@@ -211,7 +182,6 @@ mod tests {
         );
         assert_eq!(stack.redo_entries(), &[expected_redo_1]);
 
-        // 新 push 应清空残留重做分支
         let s4 = sample_snapshot(4, TopologyChangeKind::Merge);
         stack.push(s4.clone());
         assert!(stack.redo_entries().is_empty());

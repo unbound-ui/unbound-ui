@@ -1,52 +1,21 @@
-//! 语义树与无障碍适配器之间的桥接层。
-//!
-//! [`Semantics`] 已负责生成增量 `TreeUpdate`；本模块负责其两侧的双向通道：
-//!
-//! *
-//! * **输出方向（out）**—— 将更新交给传输层（在 Windows 上由
-//!   `Win32A11y` 推送至 UI Automation）；
-//! * **输入方向（in）**—— 将来自辅助技术的 `ActionRequest` 翻译回引擎的
-//!   [`A11yAction`] 及目标节点 ID，使应用 reducer 能像处理指针或键盘事件一样
-//!   处理它。
-//!
-//! 将传输层抽象为 trait 使双向往返可在无头机器上测试：测试可记录跨边界的
-//! 更新内容，并向回注入合成的动作请求。
-//!
-
 use accesskit::{Action, ActionData, ActionRequest, NodeId, TreeUpdate};
 use unbound_a11y::{A11yAction, Semantics};
 
-/// 无障碍更新的输出目标。
 pub trait A11yTransport {
-    /// 向平台适配器发送一次更新。
     fn send(&mut self, update: TreeUpdate);
 
-    /// 平台当前是否需要更新。
-    ///
-    /// 绝大多数传输层始终为真——数据发给谁都一样。只有 UI Automation
-    /// 例外：辅助技术接入之前，Windows 不会消费任何更新。那时的发布
-    /// 不但白费力气，还会把「完整树」从语义树上摘走，等辅助技术真正
-    /// 接入时只剩一截残缺的增量，屏幕阅读器看到的就是个空壳。
-    ///
-    /// 传输层在这里发问，语义树那一侧就能**先问再取**：没人在听的时候
-    /// 一份增量都不构造，整棵树的构建成本也就归零。
     fn wants_update(&self) -> bool {
         true
     }
 }
 
-/// 引擎词汇表中的单条动作请求。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct A11yRequest {
-    /// 目标节点 ID。
     pub node: u64,
-    /// 请求执行的动作。
     pub action: A11yAction,
-    /// `SetValue` 动作携带的新值。
     pub value: Option<String>,
 }
 
-/// 双向无障碍桥接器。
 pub struct A11yBridge<T: A11yTransport> {
     transport: T,
     enabled: bool,
@@ -65,8 +34,6 @@ impl<T: A11yTransport> A11yBridge<T> {
         }
     }
 
-    /// 在平台报告有辅助技术正在监听之前，无障碍功能处于关闭状态。
-    /// 关闭状态下调用发布不会产生任何开销。
     pub fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
     }
@@ -76,20 +43,10 @@ impl<T: A11yTransport> A11yBridge<T> {
         self.enabled
     }
 
-    /// 获取内部传输层，供需要直达平台适配器的外壳使用。
     pub fn transport_mut(&mut self) -> &mut T {
         &mut self.transport
     }
 
-    /// 发布待处理的语义增量（若有）。
-    ///
-    /// 返回是否有更新跨越边界。[`Semantics::reset`] 后的首次调用为完整快照，
-    /// 后续调用均为增量更新。
-    ///
-    /// **先问再取**：传输层说不要，就一格增量都不取。这不只是省力气——
-    /// [`Semantics::take_update`] 是消费式的，取走就不再有。UI Automation
-    /// 在辅助技术接入之前不消费任何更新，那时就取走，等接入时拿到的
-    /// 只会是一截残缺的增量，而不是一棵完整的树。
     pub fn publish(&mut self, semantics: &mut Semantics) -> bool {
         if !self.enabled {
             return false;
@@ -105,10 +62,6 @@ impl<T: A11yTransport> A11yBridge<T> {
         true
     }
 
-    /// 翻译一条传入的动作请求。
-    ///
-    /// 当无障碍未启用或该动作在引擎中无对应项时返回 `None`。
-    ///
     pub fn translate(&mut self, request: &ActionRequest) -> Option<A11yRequest> {
         if !self.enabled {
             return None;
@@ -127,20 +80,17 @@ impl<T: A11yTransport> A11yBridge<T> {
         })
     }
 
-    /// 跨越边界的更新总次数。
     #[must_use]
     pub fn updates(&self) -> u64 {
         self.updates
     }
 
-    /// 跨越边界的动作请求总次数。
     #[must_use]
     pub fn requests(&self) -> u64 {
         self.requests
     }
 }
 
-/// 将 AccessKit 动作映射为引擎动作集。
 #[must_use]
 pub fn engine_action(action: Action) -> Option<A11yAction> {
     Some(match action {
@@ -168,8 +118,6 @@ pub fn engine_action(action: Action) -> Option<A11yAction> {
     })
 }
 
-/// 构建合成动作请求（供测试及暴露自定义协议的适配器使用）。
-///
 #[must_use]
 pub fn action_request(action: Action, node: u64, value: Option<&str>) -> ActionRequest {
     ActionRequest {

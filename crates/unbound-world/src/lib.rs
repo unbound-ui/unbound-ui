@@ -1,26 +1,3 @@
-//! DOD（面向数据设计）UI 世界树：扁平实体、侵入式兄弟链表、脏状态分级。
-//!
-//! 架构约束禁止指针树与 `Rc<RefCell<..>>` 图。此处所有数据均存放在
-//! 由带代际（generational）[`NodeId`] 索引的扁平数组中：
-//!
-//! ```text
-//! nodes:        [ N0 | N1 | N2 | N3 | ... ]   SlotMap<u32, NodeData>
-//! first_child:  [ 1  | 2  | -  | -  | ... ]   intrusive, no Vec<Vec<T>>
-//! next_sibling: [ -  | 3  | -  | -  | ... ]
-//! ```
-//!
-//! 由此带来的关键特性：
-//!
-//! * 添加/移除子节点只需四次整数写入，绝不分配内存；
-//! * 遍历子节点是在连续数组上的索引跳转；
-//! * 已移除节点的槽位复用时会递增代际号，因此过期句柄会被检测到，
-//!   而不会静默寻址到另一个节点。
-//!
-//! 脏状态按架构定义的三个层级拆分：
-//! 仅重绘（paint-only：透明度、颜色、变换）、布局（RelayoutBoundary 内的尺寸/位置）
-//! 与拓扑（树结构或视口变化）。只有最后一种才会强制触发全量重算。
-//!
-
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use std::borrow::Cow;
@@ -39,12 +16,10 @@ pub use render_transform::RenderTransform;
 pub use virtualize::{TreeRow, VirtualGrid, VirtualList, VirtualTree, WindowUpdate};
 
 new_key_type! {
-    /// 节点的稳定代际句柄。
     pub struct NodeId;
 }
 
 impl NodeId {
-    /// 当句柄为哨兵值“无节点”时返回 true。
     #[inline]
     #[must_use]
     pub fn is_none(self) -> bool {
@@ -52,25 +27,18 @@ impl NodeId {
     }
 }
 
-/// “无节点”哨兵值。定义为函数而非 `const`，因为 `slotmap` 1.x 中
-/// `Key::null()` 尚非 `const fn`。
 #[inline]
 #[must_use]
 pub fn no_node() -> NodeId {
     NodeId::null()
 }
 
-/// 应用一次变更的开销级别。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DirtyLevel {
-    /// 无任何变化。
     #[default]
     Clean = 0,
-    /// 仅颜色 / 透明度 / 变换变化：无需重新布局，也无需重新上传几何数据。
     Paint = 1,
-    /// `RelayoutBoundary` 内部的几何尺寸发生变更。
     Layout = 2,
-    /// 树拓扑或视口尺寸发生变更：所有状态均需重新验证。
     Topology = 3,
 }
 
@@ -86,88 +54,48 @@ impl DirtyLevel {
 }
 
 bitflags_like! {
-    /// 3 级节点脏标记：`Paint`（自身绘制/变换）、`Layout`（自身布局）与 `Child`（后代存在脏节点）。
     pub struct DirtyFlags: u8 {
-        /// 仅自身绘制或 `RenderTransform` 变更：不触发 `taffy` 布局重排，也不向祖先传播。
         const PAINT  = 1 << 0;
-        /// 自身布局约束或尺寸变更：向祖先传播直至最近 `RelayoutBoundary` 或根节点。
         const LAYOUT = 1 << 1;
-        /// 子树中存在脏后代：向祖先传播直至根节点，供自顶向下遍历剪枝。
         const CHILD  = 1 << 2;
     }
 }
 
 bitflags_like! {
-    /// 每节点状态位标记，打包在单个 `u32` 中，使节点标记与几何信息
-    /// 共同装入同一个缓存行。
     pub struct NodeState: u32 {
-        /// 固定宽高且溢出不可见：子节点无法改变父节点尺寸，因此布局脏传播止步于此。
-        ///
         const RELAYOUT_BOUNDARY = 1 << 0;
-        /// 节点裁剪其子节点。
         const CLIPS_CHILDREN    = 1 << 1;
-        /// 节点为可滚动容器。
         const SCROLLABLE        = 1 << 2;
-        /// 节点当前正在执行动画（绕过像素网格吸附）。
         const ANIMATING         = 1 << 3;
-        /// 节点连同其子树一并隐藏。
         const HIDDEN            = 1 << 4;
-        /// 节点通过 `Portal` 逃逸出父节点的裁剪区域。
         const PORTAL            = 1 << 5;
-        /// 至少已完成过一次布局计算。
         const LAID_OUT          = 1 << 6;
-        /// 节点属于某个虚拟化窗口。
         const VIRTUALIZED       = 1 << 7;
-        /// 节点绑定了交互动作。
         const INTERACTIVE       = 1 << 8;
-        /// 高频易变节点（如血条、伤害飘字、小地图图标）：每帧直通渲染更新，不污染父链布局缓存。
         const VOLATILE          = 1 << 9;
     }
 }
 
-/// 引擎需要了解的单个节点的全部数据。
 #[derive(Clone, Debug)]
 pub struct NodeData {
-    /// 宿主/声明式构建器发出的节点描述符。
     pub desc: RawNodeDesc,
     pub parent: NodeId,
     pub first_child: NodeId,
     pub last_child: NodeId,
     pub next_sibling: NodeId,
     pub prev_sibling: NodeId,
-    /// 距根节点的深度，用于命中测试与无障碍访问。
     pub depth: u16,
     pub state: NodeState,
-    /// 位于父节点坐标空间内的最终布局矩形（已含偏移）。
     pub rect: Rect,
-    /// 将 `rect` 平移到 UI 层绝对世界空间的矩形。
     pub world_rect: Rect,
-    /// 世界空间中的折叠硬裁剪矩形；`None` 表示“无裁剪”。
     pub clip: Option<Rect>,
-    /// 最多两个圆角父级裁剪槽位，最内层优先。
     pub rounded_clips: [Option<RoundedClip>; 2],
-    /// 预测量固有尺寸（文本、图像）。布局阶段从不调用文本引擎，
-    /// 从而将文本塑形移出布局关键路径。
     pub measure: Option<Vec2>,
-    /// 通用测量指纹：当文本字号、行高、富文本样式、折行策略或全局缩放倍率等测量前提变更时更新，
-    /// 用于在不改动文本字符串与节点样式的情况下精准触发布局标脏与 Taffy 测量缓存失效。
     pub measure_fingerprint: u64,
-    /// `SCROLLABLE` 容器当前的滚动偏移量（逻辑像素）。
-    ///
-    /// 该偏移量会从子节点的世界位置中减去，使内容移动而容器自身保持原地。
-    ///
     pub scroll_offset: Vec2,
-    /// 容器内所有子节点范围的并集。
-    ///
-    /// 用于限制滚动范围：容器绝不能滚动超出其自身内容。
-    ///
     pub content_size: Vec2,
-    /// 生成此节点视图的状态单调代际号。代际号未变的子节点会被视图构建器跳过。
-    ///
     pub state_generation: u64,
-    /// 由 `#[track_caller]` 捕获的源码位置，用于内存检查器报告。
     pub source: &'static core::panic::Location<'static>,
-    /// 激活时触发的绑定动作（若有）。
     pub action: Option<RawAction>,
 }
 
@@ -212,7 +140,6 @@ impl NodeData {
         self.state.contains(NodeState::RELAYOUT_BOUNDARY)
     }
 
-    /// 判断节点是否标记为高频易变（`Volatile`）。
     #[must_use]
     pub fn is_volatile(&self) -> bool {
         self.state.contains(NodeState::VOLATILE)
@@ -224,13 +151,11 @@ impl NodeData {
     }
 }
 
-/// 从祖先节点继承的圆角裁剪。
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct RoundedClip {
     pub rect: Rect,
     pub radii: [f32; 4],
-    /// 超椭圆圆角指数（经 `canonicalize_corner_n` 归一，默认 `2.0`）。
     pub corner_n: f32,
 }
 
@@ -245,7 +170,6 @@ impl Default for RoundedClip {
 }
 
 impl RoundedClip {
-    /// 构造经 6-bit 量化归一的圆角裁剪槽位。
     #[must_use]
     pub fn new(rect: Rect, radii: [f32; 4], corner_n: f32) -> Self {
         Self {
@@ -256,7 +180,6 @@ impl RoundedClip {
     }
 }
 
-/// 零内存分配的扁平化子节点迭代器。
 #[derive(Copy, Clone, Debug)]
 pub struct ChildIter<'a> {
     world: &'a UiWorld,
@@ -280,7 +203,6 @@ impl<'a> Iterator for ChildIter<'a> {
     }
 }
 
-/// 祖先节点迭代器，用于裁剪链折叠与命中测试。
 #[derive(Copy, Clone, Debug)]
 pub struct AncestorIter<'a> {
     world: &'a UiWorld,
@@ -304,23 +226,15 @@ impl<'a> Iterator for AncestorIter<'a> {
     }
 }
 
-/// 节点轻量级语义调试元数据（存于 [`UiWorld`] sidecar 表，不改变 [`RawNodeDesc`] ABI 布局）。
-///
-/// 供 DevTools Elements 树、画布悬停提示与 Styles Identity 面板展示可读的节点语义标识与多语言名称。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NodeDebugMeta {
-    /// 稳定英文语义标识符（如 `"FileBrowser"`、`"ContentGrid"`）。
     pub semantic_id: Option<Cow<'static, str>>,
-    /// 关联的 i18n 词条键（如 `"devtools.node.file_browser"`），快照构建时优先经 `I18nBundle` 解析。
     pub i18n_key: Option<Cow<'static, str>>,
-    /// 直接指定的可读展示名称（无 `i18n_key` 或词条缺失时使用）。
     pub display_name: Option<Cow<'static, str>>,
-    /// 语义角色或控件类别名（如 `"ScrollView"`、`"VirtualList"`、`"TitleBar"`）。
     pub role_name: Option<Cow<'static, str>>,
 }
 
 impl NodeDebugMeta {
-    /// 以指定 `semantic_id` 构造节点调试元数据。
     #[must_use]
     pub fn new(semantic_id: impl Into<Cow<'static, str>>) -> Self {
         Self {
@@ -329,21 +243,18 @@ impl NodeDebugMeta {
         }
     }
 
-    /// 设置关联的 i18n 词条键。
     #[must_use]
     pub fn with_i18n_key(mut self, i18n_key: impl Into<Cow<'static, str>>) -> Self {
         self.i18n_key = Some(i18n_key.into());
         self
     }
 
-    /// 设置直接可读展示名称。
     #[must_use]
     pub fn with_display_name(mut self, display_name: impl Into<Cow<'static, str>>) -> Self {
         self.display_name = Some(display_name.into());
         self
     }
 
-    /// 设置语义角色或控件类别名。
     #[must_use]
     pub fn with_role_name(mut self, role_name: impl Into<Cow<'static, str>>) -> Self {
         self.role_name = Some(role_name.into());
@@ -351,7 +262,6 @@ impl NodeDebugMeta {
     }
 }
 
-/// 单次重建的统计信息，供调试覆盖层与测试使用。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorldStats {
     pub nodes: u32,
@@ -366,7 +276,6 @@ pub struct WorldStats {
 }
 
 impl WorldStats {
-    /// 当上一帧完全无需工作时返回 true。
     #[must_use]
     pub fn is_idle(&self) -> bool {
         self.paint_dirty == 0
@@ -377,7 +286,6 @@ impl WorldStats {
     }
 }
 
-/// UI 世界树。
 pub struct UiWorld {
     nodes: SlotMap<NodeId, NodeData>,
     texts: FxHashMap<NodeId, String>,
@@ -390,7 +298,6 @@ pub struct UiWorld {
     volatile_nodes: FxHashSet<NodeId>,
     topology_dirty: bool,
     root: NodeId,
-    /// 上一次脏传播期间访问过的节点数（用于诊断）。
     visited: u32,
 }
 
@@ -415,7 +322,6 @@ impl core::fmt::Debug for UiWorld {
 }
 
 impl UiWorld {
-    /// 创建仅包含单个根节点的世界树。
     #[must_use]
     pub fn new() -> Self {
         let mut nodes = SlotMap::with_key();
@@ -473,8 +379,6 @@ impl UiWorld {
         self.nodes.get_mut(id)
     }
 
-    /// # Panic 说明
-    /// 当 `id` 不是活跃节点时 panic；可使用 [`Self::contains`] 预先检查。
     #[must_use]
     #[track_caller]
     pub fn node(&self, id: NodeId) -> &NodeData {
@@ -487,8 +391,6 @@ impl UiWorld {
         node
     }
 
-    /// # Panic 说明
-    /// 当 `id` 不是活跃节点时 panic；可使用 [`Self::contains`] 预先检查。
     #[track_caller]
     pub fn node_mut(&mut self, id: NodeId) -> &mut NodeData {
         let active_nodes = self.nodes.len();
@@ -500,11 +402,6 @@ impl UiWorld {
         node
     }
 
-    /// 将新节点作为 `parent` 的最后一个子节点插入。
-    ///
-    /// `source` 应为 `core::panic::Location::caller()`——得益于 `#[track_caller]`，
-    /// 视图构建器会自动传入它，使检查器报告能精准指向构造源码位置。
-    ///
     pub fn insert(
         &mut self,
         parent: NodeId,
@@ -582,13 +479,11 @@ impl UiWorld {
         }
     }
 
-    /// 移除节点及其整棵子树。
     pub fn remove(&mut self, id: NodeId) {
         if !self.nodes.contains_key(id) || id == self.root {
             return;
         }
         self.unlink(id);
-        // 无递归深度优先原地移除（百万节点文档中深层树否则会栈溢出，且消除二次 doomed Vec 分配）。
         let mut stack = vec![id];
         while let Some(current) = stack.pop() {
             let Some(node) = self.nodes.remove(current) else {
@@ -614,8 +509,6 @@ impl UiWorld {
         self.topology_dirty = true;
     }
 
-    /// 将节点从其父节点摘除但不销毁（用于 Portal 领养或虚拟化槽位复用）。
-    ///
     pub fn detach(&mut self, id: NodeId) {
         let Some(old_parent) = self.nodes.get(id).map(|n| n.parent) else {
             return;
@@ -631,12 +524,6 @@ impl UiWorld {
         self.topology_dirty = true;
     }
 
-    /// 将 `parent` 的直接子节点链表原地对齐到 `desired` 声明顺序（ADR-0066）。
-    ///
-    /// - 静态帧快速路径：若现存子节点序列已与 `desired` 完全一致，零分配、零改写、零标脏并返回 `false`；
-    /// - 若存在未出现在 `desired` 中的现存活子节点，保留其既有相对顺序并衔接在 `desired` 之后；
-    /// - 仅当最终链表顺序确实发生变化时原地重连双向链表，清除 `parent` 的 `LAID_OUT` 并标记
-    ///   `layout_dirty` / `paint_dirty` / `topology_dirty`，返回 `true`。
     pub fn sync_children_order(&mut self, parent: NodeId, desired: &[NodeId]) -> bool {
         let Some(parent_node) = self.nodes.get(parent) else {
             return false;
@@ -713,13 +600,11 @@ impl UiWorld {
         true
     }
 
-    /// 将 `id` 移动到 `new_parent` 下作为最后一个子节点。
     pub fn reparent(&mut self, id: NodeId, new_parent: NodeId) {
         if id == new_parent || !self.nodes.contains_key(id) || !self.nodes.contains_key(new_parent)
         {
             return;
         }
-        // 拒绝成环：从新父节点向上回溯绝不能遇到 `id`。
         if self.ancestors(new_parent).any(|a| a == id) {
             return;
         }
@@ -758,7 +643,6 @@ impl UiWorld {
         }
     }
 
-    /// 零分配地迭代节点的直接子节点。
     #[must_use]
     pub fn children(&self, id: NodeId) -> ChildIter<'_> {
         ChildIter {
@@ -771,7 +655,6 @@ impl UiWorld {
         }
     }
 
-    /// 依次迭代 `id` 及其向上直至根节点的全部祖先。
     #[must_use]
     pub fn ancestors(&self, id: NodeId) -> AncestorIter<'_> {
         AncestorIter {
@@ -780,10 +663,6 @@ impl UiWorld {
         }
     }
 
-    /// 深度优先前序遍历。
-    ///
-    /// 兄弟节点按插入顺序（从左到右）输出，且整棵子树会在下一个兄弟节点之前输出。
-    ///
     pub fn walk(&self, root: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         let mut stack = vec![root];
         core::iter::from_fn(move || {
@@ -791,8 +670,6 @@ impl UiWorld {
                 let Some(node) = self.nodes.get(id) else {
                     continue;
                 };
-                // 栈为后进先出，直接沿侵入式双向链表 `last_child -> prev_sibling` 逆序压栈，
-                // 保持从左到右弹出顺序的同时消除每节点临时 `Vec` 分配。
                 let mut child = node.last_child;
                 while !child.is_null() {
                     stack.push(child);
@@ -807,16 +684,11 @@ impl UiWorld {
         })
     }
 
-    /// 直接子节点数量。
     #[must_use]
     pub fn child_count(&self, id: NodeId) -> usize {
         self.children(id).count()
     }
 
-    /// 按稳定语义键查找节点。
-    ///
-    /// 语义键是 diff/记忆化句柄，因此实践中映射是一对一的；
-    /// 若构建器误复用了同一个键，则返回首个匹配项。
     #[must_use]
     pub fn find_key(&self, key: u64) -> Option<NodeId> {
         if key == 0 {
@@ -826,11 +698,6 @@ impl UiWorld {
             .find(|id| self.node(*id).desc.key == key)
     }
 
-    /// 当节点布局描述符发生变更时替换它，并同步派生运行时状态与脏标记。
-    ///
-    /// 仅变更绘制属性（如 `fill`、`border_color`、`text_color`、`shadow_*`、`opacity`、
-    /// `transform`、`z_index`、`cursor_icon` 或颜色编码标志位）时仅标 `paint_dirty`
-    /// （若裁剪容器圆角变化则同步刷新裁剪链），避免高频触发不必要的局部布局求解。
     pub fn set_desc(&mut self, id: NodeId, desc: RawNodeDesc) {
         let Some(node) = self.nodes.get_mut(id) else {
             return;
@@ -873,12 +740,9 @@ impl UiWorld {
             self.mark_topology_dirty();
         } else if layout_changed {
             if is_volatile {
-                // Volatile 节点高频更新直通重绘，不污染父链布局缓存。
                 self.mark_paint_dirty(id);
             } else {
                 self.mark_layout_dirty(id);
-                // 即使节点自身是 RELAYOUT_BOUNDARY，其外框尺寸/绝对定位 inset 变更仍由父节点排版决定，
-                // 必须同步标脏父节点，防止局部 solve_boundaries 锁死旧 origin 导致兄弟节点重叠错位。
                 if outer_geometry_changed && is_boundary && parent != id {
                     self.mark_layout_dirty(parent);
                 }
@@ -891,7 +755,6 @@ impl UiWorld {
         }
     }
 
-    /// 为节点附加文本（替换先前的文本）。
     pub fn set_text(&mut self, id: NodeId, text: impl Into<String>) {
         if !self.nodes.contains_key(id) {
             return;
@@ -909,7 +772,6 @@ impl UiWorld {
         self.texts.get(&id).map(String::as_str)
     }
 
-    /// 设置节点的通用测量指纹；仅当指纹实际发生变化时更新并立即调用 `mark_layout_dirty`。
     pub fn set_measure_fingerprint(&mut self, id: NodeId, fingerprint: u64) {
         let Some(node) = self.nodes.get_mut(id) else {
             return;
@@ -921,13 +783,11 @@ impl UiWorld {
         self.mark_layout_dirty(id);
     }
 
-    /// 读取节点的通用测量指纹（节点不存在时返回 `0`）。
     #[must_use]
     pub fn measure_fingerprint(&self, id: NodeId) -> u64 {
         self.nodes.get(id).map_or(0, |n| n.measure_fingerprint)
     }
 
-    /// 为节点设置或覆盖语义调试元数据（不触发布局或常规绘制标脏）。
     pub fn set_debug_meta(&mut self, id: NodeId, meta: NodeDebugMeta) {
         if !self.nodes.contains_key(id) {
             return;
@@ -935,7 +795,6 @@ impl UiWorld {
         self.debug_metas.insert(id, meta);
     }
 
-    /// 仅在节点尚未设置语义调试元数据时写入默认元数据，不覆盖调用方已显式标注的内容。
     pub fn set_debug_meta_if_absent(&mut self, id: NodeId, meta: NodeDebugMeta) {
         if !self.nodes.contains_key(id) || self.debug_metas.contains_key(&id) {
             return;
@@ -943,18 +802,15 @@ impl UiWorld {
         self.debug_metas.insert(id, meta);
     }
 
-    /// 读取节点的语义调试元数据（若有）。
     #[must_use]
     pub fn debug_meta(&self, id: NodeId) -> Option<&NodeDebugMeta> {
         self.debug_metas.get(&id)
     }
 
-    /// 清除节点的语义调试元数据。
     pub fn clear_debug_meta(&mut self, id: NodeId) {
         self.debug_metas.remove(&id);
     }
 
-    /// 为节点绑定交互动作。
     pub fn bind_action(&mut self, id: NodeId, action: RawAction) {
         if let Some(n) = self.nodes.get_mut(id) {
             n.action = Some(action);
@@ -963,7 +819,6 @@ impl UiWorld {
         self.mark_paint_dirty(id);
     }
 
-    /// 读取节点的纯视觉 [`RenderTransform`]（未显式设置或节点不存在时返回恒等变换）。
     #[must_use]
     pub fn render_transform(&self, id: NodeId) -> RenderTransform {
         self.render_transforms
@@ -972,10 +827,6 @@ impl UiWorld {
             .unwrap_or(RenderTransform::IDENTITY)
     }
 
-    /// 更新节点的纯视觉 [`RenderTransform`]，与 Flexbox 布局彻底解耦。
-    ///
-    /// 仅当变换确实发生变化时标记 `paint_dirty` 与 `transform_dirty` 并返回 `true`，
-    /// 绝不标记 `layout_dirty`、`child_dirty` 或 `topology_dirty`。
     pub fn set_render_transform(&mut self, id: NodeId, transform: RenderTransform) -> bool {
         if !self.nodes.contains_key(id) {
             return false;
@@ -995,12 +846,10 @@ impl UiWorld {
         true
     }
 
-    /// 重置节点的 [`RenderTransform`] 为恒等变换（仅在原变换非恒等时标脏绘制/变换）。
     pub fn clear_render_transform(&mut self, id: NodeId) -> bool {
         self.set_render_transform(id, RenderTransform::IDENTITY)
     }
 
-    /// 计算节点当前 [`RenderTransform`] 在世界空间中的 [`Affine2`] 矩阵。
     #[must_use]
     pub fn render_transform_affine(&self, id: NodeId) -> Affine2 {
         let Some(node) = self.nodes.get(id) else {
@@ -1009,21 +858,15 @@ impl UiWorld {
         self.render_transform(id).to_affine(node.world_rect)
     }
 
-    /// 消费并清空待上传的 `RenderTransform` 脏节点集合。
     pub fn take_transform_dirty(&mut self) -> FxHashSet<NodeId> {
         core::mem::take(&mut self.transform_dirty)
     }
 
-    /// 判断节点是否存在待上传的 `RenderTransform` 变更。
     #[must_use]
     pub fn has_transform_dirty(&self, id: NodeId) -> bool {
         self.transform_dirty.contains(&id)
     }
 
-    /// 标记或取消节点的高频易变（`Volatile`）状态。
-    ///
-    /// `Volatile` 节点适用于每帧高频跳动的血条、伤害飘字、小地图图标：
-    /// 其每帧直通渲染更新，绝不向上污染父链布局缓存。
     pub fn set_volatile(&mut self, id: NodeId, volatile: bool) -> bool {
         let Some(node) = self.nodes.get_mut(id) else {
             return false;
@@ -1042,26 +885,20 @@ impl UiWorld {
         true
     }
 
-    /// 查询节点是否处于 `Volatile` 高频易变旁路模式。
     #[must_use]
     pub fn is_volatile(&self, id: NodeId) -> bool {
         self.nodes.get(id).is_some_and(NodeData::is_volatile)
     }
 
-    /// 遍历当前注册的全部 `Volatile` 节点。
     pub fn volatile_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
         self.volatile_nodes.iter().copied()
     }
 
-    /// 返回当前注册的 `Volatile` 节点数量。
     #[must_use]
     pub fn volatile_count(&self) -> usize {
         self.volatile_nodes.len()
     }
 
-    /// 每帧将全部 `Volatile` 节点直通标记为仅重绘脏，不触碰任何父链布局缓存。
-    ///
-    /// 返回本次直通标记的 `Volatile` 节点数量。
     pub fn flush_volatile_paint(&mut self) -> usize {
         let mut count = 0usize;
         for &id in &self.volatile_nodes {
@@ -1073,15 +910,12 @@ impl UiWorld {
         count
     }
 
-    /// 标记节点为仅重绘脏并立即停止：祖先节点不关心颜色或视觉变换变更，因此无需向上传播。
-    ///
     pub fn mark_paint_dirty(&mut self, id: NodeId) {
         if self.nodes.contains_key(id) {
             self.paint_dirty.insert(id);
         }
     }
 
-    /// 标记节点及其祖先链为 `Child` 脏（表示子树中存在待处理变更），不触发任何节点布局脏。
     pub fn mark_child_dirty(&mut self, id: NodeId) {
         if !self.nodes.contains_key(id) {
             return;
@@ -1102,7 +936,6 @@ impl UiWorld {
         }
     }
 
-    /// 查询节点当前组合的 3 级脏标记（`Paint` / `Layout` / `Child`）。
     #[must_use]
     pub fn dirty_flags(&self, id: NodeId) -> DirtyFlags {
         let mut flags = DirtyFlags::EMPTY;
@@ -1118,13 +951,11 @@ impl UiWorld {
         flags
     }
 
-    /// 判断节点是否带有 `Child` 脏标记。
     #[must_use]
     pub fn has_child_dirty(&self, id: NodeId) -> bool {
         self.child_dirty.contains(&id)
     }
 
-    /// 按深度排序的 `Child` 脏节点只读快照（不排空）。
     #[must_use]
     pub fn child_dirty_snapshot(&self) -> Vec<NodeId> {
         let mut list: Vec<NodeId> = self.child_dirty.iter().copied().collect();
@@ -1132,15 +963,10 @@ impl UiWorld {
         list
     }
 
-    /// 消费并清空 `Child` 脏节点集合。
     pub fn take_child_dirty(&mut self) -> FxHashSet<NodeId> {
         core::mem::take(&mut self.child_dirty)
     }
 
-    /// 标记节点为布局脏，并向上传播**直至最近的重布局边界**；同时沿父链向根节点传播 `Child` 脏。
-    ///
-    /// 若节点标记为 `Volatile`，则直接走高频渲染旁路：仅标记 `paint_dirty`，
-    /// 绝不向父链传播 `layout_dirty` 或 `child_dirty`。
     pub fn mark_layout_dirty(&mut self, id: NodeId) {
         let Some(node) = self.nodes.get(id) else {
             return;
@@ -1152,11 +978,9 @@ impl UiWorld {
         }
         let parent_id = node.parent;
         let is_boundary = node.is_relayout_boundary();
-        // 若节点已在 `layout_dirty` 中，其上溯至最近重布局边界的祖先链必然已标脏，直接 O(1) 截断。
         if !self.layout_dirty.insert(id) {
             return;
         }
-        // 边界自身即为其布局脏停止点，但仍需向祖先链传播 `Child` 脏以便自顶向下遍历剪枝。
         if !is_boundary {
             let mut current = parent_id;
             while !current.is_null() {
@@ -1164,7 +988,6 @@ impl UiWorld {
                 let Some(parent) = self.nodes.get(current) else {
                     break;
                 };
-                // 一旦遇到已标脏祖先或重布局边界即可立即截断，避免同子树批量标脏时重复上溯。
                 if !self.layout_dirty.insert(current) || parent.is_relayout_boundary() {
                     break;
                 }
@@ -1174,11 +997,8 @@ impl UiWorld {
         if !parent_id.is_null() {
             self.propagate_child_dirty_from(parent_id);
         }
-        // 子节点变大可能会改变祖先的测量尺寸，但仅限于边界之内；
-        // 越过边界后尺寸按定义是固定的。
     }
 
-    /// 强制全量重新布局（用于视口调整或根节点样式变更）。
     pub fn mark_topology_dirty(&mut self) {
         self.topology_dirty = true;
     }
@@ -1188,12 +1008,10 @@ impl UiWorld {
         self.topology_dirty
     }
 
-    /// 消费并清空重绘脏节点集合（此后由绘制 Pass 接管）。
     pub fn take_paint_dirty(&mut self) -> FxHashSet<NodeId> {
         core::mem::take(&mut self.paint_dirty)
     }
 
-    /// 需要布局求解的脏节点，按祖先优先排序。
     #[must_use]
     pub fn layout_dirty_sorted(&mut self) -> Vec<NodeId> {
         let mut list: Vec<NodeId> = self.layout_dirty.drain().collect();
@@ -1201,7 +1019,6 @@ impl UiWorld {
         list
     }
 
-    /// 按深度排序的布局脏节点集合只读视图（不排空）。
     #[must_use]
     pub fn layout_dirty_snapshot(&self) -> Vec<NodeId> {
         let mut list: Vec<NodeId> = self.layout_dirty.iter().copied().collect();
@@ -1209,10 +1026,6 @@ impl UiWorld {
         list
     }
 
-    /// 收集待处理布局脏节点所触及的重布局边界。
-    ///
-    /// 这些子树彼此独立，因此布局引擎可以并行求解它们。
-    ///
     #[must_use]
     pub fn dirty_boundaries(&mut self) -> Vec<NodeId> {
         if self.layout_dirty.is_empty() {
@@ -1231,9 +1044,6 @@ impl UiWorld {
                 boundaries.push(self.root);
                 continue;
             }
-            // 常规路径下 `mark_layout_dirty` 已将祖先链标脏至最近边界或根节点，
-            // 因此父节点必在 `layout_dirty` 中，跳过重复上溯与重复推入；
-            // 仅当期间发生过 `reparent` 打破祖先链连续性时回退上溯兜底。
             if self.layout_dirty.contains(&node.parent) {
                 continue;
             }
@@ -1252,16 +1062,11 @@ impl UiWorld {
             boundaries.push(if found.is_null() { self.root } else { found });
         }
         self.layout_dirty.clear();
-        // 按深度排序使祖先先于后代求解，随后去重。`dedup` 仅移除*相邻*的重复元素，
-        // 因此排序必须把相同边界聚在一起：仅按深度排序可能会让两个同深度边界之间
-        // 夹杂第三个边界，导致重复项保留——进而让布局引擎对同一边界求解两次。
-        // 加入 id 作为次级排序键使顺序全序化，从而保证重复边界必然相邻。
         boundaries.sort_by_key(|id| (self.nodes.get(*id).map_or(0, |n| n.depth), *id));
         boundaries.dedup();
         boundaries
     }
 
-    /// 统计重布局边界数量（用于诊断与测试）。
     #[must_use]
     pub fn relayout_boundary_count(&self) -> usize {
         self.nodes
@@ -1270,7 +1075,6 @@ impl UiWorld {
             .count()
     }
 
-    /// 上一次脏传播的统计信息。
     #[must_use]
     pub fn stats(&self) -> WorldStats {
         WorldStats {
@@ -1286,7 +1090,6 @@ impl UiWorld {
         }
     }
 
-    /// 清除所有脏标记（完整帧结束后调用）。
     pub fn clear_dirty(&mut self) {
         self.paint_dirty.clear();
         self.transform_dirty.clear();
@@ -1296,10 +1099,6 @@ impl UiWorld {
         self.visited = 0;
     }
 
-    /// 将计算得到的布局写回世界树，并折叠裁剪链。
-    ///
-    /// 裁剪折叠**在 CPU 上一次性完成**，因此着色器只需处理单个 AABB
-    /// 外加两个圆角槽位。
     pub fn apply_rects(&mut self, rects: &FxHashMap<NodeId, Rect>) {
         for (id, rect) in rects {
             if let Some(node) = self.nodes.get_mut(*id) {
@@ -1311,11 +1110,6 @@ impl UiWorld {
         self.fold_clips(root);
     }
 
-    /// 应用节点子集的矩形结果，并从 `start` 开始重新折叠裁剪链。
-    ///
-    /// 增量求解只触及少数节点；若为刷新 `world_rect`/`clip` 而遍历整棵树，
-    /// 会让 9 个节点的重布局付出与全量布局相同的代价。
-    ///
     pub fn apply_rects_from(
         &mut self,
         rects: &FxHashMap<NodeId, Rect>,
@@ -1334,15 +1128,6 @@ impl UiWorld {
     }
 
     fn fold_clips(&mut self, start: NodeId) {
-        // 增量重折叠从树的*中间*开始，因此 `start` 从祖先继承的硬裁剪与圆角槽位
-        // 无法在局部推导——必须从其父节点获取（父节点已存有向下传递给子节点的完整裁剪）。
-        //
-        //
-        //
-        // 若从空裁剪开始，子树会遗忘其祖先：属于滚动容器或圆角面板内部的内容
-        // 在增量重布局后会逃逸出去，因为折叠过程只看到了边界自身的包围盒。
-        //
-        //
         let (inherited_clip, inherited_rounded) = match self.nodes.get(start) {
             Some(node) if !node.parent.is_null() => match self.nodes.get(node.parent) {
                 Some(parent) => (parent.clip, parent.rounded_clips),
@@ -1364,15 +1149,11 @@ impl UiWorld {
                     .map_or((Rect::ZERO, Vec2::ZERO), |p| {
                         (p.world_rect, p.scroll_offset)
                     });
-                // 父节点的滚动偏移移动的是内容而非容器本身：子节点随滚动而移动。
-                //
                 node.rect.translate(parent_origin.origin - parent_scroll)
             };
             let mut clip = inherited_clip;
             let mut rounded = inherited_rounded;
 
-            // Portal 会逃逸所有祖先裁剪：它绘制在浮层中，
-            // 因此继承父节点的裁剪矩形是错误的。
             if node.state.contains(NodeState::PORTAL) {
                 clip = None;
                 rounded = [None; 2];
@@ -1386,11 +1167,6 @@ impl UiWorld {
                     Some(c) => c.intersect(&own),
                     None => own,
                 });
-                // 着色器最多支持测试两个圆角槽位。若压入第三个嵌套容器会静默丢弃最外层圆弧，
-                // 因此将被丢弃的圆角半径折叠进保留槽位中：矩形求交会把外层圆弧转化为
-                // 保留容器角上的较小等效半径。
-                //
-                //
                 if node.desc.radius.iter().any(|r| *r > 0.0) {
                     let own = RoundedClip::new(world, node.desc.radius, CORNER_N_ROUND);
                     rounded = match (rounded[0], rounded[1]) {
@@ -1409,10 +1185,6 @@ impl UiWorld {
                 }
             }
 
-            // 内容尺寸为所有参与常规流的子节点范围并集（排除隐藏节点与 Portal）：
-            // 它限制了滚动范围，并在尺寸收缩时自动钳制残留的 `scroll_offset`。
-            // 直接沿侵入式链表 `last_child -> prev_sibling` 单趟汇总并逆序压栈，
-            // 保持从左到右弹出顺序的同时消除每节点临时 `Vec` 分配。
             let mut child = node.last_child;
             let mut content = Vec2::ZERO;
             while !child.is_null() {
@@ -1446,10 +1218,6 @@ impl UiWorld {
         }
     }
 
-    /// 设置可滚动容器的滚动偏移量。
-    ///
-    /// 偏移量会被钳制在容器内容范围内，确保滚动绝不会在末尾留出空白。
-    /// 当偏移量发生实际变化时返回 `true`。
     pub fn set_scroll(&mut self, id: NodeId, offset: Vec2) -> bool {
         let Some(node) = self.nodes.get_mut(id) else {
             return false;
@@ -1472,7 +1240,6 @@ impl UiWorld {
         true
     }
 
-    /// 按增量 `delta` 逻辑像素滚动容器（`delta.y > 0` 表示向下滚动）。
     pub fn scroll_by(&mut self, id: NodeId, delta: Vec2) -> bool {
         let Some(node) = self.nodes.get(id) else {
             return false;
@@ -1481,8 +1248,6 @@ impl UiWorld {
         self.set_scroll(id, target)
     }
 
-    /// 朴素全量重布局需访问的节点总数——测试中用作增量路径的对比基线。
-    ///
     #[must_use]
     pub fn full_layout_cost(&self) -> usize {
         self.nodes.len()
@@ -1507,10 +1272,6 @@ fn clamp_finite_scroll(value: f32, max_bound: f32) -> f32 {
     }
 }
 
-/// 判断节点描述符中影响内部布局、文本排版、网格模板或裁剪/可见性结构的字段是否发生变化。
-///
-/// 与 `set_desc` 中的 `outer_geometry_changed` 配合使用：两者均为 `false` 时，
-/// 表示此次变更仅涉及纯绘制或非几何行为字段，只需标记 `paint_dirty`。
 fn layout_inner_or_grid_changed(old: &RawNodeDesc, new: &RawNodeDesc) -> bool {
     const LAYOUT_FLAGS: u32 = NodeFlags::CLIP.bits()
         | NodeFlags::SCROLL_X.bits()
@@ -1538,7 +1299,6 @@ fn layout_inner_or_grid_changed(old: &RawNodeDesc, new: &RawNodeDesc) -> bool {
         || old.grid_row_count != new.grid_row_count
 }
 
-/// 根据节点描述符计算派生状态位（`RELAYOUT_BOUNDARY`、`CLIPS_CHILDREN`、`SCROLLABLE` 等）。
 fn state_from_desc(desc: &RawNodeDesc) -> NodeState {
     let mut state = NodeState::EMPTY;
     let fixed = matches!(desc.width.kind(), unbound_abi::DimUnit::Px)
@@ -1606,7 +1366,6 @@ mod tests {
         assert_eq!(w.node(a).next_sibling, c);
         assert_eq!(w.node(c).prev_sibling, a);
         assert_eq!(w.len(), 3, "root + a + c");
-        // 过期句柄必须被拒绝，绝不能被静默复用。
         assert!(!w.contains(b));
     }
 
@@ -1625,11 +1384,6 @@ mod tests {
         }
     }
 
-    /// 可滚动容器移动其内容，且滚动范围受内容边界限制。
-    /// 若未应用偏移量，子节点会留在原地：容器声明了可滚动，但内容纹丝不动。
-    ///
-    ///
-    ///
     #[test]
     fn scrolling_a_container_translates_its_children_and_clamps() {
         let (mut w, root) = world();
@@ -1647,24 +1401,19 @@ mod tests {
         let before = w.get(child).expect("child").world_rect;
         assert_eq!(before.origin.y, 0.0);
 
-        // 100 高的容器内有 400 高的内容：可用滚动范围为 300 px。
-        //
         assert_eq!(w.get(container).expect("container").content_size.y, 400.0);
         assert!(w.set_scroll(container, Vec2::new(0.0, 120.0)));
         let after = w.get(child).expect("child").world_rect;
         assert_eq!(after.origin.y, -120.0, "the content follows the scroll");
 
-        // 滚动偏移被钳制在内容范围内。
         assert!(w.set_scroll(container, Vec2::new(0.0, 9999.0)));
         assert_eq!(w.get(container).expect("container").scroll_offset.y, 300.0);
         let clamped = w.get(child).expect("child").world_rect;
         assert_eq!(clamped.origin.y, -300.0);
 
-        // 不可滚动的容器不会发生滚动。
         assert!(!w.set_scroll(child, Vec2::new(0.0, 10.0)));
     }
 
-    /// `scroll_by` 是 `set_scroll` 的相对位移形式。
     #[test]
     fn scrolling_by_a_delta_moves_the_content() {
         let (mut w, root) = world();
@@ -1755,7 +1504,6 @@ mod tests {
         assert!(!dirty.contains(&root), "root must not be dirtied");
         assert!(w.stats().nodes_visited <= 4);
 
-        // `dirty_boundaries` 会排空集合，因此需在快照之后执行。
         let boundaries = w.dirty_boundaries();
         assert_eq!(boundaries, vec![card]);
         assert!(w.layout_dirty_snapshot().is_empty());
@@ -1808,12 +1556,9 @@ mod tests {
         w.apply_rects(&rects);
 
         let leaf_node = w.node(leaf);
-        // 世界坐标：world = root.origin(0) + outer.origin(10) + inner.origin(20) + leaf(5)
         assert_eq!(leaf_node.world_rect, Rect::new(35.0, 35.0, 50.0, 50.0));
-        // 裁剪区域为两个祖先裁剪在世界空间中的交集。
         let clip = leaf_node.clip.expect("clipped");
         assert_eq!(clip, Rect::new(30.0, 30.0, 200.0, 200.0));
-        // 最内层的圆角容器位于槽位 0。
         let rounded = leaf_node.rounded_clips[0].expect("rounded clip");
         assert_eq!(rounded.radii, [12.0; 4]);
         assert_eq!(rounded.rect, Rect::new(30.0, 30.0, 200.0, 200.0));
@@ -1849,8 +1594,6 @@ mod tests {
         assert_eq!(slots[0].expect("inner").radii, [8.0; 4]);
         let folded = slots[1].expect("middle slot kept");
         assert_eq!(folded.rect, Rect::new(10.0, 10.0, 380.0, 380.0));
-        // 被丢弃的 40px 外层圆弧投影到保留的中间容器上变为 40 - 10 = 30px，
-        // 因此外层圆角依然可见。
         assert_eq!(folded.radii, [30.0; 4]);
     }
 
@@ -1884,7 +1627,6 @@ mod tests {
         w.clear_dirty();
         w.set_text(label, "hello");
         let stats = w.stats();
-        // 第二次设置不得产生脏标记：对字符串执行比较并交换（compare-and-set）。
         assert_eq!(stats.layout_dirty, 0);
         assert_eq!(w.text(label), Some("hello"));
     }
@@ -1902,15 +1644,6 @@ mod tests {
         assert!(visited.contains(&b));
     }
 
-    /// 兄弟节点必须按插入顺序输出。
-    ///
-    /// 遍历过程将子节点压入栈中，而栈是后进先出的——若不逆序压入，
-    /// 每组兄弟节点都会按**从右到左**的顺序输出。函数注释曾承诺从左到右，
-    /// 且代码库中另外两次树遍历（此处的 `fold_clips` 与 `unbound-layout` 中的 `preorder`）
-    /// 均执行了逆序。按树遍历进行绘制或命中测试的调用方会看到所有节点的子节点顺序颠倒。
-    ///
-    ///
-    ///
     #[test]
     fn walk_yields_siblings_in_insertion_order() {
         let (mut w, root) = world();
@@ -1925,8 +1658,6 @@ mod tests {
         );
     }
 
-    /// 更深层树也需保持同样顺序保证：整棵子树必须在下一个兄弟节点之前输出。
-    ///
     #[test]
     fn walk_yields_a_whole_subtree_before_the_next_sibling() {
         let (mut w, root) = world();
@@ -1938,14 +1669,6 @@ mod tests {
         assert_eq!(visited, vec![root, a, a1, a2, b]);
     }
 
-    /// 增量求解不得丢失边界上方的裁剪链。
-    ///
-    /// `apply_rects_from` 仅重折叠边界子树，但该子树的*有效*裁剪是所有裁剪祖先的交集。
-    /// 从空继承裁剪开始折叠会导致子树遗忘祖先：本应位于滚动容器或圆角面板内的内容
-    /// 在增量重布局后会逃逸出来。
-    ///
-    ///
-    ///
     #[test]
     fn an_incremental_refold_keeps_the_ancestor_clip_chain() {
         let (mut w, root) = world();
@@ -1956,9 +1679,6 @@ mod tests {
                 .flags(NodeFlags::CLIP),
             loc(),
         );
-        // 内层容器比外层容器*更宽*，因此“被祖先裁剪”与“被自身裁剪”的区别清晰可见。
-        //
-        //
         let inner = w.insert(
             outer,
             RawNodeDesc::container()
@@ -1975,12 +1695,9 @@ mod tests {
         rects.insert(leaf, Rect::new(0.0, 0.0, 50.0, 50.0));
         w.apply_rects(&rects);
 
-        // 全量折叠将叶子节点裁剪到外层容器。
         let full = w.node(leaf).clip.expect("clipped");
         assert_eq!(full, Rect::new(10.0, 10.0, 100.0, 100.0));
 
-        // 现在仅重折叠内层子树，模拟增量布局求解的路径。
-        //
         let mut changed = FxHashMap::default();
         changed.insert(inner, Rect::new(0.0, 0.0, 400.0, 400.0));
         changed.insert(leaf, Rect::new(0.0, 0.0, 50.0, 50.0));
@@ -1993,8 +1710,6 @@ mod tests {
         );
     }
 
-    /// 圆角槽位同样适用此保证：增量重折叠不得遗忘边界上方的圆角祖先。
-    ///
     #[test]
     fn an_incremental_refold_keeps_the_ancestor_rounded_clips() {
         let (mut w, root) = world();
@@ -2038,16 +1753,9 @@ mod tests {
         );
     }
 
-    /// 边界列表绝不能两次列出同一个边界。
-    ///
-    /// 此前边界按深度排序后直接 `dedup`——但 `dedup` 仅移除*相邻*的重复项。
-    /// 若两个同深度边界之间夹了第三个边界，重复项就会保留下来，
-    /// 导致布局引擎对同一边界求解两次。
-    ///
     #[test]
     fn dirty_boundaries_never_repeat_a_boundary() {
         let (mut w, root) = world();
-        // 两个相同深度的边界。
         let a = w.insert(
             root,
             RawNodeDesc::container()
@@ -2066,8 +1774,6 @@ mod tests {
         let a_leaf2 = w.insert(a, RawNodeDesc::text(), loc());
         let b_leaf = w.insert(b, RawNodeDesc::text(), loc());
 
-        // `a` 与 `b` 内部均有脏节点。`a` 被记录了两次——对应其内部每个脏节点一次。
-        //
         w.mark_layout_dirty(a_leaf);
         w.mark_layout_dirty(a_leaf2);
         w.mark_layout_dirty(b_leaf);
@@ -2172,13 +1878,11 @@ mod tests {
         let c = w.insert(root, RawNodeDesc::container(), loc());
         w.clear_dirty();
 
-        // 静态帧快速路径：顺序已一致时零标脏
         assert!(!w.sync_children_order(root, &[a, b, c]));
         assert!(!w.topology_dirty());
         assert!(w.layout_dirty.is_empty());
         assert!(w.paint_dirty.is_empty());
 
-        // 声明序变化：重连双向链表并标记脏状态
         assert!(w.sync_children_order(root, &[c, a, b]));
         assert!(w.topology_dirty());
         assert!(!w.layout_dirty.is_empty());
@@ -2194,7 +1898,6 @@ mod tests {
         assert_eq!(w.node(b).prev_sibling, a);
         assert!(w.node(b).next_sibling.is_null());
 
-        // 再次以相同顺序同步：零标脏
         w.clear_dirty();
         assert!(!w.sync_children_order(root, &[c, a, b]));
         assert!(!w.topology_dirty());
@@ -2228,7 +1931,6 @@ mod tests {
         let card = w.insert(root, base, loc());
         w.clear_dirty();
 
-        // 纯绘制属性变更（fill、border_color、opacity、transform、FILL_RGBA 等）仅标 paint_dirty。
         let mut paint_updated = base;
         paint_updated.fill = unbound_abi::pack_rgba8([32, 64, 96, 255]);
         paint_updated.border_color = unbound_abi::pack_rgba8([255, 255, 255, 128]);
@@ -2247,7 +1949,6 @@ mod tests {
         );
         assert!(!stats.topology_dirty);
 
-        // 几何/内边距变更必须标记 layout_dirty。
         w.clear_dirty();
         let mut padding_updated = paint_updated;
         padding_updated.padding = Edges::all(12.0);
@@ -2257,7 +1958,6 @@ mod tests {
             "padding change must mark layout_dirty"
         );
 
-        // 字体尺寸变更（影响文本排版）必须标记 layout_dirty。
         w.clear_dirty();
         let mut font_updated = padding_updated;
         font_updated.font_size = 18.0;
@@ -2267,7 +1967,6 @@ mod tests {
             "font_size change must mark layout_dirty"
         );
 
-        // 边框宽度变更（影响盒模型）必须标记 layout_dirty。
         w.clear_dirty();
         let mut border_updated = font_updated;
         border_updated.border_width = 2.0;
@@ -2286,7 +1985,6 @@ mod tests {
             .flags(NodeFlags::CLIP);
         let card = w.insert(root, base, loc());
 
-        // 仅变更 outline_color 与 OUTLINE_RGBA 标志位：零 layout_dirty，标记 paint_dirty。
         w.clear_dirty();
         let mut color_updated = base;
         color_updated.outline_color = unbound_abi::pack_rgba8([0, 120, 212, 255]);
@@ -2306,7 +2004,6 @@ mod tests {
             "outline_color change must mark paint_dirty"
         );
 
-        // 仅变更 outline_width：零 layout_dirty，标记 paint_dirty。
         w.clear_dirty();
         let mut width_updated = color_updated;
         width_updated.outline_width = 2.0;
@@ -2325,7 +2022,6 @@ mod tests {
             "outline_width change must mark paint_dirty"
         );
 
-        // 仅变更 outline_offset：零 layout_dirty，标记 paint_dirty。
         w.clear_dirty();
         let mut offset_updated = width_updated;
         offset_updated.outline_offset = 1.5;
@@ -2344,7 +2040,6 @@ mod tests {
             "outline_offset change must mark paint_dirty"
         );
 
-        // 仅变更 outline_z_offset：零 layout_dirty，标记 paint_dirty。
         w.clear_dirty();
         let mut z_updated = offset_updated;
         z_updated.outline_z_offset = unbound_abi::OUTLINE_Z_ELEVATED.as_u16_clamped();
@@ -2381,15 +2076,12 @@ mod tests {
         let leaf_b = w.insert(level3, RawNodeDesc::text(), loc());
         w.clear_dirty();
 
-        // 首次标脏从 leaf_a 上溯经过 level3 -> level2 -> level1 -> card 共 4 个祖先。
         w.mark_layout_dirty(leaf_a);
         assert_eq!(w.stats().nodes_visited, 4);
 
-        // 同一节点重复标脏应立即 O(1) 返回，访问祖先数为 0。
         w.mark_layout_dirty(leaf_a);
         assert_eq!(w.stats().nodes_visited, 0);
 
-        // 兄弟节点 leaf_b 标脏时，首跳命中已标脏的 level3 即截断，不再重复上溯至 card。
         w.mark_layout_dirty(leaf_b);
         assert_eq!(w.stats().nodes_visited, 1);
 
@@ -2418,7 +2110,6 @@ mod tests {
         let leaf = w.insert(boundary_a, RawNodeDesc::text(), loc());
         w.clear_dirty();
 
-        // 先在 boundary_a 下标脏 leaf，再将其迁移至未标脏的 boundary_b。
         w.mark_layout_dirty(leaf);
         w.reparent(leaf, boundary_b);
 
@@ -2446,7 +2137,6 @@ mod tests {
         let child = w.insert(root, RawNodeDesc::container(), loc());
         w.remove(child);
 
-        // 1. 过期句柄在 ancestors / walk / set_text / insert 中均不得 panic 或泄漏文本表项。
         assert_eq!(w.ancestors(child).count(), 0);
         assert_eq!(w.walk(child).count(), 0);
         w.set_text(child, "stale text");
@@ -2456,7 +2146,6 @@ mod tests {
         assert_eq!(w.root(), root, "stale parent must not overwrite root");
         assert!(w.node(detached).parent.is_null());
 
-        // 2. 非有限滚动偏移（NaN / +inf / -inf）必须安全钳制且不得 panic。
         let scroller = w.insert(
             root,
             RawNodeDesc::container()
@@ -2517,7 +2206,6 @@ mod tests {
             assert_eq!(w.dirty_flags(root), DirtyFlags::EMPTY);
             assert!(w.has_transform_dirty(badge));
 
-            // 模拟 Taffy 布局求解器：仅在存在拓扑脏或布局脏边界时才触发重算。
             if w.topology_dirty() || !w.dirty_boundaries().is_empty() {
                 taffy_layout_runs += 1;
             }
@@ -2534,12 +2222,10 @@ mod tests {
             "RenderTransform updates must never trigger taffy Flexbox layout"
         );
 
-        // 重复写入相同变换为无操作，不产生冗余绘制脏。
         let current = w.render_transform(badge);
         assert!(!w.set_render_transform(badge, current));
         assert!(w.stats().is_idle());
 
-        // 清空回恒等变换会触发一次绘制/变换上传，仍不触发布局。
         assert!(w.clear_render_transform(badge));
         assert_eq!(w.render_transform(badge), RenderTransform::IDENTITY);
         assert_eq!(w.render_transform_affine(badge), Affine2::IDENTITY);
@@ -2567,7 +2253,6 @@ mod tests {
         let label = w.insert(inner, RawNodeDesc::text(), loc());
         w.clear_dirty();
 
-        // 1. Paint 级脏标记仅命中自身，不向任何父链传播。
         w.mark_paint_dirty(label);
         assert_eq!(w.dirty_flags(label), DirtyFlags::PAINT);
         assert_eq!(w.dirty_flags(inner), DirtyFlags::EMPTY);
@@ -2575,8 +2260,6 @@ mod tests {
         assert_eq!(w.dirty_flags(root), DirtyFlags::EMPTY);
         w.clear_dirty();
 
-        // 2. Layout 级脏标记止步于最近 RelayoutBoundary（left_panel），
-        //    同时 Child 级脏标记沿父链传播至 root，兄弟子树 right_panel 保持干净。
         w.mark_layout_dirty(label);
         assert_eq!(w.dirty_flags(label), DirtyFlags::LAYOUT);
         assert_eq!(w.dirty_flags(inner), DirtyFlags::LAYOUT | DirtyFlags::CHILD);
@@ -2590,7 +2273,6 @@ mod tests {
         assert_eq!(w.dirty_boundaries(), vec![left_panel]);
         w.clear_dirty();
 
-        // 3. 显式 Child 脏标记仅沿祖先链传播，绝不污染布局或绘制脏集合。
         w.mark_child_dirty(inner);
         assert_eq!(w.dirty_flags(inner), DirtyFlags::CHILD);
         assert_eq!(w.dirty_flags(left_panel), DirtyFlags::CHILD);
@@ -2616,7 +2298,6 @@ mod tests {
         assert_eq!(w.volatile_count(), 2);
 
         for frame in 1..=10 {
-            // 每帧直通渲染刷新 + 高频文本/视觉变换/布局变更，均不得污染父链布局缓存。
             assert_eq!(w.flush_volatile_paint(), 2);
             w.set_text(damage_text, format!("-{}", frame * 42));
             w.mark_layout_dirty(hp_bar);
@@ -2638,7 +2319,6 @@ mod tests {
             assert!(w.stats().is_idle());
         }
 
-        // 移除 Volatile 节点会同步清理注册表，解除标记后恢复常规布局传播。
         w.remove(damage_text);
         assert_eq!(w.volatile_count(), 1);
         assert!(w.set_volatile(hp_bar, false));

@@ -1,21 +1,3 @@
-//! 业务层 Guest。
-//!
-//! 本 crate 即为业务层：一个可在 host 保持窗口、Vulkan 设备及所有 GPU 池
-//! 存活的情况下被挂载、卸载与重新挂载的 `cdylib`。它不接触任何图形 API，
-//! 仅依赖轻量级 POD/`Action` crate `unbound-abi`——这使得 guest 的重新编译
-//! 耗时保持在数百毫秒而非数十秒。
-//!
-//!
-//! 两种机制保证了重新挂载的安全性：
-//!
-//! * **分配器劫持。** [`ForwardingAllocator`] 替换 guest 的全局分配器并
-//!   转发至 host 的虚表，使 host 传入并由 guest 填充的 `Vec<u8>` 位于同一堆
-//!   而非两个堆。否则 Windows 会在 `migrate_export` 写入字节时立即损坏堆。
-//! *
-//! * **Schema 指纹。** [`State`] 实现 `StateSchema`；哈希相等时 host 可
-//!   直接移交旧指针，哈希变更时则经由 `migrate_export`/`migrate_import` 迁移。
-//!
-
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use core::ffi::c_void;
@@ -34,15 +16,8 @@ use unbound_abi::plugin::{
 };
 use unbound_abi::schema::StateSchema;
 
-// ---------------------------------------------------------------------------
-// 分配器劫持
-// ---------------------------------------------------------------------------
-
-/// 由 `on_load` 安装的 host 分配器。此前为空指针，因此下方需要回退逻辑：
-/// `on_load` 本身也可能需要分配内存。
 static HOST_ALLOC: AtomicPtr<HostAllocatorVTable> = AtomicPtr::new(core::ptr::null_mut());
 
-/// 将所有分配请求转发至 host 的 guest 分配器。
 struct ForwardingAllocator;
 
 impl ForwardingAllocator {
@@ -86,23 +61,6 @@ unsafe impl GlobalAlloc for ForwardingAllocator {
 #[global_allocator]
 static ALLOCATOR: ForwardingAllocator = ForwardingAllocator;
 
-// ---------------------------------------------------------------------------
-// 状态定义
-// ---------------------------------------------------------------------------
-
-/// 示例列表中的单行数据。
-///
-/// 此处的 `repr(C)` 并非可选。当 schema 哈希匹配时，host 会将*旧*状态
-/// 原样交给*新* guest，因此两次构建必须就字节布局达成一致。在默认 `repr(Rust)`
-/// 下编译器可自由重排字段——实际上它也确实将 `State::count` 移到了偏移 48——
-/// 且不同编译器版本的重排方式可能不同。手写指纹无法防住这种漂移；
-/// 只有固定布局才能保证安全。
-///
-///
-///
-/// `priority` 与 `tags` 在 V1 发布后新增。每行各自作为一条 UBMF 信封传输
-/// （见 [`encode_rows`]），因此 V1 负载仅缺少字段 3 和 4，新 guest 会填充
-/// 默认值而不会丢失行数据。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[repr(C)]
 pub struct Row {
@@ -112,16 +70,9 @@ pub struct Row {
     pub tags: Vec<String>,
 }
 
-// 行自身的布局也是状态布局的一部分：无论 `Row` 长什么样，`Vec<Row>`
-// 始终占 24 字节；若无此项，`Row` 新增字段时指纹不会变化——host 便会
-// 误将旧内存当成布局仍匹配直接交给新 guest。
-//
-//
-// `Row` 改用 `repr(C)` 时更新了种子值：字段列表未变，但字节布局已变，
-// 指纹必须反映这一点。
 unbound_abi::impl_schema_hash!(
     Row,
-    0x524f_5745_4e43, // "ROWNB" + repr(C)
+    0x524f_5745_4e43,
     "label",
     "String",
     0,
@@ -136,9 +87,6 @@ unbound_abi::impl_schema_hash!(
     32,
 );
 
-/// guest 的完整业务状态。
-///
-/// 为何使用 `repr(C)` 请参见 [`Row`]。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[repr(C)]
 pub struct State {
@@ -147,10 +95,6 @@ pub struct State {
     pub rows: Vec<Row>,
 }
 
-// 上方写入 schema 哈希的偏移量即契约：若其与真实布局产生偏移，
-// 指纹便不再描述真实布局，host 的零拷贝快路径也会变得不安全。
-// 在此钉死偏移量，使错误的偏移在编译期失败而非静默削弱哈希。
-//
 const _: () = {
     use core::mem::offset_of;
     assert!(offset_of!(Row, label) == 0);
@@ -167,17 +111,9 @@ const _: () = {
     assert!(core::mem::size_of::<State>() == 56);
 };
 
-// 字段顺序与偏移量即契约：新增 `rows` 会改变哈希，host 将回退到
-// `migrate_*` 而非重新解释旧内存。
-//
-// `Row` 作为嵌套类型列出：其内部变更同样会改变状态布局，
-// 尽管 `Vec<Row>` 本身大小永不改变。
-//
-// `State` 改用 `repr(C)` 时更新了种子值，原因同 `Row`：
-// 字段列表未变，但字节布局已变。
 unbound_abi::impl_schema_hash!(
     State,
-    0x5542_4f55_4e45, // "UNBOUND" + repr(C)
+    0x5542_4f55_4e45,
     nested: [Row],
     "count",
     "i64",
@@ -200,33 +136,20 @@ impl State {
     }
 }
 
-// ---------------------------------------------------------------------------
-// 可迁移状态
-// ---------------------------------------------------------------------------
-
-/// 版本化信封的稳定字段 ID。绝不可复用。
 const FIELD_COUNT: u16 = 1;
 const FIELD_TITLE: u16 = 2;
 const FIELD_ROWS: u16 = 3;
-/// 空 `String` / `Vec` / 零值 `u8` 的 `postcard` 编码。
 const EMPTY_COLLECTION: &[u8] = &[0];
-/// 空行列表：`encode_list` 头部为 `u32` 零值。
 const EMPTY_ROWS: &[u8] = &[0, 0, 0, 0];
-/// 跨 ABI 导入迁移负载的字节上限（64 MiB），防止损坏或恶意大快照触发 OOM。
 const MAX_MIGRATION_BYTES: usize = 64 * 1024 * 1024;
-/// 业务状态允许保留的最大行数上限，防止无界增长耗尽内存。
 const MAX_ROWS: usize = 100_000;
 
-/// 状态的新形态。旧负载中缺失的字段取默认值；缺失 `count` 将返回 host 可见的错误。
-///
 const STATE_FIELDS: &[FieldSpec] = &[
     FieldSpec::required(FIELD_COUNT),
     FieldSpec::optional(FIELD_TITLE, EMPTY_COLLECTION),
     FieldSpec::optional(FIELD_ROWS, EMPTY_ROWS),
 ];
 
-// 行字段 ID。V1 行仅携带 1 和 2；3 和 4 为本版本新增字段，
-// V1 负载在迁移时会取其默认值。
 const ROW_LABEL: u16 = 1;
 const ROW_DONE: u16 = 2;
 const ROW_PRIORITY: u16 = 3;
@@ -239,10 +162,6 @@ const ROW_FIELDS: &[FieldSpec] = &[
     FieldSpec::optional(ROW_TAGS, EMPTY_COLLECTION),
 ];
 
-/// 将行列表编码为自描述信封列表。
-///
-/// # Errors
-/// 透传无法序列化的字段错误。
 pub fn encode_rows(rows: &[Row]) -> Result<Vec<u8>, MigrationError> {
     let mut label_buf = Vec::new();
     let mut tags_buf = Vec::new();
@@ -250,7 +169,6 @@ pub fn encode_rows(rows: &[Row]) -> Result<Vec<u8>, MigrationError> {
         label_buf.clear();
         label_buf = postcard::to_extend(&row.label, core::mem::take(&mut label_buf))
             .map_err(|_| MigrationError::FieldTooLarge)?;
-        // `bool` 与 `u8` 的 postcard 编码恒为单字节，直接在栈上编码避免堆分配。
         let done = [u8::from(row.done)];
         let priority = [row.priority];
         tags_buf.clear();
@@ -265,12 +183,6 @@ pub fn encode_rows(rows: &[Row]) -> Result<Vec<u8>, MigrationError> {
     })
 }
 
-/// 解码行列表，为旧行中缺失的字段填充默认值。
-///
-/// # Errors
-/// 当列表或某行损坏时返回结构性 [`MigrationError`]，缺失必需字段时
-/// 返回 [`MigrationError::MissingField`]。
-///
 pub fn decode_rows(bytes: &[u8]) -> Result<Vec<Row>, MigrationError> {
     migrate_list(bytes, ROW_FIELDS, |fields| {
         Ok(Row {
@@ -282,7 +194,6 @@ pub fn decode_rows(bytes: &[u8]) -> Result<Vec<Row>, MigrationError> {
     })
 }
 
-/// 严格按精确边界解码 `postcard` 字段，拒绝合法值之后的尾随垃圾字节。
 fn decode_exact<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, MigrationError> {
     let (value, rest) = postcard::take_from_bytes(bytes).map_err(|_| MigrationError::Truncated)?;
     if !rest.is_empty() {
@@ -302,22 +213,14 @@ fn row_field<T: serde::de::DeserializeOwned>(
     decode_exact(&field.bytes)
 }
 
-// ---------------------------------------------------------------------------
-// Guest 生命周期
-// ---------------------------------------------------------------------------
-
 unsafe extern "C" fn on_load(alloc: *const HostAllocatorVTable) {
-    // 忽略空指针，防止在已安装 host 分配器后意外切回 System 导致跨堆释放损坏。
     if alloc.is_null() {
         return;
     }
     HOST_ALLOC.store(alloc.cast_mut(), Ordering::Release);
 }
 
-unsafe extern "C" fn on_unload() {
-    // 保留指针原位：卸载 guest 不会使 host 虚表失效，再次 `on_load` 直接覆盖即可。
-    //
-}
+unsafe extern "C" fn on_unload() {}
 
 unsafe extern "C" fn init_state() -> GuestState {
     Box::into_raw(Box::new(State::seed())).cast::<c_void>()
@@ -332,10 +235,7 @@ unsafe extern "C" fn drop_state(state: GuestState) {
     drop(unsafe { Box::from_raw(state.cast::<State>()) });
 }
 
-unsafe extern "C" fn adopt_state(_state: GuestState) {
-    // 无需操作：host 继续持有该指针并在每次调用时传回。
-    // schema 哈希已证明布局完全一致。
-}
+unsafe extern "C" fn adopt_state(_state: GuestState) {}
 
 unsafe extern "C" fn migrate_export(state: GuestState, out: *mut ByteBuffer) {
     if state.is_null() || out.is_null() {
@@ -344,8 +244,6 @@ unsafe extern "C" fn migrate_export(state: GuestState, out: *mut ByteBuffer) {
     // SAFETY: 两个指针均由 host 提供且在本次调用期间存活。
     let state = unsafe { &*state.cast::<State>() };
     let out = unsafe { &mut *out };
-    // 每个字段独立编码，以便新增字段时无需重排旧字段的字节。
-    // `i64` 的 postcard varint 编码最多占 10 字节，在栈上编码避免堆分配。
     let mut count_buf = [0u8; 16];
     let (Ok(count), Ok(title), Ok(rows)) = (
         postcard::to_slice(&state.count, &mut count_buf),
@@ -361,8 +259,6 @@ unsafe extern "C" fn migrate_export(state: GuestState, out: *mut ByteBuffer) {
         Field::new(FIELD_ROWS, &rows),
     ]);
     let Ok(bytes) = envelope else {
-        // 状态无法序列化。报告“无需空间”以免 host 为不存在的负载分配缓冲区。
-        //
         out.len = 0;
         return;
     };
@@ -379,9 +275,6 @@ unsafe extern "C" fn migrate_import(ptr: *const u8, len: usize) -> GuestState {
     }
     // SAFETY: host 传入的正是 `migrate_export` 填充的缓冲区，且上方已限制长度上限。
     let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
-    // 解码失败必须*可见*：返回空指针时 host 会回退到全新状态，
-    // 这比静默返回空种子假装迁移成功要好得多。
-    //
     let Ok(fields) = migrate(bytes, STATE_FIELDS) else {
         return core::ptr::null_mut();
     };
@@ -402,24 +295,16 @@ unsafe extern "C" fn migrate_import(ptr: *const u8, len: usize) -> GuestState {
     Box::into_raw(Box::new(state)).cast::<c_void>()
 }
 
-/// 将 `bytes` 写入 host 缓冲区。
-///
-/// host 拥有内存分配；guest 仅负责填充。缓冲区过小时 guest 不写入数据
-/// 并报告所需大小，以便 host 分配更大缓冲区后重试。
-///
 fn write_bytes(out: &mut ByteBuffer, bytes: &[u8]) {
     let Ok(needed) = u32::try_from(bytes.len()) else {
-        // 超过 `u32::MAX` 无法跨 ABI 表示，报告 0 避免 host 误分配或越界拷贝。
         out.len = 0;
         return;
     };
     if out.ptr.is_null() {
-        // 畸形描述符（非零容量却带空指针）直接拒绝；容量为 0 时按两段式协商回报所需字节数。
         out.len = if out.capacity == 0 { needed } else { 0 };
         return;
     }
     if out.capacity < needed {
-        // 空间不足：报告 host 需要提供的大小。
         out.len = needed;
         return;
     }
@@ -464,7 +349,6 @@ unsafe extern "C" fn reduce(state: GuestState, action: *const RawAction) {
             }
         }
         ActionKind::SetTheme => {
-            // 证明整个业务层本质上只是纯数据。
             state.count = 0;
             state.rows.clear();
         }
@@ -498,7 +382,6 @@ unsafe extern "C" fn build_view(state: GuestState, ctx: *mut HostRenderContext) 
         return;
     }
 
-    // 复用单个临时文本缓冲区，将每帧视图构建的堆分配从 `1 + N` 降至最多 1 次。
     let mut scratch = String::with_capacity(state.title.len().saturating_add(32));
     let _ = write!(&mut scratch, "{} — {} items", state.title, state.rows.len());
     let title_desc = RawNodeDesc::text().size(720.0, 32.0);
@@ -540,7 +423,6 @@ unsafe extern "C" fn snapshot(state: GuestState, out: *mut ByteBuffer) {
     unsafe { migrate_export(state, out) };
 }
 
-/// host 通过 [`unbound_abi::plugin::GUEST_ENTRY_SYMBOL`] 读取的虚表。
 static VTABLE: GuestPluginVTable = GuestPluginVTable {
     abi_version: ABI_VERSION,
     struct_size: core::mem::size_of::<GuestPluginVTable>() as u32,
@@ -557,17 +439,11 @@ static VTABLE: GuestPluginVTable = GuestPluginVTable {
     snapshot,
 };
 
-/// 唯一导出符号。
-///
-/// # Safety
-/// 调用方必须在已加载库的整个生命周期内保持返回指针有效；
-/// 它指向 `static`，因此始终有效。
 #[unsafe(no_mangle)]
 pub extern "C" fn unbound_guest_entry() -> *const GuestPluginVTable {
     &VTABLE
 }
 
-/// 供静态链接的 host 与测试使用的虚表。
 #[must_use]
 pub fn vtable() -> GuestPluginVTable {
     VTABLE
@@ -581,7 +457,6 @@ mod tests {
     fn write_bytes_handles_sizing_malformed_and_valid_buffers() {
         let payload = b"hello-abi";
 
-        // 两段式协商：空指针且容量为 0 时回报所需字节数。
         let mut probe = ByteBuffer {
             ptr: core::ptr::null_mut(),
             capacity: 0,
@@ -590,7 +465,6 @@ mod tests {
         write_bytes(&mut probe, payload);
         assert_eq!(probe.len as usize, payload.len());
 
-        // 畸形描述符：非零容量却带空指针时直接拒绝，回报 0 字节。
         let mut malformed = ByteBuffer {
             ptr: core::ptr::null_mut(),
             capacity: 64,
@@ -599,7 +473,6 @@ mod tests {
         write_bytes(&mut malformed, payload);
         assert_eq!(malformed.len, 0);
 
-        // 容量不足时不写入目标缓冲区，仅回报所需大小。
         let mut small_storage = [0xAAu8; 4];
         let mut small = ByteBuffer {
             ptr: small_storage.as_mut_ptr(),
@@ -610,7 +483,6 @@ mod tests {
         assert_eq!(small.len as usize, payload.len());
         assert_eq!(small_storage, [0xAAu8; 4]);
 
-        // 合法缓冲区完整写入。
         let mut storage = [0u8; 16];
         let mut ok = ByteBuffer {
             ptr: storage.as_mut_ptr(),
@@ -642,7 +514,6 @@ mod tests {
         let decoded = decode_rows(&encoded).expect("rows decode cleanly");
         assert_eq!(decoded, rows);
 
-        // 单行字段追加尾随垃圾字节时必须拒绝解码。
         let mut bad_label = postcard::to_allocvec(&"bad").expect("encode label");
         bad_label.push(0xFF);
         let done = [0u8];
@@ -659,13 +530,11 @@ mod tests {
     #[test]
     fn migrate_import_rejects_oversized_and_trailing_byte_payloads() {
         let dummy = [0u8; 4];
-        // 超出最大迁移负载或 `isize::MAX` 的长度必须返回空指针而非 UB。
         let oversized = unsafe { migrate_import(dummy.as_ptr(), MAX_MIGRATION_BYTES + 1) };
         assert!(oversized.is_null());
         let max_len = unsafe { migrate_import(dummy.as_ptr(), usize::MAX) };
         assert!(max_len.is_null());
 
-        // 字段带尾随多余字节的快照必须拒绝导入。
         let mut bad_count = postcard::to_allocvec(&42i64).expect("encode count");
         bad_count.push(0x01);
         let title = postcard::to_allocvec(&"demo").expect("encode title");
@@ -699,7 +568,6 @@ mod tests {
         assert_eq!(st.count, i64::MAX);
         assert_eq!(st.rows.len(), 1);
 
-        // 下界饱和：从 i64::MIN 撤销不得发生下溢 panic。
         st.count = i64::MIN;
         let undo = RawAction {
             kind: ActionKind::Undo as u32,
@@ -711,7 +579,6 @@ mod tests {
         assert_eq!(st.count, i64::MIN);
         assert!(st.rows.is_empty());
 
-        // 越界自定义索引应被静默忽略。
         st.rows.push(Row {
             label: "first".to_owned(),
             done: false,
@@ -761,7 +628,6 @@ mod tests {
         let state = unsafe { init_state() };
         let mut dummy = 0u8;
 
-        // ABI 版本不匹配时不得触发任何回调。
         CALLS.store(0, Ordering::Relaxed);
         let mut bad_abi = HostRenderContext {
             abi_version: ABI_VERSION + 1,
@@ -776,7 +642,6 @@ mod tests {
         unsafe { build_view(state, &mut bad_abi) };
         assert_eq!(CALLS.load(Ordering::Relaxed), 0);
 
-        // `struct_size` 过小时不得触发任何回调。
         let mut small_ctx = HostRenderContext {
             abi_version: ABI_VERSION,
             struct_size: 8,
@@ -785,7 +650,6 @@ mod tests {
         unsafe { build_view(state, &mut small_ctx) };
         assert_eq!(CALLS.load(Ordering::Relaxed), 0);
 
-        // `push_node` 返回 `NO_NODE` 时应立即终止，不调用 `set_text`/`finish`。
         let mut reject_root = HostRenderContext {
             abi_version: ABI_VERSION,
             struct_size: core::mem::size_of::<HostRenderContext>() as u32,

@@ -1,11 +1,3 @@
-//! 确定性验收：同一动作序列跑两遍，状态与像素必须完全一致。
-//!
-//! 这是 Agent 回归的**前提**。若动作序列的结果依赖真实时间或随机数，
-//! 那么「昨天过的测试今天挂」就无从区分是回归还是抖动，自动化也就失去意义。
-//!
-//! 框架侧的保证是：帧推进只认显式的 `dt`，运行时的时间轴由 `dt` 累加而得，
-//! 绝不掺入真实时钟。
-
 use unbound_agent::{AgentSession, OffscreenPixelSource, TreeSnapshot};
 use unbound_app::prelude::{
     AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
@@ -25,7 +17,6 @@ const TOGGLE_TEXT: &str = "Auto refresh";
 const VIEW_WIDTH: u32 = 640;
 const VIEW_HEIGHT: u32 = 480;
 
-/// 一个会因交互而改变状态的应用。
 struct CounterApp;
 
 struct CounterState {
@@ -65,8 +56,6 @@ impl Application for CounterApp {
 
     fn view(&mut self, state: &Self::State, view: &mut ViewBuilder) {
         view.column(LAYOUT_KEY, |col| {
-            // 状态直接进画面：语义树与像素里都要能看出「点了几次」，
-            // 否则「两次一致」就成了一句空话。
             col.text_primary(
                 STATUS_KEY,
                 format!("count {} / auto {}", state.clicks, state.toggled),
@@ -85,14 +74,12 @@ fn runtime() -> AppRuntime<CounterApp> {
     runtime
 }
 
-/// 准备一个离屏像素源；无 GPU 设备时返回 `None`（测试跳过而非失败）。
 fn offscreen_source() -> Option<OffscreenPixelSource> {
     let _guard = gpu_test_guard();
     let gpu = test_device()?;
     OffscreenPixelSource::with_gpu(gpu, VIEW_WIDTH, VIEW_HEIGHT, 1.0).ok()
 }
 
-/// 跑一串动作，返回结束时的语义树与像素。
 fn run_sequence(
     runtime: &mut AppRuntime<CounterApp>,
     source: &mut OffscreenPixelSource,
@@ -109,7 +96,6 @@ fn run_sequence(
         .expect("the toggle must exist");
     session.toggle(toggle).expect("the toggle must succeed");
 
-    // 固定时长推进：步长恒定，动画落点必然一致。
     session.advance_seconds(0.5);
 
     let tree = session.view().to_tree();
@@ -121,7 +107,6 @@ fn run_sequence(
     (tree, pixels)
 }
 
-/// 同一动作序列跑两遍：语义树必须逐字段相同。
 #[test]
 fn the_same_action_sequence_produces_the_same_semantic_tree() {
     let mut runtime_a = runtime();
@@ -150,7 +135,6 @@ fn the_same_action_sequence_produces_the_same_semantic_tree() {
     );
 }
 
-/// 同一动作序列跑两遍：像素必须逐字节相同。
 #[test]
 fn the_same_action_sequence_produces_the_same_pixels() {
     let Some(mut source) = offscreen_source() else {
@@ -170,7 +154,6 @@ fn the_same_action_sequence_produces_the_same_pixels() {
     assert_eq!(pixels_a, pixels_b, "the two runs must agree on every pixel");
 }
 
-/// 帧步长可配置，且非法步长会被拒绝。
 #[test]
 fn the_frame_step_is_configurable_and_validated() {
     let mut runtime = runtime();
@@ -218,7 +201,6 @@ fn non_finite_actions_and_bounds_assertions_are_rejected_safely() {
         Err(unbound_agent::ActionError::Rejected { .. })
     ));
 
-    // NaN bounds ranges and points must never vacuously pass.
     let nan_width = unbound_agent::session::bounds(
         button,
         unbound_agent::BoundsExpect {
@@ -246,7 +228,6 @@ fn non_finite_actions_and_bounds_assertions_are_rejected_safely() {
     );
     assert!(session.assert(&nan_point).is_err());
 
-    // Overflowing seconds / dt ratio must return cleanly without hanging.
     session.set_frame_dt(1e-30);
     session.advance_seconds(f32::MAX);
 }

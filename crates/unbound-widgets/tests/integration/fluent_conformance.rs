@@ -1,29 +1,15 @@
-//! 自有独有控件的 Fluent 设计规范合规巡检。
-//!
-//! 三合一清单第五节列出的 45 个自有独有控件没有 WinUI 3 一对一参考图，因此不能
-//! 走像素差分；它们依靠本测试守住三条可机械验证的底线：
-//!
-//! 1. 分类与数量稳定（45 个，全部为 [`ControlClass::Exclusive`]）；
-//! 2. 生产代码不出现硬编码颜色构造，所有颜色必须经主题令牌解析；
-//! 3. 圆角字面量只允许 `0`、`4`、`8` 三档（胶囊圆角由高度计算，不写死字面量）。
-//!
-//! 24 种 `ControlState` 组合下的图元数量恒定由 `tests/stable_shape.rs` 统一覆盖，
-//! 本测试不重复探针逻辑，只在文档中保留交叉引用。
-
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use unbound_widgets::WidgetCatalogId;
 use unbound_widgets::canonical::{ControlClass, EXCLUSIVE_COUNT};
 
-/// 跳过注释、字符串与字符字面量，返回推进后的字节下标。
 fn skip_non_code(source: &str, mut i: usize) -> Option<usize> {
     let bytes = source.as_bytes();
     let n = bytes.len();
     if i >= n {
         return None;
     }
-    // 单行注释
     if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'/' {
         i += 2;
         while i < n && bytes[i] != b'\n' {
@@ -31,7 +17,6 @@ fn skip_non_code(source: &str, mut i: usize) -> Option<usize> {
         }
         return Some(i);
     }
-    // 块注释（支持嵌套）
     if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'*' {
         let mut depth = 1usize;
         i += 2;
@@ -48,7 +33,6 @@ fn skip_non_code(source: &str, mut i: usize) -> Option<usize> {
         }
         return Some(i);
     }
-    // 原始字符串 r#"..."# / br#"..."#
     let raw_start = if bytes[i] == b'r' {
         Some(i + 1)
     } else if i + 1 < n && bytes[i] == b'b' && bytes[i + 1] == b'r' {
@@ -80,7 +64,6 @@ fn skip_non_code(source: &str, mut i: usize) -> Option<usize> {
             return Some(n);
         }
     }
-    // 普通字符串 "..." / b"..."
     let str_start = if bytes[i] == b'"' {
         Some(i + 1)
     } else if i + 1 < n && bytes[i] == b'b' && bytes[i + 1] == b'"' {
@@ -100,7 +83,6 @@ fn skip_non_code(source: &str, mut i: usize) -> Option<usize> {
         }
         return Some(n);
     }
-    // 字符字面量 'x' / '\x' / b'x'（避开生命周期标注）
     let char_start = if bytes[i] == b'\'' {
         Some(i + 1)
     } else if i + 1 < n && bytes[i] == b'b' && bytes[i + 1] == b'\'' {
@@ -127,8 +109,6 @@ fn skip_non_code(source: &str, mut i: usize) -> Option<usize> {
     None
 }
 
-/// 按大括号块层级跳过每个 `#[cfg(test)]` 模块或条目，保留其余生产源码，
-/// 避免文件中部的单函数 `#[cfg(test)]` 测试探针截断后半段生产代码。
 fn production_source(source: &str) -> String {
     let bytes = source.as_bytes();
     let n = bytes.len();
@@ -218,7 +198,6 @@ fn production_source(source: &str) -> String {
     out
 }
 
-/// 提取形如 `radius: 12.0`、`.with_radius(6.0)` 与 `.radius(6.0)` 的字面量。
 fn radius_literals(source: &str) -> Vec<&str> {
     let mut literals = Vec::new();
     for line in source.lines() {
@@ -336,7 +315,6 @@ fn exclusive_controls_never_hardcode_colors_or_off_ladder_radii() {
                 failures.push(format!("{}: hardcoded color constructor", path.display()));
             }
             for literal in radius_literals(&source) {
-                // 统一补齐小数形式后比较：`0` 与 `0.0` 等价，`4.0` 与 `4` 等价。
                 let normalized = literal.trim_end_matches(".0");
                 if normalized != "0" && normalized != "4" && normalized != "8" {
                     failures.push(format!("{}: off-ladder radius {literal}", path.display()));
@@ -352,7 +330,6 @@ fn exclusive_controls_never_hardcode_colors_or_off_ladder_radii() {
     );
 }
 
-/// 递归收集目录下所有非测试 `.rs` 源码文件（跳过 `tests.rs` 与 `tests/` 目录）。
 fn collect_non_test_rs_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
     let entries = std::fs::read_dir(dir)
         .unwrap_or_else(|error| panic!("failed to read {}: {error}", dir.display()));
@@ -373,8 +350,6 @@ fn collect_non_test_rs_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// 跨模块静态防回退门禁：禁止 `unbound-settings` 与 `unbound-devtools` 非测试源码出现
-/// 已物理移除的 `ButtonDesc::pill_filter(` 调用及越阶圆角字面量（`3.0` / `11.0` / `13.0`）。
 #[test]
 fn settings_and_devtools_forbid_pill_filter_and_off_ladder_radii() {
     let crates_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -432,7 +407,6 @@ fn settings_and_devtools_forbid_pill_filter_and_off_ladder_radii() {
     );
 }
 
-/// 剥离单行 `//` 注释，避免注释文本干扰静态调用扫描。
 fn strip_line_comments(source: &str) -> String {
     let mut out = String::with_capacity(source.len());
     for line in source.lines() {
@@ -443,7 +417,6 @@ fn strip_line_comments(source: &str) -> String {
     out
 }
 
-/// 在源码中提取指定函数调用的行号与顶层逗号分隔参数列表。
 fn extract_fn_calls(source: &str, fn_name: &str) -> Vec<(usize, Vec<String>)> {
     let bytes = source.as_bytes();
     let name_bytes = fn_name.as_bytes();
@@ -498,12 +471,10 @@ fn extract_fn_calls(source: &str, fn_name: &str) -> Vec<(usize, Vec<String>)> {
     calls
 }
 
-/// 归一化表达式字符串（剔除所有空白字符）用于矩形实参等价比对。
 fn normalize_expr(expr: &str) -> String {
     expr.chars().filter(|ch| !ch.is_whitespace()).collect()
 }
 
-/// 扫描单文件生产代码中的同矩形「背景填充 + 空心边框」拆分违规（同时覆盖 `outlined` 与直接手写 `instance(..., Token::NONE, ..., SubElement::Border, ...)`）。
 fn find_split_hollow_border_violations(prod: &str) -> Vec<String> {
     let mut fill_calls: Vec<(&'static str, usize, String)> = Vec::new();
     for (line, args) in extract_fn_calls(prod, "surface") {
@@ -558,16 +529,10 @@ fn find_split_hollow_border_violations(prod: &str) -> Vec<String> {
     violations
 }
 
-/// 全仓静态防回退守卫（#2102 / #2104）：
-/// 1. 禁止在 `unbound-widgets/src/` 生产代码中重新引入 `.inflate(-1.0)` 内缩填充反模式（全仓零豁免）；
-/// 2. 禁止单背景控件将同矩形填充与空心边框拆分为 `surface`/`surface_color`/`instance(..., SubElement::Background, ...)`
-///    与 `outlined(..., Token::NONE, border, ...)` 或直接手写 `instance(..., Token::NONE, border, ..., SubElement::Border, ...)`，
-///    对 12 个目标单背景控件（A 组 5 个 + B 组 7 个）严格零豁免，仅显式豁免双区异色填充控件与非单背景装饰框/夹具。
 #[test]
 fn single_background_widgets_forbid_inset_and_split_hollow_border() {
     let src_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
 
-    // 12 个目标单背景控件（A 组 5 个内缩控件 + B 组 7 个同位双图元控件）：严禁任何豁免。
     const TARGET_12_SINGLE_BG_WIDGETS: &[&str] = &[
         "button.rs",
         "drop_down_button.rs",
@@ -583,10 +548,8 @@ fn single_background_widgets_forbid_inset_and_split_hollow_border() {
         "tag_input.rs",
     ];
 
-    // 左右双区异色填充控件：必须由两块异色填充与外框空心边框组成，属架构允许豁免。
     const DUAL_ZONE_FILL_EXEMPT: &[&str] = &["split_button.rs", "toggle_split_button.rs"];
 
-    // 非单背景装饰框、动态叠加环与像素对照夹具的显式豁免清单。
     const NON_SINGLE_BG_DECORATIVE_EXEMPT: &[&str] = &[
         "address_bar.rs",
         "color_picker.rs",
@@ -627,14 +590,12 @@ fn single_background_widgets_forbid_inset_and_split_hollow_border() {
             .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
         let prod = strip_line_comments(&production_source(&source));
 
-        // 规则 1：全仓零豁免拦截 `.inflate(-1.0)` 内缩填充反模式。
         if prod.contains(".inflate(-1.0)") {
             failures.push(format!(
                 "{rel}: forbidden .inflate(-1.0) inset fill anti-pattern"
             ));
         }
 
-        // 规则 2：拦截同矩形背景填充 + 空心边框拆分（含 `outlined` 与手写 `instance(..., Token::NONE, ..., SubElement::Border, ...)`）。
         if DUAL_ZONE_FILL_EXEMPT.contains(&rel.as_str())
             || NON_SINGLE_BG_DECORATIVE_EXEMPT.contains(&rel.as_str())
         {

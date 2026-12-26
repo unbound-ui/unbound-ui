@@ -1,11 +1,3 @@
-//! `CustomViewportPass` v2 宿主契约离屏回归测试。
-//!
-//! 在 `UNBOUND_TEST_GPU=cpu`（Mesa Lavapipe）或原生 Vulkan 1.3 设备下验证：
-//! - `ViewportDeviceContext` 受控上下文原语、内存类型查找与加锁 `with_single_time_cmd`；
-//! - `on_attach`、`on_detach`、`vram_bytes` 的注册、替换、注销与 `Renderer::destroy` 确定性顺序；
-//! - `ViewportFrameInfo` 帧序号、槽位、完成代次推进与只读 Bindless 视图透传；
-//! - 两阶段 `pre_render` + `record_pass` 顺序与 `RenderTargetMode::ExternalGraph` 布局兜底。
-
 use std::sync::{Arc, Mutex};
 
 use ash::vk;
@@ -36,7 +28,6 @@ fn empty_scene(generation: u64) -> SceneUpload<'static> {
     }
 }
 
-/// 验证生命周期、显存计量与加锁一次性命令提交的自定义 Pass。
 #[derive(Debug)]
 struct LifecycleVramPass {
     id: ViewportId,
@@ -175,7 +166,6 @@ fn lifecycle_attach_detach_replace_vram_and_destroy_are_deterministic() {
     let mut renderer = Renderer::new(gpu, 64, 64).expect("renderer");
     let events = Arc::new(Mutex::new(Vec::<String>::new()));
 
-    // 1. 模拟 `on_attach` 失败：不得调用 `on_detach`，且不得注册成功。
     let fail_id = ViewportId::new(99);
     let fail_res = renderer.register_viewport_pass(Box::new(LifecycleVramPass::new(
         fail_id,
@@ -188,7 +178,6 @@ fn lifecycle_attach_detach_replace_vram_and_destroy_are_deterministic() {
     assert!(renderer.viewport_ids().is_empty());
     assert!(events.lock().expect("lock").is_empty());
 
-    // 2. 注册 Pass A 并核验 VRAM 汇总与快照盘点。
     let base_vram = renderer.custom_viewport_vram_bytes();
     let id = ViewportId::new(100);
     let buf_bytes = 256 * 1024;
@@ -218,7 +207,6 @@ fn lifecycle_attach_detach_replace_vram_and_destroy_are_deterministic() {
         .expect("pass-a in vram snapshot");
     assert!(vp_entry.allocation_bytes >= buf_bytes);
 
-    // 3. 同一 ViewportId 替换为 Pass B：先 attach 新 Pass，再 detach 旧 Pass。
     let _slot_b = renderer
         .register_viewport_pass(Box::new(LifecycleVramPass::new(
             id,
@@ -233,7 +221,6 @@ fn lifecycle_attach_detach_replace_vram_and_destroy_are_deterministic() {
         vec!["attach:pass-a", "attach:pass-b", "detach:pass-a"]
     );
 
-    // 4. 注销 Pass B：确定性触发 `on_detach` 且显存回落。
     renderer
         .unregister_viewport_pass(id)
         .expect("unregister pass-b");
@@ -248,7 +235,6 @@ fn lifecycle_attach_detach_replace_vram_and_destroy_are_deterministic() {
         ]
     );
 
-    // 5. 逆序注册两个 Pass，验证 `Renderer::destroy` 按 ViewportId 升序确定性 `on_detach` 且仅触发一次。
     renderer
         .register_viewport_pass(Box::new(LifecycleVramPass::new(
             ViewportId::new(102),
@@ -284,7 +270,6 @@ fn lifecycle_attach_detach_replace_vram_and_destroy_are_deterministic() {
     );
 }
 
-/// 验证两阶段 `pre_render` + `record_pass`、`ViewportFrameInfo` 透传与像素回读的自定义 Pass。
 #[derive(Debug)]
 struct TwoPhasePass {
     id: ViewportId,
@@ -480,7 +465,6 @@ fn frame_info_generation_and_two_phase_pre_render_order_and_readback() {
     assert_eq!(*readback_marker.lock().expect("lock"), 0xCAFE_0002);
 }
 
-/// 验证 `RenderTargetMode::ExternalGraph` 下由外部引擎自管 Dynamic Rendering 并由宿主兜底后置屏障。
 #[derive(Debug)]
 struct ExternalGraphPass {
     id: ViewportId,

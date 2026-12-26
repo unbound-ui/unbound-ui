@@ -1,5 +1,3 @@
-//! L2 控制面网关集成测试：安全策略、鉴权、DNS Rebinding 防护、多窗口路由、命令、扩展、`settle` 与 `/mcp`。
-
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
@@ -337,7 +335,6 @@ fn gateway_multi_window_routing_commands_extensions_settle_and_mcp() {
         }
     });
 
-    // 1. 多窗口列表与路由（main vs focused）
     let (st, body) = raw_http_request(&addr, "GET", "/windows", Some(&addr), Some(&auth), None);
     assert_eq!(st, 200);
     let wins: Value = serde_json::from_str(&body).expect("windows json");
@@ -365,7 +362,6 @@ fn gateway_multi_window_routing_commands_extensions_settle_and_mcp() {
     assert_eq!(st, 200);
     assert!(body_focused.contains("Aux Action 0"));
 
-    // 2. 语义动作 + settle 同步验证（在窗口 2 上点击按钮）
     let (st, act_body) = raw_http_request(
         &addr,
         "POST",
@@ -380,7 +376,6 @@ fn gateway_multi_window_routing_commands_extensions_settle_and_mcp() {
     assert!(act_body.contains("Aux Action 1"));
     assert!(act_body.contains("clicks=1 cmds=0 ext=initial"));
 
-    // 3. CommandRegistry 列举与执行
     let (st, cmds_body) = raw_http_request(
         &addr,
         "GET",
@@ -402,7 +397,6 @@ fn gateway_multi_window_routing_commands_extensions_settle_and_mcp() {
     );
     assert_eq!(st, 200);
 
-    // 4. app.* 扩展调用与非 app.* 拒绝
     let (st, ext_body) = raw_http_request(
         &addr,
         "POST",
@@ -437,7 +431,6 @@ fn gateway_multi_window_routing_commands_extensions_settle_and_mcp() {
     assert_eq!(st, 200);
     assert!(tree_after.contains("clicks=0 cmds=1 ext=from-ext"));
 
-    // 5. 原生 /mcp 端点验证
     let (st, mcp_init) = raw_http_request(
         &addr,
         "POST",
@@ -548,14 +541,13 @@ fn stale_manifest_pruned_on_closed_port_even_with_live_pid() {
     let instances_dir = dir.join("instances");
     std::fs::create_dir_all(&instances_dir).expect("mkdir");
 
-    // 绑定一个临时端口后立即释放，模拟进程被强杀或 OS PID 复用后的陈旧清单
     let closed_port = {
         let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind temp");
         l.local_addr().expect("addr").port()
     };
     let stale_manifest = unbound_app::control_plane::InstanceManifest {
         app_name: "stale-test-app".to_owned(),
-        pid: std::process::id(), // 故意使用当前存活 PID 模拟 OS PID 复用
+        pid: std::process::id(),
         addr: format!("127.0.0.1:{closed_port}"),
         ipc_endpoint: None,
         token: Some("stale-token".to_owned()),
@@ -573,7 +565,6 @@ fn stale_manifest_pruned_on_closed_port_even_with_live_pid() {
     .expect("write");
     assert!(stale_path.exists());
 
-    // 启动真实存活网关
     let gw = ControlPlaneGateway::start(ControlPlaneConfig {
         app_name: "stale-test-app".to_owned(),
         policy: unbound_app::control_plane::ControlPlanePolicy::Enabled,
@@ -586,7 +577,6 @@ fn stale_manifest_pruned_on_closed_port_even_with_live_pid() {
     })
     .expect("start live gateway");
 
-    // list_active_manifests 与 select_manifest 必须自动清理陈旧清单，且只选中唯一存活实例
     let selected = select_manifest(&instances_dir, Some("stale-test-app"), None)
         .expect("should auto-prune stale manifest and select live instance");
     assert_eq!(selected.addr, gw.tcp_addr().expect("tcp addr").to_string());
@@ -626,7 +616,6 @@ fn same_process_duplicate_manifest_path_rejected() {
     assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
 
     drop(gw1);
-    // 销毁后应允许重新启动
     let gw2 = ControlPlaneGateway::start(ControlPlaneConfig {
         app_name: "dup-app".to_owned(),
         policy: unbound_app::control_plane::ControlPlanePolicy::Enabled,
@@ -678,7 +667,6 @@ fn staged_gesture_transient_protection_and_mcp_tools() {
         }
     });
 
-    // 1. 开启分阶段手势（语义锚点 + 偏移）
     let (st, begin_body) = raw_http_request(
         &addr,
         "POST",
@@ -698,7 +686,6 @@ fn staged_gesture_transient_protection_and_mcp_tools() {
         .expect("sessionId")
         .to_owned();
 
-    // 2. 手势中途只读查询 /drag/status、/gesture/status 与 /screenshot 绝不结束手势会话
     let (st, drag_body) =
         raw_http_request(&addr, "GET", "/drag/status", Some(&addr), Some(&auth), None);
     assert_eq!(st, 200);
@@ -723,7 +710,6 @@ fn staged_gesture_transient_protection_and_mcp_tools() {
     assert_eq!(status_json["active"], json!(true));
     assert_eq!(status_json["sessionId"].as_str(), Some(session_id.as_str()));
 
-    // 3. 原始窗口坐标默认拒绝，仅在 allowRawCoords=true 时放行
     let (st_reject_raw, _) = raw_http_request(
         &addr,
         "POST",
@@ -748,7 +734,6 @@ fn staged_gesture_transient_protection_and_mcp_tools() {
     );
     assert_eq!(st_allow_raw, 200);
 
-    // 4. hover / modifier / key / wheel / commit 全流程
     for payload in [
         r#"{"action":{"kind":"hover","ms":200}}"#,
         r#"{"action":{"kind":"modifier","alt":true,"shift":true}}"#,
@@ -778,7 +763,6 @@ fn staged_gesture_transient_protection_and_mcp_tools() {
     let commit_json: Value = serde_json::from_str(&commit_body).expect("commit json");
     assert_eq!(commit_json["active"], json!(false));
 
-    // 5. MCP tools/list 与 4 个新增工具调用
     let (st, mcp_list) = raw_http_request(
         &addr,
         "POST",
@@ -880,7 +864,6 @@ fn gesture_lease_timeout_auto_rolls_back_and_physical_preempts() {
         }
     });
 
-    // 1. 开启手势后推进确定性虚拟时钟超过租约阈值 -> 自动安全回滚
     let (st, _) = raw_http_request(
         &addr,
         "POST",
@@ -922,7 +905,6 @@ fn gesture_lease_timeout_auto_rolls_back_and_physical_preempts() {
         Some("leaseExpired")
     );
 
-    // 2. 物理 Esc 抢占取消
     let (st, _) = raw_http_request(
         &addr,
         "POST",
@@ -950,7 +932,6 @@ fn gesture_lease_timeout_auto_rolls_back_and_physical_preempts() {
         Some("humanEscapePreempt")
     );
 
-    // 3. 物理鼠标按下抢占取消
     let (st, _) = raw_http_request(
         &addr,
         "POST",
@@ -986,7 +967,6 @@ fn gesture_lease_timeout_auto_rolls_back_and_physical_preempts() {
 
 #[test]
 fn dnd_inject_drives_virtual_platform_dnd_and_release_mode_rejects_403() {
-    // 1. 允许测试注入模式：验证 POST /dnd 驱动 VirtualPlatformDnD
     let dir_ok = temp_runtime_dir("dnd_ok");
     let cfg_ok = ControlPlaneConfig::default()
         .with_app_name("dnd-ok-app")
@@ -1064,7 +1044,6 @@ fn dnd_inject_drives_virtual_platform_dnd_and_release_mode_rejects_403() {
     drop(gw_ok);
     let _ = std::fs::remove_dir_all(dir_ok);
 
-    // 2. Release 常规 GUI 安全模式（!headless && !allow_test_injectors）：拒绝 /dnd 与 /clock/advance 返回 403
     let dir_rel = temp_runtime_dir("release_guard");
     let cfg_rel = ControlPlaneConfig::default()
         .with_app_name("release-guard-app")
@@ -1102,7 +1081,6 @@ fn dnd_inject_drives_virtual_platform_dnd_and_release_mode_rejects_403() {
         );
     }
 
-    // MCP 工具 dnd_inject 与 clock_advance 在 Release 常规 GUI 模式下同样拒绝
     for tool_req in [
         r#"{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"dnd_inject","arguments":{"dnd":{"kind":"injectLeave"}}}}"#,
         r#"{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"clock_advance","arguments":{"ms":50}}}"#,
@@ -1188,7 +1166,6 @@ impl Application for PrimitivesTestApp {
         use unbound_abi::RawNodeDesc;
         use unbound_app::prelude::{SemanticIntent, SemanticRegion, SemanticRegionSpace};
 
-        // 1. 可悬停并触发 Grab 光标的交互节点
         let grab_rect = Rect::new(24.0, 24.0, 160.0, 44.0);
         let mut grab_btn = ButtonDesc::new(
             grab_rect,
@@ -1202,7 +1179,6 @@ impl Application for PrimitivesTestApp {
         let out = emit_button(CURSOR_GRAB_KEY, &grab_btn, ctrl, &mut []);
         ui.push(CURSOR_GRAB_KEY, out);
 
-        // 2. 带偏移的宿主容器，内部通过 register_semantic_region 上报多个逻辑子区（零额外 Taffy 节点）
         let host_desc = RawNodeDesc::container()
             .size(300.0, 200.0)
             .margin(unbound_abi::Edges {
@@ -1255,7 +1231,6 @@ impl Application for PrimitivesTestApp {
             }
         });
 
-        // 3. 可选触发无头几何规则断言失败的极小交互目标（< 24x24）
         if self.emit_tiny_violation {
             let tiny_desc = RawNodeDesc::container()
                 .size(12.0, 12.0)
@@ -1300,13 +1275,11 @@ fn hover_cursor_clipboard_resize_inspect_http_and_mcp_roundtrip() {
         }
     });
 
-    // 1. 初始 GET /cursor 应为 default
     let (st, cur0_body) = raw_http_request(&addr, "GET", "/cursor", Some(&addr), Some(&auth), None);
     assert_eq!(st, 200, "initial cursor failed: {cur0_body}");
     let cur0: Value = serde_json::from_str(&cur0_body).expect("cursor json");
     assert_eq!(cur0["kind"], json!("default"));
 
-    // 2. POST /hover 悬停到 CURSOR_GRAB_KEY（无按键、不启动手势），应切为 grab 光标并推进时钟
     let (st, hover_body) = raw_http_request(
         &addr,
         "POST",
@@ -1323,7 +1296,6 @@ fn hover_cursor_clipboard_resize_inspect_http_and_mcp_roundtrip() {
     assert_eq!(hover_json["hoveredNode"], json!(CURSOR_GRAB_KEY));
     assert_eq!(hover_json["cursor"]["kind"], json!("grab"));
 
-    // 验证手势状态仍为非活跃（hover 不依赖 gesture begin）
     let (st, gstat_body) = raw_http_request(
         &addr,
         "GET",
@@ -1336,14 +1308,12 @@ fn hover_cursor_clipboard_resize_inspect_http_and_mcp_roundtrip() {
     let gstat: Value = serde_json::from_str(&gstat_body).expect("gesture status");
     assert_eq!(gstat["active"], json!(false));
 
-    // GET /cursor 只读回读与 hover 一致
     let (st, cur1_body) = raw_http_request(&addr, "GET", "/cursor", Some(&addr), Some(&auth), None);
     assert_eq!(st, 200);
     let cur1: Value = serde_json::from_str(&cur1_body).expect("cursor1 json");
     assert_eq!(cur1["kind"], json!("grab"));
     assert_eq!(cur1["hoveredNode"], json!(CURSOR_GRAB_KEY));
 
-    // 3. GET/POST /clipboard（读空 -> set -> get -> write -> clear -> 读空）
     let (st, clip0_body) =
         raw_http_request(&addr, "GET", "/clipboard", Some(&addr), Some(&auth), None);
     assert_eq!(st, 200, "clipboard get failed: {clip0_body}");
@@ -1381,7 +1351,6 @@ fn hover_cursor_clipboard_resize_inspect_http_and_mcp_roundtrip() {
     let clip3: Value = serde_json::from_str(&clip3_body).expect("clip3");
     assert!(clip3.get("text").is_none() || clip3["text"].is_null());
 
-    // 4. POST /resize 动态修改尺寸与 scaleFactor，并验证 WindowSummary 立即同步
     let (st, resize_body) = raw_http_request(
         &addr,
         "POST",
@@ -1403,7 +1372,6 @@ fn hover_cursor_clipboard_resize_inspect_http_and_mcp_roundtrip() {
     assert_eq!(wins[0]["width"], json!(1536));
     assert_eq!(wins[0]["height"], json!(1152));
 
-    // 5. GET /inspect 导出 7 条几何规则结果与全量语义树（含 register_semantic_region 节点）
     let (st, inspect_body) =
         raw_http_request(&addr, "GET", "/inspect", Some(&addr), Some(&auth), None);
     assert_eq!(st, 200, "inspect failed: {inspect_body}");
@@ -1430,10 +1398,8 @@ fn hover_cursor_clipboard_resize_inspect_http_and_mcp_roundtrip() {
     assert_eq!(page_node["value"], json!("125%"));
     assert_eq!(page_node["zIndex"], json!(10));
     assert_eq!(page_node["tags"], json!(["surface", "primary"]));
-    // ParentLocal 坐标应已按宿主容器偏移 (40, 90) 平移至 (50, 102)
     assert_eq!(page_node["bounds"][0], json!(50.0));
     assert_eq!(page_node["bounds"][1], json!(102.0));
-    // 子区 REGION_SELECTION_KEY 应挂在 REGION_PAGE_KEY 之下
     assert!(
         page_node["children"]
             .as_array()
@@ -1448,7 +1414,6 @@ fn hover_cursor_clipboard_resize_inspect_http_and_mcp_roundtrip() {
     assert_eq!(badge_node["zIndex"], json!(30));
     assert_eq!(badge_node["tags"], json!(["overlay"]));
 
-    // 6. MCP tools/list 包含全部 5 个新工具，且 tools/call 全部打通
     let (st, list_body) = raw_http_request(
         &addr,
         "POST",
@@ -1504,7 +1469,6 @@ fn hover_cursor_clipboard_resize_inspect_http_and_mcp_roundtrip() {
         "unexpected mcp inspect: {mcp_inspect}"
     );
 
-    // 7. ctl CLI 子命令端到端验证（hover / cursor / clipboard / resize / inspect）
     for cli_args in [
         vec!["--addr", &addr, "--token", &token, "--json", "cursor"],
         vec![
@@ -1579,7 +1543,6 @@ fn hover_and_resize_error_boundaries_enforce_zero_silent_skip() {
         }
     });
 
-    // hover 缺少 node 与 target -> 必须显式报错
     let (st, body) = raw_http_request(
         &addr,
         "POST",
@@ -1590,7 +1553,6 @@ fn hover_and_resize_error_boundaries_enforce_zero_silent_skip() {
     );
     assert_eq!(st, 400, "empty hover must fail: {body}");
 
-    // hover 原始坐标未开 allowRawCoords -> 必须显式报错
     let (st, body) = raw_http_request(
         &addr,
         "POST",
@@ -1605,7 +1567,6 @@ fn hover_and_resize_error_boundaries_enforce_zero_silent_skip() {
     );
     assert!(body.contains("allowRawCoords"), "unexpected error: {body}");
 
-    // hover 开启 allowRawCoords 后允许原始坐标
     let (st, body) = raw_http_request(
         &addr,
         "POST",
@@ -1621,7 +1582,6 @@ fn hover_and_resize_error_boundaries_enforce_zero_silent_skip() {
         "raw coords with allowRawCoords should succeed: {body}"
     );
 
-    // hover 不存在的节点 -> 必须显式报错
     let (st, body) = raw_http_request(
         &addr,
         "POST",
@@ -1632,7 +1592,6 @@ fn hover_and_resize_error_boundaries_enforce_zero_silent_skip() {
     );
     assert_eq!(st, 400, "missing node hover must fail: {body}");
 
-    // resize 宽高为 0 或非法缩放因子 -> 必须显式报错
     for bad_resize in [
         r#"{"width":0,"height":600}"#,
         r#"{"width":800,"height":0}"#,
@@ -1658,7 +1617,6 @@ fn hover_and_resize_error_boundaries_enforce_zero_silent_skip() {
 
 #[test]
 fn semantic_region_zero_layout_overhead_and_inspect_detects_geometry_violations() {
-    // 1. 对比关闭 vs 开启 3 个 SemanticRegion：UiWorld 布局节点数必须严格相等（零 Taffy 重排增量）
     let mut rt_without = AppRuntime::new(
         PrimitivesTestApp::new(false, false),
         Vec2::new(800.0, 600.0),
@@ -1679,7 +1637,6 @@ fn semantic_region_zero_layout_overhead_and_inspect_detects_geometry_violations(
     assert!(rt_with.semantics().get(REGION_SELECTION_KEY).is_some());
     assert!(rt_with.semantics().get(REGION_BADGE_KEY).is_some());
 
-    // 2. 开启 12x12 极小交互目标，验证 GET /inspect 捕获 AssertInteractiveTargetSize 违规
     let dir = temp_runtime_dir("inspect_violation");
     let cfg = ControlPlaneConfig::default()
         .with_app_name("inspect-violation-app")
@@ -1732,7 +1689,6 @@ fn semantic_region_zero_layout_overhead_and_inspect_detects_geometry_violations(
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// 单元测试：`ctl key` 参数解析覆盖按键名、修饰键组合、`--no-settle` 与非法参数拒收。
 #[test]
 fn ctl_parse_key_args_supports_modifiers_and_no_settle() {
     use unbound_app::ctl::parse_key_args;
@@ -1769,8 +1725,6 @@ fn ctl_parse_key_args_supports_modifiers_and_no_settle() {
     );
 }
 
-/// 集成测试：顶层 `POST /key` 与 MCP `key` 原语无需启动 `gesture` 会话即可注入按键与修饰键，
-/// 并正确记录复现步骤与拒绝未知按键名。
 #[test]
 fn control_plane_top_level_key_http_and_mcp_dispatch_without_gesture() {
     use std::sync::Mutex;
@@ -1845,7 +1799,6 @@ fn control_plane_top_level_key_http_and_mcp_dispatch_without_gesture() {
         }
     });
 
-    // 1. HTTP POST /key：直接发送 PageDown（无 gesture 会话）
     let (st, body) = raw_http_request(
         &addr,
         "POST",
@@ -1859,7 +1812,6 @@ fn control_plane_top_level_key_http_and_mcp_dispatch_without_gesture() {
     assert_eq!(v["ok"], json!(true));
     assert_eq!(v["key"], json!("PageDown"));
 
-    // 2. HTTP POST /key：发送带 ctrl+shift+alt 修饰键的 'a' 且关闭 settle
     let (st, body) = raw_http_request(
         &addr,
         "POST",
@@ -1876,7 +1828,6 @@ fn control_plane_top_level_key_http_and_mcp_dispatch_without_gesture() {
     assert_eq!(v["modifiers"]["shift"], json!(true));
     assert_eq!(v["modifiers"]["alt"], json!(true));
 
-    // 3. HTTP POST /key：非法按键名返回错误
     let (st, _body) = raw_http_request(
         &addr,
         "POST",
@@ -1887,7 +1838,6 @@ fn control_plane_top_level_key_http_and_mcp_dispatch_without_gesture() {
     );
     assert_ne!(st, 200, "unsupported key name must fail");
 
-    // 4. MCP tools/list 包含 `key` 且 tools/call `key` 正常派发 Escape
     let (st, list_body) = raw_http_request(
         &addr,
         "POST",
@@ -1923,7 +1873,6 @@ fn control_plane_top_level_key_http_and_mcp_dispatch_without_gesture() {
         "mcp key call returned error: {call_json}"
     );
 
-    // 校验应用实际收到的按键事件序列（每次按键包含 pressed=true 与 pressed=false）
     let events = log.lock().expect("read key log").clone();
     assert_eq!(
         events.len(),
@@ -2000,7 +1949,6 @@ fn raw_http_request_with_origin(
 fn kill_switch_priority_matrix_overrides_enabled_and_auto_policies() {
     use unbound_app::control_plane::{is_kill_switch_active, resolve_effective_enabled};
 
-    // 1. Kill Switch 激活等价类（UNBOUND_CONTROL_PLANE 与 UNBOUND_CTL，含大小写与空白边界）
     for off_val in ["off", "0", "false", "OFF", " False ", " 0 "] {
         assert!(
             is_kill_switch_active(Some(off_val), None),
@@ -2026,7 +1974,6 @@ fn kill_switch_priority_matrix_overrides_enabled_and_auto_policies() {
         );
     }
 
-    // 2. Kill Switch 非激活等价类
     for (cp, ctl) in [
         (None, None),
         (Some("1"), None),
@@ -2041,7 +1988,6 @@ fn kill_switch_priority_matrix_overrides_enabled_and_auto_policies() {
         );
     }
 
-    // 3. Kill Switch 压过 ControlPlanePolicy::Enabled 与 ControlPlanePolicy::Auto（含 Debug + --ctl）
     let empty_args: Vec<String> = vec!["my-app".to_owned()];
     let ctl_args: Vec<String> = vec!["my-app".to_owned(), "--ctl".to_owned()];
     for policy in [ControlPlanePolicy::Enabled, ControlPlanePolicy::Auto] {
@@ -2063,7 +2009,6 @@ fn kill_switch_priority_matrix_overrides_enabled_and_auto_policies() {
         }
     }
 
-    // 4. 未设置或设为 `1` 时按策略正常放行
     assert!(resolve_effective_enabled(
         ControlPlanePolicy::Enabled,
         false,
@@ -2106,7 +2051,6 @@ fn kill_switch_priority_matrix_overrides_enabled_and_auto_policies() {
         None,
         Some("1"),
     ));
-    // Disabled 策略即使设置了正向环境变量或 --ctl 也不应开启
     assert!(!resolve_effective_enabled(
         ControlPlanePolicy::Disabled,
         true,
@@ -2127,7 +2071,6 @@ fn kill_switch_priority_matrix_overrides_enabled_and_auto_policies() {
 fn origin_validator_unit_matrix_allows_loopback_and_rejects_cross_origin() {
     use unbound_app::control_plane::is_origin_allowed;
 
-    // 合法回环 Origin
     for allowed in [
         "http://127.0.0.1:8080",
         "http://localhost:3000",
@@ -2143,7 +2086,6 @@ fn origin_validator_unit_matrix_allows_loopback_and_rejects_cross_origin() {
         );
     }
 
-    // 跨站、欺骗前缀、空值与非法协议/端口必须拒绝
     for rejected in [
         "https://evil.example",
         "http://127.0.0.1.evil.com",
@@ -2181,7 +2123,6 @@ fn gateway_enforces_origin_cross_site_protection_end_to_end() {
     let port = tcp_addr.port();
     let auth = format!("Bearer {}", gw.token().expect("token"));
 
-    // 即使携带合法 Host 与 Bearer Token，跨站 Origin 也必须返回 403 Forbidden
     for evil_origin in [
         "https://evil.example",
         "http://127.0.0.1.evil.com",
@@ -2207,7 +2148,6 @@ fn gateway_enforces_origin_cross_site_protection_end_to_end() {
         );
     }
 
-    // POST /mcp 同样受 Origin 跨站防护约束
     let (st_mcp_evil, _) = raw_http_request_with_origin(
         &addr,
         "POST",
@@ -2219,7 +2159,6 @@ fn gateway_enforces_origin_cross_site_protection_end_to_end() {
     );
     assert_eq!(st_mcp_evil, 403);
 
-    // 合法回环 Origin（含当前监听端口）放行返回 200 OK
     let loopback_origin = format!("http://127.0.0.1:{port}");
     let (st_ok_origin, body_ok_origin) = raw_http_request_with_origin(
         &addr,
@@ -2236,7 +2175,6 @@ fn gateway_enforces_origin_cross_site_protection_end_to_end() {
     );
     assert!(body_ok_origin.contains("\"ok\":true"));
 
-    // 无 Origin 头（CLI / 本地工具直连）放行返回 200 OK
     let (st_no_origin, body_no_origin) = raw_http_request_with_origin(
         &addr,
         "GET",
@@ -2353,7 +2291,6 @@ fn custom_commands_introspection_and_mcp_roundtrip() {
         }
     });
 
-    // 1. GET /commands 动态包含全部自定义命令（含风险分级与 paramsSchema）
     let (st, cmds_body) =
         raw_http_request(&addr, "GET", "/commands", Some(&addr), Some(&auth), None);
     assert_eq!(st, 200, "GET /commands failed: {cmds_body}");
@@ -2379,7 +2316,6 @@ fn custom_commands_introspection_and_mcp_roundtrip() {
     assert_eq!(reset_cmd["risk"], json!("destructive"));
     assert_eq!(reset_cmd["paramsSchema"], reset_schema);
 
-    // 2. POST /mcp (tools/list) 动态投影为带 inputSchema 与 annotations 的 MCP Tool
     let (st, mcp_list_body) = raw_http_request(
         &addr,
         "POST",
@@ -2418,7 +2354,6 @@ fn custom_commands_introspection_and_mcp_roundtrip() {
     assert_eq!(reset_tool["annotations"]["readOnlyHint"], json!(false));
     assert_eq!(reset_tool["annotations"]["destructiveHint"], json!(true));
 
-    // 3. POST /mcp (tools/call) 经 ControlBridge 往返调用自定义 app.* 工具
     let parse_mcp_tool_payload = |body: &str| -> Value {
         let rpc: Value = serde_json::from_str(body).expect("mcp rpc json");
         assert!(rpc["error"].is_null(), "unexpected mcp rpc error: {rpc}");
@@ -2477,7 +2412,6 @@ fn custom_commands_introspection_and_mcp_roundtrip() {
     assert_eq!(reset_payload["ok"], json!(true));
     assert_eq!(reset_payload["result"]["reset"], json!(true));
 
-    // 未注册的自定义工具必须返回 JSON-RPC -32601 Method Not Found
     let (st, missing_body) = raw_http_request(
         &addr,
         "POST",
@@ -2664,7 +2598,6 @@ fn default_local_ipc_binds_no_tcp_port_and_serves_http_and_mcp_over_ipc() {
     );
     assert!(body_mcp_call.contains("Ipc Action 0"));
 
-    // 安全防护：无 Bearer Token 返回 401，跨站 Origin 返回 403
     let (st_no_auth, _) = raw_ipc_http_request(
         &endpoint,
         "GET",
@@ -2770,7 +2703,6 @@ fn gateway_extension_handles_ok_err_non_app_rejection_and_concurrent_non_blockin
         .with_runtime_dir(dir.clone());
     let gw = ControlPlaneGateway::start(cfg).expect("start gateway");
 
-    // 注册窗口但不排空 UI 主线程，验证 gateway_extension 完全在后台连接工作线程执行且不受 UI 线程阻塞。
     let _handle = gw.register_window(WindowSummary {
         id: 1,
         title: "Main".to_owned(),
@@ -2810,7 +2742,6 @@ fn gateway_extension_handles_ok_err_non_app_rejection_and_concurrent_non_blockin
 
     let addr = gw.tcp_addr().expect("tcp addr").to_string();
 
-    // 1. 先在后台线程发起阻塞的 app.slow 请求。
     let slow_addr = addr.clone();
     let slow_thread = std::thread::spawn(move || {
         raw_http_request(
@@ -2823,7 +2754,6 @@ fn gateway_extension_handles_ok_err_non_app_rejection_and_concurrent_non_blockin
         )
     });
 
-    // 等待 app.slow 进入网关扩展回调。
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     while !slow_entered.load(Ordering::SeqCst) {
         assert!(
@@ -2833,7 +2763,6 @@ fn gateway_extension_handles_ok_err_non_app_rejection_and_concurrent_non_blockin
         std::thread::sleep(Duration::from_millis(5));
     }
 
-    // 2. 在 app.slow 仍阻塞期间并发发起 app.fast，必须立即返回且格式与 BridgeResponse::Extension 一致。
     let (fast_status, fast_body) = raw_http_request(
         &addr,
         "POST",
@@ -2851,7 +2780,6 @@ fn gateway_extension_handles_ok_err_non_app_rejection_and_concurrent_non_blockin
         json!({ "kind": "fast", "echo": { "n": 42 } })
     );
 
-    // 3. 并发发起 app.fail，返回 400 + {"error": ...}。
     let (err_status, err_body) = raw_http_request(
         &addr,
         "POST",
@@ -2864,7 +2792,6 @@ fn gateway_extension_handles_ok_err_non_app_rejection_and_concurrent_non_blockin
     let err_json: Value = serde_json::from_str(&err_body).expect("parse err json");
     assert_eq!(err_json["error"], json!("background extension failed"));
 
-    // 4. 非 app. 前缀请求被直接拒绝，且绝不调用 gateway_extension。
     let (bad_status, bad_body) = raw_http_request(
         &addr,
         "POST",
@@ -2883,7 +2810,6 @@ fn gateway_extension_handles_ok_err_non_app_rejection_and_concurrent_non_blockin
     );
     assert_eq!(non_app_calls.load(Ordering::SeqCst), 0);
 
-    // 5. 释放 app.slow 并核实其成功返回。
     let _ = release_tx.send(());
     let (slow_status, slow_body) = slow_thread.join().expect("slow thread join");
     assert_eq!(slow_status, 200, "app.slow failed: {slow_body}");
@@ -2919,7 +2845,6 @@ fn gateway_extension_returns_none_falls_back_to_ui_control_extension() {
         height: 600,
     });
 
-    // 后台扩展仅处理 app.bg，对其余方法返回 None 触发 UI 主线程回落。
     let gw_cb: unbound_app::GatewayExtensionCallback = Arc::new(|method, params| {
         if method == "app.bg" {
             Some(Ok(json!({ "handledBy": "gateway", "params": params })))
@@ -2949,7 +2874,6 @@ fn gateway_extension_returns_none_falls_back_to_ui_control_extension() {
 
     let addr = gw.tcp_addr().expect("tcp addr").to_string();
 
-    // 命中后台扩展。
     let (bg_status, bg_body) = raw_http_request(
         &addr,
         "POST",
@@ -2964,7 +2888,6 @@ fn gateway_extension_returns_none_falls_back_to_ui_control_extension() {
     assert_eq!(bg_json["settledFrames"], json!(0));
     assert_eq!(bg_json["result"]["handledBy"], json!("gateway"));
 
-    // 未命中后台扩展（返回 None）-> 回落到 UI 主线程 control_extension。
     let (ui_status, ui_body) = raw_http_request(
         &addr,
         "POST",
@@ -3041,12 +2964,10 @@ fn multi_window_coordinator_exposes_custom_commands_and_gateway_extension_over_h
         .expect("gateway must be started by register_control_window");
     let addr = gw.tcp_addr().expect("tcp addr").to_string();
 
-    // 1. GET /commands 需可见通过 MultiWindowConfig 注册的自定义命令。
     let addr_cmd = addr.clone();
     let req_thread = std::thread::spawn(move || {
         raw_http_request(&addr_cmd, "GET", "/commands", Some(&addr_cmd), None, None)
     });
-    // 驱动协调器排空一次以响应 GET /commands 的窗口内建命令查询。
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     while !req_thread.is_finished() && std::time::Instant::now() < deadline {
         coord.drain_control_window(WindowId(1));
@@ -3059,7 +2980,6 @@ fn multi_window_coordinator_exposes_custom_commands_and_gateway_extension_over_h
         "GET /commands must include custom command `app.bg_status`: {cmd_body}"
     );
 
-    // 2. POST /ext 调用 app.bg_status 直接命中后台 gateway_extension（无需排空 UI 线程）。
     let (ext_status, ext_body) = raw_http_request(
         &addr,
         "POST",
@@ -3078,7 +2998,6 @@ fn multi_window_coordinator_exposes_custom_commands_and_gateway_extension_over_h
     assert_eq!(ext_json["result"]["healthy"], json!(true));
     assert_eq!(ext_json["result"]["params"]["detail"], json!(true));
 
-    // 3. MCP tools/call 直接调用自定义命令也命中后台 gateway_extension（无需排空 UI 线程）。
     let mcp_req = json!({
         "jsonrpc": "2.0",
         "id": 99,
@@ -3113,7 +3032,6 @@ fn ui_control_tool_provider_gated_by_mcp_capability_tier() {
     let gateway = ControlPlaneGateway::start(config).expect("start gateway");
     let addr = gateway.tcp_addr().expect("tcp addr").to_string();
 
-    // 1. 关闭 UiControl 档位后，tools/list 不可见且 tools/call 被 -32001 拒绝
     gateway.set_ui_control_enabled(false);
     let (st_list_off, body_list_off) = raw_http_request(
         &addr,
@@ -3128,8 +3046,6 @@ fn ui_control_tool_provider_gated_by_mcp_capability_tier() {
     let tools_off = list_off_json["result"]["tools"]
         .as_array()
         .expect("tools array");
-    // UiControl tools (e.g. status, snapshot, click) must be hidden when UiControl tier is
-    // disabled; only independently-gated Admin-tier test injectors may remain visible.
     let tool_names_off: Vec<&str> = tools_off
         .iter()
         .filter_map(|t| t["name"].as_str())
@@ -3179,7 +3095,6 @@ fn ui_control_tool_provider_gated_by_mcp_capability_tier() {
         "expected ERR_UNAUTHORIZED_TIER when UiControl disabled: {body_call_off}"
     );
 
-    // 2. 显式开启 UiControl 档位后，tools/list 恢复可见且 tools/call 正常响应
     gateway.set_ui_control_enabled(true);
     let (st_list_on, body_list_on) = raw_http_request(
         &addr,
@@ -3269,7 +3184,6 @@ fn gateway_supports_custom_business_tool_provider_and_call_guard() {
     gateway.set_ui_control_enabled(false);
     let addr = gateway.tcp_addr().expect("tcp addr").to_string();
 
-    // ReadOnly 工具可见，自定义业务档位与 UiControl 工具不可见
     let (st_list, body_list) = raw_http_request(
         &addr,
         "POST",
@@ -3283,7 +3197,6 @@ fn gateway_supports_custom_business_tool_provider_and_call_guard() {
     assert!(!body_list.contains("app.catalog.publish"));
     assert!(!body_list.contains("perform_action"));
 
-    // 开启自定义业务档位后立即可见并可调用
     gateway
         .mcp_policy()
         .enable_tier(McpCapabilityTier::custom("app.catalog.publish"));
@@ -3303,7 +3216,6 @@ fn gateway_supports_custom_business_tool_provider_and_call_guard() {
         "unexpected publish resp: {body_pub}"
     );
 
-    // 挂载隐私守卫拦截器后，调用被拒绝
     let locked = Arc::new(AtomicBool::new(true));
     let locked_flag = Arc::clone(&locked);
     gateway.set_mcp_call_guard(Some(Arc::new(move |_spec, _args| {
@@ -3494,8 +3406,6 @@ fn inspect_detects_a11y_missing_semantics_and_ignores_annotated_and_builtin_cont
         inspect_json
     }
 
-    // 1. 存在未标注交互/可聚焦节点时，GET /inspect 必须检出 a11y_missing_semantics 并置 clean=false，
-    //    同时对已标注容器与框架内置组件零误报。
     let dirty_json = run_inspect(
         A11yInspectApp {
             include_unannotated: true,
@@ -3542,7 +3452,6 @@ fn inspect_detects_a11y_missing_semantics_and_ignores_annotated_and_builtin_cont
         "annotated container_semantic must not trigger a11y_missing_semantics"
     );
 
-    // 2. 仅包含已标注容器、drawer_left、Select 展开弹层等内置组件时，a11y_missing_semantics 必须清零。
     let drawer_json = run_inspect(
         A11yInspectApp {
             include_unannotated: false,
@@ -3562,7 +3471,6 @@ fn inspect_detects_a11y_missing_semantics_and_ignores_annotated_and_builtin_cont
         "builtin drawer/select/settings/nav containers must have zero a11y_missing_semantics: {drawer_a11y:?}"
     );
 
-    // 3. 带可点击遮罩（scrim_dismissible=true）的模态框也不应触发 a11y_missing_semantics。
     let modal_json = run_inspect(
         A11yInspectApp {
             include_unannotated: false,

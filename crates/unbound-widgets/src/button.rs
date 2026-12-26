@@ -1,17 +1,3 @@
-//! 扁平按钮（Button）：首个标准控件。
-//!
-//! 按钮仅由三部分组成：
-//!
-//! * 纯数据描述符 [`ButtonDesc`]，
-//! * 派生自指针路由器的视觉状态（[`ControlState`]），
-//! * 纯发射器 [`emit_button`]：`(descriptor, state) -> 图元 + 命中区域 + 语义节点`。
-//!
-//! 交互瞬态（悬停 / 按下）绝不落入 `bool` 字段：每帧从路由器派生，
-//! 因此“按下、拖出、释放”不会导致两个状态相互冲突。
-//!
-//! 图元通过 [`SubElement`] 分层
-//! （`Shadow -> Background -> Content -> Border -> FocusRing`），而非手动调整
-//! `z` 偏移，因此由 64 位排序键决定绘制顺序。
 
 use accesskit::Role;
 use slotmap::Key as _;
@@ -38,54 +24,35 @@ use crate::shell::{
 use crate::{ControlState, PointerPhase, WidgetDesc, WidgetOutput};
 use unbound_anim::{EnterDelayToken, IconMotionOverride};
 
-/// 按钮标签字体大小。字形预热必须使用相同字号，否则数字会被光栅化两次。
 pub const BUTTON_FONT_SIZE: f32 = 14.0;
 
-/// 按钮圆角半径。对齐 WinUI `ControlCornerRadius`（4）。
 pub const BUTTON_RADIUS: f32 = 4.0;
 
-/// 按钮标准内边距（左右、上、下），对齐 WinUI `ButtonPadding = 11,5,11,6`。
-///
-/// 垂直方向不对称：文字基线略偏上，是 Win11 按钮的排版特征。
 pub const BUTTON_PADDING: (f32, f32, f32, f32) = (11.0, 5.0, 11.0, 6.0);
 
-/// 按钮描边宽度，对齐 WinUI `ButtonBorderThemeThickness = 1`。
 pub const BUTTON_BORDER: f32 = 1.0;
 
-/// 标签与前置/后置图标之间的间距。
 pub const BUTTON_CONTENT_GAP: f32 = 8.0;
 
-/// 加载指示器直径。
 pub const BUTTON_LOADING_SIZE: f32 = 12.0;
 
-/// 按钮内加载弧扫掠角度（约 108°，对齐 `SpinnerDesc` 解析矢量圆弧比例）。
 const BUTTON_LOADING_SWEEP: f32 = core::f32::consts::TAU * 0.30;
 
-/// 按钮内原生矢量图标（[`FluentIcon`]）的标准占位边长（逻辑像素）。
 pub const BUTTON_SHELL_ICON_SIZE: f32 = 16.0;
 
-/// 按钮后置下拉箭头（[`FluentIcon::ChevronDown`]）的标准占位边长（逻辑像素）。
 pub const BUTTON_DROPDOWN_CHEVRON_SIZE: f32 = 12.0;
 
-/// 按钮内容与后置下拉箭头之间的紧凑水平间距（逻辑像素）。
 pub const BUTTON_DROPDOWN_CHEVRON_GAP: f32 = 4.0;
 
-/// 按钮高度（逻辑像素）。
-///
-/// 尺寸属于元数据：已完成布局的调用方保留自身矩形，但工具栏可请求标准高度而非硬编码数值。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonSize {
-    /// 紧凑操作按钮，高 28 px。
     Sm,
-    /// 标准操作按钮，高 32 px（WinUI `Button` 的标准高度）。
     #[default]
     Md,
-    /// 醒目操作按钮，高 44 px。
     Lg,
 }
 
 impl ButtonSize {
-    /// 该尺寸对应的控件高度。
     #[must_use]
     pub const fn height(self) -> f32 {
         match self {
@@ -96,39 +63,24 @@ impl ButtonSize {
     }
 }
 
-/// 按钮命中区域所在的 UI 层级（`0` 画布、`1` UI、`2..` 浮层）。
 pub const BUTTON_LAYER: unbound_input::HitLayer = unbound_input::HitLayer::Flow;
 
-/// 默认按钮阴影模糊半径（Win11 Fluent 扁平按钮默认无阴影）。
 const BUTTON_SHADOW: f32 = 0.0;
 
-/// 焦点环向按钮外侧延伸的距离。
 const FOCUS_RING_GAP: f32 = 3.0;
 
-/// 按钮的视觉角色。
-///
-/// 变体决定按钮使用*哪些*颜色槽位；主题决定这些槽位的外观。因此新增变体无需改动任何图元。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonVariant {
-    /// 主行动号召：实心高对比度表面。
     #[default]
     Primary,
-    /// 辅助操作：描边表面。
     Secondary,
-    /// 低强调操作：无填充、无边框。
     Subtle,
-    /// 紧凑的纯图标操作。
     Icon,
-    /// 绘制在主视觉渐变背景上的按钮。
     OnHero,
-    /// 破坏性或高风险确认操作：错误语义实心填充。
     Danger,
 }
 
 impl ButtonVariant {
-    /// 此变体绘制使用的颜色槽位。
-    ///
-    /// 每种状态都有独立槽位，因此悬停按钮不会重写实例数据——仅改变槽位解析出的颜色。
     #[must_use]
     pub fn tokens(self) -> ButtonTokens {
         match self {
@@ -143,10 +95,6 @@ impl ButtonVariant {
                 focus_ring: Token::FOCUS_RING,
             },
             ButtonVariant::Secondary => ButtonTokens {
-                // WinUI 默认按钮：`ButtonBackground` = `ControlFillColorDefault`
-                // 的 70% 白薄纱（浅色）/ 6% 白薄纱（深色），描边为
-                // `ControlStrokeColorDefault`，禁用填充为 `ControlFillColorDisabled`。
-                // 它比卡片背景亮一档，因此必须用 `CONTROL_FILL` 而不是 `CARD_BG`。
                 fill: Token::CONTROL_FILL,
                 fill_hover: Token::CONTROL_HOVER,
                 fill_pressed: Token::CONTROL_PRESSED,
@@ -200,101 +148,51 @@ impl ButtonVariant {
     }
 }
 
-/// 按钮绘制使用的颜色槽位。
-///
-/// 发射器只认槽位，主题决定颜色。每种状态在扁平颜色表中占据独立槽位，
-/// 因此切换主题与悬停状态均无需重新上传任何图元。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ButtonTokens {
-    /// 静息状态填充色。
     pub fill: Token,
-    /// 悬停状态填充色。
     pub fill_hover: Token,
-    /// 按下状态填充色。
     pub fill_pressed: Token,
-    /// 禁用状态填充色。
     pub fill_disabled: Token,
-    /// 轮廓线颜色。
     pub border: Token,
-    /// 标签文字颜色。
     pub label: Token,
-    /// 禁用状态下的标签文字颜色。
     pub label_disabled: Token,
-    /// 键盘焦点环颜色。
     pub focus_ring: Token,
 }
 
-/// 按钮的纯数据描述符。
-///
-/// 无任何可变方法，不携带闭包或类型擦除：这是 `RawNodeDesc` 收敛的目标形态，
-/// 第二个控件只需编写同类结构体即可。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ButtonDesc {
-    /// 按钮矩形区域。
     pub rect: Rect,
-    /// 按钮标签文本。
     pub label: String,
-    /// 圆角半径。
     pub radius: f32,
-    /// 标签字号。
     pub font_size: f32,
-    /// 绘制顺序键。
     pub z: u16,
-    /// 视觉角色。
     pub variant: ButtonVariant,
-    /// 标准尺寸（28 / 36 / 44 px）。
     pub size: ButtonSize,
-    /// 绘制在标签旁的内置 Fluent 图标（统一经共享图标图集按物理像素光栅化）。
     pub shell_icon: Option<FluentIcon>,
-    /// 统一图标槽（支持内置矢量与外部彩色纹理，优先于 `shell_icon`）。
     pub widget_icon: WidgetIcon,
-    /// 可选图标渲染边长（逻辑像素）；为 `None` 时默认使用 [`BUTTON_SHELL_ICON_SIZE`]（16.0）。
     pub icon_size: Option<f32>,
-    /// 将图标绘制在标签之后而非之前。
     pub icon_trailing: bool,
-    /// 是否在按钮右侧独立绘制 `12px` 下拉箭头（[`FluentIcon::ChevronDown`]）。
     pub dropdown_chevron: bool,
-    /// 显示加载指示器并禁用交互。
     pub loading: bool,
-    /// 加载指示器归一化旋转相位 `[0.0, 1.0)`（由 `UiWidget::tick` 推进；`reduced_motion` 下固定为 `0.0` 静态弧）。
     pub loading_phase: f32,
-    /// 是否在空闲态也为无图标按钮预留加载指示器槽位（避免加载态并排显示时产生水平抖动）。
     pub reserve_loading_slot: bool,
-    /// 解析投影模糊半径。`0.0` 表示不绘制阴影。
     pub shadow: f32,
-    /// 按墨水边界居中标签。
     pub centre_label: bool,
-    /// 焦点环向按钮外侧延伸的距离。
     pub focus_ring_gap: f32,
-    /// 文本左对齐（适用于侧边栏菜单项、列表行按钮与下拉触发器）。
     pub left_align: bool,
-    /// 是否处于激活/选中态（渲染选中高亮表面）。
     pub active_selected: bool,
-    /// 选中态时是否在左侧绘制 3px 强调色指示条（仅导航项/单选列表项显式启用，默认 `false`）。
     pub show_selection_indicator: bool,
-    /// 左对齐时标签与按钮左沿的间距。
     pub label_inset: f32,
-    /// 覆盖变体默认的颜色槽位。
-    ///
-    /// 变体只决定「用哪一组槽位」，主题决定「槽位长什么样」；
-    /// 但 Win11 的下拉列表项并不属于任何现成变体——它的选中态是
-    /// 「浅一档的高亮块 + 左侧强调条」，而不是按钮的填充/描边。
-    /// 因此这里允许调用方直接给出槽位集合。
     pub tokens_override: Option<ButtonTokens>,
-    /// 可选托管工具提示快捷键展示规格（由托管 ToolTip 消费，不影响按钮自身 24 态图元）。
     pub tooltip_shortcut: Option<ShortcutDisplaySpec>,
-    /// 可选关联命令标识（供托管 ToolTip 运行时动态解析快捷键）。
     pub shortcut_command: Option<CommandId>,
-    /// 可选无障碍名称覆盖（纯图标按钮无可见 `label` 时向屏幕阅读器与自动化暴露语义名称）。
     pub accessible_name: Option<String>,
-    /// 图标交互微动效覆写模式（默认 [`IconMotionOverride::Default`]）。
     pub icon_motion: IconMotionOverride,
-    /// 控件级稀疏样式覆写补丁（最高优先级，同字段冲突优先于 `tokens_override`）。
     pub style_patch: crate::style_patch::StylePatch,
 }
 
 impl ButtonDesc {
-    /// 使用默认度量的主按钮。
     #[must_use]
     pub fn new(rect: Rect, label: impl Into<String>) -> Self {
         Self {
@@ -329,48 +227,41 @@ impl ButtonDesc {
         }
     }
 
-    /// 设置控件级稀疏样式覆写补丁（优先级高于 `tokens_override` 与应用级默认表）。
     #[must_use]
     pub const fn with_style_patch(mut self, patch: crate::style_patch::StylePatch) -> Self {
         self.style_patch = patch;
         self
     }
 
-    /// 覆写按钮图标的交互微动效模式（默认 [`IconMotionOverride::Default`]）。
     #[must_use]
     pub const fn with_icon_motion(mut self, icon_motion: IconMotionOverride) -> Self {
         self.icon_motion = icon_motion;
         self
     }
 
-    /// 为托管工具提示声明一等快捷键展示规格（空规格自动退化为 `None`）。
     #[must_use]
     pub fn with_tooltip_shortcut(mut self, shortcut: ShortcutDisplaySpec) -> Self {
         self.tooltip_shortcut = (!shortcut.is_empty()).then_some(shortcut);
         self
     }
 
-    /// 为托管工具提示声明可选快捷键展示规格。
     #[must_use]
     pub fn with_tooltip_shortcut_opt(mut self, shortcut: Option<ShortcutDisplaySpec>) -> Self {
         self.tooltip_shortcut = shortcut.filter(|spec| !spec.is_empty());
         self
     }
 
-    /// 通过安全字符串解析器为托管工具提示声明快捷键（空串或无效语法静默忽略）。
     #[must_use]
     pub fn with_tooltip_shortcut_str(self, raw: &str) -> Self {
         self.with_tooltip_shortcut_opt(parse_shortcut_str(raw).ok())
     }
 
-    /// 绑定关联命令标识，供托管工具提示运行时动态求值当前快捷键。
     #[must_use]
     pub fn with_shortcut_command(mut self, command_id: impl Into<CommandId>) -> Self {
         self.shortcut_command = Some(command_id.into());
         self
     }
 
-    /// 设置按钮的无障碍名称（空串退化为 `None`，此时回退到可见 `label`）。
     #[must_use]
     pub fn with_accessible_name(mut self, name: impl Into<String>) -> Self {
         let name = name.into();
@@ -378,7 +269,6 @@ impl ButtonDesc {
         self
     }
 
-    /// 返回当前生效的无障碍名称（优先使用非空 `accessible_name`，否则回退到 `label`）。
     #[must_use]
     pub fn effective_accessible_name(&self) -> &str {
         self.accessible_name
@@ -387,7 +277,6 @@ impl ButtonDesc {
             .unwrap_or(&self.label)
     }
 
-    /// 解析当前生效的托管工具提示快捷键（优先从 `CommandRegistry` 动态求值，否则回退静态声明）。
     #[must_use]
     pub fn resolved_tooltip_shortcut(
         &self,
@@ -402,7 +291,6 @@ impl ButtonDesc {
             .filter(|spec| !spec.is_empty())
     }
 
-    /// 将标签设为左对齐。
     #[must_use]
     pub fn left_align(mut self) -> Self {
         self.left_align = true;
@@ -410,21 +298,18 @@ impl ButtonDesc {
         self
     }
 
-    /// 设置按钮激活/选中高亮态。
     #[must_use]
     pub fn selected(mut self, selected: bool) -> Self {
         self.active_selected = selected;
         self
     }
 
-    /// 控制选中态是否在左侧绘制 3px 强调色指示条。
     #[must_use]
     pub fn with_selection_indicator(mut self, show: bool) -> Self {
         self.show_selection_indicator = show;
         self
     }
 
-    /// 紧凑无阴影按钮样式（28px 高，统一 `CONTROL_RADIUS = 4px` 圆角）。
     #[must_use]
     pub fn compact(mut self) -> Self {
         self.size = ButtonSize::Sm;
@@ -434,21 +319,18 @@ impl ButtonDesc {
         self
     }
 
-    /// 自定义圆角半径。
     #[must_use]
     pub fn with_radius(mut self, radius: f32) -> Self {
         self.radius = radius;
         self
     }
 
-    /// 自定义字体大小。
     #[must_use]
     pub fn with_font_size(mut self, font_size: f32) -> Self {
         self.font_size = font_size;
         self
     }
 
-    /// 侧边栏一级导航菜单项（Win11 风格：选中态使用柔和 `NAV_SELECTED` 底色 + 无强调色外框 + 左侧 3×16px 垂直指示条）。
     #[must_use]
     pub fn nav_item(label: impl Into<String>, active: bool) -> Self {
         Self::new(Rect::ZERO, label)
@@ -462,13 +344,11 @@ impl ButtonDesc {
             .with_selection_indicator(true)
     }
 
-    /// 侧边栏二级子菜单项。
     #[must_use]
     pub fn nav_sub_item(label: impl Into<String>, active: bool) -> Self {
         Self::nav_item(label, active).with_font_size(12.0)
     }
 
-    /// 顶部/页内分段标签页按钮。
     #[must_use]
     pub fn tab_item(label: impl Into<String>, active: bool) -> Self {
         Self::new(Rect::ZERO, label)
@@ -484,10 +364,6 @@ impl ButtonDesc {
             .selected(active)
     }
 
-    /// 单选列表项（WinUI `ListViewItem` 选中态）。
-    ///
-    /// Win11 的单选列表用**浅底 + 左侧 3px 强调条**标出当前项，
-    /// 文字始终是正文色；它不是实心填充的按钮，也不是胶囊。
     #[must_use]
     pub fn list_item(label: impl Into<String>, active: bool) -> Self {
         let slot = if active {
@@ -524,14 +400,6 @@ impl ButtonDesc {
             .with_tokens(slot)
     }
 
-    /// Win11 切换按钮（`ToggleButton`）。
-    ///
-    /// Win11 的 ToggleButton 有两副面孔：
-    /// - **未按下**：透明底 + 一圈淡描边，正文色文字；
-    /// - **按下**：整颗按钮被强调色填满，文字换成强调色的反色。
-    ///
-    /// 用普通按钮的 Secondary 变体冒充它，会丢掉「当前处于开启态」这层信息——
-    /// 开关按下去之后看上去和按之前一模一样。
     #[must_use]
     pub fn toggle_button(label: impl Into<String>, on: bool) -> Self {
         let slot = if on {
@@ -565,7 +433,6 @@ impl ButtonDesc {
             .with_tokens(slot)
     }
 
-    /// 紧凑图标/工具栏按钮（统一 `CONTROL_RADIUS = 4px` 圆角）。
     #[must_use]
     pub fn icon_btn(label: impl Into<String>) -> Self {
         Self::new(Rect::ZERO, label)
@@ -576,42 +443,36 @@ impl ButtonDesc {
             .with_font_size(12.0)
     }
 
-    /// 修改标签的同款按钮：点击计数器只需重建描述符，无需重建标识。
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self
     }
 
-    /// 切换视觉角色的同款按钮。
     #[must_use]
     pub fn with_variant(mut self, variant: ButtonVariant) -> Self {
         self.variant = variant;
         self
     }
 
-    /// 切换标准尺寸的同款按钮。
     #[must_use]
     pub fn with_size(mut self, size: ButtonSize) -> Self {
         self.size = size;
         self
     }
 
-    /// 在标签旁附加内置 Fluent 图标（[`FluentIcon`]）的同款按钮。
     #[must_use]
     pub fn with_shell_icon(mut self, icon: FluentIcon) -> Self {
         self.shell_icon = Some(icon);
         self
     }
 
-    /// 在标签旁附加统一图标（[`WidgetIcon`]，支持内置矢量或外部彩色纹理）。
     #[must_use]
     pub fn with_widget_icon(mut self, icon: WidgetIcon) -> Self {
         self.widget_icon = icon;
         self
     }
 
-    /// 解析按钮实际生效的统一图标：优先返回 `widget_icon`，其次回退至 `shell_icon`。
     #[must_use]
     pub fn effective_widget_icon(&self) -> WidgetIcon {
         match &self.widget_icon {
@@ -623,16 +484,12 @@ impl ButtonDesc {
         }
     }
 
-    /// 显式指定按钮内图标的渲染边长（逻辑像素，如命令栏 `20.0` 对齐 Fluent 20px 视口）。
-    ///
-    /// 非正或非有限值自动忽略并回退至 [`BUTTON_SHELL_ICON_SIZE`]。
     #[must_use]
     pub fn with_icon_size(mut self, size: f32) -> Self {
         self.icon_size = (size.is_finite() && size > 0.0).then_some(size);
         self
     }
 
-    /// 解析按钮当前生效的图标渲染边长（逻辑像素）。
     #[must_use]
     pub fn effective_icon_size(&self) -> f32 {
         self.icon_size
@@ -640,7 +497,6 @@ impl ButtonDesc {
             .unwrap_or(BUTTON_SHELL_ICON_SIZE)
     }
 
-    /// 显式指定按钮最小布局尺寸（宽 × 高，逻辑像素）；固有尺寸测量时取与内容尺寸的最大值。
     #[must_use]
     pub fn with_min_size(mut self, width: f32, height: f32) -> Self {
         let w = if width.is_finite() {
@@ -657,35 +513,30 @@ impl ButtonDesc {
         self
     }
 
-    /// 将图标置于标签之后而非之前。
     #[must_use]
     pub fn with_icon_trailing(mut self, trailing: bool) -> Self {
         self.icon_trailing = trailing;
         self
     }
 
-    /// 将原生矢量图标置于标签之后而非之前（与 [`Self::with_icon_trailing`] 共用位置标志）。
     #[must_use]
     pub fn with_shell_icon_trailing(mut self, trailing: bool) -> Self {
         self.icon_trailing = trailing;
         self
     }
 
-    /// 控制是否在按钮右侧独立绘制 `12px` 下拉箭头（[`FluentIcon::ChevronDown`]）。
     #[must_use]
     pub fn with_dropdown_chevron(mut self, enabled: bool) -> Self {
         self.dropdown_chevron = enabled;
         self
     }
 
-    /// 处于加载状态的同款按钮：不可点击，左侧显示指示器。
     #[must_use]
     pub fn with_loading(mut self, loading: bool) -> Self {
         self.loading = loading;
         self
     }
 
-    /// 显式指定加载圆弧的归一化旋转相位 `[0.0, 1.0)`（非有限值归零）。
     #[must_use]
     pub fn with_loading_phase(mut self, phase: f32) -> Self {
         self.loading_phase = if phase.is_finite() {
@@ -696,37 +547,30 @@ impl ButtonDesc {
         self
     }
 
-    /// 是否在空闲态也为无图标按钮预留加载指示器槽位（`BUTTON_LOADING_SIZE + BUTTON_CONTENT_GAP`）。
-    ///
-    /// 默认 `false`：无图标按钮加载态不扩宽固有尺寸，分配宽度不足时居中绘制 spinner 并隐藏文案以实现零布局抖动。
     #[must_use]
     pub fn reserve_loading_slot(mut self, reserve: bool) -> Self {
         self.reserve_loading_slot = reserve;
         self
     }
 
-    /// 修改阴影模糊半径的同款按钮（`0.0` 表示无阴影）。
     #[must_use]
     pub fn with_shadow(mut self, shadow: f32) -> Self {
         self.shadow = shadow;
         self
     }
 
-    /// 按调用方布局位置绘制标签，不重新居中。
     #[must_use]
     pub fn with_centre_label(mut self, centre: bool) -> Self {
         self.centre_label = centre;
         self
     }
 
-    /// 修改焦点环外扩间距的同款按钮。
     #[must_use]
     pub fn with_focus_ring_gap(mut self, gap: f32) -> Self {
         self.focus_ring_gap = gap;
         self
     }
 
-    /// 此按钮绘制使用的颜色槽位。
     #[must_use]
     pub fn tokens(&self) -> ButtonTokens {
         if let Some(override_tokens) = self.tokens_override {
@@ -736,7 +580,6 @@ impl ButtonDesc {
         if self.active_selected {
             match self.variant {
                 ButtonVariant::Primary | ButtonVariant::Danger => {}
-                // Win11 工具栏幽灵切换态：中性薄纱填充且不强加亮蓝 `PRIMARY` 边框
                 ButtonVariant::Subtle | ButtonVariant::Icon => {
                     t.fill = Token::NAV_SELECTED;
                     t.fill_hover = Token::HOVER;
@@ -755,14 +598,12 @@ impl ButtonDesc {
         t
     }
 
-    /// 覆盖颜色槽位（绕过变体默认）。
     #[must_use]
     pub fn with_tokens(mut self, tokens: ButtonTokens) -> Self {
         self.tokens_override = Some(tokens);
         self
     }
 
-    /// 设置左对齐标签与按钮左沿的间距。
     #[must_use]
     pub fn with_label_inset(mut self, inset: f32) -> Self {
         self.label_inset = inset;
@@ -787,7 +628,6 @@ impl ButtonDesc {
         )
     }
 
-    /// 指示器矩形：左对齐态贴有效内边距，居中态与内容行坐标系一致且垂直居中。
     #[must_use]
     pub fn loading_rect(&self) -> Rect {
         let cursor_x = if self.left_align {
@@ -799,11 +639,6 @@ impl ButtonDesc {
     }
 }
 
-/// 将键盘激活折叠进视觉状态。
-///
-/// 指针路由器不会接收 Space 或 Enter。用这两个键激活聚焦按钮时，
-/// 其绘制效果必须与指针按下完全一致，因此调用方在发射按钮前先经由此处路由按键；
-/// 发射器只需响应 [`PointerPhase::Pressed`] 即可。
 #[must_use]
 pub fn keyboard_activation(state: ControlState, space_or_enter_down: bool) -> ControlState {
     if space_or_enter_down && state.focused && !state.disabled {
@@ -816,14 +651,9 @@ pub fn keyboard_activation(state: ControlState, space_or_enter_down: bool) -> Co
     }
 }
 
-/// 绑定了身份标识的按钮。
-///
-/// 描述符是纯数据，不含标识；测试工具与场景收集器操作的是此包装类型。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ButtonWidget {
-    /// 控件标识。
     pub node: u64,
-    /// 按钮描述符。
     pub desc: ButtonDesc,
 }
 
@@ -841,9 +671,6 @@ impl WidgetDesc for ButtonWidget {
     }
 }
 
-/// 在 [`UiWorld`] 中注册按钮标识并返回其 [`NodeId`]。
-///
-/// 此处仅注册标识与布局意图：第一步直接按描述符确定按钮尺寸，完整布局引擎留待后续。
 pub fn insert_button(world: &mut UiWorld, rect: Rect) -> NodeId {
     let desc = RawNodeDesc::container()
         .size(rect.width(), rect.height())
@@ -853,16 +680,11 @@ pub fn insert_button(world: &mut UiWorld, rect: Rect) -> NodeId {
     world.insert(root, desc, core::panic::Location::caller())
 }
 
-/// [`NodeId`] 与输入层、语义层共享的 `u64` 标识之间的桥梁。
 #[must_use]
 pub fn node_u64(node: NodeId) -> u64 {
     node.data().as_ffi()
 }
 
-/// 纯发射器：相同输入始终产出相同的图元、命中区域与语义节点。
-///
-/// 传入的标签为未排版字形（原点靠近左上角）；发射器将其在按钮矩形内居中，
-/// 因此标签宽度变化不会破坏按钮自身布局，调用方仍能获得最终场景坐标。
 #[must_use]
 pub fn emit_button(
     node: u64,
@@ -873,8 +695,6 @@ pub fn emit_button(
     emit_button_with_defaults(node, desc, state, label, None)
 }
 
-/// 使用 4 级确定性样式优先级发射按钮：
-/// `desc.style_patch` > `desc.tokens_override` > `style_defaults.button()` > Fluent 内置常量。
 #[must_use]
 pub fn emit_button_with_defaults(
     node: u64,
@@ -973,7 +793,6 @@ pub fn emit_button_with_defaults(
     }
 }
 
-/// 使用显式颜色槽位集合的纯发射器。
 #[must_use]
 pub fn emit_button_with_tokens(
     node: u64,
@@ -993,7 +812,6 @@ pub fn emit_button_with_tokens(
     let mut icons =
         Vec::with_capacity(usize::from(has_widget_icon) + usize::from(desc.dropdown_chevron));
 
-    // 加载中的按钮不是交互目标，也不显示焦点环：旋转指示器表示“请等待”，此时不应再接受第二次激活。
     let blocked = state.disabled || desc.loading;
     let bg_token = state_fill(state, tokens);
     let fg_token = if state.disabled {
@@ -1002,10 +820,6 @@ pub fn emit_button_with_tokens(
         tokens.label
     };
 
-    // 1. 背景、1px 四边基描边与可选解析阴影合并为单个 `SubElement::Background` 图元：
-    //    直接复用 `uber.frag` 的互斥分环合成公式（外环与内填严格互斥、不叠亮、不透底），
-    //    消除独立双图元导致的圆弧暗缝、分数 DPI 真空缝与阴影向内缩窄 1px 问题；
-    //    无边框变体（`tokens.border == Token::NONE`）由 `primitive::instance` 自动将有效线宽归零。
     let has_border = tokens.border != Token::NONE;
     primitives.push(instance(
         rect,
@@ -1019,9 +833,6 @@ pub fn emit_button_with_tokens(
         z,
     ));
 
-    // 3. 图标、加载指示器与标签共享同一居中内容行。
-    //    - 带前置图标或显式 reserve_loading_slot 的按钮：spinner 原地替换图标槽位，保证零布局抖动。
-    //    - 无图标且未预留槽位的按钮：若分配宽度不足以容纳 spinner + gap + 文案，则隐藏文案并居中绘制 spinner。
     let ink = ink_bounds(label);
     let has_label = ink.is_some();
     let label_w = ink.map_or(0.0, |bounds| bounds.width());
@@ -1114,7 +925,6 @@ pub fn emit_button_with_tokens(
             0.0
         };
         let start_angle = phase * core::f32::consts::TAU - core::f32::consts::FRAC_PI_2;
-        // 背景轨道环 + 解析矢量旋转弧（恒定 2 个 `PrimType::Arc` 图元与 2 条载荷，兼容 Tier 2）。
         crate::primitive::arc_stroke(
             center,
             radius,
@@ -1169,9 +979,6 @@ pub fn emit_button_with_tokens(
         cursor += leading_slot_size + shell_gap;
     }
 
-    // 标签：与按钮同 `z`，稍后通过 `SubElement::Content` 绘制。
-    // 只要存在前置/后置图元、加载态 Spinner、预留加载槽或下拉箭头，就必须按 `cursor` 重排标签，
-    // 防止直调 `emit_button` 且未显式开启 `centre_label` 时图标与文字贴紧或重叠。
     if !hide_label_for_loading && let Some(ink) = ink {
         if desc.centre_label
             || desc.left_align
@@ -1216,7 +1023,6 @@ pub fn emit_button_with_tokens(
                 SubElement::Content,
                 z,
             );
-            // 图集层通过边框槽位传递，背景不使用该槽位。
             glyph.border_token_or_tex = quad.layer;
             glyph.extra_payload_idx = payload_idx;
             if quad.msdf {
@@ -1274,12 +1080,7 @@ pub fn emit_button_with_tokens(
         );
     }
 
-    // 4. 底边层次增强：WinUI 的 `ControlElevationBorderBrush` 在底边换用更深的
-    // `ControlStrokeColorSecondary`（浅 204 / 深 48），形成轻微浮起感。
-    // 禁用态与按下态（Pressed）均撤除底边 elevation，恢复四边均匀描边；
-    // 叠在四边基描边之上时使用残差 alpha 系数（0.67）抵消双层叠加，避免浅色底边过黑（ADR-0128 / #1984）。
     if has_border {
-        // 禁用/按下态用透明令牌占位以保持 24 态图元数量恒定（状态切换时不会重排绘制列表）。
         let suppress_bottom_elevation = state.disabled || state.phase == PointerPhase::Pressed;
         let accent = if suppress_bottom_elevation {
             Token::NONE
@@ -1310,8 +1111,6 @@ pub fn emit_button_with_tokens(
     }
 
     if desc.show_selection_indicator {
-        // 恒定 1 图元槽位：通过不透明度控制显隐，确保选中态与 24 态图元数恒定，
-        // 同时支持按下 16px -> 10px 微缩与禁用态 0.30 不透明度。
         let indicator_state = crate::selection_indicator::SelectionIndicatorState::new(
             desc.active_selected,
             matches!(state.phase, PointerPhase::Pressed),
@@ -1326,8 +1125,6 @@ pub fn emit_button_with_tokens(
         );
     }
 
-    // 5. 焦点环：外扩描边，位于最顶层。它始终被发射——聚焦仅改变其不透明度——
-    //    因此聚焦按钮只需重绘一个图元，而不会打乱图元池。
     let focus_visual = (state.focus_visible && !desc.loading)
         .then(|| crate::FocusVisualSpec::standard(rect, desc.radius));
 
@@ -1350,8 +1147,6 @@ pub fn emit_button_with_tokens(
     let mut a11y = A11yNode::new(Role::Button, a11y_label, rect)
         .clickable()
         .disabled(blocked);
-    // 选中态必须进入语义：药丸筛选、分段「多选一」这类按钮，Agent 需要知道
-    // 「当前选的是哪一个」。丢掉它，Agent 就只能靠读视觉样式去猜。
     a11y.selected = desc.active_selected;
 
     let mut out = WidgetOutput {
@@ -1373,7 +1168,6 @@ pub fn emit_button_with_tokens(
     out
 }
 
-/// 将单个统一图标（[`WidgetIcon`]）以延迟绘制指令形式锚定于 `left` 并垂直居中。
 #[allow(clippy::too_many_arguments)]
 fn widget_icon_at(
     icon: &WidgetIcon,
@@ -1402,7 +1196,6 @@ fn widget_icon_at(
     );
 }
 
-/// 状态绘制使用的填充槽位。
 fn state_fill(state: ControlState, tokens: ButtonTokens) -> Token {
     if state.disabled {
         return tokens.fill_disabled;
@@ -1414,7 +1207,6 @@ fn state_fill(state: ControlState, tokens: ButtonTokens) -> Token {
     }
 }
 
-/// 字形串的墨水边界框，用于居中计算及无头文本测试。
 #[must_use]
 pub fn ink_bounds(glyphs: &[GlyphQuad]) -> Option<Rect> {
     let mut bounds = glyphs.first()?.rect;
@@ -1462,12 +1254,10 @@ mod tests {
     use super::*;
     use crate::WidgetHarness;
 
-    /// 位于视口中央的按钮描述符。
     fn desc() -> ButtonDesc {
         ButtonDesc::new(Rect::new(100.0, 100.0, 160.0, 44.0), "Press me")
     }
 
-    /// 背景图元的填充令牌。
     fn fill_token(output: &WidgetOutput) -> u16 {
         output
             .primitives
@@ -1593,7 +1383,6 @@ mod tests {
         harness.press();
         assert_eq!(harness.state().phase, PointerPhase::Pressed);
 
-        // 指针已被捕获，因此即使移出较远仍保持按下状态。
         harness.hover_at(Vec2::new(0.0, 0.0));
         assert_eq!(harness.state().phase, PointerPhase::Pressed);
 
@@ -1646,7 +1435,6 @@ mod tests {
             assert_eq!(tokens.label, Token::TEXT_PRIMARY);
         }
 
-        // Secondary 选中态仍保留既有兼容语义
         let secondary = desc()
             .with_variant(ButtonVariant::Secondary)
             .selected(true)
@@ -1682,7 +1470,6 @@ mod tests {
             ControlState::default(),
             &mut make_glyph(),
         );
-        // `FluentIcon::ChevronDown` 追加 1 条延迟图标指令，不覆盖前置图标
         assert_eq!(drop_out.primitives.len(), base_out.primitives.len());
         assert_eq!(drop_out.icons.len(), base_out.icons.len() + 1);
         assert_eq!(
@@ -1783,14 +1570,12 @@ mod tests {
             })
         };
 
-        // 普通左对齐选中态按钮不应误画左侧 3px 强调色指示条
         let plain = desc()
             .with_variant(ButtonVariant::Subtle)
             .left_align()
             .selected(true);
         assert!(!has_visible_left_accent_bar(&plain));
 
-        // 显式开启指示条或导航/列表项预设仍保留左侧 3px 强调条
         assert!(has_visible_left_accent_bar(
             &plain.clone().with_selection_indicator(true)
         ));
@@ -1851,7 +1636,6 @@ mod tests {
             &mut [],
         );
 
-        // 恒定图元数量：未选 / 悬停 / 选中 / 按下 / 禁用完全一致
         assert_eq!(
             out_unselected.primitives.len(),
             out_selected.primitives.len()
@@ -1860,22 +1644,18 @@ mod tests {
         assert_eq!(out_pressed.primitives.len(), out_selected.primitives.len());
         assert_eq!(out_disabled.primitives.len(), out_selected.primitives.len());
 
-        // 未选与纯悬停：槽位存在但不透明度为 0.0
         assert_eq!(find_bar(&out_unselected).opacity(), 0.0);
         assert_eq!(find_bar(&out_hovered).opacity(), 0.0);
 
-        // 选中静息：3x16、opacity = 1.0
         let bar_selected = find_bar(&out_selected);
         assert!((bar_selected.opacity() - 1.0).abs() < 0.01);
         assert!((bar_selected.size[1] - 16.0).abs() < 0.01);
 
-        // 选中按下：收缩至 10px 且垂直居中
         let bar_pressed = find_bar(&out_pressed);
         assert!((bar_pressed.opacity() - 1.0).abs() < 0.01);
         assert!((bar_pressed.size[1] - 10.0).abs() < 0.01);
         assert!((bar_pressed.local_pos[1] - 11.0).abs() < 0.01);
 
-        // 选中禁用：压低至 0.30 不透明度且保持 16px 不收缩
         let bar_disabled = find_bar(&out_disabled);
         assert!((bar_disabled.opacity() - 0.30).abs() < 0.02);
         assert!((bar_disabled.size[1] - 16.0).abs() < 0.01);
@@ -1908,7 +1688,6 @@ mod tests {
             "toggling selection state must not shift label horizontally"
         );
 
-        // 过小 label_inset 在开启指示条时自动钳制至 >= 11px
         let mut tight = ButtonDesc::list_item("Option", false).with_label_inset(6.0);
         tight.rect = Rect::new(20.0, 10.0, 180.0, 32.0);
         let mut q_tight = sample_quad();
@@ -1972,7 +1751,6 @@ mod tests {
             .with_widget_icon(WidgetIcon::fluent(FluentIcon::Cut));
         assert_eq!(default_btn.effective_icon_size(), BUTTON_SHELL_ICON_SIZE);
 
-        // 非法图标尺寸应安全回退至默认 16.0
         assert_eq!(
             default_btn
                 .clone()
@@ -1995,7 +1773,6 @@ mod tests {
             BUTTON_SHELL_ICON_SIZE
         );
 
-        // 自定义 20px 图标 + 38×38 方正最小热区
         let toolbar_btn = ButtonDesc::label("")
             .with_variant(ButtonVariant::Icon)
             .with_widget_icon(WidgetIcon::fluent(FluentIcon::Cut))
@@ -2040,7 +1817,6 @@ mod tests {
         let loading_btn = desc().with_loading(true);
         assert!(loading_btn.supports_tier2_direct_patch());
 
-        // 正常动效下推进旋转相位并保活重绘，且不触发布局。
         let outcome = loading_btn.tick(&mut state, 0.12, MotionPolicy::normal());
         assert_eq!(
             outcome,
@@ -2052,7 +1828,6 @@ mod tests {
         );
         assert!(state.phase() > 0.0);
 
-        // 相位变化时图元数与载荷数严格恒定（兼容 Tier 2），仅旋转弧中角更新。
         let out0 = emit_button(
             1,
             &loading_btn.clone().with_loading_phase(0.0),
@@ -2075,7 +1850,6 @@ mod tests {
         assert_eq!(arc_count, 2);
         assert_ne!(out0.payloads[1].p2[0], out1.payloads[1].p2[0]);
 
-        // 减弱动效下复位为静态弧（相位归零）并停止连续帧。
         let reduced_first = loading_btn.tick(&mut state, 0.016, MotionPolicy::reduced());
         assert_eq!(reduced_first, WidgetTickOutcome::repaint_once());
         assert_eq!(state.phase(), 0.0);
@@ -2148,7 +1922,6 @@ mod tests {
             },
             &mut [],
         );
-        // 保持 24 态恒定图元数
         assert_eq!(rest.primitives.len(), pressed.primitives.len());
 
         let rest_bottom = rest
@@ -2180,7 +1953,6 @@ mod tests {
             .with_radius(16.0)
             .with_shadow(8.0);
         let out = emit_button(1, &primary, ControlState::default(), &mut []);
-        // 仅 1 个背景图元 + 1 个底边增强图元，不再存在独立空心边框图元。
         assert_eq!(out.primitives.len(), 2);
         let bg = &out.primitives[0];
         assert_eq!(bg.prim_type(), PrimType::RoundedRect);
@@ -2195,7 +1967,6 @@ mod tests {
         assert_eq!(bg.border_width(), BUTTON_BORDER);
         assert_eq!(bg.shadow_blur(), 8.0);
 
-        // 无边框变体（Subtle / Icon）自动归零有效描边宽度，且跨 24 态图元数恒定。
         for variant in [ButtonVariant::Subtle, ButtonVariant::Icon] {
             let borderless = ButtonDesc::new(capsule_rect, "More").with_variant(variant);
             let b_out = emit_button(2, &borderless, ControlState::default(), &mut []);
@@ -2252,7 +2023,6 @@ mod tests {
             ((expected_start + label_right) * 0.5 - btn_rect.center().x).abs() < 1e-3,
             "spinner + gap + label group must be centered in button rect"
         );
-        // No-label loading_rect() matches button center.
         let solo_rect = loading_btn.loading_rect();
         assert!((solo_rect.center().x - btn_rect.center().x).abs() < 1e-3);
         assert!((solo_rect.center().y - btn_rect.center().y).abs() < 1e-3);
@@ -2330,7 +2100,6 @@ mod tests {
             caret_blink_visible: true,
         };
 
-        // 1. 无图标按钮默认零抖动
         let idle_btn = ButtonDesc::label("Probe").size(ButtonSize::Sm);
         let loading_btn = ButtonDesc::label("Probe")
             .size(ButtonSize::Sm)
@@ -2342,7 +2111,6 @@ mod tests {
             "icon-less loading intrinsic width ({loading_w}) must equal idle ({idle_w})"
         );
 
-        // 2. 带图标按钮：spinner 原地替换图标，零抖动
         let idle_icon_btn = ButtonDesc::label("Probe")
             .size(ButtonSize::Sm)
             .shell_icon(FluentIcon::Refresh);
@@ -2357,7 +2125,6 @@ mod tests {
             "icon loading intrinsic width ({loading_icon_w}) must equal idle ({idle_icon_w})"
         );
 
-        // 3. 无图标按钮显式开启 reserve_loading_slot：空闲态预留槽位，零抖动
         let idle_reserved = ButtonDesc::label("Probe")
             .size(ButtonSize::Sm)
             .reserve_loading_slot(true);
@@ -2376,7 +2143,6 @@ mod tests {
             "reserve_loading_slot must reserve spinner + gap in idle state"
         );
 
-        // 4. 带图标加载态 spinner 与文字间距 >= BUTTON_CONTENT_GAP (8.0px) 且无重叠
         let btn_rect = Rect::new(0.0, 0.0, loading_icon_w, ButtonSize::Sm.height());
         let icon_loading = ButtonDesc::new(btn_rect, "Probe")
             .size(ButtonSize::Sm)
@@ -2443,7 +2209,6 @@ mod tests {
 
     #[test]
     fn loading_button_keeps_content_gap_between_spinner_and_label() {
-        // 宽按钮（无前置图标）进入加载态时，即便未显式设置 centre_label，Spinner 与文字也必须保持 BUTTON_CONTENT_GAP 间距。
         let btn_rect = Rect::new(0.0, 0.0, 180.0, 40.0);
         let mut loading_btn = ButtonDesc::new(btn_rect, "Running...")
             .with_size(ButtonSize::Lg)

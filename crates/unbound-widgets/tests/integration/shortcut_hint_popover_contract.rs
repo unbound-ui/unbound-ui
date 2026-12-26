@@ -1,5 +1,3 @@
-//! `ShortcutHintPopover` 通用快捷键提示悬停弹窗与 `InputDropdownFooter` 收敛契约集成测试。
-
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -143,7 +141,6 @@ fn shortcut_hint_popover_supports_standalone_and_nested_overlay_modes() {
         ShortcutHintItem::new(confirm_label, "Enter"),
     ];
 
-    // 1. 独立一级浮层（OverlaySurface::popover -> nested_level == 0）
     let standalone_desc = ShortcutHintPopoverDesc::new(trigger, viewport)
         .with_title(title)
         .with_description(description)
@@ -161,7 +158,6 @@ fn shortcut_hint_popover_supports_standalone_and_nested_overlay_modes() {
     assert_eq!(standalone_out.overlays[0].nested_level, 0);
     assert!(standalone_out.overlays[0].surface_chrome.is_some());
 
-    // 2. 嵌套二级浮层（OverlaySurface::nested_popover -> nested_level == 1）
     let nested_desc = standalone_desc.with_nested(true);
     let mut nested_state = ShortcutHintPopoverState::new();
     nested_state.open = true;
@@ -212,7 +208,6 @@ fn input_dropdown_footer_hides_caption_when_shortcuts_present_and_moves_it_to_po
         ..InputDropdownState::new()
     };
 
-    // 关闭悬停弹窗时：页脚底栏仅渲染右侧键盘图标，零字形图元落入页脚区域。
     let out_closed = emit_input_dropdown_with_shaper(800, &desc, &mut state, mock_cjk_aware_shaper);
     assert_eq!(out_closed.overlays.len(), 1);
     assert!(!state.footer_keyboard_rect.is_empty());
@@ -227,7 +222,6 @@ fn input_dropdown_footer_hides_caption_when_shortcuts_present_and_moves_it_to_po
         "footer must not emit caption glyph primitives when shortcuts are present"
     );
 
-    // 悬停键盘图标展开弹窗后：caption 自动收敛展示在悬停弹窗说明区中并附带分隔线。
     assert!(state.update_pointer(state.footer_keyboard_rect.center(), 1000));
     assert!(state.shortcut_popover.open);
     let out_open = emit_input_dropdown_with_shaper(800, &desc, &mut state, mock_cjk_aware_shaper);

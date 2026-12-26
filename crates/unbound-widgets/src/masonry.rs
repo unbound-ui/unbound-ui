@@ -1,4 +1,3 @@
-//! 纵横比容器（AspectRatioBox）与自适应多列瀑布流布局（MasonryGrid）。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -13,17 +12,13 @@ use crate::{ControlState, PointerPhase, WidgetOutput};
 
 const MAX_MASONRY_ITEMS: usize = 6;
 
-/// [`AspectRatioBox`] 容器描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct AspectRatioBoxDesc {
-    /// 可用外层边界。
     pub bounds: Rect,
-    /// 目标 `width / height` 宽高比。
     pub ratio: f32,
 }
 
 impl AspectRatioBoxDesc {
-    /// 在 `bounds` 内计算符合 `ratio` 的最大居中矩形。
     #[must_use]
     pub fn fit(&self) -> Rect {
         let r = if self.ratio.is_finite() {
@@ -60,38 +55,25 @@ impl AspectRatioBoxDesc {
     }
 }
 
-/// 单个瀑布流图块规格。
 #[derive(Clone, Debug, PartialEq)]
 pub struct MasonryItem {
-    /// 图块高度（或纵横比高度）。
     pub height: f32,
 }
 
-/// [`MasonryGrid`] 描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct MasonryDesc {
-    /// 容器矩形。
     pub rect: Rect,
-    /// 列数（>= 1）。
     pub columns: usize,
-    /// 图块间距（逻辑像素）。
     pub gap: f32,
-    /// 待排列的图块列表。
     pub items: Vec<MasonryItem>,
-    /// 无障碍标签。
     pub label: String,
-    /// 基础 z-index。
     pub z: u16,
-    /// 是否绘制外层容器背景与描边（WinUI `StaggeredPanel` 透明无外框时设为 `false`）。
     pub show_frame: bool,
-    /// 可选左侧内边距覆盖；为 `None` 时沿用 `gap`。
     pub padding_left: Option<f32>,
-    /// 可选固定列宽覆盖（对齐 WCT `StaggeredPanel.DesiredColumnWidth`）；为 `None` 时自动等分容器宽度。
     pub column_width: Option<f32>,
 }
 
 impl MasonryDesc {
-    /// 创建瀑布流网格描述符。
     #[must_use]
     pub fn new(rect: Rect, columns: usize, items: Vec<MasonryItem>) -> Self {
         Self {
@@ -108,7 +90,6 @@ impl MasonryDesc {
     }
 }
 
-/// 纯瀑布流最短列放置算法。
 #[must_use]
 pub fn layout_masonry(desc: &MasonryDesc) -> Vec<Rect> {
     let cols = desc.columns.max(1);
@@ -163,7 +144,6 @@ pub fn layout_masonry(desc: &MasonryDesc) -> Vec<Rect> {
     out
 }
 
-/// 发射固定形状的瀑布流网格（1 背景 + 6 图块槽位 + 1 焦点环 = 8 个图元）。
 #[must_use]
 pub fn emit_masonry(node: u64, desc: &MasonryDesc, state: ControlState) -> WidgetOutput {
     let mut primitives = Vec::with_capacity(8);

@@ -1,31 +1,17 @@
-//! lang-allow: 纯内存中文拼音、六套主流双拼与首字母检索匹配引擎（含常用汉字拼音表）
-//! 纯内存中文检索匹配引擎（[`PinyinMatcher`]）。
-//!
-//! 零磁盘 I/O、零外部词典依赖，支持：
-//! - 英文/ASCII 大小写不敏感子串与前缀匹配；
-//! - 中文原文子串匹配；
-//! - 全拼匹配（连续或空格分隔，如 `"waiguan"` 命中 `"外观"`）；
-//! - 6 套主流双拼方案（微软、小鹤、自然码、搜狗、智能 ABC、紫光）；
-//! - 拼音首字母缩写匹配（如 `"kjj"` 命中 `"快捷键"`）。
+// lang-allow: 纯内存中文拼音、六套主流双拼与首字母检索匹配引擎（含常用汉字拼音表）
 
 use serde::{Deserialize, Serialize};
 
 use crate::model::ShuangpinScheme;
 
-/// 单次拼音/双拼回溯匹配步数上限，防止极端多音字长串触发指数级回溯。
 const MAX_MATCH_STEPS: usize = 4096;
 
-/// 拼音检索配置开关。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PinyinSearchConfig {
-    /// 启用全拼匹配。
     pub enable_quanpin: bool,
-    /// 启用双拼匹配。
     pub enable_shuangpin: bool,
-    /// 当前启用的双拼方案。
     pub shuangpin_scheme: ShuangpinScheme,
-    /// 启用拼音首字母缩写匹配。
     pub enable_initials: bool,
 }
 
@@ -40,40 +26,28 @@ impl Default for PinyinSearchConfig {
     }
 }
 
-/// 匹配命中类型（按相关性优先级排列）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MatchKind {
-    /// 精确相等（忽略大小写）。
     Exact,
-    /// 原文前缀命中（英文或中文）。
     DirectPrefix,
-    /// 原文子串命中（英文或中文）。
     DirectSubstring,
-    /// 全拼命中。
     Quanpin,
-    /// 双拼命中。
     Shuangpin,
-    /// 拼音首字母命中。
     Initials,
 }
 
-/// 单次匹配结果与相关性分值（分值越高越靠前）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct MatchResult {
-    /// 命中方式。
     pub kind: MatchKind,
-    /// 相关性分值（`0..=1000`）。
     pub score: u32,
 }
 
-/// 候选文本单字符读音（零 per-char 堆分配）。
 #[derive(Copy, Clone)]
 enum CharReading {
     Hanzi(&'static [&'static str]),
     Ascii(u8),
 }
 
-/// 栈上最多容纳 2 组双拼两键码（例如微软/搜狗 `ing` 同时兼容 `;` 与 `y`），零堆分配。
 #[derive(Copy, Clone, Default)]
 struct SmallShuangpinCodes {
     items: [[u8; 2]; 2],
@@ -96,28 +70,22 @@ impl SmallShuangpinCodes {
     }
 }
 
-/// 纯内存中文拼音/双拼/首字母匹配器。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct PinyinMatcher {
     config: PinyinSearchConfig,
 }
 
 impl PinyinMatcher {
-    /// 使用指定配置构造匹配器。
     #[must_use]
     pub const fn new(config: PinyinSearchConfig) -> Self {
         Self { config }
     }
 
-    /// 返回当前匹配配置。
     #[must_use]
     pub const fn config(&self) -> PinyinSearchConfig {
         self.config
     }
 
-    /// 将单个全拼音节（如 `"shuang"`, `"pin"`, `"an"`, `"lv"`）编码为指定双拼方案的两键码。
-    ///
-    /// 返回所有合法的双拼编码变体（例如微软/搜狗方案中 `ing` 同时兼容 `;` 与 `y`）。
     #[must_use]
     pub fn encode_shuangpin_syllable(syllable: &str, scheme: ShuangpinScheme) -> Vec<String> {
         let trimmed = syllable.trim();
@@ -139,7 +107,6 @@ impl PinyinMatcher {
         results
     }
 
-    /// 判断 `query` 是否命中候选文本 `candidate`，并返回最佳 [`MatchResult`]。
     #[must_use]
     pub fn match_text(&self, candidate: &str, query: &str) -> Option<MatchResult> {
         let q_trim = query.trim();
@@ -147,7 +114,6 @@ impl PinyinMatcher {
             return None;
         }
 
-        // 1. 原文精确 / 前缀 / 子串匹配（零堆分配快速路径）。
         if candidate.eq_ignore_ascii_case(q_trim) {
             return Some(MatchResult {
                 kind: MatchKind::Exact,
@@ -167,7 +133,6 @@ impl PinyinMatcher {
             });
         }
 
-        // 仅当查询由 ASCII 字母/分号/空格组成时才进入拼音/双拼/首字母匹配。
         let mut q_compact_buf = [0u8; 64];
         let mut q_compact_heap = Vec::new();
         let q_compact: &[u8] = if q_trim.len() <= q_compact_buf.len() {
@@ -200,13 +165,11 @@ impl PinyinMatcher {
             return None;
         }
 
-        // 为候选文本的每个有效字符提取轻量读音引用（单一扁平 Vec，零 per-char 堆分配）。
         let char_readings = extract_candidate_readings(candidate);
         if char_readings.is_empty() {
             return None;
         }
 
-        // 2. 全拼匹配（按字符边界前缀或连续子串匹配）。
         if self.config.enable_quanpin && matches_quanpin(&char_readings, q_compact) {
             return Some(MatchResult {
                 kind: MatchKind::Quanpin,
@@ -214,7 +177,6 @@ impl PinyinMatcher {
             });
         }
 
-        // 3. 双拼匹配（6 套主流方案）。
         if self.config.enable_shuangpin
             && matches_shuangpin(&char_readings, q_compact, self.config.shuangpin_scheme)
         {
@@ -224,7 +186,6 @@ impl PinyinMatcher {
             });
         }
 
-        // 4. 拼音首字母匹配。
         if self.config.enable_initials && matches_initials(&char_readings, q_compact) {
             return Some(MatchResult {
                 kind: MatchKind::Initials,
@@ -253,7 +214,6 @@ fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
     if nb.len() > hb.len() {
         return false;
     }
-    // 仅在 UTF-8 字符边界起始位置做字节窗口比对，零分配且严格 UTF-8 安全。
     let max_start = hb.len() - nb.len();
     for (byte_idx, _) in haystack.char_indices() {
         if byte_idx > max_start {
@@ -266,7 +226,6 @@ fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
     false
 }
 
-/// 将候选文本拆分为每个有效字符的轻量读音（零 per-char 堆分配）。
 fn extract_candidate_readings(candidate: &str) -> Vec<CharReading> {
     let mut out = Vec::with_capacity(candidate.chars().count().min(64));
     for ch in candidate.chars() {
@@ -428,7 +387,6 @@ fn match_initials_from(
     }
 }
 
-/// 拆分全拼音节为 `(声母, 韵母)`（纯 UTF-8 安全，零字节索引切片）。
 fn split_pinyin_syllable(syllable: &str) -> (&str, &str) {
     for digraph in ["zh", "ch", "sh"] {
         if let Some(rest) = syllable.strip_prefix(digraph) {
@@ -723,7 +681,6 @@ fn encode_zero_initial(syllable: &str, scheme: ShuangpinScheme) -> SmallShuangpi
     out
 }
 
-/// 常用设置与桌面界面汉字拼音映射表（纯内存零 I/O，支持常见多音字）。
 fn lookup_hanzi_pinyin(ch: char) -> Option<&'static [&'static str]> {
     let readings: &'static [&'static str] = match ch {
         '外' => &["wai"],

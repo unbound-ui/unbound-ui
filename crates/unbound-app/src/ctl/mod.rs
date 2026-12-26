@@ -1,9 +1,3 @@
-//! 内嵌单二进制自托管 `<app> ctl` 控制端与 stdio MCP 桥接。
-//!
-//! 在宿主应用 `main()` 入口调用 [`maybe_run_ctl`] 或 [`maybe_run_ctl_for`]：
-//! 当首个命令行参数为 `ctl` 时，直接跳过窗口创建与 GPU 初始化，作为轻量 CLI 客户端
-//! 读取用户私有运行时目录中的实例发现清单并操控运行中的同应用主实例。
-
 mod render_cli;
 
 pub use render_cli::{
@@ -36,33 +30,19 @@ use crate::gesture::{
     SemanticAnchorTarget, StagedGestureAction,
 };
 
-/// 控制端连接选项。
 #[derive(Clone, Debug, Default)]
 pub struct CtlConnectionOptions {
-    /// 目标应用名（`None` 表示不限应用名，由发现清单自动匹配）。
     pub app_name: Option<String>,
-    /// 显式指定目标进程 PID。
     pub pid: Option<u32>,
-    /// 目标窗口路由（`main` / `focused` / 窗口 ID）。
     pub window: Option<String>,
-    /// 显式指定网关地址（跳过清单发现）。
     pub addr: Option<String>,
-    /// 显式指定 Bearer 令牌。
     pub token: Option<String>,
-    /// 是否不携带鉴权头（仅用于 `--ctl-no-auth` 调试实例）。
     pub no_auth: bool,
-    /// 若目标应用尚未运行，自动以后台模式拉起主实例并等待就绪。
     pub launch: bool,
-    /// 是否以机器可读 JSON 输出结果。
     pub json: bool,
-    /// 可选覆盖运行时目录（测试隔离用）。
     pub runtime_dir: Option<PathBuf>,
 }
 
-/// 在应用 `main()` 最顶部拦截 `<app> ctl ...` 入口。
-///
-/// 若首个参数不是 `ctl`，立即返回 `None` 以便正常启动窗口或子命令；
-/// 若命中 `ctl`，则执行控制端逻辑并返回退出码（不创建任何窗口或 GPU 上下文）。
 #[must_use]
 pub fn maybe_run_ctl() -> Option<i32> {
     let default_app = std::env::current_exe()
@@ -71,7 +51,6 @@ pub fn maybe_run_ctl() -> Option<i32> {
     maybe_run_ctl_with_default_app(default_app.as_deref())
 }
 
-/// 在指定默认应用名的宿主 `main()` 最顶部拦截 `<app> ctl ...` 入口。
 #[must_use]
 pub fn maybe_run_ctl_for(app_name: &str) -> Option<i32> {
     maybe_run_ctl_with_default_app(Some(app_name))
@@ -108,7 +87,6 @@ fn maybe_run_ctl_with_default_app(default_app: Option<&str>) -> Option<i32> {
     Some(code)
 }
 
-/// 供独立多应用开发工具（如 `unbound-ctl`）调用的 CLI 入口。
 pub fn run_ctl_cli_from_env(default_app: Option<&str>) -> i32 {
     attach_parent_console_if_needed();
     let args: Vec<String> = std::env::args().collect();
@@ -122,7 +100,6 @@ pub fn run_ctl_cli_from_env(default_app: Option<&str>) -> i32 {
     }
 }
 
-/// 执行解析后的 `ctl` 参数序列（不依赖全局 `env::args`，便于测试调用）。
 pub fn run_ctl_args(args: &[String], default_app: Option<&str>) -> Result<(), String> {
     let (opts, rest) = parse_global_options(args, default_app)?;
     if rest.is_empty() || matches!(rest[0].as_str(), "help" | "--help" | "-h") {
@@ -1022,7 +999,6 @@ fn dump_gesture_evidence(
     let stem = format!("step-{next_index:03}-{subcommand}");
     let mut dump_json = step_json.clone();
 
-    // 若目标窗口/离屏宿主支持帧回读截图，同步落盘同序号瞬态截图（不支持时静默跳过，不阻塞诊断 JSON）。
     let shot_path = build_screenshot_path(opts.window.as_deref(), desktop);
     if let Ok(shot_val) = http_call(endpoint, "GET", &shot_path, None) {
         if let Some(b64) = shot_val["base64"].as_str() {
@@ -1308,14 +1284,12 @@ fn parse_optional_bool_flag(next: Option<&String>) -> (bool, bool) {
     }
 }
 
-/// 运行 stdio ↔ 本地控制面 `/mcp` 桥接循环（供 MCP 客户端零配置接入，底层复用 `unbound-mcp`）。
 pub fn run_stdio_mcp_bridge(endpoint: &ResolvedEndpoint) -> Result<(), String> {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     run_stdio_mcp_bridge_with_io(stdin.lock(), stdout.lock(), endpoint)
 }
 
-/// 使用自定义读写流运行 stdio ↔ 本地控制面 `/mcp` 桥接循环（底层委托给 `unbound_mcp::run_stdio_bridge`）。
 pub fn run_stdio_mcp_bridge_with_io<R, W>(
     reader: R,
     writer: W,
@@ -1337,14 +1311,10 @@ where
     })
 }
 
-/// 解析后的目标网关连接信息。
 #[derive(Clone, Debug)]
 pub struct ResolvedEndpoint {
-    /// 回环 TCP 地址（`127.0.0.1:<port>`；纯本地 IPC 模式下为空串）。
     pub addr: String,
-    /// 本地无端口 IPC 端点（Unix `.sock` 路径或 Windows `\\.\pipe\...`）。
     pub ipc_endpoint: Option<String>,
-    /// 可选 Bearer 令牌。
     pub token: Option<String>,
     pub manifest_path: Option<std::path::PathBuf>,
 }
@@ -1582,8 +1552,6 @@ fn http_call(
     Ok(parsed)
 }
 
-/// 读取完整 HTTP 响应：先读取至 `\r\n\r\n` 响应头结束，若存在 `Content-Length`
-/// 则按精确字节数读取响应体，避免多余 EOF 往返与大响应截断；缺失时回退 `read_to_end`。
 fn read_http_response<R: Read>(stream: &mut R) -> Result<(String, Vec<u8>), String> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
@@ -2071,7 +2039,7 @@ fn execute_devtools_subcommand(
     let sub = tail.first().map(String::as_str).unwrap_or("");
     if sub != "navigate" {
         return Err(CtlCallError::from(
-            "usage: ctl devtools navigate [--open|--close] [--panel <elements|console|performance|frame|vram>] [--perf-view <timeline|memory-vram>] [--highlight-node <id>] [--highlight-primitive <idx>] [--capture-id <id>] [--event-id <id>] [--pixel <x,y>]" 
+            "usage: ctl devtools navigate [--open|--close] [--panel <elements|console|performance|frame|vram>] [--perf-view <timeline|memory-vram>] [--highlight-node <id>] [--highlight-primitive <idx>] [--capture-id <id>] [--event-id <id>] [--pixel <x,y>]"
                 .to_owned(),
         ));
     }
@@ -2096,24 +2064,16 @@ fn execute_devtools_subcommand(
     Ok(())
 }
 
-/// 解析后的 `ctl console` 子命令参数。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConsoleCtlArgs {
-    /// 是否执行清空操作（`--clear`）。
     pub clear: bool,
-    /// 可选起始序列号（`--since`）。
     pub since: Option<String>,
-    /// 可选最大返回条数（`--limit`）。
     pub limit: Option<String>,
-    /// 可选最低日志级别（`--level`）。
     pub level: Option<String>,
-    /// 可选来源通道过滤（`--source`）。
     pub source: Option<String>,
-    /// 可选子串检索关键字（`--search`）。
     pub search: Option<String>,
 }
 
-/// 解析 `ctl console` 子命令参数列表。
 pub fn parse_console_args(args: &[String]) -> Result<ConsoleCtlArgs, String> {
     let mut parsed = ConsoleCtlArgs::default();
     let mut idx = 0usize;
@@ -2245,7 +2205,6 @@ fn percent_encode_query(raw: &str) -> String {
     out
 }
 
-/// 解析 `ctl devtools` 面板导航子命令参数列表。
 pub fn parse_devtools_navigate_args(args: &[String]) -> Result<DevToolsNavigateRequest, String> {
     let mut req = DevToolsNavigateRequest::default();
     let mut idx = 0;
@@ -2712,7 +2671,6 @@ fn parse_resize_args(args: &[String]) -> Result<ResizeRequest, String> {
     })
 }
 
-/// 解析顶层 `ctl key <key> [--modifiers ctrl,shift,alt,meta] [--no-settle]` 参数。
 pub fn parse_key_args(args: &[String]) -> Result<KeyRequest, String> {
     let mut key: Option<String> = None;
     let mut modifiers = DragModifiersSnapshot::default();
@@ -2819,7 +2777,6 @@ mod tests {
 
     use super::read_http_response;
 
-    /// 模拟带固定响应后立即报 OS 错误的流，用于验证带 Content-Length 时不再触发多余 EOF 读取。
     struct FailAfterPayload {
         payload: Vec<u8>,
         offset: usize,

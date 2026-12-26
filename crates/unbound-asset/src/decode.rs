@@ -1,27 +1,9 @@
-//! 后台解码器。
-//!
-//! 解码是资产加载中最耗时的部分：一张 4K PNG 需要数毫秒，KTX2 转码耗时更长。
-//! 这些操作绝不能在绘制帧的线程上执行。
-//!
-//!
-//! [`Decoder`] trait 是解耦边界：管线本身不了解 PNG 等格式细节，
-//! 只负责将字节流转换为 [`DecodedAsset`]。
-
 use crate::transfer::{AssetError, AssetKind, DecodedAsset};
 
-/// 将原始字节解码为资产载荷。
 pub trait Decoder: Send + Sync {
-    /// 解码单个载荷。
-    ///
-    /// # Errors
-    /// 当载荷格式损坏时返回可读的错误描述。
     fn decode(&self, kind: AssetKind, bytes: &[u8]) -> Result<DecodedAsset, AssetError>;
 }
 
-/// 原样保留载荷的解码器。
-///
-/// 用于由应用自行解释的资产，或作为未知类型的回退解码器。
-///
 #[derive(Copy, Clone, Debug, Default)]
 pub struct RawDecoder;
 
@@ -36,17 +18,11 @@ impl Decoder for RawDecoder {
     }
 }
 
-/// PNG 图像解码器。
-///
-/// 输出始终为 RGBA8，这正是无绑定图集（bindless atlas）所期望的格式。
-///
 #[derive(Copy, Clone, Debug, Default)]
 pub struct PngDecoder;
 
-/// 单个 PNG 图像解码后的最大单边像素数（16384），防御畸形 IHDR 引发 OOM。
 pub const MAX_PNG_DIMENSION: u32 = 16_384;
 
-/// 单个 PNG 图像归一化为 RGBA8 后的最大字节预算（64 MiB，对齐 `png::Limits` 默认值）。
 pub const MAX_PNG_DECODED_BYTES: usize = 64 * 1024 * 1024;
 
 impl Decoder for PngDecoder {
@@ -54,13 +30,10 @@ impl Decoder for PngDecoder {
         if bytes.is_empty() {
             return Err(AssetError::Decode("empty PNG payload".to_owned()));
         }
-        // png 0.18 起解码器要求输入同时可读可寻址（`BufRead + Seek`），
-        // 裸切片只满足可读。用游标包一层即可，无需把数据拷进内存。
         let limits = png::Limits {
             bytes: MAX_PNG_DECODED_BYTES,
         };
         let mut decoder = png::Decoder::new_with_limits(std::io::Cursor::new(bytes), limits);
-        // 展开调色板/低位深并截断 16-bit 通道至 8-bit，确保输出字节布局稳定对齐 8-bit 像素。
         decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
         let mut reader = decoder
             .read_info()
@@ -92,8 +65,6 @@ impl Decoder for PngDecoder {
                 "PNG decoded RGBA8 size ({rgba_len} bytes) exceeds limit ({MAX_PNG_DECODED_BYTES} bytes)"
             )));
         }
-        // png 0.18 起输出缓冲区大小可能算不出来：只有当图像大到本机地址空间
-        // 装不下时才会这样，属于该明确报出的失败，而不是该猜的尺寸。
         let buffer_size = reader.output_buffer_size().ok_or_else(|| {
             AssetError::Decode("PNG image is too large to decode on this machine".to_owned())
         })?;
@@ -109,10 +80,7 @@ impl Decoder for PngDecoder {
         let width = info.width;
         let height = info.height;
         let frame_bytes = info.buffer_size();
-        // 将所有输入归一化为 RGBA8：图集使用统一格式，
-        // 在此处完成转换可避免着色器中出现按格式分支。
         let rgba = match info.color_type {
-            // 零拷贝复用解码缓冲区，消除 RGBA8 路径的整帧二次分配与 memcpy。
             png::ColorType::Rgba => {
                 buffer.truncate(frame_bytes);
                 buffer
@@ -159,7 +127,6 @@ impl Decoder for PngDecoder {
     }
 }
 
-/// 按资产类型分发的组合解码器。
 pub struct KindDecoder {
     png: PngDecoder,
     raw: RawDecoder,
@@ -172,7 +139,6 @@ impl Default for KindDecoder {
 }
 
 impl KindDecoder {
-    /// 构建解码分发器。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -195,7 +161,6 @@ impl Decoder for KindDecoder {
 mod tests {
     use super::*;
 
-    /// 在内存中构造一个极小的 PNG，使测试无需依赖外部夹具文件。
     fn tiny_png() -> Vec<u8> {
         let mut bytes = Vec::new();
         {
@@ -273,22 +238,19 @@ mod tests {
 
     #[test]
     fn oversized_png_header_is_rejected_before_allocation() {
-        // Construct a valid PNG signature + IHDR claiming 20000x20000 RGBA8 (1.6 GiB).
         let mut crafted = Vec::new();
         crafted.extend_from_slice(b"\x89PNG\r\n\x1a\n");
         let mut ihdr = Vec::new();
         ihdr.extend_from_slice(&20_000u32.to_be_bytes());
         ihdr.extend_from_slice(&20_000u32.to_be_bytes());
-        ihdr.push(8); // bit depth
-        ihdr.push(6); // RGBA
-        ihdr.push(0); // compression
-        ihdr.push(0); // filter
-        ihdr.push(0); // interlace
+        ihdr.push(8);
+        ihdr.push(6);
+        ihdr.push(0);
+        ihdr.push(0);
+        ihdr.push(0);
         crafted.extend_from_slice(&(ihdr.len() as u32).to_be_bytes());
         crafted.extend_from_slice(b"IHDR");
         crafted.extend_from_slice(&ihdr);
-        // CRC32 over "IHDR" + ihdr payload (precomputed or dummy: png checks dimensions before IDAT,
-        // wait: png validates IHDR CRC; compute IEEE CRC32 inline).
         let mut crc: u32 = 0xFFFF_FFFF;
         for &b in b"IHDR".iter().chain(ihdr.iter()) {
             crc ^= u32::from(b);

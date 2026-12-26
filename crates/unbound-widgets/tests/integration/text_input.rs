@@ -1,10 +1,3 @@
-//! 通过真实命中测试器的端到端文本输入行为测试。
-//!
-//! `text_input.rs` 中的单元测试独立覆盖归约器。
-//! 本测试将输出的命中区域与语义节点安装到 `TestApp` 中，
-//! 从而沿用与窗口外壳相同的路径验证点击、文本光标与无障碍值。
-//!
-
 use unbound_gpu::data::{CLIP_NONE, PrimType};
 use unbound_headless::driver::TestApp;
 use unbound_input::{CursorKind, KeyChord};
@@ -215,8 +208,6 @@ fn validation_drives_the_border_token() {
         ..ControlState::default()
     };
     let output = emit_text_input(1, &desc(), focused, &edit, &visual, &mut []);
-    // 聚焦不改变整圈描边（`TextControlBorderThemeThickness = 1`），
-    // 只把底边强调条点亮为 2px PRIMARY。
     assert_eq!(
         output.primitives[0].border_token_or_tex,
         unbound_theme::Token::CONTROL_STROKE.raw() as u32
@@ -293,7 +284,6 @@ fn the_caret_respects_its_blink_phase() {
 fn the_clear_affordance_sits_inside_the_trailing_padding() {
     let desc = desc().clearable(true);
     let clear = desc.clear_rect();
-    // WinUI 内嵌按钮外边距 `TextBoxInnerButtonMargin = 0,4,4,4`，右缘距栏边 4px。
     assert!((clear.max().x - (desc.rect.max().x - 4.0)).abs() < 0.01);
     assert!(clear.max().y <= desc.rect.max().y);
     assert!(clear.origin.x >= desc.rect.origin.x);
@@ -346,7 +336,6 @@ fn emit_text_input_binds_text_clip_to_glyphs_selection_caret_and_preedit() {
         output.clips[TEXT_INPUT_CLIP_IDX as usize].aabb_clip,
         input_desc.text_content_rect().to_min_max_array()
     );
-    // 选区（2）、光标（3）、预编辑下划线（4）与全部字形图元均须绑定局部文本裁剪节点。
     assert_eq!(output.primitives[2].clip_idx, TEXT_INPUT_CLIP_IDX);
     assert_eq!(output.primitives[3].clip_idx, TEXT_INPUT_CLIP_IDX);
     assert_eq!(output.primitives[4].clip_idx, TEXT_INPUT_CLIP_IDX);
@@ -402,7 +391,6 @@ fn declarative_text_input_scrolls_with_caret_hits_scrolled_offset_and_resets_on_
     let mut cache = GlyphCache::new();
     let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
 
-    // 粘贴超长路径并聚焦发射：scroll_x 必须大于 0 且光标与所有字形绑定局部文本裁剪。
     let paste_out = input_desc.reduce(
         &mut state,
         rect,
@@ -438,7 +426,6 @@ fn declarative_text_input_scrolls_with_caret_hits_scrolled_offset_and_resets_on_
             .all(|p| p.clip_idx == TEXT_INPUT_CLIP_IDX && p.clip_idx != CLIP_NONE)
     );
 
-    // 聚焦滚动状态下点击可见文本区左侧附近，指针命中必须计入 scroll_x，光标不会落回开头 0。
     let click_pos = Vec2::new(text_r.origin.x + 12.0, rect.origin.y + rect.height() * 0.5);
     let click_scrolled = input_desc.reduce(
         &mut state,
@@ -458,7 +445,6 @@ fn declarative_text_input_scrolls_with_caret_hits_scrolled_offset_and_resets_on_
         "pointer hit while scrolled ({scrolled_x}) must include scroll_x, got {scrolled_hit_cursor}"
     );
 
-    // 按 Home 回到开头后，聚焦发射应将 scroll_x 拉回 0；再按 End 应重新滚向末尾。
     let _ = input_desc.reduce(
         &mut state,
         rect,
@@ -477,7 +463,6 @@ fn declarative_text_input_scrolls_with_caret_hits_scrolled_offset_and_resets_on_
     let _ = input_desc.emit_laid_out(FIELD, rect, focused, &state, &mut text_ctx);
     assert!(state.scroll_x() > 0.0);
 
-    // 失焦后 emit_laid_out 必须将 scroll_x 归零左对齐展示开头。
     let blurred = ControlState::default();
     let blurred_out = input_desc.emit_laid_out(FIELD, rect, blurred, &state, &mut text_ctx);
     assert_eq!(state.scroll_x(), 0.0);
@@ -493,7 +478,6 @@ fn declarative_text_input_scrolls_with_caret_hits_scrolled_offset_and_resets_on_
         text_r.origin.x
     );
 
-    // 失焦归零后点击同一左侧坐标，命中位置应回到开头附近（远小于滚动态命中偏移）。
     let _ = input_desc.reduce(
         &mut state,
         rect,
@@ -538,7 +522,6 @@ fn declarative_search_box_clips_between_icon_and_clear_and_syncs_scroll_x() {
     let focused_out = search_desc.emit_laid_out(FIELD, rect, focused, &state, &mut text_ctx);
     assert!(state.edit.scroll_x() > 0.0);
 
-    // 搜索框文本裁剪区左边界须避开左侧放大镜槽（+28px），右边界须避开右侧清空按钮。
     let text_clip = focused_out.clips[TEXT_INPUT_CLIP_IDX as usize].aabb_clip;
     let clear_rect = search_desc.clear_button_rect();
     assert!(text_clip[0] >= rect.origin.x + 28.0 - 0.01);
@@ -551,7 +534,6 @@ fn declarative_search_box_clips_between_icon_and_clear_and_syncs_scroll_x() {
             .all(|p| p.clip_idx != CLIP_NONE)
     );
 
-    // 滚动态点击搜索文本区左侧须计入 scroll_x。
     let click_pos = Vec2::new(text_clip[0] + 10.0, rect.origin.y + rect.height() * 0.5);
     let _ = search_desc.reduce(
         &mut state,
@@ -570,7 +552,6 @@ fn declarative_search_box_clips_between_icon_and_clear_and_syncs_scroll_x() {
         state.edit.cursor()
     );
 
-    // 失焦后归零 scroll_x。
     let _ = search_desc.emit_laid_out(FIELD, rect, ControlState::default(), &state, &mut text_ctx);
     assert_eq!(state.edit.scroll_x(), 0.0);
 }
@@ -612,7 +593,6 @@ fn path_picker_empty_focus_clear_and_arrow_down_open_history_while_prefilled_sel
     ]);
     let mut state = PathPickerCompletionState::new();
 
-    // 空输入获焦：自动展开历史下拉且不全选
     let should_select_all = state.on_focus_gained(&desc, "");
     assert!(!should_select_all);
     assert!(state.dropdown_open);
@@ -625,7 +605,6 @@ fn path_picker_empty_focus_clear_and_arrow_down_open_history_while_prefilled_sel
         vec![PathPickerCompletionEvent::DropdownToggled(true)]
     );
 
-    // 失焦后以已有初始路径获焦：默认全选但不自动弹出下拉
     state.on_focus_lost();
     let _ = state.drain_events();
     let should_select_all_prefilled = state.on_focus_gained(&desc, r"C:\Workspace\Initial");
@@ -637,7 +616,6 @@ fn path_picker_empty_focus_clear_and_arrow_down_open_history_while_prefilled_sel
     );
     assert!(state.drain_events().is_empty());
 
-    // 清空文本：自动展开历史记录
     state.on_text_changed(&desc, "");
     assert!(state.dropdown_open);
     assert_eq!(
@@ -645,7 +623,6 @@ fn path_picker_empty_focus_clear_and_arrow_down_open_history_while_prefilled_sel
         vec![PathPickerCompletionEvent::DropdownToggled(true)]
     );
 
-    // 按 Esc 收起后，主动按 ArrowDown 重新展开并高亮首项
     assert!(state.handle_key(&desc, "Escape", false, false, false, false, true));
     assert!(!state.dropdown_open);
     let _ = state.drain_events();
@@ -660,7 +637,6 @@ fn path_picker_two_stage_escape_and_tab_arrow_right_completion_or_focus_browse()
     let mut state = PathPickerCompletionState::new();
     let empty_desc = PathPickerDesc::directory("").with_history_paths(vec![r"C:\Prev".to_owned()]);
 
-    // 空输入展开历史后：第 1 下 Esc 仅关闭下拉，第 2 下 Esc 透传给外层
     state.on_focus_gained(&empty_desc, "");
     assert!(state.dropdown_open);
     let _ = state.drain_events();
@@ -676,14 +652,12 @@ fn path_picker_two_stage_escape_and_tab_arrow_right_completion_or_focus_browse()
         vec![PathPickerCompletionEvent::EscapePassthrough]
     );
 
-    // 下拉关闭且无幽灵补全时：Tab 移交焦点至右侧浏览按钮
     assert!(state.handle_key(&empty_desc, "Tab", false, false, false, false, true));
     assert_eq!(
         state.drain_events(),
         vec![PathPickerCompletionEvent::FocusBrowseButton]
     );
 
-    // 有幽灵后缀时：光标不在末尾按 ArrowRight 不截获，末尾按 ArrowRight 或 Tab 接受目录补全并追加分隔符继续下钻
     let comp_desc = PathPickerDesc::directory("")
         .with_completion_suggestions(vec![r"C:\Workspace\Assets".to_owned()]);
     state.on_text_changed(&comp_desc, r"C:\Work");
@@ -700,7 +674,6 @@ fn path_picker_two_stage_escape_and_tab_arrow_right_completion_or_focus_browse()
         ]
     );
 
-    // Tab 接受高亮候选项（Directory 模式追加分隔符且不提交）
     let tab_desc = PathPickerDesc::directory("")
         .with_completion_suggestions(vec!["/opt/projects/demo".to_owned()]);
     state.on_text_changed(&tab_desc, "/opt/proj");
@@ -724,7 +697,6 @@ fn path_picker_two_stage_escape_and_tab_arrow_right_completion_or_focus_browse()
 fn path_picker_smart_enter_shift_delete_and_hover_delete_history() {
     let mut state = PathPickerCompletionState::new();
 
-    // 1. 未显式方向键高亮时：Enter 直接提交当前输入文本
     let dir_desc = PathPickerDesc::directory("")
         .with_completion_suggestions(vec![r"C:\Workspace\Shaders\".to_owned()]);
     state.on_text_changed(&dir_desc, r"C:\Workspace\S");
@@ -740,7 +712,6 @@ fn path_picker_smart_enter_shift_delete_and_hover_delete_history() {
         ]
     );
 
-    // 2. File 模式下方向键高亮目录候选按 Enter：填入并继续下钻，不提交
     let file_desc = PathPickerDesc::file("").with_completion_suggestions(vec![
         r"C:\Workspace\Docs\".to_owned(),
         r"C:\Workspace\readme.md".to_owned(),
@@ -759,7 +730,6 @@ fn path_picker_smart_enter_shift_delete_and_hover_delete_history() {
             .any(|e| matches!(e, PathPickerCompletionEvent::Committed(_)))
     );
 
-    // 3. File 模式下方向键高亮文件候选按 Enter：填入并提交
     assert!(state.handle_key(&file_desc, "ArrowDown", false, false, false, false, true));
     assert!(state.handle_key(&file_desc, "ArrowDown", false, false, false, false, true));
     assert_eq!(state.search.highlighted_index, Some(1));
@@ -773,7 +743,6 @@ fn path_picker_smart_enter_shift_delete_and_hover_delete_history() {
         ]
     );
 
-    // 4. 历史列表 Shift+Delete 与悬停删除单条历史（删空后保持下拉展开以展示撤销缓冲条）
     let mut hist_state = PathPickerCompletionState::new();
     let hist_desc = PathPickerDesc::directory("")
         .with_history_paths(vec![r"C:\Hist\One".to_owned(), r"C:\Hist\Two".to_owned()]);
@@ -790,7 +759,6 @@ fn path_picker_smart_enter_shift_delete_and_hover_delete_history() {
     assert!(hist_state.dropdown_open);
     assert_eq!(hist_state.search.history.len(), 1);
 
-    // 悬停删除最后一条历史：保持下拉展开以展示撤销缓冲条，按 Escape 后关闭下拉
     assert!(hist_state.delete_history_at(&hist_desc, 0));
     assert!(hist_state.dropdown_open);
     assert!(hist_state.has_history_undo());
@@ -813,16 +781,12 @@ fn path_picker_dropdown_hides_error_bubble_but_keeps_icon_and_compact_density() 
     let desc = PathPickerDesc::directory("").with_history_paths(vec![r"C:\Valid".to_owned()]);
     let invalid = "not_a_full_path";
 
-    // 聚焦报错且下拉收起：显示错误气泡
     assert!(desc.should_show_validation_tooltip(invalid, true, false));
-    // 展开下拉：暂隐错误气泡，但尾部错误图标与错误校验态始终保留
     assert!(!desc.should_show_validation_tooltip(invalid, true, true));
     let input_desc = desc.text_input_desc(invalid);
     assert_eq!(input_desc.validation, ValidationState::Error);
     assert!(input_desc.show_validation_icon);
-    // 下拉收起后仍聚焦报错：恢复错误气泡
     assert!(desc.should_show_validation_tooltip(invalid, true, false));
-    // 未聚焦或禁用时不显示气泡
     assert!(!desc.should_show_validation_tooltip(invalid, false, false));
     assert!(
         !desc
@@ -831,7 +795,6 @@ fn path_picker_dropdown_hides_error_bubble_but_keeps_icon_and_compact_density() 
             .should_show_validation_tooltip(invalid, true, false)
     );
 
-    // 下拉描述符复用 InputDropdown(Compact)（32px 行高）
     let mut state = PathPickerCompletionState::new();
     let (mode, items) = state.dropdown_items(&desc);
     assert_eq!(mode, Some(PathPickerDropdownMode::History));

@@ -1,5 +1,3 @@
-//! 展厅 `PageId::DagTable` 通用 DAG 泳道表格与行内多徽标折叠条集成测试（#2205 / ADR-0145）。
-
 use showcase::pages::dag_table::{
     KEY_DAG_APPEND_BATCH, KEY_DAG_DENSITY_BALANCED, KEY_DAG_DENSITY_COMPACT,
     KEY_DAG_RESET_LANE_WIDTH, KEY_DAG_SCROLL_NEAR_END, KEY_DAG_SEL_EXTENDED, KEY_DAG_SEL_SINGLE,
@@ -16,7 +14,6 @@ use unbound_ui::widgets::{
     inline_badge_overflow_node,
 };
 
-/// 辅助函数：从外壳本帧命中区域表中查找指定节点矩形。
 fn region_rect(rt: &AppRuntime<GalleryApp>, node: u64) -> Option<Rect> {
     rt.application()
         .regions
@@ -25,7 +22,6 @@ fn region_rect(rt: &AppRuntime<GalleryApp>, node: u64) -> Option<Rect> {
         .map(|region| region.bounds)
 }
 
-/// 辅助函数：在运行时中查找控件中心并点击。
 fn click_widget(rt: &mut AppRuntime<GalleryApp>, node: u64) {
     let rect =
         region_rect(rt, node).unwrap_or_else(|| panic!("expected widget rect for node {node:#x}"));
@@ -58,7 +54,6 @@ fn dag_table_page_covers_density_themes_resize_overflow_and_all_six_events() {
     rt.application_mut().navigate(PageId::DagTable);
     let _ = rt.step_logic_frame(0.016);
 
-    // 1. 密度切换：Balanced (32px) <-> Compact (28px)。
     assert_eq!(
         rt.application().state.dag_table_demo.density,
         DagTableDensity::Balanced
@@ -74,7 +69,6 @@ fn dag_table_page_covers_density_themes_resize_overflow_and_all_six_events() {
         DagTableDensity::Balanced
     );
 
-    // 2. 三主题切换：Light / Dark / HighContrast。
     click_widget(&mut rt, KEY_DAG_THEME_DARK);
     assert_eq!(rt.application().state.theme, ThemeKind::Dark);
     click_widget(&mut rt, KEY_DAG_THEME_HC);
@@ -82,7 +76,6 @@ fn dag_table_page_covers_density_themes_resize_overflow_and_all_six_events() {
     click_widget(&mut rt, KEY_DAG_THEME_LIGHT);
     assert_eq!(rt.application().state.theme, ThemeKind::Light);
 
-    // 3. 冻结泳道列拖拽调宽与重置。
     let resize_handle = dag_lane_resize_node(KEY_DAG_TABLE);
     let handle_rect =
         region_rect(&rt, resize_handle).expect("frozen lane column resize handle rect");
@@ -118,7 +111,6 @@ fn dag_table_page_covers_density_themes_resize_overflow_and_all_six_events() {
         "reset must restore auto lane column width ({reset_w} vs {before_w})"
     );
 
-    // 4. InlineBadgeStrip `+N` 溢出胶囊点击弹出隐藏徽标列表（第 1 行含 5 枚标签触发折叠）。
     let overflow_node = inline_badge_overflow_node(dag_badge_strip_node(1));
     if region_rect(&rt, overflow_node).is_some() {
         click_widget(&mut rt, overflow_node);
@@ -133,7 +125,6 @@ fn dag_table_page_covers_density_themes_resize_overflow_and_all_six_events() {
         );
     }
 
-    // 5. 单选 / 扩展多选切换 + 6 类解耦事件验证（Click / DoubleClick / SelectionChanged / ContextMenu / Hover / ScrollNearEnd）。
     click_widget(&mut rt, KEY_DAG_SEL_SINGLE);
     assert_eq!(
         rt.application().state.dag_table_demo.selection_mode,
@@ -149,24 +140,20 @@ fn dag_table_page_covers_density_themes_resize_overflow_and_all_six_events() {
     let row2_rect = region_rect(&rt, row2_node).expect("row 2 rect");
     let row2_pos = Vec2::new(row2_rect.max().x - 40.0, row2_rect.center().y);
 
-    // 悬停 + 单击
     let _ = rt.pointer_move(row2_pos);
     let _ = rt.step_logic_frame(0.016);
     let _ = rt.pointer_down(row2_pos, PointerButton::Left);
     let _ = rt.pointer_up(row2_pos, PointerButton::Left);
     let _ = rt.step_logic_frame(0.016);
 
-    // 双击（短间隔二次点击）
     let _ = rt.pointer_down(row2_pos, PointerButton::Left);
     let _ = rt.pointer_up(row2_pos, PointerButton::Left);
     let _ = rt.step_logic_frame(0.016);
 
-    // 右键上下文菜单
     let _ = rt.pointer_down(row2_pos, PointerButton::Right);
     let _ = rt.pointer_up(row2_pos, PointerButton::Right);
     let _ = rt.step_logic_frame(0.016);
 
-    // 滚动接近末尾触发 `ScrollNearEnd` 自动追加下一批 + 手动追加一批
     let initial_rows = rt.application().state.dag_table_demo.rows.len();
     click_widget(&mut rt, KEY_DAG_SCROLL_NEAR_END);
     let after_near_end_rows = rt.application().state.dag_table_demo.rows.len();

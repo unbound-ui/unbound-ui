@@ -1,11 +1,3 @@
-//! 颜色选择器（ColorPicker）：HSV 状态、hex / rgb / oklch 文本与拾色面板。
-//!
-//! 颜色以 [`Hsva`] 存储，因为拾色器操作的是色相环、饱和度/明度面板与透明度滑轨。
-//! 在边界处转换为线性 [`Color`]，使引擎其余部分保持单一颜色类型。
-//!
-//! 发射器使用紧贴无间隙矩形色块网格绘制当前色相下的 SV 色谱面板，
-//! 使用连续矩形色带绘制 0°–360° 彩虹色相条，并绘制透明度棋盘格、选色圆环与预设色块。
-//! 全程零额外 GPU 纹理上传，仅复用 `PrimFlags::DIRECT_RGBA_FILL` 直接色矩形原语。
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yNode};
@@ -23,32 +15,17 @@ use crate::switch::CONTROL_LAYER;
 use crate::text_input::TextEditState;
 use crate::{ControlState, WidgetOutput};
 
-/// 控件边框与内部内容之间的内边距。
 pub const PICKER_PADDING: f32 = 10.0;
-/// 色相 / 透明度滑轨高度。
-///
-/// WinUI 的 `ColorPickerSlider` 轨道高 16px（官方 `ColorPickerSliderCornerRadius = 6`，
-/// 这里取整高半圆 8px，使 16px 轨道呈胶囊形）。
 pub const PICKER_TRACK: f32 = 16.0;
-/// 滑轨圆角半径。取轨道半高，形成 WinUI 滑轨的胶囊轮廓。
 pub const PICKER_TRACK_RADIUS: f32 = PICKER_TRACK * 0.5;
-/// 堆叠部件之间的间距。
 pub const PICKER_GAP: f32 = 8.0;
-/// 拾色器表面圆角半径。对齐 WinUI `ControlCornerRadius = 4`（ColorPicker 模板）。
 pub const PICKER_RADIUS: f32 = 4.0;
-/// 预设色块 / 预览块尺寸。对齐 WinUI ColorPicker 的 32px 预览块。
 pub const SWATCH_SIZE: f32 = 32.0;
-/// 色块圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
 pub const SWATCH_RADIUS: f32 = 4.0;
-/// SV 色谱采样网格列数（饱和度方向）。
 pub const SV_GRID_COLS: usize = 16;
-/// SV 色谱采样网格行数（明度方向）。
 pub const SV_GRID_ROWS: usize = 12;
-/// 色相条采样段数（0°–360° 连续色相带）。
 pub const HUE_BAR_SEGMENTS: usize = 36;
 
-/// 色相、饱和度、明度与透明度。色相范围为角度 `0..360`，其余为 `0..=1`。
-/// `0..=1`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hsva {
     pub h: f32,
@@ -58,7 +35,6 @@ pub struct Hsva {
 }
 
 impl Hsva {
-    /// 创建并归一化到合法范围的颜色。
     #[must_use]
     pub fn new(h: f32, s: f32, v: f32, a: f32) -> Self {
         Self {
@@ -69,7 +45,6 @@ impl Hsva {
         }
     }
 
-    /// sRGB 字节值，用于十六进制格式化与测试。
     #[must_use]
     pub fn to_srgb8(self) -> Srgba {
         let c = self.v * self.s;
@@ -88,14 +63,12 @@ impl Hsva {
         Srgba::new(byte(r), byte(g), byte(b), (self.a * 255.0).round() as u8)
     }
 
-    /// 转换为线性 [`Color`]。
     #[must_use]
     pub fn to_color(self) -> Color {
         let srgb = self.to_srgb8();
         Color::from_srgb8(srgb.r, srgb.g, srgb.b, srgb.a)
     }
 
-    /// 从线性颜色派生 HSV 表示。
     #[must_use]
     pub fn from_color(color: Color) -> Self {
         let r = linear_to_srgb(color.r.clamp(0.0, 1.0));
@@ -121,7 +94,6 @@ impl Hsva {
         Self::new(h, s, max, color.a)
     }
 
-    /// 格式化为 `#rrggbb`，半透明时格式化为 `#rrggbbaa`。
     #[must_use]
     pub fn hex(self) -> String {
         let srgb = self.to_srgb8();
@@ -133,20 +105,15 @@ impl Hsva {
     }
 }
 
-/// 文本表示的格式化与解析格式。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ColorFormat {
-    /// `#rrggbb` / `#rrggbbaa`。
     #[default]
     Hex,
-    /// `rgba(r, g, b, a)`，RGB 为字节通道，alpha 为 `0..=1`。
     Rgba,
-    /// `oklch(l c h / a)`。
     Oklch,
 }
 
 impl ColorFormat {
-    /// 循环切换至下一种格式。
     #[must_use]
     pub fn next(self) -> Self {
         match self {
@@ -156,7 +123,6 @@ impl ColorFormat {
         }
     }
 
-    /// 按当前格式输出 `hsva`。
     #[must_use]
     pub fn format(self, hsva: Hsva) -> String {
         match self {
@@ -174,7 +140,6 @@ impl ColorFormat {
         }
     }
 
-    /// 按当前格式解析文本。
     #[must_use]
     pub fn parse(self, text: &str) -> Option<Hsva> {
         match self {
@@ -185,7 +150,6 @@ impl ColorFormat {
     }
 }
 
-/// 解析 `#rgb`、`#rrggbb` 或 `#rrggbbaa`，可带或不带 `#` 前缀。
 #[must_use]
 pub fn parse_hex(text: &str) -> Option<Hsva> {
     let digits = text.trim().trim_start_matches('#');
@@ -215,7 +179,6 @@ pub fn parse_hex(text: &str) -> Option<Hsva> {
     Some(Hsva::from_color(Color::from_srgb8(r, g, b, a)))
 }
 
-/// 解析 `rgb(r, g, b)` 或 `rgba(r, g, b, a)`；alpha 支持 `0..=1` 或 `0..=255`。
 #[must_use]
 pub fn parse_rgba(text: &str) -> Option<Hsva> {
     let open = text.find('(')?;
@@ -259,7 +222,6 @@ pub fn parse_rgba(text: &str) -> Option<Hsva> {
     Some(Hsva::from_color(Color::from_srgb8(r, g, b, a)))
 }
 
-/// 解析 `oklch(l c h)`，支持可选的 `/ alpha`。
 #[must_use]
 pub fn parse_oklch(text: &str) -> Option<Hsva> {
     let open = text.find('(')?;
@@ -291,25 +253,17 @@ pub fn parse_oklch(text: &str) -> Option<Hsva> {
     Some(Hsva::from_color(lab.to_linear()))
 }
 
-/// 颜色选择器的纯描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColorPickerDesc {
-    /// 控件矩形。
     pub rect: Rect,
-    /// 无障碍标签。
     pub label: String,
-    /// 是否禁用交互。
     pub disabled: bool,
-    /// 行内编辑器使用的文本格式。
     pub format: ColorFormat,
-    /// 显示在滑轨下方的预设主题色列表。
     pub swatches: Vec<Token>,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl ColorPickerDesc {
-    /// 创建具有默认度量与六个预设色的拾色器。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -330,37 +284,26 @@ impl ColorPickerDesc {
     }
 }
 
-/// 指针手势命中的子控件。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColorPart {
-    /// 饱和度 / 明度面板。
     Sv,
-    /// 色相滑轨。
     Hue,
-    /// 透明度滑轨。
     Alpha,
 }
 
-/// 拾色器测量后的各子矩形。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColorPickerLayout {
-    /// 饱和度 / 明度面板。
     pub sv: Rect,
-    /// 色相滑轨。
     pub hue: Rect,
-    /// 透明度滑轨。
     pub alpha: Rect,
-    /// 预设色块列表。
     pub swatches: Vec<Rect>,
 }
 
 impl ColorPickerDesc {
-    /// 计算各子矩形布局。
     #[must_use]
     pub fn layout(&self) -> ColorPickerLayout {
         let content = self.rect.inflate(-PICKER_PADDING);
         let track = PICKER_TRACK;
-        // 色块按可用宽度换行，避免 32px 色块在窄面板里溢出右沿。
         let stride = SWATCH_SIZE + PICKER_GAP;
         let columns = (((content.size.x + PICKER_GAP) / stride).floor() as usize).max(1);
         let rows = self.swatches.len().div_ceil(columns).max(1);
@@ -409,7 +352,6 @@ impl ColorPickerDesc {
     }
 }
 
-/// 颜色选择器的实时状态。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColorPickerState {
     hsva: Hsva,
@@ -425,7 +367,6 @@ impl Default for ColorPickerState {
 }
 
 impl ColorPickerState {
-    /// 创建持有 `color` 的拾色器状态。
     #[must_use]
     pub fn new(color: Color) -> Self {
         Self {
@@ -436,46 +377,38 @@ impl ColorPickerState {
         }
     }
 
-    /// 当前颜色。
     #[must_use]
     pub fn hsva(&self) -> Hsva {
         self.hsva
     }
 
-    /// 当前颜色的线性 RGBA 表示。
     #[must_use]
     pub fn color(&self) -> Color {
         self.hsva.to_color()
     }
 
-    /// 当前激活的手势目标。
     #[must_use]
     pub fn active(&self) -> Option<ColorPart> {
         self.active
     }
 
-    /// 当前文本格式。
     #[must_use]
     pub fn format(&self) -> ColorFormat {
         self.format
     }
 
-    /// 替换当前颜色。
     pub fn set_hsva(&mut self, hsva: Hsva) {
         self.hsva = hsva;
     }
 
-    /// 从线性颜色值替换当前颜色。
     pub fn set_color(&mut self, color: Color) {
         self.hsva = Hsva::from_color(color);
     }
 
-    /// 循环切换文本格式。
     pub fn cycle_format(&mut self) {
         self.format = self.format.next();
     }
 
-    /// 将指针位置映射到子控件并更新颜色。
     pub fn set_from_pointer(&mut self, part: ColorPart, x: f32, y: f32, rect: Rect) {
         if rect.size.x <= 0.0 || rect.size.y <= 0.0 {
             return;
@@ -492,34 +425,28 @@ impl ColorPickerState {
         }
     }
 
-    /// 开始拖拽指定子控件。
     pub fn begin(&mut self, part: ColorPart) {
         self.active = Some(part);
     }
 
-    /// 结束手势拖拽。
     pub fn end(&mut self) {
         self.active = None;
     }
 
-    /// 行内文本编辑器。
     #[must_use]
     pub fn editor(&self) -> &TextEditState {
         &self.editor
     }
 
-    /// 调用方应排版的文本。
     #[must_use]
     pub fn text(&self) -> String {
         self.format.format(self.hsva)
     }
 
-    /// 使用当前颜色文本表示打开编辑器。
     pub fn begin_edit(&mut self) {
         self.editor = TextEditState::with_text(self.format.format(self.hsva));
     }
 
-    /// 将编辑器内容解析为颜色。
     pub fn commit_edit(&mut self) -> bool {
         let Some(hsva) = self.format.parse(self.editor.text()) else {
             return false;
@@ -529,7 +456,6 @@ impl ColorPickerState {
     }
 }
 
-/// 发射拾色器框架、滑轨、预设色块与语义节点。
 #[must_use]
 pub fn emit_color_picker(
     node: u64,
@@ -559,7 +485,6 @@ pub fn emit_color_picker(
         if control.disabled {
             Token::CONTROL_DISABLED_BORDER
         } else {
-            // WinUI `ColorPickerBorderBrush = ControlStrokeColorDefaultBrush`。
             Token::CONTROL_STROKE
         },
         1.0,
@@ -567,7 +492,6 @@ pub fn emit_color_picker(
         z,
     ));
 
-    // SV 色谱面板：使用紧贴无间隙矩形色块网格（16×12）采样当前色相下的饱和度/明度。
     if layout.sv.size.x > 0.0 && layout.sv.size.y > 0.0 {
         for row in 0..SV_GRID_ROWS {
             let y0 = layout.sv.origin.y + layout.sv.size.y * (row as f32 / SV_GRID_ROWS as f32);
@@ -600,7 +524,6 @@ pub fn emit_color_picker(
         z,
     ));
 
-    // 色相滑轨：使用紧贴无间隙矩形色带（36 段）绘制 0°–360° 连续彩虹色相。
     if layout.hue.size.x > 0.0 && layout.hue.size.y > 0.0 {
         let hue_inner_y = layout.hue.origin.y + 1.0;
         let hue_inner_h = (layout.hue.size.y - 2.0).max(1.0);
@@ -638,7 +561,6 @@ pub fn emit_color_picker(
         0.0,
         z,
     ));
-    // 透明度棋盘格：四个交替方格配合对比令牌清晰传达透明语义。
     for index in 0..4u16 {
         let cell = layout.alpha.size.x / 4.0;
         let x = layout.alpha.origin.x + f32::from(index) * cell;
@@ -731,7 +653,6 @@ pub fn emit_color_picker(
     }
 }
 
-/// 主题与品牌强调色设置面板状态（联动 `unbound-theme` 双产品预设与 10 套 OKLCH 强调色）。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ThemeSettingsState {
     pub preset: unbound_theme::ProductPreset,
@@ -767,12 +688,10 @@ impl ThemeSettingsState {
 }
 
 impl ColorPickerDesc {
-    /// 创建无 Rect 的颜色选择器描述符。
     #[must_use]
     pub fn picker() -> Self {
         Self::new(Rect::ZERO)
     }
-    /// 设置颜色文本显示格式。
     #[must_use]
     pub fn with_format(mut self, format: crate::color_picker::ColorFormat) -> Self {
         self.format = format;
@@ -1045,10 +964,8 @@ mod tests {
         let expected_cells = SV_GRID_COLS * SV_GRID_ROWS + HUE_BAR_SEGMENTS;
         assert_eq!(direct_prims.len(), expected_cells);
 
-        // 零额外 GPU 纹理/payload 上传（无字形时 payloads 应为空）。
         assert!(output.payloads.is_empty());
 
-        // SV 网格首个单元格（左上：低饱和高明度）与末个单元格（右下：高饱和低明度）紧贴布局边界。
         let sv_first = direct_prims[0];
         let sv_last = direct_prims[SV_GRID_COLS * SV_GRID_ROWS - 1];
         assert!((sv_first.local_pos[0] - layout.sv.origin.x).abs() < 1e-4);
@@ -1064,12 +981,10 @@ mod tests {
                 < 1e-3
         );
 
-        // 同行相邻 SV 单元格首尾紧贴无间隙，颜色随 s 变化。
         let sv_row0_col1 = direct_prims[1];
         assert!((sv_first.local_pos[0] + sv_first.size[0] - sv_row0_col1.local_pos[0]).abs() < 1e-4);
         assert_ne!(sv_first.fill_token_or_uv, sv_row0_col1.fill_token_or_uv);
 
-        // 色相条 36 段首尾紧贴并覆盖红 -> 绿 -> 蓝完整色相环。
         let hue_start = SV_GRID_COLS * SV_GRID_ROWS;
         let hue_first = direct_prims[hue_start];
         let hue_third = direct_prims[hue_start + HUE_BAR_SEGMENTS / 3];
@@ -1090,7 +1005,6 @@ mod tests {
         assert_ne!(hue_first.fill_token_or_uv, hue_third.fill_token_or_uv);
         assert_ne!(hue_third.fill_token_or_uv, hue_two_thirds.fill_token_or_uv);
 
-        // 切换色相后 SV 面板右上角（高饱和高明度）颜色应随之变化。
         let mut green_state = state;
         green_state.set_hsva(Hsva::new(120.0, 1.0, 1.0, 1.0));
         let green_out =

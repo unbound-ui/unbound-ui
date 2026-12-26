@@ -1,5 +1,3 @@
-//! 仅返回 `DirtyFlags::PAINT` 时声明式控件固有尺寸变化自动重排与纯重绘快路径无头回归测试。
-
 use unbound_abi::{Align, Dim, Edges, RawNodeDesc};
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
@@ -10,7 +8,6 @@ use unbound_text::TextStyle;
 use unbound_theme::Token;
 use unbound_widgets::{BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant};
 
-/// 布局宽度断言允许的浮点误差上限（逻辑像素）。
 const WIDTH_TOLERANCE_PX: f32 = 0.5;
 
 const VIEWPORT_SIZE: Vec2 = Vec2::new(800.0, 600.0);
@@ -38,10 +35,6 @@ fn assert_width_approx(actual: f32, expected: f32, label: &str) {
         "{label}: expected width {expected:.2}px (+/- {WIDTH_TOLERANCE_PX}px), got {actual:.2}px"
     );
 }
-
-// ---------------------------------------------------------------------------
-// 场景 1：ButtonDesc 文案变长与变短（仅返回 DirtyFlags::PAINT）
-// ---------------------------------------------------------------------------
 
 const BTN_ROOT_KEY: u64 = 0x9180_0001;
 const BTN_TOGGLE_KEY: u64 = 0x9180_0002;
@@ -105,7 +98,6 @@ impl Application for ButtonToggleApp {
 
 #[test]
 fn paint_only_button_label_growth_and_shrink_updates_layout_width() {
-    // 分别从头布局短文案与长文案，取得基准固有宽度。
     let mut short_baseline = AppRuntime::new(
         ButtonToggleApp {
             initial_selected: false,
@@ -129,7 +121,6 @@ fn paint_only_button_label_growth_and_shrink_updates_layout_width() {
         "Selected button baseline ({expected_long_w:.2}px) must be wider than Select ({expected_short_w:.2}px)"
     );
 
-    // 交互实例初始为短文案 "Select"。
     let mut rt = AppRuntime::new(
         ButtonToggleApp {
             initial_selected: false,
@@ -140,7 +131,6 @@ fn paint_only_button_label_growth_and_shrink_updates_layout_width() {
     let initial_w = require_widget_rect(&rt, BTN_TOGGLE_KEY).width();
     assert_width_approx(initial_w, expected_short_w, "initial Select button width");
 
-    // 1. 点击返回 DirtyFlags::PAINT，文案变长为 "Selected"，宽度必须自动拓宽至基准宽度。
     click_widget(&mut rt, BTN_TOGGLE_KEY);
     assert!(rt.state().selected);
     let grown_w = require_widget_rect(&rt, BTN_TOGGLE_KEY).width();
@@ -150,7 +140,6 @@ fn paint_only_button_label_growth_and_shrink_updates_layout_width() {
     );
     assert_width_approx(grown_w, expected_long_w, "grown Selected button width");
 
-    // 2. 再次点击返回 DirtyFlags::PAINT，文案变短回 "Select"，宽度必须自动收缩回基准宽度。
     click_widget(&mut rt, BTN_TOGGLE_KEY);
     assert!(!rt.state().selected);
     let shrunk_w = require_widget_rect(&rt, BTN_TOGGLE_KEY).width();
@@ -160,16 +149,11 @@ fn paint_only_button_label_growth_and_shrink_updates_layout_width() {
     );
     assert_width_approx(shrunk_w, expected_short_w, "shrunk Select button width");
 
-    // 3. 第三次点击再次变长，验证反复切换不漂移。
     click_widget(&mut rt, BTN_TOGGLE_KEY);
     assert!(rt.state().selected);
     let regrown_w = require_widget_rect(&rt, BTN_TOGGLE_KEY).width();
     assert_width_approx(regrown_w, expected_long_w, "regrown Selected button width");
 }
-
-// ---------------------------------------------------------------------------
-// 场景 2：text_inline / text_primary / text_muted 与 BadgeDesc（仅返回 DirtyFlags::PAINT）
-// ---------------------------------------------------------------------------
 
 const CONTENT_ROOT_KEY: u64 = 0x9180_0100;
 const CONTENT_TRIGGER_KEY: u64 = 0x9180_0101;
@@ -230,7 +214,6 @@ impl Application for ContentToggleApp {
                 .padding(Edges::all(24.0))
                 .gap(12.0),
             |root| {
-                // 固定文案触发按钮，仅用于派发 DirtyFlags::PAINT 切换其余控件文案。
                 root.button(
                     CONTENT_TRIGGER_KEY,
                     ButtonDesc::new(Rect::ZERO, "Toggle Content").with_size(ButtonSize::Sm),
@@ -261,7 +244,6 @@ fn paint_only_inline_texts_and_badge_grow_and_shrink_layout_width() {
         (BADGE_KEY, "BadgeDesc"),
     ];
 
-    // 从头布局分别获取短文案与长文案的基准宽度。
     let mut short_baseline = AppRuntime::new(
         ContentToggleApp {
             initial_expanded: false,
@@ -295,7 +277,6 @@ fn paint_only_inline_texts_and_badge_grow_and_shrink_layout_width() {
         );
     }
 
-    // 交互实例从短文案起步，仅通过 DirtyFlags::PAINT 切换至长文案再切回短文案。
     let mut rt = AppRuntime::new(
         ContentToggleApp {
             initial_expanded: false,
@@ -304,7 +285,6 @@ fn paint_only_inline_texts_and_badge_grow_and_shrink_layout_width() {
     );
     let _ = rt.frame(0.0);
 
-    // 1. 短 -> 长：四类控件均必须自动拓宽至匹配长文案基准宽度。
     click_widget(&mut rt, CONTENT_TRIGGER_KEY);
     assert!(rt.state().expanded);
     for (idx, &(key, name)) in keys.iter().enumerate() {
@@ -317,7 +297,6 @@ fn paint_only_inline_texts_and_badge_grow_and_shrink_layout_width() {
         assert_width_approx(actual, expected_long[idx], name);
     }
 
-    // 2. 长 -> 短：四类控件均必须自动收缩回短文案基准宽度。
     click_widget(&mut rt, CONTENT_TRIGGER_KEY);
     assert!(!rt.state().expanded);
     for (idx, &(key, name)) in keys.iter().enumerate() {
@@ -330,10 +309,6 @@ fn paint_only_inline_texts_and_badge_grow_and_shrink_layout_width() {
         assert_width_approx(actual, expected_short[idx], name);
     }
 }
-
-// ---------------------------------------------------------------------------
-// 场景 3：SettingsCard 多行互斥切换（点击行按钮仅返回 DirtyFlags::PAINT）
-// ---------------------------------------------------------------------------
 
 const SETTINGS_ROOT_KEY: u64 = 0x9180_0200;
 const SETTINGS_CARD_KEY: u64 = 0x9180_0201;
@@ -450,7 +425,6 @@ fn assert_settings_row_button_invariants(
         .collect();
     assert_eq!(unselected.len(), 2);
 
-    // 所有未选中行按钮宽度必须彼此相等，且与初始未选中宽度一致。
     assert_width_approx(
         unselected[0].1,
         unselected[1].1,
@@ -480,7 +454,6 @@ fn paint_only_settings_card_exclusive_selection_keeps_button_widths_consistent()
     let init_selected_w = require_widget_rect(&rt, SETTINGS_BTN_KEYS[0]).width();
     let init_unselected_w = require_widget_rect(&rt, SETTINGS_BTN_KEYS[1]).width();
 
-    // 初始状态校验：第 0 行选中，第 1/2 行未选中且宽度一致。
     assert_settings_row_button_invariants(
         &rt,
         0,
@@ -489,7 +462,6 @@ fn paint_only_settings_card_exclusive_selection_keeps_button_widths_consistent()
         "initial state",
     );
 
-    // 依次切换选中行 0 -> 1 -> 2 -> 0 -> 2，每次仅返回 DirtyFlags::PAINT。
     for (step_idx, target_row) in [1usize, 2, 0, 2].into_iter().enumerate() {
         click_widget(&mut rt, SETTINGS_BTN_KEYS[target_row]);
         assert_settings_row_button_invariants(
@@ -501,10 +473,6 @@ fn paint_only_settings_card_exclusive_selection_keeps_button_widths_consistent()
         );
     }
 }
-
-// ---------------------------------------------------------------------------
-// 场景 4：纯重绘快路径守卫（DirtyFlags::PAINT 且所有控件固有尺寸未变时不触发 Taffy 求解）
-// ---------------------------------------------------------------------------
 
 const FAST_PATH_ROOT_KEY: u64 = 0x9180_0300;
 const FAST_PATH_VARIANT_BTN_KEY: u64 = 0x9180_0301;
@@ -595,7 +563,6 @@ fn paint_only_without_intrinsic_size_change_skips_taffy_layout_solve() {
     let _ = rt.frame(0.0);
     let initial_variant_btn_w = require_widget_rect(&rt, FAST_PATH_VARIANT_BTN_KEY).width();
 
-    // 1. 仅切换 ButtonVariant::Primary -> Secondary（文案与固有尺寸不变）：不得触发 Taffy 求解。
     click_widget(&mut rt, FAST_PATH_VARIANT_BTN_KEY);
     assert_eq!(rt.state().variant_clicks, 1);
     let stats_after_variant_1 = rt.last_layout_stats();
@@ -613,7 +580,6 @@ fn paint_only_without_intrinsic_size_change_skips_taffy_layout_solve() {
         "variant toggle Primary -> Secondary button width",
     );
 
-    // 2. 再次切换 ButtonVariant::Secondary -> Primary：同样走纯重绘快路径。
     click_widget(&mut rt, FAST_PATH_VARIANT_BTN_KEY);
     assert_eq!(rt.state().variant_clicks, 2);
     let stats_after_variant_2 = rt.last_layout_stats();
@@ -626,7 +592,6 @@ fn paint_only_without_intrinsic_size_change_skips_taffy_layout_solve() {
         "second variant-only paint must not visit layout nodes"
     );
 
-    // 3. 相同文案与相同变体的纯重绘事件：同样不得触发 Taffy 求解。
     click_widget(&mut rt, FAST_PATH_NOOP_BTN_KEY);
     assert_eq!(rt.state().repaint_clicks, 1);
     let stats_after_noop = rt.last_layout_stats();

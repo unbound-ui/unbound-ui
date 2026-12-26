@@ -1,10 +1,4 @@
-//! 多语言字体：文字系统覆盖、曲线锐度与双向文本（BiDi）沙盒。
-//! lang-allow: multilingual script specimens; CJK/Arabic/Hebrew sample text is the data
-//!
-//! 排版页面证明同一套字号阶梯可共享缓存；本页面证明同一套*塑形*管线
-//! 能够承载十二种书写系统，包括附标密集的文字（阿拉伯语 harakat、泰语声调符号、
-//! 天城文 matras、越南语双变音符号）以及从右到左（RTL）的文字。
-//!
+// lang-allow: multilingual script specimens; CJK/Arabic/Hebrew sample text is the data
 
 use crate::demo_i18n::DemoLocaleExt as _;
 use unbound_math::{Rect, Vec2};
@@ -88,12 +82,10 @@ let families = labels.resolved_families(text, &style);"#,
     .with_height(330.0),
 ];
 
-/// 文字系统矩阵中的一行预览。
 struct Script {
     tag: &'static str,
     name: &'static str,
     sample: &'static str,
-    /// 1 = 东亚文字，2 = 欧洲 / 西里尔文字，3 = 复杂排版 / RTL。
     group: u8,
 }
 
@@ -181,7 +173,6 @@ fn style(size: f32, weight: u16, italic: bool) -> TextStyle {
     }
 }
 
-/// 卡片 1：十二种书写系统矩阵。
 pub fn script_matrix(ctx: &mut DemoCtx<'_, '_>) {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
@@ -225,8 +216,6 @@ pub fn script_matrix(ctx: &mut DemoCtx<'_, '_>) {
             AlignX::Start,
             AlignY::Center,
         );
-        // 在放置示例文本前先测量字体族徽章，避免长回退链
-        // 被绘制到标本文字之上。
         let families = ctx
             .canvas
             .labels
@@ -243,8 +232,6 @@ pub fn script_matrix(ctx: &mut DemoCtx<'_, '_>) {
         };
         let sample_w = rect.size.x - label_w - badge_w - 26.0;
         let sample = Rect::new(rect.origin.x + 8.0 + label_w, y, sample_w.max(40.0), row_h);
-        // 字形四边形不会按塑形时所用的框进行裁剪，因此在较窄（高缩放）的卡片上
-        // 较长的示例文本可能会画到徽章上方。
         ctx.canvas.begin_clip(sample);
         ctx.canvas.text_styled(
             script.sample,
@@ -273,7 +260,6 @@ pub fn script_matrix(ctx: &mut DemoCtx<'_, '_>) {
     }
 }
 
-/// 卡片 2：对边角敏感的字号与字重瀑布流。
 pub fn curve_inspector(ctx: &mut DemoCtx<'_, '_>) {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
@@ -351,7 +337,6 @@ pub fn curve_inspector(ctx: &mut DemoCtx<'_, '_>) {
     }
 }
 
-/// 卡片 3：三种字号的 BiDi 标本及 IME 输入框。
 pub fn bidi_sandbox(ctx: &mut DemoCtx<'_, '_>) {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;

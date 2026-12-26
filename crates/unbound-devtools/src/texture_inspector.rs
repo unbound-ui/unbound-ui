@@ -1,13 +1,3 @@
-//! 共享零拷贝纹理检视器组件（供 `DevToolsPanel::Vram` 与 `DevToolsPanel::Frame` 复用）。
-//!
-//! 本模块封装：
-//! 1. [`TextureInspectorCaps`]：按面板裁剪控件显隐的能力位（保证 `Vram` 零多余控件与零回归，
-//!    `Frame` 全量开放深度重映射、HDR ToneMap、双槽卷帘对比、6 诊断视图与像素十字准星）；
-//! 2. [`TextureInspectorSource`]：统一描述活体 VRAM 资源、捕获锚点 RT、离屏重放目标与断链态；
-//! 3. [`TextureInspectorState`]：缩放/平移、7 通道、棋盘格、深度 `[range_min, range_max]`、
-//!    HDR ToneMap、卷帘对比 `compare_wipe`、诊断视图双作用面与 64B [`GpuInspectorParams`] 打包；
-//! 4. 统一控制条与画布发射器：裁剪全走 `out.clips`，双预览槽位返回 `[Option<PreviewSlotBinding>; 2]`。
-
 use unbound_gpu::data::{
     ExternalTextureFilter, GpuClipNode, GpuInspectorParams, GpuPayload, IMAGE_FLAG_LINEAR_SOURCE,
     PrimType, SubElement,
@@ -35,13 +25,9 @@ use super::emit::{
 use super::i18n::DevToolsStrings;
 use super::{VramChannelFilter, VramExportState};
 
-/// 纹理检视器最小缩放倍率。
 pub const TEXTURE_INSPECTOR_MIN_ZOOM: f32 = 0.1;
-/// 纹理检视器最大缩放倍率。
 pub const TEXTURE_INSPECTOR_MAX_ZOOM: f32 = 32.0;
-/// 纹理检视器控制条标准高度（Compact 密度档位）。
 pub const TEXTURE_INSPECTOR_CTRL_HEIGHT: f32 = 28.0;
-/// 7 通道按钮组展开/折叠为下拉的宽度阈值（对齐 `vram_emit.rs` 既有 420px 断点）。
 pub const TEXTURE_INSPECTOR_CHANNEL_FOLD_WIDTH: f32 = 420.0;
 
 const CHECKER_A_RGBA: [u8; 4] = [44, 46, 52, 255];
@@ -49,33 +35,21 @@ const CHECKER_B_RGBA: [u8; 4] = [60, 63, 70, 255];
 const WIPE_LINE_RGBA: [u8; 4] = [245, 158, 11, 240];
 const CROSSHAIR_RGBA: [u8; 4] = [56, 189, 248, 235];
 
-/// 共享纹理检视器能力位（决定哪些高级控件与叠加层对宿主面板可见）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TextureInspectorCaps {
-    /// 启用 Fit / 1:1 / 0.1..32x 锚定缩放与拖拽平移。
     pub zoom_pan: bool,
-    /// 启用 7 态通道过滤（RGBA / RGB / R / G / B / A / Luma）。
     pub channels: bool,
-    /// 启用透明棋盘格底纹开关。
     pub checkerboard: bool,
-    /// 启用图集子项框线叠加开关（仅 `Vram` 面板使用）。
     pub overlay_bounds: bool,
-    /// 启用异步 PNG 导出按钮。
     pub export_png: bool,
-    /// 启用 `D32_SFLOAT` 深度 `[range_min, range_max]` 值域重映射控件。
     pub depth_remap: bool,
-    /// 启用 HDR ToneMap / 曝光 EV 控件。
     pub hdr_tonemap: bool,
-    /// 启用双槽卷帘对比（Wipe Compare）控件与副槽渲染。
     pub compare_wipe: bool,
-    /// 启用 6 种诊断视图及 Frozen/Live 双作用面切换。
     pub diagnostic_view: bool,
-    /// 启用画布像素十字准星与直点拾取。
     pub pixel_crosshair: bool,
 }
 
 impl TextureInspectorCaps {
-    /// `Vram` 面板能力集：隐藏 Depth / HDR / Compare / Diagnostic / Crosshair，保证零 UI 回归。
     pub const VRAM: Self = Self {
         zoom_pan: true,
         channels: true,
@@ -89,7 +63,6 @@ impl TextureInspectorCaps {
         pixel_crosshair: false,
     };
 
-    /// `Frame` 面板能力集：开放全部高级纹理检视与双槽卷帘对比能力。
     pub const FRAME: Self = Self {
         zoom_pan: true,
         channels: true,
@@ -104,65 +77,39 @@ impl TextureInspectorCaps {
     };
 }
 
-/// 共享纹理检视器的预览纹理来源描述。
 #[derive(Clone, Debug, PartialEq)]
 pub enum TextureInspectorSource {
-    /// 来自活体 VRAM 盘点的纹理资源。
     VramResource {
-        /// 资源 ID。
         resource_id: u64,
-        /// 外部 Bindless 纹理槽位（未绑定时为 `None`）。
         bindless_slot: Option<u32>,
-        /// 物理尺寸 `(width, height)`。
         extent: (u32, u32),
-        /// 是否为线性空间源纹理。
         is_linear: bool,
-        /// 是否为单通道 `R8` 格式（禁用 G/B/A 通道按钮）。
         is_single_channel_r8: bool,
-        /// 归一化采样 UV 起点。
         uv_min: [f32; 2],
-        /// 归一化采样 UV 终点。
         uv_max: [f32; 2],
     },
-    /// 来自 `RenderFrameCapture` 截存的锚点 RT 快照。
     CapturedRt {
-        /// 所属抓帧 ID。
         capture_id: u64,
-        /// 在 `rt_snapshots` 中的索引。
         snapshot_index: usize,
-        /// 外部 Bindless 纹理槽位。
         bindless_slot: Option<u32>,
-        /// 物理尺寸 `(width, height)`。
         extent: (u32, u32),
-        /// 是否为深度缓冲（`D32_SFLOAT`）。
         is_depth: bool,
-        /// 是否为 HDR 浮点纹理。
         is_hdr: bool,
     },
-    /// 来自冻结帧离屏重放缓存的输出目标。
     ReplayedTarget {
-        /// 所属抓帧 ID。
         capture_id: u64,
-        /// 目标事件 ID。
         event_id: u32,
-        /// 外部 Bindless 纹理槽位。
         bindless_slot: Option<u32>,
-        /// 物理尺寸 `(width, height)`。
         extent: (u32, u32),
-        /// 是否为深度缓冲。
         is_depth: bool,
-        /// 是否为 HDR 浮点纹理。
         is_hdr: bool,
     },
-    /// 源纹理不可用或代次漂移断链态。
     Broken {
-        /// 可读断链原因。
         reason: String,
     },
 }
 
 impl TextureInspectorSource {
-    /// 返回纹理物理尺寸；断链态返回 `(0, 0)`。
     #[must_use]
     pub const fn extent(&self) -> (u32, u32) {
         match self {
@@ -173,7 +120,6 @@ impl TextureInspectorSource {
         }
     }
 
-    /// 是否为深度目标（决定是否启用深度值域重映射）。
     #[must_use]
     pub const fn is_depth(&self) -> bool {
         match self {
@@ -182,7 +128,6 @@ impl TextureInspectorSource {
         }
     }
 
-    /// 是否为单通道 `R8` 纹理（需禁用 G/B/A 通道切换按钮）。
     #[must_use]
     pub const fn is_single_channel_r8(&self) -> bool {
         match self {
@@ -194,7 +139,6 @@ impl TextureInspectorSource {
         }
     }
 
-    /// 是否为 HDR 浮点源纹理。
     #[must_use]
     pub const fn is_hdr(&self) -> bool {
         match self {
@@ -203,7 +147,6 @@ impl TextureInspectorSource {
         }
     }
 
-    /// 返回归一化 UV 窗口 `(uv_min, uv_max)`。
     #[must_use]
     pub const fn uv_window(&self) -> ([f32; 2], [f32; 2]) {
         match self {
@@ -214,7 +157,6 @@ impl TextureInspectorSource {
         }
     }
 
-    /// 转换为宿主可消费的 [`PreviewSlotSource`]。
     #[must_use]
     pub const fn to_preview_slot_source(&self) -> Option<PreviewSlotSource> {
         match self {
@@ -241,7 +183,6 @@ impl TextureInspectorSource {
         }
     }
 
-    /// 返回当前已绑定的外部 Bindless 槽位。
     #[must_use]
     pub const fn bindless_slot(&self) -> Option<u32> {
         match self {
@@ -253,60 +194,33 @@ impl TextureInspectorSource {
     }
 }
 
-/// 共享纹理检视器纯交互状态。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextureInspectorState {
-    /// 缩放倍率（`0.1..=32.0`）。
     pub zoom: f32,
-    /// 是否处于自动 Fit 适配画布模式。
     pub fit_mode: bool,
-    /// 平移偏移（相对画布中心的逻辑像素）。
     pub pan: Vec2,
-    /// 是否正在拖拽平移画布。
     pub panning: bool,
-    /// 当前 7 态通道过滤模式。
     pub channel: VramChannelFilter,
-    /// 窄屏（`< 420px`）通道下拉菜单是否展开。
     pub channel_dropdown_open: bool,
-    /// 工具栏溢出“更多/视图”下拉菜单是否展开。
     pub more_menu_open: bool,
-    /// 是否绘制透明棋盘格底纹。
     pub checkerboard: bool,
-    /// 是否叠加图集子项框线（仅 `Vram` 使用）。
     pub overlay_bounds: bool,
-    /// 是否启用深度 `[range_min, range_max]` 值域重映射。
     pub depth_range_enabled: bool,
-    /// 深度值域下界（默认 `0.0`）。
     pub depth_range_min: f32,
-    /// 深度值域上界（默认 `1.0`）。
     pub depth_range_max: f32,
-    /// 是否启用 HDR 色调映射管线。
     pub hdr_enabled: bool,
-    /// HDR 色调映射算子。
     pub tone_map: HdrToneMapOp,
-    /// HDR 曝光 EV（`-12.0..=+12.0`）。
     pub exposure_ev: f32,
-    /// 显示 Gamma（默认 `1.0`）。
     pub gamma: f32,
-    /// 是否启用 sRGB 输出编码。
     pub srgb_output: bool,
-    /// 是否启用双槽卷帘对比（Wipe Compare）。
     pub compare_enabled: bool,
-    /// 卷帘分割线归一化位置（`0.0..=1.0`，默认 `0.5`）。
     pub compare_wipe: f32,
-    /// 是否正在拖拽卷帘分割手柄。
     pub compare_dragging: bool,
-    /// 副槽（B 槽）对比目标来源（如 Before Draw / 另一阶段 RT）。
     pub compare_slot_b: Option<PreviewSlotSource>,
-    /// 当前激活的 6 种诊断视图模式。
     pub diagnostic_mode: DiagnosticViewMode,
-    /// 诊断视图作用面（冻结画布默认 vs 实时主视口热切叠层）。
     pub diagnostic_surface: DiagnosticSurface,
-    /// 是否显示画布像素十字准星。
     pub show_crosshair: bool,
-    /// 当前锁定的物理像素坐标 `(x, y)`。
     pub crosshair_pixel: Option<[u32; 2]>,
-    /// 异步 PNG 导出状态。
     pub export_state: VramExportState,
 }
 
@@ -317,7 +231,6 @@ impl Default for TextureInspectorState {
 }
 
 impl TextureInspectorState {
-    /// 创建默认纹理检视器状态。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -350,7 +263,6 @@ impl TextureInspectorState {
         }
     }
 
-    /// 以指针相对画布中心的坐标为锚点执行缩放。
     pub fn zoom_at(&mut self, factor: f32, cursor_rel: Vec2) {
         if !factor.is_finite() || factor <= 0.0 {
             return;
@@ -370,7 +282,6 @@ impl TextureInspectorState {
         self.fit_mode = false;
     }
 
-    /// 平移画布偏移。
     pub fn pan_delta(&mut self, delta: Vec2) {
         if delta.x.is_finite() && delta.y.is_finite() {
             self.pan = Vec2::new(self.pan.x + delta.x, self.pan.y + delta.y);
@@ -378,28 +289,24 @@ impl TextureInspectorState {
         }
     }
 
-    /// 重置为 Fit 适配画布模式。
     pub fn reset_fit(&mut self) {
         self.fit_mode = true;
         self.zoom = 1.0;
         self.pan = Vec2::ZERO;
     }
 
-    /// 切换为 1:1 原始像素缩放。
     pub fn set_one_to_one(&mut self) {
         self.fit_mode = false;
         self.zoom = 1.0;
         self.pan = Vec2::ZERO;
     }
 
-    /// 设置卷帘对比分割位置（自动钳位到 `0.0..=1.0`）。
     pub fn set_compare_wipe(&mut self, ratio: f32) {
         if ratio.is_finite() {
             self.compare_wipe = ratio.clamp(0.0, 1.0);
         }
     }
 
-    /// 计算当前画布上的有效缩放倍率（Fit 模式自动按画布内边距适配）。
     #[must_use]
     pub fn effective_zoom(&self, canvas_rect: Rect, tex_extent: (u32, u32)) -> f32 {
         if tex_extent.0 == 0 || tex_extent.1 == 0 {
@@ -418,7 +325,6 @@ impl TextureInspectorState {
             .clamp(TEXTURE_INSPECTOR_MIN_ZOOM, TEXTURE_INSPECTOR_MAX_ZOOM)
     }
 
-    /// 将当前检视器参数打包为严格 64 字节的 [`GpuInspectorParams`]（零新管线，直连现有 64B 检视器着色器）。
     #[must_use]
     pub fn to_gpu_inspector_params(
         &self,
@@ -464,7 +370,6 @@ impl TextureInspectorState {
         params.to_gpu_params()
     }
 
-    /// 将画布逻辑坐标换算为源纹理物理像素坐标 `(px, py)`（冻结纹理画布直点，免疫主视口 Resize）。
     #[must_use]
     pub fn canvas_point_to_pixel(
         &self,
@@ -500,112 +405,62 @@ impl TextureInspectorState {
     }
 }
 
-/// 共享纹理检视器热区键映射（由宿主面板按自身键空间注入）。
 #[derive(Copy, Clone, Debug)]
 pub struct TextureInspectorKeys {
-    /// 主预览画布热区键（拖拽平移 / 像素直点）。
     pub canvas: u64,
-    /// Fit 按钮键。
     pub zoom_fit: u64,
-    /// 1:1 按钮键。
     pub zoom_one_to_one: u64,
-    /// 7 通道逐项按钮键映射函数。
     pub channel_key: fn(VramChannelFilter) -> u64,
-    /// 窄屏（`< 420px`）通道下拉触发按钮键。
     pub channel_dropdown: u64,
-    /// 棋盘格开关按钮键。
     pub checkerboard: u64,
-    /// 异步 PNG 导出按钮键。
     pub export_png: u64,
-    /// 图集子项框线叠加开关按钮键（仅 `Vram`）。
     pub overlay_bounds: Option<u64>,
-    /// 深度重映射开关按钮键（仅 `Frame`）。
     pub depth_remap: Option<u64>,
-    /// HDR 色调映射切换按钮键（仅 `Frame`）。
     pub hdr_tonemap: Option<u64>,
-    /// 卷帘对比开关按钮键（仅 `Frame`）。
     pub compare_toggle: Option<u64>,
-    /// 卷帘对比分割线拖拽手柄热区键（仅 `Frame`）。
     pub compare_handle: Option<u64>,
-    /// 诊断视图循环切换按钮键（仅 `Frame`）。
     pub diagnostic_mode: Option<u64>,
-    /// 诊断作用面（冻结 vs 实时）切换按钮键（仅 `Frame`）。
     pub diagnostic_surface: Option<u64>,
-    /// 像素十字准星开关按钮键（仅 `Frame`）。
     pub crosshair_toggle: Option<u64>,
-    /// 窄屏工具栏溢出“更多”菜单按钮键（仅 `Frame`）。
     pub more_menu: Option<u64>,
-    /// 卷帘对比 B 槽选择按钮键（仅 `Frame`）。
     pub compare_slot_b: Option<u64>,
-    /// 深度下限减小按钮键。
     pub depth_min_dec: Option<u64>,
-    /// 深度下限增大按钮键。
     pub depth_min_inc: Option<u64>,
-    /// 深度上限减小按钮键。
     pub depth_max_dec: Option<u64>,
-    /// 深度上限增大按钮键。
     pub depth_max_inc: Option<u64>,
-    /// 深度区间重置按钮键。
     pub depth_reset: Option<u64>,
-    /// HDR 曝光 EV 减小按钮键。
     pub hdr_ev_dec: Option<u64>,
-    /// HDR 曝光 EV 增大按钮键。
     pub hdr_ev_inc: Option<u64>,
-    /// HDR Gamma 减小按钮键。
     pub hdr_gamma_dec: Option<u64>,
-    /// HDR Gamma 增大按钮键。
     pub hdr_gamma_inc: Option<u64>,
-    /// HDR 曝光 EV / Gamma 一键重置按钮键（BG-08）。
     pub hdr_reset: Option<u64>,
-    /// HDR 色调映射显式算子选择键映射函数（BG-08，消除循环点击）。
     pub hdr_tonemap_op_key: Option<fn(HdrToneMapOp) -> u64>,
 }
 
-/// 工具栏溢出菜单项描述（当画布宽度不足以并排容纳全部控件时收纳）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextureToolbarOverflowItem {
-    /// 对应操作的热区键（直接复用现有 `DevToolsHitTarget` 键）。
     pub key: u64,
-    /// 本地化显示标签。
     pub label: String,
-    /// 当前是否处于激活态。
     pub active: bool,
-    /// 当前是否禁用。
     pub disabled: bool,
 }
 
-/// 共享纹理检视器单帧发射结果。
 #[derive(Clone, Debug, Default)]
 pub struct TextureInspectorEmitResult {
-    /// 预览画布实际几何矩形。
     pub canvas_rect: Rect,
-    /// 纹理在当前缩放与平移下的完整绘制矩形（供宿主统一归一化卷帘拖拽）。
     pub full_tex_rect: Rect,
-    /// 双预览槽位绑定（`[0]` 主槽/左槽，`[1]` 副槽/右槽）。
     pub preview_slots: [Option<PreviewSlotBinding>; 2],
-    /// 双预览槽位在 `out.primitives` 中的索引（供宿主回填真实外部 Bindless 槽位）。
     pub preview_primitive_indices: [Option<usize>; 2],
-    /// 窄屏折叠时通道下拉触发按钮的锚点矩形。
     pub channel_dropdown_btn_rect: Rect,
-    /// 工具栏溢出“更多”按钮锚点矩形。
     pub more_menu_btn_rect: Rect,
-    /// 卷帘对比 B 槽选择按钮锚点矩形。
     pub compare_slot_b_btn_rect: Rect,
-    /// 被收敛进“更多/视图”溢出菜单的工具项列表。
     pub overflow_items: Vec<TextureToolbarOverflowItem>,
-    /// 卷帘对比分割线拖拽手柄矩形（未启用对比时为 `None`）。
     pub wipe_handle_rect: Option<Rect>,
-    /// 双槽卷帘对比异分辨率角标矩形（同分辨率或未启用对比时为 `None`）。
     pub compare_res_mismatch_badge_rect: Option<Rect>,
-    /// 双槽卷帘对比异分辨率角标文案（同分辨率或未启用对比时为 `None`）。
     pub compare_res_mismatch_badge_text: Option<String>,
-    /// 本帧打包出的 64 字节 GPU 检视器参数。
     pub gpu_params: GpuInspectorParams,
 }
 
-/// 构造双槽卷帘对比异分辨率紧凑角标文案（例如 `A: 1440×900 · B: 720×450`）。
-///
-/// 任一槽位尺寸为零或双槽物理尺寸一致时返回 `None`。
 #[must_use]
 pub fn format_compare_resolution_mismatch_compact(
     strings: &DevToolsStrings,
@@ -631,9 +486,6 @@ pub fn format_compare_resolution_mismatch_compact(
     ))
 }
 
-/// 构造双槽卷帘对比异分辨率完整角标文案（附带本地化前缀，例如 `Res diff · A: 1440×900 · B: 720×450`）。
-///
-/// 任一槽位尺寸为零或双槽物理尺寸一致时返回 `None`。
 #[must_use]
 pub fn format_compare_resolution_mismatch_badge(
     strings: &DevToolsStrings,
@@ -651,7 +503,6 @@ pub fn format_compare_resolution_mismatch_badge(
     }
 }
 
-/// 返回 HDR 色调映射算子的简短英文标签。
 #[must_use]
 pub const fn hdr_tone_map_label(op: HdrToneMapOp) -> &'static str {
     match op {
@@ -663,7 +514,6 @@ pub const fn hdr_tone_map_label(op: HdrToneMapOp) -> &'static str {
     }
 }
 
-/// 返回诊断视图模式的本地化短标签。
 #[must_use]
 pub const fn diagnostic_mode_label(
     mode: DiagnosticViewMode,
@@ -679,9 +529,6 @@ pub const fn diagnostic_mode_label(
     }
 }
 
-/// 发射共享纹理检视器（顶部控制条 + 零拷贝画布 + 双槽卷帘对比 + 像素十字准星）。
-///
-/// 所有画布内裁剪严格通过 `out.clips` 独立节点完成，绝不扩容旧 `tree_clip_rect` / `detail_clip_rect`。
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn emit_texture_inspector(
     bounds: Rect,
@@ -729,7 +576,6 @@ pub(crate) fn emit_texture_inspector(
     );
     res.canvas_rect = canvas_rect;
 
-    // 1. 顶部控制条（按 caps 裁剪控件，确保 Vram 零多余控件，Frame 全量开放）。
     out.primitives.push(outlined(
         ctrl_rect,
         0.0,
@@ -841,7 +687,6 @@ pub(crate) fn emit_texture_inspector(
         cx += 28.0;
     }
 
-    // 为右侧固定按钮（Export PNG 或溢出“更多”菜单）预留空间，避免窄画布静默丢失工具。
     let right_reserve = if keys.more_menu.is_some() || caps.export_png {
         28.0
     } else {
@@ -1105,7 +950,6 @@ pub(crate) fn emit_texture_inspector(
         tooltips.push((more_key, r, strings.tex_more_menu));
     }
 
-    // 1.5. Depth / HDR / Compare 轻量参数条（激活时在控制条下方展开）。
     if param_bar_h > 0.0 {
         let mut py = ctrl_rect.max().y;
         let param_max_y = ctrl_rect.max().y + param_bar_h;
@@ -1160,7 +1004,6 @@ pub(crate) fn emit_texture_inspector(
         return res;
     }
 
-    // 2. 画布独立裁剪节点（全走 out.clips）。
     let canvas_clip_idx = out.clips.len() as u32;
     out.clips.push(GpuClipNode::from_aabb([
         canvas_rect.origin.x,
@@ -1261,7 +1104,6 @@ pub(crate) fn emit_texture_inspector(
     let full_tex_rect = Rect::new(cx_pos - draw_w * 0.5, cy_pos - draw_h * 0.5, draw_w, draw_h);
     res.full_tex_rect = full_tex_rect;
 
-    // 棋盘格底纹（仅绘制与 canvas_rect 相交区域，限制最大格子数避免大放大倍率图元爆炸）。
     if state.checkerboard {
         emit_checkerboard(
             out,
@@ -1272,7 +1114,6 @@ pub(crate) fn emit_texture_inspector(
         );
     }
 
-    // 3. 主预览槽位（Slot 0 / 左槽）。
     let (uv_min_a, uv_max_a) = src_a.uv_window();
     let compare_active = caps.compare_wipe && state.compare_enabled && source_b.is_some();
     let wipe_t = state.compare_wipe.clamp(0.0, 1.0);
@@ -1322,7 +1163,6 @@ pub(crate) fn emit_texture_inspector(
         });
     }
 
-    // 4. 副预览槽位（Slot 1 / 右槽卷帘对比 + 分割线拖拽手柄）。
     if compare_active
         && let Some(src_b) = source_b
         && let Some(slot_src_b) = src_b.to_preview_slot_source()
@@ -1396,7 +1236,6 @@ pub(crate) fn emit_texture_inspector(
             );
         }
 
-        // 双槽物理分辨率不一致时，在预览画布右上顶角绘制轻量非遮挡告警角标（无热区拦截）。
         let extent_b = src_b.extent();
         if let Some(full_label) =
             format_compare_resolution_mismatch_badge(strings, tex_extent, extent_b)
@@ -1444,7 +1283,6 @@ pub(crate) fn emit_texture_inspector(
         }
     }
 
-    // 5. 像素十字准星叠加层（仅 `caps.pixel_crosshair` 开启时绘制）。
     if caps.pixel_crosshair
         && state.show_crosshair
         && let Some([px, py]) = state.crosshair_pixel
@@ -1633,7 +1471,6 @@ fn emit_hdr_param_row(
     let h = (row_rect.size.y - 6.0).max(16.0);
     let max_x = row_rect.max().x - 8.0;
 
-    // BG-08: 显式色调映射算子选择器，彻底消除循环点击反模式（#28）。
     if let Some(op_key_fn) = keys.hdr_tonemap_op_key {
         let ops = [
             HdrToneMapOp::Linear,
@@ -1749,7 +1586,6 @@ fn emit_hdr_param_row(
             x += 20.0;
         }
     }
-    // BG-08: 一键重置 HDR 曝光 EV 与 Gamma。
     if let Some(k) = keys.hdr_reset {
         let rw = (emitter.measure_width(strings.tex_reset, 9.5, 500) + 10.0).max(36.0);
         if x + 6.0 + rw <= max_x {
@@ -2084,7 +1920,6 @@ mod tests {
         let src_b_same = captured_rt(1, (1440, 900));
         let src_b_diff = captured_rt(1, (720, 450));
 
-        // 1. compare_enabled == true 且同分辨率：不显示分辨率差异角标。
         let mut state_same = TextureInspectorState::new();
         state_same.compare_enabled = true;
         let mut out_same = WidgetOutput::default();
@@ -2110,7 +1945,6 @@ mod tests {
         assert!(res_same.compare_res_mismatch_badge_rect.is_none());
         assert!(res_same.compare_res_mismatch_badge_text.is_none());
 
-        // 2. compare_enabled == false 且异分辨率：不显示分辨率差异角标。
         let state_off = TextureInspectorState::new();
         let mut out_off = WidgetOutput::default();
         let mut emitter_off = SpanTextEmitter::headless(None);
@@ -2191,13 +2025,11 @@ mod tests {
             assert!(badge_text.contains("A: 1440×900"));
             assert!(badge_text.contains("B: 720×450"));
 
-            // 角标位于画布右上顶角且完全落在 canvas_rect 内部。
             assert!(badge_rect.origin.x >= res.canvas_rect.origin.x);
             assert!(badge_rect.origin.y >= res.canvas_rect.origin.y);
             assert!(badge_rect.max().x <= res.canvas_rect.max().x);
             assert!(badge_rect.max().y <= res.canvas_rect.max().y);
 
-            // 角标为非遮挡纯提示层：不注册任何覆盖角标区域的拦截热区。
             assert!(!out.sub_hits.iter().any(|h| h.bounds == badge_rect));
         }
     }

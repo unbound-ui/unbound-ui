@@ -1,8 +1,3 @@
-//! 中键自动滚动高 DPI 位图光标生成与注册缓存。
-//!
-//! 通过 [`unbound_platform::register_custom_cursor`] 注册浏览器风格的中心原点与八向箭头
-//! RGBA8 光标；若底层平台返回 `None`（如无头或容量受限环境），自动降级为系统标准调整光标。
-
 use std::sync::OnceLock;
 
 use unbound_input::CursorKind;
@@ -28,7 +23,6 @@ struct AutoScrollCursorSet {
 
 static CURSOR_SET: OnceLock<AutoScrollCursorSet> = OnceLock::new();
 
-/// 获取当前自动滚动方向与可滚轴向对应的光标样式。
 #[must_use]
 pub(crate) fn auto_scroll_cursor_kind(
     axes: AutoScrollAxes,
@@ -119,7 +113,6 @@ fn register_bitmap(rgba: &[u8]) -> Option<CursorKind> {
     .map(|id| CursorKind::Custom(id.0))
 }
 
-/// 栅格化中心原点光标（带中心圆点及可滚轴向的迷你箭头）。
 fn render_center_cursor(horizontal: bool, vertical: bool) -> Vec<u8> {
     let mut buf = vec![0u8; (CURSOR_SIZE * CURSOR_SIZE * 4) as usize];
     let c = CURSOR_HOTSPOT as f32;
@@ -128,7 +121,6 @@ fn render_center_cursor(horizontal: bool, vertical: bool) -> Vec<u8> {
             let px = x as f32 + 0.5 - c;
             let py = y as f32 + 0.5 - c;
 
-            // 中心圆点 SDF
             let mut d = (px * px + py * py).sqrt() - 2.3;
             if vertical {
                 d = d.min(sd_triangle(px, py, (0.0, -11.5), (-3.5, -7.0), (3.5, -7.0)));
@@ -144,11 +136,9 @@ fn render_center_cursor(horizontal: bool, vertical: bool) -> Vec<u8> {
     buf
 }
 
-/// 栅格化八向滚动箭头光标（中心圆点 + 指向目标方向的高对比度箭头）。
 fn render_direction_cursor(dir_x: f32, dir_y: f32) -> Vec<u8> {
     let mut buf = vec![0u8; (CURSOR_SIZE * CURSOR_SIZE * 4) as usize];
     let c = CURSOR_HOTSPOT as f32;
-    // 垂直单位法向量
     let perp_x = -dir_y;
     let perp_y = dir_x;
 
@@ -169,14 +159,12 @@ fn render_direction_cursor(dir_x: f32, dir_y: f32) -> Vec<u8> {
     buf
 }
 
-/// 将带 1.2px 黑色外描边与白色填充的抗锯齿 SDF 距离写入 RGBA8 缓冲区。
 fn write_outlined_sdf_pixel(buf: &mut [u8], x: u32, y: u32, sdf: f32) {
     let outline_alpha = (1.5 - sdf).clamp(0.0, 1.0);
     if outline_alpha <= 0.0 {
         return;
     }
     let fill_alpha = (0.4 - sdf).clamp(0.0, 1.0);
-    // 深色外框 + 亮白色内芯（预乘/直通 RGBA8 均保证高对比度）
     let rgb = (fill_alpha * 255.0).round() as u8;
     let a = (outline_alpha * 255.0).round() as u8;
     let idx = ((y * CURSOR_SIZE + x) * 4) as usize;
@@ -186,7 +174,6 @@ fn write_outlined_sdf_pixel(buf: &mut [u8], x: u32, y: u32, sdf: f32) {
     buf[idx + 3] = a;
 }
 
-/// 计算点到三角形的有符号距离（内部为负，外部为正）。
 fn sd_triangle(px: f32, py: f32, a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> f32 {
     let (ax, ay) = a;
     let (bx, by) = b;

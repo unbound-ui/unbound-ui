@@ -1,7 +1,4 @@
-//! lang-allow: 中文标签测试夹具用于验证 DragHudLabels 本地化注入与向后兼容契约
-//!
-//! `DragHudLabels` 全字段中文/自定义本地化注入、`Default` 英文向后兼容，
-//! 以及 `TreeView` 独立 `drop_target` 单行高亮与分隔线/空白命中边界回归测试（工单 #1303，父 Spec #1299）。
+// lang-allow: 中文标签测试夹具用于验证 DragHudLabels 本地化注入与向后兼容契约
 
 use unbound_gpu::PrimType;
 use unbound_math::{Rect, Vec2, f16};
@@ -18,7 +15,6 @@ use unbound_widgets::{
 use unbound_workspace::DropEffect;
 use unbound_world::virtualize::TreeRow;
 
-/// 构造全 28 个字段均为自定义中文文案的 `DragHudLabels` 夹具。
 fn zh_cn_labels() -> DragHudLabels {
     DragHudLabels {
         drop_blocked: "无法投放".to_owned(),
@@ -70,7 +66,6 @@ fn zh_cn_labels() -> DragHudLabels {
 
 #[test]
 fn drag_hud_default_english_labels_remain_backward_compatible() {
-    // 1. 进程内文件拖拽：禁止态、正常动作、计数、目标与长按提示均维持英文基线。
     let blocked = build_drag_hud_layout(&DragFeedbackHudSpec::InAppFileDrag {
         effect: DropEffect::Move,
         item_count: 2,
@@ -112,7 +107,6 @@ fn drag_hud_default_english_labels_remain_backward_compatible() {
     assert_eq!(ready.secondary_label.as_deref(), Some("Ready to drop"));
     assert_eq!(ready.tone, DragHudTone::Accent);
 
-    // 2. 标签页拖拽默认按键引导与角标维持英文基线。
     let hints = DragFeedbackHudSpec::build_tab_drag_key_hints(true, true, true, false, true);
     assert_eq!(
         hints,
@@ -143,7 +137,6 @@ fn drag_hud_default_english_labels_remain_backward_compatible() {
 fn drag_hud_localized_zh_cn_covers_in_app_outbound_inbound_and_tab_specs() {
     let labels = zh_cn_labels();
 
-    // 1. InAppFileDrag：Drop Blocked 完全中文化，彻底消除中英文混杂。
     let blocked = build_drag_hud_layout(
         &DragFeedbackHudSpec::InAppFileDrag {
             effect: DropEffect::Move,
@@ -164,7 +157,6 @@ fn drag_hud_localized_zh_cn_covers_in_app_outbound_inbound_and_tab_specs() {
     assert_eq!(blocked.tone, DragHudTone::Blocked);
     assert_eq!(blocked.hold_progress, None);
 
-    // 全部 4 种动作词 + 单数边界（0 与 1）+ 复数计数 + 目标模板 + 空白裁剪忽略。
     let effect_cases = [
         (
             DropEffect::None,
@@ -213,7 +205,6 @@ fn drag_hud_localized_zh_cn_covers_in_app_outbound_inbound_and_tab_specs() {
         assert_eq!(layout.preferred_size.y, DRAG_HUD_SINGLE_LINE_HEIGHT);
     }
 
-    // HoldGate 边界值：NaN / 负值归零、超 1.0 钳制为 1.0。
     let hold_nan = build_drag_hud_layout(
         &DragFeedbackHudSpec::InAppFileDrag {
             effect: DropEffect::Move,
@@ -242,7 +233,6 @@ fn drag_hud_localized_zh_cn_covers_in_app_outbound_inbound_and_tab_specs() {
     assert_eq!(hold_over.hold_progress, Some(1.0));
     assert_eq!(hold_over.secondary_label.as_deref(), Some("松手立即投放"));
 
-    // 2. OutboundExternalDrag：具名进程阻断、匿名阻断、正常外拖。
     let out_blocked_named = build_drag_hud_layout(
         &DragFeedbackHudSpec::OutboundExternalDrag {
             effect: DropEffect::Copy,
@@ -286,7 +276,6 @@ fn drag_hud_localized_zh_cn_covers_in_app_outbound_inbound_and_tab_specs() {
     assert_eq!(out_ok.primary_label, "移动 3 项 至 blender.exe");
     assert_eq!(out_ok.tone, DragHudTone::Accent);
 
-    // 3. InboundExternalDrag：禁止导入、单具名、单匿名、多文件、管理员通用导入。
     let in_blocked = build_drag_hud_layout(
         &DragFeedbackHudSpec::InboundExternalDrag {
             hint: ExternalDropHint::ElevatedGenericImport,
@@ -358,7 +347,6 @@ fn drag_hud_localized_zh_cn_covers_in_app_outbound_inbound_and_tab_specs() {
         Some("管理员兼容模式 (WM_DROPFILES)")
     );
 
-    // 4. TabDrag：空意图、阻断态、复制角标、按键引导（含单例不可复制抑制 Ctrl 复制）。
     let zh_hints_singleton = DragFeedbackHudSpec::build_tab_drag_key_hints_with_labels(
         true, true, true, true, true, &labels,
     );
@@ -421,7 +409,6 @@ fn drag_hud_with_labels_overwrites_without_nesting_and_explicit_labels_take_prec
         guard_state: unbound_workspace::DragGuardVisualState::Armed,
     };
 
-    // 重复调用 with_labels 必须扁平覆写而不产生双层 Localized 嵌套。
     let localized = base
         .clone()
         .with_labels(labels_a.clone())
@@ -430,11 +417,9 @@ fn drag_hud_with_labels_overwrites_without_nesting_and_explicit_labels_take_prec
     assert_eq!(localized.labels(), Some(&labels_b));
     assert_eq!(build_drag_hud_layout(&localized).primary_label, "无法投放");
 
-    // build_drag_hud_layout_with_labels 显式传入的 labels 必须优先于 spec 内嵌标签。
     let overridden = build_drag_hud_layout_with_labels(&localized, &labels_a);
     assert_eq!(overridden.primary_label, "A Blocked");
 
-    // 图元发射通道在消费 Localized 规格时输出非空图元且色调为 Blocked。
     let rect = Rect::new(0.0, 0.0, 220.0, DRAG_HUD_TWO_LINE_HEIGHT);
     let out = emit_drag_feedback_hud_with_text(
         &localized,
@@ -470,7 +455,6 @@ fn tree_view_drop_target_isolation_switching_and_clearing_leave_zero_ghosting() 
         TreeViewDesc::new(Rect::new(0.0, 0.0, 260.0, 240.0)).with_density(TreeViewDensity::Compact);
     let tokens = TreeViewTokens::navigation_pane();
 
-    // 预置独立的 selected / hovered / context_target。
     st.select(10, false);
     st.hovered = Some(20);
     st.set_context_target(Some(30));
@@ -478,7 +462,6 @@ fn tree_view_drop_target_isolation_switching_and_clearing_leave_zero_ghosting() 
     let rows = st.rows(&desc);
     assert_eq!(rows.len(), 4);
 
-    // 记录未设置 drop_target 时的空闲基线图元。
     let idle_primitives: Vec<_> = rows
         .iter()
         .map(|r| {
@@ -504,7 +487,6 @@ fn tree_view_drop_target_isolation_switching_and_clearing_leave_zero_ghosting() 
         })
         .collect();
 
-    // 1. 命中第 4 行（id=40）：不得污染 selected / hovered / context_target。
     assert_eq!(st.drop_target_at(&desc, rows[3].rect.center()), Some(40));
     assert_eq!(st.drop_target(), Some(40));
     assert!(st.is_drop_target(40));
@@ -540,7 +522,6 @@ fn tree_view_drop_target_isolation_switching_and_clearing_leave_zero_ghosting() 
             && (p.opacity() - 0.14).abs() < 0.02
     }));
 
-    // 2. 切换目标至第 2 行（id=20）：原目标 row 40 必须逐字节恢复空闲态，无任何残影。
     assert_eq!(st.drop_target_at(&desc, rows[1].rect.center()), Some(20));
     assert_eq!(st.drop_target(), Some(20));
     assert!(!st.is_drop_target(40));
@@ -558,7 +539,6 @@ fn tree_view_drop_target_isolation_switching_and_clearing_leave_zero_ghosting() 
     );
     assert_eq!(row40_after_switch.primitives, idle_primitives[3]);
 
-    // 3. 清除目标后，row 20 也必须逐字节恢复初始（hovered）基线图元，无残影。
     st.clear_drop_target();
     assert_eq!(st.drop_target(), None);
     let row20_after_clear = emit_tree_row_with_options(
@@ -579,7 +559,6 @@ fn tree_view_drop_target_isolation_switching_and_clearing_leave_zero_ghosting() 
     assert_eq!(st.hovered, Some(20));
     assert_eq!(st.context_target(), Some(30));
 
-    // 4. 即使直接通过 TreeViewDesc::with_drop_target 传入，未命中行不受影响，清除后同样逐字节一致。
     let desc_with_target = desc.clone().with_drop_target(Some(10));
     let row10_selected_and_drop = emit_tree_row_with_options(
         &desc_with_target,
@@ -612,25 +591,21 @@ fn tree_view_drop_target_isolation_switching_and_clearing_leave_zero_ghosting() 
 #[test]
 fn tree_view_drop_target_at_returns_none_on_divider_blank_area_and_outside_viewport() {
     let mut st = build_sample_tree();
-    // 在第 3 行（id=30）前插入独立 14px 分区分隔线。
     st.set_row_divider_before(30, true);
     let desc = TreeViewDesc::new(Rect::new(10.0, 20.0, 240.0, 260.0))
         .with_density(TreeViewDensity::Compact);
 
     let rows = st.rows(&desc);
     assert_eq!(rows.len(), 4);
-    // 验证 row 20 与 row 30 之间存在精确的 TREE_DIVIDER_HEIGHT（14px）空隙。
     let gap = rows[2].rect.origin.y - rows[1].rect.max().y;
     assert!(
         (gap - TREE_DIVIDER_HEIGHT).abs() < 0.01,
         "expected {TREE_DIVIDER_HEIGHT}px divider band, got {gap}"
     );
 
-    // 先命中 row 20 建立有效 drop_target。
     assert_eq!(st.drop_target_at(&desc, rows[1].rect.center()), Some(20));
     assert_eq!(st.drop_target(), Some(20));
 
-    // 1. 指针落入分隔线带中点：必须返回 None 并立即清空旧 drop_target。
     let divider_mid = Vec2::new(
         desc.rect.center().x,
         rows[1].rect.max().y + TREE_DIVIDER_HEIGHT * 0.5,
@@ -638,17 +613,14 @@ fn tree_view_drop_target_at_returns_none_on_divider_blank_area_and_outside_viewp
     assert_eq!(st.drop_target_at(&desc, divider_mid), None);
     assert_eq!(st.drop_target(), None);
 
-    // 2. 指针落入分隔线之后被下移的 row 30 几何中心：精确命中 30。
     assert_eq!(st.drop_target_at(&desc, rows[2].rect.center()), Some(30));
     assert_eq!(st.drop_target(), Some(30));
 
-    // 3. 指针落入最后一行下方的树内空白区：返回 None 并清空 drop_target。
     let blank_below = Vec2::new(desc.rect.center().x, rows[3].rect.max().y + 12.0);
     assert!(desc.rect.contains_point(blank_below));
     assert_eq!(st.drop_target_at(&desc, blank_below), None);
     assert_eq!(st.drop_target(), None);
 
-    // 4. 指针落入视口外四侧边界：全部返回 None 并清空 drop_target。
     st.set_drop_target(Some(10));
     for outside in [
         Vec2::new(desc.rect.origin.x - 1.0, rows[0].rect.center().y),
@@ -674,7 +646,6 @@ fn cjk_drag_proxy_and_hud_zero_vertical_clipping_across_44dp_56dp_and_compact_vi
         caret_blink_visible: true,
     };
 
-    // 1. CJK 多行反馈胶囊：首选高度、56dp（折叠按键提示）、44dp（仅主行）与 28dp 紧凑视口均零裁切。
     let labels = zh_cn_labels();
     let hud_spec = DragFeedbackHudSpec::TabDrag {
         intent_label: "拖放到目标素材库".to_owned(), // lang-ok: CJK layout test fixture
@@ -725,7 +696,6 @@ fn cjk_drag_proxy_and_hud_zero_vertical_clipping_across_44dp_56dp_and_compact_vi
         }
         counts.push(glyphs.len());
     }
-    // 逐级折叠验证：首选高度 > 56dp（折叠按键行）> 44dp（再折叠次级行）。
     assert!(
         counts[0] > counts[1],
         "56dp should fold key hints row: {counts:?}"
@@ -735,7 +705,6 @@ fn cjk_drag_proxy_and_hud_zero_vertical_clipping_across_44dp_56dp_and_compact_vi
         "44dp should fold secondary row: {counts:?}"
     );
 
-    // 2. CJK 拖拽代理：充裕视口自动撑高，56dp 完整两行，44dp 与 28dp 折叠次要提示行且零裁切。
     let proxy = DockDragProxy::new("属性检查器面板", Vec2::new(20.0, 20.0)) // lang-ok: CJK layout test fixture
         .with_badge("2 项") // lang-ok: CJK layout test fixture
         .with_hint("拖放到目标容器") // lang-ok: CJK layout test fixture
@@ -827,14 +796,12 @@ fn tab_view_realtime_tear_off_threshold_crossed_event_and_release_compatibility(
         Some(TabViewEvent::Selected { id: 1, index: 0 })
     ));
 
-    // 36dp 阈值内移动不发射脱离事件。
     let within = Vec2::new(
         press_pos.x,
         desc.rect.max().y + TAB_TEAR_OFF_THRESHOLD - 1.0,
     );
     assert_eq!(desc.handle_pointer_move(&mut state, within, bounds), None);
 
-    // 越过 36dp 阈值瞬间立即发射 TearOffThresholdCrossed。
     let beyond = Vec2::new(
         press_pos.x,
         desc.rect.max().y + TAB_TEAR_OFF_THRESHOLD + 1.0,
@@ -848,7 +815,6 @@ fn tab_view_realtime_tear_off_threshold_crossed_event_and_release_compatibility(
         })
     );
 
-    // 仍在阈值外继续拖动时不重复发射，松手时兼容发射 TearOffRequested。
     let beyond_more = Vec2::new(press_pos.x + 20.0, beyond.y + 30.0);
     assert_eq!(
         desc.handle_pointer_move(&mut state, beyond_more, bounds),
@@ -869,7 +835,6 @@ fn tab_view_realtime_tear_off_threshold_crossed_event_and_release_compatibility(
 
 #[test]
 fn external_drop_hint_semantic_variants_cover_zero_ms_probing_and_utf8_truncation() {
-    // 1. 本地文件 0-ms 首帧（probing = true）：展示首项文件名 + 余项计数，不误标文件/文件夹。
     let probing_multi = build_drag_hud_layout(&DragFeedbackHudSpec::InboundExternalDrag {
         hint: ExternalDropHint::LocalFiles {
             item_count: 4,
@@ -887,7 +852,6 @@ fn external_drop_hint_semantic_variants_cover_zero_ms_probing_and_utf8_truncatio
     assert_eq!(probing_multi.secondary_label.as_deref(), Some("Workspace"));
     assert_eq!(probing_multi.tone, DragHudTone::Copy);
 
-    // 2. 异步探测完成后：单文件夹、单文件、混合列表精确升级。
     let probed_folder = build_drag_hud_layout(&DragFeedbackHudSpec::InboundExternalDrag {
         hint: ExternalDropHint::LocalFiles {
             item_count: 1,
@@ -918,7 +882,6 @@ fn external_drop_hint_semantic_variants_cover_zero_ms_probing_and_utf8_truncatio
     });
     assert_eq!(probed_mixed.primary_label, "2 folders, 3 files");
 
-    // 3. 虚拟文件零 I/O 目录位语义。
     let virtual_mixed = build_drag_hud_layout(&DragFeedbackHudSpec::InboundExternalDrag {
         hint: ExternalDropHint::VirtualFiles {
             item_count: 3,
@@ -932,7 +895,6 @@ fn external_drop_hint_semantic_variants_cover_zero_ms_probing_and_utf8_truncatio
     });
     assert_eq!(virtual_mixed.primary_label, "1 folders, 2 files");
 
-    // 4. Text 多字节 UTF-8（中文 + Emoji）首行安全截断，永不 panic。
     let long_cjk = "\n  🚀这是一段包含多字节中文字符与表情符号的超长外部拖拽文本内容需要安全截断  \n第二行忽略";
     let text_layout = build_drag_hud_layout(&DragFeedbackHudSpec::InboundExternalDrag {
         hint: ExternalDropHint::Text {
@@ -946,7 +908,6 @@ fn external_drop_hint_semantic_variants_cover_zero_ms_probing_and_utf8_truncatio
     assert!(text_layout.primary_label.ends_with("..."));
     assert!(!text_layout.primary_label.contains("第二行"));
 
-    // 5. URL 与 Image 语义预览。
     let url_layout = build_drag_hud_layout(&DragFeedbackHudSpec::InboundExternalDrag {
         hint: ExternalDropHint::Url {
             summary: "example.com/docs/guide".to_owned(),

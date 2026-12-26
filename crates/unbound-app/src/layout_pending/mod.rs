@@ -1,8 +1,3 @@
-//! 延迟控件布局求解与按控件族拆分的图元发射子模块。
-//!
-//! 将原 `AppRuntime::layout_pending` 中各控件族的发射逻辑拆分到独立 `#[inline(never)]`
-//! 辅助方法中，使顶层分发函数的栈帧保持紧凑，避免触发 `clippy::large_stack_frames`。
-
 mod address_bar;
 mod canvas;
 mod controls;
@@ -37,7 +32,6 @@ use unbound_widgets::WidgetOutput;
 use unbound_world::NodeId;
 use unbound_world::UiWorld;
 
-/// 单条延迟控件发射上下文（小型只读值传递参数包，避免顶层栈帧膨胀与参数超限）。
 #[derive(Clone, Copy)]
 pub(super) struct EmitCtx {
     pub(super) rect: Rect,
@@ -45,17 +39,10 @@ pub(super) struct EmitCtx {
     pub(super) raster_scale: f32,
 }
 
-/// 将浮层/模态框的基准深度偏移叠加至图元、图标与命中区域。
 pub(crate) fn apply_z_base(out: WidgetOutput, z_base: u16) -> WidgetOutput {
     apply_z_base_with_depth(out, z_base, 4)
 }
 
-/// 将浮层/模态框的基准深度偏移叠加至图元、图标与命中区域：
-/// - 浮层域（`z_base > LayerTier::FLOW_MAX`）：将组件内部局部深度重基准至紧致原子包络
-///   `[z_base + depth_z + 1, z_base + 55]`（严守滚动条 `+56` / 框选 `+58` / 手柄 `+60..62` 之下，
-///   同时保持组件内图元/图标/命中区相对先后关系）；
-/// - 常规 sub-portal（`0 < z_base <= LayerTier::FLOW_MAX`）：维持原有线性叠加；
-/// - 主内容树（`z_base == 0`）：零改动直通。
 pub(crate) fn apply_z_base_with_depth(
     out: WidgetOutput,
     z_base: u16,
@@ -64,7 +51,6 @@ pub(crate) fn apply_z_base_with_depth(
     ZResolver::apply_widget_output(out, z_base, depth_z)
 }
 
-/// 布局求解期按父容器可用宽度动态测量的文本节点类型（普通换行段落或自动换行富文本）。
 #[derive(Clone, Copy)]
 pub(super) enum MeasurableText<'a> {
     Plain(&'a str, &'a TextStyle),
@@ -162,7 +148,6 @@ pub(super) fn measure_text_node(
     }
 }
 
-/// 非泛型布局求解入口：隔离 `taffy` 测量闭包，避免对每个 `Application` 泛型重复单态化布局求解器。
 #[inline(never)]
 fn solve_pending_layout(
     layout: &mut LayoutEngine,
@@ -215,7 +200,6 @@ fn solve_pending_layout(
     stats
 }
 
-/// 发射期正在进行的单个 FLIP 布局过渡条目栈帧。
 struct ActiveLayoutTransitionItemEmit {
     scope_key: u64,
     scope_origin: Vec2,
@@ -228,7 +212,6 @@ struct ActiveLayoutTransitionItemEmit {
     canvas_start: usize,
 }
 
-/// 布局后采样阶段用于追踪嵌套 `LayoutTransitionScope` 的栈帧。
 struct PendingLayoutTransitionScopeSample {
     scope_key: u64,
     config: crate::LayoutTransitionConfig,
@@ -243,7 +226,6 @@ struct PendingLayoutTransitionScopeSample {
 }
 
 impl<A: Application> AppRuntime<A> {
-    /// 在 Taffy 布局求解完成后、图元发射前，按扣除滚动偏移后的容器局部坐标对账全部 FLIP 作用域。
     #[inline(never)]
     fn reconcile_layout_transitions_after_layout(&mut self) {
         let mut has_any_scope = false;
@@ -307,8 +289,6 @@ impl<A: Application> AppRuntime<A> {
                         config.scroll_offset_override.unwrap_or(inherited_scroll);
                     let scroll_ratio = scroll_ratio_stack.last().map(|&(r, _)| r);
 
-                    // 计算容器局部可视视口矩形与外层视口尺寸（用于超 96 项可见优先截断、
-                    // 视口外滑入判定以及区分外部视口 Resize 与 `height: auto` 内容区自撑开）。
                     let (viewport_local_rect, outer_viewport_size) =
                         if let Some(explicit) = config.viewport_local_rect {
                             (explicit, Some(explicit.size))
@@ -374,8 +354,6 @@ impl<A: Application> AppRuntime<A> {
                             .get(entry.node)
                             .map(|n| n.world_rect)
                             .unwrap_or(Rect::ZERO);
-                        // `ScrollScopeBegin` 下 Taffy 布局坐标本身已处于未滚动内容坐标系，
-                        // 仅当调用方通过 `scroll_offset_override` 传入自管虚拟滚动偏移时才需加回偏移。
                         let local_origin = if active_scope.config.scroll_offset_override.is_some() {
                             (item_world_rect.origin - active_scope.scope_world_rect.origin)
                                 + active_scope.scroll_offset
@@ -425,8 +403,6 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // 兜底收口异常未闭合的作用域栈（`end_reconcile_frame` 延后至发射循环尾部统一回收，
-        // 以涵盖发射期对账的内置控件 FLIP 作用域）。
         while let Some(sample) = scope_stack.pop() {
             self.layout_transitions.reconcile_scope(
                 sample.scope_key,
@@ -444,7 +420,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 求解延迟控件布局并按控件族分派图元发射。
     pub(crate) fn layout_pending(&mut self, layout_dirty: bool) {
         self.last_frame_ran_layout = false;
         self.caret_blink.begin_frame();
@@ -484,11 +459,6 @@ impl<A: Application> AppRuntime<A> {
         self.glyph_cache.begin_frame(self.frame_count);
 
         let mut dirty_boundaries = self.world.dirty_boundaries();
-        // 第 1 遍：始终先用 TextCtx 预测量声明式待布局控件，再判定是否需要重布局。
-        // 即使本帧 `view()` 仅由 `DirtyFlags::PAINT` 触发（未显式携带 `DirtyFlags::LAYOUT`
-        // 且节点拓扑与样式未变），只要按钮文案、徽章、复选框或行内文本等固有尺寸发生变化，
-        // 也能立即将受影响的重布局边界标脏并触发增量重排；若所有控件固有尺寸均未变化，
-        // `dirty_boundaries` 保持为空，继续走零排版开销的纯重绘快路径。
         self.measure_pending_widgets(raster_scale, &mut dirty_boundaries);
 
         let needs_layout = layout_dirty
@@ -530,15 +500,12 @@ impl<A: Application> AppRuntime<A> {
             self.last_layout_stats = LayoutStats::default();
         }
 
-        // 实时解析本帧声明式排除区（含 NodeKey 实时 world_rect），无条件刷新帧级存储。
         self.resolve_frame_avoidance_exclusion_zones();
 
-        // 锚定浮层单帧自适应落位与非重叠同级 Flyout split_z 合批（位于 Taffy 求解后、图元发射前）。
         let suspended_flyout_nodes =
             self.resolve_adaptive_flyouts_and_batch_split_z(self.ctx.font_scale());
         self.resolve_resizable_modals(self.ctx.font_scale());
         self.reconcile_active_popup_resize_after_layout();
-        // FLIP 集合布局过渡后布局采样（位于 Taffy 求解后、图元发射前，扣除滚动偏移）。
         self.reconcile_layout_transitions_after_layout();
 
         self.mounted_widgets.clear();
@@ -598,7 +565,6 @@ impl<A: Application> AppRuntime<A> {
         let mut focus_scope_passthrough_stack: Vec<bool> = Vec::new();
         let mut passthrough_scope_depth: u32 = 0;
         for (entry_idx, entry) in pending.iter().enumerate() {
-            // `AutoSuspended` 挂起浮层整棵子树（含作用域、滚动区、底板与子控件）彻底跳过发射与命中注册。
             if suspended_flyout_nodes.contains(&entry.node) {
                 continue;
             }
@@ -641,7 +607,6 @@ impl<A: Application> AppRuntime<A> {
             let regions_before = self.collector.regions.len();
             let hit_owners_before = self.collector.hit_owners.len();
             if is_tooltip_entry {
-                // 强制守住 ADR-0030 纯展示契约：Tooltip 浮层禁用焦点作用域，绝不进入焦点树导航。
                 let disabled_scope =
                     unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(
                         entry.key.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x544F_4F4C_5449_5001,
@@ -888,7 +853,6 @@ impl<A: Application> AppRuntime<A> {
                         .rposition(|&(k, _)| k == *scope_key)
                         .map(|idx| active_lt_scopes.remove(idx).1)
                         .unwrap_or(rect.origin);
-                    // 在作用域尾重放退场只读 Ghost 图元快照（纯视觉、零命中区域、零 UiWorld 节点）。
                     self.layout_transitions.emit_exiting_ghosts(
                         *scope_key,
                         scope_origin,
@@ -942,7 +906,6 @@ impl<A: Application> AppRuntime<A> {
                         if item.pushed_transform {
                             self.collector.pop_transform();
                         }
-                        // 仅在启用退场、策略开启且非抑制态时采集只读 Ghost 图元快照，热路径直接短路零冗余克隆。
                         if self
                             .layout_transitions
                             .should_capture_ghosts(item.scope_key)
@@ -1066,8 +1029,6 @@ impl<A: Application> AppRuntime<A> {
                 self.collector.pop_transform();
             }
             if is_tooltip_entry {
-                // 强制守住 ADR-0030 纯展示契约：Tooltip 浮层及其所有富内容子组件
-                // 绝不拦截指针命中、绝不进入键盘焦点顺序。
                 self.collector.end_focus_scope();
                 self.collector.regions.truncate(regions_before);
                 self.collector.hit_owners.truncate(hit_owners_before);
@@ -1104,8 +1065,6 @@ impl<A: Application> AppRuntime<A> {
         let post_menu_prims_before = self.collector.primitives.len();
         let post_menu_regions_before = self.collector.regions.len();
         self.pending_select_commits.clear();
-        // 内置文本右键菜单与上下文菜单提示须在 `overlay_motion.end_frame_and_replay` 前完成发射，
-        // 确保其 `panel_key` 正确计入 `seen_this_frame`，避免被帧尾误回收或每帧重播。
         self.emit_builtin_text_context_menu(raster_scale);
         self.emit_active_context_menu_tooltip();
         let _replayed_ghosts = self.overlay_motion.end_frame_and_replay(
@@ -1151,8 +1110,6 @@ impl<A: Application> AppRuntime<A> {
         self.caret_blink.end_frame(self.ctx.window_focused);
         self.finalize_title_bar_slot_shields(&pending_slot_shields);
         self.finalize_scroll_areas_and_overlays();
-        // 将 LayerAllocator 裁决出的同级非重叠共享 split_z 应用到 BackdropRequest.z（不篡改图元 packed_z），
-        // 并在统计前执行 MAX_BACKDROP_TIERS (4) 预算收口，确保 last_frame_split_z_tiers 与实际提交一致。
         if !self.pending_backdrop_split_z.is_empty() {
             for backdrop in &mut self.collector.backdrops {
                 if let Some(&split_z) = self.pending_backdrop_split_z.get(&backdrop.node) {
@@ -1160,8 +1117,6 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
         }
-        // 单源预算仲裁（ADR-0147 / #2361）：`MAX_BACKDROP_TIERS = 4` 仅在 `LayerAllocator` 执行降级仲裁；
-        // 下游不再静默调用 `enforce_backdrop_tier_budget()` 截断，仅以 `debug_assert!` 暴露上游超限。
         let mut allocator_split_z: Vec<u16> = self
             .pending_backdrop_split_z
             .values()
@@ -1176,7 +1131,6 @@ impl<A: Application> AppRuntime<A> {
             allocator_split_z.len(),
             unbound_gpu::MAX_BACKDROP_TIERS
         );
-        // 统计本帧提交至 GPU 的唯一 split_z 层级数，供同级合批确定性门禁断言。
         let mut unique_split_z: Vec<u16> = self
             .collector
             .backdrops
@@ -1208,8 +1162,6 @@ impl<A: Application> AppRuntime<A> {
         self.pending = pending;
     }
 
-    /// 帧尾重放活跃的对称可折叠分栏 / 动态多栏只读退场与方向切换 Ghost 快照，
-    /// 并采集本帧存活槽位的真实 `(bounds, primitives)` 供下一帧关闭或方向切换复用。
     fn replay_and_capture_split_pane_ghosts(&mut self) {
         let (collapsible_snaps, dynamic_snaps) = {
             let mut anims = self.active_content_animations.borrow_mut();
@@ -1250,7 +1202,6 @@ impl<A: Application> AppRuntime<A> {
             else {
                 continue;
             };
-            // 1. 重放关闭退场 Ghost（仅当真实子树已卸载且退场活跃时重放，严防双影）。
             if st.is_ghost_exiting() && st.ghost_payload().is_active() {
                 let op = st.ghost_exit_opacity(policy);
                 crate::presence::replay_ghost_payload_into_collector(
@@ -1260,7 +1211,6 @@ impl<A: Application> AppRuntime<A> {
                     op,
                 );
             }
-            // 2. 重放方向切换 CrossFade 退场 Ghost。
             if st.is_orientation_fading() && st.orientation_fade().outgoing_ghost().is_active() {
                 let op = st.orientation_fade().outgoing_opacity();
                 crate::presence::replay_ghost_payload_into_collector(
@@ -1270,7 +1220,6 @@ impl<A: Application> AppRuntime<A> {
                     op,
                 );
             }
-            // 3. 采集本帧槽位真实图元切片与边界矩形供下帧关闭/方向切换复用。
             if let Some(&(start, end)) = self.collector.node_spans.get(&slot_key) {
                 let s = (start as usize).min(self.collector.primitives.len());
                 let e = (end as usize).min(self.collector.primitives.len());
@@ -1294,7 +1243,6 @@ impl<A: Application> AppRuntime<A> {
             else {
                 continue;
             };
-            // 1. 重放被移除分栏的只读 Ghost 退场载荷。
             for exiting in st.exiting_panes() {
                 if !exiting.ghost.is_active() {
                     continue;
@@ -1311,7 +1259,6 @@ impl<A: Application> AppRuntime<A> {
                     sample.opacity,
                 );
             }
-            // 2. 重放方向切换 CrossFade 退场 Ghost。
             if st.orientation_fade().is_active()
                 && st.orientation_fade().outgoing_ghost().is_active()
             {
@@ -1323,7 +1270,6 @@ impl<A: Application> AppRuntime<A> {
                     op,
                 );
             }
-            // 3. 采集容器及每个存活分栏槽位的真实边界矩形与只读图元切片。
             if let Some(&(start, end)) = self.collector.node_spans.get(&container_key) {
                 let s = (start as usize).min(self.collector.primitives.len());
                 let e = (end as usize).min(self.collector.primitives.len());

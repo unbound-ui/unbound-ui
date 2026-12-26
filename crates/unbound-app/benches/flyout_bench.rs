@@ -1,5 +1,3 @@
-//! `Flyout` 单帧自适应落位、`split_z` 合批与 `AvoidanceSession` 10 节点防震荡微基准。
-
 use core::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};

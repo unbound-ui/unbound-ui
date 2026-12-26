@@ -1,7 +1,3 @@
-//! 硬件相机预览宿主控件（`CameraPreview`）。
-//!
-//! 对齐 Windows Community Toolkit 8.2 `CameraPreview`：
-//! 提供相机取景框、分辨率徽标（默认 `"1080p"`）与快门按钮槽位，并在 24 态下维持恒定图元数。
 
 use std::f32::consts::TAU;
 
@@ -16,32 +12,21 @@ use crate::primitive::{arc_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 取景框、徽标与快门按钮圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const INNER_RADIUS: f32 = 4.0;
-/// 容器内边距（逻辑像素）。
 const PANEL_PADDING: f32 = 8.0;
-/// 快门按钮尺寸（逻辑像素）。
 const SHUTTER_SIZE: f32 = 24.0;
-/// 分辨率徽标字号（逻辑像素）。
 const BADGE_FONT_SIZE: f32 = 11.0;
 
-/// 硬件相机预览宿主控件描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CameraPreviewDesc {
-    /// 相机预览外框矩形。
     pub rect: Rect,
-    /// 分辨率徽标文本（默认 `"1080p"`）。
     pub resolution_badge: String,
-    /// 无障碍名称。
     pub label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl CameraPreviewDesc {
-    /// 创建硬件相机预览宿主描述符。
     #[must_use]
     pub fn new(rect: Rect, resolution_badge: impl Into<String>) -> Self {
         Self {
@@ -52,14 +37,12 @@ impl CameraPreviewDesc {
         }
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 计算内部取景框与快门按钮矩形。
     #[must_use]
     pub fn layout_parts(&self) -> (Rect, Rect) {
         let vp_rect = Rect::new(
@@ -77,19 +60,16 @@ impl CameraPreviewDesc {
         (vp_rect, shutter_rect)
     }
 
-    /// 与 WCT 8.2 `CameraPreview` 对齐的默认样例描述符（`"1080p"`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "1080p")
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射硬件相机预览宿主图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_camera_preview(
     node: u64,
@@ -99,7 +79,6 @@ pub fn emit_camera_preview(
     emit_camera_preview_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射硬件相机预览宿主图元，并通过外部字形塑形回调绘制分辨率徽标。
 #[must_use]
 pub fn emit_camera_preview_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -180,7 +159,6 @@ pub fn emit_camera_preview_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQua
 
     primitives.push(surface(vp_rect, INNER_RADIUS, vp_bg, layer_z));
 
-    // 取景框中央镜头对焦环。
     let cx = vp_rect.origin.x + (vp_rect.width() - SHUTTER_SIZE).max(0.0) * 0.5;
     let cy = vp_rect.origin.y + vp_rect.height() * 0.5;
     let focus_r = (vp_rect.height() * 0.24).max(8.0);
@@ -197,7 +175,6 @@ pub fn emit_camera_preview_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQua
         &mut payloads,
     );
 
-    // 左上角分辨率徽标。
     let badge_rect = Rect::new(vp_rect.origin.x + 8.0, vp_rect.origin.y + 8.0, 46.0, 18.0);
     primitives.push(outlined(
         badge_rect,
@@ -221,7 +198,6 @@ pub fn emit_camera_preview_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQua
         &mut payloads,
     );
 
-    // 右侧快门按钮外框与内芯。
     primitives.push(outlined(
         shutter_rect,
         PANEL_RADIUS,

@@ -1,9 +1,3 @@
-//! Windows 构建号探测。
-//!
-//! Win11 原生云母的启用门槛依赖真实构建号（`22621` 及以上），因此这里走
-//! `ntdll!RtlGetVersion`：它报告内核真实版本，不像 `GetVersionEx` 那样受
-//! 应用兼容性清单影响而撒谎。非 Windows 环境返回“未知”。
-
 #[cfg(windows)]
 fn probe() -> Option<u32> {
     use ::windows::Wdk::System::SystemServices::RtlGetVersion;
@@ -28,9 +22,6 @@ fn probe() -> Option<u32> {
     None
 }
 
-/// 返回当前 Windows 的构建号；非 Windows 或探测失败时返回 `None`。
-///
-/// 例如 Windows 11 22H2 返回 `Some(22621)`，Windows 10 21H2 返回 `Some(19044)`。
 #[must_use]
 pub fn windows_build() -> Option<u32> {
     probe()

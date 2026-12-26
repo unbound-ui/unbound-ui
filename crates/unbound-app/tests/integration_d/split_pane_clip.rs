@@ -1,5 +1,3 @@
-//! L2 无头布局集成测试：验证 `split_pane_with` 子槽位零最小宽高与 `NodeFlags::CLIP` 裁剪。
-
 use unbound_abi::{NodeFlags, RawNodeDesc};
 use unbound_app::{AppContext, AppEvent, AppRuntime, Application, EventOutcome, ViewBuilder};
 use unbound_math::Vec2;
@@ -32,7 +30,6 @@ impl Application for SplitPaneClipApp {
             SPLIT_KEY,
             split,
             |first| {
-                // 1200px 宽子节点在 800px 窗口内不得撑破 `ratio = 0.5` 的左槽位。
                 first.container(101, RawNodeDesc::container().size(1200.0, 40.0), |_| {});
             },
             |second| {
@@ -51,7 +48,6 @@ fn wide_child_in_split_pane_is_clipped_to_ratio_without_pushing_second_pane_offs
     let spacer = rt.widget_rect(SPACER_KEY).expect("spacer rect");
     let second = rt.widget_rect(SECOND_KEY).expect("second pane rect");
 
-    // 800px 窗口扣除默认 8px 分隔热区后均分（396px，若 6px 热区则为 397px）。
     assert!(
         (first.width() - 396.0).abs() <= 1.5,
         "first pane should stay near 396-397px, got {}",
@@ -74,7 +70,6 @@ fn wide_child_in_split_pane_is_clipped_to_ratio_without_pushing_second_pane_offs
         second
     );
 
-    // 确认左右槽位均带有 `NodeFlags::CLIP`。
     let first_id = rt.world().find_key(FIRST_KEY).expect("first node");
     let second_id = rt.world().find_key(SECOND_KEY).expect("second node");
     assert_ne!(
@@ -86,7 +81,6 @@ fn wide_child_in_split_pane_is_clipped_to_ratio_without_pushing_second_pane_offs
         0
     );
 
-    // 分隔条槽位中心与 SplitPane 视觉细线中心、命中热区中心一致（~400px）。
     let spacer_center_x = spacer.center().x;
     assert!(
         (spacer_center_x - 400.0).abs() < 0.5,

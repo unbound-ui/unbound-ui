@@ -1,11 +1,3 @@
-//! `unbound-app` 拖拽悬停态修饰键标脏与 `DragProxy` 离屏快照通道回归测试（工单 #1303，父 Spec #1299）。
-//!
-//! 覆盖：
-//! 1. 静止按放 `Alt` / `Ctrl` / `Shift`（及组合键）在拖拽态、外部文件悬停态、通用外部载荷悬停态、
-//!    管理员提权悬停态与 `DragProxy` 活跃态下实时触发 `AppEvent::ModifiersChanged` 与 `DirtyFlags::PAINT`；
-//! 2. 非拖拽且非悬停态（含普通鼠标悬停、释放指针后、取消/完成投放后）静默不标脏、不派发多余事件；
-//! 3. `DragProxyContent` 构造契约与 `MultiWindowCoordinator` 代理窗生命周期（创建、跨帧复用、关闭清理）。
-
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -89,7 +81,6 @@ fn modifiers_changed_is_silent_when_idle_or_plain_hovering() {
     assert_eq!(rt.dirty(), DirtyFlags::NONE);
     assert!(!rt.is_drag_or_hover_active());
 
-    // 1. 纯空闲态下按放 Alt / Ctrl / Shift / Ctrl+Shift 全部静默，仅更新上下文快照。
     for mods in [
         mod_alt(),
         mod_ctrl(),
@@ -103,7 +94,6 @@ fn modifiers_changed_is_silent_when_idle_or_plain_hovering() {
     }
     assert!(rt.app().seen_modifiers.is_empty());
 
-    // 2. 普通无按键鼠标移动悬停在控件上也不属于拖拽/外部拖放悬停态，仍保持静默不标脏。
     let _ = rt.pointer_move(Vec2::new(50.0, 50.0));
     let _ = rt.frame(0.0);
     assert!(!rt.is_drag_or_hover_active());
@@ -122,7 +112,6 @@ fn modifiers_changed_dispatches_and_marks_paint_across_all_drag_and_hover_modes(
     let mut rt = AppRuntime::new(ModProbeApp::default(), Vec2::new(320.0, 240.0));
     let _ = rt.frame(0.0);
 
-    // A. 进程内左键按下拖拽态：静止按放 Alt / Ctrl / Shift / Ctrl+Shift 逐次标脏，重复值去重。
     let _ = rt.pointer_down(Vec2::new(40.0, 40.0), PointerButton::Left);
     let _ = rt.frame(0.0);
     assert!(rt.is_drag_or_hover_active());
@@ -139,13 +128,11 @@ fn modifiers_changed_dispatches_and_marks_paint_across_all_drag_and_hover_modes(
         assert!(dirty.contains(DirtyFlags::PAINT));
         assert!(rt.dirty().contains(DirtyFlags::PAINT));
         let _ = rt.frame(0.0);
-        // 相同修饰键重复上报不得再次派发或标脏。
         assert_eq!(rt.notify_modifiers_changed(mods), DirtyFlags::NONE);
         assert_eq!(rt.dirty(), DirtyFlags::NONE);
     }
     assert_eq!(rt.app().seen_modifiers, sequence);
 
-    // 释放指针后退出拖拽态，再次按放修饰键恢复静默。
     let _ = rt.pointer_up(Vec2::new(40.0, 40.0), PointerButton::Left);
     let _ = rt.frame(0.0);
     assert!(!rt.is_drag_or_hover_active());
@@ -156,7 +143,6 @@ fn modifiers_changed_dispatches_and_marks_paint_across_all_drag_and_hover_modes(
     );
     assert_eq!(rt.app().seen_modifiers.len(), sequence.len());
 
-    // B. 外部文件悬停态（file_hover_at -> 静止按放 Alt/Shift -> file_drop_at 后静默）。
     let _ = rt.file_hover_at(
         vec![PathBuf::from("asset.png")],
         Vec2::new(60.0, 60.0),
@@ -187,7 +173,6 @@ fn modifiers_changed_dispatches_and_marks_paint_across_all_drag_and_hover_modes(
         DirtyFlags::NONE
     );
 
-    // C. 通用多形态外部载荷悬停态（dropped=false 激活，dropped=true 恢复静默）。
     let _ = rt.notify_inbound_drag_payload(
         PlatformDragPayload::from_files(vec![PathBuf::from("clip.mp4")]),
         false,
@@ -211,7 +196,6 @@ fn modifiers_changed_dispatches_and_marks_paint_across_all_drag_and_hover_modes(
         DirtyFlags::NONE
     );
 
-    // D. 管理员降级模式外部悬停轮询态（hovering=true 激活，hovering=false 恢复静默）。
     let _ = rt.notify_elevated_drag_hover(true, Some(Vec2::new(80.0, 80.0)), (80, 80));
     let _ = rt.frame(0.0);
     assert!(rt.is_drag_or_hover_active());
@@ -259,7 +243,6 @@ fn multi_window_drag_proxy_reuses_pooled_window_updates_frames_and_cleans_up_on_
         guard_state: unbound_workspace::DragGuardVisualState::Armed,
     };
 
-    // 1. 首次启动 DragProxy 复合载荷（携带本地纹理槽位与多选计数）。
     let content_frame_1 =
         DragProxyContent::with_texture_slot(hud_move, 42, Vec2::new(144.0, 96.0), 3);
     coord.sync_drag_proxy_composite_state(
@@ -277,7 +260,6 @@ fn multi_window_drag_proxy_reuses_pooled_window_updates_frames_and_cleans_up_on_
     let proxy_id = WindowId(2);
     coord.register_headless_window(proxy_id, proxy_req);
 
-    // 首帧渲染确认纹理槽位 42 与实时 HUD 字形同时产出。
     {
         let proxy_ctx = coord.registry_mut().get_mut(proxy_id).unwrap();
         proxy_ctx
@@ -300,7 +282,6 @@ fn multi_window_drag_proxy_reuses_pooled_window_updates_frames_and_cleans_up_on_
         );
     }
 
-    // 2. 跨帧更新 HUD（按住 Ctrl 切换为 Copy），代理窗继续复用既有池化窗口且无新窗请求。
     let content_frame_2 =
         DragProxyContent::with_texture_slot(hud_copy, 42, Vec2::new(144.0, 96.0), 3);
     coord.sync_drag_proxy_composite_state(
@@ -324,7 +305,6 @@ fn multi_window_drag_proxy_reuses_pooled_window_updates_frames_and_cleans_up_on_
         Some(&content_frame_2)
     );
 
-    // 3. 关闭代理窗后彻底清除活跃态与运行时载荷，防止残影泄漏至下次拖拽。
     coord.close_drag_proxy_ghost_window();
     assert!(!coord.is_drag_proxy_active());
     assert!(
@@ -337,7 +317,6 @@ fn multi_window_drag_proxy_reuses_pooled_window_updates_frames_and_cleans_up_on_
             .is_none()
     );
 
-    // 4. 第二次起拖复用同一池化代理窗 ID，验证纯 Snapshot 回退路径也可正常装载。
     let dummy_snapshot = Arc::new(DragSnapshotComposite {
         primitives: Vec::new(),
         transforms: vec![GpuTransform::IDENTITY],

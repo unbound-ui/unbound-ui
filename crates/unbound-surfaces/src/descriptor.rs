@@ -1,35 +1,21 @@
-//! 内置界面标识与只读描述符元数据（零默认自动挂载）。
-//!
-//! 覆盖 4 个 `unbound-surfaces` 内置界面及 `Settings`、`Welcome`、`Updater`
-//! 三个可选宿主界面的元数据构造器，由下游宿主自主决定挂载载体与快捷键绑定。
-
 use serde::{Deserialize, Serialize};
 use unbound_i18n::LocalizedText;
 use unbound_icons::FluentIcon;
 
 use crate::localized_text::SurfaceLocalizedText;
 
-/// 内置界面稳定标识枚举。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BuiltinSurfaceId {
-    /// 任务中心面板。
     TaskCenter,
-    /// 历史记录面板。
     HistoryPanel,
-    /// 性能诊断中心。
     PerformanceCenter,
-    /// 命令面板。
     CommandPalette,
-    /// 设置中心（可选元数据）。
     Settings,
-    /// 开始欢迎页（可选元数据）。
     Welcome,
-    /// 更新器界面（可选元数据）。
     Updater,
 }
 
 impl BuiltinSurfaceId {
-    /// 全部 7 个内置界面标识（顺序稳定）。
     pub const ALL: [Self; 7] = [
         Self::TaskCenter,
         Self::HistoryPanel,
@@ -40,7 +26,6 @@ impl BuiltinSurfaceId {
         Self::Updater,
     ];
 
-    /// 由 `unbound-surfaces` 直接承载的 4 个内置界面标识。
     pub const NEW_SURFACES: [Self; 4] = [
         Self::TaskCenter,
         Self::HistoryPanel,
@@ -48,10 +33,8 @@ impl BuiltinSurfaceId {
         Self::CommandPalette,
     ];
 
-    /// 由其他可选 crate 承载、仅在此提供统一元数据的 3 个界面标识。
     pub const OPTIONAL_HOST_SURFACES: [Self; 3] = [Self::Settings, Self::Welcome, Self::Updater];
 
-    /// 返回用于日志、注册表与序列化键的稳定 ASCII 标识。
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -65,33 +48,22 @@ impl BuiltinSurfaceId {
         }
     }
 
-    /// 构造该界面对应的只读 [`BuiltinSurfaceDescriptor`] 元数据。
     #[must_use]
     pub fn descriptor(self) -> BuiltinSurfaceDescriptor {
         BuiltinSurfaceDescriptor::for_id(self)
     }
 }
 
-/// 载体无关的内置界面只读描述符。
-///
-/// 仅包含 7 语种本地化标题/说明、默认图标与建议快捷键提示（纯展示提示，
-/// 不强制注册全局快捷键，也不自动挂载至 `WorkspaceWindowShell` 或标签栏）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuiltinSurfaceDescriptor {
-    /// 内置界面唯一标识。
     pub id: BuiltinSurfaceId,
-    /// 7 语种本地化标题。
     pub title: LocalizedText,
-    /// 7 语种本地化简介。
     pub description: LocalizedText,
-    /// 默认 Fluent 图标。
     pub icon: FluentIcon,
-    /// 建议快捷键提示（纯可选展示字符串，不强制绑定）。
     pub suggested_shortcut: Option<&'static str>,
 }
 
 impl BuiltinSurfaceDescriptor {
-    /// 根据 [`BuiltinSurfaceId`] 构造对应的只读描述符。
     #[must_use]
     pub fn for_id(id: BuiltinSurfaceId) -> Self {
         match id {
@@ -105,7 +77,6 @@ impl BuiltinSurfaceDescriptor {
         }
     }
 
-    /// 任务中心只读元数据。
     #[must_use]
     pub fn task_center() -> Self {
         Self {
@@ -117,7 +88,6 @@ impl BuiltinSurfaceDescriptor {
         }
     }
 
-    /// 历史记录面板只读元数据。
     #[must_use]
     pub fn history_panel() -> Self {
         Self {
@@ -129,7 +99,6 @@ impl BuiltinSurfaceDescriptor {
         }
     }
 
-    /// 性能诊断中心只读元数据。
     #[must_use]
     pub fn perf_center() -> Self {
         Self {
@@ -141,7 +110,6 @@ impl BuiltinSurfaceDescriptor {
         }
     }
 
-    /// 命令面板只读元数据。
     #[must_use]
     pub fn command_palette() -> Self {
         Self {
@@ -153,7 +121,6 @@ impl BuiltinSurfaceDescriptor {
         }
     }
 
-    /// 设置中心可选只读元数据（不依赖 `unbound-settings`）。
     #[must_use]
     pub fn settings() -> Self {
         Self {
@@ -165,7 +132,6 @@ impl BuiltinSurfaceDescriptor {
         }
     }
 
-    /// 开始欢迎页可选只读元数据（不依赖 `unbound-welcome`）。
     #[must_use]
     pub fn welcome() -> Self {
         Self {
@@ -177,7 +143,6 @@ impl BuiltinSurfaceDescriptor {
         }
     }
 
-    /// 更新器界面可选只读元数据（不依赖 `unbound-updater-ui`）。
     #[must_use]
     pub fn updater() -> Self {
         Self {
@@ -189,7 +154,6 @@ impl BuiltinSurfaceDescriptor {
         }
     }
 
-    /// 返回全部 7 个内置界面的只读描述符列表。
     #[must_use]
     pub fn all() -> Vec<Self> {
         BuiltinSurfaceId::ALL
@@ -198,7 +162,6 @@ impl BuiltinSurfaceDescriptor {
             .collect()
     }
 
-    /// 返回 `unbound-surfaces` 直接承载的 4 个内置界面描述符列表。
     #[must_use]
     pub fn new_surfaces() -> Vec<Self> {
         BuiltinSurfaceId::NEW_SURFACES

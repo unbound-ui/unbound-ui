@@ -1,7 +1,3 @@
-//! 低延迟墨迹输入与笔迹层（`InkPresenter`）。
-//!
-//! 对齐 WinUI 3 `InkPresenter`：无工具栏装饰的纯低延迟墨迹输入层，
-//! 绘制确定性笔迹折线与当前落笔点指示器，并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -13,24 +9,17 @@ use crate::primitive::{curve_stroke, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 输入层外框与落笔点圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const LAYER_RADIUS: f32 = 4.0;
-/// 笔迹线宽（逻辑像素）。
 const DEFAULT_STROKE_WIDTH: f32 = 2.0;
 
-/// 低延迟墨迹输入层描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct InkPresenterDesc {
-    /// 墨迹输入层矩形。
     pub rect: Rect,
-    /// 笔迹描边粗细（逻辑像素）。
     pub stroke_width: f32,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl InkPresenterDesc {
-    /// 创建低延迟墨迹输入层描述符。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -40,33 +29,28 @@ impl InkPresenterDesc {
         }
     }
 
-    /// 设置笔迹描边粗细。
     #[must_use]
     pub fn with_stroke_width(mut self, stroke_width: f32) -> Self {
         self.stroke_width = stroke_width.clamp(1.0, 8.0);
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（默认 2.0px 笔迹宽度）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect).with_stroke_width(DEFAULT_STROKE_WIDTH)
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射低延迟墨迹输入层图元（背景表面 + 确定性笔迹段 + 落笔点 + 焦点环）。
 #[must_use]
 pub fn emit_ink_presenter(
     node: u64,
@@ -169,7 +153,6 @@ pub fn emit_ink_presenter(
         &mut payloads,
     );
 
-    // 当前落笔点指示器。
     primitives.push(surface(
         Rect::new(p3[0] - 3.0, p3[1] - 3.0, 6.0, 6.0),
         LAYER_RADIUS,

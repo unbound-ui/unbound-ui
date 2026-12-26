@@ -1,5 +1,3 @@
-//! 标准控件族与声明式 `UiWidget` 的延迟发射逻辑。
-
 use super::EmitCtx;
 use super::z_resolver::ZResolver;
 use super::{apply_z_base, apply_z_base_with_depth};
@@ -20,14 +18,11 @@ use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_widgets::ControlState;
 use unbound_widgets::UiWidget;
 
-/// 浮层下拉控件族的单次发射与 FLIP 快照配对结果：`(overlay_key, snapshot)`。
 type OverlayDropdownFlip = (
     u64,
     Option<unbound_widgets::layout_transition::OverlayLayoutTransitionSnapshot>,
 );
 
-/// 统一处理 6 类浮层下拉控件（Combobox / Select / Cascader / SearchBox / AutoComplete / RichSuggestBox）：
-/// 单次 `downcast_ref` 完成视口兜底注入、图元发射与浮层 FLIP 快照采集，消除重复分支与重复克隆。
 #[expect(clippy::too_many_arguments)]
 fn try_emit_dropdown_family_with_flip(
     widget: &dyn ErasedUiWidget,
@@ -175,7 +170,6 @@ fn try_emit_dropdown_family_with_flip(
 }
 
 impl<A: Application> AppRuntime<A> {
-    /// 识别声明式 [`UiWidget`] 中的聚焦/编辑态文本输入控件并上报至运行时光标闪烁控制器。
     fn report_ui_widget_caret_blink(
         caret_blink: &mut CaretBlinkController,
         node_key: u64,
@@ -301,7 +295,6 @@ impl<A: Application> AppRuntime<A> {
         true
     }
 
-    /// 发射声明式 [`UiWidget`] 控件（含标签页、地址栏与按钮外部纹理图标解析）。
     #[inline(never)]
     pub(super) fn emit_ui_widget(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::UiWidget(widget) = &entry.spec else {
@@ -479,8 +472,6 @@ impl<A: Application> AppRuntime<A> {
                     let item_key = unbound_widgets::tab_item_node(entry.key, idx);
                     let close_key = unbound_widgets::tab_close_node(entry.key, idx);
                     let mut ctrl = resolve_sub(item_key);
-                    // 指针悬停或按下所属关闭按钮时，当前标签卡片维持悬停底板，
-                    // 绝不影响其他标签页或关闭按钮的独立状态。
                     if ctrl.phase == unbound_widgets::PointerPhase::Idle
                         && (hovered_key == Some(close_key) || pressed_key == Some(close_key))
                     {
@@ -672,10 +663,6 @@ impl<A: Application> AppRuntime<A> {
             .is_some();
         let mut output = apply_z_base_with_depth(raw_output, entry.z_base, entry.depth_z);
         if entry.key == WORKSPACE_CONTENT_OVERLAY_NODE_KEY && ZResolver::is_portal(entry.z_base) {
-            // `WorkspaceContentOverlayScrim` 自带 L3 绝对深度（660）；挂载于 Portal 级
-            // `window_content_overlay`（`z_base > LayerTier::FLOW_MAX`）内时，若再与 `z_base`
-            // 相加会跃升至 `1680` 并反向盖死同层 `InteractiveHit` 容器（`z_base + 80..=480`）。
-            // 此处将其锚定在 `z_base + 1`（紧贴覆盖层底层遮罩之上、严守所有子交互容器之下）。
             let scrim_z = ZResolver::resolve_container_element(entry.z_base, 1);
             for prim in &mut output.primitives {
                 let op = prim.opacity();
@@ -704,7 +691,6 @@ impl<A: Application> AppRuntime<A> {
                 );
                 ov_flip_opts = Some(opts);
             } else {
-                // 浮层收起或禁用时立即清理旧基线，避免下次打开继承陈旧快照。
                 self.layout_transitions.clear_scope(*ov_key);
             }
             None
@@ -722,7 +708,6 @@ impl<A: Application> AppRuntime<A> {
                     self.ctx.motion_policy,
                 );
             } else if is_task_hud {
-                // TaskHud 折叠、空队列或禁用时立即清理作用域，确保下次展开首帧 0ms 静默建基线。
                 self.layout_transitions.clear_scope(entry.key);
             }
             snap
@@ -805,7 +790,6 @@ impl<A: Application> AppRuntime<A> {
                         &mut self.collector,
                     );
                 self.collector.pop_clip();
-                // 活跃位移中的任务行同样绑定列表视口裁切，避免越过 TaskHud 顶栏或底边。
                 for p in &mut self.collector.primitives[lt_prims_start..before_ghosts] {
                     if p.transform_idx != lt_base_tx && p.clip_idx == unbound_gpu::data::CLIP_NONE {
                         p.clip_idx = clip_idx;
@@ -842,7 +826,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 发射进度条或环形进度指示器控件。
     #[inline(never)]
     pub(super) fn emit_progress(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::Progress {
@@ -887,7 +870,6 @@ impl<A: Application> AppRuntime<A> {
         );
     }
 
-    /// 发射胶囊徽章控件。
     #[inline(never)]
     pub(super) fn emit_badge(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::Badge(desc) = &entry.spec else {
@@ -922,7 +904,6 @@ impl<A: Application> AppRuntime<A> {
         );
     }
 
-    /// 发射细分割线控件。
     #[inline(never)]
     pub(super) fn emit_divider(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::Divider(desc) = &entry.spec else {
@@ -958,10 +939,6 @@ impl<A: Application> AppRuntime<A> {
     }
 }
 
-/// 将应用级 [`unbound_widgets::WidgetStyleDefaults`] 合并至首批 8 个核心控件描述符并执行发射。
-///
-/// 对 `ButtonDesc` 严格保持 4 级优先级：
-/// `local style_patch` > `tokens_override` > `defaults.button()` > Fluent 内置常量。
 fn emit_with_style_defaults(
     widget: &dyn ErasedUiWidget,
     key: u64,
@@ -979,7 +956,6 @@ fn emit_with_style_defaults(
         if !slot.is_empty() {
             let mut patched = desc.clone();
             let effective_default = if desc.tokens_override.is_some() {
-                // `tokens_override` 处于第 2 优先级，高于全局默认表颜色槽位；仅回退几何度量。
                 unbound_widgets::StylePatch {
                     radius: slot.radius,
                     border_width: slot.border_width,

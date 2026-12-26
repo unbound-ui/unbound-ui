@@ -1,4 +1,3 @@
-//! 可编辑虚拟化数据表格（DataGrid / Spreadsheet），支持单元格选中、多命中区域与行内编辑。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -20,31 +19,24 @@ use crate::{ControlState, PointerPhase, WidgetOutput};
 const GRID_COLS: usize = 3;
 const GRID_ROWS: usize = 3;
 
-/// [`DataGridDesc`] 单元格 `(row, col)` 的确定性子节点键。
 #[must_use]
 pub const fn cell_node(base: u64, row: usize, col: usize) -> u64 {
     base ^ (((row as u64 + 1) << 16) | (col as u64 + 1))
 }
 
-/// [`DataGridDesc`] 的交互状态。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DataGridState {
-    /// 当前激活的 `(row, col)` 单元格。
     pub active_cell: (usize, usize),
-    /// 当前激活单元格是否处于行内编辑模式。
     pub editing: bool,
-    /// 编辑中的草稿单元格文本。
     pub edit_buffer: String,
 }
 
 impl DataGridState {
-    /// 选中 `(row, col)` 并退出当前编辑状态。
     pub fn select_cell(&mut self, row: usize, col: usize) {
         self.active_cell = (row, col);
         self.editing = false;
     }
 
-    /// 按 `(dr, dc)` 移动激活单元格，并限制在 `0..rows` 与 `0..cols` 内。
     pub fn move_cell(&mut self, dr: isize, dc: isize, rows: usize, cols: usize) {
         if rows == 0 || cols == 0 {
             return;
@@ -54,14 +46,12 @@ impl DataGridState {
         self.active_cell = (r, c);
     }
 
-    /// 以 `initial` 文本开始行内编辑。
     pub fn begin_edit(&mut self, row: usize, col: usize, initial: impl Into<String>) {
         self.active_cell = (row, col);
         self.editing = true;
         self.edit_buffer = initial.into();
     }
 
-    /// 提交行内编辑并返回 `(row, col, value)`。
     pub fn commit_edit(&mut self) -> Option<(usize, usize, String)> {
         if !self.editing {
             return None;
@@ -74,7 +64,6 @@ impl DataGridState {
         ))
     }
 
-    /// 使用 [`TextEditState`] 启动单元格行内编辑（支持完整 IME 组合区间与撤销栈）。
     pub fn begin_edit_with_text_state(
         &mut self,
         row: usize,
@@ -87,7 +76,6 @@ impl DataGridState {
         *text_state = TextEditState::with_text(initial);
     }
 
-    /// 将 [`TextEditState`] 的编辑结果同步回 `edit_buffer` 并提交单元格编辑。
     pub fn commit_edit_with_text_state(
         &mut self,
         text_state: &mut TextEditState,
@@ -100,7 +88,6 @@ impl DataGridState {
         self.commit_edit()
     }
 
-    /// 使用 [`SearchMatcher`] 跳转到下一个匹配的单元格，返回命中详情。
     pub fn find_next_cell(
         &mut self,
         desc: &DataGridDesc,
@@ -120,7 +107,6 @@ impl DataGridState {
         Some(next)
     }
 
-    /// 使用 [`SearchMatcher`] 跳转到上一个匹配的单元格，返回命中详情。
     pub fn find_prev_cell(
         &mut self,
         desc: &DataGridDesc,
@@ -141,36 +127,26 @@ impl DataGridState {
     }
 }
 
-/// 单元格内容检索命中详情。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DataGridCellMatch {
-    /// 逻辑行索引（已加上 `row_offset`）。
     pub row: usize,
-    /// 列索引。
     pub col: usize,
-    /// 单元格文本内容。
     pub text: String,
-    /// [`SearchMatcher`] 匹配结果（含高亮字符区间）。
     pub outcome: SearchOutcome,
 }
 
-/// 收口 `DataGrid` 行内编辑与单元格查找的 [`TextEditState`] 会话适配器。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DataGridEditor {
-    /// 单元格行内编辑器状态（含 IME 组合态与撤销栈）。
     pub edit: TextEditState,
-    /// 单元格查找输入框状态。
     pub find_edit: TextEditState,
 }
 
 impl DataGridEditor {
-    /// 创建编辑器会话。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 将输入事件路由到当前激活单元格的 [`TextEditState`]，并同步更新 `state.edit_buffer`。
     pub fn reduce_cell_input(
         &mut self,
         desc: &DataGridDesc,
@@ -187,35 +163,22 @@ impl DataGridEditor {
     }
 }
 
-/// [`DataGrid`] 描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DataGridDesc {
-    /// 边界矩形。
     pub rect: Rect,
-    /// 当前激活的 `(row, col)` 单元格。
     pub active_cell: (usize, usize),
-    /// 是否处于行内编辑状态。
     pub editing: bool,
-    /// 可选列定义列表。
     pub columns: Vec<ColumnSpec>,
-    /// 可见单元格文本矩阵 `[row][col]`。
     pub cells: Vec<Vec<String>>,
-    /// 可见窗口的起始逻辑行索引。
     pub row_offset: usize,
-    /// 可选左侧选中指示槽宽度（WinUI `TableView` 网格模式约 17px；默认 `0.0` 沿用等分单元格布局）。
     pub gutter_width: f32,
-    /// 可选固定表头行高（与 `row_height` 同时生效时启用 WinUI `TableView` 全网格线排版）。
     pub header_height: Option<f32>,
-    /// 可选固定数据行高（WinUI `TableView` 默认约 41px）。
     pub row_height: Option<f32>,
-    /// 无障碍标签。
     pub label: String,
-    /// 基础 z-index。
     pub z: u16,
 }
 
 impl DataGridDesc {
-    /// 使用显式稳定行业务键生成数据网格的声明式 FLIP 布局过渡快照。
     #[must_use]
     pub fn layout_transition_snapshot_with_keys(
         &self,
@@ -244,7 +207,6 @@ impl DataGridDesc {
                 self.rect.origin,
                 scroll_offset,
             );
-            // 严禁回退行视觉下标作为 FLIP 键：无显式键且无单元格内容时跳过不参与 FLIP。
             let Some(key) = row_keys
                 .get(row)
                 .copied()
@@ -263,7 +225,6 @@ impl DataGridDesc {
         }
     }
 
-    /// 基于稳定单元格内容键生成数据网格的声明式 FLIP 布局过渡快照。
     #[must_use]
     pub fn layout_transition_snapshot(
         &self,
@@ -272,7 +233,6 @@ impl DataGridDesc {
         self.layout_transition_snapshot_with_keys(scroll_y, &[])
     }
 
-    /// 创建数据表格描述符。
     #[must_use]
     pub fn new(rect: Rect, active_cell: (usize, usize), editing: bool) -> Self {
         Self {
@@ -290,28 +250,24 @@ impl DataGridDesc {
         }
     }
 
-    /// 附加列定义。
     #[must_use]
     pub fn with_columns(mut self, columns: Vec<ColumnSpec>) -> Self {
         self.columns = columns;
         self
     }
 
-    /// 附加可见单元格文本矩阵。
     #[must_use]
     pub fn with_cells(mut self, cells: Vec<Vec<String>>) -> Self {
         self.cells = cells;
         self
     }
 
-    /// 设置逻辑起始行偏移量。
     #[must_use]
     pub fn with_row_offset(mut self, offset: usize) -> Self {
         self.row_offset = offset;
         self
     }
 
-    /// 可见列数。
     #[must_use]
     pub fn visible_cols(&self) -> usize {
         if self.columns.is_empty() {
@@ -321,7 +277,6 @@ impl DataGridDesc {
         }
     }
 
-    /// 使用 [`SearchMatcher`] 在当前单元格矩阵中检索匹配单元格（按行优先顺序）。
     #[must_use]
     pub fn find_cells(&self, query: &str, matcher: &SearchMatcher) -> Vec<DataGridCellMatch> {
         if query.trim().is_empty() {
@@ -343,7 +298,6 @@ impl DataGridDesc {
         hits
     }
 
-    /// 可见行数。
     #[must_use]
     pub fn visible_rows(&self) -> usize {
         if self.cells.is_empty() {
@@ -353,13 +307,11 @@ impl DataGridDesc {
         }
     }
 
-    /// 是否启用了固定表头与行高的 WinUI 表格网格排版。
     #[must_use]
     fn uses_tabular_metrics(&self) -> bool {
         self.header_height.is_some() || self.row_height.is_some() || self.gutter_width > 0.0
     }
 
-    /// 计算 `(row, col)` 对应的单元格矩形。
     #[must_use]
     pub fn cell_rect(&self, row: usize, col: usize) -> Rect {
         if self.uses_tabular_metrics() {
@@ -394,13 +346,12 @@ impl DataGridDesc {
         Rect::new(
             self.rect.origin.x + pad + col as f32 * cw,
             self.rect.origin.y + pad + row as f32 * ch,
-            (cw - 1.0).max(8.0), // 1px 网格线
+            (cw - 1.0).max(8.0),
             (ch - 1.0).max(8.0),
         )
     }
 }
 
-/// 实心线段图元。
 fn grid_line(rect: Rect, color: Token, z: u16) -> GpuPrimitiveInstance {
     instance(
         rect,
@@ -415,7 +366,6 @@ fn grid_line(rect: Rect, color: Token, z: u16) -> GpuPrimitiveInstance {
     )
 }
 
-/// 发射固定形状的数据表格，包含逐单元格子命中区域与无障碍节点。
 #[must_use]
 pub fn emit_data_grid(
     node: u64,
@@ -433,7 +383,6 @@ pub fn emit_data_grid(
     if desc.uses_tabular_metrics() {
         let header_h = desc.header_height.unwrap_or(32.0);
         let row_h = desc.row_height.unwrap_or(41.0);
-        // 外框 1px 细描边，底色透明以透出窗口画布。
         primitives.push(outlined(
             desc.rect,
             0.0,
@@ -447,7 +396,6 @@ pub fn emit_data_grid(
             0.0,
             desc.z,
         ));
-        // 表头背景条（SubtleFillColorSecondary）。
         primitives.push(surface(
             Rect::new(
                 desc.rect.origin.x + 1.0,
@@ -459,7 +407,6 @@ pub fn emit_data_grid(
             Token::HOVER,
             desc.z,
         ));
-        // 水平网格线（表头底线 + 各数据行底线）。
         primitives.push(grid_line(
             Rect::new(
                 desc.rect.origin.x + 1.0,
@@ -485,7 +432,6 @@ pub fn emit_data_grid(
                 ));
             }
         }
-        // 垂直网格线（左指示槽分隔线 + 列分隔线，贯穿表头与全部数据行）。
         if desc.gutter_width > 0.0 {
             let gx = desc.rect.origin.x + desc.gutter_width;
             if gx < desc.rect.max().x - 1.0 {
@@ -520,7 +466,6 @@ pub fn emit_data_grid(
                 ));
             }
         }
-        // 仅在聚焦或行内编辑态高亮激活单元格边框，非聚焦静息态不绘蓝色粗边框。
         if (state.focused || desc.editing) && !state.disabled {
             let (ar, ac) = desc.active_cell;
             if ar >= desc.row_offset {
@@ -542,12 +487,12 @@ pub fn emit_data_grid(
     } else {
         primitives.push(outlined(
             desc.rect,
-            4.0,            // ControlCornerRadius = 4
-            Token::CARD_BG, // CardBackgroundFillColorDefault
+            4.0,
+            Token::CARD_BG,
             if hovered || state.focused {
                 Token::FOCUS_RING
             } else {
-                Token::CARD_BORDER // CardStrokeColorDefault
+                Token::CARD_BORDER
             },
             1.0,
             0.0,

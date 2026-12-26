@@ -1,10 +1,3 @@
-//! 命令目录（[`CommandRegistry`]）、运行时快捷键上下文栈（[`ShortcutContextStack`]）、
-//! 增量键绑定覆盖表（[`KeymapOverrides`]）与分级冲突检测。
-//!
-//! 本模块与 `unbound_app::KeyScope`（负责 UI 节点 ID 哈希）严格正交：
-//! [`ShortcutContextStack`] 仅表达当前焦点与命中冒泡链路（例如
-//! `Window -> Pane -> TextInput`），用于决定命令归属与由内向外冒泡优先级。
-
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use std::fmt;
@@ -16,18 +9,15 @@ use crate::shortcut::{
 };
 use crate::shortcut_display::ShortcutDisplaySpec;
 
-/// 稳定语义命令标识（例如 `"unbound.text_input.copy"`）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct CommandId(pub String);
 
 impl CommandId {
-    /// 创建语义命令标识。
     #[must_use]
     pub fn new(id: impl Into<String>) -> Self {
         Self(id.into())
     }
 
-    /// 返回底层字符串切片。
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -52,7 +42,6 @@ impl fmt::Display for CommandId {
     }
 }
 
-/// 内置标准快捷键语义上下文常量集（供 `FocusNode::with_shortcut_context` 与命令注册复用，ADR-0119）。
 pub mod builtin_contexts {
     pub const TEXT_INPUT: &str = "TextInput";
     pub const LIST: &str = "List";
@@ -70,7 +59,6 @@ pub mod builtin_contexts {
     pub const EXPLODED_VIEW: &str = "ExplodedView";
 }
 
-/// 内置标准组件与宿主命令 ID 常量集（ADR-0119）。
 pub mod builtin_commands {
     pub const TEXT_COPY: &str = "unbound.text_input.copy";
     pub const TEXT_CUT: &str = "unbound.text_input.cut";
@@ -144,44 +132,30 @@ pub mod builtin_commands {
     pub const SHORTCUT_MANAGER_TOGGLE: &str = "unbound.shortcut_manager.toggle";
 }
 
-/// 内置指针命中目标上下文常量集（用于指针目标快捷键的局部作用域与目标身份传递）。
 pub mod pointer_target_contexts {
-    /// 可关闭标签页指针命中目标上下文（覆盖水平 `TabView` 与垂直 `WorkspaceShell` 标签栏）。
     pub const TAB_ITEM: &str = "TabItem";
 }
 
-/// 命令注册来源。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CommandSource {
-    /// 框架内置交互组件注册的标准命令。
     #[default]
     Builtin,
-    /// 宿主应用注册的业务命令。
     Host,
 }
 
-/// 框架内置命令的分层分组，支持按宿主模式选择性注册。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BuiltinCommandGroup {
-    /// 控件上下文命令组：仅在聚焦到具体基础交互控件语义上下文时激活
-    /// （文本编辑、列表/弹窗导航、树视图、媒体传输、密码框、下拉框、可重排列表）。
     WidgetContext,
-    /// 桌面外壳全局命令组：桌面应用外壳与开发者诊断命令
-    /// （标签页、地址栏、页内搜索、行内重命名、全局视图缩放、命令面板、快捷键管理器与开发者工具）。
     DesktopShell,
 }
 
-/// 命令的默认绑定描述。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DefaultBinding {
-    /// 默认和弦序列。
     pub sequence: InputSequence,
-    /// 默认触发时机。
     pub phase: TriggerPhase,
 }
 
 impl DefaultBinding {
-    /// 创建单步默认按下绑定。
     #[must_use]
     pub fn press(chord: InputChord) -> Self {
         Self {
@@ -190,7 +164,6 @@ impl DefaultBinding {
         }
     }
 
-    /// 创建指定序列与触发时机的默认绑定。
     #[must_use]
     pub fn new(sequence: impl Into<InputSequence>, phase: TriggerPhase) -> Self {
         Self {
@@ -200,30 +173,20 @@ impl DefaultBinding {
     }
 }
 
-/// 注册到命令目录中的单条命令元数据（不含业务逻辑闭包）。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommandMeta {
-    /// 稳定语义命令 ID。
     pub id: CommandId,
-    /// 显示标题（英文）。
     pub title: String,
-    /// 所属分组（英文）。
     pub group: String,
-    /// 搜索关键词。
     pub keywords: Vec<String>,
-    /// 默认快捷键上下文；`None` 表示全局。
     pub context: Option<String>,
-    /// 出厂默认绑定（可为空，表示默认未绑定）。
     pub default_binding: Option<DefaultBinding>,
-    /// 可选的附加出厂默认绑定（如 DevTools 同时支持 `F12` 与 `Ctrl+Shift+I`），仅在未被用户覆写时生效。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secondary_default_bindings: Vec<DefaultBinding>,
-    /// 命令来源（内置或宿主）。
     pub source: CommandSource,
 }
 
 impl CommandMeta {
-    /// 创建宿主命令元数据。
     #[must_use]
     pub fn new(
         id: impl Into<CommandId>,
@@ -242,35 +205,30 @@ impl CommandMeta {
         }
     }
 
-    /// 标记为内置命令。
     #[must_use]
     pub const fn with_source(mut self, source: CommandSource) -> Self {
         self.source = source;
         self
     }
 
-    /// 设置快捷键上下文。
     #[must_use]
     pub fn with_context(mut self, context: impl Into<String>) -> Self {
         self.context = Some(context.into());
         self
     }
 
-    /// 设置搜索关键词。
     #[must_use]
     pub fn with_keywords(mut self, keywords: &[&str]) -> Self {
         self.keywords = keywords.iter().map(|s| (*s).to_owned()).collect();
         self
     }
 
-    /// 设置默认绑定。
     #[must_use]
     pub fn with_default_binding(mut self, binding: DefaultBinding) -> Self {
         self.default_binding = Some(binding);
         self
     }
 
-    /// 追加一条附加默认绑定（仅在命令未被用户覆写时随主默认绑定一同生效）。
     #[must_use]
     pub fn with_secondary_default_binding(mut self, binding: DefaultBinding) -> Self {
         self.secondary_default_bindings.push(binding);
@@ -278,35 +236,24 @@ impl CommandMeta {
     }
 }
 
-/// 合并默认目录与增量覆盖后的当前生效绑定。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EffectiveBinding {
-    /// 命令 ID。
     pub command_id: CommandId,
-    /// 命令标题。
     pub title: String,
-    /// 命令分组。
     pub group: String,
-    /// 当前生效的和弦序列（`None` 表示已被解绑）。
     pub sequence: Option<InputSequence>,
-    /// 当前生效的触发时机。
     pub phase: TriggerPhase,
-    /// 当前生效的上下文。
     pub context: Option<String>,
-    /// 是否被用户增量覆盖。
     pub overridden: bool,
-    /// 命令来源。
     pub source: CommandSource,
 }
 
-/// 中心化命令目录：维护所有可快捷键触发命令的元数据与默认绑定真相源。
 #[derive(Clone, Debug, Default)]
 pub struct CommandRegistry {
     commands: Vec<CommandMeta>,
 }
 
 impl CommandRegistry {
-    /// 创建空命令目录。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -314,7 +261,6 @@ impl CommandRegistry {
         }
     }
 
-    /// 创建并预注册框架全部内置默认命令的目录（控件上下文组 + 桌面外壳全局组）。
     #[must_use]
     pub fn with_builtin_defaults() -> Self {
         let mut reg = Self::new();
@@ -322,7 +268,6 @@ impl CommandRegistry {
         reg
     }
 
-    /// 创建并仅预注册「控件上下文组」内置命令的目录（不含桌面外壳全局命令）。
     #[must_use]
     pub fn with_builtin_widget_context() -> Self {
         let mut reg = Self::new();
@@ -330,7 +275,6 @@ impl CommandRegistry {
         reg
     }
 
-    /// 按显式指定的内置命令分组列表构造目录。
     #[must_use]
     pub fn with_builtin_groups(groups: &[BuiltinCommandGroup]) -> Self {
         let mut reg = Self::new();
@@ -340,7 +284,6 @@ impl CommandRegistry {
         reg
     }
 
-    /// 查询指定内置命令 ID 所属的分层分组；非内置命令返回 `None`。
     #[must_use]
     pub fn builtin_group_of(command_id: &str) -> Option<BuiltinCommandGroup> {
         match command_id {
@@ -406,7 +349,6 @@ impl CommandRegistry {
         }
     }
 
-    /// 注册或更新一条命令元数据（同 `CommandId` 覆盖更新）。
     pub fn register(&mut self, meta: CommandMeta) {
         if let Some(existing) = self.commands.iter_mut().find(|c| c.id == meta.id) {
             *existing = meta;
@@ -415,14 +357,12 @@ impl CommandRegistry {
         }
     }
 
-    /// 注销指定命令 ID；若存在并已移除则返回 `true`。
     pub fn unregister(&mut self, id: &CommandId) -> bool {
         let before = self.commands.len();
         self.commands.retain(|c| c.id != *id);
         self.commands.len() != before
     }
 
-    /// 按分层分组注册对应内置命令集。
     pub fn register_builtin_group(&mut self, group: BuiltinCommandGroup) {
         match group {
             BuiltinCommandGroup::WidgetContext => self.register_builtin_widget_context(),
@@ -430,13 +370,11 @@ impl CommandRegistry {
         }
     }
 
-    /// 批量注册全部内置默认命令（控件上下文组 + 桌面外壳全局组）。
     pub fn register_builtin_defaults(&mut self) {
         self.register_builtin_widget_context();
         self.register_builtin_desktop_shell();
     }
 
-    /// 注册「控件上下文组」内置命令（全部带显式控件语义上下文，无全局常驻热键）。
     pub fn register_builtin_widget_context(&mut self) {
         let builtins = [
             CommandMeta::new(builtin_commands::TEXT_COPY, "Copy", "Editing")
@@ -674,7 +612,6 @@ impl CommandRegistry {
         }
     }
 
-    /// 注册「桌面外壳全局组」内置命令（标签页、地址栏、搜索、行内重命名、视图缩放、命令面板、快捷键管理器与开发者工具）。
     pub fn register_builtin_desktop_shell(&mut self) {
         let builtins = [
             CommandMeta::new(builtin_commands::TAB_CLOSE, "Close Tab", "Tabs")
@@ -918,19 +855,16 @@ impl CommandRegistry {
         }
     }
 
-    /// 按命令 ID 查找元数据。
     #[must_use]
     pub fn get(&self, id: &CommandId) -> Option<&CommandMeta> {
         self.commands.iter().find(|c| &c.id == id)
     }
 
-    /// 返回全部已注册命令切片。
     #[must_use]
     pub fn all(&self) -> &[CommandMeta] {
         &self.commands
     }
 
-    /// 结合增量覆盖表计算所有命令的当前生效绑定列表。
     #[must_use]
     pub fn resolve_effective_bindings(&self, overrides: &KeymapOverrides) -> Vec<EffectiveBinding> {
         self.commands
@@ -985,13 +919,11 @@ impl CommandRegistry {
             .collect()
     }
 
-    /// 从命令目录与增量覆盖表构建运行时 [`ShortcutEngine<CommandId>`]。
     #[must_use]
     pub fn build_engine(&self, overrides: &KeymapOverrides) -> ShortcutEngine<CommandId> {
         self.build_engine_filtered(overrides, |_| true)
     }
 
-    /// 按谓词过滤命令目录后，结合增量覆盖表构建运行时 [`ShortcutEngine<CommandId>`]。
     #[must_use]
     pub fn build_engine_filtered(
         &self,
@@ -1028,7 +960,6 @@ impl CommandRegistry {
         engine
     }
 
-    /// 查找指定命令的当前生效绑定详情（已合并默认绑定与增量覆盖）。
     #[must_use]
     pub fn effective_binding_for(
         &self,
@@ -1040,7 +971,6 @@ impl CommandRegistry {
             .find(|b| &b.command_id == id)
     }
 
-    /// 查找指定命令当前的格式化快捷键字符串（供 `CommandPalette` / `ShortcutBar` 消费）。
     #[must_use]
     pub fn shortcut_label_for(
         &self,
@@ -1051,7 +981,6 @@ impl CommandRegistry {
             .and_then(|b| b.sequence.map(|s| s.display_label()))
     }
 
-    /// 查找指定命令当前的统一快捷键展示规格 IR（若未注册或已解绑则返回 `None`）。
     #[must_use]
     pub fn display_spec_for(
         &self,
@@ -1064,34 +993,28 @@ impl CommandRegistry {
     }
 }
 
-/// 增量键绑定覆盖项类型。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum KeymapOverrideKind {
-    /// 覆盖为新的和弦序列、触发时机或上下文。
     Bind {
         sequence: InputSequence,
         phase: TriggerPhase,
         context: Option<String>,
     },
-    /// 显式解绑该命令。
     Unbind,
 }
 
-/// 单条增量键绑定覆盖记录。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeymapOverrideEntry {
     pub command_id: CommandId,
     pub kind: KeymapOverrideKind,
 }
 
-/// 纯增量可序列化键绑定覆盖表（仅记录相对默认命令目录的变更）。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeymapOverrides {
     pub entries: Vec<KeymapOverrideEntry>,
 }
 
 impl KeymapOverrides {
-    /// 创建空覆盖表。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -1099,19 +1022,16 @@ impl KeymapOverrides {
         }
     }
 
-    /// 查找某条命令的覆盖记录。
     #[must_use]
     pub fn get(&self, id: &CommandId) -> Option<&KeymapOverrideEntry> {
         self.entries.iter().find(|e| &e.command_id == id)
     }
 
-    /// 是否存在覆盖记录。
     #[must_use]
     pub fn is_overridden(&self, id: &CommandId) -> bool {
         self.get(id).is_some()
     }
 
-    /// 设置或更新某条命令的键绑定覆盖。
     pub fn set_binding(
         &mut self,
         command_id: CommandId,
@@ -1131,7 +1051,6 @@ impl KeymapOverrides {
         }
     }
 
-    /// 解绑某条命令。
     pub fn unbind(&mut self, command_id: CommandId) {
         if let Some(entry) = self.entries.iter_mut().find(|e| e.command_id == command_id) {
             entry.kind = KeymapOverrideKind::Unbind;
@@ -1143,28 +1062,22 @@ impl KeymapOverrides {
         }
     }
 
-    /// 恢复单条命令至默认绑定。
     pub fn reset_command(&mut self, command_id: &CommandId) {
         self.entries.retain(|e| &e.command_id != command_id);
     }
 
-    /// 清空全部增量覆盖（全局恢复默认）。
     pub fn reset_all(&mut self) {
         self.entries.clear();
     }
 }
 
-/// 指针命中目标上下文：用于向快捷键引擎声明当前指针命中的局部上下文与目标节点身份。
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PointerTargetContext {
-    /// 语义上下文名称（例如 [`pointer_target_contexts::TAB_ITEM`]）。
     pub context: String,
-    /// 命中的目标组件或实体节点 ID（用于在按下时锁定目标身份，并在命令派发时回传给宿主）。
     pub target_node: u64,
 }
 
 impl PointerTargetContext {
-    /// 构造一条指针命中目标上下文。
     #[must_use]
     pub fn new(context: impl Into<String>, target_node: u64) -> Self {
         Self {
@@ -1173,13 +1086,11 @@ impl PointerTargetContext {
         }
     }
 
-    /// 构造可关闭标签页的指针命中目标上下文。
     #[must_use]
     pub fn tab_item(target_node: u64) -> Self {
         Self::new(pointer_target_contexts::TAB_ITEM, target_node)
     }
 
-    /// 转换为快捷键上下文栈帧。
     #[must_use]
     pub fn to_context_frame(&self) -> ShortcutContextFrame {
         ShortcutContextFrame {
@@ -1189,29 +1100,23 @@ impl PointerTargetContext {
     }
 }
 
-/// 快捷键上下文栈单层帧。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShortcutContextFrame {
-    /// 语义上下文名称（如 `"Window"`、`"Pane"`、`"TextInput"`）。
     pub context: String,
-    /// 该层对应的目标组件实例节点 ID（用于多实例精准路由）。
     pub target_node: Option<u64>,
 }
 
-/// 运行时快捷键上下文栈（由外向内存储，求值时由内向外冒泡）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ShortcutContextStack {
     frames: Vec<ShortcutContextFrame>,
 }
 
 impl ShortcutContextStack {
-    /// 创建空上下文栈。
     #[must_use]
     pub fn new() -> Self {
         Self { frames: Vec::new() }
     }
 
-    /// 压入一层上下文与可选目标组件节点 ID。
     pub fn push(&mut self, context: impl Into<String>, target_node: Option<u64>) {
         self.frames.push(ShortcutContextFrame {
             context: context.into(),
@@ -1219,29 +1124,24 @@ impl ShortcutContextStack {
         });
     }
 
-    /// 弹出最内层上下文。
     pub fn pop(&mut self) -> Option<ShortcutContextFrame> {
         self.frames.pop()
     }
 
-    /// 清空上下文栈。
     pub fn clear(&mut self) {
         self.frames.clear();
     }
 
-    /// 返回当前上下文帧切片（由外到内）。
     #[must_use]
     pub fn frames(&self) -> &[ShortcutContextFrame] {
         &self.frames
     }
 
-    /// 提取上下文名称切片供 [`ShortcutEngine::process`] 使用。
     #[must_use]
     pub fn context_names(&self) -> Vec<&str> {
         self.frames.iter().map(|f| f.context.as_str()).collect()
     }
 
-    /// 当前焦点是否处于文本编辑上下文（用于裸字符隔离护栏）。
     #[must_use]
     pub fn is_text_input_active(&self) -> bool {
         self.frames.iter().rev().any(|f| {
@@ -1252,7 +1152,6 @@ impl ShortcutContextStack {
         })
     }
 
-    /// 返回附加指针命中目标上下文后的临时上下文栈（指针目标位于最内层，优先于焦点栈匹配）。
     #[must_use]
     pub fn with_pointer_target(&self, pointer_target: Option<&PointerTargetContext>) -> Self {
         let mut merged = self.clone();
@@ -1262,7 +1161,6 @@ impl ShortcutContextStack {
         merged
     }
 
-    /// 根据命中的上下文名称由内向外解析目标组件实例 ID。
     #[must_use]
     pub fn resolve_target_for_context(&self, matched_ctx: Option<&str>) -> Option<u64> {
         match matched_ctx {
@@ -1276,7 +1174,6 @@ impl ShortcutContextStack {
         }
     }
 
-    /// 仅当目标可用且可见时压入一层上下文；禁用或不可见目标直接过滤跳过。
     pub fn push_if_interactive(
         &mut self,
         context: impl Into<String>,
@@ -1291,9 +1188,6 @@ impl ShortcutContextStack {
         true
     }
 
-    /// 过滤掉指向禁用/不可见节点的上下文帧，保持剩余帧严格的由外到内确定性顺序。
-    ///
-    /// `target_node` 为 `None` 的纯语义容器帧默认保留。
     #[must_use]
     pub fn filtered_by_target<F>(&self, is_interactive: F) -> Self
     where
@@ -1308,7 +1202,6 @@ impl ShortcutContextStack {
         Self { frames }
     }
 
-    /// 仅当指针命中目标可用且可见时附加指针目标上下文；否则返回原上下文栈副本。
     #[must_use]
     pub fn with_pointer_target_if(
         &self,
@@ -1323,7 +1216,6 @@ impl ShortcutContextStack {
         }
     }
 
-    /// 按交互性过滤回调由内向外解析目标组件实例 ID，自动跳过禁用或不可见目标。
     #[must_use]
     pub fn resolve_target_for_context_filtered<F>(
         &self,
@@ -1350,7 +1242,6 @@ impl ShortcutContextStack {
         }
     }
 
-    /// 结合可选指针命中目标上下文解析命令目标组件实例 ID（命中指针目标上下文或全局匹配时优先返回指针目标）。
     #[must_use]
     pub fn resolve_target_with_pointer(
         &self,
@@ -1368,29 +1259,20 @@ impl ShortcutContextStack {
     }
 }
 
-/// 分级冲突严重程度。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ConflictSeverity {
-    /// 硬冲突：同（或冒泡重叠）上下文下序列相同且触发时机互斥（如 `Press` vs `Press`）。
     Hard,
-    /// 可共存提示：互补触发时机共存（如 `Click` + `Hold`），或存在序列前缀关系（存在延时/竞争）。
     CoexistHint,
 }
 
-/// 单条冲突检测结果。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShortcutConflict {
-    /// 发生冲突或共存的既有命令 ID。
     pub other_command_id: CommandId,
-    /// 既有命令标题。
     pub other_title: String,
-    /// 冲突分级。
     pub severity: ConflictSeverity,
-    /// 冲突原因摘要（英文）。
     pub reason: String,
 }
 
-/// 两个上下文是否存在冒泡重叠关系（任一为全局 `None`，或两者相等）。
 #[must_use]
 pub fn contexts_overlap(a: Option<&str>, b: Option<&str>) -> bool {
     match (a, b) {
@@ -1399,7 +1281,6 @@ pub fn contexts_overlap(a: Option<&str>, b: Option<&str>) -> bool {
     }
 }
 
-/// 检测候选绑定与现有生效绑定集合之间的分级冲突。
 #[must_use]
 pub fn detect_conflicts(
     candidate_id: &CommandId,
@@ -1477,36 +1358,26 @@ fn is_strict_prefix(prefix: &InputSequence, full: &InputSequence) -> bool {
     prefix.len() < full.len() && full.steps()[..prefix.len()] == prefix.steps()[..]
 }
 
-/// 裸 `Tab` / `Shift+Tab` 快捷键绑定的显式豁免条件。
-///
-/// 仅当舞台显式捕获 `Tab`（如 `KeyCapturePolicy::CAPTURE_TAB`）且存在可逃出的 `F6` 地标时允许放行。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct FocusKeyExemption {
-    /// 当前上下文是否显式捕获 `Tab`。
     pub captures_tab: bool,
-    /// 是否存在可逃出的 `F6` 地标。
     pub has_escapable_f6_landmark: bool,
 }
 
 impl FocusKeyExemption {
-    /// 判断是否同时满足豁免裸 `Tab` / `Shift+Tab` 护栏的全部条件。
     #[must_use]
     pub const fn allows_tab(self) -> bool {
         self.captures_tab && self.has_escapable_f6_landmark
     }
 }
 
-/// 违反焦点保留键护栏的硬拦截错误。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ReservedFocusKeyError {
-    /// 裸 `F6` / `Shift+F6` 一律禁止注册为普通快捷键（无豁免）。
     BareF6Forbidden,
-    /// 裸 `Tab` / `Shift+Tab` 默认禁止注册，除非显式提供完整 [`FocusKeyExemption`]。
     BareTabForbidden,
 }
 
 impl ReservedFocusKeyError {
-    /// 返回英文诊断原因说明。
     #[must_use]
     pub const fn reason(self) -> &'static str {
         match self {
@@ -1520,13 +1391,6 @@ impl ReservedFocusKeyError {
     }
 }
 
-/// 安全护栏：校验输入序列是否违反焦点保留键契约（无 `Ctrl`/`Alt`/`Meta` 修饰的裸单键
-/// `Tab`/`Shift+Tab`/`F6`/`Shift+F6`）。
-///
-/// - 裸 `F6` / `Shift+F6`：一律返回 `Err(ReservedFocusKeyError::BareF6Forbidden)`（无豁免）。
-/// - 裸 `Tab` / `Shift+Tab`：默认返回 `Err(ReservedFocusKeyError::BareTabForbidden)`；
-///   仅在 `exemption` 为 `Some(FocusKeyExemption { captures_tab: true, has_escapable_f6_landmark: true })` 时放行。
-/// - 含 `Ctrl`/`Alt`/`Meta` 修饰键或长度不为 `1` 的多步序列：一律放行。
 pub fn check_reserved_focus_key(
     sequence: &InputSequence,
     exemption: Option<FocusKeyExemption>,
@@ -1553,7 +1417,6 @@ pub fn check_reserved_focus_key(
     }
 }
 
-/// 安全护栏：判断是否禁止将指定序列注册为普通快捷键。
 #[must_use]
 pub fn is_forbidden_reserved_focus_key(
     sequence: &InputSequence,
@@ -1562,7 +1425,6 @@ pub fn is_forbidden_reserved_focus_key(
     check_reserved_focus_key(sequence, exemption).is_err()
 }
 
-/// 安全护栏：禁止在全局上下文绑定无修饰键的鼠标左键按下/单击/连发，防止锁死界面。
 #[must_use]
 pub fn is_forbidden_global_left_click(
     sequence: &InputSequence,
@@ -1584,7 +1446,6 @@ pub fn is_forbidden_global_left_click(
         )
 }
 
-/// 安全护栏：判断当前输入和弦在文本编辑上下文中是否应隔离放行给文本输入。
 #[must_use]
 pub fn should_isolate_for_text_input(
     chord: InputChord,
@@ -1638,7 +1499,6 @@ mod tests {
         let overrides = KeymapOverrides::new();
         let existing = registry.resolve_effective_bindings(&overrides);
 
-        // 1. 与全局 Toggle Command Palette 同键同阶段 -> Hard 冲突
         let hard = detect_conflicts(
             &CommandId::new("host.custom"),
             &InputSequence::single(InputChord::character('p').with_ctrl().with_shift()),
@@ -1649,7 +1509,6 @@ mod tests {
         assert_eq!(hard.len(), 1);
         assert_eq!(hard[0].severity, ConflictSeverity::Hard);
 
-        // 2. 与 Ctrl+K, Ctrl+S 共享前缀 Ctrl+K -> CoexistHint
         let prefix_hint = detect_conflicts(
             &CommandId::new("host.prefix"),
             &InputSequence::single(InputChord::character('k').with_ctrl()),
@@ -1755,7 +1614,6 @@ mod tests {
         assert_eq!(eff.phase, TriggerPhase::Click);
         assert_ne!(target_id, active_id);
 
-        // 与内置目录（含 TAB_CLOSE）零冲突
         let existing = registry.resolve_effective_bindings(&overrides);
         let conflicts = detect_conflicts(
             &target_id,
@@ -1766,12 +1624,10 @@ mod tests {
         );
         assert!(conflicts.is_empty());
 
-        // 改键为 Ctrl+Middle Click
         let rebound = InputChord::mouse(MouseButton::Middle).with_ctrl();
         overrides.set_binding(target_id.clone(), rebound, TriggerPhase::Click, None);
         let mut engine = registry.build_engine(&overrides);
         let ctxs = [pointer_target_contexts::TAB_ITEM];
-        // 原裸中键不再触发
         engine.process(
             crate::shortcut::ShortcutInputEvent::Press {
                 chord: InputChord::mouse(MouseButton::Middle),
@@ -1789,7 +1645,6 @@ mod tests {
             &ctxs,
         );
         assert!(old_up.is_empty());
-        // 改键后的 Ctrl+Middle 触发
         engine.process(
             crate::shortcut::ShortcutInputEvent::Press {
                 chord: rebound,
@@ -1810,7 +1665,6 @@ mod tests {
         assert_eq!(new_up[0].action, target_id);
         assert_eq!(new_up[0].phase, TriggerPhase::Click);
 
-        // 解绑后不再触发
         overrides.unbind(target_id.clone());
         assert!(
             registry
@@ -1848,7 +1702,6 @@ mod tests {
         focus_stack.push("Window", Some(1));
         focus_stack.push("TabView", Some(10));
 
-        // 1. 无指针目标上下文时，中键点击仅处于 TabView 焦点下不会误触发 TAB_CLOSE_TARGET
         engine.process(
             crate::shortcut::ShortcutInputEvent::Press {
                 chord: InputChord::mouse(MouseButton::Middle),
@@ -1867,7 +1720,6 @@ mod tests {
         );
         assert!(no_target_up.is_empty());
 
-        // 2. 附加指针命中目标上下文（非激活标签 99）后，中键点击精准解析目标为 99
         let pointer_target = PointerTargetContext::tab_item(99);
         let merged = focus_stack.with_pointer_target(Some(&pointer_target));
         let merged_names = merged.context_names();
@@ -1904,7 +1756,6 @@ mod tests {
             Some(99)
         );
 
-        // 3. Ctrl+W 关闭当前激活标签（10），与指针悬停的非激活标签（99）语义解耦
         let ctrl_w = engine.process(
             crate::shortcut::ShortcutInputEvent::Press {
                 chord: InputChord::character('w').with_ctrl(),
@@ -2011,7 +1862,6 @@ mod tests {
             }
         }
 
-        // 校验全部有出厂默认绑定的命令之间零 Hard 冲突。
         for binding in &effective {
             let Some(seq) = binding.sequence.as_ref() else {
                 assert_eq!(
@@ -2048,7 +1898,6 @@ mod tests {
             CommandRegistry::with_builtin_groups(&[BuiltinCommandGroup::DesktopShell]);
         let full = CommandRegistry::with_builtin_defaults();
 
-        // 1. 控件上下文组全部带显式上下文（零全局常驻抢键），且不包含桌面外壳全局命令。
         assert!(!widget_only.all().is_empty());
         for meta in widget_only.all() {
             assert!(
@@ -2083,7 +1932,6 @@ mod tests {
             );
         }
 
-        // 2. 桌面外壳全局组与控件上下文组互斥，二者合并严格等于全量默认目录。
         assert!(!desktop_only.all().is_empty());
         for meta in desktop_only.all() {
             assert_eq!(
@@ -2118,7 +1966,6 @@ mod tests {
         let overrides = KeymapOverrides::new();
         let effective = registry.resolve_effective_bindings(&overrides);
 
-        // 1. PERF_MONITOR_TOGGLE 默认热键为 Ctrl+Shift+O，不再占用 F9，且无 Hard 冲突。
         let perf_id = CommandId::new(builtin_commands::PERF_MONITOR_TOGGLE);
         let perf_meta = registry
             .get(&perf_id)
@@ -2144,7 +1991,6 @@ mod tests {
             "Ctrl+Shift+O must have zero hard conflicts: {perf_conflicts:?}"
         );
 
-        // 2. EXPLODED_VIEW_TOGGLE 默认无快捷键绑定，但保留在命令目录中并支持用户自定义重绑。
         let exploded_id = CommandId::new(builtin_commands::EXPLODED_VIEW_TOGGLE);
         let exploded_meta = registry.get(&exploded_id).expect(
             "EXPLODED_VIEW_TOGGLE must remain registered for command palette / UI triggers",
@@ -2198,7 +2044,6 @@ mod tests {
             has_escapable_f6_landmark: true,
         };
 
-        // 裸 F6 / Shift+F6 一律硬阻断（无豁免）。
         for seq in [&bare_f6, &shift_f6] {
             assert_eq!(
                 check_reserved_focus_key(seq, None),
@@ -2211,7 +2056,6 @@ mod tests {
             assert!(is_forbidden_reserved_focus_key(seq, Some(full_exemption)));
         }
 
-        // 裸 Tab / Shift+Tab 默认硬阻断，仅在完整豁免条件满足时放行。
         for seq in [&bare_tab, &shift_tab] {
             assert_eq!(
                 check_reserved_focus_key(seq, None),
@@ -2229,7 +2073,6 @@ mod tests {
             assert!(!is_forbidden_reserved_focus_key(seq, Some(full_exemption)));
         }
 
-        // 带 Ctrl/Alt/Meta 修饰的组合键及多步序列不受保留键护栏限制。
         let allowed_sequences = [
             InputSequence::single(InputChord::named("Tab").with_ctrl()),
             InputSequence::single(InputChord::named("Tab").with_ctrl().with_shift()),
@@ -2251,7 +2094,6 @@ mod tests {
             assert!(!is_forbidden_reserved_focus_key(seq, None));
         }
 
-        // detect_conflicts 将裸 F6/Shift+F6/Tab/Shift+Tab 报告为 Hard 冲突。
         let candidate_id = CommandId::new("custom.reserved_test");
         for seq in [&bare_f6, &shift_f6, &bare_tab, &shift_tab] {
             let conflicts = detect_conflicts(&candidate_id, seq, TriggerPhase::Press, None, &[]);

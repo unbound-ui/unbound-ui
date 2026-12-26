@@ -1,5 +1,3 @@
-//! 编译期 8 条 error 级硬拦截校验器。
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::codegen::to_ident;
@@ -9,7 +7,6 @@ use crate::parser::{
 
 const ALLOWED_PLURAL_SUBKEYS: [&str; 3] = ["zero", "one", "other"];
 
-/// 生成结构体自身保留的字段与方法名，避免词条键与生成 API 碰撞。
 const RESERVED_GENERATED_IDENTS: [&str; 7] = [
     "__locale_idx",
     "for_locale",
@@ -20,7 +17,6 @@ const RESERVED_GENERATED_IDENTS: [&str; 7] = [
     "lookup_plain_or_guard",
 ];
 
-/// 常见文件扩展名（排除 `settings.json`、`main.rs` 等合法文件名译文）。
 const COMMON_FILE_EXTENSIONS: [&str; 42] = [
     "rs", "toml", "json", "yaml", "yml", "md", "txt", "png", "jpg", "jpeg", "gif", "webp", "svg",
     "ico", "bmp", "mp3", "mp4", "wav", "ogg", "flac", "zip", "tar", "gz", "7z", "exe", "dll", "so",
@@ -28,12 +24,10 @@ const COMMON_FILE_EXTENSIONS: [&str; 42] = [
     "pdf", "csv",
 ];
 
-/// 常见域名顶级后缀（排除 `example.com`、`docs.rs` 等域名译文）。
 const COMMON_DOMAIN_TLDS: [&str; 14] = [
     "com", "org", "net", "io", "dev", "cn", "edu", "gov", "app", "gg", "ai", "co", "me", "uk",
 ];
 
-/// 常见 UI / i18n 命名空间首段前缀（用于两段式 `prefix.key` 精准识别）。
 const KNOWN_I18N_PREFIXES: [&str; 48] = [
     "toast",
     "dialog",
@@ -85,7 +79,6 @@ const KNOWN_I18N_PREFIXES: [&str; 48] = [
     "shortcut",
 ];
 
-/// 校验配置开关集合。
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct ValidationOptions {
     pub(crate) cow_override: bool,
@@ -93,7 +86,6 @@ pub(crate) struct ValidationOptions {
     pub(crate) reject_raw_key_values: bool,
 }
 
-/// 格式化占位符集合以便错误输出清晰可读。
 fn format_set(set: &BTreeSet<String>) -> String {
     let mut out = String::with_capacity(set.len() * 12 + 2);
     out.push('{');
@@ -109,7 +101,6 @@ fn format_set(set: &BTreeSet<String>) -> String {
     out
 }
 
-/// 判断单个点分段是否为小写标识符片段（`[a-z][a-z0-9_-]*`）。
 fn is_valid_dot_key_segment(seg: &str) -> bool {
     let mut bytes = seg.bytes();
     let Some(first) = bytes.next() else {
@@ -121,7 +112,6 @@ fn is_valid_dot_key_segment(seg: &str) -> bool {
     bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
-/// 判断单个词元是否疑似未翻译的原始点分 i18n 键（例如 `toast.clipboard.copy_badge`）。
 fn looks_like_raw_dot_key(token: &str) -> bool {
     let trimmed = token.trim();
     if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) || !trimmed.contains('.') {
@@ -156,7 +146,6 @@ fn looks_like_raw_dot_key(token: &str) -> bool {
     has_underscore || KNOWN_I18N_PREFIXES.contains(&first_seg)
 }
 
-/// 检测译文是否疑似裸露原始 i18n 键名（含与自身点分键完全相同，或复合串含裸露点分键）。
 fn detect_raw_key_leak<'a>(key: &str, raw_value: &'a str) -> Option<&'a str> {
     let trimmed = raw_value.trim();
     if key.contains('.') && trimmed == key {
@@ -177,7 +166,6 @@ fn detect_raw_key_leak<'a>(key: &str, raw_value: &'a str) -> Option<&'a str> {
     None
 }
 
-/// 校验词条键名长度、字符合法性及映射后的 Rust 标识符安全性。
 fn validate_key_ident(tag: &str, key: &str, errors: &mut Vec<String>) -> Option<String> {
     if key.is_empty() {
         errors.push(format!(
@@ -213,7 +201,6 @@ fn validate_key_ident(tag: &str, key: &str, errors: &mut Vec<String>) -> Option<
     Some(ident)
 }
 
-/// 校验基准语种单个复数表内部各子键（`zero`/`one`/`other`）之间的占位符一致性。
 fn validate_base_plural_internal_placeholders(
     tag: &str,
     key: &str,
@@ -247,7 +234,6 @@ fn validate_base_plural_internal_placeholders(
     }
 }
 
-/// 校验单条纯文本或复数文本是否触发 Rule 8（原始点分键名泄漏）。
 fn check_raw_key_leak_entry(tag: &str, key: &str, entry: &CatalogEntry, errors: &mut Vec<String>) {
     match entry {
         CatalogEntry::Plain(tpl) => {
@@ -270,7 +256,6 @@ fn check_raw_key_leak_entry(tag: &str, key: &str, entry: &CatalogEntry, errors: 
     }
 }
 
-/// 校验所有已加载语种相对于基准语种 `base_tag` 的完整性、非空性、占位符、复数契约与原始键防泄漏。
 pub(crate) fn validate_locales(
     base_tag: &str,
     locales: &[LoadedLocale],
@@ -289,7 +274,6 @@ pub(crate) fn validate_locales(
         return;
     };
 
-    // 先校验基准语种自身的键名合法性、标识符唯一性、空值与复数子键契约。
     let mut seen_idents: BTreeMap<String, &str> = BTreeMap::new();
     let mut generated_methods: BTreeMap<String, &str> = BTreeMap::new();
     for (key, entry) in &base.entries {
@@ -338,7 +322,6 @@ pub(crate) fn validate_locales(
         }
     }
 
-    // 校验 `fmt_<ident>` 方法名不得与普通字段标识符碰撞。
     for (method_name, src_key) in &generated_methods {
         if let Some(colliding_key) = seen_idents.get(method_name) {
             errors.push(format!(
@@ -353,7 +336,6 @@ pub(crate) fn validate_locales(
             continue;
         }
 
-        // 规则 3：相对基准语种缺 key。
         for key in base.entries.keys() {
             if !loc.entries.contains_key(key) {
                 errors.push(format!(
@@ -363,7 +345,6 @@ pub(crate) fn validate_locales(
             }
         }
 
-        // 规则 4：多余/僵尸 key。
         for key in loc.entries.keys() {
             if !base.entries.contains_key(key) {
                 errors.push(format!(
@@ -373,7 +354,6 @@ pub(crate) fn validate_locales(
             }
         }
 
-        // 规则 5 / 6 / 7 / 8：逐条校验非空、占位符对齐、复数子键契约与原始键防泄漏。
         for (key, base_entry) in &base.entries {
             let Some(loc_entry) = loc.entries.get(key) else {
                 continue;
@@ -409,7 +389,6 @@ pub(crate) fn validate_locales(
                             continue;
                         }
                         if let Some(base_same) = base_forms.get(subkey) {
-                            // 优先按基准同名子键对齐占位符。
                             if loc_tpl.placeholders != base_same.placeholders {
                                 errors.push(format!(
                                     "[rule 7: plural_placeholder_mismatch] locale '{}' key '{key}.{subkey}': placeholders {} do not match base '{}' '{key}.{subkey}' {}",
@@ -420,7 +399,6 @@ pub(crate) fn validate_locales(
                                 ));
                             }
                         } else if subkey == "zero" {
-                            // 规则 7 `.zero` 豁免：当基准未定义 `.zero` 时，允许其他语种 `.zero` 省略 `{count}`。
                             let mut without_count = base_other.placeholders.clone();
                             without_count.remove("count");
                             if loc_tpl.placeholders != base_other.placeholders
@@ -462,7 +440,6 @@ pub(crate) fn validate_locales(
     }
 }
 
-/// 校验单个复数表的子键合法性、`.other` 必选性与非空值。
 fn validate_plural_structure(
     tag: &str,
     key: &str,

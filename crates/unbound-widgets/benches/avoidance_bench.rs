@@ -1,8 +1,3 @@
-//! 四级渐进避让内核（`LayeredAvoidanceSolver`）Criterion 微基准。
-//!
-//! 覆盖 10 节点混合固定锚点、可移动浮层、弹性压缩、降级形态与跨层排除区求解，
-//! 目标单帧求解耗时严格低于 `50µs`。
-
 use core::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};

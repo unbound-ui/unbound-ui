@@ -1,9 +1,3 @@
-//! 菜单展开嵌套子行与可滚动主体测试。
-//!
-//! 测试按 `ArrowRight`、`ArrowLeft`、悬停与键入前缀的方式驱动 `open_path` 高亮，
-//! 并在无 GPU 环境下验证夹紧后的几何位置与内嵌的 [`ScrollState`]。
-//!
-
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::ControlState;
 use unbound_widgets::menu::{MenuDesc, MenuItem, MenuState, emit_menu};
@@ -32,13 +26,11 @@ fn arrow_right_opens_the_highlighted_submenu_and_arrow_left_closes_it() {
     assert_eq!(state.open_path, vec![0]);
     assert_eq!(state.open_items(&desc).len(), 3, "the nested level");
 
-    // 第二次按 ArrowRight 打开更深一层的嵌套子菜单。
     state.highlighted = Some(2);
     assert!(state.expand(&desc));
     assert_eq!(state.open_path, vec![0, 2]);
     assert_eq!(state.open_items(&desc).len(), 1);
 
-    // ArrowLeft 逐级退回并重新高亮父项。
     assert!(state.collapse());
     assert_eq!(state.open_path, vec![0]);
     assert_eq!(state.highlighted, Some(2));
@@ -120,10 +112,8 @@ fn a_tall_menu_clamps_to_the_viewport_and_embeds_a_scroll_state() {
     assert_eq!(state.scroll_offset().y, 100.0);
 
     let output = emit_menu(1, 2, &desc, &state, ControlState::default()).0;
-    // 表面底板迁入 SurfaceChrome 后，首行高亮胶囊位于索引 0，随滚动偏移一起移动。
     assert_eq!(output.surfaces.len(), 1);
     assert_eq!(output.primitives[0].local_pos[1], -98.0);
-    // 20 行 * 3（背景 + 内容槽 + 选中指示条恒定槽位）+ 溢出态按需叠加滚动条 2 个稳定槽位（外框由 SurfaceChrome 解析）。
     assert_eq!(output.primitives.len(), 62);
     assert!(output.sub_hits.iter().any(|h| {
         h.node

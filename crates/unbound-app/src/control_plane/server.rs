@@ -1,9 +1,3 @@
-//! 回环 HTTP/JSON 与原生 `/mcp`（Model Context Protocol）控制面网关服务器。
-//!
-//! 仅绑定 `127.0.0.1:<动态空闲端口>`，强制校验 `Host` 头防 DNS Rebinding，
-//! 并在非 `--no-auth` 模式下强制校验随机 Bearer Token。
-//! Release 常规 GUI 模式下默认拒绝 `/dnd/*` 与 `/clock/*` 测试注入请求（HTTP 403）。
-
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener};
@@ -40,14 +34,9 @@ use super::render_protocol::{
     RenderSetDiagnosticModeRequest,
 };
 
-/// 网关级虚拟桌面全景合成截屏回调（返回 `(width, height, rgba8_bytes, metadata)`）。
 pub type DesktopScreenshotCallback =
     Arc<dyn Fn() -> Result<(u32, u32, Vec<u8>, DesktopCompositeMetadata), String> + Send + Sync>;
 
-/// 并发无锁的网关后台扩展回调（在连接工作线程直接执行，不阻塞 UI 主线程）。
-///
-/// 返回 `Some(Ok(value))` 或 `Some(Err(err))` 时直接响应客户端；返回 `None` 时
-/// 无缝回落至 UI 主线程的 `BridgeCommand::CallExtension`（`control_extension`）。
 pub type GatewayExtensionCallback = Arc<
     dyn Fn(&str, serde_json::Value) -> Option<Result<serde_json::Value, String>>
         + Send
@@ -55,23 +44,18 @@ pub type GatewayExtensionCallback = Arc<
         + 'static,
 >;
 
-/// 注册在网关内的单窗口端点。
 #[derive(Clone)]
 pub(crate) struct GatewayWindowEntry {
     pub(crate) summary: WindowSummary,
     pub(crate) bridge: ControlBridge,
 }
 
-/// 连接来源传输类型，用于区分 TCP DNS Rebinding 校验与本地无端口 IPC 校验。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TransportPeer {
-    /// 回环 TCP 监听端口。
     Tcp(u16),
-    /// 本地无端口 IPC（Unix Domain Socket / Windows Named Pipe）。
     LocalIpc,
 }
 
-/// 网关共享状态（多窗口路由、令牌、测试注入开关、唤醒器与复现记录）。
 pub(crate) struct GatewayState {
     pub(crate) app_name: String,
     pub(crate) addr: Option<SocketAddr>,
@@ -90,19 +74,14 @@ pub(crate) struct GatewayState {
     pub(crate) mcp_registry: Arc<McpToolRegistry>,
     pub(crate) mcp_policy: McpPolicyStore,
     pub(crate) mcp_dispatcher: Arc<McpDispatcher>,
-    /// 轻量级 `capture_id -> window_id` 索引（多窗自动路由与误传窗口 `CAPTURE_WINDOW_MISMATCH` 校验）。
     pub(crate) capture_window_index: Mutex<HashMap<u64, u64>>,
-    /// Undocked DevTools 窗口到所属宿主窗口的映射（`devtools_window_id -> host_window_id`）。
     pub(crate) undocked_devtools_hosts: Mutex<HashMap<u64, u64>>,
-    /// 最近聚焦的窗口 ID（包含未作为宿主窗注册的 Undocked DevTools 窗口）。
     pub(crate) last_focused_window: Mutex<Option<u64>>,
-    /// 当前是否处于跨设备 HTTP 暴露模式（禁用 `png_path` 暴露本机绝对路径）。
     pub(crate) cross_device_http: AtomicBool,
     pub(crate) shutdown: AtomicBool,
 }
 
 impl GatewayState {
-    /// 当前网关是否允许测试注入接口（`/dnd/*` 与 `/clock/*`）。
     pub(crate) fn test_injectors_enabled(&self) -> bool {
         self.headless || self.allow_test_injectors
     }
@@ -169,26 +148,22 @@ impl GatewayState {
         }
     }
 
-    /// 返回当前是否处于跨设备 HTTP 暴露模式。
     pub(crate) fn is_cross_device_http(&self) -> bool {
         self.cross_device_http.load(Ordering::Relaxed)
     }
 
-    /// 记录 `capture_id -> window_id` 归属索引。
     pub(crate) fn record_capture_window(&self, capture_id: u64, window_id: u64) {
         if let Ok(mut guard) = self.capture_window_index.lock() {
             guard.insert(capture_id, window_id);
         }
     }
 
-    /// 窗口注销时清理其全部 `capture_id` 归属记录。
     pub(crate) fn forget_window_captures(&self, window_id: u64) {
         if let Ok(mut guard) = self.capture_window_index.lock() {
             guard.retain(|_, &mut owner| owner != window_id);
         }
     }
 
-    /// 解析渲染调试目标窗口：当 Undocked DevTools 独立窗口聚焦时，`window: "focused"` 自动回退到其关联宿主窗口。
     pub(crate) fn resolve_render_window(
         &self,
         target: &WindowTarget,
@@ -220,7 +195,6 @@ impl GatewayState {
         self.resolve_window(target)
     }
 
-    /// 查询 `capture_id` 所属窗口 ID：优先查轻量索引，未命中时向各活跃窗口探询一次（兼容 F12 UI 直接抓帧）。
     pub(crate) fn lookup_capture_owner(&self, capture_id: u64) -> Option<u64> {
         if let Ok(guard) = self.capture_window_index.lock()
             && let Some(&owner) = guard.get(&capture_id)
@@ -246,9 +220,6 @@ impl GatewayState {
         None
     }
 
-    /// 解析带 `capture_id` 的目标窗口：
-    /// - 省略 `window` 时自动路由到 `capture_id` 归属窗口；
-    /// - 显式传入 `window` 但与归属窗口不符时返回确定性 `CAPTURE_WINDOW_MISMATCH`。
     pub(crate) fn resolve_capture_window(
         &self,
         explicit_window: Option<&WindowTarget>,
@@ -289,7 +260,6 @@ impl GatewayState {
         }
     }
 
-    /// 解析 `render_diff_captures(a, b)` 的目标窗口，确保两次抓帧归属同一窗口。
     pub(crate) fn resolve_diff_window(
         &self,
         explicit_window: Option<&WindowTarget>,
@@ -309,7 +279,6 @@ impl GatewayState {
         Ok(entry)
     }
 
-    /// 向指定窗口派发一等公民 `render_*` 命令并处理两阶段非阻塞 `RenderCapturePending` 等待。
     pub(crate) fn execute_render_command(
         &self,
         entry: &GatewayWindowEntry,
@@ -413,7 +382,6 @@ impl GatewayState {
     }
 }
 
-/// 启动回环 TCP 监听线程并返回后台线程句柄。
 pub(crate) fn spawn_gateway_server(
     listener: TcpListener,
     state: Arc<GatewayState>,
@@ -445,7 +413,6 @@ pub(crate) fn spawn_gateway_server(
     Ok(handle)
 }
 
-/// 启动本地无端口 IPC 监听线程并返回后台线程句柄。
 pub(crate) fn spawn_ipc_gateway_server(
     listener: Arc<IpcListener>,
     state: Arc<GatewayState>,
@@ -578,7 +545,6 @@ fn write_json<W: Write>(stream: &mut W, status: u16, reason: &str, value: &Value
     write_http_response(stream, status, reason, &bytes);
 }
 
-/// 严格校验 `Host` 请求头，防止 DNS Rebinding 攻击。
 fn is_valid_loopback_host(host_header: Option<&str>, expected_port: u16) -> bool {
     let Some(raw) = host_header else {
         return false;
@@ -588,10 +554,6 @@ fn is_valid_loopback_host(host_header: Option<&str>, expected_port: u16) -> bool
     raw == expected_ip || raw.eq_ignore_ascii_case(&expected_lh)
 }
 
-/// 校验 HTTP `Origin` 请求头是否属于本机回环源，防止浏览器跨站 CSRF/探测。
-///
-/// 仅允许 `http://127.0.0.1(:port)?`、`http://localhost(:port)?` 与 `http://[::1](:port)?`
-/// （忽略大小写，拒绝路径、用户信息或非数字端口）。
 #[must_use]
 pub fn is_origin_allowed(origin: &str) -> bool {
     unbound_mcp::is_loopback_origin(origin)
@@ -1534,7 +1496,6 @@ fn handle_connection<S: Read + Write>(
             );
         }
         ("GET", "/console") => {
-            // 非阻塞只读查询：直接读取进程级 ConsoleLogStore，严禁调用 settle_runtime（ADR-0080）。
             let since_seq = parse_query_param(query_str, "since_seq")
                 .or_else(|| parse_query_param(query_str, "sinceSeq"))
                 .and_then(|v| v.parse::<u64>().ok());
@@ -2118,11 +2079,6 @@ pub(crate) fn list_commands_with_custom(
     Ok(val)
 }
 
-/// 尝试在当前连接工作线程直接执行后台网关扩展处理器。
-///
-/// - 非 `app.` 前缀直接返回 `Some(Err(...))`，与既有 UI Bridge 校验保持一致；
-/// - 已注册 `gateway_extension` 且返回 `Some(...)` 时直接产出 JSON 响应（`settledFrames: 0`）；
-/// - 返回 `None` 时由调用方回落至 UI 主线程的 `BridgeCommand::CallExtension`。
 pub(crate) fn try_call_gateway_extension(
     state: &GatewayState,
     method: &str,
@@ -2325,7 +2281,6 @@ pub(crate) fn extract_window_target(
     Ok(WindowTarget::Main)
 }
 
-/// 仅当请求查询参数或 JSON 正文中显式提供 `window` 字段时才返回 `Some(WindowTarget)`。
 pub(crate) fn extract_optional_window_target(
     body: &Value,
     query_window: Option<&str>,
@@ -2413,7 +2368,6 @@ pub(crate) fn execute_screenshot(
                 });
             }
 
-            // 未注册多窗合成回调时，回退至主窗帧回读并生成单窗虚拟桌面元数据。
             let val = execute_on_window(state, &WindowTarget::Main, BridgeCommand::Screenshot)?;
             let single: ScreenshotResult = serde_json::from_value(val)
                 .map_err(|e| format!("invalid screenshot response: {e}"))?;
@@ -2567,7 +2521,6 @@ mod tests {
         let state = dummy_gateway_state();
         let weak_state = Arc::downgrade(&state);
 
-        // Verify dnd_inject & clock_advance are gated behind Admin tier.
         let admin_tools: Vec<String> = state
             .mcp_registry
             .list_all_tools()
@@ -2582,13 +2535,11 @@ mod tests {
         let dispatcher = Arc::clone(&state.mcp_dispatcher);
         drop(state);
 
-        // GatewayState must be dropped (no strong reference cycle from UiControlToolProvider).
         assert!(
             weak_state.upgrade().is_none(),
             "GatewayState should be dropped without reference cycle"
         );
 
-        // Calling a tool after GatewayState drop returns a clean JSON-RPC internal error.
         let resp = dispatcher
             .handle_value(json!({
                 "jsonrpc": "2.0",

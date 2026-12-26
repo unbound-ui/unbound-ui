@@ -1,39 +1,23 @@
-//! 通用九宫格容器停靠锚点（ADR-0081）。
-//!
-//! 为浮层、通知、HUD 与缩放提示等组件提供统一的 9 方位定位原语与
-//! 视口安全边距防越界钳制能力，与画布变换操纵手柄保持语义分离。
-
 use crate::rect::Rect;
 use crate::vec2::Vec2;
 
-/// 矩形容器内的通用九宫格停靠锚点。
 #[derive(
     Copy, Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
 )]
 pub enum RectAnchor {
-    /// 左上角。
     TopLeft,
-    /// 顶部水平居中。
     TopCenter,
-    /// 右上角。
     TopRight,
-    /// 左侧垂直居中。
     CenterLeft,
-    /// 容器正中心（默认值）。
     #[default]
     Center,
-    /// 右侧垂直居中。
     CenterRight,
-    /// 左下角。
     BottomLeft,
-    /// 底部水平居中。
     BottomCenter,
-    /// 右下角。
     BottomRight,
 }
 
 impl RectAnchor {
-    /// 按行优先顺序排列的全部九宫格锚点。
     pub const ALL: [Self; 9] = [
         Self::TopLeft,
         Self::TopCenter,
@@ -46,7 +30,6 @@ impl RectAnchor {
         Self::BottomRight,
     ];
 
-    /// 返回当前锚点在 `[0.0, 1.0]²` 坐标系中的归一化偏移。
     #[inline]
     #[must_use]
     pub const fn normalized(&self) -> Vec2 {
@@ -63,7 +46,6 @@ impl RectAnchor {
         }
     }
 
-    /// 返回当前锚点落在 `container` 上的基准坐标点。
     #[inline]
     #[must_use]
     pub fn point_in(&self, container: Rect) -> Vec2 {
@@ -80,11 +62,6 @@ impl RectAnchor {
         )
     }
 
-    /// 在 `container` 内按当前锚点与安全边距 `margin` 放置尺寸为 `size` 的矩形。
-    ///
-    /// - 容器空间充裕时，严格保持目标尺寸并遵守 `margin` 安全边距；
-    /// - 容器较窄导致无法同时满足完整 `margin` 时，优先收缩有效边距以保持元素居中不越界；
-    /// - 容器尺寸小于目标 `size` 时，自动将输出尺寸钳制至容器边界内，保证结果始终有限且不溢出容器。
     #[inline]
     #[must_use]
     pub fn place_in(&self, container: Rect, size: Vec2, margin: f32) -> Rect {
@@ -95,19 +72,16 @@ impl RectAnchor {
     }
 }
 
-/// 将标量清洗为有限非负值。
 #[inline]
 fn sanitize_non_negative(v: f32) -> f32 {
     if v.is_finite() && v > 0.0 { v } else { 0.0 }
 }
 
-/// 将原点标量清洗为有限值。
 #[inline]
 fn sanitize_origin(v: f32) -> f32 {
     if v.is_finite() { v } else { 0.0 }
 }
 
-/// 单轴向锚点定位与窄容器防越界钳制。
 #[inline]
 fn place_axis(origin: f32, container_len: f32, item_len: f32, margin: f32, t: f32) -> (f32, f32) {
     let origin = f64::from(sanitize_origin(origin));
@@ -174,7 +148,6 @@ mod tests {
         let size = Vec2::new(200.0, 60.0);
         let margin = 16.0;
 
-        // 水平可用起点：116 / 400 / 684；垂直可用起点：66 / 320 / 574
         let cases = [
             (RectAnchor::TopLeft, Rect::new(116.0, 66.0, 200.0, 60.0)),
             (RectAnchor::TopCenter, Rect::new(400.0, 66.0, 200.0, 60.0)),
@@ -208,7 +181,6 @@ mod tests {
         let size = Vec2::new(216.0, 52.0);
         let margin = 16.0;
 
-        // 容器略大于目标尺寸但不足以容纳双侧 16px 边距：保留目标尺寸并居中钳制在容器内
         let tight = Rect::new(10.0, 20.0, 220.0, 60.0);
         for anchor in RectAnchor::ALL {
             let placed = anchor.place_in(tight, size, margin);
@@ -216,7 +188,6 @@ mod tests {
             assert!(tight.contains_rect(&placed));
         }
 
-        // 容器极端狭小（小于目标尺寸）：尺寸钳制至容器大小且不越界
         let tiny = Rect::new(10.0, 20.0, 100.0, 30.0);
         for anchor in RectAnchor::ALL {
             let placed = anchor.place_in(tiny, size, margin);
@@ -244,7 +215,6 @@ mod tests {
         assert!(placed_nan.is_finite());
         assert_eq!(placed_nan, Rect::new(100.0, 0.0, 0.0, 0.0));
 
-        // 极大有限坐标（f32::MAX）下不得因中间加法溢出产生 NaN 或 panic。
         let extreme = Rect::new(f32::MAX, f32::MAX, f32::MAX, f32::MAX);
         for anchor in RectAnchor::ALL {
             let placed = anchor.place_in(extreme, Vec2::new(100.0, 50.0), 16.0);

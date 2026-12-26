@@ -1,14 +1,3 @@
-//! 全局低级指针追踪器、DPI 感知光标重定位与物理按键看门狗。
-//!
-//! 本模块拆分为**纯逻辑策略层**（完整支持无头单元测试）与**原生平台适配层**（Windows 走
-//! `WH_MOUSE_LL` / `SetCursorPos` / `GetAsyncKeyState`，非 Windows 提供干净降级桩）：
-//!
-//! * [`PointerWrapFilter`]：滤除 `LLMHF_INJECTED` 软件注入包与穿屏在飞旧包，仅输出纯硬件位移增量；
-//! * [`GlobalPointerTracker`]：封装穿屏滤除状态机与低级鼠标钩子生命周期；
-//! * [`set_cursor_pos_physical`] / [`set_cursor_pos_logical`]：基于 [`MonitorBounds::scale_factor`] 的
-//!   跨显示器 DPI 感知物理像素光标重定位；
-//! * [`is_key_physical_down`] / [`KeyHoldWatchdog`]：独立于 UI 脏帧的 `50ms` 物理按键状态轮询与失焦自愈。
-
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,31 +7,22 @@ use std::time::{Duration, Instant};
 
 use crate::floating::MonitorBounds;
 
-/// Win32 `MSLLHOOKSTRUCT.flags` 注入事件标志位（`LLMHF_INJECTED`）。
 pub const WIN32_LLMHF_INJECTED: u32 = 0x0000_0001;
 
-/// 默认穿屏目标到达判定的物理像素容差（兼容 DPI 舍入与高回报率微小漂移）。
 pub const DEFAULT_WRAP_TOLERANCE_PX: i32 = 2;
 
-/// 默认在飞旧包最大丢弃次数，超过后自动重新校准以防极端情况下状态机卡死。
 pub const DEFAULT_MAX_STALE_PACKETS: u32 = 8;
 
-/// 物理按键按住看门狗的默认轮询周期（`50ms`，独立于 UI 脏帧驱动）。
 pub const DEFAULT_KEY_HOLD_WATCHDOG_INTERVAL: Duration = Duration::from_millis(50);
 
-/// 低级指针原始采样包（屏幕物理像素坐标）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct RawPointerSample {
-    /// 屏幕物理像素 X 坐标。
     pub x: i32,
-    /// 屏幕物理像素 Y 坐标。
     pub y: i32,
-    /// 是否由软件注入（对应 Win32 `MSLLHOOKSTRUCT.flags & LLMHF_INJECTED != 0`）。
     pub injected: bool,
 }
 
 impl RawPointerSample {
-    /// 构造硬件原始指针采样。
     #[must_use]
     pub const fn hardware(x: i32, y: i32) -> Self {
         Self {
@@ -52,7 +32,6 @@ impl RawPointerSample {
         }
     }
 
-    /// 构造软件注入指针采样（如 `SetCursorPos` 触发的回环消息）。
     #[must_use]
     pub const fn injected(x: i32, y: i32) -> Self {
         Self {
@@ -62,7 +41,6 @@ impl RawPointerSample {
         }
     }
 
-    /// 从 Win32 `MSLLHOOKSTRUCT` 坐标与标志位构造原始采样。
     #[must_use]
     pub const fn from_win32_ll(x: i32, y: i32, flags: u32) -> Self {
         Self {
@@ -73,34 +51,24 @@ impl RawPointerSample {
     }
 }
 
-/// 经过穿屏与注入包滤除后的纯物理像素位移增量。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct PointerDelta {
-    /// 物理像素水平增量。
     pub dx: i32,
-    /// 物理像素垂直增量。
     pub dy: i32,
 }
 
 impl PointerDelta {
-    /// 构造位移增量。
     #[must_use]
     pub const fn new(dx: i32, dy: i32) -> Self {
         Self { dx, dy }
     }
 
-    /// 增量是否为零。
     #[must_use]
     pub const fn is_zero(self) -> bool {
         self.dx == 0 && self.dy == 0
     }
 }
 
-/// 纯逻辑穿屏滤除状态机。
-///
-/// 在无限拖拽或边缘穿屏场景中，调用 `SetCursorPos` 会向系统输入流注入一次巨幅坐标跳变，
-/// 且在重定位完成前仍可能有若干硬件旧包滞留在消息队列中。本状态机通过 `pending_wrap` 与
-/// `wrap_origin` 精确吞掉软件注入包和在飞旧包，仅向业务层发射干净的纯硬件位移 `(dx, dy)`。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PointerWrapFilter {
     last_pos: Option<(i32, i32)>,
@@ -118,7 +86,6 @@ impl Default for PointerWrapFilter {
 }
 
 impl PointerWrapFilter {
-    /// 创建默认配置的穿屏滤除状态机。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -131,21 +98,18 @@ impl PointerWrapFilter {
         }
     }
 
-    /// 自定义穿屏目标到达容差（物理像素，负值将钳制为 `0`）。
     #[must_use]
     pub const fn with_tolerance(mut self, tolerance_px: i32) -> Self {
         self.wrap_tolerance_px = if tolerance_px < 0 { 0 } else { tolerance_px };
         self
     }
 
-    /// 自定义在飞旧包最大丢弃次数（至少为 `1`）。
     #[must_use]
     pub const fn with_max_stale_packets(mut self, max_packets: u32) -> Self {
         self.max_stale_packets = if max_packets == 0 { 1 } else { max_packets };
         self
     }
 
-    /// 重置全部追踪基准与挂起的穿屏状态。
     pub fn reset(&mut self) {
         self.last_pos = None;
         self.pending_wrap = None;
@@ -153,54 +117,45 @@ impl PointerWrapFilter {
         self.stale_packets_dropped = 0;
     }
 
-    /// 显式设定当前锚点物理坐标（不产生增量）。
     pub fn set_anchor(&mut self, x: i32, y: i32) {
         self.last_pos = Some((x, y));
     }
 
-    /// 返回最近一次已确认的物理坐标基准。
     #[must_use]
     pub const fn last_pos(&self) -> Option<(i32, i32)> {
         self.last_pos
     }
 
-    /// 返回当前等待同步的穿屏目标物理坐标。
     #[must_use]
     pub const fn pending_wrap(&self) -> Option<(i32, i32)> {
         self.pending_wrap
     }
 
-    /// 返回发起穿屏前的源物理坐标。
     #[must_use]
     pub const fn wrap_origin(&self) -> Option<(i32, i32)> {
         self.wrap_origin
     }
 
-    /// 返回当前穿屏周期已丢弃的在飞旧包计数。
     #[must_use]
     pub const fn stale_packets_dropped(&self) -> u32 {
         self.stale_packets_dropped
     }
 
-    /// 登记即将执行的一次穿屏重定位（从 `(origin_x, origin_y)` 跳转至 `(target_x, target_y)`）。
     pub fn begin_wrap(&mut self, origin_x: i32, origin_y: i32, target_x: i32, target_y: i32) {
         self.wrap_origin = Some((origin_x, origin_y));
         self.pending_wrap = Some((target_x, target_y));
         self.stale_packets_dropped = 0;
     }
 
-    /// 取消挂起的穿屏状态（例如底层 `SetCursorPos` 调用失败时回滚）。
     pub fn cancel_wrap(&mut self) {
         self.pending_wrap = None;
         self.wrap_origin = None;
         self.stale_packets_dropped = 0;
     }
 
-    /// 投喂一帧原始低级指针采样，返回滤除穿屏跳变与注入包后的纯硬件增量。
     pub fn feed(&mut self, sample: RawPointerSample) -> Option<PointerDelta> {
         let pos = (sample.x, sample.y);
 
-        // 1. 严格忽略软件注入包；若恰好命中挂起穿屏目标，则顺势完成基准校准并清除挂起态。
         if sample.injected {
             if let Some(target) = self.pending_wrap {
                 if self.within_tolerance(pos, target) {
@@ -213,7 +168,6 @@ impl PointerWrapFilter {
             return None;
         }
 
-        // 2. 若正处于穿屏等待窗口，滤除在飞旧包并识别目标到达。
         if let Some(target) = self.pending_wrap {
             if self.within_tolerance(pos, target) {
                 self.last_pos = Some(pos);
@@ -229,7 +183,6 @@ impl PointerWrapFilter {
                 if dist_to_origin <= dist_to_target {
                     self.stale_packets_dropped = self.stale_packets_dropped.saturating_add(1);
                     if self.stale_packets_dropped > self.max_stale_packets {
-                        // 超出容忍上限：视为底层重定位丢失，以当前坐标自愈重锚。
                         self.last_pos = Some(pos);
                         self.pending_wrap = None;
                         self.wrap_origin = None;
@@ -239,8 +192,6 @@ impl PointerWrapFilter {
                 }
             }
 
-            // 当前硬件包已明确位于新目标附近（穿屏后紧接高速位移越过容差圈），
-            // 直接以 `target` 为起点计算纯增量，避免整屏跳变或首帧吞位移。
             self.pending_wrap = None;
             self.wrap_origin = None;
             self.stale_packets_dropped = 0;
@@ -252,7 +203,6 @@ impl PointerWrapFilter {
             return (!delta.is_zero()).then_some(delta);
         }
 
-        // 3. 常规硬件位移增量计算。
         let Some((lx, ly)) = self.last_pos else {
             self.last_pos = Some(pos);
             return None;
@@ -276,9 +226,6 @@ fn manhattan_distance_i64(a: (i32, i32), b: (i32, i32)) -> i64 {
     (i64::from(a.0) - i64::from(b.0)).abs() + (i64::from(a.1) - i64::from(b.1)).abs()
 }
 
-/// 将全局逻辑像素坐标按目标显示器的 `scale_factor` 换算为物理像素坐标。
-///
-/// 与 [`MonitorBounds::logical_monitor_edges`] 保持互逆一致：非有限或非正缩放因子安全回退至 `1.0`。
 #[must_use]
 pub fn logical_to_physical_cursor_pos(
     logical_x: f32,
@@ -291,7 +238,6 @@ pub fn logical_to_physical_cursor_pos(
     (px, py)
 }
 
-/// 将相对指定显示器左上角的局部逻辑像素坐标换算为全局物理像素坐标。
 #[must_use]
 pub fn monitor_local_logical_to_physical(
     local_x: f32,
@@ -330,9 +276,6 @@ fn round_clamped_i32(value: f64) -> i32 {
     }
 }
 
-/// 将操作系统光标重定位到指定屏幕物理像素坐标 `(x, y)`。
-///
-/// Windows 后端直接调用 Win32 `SetCursorPos`；非 Windows 平台安全降级并返回 `false`。
 #[must_use]
 pub fn set_cursor_pos_physical(x: i32, y: i32) -> bool {
     #[cfg(windows)]
@@ -348,7 +291,6 @@ pub fn set_cursor_pos_physical(x: i32, y: i32) -> bool {
     }
 }
 
-/// 基于显示器 [`MonitorBounds::scale_factor`] 将全局逻辑坐标换算为物理像素并重定位光标。
 #[must_use]
 pub fn set_cursor_pos_logical(logical_x: f32, logical_y: f32, monitor: &MonitorBounds) -> bool {
     let (px, py) = logical_to_physical_cursor_pos(logical_x, logical_y, monitor);
@@ -367,7 +309,6 @@ mod win32_hook {
 
     use super::{PointerDelta, PointerWrapFilter, RawPointerSample};
 
-    /// 低级钩子共享状态（通过 `try_lock` 访问，确保系统鼠标回调永不阻塞死锁）。
     struct SharedHookState {
         filter: PointerWrapFilter,
         deltas: Vec<PointerDelta>,
@@ -481,10 +422,6 @@ mod win32_hook {
     }
 }
 
-/// 全局低级指针追踪器。
-///
-/// 结合 [`PointerWrapFilter`] 与平台低级指针钩子（Windows 下为 `WH_MOUSE_LL`，非 Windows 提供
-/// 干净降级桩），支持无头采样注入、DPI 感知穿屏重定位以及增量批量排空。
 #[derive(Debug)]
 pub struct GlobalPointerTracker {
     filter: PointerWrapFilter,
@@ -499,7 +436,6 @@ impl Default for GlobalPointerTracker {
 }
 
 impl GlobalPointerTracker {
-    /// 创建新的全局低级指针追踪器（默认不自动安装系统钩子）。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -509,7 +445,6 @@ impl GlobalPointerTracker {
         }
     }
 
-    /// 使用自定义 [`PointerWrapFilter`] 配置创建追踪器。
     #[must_use]
     pub fn with_filter(filter: PointerWrapFilter) -> Self {
         Self {
@@ -519,7 +454,6 @@ impl GlobalPointerTracker {
         }
     }
 
-    /// 安装底层系统鼠标钩子（Windows 启用 `WH_MOUSE_LL`；非 Windows 降级返回 `false`）。
     #[allow(clippy::needless_bool)]
     pub fn install_system_hook(&mut self) -> bool {
         if self.hook_installed {
@@ -537,7 +471,6 @@ impl GlobalPointerTracker {
         }
     }
 
-    /// 卸载底层系统鼠标钩子。
     pub fn uninstall_system_hook(&mut self) {
         if !self.hook_installed {
             return;
@@ -549,33 +482,26 @@ impl GlobalPointerTracker {
         self.hook_installed = false;
     }
 
-    /// 当前是否已安装系统级低级鼠标钩子。
     #[must_use]
     pub const fn is_hook_installed(&self) -> bool {
         self.hook_installed
     }
 
-    /// 只读借用内部穿屏滤除状态机。
     #[must_use]
     pub const fn filter(&self) -> &PointerWrapFilter {
         &self.filter
     }
 
-    /// 可变借用内部穿屏滤除状态机。
     pub fn filter_mut(&mut self) -> &mut PointerWrapFilter {
         &mut self.filter
     }
 
-    /// 向追踪器投喂一帧原始指针采样；若产生有效纯增量则同步记入缓冲区并返回。
     pub fn feed_sample(&mut self, sample: RawPointerSample) -> Option<PointerDelta> {
         let delta = self.filter.feed(sample)?;
         self.pending_deltas.push(delta);
         Some(delta)
     }
 
-    /// 发起物理像素穿屏重定位：先登记穿屏状态机，再调用 [`set_cursor_pos_physical`]。
-    ///
-    /// 若系统光标重定位失败，将自动回滚穿屏挂起状态并返回 `false`。
     pub fn request_wrap_physical(
         &mut self,
         origin_x: i32,
@@ -601,7 +527,6 @@ impl GlobalPointerTracker {
         }
     }
 
-    /// 基于显示器 [`MonitorBounds`] 发起逻辑坐标穿屏重定位。
     pub fn request_wrap_logical(
         &mut self,
         origin_x: i32,
@@ -614,7 +539,6 @@ impl GlobalPointerTracker {
         self.request_wrap_physical(origin_x, origin_y, target_x, target_y)
     }
 
-    /// 排空自上次调用以来累积的全部纯硬件位移增量。
     pub fn drain_deltas(&mut self) -> Vec<PointerDelta> {
         #[cfg(windows)]
         if self.hook_installed {
@@ -630,57 +554,33 @@ impl Drop for GlobalPointerTracker {
     }
 }
 
-/// 跨平台物理按键标识（用于实时硬件态查询与看门狗监控）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum PhysicalKey {
-    /// 鼠标左键（`VK_LBUTTON`）。
     MouseLeft,
-    /// 鼠标右键（`VK_RBUTTON`）。
     MouseRight,
-    /// 鼠标中键（`VK_MBUTTON`）。
     MouseMiddle,
-    /// 鼠标侧键 X1（`VK_XBUTTON1`）。
     MouseX1,
-    /// 鼠标侧键 X2（`VK_XBUTTON2`）。
     MouseX2,
-    /// 任意 Shift 键（`VK_SHIFT`）。
     Shift,
-    /// 左 Shift 键（`VK_LSHIFT`）。
     LeftShift,
-    /// 右 Shift 键（`VK_RSHIFT`）。
     RightShift,
-    /// 任意 Control 键（`VK_CONTROL`）。
     Control,
-    /// 左 Control 键（`VK_LCONTROL`）。
     LeftControl,
-    /// 右 Control 键（`VK_RCONTROL`）。
     RightControl,
-    /// 任意 Alt 键（`VK_MENU`）。
     Alt,
-    /// 左 Alt 键（`VK_LMENU`）。
     LeftAlt,
-    /// 右 Alt 键（`VK_RMENU`）。
     RightAlt,
-    /// 任意系统 Super/Win 键（`VK_LWIN` 或 `VK_RWIN`）。
     Super,
-    /// 左系统 Super/Win 键（`VK_LWIN`）。
     LeftSuper,
-    /// 右系统 Super/Win 键（`VK_RWIN`）。
     RightSuper,
-    /// 空格键（`VK_SPACE`）。
     Space,
-    /// Esc 键（`VK_ESCAPE`）。
     Escape,
-    /// Tab 键（`VK_TAB`）。
     Tab,
-    /// Enter 键（`VK_RETURN`）。
     Enter,
-    /// 自定义 Win32 虚拟键码（`VK_*`）。
     VirtualKey(u16),
 }
 
 impl PhysicalKey {
-    /// 映射为 Win32 虚拟键码（`VK_*`）。
     #[must_use]
     pub const fn to_win32_vk(self) -> u16 {
         match self {
@@ -709,10 +609,6 @@ impl PhysicalKey {
     }
 }
 
-/// 实时查询指定物理按键当前是否处于硬件按下状态。
-///
-/// Windows 后端调用 Win32 `GetAsyncKeyState` 检测最高位 `0x8000`；
-/// 非 Windows 平台无法安全进行全局无焦点物理轮询，返回 `None`。
 #[must_use]
 pub fn is_key_physical_down(key: PhysicalKey) -> Option<bool> {
     #[cfg(windows)]
@@ -736,22 +632,12 @@ pub fn is_key_physical_down(key: PhysicalKey) -> Option<bool> {
     }
 }
 
-/// 看门狗触发物理按键自动释放的原因。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum KeyReleaseReason {
-    /// 周期性硬件探测发现按键在操作系统层面已经松开。
     PhysicalKeyUp,
-    /// 宿主窗口失去前台焦点，强制释放以防止拖拽或临时工具态卡死。
     WindowFocusLost,
 }
 
-/// 独立于 UI 脏帧的物理按键按住看门狗（默认 `50ms` 轮询间隔）。
-///
-/// 同时提供两套使用方式：
-///
-/// * **确定性轮询模式**：调用 [`Self::poll`] 或 [`Self::poll_with_probe`]，适合无头测试与自定义时钟循环；
-/// * **独立后台线程模式**：调用 [`Self::spawn_thread`] 启动脱离 UI 脏帧的 `50ms` 后台线程，
-///   在检测到物理按键松开或窗口失焦时立即触发释放回调。
 #[derive(Clone, Debug)]
 pub struct KeyHoldWatchdog {
     interval: Duration,
@@ -767,13 +653,11 @@ impl Default for KeyHoldWatchdog {
 }
 
 impl KeyHoldWatchdog {
-    /// 创建默认 `50ms` 轮询周期的看门狗实例。
     #[must_use]
     pub fn new() -> Self {
         Self::with_interval(DEFAULT_KEY_HOLD_WATCHDOG_INTERVAL)
     }
 
-    /// 创建指定轮询周期的看门狗实例（零时长将钳制为 `1ms` 以避免忙等）。
     #[must_use]
     pub fn with_interval(interval: Duration) -> Self {
         let clamped = if interval.is_zero() {
@@ -789,32 +673,27 @@ impl KeyHoldWatchdog {
         }
     }
 
-    /// 返回当前配置的轮询周期。
     #[must_use]
     pub const fn interval(&self) -> Duration {
         self.interval
     }
 
-    /// 返回当前是否仍有被监控的按住按键。
     #[must_use]
     pub fn is_watching(&self) -> bool {
         !self.held_keys.is_empty()
     }
 
-    /// 返回当前正在监控的按住按键切片。
     #[must_use]
     pub fn held_keys(&self) -> &[PhysicalKey] {
         &self.held_keys
     }
 
-    /// 登记一个物理按键进入按住监控状态（幂等去重）。
     pub fn track_key_down(&mut self, key: PhysicalKey) {
         if !self.held_keys.contains(&key) {
             self.held_keys.push(key);
         }
     }
 
-    /// 正常收到按键释放事件时将其移出监控列表。
     pub fn mark_key_up(&mut self, key: PhysicalKey) {
         self.held_keys.retain(|&k| k != key);
         if self.held_keys.is_empty() {
@@ -822,13 +701,10 @@ impl KeyHoldWatchdog {
         }
     }
 
-    /// 更新当前窗口聚焦状态；若切为失焦，下一次轮询（或直接调用 [`Self::on_window_focus_changed`]）
-    /// 会立即释放全部挂起按键。
     pub fn set_window_focused(&mut self, focused: bool) {
         self.window_focused = focused;
     }
 
-    /// 窗口聚焦状态变化时立即响应：若失焦则清空全部按住按键并立刻触发释放回调。
     pub fn on_window_focus_changed<C>(
         &mut self,
         focused: bool,
@@ -853,7 +729,6 @@ impl KeyHoldWatchdog {
         released
     }
 
-    /// 使用默认平台硬件探测函数 [`is_key_physical_down`] 执行一次看门狗步进。
     pub fn poll<C>(&mut self, now: Instant, on_release: C) -> Vec<(PhysicalKey, KeyReleaseReason)>
     where
         C: FnMut(PhysicalKey, KeyReleaseReason),
@@ -862,7 +737,6 @@ impl KeyHoldWatchdog {
         self.poll_with_probe(now, focused, is_key_physical_down, on_release)
     }
 
-    /// 使用自定义硬件探测闭包执行一次看门狗步进（便于确定性单元测试）。
     pub fn poll_with_probe<F, C>(
         &mut self,
         now: Instant,
@@ -879,7 +753,6 @@ impl KeyHoldWatchdog {
             return Vec::new();
         }
 
-        // 窗口失焦时无需等待轮询间隔，立即触发释放回调防止卡死。
         if !window_focused {
             return self.on_window_focus_changed(false, on_release);
         }
@@ -909,7 +782,6 @@ impl KeyHoldWatchdog {
         released
     }
 
-    /// 启动独立于 UI 脏帧的后台看门狗线程，按 `interval`（默认 `50ms`）定期探测物理按键与聚焦态。
     #[must_use]
     pub fn spawn_thread<C>(interval: Duration, on_release: C) -> KeyHoldWatchdogHandle
     where
@@ -918,7 +790,6 @@ impl KeyHoldWatchdog {
         Self::spawn_thread_with_probe(interval, is_key_physical_down, on_release)
     }
 
-    /// 启动带自定义探测函数的独立后台看门狗线程（便于跨平台测试线程生命周期与异步自愈）。
     #[must_use]
     pub fn spawn_thread_with_probe<F, C>(
         interval: Duration,
@@ -989,7 +860,6 @@ impl KeyHoldWatchdog {
     }
 }
 
-/// 独立后台看门狗线程的控制句柄，离开作用域时自动停止并回收线程。
 pub struct KeyHoldWatchdogHandle {
     stop: Arc<AtomicBool>,
     focused: Arc<AtomicBool>,
@@ -1007,7 +877,6 @@ impl core::fmt::Debug for KeyHoldWatchdogHandle {
 }
 
 impl KeyHoldWatchdogHandle {
-    /// 将物理按键加入后台看门狗监控集合。
     pub fn track_key_down(&self, key: PhysicalKey) {
         if let Ok(mut keys) = self.held.lock() {
             if !keys.contains(&key) {
@@ -1016,19 +885,16 @@ impl KeyHoldWatchdogHandle {
         }
     }
 
-    /// 将已正常释放的按键移出后台监控集合。
     pub fn mark_key_up(&self, key: PhysicalKey) {
         if let Ok(mut keys) = self.held.lock() {
             keys.retain(|&k| k != key);
         }
     }
 
-    /// 更新窗口聚焦状态标志；失焦后后台线程将在下一个周期内触发释放回调。
     pub fn set_window_focused(&self, focused: bool) {
         self.focused.store(focused, Ordering::Release);
     }
 
-    /// 主动停止并等待后台看门狗线程退出。
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Release);
         if let Some(handle) = self.join.take() {
@@ -1062,21 +928,17 @@ mod tests {
     fn wrap_filter_ignores_injected_packets_and_emits_pure_deltas() {
         let mut filter = PointerWrapFilter::new();
 
-        // 首帧建立锚点，不发射增量。
         assert_eq!(filter.feed(RawPointerSample::hardware(100, 200)), None);
         assert_eq!(filter.last_pos(), Some((100, 200)));
 
-        // 正常硬件位移输出纯增量。
         assert_eq!(
             filter.feed(RawPointerSample::hardware(115, 192)),
             Some(PointerDelta::new(15, -8))
         );
 
-        // 任意独立软件注入包均被忽略且不污染基准锚点。
         assert_eq!(filter.feed(RawPointerSample::injected(500, 500)), None);
         assert_eq!(filter.last_pos(), Some((115, 192)));
 
-        // 后续硬件包仍基于旧硬件基准计算。
         assert_eq!(
             filter.feed(RawPointerSample::hardware(120, 200)),
             Some(PointerDelta::new(5, 8))
@@ -1088,24 +950,20 @@ mod tests {
         let mut filter = PointerWrapFilter::new();
         assert_eq!(filter.feed(RawPointerSample::hardware(1910, 540)), None);
 
-        // 靠近右边缘触发穿屏回卷至左侧 (10, 540)。
         filter.begin_wrap(1910, 540, 10, 540);
         assert_eq!(filter.pending_wrap(), Some((10, 540)));
         assert_eq!(filter.wrap_origin(), Some((1910, 540)));
 
-        // 穿屏前滞留在消息队列的在飞旧包应被静默丢弃。
         assert_eq!(filter.feed(RawPointerSample::hardware(1915, 542)), None);
         assert_eq!(filter.feed(RawPointerSample::hardware(1919, 543)), None);
         assert_eq!(filter.stale_packets_dropped(), 2);
         assert_eq!(filter.pending_wrap(), Some((10, 540)));
 
-        // SetCursorPos 产生的注入包命中目标容差圈：校准锚点并解除挂起，但不发射巨幅跳变。
         assert_eq!(filter.feed(RawPointerSample::injected(10, 540)), None);
         assert_eq!(filter.pending_wrap(), None);
         assert_eq!(filter.wrap_origin(), None);
         assert_eq!(filter.last_pos(), Some((10, 540)));
 
-        // 穿屏后的真实硬件移动产出干净纯增量。
         assert_eq!(
             filter.feed(RawPointerSample::hardware(18, 536)),
             Some(PointerDelta::new(8, -4))
@@ -1118,7 +976,6 @@ mod tests {
         assert_eq!(filter.feed(RawPointerSample::hardware(1900, 500)), None);
 
         filter.begin_wrap(1900, 500, 20, 500);
-        // 假设注入包被系统合并，首个硬件包已从目标 (20, 500) 向右移动 12px 到达 (32, 505)。
         assert_eq!(
             filter.feed(RawPointerSample::hardware(32, 505)),
             Some(PointerDelta::new(12, 5))
@@ -1137,7 +994,6 @@ mod tests {
         assert_eq!(filter.feed(RawPointerSample::hardware(1902, 500)), None);
         assert_eq!(filter.pending_wrap(), Some((20, 500)));
 
-        // 第 3 个在飞旧包超过上限 2，触发自愈并重新锚定。
         assert_eq!(filter.feed(RawPointerSample::hardware(1905, 500)), None);
         assert_eq!(filter.pending_wrap(), None);
         assert_eq!(filter.last_pos(), Some((1905, 500)));
@@ -1171,7 +1027,6 @@ mod tests {
             (-1795, 100)
         );
 
-        // 非法缩放因子安全回退为 1.0。
         let invalid_scale = sample_monitor(0, 0, 1920, 1080, f64::NAN);
         assert_eq!(
             logical_to_physical_cursor_pos(50.4, 50.6, &invalid_scale),
@@ -1190,7 +1045,6 @@ mod tests {
 
         let t0 = Instant::now();
         let mut events = Vec::new();
-        // 首次轮询：两键均处于物理按下态，不应误释放。
         let first = watchdog.poll_with_probe(
             t0,
             true,
@@ -1200,7 +1054,6 @@ mod tests {
         assert!(first.is_empty());
         assert!(events.is_empty());
 
-        // 未满 50ms（仅过 30ms）：即使底层探测会返回 false，也不应提前轮询。
         let too_soon = watchdog.poll_with_probe(
             t0 + Duration::from_millis(30),
             true,
@@ -1210,7 +1063,6 @@ mod tests {
         assert!(too_soon.is_empty());
         assert_eq!(watchdog.held_keys().len(), 2);
 
-        // 达到 50ms：Space 物理松开，MouseLeft 仍按住。
         let at_50ms = watchdog.poll_with_probe(
             t0 + Duration::from_millis(50),
             true,
@@ -1237,7 +1089,6 @@ mod tests {
         let t0 = Instant::now();
         let _ = watchdog.poll_with_probe(t0, true, |_| Some(true), |_, _| {});
 
-        // 仅过 5ms 即失焦：无需等待 50ms 间隔，立即全部释放。
         let mut released = Vec::new();
         let result = watchdog.poll_with_probe(
             t0 + Duration::from_millis(5),
@@ -1286,7 +1137,6 @@ mod tests {
         handle.track_key_down(PhysicalKey::Space);
         physical_down.store(false, Ordering::Release);
 
-        // 等待后台线程独立触发释放，最多轮询 300ms。
         let deadline = Instant::now() + Duration::from_millis(300);
         while Instant::now() < deadline {
             if let Ok(guard) = released.lock() {

@@ -1,13 +1,3 @@
-//! 爆炸视图（Exploded View）在 `AppRuntime` 侧的宿主接线与输入仲裁实现。
-//!
-//! 负责串联：
-//! - 独立于 `if docked` 门控的 2D 悬浮 HUD 预拦截（`Undocked` 模式 100% 可用且零穿透）；
-//! - 默认无锁三轨并行交互仲裁（`Lock Camera` 与 `Pick Mode` 解耦）；
-//! - 集中式 `captured_exploded_layer` 跨帧锁面（覆盖 `Router` 捕获、`reduce_pointer` 托管拖拽与
-//!   `DragSessionArbitrator`）与掠射角奇异防护；
-//! - 检查器逐层双通道拾取（含可见图元与 `clip` 校验）与 Elements 树双向联动；
-//! - 非侵入键盘仲裁（全局 `Ctrl/Cmd+Shift+E` / `Alt+R`、3D 视口/HUD 作用域单键 `R`、`Esc` 礼让宿主浮层）。
-
 use unbound_devtools::{
     EXPLODED_VIEWPORT_FOCUS_ID, ExplodedHudControl, ExplodedZBand, decode_exploded_hud_key,
     emit_exploded_hud_with_text_ctx, is_exploded_hud_focus_id, is_exploded_hud_key,
@@ -25,14 +15,10 @@ use crate::exploded_view::{
 use crate::{AppKey, AppRuntime, Application, DirtyFlags, Modifiers};
 use unbound_theme::ThemeKind;
 
-/// 爆炸视图下宿主指针坐标的 3D 射线解析结果。
 #[derive(Copy, Clone, Debug)]
 pub(crate) enum ExplodedHostPointer {
-    /// 爆炸视图未激活，直接按原 2D 坐标透传。
     PassThrough2D,
-    /// 处于冻结态或近侧面掠射死区，阻断本次向宿主派发。
     Blocked,
-    /// 经 3D 射线或跨帧锁定平面解析出的 `(window_pos, host_pos, plane)`。
     Mapped {
         window_pos: Vec2,
         host_pos: Vec2,
@@ -41,36 +27,30 @@ pub(crate) enum ExplodedHostPointer {
 }
 
 impl<A: Application> AppRuntime<A> {
-    /// 只读访问爆炸视图状态。
     #[must_use]
     pub const fn exploded_view(&self) -> &ExplodedViewState {
         &self.exploded_view
     }
 
-    /// 可变访问爆炸视图状态。
     pub fn exploded_view_mut(&mut self) -> &mut ExplodedViewState {
         &mut self.exploded_view
     }
 
-    /// 当前是否处于爆炸视图激活态（含进入/退出过渡期间）。
     #[inline]
     #[must_use]
     pub const fn is_exploded_view_active(&self) -> bool {
         self.exploded_view.is_active()
     }
 
-    /// 返回当前帧已生成的 GPU 爆炸视图配置（未激活时返回 `None`，保持零开销 2D 路径）。
     #[must_use]
     pub fn exploded_view_gpu_config(&self) -> Option<&unbound_gpu::ExplodedViewConfig> {
         self.exploded_view.last_gpu_config.as_ref()
     }
 
-    /// 将当前帧爆炸视图渲染配置同步到 `unbound-gpu::Renderer`。
     pub fn sync_renderer_exploded_view(&self, renderer: &mut Renderer) {
         renderer.set_exploded_view(self.exploded_view.last_gpu_config.clone());
     }
 
-    /// 返回当前是否启用减弱动态效果（平台系统设置或运行时 `MotionPolicy` 覆写）。
     #[inline]
     pub(crate) fn exploded_reduced_motion(&self) -> bool {
         self.ctx
@@ -78,10 +58,6 @@ impl<A: Application> AppRuntime<A> {
             .should_snap_for(unbound_anim::MotionCategory::Movement, false)
     }
 
-    /// 构造当前爆炸视图的只读图层清单（未激活时返回 `None`）。
-    ///
-    /// 清单按层号升序给出每层的 ZBand、树深、图元/节点计数、背景判定、主色与展示名，
-    /// 供 Agent 读取与开发者导出 `layers.json`（零额外编译、零磁盘 I/O）。
     #[must_use]
     pub fn exploded_layer_manifest(&self) -> Option<crate::exploded_layers::ExplodedLayerManifest> {
         if !self.exploded_view.is_active() {
@@ -102,21 +78,18 @@ impl<A: Application> AppRuntime<A> {
         ))
     }
 
-    /// 序列化当前爆炸视图图层清单为 JSON（未激活时返回 `None`）。
     #[must_use]
     pub fn exploded_layer_manifest_json(&self) -> Option<String> {
         self.exploded_layer_manifest()
             .map(|manifest| crate::exploded_layers::layer_manifest_json(&manifest))
     }
 
-    /// 切换爆炸视图开关，返回切换后是否处于激活态。
     pub fn toggle_exploded_view(&mut self) -> bool {
         let next = !self.exploded_view.is_active();
         self.set_exploded_view_enabled(next);
         self.exploded_view.is_active()
     }
 
-    /// 显式开启或关闭爆炸视图（受 `host_capabilities.devtools` 与 `devtools_policy` 总开关门控）。
     pub fn set_exploded_view_enabled(&mut self, enabled: bool) {
         let reduced = self.exploded_reduced_motion();
         if enabled {
@@ -168,7 +141,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 平滑飞镜聚焦至指定 Elements 节点（用于树行双击或聚焦按钮；单击树行不调用本函数以保持视角稳定）。
     pub fn focus_exploded_node(&mut self, node_key: u64) -> bool {
         if !self.exploded_view.is_active() {
             return false;
@@ -179,7 +151,6 @@ impl<A: Application> AppRuntime<A> {
             .last_snapshot()
             .and_then(|snap| snap.nodes.iter().find(|n| n.key == node_key))
             .map(|n| {
-                // `snapshot.nodes` 在 Left 停靠下可能已平移 `+host_offset`，先还原回宿主内容本地坐标。
                 let host_rect = n.world_rect.translate(-host_vp.origin);
                 (host_rect, n.exploded_layer)
             })
@@ -206,7 +177,6 @@ impl<A: Application> AppRuntime<A> {
         true
     }
 
-    /// 将当前爆炸视图的 `ExplodedRaycastResolver` 同步到宿主 `Router`（关闭时置 `None` 恢复 2D 零开销路径）。
     pub(crate) fn sync_exploded_router_resolver(&mut self) {
         if !self.exploded_view.is_active() {
             if self.router.exploded_resolver().is_some() {
@@ -220,10 +190,6 @@ impl<A: Application> AppRuntime<A> {
         self.router.set_exploded_resolver(Some(resolver));
     }
 
-    /// 检查器 3D 逐层双通道拾取：
-    /// 自近向远在可见层 `L` 优先命中该层 `HitRegion`，否则检测 `node.exploded_layer == L`、
-    /// `node.world_rect.contains_point(host_p_2d)`、实际发射了可见图元且通过 `node.clip` 裁剪校验的最深节点；
-    /// 仅在 `Pick Mode` 且全无可见命中时回退最近容器。
     #[must_use]
     pub(crate) fn pick_exploded_inspector_node(
         &self,
@@ -301,7 +267,6 @@ impl<A: Application> AppRuntime<A> {
             if !node.world_rect.contains_point(host_pos) {
                 continue;
             }
-            // 强制校验交点位于该节点有效 `clip` 裁剪区内，杜绝滚动溢出不可见区域被误命中。
             if let Some(clip) = node.clip {
                 if !clip.contains_point(host_pos) {
                     continue;
@@ -319,7 +284,6 @@ impl<A: Application> AppRuntime<A> {
         best.map(|(_, k)| k)
     }
 
-    /// 与 `inspector.rs` 前序遍历规则一致，为无显式键的 `NodeId` 计算确定性高位合成键。
     pub(crate) fn synthetic_key_for_world_node(&self, target: NodeId) -> u64 {
         let root = self.world.root();
         if root.is_none() {
@@ -341,7 +305,6 @@ impl<A: Application> AppRuntime<A> {
         find_world_node_by_key_in_world(&self.world, key)
     }
 
-    /// 独立于 `if docked` 门控的 2D HUD 指针移动预拦截（确保 `Undocked` 模式下 100% 可用且零穿透）。
     pub(crate) fn handle_exploded_hud_pointer_move(&mut self, pos: Vec2) -> Option<DirtyFlags> {
         if !self.exploded_view.is_active() {
             return None;
@@ -376,7 +339,6 @@ impl<A: Application> AppRuntime<A> {
         None
     }
 
-    /// 统一执行单个 3D 爆炸视图 HUD 控件语义动作（指针点击、键盘 `Space`/`Enter` 与弹出菜单确认共享）。
     pub(crate) fn apply_exploded_hud_control_action(
         &mut self,
         control: ExplodedHudControl,
@@ -439,7 +401,6 @@ impl<A: Application> AppRuntime<A> {
         flags
     }
 
-    /// Step 4f 键盘 `Space`/`Enter` 激活当前聚焦的 3D 爆炸视图 HUD 控件。
     pub(crate) fn handle_exploded_hud_control_key_action(
         &mut self,
         target_key: u64,
@@ -454,7 +415,6 @@ impl<A: Application> AppRuntime<A> {
         Some(self.apply_exploded_hud_control_action(control))
     }
 
-    /// 独立于 `if docked` 门控的 2D HUD 指针按下预拦截。
     pub(crate) fn handle_exploded_hud_pointer_down(
         &mut self,
         pos: Vec2,
@@ -501,7 +461,6 @@ impl<A: Application> AppRuntime<A> {
         Some(DirtyFlags::PAINT)
     }
 
-    /// 独立于 `if docked` 门控的 2D HUD 指针抬起预拦截（吞噬配对 `pointer_up` 与滑块拖拽结束）。
     pub(crate) fn handle_exploded_hud_pointer_up(
         &mut self,
         _pos: Vec2,
@@ -525,7 +484,6 @@ impl<A: Application> AppRuntime<A> {
         None
     }
 
-    /// 独立于 `if docked` 门控的 2D HUD 滚轮预拦截（防止在 HUD 胶囊或弹出菜单上滚动穿透至 3D 相机/宿主）。
     pub(crate) fn handle_exploded_hud_wheel(
         &mut self,
         pos: Vec2,
@@ -572,7 +530,6 @@ impl<A: Application> AppRuntime<A> {
         Some(DirtyFlags::PAINT)
     }
 
-    /// 在 `Router::regions` 中按 2D 屏幕坐标拾取位于 `DEBUG_LAYER` 的爆炸视图 HUD 控件键。
     fn pick_exploded_hud_key(&self, pos: Vec2) -> Option<u64> {
         let mut best: Option<((u32, u32, usize), u64)> = None;
         for (idx, region) in self.router.regions().iter().enumerate() {
@@ -590,7 +547,6 @@ impl<A: Application> AppRuntime<A> {
         if let Some((_, key)) = best {
             return Some(key);
         }
-        // 保底命中几何检查（防止尚未刷新 regions 的首帧穿透）。
         let layout = &self.exploded_view.last_hud_layout;
         if layout
             .filter_menu_rect
@@ -635,7 +591,6 @@ impl<A: Application> AppRuntime<A> {
             })
     }
 
-    /// 默认无锁三轨交互：在 2D HUD 之后、宿主 `Router` 之前处理相机手势按下。
     pub(crate) fn handle_exploded_camera_pointer_down(
         &mut self,
         pos: Vec2,
@@ -650,7 +605,6 @@ impl<A: Application> AppRuntime<A> {
         }
         match button {
             PointerButton::Right => {
-                // 右键按下先进入 Pending：位移 >= 4px 转 Orbit/Pan 并吞噬 up；< 4px 放行右键上下文菜单或 Shift+右键 inspect_at。
                 self.exploded_view.gesture = ExplodedCameraGesture::PendingRight {
                     start: pos,
                     shift: self.current_modifiers.shift,
@@ -659,7 +613,6 @@ impl<A: Application> AppRuntime<A> {
                 Some(DirtyFlags::PAINT)
             }
             PointerButton::Middle => {
-                // 中键直接进入相机平移，爆炸视图内优先于 auto_scroll。
                 self.exploded_view.gesture = ExplodedCameraGesture::Pan {
                     last: pos,
                     button: PointerButton::Middle,
@@ -671,7 +624,6 @@ impl<A: Application> AppRuntime<A> {
                 if self.current_modifiers.alt
                     && !self.inspector.devtools().pick_mode.is_active() =>
             {
-                // Alt+左键：>= 4px 轨道旋转，< 4px 快捷拾取并展开 Elements 树而不点击宿主。
                 self.exploded_view.gesture = ExplodedCameraGesture::PendingAltLeft { start: pos };
                 self.exploded_view.transition = None;
                 Some(DirtyFlags::PAINT)
@@ -680,7 +632,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 处理爆炸视图相机手势拖拽移动（Orbit / Pan）与 `>= 4px` slop 阈值升级。
     pub(crate) fn handle_exploded_camera_pointer_move(&mut self, pos: Vec2) -> Option<DirtyFlags> {
         if !self.exploded_view.is_active() {
             return None;
@@ -770,10 +721,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 处理爆炸视图相机手势抬起：
-    /// - 已触发 Orbit/Pan 时严格吞噬配对 `pointer_up`（杜绝宿主弹出上下文菜单）；
-    /// - 右键位移 `< 4px` 时：含 Shift 执行 3D `inspect_at`，不含 Shift 按常规右键点击放行宿主；
-    /// - `Alt + 左键` 位移 `< 4px` 时：直接选中并展开 Elements 树而不触发宿主点击。
     pub(crate) fn handle_exploded_camera_pointer_up(
         &mut self,
         pos: Vec2,
@@ -789,7 +736,6 @@ impl<A: Application> AppRuntime<A> {
                 if b == button =>
             {
                 self.exploded_view.gesture = ExplodedCameraGesture::None;
-                // 严格吞噬配对 pointer_up，禁止泄露给宿主右键菜单。
                 Some(DirtyFlags::PAINT)
             }
             ExplodedCameraGesture::PendingRight { shift, .. } if button == PointerButton::Right => {
@@ -802,7 +748,6 @@ impl<A: Application> AppRuntime<A> {
                 {
                     return Some(DirtyFlags::PAINT);
                 }
-                // 位移 < 4px 的常规右键点击：以 3D 射线重放给宿主。
                 let mut flags = self.dispatch_host_right_click_through_exploded(pos);
                 flags = flags.merge(DirtyFlags::PAINT);
                 Some(flags)
@@ -854,11 +799,6 @@ impl<A: Application> AppRuntime<A> {
         flags
     }
 
-    /// 处理爆炸视图滚轮仲裁：
-    /// - `Ctrl/Cmd + 滚轮`（未锁相机）：缩放 3D 相机；
-    /// - 冻结态下普通滚轮：若未锁相机则缩放相机，绝不转发给宿主；
-    /// - 普通滚轮指向 3D 空白背景（未命中任何宿主可滚动区且未锁相机）：回退缩放 3D 相机；
-    /// - 普通滚轮命中宿主可滚动区：返回 `None` 交由宿主滚动区正常滚动。
     pub(crate) fn handle_exploded_camera_wheel(
         &mut self,
         pos: Vec2,
@@ -918,7 +858,6 @@ impl<A: Application> AppRuntime<A> {
         None
     }
 
-    /// 爆炸视图非阻断 3D 悬停高亮刷新（仅爆炸视图激活时更新 `hovered_3d_node_key`，零污染 2D 非 Pick）。
     pub(crate) fn update_exploded_3d_hover(&mut self, pos: Vec2) -> bool {
         if !self.exploded_view.is_active() {
             return false;
@@ -939,7 +878,6 @@ impl<A: Application> AppRuntime<A> {
         false
     }
 
-    /// 统一解析爆炸视图下的宿主指针坐标（含跨帧锁面与掠射角奇异防护）。
     pub(crate) fn resolve_exploded_host_pointer(
         &mut self,
         screen_pos: Vec2,
@@ -954,7 +892,6 @@ impl<A: Application> AppRuntime<A> {
         let host_vp = self.devtools_content_viewport();
         let resolver = self.exploded_view.build_raycast_resolver(host_vp);
 
-        // 1. 若当前存在已锁定的跨帧拖拽平面，跳过多平面遍历、仅与起始平面求交（含掠射角与 ±2x 保护）。
         if let Some(locked_layer) = self.exploded_view.captured_exploded_layer {
             let fallback = self.exploded_view.last_valid_locked_host_pos;
             if let Some(hit) = resolver.intersect_locked_plane(screen_pos, locked_layer, fallback) {
@@ -968,12 +905,10 @@ impl<A: Application> AppRuntime<A> {
             return ExplodedHostPointer::Blocked;
         }
 
-        // 2. 新发起点击处于近侧面掠射死区时抑制宿主点击，仅放行相机手势转出。
         if is_down && self.exploded_view.camera.is_grazing_view() {
             return ExplodedHostPointer::Blocked;
         }
 
-        // 3. 常规按层射线求交。
         if let Some(hit) = resolver.pick_host_region(
             self.router.regions(),
             self.router.exploded_layer_index(),
@@ -986,7 +921,6 @@ impl<A: Application> AppRuntime<A> {
             };
         }
 
-        // 未命中任何宿主热区：若为非点击移动，回落至 layer 0 平面（或在掠射时保持安全坐标）。
         if let Some(hit) = resolver.intersect_locked_plane(
             screen_pos,
             0,
@@ -1002,7 +936,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 检查 `pointer_down` 之后宿主是否进入了任一捕获/托管拖拽源；若是，立即锁定 `captured_exploded_layer`。
     pub(crate) fn sync_exploded_capture_after_host_down(
         &mut self,
         plane: Option<ExplodedPlaneHit>,
@@ -1020,7 +953,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 检测 `reduce_pointer` 托管拖拽（`LogicalScrollbar` / `active_context_menu_slider_drag` / `active_split_drag`）。
     #[must_use]
     pub(crate) fn has_active_exploded_managed_drag(&self) -> bool {
         if self.active_split_drag.is_some() || self.active_context_menu_slider_drag.is_some() {
@@ -1034,7 +966,6 @@ impl<A: Application> AppRuntime<A> {
         })
     }
 
-    /// 在异常取消、外拖交接或窗口失焦路径上强制清零全部爆炸视图捕获与手势态。
     pub(crate) fn clear_exploded_capture_and_gestures(&mut self) {
         self.exploded_view.clear_capture();
         self.exploded_view.gesture = ExplodedCameraGesture::None;
@@ -1043,7 +974,6 @@ impl<A: Application> AppRuntime<A> {
         self.exploded_view.hud.pressed_key = None;
     }
 
-    /// 复位爆炸视图相机与自适应层间距（供 `EXPLODED_VIEW_RESET_CAMERA` 统一命令调用）。
     pub(crate) fn reset_exploded_camera(&mut self) -> DirtyFlags {
         let reduced = self.exploded_reduced_motion();
         self.exploded_view.last_host_content_vp = self.devtools_content_viewport();
@@ -1054,8 +984,6 @@ impl<A: Application> AppRuntime<A> {
         DirtyFlags::PAINT
     }
 
-    /// 爆炸视图 `Esc` 安全退出仲裁：严格礼让 IME 预编辑、活跃按压会话、宿主浮层及聚焦态 DevTools 的退栈阶梯，
-    /// 仅在无更高优先级消费者时先退 Pick Mode 再兜底退出 3D 爆炸视图。
     pub(crate) fn handle_exploded_escape(
         &mut self,
         key: AppKey,
@@ -1103,13 +1031,11 @@ impl<A: Application> AppRuntime<A> {
         Some(DirtyFlags::LAYOUT | DirtyFlags::PAINT)
     }
 
-    /// 判断当前焦点是否位于 3D 爆炸视口或其双胶囊 HUD `FocusScope` 内。
     #[must_use]
     pub fn is_exploded_viewport_or_hud_scope_focused(&self) -> bool {
         self.exploded_view.is_active() && self.focus.focused().is_some_and(is_exploded_hud_focus_id)
     }
 
-    /// 将焦点切入 3D 爆炸视口节点（供测试与键盘入口使用）。
     pub fn focus_exploded_viewport(&mut self, cause: FocusCause) -> bool {
         if !self.exploded_view.is_active() {
             return false;
@@ -1131,14 +1057,6 @@ impl<A: Application> AppRuntime<A> {
         true
     }
 
-    /// 3D 爆炸视口与双胶囊 HUD 作用域专属键盘交互（严格限 3D 视口或 HUD `FocusScope` 聚焦时触发）：
-    /// - `[` / `]`：微调层间距（`Shift` 精细步进 `1px`，默认 `4px`）；
-    /// - `S`：切换当前选中/悬停层的 `Solo` 隔离态；
-    /// - 裸 `R`：复位 3D 相机（严禁在文本输入、宿主未聚焦或其余检查视图作用域抢键；全局保留 `Alt+R`）；
-    /// - `1` / `2` / `3`：切换 `Iso` / `Top` / `Side` 视角预设；
-    /// - `+` / `=` / `-` / `0`：缩放相机与重置缩放（未锁相机）；
-    /// - `Shift + 方向键`：平移相机（未锁相机）；
-    /// - 未被 Roving 消费的裸方向键：旋转相机（或焦点在 `ZSpacingSlider` 时 `Up`/`Down` 微调层间距）。
     pub(crate) fn handle_exploded_viewport_key(
         &mut self,
         key: AppKey,
@@ -1291,8 +1209,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 发射独立于 `if docked` 门控的双胶囊 2D 悬浮 HUD 到 2D 叠加段（`DEBUG_LAYER = 255`），
-    /// 并同步回放无头 `FocusPayload` 接入宿主 `FocusTree`/`FocusManager` 与 `SubElement::FocusRing`。
     pub(crate) fn emit_exploded_hud_overlay(
         &mut self,
         host_content_vp: Rect,
@@ -1369,7 +1285,6 @@ impl<A: Application> AppRuntime<A> {
     }
 }
 
-/// 在 `UiWorld` 中按显式键或 `inspector.rs` 前序高位合成键查找 `NodeId`（不借用整棵 `AppRuntime`）。
 pub(crate) fn find_world_node_by_key_in_world(
     world: &unbound_world::UiWorld,
     key: u64,

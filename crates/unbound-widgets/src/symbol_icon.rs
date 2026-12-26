@@ -1,9 +1,3 @@
-//! 符号字体图标（`SymbolIcon`）。
-//!
-//! 对齐 WinUI 3 `SymbolIcon`：基于 Fluent 符号字体码位（如 Settings `U+E713`）
-//! 居中绘制单色主题图标字形；当外部字形塑形回调返回空时，通过统一图标渲染管线发射
-//! [`IconDrawCommand`] 交由宿主 [`crate::icon_renderer::IconEmitContext`] 经符号字体塑形
-//! 并在无字体时确定性回退至内置 `FluentIcon`，在 24 态下保持恒定图元与图标指令数。
 
 use std::borrow::Cow;
 
@@ -23,32 +17,23 @@ use crate::primitive::{glyphs as emit_glyphs, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 图标槽位圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const ICON_RADIUS: f32 = 4.0;
-/// 默认符号图标字号（逻辑像素）。
 const DEFAULT_FONT_SIZE: f32 = 20.0;
 
-/// 符号图标描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SymbolIconDesc {
-    /// 图标外框矩形。
     pub rect: Rect,
-    /// 符号字体字形字符串（如 `"\u{E713}"`）。
     pub glyph: String,
-    /// 图标字号（逻辑像素）。
     pub font_size: f32,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl SymbolIconDesc {
-    /// 从类型化 [`Symbol`] 枚举创建符号图标描述符。
     #[must_use]
     pub fn from_symbol(rect: Rect, symbol: Symbol) -> Self {
         Self::new(rect, symbol.glyph())
     }
 
-    /// 从统一图标源 [`SymbolIconSource`] 创建符号图标描述符。
     #[must_use]
     pub fn from_source(rect: Rect, source: SymbolIconSource) -> Self {
         Self {
@@ -59,7 +44,6 @@ impl SymbolIconDesc {
         }
     }
 
-    /// 创建符号图标描述符。
     #[must_use]
     pub fn new(rect: Rect, glyph: impl Into<String>) -> Self {
         Self {
@@ -70,33 +54,28 @@ impl SymbolIconDesc {
         }
     }
 
-    /// 设置图标字号（最小钳制为 `1.0`）。
     #[must_use]
     pub fn with_font_size(mut self, font_size: f32) -> Self {
         self.font_size = font_size.max(1.0);
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（Settings 图标 `"\u{E713}"`，字号 `20.0`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "\u{E713}").with_font_size(DEFAULT_FONT_SIZE)
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 将已知 Segoe Fluent Icons 码位反查为类型化 [`Symbol`]，确保无字体时走精确 `FluentIcon` 回退。
 fn symbol_from_glyph(glyph: &str) -> Option<Symbol> {
     match glyph {
         "\u{E713}" => Some(Symbol::Settings),
@@ -136,13 +115,11 @@ fn symbol_from_glyph(glyph: &str) -> Option<Symbol> {
     }
 }
 
-/// 发射符号图标图元（不含字形塑形回调，直接经统一图标渲染管线延迟解析）。
 #[must_use]
 pub fn emit_symbol_icon(node: u64, desc: &SymbolIconDesc, state: ControlState) -> WidgetOutput {
     emit_symbol_icon_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射符号图标图元，优先使用外部字形塑形回调；若返回空则发射 [`IconDrawCommand`] 交由统一管线回退。
 #[must_use]
 pub fn emit_symbol_icon_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

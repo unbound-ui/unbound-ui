@@ -1,5 +1,4 @@
-//! lang-allow: 中文注释与文档
-//! 从 `lib.rs` 迁出的 `unbound-app` 核心单元测试模块。
+// lang-allow: 中文注释与文档
 
 use crate::ui_key;
 use crate::video::VideoSurfaceState;
@@ -211,8 +210,6 @@ fn frame_report_drains_managed_external_texture_ops_in_order() {
         .asset_hub_mut()
         .upload_external_texture(desc, vec![0u8; 16]);
     let logic_report = rt.step_logic_frame(0.0);
-    // `step_logic_frame` 无 GPU 消费方，会将本帧产生的通用外部纹理操作暂存到
-    // `deferred_managed_external_texture_ops`，留待下一次真正渲染帧 `frame()` 排空。
     assert!(logic_report.managed_external_texture_ops.is_empty());
     assert_eq!(rt.deferred_managed_external_texture_ops.len(), 1);
     assert!(matches!(
@@ -611,7 +608,6 @@ fn virtual_list_fixed_in_flex_grow_column_bounds_viewport_and_scrolls_down() {
         }
     }
 
-    // 200 行 × 32px = 6400px，远大于 400px 视口。
     let list = FixedVirtualList::new(200, 32.0);
     let calls = Arc::new(AtomicUsize::new(0));
     let app = NestedFlexVirtApp {
@@ -1123,7 +1119,6 @@ fn pointer_down_inside_overflowing_overlay_subtree_does_not_dismiss_before_click
                 ButtonDesc::new(Rect::new(10.0, 10.0, 80.0, 30.0), "Anchor"),
             );
             if state.open {
-                // 故意声明较矮的 bounds（高度 60），内部 5 个按钮自然排布会向下溢出该矩形。
                 let entry = OverlayEntry::popover(
                     20,
                     unbound_widgets::overlay::OverlayAnchor::Mounted(
@@ -1153,7 +1148,6 @@ fn pointer_down_inside_overflowing_overlay_subtree_does_not_dismiss_before_click
         bottom_btn
     );
 
-    // 模拟真实多帧点击：pointer_down → 帧重建 → pointer_up → 帧重建
     let pos = bottom_btn.center();
     let _ = rt.pointer_move(pos);
     let _ = rt.pointer_down(pos, PointerButton::Left);
@@ -1169,7 +1163,6 @@ fn pointer_down_inside_overflowing_overlay_subtree_does_not_dismiss_before_click
         "two-frame click on overflowing child button inside overlay must deliver Click"
     );
 
-    // 关闭后下一帧不应残留幽灵浮层，再次点击触发按钮打开应立即可见而非被误判为已关闭
     let anchor_center = rt.widget_rect(10).expect("anchor rect").center();
     let _ = rt.pointer_down(anchor_center, PointerButton::Left);
     let _ = rt.pointer_up(anchor_center, PointerButton::Left);
@@ -1205,12 +1198,10 @@ fn tree_view_recomputes_row_rects_under_clip_and_registers_scrollbar() {
         }
         fn view(&mut self, _: &(), v: &mut ViewBuilder<'_>) {
             v.column(1, |col| {
-                // 顶部 80px 占位栏，模拟标题栏与工具栏
                 col.button(
                     2,
                     ButtonDesc::new(Rect::new(0.0, 0.0, 240.0, 80.0), "TopBar"),
                 );
-                // 刻意传入 (0, 0) 原点描述符，验证发射阶段按布局后的真实原点重算行矩形
                 col.tree_view(
                     12,
                     TreeViewDesc::new(Rect::new(0.0, 0.0, 220.0, 140.0))
@@ -1250,7 +1241,6 @@ fn tree_view_recomputes_row_rects_under_clip_and_registers_scrollbar() {
     );
 
     let scene = rt.scene();
-    // 验证存在对齐 tree_rect 的 GPU 裁剪节点
     assert!(
         scene.clips.iter().any(|c| {
             (c.aabb_clip[0] - tree_rect.min().x).abs() < 0.5
@@ -1261,7 +1251,6 @@ fn tree_view_recomputes_row_rects_under_clip_and_registers_scrollbar() {
         "tree view must push a clip node matching its laid out bounds"
     );
 
-    // 验证第一行与第二行均严格落在 tree_rect 内部且受 clip 约束，未溢出到顶部 y = 0
     for row_id in [1001u64, 1002u64] {
         let (start, end) = scene
             .node_spans
@@ -1284,7 +1273,6 @@ fn tree_view_recomputes_row_rects_under_clip_and_registers_scrollbar() {
         }
     }
 
-    // 验证第 1002 行的前置分隔线与悬停填充
     let (div_start, div_end) = scene
         .node_spans
         .get(&(1002u64 ^ 0x5452_4545_0002))
@@ -1312,7 +1300,6 @@ fn tree_view_recomputes_row_rects_under_clip_and_registers_scrollbar() {
         Token::NONE.raw() as u32
     );
 
-    // 验证 10 行 × 28px = 280px > 140px 时注册滚轮区域并发射滚动条
     assert!(
         rt.scroll_regions()
             .iter()
@@ -1345,7 +1332,6 @@ fn address_bar_defaults_height_clips_path_and_search_and_keeps_search_text_insid
             EventOutcome::new(DirtyFlags::NONE)
         }
         fn view(&mut self, _: &(), v: &mut ViewBuilder<'_>) {
-            // 刻意传入 height = 0.0，验证 ViewBuilder::address_bar 默认回退至 32px
             let desc = AddressBarDesc::with_path_segments(
                 Rect::new(0.0, 0.0, 760.0, 0.0),
                 "C:/Workspace/Assets/Shaders",
@@ -1383,7 +1369,6 @@ fn address_bar_defaults_height_clips_path_and_search_and_keeps_search_text_insid
     let search_rect = layout.search_rect.expect("search rect");
     let scene = rt.scene();
 
-    // 验证路径区与搜索区均注册了对应的 GPU 裁剪节点
     assert!(
         scene.clips.iter().any(|c| {
             (c.aabb_clip[0] - layout.address_rect.min().x).abs() < 0.5
@@ -1399,7 +1384,6 @@ fn address_bar_defaults_height_clips_path_and_search_and_keeps_search_text_insid
         "address bar must push a clip node matching search_rect"
     );
 
-    // 验证路径区文本层受 clip 约束
     let (addr_start, addr_end) = scene
         .node_spans
         .get(&(30u64 ^ 0x4142_5458_0001))
@@ -1410,7 +1394,6 @@ fn address_bar_defaults_height_clips_path_and_search_and_keeps_search_text_insid
         assert_ne!(prim.clip_idx, CLIP_NONE, "address text must be clipped");
     }
 
-    // 验证搜索区占位文本层受 clip 约束、使用次级文本色且不越出 search_rect 右边界
     let (search_start, search_end) = scene
         .node_spans
         .get(&(30u64 ^ 0x4142_5458_0002))
@@ -1464,7 +1447,6 @@ fn zero_sized_address_bar_and_tree_view_fill_flex_parent_and_shrink_on_resize() 
                     .width(Dim::percent(100.0))
                     .height(Dim::percent(100.0)),
                 |root| {
-                    // 横向 flex 容器中的零宽地址栏应撑满剩余宽度，不得塌陷为 0px
                     root.container(
                         2,
                         RawNodeDesc::container()
@@ -1483,7 +1465,6 @@ fn zero_sized_address_bar_and_tree_view_fill_flex_parent_and_shrink_on_resize() 
                             );
                         },
                     );
-                    // 弹性主区内的零尺寸树视图应严格匹配父容器尺寸并随窗口缩放收缩
                     root.container(
                         5,
                         RawNodeDesc::container()
@@ -1532,7 +1513,6 @@ fn zero_sized_address_bar_and_tree_view_fill_flex_parent_and_shrink_on_resize() 
         tree_rect_large.height()
     );
 
-    // 缩小窗口后，弹性树视图与地址栏均必须随之收缩，不能被上一帧尺寸锁死
     rt.resize(Vec2::new(500.0, 320.0));
     rt.invalidate();
     let _ = rt.frame(0.0);
@@ -1589,7 +1569,6 @@ fn tree_view_wheel_sync_preserves_programmatic_scroll_and_applies_wheel_delta() 
     );
     let _ = rt.frame(0.0);
 
-    // 先触发一次滚轮滚动，建立运行时 ScrollState
     rt.wheel(Vec2::new(60.0, 60.0), Vec2::new(0.0, -1.0));
     let _ = rt.frame(0.0);
     let after_wheel = rt.app().tree_state.borrow().scroll_offset();
@@ -1598,7 +1577,6 @@ fn tree_view_wheel_sync_preserves_programmatic_scroll_and_applies_wheel_delta() 
         "wheel event must scroll tree view, got {after_wheel}"
     );
 
-    // 随后调用方通过程序化 scroll_by 滚动到更深位置，下一帧重绘不得被旧滚轮值覆盖
     let _ = rt.app().tree_state.borrow_mut().scroll_by(&desc, 120.0);
     let expected_prog = rt.app().tree_state.borrow().scroll_offset();
     rt.invalidate();
@@ -1609,7 +1587,6 @@ fn tree_view_wheel_sync_preserves_programmatic_scroll_and_applies_wheel_delta() 
         "programmatic scroll must not be overwritten by stale wheel offset: expected {expected_prog}, got {after_prog_frame}"
     );
 
-    // 再次触发滚轮时应从程序化偏移基线继续累加
     rt.wheel(Vec2::new(60.0, 60.0), Vec2::new(0.0, -1.0));
     let _ = rt.frame(0.0);
     let after_second_wheel = rt.app().tree_state.borrow().scroll_offset();
@@ -1656,7 +1633,6 @@ fn address_bar_active_edit_does_not_elide_and_shifts_by_scroll_x() {
         .copied()
         .expect("address edit text layer emitted");
     let prims = &scene.primitives[addr_start as usize..addr_end as usize];
-    // 活动编辑态不执行省略，应发射完整原文对应字形并按 scroll_x 左移起点（受 clip 裁剪）
     let bar_rect = rt.widget_rect(40).expect("address bar laid out");
     let layout = unbound_widgets::compute_layout(&AddressBarDesc::new(
         bar_rect,
@@ -1788,7 +1764,6 @@ fn widget_icon_external_textures_resolve_across_widgets_and_fallback_when_uncomm
     rt.asset_hub_mut()
         .commit_external_texture_slot(ready_h, Ok(63));
 
-    // 校验辅助函数本身：已提交返回 GPU 槽位，未提交退化为 None，矢量与 None 原样透传
     assert_eq!(
         resolve_widget_icon(rt.asset_hub(), WidgetIcon::external_texture(ready_h.0)),
         WidgetIcon::external_texture(63)
@@ -1980,7 +1955,6 @@ fn tabview_sub_hit_states_are_isolated_and_close_add_context_events_round_trip()
             .fill_token_or_uv
     };
 
-    // 1. 悬停标签 1 主体：仅标签 1 呈现悬停底色，标签 2 与所有关闭按钮均保持静息。
     rt.pointer_move(tab1_bg_point);
     let _ = rt.frame(0.016);
     assert_eq!(tab_bg_fill(&rt, 0), u32::from(tokens.tab_active.raw()));
@@ -1990,7 +1964,6 @@ fn tabview_sub_hit_states_are_isolated_and_close_add_context_events_round_trip()
     assert_eq!(close_bg_fill(&rt, 1), u32::from(Token::NONE.raw()));
     assert_eq!(add_bg_fill(&rt), u32::from(Token::NONE.raw()));
 
-    // 2. 悬停并按下标签 1 的关闭按钮 `×`：仅标签 1 的 `×` 呈现 HOVER / PRESSED，不串扰其他标签。
     rt.pointer_move(close1_center);
     let _ = rt.frame(0.032);
     assert_eq!(close_bg_fill(&rt, 1), u32::from(Token::HOVER.raw()));
@@ -2002,7 +1975,6 @@ fn tabview_sub_hit_states_are_isolated_and_close_add_context_events_round_trip()
     assert_eq!(close_bg_fill(&rt, 1), u32::from(Token::PRESSED.raw()));
     assert_eq!(close_bg_fill(&rt, 0), u32::from(Token::NONE.raw()));
 
-    // 3. 左键释放标签 1 的 `×`：发出关闭请求且不误切当前激活标签（仍为 0）。
     rt.pointer_up(close1_center, PointerButton::Left);
     assert_eq!(
         rt.context().take_tab_close_request(TABS_KEY),
@@ -2011,8 +1983,6 @@ fn tabview_sub_hit_states_are_isolated_and_close_add_context_events_round_trip()
     assert_eq!(rt.context().take_tab_close_request(TABS_KEY), None);
     assert_eq!(rt.context().tab_active(TABS_KEY), Some(0));
 
-    // 4. 鼠标中键点击标签 2：经统一快捷键引擎在松手阶段发出唯一一次 TAB_CLOSE_TARGET，不走旧旁路且不误切激活标签；
-    //    中键点击固定标签 3 不触发关闭。
     rt.pointer_move(tab2_bg_point);
     rt.pointer_down(tab2_bg_point, PointerButton::Middle);
     assert!(rt.application().close_target_commands.is_empty());
@@ -2034,7 +2004,6 @@ fn tabview_sub_hit_states_are_isolated_and_close_add_context_events_round_trip()
     assert_eq!(rt.application().close_target_commands.len(), 1);
     assert_eq!(rt.context().take_tab_close_request(TABS_KEY), None);
 
-    // 5. 悬停、按下并左键点击 `+` 按钮：复用 `ButtonVariant::Icon` 语义色并在释放后置位新建请求。
     rt.pointer_move(add_center);
     let _ = rt.frame(0.064);
     assert_eq!(add_bg_fill(&rt), u32::from(Token::HOVER.raw()));
@@ -2045,7 +2014,6 @@ fn tabview_sub_hit_states_are_isolated_and_close_add_context_events_round_trip()
     assert!(rt.context().take_tab_add_request(TABS_KEY));
     assert!(!rt.context().take_tab_add_request(TABS_KEY));
 
-    // 6. 右键点击标签 1：触发 ContextMenu 时 tab_context_target 精确返回标签 1，且不误切激活标签。
     rt.pointer_move(tab1_bg_point);
     rt.pointer_down(tab1_bg_point, PointerButton::Right);
     rt.pointer_up(tab1_bg_point, PointerButton::Right);
@@ -2064,7 +2032,6 @@ fn tabview_sub_hit_states_are_isolated_and_close_add_context_events_round_trip()
     assert_eq!(rt.context().tab_context_target(TABS_KEY), None);
     assert_eq!(rt.context().tab_active(TABS_KEY), Some(0));
 
-    // 7. 左键点击标签 1 主体：正常切换激活标签至 1；再点回标签 0 验证切换。
     rt.pointer_down(tab1_bg_point, PointerButton::Left);
     rt.pointer_up(tab1_bg_point, PointerButton::Left);
     assert_eq!(rt.context().tab_active(TABS_KEY), Some(1));
@@ -2199,7 +2166,6 @@ fn context_menu_win11_render_sub_hits_and_click_activation_round_trip() {
             EventOutcome::new(DirtyFlags::NONE)
         }
         fn view(&mut self, _: &(), v: &mut ViewBuilder<'_>) {
-            // 声明右键目标按钮节点（仅作测试场景上下文；键不能取 1，因 1 为语义根保留键，这里用 100）。
             v.button(
                 100,
                 unbound_widgets::ButtonDesc::new(Rect::new(0.0, 0.0, 80.0, 30.0), "Target"),
@@ -2241,7 +2207,6 @@ fn context_menu_win11_render_sub_hits_and_click_activation_round_trip() {
     rt.application_mut().ext_handle = Some(ext_h);
     rt.invalidate();
     let _ = rt.frame(0.0);
-    // 浮层（portal 层）在首帧挂载后次帧才进入图元收集，需再跑一帧才能断言 span。
     let _ = rt.frame(0.0);
 
     let widget_key = mix_key(MENU_KEY, 0x4354_584D);
@@ -2253,7 +2218,6 @@ fn context_menu_win11_render_sub_hits_and_click_activation_round_trip() {
         .expect("context menu primitive span");
     let menu_prims = &rt.scene().primitives[span.0 as usize..span.1 as usize];
 
-    // 1. 校验标签字形、ShortcutHint 快捷键纯弱文本（#1985 Plain 变体无键帽边框）、危险项前景色、禁用项前景色与外部彩色图标槽位。
     assert!(menu_prims.iter().any(|p| p.prim_type() == PrimType::Glyph
         && p.fill_token_or_uv == u32::from(Token::TEXT_PRIMARY.raw())));
     assert!(menu_prims.iter().any(|p| p.prim_type() == PrimType::Glyph
@@ -2274,7 +2238,6 @@ fn context_menu_win11_render_sub_hits_and_click_activation_round_trip() {
     assert!(menu_prims.iter().any(|p| p.prim_type() == PrimType::Image
         && p.border_token_or_tex == 88
         && p.fill_token_or_uv == u32::from(Token::NONE.raw())));
-    // 校验右键菜单自动接入 Win11 亚克力毛玻璃背板与 DWM 标准圆角。
     let menu_backdrop = rt
         .scene()
         .backdrops
@@ -2288,7 +2251,6 @@ fn context_menu_win11_render_sub_hits_and_click_activation_round_trip() {
     );
     assert!(menu_backdrop.z >= PORTAL_Z_BASE as u16);
 
-    // 精确计算各行中心点（与 Win11 4px 内边距、32px 项高与 9px 分隔线对齐）。
     let row0_center = Vec2::new(
         80.0 + 110.0,
         60.0 + MENU_PANEL_PADDING + CONTEXT_MENU_ITEM_HEIGHT * 0.5,
@@ -2328,7 +2290,6 @@ fn context_menu_win11_render_sub_hits_and_click_activation_round_trip() {
             .fill_token_or_uv
     };
 
-    // 2. 悬停与按下项 0：仅项 0 切换为 HOVER / PRESSED，危险项保持透明，且图元总数恒定。
     rt.pointer_move(row0_center);
     let _ = rt.frame(0.016);
     assert_eq!(rt.scene().primitives.len(), prim_count_idle);
@@ -2353,12 +2314,10 @@ fn context_menu_win11_render_sub_hits_and_click_activation_round_trip() {
         u32::from(Token::NONE.raw())
     );
 
-    // 3. 左键释放项 0：触发激活并被应用消费一次，二次读取返回 None。
     rt.pointer_up(row0_center, PointerButton::Left);
     assert_eq!(rt.application().activated_log, vec![0]);
     assert_eq!(rt.context().take_context_menu_activated(MENU_KEY), None);
 
-    // 4. 点击分隔线与禁用项：不触发激活。
     rt.pointer_move(sep_center);
     rt.pointer_down(sep_center, PointerButton::Left);
     rt.pointer_up(sep_center, PointerButton::Left);
@@ -2371,7 +2330,6 @@ fn context_menu_win11_render_sub_hits_and_click_activation_round_trip() {
     assert_eq!(rt.application().activated_log, vec![0]);
     assert_eq!(rt.context().take_context_menu_activated(MENU_KEY), None);
 
-    // 5. 点击危险项（索引 4）：精确回传 Some(4)。
     rt.pointer_move(danger_center);
     rt.pointer_down(danger_center, PointerButton::Left);
     rt.pointer_up(danger_center, PointerButton::Left);
@@ -2441,7 +2399,6 @@ fn tree_view_hover_on_other_row_after_selection_stays_stable_across_frames() {
     let row0_pos = Vec2::new(tree_rect.origin.x + 80.0, tree_rect.origin.y + row_h * 0.5);
     let row1_pos = Vec2::new(tree_rect.origin.x + 80.0, tree_rect.origin.y + row_h * 1.5);
 
-    // 1. 点击选中第 0 行（1001）。
     rt.pointer_move(row0_pos);
     rt.pointer_down(row0_pos, PointerButton::Left);
     rt.pointer_up(row0_pos, PointerButton::Left);
@@ -2454,7 +2411,6 @@ fn tree_view_hover_on_other_row_after_selection_stays_stable_across_frames() {
             .contains(&1001)
     );
 
-    // 2. 将指针移动到第 1 行（1002），校验事件与上下文即时同步且无滞后。
     rt.application_mut().move_events.clear();
     rt.pointer_move(row1_pos);
     assert_eq!(rt.context().hovered, Some(1002));
@@ -2473,7 +2429,6 @@ fn tree_view_hover_on_other_row_after_selection_stays_stable_across_frames() {
             .map(|p| p.fill_token_or_uv)
     };
 
-    // 3. 连续 6 帧（含静止帧与同行业内微移帧）验证 ctx.hovered 与选中/悬停高亮全程稳定无闪烁。
     for step in 0..6u32 {
         if step % 2 == 1 {
             rt.pointer_move(Vec2::new(row1_pos.x + step as f32, row1_pos.y));
@@ -2518,7 +2473,6 @@ fn col_grow_sets_zero_min_height_so_bottom_bar_stays_in_viewport() {
                 .height(Dim::percent(100.0));
             v.container(1, root_desc, |root| {
                 root.col_grow(2, 0.0, |middle| {
-                    // 超高子项模拟长内容列表，验证不会撑破父容器把底部状态栏挤出视口。
                     middle.button(
                         3,
                         ButtonDesc::new(Rect::new(0.0, 0.0, 200.0, 900.0), "Tall"),
@@ -2590,7 +2544,6 @@ fn app_context_window_hooks_enqueue_commands_and_cancel_drag() {
     let mut rt = AppRuntime::new(HookTestApp, Vec2::new(400.0, 300.0));
     let _ = rt.frame(0.0);
 
-    // 验证窗口钩子命令按序入队并可被运行器完整排空。
     let _ = rt.dispatch(AppEvent::Custom {
         id: 1,
         payload: String::new(),
@@ -2633,7 +2586,6 @@ fn app_context_window_hooks_enqueue_commands_and_cancel_drag() {
     );
     assert!(rt.drain_window_commands().is_empty());
 
-    // 按下按钮建立指针捕获，再经 AppContext::cancel_drag 清除捕获状态。
     let _ = rt.pointer_down(Vec2::new(30.0, 24.0), PointerButton::Left);
     assert_eq!(rt.context().pressed, Some(10));
     let _ = rt.dispatch(AppEvent::Custom {
@@ -2702,7 +2654,6 @@ fn title_bar_software_drag_suppresses_start_drag_and_dispatches_drag_events() {
     let mut rt = AppRuntime::new(SoftwareDragApp, Vec2::new(640.0, 360.0));
     let _ = rt.frame(0.0);
 
-    // Press inside the title bar drag region and drag across the threshold.
     let _ = rt.pointer_down(Vec2::new(120.0, 14.0), PointerButton::Left);
     let cmds_after_down = rt.drain_window_commands();
     assert!(
@@ -2728,7 +2679,6 @@ fn title_bar_software_drag_suppresses_start_drag_and_dispatches_drag_events() {
     let _ = rt.pointer_up(Vec2::new(180.0, 44.0), PointerButton::Left);
     assert!(rt.state().pointer_up);
 
-    // Double-click on the drag region still emits ToggleMaximize.
     let _ = rt.pointer_down(Vec2::new(120.0, 14.0), PointerButton::Left);
     let _ = rt.pointer_up(Vec2::new(120.0, 14.0), PointerButton::Left);
     let _ = rt.drain_window_commands();
@@ -2796,12 +2746,10 @@ fn os_appearance_and_lifecycle_events_update_snapshots_and_dispatch() {
     assert_eq!(rt.context().os_system_accent(), Some(accent));
     assert_eq!(rt.context().resolved_system_accent(), Some(accent));
 
-    // 关闭跟随系统强调色后，不改变内存快照但解析结果为 None。
     rt.context_mut().set_follow_system_accent(false);
     assert_eq!(rt.context().os_system_accent(), Some(accent));
     assert_eq!(rt.context().resolved_system_accent(), None);
 
-    // 显式覆盖色始终优先。
     let custom = unbound_math::Color::from_srgb8(0xAA, 0xBB, 0xCC, 0xFF);
     rt.context_mut().set_system_accent(Some(custom));
     assert_eq!(rt.context().resolved_system_accent(), Some(custom));
@@ -2942,12 +2890,10 @@ fn close_requested_can_be_intercepted_or_confirmed_and_moved_is_deduplicated() {
     rt.set_window_screen_origin((0, 0), unbound_platform::WindowId(42));
     rt.set_window_normal_bounds(Some(unbound_platform::ScreenRect::new(100, 120, 800, 600)));
 
-    // 拦截关闭：派发 CloseRequested 后不产生关窗命令。
     let _ = rt.request_close();
     assert_eq!(rt.app().close_requests, 1);
     assert!(rt.drain_window_commands().is_empty());
 
-    // 放行关闭：应用显式调用 close_window 后产生 CloseWindow 命令。
     let _ = rt.dispatch(AppEvent::Custom {
         id: 1,
         payload: String::new(),
@@ -2959,7 +2905,6 @@ fn close_requested_can_be_intercepted_or_confirmed_and_moved_is_deduplicated() {
         vec![WindowCommand::CloseWindow(unbound_platform::WindowId(42))]
     );
 
-    // 移动事件去重：连续相同坐标仅派发一次。
     let _ = rt.window_moved(240, 180);
     let _ = rt.window_moved(240, 180);
     let _ = rt.window_moved(320, 260);
@@ -3062,7 +3007,6 @@ fn procedural_grid_and_vertical_slider_layout_and_emit_cleanly() {
     assert!(slider_rect.height() >= 160.0);
     assert!(slider_rect.width() < slider_rect.height());
 
-    // 点击垂直滑块顶部应将值设为 max (100.0)。
     let top_click = Vec2::new(slider_rect.center().x, slider_rect.origin.y + 0.5);
     let _ = rt.pointer_move(top_click);
     let _ = rt.pointer_down(top_click, PointerButton::Left);
@@ -3110,7 +3054,6 @@ fn canvas_draw_list_emits_1200_primitives_with_single_taffy_node() {
 
     let mut rt = AppRuntime::new(DrawListApp, Vec2::new(800.0, 400.0));
     let _ = rt.frame(0.0);
-    // 仅存在根容器 + 1 个 CanvasDrawList Taffy 节点，绝不拆分出 1200 个子布局节点。
     assert_eq!(rt.world().len(), 2);
     assert!(rt.collector.primitives.len() >= 1200);
     assert_eq!(rt.collector.primitives.len(), 1200);
@@ -3182,7 +3125,6 @@ fn canvas_draw_list_batches_1000_plus_mixed_rects_glyphs_and_text_in_single_taff
 
     let mut rt = AppRuntime::new(MixedDrawListApp, Vec2::new(800.0, 1000.0));
     let _ = rt.frame(0.0);
-    // Only the root container + 1 CanvasDrawList Taffy node exist; zero extra layout nodes.
     assert_eq!(rt.world().len(), 2);
     assert!(
         rt.collector.primitives.len() > 1000,
@@ -3258,7 +3200,6 @@ fn canvas_tile_layer_emits_zero_taffy_nodes_with_filter_affine_and_stale_dim() {
     *rt.state_mut() = Some(handle);
     let _ = rt.frame(0.0);
 
-    // 仅存在根容器 1 个 Taffy 节点，canvas_tile_layer 零节点直通发射。
     assert_eq!(rt.world().len(), 1);
     assert_eq!(rt.collector.primitives.len(), 2);
     assert_eq!(rt.collector.payloads.len(), 1);
@@ -3317,7 +3258,6 @@ fn portal_overlay_layer_step_1000_isolates_external_texture_and_allows_low_z_und
         }
         fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
             let bounds = Rect::new(0.0, 0.0, 400.0, 300.0);
-            // 低层级背景外部纹理（with_z(10)）应位于同层 BoxSurface（>= 80）之下。
             ui.container(
                 10,
                 RawNodeDesc::container()
@@ -3336,7 +3276,6 @@ fn portal_overlay_layer_step_1000_isolates_external_texture_and_allows_low_z_und
                 },
             );
 
-            // 第 1 层 Modal Portal 含默认 ExternalTexture（z 偏移 690 -> MODAL_BASE + 690）。
             ui.overlay_layer(
                 100,
                 unbound_widgets::overlay::OverlayEntry::modal(100, bounds, ScopeId::from_raw(100)),
@@ -3352,7 +3291,6 @@ fn portal_overlay_layer_step_1000_isolates_external_texture_and_allows_low_z_und
                 },
             );
 
-            // 第 2 层 Modal Portal 含 BoxSurface + Badge + Text（z_base = MODAL_BASE + 1000，严格压过第 1 层）。
             ui.overlay_layer(
                 200,
                 unbound_widgets::overlay::OverlayEntry::modal(200, bounds, ScopeId::from_raw(200)),
@@ -3382,7 +3320,6 @@ fn portal_overlay_layer_step_1000_isolates_external_texture_and_allows_low_z_und
     let _ = rt.frame(0.0);
     let prims = &rt.collector.primitives;
 
-    // 1. 验证低层 with_z(10) ExternalTexture 严格低于同层 BoxSurface（80..=480）。
     let low_box_z = prims
         .iter()
         .filter(|p| p.depth_u16() < PORTAL_Z_BASE as u16)
@@ -3395,7 +3332,6 @@ fn portal_overlay_layer_step_1000_isolates_external_texture_and_allows_low_z_und
         "base BoxSurface should be >= 80, got {low_box_z}"
     );
 
-    // 2. 验证第 2 层 Modal Portal（>= MODAL_BASE + 1000）的 BoxSurface 严格高于第 1 层 Modal Portal（MODAL_BASE..MODAL_BASE + 1000）的所有图元。
     let modal_base = unbound_abi::LayerTier::MODAL_STACK_BASE;
     let modal_layer2_base = modal_base.saturating_add(unbound_abi::LayerTier::MODAL_STACK_STRIDE);
     let layer1_max_z = prims
@@ -3469,7 +3405,6 @@ fn portal_scroll_view_consumes_and_blocks_wheel_on_overscroll() {
     let _ = rt.frame(0.0);
 
     let inside = Vec2::new(100.0, 80.0);
-    // 1. 在顶部边界继续向上滚（overscroll）：应阻断 AppEvent::Wheel 冒泡。
     let _ = rt.wheel(Vec2::new(0.0, 1.0), inside);
     assert_eq!(
         rt.app().wheel_events,
@@ -3477,7 +3412,6 @@ fn portal_scroll_view_consumes_and_blocks_wheel_on_overscroll() {
         "overscroll at top of portal ScrollView must block AppEvent::Wheel"
     );
 
-    // 2. 向下正常滚动：应消费滚轮并立即返回，不触发 AppEvent::Wheel。
     let dirty = rt.wheel(inside, Vec2::new(0.0, -1.0));
     assert_ne!(dirty.bits() & DirtyFlags::PAINT.bits(), 0);
     assert_eq!(
@@ -3553,7 +3487,6 @@ fn overlay_scroll_view_60_frames_dedups_stack_and_hits_inner_button_and_slider()
                                     1.0,
                                 ),
                             );
-                            // 撑高内容区确保存在可滚动溢出。
                             ui.container(9005, RawNodeDesc::container().size(340.0, 500.0), |_| {});
                         },
                     );
@@ -3571,7 +3504,6 @@ fn overlay_scroll_view_60_frames_dedups_stack_and_hits_inner_button_and_slider()
         Vec2::new(640.0, 480.0),
     );
 
-    // 连续渲染 60 帧，断言 OverlayStack 长度恒为 1、绝不随帧数膨胀。
     for _ in 0..60u32 {
         rt.force_rebuild = true;
         rt.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
@@ -3583,7 +3515,6 @@ fn overlay_scroll_view_60_frames_dedups_stack_and_hits_inner_button_and_slider()
         "overlay stack must stay deduplicated after 60 frames"
     );
 
-    // 查询按钮与滑块在世界坐标系中的命中中心点并验证点击与拖拽 100% 命中内部控件。
     let btn_rect = rt
         .widget_rect(BUTTON_KEY)
         .expect("button layout rect inside overlay scroll view");
@@ -3659,14 +3590,12 @@ fn key_with_repeat_and_window_focused_dispatch_to_app() {
     );
     let _ = rt.frame(0.0);
 
-    // 首次按下 repeat = false，长按连发 repeat = true，普通 key() 默认 false。
     let _ = rt.key_with_repeat(AppKey::Character('z'), true, Modifiers::default(), false);
     let _ = rt.key_with_repeat(AppKey::Character('z'), true, Modifiers::default(), true);
     let _ = rt.key(AppKey::Character('z'), true, Modifiers::default());
     assert_eq!(rt.app().key_repeats, vec![false, true, false]);
     assert!(!rt.context().is_key_repeat());
 
-    // OS 失焦与重新聚焦应向应用派发 WindowFocused(false/true)，重复同值不重复派发。
     let _ = rt.set_window_focused(false);
     let _ = rt.set_window_focused(false);
     let _ = rt.set_window_focused(true);
@@ -3724,7 +3653,6 @@ fn node_cursor_icon_overrides_default_hit_cursor_and_falls_back_when_unset() {
     let mut rt = AppRuntime::new(CursorApp, Vec2::new(400.0, 200.0));
     let _ = rt.frame(0.0);
 
-    // 显式声明 EwResize 的交互节点应优先解析为 ResizeEastWest。
     let _ = rt.pointer_move(Vec2::new(30.0, 40.0));
     assert_eq!(rt.cursor(), CursorKind::ResizeEastWest);
     assert_eq!(
@@ -3732,15 +3660,12 @@ fn node_cursor_icon_overrides_default_hit_cursor_and_falls_back_when_unset() {
         unbound_platform::CursorIcon::EwResize
     );
 
-    // 仅声明 Grab 的节点也应命中并呈现 Grab 光标。
     let _ = rt.pointer_move(Vec2::new(120.0, 40.0));
     assert_eq!(rt.cursor(), CursorKind::Grab);
 
-    // 未声明 cursor_icon 的交互节点保持默认 Pointer 行为。
     let _ = rt.pointer_move(Vec2::new(210.0, 40.0));
     assert_eq!(rt.cursor(), CursorKind::Pointer);
 
-    // 移出至空白区域恢复 Default。
     let _ = rt.pointer_move(Vec2::new(350.0, 180.0));
     assert_eq!(rt.cursor(), CursorKind::Default);
 }
@@ -3804,13 +3729,9 @@ fn node_pointer_enter_move_leave_events_dispatch_with_local_coordinates() {
     );
     let _ = rt.frame(0.0);
 
-    // 进入 NODE_A (40, 20)：世界坐标 (55, 35) -> 局部坐标 (15, 15)。
     let _ = rt.pointer_move(Vec2::new(55.0, 35.0));
-    // 在 NODE_A 内移动：世界坐标 (70, 50) -> 局部坐标 (30, 30)。
     let _ = rt.pointer_move(Vec2::new(70.0, 50.0));
-    // 直接切入 NODE_B (180, 20)：世界坐标 (190, 25) -> 先 Leave(A) 再 Enter(B, (10, 5))。
     let _ = rt.pointer_move(Vec2::new(190.0, 25.0));
-    // 窗口失焦：应自动清理悬停态并派发 Leave(B)。
     let _ = rt.set_window_focused(false);
 
     assert_eq!(
@@ -3854,7 +3775,6 @@ fn tiled_external_image_offsets_local_viewport_without_mutating_external_sampler
                 0x4280_0001,
                 RawNodeDesc::container().size(800.0, 600.0),
                 |ui| {
-                    // 模拟顶栏 + 左侧栏偏移后的画布容器：原点位于 (40, 72)。
                     ui.container(
                         0x4280_0002,
                         RawNodeDesc::container()
@@ -3881,7 +3801,6 @@ fn tiled_external_image_offsets_local_viewport_without_mutating_external_sampler
     }
 
     let mut rt = AppRuntime::new(TiledOffsetApp, Vec2::new(800.0, 600.0));
-    // 使用默认 upload_external_rgba8（ClampToEdge）上传外部纹理。
     let handle = rt
         .asset_hub_mut()
         .upload_external_rgba8(4, 4, true, vec![255u8; 4 * 4 * 4]);
@@ -3894,7 +3813,6 @@ fn tiled_external_image_offsets_local_viewport_without_mutating_external_sampler
     );
     let _ = rt.frame(0.0);
 
-    // 提交槽位后渲染平铺节点：走着色器子区平铺，不改写共享外部纹理硬件采样器，且裁剪视口按容器原点 (40, 72) 偏移。
     rt.asset_hub_mut()
         .commit_external_texture_slot(handle, Ok(52));
     rt.state_mut().handle = Some(handle);
@@ -3937,7 +3855,6 @@ fn tiled_external_image_offsets_local_viewport_without_mutating_external_sampler
     assert!((clip.aabb_clip[2] - 360.0).abs() < 1e-3);
     assert!((clip.aabb_clip[3] - 312.0).abs() < 1e-3);
 
-    // 下一帧同样不应入队任何 SetSampler 操作。
     rt.invalidate();
     let report_next = rt.frame(0.0);
     assert!(report_next.external_texture_ops.is_empty());
@@ -4023,7 +3940,6 @@ fn external_image_and_video_surface_emit_blur_requests_and_bind_blurred_slots() 
             .any(|r| r.source_slot == 55 && (r.params.radius - 16.0).abs() < 1e-4)
     );
 
-    // 模拟 GPU 运行器完成零拷贝模糊并回写模糊输出槽位。
     let _ = rt.asset_hub_mut().commit_blurred_texture_slot_for_key(
         unbound_gpu::TextureBlurSourceKey::full_with_radius(54, 16.0),
         Some(64),
@@ -4047,7 +3963,6 @@ fn external_image_and_video_surface_emit_blur_requests_and_bind_blurred_slots() 
     assert!(!image_slots.contains(&54));
     assert!(!image_slots.contains(&55));
 
-    // 切回 radius = 0.0（直通模式）：不发射模糊请求，且直接绑定源纹理槽位。
     rt.state_mut().blur_radius = 0.0;
     rt.invalidate();
     let report_passthrough = rt.frame(0.0);
@@ -4110,7 +4025,6 @@ fn video_surface_blur_first_frame_miss_does_not_bind_raw_source_slot() {
     rt.state_mut().video_handle = Some(video);
     rt.invalidate();
 
-    // 绝对首帧无任何模糊输出槽位：仍发射模糊请求，但绝不将清晰原视频槽位 70 作为图像图元绘制。
     let report1 = rt.frame(0.0);
     assert_eq!(report1.texture_blurs.len(), 1);
     assert_eq!(
@@ -4129,7 +4043,6 @@ fn video_surface_blur_first_frame_miss_does_not_bind_raw_source_slot() {
         "first frame without blur output must not emit sharp raw video slot: {first_frame_image_slots:?}"
     );
 
-    // 模糊结果提交后，下一帧正常绑定模糊输出槽位 80。
     let _ = rt.asset_hub_mut().commit_blurred_texture_slot_for_key(
         unbound_gpu::TextureBlurSourceKey::full_with_radius_and_tier(
             70,
@@ -4206,7 +4119,6 @@ fn video_surface_blur_tier_and_radius_switch_retains_previous_blurred_slot_until
     rt.invalidate();
     let _ = rt.frame(0.0);
 
-    // 切换至 High 档位但新档位模糊尚未提交：保留上一有效模糊槽位 81，绝不闪回原视频槽位 71。
     rt.state_mut().blur = unbound_gpu::TextureBlurParams::new(16.0)
         .with_quality_tier(unbound_gpu::BlurQualityTier::High);
     rt.invalidate();
@@ -4225,7 +4137,6 @@ fn video_surface_blur_tier_and_radius_switch_retains_previous_blurred_slot_until
         .collect();
     assert_eq!(tier_switch_slots, vec![81]);
 
-    // 同帧回填 High 档位模糊槽位 82 后，场景图元原地切换至 82。
     let _ = rt.asset_hub_mut().commit_blurred_texture_slot_for_key(
         unbound_gpu::TextureBlurSourceKey::full_with_radius_and_tier(
             71,
@@ -4244,7 +4155,6 @@ fn video_surface_blur_tier_and_radius_switch_retains_previous_blurred_slot_until
         .collect();
     assert_eq!(backfilled_slots, vec![82]);
 
-    // 继续调整模糊半径至 28.0 且新结果尚未就绪：保留上一有效模糊槽位 82。
     rt.state_mut().blur = unbound_gpu::TextureBlurParams::new(28.0)
         .with_quality_tier(unbound_gpu::BlurQualityTier::High);
     rt.invalidate();
@@ -4315,7 +4225,6 @@ fn redirect_blur_primitive_targets_source_retargets_backfill_to_new_slot() {
     rt.invalidate();
     let _ = rt.frame(0.0);
 
-    // 模拟同帧视频表面从旧槽位 72 切换至新槽位 73，并销毁旧槽位模糊输出 92。
     let old = rt.asset_hub_mut().commit_video_surface_slot(
         video,
         73,
@@ -4337,7 +4246,6 @@ fn redirect_blur_primitive_targets_source_retargets_backfill_to_new_slot() {
         Some(93),
     );
 
-    // 回填后场景图元必须准确切换至新模糊输出槽位 93，绝不残留已销毁的旧槽位 92。
     rt.backfill_blurred_texture_slots();
     let slots: Vec<u32> = rt
         .scene()
@@ -4603,7 +4511,6 @@ fn invalidate_paint_marks_only_paint_without_layout_rebuild_or_click_loss() {
     assert_eq!(rt.dirty(), DirtyFlags::NONE);
     assert!(!rt.force_rebuild);
 
-    // 调用 invalidate_paint() 仅设置 PAINT，不触发 LAYOUT 与 force_rebuild。
     rt.invalidate_paint();
     assert_eq!(rt.dirty(), DirtyFlags::PAINT);
     assert!(!rt.dirty().contains(DirtyFlags::LAYOUT));
@@ -4614,7 +4521,6 @@ fn invalidate_paint_marks_only_paint_without_layout_rebuild_or_click_loss() {
     assert!(!report.dirty.contains(DirtyFlags::LAYOUT));
     assert_eq!(rt.last_layout_stats, LayoutStats::default());
 
-    // 指针按下与松手之间连续触发 invalidate_paint() 并出帧，不得丢失 Click 事件。
     let _ = rt.pointer_down(Vec2::new(40.0, 24.0), PointerButton::Left);
     rt.invalidate_paint();
     let mid_report = rt.frame(0.0);
@@ -4677,18 +4583,15 @@ fn middle_mouse_auto_scroll_hold_drag_and_click_locked_lifecycle() {
     let _ = rt.frame(0.0);
     let prim_before = rt.scene().primitives.len();
 
-    // 1. 按住拖拽模式：中键按下并移动超过阈值，推进帧产生滚动，松开中键立即退出。
     let _ = rt.pointer_down(Vec2::new(200.0, 100.0), PointerButton::Middle);
     assert!(rt.is_auto_scrolling());
     assert_eq!(rt.auto_scroll_anchor(), Some(Vec2::new(200.0, 100.0)));
     let _ = rt.frame(0.0);
     assert!(rt.scene().primitives.len() > prim_before);
 
-    // 死区内移动不产生滚动，也不请求短唤醒。
     let _ = rt.pointer_move(Vec2::new(200.0, 108.0));
     assert!(rt.next_wake_in().is_none());
 
-    // 移出死区后推进帧应持续滚动并请求短唤醒。
     let _ = rt.pointer_move(Vec2::new(200.0, 180.0));
     assert!(rt.next_wake_in().is_some());
     let moves_before = rt.application().moves;
@@ -4705,7 +4608,6 @@ fn middle_mouse_auto_scroll_hold_drag_and_click_locked_lifecycle() {
     let _ = rt.pointer_up(Vec2::new(200.0, 180.0), PointerButton::Middle);
     assert!(!rt.is_auto_scrolling());
 
-    // 2. 单击锁定模式：原地按下并松开中键，保持锁定；左键点击退出且不误触底层按钮。
     let _ = rt.pointer_down(Vec2::new(200.0, 100.0), PointerButton::Middle);
     let _ = rt.pointer_up(Vec2::new(200.0, 100.0), PointerButton::Middle);
     assert!(rt.is_auto_scrolling());
@@ -4720,17 +4622,14 @@ fn middle_mouse_auto_scroll_hold_drag_and_click_locked_lifecycle() {
         .unwrap_or(0.0);
     assert!(offset_after_locked > offset_after_hold);
 
-    // 滚轮在自动滚动期间被屏蔽。
     let _ = rt.wheel(Vec2::new(200.0, 190.0), Vec2::new(0.0, -10.0));
     assert!(rt.is_auto_scrolling());
 
-    // 左键点击按钮位置退出自动滚动，按钮不得收到 Click。
     let _ = rt.pointer_down(Vec2::new(40.0, 20.0), PointerButton::Left);
     let _ = rt.pointer_up(Vec2::new(40.0, 20.0), PointerButton::Left);
     assert!(!rt.is_auto_scrolling());
     assert_eq!(rt.application().clicks, 0);
 
-    // 3. Escape 与窗口失焦均能安全退出自动滚动。
     let _ = rt.pointer_down(Vec2::new(200.0, 100.0), PointerButton::Middle);
     let _ = rt.pointer_up(Vec2::new(200.0, 100.0), PointerButton::Middle);
     assert!(rt.is_auto_scrolling());
@@ -4789,7 +4688,6 @@ fn middle_mouse_auto_scroll_respects_nested_scroll_and_opt_out() {
     let mut rt = AppRuntime::new(NestedScrollApp, Vec2::new(400.0, 300.0));
     let _ = rt.frame(0.0);
 
-    // 内层区域中键应命中内层 ScrollView。
     let _ = rt.pointer_down(Vec2::new(100.0, 50.0), PointerButton::Middle);
     let _ = rt.pointer_move(Vec2::new(100.0, 120.0));
     let _ = rt.tick(0.1);
@@ -4809,7 +4707,6 @@ fn middle_mouse_auto_scroll_respects_nested_scroll_and_opt_out() {
     assert_eq!(outer_y, 0.0);
     let _ = rt.pointer_up(Vec2::new(100.0, 120.0), PointerButton::Middle);
 
-    // 禁用内层自动滚动后，同一位置应向上冒泡至外层 ScrollView。
     rt.set_scroll_view_auto_scroll(INNER_SCROLL, false);
     let _ = rt.pointer_down(Vec2::new(100.0, 50.0), PointerButton::Middle);
     let _ = rt.pointer_move(Vec2::new(100.0, 120.0));
@@ -4860,7 +4757,6 @@ fn middle_mouse_auto_scroll_clamps_large_and_non_finite_dt() {
             .unwrap_or(0.0)
     };
 
-    // 单帧极大 dt 应被钳位至 0.10s，避免主线程卡顿恢复后瞬移到底。
     let offset_at_cap = run_with_dt(0.10);
     let offset_large_dt = run_with_dt(0.50);
     assert!(offset_at_cap > 0.0);
@@ -4869,7 +4765,6 @@ fn middle_mouse_auto_scroll_clamps_large_and_non_finite_dt() {
         "dt = 0.50s should clamp to the same offset as dt = 0.10s: got {offset_large_dt}, expected {offset_at_cap}"
     );
 
-    // 非有限与负值 dt 应钳位为 0.0，避免经 AppRuntime::now_ms 时触发 Duration::from_secs_f64 panic。
     assert_eq!(crate::runtime::clamp_auto_scroll_dt(f32::NAN), 0.0);
     assert_eq!(crate::runtime::clamp_auto_scroll_dt(f32::INFINITY), 0.0);
     assert_eq!(crate::runtime::clamp_auto_scroll_dt(f32::NEG_INFINITY), 0.0);
@@ -4976,7 +4871,6 @@ fn scroll_view_select_popup_tracks_scroll_offset_and_overflow_click_keeps_modal_
         .origin
         .y;
 
-    // 先滚动内层 ScrollView，使 Select 视觉位置上移。
     let _ = rt.wheel(Vec2::new(150.0, 120.0), Vec2::new(0.0, -1.5));
     let _ = rt.frame(0.0);
     let scroll_y = rt
@@ -4987,14 +4881,12 @@ fn scroll_view_select_popup_tracks_scroll_offset_and_overflow_click_keeps_modal_
     assert!(scroll_y > 10.0, "expected scroll_y > 10.0, got {scroll_y}");
 
     let select_visual_rect = rt.widget_rect(SELECT_KEY).expect("select visual rect");
-    // 滚动后视觉 Y 应相对初始位置扣除 scroll_y。
     assert!(
         (select_visual_rect.origin.y - (initial_select_y - scroll_y)).abs() < 1.5,
         "unexpected select visual rect: {:?}",
         select_visual_rect
     );
 
-    // 展开 Select 后，浮层应紧贴滚动后的视觉矩形，且 z_index 高于两层模态框（2100）。
     rt.set_select_open(SELECT_KEY, true);
     let _ = rt.frame(0.0);
     assert_eq!(rt.active_select_popups.len(), 1);
@@ -5018,7 +4910,6 @@ fn scroll_view_select_popup_tracks_scroll_offset_and_overflow_click_keeps_modal_
         "expected popup z >= 2200 above multi-layer modal, got {popup_prim_max_z}"
     );
 
-    // 点击下拉浮层底部区域（超出内层模态框 y=240 边界的选项）不得误关外层模态框。
     let overflow_click = Vec2::new(popup_bounds.origin.x + 40.0, popup_bounds.max().y - 8.0);
     assert!(
         !Rect::new(40.0, 40.0, 320.0, 200.0).contains_point(overflow_click),
@@ -5101,7 +4992,6 @@ fn external_texture_tiling_subpixel_tile_rect_avoids_layout_rounding_jello() {
         .commit_external_texture_slot(handle, Ok(48));
     rt.application_mut().handle = handle;
 
-    // 连续多步缩放使瓦片宽度跨越 .5px Taffy 整数取整边界。
     for step in 0..4 {
         let scale = 1.0 + step as f32 * 0.0021;
         let tr = Rect::new(10.25 * scale, 15.75 * scale, 120.37 * scale, 90.63 * scale);
@@ -5117,7 +5007,6 @@ fn external_texture_tiling_subpixel_tile_rect_avoids_layout_rounding_jello() {
             .collect();
         assert!(!image_prims.is_empty());
         if image_prims.len() == 1 {
-            // 单扩展四边形着色器平铺快路径：总宽/总高必须严格等于未取整浮点瓦片尺寸的整数倍（零 Taffy 取整抖动）。
             let prim = image_prims[0];
             let span_x = (prim.size[0] / tr.width()).round().max(1.0);
             let span_y = (prim.size[1] / tr.height()).round().max(1.0);
@@ -5138,7 +5027,6 @@ fn external_texture_tiling_subpixel_tile_rect_avoids_layout_rounding_jello() {
                 prim.size[1]
             );
         } else {
-            // 每个发射的瓦片宽度必须精确保持亚像素浮点宽度，而非 Taffy 取整后的整数宽度。
             for prim in &image_prims {
                 assert!(
                     (prim.size[0] - tr.width()).abs() < 1e-3,
@@ -5153,7 +5041,6 @@ fn external_texture_tiling_subpixel_tile_rect_avoids_layout_rounding_jello() {
                     prim.size[1]
                 );
             }
-            // 相邻列中心间距必须严格等于未取整浮点宽度（消除 ix * ±0.5px 跳变）。
             let mut row_xs: Vec<f32> = image_prims
                 .iter()
                 .filter(|p| (p.local_pos[1] - image_prims[0].local_pos[1]).abs() < 1e-3)
@@ -5205,7 +5092,6 @@ fn video_surface_upload_failure_marks_state_and_evicts_stale_slot() {
     assert_eq!(hub.video_surface_metrics().upload_failure_count, 1);
     assert_eq!(hub.video_surface_metrics().active_surfaces, 0);
 
-    // 新帧上传成功后可无缝恢复为 Ready。
     let recovered = hub.commit_video_surface_slot(
         handle,
         49,
@@ -5334,7 +5220,6 @@ fn image_asset_with_blur_emits_region_request_darken_and_backfills_uv_for_prerot
         .expect("submit BC7 asset");
     rt.application_mut().asset_id = Some(asset_id);
 
-    // 首帧推进 BC7 节拍队列，取出建页操作并回写图集页 Bindless 槽位 52。
     let init_report = rt.frame(0.0);
     let page_id = init_report
         .bc7_ops
@@ -5347,7 +5232,6 @@ fn image_asset_with_blur_emits_region_request_darken_and_backfills_uv_for_prerot
     rt.asset_hub_mut().commit_bc7_page_slot(page_id, Ok(52));
     rt.invalidate();
 
-    // 资产就绪后的首帧：发射图集子区域模糊请求、暗化层图元，原图元暂采图集槽 52 与子区域 UV。
     let report = rt.frame(0.0);
     assert_eq!(report.texture_blurs.len(), 1);
     let req = report.texture_blurs[0];
@@ -5371,7 +5255,6 @@ fn image_asset_with_blur_emits_region_request_darken_and_backfills_uv_for_prerot
             && p.depth_u16() == rt.scene().primitives[img_idx].depth_u16().saturating_add(1)
     }));
 
-    // 模拟 GPU 模糊完成后回写子区域模糊槽位 60 并执行原地回填：槽位与独立 [0, 1] UV 同步更新。
     let _ = rt
         .asset_hub_mut()
         .commit_blurred_texture_slot_for_key(req.source_key(), Some(60));
@@ -5397,7 +5280,6 @@ fn same_source_different_blur_radii_keep_isolated_requests_and_backfilled_slots(
             EventOutcome::new(DirtyFlags::NONE)
         }
         fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
-            // 同一源纹理在同帧请求 8.0（两处复用）与 56.0（独立背景模糊）。
             ui.image_external_with(
                 0x5605_0001,
                 ExternalTextureDesc::sharp(
@@ -5441,7 +5323,6 @@ fn same_source_different_blur_radii_keep_isolated_requests_and_backfilled_slots(
         .commit_external_texture_slot(handle, Ok(48));
     rt.application_mut().handle = handle;
 
-    // 同源双半径必须产生恰好 2 条独立模糊请求（8.0 与 8.0002 去重合并，56.0 独立保留）。
     let report = rt.frame(0.0);
     assert_eq!(report.texture_blurs.len(), 2);
     let key_small = unbound_gpu::TextureBlurSourceKey::full_with_radius(48, 8.0);
@@ -5459,7 +5340,6 @@ fn same_source_different_blur_radii_keep_isolated_requests_and_backfilled_slots(
             .any(|r| r.source_key() == key_large)
     );
 
-    // 模拟 GPU 分别输出槽位 60（r=8.0）与 61（r=56.0）并原地回填。
     let _ = rt
         .asset_hub_mut()
         .commit_blurred_texture_slot_for_key(key_small, Some(60));
@@ -5479,7 +5359,6 @@ fn same_source_different_blur_radii_keep_isolated_requests_and_backfilled_slots(
     assert_eq!(image_slots.iter().filter(|&&s| s == 61).count(), 1);
     assert!(!image_slots.contains(&48));
 
-    // 清理源槽位时应同时移除全部半径对应的模糊槽位映射。
     rt.asset_hub_mut()
         .clear_blurred_texture_slots_for_source(48);
     assert_eq!(rt.asset_hub().blurred_texture_slot_for_key(key_small), None);
@@ -5538,14 +5417,12 @@ fn scrollable_area_register_synthesizes_scrollbar_and_supports_chrome_interactio
         Vec2::new(400.0, 300.0),
     );
     let frame = rt.frame(0.0);
-    // 统一基础设施自动合成了垂直+水平叠加滚动条图元与命中区。
     assert!(
         frame.primitives >= 4,
         "expected synthesized vertical + horizontal overlay scrollbars"
     );
     assert_eq!(rt.scroll_areas().len(), 1);
 
-    // 1. Shift + 滚轮自动转为水平滚动（对齐 Chrome）。
     rt.set_modifiers(Modifiers {
         shift: true,
         ..Modifiers::default()
@@ -5558,7 +5435,6 @@ fn scrollable_area_register_synthesizes_scrollbar_and_supports_chrome_interactio
     );
     rt.set_modifiers(Modifiers::default());
 
-    // 2. 中键点击滚动条轨道直接跳转，不启动自动滚动（对齐 Chrome）。
     let track_pt = Vec2::new(294.0, 150.0);
     rt.pointer_down(track_pt, PointerButton::Middle);
     assert!(
@@ -5568,7 +5444,6 @@ fn scrollable_area_register_synthesizes_scrollbar_and_supports_chrome_interactio
     let _ = rt.frame(0.032);
     assert!(rt.app().last_offset.y > 200.0);
 
-    // 3. 中键点击内容区启动自动滚动并驱动 ScrollableArea 推进。
     let y_before = rt.app().last_offset.y;
     rt.pointer_down(Vec2::new(100.0, 100.0), PointerButton::Middle);
     assert!(rt.is_auto_scrolling());
@@ -5579,7 +5454,6 @@ fn scrollable_area_register_synthesizes_scrollbar_and_supports_chrome_interactio
     rt.pointer_up(Vec2::new(100.0, 160.0), PointerButton::Middle);
     assert!(!rt.is_auto_scrolling());
 
-    // 4. 内容收缩时自动 Clamp 越界偏移。
     rt.application_mut().content_h = 250.0;
     let _ = rt.frame(0.2);
     let _ = rt.frame(0.216);
@@ -5633,7 +5507,7 @@ fn scrollable_area_scroll_chaining_and_overscroll_contain() {
     let mut rt = AppRuntime::new(
         NestedApp {
             inner_behavior: unbound_widgets::OverscrollBehavior::Auto,
-            inner_content_h: 120.0, // 未溢出
+            inner_content_h: 120.0,
             outer_y: 0.0,
             inner_y: 0.0,
         },
@@ -5641,7 +5515,6 @@ fn scrollable_area_scroll_chaining_and_overscroll_contain() {
     );
     let _ = rt.frame(0.0);
 
-    // 内层未溢出时：中键自动滚动自动穿透至外层可滚动区域。
     rt.pointer_down(Vec2::new(60.0, 60.0), PointerButton::Middle);
     assert!(rt.is_auto_scrolling());
     rt.pointer_move(Vec2::new(60.0, 130.0));
@@ -5650,7 +5523,6 @@ fn scrollable_area_scroll_chaining_and_overscroll_contain() {
     assert!(rt.app().outer_y > 0.0);
     rt.pointer_up(Vec2::new(60.0, 130.0), PointerButton::Middle);
 
-    // 内层设为 OverscrollBehavior::Contain 时，滚轮触顶不冒泡给外层。
     rt.application_mut().inner_behavior = unbound_widgets::OverscrollBehavior::Contain;
     let _ = rt.frame(0.12);
     let outer_before = rt.app().outer_y;
@@ -5725,7 +5597,6 @@ fn relayout_boundary_absolute_bounds_zoom_updates_origin_and_size_in_sync() {
     rt.application_mut().handle = handle;
     let _ = rt.frame(0.0);
 
-    // 连续缩放（无拓扑变化：节点键集合恒定），断言每个 RELAYOUT_BOUNDARY 条目 origin 与 size 同步更新、零重叠
     for scale in [1.45_f32, 0.65_f32, 1.25_f32] {
         rt.application_mut().scale = scale;
         rt.invalidate();
@@ -6002,7 +5873,6 @@ fn scroll_view_scrollbar_expands_on_hover_and_collapses_on_leave() {
             .collect()
     };
 
-    // 1. 初始未悬停：滑块应保持 2px 静止态，轨道胶囊透明
     let idle = bar_primitives(&rt);
     assert!(
         idle.len() >= 2,
@@ -6022,7 +5892,6 @@ fn scroll_view_scrollbar_expands_on_hover_and_collapses_on_leave() {
         idle_track.opacity()
     );
 
-    // 2. 鼠标悬停到滚动条轨道/滑块上（不按下拖拽）：必须立即展开为 6px 滑块与半透明轨道胶囊
     let hover_pos = Vec2::new(
         idle_track.local_pos[0] + idle_track.size[0] * 0.5,
         idle_thumb.local_pos[1] + idle_thumb.size[1] * 0.5,
@@ -6044,7 +5913,6 @@ fn scroll_view_scrollbar_expands_on_hover_and_collapses_on_leave() {
         hovered_track.opacity()
     );
 
-    // 3. 鼠标移离滚动条：必须收起回 2px 静止态
     let _ = rt.pointer_move(Vec2::new(100.0, 100.0));
     let _ = rt.frame(0.032);
     let left = bar_primitives(&rt);
@@ -6108,7 +5976,6 @@ fn scroll_view_scrollbar_drags_immediately_on_first_frame_without_prior_click() 
     let mut rt = AppRuntime::new(ImmediateDragApp::default(), Vec2::new(400.0, 300.0));
     let _ = rt.frame(0.0);
 
-    // 首帧直接按下并拖动滚动条滑块，不先点击任何视图元素
     let bar_primitives: Vec<unbound_gpu::GpuPrimitiveInstance> = rt
         .previous_primitives
         .iter()
@@ -6130,7 +5997,6 @@ fn scroll_view_scrollbar_drags_immediately_on_first_frame_without_prior_click() 
         "按下滑块后必须立即进入滚动条拖拽态"
     );
 
-    // 即便只拖动 2px（小于 drag_slop）也应立即响应，不依赖点击预热
     let _ = rt.pointer_move(Vec2::new(press_pos.x, press_pos.y + 2.0));
     let offset_2px = rt.context().scroll_offset(SCROLL_KEY).y;
     assert!(
@@ -6138,7 +6004,6 @@ fn scroll_view_scrollbar_drags_immediately_on_first_frame_without_prior_click() 
         "微小拖动(2px)应立即产生滚动偏移，实际={offset_2px}"
     );
 
-    // 继续拖动 80px（跨越 drag_slop）不得向应用层泄漏 AppEvent::DragStart
     let _ = rt.pointer_move(Vec2::new(press_pos.x, press_pos.y + 80.0));
     let offset_80px = rt.context().scroll_offset(SCROLL_KEY).y;
     assert!(
@@ -6219,7 +6084,6 @@ fn select_action_cross_frame_click_commits_and_syncs_controlled_selection() {
     );
     let _ = rt.frame(0.0);
 
-    // 1. 点击触发器展开下拉浮层。
     let trigger_rect = rt.widget_rect(SELECT_KEY).expect("select trigger rect");
     let _ = rt.pointer_down(trigger_rect.center(), PointerButton::Left);
     let _ = rt.frame(0.016);
@@ -6227,7 +6091,6 @@ fn select_action_cross_frame_click_commits_and_syncs_controlled_selection() {
     let _ = rt.frame(0.032);
     assert_eq!(rt.active_select_popups.len(), 1);
 
-    // 2. 真实跨帧点击第 3 项（索引 2）：pointer_down -> frame -> pointer_up -> frame。
     let popup_bounds = rt.active_select_popups[0].bounds;
     let row_h = unbound_widgets::select::SELECT_ROW_HEIGHT;
     let opt2_pos = Vec2::new(
@@ -6252,7 +6115,6 @@ fn select_action_cross_frame_click_commits_and_syncs_controlled_selection() {
         "Click 提交选项后应关闭下拉浮层"
     );
 
-    // 3. 再次展开后点击外部空白区域应关闭浮层且不触发选项 Action。
     let _ = rt.pointer_down(trigger_rect.center(), PointerButton::Left);
     let _ = rt.frame(0.080);
     let _ = rt.pointer_up(trigger_rect.center(), PointerButton::Left);
@@ -6306,7 +6168,6 @@ fn select_popup_follows_all_four_global_surface_styles() {
     let _ = rt.frame(0.032);
     assert_eq!(rt.active_select_popups.len(), 1);
 
-    // 1. Acrylic：浮层应发出 Transient 亚克力模糊请求。
     rt.context_mut()
         .set_surface_style(unbound_theme::SurfaceStyle::Acrylic);
     let report_acrylic = rt.frame(0.048);
@@ -6316,19 +6177,16 @@ fn select_popup_follows_all_four_global_surface_styles() {
         unbound_theme::AcrylicPreset::Transient
     );
 
-    // 2. Solid：零模糊请求。
     rt.context_mut()
         .set_surface_style(unbound_theme::SurfaceStyle::Solid);
     let report_solid = rt.frame(0.064);
     assert!(report_solid.backdrops.is_empty());
 
-    // 3. Translucent：零模糊请求。
     rt.context_mut()
         .set_surface_style(unbound_theme::SurfaceStyle::Translucent);
     let report_translucent = rt.frame(0.080);
     assert!(report_translucent.backdrops.is_empty());
 
-    // 4. Flat：零模糊请求且浮层底板阴影归零。
     rt.context_mut()
         .set_surface_style(unbound_theme::SurfaceStyle::Flat);
     let report_flat = rt.frame(0.096);
@@ -6568,7 +6426,6 @@ fn pointer_cancel_focus_loss_live_modifiers_and_controlled_capture_work_end_to_e
     let mut rt = AppRuntime::new(CaptureProbeApp::default(), Vec2::new(400.0, 300.0));
     let _ = rt.frame(0.0);
 
-    // 1. 实时修饰键在派发前同步至 AppContext。
     let shift_ctrl = Modifiers {
         shift: true,
         ctrl: true,
@@ -6582,12 +6439,10 @@ fn pointer_cancel_focus_loss_live_modifiers_and_controlled_capture_work_end_to_e
     let _ = rt.pointer_move(Vec2::new(80.0, 80.0));
     assert_eq!(rt.app().observed_modifiers, vec![shift_ctrl, shift_ctrl]);
 
-    // 2. cancel_pointer() 必须产出 PointerCancel { target: Some(BG_KEY) }。
     let _ = rt.cancel_pointer();
     assert_eq!(rt.app().cancelled_targets, vec![Some(BG_KEY)]);
     assert_eq!(rt.router.pointer().capture(), None);
 
-    // 3. 再次按下拖拽后，窗口失焦应重置修饰键并触发 cancel_pointer()。
     rt.set_modifiers(shift_ctrl);
     let _ = rt.pointer_down(Vec2::new(40.0, 40.0), PointerButton::Left);
     let _ = rt.pointer_move(Vec2::new(90.0, 90.0));
@@ -6596,8 +6451,6 @@ fn pointer_cancel_focus_loss_live_modifiers_and_controlled_capture_work_end_to_e
     assert_eq!(rt.app().cancelled_targets, vec![Some(BG_KEY), Some(BG_KEY)]);
     assert_eq!(rt.router.pointer().capture(), None);
 
-    // 4. 受控捕获请求：request_capture(ALT_KEY) 接管 BG_KEY 并触发原持有者取消，
-    // 随后 release_capture() 释放 ALT_KEY。
     let _ = rt.set_window_focused(true);
     rt.application_mut().request_grab = Some(ALT_KEY);
     let _ = rt.pointer_down(Vec2::new(40.0, 40.0), PointerButton::Left);
@@ -6616,8 +6469,6 @@ fn pointer_cancel_focus_loss_live_modifiers_and_controlled_capture_work_end_to_e
         vec![Some(BG_KEY), Some(BG_KEY), Some(BG_KEY), Some(ALT_KEY)]
     );
 
-    // 5. 边界场景：window_focused 此前已为 false，但仍存在活跃指针拖拽时，
-    // 再次调用 set_window_focused(false) 必须执行 cancel_pointer() 清理。
     let _ = rt.pointer_up(Vec2::new(110.0, 110.0), PointerButton::Left);
     let _ = rt.set_window_focused(false);
     let _ = rt.pointer_down(Vec2::new(40.0, 40.0), PointerButton::Left);
@@ -6758,7 +6609,6 @@ fn edge_autoscroll_lease_wakes_8ms_advances_scroll_before_tick_and_clears_on_can
 
     let vp = Rect::new(0.0, 0.0, 400.0, 300.0);
 
-    // 1. 安全区内指针不触发短唤醒。
     rt.set_edge_autoscroll(Some(EdgeAutoScrollLease::new(
         SCROLL_KEY,
         vp,
@@ -6767,7 +6617,6 @@ fn edge_autoscroll_lease_wakes_8ms_advances_scroll_before_tick_and_clears_on_can
     )));
     assert_eq!(rt.next_wake_in(), None);
 
-    // 2. 指针进入右下角热区：next_wake_in 必须返回 8ms。
     rt.set_edge_autoscroll(Some(EdgeAutoScrollLease::new(
         SCROLL_KEY,
         vp,
@@ -6776,7 +6625,6 @@ fn edge_autoscroll_lease_wakes_8ms_advances_scroll_before_tick_and_clears_on_can
     )));
     assert_eq!(rt.next_wake_in(), Some(Duration::from_millis(8)));
 
-    // 3. tick 推进时应先更新 ScrollState 并派发 ScrollChanged，随后才派发 Tick。
     let _ = rt.tick(0.05);
     assert_eq!(rt.application().events.len(), 2);
     assert_eq!(rt.application().events[0].0, "scroll");
@@ -6785,7 +6633,6 @@ fn edge_autoscroll_lease_wakes_8ms_advances_scroll_before_tick_and_clears_on_can
     assert!(rt.application().events[0].1.y > 0.0);
     assert_eq!(rt.application().events[0].1, rt.application().events[1].1);
 
-    // 4. 抵达最大内容边界后，next_wake_in 应恢复为 None（不空转）。
     let _ = rt.tick(2.0);
     assert_eq!(
         rt.context().scroll_offset(SCROLL_KEY),
@@ -6793,7 +6640,6 @@ fn edge_autoscroll_lease_wakes_8ms_advances_scroll_before_tick_and_clears_on_can
     );
     assert_eq!(rt.next_wake_in(), None);
 
-    // 5. 切回左上角热区后恢复 8ms 短唤醒，cancel_pointer 自动清理租约。
     rt.set_edge_autoscroll(Some(EdgeAutoScrollLease::new(
         SCROLL_KEY,
         vp,
@@ -6805,7 +6651,6 @@ fn edge_autoscroll_lease_wakes_8ms_advances_scroll_before_tick_and_clears_on_can
     assert_eq!(rt.edge_autoscroll(), None);
     assert_eq!(rt.next_wake_in(), None);
 
-    // 6. set_window_focused(false) 自动清理租约。
     rt.set_edge_autoscroll(Some(EdgeAutoScrollLease::new(
         SCROLL_KEY,
         vp,
@@ -6852,7 +6697,6 @@ fn runtime_marquee_select_blocks_middle_autoscroll_and_auto_releases_on_cancel_p
     let mut rt = AppRuntime::new(MarqueeArbitrationApp, Vec2::new(320.0, 240.0));
     let _ = rt.frame(0.0);
 
-    // 激活 MarqueeSelect 期间：静音文件投放、工作区停靠，并阻止中键自动滚动。
     assert!(rt.begin_marquee_select(SCROLL_KEY).is_ok());
     assert!(rt.active_drag_kind().is_marquee_select());
     assert!(!rt.drag_arbitrator().allows_file_drop_zone());
@@ -6862,21 +6706,17 @@ fn runtime_marquee_select_blocks_middle_autoscroll_and_auto_releases_on_cancel_p
     let _ = rt.pointer_down(Vec2::new(100.0, 100.0), PointerButton::Middle);
     assert!(!rt.is_auto_scrolling());
 
-    // 1. Esc 自动释放 MarqueeSelect 锁。
     let _ = rt.key(AppKey::Escape, true, Modifiers::default());
     assert_eq!(rt.active_drag_kind(), ActiveDragKind::None);
 
-    // 2. 右键自动释放 MarqueeSelect 锁。
     assert!(rt.begin_marquee_select(SCROLL_KEY).is_ok());
     let _ = rt.pointer_down(Vec2::new(100.0, 100.0), PointerButton::Right);
     assert_eq!(rt.active_drag_kind(), ActiveDragKind::None);
 
-    // 3. PointerCancel (cancel_pointer) 自动释放 MarqueeSelect 锁。
     assert!(rt.begin_marquee_select(SCROLL_KEY).is_ok());
     let _ = rt.cancel_pointer();
     assert_eq!(rt.active_drag_kind(), ActiveDragKind::None);
 
-    // 4. WindowFocused(false) 自动释放 MarqueeSelect 锁。
     assert!(rt.begin_marquee_select(SCROLL_KEY).is_ok());
     let _ = rt.set_window_focused(false);
     assert_eq!(rt.active_drag_kind(), ActiveDragKind::None);
@@ -6928,14 +6768,12 @@ fn virtual_masonry_registers_interactive_hit_and_renders_clipped_marquee_overlay
     let _ = rt_idle.frame(0.0);
     let idle_prim_count = rt_idle.scene().primitives.len();
 
-    // 空白区可命中虚拟瀑布流背景容器（NodeFlags::INTERACTIVE）。
     let blank_hit = rt_idle
         .router()
         .pick(Vec2::new(150.0, 220.0))
         .expect("virtual_masonry blank area must be interactive");
     assert_eq!(blank_hit.node, MASONRY_KEY);
 
-    // 开启 desc.marquee_rect 后，经标准 Fluent 选框原语追加裁剪后的选框图元。
     let mut rt_marquee = AppRuntime::new(
         MasonryMarqueeApp {
             marquee: Some(Rect::new(20.0, 30.0, 120.0, 90.0)),
@@ -6989,7 +6827,6 @@ fn declaration_order_reconciliation_preserves_toolbar_and_icon_slot_geometry() {
                     .width(Dim::percent(100.0))
                     .height(Dim::percent(100.0)),
                 |root| {
-                    // 1. 模拟命令栏：首帧窄窗隐藏左侧按钮，次帧宽窗恢复后不得跑到 spacer / 右侧按钮后面
                     root.container(
                         TOOLBAR_ROW,
                         RawNodeDesc::container()
@@ -7042,7 +6879,6 @@ fn declaration_order_reconciliation_preserves_toolbar_and_icon_slot_geometry() {
                         },
                     );
 
-                    // 2. 模拟详情行：首帧渲染占位图标 + 名称，次帧替换为真实图标键后图标必须仍在名称左侧
                     root.container(
                         ITEM_ROW,
                         RawNodeDesc::container()
@@ -7093,13 +6929,11 @@ fn declaration_order_reconciliation_preserves_toolbar_and_icon_slot_geometry() {
 
     let mut rt = AppRuntime::new(ReorderApp, Vec2::new(600.0, 200.0));
 
-    // Frame 1: 窄窗状态（仅 spacer + RIGHT_BTN）+ 占位图标
     let _ = rt.frame(0.0);
     let ph_rect = rt.widget_rect(PLACEHOLDER_ICON).expect("placeholder rect");
     let label_rect_1 = rt.widget_rect(ITEM_LABEL).expect("label rect frame 1");
     assert!(ph_rect.origin.x < label_rect_1.origin.x);
 
-    // Frame 2: 宽窗恢复左侧按钮 + 异步图标加载完成切换为 REAL_ICON
     rt.state_mut().show_left_buttons = true;
     rt.state_mut().icon_loaded = true;
     rt.force_rebuild = true;
@@ -7134,7 +6968,6 @@ fn declaration_order_reconciliation_preserves_toolbar_and_icon_slot_geometry() {
         label_rect_2
     );
 
-    // Frame 3: 兄弟顺序反转（LEFT_B 在 LEFT_A 之前）
     rt.state_mut().reverse_left = true;
     rt.force_rebuild = true;
     let _ = rt.frame(0.032);
@@ -7191,7 +7024,6 @@ fn flyout_window_overlay_and_popover_keep_children_above_surface_without_blockin
                     .width(Dim::percent(100.0))
                     .height(Dim::percent(100.0)),
                 |stage| {
-                    // 底层常规流按钮与兄弟滚动区
                     stage.button(BG_BTN, ButtonDesc::label("Background"));
                     stage.container(
                         71_004,
@@ -7212,7 +7044,6 @@ fn flyout_window_overlay_and_popover_keep_children_above_surface_without_blockin
                         },
                     );
 
-                    // 横向全悬浮浮岛（统一经 Flyout + WindowOverlay 承载）
                     stage.flyout_simple(
                         ROW_ISLAND,
                         FlyoutDesc::floating(Vec2::new(120.0, 16.0), 480.0)
@@ -7249,7 +7080,6 @@ fn flyout_window_overlay_and_popover_keep_children_above_surface_without_blockin
                         },
                     );
 
-                    // 纵向全悬浮浮岛（统一经 Flyout + WindowOverlay 承载）
                     stage.flyout_simple(
                         COL_ISLAND,
                         FlyoutDesc::floating(Vec2::new(16.0, 80.0), 48.0)
@@ -7303,7 +7133,6 @@ fn flyout_window_overlay_and_popover_keep_children_above_surface_without_blockin
     let mut rt = AppRuntime::new(FloatingApp, Vec2::new(800.0, 600.0));
     let _ = rt.frame(0.0);
 
-    // 1. 两个浮岛背板必须拥有正的 split_z >= WINDOW_OVERLAY_BASE 且 < POPUP_BASE。
     let row_bd = rt
         .scene()
         .backdrops
@@ -7321,7 +7150,6 @@ fn flyout_window_overlay_and_popover_keep_children_above_surface_without_blockin
     assert!(row_bd.z < unbound_abi::LayerTier::TRANSIENT_POPUP_BASE);
     assert!(col_bd.z < unbound_abi::LayerTier::TRANSIENT_POPUP_BASE);
 
-    // 2. 浮岛内全部子控件图元深度均必须 >= 背板深度且 < LayerTier::TRANSIENT_POPUP_BASE。
     for child_key in [
         ROW_ICON, ROW_BTN, ROW_SWITCH, ROW_SLIDER, ROW_TEXT, COL_ICON, COL_BTN,
     ] {
@@ -7347,7 +7175,6 @@ fn flyout_window_overlay_and_popover_keep_children_above_surface_without_blockin
         }
     }
 
-    // 3. 底层常规流按钮图元深度必须严格低于浮岛背板。
     let bg_span = rt
         .scene()
         .node_spans
@@ -7362,7 +7189,6 @@ fn flyout_window_overlay_and_popover_keep_children_above_surface_without_blockin
         );
     }
 
-    // 4. 点击浮岛按钮与滚动兄弟滚动区均正常生效。
     let row_btn_rect = rt.widget_rect(ROW_BTN).expect("ROW_BTN rect");
     assert!(row_btn_rect.width() > 0.0 && row_btn_rect.height() > 0.0);
     let btn_center = Vec2::new(
@@ -7390,7 +7216,6 @@ fn flyout_window_overlay_and_popover_keep_children_above_surface_without_blockin
         "floating flyout must not block sibling scroll areas: before={before_scroll}, after={after_scroll}"
     );
 
-    // 5. 同帧打开 Popover 级 Flyout 时，弹层背板与子控件层级严格高于 WindowOverlay 浮岛。
     rt.state_mut().show_overlay = true;
     rt.force_rebuild = true;
     let _ = rt.frame(0.016);
@@ -7566,7 +7391,6 @@ fn flyout_surface_blocks_stage_hover_and_preserves_app_cursor_override() {
     let mut rt = AppRuntime::new(App, Vec2::new(640.0, 400.0));
     rt.frame(0.0);
 
-    // 1. 悬停底层舞台：应用层覆写为 Grab，且后续重绘帧不得冲刷回 Default。
     rt.pointer_move(Vec2::new(10.0, 10.0));
     assert_eq!(rt.cursor(), CursorKind::Grab);
     rt.force_rebuild = true;
@@ -7577,12 +7401,10 @@ fn flyout_surface_blocks_stage_hover_and_preserves_app_cursor_override() {
         "app cursor override must persist across frame rebuilds without flickering"
     );
 
-    // 2. 悬停浮岛内边距留白：由 SurfaceChrome 命中区接管为 Default，严禁穿透到底层舞台。
     rt.pointer_move(Vec2::new(44.0, 60.0));
     assert_eq!(rt.context().hovered, Some(ISLAND_KEY));
     assert_eq!(rt.cursor(), CursorKind::Default);
 
-    // 3. 悬停浮岛内部按钮：命中子按钮并稳定呈现 Pointer 光标。
     let btn_rect = rt.widget_rect(ISLAND_BTN).expect("ISLAND_BTN rect");
     let btn_center = Vec2::new(
         btn_rect.origin.x + btn_rect.width() * 0.5,
@@ -7660,24 +7482,20 @@ fn app_context_overlay_node_and_point_queries_track_open_and_close() {
     );
     let _ = rt.frame(0.0);
 
-    // 浮层开启期间：浮层根与其嵌套滑块命中浮层，主画布容器与按钮不命中。
     assert!(rt.context().is_node_in_overlay(OVERLAY_KEY));
     assert!(rt.context().is_node_in_overlay(OVERLAY_SLIDER_KEY));
     assert!(!rt.context().is_node_in_overlay(CANVAS_BOX_KEY));
     assert!(!rt.context().is_node_in_overlay(ANCHOR_BTN_KEY));
 
-    // 坐标命中查询：浮层内返回 true，浮层外返回 false。
     assert!(rt.context().is_point_in_overlay(Vec2::new(250.0, 160.0)));
     assert!(!rt.context().is_point_in_overlay(Vec2::new(30.0, 30.0)));
     assert!(!rt.context().is_point_in_overlay(Vec2::new(700.0, 500.0)));
 
-    // 通过 Esc 关闭浮层后（即使尚未重建下一帧），节点与坐标查询均立即清理为 false。
     let _ = rt.key(AppKey::Escape, true, Modifiers::default());
     assert!(!rt.context().is_node_in_overlay(OVERLAY_KEY));
     assert!(!rt.context().is_node_in_overlay(OVERLAY_SLIDER_KEY));
     assert!(!rt.context().is_point_in_overlay(Vec2::new(250.0, 160.0)));
 
-    // 重建下一帧（关闭状态）后保持 false，无陈旧状态残留。
     rt.application_mut().show_overlay = false;
     rt.invalidate();
     let _ = rt.frame(0.016);
@@ -7801,14 +7619,12 @@ fn slider_drag_start_and_drag_update_value_and_set_widget_consumed() {
     let x_mid = slider_rect.origin.x + slider_rect.size.x * 0.50;
     let x_end = slider_rect.origin.x + slider_rect.size.x * 0.85;
 
-    // 按下并拖动滑块：DragStart 与 Drag 期间均应标记 widget_consumed == true 且同步更新滑块值。
     let _ = rt.pointer_move(Vec2::new(x_start, y));
     let _ = rt.pointer_down(Vec2::new(x_start, y), PointerButton::Left);
     let _ = rt.pointer_move(Vec2::new(x_mid, y));
     let _ = rt.pointer_move(Vec2::new(x_end, y));
     let _ = rt.pointer_up(Vec2::new(x_end, y), PointerButton::Left);
 
-    // 派发返回后标志必须复位为 false，杜绝跨事件泄漏。
     assert!(!rt.context().is_widget_consumed());
 
     let slider_drag_starts: Vec<_> = rt
@@ -7859,14 +7675,12 @@ fn slider_drag_start_and_drag_update_value_and_set_widget_consumed() {
         "SliderDesc value must advance on Drag: start={drag_start_val}, end={drag_end_val}"
     );
 
-    // 普通 PointerMove 事件期间 is_widget_consumed() 必须为 false。
     assert!(
         !rt.app().pointer_move_consumed.is_empty()
             && rt.app().pointer_move_consumed.iter().all(|c| !*c),
         "is_widget_consumed() must be false during plain PointerMove"
     );
 
-    // 在非控件普通容器上拖拽：DragStart 与 Drag 期间 is_widget_consumed() 必须为 false。
     let canvas_start = Vec2::new(400.0, 200.0);
     let canvas_mid = Vec2::new(440.0, 220.0);
     let canvas_end = Vec2::new(470.0, 240.0);
@@ -7917,7 +7731,6 @@ fn visible_surface_blocks_pointer_while_transparent_and_pointer_through_pass_thr
                     .size(600.0, 400.0)
                     .flags(NodeFlags::INTERACTIVE),
                 |stage| {
-                    // 1. 有可见背景表面、未设 INTERACTIVE 且未设 POINTER_THROUGH：默认拦截指针。
                     stage.container(
                         SURFACE_PANEL_KEY,
                         RawNodeDesc::container()
@@ -7927,7 +7740,6 @@ fn visible_surface_blocks_pointer_while_transparent_and_pointer_through_pass_thr
                             .stop_pointer_bubble(),
                         |_| {},
                     );
-                    // 2. 有可见背景表面、显式设 POINTER_THROUGH：允许指针穿透至底层舞台。
                     stage.container(
                         THROUGH_PANEL_KEY,
                         RawNodeDesc::container()
@@ -7937,7 +7749,6 @@ fn visible_surface_blocks_pointer_while_transparent_and_pointer_through_pass_thr
                             .pointer_through(),
                         |_| {},
                     );
-                    // 3. 纯透明无填充布局包装容器：绝不拦截指针，点击穿透至底层舞台。
                     stage.container(
                         LAYOUT_WRAPPER_KEY,
                         RawNodeDesc::container()
@@ -7958,7 +7769,6 @@ fn visible_surface_blocks_pointer_while_transparent_and_pointer_through_pass_thr
     );
     let _ = rt.frame(0.016);
 
-    // 点击可见表面面板：命中面板且不穿透/不冒泡到底层舞台。
     let on_surface = Vec2::new(60.0, 60.0);
     assert_eq!(
         rt.router.pick(on_surface).map(|h| h.node),
@@ -7968,7 +7778,6 @@ fn visible_surface_blocks_pointer_while_transparent_and_pointer_through_pass_thr
     let _ = rt.pointer_up(on_surface, PointerButton::Left);
     assert_eq!(rt.app().clicked, vec![SURFACE_PANEL_KEY]);
 
-    // 点击 POINTER_THROUGH 面板：穿透直接命中底层舞台。
     rt.app.clicked.clear();
     let on_through = Vec2::new(240.0, 60.0);
     assert_eq!(rt.router.pick(on_through).map(|h| h.node), Some(STAGE_KEY));
@@ -7976,7 +7785,6 @@ fn visible_surface_blocks_pointer_while_transparent_and_pointer_through_pass_thr
     let _ = rt.pointer_up(on_through, PointerButton::Left);
     assert_eq!(rt.app().clicked, vec![STAGE_KEY]);
 
-    // 点击纯透明无填充包装容器：穿透直接命中底层舞台。
     rt.app.clicked.clear();
     let on_wrapper = Vec2::new(420.0, 60.0);
     assert_eq!(rt.router.pick(on_wrapper).map(|h| h.node), Some(STAGE_KEY));
@@ -8057,7 +7865,6 @@ fn stop_pointer_bubble_cuts_off_click_double_click_and_wheel_before_stage() {
     let _ = rt.frame(0.016);
 
     let pt = Vec2::new(70.0, 55.0);
-    // 连续两次点击触发 DoubleClick。
     let _ = rt.pointer_down(pt, PointerButton::Left);
     let _ = rt.pointer_up(pt, PointerButton::Left);
     let _ = rt.frame(0.05);
@@ -8159,7 +7966,6 @@ fn primary_title_bar_buttons_arbitrates_by_z_order_then_seq_and_syncs_height() {
         }
 
         fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
-            // 同 Z 序先后登记两个标题栏：后登记者（seq 更大）应胜出。
             ui.register_title_bar_binding_with_meta(
                 0x9001, 0x9101, 0x9102, 0x9103, false, 100, 32.0,
             );
@@ -8167,7 +7973,6 @@ fn primary_title_bar_buttons_arbitrates_by_z_order_then_seq_and_syncs_height() {
                 0x9002, 0x9201, 0x9202, 0x9203, false, 100, 36.0,
             );
             if self.include_overlay {
-                // 高 Z 序覆盖层标题栏无论顺序如何都应确定性胜出。
                 ui.register_title_bar_binding_with_meta(
                     0x9003, 0x9301, 0x9302, 0x9303, false, 704, 48.0,
                 );
@@ -8246,8 +8051,6 @@ fn title_bar_overlay_inherits_height_and_blank_right_click_emits_system_menu() {
         }
     }
 
-    // 1. 验证空白拖拽区在右键抬起（未消费 ContextMenu）时触发 ShowSystemMenu，
-    //    而在按下阶段、控制按钮或插槽子按钮上右键均不会误弹系统菜单。
     let mut rt = AppRuntime::new(
         OverlayTitleBarApp {
             with_overlay: false,
@@ -8299,7 +8102,6 @@ fn title_bar_overlay_inherits_height_and_blank_right_click_emits_system_menu() {
         "right-clicking caption button must not emit ShowSystemMenu"
     );
 
-    // 2. 验证 title_bar_overlay(None) 自动继承 48px 高度并以高 Z 序胜出主绑定。
     let mut rt_ov = AppRuntime::new(
         OverlayTitleBarApp { with_overlay: true },
         Vec2::new(800.0, 600.0),
@@ -8345,7 +8147,6 @@ fn title_bar_center_in_window_stays_centered_and_passes_through_drag() {
                         .height_preset(unbound_widgets::TitleBarHeight::Tall),
                     TitleBarSlots::default()
                         .left(|left| {
-                            // 故意放入远宽于右侧的占位按钮，模拟非对称多标签条。
                             let mut wide_desc = RawNodeDesc::container()
                                 .width(Dim::px(320.0))
                                 .height(Dim::px(28.0));
@@ -8386,7 +8187,6 @@ fn title_bar_center_in_window_stays_centered_and_passes_through_drag() {
         viewport_w * 0.5
     );
 
-    // 外层全宽透明壳不得挂载 shield：点击居中按钮右侧的空白区域必须穿透到 TitleBarChrome 弹出系统菜单。
     let blank_pt = Vec2::new(box_rect.max().x + 120.0, box_rect.center().y);
     let _ = rt.pointer_move(blank_pt);
     let _ = rt.pointer_down(blank_pt, PointerButton::Right);
@@ -8399,7 +8199,6 @@ fn title_bar_center_in_window_stays_centered_and_passes_through_drag() {
         "blank area inside center_in_window full-width overlay must pass through to TitleBarChrome"
     );
 
-    // 紧缩内容容器内部（含交互按钮）仍受 shield 保护，不误弹系统菜单。
     let inner_pt = rt
         .widget_rect(ui_key!("centered_search_btn"))
         .expect("centered_search_btn must have a laid-out rect")
@@ -8452,7 +8251,6 @@ fn title_bar_safe_insets_syncs_dynamic_caption_width_and_ltr_rtl_direction() {
         }
     }
 
-    // 1. 无自定义标题栏时安全区与三键宽度均为零。
     let mut rt_none = AppRuntime::new(
         SafeInsetsApp {
             has_title_bar: false,
@@ -8466,7 +8264,6 @@ fn title_bar_safe_insets_syncs_dynamic_caption_width_and_ltr_rtl_direction() {
     assert_eq!(rt_none.context().caption_buttons_width(), 0.0);
     assert_eq!(rt_none.context().title_bar_safe_insets(), Edges::ZERO);
 
-    // 2. 标准三键标题栏（LTR）：宽度动态等于 WindowCaptionButtons::total_width()，安全区预留在右侧。
     let expected_3btn_w = unbound_widgets::title_bar::WindowCaptionButtons::new().total_width();
     let mut rt_ltr = AppRuntime::new(
         SafeInsetsApp {
@@ -8489,7 +8286,6 @@ fn title_bar_safe_insets_syncs_dynamic_caption_width_and_ltr_rtl_direction() {
             0.0
         )
     );
-    // 下一帧 ViewContext 同步收到相同安全区数值。
     rt_ltr.invalidate();
     let _ = rt_ltr.frame(0.016);
     assert_eq!(rt_ltr.app().observed_view_caption_w, expected_3btn_w);
@@ -8503,7 +8299,6 @@ fn title_bar_safe_insets_syncs_dynamic_caption_width_and_ltr_rtl_direction() {
         )
     );
 
-    // 3. 隐藏最小化按钮（仅 2 键）且切换至 RTL：宽度动态缩减，安全区自动切至左侧。
     let expected_2btn_w = unbound_widgets::title_bar::WindowCaptionButtons::new()
         .show_minimize(false)
         .total_width();
@@ -8589,7 +8384,6 @@ fn multiline_text_hard_breaks_long_url_and_alert_dialog_footer_wraps_in_narrow_v
     let mut rt = AppRuntime::new(WrapAndDialogApp, Vec2::new(300.0, 480.0));
     let _ = rt.frame(0.016);
 
-    // 1. 多行文本节点在 180px 容器内应对长无空格 URL 硬断行，宽度不超容器且高度大于单行。
     let url_rect = rt
         .widget_rect(URL_TEXT_KEY)
         .expect("multiline URL text must be laid out");
@@ -8604,7 +8398,6 @@ fn multiline_text_hard_breaks_long_url_and_alert_dialog_footer_wraps_in_narrow_v
         url_rect.height()
     );
 
-    // 2. StandardAlertDialog 底部按钮栏应启用 NodeFlags::WRAP，窄视口下按钮折行不挤压。
     let footer_key = mix_key(DIALOG_KEY, 8);
     let footer_node = *rt
         .node_keys
@@ -8895,7 +8688,6 @@ fn title_bar_slot_gap_absorbs_drag_while_blank_area_and_buttons_work() {
     );
     let gap_pt = Vec2::new((rect_a.max().x + rect_b.origin.x) * 0.5, rect_a.center().y);
 
-    // 1. 点击两枚 actions 按钮之间的 8px 缝隙：既不触发 StartDrag 也不触发 ShowSystemMenu。
     let _ = rt.pointer_move(gap_pt);
     let _ = rt.pointer_down(gap_pt, PointerButton::Left);
     let _ = rt.pointer_up(gap_pt, PointerButton::Left);
@@ -8912,7 +8704,6 @@ fn title_bar_slot_gap_absorbs_drag_while_blank_area_and_buttons_work() {
         "right-clicking the 8px gap inside actions slot must not emit ShowSystemMenu"
     );
 
-    // 2. 点击标题栏空白伸缩带：单击触发 StartDrag，双击触发 ToggleMaximize，右键触发 ShowSystemMenu。
     let blank_pt = Vec2::new(260.0, 16.0);
     let _ = rt.pointer_move(blank_pt);
     let _ = rt.pointer_down(blank_pt, PointerButton::Left);
@@ -8942,7 +8733,6 @@ fn title_bar_slot_gap_absorbs_drag_while_blank_area_and_buttons_work() {
         "right-clicking blank title bar area must emit ShowSystemMenu"
     );
 
-    // 3. 点击按钮本身：正常触发 Click 且不发射窗口拖拽命令。
     let btn_pt = rect_a.center();
     let _ = rt.pointer_move(btn_pt);
     let _ = rt.pointer_down(btn_pt, PointerButton::Left);
@@ -9011,7 +8801,6 @@ fn persisted_scroll_area_keeps_offset_across_tab_switch_while_ephemeral_resets()
     assert!((rt.context().scroll_offset(PERSIST_SCROLL_KEY).y - 360.0).abs() < 0.5);
     assert!((rt.context().scroll_offset(EPHEMERAL_SCROLL_KEY).y - 240.0).abs() < 0.5);
 
-    // 切离标签页 0 -> 1：持久化滚动区必须保留偏移，瞬态滚动区归零。
     let _ = rt.dispatch(AppEvent::Custom {
         id: 1,
         payload: String::new(),
@@ -9026,7 +8815,6 @@ fn persisted_scroll_area_keeps_offset_across_tab_switch_while_ephemeral_resets()
         "ephemeral scroll area should reset to 0 when unmounted"
     );
 
-    // 切回标签页 1 -> 0：持久化滚动区仍保持原位 360.0。
     let _ = rt.dispatch(AppEvent::Custom {
         id: 0,
         payload: String::new(),
@@ -9101,7 +8889,6 @@ fn declarative_scroll_view_with_persistence_keeps_offset_across_tab_switch() {
     let before = rt.context().scroll_offset(SCROLL_KEY).y;
     assert!((before - 300.0).abs() < 1.0, "expected ~300, got {before}");
 
-    // 切离到无滚动区的标签页再切回
     let _ = rt.dispatch(AppEvent::Custom {
         id: 1,
         payload: String::new(),
@@ -9169,7 +8956,6 @@ fn view_error_boundary_rolls_back_clip_scope_and_preserves_siblings() {
             self.last_ok = ok;
             self.last_summary = captured;
 
-            // 兄弟容器不得被已回滚的裁剪栈或半成品父游标污染。
             ui.container(
                 0xEB01_0005,
                 RawNodeDesc::container()
@@ -9297,7 +9083,6 @@ fn clear_deferred_gpu_queues_drops_staged_atlas_external_bc7_and_tile_ops() {
         .upload_tile(vec![0x55u8; cell_bytes])
         .expect("upload tile into asset hub");
 
-    // 通过无 GPU 消费方的逻辑帧推进，将 atlas / external / tile ops 暂存至 deferred 队列。
     let _ = rt.step_logic_frame(0.0);
     rt.deferred_bc7_ops.push(Bc7GpuOp::DestroyAtlasPage {
         page_id: unbound_asset::AtlasPageId(0),
@@ -9326,7 +9111,6 @@ fn clear_deferred_gpu_queues_drops_staged_atlas_external_bc7_and_tile_ops() {
     assert!(rt.deferred_bc7_ops.is_empty());
     assert!(rt.deferred_tile_atlas_ops.is_empty());
 
-    // 重复调用保持幂等，且后续渲染帧不得再吐出旧设备残留队列项。
     rt.clear_deferred_gpu_queues();
     let report = rt.frame(0.0);
     assert!(report.atlas_uploads.is_empty());
@@ -9396,7 +9180,6 @@ fn full_rebuild_and_clear_icon_atlas_regenerates_glyph_and_icon_uploads() {
 
     let mut rt = AppRuntime::new(RecoverySceneApp, Vec2::new(480.0, 240.0));
 
-    // 首帧应同时光栅化字形与图标并产出非空图集上传。
     let first = rt.frame(0.0);
     assert!(
         !first.atlas_uploads.is_empty(),
@@ -9415,7 +9198,6 @@ fn full_rebuild_and_clear_icon_atlas_regenerates_glyph_and_icon_uploads() {
     );
     assert!(first_icon_stats.rasterizations > 0);
 
-    // 稳态重绘命中 CPU 缓存，不再产出新的图集上传。
     rt.invalidate();
     let steady = rt.frame(0.0);
     assert!(
@@ -9427,7 +9209,6 @@ fn full_rebuild_and_clear_icon_atlas_regenerates_glyph_and_icon_uploads() {
         first_icon_stats.rasterizations
     );
 
-    // 模拟设备丢失恢复：清空图标图集并请求全量重建（同步清空字形缓存）。
     rt.clear_icon_atlas();
     rt.request_full_rebuild();
     assert_eq!(rt.glyph_cache.resident_glyphs(), 0);
@@ -9435,7 +9216,6 @@ fn full_rebuild_and_clear_icon_atlas_regenerates_glyph_and_icon_uploads() {
     assert_eq!(rt.icon_atlas_stats().rgba8_entries, 0);
     assert!(rt.needs_full_rebuild());
 
-    // 恢复后首帧必须重新光栅化并完整产出全部字形与图标上传。
     let recovered = rt.frame(0.0);
     assert!(
         !recovered.atlas_uploads.is_empty(),
@@ -9453,7 +9233,6 @@ fn full_rebuild_and_clear_icon_atlas_regenerates_glyph_and_icon_uploads() {
         "icon atlas must re-rasterize icons after clear_icon_atlas"
     );
 
-    // 恢复完成后再次稳态重绘不再重复上传。
     rt.invalidate();
     let after_recovery = rt.frame(0.0);
     assert!(after_recovery.atlas_uploads.is_empty());
@@ -9482,7 +9261,6 @@ fn view_builder_exposes_shared_icon_atlas_without_layer_overlap() {
         }
 
         fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
-            // 路径 A：宿主通过 `ViewBuilder::icon_atlas_mut()` 直接向共享图集光栅化图标。
             let mut prims = Vec::new();
             let mut payloads = Vec::new();
             let mut icon_ctx = unbound_widgets::IconEmitContext::new(view.icon_atlas_mut(), 1.0);
@@ -9501,7 +9279,6 @@ fn view_builder_exposes_shared_icon_atlas_without_layer_overlap() {
                 &mut payloads,
             );
 
-            // 路径 B：标准声明式控件在同一帧经 `AppRuntime::icon_atlas` 光栅化图标。
             view.shell_icon(
                 101,
                 unbound_widgets::ShellIconDesc::new(FluentIcon::Search).size(20.0),
@@ -9593,12 +9370,10 @@ fn deferred_request_focus_in_reduce_applies_after_next_layout_frame() {
     let _ = rt.frame(0.0);
     assert_eq!(rt.context().focused_raw(), None);
 
-    // 事件归约期间目标节点尚未挂载，焦点请求暂存而不被丢弃。
     let _ = rt.key(AppKey::Enter, true, Modifiers::default());
     assert!(rt.pending_focus_request.is_some());
     assert_eq!(rt.context().focused_raw(), None);
 
-    // 下一帧布局渲染挂载目标节点后，延迟聚焦请求自动生效并同步到 `ctx.focused_raw()`。
     let _ = rt.frame(1.0 / 60.0);
     assert!(rt.pending_focus_request.is_none());
     assert_eq!(
@@ -9708,7 +9483,6 @@ fn canvas_layer_with_z_and_sub_portal_container_z_index_preserve_stacking() {
 
 #[test]
 fn sub_portal_z_index_preserves_monotonic_hit_order_at_same_depth() {
-    // 故意给低 z_index 节点分配更大的 64 位 key，验证命中完全由显式 z_index 决定而非哈希大小。
     const ROOT_KEY: u64 = 0xAA01_1000;
     const CARD_KEY: u64 = 0xAA01_1001;
     const BASE_KEY: u64 = u64::MAX - 10;
@@ -9785,7 +9559,6 @@ fn sub_portal_z_index_preserves_monotonic_hit_order_at_same_depth() {
                                     .cursor_icon(unbound_abi::NodeCursorIcon::NwseResize),
                                 |_| {},
                             );
-                            // 非重叠区域测试 sub-portal 上限钳制（不超过 LayerTier::FLOW_MAX）。
                             card.container(
                                 MAX_SUB_KEY,
                                 RawNodeDesc::container()
@@ -9871,9 +9644,6 @@ fn sub_portal_z_index_non_interactive_container_caps_surface_and_barrier_below_c
                         WRAP_KEY,
                         RawNodeDesc::container().size(400.0, 300.0),
                         |wrap| {
-                            // 非交互容器设置高 sub-portal z_index(600)（未封顶时会达到 80+12+600=692，
-                            // 深层嵌套甚至会达到 716 > 703），其 BoxSurface 与阻断屏障均应封顶于 680，
-                            // 严格高于基础媒体/内容层 500 且严格低于前景交互控件带 700..=720。
                             wrap.container(
                                 PANEL_KEY,
                                 RawNodeDesc::container()
@@ -9972,8 +9742,6 @@ fn batched_non_overlapping_flyout_rebases_box_surface_hit_barrier_and_outline_z(
         }
 
         fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
-            // 两个非重叠自由定位 Flyout：第二个 Flyout 构建期分配 initial_z=11000，
-            // 合批后与第一个共享 batched_z=10000。
             let first_desc = FlyoutDesc::floating(Vec2::new(40.0, 40.0), 200.0)
                 .with_sizing(FlyoutSizing::fixed_width_auto_height(200.0, 80.0))
                 .with_padding(FlyoutPadding::Compact);
@@ -9992,7 +9760,6 @@ fn batched_non_overlapping_flyout_rebases_box_surface_hit_barrier_and_outline_z(
                 .with_padding(FlyoutPadding::Compact);
             ui.flyout(SECOND_FLYOUT_KEY, second_desc, |slots| {
                 slots.body(|body| {
-                    // 带填充背景与外框的非交互容器：构建期预烘焙 BoxSurface、InteractiveHit 屏障与 BoxOutline。
                     body.container(
                         SECOND_PANEL_KEY,
                         RawNodeDesc::container()
@@ -10151,7 +9918,6 @@ fn floating_acrylic_z_base_preserves_child_button_z_order_non_portal_hit_and_zer
     rt.set_theme(ThemeKind::Dark);
     rt.frame(1.0 / 60.0);
 
-    // 1. FloatingSurface 背板落入 LayerTier::GLOBAL_ISLAND_BASE (1_000)，子控件层级保持在 WindowOverlay 带内。
     let island_bd = rt
         .scene()
         .backdrops
@@ -10204,7 +9970,6 @@ fn floating_acrylic_z_base_preserves_child_button_z_order_non_portal_hit_and_zer
         caption_min_z
     );
 
-    // 2. 合法 FloatingSurface 严禁触发任何 LayerTier 越界诊断，且在 OverlayManager 中登记为非阻断 FloatingChrome。
     assert!(rt.overlays().is_non_blocking_overlay(ISLAND_KEY));
     assert!(!rt.overlays().has_blocking_overlay());
     assert!(
@@ -10213,8 +9978,6 @@ fn floating_acrylic_z_base_preserves_child_button_z_order_non_portal_hit_and_zer
         rt.last_frame_layer_tier_overflows()
     );
 
-    // 3. 同一浮岛内经 ViewBuilder::request_backdrop 提交越过 WINDOW_OVERLAY_MAX 的背板时，
-    //    必须按 WindowOverlay 上界 (9_999) 钳制并记录越界诊断。
     let mut rt_ov = AppRuntime::new(
         FloatingAcrylicBaseApp {
             inject_overflow_backdrop: true,
@@ -10585,12 +10348,10 @@ fn event_sender_cloned_in_init_wakes_late_bound_and_rebound_waker() {
     let mut rt = AppRuntime::new(EarlySenderApp, Vec2::new(320.0, 200.0));
     let early_sender = rt.state().early_sender.clone();
 
-    // 在绑定 waker 前发送事件应正常入队且不 panic。
     assert!(early_sender.send_custom(100, "before-waker"));
     let _ = rt.frame(0.016);
     assert_eq!(rt.state().received, vec![(100, "before-waker".to_owned())]);
 
-    // 延迟绑定首个 waker 后，init 阶段缓存的 sender 应能可靠唤醒。
     let first_wakes = Arc::new(AtomicUsize::new(0));
     rt.set_waker(Arc::new(CountingWaker(Arc::clone(&first_wakes))));
 
@@ -10611,7 +10372,6 @@ fn event_sender_cloned_in_init_wakes_late_bound_and_rebound_waker() {
         ]
     );
 
-    // 再次调用 set_waker 替换为新 waker 后，后续发送应仅唤醒新 waker。
     let second_wakes = Arc::new(AtomicUsize::new(0));
     rt.set_waker(Arc::new(CountingWaker(Arc::clone(&second_wakes))));
 
@@ -10668,7 +10428,6 @@ fn unmasked_modal_trap_blocks_outside_mounted_widget_pointer_down() {
     let mut rt = AppRuntime::new(UnmaskedTrapApp, Vec2::new(800.0, 600.0));
     let _ = rt.frame(0.0);
 
-    // 先将外部输入框光标置为 0，再直接向 FocusManager 压入无遮罩模态陷阱（不经 OverlayStack 全屏遮罩拦截）。
     rt.widget_state
         .borrow_mut()
         .entry::<unbound_widgets::TextEditState>(OUTSIDE_INPUT)
@@ -10686,7 +10445,6 @@ fn unmasked_modal_trap_blocks_outside_mounted_widget_pointer_down() {
         .get(OUTSIDE_INPUT)
         .expect("outside text input must have a semantic rect")
         .bounds;
-    // 点击外部输入框右侧，若 PointerDown 被投递给 mounted_widgets，光标会被移动到文本末尾。
     let outside_pos = Vec2::new(
         outside_rect.origin.x + outside_rect.size.x - 4.0,
         outside_rect.origin.y + outside_rect.size.y * 0.5,
@@ -10761,7 +10519,6 @@ fn view_builder_scroll_max_offset_returns_scroll_bounds() {
         },
         Vec2::new(240.0, 120.0),
     );
-    // 首帧完成布局与滚动容器注册，第二帧视图构建可读回上一帧写入的最大可滚距离。
     let _ = rt.frame(0.016);
     let ctx_max = rt.context().scroll_max_offset(SCROLL_KEY);
     assert!(
@@ -10948,10 +10705,8 @@ fn view_builder_rich_text_line_selectable_respects_pointer_through() {
                     .with_selectable(true)
                 };
 
-                // 1. 显式 selectable=true 且无 POINTER_THROUGH：发射 CursorKind::Text 命中区。
                 ui.rich_text_line(SELECTABLE_KEY, make_desc());
 
-                // 2. 祖先容器声明 POINTER_THROUGH：即便 selectable=true 也不得发射阻断命中区。
                 let passthrough_box = RawNodeDesc::container()
                     .width(Dim::px(200.0))
                     .height(Dim::px(24.0))
@@ -10960,7 +10715,6 @@ fn view_builder_rich_text_line_selectable_respects_pointer_through() {
                     ui.rich_text_line(ANCESTOR_THROUGH_KEY, make_desc());
                 });
 
-                // 3. 节点自身被标记 POINTER_THROUGH：发射期同样抑制命中区。
                 let node_id = ui.rich_text_line(NODE_THROUGH_KEY, make_desc());
                 if let Some(node_data) = ui.world.get_mut(node_id) {
                     node_data.desc = node_data.desc.flags(NodeFlags::POINTER_THROUGH);
@@ -11058,7 +10812,6 @@ fn capture_element_snapshot_strips_scroll_clip_and_normalizes_subtree() {
         "expected unclipped 180x140 card size even inside 100px-tall scroll view, got {:?}",
         snap.size
     );
-    // Verify normalized origin starts at (0, 0) and ancestor 100px scroll clip was relaxed.
     let mut max_bottom = 0.0f32;
     for prim in &snap.primitives {
         assert!(
@@ -11115,7 +10868,6 @@ fn capture_drag_snapshot_composite_stacks_visible_and_synthesizes_off_viewport()
     let _ = rt.frame(0.0);
 
     let config = unbound_widgets::DragSnapshotCompositeConfig::default();
-    // 9201 (visible primary), 9202 (visible secondary), 9999 (off-viewport missing key).
     let composite = rt
         .capture_drag_snapshot_composite(9201, &[9201, 9202, 9999], 5, &config)
         .expect("multi-select composite should succeed");
@@ -11196,7 +10948,6 @@ fn resolve_widget_output_icons_and_nav_sidebar_icon_honor_high_contrast() {
             .any(|p| p.fill_token_or_uv == Token::TEXT_PRIMARY.index() as u32)
     );
 
-    // 验证 DuotonePreset 同样可通过 NavSidebarIconWidget 正常发射双层 R8 图元。
     let duotone_slot = NavSidebarIconWidget {
         icon: WidgetIcon::from(DuotonePreset::FolderAccent),
         size: 16.0,
@@ -11265,7 +11016,6 @@ fn modifiers_changed_dispatches_and_marks_paint_only_during_drag_or_hover() {
         ..Modifiers::default()
     };
 
-    // 1. 非拖拽且非悬停场景下，修饰键变化仅更新快照，不派发事件且不标脏（杜绝全屏重绘风暴）。
     assert_eq!(rt.notify_modifiers_changed(alt), DirtyFlags::NONE);
     assert_eq!(rt.context().modifiers(), alt);
     assert_eq!(rt.dirty(), DirtyFlags::NONE);
@@ -11276,7 +11026,6 @@ fn modifiers_changed_dispatches_and_marks_paint_only_during_drag_or_hover() {
     );
     assert_eq!(rt.dirty(), DirtyFlags::NONE);
 
-    // 2. 指针按下拖拽静止悬停期间，按放 Alt / Ctrl / Shift 必须派发 ModifiersChanged 并标 PAINT 脏。
     let _ = rt.pointer_down(Vec2::new(40.0, 40.0), PointerButton::Left);
     let _ = rt.frame(0.0);
     assert_eq!(rt.dirty(), DirtyFlags::NONE);
@@ -11286,7 +11035,6 @@ fn modifiers_changed_dispatches_and_marks_paint_only_during_drag_or_hover() {
     assert!(rt.dirty().contains(DirtyFlags::PAINT));
     let _ = rt.frame(0.0);
 
-    // 相同修饰键重复上报不得再次派发或标脏。
     assert_eq!(rt.notify_modifiers_changed(alt), DirtyFlags::NONE);
     assert_eq!(rt.dirty(), DirtyFlags::NONE);
 
@@ -11305,13 +11053,11 @@ fn modifiers_changed_dispatches_and_marks_paint_only_during_drag_or_hover() {
         vec![alt, ctrl, shift, Modifiers::default()]
     );
 
-    // 释放指针后退出拖拽态，再次切换修饰键不再触发重绘。
     let _ = rt.pointer_up(Vec2::new(40.0, 40.0), PointerButton::Left);
     let _ = rt.frame(0.0);
     assert_eq!(rt.notify_modifiers_changed(ctrl), DirtyFlags::NONE);
     assert_eq!(rt.dirty(), DirtyFlags::NONE);
 
-    // 3. 外部系统文件悬停态下，指针静止按放修饰键同样立即派发并标脏，取消悬停后恢复静默。
     let _ = rt.file_hover_at(
         vec![std::path::PathBuf::from("demo.txt")],
         Vec2::new(60.0, 60.0),
@@ -11363,7 +11109,6 @@ fn drag_proxy_view_prefers_local_texture_slot_over_inline_snapshot() {
         "DragProxy must render real-time DragFeedbackHud glyphs alongside the snapshot texture"
     );
 
-    // 同时保留 preview_snapshot 时，本地 preview_texture_slot 必须优先胜出。
     content.preview_snapshot = Some(Arc::new(unbound_widgets::DragSnapshotComposite {
         primitives: Vec::new(),
         transforms: vec![unbound_gpu::GpuTransform::IDENTITY],
@@ -11406,7 +11151,6 @@ fn drag_proxy_content_defaults_corner_radius_to_zero_and_respects_explicit_overr
         synthesized_backplate_count: 0,
     });
 
-    // 1. hud_only / with_snapshot / with_texture_slot 默认 corner_radius 必须全为 0.0。
     let hud_only = DragProxyContent::hud_only(hud_spec.clone());
     let with_snap = DragProxyContent::with_snapshot(hud_spec.clone(), dummy_snapshot, 2);
     let with_slot =
@@ -11415,7 +11159,6 @@ fn drag_proxy_content_defaults_corner_radius_to_zero_and_respects_explicit_overr
     assert_eq!(with_snap.corner_radius, 0.0);
     assert_eq!(with_slot.corner_radius, 0.0);
 
-    // 2. emit_drag_proxy_view 默认路径发射的 PrimType::Image 的 corner_radii 必须全为 0.0（不再以 8.0 二次切角）。
     let mut rt = AppRuntime::new(DummyApp, Vec2::new(320.0, 180.0));
     rt.set_drag_proxy_content(Some(with_slot.clone()));
     let _ = rt.frame(0.0);
@@ -11430,7 +11173,6 @@ fn drag_proxy_content_defaults_corner_radius_to_zero_and_respects_explicit_overr
         "default DragProxyContent must not apply secondary corner_radius clipping"
     );
 
-    // 3. 显式调用 .with_corner_radius(6.0) 后必须按调用方需求生效。
     let rounded_slot = with_slot.clone().with_corner_radius(6.0);
     assert_eq!(rounded_slot.corner_radius, 6.0);
     rt.set_drag_proxy_content(Some(rounded_slot));
@@ -11446,7 +11188,6 @@ fn drag_proxy_content_defaults_corner_radius_to_zero_and_respects_explicit_overr
         "explicit with_corner_radius(6.0) must propagate to PrimType::Image corner_radii"
     );
 
-    // 4. 负圆角边界值在发射阶段应钳制为 0.0。
     rt.set_drag_proxy_content(Some(with_slot.with_corner_radius(-4.0)));
     let _ = rt.frame(0.0);
     let clamped_img = rt
@@ -11456,7 +11197,6 @@ fn drag_proxy_content_defaults_corner_radius_to_zero_and_respects_explicit_overr
         .expect("DragProxy negative corner_radius preview must emit PrimType::Image");
     assert_eq!(clamped_img.radii(), [0.0; 4]);
 
-    // 5. 直接验证 emit_drag_composite_with_surface_override 在 0.0 与 6.0 下的图元圆角输出。
     let layout = unbound_widgets::DragCompositeLayout::solve(
         Vec2::ZERO,
         Rect::new(0.0, 0.0, 320.0, 180.0),
@@ -11533,7 +11273,6 @@ fn vram_readback_request_linear_source_matches_gpu_format_rules() {
         generation: 7,
     };
 
-    // UNORM 8-bit / BC7 彩色纹理：保持 sRGB 软件解码（linear_source = false），避免导出发灰。
     let (unorm_req, gen_unorm) = build_vram_readback_request_for_resource(
         &make_res("R8G8B8A8_UNORM", VramResourceKind::ImageAtlasPage),
         VramChannelFilter::Rgba,
@@ -11549,7 +11288,6 @@ fn vram_readback_request_linear_source_matches_gpu_format_rules() {
     .expect("BC7_UNORM_BLOCK readback request");
     assert!(!bc7_req.linear_source);
 
-    // SRGB / HDR 浮点 / 单通道 R8：硬件已线性采样或本身为线性数据，置位 linear_source = true。
     let (srgb_req, _) = build_vram_readback_request_for_resource(
         &make_res("R8G8B8A8_SRGB", VramResourceKind::ExternalTexture),
         VramChannelFilter::Rgba,
@@ -11633,7 +11371,6 @@ fn scroll_view_sinks_outer_padding_to_content_node_and_preserves_bottom_inset() 
         }
     }
 
-    // 1. 纵向滚动：外层 padding 归零，内层 content_node 承接完整四周留白与 12px 间距。
     let mut rt = AppRuntime::new(PaddedScrollApp { vertical: true }, Vec2::new(400.0, 200.0));
     let _ = rt.frame(0.0);
 
@@ -11662,13 +11399,11 @@ fn scroll_view_sinks_outer_padding_to_content_node_and_preserves_bottom_inset() 
     let scroll_rect = scroll_node.world_rect;
     let content_rect = content_node.world_rect;
     let item_rect = rt.widget_rect(ITEM_KEY).expect("item rect must exist");
-    // content_size.y 必须包含 top(12) + item(300) + bottom(32) = 344。
     assert!(
         (content_rect.size.y - 344.0).abs() < 0.5,
         "content_node height must include sunk top/bottom padding, got {}",
         content_rect.size.y
     );
-    // 滚至最大偏移 max_offset = 344 - 200 = 144 时，末项底边距视口底边必须保留 32px 留白。
     let max_offset_y = (content_rect.size.y - scroll_rect.size.y).max(0.0);
     assert!((max_offset_y - 144.0).abs() < 0.5);
     let visual_item_bottom = item_rect.origin.y + item_rect.size.y - max_offset_y;
@@ -11679,7 +11414,6 @@ fn scroll_view_sinks_outer_padding_to_content_node_and_preserves_bottom_inset() 
         "scrolling to max_offset must preserve 32px bottom inset, got {bottom_inset}"
     );
 
-    // 2. 横向滚动：同样将左右留白下沉至 content_node 并保留 gap(12.0)。
     let mut h_rt = AppRuntime::new(PaddedScrollApp { vertical: false }, Vec2::new(200.0, 120.0));
     let _ = h_rt.frame(0.0);
 
@@ -11792,7 +11526,6 @@ fn task_hud_registers_non_blocking_floating_chrome_overlay_and_coexists_with_too
         "TaskHud must not trigger LayerTier overflow diagnostics"
     );
 
-    // 任务清空后，下一帧必须自动从 OverlayManager 注销该声明式浮层条目。
     *rt.state_mut() = false;
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
@@ -11880,7 +11613,7 @@ fn box_surface_shadow_uses_analytic_rounded_rect_without_handwritten_prim_shadow
     assert!(
         rt.host_primitives()
             .iter()
-            .all(|p| p.prim_type() != unbound_gpu::PrimType::Shadow), // overlay-hygiene-ok
+            .all(|p| p.prim_type() != unbound_gpu::PrimType::Shadow),
         "BoxSurface must not emit handwritten PrimType::Shadow primitives"
     );
     let analytic_shadow_count = rt
@@ -11994,7 +11727,6 @@ fn compare_secondary_source_cross_media_binding_degradation_and_dirty_sync() {
     rt.state_mut().ext_b = Some(ext_b);
     rt.state_mut().video_a = Some(video_a);
     rt.state_mut().video_b = Some(video_b);
-    // 静图 vs 视频 + 视频 vs 静图 跨态绑定。
     rt.state_mut().ext_binding = Some(CompareDiffBinding::new(
         CompareSecondarySource::VideoSurface(video_b),
         params_diff,
@@ -12016,7 +11748,6 @@ fn compare_secondary_source_cross_media_binding_degradation_and_dirty_sync() {
         .collect();
     assert_eq!(cmp_indices, vec![0, 1]);
 
-    // 参数不变时无额外脏区；仅修改对比参数（gain_ev）必须触发 aux_changed 与整帧重绘（damage_rect == None）。
     rt.dirty |= DirtyFlags::PAINT;
     let stable_report = rt.frame(1.0 / 60.0);
     assert!(!stable_report.aux_changed);
@@ -12033,7 +11764,6 @@ fn compare_secondary_source_cross_media_binding_degradation_and_dirty_sync() {
     assert!(dirty_report.damage_rect.is_none());
     assert_eq!(rt.compare_diff_params()[0], updated_diff.to_gpu_params(42));
 
-    // 副源句柄无效或已释放时安全降级：跳过 IMAGE_FLAG_COMPARE_DIFF，零 panic、零野槽位引用。
     rt.asset_hub_mut().release_external_texture(ext_b);
     rt.state_mut().ext_binding = Some(CompareDiffBinding::new(
         CompareSecondarySource::ExternalTexture(ExternalTextureHandle(999_999)),
@@ -12169,7 +11899,6 @@ fn nested_tooltip_range_inside_outer_overlay_is_not_swallowed_and_keeps_top_z() 
     let mut declared = FxHashSet::default();
     declared.insert(outer_key);
     declared.insert(tooltip_key);
-    // 内层 Tooltip 短区间先推入（[1, 2)），外层区间后推入并包裹内层（[0, 3)）。
     let overlay_pending_ranges = [
         (tooltip_key, tooltip_node, 1usize, 2usize),
         (outer_key, outer_node, 0usize, 3usize),
@@ -12230,7 +11959,6 @@ fn active_preview_content_revision_isolates_overlay_roi_resize_canvas_and_video(
                 0x2301_0001,
                 RawNodeDesc::container().size(800.0, 600.0),
                 |root| {
-                    // 左面板静态内容区。
                     root.container(
                         0x2301_0002,
                         RawNodeDesc::container()
@@ -12239,7 +11967,6 @@ fn active_preview_content_revision_isolates_overlay_roi_resize_canvas_and_video(
                             .fill(u32::from(Token::SURFACE.raw())),
                         |_| {},
                     );
-                    // 右面板静态内容区。
                     root.container(
                         0x2301_0003,
                         RawNodeDesc::container()
@@ -12248,7 +11975,6 @@ fn active_preview_content_revision_isolates_overlay_roi_resize_canvas_and_video(
                             .fill(u32::from(Token::SURFACE_RAISED.raw())),
                         |_| {},
                     );
-                    // z >= DEFAULT_PRE_OVERLAY_Z_CUTOFF 的浮层卡片覆盖右面板。
                     root.container(
                         0x2301_0004,
                         RawNodeDesc::container()
@@ -12273,7 +11999,6 @@ fn active_preview_content_revision_isolates_overlay_roi_resize_canvas_and_video(
     let left_target = ActivePreviewCaptureTarget::new(SnapshotCacheKey::new(1), left_roi);
     let right_target = ActivePreviewCaptureTarget::new(SnapshotCacheKey::new(2), right_roi);
 
-    // 1. z >= 1000 浮层变化不改变内容层指纹。
     let right_rev_before_overlay = rt.compute_active_preview_content_revision(&right_target);
     rt.state_mut().overlay_color_alt = true;
     rt.invalidate();
@@ -12284,7 +12009,6 @@ fn active_preview_content_revision_isolates_overlay_roi_resize_canvas_and_video(
         "overlay primitive at z >= DEFAULT_PRE_OVERLAY_Z_CUTOFF must not alter content revision"
     );
 
-    // 2. 分屏拖拽改变 roi_logical 量化尺寸（即使整窗 full_viewport 不变）必改指纹。
     let resized_left_target =
         ActivePreviewCaptureTarget::new(SnapshotCacheKey::new(1), [0.0, 0.0, 320.0, 600.0]);
     let left_rev_wide = rt.compute_active_preview_content_revision(&left_target);
@@ -12294,7 +12018,6 @@ fn active_preview_content_revision_isolates_overlay_roi_resize_canvas_and_video(
         "changing roi_logical quantized size on split drag must change content revision"
     );
 
-    // 3. CanvasPass 图元按 ROI 相交隔离：左面板画布图元变化不影响右面板静态设置页指纹。
     let make_canvas_prim = |x: f32| GpuPrimitiveInstance {
         local_pos: [x, 40.0],
         size: [80.0, 80.0],
@@ -12318,7 +12041,6 @@ fn active_preview_content_revision_isolates_overlay_roi_resize_canvas_and_video(
         "CanvasPass primitive outside right ROI must not alter right content revision"
     );
 
-    // 4. 全局视频帧上传计数仅在 active_playback == true 时合入，不跨面板误触发静态面板。
     let video = rt.asset_hub_mut().create_video_surface();
     let _ = rt.asset_hub_mut().commit_video_surface_slot(
         video,
@@ -12333,7 +12055,6 @@ fn active_preview_content_revision_isolates_overlay_roi_resize_canvas_and_video(
     let left_video_rev_0 = rt.compute_active_preview_content_revision(&playing_left);
     let right_video_rev_0 = rt.compute_active_preview_content_revision(&static_right);
 
-    // 提交一帧真实 NV12 视频并排空上传操作，递增全局 frame_upload_count。
     let nv12_frame = unbound_asset::VideoFramePayload::from_nv12(
         4,
         4,
@@ -12400,14 +12121,12 @@ fn active_preview_single_target_delegates_compatibly_to_multi_target() {
     let target_b = ActivePreviewCaptureTarget::new(key_b, [400.0, 0.0, 400.0, 600.0])
         .with_hovering_active_tab(false);
 
-    // 单目标兼容入口：与多目标存储完全同步。
     rt.set_active_preview_capture_target(Some(target_a));
     assert_eq!(rt.active_preview_capture_target(), Some(target_a));
     assert_eq!(rt.active_preview_capture_targets(), &[target_a]);
     assert!(rt.should_request_redraw_after_snapshot_commit(key_a));
     assert!(rt.has_pending_post_frame_roi_capture_work());
 
-    // 多目标入口：同时覆盖多个可见分屏键并支持按 key 去重。
     rt.set_active_preview_capture_targets([
         target_a,
         target_b,
@@ -12417,7 +12136,6 @@ fn active_preview_single_target_delegates_compatibly_to_multi_target() {
     assert!(rt.should_request_redraw_after_snapshot_commit(key_a));
     assert!(rt.should_request_redraw_after_snapshot_commit(key_b));
 
-    // 传入 None 清空全部目标并停表。
     rt.set_active_preview_capture_target(None);
     assert_eq!(rt.active_preview_capture_target(), None);
     assert!(rt.active_preview_capture_targets().is_empty());
@@ -12476,7 +12194,6 @@ fn view_builder_with_opaque_surface_stamps_widgets_and_supports_nesting() {
                             ButtonDesc::new(Rect::new(0.0, 110.0, 120.0, 32.0), "Inner"),
                         );
                     });
-                    // 内层退出后外层仍处于作用域内。
                     assert!(ui.in_opaque_surface_scope());
                     ui.button(
                         AFTER_INNER_BTN,
@@ -12484,7 +12201,6 @@ fn view_builder_with_opaque_surface_stamps_widgets_and_supports_nesting() {
                     );
                 });
 
-                // 外层退出后准确恢复。
                 assert!(!ui.in_opaque_surface_scope());
                 ui.button(
                     AFTER_OUTER_BTN,
@@ -12743,7 +12459,7 @@ fn scroll_host_overlay_synthetic_key_inherits_context_and_isolates_wheel_and_mid
     const BG_SCROLL_ID: u64 = 0x2608_0001;
     const OVERLAY_KEY: u64 = 0x2608_0010;
     const OVERLAY_PANEL_KEY: u64 = 0x2608_0011;
-    const SYNTH_SCROLL_ID: u64 = 0x2608_9999; // 合成状态键：不挂载为世界树节点
+    const SYNTH_SCROLL_ID: u64 = 0x2608_9999;
     const OVERLAY_CHILD_KEY: u64 = 0x2608_0012;
     const BLOCKER_KEY: u64 = 0x2608_0020;
 
@@ -12763,7 +12479,6 @@ fn scroll_host_overlay_synthetic_key_inherits_context_and_isolates_wheel_and_mid
             self.bg_offset = view.scroll_offset(BG_SCROLL_ID);
             self.synth_offset = view.scroll_offset(SYNTH_SCROLL_ID);
 
-            // 背景普通滚动区（全窗口）。
             view.register_scroll_area(unbound_widgets::ScrollableArea::vertical(
                 BG_SCROLL_ID,
                 Rect::new(0.0, 0.0, 800.0, 600.0),
@@ -12786,7 +12501,6 @@ fn scroll_host_overlay_synthetic_key_inherits_context_and_isolates_wheel_and_mid
                                 .height(Dim::px(300.0))
                                 .column(),
                             |panel| {
-                                // 命令式注册合成 key 滚区：不手工设置 layer / z / host_node。
                                 panel.register_scroll_area(
                                     unbound_widgets::ScrollableArea::vertical(
                                         SYNTH_SCROLL_ID,
@@ -12837,7 +12551,6 @@ fn scroll_host_overlay_synthetic_key_inherits_context_and_isolates_wheel_and_mid
     );
     let _ = rt.frame(0.0);
 
-    // 1. 上下文自动继承：PORTAL_LAYER、非零高位叠加滚动条 Z、以及 host_node。
     let synth_area = rt
         .scroll_areas()
         .iter()
@@ -12855,7 +12568,6 @@ fn scroll_host_overlay_synthetic_key_inherits_context_and_isolates_wheel_and_mid
         "register_scroll_area must inherit host_node from ViewBuilder::parent"
     );
 
-    // 普通流层背景滚区也自动继承非零滚动条深度，不被钳制在 0。
     let bg_area = rt
         .scroll_areas()
         .iter()
@@ -12867,7 +12579,6 @@ fn scroll_host_overlay_synthetic_key_inherits_context_and_isolates_wheel_and_mid
         bg_area.z
     );
 
-    // 2. 覆盖层内合成 key 滚区滚轮可滚，且不漏滚背景。
     let inside_overlay = Vec2::new(220.0, 200.0);
     rt.wheel(inside_overlay, Vec2::new(0.0, -2.0));
     let _ = rt.frame(0.016);
@@ -12881,14 +12592,12 @@ fn scroll_host_overlay_synthetic_key_inherits_context_and_isolates_wheel_and_mid
         "wheel inside portal overlay must not leak to background scroll area"
     );
 
-    // 3. ancestor_scroll_areas_inner_to_outer 经 host_node 反向匹配合成 key 滚区。
     let ancestors = rt.ancestor_scroll_areas_inner_to_outer(OVERLAY_CHILD_KEY);
     assert!(
         ancestors.iter().any(|a| a.id == SYNTH_SCROLL_ID),
         "ancestor_scroll_areas_inner_to_outer must resolve synthetic scroll area via host_node"
     );
 
-    // 4. 键盘翻页命中合成 key 滚区。
     let y_before_page = rt.app().synth_offset.y;
     rt.focus_node(Some(OVERLAY_CHILD_KEY));
     assert_eq!(
@@ -12905,7 +12614,6 @@ fn scroll_host_overlay_synthetic_key_inherits_context_and_isolates_wheel_and_mid
     );
     assert_eq!(rt.app().bg_offset.y, 0.0);
 
-    // 5. 自动 BringIntoView 经 host_node 命中合成 key 滚区。
     rt.request_bring_into_view(OVERLAY_CHILD_KEY);
     let _ = rt.frame(0.048);
     assert!(
@@ -12913,13 +12621,11 @@ fn scroll_host_overlay_synthetic_key_inherits_context_and_isolates_wheel_and_mid
         "BringIntoView must keep synthetic scroll area scrolled to target"
     );
 
-    // 6. 中键自动滚动遵守统一 resolve_wheel_occlusion：覆盖层上不穿透至背景滚区。
     assert!(
         rt.find_auto_scroll_target(inside_overlay)
             .is_some_and(|(area, _)| area.id == SYNTH_SCROLL_ID),
         "middle-click inside overlay must target overlay scroll area, not background"
     );
-    // STOP_WHEEL_BUBBLE 阻断节点上方不得穿透锁定背景滚区。
     let on_blocker = Vec2::new(620.0, 180.0);
     assert!(
         rt.find_auto_scroll_target(on_blocker).is_none(),
@@ -12953,7 +12659,6 @@ fn page_chrome_non_blocking_and_high_z_container_not_barrier() {
                     .width(Dim::px(800.0))
                     .height(Dim::px(600.0)),
                 |ui| {
-                    // 普通高 z_index 容器（无 PORTAL_ROOT、不在浮层宿主内）：不得触发悬停或滚轮屏障。
                     ui.container(
                         HIGH_Z_KEY,
                         RawNodeDesc::container()
@@ -12965,7 +12670,6 @@ fn page_chrome_non_blocking_and_high_z_container_not_barrier() {
                             .flags(NodeFlags::INTERACTIVE),
                         |_ui| {},
                     );
-                    // PageChrome 节点（是否带 PORTAL_ROOT 由开关控制）。
                     let mut chrome_desc = RawNodeDesc::container()
                         .width(Dim::px(200.0))
                         .height(Dim::px(100.0))
@@ -13002,7 +12706,6 @@ fn page_chrome_non_blocking_and_high_z_container_not_barrier() {
     );
     let _ = rt.frame(0.0);
 
-    // 1. 普通高 z_index 容器（无 PORTAL_ROOT、不在浮层宿主内）不构成 Portal 滚轮/悬停屏障。
     assert!(
         !rt.is_scroll_area_in_portal(HIGH_Z_KEY, None, HitLayer::Flow),
         "high z_index container without PORTAL_ROOT must not be treated as portal"
@@ -13016,7 +12719,6 @@ fn page_chrome_non_blocking_and_high_z_container_not_barrier() {
         "high z_index container without PORTAL_ROOT must not set block_ancestor_hover"
     );
 
-    // 2. PageChrome 默认非阻塞：其命中区覆盖背景滚区时不得阻塞滚轮。
     let pos = Vec2::new(400.0, 300.0);
     rt.router.set_regions(vec![HitRegion::new(
         PAGE_CHROME_KEY,
@@ -13030,7 +12732,6 @@ fn page_chrome_non_blocking_and_high_z_container_not_barrier() {
         "PageChrome without PORTAL_ROOT or OverlayStack must not block underlying wheel"
     );
 
-    // 3. PageChrome 显式携带 PORTAL_ROOT 时升级为阻塞边界。
     rt.app.chrome_portal_root = true;
     rt.force_rebuild = true;
     let _ = rt.frame(0.016);
@@ -13114,7 +12815,6 @@ fn slider_action_dispatches_on_pointer_drag_keyboard_and_syncs_external_reset() 
     let start_x = rect.origin.x + rect.width() * 0.75;
     let drag_x = rect.origin.x + rect.width() * 0.25;
 
-    // 1. 鼠标按下与连续拖拽均实时派发最新 f32 强类型 Action。
     let _ = rt.pointer_move(Vec2::new(start_x, mid_y));
     let _ = rt.pointer_down(Vec2::new(start_x, mid_y), PointerButton::Left);
     let _ = rt.frame(0.016);
@@ -13135,7 +12835,6 @@ fn slider_action_dispatches_on_pointer_drag_keyboard_and_syncs_external_reset() 
     let _ = rt.pointer_up(Vec2::new(drag_x, mid_y), PointerButton::Left);
     let _ = rt.frame(0.016);
 
-    // 2. 键盘方向键步进同样派生最新 Action 且多帧零回弹。
     rt.focus_node(Some(SLIDER_KEY));
     let _ = rt.key(AppKey::Right, true, Modifiers::default());
     let _ = rt.frame(0.016);
@@ -13151,7 +12850,6 @@ fn slider_action_dispatches_on_pointer_drag_keyboard_and_syncs_external_reset() 
         "slider_action must not rebound across frames"
     );
 
-    // 3. 外部重置模型值（例如恢复默认）时，滑块内部拇指位置同步回新值。
     rt.state_mut().value = 1.0;
     rt.force_rebuild = true;
     let _ = rt.frame(0.016);

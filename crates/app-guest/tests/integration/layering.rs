@@ -1,17 +1,5 @@
-//! 依赖分层守卫。
-//!
-//! 架构设计承诺业务层保持极低编译开销：它只能依赖纯数据定义
-//! （POD 描述符、动作枚举），不得引入图形栈、着色器编译器或重型宏。
-//! 该承诺是开发者在应用层迭代时保持增量编译低于 800 ms 的关键。
-//!
-//!
-//!
-//! 该规则在此作为测试强制执行，防止随时间腐化：任何破坏分层的依赖都会导致构建失败。
-//!
-
 use std::path::PathBuf;
 
-/// 业务层绝不可依赖的 crate。
 const FORBIDDEN: [&str; 8] = [
     "unbound-gpu",
     "unbound-text",
@@ -23,10 +11,8 @@ const FORBIDDEN: [&str; 8] = [
     "unbound-platform",
 ];
 
-/// 允许业务层依赖的 crate。
 const ALLOWED: [&str; 3] = ["unbound-abi", "serde", "postcard"];
 
-/// 业务层的 manifest 文件。
 fn manifest() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")
 }

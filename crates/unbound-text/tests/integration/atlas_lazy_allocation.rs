@@ -1,5 +1,3 @@
-//! RGBA8 图集按需懒初始化与显存优化测试。
-
 use unbound_math::Vec2;
 use unbound_text::{
     AtlasConfig, AtlasTarget, EmojiPresentation, GlyphAtlas, GlyphKey, TextEngine, TextStyle,
@@ -7,7 +5,6 @@ use unbound_text::{
 
 use super::ENV_MUTEX;
 
-/// 验收标准 1：验证在纯灰度普通文本渲染场景下，RGBA8 图集永不创建（显存严格为 4 MiB）。
 #[test]
 fn grayscale_text_never_allocates_rgba_atlas() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|p| p.into_inner());
@@ -23,14 +20,12 @@ fn grayscale_text_never_allocates_rgba_atlas() {
         assert!(!quad.color, "grayscale glyph quad must not have color flag");
     }
 
-    // RGBA8 图集永不创建
     assert!(
         !cache.atlas.has_rgba(),
         "rgba atlas must not be allocated for purely grayscale text"
     );
     assert!(cache.atlas.rgba().is_none());
 
-    // 显存严格为 256 KiB（1 页 R8 图集，512 * 512 * 1 B）
     const R8_PAGE_BYTES: u64 = 512 * 512;
     assert_eq!(
         cache.atlas.allocated_bytes(),
@@ -47,7 +42,6 @@ fn grayscale_text_never_allocates_rgba_atlas() {
     assert_eq!(report.atlas_memory_bytes, R8_PAGE_BYTES);
 }
 
-/// 验收标准 2：验证在混排彩色 Emoji 时，RGBA8 图集被透明触发分配，图元发射与渲染完全正确。
 #[test]
 fn mixed_color_emoji_triggers_rgba_atlas_transparently() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|p| p.into_inner());
@@ -62,19 +56,16 @@ fn mixed_color_emoji_triggers_rgba_atlas_transparently() {
 
     let style = TextStyle::sized(20.0);
 
-    // 首先仅渲染纯文本，确认此时尚未创建 RGBA 图集
     let shaped_text = engine.shape("Hello", &style);
     let _ = cache.quads_for(&mut engine, &shaped_text, Vec2::ZERO, 400, false);
     assert!(!cache.atlas.has_rgba());
 
-    // 混排彩色 Emoji（选用 U+1F680 避免 Linux 下 DejaVu Sans 对 U+1F600 的单色拦截）
     let shaped_mixed = engine.shape("Hello 🚀 World", &style);
     let quads = cache.quads_for(&mut engine, &shaped_mixed, Vec2::ZERO, 400, false);
 
     assert!(!quads.is_empty(), "mixed quads should not be empty");
 
     let has_color_quad = quads.iter().any(|q| q.color);
-    // 非 Windows 环境若未安装任何彩色 Emoji 字体，则跳过 RGBA 图集分配断言。
     #[cfg(not(windows))]
     if !has_color_quad {
         return;
@@ -84,14 +75,12 @@ fn mixed_color_emoji_triggers_rgba_atlas_transparently() {
         "must contain at least one color quad for emoji"
     );
 
-    // RGBA 图集被透明触发分配
     assert!(
         cache.atlas.has_rgba(),
         "rgba atlas must be transparently allocated upon color emoji rasterization"
     );
     assert!(cache.atlas.rgba().is_some());
 
-    // 显存为 256 KiB (R8) + 1 MiB (RGBA8) = 1.25 MiB
     const TOTAL_BYTES: u64 = 512 * 512 + 512 * 512 * 4;
     assert_eq!(
         cache.atlas.allocated_bytes(),
@@ -107,7 +96,6 @@ fn mixed_color_emoji_triggers_rgba_atlas_transparently() {
     );
     assert_eq!(report.atlas_memory_bytes, TOTAL_BYTES);
 
-    // 验证更新队列中包含对应图集目标
     let updates = cache.take_updates();
     assert!(
         updates.iter().any(|u| u.target == AtlasTarget::Color),
@@ -115,7 +103,6 @@ fn mixed_color_emoji_triggers_rgba_atlas_transparently() {
     );
 }
 
-/// 验收标准 3：单色 Emoji 模式下不创建 RGBA8 图集。
 #[test]
 fn mono_emoji_presentation_avoids_rgba_atlas() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|p| p.into_inner());
@@ -148,7 +135,6 @@ fn mono_emoji_presentation_avoids_rgba_atlas() {
     assert_eq!(cache.atlas.allocated_bytes(), 512 * 512);
 }
 
-/// 验收标准 4：SDF 槽位分配透明触发 RGBA8 图集初始化。
 #[test]
 fn sdf_slot_allocation_triggers_rgba_atlas() {
     let config = AtlasConfig {
@@ -178,7 +164,6 @@ fn sdf_slot_allocation_triggers_rgba_atlas() {
     assert_eq!(atlas.allocated_bytes(), 256 * 256 * 4);
 }
 
-/// 验收标准 5：生命周期 clear 方法正确处理 None 与 Some。
 #[test]
 fn atlas_lifecycle_clear_contract() {
     let config = AtlasConfig {
@@ -189,7 +174,6 @@ fn atlas_lifecycle_clear_contract() {
     let mut atlas = GlyphAtlas::new(config);
     let mut evicted = Vec::new();
 
-    // 1. 仅分配 R8 槽位
     let key_r8 = GlyphKey::new(1, 16.0, 0, false, 1);
     atlas
         .allocate_coverage(key_r8, 16, 16, &mut evicted)
@@ -197,12 +181,10 @@ fn atlas_lifecycle_clear_contract() {
     assert!(!atlas.has_rgba());
     assert_eq!(atlas.allocated_bytes(), 256 * 256);
 
-    // 清空图集：rgba 为 None 时保持无操作
     atlas.clear();
     assert!(!atlas.has_rgba());
     assert_eq!(atlas.allocated_bytes(), 0);
 
-    // 2. 触发分配 RGBA 槽位
     let key_color = GlyphKey::new(2, 16.0, 0, false, 1);
     atlas
         .allocate_color(key_color, 16, 16, &mut evicted)
@@ -210,7 +192,6 @@ fn atlas_lifecycle_clear_contract() {
     assert!(atlas.has_rgba());
     assert_eq!(atlas.allocated_bytes(), 256 * 256 * 4);
 
-    // 清空图集：rgba 为 Some 时清空其条目
     atlas.clear();
     assert!(
         atlas.has_rgba(),

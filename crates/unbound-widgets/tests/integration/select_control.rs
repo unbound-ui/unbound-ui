@@ -1,8 +1,3 @@
-//! 选择框的展开箭头、占位符与禁用选项测试。
-//!
-//! 通过两条曲线载荷验证箭头，通过输出字形的墨色令牌验证占位符，并通过高亮状态验证键盘交互。
-//!
-
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -50,15 +45,12 @@ fn the_arrow_is_two_curve_strokes_that_stay_pointing_down() {
             .iter()
             .all(|payload| payload.line_width > 0.0)
     );
-    // 收起时：在图元局部空间中两端位于顶点上方。
     assert!(closed.payloads[0].p0[1] < closed.payloads[0].p2[1]);
 
     state.open();
     let open = emit_select(4, &desc, &state, ControlState::default());
     assert_eq!(open.primitives.len(), closed.primitives.len());
     assert_eq!(open.payloads.len(), 2);
-    // 展开时：箭头**仍朝下**。Win11 的 ComboBox 不会随展开翻转箭头——
-    // 翻转是 WinForms/WPF 的老习惯，WinUI 没有沿用。
     assert!(open.payloads[0].p0[1] < open.payloads[0].p2[1]);
 }
 
@@ -124,16 +116,13 @@ fn disabled_options_are_disabled_menu_rows() {
     assert!(!menu.items[0].disabled);
     assert!(menu.items[2].disabled);
     assert_eq!(menu.items.len(), 4);
-    // 下拉列表被夹紧在给定的视口范围内。
     assert_eq!(menu.viewport, Some(Rect::new(0.0, 0.0, 800.0, 600.0)));
     assert_eq!(menu.rect.width(), desc.rect.width());
     assert_eq!(menu.item_height, 37.0);
     assert_eq!(
         Vec2::new(menu.rect.width(), menu.rect.height()),
-        // 四行 × 37px：Win11 菜单项的行高实测值（`SELECT_ROW_HEIGHT`）。
         Vec2::new(220.0, 148.0)
     );
-    // 未选中任何项时，首行中心与触发器中心对齐（WinUI 的「选中项压住触发器」）。
     let first_row_center = menu.rect.origin.y + 0.5 * 37.0;
     assert!((first_row_center - desc.rect.center().y).abs() < 0.01);
 }

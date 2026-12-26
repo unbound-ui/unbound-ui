@@ -1,5 +1,3 @@
-//! Windows WebView2 运行时探测、非阻塞共享 `CoreWebView2Environment` 管理与 STA 校验。
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
@@ -23,27 +21,18 @@ use windows_core::{HSTRING, PCWSTR, PWSTR};
 use crate::error::{WebViewError, WebViewResult};
 use crate::types::WebViewRuntimeAvailability;
 
-/// 隐私模式隔离临时目录计数器，确保不会写入常规 Profile 目录。
 static PRIVATE_PROFILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 thread_local! {
-    /// STA 线程级共享 `CoreWebView2Environment` 缓存（常规受控 Profile 目录与默认目录各共享单实例）。
     static SHARED_ENVIRONMENTS: RefCell<HashMap<PathBuf, ICoreWebView2Environment>> =
         RefCell::new(HashMap::new());
 }
 
-/// 异步获取共享环境时的即时返回状态。
 pub(crate) enum EnvironmentAcquireOutcome {
-    /// 已命中当前 STA 线程缓存，立即可用。
     Ready(ICoreWebView2Environment),
-    /// 已发起非阻塞 COM 创建请求，完成后将通过回调通知调用方。
     Pending,
 }
 
-/// 校验并初始化当前线程的 WinRT / COM STA 套间模型。
-///
-/// 若当前线程已被初始化为 MTA 或不兼容套间（`RPC_E_CHANGED_MODE`），
-/// 明确返回 [`WebViewError::ThreadApartmentMismatch`]，绝不静默吞错。
 pub(crate) fn ensure_sta_initialized() -> WebViewResult<()> {
     // SAFETY: 在当前线程上检测并初始化 WinRT/COM STA 单元，不会引发 UB。
     unsafe {
@@ -79,9 +68,6 @@ pub(crate) fn ensure_sta_initialized() -> WebViewResult<()> {
     Ok(())
 }
 
-/// 通过 `GetAvailableCoreWebView2BrowserVersionString` 执行轻量 WebView2 运行时探测。
-///
-/// 缺失运行时或 COM 调用失败时安全返回 [`WebViewRuntimeAvailability::MissingRuntime`]，绝不 panic。
 #[must_use]
 pub fn detect_webview2_runtime_availability() -> WebViewRuntimeAvailability {
     let mut version_pwstr = PWSTR::null();
@@ -105,7 +91,6 @@ pub fn detect_webview2_runtime_availability() -> WebViewRuntimeAvailability {
     }
 }
 
-/// 在指定时长内泵送当前线程 Win32 消息队列（仅用于无头测试或显式主动轮询，绝不吞噬 `WM_QUIT`）。
 pub(crate) fn pump_messages_for(duration: Duration) {
     let start = Instant::now();
     let mut msg = MSG::default();
@@ -128,11 +113,6 @@ pub(crate) fn pump_messages_for(duration: Duration) {
     }
 }
 
-/// 以非阻塞方式获取或异步创建进程级共享 `ICoreWebView2Environment`。
-///
-/// - 非隐私模式：命中缓存时立即返回 `EnvironmentAcquireOutcome::Ready`；未命中时发起异步 COM 创建并在回调中写入缓存；
-/// - 隐私模式（`is_private == true`）：绝不触碰常规 `profile_dir`，改为使用临时隔离目录，
-///   并在创建 Controller 时配合 `SetIsInPrivateModeEnabled(true)` 保证零常规 Profile 写入。
 pub(crate) fn acquire_shared_environment_async<F>(
     profile_dir: Option<&Path>,
     is_private: bool,

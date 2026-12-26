@@ -1,5 +1,3 @@
-//! `ViewBuilder::redacted_skeleton_scope` 延迟 `layout_pending` 回放无头集成测试（P0-2）。
-
 use unbound_abi::{Dim, RawNodeDesc};
 use unbound_app::prelude::{ButtonDesc, TextStyle};
 use unbound_app::{
@@ -72,7 +70,6 @@ fn redacted_skeleton_scope_redacts_deferred_layout_pending_widgets() {
     let _report = rt.frame(0.016);
 
     let scene = rt.scene();
-    // 1. 不变量 I1：延迟发射的子节点不得注册任何命中热区或焦点节点。
     assert!(
         scene.regions.is_empty(),
         "deferred widgets inside redacted_skeleton_scope must emit zero hit regions, got {}",
@@ -84,7 +81,6 @@ fn redacted_skeleton_scope_redacts_deferred_layout_pending_widgets() {
         "deferred widgets inside redacted_skeleton_scope must emit zero focus nodes"
     );
 
-    // 2. 子节点不得泄露独立无障碍节点；外层宿主保留 Role::Status + Live::Polite + busy。
     assert!(
         rt.semantics().get(INNER_CONTAINER_KEY).is_none(),
         "inner container must not expose a11y node inside redaction scope"
@@ -106,7 +102,6 @@ fn redacted_skeleton_scope_redacts_deferred_layout_pending_widgets() {
     assert_eq!(host_sem.live, Some(Live::Polite));
     assert_eq!(host_sem.value, "busy");
 
-    // 3. 子树图元已投影为骨架 RoundedRect 块。
     let rounded_rect_count = scene
         .primitives
         .iter()

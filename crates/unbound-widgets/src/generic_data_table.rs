@@ -1,4 +1,3 @@
-//! 支持多列排序、列宽拖拽钳制、全拼/双拼实时过滤与底部汇总行的泛型数据表格（`GenericDataTable`）。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -23,7 +22,6 @@ use crate::{ControlState, PointerPhase, WidgetOutput};
 
 const LAYER: unbound_input::HitLayer = unbound_input::HitLayer::Flow;
 
-/// 列排序方向。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum SortDirection {
     Ascending,
@@ -40,7 +38,6 @@ impl SortDirection {
     }
 }
 
-/// 泛型数据表列定义。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DataColumnSpec {
     pub id: String,
@@ -65,21 +62,16 @@ impl DataColumnSpec {
     }
 }
 
-/// 虚拟化数据表交互事件。
 #[derive(Clone, Debug, PartialEq)]
 pub enum DataTableEvent {
-    /// 点击列头触发排序变化。
     Sorted {
         column: usize,
         direction: Option<SortDirection>,
     },
-    /// 拖拽列分隔线更新了列宽。
     ColumnResized { column: usize, width: f32 },
-    /// 行选中集合发生变化。
     SelectionChanged { selected_rows: Vec<usize> },
 }
 
-/// 虚拟化数据表键盘导航动作。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum DataTableKey {
     Up,
@@ -91,18 +83,13 @@ pub enum DataTableKey {
     SelectAll,
 }
 
-/// 泛型数据表行检索命中明细（含综合得分与各列字符高亮区间）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DataTableRowMatch {
-    /// 原始数据行索引。
     pub row_index: usize,
-    /// [`SearchMatcher`] 计算的综合匹配得分（空查询时为 `0`）。
     pub score: u32,
-    /// 各命中列的高亮字符半开区间 `(col_index, Vec<(start_char, end_char)>)`。
     pub cell_ranges: Vec<(usize, Vec<(usize, usize)>)>,
 }
 
-/// 泛型数据表交互状态（管理排序列、列宽调整、选中行集合、框选、虚拟滚动偏移与 [`SearchBoxState`] 统一检索）。
 #[derive(Clone, Debug, Default)]
 pub struct GenericDataTableState {
     pub sort_column: Option<(usize, SortDirection)>,
@@ -110,16 +97,13 @@ pub struct GenericDataTableState {
     pub focused_row: Option<usize>,
     pub selection_anchor: Option<usize>,
     pub scroll_offset_y: f32,
-    /// 内嵌通用搜索框状态（驱动 [`SearchMatcher`] 过滤与 IME 输入）。
     pub search_box: SearchBoxState,
     scrollbar_hovered: bool,
     scrollbar_drag: Option<(f32, f32)>,
     column_drag: Option<(usize, f32, f32)>,
     marquee_session: MarqueeSession,
     marquee_baseline_selection: Option<Vec<usize>>,
-    /// 数据表行载荷防误触拖拽守卫（滚动条与列宽拖拽仍走 0ms 直接操纵通道）。
     drag_guard: DragGuardSession,
-    /// 当前拖拽悬停命中的数据行索引。
     pub drop_target_row: Option<usize>,
 }
 
@@ -128,18 +112,15 @@ impl GenericDataTableState {
     pub fn new() -> Self {
         Self::default()
     }
-    /// 只读访问数据表行载荷防误触拖拽守卫。
     #[must_use]
     pub const fn drag_guard(&self) -> &DragGuardSession {
         &self.drag_guard
     }
 
-    /// 可变访问数据表行载荷防误触拖拽守卫。
     pub fn drag_guard_mut(&mut self) -> &mut DragGuardSession {
         &mut self.drag_guard
     }
 
-    /// 在数据表选中行上按下指针时启动 `DataPayload` 防误触拖拽守卫。
     pub fn begin_row_drag_press(
         &mut self,
         row_id: u64,
@@ -158,7 +139,6 @@ impl GenericDataTableState {
         )
     }
 
-    /// 推进数据表行载荷拖拽指针并同步目标行悬停驻留计时。
     pub fn update_row_drag_pointer(
         &mut self,
         pointer: Vec2,
@@ -179,7 +159,6 @@ impl GenericDataTableState {
         phase
     }
 
-    /// 在数据表行拖拽松手时经 [`DragGuardSession::evaluate_release`] 裁决提交或取消。
     pub fn evaluate_row_drop_release(
         &mut self,
         release_pos: Vec2,
@@ -196,7 +175,6 @@ impl GenericDataTableState {
         )
     }
 
-    /// 原子取消数据表行载荷拖拽会话与可选进程级仲裁锁。
     pub fn cancel_row_drag(
         &mut self,
         arbitrator: Option<&mut DragSessionArbitrator>,
@@ -210,14 +188,11 @@ impl GenericDataTableState {
         }
     }
 
-    /// 查询当前数据表行拖拽投射给 HUD 的守卫视觉状态。
     #[must_use]
     pub fn drag_guard_visual_state(&self, now_ms: u64) -> Option<DragGuardVisualState> {
         self.drag_guard.visual_state(now_ms)
     }
 
-
-    /// 切换指定列的排序状态（升序 -> 降序 -> 取消排序）。
     pub fn cycle_sort(&mut self, col_idx: usize) {
         self.sort_column = match self.sort_column {
             Some((idx, SortDirection::Ascending)) if idx == col_idx => {
@@ -228,7 +203,6 @@ impl GenericDataTableState {
         };
     }
 
-    /// 拖拽调整指定列的宽度。
     pub fn resize_column(columns: &mut [DataColumnSpec], col_idx: usize, delta_x: f32) {
         if let Some(col) = columns.get_mut(col_idx) {
             if col.resizable {
@@ -237,25 +211,21 @@ impl GenericDataTableState {
         }
     }
 
-    /// 返回当前过滤查询文本。
     #[must_use]
     pub fn filter_query(&self) -> &str {
         self.search_box.query()
     }
 
-    /// 设置过滤查询文本并失效查询缓存。
     pub fn set_filter_query(&mut self, query: impl Into<String>) {
         self.search_box.edit.set_text(query);
         self.search_box.cache.invalidate();
     }
 
-    /// 从外部 [`SearchBoxState`] 同步过滤查询文本（`SearchBox` InlineFilter 驱动入口）。
     pub fn sync_from_search_box(&mut self, search: &SearchBoxState) {
         self.search_box.edit = search.edit.clone();
         self.search_box.cache.invalidate();
     }
 
-    /// 使用外部 [`SearchBoxState`] 直接驱动过滤与排序，返回可见的原始行索引序列。
     #[must_use]
     pub fn resolve_visible_indices_with_search_box(
         &self,
@@ -268,7 +238,6 @@ impl GenericDataTableState {
             .collect()
     }
 
-    /// 对给定行数据执行 [`SearchMatcher`]（多词 AND / 全拼 / 双拼 / 连接符容错）过滤与排序，返回可见的原始行索引序列。
     #[must_use]
     pub fn resolve_visible_indices(&self, rows: &[Vec<String>]) -> Vec<usize> {
         self.resolve_visible_matches(rows)
@@ -277,13 +246,11 @@ impl GenericDataTableState {
             .collect()
     }
 
-    /// 对给定行数据执行 [`SearchMatcher`] 过滤与排序，返回带得分与各列高亮区间的命中明细。
     #[must_use]
     pub fn resolve_visible_matches(&self, rows: &[Vec<String>]) -> Vec<DataTableRowMatch> {
         self.resolve_visible_matches_with_config(rows, SearchConfig::new())
     }
 
-    /// 使用指定 [`SearchConfig`] 对给定行数据执行 [`SearchMatcher`] 过滤与排序。
     #[must_use]
     pub fn resolve_visible_matches_with_config(
         &self,
@@ -348,7 +315,6 @@ impl GenericDataTableState {
         matches
     }
 
-    /// 将当前过滤与排序后的可见行导出为 RFC 4180 兼容的 CSV 字符串。
     #[must_use]
     pub fn export_csv(&self, columns: &[DataColumnSpec], rows: &[Vec<String>]) -> String {
         let mut out = String::new();
@@ -374,7 +340,6 @@ impl GenericDataTableState {
         out
     }
 
-    /// 计算当前滚动偏移对应的首个可视行逻辑索引。
     #[must_use]
     pub fn first_row_index(&self, row_height: f32, visible_len: usize, slots: usize) -> usize {
         let max_first = visible_len.saturating_sub(slots);
@@ -384,7 +349,6 @@ impl GenericDataTableState {
             .min(max_first)
     }
 
-    /// 键盘上下行导航（支持 Shift 范围多选、Home/End、PageUp/PageDown 与 Ctrl+A 全选）。
     pub fn move_focus(&mut self, visible_len: usize, delta: isize) {
         if visible_len == 0 {
             self.focused_row = None;
@@ -398,13 +362,11 @@ impl GenericDataTableState {
         self.selected_rows = vec![next];
     }
 
-    /// 滚动指定垂直像素增量并钳制在合法内容范围内。
     pub fn scroll_by(&mut self, desc: &GenericDataTableDesc, delta_y: f32, visible_len: usize) {
         let max_scroll = (desc.content_height(visible_len) - desc.body_rect().size.y).max(0.0);
         self.scroll_offset_y = (self.scroll_offset_y + delta_y).clamp(0.0, max_scroll);
     }
 
-    /// 确保目标可视行落在视口内，必要时自动调整 `scroll_offset_y`。
     pub fn reveal_row(&mut self, desc: &GenericDataTableDesc, row: usize, visible_len: usize) {
         if visible_len == 0 {
             return;
@@ -421,7 +383,6 @@ impl GenericDataTableState {
         self.scroll_offset_y = self.scroll_offset_y.clamp(0.0, max_scroll);
     }
 
-    /// 将视口坐标转换为数据区内容坐标（考虑垂直滚动偏移 `scroll_offset_y`）。
     #[inline]
     fn to_content_point(&self, desc: &GenericDataTableDesc, viewport_pos: Vec2) -> Vec2 {
         let body = desc.body_rect();
@@ -431,44 +392,37 @@ impl GenericDataTableState {
         )
     }
 
-    /// 只读访问底层内容坐标框选会话状态机。
     #[must_use]
     pub const fn marquee_session(&self) -> &MarqueeSession {
         &self.marquee_session
     }
 
-    /// 当前是否处于活跃框选态（已跨越起拖死区）。
     #[must_use]
     pub const fn is_marquee_active(&self) -> bool {
         self.marquee_session.is_active()
     }
 
-    /// 当前是否处于框选待激活态（已按下但未跨越起拖死区）。
     #[must_use]
     pub const fn is_marquee_pending(&self) -> bool {
         self.marquee_session.is_pending()
     }
 
-    /// 当前框选在内容坐标系中的规范化矩形（非活跃态返回 `None`）。
     #[must_use]
     pub fn marquee_content_rect(&self) -> Option<Rect> {
         self.marquee_session.content_rect()
     }
 
-    /// 当前框选在内容坐标系中的规范化矩形（[`Self::marquee_content_rect`] 兼容别名）。
     #[must_use]
     pub fn marquee_rect(&self) -> Option<Rect> {
         self.marquee_session.content_rect()
     }
 
-    /// 将当前活跃框选投影到数据区视口坐标系并严格裁剪在 `desc.body_rect()` 内。
     #[must_use]
     pub fn marquee_viewport_rect(&self, desc: &GenericDataTableDesc) -> Option<Rect> {
         self.marquee_session
             .viewport_rect(desc.body_rect(), Vec2::new(0.0, self.scroll_offset_y))
     }
 
-    /// 显式开启一次框选会话（记录起拖基线选集快照与内容坐标锚点，供空白区或显式框选入口调用）。
     pub fn begin_marquee(
         &mut self,
         desc: &GenericDataTableDesc,
@@ -481,7 +435,6 @@ impl GenericDataTableState {
             .begin_pending(viewport_pos, content_pos, mode);
     }
 
-    /// 取消当前框选会话并无损回滚至起拖前的基线选集；若选中行集合发生恢复变化则返回事件。
     pub fn cancel_marquee(&mut self) -> Option<DataTableEvent> {
         let was_in_marquee = !self.marquee_session.is_idle();
         self.marquee_session.cancel();
@@ -498,7 +451,6 @@ impl GenericDataTableState {
         None
     }
 
-    /// 按当前活跃框选的内容坐标矩形、模式与起拖基线快照重算选中行集合。
     fn recompute_marquee_selection(
         &mut self,
         desc: &GenericDataTableDesc,
@@ -562,7 +514,6 @@ impl GenericDataTableState {
         }
     }
 
-    /// 指针静止时实时更新框选修饰键模式并刷新预览选集。
     pub fn update_marquee_modifiers(
         &mut self,
         desc: &GenericDataTableDesc,
@@ -578,7 +529,6 @@ impl GenericDataTableState {
         None
     }
 
-    /// 在滚动偏移更新后（如边缘自动滚动）同步框选终点内容坐标并重算选集。
     pub fn sync_marquee_after_scroll(
         &mut self,
         desc: &GenericDataTableDesc,
@@ -595,7 +545,6 @@ impl GenericDataTableState {
         None
     }
 
-    /// 处理指针按下：支持表头列分隔线拖拽、表头点击排序、Ctrl/Shift 行多选与空白区框选。
     pub fn handle_pointer_press(
         &mut self,
         desc: &mut GenericDataTableDesc,
@@ -606,9 +555,6 @@ impl GenericDataTableState {
         self.handle_pointer_press_with_modifiers(desc, pos, false, ctrl, shift)
     }
 
-    /// 处理带完整修饰键（`Alt` / `Ctrl` / `Shift`）的指针按下。
-    ///
-    /// 普通左键点中数据行时仅选中该行、绝不误启框选；仅在数据区空白处按下时进入框选待激活态。
     pub fn handle_pointer_press_with_modifiers(
         &mut self,
         desc: &mut GenericDataTableDesc,
@@ -674,7 +620,6 @@ impl GenericDataTableState {
         None
     }
 
-    /// 处理指针移动：更新列宽拖拽、滚动条拖拽或框选多行范围（沿用当前框选会话模式）。
     pub fn handle_pointer_move(
         &mut self,
         desc: &mut GenericDataTableDesc,
@@ -684,7 +629,6 @@ impl GenericDataTableState {
         self.handle_pointer_move_with_mode(desc, pos, mode)
     }
 
-    /// 处理带实时修饰键（`Alt` / `Ctrl` / `Shift`）的指针移动。
     pub fn handle_pointer_move_with_modifiers(
         &mut self,
         desc: &mut GenericDataTableDesc,
@@ -727,9 +671,6 @@ impl GenericDataTableState {
         None
     }
 
-    /// 处理指针释放：结束列宽拖拽、滚动条拖拽或提交框选会话。
-    ///
-    /// 若在空白区按下后未跨越起拖死区且处于 `Replace` 模式，则清空当前选集。
     pub fn handle_pointer_release(
         &mut self,
         desc: &GenericDataTableDesc,
@@ -750,7 +691,6 @@ impl GenericDataTableState {
         None
     }
 
-    /// 处理键盘导航与多选（`Up`/`Down`/`PageUp`/`PageDown`/`Home`/`End`/`SelectAll`）。
     pub fn handle_key(
         &mut self,
         desc: &GenericDataTableDesc,
@@ -800,18 +740,15 @@ impl GenericDataTableState {
         })
     }
 
-    /// 更新垂直叠加滚动条热区悬停状态。
     pub fn set_scrollbar_hovered(&mut self, hovered: bool) {
         self.scrollbar_hovered = hovered;
     }
 
-    /// 当前是否正在拖拽垂直叠加滚动条滑块。
     #[must_use]
     pub fn is_dragging_scrollbar(&self) -> bool {
         self.scrollbar_drag.is_some()
     }
 
-    /// 构造表格数据区（不含表头与底部汇总栏）对应的垂直按需叠加滚动条描述符。
     #[must_use]
     pub fn scrollbar_desc(&self, desc: &GenericDataTableDesc, visible_len: usize) -> ScrollBarDesc {
         let mut bar = ScrollBarDesc::vertical(
@@ -826,7 +763,6 @@ impl GenericDataTableState {
         bar
     }
 
-    /// 归约作用于数据区垂直叠加滚动条的指针手势（滑块拖拽与点击轨道翻页）。
     pub fn reduce_scrollbar_pointer(
         &mut self,
         desc: &GenericDataTableDesc,
@@ -865,7 +801,6 @@ impl GenericDataTableState {
     }
 }
 
-/// 泛型数据表渲染描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct GenericDataTableDesc {
     pub rect: Rect,
@@ -876,17 +811,12 @@ pub struct GenericDataTableDesc {
     pub row_height: f32,
     pub show_summary_footer: bool,
     pub z: u16,
-    /// 外部全量可见行数（宿主仅传入窗口切片时用于推导完整滚动内容高度与滚动条比例）。
     pub total_row_count: Option<usize>,
-    /// 外部虚拟窗口模式下 `rows[0]` 对应的全局逻辑行索引。
     pub row_window_start: usize,
-    /// 外部注入的垂直滚动偏移（例如运行时 `ScrollState` 单一真源），优先生效于 `state.scroll_offset_y`。
     pub external_scroll_offset_y: Option<f32>,
 }
 
 impl GenericDataTableDesc {
-    /// 使用显式稳定行业务键生成泛型数据表的声明式 FLIP 布局过渡快照
-    /// （支持列排序、内嵌搜索过滤平滑过渡，并在滚动/列宽拖拽/框选期间自动抑制）。
     #[must_use]
     pub fn layout_transition_snapshot_with_keys(
         &self,
@@ -934,7 +864,6 @@ impl GenericDataTableDesc {
         }
     }
 
-    /// 基于稳定行内容键生成泛型数据表的声明式 FLIP 布局过渡快照。
     #[must_use]
     pub fn layout_transition_snapshot(
         &self,
@@ -951,7 +880,6 @@ impl GenericDataTableDesc {
             rows: Vec::new(),
             summary_text: String::new(),
             visible_row_slots: visible_row_slots.max(1),
-            // 对齐 WinUI `TableViewRowMinHeightMedium = 32`。
             row_height: 32.0,
             show_summary_footer: true,
             z: 10,
@@ -961,34 +889,29 @@ impl GenericDataTableDesc {
         }
     }
 
-    /// 创建无 Rect 的声明式泛型数据表描述符。
     #[must_use]
     pub fn table(columns: Vec<DataColumnSpec>, visible_row_slots: usize) -> Self {
         Self::new(Rect::ZERO, columns, visible_row_slots)
     }
 
-    /// 绑定表格行数据矩阵。
     #[must_use]
     pub fn with_rows(mut self, rows: Vec<Vec<String>>) -> Self {
         self.rows = rows;
         self
     }
 
-    /// 绑定底部汇总栏文本。
     #[must_use]
     pub fn with_summary(mut self, summary_text: impl Into<String>) -> Self {
         self.summary_text = summary_text.into();
         self
     }
 
-    /// 控制是否显示底部汇总统计栏。
     #[must_use]
     pub fn with_footer(mut self, show_summary_footer: bool) -> Self {
         self.show_summary_footer = show_summary_footer;
         self
     }
 
-    /// 声明外部虚拟窗口契约：`total_row_count` 为全量可见行数，`row_window_start` 为当前 `rows` 切片首行逻辑索引。
     #[must_use]
     pub fn with_virtual_window(mut self, total_row_count: usize, row_window_start: usize) -> Self {
         self.total_row_count = Some(total_row_count);
@@ -996,14 +919,12 @@ impl GenericDataTableDesc {
         self
     }
 
-    /// 注入外部垂直滚动偏移（例如来自运行时 `ScrollState` 单一真源），驱动首行定位与滚动条状态。
     #[must_use]
     pub fn with_scroll_offset_y(mut self, offset_y: f32) -> Self {
         self.external_scroll_offset_y = Some(offset_y.max(0.0));
         self
     }
 
-    /// 解析当前生效的垂直滚动偏移（外部注入优先于控件内部状态）。
     #[must_use]
     pub fn effective_scroll_offset_y(&self, state: &GenericDataTableState) -> f32 {
         self.external_scroll_offset_y
@@ -1011,14 +932,12 @@ impl GenericDataTableDesc {
             .max(0.0)
     }
 
-    /// 解析表格全量可见行数（外部虚拟窗口模式优先使用 `total_row_count`）。
     #[must_use]
     pub fn effective_visible_len(&self, state: &GenericDataTableState) -> usize {
         self.total_row_count
             .unwrap_or_else(|| state.resolve_visible_indices(&self.rows).len())
     }
 
-    /// 基于生效滚动偏移计算当前首个可视行逻辑索引。
     #[must_use]
     pub fn effective_first_row_index(
         &self,
@@ -1032,7 +951,6 @@ impl GenericDataTableDesc {
             .min(max_first)
     }
 
-    /// 当表格容器宽度大于列宽总和时按比例拉伸各列宽度，填满整张表格。
     #[must_use]
     pub fn effective_column_widths(&self, table_width: f32) -> Vec<f32> {
         let sum: f32 = self.columns.iter().map(|c| c.width.max(c.min_width)).sum();
@@ -1050,7 +968,6 @@ impl GenericDataTableDesc {
         }
     }
 
-    /// 表头栏矩形（固定 32px 高）。
     #[must_use]
     pub fn header_rect(&self) -> Rect {
         Rect::new(
@@ -1061,7 +978,6 @@ impl GenericDataTableDesc {
         )
     }
 
-    /// 表头下方、汇总栏上方的数据区视口矩形（绝不覆盖表头与底部汇总栏）。
     #[must_use]
     pub fn body_rect(&self) -> Rect {
         let top = self.header_rect().max().y;
@@ -1078,13 +994,11 @@ impl GenericDataTableDesc {
         )
     }
 
-    /// 可见数据行的总内容高度（逻辑像素）。
     #[must_use]
     pub fn content_height(&self, visible_len: usize) -> f32 {
         visible_len as f32 * self.row_height
     }
 
-    /// 计算各列表头矩形（按有效列宽排列）。
     #[must_use]
     pub fn header_column_rects(&self) -> Vec<Rect> {
         let header = self.header_rect();
@@ -1100,7 +1014,6 @@ impl GenericDataTableDesc {
             .collect()
     }
 
-    /// 命中测试：判断 `pos` 是否落在表头列分隔线拖拽热区内。
     #[must_use]
     pub fn hit_test_column_divider(&self, pos: Vec2, tolerance: f32) -> Option<usize> {
         let header = self.header_rect();
@@ -1118,7 +1031,6 @@ impl GenericDataTableDesc {
         None
     }
 
-    /// 命中测试：判断 `pos` 是否落在某个表头列标题内。
     #[must_use]
     pub fn hit_test_header_column(&self, pos: Vec2) -> Option<usize> {
         self.header_column_rects()
@@ -1126,7 +1038,6 @@ impl GenericDataTableDesc {
             .position(|r| r.contains_point(pos))
     }
 
-    /// 命中测试：判断 `pos` 是否落在某个可见数据行内，返回过滤/排序后的逻辑行索引。
     #[must_use]
     pub fn hit_test_row(
         &self,
@@ -1148,7 +1059,6 @@ impl GenericDataTableDesc {
     }
 }
 
-/// 发射泛型数据表（保持 24 态恒定图元数）。
 #[must_use]
 pub fn emit_generic_data_table(
     node: u64,
@@ -1168,20 +1078,16 @@ pub fn emit_generic_data_table(
     } else {
         Token::CARD_BORDER
     };
-    // 表格外框圆角对齐 WinUI `ControlCornerRadius = 4`；外框填充透明透出父级底板，保留 1px 描边。
     primitives.push(outlined(r, 4.0, Token::NONE, outer_border, 1.0, 0.0, z));
 
-    // 表头栏：高度对齐 WinUI `TableViewRowMinHeightMedium = 32`，
-    // 圆角对齐 `TableViewHeaderSingleCornerRadius = 4`。
     let header_r = Rect::new(
         r.origin.x + 1.0,
         r.origin.y + 1.0,
         (r.size.x - 2.0).max(1.0),
-        32.0, // TableViewHeaderCellPaddingMedium 上下各 6，行高合计 32
+        32.0,
     );
     primitives.push(surface(header_r, 4.0, Token::HEADER_BG, z + 1));
 
-    // 列分隔把手线
     let col_widths = desc.effective_column_widths(r.size.x);
     let mut col_x = r.origin.x;
     for &col_w in &col_widths {
@@ -1193,15 +1099,12 @@ pub fn emit_generic_data_table(
     let visible_len = desc.effective_visible_len(state);
     let first_row = desc.effective_first_row_index(state, visible_len);
 
-    // 悬停行：表格整体悬停时高亮当前焦点行，对应 WinUI
-    // `ListViewItemBackgroundPointerOver` = `SubtleFillColorSecondary`（HOVER 令牌）。
     let hovered_row = if !control.disabled && control.phase == PointerPhase::Hovered {
         state.focused_row
     } else {
         None
     };
 
-    // 复用行槽位几何与选中判定，避免行底板循环与指示条循环重复计算。
     let row_slot_geom = |slot_idx: usize| {
         let logical_idx = first_row + slot_idx;
         let ry = header_r.max().y + slot_idx as f32 * desc.row_height;
@@ -1215,7 +1118,6 @@ pub fn emit_generic_data_table(
         (logical_idx, row_r, is_selected)
     };
 
-    // 固定数量的虚拟化可视行槽位（保证 24 态恒定图元数）
     for slot_idx in 0..desc.visible_row_slots {
         let (logical_idx, row_r, is_selected) = row_slot_geom(slot_idx);
         let fill = if is_selected {
@@ -1225,11 +1127,9 @@ pub fn emit_generic_data_table(
         } else if slot_idx % 2 == 1 {
             Token::SURFACE_SUNKEN
         } else {
-            // 偶数行透明透出父级底板，与奇数行 `SURFACE_SUNKEN` 形成清晰斑马纹并消除自嵌套同色叠压。
             Token::NONE
         };
         primitives.push(surface(row_r, 4.0, fill, z + 1));
-        // 行底格线：1px `DIVIDER`，对应 WinUI `TabularSurfaceGridLine`。
         primitives.push(surface(
             Rect::new(row_r.origin.x, row_r.max().y - 1.0, row_r.size.x, 1.0),
             0.0,
@@ -1237,10 +1137,8 @@ pub fn emit_generic_data_table(
             z + 2,
         ));
     }
-    // 恒定选中指示条槽位（紧随行底与格线之后发射，保持既有行背景槽位索引稳定）
     for slot_idx in 0..desc.visible_row_slots {
         let (_, row_r, is_selected) = row_slot_geom(slot_idx);
-        // 表格状态不跟踪单行按压态，传 pressed = false 避免按压非选中行误微缩已选行竖条。
         push_selection_indicator(
             &mut primitives,
             row_r,
@@ -1249,7 +1147,6 @@ pub fn emit_generic_data_table(
         );
     }
 
-    // 底部汇总统计栏（Summary Footer）
     if desc.show_summary_footer {
         let footer_r = Rect::new(
             r.origin.x + 1.0,
@@ -1259,7 +1156,7 @@ pub fn emit_generic_data_table(
         );
         primitives.push(outlined(
             footer_r,
-            4.0, // ControlCornerRadius = 4，与表格外框同档
+            4.0,
             Token::SURFACE_RAISED,
             Token::DIVIDER,
             1.0,
@@ -1278,7 +1175,6 @@ pub fn emit_generic_data_table(
     let focus_visual = (control.focus_visible && !control.disabled)
         .then(|| crate::FocusVisualSpec::standard(r, 8.0));
 
-    // 框选拖拽时将内容坐标选区投影并裁剪至数据区视口后叠加绘制。
     if let Some(mrect) = state.marquee_viewport_rect(desc) {
         if mrect.size.x > 1.0 && mrect.size.y > 1.0 {
             primitives.push(outlined(
@@ -1293,7 +1189,6 @@ pub fn emit_generic_data_table(
         }
     }
 
-    // 按需叠加垂直滚动条：宿主在数据区 `body_rect()` 内，绝不覆盖表头与底部汇总栏。
     let mut bar = state.scrollbar_desc(desc, visible_len);
     bar.hovered = bar.hovered
         || (!control.disabled
@@ -1386,26 +1281,18 @@ pub fn emit_generic_data_table(
     out
 }
 
-
 const DATA_TABLE_ACCEPTED_TYPES: &[DragTypeId] = &[DragTypeId::Files];
 
-/// 泛型数据表行/容器标准 [`DropTarget`] 协商适配器。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DataTableDropTarget {
-    /// 目标行或容器稳定标识。
     pub target_id: DropTargetId,
-    /// 目标展示名称（英文）。
     pub label: String,
-    /// 高亮矩形。
     pub highlight_rect: Option<Rect>,
-    /// 落点安全分级（默认 [`DropSafetyClass::Mutating`]）。
     pub safety: DropSafetyClass,
-    /// 是否只读禁止投放。
     pub read_only: bool,
 }
 
 impl DataTableDropTarget {
-    /// 创建数据表投放目标（默认 [`DropSafetyClass::Mutating`]）。
     #[must_use]
     pub fn new(target_id: DropTargetId, label: impl Into<String>) -> Self {
         Self {
@@ -1494,16 +1381,15 @@ mod tests {
         ];
 
         let mut state = GenericDataTableState::new();
-        state.set_filter_query("zsq"); // 全拼首字母匹配 "着色器"
+        state.set_filter_query("zsq");
         assert_eq!(state.resolve_visible_indices(&rows), vec![0]);
 
-        state.set_filter_query("voseqi"); // 小鹤双拼匹配 "着色器"
+        state.set_filter_query("voseqi");
         assert_eq!(state.resolve_visible_indices(&rows), vec![0]);
 
-        state.set_filter_query("cdviqq"); // 小鹤双拼匹配 "材质球"
+        state.set_filter_query("cdviqq");
         assert_eq!(state.resolve_visible_indices(&rows), vec![1]);
 
-        // 多词 AND + 连接符容错 + 高亮区间 + SearchBoxState 驱动入口
         let mut ext_search = SearchBoxState::new();
         ext_search.edit.set_text("zsq uberspv");
         assert_eq!(
@@ -1516,7 +1402,7 @@ mod tests {
         assert!(!matches[0].cell_ranges.is_empty());
 
         state.set_filter_query("");
-        state.cycle_sort(1); // 按 Type 升序：GLTF (2), MAT (1), SPV (0)
+        state.cycle_sort(1);
         assert_eq!(state.resolve_visible_indices(&rows), vec![2, 1, 0]);
 
         GenericDataTableState::resize_column(&mut cols, 0, -500.0);
@@ -1540,7 +1426,6 @@ mod tests {
         let thumb_node = scrollbar_thumb_node(node, ScrollbarAxis::Vertical);
         let track_node = scrollbar_track_node(node, ScrollbarAxis::Vertical);
 
-        // 未溢出：2 行（64px <= body 139px）不发射滚动条图元与命中区。
         let short_rows = vec![
             vec!["1".into(), "Alpha".into()],
             vec!["2".into(), "Beta".into()],
@@ -1556,7 +1441,6 @@ mod tests {
         );
         assert!(short_out.sub_hits.is_empty());
 
-        // 溢出：12 行（384px > body 139px）在数据区发射 2 个稳定槽位与轨道/滑块命中区。
         let tall_rows: Vec<Vec<String>> = (0..12)
             .map(|i| vec![format!("{i}"), format!("Row {i}")])
             .collect();
@@ -1583,7 +1467,6 @@ mod tests {
         assert_eq!(idle_out.primitives[n - 2].opacity(), 0.0);
         assert!((idle_out.primitives[n - 1].size[0] - SCROLLBAR_THUMB_IDLE_WIDTH).abs() < 0.01);
 
-        // 悬停展开为 6px 粗滑块与半透明轨道胶囊，图元总数恒定。
         tall_state.set_scrollbar_hovered(true);
         let hovered_out =
             emit_generic_data_table(node, &tall_desc, &tall_state, ControlState::default(), &[]);
@@ -1591,7 +1474,6 @@ mod tests {
         assert!(hovered_out.primitives[n - 2].opacity() > 0.0);
         assert!((hovered_out.primitives[n - 1].size[0] - SCROLLBAR_THUMB_WIDTH).abs() < 0.01);
 
-        // 点击轨道翻页与拖拽滑块。
         let track_click = Vec2::new(track_hit.bounds.center().x, track_hit.bounds.max().y - 4.0);
         assert!(tall_state.reduce_scrollbar_pointer(
             &tall_desc,
@@ -1630,11 +1512,9 @@ mod tests {
             GenericDataTableDesc::new(Rect::new(0.0, 0.0, 400.0, 360.0), cols, 10).with_rows(rows);
         let mut state = GenericDataTableState::new();
 
-        // 万级数据仅发射可视行槽位图元，不随总行数膨胀。
         let out = emit_generic_data_table(99, &desc, &state, ControlState::default(), &[]);
         assert!(out.primitives.len() < 40);
 
-        // 点击第 0 列表头触发升序排序。
         let col0_center = desc.header_column_rects()[0].center();
         assert_eq!(
             state.handle_pointer_press(&mut desc, col0_center, false, false),
@@ -1644,7 +1524,6 @@ mod tests {
             })
         );
 
-        // 拖拽列分隔线调整列宽。
         let divider_x = desc.header_column_rects()[0].max().x;
         let divider_pos = Vec2::new(divider_x, desc.header_rect().center().y);
         state.handle_pointer_press(&mut desc, divider_pos, false, false);
@@ -1654,7 +1533,6 @@ mod tests {
         ));
         state.handle_pointer_release(&desc);
 
-        // 键盘 Shift 多选与 PageDown / End 虚拟滚动。
         state.handle_key(&desc, DataTableKey::Home, false, false);
         state.handle_key(&desc, DataTableKey::Down, false, true);
         assert_eq!(state.selected_rows, vec![0, 1]);
@@ -1670,7 +1548,6 @@ mod tests {
             DataColumnSpec::new("id", "ID", 100.0),
             DataColumnSpec::new("name", "Name", 200.0),
         ];
-        // 3 行数据（96px），表体高 299px，下方留有充足空白区。
         let rows: Vec<Vec<String>> = (0..3)
             .map(|i| vec![format!("{i}"), format!("Row {i}")])
             .collect();
@@ -1679,7 +1556,6 @@ mod tests {
         let mut state = GenericDataTableState::new();
         let body = desc.body_rect();
 
-        // 1. 普通左键点中第 0 行后移动：只选中第 0 行，绝不误启框选。
         let row0_pos = Vec2::new(body.origin.x + 20.0, body.origin.y + 16.0);
         assert_eq!(
             state.handle_pointer_press(&mut desc, row0_pos, false, false),
@@ -1700,7 +1576,6 @@ mod tests {
         assert_eq!(state.selected_rows, vec![0]);
         state.handle_pointer_release(&desc);
 
-        // 2. 空白区按下 + Shift(Add) 框选第 1、2 行 -> 保留基线 [0]，合并为 [0, 1, 2]。
         let blank_pos = Vec2::new(body.origin.x + 20.0, body.origin.y + 140.0);
         state.handle_pointer_press_with_modifiers(&mut desc, blank_pos, false, false, true);
         assert!(state.is_marquee_pending());
@@ -1713,7 +1588,6 @@ mod tests {
         );
         assert!(state.is_marquee_active());
 
-        // 3. 指针静止时切为 Alt(Subtract) 模式 -> 基线 [0] 不受 [1, 2] 影响，结果回落至 [0]。
         assert_eq!(
             state.update_marquee_modifiers(&desc, true, false, false),
             Some(DataTableEvent::SelectionChanged {
@@ -1721,7 +1595,6 @@ mod tests {
             })
         );
 
-        // 4. 切为 Ctrl(Toggle) 并覆盖第 0..=2 行 -> 基线 [0] 反选后为 [1, 2]。
         assert_eq!(
             state.handle_pointer_move_with_modifiers(
                 &mut desc,
@@ -1735,7 +1608,6 @@ mod tests {
             })
         );
 
-        // 5. cancel_marquee() 无损回滚至起拖基线 [0]。
         assert_eq!(
             state.cancel_marquee(),
             Some(DataTableEvent::SelectionChanged {
@@ -1746,7 +1618,6 @@ mod tests {
         assert!(!state.is_marquee_active());
         assert!(!state.is_marquee_pending());
 
-        // 6. 显式框选 + 滚动期间锚点采用内容坐标，滚动后视口投影随 scroll_offset_y 同步上移不漂移。
         let tall_rows: Vec<Vec<String>> = (0..30)
             .map(|i| vec![format!("{i}"), format!("Row {i}")])
             .collect();
@@ -1781,7 +1652,6 @@ mod tests {
             DataColumnSpec::new("id", "ID", 80.0),
             DataColumnSpec::new("name", "Name", 160.0),
         ];
-        // 仅向描述符提供 40..56 的窗口切片，但全量行数为 2000
         let sliced_rows: Vec<Vec<String>> = (40..56)
             .map(|i| vec![format!("{i}"), format!("Row_{i:04}")])
             .collect();
@@ -1792,7 +1662,6 @@ mod tests {
             .with_virtual_window(2_000, 40)
             .with_scroll_offset_y(scroll_y);
 
-        // 控件内部 state.scroll_offset_y 保持 0.0，验证外部偏移完全生效
         let state = GenericDataTableState::new();
         assert_eq!(desc.effective_visible_len(&state), 2_000);
         assert_eq!(desc.effective_first_row_index(&state, 2_000), 40);
@@ -1873,7 +1742,6 @@ mod tests {
         );
         assert_eq!(selected_out.primitives.len(), disabled_out.primitives.len());
 
-        // 选中行底色由 Token::SELECTION 收敛为 Token::NAV_SELECTED。
         assert!(
             selected_out
                 .primitives
@@ -1887,7 +1755,6 @@ mod tests {
                 .any(|p| p.fill_token_or_uv == u32::from(Token::SELECTION.raw()))
         );
 
-        // 4 个可见行槽位各自发射 1 个恒定指示条槽位，仅选中行可见（纯悬停焦点行不点亮）。
         let indicators: Vec<_> = selected_out
             .primitives
             .iter()

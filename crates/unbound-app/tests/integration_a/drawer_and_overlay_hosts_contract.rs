@@ -1,6 +1,3 @@
-//! 左右抽屉收敛（`drawer_left` / `drawer_right` -> `StandardModal` 停靠变体）与
-//! 托管浮层宿主入口（`CommandPalette`、`Tour`）集成契约测试（#1734 / ADR-0126）。
-
 use unbound_app::prelude::*;
 use unbound_app::{Edges, ModalSizePreset, StandardModal, collect_backdrops};
 use unbound_input::{DefaultActionPolicy, EscapePolicy};
@@ -13,10 +10,6 @@ const DRAWER_BTN_B: u64 = 0xD173_4013;
 
 const PALETTE_KEY: u64 = 0xD173_4030;
 const TOUR_KEY: u64 = 0xD173_4040;
-
-// ============================================================================
-// 1. Drawer 左右停靠对称契约（StandardModal 停靠变体薄包装）
-// ============================================================================
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DrawerSideMode {
@@ -91,7 +84,6 @@ impl Application for DrawerSymmetryApp {
 
 #[test]
 fn drawer_left_and_right_share_standard_modal_contract_and_surface_chrome() {
-    // 1. 构造层契约对称：内边距、EscapePolicy、DefaultActionPolicy 与 ResizableSpec 行为一致。
     let left_cfg = StandardModal::drawer_left(DRAWER_SCRIM_KEY, DRAWER_CARD_KEY, 300.0)
         .default_action(DefaultActionPolicy::Confirm(DRAWER_BTN_A))
         .with_resizable(ResizableSpec::new(UiStateScope::Ephemeral));
@@ -147,7 +139,6 @@ fn drawer_left_and_right_share_standard_modal_contract_and_surface_chrome() {
         0
     );
 
-    // 2. 运行时对称验证：左右停靠均走 SurfaceChrome::overlay、Modal 焦点陷阱与 Esc 退栈。
     for side in [DrawerSideMode::Left, DrawerSideMode::Right] {
         let mut rt = AppRuntime::new(DrawerSymmetryApp, Vec2::new(960.0, 640.0));
         rt.state_mut().side = side;
@@ -155,14 +146,12 @@ fn drawer_left_and_right_share_standard_modal_contract_and_surface_chrome() {
         rt.invalidate();
         let _ = rt.frame(1.0 / 60.0);
 
-        // 左右抽屉保持 SurfaceRole::Panel 亚克力透底表面（SurfaceStyle::Acrylic 下产生背板模糊请求）。
         let acrylic_backdrops = collect_backdrops(&rt.scene().backdrops, 1.0);
         assert!(
             !acrylic_backdrops.is_empty(),
             "drawer must use SurfaceRole::Panel acrylic backdrop in SurfaceStyle::Acrylic"
         );
 
-        // 切至 Solid 后同样保持零模糊
         rt.context_mut().set_surface_style(SurfaceStyle::Solid);
         let _ = rt.frame(1.0 / 60.0);
         let solid_backdrops = collect_backdrops(&rt.scene().backdrops, 1.0);
@@ -171,7 +160,6 @@ fn drawer_left_and_right_share_standard_modal_contract_and_surface_chrome() {
             "drawer must remain zero-blur in SurfaceStyle::Solid"
         );
 
-        // 模态焦点陷阱已挂载到 DRAWER_SCRIM_KEY 对应作用域
         assert_eq!(
             rt.focus().active_modal_scope(),
             Some(ScopeId::from_raw(DRAWER_SCRIM_KEY)),
@@ -183,7 +171,6 @@ fn drawer_left_and_right_share_standard_modal_contract_and_surface_chrome() {
             .expect("drawer keyboard session");
         assert_eq!(session.escape_policy, EscapePolicy::Dismiss);
 
-        // 点击抽屉内部不得冒泡触发遮罩键
         let drawer_bounds = rt
             .overlays()
             .stack()
@@ -203,7 +190,6 @@ fn drawer_left_and_right_share_standard_modal_contract_and_surface_chrome() {
             "clicking inside drawer must not bubble to scrim"
         );
 
-        // Esc 统一退栈关闭
         let (_, consumed) =
             rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
         let _ = rt.frame(1.0 / 60.0);
@@ -212,10 +198,6 @@ fn drawer_left_and_right_share_standard_modal_contract_and_surface_chrome() {
         assert_eq!(rt.state().dismissed, vec![DRAWER_SCRIM_KEY]);
     }
 }
-
-// ============================================================================
-// 2. CommandPalette 声明式托管宿主：入焦、焦点陷阱、Esc/快捷键关闭与焦点归还
-// ============================================================================
 
 struct CommandPaletteHostState {
     palette: CommandPaletteState,
@@ -275,12 +257,10 @@ fn command_palette_host_manages_focus_trap_escape_shortcut_close_and_surface_chr
     rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
     let _ = rt.frame(1.0 / 60.0);
 
-    // 1. 打开前焦点位于宿主按钮。
     rt.focus_node(Some(HOST_BTN_KEY));
     let _ = rt.frame(1.0 / 60.0);
     assert_eq!(rt.focus().focused(), Some(FocusId::new(HOST_BTN_KEY)));
 
-    // 2. 打开命令面板：自动入焦至命令面板主体、激活 Modal 焦点陷阱并走 SurfaceChrome::overlay。
     rt.state_mut().palette.open();
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
@@ -301,7 +281,6 @@ fn command_palette_host_manages_focus_trap_escape_shortcut_close_and_surface_chr
         "CommandPalette must emit backdrop via SurfaceChrome::overlay in Acrylic style"
     );
 
-    // 3. Tab 导航不得逃逸至宿主按钮。
     rt.key(AppKey::Tab, true, Modifiers::default());
     let _ = rt.frame(1.0 / 60.0);
     assert_ne!(
@@ -310,12 +289,10 @@ fn command_palette_host_manages_focus_trap_escape_shortcut_close_and_surface_chr
         "Tab inside CommandPalette must stay trapped inside modal scope"
     );
 
-    // 4. 切换至 SurfaceStyle::Solid 后关闭模糊。
     rt.context_mut().set_surface_style(SurfaceStyle::Solid);
     let _ = rt.frame(1.0 / 60.0);
     assert!(collect_backdrops(&rt.scene().backdrops, 1.0).is_empty());
 
-    // 5. Esc 退栈关闭并归还焦点至原宿主按钮。
     let (_, consumed) =
         rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     let _ = rt.frame(1.0 / 60.0);
@@ -328,7 +305,6 @@ fn command_palette_host_manages_focus_trap_escape_shortcut_close_and_surface_chr
         "Escape dismissing CommandPalette must restore focus to previous host control"
     );
 
-    // 6. 再次打开后通过应用快捷键/状态切换关闭（state.close()），同样归还焦点。
     rt.state_mut().palette.open();
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
@@ -344,10 +320,6 @@ fn command_palette_host_manages_focus_trap_escape_shortcut_close_and_surface_chr
         "programmatic/shortcut close of CommandPalette must restore focus"
     );
 }
-
-// ============================================================================
-// 4. Tour 托管宿主：OverlayManager 焦点与 Esc 退栈 + SurfaceChrome::overlay
-// ============================================================================
 
 struct TourHostState {
     tour: TourState,
@@ -401,12 +373,10 @@ fn tour_host_integrates_overlay_manager_focus_escape_and_surface_style() {
     rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
     let _ = rt.frame(1.0 / 60.0);
 
-    // 1. 启动前焦点在目标宿主按钮。
     rt.focus_node(Some(HOST_BTN_KEY));
     let _ = rt.frame(1.0 / 60.0);
     assert_eq!(rt.focus().focused(), Some(FocusId::new(HOST_BTN_KEY)));
 
-    // 2. 启动 Tour：接入 OverlayManager 模态陷阱、自动入焦至 Next 按钮、气泡经 SurfaceChrome::overlay 渲染。
     rt.state_mut().tour.active = true;
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
@@ -427,7 +397,6 @@ fn tour_host_integrates_overlay_manager_focus_escape_and_surface_style() {
         "Tour bubble must emit backdrop via SurfaceChrome::overlay in Acrylic style"
     );
 
-    // 3. 切换全局 SurfaceStyle 至 Solid 与 Flat 均正常响应并关闭模糊。
     for style in [SurfaceStyle::Solid, SurfaceStyle::Flat] {
         rt.context_mut().set_surface_style(style);
         let _ = rt.frame(1.0 / 60.0);
@@ -437,7 +406,6 @@ fn tour_host_integrates_overlay_manager_focus_escape_and_surface_style() {
         );
     }
 
-    // 4. Esc 退栈关闭并归还焦点至原宿主按钮。
     let (_, consumed) =
         rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     let _ = rt.frame(1.0 / 60.0);
@@ -450,7 +418,6 @@ fn tour_host_integrates_overlay_manager_focus_escape_and_surface_style() {
         "Escape dismissing Tour must restore focus to previous host button"
     );
 
-    // 额外校验：StandardModal::docked_left 快捷构造器与 Edges 对齐。
     let docked_left = StandardModal::new(DRAWER_SCRIM_KEY, ModalSizePreset::Sm)
         .docked_left(12.0)
         .content_padding_preset(OverlayPaddingPreset::Compact);
@@ -460,10 +427,6 @@ fn tour_host_integrates_overlay_manager_focus_escape_and_surface_style() {
     );
     assert_eq!(docked_left.resolved_content_padding(), Edges::all(4.0));
 }
-
-// ============================================================================
-// 5. 运行时托管 Drawer：消费 MotionPolicy（reduced_motion / speed_scale）与自动步进
-// ============================================================================
 
 const MANAGED_DRAWER_KEY: u64 = 0xD173_4090;
 const MANAGED_DRAWER_CHILD_KEY: u64 = 0xD173_4091;
@@ -509,7 +472,6 @@ impl Application for ManagedDrawerApp {
 
 #[test]
 fn managed_drawer_auto_steps_and_respects_motion_policy_reduced_and_speed_scale() {
-    // 1. 默认策略：打开抽屉后由 AppRuntime 自动步进直至收敛，收敛后次帧零唤醒。
     let mut rt = AppRuntime::new(ManagedDrawerApp, Vec2::new(960.0, 640.0));
     rt.frame(0.0);
     assert_eq!(rt.drawer_openness(MANAGED_DRAWER_KEY), Some(0.0));
@@ -534,7 +496,6 @@ fn managed_drawer_auto_steps_and_respects_motion_policy_reduced_and_speed_scale(
     assert_eq!(rt.tick(1.0 / 60.0), DirtyFlags::NONE);
     assert!(!rt.has_active_animations());
 
-    // 2. 2.0x 倍速推进比 1.0x 更快。
     let mut fast_rt = AppRuntime::new(ManagedDrawerApp, Vec2::new(960.0, 640.0));
     fast_rt.set_motion_policy(unbound_anim::MotionPolicy::new(false, 2.0));
     fast_rt.frame(0.0);
@@ -549,7 +510,6 @@ fn managed_drawer_auto_steps_and_respects_motion_policy_reduced_and_speed_scale(
         "2.0x speed_scale should open drawer faster: fast={fast_openness} vs normal={normal_openness}"
     );
 
-    // 3. reduced_motion 0ms 瞬切且零唤醒。
     rt.set_motion_policy(unbound_anim::MotionPolicy::reduced());
     rt.state_mut().open = false;
     rt.invalidate();
@@ -558,10 +518,6 @@ fn managed_drawer_auto_steps_and_respects_motion_policy_reduced_and_speed_scale(
     assert!(!rt.has_active_animations());
     assert_eq!(rt.tick(1.0 / 60.0), DirtyFlags::NONE);
 }
-
-// ============================================================================
-// 5. 锚点驱动 Tour：实时 Rect 对齐、镂空透传点击推进、末步收起与 Skip/Esc 退栈
-// ============================================================================
 
 const STEP1_TARGET_KEY: u64 = 0x9101;
 const STEP2_TARGET_KEY: u64 = 0x9102;
@@ -619,7 +575,6 @@ impl Application for AnchoredTourHostApp {
     ) -> EventOutcome {
         match event {
             AppEvent::Click { node, pos, .. } => {
-                // 真实业务控件先接收点击事件（镂空透传）。
                 if node == STEP1_TARGET_KEY {
                     state.step1_clicks += 1;
                 } else if node == STEP2_TARGET_KEY {
@@ -670,7 +625,7 @@ impl Application for AnchoredTourHostApp {
             ButtonDesc::new(s2, "Step 2 Action"),
         );
         let mut desc = state.current_desc();
-        desc.target = Rect::ZERO; // 交由 tour_with_anchors 从 registry 实时解析
+        desc.target = Rect::ZERO;
         let _ = ui.tour_with_anchors(ANCHORED_TOUR_KEY, desc, &state.registry, &state.tour);
     }
 }
@@ -691,7 +646,6 @@ fn anchored_tour_passthrough_advances_degrades_and_restores_focus() {
     rt.state_mut().sync_anchors();
     let _ = rt.frame(1.0 / 60.0);
 
-    // 1. 记录初始焦点并启动两步漫游。
     rt.focus_node(Some(STEP1_TARGET_KEY));
     let _ = rt.frame(1.0 / 60.0);
     rt.state_mut().tour.start();
@@ -700,7 +654,6 @@ fn anchored_tour_passthrough_advances_degrades_and_restores_focus() {
     let _ = rt.frame(1.0 / 60.0);
     assert!(rt.overlays().stack().contains(ANCHORED_TOUR_KEY));
 
-    // 2. 模拟窗口缩放/滚动导致 step1 位置改变，重新上报后镂空应跟随新坐标。
     let moved_step1 = Rect::new(220.0, 180.0, 140.0, 36.0);
     rt.state_mut().step1_rect = moved_step1;
     rt.state_mut().sync_anchors();
@@ -717,12 +670,10 @@ fn anchored_tour_passthrough_advances_degrades_and_restores_focus() {
     rt.state_mut().sync_anchors();
     let _ = rt.frame(1.0 / 60.0);
 
-    // 真实控件收到点击，同时漫游自动推进到第 2 步。
     assert_eq!(rt.state().step1_clicks, 1);
     assert!(rt.state().tour.active);
     assert_eq!(rt.state().tour.step, 1);
 
-    // 3. 在第 2 步（末步）点击镂空内真实控件：业务触发 + 漫游自动关闭 + 焦点归还。
     let step2_rect = rt.state().step2_rect;
     let step2_center = Vec2::new(
         step2_rect.origin.x + step2_rect.width() * 0.5,
@@ -736,10 +687,8 @@ fn anchored_tour_passthrough_advances_degrades_and_restores_focus() {
 
     assert_eq!(rt.state().step2_clicks, 1);
     assert!(!rt.state().tour.active);
-    // 透传点击末步真实控件时，焦点自然停留在刚点击的 step2 控件上。
     assert_eq!(rt.focus().focused(), Some(FocusId::new(STEP2_TARGET_KEY)));
 
-    // 4. 锚点缺失时安全降级且仍可通过 Skip 按钮关闭并归还焦点。
     rt.state_mut().register_anchors = false;
     rt.state_mut().tour.start();
     rt.state_mut().sync_anchors();
@@ -760,13 +709,11 @@ fn anchored_tour_passthrough_advances_degrades_and_restores_focus() {
     assert_eq!(action, Some(unbound_app::prelude::TourAction::Skip));
     assert!(!state_clone.active);
 
-    // 同步状态并验证 Esc 退栈同样能从降级态安全关闭并归还焦点。
     let (_, consumed) =
         rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     rt.state_mut().sync_anchors();
     let _ = rt.frame(1.0 / 60.0);
     assert!(consumed);
     assert!(!rt.state().tour.active);
-    // 降级模态态 Esc 退栈应将焦点归还给打开前的 step2 控件。
     assert_eq!(rt.focus().focused(), Some(FocusId::new(STEP2_TARGET_KEY)));
 }

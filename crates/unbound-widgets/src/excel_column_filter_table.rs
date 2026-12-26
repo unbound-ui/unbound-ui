@@ -1,7 +1,3 @@
-//! 带列头筛选与三态排序的数据表格（`ExcelColumnFilterTable`）。
-//!
-//! 对齐 WinUI.TableView `ExcelColumnFilterTable`：在列头提供下拉筛选图标与
-//! 升序/降序/无序三态排序标记，搭配斑马纹数据行，在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -16,32 +12,21 @@ use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget};
 
-/// 表格外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 筛选触发按钮圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const BUTTON_RADIUS: f32 = 4.0;
-/// 行表面与分隔线圆角半径。
 const ROW_RADIUS: f32 = 0.0;
-/// 表头高度（逻辑像素）。
 const HEADER_HEIGHT: f32 = 28.0;
-/// 筛选下拉箭头描边线宽（逻辑像素）。
 const CHEVRON_STROKE: f32 = 1.25;
-/// 表头与单元格字号（逻辑像素）。
 const CELL_FONT_SIZE: f32 = 12.0;
 
-/// 表格列筛选与排序描述符。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExcelFilterColumn {
-    /// 列标题。
     pub title: String,
-    /// 三态排序标记（`-1` 降序，`0` 无序，`1` 升序）。
     pub sort_order: i8,
-    /// 该列是否已激活筛选条件。
     pub filtered: bool,
 }
 
 impl ExcelFilterColumn {
-    /// 创建默认无序、未筛选的列描述符。
     #[must_use]
     pub fn new(title: impl Into<String>) -> Self {
         Self {
@@ -51,14 +36,12 @@ impl ExcelFilterColumn {
         }
     }
 
-    /// 设置三态排序标记（钳制到 `-1..=1`）。
     #[must_use]
     pub fn with_sort_order(mut self, sort_order: i8) -> Self {
         self.sort_order = sort_order.clamp(-1, 1);
         self
     }
 
-    /// 设置列筛选激活状态。
     #[must_use]
     pub fn with_filtered(mut self, filtered: bool) -> Self {
         self.filtered = filtered;
@@ -66,21 +49,15 @@ impl ExcelFilterColumn {
     }
 }
 
-/// 带列头筛选的数据表格描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExcelColumnFilterTableDesc {
-    /// 表格外框矩形。
     pub rect: Rect,
-    /// 列头定义列表。
     pub columns: Vec<ExcelFilterColumn>,
-    /// 数据行列表（每行包含各列单元格文本）。
     pub rows: Vec<Vec<String>>,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl ExcelColumnFilterTableDesc {
-    /// 使用显式稳定行业务键生成多列筛选表格的声明式 FLIP 布局过渡快照。
     #[must_use]
     pub fn layout_transition_snapshot_with_keys(
         &self,
@@ -116,7 +93,6 @@ impl ExcelColumnFilterTableDesc {
         }
     }
 
-    /// 基于稳定单元格内容键生成多列筛选表格的声明式 FLIP 布局过渡快照。
     #[must_use]
     pub fn layout_transition_snapshot(
         &self,
@@ -124,7 +100,6 @@ impl ExcelColumnFilterTableDesc {
         self.layout_transition_snapshot_with_keys(&[])
     }
 
-    /// 创建空数据表格描述符。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -135,28 +110,24 @@ impl ExcelColumnFilterTableDesc {
         }
     }
 
-    /// 设置列头定义列表。
     #[must_use]
     pub fn with_columns(mut self, columns: Vec<ExcelFilterColumn>) -> Self {
         self.columns = columns;
         self
     }
 
-    /// 设置数据行列表。
     #[must_use]
     pub fn with_rows(mut self, rows: Vec<Vec<String>>) -> Self {
         self.rows = rows;
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（适配 `240x96`，2 列 `["Name", "Status"]` + 2 行数据）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect)
@@ -171,12 +142,10 @@ impl ExcelColumnFilterTableDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射筛选数据表格图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_excel_column_filter_table(
     node: u64,
@@ -186,7 +155,6 @@ pub fn emit_excel_column_filter_table(
     emit_excel_column_filter_table_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射筛选数据表格图元，并通过外部字形塑形回调绘制表头与单元格文本。
 #[must_use]
 pub fn emit_excel_column_filter_table_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -311,7 +279,6 @@ pub fn emit_excel_column_filter_table_with_shaper<F: FnMut(&str, Vec2, f32) -> V
             icon_z,
         ));
 
-        // 恒定发射三态排序指示条（无序时使用 Token::NONE）。
         let sort_color = if col.sort_order == 0 {
             Token::NONE
         } else if disabled {
@@ -327,7 +294,6 @@ pub fn emit_excel_column_filter_table_with_shaper<F: FnMut(&str, Vec2, f32) -> V
         let sort_rect = Rect::new(cx + 6.0, sort_y, (col_w * 0.25).clamp(0.0, 20.0), 2.0);
         primitives.push(surface(sort_rect, ROW_RADIUS, sort_color, icon_z));
 
-        // 筛选下拉箭头（`v`）。
         let ax = btn_rect.origin.x + btn_rect.width() * 0.5;
         let ay = btn_rect.origin.y + btn_rect.height() * 0.5;
         let arrow_color = if disabled {
@@ -427,20 +393,14 @@ pub fn emit_excel_column_filter_table_with_shaper<F: FnMut(&str, Vec2, f32) -> V
     }
 }
 
-/// 单列去重值过滤结果。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExcelColumnValueMatch {
-    /// 列单元格文本值。
     pub value: String,
-    /// 包含该值的所有数据行索引列表。
     pub row_indices: Vec<usize>,
-    /// [`SearchMatcher`] 匹配得分（查询为空时为 `0`）。
     pub score: u32,
-    /// 高亮字符半开区间 `[start_char, end_char)` 列表。
     pub char_ranges: Vec<(usize, usize)>,
 }
 
-/// 使用 [`SearchMatcher`] 对指定列的去重候选值执行过滤与排序。
 #[must_use]
 pub fn filter_column_values(
     desc: &ExcelColumnFilterTableDesc,
@@ -494,7 +454,6 @@ pub fn filter_column_values(
     matched
 }
 
-/// 按指定列的 [`SearchMatcher`] 查询词过滤数据行，返回匹配的行索引列表。
 #[must_use]
 pub fn filter_rows_by_column_query(
     desc: &ExcelColumnFilterTableDesc,

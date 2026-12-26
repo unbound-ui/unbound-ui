@@ -1,17 +1,3 @@
-//! L2 无头端到端防误触拖拽守卫回归测试（ADR-0140 / `#2068`）。
-//!
-//! 全部用例基于显式单调时间戳 `now_ms: u64` 确定性驱动，零 `std::thread::sleep`，
-//! 零 `#[cfg(test)]` 门控绕过，覆盖：
-//! 1. 快速误甩静默取消（`AccidentalQuickRelease`）与 HUD `Arming` 视觉态；
-//! 2. 末帧擦过回收站高危落点拦截（`TargetDwellNotMet`）与 `500ms` 武装签发唯一 `DropCommitGrant`；
-//! 3. 拖回原点取消（`ReturnedToOrigin` / HUD `OriginCancel`）与源同源拦截（`SelfDrop`）；
-//! 4. 双击窗口大位移提前解锁；
-//! 5. 右键/`Alt` 交互菜单模式豁免（`InteractiveMenu`）；
-//! 6. 统一重排会话（`ReorderDragSession` / `ReorderableListController`）防误触与 `Esc` 取消；
-//! 7. `AppRuntime` 与 `WorkspaceDragCoordinator` 的 `Esc`/右键/`CaptureLost`/`DragWatchdog` 原子清空；
-//! 8. `DirectManipulation`（`SplitPane`）0ms 零延迟回归与 ADR-0067 标签拖拽零 HUD 隔离；
-//! 9. `OutboundExternal`（OLE + Linux XDND）延迟外拖交棒门控与跨窗/回窗连续性。
-
 use std::path::PathBuf;
 
 use unbound_app::{
@@ -72,7 +58,6 @@ fn drag_guard_blocks_quick_release_and_projects_arming_hud() {
     tree.rebuild(&roots, |_| Vec::new());
     let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 240.0, 120.0));
 
-    // 在第 1 行（id=10）按下指针，t = 1000ms。
     let phase = tree.begin_node_drag_press(
         10,
         Some(DropTargetId::new(900)),
@@ -82,7 +67,6 @@ fn drag_guard_blocks_quick_release_and_projects_arming_hud() {
     );
     assert_eq!(phase, DragGuardPhase::Pending);
 
-    // 移动 30dp 到第 2 行（id=20），此时 t = 1120ms（仅 120ms < 220ms），处于 Arming。
     let (phase_move, hit, _) = tree.update_node_drag_pointer(
         &desc,
         Vec2::new(40.0, 44.0),
@@ -93,7 +77,6 @@ fn drag_guard_blocks_quick_release_and_projects_arming_hud() {
     assert_eq!(phase_move, DragGuardPhase::Arming);
     assert_eq!(hit, Some(20));
 
-    // HUD 投影 Arming 视觉态与英文默认文案。
     let guard_vis = tree
         .drag_guard_visual_state(1120)
         .expect("arming visual state");
@@ -112,7 +95,6 @@ fn drag_guard_blocks_quick_release_and_projects_arming_hud() {
     );
     assert_eq!(hud.tone, DragHudTone::Neutral);
 
-    // t = 1180ms（< 220ms）提前松手：裁决 AccidentalQuickRelease，绝不签发 DropCommitGrant。
     let verdict = tree.evaluate_node_drop_release(
         &desc,
         Vec2::new(40.0, 44.0),
@@ -136,7 +118,6 @@ fn drag_guard_blocks_last_frame_trash_brush_and_commits_after_500ms_dwell() {
     let payload = DragPayload::from_files(vec![PathBuf::from("/tmp/important.psd")]);
     let mut guard = DragGuardSession::new();
 
-    // 起拖并完成意图武装（t=1000 -> t=1300，位移 100dp）。
     guard.begin_pointer_down(
         DragGuardProfile::DataPayload,
         [20.0, 20.0],
@@ -154,7 +135,6 @@ fn drag_guard_blocks_last_frame_trash_brush_and_commits_after_500ms_dwell() {
         DragGuardPhase::Armed
     );
 
-    // 末帧擦入回收站区域（t=1350ms），经过 DropTarget 协商返回 Destructive。
     let ctx = DropContext {
         pointer: [240.0, 40.0],
         modifiers: DragModifiers::default(),
@@ -170,7 +150,6 @@ fn drag_guard_blocks_last_frame_trash_brush_and_commits_after_500ms_dwell() {
         }
     ));
 
-    // t=1366ms（仅停留 16ms）视觉态为 DwellConfirming(destructive=true)，HUD 警示文案。
     let vis = guard.visual_state(1366).expect("destructive dwell visual");
     assert!(matches!(
         vis,
@@ -193,7 +172,6 @@ fn drag_guard_blocks_last_frame_trash_brush_and_commits_after_500ms_dwell() {
     );
     assert_eq!(hud.tone, DragHudTone::Blocked);
 
-    // 仅停留 16ms 松手：拦截为 TargetDwellNotMet。
     let mut quick_guard = guard.clone();
     let brushed_verdict =
         quick_guard.evaluate_release([240.0, 40.0], Some(trash_desc.target_id), &resp, 1366);
@@ -202,7 +180,6 @@ fn drag_guard_blocks_last_frame_trash_brush_and_commits_after_500ms_dwell() {
         DropCommitVerdict::Cancel(DragGuardCancelReason::TargetDwellNotMet)
     );
 
-    // 停留满 500ms（t=1850ms）后松手：签发唯一 DropCommitGrant，FileDropState 凭凭证放行。
     let ok_verdict = guard.evaluate_release([240.0, 40.0], Some(trash_desc.target_id), &resp, 1850);
     let grant = ok_verdict.into_grant().expect("must issue DropCommitGrant");
     assert_eq!(grant.target_id(), trash_desc.target_id);
@@ -216,7 +193,6 @@ fn drag_guard_blocks_last_frame_trash_brush_and_commits_after_500ms_dwell() {
 
 #[test]
 fn drag_guard_origin_cancel_self_drop_double_click_unlock_and_interactive_menu() {
-    // 1. 拖回原点取消（ReturnedToOrigin）与自落拦截（SelfDrop）通过 GenericDataTable 与 VirtualMasonry 验证。
     let mut table = GenericDataTableState::new();
     let table_target = DataTableDropTarget::new(DropTargetId::new(200), "Table Folder");
     let payload = DragPayload::from_files(vec![PathBuf::from("/tmp/row.csv")]);
@@ -247,7 +223,6 @@ fn drag_guard_origin_cancel_self_drop_double_click_unlock_and_interactive_menu()
         &resp,
         1300,
     );
-    // 折返原点 10dp（<= 14.0dp）：HUD 投影 OriginCancel，松手裁决 ReturnedToOrigin。
     let _ = table.update_row_drag_pointer(
         Vec2::new(20.0, 10.0),
         Some((1, DropTargetId::new(200))),
@@ -280,7 +255,6 @@ fn drag_guard_origin_cancel_self_drop_double_click_unlock_and_interactive_menu()
         DropCommitVerdict::Cancel(DragGuardCancelReason::ReturnedToOrigin)
     );
 
-    // 自落拦截（VirtualMasonryDragState：源容器 500 落回 500）。
     let mut masonry_drag = VirtualMasonryDragState::new();
     let masonry_target = MasonryDropTarget::new(DropTargetId::new(500), "Gallery");
     let masonry_resp = negotiate_drop_target(&masonry_target, &payload, &ctx);
@@ -313,7 +287,6 @@ fn drag_guard_origin_cancel_self_drop_double_click_unlock_and_interactive_menu()
         DropCommitVerdict::Cancel(DragGuardCancelReason::SelfDrop)
     );
 
-    // 2. 双击窗口（280ms）内小位移保持 Pending，大位移（>= 18.0dp）提前解锁。
     let mut dbl_guard = DragGuardSession::new();
     dbl_guard.begin_pointer_down(
         DragGuardProfile::DataPayload,
@@ -332,7 +305,6 @@ fn drag_guard_origin_cancel_self_drop_double_click_unlock_and_interactive_menu()
         DragGuardPhase::Arming
     );
 
-    // 3. 右键 / Alt 交互菜单豁免（InteractiveMenu）：8dp 起拖后立即 Armed，0ms 停留即可提交。
     let mut menu_guard = DragGuardSession::new();
     menu_guard.begin_pointer_down(
         DragGuardProfile::InteractiveMenu,
@@ -363,7 +335,6 @@ fn drag_guard_origin_cancel_self_drop_double_click_unlock_and_interactive_menu()
             .is_commit()
     );
 
-    // 4. 统一 TreeViewDropTarget 协商验证（只读拒绝）。
     let ro_tree = TreeViewDropTarget::new(DropTargetId::new(88), "System").with_read_only(true);
     assert!(matches!(
         negotiate_drop_target(&ro_tree, &payload, &ctx),
@@ -376,7 +347,6 @@ fn runtime_esc_right_click_capture_lost_and_watchdog_atomically_clear_drag_guard
     let mut rt = AppRuntime::new(MinimalDragApp, Vec2::new(800.0, 600.0));
     let _ = rt.frame(0.0);
 
-    // 场景 A：Esc 原子清空 AppRuntime 的 DragGuardSession + DragSessionArbitrator。
     assert!(rt.begin_item_reorder(10, 42).is_ok());
     rt.drag_guard_mut().begin_pointer_down(
         DragGuardProfile::LayoutReorder,
@@ -402,7 +372,6 @@ fn runtime_esc_right_click_capture_lost_and_watchdog_atomically_clear_drag_guard
     assert_eq!(rt.active_drag_kind(), ActiveDragKind::None);
     assert_eq!(rt.drag_guard().phase(), DragGuardPhase::Idle);
 
-    // 场景 B：右键按下原子清空活跃非菜单拖拽。
     assert!(rt.begin_item_reorder(10, 43).is_ok());
     rt.drag_guard_mut().begin_pointer_down(
         DragGuardProfile::DataPayload,
@@ -417,7 +386,6 @@ fn runtime_esc_right_click_capture_lost_and_watchdog_atomically_clear_drag_guard
     assert_eq!(rt.active_drag_kind(), ActiveDragKind::None);
     assert_eq!(rt.drag_guard().phase(), DragGuardPhase::Idle);
 
-    // 场景 B2（M3 回归）：InteractiveMenu 菜单模式即使仲裁器持有活跃拖拽锁，右键按下也不得短路误取消。
     assert!(rt.begin_item_reorder(10, 45).is_ok());
     rt.drag_guard_mut().begin_pointer_down(
         DragGuardProfile::InteractiveMenu,
@@ -438,7 +406,6 @@ fn runtime_esc_right_click_capture_lost_and_watchdog_atomically_clear_drag_guard
     assert!(rt.drag_guard().is_armed());
     let _ = rt.cancel_active_drag_session();
 
-    // 场景 C：CaptureLost（cancel_pointer）原子清空。
     assert!(rt.begin_item_reorder(10, 44).is_ok());
     rt.drag_guard_mut().begin_pointer_down(
         DragGuardProfile::DataPayload,
@@ -453,7 +420,6 @@ fn runtime_esc_right_click_capture_lost_and_watchdog_atomically_clear_drag_guard
     assert_eq!(rt.active_drag_kind(), ActiveDragKind::None);
     assert_eq!(rt.drag_guard().phase(), DragGuardPhase::Idle);
 
-    // 场景 D：WorkspaceDragCoordinator 经 DragWatchdog / cancel_active_drag 原子清空。
     let mut coord = WorkspaceDragCoordinator::new();
     coord.drag_guard_mut().begin_pointer_down(
         DragGuardProfile::DataPayload,
@@ -477,7 +443,6 @@ fn runtime_esc_right_click_capture_lost_and_watchdog_atomically_clear_drag_guard
 
 #[test]
 fn direct_manipulation_zero_latency_and_adr0067_tab_drag_hud_isolation() {
-    // 1. DirectManipulation（SplitPane）0ms 即刻进入 Armed 且不投射防误触 HUD。
     let mut dm_guard = DragGuardSession::new();
     assert_eq!(
         dm_guard.begin_pointer_down(
@@ -496,7 +461,6 @@ fn direct_manipulation_zero_latency_and_adr0067_tab_drag_hud_isolation() {
     );
     assert_eq!(dm_guard.visual_state(1000), None);
 
-    // 2. ADR-0067：WorkspaceTopology（TabDrag）严禁投射防误触 HUD。
     let mut tab_guard = DragGuardSession::new();
     assert_eq!(
         tab_guard.begin_pointer_down(
@@ -511,7 +475,6 @@ fn direct_manipulation_zero_latency_and_adr0067_tab_drag_hud_isolation() {
     );
     assert_eq!(tab_guard.visual_state(1200), None);
 
-    // 3. 统一 ReorderDragSession 与 ReorderableListController 共享 6.0dp + 120ms + 原点取消。
     let mut reorder = ReorderDragSession::new(ReorderAxis::Vertical);
     reorder.begin_press_at("nav:files", Vec2::new(20.0, 20.0), 1000);
     let _ = reorder.update_pointer_at(Vec2::new(20.0, 60.0), 1050);
@@ -530,7 +493,6 @@ fn direct_manipulation_zero_latency_and_adr0067_tab_drag_hud_isolation() {
     list_ctrl.begin_pointer_press_at(1, 0, Vec2::new(10.0, 20.0), "Item 1", false, 2000);
     let out_start = list_ctrl.update_pointer_move_at(Vec2::new(10.0, 70.0), &rects, 2020);
     assert_eq!(out_start.begin_drag_item, Some(1));
-    // 50ms < 120ms 快速松手被守卫拦截，不提交移动。
     let out_early = list_ctrl.finish_pointer_release_at(&[1, 2], 2050);
     assert!(out_early.moved.is_none());
     assert!(out_early.cancel_drag);
@@ -546,7 +508,6 @@ fn outbound_external_handoff_gated_by_drag_guard_and_preserves_armed_across_wind
     assert!(ole_session.begin_guarded(100, payload, 1, (10, 10)));
     xdnd.begin_guarded(10, vec![99]);
 
-    // Pending 阶段：严禁交棒系统级外拖。
     guard.begin_pointer_down(
         DragGuardProfile::DataPayload,
         [10.0, 10.0],
@@ -558,7 +519,6 @@ fn outbound_external_handoff_gated_by_drag_guard_and_preserves_armed_across_wind
     assert!(!guard.can_start_outbound_external_drag(false));
     assert!(!guard.can_start_outbound_external_drag(true));
 
-    // Arming 且未越出本窗：仍禁止交棒。
     assert_eq!(
         guard.on_pointer_move([25.0, 10.0], 1050),
         DragGuardPhase::Arming
@@ -577,7 +537,6 @@ fn outbound_external_handoff_gated_by_drag_guard_and_preserves_armed_across_wind
     assert!(!ole_session.should_handoff_to_external_ole());
     assert!(xdnd.on_pointer_motion(Some(20), 5, 900, 300).is_empty());
 
-    // 越过本窗边界或晋升 Armed 后：允许延迟外拖交棒。
     assert_eq!(
         guard.on_pointer_move([40.0, 10.0], 1340),
         DragGuardPhase::Armed
@@ -596,7 +555,6 @@ fn outbound_external_handoff_gated_by_drag_guard_and_preserves_armed_across_wind
         }
     )));
 
-    // 跨窗离窗再折返本进程原窗：已 Armed 会话绝不回退至 Arming。
     guard.notify_window_transition(false);
     guard.notify_window_transition(true);
     assert_eq!(guard.phase(), DragGuardPhase::Armed);

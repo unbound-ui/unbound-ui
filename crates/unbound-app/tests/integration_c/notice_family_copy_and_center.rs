@@ -1,6 +1,3 @@
-//! 统一提示家族（`AlertDesc`、`ToastEntry`、`BannerDesc`、`NoticeEntry`）
-//! 垂直居中对齐与默认一键复制全链路无头集成测试。
-
 use unbound_abi::{Dim, RawNodeDesc};
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
@@ -134,7 +131,6 @@ fn unified_notice_family_copies_to_clipboard_and_resets_after_1500ms() {
     let mut runtime = AppRuntime::new(NoticeFamilyApp, Vec2::new(600.0, 640.0));
     let _ = runtime.frame(0.016);
 
-    // 1. AlertDesc（标题 + 正文）
     let alert_rect = runtime.widget_rect(ALERT_KEY).expect("alert laid out");
     let alert_copy = AlertDesc::new(alert_rect, Severity::Error, "Network timeout")
         .with_message("Failed to reach upstream endpoint.")
@@ -151,7 +147,6 @@ fn unified_notice_family_copies_to_clipboard_and_resets_after_1500ms() {
         Some("Network timeout\nFailed to reach upstream endpoint.")
     );
 
-    // 2. AlertDesc（单段标题）
     let single_rect = runtime
         .widget_rect(ALERT_SINGLE_KEY)
         .expect("single alert laid out");
@@ -168,7 +163,6 @@ fn unified_notice_family_copies_to_clipboard_and_resets_after_1500ms() {
         Some("All checks passed")
     );
 
-    // 3. ToastEntry（标题 + 正文）
     let toast_rect = runtime.widget_rect(TOAST_KEY).expect("toast laid out");
     let mut toast_probe = ToastEntry::new(42, "Export complete", Severity::Success)
         .with_message("Saved report to disk.")
@@ -185,7 +179,6 @@ fn unified_notice_family_copies_to_clipboard_and_resets_after_1500ms() {
         Some("Export complete\nSaved report to disk.")
     );
 
-    // 4. BannerDesc（单段正文）
     let banner_rect = runtime.widget_rect(BANNER_KEY).expect("banner laid out");
     let banner_copy = BannerDesc::new(banner_rect, "Hot reload finished", Severity::Info)
         .copy_rect()
@@ -200,7 +193,6 @@ fn unified_notice_family_copies_to_clipboard_and_resets_after_1500ms() {
         Some("Hot reload finished")
     );
 
-    // 5. NoticeEntry::standard_card（标题 + 正文）
     let std_rect = runtime
         .widget_rect(STANDARD_NOTICE_KEY)
         .expect("standard notice laid out");
@@ -223,7 +215,6 @@ fn unified_notice_family_copies_to_clipboard_and_resets_after_1500ms() {
         Some("Configuration updated\nRestart required to take effect.")
     );
 
-    // 6. NoticeEntry::system_banner（标题 + 正文）
     let sys_rect = runtime
         .widget_rect(SYSTEM_BANNER_KEY)
         .expect("system banner laid out");
@@ -242,7 +233,6 @@ fn unified_notice_family_copies_to_clipboard_and_resets_after_1500ms() {
         Some("Build Succeeded\n0 warnings")
     );
 
-    // 7. 禁用 copyable(false) 的提示条不触发剪贴板写入。
     runtime.clipboard_set("sentinel");
     let no_copy_rect = runtime
         .widget_rect(ALERT_NO_COPY_KEY)
@@ -254,7 +244,6 @@ fn unified_notice_family_copies_to_clipboard_and_resets_after_1500ms() {
     );
     assert_eq!(runtime.clipboard_get().as_deref(), Some("sentinel"));
 
-    // 8. 推进超过 1500ms 后，所有提示组件的复制反馈态自动回落并请求重绘。
     let dirty = runtime.tick(1.6);
     assert!(
         dirty.contains(DirtyFlags::PAINT),
@@ -422,7 +411,6 @@ fn alert_inside_col_stretch_and_settings_card_wraps_without_collapsing_or_overla
         !glyph_prims.is_empty(),
         "wrapped alert must emit visible glyph primitives"
     );
-    // AppRuntime 会将 Copy 按钮自身的 icons 栅格化进同一 node_span 的 Glyph 图元，需排除严格落于 copy_rect 内的按钮图标。
     let text_glyph_prims: Vec<_> = glyph_prims
         .iter()
         .copied()

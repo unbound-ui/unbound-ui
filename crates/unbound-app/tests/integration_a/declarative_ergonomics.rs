@@ -1,10 +1,3 @@
-//! 声明式易用性验收测试（Phase 3 / M9）。
-//!
-//! 验证内容：
-//! 1. 多层嵌套布局（column -> row -> widgets）通过 Taffy 计算出有效世界坐标。
-//! 2. 发出文本控件时，FrameReport 图集上传包含字形纹理更新。
-//! 3. 分发指针与文本事件自动更新 WidgetStateStore 与脏标志。
-
 use unbound_app::ImeUpdate;
 use unbound_app::prelude::*;
 use unbound_input::PointerButton;
@@ -15,8 +8,6 @@ const CHK_KEY: u64 = 1002;
 const SWI_KEY: u64 = 1003;
 const TXT_KEY: u64 = 1004;
 
-// `ui_key!` 按源码行列生成键，`view()` 与断言各写一次会得到两个不同的键；
-// 标题栏插槽需要在两处引用同一控件，故固定为显式常量。
 const TB_SLOT_BASE: u64 = const_fnv1a_hash(file!(), 0, 0);
 const TB_LEFT_BADGE: u64 = mix_key(TB_SLOT_BASE, 1);
 const TB_CENTER_SEARCH: u64 = mix_key(TB_SLOT_BASE, 2);
@@ -27,7 +18,6 @@ struct DeclarativeApp;
 
 struct DeclarativeAppState {
     counter: u32,
-    /// 应用层收到的输入法事件计数；控件消费后这里必须保持为零。
     ime_events: u32,
 }
 
@@ -89,19 +79,16 @@ fn test_declarative_layout_and_world_coordinates() {
     let mut runtime = AppRuntime::new(DeclarativeApp, Vec2::new(800.0, 600.0));
     let report = runtime.frame(0.0);
 
-    // 1. 场景应包含图元
     assert!(
         report.primitives > 0,
         "Scene primitives count should be non-zero"
     );
 
-    // 2. 按钮、复选框与输入框均含文本，字形图集上传应非空
     assert!(
         !report.atlas_uploads.is_empty(),
         "FrameReport::atlas_uploads should contain glyph uploads for text widgets"
     );
 
-    // 3. 验证已挂载控件拥有有效的世界坐标
     let btn_rect = runtime.widget_rect(BTN_KEY);
     let chk_rect = runtime.widget_rect(CHK_KEY);
     let swi_rect = runtime.widget_rect(SWI_KEY);
@@ -117,11 +104,9 @@ fn test_declarative_layout_and_world_coordinates() {
     let swi = swi_rect.unwrap();
     let txt = txt_rect.unwrap();
 
-    // 检查尺寸非零
     assert!(btn.width() > 0.0, "Button width must be positive");
     assert!(btn.height() > 0.0, "Button height must be positive");
 
-    // 行布局：复选框应位于按钮右侧
     assert!(
         chk.min().x >= btn.max().x,
         "Checkbox should be to the right of button: chk.x={}, btn.max_x={}",
@@ -129,7 +114,6 @@ fn test_declarative_layout_and_world_coordinates() {
         btn.max().x
     );
 
-    // 列布局：开关应位于第一行下方
     assert!(
         swi.min().y >= btn.max().y,
         "Switch should be below button: swi.y={}, btn.max_y={}",
@@ -137,7 +121,6 @@ fn test_declarative_layout_and_world_coordinates() {
         btn.max().y
     );
 
-    // 列布局：文本输入框应位于开关下方
     assert!(
         txt.min().y >= swi.max().y,
         "TextInput should be below switch: txt.y={}, swi.max_y={}",
@@ -155,7 +138,6 @@ fn test_automatic_widget_state_store_and_reduction() {
     let swi_rect = runtime.widget_rect(SWI_KEY).expect("Switch mounted");
     let txt_rect = runtime.widget_rect(TXT_KEY).expect("TextInput mounted");
 
-    // 1. WidgetStateStore 中的初始状态应为默认值（未勾选、关闭、空文本）
     assert_eq!(
         runtime.state_store().get::<CheckState>(CHK_KEY).copied(),
         Some(CheckState::Unchecked)
@@ -165,41 +147,35 @@ fn test_automatic_widget_state_store_and_reduction() {
         Some(false)
     );
 
-    // 2. 点击复选框
     let chk_center = Vec2::new(chk_rect.min().x + 10.0, chk_rect.min().y + 10.0);
     runtime.pointer_move(chk_center);
     let dirty = runtime.pointer_down(chk_center, PointerButton::Left);
     assert!(dirty.contains(DirtyFlags::PAINT));
     let _ = runtime.pointer_up(chk_center, PointerButton::Left);
 
-    // 复选框状态此时应切换为 Checked！
     assert_eq!(
         runtime.state_store().get::<CheckState>(CHK_KEY).copied(),
         Some(CheckState::Checked),
         "Checkbox should be checked after click"
     );
 
-    // 3. 点击开关
     let swi_center = Vec2::new(swi_rect.min().x + 10.0, swi_rect.min().y + 10.0);
     runtime.pointer_move(swi_center);
     let dirty = runtime.pointer_down(swi_center, PointerButton::Left);
     assert!(dirty.contains(DirtyFlags::PAINT));
     let _ = runtime.pointer_up(swi_center, PointerButton::Left);
 
-    // 开关状态此时应切换为 true！
     assert_eq!(
         runtime.state_store().get::<bool>(SWI_KEY).copied(),
         Some(true),
         "Switch should be on after click"
     );
 
-    // 4. 点击文本输入框聚焦，然后发送文本输入
     let txt_center = Vec2::new(txt_rect.min().x + 20.0, txt_rect.min().y + 10.0);
     runtime.pointer_move(txt_center);
     let _ = runtime.pointer_down(txt_center, PointerButton::Left);
     let _ = runtime.pointer_up(txt_center, PointerButton::Left);
 
-    // 发送字符串 "Hello"
     let _ = runtime.text("Hello");
 
     assert_eq!(
@@ -211,14 +187,12 @@ fn test_automatic_widget_state_store_and_reduction() {
         "TextInput should contain typed text"
     );
 
-    // 5. 测试按钮点击分发至 app.reduce
     let btn_rect = runtime.widget_rect(BTN_KEY).expect("Button mounted");
     let btn_center = Vec2::new(btn_rect.min().x + 10.0, btn_rect.min().y + 10.0);
     runtime.pointer_move(btn_center);
     let _ = runtime.pointer_down(btn_center, PointerButton::Left);
     let _ = runtime.pointer_up(btn_center, PointerButton::Left);
 
-    // 重新渲染并断言应用计数器已更新
     let _ = runtime.frame(1.0 / 60.0);
     assert_eq!(
         runtime.state().counter,
@@ -238,7 +212,6 @@ fn ime_updates_are_consumed_by_the_focused_text_input_exactly_once() {
     let _ = runtime.pointer_down(txt_center, PointerButton::Left);
     let _ = runtime.pointer_up(txt_center, PointerButton::Left);
 
-    // 组合文本进入控件缓冲区，而不是以“待提交”形式滞留在平台层。
     let _ = runtime.ime(ImeUpdate {
         enabled: true,
         preedit: "nihao".into(),
@@ -255,7 +228,6 @@ fn ime_updates_are_consumed_by_the_focused_text_input_exactly_once() {
         "the composition must be visible in the buffer"
     );
 
-    // 提交替换组合区间：整条链路上恰好插入一次。
     let _ = runtime.ime(ImeUpdate {
         enabled: false,
         preedit: String::new(),
@@ -272,13 +244,8 @@ fn ime_updates_are_consumed_by_the_focused_text_input_exactly_once() {
         "a commit must replace the composition instead of appending"
     );
 
-    // 控件消费后应用层不得再收到同一次输入法更新。
     assert_eq!(runtime.state().ime_events, 0);
 }
-
-// ---------------------------------------------------------------------------
-// 默认标题栏：与 showcase 顶栏一致，铺满视口且窗口按钮锚定右边缘。
-// ---------------------------------------------------------------------------
 
 #[derive(Default)]
 struct TitleBarApp;
@@ -408,10 +375,6 @@ fn custom_title_bar_supports_slots_and_showcase_caption_width() {
     assert!(runtime.widget_rect(TB_CENTER_SEARCH).is_some());
 }
 
-// ---------------------------------------------------------------------------
-// 循环内无参 `ui_key!()` 子树保留、滚动坐标同步、模态滚轮隔离与缩放上下文回归测试
-// ---------------------------------------------------------------------------
-
 struct LoopAndScrollProbe {
     progress: f32,
     show_modal: bool,
@@ -476,8 +439,6 @@ impl Application for LoopAndScrollApp {
                 ),
                 |sv| {
                     for idx in 0..8 {
-                        // 外层容器使用索引键，但内层容器与文本特意使用无参 `ui_key!()`，
-                        // 验证同帧重复键去重不会误删前序循环项的子树。
                         sv.sunken_box(ui_key!(79_000usize + idx), 8.0, 4.0, |card| {
                             card.row_between(ui_key!(), |row| {
                                 row.text_primary(ui_key!(), format!("Row {idx}"), 13.0, 500);
@@ -537,7 +498,6 @@ fn scrolled_scroll_view_translates_mounted_widget_rects_and_blocks_background_wh
     let _ = rt.frame(0.0);
 
     let before_btn0 = rt.widget_rect(ui_key!(LOOP_ROW_BTN_BASE)).unwrap();
-    // 在滚动视口内向下滚动滚轮
     let _ = rt.wheel(Vec2::new(120.0, 100.0), Vec2::new(0.0, -2.0));
     let _ = rt.frame(0.016);
     let after_btn0 = rt.widget_rect(ui_key!(LOOP_ROW_BTN_BASE)).unwrap();
@@ -546,7 +506,6 @@ fn scrolled_scroll_view_translates_mounted_widget_rects_and_blocks_background_wh
         "mounted widget rect must translate with ScrollView offset: before={before_btn0:?}, after={after_btn0:?}"
     );
 
-    // 开启模态遮罩后，在模态框上方滚动滚轮不得继续滚动背景 ScrollView
     let offset_before_modal = rt
         .state_store()
         .get::<unbound_widgets::ScrollState>(LOOP_SCROLL_KEY)
@@ -661,7 +620,6 @@ fn ui_scale_and_os_scale_sync_viewport_immediately_and_keep_titlebar_buttons_in_
     let _ = rt.frame(0.0);
     assert_eq!(rt.context().viewport, Vec2::new(1440.0, 900.0));
 
-    // Ctrl + '=' in reduce must immediately recompute logical viewport in the SAME frame
     let ctrl = Modifiers {
         ctrl: true,
         ..Modifiers::default()
@@ -676,7 +634,6 @@ fn ui_scale_and_os_scale_sync_viewport_immediately_and_keep_titlebar_buttons_in_
         rt.context().viewport
     );
 
-    // Verify 200% zoom (ui_scale = 2.0) keeps caption buttons inside logical viewport [0, 720]
     rt.context_mut().set_ui_scale(2.0);
     let _ = rt.frame(0.016);
     assert!((rt.context().viewport.x - 720.0).abs() < 0.5);
@@ -696,7 +653,6 @@ fn ui_scale_and_os_scale_sync_viewport_immediately_and_keep_titlebar_buttons_in_
         "caption buttons must leave room for left slot at 200% zoom: min={min_rect:?}"
     );
 
-    // Verify OS DPI + UI scale combined via sync_physical_viewport
     let dirty = rt.sync_physical_viewport(Vec2::new(1920.0, 1080.0), 1.5);
     assert!(dirty.needs_rebuild());
     let vp = rt.context().viewport;
@@ -760,7 +716,6 @@ fn ime_commit_notifies_unbound_app_so_sync_text_updates_immediately() {
     let _ = rt.frame(0.0);
     rt.focus_node(Some(INPUT_KEY));
 
-    // 预编辑阶段仍由控件独占吸收，不触发应用层 AppEvent::Ime，也不提前污染已同步业务字段。
     let _ = rt.ime(ImeUpdate {
         enabled: true,
         preedit: "pin".into(),
@@ -772,7 +727,6 @@ fn ime_commit_notifies_unbound_app_so_sync_text_updates_immediately() {
     assert!(rt.state().synced.is_empty());
     assert!(rt.context().ime_preedit_active());
 
-    // 提交阶段控件内部文本更新后，未绑定 form_bindings 的应用层立即收到 AppEvent::Text 并通过 sync_text 同步。
     let _ = rt.ime(ImeUpdate {
         enabled: false,
         preedit: String::new(),
@@ -853,12 +807,10 @@ fn app_context_is_text_input_active_covers_all_editable_controls_and_ime() {
     let mut rt = AppRuntime::new(EditableProbeApp, Vec2::new(800.0, 600.0));
     let _ = rt.frame(0.0);
 
-    // 无焦点与普通按钮均不可编辑。
     assert!(!rt.context().is_text_input_active());
     rt.focus_node(Some(BTN_K));
     assert!(!rt.context().is_text_input_active());
 
-    // 可编辑 TextInput / PasswordBox / TextArea 均返回 true；只读 TextInput 返回 false。
     rt.focus_node(Some(EDIT_K));
     assert!(rt.context().is_text_input_active());
 
@@ -877,7 +829,6 @@ fn app_context_is_text_input_active_covers_all_editable_controls_and_ime() {
     rt.focus_node(Some(AREA_K));
     assert!(rt.context().is_text_input_active());
 
-    // AddressBar 仅在编辑态或内联搜索聚焦态返回 true（状态切换后跑一帧刷新 FocusTree）。
     rt.focus_node(Some(ADDR_K));
     assert!(!rt.context().is_text_input_active());
     rt.context()
@@ -897,7 +848,6 @@ fn app_context_is_text_input_active_covers_all_editable_controls_and_ime() {
     let _ = rt.frame(0.048);
     assert!(rt.context().is_text_input_active());
 
-    // NavigationView 仅在搜索框聚焦态返回 true。
     rt.focus_node(Some(NAV_K));
     assert!(!rt.context().is_text_input_active());
     rt.context()
@@ -908,7 +858,6 @@ fn app_context_is_text_input_active_covers_all_editable_controls_and_ime() {
     let _ = rt.frame(0.064);
     assert!(rt.context().is_text_input_active());
 
-    // TextInput 作用域或 IME 预编辑活跃时，即便无焦点也返回 true。
     rt.focus_node(None);
     assert!(!rt.context().is_text_input_active());
 
@@ -1039,11 +988,9 @@ fn desktop_key_input_delivers_key_then_text_and_respects_consumed_and_modifiers(
         ..Modifiers::default()
     };
 
-    // 1. 未聚焦输入控件时，dispatch_desktop_key_input 应按 Key -> Text 顺序投递可打印字符与空格。
     let _ = rt.dispatch_desktop_key_input(AppKey::Character('a'), true, plain, false);
     let _ = rt.dispatch_desktop_key_input(AppKey::Character('!'), true, shift, false);
     let _ = rt.dispatch_desktop_key_input(AppKey::Space, true, plain, false);
-    // Ctrl 修饰、按键释放、控制字符与非可打印命名键均不得补发 Text。
     let _ = rt.dispatch_desktop_key_input(AppKey::Character('a'), true, ctrl, false);
     let _ = rt.dispatch_desktop_key_input(AppKey::Character('a'), false, plain, false);
     let _ = rt.dispatch_desktop_key_input(AppKey::Character('\n'), true, plain, false);
@@ -1065,18 +1012,15 @@ fn desktop_key_input_delivers_key_then_text_and_respects_consumed_and_modifiers(
         ]
     );
 
-    // 2. 公开的 key_with_repeat_consumed 应如实返回消费标记：普通未拦截键为 false，F12 DevTools 快捷键为 true。
     let (_flags, normal_consumed) =
         rt.key_with_repeat_consumed(AppKey::Character('z'), true, plain, false);
     assert!(!normal_consumed);
     let (_flags, devtools_consumed) =
         rt.key_with_repeat_consumed(AppKey::F(12), true, plain, false);
     assert!(devtools_consumed);
-    // 关闭 DevTools 恢复初始态。
     let (_flags, devtools_closed) = rt.key_with_repeat_consumed(AppKey::F(12), true, plain, false);
     assert!(devtools_closed);
 
-    // 3. 聚焦 TextInput 后走双阶段桌面键盘链，每个字符应精确插入一次。
     let input_rect = rt.widget_rect(INPUT_KEY).expect("text input rect");
     let _ = rt.pointer_move(input_rect.center());
     let _ = rt.pointer_down(input_rect.center(), PointerButton::Left);
@@ -1094,7 +1038,6 @@ fn desktop_key_input_delivers_key_then_text_and_respects_consumed_and_modifiers(
         Some("hi !")
     );
 
-    // 4. IME 预编辑活跃时，dispatch_desktop_key_input 不得再向 TextInput 补发 Text。
     let _ = rt.ime(ImeUpdate {
         enabled: true,
         preedit: "ni".into(),
@@ -1103,7 +1046,6 @@ fn desktop_key_input_delivers_key_then_text_and_respects_consumed_and_modifiers(
         cancelled: false,
     });
     let _ = rt.dispatch_desktop_key_input(AppKey::Character('x'), true, plain, false);
-    // `TextEditState::text()` 包含当前预编辑串 `"ni"`，但 `'x'` 不得被补发插入。
     assert_eq!(
         rt.state_store()
             .get::<TextEditState>(INPUT_KEY)
@@ -1258,7 +1200,6 @@ fn controlled_widget_specs_use_measured_intrinsic_size_for_long_and_cjk_text() {
 
     let btn_short = rt.widget_rect(BTN_SHORT).expect("short button rect");
     let btn_cjk = rt.widget_rect(BTN_CJK).expect("cjk button rect");
-    // 零 rect + 长/CJK 标签应走真实文本测量，显著宽于短按钮且不被视口拉伸。
     assert!(
         btn_cjk.width() > 200.0 && btn_cjk.width() < 1200.0,
         "controlled Button CJK width should use real text measurement, got {}",
@@ -1501,13 +1442,11 @@ fn test_toggle_split_button_primary_dropdown_checked_and_disabled() {
         full_rect.width()
     );
 
-    // 1. 悬停主区与下拉区应分别命中独立子热区键
     rt.pointer_move(main_rect.center());
     assert_eq!(rt.state().last_hovered, Some(main_key));
     rt.pointer_move(dropdown_rect.center());
     assert_eq!(rt.state().last_hovered, Some(dropdown_key));
 
-    // 2. 点击左侧主区应派发 primary_action 并切换 checked 态
     rt.pointer_move(main_rect.center());
     let _ = rt.pointer_down(main_rect.center(), PointerButton::Left);
     let _ = rt.pointer_up(main_rect.center(), PointerButton::Left);
@@ -1518,7 +1457,6 @@ fn test_toggle_split_button_primary_dropdown_checked_and_disabled() {
         vec!["toolbar.filter.toggle".to_string()]
     );
 
-    // 3. 点击右侧下拉区应派发 dropdown_action 且不反转 checked 态
     rt.pointer_move(dropdown_rect.center());
     let _ = rt.pointer_down(dropdown_rect.center(), PointerButton::Left);
     let _ = rt.pointer_up(dropdown_rect.center(), PointerButton::Left);
@@ -1532,7 +1470,6 @@ fn test_toggle_split_button_primary_dropdown_checked_and_disabled() {
         ]
     );
 
-    // 4. 禁用态下点击主区与下拉区均不派发动作
     let disabled_rect = rt
         .widget_rect(TSB_DISABLED_KEY)
         .expect("disabled ToggleSplitButton should be mounted");
@@ -1739,7 +1676,6 @@ fn select_popup_expands_for_long_options_from_narrow_trigger_and_clamps_to_viewp
         }
     }
 
-    // 1. 常规视口（800px）：56px 触发器打开后弹层应显著宽于 120px 旧下限且完整容纳最长选项。
     let mut rt = AppRuntime::new(NarrowSelectApp, Vec2::new(800.0, 400.0));
     let _ = rt.frame(0.0);
     let trigger = rt
@@ -1770,7 +1706,6 @@ fn select_popup_expands_for_long_options_from_narrow_trigger_and_clamps_to_viewp
         "popup must remain inside viewport bounds: {popup:?}"
     );
 
-    // 2. 极窄视口（320px）：弹层必须钳制在视口安全边界内，不得越出视口。
     let mut narrow_rt = AppRuntime::new(NarrowSelectApp, Vec2::new(320.0, 400.0));
     let _ = narrow_rt.frame(0.0);
     let narrow_trigger = narrow_rt

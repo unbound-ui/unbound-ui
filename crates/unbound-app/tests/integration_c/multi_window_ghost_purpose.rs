@@ -1,5 +1,3 @@
-//! 多窗口 `GhostPurpose`、`WindowLaunchToken` 与帧尾延迟销毁公开契约集成测试。
-
 use unbound_app::{
     AppContext, AppEvent, Application, DirtyFlags, EventOutcome, GhostPurpose,
     MultiWindowCoordinator, ViewBuilder, WindowAcquireStrategy, WindowLaunchToken,
@@ -33,7 +31,6 @@ fn close_pending_drag_proxy_preserves_custom_ghost_with_same_title() {
     let main_id = WindowId(1);
     coord.register_headless_window(main_id, primary_cfg);
 
-    // 即使业务自定义幽灵窗与拖拽代理窗标题完全相同，关闭拖拽代理也不得误删自定义幽灵窗。
     coord.sync_drag_proxy_ghost_state_with_purpose(
         main_id,
         "Shared Title",
@@ -77,7 +74,6 @@ fn platform_take_window_close_requests_drains_deferred_closes_at_frame_end() {
     assert!(coord.schedule_deferred_window_close(empty_aux_id));
     assert!(coord.registry().get(empty_aux_id).is_some());
 
-    // 平台事件循环帧尾拉取关窗请求时自动排空延迟销毁队列。
     let platform_closes = PlatformApp::take_window_close_requests(&mut coord);
     assert_eq!(platform_closes, vec![empty_aux_id]);
     assert!(coord.registry().get(empty_aux_id).is_none());
@@ -101,10 +97,8 @@ fn persistent_pooled_drag_proxy_hides_on_close_reuses_id_and_suppresses_local_ov
     let main_id = WindowId(1);
     coord.register_headless_window(main_id, primary_cfg);
 
-    // Before drag proxy is active, local drag overlay is allowed.
     assert!(coord.should_draw_local_drag_overlay());
 
-    // First drag spawns a DragProxy ghost window and binds it.
     coord.sync_drag_proxy_ghost_state_with_purpose(
         main_id,
         "Drag Item",
@@ -124,7 +118,6 @@ fn persistent_pooled_drag_proxy_hides_on_close_reuses_id_and_suppresses_local_ov
     );
     assert!(!coord.should_draw_local_drag_overlay());
 
-    // Closing the drag proxy pools & hides it (`SW_HIDE`) instead of destroying it.
     coord.close_drag_proxy_ghost_window();
     assert!(coord.drag_proxy_ghost().is_none());
     assert!(coord.should_draw_local_drag_overlay());
@@ -132,7 +125,6 @@ fn persistent_pooled_drag_proxy_hides_on_close_reuses_id_and_suppresses_local_ov
     assert!(!coord.registry().get(proxy_id).unwrap().config.visible);
     assert!(coord.take_window_request().is_none());
 
-    // Second drag reuses the pooled `WindowId(99)` without queueing a new window creation!
     coord.set_active_drag_composite(Some(DragProxyCompositePayload {
         snapshot: None,
         hud_spec: DragFeedbackHudSpec::tab_drag("Copy to Desktop"),

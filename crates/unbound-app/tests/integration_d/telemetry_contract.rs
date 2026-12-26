@@ -1,11 +1,3 @@
-//! 硬件与渲染资源遥测快照契约回归测试（#642）。
-//!
-//! 覆盖以下公开契约与边界路径：
-//! 1. 宿主机物理内存、当前进程常驻集（RSS）与逻辑 CPU 核心数探针及 `/proc` 解析回退；
-//! 2. `VK_EXT_memory_budget` 可选设备扩展注册与无 GPU 时的安全零值回退；
-//! 3. `ResourceTelemetrySampler` 低频心跳节流缓存 vs `sample_now_at` 零缓存即时采样、缓存失效与零间隔边界；
-//! 4. Bindless 外部纹理槽位水位增减、越界/重复释放零下溢，以及 `AssetHub` + `TileAtlasPool` 显存汇总。
-
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
@@ -52,7 +44,6 @@ fn host_memory_telemetry_probe_reports_sane_values_without_panic() {
 
 #[test]
 fn proc_meminfo_parser_handles_available_fallback_units_and_malformed_inputs() {
-    // 正常输入：优先取 MemAvailable 而非 MemFree。
     let normal = "\
 MemTotal:       16384000 kB
 MemFree:         2000000 kB
@@ -64,7 +55,6 @@ Buffers:          512000 kB
         (16_384_000 * 1024, 8_192_000 * 1024)
     );
 
-    // 旧内核回退：缺少 MemAvailable 时退回 MemFree。
     let legacy = "\
 MemTotal:       8192 MB
 MemFree:        1024 MiB
@@ -74,7 +64,6 @@ MemFree:        1024 MiB
         (8192 * 1024 * 1024, 1024 * 1024 * 1024)
     );
 
-    // 单位换算与防溢出饱和：B / GiB / 极大值。
     let units = "\
 MemTotal:       16 GiB
 MemAvailable:   4096 B
@@ -87,7 +76,6 @@ MemAvailable:   18446744073709551615 kB
 ";
     assert_eq!(parse_proc_meminfo(overflow), (u64::MAX, u64::MAX));
 
-    // 空输入与损坏格式：安全回退为 0，绝不 panic。
     assert_eq!(parse_proc_meminfo(""), (0, 0));
     assert_eq!(
         parse_proc_meminfo("MemTotal: not_a_number kB\nMemAvailable:\n"),
@@ -139,7 +127,6 @@ fn snapshot_empty_and_from_parts_enforce_default_bindless_capacity() {
     assert_eq!(empty.staging_buffer_bytes, 0);
     assert_eq!(empty.sampled_at, t0);
 
-    // external_slots_capacity == 0 时自动回退为默认 512。
     let input_zero_cap = ResourceTelemetryInput {
         external_slots_used: 17,
         external_slots_capacity: 0,
@@ -158,7 +145,6 @@ fn snapshot_empty_and_from_parts_enforce_default_bindless_capacity() {
     assert_eq!(snap_default.bc7_active_pages, 2);
     assert_eq!(snap_default.tile_atlas_vram_bytes, 16 * 1024 * 1024);
 
-    // 非零容量原样保留。
     let input_custom_cap = ResourceTelemetryInput {
         external_slots_capacity: 1024,
         ..input_zero_cap
@@ -212,19 +198,16 @@ fn sampler_throttled_heartbeat_cache_vs_immediate_sample_is_deterministic() {
         )
     };
 
-    // 首次采样：执行闭包并写入缓存。
     let s1 = sampler.sample_throttled_at(t0, || make_sample(10, 100));
     assert_eq!(calls.get(), 1);
     assert_eq!(s1.external_slots_used, 10);
     assert_eq!(s1.tile_atlas_vram_bytes, 100);
     assert_eq!(sampler.cached(), Some(&s1));
 
-    // 窗口内（1499ms < 1500ms）：命中缓存，不调用闭包。
     let s2 = sampler.sample_throttled_at(t0 + Duration::from_millis(1499), || make_sample(99, 999));
     assert_eq!(calls.get(), 1);
     assert_eq!(s2, s1);
 
-    // 精确达到窗口边界（1500ms）：触发重新采样并更新缓存。
     let t_boundary = t0 + DEFAULT_TELEMETRY_SAMPLE_INTERVAL;
     let s3 = sampler.sample_throttled_at(t_boundary, || make_sample(24, 2048));
     assert_eq!(calls.get(), 2);
@@ -232,7 +215,6 @@ fn sampler_throttled_heartbeat_cache_vs_immediate_sample_is_deterministic() {
     assert_eq!(s3.tile_atlas_vram_bytes, 2048);
     assert_eq!(s3.sampled_at, t_boundary);
 
-    // 零缓存即时采样：无视节流窗口立即采样并刷新缓存。
     let t_now = t_boundary + Duration::from_millis(1);
     let s4 = sampler.sample_now_at(t_now, || make_sample(42, 4096));
     assert_eq!(calls.get(), 3);
@@ -240,7 +222,6 @@ fn sampler_throttled_heartbeat_cache_vs_immediate_sample_is_deterministic() {
     assert_eq!(s4.tile_atlas_vram_bytes, 4096);
     assert_eq!(sampler.cached(), Some(&s4));
 
-    // 手动清空缓存：窗口内下一次 sample_throttled_at 也必须重新采样。
     sampler.invalidate_cache();
     assert!(sampler.cached().is_none());
     let s5 =
@@ -248,7 +229,6 @@ fn sampler_throttled_heartbeat_cache_vs_immediate_sample_is_deterministic() {
     assert_eq!(calls.get(), 4);
     assert_eq!(s5.external_slots_used, 55);
 
-    // 节流间隔设为 0：每次节流采样都退化为即时采样。
     sampler.set_interval(Duration::ZERO);
     let s6 =
         sampler.sample_throttled_at(t_now + Duration::from_millis(5), || make_sample(56, 8192));
@@ -261,7 +241,6 @@ fn bindless_slot_watermark_never_underflows_and_integrates_with_headless_collect
     let mut slots = ExternalTextureSlots::new();
     assert_eq!(slots.used(), 0);
 
-    // 空池上释放越界槽位与未分配槽位，水位严格保持为 0（无下溢）。
     assert!(!slots.release(0));
     assert!(!slots.release(EXTERNAL_TEXTURE_BASE - 1));
     assert!(!slots.release(EXTERNAL_TEXTURE_BASE));
@@ -275,11 +254,9 @@ fn bindless_slot_watermark_never_underflows_and_integrates_with_headless_collect
 
     assert!(slots.release(s0));
     assert_eq!(slots.used(), 1);
-    // 重复释放同一槽位返回 false，不得二次扣减。
     assert!(!slots.release(s0));
     assert_eq!(slots.used(), 1);
 
-    // 联动 AssetHub 与 TileAtlasPool 的无头采样路径。
     let assets = AssetHub::new();
     let mut tile_pool = TileAtlasPool::new(TileAtlasPagePreset::Standard2080);
     let cell_bytes = vec![0xAAu8; tile_pool.layout().cell_byte_len()];
@@ -319,10 +296,8 @@ fn tile_atlas_telemetry_tracks_driver_allocation_bytes_and_falls_back_when_uncom
     let _tile = tile_pool
         .upload_tile(cell_bytes)
         .expect("thumbnail tile upload must succeed");
-    // 未回写驱动真实分配字节前，遥测汇总安全回退为逻辑页字节。
     assert_eq!(tile_pool.vram_bytes(), logical_bytes);
 
-    // 模拟驱动硬件对齐实际分配字节大于逻辑公式字节，遥测快照必须如实反映真实显存。
     let driver_bytes = logical_bytes + 1_572_864;
     tile_pool.commit_page_slot_with_allocation(0, Ok(EXTERNAL_TEXTURE_BASE), Some(driver_bytes));
     assert_eq!(tile_pool.vram_bytes(), driver_bytes);

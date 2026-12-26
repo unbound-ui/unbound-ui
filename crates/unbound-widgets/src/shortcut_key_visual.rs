@@ -1,7 +1,3 @@
-//! Win11 PowerToys 风格快捷键帽组合展示（`ShortcutKeyVisual`）。
-//!
-//! 对齐 PowerToys `ShortcutControl / KeyVisual`：以带底托厚度的立体键帽与 `+`
-//! 连接符展示快捷键组合（如 `Win + Shift + T`），在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,36 +10,25 @@ use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 快捷键容器与立体键帽圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const CAP_RADIUS: f32 = 4.0;
-/// 键帽之间的连接区宽度（逻辑像素）。
 const PLUS_GAP: f32 = 12.0;
-/// 立体键帽底部托盘偏移厚度（逻辑像素）。
 const CAP_DEPTH: f32 = 2.0;
-/// 连接符 `+` 描边线宽（逻辑像素）。
 const PLUS_STROKE: f32 = 1.25;
-/// 键帽文本字号（逻辑像素）。
 const KEY_FONT_SIZE: f32 = 12.0;
 
-/// 快捷键帽组合视图描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShortcutKeyVisualDesc {
-    /// 控件外框矩形。
     pub rect: Rect,
-    /// 按顺序展示的按键标签列表。
     pub keys: Vec<String>,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl ShortcutKeyVisualDesc {
-    /// 创建快捷键帽组合视图描述符（复用 `unbound_input::KeyDisplayDialect` 标准化键名）。
     #[must_use]
     pub fn new(rect: Rect, keys: Vec<String>) -> Self {
         Self::new_with_dialect(rect, keys, KeyDisplayDialect::host_default())
     }
 
-    /// 按显式指定的 [`KeyDisplayDialect`] 创建快捷键帽组合视图描述符。
     #[must_use]
     pub fn new_with_dialect(rect: Rect, keys: Vec<String>, dialect: KeyDisplayDialect) -> Self {
         let normalized = keys
@@ -57,14 +42,12 @@ impl ShortcutKeyVisualDesc {
         }
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（适配 `180x36`，展示 `["Win", "Shift", "T"]`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new_with_dialect(
@@ -75,12 +58,10 @@ impl ShortcutKeyVisualDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射快捷键帽组合图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_shortcut_key_visual(
     node: u64,
@@ -90,7 +71,6 @@ pub fn emit_shortcut_key_visual(
     emit_shortcut_key_visual_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射快捷键帽组合图元，并通过外部字形塑形回调绘制键帽文字。
 #[must_use]
 pub fn emit_shortcut_key_visual_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

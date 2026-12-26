@@ -1,6 +1,3 @@
-//! 快捷键输入框（HotkeyInput / ShortcutRecorder）：捕获组合键并检测冲突。
-//!
-//! 支持组合键录制、`Escape` 取消录制、`Backspace`/`Delete` 清除绑定与单修饰键拦截。
 
 use accesskit::{Live, Role};
 use unbound_a11y::{A11yAction, A11yNode};
@@ -22,10 +19,8 @@ use crate::{ControlState, PointerPhase, WidgetOutput};
 use unbound_math::Vec2;
 use crate::ergonomics::{AlignX, AlignY, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
 
-/// 控件圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
 const HOTKEY_RADIUS: f32 = 4.0;
 
-/// 判断按键事件是否为单独按下的修饰键（不含主键，不应作为合法快捷键提交）。
 #[must_use]
 pub fn is_modifier_only_chord(chord: &KeyChord) -> bool {
     match chord.key {
@@ -53,23 +48,15 @@ pub fn is_modifier_only_chord(chord: &KeyChord) -> bool {
     }
 }
 
-/// [`HotkeyInputDesc`] 的交互状态。
-/// 多态录制器单次输入捕获结果。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HotkeyRecordOutcome {
-    /// 未处于录制态或被忽略。
     Ignored,
-    /// 按下 `Escape` 取消录制，保留旧绑定。
     Cancelled,
-    /// 按下 `Backspace` / `Delete` 清除当前绑定。
     Cleared,
-    /// 拦截系统保留键或全局无修饰左键。
     Rejected { reason: String },
-    /// 成功录制（或追加序列步），附带分级冲突列表。
     Recorded { conflicts: Vec<ShortcutConflict> },
 }
 
-/// 判断和弦是否为系统保留键组合（如 `Ctrl+Alt+Delete`、`Alt+F4`、`Meta+L`）。
 #[must_use]
 pub fn is_reserved_system_chord(chord: InputChord) -> bool {
     match chord.key {
@@ -82,34 +69,23 @@ pub fn is_reserved_system_chord(chord: InputChord) -> bool {
     }
 }
 
-/// [`HotkeyInputDesc`] 的交互状态（兼容单键 `KeyChord` 与全维度多步/多设备录制）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HotkeyInputState {
-    /// 当前绑定的单步键盘组合（向后兼容旧接口）。
     pub chord: Option<KeyChord>,
-    /// 当前录制的多设备 N 步和弦序列。
     pub sequence: Option<InputSequence>,
-    /// 当前选择的触发时机（7 种生命周期阶段）。
     pub phase: TriggerPhase,
-    /// 是否处于 `+ Sequence` 追加多步序列模式。
     pub append_sequence_mode: bool,
-    /// 是否正在积极监听下一次输入。
     pub recording: bool,
-    /// 捕获的组合键是否与其他绑定存在硬冲突。
     pub conflict: bool,
-    /// 最近一次拦截原因（如全局无修饰左键或系统保留键）。
     pub rejected_reason: Option<String>,
-    /// 最近一次检测到的分级冲突列表。
     pub conflicts: Vec<ShortcutConflict>,
 }
 
-/// 快捷键清除/录制指示按钮的确定性子节点 ID。
 #[must_use]
 pub const fn hotkey_clear_node(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x900
 }
 
-/// 将组合键格式化为标准的人类可读快捷键字符串（如 `"Ctrl+Shift+K"`、`"F12"`）。
 #[must_use]
 pub fn format_key_chord(chord: &KeyChord) -> String {
     let mut parts: Vec<String> = Vec::with_capacity(5);
@@ -140,24 +116,20 @@ pub fn format_key_chord(chord: &KeyChord) -> String {
 }
 
 impl HotkeyInputState {
-    /// 若已捕获快捷键，返回其格式化文本。
     #[must_use]
     pub fn formatted_chord(&self) -> Option<String> {
         self.chord.as_ref().map(format_key_chord)
     }
 
-    /// 开始监听组合键。
     pub fn start_recording(&mut self) {
         self.recording = true;
         self.conflict = false;
     }
 
-    /// 取消当前录制并保持原有绑定不变。
     pub fn cancel_recording(&mut self) {
         self.recording = false;
     }
 
-    /// 清除已绑定的快捷键并停止录制。
     pub fn clear(&mut self) {
         self.chord = None;
         self.sequence = None;
@@ -168,11 +140,6 @@ impl HotkeyInputState {
         self.conflicts.clear();
     }
 
-    /// 若 `recording` 为 true 则处理捕获到的 `chord`：
-    /// - 单独按下修饰键：拦截忽略并保持录制态（返回 `false`）；
-    /// - 无修饰键 `Escape`：取消录制且保留旧绑定（返回 `false`）；
-    /// - 无修饰键 `Backspace` / `Delete`：清除当前绑定并结束录制（返回 `true`）；
-    /// - 其余有效组合键：写入 `chord`、结束录制并检查 `existing_bindings` 冲突（无冲突返回 `true`）。
     pub fn handle_key(&mut self, chord: KeyChord, existing_bindings: &[KeyChord]) -> bool {
         if !self.recording {
             return false;
@@ -200,19 +167,16 @@ impl HotkeyInputState {
         !self.conflict
     }
 
-    /// 切换触发时机（7 种阶段）。
     pub fn set_phase(&mut self, phase: TriggerPhase) {
         self.phase = phase;
     }
 
-    /// 进入 `+ Sequence` 追加模式，等待录制下一步和弦。
     pub fn begin_append_sequence(&mut self) {
         self.recording = true;
         self.append_sequence_mode = true;
         self.rejected_reason = None;
     }
 
-    /// 返回包含多步序列与触发时机的完整格式化文案。
     #[must_use]
     pub fn formatted_sequence(&self) -> Option<String> {
         let seq_text = self
@@ -227,7 +191,6 @@ impl HotkeyInputState {
         }
     }
 
-    /// 捕获键盘（含独立修饰键）、鼠标全按键与滚轮输入，支持多步序列追加与安全护栏拦截。
     pub fn handle_input(
         &mut self,
         chord: InputChord,
@@ -299,31 +262,20 @@ impl HotkeyInputState {
     }
 }
 
-/// [`HotkeyInput`] 描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct HotkeyInputDesc {
-    /// 边界矩形。
     pub rect: Rect,
-    /// 显示的组合键文本（例如 `"Ctrl+K"`，向后兼容字符串构造与无障碍回退）。
     pub shortcut_text: String,
-    /// 强类型多步/多设备输入序列（优先于 `shortcut_text` 解析）。
     pub sequence: Option<InputSequence>,
-    /// 触发时机（默认 [`TriggerPhase::Press`]）。
     pub phase: TriggerPhase,
-    /// 键帽显示方言（默认 [`KeyDisplayDialect::host_default()`]）。
     pub dialect: KeyDisplayDialect,
-    /// 是否正在积极录制。
     pub recording: bool,
-    /// 是否激活冲突警告。
     pub conflict: bool,
-    /// 无障碍标签。
     pub label: String,
-    /// 基础 z-index。
     pub z: u16,
 }
 
 impl HotkeyInputDesc {
-    /// 创建快捷键录制器描述符。
     #[must_use]
     pub fn new(rect: Rect, shortcut_text: impl Into<String>) -> Self {
         Self {
@@ -339,7 +291,6 @@ impl HotkeyInputDesc {
         }
     }
 
-    /// 从强类型 [`InputSequence`] 创建快捷键录制器描述符。
     #[must_use]
     pub fn from_sequence(rect: Rect, sequence: InputSequence) -> Self {
         let label = sequence.display_label();
@@ -349,28 +300,24 @@ impl HotkeyInputDesc {
         }
     }
 
-    /// 设置强类型输入序列。
     #[must_use]
     pub fn with_sequence(mut self, sequence: Option<InputSequence>) -> Self {
         self.sequence = sequence;
         self
     }
 
-    /// 设置触发时机。
     #[must_use]
     pub const fn with_phase(mut self, phase: TriggerPhase) -> Self {
         self.phase = phase;
         self
     }
 
-    /// 设置键帽显示方言。
     #[must_use]
     pub const fn with_dialect(mut self, dialect: KeyDisplayDialect) -> Self {
         self.dialect = dialect;
         self
     }
 
-    /// 解析当前描述符对应的统一快捷键展示规格（优先使用 `sequence` + `phase`）。
     #[must_use]
     pub fn resolve_display_spec(&self) -> Option<ShortcutDisplaySpec> {
         let phase = (self.phase != TriggerPhase::Press).then_some(self.phase);
@@ -395,7 +342,6 @@ impl HotkeyInputDesc {
     }
 }
 
-/// 发射快捷键录制器（已绑定态内部基于 `ShortcutHint` + `KbdVariant::Plain` 渲染，空态/录制态由外框表达状态语义）。
 #[must_use]
 pub fn emit_hotkey_input(
     node: u64,
@@ -406,7 +352,6 @@ pub fn emit_hotkey_input(
     emit_hotkey_input_with_text_ctx(node, desc, state, label_glyphs, None)
 }
 
-/// 发射快捷键录制器（支持传入 [`TextCtx`] 自动排版多步序列、鼠标/滚轮键帽与触发时机徽章）。
 #[must_use]
 pub fn emit_hotkey_input_with_text_ctx(
     node: u64,
@@ -419,8 +364,6 @@ pub fn emit_hotkey_input_with_text_ctx(
     let mut payloads = Vec::with_capacity(label_glyphs.len());
 
     let hovered = state.phase == PointerPhase::Hovered;
-    // 描边对齐 WinUI 文本控件：常态 `ControlStrokeColorDefault`（1px），
-    // 悬停 `ControlStrokeColorSecondary`，录制/聚焦用强调色，冲突用错误色。
     let border = if desc.conflict {
         Token::ERROR
     } else if desc.recording || state.focused {
@@ -433,7 +376,6 @@ pub fn emit_hotkey_input_with_text_ctx(
     primitives.push(outlined(
         desc.rect,
         HOTKEY_RADIUS,
-        // 填充 `ControlFillColorDefault`，悬停 `ControlFillColorSecondary`。
         if hovered {
             Token::CONTROL_HOVER
         } else {
@@ -477,7 +419,6 @@ pub fn emit_hotkey_input_with_text_ctx(
         );
         spec.a11y_label(desc.dialect)
     } else {
-        // 空态/录制态不绘制多余内嵌胶囊，由外层输入框边框（PRIMARY 录制 / CONTROL_STROKE 空态）承担状态语义。
         if !label_glyphs.is_empty() {
             glyphs(
                 label_glyphs,
@@ -512,7 +453,6 @@ pub fn emit_hotkey_input_with_text_ctx(
         },
         desc.z + 1,
     ));
-
 
     let hit = (!state.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.rect)
@@ -566,48 +506,41 @@ pub fn emit_hotkey_input_with_text_ctx(
 }
 
 impl HotkeyInputDesc {
-    /// 创建无 Rect 的快捷键录制器描述符。
     #[must_use]
     pub fn shortcut(shortcut_text: impl Into<String>) -> Self {
         Self::new(Rect::ZERO, shortcut_text)
     }
 
-    /// 配置强类型多步/多设备输入序列。
     #[must_use]
     pub fn sequence(mut self, sequence: Option<unbound_input::InputSequence>) -> Self {
         self.sequence = sequence;
         self
     }
 
-    /// 配置触发时机。
     #[must_use]
     pub const fn phase(mut self, phase: unbound_input::TriggerPhase) -> Self {
         self.phase = phase;
         self
     }
 
-    /// 配置键帽显示方言。
     #[must_use]
     pub const fn dialect(mut self, dialect: unbound_input::KeyDisplayDialect) -> Self {
         self.dialect = dialect;
         self
     }
 
-    /// 设置录制状态。
     #[must_use]
     pub fn recording(mut self, recording: bool) -> Self {
         self.recording = recording;
         self
     }
 
-    /// 设置冲突告警状态。
     #[must_use]
     pub fn conflict(mut self, conflict: bool) -> Self {
         self.conflict = conflict;
         self
     }
 
-    /// 设置无障碍标签。
     #[must_use]
     pub fn label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
@@ -676,7 +609,6 @@ impl UiWidget for HotkeyInputDesc {
                     state.recording = !state.recording;
                     true
                 }
-                // shortcut-gate: allow: HotkeyInput 快捷键录制器需捕获原始物理按键
                 WidgetInputEvent::KeyDown(chord) if state.recording => {
                     let _ = state.handle_key(*chord, &[]);
                     true
@@ -759,11 +691,9 @@ mod tests {
         let existing = vec![KeyChord::character('s').with_ctrl()];
         let mut st = HotkeyInputState::default();
 
-        // 未进入录制态时不响应按键。
         assert!(!st.handle_key(KeyChord::character('k').with_ctrl(), &existing));
         assert!(st.chord.is_none());
 
-        // 正常录制组合键。
         st.start_recording();
         let ctrl_k = KeyChord::character('k').with_ctrl().with_shift();
         assert!(st.handle_key(ctrl_k, &existing));
@@ -771,25 +701,21 @@ mod tests {
         assert!(!st.conflict);
         assert_eq!(st.formatted_chord().as_deref(), Some("Ctrl+Shift+K"));
 
-        // 单修饰键必须被拦截并保持录制态。
         st.start_recording();
         let lone_ctrl = KeyChord::named("ControlLeft").with_ctrl();
         assert!(!st.handle_key(lone_ctrl, &existing));
         assert!(st.recording);
         assert_eq!(st.chord, Some(ctrl_k));
 
-        // Escape 取消录制且保留原绑定。
         assert!(!st.handle_key(KeyChord::named("Escape"), &existing));
         assert!(!st.recording);
         assert_eq!(st.chord, Some(ctrl_k));
 
-        // 冲突检测：录制已占用的 Ctrl+S。
         st.start_recording();
         assert!(!st.handle_key(KeyChord::character('s').with_ctrl(), &existing));
         assert!(st.conflict);
         assert!(!st.recording);
 
-        // Backspace 清除绑定。
         st.start_recording();
         assert!(st.handle_key(KeyChord::named("Backspace"), &existing));
         assert!(st.chord.is_none());
@@ -802,10 +728,8 @@ mod tests {
         let rect = Rect::new(20.0, 20.0, 200.0, 32.0);
         let desc = HotkeyInputDesc::new(rect, "Ctrl+K");
         let out = emit_hotkey_input(1, &desc, ControlState::default(), &[]);
-        // Plain 变体无键帽底板：1 外框 + ShortcutHint(Ctrl+K: 2 '+' 笔画) + 1 状态点 = 4 个图元。
         assert_eq!(out.primitives.len(), 4);
 
-        // 空态与录制态均无多余内嵌胶囊（仅 1 外框 + 1 状态点 = 2 个图元），边框由外框承担状态语义。
         let empty_desc = HotkeyInputDesc::new(rect, "");
         let empty_out = emit_hotkey_input(1, &empty_desc, ControlState::default(), &[]);
         assert_eq!(empty_out.primitives.len(), 2);
@@ -851,10 +775,8 @@ mod tests {
             .with_phase(TriggerPhase::Hold)
             .with_dialect(KeyDisplayDialect::Windows);
         let wide_out = emit_hotkey_input(1, &wide, ControlState::default(), &[]);
-        // Plain 变体无键帽底板，仍包含外框、多步连接符、滚轮微图元与状态点。
         assert!(wide_out.primitives.len() >= 6);
 
-        // 窄宽度下触发紧凑降级（隐藏 '+' 连接符，图元数减少）。
         let narrow = HotkeyInputDesc::from_sequence(Rect::new(0.0, 0.0, 96.0, 32.0), seq)
             .with_phase(TriggerPhase::Hold)
             .with_dialect(KeyDisplayDialect::Windows);

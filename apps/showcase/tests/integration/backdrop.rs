@@ -1,9 +1,3 @@
-//! 窗口后景材质集成测试（去重合并自原 5 个独立 `backdrop_*` 模块与 `shell.rs` 后景能力用例）。
-//!
-//! 覆盖全部材质种类（FollowSystem / None / Mica / MicaAlt / Acrylic / AcrylicTint / Immersive）、
-//! 来源轴独立性（Auto / Native / SelfDrawn）、非法组合回退原因、平台能力不可用禁用与读出状态，
-//! 以及无重叠布局与无障碍互斥选中语义。
-
 use std::ops::{Deref, DerefMut};
 
 use accesskit::Role;
@@ -25,7 +19,6 @@ use unbound_platform::{ScreenRect, WindowBackdropMaterial};
 
 const VIEWPORT: (f32, f32) = (1440.0, 900.0);
 
-/// 像窗口宿主一样通过运行时驱动外壳的共用脚手架。
 struct App {
     runtime: AppRuntime<GalleryApp>,
     viewport: (f32, f32),
@@ -91,7 +84,6 @@ impl App {
     }
 }
 
-/// 打开后景页并注入指定平台能力与主屏几何。
 fn backdrop_app(windows_build: Option<u32>, premultiplied: bool) -> App {
     let mut app = App::new();
     app.state.theme = ThemeKind::Dark;
@@ -156,7 +148,6 @@ fn label_of(app: &App, node: u64) -> &str {
         .as_str()
 }
 
-/// 平台能力（Windows 构建号与预乘合成支持）决定有效材质来源及原生回退路径。
 #[test]
 fn backdrop_capabilities_drive_effective_combination() {
     let mut app = backdrop_app(Some(22621), true);
@@ -175,7 +166,6 @@ fn backdrop_capabilities_drive_effective_combination() {
         BackdropSource::Native
     );
 
-    // Win10：原生不可用，回退到自绘。
     app.set_backdrop_capabilities(Some(19045), true);
     app.rebuild(VIEWPORT);
     assert_eq!(app.state.windows_build, Some(19045));
@@ -185,7 +175,6 @@ fn backdrop_capabilities_drive_effective_combination() {
         BackdropSource::SelfDrawn
     );
 
-    // 驱动不支持预乘：即使构建号达标也必须回退。
     app.set_backdrop_capabilities(Some(26100), false);
     app.rebuild(VIEWPORT);
     assert!(!app.state.backdrop_native_available());
@@ -194,7 +183,6 @@ fn backdrop_capabilities_drive_effective_combination() {
         BackdropSource::SelfDrawn
     );
 
-    // 未知构建号（非 Windows）：同样回退。
     app.set_backdrop_capabilities(None, true);
     app.rebuild(VIEWPORT);
     assert_eq!(app.state.windows_build, None);
@@ -205,7 +193,6 @@ fn backdrop_capabilities_drive_effective_combination() {
     );
 }
 
-/// 亚克力走原生来源时，宿主必须向 DWM 请求亚克力材质并保持透明清屏与非激活锁。
 #[test]
 fn acrylic_native_source_requests_acrylic_dwm_channel() {
     let mut app = backdrop_app(Some(26100), true);
@@ -229,7 +216,6 @@ fn acrylic_native_source_requests_acrylic_dwm_channel() {
     );
 }
 
-/// 亚克力没有自绘变体：在自绘来源下选择后必须给出回退原因、可见非法标记并在无原生能力时回退标准云母。
 #[test]
 fn illegal_acrylic_self_drawn_reports_missing_variant_and_falls_back() {
     let mut app = backdrop_app(Some(26100), true);
@@ -273,7 +259,6 @@ fn illegal_acrylic_self_drawn_reports_missing_variant_and_falls_back() {
     assert!(a11y.label.contains("Invalid combination"));
     assert!(a11y.label.contains("No self-drawn variant"));
 
-    // 能力降级到 Win10 后：回退至标准云母自绘且清屏恢复不透明。
     app.set_backdrop_capabilities(Some(19045), true);
     app.rebuild(VIEWPORT);
     assert_eq!(app.state.backdrop_combination.fallback, Some(fallback));
@@ -287,7 +272,6 @@ fn illegal_acrylic_self_drawn_reports_missing_variant_and_falls_back() {
     assert!(!app.root_background_transparent());
 }
 
-/// 自绘来源下无自绘变体的材质保持可选，选中沉浸式后回退至标准云母自绘并附带非法组合标记。
 #[test]
 fn self_drawn_source_keeps_variantless_tiers_selectable_and_immersive_falls_back_to_mica() {
     let mut app = backdrop_app(Some(26100), true);
@@ -331,7 +315,6 @@ fn self_drawn_source_keeps_variantless_tiers_selectable_and_immersive_falls_back
     assert!(a11y.label.contains("Invalid combination"));
 }
 
-/// 未知构建号下原生来源按能力禁用全部原生材质并暴露 `BuildUnknown`，自动来源下仅保留可自绘回退的云母。
 #[test]
 fn unknown_build_disables_native_only_tiers_with_capability_reason() {
     let mut app = backdrop_app(None, true);
@@ -359,13 +342,11 @@ fn unknown_build_disables_native_only_tiers_with_capability_reason() {
     );
     assert_eq!(app.state.backdrop_combination.fallback, None);
 
-    // 切回自动来源：Mica 有自绘回退因此可选，Acrylic 无自绘回退仍禁用。
     click_node(&mut app, source_node(BackdropSource::Auto));
     assert!(!is_disabled(&app, material_node(MaterialKind::Mica)));
     assert!(is_disabled(&app, material_node(MaterialKind::Acrylic)));
 }
 
-/// 能力齐备的原生来源仅禁用未确认系统通道的沉浸式材质，并屏蔽对禁用档位的点击。
 #[test]
 fn capable_native_source_enables_supported_tiers_and_disables_unconfirmed_immersive() {
     let mut app = backdrop_app(Some(26100), true);
@@ -386,7 +367,6 @@ fn capable_native_source_enables_supported_tiers_and_disables_unconfirmed_immers
     assert!(!label_of(&app, material_node(MaterialKind::Acrylic)).contains("Invalid combination"));
 }
 
-/// 沉浸式在自绘来源下被选中后切回原生来源时，读出面板与计划必须暴露未确认通道原因且保持不透明。
 #[test]
 fn unconfirmed_immersive_channel_surfaces_reason_when_switching_to_native() {
     let mut app = backdrop_app(Some(26100), true);
@@ -411,7 +391,6 @@ fn unconfirmed_immersive_channel_surfaces_reason_when_switching_to_native() {
     assert_eq!(app.state.backdrop_plan.clear_alpha, 1.0);
 }
 
-/// 亚克力自定义色调子档在能力齐备时走独立 accent policy 通道，不占用 DWM 材质值。
 #[test]
 fn tinted_acrylic_tier_is_selectable_and_uses_accent_channel() {
     let mut app = backdrop_app(Some(26100), true);
@@ -446,7 +425,6 @@ fn tinted_acrylic_tier_is_selectable_and_uses_accent_channel() {
     );
 }
 
-/// accent policy 通道关闭时，自定义色调亚克力禁用并暴露专属原因，且绝不影响其他 DWM 材质请求。
 #[test]
 fn tinted_acrylic_disabled_without_accent_capability_and_isolates_dwm_materials() {
     let mut app = backdrop_app(Some(26100), true);
@@ -489,7 +467,6 @@ fn tinted_acrylic_disabled_without_accent_capability_and_isolates_dwm_materials(
     }
 }
 
-/// 云母变体在原生路径下请求 `DwmMaterial::MicaAlt`，与标准云母互不串味，且来源轴切换不改材质选择。
 #[test]
 fn mica_alt_native_path_and_source_axis_isolation() {
     let mut app = backdrop_app(Some(26100), true);
@@ -527,7 +504,6 @@ fn mica_alt_native_path_and_source_axis_isolation() {
     }
 }
 
-/// 云母变体在自绘路径下与标准云母共享全部纹理参数（仅材质配方不同），且不请求系统材质。
 #[test]
 fn mica_alt_self_drawn_path_matches_standard_mica_recipe() {
     let mut app = backdrop_app(Some(26100), true);
@@ -566,7 +542,6 @@ fn mica_alt_self_drawn_path_matches_standard_mica_recipe() {
     assert!(app.mica.is_enabled());
 }
 
-/// 在云母、云母变体与亚克力之间切换不改变预乘表面合成方式，避免重建交换链。
 #[test]
 fn switching_native_materials_keeps_premultiplied_swapchain_composition() {
     let mut app = backdrop_app(Some(26100), true);
@@ -590,7 +565,6 @@ fn switching_native_materials_keeps_premultiplied_swapchain_composition() {
     }
 }
 
-/// 材质行与来源行按钮互不重叠、命名完整，且选中项互斥高亮、绝不被误标为禁用态。
 #[test]
 fn material_and_source_rows_do_not_overlap_and_expose_exclusive_selection() {
     let mut app = backdrop_app(Some(26100), true);
@@ -650,9 +624,6 @@ fn material_and_source_rows_do_not_overlap_and_expose_exclusive_selection() {
     }
 }
 
-/// 后景对照页的强度滑块驱动原生与自绘双路径实时预览：
-/// 原生路径同步输出 `clear_alpha = 1.0 - s` 并在 `s == 0.0` 时保留 DWM 通道防闪烁；
-/// 自绘路径同步输出 `self_drawn_opacity = s` 且 `MicaBackdrop::strength` 一致。
 #[test]
 fn backdrop_strength_slider_drives_dual_path_plan_and_mica_opacity() {
     let mut app = backdrop_app(Some(26100), true);
@@ -660,7 +631,6 @@ fn backdrop_strength_slider_drives_dual_path_plan_and_mica_opacity() {
     let slider_rect = rect_of(&app, slider_node);
     assert!(slider_rect.size.x > 0.0 && slider_rect.size.y > 0.0);
 
-    // 1. 原生路径：拖动滑块到中间位置，验证 `clear_alpha = 1.0 - s` 与 `root_background_transparent`。
     let mid = Vec2::new(
         slider_rect.origin.x + slider_rect.size.x * 0.5,
         slider_rect.center().y,
@@ -685,7 +655,6 @@ fn backdrop_strength_slider_drives_dual_path_plan_and_mica_opacity() {
             < 1e-6
     );
 
-    // 2. 触底 0.0：原生路径 `clear_alpha == 1.0`、`root_background_transparent == false`，但保留 DWM 通道防闪烁。
     app.state.set_backdrop_strength(0.0);
     app.rebuild(VIEWPORT);
     assert!((app.state.backdrop_plan.clear_alpha - 1.0).abs() < 1e-6);
@@ -694,7 +663,6 @@ fn backdrop_strength_slider_drives_dual_path_plan_and_mica_opacity() {
     let channel = backdrop_channel_request(&app.state.backdrop_plan);
     assert_eq!(channel, BackdropChannel::Dwm(WindowBackdropMaterial::Mica));
 
-    // 3. 自绘路径：切换至 SelfDrawn 并设为 0.4，验证 `clear_alpha == 1.0`、`self_drawn_opacity == 0.4` 及 `mica.strength()` 同步。
     click_node(&mut app, source_node(BackdropSource::SelfDrawn));
     app.state.set_backdrop_strength(0.4);
     app.rebuild(VIEWPORT);
@@ -703,7 +671,6 @@ fn backdrop_strength_slider_drives_dual_path_plan_and_mica_opacity() {
     assert!((app.mica.strength() - 0.4).abs() < 1e-6);
 }
 
-/// 验证 Showcase Canvas 中浮层阴影通过 `SurfaceChrome` 输出且不包含手写 `PrimType::Shadow`。
 #[test]
 fn showcase_canvas_overlays_never_emit_handwritten_prim_shadow() {
     let mut app = App::new();
@@ -713,7 +680,7 @@ fn showcase_canvas_overlays_never_emit_handwritten_prim_shadow() {
         app.scene
             .primitives
             .iter()
-            .all(|prim| prim.prim_type() != unbound_gpu::data::PrimType::Shadow), // overlay-hygiene-ok
+            .all(|prim| prim.prim_type() != unbound_gpu::data::PrimType::Shadow),
         "showcase overlays must use SurfaceChrome elevation instead of PrimType::Shadow"
     );
 }

@@ -1,5 +1,3 @@
-//! `#1498` 离屏重放、2×2 Scissor 像素历史与 6 种懒加载诊断视图 Lavapipe 集成测试。
-
 use unbound_gpu::capture::{
     CaptureMode, DiagnosticViewMode, FrozenExternalResourceRef, PixelHistoryKind,
 };
@@ -21,13 +19,12 @@ fn rgba_f16(r: f32, g: f32, b: f32, a: f32) -> [u16; 4] {
     [f32_to_f16(r), f32_to_f16(g), f32_to_f16(b), f32_to_f16(a)]
 }
 
-/// 构造测试主题 LUT：严禁修改槽位 `2`（`Token::SURFACE` 清屏色），保持背景为纯黑 `(0,0,0,1)`。
 fn build_test_theme() -> Vec<[u16; 4]> {
     let mut theme = vec![rgba_f16(0.0, 0.0, 0.0, 1.0); 32];
-    theme[10] = rgba_f16(1.0, 0.0, 0.0, 1.0); // 纯红
-    theme[11] = rgba_f16(0.0, 1.0, 0.0, 1.0); // 纯绿
-    theme[12] = rgba_f16(0.0, 0.0, 1.0, 1.0); // 纯蓝
-    theme[13] = rgba_f16(1.0, 1.0, 0.0, 1.0); // 纯黄
+    theme[10] = rgba_f16(1.0, 0.0, 0.0, 1.0);
+    theme[11] = rgba_f16(0.0, 1.0, 0.0, 1.0);
+    theme[12] = rgba_f16(0.0, 0.0, 1.0, 1.0);
+    theme[13] = rgba_f16(1.0, 1.0, 0.0, 1.0);
     theme
 }
 
@@ -91,7 +88,6 @@ fn diagnostic_views_lazy_compile_and_six_modes_offscreen_and_live() {
         .write_theme(&build_test_theme())
         .expect("write theme");
 
-    // 1. 常态启动与 Normal / PassIsolation 模式严禁触发诊断管线编译。
     assert!(!renderer.is_diagnostic_pipelines_compiled());
 
     let clips = [GpuClipNode {
@@ -105,9 +101,7 @@ fn diagnostic_views_lazy_compile_and_six_modes_offscreen_and_live() {
     }];
     let transforms = [GpuTransform::default()];
     let prims = [
-        // 底层大红矩形 [10..90, 10..90]
         make_rect(10.0, 10.0, 80.0, 80.0, 10, 10, 0),
-        // 上层重叠绿矩形 [40..100, 40..100]（在 [40..80, 40..80] 与底层形成 2 层 Overdraw）
         make_rect(40.0, 40.0, 68.0, 68.0, 20, 11, CLIP_NONE),
     ];
     let scene = SceneUpload {
@@ -129,7 +123,6 @@ fn diagnostic_views_lazy_compile_and_six_modes_offscreen_and_live() {
         .arm_one_shot_capture(CaptureMode::Inspect)
         .expect("arm one-shot capture");
     renderer.render(&scene).expect("render inspect frame");
-    // 驱动槽位退役拿到抓帧交付物。
     for _ in 0..3 {
         renderer.render(&scene).expect("pump retirement");
     }
@@ -143,7 +136,6 @@ fn diagnostic_views_lazy_compile_and_six_modes_offscreen_and_live() {
         .expect("completed inspect capture");
     let frozen = capture.capture.frozen_scene.as_ref().expect("frozen scene");
 
-    // PassIsolation 也不触发 4 条诊断片元管线编译。
     let iso_out = renderer
         .replay_frozen_scene(
             frozen,
@@ -165,7 +157,6 @@ fn diagnostic_views_lazy_compile_and_six_modes_offscreen_and_live() {
     assert_eq!(pixel_bgra(&iso_bytes, w, 50, 50)[0..3], [0, 0, 0]);
     unsafe { iso_out.texture.destroy(&renderer.gpu) };
 
-    // 2. 触发 Overdraw 懒编译并校验 2 层重叠区亮度 > 1 层区亮度。
     let overdraw_out = renderer
         .replay_frozen_scene(
             frozen,
@@ -192,7 +183,6 @@ fn diagnostic_views_lazy_compile_and_six_modes_offscreen_and_live() {
     );
     unsafe { overdraw_out.texture.destroy(&renderer.gpu) };
 
-    // 3. 校验 Wireframe / ClipBounds / OpaqueCore 均能正常离屏产出非空像素。
     for mode in [
         DiagnosticViewMode::Wireframe,
         DiagnosticViewMode::ClipBounds,
@@ -219,7 +209,6 @@ fn diagnostic_views_lazy_compile_and_six_modes_offscreen_and_live() {
         unsafe { out.texture.destroy(&renderer.gpu) };
     }
 
-    // 4. 实时主视口热切双作用面验证：切至 Overdraw -> read_pixels -> 恢复 Normal。
     renderer.set_live_diagnostic_mode(DiagnosticViewMode::Overdraw);
     assert_eq!(
         renderer.live_diagnostic_mode(),
@@ -253,9 +242,7 @@ fn frozen_scene_replay_segments_step_and_stale_resource_reconciliation() {
 
     let transforms = [GpuTransform::default()];
     let prims = [
-        // prim 0: z=10 纯红
         make_rect(10.0, 10.0, 80.0, 80.0, 10, 10, CLIP_NONE),
-        // prim 1: z=50 纯蓝覆盖同一区域
         make_rect(10.0, 10.0, 80.0, 80.0, 50, 12, CLIP_NONE),
     ];
     let scene = SceneUpload {
@@ -285,7 +272,6 @@ fn frozen_scene_replay_segments_step_and_stale_resource_reconciliation() {
         .expect("completed capture");
     let mut frozen = capture.capture.frozen_scene.clone().expect("frozen scene");
 
-    // 1. PrimitiveStep { up_to_index: 0 } 仅绘制底层纯红图元。
     let step0 = renderer
         .replay_frozen_scene(
             &frozen,
@@ -307,7 +293,6 @@ fn frozen_scene_replay_segments_step_and_stale_resource_reconciliation() {
     );
     unsafe { step0.texture.destroy(&renderer.gpu) };
 
-    // 2. UiSegment { min_z: 40, max_z: 60 } 仅绘制上层纯蓝图元（via LRU 缓存）。
     let cached = renderer
         .replay_frozen_scene_cached(
             1,
@@ -336,7 +321,6 @@ fn frozen_scene_replay_segments_step_and_stale_resource_reconciliation() {
         "segment should be blue, got {px_seg:?}"
     );
 
-    // 3. 弱代次对账：注入已释放的外部资源快照应明确产出 stale_resources 告警。
     frozen.external_resources.push(FrozenExternalResourceRef {
         slot: 55,
         label: "released-external-tex".to_string(),
@@ -365,7 +349,6 @@ fn pixel_history_unified_three_kinds_and_2x2_scissor_determinism() {
         .write_theme(&build_test_theme())
         .expect("write theme");
 
-    // 注册外部自定义 3D 视口，验证 CustomViewportOpaque 黑盒采样条目。
     let vp_id = ViewportId(77);
     let mut desc = ViewportRenderPassDesc::new(vp_id);
     desc.sample_count = ViewportMsaa::X1;
@@ -383,9 +366,7 @@ fn pixel_history_unified_three_kinds_and_2x2_scissor_determinism() {
 
     let transforms = [GpuTransform::default()];
     let prims = [
-        // prim 0: z=10 红矩形覆盖 (33, 33)
         make_rect(10.0, 10.0, 60.0, 60.0, 10, 10, CLIP_NONE),
-        // prim 1: z=20 绿矩形覆盖 (33, 33)
         make_rect(20.0, 20.0, 50.0, 50.0, 20, 11, CLIP_NONE),
     ];
     let backdrops = [BackdropRequest {
@@ -454,7 +435,6 @@ fn pixel_history_unified_three_kinds_and_2x2_scissor_determinism() {
         .query_pixel_history(&capture, &query)
         .expect("query pixel history");
 
-    // 校验偶对齐 2×2 Scissor（33, 33 -> offset 32, 32, extent 2×2）。
     assert_eq!(history.scissor_rect, (32, 32, 2, 2));
 
     let mut saw_vp = false;
@@ -491,7 +471,6 @@ fn pixel_history_unified_three_kinds_and_2x2_scissor_determinism() {
     assert_eq!(ui_events.len(), 2, "expected 2 UiPrimitive entries");
     assert_eq!(bd_events.len(), 1, "expected 1 BackdropComposite entry");
 
-    // 校验返回的是捕获事件树中的真实 PassEventNode::event_id（非硬编码 1/2）。
     let lower_ui_ev = capture
         .capture
         .events
@@ -542,7 +521,6 @@ fn pixel_history_unified_three_kinds_and_2x2_scissor_determinism() {
     assert_eq!(ui_events[1], (1, lower_ui_ev));
     assert_eq!(bd_events[0], bd_ev);
 
-    // 验证连续查询确定性（二次查询结果逐字段一致）。
     let history2 = renderer
         .query_pixel_history(&capture, &query)
         .expect("query pixel history second time");
@@ -666,7 +644,6 @@ fn pixel_history_distinguishes_early_z_clipped_culled_zero_alpha_and_scissor() {
         ]
     );
 
-    // 视口外查询命中 Scissor 拒绝。
     let out_of_bounds = renderer
         .query_pixel_history(
             &capture,

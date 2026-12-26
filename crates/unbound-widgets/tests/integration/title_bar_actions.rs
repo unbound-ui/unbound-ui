@@ -33,7 +33,6 @@ fn default_config_includes_four_framework_actions_without_shield() {
             TITLE_BAR_ACTION_UPDATE,
         ]
     );
-    // 默认仅置顶按钮钉住到外侧。
     assert!(items[0].pinned_by_default);
     assert!(!items[1].pinned_by_default);
     assert!(!items[2].pinned_by_default);
@@ -117,7 +116,6 @@ fn pin_toggle_persistence_and_context_menu_labels() {
         TitleBarActionsLabels::for_locale(Locale::ZhCn).pin_to_title_bar
     );
 
-    // 切换主题钉住并导出/导入验证。
     assert!(state.toggle_pin(TITLE_BAR_ACTION_THEME_MODE));
     let exported = state.export_pinned_ids();
     assert_eq!(
@@ -131,7 +129,6 @@ fn pin_toggle_persistence_and_context_menu_labels() {
     let mut restored = TitleBarActionsState::new();
     restored.import_pinned_ids(exported);
     assert!(restored.is_pinned(TITLE_BAR_ACTION_THEME_MODE));
-    // 已导入后再次 init 不应覆盖用户选择。
     restored.init_defaults_if_needed(&items);
     assert!(restored.is_pinned(TITLE_BAR_ACTION_THEME_MODE));
 }

@@ -1,5 +1,3 @@
-//! `NavigationView` 完整无头行为、布局、浮层、层级、动效、键盘与无障碍契约测试。
-
 use accesskit::Role;
 use unbound_gpu::data::PrimType;
 use unbound_input::{KeyChord, KeyName};
@@ -160,7 +158,6 @@ fn compact_and_minimal_overlays_emit_backdrop_and_light_dismiss() {
         caret_blink_visible: true,
     };
 
-    // 折叠态无 Overlay 毛玻璃请求。
     let closed = emit_navigation_view(11, &desc, ControlState::default(), &state, &mut ctx);
     assert!(closed.backdrop.is_none());
     assert_eq!(
@@ -168,7 +165,6 @@ fn compact_and_minimal_overlays_emit_backdrop_and_light_dismiss() {
         NAVIGATION_VIEW_COMPACT_PANE_LENGTH
     );
 
-    // 打开 Overlay 浮层：发射 BackdropRequest 且返回键优先关闭浮层而非触发 BackRequested。
     state.toggle_pane(&desc);
     assert!(state.is_pane_open);
     let open = emit_navigation_view(11, &desc, ControlState::default(), &state, &mut ctx);
@@ -179,7 +175,6 @@ fn compact_and_minimal_overlays_emit_backdrop_and_light_dismiss() {
         NAVIGATION_VIEW_OPEN_PANE_LENGTH
     );
 
-    // 点击 Overlay 外部区域触发轻闭。
     let dismissed = state.handle_pointer_down(&desc, &open.layout, Vec2::new(600.0, 300.0), 1_000);
     assert!(dismissed);
     assert!(!state.is_pane_open);
@@ -189,7 +184,6 @@ fn compact_and_minimal_overlays_emit_backdrop_and_light_dismiss() {
             .contains(&NavigationViewEvent::PaneClosing)
     );
 
-    // 再次打开后按返回键：只关闭浮层，不发 BackRequested。
     state.set_pane_open(true, &desc);
     state.drain_events();
     assert!(state.request_back(&desc));
@@ -198,7 +192,6 @@ fn compact_and_minimal_overlays_emit_backdrop_and_light_dismiss() {
     assert!(events.contains(&NavigationViewEvent::PaneClosing));
     assert!(!events.contains(&NavigationViewEvent::BackRequested));
 
-    // 浮层已关闭时再按返回键：发出 BackRequested。
     assert!(state.request_back(&desc));
     assert!(
         state
@@ -254,7 +247,6 @@ fn hierarchical_ancestor_selection_fallback_and_compact_flyout() {
     let mut state = NavigationViewState::from_desc(&desc);
     state.set_animations_enabled(false, &desc);
 
-    // 父项 selects_on_invoked = false：点击只展开，不改选中项。
     assert!(state.invoke_item(&desc, 2));
     assert!(state.is_item_expanded(2));
     assert_eq!(state.selected_item_id, Some(1));
@@ -264,7 +256,6 @@ fn hierarchical_ancestor_selection_fallback_and_compact_flyout() {
             .contains(&NavigationViewEvent::Expanding { item_id: 2 })
     );
 
-    // 选中子项 22，再折叠父项 2：有效指示条回退到父项 2。
     assert!(state.invoke_item(&desc, 22));
     assert_eq!(state.selected_item_id, Some(22));
     assert_eq!(state.effective_selected_id(&desc), Some(22));
@@ -273,11 +264,9 @@ fn hierarchical_ancestor_selection_fallback_and_compact_flyout() {
     assert!(!state.is_item_expanded(2));
     assert_eq!(state.effective_selected_id(&desc), Some(2));
 
-    // 重新展开后指示条归位到 22。
     assert!(state.invoke_item(&desc, 2));
     assert_eq!(state.effective_selected_id(&desc), Some(22));
 
-    // LeftCompact 折叠态点击父项 2 弹出子菜单 Flyout。
     let compact = sample_desc(
         Rect::new(0.0, 0.0, 800.0, 600.0),
         NavigationViewPaneDisplayMode::LeftCompact,
@@ -304,12 +293,10 @@ fn independent_scroll_search_expand_title_bar_sync_and_keyboard() {
     let mut state = NavigationViewState::from_desc(&desc);
     state.set_animations_enabled(false, &desc);
 
-    // 紧凑态点击搜索图标自动展开窗格并聚焦搜索框。
     assert!(state.invoke_item(&desc, NAVIGATION_VIEW_SEARCH_BUTTON_ID));
     assert!(state.is_pane_open);
     assert!(state.search_focused);
 
-    // TitleBar 联动在 Top 模式自动隐藏窗格折叠按钮。
     let top_desc = sample_desc(
         Rect::new(0.0, 0.0, 1200.0, 720.0),
         NavigationViewPaneDisplayMode::Top,
@@ -321,7 +308,6 @@ fn independent_scroll_search_expand_title_bar_sync_and_keyboard() {
     );
     assert!(state.title_bar_sync(&desc).is_pane_toggle_button_visible);
 
-    // 键盘方向键与 Enter 激活，以及 AccessKit 语义角色校验。
     let left_desc = sample_desc(
         Rect::new(0.0, 0.0, 1200.0, 720.0),
         NavigationViewPaneDisplayMode::Left,
@@ -401,8 +387,6 @@ fn pane_collapse_and_expand_animation_keeps_icons_anchored_and_fades_text_monoto
         caret_blink_visible: true,
     };
 
-    // 辅助函数：提取 `Home` 项的 `FluentIcon::Grid` 延迟图标指令原点 `icon_x`，
-    // 以及所有位于文字区（x >= expected_icon_x + 28.0 且在窗格内）的字形平均不透明度与最大右缘。
     let sample_frame = |state: &NavigationViewState, ctx: &mut TextCtx<'_>| {
         let emitted = emit_navigation_view(51, &desc, ControlState::default(), state, ctx);
         let pane_right = emitted.layout.pane_rect.max().x;
@@ -464,7 +448,6 @@ fn pane_collapse_and_expand_animation_keeps_icons_anchored_and_fades_text_monoto
     let compact = NAVIGATION_VIEW_COMPACT_PANE_LENGTH;
     let open = NAVIGATION_VIEW_OPEN_PANE_LENGTH;
 
-    // 1. 展开 -> 折叠：第 0 帧刚点击折叠时（is_pane_open = false 但宽度仍为 open），文字不得硬消失、图标不得瞬移。
     let mut collapsing = NavigationViewState::from_desc(&desc);
     collapsing.set_animations_enabled(true, &desc);
     collapsing.set_pane_open(false, &desc);
@@ -512,7 +495,6 @@ fn pane_collapse_and_expand_animation_keeps_icons_anchored_and_fades_text_monoto
         "collapse text opacity must decrease monotonically: {collapse_opacities:?}"
     );
 
-    // 折叠终态（t = 0.0）：图标仍在原位，文字完全不绘制。
     collapsing.pane_width_spring.value = compact;
     let (t_end, _, icon_x_end, search_x_end, glyphs_end) = sample_frame(&collapsing, &mut ctx);
     assert!(t_end <= 0.01);
@@ -523,7 +505,6 @@ fn pane_collapse_and_expand_animation_keeps_icons_anchored_and_fades_text_monoto
         "labels must not be drawn when t <= 0.01"
     );
 
-    // 2. 折叠 -> 展开：在 t = 0.25 / 0.5 / 0.75 一级图标恒定且文字不透明度严格单调递增。
     let mut expanding = NavigationViewState::from_desc(&desc);
     expanding.set_animations_enabled(false, &desc);
     expanding.set_pane_open(false, &desc);
@@ -574,7 +555,6 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
         caret_blink_visible: true,
     };
 
-    // 1. 未溢出场景：Left 窗格不发射滚动条命中区。
     let short_desc = sample_desc(
         Rect::new(0.0, 0.0, 1200.0, 720.0),
         NavigationViewPaneDisplayMode::Left,
@@ -597,7 +577,6 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
         "non-overflowing Left pane must not emit scrollbar hits"
     );
 
-    // 2. 溢出场景：12 个菜单项超出 260px 高度，自动发射 Win11 按需叠加滚动条。
     let many_items: Vec<NavigationViewMenuItem> = (1..=12_u64)
         .map(|i| {
             NavigationViewMenuItem::item(
@@ -638,7 +617,6 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
         .cloned()
         .expect("overflowing Left pane must emit vertical scrollbar track hit");
 
-    // 静止态：轨道胶囊透明（0.0），滑块为 2px 半透明细线（0.55）。
     let idle_len = idle.output.primitives.len();
     let idle_track_prim = &idle.output.primitives[idle_len - 2];
     let idle_thumb_prim = &idle.output.primitives[idle_len - 1];
@@ -646,7 +624,6 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
     assert!((idle_thumb_prim.size[0] - SCROLLBAR_THUMB_IDLE_WIDTH).abs() < 0.01);
     assert!((idle_thumb_prim.opacity() - SCROLLBAR_IDLE_OPACITY).abs() < 0.02);
 
-    // 3. 悬停滚动条热区展开为 6px 粗滑块 + 半透明轨道胶囊，且图元数量保持恒定。
     assert!(state.handle_pointer_move(
         &overflow_desc,
         &idle.layout,
@@ -673,7 +650,6 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
     assert!((hov_thumb_prim.size[0] - SCROLLBAR_THUMB_WIDTH).abs() < 0.01);
     assert!(hov_thumb_prim.opacity() > 0.99);
 
-    // 4. 点击滑块下方轨道翻页（经 UiWidget::reduce 路由），再点击上方轨道翻回顶部。
     let below_thumb = Vec2::new(track_hit.bounds.center().x, track_hit.bounds.max().y - 4.0);
     assert!(
         overflow_desc
@@ -690,7 +666,6 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
             )
             .is_consumed()
     );
-    // 点击轨道底端直接跳转至底部最大偏移。
     assert!((state.scroll_offset - state.scroll_max).abs() < 0.5);
 
     let above_thumb = Vec2::new(track_hit.bounds.center().x, track_hit.bounds.origin.y + 2.0);
@@ -711,7 +686,6 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
     );
     assert_eq!(state.scroll_offset, 0.0);
 
-    // 5. 滑块拖拽：按下滑块 -> 向下拖到底 -> 释放。
     assert!(
         overflow_desc
             .reduce(
@@ -759,7 +733,6 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
     );
     assert!(state.scrollbar_drag.is_none());
 
-    // 6. ScrollBarVisibility::Hidden 抑制发射。
     let hidden_desc = overflow_desc
         .clone()
         .scrollbar_visibility(ScrollBarVisibility::Hidden);
@@ -778,7 +751,6 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
             .any(|h| h.node == thumb_node || h.node == track_node)
     );
 
-    // 7. Top 模式即便条目溢出也不发射任何滚动条（继续走溢出按钮）。
     let top_overflow = overflow_desc.pane_display_mode(NavigationViewPaneDisplayMode::Top);
     let mut top_state = NavigationViewState::from_desc(&top_overflow);
     top_state.set_animations_enabled(false, &top_overflow);
@@ -828,8 +800,6 @@ fn left_pane_scrollbar_aligns_to_pane_outer_right_edge_and_hides_when_compact_id
         caret_blink_visible: true,
     };
 
-    // 1. 展开态：滚动条宿主右缘严格对齐 `active_pane_rect.max().x`（不再被 PANE_PADDING 二次内缩），
-    //    且静止 2px 细指示条贴紧轨道外右缘。
     let mut state = NavigationViewState::from_desc(&desc);
     state.set_animations_enabled(false, &desc);
     let expanded_out =
@@ -861,7 +831,6 @@ fn left_pane_scrollbar_aligns_to_pane_outer_right_edge_and_hides_when_compact_id
         idle_thumb_prim.local_pos[0]
     );
 
-    // 展开/折叠过渡中间态（pane_expand_progress > 0.01）：仍保持溢出即显且右缘紧贴当前窗格右缘。
     state.set_animations_enabled(true, &desc);
     state.pane_width_spring.value = 134.0;
     let mid_out =
@@ -875,7 +844,6 @@ fn left_pane_scrollbar_aligns_to_pane_outer_right_edge_and_hides_when_compact_id
         .expect("mid-transition pane must still emit scrollbar track hit");
     assert!((mid_track.bounds.max().x - mid_out.layout.pane_rect.max().x).abs() < 1e-3);
 
-    // 2. 紧凑折叠态（pane_expand_progress <= 0.01）：默认静止且未悬停时自动隐藏滚动条（0 命中区）。
     state.set_animations_enabled(false, &desc);
     state.set_pane_open(false, &desc);
     let compact_idle =
@@ -894,7 +862,6 @@ fn left_pane_scrollbar_aligns_to_pane_outer_right_edge_and_hides_when_compact_id
         "compact collapsed pane must hide scrollbar when idle and unhovered"
     );
 
-    // 3. 紧凑折叠态悬停窗格：按需显现 2px 细指示条，且紧贴 48px 图标轨外右缘。
     let pane_center = compact_idle.layout.pane_rect.center();
     assert!(state.handle_pointer_move(&desc, &compact_idle.layout, pane_center, 1_060));
     assert!(state.pane_hovered);
@@ -911,7 +878,6 @@ fn left_pane_scrollbar_aligns_to_pane_outer_right_edge_and_hides_when_compact_id
         (compact_track.bounds.max().x - compact_pane_hov.layout.pane_rect.max().x).abs() < 1e-3
     );
 
-    // 悬停到紧凑折叠态滚动条热区：展开为 6px 粗滑块 + 半透明轨道胶囊。
     assert!(state.handle_pointer_move(
         &desc,
         &compact_pane_hov.layout,
@@ -927,7 +893,6 @@ fn left_pane_scrollbar_aligns_to_pane_outer_right_edge_and_hides_when_compact_id
             < 0.01
     );
 
-    // 指针移出窗格：重新隐藏滚动条。
     assert!(state.handle_pointer_move(
         &desc,
         &compact_bar_hov.layout,
@@ -946,7 +911,6 @@ fn left_pane_scrollbar_aligns_to_pane_outer_right_edge_and_hides_when_compact_id
             .any(|h| h.node == thumb_node || h.node == track_node)
     );
 
-    // 4. 紧凑折叠态未悬停但近期发生滚轮滚动：按需显现滚动条；保持时长到期后自动重新隐藏。
     state.scroll_max = (compact_left.layout.menu_content_height
         - compact_left.layout.menu_viewport_rect.height())
     .max(0.0);
@@ -998,7 +962,6 @@ fn navigation_view_emits_landmark_roving_focus_tree_and_coexists_with_selected_a
     state.selected_item_id = Some(1);
     state.focused_item_id = Some(2);
 
-    // 1. 键盘聚焦态：发射完整地标 FocusScope + 各导航项 FocusNode，且选中态 Accent 竖条与声明式焦点框共存。
     let kb_ctrl = ControlState {
         focused: true,
         focus_visible: true,
@@ -1045,7 +1008,6 @@ fn navigation_view_emits_landmark_roving_focus_tree_and_coexists_with_selected_a
         "NavigationView must emit FocusNode for item 2"
     );
 
-    // 2. 指针聚焦态（focused=true, focus_visible=false）：抑制外围键盘焦点框。
     let ptr_ctrl = ControlState {
         focused: true,
         focus_visible: false,
@@ -1058,10 +1020,6 @@ fn navigation_view_emits_landmark_roving_focus_tree_and_coexists_with_selected_a
     );
 }
 
-// ---------------------------------------------------------------------------
-// Issue #1713 [3/5]: NavigationView 拖拽排序、分组/分隔线、右键菜单与键盘重排契约
-// ---------------------------------------------------------------------------
-
 #[test]
 fn reorder_defaults_persist_key_escape_hatches_and_zero_static_intrusion() {
     use unbound_widgets::navigation_view::{
@@ -1071,7 +1029,6 @@ fn reorder_defaults_persist_key_escape_hatches_and_zero_static_intrusion() {
     let rect = Rect::new(0.0, 0.0, 1200.0, 720.0);
     let desc_default = sample_desc(rect, NavigationViewPaneDisplayMode::Left);
 
-    // 默认开启排序并内置确定性持久化键。
     assert!(desc_default.allow_reorder);
     assert_eq!(
         desc_default.reorder_persist_key().map(|k| k.as_str()),
@@ -1086,7 +1043,6 @@ fn reorder_defaults_persist_key_escape_hatches_and_zero_static_intrusion() {
         ))
     );
 
-    // 前缀、显式覆写、Session/Ephemeral 逃生舱与显式关闭。
     let prefixed = desc_default.clone().with_reorder_persist_prefix("settings");
     assert_eq!(
         prefixed.reorder_persist_key().map(|k| k.as_str()),
@@ -1106,7 +1062,6 @@ fn reorder_defaults_persist_key_escape_hatches_and_zero_static_intrusion() {
         .with_reorder_persistence(NavigationViewReorderPersistence::Ephemeral);
     assert_eq!(ephemeral.reorder_persist_key(), None);
 
-    // 静态默认态零视觉侵入：allow_reorder = true 与 false 的静止图元计数必须完全一致。
     let desc_disabled = desc_default.clone().with_allow_reorder(false);
     let mut state_on = NavigationViewState::from_desc(&desc_default);
     state_on.set_animations_enabled(false, &desc_default);
@@ -1179,7 +1134,6 @@ fn reorder_click_vs_4dp_drag_arbitration_and_esc_abort() {
         .expect("row3")
         .rect;
 
-    // 1. 按下进入 Pending，位移 < 4dp 松手应正常触发 ItemInvoked / SelectionChanged。
     assert!(state.handle_pointer_down(&desc, &layout, row2.center(), 1_000));
     assert_eq!(state.drag_session.phase(), DragPhase::Pending);
     assert!(
@@ -1200,7 +1154,6 @@ fn reorder_click_vs_4dp_drag_arbitration_and_esc_abort() {
     assert!(!state.is_reorder_dirty());
     assert_eq!(state.reorder_revision(), 0);
 
-    // 2. 位移 >= 4dp 进入 Preview，绘制插入线与 Ghost 预览，且按 Esc 完整回滚零脏标。
     let mut engine = TextEngine::new();
     let mut cache = GlyphCache::new();
     let mut ctx = TextCtx {
@@ -1233,13 +1186,11 @@ fn reorder_click_vs_4dp_drag_arbitration_and_esc_abort() {
         "drag Preview must emit insertion line and ghost preview primitives"
     );
 
-    // Esc 中止拖拽：零脏标、版本号不变、顺序不变。
     assert!(state.handle_key_down(&desc, &layout, KeyChord::named("Escape")));
     assert_eq!(state.drag_session.phase(), DragPhase::Idle);
     assert!(!state.is_reorder_dirty());
     assert_eq!(state.reorder_revision(), 0);
 
-    // 3. 完整拖拽释放提交排序：顺序变为 [2, 3, 1]，置脏并递增版本号。
     assert!(state.handle_pointer_down(&desc, &layout, row1.center(), 1_000));
     assert!(state.handle_pointer_drag(&desc, &layout, drop_after_row3, 1_060));
     assert!(state.handle_pointer_up_with_desc(&desc, &layout, drop_after_row3, 1_200));
@@ -1282,7 +1233,6 @@ fn reorder_multimode_boundaries_left_compact_top_footer_and_locked_settings() {
         .selected_item(Some(1))
     };
 
-    // 1. Left 展开态：内置 Settings 不可拖；底栏仅底栏内部互换；主区与底栏严格隔离。
     let desc_left = make_desc(NavigationViewPaneDisplayMode::Left);
     let mut state = NavigationViewState::from_desc(&desc_left);
     state.set_animations_enabled(false, &desc_left);
@@ -1302,7 +1252,6 @@ fn reorder_multimode_boundaries_left_compact_top_footer_and_locked_settings() {
     );
     assert_eq!(state.selected_item_id, Some(NAVIGATION_VIEW_SETTINGS_ID));
 
-    // 底栏两项内部互换（90 拖到 91 下方）。
     let f90 = layout
         .rows
         .iter()
@@ -1333,7 +1282,6 @@ fn reorder_multimode_boundaries_left_compact_top_footer_and_locked_settings() {
         .collect();
     assert_eq!(footer_ids, vec![91, 90]);
 
-    // 跨区隔离：将主区第 1 项拖到底栏位置松手，绝不混入底栏且不产生脏提交。
     let _ = state.take_reorder_dirty();
     let rev_before = state.reorder_revision();
     let r1 = after_footer
@@ -1348,7 +1296,6 @@ fn reorder_multimode_boundaries_left_compact_top_footer_and_locked_settings() {
     assert!(!state.is_reorder_dirty());
     assert_eq!(state.reorder_revision(), rev_before);
 
-    // Left 展开态支持 25%-50%-25% 落点：将第 2 项拖入用户分组中央 50% 区域。
     let group_id = state
         .create_user_group(&desc_left, Some("Favorites"), None)
         .expect("group id");
@@ -1382,7 +1329,6 @@ fn reorder_multimode_boundaries_left_compact_top_footer_and_locked_settings() {
         "dropping onto middle 50% of user group must place item inside group"
     );
 
-    // 2. Top 模式：水平主区排序（第 1 项拖到第 3 项右边缘）。
     let desc_top = make_desc(NavigationViewPaneDisplayMode::Top);
     let mut state_top = NavigationViewState::from_desc(&desc_top);
     state_top.set_animations_enabled(false, &desc_top);
@@ -1417,7 +1363,6 @@ fn reorder_multimode_boundaries_left_compact_top_footer_and_locked_settings() {
         .collect();
     assert_eq!(top_order, vec![2, 3, 1]);
 
-    // 3. LeftCompact 模式：仅同级排序（不渲染分组头，可交换主项顺序）。
     let desc_compact = make_desc(NavigationViewPaneDisplayMode::LeftCompact);
     let mut state_compact = NavigationViewState::from_desc(&desc_compact);
     state_compact.set_animations_enabled(false, &desc_compact);
@@ -1480,7 +1425,6 @@ fn reorder_context_menu_inline_rename_ungroup_separator_and_reset() {
     state.set_animations_enabled(false, &desc);
     let layout = desc.compute_layout(&state);
 
-    // 1. 右键打开上下文菜单并验证 i18n 文案注入。
     let r1 = layout
         .rows
         .iter()
@@ -1496,7 +1440,6 @@ fn reorder_context_menu_inline_rename_ungroup_separator_and_reset() {
                 && e.label == "Move into Custom Group")
     );
 
-    // 2. 执行创建折叠分组 -> 自动进入零模态内联重命名，输入新名称按 Enter 提交。
     assert!(state.execute_reorder_menu_action(
         &desc,
         ReorderMenuAction::MoveIntoNewGroup,
@@ -1514,7 +1457,6 @@ fn reorder_context_menu_inline_rename_ungroup_separator_and_reset() {
     assert!(state.inline_rename.is_none());
     assert!(state.is_reorder_dirty());
 
-    // 3. 插入与删除用户分隔线。
     let sep_id = state
         .insert_user_separator_adjacent(&desc, "files", false)
         .expect("adjacent separator id");
@@ -1527,7 +1469,6 @@ fn reorder_context_menu_inline_rename_ungroup_separator_and_reset() {
     );
     assert!(state.delete_user_separator(&desc, &sep_id));
 
-    // 4. 解散分组：子项安全退回父级零丢失。
     let group2 = state
         .create_user_group(&desc, Some("Temp"), None)
         .expect("group2");
@@ -1548,7 +1489,6 @@ fn reorder_context_menu_inline_rename_ungroup_separator_and_reset() {
         .collect();
     assert_eq!(ids, vec![1, 2]);
 
-    // 5. 重置为默认顺序：清空覆盖层并置脏。
     let _ = state.take_reorder_dirty();
     assert!(state.reset_reorder_to_default(&desc));
     assert!(state.is_reorder_dirty());
@@ -1576,7 +1516,6 @@ fn reorder_keyboard_commands_focus_context_and_reconciliation() {
     let mut state = NavigationViewState::from_desc(&desc);
     state.set_animations_enabled(false, &desc);
 
-    // 1. FocusNode 上下文校验：可排序条目挂 REORDERABLE_ITEM，内置 Settings 不挂。
     let mut engine = TextEngine::new();
     let mut cache = GlyphCache::new();
     let mut ctx = TextCtx {
@@ -1605,7 +1544,6 @@ fn reorder_keyboard_commands_focus_context_and_reconciliation() {
         .expect("settings node");
     assert_eq!(settings_node.shortcut_context, Some(builtin_contexts::LIST));
 
-    // 2. 键盘命令重排：聚焦 item 1，下移 -> 置底 -> 上移 -> 置顶，焦点始终跟随 item 1。
     state.focused_item_id = Some(1);
     let layout = desc.compute_layout(&state);
     assert!(state.handle_reorder_command(
@@ -1685,7 +1623,6 @@ fn reorder_edge_auto_scroll_and_lossless_hydrate_export() {
     let layout = desc.compute_layout(&state);
     assert!(layout.menu_content_height > layout.menu_viewport_rect.size.y + 100.0);
 
-    // 1. 拖拽至底边缘 24dp 热点区并 tick，scroll_offset 必须增长。
     let r1 = layout
         .rows
         .iter()
@@ -1705,7 +1642,6 @@ fn reorder_edge_auto_scroll_and_lossless_hydrate_export() {
     );
     let _ = state.handle_key_down(&desc, &layout, KeyChord::named("Escape"));
 
-    // 2. 无损水合与导出：含未知插件孤立项 + 超深嵌套（> 2 层）的覆盖层水合时自动拍平且绝不置脏。
     let mut raw = ReorderLayoutOverlay::new();
     raw.nodes
         .push(ReorderNode::ItemRef("uninstalled-plugin".to_owned()));
@@ -1735,7 +1671,6 @@ fn reorder_edge_auto_scroll_and_lossless_hydrate_export() {
     let exported = state
         .export_reorder_overlay(&desc)
         .expect("exported overlay");
-    // 孤立引用必须原样保留。
     assert!(
         exported
             .nodes

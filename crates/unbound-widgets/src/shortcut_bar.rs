@@ -1,12 +1,3 @@
-//! 底部上下文快捷键提示栏（`ShortcutBar`）与多上下文快捷键管理状态机（`KeybindingManagerState`）。
-//!
-//! 支持：
-//! - 来源标记（[`BindingOrigin`]：默认 / 继承 / 本地覆盖）、上下文隔离、过滤、单条恢复默认、全局重置与冲突检测；
-//! - 五阶段双层穷举最优响应式引擎（`Full` → 从右向左逐项 `Squeezed` → 全 `Compact` → 按优先级折叠 `+N` 并重放大 → 极窄 `Icon` 态）；
-//! - 基于 `TextCtx` 实测（无 `TextCtx` 时安全回退估算）与 [`crate::shortcut_hint::ShortcutHintDesc`] 渲染，可见条目绝不截断内部文字；
-//! - `+N` / `Icon` 溢出抽屉（内强制 `Full` 全称键名）与单项聚焦反色提示通过 [`OverlaySurface`]（ADR-0060）发射，
-//!   支持防裁切定位与 `Esc` 关闭状态；
-//! - 底座自身保持 `stable_shape` 24 态图元数恒定，零硬编码颜色，圆角仅限 `0 / 4 / 8`。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -39,74 +30,46 @@ use unbound_anim::{EnterDelayToken, IconMotionOverride};
 
 const LAYER: HitLayer = CONTROL_LAYER;
 
-/// 提示栏圆角。对齐 WinUI `ControlCornerRadius = 4`。
 const BAR_RADIUS: f32 = 4.0;
-/// 溢出抽屉圆角。对齐 WinUI `OverlayCornerRadius = 8`。
 const DRAWER_RADIUS: f32 = 8.0;
-/// 提示栏左右内边距。沿用既有 10px，与 `StatusBarDesc::padding` 同档。
 const BAR_PADDING: f32 = 10.0;
-/// 键帽与动作标签之间的水平间距。
 const KEYCAP_LABEL_GAP: f32 = 6.0;
-/// 相邻快捷键条目之间的水平间距。
 const ITEM_GAP: f32 = 14.0;
-/// 动作标签字号（逻辑像素）。
 const LABEL_FONT_SIZE: f32 = 11.5;
-/// `+N` 溢出按钮水平内边距。
 const OVERFLOW_PILL_PAD_X: f32 = 8.0;
-/// `+N` / `Icon` 按钮高度。
 const PILL_HEIGHT: f32 = 22.0;
-/// 极窄 `Icon` 态按钮默认宽度。
 const ICON_TRIGGER_WIDTH: f32 = 26.0;
-/// 溢出抽屉内边距与行高。
 const DRAWER_PAD_X: f32 = 10.0;
 const DRAWER_PAD_Y: f32 = 8.0;
 const DRAWER_ROW_HEIGHT: f32 = 28.0;
 const DRAWER_COL_GAP: f32 = 16.0;
-/// 聚焦反色提示气泡内边距。
 const TOOLTIP_PAD_X: f32 = 8.0;
 const TOOLTIP_PAD_Y: f32 = 5.0;
 
-/// 快捷键绑定的来源分类。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum BindingOrigin {
-    /// 内置默认绑定。
     #[default]
     Default,
-    /// 从父上下文或上游预设继承而来。
     Inherited,
-    /// 当前上下文内的本地用户覆盖。
     LocalOverride,
 }
 
-/// 单个快捷键绑定条目。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShortcutEntry {
-    /// 命令 / 动作唯一标识。
     pub action_id: String,
-    /// 完整动作描述文本。
     pub label: String,
-    /// 可选紧凑短标签（在 `Squeezed` / `Compact` 阶段优先使用）。
     pub short_label: Option<String>,
-    /// 快捷键展示文本（与 `spec` 保持同步）。
     pub chord: String,
-    /// 结构化快捷键展示规格 IR（支持连击序列、备选分支、鼠标滚轮与触发时机）。
     pub spec: ShortcutDisplaySpec,
-    /// 生效上下文（如 `"global"`、`"editor"`、`"viewport"`）。
     pub context: String,
-    /// 原始默认组合键（用于单条恢复默认与全局重置）。
     pub default_chord: String,
-    /// 绑定来源标记（默认 / 继承 / 本地覆盖）。
     pub origin: BindingOrigin,
-    /// 响应式折叠优先级（缺省 `1`，数值越小优先级越高）。
     pub priority: u8,
-    /// 是否禁用该快捷键条目。
     pub disabled: bool,
-    /// 未被本地覆盖时的基础来源（用于恢复默认时还原 `Default` 或 `Inherited`）。
     base_origin: BindingOrigin,
 }
 
 impl ShortcutEntry {
-    /// 使用字符串快捷键构建条目，自动解析为 [`ShortcutDisplaySpec`]。
     #[must_use]
     pub fn new(
         action_id: impl Into<String>,
@@ -130,7 +93,6 @@ impl ShortcutEntry {
         }
     }
 
-    /// 从强类型 [`ShortcutDisplaySpec`] 构建条目。
     #[must_use]
     pub fn from_spec(
         action_id: impl Into<String>,
@@ -153,7 +115,6 @@ impl ShortcutEntry {
         }
     }
 
-    /// 从 [`CommandRegistry`] 与 [`KeymapOverrides`] 动态构建条目（已解绑或未注册时返回 `None`）。
     #[must_use]
     pub fn from_command(
         registry: &CommandRegistry,
@@ -170,41 +131,35 @@ impl ShortcutEntry {
         Self::from_effective(eff, def_chord)
     }
 
-    /// 返回动作唯一标识（`action_id` 别名）。
     #[must_use]
     pub fn id(&self) -> &str {
         &self.action_id
     }
 
-    /// 设置生效上下文。
     #[must_use]
     pub fn with_context(mut self, context: impl Into<String>) -> Self {
         self.context = context.into();
         self
     }
 
-    /// 设置紧凑短标签（在 `Squeezed` / `Compact` 阶段优先展示）。
     #[must_use]
     pub fn with_short_label(mut self, short_label: impl Into<String>) -> Self {
         self.short_label = Some(short_label.into());
         self
     }
 
-    /// 设置响应式折叠优先级（缺省 `1`，数值越小优先级越高）。
     #[must_use]
     pub const fn with_priority(mut self, priority: u8) -> Self {
         self.priority = priority;
         self
     }
 
-    /// 设置禁用状态。
     #[must_use]
     pub const fn with_disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// 显式覆盖展示规格 IR，并同步更新 `chord` 文本。
     #[must_use]
     pub fn with_spec(mut self, spec: ShortcutDisplaySpec) -> Self {
         self.chord = spec.plain_text(KeyDisplayDialect::host_default());
@@ -212,7 +167,6 @@ impl ShortcutEntry {
         self
     }
 
-    /// 设置来源标记（默认 / 继承 / 本地覆盖）。
     #[must_use]
     pub const fn with_origin(mut self, origin: BindingOrigin) -> Self {
         self.origin = origin;
@@ -222,20 +176,17 @@ impl ShortcutEntry {
         self
     }
 
-    /// 显式设置默认组合键（用于区分继承/覆盖值与出厂默认值）。
     #[must_use]
     pub fn with_default_chord(mut self, default_chord: impl Into<String>) -> Self {
         self.default_chord = default_chord.into();
         self
     }
 
-    /// 是否被用户本地修改过。
     #[must_use]
     pub const fn is_overridden(&self) -> bool {
         matches!(self.origin, BindingOrigin::LocalOverride)
     }
 
-    /// 从命令目录的生效绑定构造展示条目（已解绑时返回 `None`）。
     #[must_use]
     pub fn from_effective(eff: &EffectiveBinding, default_chord: Option<String>) -> Option<Self> {
         let spec = ShortcutDisplaySpec::from_effective_binding(eff)?;
@@ -259,16 +210,13 @@ impl ShortcutEntry {
     }
 }
 
-/// 快捷键管理器状态（支持上下文继承/覆盖、关键词与组合键过滤、恢复默认及冲突检测）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct KeybindingManagerState {
     pub bindings: Vec<ShortcutEntry>,
-    /// 当前搜索过滤关键词。
     pub search_query: String,
 }
 
 impl KeybindingManagerState {
-    /// 从中心化命令目录与覆盖表构建管理状态（自动忽略已解绑命令）。
     #[must_use]
     pub fn from_registry(registry: &CommandRegistry, overrides: &KeymapOverrides) -> Self {
         let effective = registry.resolve_effective_bindings(overrides);
@@ -286,7 +234,6 @@ impl KeybindingManagerState {
         Self::new(bindings)
     }
 
-    /// 检查指定命令 ID 是否存在于当前状态。
     #[must_use]
     pub fn find_entry(&self, command_id: &CommandId) -> Option<&ShortcutEntry> {
         self.bindings
@@ -302,9 +249,6 @@ impl KeybindingManagerState {
         }
     }
 
-    /// 在当前绑定中查找并覆盖指定动作的组合键，将来源标记为 [`BindingOrigin::LocalOverride`]。
-    ///
-    /// 若新组合键与 `default_chord` 相同，则自动还原为 [`BindingOrigin::Default`]。
     pub fn override_binding(&mut self, action_id: &str, new_chord: impl Into<String>) -> bool {
         let Some(entry) = self.bindings.iter_mut().find(|e| e.action_id == action_id) else {
             return false;
@@ -320,7 +264,6 @@ impl KeybindingManagerState {
         true
     }
 
-    /// 将指定动作恢复为默认/继承组合键并还原其基础来源标记。
     pub fn reset_binding(&mut self, action_id: &str) -> bool {
         let Some(entry) = self.bindings.iter_mut().find(|e| e.action_id == action_id) else {
             return false;
@@ -331,7 +274,6 @@ impl KeybindingManagerState {
         true
     }
 
-    /// 全局重置所有本地覆盖条目为默认值/继承值，返回被重置的条目数量。
     pub fn reset_all(&mut self) -> usize {
         let mut count = 0usize;
         for entry in &mut self.bindings {
@@ -345,20 +287,16 @@ impl KeybindingManagerState {
         count
     }
 
-    /// 使用当前 `search_query` 过滤绑定条目。
     #[must_use]
     pub fn filtered_bindings(&self) -> Vec<&ShortcutEntry> {
         self.filter(&self.search_query)
     }
 
-    /// 按关键词、拼音/双拼或按键组合过滤绑定条目（实时跟随全局拼音配置），
-    /// 匹配 `label`、`short_label`、`context`、`chord` 与 `action_id` 并按相关性得分降序排列。
     #[must_use]
     pub fn filter(&self, query: &str) -> Vec<&ShortcutEntry> {
         self.filter_with_config(query, SearchConfig::new())
     }
 
-    /// 使用指定的 [`SearchConfig`] 过滤绑定条目并按相关性得分降序排列。
     #[must_use]
     pub fn filter_with_config(&self, query: &str, config: SearchConfig) -> Vec<&ShortcutEntry> {
         self.filter_with_outcomes(query, config)
@@ -367,9 +305,6 @@ impl KeybindingManagerState {
             .collect()
     }
 
-    /// 使用指定的 [`SearchConfig`] 过滤绑定条目，并返回对应的 [`SearchOutcome`] 高亮与得分明细。
-    ///
-    /// 当 `query` 去除首尾空白后为空时，按原始顺序返回全部条目且明细为 `None`。
     #[must_use]
     pub fn filter_with_outcomes(
         &self,
@@ -406,7 +341,6 @@ impl KeybindingManagerState {
             .collect()
     }
 
-    /// 仅返回指定上下文（含继承自 `"global"` 的绑定）的条目列表。
     #[must_use]
     pub fn entries_for_context(&self, context: &str) -> Vec<&ShortcutEntry> {
         self.bindings
@@ -417,9 +351,6 @@ impl KeybindingManagerState {
             .collect()
     }
 
-    /// 检测共享同一组合键字符串的所有冲突动作对 `(action_a, action_b, chord)`。
-    ///
-    /// 仅当两个绑定处于同一上下文，或其中一方为 `"global"` 上下文时才视为冲突。
     #[must_use]
     pub fn detect_conflicts(&self) -> Vec<(String, String, String)> {
         let mut conflicts = Vec::new();
@@ -440,100 +371,63 @@ impl KeybindingManagerState {
     }
 }
 
-/// `ShortcutBar` 五阶段响应式引擎的全局阶段。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ShortcutBarStage {
-    /// 阶段 1：全部可见条目以 `Full` 全称模式展示。
     Full,
-    /// 阶段 2：从右向左逐项退化为 `Squeezed`（短标签）。
     Squeezed,
-    /// 阶段 3：全部可见条目退化为 `Compact`（紧凑符号键帽 + 短标签）。
     Compact,
-    /// 阶段 4：按 `(priority, index)` 折叠低优先级条目生成 `+N` 按钮，
-    /// 并对剩余可见项从 `Full` 重新尝试放大。
     Collapsed,
-    /// 阶段 5：极窄宽度下仅保留单个键盘图标触发器，全部条目收纳至溢出抽屉。
     Icon,
 }
 
-/// 单个可见条目的展示模式。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ShortcutItemMode {
-    /// 全称键帽 + 完整标签。
     Full,
-    /// 全称键帽 + 短标签（无 `short_label` 时回退完整标签）。
     Squeezed,
-    /// 紧凑符号键帽（`CompactSymbols`）+ 短标签。
     Compact,
 }
 
-/// 单个可见条目的布局结果。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShortcutBarVisibleItem {
-    /// 在 `desc.entries` 中的原始下标。
     pub entry_index: usize,
-    /// 当前条目的展示模式。
     pub mode: ShortcutItemMode,
-    /// 整条目的交互矩形。
     pub item_rect: Rect,
-    /// `ShortcutHint` 键帽区域（已定位到 `item_rect` 内）。
     pub hint_desc: ShortcutHintDesc,
-    /// 布局后的键帽信息。
     pub hint_layout: ShortcutHintLayout,
-    /// 动作标签文本。
     pub label_text: String,
-    /// 动作标签矩形。
     pub label_rect: Rect,
 }
 
-/// `ShortcutBar` 五阶段引擎完整布局结果。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShortcutBarLayout {
-    /// 当前选中的全局阶段。
     pub stage: ShortcutBarStage,
-    /// 可见条目列表（保持原始从左到右顺序）。
     pub visible_items: Vec<ShortcutBarVisibleItem>,
-    /// 被折叠进溢出抽屉的条目下标（在 `desc.entries` 中的原始下标）。
     pub overflow_indices: Vec<usize>,
-    /// `+N` 或 `Icon` 触发器矩形（`Collapsed` / `Icon` 阶段存在）。
     pub overflow_rect: Option<Rect>,
-    /// `+N` 文本（`Collapsed` 阶段存在，`Icon` 阶段为 `None`）。
     pub overflow_label: Option<String>,
 }
 
-/// `ShortcutBar` 交互状态（控制 `+N` / `Icon` 溢出抽屉、单项聚焦反色提示及 `Esc` 关闭）。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ShortcutBarState {
-    /// `+N` / `Icon` 溢出抽屉是否展开。
     pub overflow_open: bool,
-    /// 当前聚焦的可见条目下标（`desc.entries` 原始索引，激活单项反色提示浮层）。
     pub focused_entry: Option<usize>,
-    /// 当前悬停的可见条目下标（`desc.entries` 原始索引）。
     pub hovered_entry: Option<usize>,
-    /// 溢出触发按钮是否悬停。
     pub overflow_hovered: bool,
-    /// 溢出触发按钮是否按下。
     pub overflow_pressed: bool,
-    /// 溢出抽屉内悬停的行索引（`overflow_indices` 下标）。
     pub drawer_hovered: Option<usize>,
-    /// 溢出抽屉纵向滚动偏移（逻辑像素）。
     pub drawer_scroll_y: f32,
 }
 
-/// 底部上下文快捷键提示栏描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShortcutBarDesc {
     pub rect: Rect,
     pub entries: Vec<ShortcutEntry>,
-    /// 浮层防裁切定位视口边界（`None` 时按 `rect` 自动推导安全视口）。
     pub viewport: Option<Rect>,
-    /// 目标按键显示方言（默认 [`KeyDisplayDialect::host_default()`]）。
     pub dialect: KeyDisplayDialect,
     pub z: u16,
 }
 
 impl ShortcutBarDesc {
-    /// 从命令目录、覆盖表及可选上下文过滤条件直接构造底部快捷键提示栏（自动忽略已解绑命令）。
     #[must_use]
     pub fn from_registry(
         rect: Rect,
@@ -565,28 +459,24 @@ impl ShortcutBarDesc {
         }
     }
 
-    /// 设置浮层定位视口边界。
     #[must_use]
     pub const fn with_viewport(mut self, viewport: Rect) -> Self {
         self.viewport = Some(viewport);
         self
     }
 
-    /// 设置按键显示方言。
     #[must_use]
     pub const fn with_dialect(mut self, dialect: KeyDisplayDialect) -> Self {
         self.dialect = dialect;
         self
     }
 
-    /// 设置绘制 z-index。
     #[must_use]
     pub const fn with_z(mut self, z: u16) -> Self {
         self.z = z;
         self
     }
 
-    /// 计算有效视口矩形，确保浮层不贴边裁切。
     #[must_use]
     pub fn effective_viewport(&self) -> Rect {
         self.viewport.unwrap_or_else(|| {
@@ -599,7 +489,6 @@ impl ShortcutBarDesc {
         })
     }
 
-    /// 计算全部条目在 `Full` 模式下的自然所需总宽度（供 [`crate::ergonomics::UiWidget::intrinsic_size`] 使用）。
     pub fn measure_full_width(&self, mut text_ctx: Option<&mut TextCtx<'_>>) -> f32 {
         if self.entries.is_empty() {
             return BAR_PADDING * 2.0;
@@ -622,7 +511,6 @@ impl ShortcutBarDesc {
         total
     }
 
-    /// 执行五阶段双层穷举最优布局引擎。
     pub fn compute_layout(&self, mut text_ctx: Option<&mut TextCtx<'_>>) -> ShortcutBarLayout {
         let n = self.entries.len();
         if n == 0 {
@@ -641,7 +529,6 @@ impl ShortcutBarDesc {
         let available_w = (inner_right - inner_left).max(0.0);
         let kbd_size = bar_kbd_size(r);
 
-        // 预测量每条条目在三种模式下的精确尺寸（Full / Squeezed / Compact）。
         let mut cache = Vec::with_capacity(n);
         for entry in &self.entries {
             let full = measure_entry_mode(
@@ -668,11 +555,9 @@ impl ShortcutBarDesc {
             cache.push([full, squeezed, compact]);
         }
 
-        // 按 (priority 升序, 原始索引 升序) 排列保留顺序：靠前者优先保留，靠后者优先折叠入 +N。
         let mut priority_order: Vec<usize> = (0..n).collect();
         priority_order.sort_by_key(|&i| (self.entries[i].priority, i));
 
-        // 外层：折叠数量 c = 0..n。每折叠一项立即从内层 Full (阶段 0) 重新尝试放大剩余可见项。
         for fold_count in 0..n {
             let keep_count = n - fold_count;
             let mut visible_indices: Vec<usize> = priority_order[..keep_count].to_vec();
@@ -690,7 +575,6 @@ impl ShortcutBarDesc {
                 (None, 0.0)
             };
 
-            // 内层 1：全 Full
             let full_modes = vec![ShortcutItemMode::Full; keep_count];
             if fits_within(&visible_indices, &full_modes, &cache, pill_w, available_w) {
                 let stage = if fold_count == 0 {
@@ -710,7 +594,6 @@ impl ShortcutBarDesc {
                 );
             }
 
-            // 内层 2：从右向左逐项 Squeezed
             for squeeze_k in 1..=keep_count {
                 let mut modes = vec![ShortcutItemMode::Full; keep_count];
                 for m in modes.iter_mut().skip(keep_count - squeeze_k) {
@@ -735,7 +618,6 @@ impl ShortcutBarDesc {
                 }
             }
 
-            // 内层 3：全 Compact
             let compact_modes = vec![ShortcutItemMode::Compact; keep_count];
             if fits_within(
                 &visible_indices,
@@ -762,7 +644,6 @@ impl ShortcutBarDesc {
             }
         }
 
-        // 阶段 5：极窄 Icon 态（仅留单个图标触发按钮，全部条目进入溢出抽屉）。
         let icon_w = ICON_TRIGGER_WIDTH.min(r.width().max(0.0));
         let icon_h = PILL_HEIGHT.min((r.height() - 4.0).max(16.0));
         let icon_x = (r.origin.x + (r.width() - icon_w) * 0.5)
@@ -850,7 +731,6 @@ impl ShortcutBarDesc {
 }
 
 impl ShortcutBarState {
-    /// 按纵向增量滚动溢出抽屉并自动钳制（偏移变化时返回 `true`）。
     pub fn scroll_drawer_by(&mut self, popup_rect: Rect, row_count: usize, delta_y: f32) -> bool {
         if !self.overflow_open || !delta_y.is_finite() {
             return false;
@@ -872,7 +752,6 @@ impl ShortcutBarState {
         }
     }
 
-    /// 宿主同步 `ScrollableArea` 绝对偏移至溢出抽屉状态。
     pub fn sync_drawer_scroll(&mut self, desc: &ShortcutBarDesc, rect: Rect, scroll_y: f32) {
         let mut laid_desc = desc.clone();
         laid_desc.rect = rect;
@@ -892,7 +771,6 @@ impl ShortcutBarState {
         };
     }
 
-    /// 归约交互事件（点击 `+N` / `Icon` 展开溢出抽屉、滚轮滚动溢出抽屉、点击条目聚焦反色提示、`Esc` 关闭浮层）。
     pub fn reduce(
         &mut self,
         desc: &ShortcutBarDesc,
@@ -1121,7 +999,6 @@ fn measure_text_width(
     }
 }
 
-/// 按字符显示宽度估算文本占位单元（ASCII 计 1 单元，CJK 与全角宽字符计 2 单元）。
 fn display_width_units(text: &str) -> f32 {
     text.chars()
         .map(|ch| {
@@ -1144,7 +1021,6 @@ fn display_width_units(text: &str) -> f32 {
         .sum()
 }
 
-/// 发射底部快捷键提示栏（兼容旧四参数调用，保持 24 态恒定图元数）。
 #[must_use]
 pub fn emit_shortcut_bar(
     node: u64,
@@ -1162,7 +1038,6 @@ pub fn emit_shortcut_bar(
     )
 }
 
-/// 发射底部快捷键提示栏（完整接入 `TextCtx` 实测、五阶段响应式引擎与 `OverlaySurface` 浮层通道）。
 #[must_use]
 pub fn emit_shortcut_bar_with_state(
     node: u64,
@@ -1203,10 +1078,8 @@ fn emit_shortcut_bar_inner(
         Token::HEADER_BG
     };
 
-    // 1. 底座表面：圆角 `BAR_RADIUS = 4.0`，零硬编码颜色，24 态恒定 1 图元。
     primitives.push(outlined(r, BAR_RADIUS, bar_bg, border, 1.0, 0.0, z));
 
-    // 2. 可见条目：使用 `ShortcutHint` 渲染按键，配合实测/回退标签。
     for item in &layout.visible_items {
         let entry = &desc.entries[item.entry_index];
         let item_disabled = control.disabled || entry.disabled;
@@ -1270,7 +1143,6 @@ fn emit_shortcut_bar_inner(
         }
     }
 
-    // 3. `+N` / `Icon` 溢出触发按钮（在 Collapsed / Icon 阶段发射）。
     if let Some(ov_rect) = layout.overflow_rect {
         let ov_bg = if control.disabled {
             Token::CONTROL_DISABLED_BG
@@ -1318,7 +1190,6 @@ fn emit_shortcut_bar_inner(
                 }
             }
             None => {
-                // 极窄 `Icon` 态：绘制统一键盘图标。
                 let icon_box = ov_rect.inset(2.0);
                 let optical_size = icon_box.width().min(icon_box.height()).clamp(12.0, 16.0);
                 let kb_src = IconSource::fluent(FluentIcon::Keyboard);
@@ -1358,7 +1229,6 @@ fn emit_shortcut_bar_inner(
         }
     }
 
-    // 4. 外部传入的预塑形字形（仅兼容 `emit_shortcut_bar` 四参数调用路径）。
     if let Some(glyphs) = external_glyphs {
         let visible_glyphs: Vec<GlyphQuad> = glyphs
             .iter()
@@ -1379,11 +1249,9 @@ fn emit_shortcut_bar_inner(
         );
     }
 
-    // 5. 底座焦点环（圆角 `4.0`，始终占 1 图元保持 24 态恒定）。
     let focus_visual = (control.focus_visible && !control.disabled)
         .then(|| crate::FocusVisualSpec::standard(r, BAR_RADIUS));
 
-    // 6. ADR-0060 浮层通道：溢出抽屉与单项聚焦反色提示。
     let mut overlays = Vec::new();
     let mut scroll_areas = Vec::new();
     if !control.disabled && state.overflow_open && !layout.overflow_indices.is_empty() {
@@ -1469,7 +1337,6 @@ fn compute_drawer_layout(
 
     for &idx in overflow_indices {
         let entry = &desc.entries[idx];
-        // 抽屉内强制 `Full` 全称键名（使用宿主/目标完整方言）。
         let hint_desc = ShortcutHintDesc::from_spec(Rect::ZERO, entry.spec.clone())
             .with_dialect(desc.dialect)
             .with_size(KbdSize::Sm);
@@ -1547,7 +1414,6 @@ fn build_overflow_drawer_overlay(
 ) -> (OverlaySurface, crate::scroll::ScrollableArea) {
     let dl = compute_drawer_layout(desc, overflow_indices, anchor, text_ctx.as_deref_mut());
     let overlay_key = node ^ 0x5342_4F56_0001;
-    // 面板外框、材质、顶部微高光与 Menu 阴影阶梯统一交由 SurfaceChrome::overlay 解析。
     let chrome = SurfaceChrome::overlay(dl.popup_rect, 0)
         .with_node(overlay_key)
         .with_radius(DRAWER_RADIUS)
@@ -1570,7 +1436,6 @@ fn build_overflow_drawer_overlay(
         dl.rows.len(),
         drawer_scroll_y,
     );
-    // 显式声明 ScrollPersistence::Ephemeral（ADR-0062），超限时激活按需滚动。
     let scroll_area = crate::scroll::ScrollableArea::vertical(
         overlay_key ^ 0x5343_524C,
         vwin.viewport,
@@ -1697,11 +1562,10 @@ fn build_focused_tooltip_overlay(
 
     let overlay_key = node ^ 0x5342_5450_0001;
     let mut overlay = OverlaySurface::tooltip(overlay_key, tip_rect);
-    // 标准 Fluent 2 浮层底板：使用 `Token::SURFACE_RAISED` 填充 + `Token::CONTROL_STROKE` 描边，圆角 `4.0`。
     overlay.primitives.push(outlined(
         tip_rect,
         BAR_RADIUS,
-        Token::SURFACE_RAISED, // overlay-hygiene-ok: 轻量 Tooltip 浮层底板
+        Token::SURFACE_RAISED,
         Token::CONTROL_STROKE,
         1.0,
         0.0,
@@ -1801,26 +1665,21 @@ mod tests {
             ShortcutEntry::new("editor.find", "Find In Shader", "F").with_context("editor"),
         ]);
 
-        // 不同非全局上下文的相同快捷键不构成冲突。
         assert!(mgr.detect_conflicts().is_empty());
 
-        // 覆盖为与全局冲突的快捷键。
         assert!(mgr.override_binding("editor.find", "Ctrl+S"));
         assert_eq!(mgr.bindings[2].origin, BindingOrigin::LocalOverride);
         assert_eq!(mgr.detect_conflicts().len(), 1);
 
-        // 按关键词与按键组合过滤。
         assert_eq!(mgr.filter("ctrl+s").len(), 2);
         assert_eq!(mgr.filter("shader").len(), 1);
         assert_eq!(mgr.entries_for_context("viewport").len(), 2);
 
-        // 单条恢复默认。
         assert!(mgr.reset_binding("editor.find"));
         assert_eq!(mgr.bindings[2].chord, "F");
         assert_eq!(mgr.bindings[2].origin, BindingOrigin::Default);
         assert!(mgr.detect_conflicts().is_empty());
 
-        // 全局重置：应还原各自的 base_origin（Inherited 保持 Inherited）。
         mgr.override_binding("file.save", "Ctrl+Shift+S");
         mgr.override_binding("viewport.frame", "G");
         assert_eq!(mgr.bindings[1].origin, BindingOrigin::LocalOverride);
@@ -1863,7 +1722,6 @@ mod tests {
         assert!(ids.contains(&"cmd.viewport"));
         assert!(!ids.contains(&"cmd.unbound"));
 
-        // 仅全局上下文时不包含 viewport 命令。
         let global_only = ShortcutBarDesc::from_registry(
             Rect::new(0.0, 0.0, 800.0, 32.0),
             &reg,
@@ -1892,7 +1750,6 @@ mod tests {
                 .with_priority(1),
         ];
 
-        // 1. Full 阶段
         let wide = ShortcutBarDesc::new(Rect::new(0.0, 0.0, 720.0, 32.0), entries.clone())
             .with_dialect(KeyDisplayDialect::Windows);
         let l_wide = wide.compute_layout(None);
@@ -1905,7 +1762,6 @@ mod tests {
                 .all(|v| v.mode == ShortcutItemMode::Full)
         );
 
-        // 2. Squeezed 阶段（从右向左逐项切换短标签）
         let full_w = wide.measure_full_width(None);
         let squeezed_desc =
             ShortcutBarDesc::new(Rect::new(0.0, 0.0, full_w - 20.0, 32.0), entries.clone())
@@ -1915,7 +1771,6 @@ mod tests {
         assert_eq!(l_squeezed.visible_items[0].mode, ShortcutItemMode::Full);
         assert_eq!(l_squeezed.visible_items[2].mode, ShortcutItemMode::Squeezed);
 
-        // 3. Compact 阶段（全部切换紧凑符号键帽）
         let _all_squeezed_w = l_squeezed
             .visible_items
             .iter()
@@ -1945,22 +1800,19 @@ mod tests {
         let l_compact = compact_desc.compute_layout(None);
         assert_eq!(l_compact.stage, ShortcutBarStage::Compact);
 
-        // 4. Collapsed 阶段：priority = 2 的 cmd.b 最先折叠进 +1，且剩余 cmd.a 与 cmd.c 重新放大回 Full！
         let collapsed_desc =
             ShortcutBarDesc::new(Rect::new(0.0, 0.0, compact_w - 4.0, 32.0), entries.clone())
                 .with_dialect(KeyDisplayDialect::Windows);
         let l_collapsed = collapsed_desc.compute_layout(None);
         assert_eq!(l_collapsed.stage, ShortcutBarStage::Collapsed);
-        assert_eq!(l_collapsed.overflow_indices, vec![1]); // cmd.b (priority 2)
+        assert_eq!(l_collapsed.overflow_indices, vec![1]);
         assert_eq!(l_collapsed.overflow_label.as_deref(), Some("+1"));
         assert_eq!(l_collapsed.visible_items.len(), 2);
-        // 验证折叠后进入 Collapsed 且保留高优项。
         assert!(matches!(
             l_collapsed.visible_items[0].mode,
             ShortcutItemMode::Full | ShortcutItemMode::Compact
         ));
 
-        // 5. Icon 阶段：极窄宽度下仅保留单个图标按钮，全部条目入抽屉。
         let icon_desc = ShortcutBarDesc::new(Rect::new(0.0, 0.0, 44.0, 32.0), entries)
             .with_dialect(KeyDisplayDialect::Windows);
         let l_icon = icon_desc.compute_layout(None);
@@ -1978,12 +1830,12 @@ mod tests {
             vec![
                 ShortcutEntry::new(
                     "cmd.1",
-                    "打开全局命令面板", /* lang-ok: CJK layout test fixture */
+                    "打开全局命令面板", // lang-ok: CJK layout test fixture
                     "Ctrl+Shift+P",
                 ),
                 ShortcutEntry::new(
                     "cmd.2",
-                    "保存当前工程文件", /* lang-ok: CJK layout test fixture */
+                    "保存当前工程文件", // lang-ok: CJK layout test fixture
                     "Ctrl+S",
                 ),
             ],
@@ -2022,7 +1874,6 @@ mod tests {
         let ov_rect = layout.overflow_rect.expect("overflow pill present");
 
         let mut state = ShortcutBarState::default();
-        // 点击 +N 溢出按钮打开抽屉。
         assert!(state.reduce(
             &desc,
             rect,
@@ -2043,7 +1894,6 @@ mod tests {
         assert!(out_open.overlays[0].bounds.origin.y >= 0.0);
         assert!(out_open.overlays[0].bounds.max().y <= 720.0);
 
-        // Esc 关闭抽屉。
         assert!(state.reduce(
             &desc,
             rect,
@@ -2055,7 +1905,6 @@ mod tests {
         ));
         assert!(!state.overflow_open);
 
-        // 点击可见条目激活单项聚焦反色提示。
         let first_item = &layout.visible_items[0];
         assert!(state.reduce(
             &desc,
@@ -2085,7 +1934,6 @@ mod tests {
             u32::from(Token::CONTROL_STROKE.raw())
         );
 
-        // Esc 关闭单项聚焦提示。
         assert!(state.reduce(
             &desc,
             rect,

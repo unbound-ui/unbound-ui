@@ -1,8 +1,3 @@
-//! 约束盒容器（`ConstrainedBox`）。
-//!
-//! 对齐 Windows Community Toolkit 8.2 `ConstrainedBox`：按纵横比（`aspect_ratio`）、
-//! 缩放比例（`scale_x` / `scale_y`）或像素倍数（`multiple_x` / `multiple_y`）约束子内容尺寸，
-//! 并将约束后的子内容居中呈现于容器内。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -15,38 +10,24 @@ use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 容器外框圆角半径。
 const OUTER_RADIUS: f32 = 6.0;
-/// 内部约束子盒圆角半径。
 const INNER_RADIUS: f32 = 4.0;
-/// 标签字号。
 const LABEL_FONT_SIZE: f32 = 12.0;
 
-/// 约束盒容器的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConstrainedBoxDesc {
-    /// 容器外框矩形。
     pub rect: Rect,
-    /// 目标纵横比 `width / height`（大于 0 时生效）。
     pub aspect_ratio: f32,
-    /// 水平缩放系数（范围 `(0.0, 1.0]`）。
     pub scale_x: f32,
-    /// 垂直缩放系数（范围 `(0.0, 1.0]`）。
     pub scale_y: f32,
-    /// 宽度对齐倍数（大于 0 时向下取整至该倍数）。
     pub multiple_x: f32,
-    /// 高度对齐倍数（大于 0 时向下取整至该倍数）。
     pub multiple_y: f32,
-    /// 内部展示标签。
     pub content_label: String,
-    /// 无障碍名称。
     pub label: String,
-    /// 绘制深度。
     pub z: f32,
 }
 
 impl ConstrainedBoxDesc {
-    /// 创建带目标纵横比的约束盒描述符。
     #[must_use]
     pub fn new(rect: Rect, aspect_ratio: f32) -> Self {
         Self {
@@ -62,7 +43,6 @@ impl ConstrainedBoxDesc {
         }
     }
 
-    /// 设置水平/垂直缩放系数。
     #[must_use]
     pub const fn with_scale(mut self, scale_x: f32, scale_y: f32) -> Self {
         self.scale_x = scale_x;
@@ -70,7 +50,6 @@ impl ConstrainedBoxDesc {
         self
     }
 
-    /// 设置尺寸对齐倍数。
     #[must_use]
     pub const fn with_multiples(mut self, multiple_x: f32, multiple_y: f32) -> Self {
         self.multiple_x = multiple_x;
@@ -78,21 +57,18 @@ impl ConstrainedBoxDesc {
         self
     }
 
-    /// 设置内部标签文本。
     #[must_use]
     pub fn with_content_label(mut self, text: impl Into<String>) -> Self {
         self.content_label = text.into();
         self
     }
 
-    /// 与 WinUI 3 WCT `ConstrainedBox` 1:1 像素对齐的默认样例描述符（16:9 约束盒）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, 16.0 / 9.0).with_content_label("16:9")
     }
 }
 
-/// 纯数学求解约束后的内部子盒矩形（居中放置于 `desc.rect` 内）。
 #[must_use]
 pub fn solve_constrained_rect(desc: &ConstrainedBoxDesc) -> Rect {
     let mut w = (desc.rect.width() * desc.scale_x.clamp(0.0, 1.0)).max(0.0);
@@ -118,12 +94,10 @@ pub fn solve_constrained_rect(desc: &ConstrainedBoxDesc) -> Rect {
     Rect::new(x, y, w.max(0.0), h.max(0.0))
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射约束盒图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_constrained_box(
     node: u64,
@@ -133,7 +107,6 @@ pub fn emit_constrained_box(
     emit_constrained_box_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射约束盒图元，并通过外部字形塑形回调绘制居中标签。
 #[must_use]
 pub fn emit_constrained_box_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

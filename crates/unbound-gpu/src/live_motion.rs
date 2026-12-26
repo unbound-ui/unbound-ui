@@ -1,46 +1,25 @@
-//! 实时动效（LiveMotion）全屏程序化 Vulkan 渲染管线。
-//!
-//! 复用 `backdrop.vert` 全屏三角形顶点着色器与 `live_motion.frag` 片元着色器，
-//! 通过 48 字节 Push Constants 驱动全部 10 款预设：零顶点缓冲、零描述符集、零每帧缓冲分配，
-//! 并以线性预乘 Alpha 混合叠加于底层 DWM 后景材质之上、业务 UI 之下。
-
 use ash::vk;
 
 use crate::device::{Gpu, GpuError};
 use crate::shader;
 
-/// 状态位：当前为深色主题。
 pub const LIVE_MOTION_FLAG_DARK: u32 = 1 << 0;
-/// 状态位：启用 3D 透视维度（仅支持 3D 的预设生效）。
 pub const LIVE_MOTION_FLAG_3D: u32 = 1 << 1;
-/// 状态位：启用 3D 缓慢旋转（仅 `LIVE_MOTION_FLAG_3D` 同时置位时生效）。
 pub const LIVE_MOTION_FLAG_ROTATE_3D: u32 = 1 << 2;
-/// 状态位：同步当前主题强调色。
 pub const LIVE_MOTION_FLAG_SYNC_ACCENT: u32 = 1 << 3;
-/// 状态位：当前为高对比度主题。
 pub const LIVE_MOTION_FLAG_HIGH_CONTRAST: u32 = 1 << 4;
 
-/// `LiveMotion` 全屏三角形片元着色器 Push Constants（严格 48 字节，`<= 128` 字节）。
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct LiveMotionPushConstants {
-    /// 目标视口物理像素尺寸 `(width, height)`。
     pub resolution: [f32; 2],
-    /// 连续动效相位秒数（已由 `LiveMotionClock` 完成速率与失焦放慢积分）。
     pub phase: f32,
-    /// 叠加层总体不透明度 `[0.0, 1.0]`。
     pub opacity: f32,
-    /// 可读性压暗遮罩强度 `[0.0, 1.0]`。
     pub scrim: f32,
-    /// 预设编号 `0..=9`。
     pub preset_id: u32,
-    /// 连续画面密度倍率（`0.4..=3.0`）。
     pub density: f32,
-    /// 保留字段（固定为 `0`，保持 48 字节对齐布局）。
     pub reserved: u32,
-    /// 主题强调色归一化 sRGB `[r, g, b]`。
     pub accent_rgb: [f32; 3],
-    /// 状态位掩码（`LIVE_MOTION_FLAG_*`）。
     pub flags: u32,
 }
 
@@ -51,7 +30,6 @@ const _: () = {
 };
 
 impl LiveMotionPushConstants {
-    /// 将 10 款内置预设字符串 ID 映射为着色器 `preset_id`（未知回退 `0 = vector_field`）。
     #[must_use]
     pub fn preset_index(preset_id: &str) -> u32 {
         match preset_id {
@@ -69,7 +47,6 @@ impl LiveMotionPushConstants {
         }
     }
 
-    /// 零拷贝视图，供 `vkCmdPushConstants` 直接提交。
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         // SAFETY: `LiveMotionPushConstants` 为 `#[repr(C)]` POD 结构体，无填充字节，
@@ -83,7 +60,6 @@ impl LiveMotionPushConstants {
     }
 }
 
-/// 缓存管线格式键。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct PipelineKey {
     color_format: vk::Format,
@@ -91,7 +67,6 @@ struct PipelineKey {
     has_glyph_weight: bool,
 }
 
-/// 轻量级 `LiveMotion` 全屏三角形 Vulkan 渲染管线（零描述符集、零顶点缓冲）。
 #[derive(Debug)]
 pub struct LiveMotionPipeline {
     layout: vk::PipelineLayout,
@@ -106,7 +81,6 @@ impl Default for LiveMotionPipeline {
 }
 
 impl LiveMotionPipeline {
-    /// 创建未编译管线的占位实例（首次渲染 `LiveMotion` 时按实际附件格式懒编译）。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -116,10 +90,6 @@ impl LiveMotionPipeline {
         }
     }
 
-    /// 确保当前管线与目标附件格式、字形权重 MRT 数量匹配。
-    ///
-    /// # Safety
-    /// 调用方须确保替换旧管线时不存在正在使用该管线的在飞命令缓冲（或已同步空闲）。
     pub unsafe fn ensure_pipeline(
         &mut self,
         gpu: &Gpu,
@@ -137,7 +107,6 @@ impl LiveMotionPipeline {
             return Ok(());
         }
 
-        // 先销毁旧管线再按新格式重建。
         unsafe {
             self.destroy(gpu);
         }
@@ -223,7 +192,6 @@ impl LiveMotionPipeline {
             .depth_test_enable(false)
             .depth_write_enable(false);
 
-        // 线性预乘 Alpha 混合（直接叠加于 DWM 透明后景或主题底板之上）。
         let color_blend_attachments = [
             vk::PipelineColorBlendAttachmentState::default()
                 .blend_enable(true)
@@ -289,10 +257,6 @@ impl LiveMotionPipeline {
         }
     }
 
-    /// 在已开启的动态渲染 Pass 内录制单次全屏三角形绘制（零顶点缓冲、零描述符集）。
-    ///
-    /// # Safety
-    /// 调用方须确保 `cmd` 处于活跃动态渲染 Pass 内，且已调用 [`Self::ensure_pipeline`]。
     pub unsafe fn record(
         &self,
         gpu: &Gpu,
@@ -331,10 +295,6 @@ impl LiveMotionPipeline {
         }
     }
 
-    /// 销毁管线与管线布局。
-    ///
-    /// # Safety
-    /// 调用方须确保设备空闲或已无在飞命令缓冲引用该管线。
     pub unsafe fn destroy(&mut self, gpu: &Gpu) {
         let device = &gpu.device;
         unsafe {

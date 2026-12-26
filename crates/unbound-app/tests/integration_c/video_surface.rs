@@ -1,5 +1,3 @@
-//! 视频表面无头集成测试（覆盖生命周期、零闪烁切换、Latest-Wins、显存 LRU 治理与视图能力边界）。
-
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, VideoSurfaceDesc,
     VideoSurfaceHandle, VideoSurfaceOp, VideoSurfaceState, VideoUploadTier, ViewBuilder,
@@ -18,7 +16,6 @@ const VIDEO_KEY_C: u64 = 1003;
 const ZERO_W_KEY: u64 = 1004;
 const ZERO_H_KEY: u64 = 1005;
 
-/// 构造合法的紧凑 NV12 测试帧载荷。
 fn make_nv12_frame(width: u32, height: u32, pts_us: i64, fill: u8) -> VideoFramePayload {
     let bytes = VideoPixelFormat::Nv12.estimated_source_vram_bytes(width, height) as usize;
     VideoFramePayload::from_nv12(
@@ -31,7 +28,6 @@ fn make_nv12_frame(width: u32, height: u32, pts_us: i64, fill: u8) -> VideoFrame
     .expect("valid nv12 frame")
 }
 
-/// 构造合法的紧凑 P010 测试帧载荷。
 fn make_p010_frame(width: u32, height: u32, pts_us: i64, fill: u8) -> VideoFramePayload {
     let bytes = VideoPixelFormat::P010.estimated_source_vram_bytes(width, height) as usize;
     VideoFramePayload::from_p010(
@@ -44,7 +40,6 @@ fn make_p010_frame(width: u32, height: u32, pts_us: i64, fill: u8) -> VideoFrame
     .expect("valid p010 frame")
 }
 
-/// 单视频表面测试应用，支持按需调整描述符与可见开关。
 struct SingleVideoApp;
 
 struct SingleVideoState {
@@ -92,7 +87,6 @@ impl Application for SingleVideoApp {
     }
 }
 
-/// 多路视频表面测试应用，用于在视口内动态挂载或隐藏不同通道。
 struct MultiVideoApp;
 
 struct MultiVideoState {
@@ -142,7 +136,6 @@ fn full_lifecycle_pending_ready_resizing_evicted_released_and_placeholder() {
     );
     rt.invalidate();
 
-    // 阶段 1：PendingFirstFrame 输出受控圆角占位图元，绝不发射 PRIM_IMAGE。
     let report1 = rt.frame(0.016);
     assert_eq!(report1.video_upload_tier, VideoUploadTier::HeadlessStub);
     assert!(report1.video_surface_ops.is_empty());
@@ -153,7 +146,6 @@ fn full_lifecycle_pending_ready_resizing_evicted_released_and_placeholder() {
         u32::from(Token::SURFACE_SUNKEN.raw())
     );
 
-    // 阶段 2：提交首帧并 commit 后进入 Ready，发射 PRIM_IMAGE 采样新槽位。
     let f1 = make_nv12_frame(640, 360, 1_000, 128);
     let vram_f1 = f1.estimated_vram_bytes();
     rt.asset_hub_mut()
@@ -196,7 +188,6 @@ fn full_lifecycle_pending_ready_resizing_evicted_released_and_placeholder() {
     assert_eq!(rt.scene().primitives[0].prim_type(), PrimType::Image);
     assert_eq!(rt.scene().primitives[0].border_token_or_tex, 48);
 
-    // 阶段 3：切换分辨率与格式进入 Resizing，提交新槽位后原子切换并返回旧槽位。
     let f2 = make_p010_frame(1280, 720, 2_000, 64);
     let vram_f2 = f2.estimated_vram_bytes();
     rt.asset_hub_mut()
@@ -238,7 +229,6 @@ fn full_lifecycle_pending_ready_resizing_evicted_released_and_placeholder() {
     );
     assert_eq!(old_slot, Some(48));
 
-    // 阶段 4：隐藏表面并收紧预算触发离屏 LRU 驱逐，转为 Evicted 后重回视口绘制占位图元。
     rt.state_mut().desc = None;
     rt.asset_hub_mut().set_video_vram_budget_bytes(1024);
     rt.invalidate();
@@ -260,7 +250,6 @@ fn full_lifecycle_pending_ready_resizing_evicted_released_and_placeholder() {
     );
     assert_eq!(rt.asset_hub().video_surface_slot(handle), None);
 
-    // 阶段 5：主动释放后转为 Released，视图绑定该句柄仍退化为受控占位图元。
     rt.asset_hub_mut().release_video_surface(handle);
     assert_eq!(
         rt.asset_hub().video_surface_state(handle),
@@ -302,7 +291,6 @@ fn format_and_resolution_switch_preserves_previous_slot_without_flicker() {
     assert_eq!(rt.scene().primitives[0].prim_type(), PrimType::Image);
     assert_eq!(rt.scene().primitives[0].border_token_or_tex, 48);
 
-    // 切至 P010 640x360：在 commit 之前，中间帧持续绘制旧槽位 48 实现零闪烁保帧。
     let p010 = make_p010_frame(640, 360, 200, 200);
     let p010_vram = p010.estimated_vram_bytes();
     rt.asset_hub_mut()
@@ -318,13 +306,11 @@ fn format_and_resolution_switch_preserves_previous_slot_without_flicker() {
         }
     ));
 
-    // 再跑一帧未 commit 的中间帧，画面依旧稳定绑定旧槽位 48 而非回退占位框。
     rt.invalidate();
     let _ = rt.frame(0.016);
     assert_eq!(rt.scene().primitives[0].prim_type(), PrimType::Image);
     assert_eq!(rt.scene().primitives[0].border_token_or_tex, 48);
 
-    // 新槽位 49 提交后返回旧槽位 48 供延迟销毁，下一帧原子切换至槽位 49。
     let stale = rt.asset_hub_mut().commit_video_surface_slot(
         handle,
         49,
@@ -346,7 +332,6 @@ fn burst_submission_uses_latest_wins_and_tracks_dropped_frames() {
     rt.state_mut().desc = Some(VideoSurfaceDesc::new(handle, Vec2::new(320.0, 180.0)));
     rt.invalidate();
 
-    // 在单帧消费前快速连续提交 5 帧，前 4 帧应被 Latest-Wins 覆盖并计入丢帧数。
     for i in 1..=5_i64 {
         let frame = make_nv12_frame(320, 180, i * 16_666, i as u8);
         rt.asset_hub_mut()
@@ -373,7 +358,6 @@ fn same_size_updates_avoid_layout_recompute_and_idle_frames_sleep() {
     rt.state_mut().desc = Some(VideoSurfaceDesc::new(handle, Vec2::new(320.0, 180.0)));
     rt.invalidate();
 
-    // 首帧建立布局并提交槽位 50。
     let first = make_nv12_frame(320, 180, 1_000, 10);
     let vram = first.estimated_vram_bytes();
     rt.asset_hub_mut()
@@ -390,7 +374,6 @@ fn same_size_updates_avoid_layout_recompute_and_idle_frames_sleep() {
     );
     let _ = rt.frame(0.016);
 
-    // 连续提交 3 帧同尺寸同格式视频：走原地更新且零布局重算。
     for step in 1..=3_u64 {
         let next = make_nv12_frame(320, 180, (step as i64 + 1) * 16_666, step as u8);
         rt.asset_hub_mut()
@@ -421,7 +404,6 @@ fn same_size_updates_avoid_layout_recompute_and_idle_frames_sleep() {
         assert_eq!(stale, None);
     }
 
-    // 无新帧到达时：video_surface_ops 为空、无脏标志、SceneDiff 保持 Identical（允许空闲休眠）。
     let idle_report = rt.frame(0.016);
     assert!(idle_report.video_surface_ops.is_empty());
     assert_eq!(idle_report.dirty, DirtyFlags::NONE);
@@ -438,12 +420,10 @@ fn multi_stream_vram_budget_evicts_offscreen_lru_and_recovers_seamlessly() {
 
     let sample = make_nv12_frame(640, 360, 0, 1);
     let single_vram = sample.estimated_vram_bytes();
-    // 预算恰好容纳 2 路视频，第 3 路进入时必须驱逐离屏最久的表面。
     let budget = single_vram * 2;
     rt.asset_hub_mut().set_video_vram_budget_bytes(budget);
     assert_eq!(rt.asset_hub().video_vram_budget_bytes(), budget);
 
-    // 第 1 帧：A 与 B 均在视口内可见并上传提交。
     rt.state_mut().visible = vec![(VIDEO_KEY_A, h_a), (VIDEO_KEY_B, h_b)];
     rt.asset_hub_mut()
         .submit_video_frame(h_a, make_nv12_frame(640, 360, 10, 1))
@@ -470,7 +450,6 @@ fn multi_stream_vram_budget_evicts_offscreen_lru_and_recovers_seamlessly() {
         single_vram,
     );
 
-    // 第 2 帧：A 离开视口，B 与 C 在视口内可见；C 提交后立即驱逐离屏的 A，且不误逐 B/C。
     rt.state_mut().visible = vec![(VIDEO_KEY_B, h_b), (VIDEO_KEY_C, h_c)];
     rt.asset_hub_mut()
         .submit_video_frame(h_c, make_nv12_frame(640, 360, 20, 3))
@@ -515,7 +494,6 @@ fn multi_stream_vram_budget_evicts_offscreen_lru_and_recovers_seamlessly() {
         Some(VideoSurfaceState::Ready { slot: 50, .. })
     ));
 
-    // 第 3 帧：A 重回视口（C 离屏）并收到新帧，应无缝重新分配槽位并恢复 Ready。
     rt.state_mut().visible = vec![(VIDEO_KEY_A, h_a), (VIDEO_KEY_B, h_b)];
     rt.asset_hub_mut()
         .submit_video_frame(h_a, make_nv12_frame(640, 360, 30, 4))
@@ -558,7 +536,6 @@ fn view_builder_video_surface_geometry_boundaries_focus_animation_and_inspector(
     rt.enable_debug_sanitizers(true);
     let handle = rt.asset_hub_mut().create_video_surface();
 
-    // 提交 16:9（640x360）视频并置为 Ready。
     let frame = make_nv12_frame(640, 360, 1_000, 99);
     let vram = frame.estimated_vram_bytes();
     rt.asset_hub_mut()
@@ -583,9 +560,7 @@ fn view_builder_video_surface_geometry_boundaries_focus_animation_and_inspector(
         vram,
     );
 
-    // 1. Contain 裁剪几何 + radius + opacity + 零宽/零高退化尺寸安全跳过 + Inspector 零违规。
     let _ = rt.frame(0.016);
-    // 零宽与零高节点均被安全跳过，仅存在主视频表面的 1 个 PRIM_IMAGE 图元。
     let image_prims: Vec<_> = rt
         .scene()
         .primitives
@@ -595,7 +570,6 @@ fn view_builder_video_surface_geometry_boundaries_focus_animation_and_inspector(
     assert_eq!(image_prims.len(), 1);
     let contain_prim = image_prims[0];
     assert_eq!(contain_prim.border_token_or_tex, 52);
-    // 16:9 放入 200x200 的 Contain：宽 200，高 112.5，垂直居中。
     assert!((contain_prim.size[0] - 200.0).abs() < 0.5);
     assert!((contain_prim.size[1] - 112.5).abs() < 0.5);
     assert_eq!(contain_prim.corner_radii, f16::pack_radii([12.0; 4]));
@@ -606,7 +580,6 @@ fn view_builder_video_surface_geometry_boundaries_focus_animation_and_inspector(
         rt.inspector().violations()
     );
 
-    // 2. 默认 interactive = false，点击视频表面不抢占键盘焦点。
     let _ = rt.dispatch(AppEvent::PointerDown {
         pos: Vec2::new(100.0, 100.0),
         target: None,
@@ -620,7 +593,6 @@ fn view_builder_video_surface_geometry_boundaries_focus_animation_and_inspector(
     });
     assert_eq!(rt.focus().focused(), None);
 
-    // 3. Cover 模式 + 自定义 sample_uv 验证。
     let custom_uv = Rect::new(0.25, 0.25, 0.5, 0.5);
     rt.state_mut().desc = Some(
         VideoSurfaceDesc::new(handle, Vec2::new(200.0, 200.0))
@@ -644,7 +616,6 @@ fn view_builder_video_surface_geometry_boundaries_focus_animation_and_inspector(
     assert!((payload.p1[0] - 0.75).abs() < 1e-4);
     assert!((payload.p1[1] - 0.75).abs() < 1e-4);
 
-    // 4. 容器缩放动画中间帧不触发目标纹理重建（无 UploadFrame 且槽位恒定）。
     for step_size in [
         Vec2::new(320.0, 180.0),
         Vec2::new(400.0, 225.0),

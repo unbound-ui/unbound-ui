@@ -1,5 +1,3 @@
-//! 提示与行为内置模块（已记忆弹窗决策、主窗口关闭行为、加载延迟防闪烁与 DevTools 策略）。
-
 use unbound_app::DevToolsPolicy;
 use unbound_app::mix_key;
 use unbound_app::prompt_decisions::{
@@ -39,7 +37,6 @@ pub(super) fn render_prompts_and_behavior_module(
     let generic_entries = merged_decisions.generic_list_entries(prompt_reg);
     let generic_count = generic_entries.len();
 
-    // ── 分节 1：已记忆弹窗决策（所见即所清，绝不包含 DedicatedControl 项）──
     page.section_with_header(
         mix_key(mod_key, 0x10),
         strings.prompts_section_remembered_title,
@@ -155,7 +152,6 @@ pub(super) fn render_prompts_and_behavior_module(
                         }
                     }
 
-                    // 未注册残留旧键（或无合法动作列表）：回退只读文案 + 「清除」按钮（副标题已含 action_id，不再重复挂 Neutral 胶囊）。
                     let orphan_title = rec.prompt_id.clone();
                     let orphan_subtitle =
                         format!("{} · {}", strings.prompts_badge_unregistered, rec.action_id);
@@ -186,12 +182,10 @@ pub(super) fn render_prompts_and_behavior_module(
         },
     );
 
-    // ── 分节 2：窗口与调试行为（全部使用 Select 下拉控件）──
     page.section(
         mix_key(mod_key, 0x20),
         strings.prompts_section_behavior_title,
         |section| {
-            // 2.1 关闭主窗口行为（仅当宿主声明支持托盘/关窗策略时展示，直连 PROMPT_ID_WINDOW_CLOSE SSOT）。
             if config.supports_window_close_policy {
                 let current_close = merged_decisions.window_close_action();
                 let close_selected = match current_close {
@@ -229,7 +223,6 @@ pub(super) fn render_prompts_and_behavior_module(
                 );
             }
 
-            // 2.2 UI 调试工具（DevTools）策略下拉 + 非禁用态轻量「打开 (F12)」按钮。
             let policy = store_devtools_policy(store);
             let devtools_selected = match policy {
                 DevToolsPolicy::Enabled => 0,
@@ -275,7 +268,6 @@ pub(super) fn render_prompts_and_behavior_module(
                 },
             );
 
-            // 2.3 全局加载占位延迟（单一控件 0..=1000ms，步进 50ms，默认 250ms；不受动画总开关锁死）。
             let base_loading = store_loading_feedback(store);
             let effective_delay_ms = base_loading.clamped_delay_ms();
             let slider_delay_ms = effective_delay_ms.min(MAX_LOADING_DELAY_UI_MS) as f32;
@@ -322,7 +314,6 @@ pub(super) fn render_prompts_and_behavior_module(
         },
     );
 
-    // 3. 宿主扩展插槽（额外行为行与底部扩展区块）。
     hooks.render_slot(
         page,
         SettingsExtensionSlot::ModuleExtraOptions(BuiltinSettingsModule::PromptsAndBehavior),

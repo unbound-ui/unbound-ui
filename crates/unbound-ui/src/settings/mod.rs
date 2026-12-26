@@ -1,12 +1,3 @@
-//! `unbound-ui` 门面层统一设置中心导出与可选 JSON 持久化适配器。
-//!
-//! 严格遵循 ADR-0062 与 ADR-0114 分层红线：
-//! - 核心引擎与唯一声明式设置中心入口（[`render_settings_view`] / [`SettingsViewBuilderExt`]）
-//!   保持纯内存、零磁盘 I/O；
-//! - 本模块在门面层提供完全可选的 [`FileSettingsPersistence`] 文件持久化适配器（支持原子刷盘、
-//!   `.corrupt` 损坏隔离与 `FutureSchemaVersion` 拒写保护，绝不 panic）、[`apply_settings_to_facade_context`] 同步辅助，
-//!   以及四大零重依赖运行时 Bridge 的确定性纯内存伪后端（[`bridges`]）。
-
 pub mod bridges;
 pub mod controller;
 pub mod persistence;
@@ -186,8 +177,6 @@ pub use unbound_widgets::{
 
 use crate::desktop::{AppContext, WakeHandle};
 
-/// 将 [`SettingsStore`] 中的主题、表面材质、圆角、有效窗口后景材质、后景效果强度、背景与实时动效设置、界面缩放与日期时间格式
-/// 统一同步至门面 [`AppContext`] 与全局格式器（高对比度或关闭系统透明效果时自动挂起窗口后景，不篡改持久化值）。
 pub fn apply_settings_to_facade_context(
     store: &SettingsStore,
     ctx: &mut AppContext,
@@ -219,11 +208,6 @@ pub fn apply_settings_to_facade_context(
     unbound_app::set_global_date_time_format(resolved);
 }
 
-/// 零样板构造面向当前可执行文件目录的默认安装产物桥接器，并在后台立即启动探测。
-///
-/// - 若安装目录不存在 `.unbound-installer-receipt.json`（开发态、便携版或未接入安装器），
-///   后台首检在单次 `metadata()` 后零子进程立即隐身；
-/// - 传入 [`WakeHandle`] 时，后台探测与批量变更完成后自动唤醒静止的窗口事件循环。
 #[must_use]
 pub fn create_default_install_artifacts_bridge(
     wake: Option<WakeHandle>,
@@ -236,17 +220,12 @@ pub fn create_default_install_artifacts_bridge(
     InstallArtifactsSettingsBridge::default_for_current_exe(on_wake)
 }
 
-/// 将窗口 [`WakeHandle`] 绑定到既有 [`InstallArtifactsSettingsBridge`]（便于 `on_start` 延迟绑定）。
 pub fn bind_install_artifacts_wake(bridge: &InstallArtifactsSettingsBridge, wake: WakeHandle) {
     bridge.set_wake_callback(Some(Arc::new(move || {
         wake.wake();
     })));
 }
 
-/// 统一路由单条 [`SettingsEvent`]：若为安装产物事件则交由 [`InstallArtifactsSettingsBridge`] 处理，
-/// 否则自动回落至纯内存 [`apply_event`] 归约。
-///
-/// 返回 `true` 表示该事件已由安装产物桥接器消费。
 pub fn route_settings_event_with_install_artifacts(
     bridge: &InstallArtifactsSettingsBridge,
     event: &SettingsEvent,
@@ -321,7 +300,6 @@ mod tests {
         assert!((loaded.store.builtin().display.ui_scale - 1.5).abs() < 1e-6);
         assert_eq!(loaded.store.builtin().language.locale, "zh-CN");
 
-        // 损坏 JSON 时必须隔离为 `.corrupt` 备份并安全回退默认值。
         assert!(fs::write(&path, "{ invalid json").is_ok());
         let recovered = disk
             .load(&pipeline)
@@ -517,7 +495,6 @@ mod tests {
             }
         }
 
-        // 先验证默认注册表（Footer 为空）时不渲染底部分隔线与置底容器（零高度）。
         let empty_footer_reg = SettingsRegistry::with_default_modules();
         let sidebar_key = mix_key(ROOT_KEY, 0x51de_ba20);
         let footer_divider_key = mix_key(sidebar_key, 0x30);
@@ -545,7 +522,6 @@ mod tests {
             "Footer container must not render when footer is empty"
         );
 
-        // 再验证扁平三段式分区（Experience -> Separator -> App Items -> Separator -> System，无静态分组头）与固定底栏。
         let mut reg = SettingsRegistry::with_default_modules();
         reg.register_module_in_zone(
             super::SettingsSidebarZone::App,
@@ -597,7 +573,6 @@ mod tests {
             "Projection should contain System zone modules"
         );
 
-        // 在矮窗（1280x360）下验证几何对齐、固定底栏与侧栏独立滚轮滚动。
         let mut h = KeyboardA11yHarness::new(SettingsFacadeTestApp { registry: reg }, 1280, 360);
         let _ = h.settle_frame();
 
@@ -650,7 +625,6 @@ mod tests {
             "Short window sidebar must produce vertical scroll overflow, got {scroll_max:?}"
         );
 
-        // 触发侧栏独立滚轮滚动，确认主列表向下滚动触达 System 末尾项 Updates，同时 Footer 保持静止。
         let updates_idx = h
             .state()
             .2
@@ -798,7 +772,6 @@ mod tests {
         let network_key = encode_action_key(KIND_NAV_MODULE, network_idx as u32);
         let updates_key = encode_action_key(KIND_NAV_MODULE, updates_idx as u32);
 
-        // 键盘 ArrowDown / ArrowUp 跳过 Separator 与 Header。
         h.runtime_mut().focus_node(Some(input_search_key));
         let _ = h.settle_frame();
         let bare = Modifiers::default();
@@ -817,7 +790,6 @@ mod tests {
         let _ = h.settle_frame();
         assert_eq!(h.focused(), Some(custom_shortcuts_key));
 
-        // 验证 KIND_NAV_MODULE 1:1 解码与点击激活。
         let mut vs_for_decode = h.state().1.clone();
         let decoded = SettingsActionDecoder::decode(
             updates_key,

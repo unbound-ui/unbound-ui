@@ -1,10 +1,3 @@
-//! 9-slice（九宫格）GPU 图元批发射与布局展开。
-//!
-//! 复用 `unbound-gpu` 现有 64B [`GpuPrimitiveInstance`]（[`PrimType::Image`]）与
-//! 48B [`GpuPayload`]（[`GpuPayload::image_sampled`]）内存协议，将九宫格边框/底板
-//! 零拷贝合批到既有 Bindless `u_atlas_rgba` Uber 渲染管线中，不新增额外着色器变体
-//! 也不打断同图集绘制合批。
-
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use unbound_math::Rect;
@@ -14,24 +7,17 @@ use crate::data::{
     ImageChannelMask, PrimType,
 };
 
-/// 单轴平铺模式允许生成的最大切片数上限（防止极端微小中心尺寸触发内存暴涨）。
 pub const MAX_NINE_SLICE_TILES_PER_AXIS: usize = 256;
 
-/// 9-slice 四边源纹理切片边距（纹素）。
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct NineSliceInsets {
-    /// 左边距（源纹理纹素）。
     pub left: f32,
-    /// 上边距（源纹理纹素）。
     pub top: f32,
-    /// 右边距（源纹理纹素）。
     pub right: f32,
-    /// 下边距（源纹理纹素）。
     pub bottom: f32,
 }
 
 impl NineSliceInsets {
-    /// 全零边距。
     pub const ZERO: Self = Self {
         left: 0.0,
         top: 0.0,
@@ -39,7 +25,6 @@ impl NineSliceInsets {
         bottom: 0.0,
     };
 
-    /// 以四边各自边距构造。
     #[inline]
     #[must_use]
     pub const fn new(left: f32, top: f32, right: f32, bottom: f32) -> Self {
@@ -51,21 +36,18 @@ impl NineSliceInsets {
         }
     }
 
-    /// 以四边一致的统一边距构造。
     #[inline]
     #[must_use]
     pub const fn uniform(value: f32) -> Self {
         Self::new(value, value, value, value)
     }
 
-    /// 以水平与垂直对称边距构造。
     #[inline]
     #[must_use]
     pub const fn symmetric(horizontal: f32, vertical: f32) -> Self {
         Self::new(horizontal, vertical, horizontal, vertical)
     }
 
-    /// 清洗非法数值（非有限或负值归零）。
     #[inline]
     #[must_use]
     pub fn sanitized(self) -> Self {
@@ -78,41 +60,27 @@ impl NineSliceInsets {
     }
 }
 
-/// 9-slice 边缘与中心区填充模式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum NineSliceFillMode {
-    /// 拉伸模式。
     #[default]
     Stretch,
-    /// 平铺模式（尾部按比例裁剪子区域 UV，兼容图集子纹理）。
     Tile,
 }
 
-/// 九宫格中单个切片的角色标识。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum NineSlicePatchRole {
-    /// 左上角。
     TopLeft,
-    /// 上边（仅水平拉伸/平铺）。
     Top,
-    /// 右上角。
     TopRight,
-    /// 左边（仅垂直拉伸/平铺）。
     Left,
-    /// 中心区。
     Center,
-    /// 右边（仅垂直拉伸/平铺）。
     Right,
-    /// 左下角。
     BottomLeft,
-    /// 下边（仅水平拉伸/平铺）。
     Bottom,
-    /// 右下角。
     BottomRight,
 }
 
 impl NineSlicePatchRole {
-    /// 是否属于四个固定角区。
     #[inline]
     #[must_use]
     pub const fn is_corner(self) -> bool {
@@ -123,40 +91,26 @@ impl NineSlicePatchRole {
     }
 }
 
-/// 单个九宫格切片的几何与 UV 输出。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct NineSlicePatch {
-    /// 切片角色。
     pub role: NineSlicePatchRole,
-    /// 目标坐标系包围盒。
     pub bounds: Rect,
-    /// 归一化纹理 UV `[u0, v0, u1, v1]`。
     pub uv: [f32; 4],
 }
 
-/// GPU 侧 9-slice（九宫格）渲染原语描述符。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct NineSlice {
-    /// 源精灵或纹理的像素尺寸 `[width, height]`。
     pub source_size: [f32; 2],
-    /// 源精灵在纹理或 `AtlasSet` 图集页中的归一化 UV `[u0, v0, u1, v1]`。
     pub source_uv: [f32; 4],
-    /// 四边源纹理切片边距（纹素）。
     pub insets: NineSliceInsets,
-    /// 中心区填充模式。
     pub center_mode: NineSliceFillMode,
-    /// 上下边填充模式。
     pub edge_x_mode: NineSliceFillMode,
-    /// 左右边填充模式。
     pub edge_y_mode: NineSliceFillMode,
-    /// 边角缩放保真倍率（默认 `1.0`）。
     pub scale: f32,
-    /// 是否绘制中心区。
     pub draw_center: bool,
 }
 
 impl NineSlice {
-    /// 使用完整纹理 UV `[0.0, 0.0, 1.0, 1.0]` 构造九宫格原语。
     #[inline]
     #[must_use]
     pub const fn new(source_size: [f32; 2], insets: NineSliceInsets) -> Self {
@@ -172,7 +126,6 @@ impl NineSlice {
         }
     }
 
-    /// 绑定图集子区域归一化 UV `[u0, v0, u1, v1]`。
     #[inline]
     #[must_use]
     pub const fn with_source_uv(mut self, source_uv: [f32; 4]) -> Self {
@@ -180,7 +133,6 @@ impl NineSlice {
         self
     }
 
-    /// 设置中心区填充模式。
     #[inline]
     #[must_use]
     pub const fn with_center_mode(mut self, mode: NineSliceFillMode) -> Self {
@@ -188,7 +140,6 @@ impl NineSlice {
         self
     }
 
-    /// 分别设置上下边缘（水平）与左右边缘（垂直）的填充模式。
     #[inline]
     #[must_use]
     pub const fn with_edge_modes(
@@ -201,7 +152,6 @@ impl NineSlice {
         self
     }
 
-    /// 设置边角缩放保真倍率。
     #[inline]
     #[must_use]
     pub const fn with_scale(mut self, scale: f32) -> Self {
@@ -209,7 +159,6 @@ impl NineSlice {
         self
     }
 
-    /// 设置是否绘制中心区。
     #[inline]
     #[must_use]
     pub const fn with_draw_center(mut self, draw_center: bool) -> Self {
@@ -217,7 +166,6 @@ impl NineSlice {
         self
     }
 
-    /// 展开九宫格在目标矩形 `target` 内的全部有效切片。
     #[must_use]
     pub fn layout_patches(&self, target: Rect) -> Vec<NineSlicePatch> {
         let src_w = self.source_size[0];
@@ -340,10 +288,6 @@ impl NineSlice {
         patches
     }
 
-    /// 将当前九宫格直接发射为可提交至 `SceneUpload` 的 [`GpuPrimitiveInstance`] 与 [`GpuPayload`] 列表。
-    ///
-    /// 每个切片复用 [`PrimType::Image`]，并将 Bindless 图集层号写入 `border_token_or_tex`，
-    /// 将归一化子区域 UV 写入 `extra_payload_idx` 指向的 [`GpuPayload`]。
     #[must_use]
     pub fn emit_gpu_primitives(
         &self,
@@ -387,29 +331,19 @@ impl NineSlice {
     }
 }
 
-/// 九宫格发射为 GPU 图元时的渲染状态参数。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct NineSliceEmitParams {
-    /// 目标 Bindless RGBA 纹理/图集槽位（`0..48` 为 `AtlasSet::rgba` 内部页，`48..560` 为外部槽位）。
     pub bindless_slot: u32,
-    /// `payloads` 数组中的起始偏移索引。
     pub base_payload_idx: u32,
-    /// 变换表索引。
     pub transform_idx: u32,
-    /// 裁剪节点索引（默认 [`CLIP_NONE`]）。
     pub clip_idx: u32,
-    /// 16 位归一化深度序号。
     pub z_order: u16,
-    /// 不透明度 `[0.0, 1.0]`。
     pub opacity: f32,
-    /// 混合模式。
     pub blend: BlendMode,
-    /// 采样过滤模式。
     pub filter: ExternalTextureFilter,
 }
 
 impl NineSliceEmitParams {
-    /// 以指定 Bindless 槽位与起始载荷偏移构造默认发射参数。
     #[inline]
     #[must_use]
     pub const fn new(bindless_slot: u32, base_payload_idx: u32) -> Self {
@@ -523,7 +457,6 @@ mod tests {
             assert_eq!(prim.border_token_or_tex, 3);
             assert_eq!(prim.extra_payload_idx, 100 + i as u32);
         }
-        // 中心切片的 UV 应映射到源子区域 [0.0..0.5] 的中间段。
         assert!((payloads[4].p0[0] - (12.0 / 64.0) * 0.5).abs() <= 1e-5);
         assert!((payloads[4].p1[0] - (52.0 / 64.0) * 0.5).abs() <= 1e-5);
     }

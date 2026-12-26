@@ -1,27 +1,8 @@
-//! 位图彩色层（CBDT / PNG / JPEG）的端到端断言，按系统字体可用性跳过。
-//!
-//! ## 夹具策略
-//!
-//! 不把字体塞进仓库，也不假设 CI 装了它。先用 DirectWrite 扫一遍系统字体
-//! 集合，找声明支持 PNG / JPEG 层的家族：
-//!
-//! * 找到 →用它渲染一个 Emoji，断言落 RGBA8 图集且零回退；
-//! * 找不到 → 打印跳过原因并返回。这是**按需跳过**，不是假通过：跳过的
-//!   那一次没有任何断言被执行，输出里会明确写出为什么。
-//!
-//! 合成算法本身（over 顺序、直通 alpha、包围盒）由 `color_composite.rs` 的
-//! `*_bitmap_*` 一组覆盖，那一组只喂像素、不依赖字体，因此在任何机器上都真跑。
-//!
-//! 本机（开发机）实测：`seguiemj.ttf` 全是 COLR 矢量层，`find_bitmap_color_family`
-//! 返回 `None`，所以这一组在此处走的是跳过分支；位图分支的可测部分压在
-//! `classify_layer_format` 的单元测试与 `bgra_premul_to_rgba` 的换算测试上。
-
 use unbound_math::Vec2;
 use unbound_text::{
     AtlasTarget, DirectWriteRasterizer, EmojiPresentation, GlyphCache, TextEngine, TextStyle,
 };
 
-/// 不透明像素里带真实色相的比例。位图层的颜色来自像素本身，不是实色染色。
 fn chroma_ratio(data: &[u8]) -> f32 {
     let mut opaque = 0usize;
     let mut colored = 0usize;
@@ -102,10 +83,6 @@ fn bitmap_color_layer_composites_when_a_bitmap_font_is_installed() {
     assert!(report.rgba_atlas_allocated);
 }
 
-/// 探测本身要给出可读结论，而不是静默返回空。
-///
-/// 这条测试始终通过，但会打印本机的探测结果——`find_bitmap_color_family`
-/// 失效时（例如永远返回 `None`）能从测试输出里直接看出来。
 #[test]
 fn bitmap_color_font_probe_reports_a_result() {
     let Some(rasterizer) = DirectWriteRasterizer::new() else {

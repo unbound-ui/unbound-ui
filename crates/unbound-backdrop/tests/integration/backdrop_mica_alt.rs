@@ -1,12 +1,3 @@
-//! 云母变体（Mica Alt）的组合解析穷举测试。
-//!
-//! 云母变体与标准云母共享同一档门槛（Windows 11 22H2）与同一个自绘变体，
-//! 但它向系统请求的是另一档材质值。这套测试把「材质种类 × 来源 × 平台能力」
-//! 的每个格子都钉死成字面期望：实际生效的组合、回退原因、机器能力不足的原因、
-//! 请求的系统材质、清屏 alpha、根背景透明性与自绘纹理的有无。
-//!
-//! 期望值全部手写，不从被测实现反推：因此这些断言是独立的事实来源。
-
 use unbound_backdrop::{
     BackdropCapabilities, BackdropCompositeAlpha, BackdropInputs, BackdropPlan, BackdropSelection,
     BackdropSource, DwmMaterial, FallbackReason, MaterialKind, NATIVE_MICA_MIN_BUILD, PixelRect,
@@ -14,36 +5,22 @@ use unbound_backdrop::{
     system_material_request,
 };
 
-/// 主屏物理矩形。
 const SCREEN: PixelRect = PixelRect::new(0, 0, 1920, 1080);
 
-/// 客户区物理矩形：落在主屏之内，保证自绘纹理可以生成。
 const WINDOW: PixelRect = PixelRect::new(480, 270, 960, 540);
 
-/// 一条来源期望：某个能力档下、某个来源档的实际结论。
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct SourceExpectation {
-    /// 实际生效的来源。
     source: BackdropSource,
-    /// 回退原因。
     fallback: Option<FallbackReason>,
-    /// 机器能力不足的原因。
     unavailable: Option<UnavailableReason>,
-    /// 计划请求的系统材质。
     material: DwmMaterial,
-    /// 清屏 alpha。
     clear_alpha: f32,
-    /// 是否生成自绘纹理。
     has_texture: bool,
-    /// 自绘纹理就绪时的根背景透明性。
     root_transparent_ready: bool,
-    /// 自绘纹理尚未就绪时的根背景透明性。
     root_transparent_not_ready: bool,
 }
 
-/// 原生路径成立时的期望：请求云母变体材质、清屏全透明、不生成纹理。
-///
-/// 「自动」与「系统原生」两个来源在原生路径可用时落到同一个结论。
 const NATIVE_AVAILABLE: SourceExpectation = SourceExpectation {
     source: BackdropSource::Native,
     fallback: None,
@@ -55,7 +32,6 @@ const NATIVE_AVAILABLE: SourceExpectation = SourceExpectation {
     root_transparent_not_ready: true,
 };
 
-/// 「自动」来源在原生不可用时的期望：改走自绘，并说明为什么被降级。
 const AUTO_FALLBACK: SourceExpectation = SourceExpectation {
     source: BackdropSource::SelfDrawn,
     fallback: Some(FallbackReason::NativeUnavailable {
@@ -69,7 +45,6 @@ const AUTO_FALLBACK: SourceExpectation = SourceExpectation {
     root_transparent_not_ready: false,
 };
 
-/// 「引擎自绘」来源的期望：任何机器上都走自绘，不请求任何系统材质。
 const SELF_DRAWN: SourceExpectation = SourceExpectation {
     source: BackdropSource::SelfDrawn,
     fallback: None,
@@ -81,7 +56,6 @@ const SELF_DRAWN: SourceExpectation = SourceExpectation {
     root_transparent_not_ready: false,
 };
 
-/// 「系统原生」来源在机器承载不了时的期望：改走自绘，并给出能力不足的原因。
 fn native_unavailable(reason: UnavailableReason) -> SourceExpectation {
     SourceExpectation {
         source: BackdropSource::SelfDrawn,
@@ -95,20 +69,14 @@ fn native_unavailable(reason: UnavailableReason) -> SourceExpectation {
     }
 }
 
-/// 一档平台能力用例。
 #[derive(Clone, Copy, Debug)]
 struct CapabilityCase {
-    /// 用例名称，仅用于断言消息。
     name: &'static str,
-    /// 系统构建号。
     build: Option<u32>,
-    /// 表面是否支持预乘合成。
     premultiplied: bool,
-    /// 三个来源档的期望，顺序与 [`BackdropSource::ALL`] 一致。
     rows: [SourceExpectation; 3],
 }
 
-/// 能力矩阵：构建号未知、门槛下沿、门槛上沿与实验档门槛两侧，各带预乘合成开关。
 fn capability_cases() -> Vec<CapabilityCase> {
     vec![
         CapabilityCase {
@@ -190,7 +158,6 @@ fn capability_cases() -> Vec<CapabilityCase> {
     ]
 }
 
-/// 造一份计划输入。
 fn inputs(
     material: MaterialKind,
     source: BackdropSource,
@@ -214,7 +181,6 @@ fn inputs(
     }
 }
 
-/// 云母变体在能力矩阵的每个格子上都给出预期结论。
 #[test]
 fn mica_alt_resolves_every_capability_and_source_case() {
     let mut checked = 0usize;
@@ -263,7 +229,6 @@ fn mica_alt_resolves_every_capability_and_source_case() {
     );
 }
 
-/// 云母变体与标准云母共享门槛与自绘变体，因此两者的原生可用性必须一致。
 #[test]
 fn mica_alt_shares_the_gate_with_standard_mica() {
     assert_eq!(
@@ -325,7 +290,6 @@ fn mica_alt_shares_the_gate_with_standard_mica() {
     }
 }
 
-/// 云母变体向系统请求自己的那一档材质值，与标准云母互不混淆。
 #[test]
 fn mica_alt_requests_its_own_system_material() {
     assert_eq!(
@@ -360,8 +324,6 @@ fn mica_alt_requests_its_own_system_material() {
     );
 }
 
-/// 云母变体与标准云母在自绘路径上共享同一套几何与纹理参数，只有材质（色调配方）
-/// 不同：清屏 alpha、根背景透明性与系统材质请求都必须一致。
 #[test]
 fn mica_alt_and_standard_mica_agree_on_the_self_drawn_path() {
     for case in capability_cases() {
@@ -420,7 +382,6 @@ fn mica_alt_and_standard_mica_agree_on_the_self_drawn_path() {
     }
 }
 
-/// 自绘路径的纹理依赖窗口与主屏几何：几何未知时没有纹理，路径本身不变。
 #[test]
 fn the_self_drawn_texture_needs_known_geometry() {
     let mut input = inputs(
@@ -441,7 +402,6 @@ fn the_self_drawn_texture_needs_known_geometry() {
     assert_eq!(plan.material, DwmMaterial::None);
 }
 
-/// 在材质之间切换不得改变表面合成方式：交换链在启动时一次性建好。
 #[test]
 fn switching_between_mica_and_mica_alt_keeps_the_surface_composition() {
     for case in capability_cases() {

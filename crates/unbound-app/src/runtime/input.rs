@@ -1,5 +1,3 @@
-//! `AppRuntime` 的 `input` 域实现（为后续并行工单 `[5/6]` 自动失焦与未消费事件路由预留正交边界）。
-
 use crate::ActiveContextMenuSliderDrag;
 use crate::ActiveFlyoutResizeDrag;
 use crate::AppEvent;
@@ -53,7 +51,6 @@ use unbound_workspace::ActiveDragKind;
 use unbound_world::NodeId;
 
 impl<A: Application> AppRuntime<A> {
-    /// 清除所有进行中的快捷键和弦前缀（通常在窗口失焦或用户取消操作时调用）。
     pub fn clear_shortcut_pending(&mut self) {
         self.shortcut_engine.clear_pending_sequence();
         self.passthrough_shortcut_engine.clear_pending_sequence();
@@ -67,7 +64,6 @@ impl<A: Application> AppRuntime<A> {
                 .contains(&"TextInput");
     }
 
-    /// 设置当前激活的快捷键作用域（`"TextInput"`、`"Modal"` 等）。
     pub fn set_key_context(&mut self, context: Option<&str>) {
         self.key_context = context.map(str::to_owned);
         self.sync_text_input_key_context();
@@ -75,20 +71,17 @@ impl<A: Application> AppRuntime<A> {
         self.passthrough_shortcut_engine.clear_pending_sequence();
     }
 
-    /// 返回运行时快捷键上下文栈。
     #[must_use]
     pub const fn shortcut_context_stack(&self) -> &ShortcutContextStack {
         &self.shortcut_context_stack
     }
 
-    /// 可变访问运行时快捷键上下文栈，并在变更时清除挂起序列。
     pub fn shortcut_context_stack_mut(&mut self) -> &mut ShortcutContextStack {
         self.shortcut_engine.clear_pending_sequence();
         self.passthrough_shortcut_engine.clear_pending_sequence();
         &mut self.shortcut_context_stack
     }
 
-    /// 整体更新运行时快捷键上下文栈。
     pub fn set_shortcut_context_stack(&mut self, stack: ShortcutContextStack) {
         self.shortcut_context_stack = stack;
         self.sync_text_input_key_context();
@@ -96,7 +89,6 @@ impl<A: Application> AppRuntime<A> {
         self.passthrough_shortcut_engine.clear_pending_sequence();
     }
 
-    /// 查询某条命令当前的快捷键文案。
     #[must_use]
     pub fn shortcut_label_for(&self, id: &str) -> Option<String> {
         self.command_registry
@@ -111,7 +103,6 @@ impl<A: Application> AppRuntime<A> {
         );
     }
 
-    /// 返回当前帧合并后的完整活跃快捷键上下文栈（包含显式上下文栈、`FocusScope` 祖先链与聚焦 `FocusNode::shortcut_context`）。
     #[must_use]
     pub fn active_shortcut_context_stack(&self) -> ShortcutContextStack {
         self.collect_active_shortcut_context_stack()
@@ -165,7 +156,6 @@ impl<A: Application> AppRuntime<A> {
         dirty
     }
 
-    /// 构造带当前修饰键位的滚轮快捷键和弦。
     fn build_wheel_chord(&self, delta: Vec2) -> Option<InputChord> {
         let dir = if delta.y.abs() >= delta.x.abs() {
             if delta.y > 0.0 {
@@ -190,7 +180,6 @@ impl<A: Application> AppRuntime<A> {
         Some(chord)
     }
 
-    /// 查询当前聚焦控件是否处于 `HotkeyInputState::recording` 录制态。
     fn is_hotkey_recording(&self) -> bool {
         self.ctx.focused_raw().is_some_and(|fk| {
             self.widget_state
@@ -200,7 +189,6 @@ impl<A: Application> AppRuntime<A> {
         })
     }
 
-    /// 在录制态下将鼠标/滚轮输入直接馈送至聚焦的 `HotkeyInputState`。
     fn try_record_hotkey_input(&mut self, chord: InputChord) -> bool {
         let Some(focused_key) = self.ctx.focused_raw() else {
             return false;
@@ -223,7 +211,6 @@ impl<A: Application> AppRuntime<A> {
         )
     }
 
-    /// 反解命中节点对应的指针目标上下文（优先查本帧显式注册表，其次回退 `TabsDesc` 可关闭标签）。
     fn resolve_pointer_target_context(&self, node: u64) -> Option<PointerTargetContext> {
         if let Some(target) = self.pointer_target_contexts.get(&node) {
             return Some(target.clone());
@@ -236,7 +223,6 @@ impl<A: Application> AppRuntime<A> {
         None
     }
 
-    /// 收集当前快捷键上下文并附带最内层的指针命中目标上下文。
     pub(crate) fn collect_shortcut_contexts_with_pointer(
         &self,
         pointer_target: Option<&PointerTargetContext>,
@@ -256,7 +242,6 @@ impl<A: Application> AppRuntime<A> {
         contexts
     }
 
-    /// 检查给定和弦在当前上下文集合中是否存在有效绑定（用于中键自动滚动抑制等预判）。
     fn has_matching_shortcut_binding(
         &self,
         chord: InputChord,
@@ -303,7 +288,6 @@ impl<A: Application> AppRuntime<A> {
         false
     }
 
-    /// 判断当前是否应抑制指针悬停驱动的托管 Tooltip（指针按下、捕获或直接操纵拖拽期间）。
     pub(crate) fn is_pointer_tooltip_suppressed(&self) -> bool {
         self.router.pointer().pressed().is_some()
             || self.router.pointer().capture().is_some()
@@ -381,30 +365,24 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 返回运行时当前生效的框架级左键单击误触冷却时长（毫秒，`0` 表示关闭）。
     #[must_use]
     pub const fn single_click_cooldown_ms(&self) -> u32 {
         self.ctx.single_click_cooldown_ms
     }
 
-    /// 直接覆写运行时框架级左键单击误触冷却时长（毫秒，`0` 表示关闭），并立即热同步至输入路由器。
     pub fn set_single_click_cooldown_ms(&mut self, cooldown_ms: u32) {
         self.ctx.single_click_cooldown_ms = cooldown_ms;
         let _ = self.ctx.take_pending_single_click_cooldown_ms();
         self.router.set_single_click_cooldown_ms(cooldown_ms);
     }
 
-    /// 消费 [`AppContext`] 中排队的左键单击误触冷却更新并同步至 [`Router`]。
     pub(crate) fn sync_pointer_cooldown_from_context(&mut self) {
         if let Some(cooldown_ms) = self.ctx.take_pending_single_click_cooldown_ms() {
             self.router.set_single_click_cooldown_ms(cooldown_ms);
         }
     }
 
-    /// 移动指针，产生悬停 / 移动事件。
     pub fn pointer_move(&mut self, pos: Vec2) -> DirtyFlags {
-        // 无论 DevTools 是否短路消费移动事件，都同步更新路由器最近坐标，
-        // 杜绝后续 `set_regions` 重放进入面板前的陈旧宿主坐标导致光标闪烁。
         self.router.set_last_position(pos);
         if self.performance.managed_overlay
             && self.performance.is_overlay_visible()
@@ -532,7 +510,6 @@ impl<A: Application> AppRuntime<A> {
         if self.router.pointer().capture().is_none() && !self.popup_resize_session.is_dragging() {
             self.app_cursor_override = None;
         }
-        // 同步路由器悬停态至 `ctx`，确保 `reduce_pointer` 与渲染层读取最新悬停目标。
         self.sync_router_context();
         let synced_cursor = self.ctx.cursor;
         if let Some(event) = event {
@@ -594,7 +571,6 @@ impl<A: Application> AppRuntime<A> {
             {
                 nested_hover_changed = true;
             }
-            // 悬停页脚键盘图标展开快捷键弹窗时主动折叠当前级联子菜单，避免双二级浮层遮挡。
             if menu.footer_popover.open
                 && (!was_open || menu.footer_popover.close_deadline_ms.is_none())
                 && self
@@ -640,7 +616,6 @@ impl<A: Application> AppRuntime<A> {
         flags
     }
 
-    /// 按下 `button`。
     pub fn pointer_down(&mut self, pos: Vec2, button: PointerButton) -> DirtyFlags {
         if let Some(flags) = self.handle_exploded_hud_pointer_down(pos, button) {
             return flags;
@@ -718,8 +693,6 @@ impl<A: Application> AppRuntime<A> {
             && !bypass_outside_light_dismiss_cooldown
             && self.router.is_left_click_in_cooldown(self.time)
         {
-            // 框架级左键单击误触冷却前置统一闸门：在浮层轻关闭与鼠标快捷键之前拦截微动连击，
-            // 并置位成对释放吞噬标记，不刷新双击时间与点击计数。
             self.ctx.pointer = if exploded_resolved {
                 exploded_host_pos
             } else {
@@ -744,7 +717,6 @@ impl<A: Application> AppRuntime<A> {
             && is_perf_monitor_key(hit_node)
         {
             if button != PointerButton::Left {
-                // 非穿透模式下同步消费右键与中键，避免穿透至底层误弹业务右键菜单或触发自动滚屏。
                 self.suppress_pointer_up_button = Some(button);
                 self.ctx.pointer = self.to_host_pointer(pos);
                 return DirtyFlags::NONE;
@@ -836,7 +808,6 @@ impl<A: Application> AppRuntime<A> {
                 self.mark(consumed_flags);
                 return consumed_flags;
             }
-            // 点击胶囊外部区域不阻断业务点击，同时让胶囊立即开始收起。
             self.ctx.begin_scale_osd_fade_out();
             self.force_rebuild = true;
             flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
@@ -862,8 +833,6 @@ impl<A: Application> AppRuntime<A> {
                             .iter()
                             .any(|lvl| lvl.rect.contains_point(host_pos))
                 });
-            // 内置文本右键菜单打开在顶层 Toast（LayerTier::GlobalNotice）上方或重叠区时，
-            // 优先按稳定语义 MenuItemId 响应 Copy/Select All，避免被顶层 Toast 命中截断。
             if button == PointerButton::Left
                 && let Some(item_id) = hit_item_id
                 && let Some(menu) = self.builtin_text_context_menu.take()
@@ -884,9 +853,6 @@ impl<A: Application> AppRuntime<A> {
         if self.dismiss_managed_tooltip(false) {
             flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
         }
-        // 前置轻退 Z 序感知：先解析顶层命中节点所属浮层类型与有效 Z 序。
-        // 命中 `OverlayKind::Toast` 时跳过底层外部几何轻退；命中更高 Z 档非 Toast 浮层时
-        // 禁止将几何投影误判为命中底层控件（ADR-0150）。
         let top_hit_node = if exploded_resolved {
             self.router
                 .pick_resolved(exploded_host_pos)
@@ -1156,9 +1122,6 @@ impl<A: Application> AppRuntime<A> {
                 for node in closed_nodes {
                     flags = flags.merge(self.dispatch(AppEvent::OverlayDismissed { node }));
                 }
-                // 仅在左键且本次级联实际关闭了至少一个非 Tooltip 且非透传浮层（或已关闭 Select 弹层）时
-                // 才吸收本次外部点击，防止穿透误触发下层按钮；右键/中键触发轻退时不吞噬后续事件路由，
-                // 使右键空白处能够“关闭旧弹层 + 正常打开新上下文菜单”。
                 if consumes_outside_pointer
                     || (button == PointerButton::Left && select_popup_dismissed)
                 {
@@ -1177,9 +1140,6 @@ impl<A: Application> AppRuntime<A> {
             self.mark(flags.merge(DirtyFlags::PAINT));
             return flags;
         }
-        // 若栈中存在模态浮层，按真实有效 Z 序（ViewBuilder::effective_overlay_z）结合屏障契约
-        // `is_node_inert_for_barrier` 判断：凡处于最高模态层及其上方（含先于 Modal 入栈的 TopMost Toast）
-        // 且命中其边界或子树的浮层一律放行，仅阻断位于模态下方的底层指针事件穿透。
         if !select_popup_hit
             && self.active_context_menu_slider_drag.is_none()
             && !self.pointer_hits_top_light_dismiss_overlay_subtree(effective_pos)
@@ -1338,7 +1298,6 @@ impl<A: Application> AppRuntime<A> {
             && !self.last_pointer_down_stopped
             && self.drag_arbitrator.allows_middle_auto_scroll()
         {
-            // 对齐 Chrome：中键点击滚动条轨道时直接跳转到对应位置，不启动中键自动滚动。
             if self.try_jump_scrollbar_track(pos) {
                 let _ = self.router.cancel();
                 self.last_pointer_down_target = None;
@@ -1389,7 +1348,6 @@ impl<A: Application> AppRuntime<A> {
         flags
     }
 
-    /// 释放 `button`。
     pub fn pointer_up(&mut self, pos: Vec2, button: PointerButton) -> DirtyFlags {
         if button == PointerButton::Left && self.performance.is_dragging() {
             self.performance.update_drag(pos);
@@ -1586,7 +1544,6 @@ impl<A: Application> AppRuntime<A> {
             }
             let _ = self.router.cancel();
             if button == PointerButton::Left {
-                // 左键鼠标快捷键消费完成后写入单击冷却锚点，防止随后的硬件微动连击二次触发快捷键。
                 self.router.record_left_click_release(self.time);
             }
             if had_locked_layer {
@@ -1658,11 +1615,6 @@ impl<A: Application> AppRuntime<A> {
         flags
     }
 
-    /// 取消指针捕获且不合成点击事件。
-    ///
-    /// 按下中途失焦的 host 必须丢弃捕获：释放事件永远不会到达，
-    /// 下一次 `pointer_up` 绝不能把被放弃的按下变成一次激活。
-    ///
     pub fn cancel_pointer(&mut self) -> DirtyFlags {
         self.suppress_pointer_up_button = None;
         self.overlays.clear_dismissed_gesture();
@@ -1708,9 +1660,6 @@ impl<A: Application> AppRuntime<A> {
         flags
     }
 
-    /// 在启动原生系统外拖（如 Win32 `DoDragDrop`）前将底层指针按压态和平滑交接给外拖模态循环：
-    /// 仅清理底层按压/悬停/滚动条与框架内部拖动态并标记外拖接管，**绝不**向应用层派发
-    /// `AppEvent::PointerCancel`，避免误杀正在进行的内部拖拽会话。
     pub fn handoff_pointer_to_outbound_drag(&mut self) -> DirtyFlags {
         self.outbound_drag_active = true;
         let _ = self.cancel_active_panel_stack_drag();
@@ -1724,7 +1673,6 @@ impl<A: Application> AppRuntime<A> {
         self.clear_exploded_capture_and_gestures();
         self.exit_auto_scroll();
         self.clear_edge_autoscroll();
-        // 清理底层 router 的按下与捕获态，但丢弃返回事件，不派发 `AppEvent::PointerCancel`。
         let _ = self.router.cancel();
         self.sync_router_context();
         let mut flags = self.cleanup_internal_pointer_drags();
@@ -1737,23 +1685,10 @@ impl<A: Application> AppRuntime<A> {
         flags
     }
 
-    /// 在 `pos` 处触发一次滚轮滚动。
-    ///
-    /// 增量按从顶层到底层的顺序遍历命中栈。每个处理器通过 [`AppContext::consume_scroll`]
-    /// 报告其消费量；剩余部分继续提供给下层祖先，使滚动区域滚到底后将滚轮交给
-    /// 后方页面。返回 [`Propagation::Stop`] 的处理器会立即终止链条。
-    ///
-    ///
     pub fn wheel(&mut self, pos: Vec2, delta: Vec2) -> DirtyFlags {
         self.wheel_consumed(pos, delta).0
     }
 
-    /// 在 `pos` 处触发一次滚轮事件，并返回 `(脏标记, 是否已被消费)`。
-    ///
-    /// 按画布/3D 视口优先仲裁策略（ADR-0081）：当按住 `Ctrl` 键时跳过常规滚动区，
-    /// 优先将滚轮交给交互式 3D 视口、画布或应用层 `AppEvent::Wheel` 处理器以及快捷键引擎；
-    /// 仅当事件未被上述任何目标消费且 `scale_osd_config().ctrl_wheel_zoom` 为 `true` 时，
-    /// 才回落执行全局 `step_ui_scale` 并唤醒界面缩放浮层。
     pub fn wheel_consumed(&mut self, pos: Vec2, delta: Vec2) -> (DirtyFlags, bool) {
         if let Some(flags) = self.handle_exploded_hud_wheel(pos, delta) {
             return (flags, true);
@@ -1797,7 +1732,6 @@ impl<A: Application> AppRuntime<A> {
         };
         let wheel_top_hit_node = wheel_top_hit.map(|(node, _, _)| node);
         let overlay_blocks_wheel = self.window_content_overlay.blocks_workspace_wheel(pos);
-        // Q3=A：`resolve_wheel_occlusion`（顶层命中 HitLayer / overlay_blocks_wheel）严格先于 HitRegion::CONSUME_WHEEL。
         let top_hit_occluded = wheel_top_hit.is_some_and(|(node, _, layer)| {
             self.resolve_wheel_occlusion(node, None, layer, pos, exploded_wheel_resolved)
                 .blocked
@@ -1909,9 +1843,7 @@ impl<A: Application> AppRuntime<A> {
                 };
                 match &target {
                     crate::runtime::scroll::ScrollTarget::Logical(_) => {
-                        // User-Interrupt-Wins：用户在虚拟视口触发滚轮时立即作废该区域的待恢复票据。
                         self.scroll_persistence.cancel_on_user_interrupt(area_id);
-                        // 严禁按逻辑总尺寸或压缩比缩放，直接向宿主回传原始像素增量。
                         let delta_px =
                             Vec2::new(-effective_delta.x * 44.0, -effective_delta.y * 44.0);
                         if target.logical_can_scroll_delta(delta_px) {
@@ -1929,7 +1861,6 @@ impl<A: Application> AppRuntime<A> {
                         }
                     }
                     crate::runtime::scroll::ScrollTarget::Physical(area) => {
-                        // User-Interrupt-Wins：用户对视口触发滚轮时立即作废该区域的待恢复票据。
                         self.scroll_persistence.cancel_on_user_interrupt(area_id);
                         let desc = area.to_scroll_view_desc();
                         let step_px =
@@ -1958,8 +1889,6 @@ impl<A: Application> AppRuntime<A> {
                         }
                     }
                 }
-                // 对齐 CSS `overscroll-behavior: contain` 与模态 Portal 隔离（Q3=A）：
-                // 物理滚动区与虚拟逻辑视口在边界处共享同一硬停与链式冒泡契约。
                 let is_modal_portal_boundary = occlusion.in_portal
                     && self.is_scroll_target_modal_portal_boundary(
                         area_id,
@@ -1976,8 +1905,6 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
         }
-        // 路由器的命中路径借用 `self.router`，先物化为节点键以结束可变借用，
-        // 才能继续查询世界树并沿逻辑父链展开冒泡路径。
         let hit_nodes: Vec<u64> = if exploded_wheel_resolved {
             self.router
                 .wheel_resolved(delta, screen_pos, pos)
@@ -1994,8 +1921,6 @@ impl<A: Application> AppRuntime<A> {
         let path: Vec<u64> = match hit_nodes.first().copied() {
             Some(top) if self.resolves_to_world_node(top) => {
                 let mut path = self.ancestors_for_wheel(top);
-                // 逻辑父链优先；仅当未命中滚轮/浮层冒泡边界时，才把空间栈里未挂进世界树的「裸区域」回退补入，
-                // 避免画布四叉树 / 外部注入的命中区域被整条丢弃，同时防止滚轮穿透 `STOP_WHEEL_BUBBLE` / 浮层边界。
                 let hit_boundary = path
                     .last()
                     .is_some_and(|boundary| self.is_key_wheel_bubble_boundary(*boundary));
@@ -2020,8 +1945,6 @@ impl<A: Application> AppRuntime<A> {
                     if Some(*node) == scrim_key {
                         return false;
                     }
-                    // 仅保留显式可交互或已挂载内置控件的节点；非交互的纯表面屏障容器在遮蔽态覆盖层内直接吞掉滚轮，
-                    // 避免向应用层冒泡伪造的 `Wheel` 事件。
                     self.ctx.is_mounted_widget(*node)
                         || self
                             .node_keys
@@ -2092,12 +2015,10 @@ impl<A: Application> AppRuntime<A> {
         (flags, consumed)
     }
 
-    /// 处理原始指针事件，供自行持有路由器的外壳使用。
     pub fn pointer_event(&mut self, event: PointerEvent) -> DirtyFlags {
         self.reduce_pointer(event)
     }
 
-    /// 处理按键按下或释放，并向 [`AppContext::is_key_repeat`] 透传操作系统自动重复标记。
     pub fn key_with_repeat(
         &mut self,
         key: AppKey,
@@ -2109,10 +2030,6 @@ impl<A: Application> AppRuntime<A> {
             .0
     }
 
-    /// 处理按键按下或释放，并返回 `(脏标记, 是否已被消费)`。
-    ///
-    /// 供桌面运行器与无头集成测试判断按键是否已由快捷键、DevTools 或内置控件消费，
-    /// 避免在已消费按键之后重复投递 `AppEvent::Text`。
     pub fn key_with_repeat_consumed(
         &mut self,
         key: AppKey,
@@ -2129,12 +2046,6 @@ impl<A: Application> AppRuntime<A> {
         (flags, consumed)
     }
 
-    /// 模拟桌面运行器的双阶段键盘事件分发（`Key -> Text`）。
-    ///
-    /// 先通过 [`Self::key_with_repeat_consumed`] 投递按键事件；若本次为按下、未被快捷键/
-    /// DevTools/内置控件消费、未处于 IME 预编辑态，且修饰键不含 `Ctrl`/`Alt`/`Meta`，
-    /// 则对可打印字符（非控制字符的 [`AppKey::Character`]）与 [`AppKey::Space`] 自动补发
-    /// [`Self::text`]，让无头测试能够真实走完与桌面端一致的双阶段事件链。
     pub fn dispatch_desktop_key_input(
         &mut self,
         key: AppKey,
@@ -2165,14 +2076,6 @@ impl<A: Application> AppRuntime<A> {
         flags
     }
 
-    /// 收集当前完整活跃快捷键上下文栈（外层在前、内层在后，携带每层目标节点 ID；ADR-0119）。
-    ///
-    /// 合并顺序（由外向内）：
-    /// 1. 宿主显式压栈的 `shortcut_context_stack`；
-    /// 2. 兼容单值 `key_context`；
-    /// 3. 沿焦点 `FocusTree` 祖先 `FocusScope` 链声明的 `FocusScope::shortcut_context`
-    ///    与 `ViewBuilder::bind_scope_shortcut_context`；
-    /// 4. 当前聚焦 `FocusNode::shortcut_context`（最内层最高优先级）。
     pub(crate) fn collect_active_shortcut_context_stack(&self) -> ShortcutContextStack {
         let mut ordered: Vec<(String, Option<u64>)> = Vec::new();
         let push_dedup =
@@ -2226,8 +2129,6 @@ impl<A: Application> AppRuntime<A> {
                 ctx.as_str() == unbound_input::commands::builtin_contexts::TAB_VIEW
             })
         {
-            // 窗口内尚未显式聚焦任何控件时，若当前帧注册了 `TabView` 壳层作用域，
-            // 允许工作区级标签快捷键（如 `Ctrl+Shift+T` 恢复已关闭标签/嵌套工作台）正常命中。
             push_dedup(
                 &mut ordered,
                 unbound_input::commands::builtin_contexts::TAB_VIEW.to_owned(),
@@ -2242,7 +2143,6 @@ impl<A: Application> AppRuntime<A> {
         stack
     }
 
-    /// 第一级无障碍 `Click` 自动派发：托管控件状态切换、`Select` 弹层、折叠卡与 `bind_action`。
     pub(crate) fn handle_a11y_click(&mut self, target: u64) -> Option<DirtyFlags> {
         match self.handle_select_option_click(target) {
             SelectOptionClickOutcome::Committed => return Some(DirtyFlags::ALL),
@@ -2350,7 +2250,6 @@ impl<A: Application> AppRuntime<A> {
         None
     }
 
-    /// 将 `Modifiers` 映射为控件纯逻辑层的 `PointerModifiers`。
     #[inline]
     pub(crate) const fn pointer_modifiers_from(
         modifiers: Modifiers,
@@ -2363,7 +2262,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 返回当前运行时修饰键对应的 `PointerModifiers` 快照。
     #[inline]
     pub(crate) const fn current_pointer_modifiers(&self) -> unbound_widgets::PointerModifiers {
         Self::pointer_modifiers_from(self.current_modifiers)
@@ -2373,7 +2271,6 @@ impl<A: Application> AppRuntime<A> {
         if button != PointerButton::Left {
             return;
         }
-        // 隔离边界 2：原生外拖悬停或出站外拖期间禁止启动面板栈按压/拖拽。
         if self.external_drag_hover_active || self.outbound_drag_active {
             return;
         }
@@ -2417,7 +2314,6 @@ impl<A: Application> AppRuntime<A> {
         if active_keys.is_empty() {
             return None;
         }
-        // 隔离边界 2：外拖活跃时立即零脏标取消任何在途拖拽。
         if self.external_drag_hover_active || self.outbound_drag_active {
             if self.cancel_active_panel_stack_drag() {
                 self.force_rebuild = true;
@@ -2428,7 +2324,6 @@ impl<A: Application> AppRuntime<A> {
             return None;
         }
 
-        // 查找当前持有待决按下或活跃拖拽的面板栈。
         let mut candidate = None;
         {
             let store = self.widget_state.borrow();
@@ -2477,7 +2372,6 @@ impl<A: Application> AppRuntime<A> {
         }
 
         if is_dragging {
-            // 隔离边界 3：Dragging 期间独占指针捕获，绝不向任何 body 派发悬停/拖放事件。
             self.ctx.hovered = None;
             self.ctx.hovered_ancestors.clear();
             if let Some(viewport) = self.widget_rect(scroll_key) {
@@ -2530,7 +2424,6 @@ impl<A: Application> AppRuntime<A> {
                         .source_id()
                         .map(unbound_widgets::stable_reorder_item_id);
 
-                    // 非拖拽点击结算：若松手坐标已离开原标题栏主热区，静默取消，绝不误触发折叠或 Alt+Click。
                     if !was_dragging
                         && let Some(pending_pid) =
                             ps.state.pending_press_panel_id().map(ToOwned::to_owned)
@@ -2594,7 +2487,6 @@ impl<A: Application> AppRuntime<A> {
             }
             self.clear_edge_autoscroll();
         }
-        // 清理 router 捕获，避免松手落在 body 区域时误触发 body 点击。
         let _ = self.router.cancel();
         self.sync_router_context();
         self.force_rebuild = true;
@@ -2603,7 +2495,6 @@ impl<A: Application> AppRuntime<A> {
         Some(dirty)
     }
 
-    /// 请求热切换指定浮窗的鼠标穿透状态。
     pub fn set_window_click_through(
         &mut self,
         id: unbound_platform::WindowId,
@@ -2613,7 +2504,6 @@ impl<A: Application> AppRuntime<A> {
             .push(WindowCommand::SetWindowClickThrough { id, click_through });
     }
 
-    /// 排队切换指定目标窗口（含阶段 1 临时活窗与浮窗）的鼠标穿透状态。
     pub fn set_target_window_click_through(
         &mut self,
         target: unbound_platform::WindowId,
@@ -2651,16 +2541,6 @@ impl<A: Application> AppRuntime<A> {
             || self.pointer_gesture_absorption.is_active()
     }
 
-    /// 求解声明式树并发射延迟控件。
-    ///
-    /// 第 1 遍协调 world 并预测量控件；第 2 遍求解整棵树（拓扑/视口变更时）
-    /// 或通过 [`LayoutEngine::solve_boundaries`] 仅求解脏重布局边界，
-    /// 随后在各自解析出的矩形位置发射每个控件。
-    ///
-    /// 判断 `pos` 处命中测试节点是否属于最顶层可轻关闭浮层的渲染子树。
-    ///
-    /// 当浮层内部控件的实际布局区域超出声明的 `OverlayEntry::bounds` 时，
-    /// 指针按下若仍落在该浮层的渲染子树内，不应被误判为外部点击而提前关闭浮层。
     fn pointer_hits_top_light_dismiss_overlay_subtree(&self, pos: Vec2) -> bool {
         let Some(top) = self.overlays.stack().top_light_dismiss() else {
             return false;
@@ -2928,8 +2808,6 @@ impl<A: Application> AppRuntime<A> {
                                     || (desc.axis.horizontal()
                                         && max.x > 0.0
                                         && desc.track_rect(true).contains_point(position));
-                                // 仅当命中标准滚动条节点，或该区域由运行时合成滚动条且命中轨道矩形时接管；
-                                // `synthesize_scrollbar == false` 且由应用自绘独立热区的滚动条不被错位几何抢占。
                                 let on_scrollbar =
                                     hit_std_bar || (area.synthesize_scrollbar && in_track_rect);
                                 if on_scrollbar {
@@ -2980,7 +2858,6 @@ impl<A: Application> AppRuntime<A> {
                         }
                     }
                 }
-                // 路径在按下那一刻固定：释放时无需重算父链，也不受帧间树变化影响。
                 let down_path = match target {
                     Some(node) => self.ancestors_of(node),
                     None => Vec::new(),
@@ -3009,9 +2886,6 @@ impl<A: Application> AppRuntime<A> {
                     }),
                 };
                 if button == PointerButton::Left {
-                    // 若按下命中了分隔条热区或子占位节点（如 `spacer_key`），记录挂载的 `SplitPane` 控件键，
-                    // 确保后续不冒泡的 `DragStart` / `Drag` / `Up` 稳定路由到该分栏控件；
-                    // 若该分栏正处于可折叠面板过渡期，由运行时就地抢占并立即吸附至展开终态（ADR-0129）。
                     self.active_split_drag =
                         self.find_dragging_split_pane(&self.last_pointer_down_path);
                     if let Some(split_key) = self.active_split_drag {
@@ -3029,13 +2903,11 @@ impl<A: Application> AppRuntime<A> {
                 }
                 flags
             }
-            // 高频连续事件与拖拽保持单目标直达，不沿祖先链冒泡。
             PointerEvent::Move {
                 position,
                 delta: _,
                 target,
             } => {
-                // 悬停移动时若鼠标左键并未按下，强制清理残留的缩放拖拽态，避免悬停底边导致浮层自动变短。
                 if self.router.pointer().pressed().is_none()
                     && (self.active_flyout_resize_drag.is_some() || self.active_modal_resize_drag)
                 {
@@ -3173,7 +3045,6 @@ impl<A: Application> AppRuntime<A> {
                         .pick(position)
                         .is_some_and(|hit| hit.node == target);
                     if down_matches && is_enabled_select_option && up_same_option {
-                        // 下拉弹窗可用选项内发生微抖动拖拽（起止点落在同一选项内）：兜底按有效点击提交。
                         self.last_pointer_down_target = None;
                         self.last_pointer_down_path.clear();
                         self.last_left_click_target = Some(target);
@@ -3348,8 +3219,6 @@ impl<A: Application> AppRuntime<A> {
                         }));
                     }
                 }
-                // 仅当释放位置仍在被按下的节点上时，辅助点击才打开菜单。
-                //
                 if button == PointerButton::Right && !self.suppress_context_menu_on_up {
                     if let Some(node) = target {
                         if self.router.hover() == Some(node) {
@@ -3721,8 +3590,6 @@ impl<A: Application> AppRuntime<A> {
                     return DirtyFlags::NONE;
                 }
                 let mut path = self.ancestors_of(target);
-                // 内嵌独立表单/动作控件（Checkbox/Switch/Button/Slider/TextInput/SearchBox/Select/Radio 等）
-                // 默认隔断双击向父卡片/行容器冒泡，保留控件自身双击能力的同时防止误触发底层双击打开。
                 if let Some(control_owner) = self.isolated_double_click_control_owner(target) {
                     if let Some(pos) = path.iter().position(|&node| node == control_owner) {
                         path.truncate(pos + 1);
@@ -3802,8 +3669,6 @@ impl<A: Application> AppRuntime<A> {
         dirty
     }
 
-    /// 滚轮通道冒泡边界（阻断型浮层/Portal 根或 `STOP_WHEEL_BUBBLE`；
-    /// 非阻断悬浮面 `FloatingChrome` / `WindowOverlay` 除非显式声明 `STOP_WHEEL_BUBBLE`，否则不截断兄弟滚动区滚轮）。
     pub(crate) fn is_wheel_boundary(&self, key: u64, id: NodeId) -> bool {
         let stop_wheel = self
             .world
@@ -3818,7 +3683,6 @@ impl<A: Application> AppRuntime<A> {
         self.is_overlay_or_portal_root(key, id)
     }
 
-    /// 按节点键查询其是否构成滚轮/浮层冒泡边界。
     pub(crate) fn is_key_wheel_bubble_boundary(&self, key: u64) -> bool {
         if self.is_active_context_menu_boundary(key) || self.is_active_select_popup_boundary(key) {
             return true;
@@ -3834,7 +3698,6 @@ impl<A: Application> AppRuntime<A> {
         id.is_some_and(|nid| self.is_wheel_boundary(key, nid))
     }
 
-    /// 判定目标节点是否属于默认隔断双击向父容器冒泡的独立表单/动作控件，返回其归属控件键。
     fn isolated_double_click_control_owner(&self, key: u64) -> Option<u64> {
         let owner = self.resolve_mounted_widget_key(key)?;
         let (_, widget) = self.mounted_widgets.get(&owner)?;
@@ -3854,13 +3717,10 @@ impl<A: Application> AppRuntime<A> {
         isolated.then_some(owner)
     }
 
-    /// 沿 `UiWorld` 逻辑父链由内向外收集滚轮路由祖先链，遇到 `PORTAL_ROOT` / 活跃浮层 / `STOP_WHEEL_BUBBLE` 即截断，
-    /// 允许穿透仅标记 `STOP_POINTER_BUBBLE` 的列表项到达同层内的祖先 `ScrollView` / `VirtualList`。
     pub(crate) fn ancestors_for_wheel(&self, start_key: u64) -> Vec<u64> {
         self.ancestors_with_boundary(start_key, true)
     }
 
-    /// 处理点击 `PathPicker` `InputDropdown` 候选/历史行、行内移除或底栏清空/撤销动作。
     pub(crate) fn handle_path_picker_dropdown_click(&mut self, node: u64) -> bool {
         enum PathPickerDropdownAction {
             Confirm(usize),
@@ -3957,7 +3817,6 @@ impl<A: Application> AppRuntime<A> {
                 .and_then(|(_, w)| w.as_any().downcast_ref::<unbound_widgets::SelectDesc>())
                 .is_some_and(|desc| desc.option_disabled(idx));
             if popup_disabled || desc_disabled {
-                // 禁用选项拦截：不关闭弹窗、不修改 selected、不触发 form binding、不派发宿主 Action。
                 return SelectOptionClickOutcome::BlockedDisabled;
             }
             let prev_idx = {
@@ -4013,16 +3872,12 @@ impl<A: Application> AppRuntime<A> {
     }
 }
 
-/// 判定事件在分发后是否允许进入应用层兜底路由分支。
-///
-/// 仅当事件未被焦点/内置控件消费且不处于 IME 预编辑组合态时返回 `true`。
 #[cfg(test)]
 #[inline]
 pub(crate) const fn should_enter_fallback_route(consumed: bool, ime_preedit_active: bool) -> bool {
     !consumed && !ime_preedit_active
 }
 
-/// 仅当事件未被控件消费时调用兜底路由闭包；已消费事件返回 `None` 且不触发兜底逻辑。
 #[cfg(test)]
 #[inline]
 pub(crate) fn route_unconsumed_event<R>(consumed: bool, fallback: impl FnOnce() -> R) -> Option<R> {

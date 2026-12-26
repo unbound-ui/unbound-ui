@@ -1,9 +1,3 @@
-//! 场景收集器与浮层表面引擎。
-//!
-//! 承载 [`OverlaySurface`]、[`WidgetOutput`]、[`SceneCollector`]、[`WidgetHarness`]
-//! 以及与其紧密耦合的不透明表面守卫、裁剪/变换栈、焦点装饰层上下文与容器圆角作用域。
-//! 深度分配遵循单源 `ZBand` 契约（ADR-0147），圆角推导遵循同心圆角不变量（ADR-0152）。
-
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_a11y::{A11yNode, Semantics};
 use unbound_gpu::data::{
@@ -30,56 +24,26 @@ use crate::{
     emit_tiled_image, primitive,
 };
 
-/// 控件通过独立浮层通道（Overlay Channel）产出的弹出层表面（ADR-0060）。
-///
-/// 控件内部所有图元与热区仅使用从 `0` 起算的局部相对深度（例如 `0 = 背景`、
-/// `1 = 行高亮`、`2 = 文本/图标`），绝不手写绝对 `popup_z`。合入
-/// [`SceneCollector`] 时由收集器集中执行：
-/// 1. 按 `key` 分配并复用对应 [`unbound_abi::LayerTier`] 的绝对深度基准（跨多步发射共享同一基准）；
-/// 2. **裁剪逃逸**：忽略全部祖先 `clip_stack`，仅受自身 `clips` 与 `bounds` 约束；
-/// 3. **屏幕空间锚定与不透明度继承**：按祖先 `transform_stack` 平移至屏幕空间并令
-///    `transform_idx = 0`，同时继承当前 `opacity_stack`；
-/// 4. **门户命中层抬升**：所有热区强制抬升至 [`unbound_input::PORTAL_LAYER`] 并登记逻辑父链；
-/// 5. **背板切分同步**：若携带 [`BackdropRequest`]，自动将其 `z` 覆写为最终分配的 `overlay_z`。
 #[derive(Clone, Debug)]
 pub struct OverlaySurface {
-    /// 浮层稳定唯一键（同键跨步发射如外框与文本层会自动共享同一基准 Z）。
     pub key: u64,
-    /// 语义浮层类别，决定落入的 [`unbound_abi::LayerTier`]（`FloatingChrome`/`WindowOverlay`/`HoverPreview` → `GlobalIsland`，`Menu`/`Popover` → `TransientPopup`，`Toast` → `GlobalNotice`，`Modal` → `ModalStack`，`Tooltip` → `TopMost`）。
     pub kind: crate::overlay::OverlayKind,
-    /// 浮层在当前坐标系下的边界矩形。
     pub bounds: Rect,
-    /// 使用从 `0` 起算局部相对深度的图元列表。
     pub primitives: Vec<GpuPrimitiveInstance>,
-    /// 图元引用的载荷数据。
     pub payloads: Vec<GpuPayload>,
-    /// 浮层自身局部裁剪表（脱离祖先裁剪作用域）。
     pub clips: Vec<GpuClipNode>,
-    /// 浮层内延迟解析的统一图标指令（由宿主收集器经 [`crate::IconEmitContext`] 统一解析）。
     pub icons: Vec<IconDrawCommand>,
-    /// 使用从 `0` 起算局部相对深度的命中热区（收集时强制抬升至 `PORTAL_LAYER`）。
     pub hits: smallvec::SmallVec<[HitRegion; 8]>,
-    /// 浮层内子语义节点 `(child_key, A11yNode)`。
     pub a11y: smallvec::SmallVec<[(u64, A11yNode); 4]>,
-    /// 浮层内声明式焦点树发射指令。
     pub focus_emits: smallvec::SmallVec<[FocusEmit; 4]>,
-    /// 可选毛玻璃背板请求（收集时自动将其 `z` 同步为最终分配的 `overlay_z`）。
     pub backdrop: Option<crate::overlay::BackdropRequest>,
-    /// 可选声明式表面材质原语（ADR-0085，收集时由 [`SceneCollector`] 统一解析底板图元与背板模糊）。
     pub surface_chrome: Option<SurfaceChrome>,
-    /// 是否自动以 `bounds` 作为浮层内 `CLIP_NONE` 图元与热区的自裁剪边界（默认 `true`）。
     pub clip_to_bounds: bool,
-    /// 浮层嵌套层级（`0` 为常规一级浮层，`>= 1` 为二级及以上嵌套弹层，抬升至 `TOP_MOST` Z 域与 `PORTAL_LAYER + nested_level`）。
     pub nested_level: u8,
-    /// 浮层内部聚焦控件声明的焦点视觉规格（收集时渲染在当前浮层所属 `LayerTier` 切片顶槽）。
     pub focus_visual: Option<FocusVisualSpec>,
-    /// 浮层入场动效语义（默认 [`crate::overlay::OverlayMotionKind::None`]；仅 [`crate::overlay::OverlayMotionKind::PopupSlide`] 由运行时驱动滑出）。
     pub motion: crate::overlay::OverlayMotionKind,
-    /// 浮层经自适应定位后的最终落位方向（供 `Placement::Top*` 自动镜像为从底边向上滑出）。
     pub placement: Option<crate::overlay::Placement>,
-    /// 由应用运行时注入的当帧滑出入场采样（默认 `None`，表示无活跃滑出过渡）。
     pub slide_sample: Option<unbound_anim::PopupSlideSample>,
-    /// 声明为向内同心圆角结算的图元索引与回退基准四角半径 `(prim_idx, fallback_base_radii)`。
     pub concentric_prim_fallbacks: smallvec::SmallVec<[(usize, [f32; 4]); 8]>,
 }
 
@@ -109,11 +73,6 @@ impl Default for OverlaySurface {
     }
 }
 
-/// 根据 `focusable`、`focus_contract` 与是否已显式发射根节点，决定是否合成回退 `FocusNode`（ADR-0165）。
-///
-/// - `FocusContract::Decorative`：强制禁止合成，即使上游误设 `focusable = true`；
-/// - `FocusContract::LeafAction { activation }`：自动合成带准确 `ActivationPolicy` 的焦点节点；
-/// - 其余非装饰性契约或尚未迁移的自由函数（`None`）：保留兼容安全回退。
 fn synthesize_fallback_focus_node(
     key: u64,
     focusable: bool,
@@ -136,7 +95,6 @@ fn synthesize_fallback_focus_node(
 }
 
 impl OverlaySurface {
-    /// 创建指定键、语义类别与边界矩形的浮层表面。
     #[must_use]
     pub fn new(key: u64, kind: crate::overlay::OverlayKind, bounds: Rect) -> Self {
         Self {
@@ -148,53 +106,44 @@ impl OverlaySurface {
         }
     }
 
-    /// 创建常驻或半常驻非阻断悬浮面表面（落入 [`LayerTier::GlobalIsland`]，高于流层、低于弹层/模态）。
     #[must_use]
     pub fn floating_chrome(key: u64, bounds: Rect) -> Self {
         Self::new(key, crate::overlay::OverlayKind::FloatingChrome, bounds)
     }
 
-    /// 创建窗口级常驻非模态浮层表面（落入 [`LayerTier::GlobalIsland`]，高于流层、低于弹层/模态）。
     #[must_use]
     pub fn window_overlay(key: u64, bounds: Rect) -> Self {
         Self::new(key, crate::overlay::OverlayKind::WindowOverlay, bounds)
     }
 
-    /// 创建菜单类浮层表面（落入 [`unbound_abi::LayerTier::TransientPopup`]）。
     #[must_use]
     pub fn menu(key: u64, bounds: Rect) -> Self {
         Self::new(key, crate::overlay::OverlayKind::Menu, bounds)
     }
 
-    /// 设置浮层入场动效语义。
     #[must_use]
     pub const fn with_motion(mut self, motion: crate::overlay::OverlayMotionKind) -> Self {
         self.motion = motion;
         self
     }
 
-    /// 记录浮层经自适应定位后的最终落位方向（供滑出动效推导接入锚点边）。
     #[must_use]
     pub const fn with_placement(mut self, placement: crate::overlay::Placement) -> Self {
         self.placement = Some(placement);
         self
     }
 
-    /// 注入当帧滑出入场采样（仅影响视觉图元、裁剪与毛玻璃背板，绝不偏移命中热区）。
     #[must_use]
     pub const fn with_slide_sample(mut self, sample: unbound_anim::PopupSlideSample) -> Self {
         self.slide_sample = Some(sample);
         self
     }
 
-    /// 创建锚定弹板类浮层表面（落入 [`unbound_abi::LayerTier::TransientPopup`]）。
     #[must_use]
     pub fn popover(key: u64, bounds: Rect) -> Self {
         Self::new(key, crate::overlay::OverlayKind::Popover, bounds)
     }
 
-    /// 创建二级嵌套弹板浮层表面（分配高于常规 `Popover`/`Menu` 的 `TOP_MOST` Z 域与 `PORTAL_LAYER + 1` 命中层，
-    /// 防止一级浮层抢占悬停引发闪烁）。
     #[must_use]
     pub fn nested_popover(key: u64, bounds: Rect) -> Self {
         let mut surface = Self::new(key, crate::overlay::OverlayKind::Popover, bounds);
@@ -202,66 +151,56 @@ impl OverlaySurface {
         surface
     }
 
-    /// 显式设置浮层嵌套层级（`0` 为常规一级，`>= 1` 抬升至更高 Z 域与门户命中层）。
     #[must_use]
     pub const fn with_nested_level(mut self, nested_level: u8) -> Self {
         self.nested_level = nested_level;
         self
     }
 
-    /// 创建模态对话框类浮层表面（落入 [`LayerTier::ModalStack`]）。
     #[must_use]
     pub fn modal(key: u64, bounds: Rect) -> Self {
         Self::new(key, crate::overlay::OverlayKind::Modal, bounds)
     }
 
-    /// 创建顶层交互式非阻断悬停预览表面（落入 [`LayerTier::GlobalNotice`]，保留命中热区以支撑 Interactive Bridge）。
     #[must_use]
     pub fn hover_preview(key: u64, bounds: Rect) -> Self {
         Self::new(key, crate::overlay::OverlayKind::HoverPreview, bounds)
     }
 
-    /// 创建提示类浮层表面（落入 [`LayerTier::TopMost`] Tooltip 子段，严格高于 `ModalStack`、`HoverPreview` 与 `Toast`）。
     #[must_use]
     pub fn tooltip(key: u64, bounds: Rect) -> Self {
         Self::new(key, crate::overlay::OverlayKind::Tooltip, bounds)
     }
 
-    /// 创建通知浮卡表面（落入 [`LayerTier::GlobalNotice`]，同级互不相交堆叠 Toast 共享同一 `split_z` 合批）。
     #[must_use]
     pub fn toast(key: u64, bounds: Rect) -> Self {
         Self::new(key, crate::overlay::OverlayKind::Toast, bounds)
     }
 
-    /// 配置是否自动以 `bounds` 自裁剪。
     #[must_use]
     pub const fn with_clip_to_bounds(mut self, clip_to_bounds: bool) -> Self {
         self.clip_to_bounds = clip_to_bounds;
         self
     }
 
-    /// 附带可选毛玻璃背板请求。
     #[must_use]
     pub fn with_backdrop(mut self, backdrop: crate::overlay::BackdropRequest) -> Self {
         self.backdrop = Some(backdrop);
         self
     }
 
-    /// 附带声明式表面材质原语（ADR-0085）。
     #[must_use]
     pub fn with_surface_chrome(mut self, chrome: SurfaceChrome) -> Self {
         self.surface_chrome = Some(chrome);
         self
     }
 
-    /// 附带浮层内部聚焦控件的声明式焦点视觉规格。
     #[must_use]
     pub const fn with_focus_visual(mut self, spec: FocusVisualSpec) -> Self {
         self.focus_visual = Some(spec);
         self
     }
 
-    /// 合并子控件输出的图元、载荷、局部裁剪节点与延迟图标指令，并在拼接前自动重定位索引。
     pub fn append_child_primitives(&mut self, child: WidgetOutput) {
         let clip_base = u32::try_from(self.clips.len()).unwrap_or(CLIP_NONE - 1);
         relocate_and_append_primitives(
@@ -275,8 +214,6 @@ impl OverlaySurface {
         relocate_and_append_icons(&mut self.icons, child.icons, clip_base, 0);
     }
 
-    /// 合并子控件的完整 [`WidgetOutput`] 至当前浮层表面：
-    /// 自动重定位图元、载荷与局部裁剪索引，并提升主/子命中热区、主/子无障碍节点与焦点顺序。
     pub fn append_child_output(&mut self, child_key: u64, child: WidgetOutput) {
         let WidgetOutput {
             primitives,
@@ -332,9 +269,6 @@ impl OverlaySurface {
         }
     }
 
-    /// 将任意子控件产出的 [`WidgetOutput`] 归一化为从 `0` 起算局部相对深度的 [`OverlaySurface`]。
-    ///
-    /// 保留子控件内部各图元与热区的相对前后关系，交由 [`SceneCollector`] 统一抬升至对应 [`unbound_abi::LayerTier`]。
     #[must_use]
     pub fn from_widget_output(
         key: u64,
@@ -413,10 +347,6 @@ impl OverlaySurface {
         }
     }
 
-    /// 追加声明为向内同心圆角结算的图元，并记录回退基准四角半径 `[TL, TR, BR, BL]`。
-    ///
-    /// 在 [`SceneCollector`] 收集浮层时会于宿主容器圆角作用域内执行单次结算
-    /// （先缩放 `R_outer`，再扣逻辑像素 `gap`，保留 `effective_n()`，不设 `CORNER_EXEMPT`）。
     pub fn push_concentric_primitive(
         &mut self,
         prim: GpuPrimitiveInstance,
@@ -429,13 +359,11 @@ impl OverlaySurface {
         idx
     }
 
-    /// 将已压入 `self.primitives[prim_idx]` 的图元标记为向内同心圆角单次结算。
     pub fn mark_concentric_primitive(&mut self, prim_idx: usize, fallback_base_radii: [f32; 4]) {
         self.concentric_prim_fallbacks
             .push((prim_idx, fallback_base_radii));
     }
 
-    /// 注册浮层内带独立键、相对深度命中热区与无障碍节点的子控件。
     pub fn with_sub_control(
         &mut self,
         sub_key: u64,
@@ -452,19 +380,16 @@ impl OverlaySurface {
         self
     }
 
-    /// 向浮层焦点流追加一个 [`FocusNode`]。
     pub fn push_focus_node(&mut self, node: FocusNode) -> &mut Self {
         self.focus_emits.push(FocusEmit::Node(node));
         self
     }
 
-    /// 在浮层焦点流中打开一个 [`FocusScope`]。
     pub fn begin_focus_scope(&mut self, scope: FocusScope) -> &mut Self {
         self.focus_emits.push(FocusEmit::BeginScope(scope));
         self
     }
 
-    /// 在浮层焦点流中关闭当前 [`FocusScope`]。
     pub fn end_focus_scope(&mut self) -> &mut Self {
         self.focus_emits.push(FocusEmit::EndScope);
         self
@@ -473,49 +398,27 @@ impl OverlaySurface {
 
 #[derive(Clone, Debug)]
 pub struct WidgetOutput {
-    /// 按绘制顺序排列的图元。
     pub primitives: Vec<GpuPrimitiveInstance>,
-    /// 图元引用的载荷数据。
     pub payloads: Vec<GpuPayload>,
-    /// 控件内部声明的局部裁剪节点表（图元通过局部索引引用，合入全局场景时自动求交并重定位）。
     pub clips: Vec<GpuClipNode>,
-    /// 控件内部声明的局部变换表（图元以 1-based 索引引用，`0` 表示继承外层变换作用域；合入场景时自动组合并重定位）。
     pub transforms: Vec<GpuTransform>,
-    /// 目标渲染通道（默认 [`PassLayer::Ui`]；设为 [`PassLayer::Canvas`] 时路由至画布世界相机通道）。
     pub pass_layer: PassLayer,
-    /// 可拾取表面（若控件接受输入）。
     pub hit: Option<HitRegion>,
-    /// 多部件子命中区域（例如确认/取消按钮、关闭按钮、分页项）。
     pub sub_hits: smallvec::SmallVec<[HitRegion; 4]>,
-    /// 控件内部声明的可滚动区域（合入 [`SceneCollector`] 后交由运行时统一接管滚轮、滚动条与中键自动滚动）。
     pub scroll_areas: smallvec::SmallVec<[ScrollableArea; 1]>,
-    /// 语义节点（若控件可达）。
     pub a11y: Option<A11yNode>,
-    /// 多部件子语义节点 `(child_key, A11yNode)`。
     pub sub_a11y: smallvec::SmallVec<[(u64, A11yNode); 4]>,
-    /// 控件是否参与键盘 Tab 顺序。
     pub focusable: bool,
-    /// 控件显式声明的焦点角色契约（`None` 表示尚未迁移自由函数的兼容回退路径）。
     pub focus_contract: Option<crate::ergonomics::FocusContract>,
-    /// 控件根节点聚焦时的文本输入与 IME 模式（默认 [`TextInputMode::None`]）。
     pub text_input_mode: TextInputMode,
-    /// 声明式焦点树发射指令（作用域与子节点，由 [`SceneCollector`] 收集并写入 [`FocusTree`]）。
     pub focus_emits: smallvec::SmallVec<[FocusEmit; 4]>,
-    /// 控件声明的焦点视觉规格（由 [`SceneCollector`] 在独立 Focus Adorner Pass 统一渲染）。
     pub focus_visual: Option<FocusVisualSpec>,
-    /// 控件通过独立浮层通道产出的弹出层表面（ADR-0060，收集时统一执行裁剪逃逸与 Z 域抬升）。
     pub overlays: smallvec::SmallVec<[OverlaySurface; 1]>,
-    /// 控件发射的延迟图标绘制指令（ADR-0078，收集时由宿主经共享 [`IconAtlas`] 统一解析）。
     pub icons: Vec<IconDrawCommand>,
-    /// 控件声明的表面材质原语列表（ADR-0085，收集时按当前 [`SurfaceContext`] 统一解析）。
     pub surfaces: smallvec::SmallVec<[SurfaceChrome; 1]>,
-    /// 控件引用的 64B 扩展 HDR 检视参数表（合入 [`SceneCollector`] 时自动重定位索引）。
     pub inspector_params: Vec<unbound_gpu::GpuInspectorParams>,
-    /// 控件声明的纯外扩选框规格表（ADR-0124，收集时结合 [`OutlineMetrics`] 与 [`CornerContext`] 统一重写几何与同心圆角）。
     pub outset_outlines: Vec<OutsetOutlineSpec>,
-    /// 声明为向内同心圆角结算的图元索引与回退基准四角半径 `(prim_idx, fallback_base_radii)`。
     pub concentric_prim_fallbacks: smallvec::SmallVec<[(usize, [f32; 4]); 8]>,
-    /// 控件显式声明的外容器圆角作用域 `(outer_rect, outer_base_radii)`（供非 `SurfaceChrome` 控件使用）。
     pub concentric_outer: Option<(Rect, [f32; 4])>,
 }
 
@@ -549,7 +452,6 @@ impl Default for WidgetOutput {
 }
 
 impl WidgetOutput {
-    /// 追加声明为向内同心圆角结算的图元，并记录回退基准四角半径 `[TL, TR, BR, BL]`。
     pub fn push_concentric_primitive(
         &mut self,
         prim: GpuPrimitiveInstance,
@@ -562,13 +464,11 @@ impl WidgetOutput {
         idx
     }
 
-    /// 将已压入 `self.primitives[prim_idx]` 的图元标记为向内同心圆角单次结算。
     pub fn mark_concentric_primitive(&mut self, prim_idx: usize, fallback_base_radii: [f32; 4]) {
         self.concentric_prim_fallbacks
             .push((prim_idx, fallback_base_radii));
     }
 
-    /// 显式声明向内同心圆角结算所用的外容器矩形与未缩放四角圆角。
     #[must_use]
     pub const fn with_concentric_outer(
         mut self,
@@ -578,28 +478,24 @@ impl WidgetOutput {
         self.concentric_outer = Some((outer_rect, outer_base_radii));
         self
     }
-    /// 指定当前输出归属的渲染通道（默认 [`PassLayer::Ui`]）。
     #[must_use]
     pub const fn with_pass_layer(mut self, pass_layer: PassLayer) -> Self {
         self.pass_layer = pass_layer;
         self
     }
 
-    /// 附加声明式表面材质原语（ADR-0085）。
     #[must_use]
     pub fn with_surface(mut self, chrome: SurfaceChrome) -> Self {
         self.surfaces.push(chrome);
         self
     }
 
-    /// 向控件输出追加一条 64B 扩展 HDR 检视参数并返回其局部索引。
     #[must_use]
     pub fn push_inspector_params(&mut self, params: unbound_gpu::GpuInspectorParams) -> u32 {
         let idx = u32::try_from(self.inspector_params.len()).unwrap_or(u32::MAX);
         self.inspector_params.push(params);
         idx
     }
-    /// 注册带独立键、命中区域、无障碍节点与键盘可聚焦性的子控件（例如行内确认按钮或关闭按钮）。
     pub fn with_sub_control(
         &mut self,
         sub_key: u64,
@@ -616,52 +512,44 @@ impl WidgetOutput {
         self
     }
 
-    /// 设置控件根节点的文本输入与 IME 模式。
     #[must_use]
     pub const fn with_text_input_mode(mut self, mode: TextInputMode) -> Self {
         self.text_input_mode = mode;
         self
     }
 
-    /// 附带声明式焦点视觉规格，交由 [`SceneCollector`] Focus Adorner Pass 统一渲染。
     #[must_use]
     pub const fn with_focus_visual(mut self, spec: FocusVisualSpec) -> Self {
         self.focus_visual = Some(spec);
         self
     }
 
-    /// 登记一条绑定到 `primitives[spec.prim_index]` 的外扩选框规格（ADR-0124）。
     pub fn record_outset_outline(&mut self, spec: OutsetOutlineSpec) -> &mut Self {
         self.outset_outlines.push(spec);
         self
     }
 
-    /// 显式标注本控件输出的焦点角色契约。
     #[must_use]
     pub fn with_focus_contract(mut self, contract: crate::ergonomics::FocusContract) -> Self {
         self.focus_contract = Some(contract);
         self
     }
 
-    /// 向声明式焦点流追加一个 [`FocusNode`]。
     pub fn push_focus_node(&mut self, node: FocusNode) -> &mut Self {
         self.focus_emits.push(FocusEmit::Node(node));
         self
     }
 
-    /// 在声明式焦点流中打开一个 [`FocusScope`]。
     pub fn begin_focus_scope(&mut self, scope: FocusScope) -> &mut Self {
         self.focus_emits.push(FocusEmit::BeginScope(scope));
         self
     }
 
-    /// 在声明式焦点流中关闭当前 [`FocusScope`]。
     pub fn end_focus_scope(&mut self) -> &mut Self {
         self.focus_emits.push(FocusEmit::EndScope);
         self
     }
 
-    /// 在闭合的 [`FocusScope`] 块内发射子焦点节点或嵌套作用域。
     pub fn with_focus_scope<F>(&mut self, scope: FocusScope, build: F) -> &mut Self
     where
         F: FnOnce(&mut Self),
@@ -672,12 +560,6 @@ impl WidgetOutput {
         self
     }
 
-    /// 注册标准 UI 层命中区域与悬停光标。
-    ///
-    /// 控件只需给出自身绘制深度 `z`，无需知道 `layer` 常量或浮层基准值：
-    /// 位于浮层内时由 `AppRuntime` 按节点 `z_base` 统一抬升 `layer` / `z`；
-    /// 命中区域归属（含多部件子区域）也由收集器自动登记，事件因此能沿
-    /// 逻辑父链冒泡，控件不必再为「让父级收到事件」额外发射命中区域。
     #[must_use]
     pub fn with_hit_ui(
         mut self,
@@ -690,7 +572,6 @@ impl WidgetOutput {
         self
     }
 
-    /// 判断图元是否引用载荷表（字形、图像、贝塞尔曲线、程序化网格、三角形、渐变或棋盘格）。
     #[must_use]
     pub fn primitive_uses_payload(prim: &GpuPrimitiveInstance) -> bool {
         let uses_by_type = matches!(
@@ -711,7 +592,6 @@ impl WidgetOutput {
         uses_by_type || has_payload_flag
     }
 
-    /// 将子组件生成的图元与载荷追加到目标缓冲区，并自动对使用载荷的图元重定位 `extra_payload_idx`。
     pub fn extend_primitives_and_payloads(
         dst_primitives: &mut Vec<GpuPrimitiveInstance>,
         dst_payloads: &mut Vec<GpuPayload>,
@@ -730,20 +610,17 @@ impl WidgetOutput {
         dst_payloads.extend(src_payloads);
     }
 
-    /// 追加一条局部裁剪节点并返回其局部索引。
     pub fn push_clip(&mut self, node: GpuClipNode) -> u32 {
         let index = u32::try_from(self.clips.len()).unwrap_or(CLIP_NONE - 1);
         self.clips.push(node);
         index
     }
 
-    /// 追加一条局部变换记录并返回其 1-based 局部变换索引（`0` 保留给“无局部变换”）。
     pub fn push_transform(&mut self, transform: GpuTransform) -> u32 {
         self.transforms.push(transform);
         u32::try_from(self.transforms.len()).unwrap_or(unbound_gpu::data::TRANSFORM_INDEX_MASK)
     }
 
-    /// 合并另一份 [`WidgetOutput`]，自动重定位载荷、局部裁剪与局部变换索引，并保留命中区域、无障碍与焦点顺序。
     pub fn extend(&mut self, mut other: WidgetOutput) {
         let payload_base = u32::try_from(self.payloads.len()).unwrap_or(u32::MAX);
         let clip_base = u32::try_from(self.clips.len()).unwrap_or(CLIP_NONE - 1);
@@ -828,8 +705,6 @@ impl WidgetOutput {
         relocate_and_append_icons(&mut self.icons, other.icons, clip_base, transform_base);
     }
 
-    /// 仅供目录静态缩略图预览（`catalog::emit_widget`）使用：将 `overlays` 拍平回常规图元列表，
-    /// 避免画廊卡片预览内的弹出层逃逸出滚动容器或抢占画廊滚动条的 `PORTAL_LAYER` 命中。
     pub fn flatten_overlays_for_preview(&mut self) {
         if self.overlays.is_empty() {
             return;
@@ -883,7 +758,6 @@ impl WidgetOutput {
         }
     }
 
-    /// 合并子控件输出的图元、载荷、局部裁剪节点、扩展检视参数、表面材质与延迟图标指令，并在拼接前自动重定位索引。
     pub fn append_child_primitives(&mut self, mut child: WidgetOutput) {
         let clip_base = u32::try_from(self.clips.len()).unwrap_or(CLIP_NONE - 1);
         if !child.inspector_params.is_empty() {
@@ -911,7 +785,6 @@ impl WidgetOutput {
     }
 }
 
-/// 合并子图元、载荷与局部裁剪表，并在拼接前自动重定位 `extra_payload_idx` 与 `clip_idx`。
 fn relocate_and_append_primitives(
     dst_primitives: &mut Vec<GpuPrimitiveInstance>,
     dst_payloads: &mut Vec<GpuPayload>,
@@ -937,7 +810,6 @@ fn relocate_and_append_primitives(
     dst_clips.extend(src_clips);
 }
 
-/// 合并子延迟图标指令表，并在拼接前自动重定位 `clip_idx` 与 `transform_idx`。
 fn relocate_and_append_icons(
     dst_icons: &mut Vec<IconDrawCommand>,
     mut src_icons: Vec<IconDrawCommand>,
@@ -963,12 +835,6 @@ fn relocate_and_append_icons(
     dst_icons.extend(src_icons);
 }
 
-/// 将外层裁剪节点与控件局部裁剪节点求交，生成合并后的 [`GpuClipNode`]。
-///
-/// AABB 取精确矩形交集；非退化圆角 SDF 槽位（`radii != [0; 4]`）按外层优先顺序填入
-/// `rounded_clip_0` / `rounded_clip_1`，若外层已占满 2 槽则保留外层圆角槽并叠加精确 AABB 交集。
-/// 将布局/世界坐标系下的 [`GpuClipNode`] 通过当前活跃的二维仿射变换（如滚动平移）
-/// 映射至视口/屏幕裁剪空间，使之与外层裁剪栈及着色器变换后图元坐标严格同源。
 #[must_use]
 pub fn transform_clip_node(mut node: GpuClipNode, affine: &unbound_math::Affine2) -> GpuClipNode {
     let [min_x, min_y, max_x, max_y] = node.aabb_clip;
@@ -1035,146 +901,71 @@ pub fn intersect_clip_nodes(outer: &GpuClipNode, inner: &GpuClipNode) -> GpuClip
     node
 }
 
-/// 当帧经 [`SurfaceChrome::resolve`] 解析的浮层主底板审计记录（供 `OverlayStackAudit` 校验无幽灵透明底板）。
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct OverlaySurfaceAuditRecord {
-    /// 所属节点键。
     pub node: u64,
-    /// 浮层主底板矩形。
     pub rect: Rect,
-    /// `SurfaceChrome::resolve` 解析后的主底板原始填充不透明度（不含外层动效倍率）。
     pub resolved_fill_opacity: f32,
-    /// 主底板最终解析绘制深度 `z`（用于校验常规流 `< PORTAL_Z_BASE` 禁挂及 `BackdropRequest.z` 对齐）。
     pub z: u16,
 }
 
-/// 将多个控件的输出收集到同一帧中。
-///
-/// 收集器还为每个控件记录其拥有的图元半开区间。该映射使*局部*重绘成为可能：
-/// 悬停若仅改变五个图元，只需重写 `primitives[start..end]` 并上传这些字节，而非重传整个场景。
 #[derive(Default)]
 pub struct SceneCollector {
-    /// 按绘制顺序排列的图元（在 `finalize_canvas_layer` 之后头部包含 `canvas_primitive_count` 个画布图元）。
     pub primitives: Vec<GpuPrimitiveInstance>,
-    /// 收集阶段暂存的 [`PassLayer::Canvas`] 图元，帧末合入 `primitives` 头部。
     pub canvas_primitives: Vec<GpuPrimitiveInstance>,
-    /// 归属 [`PassLayer::Canvas`] 的前导图元数量。
     pub canvas_primitive_count: u32,
-    /// 画布图元按控件标识索引的局部区间。
     canvas_node_spans: FxHashMap<u64, (u32, u32)>,
-    /// 变换表。
     pub transforms: Vec<GpuTransform>,
-    /// 裁剪节点表。
     pub clips: Vec<GpuClipNode>,
-    /// 图元引用的载荷数据。
     pub payloads: Vec<GpuPayload>,
-    /// 当前帧全部 64B 扩展 HDR 检视参数表（索引与 `GpuPayload::_reserved[1]` 一一对应）。
     pub inspector_params: Vec<unbound_gpu::GpuInspectorParams>,
-    /// 可拾取表面列表。
     pub regions: Vec<HitRegion>,
-    /// 命中区域键 → 所属控件节点键。
-    ///
-    /// 多部件控件的 `sub_hits` 常用 `node ^ (1 << 63)` 一类合成键，它们不在
-    /// 世界树中；运行时据此把这类命中映射回逻辑父链，使子部件同样参与冒泡。
     pub hit_owners: Vec<(u64, u64)>,
-    /// 控件自带浮层表面（`OverlaySurface`）内命中节点到浮层键的归属映射。
     pub overlay_hit_owners: Vec<(u64, u64)>,
-    /// 语义树。
     pub semantics: Semantics,
-    /// 真正承载语义节点的控件键集合。
-    ///
-    /// 这里必须**显式登记**而不能用「语义树里是否存在该键」来反推：
-    /// 语义根本身也占据一个键，若拿它做成员判断，任何恰好撞上该键的控件都会被
-    /// 误判成语义节点，进而让语义根成为自己的子节点——遍历时陷入死循环。
-    ///
-    /// 登记时排除语义根，因此这里只含有真实控件的键。
     semantic_nodes: FxHashSet<u64>,
-    /// 上一次完成语义层级重建时的语义控件键集合，用于 O(1) 判定键集是否变化。
     prev_semantic_nodes: FxHashSet<u64>,
-    /// 本帧是否登记过不在 `prev_semantic_nodes` 中的新语义键。
     semantic_key_added_this_frame: bool,
-    /// 是否已完成至少一次语义层级重建。
     semantic_hierarchy_initialized: bool,
-    /// `rebuild_semantic_hierarchy` 复用缓冲区：`(child, parent)` 链接列表。
     sem_links_scratch: Vec<(u64, u64)>,
-    /// `rebuild_semantic_hierarchy` 复用缓冲区：父键到分组索引的映射。
     sem_index_scratch: FxHashMap<u64, usize>,
-    /// `rebuild_semantic_hierarchy` 复用缓冲区：按父键聚合的子节点列表。
     sem_groups_scratch: Vec<(u64, Vec<u64>)>,
-    /// `rebuild_semantic_hierarchy` 复用缓冲区：已归属世界树的全部语义子节点集合。
     sem_moved_scratch: FxHashSet<u64>,
-    /// `rebuild_semantic_hierarchy` 复用缓冲区：非世界树语义子节点去重集合。
     sem_seen_extra_scratch: FxHashSet<u64>,
-    /// `rebuild_semantic_hierarchy` 复用缓冲区：暂存旧子列表以规避借用冲突。
     sem_existing_scratch: Vec<u64>,
-    /// 本帧采集构建的声明式焦点拓扑树（供帧末交由 [`unbound_input::FocusManager::reconcile`] 调和）。
     pub focus_tree: FocusTree,
-    /// 本帧收集到的全部可滚动区域（按绘制顺序排列，涵盖控件输出与壳层显式注册）。
     pub scroll_areas: Vec<ScrollableArea>,
-    /// 按控件标识索引的各自图元区间。
     pub node_spans: FxHashMap<u64, (u32, u32)>,
-    /// 本帧浮层产生的背景模糊请求。
     pub backdrops: Vec<crate::overlay::BackdropRequest>,
-    /// 本帧由 `SurfaceChrome` 产出并与 `backdrops` 绑定的前景底板槽位，供超限自动降级使用。
     backdrop_surface_bindings: Vec<BackdropSurfaceBinding>,
-    /// 当前帧表面材质解析上下文（ADR-0085，由宿主每帧同步）。
     surface_context: SurfaceContext,
-    /// 当前帧全局圆角解析上下文（由宿主每帧同步，收集阶段自动作用于图元、裁剪、背板与命中热区）。
     corner_context: CornerContext,
-    /// 当前帧全局外框与焦点标准化只读度量（ADR-0124，驱动 FocusRing 与内置控件 `outset_outline`）。
     outline_metrics: OutlineMetrics,
-    /// 当前帧焦点环视觉显示策略（仅控制焦点环显隐，绝不影响选中外框，ADR-0124）。
     focus_visual_policy: FocusVisualPolicy,
-    /// 当前激活的裁剪作用域栈（携带 `ClipKind` 以区分布局裁剪与滚动视口裁剪）。
     clip_stack: Vec<ClipStackEntry>,
-    /// 当前激活的容器圆角几何上下文栈（与 `clip_stack` 正交，仅用于显式向内同心派生）。
     container_stack: Vec<ContainerCornerScope>,
-    /// 缓存裁剪栈中最近的祖先滚动视口裁剪 `(clip_idx, world_bounds)`，随 `push_clip`/`pop_clip` 同步维护。
     top_scroll_clip: Option<(u32, Rect)>,
-    /// 各控件对应的 Focus Adorner 图元半开区间（固定 2 槽：`[inner, outer]`）。
     focus_adorner_spans: FxHashMap<u64, (u32, u32)>,
-    /// 各控件收集时的 Focus Adorner 与增量更新上下文（供 `update_owner_primitives` 同步重算）。
     focus_adorner_contexts: FxHashMap<u64, FocusAdornerContext>,
-    /// 声明为 `self_focusable == true` 的焦点作用域容器几何与装饰上下文（仅在 `self_focusable` 为真时写入）。
     self_focusable_scope_adorners: FxHashMap<u64, (Rect, FocusAdornerContext)>,
-    /// 普通可聚焦控件（未显式发射 `output.focus_visual` 时兜底与 XYFocus 几何源）的边界与装饰上下文。
     focusable_node_adorners: FxHashMap<u64, (Rect, FocusAdornerContext)>,
-    /// 当前激活的变换作用域栈（分别维护视觉累积仿射与命中测试累积仿射，支持纯视觉动画不偏移命中热区）。
     transform_stack: Vec<TransformStackEntry>,
-    /// 当前激活的不透明度作用域栈（按嵌套层累乘后的归一化值 `0.0..=1.0`）。
     opacity_stack: Vec<f32>,
-    /// 可选视口逻辑矩形（供浮层边界参考）。
     viewport: Option<Rect>,
-    /// 本帧浮层基准 Z 下限（例如处于模态层内部时，使嵌套弹层抬升至模态层之上）。
     overlay_z_floor: u16,
-    /// 本帧已分配的 `overlay.key -> overlay_z` 映射表（确保同浮层跨步发射共享基准 Z）。
     overlay_z_alloc: FxHashMap<u64, u16>,
-    /// 本帧 `LayerTier::GlobalIsland` 下一个分配槽位序号（步进 128，上限 `GLOBAL_ISLAND_MAX - 127`）。
     next_window_overlay_slot: u16,
-    /// 当帧经 `SurfaceChrome::resolve` 解析的浮层主底板审计记录（供 `OverlayStackAudit` 校验无幽灵透明底板）。
     pub overlay_surface_audits: Vec<OverlaySurfaceAuditRecord>,
-    /// 本帧 `LayerTier::TransientPopup` 下一个分配槽位序号。
     next_popup_slot: u16,
-    /// 本帧 `LayerTier::ModalStack` 下一个分配槽位序号。
     next_modal_slot: u16,
-    /// 本帧 `LayerTier::TopMost` / `GlobalNotice` 下一个分配槽位序号。
     next_topmost_slot: u16,
-    /// 本帧 `OverlayKind::Toast` 各合批分层已占用的屏幕空间边界与对应 `LayerTier::GlobalNotice` 基准深度（ADR-0106）。
     toast_tier_rects: Vec<(u16, Vec<Rect>)>,
-    /// 当前发射节点根 `(z_base, LayerTier)` 激活的层级上界守卫（`None` 表示不启用外部基准限制）。
     active_z_guard: Option<(u16, unbound_abi::LayerTier)>,
-    /// 本帧被层级上界守卫捕获并钳制的越界诊断记录。
     layer_tier_overflows: Vec<LayerTierOverflowRecord>,
-    /// 当前激活的不透明表面作用域嵌套深度（ADR-0128）。
     opaque_surface_depth: u32,
-    /// 当前激活的红框投影作用域栈（轨道 2 骨架屏，栈顶生效）。
     redaction_stack: Vec<RedactionMode>,
 }
 
-/// 当 `opaque_surface == true` 时置位 `PrimFlags::OPAQUE_SURFACE`。
-///
-/// 着色器（`common.glsl`）已按单通道 `DIRECT_RGBA_FILL` / `DIRECT_RGBA_BORDER` 豁免直接色，
-/// 保留此标志位可确保混合「直接色填充 + 主题令牌边框/阴影」的图元仍正确采样不透明 LUT。
 #[inline]
 fn apply_opaque_surface_flag_to(prim: &mut GpuPrimitiveInstance, opaque_surface: bool) {
     if !opaque_surface {
@@ -1184,7 +975,6 @@ fn apply_opaque_surface_flag_to(prim: &mut GpuPrimitiveInstance, opaque_surface:
         u32::from(unbound_gpu::data::PrimFlags::OPAQUE_SURFACE.bits()) << 16;
 }
 
-/// RAII 作用域守卫，确保提前返回或 panic 展开时无损恢复 `opaque_surface_depth`。
 struct OpaqueSurfaceScopeGuard<'c> {
     collector: &'c mut SceneCollector,
     prev_depth: u32,
@@ -1196,23 +986,13 @@ impl Drop for OpaqueSurfaceScopeGuard<'_> {
     }
 }
 
-/// 红框投影配置（轨道 2 骨架屏，ADR-0167）。
-///
-/// 由 [`SceneCollector::with_redaction`] 压入栈顶，在作用域内将普通控件子树自动投影为
-/// 非交互、无独立语义的圆角骨架块，并在离开作用域（含提前返回或 panic 展开）时自动恢复。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RedactionMode {
-    /// 占位骨架投影模式。
     Placeholder {
-        /// 是否启用扫光动画（仍受 `reduced_motion` 约束，不变量 I2）。
         animated: bool,
-        /// 可选共享窗口级扫光相位 `[0.0, 1.0)`（复用 `SKELETON_PERIOD = 1.8`）。
         shimmer_phase: Option<f32>,
-        /// 可选物理像素统一波前起点 X 坐标。
         wave_origin_x: Option<f32>,
-        /// 可选物理像素统一波前跨度（像素）。
         wave_span_px: Option<f32>,
-        /// 是否启用减弱动效 / 关闭装饰动画（`true` 时严禁写入扫光渐变 payload，不变量 I2）。
         reduced_motion: bool,
     },
 }
@@ -1224,7 +1004,6 @@ impl Default for RedactionMode {
 }
 
 impl RedactionMode {
-    /// 创建静态无扫光占位投影（纯 `Token::SKELETON_BASE`，零额外 GPU payload）。
     #[must_use]
     pub const fn static_placeholder() -> Self {
         Self::Placeholder {
@@ -1236,7 +1015,6 @@ impl RedactionMode {
         }
     }
 
-    /// 创建带共享扫光相位的占位投影。
     #[must_use]
     pub const fn animated_placeholder(shimmer_phase: f32) -> Self {
         Self::Placeholder {
@@ -1248,7 +1026,6 @@ impl RedactionMode {
         }
     }
 
-    /// 结合 [`unbound_anim::MotionPolicy`] 与共享扫光相位构造投影模式（自动应用 `MotionCategory::Decorative` 降级）。
     #[must_use]
     pub fn from_motion_policy(
         policy: unbound_anim::MotionPolicy,
@@ -1264,7 +1041,6 @@ impl RedactionMode {
         }
     }
 
-    /// 覆写统一波前起点与跨度（物理/逻辑像素）。
     #[must_use]
     pub const fn with_wave(mut self, origin_x: Option<f32>, span_px: Option<f32>) -> Self {
         match &mut self {
@@ -1280,7 +1056,6 @@ impl RedactionMode {
         self
     }
 
-    /// 当前模式是否允许发射扫光 `GRADIENT_LINEAR` payload（不变量 I2）。
     #[inline]
     #[must_use]
     pub const fn should_animate_shimmer(self) -> bool {
@@ -1294,16 +1069,11 @@ impl RedactionMode {
     }
 }
 
-/// 红框投影几何聚合参数配置。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RedactionConfig {
-    /// 同行字形 Y 轴最小重叠比例阈值（相对于较矮字形高度）。
     pub glyph_y_overlap_ratio: f32,
-    /// 同行相邻字形 X 轴最大合并间距（逻辑像素）。
     pub glyph_max_gap_px: f32,
-    /// 投影行级文本骨架条的圆角半径（逻辑像素）。
     pub text_radius_px: f32,
-    /// 投影图像/图标骨架块的圆角半径（逻辑像素）。
     pub media_radius_px: f32,
 }
 
@@ -1318,7 +1088,6 @@ impl Default for RedactionConfig {
     }
 }
 
-/// RAII 作用域守卫，确保提前返回或 panic 展开时无损恢复 `redaction_stack`。
 struct RedactionScopeGuard<'c> {
     collector: &'c mut SceneCollector,
     prev_len: usize,
@@ -1342,7 +1111,6 @@ struct CoalescedGlyphSpan {
     transform_idx: u32,
 }
 
-/// 构造单个红框骨架圆角矩形图元，并仅在允许扫光时追加统一波前 `gradient_linear_mirrored` payload（不变量 I2）。
 #[expect(clippy::too_many_arguments)]
 fn build_redacted_skeleton_prim(
     rect: Rect,
@@ -1415,9 +1183,7 @@ fn build_redacted_skeleton_prim(
     prim
 }
 
-/// 将 `WidgetOutput` 投影为非交互、无独立语义的红框骨架输出（不变量 I1 & I2）。
 fn redact_widget_output(output: &mut WidgetOutput, mode: RedactionMode, config: RedactionConfig) {
-    // 不变量 I1：彻底剥离所有命中热区、无障碍语义、焦点发射、焦点饰框与滚动区域。
     output.hit = None;
     output.sub_hits.clear();
     output.a11y = None;
@@ -1523,8 +1289,6 @@ fn redact_widget_output(output: &mut WidgetOutput, mode: RedactionMode, config: 
                     && w.is_finite()
                     && h.is_finite()
                 {
-                    // 原子控件（按钮、徽章、复选框、开关等）统一脱敏为中性骨架块，
-                    // 保留原始四角圆角轮廓并抑制其内部文字与图标叠画。
                     let rect = Rect::new(prim.local_pos[0], prim.local_pos[1], w, h);
                     let mut skel = build_redacted_skeleton_prim(
                         rect,
@@ -1540,7 +1304,6 @@ fn redact_widget_output(output: &mut WidgetOutput, mode: RedactionMode, config: 
                     projected.push(skel);
                     redacted_control_rects.push((rect, prim.clip_idx, prim.transform_idx));
                 } else {
-                    // 中性容器底板（卡片/面板/侧栏/顶栏背景）保留层级，仅清除渐变/棋盘格标志与悬空载荷索引。
                     let (_, blend, flags) =
                         GpuPrimitiveInstance::unpack_type(prim.prim_type_and_flags);
                     let strip_mask = unbound_gpu::data::PrimFlags::GRADIENT_LINEAR.bits()
@@ -1559,15 +1322,13 @@ fn redact_widget_output(output: &mut WidgetOutput, mode: RedactionMode, config: 
                 }
             }
             PrimType::Stroke
-            | PrimType::Shadow // overlay-hygiene-ok
+            | PrimType::Shadow
             | PrimType::Line
             | PrimType::Curve
             | PrimType::ProceduralGrid
             | PrimType::Triangle
             | PrimType::Arc
-            | PrimType::ConcaveCorner => {
-                // 装饰性描边/阴影/分割线及依赖已清空载荷的矢量图元静默丢弃。
-            }
+            | PrimType::ConcaveCorner => {}
         }
     }
 
@@ -1583,7 +1344,6 @@ fn redact_widget_output(output: &mut WidgetOutput, mode: RedactionMode, config: 
             })
         };
 
-    // 投影未被原子控件吞并的图片图元。
     for (rect, depth, opacity, clip_idx, transform_idx) in image_items {
         let cx = rect.origin.x + rect.width() * 0.5;
         let cy = rect.origin.y + rect.height() * 0.5;
@@ -1602,7 +1362,6 @@ fn redact_widget_output(output: &mut WidgetOutput, mode: RedactionMode, config: 
         ));
     }
 
-    // 过滤落在已脱敏原子控件（按钮/徽章等）内部的字形，避免在骨架按钮上重复叠画文字条。
     if !redacted_control_rects.is_empty() {
         glyph_items.retain(|g| {
             let cx = (g.min_x + g.max_x) * 0.5;
@@ -1611,9 +1370,6 @@ fn redact_widget_output(output: &mut WidgetOutput, mode: RedactionMode, config: 
         });
     }
 
-    // 同行 Glyph / GlyphColor Span Coalescing：
-    // 先按 (clip, transform, 垂直行) 分行聚类，再在每行内严格按 min_x 排序合并；
-    // 每个连续 span 独立取段内字形的 min_y..max_y，既消除同段升降部锯齿，又避免跨栏不同字号互相拉高。
     glyph_items.sort_by(|a, b| {
         a.clip_idx
             .cmp(&b.clip_idx)
@@ -1706,7 +1462,6 @@ fn redact_widget_output(output: &mut WidgetOutput, mode: RedactionMode, config: 
         ));
     }
 
-    // 拦截并投影延迟图标队列 `output.icons` 为圆角骨架块（抑制落在已脱敏原子控件内部的图标）。
     for cmd in output.icons.drain(..) {
         let opacity = if cmd.options.opacity.is_finite() {
             cmd.options.opacity.clamp(0.0, 1.0)
@@ -1751,31 +1506,19 @@ fn redact_widget_output(output: &mut WidgetOutput, mode: RedactionMode, config: 
     output.payloads = new_payloads;
 }
 
-/// 记录由 `SurfaceChrome` 产出并与 `backdrops` 绑定的前景底板图元槽位，
-/// 供帧末同帧去重 `split_z` 超出 `MAX_BACKDROP_TIERS` 时原地将超限高层安全降级为不透明实底。
 #[derive(Copy, Clone, Debug)]
 struct BackdropSurfaceBinding {
-    /// 主底板图元在 `primitives`（或 `canvas_primitives`）中的索引。
     base_primitive_idx: usize,
-    /// 可选 1px 顶部微高光图元索引（降级为 `Solid` 时隐藏）。
     highlight_primitive_idx: Option<usize>,
-    /// 对应 `overlay_surface_audits` 审计记录索引（降级时同步刷新 `resolved_fill_opacity`）。
     audit_idx: Option<usize>,
-    /// 图元是否位于 `canvas_primitives`。
     is_canvas: bool,
-    /// 表面语义角色（决定 `Solid` 回退填充令牌：`Overlay -> ACRYLIC_FALLBACK`，`Panel -> SURFACE_RAISED`）。
     role: SurfaceRole,
-    /// 调用方是否显式指定了 `fill_override`（保留自定义填充令牌，仅恢复实底不透明度）。
     has_fill_override: bool,
-    /// 表面自身淡入淡出透明度（不含 `recipe.fill_opacity` 与外层作用域缩放，用于刷新审计记录）。
     chrome_opacity: f32,
-    /// 叠加上下文不透明度作用域后的最终基础透明度（不含 `recipe.fill_opacity` 衰减）。
     effective_opacity: f32,
-    /// 对应 `BackdropRequest` 在 `SceneCollector::backdrops` 中的索引。
     backdrop_idx: usize,
 }
 
-/// 裁剪作用域栈条目：记录裁剪表索引、屏幕空间有效视觉边界、命中测试有效裁剪边界及裁剪语义类别。
 #[derive(Copy, Clone, Debug)]
 struct ClipStackEntry {
     index: u32,
@@ -1784,7 +1527,6 @@ struct ClipStackEntry {
     kind: ClipKind,
 }
 
-/// 变换作用域栈条目：记录变换表索引、视觉累积仿射与命中测试累积仿射（纯视觉变换不污染 `hit_affine`）。
 #[derive(Copy, Clone, Debug)]
 struct TransformStackEntry {
     index: u32,
@@ -1792,30 +1534,17 @@ struct TransformStackEntry {
     hit_affine: Option<unbound_math::Affine2>,
 }
 
-/// 单个控件收集时的 Focus Adorner 与局部增量更新上下文。
 #[derive(Copy, Clone, Debug)]
 struct FocusAdornerContext {
-    /// 最近祖先滚动视口裁剪（无滚动祖先时为 `None`，表示 `CLIP_NONE`）。
     scroll_clip: Option<(u32, Rect)>,
-    /// 控件自身的常规图元裁剪索引（供 `update_owner_primitives` 重定位控件主体图元）。
     active_clip_idx: Option<u32>,
-    /// 收集时的累积变换索引（供 `update_owner_primitives` 重定位控件主体图元）。
     active_transform_idx: Option<u32>,
-    /// 收集时的累积仿射变换（用于将 `FocusVisualSpec::rect` 投影至屏幕空间）。
     active_transform: Option<unbound_math::Affine2>,
-    /// 焦点内层 1px 衬边所属的 `LayerTier` 顶槽深度。
     z_inner: u16,
-    /// 焦点外层 2px 主描边所属的 `LayerTier` 顶槽深度。
     z_outer: u16,
-    /// 收集时继承的累积不透明度。
     opacity: f32,
 }
 
-/// 构造单个控件的 Win11 双层高对比度 Focus Adorner 图元对 `[inner, outer]`（默认度量与默认圆角）。
-///
-/// 供未经过 [`SceneCollector`] 的独立渲染宿主直接复用与主场景收集器一致的外扩几何、
-/// 向内描边同心圆角与双层 Token 契约；如需接入全局 [`OutlineMetrics`] 与 [`CornerContext`]，
-/// 请调用 [`build_focus_adorner_primitives_with_metrics`] 或 [`build_focus_adorner_primitives_from_theme`]。
 #[must_use]
 pub fn build_focus_adorner_primitives(
     spec: FocusVisualSpec,
@@ -1835,7 +1564,6 @@ pub fn build_focus_adorner_primitives(
     )
 }
 
-/// 结合全局 [`OutlineMetrics`] 与 [`CornerContext`] 构造双层高对比度 Focus Adorner 图元对 `[inner, outer]`（ADR-0124）。
 #[must_use]
 pub fn build_focus_adorner_primitives_with_metrics(
     spec: FocusVisualSpec,
@@ -1858,7 +1586,6 @@ pub fn build_focus_adorner_primitives_with_metrics(
     )
 }
 
-/// 直接从 [`ThemeState`] 读取外框度量并结合 [`CornerContext`] 构造双层 Focus Adorner 图元对 `[inner, outer]`。
 #[must_use]
 pub fn build_focus_adorner_primitives_from_theme(
     spec: FocusVisualSpec,
@@ -1880,7 +1607,6 @@ pub fn build_focus_adorner_primitives_from_theme(
     )
 }
 
-/// 基于已结算的外框矩形、[`OutlineMetrics`] 与 [`CornerContext`] 构造双层 Focus Adorner 图元对 `[inner, outer]`。
 #[expect(clippy::too_many_arguments)]
 fn build_focus_adorner_primitives_for_outer_rect(
     spec: FocusVisualSpec,
@@ -1902,7 +1628,6 @@ fn build_focus_adorner_primitives_for_outer_rect(
     } else {
         FOCUS_ADORNER_INNER_STROKE_WIDTH
     };
-    // GPU `PrimType::Stroke` 向内绘制 `border_width` 像素，因此内层衬边外沿紧贴外层主描边内沿。
     let inner_rect = Rect::new(
         outer_rect.origin.x + outer_stroke_width,
         outer_rect.origin.y + outer_stroke_width,
@@ -1951,7 +1676,6 @@ fn build_focus_adorner_primitives_for_outer_rect(
     [inner, outer]
 }
 
-/// 在场景收集上下文中结算变换、滚动视口/窗口视口贴边轻推并构造 Focus Adorner 图元对 `[inner, outer]`。
 fn build_focus_adorner_primitives_in_context(
     spec: FocusVisualSpec,
     ctx: FocusAdornerContext,
@@ -1973,8 +1697,6 @@ fn build_focus_adorner_primitives_in_context(
 
     const EPS: f32 = 1e-3;
     let clip_idx = if let Some((scroll_clip_idx, scroll_rect)) = ctx.scroll_clip {
-        // 当控件主体完全位于滚动视口内、仅外扩焦点框触边时向内轻推（Clamp / Nudge）防缺边；
-        // 当控件主体已部分滚出视口时不做轻推，严格服从滚动视口裁剪。
         let body_fully_inside = world_rect.min().x >= scroll_rect.min().x - EPS
             && world_rect.min().y >= scroll_rect.min().y - EPS
             && world_rect.max().x <= scroll_rect.max().x + EPS
@@ -1993,8 +1715,6 @@ fn build_focus_adorner_primitives_in_context(
         }
         scroll_clip_idx
     } else {
-        // 无滚动祖先时，若焦点外框触及或超出窗口视口（例如全出血贴边 `self_focusable` 容器），
-        // 将外扩焦点环改为内缩/钳制在视口边界内，确保 GPU 内描边四边完整可见不被表面裁切。
         if let Some(vp) = viewport
             && vp.size.x > 0.0
             && vp.size.y > 0.0
@@ -2028,22 +1748,15 @@ fn build_focus_adorner_primitives_in_context(
     )
 }
 
-/// 单次层级（`LayerTier`）上界越界钳制诊断记录（ADR-0060 / ADR-0147 防穿透硬不变量）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct LayerTierOverflowRecord {
-    /// 触发越界钳制的节点或控件稳定键。
     pub key: u64,
-    /// 节点根 `z_base` 所属的 [`unbound_abi::LayerTier`]。
     pub band: unbound_abi::LayerTier,
-    /// 节点根基准深度 `z_base`。
     pub z_base: u16,
-    /// 叠加局部偏移后尝试输出的原始深度（`> band.max()`）。
     pub attempted_z: u16,
-    /// 钳制后的最终深度（`== band.max()`）。
     pub clamped_z: u16,
 }
 
-/// 判断全局圆角上下文是否处于默认恒等态（`scale == 1.0` 且标准圆弧 `n == 2.0`）。
 #[inline]
 fn is_identity_corner_context(corner: CornerContext) -> bool {
     !corner.settings.is_sharp()
@@ -2051,21 +1764,14 @@ fn is_identity_corner_context(corner: CornerContext) -> bool {
         && (corner.settings.effective_n() - 2.0).abs() <= f32::EPSILON
 }
 
-/// 容器圆角几何上下文栈条目，记录父容器逻辑矩形、已按 `CornerContext` 缩放一次的四角圆角半径与超椭圆曲率指数。
-///
-/// 与 `clip_stack` 正交维护，仅用于显式（opt-in）向内同心圆角派生，绝不隐式改写未声明同心语义的子图元。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ContainerCornerScope {
-    /// 父容器逻辑矩形（与子图元处于同一坐标系，坐标边差 `gap` 已含内描边宽度 `bw`）。
     pub rect: Rect,
-    /// 父容器已按当前 `CornerContext` 缩放一次的四角圆角半径（`[TL, TR, BR, BL]`）。
     pub scaled_radii: [f32; 4],
-    /// 父容器当前生效的超椭圆曲率指数（`effective_n()`）。
     pub corner_n: f32,
 }
 
 impl ContainerCornerScope {
-    /// 基于基准未缩放四角圆角与当前 [`CornerContext`] 构建容器作用域条目（仅缩放一次 `R_outer`）。
     #[must_use]
     pub fn from_base(rect: Rect, base_radii: [f32; 4], corner: CornerContext) -> Self {
         let scaled_radii = if corner.settings.is_sharp() {
@@ -2080,7 +1786,6 @@ impl ContainerCornerScope {
         }
     }
 
-    /// 相对于本容器作用域推导子矩形的向内同心四角圆角（不二次缩放 `R_outer`，保留 `effective_n()`）。
     #[must_use]
     pub fn resolve_inner(
         self,
@@ -2107,7 +1812,6 @@ impl ContainerCornerScope {
     }
 }
 
-/// [`SceneCollector`] 容器圆角作用域 RAII 守卫，析构时自动弹出对应作用域（对齐 ADR-0147 栈范式）。
 pub struct ContainerCornerGuard<'a> {
     collector: &'a mut SceneCollector,
 }
@@ -2132,14 +1836,10 @@ impl core::ops::DerefMut for ContainerCornerGuard<'_> {
     }
 }
 
-/// 将全局圆角上下文应用到单个 GPU 图元实例（豁免 `PrimFlags::CORNER_EXEMPT` 与非圆角图元）。
 fn apply_corner_to_primitive(prim: &mut GpuPrimitiveInstance, corner: CornerContext) {
     apply_corner_to_primitive_in_scope(prim, corner, None);
 }
 
-/// 统一圆角结算点：当 `concentric` 为 `Some((scope, fallback_base_radii))` 时执行单次向内同心结算
-/// （复用已缩放一次的 `scope.scaled_radii`，扣除逻辑像素 `gap`，保留 `effective_n()`，不设 `CORNER_EXEMPT`）；
-/// 为 `None` 时执行既有全局圆角缩放。
 fn apply_corner_to_primitive_in_scope(
     prim: &mut GpuPrimitiveInstance,
     corner: CornerContext,
@@ -2154,7 +1854,6 @@ fn apply_corner_to_primitive_in_scope(
             if corner.settings.is_sharp() {
                 prim.corner_radii = [0; 4];
             } else {
-                // ConcaveCorner 的 `radii[2]` 与 `prim.size`/圆心几何强耦合，禁止单独缩放尺寸，仅同步曲率指数。
                 prim.set_corner_n(effective_n);
             }
         }
@@ -2186,8 +1885,6 @@ fn apply_corner_to_primitive_in_scope(
     }
 }
 
-/// 将全局圆角上下文应用到单个 GPU 裁剪节点（缩放 `radii_0`/`radii_1` 并同步 `corner_n`；
-/// 当槽位半径归零时同步重置对应 `rounded_clip_*` 为无操作哨兵）。
 fn apply_corner_to_clip(clip: &mut GpuClipNode, corner: CornerContext) {
     if clip.is_corner_exempt() {
         return;
@@ -2210,13 +1907,11 @@ fn apply_corner_to_clip(clip: &mut GpuClipNode, corner: CornerContext) {
     clip.set_corner_n_pair(effective_n, effective_n);
 }
 
-/// 将全局圆角上下文应用到单条背板模糊请求。
 fn apply_corner_to_backdrop(backdrop: &mut crate::overlay::BackdropRequest, corner: CornerContext) {
     backdrop.corner_radii = corner.apply_to_radii(backdrop.corner_radii, false);
     backdrop.corner_n = corner.settings.effective_n();
 }
 
-/// 将全局圆角上下文应用到单个命中区域（缩放 `Shape::Rounded` 与 `ClipRect` 半径并写入 `corner_n`）。
 fn apply_corner_to_hit(hit: &mut HitRegion, corner: CornerContext) {
     let effective_n = corner.settings.effective_n();
     if let unbound_input::Shape::Rounded { radii, corner_n } = &mut hit.shape {
@@ -2231,7 +1926,6 @@ fn apply_corner_to_hit(hit: &mut HitRegion, corner: CornerContext) {
     }
 }
 
-/// 将裁剪槽位的 `(centre, half-extent)` 形式还原为矩形。
 fn center_half_rect(slot: [f32; 4]) -> Rect {
     Rect::new(
         slot[0] - slot[2],
@@ -2242,7 +1936,6 @@ fn center_half_rect(slot: [f32; 4]) -> Rect {
 }
 
 impl SceneCollector {
-    /// 创建语义树以 `root` 为根的空收集器。
     #[must_use]
     pub fn new(root: u64) -> Self {
         Self {
@@ -2252,63 +1945,52 @@ impl SceneCollector {
         }
     }
 
-    /// 设置当前帧表面材质解析上下文（ADR-0085），并同步其携带的 [`CornerContext`]。
     pub const fn set_surface_context(&mut self, ctx: SurfaceContext) {
         self.surface_context = ctx;
         self.corner_context = ctx.corner;
     }
 
-    /// 返回当前帧表面材质解析上下文。
     #[must_use]
     pub const fn surface_context(&self) -> SurfaceContext {
         self.surface_context
     }
 
-    /// 设置当前帧全局圆角解析上下文，并同步至 [`SurfaceContext::corner`]。
     pub const fn set_corner_context(&mut self, ctx: CornerContext) {
         self.corner_context = ctx;
         self.surface_context.corner = ctx;
     }
 
-    /// 返回当前帧全局圆角解析上下文。
     #[must_use]
     pub const fn corner_context(&self) -> CornerContext {
         self.corner_context
     }
 
-    /// 设置当前帧全局外框与焦点标准化只读度量（ADR-0124）。
     pub const fn set_outline_metrics(&mut self, metrics: OutlineMetrics) {
         self.outline_metrics = metrics;
     }
 
-    /// 通过 [`OutlineSettings`] 同步当前帧全局外框与焦点度量（自动钳制超界与非有限值）。
     pub fn set_outline_settings(&mut self, settings: OutlineSettings) {
         self.outline_metrics = settings.metrics();
     }
 
-    /// 从 [`ThemeState`] 同步当前帧全局外框与焦点度量（ADR-0124）。
     pub fn set_outline_from_theme(&mut self, theme: &ThemeState) {
         self.outline_metrics = theme.outline_metrics();
     }
 
-    /// 返回当前帧全局外框与焦点标准化只读度量。
     #[must_use]
     pub const fn outline_metrics(&self) -> OutlineMetrics {
         self.outline_metrics
     }
 
-    /// 设置当前帧焦点环视觉显示策略（仅控制焦点环显隐，绝不影响选中外框，ADR-0124）。
     pub const fn set_focus_visual_policy(&mut self, policy: FocusVisualPolicy) {
         self.focus_visual_policy = policy;
     }
 
-    /// 返回当前帧焦点环视觉显示策略。
     #[must_use]
     pub const fn focus_visual_policy(&self) -> FocusVisualPolicy {
         self.focus_visual_policy
     }
 
-    /// 按当前帧 [`OutlineMetrics`] 与 [`CornerContext`] 原地结算 `output.outset_outlines` 中的外扩选框图元。
     fn apply_outset_outlines(&self, output: &mut WidgetOutput, corner_ctx: CornerContext) {
         if output.outset_outlines.is_empty() {
             return;
@@ -2340,12 +2022,10 @@ impl SceneCollector {
         }
     }
 
-    /// 设置当前节点子树根 `z_base` 及其上界守卫 `LayerTier`，使后续收集的图元、背板与命中热区严格受限于该 `band.max()`。
     pub const fn set_active_z_guard(&mut self, guard: Option<(u16, unbound_abi::LayerTier)>) {
         self.active_z_guard = guard;
     }
 
-    /// 设置当前节点子树根 `z_base`，按 [`unbound_abi::LayerTier::classify`] 推导上界守卫。
     pub const fn set_active_z_base(&mut self, z_base: Option<u16>) {
         self.active_z_guard = match z_base {
             Some(z) => Some((z, unbound_abi::LayerTier::classify(z))),
@@ -2353,16 +2033,11 @@ impl SceneCollector {
         };
     }
 
-    /// 追加单条背板模糊请求；自动应用当前 [`CornerContext`]，并在存在激活 `LayerTier` 上界守卫时执行钳制。
     pub fn push_backdrop(&mut self, mut request: BackdropRequest) {
         apply_corner_to_backdrop(&mut request, self.corner_context);
         self.push_resolved_backdrop(request);
     }
 
-    /// 追加已由 [`SurfaceChrome::resolve`] 应用过圆角上下文的背板模糊请求，避免二次缩放。
-    ///
-    /// 自动应用当前变换作用域偏移/仿射、与当前裁剪栈有效视口区域求交（裁空则跳过提交）、
-    /// 乘算当前作用域不透明度，并在存在激活 `LayerTier` 上界守卫时执行钳制。
     fn push_resolved_backdrop(&mut self, mut request: BackdropRequest) {
         if let Some(entry) = self.transform_stack.last().copied() {
             request.rect = entry.visual_affine.transform_rect_bounds(&request.rect);
@@ -2383,13 +2058,11 @@ impl SceneCollector {
         self.backdrops.push(request);
     }
 
-    /// 返回本帧被层级（`LayerTier`）上界守卫捕获并钳制的越界诊断记录切片。
     #[must_use]
     pub fn layer_tier_overflows(&self) -> &[LayerTierOverflowRecord] {
         &self.layer_tier_overflows
     }
 
-    /// 将任意 `u16` 绘制深度钳制在指定 `band.max()` 之内，越界时记录诊断。
     fn clamp_z_for_guard(
         &mut self,
         key: u64,
@@ -2412,12 +2085,10 @@ impl SceneCollector {
         }
     }
 
-    /// 将任意 `u16` 绘制深度钳制在 `z_base` 所属 [`unbound_abi::LayerTier::max`] 之内，越界时记录诊断。
     fn clamp_z_for_base(&mut self, key: u64, z_base: u16, z: u16) -> u16 {
         self.clamp_z_for_guard(key, z_base, unbound_abi::LayerTier::classify(z_base), z)
     }
 
-    /// 将任意 `u32` 命中深度钳制在指定 `band.max()` 之内，越界时记录诊断。
     fn clamp_hit_z_for_guard(
         &mut self,
         key: u64,
@@ -2440,30 +2111,24 @@ impl SceneCollector {
         }
     }
 
-    /// 将任意 `u32` 命中深度钳制在 `z_base` 所属 [`unbound_abi::LayerTier::max`] 之内，越界时记录诊断。
     fn clamp_hit_z_for_base(&mut self, key: u64, z_base: u16, z: u32) -> u32 {
         self.clamp_hit_z_for_guard(key, z_base, unbound_abi::LayerTier::classify(z_base), z)
     }
 
-    /// 获取本帧采集构建的 [`FocusTree`] 只读引用，供帧末执行 `FocusManager::reconcile`。
     #[must_use]
     pub const fn focus_tree(&self) -> &FocusTree {
         &self.focus_tree
     }
 
-    /// 获取本帧 [`FocusTree`] 可变引用。
     #[must_use]
     pub fn focus_tree_mut(&mut self) -> &mut FocusTree {
         &mut self.focus_tree
     }
 
-    /// 在焦点拓扑树中打开一个子 [`FocusScope`]。
     pub fn begin_focus_scope(&mut self, scope: FocusScope) {
         self.focus_tree.begin_scope(scope);
     }
 
-    /// 仅在 `scope.self_focusable == true` 时记录容器几何与当前 [`FocusAdornerContext`]，
-    /// 供帧末 Focus Adorner Pass 在缺乏显式 `WidgetOutput::focus_visual` 时兜底自动补画。
     pub fn record_self_focusable_scope_rect(&mut self, scope: FocusScope, rect: Rect) {
         if !scope.self_focusable {
             return;
@@ -2492,14 +2157,6 @@ impl SceneCollector {
             .insert(key, (rect, focus_ctx));
     }
 
-    /// 在 Focus Adorner Pass 末尾为当前键盘聚焦的自聚焦容器兜底补画双层焦点指示器。
-    ///
-    /// 严格满足全部守卫条件才发射图元：
-    /// 1. `show_focus_ring == true`（隔绝指针点击态与失活窗口）；
-    /// 2. `focus_visual_policy != FocusVisualPolicy::Never`；
-    /// 3. `!self.focus_adorner_spans.contains_key(&focused_id.raw())`（避免与显式上报双画）；
-    /// 4. 目标不属于文本输入家族（`!self.focus_tree.text_input_mode(focused_id).is_active()`）；
-    /// 5. 对应 `scope_id.as_focus_id() == focused_id` 且已登记非零矩形。
     pub fn apply_self_focusable_scope_adorner_fallback(
         &mut self,
         focused_id: FocusId,
@@ -2541,13 +2198,6 @@ impl SceneCollector {
         true
     }
 
-    /// 在 Focus Adorner Pass 末尾为未显式发射 `output.focus_visual` 的普通 `FocusNode` 兜底补画双层焦点指示器。
-    ///
-    /// 守卫条件与 [`Self::apply_self_focusable_scope_adorner_fallback`] 保持一致：
-    /// 1. `show_focus_ring == true` 且 `focus_visual_policy != FocusVisualPolicy::Never`；
-    /// 2. `!self.focus_adorner_spans.contains_key(&focused_id.raw())`（避免与显式上报双画）；
-    /// 3. 目标不属于文本输入家族（`!self.focus_tree.text_input_mode(focused_id).is_active()`）；
-    /// 4. 该节点已登记非零边界矩形。
     pub fn apply_focus_node_adorner_fallback(
         &mut self,
         focused_id: FocusId,
@@ -2589,8 +2239,6 @@ impl SceneCollector {
         true
     }
 
-    /// 返回本帧已记录边界矩形的可聚焦节点（含普通控件与 `self_focusable` 作用域容器）列表，
-    /// 供 XYFocus 方向键 2D 空间导航计算几何候选。
     #[must_use]
     pub fn focusable_node_rects(&self) -> Vec<(FocusId, [f32; 4])> {
         let mut out = Vec::with_capacity(
@@ -2636,12 +2284,10 @@ impl SceneCollector {
         out
     }
 
-    /// 在焦点拓扑树中关闭当前栈顶 [`FocusScope`]。
     pub fn end_focus_scope(&mut self) {
         self.focus_tree.end_scope();
     }
 
-    /// 向当前栈顶作用域追加一个 [`FocusNode`]。
     pub fn push_focus_node(&mut self, node: FocusNode) {
         if self.in_redaction_scope() {
             return;
@@ -2649,8 +2295,6 @@ impl SceneCollector {
         self.focus_tree.push_node(node);
     }
 
-    /// 回放一组声明式 [`FocusEmit`] 指令，并自动兜底闭合未配对的局部作用域以防止污染后续兄弟节点；
-    /// 若提供宿主键 `owner_key`，同时将全部子 [`FocusNode`] 与 [`FocusScope`] 标识写入 `hit_owners`。
     fn replay_focus_emits(
         &mut self,
         owner_key: Option<u64>,
@@ -2691,7 +2335,6 @@ impl SceneCollector {
         }
     }
 
-    /// 清空每帧绘制、命中、裁剪与辅助缓冲（不动 `Semantics` 持久化状态）。
     fn clear_frame_buffers(&mut self) {
         self.primitives.clear();
         self.canvas_primitives.clear();
@@ -2734,16 +2377,12 @@ impl SceneCollector {
         self.semantic_nodes.clear();
     }
 
-    /// 为新的一帧重置收集器，复用既有内存分配（含完整重置语义树）。
     pub fn reset(&mut self, root: u64) {
         self.clear_frame_buffers();
         self.prev_semantic_nodes.clear();
         self.semantic_key_added_this_frame = false;
         self.semantic_hierarchy_initialized = false;
         self.semantics.reset(root);
-        // 语义根节点必须存在：AccessKit 的树以它为根，语义路径也从它起步。
-        // 若根节点已存在则保留其元数据（标题/窗口边界），仅在缺席时补建默认窗口根。
-        // 根不登记进 `semantic_nodes`：它是语义树本身的根，不是某个控件。
         if self.semantics.get(root).is_none() {
             self.semantics.upsert(
                 root,
@@ -2752,12 +2391,10 @@ impl SceneCollector {
         }
     }
 
-    /// 结束当前帧的语义增量 Diff，裁剪本帧未再访问的失活语义节点。
     pub fn end_semantic_frame(&mut self) {
         let _ = self.semantics.end_frame();
     }
 
-    /// 开启新一帧的增量场景收集：清空渲染与命中缓冲，但保留 `Semantics` 树状态以支持真增量更新。
     pub fn begin_frame(&mut self, root: u64) {
         self.clear_frame_buffers();
         self.semantic_key_added_this_frame = false;
@@ -2768,11 +2405,6 @@ impl SceneCollector {
         self.semantics.begin_frame(root);
     }
 
-    /// 登记一个控件的语义节点。
-    ///
-    /// 与 [`Semantics::upsert`] 的区别在于：本方法会把键记入 `semantic_nodes`，
-    /// 使该控件在后续的层级重建中被识别为「承载语义」的世界节点。
-    /// 语义根不经过本方法登记。
     pub fn upsert_semantic(&mut self, key: u64, node: A11yNode) {
         if self.semantic_nodes.insert(key) && !self.prev_semantic_nodes.contains(&key) {
             self.semantic_key_added_this_frame = true;
@@ -2780,15 +2412,11 @@ impl SceneCollector {
         self.semantics.upsert(key, node);
     }
 
-    /// 该键是否承载语义节点（不含语义根）。
     #[must_use]
     pub fn has_semantic_node(&self, key: u64) -> bool {
         self.semantic_nodes.contains(&key)
     }
 
-    /// 仅当世界树拓扑变化、语义节点键集变化或尚未完成初始化时重建语义层级。
-    ///
-    /// 返回 `true` 表示执行了重建，`false` 表示命中 O(1) 跳过路径。
     pub fn rebuild_semantic_hierarchy_if_needed(
         &mut self,
         world: &UiWorld,
@@ -2803,19 +2431,11 @@ impl SceneCollector {
         true
     }
 
-    /// 依据世界树的层级关系重建语义树的父子结构。
-    ///
-    /// 语义节点的键与控件键一致；世界树里的纯布局容器（行、列、内边距盒）没有
-    /// 语义节点，其子孙会自动上浮到**最近的语义祖先**之下。这样 Agent 看到的
-    /// 层级与界面上的视觉嵌套一致，而不是一棵扁平的节点列表。
-    ///
-    /// 必须在全部控件推入之后调用：此时世界树与语义节点都已齐备。
     pub fn rebuild_semantic_hierarchy(&mut self, world: &UiWorld) {
         if self.semantics.is_empty() {
             return;
         }
         let root = self.semantics.root();
-        // 语义子节点 → 语义父键（复用内部缓冲避免每帧堆分配）。
         let mut links = std::mem::take(&mut self.sem_links_scratch);
         links.clear();
         self.collect_semantic_links(world, world.root(), root, &mut links);
@@ -2828,9 +2448,6 @@ impl SceneCollector {
             self.semantic_hierarchy_initialized = true;
             return;
         }
-        // 按父键分组。分组顺序必须让父节点先于子节点写入：
-        // `set_children` 会把子节点从旧父节点摘下，顺序颠倒会让子节点的父链
-        // 被后写入的父节点清掉。
         self.sem_index_scratch.clear();
         for (_, children) in &mut self.sem_groups_scratch {
             children.clear();
@@ -2860,9 +2477,6 @@ impl SceneCollector {
         }
         for idx in 0..group_count {
             let parent = self.sem_groups_scratch[idx].0;
-            // 保留已挂在 `parent` 下的非世界树语义子节点（如 `sub_a11y` / `overlay.a11y`），
-            // 避免 `set_children` 覆写子列表时将其从树中摘离沦为孤立节点。
-            // `sem_moved_scratch` 已涵盖全部世界树子节点，配合 `sem_seen_extra_scratch` 消除 O(N^2) 检查。
             self.sem_seen_extra_scratch.clear();
             self.sem_existing_scratch.clear();
             self.sem_existing_scratch
@@ -2887,7 +2501,6 @@ impl SceneCollector {
         self.semantic_hierarchy_initialized = true;
     }
 
-    /// 递归收集语义节点与其最近语义祖先的对应关系。
     fn collect_semantic_links(
         &self,
         world: &UiWorld,
@@ -2901,9 +2514,6 @@ impl SceneCollector {
             };
             let key = data.desc.key;
             if key == self.semantics.root() {
-                // 世界节点恰好占用了语义根键：它不是语义节点，语义根另有其人。
-                // 把它当成普通语义节点会产出「根是根的子节点」的自环。
-                // 按纯布局容器的规则处理，让其子孙上浮到最近的语义祖先。
                 self.collect_semantic_links(world, child, ancestor, links);
                 continue;
             }
@@ -2911,34 +2521,23 @@ impl SceneCollector {
                 links.push((key, ancestor));
                 self.collect_semantic_links(world, child, key, links);
             } else {
-                // 纯布局容器自身没有语义，其子孙上浮到最近的语义祖先。
                 self.collect_semantic_links(world, child, ancestor, links);
             }
         }
     }
 
-    /// 为随后推入的所有控件开启普通布局裁剪作用域（[`ClipKind::Layout`]），直至调用 [`Self::pop_clip`]。
-    ///
-    /// `node` 描述新的裁剪区域；当存在父作用域时，其圆角槽位会折叠进 `rounded_clip_1`，
-    /// 有效边界取两者的交集。返回的索引供子图元引用。
     pub fn push_clip(&mut self, node: GpuClipNode, world_bounds: Rect) -> u32 {
         self.push_clip_with_kind(node, world_bounds, ClipKind::Layout)
     }
 
-    /// 为随后推入的所有控件开启滚动视口裁剪作用域（[`ClipKind::ScrollViewport`]），直至调用 [`Self::pop_clip`]。
-    ///
-    /// Focus Adorner 图元会严格服从最近的滚动视口裁剪边界，不会在控件滚出视口后产生幽灵悬浮框。
     pub fn push_scroll_clip(&mut self, node: GpuClipNode, world_bounds: Rect) -> u32 {
         self.push_clip_with_kind(node, world_bounds, ClipKind::ScrollViewport)
     }
 
-    /// 开启纯视觉裁剪作用域（仅作用于图元、毛玻璃背板与焦点装饰，绝不裁切 `HitRegion`），
-    /// 适用于弹层滑出等纯视觉入场动画，配合 [`Self::pop_clip`] 平衡出栈。
     pub fn push_visual_clip(&mut self, node: GpuClipNode, world_bounds: Rect) -> u32 {
         self.push_clip_internal(node, world_bounds, ClipKind::Layout, false)
     }
 
-    /// 按显式 [`ClipKind`] 开启裁剪作用域，直至调用 [`Self::pop_clip`]。
     pub fn push_clip_with_kind(
         &mut self,
         node: GpuClipNode,
@@ -3000,9 +2599,6 @@ impl SceneCollector {
                 node.rounded_clip_1 = parent.rounded_clip_0;
                 node.radii_1 = parent.radii_0;
                 node.corner_n[1] = parent.corner_n[0];
-                // 第四个圆角祖先会被丢弃：将其圆弧折叠进保留的槽位，
-                // 使 3 层以上嵌套仍保持外层圆角而非退化为直角。
-                // 无操作槽位的圆角半径为零，因此投影不会影响保留槽位。
                 let kept_rect = center_half_rect(node.rounded_clip_1);
                 let dropped_rect = center_half_rect(parent.rounded_clip_1);
                 let kept_radii = node.radii_1.map(f16_to_f32);
@@ -3026,13 +2622,11 @@ impl SceneCollector {
         index
     }
 
-    /// 返回当前裁剪栈中最近的祖先滚动视口裁剪 `(clip_idx, world_bounds)`；若无滚动祖先则返回 `None`。
     #[must_use]
     pub const fn active_scroll_clip(&self) -> Option<(u32, Rect)> {
         self.top_scroll_clip
     }
 
-    /// 关闭最内层裁剪作用域。
     pub fn pop_clip(&mut self) {
         if matches!(
             self.clip_stack.pop(),
@@ -3047,7 +2641,6 @@ impl SceneCollector {
         }
     }
 
-    /// 压入容器圆角几何上下文作用域（基准未缩放圆角在此按 `corner_context` 缩放一次，与 `clip_stack` 正交）。
     pub fn push_container_corner(
         &mut self,
         rect: Rect,
@@ -3058,7 +2651,6 @@ impl SceneCollector {
         scope
     }
 
-    /// 压入已按 `corner_context` 缩放一次的容器圆角几何上下文作用域（避免重复缩放）。
     pub fn push_container_corner_scaled(
         &mut self,
         rect: Rect,
@@ -3074,18 +2666,15 @@ impl SceneCollector {
         scope
     }
 
-    /// 弹出最内层容器圆角几何上下文作用域。
     pub fn pop_container_corner(&mut self) -> Option<ContainerCornerScope> {
         self.container_stack.pop()
     }
 
-    /// 返回当前最内层容器圆角几何上下文作用域（若存在）。
     #[must_use]
     pub fn current_container_corner(&self) -> Option<ContainerCornerScope> {
         self.container_stack.last().copied()
     }
 
-    /// 在对称 closure 作用域内压入容器圆角几何上下文，退出时自动弹出（与 `clip_stack` 正交）。
     pub fn with_container_corner<R>(
         &mut self,
         rect: Rect,
@@ -3096,7 +2685,6 @@ impl SceneCollector {
         f(&mut guard)
     }
 
-    /// 压入容器圆角几何上下文并返回 RAII 守卫，守卫析构时自动弹出对应作用域。
     #[must_use]
     pub fn container_corner_guard(
         &mut self,
@@ -3107,7 +2695,6 @@ impl SceneCollector {
         ContainerCornerGuard { collector: self }
     }
 
-    /// 基于当前最内层容器圆角作用域推导子矩形的向内同心圆角；无激活作用域时回退至普通角色缩放。
     #[must_use]
     pub fn resolve_concentric_inner(
         &self,
@@ -3122,8 +2709,6 @@ impl SceneCollector {
         }
     }
 
-    /// 通过单一结算点 [`apply_corner_to_primitive_in_scope`] 将向内同心圆角一次性写入图元
-    /// （先缩放 `R_outer` 再扣逻辑 `gap`，保留 `effective_n()`，绝不二次缩放、绝不复用 `CORNER_EXEMPT`）。
     pub fn apply_concentric_inner_to_primitive(
         &self,
         prim: &mut GpuPrimitiveInstance,
@@ -3137,8 +2722,6 @@ impl SceneCollector {
         );
     }
 
-    /// 统一结算图元列表的圆角：对 `fallbacks` 声明的索引在 `outer` 容器圆角作用域内执行单次向内同心结算，
-    /// 其余图元仅在 `apply_default_corner` 为 `true` 时执行常规全局圆角缩放。
     fn settle_primitives_with_concentric(
         &mut self,
         primitives: &mut [GpuPrimitiveInstance],
@@ -3157,7 +2740,6 @@ impl SceneCollector {
         }
         let apply_in_scope = |collector: &Self, prims: &mut [GpuPrimitiveInstance]| {
             if !apply_default_corner {
-                // 无需触碰非同心图元时直接按索引 O(M) 结算。
                 for &(idx, fallback) in fallbacks {
                     if let Some(primitive) = prims.get_mut(idx) {
                         collector.apply_concentric_inner_to_primitive(primitive, fallback);
@@ -3191,16 +2773,10 @@ impl SceneCollector {
         }
     }
 
-    /// 为随后推入的所有控件开启变换作用域，直至调用 [`Self::pop_transform`]。
-    ///
-    /// 作用域平移量为所有激活作用域之和，因此子节点只需引用最内层变换索引。
-    /// 表的槽位 `0` 始终为单位变换。
     pub fn push_transform(&mut self, transform: GpuTransform) -> u32 {
         self.push_transform_internal(transform, true)
     }
 
-    /// 开启纯视觉变换作用域（仅平移/变换图元、毛玻璃背板与嵌套视觉裁剪，绝不偏移 `HitRegion`），
-    /// 适用于弹层滑出等纯视觉过渡动画，配合 [`Self::pop_transform`] 平衡出栈。
     pub fn push_visual_transform(&mut self, transform: GpuTransform) -> u32 {
         self.push_transform_internal(transform, false)
     }
@@ -3238,12 +2814,10 @@ impl SceneCollector {
         index
     }
 
-    /// 关闭最内层变换作用域。
     pub fn pop_transform(&mut self) {
         self.transform_stack.pop();
     }
 
-    /// 开启嵌套不透明度作用域（与外层作用域累乘后应用于后续所有图元）。
     pub fn push_opacity(&mut self, opacity: f32) {
         let local = if opacity.is_finite() {
             opacity.clamp(0.0, 1.0)
@@ -3254,43 +2828,31 @@ impl SceneCollector {
         self.opacity_stack.push((parent * local).clamp(0.0, 1.0));
     }
 
-    /// 关闭最内层不透明度作用域。
     pub fn pop_opacity(&mut self) {
         self.opacity_stack.pop();
     }
 
-    /// 返回当前最内层不透明度作用域的累积不透明度（无作用域时为 `1.0`）。
     #[must_use]
     pub fn current_opacity(&self) -> f32 {
         self.opacity_stack.last().copied().unwrap_or(1.0)
     }
 
-    /// 返回当前是否处于不透明表面作用域内（[`Self::with_opaque_surface`]）。
     #[inline]
     #[must_use]
     pub const fn in_opaque_surface_scope(&self) -> bool {
         self.opaque_surface_depth > 0
     }
 
-    /// 开启一层可嵌套的不透明表面作用域（ADR-0128）。
-    ///
-    /// 须与 [`Self::pop_opaque_surface`] 成对调用；业务与控件代码优先使用 panic 安全的 [`Self::with_opaque_surface`]。
     #[inline]
     pub fn push_opaque_surface(&mut self) {
         self.opaque_surface_depth = self.opaque_surface_depth.saturating_add(1);
     }
 
-    /// 关闭最内层不透明表面作用域（下界钳制在 `0`）。
     #[inline]
     pub fn pop_opaque_surface(&mut self) {
         self.opaque_surface_depth = self.opaque_surface_depth.saturating_sub(1);
     }
 
-    /// 进入可嵌套的不透明表面作用域（ADR-0128）。
-    ///
-    /// 在 `f` 执行期间发射的图元（含常规控件、表面、叠加层、预构建场景与焦点饰框）会自动置位
-    /// `PrimFlags::OPAQUE_SURFACE`，使其在透明云母窗口中采样未校准的不透明副主题 LUT；
-    /// 退出作用域（含提前返回或 panic 展开）时自动恢复外层嵌套深度。
     pub fn with_opaque_surface<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let guard = OpaqueSurfaceScopeGuard {
             prev_depth: self.opaque_surface_depth,
@@ -3300,39 +2862,28 @@ impl SceneCollector {
         f(guard.collector)
     }
 
-    /// 返回当前是否处于红框投影作用域内（[`Self::with_redaction`]）。
     #[inline]
     #[must_use]
     pub fn in_redaction_scope(&self) -> bool {
         !self.redaction_stack.is_empty()
     }
 
-    /// 返回当前最内层激活的红框投影模式（无作用域时为 `None`）。
     #[inline]
     #[must_use]
     pub fn active_redaction(&self) -> Option<RedactionMode> {
         self.redaction_stack.last().copied()
     }
 
-    /// 压入一层可嵌套的红框投影作用域。
-    ///
-    /// 须与 [`Self::pop_redaction`] 成对调用；业务与控件代码优先使用 panic 安全的 [`Self::with_redaction`]。
     #[inline]
     pub fn push_redaction(&mut self, mode: RedactionMode) {
         self.redaction_stack.push(mode);
     }
 
-    /// 弹出最内层红框投影作用域（栈空时静默忽略）。
     #[inline]
     pub fn pop_redaction(&mut self) {
         self.redaction_stack.pop();
     }
 
-    /// 进入可嵌套且 panic 安全的红框投影作用域（轨道 2 骨架屏，ADR-0167）。
-    ///
-    /// 在 `f` 执行期间提交的 `WidgetOutput` 会自动剥离交互热区、无障碍语义、焦点树发射、
-    /// 焦点饰框与滚动区域（不变量 I1），并对同行字形做 Span Coalescing、将图像与延迟图标
-    /// 投影为圆角骨架块，退出作用域（含提前返回或 panic 展开）时自动恢复外层栈。
     pub fn with_redaction<R>(&mut self, mode: RedactionMode, f: impl FnOnce(&mut Self) -> R) -> R {
         let prev_len = self.redaction_stack.len();
         self.redaction_stack.push(mode);
@@ -3343,7 +2894,6 @@ impl SceneCollector {
         f(guard.collector)
     }
 
-    /// 返回当前最内层变换作用域累积的屏幕空间平移偏移量。
     #[must_use]
     pub fn active_offset(&self) -> Vec2 {
         self.transform_stack
@@ -3352,7 +2902,6 @@ impl SceneCollector {
             .map_or(Vec2::ZERO, |affine| Vec2::new(affine.tx, affine.ty))
     }
 
-    /// Return the composed 2D affine transform of the active transform scope.
     #[must_use]
     pub fn active_transform(&self) -> unbound_math::Affine2 {
         self.transform_stack
@@ -3360,10 +2909,6 @@ impl SceneCollector {
             .map_or(unbound_math::Affine2::IDENTITY, |entry| entry.visual_affine)
     }
 
-    /// 追加单个控件的输出，并预留固定数量的图元槽位，使动态字形串不会导致后续控件的区间偏移。
-    ///
-    /// 未使用槽位以全透明实例填充，因此增减字符仅改变实际绘制的槽位而不会整体移动场景。
-    /// 当输出超出预留数量时，区间长度向上取整到下一个 2 的幂。
     pub fn push_with_capacity(
         &mut self,
         key: u64,
@@ -3381,7 +2926,6 @@ impl SceneCollector {
         self.push(key, output);
     }
 
-    /// 注册一个由框架底层基础设施托管的可滚动区域（自动应用当前层级、变换与裁剪上下文）。
     pub fn register_scroll_area(&mut self, mut desc: ScrollableArea) {
         if let Some((z_base, _band)) = self.active_z_guard {
             if desc.layer == crate::scroll::SCROLL_LAYER
@@ -3414,18 +2958,10 @@ impl SceneCollector {
         self.scroll_areas.push(desc);
     }
 
-    /// 取出本帧收集到的全部可滚动区域。
     pub fn take_scroll_areas(&mut self) -> Vec<ScrollableArea> {
         std::mem::take(&mut self.scroll_areas)
     }
 
-    /// 追加一份自包含的预构建场景（例如外壳自绘的场景表）。
-    ///
-    /// 预构建场景的载荷、变换、裁剪索引都从 0 起算，而收集器把这些表拼成单一的
-    /// 全局数组。直接按切片拼接会让整段文本读到前序控件的 UV——每段文字都渲染成
-    /// 其它文字的乱码混合。这里统一重定位三类索引后再追加。
-    ///
-    /// `transforms` 须自带索引 0 的单位变换，与收集器的约定一致。
     pub fn append_scene(
         &mut self,
         primitives: &[GpuPrimitiveInstance],
@@ -3462,10 +2998,6 @@ impl SceneCollector {
         self.payloads.extend_from_slice(payloads);
     }
 
-    /// 将平铺图像输出推入场景收集器，确保屏幕空间 `viewport` 裁剪框不被瓦片局部旋转 `local_tf` 二次变换。
-    ///
-    /// `desc.viewport` 定义在未施加瓦片局部旋转的父/视口坐标系下，因此先于 `local_tf`
-    /// 推入裁剪作用域，再推入 `local_tf` 提交瓦片图元，使 45°/90°/自由角度与偏心平移下的裁剪框保持精确。
     pub fn push_tiled_image(&mut self, key: u64, desc: &TiledImageDesc) {
         let (mut out, local_tf) = emit_tiled_image(desc);
         if out.primitives.is_empty() {
@@ -3492,8 +3024,6 @@ impl SceneCollector {
         }
     }
 
-    /// 追加单个控件的输出并记录其拥有的图元区间。
-    /// 按标准 Fluent 选框原语在指定视口裁剪范围内追加橡皮筋叠加层。
     pub fn push_marquee_overlay(
         &mut self,
         key: u64,
@@ -3508,7 +3038,6 @@ impl SceneCollector {
         }
     }
 
-    /// 零 Taffy 节点直接向 [`SceneCollector`] 批量发射画布瓦片直通层（ADR-0020 / ADR-0063）。
     pub fn push_canvas_tile_layer(
         &mut self,
         key: u64,
@@ -3520,7 +3049,6 @@ impl SceneCollector {
         self.push_canvas_tile_layer_in_layer(key, bounds, tiles, z_base, clip, PassLayer::Ui);
     }
 
-    /// 零 Taffy 节点向 [`SceneCollector`] 的指定渲染通道与 chunk 原点发射画布瓦片直通层。
     pub fn push_canvas_tile_layer_in_layer(
         &mut self,
         key: u64,
@@ -3536,7 +3064,6 @@ impl SceneCollector {
         }
     }
 
-    /// 当前激活裁剪栈顶的裁剪表索引（无裁剪时返回 `CLIP_NONE`）。
     #[must_use]
     pub fn active_clip_index(&self) -> u32 {
         self.clip_stack
@@ -3544,29 +3071,21 @@ impl SceneCollector {
             .map_or(CLIP_NONE, |entry| entry.index)
     }
 
-    /// 当前激活变换栈顶的变换表索引（无变换时返回 `0`，即单位变换）。
     #[must_use]
     pub fn active_transform_index(&self) -> u32 {
         self.transform_stack.last().map_or(0, |entry| entry.index)
     }
 
-    /// 当前激活不透明度栈的累乘不透明度。
     #[must_use]
     pub fn active_opacity(&self) -> f32 {
         self.current_opacity()
     }
 
-    /// 当前激活的层级（`LayerTier`）上界守卫（若有）。
     #[must_use]
     pub const fn active_z_guard(&self) -> Option<(u16, unbound_abi::LayerTier)> {
         self.active_z_guard
     }
 
-    /// 原地修补已有动画槽位对应的图元与载荷切片（CPU Tier 2 零 `view()` 快路径，ADR-0107）。
-    ///
-    /// 当且仅当新发射的 `output` 与既定切片长度完全匹配（且不含外部变换/裁剪/浮层/表面/聚焦环等结构变化）时，
-    /// 按记录时的 `clip_idx`、`transform_idx`、`opacity`、`z_guard`、`corner_context` 与 `payload_range`
-    /// 原地覆写并返回 `true`；否则不修改任何缓冲并返回 `false`，由调用方无感退回 Tier 1 / 全帧重建。
     #[expect(clippy::too_many_arguments)]
     pub fn patch_retained_slot(
         &mut self,
@@ -3654,7 +3173,6 @@ impl SceneCollector {
         true
     }
 
-    /// 将暂存的 [`PassLayer::Canvas`] 图元合入 `primitives` 头部，并返回其数量。
     pub fn finalize_canvas_layer(&mut self) -> u32 {
         let canvas_count = u32::try_from(self.canvas_primitives.len()).unwrap_or(u32::MAX);
         self.canvas_primitive_count = canvas_count;
@@ -3691,12 +3209,6 @@ impl SceneCollector {
         canvas_count
     }
 
-    /// 校验并执行单帧多段后景切分上限（`MAX_BACKDROP_TIERS = 4`，ADR-0069）。
-    ///
-    /// 当本帧去重后的正 `split_z` 数量不超过 `MAX_BACKDROP_TIERS` 时零开销直接返回 `0`；
-    /// 超出上限时严禁把更高 `split_z` 的 `BackdropRequest` 合并进第 4 段 `tiers[3]` 提前合成，
-    /// 而是原地将超限高层对应的 `SurfaceChrome` 底板降级为 `SurfaceStyle::Solid` 不透明实底
-    /// （完整保留尺寸、圆角、描边、阴影与深度 `z`），并移除超限 `BackdropRequest`，返回被降级的请求条数。
     pub fn enforce_backdrop_tier_budget(&mut self) -> usize {
         let mut distinct_pos_z: Vec<u16> = self
             .backdrops
@@ -3755,12 +3267,10 @@ impl SceneCollector {
         before.saturating_sub(self.backdrops.len())
     }
 
-    /// 追加控件输出，并默认将热区归属到 `key` 自身。
     pub fn push(&mut self, key: u64, output: WidgetOutput) {
         self.push_with_owner(key, key, output);
     }
 
-    /// 单趟融合图元后处理并直接写入目标图元缓冲（透明/变换/裁剪/Z守卫/载荷重定位 + `max_z` 统计）。
     #[expect(clippy::too_many_arguments)]
     #[inline]
     fn finalize_and_push_primitive(
@@ -3832,10 +3342,6 @@ impl SceneCollector {
         }
     }
 
-    /// 追加控件输出：以 `span_key` 索引节点图元范围、语义与焦点，同时将全部命中热区归属至 `owner_key`。
-    ///
-    /// 适用于 `TreeView` 行、`Dock` 标签、`CommandPalette` 候选项等在控件内部发射子图元的场景：
-    /// 维持既有 `node_spans[&span_key]` 契约，并确保 `hit_owners` 指向已登记在 `seen_keys` 中的宿主控件键。
     pub fn push_with_owner(&mut self, span_key: u64, owner_key: u64, mut output: WidgetOutput) {
         if let Some(mode) = self.active_redaction() {
             redact_widget_output(&mut output, mode, RedactionConfig::default());
@@ -3930,10 +3436,6 @@ impl SceneCollector {
             self.hit_owners.push((sub_hit.node, owner_key));
         }
 
-        // 每个 widget 都从零开始索引*自己的* `payloads` 切片，而收集器把
-        // 所有 widget 的 payload 拼成一个全局数组，因此追加图元前必须重定位
-        // 这些索引。否则第二个标签的字形会读到第一个标签的 UV，每段文字
-        // 都会渲染成其它文字的乱码混合。
         let payload_base = u32::try_from(self.payloads.len()).unwrap_or(u32::MAX);
         let corner_ctx = self.corner_context;
         let apply_corner = !is_identity_corner_context(corner_ctx);
@@ -3949,7 +3451,6 @@ impl SceneCollector {
 
         let mut max_z: u16 = 0;
 
-        // 先按顺序直写 `surfaces` 解析图元（省去中间 `surface_primitives` 搬移），再单趟写入 `output.primitives`。
         let concentric_outer = if output.concentric_prim_fallbacks.is_empty() {
             None
         } else {
@@ -4083,19 +3584,16 @@ impl SceneCollector {
 
         if is_canvas {
             let end = u32::try_from(self.canvas_primitives.len()).unwrap_or(u32::MAX);
-            // 仅当本次提交包含图元，或该键尚未登记区间时更新，避免同键无图元命中区覆盖既有底板区间。
             if end > start || !self.canvas_node_spans.contains_key(&span_key) {
                 self.canvas_node_spans.insert(span_key, (start, end));
             }
         } else {
             let end = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
-            // 仅当本次提交包含图元，或该键尚未登记区间时更新，避免同键无图元命中区覆盖既有底板区间。
             if end > start || !self.node_spans.contains_key(&span_key) {
                 self.node_spans.insert(span_key, (start, end));
             }
         }
 
-        // 仅当控件可聚焦或携带焦点装饰时记录 `focus_adorner_contexts`，避免大量静态装饰控件污染哈希表。
         if output.focusable || output.focus_visual.is_some() {
             let focus_band = if let Some((_, band)) = z_guard {
                 band
@@ -4240,29 +3738,24 @@ impl SceneCollector {
         }
     }
 
-    /// 设置当前帧的逻辑视口矩形，供浮层定位与边界校验使用。
     pub fn set_viewport(&mut self, viewport: Rect) {
         self.viewport = Some(viewport);
     }
 
-    /// 返回当前帧的逻辑视口矩形（若已设置）。
     #[must_use]
     pub const fn viewport(&self) -> Option<Rect> {
         self.viewport
     }
 
-    /// 设置当前浮层基准 Z 下限（例如在模态容器内部发射下拉菜单时确保其压在模态层之上）。
     pub fn set_overlay_z_floor(&mut self, z_floor: u16) {
         self.overlay_z_floor = z_floor;
     }
 
-    /// 查询本帧指定浮层键已分配的绝对深度基准。
     #[must_use]
     pub fn allocated_overlay_z(&self, overlay_key: u64) -> Option<u16> {
         self.overlay_z_alloc.get(&overlay_key).copied()
     }
 
-    /// 按语义类别、嵌套层级、屏幕空间边界与稳定键为浮层表面分配（或复用）符合 [`unbound_abi::LayerTier`] 契约的绝对深度基准。
     fn allocate_overlay_z(
         &mut self,
         overlay_key: u64,
@@ -4336,8 +3829,6 @@ impl SceneCollector {
                     .min(LayerTier::TOP_MOST_MAX)
             }
             crate::overlay::OverlayKind::Toast => {
-                // ADR-0106 / ADR-0147：互不相交的同级堆叠 Toast 共享同一 `LayerTier::GlobalNotice` 基准 `split_z`，
-                // 确保 N 张堆叠卡片仅消耗 1 段场景切分与 1 轮全屏 Dual-Kawase 模糊金字塔，且高于普通浮层、低于模态。
                 let mut reused_z = None;
                 for (tier_z, rects) in &mut self.toast_tier_rects {
                     if !rects
@@ -4370,7 +3861,6 @@ impl SceneCollector {
         z
     }
 
-    /// 收集单个浮层表面：执行 Z 域抬升、裁剪逃逸、屏幕空间锚定、不透明度继承、门户命中层抬升与背板同步。
     fn push_overlay_surface(
         &mut self,
         owner_key: u64,
@@ -4378,7 +3868,6 @@ impl SceneCollector {
         active_transform: Option<(u32, unbound_math::Affine2)>,
         active_opacity: f32,
     ) -> u16 {
-        // 1. 屏幕空间锚定：若存在祖先变换，仅按锚点平移到屏幕空间并保持 `transform_idx = 0`（避免缩放扭曲弹层）。
         let delta = if let Some((_, affine)) = active_transform {
             let origin_box = Rect::new(overlay.bounds.origin.x, overlay.bounds.origin.y, 0.0, 0.0);
             let projected = affine.transform_rect_bounds(&origin_box).origin;
@@ -4476,7 +3965,6 @@ impl SceneCollector {
             }
         }
 
-        // 2. 裁剪逃逸：完全忽略祖先 `self.clip_stack`，仅重定位浮层自身局部裁剪、可选 `bounds` 自裁剪与滑出阴影保护裁剪。
         let local_clip_base = if overlay.clips.is_empty() {
             None
         } else {
@@ -4534,7 +4022,6 @@ impl SceneCollector {
             None
         };
 
-        // 3. 重定位图元：局部相对深度叠加至 `overlay_z`，继承 `visual_opacity`，清除祖先变换索引并重定位 payload。
         let payload_base = u32::try_from(self.payloads.len()).unwrap_or(u32::MAX);
         for primitive in &mut overlay.primitives {
             if has_visual_delta {
@@ -4618,7 +4105,6 @@ impl SceneCollector {
             }
         }
 
-        // 4. 门户命中层抬升：忽略祖先裁剪，强制进入 `PORTAL_LAYER` 并登记逻辑父链归属。
         for mut hit in overlay.hits {
             apply_corner_to_hit(&mut hit, self.corner_context);
             if has_delta {
@@ -4651,8 +4137,6 @@ impl SceneCollector {
             self.regions.push(hit);
         }
 
-        // 5. 毛玻璃背板同步：遵循 ADR-0060 逃逸祖先裁剪栈，应用活跃偏移与滑出位移、可选 `overlay.bounds`
-        // 与滑出阴影保护裁剪求交（裁空则跳过提交）及透明度乘算，并将 `backdrop.z` 覆写为 `overlay_z` 以精准对齐切分点。
         if let Some(mut backdrop) = overlay.backdrop {
             if had_explicit_backdrop {
                 apply_corner_to_backdrop(&mut backdrop, self.corner_context);
@@ -4704,7 +4188,6 @@ impl SceneCollector {
             }
         }
 
-        // 6. 浮层语义节点与焦点顺序（脱离祖先裁剪）。
         for (sub_key, mut sub_node) in overlay.a11y {
             if has_delta {
                 sub_node.bounds = sub_node.bounds.translate(delta);
@@ -4742,7 +4225,6 @@ impl SceneCollector {
         overlay_z
     }
 
-    /// 在当前激活的裁剪与变换作用域下注册独立命中区域（例如滚动条滑块），不拥有任何图元。
     pub fn push_hit(&mut self, mut hit: HitRegion) {
         if self.in_redaction_scope() {
             return;
@@ -4755,7 +4237,6 @@ impl SceneCollector {
         self.regions.push(hit);
     }
 
-    /// 将当前激活的变换与裁剪作用域折叠进命中区域边界。
     fn scope_hit(&self, hit: &mut HitRegion) {
         if let Some(affine) = self
             .transform_stack
@@ -4780,7 +4261,6 @@ impl SceneCollector {
         }
     }
 
-    /// 单个控件拥有的图元切片。
     #[must_use]
     pub fn span(&self, key: u64) -> Option<&[GpuPrimitiveInstance]> {
         let (start, end) = *self.node_spans.get(&key)?;
@@ -4789,7 +4269,6 @@ impl SceneCollector {
         self.primitives.get(start..end)
     }
 
-    /// 单个控件拥有的 Focus Adorner 图元切片（固定 2 槽：`[inner, outer]`）。
     #[must_use]
     pub fn focus_adorner_span(&self, key: u64) -> Option<&[GpuPrimitiveInstance]> {
         let (start, end) = *self.focus_adorner_spans.get(&key)?;
@@ -4798,10 +4277,6 @@ impl SceneCollector {
         self.primitives.get(start..end)
     }
 
-    /// 局部增量更新单个控件已收集的图元区间，并同步刷新/重算其 Focus Adorner 槽位。
-    ///
-    /// 当目标 `key` 存在且新旧控件图元数量一致（满足 `Stable Shape`）时就地覆写图元并返回 `true`；
-    /// 同步处理 `focus_visual` 的出现、几何变更与清除（清除时原地将装饰槽位不透明度置零，避免数组搬移）。
     pub fn update_owner_primitives(&mut self, key: u64, mut output: WidgetOutput) -> bool {
         let Some(&(start, end)) = self.node_spans.get(&key) else {
             return false;
@@ -4910,31 +4385,20 @@ impl SceneCollector {
     }
 }
 
-/// 围绕单个控件的无头交互会话。
-///
-/// 测试工具持有交互会话，在每次输入事件后从路由器重新派生视觉状态，
-/// 仅当状态确实改变时才重新发射控件——与窗口应用的重绘策略一致。
 pub struct WidgetHarness<D: WidgetDesc> {
-    /// 共享交互会话。
     pub app: TestApp,
-    /// 待测描述符。
     pub desc: D,
-    /// 控件绘制的已排版字形。
     pub glyphs: Vec<GlyphQuad>,
-    /// 最近一次发射的输出。
     pub output: WidgetOutput,
-    /// 当前烘焙在 `output` 中的状态。
     baked: ControlState,
 }
 
 impl<D: WidgetDesc> WidgetHarness<D> {
-    /// 使用默认视口创建会话。
     #[must_use]
     pub fn new(desc: D, glyphs: Vec<GlyphQuad>) -> Self {
         Self::with_viewport(desc, glyphs, DEFAULT_VIEWPORT)
     }
 
-    /// 使用显式视口创建会话。
     #[must_use]
     pub fn with_viewport(desc: D, glyphs: Vec<GlyphQuad>, viewport: (f32, f32)) -> Self {
         let mut harness = Self {
@@ -4948,13 +4412,11 @@ impl<D: WidgetDesc> WidgetHarness<D> {
         harness
     }
 
-    /// 控件标识。
     #[must_use]
     pub fn node_key(&self) -> u64 {
         self.desc.key()
     }
 
-    /// 从路由器与焦点槽位派生的状态。
     #[must_use]
     pub fn state(&self) -> ControlState {
         ControlState::resolve(
@@ -4966,7 +4428,6 @@ impl<D: WidgetDesc> WidgetHarness<D> {
         )
     }
 
-    /// 发射控件并将结果安装到会话中。
     pub fn rebuild(&mut self) {
         let state = self.state();
         self.output = self.desc.emit(state, &mut self.glyphs);
@@ -4974,9 +4435,6 @@ impl<D: WidgetDesc> WidgetHarness<D> {
         self.baked = state;
     }
 
-    /// 当视觉状态发生变化时重新发射控件。
-    ///
-    /// 返回场景是否被重建。
     pub fn sync(&mut self) -> bool {
         let state = self.state();
         if state == self.baked {
@@ -4996,50 +4454,42 @@ impl<D: WidgetDesc> WidgetHarness<D> {
         self.app.install(regions, semantics);
     }
 
-    /// 控件中心在窗口像素中的坐标。
     #[must_use]
     pub fn screen_center(&self) -> Vec2 {
         self.app.canvas_to_screen(self.desc.rect().center())
     }
 
-    /// 将指针移动到控件上方。
     pub fn hover(&mut self) {
         self.hover_at(self.screen_center());
     }
 
-    /// 将指针移动到指定窗口坐标。
     pub fn hover_at(&mut self, screen: Vec2) {
         self.app.move_to(screen);
         self.sync();
     }
 
-    /// 在当前指针位置按下左键。
     pub fn press(&mut self) {
         self.app.pointer_down();
         self.sync();
     }
 
-    /// 在当前指针位置释放左键。
     pub fn release(&mut self) -> Vec<PointerEvent> {
         let events = self.app.pointer_up();
         self.sync();
         events
     }
 
-    /// 一步完成悬停、按下并释放控件。
     pub fn click(&mut self) -> ClickReport {
         let report = self.app.click(self.screen_center());
         self.sync();
         report
     }
 
-    /// 赋予控件键盘焦点。
     pub fn focus(&mut self) {
         self.app.set_focus_key(self.desc.key());
         self.sync();
     }
 
-    /// 移除控件键盘焦点。
     pub fn blur(&mut self) {
         self.app.clear_focus();
         self.sync();
@@ -5092,7 +4542,6 @@ mod tests {
         assert_eq!(collector.focus_tree().node_count(), 1);
     }
 
-    /// 构造带圆角半径的裁剪节点，采用着色器圆角槽位使用的 `(centre, half-extent)` 形式。
     fn rounded_clip(rect: Rect, radius: f32) -> GpuClipNode {
         let mut node = GpuClipNode::from_aabb(rect.to_min_max_array());
         node.rounded_clip_0 = rect.to_center_half();
@@ -5112,10 +4561,7 @@ mod tests {
         let index = collector.push_clip(rounded_clip(inner, 8.0), inner);
 
         let node = collector.clips[index as usize];
-        // 最内层容器在槽位 0 中保留自身圆角半径。
         assert_eq!(node.rounded_clip_0, inner.to_center_half());
-        // 中间层容器保留自身槽位，但其圆角现在也受外层圆弧约束：
-        // 中间层位于 40px 圆弧内缩 10px 处，因此有效半径从 16px 增至 30px。
         assert_eq!(node.rounded_clip_1, middle.to_center_half());
         let folded = f16_to_f32(node.radii_1[0]);
         assert!(
@@ -5128,8 +4574,6 @@ mod tests {
         );
     }
 
-    /// 每个 widget 从零索引自己的 payload 切片，而收集器持有拼接后的
-    /// 全局表。第二个标签绝不能采样到第一个标签的字形 UV。
     #[test]
     fn payload_indices_are_rebased_for_every_widget() {
         let widget = |indices: &[u32]| WidgetOutput {
@@ -5157,12 +4601,9 @@ mod tests {
         assert_eq!(indices, vec![0, 1, 2, 3, 4]);
     }
 
-    /// 外壳自绘的整份场景同样从 0 起算索引。收集器里已有背板等图元时，
-    /// 直接拼接会让每个字形都采样到别人的 UV，必须整体重定位。
     #[test]
     fn appended_scenes_are_rebased_after_existing_primitives() {
         let mut collector = SceneCollector::new(0);
-        // 先模拟云母背板：占用载荷 0、变换 0 与裁剪 0。
         collector.push(
             1,
             WidgetOutput {
@@ -5197,10 +4638,8 @@ mod tests {
 
         let rebased = collector.primitives[1];
         assert_eq!(rebased.extra_payload_idx, 4);
-        // `push_transform` 会在空表里补上槽位 0 的单位变换，因此基准为 2。
         assert_eq!(rebased.transform_idx, 3);
         assert_eq!(rebased.clip_idx, 3);
-        // 动画标志位必须保留；`CLIP_NONE` 不得被加上偏移。
         let animated = collector.primitives[2];
         assert_eq!(animated.extra_payload_idx, 1);
         assert_eq!(animated.transform_idx, TRANSFORM_ANIMATED_BIT | 3);
@@ -5246,7 +4685,6 @@ mod tests {
 
     #[test]
     fn intersect_clip_nodes_handles_aabb_single_rounded_and_full_slots() {
-        // 1. 纯 AABB 与纯 AABB 求精确矩形交集。
         let outer_aabb = GpuClipNode::from_aabb([0.0, 10.0, 200.0, 300.0]);
         let inner_aabb = GpuClipNode::from_aabb([50.0, 0.0, 150.0, 250.0]);
         let merged_aabb = intersect_clip_nodes(&outer_aabb, &inner_aabb);
@@ -5254,7 +4692,6 @@ mod tests {
         assert_eq!(merged_aabb.radii_0, [0; 4]);
         assert_eq!(merged_aabb.radii_1, [0; 4]);
 
-        // 2. 单圆角外层 + 纯 AABB 内层：保留外层圆角槽并收紧 AABB。
         let outer_r = Rect::new(0.0, 0.0, 200.0, 200.0);
         let outer_rounded = rounded_clip(outer_r, 12.0);
         let inner_rect = GpuClipNode::from_aabb([20.0, 30.0, 180.0, 190.0]);
@@ -5264,7 +4701,6 @@ mod tests {
         assert_eq!(merged_single.radii_0, outer_rounded.radii_0);
         assert_eq!(merged_single.radii_1, [0; 4]);
 
-        // 3. 双圆角满槽外层 + 圆角内层：保留外层 2 个圆角槽并叠加精确 AABB 交集。
         let outer_r1 = Rect::new(10.0, 10.0, 180.0, 180.0);
         let mut outer_full = rounded_clip(outer_r, 16.0);
         outer_full.rounded_clip_1 = outer_r1.to_center_half();
@@ -5286,12 +4722,10 @@ mod tests {
         let vp_clip = GpuClipNode::from_aabb([0.0, 100.0, 800.0, 700.0]);
         collector.push_clip(vp_clip, viewport);
 
-        // 模拟向下滚动 2000px（transform.translation.y = -2000）
         let mut scroll_tf = GpuTransform::IDENTITY;
         scroll_tf.translation = [0.0, -2000.0];
         collector.push_transform(scroll_tf);
 
-        // 1. 子容器调用 push_clip（布局坐标 y = 2150..2350，滚动后位于视口内 y = 150..350）
         let child_world = Rect::new(20.0, 2150.0, 200.0, 200.0);
         let child_clip = rounded_clip(child_world, 8.0);
         let pushed_idx = collector.push_clip(child_clip, child_world);
@@ -5300,7 +4734,6 @@ mod tests {
         assert!((pushed.rounded_clip_0[1] - 250.0).abs() < 1e-3);
         collector.pop_clip();
 
-        // 2. 子控件通过 WidgetOutput::clips 声明局部裁剪（布局坐标 y = 2600..2800，滚动后应与视口底边 700 求交得 600..700）
         let mut out = WidgetOutput::default();
         let local_idx = out.push_clip(GpuClipNode::from_aabb([10.0, 2600.0, 300.0, 2800.0]));
         let prim = GpuPrimitiveInstance {
@@ -5341,11 +4774,9 @@ mod tests {
         collector.push(42, out);
 
         assert_eq!(collector.clips.len(), 2);
-        // 局部裁剪图元重定位到索引 1，且与外层求交保留圆角槽。
         assert_eq!(collector.primitives[0].clip_idx, 1);
         assert_eq!(collector.clips[1].aabb_clip, [10.0, 40.0, 180.0, 160.0]);
         assert_eq!(collector.clips[1].radii_0, collector.clips[0].radii_0);
-        // `CLIP_NONE` 图元沿用外层栈顶索引 0。
         assert_eq!(collector.primitives[1].clip_idx, outer_idx);
     }
 
@@ -5375,7 +4806,6 @@ mod tests {
     fn overlay_surface_append_child_output_relocates_indices_and_promotes_metadata() {
         let bounds = Rect::new(0.0, 0.0, 320.0, 240.0);
         let mut surface = OverlaySurface::popover(0x100, bounds);
-        // 预先写入 2 条载荷与 1 条裁剪节点，验证合并时偏移量精确累加。
         surface.payloads.push(GpuPayload::default());
         surface.payloads.push(GpuPayload::default());
         surface
@@ -5430,13 +4860,10 @@ mod tests {
         assert_eq!(surface.primitives.len(), 2);
         assert_eq!(surface.payloads.len(), 3);
         assert_eq!(surface.clips.len(), 2);
-        // 第一个图元为 Glyph 且引用局部裁剪 0：重定位后载荷索引应为 2、裁剪索引应为 1。
         assert_eq!(surface.primitives[0].extra_payload_idx, 2);
         assert_eq!(surface.primitives[0].clip_idx, 1);
-        // 第二个图元无局部裁剪：仍保持 CLIP_NONE。
         assert_eq!(surface.primitives[1].clip_idx, CLIP_NONE);
 
-        // 主/子命中热区、主/子无障碍节点与焦点顺序全部按序提升。
         assert_eq!(surface.hits.len(), 2);
         assert_eq!(surface.hits[0].node, child_key);
         assert_eq!(surface.hits[1].node, sub_hit_key);
@@ -5582,12 +5009,10 @@ mod tests {
         collector.push(100, out);
         collector.pop_clip();
 
-        // 控件本体图元受普通 Layout 裁剪约束。
         let body = collector.span(100).expect("body span must exist");
         assert_eq!(body.len(), 1);
         assert_eq!(body[0].clip_idx, layout_clip_idx);
 
-        // Focus Adorner 逃逸 Layout 裁剪（无滚动祖先时为 CLIP_NONE），并输出双层高对比度描边。
         let adorner = collector
             .focus_adorner_span(100)
             .expect("focus adorner span must exist");
@@ -5609,13 +5034,11 @@ mod tests {
         assert!((inner.opacity() - 1.0).abs() < 1e-3);
         assert!((outer.opacity() - 1.0).abs() < 1e-3);
 
-        // 校验外扩矩形与内层紧贴外层 1px 描边内侧（默认外扩 1.5px）。
         assert_eq!(outer.local_pos, [18.5, 12.5]);
         assert_eq!(outer.size, [91.0, 35.0]);
         assert_eq!(inner.local_pos, [19.5, 13.5]);
         assert_eq!(inner.size, [89.0, 33.0]);
 
-        // 校验几何真同心圆角 r_outer = 5.5, r_inner = 4.5（r_outer - r_inner == 1.0）。
         assert!((unbound_math::f16_to_f32(inner.corner_radii[0]) - 4.5).abs() < 0.05);
         assert!((unbound_math::f16_to_f32(outer.corner_radii[0]) - 5.5).abs() < 0.05);
     }
@@ -5629,7 +5052,6 @@ mod tests {
             viewport,
         );
 
-        // 在滚动视口内部再嵌套一层普通 Layout 裁剪，验证 Focus Adorner 跳过 Layout 并绑定 ScrollViewport。
         let card_rect = Rect::new(100.0, 10.0, 100.0, 32.0);
         let layout_clip_idx = collector.push_clip(
             GpuClipNode::from_aabb(card_rect.to_min_max_array()),
@@ -5637,13 +5059,11 @@ mod tests {
         );
         assert_ne!(scroll_clip_idx, layout_clip_idx);
 
-        // 场景 A：控件主体完全位于滚动视口内，但右边缘紧贴 x=200，外扩 +1.5px 触边，应向内轻推至 x=200。
         let flush_right_ctrl = Rect::new(120.0, 10.0, 80.0, 32.0);
         let out_a = WidgetOutput::default()
             .with_focus_visual(FocusVisualSpec::standard(flush_right_ctrl, 4.0));
         collector.push(201, out_a);
 
-        // 场景 B：控件主体已部分滚出滚动视口底部（max_y=130 > 120），不做轻推，按滚动视口正常裁剪。
         let half_out_ctrl = Rect::new(20.0, 98.0, 80.0, 32.0);
         let out_b = WidgetOutput::default()
             .with_focus_visual(FocusVisualSpec::standard(half_out_ctrl, 4.0));
@@ -5654,13 +5074,11 @@ mod tests {
 
         let adorner_a = collector.focus_adorner_span(201).expect("adorner A");
         assert_eq!(adorner_a[1].clip_idx, scroll_clip_idx);
-        // 轻推后外框右边界严格钳制在 viewport.max().x = 200.0（左边界 120-1.5=118.5，宽度 200-118.5=81.5）。
         assert_eq!(adorner_a[1].local_pos, [118.5, 8.5]);
         assert_eq!(adorner_a[1].size, [81.5, 35.0]);
 
         let adorner_b = collector.focus_adorner_span(202).expect("adorner B");
         assert_eq!(adorner_b[1].clip_idx, scroll_clip_idx);
-        // 部分滚出时不轻推，保留自然外扩高度 32 + 3 = 35，由 scroll_clip_idx 裁剪。
         assert_eq!(adorner_b[1].local_pos, [18.5, 96.5]);
         assert_eq!(adorner_b[1].size, [83.0, 35.0]);
     }
@@ -5669,7 +5087,6 @@ mod tests {
     fn focus_adorner_isolates_z_band_and_overlay_slices() {
         let mut collector = SceneCollector::new(1);
 
-        // Flow 层控件
         let flow_rect = Rect::new(10.0, 10.0, 80.0, 32.0);
         let mut flow_out =
             WidgetOutput::default().with_focus_visual(FocusVisualSpec::standard(flow_rect, 4.0));
@@ -5677,7 +5094,6 @@ mod tests {
             .primitives
             .push(primitive::surface(flow_rect, 4.0, Token::CONTROL_FILL, 12));
 
-        // Popup 浮层内部聚焦控件（挂载于同一个 WidgetOutput 的 overlays）
         let popup_bounds = Rect::new(10.0, 50.0, 160.0, 100.0);
         let popup_item_rect = Rect::new(14.0, 54.0, 152.0, 32.0);
         let mut popup_surface = OverlaySurface::popover(301, popup_bounds);
@@ -5689,7 +5105,6 @@ mod tests {
         popup_surface.append_child_output(302, item_out);
         flow_out.overlays.push(popup_surface);
 
-        // 第二个更上层的 Popup 浮层
         let popup2_surface = OverlaySurface::popover(303, Rect::new(20.0, 60.0, 140.0, 80.0));
         flow_out.overlays.push(popup2_surface);
 
@@ -5719,7 +5134,6 @@ mod tests {
         let mut collector = SceneCollector::new(1);
         let rect_a = Rect::new(30.0, 30.0, 100.0, 32.0);
 
-        // 先推入一个画布图元（测试 finalize_canvas_layer 平移 focus_adorner_spans）
         let mut canvas_out = WidgetOutput::default().with_pass_layer(PassLayer::Canvas);
         canvas_out.primitives.push(primitive::surface(
             Rect::new(0.0, 0.0, 20.0, 20.0),
@@ -5729,7 +5143,6 @@ mod tests {
         ));
         collector.push(400, canvas_out);
 
-        // 初始未聚焦的 UI 控件
         let mut ui_out = WidgetOutput::default();
         ui_out
             .primitives
@@ -5737,7 +5150,6 @@ mod tests {
         collector.push(401, ui_out);
         assert!(collector.focus_adorner_span(401).is_none());
 
-        // 增量更新：获得焦点（None -> Some）
         let mut focused_out =
             WidgetOutput::default().with_focus_visual(FocusVisualSpec::composite(rect_a, 4.0));
         focused_out
@@ -5750,7 +5162,6 @@ mod tests {
         assert!((adorner[0].opacity() - 1.0).abs() < 1e-3);
         assert!((adorner[1].opacity() - 1.0).abs() < 1e-3);
 
-        // 增量更新：切换为单层模式与 Slider 档位（原地覆写，不增长图元数组）
         let mut single_out = WidgetOutput::default()
             .with_focus_visual(FocusVisualSpec::slider(rect_a, 4.0).with_double_layer(false));
         single_out
@@ -5763,7 +5174,6 @@ mod tests {
         assert!((adorner[0].opacity() - 0.0).abs() < 1e-3);
         assert!((adorner[1].opacity() - 1.0).abs() < 1e-3);
 
-        // 合并画布层后，focus_adorner_span 索引同步平移并保持一致
         let canvas_count = collector.finalize_canvas_layer();
         assert_eq!(canvas_count, 1);
         let shifted = collector
@@ -5774,7 +5184,6 @@ mod tests {
             Token::FOCUS_RING.raw()
         );
 
-        // 增量更新：失去焦点（Some -> None，原地清零不透明度）
         let mut unfocused_out = WidgetOutput::default();
         unfocused_out
             .primitives
@@ -5791,7 +5200,6 @@ mod tests {
     fn scene_collector_incremental_semantic_diff_across_frames() {
         let mut collector = SceneCollector::default();
 
-        // 第 1 帧：首次建立语义树并发出完整快照（带 TreeInfo）。
         collector.begin_frame(1);
         collector.upsert_semantic(
             10,
@@ -5819,7 +5227,6 @@ mod tests {
         assert!(u1.tree.is_some());
         assert_eq!(u1.nodes.len(), 3);
 
-        // 第 2 帧：节点完全未变，reset 不应清空语义树，导出应返回 None。
         collector.begin_frame(1);
         collector.upsert_semantic(
             10,
@@ -5847,7 +5254,6 @@ mod tests {
                 .is_none()
         );
 
-        // 第 3 帧：仅保留节点 10，节点 11 失活裁剪，仅下发父节点增量（不带 TreeInfo）。
         collector.begin_frame(1);
         collector.upsert_semantic(
             10,
@@ -5916,7 +5322,6 @@ mod tests {
         assert!(initial.tree.is_some());
         assert!(collector.semantics.is_initialized());
 
-        // 第二帧使用 begin_frame：语义树状态保留，且层级未变化时命中 O(1) 跳过路径。
         collector.begin_frame(1);
         assert!(collector.semantics.is_initialized());
         collector.upsert_semantic(
@@ -5947,7 +5352,6 @@ mod tests {
         assert!(!collector.semantics.end_frame());
         assert!(collector.semantics.take_update().is_none());
 
-        // 对比全量重建结果，确保与增量跳过路径产出的父子层级完全一致。
         let mut baseline = SceneCollector::new(1);
         baseline.reset(1);
         baseline.upsert_semantic(
@@ -6014,7 +5418,6 @@ mod tests {
             radius_scale: CornerRadiusScale::Generous,
             ..CornerSettings::default()
         });
-        // 内层 0.0 角在宽松超椭圆模式下仍严格保持 0.0，其余角按 base * 1.5 + expand 同心外扩。
         let (radii, corner_n) =
             resolve_concentric_outset_radii([8.0, 4.0, 0.0, 0.0], 3.5, xiaomi_generous);
         assert!((radii[0] - 15.5).abs() < 1e-4);
@@ -6024,7 +5427,6 @@ mod tests {
         assert!((corner_n - xiaomi_generous.settings.effective_n()).abs() < 1e-4);
         assert!((corner_n - 3.0).abs() < 0.05);
 
-        // 非有限输入安全退回 0.0。
         assert_eq!(
             concentric_outset_radius(f32::NAN, 2.0, xiaomi_generous),
             0.0
@@ -6052,7 +5454,6 @@ mod tests {
         collector.set_outline_from_theme(&theme);
         collector.set_corner_context(xiaomi_generous);
 
-        // 1. ItemsView：选中外框（单层 Token::PRIMARY）与键盘焦点环（双层高对比度）同帧共存。
         let items_desc = ItemsViewDesc::new(Rect::new(10.0, 20.0, 320.0, 120.0), 6)
             .grid(3)
             .selected(2);
@@ -6066,10 +5467,8 @@ mod tests {
         collector.push(101, items_out);
 
         let body = collector.span(101).expect("items view body span");
-        // 卡片本体保持静态 1.0px 结构边（零布局重排不变量）。
         let selected_card = body[1 + 2 * 2];
         assert_eq!(selected_card.border_width, f32_to_f16(1.0));
-        // 选中外框读取 ThemeState::outline_metrics()：width=3.0, outset_gap=1.5 => expand=4.5。
         let outline = body[1 + 2 * 2 + 1];
         assert_eq!(outline.prim_type(), PrimType::Stroke);
         assert_eq!(outline.border_token_or_tex, u32::from(Token::PRIMARY.raw()));
@@ -6079,12 +5478,10 @@ mod tests {
         assert!((outline.local_pos[1] - (item_rect.origin.y - 4.5)).abs() < 1e-3);
         assert!((outline.size[0] - (item_rect.size.x + 9.0)).abs() < 1e-3);
         assert!((outline.size[1] - (item_rect.size.y + 9.0)).abs() < 1e-3);
-        // 严格同心圆角：内层卡片 ITEMS_VIEW_RADIUS(4.0) * 1.5 = 6.0，外扩 4.5 => 10.5，且继承 XiaomiAlive n=3.0。
         let expected_item_r = 4.0 * 1.5 + 4.5;
         assert!((f16_to_f32(outline.corner_radii[0]) - expected_item_r).abs() < 0.08);
         assert!((outline.corner_n() - xiaomi_generous.settings.effective_n()).abs() < 0.05);
 
-        // 2. FocusRing 双层线宽按 focus_ring_scale=1.5 同步缩放（外层 3.0px、内层 1.5px，外扩 4.5+1.5=6.0px）。
         let adorner = collector
             .focus_adorner_span(101)
             .expect("items view focus adorner");
@@ -6111,13 +5508,11 @@ mod tests {
         );
         assert!((f16_to_f32(inner_ring.border_width) - 1.5).abs() < 0.02);
         assert!((f16_to_f32(outer_ring.border_width) - 3.0).abs() < 0.02);
-        // 容器圆角 8.0 * 1.5 = 12.0，外扩 6.0 => r_outer=18.0, r_inner=15.0。
         assert!((f16_to_f32(outer_ring.corner_radii[0]) - 18.0).abs() < 0.1);
         assert!((f16_to_f32(inner_ring.corner_radii[0]) - 15.0).abs() < 0.1);
         assert!((outer_ring.corner_n() - xiaomi_generous.settings.effective_n()).abs() < 0.05);
         assert!((inner_ring.corner_n() - xiaomi_generous.settings.effective_n()).abs() < 0.05);
 
-        // 3. FocusVisualPolicy::Never 仅抑制焦点环，绝不隐藏选中外框。
         let mut policy_collector = SceneCollector::new(1);
         policy_collector.set_outline_from_theme(&theme);
         policy_collector.set_corner_context(xiaomi_generous);
@@ -6135,7 +5530,6 @@ mod tests {
             u32::from(Token::PRIMARY.raw())
         );
 
-        // ControlState::resolve_with_focus_policy 同样保持 selected 与 focus_visible 正交隔离。
         let router = Router::default();
         let auto_hidden = ControlState::resolve_with_focus_policy(
             9,
@@ -6195,17 +5589,13 @@ mod tests {
         let adorner = collector
             .focus_adorner_span(201)
             .expect("switch focus adorner");
-        // primary_width=4.0 => focus_ring_scale=2.0 => outer=4.0, inner=2.0；
-        // Composite 档位：outset_x = 4.0 + 6.0 + 2.0 = 12.0，outset_y = 6.0 + 2.0 = 8.0。
         assert!((f16_to_f32(adorner[0].border_width) - 2.0).abs() < 0.02);
         assert!((f16_to_f32(adorner[1].border_width) - 4.0).abs() < 0.02);
         assert_eq!(adorner[1].local_pos, [8.0, 12.0]);
         assert_eq!(adorner[1].size, [112.0, 44.0]);
-        // Sharp 直角模式下焦点环圆角严格归 0.0。
         assert_eq!(adorner[0].corner_radii, [0; 4]);
         assert_eq!(adorner[1].corner_radii, [0; 4]);
 
-        // 同场景下选中态 FeatureCard（LightFocus 0.75x => 3.0px）在 Sharp 模式下圆角同样严格归 0.0。
         let card_rect = Rect::new(20.0, 80.0, 240.0, 72.0);
         let card_desc = FeatureCardDesc::new("Title", "Subtitle", FluentIcon::Sparkles)
             .with_rect(card_rect)
@@ -6217,7 +5607,6 @@ mod tests {
             .iter()
             .find(|p| p.prim_type() == PrimType::Stroke)
             .expect("feature card outset outline");
-        // LightFocus = 4.0 * 0.75 = 3.0，outset_gap = 2.0 => expand = 5.0。
         assert!((f16_to_f32(card_outline.border_width) - 3.0).abs() < 0.02);
         assert!((card_outline.local_pos[0] - (card_rect.origin.x - 5.0)).abs() < 1e-3);
         assert!((card_outline.local_pos[1] - (card_rect.origin.y - 5.0)).abs() < 1e-3);
@@ -6250,7 +5639,6 @@ mod tests {
             assert_eq!(clip.rounded_clip_0, NOOP_ROUNDED_CLIP);
             assert_eq!(clip.rounded_clip_1, NOOP_ROUNDED_CLIP);
 
-            // 豁免圆角节点保持原有有限圆角矩形与半径不变。
             let mut exempt = rounded_clip(outer_rect, 6.0);
             exempt.set_corner_exempt(true);
             let before_rect = exempt.rounded_clip_0;
@@ -6283,7 +5671,6 @@ mod tests {
             Rect::new(24.0, 140.0, 260.0, 48.0).to_center_half()
         );
 
-        // 哨兵槽位保持无操作哨兵，不会被仿射变换污染。
         let sentinel_node = GpuClipNode::from_aabb(rect0.to_min_max_array());
         let transformed_sentinel = transform_clip_node(sentinel_node, &affine);
         assert_eq!(transformed_sentinel.rounded_clip_0, NOOP_ROUNDED_CLIP);
@@ -6308,7 +5695,6 @@ mod tests {
             let mut collector = SceneCollector::new(1);
             collector.set_corner_context(corner);
 
-            // 视口 y = 100..700，向下滚动 240px。
             let viewport = Rect::new(0.0, 100.0, 800.0, 600.0);
             collector.push_scroll_clip(
                 GpuClipNode::from_aabb(viewport.to_min_max_array()),
@@ -6318,7 +5704,6 @@ mod tests {
             scroll_tf.translation = [0.0, -240.0];
             collector.push_transform(scroll_tf);
 
-            // 1. 模拟滚动容器中的折叠设置卡（SettingsExpander 外框与展开体嵌套裁剪）。
             let expander_rect = Rect::new(24.0, 400.0, 600.0, 220.0);
             let card_clip_idx = collector.push_clip_with_kind(
                 rounded_clip(expander_rect, 4.0),
@@ -6344,7 +5729,6 @@ mod tests {
             assert_eq!(body_clip.rounded_clip_0, NOOP_ROUNDED_CLIP);
             assert_eq!(body_clip.rounded_clip_1, NOOP_ROUNDED_CLIP);
 
-            // 内部内容图元位于展开体内，经滚动变换后落在 body_clip.aabb_clip 内，且无残留未平移圆角矩形。
             let mut inner_out = WidgetOutput::default();
             inner_out.primitives.push(GpuPrimitiveInstance {
                 clip_idx: CLIP_NONE,
@@ -6361,7 +5745,6 @@ mod tests {
             collector.pop_clip();
             collector.pop_clip();
 
-            // 2. 控件局部裁剪（SceneCollector::push）在直角 + 滚动下同步重置哨兵并平移 AABB。
             let local_rect = Rect::new(32.0, 500.0, 300.0, 80.0);
             let mut local_out = WidgetOutput::default();
             let local_idx = local_out.push_clip(rounded_clip(local_rect, 8.0));
@@ -6379,7 +5762,6 @@ mod tests {
             assert_eq!(pushed_local_clip.rounded_clip_0, NOOP_ROUNDED_CLIP);
             assert_eq!(pushed_local_clip.rounded_clip_1, NOOP_ROUNDED_CLIP);
 
-            // 3. Overlay delta 平移路径：常规圆角裁剪归零为哨兵；豁免零半径有限槽位同步施加 delta 平移。
             let overlay_bounds = Rect::new(40.0, 520.0, 220.0, 120.0);
             let mut overlay = OverlaySurface::popover(601, overlay_bounds);
             let sharp_overlay_clip = rounded_clip(overlay_bounds, 8.0);
@@ -6435,7 +5817,6 @@ mod tests {
         let finite_0 = [100.0, 120.0, 80.0, 40.0];
         let finite_1 = [110.0, 130.0, 60.0, 30.0];
 
-        // 常规（非豁免）节点即使原本 radii_0/radii_1 就为 0，有限槽位也必须归一为哨兵。
         for preset in [CornerPreset::CssRound, CornerPreset::Sharp] {
             let corner = CornerContext::new(CornerSettings {
                 preset,
@@ -6452,7 +5833,6 @@ mod tests {
             assert_eq!(clip.rounded_clip_1, NOOP_ROUNDED_CLIP);
         }
 
-        // 显式豁免节点保持原样不被归一化。
         let mut exempt = GpuClipNode::from_aabb([20.0, 80.0, 180.0, 160.0]).with_corner_exempt();
         exempt.rounded_clip_0 = finite_0;
         exempt.rounded_clip_1 = finite_1;
@@ -6488,9 +5868,7 @@ mod tests {
 
         assert_eq!(collector.backdrops.len(), 1);
         let pushed = collector.backdrops[0];
-        // 平移后为 (40..220, 80..180)，与裁剪区 (50..250, 100..250) 求交得 (50..220, 100..180)。
         assert_eq!(pushed.rect, Rect::new(50.0, 100.0, 170.0, 80.0));
-        // 原始不透明度 0.5 乘以嵌套累积透明度 (0.5 * 0.8 = 0.4) 得 0.2。
         assert!((pushed.opacity - 0.2).abs() < 1e-5);
 
         collector.pop_opacity();
@@ -6511,12 +5889,10 @@ mod tests {
         tf.translation = [0.0, -60.0];
         collector.push_transform(tf);
 
-        // 平移后 y 为 40..90，与裁剪区 y=100..250 完全分离，应跳过提交。
         let disjoint =
             BackdropRequest::new(201, Rect::new(60.0, 100.0, 100.0, 50.0), 20.0).expect("valid");
         collector.push_backdrop(disjoint);
 
-        // 平移后 y 为 40..100，仅与裁剪区顶边相触（交集高度为 0），应跳过提交。
         let touching =
             BackdropRequest::new(202, Rect::new(60.0, 100.0, 100.0, 60.0), 20.0).expect("valid");
         collector.push_backdrop(touching);
@@ -6549,7 +5925,6 @@ mod tests {
 
         assert_eq!(collector.backdrops.len(), 1);
         let pushed = collector.backdrops[0];
-        // 仅平移一次得 (100..260, 88..188)，与裁剪区 (100..300, 100..220) 求交得 (100..260, 100..188)。
         assert_eq!(pushed.rect, Rect::new(100.0, 100.0, 160.0, 88.0));
         assert!((pushed.opacity - 0.6).abs() < 1e-5);
 
@@ -6561,7 +5936,6 @@ mod tests {
     #[test]
     fn push_overlay_surface_backdrop_applies_offset_bounds_clip_opacity_and_skips_empty() {
         let mut collector = SceneCollector::new(1);
-        // 祖先窄裁剪区用于验证 ADR-0060 浮层背板逃逸祖先裁剪，仅受自身 `overlay.bounds` 约束。
         let tiny_ancestor_clip = Rect::new(0.0, 0.0, 20.0, 20.0);
         collector.push_clip(
             GpuClipNode::from_aabb(tiny_ancestor_clip.to_min_max_array()),
@@ -6572,7 +5946,6 @@ mod tests {
         collector.push_transform(tf);
         collector.push_opacity(0.25);
 
-        // 1. 部分相交场景：背板超出 `overlay.bounds` 顶边，应用偏移后与平移后的 `overlay.bounds` 求交并乘算透明度。
         let overlay_bounds = Rect::new(100.0, 100.0, 160.0, 100.0);
         let oversized_backdrop_rect = Rect::new(100.0, 80.0, 160.0, 100.0);
         let mut backdrop = BackdropRequest::new(401, oversized_backdrop_rect, 24.0).expect("valid");
@@ -6584,9 +5957,7 @@ mod tests {
 
         assert_eq!(collector.backdrops.len(), 1);
         let pushed = collector.backdrops[0];
-        // 平移后 overlay.bounds 为 (115..275, 88..188)，backdrop 为 (115..275, 68..168)，求交得 (115..275, 88..168)。
         assert_eq!(pushed.rect, Rect::new(115.0, 88.0, 160.0, 80.0));
-        // 原始不透明度 0.8 乘以作用域透明度 0.25 得 0.2。
         assert!((pushed.opacity - 0.2).abs() < 1e-5);
         assert_eq!(
             pushed.z,
@@ -6595,7 +5966,6 @@ mod tests {
                 .expect("allocated overlay z")
         );
 
-        // 2. 裁空边界场景：背板完全落在 `overlay.bounds` 之外且 `clip_to_bounds = true`，应跳过提交。
         let outside_backdrop =
             BackdropRequest::new(402, Rect::new(100.0, 20.0, 160.0, 60.0), 24.0).expect("valid");
         let outside_overlay =
@@ -6605,7 +5975,6 @@ mod tests {
         collector.push(403, host_empty);
         assert_eq!(collector.backdrops.len(), 1);
 
-        // 3. 零不透明度边界场景：透明度钳制为 0.0。
         collector.push_opacity(0.0);
         let zero_backdrop = BackdropRequest::new(404, overlay_bounds, 24.0).expect("valid");
         let zero_overlay =
@@ -6636,8 +6005,6 @@ mod tests {
         ));
         collector.push_opacity(0.5);
 
-        // 内部嵌套常规容器裁剪（模拟 Select / 溢出菜单的 `NodeFlags::CLIP`）：
-        // 视觉裁剪随平移与锚点边求交，而命中裁剪保持终态落位矩形不变。
         collector.push_clip(
             GpuClipNode::from_aabb(panel_rect.to_min_max_array()),
             panel_rect,
@@ -6664,7 +6031,6 @@ mod tests {
         assert_eq!(collector.regions.len(), 1);
         assert_eq!(collector.regions[0].bounds, item_rect);
         assert_eq!(collector.backdrops.len(), 1);
-        // 背板向上平移 12dp 并与顶边 y=120 求交，高度收缩 12dp 且透明度减半。
         assert_eq!(
             collector.backdrops[0].rect,
             Rect::new(80.0, 120.0, 200.0, 148.0)
@@ -6683,7 +6049,6 @@ mod tests {
             ..SurfaceContext::default()
         });
 
-        // 故意乱序推入 6 个不同 z 的亚克力表面（含 Panel 与 Overlay），验证按升序保留最低 4 层、降级更高 2 层。
         let specs = [
             (
                 60u64,
@@ -6736,7 +6101,6 @@ mod tests {
             collector.push(node, WidgetOutput::default().with_surface(chrome));
         }
 
-        // 记录降级前的圆角与描边编码，校验降级为 Solid 后几何、圆角与描边 100% 保留。
         let before_50 = collector.primitives[collector.node_spans[&50u64].0 as usize];
         let before_60 = collector.primitives[collector.node_spans[&60u64].0 as usize];
         assert_ne!(before_50.corner_radii, [0; 4]);
@@ -6751,7 +6115,6 @@ mod tests {
         kept_z.sort_unstable();
         assert_eq!(kept_z, vec![100, 200, 300, 1200]);
 
-        // 超限高层（z = 1400, 1600）已降级为不透明 Solid，保留尺寸、圆角、描边与深度 z。
         for (node, expected_z, expected_rect, before_prim) in [
             (
                 50u64,
@@ -6782,7 +6145,6 @@ mod tests {
             assert_eq!(base.corner_radii, before_prim.corner_radii);
             assert_eq!(base.border_width, before_prim.border_width);
             assert_eq!(base.border_token_or_tex, before_prim.border_token_or_tex);
-            // 降级为 Solid 后顶部 1px 亚克力高光条透明度归零。
             if e - s > 1 {
                 assert_eq!(collector.primitives[s as usize + 1].opacity(), 0.0);
             }
@@ -6794,7 +6156,6 @@ mod tests {
             assert!((audit.resolved_fill_opacity - 1.0).abs() < 1e-3);
         }
 
-        // 未超限低层（z = 1200）保持原亚克力前景透明度不变。
         let (s40, _) = collector.node_spans[&40u64];
         let base40 = collector.primitives[s40 as usize];
         assert_eq!(
@@ -6803,7 +6164,6 @@ mod tests {
         );
         assert!(base40.opacity() < 0.5);
 
-        // 幂等性：再次调用必须返回 0。
         assert_eq!(collector.enforce_backdrop_tier_budget(), 0);
     }
 
@@ -6811,7 +6171,6 @@ mod tests {
     fn enforce_backdrop_tier_budget_is_noop_when_distinct_tiers_within_limit() {
         let mut collector = SceneCollector::new(1);
         collector.set_surface_context(SurfaceContext::default().with_supports_backdrop(true));
-        // 6 个表面共享 4 个去重 split_z：不应发生任何降级。
         for (idx, z) in [100u16, 100, 200, 300, 1200, 1200].into_iter().enumerate() {
             let node = 100 + idx as u64;
             let chrome = SurfaceChrome::overlay(Rect::new(idx as f32 * 40.0, 20.0, 120.0, 80.0), z)
@@ -6830,7 +6189,6 @@ mod tests {
             (((prim.prim_type_and_flags >> 16) as u16) & flag_bit) != 0
         };
 
-        // 1. 作用域外不置位。
         assert!(!collector.in_opaque_surface_scope());
         let mut out_outside = WidgetOutput::default();
         out_outside.primitives.push(primitive::surface(
@@ -6841,7 +6199,6 @@ mod tests {
         ));
         collector.push(10, out_outside);
 
-        // 2. 嵌套作用域内 push / append_scene / overlay / canvas 均置位 OPAQUE_SURFACE。
         collector.with_opaque_surface(|c| {
             assert!(c.in_opaque_surface_scope());
             let mut outer = WidgetOutput::default();
@@ -6884,7 +6241,6 @@ mod tests {
                 inner.push(14, host);
             });
 
-            // 内层退出后外层仍处于作用域内。
             assert!(c.in_opaque_surface_scope());
             let mut after_inner = WidgetOutput::default();
             after_inner.primitives.push(primitive::surface(
@@ -6896,7 +6252,6 @@ mod tests {
             c.push(15, after_inner);
         });
 
-        // 3. 外层退出后准确恢复。
         assert!(!collector.in_opaque_surface_scope());
         let mut after_outer = WidgetOutput::default();
         after_outer.primitives.push(primitive::surface(
@@ -6907,14 +6262,14 @@ mod tests {
         ));
         collector.push(16, after_outer);
 
-        assert!(!has_opaque_flag(&collector.primitives[0])); // 作用域外
-        assert!(has_opaque_flag(&collector.primitives[1])); // 外层 push
-        assert!(has_opaque_flag(&collector.primitives[2])); // 内层 append_scene
-        assert!(has_opaque_flag(&collector.primitives[3])); // 内层 overlay
-        assert!(has_opaque_flag(&collector.primitives[4])); // 内层退出后外层 push
-        assert!(!has_opaque_flag(&collector.primitives[5])); // 外层退出后 push
+        assert!(!has_opaque_flag(&collector.primitives[0]));
+        assert!(has_opaque_flag(&collector.primitives[1]));
+        assert!(has_opaque_flag(&collector.primitives[2]));
+        assert!(has_opaque_flag(&collector.primitives[3]));
+        assert!(has_opaque_flag(&collector.primitives[4]));
+        assert!(!has_opaque_flag(&collector.primitives[5]));
         assert_eq!(collector.canvas_primitives.len(), 1);
-        assert!(has_opaque_flag(&collector.canvas_primitives[0])); // 内层 canvas
+        assert!(has_opaque_flag(&collector.canvas_primitives[0]));
     }
 
     #[test]
@@ -7053,7 +6408,6 @@ mod tests {
     fn redaction_coalesces_same_line_glyphs_and_keeps_separate_lines() {
         let mut collector = SceneCollector::new(1);
         let mut out = WidgetOutput::default();
-        // Line 1: 3 adjacent glyphs (including GlyphColor)
         out.primitives
             .push(make_glyph_prim(10.0, 20.0, 8.0, 14.0, 10, PrimType::Glyph));
         out.primitives
@@ -7066,12 +6420,10 @@ mod tests {
             11,
             PrimType::GlyphColor,
         ));
-        // Line 2: distinct Y range
         out.primitives
             .push(make_glyph_prim(10.0, 48.0, 8.0, 14.0, 10, PrimType::Glyph));
         out.primitives
             .push(make_glyph_prim(19.0, 48.0, 10.0, 14.0, 10, PrimType::Glyph));
-        // Decorative Stroke / Shadow / Line should be silently dropped
         out.primitives
             .push(make_glyph_prim(10.0, 68.0, 100.0, 1.0, 12, PrimType::Line));
         out.primitives.push(make_glyph_prim(
@@ -7190,7 +6542,6 @@ mod tests {
     fn redaction_neutralizes_control_fills_borders_and_suppresses_inner_glyphs() {
         let mut collector = SceneCollector::new(1);
         let mut out = WidgetOutput::default();
-        // Bright accent button + inner text glyphs + small white-bordered checkbox
         out.primitives.push(primitive::surface(
             Rect::new(10.0, 10.0, 120.0, 32.0),
             4.0,
@@ -7225,13 +6576,12 @@ mod tests {
     fn redaction_coalesces_mixed_height_same_line_glyphs_into_level_bar() {
         let mut collector = SceneCollector::new(1);
         let mut out = WidgetOutput::default();
-        // Mix tall ascenders ('L', 't'), short x-height ('a', 's'), and descenders ('y') on one line
         let glyphs = [
             (10.0_f32, 10.0_f32, 8.0_f32, 14.0_f32),
             (20.0, 14.0, 7.0, 10.0),
             (29.0, 14.0, 7.0, 10.0),
             (38.0, 10.0, 6.0, 14.0),
-            (52.0, 14.0, 8.0, 13.0), // space < 12px, descender reaches y=27
+            (52.0, 14.0, 8.0, 13.0),
         ];
         for (x, y, w, h) in glyphs {
             out.primitives
@@ -7298,7 +6648,6 @@ mod tests {
     fn redaction_suppresses_icons_and_images_inside_redacted_controls() {
         let mut collector = SceneCollector::new(1);
         let mut out = WidgetOutput::default();
-        // Icon button (accent fill) with an inner delayed icon and an inner image
         out.primitives.push(primitive::surface(
             Rect::new(10.0, 10.0, 120.0, 32.0),
             4.0,
@@ -7313,7 +6662,6 @@ mod tests {
         );
         inner_icon.clip_idx = unbound_gpu::data::CLIP_NONE;
         out.icons.push(inner_icon);
-        // Standalone icon outside any redacted control must still be projected
         let mut outer_icon = IconDrawCommand::centered(
             unbound_icons::IconSource::fluent(unbound_icons::FluentIcon::Settings),
             Rect::new(200.0, 18.0, 16.0, 16.0),
@@ -7351,12 +6699,10 @@ mod tests {
     fn redaction_isolates_span_heights_across_wide_horizontal_gap() {
         let mut collector = SceneCollector::new(1);
         let mut out = WidgetOutput::default();
-        // Left column: large 24px title glyphs
         out.primitives
             .push(make_glyph_prim(10.0, 10.0, 14.0, 24.0, 10, PrimType::Glyph));
         out.primitives
             .push(make_glyph_prim(26.0, 12.0, 12.0, 22.0, 10, PrimType::Glyph));
-        // Right column (200px away, vertically centered inside same band): small 12px caption
         out.primitives
             .push(make_glyph_prim(240.0, 16.0, 8.0, 12.0, 10, PrimType::Glyph));
         out.primitives

@@ -1,12 +1,3 @@
-//! `unbound-widgets::reorder` 通用排序核心模块单元测试。
-//!
-//! 覆盖全部验收标准与核心不变量：
-//! - 确定性稳定键派生、`#2`/`#3` 消歧与 `user_sep:{n}` / `user_grp:{n}` 命名空间严格隔离；
-//! - `ReorderLayoutOverlay`、`LinearOrderOverlay`、`PersistedReorderLayout` 完整 `serde` 往返；
-//! - 无损调和四条不变量（新增不丢、孤立引用渲染跳过但导出保留、重复 ID 去重保首、孤儿分隔线折叠）；
-//! - 水合安全清洗（2 层 / 1 层嵌套深度硬限降级提级、环形引用阻断、单容器 `> 128` 用户节点截断不丢业务项、控制字符剥离与空标题回退）；
-//! - `4dp` 拖拽阈值状态机、`25%/50%/25%` 落点分区、`Esc` 取消回滚、`24dp` 边缘自动滚动与右键菜单文案钩子。
-
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -34,10 +25,6 @@ use super::{
     is_user_separator_id, parse_user_group_seq, parse_user_separator_seq, reconcile_hierarchical,
     reconcile_linear, sanitize_linear_overlay, sanitize_reorder_overlay, sanitize_title,
 };
-
-// ---------------------------------------------------------------------------
-// 轻量自包含 serde 内存往返测试器（无需额外引入外部 crate 依赖）
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq)]
 enum TestValue {
@@ -570,16 +557,11 @@ where
     T::deserialize(ValueDeserializer(serialized)).expect("test deserialize should succeed")
 }
 
-// ---------------------------------------------------------------------------
-// 1. 确定性键派生与用户节点命名空间隔离
-// ---------------------------------------------------------------------------
-
 #[test]
 fn deterministic_key_derivation_and_namespace_isolation() {
     assert_eq!(derive_item_key(None, "home"), "item:home");
     assert_eq!(derive_item_key(Some(""), "home"), "item:home");
     assert_eq!(derive_item_key(Some("custom.home"), "home"), "custom.home");
-    // 业务显式键误触用户保留前缀时自动隔离，确保与 user_sep:/user_grp: 零碰撞。
     let isolated_sep = derive_item_key(Some("user_sep:1"), "sep");
     let isolated_grp = derive_item_key(Some("user_grp:2"), "grp");
     assert_eq!(isolated_sep, "item:user_sep:1");
@@ -587,7 +569,6 @@ fn deterministic_key_derivation_and_namespace_isolation() {
     assert!(!is_user_node_id(&isolated_sep));
     assert!(!is_user_node_id(&isolated_grp));
 
-    // 重名标题按出现顺序追加 #2 / #3 消歧，且避开已占用的显式后缀键。
     let keys = derive_disambiguated_keys([
         (None, "Name"),
         (None, "Size"),
@@ -637,10 +618,6 @@ fn user_node_namespace_parsing_and_monotonic_allocator() {
     assert_eq!(alloc.alloc_separator_id(), "user_sep:7");
     assert_eq!(alloc.alloc_group_id(), "user_grp:4");
 }
-
-// ---------------------------------------------------------------------------
-// 2. 双层覆盖层序列化/反序列化往返与原地编排
-// ---------------------------------------------------------------------------
 
 #[test]
 fn hierarchical_and_linear_overlays_serde_roundtrip() {
@@ -702,7 +679,6 @@ fn overlay_ungroup_preserves_all_items_and_move_blocks_cycles_and_overflow_depth
     assert_eq!(grp1, "user_grp:1");
     assert_eq!(overlay.find_parent_group_id("item:b"), Some("user_grp:1"));
 
-    // 将 item:c 拖入 grp1，再创建子分组（达到 NavigationView 2 层上限）。
     assert!(overlay.move_node(
         "item:c",
         &ReorderDropTarget::new(&grp1, DropPlacement::IntoGroup),
@@ -719,7 +695,6 @@ fn overlay_ungroup_preserves_all_items_and_move_blocks_cycles_and_overflow_depth
         .expect("depth 2 should be allowed for NavigationView");
     assert_eq!(grp2, "user_grp:2");
 
-    // 尝试在深度 2 内部再建第 3 层分组必须被拒绝。
     assert!(
         overlay
             .create_group(
@@ -732,14 +707,12 @@ fn overlay_ungroup_preserves_all_items_and_move_blocks_cycles_and_overflow_depth
             .is_none()
     );
 
-    // 严禁将父分组 grp1 拖入其自身后代 grp2（零环形引用）。
     assert!(!overlay.move_node(
         &grp1,
         &ReorderDropTarget::new(&grp2, DropPlacement::IntoGroup),
         NAV_MAX_USER_GROUP_DEPTH,
     ));
 
-    // 解散 grp2 与 grp1 后，所有业务项按原序无损保留在顶层。
     assert!(overlay.ungroup(&grp2));
     assert!(overlay.ungroup(&grp1));
     assert_eq!(
@@ -801,20 +774,8 @@ fn keyboard_reorder_step_and_linear_move() {
     assert!(linear.remove_user_separator(&sep));
 }
 
-// ---------------------------------------------------------------------------
-// 3. 无损调和四条不变量
-// ---------------------------------------------------------------------------
-
 #[test]
 fn reconcile_hierarchical_enforces_all_four_invariants() {
-    // 旧快照包含：
-    // - 头部孤儿分隔线 user_sep:1；
-    // - 正常业务项 item:b；
-    // - 重复业务项 item:b（不变量 3：去重保留首次）；
-    // - 已卸载插件项 item:uninstalled（不变量 2：渲染跳过但导出保留）；
-    // - 连续两条分隔线 user_sep:2、user_sep:3（不变量 4：折叠连续孤儿分隔线）；
-    // - 用户分组 user_grp:1 内含首尾孤儿分隔线与 item:a；
-    // - 尾部孤儿分隔线 user_sep:6。
     let overlay = ReorderLayoutOverlay {
         nodes: vec![
             ReorderNode::UserSeparator {
@@ -850,7 +811,6 @@ fn reconcile_hierarchical_enforces_all_four_invariants() {
         ],
     };
 
-    // 当前源码声明：item:a、item:b，以及两项新增业务项（item:new_in_group 归属 user_grp:1，item:new_root 归属顶层）。
     let sources = vec![
         SourceItem::new("item:a"),
         SourceItem::new("item:b"),
@@ -860,11 +820,6 @@ fn reconcile_hierarchical_enforces_all_four_invariants() {
 
     let result = reconcile_hierarchical(&sources, &overlay, &SanitizeConfig::navigation());
 
-    // 渲染投影：
-    // - 首尾及连续孤儿分隔线已折叠（仅保留 user_sep:2）；
-    // - 已卸载项 item:uninstalled 静默跳过；
-    // - 重复项 item:b 仅保留首次；
-    // - 新增项 item:new_in_group 自动进入原父级 user_grp:1，item:new_root 自动追加至顶层末尾。
     assert_eq!(
         result.projected,
         vec![
@@ -892,7 +847,6 @@ fn reconcile_hierarchical_enforces_all_four_invariants() {
         ]
     );
 
-    // 导出快照：完整保留已卸载插件的孤立引用 item:uninstalled，以便重装后自动归位！
     assert!(
         result
             .export_overlay
@@ -900,7 +854,6 @@ fn reconcile_hierarchical_enforces_all_four_invariants() {
             .iter()
             .any(|n| matches!(n, ReorderNode::ItemRef(id) if id == "item:uninstalled"))
     );
-    // 重装插件后再次调和，item:uninstalled 立刻回到 item:b 之后的原始位置。
     let reinstalled_sources = vec![
         SourceItem::new("item:a"),
         SourceItem::new("item:b"),
@@ -965,7 +918,6 @@ fn reconcile_linear_enforces_all_four_invariants() {
             LinearReconciledNode::Item("col_c".to_owned()),
         ]
     );
-    // 导出快照保留孤立引用 col_removed。
     assert!(
         result
             .export_overlay
@@ -1001,7 +953,6 @@ fn reconcile_collapses_leading_trailing_and_consecutive_orphan_separators() {
         &overlay,
         &SanitizeConfig::navigation(),
     );
-    // 头部 user_sep:1、连续 user_sep:3 以及因末尾插件卸载而孤立的 user_sep:4 均被自动折叠。
     assert_eq!(
         result.projected,
         vec![
@@ -1032,13 +983,8 @@ fn reconcile_collapses_leading_trailing_and_consecutive_orphan_separators() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 4. 水合安全清洗（深度硬限、防环、<= 128 截断、控制字符与空标题）
-// ---------------------------------------------------------------------------
-
 #[test]
 fn sanitize_enforces_depth_limits_for_navigation_and_settings_without_losing_items() {
-    // 构造 3 层嵌套分组：grp1 -> grp2 -> grp3 -> item:deep
     let deep = ReorderLayoutOverlay {
         nodes: vec![ReorderNode::UserGroup {
             id: "user_grp:1".to_owned(),
@@ -1067,7 +1013,6 @@ fn sanitize_enforces_depth_limits_for_navigation_and_settings_without_losing_ite
         }],
     };
 
-    // NavigationView（2 层硬限）：保留 grp1 与 grp2，将 grp3 平铺提级至 grp2 内，不丢 item:l3。
     let nav_clean = sanitize_reorder_overlay(&deep, &SanitizeConfig::navigation());
     assert_eq!(
         nav_clean
@@ -1092,7 +1037,6 @@ fn sanitize_enforces_depth_limits_for_navigation_and_settings_without_losing_ite
         ]
     );
 
-    // Settings 侧边栏（1 层硬限）：保留 grp1，将 grp2 与 grp3 全部平铺提级至 grp1 内，所有业务项零丢失。
     let settings_clean = sanitize_reorder_overlay(&deep, &SanitizeConfig::settings_sidebar());
     assert_eq!(
         settings_clean
@@ -1118,7 +1062,6 @@ fn sanitize_enforces_depth_limits_for_navigation_and_settings_without_losing_ite
 
 #[test]
 fn sanitize_breaks_cycles_caps_128_user_nodes_and_cleans_titles() {
-    // 1. 环形引用阻断：user_grp:1 内嵌同 ID user_grp:1。
     let cyclic = ReorderLayoutOverlay {
         nodes: vec![ReorderNode::UserGroup {
             id: "user_grp:1".to_owned(),
@@ -1152,7 +1095,6 @@ fn sanitize_breaks_cycles_caps_128_user_nodes_and_cleans_titles() {
     };
     assert_eq!(id, "user_grp:1");
     assert_eq!(title, "Untitled Group");
-    // 环形子分组被阻断拆平，内部业务项 item:inner 无损提级保留。
     assert_eq!(
         children,
         &vec![
@@ -1161,7 +1103,6 @@ fn sanitize_breaks_cycles_caps_128_user_nodes_and_cleans_titles() {
         ]
     );
 
-    // 2. 控制字符剥离与空标题回退。
     assert_eq!(
         sanitize_title("  \u{001b}My\u{0000} Group\n  ", "Default"),
         "My Group"
@@ -1169,7 +1110,6 @@ fn sanitize_breaks_cycles_caps_128_user_nodes_and_cleans_titles() {
     assert_eq!(sanitize_title("   \t\r\n  ", "Default"), "Default");
     assert_eq!(sanitize_title("", "\u{0000}"), DEFAULT_GROUP_FALLBACK_TITLE);
 
-    // 3. 单容器 > 128 用户节点截断且绝不丢失被截断分组中的业务项。
     let mut nodes = Vec::new();
     for i in 1..=140usize {
         nodes.push(ReorderNode::UserGroup {
@@ -1186,7 +1126,6 @@ fn sanitize_breaks_cycles_caps_128_user_nodes_and_cleans_titles() {
     let user_group_count = capped.nodes.iter().filter(|n| n.is_user_group()).count();
     assert_eq!(user_group_count, MAX_USER_NODES_PER_CONTAINER);
 
-    // 统计全部存活业务项，140 个业务项一个不能少！
     let mut total_items = 0usize;
     for node in &capped.nodes {
         match node {
@@ -1199,7 +1138,6 @@ fn sanitize_breaks_cycles_caps_128_user_nodes_and_cleans_titles() {
     }
     assert_eq!(total_items, 140);
 
-    // 一维覆盖层同样遵守 128 用户分隔线上限。
     let mut linear_nodes = Vec::new();
     for i in 1..=140usize {
         linear_nodes.push(LinearOrderNode::UserSeparator {
@@ -1227,17 +1165,12 @@ fn sanitize_breaks_cycles_caps_128_user_nodes_and_cleans_titles() {
     assert_eq!(row_count, 140);
 }
 
-// ---------------------------------------------------------------------------
-// 5. 4dp 拖拽状态机、25%/50%/25% 落点分区、Esc 取消与 24dp 边缘自动滚动
-// ---------------------------------------------------------------------------
-
 #[test]
 fn drag_session_4dp_threshold_click_arbitration_and_esc_cancel() {
     let mut session = ReorderDragSession::new(ReorderAxis::Vertical);
     assert_eq!(session.phase(), DragPhase::Idle);
     assert!((session.threshold_dp() - REORDER_DRAG_THRESHOLD_DP).abs() < f32::EPSILON);
 
-    // 位移 < 6dp（5.9dp）保持 Pending，松手仲裁为 Click。
     session.begin_press_at("item:home", Vec2::new(100.0, 200.0), 1000);
     assert!(session.is_pending());
     assert_eq!(
@@ -1253,7 +1186,6 @@ fn drag_session_4dp_threshold_click_arbitration_and_esc_cancel() {
     );
     assert_eq!(session.phase(), DragPhase::Idle);
 
-    // 位移 >= 6dp（正好 6.0dp）切入 Dragging Preview 态，按 Esc 调用 cancel 立即回滚。
     session.begin_press_at("item:home", Vec2::new(100.0, 200.0), 2000);
     assert_eq!(
         session.update_pointer_at(Vec2::new(100.0, 206.0), 2020),
@@ -1277,7 +1209,6 @@ fn drag_session_4dp_threshold_click_arbitration_and_esc_cancel() {
     assert!(session.drop_target().is_none());
     assert!(!session.cancel());
 
-    // 意图时长 < 120ms 快速松手被防误触守卫拦截（AccidentalQuickRelease）。
     session.begin_press_at("item:home", Vec2::new(10.0, 10.0), 3000);
     assert_eq!(
         session.update_pointer_at(Vec2::new(10.0, 40.0), 3020),
@@ -1297,7 +1228,6 @@ fn drag_session_4dp_threshold_click_arbitration_and_esc_cancel() {
         Some(unbound_workspace::DragGuardCancelReason::AccidentalQuickRelease)
     );
 
-    // 拖回原点（<= 14.0dp）松手被原点取消区拦截（ReturnedToOrigin）。
     session.begin_press_at("item:home", Vec2::new(10.0, 10.0), 4000);
     assert_eq!(
         session.update_pointer_at(Vec2::new(10.0, 50.0), 4020),
@@ -1320,7 +1250,6 @@ fn drag_session_4dp_threshold_click_arbitration_and_esc_cancel() {
         Some(unbound_workspace::DragGuardCancelReason::ReturnedToOrigin)
     );
 
-    // 正常拖拽（>= 120ms 且远离原点）松手返回 Drop。
     session.begin_press_at("item:home", Vec2::new(10.0, 10.0), 5000);
     assert_eq!(
         session.update_pointer_at(Vec2::new(10.0, 16.0), 5010),
@@ -1342,8 +1271,6 @@ fn drag_session_4dp_threshold_click_arbitration_and_esc_cancel() {
 
 #[test]
 fn drop_placement_25_50_25_and_linear_50_50() {
-    // 高度 100dp，起点 y = 100.0：
-    // [100, 125) -> Before；[125, 175] -> IntoGroup；(175, 200] -> After。
     assert_eq!(
         compute_drop_placement(100.0, 100.0, 100.0, true),
         DropPlacement::Before
@@ -1369,7 +1296,6 @@ fn drop_placement_25_50_25_and_linear_50_50() {
         DropPlacement::After
     );
 
-    // 不可成组目标按 50% / 50% 划分。
     assert_eq!(
         compute_drop_placement(149.9, 100.0, 100.0, false),
         DropPlacement::Before
@@ -1379,7 +1305,6 @@ fn drop_placement_25_50_25_and_linear_50_50() {
         DropPlacement::After
     );
 
-    // 水平主轴矩形投影。
     let rect = Rect::new(200.0, 0.0, 80.0, 32.0);
     assert_eq!(
         compute_drop_placement_in_rect(
@@ -1406,7 +1331,6 @@ fn edge_auto_scroll_24dp_hot_zones() {
     let cfg = ReorderAutoScrollConfig::default();
     assert!((cfg.edge_zone_dp - REORDER_AUTO_SCROLL_EDGE_DP).abs() < f32::EPSILON);
 
-    // 视口 [100, 500]（高 400dp），顶部热点区 [100, 124)，底部热点区 (476, 500]。
     let v_top_edge = compute_edge_auto_scroll_velocity(100.0, 100.0, 400.0, cfg);
     let v_top_mid = compute_edge_auto_scroll_velocity(112.0, 100.0, 400.0, cfg);
     let v_safe = compute_edge_auto_scroll_velocity(124.0, 100.0, 400.0, cfg);
@@ -1423,7 +1347,6 @@ fn edge_auto_scroll_24dp_hot_zones() {
     assert!((v_bottom_mid - cfg.max_speed_dp_per_sec * 0.5).abs() < 1e-3);
     assert!((v_bottom_edge - cfg.max_speed_dp_per_sec).abs() < 1e-3);
 
-    // 帧增量计算与非有限输入保护。
     let delta = compute_edge_auto_scroll_delta(500.0, 100.0, 400.0, 0.016, cfg);
     assert!((delta - cfg.max_speed_dp_per_sec * 0.016).abs() < 1e-3);
     assert_eq!(
@@ -1431,10 +1354,6 @@ fn edge_auto_scroll_24dp_hot_zones() {
         0.0
     );
 }
-
-// ---------------------------------------------------------------------------
-// 6. 上下文敏感右键菜单动作模型与 i18n 文案钩子
-// ---------------------------------------------------------------------------
 
 #[test]
 fn context_menu_actions_and_injectable_labels() {

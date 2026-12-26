@@ -1,14 +1,3 @@
-//! Opt-in 崩溃诊断报告与纯内存面包屑工具箱（ADR-0068）。
-//!
-//! 本模块默认不劫持进程全局 panic hook，也不执行任何隐式磁盘 I/O（遵守 ADR-0062）。
-//! 宿主应用可在 `main()` 入口显式调用 [`install_panic_hook`]，以便在发生 Rust panic 时：
-//!
-//! 1. 强制捕获完整调用栈、panic 现场、运行环境/GPU 摘要及最近帧内存面包屑；
-//! 2. 始终向 `stderr` 输出可直接粘贴至 Issue 的结构化 Markdown 诊断报告；
-//! 3. 在交互桌面模式下弹出操作系统原生崩溃对话框（不依赖已可能损坏的自绘/Vulkan 管线），
-//!    用户确认后一键将完整报告复制到系统剪贴板；
-//! 4. 通过 [`CrashReportConfig::on_report`] 回调允许宿主应用自行决定是否落盘或上报。
-
 use std::backtrace::Backtrace;
 use std::collections::VecDeque;
 use std::fmt::Write as _;
@@ -27,27 +16,17 @@ pub use unbound_platform::crash_guard::{
     last_crash_snapshot, posix_signal_name, set_crash_diagnostic_writer,
 };
 
-/// 纯内存崩溃面包屑环形缓冲区的最大条目数。
 pub const MAX_CRASH_BREADCRUMBS: usize = 32;
 
-/// 弹窗摘要中 panic 消息的最大字符数，防止超长消息撑破原生对话框。
 const MAX_DIALOG_MESSAGE_CHARS: usize = 360;
 
-/// 单条纯内存崩溃面包屑记录。
-///
-/// 严禁写入用户输入文本、剪贴板原文、本地文件路径或环境变量等敏感信息，
-/// 仅记录帧号、运行时阶段与静态/数值诊断标签。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CrashBreadcrumb {
-    /// 关联的帧号。
     pub frame: u64,
-    /// 运行时执行阶段标识（如 `"view"`、`"layout"`、`"paint"`、`"input"`）。
     pub phase: &'static str,
-    /// 脱敏后的轻量数值或静态语义摘要（如 `"viewport=1280x720"`、`"nodes=142"`）。
     pub detail: String,
 }
 
-/// 固定容量的纯内存崩溃面包屑环形缓冲区。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CrashBreadcrumbRing {
     capacity: usize,
@@ -55,7 +34,6 @@ pub struct CrashBreadcrumbRing {
 }
 
 impl CrashBreadcrumbRing {
-    /// 创建指定容量的环形缓冲区（容量至少为 1）。
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
         let cap = capacity.max(1);
@@ -65,7 +43,6 @@ impl CrashBreadcrumbRing {
         }
     }
 
-    /// 追加一条面包屑；超过容量上限时淘汰最旧记录。
     pub fn push(&mut self, entry: CrashBreadcrumb) {
         if self.entries.len() >= self.capacity {
             self.entries.pop_front();
@@ -73,74 +50,51 @@ impl CrashBreadcrumbRing {
         self.entries.push_back(entry);
     }
 
-    /// 返回按时间先后顺序排列的只读快照副本。
     #[must_use]
     pub fn snapshot(&self) -> Vec<CrashBreadcrumb> {
         self.entries.iter().cloned().collect()
     }
 
-    /// 清空全部面包屑。
     pub fn clear(&mut self) {
         self.entries.clear();
     }
 
-    /// 当前已记录的条目数。
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
-    /// 缓冲区是否为空。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 }
 
-/// 运行期注入的环境与图形适配器摘要（纯内存只读元数据）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RuntimeMetadata {
-    /// 渲染后端名称（如 `"Vulkan"`）。
     pub gpu_backend: Option<String>,
-    /// 图形适配器名称（如 `"NVIDIA GeForce RTX 5070"`）。
     pub gpu_adapter: Option<String>,
-    /// 宿主补充的静态运行模式或标签（严禁含用户隐私/路径）。
     pub extra: Option<String>,
 }
 
-/// 结构化崩溃诊断报告（ADR-0068）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PanicReport {
-    /// 宿主应用名称。
     pub app_name: String,
-    /// 宿主应用版本号。
     pub app_version: String,
-    /// `unbound-ui` 框架版本号。
     pub framework_version: String,
-    /// 操作系统标识。
     pub os: String,
-    /// CPU 架构标识。
     pub arch: String,
-    /// 发生 panic 的线程名。
     pub thread_name: String,
-    /// Panic 源码位置（`file:line:col`）。
     pub location: String,
-    /// Panic 负载文本。
     pub message: String,
-    /// Unix 秒级 UTC 时间戳。
     pub timestamp_unix_secs: u64,
-    /// 运行期元数据摘要。
     pub runtime: RuntimeMetadata,
-    /// 最近记录的崩溃面包屑。
     pub breadcrumbs: Vec<CrashBreadcrumb>,
-    /// 强制捕获的调用栈文本。
     pub backtrace: String,
-    /// 可选的问题反馈链接（如 GitHub Issue 创建页）。
     pub issue_url: Option<String>,
 }
 
 impl PanicReport {
-    /// 格式化为可直接粘贴至 GitHub Issue 的结构化 Markdown 报告。
     #[must_use]
     pub fn to_markdown(&self) -> String {
         let mut out = String::with_capacity(2048);
@@ -202,7 +156,6 @@ impl PanicReport {
         out
     }
 
-    /// 生成适合原生崩溃对话框展示的精简摘要文本。
     #[must_use]
     pub fn dialog_summary(&self) -> String {
         let truncated_msg = truncate_chars(&self.message, MAX_DIALOG_MESSAGE_CHARS);
@@ -227,28 +180,19 @@ impl PanicReport {
     }
 }
 
-/// 宿主自定义崩溃报告回调类型（用于按需落盘或接入外部遥测）。
 pub type CrashReportCallback = Arc<dyn Fn(&PanicReport) + Send + Sync>;
 
-/// Opt-in 崩溃诊断钩子配置。
 #[derive(Clone)]
 pub struct CrashReportConfig {
-    /// 宿主应用名称。
     pub app_name: String,
-    /// 宿主应用版本。
     pub app_version: String,
-    /// 是否在交互桌面模式下弹出操作系统原生崩溃对话框。
     pub interactive_dialog: bool,
-    /// 是否允许在用户确认（或非 Windows 交互环境）时将完整 Markdown 报告写入剪贴板。
     pub copy_to_clipboard: bool,
-    /// 可选的问题反馈地址（显示在报告与弹窗摘要中）。
     pub issue_url: Option<String>,
-    /// 可选的宿主回调（框架层严禁隐式写盘，由宿主自行决定是否落盘）。
     pub on_report: Option<CrashReportCallback>,
 }
 
 impl CrashReportConfig {
-    /// 创建默认配置：交互弹窗与剪贴板复制均开启（在 CI / 测试 / 无头环境下仍会自动静默）。
     #[must_use]
     pub fn new(app_name: impl Into<String>, app_version: impl Into<String>) -> Self {
         Self {
@@ -261,28 +205,24 @@ impl CrashReportConfig {
         }
     }
 
-    /// 设置是否允许在交互桌面环境下弹出原生崩溃对话框。
     #[must_use]
     pub fn with_interactive_dialog(mut self, enabled: bool) -> Self {
         self.interactive_dialog = enabled;
         self
     }
 
-    /// 设置是否允许将完整诊断报告写入剪贴板。
     #[must_use]
     pub fn with_copy_to_clipboard(mut self, enabled: bool) -> Self {
         self.copy_to_clipboard = enabled;
         self
     }
 
-    /// 设置问题反馈地址。
     #[must_use]
     pub fn with_issue_url(mut self, url: impl Into<String>) -> Self {
         self.issue_url = Some(url.into());
         self
     }
 
-    /// 挂载宿主自定义崩溃报告回调。
     #[must_use]
     pub fn with_on_report(mut self, callback: CrashReportCallback) -> Self {
         self.on_report = Some(callback);
@@ -303,9 +243,6 @@ fn runtime_meta_store() -> &'static Mutex<RuntimeMetadata> {
     RUNTIME_META.get_or_init(|| Mutex::new(RuntimeMetadata::default()))
 }
 
-/// 写入一条轻量纯内存崩溃面包屑。
-///
-/// 若锁已被先前的 panic 污染，会安全恢复内部缓冲区继续记录，绝不触发二次 panic。
 pub fn record_breadcrumb(frame: u64, phase: &'static str, detail: impl Into<String>) {
     let mut ring = breadcrumb_store()
         .lock()
@@ -317,7 +254,6 @@ pub fn record_breadcrumb(frame: u64, phase: &'static str, detail: impl Into<Stri
     });
 }
 
-/// 读取当前纯内存崩溃面包屑快照。
 #[must_use]
 pub fn recent_breadcrumbs() -> Vec<CrashBreadcrumb> {
     let ring = breadcrumb_store()
@@ -326,7 +262,6 @@ pub fn recent_breadcrumbs() -> Vec<CrashBreadcrumb> {
     ring.snapshot()
 }
 
-/// 清空全局纯内存崩溃面包屑（主要用于测试隔离）。
 pub fn clear_breadcrumbs() {
     let mut ring = breadcrumb_store()
         .lock()
@@ -334,7 +269,6 @@ pub fn clear_breadcrumbs() {
     ring.clear();
 }
 
-/// 基于渲染后端、图形适配器名称与 RTSS 隐式层加载状态构造 [`RuntimeMetadata`]。
 #[must_use]
 pub fn build_gpu_runtime_metadata(
     gpu_backend: impl Into<String>,
@@ -348,7 +282,6 @@ pub fn build_gpu_runtime_metadata(
     }
 }
 
-/// 更新运行期环境与 GPU 元数据摘要。
 pub fn set_runtime_metadata(metadata: RuntimeMetadata) {
     GLOBAL_FLIGHT_RECORDER.set_gpu_metadata(
         metadata.gpu_backend.as_deref().unwrap_or(""),
@@ -360,7 +293,6 @@ pub fn set_runtime_metadata(metadata: RuntimeMetadata) {
     *guard = metadata;
 }
 
-/// 读取当前运行期元数据摘要。
 #[must_use]
 pub fn runtime_metadata() -> RuntimeMetadata {
     runtime_meta_store()
@@ -369,7 +301,6 @@ pub fn runtime_metadata() -> RuntimeMetadata {
         .clone()
 }
 
-/// 检测当前进程是否处于 CI、测试或显式无头环境中。
 #[must_use]
 pub fn is_headless_or_ci_env() -> bool {
     if cfg!(test) {
@@ -378,7 +309,6 @@ pub fn is_headless_or_ci_env() -> bool {
     env_flag_set("CI") || env_flag_set("NEXTEST") || crate::launch::is_headless_requested()
 }
 
-/// 判断是否应展示原生崩溃对话框（纯逻辑函数，便于单测覆盖）。
 #[must_use]
 pub const fn should_show_dialog(interactive_dialog: bool, headless_or_ci: bool) -> bool {
     interactive_dialog && !headless_or_ci
@@ -388,34 +318,18 @@ fn env_flag_set(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|val| !val.is_empty() && val != "0" && val != "false")
 }
 
-/// 默认 GPU 恢复熔断连续失败阈值（ADR-0069）。
 pub const DEFAULT_GPU_RECOVERY_MAX_FAILURES: u32 = 3;
 
-/// 默认 GPU 恢复熔断统计时间窗（秒，ADR-0069）。
 pub const DEFAULT_GPU_RECOVERY_WINDOW_SECS: u64 = 15;
 
-/// 非 Panic 运行期故障类别（ADR-0069）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RuntimeFaultKind {
-    /// 共享或单窗 GPU 设备连续丢失并在恢复熔断后终止重试。
-    GpuDeviceLostCircuitBreaker {
-        /// 当前统计窗内连续发生的设备丢失或恢复失败次数。
-        consecutive_failures: u32,
-    },
-    /// 声明式视图错误边界捕获的局部子树 Panic（已事务回滚并降级渲染，未影响宿主进程存活）。
-    ViewPanic {
-        /// 触发故障的视图错误边界稳定键。
-        boundary_key: u64,
-    },
-    /// 其他不可恢复的框架或宿主运行期故障。
-    Custom {
-        /// 静态故障类别标识符。
-        kind: &'static str,
-    },
+    GpuDeviceLostCircuitBreaker { consecutive_failures: u32 },
+    ViewPanic { boundary_key: u64 },
+    Custom { kind: &'static str },
 }
 
 impl RuntimeFaultKind {
-    /// 返回简短可读的故障类别标签。
     #[must_use]
     pub const fn label(&self) -> &'static str {
         match self {
@@ -426,39 +340,24 @@ impl RuntimeFaultKind {
     }
 }
 
-/// 非 Panic 运行期故障诊断报告（ADR-0069）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeFaultReport {
-    /// 宿主应用名称。
     pub app_name: String,
-    /// 宿主应用版本号。
     pub app_version: String,
-    /// `unbound-ui` 框架版本号。
     pub framework_version: String,
-    /// 操作系统标识。
     pub os: String,
-    /// CPU 架构标识。
     pub arch: String,
-    /// 触发故障的线程名。
     pub thread_name: String,
-    /// 故障类别。
     pub fault_kind: RuntimeFaultKind,
-    /// 面向诊断的简明故障摘要。
     pub summary: String,
-    /// 技术细节（如 `VK_ERROR_DEVICE_LOST` 或底层恢复错误信息）。
     pub detail: String,
-    /// UTC Unix 秒级时间戳。
     pub timestamp_unix_secs: u64,
-    /// 运行环境与 GPU 摘要。
     pub runtime: RuntimeMetadata,
-    /// 故障发生前的最近帧内存面包屑。
     pub breadcrumbs: Vec<CrashBreadcrumb>,
-    /// 可选的问题反馈地址。
     pub issue_url: Option<String>,
 }
 
 impl RuntimeFaultReport {
-    /// 将运行期故障报告渲染为可直接粘贴至 Issue 的结构化 Markdown 文本。
     #[must_use]
     pub fn to_markdown(&self) -> String {
         let mut out = String::new();
@@ -523,7 +422,6 @@ impl RuntimeFaultReport {
         out
     }
 
-    /// 生成原生对话框使用的简明正文。
     #[must_use]
     pub fn dialog_summary(&self) -> String {
         let summary_preview = truncate_chars(&self.summary, MAX_DIALOG_MESSAGE_CHARS);
@@ -544,23 +442,15 @@ impl RuntimeFaultReport {
     }
 }
 
-/// 运行期故障报告回调类型（ADR-0069）。
 pub type RuntimeFaultCallback = Arc<dyn Fn(&RuntimeFaultReport) + Send + Sync + 'static>;
 
-/// 非 Panic 运行期故障报告器配置（ADR-0069）。
 #[derive(Clone)]
 pub struct RuntimeFaultConfig {
-    /// 宿主应用名称。
     pub app_name: String,
-    /// 宿主应用版本号。
     pub app_version: String,
-    /// 是否在交互桌面模式下弹出原生故障提示对话框。
     pub interactive_dialog: bool,
-    /// 用户确认对话框后是否自动写入系统剪贴板。
     pub copy_to_clipboard: bool,
-    /// 可选的问题反馈链接。
     pub issue_url: Option<String>,
-    /// 可选宿主回调（由宿主自行决定落盘或上报，框架自身不写盘）。
     pub on_fault: Option<RuntimeFaultCallback>,
 }
 
@@ -578,7 +468,6 @@ impl std::fmt::Debug for RuntimeFaultConfig {
 }
 
 impl RuntimeFaultConfig {
-    /// 创建默认开启交互原生提示与剪贴板复制的运行期故障配置。
     #[must_use]
     pub fn new(app_name: impl Into<String>, app_version: impl Into<String>) -> Self {
         Self {
@@ -591,28 +480,24 @@ impl RuntimeFaultConfig {
         }
     }
 
-    /// 设置是否允许在交互桌面模式下弹出原生故障对话框。
     #[must_use]
     pub fn with_interactive_dialog(mut self, enabled: bool) -> Self {
         self.interactive_dialog = enabled;
         self
     }
 
-    /// 设置确认对话框后是否自动复制到系统剪贴板。
     #[must_use]
     pub fn with_copy_to_clipboard(mut self, enabled: bool) -> Self {
         self.copy_to_clipboard = enabled;
         self
     }
 
-    /// 设置可选的 Issue 反馈页面地址。
     #[must_use]
     pub fn with_issue_url(mut self, url: impl Into<String>) -> Self {
         self.issue_url = Some(url.into());
         self
     }
 
-    /// 注册运行期故障报告回调，由宿主决定是否持久化或上报。
     #[must_use]
     pub fn with_on_fault(mut self, callback: RuntimeFaultCallback) -> Self {
         self.on_fault = Some(callback);
@@ -627,17 +512,12 @@ fn runtime_fault_slot() -> &'static Mutex<Option<RuntimeFaultConfig>> {
     RUNTIME_FAULT_CONFIG.get_or_init(|| Mutex::new(None))
 }
 
-/// 注册 Opt-in 非 Panic 运行期故障处理器（ADR-0069）。
 pub fn install_runtime_fault_handler(config: RuntimeFaultConfig) {
     if let Ok(mut guard) = runtime_fault_slot().lock() {
         *guard = Some(config);
     }
 }
 
-/// 触发结构化非 Panic 运行期故障报告（ADR-0069）。
-///
-/// 始终向 `stderr` 输出脱敏 Markdown 报告；若宿主已调用
-/// [`install_runtime_fault_handler`]，则同时触发 `on_fault` 回调并在交互模式下弹出原生提示框。
 pub fn report_runtime_fault(
     fault_kind: RuntimeFaultKind,
     summary: impl Into<String>,
@@ -724,15 +604,8 @@ pub fn report_runtime_fault(
     report
 }
 
-/// GPU 设备丢失恢复熔断器（ADR-0069）。
-///
-/// 触发 `DeviceLost` 恢复后，重置熔断器连续失败计数所需的持续稳定健康帧数。
-///
-/// 避免“恢复 → 单帧空窗成功清零 → 下一帧周期性毒操作再次 DeviceLost”导致熔断器永远失效。
 pub const DEFAULT_GPU_RECOVERY_HEALTHY_FRAMES_TO_RESET: u32 = 60;
 
-/// 在指定时间窗内连续记录多次 `DeviceLost` 或恢复失败达到阈值后触发熔断，
-/// 防止渲染循环陷入无限重试与刷屏。
 #[derive(Clone, Debug)]
 pub struct GpuRecoveryBreaker {
     max_failures: u32,
@@ -753,7 +626,6 @@ impl Default for GpuRecoveryBreaker {
 }
 
 impl GpuRecoveryBreaker {
-    /// 创建自定义阈值与统计时间窗的熔断器。
     #[must_use]
     pub fn new(max_failures: u32, window: Duration) -> Self {
         Self {
@@ -766,14 +638,12 @@ impl GpuRecoveryBreaker {
         }
     }
 
-    /// 配置重置连续失败计数所需的连续健康帧数（至少 1 帧）。
     #[must_use]
     pub fn with_healthy_frames_to_reset(mut self, frames: u32) -> Self {
         self.healthy_frames_to_reset = frames.max(1);
         self
     }
 
-    /// 记录一次 `DeviceLost` 或恢复失败；当连续次数达到阈值时返回 `true` 表示熔断。
     pub fn record_failure(&mut self, now: Instant) -> bool {
         self.consecutive_healthy_frames = 0;
         let expired = self
@@ -788,7 +658,6 @@ impl GpuRecoveryBreaker {
         self.consecutive_failures >= self.max_failures
     }
 
-    /// 记录一帧健康渲染与呈现；仅在连续稳定呈现达到阈值帧数后重置连续失败计数。
     pub fn record_healthy_frame(&mut self) {
         if self.consecutive_failures == 0 {
             self.consecutive_healthy_frames = 0;
@@ -802,7 +671,6 @@ impl GpuRecoveryBreaker {
         }
     }
 
-    /// 返回当前统计窗内的连续失败次数。
     #[must_use]
     pub const fn consecutive_failures(&self) -> u32 {
         self.consecutive_failures
@@ -912,62 +780,40 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     }
 }
 
-// ============================================================================
-// 无锁帧飞行记录仪（ADR-0137）：固定 `#[repr(C)]` 布局、零堆分配与 Seqlock 原子同步
-// ============================================================================
-
-/// 黑匣子快照二进制魔数（ASCII `"UBFR"` 小端编码）。
 pub const FLIGHT_RECORDER_MAGIC: u32 = 0x5246_4255;
 
-/// 黑匣子快照二进制结构版本号。
 pub const FLIGHT_RECORDER_VERSION: u32 = 1;
 
-/// 黑匣子中 GPU 后端名称固定字节容量。
 pub const FLIGHT_GPU_BACKEND_CAP: usize = 32;
 
-/// 黑匣子中 GPU 适配器名称固定字节容量。
 pub const FLIGHT_GPU_ADAPTER_CAP: usize = 128;
 
-/// 黑匣子中最近一次 FFI panic 回调名称固定字节容量。
 pub const FLIGHT_FFI_CALLBACK_CAP: usize = 64;
 
-/// [`FrameFlightSnapshot`] 固定字节长度（无隐式对齐填充）。
 pub const FRAME_FLIGHT_SNAPSHOT_BYTES: usize = 320;
 
-/// 读侧 Seqlock 最大重试次数，确保写线程在致命崩溃中途死亡时读侧绝不死循环。
 const MAX_FLIGHT_SNAPSHOT_RETRIES: usize = 32;
 
-/// 帧主循环执行阶段（`#[repr(u8)]` 固定编码，供无锁黑匣子零拷贝记录）。
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum FlightFramePhase {
-    /// 空闲或尚未进入主循环。
     #[default]
     Idle = 0,
-    /// 事件派发与归约阶段。
     Event = 1,
-    /// 声明式视图构建阶段。
     View = 2,
-    /// 布局求解阶段。
     Layout = 3,
-    /// 图元绘制与合成准备阶段。
     Paint = 4,
-    /// DevTools 面板或独立窗口发射阶段。
     DevTools = 5,
-    /// 交换链重建或图像获取阶段。
     Swapchain = 6,
-    /// 交换链图像呈现阶段。
     Present = 7,
 }
 
 impl FlightFramePhase {
-    /// 返回稳定的 `u8` 判别值。
     #[must_use]
     pub const fn as_u8(self) -> u8 {
         self as u8
     }
 
-    /// 从 `u8` 判别值还原帧阶段枚举；未知值回退为 [`Self::Idle`]。
     #[must_use]
     pub const fn from_u8(raw: u8) -> Self {
         match raw {
@@ -982,7 +828,6 @@ impl FlightFramePhase {
         }
     }
 
-    /// 返回面向诊断报告的静态英文阶段名称。
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -1004,70 +849,37 @@ impl core::fmt::Display for FlightFramePhase {
     }
 }
 
-/// 无锁帧飞行记录仪导出的固定布局只读快照（`#[repr(C)]`、`Copy`、零堆分配）。
-///
-/// 布局不含隐式填充字节，携带魔数、版本与 Seqlock 偶数序列号，供宿主应用直接
-/// 按字节写入跨进程共享内存并在崩溃后安全反序列化。
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct FrameFlightSnapshot {
-    /// 固定魔数（[`FLIGHT_RECORDER_MAGIC`]）。
     pub magic: u32,
-    /// 布局版本号（[`FLIGHT_RECORDER_VERSION`]）。
     pub version: u32,
-    /// Seqlock 序列号（偶数表示一致性快照；奇数表示写侧在写入途中中断）。
     pub seq: u64,
-    /// 当前或最近一次进入的帧号。
     pub frame_number: u64,
-    /// GPU 阶段面包屑单调切换序号。
     pub gpu_transition_seq: u64,
-    /// 进程启动以来拦截到的 FFI 回调 panic 累计次数。
     pub ffi_panic_count: u64,
-    /// 操作系统物理显示 DPI 缩放比（`os_scale`）。
     pub os_scale: f32,
-    /// 界面逻辑缩放比（`ui_scale`）。
     pub ui_scale: f32,
-    /// 生效总缩放比（`effective_scale`，统一钳制至 `[0.5, 4.0]`）。
     pub effective_scale: f32,
-    /// 逻辑视口宽度（dp）。
     pub logical_width: f32,
-    /// 逻辑视口高度（dp）。
     pub logical_height: f32,
-    /// 物理视口宽度（px）。
     pub physical_width: u32,
-    /// 物理视口高度（px）。
     pub physical_height: u32,
-    /// GPU 交换链物理宽度（px）。
     pub gpu_extent_width: u32,
-    /// GPU 交换链物理高度（px）。
     pub gpu_extent_height: u32,
-    /// 显式 8 字节对齐保留字段（恒为 0）。
     pub reserved_pad: u32,
-    /// 当前帧主循环阶段（[`FlightFramePhase`] 编码）。
     pub frame_phase: u8,
-    /// DevTools 是否处于开启状态（`0` 关闭，`1` 开启）。
     pub devtools_open: u8,
-    /// DevTools 窗口停靠态（[`unbound_gpu::DevToolsWindowState`] 编码）。
     pub devtools_window_state: u8,
-    /// 当前 GPU 阶段面包屑（[`unbound_gpu::GpuPhaseBreadcrumb`] 编码）。
     pub gpu_phase: u8,
-    /// 上一 GPU 阶段面包屑（[`unbound_gpu::GpuPhaseBreadcrumb`] 编码）。
     pub gpu_previous_phase: u8,
-    /// 显式对齐保留字节（恒为 0）。
     pub reserved0: [u8; 3],
-    /// `gpu_backend` 有效 UTF-8 字节长度。
     pub gpu_backend_len: u16,
-    /// `gpu_adapter` 有效 UTF-8 字节长度。
     pub gpu_adapter_len: u16,
-    /// `last_ffi_callback` 有效 UTF-8 字节长度。
     pub last_ffi_callback_len: u16,
-    /// 显式对齐保留字段（恒为 0）。
     pub reserved1: u16,
-    /// GPU 后端名称固定 UTF-8 缓冲区（如 `"Vulkan"`）。
     pub gpu_backend: [u8; FLIGHT_GPU_BACKEND_CAP],
-    /// GPU 适配器名称固定 UTF-8 缓冲区。
     pub gpu_adapter: [u8; FLIGHT_GPU_ADAPTER_CAP],
-    /// 最近一次被拦截的 FFI panic 回调名称固定 UTF-8 缓冲区。
     pub last_ffi_callback: [u8; FLIGHT_FFI_CALLBACK_CAP],
 }
 
@@ -1110,7 +922,6 @@ impl Default for FrameFlightSnapshot {
 }
 
 impl FrameFlightSnapshot {
-    /// 校验快照头部魔数、版本号与缓冲区长度边界是否合法。
     #[must_use]
     pub const fn is_valid(&self) -> bool {
         self.magic == FLIGHT_RECORDER_MAGIC
@@ -1120,64 +931,54 @@ impl FrameFlightSnapshot {
             && (self.last_ffi_callback_len as usize) <= FLIGHT_FFI_CALLBACK_CAP
     }
 
-    /// 快照序列号是否为偶数（表示读侧未观测到并发写撕裂）。
     #[must_use]
     pub const fn is_consistent(&self) -> bool {
         self.is_valid() && (self.seq & 1) == 0
     }
 
-    /// 返回解码后的帧主循环阶段。
     #[must_use]
     pub const fn phase(&self) -> FlightFramePhase {
         FlightFramePhase::from_u8(self.frame_phase)
     }
 
-    /// 返回解码后的当前 GPU 阶段面包屑。
     #[must_use]
     pub const fn gpu_phase(&self) -> unbound_gpu::GpuPhaseBreadcrumb {
         unbound_gpu::GpuPhaseBreadcrumb::from_u8(self.gpu_phase)
     }
 
-    /// 返回解码后的上一 GPU 阶段面包屑。
     #[must_use]
     pub const fn gpu_previous_phase(&self) -> unbound_gpu::GpuPhaseBreadcrumb {
         unbound_gpu::GpuPhaseBreadcrumb::from_u8(self.gpu_previous_phase)
     }
 
-    /// 返回解码后的 DevTools 窗口停靠态。
     #[must_use]
     pub const fn devtools_state(&self) -> unbound_gpu::DevToolsWindowState {
         unbound_gpu::DevToolsWindowState::from_u8(self.devtools_window_state)
     }
 
-    /// 返回 DevTools 是否开启。
     #[must_use]
     pub const fn is_devtools_open(&self) -> bool {
         self.devtools_open != 0
     }
 
-    /// 零堆分配返回 GPU 后端名称字符串切片。
     #[must_use]
     pub fn gpu_backend_str(&self) -> &str {
         let len = (self.gpu_backend_len as usize).min(FLIGHT_GPU_BACKEND_CAP);
         core::str::from_utf8(&self.gpu_backend[..len]).unwrap_or("")
     }
 
-    /// 零堆分配返回 GPU 适配器名称字符串切片。
     #[must_use]
     pub fn gpu_adapter_str(&self) -> &str {
         let len = (self.gpu_adapter_len as usize).min(FLIGHT_GPU_ADAPTER_CAP);
         core::str::from_utf8(&self.gpu_adapter[..len]).unwrap_or("")
     }
 
-    /// 零堆分配返回最近一次被拦截的 FFI panic 回调名称切片。
     #[must_use]
     pub fn last_ffi_callback_str(&self) -> &str {
         let len = (self.last_ffi_callback_len as usize).min(FLIGHT_FFI_CALLBACK_CAP);
         core::str::from_utf8(&self.last_ffi_callback[..len]).unwrap_or("")
     }
 
-    /// 零堆分配编码为固定 320 字节小端字节数组，供共享内存写入。
     #[must_use]
     pub fn to_le_bytes(&self) -> [u8; FRAME_FLIGHT_SNAPSHOT_BYTES] {
         let mut buf = [0u8; FRAME_FLIGHT_SNAPSHOT_BYTES];
@@ -1228,7 +1029,6 @@ impl FrameFlightSnapshot {
         buf
     }
 
-    /// 零堆分配从固定字节切片安全解码快照；魔数、版本或长度越界时返回 `None`。
     #[must_use]
     pub fn from_le_bytes(bytes: &[u8]) -> Option<Self> {
         if bytes.len() < FRAME_FLIGHT_SNAPSHOT_BYTES {
@@ -1384,10 +1184,6 @@ fn load_bytes<const N: usize>(src: &[AtomicU8; N]) -> [u8; N] {
     out
 }
 
-/// 进程级无锁帧飞行记录仪（ADR-0137）。
-///
-/// 全字段采用纯原子存储 + Seqlock 偶数序列号保护，读写路径**零堆分配、零互斥锁**，
-/// 适用于主循环高频更新、First-Chance VEH / Dump 线程无锁采样与跨进程共享内存同步。
 pub struct FrameFlightRecorder {
     seq: AtomicU64,
     frame_number: AtomicU64,
@@ -1415,7 +1211,6 @@ pub struct FrameFlightRecorder {
     last_ffi_callback: [AtomicU8; FLIGHT_FFI_CALLBACK_CAP],
 }
 
-/// 进程全局无锁帧飞行记录仪单例。
 pub static GLOBAL_FLIGHT_RECORDER: FrameFlightRecorder = FrameFlightRecorder::new();
 
 impl Default for FrameFlightRecorder {
@@ -1425,7 +1220,6 @@ impl Default for FrameFlightRecorder {
 }
 
 impl FrameFlightRecorder {
-    /// 编译期常量构造一个全新黑匣子记录仪实例。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -1507,7 +1301,6 @@ impl FrameFlightRecorder {
         false
     }
 
-    /// 帧入口批量刷新帧号、阶段、缩放、逻辑/物理视口与 DevTools 态（零堆分配）。
     #[expect(
         clippy::too_many_arguments,
         reason = "flat primitive arguments keep the hot frame-loop flight update zero-overhead"
@@ -1548,14 +1341,12 @@ impl FrameFlightRecorder {
         });
     }
 
-    /// 轻量切换当前帧主循环阶段（零堆分配）。
     pub fn set_phase(&self, phase: FlightFramePhase) {
         self.with_seqlock(|rec| {
             rec.frame_phase.store(phase.as_u8(), Ordering::Relaxed);
         });
     }
 
-    /// 同步最新 GPU 阶段快照至黑匣子（零堆分配）。
     pub fn sync_gpu_report(&self, report: unbound_gpu::DeviceLostReport) {
         self.with_seqlock(|rec| {
             rec.gpu_phase.store(report.phase.as_u8(), Ordering::Relaxed);
@@ -1570,7 +1361,6 @@ impl FrameFlightRecorder {
         });
     }
 
-    /// 写入 GPU 后端与适配器静态名称元数据（零堆分配，超长按 UTF-8 字符边界截断）。
     pub fn set_gpu_metadata(&self, backend: &str, adapter: &str) {
         self.with_seqlock(|rec| {
             store_utf8_prefix(backend, &rec.gpu_backend, &rec.gpu_backend_len);
@@ -1578,7 +1368,6 @@ impl FrameFlightRecorder {
         });
     }
 
-    /// 记录被拦截的 FFI 回调 panic 回调名称与累计次数（零堆分配，有界自旋防死锁）。
     pub fn record_ffi_panic(&self, callback_name: &str, total_count: u64) {
         const MAX_FFI_PANIC_WRITE_SPINS: usize = 64;
         if !self.try_with_seqlock(MAX_FFI_PANIC_WRITE_SPINS, |rec| {
@@ -1598,19 +1387,16 @@ impl FrameFlightRecorder {
         }
     }
 
-    /// 返回当前记录仪已写入的最新帧号。
     #[must_use]
     pub fn frame_number(&self) -> u64 {
         self.frame_number.load(Ordering::Relaxed)
     }
 
-    /// 返回当前 Seqlock 序列号。
     #[must_use]
     pub fn sequence(&self) -> u64 {
         self.seq.load(Ordering::Acquire)
     }
 
-    /// 重置全部记录字段至初始状态（主要用于测试隔离）。
     pub fn reset(&self) {
         self.with_seqlock(|rec| {
             rec.frame_number.store(0, Ordering::Relaxed);
@@ -1685,11 +1471,6 @@ impl FrameFlightRecorder {
         }
     }
 
-    /// 零堆分配、无锁捕获一致性只读快照。
-    ///
-    /// 若写线程在崩溃中途死亡导致序列号长期为奇数，达到有界重试上限后自动回落为
-    /// 尽力读取，保证崩溃/转储线程绝不死锁；若回退读取仍未通过 Seqlock 一致性校验，
-    /// 会将快照序列号强制标记为奇数，避免调用方将撕裂快照误判为一致。
     #[must_use]
     pub fn snapshot(&self) -> FrameFlightSnapshot {
         for _ in 0..MAX_FLIGHT_SNAPSHOT_RETRIES {
@@ -1711,20 +1492,17 @@ impl FrameFlightRecorder {
         core::sync::atomic::fence(Ordering::Acquire);
         let seq2 = self.seq.load(Ordering::Relaxed);
         if (seq1 & 1) != 0 || seq1 != seq2 {
-            // 兜底读取期间存在并发写或写线程中途死亡，强制置奇数标记避免误判为一致。
             snap.seq = seq2 | 1;
         }
         snap
     }
 }
 
-/// 返回进程级全局无锁帧飞行记录仪引用。
 #[must_use]
 pub const fn flight_recorder() -> &'static FrameFlightRecorder {
     &GLOBAL_FLIGHT_RECORDER
 }
 
-/// 零堆分配捕获全局最新黑匣子快照，并实时合并全局 GPU 阶段面包屑与 FFI panic 计数。
 #[must_use]
 pub fn capture_flight_snapshot() -> FrameFlightSnapshot {
     let mut snap = GLOBAL_FLIGHT_RECORDER.snapshot();
@@ -1745,23 +1523,16 @@ pub fn capture_flight_snapshot() -> FrameFlightSnapshot {
     snap
 }
 
-/// 供宿主崩溃处理器消费的统一诊断导包（黑匣子快照 + GPU 上下文 + 元数据 + 面包屑）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostBreadcrumbExport {
-    /// 最新无锁黑匣子快照。
     pub flight: FrameFlightSnapshot,
-    /// 最新 `DeviceLostReport` GPU 阶段快照。
     pub gpu: unbound_gpu::DeviceLostReport,
-    /// 运行期元数据摘要。
     pub runtime: RuntimeMetadata,
-    /// 最近纯内存崩溃面包屑。
     pub breadcrumbs: Vec<CrashBreadcrumb>,
-    /// 进程启动以来累计拦截的 FFI 回调 panic 次数。
     pub ffi_panic_count: u64,
 }
 
 impl HostBreadcrumbExport {
-    /// 渲染为可直接嵌入宿主崩溃复盘或 Issue 报告的结构化 Markdown 片段。
     #[must_use]
     pub fn to_markdown(&self) -> String {
         let mut out = String::with_capacity(1024);
@@ -1800,7 +1571,6 @@ impl HostBreadcrumbExport {
     }
 }
 
-/// 导出供宿主崩溃处理器合并的框架级黑匣子快照、GPU 阶段与内存面包屑。
 #[must_use]
 pub fn export_breadcrumbs_for_host() -> HostBreadcrumbExport {
     let flight = capture_flight_snapshot();
@@ -1819,7 +1589,6 @@ pub fn export_breadcrumbs_for_host() -> HostBreadcrumbExport {
 
 static FFI_PANIC_OBSERVER_INIT: Once = Once::new();
 
-/// 幂等安装平台 FFI panic 闸门观察者：捕获 FFI 回调 panic 时同步更新黑匣子并记录面包屑。
 pub fn install_ffi_panic_flight_observer() {
     FFI_PANIC_OBSERVER_INIT.call_once(|| {
         unbound_platform::crash_guard::set_ffi_panic_observer(Some(Arc::new(|report| {
@@ -1837,42 +1606,23 @@ pub fn install_ffi_panic_flight_observer() {
     });
 }
 
-// ============================================================================
-// 统一崩溃记录持久化、三态退出判定、外置提供者桥接与零锁心跳看门狗（#2834）
-// ============================================================================
-
-/// Windows 控制台关闭 / `Ctrl+C` 终止退出码（`0xC000013A`）。
 pub const STATUS_CONTROL_C_EXIT: i32 = -1_073_741_510;
 
-/// 崩溃记录来源分类。
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CrashSource {
-    /// Rust Panic 钩子捕获。
     Panic,
-    /// 非 Panic 运行期故障（如 GPU 设备丢失熔断、局部视图异常）。
     RuntimeFault,
-    /// 主线程卡死看门狗超时记录（静默留痕，不弹原生阻断弹窗）。
     WatchdogHang,
-    /// 外置只读提供者桥接记录（如注入型 DLL 的独立 VEH/UEF + minidumper 落盘）。
-    External {
-        /// 提供者名称（例如 `"crd-dll"`）。
-        provider: String,
-    },
+    External { provider: String },
 }
 
-/// 进程退出三态分类（明确区分外部强杀与真实崩溃）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ExitClassification {
-    /// 正常退出（退出码 0 或显式正常关机标记）。
     NormalExit,
-    /// 外部控制台关闭（`0xC000013A`）、`taskkill`/SIGTERM 或无任何崩溃证据的异常退出：
-    /// 仅静默留痕，严禁弹窗提示“程序崩溃”。
     ExternalOrUnknownAbruptExit,
-    /// 具备确凿崩溃证据（Panic/UEF/Dump/Fatal 标记）的真实崩溃。
     ConfirmedCrash,
 }
 
-/// 根据退出码、正常退出标记与是否存在确凿崩溃证据，执行三态退出分类。
 #[must_use]
 pub const fn classify_exit(
     exit_code: Option<i32>,
@@ -1891,38 +1641,24 @@ pub const fn classify_exit(
     ExitClassification::ExternalOrUnknownAbruptExit
 }
 
-/// 跨应用统一的崩溃历史卡片记录模型（支持 JSON 持久化与设置页展示/一键导出）。
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CrashRecord {
-    /// 唯一记录 ID（时间戳 + 序号或文件名派生）。
     pub id: String,
-    /// UTC Unix 秒级时间戳。
     pub timestamp_unix_secs: u64,
-    /// 应用名称。
     pub app_name: String,
-    /// 应用版本。
     pub app_version: String,
-    /// 崩溃来源。
     pub source: CrashSource,
-    /// 面向设置页卡片列表的简明标题/摘要。
     pub summary: String,
-    /// 详细堆栈、故障上下文或日志节选。
     pub detail: String,
-    /// 关联的崩溃报告或 minidump 文件路径列表（供一键导出打包）。
     pub attachment_paths: Vec<String>,
-    /// 是否需要静默展示（仅写入设置页历史，不主动弹窗打断）。
     pub silent: bool,
 }
 
-/// 外置崩溃记录只读提供者（供 CRD 注入 DLL 等外部崩溃目录桥接至统一设置页崩溃历史）。
 pub trait ExternalCrashProvider: Send + Sync {
-    /// 提供者唯一标识。
     fn provider_name(&self) -> &str;
-    /// 只读扫描并列出外部崩溃记录。
     fn load_records(&self) -> Vec<CrashRecord>;
 }
 
-/// 基于显式目录路径的崩溃记录持久化存储（遵循 ADR-0062：不隐式推断 OS 路径）。
 #[derive(Clone, Debug)]
 pub struct CrashRecordStore {
     dir: std::path::PathBuf,
@@ -1930,7 +1666,6 @@ pub struct CrashRecordStore {
 }
 
 impl CrashRecordStore {
-    /// 使用显式目录路径创建崩溃记录存储。
     #[must_use]
     pub fn new(dir: impl Into<std::path::PathBuf>) -> Self {
         Self {
@@ -1939,14 +1674,12 @@ impl CrashRecordStore {
         }
     }
 
-    /// 设置最多保留的历史记录条数（超出时淘汰最旧记录）。
     #[must_use]
     pub const fn with_max_records(mut self, max_records: usize) -> Self {
         self.max_records = max_records;
         self
     }
 
-    /// 返回底层存储目录路径。
     #[must_use]
     pub fn dir(&self) -> &std::path::Path {
         &self.dir
@@ -2073,7 +1806,6 @@ fn redact_token_value(token: &str) -> Option<&'static str> {
     None
 }
 
-/// 对崩溃诊断导出文本中的常见敏感凭据与用户主目录路径执行脱敏处理。
 #[must_use]
 pub fn redact_sensitive_text(input: &str) -> String {
     let mut lines_out = Vec::new();
@@ -2121,7 +1853,6 @@ pub fn redact_sensitive_text(input: &str) -> String {
 }
 
 impl CrashRecordStore {
-    /// 静默追加并持久化一条崩溃记录（按最新优先排序并截断至 `max_records`）。
     pub fn append(&self, record: CrashRecord) -> std::io::Result<()> {
         reject_crash_symlink(&self.dir)?;
         std::fs::create_dir_all(&self.dir)?;
@@ -2137,7 +1868,6 @@ impl CrashRecordStore {
         write_crash_file_atomic(&self.index_path(), json.as_bytes())
     }
 
-    /// 读取本地持久化的崩溃记录列表（按时间戳降序）。
     #[must_use]
     pub fn load_local(&self) -> Vec<CrashRecord> {
         let path = self.index_path();
@@ -2158,7 +1888,6 @@ impl CrashRecordStore {
         records
     }
 
-    /// 合并本地记录与所有外置只读提供者的记录（按 ID 去重、按时间戳降序）。
     #[must_use]
     pub fn load_merged(&self, providers: &[&dyn ExternalCrashProvider]) -> Vec<CrashRecord> {
         let mut merged = self.load_local();
@@ -2173,7 +1902,6 @@ impl CrashRecordStore {
         merged
     }
 
-    /// 将指定崩溃记录导出为人类可读的诊断 Markdown 文本文件（自动脱敏并拒绝符号链接目标）。
     pub fn export_record_markdown(
         record: &CrashRecord,
         dest: impl AsRef<std::path::Path>,
@@ -2225,7 +1953,6 @@ impl CrashRecordStore {
     }
 }
 
-/// 零锁原子主线程心跳看门狗原语（供独立托盘/看门狗线程轮询主线程存活状态，严禁锁竞争或弹窗）。
 #[derive(Debug)]
 pub struct MainThreadWatchdog {
     last_beat_ms: std::sync::atomic::AtomicU64,
@@ -2234,7 +1961,6 @@ pub struct MainThreadWatchdog {
 }
 
 impl MainThreadWatchdog {
-    /// 创建看门狗心跳实例并记录初始心跳。
     #[must_use]
     pub fn new(hang_threshold: std::time::Duration) -> Self {
         Self {
@@ -2244,14 +1970,12 @@ impl MainThreadWatchdog {
         }
     }
 
-    /// 主线程每帧调用：零锁原子更新最新心跳毫秒戳。
     pub fn beat(&self) {
         let ms = self.epoch.elapsed().as_millis().min(u64::MAX as u128) as u64;
         self.last_beat_ms
             .store(ms, std::sync::atomic::Ordering::Release);
     }
 
-    /// 返回自上次心跳以来经过的毫秒数。
     #[must_use]
     pub fn stalled_ms(&self) -> u64 {
         let now_ms = self.epoch.elapsed().as_millis().min(u64::MAX as u128) as u64;
@@ -2259,21 +1983,14 @@ impl MainThreadWatchdog {
         now_ms.saturating_sub(last)
     }
 
-    /// 判断主线程是否已超过卡死判定阈值。
     #[must_use]
     pub fn is_hung(&self) -> bool {
         self.stalled_ms() >= self.hang_threshold_ms
     }
 }
 
-// ============================================================================
-// 统一崩溃运行时门面（CrashRuntime / CrashPreset）与零分配黑匣子桥接
-// ============================================================================
-
-/// 桌面交互应用默认主线程看门狗卡死阈值（秒）。
 pub const DEFAULT_DESKTOP_WATCHDOG_SECS: u64 = 10;
 
-/// 调试器宿主默认主线程看门狗卡死阈值（秒，给重型帧抓取留出裕量）。
 pub const DEFAULT_DEBUGGER_WATCHDOG_SECS: u64 = 15;
 
 struct FixedBufWriter<'a> {
@@ -2315,10 +2032,6 @@ impl core::fmt::Write for FixedBufWriter<'_> {
     }
 }
 
-/// 零堆分配地将当前帧飞行记录仪快照格式化为单行 UTF-8 诊断摘要。
-///
-/// 该函数严格无堆分配、无互斥锁，可直接注册到
-/// [`set_crash_diagnostic_writer`] 供 Linux POSIX 信号处理器与 Windows 崩溃转储链路使用。
 pub fn write_flight_snapshot_summary_zero_alloc(buf: &mut [u8]) -> usize {
     let snap = capture_flight_snapshot();
     let mut writer = FixedBufWriter::new(buf);
@@ -2326,36 +2039,24 @@ pub fn write_flight_snapshot_summary_zero_alloc(buf: &mut [u8]) -> usize {
     writer.written()
 }
 
-/// 面向不同类型宿主应用的崩溃处理预设档位。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum CrashPreset {
-    /// 常规桌面 GUI 应用：开启原生崩溃弹窗、剪贴板复制、原生硬件崩溃守卫与 10s 看门狗。
     DesktopApp,
-    /// 静默工具 / CLI / 无头渲染或后台服务：关闭弹窗与剪贴板，保留原生硬件崩溃守卫，不启用看门狗。
     SilentTool,
-    /// 调试器 / 诊断宿主：开启弹窗、剪贴板、全内存转储（FullMemoryDump）与 15s 看门狗。
     DebuggerHost,
-    /// 裸表面 / 实时渲染宿主：关闭原生弹窗、剪贴板复制、全内存转储与主线程看门狗，保留原生硬件崩溃守卫与无锁帧飞行记录仪。
     BareSurface,
 }
 
-/// 崩溃预设档位解析后的策略参数快照。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct CrashPresetPolicy {
-    /// 是否允许弹出操作系统原生崩溃对话框。
     pub interactive_dialog: bool,
-    /// 崩溃确认后是否自动将诊断报告复制到系统剪贴板。
     pub copy_to_clipboard: bool,
-    /// 原生崩溃转储是否包含全内存（Windows Minidump）。
     pub include_full_memory_dump: bool,
-    /// 是否安装平台原生崩溃守卫（Windows VEH+CRT / Linux POSIX 信号+sigaltstack）。
     pub native_guard: bool,
-    /// 主线程卡死看门狗阈值（`None` 表示不启用）。
     pub watchdog_threshold: Option<Duration>,
 }
 
 impl CrashPreset {
-    /// 返回当前预设档位的默认崩溃治理策略参数。
     #[must_use]
     pub const fn default_policy(self) -> CrashPresetPolicy {
         match self {
@@ -2384,7 +2085,6 @@ impl CrashPreset {
     }
 }
 
-/// 统一崩溃运行时构建器（显式 Opt-in，遵守 ADR-0062）。
 pub struct CrashRuntimeBuilder {
     app_name: String,
     app_version: String,
@@ -2441,112 +2141,96 @@ impl CrashRuntimeBuilder {
         }
     }
 
-    /// 设置宿主应用版本号。
     #[must_use]
     pub fn app_version(mut self, version: impl Into<String>) -> Self {
         self.app_version = version.into();
         self
     }
 
-    /// 设置崩溃处理预设档位。
     #[must_use]
     pub fn preset(mut self, preset: CrashPreset) -> Self {
         self.preset = preset;
         self
     }
 
-    /// 设置崩溃转储 / 报告文件前缀（默认使用 `app_name`）。
     #[must_use]
     pub fn file_prefix(mut self, prefix: impl Into<String>) -> Self {
         self.file_prefix = Some(prefix.into());
         self
     }
 
-    /// 设置问题反馈页面地址。
     #[must_use]
     pub fn issue_url(mut self, url: impl Into<String>) -> Self {
         self.issue_url = Some(url.into());
         self
     }
 
-    /// 显式覆盖是否允许交互原生崩溃对话框。
     #[must_use]
     pub fn interactive_dialog(mut self, enabled: bool) -> Self {
         self.interactive_dialog = Some(enabled);
         self
     }
 
-    /// 显式覆盖确认后是否复制到剪贴板。
     #[must_use]
     pub fn copy_to_clipboard(mut self, enabled: bool) -> Self {
         self.copy_to_clipboard = Some(enabled);
         self
     }
 
-    /// 显式覆盖原生崩溃转储是否包含全内存（Windows Minidump）。
     #[must_use]
     pub fn include_full_memory_dump(mut self, enabled: bool) -> Self {
         self.include_full_memory_dump = Some(enabled);
         self
     }
 
-    /// 显式覆盖是否安装平台原生崩溃守卫（Windows VEH+CRT / Linux POSIX 信号+sigaltstack）。
     #[must_use]
     pub fn native_guard(mut self, enabled: bool) -> Self {
         self.native_guard = Some(enabled);
         self
     }
 
-    /// 显式设置主线程卡死看门狗阈值。
     #[must_use]
     pub fn watchdog_threshold(mut self, threshold: Duration) -> Self {
         self.watchdog_threshold = Some(Some(threshold));
         self
     }
 
-    /// 显式禁用主线程看门狗。
     #[must_use]
     pub fn disable_watchdog(mut self) -> Self {
         self.watchdog_threshold = Some(None);
         self
     }
 
-    /// 设置持久化崩溃记录最大保留条数。
     #[must_use]
     pub fn max_records(mut self, max_records: usize) -> Self {
         self.max_records = max_records.max(1);
         self
     }
 
-    /// 注册一个外置只读崩溃记录提供者（例如注入式 DLL 的独立崩溃目录）。
     #[must_use]
     pub fn external_provider(mut self, provider: Arc<dyn ExternalCrashProvider>) -> Self {
         self.external_providers.push(provider);
         self
     }
 
-    /// 注册额外的 Rust Panic 报告回调。
     #[must_use]
     pub fn on_panic(mut self, callback: CrashReportCallback) -> Self {
         self.on_panic = Some(callback);
         self
     }
 
-    /// 注册额外的非 Panic 运行期故障回调。
     #[must_use]
     pub fn on_runtime_fault(mut self, callback: RuntimeFaultCallback) -> Self {
         self.on_runtime_fault = Some(callback);
         self
     }
 
-    /// 注册致命硬件异常 / POSIX 信号零堆分配通知回调。
     #[must_use]
     pub fn on_fatal_crash(mut self, callback: CrashNotifyFn) -> Self {
         self.on_fatal_crash = Some(callback);
         self
     }
 
-    /// 解析当前预设与显式覆写合并后的最终崩溃治理策略（纯计算、无副作用）。
     #[must_use]
     pub fn resolve_policy(&self) -> CrashPresetPolicy {
         let defaults = self.preset.default_policy();
@@ -2565,8 +2249,6 @@ impl CrashRuntimeBuilder {
         }
     }
 
-    /// 一键安装统一崩溃运行时（Panic Hook + Runtime Fault Hook + FFI Flight Observer +
-    /// 平台原生崩溃守卫 + 可选记录存储与看门狗）。
     #[must_use]
     pub fn install(self) -> CrashRuntime {
         let policy = self.resolve_policy();
@@ -2584,7 +2266,6 @@ impl CrashRuntimeBuilder {
         install_ffi_panic_flight_observer();
         set_crash_diagnostic_writer(Some(write_flight_snapshot_summary_zero_alloc));
 
-        // 1. 安装 Rust Panic 钩子（若有显式目录则自动持久化 CrashRecord）
         let mut panic_cfg = CrashReportConfig::new(&self.app_name, &self.app_version)
             .with_interactive_dialog(interactive_dialog)
             .with_copy_to_clipboard(copy_to_clipboard);
@@ -2620,7 +2301,6 @@ impl CrashRuntimeBuilder {
         }
         install_panic_hook(panic_cfg);
 
-        // 2. 安装非 Panic 运行期故障钩子
         let mut fault_cfg = RuntimeFaultConfig::new(&self.app_name, &self.app_version)
             .with_interactive_dialog(interactive_dialog)
             .with_copy_to_clipboard(copy_to_clipboard);
@@ -2657,7 +2337,6 @@ impl CrashRuntimeBuilder {
         }
         install_runtime_fault_handler(fault_cfg);
 
-        // 3. 按需安装平台原生崩溃守卫（仅在显式提供 crash_dir 时落盘，memory_only 保持零磁盘 I/O）
         let guard_status = if enable_native_guard {
             let prefix = self.file_prefix.unwrap_or(self.app_name);
             let guard_cfg = CrashGuardConfig {
@@ -2685,7 +2364,6 @@ impl CrashRuntimeBuilder {
     }
 }
 
-/// 统一崩溃运行时句柄，由 [`CrashRuntime::builder`] 或 [`CrashRuntime::memory_only`] 安装返回。
 pub struct CrashRuntime {
     preset: CrashPreset,
     policy: CrashPresetPolicy,
@@ -2709,7 +2387,6 @@ impl std::fmt::Debug for CrashRuntime {
 }
 
 impl CrashRuntime {
-    /// 创建带显式崩溃目录（持久化 JSON 记录 + 原生转储目录）的崩溃运行时构建器。
     #[must_use]
     pub fn builder(
         app_name: impl Into<String>,
@@ -2718,56 +2395,47 @@ impl CrashRuntime {
         CrashRuntimeBuilder::new(app_name, Some(crash_dir.into()))
     }
 
-    /// 创建纯内存模式崩溃运行时构建器（不创建目录、不写入任何磁盘文件，严格遵守 ADR-0062）。
     #[must_use]
     pub fn memory_only(app_name: impl Into<String>) -> CrashRuntimeBuilder {
         CrashRuntimeBuilder::new(app_name, None)
     }
 
-    /// 返回当前生效的崩溃预设档位。
     #[must_use]
     pub const fn preset(&self) -> CrashPreset {
         self.preset
     }
 
-    /// 返回安装时解析生效的崩溃治理策略参数。
     #[must_use]
     pub const fn policy(&self) -> CrashPresetPolicy {
         self.policy
     }
 
-    /// 返回安装完成时的平台原生崩溃守卫状态快照。
     #[must_use]
     pub const fn guard_status(&self) -> CrashGuardStatus {
         self.guard_status
     }
 
-    /// 返回持久化崩溃记录存储引用（`memory_only` 模式下为 `None`）。
     #[must_use]
     pub const fn store(&self) -> Option<&CrashRecordStore> {
         self.store.as_ref()
     }
 
-    /// 返回主线程卡死看门狗引用（禁用或 `SilentTool` / `BareSurface` 预设下为 `None`）。
     #[must_use]
     pub const fn watchdog(&self) -> Option<&Arc<MainThreadWatchdog>> {
         self.watchdog.as_ref()
     }
 
-    /// 零锁刷新主线程心跳（未启用看门狗时为空操作）。
     pub fn beat_watchdog(&self) {
         if let Some(ref wd) = self.watchdog {
             wd.beat();
         }
     }
 
-    /// 判断主线程是否已超过看门狗卡死判定阈值（未启用时恒为 `false`）。
     #[must_use]
     pub fn is_main_thread_hung(&self) -> bool {
         self.watchdog.as_ref().is_some_and(|wd| wd.is_hung())
     }
 
-    /// 读取本地持久化记录与所有已注册外置提供者记录的合并视图（按时间戳降序）。
     #[must_use]
     pub fn load_all_records(&self) -> Vec<CrashRecord> {
         if let Some(ref store) = self.store {
@@ -2933,7 +2601,6 @@ mod tests {
         let t0 = Instant::now();
         assert!(!breaker.record_failure(t0));
         assert_eq!(breaker.consecutive_failures(), 1);
-        // 偶发 1~3 帧健康渲染不得提前清零失败计数，避免周期性毒帧绕过熔断
         breaker.record_healthy_frame();
         breaker.record_healthy_frame();
         assert_eq!(breaker.consecutive_failures(), 1);
@@ -2946,7 +2613,6 @@ mod tests {
         assert!(breaker.record_failure(t0 + Duration::from_secs(2)));
         assert_eq!(breaker.consecutive_failures(), 3);
 
-        // 连续稳定 4 帧后才清零熔断计数
         for _ in 0..3 {
             breaker.record_healthy_frame();
             assert_eq!(breaker.consecutive_failures(), 3);
@@ -3193,7 +2859,6 @@ mod tests {
         assert!(text.starts_with("flight: "));
         assert!(text.contains("frame="));
 
-        // 极小缓冲区截断时仍应保持有效 UTF-8 且不越界。
         let mut tiny = [0u8; 12];
         let tiny_written = write_flight_snapshot_summary_zero_alloc(&mut tiny);
         assert!(tiny_written <= tiny.len());
@@ -3259,7 +2924,6 @@ mod tests {
 
     #[test]
     fn crash_preset_bare_surface_policy_and_memory_only_runtime() {
-        // 1. 校验 BareSurface 预设默认关闭弹窗/剪贴板/全内存转储/看门狗，保留原生崩溃守卫。
         let bare_defaults = CrashPreset::BareSurface.default_policy();
         assert!(!bare_defaults.interactive_dialog);
         assert!(!bare_defaults.copy_to_clipboard);
@@ -3267,7 +2931,6 @@ mod tests {
         assert!(bare_defaults.native_guard);
         assert!(bare_defaults.watchdog_threshold.is_none());
 
-        // 2. 复用 CrashRuntime::memory_only 接缝校验构建期解析与安装态行为。
         let builder =
             CrashRuntime::memory_only("test-bare-surface").preset(CrashPreset::BareSurface);
         assert_eq!(builder.resolve_policy(), bare_defaults);
@@ -3286,14 +2949,12 @@ mod tests {
         assert!(!bare_rt.is_main_thread_hung());
         bare_rt.beat_watchdog();
 
-        // 无锁帧飞行记录仪与零堆分配诊断摘要写入器在 BareSurface 下保持可用。
         let mut summary_buf = [0u8; 256];
         let written = write_flight_snapshot_summary_zero_alloc(&mut summary_buf);
         assert!(written > 0);
         let summary = std::str::from_utf8(&summary_buf[..written]).expect("valid utf8 summary");
         assert!(summary.starts_with("flight: "));
 
-        // 3. 校验 BareSurface 仍允许调用方按字段显式覆写。
         let custom_watchdog = Duration::from_secs(30);
         let overridden_rt = CrashRuntime::memory_only("test-bare-surface-override")
             .preset(CrashPreset::BareSurface)
@@ -3307,7 +2968,6 @@ mod tests {
         );
         assert!(overridden_rt.watchdog().is_some());
 
-        // 4. 确认既有预设默认策略保持不变。
         assert_eq!(
             CrashPreset::DesktopApp.default_policy(),
             CrashPresetPolicy {

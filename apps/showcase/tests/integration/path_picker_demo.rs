@@ -1,5 +1,3 @@
-//! 展厅 `PageId::PathPicker` 路径校验与全局拖拽引导集成测试（#2148 / ADR-0143）。
-
 use showcase::pages::PageId;
 use showcase::pages::path_picker::{
     KEY_BTN_SAMPLE_GARBAGE, KEY_BTN_TOGGLE_RELATIVE, KEY_DRAG_CHIP_FOLDER, KEY_PP_DIRECTORY,
@@ -17,7 +15,6 @@ fn path_picker_page_renders_validation_and_in_app_drag_drop_lifecycle() {
     rt.application_mut().navigate(PageId::PathPicker);
     let _ = rt.step_logic_frame(0.016);
 
-    // 1. 四个真实 PathPicker、FileDrop 与虚拟拖拽芯片均已成功挂载。
     let dir_rect = rt
         .widget_rect(KEY_PP_DIRECTORY)
         .expect("directory PathPicker rect");
@@ -37,7 +34,6 @@ fn path_picker_page_renders_validation_and_in_app_drag_drop_lifecycle() {
         .widget_rect(KEY_BTN_TOGGLE_RELATIVE)
         .expect("relative toggle switch rect");
 
-    // 2. 点击注入裸乱码样本后，目录框切入错误态；聚焦后弹出零抖动错误浮层气泡。
     let _ = rt.pointer_move(garbage_btn.center());
     let _ = rt.pointer_down(garbage_btn.center(), PointerButton::Left);
     let _ = rt.pointer_up(garbage_btn.center(), PointerButton::Left);
@@ -63,7 +59,6 @@ fn path_picker_page_renders_validation_and_in_app_drag_drop_lifecycle() {
     );
     assert_eq!(rt.widget_rect(KEY_PP_DIRECTORY).unwrap(), dir_rect);
 
-    // 切换 allow_relative 对比开关应正常更新状态。
     let _ = rt.pointer_move(rel_toggle.center());
     let _ = rt.pointer_down(rel_toggle.center(), PointerButton::Left);
     let _ = rt.pointer_up(rel_toggle.center(), PointerButton::Left);
@@ -75,10 +70,6 @@ fn path_picker_page_renders_validation_and_in_app_drag_drop_lifecycle() {
             .allow_relative_compare
     );
 
-    // 3. 按下并拖起虚拟文件夹芯片触发 begin_data_drag：
-    //    目录 PathPicker 与 FileDrop 亮起 Standby，图片 PathPicker 保持静默 Normal；
-    //    悬停到图片 PathPicker 显示 HoverReject(RequiresFile)；
-    //    悬停目录 PathPicker 并在 DragGuardSession 武装+停留完成后松手自动回填。
     let start = chip_rect.center();
     let _ = rt.pointer_move(start);
     let _ = rt.pointer_down(start, PointerButton::Left);
@@ -106,7 +97,6 @@ fn path_picker_page_renders_validation_and_in_app_drag_drop_lifecycle() {
         "multi-file FileDrop must enter Standby on folder drag"
     );
 
-    // 悬停到不兼容的图片框 -> HoverReject(RequiresFile)
     let _ = rt.pointer_move(img_rect.center());
     let _ = rt.step_logic_frame(0.016);
     assert_eq!(
@@ -114,7 +104,6 @@ fn path_picker_page_renders_validation_and_in_app_drag_drop_lifecycle() {
         Some(PathPickerDropRejection::RequiresFile)
     );
 
-    // 悬停到兼容的目录框并推进单调时钟跨越 DragGuardSession 武装 + Reversible 停留门控
     let _ = rt.pointer_move(dir_rect.center());
     let _ = rt.step_logic_frame(0.30);
     let _ = rt.pointer_move(Vec2::new(dir_rect.center().x + 1.0, dir_rect.center().y));

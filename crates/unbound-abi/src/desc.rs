@@ -1,19 +1,5 @@
-//! 由 guest 生成、host 消费的扁平 POD 视图树描述符。
-//!
-//! 架构约束禁止深层泛型 typestate 树：guest
-//! 通过 C 函数指针为每个节点发出**扁平具体描述符**，host 再将其
-//! 转换为 `LayoutNode` 实体。这也正是 LLM 无需臆测 API 即可生成
-//! 的结构——接口表面仅有一个结构体和一次调用。
-//!
-//!
-//! 枚举字段有意存储为 `u8`：在 `Pod` 结构体中使用 `#[repr(u8)]` 枚举
-//! 会导致 `bytemuck::from_bytes` 对任意 guest 字节流产生未定义行为。
-//! 每个读取端都会经过 `from_u8` 归一化函数，将未知判别值（来自新版本
-//! ABI 编译的 guest）映射为安全默认值。
-
 use bytemuck::{Pod, Zeroable};
 
-/// 单次构建过程中的稳定节点标识符。
 #[repr(transparent)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Pod, Zeroable)]
 pub struct RawNodeId(pub u32);
@@ -34,7 +20,6 @@ impl RawNodeId {
     }
 }
 
-/// 表示“无节点”的哨兵值。`u32::MAX` 永不为合法 arena 索引。
 pub const NO_NODE: u32 = u32::MAX;
 
 #[repr(u8)]
@@ -59,7 +44,6 @@ impl DimUnit {
     }
 }
 
-/// 单个布局维度：`{unit, value}`。
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct Dim {
@@ -111,9 +95,6 @@ impl Dim {
         DimUnit::from_u8(self.unit)
     }
 
-    /// 若可解析，则基于确定的容器尺寸进行解析。
-    ///
-    /// 非有限输入（`NaN`/`±Inf`）或非有限计算结果一律返回 `None`，防止跨 ABI 畸形浮点污染布局。
     #[must_use]
     pub fn resolve(self, basis: Option<f32>) -> Option<f32> {
         if !self.value.is_finite() {
@@ -140,7 +121,6 @@ impl Dim {
     }
 }
 
-/// 左/上/右/下四元组（内边距、外边距、边框、内嵌偏移）。
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct Edges {
@@ -191,7 +171,6 @@ impl Edges {
         }
     }
 
-    /// 按“左、上、右、下”（LTRB）显式命名构造四边间距，消除与 CSS `trbl` 顺序混淆的隐患。
     #[inline]
     #[must_use]
     pub const fn ltrb(left: f32, top: f32, right: f32, bottom: f32) -> Self {
@@ -211,10 +190,8 @@ pub enum NodeTag {
     Container = 0,
     Text = 1,
     Image = 2,
-    /// 承载无限画布的 host 视口叶节点。
     Canvas = 3,
     Scroll = 4,
-    /// 逃逸所有祖先裁剪并在覆盖层（overlay）绘制。
     Portal = 5,
     Separator = 6,
 }
@@ -352,23 +329,13 @@ impl Position {
     }
 }
 
-/// 浮层绘制基准深度：只决定 GPU 图元与命中区的层内 `z`。
-///
-/// **不得**用作事件冒泡边界的判据——冒泡边界由 [`NodeFlags::PORTAL_ROOT`] 显式声明，
-/// 否则任何为了绘制层级而提高 `z_index` 的普通容器都会被误判成浮层。
 pub const PORTAL_Z_BASE: i32 = 1000;
 
-/// Flow-band foreground Z offset for normal/hover layout-independent outlines (ADR-0084).
-/// Strictly above `ImageDesc`/`ExternalTextureDesc` (`z = 690`) so adjacent thumbnails never occlude outset outlines.
 pub const OUTLINE_Z_NORMAL: crate::layer::LayerDepth = crate::layer::LayerDepth::OUTLINE_NORMAL;
-/// Flow-band foreground Z offset for elevated/selected/focused outlines (ADR-0084).
 pub const OUTLINE_Z_ELEVATED: crate::layer::LayerDepth = crate::layer::LayerDepth::OUTLINE_ELEVATED;
-/// Upper bound of the Flow-band outline sub-band, strictly below controls (+700..=720) and scrollbars (+740).
 pub const OUTLINE_Z_MAX: crate::layer::LayerDepth = crate::layer::LayerDepth::OUTLINE_MAX;
 
 bitflags_like! {
-    /// 节点标志位。保留为 `u32` 以维持 POD 特性并降低跨 C-ABI 边界传输开销。
-    ///
     pub struct NodeFlags: u32 {
         const CLIP              = 1 << 0;
         const SCROLL_X          = 1 << 1;
@@ -379,48 +346,28 @@ bitflags_like! {
         const TEXT_ELLIPSIS     = 1 << 6;
         const WRAP              = 1 << 7;
         const ANIMATED          = 1 << 8;
-        /// 永久跳过像素对齐（例如光标覆盖层）。
         const SUBPIXEL          = 1 << 9;
-        /// 即使启发式规则未触发，也强制设为 `RelayoutBoundary`。
         const RELAYOUT_BOUNDARY = 1 << 10;
         const MEASURE_TEXT      = 1 << 11;
         const DRAG_HANDLE       = 1 << 12;
-        /// 内容由引擎的虚拟化容器提供。
         const VIRTUALIZED       = 1 << 13;
-        /// 浮层根：离散事件冒泡到该节点即截断，绝不渗透到背景页面。
-        ///
-        /// 事件边界与绘制 `z_index` 完全解耦；高 `z_index` 只影响绘制顺序与命中层，
-        /// 不再隐含「浮层」语义。
         const PORTAL_ROOT       = 1 << 14;
-        /// `RawNodeDesc::fill` 携带小端打包的直接 sRGB RGBA8 颜色，而非主题令牌。
         const FILL_RGBA         = 1 << 15;
-        /// `RawNodeDesc::border_color` 携带小端打包的直接 sRGB RGBA8 颜色，而非主题令牌。
         const BORDER_RGBA       = 1 << 16;
-        /// 显式声明该容器允许指针事件穿透（opt-out）：即使具备可见背景表面也不自动注册命中拦截。
         const POINTER_THROUGH   = 1 << 17;
-        /// 轻量级指针事件冒泡边界：指针按下/抬起/点击/双击与右键事件沿逻辑父链上浮到此即截断，
-        /// 不会阻断同层内祖先 `ScrollView` / `VirtualList` 的滚轮路由。
         const STOP_POINTER_BUBBLE = 1 << 18;
-        /// 轻量级滚轮事件冒泡边界：滚轮滚动与 `AppEvent::Wheel` 沿逻辑父链上浮到此即截断，
-        /// 防止悬浮工具条或浮层内的滚轮穿透到底层舞台或外层滚动区。
         const STOP_WHEEL_BUBBLE   = 1 << 19;
-        /// `RawNodeDesc::outline_color` carries a little-endian packed direct sRGB RGBA8 color instead of a theme token.
         const OUTLINE_RGBA        = 1 << 20;
-        /// 声明式祖先悬停冒泡接收标志：当指针悬停于同层同 LayerTier 内位于本节点上方的子控件时，
-        /// 输入路由器将本节点同步纳入祖先悬停集合，使其保持父容器悬停高亮（如可点击设置卡片与折叠卡片头）；
-        /// 若指针被更高 `layer`、更高 `LayerTier` 或显式遮挡屏障拦截，则严格阻断，绝不穿透。
         const RECEIVE_ANCESTOR_HOVER = 1 << 21;
     }
 }
 
-/// 将 RGBA8 四字节按小端打包为 `u32`（与 GPU 侧 `unpackUnorm4x8` 字节序一致）。
 #[inline]
 #[must_use]
 pub const fn pack_rgba8(rgba: [u8; 4]) -> u32 {
     (rgba[0] as u32) | ((rgba[1] as u32) << 8) | ((rgba[2] as u32) << 16) | ((rgba[3] as u32) << 24)
 }
 
-/// 将小端打包的 `u32` 解包回 RGBA8 四字节数组。
 #[inline]
 #[must_use]
 pub const fn unpack_rgba8(packed: u32) -> [u8; 4] {
@@ -432,12 +379,9 @@ pub const fn unpack_rgba8(packed: u32) -> [u8; 4] {
     ]
 }
 
-/// 节点表面颜色规格：支持语义主题令牌或直接 sRGB RGBA8 颜色共存。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum FillColor {
-    /// 主题 LUT 语义令牌索引（`0` 表示透明无填充）。
     Token(u16),
-    /// 直接 sRGB RGBA8 颜色值 `[r, g, b, a]`。
     Rgba([u8; 4]),
 }
 
@@ -448,24 +392,20 @@ impl Default for FillColor {
 }
 
 impl FillColor {
-    /// 透明无颜色常量（等价于 `Token(0)`）。
     pub const NONE: Self = Self::Token(0);
 
-    /// 以 RGBA8 分量构造直接颜色。
     #[inline]
     #[must_use]
     pub const fn from_rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
         Self::Rgba([r, g, b, a])
     }
 
-    /// 以不透明 RGB8 分量构造直接颜色（`a = 255`）。
     #[inline]
     #[must_use]
     pub const fn from_rgb(r: u8, g: u8, b: u8) -> Self {
         Self::Rgba([r, g, b, 255])
     }
 
-    /// 颜色是否具有可见绘制贡献（非零令牌或非零 Alpha 的 RGBA8）。
     #[inline]
     #[must_use]
     pub const fn is_visible(self) -> bool {
@@ -475,14 +415,12 @@ impl FillColor {
         }
     }
 
-    /// 是否为直接 RGBA8 颜色变体。
     #[inline]
     #[must_use]
     pub const fn is_rgba(self) -> bool {
         matches!(self, Self::Rgba(_))
     }
 
-    /// 若为主题令牌则返回其原始 `u16` 索引。
     #[inline]
     #[must_use]
     pub const fn as_token(self) -> Option<u16> {
@@ -492,7 +430,6 @@ impl FillColor {
         }
     }
 
-    /// 若为直接 RGBA8 颜色则返回 `[r, g, b, a]`。
     #[inline]
     #[must_use]
     pub const fn as_rgba(self) -> Option<[u8; 4]> {
@@ -503,8 +440,6 @@ impl FillColor {
     }
 }
 
-/// 单个显式网格轨道：与盒维度采用相同的 `Dim` 编码，因此
-/// `px`、`%`、`fr` 和 `auto` 在 flex 与 grid 间行为一致。
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct GridTrack {
@@ -529,45 +464,27 @@ impl GridTrack {
     }
 }
 
-/// 节点声明的悬停光标形态（存放在 [`RawNodeDesc::cursor_icon`] 中）。
-///
-/// `0`（[`Self::Inherit`]）表示未声明自定义光标，命中测试时沿用节点或控件的默认行为。
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum NodeCursorIcon {
-    /// 未声明，沿用运行时或控件默认光标。
     #[default]
     Inherit = 0,
-    /// 系统默认箭头光标。
     Default = 1,
-    /// 手型可点击光标。
     Pointer = 2,
-    /// 文本输入工字光标。
     Text = 3,
-    /// 张开手掌（可平移/抓取）。
     Grab = 4,
-    /// 握紧手掌（正在平移/拖拽）。
     Grabbing = 5,
-    /// 十字准星。
     Crosshair = 6,
-    /// 四向移动光标。
     Move = 7,
-    /// 垂直双向调整光标（`NsResize`）。
     NsResize = 8,
-    /// 水平双向调整光标（`EwResize`）。
     EwResize = 9,
-    /// 主对角线双向调整光标（`NwseResize`）。
     NwseResize = 10,
-    /// 副对角线双向调整光标（`NeswResize`）。
     NeswResize = 11,
-    /// 禁止操作光标。
     NotAllowed = 12,
-    /// 隐藏光标（沉浸式视口空闲自动隐藏使用）。
     Hidden = 13,
 }
 
 impl NodeCursorIcon {
-    /// 将原始字节安全归一化为 [`NodeCursorIcon`]；未知字节回退至 [`Self::Inherit`]。
     #[inline]
     #[must_use]
     pub const fn from_u8(v: u8) -> Self {
@@ -589,7 +506,6 @@ impl NodeCursorIcon {
         }
     }
 
-    /// 节点是否显式声明了悬停光标（非 [`Self::Inherit`]）。
     #[inline]
     #[must_use]
     pub const fn is_declared(self) -> bool {
@@ -597,14 +513,9 @@ impl NodeCursorIcon {
     }
 }
 
-/// 扁平 POD 节点描述符。
-///
-/// 字段顺序按访问频率分组：几何字段最前（每次布局都会读取），
-/// 其次是绘制字段（仅脏绘制时读取），最后是标识字段。
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct RawNodeDesc {
-    // ---- 几何 / 布局（高频热路径） ----
     pub width: Dim,
     pub height: Dim,
     pub min_width: Dim,
@@ -621,7 +532,6 @@ pub struct RawNodeDesc {
     pub flex_basis: Dim,
     pub aspect_ratio: f32,
 
-    // ---- 绘制 ----
     pub fill: u32,
     pub border_color: u32,
     pub text_color: u32,
@@ -635,18 +545,12 @@ pub struct RawNodeDesc {
     pub font_size: f32,
     pub line_height: f32,
     pub z_index: i32,
-    /// Layout-independent outset outline color (theme token or packed RGBA8 when `NodeFlags::OUTLINE_RGBA` is set).
     pub outline_color: u32,
-    /// Layout-independent outset outline stroke width in logical pixels (`0.0` disables outline).
     pub outline_width: f32,
-    /// Gap between the node outer edge and the outline inner edge in logical pixels (`0.0` = flush outset).
     pub outline_offset: f32,
-    /// Flow-band foreground Z elevation offset (`0` = normal `+692`, `> 0` = elevated `+696`, clamped `< 700`).
     pub outline_z_offset: u16,
-    /// Explicit zero-initialized padding preserving `bytemuck::Pod` alignment.
     pub _outline_pad: u16,
 
-    // ---- 标识 / 行为 ----
     pub tag: u8,
     pub display: u8,
     pub direction: u8,
@@ -654,26 +558,18 @@ pub struct RawNodeDesc {
     pub align_self: u8,
     pub justify: u8,
     pub position: u8,
-    /// 可选节点级悬停光标图标（[`NodeCursorIcon`] 编码，`0` 表示未声明并沿用默认行为）。
     pub cursor_icon: u8,
     pub flags: u32,
-    /// 跨重建的稳定键——用于 diff 与记忆化（memoization）的句柄。
     pub key: u64,
-    /// 不透明的按 tag 负载（虚拟列表项索引、图集槽位等）。
     pub payload: u64,
 
-    // ---- 网格 ----
-    /// 显式列轨道尺寸（仅前 `grid_col_count` 项生效）。
     pub grid_cols: [Dim; 8],
-    /// 显式行轨道尺寸（仅前 `grid_row_count` 项生效）。
     pub grid_rows: [Dim; 8],
     pub grid_col_count: u8,
     pub grid_row_count: u8,
     pub grid_col_span: u8,
     pub grid_row_span: u8,
-    /// 从 1 开始的网格线索引，`0` 表示自动放置。
     pub grid_col_start: i16,
-    /// 从 1 开始的网格线索引，`0` 表示自动放置。
     pub grid_row_start: i16,
 }
 
@@ -737,19 +633,16 @@ impl Default for RawNodeDesc {
 }
 
 impl RawNodeDesc {
-    /// 无装饰的纵向流式容器。
     #[must_use]
     pub fn container() -> Self {
         Self::default()
     }
 
-    /// 文本节点（内容通过 host 上下文单独附加）。
     #[must_use]
     pub fn text() -> Self {
         Self::default().tag(NodeTag::Text)
     }
 
-    /// 逻辑像素表示的固定尺寸。
     #[must_use]
     pub fn size(mut self, w: f32, h: f32) -> Self {
         self.width = Dim::px(w);
@@ -769,9 +662,6 @@ impl RawNodeDesc {
         self
     }
 
-    /// 声明最多 8 条显式列轨道。
-    ///
-    /// 超出的轨道会被丢弃：描述符为固定大小的 POD 结构体。
     #[must_use]
     pub fn grid_columns(mut self, tracks: &[Dim]) -> Self {
         let count = tracks.len().min(self.grid_cols.len());
@@ -780,7 +670,6 @@ impl RawNodeDesc {
         self
     }
 
-    /// 声明最多 8 条显式行轨道。
     #[must_use]
     pub fn grid_rows(mut self, tracks: &[Dim]) -> Self {
         let count = tracks.len().min(self.grid_rows.len());
@@ -789,7 +678,6 @@ impl RawNodeDesc {
         self
     }
 
-    /// 将此项放置在从 1 开始的网格线与跨度上（`0`/`0` = 自动）。
     #[must_use]
     pub fn grid_area(mut self, col: i16, col_span: u8, row: i16, row_span: u8) -> Self {
         self.grid_col_start = col;
@@ -812,7 +700,6 @@ impl RawNodeDesc {
         self
     }
 
-    /// 设置背景填充颜色令牌（兼容 `Token::raw()` 的 u16 与裸 u32 值）。
     #[must_use]
     pub fn fill(mut self, token: impl Into<u32>) -> Self {
         self.fill = token.into();
@@ -820,7 +707,6 @@ impl RawNodeDesc {
         self
     }
 
-    /// 直接设置任意 sRGB RGBA8 背景填充颜色（与主题令牌共存）。
     #[must_use]
     pub fn fill_rgba(mut self, rgba: [u8; 4]) -> Self {
         self.fill = pack_rgba8(rgba);
@@ -828,7 +714,6 @@ impl RawNodeDesc {
         self
     }
 
-    /// 使用 [`FillColor`] 设置背景填充颜色。
     #[must_use]
     pub fn fill_color(self, color: FillColor) -> Self {
         match color {
@@ -837,7 +722,6 @@ impl RawNodeDesc {
         }
     }
 
-    /// 解析当前节点的背景填充颜色规格（自动区分主题令牌与直接 RGBA8）。
     #[must_use]
     pub const fn resolved_fill_color(&self) -> FillColor {
         if (self.flags & NodeFlags::FILL_RGBA.bits()) != 0 {
@@ -852,14 +736,12 @@ impl RawNodeDesc {
         }
     }
 
-    /// 设置弹性增长系数。
     #[must_use]
     pub fn flex_grow(mut self, grow: f32) -> Self {
         self.flex_grow = grow;
         self
     }
 
-    /// 设置内嵌偏移（绝对定位浮层的边距）。
     #[must_use]
     pub fn inset(mut self, i: Edges) -> Self {
         self.inset = i;
@@ -874,7 +756,6 @@ impl RawNodeDesc {
         self
     }
 
-    /// 直接设置任意 sRGB RGBA8 边框颜色与线宽。
     #[must_use]
     pub fn border_rgba(mut self, rgba: [u8; 4], width: f32) -> Self {
         self.border_color = pack_rgba8(rgba);
@@ -883,7 +764,6 @@ impl RawNodeDesc {
         self
     }
 
-    /// 使用 [`FillColor`] 设置边框颜色与线宽。
     #[must_use]
     pub fn border_color_value(self, color: FillColor, width: f32) -> Self {
         match color {
@@ -892,7 +772,6 @@ impl RawNodeDesc {
         }
     }
 
-    /// 解析当前节点的边框颜色规格（自动区分主题令牌与直接 RGBA8）。
     #[must_use]
     pub const fn resolved_border_color(&self) -> FillColor {
         if (self.flags & NodeFlags::BORDER_RGBA.bits()) != 0 {
@@ -907,7 +786,6 @@ impl RawNodeDesc {
         }
     }
 
-    /// Sets a layout-independent outset outline using a theme token and logical stroke width.
     #[must_use]
     pub fn outline(mut self, color: impl Into<u32>, width: f32) -> Self {
         self.outline_color = color.into();
@@ -916,7 +794,6 @@ impl RawNodeDesc {
         self
     }
 
-    /// Sets a layout-independent outset outline using a direct sRGB RGBA8 color and logical stroke width.
     #[must_use]
     pub fn outline_rgba(mut self, rgba: [u8; 4], width: f32) -> Self {
         self.outline_color = pack_rgba8(rgba);
@@ -925,7 +802,6 @@ impl RawNodeDesc {
         self
     }
 
-    /// Sets a layout-independent outset outline using [`FillColor`] and logical stroke width.
     #[must_use]
     pub fn outline_color_value(self, color: FillColor, width: f32) -> Self {
         match color {
@@ -934,14 +810,12 @@ impl RawNodeDesc {
         }
     }
 
-    /// Sets the gap between the node outer edge and the outline inner edge in logical pixels.
     #[must_use]
     pub fn outline_offset(mut self, offset: f32) -> Self {
         self.outline_offset = offset;
         self
     }
 
-    /// Marks the outline as elevated (selected/focused `+696`) or normal (default/hover `+692`).
     #[must_use]
     pub fn outline_elevated(mut self, elevated: bool) -> Self {
         self.outline_z_offset = if elevated {
@@ -952,7 +826,6 @@ impl RawNodeDesc {
         self
     }
 
-    /// Resolves the outline color specification (distinguishing theme tokens from direct RGBA8).
     #[must_use]
     pub const fn resolved_outline_color(&self) -> FillColor {
         if (self.flags & NodeFlags::OUTLINE_RGBA.bits()) != 0 {
@@ -967,7 +840,6 @@ impl RawNodeDesc {
         }
     }
 
-    /// Resolves the Flow-band foreground Z offset (`692` normal, `696` elevated, clamped `<= 699`).
     #[inline]
     #[must_use]
     pub const fn resolved_outline_z_offset(&self) -> u16 {
@@ -990,55 +862,36 @@ impl RawNodeDesc {
         if base > max { max } else { base }
     }
 
-    /// 设置绘制层级（强类型 [`crate::layer::LayerDepth`]；>= [`PORTAL_Z_BASE`] 时按 Portal 层抬升表面与命中区域深度）。
-    ///
-    /// 仅影响绘制/拾取，**不**声明事件边界；浮层根另用 [`Self::portal_root`] 标记。
     #[must_use]
     pub fn z_index(mut self, z: crate::layer::LayerDepth) -> Self {
         self.z_index = z.as_i32();
         self
     }
 
-    /// 声明该节点为浮层根（事件冒泡边界）。
-    ///
-    /// 离散指针、滚轮与键盘事件沿逻辑父链上浮到此处即停止，不透传到背景页面。
-    /// 绘制深度仍由 [`Self::z_index`] 控制，两者互不耦合。
     #[must_use]
     pub fn portal_root(mut self) -> Self {
         self.flags |= NodeFlags::PORTAL_ROOT.bits();
         self
     }
 
-    /// 显式允许指针事件穿透该容器（opt-out），关闭可见表面容器的默认命中拦截。
     #[must_use]
     pub fn pointer_through(mut self) -> Self {
         self.flags |= NodeFlags::POINTER_THROUGH.bits();
         self
     }
 
-    /// 声明轻量级指针事件冒泡边界（用于列表项、卡片、悬浮按钮槽等）。
-    ///
-    /// 指针按下/抬起/点击/双击与右键事件上浮到此节点即截断，不再向底层祖先冒泡；
-    /// 滚轮事件仍可正常路由到同层内的父级 `ScrollView` / `VirtualList`。
     #[must_use]
     pub fn stop_pointer_bubble(mut self) -> Self {
         self.flags |= NodeFlags::STOP_POINTER_BUBBLE.bits();
         self
     }
 
-    /// 声明轻量级滚轮事件冒泡边界（用于悬浮工具条、抽屉、浮岛等）。
-    ///
-    /// 滚轮路由与 `AppEvent::Wheel` 冒泡上浮到此节点即截断，不再穿透至外层滚动区或底层舞台。
     #[must_use]
     pub fn stop_wheel_bubble(mut self) -> Self {
         self.flags |= NodeFlags::STOP_WHEEL_BUBBLE.bits();
         self
     }
 
-    /// 声明该容器接收来自同层同 LayerTier 子控件的祖先悬停冒泡（opt-in）。
-    ///
-    /// 适用于整卡可点击设置卡片与可折叠卡片头，使指针悬停在内部子控件上时父卡片仍保持悬停高亮；
-    /// 不会影响点击事件归属，且严格受高层浮层/弹窗/遮罩隔离。
     #[must_use]
     pub fn receive_ancestor_hover(mut self) -> Self {
         self.flags |= NodeFlags::RECEIVE_ANCESTOR_HOVER.bits();
@@ -1051,7 +904,6 @@ impl RawNodeDesc {
         self
     }
 
-    /// 分别设置四角独立圆角半径 `[左上, 右上, 右下, 左下]`。
     #[must_use]
     pub fn radii(mut self, radii: [f32; 4]) -> Self {
         self.radius = radii;
@@ -1119,10 +971,6 @@ impl RawNodeDesc {
         self
     }
 
-    /// 把绝对定位节点钉在父容器内的 `(x, y)` 处并给定尺寸。
-    ///
-    /// 这是浮层、右键菜单与下拉列表共用的定位写法：`inset` 只设置左上偏移，
-    /// 右/下留空，因此尺寸完全由 `width` / `height` 决定，不会被父容器拉伸。
     #[must_use]
     pub fn bounds(mut self, x: f32, y: f32, width: f32, height: f32) -> Self {
         self.width = Dim::px(width);
@@ -1131,7 +979,6 @@ impl RawNodeDesc {
         self
     }
 
-    /// 设置投影模糊半径（`0.0` 表示不绘制投影）。
     #[must_use]
     pub fn shadow_blur(mut self, blur: f32) -> Self {
         self.shadow_blur = blur;
@@ -1176,14 +1023,12 @@ impl RawNodeDesc {
         self
     }
 
-    /// 声明节点悬停时应呈现的光标形态（默认 [`NodeCursorIcon::Inherit`] 表示沿用默认行为）。
     #[must_use]
     pub fn cursor_icon(mut self, icon: NodeCursorIcon) -> Self {
         self.cursor_icon = icon as u8;
         self
     }
 
-    /// 解析节点声明的悬停光标形态（未知字节安全归一化为 [`NodeCursorIcon::Inherit`]）。
     #[inline]
     #[must_use]
     pub const fn resolved_cursor_icon(&self) -> NodeCursorIcon {
@@ -1244,7 +1089,6 @@ impl RawNodeDesc {
         self.has(NodeFlags::CLIP)
     }
 
-    /// 安全返回生效的显式列轨道切片（将跨 ABI 的 `grid_col_count` 夹紧在数组上限内）。
     #[inline]
     #[must_use]
     pub fn grid_col_tracks(&self) -> &[Dim] {
@@ -1252,7 +1096,6 @@ impl RawNodeDesc {
         &self.grid_cols[..count]
     }
 
-    /// 安全返回生效的显式行轨道切片（将跨 ABI 的 `grid_row_count` 夹紧在数组上限内）。
     #[inline]
     #[must_use]
     pub fn grid_row_tracks(&self) -> &[Dim] {
@@ -1380,14 +1223,12 @@ mod tests {
         );
         assert_eq!(rgba_node.radius, [0.0, 4.0, 8.0, 12.0]);
 
-        // 切回主题令牌时自动清除直接 RGBA 标志。
         let token_node = rgba_node.fill(42u32).border(7u32, 1.0);
         assert!(!token_node.has(NodeFlags::FILL_RGBA));
         assert!(!token_node.has(NodeFlags::BORDER_RGBA));
         assert_eq!(token_node.resolved_fill_color(), FillColor::Token(42));
         assert_eq!(token_node.resolved_border_color(), FillColor::Token(7));
 
-        // 透明色判定。
         assert!(!FillColor::NONE.is_visible());
         assert!(!FillColor::from_rgba(255, 255, 255, 0).is_visible());
         assert!(FillColor::from_rgba(0, 0, 0, 1).is_visible());
@@ -1409,7 +1250,6 @@ mod tests {
         assert_eq!(resize_node.resolved_cursor_icon(), NodeCursorIcon::EwResize);
         assert!(resize_node.resolved_cursor_icon().is_declared());
 
-        // 未知字节安全归一化为 Inherit。
         let unknown = RawNodeDesc {
             cursor_icon: 250,
             ..RawNodeDesc::default()

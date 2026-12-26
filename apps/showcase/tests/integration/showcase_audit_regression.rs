@@ -1,13 +1,3 @@
-//! Showcase 228 个组件示例全面诊断修复的集成回归测试。
-//!
-//! 覆盖：
-//! 1. 所有可编辑文本类控件点击仅获取焦点，绝不触发 `"Unbound "` 拼接或暗改文本内容。
-//! 2. 多行文本框支持真实键入、回车换行、退格编辑与 Esc 失焦。
-//! 3. 展示型/非按钮控件点击不盲目累加 `click_counts` 或轮播 `selected_indices`。
-//! 4. `TagInput` 支持真实键入+回车新增芯片与点击关闭按钮删除芯片。
-//! 5. `AddressBar` 支持面包屑跳转、历史后退/前进/上级/刷新及路径编辑态提交。
-//! 6. 右侧可调参数面板高度自动满足所有旋钮行，不发生底部裁剪。
-
 use showcase::layout_tree::ShellTree;
 use showcase::pages::components::COMPONENTS_INFO;
 use showcase::pages::layout::{
@@ -170,7 +160,6 @@ fn tag_input_supports_real_commit_and_close_chip() {
     let initial_len = app.state.sandbox.tag_input.tags().len();
     assert!(initial_len >= 4);
 
-    // 聚焦并输入新标签 + 回车提交。
     app.state
         .sandbox
         .focus_text_widget(WidgetCatalogId::TagInput, "");
@@ -191,7 +180,6 @@ fn tag_input_supports_real_commit_and_close_chip() {
         Some("shaders")
     );
 
-    // 点击第一个芯片的关闭按钮应精确删除该芯片。
     let rect = Rect::new(20.0, 40.0, 420.0, 40.0);
     app.state.sandbox.tag_input_stage_rect.set(Some(rect));
     let desc = TagInputDesc::new(rect);
@@ -228,7 +216,6 @@ fn address_bar_supports_breadcrumb_history_up_refresh_and_edit_commit() {
     let desc = AddressBarDesc::new(ab_r, app.state.sandbox.address_bar_segments.clone());
     let layout = compute_layout(&desc);
 
-    // 1. 点击上级按钮：Workspace/Assets/Shaders/PBR -> Workspace/Assets/Shaders
     let up_pos = layout.up_rect.expect("up rect").center();
     assert!(reduce_showcase_component(
         WidgetCatalogId::AddressBar,
@@ -242,7 +229,6 @@ fn address_bar_supports_breadcrumb_history_up_refresh_and_edit_commit() {
         vec!["Workspace", "Assets", "Shaders"]
     );
 
-    // 2. 点击后退按钮：回到 4 层
     let back_pos = layout.back_rect.expect("back rect").center();
     assert!(reduce_showcase_component(
         WidgetCatalogId::AddressBar,
@@ -253,7 +239,6 @@ fn address_bar_supports_breadcrumb_history_up_refresh_and_edit_commit() {
     ));
     assert_eq!(app.state.sandbox.address_bar_segments.len(), 4);
 
-    // 3. 点击刷新按钮：刷新计数递增
     let refresh_pos = layout.refresh_rect.expect("refresh rect").center();
     assert!(reduce_showcase_component(
         WidgetCatalogId::AddressBar,
@@ -264,7 +249,6 @@ fn address_bar_supports_breadcrumb_history_up_refresh_and_edit_commit() {
     ));
     assert_eq!(app.state.sandbox.address_bar_refresh_count, 1);
 
-    // 4. 点击路径空白区进入编辑态，输入新路径并回车提交
     let blank_pos = Vec2::new(
         layout.address_rect.max().x - 16.0,
         layout.address_rect.center().y,
@@ -352,14 +336,12 @@ fn workspace_spaces_card_supports_tab_space_switch_add_and_workbench_launch() {
     assert_eq!(app.state.demo.workspace_spaces.current_active_tab(), 0);
     assert!(app.state.demo.workspace_spaces.vertical_tabs);
 
-    // 1. 点击第二个标签切换活动标签。
     app.click(
         target_id(Target::Demo(page_idx, 1, WS_PART_TAB_BASE + 1)),
         Vec2::ZERO,
     );
     assert_eq!(app.state.demo.workspace_spaces.current_active_tab(), 1);
 
-    // 2. 点击 `+` 新建持久化标签并自动激活。
     app.click(
         target_id(Target::Demo(page_idx, 1, WS_PART_ADD_TAB)),
         Vec2::ZERO,
@@ -373,21 +355,18 @@ fn workspace_spaces_card_supports_tab_space_switch_add_and_workbench_launch() {
         initial_tabs
     );
 
-    // 3. 点击垂直/水平切换按钮。
     app.click(
         target_id(Target::Demo(page_idx, 1, WS_PART_TOGGLE_ORIENTATION)),
         Vec2::ZERO,
     );
     assert!(!app.state.demo.workspace_spaces.vertical_tabs);
 
-    // 4. 点击工作空间列表切换到 Design（索引 1）。
     app.click(
         target_id(Target::Demo(page_idx, 1, WS_PART_SPACE_BASE + 1)),
         Vec2::ZERO,
     );
     assert_eq!(app.state.demo.workspace_spaces.active_space, 1);
 
-    // 5. 点击「打开独立工作台窗口」按钮触发 StandaloneDemoKind::Workbench。
     app.click(
         target_id(Target::Demo(page_idx, 1, WS_PART_LAUNCH_WORKBENCH)),
         Vec2::ZERO,
@@ -403,7 +382,6 @@ fn priority_s0_s1_controls_are_interactive_and_launch_standalone_demos() {
     let stage = Rect::new(0.0, 0.0, 480.0, 260.0);
     let mut sandbox = ComponentSandboxState::default();
 
-    // 1. Dock: 切换标签、切换停靠预览方向、切换右侧分屏与启动独立 Dock 窗口。
     assert!(reduce_showcase_component(
         WidgetCatalogId::Dock,
         &mut sandbox,
@@ -440,7 +418,6 @@ fn priority_s0_s1_controls_are_interactive_and_launch_standalone_demos() {
         Some(StandaloneDemoKind::Docking)
     );
 
-    // 2. AppWindow: 切换材质主题、三键状态与启动多窗口协作演示。
     assert!(reduce_showcase_component(
         WidgetCatalogId::AppWindow,
         &mut sandbox,
@@ -469,7 +446,6 @@ fn priority_s0_s1_controls_are_interactive_and_launch_standalone_demos() {
         Some(StandaloneDemoKind::MultiWindow)
     );
 
-    // 3. SplitPane: 快捷比例预设实时持久化。
     assert!(reduce_showcase_component(
         WidgetCatalogId::SplitPane,
         &mut sandbox,
@@ -487,7 +463,6 @@ fn priority_s0_s1_controls_are_interactive_and_launch_standalone_demos() {
     ));
     assert!((sandbox.split_pane_ratio - 0.70).abs() < 1e-4);
 
-    // 4. MultiSplit: 快捷比例预设实时改变分栏权重。
     assert!(reduce_showcase_component(
         WidgetCatalogId::MultiSplit,
         &mut sandbox,
@@ -498,7 +473,6 @@ fn priority_s0_s1_controls_are_interactive_and_launch_standalone_demos() {
     assert_eq!(sandbox.multi_split_preset, 1);
     assert!((sandbox.multi_split_weights_for_count(3)[1] - 0.60).abs() < 1e-4);
 
-    // 5. TitleBar: 标题栏按钮状态反馈与启动 WindowChrome 窗口。
     assert!(reduce_showcase_component(
         WidgetCatalogId::TitleBar,
         &mut sandbox,
@@ -520,7 +494,6 @@ fn priority_s0_s1_controls_are_interactive_and_launch_standalone_demos() {
         Some(StandaloneDemoKind::WindowChrome)
     );
 
-    // 6. AlertDialog: 区分 Confirm / Cancel 并支持重新触发打开。
     assert!(reduce_showcase_component(
         WidgetCatalogId::AlertDialog,
         &mut sandbox,
@@ -548,7 +521,6 @@ fn priority_s0_s1_controls_are_interactive_and_launch_standalone_demos() {
     assert!(!sandbox.alert_dialog_open);
     assert_eq!(sandbox.alert_dialog_result, "Cancelled");
 
-    // 7. Popconfirm: 区分 Confirm / Cancel 并支持触发切换。
     assert!(reduce_showcase_component(
         WidgetCatalogId::Popconfirm,
         &mut sandbox,
@@ -576,7 +548,6 @@ fn priority_s0_s1_controls_are_interactive_and_launch_standalone_demos() {
     assert!(!sandbox.popconfirm_open);
     assert_eq!(sandbox.popconfirm_result, "Cancelled");
 
-    // 8. Toast: 支持触发、动作确认与关闭。
     let initial_toast_count = sandbox.toast_count;
     assert!(reduce_showcase_component(
         WidgetCatalogId::Toast,
@@ -633,7 +604,6 @@ fn targeted_21_high_value_controls_have_real_interaction() {
     let stage = Rect::new(0.0, 0.0, 480.0, 260.0);
     let mut sandbox = ComponentSandboxState::default();
 
-    // 1. NodeGraph: 循环切换选中节点并同步激活连线高亮。
     assert!(reduce_showcase_component(
         WidgetCatalogId::NodeGraph,
         &mut sandbox,
@@ -652,7 +622,6 @@ fn targeted_21_high_value_controls_have_real_interaction() {
     assert_eq!(sandbox.get_selected(WidgetCatalogId::NodeGraph), 2);
     assert!(sandbox.get_toggle(WidgetCatalogId::NodeGraph));
 
-    // 2. Minimap: 切换视口框锚定区域（4 象限 + 中心）。
     assert!(reduce_showcase_component(
         WidgetCatalogId::Minimap,
         &mut sandbox,
@@ -662,7 +631,6 @@ fn targeted_21_high_value_controls_have_real_interaction() {
     ));
     assert_eq!(sandbox.get_selected(WidgetCatalogId::Minimap), 1);
 
-    // 3. Gizmo: 循环切换 Translate / Rotate / Scale 操纵轴模式。
     assert!(reduce_showcase_component(
         WidgetCatalogId::Gizmo,
         &mut sandbox,
@@ -672,7 +640,6 @@ fn targeted_21_high_value_controls_have_real_interaction() {
     ));
     assert_eq!(sandbox.get_selected(WidgetCatalogId::Gizmo), 1);
 
-    // 4. CustomViewport: verify domain-agnostic knobs (Palette/MSAA/RenderScale/Animate) and 0-FPS idle sleep contract.
     {
         use showcase::custom_viewport_pass::ShowcaseViewportPalette;
         use showcase::pages::components::canvas_graph_and_devtools::{
@@ -708,7 +675,6 @@ fn targeted_21_high_value_controls_have_real_interaction() {
         );
     }
 
-    // 5. InkCanvas: 切换笔刷工具并更新笔画预览计数。
     assert!(reduce_showcase_component(
         WidgetCatalogId::InkCanvas,
         &mut sandbox,
@@ -719,7 +685,6 @@ fn targeted_21_high_value_controls_have_real_interaction() {
     assert_eq!(sandbox.get_selected(WidgetCatalogId::InkCanvas), 1);
     assert_eq!(sandbox.get_clicks(WidgetCatalogId::InkCanvas), 1);
 
-    // 6. MapControl: 切换选中地标点与缩放档位。
     assert!(reduce_showcase_component(
         WidgetCatalogId::MapControl,
         &mut sandbox,
@@ -730,7 +695,6 @@ fn targeted_21_high_value_controls_have_real_interaction() {
     assert_eq!(sandbox.get_selected(WidgetCatalogId::MapControl), 1);
     assert_eq!(sandbox.get_clicks(WidgetCatalogId::MapControl), 1);
 
-    // 7. MediaTransportControls: 切换播放/暂停、静音状态并更新进度。
     assert!(reduce_showcase_component(
         WidgetCatalogId::MediaTransportControls,
         &mut sandbox,
@@ -757,7 +721,6 @@ fn targeted_21_high_value_controls_have_real_interaction() {
         1
     );
 
-    // 8. MediaPlayerElement: 切换播放/暂停态并步进进度。
     assert!(reduce_showcase_component(
         WidgetCatalogId::MediaPlayerElement,
         &mut sandbox,
@@ -767,7 +730,6 @@ fn targeted_21_high_value_controls_have_real_interaction() {
     ));
     assert!(sandbox.get_toggle(WidgetCatalogId::MediaPlayerElement));
 
-    // 9. ScrollViewer: 切换滚动偏移位置（Top / Mid / Bottom）。
     assert!(reduce_showcase_component(
         WidgetCatalogId::ScrollViewer,
         &mut sandbox,
@@ -784,7 +746,6 @@ fn targeted_21_high_value_controls_have_real_interaction() {
         Some(50.0)
     );
 
-    // 10. AnnotatedScrollBar: 切换高亮章节并同步滚动位置。
     assert!(reduce_showcase_component(
         WidgetCatalogId::AnnotatedScrollBar,
         &mut sandbox,
@@ -801,7 +762,6 @@ fn targeted_21_high_value_controls_have_real_interaction() {
         Some(50.0)
     );
 
-    // 11. CommandPalette: 选中/执行命令并切换展开状态。
     assert!(reduce_showcase_component(
         WidgetCatalogId::CommandPalette,
         &mut sandbox,
@@ -812,7 +772,6 @@ fn targeted_21_high_value_controls_have_real_interaction() {
     assert_eq!(sandbox.get_selected(WidgetCatalogId::CommandPalette), 2);
     assert_eq!(sandbox.get_clicks(WidgetCatalogId::CommandPalette), 1);
 
-    // 12. CommandBarFlyout: 触发动作项并切换溢出菜单展开状态。
     assert!(reduce_showcase_component(
         WidgetCatalogId::CommandBarFlyout,
         &mut sandbox,
@@ -830,7 +789,6 @@ fn targeted_21_high_value_controls_have_real_interaction() {
     ));
     assert!(sandbox.get_toggle(WidgetCatalogId::CommandBarFlyout));
 
-    // 13. SplitMenuFlyoutItem: 区分主动作触发与子菜单展开状态。
     assert!(reduce_showcase_component(
         WidgetCatalogId::SplitMenuFlyoutItem,
         &mut sandbox,
@@ -848,7 +806,6 @@ fn targeted_21_high_value_controls_have_real_interaction() {
     ));
     assert!(sandbox.get_toggle(WidgetCatalogId::SplitMenuFlyoutItem));
 
-    // 14. TabbedCommandBar: 切换顶部命令标签页。
     assert!(reduce_showcase_component(
         WidgetCatalogId::TabbedCommandBar,
         &mut sandbox,
@@ -858,7 +815,6 @@ fn targeted_21_high_value_controls_have_real_interaction() {
     ));
     assert_eq!(sandbox.get_selected(WidgetCatalogId::TabbedCommandBar), 2);
 
-    // 15. StepBarWizard: 推进向导当前步骤（0..=3）。
     assert!(reduce_showcase_component(
         WidgetCatalogId::StepBarWizard,
         &mut sandbox,
@@ -868,7 +824,6 @@ fn targeted_21_high_value_controls_have_real_interaction() {
     ));
     assert_eq!(sandbox.get_selected(WidgetCatalogId::StepBarWizard), 1);
 
-    // 16. Tour: 推进引导卡片步骤与重置。
     assert!(reduce_showcase_component(
         WidgetCatalogId::Tour,
         &mut sandbox,
@@ -886,7 +841,6 @@ fn targeted_21_high_value_controls_have_real_interaction() {
     ));
     assert_eq!(sandbox.get_selected(WidgetCatalogId::Tour), 0);
 
-    // 17. ExcelColumnFilterTable: 切换排序方向与列筛选激活态。
     assert!(reduce_showcase_component(
         WidgetCatalogId::ExcelColumnFilterTable,
         &mut sandbox,
@@ -907,7 +861,6 @@ fn targeted_21_high_value_controls_have_real_interaction() {
     ));
     assert!(sandbox.get_toggle(WidgetCatalogId::ExcelColumnFilterTable));
 
-    // 18. PropertyGrid: 切换选中属性行并翻转布尔属性值。
     assert!(reduce_showcase_component(
         WidgetCatalogId::PropertyGrid,
         &mut sandbox,
@@ -918,7 +871,6 @@ fn targeted_21_high_value_controls_have_real_interaction() {
     assert_eq!(sandbox.get_selected(WidgetCatalogId::PropertyGrid), 3);
     assert!(sandbox.get_toggle(WidgetCatalogId::PropertyGrid));
 
-    // 19. ColorPickerButton: 切换预设色板与色值索引。
     assert!(reduce_showcase_component(
         WidgetCatalogId::ColorPickerButton,
         &mut sandbox,
@@ -929,7 +881,6 @@ fn targeted_21_high_value_controls_have_real_interaction() {
     assert_eq!(sandbox.get_selected(WidgetCatalogId::ColorPickerButton), 1);
     assert!(sandbox.get_toggle(WidgetCatalogId::ColorPickerButton));
 
-    // 20. Eyedropper: 切换取色采样点。
     assert!(reduce_showcase_component(
         WidgetCatalogId::Eyedropper,
         &mut sandbox,
@@ -939,7 +890,6 @@ fn targeted_21_high_value_controls_have_real_interaction() {
     ));
     assert_eq!(sandbox.get_selected(WidgetCatalogId::Eyedropper), 1);
 
-    // 21. Toast (Unified Notice System): 触发新通知与关闭状态迁移。
     assert!(reduce_showcase_component(
         WidgetCatalogId::Toast,
         &mut sandbox,
@@ -961,7 +911,6 @@ fn showcase_settings_page_shares_single_icon_atlas_without_upload_overlap() {
 
     let mut rt = AppRuntime::new(GalleryApp::new(), Vec2::new(1280.0, 800.0));
 
-    // 第 1 帧（默认主页）：渲染主侧边栏导航图标，验证全部进入 AppRuntime 共享 IconAtlas。
     let home_report = rt.frame(0.0);
     let is_icon_upload = |u: &&AtlasUpload| match u.kind {
         AtlasKind::R8 => u.layer >= ICON_R8_BASE_LAYER,
@@ -978,7 +927,6 @@ fn showcase_settings_page_shares_single_icon_atlas_without_upload_overlap() {
         "Showcase sidebar must upload icons via AppRuntime shared IconAtlas on frame 1"
     );
 
-    // 切换至 Settings 页，同时渲染主侧边栏与 `ViewBuilder::settings_system` 设置页图标。
     rt.application_mut().state.active_page = PageId::Settings;
     rt.application_mut().state.bump();
     rt.invalidate();
@@ -994,7 +942,6 @@ fn showcase_settings_page_shares_single_icon_atlas_without_upload_overlap() {
         "Settings page must upload new icons into the same shared IconAtlas"
     );
 
-    // 回归门禁 1：运行时模式下 `GalleryApp.labels.icon_atlas` 严禁被写入（零双图集冲突）。
     let private_stats = rt.app().labels.icon_atlas.stats();
     assert_eq!(
         private_stats.r8_entries + private_stats.rgba8_entries,
@@ -1008,7 +955,6 @@ fn showcase_settings_page_shares_single_icon_atlas_without_upload_overlap() {
         "AppRuntime shared icon_atlas must hold both sidebar and settings icon entries"
     );
 
-    // 回归门禁 2：主侧边栏与 Settings 页先后上传的全部图标纹素区域 (kind, layer, x, y, w, h) 严格互不重叠。
     let all_uploads: Vec<&AtlasUpload> = home_icon_uploads
         .iter()
         .chain(settings_icon_uploads.iter())

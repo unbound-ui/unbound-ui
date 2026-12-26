@@ -1,8 +1,3 @@
-//! 快捷键条件内置模块与独立弹窗/标签页复用入口。
-//!
-//! 支持作用域筛选、冲突筛选、关键词与拼音搜索、预设方案、单动作多键位录制、
-//! 冲突覆盖与恢复默认二次确认、JSON 导入与 Markdown 速查表导出。
-
 use unbound_app::settings::{SettingsIconSlot, SettingsPage};
 use unbound_app::{LayoutTransitionConfig, ListConfig, ViewBuilder, mix_key};
 use unbound_icons::FluentIcon;
@@ -26,7 +21,6 @@ use super::super::keys::{
 };
 use super::super::{SettingsExtensionSlot, SettingsRenderHooks};
 
-/// 判断单条快捷键条目是否命中当前页内筛选条件（作用域、冲突筛选与关键词/拼音匹配）。
 #[must_use]
 pub fn shortcut_entry_matches_filters(
     entry: &ShortcutEntrySnapshot,
@@ -65,10 +59,6 @@ pub fn shortcut_entry_matches_filters(
         || matcher.match_text(&entry.category, trimmed).is_some()
 }
 
-/// 独立弹窗或标签页可直接复用的快捷键管理核心内容渲染入口。
-///
-/// 宿主应用在独立快捷键弹窗、独立标签页或设置中心内置页中均可调用本函数，
-/// 复用同一套筛选栏、预设切换、多键位录制、导入导出与二次确认事件流。
 pub fn render_shortcuts_manager_content(
     col: &mut ViewBuilder<'_>,
     root_key: u64,
@@ -93,7 +83,6 @@ fn render_shortcuts_manager_in_page(
     let rt = &view_state.shortcuts_runtime;
     let cfg = &store.builtin().shortcuts;
 
-    // 1. 预设方案、筛选栏与导入导出工具卡
     page.card_group(mix_key(mod_key, 0x10), |group| {
         let presets = if rt.presets.is_empty() {
             vec!["default".to_owned(), "compact".to_owned()]
@@ -242,7 +231,6 @@ fn render_shortcuts_manager_in_page(
         }
     });
 
-    // 2. 命令多键位列表与录制入口
     let filtered: Vec<&ShortcutEntrySnapshot> = rt
         .entries
         .iter()

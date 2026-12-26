@@ -1,7 +1,3 @@
-//! 分隔线（Divider）：分隔两个区域的细线，支持可选居中标签。
-//!
-//! 分隔线属于装饰性元素，因此没有命中区域也不获取焦点。它唯一强制遵守的规则是
-//! 描边必须对齐物理像素网格：跨两个像素的 1 像素细线会显得模糊成 2 像素。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -13,41 +9,27 @@ use unbound_theme::{snap_screen, Token};
 use crate::primitive::{glyphs, instance};
 use crate::WidgetOutput;
 
-/// 分隔线的方向。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DividerOrientation {
-    /// 跨越宽度的水平线。
     #[default]
     Horizontal,
-    /// 跨越高度的垂直线。
     Vertical,
 }
 
-/// 分隔线的纯描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DividerDesc {
-    /// 分隔线所在的区域。
     pub rect: Rect,
-    /// 线条是水平还是垂直。
     pub orientation: DividerOrientation,
-    /// 可选的居中标签。
     pub label: Option<String>,
-    /// 线条首尾两端的内缩距离。
     pub inset: f32,
-    /// 线条与标签之间的间距。
     pub label_gap: f32,
-    /// 细线厚度。
     pub thickness: f32,
-    /// 可选自定义线条颜色令牌；为 `None` 时回落到 `DividerTokens::rule`（默认 `Token::DIVIDER`）。
     pub rule_token: Option<Token>,
-    /// 是否携带 `PrimFlags::NO_AA` 走硬像素直通路径（用于 1px 卡片分隔线在任意 DPI 下防模糊）。
     pub no_aa: bool,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl DividerDesc {
-    /// 横跨给定矩形的水平分隔线。
     #[must_use]
     pub fn horizontal(rect: Rect) -> Self {
         Self {
@@ -56,7 +38,6 @@ impl DividerDesc {
             label: None,
             inset: 0.0,
             label_gap: 12.0,
-            // WinUI 的 Divider 模板只有 1px 高的 Border，线宽恒为 1（`DividerStrokeColorDefault`）。
             thickness: 1.0,
             rule_token: None,
             no_aa: false,
@@ -64,7 +45,6 @@ impl DividerDesc {
         }
     }
 
-    /// 设置页卡片/折叠展开体专用的无 Rect 1px 水平分隔线（`SETTINGS_CARD_DIVIDER` + `PrimFlags::NO_AA`）。
     #[must_use]
     pub fn settings_card_rule() -> Self {
         Self::horizontal(Rect::ZERO)
@@ -72,21 +52,18 @@ impl DividerDesc {
             .with_no_aa(true)
     }
 
-    /// 覆写线条颜色令牌。
     #[must_use]
     pub const fn with_rule_token(mut self, token: Token) -> Self {
         self.rule_token = Some(token);
         self
     }
 
-    /// 设置是否携带 `PrimFlags::NO_AA` 硬边直通标志。
     #[must_use]
     pub const fn with_no_aa(mut self, no_aa: bool) -> Self {
         self.no_aa = no_aa;
         self
     }
 
-    /// 贯穿给定矩形的垂直分隔线。
     #[must_use]
     pub fn vertical(rect: Rect) -> Self {
         Self {
@@ -95,21 +72,18 @@ impl DividerDesc {
         }
     }
 
-    /// 附加居中标签。
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
         self
     }
 
-    /// 设置首尾内缩距离。
     #[must_use]
     pub fn with_inset(mut self, inset: f32) -> Self {
         self.inset = inset.max(0.0);
         self
     }
 
-    /// 对齐像素网格后的描边矩形。
     #[must_use]
     pub fn rule_rect(&self) -> Rect {
         let thickness = self.thickness.max(1.0);
@@ -135,9 +109,6 @@ impl DividerDesc {
         }
     }
 
-    /// 为标签留出空间的两段半线。
-    ///
-    /// 返回前段、后段线条以及标签矩形。
     #[must_use]
     pub fn labelled_segments(&self, label_width: f32) -> Option<(Rect, Rect, Rect)> {
         let rule = self.rule_rect();
@@ -172,7 +143,6 @@ impl DividerDesc {
             );
             Some((first, second, band))
         } else {
-            // 带标签的垂直分隔线较少见；标签布局为横跨线条的水平条带。
             let band = Rect::new(
                 rule.origin.x - self.rect.size.x * 0.25,
                 rule.origin.y,
@@ -191,20 +161,13 @@ impl DividerDesc {
     }
 }
 
-/// 分隔线绘制使用的颜色槽位。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DividerTokens {
-    /// 线条颜色。
     pub rule: Token,
-    /// 标签文字颜色。
     pub label: Token,
 }
 
 impl DividerTokens {
-    /// 标准配色方案。
-    ///
-    /// 线条取 WinUI 的 `DividerStrokeColorDefaultBrush`（深色 #15FFFFFF / 浅色 #0F000000），
-    /// 即本仓库的 [`Token::DIVIDER`]；标签用次级文字色 `TextFillColorSecondaryBrush`。
     #[must_use]
     pub fn standard() -> Self {
         Self {
@@ -214,9 +177,6 @@ impl DividerTokens {
     }
 }
 
-/// 发射分隔线，若调用方排版了标签则一并发射。
-///
-/// `label_width` 为 `label` 的测量宽度；传入 `0.0` 时即使设置了 [`DividerDesc::label`] 也绘制完整连续线条。
 #[must_use]
 pub fn emit_divider(
     desc: &DividerDesc,
@@ -252,7 +212,6 @@ pub fn emit_divider(
     }
 }
 
-/// 实心线段图元。
 fn line(rect: Rect, color: Token, z: u16, no_aa: bool) -> GpuPrimitiveInstance {
     let mut prim = instance(
         rect,

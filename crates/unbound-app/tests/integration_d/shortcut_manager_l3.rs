@@ -1,5 +1,3 @@
-//! L2 五项几何体检与 L3 离屏渲染回归测试：ShortcutManager 可视化面板（#341）。
-
 use unbound_app::prelude::*;
 use unbound_app::testing::HeadlessTestHarness;
 use unbound_app::{AppContext, AppEvent, Application, DirtyFlags, EventOutcome, ViewBuilder};
@@ -71,7 +69,6 @@ fn l2_shortcut_manager_passes_headless_geometry_sanitizers() {
         "ShortcutManager normal state geometry violations: {diags:?}"
     );
 
-    // 2. 录制中 + 硬冲突仲裁弹窗态几何体检
     {
         let rt = harness.runtime_mut();
         let st = rt.state_mut();
@@ -98,7 +95,6 @@ fn l2_shortcut_manager_passes_headless_geometry_sanitizers() {
         "ShortcutManager conflict state geometry violations: {conflict_diags:?}"
     );
 
-    // 3. 仲裁替换后恢复常规态
     {
         let rt = harness.runtime_mut();
         let st = rt.state_mut();
@@ -131,7 +127,6 @@ mod l3_offscreen {
             "ShortcutManager panel must render non-uniform pixels"
         );
 
-        // 切换到冲突仲裁态并确认像素输出发生真实变化
         {
             let rt = harness.runtime_mut();
             let st = rt.state_mut();

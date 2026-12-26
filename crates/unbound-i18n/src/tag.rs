@@ -1,9 +1,5 @@
-//! BCP-47 语言标签规范化工具。
-
-/// 栈上内联规范化缓冲区容量（覆盖几乎全部标准 BCP-47 标签，避免堆分配）。
 const STACK_TAG_CAP: usize = 64;
 
-/// 栈优先、超长回退堆的规范化 BCP-47 标签缓冲区。
 pub(crate) enum StackTag {
     Inline {
         buf: [u8; STACK_TAG_CAP],
@@ -33,7 +29,6 @@ impl StackTag {
     }
 }
 
-/// 剥离首尾空白与 `.`/`@` 后缀，过滤空串、`C`/`POSIX` 占位区域及含 ASCII 控制字符的畸形输入。
 #[inline]
 fn extract_valid_base(raw: &str) -> Option<&str> {
     let trimmed = raw.trim();
@@ -51,7 +46,6 @@ fn extract_valid_base(raw: &str) -> Option<&str> {
     Some(base)
 }
 
-/// 零堆分配提取原始标签的主语言子标签（未转小写，调用方可通过 `eq_ignore_ascii_case` 比较）。
 #[must_use]
 #[inline]
 pub(crate) fn primary_subtag_raw(raw: &str) -> Option<&str> {
@@ -59,7 +53,6 @@ pub(crate) fn primary_subtag_raw(raw: &str) -> Option<&str> {
     base.split(['-', '_']).find(|s| !s.is_empty())
 }
 
-/// 栈优先规范化 BCP-47 语言标签：绝大多数标准标签零堆分配，超长标签自动回退至 `String`。
 #[must_use]
 pub(crate) fn normalize_bcp47_tag_stack(raw: &str) -> Option<StackTag> {
     let base = extract_valid_base(raw)?;
@@ -96,9 +89,6 @@ pub(crate) fn normalize_bcp47_tag_stack(raw: &str) -> Option<StackTag> {
     }
 }
 
-/// 将规范化后的 BCP-47 语言标签写入调用方提供的可复用缓冲区 `out`（先清空 `out`）。
-///
-/// 返回 `true` 表示写入了非空有效标签；空串、`C`/`POSIX` 或含控制字符的畸形输入返回 `false`（`out` 保持为空）。
 pub fn normalize_bcp47_tag_into(raw: &str, out: &mut String) -> bool {
     out.clear();
     let Some(base) = extract_valid_base(raw) else {
@@ -121,8 +111,6 @@ pub fn normalize_bcp47_tag_into(raw: &str, out: &mut String) -> bool {
     wrote_any
 }
 
-/// 规范化原始区域字符串为小写连字符形式，剥离 `.UTF-8`/`@euro` 等后缀，
-/// 并过滤 `C` / `POSIX` 占位区域（返回空字符串）。
 #[must_use]
 pub fn normalize_bcp47_tag(raw: &str) -> String {
     let mut out = String::new();
@@ -130,11 +118,6 @@ pub fn normalize_bcp47_tag(raw: &str) -> String {
     out
 }
 
-/// 返回同脚本中文别名对应的规范化目标标签。
-///
-/// 严格禁止跨简繁回退：
-/// - `zh` / `zh-sg` / `zh-hans` / `zh-hans-*` → `Some("zh-cn")`
-/// - `zh-hk` / `zh-mo` / `zh-hant` / `zh-hant-*` → `Some("zh-tw")`
 #[must_use]
 pub(crate) fn same_script_zh_alias(normalized: &str) -> Option<&'static str> {
     if normalized == "zh"
@@ -173,17 +156,13 @@ mod tests {
 
     #[test]
     fn handles_malformed_utf8_control_chars_and_overlong_tags_safely() {
-        // 仅含分隔符或后缀的畸形标签应安全返回空串。
         assert_eq!(normalize_bcp47_tag("---___---"), "");
         assert_eq!(normalize_bcp47_tag(".UTF-8"), "");
         assert_eq!(normalize_bcp47_tag("@euro"), "");
-        // 含 NUL / 控制字符的畸形标签应被过滤。
         assert_eq!(normalize_bcp47_tag("en-US\0evil"), "");
         assert_eq!(normalize_bcp47_tag("zh\nCN"), "");
         assert_eq!(primary_subtag_raw("en-US\0evil"), None);
-        // 多字节 UTF-8 字符不 panic 且保持有效 UTF-8。
         assert_eq!(normalize_bcp47_tag("ZH_éü_TW"), "zh-éü-tw");
-        // 超出栈缓冲（> 64 字节）的标签平滑回退堆分配。
         let long_raw = format!("zh_Hant_TW_{}", "x".repeat(80));
         let long_norm = normalize_bcp47_tag(&long_raw);
         assert!(long_norm.starts_with("zh-hant-tw-xxxx"));
@@ -194,7 +173,6 @@ mod tests {
             Some(long_norm.as_str())
         );
 
-        // 缓冲区复用路径测试。
         let mut buf = String::from("stale");
         assert!(normalize_bcp47_tag_into("JA_jp.UTF-8", &mut buf));
         assert_eq!(buf, "ja-jp");

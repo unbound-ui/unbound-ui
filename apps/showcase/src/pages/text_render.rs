@@ -1,11 +1,4 @@
-//! 文本渲染控制台（Text Render Console）展台页面。
-//! lang-allow: live preview text specimens; CJK sample text is the data
-//!
-//! 承载文本渲染管线运行期参数调整、三态能力灰化、实时预览与底层实际生效状态报告。
-//! 页面分为三大区域：
-//! 1. 左侧：六组折叠参数容器（字体、排版、像素、距离场、合成、Emoji）；
-//! 2. 右侧：三段对照预览区（中英混排、纯汉字、Emoji 符号）；
-//! 3. 底部：横跨整宽的实际生效状态栏，读取只读快照报告。
+// lang-allow: live preview text specimens; CJK sample text is the data
 
 use crate::demo_i18n::DemoLocaleExt as _;
 use accesskit::Role;
@@ -19,28 +12,17 @@ use unbound_text::{
 use super::{DemoCtx, DemoKind, ExampleDef, PageInfo};
 use crate::canvas::{AlignX, AlignY};
 
-/// 六组折叠框架的部件起始编号。
 pub const GROUP_PART_BASE: u16 = 10;
-/// 状态栏部件编号。
 pub const STATUS_BAR_PART: u16 = 20;
-/// 状态栏回退统计列悬停/点击部件编号。
 pub const STATUS_FALLBACK_CELL_PART: u16 = 21;
-/// 状态栏回退统计列完整文本提示浮层部件编号。
 pub const STATUS_FALLBACK_TOOLTIP_PART: u16 = 22;
-/// 字体家族选项起始部件编号。
 pub const FONT_FAMILY_PART_BASE: u16 = 100;
-/// 字体家族下拉框触发器部件编号。
 pub const FONT_FAMILY_TRIGGER_PART: u16 = 109;
-/// 字体字重选项起始部件编号。
 pub const FONT_WEIGHT_PART_BASE: u16 = 110;
-/// 字体字重下拉框触发器部件编号。
 pub const FONT_WEIGHT_TRIGGER_PART: u16 = 119;
-/// 字体字号选项起始部件编号。
 pub const FONT_SIZE_PART_BASE: u16 = 120;
-/// 字体斜体切换开关部件编号。
 pub const FONT_ITALIC_PART: u16 = 130;
 
-/// 字体家族候选选项表。
 pub const FONT_FAMILY_OPTIONS: &[(&str, Option<&str>)] = &[
     ("Default", None),
     ("Segoe UI", Some("Segoe UI")),
@@ -48,7 +30,6 @@ pub const FONT_FAMILY_OPTIONS: &[(&str, Option<&str>)] = &[
     ("Arial", Some("Arial")),
 ];
 
-/// 字体字重候选选项表。
 pub const FONT_WEIGHT_OPTIONS: &[(&str, u16)] = &[
     ("Regular 400", 400),
     ("Medium 500", 500),
@@ -56,7 +37,6 @@ pub const FONT_WEIGHT_OPTIONS: &[(&str, u16)] = &[
     ("Bold 700", 700),
 ];
 
-/// 字体字号候选选项表。
 pub const FONT_SIZE_OPTIONS: &[(&str, f32)] = &[
     ("12px", 12.0),
     ("14px", 14.0),
@@ -64,15 +44,11 @@ pub const FONT_SIZE_OPTIONS: &[(&str, f32)] = &[
     ("24px", 24.0),
 ];
 
-/// 相位档位选项部件起始编号（8 / 4 / 1）。
 pub const PHASE_PART_BASE: u16 = 30;
 
-/// DirectWrite 光栅化后端切换部件编号。
 pub const PART_BACKEND_DW: u16 = 40;
-/// Cosmic (Swash) 光栅化后端切换部件编号。
 pub const PART_BACKEND_COSMIC: u16 = 41;
 
-/// 相位档位定义。
 pub struct PhaseOptionDef {
     pub mode: unbound_text::PhaseMode,
     pub key: TextFeatureKey,
@@ -80,7 +56,6 @@ pub struct PhaseOptionDef {
     pub description: &'static str,
 }
 
-/// 亚像素相位选项列表。
 pub const PHASE_OPTIONS: [PhaseOptionDef; 3] = [
     PhaseOptionDef {
         mode: unbound_text::PhaseMode::Eight,
@@ -102,18 +77,15 @@ pub const PHASE_OPTIONS: [PhaseOptionDef; 3] = [
     },
 ];
 
-/// 距离场调节部件编号。
 pub const PART_DF_OFF: u16 = 50;
 pub const PART_DF_SDF: u16 = 51;
 pub const PART_DF_MTSDF: u16 = 52;
 
-/// 合成组调节部件编号。
 pub const PART_COMP_SRGB: u16 = 60;
 pub const PART_COMP_LINEAR: u16 = 61;
 pub const PART_COMP_LAYER_DIRECT: u16 = 62;
 pub const PART_COMP_LAYER_ISOLATED: u16 = 63;
 
-// === 排版组各控件部件编号 ===
 pub const PART_SHAPER_COSMIC: u16 = 201;
 pub const PART_SHAPER_NATIVE: u16 = 202;
 
@@ -135,7 +107,6 @@ pub const PART_LINE_HEIGHT_AUTO: u16 = 251;
 pub const PART_LINE_HEIGHT_20: u16 = 252;
 pub const PART_LINE_HEIGHT_28: u16 = 253;
 
-// Emoji 组部件编号 (301..350)
 pub const PART_EMOJI_PRES_COLOR: u16 = 301;
 pub const PART_EMOJI_PRES_MONO: u16 = 302;
 pub const PART_EMOJI_BACKEND_FOLLOW: u16 = 310;
@@ -145,32 +116,23 @@ pub const PART_EMOJI_SOURCE_SYSTEM: u16 = 320;
 pub const PART_EMOJI_SOURCE_BUILTIN: u16 = 321;
 pub const PART_EMOJI_SOURCE_GRID: u16 = 322;
 
-// 预设方案部件编号 (401..404)
 pub const PART_PRESET_BASE: u16 = 400;
 pub const PART_PRESET_WINUI: u16 = 401;
 pub const PART_PRESET_CROSS_PLATFORM: u16 = 402;
 pub const PART_PRESET_PIXEL: u16 = 403;
 pub const PART_PRESET_CUSTOM: u16 = 404;
 
-/// 控制台六大功能参数分组。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TextConsoleGroup {
-    /// 字体样式组（预览样式：家族、字重、字号、斜体）。
     Font = 0,
-    /// 排版语义组（塑形器、断行、双向、连字、字距、行高）。
     Typography = 1,
-    /// 像素与相位组（光栅器、亚像素相位、抗锯齿、网格拟合）。
     Pixel = 2,
-    /// 距离场组（SDF、MTSDF、扩散半径）。
     DistanceField = 3,
-    /// 合成组（颜色空间、混合模式、图层）。
     Composition = 4,
-    /// Emoji 组（来源、呈现、后端、调色板、回退）。
     Emoji = 5,
 }
 
 impl TextConsoleGroup {
-    /// 全部六个分组的切片数组。
     pub const ALL: [TextConsoleGroup; 6] = [
         Self::Font,
         Self::Typography,
@@ -180,7 +142,6 @@ impl TextConsoleGroup {
         Self::Emoji,
     ];
 
-    /// 分组英文标题。
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -193,7 +154,6 @@ impl TextConsoleGroup {
         }
     }
 
-    /// 分组简短描述。
     #[must_use]
     pub const fn description(self) -> &'static str {
         match self {
@@ -206,7 +166,6 @@ impl TextConsoleGroup {
         }
     }
 
-    /// 按当前语言返回分组标题。
     #[must_use]
     pub const fn localized_label(self, locale: unbound_app::Locale) -> &'static str {
         if !locale.is_zh() {
@@ -222,7 +181,6 @@ impl TextConsoleGroup {
         }
     }
 
-    /// 按当前语言返回分组描述。
     #[must_use]
     pub const fn localized_description(self, locale: unbound_app::Locale) -> &'static str {
         if !locale.is_zh() {
@@ -239,17 +197,12 @@ impl TextConsoleGroup {
     }
 }
 
-/// 预设渲染方案枚举。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub enum TextRenderPreset {
-    /// Windows WinUI 3 原生渲染风格（DirectWrite 覆盖率 + 8 亚像素相位 + sRGB + Segoe UI）。
     #[default]
     WinuiNative,
-    /// 跨平台视觉一致风格（Swash + 8 亚像素相位 + 线性合成 + 图层隔离）。
     CrossPlatform,
-    /// 像素风与低开销（Cosmic + 1 相位整数栅格对齐 + 单色 Emoji + 无连字）。
     Pixel,
-    /// 用户自定义调节（手动修改任意项后自动落入此档）。
     Custom,
 }
 
@@ -272,22 +225,14 @@ impl TextRenderPreset {
     }
 }
 
-/// 文本渲染控制台的持久页面状态。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextRenderPageState {
-    /// 当前选中的预设方案。
     pub preset: TextRenderPreset,
-    /// 六个分组的展开/折叠状态（true 为展开，false 为折叠）。
     pub group_expanded: [bool; 6],
-    /// 状态栏回退原因详情是否展开。
     pub fallback_details_expanded: bool,
-    /// 字体族下拉框是否展开（瞬态 UI 状态，不参与持久化）。
     pub family_dropdown_open: bool,
-    /// 字重下拉框是否展开（瞬态 UI 状态，不参与持久化）。
     pub weight_dropdown_open: bool,
-    /// 运行期文本渲染设置纯值快照。
     pub settings: TextRenderSettings,
-    /// 文本渲染实际生效报告快照。
     pub report: TextRenderReport,
 }
 
@@ -302,7 +247,6 @@ impl Default for TextRenderPageState {
 }
 
 impl TextRenderPageState {
-    /// 默认初始空白状态。
     #[must_use]
     pub fn fresh_default() -> Self {
         Self {
@@ -316,13 +260,11 @@ impl TextRenderPageState {
         }
     }
 
-    /// 设置线程级持久化路径覆盖（供并发测试线程隔离使用）。
     pub fn set_thread_persistence_path(path: Option<std::path::PathBuf>) {
         CUSTOM_PERSISTENCE_PATH.with(|p| {
             *p.borrow_mut() = path;
         });
     }
-    /// 切换指定分组的折叠状态。
     pub fn toggle_group(&mut self, index: usize) {
         if index < self.group_expanded.len() {
             self.group_expanded[index] = !self.group_expanded[index];
@@ -334,46 +276,39 @@ impl TextRenderPageState {
         }
     }
 
-    /// 切换状态栏回退原因展开状态。
     pub fn toggle_fallback_details(&mut self) {
         self.fallback_details_expanded = !self.fallback_details_expanded;
         self.persist();
     }
 
-    /// 设置字体家族。
     pub fn set_family(&mut self, family: Option<String>) {
         self.settings.family = family;
         self.mark_custom();
         self.persist();
     }
 
-    /// 设置字体字重。
     pub fn set_weight(&mut self, weight: u16) {
         self.settings.weight = weight;
         self.mark_custom();
         self.persist();
     }
 
-    /// 设置字号。
     pub fn set_size(&mut self, size: f32) {
         self.settings.size = size;
         self.mark_custom();
         self.persist();
     }
 
-    /// 切换斜体状态。
     pub fn toggle_italic(&mut self) {
         self.settings.italic = !self.settings.italic;
         self.mark_custom();
         self.persist();
     }
 
-    /// 标记为自定义档位。
     pub fn mark_custom(&mut self) {
         self.preset = TextRenderPreset::Custom;
     }
 
-    /// 应用预设方案（按机器能力自动降级）。
     pub fn apply_preset(&mut self, preset: TextRenderPreset, caps: &TextCapabilities) {
         self.preset = preset;
         match preset {
@@ -447,7 +382,6 @@ impl TextRenderPageState {
         self.persist();
     }
 
-    /// 序列化状态为紧凑纯文本。
     #[must_use]
     pub fn serialize_to_string(&self) -> String {
         let groups = self
@@ -480,7 +414,6 @@ impl TextRenderPageState {
         )
     }
 
-    /// 从纯文本反序列化状态。
     #[must_use]
     pub fn deserialize_from_str(s: &str) -> Option<Self> {
         let mut state = Self {
@@ -624,13 +557,11 @@ impl TextRenderPageState {
         Some(state)
     }
 
-    /// 持久化状态至临时目录配置文件。
     pub fn persist(&self) {
         let path = Self::persistence_path();
         let _ = std::fs::write(path, self.serialize_to_string());
     }
 
-    /// 尝试从持久化配置文件恢复。
     #[must_use]
     pub fn try_restore() -> Option<Self> {
         let path = Self::persistence_path();
@@ -638,7 +569,6 @@ impl TextRenderPageState {
         Self::deserialize_from_str(&content)
     }
 
-    /// 持久化文件存储路径。
     #[must_use]
     pub fn persistence_path() -> std::path::PathBuf {
         CUSTOM_PERSISTENCE_PATH.with(|p| {
@@ -649,75 +579,56 @@ impl TextRenderPageState {
         })
     }
 
-    /// 清理持久化文件（供测试重置环境）。
     pub fn clear_persisted() {
         let _ = std::fs::remove_file(Self::persistence_path());
     }
 }
 
-/// 表驱动能力灰化与互斥检查项。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TextFeatureKey {
-    // 预览样式：字体四项
     FontFamily,
     FontWeight,
     FontSize,
     FontItalic,
-    // 光栅化后端
     BackendDirectWrite,
     BackendCosmic,
-    // 相位档位
     PhaseEight,
     PhaseFour,
     PhaseOne,
-    // 距离场
     DistanceFieldOff,
     DistanceFieldSdf,
     DistanceFieldMtsdf,
-    // 拟合与抗锯齿
     Hinting,
     SubpixelAntialiasing,
-    // Emoji 来源
     EmojiSourceSystem,
     EmojiSourceBuiltin,
     EmojiSourceGrid,
-    // Emoji 呈现
     EmojiPresentationColor,
     EmojiPresentationMono,
-    // Emoji 后端
     EmojiBackendFollow,
     EmojiBackendDirectWrite,
     EmojiBackendCosmic,
-    // Emoji 调色板
     EmojiPalette,
-    // 塑形器
     ShaperCosmic,
     ShaperNative,
-    // 合成色彩空间
     CompositionSrgb,
     CompositionLinear,
-    // 合成图层模式
     CompositionLayerDirect,
     CompositionLayerIsolated,
 }
 
-/// 控件特性状态决议结果。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct FeatureResolution {
-    /// 控件是否被禁用。
     pub disabled: bool,
-    /// 禁用原因（若启用则为 None）。
     pub reason: Option<&'static str>,
 }
 
 impl FeatureResolution {
-    /// 可用状态常量。
     pub const AVAILABLE: Self = Self {
         disabled: false,
         reason: None,
     };
 
-    /// 禁用状态构造。
     #[must_use]
     pub const fn disabled(reason: &'static str) -> Self {
         Self {
@@ -727,56 +638,44 @@ impl FeatureResolution {
     }
 }
 
-/// 静态表驱动规则项。
 pub struct FeatureRule {
-    /// 规则对应的特性标识。
     pub key: TextFeatureKey,
-    /// 能力查询函数：从三态能力中提取当前底层支持情况。
     pub query_capability: fn(&TextCapabilities) -> CapabilityStatus,
-    /// 设置上下文互斥与约束检查。
     pub check_constraint:
         Option<fn(&TextCapabilities, &TextRenderSettings) -> Option<&'static str>>,
 }
 
-/// 全局表驱动灰化规则表。
 pub const FEATURE_RULES: &[FeatureRule] = &[
-    // 预览样式：字体家族
     FeatureRule {
         key: TextFeatureKey::FontFamily,
         query_capability: |_| CapabilityStatus::Available,
         check_constraint: None,
     },
-    // 预览样式：字重
     FeatureRule {
         key: TextFeatureKey::FontWeight,
         query_capability: |_| CapabilityStatus::Available,
         check_constraint: None,
     },
-    // 预览样式：字号
     FeatureRule {
         key: TextFeatureKey::FontSize,
         query_capability: |_| CapabilityStatus::Available,
         check_constraint: None,
     },
-    // 预览样式：斜体
     FeatureRule {
         key: TextFeatureKey::FontItalic,
         query_capability: |_| CapabilityStatus::Available,
         check_constraint: None,
     },
-    // DirectWrite 后端
     FeatureRule {
         key: TextFeatureKey::BackendDirectWrite,
         query_capability: |caps| caps.directwrite,
         check_constraint: None,
     },
-    // Cosmic (swash) 后端
     FeatureRule {
         key: TextFeatureKey::BackendCosmic,
         query_capability: |caps| caps.cosmic,
         check_constraint: None,
     },
-    // 8 相位
     FeatureRule {
         key: TextFeatureKey::PhaseEight,
         query_capability: |caps| caps.subpixel_phase_8,
@@ -788,7 +687,6 @@ pub const FEATURE_RULES: &[FeatureRule] = &[
             }
         }),
     },
-    // 4 相位
     FeatureRule {
         key: TextFeatureKey::PhaseFour,
         query_capability: |caps| caps.subpixel_phase_4,
@@ -800,31 +698,26 @@ pub const FEATURE_RULES: &[FeatureRule] = &[
             }
         }),
     },
-    // 1 相位
     FeatureRule {
         key: TextFeatureKey::PhaseOne,
         query_capability: |caps| caps.subpixel_phase_1,
         check_constraint: None,
     },
-    // 距离场：关
     FeatureRule {
         key: TextFeatureKey::DistanceFieldOff,
         query_capability: |_| CapabilityStatus::Available,
         check_constraint: None,
     },
-    // 距离场：SDF
     FeatureRule {
         key: TextFeatureKey::DistanceFieldSdf,
         query_capability: |caps| caps.sdf,
         check_constraint: None,
     },
-    // 距离场：MTSDF
     FeatureRule {
         key: TextFeatureKey::DistanceFieldMtsdf,
         query_capability: |caps| caps.mtsdf,
         check_constraint: None,
     },
-    // 网格拟合 (Hinting)
     FeatureRule {
         key: TextFeatureKey::Hinting,
         query_capability: |caps| caps.hinting,
@@ -836,31 +729,26 @@ pub const FEATURE_RULES: &[FeatureRule] = &[
             }
         }),
     },
-    // 子像素抗锯齿 (RGB / BGR)
     FeatureRule {
         key: TextFeatureKey::SubpixelAntialiasing,
         query_capability: |caps| caps.subpixel_antialiasing,
         check_constraint: None,
     },
-    // Emoji 来源：系统
     FeatureRule {
         key: TextFeatureKey::EmojiSourceSystem,
         query_capability: |_| CapabilityStatus::Available,
         check_constraint: None,
     },
-    // Emoji 来源：内置
     FeatureRule {
         key: TextFeatureKey::EmojiSourceBuiltin,
         query_capability: |_| CapabilityStatus::Unavailable("Bundled fonts not implemented"),
         check_constraint: None,
     },
-    // Emoji 来源：网格
     FeatureRule {
         key: TextFeatureKey::EmojiSourceGrid,
         query_capability: |_| CapabilityStatus::Unavailable("Grid atlas fonts not implemented"),
         check_constraint: None,
     },
-    // Emoji 呈现：彩色
     FeatureRule {
         key: TextFeatureKey::EmojiPresentationColor,
         query_capability: |caps| caps.color_glyphs,
@@ -872,19 +760,16 @@ pub const FEATURE_RULES: &[FeatureRule] = &[
             }
         }),
     },
-    // Emoji 呈现：单色
     FeatureRule {
         key: TextFeatureKey::EmojiPresentationMono,
         query_capability: |caps| caps.mono_fallback,
         check_constraint: None,
     },
-    // Emoji 后端：跟随正文
     FeatureRule {
         key: TextFeatureKey::EmojiBackendFollow,
         query_capability: |_| CapabilityStatus::Available,
         check_constraint: None,
     },
-    // Emoji 后端：DirectWrite
     FeatureRule {
         key: TextFeatureKey::EmojiBackendDirectWrite,
         query_capability: |caps| caps.directwrite,
@@ -896,25 +781,21 @@ pub const FEATURE_RULES: &[FeatureRule] = &[
             }
         }),
     },
-    // Emoji 后端：Cosmic
     FeatureRule {
         key: TextFeatureKey::EmojiBackendCosmic,
         query_capability: |caps| caps.cosmic,
         check_constraint: None,
     },
-    // Emoji 调色板：字体只提供一个调色板时该维度无处可选
     FeatureRule {
         key: TextFeatureKey::EmojiPalette,
         query_capability: |caps| caps.color_palettes,
         check_constraint: None,
     },
-    // 塑形器：Cosmic
     FeatureRule {
         key: TextFeatureKey::ShaperCosmic,
         query_capability: |_| CapabilityStatus::Available,
         check_constraint: None,
     },
-    // 塑形器：原生
     FeatureRule {
         key: TextFeatureKey::ShaperNative,
         query_capability: |_| {
@@ -922,25 +803,21 @@ pub const FEATURE_RULES: &[FeatureRule] = &[
         },
         check_constraint: None,
     },
-    // 合成色彩空间：sRGB
     FeatureRule {
         key: TextFeatureKey::CompositionSrgb,
         query_capability: |_| CapabilityStatus::Available,
         check_constraint: None,
     },
-    // 合成色彩空间：线性
     FeatureRule {
         key: TextFeatureKey::CompositionLinear,
         query_capability: |_| CapabilityStatus::Available,
         check_constraint: None,
     },
-    // 合成图层模式：Direct
     FeatureRule {
         key: TextFeatureKey::CompositionLayerDirect,
         query_capability: |_| CapabilityStatus::Available,
         check_constraint: None,
     },
-    // 合成图层模式：Isolated
     FeatureRule {
         key: TextFeatureKey::CompositionLayerIsolated,
         query_capability: |_| CapabilityStatus::Available,
@@ -948,7 +825,6 @@ pub const FEATURE_RULES: &[FeatureRule] = &[
     },
 ];
 
-/// 通过能力表与当前设置决议指定特性的禁用状态与原因。
 #[must_use]
 pub fn resolve_feature(
     key: TextFeatureKey,
@@ -960,7 +836,6 @@ pub fn resolve_feature(
         return FeatureResolution::AVAILABLE;
     };
 
-    // 1. 底层能力探测：Unavailable 或 NotCompiled 必然导致禁用
     let cap_status = (rule.query_capability)(caps);
     match cap_status {
         CapabilityStatus::Unavailable(reason) => return FeatureResolution::disabled(reason),
@@ -970,7 +845,6 @@ pub fn resolve_feature(
         CapabilityStatus::Available => {}
     }
 
-    // 2. 上下文互斥约束判定
     if let Some(check_constraint) = rule.check_constraint {
         if let Some(reason) = check_constraint(caps, settings) {
             return FeatureResolution::disabled(reason);
@@ -980,21 +854,12 @@ pub fn resolve_feature(
     FeatureResolution::AVAILABLE
 }
 
-/// 启用状态下补充的行为说明（悬停与读屏提示）。
-///
-/// 只有「选项名本身说不清实际行为」的维度才有说明，因此不是每条规则都配一条。
-/// 说明与 [`FEATURE_RULES`] 同源：都只读 [`TextCapabilities`] 与当前设置，
-/// 面板不另存一份判定。
 #[must_use]
 pub fn feature_hint(
     key: TextFeatureKey,
     caps: &TextCapabilities,
     settings: &TextRenderSettings,
 ) -> Option<&'static str> {
-    // 彩色 + DirectWrite 从「回退 swash」变成「层合成」，行为与代价都要讲清楚：
-    // 层数决定 analysis 次数，因此相位锁 0；翻译不出层的簇逐簇回退（ADR 0017）。
-    // 悬停说明描述「选上之后会发生什么」，所以只要求另一维已经就位，不要求
-    // 本维已经被选中——否则只有选完才看得到解释。
     let color = settings.emoji_presentation == unbound_text::EmojiPresentation::Color;
     let directwrite = settings.emoji_backend == unbound_text::EmojiBackend::DirectWrite;
     let color_layers = caps.color_directwrite.is_available();
@@ -1033,17 +898,14 @@ let resolution = resolve_feature(TextFeatureKey::BackendDirectWrite, &capabiliti
 )
 .with_height(840.0)];
 
-/// 渲染文本渲染控制台舞台主入口。
 pub fn text_render(ctx: &mut DemoCtx<'_, '_>) {
     let rect = ctx.rect;
     let state = &ctx.state.text_render;
 
-    // 底部状态栏高度
     let status_bar_h = 48.0;
     let status_bar_margin = 8.0;
     let main_h = (rect.size.y - status_bar_h - status_bar_margin).max(100.0);
 
-    // 左右两栏布局
     let column_gap = 12.0;
     let left_w = (rect.size.x * 0.44).clamp(260.0, 420.0);
     let right_w = (rect.size.x - left_w - column_gap).max(200.0);
@@ -1062,13 +924,10 @@ pub fn text_render(ctx: &mut DemoCtx<'_, '_>) {
         status_bar_h,
     );
 
-    // 1. 绘制左侧六组折叠框架
     let font_dropdown_anchors = draw_groups_panel(ctx, left_rect, state);
 
-    // 2. 绘制右侧文本预览区
     draw_preview_panel(ctx, right_rect, &state.settings);
 
-    // 3. 绘制底部实际生效状态栏
     draw_status_bar(
         ctx,
         status_bar_rect,
@@ -1076,7 +935,6 @@ pub fn text_render(ctx: &mut DemoCtx<'_, '_>) {
         state.fallback_details_expanded,
     );
 
-    // 4. 在顶层绘制已展开的字体族 / 字重下拉列表，避免被下方分组卡片遮挡
     if let Some((family_anchor, weight_anchor)) = font_dropdown_anchors {
         let page_idx = super::PageId::TextRender.index() as u8;
         if state.family_dropdown_open {
@@ -1117,7 +975,6 @@ pub fn text_render(ctx: &mut DemoCtx<'_, '_>) {
     }
 }
 
-/// 计算字体组 ComboBox 展开面板的边界矩形，自动在内容区边界内防越界翻转。
 fn font_dropdown_panel_rect(anchor: Rect, count: usize, bounds: Rect) -> Rect {
     let row_h = crate::widgets::MENU_ROW_HEIGHT;
     let menu_w = anchor.size.x.max(150.0);
@@ -1136,7 +993,6 @@ fn font_dropdown_panel_rect(anchor: Rect, count: usize, bounds: Rect) -> Rect {
     Rect::new(x, y, menu_w, menu_h)
 }
 
-/// 绘制左侧六组折叠容器，返回展开态字体组的 `(family_rect, weight_rect)` 下拉锚点。
 fn draw_groups_panel(
     ctx: &mut DemoCtx<'_, '_>,
     rect: Rect,
@@ -1148,7 +1004,6 @@ fn draw_groups_panel(
     let mut current_y = rect.origin.y;
     let mut font_dropdown_anchors: Option<(Rect, Rect)> = None;
 
-    // 0. 顶部预设方案切换栏
     let preset_h = 26.0;
     let preset_rect = Rect::new(rect.origin.x, current_y, rect.size.x, preset_h);
     draw_preset_bar(ctx, preset_rect, state);
@@ -1182,7 +1037,6 @@ fn draw_groups_panel(
             0.0,
         );
 
-        // 展开箭头指示
         let locale = ctx.state.locale;
         let arrow = if is_expanded { "v" } else { ">" };
         let group_title = group.localized_label(locale);
@@ -1203,7 +1057,6 @@ fn draw_groups_panel(
             AlignY::Center,
         );
 
-        // 无障碍：全量注册折叠标题按钮与展开状态位
         let a11y_label = format!(
             "{}: {} — {}",
             locale.demo_pick("Group", "分组"),
@@ -1219,7 +1072,6 @@ fn draw_groups_panel(
             is_expanded,
         );
 
-        // 若展开，绘制内容容器
         if is_expanded {
             let content_rect = Rect::new(
                 rect.origin.x + 8.0,
@@ -1301,7 +1153,6 @@ fn draw_groups_panel(
     font_dropdown_anchors
 }
 
-/// 绘制顶部预设方案切换栏（WinUI 原生 / 跨平台一致 / 像素风 / 自定义）。
 fn draw_preset_bar(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &TextRenderPageState) {
     let palette = *ctx.canvas.palette;
     ctx.canvas
@@ -1368,7 +1219,6 @@ fn draw_preset_bar(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &TextRenderPage
     crate::widgets::segmented_slots(ctx.canvas, seg_rect, &slots, selected_idx, 10.0, None);
 }
 
-/// 绘制字体组四项调节控件（家族、字重、字号、斜体），返回两个下拉触发器矩形供顶层绘制菜单。
 fn draw_font_controls(
     ctx: &mut DemoCtx<'_, '_>,
     rect: Rect,
@@ -1389,7 +1239,6 @@ fn draw_font_controls(
     let col_w = ((inner_w - col_gap) * 0.5).max(40.0);
 
     let locale = ctx.state.locale;
-    // 第 1 行：字体族（左）与字重（右）采用并排 ComboBox 下拉框，避免 4 槽分段在窄宽下挤叠。
     let row1_y = rect.origin.y + pad_y;
     ctx.canvas.text(
         locale.demo_pick("Family", "字体族"),
@@ -1443,7 +1292,6 @@ fn draw_font_controls(
         state.weight_dropdown_open,
     );
 
-    // 第 2 行：字号（左）与斜体开关（右）
     let row2_y = row1_y + 42.0;
     ctx.canvas.text(
         locale.demo_pick("Size", "字号"),
@@ -1492,13 +1340,11 @@ fn draw_font_controls(
     (family_rect, weight_rect)
 }
 
-/// 绘制像素与相位组的内容：光栅器后端（DirectWrite / Cosmic）与亚像素相位（8 / 4 / 1）。
 fn draw_pixel_group_content(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &TextRenderPageState) {
     let palette = *ctx.canvas.palette;
     let padding = 6.0;
     let caps = TextCapabilities::probe();
 
-    // 1. 光栅化后端切换（DirectWrite / Cosmic）
     let btn_gap = 6.0;
     let btn_w = (rect.size.x - padding * 2.0 - btn_gap) * 0.5;
     let btn_h = 22.0;
@@ -1517,7 +1363,6 @@ fn draw_pixel_group_content(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &TextR
     let dw_selected = state.settings.raster_backend == RasterBackend::DirectWrite;
     let cosmic_selected = state.settings.raster_backend == RasterBackend::Cosmic;
 
-    // DirectWrite 按钮绘制
     let (dw_bg, dw_border, dw_text_color) = if dw_res.disabled {
         (
             palette.disabled_fill,
@@ -1556,7 +1401,6 @@ fn draw_pixel_group_content(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &TextR
         dw_selected,
     );
 
-    // Cosmic 按钮绘制
     let (cosmic_bg, cosmic_border, cosmic_text_color) = if cosmic_res.disabled {
         (
             palette.disabled_fill,
@@ -1598,7 +1442,6 @@ fn draw_pixel_group_content(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &TextR
         cosmic_selected,
     );
 
-    // 2. 亚像素相位选项（8 / 4 / 1）
     let phase_btn_top = btn_y + btn_h + 4.0;
     let phase_btn_h = 22.0;
     let phase_gap = 4.0;
@@ -1649,7 +1492,6 @@ fn draw_pixel_group_content(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &TextR
     }
 }
 
-/// 绘制“距离场”组控件（复用 `unbound-widgets` 分段控件）。
 fn draw_distance_field_controls(
     ctx: &mut DemoCtx<'_, '_>,
     rect: Rect,
@@ -1686,7 +1528,6 @@ fn draw_distance_field_controls(
         None,
     );
 
-    // 互斥说明或提示文案
     let locale = ctx.state.locale;
     let note = if is_sdf {
         locale.demo_pick(
@@ -1718,7 +1559,6 @@ fn draw_distance_field_controls(
     );
 }
 
-/// 绘制“合成”组控件（复用 `unbound-widgets` 分段控件）。
 fn draw_composition_controls(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &TextRenderPageState) {
     let palette = *ctx.canvas.palette;
     let row_h = 24.0;
@@ -1726,7 +1566,6 @@ fn draw_composition_controls(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &Text
     let group_w = (rect.size.x - 16.0 - label_w).max(40.0);
 
     let locale = ctx.state.locale;
-    // 第一行：混合空间 (Blend Space)
     let row1_y = rect.origin.y + 6.0;
     ctx.canvas.text(
         locale.demo_pick("Space:", "空间："),
@@ -1753,7 +1592,6 @@ fn draw_composition_controls(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &Text
         None,
     );
 
-    // 第二行：图层模式 (Layer Mode)
     let row2_y = row1_y + row_h + 6.0;
     ctx.canvas.text(
         locale.demo_pick("Layer:", "图层："),
@@ -1784,7 +1622,6 @@ fn draw_composition_controls(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &Text
     );
 }
 
-/// 选项单选框条目描述。
 struct OptionItem {
     label: &'static str,
     part: u16,
@@ -1792,7 +1629,6 @@ struct OptionItem {
     selected: bool,
 }
 
-/// 绘制排版语义组六项可切换与灰化控件。
 fn draw_typography_group(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &TextRenderPageState) {
     let palette = *ctx.canvas.palette;
     let caps = TextCapabilities::probe();
@@ -1807,7 +1643,6 @@ fn draw_typography_group(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &TextRend
     let mut current_y = rect.origin.y + padding;
 
     let rows: [(&'static str, &[OptionItem]); 6] = [
-        // 1. 塑形器
         (
             "Shaper",
             &[
@@ -1825,7 +1660,6 @@ fn draw_typography_group(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &TextRend
                 },
             ],
         ),
-        // 2. 断行
         (
             "Line Break",
             &[
@@ -1849,7 +1683,6 @@ fn draw_typography_group(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &TextRend
                 },
             ],
         ),
-        // 3. 双向文本
         (
             "BiDi",
             &[
@@ -1867,7 +1700,6 @@ fn draw_typography_group(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &TextRend
                 },
             ],
         ),
-        // 4. 连字
         (
             "Ligatures",
             &[
@@ -1885,7 +1717,6 @@ fn draw_typography_group(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &TextRend
                 },
             ],
         ),
-        // 5. 字距
         (
             "Spacing",
             &[
@@ -1909,7 +1740,6 @@ fn draw_typography_group(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &TextRend
                 },
             ],
         ),
-        // 6. 行高
         (
             "Line Height",
             &[
@@ -1998,13 +1828,10 @@ fn draw_typography_group(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &TextRend
 }
 
 thread_local! {
-    /// TextRender 页面预览区专用的独立塑形引擎与上次生效设置快照，
-    /// 避免将控制台排版参数写入全局共享的 `labels.engine`。
     static PREVIEW_ENGINE: std::cell::RefCell<(unbound_text::TextEngine, TextRenderSettings)> =
         std::cell::RefCell::new((unbound_text::TextEngine::new(), TextRenderSettings::default()));
 }
 
-/// 使用 TextRender 预览区专用引擎绘制单行对照样本，不污染全局 `labels.engine`。
 fn draw_preview_specimen(
     ctx: &mut DemoCtx<'_, '_>,
     text: &str,
@@ -2062,7 +1889,6 @@ fn draw_preview_specimen(
     ctx.canvas.end_clip();
 }
 
-/// 绘制右侧文本实时对照预览区。
 fn draw_preview_panel(ctx: &mut DemoCtx<'_, '_>, rect: Rect, settings: &TextRenderSettings) {
     let palette = *ctx.canvas.palette;
     ctx.canvas
@@ -2074,7 +1900,6 @@ fn draw_preview_panel(ctx: &mut DemoCtx<'_, '_>, rect: Rect, settings: &TextRend
     let header_h = 24.0;
 
     let locale = ctx.state.locale;
-    // 标题与当前预览样式数值摘要
     let family_display = settings
         .family
         .as_deref()
@@ -2136,7 +1961,6 @@ fn draw_preview_panel(ctx: &mut DemoCtx<'_, '_>, rect: Rect, settings: &TextRend
 
     let start_y = rect.origin.y + padding + header_h + 4.0;
 
-    // 样本 1：中英混排样例
     let sample1_h = 72.0;
     let sample1_rect = Rect::new(rect.origin.x + padding, start_y, inner_w, sample1_h);
     ctx.canvas.rect(
@@ -2161,7 +1985,6 @@ fn draw_preview_panel(ctx: &mut DemoCtx<'_, '_>, rect: Rect, settings: &TextRend
         palette.text,
     );
 
-    // 样本 2：纯汉字一行
     let sample2_y = start_y + sample1_h + sample_gap;
     let sample2_h = 48.0;
     let sample2_rect = Rect::new(rect.origin.x + padding, sample2_y, inner_w, sample2_h);
@@ -2187,7 +2010,6 @@ fn draw_preview_panel(ctx: &mut DemoCtx<'_, '_>, rect: Rect, settings: &TextRend
         palette.text,
     );
 
-    // 样本 3：Emoji 符号一行
     let sample3_y = sample2_y + sample2_h + sample_gap;
     let sample3_h = 48.0;
     let sample3_rect = Rect::new(rect.origin.x + padding, sample3_y, inner_w, sample3_h);
@@ -2214,7 +2036,6 @@ fn draw_preview_panel(ctx: &mut DemoCtx<'_, '_>, rect: Rect, settings: &TextRend
     );
 }
 
-/// 绘制底部横跨整宽的状态栏（读取实际生效报告）。
 fn draw_status_bar(
     ctx: &mut DemoCtx<'_, '_>,
     rect: Rect,
@@ -2310,8 +2131,6 @@ fn draw_status_bar(
         );
     }
 
-    // 状态栏语义与键盘可达（Button Role / 可聚焦），点击展开详细回退诊断。
-    // 已知差异一旦存在就必须进摘要：面板不能把设置说成完全按字面生效。
     let deviation_suffix = report
         .known_deviation
         .as_ref()
@@ -2329,7 +2148,6 @@ fn draw_status_bar(
         fallback_expanded,
     );
 
-    // 为 FALLBACKS 列注册独立悬停热区，悬停时通过标准 Tooltip 显示完整回退文本。
     let fallback_node = ctx.part(STATUS_FALLBACK_CELL_PART);
     ctx.canvas.control(
         fallback_node,
@@ -2351,7 +2169,6 @@ fn draw_status_bar(
         );
     }
 
-    // 若展开回退详情，在状态栏上方经官方 `InfoBar`（`AlertDesc` + `emit_alert`）绘制诊断横幅。
     if fallback_expanded {
         let details_h = 32.0;
         let details_rect = Rect::new(
@@ -2416,7 +2233,6 @@ fn draw_status_bar(
             &glyphs,
             unbound_widgets::ControlState::default(),
         );
-        // 仅作为只读诊断展示，避免遮挡状态栏点击切换热区。
         out.hit = None;
         out.sub_hits.clear();
         out.focusable = false;
@@ -2425,7 +2241,6 @@ fn draw_status_bar(
     }
 }
 
-/// 绘制 Emoji 组五维度控件（呈现、光栅器、来源等）。
 fn draw_emoji_controls(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &TextRenderPageState) {
     let palette = *ctx.canvas.palette;
     let caps = TextCapabilities::probe();

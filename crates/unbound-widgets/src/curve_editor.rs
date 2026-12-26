@@ -1,11 +1,3 @@
-//! 贝塞尔曲线与渐变色带编辑器（CurveEditor / GradientRampEditor）。
-//!
-//! 两者共享同一核心思路：将 `0..=1` 归一化值映射到屏幕轨道上。
-//! 曲线编辑器存储三次缓动曲线 `(0,0) - p1 - p2 - (1,1)` 的两个控制点；
-//! 渐变编辑器存储按偏移排序的色标。
-//!
-//! 曲线通过 `primitive::cubic_bezier_stroke` 转为解析二次贝塞尔 SDF 描边（`PrimType::Curve`），
-//! 切线辅助杆使用 `primitive::dashed_line_stroke`，彻底告别点阵近似。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -18,39 +10,26 @@ use crate::primitive::{cubic_bezier_stroke, dashed_line_stroke, instance, outlin
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
 
-/// 两个编辑器的内边距。
 pub const CURVE_PADDING: f32 = 18.0;
-/// 用于逼近曲线的采样点数。
 pub const CURVE_DOTS: usize = 40;
-/// 控制点手柄半径。
 pub const CURVE_HANDLE: f32 = 5.0;
-/// 渐变色标正方形边长。
 pub const STOP_SIZE: f32 = 12.0;
 
-/// 手势操作的目标控制点。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CurveHandle {
-    /// 第一个控制点。
     P1,
-    /// 第二个控制点。
     P2,
 }
 
-/// 曲线编辑器的纯描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CurveEditorDesc {
-    /// 编辑器矩形。
     pub rect: Rect,
-    /// 归一化坐标系框使用的内边距。
     pub padding: f32,
-    /// 无障碍标签。
     pub label: String,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl CurveEditorDesc {
-    /// 使用默认内边距创建曲线编辑器。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -61,13 +40,11 @@ impl CurveEditorDesc {
         }
     }
 
-    /// 可绘制区域框架。
     #[must_use]
     pub fn frame(&self) -> Rect {
         self.rect.inflate(-self.padding)
     }
 
-    /// 将归一化点映射到屏幕空间。
     #[must_use]
     pub fn to_screen(&self, point: Vec2) -> Vec2 {
         let frame = self.frame();
@@ -77,7 +54,6 @@ impl CurveEditorDesc {
         )
     }
 
-    /// 将屏幕坐标映射到归一化空间，x 轴限制在 `0..=1`。
     #[must_use]
     pub fn from_screen(&self, position: Vec2) -> Vec2 {
         let frame = self.frame();
@@ -95,7 +71,6 @@ impl CurveEditorDesc {
     }
 }
 
-/// 曲线编辑器的实时状态。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CurveEditorState {
     p1: Vec2,
@@ -104,7 +79,6 @@ pub struct CurveEditorState {
 }
 
 impl CurveEditorState {
-    /// 标准 `ease` 缓动曲线。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -114,7 +88,6 @@ impl CurveEditorState {
         }
     }
 
-    /// 使用显式控制点创建曲线。
     #[must_use]
     pub fn with_points(p1: Vec2, p2: Vec2) -> Self {
         Self {
@@ -124,25 +97,21 @@ impl CurveEditorState {
         }
     }
 
-    /// 第一个控制点。
     #[must_use]
     pub fn p1(&self) -> Vec2 {
         self.p1
     }
 
-    /// 第二个控制点。
     #[must_use]
     pub fn p2(&self) -> Vec2 {
         self.p2
     }
 
-    /// 当前正在拖拽的手柄。
     #[must_use]
     pub fn active(&self) -> Option<CurveHandle> {
         self.active
     }
 
-    /// 曲线在时间 `t` 处的值。
     #[must_use]
     pub fn sample(&self, t: f32) -> Vec2 {
         let t = t.clamp(0.0, 1.0);
@@ -156,21 +125,15 @@ impl CurveEditorState {
         )
     }
 
-    /// 时间 `t` 处的 `y` 值。
     #[must_use]
     pub fn ease(&self, t: f32) -> f32 {
         self.sample(t).y
     }
 
-    /// 开始拖拽手柄。
     pub fn begin(&mut self, handle: CurveHandle) {
         self.active = Some(handle);
     }
 
-    /// 将当前手柄拖拽至归一化坐标点。
-    ///
-    /// `x` 坐标限制在 `0..=1` 内以保证三次贝塞尔缓动仍是时间的单值函数；
-    /// `y` 坐标不受限制以支持过冲效果。
     pub fn drag_to(&mut self, point: Vec2) -> bool {
         let Some(handle) = self.active else {
             return false;
@@ -188,12 +151,10 @@ impl CurveEditorState {
         changed
     }
 
-    /// 结束手势拖拽。
     pub fn end(&mut self) {
         self.active = None;
     }
 
-    /// CSS `cubic-bezier(...)` 字符串表示。
     #[must_use]
     pub fn css(&self) -> String {
         format!(
@@ -209,16 +170,12 @@ impl Default for CurveEditorState {
     }
 }
 
-/// 单个渐变色标。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GradientStop {
-    /// 位于 `0..=1` 的位置。
     pub offset: f32,
-    /// 该位置的颜色。
     pub color: Color,
 }
 
-/// 渐变色带的实时状态。
 #[derive(Clone, Debug, PartialEq)]
 pub struct GradientEditorState {
     stops: Vec<GradientStop>,
@@ -226,7 +183,6 @@ pub struct GradientEditorState {
 }
 
 impl GradientEditorState {
-    /// 创建黑到白的基础渐变色带。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -244,19 +200,16 @@ impl GradientEditorState {
         }
     }
 
-    /// 按偏移量排序的色标列表。
     #[must_use]
     pub fn stops(&self) -> &[GradientStop] {
         &self.stops
     }
 
-    /// 当前正在拖拽的色标索引。
     #[must_use]
     pub fn active(&self) -> Option<usize> {
         self.active
     }
 
-    /// 添加色标，返回其在排序列表中的索引。
     pub fn add_stop(&mut self, stop: GradientStop) -> usize {
         let offset = if stop.offset.is_finite() {
             stop.offset.clamp(0.0, 1.0)
@@ -272,7 +225,6 @@ impl GradientEditorState {
         index
     }
 
-    /// 移除色标。色带至少保留两个色标。
     pub fn remove_stop(&mut self, index: usize) -> bool {
         if self.stops.len() <= 2 || index >= self.stops.len() {
             return false;
@@ -282,7 +234,6 @@ impl GradientEditorState {
         true
     }
 
-    /// 开始拖拽指定色标。
     pub fn begin(&mut self, index: usize) -> bool {
         if index >= self.stops.len() {
             return false;
@@ -291,10 +242,6 @@ impl GradientEditorState {
         true
     }
 
-    /// 将当前色标拖拽至 `offset`。
-    ///
-    /// 移动范围限制在相邻色标之间以维持列表有序，
-    /// 从而使 [`Self::color_at`] 只需执行简单的线性扫描。
     pub fn drag_to(&mut self, offset: f32) -> bool {
         let Some(index) = self.active else {
             return false;
@@ -320,12 +267,10 @@ impl GradientEditorState {
         changed
     }
 
-    /// 结束手势拖拽。
     pub fn end(&mut self) {
         self.active = None;
     }
 
-    /// 在 Oklab 空间中插值计算 `offset` 处的颜色。
     #[must_use]
     pub fn color_at(&self, offset: f32) -> Color {
         let Some(mut left) = self.stops.first() else {
@@ -363,7 +308,6 @@ impl Default for GradientEditorState {
     }
 }
 
-/// 发射曲线编辑器。
 #[must_use]
 pub fn emit_curve_editor(
     node: u64,
@@ -413,7 +357,6 @@ pub fn emit_curve_editor(
         ));
     }
 
-    // 两条切线辅助杆使用解析虚线描边，层次位于曲线本体下方。
     for (from, to) in [(Vec2::ZERO, state.p1), (Vec2::new(1.0, 1.0), state.p2)] {
         let a = desc.to_screen(from);
         let b = desc.to_screen(to);
@@ -431,7 +374,6 @@ pub fn emit_curve_editor(
         );
     }
 
-    // 三次贝塞尔曲线通过 `cubic_to_quads` 转为平滑解析 `PrimType::Curve` 描边。
     cubic_bezier_stroke(
         desc.to_screen(Vec2::ZERO),
         desc.to_screen(state.p1),
@@ -492,7 +434,6 @@ pub fn emit_curve_editor(
     }
 }
 
-/// 发射渐变色带编辑器。
 #[must_use]
 pub fn emit_gradient_editor(
     node: u64,
@@ -509,7 +450,6 @@ pub fn emit_gradient_editor(
         12.0,
     );
     primitives.push(surface(rect, 6.0, Token::SURFACE_SUNKEN, z));
-    // 滑轨下方的棋盘格底纹，确保调用方叠加真实渐变后透明度依然清晰可辨。
     for index in 0..8u16 {
         let cell = track.size.x / 8.0;
         let x = track.origin.x + f32::from(index) * cell;

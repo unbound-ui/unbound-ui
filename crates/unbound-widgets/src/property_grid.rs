@@ -1,14 +1,3 @@
-//! 检查器风格的属性网格：分组、修改标记与重置。
-//!
-//! 该网格是检查器的只读/轻交互半边，同样不持有数据模型：
-//! [`PropertyDesc`] 同时携带当前值*与*默认值，因此“属性是否已修改”与“重置”均为纯比较操作。
-//! 重置请求通过 [`PropertyGridState::take_reset`] 上报，由应用程序将默认值写回自身模型。
-//!
-//!
-//!
-//! 分组可独立折叠。折叠后的行会被布局直接跳过，而非仅仅绘制为透明，
-//! 因此包含 300 个属性的文档也只会输出用户当前可见的行。
-//!
 
 use accesskit::Role;
 use rustc_hash::FxHashSet;
@@ -25,21 +14,15 @@ use crate::selection_indicator::{SelectionIndicatorState, push_selection_indicat
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
 
-/// 多轴复合属性的分量轴标识。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PropertyAxis {
-    /// X 轴（红）。
     X,
-    /// Y 轴（绿）。
     Y,
-    /// Z 轴（蓝）。
     Z,
-    /// W 轴（琥珀黄）。
     W,
 }
 
 impl PropertyAxis {
-    /// 轴向短标签文本。
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -50,7 +33,6 @@ impl PropertyAxis {
         }
     }
 
-    /// 轴向在多轴数组中的索引（`0..=3`）。
     #[must_use]
     pub const fn index(self) -> usize {
         match self {
@@ -61,7 +43,6 @@ impl PropertyAxis {
         }
     }
 
-    /// 从分量索引构造轴向标识。
     #[must_use]
     pub const fn from_index(index: usize) -> Option<Self> {
         match index {
@@ -73,7 +54,6 @@ impl PropertyAxis {
         }
     }
 
-    /// 轴向着色标签所使用的主题语义颜色令牌（绝不使用硬编码字面量色值）。
     #[must_use]
     pub const fn color_token(self) -> Token {
         match self {
@@ -85,7 +65,6 @@ impl PropertyAxis {
     }
 }
 
-/// 将四元数 `[x, y, z, w]` 确定性转换为 XYZ 欧拉角（单位：度）。
 #[must_use]
 pub fn quat_to_euler_deg(q: [f64; 4]) -> [f64; 3] {
     let norm_sq = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
@@ -112,7 +91,6 @@ pub fn quat_to_euler_deg(q: [f64; 4]) -> [f64; 3] {
     [roll.to_degrees(), pitch.to_degrees(), yaw.to_degrees()]
 }
 
-/// 将 XYZ 欧拉角（单位：度）确定性转换为单位四元数 `[x, y, z, w]`。
 #[must_use]
 pub fn euler_deg_to_quat(euler_deg: [f64; 3]) -> [f64; 4] {
     let (sr, cr) = (euler_deg[0].to_radians() * 0.5).sin_cos();
@@ -139,53 +117,34 @@ fn format_compact_number(number: f64) -> String {
     trimmed.to_owned()
 }
 
-/// 属性的编辑方式。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum PropertyKind {
-    /// 自由格式字符串。
     #[default]
     Text,
-    /// 带可选单位的数字。
     Number {
-        /// 显示在数值后的单位。
         unit: String,
     },
-    /// 布尔开关。
     Bool,
-    /// 颜色值（以十六进制字符串显示）。
     Color,
-    /// 固定字符串集合中的枚举项。
     Select(Vec<String>),
-    /// 二维向量多轴编辑项（X / Y）。
     Vec2 {
-        /// 显示在数值后的可选单位。
         unit: String,
-        /// 拖拽微调步长（每像素逻辑增量）。
         step: f64,
     },
-    /// 三维向量多轴编辑项（X / Y / Z）。
     Vec3 {
-        /// 显示在数值后的可选单位。
         unit: String,
-        /// 拖拽微调步长（每像素逻辑增量）。
         step: f64,
     },
-    /// 四维向量多轴编辑项（X / Y / Z / W）。
     Vec4 {
-        /// 显示在数值后的可选单位。
         unit: String,
-        /// 拖拽微调步长（每像素逻辑增量）。
         step: f64,
     },
-    /// 四元数旋转编辑项（以 XYZ 欧拉角度数显示并拖拽编辑）。
     Quat {
-        /// 拖拽微调步长（每像素角度增量，单位：度）。
         step_deg: f64,
     },
 }
 
 impl PropertyKind {
-    /// 值单元格对外暴露的无障碍角色。
     #[must_use]
     pub fn role(&self) -> Role {
         match self {
@@ -200,7 +159,6 @@ impl PropertyKind {
         }
     }
 
-    /// 返回该属性类型的默认拖拽微调灵敏度（每像素逻辑增量）。
     #[must_use]
     pub fn scrub_step(&self) -> f64 {
         match self {
@@ -223,29 +181,19 @@ impl PropertyKind {
     }
 }
 
-/// 单个属性的值。
 #[derive(Clone, Debug, PartialEq)]
 pub enum PropertyValue {
-    /// 字符串。
     Text(String),
-    /// 数值（按调用方精度渲染）。
     Number(f64),
-    /// 布尔值。
     Bool(bool),
-    /// `#rrggbb` 形式的颜色。
     Color(String),
-    /// 二维向量 `[x, y]`。
     Vec2([f64; 2]),
-    /// 三维向量 `[x, y, z]`。
     Vec3([f64; 3]),
-    /// 四维向量 `[x, y, z, w]`。
     Vec4([f64; 4]),
-    /// 单位四元数 `[x, y, z, w]`（界面按 XYZ 欧拉角度数展示与编辑）。
     Quat([f64; 4]),
 }
 
 impl PropertyValue {
-    /// 返回多轴复合属性的轴数量（标量类型返回 `0`；`Quat` 按 XYZ 欧拉角返回 `3`）。
     #[must_use]
     pub const fn axis_count(&self) -> usize {
         match self {
@@ -256,7 +204,6 @@ impl PropertyValue {
         }
     }
 
-    /// 导出该值对应的全部多轴分量列表（`Quat` 导出 XYZ 欧拉角（度））。
     #[must_use]
     pub fn axes(&self) -> Vec<(PropertyAxis, f64)> {
         match *self {
@@ -284,7 +231,6 @@ impl PropertyValue {
         }
     }
 
-    /// 读取指定轴的当前数值（对 `Quat` 返回对应欧拉角轴的度数）。
     #[must_use]
     pub fn axis_value(&self, axis: PropertyAxis) -> Option<f64> {
         match (self, axis) {
@@ -305,7 +251,6 @@ impl PropertyValue {
         }
     }
 
-    /// 返回修改单个轴分量后的新属性值（对 `Quat` 修改指定欧拉角轴并重新归一化为四元数）。
     #[must_use]
     pub fn with_axis_value(&self, axis: PropertyAxis, value: f64) -> Option<Self> {
         if !value.is_finite() {
@@ -336,7 +281,6 @@ impl PropertyValue {
         }
     }
 
-    /// 值列中绘制的文本。
     #[must_use]
     pub fn display(&self) -> String {
         match self {
@@ -380,23 +324,16 @@ impl PropertyValue {
     }
 }
 
-/// 单个属性行。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PropertyDesc {
-    /// 前导列中的标签。
     pub label: String,
-    /// 当前值。
     pub value: PropertyValue,
-    /// 重置后恢复的默认值。
     pub default: PropertyValue,
-    /// 编辑器类型。
     pub kind: PropertyKind,
-    /// 可选的工具提示 / 无障碍描述。
     pub description: String,
 }
 
 impl PropertyDesc {
-    /// 创建以 `value` 自身作为默认值的属性。
     #[must_use]
     pub fn new(label: impl Into<String>, value: PropertyValue) -> Self {
         Self {
@@ -408,34 +345,29 @@ impl PropertyDesc {
         }
     }
 
-    /// 指定编辑器类型。
     #[must_use]
     pub fn with_kind(mut self, kind: PropertyKind) -> Self {
         self.kind = kind;
         self
     }
 
-    /// 指定显式默认值。
     #[must_use]
     pub fn with_default(mut self, default: PropertyValue) -> Self {
         self.default = default;
         self
     }
 
-    /// 指定描述文本。
     #[must_use]
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
         self.description = description.into();
         self
     }
 
-    /// 当前值是否与默认值不同。
     #[must_use]
     pub fn is_modified(&self) -> bool {
         self.value != self.default
     }
 
-    /// 格式化后的值文本（数字包含单位）。
     #[must_use]
     pub fn value_text(&self) -> String {
         let mut text = self.value.display();
@@ -454,43 +386,29 @@ impl PropertyDesc {
     }
 }
 
-/// 属性网格过滤后的单行匹配详情。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FilteredPropertyRow {
-    /// 原分组中的属性行索引。
     pub row_index: usize,
-    /// 属性名称高亮字符区间。
     pub label_ranges: Vec<(usize, usize)>,
-    /// 属性描述高亮字符区间。
     pub description_ranges: Vec<(usize, usize)>,
-    /// 综合检索得分。
     pub score: u32,
 }
 
-/// 属性网格过滤后的分组匹配结果（保留所属分组）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FilteredPropertySection {
-    /// 原网格中的分组索引。
     pub section_index: usize,
-    /// 分组标题。
     pub title: String,
-    /// 分组标题高亮字符区间。
     pub title_ranges: Vec<(usize, usize)>,
-    /// 该分组下命中的属性行列表。
     pub rows: Vec<FilteredPropertyRow>,
 }
 
-/// 单个可折叠的属性分组。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PropertySection {
-    /// 分组标题。
     pub title: String,
-    /// 按顺序排列的属性行。
     pub rows: Vec<PropertyDesc>,
 }
 
 impl PropertySection {
-    /// 创建空分组。
     #[must_use]
     pub fn new(title: impl Into<String>) -> Self {
         Self {
@@ -499,7 +417,6 @@ impl PropertySection {
         }
     }
 
-    /// 向分组追加一行属性。
     #[must_use]
     pub fn with_row(mut self, property: PropertyDesc) -> Self {
         self.rows.push(property);
@@ -507,54 +424,42 @@ impl PropertySection {
     }
 }
 
-/// 属性网格的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PropertyGridDesc {
-    /// 整个网格矩形。
     pub rect: Rect,
-    /// 无障碍名称。
     pub label: String,
-    /// 前导标签列宽度。
     pub label_width: f32,
-    /// 统一行高。
     pub row_height: f32,
-    /// 分组标题行高度。
     pub header_height: f32,
-    /// 分组列表。
     pub sections: Vec<PropertySection>,
-    /// 绘制顺序键。
     pub z: u16,
 }
 
 impl PropertyGridDesc {
-    /// 创建带 140 px 标签列与 32 px 行高的属性网格。
     #[must_use]
     pub fn new(rect: Rect, sections: Vec<PropertySection>) -> Self {
         Self {
             rect,
             label: String::new(),
             label_width: 140.0,
-            row_height: 32.0,    // TableViewRowMinHeightMedium = 32
-            header_height: 32.0, // TableViewGroupHeaderMinHeightMedium = 32
+            row_height: 32.0,
+            header_height: 32.0,
             sections,
             z: 620,
         }
     }
 
-    /// 设置无障碍名称。
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self
     }
 
-    /// 总行数（包含已折叠分组）。
     #[must_use]
     pub fn row_count(&self) -> usize {
         self.sections.iter().map(|section| section.rows.len()).sum()
     }
 
-    /// 按属性名、分组标题与描述实时执行 [`SearchMatcher`] 过滤，并保留命中的所属分组。
     #[must_use]
     pub fn filter_sections(
         &self,
@@ -628,7 +533,6 @@ impl PropertyGridDesc {
         out
     }
 
-    /// 生成仅保留过滤命中属性及其所属分组的 [`PropertyGridDesc`] 视图。
     #[must_use]
     pub fn filtered_desc(&self, query: &str, matcher: &SearchMatcher) -> Self {
         if query.trim().is_empty() {
@@ -655,7 +559,6 @@ impl PropertyGridDesc {
         next
     }
 
-    /// 值单元格内的重置按钮矩形。
     #[must_use]
     pub fn reset_rect(&self, row: Rect) -> Rect {
         let size = (self.row_height * 0.5).min(16.0);
@@ -667,7 +570,6 @@ impl PropertyGridDesc {
         )
     }
 
-    /// 指定行的值单元格矩形。
     #[must_use]
     pub fn value_rect(&self, row: Rect) -> Rect {
         Rect::new(
@@ -678,7 +580,6 @@ impl PropertyGridDesc {
         )
     }
 
-    /// 计算多轴复合行内每个轴向的着色标签矩形与数值编辑矩形（严格避让右侧重置按钮）。
     #[must_use]
     pub fn axis_rects(&self, row: Rect, axis_count: usize) -> Vec<PropertyAxisRect> {
         let count = axis_count.min(4);
@@ -715,113 +616,67 @@ impl PropertyGridDesc {
     }
 }
 
-/// 多轴复合属性单轴的布局槽位。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PropertyAxisRect {
-    /// 对应分量轴。
     pub axis: PropertyAxis,
-    /// 该轴整体热区矩形（标签 + 数值）。
     pub slot_rect: Rect,
-    /// 左侧着色轴标签矩形（支持拖拽微调 scrub）。
     pub badge_rect: Rect,
-    /// 右侧数值显示/输入矩形。
     pub field_rect: Rect,
 }
 
-/// 属性网格可写编辑与拖拽微调事务事件（供上游合并为单条 Undo/Redo 命令）。
 #[derive(Clone, Debug, PartialEq)]
 pub enum PropertyEditEvent {
-    /// 开始拖拽微调（scrub），记录事务初始值。
     DragStarted {
-        /// 分组索引。
         section: usize,
-        /// 行索引。
         row: usize,
-        /// 正在微调的分量轴（标量数字为 `None`）。
         axis: Option<PropertyAxis>,
-        /// 事务开始时的原始值。
         initial_value: PropertyValue,
     },
-    /// 拖拽过程中的实时预览值更新（不入撤销栈）。
     ValuePreview {
-        /// 分组索引。
         section: usize,
-        /// 行索引。
         row: usize,
-        /// 正在微调的分量轴。
         axis: Option<PropertyAxis>,
-        /// 当前实时预览值。
         value: PropertyValue,
     },
-    /// 编辑或拖拽提交（上游应将 `[initial_value -> final_value]` 合并为单条撤销记录）。
     Committed {
-        /// 分组索引。
         section: usize,
-        /// 行索引。
         row: usize,
-        /// 提交的分量轴。
         axis: Option<PropertyAxis>,
-        /// 事务开始时的原始值。
         initial_value: PropertyValue,
-        /// 最终提交值。
         final_value: PropertyValue,
     },
-    /// 编辑或拖拽取消（上游应回滚至 `restored_value`）。
     Cancelled {
-        /// 分组索引。
         section: usize,
-        /// 行索引。
         row: usize,
-        /// 取消的分量轴。
         axis: Option<PropertyAxis>,
-        /// 回滚后的初始值。
         restored_value: PropertyValue,
     },
 }
 
-/// 当前正在进行的属性拖拽微调（scrub）会话。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActivePropertyScrub {
-    /// 分组索引。
     pub section: usize,
-    /// 行索引。
     pub row: usize,
-    /// 拖拽的分量轴（标量数字为 `None`）。
     pub axis: Option<PropertyAxis>,
-    /// 拖拽开始时的原始属性值（用于取消回滚与 Undo 起点）。
     pub initial_value: PropertyValue,
-    /// 当前最新预览值。
     pub current_value: PropertyValue,
-    /// 拖拽起始时的基准数值（对 `Quat` 为起始欧拉角分量，避免连续增量漂移）。
     pub initial_scalar: f64,
-    /// 对 `Quat` 记录起始欧拉角三元组，保证拖拽微调无万向锁累积漂移。
     pub initial_euler_deg: Option<[f64; 3]>,
-    /// 按下时的指针逻辑 X 坐标。
     pub start_x: f32,
-    /// 每像素逻辑增量灵敏度。
     pub sensitivity: f64,
 }
 
-/// 单个可见行的布局矩形信息。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PropertyRowLayout {
-    /// 分组索引。
     pub section: usize,
-    /// 分组内的行索引。
     pub row: usize,
-    /// 整行矩形。
     pub rect: Rect,
-    /// 标签单元格矩形。
     pub label_rect: Rect,
-    /// 值单元格矩形。
     pub value_rect: Rect,
-    /// 重置按钮触发区矩形。
     pub reset_rect: Rect,
-    /// 若该行为分组首行，则包含分组标题矩形。
     pub header: Option<Rect>,
 }
 
-/// 属性网格的可变状态。
 #[derive(Clone, Debug, Default)]
 pub struct PropertyGridState {
     collapsed: FxHashSet<usize>,
@@ -833,13 +688,11 @@ pub struct PropertyGridState {
 }
 
 impl PropertyGridState {
-    /// 创建全部展开的初始状态。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 切换分组折叠状态并返回新状态。
     pub fn toggle_section(&mut self, section: usize) -> bool {
         if !self.collapsed.remove(&section) {
             self.collapsed.insert(section);
@@ -849,68 +702,56 @@ impl PropertyGridState {
         }
     }
 
-    /// 查询分组是否处于折叠状态。
     #[must_use]
     pub fn is_collapsed(&self, section: usize) -> bool {
         self.collapsed.contains(&section)
     }
 
-    /// 选中单元格。
     pub fn select(&mut self, section: usize, row: usize) {
         self.selected = Some((section, row));
     }
 
-    /// 当前选中的单元格。
     #[must_use]
     pub fn selected(&self) -> Option<(usize, usize)> {
         self.selected
     }
 
-    /// 标记悬停行。
     pub fn hover(&mut self, cell: Option<(usize, usize)>) {
         self.hovered = cell;
     }
 
-    /// 当前悬停的单元格。
     #[must_use]
     pub fn hovered(&self) -> Option<(usize, usize)> {
         self.hovered
     }
 
-    /// 请求重置；调用方通过 [`Self::take_reset`] 消费该请求。
     pub fn reset_row(&mut self, section: usize, row: usize) {
         self.reset = Some((section, row));
     }
 
-    /// 取出待处理的重置请求。
     pub fn take_reset(&mut self) -> Option<(usize, usize)> {
         self.reset.take()
     }
 
-    /// 查看当前是否处于拖拽微调会话。
     #[must_use]
     pub const fn is_scrubbing(&self) -> bool {
         self.active_scrub.is_some()
     }
 
-    /// 返回当前活跃拖拽微调会话的只读引用。
     #[must_use]
     pub const fn active_scrub(&self) -> Option<&ActivePropertyScrub> {
         self.active_scrub.as_ref()
     }
 
-    /// 查看尚未消费的编辑/拖拽事务事件切片。
     #[must_use]
     pub fn pending_events(&self) -> &[PropertyEditEvent] {
         &self.pending_events
     }
 
-    /// 取出并清空所有待处理的编辑/拖拽事务事件。
     pub fn drain_events(&mut self) -> Vec<PropertyEditEvent> {
         std::mem::take(&mut self.pending_events)
     }
 
-    /// 开始标量或指定多轴分量的拖拽微调（scrub）事务，并发射 [`PropertyEditEvent::DragStarted`]。
     pub fn begin_scrub(
         &mut self,
         section: usize,
@@ -964,7 +805,6 @@ impl PropertyGridState {
         true
     }
 
-    /// 更新当前拖拽微调的指针位置，计算最新预览值并发射 [`PropertyEditEvent::ValuePreview`]。
     pub fn update_scrub(&mut self, pointer_x: f32) -> Option<PropertyValue> {
         if !pointer_x.is_finite() {
             return None;
@@ -992,7 +832,6 @@ impl PropertyGridState {
         Some(next_value)
     }
 
-    /// 提交当前拖拽微调事务，发射 [`PropertyEditEvent::Committed`] 并返回最终值。
     pub fn commit_scrub(&mut self) -> Option<PropertyValue> {
         let scrub = self.active_scrub.take()?;
         let final_value = scrub.current_value.clone();
@@ -1006,7 +845,6 @@ impl PropertyGridState {
         Some(final_value)
     }
 
-    /// 取消当前拖拽微调事务，恢复初始值并发射 [`PropertyEditEvent::Cancelled`]。
     pub fn cancel_scrub(&mut self) -> Option<PropertyValue> {
         let scrub = self.active_scrub.take()?;
         let restored_value = scrub.initial_value.clone();
@@ -1019,7 +857,6 @@ impl PropertyGridState {
         Some(restored_value)
     }
 
-    /// 直接提交一次非拖拽编辑（如键盘输入确认），发射 [`PropertyEditEvent::Committed`]。
     pub fn commit_direct_edit(
         &mut self,
         section: usize,
@@ -1038,7 +875,6 @@ impl PropertyGridState {
         });
     }
 
-    /// 取消一次非拖拽编辑，发射 [`PropertyEditEvent::Cancelled`]。
     pub fn cancel_direct_edit(
         &mut self,
         section: usize,
@@ -1054,7 +890,6 @@ impl PropertyGridState {
         });
     }
 
-    /// 在 `desc` 内布局所有可见行。
     #[must_use]
     pub fn layout(&self, desc: &PropertyGridDesc) -> Vec<PropertyRowLayout> {
         let mut out = Vec::new();
@@ -1103,43 +938,32 @@ impl PropertyGridState {
     }
 }
 
-/// 属性网格绘制所用的颜色槽位。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PropertyGridTokens {
-    /// 网格表面背景。
     pub background: Token,
-    /// 分组标题。
     pub header: Token,
-    /// 标签文本。
     pub label: Token,
-    /// 值文本。
     pub value: Token,
-    /// 已修改标记。
     pub modified: Token,
-    /// 行分隔线。
     pub rule: Token,
-    /// 选中单元格。
     pub selected: Token,
 }
 
 impl PropertyGridTokens {
-    /// 标准配色集。
     #[must_use]
     pub fn standard() -> Self {
         Self {
-            // 默认透明透出父级底板，保留容器背景图元槽位。
             background: Token::NONE,
             header: Token::HEADER_BG,
             label: Token::TEXT_SECONDARY,
             value: Token::TEXT_PRIMARY,
             modified: Token::PRIMARY,
             rule: Token::DIVIDER,
-            selected: Token::NAV_SELECTED, // Fluent 2 选中行浅底（ADR-0127）
+            selected: Token::NAV_SELECTED,
         }
     }
 }
 
-/// 输出所有可见行及其分组标题。
 #[must_use]
 pub fn emit_property_grid(
     node: u64,
@@ -1182,7 +1006,6 @@ pub fn emit_property_grid(
             },
             desc.z + 1,
         ));
-        // 属性网格不跟踪单行按压态，传 pressed = false 避免按压非选中行误微缩已选行竖条。
         push_selection_indicator(
             &mut primitives,
             row.rect,
@@ -1205,7 +1028,6 @@ pub fn emit_property_grid(
             .and_then(|section| section.rows.get(row.row))
         {
             if property.is_modified() {
-                // 右移至 +8.0px，确保与左侧 x+2..5px 选中指示条保持 >= 3.0px 净空。
                 let dot = Rect::new(
                     row.label_rect.origin.x + 8.0,
                     row.label_rect.origin.y + (row.label_rect.size.y - 5.0) * 0.5,
@@ -1214,12 +1036,10 @@ pub fn emit_property_grid(
                 );
                 primitives.push(surface(dot, 2.5, tokens.modified, desc.z + 3));
             }
-            // 重置按钮底色保持固定槽位：悬停仅改变其不透明度，不改变图元数量。
-            //
             let mut reset = surface(
                 row.reset_rect.inflate(3.0),
-                4.0,                 // ControlCornerRadius = 4
-                Token::CONTROL_FILL, // ControlFillColorDefault
+                4.0,
+                Token::CONTROL_FILL,
                 desc.z + 3,
             );
             reset.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
@@ -1231,7 +1051,6 @@ pub fn emit_property_grid(
                 },
             );
             primitives.push(reset);
-            // 多轴属性发射恒定数量的轴向着色标签底板（数量仅由值类型轴数决定，不随交互态变化）。
             let axis_count = property.value.axis_count();
             if axis_count > 0 {
                 for axis_slot in desc.axis_rects(row.rect, axis_count) {
@@ -1363,32 +1182,27 @@ pub fn emit_property_grid(
     out
 }
 
-/// 属性网格分组标题的确定性子节点键。
 #[must_use]
 pub const fn property_section_node(base: u64, section: usize) -> u64 {
     base ^ (0x5047_5300_u64 | (section as u64 + 1))
 }
 
-/// 属性网格行的确定性子节点键。
 #[must_use]
 pub const fn property_row_node(base: u64, section: usize, row: usize) -> u64 {
     base ^ (((section as u64 + 1) << 20) | (row as u64 + 1))
 }
 
-/// 属性行恢复默认按钮的确定性子节点键。
 #[must_use]
 pub const fn property_reset_node(base: u64, section: usize, row: usize) -> u64 {
     base ^ 0x5047_5200_0000_u64 ^ (((section as u64 + 1) << 20) | (row as u64 + 1))
 }
 
-/// 多轴属性单轴热区的确定性子节点键。
 #[must_use]
 pub const fn property_axis_node(base: u64, section: usize, row: usize, axis_index: usize) -> u64 {
     base ^ 0x5047_4100_0000_u64
         ^ (((section as u64 + 1) << 24) | ((row as u64 + 1) << 4) | ((axis_index as u64) & 0xF))
 }
 
-/// 实心线段图元。
 fn line(rect: Rect, color: Token, z: u16) -> GpuPrimitiveInstance {
     instance(
         rect,
@@ -1575,14 +1389,12 @@ mod tests {
         );
         let matcher = SearchMatcher::new();
 
-        // 按描述过滤，保留所属分组 Transform
         let by_desc = grid.filter_sections("alpha", &matcher);
         assert_eq!(by_desc.len(), 1);
         assert_eq!(by_desc[0].title, "Transform");
         assert_eq!(by_desc[0].rows.len(), 1);
         assert_eq!(by_desc[0].rows[0].row_index, 0);
 
-        // 按分组名过滤，保留 Appearance 分组及其子行
         let by_group = grid.filtered_desc("appear", &matcher);
         assert_eq!(by_group.sections.len(), 1);
         assert_eq!(by_group.sections[0].title, "Appearance");
@@ -1747,7 +1559,6 @@ mod tests {
         );
         assert_eq!(out_idle.primitives.len(), out_pressed.primitives.len());
 
-        // 验证 X/Y/Z/W 轴向着色令牌全部被发射，且无硬编码颜色。
         for token in [Token::ERROR, Token::SUCCESS, Token::PRIMARY, Token::WARNING] {
             assert!(
                 out_idle
@@ -1758,7 +1569,6 @@ mod tests {
             );
         }
 
-        // 2 + 3 + 3 + 4 = 12 个轴向子热区均已注册。
         let axis_key = property_axis_node(42, 0, 3, PropertyAxis::W.index());
         assert!(out_idle.sub_hits.iter().any(|sc| sc.node == axis_key));
     }
@@ -1768,7 +1578,6 @@ mod tests {
         let mut state = PropertyGridState::new();
         let initial_pos = PropertyValue::Vec3([1.0, 2.0, 3.0]);
 
-        // 1. Vec3 Y 轴拖拽微调并提交（供上游合并为单条 Undo）。
         assert!(state.begin_scrub(0, 0, Some(PropertyAxis::Y), initial_pos.clone(), 100.0, 0.5));
         assert!(state.is_scrubbing());
         let preview = state.update_scrub(110.0).expect("preview value");
@@ -1808,7 +1617,6 @@ mod tests {
             }
         );
 
-        // 2. Quat 欧拉角拖拽微调后取消，精确回滚至初始四元数。
         let initial_q = PropertyValue::Quat(euler_deg_to_quat([0.0, 30.0, 0.0]));
         assert!(state.begin_scrub(0, 1, Some(PropertyAxis::Y), initial_q.clone(), 50.0, 1.0));
         let preview_q = state.update_scrub(95.0).expect("quat preview");

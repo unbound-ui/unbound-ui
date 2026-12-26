@@ -1,5 +1,3 @@
-//! ADR-0064 原子键帽 `Kbd`、渐进降级 `ShortcutHint` 与 `ShortcutKeyVisual` 契约测试。
-
 use std::collections::HashSet;
 
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimFlags, PrimType};
@@ -69,7 +67,6 @@ fn q5_q9_kbd_single_char_min_width_and_long_key_expansion() {
         ] {
             assert!((size.height() - expected_h).abs() < 0.01);
 
-            // 单字符键帽：width >= height
             let single = KbdContent::Text("A".to_owned());
             let single_w = single.measure_width(size, Some(ctx));
             assert!(
@@ -78,7 +75,6 @@ fn q5_q9_kbd_single_char_min_width_and_long_key_expansion() {
                 size.height()
             );
 
-            // 长功能键：Backspace 与 PageUp 宽度自然撑开且显著大于单字符，且不截断
             for long_key in ["Backspace", "PageUp"] {
                 let content = KbdContent::Text(long_key.to_owned());
                 let long_w = content.measure_width(size, Some(ctx));
@@ -213,7 +209,6 @@ fn issue_1985_kbd_flat_fluent2_and_plain_shortcut_hint_contract() {
     use unbound_theme::Token;
     use unbound_widgets::PointerPhase;
 
-    // 1. Subtle 与 Outline 移除 OUTLINE_STRONG 3D 唇边，改用 CONTROL_STROKE 细描边与 TEXT_SECONDARY 文本。
     for variant in [KbdVariant::Subtle, KbdVariant::Outline] {
         let (_fill, border, lip, text) = variant.resolve_tokens(false);
         assert_eq!(
@@ -231,8 +226,6 @@ fn issue_1985_kbd_flat_fluent2_and_plain_shortcut_hint_contract() {
         assert_ne!(border, Token::OUTLINE_STRONG);
     }
 
-    // 2. Plain 变体在 ShortcutHint 中渲染纯 TEXT_SECONDARY 弱文本（无键帽外框/底板），
-    //    并完整保留 4 级 available_width 渐进降级、英文 A11yNode 与 24 态图元数恒定。
     let spec = parse_shortcut_str("Ctrl+K, Ctrl+S / Ctrl+Shift+P")
         .expect("complex shortcut should parse")
         .with_phase(Some(TriggerPhase::Hold));
@@ -275,7 +268,6 @@ fn issue_1985_kbd_flat_fluent2_and_plain_shortcut_hint_contract() {
                 && a11y_label.contains("Hold")
         );
 
-        // 24 态图元数恒定校验（含启用与禁用态）。
         let expected_count = full_out.primitives.len();
         for phase in [
             PointerPhase::Idle,
@@ -306,7 +298,6 @@ fn issue_1985_kbd_flat_fluent2_and_plain_shortcut_hint_contract() {
             }
         }
 
-        // 连续缩小 available_width，验证 Plain 完整经过 4 级渐进降级。
         let mut observed_levels = Vec::new();
         let mut w = full_layout.bounds.size.x + 12.0;
         while w >= 0.0 {
@@ -335,7 +326,6 @@ fn issue_1985_kbd_flat_fluent2_and_plain_shortcut_hint_contract() {
 
 #[test]
 fn q4_q8_q10_shortcut_hint_four_stage_degradation_and_no_overflow_or_overlap() {
-    // 复杂提示：多组备选 + 多步连击 + TriggerPhase::Hold
     let spec = parse_shortcut_str("Ctrl+K, Ctrl+S / Ctrl+Shift+P")
         .expect("complex shortcut should parse")
         .with_phase(Some(TriggerPhase::Hold));
@@ -344,7 +334,6 @@ fn q4_q8_q10_shortcut_hint_four_stage_degradation_and_no_overflow_or_overlap() {
     let base_rect = Rect::new(origin.x, origin.y, 600.0, KbdSize::Sm.height());
 
     with_text_ctx(|ctx| {
-        // 先测量完整宽度（本测试显式验证 Subtle 键帽盒体不压扁与 4 级渐进降级）
         let full_desc = ShortcutHintDesc::from_spec(base_rect, spec.clone())
             .with_dialect(KeyDisplayDialect::Windows)
             .with_size(KbdSize::Sm)
@@ -353,7 +342,6 @@ fn q4_q8_q10_shortcut_hint_four_stage_degradation_and_no_overflow_or_overlap() {
         assert_eq!(full_layout.level, ShortcutHintDegradeLevel::Full);
         let full_width = full_layout.bounds.size.x;
 
-        // 连续缩小 available_width，验证严格单调演进 Full -> CompactSymbols -> PrimaryOnly -> Hidden
         let mut observed_levels = Vec::new();
         let mut representative_widths: [Option<f32>; 4] = [None, None, None, None];
 
@@ -389,7 +377,6 @@ fn q4_q8_q10_shortcut_hint_four_stage_degradation_and_no_overflow_or_overlap() {
                 _ => {}
             }
 
-            // 在非 Hidden 状态下，校验几何不超宽、无压扁、无重叠
             if !layout.is_hidden() {
                 let out = emit_shortcut_hint(30, &probe_desc, ControlState::default(), Some(ctx));
                 assert!(out.hit.is_none(), "ShortcutHint must be hit-transparent");
@@ -408,7 +395,6 @@ fn q4_q8_q10_shortcut_hint_four_stage_degradation_and_no_overflow_or_overlap() {
                     );
                 }
 
-                // 独立校验每个键帽未被压扁且两两水平不重叠
                 for cap in &layout.caps {
                     assert!(
                         cap.rect.size.x >= cap.size.height() - 0.01,
@@ -447,7 +433,6 @@ fn q4_q8_q10_shortcut_hint_four_stage_degradation_and_no_overflow_or_overlap() {
             "degradation ladder must progress strictly Full -> CompactSymbols -> PrimaryOnly -> Hidden"
         );
 
-        // 验证 4 个代表性宽度均已命中
         for (idx, rw) in representative_widths.iter().enumerate() {
             assert!(
                 rw.is_some(),
@@ -455,7 +440,6 @@ fn q4_q8_q10_shortcut_hint_four_stage_degradation_and_no_overflow_or_overlap() {
             );
         }
 
-        // 验证极窄时 OverflowPolicy::Hide vs OverflowPolicy::Visible 与 A11yNode 完整性
         let narrow = 8.0_f32;
         let hide_desc = ShortcutHintDesc::from_spec(
             Rect::new(origin.x, origin.y, narrow, KbdSize::Sm.height()),
@@ -652,7 +636,6 @@ fn issue_2080_kbd_and_shortcut_hint_dual_path_cjk_zero_overflow_and_geometric_ce
         let cap_w = cap_prim.size[0];
         let cap_h = cap_prim.size[1];
 
-        // ADR-0101: min_width >= height, corner radius == CONTROL_RADIUS (4.0)
         assert!(
             cap_w >= size.height() - 0.01,
             "{path_tag} {size:?} '{label}': cap_w={cap_w} < height={}",
@@ -715,7 +698,6 @@ fn issue_2080_kbd_and_shortcut_hint_dual_path_cjk_zero_overflow_and_geometric_ce
         );
     };
 
-    // 1. TextCtx 路径：单键帽 + 组合快捷键
     with_text_ctx(|ctx| {
         for size in [KbdSize::Xs, KbdSize::Sm, KbdSize::Md] {
             for label in samples {
@@ -771,7 +753,6 @@ fn issue_2080_kbd_and_shortcut_hint_dual_path_cjk_zero_overflow_and_geometric_ce
             .filter(|p| matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor))
             .collect();
         assert!(!glyph_prims.is_empty());
-        // 验证每个键帽内的字形组整体垂直与水平居中。
         for cap in &hint_layout.caps {
             let cap_glyphs: Vec<_> = glyph_prims
                 .iter()
@@ -798,7 +779,6 @@ fn issue_2080_kbd_and_shortcut_hint_dual_path_cjk_zero_overflow_and_geometric_ce
         }
     });
 
-    // 2. Shaper 路径（使用真实 TextEngine + GlyphCache 模拟 TextSystem::shape_line）
     let mut engine = TextEngine::new();
     let mut cache = GlyphCache::new();
     let mut real_shaper = |text: &str, origin: Vec2, font_size: f32| {
@@ -891,7 +871,6 @@ fn issue_2266_shortcut_hint_defaults_to_plain_while_kbd_stays_subtle_and_plain_f
     use unbound_theme::Token;
     use unbound_widgets::PointerPhase;
 
-    // 1. 底层原子键帽原语维持 Subtle 默认，ShortcutHint 默认切换为 Plain。
     assert_eq!(KbdVariant::default(), KbdVariant::Subtle);
     let default_kbd = KbdDesc::new(Rect::new(0.0, 0.0, 28.0, KbdSize::Sm.height()), "K");
     assert_eq!(default_kbd.variant, KbdVariant::Subtle);
@@ -910,7 +889,6 @@ fn issue_2266_shortcut_hint_defaults_to_plain_while_kbd_stays_subtle_and_plain_f
     assert_eq!(parsed_hint.variant, KbdVariant::Plain);
 
     with_text_ctx(|ctx| {
-        // 2. Plain 单键帽在 24 态下图元数恒定，且 `!disabled && focused` 升级前景至 TEXT_PRIMARY。
         let plain_kbd = KbdDesc::sized_at(Vec2::new(12.0, 8.0), "Ctrl", KbdSize::Xs)
             .with_variant(KbdVariant::Plain);
         let idle_kbd_out =
@@ -1077,7 +1055,6 @@ fn issue_2266_multi_row_menu_aligns_shortcut_column_left_and_isolates_narrow_hid
             );
         }
 
-        // 极窄容器：超长多步快捷键触发单行隐藏并回收全宽，同列短快捷键保持对齐起点不受影响。
         let chord_spec = parse_shortcut_str("Ctrl+K, Ctrl+S").expect("Ctrl+K, Ctrl+S should parse");
         let mid_compact_w = ShortcutHintDesc::from_spec(Rect::ZERO, mid_spec.clone())
             .with_dialect(KeyDisplayDialect::CompactSymbols)
@@ -1148,7 +1125,6 @@ fn issue_2266_multi_row_menu_aligns_shortcut_column_left_and_isolates_narrow_hid
         );
         assert!(narrow_mid_hint.rect.max().x <= narrow_right + 0.01);
 
-        // 端到端 Menu 发射验证：不同长度快捷键（Ctrl+, vs Ctrl+Shift+P）左侧首字形严格对齐。
         let items = vec![
             MenuItem::action("Settings").with_shortcut("Ctrl+,"),
             MenuItem::action("Command Palette").with_shortcut("Ctrl+Shift+P"),

@@ -1,5 +1,4 @@
-//! lang-allow: 中文注释与文档
-//! 表单状态双向绑定（Form State Binding）与受控同步集成测试。
+// lang-allow: 中文注释与文档
 
 use unbound_app::prelude::*;
 use unbound_math::Vec2;
@@ -31,7 +30,6 @@ impl Application for FormApp {
         _event: AppEvent,
         _ctx: &mut AppContext,
     ) -> EventOutcome {
-        // 刻意保持空白：完全不在 reduce() 中编写任何表单状态提取与反向赋值
         EventOutcome::new(DirtyFlags::NONE)
     }
 
@@ -64,7 +62,6 @@ fn test_text_input_bound_automatic_sync() {
 
     assert_eq!(runtime.state().username, "Alice");
 
-    // 聚焦文本框（点击在文本末尾）并输入字符
     let _ = runtime.dispatch(AppEvent::PointerDown {
         pos: Vec2::new(100.0, 10.0),
         button: PointerButton::Left,
@@ -76,7 +73,6 @@ fn test_text_input_bound_automatic_sync() {
         text: " in Wonderland".to_owned(),
     });
 
-    // 校验：无需 reduce() 中任何手动赋值，应用状态已自动更新！
     assert!(dirty.contains(DirtyFlags::ALL));
     assert_eq!(runtime.state().username, "Alice in Wonderland");
 }
@@ -89,7 +85,6 @@ fn test_slider_bound_automatic_sync() {
 
     assert_eq!(runtime.state().volume, 50.0);
 
-    // 模拟点击滑块特定位置
     let dirty = runtime.dispatch(AppEvent::PointerDown {
         pos: Vec2::new(80.0, 50.0),
         button: PointerButton::Left,
@@ -109,7 +104,6 @@ fn test_switch_bound_automatic_sync() {
 
     assert!(!runtime.state().enabled);
 
-    // 模拟点击开关
     let dirty = runtime.dispatch(AppEvent::PointerDown {
         pos: Vec2::new(10.0, 100.0),
         button: PointerButton::Left,
@@ -127,12 +121,10 @@ fn test_controlled_text_sync_preserving_cursor() {
     runtime.invalidate();
     let _ = runtime.frame(0.016);
 
-    // 外部修改业务状态
     runtime.state_mut().username = "Bob The Builder".to_owned();
     runtime.invalidate();
     let _ = runtime.frame(0.016);
 
-    // 验证局部 TextEditState 已被 TextInputDesc::sync_state 平滑同步
     assert_eq!(
         runtime.context().text_input_value(1001),
         Some("Bob The Builder".to_owned())
@@ -145,7 +137,6 @@ fn test_app_context_sync_helpers() {
     runtime.invalidate();
     let _ = runtime.frame(0.016);
 
-    // 聚焦输入框
     let _ = runtime.dispatch(AppEvent::PointerDown {
         pos: Vec2::new(10.0, 10.0),
         button: PointerButton::Left,
@@ -158,7 +149,6 @@ fn test_app_context_sync_helpers() {
     assert!(changed);
     assert_eq!(local_text, "Alice");
 
-    // 未发生变化时返回 false
     assert!(!runtime.context().sync_text(1001, &mut local_text));
 }
 
@@ -263,7 +253,6 @@ fn test_bound_controls_do_not_emit_on_first_frame_mount() {
         "首帧挂载绝不应反向发射 *_bound 变更回调"
     );
 
-    // 再次空转重绘一帧，依然零反向发射
     runtime.invalidate();
     let _ = runtime.frame(0.016);
     assert_eq!(

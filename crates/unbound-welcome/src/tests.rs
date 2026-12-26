@@ -1,5 +1,4 @@
-//! lang-allow: 双语开始页核心单测
-//! `unbound-welcome` 纯内存零 I/O 核心单元测试。
+// lang-allow: 双语开始页核心单测
 
 use unbound_app::i18n::Locale;
 use unbound_icons::FluentIcon;
@@ -144,12 +143,10 @@ fn action_decoder_roundtrips_all_controls_and_rejects_disabled_or_foreign_keys()
     let model = sample_model();
     let state = WelcomeViewState::from_model(&model);
 
-    // 编解码基础魔数一致性校验。
     let raw = encode_action_key(0x0042, 0x1234_5678);
     assert_eq!(decode_action_key(raw), Some((0x0042, 0x1234_5678)));
     assert_eq!(decode_action_key(0x1111_0000_0000_0001), None);
 
-    // 分组折叠键。
     assert_eq!(
         WelcomeActionDecoder::decode(WelcomeActionDecoder::section_toggle_key(0), &model, &state),
         Some(WelcomeEvent::SectionToggled {
@@ -165,7 +162,6 @@ fn action_decoder_roundtrips_all_controls_and_rejects_disabled_or_foreign_keys()
         })
     );
 
-    // 卡片开关、动作卡片、自定义槽与禁用卡片。
     assert_eq!(
         WelcomeActionDecoder::decode(WelcomeActionDecoder::card_toggle_key(0, 0), &model, &state),
         Some(WelcomeEvent::CardToggled {
@@ -190,7 +186,6 @@ fn action_decoder_roundtrips_all_controls_and_rejects_disabled_or_foreign_keys()
         None
     );
 
-    // 快捷操作与禁用项。
     assert_eq!(
         WelcomeActionDecoder::decode(WelcomeActionDecoder::quick_action_key(0), &model, &state),
         Some(WelcomeEvent::QuickActionTriggered(
@@ -202,7 +197,6 @@ fn action_decoder_roundtrips_all_controls_and_rejects_disabled_or_foreign_keys()
         None
     );
 
-    // 底栏控件。
     assert_eq!(
         WelcomeActionDecoder::decode(WELCOME_SHOW_ON_STARTUP_KEY, &model, &state),
         Some(WelcomeEvent::ShowOnStartupChanged(true))
@@ -228,7 +222,6 @@ fn reducer_mutates_in_memory_state_deterministically_and_leaves_intent_events_pu
     let mut model = sample_model();
     let mut state = WelcomeViewState::from_model(&model);
 
-    // 切换卡片开关。
     let changed = apply_welcome_event(
         &mut model,
         &mut state,
@@ -244,7 +237,6 @@ fn reducer_mutates_in_memory_state_deterministically_and_leaves_intent_events_pu
     );
     assert_eq!(state.focused_item_id.as_deref(), Some("setup.auto_sync"));
 
-    // 重复相同值应幂等返回 false。
     assert!(!apply_welcome_event(
         &mut model,
         &mut state,
@@ -254,7 +246,6 @@ fn reducer_mutates_in_memory_state_deterministically_and_leaves_intent_events_pu
         },
     ));
 
-    // 切换分组展开态。
     assert!(apply_welcome_event(
         &mut model,
         &mut state,
@@ -265,7 +256,6 @@ fn reducer_mutates_in_memory_state_deterministically_and_leaves_intent_events_pu
     ));
     assert!(!state.is_section_expanded("setup"));
 
-    // 切换「启动时显示」。
     assert!(apply_welcome_event(
         &mut model,
         &mut state,
@@ -273,7 +263,6 @@ fn reducer_mutates_in_memory_state_deterministically_and_leaves_intent_events_pu
     ));
     assert!(model.footer.show_on_startup);
 
-    // 意图型事件仅更新逻辑焦点，不修改模型数据。
     assert!(!apply_welcome_event(
         &mut model,
         &mut state,
@@ -387,7 +376,6 @@ fn seven_locale_strings_are_complete_and_support_cow_overrides() {
     assert_eq!(fr.close_label, "Fermer");
     assert_eq!(fr.recent_items_title, "Projets récents");
 
-    // 7 语种主文案应互相独立，避免静默回退英文或简体中文。
     assert_ne!(zh_tw.page_landmark_label, zh.page_landmark_label);
     assert_ne!(zh_tw.recent_items_title, zh.recent_items_title);
     assert_ne!(ja.primary_action_label, en.primary_action_label);
@@ -410,8 +398,6 @@ fn seven_locale_strings_are_complete_and_support_cow_overrides() {
     assert_eq!(custom.quick_actions_title, "Shortcuts");
     assert_eq!(custom.close_label, "Dismiss");
 }
-
-// ── 无头渲染、双布局几何、宽窄窗断点、指针命中、扩展钩子、键盘焦点与无障碍语义测试 ──
 
 #[test]
 fn headless_dual_layout_and_responsive_breakpoints_render_without_overlap() {
@@ -460,7 +446,6 @@ fn headless_dual_layout_and_responsive_breakpoints_render_without_overlap() {
         }
     }
 
-    // 1. 宽窗 WorkspaceTab：两张卡片并排（同行不同列且互不重叠），内容列宽度不超过 Tab 上限。
     let mut wide_tab = AppRuntime::new(
         LayoutHarnessApp {
             mode: WelcomeLayoutMode::WorkspaceTab,
@@ -488,7 +473,6 @@ fn headless_dual_layout_and_responsive_breakpoints_render_without_overlap() {
         "side-by-side cards must not overlap horizontally"
     );
 
-    // 2. 窄窗 WorkspaceTab：自动折叠为单列垂直堆叠，互不重叠且不溢出视口。
     let mut narrow_tab = AppRuntime::new(
         LayoutHarnessApp {
             mode: WelcomeLayoutMode::WorkspaceTab,
@@ -512,7 +496,6 @@ fn headless_dual_layout_and_responsive_breakpoints_render_without_overlap() {
         "narrow cards must stay within viewport width"
     );
 
-    // 3. StandaloneCentered 模式：限宽收窄至独立页宽度并水平居中。
     let mut standalone = AppRuntime::new(
         LayoutHarnessApp {
             mode: WelcomeLayoutMode::StandaloneCentered,
@@ -622,7 +605,6 @@ fn headless_hooks_pointer_hit_keyboard_focus_and_a11y_semantics_work_end_to_end(
     let mut rt = AppRuntime::new(InteractiveWelcomeApp, Vec2::new(1120.0, 900.0));
     let _ = rt.frame(0.0);
 
-    // 1. 验证自定义扩展钩子成功注入卡片尾部与分组扩展槽。
     assert!(
         rt.widget_rect(HOOK_CARD_BTN_KEY).is_some(),
         "custom card trailing hook button must be laid out"
@@ -632,7 +614,6 @@ fn headless_hooks_pointer_hit_keyboard_focus_and_a11y_semantics_work_end_to_end(
         "custom section extra hook button must be laid out"
     );
 
-    // 2. 指针点击卡片开关与「启动时显示」勾选框，验证动作解码与状态归约闭环。
     let toggle_key = WelcomeActionDecoder::card_toggle_key(0, 0);
     let toggle_rect = rt.widget_rect(toggle_key).expect("toggle switch rect");
     let toggle_center = Vec2::new(
@@ -664,7 +645,6 @@ fn headless_hooks_pointer_hit_keyboard_focus_and_a11y_semantics_work_end_to_end(
     let _ = rt.frame(0.0);
     assert!(rt.state().0.footer.show_on_startup);
 
-    // 3. 键盘焦点流转：Tab 进入交互控件，且聚焦主操作按钮后按 Enter 发射 PrimaryActionTriggered。
     let _ = rt.key(AppKey::Tab, true, Modifiers::default());
     let _ = rt.frame(0.0);
     assert!(
@@ -683,7 +663,6 @@ fn headless_hooks_pointer_hit_keyboard_focus_and_a11y_semantics_work_end_to_end(
         "Enter on focused primary action button must emit PrimaryActionTriggered"
     );
 
-    // 4. 验证 F6 地标作用域与 AccessKit 无障碍语义树（中文 Region 标签）。
     let sections_landmark = ScopeId::from_raw(mix_key(mix_key(ROOT_KEY, 0x5745_2000), 0x00f6));
     rt.focus_node(Some(toggle_key));
     assert!(rt.context().is_focus_within(sections_landmark));
@@ -768,7 +747,6 @@ fn wizard_model_state_and_action_decoder_handle_steps_and_boundaries() {
     assert!(model.is_wizard());
     assert_eq!(model.step_count(), 3);
 
-    // Serde roundtrip preserves steps.
     let json = serde_json::to_string(&model).expect("serialize wizard model");
     let restored: WelcomePageModel = serde_json::from_str(&json).expect("deserialize wizard model");
     assert_eq!(restored.steps.len(), 3);
@@ -778,7 +756,6 @@ fn wizard_model_state_and_action_decoder_handle_steps_and_boundaries() {
     assert_eq!(state.current_step, 0);
     assert_eq!(state.step_count(), 3);
 
-    // Step 0: prev -> None, next -> StepChanged(1), step_key(2) -> StepChanged(2), out-of-range -> None.
     assert_eq!(
         WelcomeActionDecoder::decode(WELCOME_WIZARD_PREV_KEY, &model, &state),
         None
@@ -802,7 +779,6 @@ fn wizard_model_state_and_action_decoder_handle_steps_and_boundaries() {
         ))
     );
 
-    // Boundary clamping on set_step & apply_welcome_event.
     assert!(apply_welcome_event(
         &mut model,
         &mut state,
@@ -810,7 +786,6 @@ fn wizard_model_state_and_action_decoder_handle_steps_and_boundaries() {
     ));
     assert_eq!(state.current_step, 1);
 
-    // Step 1 toggle card decoding & reduction inside wizard step.
     let toggle_ev =
         WelcomeActionDecoder::decode(WelcomeActionDecoder::card_toggle_key(0, 0), &model, &state)
             .expect("step 1 card toggle must decode");
@@ -823,7 +798,6 @@ fn wizard_model_state_and_action_decoder_handle_steps_and_boundaries() {
     );
     assert!(apply_welcome_event(&mut model, &mut state, &toggle_ev));
 
-    // Jump to last step (clamped if >= len).
     assert!(apply_welcome_event(
         &mut model,
         &mut state,
@@ -899,7 +873,6 @@ fn headless_wizard_layout_switch_a11y_tiles_and_footer_navigation_work_end_to_en
     let mut rt = AppRuntime::new(WizardApp, Vec2::new(1280.0, 900.0));
     let _ = rt.frame(0.0);
 
-    // 1. 居中单列限宽 680-720px。
     let surface_rect = rt
         .widget_rect(mix_key(ROOT_KEY, 0x5745_c001))
         .expect("wizard surface must lay out");
@@ -910,7 +883,6 @@ fn headless_wizard_layout_switch_a11y_tiles_and_footer_navigation_work_end_to_en
         DEFAULT_WELCOME_MAX_WIDTH_WIZARD
     );
 
-    // 2. Step 0：2x2 整卡可点击快捷瓷贴，零重叠且等高；底栏有 Skip + Next，无 Back / Close。
     let qa0 = rt
         .widget_rect(WelcomeActionDecoder::quick_action_key(0))
         .expect("qa0 tile");
@@ -930,7 +902,6 @@ fn headless_wizard_layout_switch_a11y_tiles_and_footer_navigation_work_end_to_en
         "row tiles must have equal height"
     );
 
-    // 点击瓷贴整卡触发 QuickActionTriggered。
     let qa0_center = Vec2::new(qa0.center().x, qa0.center().y);
     let _ = rt.pointer_move(qa0_center);
     let _ = rt.pointer_down(qa0_center, PointerButton::Left);
@@ -949,7 +920,6 @@ fn headless_wizard_layout_switch_a11y_tiles_and_footer_navigation_work_end_to_en
         .widget_rect(WELCOME_WIZARD_NEXT_KEY)
         .expect("next button on step 0");
 
-    // 3. 点击「下一步」进入 Step 1（卡片流 + 隐藏视觉标签开关 + AccessKit 完整名称）。
     let next_center = Vec2::new(next_rect.center().x, next_rect.center().y);
     let _ = rt.pointer_move(next_center);
     let _ = rt.pointer_down(next_center, PointerButton::Left);
@@ -957,7 +927,6 @@ fn headless_wizard_layout_switch_a11y_tiles_and_footer_navigation_work_end_to_en
     let _ = rt.frame(0.0);
     assert_eq!(rt.state().1.current_step, 1);
 
-    // Step 1 单列卡片，min_height >= 69px，互不重叠。
     let c0 = rt
         .widget_rect(mix_key(ROOT_KEY, 0x5745_3000))
         .expect("step 1 card 0");
@@ -974,7 +943,6 @@ fn headless_wizard_layout_switch_a11y_tiles_and_footer_navigation_work_end_to_en
         "single-column cards must not overlap"
     );
 
-    // SwitchDesc 安全包围盒 >= 42x22px，且 AccessKit 语义节点保留完整卡片标题。
     let toggle_key = WelcomeActionDecoder::card_toggle_key(0, 0);
     let sw_rect = rt.widget_rect(toggle_key).expect("step 1 switch rect");
     assert!(sw_rect.size.x >= 42.0 && sw_rect.size.y >= 22.0);
@@ -983,14 +951,12 @@ fn headless_wizard_layout_switch_a11y_tiles_and_footer_navigation_work_end_to_en
     assert_eq!(sw_sem.role, Role::Switch);
     assert_eq!(sw_sem.label.as_str(), "Automatic workspace sync");
 
-    // Step 1 底部应同时存在 Back、Skip、Next。
     assert!(rt.widget_rect(WELCOME_WIZARD_PREV_KEY).is_some());
     assert!(rt.widget_rect(WELCOME_SECONDARY_ACTION_KEY).is_some());
     let next_rect_1 = rt
         .widget_rect(WELCOME_WIZARD_NEXT_KEY)
         .expect("next button on step 1");
 
-    // 4. 点击「下一步」进入末步 Step 2：隐藏 Skip，显示 Back + Finish。
     let next1_center = Vec2::new(next_rect_1.center().x, next_rect_1.center().y);
     let _ = rt.pointer_move(next1_center);
     let _ = rt.pointer_down(next1_center, PointerButton::Left);
@@ -1126,7 +1092,6 @@ fn headless_wizard_hero_gating_dedup_header_and_sticky_footer_in_800x600() {
     let sec0_key = mix_key(ROOT_KEY, 0x5745_2100);
     let footer_inner_key = mix_key(mix_key(ROOT_KEY, 0x5745_5000), 0x03);
 
-    // Step 0: Hero 必须渲染；空标题分组不渲染标题节点；底栏固定在 800x600 视口底部（bottom <= 600.0）。
     assert!(
         rt.widget_rect(hero_key).is_some(),
         "step 0 must render Hero card"
@@ -1164,7 +1129,6 @@ fn headless_wizard_hero_gating_dedup_header_and_sticky_footer_in_800x600() {
         "step 0 skip button must stay within 800x600 viewport: {skip_0:?}"
     );
 
-    // 点击「下一步」切换至 Step 1：不渲染 Hero；与 step.title 同名的分组标题和副标题不重复渲染；底栏仍在 600px 视口内。
     let next0_center = Vec2::new(next_0.center().x, next_0.center().y);
     let _ = rt.pointer_move(next0_center);
     let _ = rt.pointer_down(next0_center, unbound_input::PointerButton::Left);
@@ -1204,7 +1168,6 @@ fn headless_wizard_hero_gating_dedup_header_and_sticky_footer_in_800x600() {
         "step 1 next button must stay within 800x600 viewport: {next_1:?}"
     );
 
-    // 点击「下一步」切换至末步 Step 2：无 Hero，完成按钮仍在 800x600 视口内。
     let next1_center = Vec2::new(next_1.center().x, next_1.center().y);
     let _ = rt.pointer_move(next1_center);
     let _ = rt.pointer_down(next1_center, unbound_input::PointerButton::Left);
@@ -1258,7 +1221,6 @@ fn welcome_standard_and_wizard_views_pass_headless_layout_invariants() {
         }
     }
 
-    // 1. 标准多分组欢迎页（宽窗双列 + 窄窗单列）。
     for viewport in [Vec2::new(1200.0, 900.0), Vec2::new(640.0, 900.0)] {
         let model = sample_model();
         let mut state = WelcomeViewState::new();
@@ -1268,7 +1230,6 @@ fn welcome_standard_and_wizard_views_pass_headless_layout_invariants() {
         assert_headless_layout_invariants(&rt);
     }
 
-    // 2. 多步骤向导欢迎页（Step 0 与 Step 1）。
     for step_idx in [0usize, 1usize] {
         let model = sample_wizard_model();
         let mut state = WelcomeViewState::new();
@@ -1293,7 +1254,6 @@ fn t10_behavior_gaps_scroll_reset_collapse_persistence_and_wizard_guards() {
     use unbound_input::{CommandId, TriggerPhase, builtin_commands};
     use unbound_math::Vec2;
 
-    // 1. Gap #6: StepChanged / set_step resets content_scroll.id to step-specific key.
     let mut wizard = sample_wizard_model();
     let mut state = WelcomeViewState::from_model(&wizard);
     let scroll_id_step_0 = state.content_scroll.id;
@@ -1307,14 +1267,12 @@ fn t10_behavior_gaps_scroll_reset_collapse_persistence_and_wizard_guards() {
     assert!(state.set_step(0));
     assert_eq!(state.content_scroll.id, scroll_id_step_0);
 
-    // 2. Gap #7: sync_from_model preserves user-collapsed/expanded choices on known sections,
-    //    while applying default_expanded only to newly added collapsible sections.
     let mut model = sample_model();
     let mut page_state = WelcomeViewState::from_model(&model);
     assert!(page_state.is_section_expanded("setup"));
     assert!(!page_state.is_section_expanded("tips"));
-    assert!(!page_state.toggle_section("setup")); // user collapses default-expanded section
-    assert!(page_state.toggle_section("tips")); // user expands default-collapsed section
+    assert!(!page_state.toggle_section("setup"));
+    assert!(page_state.toggle_section("tips"));
     model
         .sections
         .push(WelcomeSection::new("new_sec", "New section").with_collapsible(true, true));
@@ -1332,7 +1290,6 @@ fn t10_behavior_gaps_scroll_reset_collapse_persistence_and_wizard_guards() {
         "sync_from_model must apply default_expanded to newly added collapsible section"
     );
 
-    // 3. Gap #8: KIND_WIZARD_FINISH requires the last step.
     let mut wiz_state = WelcomeViewState::from_model(&wizard);
     assert_eq!(
         WelcomeActionDecoder::decode(WELCOME_WIZARD_FINISH_KEY, &wizard, &wiz_state),
@@ -1351,7 +1308,6 @@ fn t10_behavior_gaps_scroll_reset_collapse_persistence_and_wizard_guards() {
         ))
     );
 
-    // 4. Gap #8: Escape & NAV_CANCEL decode to WelcomeEvent::CloseRequested.
     struct EscDecodeApp {
         model: WelcomePageModel,
         state: WelcomeViewState,
@@ -1434,7 +1390,6 @@ fn recent_items_lifecycle_pin_remove_clear_undo_and_serde_roundtrip() {
     let mut model = sample_recent_model();
     let mut state = WelcomeViewState::from_model(&model);
 
-    // 1. Serde 往返保持置顶与失效路径字段，且旧版 JSON 缺省字段向下兼容。
     let json = serde_json::to_string(&model).expect("serialize recent model");
     let restored: WelcomePageModel = serde_json::from_str(&json).expect("deserialize recent model");
     assert_eq!(restored.recent_items.len(), 3);
@@ -1446,7 +1401,6 @@ fn recent_items_lifecycle_pin_remove_clear_undo_and_serde_roundtrip() {
         Some("Drive disconnected")
     );
 
-    // 2. 动作键解码：打开、置顶切换、单条移除、清空全部。
     assert_eq!(
         WelcomeActionDecoder::decode(
             WelcomeActionDecoder::recent_item_open_key(1),
@@ -1479,7 +1433,6 @@ fn recent_items_lifecycle_pin_remove_clear_undo_and_serde_roundtrip() {
         None
     );
 
-    // 3. 置顶切换归约。
     assert!(apply_welcome_event(
         &mut model,
         &mut state,
@@ -1494,7 +1447,6 @@ fn recent_items_lifecycle_pin_remove_clear_undo_and_serde_roundtrip() {
             .is_some_and(|i| i.pinned)
     );
 
-    // 4. 单条移除进入撤销缓冲，撤销后按原下标精准恢复。
     assert!(apply_welcome_event(
         &mut model,
         &mut state,
@@ -1529,7 +1481,6 @@ fn recent_items_lifecycle_pin_remove_clear_undo_and_serde_roundtrip() {
     assert_eq!(model.recent_items[1].id, "proj.beta");
     assert!(!state.has_recent_undo());
 
-    // 5. 全部清空进入批量撤销缓冲，清空后撤销完整恢复；忽略后丢弃缓冲。
     assert!(apply_welcome_event(
         &mut model,
         &mut state,
@@ -1555,7 +1506,6 @@ fn recent_items_lifecycle_pin_remove_clear_undo_and_serde_roundtrip() {
     assert_eq!(model.recent_items.len(), 3);
     assert!(!state.has_recent_undo());
 
-    // 6. 移除后忽略撤销提示条。
     assert!(apply_welcome_event(
         &mut model,
         &mut state,
@@ -1624,7 +1574,6 @@ fn headless_recent_items_grouping_delete_key_clear_all_and_undo_work_end_to_end(
     let _ = rt.frame(0.0);
     assert_headless_layout_invariants(&rt);
 
-    // 1. 置顶项目应位于未置顶项目上方，且每条最近项目带 Role::ListItem 无障碍语义。
     let open0 = rt
         .widget_rect(WelcomeActionDecoder::recent_item_open_key(0))
         .expect("pinned recent item 0 rect");
@@ -1642,7 +1591,6 @@ fn headless_recent_items_grouping_delete_key_clear_all_and_undo_work_end_to_end(
     assert_eq!(item0_sem.role, Role::ListItem);
     assert_eq!(item0_sem.label.as_str(), "Alpha Engine");
 
-    // 2. 聚焦第二条最近项目并按 Delete 键触发单条移除并展示撤销提示条。
     rt.focus_node(Some(WelcomeActionDecoder::recent_item_open_key(1)));
     let _ = rt.frame(0.0);
     let _ = rt.key(AppKey::Delete, true, Modifiers::default());
@@ -1651,7 +1599,6 @@ fn headless_recent_items_grouping_delete_key_clear_all_and_undo_work_end_to_end(
     assert!(rt.widget_rect(WELCOME_RECENT_UNDO_KEY).is_some());
     assert_headless_layout_invariants(&rt);
 
-    // 3. 点击撤销提示条「撤销」按钮恢复刚删除的项目。
     let undo_rect = rt
         .widget_rect(WELCOME_RECENT_UNDO_KEY)
         .expect("undo button rect");
@@ -1663,7 +1610,6 @@ fn headless_recent_items_grouping_delete_key_clear_all_and_undo_work_end_to_end(
     assert_eq!(rt.state().0.recent_items.len(), 3);
     assert!(rt.widget_rect(WELCOME_RECENT_UNDO_KEY).is_none());
 
-    // 4. 点击「清空全部」后列表清空且空态与撤销提示条同时可见，点击撤销完整恢复。
     let clear_rect = rt
         .widget_rect(WELCOME_RECENT_CLEAR_ALL_KEY)
         .expect("clear all button rect");
@@ -1676,7 +1622,6 @@ fn headless_recent_items_grouping_delete_key_clear_all_and_undo_work_end_to_end(
     assert!(rt.widget_rect(WELCOME_RECENT_UNDO_KEY).is_some());
     assert_headless_layout_invariants(&rt);
 
-    // 聚焦非最近项目按钮时按 Delete 键不应误删最近项目。
     let undo_rect2 = rt
         .widget_rect(WELCOME_RECENT_UNDO_KEY)
         .expect("undo button after clear all");
@@ -1702,7 +1647,6 @@ fn welcome_layout_and_wizard_boundaries_handle_non_finite_and_overflow_inputs() 
         resolve_welcome_columns,
     };
 
-    // 非有限或非正视口/断点必须安全回退为单列布局。
     assert_eq!(resolve_welcome_columns(f32::NAN, 840.0), 1);
     assert_eq!(resolve_welcome_columns(1200.0, f32::NAN), 1);
     assert_eq!(resolve_welcome_columns(1200.0, f32::NEG_INFINITY), 1);
@@ -1710,7 +1654,6 @@ fn welcome_layout_and_wizard_boundaries_handle_non_finite_and_overflow_inputs() 
     assert_eq!(resolve_welcome_columns(-10.0, -20.0), 1);
     assert_eq!(resolve_welcome_columns(840.0, 840.0), 2);
 
-    // 直接写入非有限或负值 max_content_width 时，effective_max_width 应安全回退默认值。
     let mut cfg = WelcomeViewConfig {
         max_content_width: Some(f32::NAN),
         ..Default::default()
@@ -1725,7 +1668,6 @@ fn welcome_layout_and_wizard_boundaries_handle_non_finite_and_overflow_inputs() 
         DEFAULT_WELCOME_MAX_WIDTH_STANDALONE
     );
 
-    // 极端 current_step == usize::MAX 下解码 Next/Finish 不得整数溢出 panic。
     let model = WelcomePageModel::new(WelcomeHero::new("App", "Sub"))
         .with_step(WelcomeStep::new("s1", "Step 1"))
         .with_step(WelcomeStep::new("s2", "Step 2"));

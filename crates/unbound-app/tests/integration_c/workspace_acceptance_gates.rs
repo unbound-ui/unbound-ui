@@ -1,12 +1,3 @@
-//! 端到端四级验收门禁测试套件（Issue #384）：
-//! - L1：纯逻辑与 4 态关闭历史恢复、单例保护、`Files`/`Text`/`Url` + `Custom` 多形态载荷协商；
-//! - L2（真实指针坐标流）：N 路分屏、受控分隔条拖动、单窗格壳层融合热区互补、`allow_chrome_collapse`、
-//!   窄分屏溢出清单、嵌套 `top_inset`、冻结基准树实时预览与 `Ctrl`/`Alt`/方向键层级切换；
-//! - L2（多窗与互斥隔离）：`DragSessionArbitrator` 互斥、`MultiWindowCoordinator` 幽灵窗路由与 6 级 Z 序遮挡；
-//! - L3（主题 Token 切换同步）：Light / Dark / HighContrast 切换时 `WORKSPACE_NESTED_BG_1..=3`、
-//!   `WORKSPACE_NESTED_BORDER_1..=3`、`WORKSPACE_PANE_FOCUS_BORDER`、停靠预览令牌与 `DragHudTokens`
-//!   LUT 色彩值同步更新，且渲染管线产出非空有效图元。
-
 use std::cell::RefCell;
 use std::path::PathBuf;
 
@@ -42,7 +33,6 @@ use unbound_workspace::{
 const SETTINGS_SINGLETON_ID: ContentId = ContentId::new(900);
 const PROFILE_SINGLETON_ID: ContentId = ContentId::new(901);
 
-/// 自定义多形态拖拽载荷，用于验证与内置 `Files` / `Text` / `Url` 同会话混装及双保险类型隔离。
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CustomAssetTag {
     id: String,
@@ -152,7 +142,6 @@ impl DropTarget for ImageOnlyTarget {
     }
 }
 
-/// 验收测试用最小 `WorkspaceDelegate`（支持 `Settings` 单例声明与普通页克隆）。
 struct GateDelegate {
     next_id: u64,
 }
@@ -276,7 +265,6 @@ fn make_payload(cid: u64, title: &str, persistable: bool) -> ClosedTabPayload {
 
 #[test]
 fn l1_four_state_closed_history_singleton_protection_and_typed_payload_negotiation() {
-    // 1. 构造主窗工作区并验证单例保护（普通页可克隆、单例页退化为移动、全单例嵌套拒绝克隆）。
     let mut ws = Workspace::new(
         WorkspaceWindowId::new(1),
         true,
@@ -322,7 +310,6 @@ fn l1_four_state_closed_history_singleton_protection_and_typed_payload_negotiati
         ));
     }
 
-    // 2. 验证进程级 4 态 ClosedTabHistory：SingleTab / BatchTabs / NestedWorkbench / ClosedWindow + 隐私过滤。
     let mut history = ClosedTabHistory::default();
     let anchor = RestoreAnchor {
         window_id: WorkspaceWindowId::new(1),
@@ -330,7 +317,6 @@ fn l1_four_state_closed_history_singleton_protection_and_typed_payload_negotiati
         tab_index: 1,
     };
 
-    // 无痕策略必须完全跳过入栈。
     assert!(
         history
             .push_single_tab(
@@ -342,7 +328,6 @@ fn l1_four_state_closed_history_singleton_protection_and_typed_payload_negotiati
             .is_none()
     );
 
-    // 压入可持久化 SingleTab 与仅内存 Ephemeral SingleTab。
     assert!(
         history
             .push_single_tab(
@@ -364,7 +349,6 @@ fn l1_four_state_closed_history_singleton_protection_and_typed_payload_negotiati
             .is_some()
     );
 
-    // 压入 BatchTabs（含 1 个普通页 + 1 个已存活全局单例）。
     let batch_id = history
         .push_batch_tabs(
             vec![
@@ -389,7 +373,6 @@ fn l1_four_state_closed_history_singleton_protection_and_typed_payload_negotiati
         .expect("push batch");
     assert!(batch_id > 0);
 
-    // 压入 NestedWorkbench。
     let nested_tree = LayoutNode::TabGroup(TabGroupNode::new(
         WorkspaceNodeId::new(88),
         vec![TabSlot::page(SlotId::new(881), ContentId::new(201))],
@@ -408,7 +391,6 @@ fn l1_four_state_closed_history_singleton_protection_and_typed_payload_negotiati
             .is_some()
     );
 
-    // 压入 ClosedWindow（原始几何位于已拔出外接屏，恢复时必须自动钳制回主屏工作区）。
     let closed_win_tree = LayoutNode::TabGroup(TabGroupNode::new(
         WorkspaceNodeId::new(99),
         vec![TabSlot::page(SlotId::new(991), ContentId::new(301))],
@@ -430,7 +412,6 @@ fn l1_four_state_closed_history_singleton_protection_and_typed_payload_negotiati
             .is_some()
     );
 
-    // 隐私持久化导出必须自动剔除 ephemeral 条目，保留 4 条可持久化记录。
     let persisted = history.to_persisted_snapshot();
     assert_eq!(persisted.entries.len(), 4);
     assert!(persisted.entries.iter().all(|entry| match entry {
@@ -438,7 +419,6 @@ fn l1_four_state_closed_history_singleton_protection_and_typed_payload_negotiati
         _ => true,
     }));
 
-    // 逐条弹出并校验四态恢复求解器（含多屏防失踪钳制与单例跳转激活）。
     let monitors = [WorkAreaRect::new(0, 0, 1920, 1080)];
     let live_windows = [&ws];
     let restore_ctx = RestoreContext {
@@ -502,7 +482,6 @@ fn l1_four_state_closed_history_singleton_protection_and_typed_payload_negotiati
         RestorePlan::RestoreSingleTab { .. }
     ));
 
-    // 3. 验证 Files / Text / Url + Custom 多形态载荷混装与双保险协商。
     let mixed_payload = DragPayload::new()
         .with_standard(StandardPayload::Files(vec![
             PathBuf::from("src/lib.rs"),
@@ -581,7 +560,6 @@ fn l1_four_state_closed_history_singleton_protection_and_typed_payload_negotiati
 
 #[test]
 fn l2_real_pointer_n_way_split_fused_hotzones_overflow_nested_inset_and_live_preview() {
-    // 1. N 路同向展平分屏与相邻权重孤立调整验证。
     let mut nway_ws = Workspace::new(
         WorkspaceWindowId::new(1),
         true,
@@ -616,7 +594,6 @@ fn l2_real_pointer_n_way_split_fused_hotzones_overflow_nested_inset_and_live_pre
         );
     }
 
-    // 2. 真实指针坐标流验证 2 路受控 SplitPane 分隔条拖动回写 Workspace 权重。
     let mut split2_ws = Workspace::new(
         WorkspaceWindowId::new(1),
         true,
@@ -656,7 +633,6 @@ fn l2_real_pointer_n_way_split_fused_hotzones_overflow_nested_inset_and_live_pre
         panic!("expected 2-way split root");
     }
 
-    // 3. 真实指针流验证单窗格壳层融合热区互补、窄分屏溢出清单与滚轮滚动。
     let mut narrow_ws = Workspace::new(
         WorkspaceWindowId::new(1),
         true,
@@ -692,7 +668,6 @@ fn l2_real_pointer_n_way_split_fused_hotzones_overflow_nested_inset_and_live_pre
     assert!((fused.tab_strip.effective_tab_width - WORKSPACE_TAB_MIN_WIDTH).abs() < 1e-4);
     assert!(fused.tab_strip.is_overflowing);
 
-    // 悬停并拖动 `×` 关闭钮严格禁止 Tab 起拖。
     let close_center = fused.tab_strip.close_rects[0].expect("close rect").center();
     rt_narrow.pointer_move(close_center);
     let _ = rt_narrow.pointer_down(close_center, PointerButton::Left);
@@ -703,7 +678,6 @@ fn l2_real_pointer_n_way_split_fused_hotzones_overflow_nested_inset_and_live_pre
         PointerButton::Left,
     );
 
-    // 真实滚轮与溢出清单点击激活末标签。
     let _ = rt_narrow.wheel(fused.tab_strip.viewport_rect.center(), Vec2::new(0.0, -3.0));
     rt_narrow.frame(1.0 / 60.0);
     assert!(rt_narrow.app().shell.borrow().tab_scroll_offset(ng) > 0.0);
@@ -723,7 +697,6 @@ fn l2_real_pointer_n_way_split_fused_hotzones_overflow_nested_inset_and_live_pre
     );
 
     let base_key = rt_narrow.app().shell.borrow().config().base_key;
-    // 第 0 行为 OpenTabs 分组标题行，因此第 6 个标签（slots[5]）对应行下标 6。
     let last_item_key = tab_actions_flyout_item_node(base_key, 6);
     rt_narrow.dispatch(unbound_app::AppEvent::Click {
         node: last_item_key,
@@ -743,7 +716,6 @@ fn l2_real_pointer_n_way_split_fused_hotzones_overflow_nested_inset_and_live_pre
         Some(slots[5])
     );
 
-    // 4. 嵌套工作台级联 top_inset + allow_chrome_collapse + 实时预览与 Ctrl/Alt/方向键层级切换。
     let inner_d2_gid = WorkspaceNodeId::new(502);
     let inner_d1_gid = WorkspaceNodeId::new(501);
     let nested_d2 = LayoutNode::TabGroup(TabGroupNode::new(
@@ -790,7 +762,6 @@ fn l2_real_pointer_n_way_split_fused_hotzones_overflow_nested_inset_and_live_pre
         assert!(i0 > 0.0 && i1 > i0 && i2 > i1);
     }
 
-    // 验证沉浸顶栏折叠与顶边滑出展开。
     rt_nested.pointer_move(Vec2::new(500.0, 360.0));
     rt_nested.tick(0.016);
     rt_nested.tick(1.300);
@@ -817,7 +788,6 @@ fn l2_real_pointer_n_way_split_fused_hotzones_overflow_nested_inset_and_live_pre
         ChromeCollapsePhase::Expanded
     );
 
-    // 验证单一权威无预览实时停靠 + 冻结基准快照不变 + Alt 嵌套 + 原子提交。
     let desc = WorkspaceWindowDescriptor::new(
         WorkspaceWindowId::new(1),
         true,
@@ -925,7 +895,6 @@ fn l2_real_pointer_n_way_split_fused_hotzones_overflow_nested_inset_and_live_pre
 
 #[test]
 fn l2_multi_window_arbitrator_ghost_routing_and_six_layer_z_occlusion() {
-    // 1. DragSessionArbitrator 全进程互斥隔离验证。
     let mut arb = DragSessionArbitrator::new();
     let tab_kind = ActiveDragKind::TabDrag {
         source_window: WorkspaceWindowId::new(1),
@@ -955,7 +924,6 @@ fn l2_multi_window_arbitrator_ghost_routing_and_six_layer_z_occlusion() {
     assert_eq!(arb.force_cancel(), data_kind);
     assert_eq!(arb.active(), ActiveDragKind::None);
 
-    // 2. LiveTabDragSession 真窗撕出与零 TearOutPreview 幽灵窗/零 HUD 反向回归验证（ADR-0067）。
     let mut ws = Workspace::new(
         WorkspaceWindowId::new(1),
         true,
@@ -1033,7 +1001,6 @@ fn l2_multi_window_arbitrator_ghost_routing_and_six_layer_z_occlusion() {
         "live tear-out commit must preserve both source and detached floating windows"
     );
 
-    // 3. 6 级 Z 序单调递增与 L3 WindowContentOverlay 遮挡底层拖拽、放行 L4 控制钮验证。
     let z_layers = [
         WORKSPACE_Z_PANE,
         WORKSPACE_Z_FUSED_TAB_STRIP,
@@ -1073,7 +1040,6 @@ fn l2_multi_window_arbitrator_ghost_routing_and_six_layer_z_occlusion() {
     rt.frame(1.0 / 60.0);
     assert!(rt.app().shell.borrow().is_underlying_interaction_blocked());
 
-    // 底层标签拖拽必须被 L3 拦截屏蔽。
     rt.pointer_move(tab0_center);
     let _ = rt.pointer_down(tab0_center, PointerButton::Left);
     rt.pointer_move(Vec2::new(tab0_center.x + 25.0, tab0_center.y));
@@ -1083,7 +1049,6 @@ fn l2_multi_window_arbitrator_ghost_routing_and_six_layer_z_occlusion() {
         PointerButton::Left,
     );
 
-    // L4 窗口控制按钮位于 L3 之上，点击最大化仍可正常响应。
     let max_rect = rt
         .widget_rect(TITLE_BAR_MAXIMIZE_ID)
         .expect("L4 maximize button must stay mounted");
@@ -1163,7 +1128,6 @@ fn l3_theme_token_sync_across_light_dark_high_contrast_and_valid_primitives() {
     assert!(!hc_outcome.instance_reupload_required);
     let hc_colors = sample_lut(&theme_state);
 
-    // Light / Dark / HighContrast 三套主题的工作区、预览与 HUD 令牌 LUT 必须同步分化。
     assert_ne!(light_colors, dark_colors);
     assert_ne!(dark_colors, hc_colors);
     assert_ne!(light_colors, hc_colors);
@@ -1188,7 +1152,6 @@ fn l3_theme_token_sync_across_light_dark_high_contrast_and_valid_primitives() {
         "DragHudTokens::bg must differ between Light and Dark"
     );
 
-    // HighContrast 下工作区、预览与 HUD 令牌保持不透明高对比度。
     for rgba in &hc_colors {
         assert!(
             (rgba[3] - 1.0).abs() < 0.01,
@@ -1197,7 +1160,6 @@ fn l3_theme_token_sync_across_light_dark_high_contrast_and_valid_primitives() {
         );
     }
 
-    // 验证 DragFeedbackHud 四类语义态均产出非空有效图元。
     let hud_rect = Rect::new(40.0, 40.0, 220.0, 48.0);
     let specs = [
         DragFeedbackHudSpec::InAppFileDrag {
@@ -1250,7 +1212,6 @@ fn l3_theme_token_sync_across_light_dark_high_contrast_and_valid_primitives() {
         );
     }
 
-    // 验证渲染管线在 Light / Dark / HighContrast 实时切换下均产出非空有效图元。
     let mut ws = Workspace::new(
         WorkspaceWindowId::new(1),
         true,
@@ -1410,7 +1371,6 @@ fn l2_l3_multi_window_workspace_host_live_dock_zorder_and_rollback() {
     .with_drag_probe(probe);
     host.bind_platform_window(win_a, plat_a, Some(0xA001));
 
-    // 1. 跨窗实时拆出：验证 SW_SHOWNOACTIVATE 无激活标志与 VirtualDesktopHarness 配对。
     host.begin_tab_drag(win_a, slot_2, Point2D::new(120.0, 16.0), false, 0)
         .expect("begin tab drag");
     let tear_step = host
@@ -1437,7 +1397,6 @@ fn l2_l3_multi_window_workspace_host_live_dock_zorder_and_rollback() {
     let win_b = spawned_ws_id.expect("ephemeral detached window must be spawned");
     assert!(host.is_window_visible(win_b));
 
-    // 2. 跨窗悬停主窗内容区右缘：混合停靠下仅展示 L2 预览与被拖窗半透明（alpha = 0.65），不提前改树。
     let dock_step = host
         .update_drag(
             Point2D::new(760.0, 300.0),
@@ -1459,7 +1418,6 @@ fn l2_l3_multi_window_workspace_host_live_dock_zorder_and_rollback() {
         ContentId::new(2),
     ));
 
-    // 验证目标窗含 L2 预览态渲染产出非空图元。
     let rendered_app = GateShellApp::new(
         host.window_shell(win_a).expect("win_a").workspace().clone(),
         WorkspaceShellConfig::default(),
@@ -1468,7 +1426,6 @@ fn l2_l3_multi_window_workspace_host_live_dock_zorder_and_rollback() {
     let frame_report = rt.frame(1.0 / 60.0);
     assert!(frame_report.primitives > 0);
 
-    // 3. 移出 12dp 退出滞回带：清除预览并幂等还原被拖窗透明度为 1.0。
     let exit_step = host
         .update_drag(
             Point2D::new(980.0, 300.0),
@@ -1490,7 +1447,6 @@ fn l2_l3_multi_window_workspace_host_live_dock_zorder_and_rollback() {
         ContentId::new(2),
     ));
 
-    // 4. 第三方窗口 OS 顶层 Z 序不穿透短路：ExternalWindow 置顶时严禁穿透触发预览或停靠到 win_a。
     external_on_top.store(true, Ordering::SeqCst);
     let _blocked_step = host
         .update_drag(
@@ -1512,7 +1468,6 @@ fn l2_l3_multi_window_workspace_host_live_dock_zorder_and_rollback() {
         ContentId::new(2),
     ));
 
-    // 5. 恢复自有窗顶层后再次进入内容区预览，随后模拟 WM_CAPTURECHANGED (CaptureLost) 原子回滚。
     external_on_top.store(false, Ordering::SeqCst);
     let _ = host
         .update_drag(
@@ -1548,7 +1503,6 @@ fn l2_l3_multi_window_workspace_host_live_dock_zorder_and_rollback() {
     let _ = host.flush_deferred_recycles();
     let _ = host.drain_window_commands();
 
-    // 6. 整窗多标签与分屏布局实时停靠：先验证 Esc 原子回滚复显原窗，再验证正常松手提交与单窗围栏延迟回收。
     let win_c = WorkspaceWindowId::new(3);
     let mut ws_c = Workspace::new(win_c, false, ContentId::new(30), WorkspacePolicy::default());
     let c_gid = ws_c.focused_group_id();

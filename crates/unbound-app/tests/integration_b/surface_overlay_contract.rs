@@ -1,14 +1,3 @@
-//! Overlay 浮层原语接入 `SurfaceChrome(SurfaceRole::Overlay)`（ADR-0085 / Issue #1058）
-//! 的 L2 集成契约测试。
-//!
-//! 验证内容：
-//! 1. 通过 `AppRuntime` 渲染真实 `Popover`（含默认与 `SurfaceOverride` 锁定实例），
-//!    在 `Acrylic` / `Solid` / `Translucent` / `Flat` 四档全局风格、系统透明关闭与高对比度
-//!    降级场景下正确切换填充令牌、不透明度、海拔阴影与 `BackdropRequest`，且降级不改写用户保存的 `surface_style`。
-//! 2. 将 `AppRuntime` 实时维护的 `SurfaceContext` 同步至 `SceneCollector`，
-//!    覆盖全部 11 个核心浮层原语（`Menu`、`ContextMenu`、`Popover`、`Combobox`、`InputDropdown`、
-//!    `HoverCard`、`AddressBar` 下拉、`ScaleOsd`、`AlertDialog`、`Modal`、`AnchoredFlyoutFrame`）。
-
 use unbound_app::{
     AppEvent, AppRuntime, Application, COMPACT_TOOLBAR_ACTIVE_INDICATOR_HEIGHT,
     COMPACT_TOOLBAR_BUTTON_SIZE, COMPACT_TOOLBAR_DIVIDER_HEIGHT, COMPACT_TOOLBAR_HEIGHT,
@@ -62,8 +51,6 @@ impl Application for OverlaySurfaceApp {
     fn view(&mut self, _state: &Self::State, view: &mut unbound_app::ViewBuilder) {
         let anchor_rect = Rect::new(32.0, 32.0, 96.0, 32.0);
         view.button(ANCHOR_KEY, ButtonDesc::new(anchor_rect, "Anchor"));
-        // 本测试专门校验稳态表面材质契约（Acrylic / Solid / Translucent / Flat），
-        // 显式关闭 PopupSlide 入场淡入动效，避免首帧淡入透明度干扰稳态填充不透明度断言。
         view.flyout_simple(
             POPOVER_KEY,
             FlyoutDesc::anchored(ANCHOR_KEY, Placement::BottomStart)
@@ -263,7 +250,6 @@ fn runtime_popover_follows_four_surface_styles_and_degrades_gracefully() {
         Vec2::new(800.0, 600.0),
     );
 
-    // 1. Acrylic：产出 Transient 毛玻璃背板请求与半透明 ACRYLIC_TINT_TRANSIENT 底板
     rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
     rt.frame(0.016);
     assert_eq!(rt.scene().backdrops.len(), 1);
@@ -274,7 +260,6 @@ fn runtime_popover_follows_four_surface_styles_and_degrades_gracefully() {
     }));
     assert!(acrylic_prims.iter().any(|p| p.shadow_blur > 0));
 
-    // 2. Solid：0 模糊请求，全不透明 ACRYLIC_FALLBACK + 海拔阴影
     rt.context_mut().set_surface_style(SurfaceStyle::Solid);
     rt.frame(0.016);
     assert!(rt.scene().backdrops.is_empty());
@@ -285,7 +270,6 @@ fn runtime_popover_follows_four_surface_styles_and_degrades_gracefully() {
     }));
     assert!(solid_prims.iter().any(|p| p.shadow_blur > 0));
 
-    // 3. Translucent：0 模糊请求，半透明薄纱 ACRYLIC_FALLBACK + 海拔阴影
     rt.context_mut()
         .set_surface_style(SurfaceStyle::Translucent);
     rt.frame(0.016);
@@ -297,7 +281,6 @@ fn runtime_popover_follows_four_surface_styles_and_degrades_gracefully() {
             && p.opacity() < 0.95
     }));
 
-    // 4. Flat：0 模糊请求，全不透明实色 + CARD_BORDER + 0 阴影图元
     rt.context_mut().set_surface_style(SurfaceStyle::Flat);
     rt.frame(0.016);
     assert!(rt.scene().backdrops.is_empty());
@@ -309,7 +292,6 @@ fn runtime_popover_follows_four_surface_styles_and_degrades_gracefully() {
             .any(|p| p.border_token_or_tex == u32::from(Token::CARD_BORDER.raw()))
     );
 
-    // 5. 系统关闭透明效果与高对比度降级：无损回退 Solid 且不篡改用户保存的 surface_style
     rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
     rt.context_mut().set_transparency_enabled(false);
     rt.frame(0.016);
@@ -320,12 +302,10 @@ fn runtime_popover_follows_four_surface_styles_and_degrades_gracefully() {
             && (p.opacity() - 1.0).abs() < 0.01
     }));
 
-    // 恢复系统透明效果后自动重新发射毛玻璃请求
     rt.context_mut().set_transparency_enabled(true);
     rt.frame(0.016);
     assert_eq!(rt.scene().backdrops.len(), 1);
 
-    // 切换高对比度主题后再次无损降级为不透明实色
     rt.set_theme(ThemeKind::HighContrast);
     rt.frame(0.016);
     assert_eq!(rt.context().surface_style(), SurfaceStyle::Acrylic);
@@ -343,14 +323,12 @@ fn runtime_popover_surface_override_isolates_from_global_style() {
 
     rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
     rt.frame(0.016);
-    // 默认 Popover 产出 1 个毛玻璃请求；显式锁定 Solid 的 Popover 不产出毛玻璃请求。
     assert_eq!(rt.scene().backdrops.len(), 1);
     assert!(node_primitives(&rt, LOCKED_POPOVER_KEY).iter().any(|p| {
         p.fill_token_or_uv == u32::from(Token::ACRYLIC_FALLBACK.raw())
             && (p.opacity() - 1.0).abs() < 0.01
     }));
 
-    // 切换全局至 Flat：锁定 Solid 的 Popover 依然保留海拔阴影与 FLYOUT_STROKE。
     rt.context_mut().set_surface_style(SurfaceStyle::Flat);
     rt.frame(0.016);
     let locked_flat = node_primitives(&rt, LOCKED_POPOVER_KEY);
@@ -371,14 +349,12 @@ fn runtime_surface_context_drives_all_eleven_overlay_primitives() {
         Vec2::new(1280.0, 720.0),
     );
 
-    // 1. Acrylic
     rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
     rt.context_mut().set_transparency_enabled(true);
     let acrylic_ctx = rt.context().surface_context();
     for kind in ALL_OVERLAY_KINDS {
         let c = collect_overlay_with_context(kind, acrylic_ctx, None);
         if matches!(kind, "modal" | "alert_dialog") {
-            // 方案 A：Modal / AlertDialog 走 `SurfaceRole::Dialog`（高对比全不透明实底，0 模糊 Pass）。
             assert!(
                 c.backdrops.is_empty(),
                 "{kind}: Dialog role must emit 0 BackdropRequests under Acrylic"
@@ -397,7 +373,6 @@ fn runtime_surface_context_drives_all_eleven_overlay_primitives() {
         }
     }
 
-    // 2. Solid / Translucent / Flat
     for style in [
         SurfaceStyle::Solid,
         SurfaceStyle::Translucent,
@@ -420,7 +395,6 @@ fn runtime_surface_context_drives_all_eleven_overlay_primitives() {
         }
     }
 
-    // 3. 系统透明关闭与高对比度降级（不修改 surface_style）
     rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
     rt.context_mut().set_transparency_enabled(false);
     let no_trans_ctx = rt.context().surface_context();
@@ -445,7 +419,6 @@ fn runtime_surface_context_drives_all_eleven_overlay_primitives() {
         );
     }
 
-    // 4. 显式风格覆写（Translucent 跳过模糊，且 HighContrast 下强制降级为不透明纯色）
     for kind in ALL_OVERLAY_KINDS {
         let c = collect_overlay_with_context(
             kind,
@@ -523,7 +496,6 @@ fn compact_toolbar_floating_surface_preset_emits_36dp_island_with_ghost_buttons_
     let mut rt = AppRuntime::new(CompactToolbarApp, Vec2::new(800.0, 600.0));
     rt.frame(0.016);
 
-    // 1. 浮岛容器固定 36dp 高、8dp 圆角与 Island(20) 阴影。
     let bar_span = rt
         .scene()
         .node_spans
@@ -538,7 +510,6 @@ fn compact_toolbar_floating_surface_preset_emits_36dp_island_with_ghost_buttons_
     assert!((bg.radii()[0] - 8.0).abs() < 0.1);
     assert!((bg.shadow_blur() - 20.0).abs() < 0.1);
 
-    // 2. 激活态 28x28 按钮：采用 Token::PRIMARY_SOFT 柔底 + 2px 底部 Token::PRIMARY 指示条（严禁实心蓝填充）。
     let active_span = rt
         .scene()
         .node_spans
@@ -563,7 +534,6 @@ fn compact_toolbar_floating_surface_preset_emits_36dp_island_with_ghost_buttons_
         "active compact toolbar button must emit visible 2px bottom Token::PRIMARY indicator"
     );
 
-    // 3. 竖分割线严格为 1px x 16dp，Token::DIVIDER（容器表面图元由 BoxSurface 发射）。
     let div_rect = rt
         .widget_rect(DIVIDER_KEY)
         .expect("compact toolbar divider layout rect");
@@ -580,7 +550,6 @@ fn compact_toolbar_floating_surface_preset_emits_36dp_island_with_ghost_buttons_
         "expected 1x{COMPACT_TOOLBAR_DIVIDER_HEIGHT} Token::DIVIDER primitive at {div_rect:?}"
     );
 
-    // 4. 非激活态 28x28 幽灵按钮：Token::NONE 透明底 + 0 透明度底部指示条。
     let idle_span = rt
         .scene()
         .node_spans
@@ -686,7 +655,6 @@ fn overlay_free_subtree_demotes_extra_primary_cta_to_secondary_in_flyout_and_flo
             EventOutcome::default()
         }
         fn view(&mut self, _state: &Self::State, view: &mut unbound_app::ViewBuilder) {
-            // 常规流内不受单浮层主 CTA 守卫限制，两个 Primary 均保留 Token::PRIMARY。
             view.button(
                 OUTSIDE_PRIMARY_1,
                 ButtonDesc::label("Flow Primary 1").variant(ButtonVariant::Primary),
@@ -696,7 +664,6 @@ fn overlay_free_subtree_demotes_extra_primary_cta_to_secondary_in_flyout_and_flo
                 ButtonDesc::label("Flow Primary 2").variant(ButtonVariant::Primary),
             );
 
-            // Flyout 自由子树内第 1 个 Primary 保留，第 2 个自动降级为 Secondary。
             view.flyout_simple(
                 FLYOUT_KEY,
                 FlyoutDesc::floating(Vec2::new(40.0, 120.0), 260.0)
@@ -713,7 +680,6 @@ fn overlay_free_subtree_demotes_extra_primary_cta_to_secondary_in_flyout_and_flo
                 },
             );
 
-            // FloatingSurface 自由子树内同样独立执行单 Primary 自动降级。
             let _ = view.floating_surface(
                 ISLAND_KEY,
                 FloatingSurfaceDesc::row(Vec2::new(360.0, 120.0))
@@ -747,16 +713,13 @@ fn overlay_free_subtree_demotes_extra_primary_cta_to_secondary_in_flyout_and_flo
             .any(|p| p.fill_token_or_uv == u32::from(token.raw()))
     };
 
-    // 常规流：两个主按钮都保留 Token::PRIMARY。
     assert!(has_fill(OUTSIDE_PRIMARY_1, Token::PRIMARY));
     assert!(has_fill(OUTSIDE_PRIMARY_2, Token::PRIMARY));
 
-    // Flyout：首个保留 Primary，第 2 个降级为 Secondary（CONTROL_FILL 且不含 Token::PRIMARY）。
     assert!(has_fill(FLYOUT_PRIMARY_1, Token::PRIMARY));
     assert!(!has_fill(FLYOUT_PRIMARY_2, Token::PRIMARY));
     assert!(has_fill(FLYOUT_PRIMARY_2, Token::CONTROL_FILL));
 
-    // FloatingSurface：首个保留 Primary，第 2 个降级为 Secondary。
     assert!(has_fill(ISLAND_PRIMARY_1, Token::PRIMARY));
     assert!(!has_fill(ISLAND_PRIMARY_2, Token::PRIMARY));
     assert!(has_fill(ISLAND_PRIMARY_2, Token::CONTROL_FILL));

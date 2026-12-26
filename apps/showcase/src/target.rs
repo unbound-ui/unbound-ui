@@ -1,104 +1,49 @@
-//! 展厅外壳的稳定控件标识。
-//!
-//! 渲染器从不按帧分配：每个交互控件都有一个由其角色和页面位置派生的确定性 `u64` 键。
-//! 同一个键贯穿 `unbound-input`（命中区域）、`unbound-a11y`（语义）和事件 reducer，
-//! 从而使整个外壳拥有唯一统一的标识命名空间。
-//!
-//!
-
-/// 展厅可激活的所有目标。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
-    /// 折叠 / 展开导航栏。
     NavToggle,
-    /// 切换为浅色（`0`）或深色（`1`）主题。
     Theme(u8),
-    /// 展开 / 收起标题栏窗口与缩放下拉选择菜单。
     ZoomMenu,
-    /// 选择 UI 缩放档位（`0` = 100%，`3` = 200%）。
     Zoom(u8),
-    /// 展开 / 收起标题栏语言下拉选择菜单。
     LangMenu,
-    /// 选择界面语言（`0` = English，`1` = 简体中文）。
     Lang(u8),
-    /// 切换静态像素对齐。
     Snap,
-    /// 切换性能 HUD。
     Hud,
-    /// 切换内置 UI DevTools 检查面板。
     DevTools,
-    /// 悬浮性能监测器卡片本体（与顶栏开关按钮隔离，避免点击卡片本体误关 HUD）。
     HudOverlay,
-    /// 聚焦全局搜索框。
     Search,
-    /// 跳转到搜索结果页面。
     SearchResult(u8),
-    /// 跳转到搜索结果组件卡片。
     SearchComponent(u8),
-    /// 导航到指定页面。
     NavPage(u8),
-    /// 从侧边栏直接导航并滚动定位到指定的标准组件卡片（`0..WidgetCatalogId::COUNT`）。
     NavComponent(u8),
-    /// 展开 / 折叠示例卡片的代码面板。
     Code(u8, u8),
-    /// 激活旋钮（开关 / 复选框行）。
     Knob(u8, u8, u8),
-    /// 选择分段控件选项。
     KnobOption(u8, u8, u8, u8),
-    /// 激活示例实时舞台中的某个部件。
     Demo(u8, u8, u16),
-    /// 页脚快捷方式：`0` 遥测，`1` 设置。
     Footer(u8),
-    /// 最小化原生窗口。
     WindowMinimize,
-    /// 切换原生窗口的最大化状态。
     WindowMaximize,
-    /// 关闭原生窗口。
     WindowClose,
-    /// 拖拽页面的垂直滚动条。
     ContentScrollbar,
-    /// 拖拽 Parity 检视台左侧用例列表的垂直滚动条。
     ParityListScrollbar,
-    /// 选择 FPS 上限预设（`0` = 60，`1` = 120，`2` = 144，`3` = 240，
-    /// `4` = 无限制）。
     FpsPreset(u8),
-    /// 聚焦自定义 FPS 上限输入框。
     FpsInput,
-    /// 文本编辑器上下文菜单项（`0` 剪切、`1` 复制、`2` 粘贴、`3` 全选）。
     EditorMenuItem(u8),
-    /// 导航到控件功能分类索引页（`0..ControlCategory::COUNT`）。
     NavCategory(u8),
-    /// 切换分类索引页的来源过滤（`0` = All、`1` = WinUI 3、`2` = Toolkit、`3` = Unbound）。
     ControlFilter(u8),
-    /// 切换指定目录控件的收藏状态（`0..WidgetCatalogId::COUNT`）。
     FavoriteToggle(u8),
-    /// 切换首页快捷访问标签（`0` = Recent、`1` = Favorites）。
     HomeQuickTab(u8),
-    /// 页面内容区（面包屑/卡片）导航到指定页面，与侧边栏 `NavPage` 隔离 `NodeId`。
     ContentNavPage(u8),
-    /// 页面内容区（面包屑/快捷胶囊）导航到控件分类索引页，与侧边栏 `NavCategory` 隔离 `NodeId`。
     ContentNavCategory(u8),
-    /// 页面内容区（首页快捷区/分类卡片）导航到指定目录控件，与侧边栏 `NavComponent` 隔离 `NodeId`。
     ContentNavComponent(u8),
-    /// 切换侧边栏组件树视图模式（`0` = 按功能分类，`1` = 按组件来历）。
     NavTreeModeToggle(u8),
-    /// 导航到指定具体出处项目索引页（`0..ControlOrigin::COUNT`）。
     NavOrigin(u8),
-    /// 切换列表页具体出处项目筛选（`0` = All Origins，`1..=ControlOrigin::COUNT`）。
     ControlOriginFilter(u8),
-    /// 切换“仅看已实现 / 含规划中”筛选状态（`0` = 仅看已实现，`1` = 含规划中）。
     RoadmapFilterToggle(u8),
-    /// 侧边栏导航到指定未实现规划控件详情页（`0..ControlRoadmap::COUNT`）。
     NavRoadmap(u8),
-    /// 内容区卡片导航到指定未实现规划控件详情页（`0..ControlRoadmap::COUNT`）。
     ContentNavRoadmap(u8),
-    /// 侧边栏独立视图切换器中的轻量 Planned 显隐开关（`0` = 仅看已实现，`1` = 含规划中）。
     ControlPlannedToggle(u8),
-    /// 主壳层全局真实自更新提示横幅根标识。
     ShellUpdateBanner,
-    /// 主壳层侧边栏/顶栏真实自更新状态徽标。
     ShellUpdateBadge,
-    /// 左侧主导航中默认折叠的专题分组（`0` = 设计指南，`1` = 专题实验室）。
     NavLabGroup(u8),
 }
 
@@ -148,14 +93,8 @@ const TAG_SHELL_UPDATE_BANNER: u64 = 44;
 const TAG_SHELL_UPDATE_BADGE: u64 = 45;
 const TAG_NAV_LAB_GROUP: u64 = 46;
 
-/// 展厅的语义根节点。
 pub const ROOT: u64 = 1;
 
-/// 判断某标识是否属于示例的实时舞台。
-///
-/// 演示属于定制绘制：与标准控件不同，它可能在悬停时显露新控件
-/// （如表格行高亮、对话框阴影），因此允许改变场景的形状。
-///
 #[must_use]
 pub const fn is_demo(node: u64) -> bool {
     node >> 56 == TAG_DEMO
@@ -165,7 +104,6 @@ const fn tag(value: u64) -> u64 {
     value << 56
 }
 
-/// 将目标编码进共享标识命名空间。
 #[must_use]
 pub const fn id(target: Target) -> u64 {
     match target {
@@ -227,11 +165,6 @@ pub const fn id(target: Target) -> u64 {
     }
 }
 
-/// 解码由 [`id`] 生成的标识。
-///
-/// 严格校验各变体未使用的低位全部归零，防止宿主或子页面（如设置页侧边栏容器）
-/// 通过 64 位哈希 `mix_key` 生成的节点键恰好高位碰撞 `TAG_WINDOW_MINIMIZE`（`0x0E`）
-/// 等标签而被误解码为窗口控制命令。
 #[must_use]
 pub const fn decode(value: u64) -> Option<Target> {
     let tag = value >> 56;
@@ -380,8 +313,6 @@ mod tests {
 
     #[test]
     fn decode_rejects_hashed_container_keys_with_colliding_top_byte() {
-        // 设置页侧边栏容器 `mix_key(0x5348_5345_5454_0001, 0x51de_ba20)` 哈希高位恰好为 `0x0E`，
-        // 与 `TAG_WINDOW_MINIMIZE`（14）一致，但低 56 位非零，严禁误解码为窗口最小化命令。
         let settings_sidebar_key = unbound_app::mix_key(0x5348_5345_5454_0001, 0x51de_ba20);
         assert_eq!(settings_sidebar_key >> 56, TAG_WINDOW_MINIMIZE);
         assert_eq!(decode(settings_sidebar_key), None);

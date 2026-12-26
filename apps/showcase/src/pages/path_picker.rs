@@ -1,12 +1,4 @@
-//! 路径选择器与全局拖拽引导交互演示页（`PageId::PathPicker`，#2148 / ADR-0143）。
-//! lang-allow: bilingual path picker showcase page labels; Chinese is the zh-CN half
-//!
-//! 基于真实 `AppRuntime` 与 `ViewBuilder` 声明式管线演示：
-//! - 目录选择、指定扩展名文件选择、保存文件选择与允许相对路径对比；
-//! - 零磁盘 I/O 静态路径校验（绝对路径结构、不完整盘符、不完整 UNC、文件末尾分隔符、扩展名白名单）
-//!   与 `0×0px` 零布局抖动的聚焦错误浮层气泡；
-//! - 应用内可拖拽虚拟文件夹/文件芯片触发 `begin_data_drag` → `PathPicker` / `FileDrop` 阶段 1 `Standby`
-//!   语义过滤变样引导 / 扩展名不符静默 / 悬停 `HoverReject` / 松手经 `DragGuardSession` 投放回填闭环。
+// lang-allow: bilingual path picker showcase page labels; Chinese is the zh-CN half
 
 use unbound_abi::{Align, Dim, Edges, NodeFlags, Position, RawNodeDesc};
 use unbound_app::{AppContext, Locale, ScrollViewConfig, ViewBuilder};
@@ -23,49 +15,29 @@ use unbound_workspace::{DragPathEntry, DragPayloadSummary};
 use crate::pages::{ExampleDef, PageInfo};
 use crate::state::GalleryState;
 
-/// 路径选择器页面顶层绝对定位宿主键。
 const PATH_PICKER_PAGE_HOST_KEY: u64 = 0x5348_5050_0001;
-/// 页面纵向滚动视图键。
 const PATH_PICKER_SCROLL_KEY: u64 = 0x5348_5050_0002;
 
-/// 目录模式 `PathPicker` 根键（默认要求绝对路径）。
 pub const KEY_PP_DIRECTORY: u64 = 0x5348_5050_1001;
-/// 图片文件模式 `PathPicker` 根键（扩展名白名单 `.png` / `.jpg` / `.webp`）。
 pub const KEY_PP_IMAGE_FILE: u64 = 0x5348_5050_1002;
-/// 保存文件模式 `PathPicker` 根键（扩展名白名单 `.json`）。
 pub const KEY_PP_SAVE_JSON: u64 = 0x5348_5050_1003;
-/// 相对路径对比模式 `PathPicker` 根键（可切换 `.with_allow_relative(bool)`）。
 pub const KEY_PP_RELATIVE_COMPARE: u64 = 0x5348_5050_1004;
-/// 同台联动的 `FileDrop` 多文件投放区键。
 pub const KEY_PP_FILE_DROP: u64 = 0x5348_5050_1005;
 
-/// 虚拟拖拽源芯片：目录 `references/`。
 pub const KEY_DRAG_CHIP_FOLDER: u64 = 0x5348_5050_2001;
-/// 虚拟拖拽源芯片：图片文件 `hero.png`。
 pub const KEY_DRAG_CHIP_PNG: u64 = 0x5348_5050_2002;
-/// 虚拟拖拽源芯片：JSON 文件 `config.json`。
 pub const KEY_DRAG_CHIP_JSON: u64 = 0x5348_5050_2003;
-/// 虚拟拖拽源芯片：不匹配白名单的文本文件 `notes.txt`。
 pub const KEY_DRAG_CHIP_TXT: u64 = 0x5348_5050_2004;
-/// 虚拟拖拽源芯片：多选条目（2 项，测试 `PathPicker` 静默与悬停 `MultipleItems` 拒收）。
 pub const KEY_DRAG_CHIP_MULTI: u64 = 0x5348_5050_2005;
 
-/// 交互开关：切换对比框的 `.with_allow_relative(bool)`。
 pub const KEY_BTN_TOGGLE_RELATIVE: u64 = 0x5348_5050_3001;
-/// 交互开关：切换内联辅助文本槽位（关闭时展示聚焦/悬停零抖动错误浮层气泡）。
 pub const KEY_BTN_TOGGLE_HELPER: u64 = 0x5348_5050_3002;
-/// 校验样本按钮：填入裸乱码 `"asdfgh"`。
 pub const KEY_BTN_SAMPLE_GARBAGE: u64 = 0x5348_5050_3003;
-/// 校验样本按钮：填入不完整盘符 `"Z:broken"`。
 pub const KEY_BTN_SAMPLE_DRIVE: u64 = 0x5348_5050_3004;
-/// 校验样本按钮：填入不完整 UNC `"\\server"`。
 pub const KEY_BTN_SAMPLE_UNC: u64 = 0x5348_5050_3005;
-/// 校验样本按钮：向图片框填入不匹配扩展名 `"/workspace/assets/notes.txt"`。
 pub const KEY_BTN_SAMPLE_BAD_EXT: u64 = 0x5348_5050_3006;
-/// 校验样本按钮：恢复全部有效路径。
 pub const KEY_BTN_RESET_VALID: u64 = 0x5348_5050_3007;
 
-/// 静态页面元数据。
 pub const PATH_PICKER_INFO: PageInfo = PageInfo {
     title: "Path picker & drag guidance",
     short: "Path picker",
@@ -74,27 +46,17 @@ pub const PATH_PICKER_INFO: PageInfo = PageInfo {
     keywords: "path picker file folder drop drag global drag state validation relative absolute extension standby hover reject",
 };
 
-/// 路径选择器页面由 `ViewBuilder` 声明式渲染，不使用旧版静态画布卡片数组。
 pub const PATH_PICKER_EXAMPLES: &[ExampleDef] = &[];
 
-/// 路径选择器与全局拖拽演示页的持久化交互状态。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PathPickerDemoState {
-    /// 目录选择器当前路径（默认绝对路径）。
     pub dir_path: String,
-    /// 图片文件选择器当前路径（`.png` / `.jpg` / `.webp`）。
     pub image_file_path: String,
-    /// 保存文件选择器当前路径（`.json`）。
     pub save_json_path: String,
-    /// 相对路径对比选择器当前路径。
     pub relative_path: String,
-    /// 对比选择器是否启用 `.with_allow_relative(true)`。
     pub allow_relative_compare: bool,
-    /// 是否显示内联辅助文本槽位（关闭时走聚焦/悬停 `POINTER_THROUGH` 错误气泡）。
     pub show_helper_slot: bool,
-    /// 当前正在应用内拖拽的虚拟芯片键。
     pub active_drag_chip: Option<u64>,
-    /// 最近一次交互摘要（英文，展示于状态条）。
     pub last_event_summary: String,
 }
 
@@ -114,7 +76,6 @@ impl Default for PathPickerDemoState {
     }
 }
 
-/// 判断节点键是否属于虚拟拖拽源芯片。
 #[must_use]
 pub const fn is_drag_chip_key(node: u64) -> bool {
     matches!(
@@ -127,7 +88,6 @@ pub const fn is_drag_chip_key(node: u64) -> bool {
     )
 }
 
-/// 根据虚拟拖拽源芯片键构造零磁盘 I/O 的 [`DragPayloadSummary`]。
 #[must_use]
 pub fn payload_for_drag_chip(node: u64) -> Option<DragPayloadSummary> {
     match node {
@@ -158,12 +118,10 @@ pub fn payload_for_drag_chip(node: u64) -> Option<DragPayloadSummary> {
     }
 }
 
-/// 按当前语言返回双语文案。
 const fn tr(locale: Locale, en: &'static str, zh: &'static str) -> &'static str {
     if locale.is_zh() { zh } else { en }
 }
 
-/// 构造统一的标准卡片容器布局描述（严守 `ADR-0126` 令牌与 `8px` 圆角）。
 fn card_container() -> RawNodeDesc {
     RawNodeDesc::container()
         .column()
@@ -175,7 +133,6 @@ fn card_container() -> RawNodeDesc {
         .radius(CornerRole::Card.base_radius())
 }
 
-/// 声明式渲染完整 `PathPicker` 校验与全局拖拽引导交互演示页。
 pub fn render_path_picker_page(
     view: &mut ViewBuilder<'_>,
     content_rect: Rect,
@@ -213,7 +170,6 @@ pub fn render_path_picker_page(
                 .layout(scroll_desc)
                 .persistence(ScrollPersistence::Ephemeral),
             |page| {
-                // 顶部标题与当前全局拖拽状态摘要。
                 page.container(
                     0x5348_5050_4001,
                     RawNodeDesc::container()
@@ -243,7 +199,6 @@ pub fn render_path_picker_page(
                     },
                 );
 
-                // 状态遥测条：展示 GlobalDragState 代数、阶段与最近交互事件。
                 let drag_banner = if drag_state.is_active() {
                     let label = drag_state
                         .payload
@@ -280,7 +235,6 @@ pub fn render_path_picker_page(
                     },
                 );
 
-                // 卡片 1：应用内拖拽源芯片区（驱动 begin_data_drag / update_data_drag / end_data_drag）。
                 page.container(0x5348_5050_4100, card_container(), |card| {
                     card.text_primary(
                         0x5348_5050_4101,
@@ -335,7 +289,6 @@ pub fn render_path_picker_page(
                     );
                 });
 
-                // 卡片 2：静态校验样本注入与对比模式开关。
                 page.container(0x5348_5050_4200, card_container(), |card| {
                     card.text_primary(
                         0x5348_5050_4201,
@@ -433,7 +386,6 @@ pub fn render_path_picker_page(
                     );
                 });
 
-                // 卡片 3：四个不同约束的真实 PathPicker 控件。
                 page.container(0x5348_5050_4300, card_container(), |card| {
                     card.text_primary(
                         0x5348_5050_4301,
@@ -446,7 +398,6 @@ pub fn render_path_picker_page(
                         typography::weight::SEMIBOLD,
                     );
 
-                    // 3a. 目录选择（默认 require_absolute = true）
                     card.text_muted(
                         0x5348_5050_4310,
                         tr(
@@ -471,7 +422,6 @@ pub fn render_path_picker_page(
                     }
                     card.path_picker(KEY_PP_DIRECTORY, dir_desc);
 
-                    // 3b. 指定扩展名文件选择（.png / .jpg / .webp）
                     card.text_muted(
                         0x5348_5050_4320,
                         tr(
@@ -493,7 +443,6 @@ pub fn render_path_picker_page(
                     }
                     card.path_picker(KEY_PP_IMAGE_FILE, img_desc);
 
-                    // 3c. 保存文件模式（.json）
                     card.text_muted(
                         0x5348_5050_4330,
                         tr(
@@ -515,7 +464,6 @@ pub fn render_path_picker_page(
                     }
                     card.path_picker(KEY_PP_SAVE_JSON, save_desc);
 
-                    // 3d. 允许相对路径对比框
                     card.text_muted(
                         0x5348_5050_4340,
                         if demo.allow_relative_compare {
@@ -550,7 +498,6 @@ pub fn render_path_picker_page(
                     card.path_picker(KEY_PP_RELATIVE_COMPARE, rel_desc);
                 });
 
-                // 卡片 4：同台联动的多文件 `FileDrop` 投放区（对比多选载荷在 PathPicker 静默、FileDrop 亮起）。
                 page.container(0x5348_5050_4400, card_container(), |card| {
                     card.text_primary(
                         0x5348_5050_4401,
@@ -586,7 +533,6 @@ pub fn render_path_picker_page(
     });
 }
 
-/// 处理 `PageId::PathPicker` 页面按钮与开关点击，返回是否已消费。
 pub fn handle_path_picker_click(node: u64, state: &mut GalleryState, ctx: &mut AppContext) -> bool {
     match node {
         KEY_BTN_TOGGLE_RELATIVE => {
@@ -660,7 +606,6 @@ pub fn handle_path_picker_click(node: u64, state: &mut GalleryState, ctx: &mut A
     }
 }
 
-/// 当用户拖起虚拟源芯片时启动应用内数据拖拽会话（`begin_data_drag`），返回是否已消费。
 pub fn handle_path_picker_drag_start(
     node: u64,
     pos: Vec2,
@@ -686,7 +631,6 @@ pub fn handle_path_picker_drag_start(
     }
 }
 
-/// 更新活跃应用内数据拖拽光标坐标，返回是否已消费。
 pub fn handle_path_picker_drag_move(
     pos: Vec2,
     state: &mut GalleryState,
@@ -700,7 +644,6 @@ pub fn handle_path_picker_drag_move(
     true
 }
 
-/// 松手结束活跃应用内数据拖拽（经 `AppRuntime` + `DragGuardSession` 签发 `DropCommitGrant` 后回填）。
 pub fn handle_path_picker_pointer_up(
     pos: Vec2,
     state: &mut GalleryState,
@@ -717,7 +660,6 @@ pub fn handle_path_picker_pointer_up(
     true
 }
 
-/// 取消活跃应用内数据拖拽会话（`Esc` 或窗口失焦）。
 pub fn handle_path_picker_cancel(state: &mut GalleryState, ctx: &mut AppContext) -> bool {
     if state.path_picker_demo.active_drag_chip.take().is_none() {
         return false;
@@ -728,7 +670,6 @@ pub fn handle_path_picker_cancel(state: &mut GalleryState, ctx: &mut AppContext)
     true
 }
 
-/// 将运行时的 4 个 `PathPicker` 输入文本回写至 `GalleryState::path_picker_demo`。
 pub fn sync_path_picker_inputs(ctx: &AppContext, state: &mut GalleryState) -> bool {
     let mut changed = false;
     if let Some(val) = ctx.path_picker_value(KEY_PP_DIRECTORY)

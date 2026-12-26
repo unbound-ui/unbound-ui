@@ -1,7 +1,3 @@
-//! 局部像素缩放放大镜（`Magnifier`）。
-//!
-//! 对齐 DevWinUI `Magnifier`：提供圆形放大镜视口、局部像素网格预览、
-//! 中心十字准星与放大倍数标签，在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,34 +10,22 @@ use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 外框焦点环圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
-/// 倍率标签胶囊圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const BADGE_RADIUS: f32 = 4.0;
-/// 像素网格单元圆角半径。
 const PIXEL_RADIUS: f32 = 0.0;
-/// 十字准星描边线宽（逻辑像素）。
 const CROSSHAIR_STROKE: f32 = 1.5;
-/// 倍率标签字号（逻辑像素）。
 const BADGE_FONT_SIZE: f32 = 11.0;
 
-/// 局部像素放大镜描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct MagnifierDesc {
-    /// 控件外框矩形。
     pub rect: Rect,
-    /// 像素放大倍数（钳制到 `1.0..=16.0`）。
     pub zoom_factor: f32,
-    /// 预览网格单边像素数（钳制到 `3..=9`）。
     pub grid_cells: usize,
-    /// 倍率展示标签。
     pub label: String,
-    /// 基础绘制顺序键。
     pub z: f32,
 }
 
 impl MagnifierDesc {
-    /// 创建局部像素放大镜描述符。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -53,35 +37,30 @@ impl MagnifierDesc {
         }
     }
 
-    /// 设置放大倍数（钳制到 `1.0..=16.0`）。
     #[must_use]
     pub fn with_zoom_factor(mut self, zoom_factor: f32) -> Self {
         self.zoom_factor = zoom_factor.clamp(1.0, 16.0);
         self
     }
 
-    /// 设置预览像素网格单边格数（钳制到 `3..=9`）。
     #[must_use]
     pub fn with_grid_cells(mut self, grid_cells: usize) -> Self {
         self.grid_cells = grid_cells.clamp(3, 9);
         self
     }
 
-    /// 设置倍率展示标签。
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（适配 `120x120`，`zoom_factor: 4.0`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect)
@@ -91,18 +70,15 @@ impl MagnifierDesc {
     }
 }
 
-/// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射放大镜图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_magnifier(node: u64, desc: &MagnifierDesc, state: ControlState) -> WidgetOutput {
     emit_magnifier_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射放大镜图元，并通过外部字形塑形回调绘制倍率标签。
 #[must_use]
 pub fn emit_magnifier_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

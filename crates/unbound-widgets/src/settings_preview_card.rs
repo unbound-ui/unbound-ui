@@ -1,12 +1,3 @@
-//! Win11「设置 > 个性化 > 颜色 / 背景」顶部的微型桌面与窗口预览卡（`SettingsPreviewCard`）。
-//!
-//! 本控件以纯解析 GPU 图元实时反映当前主题明暗、品牌强调色、背景模式与透明薄纱开关：
-//! - 底层微型桌面画板（默认 `264×148px`、圆角 `8px`），按 [`BackgroundMode`] 呈现纯色、
-//!   Win11 Bloom 风格几何渐变或幻灯片双色层次；
-//! - 底部微型任务栏条与居中应用指示块；
-//! - 右上角偏内的微型应用窗口卡片，叠加 [`compute_readability_scrim`] 计算的可读性薄纱，
-//!   内置标题条线条、左侧强调色指示条、3 条内容骨架线与右下角强调色主按钮圆角块；
-//! - 跨任意主题、背景模式与透明状态保持恒定图元数，确保局部修补零重建开销。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -30,36 +21,25 @@ use crate::live_motion::resolve_live_motion_renderer;
 use crate::primitive::{instance, outlined};
 use crate::{ControlState, WidgetOutput};
 
-/// 默认预览卡宽度（逻辑像素，对齐 Win11 设置顶部预览卡比例）。
 pub const SETTINGS_PREVIEW_CARD_WIDTH: f32 = 264.0;
 
-/// 默认预览卡高度（逻辑像素）。
 pub const SETTINGS_PREVIEW_CARD_HEIGHT: f32 = 148.0;
 
-/// 预览卡外框圆角半径（逻辑像素，对齐 Win11 8px 卡片圆角）。
 pub const SETTINGS_PREVIEW_CARD_RADIUS: f32 = 8.0;
 
-/// 预览卡内部微型应用窗口圆角半径（逻辑像素）。
 pub const SETTINGS_PREVIEW_WINDOW_RADIUS: f32 = 6.0;
 
-/// 顶部设置预览卡的底层背景视觉源句柄（纯渲染句柄，零解码器依赖）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PreviewBackdropVisual {
-    /// 无外部纹理，回退至解析矢量渐变或纯色底板。
     #[default]
     None,
-    /// 已上传或解码中的静态图像资源（桌面壁纸、自定义图片或幻灯片当前帧）。
     StaticImage(AssetId),
-    /// 与主窗口共享的实时视频表面句柄（零拷贝复用同一显存槽位）。
     VideoSurface(VideoSurfaceHandle),
 }
 
-/// 预览卡微型窗口的主题渲染模式。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum PreviewThemeMode {
-    /// 单一主题模式（按指定 [`ThemeKind`] 绘制整张微型窗口与任务栏）。
     Single(ThemeKind),
-    /// 三拼主题模式（共享底层背景，水平三等分依次裁剪绘制深色 / 浅色 / 高对比微型窗口与任务栏）。
     TriSplit,
 }
 
@@ -69,16 +49,12 @@ impl Default for PreviewThemeMode {
     }
 }
 
-/// 高对比模式微型窗口强调色（对齐 `unbound-theme` 高对比选中/焦点黄）。
 const HIGH_CONTRAST_ACCENT_RGBA: [u8; 4] = [255, 230, 0, 255];
 
-/// 高对比模式微型窗口与浮层强对比边框色（纯白）。
 const HIGH_CONTRAST_BORDER_RGBA: [u8; 4] = [255, 255, 255, 255];
 
-/// 三拼模式相邻分区之间的 1px 柔和分割线颜色。
 const TRI_SPLIT_DIVIDER_RGBA: [u8; 4] = [200, 206, 216, 140];
 
-/// 将 [`BackgroundFit`] 映射为图像图元采样 [`ObjectFit`]。
 #[must_use]
 pub const fn background_fit_to_object_fit(fit: BackgroundFit) -> ObjectFit {
     match fit {
@@ -89,54 +65,30 @@ pub const fn background_fit_to_object_fit(fit: BackgroundFit) -> ObjectFit {
     }
 }
 
-/// Win11 设置预览卡的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsPreviewCardDesc {
-    /// 当前生效的主题明暗/高对比模式（`Single` 模式下决定微型窗口主题；`TriSplit` 模式下作为共享背景回退主题）。
     pub theme_kind: ThemeKind,
-    /// 预览卡微型窗口的主题渲染模式（默认 [`PreviewThemeMode::Single`]）。
     pub theme_mode: PreviewThemeMode,
-    /// 品牌强调色（用于微型窗口高亮按钮、强调指示条与背景柔光）。
     pub accent_color: Color,
-    /// 背景呈现模式（无 / 图片 / 纯色 / 幻灯片 / 实时动效 / 视频）。
     pub background_mode: BackgroundMode,
-    /// 纯色背景模式下的填充色或回退底色。
     pub solid_color: Color,
-    /// 是否开启只读系统透明策略预览（关闭时所有表面无损回退纯色底板）。
     pub transparency_enabled: bool,
-    /// 全局表面材质风格（毛玻璃 / 纯色 / 半透明薄纱 / 极简扁平，默认 [`SurfaceStyle::Acrylic`]）。
     pub surface_style: SurfaceStyle,
-    /// 窗口后景材质偏好（云母 / 云母替代 / 亚克力 / 无，默认 [`BackdropPreference::Mica`]）。
     pub backdrop_kind: BackdropPreference,
-    /// 窗口后景材质强度（`0.0..=1.0`，默认 `1.0`）。
     pub backdrop_strength: f32,
-    /// 实时动效（LiveMotion）背景配置。
     pub live_motion: LiveMotionSettings,
-    /// 实时动效预览相位时间（秒，默认 `0.0`；由宿主时钟驱动连续推进）。
     pub live_motion_time_secs: f32,
-    /// 实时动效预览是否处于减弱动态效果状态（默认 `false`）。
     pub live_motion_reduced_motion: bool,
-    /// 背景图或视频的契合方式（默认 [`BackgroundFit::Fill`]）。
     pub background_fit: BackgroundFit,
-    /// 背景图层不透明度（`0.0..=1.0`，默认 `1.0`）。
     pub background_opacity: f32,
-    /// 是否在微型窗口标题栏与边框上着色强调色（默认 `false`）。
     pub show_accent_on_title_bar: bool,
-    /// 底层真实桌面壁纸、自定义图片或实时视频表面句柄。
     pub backdrop_visual: PreviewBackdropVisual,
-    /// 可选预模糊底板图像资源（用于静态图/壁纸的微型窗口后景透出）。
     pub blurred_backdrop_asset: Option<AssetId>,
-    /// 前景可读性保护薄纱强度（`0.0..=1.0`，默认 [`DEFAULT_BACKGROUND_SCRIM_STRENGTH`]；仅作用于自定义媒体模式）。
     pub scrim_strength: f32,
-    /// 自定义媒体背景独立模糊强度（`0.0..=1.0`，默认 [`DEFAULT_BACKGROUND_BLUR_STRENGTH`] 即 `0.0` 清晰直出）。
     pub blur_strength: f32,
-    /// 可选无障碍与后景标签描述（为空时使用默认英文标签）。
     pub backdrop_label: Option<String>,
-    /// 预览卡固有宽度（默认 `264.0`）。
     pub width: f32,
-    /// 预览卡固有高度（默认 `148.0`）。
     pub height: f32,
-    /// 基础绘制顺序键。
     pub z: u16,
 }
 
@@ -171,7 +123,6 @@ impl Default for SettingsPreviewCardDesc {
 }
 
 impl SettingsPreviewCardDesc {
-    /// 创建带默认 Win11 外观参数的设置预览卡描述符。
     #[must_use]
     pub fn new(theme_kind: ThemeKind, accent_color: Color) -> Self {
         Self {
@@ -182,7 +133,6 @@ impl SettingsPreviewCardDesc {
         }
     }
 
-    /// 设置微型窗口主题渲染模式（单一主题或水平三拼主题）。
     #[must_use]
     pub const fn with_theme_mode(mut self, mode: PreviewThemeMode) -> Self {
         self.theme_mode = mode;
@@ -192,42 +142,36 @@ impl SettingsPreviewCardDesc {
         self
     }
 
-    /// 设置背景模式。
     #[must_use]
     pub const fn with_background_mode(mut self, mode: BackgroundMode) -> Self {
         self.background_mode = mode;
         self
     }
 
-    /// 设置纯色背景颜色。
     #[must_use]
     pub const fn with_solid_color(mut self, color: Color) -> Self {
         self.solid_color = color;
         self
     }
 
-    /// 设置只读系统透明策略预览标志。
     #[must_use]
     pub const fn with_transparency(mut self, enabled: bool) -> Self {
         self.transparency_enabled = enabled;
         self
     }
 
-    /// 设置全局表面材质风格（默认 [`SurfaceStyle::Acrylic`]）。
     #[must_use]
     pub const fn with_surface_style(mut self, style: SurfaceStyle) -> Self {
         self.surface_style = style;
         self
     }
 
-    /// 设置窗口后景材质偏好（云母 / 云母替代 / 亚克力 / 无）。
     #[must_use]
     pub const fn with_backdrop_kind(mut self, kind: BackdropPreference) -> Self {
         self.backdrop_kind = kind;
         self
     }
 
-    /// 设置窗口后景材质强度（非有限值安全回退为 `1.0`）。
     #[must_use]
     pub fn with_backdrop_strength(mut self, strength: f32) -> Self {
         self.backdrop_strength = if strength.is_finite() {
@@ -238,14 +182,12 @@ impl SettingsPreviewCardDesc {
         self
     }
 
-    /// 设置实时动效（LiveMotion）背景配置。
     #[must_use]
     pub fn with_live_motion(mut self, settings: LiveMotionSettings) -> Self {
         self.live_motion = settings;
         self
     }
 
-    /// 设置实时动效预览相位时间（秒，非有限值安全回退为 `0.0`）。
     #[must_use]
     pub fn with_live_motion_time(mut self, time_secs: f32) -> Self {
         self.live_motion_time_secs = if time_secs.is_finite() {
@@ -256,21 +198,18 @@ impl SettingsPreviewCardDesc {
         self
     }
 
-    /// 设置实时动效预览的减弱动态效果状态。
     #[must_use]
     pub const fn with_live_motion_reduced_motion(mut self, reduced: bool) -> Self {
         self.live_motion_reduced_motion = reduced;
         self
     }
 
-    /// 设置背景图或视频的契合方式。
     #[must_use]
     pub const fn with_background_fit(mut self, fit: BackgroundFit) -> Self {
         self.background_fit = fit;
         self
     }
 
-    /// 设置背景图层不透明度（非有限值安全回退为 `1.0`）。
     #[must_use]
     pub fn with_background_opacity(mut self, opacity: f32) -> Self {
         self.background_opacity = if opacity.is_finite() {
@@ -281,28 +220,24 @@ impl SettingsPreviewCardDesc {
         self
     }
 
-    /// 设置是否在微型窗口标题栏与边框上着色强调色。
     #[must_use]
     pub const fn with_show_accent_on_title_bar(mut self, enabled: bool) -> Self {
         self.show_accent_on_title_bar = enabled;
         self
     }
 
-    /// 绑定底层真实桌面壁纸、自定义图片或实时视频表面句柄。
     #[must_use]
     pub const fn with_backdrop_visual(mut self, visual: PreviewBackdropVisual) -> Self {
         self.backdrop_visual = visual;
         self
     }
 
-    /// 绑定可选预模糊底板图像资源（用于微型窗口内部云母/亚克力模糊透出）。
     #[must_use]
     pub const fn with_blurred_backdrop_asset(mut self, asset: Option<AssetId>) -> Self {
         self.blurred_backdrop_asset = asset;
         self
     }
 
-    /// 设置前景可读性保护薄纱强度（非有限值将安全回退至默认值）。
     #[must_use]
     pub fn with_scrim_strength(mut self, strength: f32) -> Self {
         self.scrim_strength = if strength.is_finite() {
@@ -313,7 +248,6 @@ impl SettingsPreviewCardDesc {
         self
     }
 
-    /// 设置自定义媒体背景独立模糊强度（非有限值将安全回退至默认值 `0.0`）。
     #[must_use]
     pub fn with_blur_strength(mut self, strength: f32) -> Self {
         self.blur_strength = if strength.is_finite() {
@@ -324,14 +258,12 @@ impl SettingsPreviewCardDesc {
         self
     }
 
-    /// 设置可选后景标签（用于无障碍语义名称）。
     #[must_use]
     pub fn with_backdrop_label(mut self, label: impl Into<String>) -> Self {
         self.backdrop_label = Some(label.into());
         self
     }
 
-    /// 设置预览卡固有尺寸。
     #[must_use]
     pub fn with_size(mut self, width: f32, height: f32) -> Self {
         self.width = if width.is_finite() {
@@ -347,14 +279,12 @@ impl SettingsPreviewCardDesc {
         self
     }
 
-    /// 设置基础绘制顺序键。
     #[must_use]
     pub const fn with_z(mut self, z: u16) -> Self {
         self.z = z;
         self
     }
 
-    /// 返回规范化后的固有尺寸（过滤非有限或非正值）。
     #[must_use]
     pub fn effective_size(&self) -> Vec2 {
         let w = if self.width.is_finite() && self.width > 0.0 {
@@ -370,7 +300,6 @@ impl SettingsPreviewCardDesc {
         Vec2::new(w, h)
     }
 
-    /// 计算微型应用窗口在目标预览矩形 `rect` 内的几何区域（位于右上角偏内）。
     #[must_use]
     pub fn mini_window_rect(rect: Rect) -> Rect {
         let pad_x = (rect.width() * 0.045).clamp(4.0, 14.0);
@@ -386,7 +315,6 @@ impl SettingsPreviewCardDesc {
     }
 }
 
-/// 将线性空间 [`Color`] 转换为 8 位 sRGB RGBA 数组（供直接 RGBA8 渐变载荷使用）。
 fn color_to_srgb8(color: Color) -> [u8; 4] {
     let channel_u8 = |linear: f32| -> u8 {
         if !linear.is_finite() {
@@ -407,7 +335,6 @@ fn color_to_srgb8(color: Color) -> [u8; 4] {
     ]
 }
 
-/// 在两色 sRGB8 间按线性权重 `t` 混合生成新 sRGB8 颜色。
 fn mix_rgba8(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
     let k = t.clamp(0.0, 1.0);
     let lerp = |u: u8, v: u8| -> u8 { (f32::from(u) * (1.0 - k) + f32::from(v) * k).round() as u8 };
@@ -419,7 +346,6 @@ fn mix_rgba8(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
     ]
 }
 
-/// 向输出追加单个直接 RGBA8 线性渐变（当起止色相同时即自定义纯色圆角矩形）。
 #[allow(clippy::too_many_arguments)]
 fn push_rgba_linear(
     rect: Rect,
@@ -458,7 +384,6 @@ fn push_rgba_linear(
     primitives.push(prim);
 }
 
-/// 向输出追加单个直接 RGBA8 纯色圆角矩形。
 #[allow(clippy::too_many_arguments)]
 fn push_rgba_solid(
     rect: Rect,
@@ -483,7 +408,6 @@ fn push_rgba_solid(
     );
 }
 
-/// 向输出追加单个直接 RGBA8 径向渐变圆角矩形（用于 Win11 Bloom 柔光层）。
 #[allow(clippy::too_many_arguments)]
 fn push_rgba_radial(
     rect: Rect,
@@ -524,7 +448,6 @@ fn push_rgba_radial(
     primitives.push(prim);
 }
 
-/// 根据背景模式、主题与强调色计算底层微型桌面画板的双色渐变起止点与柔光层不透明度。
 fn resolve_backdrop_palette(
     theme_kind: ThemeKind,
     desc: &SettingsPreviewCardDesc,
@@ -646,7 +569,6 @@ fn resolve_backdrop_palette(
     }
 }
 
-/// 向输出追加单个采样纹理图元（支持圆角与预旋转还原）。
 #[allow(clippy::too_many_arguments)]
 fn push_resolved_image(
     target_rect: Rect,
@@ -703,16 +625,11 @@ fn push_resolved_image(
     primitives.push(prim);
 }
 
-/// 发射 Win11 设置预览卡图元与无障碍节点（无外部纹理时自动回退至解析矢量渐变）。
-///
-/// 当 `rect` 宽高非正或非有限时安全返回空 [`WidgetOutput`]；无外部纹理时在所有
-/// [`ThemeKind`]、[`BackgroundMode`] 与透明开关组合下输出恒定数量（20 个）解析图元。
 #[must_use]
 pub fn emit_settings_preview_card(desc: &SettingsPreviewCardDesc, rect: Rect) -> WidgetOutput {
     render_settings_preview_card_with_assets(desc, rect, None, None, None)
 }
 
-/// 构造直接 RGBA8 描边的圆角边框图元（脱离宿主主题 LUT，供高对比与三拼切片使用）。
 fn outlined_rgba(
     rect: Rect,
     radius: f32,
@@ -729,7 +646,6 @@ fn outlined_rgba(
     prim
 }
 
-/// 构造三拼模式的 3 个水平三等分局部裁剪节点（左黑 / 中白 / 右高对比，同时保留卡片外圆角裁剪）。
 fn tri_split_clip_nodes(rect: Rect, card_radius: f32) -> [GpuClipNode; 3] {
     let x0 = rect.origin.x;
     let third = rect.width() / 3.0;
@@ -751,7 +667,6 @@ fn tri_split_clip_nodes(rect: Rect, card_radius: f32) -> [GpuClipNode; 3] {
     [make_slice(x0, x1), make_slice(x1, x2), make_slice(x2, x3)]
 }
 
-/// 按指定 [`ThemeKind`] 绘制预览卡前景层（任务栏 + 微型应用窗口 + 左下角微型浮层），并统一绑定 `clip_idx`。
 #[allow(clippy::too_many_arguments)]
 fn emit_theme_foreground_layers(
     desc: &SettingsPreviewCardDesc,
@@ -805,7 +720,6 @@ fn emit_theme_foreground_layers(
         && desc.surface_style.uses_transparency()
         && theme_kind != ThemeKind::HighContrast;
 
-    // 4. 底部微型任务栏条（跟随明暗与透明薄纱 alpha）
     let taskbar_h = (rect.height() * 0.10).clamp(6.0, 14.0).min(rect.height());
     let taskbar_rect = Rect::new(
         rect.origin.x,
@@ -828,7 +742,6 @@ fn emit_theme_foreground_layers(
         payloads,
     );
 
-    // 5. 任务栏居中 2 枚微型应用图标指示块（1 枚强调色开始键 + 1 枚中性应用键）
     let icon_size = (taskbar_h * 0.48).clamp(2.0, 6.0);
     let icon_gap = (icon_size * 0.75).max(2.0);
     let icons_total_w = icon_size * 2.0 + icon_gap;
@@ -862,7 +775,6 @@ fn emit_theme_foreground_layers(
         payloads,
     );
 
-    // 6. 右上角偏内的微型应用窗口卡片主体（按 SurfaceRecipe 呈现 4 档材质不透明度差异）
     let win_rect = SettingsPreviewCardDesc::mini_window_rect(rect);
     let win_radius = SETTINGS_PREVIEW_WINDOW_RADIUS
         .min(win_rect.width() * 0.5)
@@ -888,7 +800,6 @@ fn emit_theme_foreground_layers(
         payloads,
     );
 
-    // 7. 微型应用窗口边框（高对比与三拼切片使用直接 RGBA 描边，避免受宿主主题 LUT 污染）
     let direct_border_rgba = match theme_kind {
         ThemeKind::HighContrast => HIGH_CONTRAST_BORDER_RGBA,
         ThemeKind::Dark if desc.show_accent_on_title_bar => accent_rgba,
@@ -929,13 +840,11 @@ fn emit_theme_foreground_layers(
         ));
     }
 
-    // 8. 微型窗口内部布局基准
     let inner_pad_x = (win_rect.width() * 0.08).clamp(4.0, 12.0);
     let inner_pad_y = (win_rect.height() * 0.10).clamp(4.0, 10.0);
     let content_x = win_rect.origin.x + inner_pad_x;
     let content_w = (win_rect.width() - inner_pad_x * 2.0).max(0.0);
 
-    // 8a. 左上强调色指示条（模拟 Win11 导航选中指示条）
     let indicator_w = (content_w * 0.05).clamp(2.0, 4.0).min(content_w);
     let indicator_h = (win_rect.height() * 0.14).clamp(4.0, 12.0);
     let title_y = win_rect.origin.y + inner_pad_y;
@@ -949,7 +858,6 @@ fn emit_theme_foreground_layers(
         payloads,
     );
 
-    // 8b. 微型标题条线条
     let title_x = content_x + indicator_w + 5.0_f32.min(content_w * 0.1);
     let title_h = (win_rect.height() * 0.075).clamp(2.5, 6.0);
     let title_w = ((content_w - (title_x - content_x)) * 0.58).max(0.0);
@@ -981,7 +889,6 @@ fn emit_theme_foreground_layers(
         payloads,
     );
 
-    // 8c. 3 条内容骨架线（显式展开，杜绝任何循环贴点）
     let line_h = (win_rect.height() * 0.055).clamp(2.0, 4.5);
     let line_gap = (win_rect.height() * 0.075).clamp(3.0, 7.5);
     let line_start_y = title_y + indicator_h + (win_rect.height() * 0.11).clamp(4.0, 11.0);
@@ -1043,7 +950,6 @@ fn emit_theme_foreground_layers(
         payloads,
     );
 
-    // 8d. 右下角强调色主按钮圆角块
     let btn_w = (content_w * 0.34).clamp(14.0, 44.0).min(content_w);
     let btn_h = (win_rect.height() * 0.15)
         .clamp(6.0, 14.0)
@@ -1064,7 +970,6 @@ fn emit_theme_foreground_layers(
         payloads,
     );
 
-    // 9. 微型应用窗口海拔阴影层（Flat 风格 shadow_scale = 0.0 时完全隐藏，保持恒定图元数）
     let shadow_rgba = match theme_kind {
         ThemeKind::Light => [12, 16, 24, 180],
         ThemeKind::Dark => [0, 0, 0, 220],
@@ -1091,7 +996,6 @@ fn emit_theme_foreground_layers(
         payloads,
     );
 
-    // 10. 微型应用窗口顶部占位图元（全矩阵 top_highlight_token == Token::NONE，固定 opacity = 0.0 以维持图元索引契约）
     let top_highlight_alpha = if card_recipe.top_highlight_token != Token::NONE {
         match theme_kind {
             ThemeKind::Light => 0.65,
@@ -1117,7 +1021,6 @@ fn emit_theme_foreground_layers(
         payloads,
     );
 
-    // 11. 左下角微型浮层卡片（Overlay 角色：直观呈现毛玻璃 / 纯色 / 薄纱 / 扁平去阴影差异）
     let overlay_w = (rect.width() * 0.34).min((rect.width() - 8.0).max(0.0));
     let overlay_h = (rect.height() * 0.28).min((rect.height() - taskbar_h - 8.0).max(0.0));
     let overlay_x = (rect.origin.x + rect.width() * 0.14).min(rect.max().x - overlay_w);
@@ -1209,7 +1112,6 @@ fn emit_theme_foreground_layers(
     }
 }
 
-/// 发射支持真实壁纸/自定义图与共享视频表面句柄的 Win11 设置预览卡图元。
 #[must_use]
 pub fn render_settings_preview_card_with_assets(
     desc: &SettingsPreviewCardDesc,
@@ -1237,7 +1139,6 @@ pub fn render_settings_preview_card_with_assets(
     };
     let (bg_start, bg_end, bloom_rgba, ridge_rgba, base_deco_opacity) =
         resolve_backdrop_palette(bg_theme_kind, desc, accent_rgba);
-    // 将后景材质强度映射至底板柔光层不透明度（保留最低底噪以维持层次感）。
     let strength_scale = if matches!(
         desc.backdrop_kind,
         BackdropPreference::None | BackdropPreference::Transparent
@@ -1284,7 +1185,6 @@ pub fn render_settings_preview_card_with_assets(
     let mut payloads = Vec::with_capacity(if is_tri_split { 52 } else { 18 });
     let mut clips = Vec::with_capacity(if is_tri_split { 3 } else { 0 });
 
-    // 1. 微型桌面底板（纯色或优雅对角渐变，单图元完成；三拼模式下共享此 1 遍背景）
     push_rgba_linear(
         rect,
         [card_radius; 4],
@@ -1298,7 +1198,6 @@ pub fn render_settings_preview_card_with_assets(
         &mut payloads,
     );
 
-    // 2. 装饰性 Bloom 径向柔光层（纯色与高对比模式下透明隐藏以保持恒定图元数）
     let bloom_w = (rect.width() * 0.58).max(1.0);
     let bloom_h = (rect.height() * 0.68).max(1.0);
     let bloom_rect = Rect::new(
@@ -1318,7 +1217,6 @@ pub fn render_settings_preview_card_with_assets(
         &mut payloads,
     );
 
-    // 3. 装饰性前景几何波浪色块（与柔光层共同构成桌面壁纸纵深感）
     let ridge_w = (rect.width() * 0.48).max(1.0);
     let ridge_h = (rect.height() * 0.34).max(1.0);
     let ridge_rect = Rect::new(
@@ -1356,7 +1254,6 @@ pub fn render_settings_preview_card_with_assets(
         renderer.emit_scene(&lm_ctx, &mut primitives, &mut payloads);
     }
 
-    // 4..=11. 微型任务栏、微型应用窗口与左下角微型浮层（Single 单主题 / TriSplit 左黑中白右高对比）
     match desc.theme_mode {
         PreviewThemeMode::Single(theme_kind) => {
             emit_theme_foreground_layers(
@@ -1396,7 +1293,6 @@ pub fn render_settings_preview_card_with_assets(
                 );
             }
 
-            // 两条 1px 柔和垂直分割线，区分左黑 / 中白 / 右高对比三等分区域
             let divider_w = 1.0_f32.min(rect.width());
             let max_div_x = (rect.max().x - divider_w).max(rect.origin.x);
             let div_x1 = (rect.origin.x + rect.width() / 3.0 - 0.5).clamp(rect.origin.x, max_div_x);
@@ -1416,7 +1312,6 @@ pub fn render_settings_preview_card_with_assets(
         }
     }
 
-    // 12. 外层预览卡 1px 圆角边框
     primitives.push(outlined(
         rect,
         card_radius,
@@ -1427,7 +1322,6 @@ pub fn render_settings_preview_card_with_assets(
         z + 11,
     ));
 
-    // 13. 真实桌面壁纸 / 自定义图片 / 共享视频表面底层纹理（z + 1，位于纯色回退之上、任务栏之下，仅绘制 1 遍）
     let object_fit = background_fit_to_object_fit(desc.background_fit);
     if let Some(outer_img) = resolved_outer_image {
         let fitted = fit_image(rect, outer_img.size, object_fit);
@@ -1443,7 +1337,6 @@ pub fn render_settings_preview_card_with_assets(
         );
     }
 
-    // 14. 微型应用窗口内部云母/亚克力预模糊底板（z + 4，按窗口相对 UV 子矩形对齐，位于窗口薄纱之下，仅绘制 1 遍）
     let allow_blurred_window_backdrop = desc.transparency_enabled
         && desc.surface_style.uses_transparency()
         && !matches!(
@@ -1595,7 +1488,6 @@ mod tests {
                         assert_bounds_inside(rect, &out);
                         assert!(out.a11y.is_some());
 
-                        // 校验所有使用载荷的图元索引均不越界。
                         for prim in &out.primitives {
                             if crate::WidgetOutput::primitive_uses_payload(prim) {
                                 assert!(
@@ -1652,7 +1544,6 @@ mod tests {
             rect,
         );
 
-        // 索引 6=微型窗口主体（Card 角色由令牌自带 alpha，图元 opacity=1.0），14=窗口阴影，15=顶部高光，16=浮层阴影，17=浮层主体（Overlay）。
         assert!((acrylic.primitives[6].opacity() - 1.0).abs() < 0.02);
         assert!(acrylic.primitives[14].opacity() > 0.0);
         assert_eq!(acrylic.primitives[15].opacity(), 0.0);
@@ -1688,7 +1579,6 @@ mod tests {
                 .with_transparency(true),
             rect,
         );
-        // 索引 6 对应微型应用窗口卡片主体（Card 角色图元 opacity 保持 1.0）；索引 17 对应浮层主体（Overlay 随透明度切换）。
         assert!((opaque.primitives[6].opacity() - 1.0).abs() < 0.02);
         assert!((translucent.primitives[6].opacity() - 1.0).abs() < 0.02);
         assert!((opaque.primitives[17].opacity() - 1.0).abs() < 0.02);
@@ -1706,7 +1596,6 @@ mod tests {
             &SettingsPreviewCardDesc::default().with_background_mode(BackgroundMode::None),
             rect,
         );
-        // 索引 1 与 2 为装饰性柔光与几何波浪层。
         assert_eq!(solid.primitives[1].opacity(), 0.0);
         assert_eq!(solid.primitives[2].opacity(), 0.0);
         assert!(desktop.primitives[1].opacity() > 0.5);
@@ -1778,7 +1667,6 @@ mod tests {
         assert_eq!(image_prims.len(), 2);
         assert_eq!(image_prims[0].border_token_or_tex, 7);
         assert_eq!(image_prims[1].border_token_or_tex, 8);
-        // 索引 7 为微型窗口边框，开启标题栏强调色时应着色为 ACCENT_PRIMARY。
         assert_eq!(
             static_out.primitives[7].border_token_or_tex,
             u32::from(Token::PRIMARY.raw())
@@ -1830,7 +1718,6 @@ mod tests {
         assert_bounds_inside(rect, &out);
         assert!(out.clips.is_empty());
 
-        // 索引 6=微型窗口主体（纯黑不透明），7=微型窗口边框（DIRECT_RGBA_BORDER 纯白），13=主按钮（高对比黄）。
         assert!((out.primitives[6].opacity() - 1.0).abs() < 0.01);
         let win_payload = out.payloads[out.primitives[6].extra_payload_idx as usize];
         assert_eq!(unpack_rgba8(win_payload.extra), [0, 0, 0, 255]);
@@ -1884,7 +1771,6 @@ mod tests {
             render_settings_preview_card_with_assets(&desc, rect, Some(&StubResolver), None, None);
         assert_bounds_inside(rect, &out);
 
-        // 局部裁剪表严格包含 3 个水平三等分节点（左黑 / 中白 / 右高对比）。
         assert_eq!(out.clips.len(), 3);
         let third = rect.width() / 3.0;
         let expected_edges = [
@@ -1901,7 +1787,6 @@ mod tests {
             assert_ne!(clip.radii_0, [0; 4]);
         }
 
-        // 共享底层壁纸与预模糊底板各只绘制 1 遍（clip_idx == CLIP_NONE），不随三拼重复 3 次。
         let image_prims: Vec<_> = out
             .primitives
             .iter()
@@ -1913,13 +1798,11 @@ mod tests {
         assert_eq!(image_prims[1].border_token_or_tex, 12);
         assert_eq!(image_prims[1].clip_idx, CLIP_NONE);
 
-        // 三个切片均绑定了各自局部 clip_idx（0=Dark, 1=Light, 2=HighContrast）且数量一致。
         let slice_counts: Vec<usize> = (0..3u32)
             .map(|c| out.primitives.iter().filter(|p| p.clip_idx == c).count())
             .collect();
         assert_eq!(slice_counts, vec![16, 16, 16]);
 
-        // 校验三拼切片的微型窗口主体颜色顺序：左 Dark（暗）、中 Light（亮）、右 HighContrast（纯黑 + 纯白描边）。
         let dark_win = out
             .primitives
             .iter()
@@ -1959,7 +1842,6 @@ mod tests {
             pack_rgba8([255, 255, 255, 255])
         );
 
-        // 校验两条 1px 垂直分割线存在且位于 1/3 与 2/3 边界附近。
         let dividers: Vec<_> = out
             .primitives
             .iter()
@@ -1973,7 +1855,6 @@ mod tests {
         assert!((dividers[0].local_pos[0] + 0.5 - (rect.origin.x + third)).abs() < 1.0);
         assert!((dividers[1].local_pos[0] + 0.5 - (rect.origin.x + third * 2.0)).abs() < 1.0);
 
-        // 推入 SceneCollector 时，局部裁剪索引应随外层裁剪栈正确重定位并求交。
         let mut collector = crate::SceneCollector::default();
         let outer = Rect::new(0.0, 0.0, 1000.0, 1000.0);
         collector.push_clip(GpuClipNode::from_aabb(outer.to_min_max_array()), outer);
@@ -2182,7 +2063,6 @@ mod tests {
 
         let rect = preview_rect();
         for mode in [BackgroundMode::Picture, BackgroundMode::Slideshow] {
-            // 默认 blur_strength == 0.0 时即使 backdrop_kind=Mica 且传入预模糊资产，也仅输出 1 张清晰原图。
             let crisp_mica = render_settings_preview_card_with_assets(
                 &SettingsPreviewCardDesc::new(ThemeKind::Dark, Color::from_hex(0x00_78D4))
                     .with_background_mode(mode)
@@ -2203,7 +2083,6 @@ mod tests {
             assert_eq!(crisp_images.len(), 1);
             assert_eq!(crisp_images[0].border_token_or_tex, 21);
 
-            // 改变 backdrop_kind 对自定义媒体预览结果零影响。
             for kind in [
                 BackdropPreference::Tabbed,
                 BackdropPreference::Acrylic,
@@ -2226,7 +2105,6 @@ mod tests {
             }
         }
 
-        // 视频模式默认 blur_strength == 0.0 时亦仅输出清晰原视频纹理，忽略 backdrop_kind。
         let video_img = ResolvedImage {
             layer: 51,
             uv: Rect::new(0.0, 0.0, 1.0, 1.0),

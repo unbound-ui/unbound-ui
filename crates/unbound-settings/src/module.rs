@@ -1,11 +1,4 @@
-//! lang-allow: 内置七语种设置元数据与语种自称
-//! 模块化设置注册表与开放扩展契约。
-//!
-//! 提供七大内置设置模块（Appearance、Background、Display、Language、Network、
-//! Updates、PromptsAndBehavior）的七语种标准化描述符、原生复合模块（[`SettingsModuleKind::Composite`]）、
-//! 侧栏轻量分组头与置底定位（[`SettingsModulePlacement`]）、开放多语种列表 [`LocaleOption`]，
-//! 以及允许宿主应用一行裁剪内置模块、注册自定义或复合业务模块、重排导航顺序或向模块追加
-//! 可搜索行插槽的 [`SettingsRegistry`]。
+// lang-allow: 内置七语种设置元数据与语种自称
 use serde::{Deserialize, Serialize};
 use unbound_icons::{FluentColorIcon, FluentIcon};
 use unbound_widgets::WidgetIcon;
@@ -24,43 +17,26 @@ use super::install_artifacts::{
     installation_overview_title,
 };
 
-/// 十五大内置设置模块枚举（含 10 个常显通用模块 + 5 个条件内置模块）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BuiltinSettingsModule {
-    /// 外观与主题（主题模式、界面风格预设、表面材质、强调色、圆角系统与四分类动画）。
     Appearance,
-    /// 个性化背景（壁纸、纯色、幻灯片与可读性薄纱）。
     Background,
-    /// 显示与字体（UI 缩放、界面字体、等宽字体、字号缩放）。
     Display,
-    /// 语言与区域（开放式 BCP-47 语种选择器）。
     Language,
-    /// 工作区与标签页（会话恢复、标签页尺寸、垂直标签页、悬停/实时预览与欢迎页）。
     Workspace,
-    /// 输入与搜索（滚轮倍率、拖拽防抖、单击冷却、右键菜单模式与拼音/双拼/首字母检索）。
     InputAndSearch,
-    /// 快捷键管理（条件内置模块：作用域/冲突筛选、预设方案、多键位录制与导入导出）。
     Shortcuts,
-    /// 网络与代理（共享网络档案、代理配置、URL 镜像重写与测速）。
     Network,
-    /// 应用更新（检查更新、增量差分下载、脱敏更新日志与重启交接）。
     Updates,
-    /// 提示与行为（已记忆弹窗决策、主窗口关闭行为与 UI 调试工具策略）。
     PromptsAndBehavior,
-    /// 存储与缓存（缓存目录、容量上限、自动清理与数据根模式切换）。
     Storage,
-    /// 诊断与性能（条件内置模块：日志级别、日志落盘、DevTools、遥测、脱敏诊断包与性能门禁）。
     Diagnostics,
-    /// MCP 服务与权限（条件内置模块：传输模式、监听端口、Token 鉴权、白名单与分级能力权限）。
     Mcp,
-    /// 系统集成与权限（条件内置模块：开机自启、静默托盘、欢迎页、应用能力权限与隐私保护）。
     SystemAndPermissions,
-    /// 安装产物管理（条件内置模块：快捷方式、PATH 环境变量、文件关联与修复维护）。
     Installation,
 }
 
 impl BuiltinSettingsModule {
-    /// 全部十五大内置模块的权威默认注册顺序（Experience 7 项 + System 8 项，`Installation` 位于 `Updates` 之上）。
     pub const ALL: [Self; 15] = [
         Self::Appearance,
         Self::Background,
@@ -79,7 +55,6 @@ impl BuiltinSettingsModule {
         Self::Updates,
     ];
 
-    /// 返回该内置模块所属的权威侧栏分区。
     #[must_use]
     pub const fn default_zone(self) -> SettingsSidebarZone {
         match self {
@@ -101,7 +76,6 @@ impl BuiltinSettingsModule {
         }
     }
 
-    /// 返回稳定的小写模块标识符。
     #[must_use]
     pub const fn id(self) -> &'static str {
         match self {
@@ -123,7 +97,6 @@ impl BuiltinSettingsModule {
         }
     }
 
-    /// 返回该内置模块在侧边导航中使用的矢量图标。
     #[must_use]
     pub const fn icon(self) -> FluentIcon {
         match self {
@@ -145,7 +118,6 @@ impl BuiltinSettingsModule {
         }
     }
 
-    /// 返回该内置模块在 L1 左侧导航栏默认使用的多色图标。
     #[must_use]
     pub const fn color_icon(self) -> FluentColorIcon {
         match self {
@@ -167,7 +139,6 @@ impl BuiltinSettingsModule {
         }
     }
 
-    /// 判断该内置模块是否为条件内置模块（默认隐藏，仅在运行期激活后展示与参与搜索）。
     #[must_use]
     pub const fn is_conditional(self) -> bool {
         matches!(
@@ -180,7 +151,6 @@ impl BuiltinSettingsModule {
         )
     }
 
-    /// 按字符串标识符匹配内置模块。
     #[must_use]
     pub fn from_id(id: &str) -> Option<Self> {
         match id {
@@ -204,12 +174,9 @@ impl BuiltinSettingsModule {
     }
 }
 
-/// 统一设置模块标识（内置模块或宿主注册的自定义/复合模块）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SettingsModuleId {
-    /// 框架内置八大标准模块之一。
     Builtin(BuiltinSettingsModule),
-    /// 宿主应用扩展的自定义或复合模块标识。
     Custom(String),
 }
 
@@ -220,7 +187,6 @@ impl Default for SettingsModuleId {
 }
 
 impl SettingsModuleId {
-    /// 返回模块的稳定字符串标识。
     #[must_use]
     pub fn id_str(&self) -> &str {
         match self {
@@ -229,7 +195,6 @@ impl SettingsModuleId {
         }
     }
 
-    /// 若为内置模块则返回对应的 [`BuiltinSettingsModule`]。
     #[must_use]
     pub const fn as_builtin(&self) -> Option<BuiltinSettingsModule> {
         match self {
@@ -263,22 +228,16 @@ impl From<String> for SettingsModuleId {
     }
 }
 
-/// 设置模块的类别语义（单内置模块、原生复合聚合模块或自定义业务模块）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingsModuleKind {
-    /// 单个框架内置标准模块。
     Builtin(BuiltinSettingsModule),
-    /// 按声明顺序聚合多个内置模块的复合模块（共享单一侧栏入口、搜索聚合与吸顶预览）。
     Composite {
-        /// 按渲染与聚合顺序排列的内置模块集合。
         builtins: Vec<BuiltinSettingsModule>,
     },
-    /// 宿主应用自定义业务模块。
     Custom,
 }
 
 impl SettingsModuleKind {
-    /// 判断该模块类别是否包含指定内置模块。
     #[must_use]
     pub fn contains_builtin(&self, builtin: BuiltinSettingsModule) -> bool {
         match self {
@@ -288,7 +247,6 @@ impl SettingsModuleKind {
         }
     }
 
-    /// 按声明顺序返回该模块包含的内置模块切片（自定义模块返回空切片）。
     #[must_use]
     pub fn builtins(&self) -> &[BuiltinSettingsModule] {
         match self {
@@ -299,31 +257,22 @@ impl SettingsModuleKind {
     }
 }
 
-/// 设置模块在侧边导航栏中的布局位置。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SettingsModulePlacement {
-    /// 主导航滚动区（默认）。
     #[default]
     Primary,
-    /// 固定置底区域（位于侧栏底部，与主列表视觉分隔）。
     PinnedBottom,
 }
 
-/// 可选语种元数据项（支持宿主任意替换或扩展多语种列表）。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocaleOption {
-    /// 标准 BCP-47 语言标签（例如 `"en-US"`、`"zh-CN"`、`"ja-JP"`）。
     pub tag: String,
-    /// 语言自称显示名（例如 `"English"`、`"简体中文"`）。
     pub native_name: String,
-    /// 英文标准名称（例如 `"English (United States)"`、`"Simplified Chinese"`）。
     pub english_name: String,
-    /// 可选区域或补充说明副标题。
     pub subtitle: Option<String>,
 }
 
 impl LocaleOption {
-    /// 构造一个语种选项。
     #[must_use]
     pub fn new(
         tag: impl Into<String>,
@@ -338,15 +287,12 @@ impl LocaleOption {
         }
     }
 
-    /// 附加可选副标题说明。
     #[must_use]
     pub fn with_subtitle(mut self, subtitle: impl Into<String>) -> Self {
         self.subtitle = Some(subtitle.into());
         self
     }
 
-    /// 返回内置默认语种列表（首位为 `"auto"` 跟随系统，随后为 `en-US` 与 `zh-CN`）；下游可通过
-    /// [`SettingsRegistry::set_locales`] 自由替换或扩展至任意语种集合。
     #[must_use]
     pub fn default_locales() -> Vec<Self> {
         vec![
@@ -363,25 +309,17 @@ impl LocaleOption {
     }
 }
 
-/// 单个可搜索设置项的元数据（供全局多语种搜索索引与跳转高亮定位）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SettingsItemMeta {
-    /// 设置项稳定唯一键（如 `"appearance.backdrop"`）。
     pub item_id: String,
-    /// 所属模块标识。
     pub module_id: SettingsModuleId,
-    /// 可选所属子页面标识（用于面包屑钻入跳转）。
     pub subpage_id: Option<String>,
-    /// 多语种标题（必含英文回退）。
     pub title: LocalizedText,
-    /// 多语种说明（必含英文回退）。
     pub description: LocalizedText,
-    /// 多语种检索关键词（无论当前界面语种如何，均参与搜索匹配）。
     pub keywords: Vec<String>,
 }
 
 impl SettingsItemMeta {
-    /// 构造单个可搜索设置项元数据。
     #[must_use]
     pub fn new(
         item_id: impl Into<String>,
@@ -399,56 +337,42 @@ impl SettingsItemMeta {
         }
     }
 
-    /// 为设置项绑定所属子页面标识（用于面包屑钻入定位）。
     #[must_use]
     pub fn with_subpage(mut self, subpage_id: impl Into<String>) -> Self {
         self.subpage_id = Some(subpage_id.into());
         self
     }
 
-    /// 链式附加检索关键词列表。
     #[must_use]
     pub fn with_keywords(mut self, keywords: Vec<String>) -> Self {
         self.keywords = keywords;
         self
     }
 
-    /// 按当前界面语言返回对应标题。
     #[must_use]
     pub fn title_for(&self, locale: Locale) -> &str {
         self.title.resolve(locale)
     }
 
-    /// 按当前界面语言返回对应说明文本。
     #[must_use]
     pub fn description_for(&self, locale: Locale) -> &str {
         self.description.resolve(locale)
     }
 }
 
-/// 单个设置模块的完整注册描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsModuleDescriptor {
-    /// 模块唯一标识。
     pub id: SettingsModuleId,
-    /// 模块类别语义（单内置模块、复合模块或自定义模块）。
     pub kind: SettingsModuleKind,
-    /// 多语种模块标题（必含英文回退）。
     pub title: LocalizedText,
-    /// 多语种模块简介（必含英文回退）。
     pub description: LocalizedText,
-    /// 模块侧边栏图标单槽（支持 `FluentColorIcon`、`DuotonePreset`、`FluentIcon` 等）。
     pub icon: WidgetIcon,
-    /// 侧边栏布局位置（默认 [`SettingsModulePlacement::Primary`]）。
     pub placement: SettingsModulePlacement,
-    /// 是否为条件内置模块（默认隐藏，仅在对应运行期状态激活时展示与参与搜索）。
     pub conditional: bool,
-    /// 该模块下可供全局搜索索引的设置项清单（复合模块除内置聚合项外可附加自定义扩展项）。
     pub items: Vec<SettingsItemMeta>,
 }
 
 impl SettingsModuleDescriptor {
-    /// 构造设置模块描述符（`icon` 支持 `FluentColorIcon`、`DuotonePreset`、`FluentIcon` 或 `WidgetIcon`）。
     #[must_use]
     pub fn new(
         id: impl Into<SettingsModuleId>,
@@ -476,7 +400,6 @@ impl SettingsModuleDescriptor {
         }
     }
 
-    /// 构造按声明顺序聚合多个内置模块的复合设置模块描述符（自动去重并保留声明顺序）。
     #[must_use]
     pub fn composite(
         id: impl Into<SettingsModuleId>,
@@ -507,66 +430,54 @@ impl SettingsModuleDescriptor {
         }
     }
 
-    /// 链式替换模块侧边栏图标。
     #[must_use]
     pub fn with_icon(mut self, icon: impl Into<WidgetIcon>) -> Self {
         self.icon = icon.into();
         self
     }
 
-    /// 链式设置模块在侧边栏中的布局位置（主导航区或置底固定区）。
     #[must_use]
     pub const fn with_placement(mut self, placement: SettingsModulePlacement) -> Self {
         self.placement = placement;
         self
     }
 
-    /// 链式设置模块是否为条件显示模块（未激活时默认隐藏）。
     #[must_use]
     pub const fn with_conditional(mut self, conditional: bool) -> Self {
         self.conditional = conditional;
         self
     }
 
-    /// 链式附加模块内可搜索设置项清单。
     #[must_use]
     pub fn with_items(mut self, items: Vec<SettingsItemMeta>) -> Self {
         self.items = items;
         self
     }
 
-    /// 按当前界面语言返回对应模块标题。
     #[must_use]
     pub fn title_for(&self, locale: Locale) -> &str {
         self.title.resolve(locale)
     }
 
-    /// 按当前界面语言返回对应模块简介。
     #[must_use]
     pub fn description_for(&self, locale: Locale) -> &str {
         self.description.resolve(locale)
     }
 }
 
-/// 固定底栏槽位最大允许条目数（硬限）。
 pub const SETTINGS_SIDEBAR_FOOTER_MAX_ITEMS: usize = 2;
 
-/// 设置侧栏扁平一级项舒适建议上限（对齐 Windows 11 扁平低噪侧栏规范）。
 pub const SETTINGS_SIDEBAR_RECOMMENDED_MAX_ITEMS: usize = 10;
 
-/// 设置侧栏扁平一级项硬上限（超出预算时应通过父域钻入卡下沉为二级子页，禁止恢复侧栏分组小标题）。
 pub const SETTINGS_SIDEBAR_HARD_MAX_ITEMS: usize = 12;
 
-/// 复合内置模块次级内置页的二级子页标识前缀（如 `builtin:background`、`builtin:display`）。
 pub const COMPOSITE_BUILTIN_SUBPAGE_PREFIX: &str = "builtin:";
 
-/// 构造复合内置模块次级内置页的规范二级子页 ID。
 #[must_use]
 pub fn composite_builtin_subpage_id(builtin: BuiltinSettingsModule) -> String {
     format!("{COMPOSITE_BUILTIN_SUBPAGE_PREFIX}{}", builtin.id())
 }
 
-/// 解析复合内置模块次级内置页 ID 对应的 [`BuiltinSettingsModule`]。
 #[must_use]
 pub fn parse_composite_builtin_subpage_id(subpage_id: &str) -> Option<BuiltinSettingsModule> {
     let raw = subpage_id.strip_prefix(COMPOSITE_BUILTIN_SUBPAGE_PREFIX)?;
@@ -576,73 +487,48 @@ pub fn parse_composite_builtin_subpage_id(subpage_id: &str) -> Option<BuiltinSet
         .find(|builtin| builtin.id() == raw)
 }
 
-/// 设置侧栏三段式权威分区。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SettingsSidebarZone {
-    /// 顶部通用体验区（外观、背景、显示与字体、语言与区域、动效）。
     Experience,
-    /// 中部宿主应用业务区（默认自定义模块归属区，支持命名分组与区内排序）。
     #[default]
     App,
-    /// 末尾系统与维护区（网络与代理、提示与行为、更新及宿主追加的系统尾项）。
     System,
 }
 
-/// 侧栏单源纯函数投影条目（由声明式视图与画布门面统一消费）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SidebarEntry {
-    /// 轻量分组标题（纯视觉非交互节点，焦点与命中跳过）。
     Header {
-        /// 当前语种解析后的分组标题文本。
         title: String,
     },
-    /// 分区 1px 分隔线（纯视觉非交互节点，自动折叠空区并剔除首尾及连续孤儿线）。
     Separator,
-    /// 用户自定义 1px 分隔线（键位于 `user_sep:{n}` 命名空间，支持右键删除与重排）。
     UserSeparator {
-        /// 单调递增的用户分隔线稳定键。
         id: String,
     },
-    /// 单层用户可折叠分组（硬限 1 层，禁止组内再建组；支持折叠展开、内联重命名与无损解散）。
     CollapsibleGroup {
-        /// 单调递增的用户分组稳定键（`user_grp:{n}`）。
         id: String,
-        /// 已清洗的分组标题。
         title: String,
-        /// 当前是否处于折叠态。
         collapsed: bool,
-        /// 组内有序投影子条目（仅包含模块项或用户分隔线）。
         children: Vec<SidebarEntry>,
     },
-    /// 可交互的设置模块导航项。
     Item {
-        /// 指向 [`SettingsRegistry::modules`] 的真实下标（用于动作编解码）。
         module_index: usize,
-        /// 模块唯一标识。
         module_id: SettingsModuleId,
     },
 }
 
-/// 侧栏固定底栏投影项（硬限 ≤ 2 项）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SidebarFooterItem {
-    /// 指向 [`SettingsRegistry::modules`] 的真实下标。
     pub module_index: usize,
-    /// 模块唯一标识。
     pub module_id: SettingsModuleId,
 }
 
-/// 侧栏单源投影结果。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SidebarProjection {
-    /// 主滚动区投影条目序列（保证无首尾与连续孤儿分隔线）。
     pub entries: Vec<SidebarEntry>,
-    /// 固定底栏投影项（硬限 ≤ 2 项；空时不占高度也不绘制顶部分隔线）。
     pub footer_items: Vec<SidebarFooterItem>,
 }
 
 impl SidebarProjection {
-    /// 按展示顺序扁平收集主滚动区内全部设置模块项（含单层可折叠分组内的模块项）。
     #[must_use]
     pub fn flatten_main_items(&self) -> Vec<(usize, SettingsModuleId)> {
         fn collect(entries: &[SidebarEntry], out: &mut Vec<(usize, SettingsModuleId)>) {
@@ -665,10 +551,8 @@ impl SidebarProjection {
     }
 }
 
-/// 标准桌面预设中聚合 `Appearance`、`Background`、`Display` 的复合常规模块稳定标识。
 pub const STANDARD_GENERAL_MODULE_ID: &str = "general";
 
-/// 五语种顶层设置页签标准文案常量（`en-US` / `zh-CN` / `zh-TW` / `ja-JP` / `ko-KR`）。
 pub const SETTINGS_PAGE_TITLE: [(&str, &str); 5] = [
     ("en-US", "Settings"),
     ("zh-CN", "设置"),
@@ -677,7 +561,6 @@ pub const SETTINGS_PAGE_TITLE: [(&str, &str); 5] = [
     ("ko-KR", "설정"),
 ];
 
-/// 按 [`Locale`] 解析顶层设置页签标准标题（未知语种回退英文 `"Settings"`）。
 #[must_use]
 pub const fn settings_page_title(locale: Locale) -> &'static str {
     match locale {
@@ -689,7 +572,6 @@ pub const fn settings_page_title(locale: Locale) -> &'static str {
     }
 }
 
-/// 返回标准桌面预设复合常规模块 `general` 的五语种标题（`常规与外观` / `General & Appearance`）。
 #[must_use]
 pub fn standard_general_module_title() -> LocalizedText {
     five_locale(
@@ -701,7 +583,6 @@ pub fn standard_general_module_title() -> LocalizedText {
     )
 }
 
-/// 返回标准桌面预设复合常规模块 `general` 的五语种简介。
 #[must_use]
 pub fn standard_general_module_description() -> LocalizedText {
     five_locale(
@@ -713,36 +594,19 @@ pub fn standard_general_module_description() -> LocalizedText {
     )
 }
 
-/// 标准桌面设置预设的可选通用模块能力开关。
-///
-/// 默认仅启用最小三段式闭环（`Experience`: `general` + `Language`；`System`: `Network` +
-/// `PromptsAndBehavior` + `Updates`）。其余通用模块通过本结构体按白名单显式开启：
-/// - 可选 `App` 区模块按框架权威顺序排列：`workspace`、`input_and_search`、`shortcuts`、
-///   `storage`、`mcp`、`system_and_permissions`；
-/// - 可选 `System` 区模块按框架权威顺序排列于 `PromptsAndBehavior` 与 `Updates` 之间：
-///   `diagnostics`、`installation`。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct StandardDesktopCapabilities {
-    /// 是否启用工作区与标签页模块（`App` 区）。
     pub workspace: bool,
-    /// 是否启用输入与搜索模块（`App` 区）。
     pub input_and_search: bool,
-    /// 是否启用快捷键管理模块（`App` 区）。
     pub shortcuts: bool,
-    /// 是否启用存储与缓存模块（`App` 区；启用时统一重置入口挂载于此页脚）。
     pub storage: bool,
-    /// 是否启用 MCP 服务与权限模块（`App` 区）。
     pub mcp: bool,
-    /// 是否启用系统集成与权限模块（`App` 区）。
     pub system_and_permissions: bool,
-    /// 是否启用诊断与性能模块（`System` 区，`Updates` 之上）。
     pub diagnostics: bool,
-    /// 是否启用安装产物管理模块（`System` 区，`Updates` 之上）。
     pub installation: bool,
 }
 
 impl StandardDesktopCapabilities {
-    /// 最小能力集（仅保留 `general`、`Language`、`Network`、`PromptsAndBehavior`、`Updates`）。
     #[must_use]
     pub const fn minimal() -> Self {
         Self {
@@ -757,7 +621,6 @@ impl StandardDesktopCapabilities {
         }
     }
 
-    /// 全开能力集（开启全部 6 个可选 `App` 模块与全部 2 个可选 `System` 模块）。
     #[must_use]
     pub const fn all() -> Self {
         Self {
@@ -773,7 +636,6 @@ impl StandardDesktopCapabilities {
     }
 }
 
-/// 标准桌面预设下各内置模块所属的权威侧栏分区。
 #[must_use]
 const fn standard_desktop_zone_for(builtin: BuiltinSettingsModule) -> SettingsSidebarZone {
     match builtin {
@@ -795,37 +657,24 @@ const fn standard_desktop_zone_for(builtin: BuiltinSettingsModule) -> SettingsSi
     }
 }
 
-/// 统一重置与清理（`ResetRuntimeState`）宿主承载模块策略。
-///
-/// 通过显式策略替代硬编码二选一回落，避免自绘「存储与缓存」页的宿主在 `Updates` 页出现双重置入口，
-/// 或在裁剪 `Storage` 与 `Updates` 后静默失控。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ResetCleanupHostPolicy {
-    /// 自动选择：优先挂载至 `Storage`；未启用 `Storage` 时回落至 `Updates`；两者皆无返回 `None`。
     #[default]
     Auto,
-    /// 显式挂载至指定内置模块（未注册时返回 `None`）。
     Builtin(BuiltinSettingsModule),
-    /// 显式挂载至指定宿主自定义模块（未注册时返回 `None`）。
     Custom(SettingsModuleId),
-    /// 显式禁用框架内置统一重置入口（由宿主自行承载或隐藏）。
     Disabled,
 }
 
-/// 模块化设置系统核心注册表与统筹管理器。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsRegistry {
     modules: Vec<SettingsModuleDescriptor>,
-    /// 模块 ID 到侧栏分区的显式映射。
     module_zones: std::collections::HashMap<SettingsModuleId, SettingsSidebarZone>,
-    /// 固定底栏模块 ID 顺序列表（硬限 ≤ 2 项）。
     footer_order: Vec<SettingsModuleId>,
     locales: Vec<LocaleOption>,
     search_enabled: bool,
     prompt_decisions: PromptDecisionRegistry,
-    /// 是否由 [`Self::with_standard_desktop_preset`] 构建（决定可选通用模块归属 `App` 区）。
     standard_desktop_preset: bool,
-    /// 统一重置与清理区块承载模块策略。
     reset_cleanup_host_policy: ResetCleanupHostPolicy,
 }
 
@@ -836,7 +685,6 @@ impl Default for SettingsRegistry {
 }
 
 impl SettingsRegistry {
-    /// 创建空白模块注册表（不含内置平铺模块，便于宿主从零组装复合模块与自定义模块）。
     #[must_use]
     pub fn empty() -> Self {
         Self {
@@ -851,7 +699,6 @@ impl SettingsRegistry {
         }
     }
 
-    /// 创建默认配置：开启全部 15 大内置原子模块、启用全局搜索、注册默认语种表、内置弹窗决策注册表与全部可搜索设置项。
     #[must_use]
     pub fn with_default_modules() -> Self {
         let mut module_zones =
@@ -875,11 +722,6 @@ impl SettingsRegistry {
         }
     }
 
-    /// 创建统一标准桌面设置预设（三段式权威骨架）：
-    /// - `Experience`：`general`（复合 `Appearance + Background + Display`）→ `Language`；
-    /// - `App`：按白名单能力开关开启可选通用模块（`workspace`、`input_and_search`、`shortcuts`、
-    ///   `storage`、`mcp`、`system_and_permissions`），宿主自定义分组继续挂载于此区；
-    /// - `System`：`Network` → `PromptsAndBehavior` → 可选 `Diagnostics` → 可选 `Installation` → `Updates` 置底。
     #[must_use]
     pub fn with_standard_desktop_preset(caps: &StandardDesktopCapabilities) -> Self {
         let mut registry = Self {
@@ -893,7 +735,6 @@ impl SettingsRegistry {
             reset_cleanup_host_policy: ResetCleanupHostPolicy::Auto,
         };
 
-        // 1. Experience 区：general 复合页 -> Language
         let general = SettingsModuleDescriptor::composite(
             STANDARD_GENERAL_MODULE_ID,
             vec![
@@ -908,7 +749,6 @@ impl SettingsRegistry {
         registry.register_module_in_zone(SettingsSidebarZone::Experience, general);
         registry.push_standard_builtin(BuiltinSettingsModule::Language);
 
-        // 2. App 区：按权威顺序开启白名单可选通用模块
         let app_optionals = [
             (caps.workspace, BuiltinSettingsModule::Workspace),
             (caps.input_and_search, BuiltinSettingsModule::InputAndSearch),
@@ -926,7 +766,6 @@ impl SettingsRegistry {
             }
         }
 
-        // 3. System 区：Network -> PromptsAndBehavior -> 可选 Diagnostics -> 可选 Installation -> Updates
         registry.push_standard_builtin(BuiltinSettingsModule::Network);
         registry.push_standard_builtin(BuiltinSettingsModule::PromptsAndBehavior);
         if caps.diagnostics {
@@ -940,7 +779,6 @@ impl SettingsRegistry {
         registry
     }
 
-    /// 内部按标准桌面分区顺序直接推入内置模块。
     fn push_standard_builtin(&mut self, builtin: BuiltinSettingsModule) {
         let id = SettingsModuleId::Builtin(builtin);
         self.module_zones
@@ -948,13 +786,11 @@ impl SettingsRegistry {
         self.modules.push(builtin_module_descriptor(builtin));
     }
 
-    /// 是否由 [`Self::with_standard_desktop_preset`] 构建。
     #[must_use]
     pub const fn is_standard_desktop_preset(&self) -> bool {
         self.standard_desktop_preset
     }
 
-    /// 判断注册表中是否存在包含指定内置模块（含复合模块聚合）的条目。
     #[must_use]
     pub fn has_builtin_module(&self, builtin: BuiltinSettingsModule) -> bool {
         self.modules
@@ -962,20 +798,12 @@ impl SettingsRegistry {
             .any(|module| module.kind.contains_builtin(builtin))
     }
 
-    /// 显式设置「统一重置与清理」区块的承载模块策略。
     #[must_use]
     pub fn with_reset_cleanup_host(mut self, policy: ResetCleanupHostPolicy) -> Self {
         self.reset_cleanup_host_policy = policy;
         self
     }
 
-    /// 返回当前注册表下「统一重置与清理」（`ResetRuntimeState`）的唯一承载模块。
-    ///
-    /// - [`ResetCleanupHostPolicy::Auto`]：启用 `Storage` 时挂载至 `Storage`；否则若启用 `Updates`
-    ///   则回落至 `Updates`；两者皆无则返回 `None`；
-    /// - [`ResetCleanupHostPolicy::Builtin`]：仅当指定内置模块已注册时返回 `Some(...)`；
-    /// - [`ResetCleanupHostPolicy::Custom`]：仅当指定模块 ID 已注册时返回 `Some(...)`；
-    /// - [`ResetCleanupHostPolicy::Disabled`]：始终返回 `None`。
     #[must_use]
     pub fn reset_cleanup_host_module(&self) -> Option<SettingsModuleId> {
         match &self.reset_cleanup_host_policy {
@@ -1000,7 +828,6 @@ impl SettingsRegistry {
         }
     }
 
-    /// 返回模块所属的侧栏分区（固定底栏模块返回 `None`）。
     #[must_use]
     pub fn zone_of(&self, id: &SettingsModuleId) -> Option<SettingsSidebarZone> {
         if !self.modules.iter().any(|m| &m.id == id) || self.footer_order.contains(id) {
@@ -1009,7 +836,6 @@ impl SettingsRegistry {
         Some(self.effective_zone_for(id))
     }
 
-    /// 内部解析模块的有效分区。
     fn effective_zone_for(&self, id: &SettingsModuleId) -> SettingsSidebarZone {
         match id {
             SettingsModuleId::Builtin(builtin) if self.standard_desktop_preset => {
@@ -1024,7 +850,6 @@ impl SettingsRegistry {
         }
     }
 
-    /// 内部按三段式分区 + 底栏顺序重整 `self.modules`，保持各区内相对顺序不变。
     fn normalize_zone_order(&mut self) {
         let mut exp = Vec::new();
         let mut app = Vec::new();
@@ -1043,7 +868,6 @@ impl SettingsRegistry {
             }
         }
 
-        // 底栏按 footer_order 顺序排列。
         let mut ordered_footer = Vec::with_capacity(footer.len());
         for fid in &self.footer_order {
             if let Some(pos) = footer.iter().position(|m| &m.id == fid) {
@@ -1058,7 +882,6 @@ impl SettingsRegistry {
         self.modules = exp;
     }
 
-    /// 内部合并额外可搜索设置项（按 `item_id` 去重覆盖或追加）。
     fn merge_items(target: &mut SettingsModuleDescriptor, items: Vec<SettingsItemMeta>) {
         let owner_id = target.id.clone();
         for mut item in items {
@@ -1075,7 +898,6 @@ impl SettingsRegistry {
         }
     }
 
-    /// 移除指定模块（支持传入 [`BuiltinSettingsModule`]、[`SettingsModuleId`] 或 `&str`）。
     pub fn without_module(&mut self, id: impl Into<SettingsModuleId>) -> &mut Self {
         let target = id.into();
         self.modules.retain(|module| module.id != target);
@@ -1084,12 +906,6 @@ impl SettingsRegistry {
         self
     }
 
-    /// 注册或覆盖一个设置模块。
-    ///
-    /// - 对自定义模块：默认归入 [`SettingsSidebarZone::App`]（若显式设置了
-    ///   [`SettingsModulePlacement::PinnedBottom`] 则委托至 [`Self::register_footer_module`]）；
-    /// - 对内置模块（[`SettingsModuleId::Builtin`]）：**禁止覆盖内置标题、图标与所属分区**，
-    ///   仅合并额外可搜索设置项。
     pub fn register_module(&mut self, desc: SettingsModuleDescriptor) -> &mut Self {
         if let SettingsModuleId::Builtin(builtin) = desc.id {
             let zone = self.effective_zone_for(&desc.id);
@@ -1119,9 +935,6 @@ impl SettingsRegistry {
         self.register_module_in_zone(zone, desc)
     }
 
-    /// 显式按分区注册模块（支持宿主向 [`SettingsSidebarZone::System`] 追加系统尾项）。
-    ///
-    /// 若传入内置模块，仍受内置防篡改约束保护（仅合并额外可搜索项）。
     pub fn register_module_in_zone(
         &mut self,
         zone: SettingsSidebarZone,
@@ -1145,7 +958,6 @@ impl SettingsRegistry {
         self
     }
 
-    /// 注册固定底栏模块（硬限至多 2 项；超出时触发 `debug_assert!` 并在 release 静默回落至 `System` 尾区）。
     pub fn register_footer_module(&mut self, mut desc: SettingsModuleDescriptor) -> &mut Self {
         if matches!(desc.id, SettingsModuleId::Builtin(_)) {
             return self.register_module(desc);
@@ -1174,9 +986,6 @@ impl SettingsRegistry {
         self
     }
 
-    /// 在 [`SettingsSidebarZone::App`] 区内按指定下标位置插入设置模块（仅在 `App` 区内生效，越界自动夹紧）。
-    ///
-    /// 若传入内置模块则保持其内置分区与元数据不变，仅合并可搜索项。
     pub fn insert_module_at(
         &mut self,
         index: usize,
@@ -1215,7 +1024,6 @@ impl SettingsRegistry {
         self
     }
 
-    /// 仅在 [`SettingsSidebarZone::App`] 区内按指定顺序重排模块；`Experience` 与 `System` 顺序受锁定不受影响。
     pub fn reorder_modules(&mut self, order: &[SettingsModuleId]) -> &mut Self {
         let mut exp = Vec::new();
         let mut app = Vec::new();
@@ -1246,7 +1054,6 @@ impl SettingsRegistry {
         self
     }
 
-    /// 判断指定模块描述符在给定运行期状态下是否可见（未激活的条件模块默认隐藏）。
     #[must_use]
     pub fn is_module_visible(
         module: &SettingsModuleDescriptor,
@@ -1265,7 +1072,6 @@ impl SettingsRegistry {
             .any(|&b| state.is_some_and(|s| s.is_builtin_conditional_active(b)))
     }
 
-    /// 判断指定模块标识在当前注册表与运行期状态下是否已注册且可见。
     #[must_use]
     pub fn is_module_id_visible(
         &self,
@@ -1276,7 +1082,6 @@ impl SettingsRegistry {
             .is_some_and(|module| Self::is_module_visible(module, state))
     }
 
-    /// 返回当前可见的首个设置模块标识（按主导航区优先、其次固定底栏顺序）。
     #[must_use]
     pub fn first_visible_module_id(
         &self,
@@ -1292,7 +1097,6 @@ impl SettingsRegistry {
             .map(|item| item.module_id)
     }
 
-    /// 若 `current` 在当前注册表与运行期状态下不可见（如未激活条件模块或已裁剪模块），自动回退至首个可见模块。
     #[must_use]
     pub fn resolve_visible_active_module(
         &self,
@@ -1306,15 +1110,11 @@ impl SettingsRegistry {
             .unwrap_or_else(|| current.clone())
     }
 
-    /// 纯函数侧栏投影器：按三段式分区与固定底栏生成带分组头与去孤儿分隔线的 [`SidebarProjection`]。
-    ///
-    /// 保持既有签名不变，默认过滤未激活的条件内置模块（例如未检测到安装产物时的 `Installation`）。
     #[must_use]
     pub fn project_sidebar(&self, locale: Locale) -> SidebarProjection {
         self.project_sidebar_filtered(locale, None)
     }
 
-    /// 按运行期 [`SettingsViewState`] 条件过滤的纯函数侧栏投影器。
     #[must_use]
     pub fn project_sidebar_for_state(
         &self,
@@ -1324,7 +1124,6 @@ impl SettingsRegistry {
         self.project_sidebar_filtered(locale, Some(state))
     }
 
-    /// 统计当前可见的设置侧栏一级项总数（含固定底栏，不含分隔线）。
     #[must_use]
     pub fn visible_sidebar_item_count(&self, state: Option<&SettingsViewState>) -> usize {
         self.modules
@@ -1333,16 +1132,11 @@ impl SettingsRegistry {
             .count()
     }
 
-    /// 判断当前可见的设置侧栏一级项是否超出硬上限 [`SETTINGS_SIDEBAR_HARD_MAX_ITEMS`]（`12`）。
-    ///
-    /// 用于宿主集成测试与规范门禁校验：若返回 `true`，应将低频或重型子模块通过父域钻入卡
-    /// 下沉为二级子页，而非恢复静态侧栏分组小标题。
     #[must_use]
     pub fn exceeds_sidebar_hard_limit(&self, state: Option<&SettingsViewState>) -> bool {
         self.visible_sidebar_item_count(state) > SETTINGS_SIDEBAR_HARD_MAX_ITEMS
     }
 
-    /// 内部带条件状态过滤的侧栏投影核心实现。
     fn project_sidebar_filtered(
         &self,
         locale: Locale,
@@ -1398,13 +1192,11 @@ impl SettingsRegistry {
         }
     }
 
-    /// 按 ADR-0079 三段式默认顺序生成主滚动区的初始 [`ReorderLayoutOverlay`]（不含固定底栏项与未激活条件模块）。
     #[must_use]
     pub fn default_sidebar_overlay(&self) -> ReorderLayoutOverlay {
         self.default_sidebar_overlay_filtered(None)
     }
 
-    /// 按运行期 [`SettingsViewState`] 过滤生成主滚动区的初始 [`ReorderLayoutOverlay`]。
     #[must_use]
     pub fn default_sidebar_overlay_for_state(
         &self,
@@ -1445,7 +1237,6 @@ impl SettingsRegistry {
         ReorderLayoutOverlay::from_item_ids(exp)
     }
 
-    /// 按默认顺序生成固定底栏（硬限 `<= 2` 项）的初始 [`LinearOrderOverlay`]。
     #[must_use]
     pub fn default_footer_overlay(&self) -> LinearOrderOverlay {
         let mut ids = Vec::new();
@@ -1459,13 +1250,6 @@ impl SettingsRegistry {
         LinearOrderOverlay::from_item_ids(ids)
     }
 
-    /// 叠加用户布局覆盖层的单源侧栏投影器（ADR-0079 + ADR-0125 双层契约）。
-    ///
-    /// - 当 `main_overlay` 为 `None` 时，完全沿用 [`Self::project_sidebar`] 的 ADR-0079 三段式默认投影；
-    /// - 当 `main_overlay` 为 `Some` 时，通过 [`reconcile_hierarchical`] 以
-    ///   [`SanitizeConfig::settings_sidebar`]（硬限 1 层可折叠分组）对主滚动区全部模块执行跨区无损调和；
-    /// - 固定底栏 `footer_items` 独立于主滚动区，仅在 `footer_overlay` 存在时按 [`reconcile_linear`]
-    ///   执行底栏内部互换，严禁与主滚动区混排。
     #[must_use]
     pub fn project_sidebar_with_overlay(
         &self,
@@ -1483,7 +1267,6 @@ impl SettingsRegistry {
         )
     }
 
-    /// 结合运行期 [`SettingsViewState`] 与用户布局覆盖层的单源侧栏投影器。
     #[must_use]
     pub fn project_sidebar_with_overlay_for_state(
         &self,
@@ -1633,9 +1416,6 @@ impl SettingsRegistry {
         }
     }
 
-    /// 向指定已注册模块追加额外可搜索设置项（供宿主向内置或复合模块注入扩展行插槽时同步纳入搜索）。
-    ///
-    /// 若传入 [`BuiltinSettingsModule`] 且注册表中不存在对应的平铺单模块，将自动匹配包含该内置模块的复合模块。
     pub fn register_extra_items(
         &mut self,
         module_id: impl Into<SettingsModuleId>,
@@ -1672,31 +1452,26 @@ impl SettingsRegistry {
         self
     }
 
-    /// 替换可选语种列表（支持下游扩展至任意多语种）。
     pub fn set_locales(&mut self, locales: Vec<LocaleOption>) -> &mut Self {
         self.locales = locales;
         self
     }
 
-    /// 启用或禁用内置全局设置搜索框。
     pub fn set_search_enabled(&mut self, enabled: bool) -> &mut Self {
         self.search_enabled = enabled;
         self
     }
 
-    /// 返回当前已注册模块列表（按展示顺序排列）。
     #[must_use]
     pub fn modules(&self) -> &[SettingsModuleDescriptor] {
         &self.modules
     }
 
-    /// 按模块标识查找已注册模块描述符。
     #[must_use]
     pub fn find_module(&self, id: &SettingsModuleId) -> Option<&SettingsModuleDescriptor> {
         self.modules.iter().find(|m| &m.id == id)
     }
 
-    /// 判断已注册模块是否表示或包含指定内置模块（统一兼容单内置模块与复合模块）。
     #[must_use]
     pub fn module_contains_builtin(
         &self,
@@ -1707,48 +1482,40 @@ impl SettingsRegistry {
             .is_some_and(|module| module.kind.contains_builtin(builtin))
     }
 
-    /// 返回当前可选语种列表。
     #[must_use]
     pub fn locales(&self) -> &[LocaleOption] {
         &self.locales
     }
 
-    /// 返回是否启用了全局设置搜索。
     #[must_use]
     pub const fn search_enabled(&self) -> bool {
         self.search_enabled
     }
 
-    /// 返回关联的弹窗决策元数据注册表只读引用。
     #[must_use]
     pub const fn prompt_decisions(&self) -> &PromptDecisionRegistry {
         &self.prompt_decisions
     }
 
-    /// 返回关联的弹窗决策元数据注册表可变引用（变更将自动同步参与全局多语种搜索）。
     pub fn prompt_decisions_mut(&mut self) -> &mut PromptDecisionRegistry {
         &mut self.prompt_decisions
     }
 
-    /// 注册或原地更新一条弹窗决策描述符（自动纳入「提示与行为」模块列表与多语种全局搜索）。
     pub fn register_prompt_decision(&mut self, descriptor: PromptDescriptor) -> &mut Self {
         self.prompt_decisions.register(descriptor);
         self
     }
 
-    /// 注销指定 `prompt_id` 的弹窗决策描述符。
     pub fn unregister_prompt_decision(&mut self, prompt_id: &str) -> Option<PromptDescriptor> {
         self.prompt_decisions.unregister(prompt_id)
     }
 
-    /// 整体替换弹窗决策元数据注册表。
     pub fn set_prompt_decisions(&mut self, registry: PromptDecisionRegistry) -> &mut Self {
         self.prompt_decisions = registry;
         self
     }
 }
 
-/// 从七语种 [`SettingsStrings`] 静态表构建完整七语种 [`LocalizedText`]。
 fn localized_from_strings(pick: fn(&SettingsStrings) -> &'static str) -> LocalizedText {
     let mut text = LocalizedText::new(pick(&SettingsStrings::EN));
     for locale in Locale::ALL {
@@ -1759,7 +1526,6 @@ fn localized_from_strings(pick: fn(&SettingsStrings) -> &'static str) -> Localiz
     text
 }
 
-/// 构造包含全部五语种（`en-US` / `zh-CN` / `zh-TW` / `ja-JP` / `ko-KR`）的 [`LocalizedText`]。
 fn five_locale(en: &str, zh_cn: &str, zh_tw: &str, ja_jp: &str, ko_kr: &str) -> LocalizedText {
     LocalizedText::new(en)
         .with_translation("zh-CN", zh_cn)
@@ -1768,7 +1534,6 @@ fn five_locale(en: &str, zh_cn: &str, zh_tw: &str, ja_jp: &str, ko_kr: &str) -> 
         .with_translation("ko-KR", ko_kr)
 }
 
-/// 构造单个内置设置项元数据的内部辅助函数。
 fn builtin_item(
     module: BuiltinSettingsModule,
     item_id: &str,
@@ -1786,7 +1551,6 @@ fn builtin_item(
     }
 }
 
-/// 返回内置模块只读缓存描述符引用（进程内按模块惰性初始化一次，零重复分配，线程安全）。
 pub(crate) fn builtin_module_descriptor_ref(
     module: BuiltinSettingsModule,
 ) -> &'static SettingsModuleDescriptor {
@@ -1812,7 +1576,6 @@ pub(crate) fn builtin_module_descriptor_ref(
     CACHE[idx].get_or_init(|| build_builtin_module_descriptor(module))
 }
 
-/// 为内置模块构建标准描述符与完整多语种搜索元数据（供默认注册表与复合模块搜索聚合复用）。
 pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDescriptor {
     builtin_module_descriptor_ref(module).clone()
 }

@@ -1,4 +1,3 @@
-//! VirtualMasonry：带视口裁剪与跨滚动拉框多选的虚拟化瀑布流布局容器（ADR-0021 / `GAP-UI-007`）。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -15,33 +14,23 @@ use crate::button::BUTTON_LAYER;
 use crate::primitive::{outlined, surface};
 use crate::{ControlState, WidgetOutput};
 
-/// 拉框多选叠加模式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum MarqueeSelectMode {
-    /// 替换当前选择集。
     #[default]
     Replace,
-    /// 按 Ctrl 反选命中项。
     Toggle,
-    /// 按 Shift 追加命中项。
     Add,
 }
 
-/// 跨滚动橡皮筋拉框状态机（锚点与当前点统一存储在内容坐标系，确保滚屏时选区自然延伸）。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct VirtualMarqueeState {
-    /// 当前是否处于活跃拉框中。
     pub active: bool,
-    /// 按下起点（内容坐标系）。
     pub anchor_content: Vec2,
-    /// 当前指针点（内容坐标系）。
     pub current_content: Vec2,
-    /// 选择叠加模式。
     pub mode: MarqueeSelectMode,
 }
 
 impl VirtualMarqueeState {
-    /// 在内容坐标 `anchor_content` 启动一次拉框。
     pub fn begin(&mut self, anchor_content: Vec2, mode: MarqueeSelectMode) {
         self.active = true;
         self.anchor_content = anchor_content;
@@ -49,14 +38,12 @@ impl VirtualMarqueeState {
         self.mode = mode;
     }
 
-    /// 更新当前指针的内容坐标。
     pub fn update(&mut self, current_content: Vec2) {
         if self.active {
             self.current_content = current_content;
         }
     }
 
-    /// 结束拉框并返回最终内容坐标选区矩形。
     pub fn finish(&mut self) -> Option<Rect> {
         if !self.active {
             return None;
@@ -66,7 +53,6 @@ impl VirtualMarqueeState {
         rect
     }
 
-    /// 返回规范化（非负宽高）的内容坐标选区矩形。
     #[must_use]
     pub fn content_rect(&self) -> Option<Rect> {
         if !self.active {
@@ -79,7 +65,6 @@ impl VirtualMarqueeState {
         Some(Rect::new(min_x, min_y, max_x - min_x, max_y - min_y))
     }
 
-    /// 将内容坐标选区投影至当前视口坐标系，供绘制半透明橡皮筋使用。
     #[must_use]
     pub fn viewport_rect(&self, viewport: Rect, scroll_y: f32) -> Option<Rect> {
         let r = self.content_rect()?;
@@ -95,7 +80,6 @@ impl VirtualMarqueeState {
     }
 }
 
-/// 计算拉框拖拽接近视口上下边缘时的自动滚屏垂直偏移增量（正值向下滚，负值向上滚）。
 #[must_use]
 pub fn compute_edge_autoscroll(
     viewport: Rect,
@@ -120,7 +104,6 @@ pub fn compute_edge_autoscroll(
     }
 }
 
-/// 返回内容坐标系中与拉框矩形相交的全部条目下标。
 #[must_use]
 pub fn hit_items_in_marquee(item_rects: &[Rect], marquee_content: Rect) -> Vec<usize> {
     item_rects
@@ -137,14 +120,12 @@ fn rects_intersect(a: Rect, b: Rect) -> bool {
         && a.max().y >= b.origin.y
 }
 
-/// 虚拟瀑布流网格中的单个条目。
 #[derive(Clone, Debug, PartialEq)]
 pub struct MasonryItem {
     pub id: u64,
-    pub aspect_ratio: f32, // 宽 / 高
+    pub aspect_ratio: f32,
 }
 
-/// 虚拟瀑布流描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct VirtualMasonryDesc {
     pub rect: Rect,
@@ -152,9 +133,7 @@ pub struct VirtualMasonryDesc {
     pub gap: f32,
     pub item_count: usize,
     pub radius: f32,
-    /// 可选活跃橡皮筋选区（视口坐标系）；为 `None` 时不发射选区图元。
     pub marquee_rect: Option<Rect>,
-    /// 可选显式稳定业务键（按卡片索引对齐，用于 `UiWidget` 运行时 FLIP 追踪）。
     pub item_keys: Vec<u64>,
 }
 
@@ -172,7 +151,6 @@ impl VirtualMasonryDesc {
         }
     }
 
-    /// 绑定跨帧稳定的卡片业务键，供运行时 FLIP 布局过渡消费。
     #[must_use]
     pub fn with_item_keys(mut self, item_keys: Vec<u64>) -> Self {
         self.item_keys = item_keys;
@@ -196,8 +174,6 @@ impl VirtualMasonryDesc {
         self
     }
 
-    /// 生成虚拟瀑布流的声明式 FLIP 布局过渡快照（自动携带 `scroll_y` 抑制滚动误触，
-    /// 并在橡皮筋框选期间自动抑制以保护框选冻结）。
     #[must_use]
     pub fn layout_transition_snapshot_with_keys(
         &self,
@@ -228,7 +204,6 @@ impl VirtualMasonryDesc {
             let local_rect = Rect::new(x, y, col_w, h);
             let screen_y = self.rect.origin.y + y - state.scroll_y;
             let visible = screen_y + h > self.rect.origin.y && screen_y < self.rect.max().y;
-            // 严禁回退视觉下标作为 FLIP 键：缺少稳定业务键的卡片显式跳过不参与 FLIP。
             let Some(&key) = item_keys.get(i) else {
                 continue;
             };
@@ -249,7 +224,6 @@ impl VirtualMasonryDesc {
         }
     }
 
-    /// 使用描述符内置稳定业务键生成虚拟瀑布流的声明式 FLIP 布局过渡快照。
     #[must_use]
     pub fn layout_transition_snapshot(
         &self,
@@ -258,7 +232,6 @@ impl VirtualMasonryDesc {
         self.layout_transition_snapshot_with_keys(state, &self.item_keys)
     }
 
-    /// 绑定当前活跃的橡皮筋选区矩形（视口坐标系）。
     #[must_use]
     pub fn with_marquee_rect(mut self, marquee_rect: Option<Rect>) -> Self {
         self.marquee_rect = marquee_rect;
@@ -266,7 +239,6 @@ impl VirtualMasonryDesc {
     }
 }
 
-/// 虚拟瀑布流状态。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct VirtualMasonryState {
     pub scroll_y: f32,
@@ -280,7 +252,6 @@ impl VirtualMasonryState {
     }
 }
 
-/// 输出虚拟瀑布流布局的图元与命中区域。
 #[must_use]
 pub fn emit_virtual_masonry(
     node: u64,
@@ -292,11 +263,9 @@ pub fn emit_virtual_masonry(
     let rect = desc.rect;
     let z = 700u16;
 
-    // 1. 容器背景（默认透明透出父级底板，保留图元槽位以维持 24 态恒定图元数）
     out.primitives
         .push(surface(rect, desc.radius, Token::NONE, z));
 
-    // 2. 固定 6 个交错卡片槽位，以在帧间保持结构稳定并限制在容器边界内
     let col_count = desc.columns.clamp(1, 4);
     let pad = 8.0;
     let inner_w = (rect.width() - pad * 2.0).max(20.0);
@@ -330,7 +299,6 @@ pub fn emit_virtual_masonry(
         ));
     }
 
-    // 3. 外边框
     out.primitives.push(outlined(
         rect,
         desc.radius,
@@ -345,12 +313,10 @@ pub fn emit_virtual_masonry(
         z + 8,
     ));
 
-    // 4. 焦点环
     if control.focus_visible && !control.disabled {
         out.focus_visual = Some(crate::FocusVisualSpec::standard(rect, desc.radius));
     }
 
-    // 5. 活跃拉框橡皮筋选区（优先使用显式描述符矩形，否则自动从状态投影）
     let active_marquee = desc
         .marquee_rect
         .or_else(|| state.marquee.viewport_rect(rect, state.scroll_y));
@@ -399,16 +365,13 @@ pub fn emit_virtual_masonry(
     out
 }
 
-/// 虚拟瀑布流卡片载荷防误触拖拽状态机（与 0ms 橡皮筋框选 [`VirtualMarqueeState`] 正交解耦）。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct VirtualMasonryDragState {
     guard: DragGuardSession,
-    /// 当前拖拽悬停命中的卡片条目 ID。
     pub drop_target_item: Option<u64>,
 }
 
 impl VirtualMasonryDragState {
-    /// 创建空闲态瀑布流卡片防误触拖拽状态机。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -417,18 +380,15 @@ impl VirtualMasonryDragState {
         }
     }
 
-    /// 只读访问底层 [`DragGuardSession`]。
     #[must_use]
     pub const fn guard(&self) -> &DragGuardSession {
         &self.guard
     }
 
-    /// 可变访问底层 [`DragGuardSession`]。
     pub fn guard_mut(&mut self) -> &mut DragGuardSession {
         &mut self.guard
     }
 
-    /// 在卡片条目上按下指针时启动 `DataPayload` 防误触拖拽守卫。
     pub fn begin_item_drag_press(
         &mut self,
         item_id: u64,
@@ -447,7 +407,6 @@ impl VirtualMasonryDragState {
         )
     }
 
-    /// 推进卡片载荷拖拽指针并同步目标卡片悬停驻留计时。
     pub fn update_item_drag_pointer(
         &mut self,
         pointer: Vec2,
@@ -468,7 +427,6 @@ impl VirtualMasonryDragState {
         phase
     }
 
-    /// 在卡片拖拽松手时经 [`DragGuardSession::evaluate_release`] 裁决提交或取消。
     pub fn evaluate_item_drop_release(
         &mut self,
         release_pos: Vec2,
@@ -485,7 +443,6 @@ impl VirtualMasonryDragState {
         )
     }
 
-    /// 原子取消瀑布流卡片载荷拖拽与可选进程级仲裁锁。
     pub fn cancel_item_drag(
         &mut self,
         arbitrator: Option<&mut DragSessionArbitrator>,
@@ -499,7 +456,6 @@ impl VirtualMasonryDragState {
         }
     }
 
-    /// 查询当前瀑布流拖拽投射给 HUD 的守卫视觉状态。
     #[must_use]
     pub fn visual_state(&self, now_ms: u64) -> Option<DragGuardVisualState> {
         self.guard.visual_state(now_ms)
@@ -508,23 +464,16 @@ impl VirtualMasonryDragState {
 
 const MASONRY_ACCEPTED_TYPES: &[DragTypeId] = &[DragTypeId::Files];
 
-/// 虚拟瀑布流卡片/画廊容器标准 [`DropTarget`] 协商适配器。
 #[derive(Clone, Debug, PartialEq)]
 pub struct MasonryDropTarget {
-    /// 目标卡片或容器稳定标识。
     pub target_id: DropTargetId,
-    /// 目标展示名称（英文）。
     pub label: String,
-    /// 高亮矩形。
     pub highlight_rect: Option<Rect>,
-    /// 落点安全分级（默认 [`DropSafetyClass::Mutating`]）。
     pub safety: DropSafetyClass,
-    /// 是否只读禁止投放。
     pub read_only: bool,
 }
 
 impl MasonryDropTarget {
-    /// 创建瀑布流投放目标（默认 [`DropSafetyClass::Mutating`]）。
     #[must_use]
     pub fn new(target_id: DropTargetId, label: impl Into<String>) -> Self {
         Self {

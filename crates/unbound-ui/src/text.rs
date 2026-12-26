@@ -1,13 +1,7 @@
-//! 高层文本塑形与图集上传桥接。
-//!
-//! 封装 `unbound-text` 的 `TextEngine`、`GlyphCache` 与字形图集增量提取，
-//! 使应用层无需关心 `AtlasUpload` 或字体回退细节即可直接绘制清晰文本。
-
 use unbound_gpu::atlas::{AtlasKind, AtlasUpload};
 use unbound_math::{Rect, Vec2};
 pub use unbound_text::*;
 
-/// 面向应用层的开箱即用文本塑形器与字形缓存。
 pub struct TextSystem {
     engine: TextEngine,
     cache: GlyphCache,
@@ -27,7 +21,6 @@ impl Default for TextSystem {
 }
 
 impl TextSystem {
-    /// 创建带默认系统字体与回退链的文本塑形器。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -37,19 +30,16 @@ impl TextSystem {
         }
     }
 
-    /// 推进字形图集帧时钟并同步至底层 [`GlyphCache::begin_frame`]，防止高缩放切档时图集帧内抖动。
     pub fn begin_frame(&mut self, frame: u64) {
         self.atlas_clock = frame;
         self.cache.begin_frame(frame);
     }
 
-    /// 返回当前字形图集帧时钟。
     #[must_use]
     pub const fn atlas_clock(&self) -> u64 {
         self.atlas_clock
     }
 
-    /// 将单行文本塑形为逻辑像素空间中的字形四边形列表。
     pub fn shape_line(
         &mut self,
         text: &str,
@@ -67,7 +57,6 @@ impl TextSystem {
         )
     }
 
-    /// 在给定矩形宽度内绘制单行尾省略文本，返回逻辑像素字形四边形列表。
     pub fn shape_elided(
         &mut self,
         text: &str,
@@ -85,23 +74,19 @@ impl TextSystem {
         )
     }
 
-    /// 构造供 `unbound-widgets` 使用的文本排版与光栅化上下文。
     #[must_use]
     pub fn text_ctx(&mut self, scale: f32) -> unbound_widgets::TextCtx<'_> {
         text_ctx_with(&mut self.engine, &mut self.cache, self.atlas_clock, scale)
     }
 
-    /// 提取自上次上传以来新增的光栅化字形图集增量。
     pub fn take_updates(&mut self) -> Vec<AtlasUpdate> {
         self.cache.take_updates()
     }
 
-    /// 上传失败时归还字形增量，确保下一帧可重试而不丢失字形。
     pub fn restore_updates(&mut self, updates: Vec<AtlasUpdate>) {
         self.cache.restore_updates(updates);
     }
 
-    /// 将 `AtlasUpdate` 转换为 GPU `AtlasUpload` 批处理载荷。
     #[must_use]
     pub fn to_gpu_uploads(updates: &[AtlasUpdate]) -> Vec<AtlasUpload> {
         updates
@@ -125,7 +110,6 @@ impl TextSystem {
     }
 }
 
-/// 复用给定 [`TextEngine`] 与 [`GlyphCache`] 将单行文本塑形为逻辑像素字形四边形列表。
 pub(crate) fn shape_line_with(
     engine: &mut TextEngine,
     cache: &mut GlyphCache,
@@ -158,7 +142,6 @@ pub(crate) fn shape_line_with(
     quads
 }
 
-/// 复用给定 [`TextEngine`] 与 [`GlyphCache`] 在矩形宽度内塑形尾省略单行文本。
 pub(crate) fn shape_elided_with(
     engine: &mut TextEngine,
     cache: &mut GlyphCache,
@@ -199,7 +182,6 @@ pub(crate) fn shape_elided_with(
     quads
 }
 
-/// 基于共享 [`TextEngine`]、[`GlyphCache`] 与帧淘汰时钟构造 [`unbound_widgets::TextCtx`]。
 #[must_use]
 pub(crate) fn text_ctx_with<'a>(
     engine: &'a mut TextEngine,

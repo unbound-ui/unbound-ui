@@ -1,21 +1,3 @@
-//! 结合重布局边界（RelayoutBoundary）的 Taffy 集成。
-//!
-//! 性能优化围绕两个核心思路展开：
-//!
-//! 1. **隔离性（Isolation）。** `RelayoutBoundary` 具有固定尺寸并裁剪其子节点，
-//!    因此内部任何变化都不会影响外部。布局脏标记止步于此（见 `unbound-world`），
-//!    本引擎只需重新求解该边界子树。
-//!
-//! 2. **并行性（Parallelism）。** 各个边界互不相交，因此当多个边界同时变脏时，
-//!    可通过 Rayon 并发求解。每个工作线程为其子树构建独立的小型 `TaffyTree`，
-//!    从而避免要求 `TaffyTree: Sync` 并保持工作线程完全独立。
-//!
-//!
-//! 文本测量永不进入本模块：视图构建器会预先测量标签尺寸并将结果存放在节点上，
-//! 因此布局引擎只处理数值。这使得文本塑形与布局可独立测试，
-//! 同时保证布局求解绝不会意外阻塞在字体系统上。
-//!
-
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use rustc_hash::FxHashMap;
@@ -28,14 +10,11 @@ use unbound_abi::{
 use unbound_math::{Rect, Vec2};
 use unbound_world::{NodeId, UiWorld};
 
-/// 单次布局求解的结果，供 KPI 基准测试与调试覆盖层使用。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct LayoutStats {
     pub nodes_visited: u32,
     pub boundaries_solved: u32,
-    /// Taffy 内部耗时（微秒，不含树同步耗时）。
     pub taffy_us: u64,
-    /// 拷入与拷出样式的耗时（微秒）。
     pub sync_us: u64,
 }
 
@@ -46,20 +25,10 @@ impl LayoutStats {
     }
 }
 
-// ---------------------------------------------------------------------------
-// 浮点安全清洗与位级比较辅助
-// ---------------------------------------------------------------------------
-
-/// 布局坐标与尺寸的安全有限上限（逻辑像素，`2^24` 在 `f32` 中精确表示），
-/// 防止极端有限值在 Taffy 内部加减或长宽比乘除时溢出为 `Inf` / `NaN`。
 const MAX_LAYOUT_COORD: f32 = 16_777_216.0;
-/// `flex_grow` / `flex_shrink` / `fr` 权重的安全上限，防止多项求和溢出 `f32`。
 const MAX_FLEX_FACTOR: f32 = 1_000_000.0;
-/// 百分比换算比例的安全上限（对应 `1_000_000%`），避免极端百分比乘以视口尺寸溢出。
 const MAX_PERCENT_FRACTION: f32 = 10_000.0;
-/// 长宽比安全下限（`1:10_000`），防止 `width / aspect_ratio` 溢出为 `+Inf`。
 const MIN_ASPECT_RATIO: f32 = 1e-4;
-/// 长宽比安全上限（`10_000:1`），防止 `height * aspect_ratio` 溢出为 `+Inf`。
 const MAX_ASPECT_RATIO: f32 = 1e4;
 
 #[inline]
@@ -136,16 +105,10 @@ fn opt_vec2_eq_bits(a: Option<Vec2>, b: Option<Vec2>) -> bool {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Descriptor -> Taffy 样式转换
-// ---------------------------------------------------------------------------
-
 fn dim(d: Dim) -> Dimension {
     match d.kind() {
         DimUnit::Px => Dimension::length(sanitize_non_negative(d.value)),
         DimUnit::Percent => Dimension::percent(sanitize_percent_fraction(d.value)),
-        // `fr` 是网格概念；作为 flex basis 时，直接使用字面值是最合理的近似。
-        //
         DimUnit::Fr => Dimension::length(sanitize_non_negative(d.value)),
         DimUnit::Auto => Dimension::auto(),
     }
@@ -159,7 +122,6 @@ fn inset(d: Dim) -> LengthPercentageAuto {
     }
 }
 
-/// 将 `min_size` / `max_size` 约束转换为非负 Taffy 长度或百分比（禁止负宽高下界/上界）。
 fn size_bound(d: Dim) -> LengthPercentageAuto {
     match d.kind() {
         DimUnit::Px => LengthPercentageAuto::length(sanitize_non_negative(d.value)),
@@ -172,7 +134,6 @@ fn fixed(v: f32) -> LengthPercentage {
     LengthPercentage::length(sanitize_non_negative(v))
 }
 
-/// 将 `Dim` 轨道映射为 Taffy 的最小/最大轨道尺寸对。
 fn grid_track<S: taffy::style::CheapCloneStr>(d: Dim) -> taffy::style::GridTemplateComponent<S> {
     use taffy::style::{MaxTrackSizingFunction, MinTrackSizingFunction};
     use taffy::style_helpers;
@@ -203,7 +164,6 @@ fn grid_track<S: taffy::style::CheapCloneStr>(d: Dim) -> taffy::style::GridTempl
     }
 }
 
-/// 将基于 1 的起始行号与跨度转换为 Taffy 放置位置。
 fn grid_placement(start: i16, span_count: u8) -> taffy::Line<taffy::style::GridPlacement> {
     use taffy::style::GridPlacement;
     use taffy::style_helpers::{line, span};
@@ -232,8 +192,6 @@ fn grid_placement(start: i16, span_count: u8) -> taffy::Line<taffy::style::GridP
 fn align_items(a: Align) -> taffy::AlignItems {
     match a {
         Align::FlexStart => taffy::AlignItems::FLEX_START,
-        // Taffy 原生支持基线对齐；若将其折叠为 `FLEX_START`，
-        // 会导致所有“标题紧邻说明文字”的行变为顶部对齐。
         Align::Baseline => taffy::AlignItems::BASELINE,
         Align::FlexEnd => taffy::AlignItems::FLEX_END,
         Align::Center => taffy::AlignItems::CENTER,
@@ -241,10 +199,6 @@ fn align_items(a: Align) -> taffy::AlignItems {
     }
 }
 
-/// 当描述符未指定对齐时，`align_self` 返回 `None`，使其从父节点的 `align_items` *继承*，
-/// 行为与 CSS `align-self: auto` 完全一致。若将默认值映射为 `STRETCH`，
-/// 会导致每个节点都忽略父节点的对齐方式——这是 Flex 布局中最常见的意外行为。
-///
 fn align_self(a: Align) -> Option<taffy::AlignSelf> {
     match a {
         Align::FlexStart => Some(taffy::AlignSelf::FLEX_START),
@@ -284,7 +238,6 @@ fn direction(d: FlexDirection) -> taffy::FlexDirection {
     }
 }
 
-/// 将单个节点的描述符转换为 Taffy 样式。
 #[must_use]
 pub fn style_for(world: &UiWorld, id: NodeId) -> Style {
     let Some(node) = world.get(id) else {
@@ -293,7 +246,6 @@ pub fn style_for(world: &UiWorld, id: NodeId) -> Style {
     style_for_desc(&node.desc)
 }
 
-/// 直接基于 `RawNodeDesc` 构造 Taffy 样式，供热路径避免重复查询世界树。
 fn style_for_desc(d: &RawNodeDesc) -> Style {
     let clips_x = d.is_clipping() || d.has(NodeFlags::SCROLL_X);
     let clips_y = d.is_clipping() || d.has(NodeFlags::SCROLL_Y);
@@ -349,10 +301,6 @@ fn style_for_desc(d: &RawNodeDesc) -> Style {
             Position::Relative => taffy::Position::Relative,
             Position::Absolute => taffy::Position::Absolute,
         },
-        // `RawNodeDesc.inset` 默认四边为 `0.0`（右/下为 `0.0` 表示未显式锚定对边）；
-        // 当绝对定位节点的宽或高为 `Dim::AUTO` 且对边 inset 为 `0.0` 时，必须映射为
-        // `LengthPercentageAuto::auto()`，否则 Taffy 会将 `top: 0; bottom: 0; height: auto`
-        // 拉伸至整个父容器高度，破坏自适应 `Flyout` 的固有内容测量。
         inset: taffy::Rect {
             left: inset(Dim::px(d.inset.left)),
             top: inset(Dim::px(d.inset.top)),
@@ -390,14 +338,9 @@ fn style_for_desc(d: &RawNodeDesc) -> Style {
     if let Some(ratio) = sanitize_aspect_ratio(d.aspect_ratio) {
         style.aspect_ratio = Some(ratio);
     }
-    // `fr` 表示“可用空间的份额”，而非像素值。若将其直接映射为字面 `1.0` 像素，
-    // 会导致 `Dim::fr(1.0)` 节点宽度只有 1 像素；份额应表示为 `flex-grow` 配合零基准。
-    //
     let width_fr = d.width.kind() == DimUnit::Fr;
     let height_fr = d.height.kind() == DimUnit::Fr;
     if width_fr || height_fr {
-        // 只有比例轴贡献份额；另一轴仍保持长度（例如 `40 px` 的高度不应变成拉伸因子）。
-        //
         style.flex_grow = match (width_fr, height_fr) {
             (true, true) => {
                 sanitize_flex_factor(d.width.value).max(sanitize_flex_factor(d.height.value))
@@ -428,15 +371,11 @@ fn style_for_desc(d: &RawNodeDesc) -> Style {
             .map(grid_track)
             .collect();
     }
-    // 网格子项自身通常是 Flex 或叶子节点（`display != Grid`），仍需读取其行列放置属性。
     style.grid_column = grid_placement(d.grid_col_start, d.grid_col_span);
     style.grid_row = grid_placement(d.grid_row_start, d.grid_row_span);
     style
 }
 
-/// 通过 `taffy::compute_leaf_layout` 解析叶子节点尺寸（保留自身 `style.size` /
-/// `min_size` / `max_size` / `padding` / `border`），未定维度回退到预测量固有尺寸，
-/// 最后回退为零。
 fn measure_leaf(
     input: LayoutInput,
     style: &Style,
@@ -467,10 +406,6 @@ fn available(viewport: Vec2) -> taffy::Size<AvailableSpace> {
     }
 }
 
-/// 节点自身样式在各轴上固定的尺寸。
-///
-/// 明确指定的尺寸由节点自身决定；自动尺寸则由其内容决定。
-///
 fn definite_size(world: &UiWorld, id: NodeId) -> (Option<f32>, Option<f32>) {
     let Some(node) = world.get(id) else {
         return (None, None);
@@ -494,7 +429,6 @@ fn rect_of(layout: &Layout) -> Rect {
     )
 }
 
-/// 非递归前序遍历，将 `root` 子树节点按前序写入复用的 `out` 缓冲区，避免逐节点分配临时 `Vec`。
 fn preorder_into(world: &UiWorld, root: NodeId, out: &mut Vec<NodeId>, stack: &mut Vec<NodeId>) {
     out.clear();
     stack.clear();
@@ -517,11 +451,6 @@ fn preorder_into(world: &UiWorld, root: NodeId, out: &mut Vec<NodeId>, stack: &m
     }
 }
 
-// ---------------------------------------------------------------------------
-// 布局引擎
-// ---------------------------------------------------------------------------
-
-/// 计算节点文本内容的快速指纹，用于检测换行文本内容变化并精准标脏。
 fn hash_text(text: Option<&str>) -> u64 {
     let Some(s) = text else {
         return 0;
@@ -532,13 +461,11 @@ fn hash_text(text: Option<&str>) -> u64 {
     hasher.finish()
 }
 
-/// 影响 `style_for_desc` 输出的 `RawNodeDesc` 标志位掩码。
 const LAYOUT_STYLE_FLAGS_MASK: u32 = NodeFlags::CLIP.bits()
     | NodeFlags::SCROLL_X.bits()
     | NodeFlags::SCROLL_Y.bits()
     | NodeFlags::WRAP.bits();
 
-/// 网格容器的显式轨道快照，仅 `Display::Grid` 节点按需分配。
 struct GridTracksKey {
     cols: [Dim; 8],
     rows: [Dim; 8],
@@ -546,10 +473,6 @@ struct GridTracksKey {
     row_count: u8,
 }
 
-/// 节点描述符中影响 `taffy::Style` 生成的轻量级布局快照。
-///
-/// 仅当布局相关字段与缓存快照不一致时才调用 `style_for_desc` 构建 `taffy::Style`，
-/// 避免每帧对未变更节点重复构造/克隆大体积 `Style` 及网格轨道 `Vec`。
 struct LayoutStyleKey {
     width: Dim,
     height: Dim,
@@ -578,7 +501,6 @@ struct LayoutStyleKey {
     grid_row_start: i16,
     grid_col_span: u8,
     grid_row_span: u8,
-    /// 仅当 `display == Display::Grid` 时保存网格轨道定义。
     grid_tracks: Option<Box<GridTracksKey>>,
 }
 
@@ -626,9 +548,6 @@ impl LayoutStyleKey {
         }
     }
 
-    /// 精确比对 `RawNodeDesc` 中所有参与 `style_for_desc` 计算的字段，避免漏更新。
-    ///
-    /// 对浮点字段统一采用位级比较，防止 `NaN != NaN` 导致每帧持续击穿样式缓存。
     fn matches_desc(&self, d: &RawNodeDesc) -> bool {
         if !dim_eq_bits(self.width, d.width)
             || !dim_eq_bits(self.height, d.height)
@@ -687,7 +606,6 @@ impl LayoutStyleKey {
     }
 }
 
-/// 节点最近一次同步到 Taffy 的布局样式快照、固有测量尺寸、文本指纹、通用测量指纹与子列表缓存。
 struct NodeSyncCache {
     layout_key: LayoutStyleKey,
     measure: Option<Vec2>,
@@ -696,36 +614,23 @@ struct NodeSyncCache {
     children: Vec<taffy::NodeId>,
 }
 
-/// 创建禁用逻辑像素取整的 `TaffyTree`。
-///
-/// GPU 着色器（`uber.vert`）已在物理像素空间对轴对齐图元执行确定性 `floor(... + 0.5)` 对齐；
-/// 在布局层统一关闭 Taffy 逻辑取整，可避免全量求解（基于世界树累积浮点原点）与增量边界求解
-/// （独立子树以 `(0.0, 0.0)` 为原点）在取整策略上分裂，彻底消除 ±1px 布局抖动。
 fn new_taffy_tree() -> TaffyTree<NodeId> {
     let mut tree = TaffyTree::new();
     tree.disable_rounding();
     tree
 }
 
-/// 基于 UI 世界树（UiWorld）的持久化布局引擎。
 pub struct LayoutEngine {
     taffy: TaffyTree<NodeId>,
     map: FxHashMap<NodeId, taffy::NodeId>,
     cache: FxHashMap<NodeId, NodeSyncCache>,
     rects: FxHashMap<NodeId, Rect>,
-    /// 上一次 `collect` 访问过的节点列表，在多次求解间复用以减少分配。
     changed: Vec<NodeId>,
-    /// 复用的前序遍历结果缓冲区，避免每帧重复分配。
     scratch_order: Vec<NodeId>,
-    /// 复用的前序遍历显式栈缓冲区，避免每帧重复分配。
     scratch_stack: Vec<NodeId>,
-    /// 复用的子节点 Taffy ID 缓冲区，避免同步阶段逐节点分配 `Vec`。
     scratch_children: Vec<taffy::NodeId>,
-    /// 复用的死节点检测缓冲区，避免全树同步时每帧分配 `Vec`。
     scratch_dead: Vec<NodeId>,
-    /// 复用的自定义文本测量结果暂存缓冲区，避免 `solve_with_measurer` 每帧重复分配 `Vec`。
     scratch_measured: Vec<(NodeId, Vec2)>,
-    /// 复用的孤立边界子树求解暂存区，避免增量边界重排重复分配 `TaffyTree` 与中间容器。
     isolated_scratch: IsolatedSolverScratch,
 }
 
@@ -761,7 +666,6 @@ impl LayoutEngine {
         }
     }
 
-    /// 丢弃所有缓存节点（用于世界重建或视口重置）。
     pub fn clear(&mut self) {
         self.taffy = new_taffy_tree();
         self.map.clear();
@@ -781,12 +685,6 @@ impl LayoutEngine {
         self.map.len()
     }
 
-    /// 整树单次重建 Taffy 树与增量同步缓存。
-    ///
-    /// 仅在被移除节点包含绝对定位项（`Position::Absolute`）时触发：
-    /// Taffy 将绝对定位子项缓存在包含块的 `hoisted_children` 中，直接 `remove`
-    /// 会在未重跑定位流程的包含块中残留失效 `SlotMap` 键；整树单次重建可一次性消除悬空引用，
-    /// 同时避免旧实现中“先全量同步再销毁重插”的 2 倍构建开销。
     fn rebuild_tree(&mut self, world: &UiWorld, root: NodeId) {
         preorder_into(
             world,
@@ -820,7 +718,6 @@ impl LayoutEngine {
                 );
             }
         }
-        // `self.map` 在上方清空后仅包含本次遍历的存活节点，直接查 `self.map` 即可过滤死节点。
         for &id in &self.scratch_order {
             let Some(t) = self.map.get(&id).copied() else {
                 continue;
@@ -838,8 +735,6 @@ impl LayoutEngine {
         }
     }
 
-    /// 增量同步世界树节点到 Taffy：仅在样式、固有测量尺寸、文本内容或子节点列表实际变化时
-    /// 写入 Taffy，以保留 Taffy 内部布局缓存并避免无关子树失效。
     pub fn sync(&mut self, world: &UiWorld, root: NodeId) {
         let is_full_tree = root == world.root();
         if is_full_tree {
@@ -852,13 +747,9 @@ impl LayoutEngine {
                     .is_some_and(|c| c.layout_key.is_absolute())
             });
             if dead_has_absolute {
-                // 被移除节点含绝对定位项时直接以世界根节点重建一次，防止包含块 `hoisted_children`
-                // 残留悬空键，同时避免子树 `sync` 丢失其余分支。
                 self.rebuild_tree(world, world.root());
                 return;
             }
-            // 先于节点创建与父子挂接移除已离开世界树的非绝对定位节点，
-            // 既让 Taffy 复用槽位，又免去每帧重建 `FxHashSet` 过滤死节点。
             for &id in &self.scratch_dead {
                 if let Some(taffy_id) = self.map.remove(&id) {
                     let _ = self.taffy.remove(taffy_id);
@@ -874,7 +765,6 @@ impl LayoutEngine {
             &mut self.scratch_order,
             &mut self.scratch_stack,
         );
-        // 第一阶段：创建缺失节点，并仅在布局样式快照、固有测量或文本变更时更新/标脏。
         for &id in &self.scratch_order {
             let Some(node) = world.get(id) else {
                 continue;
@@ -935,8 +825,6 @@ impl LayoutEngine {
             }
         }
 
-        // 第二阶段：在所有存活节点均已创建后，仅在子列表实际变化时更新父子关系。
-        // 全树同步前已清除死节点，子树同步则借助 `world.contains` 排除失效子节点。
         for &id in &self.scratch_order {
             let Some(t) = self.map.get(&id).copied() else {
                 continue;
@@ -962,7 +850,6 @@ impl LayoutEngine {
         }
     }
 
-    /// 在指定 `viewport` 下执行全量重算（用于拓扑变更或视口调整）。
     pub fn solve(&mut self, world: &mut UiWorld, root: NodeId, viewport: Vec2) -> LayoutStats {
         let sync_start = std::time::Instant::now();
         self.sync(world, root);
@@ -977,7 +864,6 @@ impl LayoutEngine {
 
         let start = std::time::Instant::now();
         {
-            // 拆分借用：Taffy 被可变借用，世界树仅只读借用。
             let world_ref: &UiWorld = world;
             let taffy = &mut self.taffy;
             let _ = taffy.compute_layout_with_measure(
@@ -987,10 +873,6 @@ impl LayoutEngine {
                  _node: taffy::NodeId,
                  ctx: Option<&mut NodeId>,
                  style: &Style| {
-                    // Taffy 可能对其带上下文创建的任何节点调用测量函数（包括普通容器）。
-                    // 委托 `taffy::compute_leaf_layout` 解析自身样式尺寸，避免无子节点且
-                    // `known_dimensions` 为 `NONE` 时丢失 `style.size`。
-                    //
                     measure_leaf(input, style, ctx.map(|c| *c), world_ref)
                 },
             );
@@ -1007,14 +889,6 @@ impl LayoutEngine {
         }
     }
 
-    /// 执行全量重算，并允许调用方根据 Taffy 实际提供的宽度测量自动换行文本。
-    ///
-    ///
-    /// 无文本或未启用 [`NodeFlags::WRAP`] 的节点继续使用预测量固有尺寸。
-    /// 对于需要换行的节点，会以已知宽度（若有）及 Taffy 可用空间调用回调；
-    /// 返回的尺寸会写回 `NodeData::measure`，以便调试覆盖层与后续帧获取解析后的段落尺寸。
-    ///
-    ///
     pub fn solve_with_measurer<F>(
         &mut self,
         world: &mut UiWorld,
@@ -1080,7 +954,6 @@ impl LayoutEngine {
         }
     }
 
-    /// 读取边界上一次布局得到的尺寸，若尚无记录则安全读取世界树中的当前矩形尺寸。
     fn previous_boundary_size(&self, world: &UiWorld, boundary: NodeId) -> Vec2 {
         self.rects.get(&boundary).map_or_else(
             || world.get(boundary).map_or(Vec2::ZERO, |n| n.rect.size),
@@ -1088,7 +961,6 @@ impl LayoutEngine {
         )
     }
 
-    /// 将 `self.isolated_scratch` 的最新求解结果提交到 `self.rects`、`self.cache` 与 `world`。
     fn commit_isolated_scratch(
         &mut self,
         world: &mut UiWorld,
@@ -1111,12 +983,6 @@ impl LayoutEngine {
         )
     }
 
-    /// 仅重新求解指定的重布局边界子树。
-    ///
-    /// 单个边界若为根节点则直接走持久化树全量求解；非根边界通过独立暂存树求解，
-    /// 避免覆写持久化 `TaffyTree` 中父容器缓存的相对坐标。多个边界由于结构上互不相交，
-    /// 在多核环境下通过 Rayon 并行求解，低核环境则复用引擎内置暂存区串行求解。
-    ///
     pub fn solve_boundaries(
         &mut self,
         world: &mut UiWorld,
@@ -1130,7 +996,6 @@ impl LayoutEngine {
             return self.solve_subtree(world, boundaries[0], viewport);
         }
 
-        // 并行孤立求解前同步持久化 Taffy 树，并按边界自身尺寸（而非放大到 viewport）作为包含块空间。
         for &b in boundaries {
             self.sync(world, b);
         }
@@ -1175,7 +1040,6 @@ impl LayoutEngine {
             };
         }
 
-        // 串行回退路径：直接复用引擎内置暂存树逐个求解并提交，零额外堆分配。
         let mut taffy_elapsed = std::time::Duration::ZERO;
         let mut visited = 0u32;
         for &boundary in boundaries {
@@ -1195,11 +1059,6 @@ impl LayoutEngine {
         }
     }
 
-    /// 携带自定义文本测量回调，仅重新求解指定的重布局边界子树。
-    ///
-    /// 与 [`Self::solve_boundaries`] 相比，本方法在单边界与多边界增量重排路径中均透传
-    /// `measure_fn`，使带 [`NodeFlags::WRAP`] 的自动换行文本节点在容器窄缩或局部重排时
-    /// 能够实时重算高度并写回 `NodeData::measure`，避免沿用过期的旧测量尺寸造成重叠。
     pub fn solve_boundaries_with_measurer<F>(
         &mut self,
         world: &mut UiWorld,
@@ -1267,11 +1126,6 @@ impl LayoutEngine {
         }
     }
 
-    /// 携带自定义文本测量回调与显式可用空间重新求解单个重布局边界子树。
-    ///
-    /// 当节点某轴为定长（`Dim::px`）时仍使用该定长作为包含块尺寸；当某轴为非定长（`Dim::AUTO`）时，
-    /// 强制使用调用方显式传入的 `available_space`（非有限或非正轴安全回退至 `viewport`），
-    /// 从类型签名层杜绝隐式回退到上一次布局尺寸 `prev_size` 截断折行高度的问题。
     pub fn solve_subtree_with_measurer_and_available_space<F>(
         &mut self,
         world: &mut UiWorld,
@@ -1307,11 +1161,6 @@ impl LayoutEngine {
         }
     }
 
-    /// 重新求解单个重布局边界子树。
-    ///
-    /// 根节点直接复用持久化树；非根边界先同步持久化树再复用内置孤立暂存 `TaffyTree`
-    /// 求解，避免 `compute_layout_with_measure` 将非根边界在 `self.taffy` 中的
-    /// `final_layout.location` 覆写为 `(0, 0)` 而毒化后续全量 `solve` 的父容器缓存。
     pub fn solve_subtree(
         &mut self,
         world: &mut UiWorld,
@@ -1326,8 +1175,6 @@ impl LayoutEngine {
         self.sync(world, boundary);
         let sync_us = sync_start.elapsed().as_micros() as u64;
 
-        // Taffy 会根据子节点计算*根*节点尺寸，因此必须以边界原有的空间作为约束求解子树：
-        // 这样 `width: 100%` 的子节点才能相对于包含块解析，否则将无参照可依并塌缩为零。
         let prev_size = self.previous_boundary_size(world, boundary);
         let (space, fixed_w, fixed_h) =
             resolve_boundary_space(world, boundary, prev_size, viewport);
@@ -1344,12 +1191,6 @@ impl LayoutEngine {
         }
     }
 
-    /// 将 `root` 子树的布局结果读入 `self.rects`。
-    ///
-    /// 该映射表*不会*被清空：增量求解仅刷新其触及的节点，
-    /// 若丢弃未触及的几何信息，[`Self::rect`] 将无法回答树中其余节点的位置——
-    /// 而这正是绘制帧的调用方所需要的。
-    ///
     fn collect(&mut self, world: &UiWorld, root: NodeId) -> u32 {
         self.changed.clear();
         preorder_into(
@@ -1371,33 +1212,21 @@ impl LayoutEngine {
         visited
     }
 
-    /// 节点上一次计算得到的矩形（位于父节点坐标空间内）。
-    ///
-    /// Taffy 报告节点在父节点中的位置，因此该矩形是相对坐标——
-    /// 这也是 [`unbound_world::UiWorld::apply_rects`] 写回世界树的空间。
-    /// 若调用方需要绝对坐标，请使用 [`Self::world_rect`]。
-    ///
     #[must_use]
     pub fn rect(&self, id: NodeId) -> Option<Rect> {
         self.rects.get(&id).copied()
     }
 
-    /// 节点上一次计算得到的矩形（绝对窗口坐标）。
-    ///
-    /// 世界树在应用求解结果时会将所有祖先节点的偏移量折叠进 `world_rect`，
-    /// 因此这正是绘制器所需的矩形。
     #[must_use]
     pub fn world_rect(&self, world: &UiWorld, id: NodeId) -> Option<Rect> {
         world.get(id).map(|node| node.world_rect)
     }
 }
 
-/// 根据逻辑核心数计算布局并行工作线程上限：`min(4, max(1, cores / 4))`。
 fn layout_worker_thread_count_for_cores(cores: usize) -> usize {
     (cores / 4).clamp(1, 4)
 }
 
-/// 探测当前机器逻辑核心数并返回钳制后的布局工作线程上限（探测失败按 4 核计）。
 fn detected_layout_worker_thread_count() -> usize {
     let cores = std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
@@ -1405,10 +1234,6 @@ fn detected_layout_worker_thread_count() -> usize {
     layout_worker_thread_count_for_cores(cores)
 }
 
-/// 获取用于多边界布局并行求解的独立有界 Rayon 线程池。
-///
-/// 当并发线程上限 `<= 1`（如低核环境）时直接返回 `None` 走串行路径，避免无谓建池；
-/// 若建池失败同样返回 `None`，由调用方回退至串行求解。
 fn layout_thread_pool() -> Option<&'static rayon::ThreadPool> {
     let num_threads = detected_layout_worker_thread_count();
     if num_threads <= 1 {
@@ -1425,9 +1250,6 @@ fn layout_thread_pool() -> Option<&'static rayon::ThreadPool> {
     .as_ref()
 }
 
-/// 计算边界子树的包含块约束空间及样式定长轴。
-///
-/// 定长轴使用样式 `Dim::px`；非定长轴优先使用 `fallback`（当为有限正值时），否则回退至 `viewport`。
 fn resolve_boundary_space(
     world: &UiWorld,
     boundary: NodeId,
@@ -1451,8 +1273,6 @@ fn resolve_boundary_space(
     (space, fixed_w, fixed_h)
 }
 
-/// 统一的自动换行文本测量分发：仅对带 [`NodeFlags::WRAP`] 且含文本的节点回调 `measure_fn`，
-/// 其余节点直接回落至常规叶节点固有测量。
 fn measure_wrapped_leaf<F>(
     input: LayoutInput,
     style: &Style,
@@ -1501,14 +1321,12 @@ where
     LayoutOutput::from_outer_size(taffy::Size { width, height })
 }
 
-/// 待写回的重布局边界标识及其样式定长轴。
 struct BoundaryTarget {
     id: NodeId,
     fixed_w: Option<f32>,
     fixed_h: Option<f32>,
 }
 
-/// 将单个边界子树的孤立求解结果写回引擎缓存与世界树，同时保留边界在父节点中的原点与定长尺寸。
 fn commit_boundary_chunk(
     world: &mut UiWorld,
     rects: &mut FxHashMap<NodeId, Rect>,
@@ -1534,8 +1352,6 @@ fn commit_boundary_chunk(
         rects.insert(id, r);
         changed.push(id);
     }
-    // 子树以该边界为根求解，因此边界自身的矩形位置会回到原点——
-    // 但在完整树中它位于父节点放置的位置。保留父节点给定的位置，并恢复样式定长轴。
     if let Some(rect) = rects.get_mut(&target.id) {
         rect.origin = placement.origin;
         if let Some(width) = target.fixed_w {
@@ -1549,7 +1365,6 @@ fn commit_boundary_chunk(
     u32::try_from(chunk.len()).unwrap_or(u32::MAX)
 }
 
-/// 孤立子树求解的可复用暂存区，避免每次增量边界重排重复分配 `TaffyTree` 与中间容器。
 struct IsolatedSolverScratch {
     tree: TaffyTree<NodeId>,
     order: Vec<NodeId>,
@@ -1583,7 +1398,6 @@ impl IsolatedSolverScratch {
         self.measured.clear();
     }
 
-    /// 将 `world` 中以 `root` 为根的子树装入暂存树，返回子树根节点对应的 Taffy ID。
     fn populate(&mut self, world: &UiWorld, root: NodeId) -> Option<taffy::NodeId> {
         self.out.clear();
         self.measured.clear();
@@ -1616,7 +1430,6 @@ impl IsolatedSolverScratch {
         self.created.get(&root).copied()
     }
 
-    /// 将暂存树中的最新布局矩形收集至 `self.out`。
     fn collect_out(&mut self) {
         self.out.clear();
         self.out.reserve(self.order.len());
@@ -1629,7 +1442,6 @@ impl IsolatedSolverScratch {
         }
     }
 
-    /// 复用内部容器就地求解 `root` 子树，结果写入 `self.out`。
     fn solve_in_place(&mut self, world: &UiWorld, root: NodeId, viewport: Vec2) {
         let Some(root_t) = self.populate(world, root) else {
             return;
@@ -1644,7 +1456,6 @@ impl IsolatedSolverScratch {
         self.collect_out();
     }
 
-    /// 复用内部容器并携带自定义文本测量回调就地求解 `root` 子树。
     fn solve_with_measurer_in_place<F>(
         &mut self,
         world: &UiWorld,
@@ -1669,10 +1480,6 @@ impl IsolatedSolverScratch {
     }
 }
 
-/// 在私有 Taffy 树中求解 `root` 的子树。
-///
-/// 返回该子树的矩形映射，由调用方合并回世界树。这是并行计算的基本单元：
-/// 无共享状态，也不要求 `TaffyTree` 实现 `Sync`。
 fn solve_isolated(world: &UiWorld, root: NodeId, viewport: Vec2) -> Vec<(NodeId, Rect)> {
     let mut scratch = IsolatedSolverScratch::new();
     scratch.solve_in_place(world, root, viewport);
@@ -1687,7 +1494,6 @@ mod tests {
         core::panic::Location::caller()
     }
 
-    /// 构建测试树：根节点（400x300）内含一个固定 200x100 的卡片及标签。
     fn fixture() -> (UiWorld, NodeId, NodeId, NodeId) {
         let mut w = UiWorld::new();
         let root = w.root();
@@ -1709,12 +1515,6 @@ mod tests {
         (w, root, card, label)
     }
 
-    /// 以边界为根重算子树时，边界自身的矩形位置会回到原点——
-    /// 但在完整树中，边界仍位于父节点放置它的位置。
-    ///
-    ///
-    /// 丢失该位置曾导致重算后的卡片跳回左上角并覆盖在兄弟节点之上。
-    ///
     #[test]
     fn incremental_boundary_solve_preserves_the_boundary_origin() {
         let mut w = UiWorld::new();
@@ -1729,7 +1529,6 @@ mod tests {
         let placement = engine.rect(second).expect("rect").origin;
         assert!(placement.y > 0.0, "the second row is not at the top");
 
-        // 单独重新求解第二行。
         engine.solve_subtree(&mut w, second, Vec2::new(400.0, 300.0));
         let after = engine.rect(second).expect("rect");
         assert_eq!(
@@ -1744,7 +1543,6 @@ mod tests {
         assert_ne!(first, second);
     }
 
-    /// 离开世界树的节点绝不能残留在引擎的内部表中。
     #[test]
     fn sync_removes_deleted_world_nodes_from_taffy() {
         let (mut w, root, card, _label) = fixture();
@@ -1864,8 +1662,6 @@ mod tests {
     #[test]
     fn measured_text_sets_the_leaf_size() {
         let (mut w, root, card, label) = fixture();
-        // 拉伸列会将标签拓宽至卡片内容盒宽度（符合 Flex 行为）；
-        // 此处将其固定为固有宽度。
         w.node_mut(card).desc.align_items = Align::FlexStart as u8;
         let mut engine = LayoutEngine::new();
         engine.solve(&mut w, root, Vec2::new(400.0, 300.0));
@@ -1937,7 +1733,6 @@ mod tests {
         engine.solve(&mut w, root, Vec2::new(600.0, 400.0));
         w.clear_dirty();
 
-        // 修改一个标签并仅求解其所在卡片。
         w.mark_layout_dirty(labels[1]);
         let boundaries = w.dirty_boundaries();
         assert_eq!(boundaries, vec![cards[1]]);
@@ -1947,8 +1742,6 @@ mod tests {
             "only the card and its label should be visited, got {}",
             stats.nodes_visited
         );
-        // 其他卡片保持其几何位置（通过世界树读取，因为 `engine.rect`
-        // 仅报告最近一次求解的结果）。
         assert_eq!(w.node(cards[0]).rect.size, Vec2::new(100.0, 100.0));
     }
 
@@ -2015,7 +1808,6 @@ mod tests {
         let (mut w, root, card, label) = fixture();
         let mut engine = LayoutEngine::new();
         engine.solve(&mut w, root, Vec2::new(400.0, 300.0));
-        // 将标签设得极大；固定尺寸的卡片不得随之变大。
         w.node_mut(label).measure = Some(Vec2::new(900.0, 400.0));
         w.mark_layout_dirty(label);
         let boundaries = w.dirty_boundaries();
@@ -2037,13 +1829,6 @@ mod tests {
         assert_eq!(style.size.width, Dimension::auto());
     }
 
-    /// 增量求解绝不能移动其所求解的边界本身。
-    ///
-    /// 子树以边界为*根*重新求解，因此边界自身的矩形回到原点——
-    /// 而在树中它位于父节点放置的位置。若直接将该矩形写回，
-    /// 会把卡片移至父节点左上角，随后的裁剪折叠也会传播错误位置。
-    ///
-    ///
     #[test]
     fn an_incremental_solve_keeps_the_boundary_where_it_was() {
         let mut w = UiWorld::new();
@@ -2077,7 +1862,6 @@ mod tests {
             "the card is not at the origin"
         );
 
-        // 修改标签并仅重新求解第二个卡片的边界。
         w.node_mut(label).measure = Some(Vec2::new(80.0, 12.0));
         w.mark_layout_dirty(label);
         let boundaries = w.dirty_boundaries();
@@ -2093,13 +1877,6 @@ mod tests {
         assert_eq!(w.node(first).rect.origin, Vec2::new(0.0, 0.0));
     }
 
-    /// 长列表场景下表现出的同一缺陷。
-    ///
-    /// 画廊布局了 200 行并重算中间某一行。修复前该行会被瞬移到列表顶部——
-    /// 它落入*视口内部*，导致空间索引多报告了一行：
-    /// 一行被绘制在第一行之上，而原本属于该位置的行则消失了。
-    ///
-    ///
     #[test]
     fn a_row_re_solved_inside_a_list_stays_at_its_index() {
         const ROWS: usize = 200;
@@ -2131,8 +1908,6 @@ mod tests {
             "the row must start at its own index"
         );
 
-        // 像真实编辑那样重算中间行的边界：画廊直接将该行交给引擎处理。
-        //
         engine.solve_boundaries(&mut w, &[middle], Vec2::new(1280.0, 720.0));
 
         assert_eq!(
@@ -2141,7 +1916,6 @@ mod tests {
             "the re-solved row was teleported to the top of the list"
         );
 
-        // 原本位于顶部的行必须仍然留在顶部。
         assert_eq!(
             w.node(rows[0]).rect.origin,
             Vec2::new(0.0, 0.0),
@@ -2149,7 +1923,6 @@ mod tests {
         );
     }
 
-    /// `fr` 表示可用空间的份额，而非像素值。
     #[test]
     fn a_fractional_size_grows_instead_of_collapsing_to_one_pixel() {
         let mut w = UiWorld::new();
@@ -2178,7 +1951,6 @@ mod tests {
         assert!((a + b - 400.0).abs() <= 1.0, "{a} + {b} must fill the row");
     }
 
-    /// `Align::Baseline` 必须作为基线对齐传递给 Taffy。
     #[test]
     fn baseline_alignment_is_not_folded_into_flex_start() {
         let mut w = UiWorld::new();
@@ -2207,7 +1979,6 @@ mod tests {
         );
     }
 
-    /// 网格容器中的非 Grid 子项必须遵循 `grid_col_start` / `grid_row_start` 显式放置。
     #[test]
     fn grid_item_placement_applies_to_non_grid_children() {
         let mut w = UiWorld::new();
@@ -2253,7 +2024,6 @@ mod tests {
         );
     }
 
-    /// 增量同步在节点增删、样式不变与固有测量更新时必须与全量重建结果完全一致，且不残留脏矩形。
     #[test]
     fn incremental_sync_add_remove_and_unchanged_style_matches_fresh_solve() {
         let mut w = UiWorld::new();
@@ -2275,24 +2045,20 @@ mod tests {
         let viewport = Vec2::new(400.0, 300.0);
         engine.solve(&mut w, root, viewport);
 
-        // 样式不变时再次求解，结果应完全稳定。
         let before_a = engine.rect(a).expect("rect a");
         let before_b = engine.rect(b).expect("rect b");
         engine.solve(&mut w, root, viewport);
         assert_eq!(engine.rect(a), Some(before_a));
         assert_eq!(engine.rect(b), Some(before_b));
 
-        // 增量删除非绝对定位节点 `b`，新增 `d`，并修改 `c` 的固有测量尺寸。
         w.remove(b);
         let d = w.insert(root, RawNodeDesc::container().size(180.0, 30.0), loc());
         w.node_mut(c).measure = Some(Vec2::new(120.0, 36.0));
         engine.solve(&mut w, root, viewport);
 
-        // 被移除节点不得残留旧矩形。
         assert!(engine.rect(b).is_none());
         assert_eq!(engine.node_count(), 4);
 
-        // 与全新引擎的求解结果逐节点比对，必须完全一致。
         let mut fresh = LayoutEngine::new();
         fresh.solve(&mut w, root, viewport);
         for id in [root, a, c, d] {
@@ -2304,7 +2070,6 @@ mod tests {
         }
     }
 
-    /// 移除绝对定位节点后，增量同步必须安全重建且与全新求解结果一致。
     #[test]
     fn sync_removing_absolute_node_stays_consistent_with_fresh_solve() {
         let mut w = UiWorld::new();
@@ -2333,8 +2098,6 @@ mod tests {
         assert_eq!(engine.rect(flow), fresh.rect(flow));
     }
 
-    /// 3 列 Flex Row 中仅标脏第 2 列 `RELAYOUT_BOUNDARY` 并执行 `solve_boundaries` 后，
-    /// 再次触发全量 `solve` 时，第 2 列 `rect.origin` 必须保持第 2 列坐标而不坍缩到 `(0, 0)`。
     #[test]
     fn single_boundary_solve_does_not_poison_taffy_location_cache_on_subsequent_full_solve() {
         let mut w = UiWorld::new();
@@ -2388,14 +2151,12 @@ mod tests {
         assert_eq!(w.node(col1).rect.origin, expected_col1);
         assert_eq!(w.node(col2).rect.origin, expected_col2);
 
-        // 仅标脏第 2 列并执行单边界增量求解。
         w.mark_layout_dirty(col1);
         let boundaries = w.dirty_boundaries();
         assert_eq!(boundaries, vec![col1]);
         engine.solve_boundaries(&mut w, &boundaries, viewport);
         assert_eq!(w.node(col1).rect.origin, expected_col1);
 
-        // 触发一次全量 solve（命中父容器 Taffy 缓存）：第 2 列绝不能坍缩到 (0, 0)。
         engine.solve(&mut w, root, viewport);
         assert_eq!(
             engine.rect(col1).expect("col1 rect").origin,
@@ -2411,8 +2172,6 @@ mod tests {
         assert_eq!(w.node(col2).rect.origin, expected_col2);
     }
 
-    /// 带浮点祖先偏移与浮点固定尺寸的 `RELAYOUT_BOUNDARY` 容器在全量求解与增量边界求解间交替时，
-    /// 容器本身与所有未变更子节点的 `world_rect` 必须完全一致（零 ±1px 取整分裂）。
     #[test]
     fn fractional_boundary_full_and_incremental_solve_produce_identical_world_rects() {
         fn assert_rect_close(actual: Rect, expected: Rect, label: &str) {
@@ -2457,7 +2216,6 @@ mod tests {
             .world_rect(&w, centered)
             .expect("centered world_rect");
 
-        // 修改同容器内的绝对定位进度条节点，并执行带测量回调的增量边界求解。
         w.node_mut(progress).desc.width = Dim::px(88.7);
         w.mark_layout_dirty(progress);
         let boundaries = w.dirty_boundaries();
@@ -2479,7 +2237,6 @@ mod tests {
             "centered (solve_boundaries_with_measurer)",
         );
 
-        // 再次修改进度条宽度并执行无测量回调的增量边界求解。
         w.clear_dirty();
         w.node_mut(progress).desc.width = Dim::px(112.9);
         w.mark_layout_dirty(progress);
@@ -2502,7 +2259,6 @@ mod tests {
             "centered (solve_boundaries)",
         );
 
-        // 增量后再切回全量求解，容器、居中节点与进度条均不得发生 ±1px 跳变。
         let inc_progress = engine
             .world_rect(&w, progress)
             .expect("progress after incremental");
@@ -2530,7 +2286,6 @@ mod tests {
         );
     }
 
-    /// 多边界并行/批量增量求解在浮点偏移与浮点尺寸下同样必须与全量求解产出完全一致的 `world_rect`。
     #[test]
     fn fractional_multi_boundary_incremental_solve_matches_full_solve() {
         fn assert_rect_close(actual: Rect, expected: Rect, label: &str) {
@@ -2632,8 +2387,6 @@ mod tests {
         );
     }
 
-    /// 节点在 `style`、`measure`、`text` 均未变化而仅 `measure_fingerprint` 变更时，
-    /// `LayoutEngine::sync` 必须标脏 Taffy 并触发重新测量以更新 `rect` 高度；指纹不变时不得重复测量。
     #[test]
     fn measure_fingerprint_change_triggers_taffy_remeasure_and_unchanged_skips_remeasure() {
         use std::cell::Cell;
@@ -2663,7 +2416,6 @@ mod tests {
         let measure_calls = Cell::new(0usize);
         let simulated_height = Cell::new(40.0_f32);
 
-        // 第 1 帧：初始测量（1.0x 高度 = 40px）。
         engine.solve_with_measurer(&mut w, root, viewport, |id, known_w, _| {
             if id == text_node {
                 measure_calls.set(measure_calls.get() + 1);
@@ -2690,7 +2442,6 @@ mod tests {
             sibling_first.origin.y
         );
 
-        // 第 2 帧：style / measure / text / measure_fingerprint 全部不变，不得重复触发测量。
         w.set_measure_fingerprint(text_node, 1001);
         simulated_height.set(120.0);
         engine.solve_with_measurer(&mut w, root, viewport, |id, known_w, _| {
@@ -2711,7 +2462,6 @@ mod tests {
             "cached height must remain 40px when fingerprint is unchanged"
         );
 
-        // 第 3 帧：仅变更 measure_fingerprint（style / measure / text 均完全不变），必须触发重新测量并推进兄弟节点位置。
         w.set_measure_fingerprint(text_node, 2002);
         engine.solve_with_measurer(&mut w, root, viewport, |id, known_w, _| {
             if id == text_node {
@@ -2738,7 +2488,6 @@ mod tests {
             sibling_zoomed.origin.y
         );
 
-        // 第 4 帧：指纹回退回 1001 并恢复高度 40px，布局必须同步缩回原高度。
         simulated_height.set(40.0);
         w.set_measure_fingerprint(text_node, 1001);
         engine.solve_with_measurer(&mut w, root, viewport, |id, known_w, _| {
@@ -2757,8 +2506,6 @@ mod tests {
         );
     }
 
-    /// 仅变更纯绘制属性（如 `fill` / `opacity`）时，`LayoutStyleKey` 必须命中缓存且不触发
-    /// Taffy 重测；当布局属性或网格轨道变更时，必须精准更新布局结果。
     #[test]
     fn paint_only_desc_change_skips_taffy_remeasure_while_layout_change_updates() {
         use std::cell::Cell;
@@ -2789,7 +2536,6 @@ mod tests {
         let calls_after_initial = measure_calls.get();
         assert!(calls_after_initial >= 1);
 
-        // 仅修改纯绘制字段：不得触发 Taffy 标脏与重复测量。
         w.node_mut(text_node).desc.fill = 0xFF00_00FF;
         w.node_mut(text_node).desc.opacity = 0.5;
         engine.solve_with_measurer(&mut w, root, viewport, |id, known_w, _| {
@@ -2806,7 +2552,6 @@ mod tests {
         );
         assert_eq!(engine.rect(text_node).expect("rect").size.y, 32.0);
 
-        // 修改布局字段（宽度）：必须失效缓存并重新布局。
         w.node_mut(text_node).desc.width = Dim::px(240.0);
         engine.solve_with_measurer(&mut w, root, viewport, |id, known_w, _| {
             if id == text_node {
@@ -2825,7 +2570,6 @@ mod tests {
         );
     }
 
-    /// 非根节点子树 `sync` 不得误扫全树死节点，后续全树 `sync` 必须彻底清理已删除节点。
     #[test]
     fn subtree_sync_defers_global_dead_scan_until_full_tree_sync() {
         let mut w = UiWorld::new();
@@ -2851,7 +2595,6 @@ mod tests {
         let count_before = engine.node_count();
         assert_eq!(count_before, 3);
 
-        // 删除 card_b 后仅同步无关的 card_a 子树，跳过全树死节点扫描。
         w.remove(card_b);
         engine.sync(&w, card_a);
         assert_eq!(
@@ -2860,13 +2603,11 @@ mod tests {
             "subtree sync should not scan unrelated nodes across the entire map"
         );
 
-        // 随后执行根节点全树同步，必须将已删除的 card_b 彻底清理。
         engine.sync(&w, root);
         assert_eq!(engine.node_count(), 2);
         assert!(engine.rect(card_b).is_none());
     }
 
-    /// 显式传入较大 `available_space` 后，单轴锁定宽度的子树其未锁高度轴可随折行变化自由伸展与收缩。
     #[test]
     fn solve_subtree_with_available_space_lets_unlocked_height_grow_and_shrink_on_wrap() {
         let mut w = UiWorld::new();
@@ -2910,8 +2651,6 @@ mod tests {
             "initial wrapped height at 300dp width should be 80dp, got {initial_h}"
         );
 
-        // 缩窄宽度至 150dp（7 行 = 140dp）：显式传入安全区 available_space (800x500)，
-        // 未锁高度轴必须自由伸展至 140dp，而不得被上一次的 80dp 截断。
         w.node_mut(popup).desc.width = Dim::px(150.0);
         w.node_mut(popup).desc.height = Dim::AUTO;
         w.node_mut(popup).desc.max_height = Dim::px(500.0);
@@ -2928,7 +2667,6 @@ mod tests {
             "unlocked height should grow to 140dp at 150dp width, got {taller_h}"
         );
 
-        // 拉宽至 500dp（2 行 = 40dp）：未锁高度轴必须自动收缩回 40dp。
         w.node_mut(popup).desc.width = Dim::px(500.0);
         engine.solve_subtree_with_measurer_and_available_space(
             &mut w,
@@ -2943,7 +2681,6 @@ mod tests {
             "unlocked height should shrink to 40dp at 500dp width, got {shorter_h}"
         );
 
-        // 极窄 20dp（50 行 = 1000dp > max_height 500dp）：受安全区 max_height 封顶在 500dp。
         w.node_mut(popup).desc.width = Dim::px(20.0);
         engine.solve_subtree_with_measurer_and_available_space(
             &mut w,
@@ -2959,7 +2696,6 @@ mod tests {
         );
     }
 
-    /// 线程数计算公式在不同逻辑核心数下必须严格钳制在 `1..=4`（`min(4, max(1, cores / 4))`）。
     #[test]
     fn layout_worker_thread_count_is_clamped_to_1_through_4() {
         let cases = [
@@ -2992,7 +2728,6 @@ mod tests {
         );
     }
 
-    /// 实际构建的独立有界 Rayon 线程池线程数必须在 `2..=4` 且低核环境返回 `None`。
     #[test]
     fn layout_thread_pool_has_bounded_thread_count() {
         let detected = detected_layout_worker_thread_count();
@@ -3013,7 +2748,6 @@ mod tests {
         );
     }
 
-    /// 单边界 `solve_boundaries` 必须走串行快速路径并正确更新目标子树矩形。
     #[test]
     fn solve_boundaries_single_boundary_solves_serially() {
         let viewport = Vec2::new(640.0, 480.0);
@@ -3039,7 +2773,6 @@ mod tests {
         assert!(w.node(child).rect.size.y > 0.0);
     }
 
-    /// 多边界通过独立有界线程池并行求解的结果必须与串行孤立求解及全量求解完全一致。
     #[test]
     fn solve_boundaries_parallel_matches_serial_results() {
         let viewport = Vec2::new(960.0, 720.0);
@@ -3077,7 +2810,6 @@ mod tests {
         let mut full = LayoutEngine::new();
         full.solve(&mut w, root, viewport);
 
-        // 串行孤立求解基准。
         let serial: Vec<(NodeId, Rect)> = boundaries
             .iter()
             .flat_map(|&b| {
@@ -3139,7 +2871,6 @@ mod tests {
         }
     }
 
-    /// 连续对不同边界复用内置暂存树执行增量求解时，不得残留上一子树的布局或测量状态。
     #[test]
     fn repeated_incremental_boundary_solves_reuse_scratch_cleanly() {
         let viewport = Vec2::new(640.0, 480.0);
@@ -3183,7 +2914,6 @@ mod tests {
         let mut engine = LayoutEngine::new();
         engine.solve_with_measurer(&mut w, root, viewport, measure);
 
-        // 先对 b2 求解，再对 b1 带测量回调求解，最后再切回 b2 变更子节点尺寸后求解。
         engine.solve_subtree(&mut w, b2, viewport);
         engine.solve_subtree_with_measurer_and_available_space(
             &mut w,
@@ -3203,7 +2933,6 @@ mod tests {
         }
     }
 
-    /// 全树增量同步在清理非绝对定位死节点后，节点计数与兄弟布局必须保持准确。
     #[test]
     fn sync_removes_dead_non_absolute_nodes_without_dangling_children() {
         let viewport = Vec2::new(400.0, 300.0);
@@ -3232,7 +2961,6 @@ mod tests {
         assert_eq!(engine.rect(c).expect("c rect").origin.y, 40.0);
     }
 
-    /// 非有限样式值、视口尺寸与测量回调输出均应被清洗，保证所有布局矩形有限且非负。
     #[test]
     fn non_finite_style_viewport_and_measure_outputs_produce_finite_rects() {
         let mut w = UiWorld::new();
@@ -3271,7 +2999,6 @@ mod tests {
         }
     }
 
-    /// `grid_placement` 在接近 `i16::MAX` 时必须饱和相加，不得触发整数溢出。
     #[test]
     fn grid_placement_saturates_near_i16_max_without_overflow() {
         let clamped = grid_placement(i16::MAX, u8::MAX);
@@ -3286,7 +3013,6 @@ mod tests {
         assert_eq!(auto_span.end, taffy::GridPlacement::from_span(3));
     }
 
-    /// 含 `NaN` 维度或测量值的节点在连续求解时应命中样式缓存，避免每帧无意义重建。
     #[test]
     fn nan_dimension_and_measure_do_not_thrash_layout_cache() {
         let viewport = Vec2::new(320.0, 240.0);
@@ -3322,7 +3048,6 @@ mod tests {
         );
     }
 
-    /// 对已删除的失效 `NodeId` 调用子树或边界求解不得 panic，且不得破坏其余节点。
     #[test]
     fn stale_node_id_in_subtree_and_boundary_solves_does_not_panic() {
         let viewport = Vec2::new(400.0, 300.0);
@@ -3350,7 +3075,6 @@ mod tests {
         assert_eq!(engine.rect(keep), Some(keep_before));
     }
 
-    /// 辅助断言：检查树中所有节点的布局矩形均为有限且非负尺寸。
     fn assert_all_rects_finite_non_negative(engine: &LayoutEngine, ids: &[NodeId]) {
         for &id in ids {
             let rect = engine.rect(id).expect("node must have a layout rect");
@@ -3368,8 +3092,6 @@ mod tests {
         }
     }
 
-    /// Flex / Grid / Block 容器在零值、负值、`NaN`、`±Inf` 与极大有限约束下不得 panic，
-    /// 且全部输出矩形必须有限、非负。
     #[test]
     fn degenerate_zero_negative_non_finite_and_extreme_constraints_flex_grid_block() {
         let bad_values = [
@@ -3457,8 +3179,6 @@ mod tests {
         }
     }
 
-    /// 极端长宽比（极小正数、极大有限值、零、负数、`NaN`、`±Inf`）在定宽/定高/自动尺寸下
-    /// 均不得触发溢出或 panic，且布局矩形保持有限非负。
     #[test]
     fn extreme_aspect_ratios_produce_finite_non_negative_rects() {
         let ratios = [
@@ -3483,21 +3203,18 @@ mod tests {
 
         let mut ids = vec![root];
         for &ratio in &ratios {
-            // 仅定宽 + 极端长宽比
             let mut fixed_w = RawNodeDesc::container();
             fixed_w.width = Dim::px(200.0);
             fixed_w.height = Dim::AUTO;
             fixed_w.aspect_ratio = ratio;
             ids.push(w.insert(root, fixed_w, loc()));
 
-            // 仅定高 + 极端长宽比
             let mut fixed_h = RawNodeDesc::container();
             fixed_h.width = Dim::AUTO;
             fixed_h.height = Dim::px(200.0);
             fixed_h.aspect_ratio = ratio;
             ids.push(w.insert(root, fixed_h, loc()));
 
-            // 极大定宽 + 极端长宽比
             let mut huge_w = RawNodeDesc::container();
             huge_w.width = Dim::px(f32::MAX);
             huge_w.height = Dim::AUTO;
@@ -3510,7 +3227,6 @@ mod tests {
         assert_all_rects_finite_non_negative(&engine, &ids);
     }
 
-    /// 负值 `min_size`/`max_size` 应收敛为非负，倒置约束（`min > max`）不得产生负尺寸或 panic。
     #[test]
     fn negative_and_inverted_min_max_bounds_are_sanitized() {
         let mut w = UiWorld::new();
@@ -3546,7 +3262,6 @@ mod tests {
         assert!(inv_rect.size.y >= 90.0 - 0.01);
     }
 
-    /// 相同退化约束树在多个独立 `LayoutEngine` 实例与重复求解间必须产生位级确定性输出。
     #[test]
     fn layout_solve_is_deterministic_under_degenerate_constraints() {
         fn build_world() -> (UiWorld, Vec<NodeId>) {
@@ -3607,8 +3322,6 @@ mod tests {
         }
     }
 
-    /// 自动换行叶节点测量回调必须接收清洗后的非负有限约束，且回调返回非有限/负值时
-    /// 布局结果仍保持有限非负。
     #[test]
     fn measure_wrapped_leaf_sanitizes_degenerate_measurer_inputs_and_outputs() {
         let mut w = UiWorld::new();

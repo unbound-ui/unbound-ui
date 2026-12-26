@@ -1,9 +1,3 @@
-//! 基准差分器容器标准插桩通用辅助模块。
-//!
-//! 统一转接并扩展 [`unbound_widgets::slot_fixture`]，供基准差分器与展台离屏渲染共用。
-//! 同时承载 Windows Community Toolkit 8.x 社区控件的确定性 Parity 夹具配方
-//! （与 `tools/winui-reference/Catalog.cs` 的文案、状态与几何尺寸严格对齐）。
-
 use unbound_gpu::data::{GpuClipNode, GpuPayload, GpuPrimitiveInstance, PrimFlags};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
@@ -19,15 +13,11 @@ use unbound_widgets::{
 
 pub use unbound_widgets::slot_fixture::*;
 
-/// 社区控件 Parity 夹具渲染结果。
 pub struct CommunityFixtureOutput {
-    /// 控件图元与字形载荷。
     pub output: WidgetOutput,
-    /// 夹具计算出的固有尺寸。
     pub total_size: Vec2,
 }
 
-/// 发射一个使用直接 sRGB RGBA8 色值填充的圆角矩形图元（供精确复现 WinUI 调色板与确定性位图）。
 #[allow(clippy::too_many_arguments)]
 fn push_direct_rgba_rect(
     rect: Rect,
@@ -53,9 +43,6 @@ fn push_direct_rgba_rect(
     primitives.push(prim);
 }
 
-/// 构造 `WrapPanel`（对应 `WrapDesc`）确定性 Parity 夹具。
-///
-/// 对齐 `Catalog.cs`：宽 240px、水平/垂直间距 8px、4 枚 72×28 卡片项（`Alpha`、`Beta`、`Gamma`、`Delta`）。
 #[must_use]
 pub fn emit_wct_wrap_panel_fixture(
     rect: Rect,
@@ -104,7 +91,6 @@ pub fn emit_wct_wrap_panel_fixture(
         out.primitives.push(primitive::outlined(
             item_rect, 4.0, fill, border, 1.0, 0.0, z,
         ));
-        // 对齐 WinUI 3 `TextBlock` 在 28px `Border` 内的垂直基线（下移 2px）。
         let text_rect = Rect::new(
             item_rect.origin.x,
             item_rect.origin.y + 2.0,
@@ -129,10 +115,6 @@ pub fn emit_wct_wrap_panel_fixture(
     }
 }
 
-/// 构造 `StaggeredPanel`（对应 `MasonryDesc` / `emit_masonry`）确定性 Parity 夹具。
-///
-/// 对齐 `Catalog.cs`：240×140 无外框容器、2 列（列宽 108px、左偏移 16px、顶偏移 8px、间距 8px）、
-/// 4 块确定性高度图块（48 / 32 / 40 / 52）。
 #[must_use]
 pub fn emit_wct_staggered_panel_fixture(
     node: u64,
@@ -173,10 +155,6 @@ pub fn emit_wct_staggered_panel_fixture(
     }
 }
 
-/// 构造 `TokenizingTextBox`（对应 `TagInputDesc` / `emit_tag_input`）确定性 Parity 夹具。
-///
-/// 对齐 `Catalog.cs`：宽 260px、高 72px（实际输入框顶部偏移 +7px、高 64px）、
-/// 4px 圆角白底细边令牌卡片（`Rust` 与 `WinUI`）、第二行占位文案 `Add tag`。
 #[must_use]
 pub fn emit_wct_tokenizing_text_box_fixture(
     node: u64,
@@ -247,7 +225,6 @@ pub fn emit_wct_tokenizing_text_box_fixture(
 
     let mut out = emit_tag_input(node, &desc, &state, control, &layout, &mut glyphs);
 
-    // 第二行渲染占位文本 `Add tag`（对齐 WinUI 3 `TokenizingTextBox` 末尾输入区）。
     let placeholder_quads = text_ctx.shape_line(
         &desc.placeholder,
         input_rect,
@@ -275,9 +252,6 @@ pub fn emit_wct_tokenizing_text_box_fixture(
     }
 }
 
-/// 构造 `RangeSelector`（对应 `RangeSelectorDesc` / `emit_range_selector`）确定性 Parity 夹具。
-///
-/// 对齐 `Catalog.cs`：宽 200px、高 32px，取值 `[0, 100]`，激活区间 `[25, 75]`。
 #[must_use]
 pub fn emit_wct_range_selector_fixture(
     node: u64,
@@ -308,9 +282,6 @@ pub fn emit_wct_range_selector_fixture(
     }
 }
 
-/// 构造 `RadialGauge`（对应 `RadialGaugeDesc` / `emit_radial_gauge`）确定性 Parity 夹具。
-///
-/// 对齐 `Catalog.cs`：160×160 表盘、取值 `65`（0..100）、底部双行文案 `"65"` / `"%"`。
 #[must_use]
 pub fn emit_wct_radial_gauge_fixture(
     node: u64,
@@ -372,9 +343,6 @@ pub fn emit_wct_radial_gauge_fixture(
     }
 }
 
-/// 构造 `HeaderedContentControl`（对应 `HeaderedContentDesc` / `emit_headered_content`）确定性 Parity 夹具。
-///
-/// 对齐 `Catalog.cs`：220×100 无外框透明堆叠容器、标题 `Header` 与正文 `Content` 左对齐上下紧贴排布。
 #[must_use]
 pub fn emit_wct_headered_content_fixture(
     node: u64,
@@ -434,9 +402,6 @@ pub fn emit_wct_headered_content_fixture(
     }
 }
 
-/// 构造 `GridSplitter`（对应 `SplitPaneDesc` / `emit_split_pane`）确定性 Parity 夹具。
-///
-/// 对齐 `Catalog.cs`：240×120 水平分栏，居中 12px 分隔条，左右面板标签分别为 `Left` 与 `Right`。
 #[must_use]
 pub fn emit_wct_grid_splitter_fixture(
     node: u64,
@@ -512,9 +477,6 @@ pub fn emit_wct_grid_splitter_fixture(
     }
 }
 
-/// 构造 `Shimmer`（对应 `SkeletonDesc` / `emit_skeleton`）确定性 Parity 夹具。
-///
-/// 对齐 `Catalog.cs`：220×32 静态圆角（4px）骨架占位块。
 #[must_use]
 pub fn emit_wct_shimmer_fixture(
     rect: Rect,
@@ -545,7 +507,6 @@ pub fn emit_wct_shimmer_fixture(
     }
 }
 
-/// WCT `ColorPicker` 顶部 5 段色阶预览条（基于 `ColorPalette_normal_light/reference.png` 实测提取）。
 const FLUENT_PALETTE_PREVIEW: [(f32, f32, [u8; 4]); 5] = [
     (9.0, 35.0, [0x00, 0x44, 0x84, 0xFF]),
     (44.0, 34.0, [0x00, 0x51, 0x9E, 0xFF]),
@@ -554,7 +515,6 @@ const FLUENT_PALETTE_PREVIEW: [(f32, f32, [u8; 4]); 5] = [
     (217.0, 34.0, [0x00, 0x79, 0xEA, 0xFF]),
 ];
 
-/// WCT `FluentColorPalette` 5 列 × 9 可见行共 45 枚色块（基于 `ColorPalette_normal_light/reference.png` 实测提取）。
 const FLUENT_PALETTE_SWATCHES: [[[u8; 4]; 5]; 9] = [
     [
         [0xFF, 0xB9, 0x00, 0xFF],
@@ -621,9 +581,6 @@ const FLUENT_PALETTE_SWATCHES: [[[u8; 4]; 5]; 9] = [
     ],
 ];
 
-/// 构造 `ColorPalette`（对应 WCT `ColorPicker` 调色板模式）确定性 Parity 夹具。
-///
-/// 对齐 `Catalog.cs` 与真机参考图：260×472 布局，顶部 5 段色阶预览条 + 5 列 × 9 行 Fluent 色板。
 #[must_use]
 pub fn emit_wct_color_palette_fixture(
     _node: u64,
@@ -636,7 +593,6 @@ pub fn emit_wct_color_palette_fixture(
 
     let mut out = WidgetOutput::default();
 
-    // 1. 顶部色阶预览条（origin + (8, 8)，宽 244px，高 32px，含 5 段蓝色阶与 1px 细边框）。
     for &(dx, seg_w, rgba) in &FLUENT_PALETTE_PREVIEW {
         push_direct_rgba_rect(
             Rect::new(rect.origin.x + dx, rect.origin.y + 9.0, seg_w, 30.0),
@@ -659,7 +615,6 @@ pub fn emit_wct_color_palette_fixture(
         z + 1,
     ));
 
-    // 2. 5 列 × 9 可见行 Fluent 色板网格（每格 47×44px，列距 2px、行距 2px，末行裁剪至底边 472px）。
     for (row_idx, row_colors) in FLUENT_PALETTE_SWATCHES.iter().enumerate() {
         let cell_y = rect.origin.y + 65.0 + row_idx as f32 * 46.0;
         let cell_h = if row_idx == 8 { 39.0 } else { 44.0 };
@@ -692,7 +647,6 @@ pub fn emit_wct_color_palette_fixture(
     }
 }
 
-/// 社区复合数据表共享的确定性列名与行数据（与 `Catalog.cs` 的 `CreateTableViewReference` 严格一致）。
 const PARITY_TABLE_HEADERS: [&str; 3] = ["Name", "Role", "Status"];
 const PARITY_TABLE_ROWS: [[&str; 3]; 3] = [
     ["Alice", "Designer", "Active"],
@@ -700,11 +654,6 @@ const PARITY_TABLE_ROWS: [[&str; 3]; 3] = [
     ["Carol", "Manager", "Ready"],
 ];
 
-/// 构造 `ImageCropper`（对应 `ImageCropperDesc` / `emit_image_cropper`）确定性 Parity 夹具。
-///
-/// 对齐 `Catalog.cs` 与 `ImageCropper_{normal,disabled}_light/reference.png` 实测像素：
-/// 280×180 逻辑容器 + 居中偏右下 `#C8D8E8` 确定性图像（`#7890B0` 1px 顶/左边线，延伸至 296×196）
-/// + 居中 23px 纯白圆形指示点。
 #[must_use]
 pub fn emit_wct_image_cropper_fixture(
     node: u64,
@@ -730,7 +679,6 @@ pub fn emit_wct_image_cropper_fixture(
     out.primitives.clear();
     out.payloads.clear();
 
-    // 1. 280×180 浅色画布表面（#FBFBFB + 1px #E5E5E5 边框）。
     push_direct_rgba_rect(
         cropper_rect,
         0.0,
@@ -742,7 +690,6 @@ pub fn emit_wct_image_cropper_fixture(
         &mut out.payloads,
     );
 
-    // 2. 右下确定性灰蓝图像象限（从容器中心偏移 +140, +90 延伸至 +296, +196）。
     let cx = cropper_rect.origin.x + width * 0.5;
     let cy = cropper_rect.origin.y + height * 0.5;
     let quad_w = width * 0.5 + 16.0;
@@ -757,7 +704,6 @@ pub fn emit_wct_image_cropper_fixture(
         &mut out.primitives,
         &mut out.payloads,
     );
-    // 图像顶边与左边 1px 灰蓝描边（#7890B0）。
     push_direct_rgba_rect(
         Rect::new(cx, cy, quad_w, 1.0),
         0.0,
@@ -779,7 +725,6 @@ pub fn emit_wct_image_cropper_fixture(
         &mut out.payloads,
     );
 
-    // 3. 居中 23px 纯白圆形指示点（#FFFFFF）。
     let dot_d = 23.0;
     push_direct_rgba_rect(
         Rect::new(cx - dot_d * 0.5, cy - dot_d * 0.5, dot_d, dot_d),
@@ -805,10 +750,6 @@ pub fn emit_wct_image_cropper_fixture(
     }
 }
 
-/// 构造 `TableView`（对应 `TableDesc` / `emit_table`）确定性 Parity 夹具。
-///
-/// 对齐 `Catalog.cs`：360×140 容器、32px 表头、41px 数据行高、17px 左选中指示槽、
-/// 3 列（120px 宽：`Name` / `Role` / `Status`）× 3 行、首行选中。
 #[must_use]
 pub fn emit_community_table_view_fixture(
     node: u64,
@@ -908,10 +849,6 @@ pub fn emit_community_table_view_fixture(
     }
 }
 
-/// 构造 `DataGrid`（对应 `DataGridDesc` / `emit_data_grid`）确定性 Parity 夹具。
-///
-/// 对齐 `Catalog.cs`：360×140 容器、32px 表头 + 41px 数据行高、17px 左槽位与全网格线，
-/// 非聚焦态不绘制激活单元格蓝色粗边框。
 #[must_use]
 pub fn emit_community_data_grid_fixture(
     node: u64,
