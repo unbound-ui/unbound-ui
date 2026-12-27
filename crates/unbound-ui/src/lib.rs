@@ -27,6 +27,23 @@ pub mod app {
         SplashTickResult, StartupHandle, WakeHandle,
     };
     pub use unbound_app::{
+        ABSOLUTE_MIN_ZOOM, CameraSyncGroup, CameraSyncMode, CanvasCamera2D, DEFAULT_MAX_SYNC_ZOOM,
+        DEFAULT_MIN_SYNC_ZOOM, DEFAULT_MIN_ZOOM, DEFAULT_PRIMARY_SYNC_GROUP,
+        MIDDLE_DOUBLE_CLICK_MAX_DIST_PX, MIDDLE_DOUBLE_CLICK_MS, MIDDLE_ROTATE_SHIFT_STEP_DEG,
+        MIDDLE_ROTATE_SNAP_STEP_DEG, MIDDLE_ROTATE_SNAP_TOLERANCE_DEG, MiddleRotateSessionState,
+        MultiSyncGroupRouter, OrthoDualSourceProjection, PresentationSyncChange,
+        ROTATE_ANIM_DURATION_SECS, ROTATE_STEP_DEG, RotationSnapResult, StageCameraInput,
+        SyncAngleTransition, SyncBroadcastOutcome, SyncFilterMask, SyncGroupConfig, SyncScaleSpace,
+        SyncViewportTransition, SyncedPaneCamera, SyncedViewportState, TransitionCoordMode,
+        VIEWPORT_TRANSITION_DURATION_SECS, ViewportCamera2D, apply_ortho_view_inverse,
+        apply_ortho_view_matrix, clamp_sync_zoom, compute_dynamic_min_zoom,
+        compute_ortho_dual_source_uv, compute_rotated_fit_zoom, compute_rotation_snap,
+        compute_step_snap_rotation, format_zoom_percent, format_zoom_percent_value,
+        is_reserved_global_alt_shortcut, is_right_angle_multiple, normalize_angle_360,
+        resolve_keyboard_targets, resolve_wheel_target, rotated_bounding_size,
+        shortest_angle_delta_deg,
+    };
+    pub use unbound_app::{
         AppContext, AppEvent, AppRuntime, Application, ControlPlanePolicy, DagTableRowInput,
         DagTableSpec, DirtyFlags, EventOutcome, HostCapabilities, HostProfile,
         InlineBadgeStripSpec, LayoutQuery, LoadingGateState, LoadingPlaceholder, LoadingTierPolicy,
@@ -49,10 +66,10 @@ pub mod app {
         evaluate_compare_texels_in_viewport, evaluate_compare_texels_in_viewport_scaled,
     };
     pub use unbound_app::{
-        avoidance_session, console_capture, crash, date_time, external_drag_probe,
-        floating_surface, flyout, form, host_capabilities, idle_auto_hide, input_arbiter,
-        key_scope, launch, multi_window, panel_stack, path_completion, path_picker_dialog,
-        path_picker_drop, persistence, scale_osd, splash, ui_state_scope,
+        avoidance_session, camera_sync, canvas_camera, console_capture, crash, date_time,
+        external_drag_probe, floating_surface, flyout, form, host_capabilities, idle_auto_hide,
+        input_arbiter, key_scope, launch, multi_window, panel_stack, path_completion,
+        path_picker_dialog, path_picker_drop, persistence, scale_osd, splash, ui_state_scope,
     };
     pub use unbound_app::{command_palette_input_key, tour_widget_key};
 }
@@ -205,5 +222,52 @@ mod facade_contract_tests {
             _wake: Option<prelude::WakeHandle>,
         ) {
         }
+    }
+
+    #[test]
+    fn facade_exposes_unified_canvas_multiviewport_sync_and_spatial_clip_contracts() {
+        let source_id = widgets::CanvasSourceId(1);
+        let scene_id = widgets::CanvasSceneId(1);
+        let pane_id = widgets::StagePaneId(1);
+        let scene = widgets::CanvasSceneSpec::single(scene_id, source_id);
+        let policy = widgets::AttributeScopePolicy::default_policy();
+        let viewport = widgets::SceneViewportSpec::new(pane_id, scene_id);
+        let effective = viewport.resolve_presentation(&scene, &policy);
+        assert_eq!(effective.tiling, widgets::ViewportTilingMode::Off);
+
+        let layout = widgets::StageLayout::from_preset(
+            widgets::StagePreset::Grid2x2,
+            &[
+                widgets::StagePaneId(1),
+                widgets::StagePaneId(2),
+                widgets::StagePaneId(3),
+                widgets::StagePaneId(4),
+            ],
+        );
+        assert_eq!(layout.max_panes, widgets::MAX_STAGE_PANES);
+        let _scene_preset = widgets::SceneStageLayoutPreset::from_layout("quad", &layout, policy);
+        let _tree_preset = widgets::StageTreePreset::from_layout("quad", &layout);
+
+        let mut router = app::MultiSyncGroupRouter::new();
+        router.set_group_config(
+            app::DEFAULT_PRIMARY_SYNC_GROUP,
+            app::SyncGroupConfig::new(
+                app::SyncScaleSpace::NormalizedFit,
+                app::SyncFilterMask::default_mask(),
+            ),
+        );
+        let _cam = app::CanvasCamera2D::default();
+
+        let clips = gpu::build_parallel_stripe_clips([0.0, 0.0, 100.0, 100.0], 0.0, &[0.5]);
+        assert_eq!(clips.len(), 2);
+        let _mode = gpu::SpatialClipMode::LinearBand;
+        let _flag = gpu::CLIP_FLAG_SPATIAL_CLIP;
+
+        let ctrl = widgets::MultiLayerWipeController::new(3);
+        assert_eq!(
+            ctrl.state().mode,
+            widgets::WipeGeometryMode::ParallelStripes
+        );
+        assert_eq!(ctrl.chrome_opacity(), 0.0);
     }
 }

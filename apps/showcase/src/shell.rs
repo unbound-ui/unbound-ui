@@ -2772,6 +2772,21 @@ impl GalleryApp {
             }
             self.state.bump();
         }
+        if self.state.active_page == PageId::MultiViewport {
+            let stage = self.state.demo.multi_wipe.stage_rect.get();
+            if stage.size.x > 0.0 && stage.size.y > 0.0 {
+                let mut ctrl = self.state.demo.multi_wipe.controller.borrow_mut();
+                let step = if stage.contains_point(position) || ctrl.is_dragging() {
+                    ctrl.on_pointer_move(stage, position)
+                } else {
+                    ctrl.on_pointer_leave()
+                };
+                if step.changed {
+                    drop(ctrl);
+                    self.state.bump();
+                }
+            }
+        }
         if self.state.demo.curve_editor.active().is_some() {
             if let Some(rect) = demo_rect(self, PageId::Springs, 1, 1) {
                 let point = CurveEditorDesc::new(rect).from_screen(position);
@@ -2954,6 +2969,16 @@ impl GalleryApp {
             self.state.demo.curve_editor.end();
             self.state.bump();
         }
+        if self.state.demo.multi_wipe.controller.borrow().is_dragging() {
+            let _ = self
+                .state
+                .demo
+                .multi_wipe
+                .controller
+                .borrow_mut()
+                .on_pointer_up();
+            self.state.bump();
+        }
         if self.state.demo.resizable_popups.session.is_dragging() {
             let rp = &mut self.state.demo.resizable_popups;
             if let Some(commit) = rp.session.commit_drag(&mut rp.store) {
@@ -3001,6 +3026,16 @@ impl GalleryApp {
         }
         if self.state.demo.curve_editor.active().is_some() {
             self.state.demo.curve_editor.end();
+            self.state.bump();
+        }
+        if self.state.demo.multi_wipe.controller.borrow().is_dragging() {
+            let _ = self
+                .state
+                .demo
+                .multi_wipe
+                .controller
+                .borrow_mut()
+                .on_pointer_up();
             self.state.bump();
         }
         if self
@@ -4570,6 +4605,21 @@ impl GalleryApp {
         let page = PageId::from_index(page as usize);
         if page == PageId::Viewport && part == 1 {
             self.panning = Some(position);
+        }
+        if page == PageId::MultiViewport && card == 2 && part == 1 {
+            let stage = self.state.demo.multi_wipe.stage_rect.get();
+            if stage.size.x > 0.0 && stage.size.y > 0.0 {
+                let step = self
+                    .state
+                    .demo
+                    .multi_wipe
+                    .controller
+                    .borrow_mut()
+                    .on_pointer_down(stage, position);
+                if step.changed {
+                    self.state.bump();
+                }
+            }
         }
         if page == PageId::Marquee && part == 1 {
             self.state.demo.marquee = Some((position, position));

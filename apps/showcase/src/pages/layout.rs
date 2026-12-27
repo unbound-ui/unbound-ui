@@ -2197,6 +2197,7 @@ pub fn panel_stack(ctx: &mut DemoCtx<'_, '_>) {
                 progress: if expanded { 1.0 } else { 0.0 },
                 should_build_body: expanded || !item.collapsible,
                 measured_body_height: measured,
+                hide_header: false,
             }
         })
         .collect();
