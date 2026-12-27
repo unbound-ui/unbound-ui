@@ -474,6 +474,7 @@ define_widget_catalog! {
         breadcrumb,
         button,
         calendar_date_picker,
+        canvas_scene,
         canvas_toolbar,
         carousel,
         cascader,
@@ -1958,6 +1959,12 @@ pub use app_bar::{
     emit_app_bar_separator, emit_app_bar_toggle_button,
 };
 pub use blade_view::{BladeViewDesc, emit_blade_view};
+pub use canvas_scene::{
+    AttributeScope, AttributeScopePolicy, CanvasSceneId, CanvasSceneSpec, CanvasSourceId,
+    EffectivePresentation, LayerAlignment, LodTier, PresentationState, SceneLayer,
+    SceneMirrorState, SceneViewportSpec, StageLayoutPreset, ViewportLodBudgetHint,
+    compute_viewport_lod_budget_hint, resolve_effective_presentation,
+};
 pub use command_bar_flyout::{CommandBarFlyoutDesc, emit_command_bar_flyout};
 pub use custom_viewport::{
     CUSTOM_VIEWPORT_DEFAULT_Z, CUSTOM_VIEWPORT_RADIUS, CustomViewportDesc, HitTest, ViewportId,
@@ -1983,10 +1990,13 @@ pub use rich_edit_box::{
 pub use swipe_control::{SwipeControlDesc, SwipeSide, emit_swipe_control};
 pub use teaching_tip::{TeachingTipDesc, TeachingTipTail, emit_teaching_tip};
 pub use viewport_2d::{
+    CanvasCamera2D, SyncAngleTransition, SyncViewportTransition, TransitionCoordMode,
     VIEWPORT_2D_ABSOLUTE_MIN_ZOOM, VIEWPORT_2D_DEFAULT_MAX_ZOOM, VIEWPORT_2D_DEFAULT_MIN_ZOOM,
-    VIEWPORT_2D_DEFAULT_Z, VIEWPORT_2D_PIXEL_GRID_MIN_ZOOM, VIEWPORT_2D_TRANSITION_SECS,
-    Viewport2DController, Viewport2DDesc, Viewport2DSnapshot, compute_viewport_2d_min_zoom,
-    emit_viewport_2d, emit_viewport_2d_with_shaper,
+    VIEWPORT_2D_DEFAULT_Z, VIEWPORT_2D_PIXEL_GRID_MIN_ZOOM, VIEWPORT_2D_ROTATE_ANIM_SECS,
+    VIEWPORT_2D_TRANSITION_SECS, Viewport2DController, Viewport2DDesc, Viewport2DSnapshot,
+    ViewportCamera2D, apply_ortho_view_inverse, apply_ortho_view_matrix,
+    compute_step_snap_rotation, compute_viewport_2d_min_zoom, emit_viewport_2d,
+    emit_viewport_2d_with_shaper, normalize_angle_360, shortest_angle_delta_deg,
 };
 pub use viewport_stage::{
     CanvasViewportSpec, CanvasWorldKind, DividerPath, DividerTarget, InteractionPolicy,
