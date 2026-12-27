@@ -28,6 +28,7 @@ INFRASTRUCTURE_MODULES = frozenset(
         "catalog",
         "avoidance",
         "canonical",
+        "canvas_scene",
         "viewport_stage",
         "diff",
         "ergonomics",

@@ -1,10 +1,12 @@
 
 use accesskit::Role;
+use serde::{Deserialize, Serialize};
 use unbound_a11y::A11yNode;
 use unbound_anim::{MotionCategory, MotionPolicy};
+use unbound_gpu::Camera;
 use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, PointerButton, Shape};
-use unbound_math::{Rect, Vec2};
+use unbound_math::{CHUNK_SIZE, Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
@@ -15,6 +17,7 @@ use crate::primitive::{instance, outlined};
 use crate::procedural_grid::{ProceduralGridDesc, emit_procedural_grid};
 use crate::surface_fill::{CheckerboardDesc, emit_checkerboard};
 use crate::switch::CONTROL_LAYER;
+use crate::viewport_stage::InteractionPolicy;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 pub const VIEWPORT_2D_DEFAULT_MIN_ZOOM: f32 = 0.05;
@@ -22,11 +25,39 @@ pub const VIEWPORT_2D_ABSOLUTE_MIN_ZOOM: f32 = 0.001;
 pub const VIEWPORT_2D_DEFAULT_MAX_ZOOM: f32 = 64.0;
 pub const VIEWPORT_2D_PIXEL_GRID_MIN_ZOOM: f32 = 8.0;
 pub const VIEWPORT_2D_TRANSITION_SECS: f32 = 0.18;
+pub const VIEWPORT_2D_ROTATE_ANIM_SECS: f32 = 0.13;
 pub const VIEWPORT_2D_DEFAULT_Z: u16 = 690;
 
 #[inline]
 #[must_use]
-fn ortho_forward(v: Vec2, rotation_deg: f32, flip_x: bool, flip_y: bool) -> Vec2 {
+pub fn normalize_angle_360(deg: f32) -> f32 {
+    if !deg.is_finite() {
+        return 0.0;
+    }
+    let m = deg.rem_euclid(360.0);
+    if (m - 360.0).abs() <= 1e-5 || m.abs() <= 1e-5 {
+        0.0
+    } else {
+        m
+    }
+}
+
+#[inline]
+#[must_use]
+pub fn shortest_angle_delta_deg(from_deg: f32, to_deg: f32) -> f32 {
+    if !from_deg.is_finite() || !to_deg.is_finite() {
+        return 0.0;
+    }
+    let mut diff = (to_deg - from_deg).rem_euclid(360.0);
+    if diff > 180.0 {
+        diff -= 360.0;
+    }
+    diff
+}
+
+#[inline]
+#[must_use]
+pub fn apply_ortho_view_matrix(v: Vec2, rotation_deg: f32, flip_x: bool, flip_y: bool) -> Vec2 {
     let sx = if flip_x { -v.x } else { v.x };
     let sy = if flip_y { -v.y } else { v.y };
     let (sin, cos) = rotation_deg.to_radians().sin_cos();
@@ -35,11 +66,906 @@ fn ortho_forward(v: Vec2, rotation_deg: f32, flip_x: bool, flip_y: bool) -> Vec2
 
 #[inline]
 #[must_use]
-fn ortho_inverse(v: Vec2, rotation_deg: f32, flip_x: bool, flip_y: bool) -> Vec2 {
+pub fn apply_ortho_view_inverse(v: Vec2, rotation_deg: f32, flip_x: bool, flip_y: bool) -> Vec2 {
     let (sin, cos) = (-rotation_deg).to_radians().sin_cos();
     let rx = v.x * cos - v.y * sin;
     let ry = v.x * sin + v.y * cos;
     Vec2::new(if flip_x { -rx } else { rx }, if flip_y { -ry } else { ry })
+}
+
+#[inline]
+#[must_use]
+pub fn compute_step_snap_rotation(current_deg: f32, steps: i32, step_deg: f32) -> (f32, f32) {
+    const EPS: f64 = 1e-3;
+    if steps == 0 || !step_deg.is_finite() || step_deg <= 0.0 || !current_deg.is_finite() {
+        return (normalize_angle_360(current_deg), 0.0);
+    }
+    let cur = normalize_angle_360(current_deg);
+    let cur64 = f64::from(cur);
+    let step64 = f64::from(step_deg);
+    let ratio = cur64 / step64;
+    if !ratio.is_finite() || ratio.abs() >= (i64::MAX as f64 / 2.0) {
+        return (cur, 0.0);
+    }
+    let rem = cur64 % step64;
+    let on_grid = rem <= EPS || (step64 - rem) <= EPS;
+    let base_k = if on_grid {
+        ratio.round() as i64
+    } else if steps > 0 {
+        ratio.floor() as i64
+    } else {
+        ratio.ceil() as i64
+    };
+    let k = base_k.saturating_add(i64::from(steps));
+    let raw_target = (k as f64) * step64;
+    if !raw_target.is_finite() {
+        return (cur, 0.0);
+    }
+    let applied_delta = (raw_target - cur64) as f32;
+    let target_deg = normalize_angle_360(raw_target.rem_euclid(360.0) as f32);
+    (target_deg, applied_delta)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TransitionCoordMode {
+    #[default]
+    WorldCenter,
+    ScreenPan,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SyncViewportTransition {
+    pub start_pos: Vec2,
+    pub target_pos: Vec2,
+    pub start_zoom: f32,
+    pub target_zoom: f32,
+    pub elapsed_secs: f32,
+    pub duration_secs: f32,
+}
+
+impl SyncViewportTransition {
+    #[must_use]
+    pub fn step(&mut self, dt_sec: f32) -> (Vec2, f32, bool) {
+        self.step_with_mode(dt_sec, TransitionCoordMode::WorldCenter)
+    }
+
+    #[must_use]
+    pub fn step_screen_pan(&mut self, dt_sec: f32) -> (Vec2, f32, bool) {
+        self.step_with_mode(dt_sec, TransitionCoordMode::ScreenPan)
+    }
+
+    #[must_use]
+    pub fn step_with_mode(&mut self, dt_sec: f32, mode: TransitionCoordMode) -> (Vec2, f32, bool) {
+        if !dt_sec.is_finite() || dt_sec <= 0.0 || self.duration_secs <= 1e-4 {
+            return (self.target_pos, self.target_zoom, true);
+        }
+        self.elapsed_secs = (self.elapsed_secs + dt_sec.clamp(0.0, 0.1)).min(self.duration_secs);
+        let u = (self.elapsed_secs / self.duration_secs).clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - u).powi(3);
+        let finished = u >= 1.0 - 1e-5;
+        if finished {
+            return (self.target_pos, self.target_zoom, true);
+        }
+        let s0 = self.start_zoom.max(1e-5);
+        let s1 = self.target_zoom.max(1e-5);
+        let zoom = (s0.ln() + (s1.ln() - s0.ln()) * eased).exp();
+        let t_pos = match mode {
+            TransitionCoordMode::WorldCenter => {
+                if (s1 - s0).abs() > 1e-5 {
+                    let w_num = (1.0 / zoom) - (1.0 / s0);
+                    let w_den = (1.0 / s1) - (1.0 / s0);
+                    (w_num / w_den).clamp(0.0, 1.0)
+                } else {
+                    eased
+                }
+            }
+            TransitionCoordMode::ScreenPan => {
+                if (s1 - s0).abs() > 1e-6 {
+                    ((zoom - s0) / (s1 - s0)).clamp(0.0, 1.0)
+                } else {
+                    eased
+                }
+            }
+        };
+        let pos = Vec2::new(
+            self.start_pos.x + (self.target_pos.x - self.start_pos.x) * t_pos,
+            self.start_pos.y + (self.target_pos.y - self.start_pos.y) * t_pos,
+        );
+        (pos, zoom, false)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SyncAngleTransition {
+    pub start_deg: f32,
+    pub delta_deg: f32,
+    pub target_deg: f32,
+    pub elapsed_secs: f32,
+    pub duration_secs: f32,
+}
+
+impl SyncAngleTransition {
+    #[must_use]
+    pub fn step(&mut self, dt_sec: f32) -> (f32, bool) {
+        if !dt_sec.is_finite() || dt_sec <= 0.0 || self.duration_secs <= 1e-4 {
+            return (normalize_angle_360(self.target_deg), true);
+        }
+        self.elapsed_secs = (self.elapsed_secs + dt_sec.clamp(0.0, 0.1)).min(self.duration_secs);
+        let u = (self.elapsed_secs / self.duration_secs).clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - u).powi(3);
+        let finished = u >= 1.0 - 1e-5;
+        if finished {
+            (normalize_angle_360(self.target_deg), true)
+        } else {
+            (
+                normalize_angle_360(self.start_deg + self.delta_deg * eased),
+                false,
+            )
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct CanvasCamera2D {
+    pub chunk_id: [i32; 2],
+    pub local_pos: Vec2,
+    pub zoom: f32,
+    pub rotation_rad: f32,
+    pub flip_x: bool,
+    pub flip_y: bool,
+    pub dpi_scale: f32,
+    pub interaction: InteractionPolicy,
+    pub viewport_transition: Option<SyncViewportTransition>,
+    pub transition_mode: TransitionCoordMode,
+    pub angle_transition: Option<SyncAngleTransition>,
+}
+
+pub type ViewportCamera2D = CanvasCamera2D;
+
+impl Default for CanvasCamera2D {
+    fn default() -> Self {
+        Self {
+            chunk_id: [0, 0],
+            local_pos: Vec2::ZERO,
+            zoom: 1.0,
+            rotation_rad: 0.0,
+            flip_x: false,
+            flip_y: false,
+            dpi_scale: 1.0,
+            interaction: InteractionPolicy::ReadOnlyInspect,
+            viewport_transition: None,
+            transition_mode: TransitionCoordMode::WorldCenter,
+            angle_transition: None,
+        }
+    }
+}
+
+impl CanvasCamera2D {
+    #[must_use]
+    pub const fn new(chunk_id: [i32; 2], local_pos: Vec2, zoom: f32, dpi_scale: f32) -> Self {
+        Self {
+            chunk_id,
+            local_pos,
+            zoom,
+            rotation_rad: 0.0,
+            flip_x: false,
+            flip_y: false,
+            dpi_scale,
+            interaction: InteractionPolicy::ReadOnlyInspect,
+            viewport_transition: None,
+            transition_mode: TransitionCoordMode::WorldCenter,
+            angle_transition: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_chunk_local(chunk_id: [i32; 2], local_pos: Vec2) -> Self {
+        Self::new(chunk_id, local_pos, 1.0, 1.0)
+    }
+
+    #[must_use]
+    pub fn from_viewport_center(center: Vec2, zoom: f32) -> Self {
+        let (chunk_id, local_pos) = Self::normalize_chunked([0, 0], center);
+        Self::new(chunk_id, local_pos, zoom, 1.0)
+    }
+
+    #[must_use]
+    pub const fn with_zoom(mut self, zoom: f32) -> Self {
+        self.zoom = zoom;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_rotation_rad(mut self, rotation_rad: f32) -> Self {
+        self.rotation_rad = rotation_rad;
+        self
+    }
+
+    #[must_use]
+    pub fn with_rotation_deg(mut self, rotation_deg: f32) -> Self {
+        self.rotation_rad = normalize_angle_360(rotation_deg).to_radians();
+        self
+    }
+
+    #[must_use]
+    pub const fn with_flip(mut self, flip_x: bool, flip_y: bool) -> Self {
+        self.flip_x = flip_x;
+        self.flip_y = flip_y;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_dpi_scale(mut self, dpi_scale: f32) -> Self {
+        self.dpi_scale = dpi_scale;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_interaction(mut self, interaction: InteractionPolicy) -> Self {
+        self.interaction = interaction;
+        self
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn interaction_policy(&self) -> InteractionPolicy {
+        self.interaction
+    }
+
+    pub fn set_interaction(&mut self, interaction: InteractionPolicy) {
+        self.interaction = interaction;
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn left_drag_pans(&self, space_held: bool) -> bool {
+        self.interaction.left_drag_pans_viewport()
+            || (space_held && self.interaction.space_left_drag_pans_viewport())
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn allows_element_transform(&self) -> bool {
+        self.interaction.allows_element_transform()
+    }
+
+    pub fn pan_from_left_drag(&mut self, screen_delta: Vec2, space_held: bool) -> bool {
+        if !self.left_drag_pans(space_held) {
+            return false;
+        }
+        self.pan_by_screen_delta(screen_delta);
+        true
+    }
+
+    #[must_use]
+    pub fn normalize_chunked(chunk_id: [i32; 2], local_pos: Vec2) -> ([i32; 2], Vec2) {
+        let chunk_f = f64::from(CHUNK_SIZE);
+        let dx_chunks = (f64::from(local_pos.x) / chunk_f).floor();
+        let dy_chunks = (f64::from(local_pos.y) / chunk_f).floor();
+
+        let mut cx = i64::from(chunk_id[0]) + dx_chunks as i64;
+        let mut cy = i64::from(chunk_id[1]) + dy_chunks as i64;
+        let mut lx = (f64::from(local_pos.x) - dx_chunks * chunk_f) as f32;
+        let mut ly = (f64::from(local_pos.y) - dy_chunks * chunk_f) as f32;
+
+        if lx >= CHUNK_SIZE {
+            cx += 1;
+            lx = 0.0;
+        }
+        if ly >= CHUNK_SIZE {
+            cy += 1;
+            ly = 0.0;
+        }
+
+        (
+            [
+                cx.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+                cy.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+            ],
+            Vec2::new(lx, ly),
+        )
+    }
+
+    pub fn normalize(&mut self) {
+        let (chunk_id, local_pos) = Self::normalize_chunked(self.chunk_id, self.local_pos);
+        self.chunk_id = chunk_id;
+        self.local_pos = local_pos;
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn center(&self) -> Vec2 {
+        let chunk_f = f64::from(CHUNK_SIZE);
+        Vec2::new(
+            (i64::from(self.chunk_id[0]) as f64 * chunk_f + f64::from(self.local_pos.x)) as f32,
+            (i64::from(self.chunk_id[1]) as f64 * chunk_f + f64::from(self.local_pos.y)) as f32,
+        )
+    }
+
+    pub fn set_center(&mut self, center: Vec2) {
+        let safe_center = Vec2::new(
+            if center.x.is_finite() { center.x } else { 0.0 },
+            if center.y.is_finite() { center.y } else { 0.0 },
+        );
+        let (chunk_id, local_pos) = Self::normalize_chunked([0, 0], safe_center);
+        self.chunk_id = chunk_id;
+        self.local_pos = local_pos;
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn effective_zoom(&self) -> f32 {
+        if self.zoom.is_finite() && self.zoom > 0.0 {
+            self.zoom
+        } else {
+            1.0
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn effective_dpi_scale(&self) -> f32 {
+        if self.dpi_scale.is_finite() && self.dpi_scale > 0.0 {
+            self.dpi_scale
+        } else {
+            1.0
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn effective_rotation_rad(&self) -> f32 {
+        if self.rotation_rad.is_finite() {
+            self.rotation_rad
+        } else {
+            0.0
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn rotation_rad(&self) -> f32 {
+        self.effective_rotation_rad()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn rotation_deg(&self) -> f32 {
+        normalize_angle_360(self.effective_rotation_rad().to_degrees())
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn is_animating(&self) -> bool {
+        self.viewport_transition.is_some() || self.angle_transition.is_some()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn target_center(&self) -> Vec2 {
+        self.viewport_transition
+            .map_or_else(|| self.center(), |t| t.target_pos)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn target_zoom(&self) -> f32 {
+        self.viewport_transition
+            .map_or(self.zoom, |t| t.target_zoom)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn target_rotation_deg(&self) -> f32 {
+        self.angle_transition
+            .map_or_else(|| self.rotation_deg(), |t| t.target_deg)
+    }
+
+    pub fn rotate_screen_delta(&mut self, delta_rad: f32) {
+        if delta_rad.is_finite() {
+            self.rotation_rad = normalize_angle_360(
+                self.effective_rotation_rad().to_degrees() + delta_rad.to_degrees(),
+            )
+            .to_radians();
+            self.angle_transition = None;
+        }
+    }
+
+    pub fn rotate_by(&mut self, delta_deg: f32, policy: MotionPolicy) {
+        let target = normalize_angle_360(self.target_rotation_deg() + delta_deg);
+        self.set_target_rotation(target, policy);
+    }
+
+    pub fn rotate_snap_step(&mut self, steps: i32, step_deg: f32, policy: MotionPolicy) -> f32 {
+        let (target_deg, applied_delta) =
+            compute_step_snap_rotation(self.target_rotation_deg(), steps, step_deg);
+        if steps != 0 && applied_delta != 0.0 {
+            self.set_target_rotation(target_deg, policy);
+        }
+        applied_delta
+    }
+
+    pub fn set_target_rotation(&mut self, target_deg: f32, policy: MotionPolicy) {
+        let target = normalize_angle_360(target_deg);
+        let current = self.rotation_deg();
+        let diff = shortest_angle_delta_deg(current, target);
+        if policy.should_snap_for(MotionCategory::Movement, false) || diff.abs() <= 1e-3 {
+            self.rotation_rad = target.to_radians();
+            self.angle_transition = None;
+        } else {
+            self.angle_transition = Some(SyncAngleTransition {
+                start_deg: current,
+                delta_deg: diff,
+                target_deg: target,
+                elapsed_secs: 0.0,
+                duration_secs: VIEWPORT_2D_ROTATE_ANIM_SECS,
+            });
+        }
+    }
+
+    pub fn set_rotation_immediate(&mut self, deg: f32) {
+        self.rotation_rad = normalize_angle_360(deg).to_radians();
+        self.angle_transition = None;
+    }
+
+    pub fn toggle_flip_x(&mut self) {
+        self.flip_x = !self.flip_x;
+        self.rotation_rad =
+            normalize_angle_360(-self.effective_rotation_rad().to_degrees()).to_radians();
+        if let Some(ref mut t) = self.angle_transition {
+            t.start_deg = normalize_angle_360(-t.start_deg);
+            t.delta_deg = -t.delta_deg;
+            t.target_deg = normalize_angle_360(-t.target_deg);
+        }
+    }
+
+    pub fn toggle_flip_y(&mut self) {
+        self.flip_y = !self.flip_y;
+        self.rotation_rad =
+            normalize_angle_360(-self.effective_rotation_rad().to_degrees()).to_radians();
+        if let Some(ref mut t) = self.angle_transition {
+            t.start_deg = normalize_angle_360(-t.start_deg);
+            t.delta_deg = -t.delta_deg;
+            t.target_deg = normalize_angle_360(-t.target_deg);
+        }
+    }
+
+    pub fn transition_to(
+        &mut self,
+        target_center: Vec2,
+        target_zoom: f32,
+        duration_sec: f32,
+        policy: MotionPolicy,
+    ) {
+        self.start_sync_transition(
+            target_center,
+            target_zoom,
+            duration_sec,
+            policy,
+            TransitionCoordMode::WorldCenter,
+        );
+    }
+
+    pub fn transition_to_screen_pan(
+        &mut self,
+        target_pan: Vec2,
+        target_zoom: f32,
+        duration_sec: f32,
+        policy: MotionPolicy,
+    ) {
+        self.start_sync_transition(
+            target_pan,
+            target_zoom,
+            duration_sec,
+            policy,
+            TransitionCoordMode::ScreenPan,
+        );
+    }
+
+    pub fn redirect_transition(
+        &mut self,
+        target_pos: Vec2,
+        target_zoom: f32,
+        policy: MotionPolicy,
+    ) {
+        let Some(active) = self.viewport_transition else {
+            return;
+        };
+        let remaining = (active.duration_secs - active.elapsed_secs).max(0.06);
+        self.start_sync_transition(
+            target_pos,
+            target_zoom,
+            remaining,
+            policy,
+            self.transition_mode,
+        );
+    }
+
+    fn start_sync_transition(
+        &mut self,
+        target_pos: Vec2,
+        target_zoom: f32,
+        duration_sec: f32,
+        policy: MotionPolicy,
+        mode: TransitionCoordMode,
+    ) {
+        let safe_zoom = if target_zoom.is_finite() {
+            target_zoom.max(1e-4)
+        } else {
+            1.0
+        };
+        let safe_pos = Vec2::new(
+            if target_pos.x.is_finite() {
+                target_pos.x
+            } else {
+                0.0
+            },
+            if target_pos.y.is_finite() {
+                target_pos.y
+            } else {
+                0.0
+            },
+        );
+        self.transition_mode = mode;
+        let current_center = self.center();
+        let pos_close = (current_center.x - safe_pos.x).abs() <= 0.25
+            && (current_center.y - safe_pos.y).abs() <= 0.25;
+        let zoom_close = (self.zoom - safe_zoom).abs() <= 1e-4 * safe_zoom.max(1.0);
+        if policy.should_snap_for(MotionCategory::Movement, false)
+            || duration_sec <= 1e-4
+            || (pos_close && zoom_close)
+        {
+            self.set_center(safe_pos);
+            self.zoom = safe_zoom;
+            self.viewport_transition = None;
+        } else {
+            self.viewport_transition = Some(SyncViewportTransition {
+                start_pos: current_center,
+                target_pos: safe_pos,
+                start_zoom: self.zoom.max(1e-4),
+                target_zoom: safe_zoom,
+                elapsed_secs: 0.0,
+                duration_secs: duration_sec,
+            });
+        }
+    }
+
+    pub fn step_animations(&mut self, dt_sec: f32, policy: MotionPolicy) -> bool {
+        let snap = policy.should_snap_for(MotionCategory::Movement, false);
+        let eff_dt = policy.effective_dt_for(MotionCategory::Movement, dt_sec);
+        let mut changed = false;
+        if let Some(mut t) = self.viewport_transition {
+            if snap {
+                self.set_center(t.target_pos);
+                self.zoom = t.target_zoom;
+                self.viewport_transition = None;
+                changed = true;
+            } else {
+                let (c, z, done) = t.step_with_mode(eff_dt, self.transition_mode);
+                self.set_center(c);
+                self.zoom = z;
+                self.viewport_transition = if done { None } else { Some(t) };
+                changed = true;
+            }
+        }
+        if let Some(mut a) = self.angle_transition {
+            if snap {
+                self.rotation_rad = normalize_angle_360(a.target_deg).to_radians();
+                self.angle_transition = None;
+                changed = true;
+            } else {
+                let (deg, done) = a.step(eff_dt);
+                self.rotation_rad = deg.to_radians();
+                self.angle_transition = if done { None } else { Some(a) };
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub fn zoom_at_anchor(
+        &mut self,
+        screen_anchor: Vec2,
+        viewport_logical: Vec2,
+        target_zoom: f32,
+    ) {
+        let safe_zoom = if target_zoom.is_finite() && target_zoom > 1e-4 {
+            target_zoom
+        } else {
+            return;
+        };
+        let (world_chunk, world_local) = self.screen_to_world(screen_anchor, viewport_logical);
+        let offset = Vec2::new(
+            screen_anchor.x - viewport_logical.x * 0.5,
+            screen_anchor.y - viewport_logical.y * 0.5,
+        );
+        let inv = apply_ortho_view_inverse(
+            offset,
+            self.rotation_deg(),
+            self.flip_x,
+            self.flip_y,
+        );
+        let new_local = Vec2::new(
+            world_local.x - inv.x / safe_zoom,
+            world_local.y - inv.y / safe_zoom,
+        );
+        let (norm_chunk, norm_local) = Self::normalize_chunked(world_chunk, new_local);
+        self.chunk_id = norm_chunk;
+        self.local_pos = norm_local;
+        self.zoom = safe_zoom;
+        self.viewport_transition = None;
+    }
+
+    #[must_use]
+    pub fn anchor_zoom_target_center(
+        &self,
+        screen_anchor: Vec2,
+        viewport_rect: Rect,
+        target_zoom: f32,
+    ) -> Vec2 {
+        let world_under_cursor = self.screen_to_world_point_in_rect(screen_anchor, viewport_rect);
+        let vp_center = viewport_rect.center();
+        let offset = Vec2::new(screen_anchor.x - vp_center.x, screen_anchor.y - vp_center.y);
+        let inv = apply_ortho_view_inverse(offset, self.rotation_deg(), self.flip_x, self.flip_y);
+        let z = target_zoom.max(1e-4);
+        Vec2::new(
+            world_under_cursor.x - inv.x / z,
+            world_under_cursor.y - inv.y / z,
+        )
+    }
+
+    pub fn zoom_at_rect_anchor(
+        &mut self,
+        screen_anchor: Vec2,
+        viewport_rect: Rect,
+        target_zoom: f32,
+        duration_sec: f32,
+        policy: MotionPolicy,
+    ) {
+        let target_center =
+            self.anchor_zoom_target_center(screen_anchor, viewport_rect, target_zoom);
+        self.transition_to(target_center, target_zoom, duration_sec, policy);
+    }
+
+    pub fn pan_by_screen_delta(&mut self, screen_delta: Vec2) {
+        let inv = apply_ortho_view_inverse(
+            screen_delta,
+            self.rotation_deg(),
+            self.flip_x,
+            self.flip_y,
+        );
+        let z = self.effective_zoom();
+        let new_local = Vec2::new(self.local_pos.x - inv.x / z, self.local_pos.y - inv.y / z);
+        let (norm_chunk, norm_local) = Self::normalize_chunked(self.chunk_id, new_local);
+        self.chunk_id = norm_chunk;
+        self.local_pos = norm_local;
+        self.viewport_transition = None;
+    }
+
+    pub fn apply_screen_pan_delta(&mut self, screen_delta: Vec2) {
+        self.pan_by_screen_delta(screen_delta);
+    }
+
+    #[must_use]
+    pub fn to_gpu_camera(&self) -> Camera {
+        Camera::canvas(
+            self.chunk_id,
+            [self.local_pos.x, self.local_pos.y],
+            self.effective_zoom(),
+            self.effective_dpi_scale(),
+        )
+    }
+
+    #[must_use]
+    pub fn world_to_screen(
+        &self,
+        chunk_id: [i32; 2],
+        local_pos: Vec2,
+        viewport_logical: Vec2,
+    ) -> Vec2 {
+        let chunk_f = f64::from(CHUNK_SIZE);
+        let rel_x = (i64::from(chunk_id[0]) - i64::from(self.chunk_id[0])) as f64 * chunk_f
+            + (f64::from(local_pos.x) - f64::from(self.local_pos.x));
+        let rel_y = (i64::from(chunk_id[1]) - i64::from(self.chunk_id[1])) as f64 * chunk_f
+            + (f64::from(local_pos.y) - f64::from(self.local_pos.y));
+
+        let fx = if self.flip_x { -rel_x } else { rel_x };
+        let fy = if self.flip_y { -rel_y } else { rel_y };
+
+        let (sin_r, cos_r) = f64::from(self.effective_rotation_rad()).sin_cos();
+        let rx = fx * cos_r - fy * sin_r;
+        let ry = fx * sin_r + fy * cos_r;
+
+        let zoom = f64::from(self.effective_zoom());
+        let sx = rx * zoom + f64::from(viewport_logical.x) * 0.5;
+        let sy = ry * zoom + f64::from(viewport_logical.y) * 0.5;
+        Vec2::new(sx as f32, sy as f32)
+    }
+
+    #[must_use]
+    pub fn screen_to_world(
+        &self,
+        screen_logical: Vec2,
+        viewport_logical: Vec2,
+    ) -> ([i32; 2], Vec2) {
+        let zoom = f64::from(self.effective_zoom());
+        let sx = (f64::from(screen_logical.x) - f64::from(viewport_logical.x) * 0.5) / zoom;
+        let sy = (f64::from(screen_logical.y) - f64::from(viewport_logical.y) * 0.5) / zoom;
+
+        let (sin_r, cos_r) = f64::from(self.effective_rotation_rad()).sin_cos();
+        let ux = sx * cos_r + sy * sin_r;
+        let uy = -sx * sin_r + sy * cos_r;
+
+        let rel_x = if self.flip_x { -ux } else { ux };
+        let rel_y = if self.flip_y { -uy } else { uy };
+
+        let chunk_f = f64::from(CHUNK_SIZE);
+        let world_x = f64::from(self.local_pos.x) + rel_x;
+        let world_y = f64::from(self.local_pos.y) + rel_y;
+        let dx_chunks = (world_x / chunk_f).floor();
+        let dy_chunks = (world_y / chunk_f).floor();
+
+        let mut cx = i64::from(self.chunk_id[0]) + dx_chunks as i64;
+        let mut cy = i64::from(self.chunk_id[1]) + dy_chunks as i64;
+        let mut lx = (world_x - dx_chunks * chunk_f) as f32;
+        let mut ly = (world_y - dy_chunks * chunk_f) as f32;
+
+        if lx >= CHUNK_SIZE {
+            cx += 1;
+            lx = 0.0;
+        }
+        if ly >= CHUNK_SIZE {
+            cy += 1;
+            ly = 0.0;
+        }
+
+        (
+            [
+                cx.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+                cy.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+            ],
+            Vec2::new(lx, ly),
+        )
+    }
+
+    #[must_use]
+    pub fn world_to_screen_physical(
+        &self,
+        chunk_id: [i32; 2],
+        local_pos: Vec2,
+        viewport_physical: Vec2,
+    ) -> Vec2 {
+        let dpi = self.effective_dpi_scale();
+        let viewport_logical = Vec2::new(viewport_physical.x / dpi, viewport_physical.y / dpi);
+        let logical = self.world_to_screen(chunk_id, local_pos, viewport_logical);
+        Vec2::new(logical.x * dpi, logical.y * dpi)
+    }
+
+    #[must_use]
+    pub fn screen_to_world_physical(
+        &self,
+        screen_physical: Vec2,
+        viewport_physical: Vec2,
+    ) -> ([i32; 2], Vec2) {
+        let dpi = self.effective_dpi_scale();
+        let screen_logical = Vec2::new(screen_physical.x / dpi, screen_physical.y / dpi);
+        let viewport_logical = Vec2::new(viewport_physical.x / dpi, viewport_physical.y / dpi);
+        self.screen_to_world(screen_logical, viewport_logical)
+    }
+
+    #[must_use]
+    pub fn world_point_to_screen(&self, world_pos: Vec2, viewport_logical: Vec2) -> Vec2 {
+        self.world_to_screen([0, 0], world_pos, viewport_logical)
+    }
+
+    #[must_use]
+    pub fn screen_to_world_point(&self, screen_logical: Vec2, viewport_logical: Vec2) -> Vec2 {
+        let (chunk_id, local_pos) = self.screen_to_world(screen_logical, viewport_logical);
+        Vec2::new(
+            chunk_id[0] as f32 * CHUNK_SIZE + local_pos.x,
+            chunk_id[1] as f32 * CHUNK_SIZE + local_pos.y,
+        )
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn world_point_to_screen_in_rect(&self, world_pt: Vec2, viewport_rect: Rect) -> Vec2 {
+        let local = self.world_point_to_screen(world_pt, viewport_rect.size);
+        Vec2::new(viewport_rect.origin.x + local.x, viewport_rect.origin.y + local.y)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn screen_to_world_point_in_rect(&self, screen_pt: Vec2, viewport_rect: Rect) -> Vec2 {
+        let local_screen = Vec2::new(
+            screen_pt.x - viewport_rect.origin.x,
+            screen_pt.y - viewport_rect.origin.y,
+        );
+        self.screen_to_world_point(local_screen, viewport_rect.size)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn world_rect_to_screen_unrotated_box(
+        &self,
+        world_rect: Rect,
+        viewport_rect: Rect,
+    ) -> Rect {
+        let screen_center = self.world_point_to_screen_in_rect(world_rect.center(), viewport_rect);
+        let z = self.effective_zoom();
+        let sw = (world_rect.size.x * z).max(1.0);
+        let sh = (world_rect.size.y * z).max(1.0);
+        Rect::new(
+            screen_center.x - sw * 0.5,
+            screen_center.y - sh * 0.5,
+            sw,
+            sh,
+        )
+    }
+
+    #[must_use]
+    pub fn viewport_world_corners(&self, viewport_rect: Rect) -> [Vec2; 4] {
+        [
+            self.screen_to_world_point_in_rect(
+                Vec2::new(viewport_rect.origin.x, viewport_rect.origin.y),
+                viewport_rect,
+            ),
+            self.screen_to_world_point_in_rect(
+                Vec2::new(
+                    viewport_rect.origin.x + viewport_rect.size.x,
+                    viewport_rect.origin.y,
+                ),
+                viewport_rect,
+            ),
+            self.screen_to_world_point_in_rect(
+                Vec2::new(
+                    viewport_rect.origin.x + viewport_rect.size.x,
+                    viewport_rect.origin.y + viewport_rect.size.y,
+                ),
+                viewport_rect,
+            ),
+            self.screen_to_world_point_in_rect(
+                Vec2::new(
+                    viewport_rect.origin.x,
+                    viewport_rect.origin.y + viewport_rect.size.y,
+                ),
+                viewport_rect,
+            ),
+        ]
+    }
+
+    #[must_use]
+    pub fn viewport_world_bounds(&self, viewport_rect: Rect) -> Rect {
+        let corners = self.viewport_world_corners(viewport_rect);
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for c in corners {
+            min_x = min_x.min(c.x);
+            min_y = min_y.min(c.y);
+            max_x = max_x.max(c.x);
+            max_y = max_y.max(c.y);
+        }
+        Rect::new(
+            min_x,
+            min_y,
+            (max_x - min_x).max(0.0),
+            (max_y - min_y).max(0.0),
+        )
+    }
+}
+
+#[inline]
+#[must_use]
+fn ortho_forward(v: Vec2, rotation_deg: f32, flip_x: bool, flip_y: bool) -> Vec2 {
+    apply_ortho_view_matrix(v, rotation_deg, flip_x, flip_y)
+}
+
+#[inline]
+#[must_use]
+fn ortho_inverse(v: Vec2, rotation_deg: f32, flip_x: bool, flip_y: bool) -> Vec2 {
+    apply_ortho_view_inverse(v, rotation_deg, flip_x, flip_y)
 }
 
 #[must_use]
@@ -165,6 +1091,7 @@ pub struct Viewport2DController {
     pub last_pan_pos: Option<Vec2>,
     pub hover_pos: Option<Vec2>,
     pub hovered_pixel: Option<PixelSample>,
+    pub interaction: InteractionPolicy,
     saved_100_snapshot: Option<Viewport2DSnapshot>,
     transition: Option<ZoomTransition>,
 }
@@ -192,9 +1119,31 @@ impl Viewport2DController {
             last_pan_pos: None,
             hover_pos: None,
             hovered_pixel: None,
+            interaction: InteractionPolicy::ReadOnlyInspect,
             saved_100_snapshot: None,
             transition: None,
         }
+    }
+
+    #[must_use]
+    pub fn to_canvas_camera(&self, dpi_scale: f32) -> CanvasCamera2D {
+        CanvasCamera2D::from_viewport_center(self.center, self.zoom)
+            .with_rotation_deg(self.rotation_deg)
+            .with_flip(self.flip_x, self.flip_y)
+            .with_dpi_scale(dpi_scale)
+            .with_interaction(self.interaction)
+    }
+
+    pub fn apply_canvas_camera(&mut self, camera: &CanvasCamera2D) {
+        self.center = camera.center();
+        self.zoom = camera.effective_zoom().clamp(self.min_zoom, self.max_zoom);
+        self.rotation_deg = camera.rotation_deg();
+        self.flip_x = camera.flip_x;
+        self.flip_y = camera.flip_y;
+        self.interaction = camera.interaction;
+        self.fit_mode = false;
+        self.saved_100_snapshot = None;
+        self.transition = None;
     }
 
     pub fn sync_dynamic_min_zoom(&mut self, viewport_size: Vec2) {
@@ -466,7 +1415,19 @@ impl Viewport2DController {
     }
 
     pub fn handle_pointer_down(&mut self, button: PointerButton, pos: Vec2) -> bool {
-        if button == PointerButton::Left {
+        self.handle_pointer_down_with_modifiers(button, pos, false)
+    }
+
+    pub fn handle_pointer_down_with_modifiers(
+        &mut self,
+        button: PointerButton,
+        pos: Vec2,
+        space_held: bool,
+    ) -> bool {
+        if button == PointerButton::Left
+            && (self.interaction.left_drag_pans_viewport()
+                || (space_held && self.interaction.space_left_drag_pans_viewport()))
+        {
             self.begin_pan(pos);
             return true;
         }
