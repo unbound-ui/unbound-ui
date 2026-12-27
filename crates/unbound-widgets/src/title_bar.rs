@@ -52,8 +52,8 @@ impl TitleBarHeight {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TitleBarBackdropMode {
-    #[default]
     Auto,
+    #[default]
     Transparent,
     SolidSurface,
 }
@@ -141,8 +141,8 @@ impl TitleBarChrome {
     pub const fn new(focused: bool) -> Self {
         Self {
             focused,
-            show_bottom_divider: true,
-            transparent_background: false,
+            show_bottom_divider: false,
+            transparent_background: true,
             solid_background_token: Token::HEADER_BG,
             left_reserved_width: 0.0,
             right_reserved_width: 0.0,
@@ -942,7 +942,7 @@ impl TitleBarDesc {
             subtitle: None,
             height: TITLE_BAR_HEIGHT,
             maximized: None,
-            backdrop_mode: TitleBarBackdropMode::Auto,
+            backdrop_mode: TitleBarBackdropMode::Transparent,
             caption_labels: WindowCaptionLabels::new(),
             show_minimize: true,
             show_maximize: true,
@@ -951,7 +951,7 @@ impl TitleBarDesc {
             maximize_id: TITLE_BAR_MAXIMIZE_ID,
             close_id: TITLE_BAR_CLOSE_ID,
             show_title: true,
-            show_bottom_divider: true,
+            show_bottom_divider: false,
             left_reserved_width: 0.0,
             right_reserved_width: 0.0,
             software_drag: false,
@@ -1170,7 +1170,8 @@ mod tests {
         assert_eq!(desc.id, TITLE_BAR_DRAG_ID);
         assert_eq!(desc.close_id, TITLE_BAR_CLOSE_ID);
         assert!(desc.show_title);
-        assert!(desc.show_bottom_divider);
+        assert!(!desc.show_bottom_divider);
+        assert_eq!(desc.backdrop_mode, TitleBarBackdropMode::Transparent);
         assert_eq!(desc.left_reserved_width, 0.0);
         assert_eq!(desc.right_reserved_width, 0.0);
     }
@@ -1206,13 +1207,10 @@ mod tests {
         let mut cache = unbound_text::GlyphCache::new();
         let mut font = text_ctx(&mut engine, &mut cache);
         let rect = Rect::new(0.0, 0.0, 1000.0, TITLE_BAR_HEIGHT);
-        let out = TitleBarChrome::new(true).emit_laid_out(
-            1,
-            rect,
-            ControlState::default(),
-            &(),
-            &mut font,
-        );
+        let out = TitleBarChrome::new(true)
+            .show_bottom_divider(true)
+            .transparent_background(false)
+            .emit_laid_out(1, rect, ControlState::default(), &(), &mut font);
 
         assert_eq!(out.primitives.len(), 2);
         assert_eq!(out.primitives[0].depth_u16(), TITLE_BAR_CHROME_Z);
@@ -1675,11 +1673,21 @@ mod tests {
         assert_eq!(TitleBarHeight::Custom(40.0).px(), 40.0);
         assert_eq!(TitleBarHeight::Custom(12.0).px(), 24.0);
 
-        let auto_desc = TitleBarDesc::new("Auto")
+        let default_desc = TitleBarDesc::new("Default")
             .subtitle("Preview")
             .height_preset(TitleBarHeight::Tall);
-        assert_eq!(auto_desc.subtitle.as_deref(), Some("Preview"));
-        assert_eq!(auto_desc.height, TITLE_BAR_FUSED_HEIGHT);
+        assert_eq!(default_desc.subtitle.as_deref(), Some("Preview"));
+        assert_eq!(default_desc.height, TITLE_BAR_FUSED_HEIGHT);
+        assert_eq!(
+            default_desc.backdrop_mode,
+            TitleBarBackdropMode::Transparent
+        );
+        assert!(default_desc.resolve_transparent(true));
+        assert!(default_desc.resolve_transparent(false));
+
+        let auto_desc = default_desc
+            .clone()
+            .backdrop_mode(TitleBarBackdropMode::Auto);
         assert_eq!(auto_desc.backdrop_mode, TitleBarBackdropMode::Auto);
         assert!(auto_desc.resolve_transparent(true));
         assert!(!auto_desc.resolve_transparent(false));
@@ -1767,7 +1775,9 @@ mod tests {
             TitleBarChrome::resolve_solid_background_token(&hc_lut),
             Token::HEADER_BG
         );
-        let hc_chrome = TitleBarChrome::new(true).with_theme_lut(&hc_lut);
+        let hc_chrome = TitleBarChrome::new(true)
+            .transparent_background(false)
+            .with_theme_lut(&hc_lut);
         let hc_out = hc_chrome.emit_laid_out(1, rect, ControlState::default(), &(), &mut font);
         assert_eq!(
             hc_out.primitives[0].fill_token_or_uv,

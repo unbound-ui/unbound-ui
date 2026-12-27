@@ -2693,8 +2693,33 @@ pub fn store_set_ui_scale(store: &mut SettingsStore, scale: f32) {
 }
 
 #[must_use]
+pub fn resolve_system_locale() -> Locale {
+    unbound_i18n::resolve_system_locale()
+}
+
+#[must_use]
+pub fn resolve_locale_tag(tag: &str) -> Locale {
+    Locale::resolve_tag_or_system(tag)
+}
+
+#[must_use]
+pub fn resolve_locale_tag_with_system(tag: &str, system_locale: Locale) -> Locale {
+    Locale::resolve_tag_with_system(tag, system_locale)
+}
+
+#[must_use]
 pub fn store_locale_tag(store: &SettingsStore) -> &str {
     store.builtin().language.locale.as_str()
+}
+
+#[must_use]
+pub fn store_resolved_locale(store: &SettingsStore) -> Locale {
+    resolve_locale_tag(store_locale_tag(store))
+}
+
+#[must_use]
+pub fn store_resolved_locale_with_system(store: &SettingsStore, system_locale: Locale) -> Locale {
+    resolve_locale_tag_with_system(store_locale_tag(store), system_locale)
 }
 
 pub fn store_set_locale_tag(store: &mut SettingsStore, tag: &str) {

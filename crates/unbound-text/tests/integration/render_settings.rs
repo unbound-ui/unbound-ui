@@ -459,8 +459,22 @@ fn typographic_line_break_and_bidi_toggle() {
     engine.apply_settings(&none_settings, &anywhere_settings);
     let wrapped_anywhere = engine.wrap(wrap_text, &style, max_w);
     assert!(
-        wrapped_anywhere.lines.len() >= wrapped_word.lines.len(),
-        "Anywhere mode should break at least as eagerly as Word mode"
+        wrapped_anywhere.lines.len() > 1,
+        "Anywhere mode must wrap long text into multiple lines"
+    );
+    let anywhere_ranges: Vec<(u32, u32)> = wrapped_anywhere
+        .lines
+        .iter()
+        .map(|l| (l.start, l.end))
+        .collect();
+    let word_ranges: Vec<(u32, u32)> = wrapped_word
+        .lines
+        .iter()
+        .map(|l| (l.start, l.end))
+        .collect();
+    assert_ne!(
+        anywhere_ranges, word_ranges,
+        "Anywhere mode should produce different line break boundaries than Word mode"
     );
 
     let bidi_text = "Hello שלום World";

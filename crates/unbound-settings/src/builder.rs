@@ -69,6 +69,16 @@ impl SettingsSystem {
         &mut self.view_state
     }
 
+    #[must_use]
+    pub fn resolved_locale(&self) -> Locale {
+        super::state::store_resolved_locale(&self.store)
+    }
+
+    #[must_use]
+    pub fn resolved_locale_with_system(&self, system_locale: Locale) -> Locale {
+        super::state::store_resolved_locale_with_system(&self.store, system_locale)
+    }
+
     pub fn apply_event(&mut self, event: &SettingsEvent) {
         apply_event(&mut self.store, &mut self.view_state, event);
     }

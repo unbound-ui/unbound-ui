@@ -55,10 +55,165 @@ fn default_registry_mounts_all_seven_builtin_modules_and_locales() {
     }
 
     let locales = registry.locales();
-    assert_eq!(locales.len(), 3);
+    assert_eq!(locales.len(), 1 + Locale::ALL.len());
     assert_eq!(locales[0].tag, unbound_app::i18n::AUTO_LOCALE_TAG);
-    assert_eq!(locales[1].tag, "en-US");
-    assert_eq!(locales[2].tag, "zh-CN");
+    for (idx, locale) in Locale::ALL.iter().enumerate() {
+        assert_eq!(locales[idx + 1].tag, locale.tag());
+    }
+}
+
+#[test]
+fn default_locales_includes_auto_and_all_supported_locales() {
+    let locales = LocaleOption::default_locales();
+    assert_eq!(locales.len(), 1 + Locale::ALL.len());
+    assert_eq!(locales[0].tag, unbound_app::i18n::AUTO_LOCALE_TAG);
+    for locale in Locale::ALL {
+        assert!(
+            locales.iter().any(|opt| opt.tag == locale.tag()),
+            "missing supported locale {} in LocaleOption::default_locales()",
+            locale.tag()
+        );
+    }
+}
+
+#[test]
+fn store_resolved_locale_respects_auto_and_explicit_tags() {
+    let mut store = SettingsStore::new();
+    assert_eq!(store_locale_tag(&store), unbound_app::i18n::AUTO_LOCALE_TAG);
+    assert_eq!(
+        store_resolved_locale_with_system(&store, Locale::ZhCn),
+        Locale::ZhCn
+    );
+    assert_eq!(
+        store_resolved_locale_with_system(&store, Locale::EnUs),
+        Locale::EnUs
+    );
+    assert_eq!(
+        resolve_locale_tag_with_system("auto", Locale::JaJp),
+        Locale::JaJp
+    );
+    assert_eq!(
+        resolve_locale_tag_with_system("system", Locale::ZhCn),
+        Locale::ZhCn
+    );
+
+    store_set_locale_tag(&mut store, "zh-CN");
+    assert_eq!(
+        store_resolved_locale_with_system(&store, Locale::EnUs),
+        Locale::ZhCn
+    );
+
+    store_set_locale_tag(&mut store, "ja-JP");
+    assert_eq!(
+        store_resolved_locale_with_system(&store, Locale::ZhCn),
+        Locale::JaJp
+    );
+}
+
+#[test]
+fn custom_module_settings_card_builders_render_toggle_select_and_segmented() {
+    use crate::{
+        SettingsCardBuilder, SettingsIconSlot, SettingsPage, SettingsRenderHooks,
+        SettingsViewConfig, render_settings_view,
+    };
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+    };
+    use unbound_math::Vec2;
+
+    const ROOT_KEY: u64 = 0x5e77_c0de_0001;
+
+    struct CustomCardHooks;
+    impl SettingsRenderHooks for CustomCardHooks {
+        fn render_custom_module(
+            &mut self,
+            page: &mut SettingsPage<'_, '_>,
+            _module_id: &str,
+            _subpage_id: Option<&str>,
+            _store: &SettingsStore,
+        ) {
+            page.section("viewport_3d_sec", "3D Viewport", |sec| {
+                sec.toggle_switch_card(
+                    "viewport_grid",
+                    SettingsIconSlot::ExplicitlyIconless,
+                    "Show Grid",
+                    "Display world reference grid",
+                    true,
+                );
+                sec.select_card(
+                    "viewport_msaa",
+                    SettingsIconSlot::ExplicitlyIconless,
+                    "Anti-Aliasing",
+                    "Multisample level",
+                    vec!["Off".into(), "4x MSAA".into(), "8x MSAA".into()],
+                    1,
+                );
+                sec.segmented_card(
+                    "viewport_shading",
+                    SettingsIconSlot::ExplicitlyIconless,
+                    "Shading Mode",
+                    "Active render mode",
+                    vec!["Wireframe".into(), "Solid".into(), "PBR".into()],
+                    2,
+                );
+                sec.card_group("viewport_extra", |group| {
+                    SettingsCardBuilder::new("Camera Damping")
+                        .subtitle("Smooth orbit inertia")
+                        .toggle_switch(group, "viewport_damping", false);
+                });
+            });
+        }
+    }
+
+    struct CustomCardApp;
+    impl Application for CustomCardApp {
+        type State = (SettingsStore, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            let mut registry = SettingsRegistry::with_default_modules();
+            registry.register_module(SettingsModuleDescriptor::new(
+                SettingsModuleId::Custom("viewport_3d".to_owned()),
+                LocalizedText::new("3D Viewport"),
+                LocalizedText::new("Viewport settings"),
+                unbound_icons::FluentIcon::Settings,
+            ));
+            let state = SettingsViewState {
+                active_module: SettingsModuleId::Custom("viewport_3d".to_owned()),
+                ..SettingsViewState::default()
+            };
+            (SettingsStore::default(), state, registry)
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs);
+            let mut vs = state.1.clone();
+            let mut hooks = CustomCardHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    let mut rt = AppRuntime::new(CustomCardApp, Vec2::new(1280.0, 900.0));
+    let _ = rt.frame(0.0);
+    assert!(
+        rt.widget_rect(unbound_app::KeyDiscriminator::into_u64("viewport_grid"))
+            .is_some()
+    );
+    assert!(
+        rt.widget_rect(unbound_app::KeyDiscriminator::into_u64("viewport_msaa"))
+            .is_some()
+    );
+    assert!(
+        rt.widget_rect(unbound_app::KeyDiscriminator::into_u64("viewport_shading"))
+            .is_some()
+    );
+    assert!(
+        rt.widget_rect(unbound_app::KeyDiscriminator::into_u64("viewport_damping"))
+            .is_some()
+    );
 }
 
 #[test]

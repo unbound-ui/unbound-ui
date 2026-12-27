@@ -294,17 +294,30 @@ impl LocaleOption {
 
     #[must_use]
     pub fn default_locales() -> Vec<Self> {
-        vec![
+        let mut locales = Vec::with_capacity(1 + Locale::ALL.len());
+        locales.push(
             Self::new(
                 unbound_app::i18n::AUTO_LOCALE_TAG,
                 "跟随系统 / Follow System",
                 "Follow System",
             )
             .with_subtitle("Auto"),
-            Self::new("en-US", "English", "English (United States)").with_subtitle("United States"),
-            Self::new("zh-CN", "简体中文", "Simplified Chinese")
-                .with_subtitle("Chinese (Simplified)"),
-        ]
+        );
+        for locale in Locale::ALL {
+            let (english_name, subtitle) = match locale {
+                Locale::EnUs => ("English (United States)", "United States"),
+                Locale::ZhCn => ("Simplified Chinese", "Chinese (Simplified)"),
+                Locale::ZhTw => ("Traditional Chinese", "Chinese (Traditional)"),
+                Locale::JaJp => ("Japanese", "Japan"),
+                Locale::KoKr => ("Korean", "Korea"),
+                Locale::DeDe => ("German", "Germany"),
+                Locale::FrFr => ("French", "France"),
+            };
+            locales.push(
+                Self::new(locale.tag(), locale.native_name(), english_name).with_subtitle(subtitle),
+            );
+        }
+        locales
     }
 }
 

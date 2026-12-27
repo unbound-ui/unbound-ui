@@ -102,24 +102,26 @@ pub use state::{
     UpdateDownloadLinks, UpdateInstallCapability, UpdatePhaseState, UpdateSettingsState,
     UpdateVerificationLevel, backdrop_preference_to_window_backdrop, drag_guard_preset_to_runtime,
     drag_guard_settings_to_config, expand_path_template, reset_settings_deserialize_error_count,
-    resolve_page_transparent_background, sanitize_backdrop_strength, sanitize_frame_pacing_config,
+    resolve_locale_tag, resolve_locale_tag_with_system, resolve_page_transparent_background,
+    resolve_system_locale, sanitize_backdrop_strength, sanitize_frame_pacing_config,
     settings_deserialize_error_count, store_accent_mode, store_backdrop_preference,
     store_background_settings, store_clamped_ui_scale, store_corner_settings,
     store_date_time_format_settings, store_devtools_policy, store_drag_guard_config,
     store_effective_backdrop_strength, store_effective_theme_kind, store_effective_window_backdrop,
     store_font_settings, store_frame_pacing_config, store_loading_feedback, store_locale_tag,
     store_motion_settings, store_outline_focus_settings, store_page_background_mode,
-    store_prompt_decision_store, store_resolve_accent_color, store_set_accent_mode,
-    store_set_backdrop_preference, store_set_backdrop_strength, store_set_background_settings,
-    store_set_corner_custom_n, store_set_corner_preset, store_set_corner_radius_scale,
-    store_set_corner_settings, store_set_date_time_format_settings, store_set_devtools_policy,
-    store_set_font_settings, store_set_frame_pacing_config, store_set_loading_feedback,
-    store_set_locale_tag, store_set_motion_settings, store_set_outline_focus_settings,
-    store_set_page_background_mode, store_set_surface_style, store_set_tab_sizing,
-    store_set_theme_preference, store_set_title_bar_accent, store_set_ui_scale,
-    store_set_update_settings, store_set_window_close_policy, store_surface_style,
-    store_sync_network_section, store_tab_sizing, store_theme_preference, store_title_bar_accent,
-    store_window_close_policy, validate_mirror_target,
+    store_prompt_decision_store, store_resolve_accent_color, store_resolved_locale,
+    store_resolved_locale_with_system, store_set_accent_mode, store_set_backdrop_preference,
+    store_set_backdrop_strength, store_set_background_settings, store_set_corner_custom_n,
+    store_set_corner_preset, store_set_corner_radius_scale, store_set_corner_settings,
+    store_set_date_time_format_settings, store_set_devtools_policy, store_set_font_settings,
+    store_set_frame_pacing_config, store_set_loading_feedback, store_set_locale_tag,
+    store_set_motion_settings, store_set_outline_focus_settings, store_set_page_background_mode,
+    store_set_surface_style, store_set_tab_sizing, store_set_theme_preference,
+    store_set_title_bar_accent, store_set_ui_scale, store_set_update_settings,
+    store_set_window_close_policy, store_surface_style, store_sync_network_section,
+    store_tab_sizing, store_theme_preference, store_title_bar_accent, store_window_close_policy,
+    validate_mirror_target,
 };
 pub use unbound_app::BackdropDegradationReason;
 pub use unbound_app::DevToolsPolicy;
@@ -134,6 +136,10 @@ pub use unbound_app::prompt_decisions::{
     PromptDecisionError, PromptDecisionRecord, PromptDecisionRegistry, PromptDecisionStore,
     PromptDescriptor, PromptDisplayPlacement, PromptSuppressionScope,
     window_close_prompt_descriptor,
+};
+pub use unbound_app::settings::{
+    SettingsCard, SettingsCardBuilder, SettingsCardGroup, SettingsIconSlot, SettingsPage,
+    SettingsSection,
 };
 pub use unbound_gpu::PresentSyncMode;
 pub use unbound_platform::{

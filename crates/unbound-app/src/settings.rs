@@ -25,10 +25,10 @@ use unbound_widgets::{
     ButtonDesc, ButtonSize, ButtonTokens, ButtonVariant, ControlState, REORDER_HANDLE_INSET_X,
     REORDER_HANDLE_SLOT_HEIGHT, REORDER_HANDLE_SLOT_WIDTH, ReorderDirection, ReorderGhostBarWidget,
     ReorderHandleSlotWidget, ReorderInsertionLineWidget, ReorderOutcome, ReorderableListController,
-    ShellIconDesc, SurfaceChrome, TextCtx, UiWidget, WidgetOutput, reorder_command_intent_key,
-    reorder_ghost_overlay_key, reorder_grab_cancel_key, reorder_grab_toggle_key,
-    reorder_handle_key, reorder_insertion_line_key, reorder_item_scope_key,
-    reorder_item_wrapper_key, reorder_live_region_key,
+    SegmentedDesc, SelectDesc, ShellIconDesc, SurfaceChrome, SwitchDesc, TextCtx, UiWidget,
+    WidgetOutput, reorder_command_intent_key, reorder_ghost_overlay_key, reorder_grab_cancel_key,
+    reorder_grab_toggle_key, reorder_handle_key, reorder_insertion_line_key,
+    reorder_item_scope_key, reorder_item_wrapper_key, reorder_live_region_key,
 };
 pub use unbound_widgets::{SettingsCardIconPolicy, SettingsIconSlot, SettingsIconSlotWidget};
 
@@ -1216,6 +1216,123 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
         })
     }
 
+    pub fn toggle_switch_card(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        checked: bool,
+    ) -> NodeId {
+        self.toggle_switch_card_highlighted(key, icon_slot, title, subtitle, checked, false)
+    }
+
+    pub fn toggle_switch_card_highlighted(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        checked: bool,
+        highlighted: bool,
+    ) -> NodeId {
+        self.toggle_card_highlighted(
+            key,
+            icon_slot,
+            title,
+            subtitle,
+            highlighted,
+            move |ui, control_key| {
+                let (on_label, off_label) = match ui.ctx.locale {
+                    unbound_i18n::Locale::ZhCn | unbound_i18n::Locale::ZhTw => ("开", "关"),
+                    unbound_i18n::Locale::JaJp => ("オン", "オフ"),
+                    unbound_i18n::Locale::KoKr => ("켬", "끔"),
+                    unbound_i18n::Locale::DeDe => ("Ein", "Aus"),
+                    unbound_i18n::Locale::FrFr => ("Activé", "Désactivé"),
+                    unbound_i18n::Locale::EnUs => ("On", "Off"),
+                };
+                let desc = SwitchDesc::new(Rect::ZERO, "")
+                    .with_on(checked)
+                    .with_state_labels(on_label, off_label);
+                ui.switch(control_key, desc);
+            },
+        )
+    }
+
+    pub fn select_card(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        options: Vec<String>,
+        selected: usize,
+    ) -> NodeId {
+        self.select_card_highlighted(key, icon_slot, title, subtitle, options, selected, false)
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    pub fn select_card_highlighted(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        options: Vec<String>,
+        selected: usize,
+        highlighted: bool,
+    ) -> NodeId {
+        self.card_highlighted(
+            key,
+            icon_slot,
+            title,
+            subtitle,
+            highlighted,
+            move |ui, control_key| {
+                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                desc.initial_selection = Some(selected);
+                ui.select(control_key, desc);
+            },
+        )
+    }
+
+    pub fn segmented_card(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        options: Vec<String>,
+        selected: usize,
+    ) -> NodeId {
+        self.segmented_card_highlighted(key, icon_slot, title, subtitle, options, selected, false)
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    pub fn segmented_card_highlighted(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        options: Vec<String>,
+        selected: usize,
+        highlighted: bool,
+    ) -> NodeId {
+        self.card_highlighted(
+            key,
+            icon_slot,
+            title,
+            subtitle,
+            highlighted,
+            move |ui, control_key| {
+                let label_refs: Vec<&str> = options.iter().map(String::as_str).collect();
+                let desc = SegmentedDesc::new(Rect::ZERO, &label_refs).with_selected(selected);
+                ui.segmented(control_key, desc);
+            },
+        )
+    }
+
     pub fn drill_in_card(
         &mut self,
         key: impl KeyDiscriminator,
@@ -2019,6 +2136,118 @@ pub fn reduce_reorderable_list_event(
     outcome
 }
 
+#[derive(Clone, Debug)]
+pub struct SettingsCardBuilder {
+    icon_slot: SettingsIconSlot,
+    title: String,
+    subtitle: String,
+    highlighted: bool,
+}
+
+impl SettingsCardBuilder {
+    #[must_use]
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            icon_slot: SettingsIconSlot::ExplicitlyIconless,
+            title: title.into(),
+            subtitle: String::new(),
+            highlighted: false,
+        }
+    }
+
+    #[must_use]
+    pub fn icon(mut self, icon: FluentIcon) -> Self {
+        self.icon_slot = SettingsIconSlot::fluent(icon);
+        self
+    }
+
+    #[must_use]
+    pub fn icon_slot(mut self, icon_slot: SettingsIconSlot) -> Self {
+        self.icon_slot = icon_slot;
+        self
+    }
+
+    #[must_use]
+    pub fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
+        self.subtitle = subtitle.into();
+        self
+    }
+
+    #[must_use]
+    pub const fn highlighted(mut self, highlighted: bool) -> Self {
+        self.highlighted = highlighted;
+        self
+    }
+
+    pub fn toggle_switch(
+        self,
+        group: &mut SettingsCardGroup<'_, '_>,
+        key: impl KeyDiscriminator,
+        checked: bool,
+    ) -> NodeId {
+        group.toggle_switch_card_highlighted(
+            key,
+            self.icon_slot,
+            self.title,
+            self.subtitle,
+            checked,
+            self.highlighted,
+        )
+    }
+
+    pub fn select(
+        self,
+        group: &mut SettingsCardGroup<'_, '_>,
+        key: impl KeyDiscriminator,
+        options: Vec<String>,
+        selected: usize,
+    ) -> NodeId {
+        group.select_card_highlighted(
+            key,
+            self.icon_slot,
+            self.title,
+            self.subtitle,
+            options,
+            selected,
+            self.highlighted,
+        )
+    }
+
+    pub fn segmented(
+        self,
+        group: &mut SettingsCardGroup<'_, '_>,
+        key: impl KeyDiscriminator,
+        options: Vec<String>,
+        selected: usize,
+    ) -> NodeId {
+        group.segmented_card_highlighted(
+            key,
+            self.icon_slot,
+            self.title,
+            self.subtitle,
+            options,
+            selected,
+            self.highlighted,
+        )
+    }
+
+    pub fn custom(
+        self,
+        group: &mut SettingsCardGroup<'_, '_>,
+        key: impl KeyDiscriminator,
+        control: impl FnOnce(&mut ViewBuilder<'_>, u64),
+    ) -> NodeId {
+        group.card_highlighted(
+            key,
+            self.icon_slot,
+            self.title,
+            self.subtitle,
+            self.highlighted,
+            control,
+        )
+    }
+}
+
 pub struct SettingsSection<'a, 'b> {
     group: SettingsCardGroup<'a, 'b>,
 }
@@ -2084,6 +2313,44 @@ impl<'a, 'b> SettingsSection<'a, 'b> {
     ) -> NodeId {
         self.group
             .toggle_card(key, icon_slot, title, subtitle, control)
+    }
+
+    pub fn toggle_switch_card(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        checked: bool,
+    ) -> NodeId {
+        self.group
+            .toggle_switch_card(key, icon_slot, title, subtitle, checked)
+    }
+
+    pub fn select_card(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        options: Vec<String>,
+        selected: usize,
+    ) -> NodeId {
+        self.group
+            .select_card(key, icon_slot, title, subtitle, options, selected)
+    }
+
+    pub fn segmented_card(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        options: Vec<String>,
+        selected: usize,
+    ) -> NodeId {
+        self.group
+            .segmented_card(key, icon_slot, title, subtitle, options, selected)
     }
 
     pub fn card_highlighted(
