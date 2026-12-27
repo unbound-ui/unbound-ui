@@ -10,7 +10,8 @@ use unbound_math::Vec2;
 use unbound_platform::WindowBackdropMaterial;
 use unbound_theme::{AcrylicPreset, SurfaceStyle, ThemeKind, ThemeLut, ThemeSet, Token};
 use unbound_widgets::{
-    FeatureCardDesc, SettingsCardDesc, TitleBarChrome, TitleBarDesc, WorkspacePaneFrameWidget,
+    FeatureCardDesc, SettingsCardDesc, TitleBarBackdropMode, TitleBarChrome, TitleBarDesc,
+    WorkspacePaneFrameWidget,
 };
 
 const ROOT_KEY: u64 = 0x1874_0001;
@@ -234,15 +235,25 @@ fn non_mica_solid_mode_clears_with_opaque_surface_and_titlebar_never_shows_black
             .expect("title bar node span must exist");
         let title_prims = &rt.scene().primitives[start as usize..end as usize];
         assert!(!title_prims.is_empty());
+        assert_eq!(
+            title_prims[0].fill_token_or_uv,
+            u32::from(Token::NONE.raw()),
+            "TitleBarChrome default transparent mode in {theme:?} non-Mica mode must stay transparent over opaque SURFACE"
+        );
+
+        let lut = ThemeLut::from_palette(palette);
+        let auto_desc =
+            TitleBarDesc::new("Unbound Single Surface").backdrop_mode(TitleBarBackdropMode::Auto);
+        let auto_chrome =
+            TitleBarChrome::from_desc_with_backdrop(&auto_desc, true, false).with_theme_lut(&lut);
         let expected_token = if palette.color(Token::HEADER_BG).a <= 0.001 {
             Token::NONE
         } else {
             Token::HEADER_BG
         };
         assert_eq!(
-            title_prims[0].fill_token_or_uv,
-            u32::from(expected_token.raw()),
-            "TitleBarChrome in {theme:?} non-Mica mode must align with HEADER_BG transparency"
+            auto_chrome.solid_background_token, expected_token,
+            "TitleBarChrome Auto mode in {theme:?} non-Mica mode must align with HEADER_BG transparency"
         );
     }
 }
