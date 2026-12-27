@@ -106,6 +106,7 @@ pub struct TitleBarConfig {
     pub show_minimize: bool,
     pub show_maximize: bool,
     pub show_close: bool,
+    pub show_bottom_divider: bool,
     pub backdrop_mode: TitleBarBackdropMode,
 }
 
@@ -126,7 +127,8 @@ impl TitleBarConfig {
             show_minimize: true,
             show_maximize: true,
             show_close: true,
-            backdrop_mode: TitleBarBackdropMode::Auto,
+            show_bottom_divider: false,
+            backdrop_mode: TitleBarBackdropMode::Transparent,
         }
     }
 
@@ -169,6 +171,22 @@ impl TitleBarConfig {
     #[must_use]
     pub const fn show_close(mut self, show: bool) -> Self {
         self.show_close = show;
+        self
+    }
+
+    #[must_use]
+    pub const fn show_bottom_divider(mut self, show: bool) -> Self {
+        self.show_bottom_divider = show;
+        self
+    }
+
+    #[must_use]
+    pub const fn transparent_background(mut self, transparent: bool) -> Self {
+        self.backdrop_mode = if transparent {
+            TitleBarBackdropMode::Transparent
+        } else {
+            TitleBarBackdropMode::SolidSurface
+        };
         self
     }
 
@@ -1529,10 +1547,11 @@ mod tests {
         assert!(default_cfg.show_minimize);
         assert!(default_cfg.show_maximize);
         assert!(default_cfg.show_close);
-        assert_eq!(default_cfg.backdrop_mode, TitleBarBackdropMode::Auto);
+        assert!(!default_cfg.show_bottom_divider);
+        assert_eq!(default_cfg.backdrop_mode, TitleBarBackdropMode::Transparent);
         assert_eq!(default_cfg.resolved_height(), 32.0);
         assert!(default_cfg.resolve_transparent(true));
-        assert!(!default_cfg.resolve_transparent(false));
+        assert!(default_cfg.resolve_transparent(false));
 
         let custom_cfg = TitleBarConfig::new()
             .height(TitleBarHeight::Tall)

@@ -288,7 +288,9 @@ fn title_bar_chrome_respects_header_bg_transparency_without_surface_fallback() {
         TitleBarChrome::resolve_solid_background_token(&hc_lut),
         Token::HEADER_BG
     );
-    let hc_chrome = TitleBarChrome::new(true).with_theme_lut(&hc_lut);
+    let hc_chrome = TitleBarChrome::new(true)
+        .transparent_background(false)
+        .with_theme_lut(&hc_lut);
     let hc_out = hc_chrome.emit_laid_out(1, rect, ControlState::default(), &(), &mut text_ctx);
     assert_eq!(
         hc_out.primitives[0].fill_token_or_uv,

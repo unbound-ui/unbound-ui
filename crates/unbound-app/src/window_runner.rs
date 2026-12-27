@@ -882,8 +882,12 @@ impl<A: Application> WindowedRunner<A> {
             }
             _ => ScreenRect::new(0, 0, w, h),
         };
-        let mut runtime = AppRuntime::with_host_capabilities(app, viewport, host_capabilities);
-        runtime.set_tray_backend(tray_backend);
+        let mut runtime = AppRuntime::with_tray_backend_and_host_capabilities(
+            app,
+            viewport,
+            tray_backend,
+            host_capabilities,
+        );
         runtime.set_window_outer_bounds(initial_outer_bounds);
         if runtime.backdrop().is_none() && config.backdrop.is_some() {
             runtime.set_backdrop(config.backdrop);

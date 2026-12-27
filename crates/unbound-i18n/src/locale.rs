@@ -30,6 +30,11 @@ pub fn set_global_locale(locale: Locale) {
     GLOBAL_LOCALE.store(locale as u8, Ordering::Relaxed);
 }
 
+#[must_use]
+pub fn resolve_system_locale() -> Locale {
+    Locale::from_system()
+}
+
 #[cfg(windows)]
 fn detect_windows_user_locale() -> Option<Locale> {
     unsafe extern "system" {
@@ -267,16 +272,21 @@ impl Locale {
     }
 
     #[must_use]
-    pub fn resolve_tag_or_system(tag: &str) -> Self {
+    pub fn resolve_tag_with_system(tag: &str, system_locale: Self) -> Self {
         let trimmed = tag.trim();
         if trimmed.is_empty()
             || trimmed.eq_ignore_ascii_case(AUTO_LOCALE_TAG)
             || trimmed.eq_ignore_ascii_case("system")
         {
-            Self::from_system()
+            system_locale
         } else {
             Self::from_tag(trimmed)
         }
+    }
+
+    #[must_use]
+    pub fn resolve_tag_or_system(tag: &str) -> Self {
+        Self::resolve_tag_with_system(tag, Self::from_system())
     }
 
     #[must_use]
