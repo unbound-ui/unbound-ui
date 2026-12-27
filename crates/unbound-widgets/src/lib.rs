@@ -600,6 +600,7 @@ define_widget_catalog! {
         virtual_grid,
         viewport_2d,
         viewport_stage,
+        wipe_overlay,
         settings_card,
         settings_expander,
         live_motion,
@@ -2004,7 +2005,7 @@ pub use viewport_stage::{
     STAGE_MIN_PANE_WIDTH_DP, STAGE_MIN_WEIGHT, STAGE_NARROW_FOCUS_THRESHOLD_DP,
     STAGE_SIBLING_OVERLAP_TOLERANCE_PX, SolvedDivider, SolvedPaneRect, SolvedStageLayout,
     SolvedViewportChrome, SolvedWipeOverlay, SplitChild, SplitNode, StageAxis, StageBand,
-    StageDropZone, StageLayout, StageLayoutPreset, StagePaneId, StagePreset,
+    StageDropZone, StageLayout, StageLayoutPreset as StageTreePreset, StagePaneId, StagePreset,
     VIEWPORT_CHROME_ACTION_BUTTON_SIZE_DP, VIEWPORT_CHROME_ACTION_GAP_DP,
     VIEWPORT_CHROME_BADGE_GAP_DP, VIEWPORT_CHROME_BADGE_HEIGHT_DP, VIEWPORT_CHROME_BADGE_INSET_DP,
     VIEWPORT_CHROME_BADGE_MIN_WIDTH_DP, VIEWPORT_CHROME_CAPSULE_HEIGHT_DP,
@@ -2014,6 +2015,18 @@ pub use viewport_stage::{
     WIPE_OVERLAY_DEFAULT_Z, WipeDragController, WipeDragStep, WipeOverlaySpec,
     compute_drop_preview_rect, compute_drop_preview_spec, compute_overview_red_box,
     hit_test_drop_zone, paint_wipe_overlay,
+};
+pub use wipe_overlay::{
+    ActivePairSubMode, DEFAULT_BLINK_INTERVAL_SECS, DEFAULT_CHROME_FADE_IN_RATE,
+    DEFAULT_CHROME_FADE_OUT_RATE, DEFAULT_HINT_DURATION_SECS, DEFAULT_RADIAL_MIN_ANGLE_GAP_RAD,
+    DEFAULT_SNAP_THRESHOLD_RAD, DEFAULT_STRIPE_MIN_GAP, HAIRLINE_SHADOW_THICKNESS_PX,
+    HAIRLINE_THICKNESS_PX, MULTI_WIPE_DEFAULT_Z, MultiLayerWipeController,
+    MultiLayerWipeOverlaySpec, MultiLayerWipeState, PROXIMITY_HOVER_RADIUS_PX,
+    ROTATION_RING_HIT_BAND_PX, ROTATION_RING_RADIUS_PX, TransientLayerHint, WipeGeometryMode,
+    WipeHitTarget, WipeOverlayStep, clip_line_to_rect, clip_ray_to_rect,
+    linear_split_anchor_and_normal, paint_multi_layer_wipe_overlay,
+    paint_multi_layer_wipe_overlay_spec, point_to_segment_distance, project_pointer_to_linear_t,
+    snap_angle_rad,
 };
 
 pub type CheckBoxDesc = CheckboxDesc;
