@@ -4,8 +4,8 @@ use unbound_math::{Rect, Vec2};
 
 use crate::viewport_2d::{CanvasCamera2D, normalize_angle_360};
 use crate::viewport_stage::{
-    InteractionPolicy, SplitNode, StageLayout, StagePaneId, StagePreset, ViewportBackdropEffect,
-    ViewportEffect, ViewportFilterMode, ViewportTilingMode,
+    InteractionPolicy, MAX_STAGE_PANES, SplitNode, StageLayout, StagePaneId, StagePreset,
+    ViewportBackdropEffect, ViewportEffect, ViewportFilterMode, ViewportTilingMode,
 };
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -506,6 +506,7 @@ impl StageLayoutPreset {
             preset: self.preset,
             root: self.root.clone(),
             min_pane_size: self.min_pane_size,
+            max_panes: MAX_STAGE_PANES,
             weights_dirty: false,
         }
     }
