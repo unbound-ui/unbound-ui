@@ -390,6 +390,7 @@ impl Default for GpuClipNode {
 pub const CLIP_NONE: u32 = u32::MAX;
 
 pub const CLIP_FLAG_CORNER_EXEMPT: u32 = 1 << 0;
+pub const CLIP_FLAG_SPATIAL_CLIP: u32 = 1 << 1;
 
 impl GpuClipNode {
     #[must_use]
@@ -450,6 +451,43 @@ impl GpuClipNode {
     #[must_use]
     pub fn with_corner_exempt(mut self) -> Self {
         self.set_corner_exempt(true);
+        self
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn has_spatial_clip(&self) -> bool {
+        (self._pad[0] & CLIP_FLAG_SPATIAL_CLIP) != 0
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn spatial_clip_idx(&self) -> Option<u32> {
+        if self.has_spatial_clip() {
+            Some(self._pad[1])
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub fn set_spatial_clip_idx(&mut self, idx: Option<u32>) {
+        match idx {
+            Some(i) => {
+                self._pad[0] |= CLIP_FLAG_SPATIAL_CLIP;
+                self._pad[1] = i;
+            }
+            None => {
+                self._pad[0] &= !CLIP_FLAG_SPATIAL_CLIP;
+                self._pad[1] = 0;
+            }
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn with_spatial_clip_idx(mut self, idx: u32) -> Self {
+        self.set_spatial_clip_idx(Some(idx));
         self
     }
 
@@ -699,6 +737,37 @@ const _: () = assert!(core::mem::size_of::<GpuCompareDiffParams>() == 64);
 const _: () = assert!(core::mem::align_of::<GpuCompareDiffParams>() == 16);
 
 impl GpuCompareDiffParams {
+    pub const STRIDE: usize = core::mem::size_of::<Self>();
+}
+
+pub const SPATIAL_CLIP_MODE_NONE: u32 = 0;
+pub const SPATIAL_CLIP_MODE_LINEAR_BAND: u32 = 1;
+pub const SPATIAL_CLIP_MODE_RADIAL_WEDGE: u32 = 2;
+
+pub const SPATIAL_CLIP_FLAG_LOWER_OPEN: u32 = 1 << 0;
+pub const SPATIAL_CLIP_FLAG_UPPER_OPEN: u32 = 1 << 1;
+pub const SPATIAL_CLIP_FLAG_ANTI_ALIAS: u32 = 1 << 2;
+pub const SPATIAL_CLIP_FLAG_NORMALIZED_RECT: u32 = 1 << 3;
+
+#[repr(C, align(16))]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct GpuSpatialClipParams {
+    pub mode: u32,
+    pub flags: u32,
+    pub feather_px: f32,
+    pub _pad0: u32,
+    pub rect_origin: [f32; 2],
+    pub rect_size: [f32; 2],
+    pub origin_or_center: [f32; 2],
+    pub dir_or_bounds: [f32; 2],
+    pub band_range: [f32; 2],
+    pub _reserved: [u32; 2],
+}
+
+const _: () = assert!(core::mem::size_of::<GpuSpatialClipParams>() == 64);
+const _: () = assert!(core::mem::align_of::<GpuSpatialClipParams>() == 16);
+
+impl GpuSpatialClipParams {
     pub const STRIDE: usize = core::mem::size_of::<Self>();
 }
 
@@ -1492,6 +1561,12 @@ impl PushConstants {
         self.scratch_bda2 = opaque_theme_lut_bda;
         self
     }
+
+    #[must_use]
+    pub const fn with_spatial_clip_params(mut self, spatial_clip_params_bda: u64) -> Self {
+        self.scratch_bda3 = spatial_clip_params_bda;
+        self
+    }
 }
 
 #[repr(C)]
@@ -1925,6 +2000,43 @@ mod tests {
         );
         assert_eq!(pc.scratch_bda5, 0xDEAD_BEEF_CAFE_0000);
         assert_eq!(size_of::<FramePushConstants>(), 72);
+    }
+
+    #[test]
+    fn gpu_spatial_clip_params_layout_is_64_bytes_aligned_16() {
+        assert_eq!(size_of::<GpuSpatialClipParams>(), 64);
+        assert_eq!(align_of::<GpuSpatialClipParams>(), 16);
+        assert_eq!(GpuSpatialClipParams::STRIDE, 64);
+        assert_eq!(offset_of!(GpuSpatialClipParams, mode), 0);
+        assert_eq!(offset_of!(GpuSpatialClipParams, flags), 4);
+        assert_eq!(offset_of!(GpuSpatialClipParams, feather_px), 8);
+        assert_eq!(offset_of!(GpuSpatialClipParams, _pad0), 12);
+        assert_eq!(offset_of!(GpuSpatialClipParams, rect_origin), 16);
+        assert_eq!(offset_of!(GpuSpatialClipParams, rect_size), 24);
+        assert_eq!(offset_of!(GpuSpatialClipParams, origin_or_center), 32);
+        assert_eq!(offset_of!(GpuSpatialClipParams, dir_or_bounds), 40);
+        assert_eq!(offset_of!(GpuSpatialClipParams, band_range), 48);
+        assert_eq!(offset_of!(GpuSpatialClipParams, _reserved), 56);
+
+        let pc = PushConstants::from_frame(FramePushConstants::default())
+            .with_spatial_clip_params(0xCAFE_BABE_1234_0000);
+        assert_eq!(pc.scratch_bda3, 0xCAFE_BABE_1234_0000);
+
+        let mut clip = GpuClipNode::from_aabb([0.0, 0.0, 100.0, 100.0]);
+        assert!(!clip.has_spatial_clip());
+        assert_eq!(clip.spatial_clip_idx(), None);
+        clip.set_spatial_clip_idx(Some(7));
+        assert!(clip.has_spatial_clip());
+        assert_eq!(clip.spatial_clip_idx(), Some(7));
+        assert!(!clip.is_corner_exempt());
+        clip.set_corner_exempt(true);
+        assert!(clip.has_spatial_clip());
+        assert_eq!(clip.spatial_clip_idx(), Some(7));
+        assert!(clip.is_corner_exempt());
+        clip.set_spatial_clip_idx(None);
+        assert!(!clip.has_spatial_clip());
+        assert_eq!(clip.spatial_clip_idx(), None);
+        assert!(clip.is_corner_exempt());
     }
 
     #[test]
