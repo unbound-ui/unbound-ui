@@ -1963,8 +1963,8 @@ pub use blade_view::{BladeViewDesc, emit_blade_view};
 pub use canvas_scene::{
     AttributeScope, AttributeScopePolicy, CanvasSceneId, CanvasSceneSpec, CanvasSourceId,
     EffectivePresentation, LayerAlignment, LodTier, PresentationState, SceneLayer,
-    SceneMirrorState, SceneViewportSpec, StageLayoutPreset, ViewportLodBudgetHint,
-    compute_viewport_lod_budget_hint, resolve_effective_presentation,
+    SceneMirrorState, SceneViewportSpec, StageLayoutPreset as SceneStageLayoutPreset,
+    ViewportLodBudgetHint, compute_viewport_lod_budget_hint, resolve_effective_presentation,
 };
 pub use command_bar_flyout::{CommandBarFlyoutDesc, emit_command_bar_flyout};
 pub use custom_viewport::{

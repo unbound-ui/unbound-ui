@@ -303,7 +303,9 @@ pub use backdrop::{
 pub use bc7_assets::{Bc7GpuOp, CompressedAssetState, DEFAULT_BC7_VRAM_BUDGET_BYTES};
 pub use camera_sync::{
     CameraSyncGroup, CameraSyncMode, DEFAULT_MAX_SYNC_ZOOM, DEFAULT_MIN_SYNC_ZOOM,
-    OrthoDualSourceProjection, StageCameraInput, SyncScaleSpace, SyncedPaneCamera, clamp_sync_zoom,
+    DEFAULT_PRIMARY_SYNC_GROUP, MultiSyncGroupRouter, OrthoDualSourceProjection,
+    PresentationSyncChange, StageCameraInput, SyncBroadcastOutcome, SyncFilterMask,
+    SyncGroupConfig, SyncScaleSpace, SyncedPaneCamera, SyncedViewportState, clamp_sync_zoom,
     compute_ortho_dual_source_uv, is_reserved_global_alt_shortcut, resolve_keyboard_targets,
     resolve_wheel_target,
 };
