@@ -1990,13 +1990,20 @@ pub use viewport_2d::{
 };
 pub use viewport_stage::{
     CanvasViewportSpec, CanvasWorldKind, DividerPath, DividerTarget, InteractionPolicy,
-    MAX_STAGE_PANES, STAGE_MAX_WEIGHT, STAGE_MIN_PANE_HEIGHT_DP, STAGE_MIN_PANE_WIDTH_DP,
-    STAGE_MIN_WEIGHT, STAGE_NARROW_FOCUS_THRESHOLD_DP, STAGE_SIBLING_OVERLAP_TOLERANCE_PX,
-    SolvedDivider, SolvedPaneRect, SolvedStageLayout, SolvedWipeOverlay, SplitChild, SplitNode,
-    StageAxis, StageBand, StageLayout, StagePaneId, StagePreset, ViewportBackdropEffect,
-    ViewportEffect, ViewportFilterMode, ViewportStage, ViewportTilingMode, WIPE_OVERLAY_DEFAULT_Z,
-    WipeDragController, WipeDragStep, WipeOverlaySpec, compute_overview_red_box,
-    paint_wipe_overlay,
+    MAX_STAGE_PANES, STAGE_DROP_EDGE_RATIO, STAGE_MAX_WEIGHT, STAGE_MIN_PANE_HEIGHT_DP,
+    STAGE_MIN_PANE_WIDTH_DP, STAGE_MIN_WEIGHT, STAGE_NARROW_FOCUS_THRESHOLD_DP,
+    STAGE_SIBLING_OVERLAP_TOLERANCE_PX, SolvedDivider, SolvedPaneRect, SolvedStageLayout,
+    SolvedViewportChrome, SolvedWipeOverlay, SplitChild, SplitNode, StageAxis, StageBand,
+    StageDropZone, StageLayout, StageLayoutPreset, StagePaneId, StagePreset,
+    VIEWPORT_CHROME_ACTION_BUTTON_SIZE_DP, VIEWPORT_CHROME_ACTION_GAP_DP,
+    VIEWPORT_CHROME_BADGE_GAP_DP, VIEWPORT_CHROME_BADGE_HEIGHT_DP, VIEWPORT_CHROME_BADGE_INSET_DP,
+    VIEWPORT_CHROME_BADGE_MIN_WIDTH_DP, VIEWPORT_CHROME_CAPSULE_HEIGHT_DP,
+    VIEWPORT_CHROME_CAPSULE_PADDING_X_DP, VIEWPORT_CHROME_CAPSULE_TOP_INSET_DP,
+    ViewportBackdropEffect, ViewportChromeAction, ViewportChromeCorner, ViewportChromeSpec,
+    ViewportEffect, ViewportFilterMode, ViewportStage, ViewportStatusBadgeKind, ViewportTilingMode,
+    WIPE_OVERLAY_DEFAULT_Z, WipeDragController, WipeDragStep, WipeOverlaySpec,
+    compute_drop_preview_rect, compute_drop_preview_spec, compute_overview_red_box,
+    hit_test_drop_zone, paint_wipe_overlay,
 };
 
 pub type CheckBoxDesc = CheckboxDesc;
