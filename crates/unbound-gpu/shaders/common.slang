@@ -20,6 +20,17 @@ public static const float CHUNK_SIZE = 4096.0;
 public static const uint TRANSFORM_ANIMATED_BIT = 0x80000000u;
 public static const uint TRANSFORM_INDEX_MASK   = 0x7FFFFFFFu;
 public static const uint CLIP_NONE              = 0xFFFFFFFFu;
+public static const uint CLIP_FLAG_CORNER_EXEMPT = (1u << 0);
+public static const uint CLIP_FLAG_SPATIAL_CLIP  = (1u << 1);
+
+public static const uint SPATIAL_CLIP_MODE_NONE         = 0u;
+public static const uint SPATIAL_CLIP_MODE_LINEAR_BAND  = 1u;
+public static const uint SPATIAL_CLIP_MODE_RADIAL_WEDGE = 2u;
+
+public static const uint SPATIAL_CLIP_FLAG_LOWER_OPEN      = (1u << 0);
+public static const uint SPATIAL_CLIP_FLAG_UPPER_OPEN      = (1u << 1);
+public static const uint SPATIAL_CLIP_FLAG_ANTI_ALIAS      = (1u << 2);
+public static const uint SPATIAL_CLIP_FLAG_NORMALIZED_RECT = (1u << 3);
 
 // 图元类型，与 Rust `PrimType` 一一对应。
 public static const uint PRIM_ROUNDED_RECT    = 0u;
@@ -247,6 +258,19 @@ public struct CompareDiffParams {
     public uint   flags;               // 60
 };
 
+public struct SpatialClipParams {
+    public uint   mode;
+    public uint   flags;
+    public float  feather_px;
+    public uint   _pad0;
+    public float2 rect_origin;
+    public float2 rect_size;
+    public float2 origin_or_center;
+    public float2 dir_or_bounds;
+    public float2 band_range;
+    public uint2  _reserved;
+};
+
 // 128B 爆炸视图 3D 参数块（与 Rust `unbound_gpu::exploded` 严格同布局）。
 public struct ExplodedViewParams {
     public float4x4 view_proj;         //   0..64  (align 16, Reverse-Z)
@@ -297,6 +321,7 @@ public typealias PayloadPtr            = Ptr<Payload, Access.Read, AddressSpace.
 public typealias LutPtr                = Ptr<uint2, Access.Read, AddressSpace.Device>;
 public typealias InspectorParamsPtr    = Ptr<InspectorParams, Access.Read, AddressSpace.Device>;
 public typealias CompareDiffParamsPtr  = Ptr<CompareDiffParams, Access.Read, AddressSpace.Device>;
+public typealias SpatialClipParamsPtr  = Ptr<SpatialClipParams, Access.Read, AddressSpace.Device>;
 public typealias ExplodedViewParamsPtr = Ptr<ExplodedViewParams, Access.Read, AddressSpace.Device>;
 public typealias ExplodedLayerPtr      = Ptr<uint, Access.Read, AddressSpace.Device>;
 public typealias U32DevicePtr          = Ptr<uint, Access.ReadWrite, AddressSpace.Device>;
@@ -324,6 +349,10 @@ public InspectorParams load_inspector_params(uint64_t bda, uint idx) {
 
 public CompareDiffParams load_compare_diff_params(uint64_t bda, uint idx) {
     return CompareDiffParamsPtr(bda)[idx];
+}
+
+public SpatialClipParams load_spatial_clip_params(uint64_t bda, uint idx) {
+    return SpatialClipParamsPtr(bda)[idx];
 }
 
 public ExplodedViewParams load_exploded_params(uint64_t bda) {

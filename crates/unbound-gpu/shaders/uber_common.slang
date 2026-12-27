@@ -125,6 +125,170 @@ float clip_slot_coverage_3d(float2 v_rel, float2 v_chunk_base, float4 rect, uint
     return coverage_from_sd(sd, aa);
 }
 
+float spatial_sanitize_finite(float v) {
+    return (isnan(v) || isinf(v)) ? 0.0 : v;
+}
+
+float spatial_sanitize_non_negative(float v) {
+    return (!isnan(v) && !isinf(v) && v > 0.0) ? v : 0.0;
+}
+
+float spatial_wrap_angle_tau(float angle) {
+    static const float TAU = 6.28318530717958647692;
+    if (isnan(angle) || isinf(angle)) {
+        return 0.0;
+    }
+    float wrapped = angle - TAU * floor(angle / TAU);
+    if (wrapped >= TAU || wrapped < 0.0) {
+        wrapped = 0.0;
+    }
+    return wrapped;
+}
+
+float evaluate_spatial_clip(float2 frag_xy, float dpi_scale, SpatialClipParams sp) {
+    static const float PI = 3.14159265358979323846;
+    static const float TAU = 6.28318530717958647692;
+
+    if (sp.mode == SPATIAL_CLIP_MODE_NONE) {
+        return 1.0;
+    }
+    float dpi = (!isnan(dpi_scale) && !isinf(dpi_scale) && dpi_scale > 1.0e-4)
+        ? dpi_scale
+        : 1.0;
+    float2 logical_xy = float2(
+        spatial_sanitize_finite(frag_xy.x),
+        spatial_sanitize_finite(frag_xy.y)
+    ) / dpi;
+
+    bool normalized_rect = (sp.flags & SPATIAL_CLIP_FLAG_NORMALIZED_RECT) != 0u;
+    bool anti_alias = (sp.flags & SPATIAL_CLIP_FLAG_ANTI_ALIAS) != 0u;
+    float feather = spatial_sanitize_non_negative(sp.feather_px);
+    bool use_aa = anti_alias && feather > 0.0;
+
+    if (sp.mode == SPATIAL_CLIP_MODE_LINEAR_BAND) {
+        bool lower_open = (sp.flags & SPATIAL_CLIP_FLAG_LOWER_OPEN) != 0u;
+        bool upper_open = (sp.flags & SPATIAL_CLIP_FLAG_UPPER_OPEN) != 0u;
+        if (lower_open && upper_open) {
+            return 1.0;
+        }
+        float2 raw_n = float2(
+            spatial_sanitize_finite(sp.dir_or_bounds.x),
+            spatial_sanitize_finite(sp.dir_or_bounds.y)
+        );
+        float n_len = length(raw_n);
+        float2 n = (n_len > 1.0e-6) ? (raw_n / n_len) : float2(1.0, 0.0);
+        float t_min = spatial_sanitize_finite(sp.band_range.x);
+        float t_max = spatial_sanitize_finite(sp.band_range.y);
+        if (!lower_open && !upper_open && t_min >= t_max) {
+            return 0.0;
+        }
+
+        float2 anchor;
+        float span = 1.0;
+        if (normalized_rect) {
+            float2 ro = float2(
+                spatial_sanitize_finite(sp.rect_origin.x),
+                spatial_sanitize_finite(sp.rect_origin.y)
+            );
+            float2 rs = float2(
+                spatial_sanitize_non_negative(sp.rect_size.x),
+                spatial_sanitize_non_negative(sp.rect_size.y)
+            );
+            float2 anc = float2(
+                spatial_sanitize_finite(sp.origin_or_center.x),
+                spatial_sanitize_finite(sp.origin_or_center.y)
+            );
+            anchor = ro + anc * rs;
+            span = max(abs(n.x) * rs.x + abs(n.y) * rs.y, 1.0e-4);
+        } else {
+            anchor = float2(
+                spatial_sanitize_finite(sp.origin_or_center.x),
+                spatial_sanitize_finite(sp.origin_or_center.y)
+            );
+        }
+
+        float proj = dot(logical_xy - anchor, n);
+        float val = normalized_rect ? (proj / span + 0.5) : proj;
+
+        if (!use_aa) {
+            bool pass_lo = lower_open || (val >= t_min);
+            bool pass_hi = upper_open || (val < t_max);
+            return (pass_lo && pass_hi) ? 1.0 : 0.0;
+        }
+
+        float dist_lo = (val - t_min) * span;
+        float dist_hi = (t_max - val) * span;
+        float cov_lo = lower_open ? 1.0 : clamp(0.5 + dist_lo / feather, 0.0, 1.0);
+        float cov_hi = upper_open ? 1.0 : clamp(0.5 + dist_hi / feather, 0.0, 1.0);
+        return min(cov_lo, cov_hi);
+    }
+
+    if (sp.mode == SPATIAL_CLIP_MODE_RADIAL_WEDGE) {
+        float start = spatial_wrap_angle_tau(spatial_sanitize_finite(sp.dir_or_bounds.x));
+        float sweep = spatial_sanitize_non_negative(sp.dir_or_bounds.y);
+        if (sweep <= 1.0e-7) {
+            return 0.0;
+        }
+        if (sweep >= TAU - 1.0e-5) {
+            return 1.0;
+        }
+
+        float2 center;
+        if (normalized_rect) {
+            float2 ro = float2(
+                spatial_sanitize_finite(sp.rect_origin.x),
+                spatial_sanitize_finite(sp.rect_origin.y)
+            );
+            float2 rs = float2(
+                spatial_sanitize_non_negative(sp.rect_size.x),
+                spatial_sanitize_non_negative(sp.rect_size.y)
+            );
+            float2 cn = float2(
+                spatial_sanitize_finite(sp.origin_or_center.x),
+                spatial_sanitize_finite(sp.origin_or_center.y)
+            );
+            center = ro + cn * rs;
+        } else {
+            center = float2(
+                spatial_sanitize_finite(sp.origin_or_center.x),
+                spatial_sanitize_finite(sp.origin_or_center.y)
+            );
+        }
+
+        float2 d = logical_xy - center;
+        if (!use_aa) {
+            float r = length(d);
+            float phi = (r <= 1.0e-6) ? 0.0 : atan2(d.y, d.x);
+            if (phi < 0.0) {
+                phi += TAU;
+            }
+            if (phi >= TAU) {
+                phi = 0.0;
+            }
+            float rel = phi - start;
+            if (rel < 0.0) {
+                rel += TAU;
+            }
+            if (rel >= TAU) {
+                rel -= TAU;
+            }
+            return (rel < sweep) ? 1.0 : 0.0;
+        }
+
+        float end_a = spatial_wrap_angle_tau(start + sweep);
+        float s0 = sin(start);
+        float c0 = cos(start);
+        float s1 = sin(end_a);
+        float c1 = cos(end_a);
+        float sd_start = -d.x * s0 + d.y * c0;
+        float sd_end = d.x * s1 - d.y * c1;
+        float sd_wedge = (sweep <= PI) ? min(sd_start, sd_end) : max(sd_start, sd_end);
+        return clamp(0.5 + sd_wedge / feather, 0.0, 1.0);
+    }
+
+    return 1.0;
+}
+
 // ---------------------------------------------------------------------------
 // 感知字形伽马校正
 // ---------------------------------------------------------------------------
@@ -1253,6 +1417,24 @@ public UberFragOut evaluate_uber_fragment<let IS_EXPLODED_3D : bool>(
     bool use_opaque_lut = (flags & FLAG_OPAQUE_SURFACE) != 0u;
     uint clip_idx = v_tokens.w;
 
+    float spatial_clip_cov = 1.0;
+    ClipNode cached_clip = {};
+    bool has_loaded_clip = false;
+    if (clip_idx != CLIP_NONE) {
+        cached_clip = load_clip(pc.clips_bda, clip_idx);
+        has_loaded_clip = true;
+        if ((cached_clip._pad.x & CLIP_FLAG_SPATIAL_CLIP) != 0u && pc.scratch_bda3 != 0ull) {
+            SpatialClipParams sp = load_spatial_clip_params(pc.scratch_bda3, cached_clip._pad.y);
+            spatial_clip_cov = evaluate_spatial_clip(frag_coord.xy, pc.dpi_scale, sp);
+            if (spatial_clip_cov <= 0.0) {
+                UberFragOut empty_out;
+                empty_out.out_color = float4(0.0);
+                empty_out.out_glyph_w = float4(0.0);
+                return empty_out;
+            }
+        }
+    }
+
     float4 fill = resolve_color_for(pc, v_tokens.x, (flags & FLAG_DIRECT_RGBA_FILL) != 0u, use_opaque_lut);
     float opacity = v_opacity;
 
@@ -1877,8 +2059,8 @@ public UberFragOut evaluate_uber_fragment<let IS_EXPLODED_3D : bool>(
     alpha = out_a;
 
     // ---- 双槽位圆角裁剪（3D 爆炸视图额外叠加 AABB 解析裁剪） ----------------
-    if (clip_idx != CLIP_NONE) {
-        ClipNode c = load_clip(pc.clips_bda, clip_idx);
+    if (has_loaded_clip) {
+        ClipNode c = cached_clip;
         if (IS_EXPLODED_3D) {
             alpha *= clip_aabb_coverage_3d(v_rel, v_chunk_base, c.aabb);
             alpha *= clip_slot_coverage_3d(v_rel, v_chunk_base, c.rounded0, c.radii0, c.corner_n.x);
@@ -1889,6 +2071,7 @@ public UberFragOut evaluate_uber_fragment<let IS_EXPLODED_3D : bool>(
         }
     }
 
+    alpha *= spatial_clip_cov;
     alpha *= opacity;
 
     UberFragOut o;

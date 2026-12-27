@@ -15,8 +15,8 @@ use crate::custom_pass::{
 use crate::custom_viewport::CustomViewportManager;
 use crate::data::{
     BlendMode, CLIP_NONE, FramePushConstants, GpuClipNode, GpuCompareDiffParams,
-    GpuInspectorParams, GpuPayload, GpuPrimitiveInstance, GpuScatterPatch, GpuTransform, PassLayer,
-    PrimType, PushConstants,
+    GpuInspectorParams, GpuPayload, GpuPrimitiveInstance, GpuScatterPatch, GpuSpatialClipParams,
+    GpuTransform, PassLayer, PrimType, PushConstants,
 };
 use crate::deferred_destroy::DeferredDestroyQueue;
 use crate::device::{Buffer, CompressedTextureCapabilities, FrameSync, Gpu, GpuError, MemoryKind};
@@ -581,6 +581,11 @@ pub struct Renderer {
     compare_diff_params_entries: Vec<GpuCompareDiffParams>,
     compare_diff_params_generation: u64,
     compare_diff_params_slot_generations: Vec<u64>,
+    spatial_clip_params_buffer: Option<Buffer>,
+    spatial_clip_params_slot_stride: u64,
+    spatial_clip_params_entries: Vec<GpuSpatialClipParams>,
+    spatial_clip_params_generation: u64,
+    spatial_clip_params_slot_generations: Vec<u64>,
     timing: Option<crate::timing::DynamicTimestampPool>,
     lightweight_timing_enabled: bool,
     capture_mode: crate::capture::CaptureMode,
@@ -1143,6 +1148,11 @@ impl Renderer {
             compare_diff_params_entries: Vec::new(),
             compare_diff_params_generation: 0,
             compare_diff_params_slot_generations: vec![0; lut_slot_count],
+            spatial_clip_params_buffer: None,
+            spatial_clip_params_slot_stride: 0,
+            spatial_clip_params_entries: Vec::new(),
+            spatial_clip_params_generation: 0,
+            spatial_clip_params_slot_generations: vec![0; lut_slot_count],
             exploded_view: None,
             exploded_params_buffer: None,
             exploded_params_slot_stride: 0,
@@ -1612,6 +1622,111 @@ impl Renderer {
             }
         }
         self.compare_diff_params_slot_generations[slot] = self.compare_diff_params_generation;
+        Ok(())
+    }
+
+    pub fn write_spatial_clip_params(&mut self, params: &[GpuSpatialClipParams]) {
+        self.spatial_clip_params_entries.clear();
+        self.spatial_clip_params_entries.extend_from_slice(params);
+        self.spatial_clip_params_generation =
+            self.spatial_clip_params_generation.saturating_add(1).max(1);
+    }
+
+    #[must_use]
+    pub fn push_spatial_clip_params(&mut self, params: GpuSpatialClipParams) -> u32 {
+        let idx = self.spatial_clip_params_entries.len() as u32;
+        self.spatial_clip_params_entries.push(params);
+        self.spatial_clip_params_generation =
+            self.spatial_clip_params_generation.saturating_add(1).max(1);
+        idx
+    }
+
+    pub fn clear_spatial_clip_params(&mut self) {
+        if self.spatial_clip_params_entries.is_empty() {
+            return;
+        }
+        self.spatial_clip_params_entries.clear();
+        self.spatial_clip_params_generation =
+            self.spatial_clip_params_generation.saturating_add(1).max(1);
+    }
+
+    #[must_use]
+    pub fn spatial_clip_params_address_for_slot(&self, frame_slot: usize) -> u64 {
+        if self.spatial_clip_params_entries.is_empty() {
+            return 0;
+        }
+        let Some(buf) = &self.spatial_clip_params_buffer else {
+            return 0;
+        };
+        let slot = frame_slot % self.spatial_clip_params_slot_generations.len().max(1);
+        buf.address + (slot as u64) * self.spatial_clip_params_slot_stride
+    }
+
+    fn sync_spatial_clip_params_slot(&mut self, frame_slot: usize) -> Result<(), GpuError> {
+        let slot_count = self.spatial_clip_params_slot_generations.len().max(1);
+        let slot = frame_slot % slot_count;
+        if self.spatial_clip_params_slot_generations[slot] == self.spatial_clip_params_generation {
+            return Ok(());
+        }
+        if self.spatial_clip_params_entries.is_empty() {
+            self.spatial_clip_params_slot_generations[slot] = self.spatial_clip_params_generation;
+            return Ok(());
+        }
+
+        let raw_bytes = self
+            .spatial_clip_params_entries
+            .len()
+            .saturating_mul(GpuSpatialClipParams::STRIDE) as u64;
+        let align = self
+            .gpu
+            .properties
+            .limits
+            .min_storage_buffer_offset_alignment
+            .max(self.gpu.properties.limits.non_coherent_atom_size)
+            .max(16);
+        let needed_stride = align_up(raw_bytes.max(GpuSpatialClipParams::STRIDE as u64), align);
+
+        if self.spatial_clip_params_buffer.is_none()
+            || needed_stride > self.spatial_clip_params_slot_stride
+        {
+            let grown_stride = align_up(
+                needed_stride
+                    .checked_next_power_of_two()
+                    .unwrap_or(needed_stride)
+                    .max(4096),
+                align,
+            );
+            let total_bytes = grown_stride.saturating_mul(slot_count as u64);
+            let new_buf = self.gpu.create_buffer(
+                total_bytes,
+                vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
+                MemoryKind::HostVisible,
+                "spatial-clip-params",
+            )?;
+            if let Some(old_buf) = self.spatial_clip_params_buffer.replace(new_buf) {
+                let frames_in_flight = self.frames.len().max(1) as u32;
+                self.deferred_ring_destroys
+                    .defer(self.frame_index, frames_in_flight, old_buf);
+            }
+            self.spatial_clip_params_slot_stride = grown_stride;
+            self.spatial_clip_params_slot_generations.fill(0);
+        }
+
+        let offset = (slot as u64) * self.spatial_clip_params_slot_stride;
+        let bytes = bytemuck::cast_slice(&self.spatial_clip_params_entries);
+        let flush_len =
+            align_up(bytes.len() as u64, align).min(self.spatial_clip_params_slot_stride);
+        if let Some(buf) = &self.spatial_clip_params_buffer {
+            // SAFETY: `spatial_clip_params_buffer` 为宿主可见映射缓冲，目标槽位已通过围栏退役且写入长度不超过槽位步长。
+            unsafe {
+                let ptr = buf.host_ptr(offset).ok_or_else(|| {
+                    GpuError::Allocation("spatial clip params buffer not mapped".into())
+                })?;
+                core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+                self.gpu.flush(buf, offset, flush_len);
+            }
+        }
+        self.spatial_clip_params_slot_generations[slot] = self.spatial_clip_params_generation;
         Ok(())
     }
 
@@ -2583,6 +2698,7 @@ impl Renderer {
         self.sync_opaque_lut_slot(frame_slot)?;
         self.sync_inspector_params_slot(frame_slot)?;
         self.sync_compare_diff_params_slot(frame_slot)?;
+        self.sync_spatial_clip_params_slot(frame_slot)?;
         self.pipelines.sync_atlas_bindings(&self.gpu);
         {
             let gpu = &self.gpu;
@@ -9070,7 +9186,8 @@ impl Renderer {
             self.inspector_params_address_for_slot(frame_slot),
             self.compare_diff_params_address_for_slot(frame_slot),
         )
-        .with_opaque_theme_lut(self.opaque_theme_lut_address_for_slot(frame_slot));
+        .with_opaque_theme_lut(self.opaque_theme_lut_address_for_slot(frame_slot))
+        .with_spatial_clip_params(self.spatial_clip_params_address_for_slot(frame_slot));
         // SAFETY: 处于录制状态，管线、描述符集与间接命令缓冲均由本渲染器持有且有效。
         unsafe {
             device.cmd_set_viewport(cmd, 0, &[viewport]);
@@ -9165,7 +9282,8 @@ impl Renderer {
             self.inspector_params_address_for_slot(frame_slot),
             self.compare_diff_params_address_for_slot(frame_slot),
         )
-        .with_opaque_theme_lut(self.opaque_theme_lut_address_for_slot(frame_slot));
+        .with_opaque_theme_lut(self.opaque_theme_lut_address_for_slot(frame_slot))
+        .with_spatial_clip_params(self.spatial_clip_params_address_for_slot(frame_slot));
 
         // SAFETY: 处于录制状态；所有句柄均存活且归 `self` 所有。
         unsafe {
@@ -10367,7 +10485,8 @@ impl Renderer {
                         self.inspector_params_address_for_slot(slot),
                         self.compare_diff_params_address_for_slot(slot),
                     )
-                    .with_opaque_theme_lut(self.opaque_theme_lut_address_for_slot(slot));
+                    .with_opaque_theme_lut(self.opaque_theme_lut_address_for_slot(slot))
+                    .with_spatial_clip_params(self.spatial_clip_params_address_for_slot(slot));
 
                     let load_att = [vk::RenderingAttachmentInfo::default()
                         .image_view(temp_color.view)
@@ -10603,6 +10722,9 @@ impl Renderer {
                 this.gpu.destroy_buffer(buf);
             }
             if let Some(buf) = &this.compare_diff_params_buffer {
+                this.gpu.destroy_buffer(buf);
+            }
+            if let Some(buf) = &this.spatial_clip_params_buffer {
                 this.gpu.destroy_buffer(buf);
             }
             if let Some(buf) = &this.indirect_readback_buffer {
