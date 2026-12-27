@@ -1,4 +1,3 @@
-
 use std::collections::BTreeMap;
 
 use accesskit::Role;
@@ -24,7 +23,6 @@ use crate::ergonomics::{
 };
 use crate::icon_renderer::IconDrawCommand;
 use crate::menu::{MenuFooter, MenuItem};
-use crate::shortcut_hint_popover::ShortcutHintItem;
 use crate::primitive::{glyphs, outlined, surface};
 use crate::reorder::{
     DragFinish, DragPhase, DragUpdate, DropPlacement, LinearDropPosition, LinearOrderOverlay,
@@ -35,6 +33,7 @@ use crate::shell::{
     WidgetIcon, icon_motion_disabled_m0, icon_motion_state_morph,
     push_widget_icon_command_with_motion_and_opacity,
 };
+use crate::shortcut_hint_popover::ShortcutHintItem;
 use crate::{ControlState, FocusVisualSpec, PointerPhase, WidgetOutput};
 
 pub const PANEL_STACK_HEADER_COMPACT: f32 = 28.0;
@@ -207,7 +206,6 @@ pub enum HeaderTrailingVisibility {
     OnHover,
 }
 
-/// 面板标题栏文字排版层级：默认 `Prominent`（半粗 `600` + `TEXT_PRIMARY`），`Subtle` 为非加粗说明标签（常规 `400` + `TEXT_SECONDARY`）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PanelHeaderTitleStyle {
     #[default]
@@ -215,7 +213,6 @@ pub enum PanelHeaderTitleStyle {
     Subtle,
 }
 
-/// 单个面板标题栏显隐策略：常显 / 悬停显现 / 完全隐藏（无标题固定块，强制保持展开）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PanelHeaderVisibility {
     #[default]
@@ -460,16 +457,9 @@ pub fn build_panel_stack_context_menu_footer(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PanelStackPointerOutcome {
     None,
-    Toggled {
-        panel_id: String,
-    },
-    SoloOrInverted {
-        panel_id: String,
-    },
-    Dropped {
-        source_id: String,
-        reordered: bool,
-    },
+    Toggled { panel_id: String },
+    SoloOrInverted { panel_id: String },
+    Dropped { source_id: String, reordered: bool },
 }
 
 #[must_use]
@@ -1250,9 +1240,7 @@ impl PanelStackState {
         for item in items {
             let target = if self.is_expanded(item) { 1.0 } else { 0.0 };
             let entry = self.anim_progress.entry(item.id.clone()).or_insert(target);
-            if !item.collapsible
-                || item.header_visibility == PanelHeaderVisibility::Hidden
-                || snap
+            if !item.collapsible || item.header_visibility == PanelHeaderVisibility::Hidden || snap
             {
                 if (*entry - target).abs() > f32::EPSILON {
                     *entry = target;
@@ -1490,7 +1478,6 @@ impl PanelStackHeaderWidget {
     pub const fn can_reorder(&self) -> bool {
         self.allow_reorder && self.draggable
     }
-
 }
 
 #[must_use]
@@ -1583,13 +1570,12 @@ pub fn emit_panel_stack_header(
         rect.width(),
         1.0,
     );
-    let divider_token = if matches!(desc.variant, PanelStackVariant::Sidebar)
-        && desc.show_bottom_divider
-    {
-        Token::DIVIDER
-    } else {
-        Token::NONE
-    };
+    let divider_token =
+        if matches!(desc.variant, PanelStackVariant::Sidebar) && desc.show_bottom_divider {
+            Token::DIVIDER
+        } else {
+            Token::NONE
+        };
     let mut divider_prim = surface(divider_rect, 0.0, divider_token, desc.z + 1);
     if divider_token == Token::NONE {
         divider_prim.z_and_opacity =
@@ -1751,7 +1737,9 @@ impl UiWidget for PanelStackHeaderWidget {
     type State = PanelStackHeaderState;
 
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
-        crate::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
+        crate::ergonomics::FocusContract::LeafAction {
+            activation: unbound_input::ActivationPolicy::Button,
+        };
 
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let pad_x = self.density.horizontal_padding();
@@ -2316,7 +2304,10 @@ mod tests {
         };
         assert!(state.begin_header_press("outline", Vec2::new(10.0, 10.0), alt_mods, true, &items));
         assert_eq!(
-            state.update_header_drag(Vec2::new(10.0, 10.0 + REORDER_DRAG_THRESHOLD_DP + 2.0), &rects),
+            state.update_header_drag(
+                Vec2::new(10.0, 10.0 + REORDER_DRAG_THRESHOLD_DP + 2.0),
+                &rects
+            ),
             DragUpdate::StartedDragging
         );
         assert!(!state.is_dirty());
@@ -2331,7 +2322,10 @@ mod tests {
                 reordered: true,
             }
         );
-        assert_eq!(state.ordered_ids(&items), vec!["properties", "layers", "outline"]);
+        assert_eq!(
+            state.ordered_ids(&items),
+            vec!["properties", "layers", "outline"]
+        );
         assert!(state.is_expanded(&items[0]));
         assert!(state.is_expanded(&items[1]));
         assert!(!state.is_expanded(&items[2]));
@@ -2352,7 +2346,10 @@ mod tests {
         assert!(!is_panel_stack_dragging(&state));
         assert!(!state.is_dirty());
         assert_eq!(state.revision(), rev_after_drop);
-        assert_eq!(state.ordered_ids(&items), vec!["properties", "layers", "outline"]);
+        assert_eq!(
+            state.ordered_ids(&items),
+            vec!["properties", "layers", "outline"]
+        );
     }
 
     #[test]
@@ -2399,7 +2396,10 @@ mod tests {
         });
         let out = header.reduce(&mut h_state, rect, &alt_enter, &ctx);
         assert!(out.is_consumed());
-        assert_eq!(h_state.take_action(), Some(PanelStackHeaderAction::SoloOrInvert));
+        assert_eq!(
+            h_state.take_action(),
+            Some(PanelStackHeaderAction::SoloOrInvert)
+        );
 
         let right_down = WidgetInputEvent::PointerDown {
             pos: Vec2::new(20.0, 12.0),
@@ -2411,7 +2411,9 @@ mod tests {
         assert!(out.is_consumed());
         assert_eq!(
             h_state.take_action(),
-            Some(PanelStackHeaderAction::OpenContextMenu(Vec2::new(20.0, 12.0)))
+            Some(PanelStackHeaderAction::OpenContextMenu(Vec2::new(
+                20.0, 12.0
+            )))
         );
     }
 
@@ -2619,7 +2621,10 @@ mod tests {
             Rect::new(200.0, 200.0, 28.0, 28.0),
             Rect::new(0.0, 0.0, 800.0, 600.0),
         );
-        assert_eq!(pop_desc.accessible_name, labels.shortcut_trigger_accessible_name);
+        assert_eq!(
+            pop_desc.accessible_name,
+            labels.shortcut_trigger_accessible_name
+        );
     }
 
     #[test]
