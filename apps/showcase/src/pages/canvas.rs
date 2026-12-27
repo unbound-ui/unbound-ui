@@ -2,6 +2,19 @@ use crate::demo_i18n::DemoLocaleExt as _;
 use accesskit::Role;
 use unbound_canvas::{Axis, LooseQuadtree, SnapConfig, Snapper};
 use unbound_math::{Rect, Vec2};
+use unbound_ui::app::{
+    DEFAULT_PRIMARY_SYNC_GROUP, MultiSyncGroupRouter, StageCameraInput, SyncFilterMask,
+    SyncGroupConfig, SyncScaleSpace, SyncedViewportState,
+};
+use unbound_ui::gpu::{
+    SpatialClipParams, build_parallel_stripe_clips, build_radial_pie_clips,
+    evaluate_spatial_clip_params,
+};
+use unbound_ui::widgets::{
+    ActivePairSubMode, AttributeScope, AttributeScopePolicy, CanvasSceneId, CanvasSceneSpec,
+    CanvasSourceId, SceneMirrorState, SceneViewportSpec, StageLayout, StagePaneId, StagePreset,
+    ViewportFilterMode, ViewportTilingMode, WipeGeometryMode, paint_multi_layer_wipe_overlay,
+};
 
 use super::{DemoCtx, DemoKind, ExampleDef, KnobSpec, PageInfo};
 use crate::canvas::{AlignX, AlignY};
@@ -29,6 +42,14 @@ pub const UNDO_INFO: PageInfo = PageInfo {
     description: "Every operation lands on a bounded history stack. The timeline shows the applied cursor and the labels attached to each command.",
     crates: &["unbound-canvas/src/undo.rs"],
     keywords: "undo redo history stack timeline command",
+};
+
+pub const MULTI_VIEWPORT_INFO: PageInfo = PageInfo {
+    title: "Multi-viewport & N-image clip",
+    short: "Multi-viewport",
+    description: "Single-source multi-viewport layouts, multi-sync-group camera routing, and N-image arbitrary-angle spatial clipping with minimalist hairline chrome.",
+    crates: &["unbound-widgets", "unbound-app", "unbound-gpu"],
+    keywords: "multi viewport split sync group arbitrary angle wipe radial pie spatial clip",
 };
 
 const WORLD_NODES: [(&str, f32, f32, f32, f32); 12] = [
@@ -126,6 +147,61 @@ history.redo(); // ...until a new command truncates the redo tail"#,
     DemoKind::Undo,
 )
 .with_height(280.0)];
+
+pub const MULTI_VIEWPORT_EXAMPLES: &[ExampleDef] = &[
+    ExampleDef::new(
+        "Single-source multi-viewport",
+        "One shared canvas source viewed through multiple independent panes. Scene-scoped tiling and mirroring propagate together while viewport-scoped rotation and zoom remain local.",
+        &["unbound-widgets", "unbound-ui"],
+        r#"let scene = CanvasSceneSpec::single(CanvasSceneId(1), CanvasSourceId(1));
+let policy = AttributeScopePolicy::default_policy();
+let effective = viewport.resolve_presentation(&scene, &policy);"#,
+        "Multi-pane canvas stage separated by 1px neutral hairlines with live scope resolution.",
+        &[
+            KnobSpec::segmented("Layout", &["1x2", "2x2", "Main+2"], 1),
+            KnobSpec::toggle("Scene mirror X", false),
+            KnobSpec::slider("Detail zoom", 1.0, 4.0, 0.25, 2.0, "x"),
+            KnobSpec::slider("Detail angle", 0.0, 315.0, 45.0, 45.0, "°"),
+        ],
+        DemoKind::MultiViewportStage {
+            multi_source: false,
+        },
+    )
+    .with_height(300.0),
+    ExampleDef::new(
+        "Multi-source sync groups",
+        "Four panes bound to distinct sources across two sync groups. Group A follows the active scale space and filter mask while Group B stays isolated.",
+        &["unbound-app", "unbound-widgets"],
+        r#"let mut router = MultiSyncGroupRouter::new();
+router.set_group_config(1, SyncGroupConfig::new(scale_space, mask));
+router.apply_camera_input(1, StageCameraInput::ZoomBy { factor }, false, &mut viewports);"#,
+        "Four-pane comparison stage showing synchronized Group A panes alongside isolated Group B panes.",
+        &[
+            KnobSpec::segmented("Scale space", &["NormalizedFit", "1:1"], 0),
+            KnobSpec::segmented("Sync mask", &["Default", "CameraOnly", "All"], 0),
+            KnobSpec::slider("Group A zoom", 0.5, 3.0, 0.1, 1.4, "x"),
+            KnobSpec::slider("Group A pan X", -40.0, 40.0, 4.0, 12.0, "px"),
+        ],
+        DemoKind::MultiViewportStage { multi_source: true },
+    )
+    .with_height(300.0),
+    ExampleDef::new(
+        "N-image arbitrary-angle clip",
+        "Hover near a hairline to fade in handles and the rotation ring, then drag to reposition splits, rays, hub, or angle. Resting state shows only 1px neutral hairlines.",
+        &["unbound-gpu", "unbound-widgets"],
+        r#"let clips = build_parallel_stripe_clips(rect, theta_rad, &splits);
+let out = paint_multi_layer_wipe_overlay(node, &controller, stage_rect);"#,
+        "Interactive multi-layer comparison stage with parallel stripes, radial pie, and active-pair modes.",
+        &[
+            KnobSpec::segmented("Geometry", &["Stripes", "RadialPie", "ActivePair"], 0),
+            KnobSpec::segmented("Layers", &["2", "3", "4"], 1),
+            KnobSpec::segmented("Pair mode", &["Split", "Onion", "Blink"], 0),
+            KnobSpec::slider("Angle", 0.0, 180.0, 15.0, 15.0, "°"),
+        ],
+        DemoKind::MultiLayerWipe,
+    )
+    .with_height(320.0),
+];
 
 const fn node_color(index: usize) -> usize {
     index % 4
@@ -677,5 +753,650 @@ pub fn undo(ctx: &mut DemoCtx<'_, '_>) {
         locale.demo_pick("Push “Move node”", "推入「移动节点」"),
         ButtonVariant::Secondary,
         true,
+    );
+}
+
+#[derive(Copy, Clone)]
+struct ProceduralSubjectParams {
+    accent: u16,
+    zoom: f32,
+    pan: Vec2,
+    rotation_deg: f32,
+    mirror_x: bool,
+    source_variant: usize,
+}
+
+fn paint_procedural_subject(
+    ctx: &mut DemoCtx<'_, '_>,
+    pane_rect: Rect,
+    params: ProceduralSubjectParams,
+) {
+    let palette = *ctx.canvas.palette;
+    ctx.canvas.begin_clip(pane_rect);
+    let center = pane_rect.center() + params.pan;
+    let step = (20.0 * params.zoom).clamp(10.0, 44.0);
+    let mut x = pane_rect.origin.x + (center.x - pane_rect.origin.x).rem_euclid(step);
+    while x < pane_rect.max().x {
+        let mut y = pane_rect.origin.y + (center.y - pane_rect.origin.y).rem_euclid(step);
+        while y < pane_rect.max().y {
+            ctx.canvas.rect(
+                Rect::new(x, y, 1.5, 1.5),
+                0.0,
+                palette.grid_dot,
+                0,
+                0.0,
+                0.0,
+            );
+            y += step;
+        }
+        x += step;
+    }
+
+    let rad = params.rotation_deg.to_radians();
+    let cos_r = rad.cos();
+    let sin_r = rad.sin();
+    let flip = if params.mirror_x { -1.0 } else { 1.0 };
+    let base_w = (58.0 * params.zoom).clamp(24.0, pane_rect.size.x * 0.72);
+    let base_h = (36.0 * params.zoom).clamp(16.0, pane_rect.size.y * 0.62);
+    let offset_x = (14.0 * flip * cos_r - 8.0 * sin_r) * params.zoom.min(2.0);
+    let offset_y = (14.0 * flip * sin_r + 8.0 * cos_r) * params.zoom.min(2.0);
+
+    let main_card = Rect::new(
+        center.x - base_w * 0.5,
+        center.y - base_h * 0.5,
+        base_w,
+        base_h,
+    );
+    ctx.canvas
+        .rect(main_card, 4.0, params.accent, palette.card_border, 1.0, 0.0);
+
+    let marker_size = (12.0 * params.zoom).clamp(8.0, 26.0);
+    let marker_rect = Rect::new(
+        center.x + offset_x - marker_size * 0.5,
+        center.y + offset_y - marker_size * 0.5,
+        marker_size,
+        marker_size,
+    );
+    let marker_fill = match params.source_variant % 4 {
+        0 => palette.primary,
+        1 => palette.success,
+        2 => palette.warning,
+        _ => palette.secondary,
+    };
+    ctx.canvas.rect(marker_rect, 2.0, marker_fill, 0, 0.0, 0.0);
+
+    ctx.canvas.rect(
+        Rect::new(center.x - 10.0, center.y, 20.0, 1.0),
+        0.0,
+        palette.text_muted,
+        0,
+        0.0,
+        0.0,
+    );
+    ctx.canvas.rect(
+        Rect::new(center.x, center.y - 10.0, 1.0, 20.0),
+        0.0,
+        palette.text_muted,
+        0,
+        0.0,
+        0.0,
+    );
+    ctx.canvas.end_clip();
+}
+
+pub fn multi_viewport_stage(ctx: &mut DemoCtx<'_, '_>, multi_source: bool) {
+    let rect = ctx.rect;
+    let palette = *ctx.canvas.palette;
+    let locale = ctx.state.locale;
+
+    ctx.canvas
+        .rect(rect, 8.0, palette.stage_bg, palette.card_border, 1.0, 0.0);
+    let stage_rect = Rect::new(
+        rect.origin.x + 1.0,
+        rect.origin.y + 1.0,
+        (rect.size.x - 2.0).max(1.0),
+        (rect.size.y - 28.0).max(1.0),
+    );
+    let footer_rect = Rect::new(
+        rect.origin.x + 12.0,
+        rect.max().y - 24.0,
+        (rect.size.x - 24.0).max(1.0),
+        18.0,
+    );
+
+    if !multi_source {
+        let layout_idx = ctx.knob(0).round() as usize;
+        let mirror_x = ctx.knob_on(1);
+        let detail_zoom = ctx.knob(2).clamp(1.0, 4.0);
+        let detail_angle = ctx.knob(3);
+
+        let (preset, pane_ids): (StagePreset, Vec<StagePaneId>) = match layout_idx {
+            0 => (
+                StagePreset::SideBySide,
+                vec![StagePaneId(1), StagePaneId(2)],
+            ),
+            2 => (
+                StagePreset::MainWithSideStack,
+                vec![StagePaneId(1), StagePaneId(2), StagePaneId(3)],
+            ),
+            _ => (
+                StagePreset::Grid2x2,
+                vec![
+                    StagePaneId(1),
+                    StagePaneId(2),
+                    StagePaneId(3),
+                    StagePaneId(4),
+                ],
+            ),
+        };
+        let layout = StageLayout::from_preset(preset, &pane_ids);
+        let solved = layout.solve(stage_rect, 1.0);
+
+        let mut scene = CanvasSceneSpec::single(CanvasSceneId(1), CanvasSourceId(1));
+        scene.scene_mirror = SceneMirrorState::new(mirror_x, false);
+        scene.scene_effect.tiling = ViewportTilingMode::Off;
+        let policy = AttributeScopePolicy::default_policy();
+
+        let tints = [
+            palette.primary_soft,
+            palette.secondary_soft,
+            palette.success_soft,
+            palette.warning_soft,
+        ];
+
+        for (idx, solved_pane) in solved.panes.iter().enumerate() {
+            let mut vp = SceneViewportSpec::new(solved_pane.pane_id, scene.scene_id);
+            let zoom = match idx {
+                0 => 1.0,
+                1 => detail_zoom,
+                2 => (detail_zoom * 0.75).max(1.0),
+                _ => (detail_zoom * 1.25).min(4.0),
+            };
+            vp.camera.zoom = zoom;
+            vp.viewport_rotation_deg = if idx == 0 { 0.0 } else { detail_angle };
+            vp.viewport_effect.filter = if idx == 1 {
+                ViewportFilterMode::Nearest
+            } else {
+                ViewportFilterMode::Auto
+            };
+            let effective = vp.resolve_presentation(&scene, &policy);
+            paint_procedural_subject(
+                ctx,
+                solved_pane.rect,
+                ProceduralSubjectParams {
+                    accent: tints[idx % tints.len()],
+                    zoom: vp.camera.zoom,
+                    pan: Vec2::ZERO,
+                    rotation_deg: effective.rotation_deg,
+                    mirror_x: effective.mirror.flip_x,
+                    source_variant: 0,
+                },
+            );
+
+            let caption = format!(
+                "V{} · {:.0}% · {:.0}°",
+                idx + 1,
+                vp.camera.zoom * 100.0,
+                effective.rotation_deg
+            );
+            ctx.canvas.text(
+                &caption,
+                Rect::new(
+                    solved_pane.rect.origin.x + 8.0,
+                    solved_pane.rect.max().y - 20.0,
+                    (solved_pane.rect.size.x - 16.0).max(1.0),
+                    16.0,
+                ),
+                12.0,
+                palette.text_muted,
+                AlignX::Start,
+                AlignY::Center,
+            );
+        }
+
+        for divider in &solved.dividers {
+            let hairline = if divider.is_vertical {
+                Rect::new(
+                    divider.rect.origin.x + (divider.rect.size.x - 1.0) * 0.5,
+                    divider.rect.origin.y,
+                    1.0,
+                    divider.rect.size.y,
+                )
+            } else {
+                Rect::new(
+                    divider.rect.origin.x,
+                    divider.rect.origin.y + (divider.rect.size.y - 1.0) * 0.5,
+                    divider.rect.size.x,
+                    1.0,
+                )
+            };
+            ctx.canvas
+                .rect(hairline, 0.0, palette.card_border, 0, 0.0, 0.0);
+        }
+
+        let scope_summary = if locale.is_zh() {
+            format!(
+                "单源共享 {} 视口 · 镜像({}) · 旋转({})",
+                solved.panes.len(),
+                if matches!(policy.mirror, AttributeScope::Scene) {
+                    "场景级"
+                } else {
+                    "视口级"
+                },
+                if matches!(policy.rotation, AttributeScope::Viewport) {
+                    "视口级"
+                } else {
+                    "场景级"
+                }
+            )
+        } else {
+            format!(
+                "1 source · {} panes · mirror(Scene) · rotation(Viewport)",
+                solved.panes.len()
+            )
+        };
+        ctx.canvas.text(
+            &scope_summary,
+            footer_rect,
+            12.0,
+            palette.text_muted,
+            AlignX::Start,
+            AlignY::Center,
+        );
+    } else {
+        let scale_space = if ctx.knob(0).round() as usize == 1 {
+            SyncScaleSpace::PhysicalOneToOne
+        } else {
+            SyncScaleSpace::NormalizedFit
+        };
+        let mask = match ctx.knob(1).round() as usize {
+            1 => SyncFilterMask::camera_only(),
+            2 => SyncFilterMask::all(),
+            _ => SyncFilterMask::default_mask(),
+        };
+        let group_a_zoom = ctx.knob(2).clamp(0.5, 3.0);
+        let group_a_pan_x = ctx.knob(3);
+
+        let pane_ids = [
+            StagePaneId(1),
+            StagePaneId(2),
+            StagePaneId(3),
+            StagePaneId(4),
+        ];
+        let layout = StageLayout::from_preset(StagePreset::Grid2x2, &pane_ids);
+        let solved = layout.solve(stage_rect, 1.0);
+
+        let mut router = MultiSyncGroupRouter::new();
+        router.set_group_config(
+            DEFAULT_PRIMARY_SYNC_GROUP,
+            SyncGroupConfig::new(scale_space, mask),
+        );
+        router.set_group_config(
+            2,
+            SyncGroupConfig::new(
+                SyncScaleSpace::NormalizedFit,
+                SyncFilterMask::default_mask(),
+            ),
+        );
+
+        let content_sizes = [
+            [1024.0, 1024.0],
+            [2048.0, 2048.0],
+            [1024.0, 1024.0],
+            [1600.0, 900.0],
+        ];
+        let groups = [
+            Some(DEFAULT_PRIMARY_SYNC_GROUP),
+            Some(DEFAULT_PRIMARY_SYNC_GROUP),
+            Some(2),
+            None,
+        ];
+        let mut viewports: Vec<SyncedViewportState> = solved
+            .panes
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                SyncedViewportState::new(
+                    p.pane_id.as_u64(),
+                    CanvasSceneId(i as u64 + 1),
+                    groups[i],
+                    [p.rect.size.x, p.rect.size.y],
+                    content_sizes[i],
+                )
+            })
+            .collect();
+
+        let _ = router.apply_camera_input(
+            1,
+            StageCameraInput::SetZoom { zoom: group_a_zoom },
+            false,
+            &mut viewports,
+        );
+        let _ = router.apply_camera_input(
+            1,
+            StageCameraInput::PanBy {
+                delta: Vec2::new(group_a_pan_x, 0.0),
+            },
+            false,
+            &mut viewports,
+        );
+
+        let tints = [
+            palette.primary_soft,
+            palette.success_soft,
+            palette.warning_soft,
+            palette.secondary_soft,
+        ];
+
+        for (idx, solved_pane) in solved.panes.iter().enumerate() {
+            let vp = viewports[idx];
+            paint_procedural_subject(
+                ctx,
+                solved_pane.rect,
+                ProceduralSubjectParams {
+                    accent: tints[idx % tints.len()],
+                    zoom: vp.camera.zoom,
+                    pan: vp.camera.center,
+                    rotation_deg: vp.camera.rotation_deg,
+                    mirror_x: false,
+                    source_variant: idx,
+                },
+            );
+            let group_tag = match vp.sync_group {
+                Some(1) => "G1",
+                Some(2) => "G2",
+                Some(_) => "G*",
+                None => "Free",
+            };
+            let caption = format!(
+                "S{} · {} · {:.0}%",
+                idx + 1,
+                group_tag,
+                vp.camera.zoom * 100.0
+            );
+            ctx.canvas.text(
+                &caption,
+                Rect::new(
+                    solved_pane.rect.origin.x + 8.0,
+                    solved_pane.rect.max().y - 20.0,
+                    (solved_pane.rect.size.x - 16.0).max(1.0),
+                    16.0,
+                ),
+                12.0,
+                palette.text_muted,
+                AlignX::Start,
+                AlignY::Center,
+            );
+        }
+
+        for divider in &solved.dividers {
+            let hairline = if divider.is_vertical {
+                Rect::new(
+                    divider.rect.origin.x + (divider.rect.size.x - 1.0) * 0.5,
+                    divider.rect.origin.y,
+                    1.0,
+                    divider.rect.size.y,
+                )
+            } else {
+                Rect::new(
+                    divider.rect.origin.x,
+                    divider.rect.origin.y + (divider.rect.size.y - 1.0) * 0.5,
+                    divider.rect.size.x,
+                    1.0,
+                )
+            };
+            ctx.canvas
+                .rect(hairline, 0.0, palette.card_border, 0, 0.0, 0.0);
+        }
+
+        let summary = if locale.is_zh() {
+            format!(
+                "G1 联动(S1/S2) · G2 独立(S3) · 自由(S4) · 掩码({} 位开启)",
+                [
+                    mask.pan,
+                    mask.zoom,
+                    mask.rotation,
+                    mask.mirror,
+                    mask.tiling,
+                    mask.channel_mode,
+                    mask.filter,
+                    mask.pixel_grid,
+                    mask.backdrop,
+                ]
+                .into_iter()
+                .filter(|b| *b)
+                .count()
+            )
+        } else {
+            format!(
+                "G1 synced (S1/S2) · G2 (S3) · Free (S4) · mask {}/9",
+                [
+                    mask.pan,
+                    mask.zoom,
+                    mask.rotation,
+                    mask.mirror,
+                    mask.tiling,
+                    mask.channel_mode,
+                    mask.filter,
+                    mask.pixel_grid,
+                    mask.backdrop,
+                ]
+                .into_iter()
+                .filter(|b| *b)
+                .count()
+            )
+        };
+        ctx.canvas.text(
+            &summary,
+            footer_rect,
+            12.0,
+            palette.text_muted,
+            AlignX::Start,
+            AlignY::Center,
+        );
+    }
+
+    ctx.control(
+        1,
+        stage_rect,
+        Role::Group,
+        locale.demo_pick("Multi-viewport stage", "多视口舞台"),
+        false,
+    );
+}
+
+pub fn multi_layer_wipe(ctx: &mut DemoCtx<'_, '_>) {
+    let rect = ctx.rect;
+    let palette = *ctx.canvas.palette;
+    let locale = ctx.state.locale;
+
+    let mode_idx = ctx.knob(0).round() as usize;
+    let layer_count = match ctx.knob(1).round() as usize {
+        0 => 2,
+        2 => 4,
+        _ => 3,
+    };
+    let sub_mode_idx = ctx.knob(2).round() as usize;
+    let angle_deg_i = ctx.knob(3).round() as i32;
+
+    let desired_knobs = (mode_idx, layer_count, sub_mode_idx, angle_deg_i);
+    if ctx.state.demo.multi_wipe.synced_knobs.get() != desired_knobs {
+        ctx.state.demo.multi_wipe.synced_knobs.set(desired_knobs);
+        let mut ctrl = ctx.state.demo.multi_wipe.controller.borrow_mut();
+        let mode = match mode_idx {
+            1 => WipeGeometryMode::RadialPie,
+            2 => WipeGeometryMode::ActivePair,
+            _ => WipeGeometryMode::ParallelStripes,
+        };
+        let _ = ctrl.set_layer_count(layer_count);
+        let _ = ctrl.set_mode(mode);
+        let sub_mode = match sub_mode_idx {
+            1 => ActivePairSubMode::onion_skin(0.5),
+            2 => ActivePairSubMode::blink(0.65),
+            _ => ActivePairSubMode::SplitLine,
+        };
+        let _ = ctrl.set_active_pair_sub_mode(sub_mode);
+        let _ = ctrl
+            .state_mut()
+            .set_theta_rad((angle_deg_i as f32).to_radians());
+    }
+
+    ctx.canvas
+        .rect(rect, 8.0, palette.stage_bg, palette.card_border, 1.0, 0.0);
+    let stage_rect = Rect::new(
+        rect.origin.x + 1.0,
+        rect.origin.y + 1.0,
+        (rect.size.x - 2.0).max(1.0),
+        (rect.size.y - 28.0).max(1.0),
+    );
+    ctx.state.demo.multi_wipe.stage_rect.set(stage_rect);
+
+    let ctrl_snapshot = ctx.state.demo.multi_wipe.controller.borrow().clone();
+    let wipe_state = ctrl_snapshot.state();
+    let raw_rect = [
+        stage_rect.origin.x,
+        stage_rect.origin.y,
+        stage_rect.size.x,
+        stage_rect.size.y,
+    ];
+    let layer_clips: Vec<SpatialClipParams> = match wipe_state.mode {
+        WipeGeometryMode::ParallelStripes => {
+            build_parallel_stripe_clips(raw_rect, wipe_state.theta_rad, &wipe_state.splits)
+        }
+        WipeGeometryMode::RadialPie => {
+            build_radial_pie_clips(raw_rect, wipe_state.center_norm, &wipe_state.ray_angles_rad)
+        }
+        WipeGeometryMode::ActivePair => match wipe_state.active_pair_sub_mode {
+            ActivePairSubMode::SplitLine => build_parallel_stripe_clips(
+                raw_rect,
+                wipe_state.theta_rad,
+                &[wipe_state.active_split],
+            ),
+            ActivePairSubMode::OnionSkin { .. } | ActivePairSubMode::Blink { .. } => {
+                vec![SpatialClipParams::none(); 2]
+            }
+        },
+    };
+
+    let layer_fills = [
+        palette.primary_soft,
+        palette.success_soft,
+        palette.warning_soft,
+        palette.secondary_soft,
+    ];
+    let cols = 28usize;
+    let rows = 16usize;
+    let cell_w = stage_rect.size.x / cols as f32;
+    let cell_h = stage_rect.size.y / rows as f32;
+
+    ctx.canvas.begin_clip(stage_rect);
+    for r in 0..rows {
+        for c in 0..cols {
+            let cx = stage_rect.origin.x + (c as f32 + 0.5) * cell_w;
+            let cy = stage_rect.origin.y + (r as f32 + 0.5) * cell_h;
+            let cell_rect = Rect::new(
+                stage_rect.origin.x + c as f32 * cell_w,
+                stage_rect.origin.y + r as f32 * cell_h,
+                cell_w + 0.5,
+                cell_h + 0.5,
+            );
+
+            let (chosen_layer, opacity) = match wipe_state.mode {
+                WipeGeometryMode::ActivePair => match wipe_state.active_pair_sub_mode {
+                    ActivePairSubMode::OnionSkin { opacity } => {
+                        let use_target = (r + c) % 2 == 0;
+                        if use_target {
+                            (wipe_state.target_layer, opacity.max(0.35))
+                        } else {
+                            (wipe_state.base_layer, 0.85)
+                        }
+                    }
+                    ActivePairSubMode::Blink { show_target, .. } => {
+                        let idx = if show_target {
+                            wipe_state.target_layer
+                        } else {
+                            wipe_state.base_layer
+                        };
+                        (idx, 0.9)
+                    }
+                    ActivePairSubMode::SplitLine => {
+                        let cov0 = layer_clips
+                            .first()
+                            .map_or(1.0, |p| evaluate_spatial_clip_params([cx, cy], 1.0, p));
+                        if cov0 >= 0.5 {
+                            (wipe_state.base_layer, 0.9)
+                        } else {
+                            (wipe_state.target_layer, 0.9)
+                        }
+                    }
+                },
+                WipeGeometryMode::ParallelStripes | WipeGeometryMode::RadialPie => {
+                    let mut best = 0usize;
+                    let mut best_cov = -1.0_f32;
+                    for (idx, params) in layer_clips.iter().enumerate() {
+                        let cov = evaluate_spatial_clip_params([cx, cy], 1.0, params);
+                        if cov > best_cov {
+                            best_cov = cov;
+                            best = idx;
+                        }
+                    }
+                    (best, 0.9)
+                }
+            };
+
+            let checker = if (r + c) % 2 == 0 {
+                opacity
+            } else {
+                opacity * 0.78
+            };
+            ctx.canvas
+                .rect_faded(cell_rect, 0.0, layer_fills[chosen_layer % 4], checker);
+        }
+    }
+
+    let overlay_node = ctx.part(1);
+    let overlay_out = paint_multi_layer_wipe_overlay(overlay_node, &ctrl_snapshot, stage_rect);
+    ctx.canvas.control_output(overlay_node, &overlay_out);
+    ctx.canvas.end_clip();
+
+    ctx.control(
+        1,
+        stage_rect,
+        Role::Group,
+        locale.demo_pick("N-image arbitrary-angle clip stage", "N 图任意角度裁剪舞台"),
+        false,
+    );
+
+    let mode_label = match wipe_state.mode {
+        WipeGeometryMode::ParallelStripes => locale.demo_pick("ParallelStripes", "平行条带"),
+        WipeGeometryMode::RadialPie => locale.demo_pick("RadialPie", "径向扇形"),
+        WipeGeometryMode::ActivePair => locale.demo_pick("ActivePair", "基准/目标比对"),
+    };
+    let chrome_state = if ctrl_snapshot.is_resting() {
+        locale.demo_pick("Resting (1px hairline only)", "静止态（仅 1px 发丝线）")
+    } else if ctrl_snapshot.is_dragging() {
+        locale.demo_pick("Dragging", "拖拽中")
+    } else {
+        locale.demo_pick("Proximity hover", "邻近悬停淡入")
+    };
+    let footer = format!(
+        "{} · {}L · {:.0}° · {}",
+        mode_label,
+        wipe_state.layer_count,
+        wipe_state.theta_rad.to_degrees(),
+        chrome_state
+    );
+    ctx.canvas.text(
+        &footer,
+        Rect::new(
+            rect.origin.x + 12.0,
+            rect.max().y - 24.0,
+            (rect.size.x - 24.0).max(1.0),
+            18.0,
+        ),
+        12.0,
+        palette.text_muted,
+        AlignX::Start,
+        AlignY::Center,
     );
 }

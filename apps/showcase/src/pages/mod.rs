@@ -115,7 +115,12 @@ impl CategoryId {
             ],
             Self::Layout => &[PageId::Flex, PageId::Overlays, PageId::DragDrop],
             Self::Collections => &[PageId::ListView, PageId::Assets, PageId::DagTable],
-            Self::Canvas => &[PageId::Viewport, PageId::Marquee, PageId::Undo],
+            Self::Canvas => &[
+                PageId::Viewport,
+                PageId::MultiViewport,
+                PageId::Marquee,
+                PageId::Undo,
+            ],
             Self::Motion => &[PageId::Springs, PageId::A11y],
             Self::Components => &[PageId::Components],
             Self::System => &[
@@ -267,10 +272,11 @@ pub enum PageId {
     Corners,
     PathPicker,
     DagTable,
+    MultiViewport,
 }
 
 impl PageId {
-    pub const ALL: [PageId; 32] = [
+    pub const ALL: [PageId; 33] = [
         PageId::Home,
         PageId::Colors,
         PageId::Typography,
@@ -303,6 +309,7 @@ impl PageId {
         PageId::Corners,
         PageId::PathPicker,
         PageId::DagTable,
+        PageId::MultiViewport,
     ];
 
     #[must_use]
@@ -341,6 +348,7 @@ impl PageId {
             Self::Corners => 29,
             Self::PathPicker => 30,
             Self::DagTable => 31,
+            Self::MultiViewport => 32,
         }
     }
 
@@ -366,7 +374,7 @@ impl PageId {
             }
             Self::Flex | Self::Overlays | Self::DragDrop => CategoryId::Layout,
             Self::ListView | Self::Assets | Self::DagTable => CategoryId::Collections,
-            Self::Viewport | Self::Marquee | Self::Undo => CategoryId::Canvas,
+            Self::Viewport | Self::MultiViewport | Self::Marquee | Self::Undo => CategoryId::Canvas,
             Self::Springs | Self::A11y | Self::Telemetry => CategoryId::Motion,
             Self::Components => CategoryId::Components,
             Self::Systems
@@ -402,6 +410,7 @@ impl PageId {
             Self::Assets => collections::ASSETS_INFO,
             Self::DagTable => dag_table::DAG_TABLE_INFO,
             Self::Viewport => canvas::VIEWPORT_INFO,
+            Self::MultiViewport => canvas::MULTI_VIEWPORT_INFO,
             Self::Marquee => canvas::MARQUEE_INFO,
             Self::Undo => canvas::UNDO_INFO,
             Self::Springs => motion::SPRINGS_INFO,
@@ -525,6 +534,11 @@ impl PageId {
                 "视口与四叉树",
                 "带松散四叉树空间索引的无界画布：滚轮缩放、拖拽平移，仅向渲染器提交相交分块。",
             ),
+            Self::MultiViewport => (
+                "多视口编排、同步组与 N 图裁剪",
+                "多视口与裁剪",
+                "单数据源多视口、多同步组对比与 N 图任意角度空间裁剪验收场景：静止态仅保留 1px 中性发丝线，悬停邻近区域平滑淡入手柄与旋转环。",
+            ),
             Self::Marquee => (
                 "框选与智能对齐参考线",
                 "框选与磁吸",
@@ -619,6 +633,7 @@ impl PageId {
             Self::Assets => collections::ASSET_EXAMPLES,
             Self::DagTable => dag_table::DAG_TABLE_EXAMPLES,
             Self::Viewport => canvas::VIEWPORT_EXAMPLES,
+            Self::MultiViewport => canvas::MULTI_VIEWPORT_EXAMPLES,
             Self::Marquee => canvas::MARQUEE_EXAMPLES,
             Self::Undo => canvas::UNDO_EXAMPLES,
             Self::Springs => motion::SPRING_EXAMPLES,
@@ -657,6 +672,9 @@ impl PageId {
             Self::Assets => "资产网格 缩略图 材质球 着色器",
             Self::DagTable => "泳道图 拓扑 流水线 徽标折叠 虚拟表格 dag lane table badge strip",
             Self::Viewport => "无限画布 视口 四叉树",
+            Self::MultiViewport => {
+                "多视口 分屏 同步组 任意角度 卷帘 扇形 空间裁剪 multi viewport sync wipe"
+            }
             Self::Marquee => "框选 对齐吸附",
             Self::Undo => "撤销 重做 历史栈",
             Self::Springs => "弹簧动画 缓动物理",
@@ -1732,6 +1750,8 @@ pub enum DemoKind {
     VirtualList { metrics: bool },
     AssetGrid,
     Viewport { quadtree: bool },
+    MultiViewportStage { multi_source: bool },
+    MultiLayerWipe,
     Marquee { snapping: bool },
     Undo,
     Springs { easing: bool },
@@ -2001,6 +2021,20 @@ impl ExampleDef {
                 "四叉树空间索引覆盖层 (Quadtree Overlay)",
                 "直接可视化松散四叉树空间划分：每一层级将分块四等分，直至达到深度预算。",
             ),
+            DemoKind::MultiViewportStage {
+                multi_source: false,
+            } => (
+                "单数据源多视口与作用域策略 (Single-Source Multi-Viewport)",
+                "同一画布源共享于多个视口：场景级平铺/镜像与视口级旋转/通道/滤镜按作用域策略实时合成。",
+            ),
+            DemoKind::MultiViewportStage { multi_source: true } => (
+                "多数据源与多同步组对比 (Multi-Source Sync Groups)",
+                "多同步组并行隔离：A 组按配置掩码与缩放空间联动，B 组保持独立视角，无多余顶部栏干扰。",
+            ),
+            DemoKind::MultiLayerWipe => (
+                "N 图任意角度空间裁剪与极简覆盖层 (N-Image Arbitrary-Angle Clip)",
+                "支持平行条带、径向扇形与基准/目标比对三种几何模式；静止态仅显 1px 发丝线，悬停或拖拽分割线平滑淡入手柄与旋转环。",
+            ),
             DemoKind::Marquee { snapping: false } => (
                 "矩形框选 (Box Selection)",
                 "在舞台空白处拖拽拉出框选矩形，中心点落在框内的节点将在释放时被选中。",
@@ -2234,6 +2268,10 @@ pub fn render_demo(ctx: &mut DemoCtx<'_, '_>, demo: DemoKind) {
         DemoKind::VirtualList { metrics } => collections::virtual_list(ctx, metrics),
         DemoKind::AssetGrid => collections::asset_grid(ctx),
         DemoKind::Viewport { quadtree } => canvas::viewport(ctx, quadtree),
+        DemoKind::MultiViewportStage { multi_source } => {
+            canvas::multi_viewport_stage(ctx, multi_source)
+        }
+        DemoKind::MultiLayerWipe => canvas::multi_layer_wipe(ctx),
         DemoKind::Marquee { snapping } => canvas::marquee(ctx, snapping),
         DemoKind::Undo => canvas::undo(ctx),
         DemoKind::Springs { easing } => motion::springs(ctx, easing),

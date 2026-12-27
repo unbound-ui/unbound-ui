@@ -826,6 +826,26 @@ pub struct DemoState {
     pub workspace_spaces: WorkspaceSpacesDemoState,
     pub panel_stack: PanelStackDemoState,
     pub resizable_popups: ResizablePopupDemoState,
+    pub multi_wipe: MultiLayerWipeDemoState,
+}
+
+#[derive(Clone, Debug)]
+pub struct MultiLayerWipeDemoState {
+    pub controller: RefCell<unbound_ui::widgets::MultiLayerWipeController>,
+    pub stage_rect: Cell<Rect>,
+    pub synced_knobs: Cell<(usize, usize, usize, i32)>,
+}
+
+impl Default for MultiLayerWipeDemoState {
+    fn default() -> Self {
+        let mut ctrl = unbound_ui::widgets::MultiLayerWipeController::new(3);
+        let _ = ctrl.state_mut().set_theta_rad(15.0_f32.to_radians());
+        Self {
+            controller: RefCell::new(ctrl),
+            stage_rect: Cell::new(Rect::ZERO),
+            synced_knobs: Cell::new((0, 3, 0, 15)),
+        }
+    }
 }
 
 impl Default for DemoState {
@@ -922,6 +942,7 @@ impl Default for DemoState {
             workspace_spaces: WorkspaceSpacesDemoState::default(),
             panel_stack: PanelStackDemoState::default(),
             resizable_popups: ResizablePopupDemoState::default(),
+            multi_wipe: MultiLayerWipeDemoState::default(),
         }
     }
 }
@@ -2037,6 +2058,12 @@ impl GalleryState {
         }
         if self.demo.presence_split.step(dt) {
             moving = true;
+        }
+        if self.active_page == PageId::MultiViewport {
+            let step = self.demo.multi_wipe.controller.borrow_mut().tick(dt);
+            if step.changed || step.needs_tick {
+                moving = true;
+            }
         }
         if self.list_transitions.borrow_mut().step(dt) {
             moving = true;
