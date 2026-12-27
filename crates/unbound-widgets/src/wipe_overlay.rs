@@ -1,6 +1,8 @@
 use core::f32::consts::{PI, TAU};
 
+use accesskit::Role;
 use serde::{Deserialize, Serialize};
+use unbound_a11y::A11yNode;
 use unbound_gpu::data::{
     GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement, pack_rgba8,
 };
@@ -1287,6 +1289,17 @@ pub fn paint_multi_layer_wipe_overlay_spec(
             }
         }
     }
+
+    let mode_label = match spec.state.mode {
+        WipeGeometryMode::ParallelStripes => "Multi-layer parallel stripe wipe overlay",
+        WipeGeometryMode::RadialPie => "Multi-layer radial pie wipe overlay",
+        WipeGeometryMode::ActivePair => match spec.state.active_pair_sub_mode {
+            ActivePairSubMode::SplitLine => "Active-pair split line wipe overlay",
+            ActivePairSubMode::OnionSkin { .. } => "Active-pair onion skin overlay",
+            ActivePairSubMode::Blink { .. } => "Active-pair blink overlay",
+        },
+    };
+    out.a11y = Some(A11yNode::new(Role::Group, mode_label, spec.stage_rect));
 
     out
 }
