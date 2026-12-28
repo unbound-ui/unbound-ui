@@ -1718,7 +1718,8 @@ impl<A: Application> WindowedRunner<A> {
 
     #[must_use]
     pub(crate) fn should_exit_zombie_now(&self) -> bool {
-        !self.deferred_reveal.is_pending()
+        !(self.deferred_show_on_first_frame && !self.first_frame_presented)
+            && !self.deferred_reveal.is_pending()
             && !self.deferred_hide.is_pending()
             && !self.content_shield.requires_high_priority_redraw()
             && self
@@ -2779,9 +2780,7 @@ impl<A: Application> WindowedRunner<A> {
                     self.runtime.invoke_on_app_exit();
                     return true;
                 }
-                let zombie_exit = self
-                    .residency
-                    .should_exit_zombie(self.runtime.has_live_tray());
+                let zombie_exit = self.should_exit_zombie_now();
                 if zombie_exit {
                     self.runtime.invoke_on_app_exit();
                 }
@@ -2814,9 +2813,7 @@ impl<A: Application> WindowedRunner<A> {
             self.runtime.invalidate();
         }
 
-        let zombie_exit = self
-            .residency
-            .should_exit_zombie(self.runtime.has_live_tray());
+        let zombie_exit = self.should_exit_zombie_now();
         if zombie_exit {
             self.runtime.invoke_on_app_exit();
         }
@@ -7016,5 +7013,48 @@ mod tests {
         assert!(runner.win32_dcomp_window_enabled);
         assert!(runner.deferred_show_on_first_frame);
         assert!(!runner.residency.is_visible());
+    }
+
+    #[test]
+    fn window_runner_deferred_show_on_first_frame_guards_zombie_exit_until_present() {
+        let config = WindowConfig {
+            visible: true,
+            win32_no_redirection_bitmap: false,
+            ..Default::default()
+        };
+        let mut runner = WindowedRunner::with_host_capabilities(
+            DummyApp,
+            &config,
+            crate::host_capabilities::HostCapabilities::desktop_app(),
+        )
+        .with_startup_warmup(crate::startup_warmup::WindowedStartupWarmup {
+            startup_trace: crate::startup_trace::StartupTrace::disabled(),
+            preloaded_font_db: None,
+            preloaded_gpu: None,
+            preloaded_gpu_ready: None,
+            deferred_show: true,
+            win32_dcomp_window_enabled: false,
+        });
+        let mut state = PlatformState::new(
+            &config,
+            Extent::new(800, 600),
+            PresentWaitPolicy::from_extensions(&[]),
+        );
+
+        assert!(!runner.runtime.has_live_tray());
+        assert!(runner.deferred_show_on_first_frame);
+        assert!(!runner.first_frame_presented);
+        assert!(!runner.residency.is_visible());
+        assert!(!runner.should_exit_zombie_now());
+        assert!(!runner.step_tray_residency_headless(&mut state));
+
+        runner.first_frame_presented = true;
+        runner.deferred_show_on_first_frame = false;
+        runner.residency.set_visible(true);
+        assert!(!runner.should_exit_zombie_now());
+
+        runner.residency.set_visible(false);
+        assert!(runner.should_exit_zombie_now());
+        assert!(runner.step_tray_residency_headless(&mut state));
     }
 }
