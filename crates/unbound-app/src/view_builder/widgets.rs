@@ -5403,7 +5403,7 @@ impl<'a> ViewBuilder<'a> {
                                     .border(u32::from(unbound_theme::Token::ACCENT.raw()), 1.0);
                             }
 
-                            let mut build_header_row = |row: &mut ViewBuilder<'_>| {
+                            let build_header_row = |row: &mut ViewBuilder<'_>| {
                                 row.focus_scope(FocusScope::new(header_row_scope_id), |row| {
                                     let mut main_desc = RawNodeDesc::container()
                                         .flex_grow(1.0)

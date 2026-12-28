@@ -447,10 +447,6 @@ fn row_widgets_default_to_default_cursor_and_keep_direct_actions_pointer() {
         DataColumnSpec, GenericDataTableDesc, emit_generic_data_table,
     };
     use unbound_widgets::grid_view::{GridViewDesc, emit_grid_view};
-    use unbound_widgets::{
-        DagInputNode, DagLayoutEngine, DagNodeId, DagTableDesc, DagTableRow, DagTableState,
-        RowEmphasis, emit_dag_table,
-    };
     use unbound_widgets::items_view::{ItemsViewDesc, emit_items_view};
     use unbound_widgets::list_box::{ListBoxDesc, emit_list_box};
     use unbound_widgets::scroll::ScrollPersistence;
@@ -462,6 +458,10 @@ fn row_widgets_default_to_default_cursor_and_keep_direct_actions_pointer() {
     use unbound_widgets::virtual_grid::{VirtualGridDesc, VirtualGridState, emit_virtual_grid};
     use unbound_widgets::virtual_masonry::{
         VirtualMasonryDesc, VirtualMasonryState, emit_virtual_masonry,
+    };
+    use unbound_widgets::{
+        DagInputNode, DagLayoutEngine, DagNodeId, DagTableDesc, DagTableRow, DagTableState,
+        RowEmphasis, emit_dag_table,
     };
 
     let rect = Rect::new(0.0, 0.0, 400.0, 240.0);
@@ -691,4 +691,3 @@ fn row_widgets_default_to_default_cursor_and_keep_direct_actions_pointer() {
         Some(CursorKind::Default)
     );
 }
-

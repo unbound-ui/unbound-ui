@@ -727,4 +727,3 @@ fn split_pane_idle_visible_defaults_true_and_hides_chrome_when_disabled() {
         "default split pane must remain visible when idle"
     );
 }
-

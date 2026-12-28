@@ -2698,7 +2698,9 @@ fn hover_only_header_reserves_height_and_toggles_hit_focus_without_layout_jitter
     let splitter_key = unbound_app::panel_stack_splitter_key(STACK_KEY, "alpha", "beta");
 
     let idle_item_rect = rt.widget_rect(item_key).expect("alpha item rect at rest");
-    let idle_row_rect = rt.widget_rect(row_key).expect("alpha header row rect at rest");
+    let idle_row_rect = rt
+        .widget_rect(row_key)
+        .expect("alpha header row rect at rest");
     let idle_body_rect = rt.widget_rect(body_key).expect("alpha body rect at rest");
     assert!(
         idle_row_rect.height() > 0.0,
@@ -2744,7 +2746,11 @@ fn hover_only_header_reserves_height_and_toggles_hit_focus_without_layout_jitter
 
     let hovered_row_flags = rt
         .world()
-        .get(rt.world().find_key(row_key).expect("hovered header row node"))
+        .get(
+            rt.world()
+                .find_key(row_key)
+                .expect("hovered header row node"),
+        )
         .expect("hovered header row data")
         .desc
         .flags;
@@ -2753,7 +2759,11 @@ fn hover_only_header_reserves_height_and_toggles_hit_focus_without_layout_jitter
 
     let hovered_main_flags = rt
         .world()
-        .get(rt.world().find_key(main_key).expect("hovered header main node"))
+        .get(
+            rt.world()
+                .find_key(main_key)
+                .expect("hovered header main node"),
+        )
         .expect("hovered header main data")
         .desc
         .flags;

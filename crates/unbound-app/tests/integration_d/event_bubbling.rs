@@ -969,7 +969,7 @@ fn cross_child_double_click_bubbles_while_isolated_control_stops() {
     rt.frame(0.6);
     rt.pointer_down(btn_center, PointerButton::Left);
     rt.pointer_up(btn_center, PointerButton::Left);
-    rt.frame(0.65);
+    rt.frame(0.05);
     rt.pointer_down(btn_center, PointerButton::Left);
     rt.pointer_up(btn_center, PointerButton::Left);
     assert_eq!(
