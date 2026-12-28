@@ -10,6 +10,7 @@ pub mod presets;
 pub mod settings_model;
 pub mod snapping;
 pub mod surface;
+pub mod theme_file;
 pub mod transition;
 pub mod typography;
 pub mod validation;
@@ -83,6 +84,13 @@ pub use settings_model::{
 pub use snapping::{edge_screen, edge_screen_snapped, jitter, snap_error, snap_screen};
 pub use surface::{
     OverlayElevationTier, SurfaceOverride, SurfaceRecipe, SurfaceRole, SurfaceStyle,
+};
+pub use theme_file::{
+    CURRENT_THEME_SCHEMA_VERSION, DIAG_THEME_FILE_INVALID_OVERRIDE,
+    DIAG_THEME_FILE_SCHEMA_MISMATCH, DIAG_THEME_FILE_UNKNOWN_TOKEN, FloatingMetricsPatch,
+    ResolvedTheme, ThemeFile, ThemeFileError, ThemeIntents, ThemeMeta, ThemeOverlayPatch,
+    ThemeResolveContext, from_json_str, parse_token_name, resolve_theme_file,
+    to_json_string_pretty, validate_theme_file,
 };
 pub use transition::{
     DEFAULT_THEME_TRANSITION_DURATION_SECS, ThemeTransition, ThemeTransitionConfig,
