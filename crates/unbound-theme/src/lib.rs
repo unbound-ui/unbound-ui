@@ -2,6 +2,7 @@ pub mod cascade;
 pub mod corner;
 pub mod date_time_format;
 pub mod dirty_flags;
+pub mod editor_session;
 pub mod floating_metrics;
 pub mod floating_surface;
 pub mod locale;
@@ -37,6 +38,11 @@ pub use date_time_format::{
     parse_rfc3339, set_global_date_time_format, weekday_long_name, weekday_short_name,
 };
 pub use dirty_flags::{ResolvedThemeSnapshot, ThemeDirtyFlags, diff_resolved_theme};
+pub use editor_session::{
+    DEFAULT_EDITOR_HISTORY_LIMIT, DEFAULT_SLIDER_COALESCE_WINDOW_MS, ThemeCommitSnapshot,
+    ThemeEditOutcome, ThemeEditorSession, ThemeImportError, ThemeImportOutcome, ThemeSafeFix,
+    ThemeSafeFixAction, sanitize_theme_file_for_import,
+};
 pub use floating_metrics::{
     FLOATING_MAX_CTRL_HEIGHT, FLOATING_MAX_DOCK_WIDTH, FLOATING_MAX_DPI_SCALE,
     FLOATING_MAX_PANEL_WIDTH, FLOATING_MAX_SEG_HEIGHT, FLOATING_MAX_SPACING,

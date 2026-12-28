@@ -10,6 +10,10 @@ use serde_json::Value;
 use unbound_settings_core::{
     MigrationError, MigrationPipeline, MigrationReport, SettingsStore, StoreError,
 };
+use unbound_theme::{
+    CURRENT_THEME_SCHEMA_VERSION, ThemeDiagnostics, ThemeEditorSession, ThemeFile, ThemeMeta,
+    ThemeResolveContext, ThemeSet, sanitize_theme_file_for_import,
+};
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum SettingsFormat {
@@ -639,5 +643,365 @@ fn toml_to_json_value(value: toml::Value) -> Value {
             }
             Value::Object(map)
         }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FloatingThemeLoadStatus {
+    CreatedDefault,
+    Loaded,
+    RecoveredFromCorrupt {
+        corrupt_backup_path: PathBuf,
+        reason: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FloatingThemeLoadResult {
+    pub theme_file: ThemeFile,
+    pub status: FloatingThemeLoadStatus,
+    pub diagnostics: ThemeDiagnostics,
+    pub was_clamped: bool,
+}
+
+pub struct FloatingThemePersistence {
+    path: PathBuf,
+    future_version_guard: Mutex<Option<(u32, u32)>>,
+}
+
+impl fmt::Debug for FloatingThemePersistence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FloatingThemePersistence")
+            .field("path", &self.path)
+            .field("write_protected", &self.is_write_protected())
+            .finish()
+    }
+}
+
+impl FloatingThemePersistence {
+    #[must_use]
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            future_version_guard: Mutex::new(None),
+        }
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    #[must_use]
+    pub fn corrupt_backup_path(&self) -> PathBuf {
+        sibling_path_with_suffix(&self.path, ".corrupt")
+    }
+
+    #[must_use]
+    pub fn is_write_protected(&self) -> bool {
+        self.future_version_guard
+            .lock()
+            .is_ok_and(|guard| guard.is_some())
+    }
+
+    pub fn load(
+        &self,
+        base_theme_set: &ThemeSet,
+        ctx: ThemeResolveContext,
+    ) -> Result<FloatingThemeLoadResult, PersistenceError> {
+        let raw = match fs::read_to_string(&self.path) {
+            Ok(content) => content,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                let default_file = ThemeFile::new(ThemeMeta::new("default", "Default"));
+                let (_, diagnostics, _) =
+                    sanitize_theme_file_for_import(&default_file, base_theme_set, ctx);
+                return Ok(FloatingThemeLoadResult {
+                    theme_file: default_file,
+                    status: FloatingThemeLoadStatus::CreatedDefault,
+                    diagnostics,
+                    was_clamped: false,
+                });
+            }
+            Err(err) => return Err(PersistenceError::Io(err)),
+        };
+
+        let parsed = match ThemeFile::from_json_str(&raw) {
+            Ok(file) => file,
+            Err(err) => {
+                let status = self.quarantine_corrupt_file(&raw, err.to_string())?;
+                let default_file = ThemeFile::new(ThemeMeta::new("default", "Default"));
+                let (_, diagnostics, _) =
+                    sanitize_theme_file_for_import(&default_file, base_theme_set, ctx);
+                return Ok(FloatingThemeLoadResult {
+                    theme_file: default_file,
+                    status,
+                    diagnostics,
+                    was_clamped: false,
+                });
+            }
+        };
+
+        if parsed.schema_version > CURRENT_THEME_SCHEMA_VERSION {
+            self.latch_future_version(parsed.schema_version, CURRENT_THEME_SCHEMA_VERSION);
+            return Err(PersistenceError::FutureSchemaVersion {
+                found: parsed.schema_version,
+                current: CURRENT_THEME_SCHEMA_VERSION,
+            });
+        }
+        if parsed.schema_version == 0 {
+            let status = self.quarantine_corrupt_file(
+                &raw,
+                "floating theme schema_version cannot be 0".to_owned(),
+            )?;
+            let default_file = ThemeFile::new(ThemeMeta::new("default", "Default"));
+            let (_, diagnostics, _) =
+                sanitize_theme_file_for_import(&default_file, base_theme_set, ctx);
+            return Ok(FloatingThemeLoadResult {
+                theme_file: default_file,
+                status,
+                diagnostics,
+                was_clamped: false,
+            });
+        }
+
+        let (sanitized, diagnostics, was_clamped) =
+            sanitize_theme_file_for_import(&parsed, base_theme_set, ctx);
+        Ok(FloatingThemeLoadResult {
+            theme_file: sanitized,
+            status: FloatingThemeLoadStatus::Loaded,
+            diagnostics,
+            was_clamped,
+        })
+    }
+
+    pub fn save_theme_file(
+        &self,
+        file: &ThemeFile,
+        revision: u64,
+    ) -> Result<PersistenceWriteReport, PersistenceError> {
+        self.check_future_version_guard()?;
+        if file.schema_version > CURRENT_THEME_SCHEMA_VERSION {
+            return Err(PersistenceError::FutureSchemaVersion {
+                found: file.schema_version,
+                current: CURRENT_THEME_SCHEMA_VERSION,
+            });
+        }
+        self.verify_existing_disk_version(CURRENT_THEME_SCHEMA_VERSION)?;
+
+        let encoded = file
+            .to_json_string_pretty()
+            .map_err(|err| PersistenceError::Codec(err.to_string()))?;
+        let bytes = encoded.as_bytes();
+        write_bytes_atomic(&self.path, bytes)?;
+        Ok(PersistenceWriteReport {
+            revision,
+            bytes_written: bytes.len(),
+        })
+    }
+
+    pub fn commit_and_save_session(
+        &self,
+        session: &mut ThemeEditorSession,
+    ) -> Result<PersistenceWriteReport, PersistenceError> {
+        let target_rev = session.draft_rev();
+        let report = self.save_theme_file(session.draft(), target_rev)?;
+        let committed = session.apply();
+        Ok(PersistenceWriteReport {
+            revision: committed.committed_rev,
+            bytes_written: report.bytes_written,
+        })
+    }
+
+    fn latch_future_version(&self, found: u32, current: u32) {
+        if let Ok(mut guard) = self.future_version_guard.lock() {
+            *guard = Some((found, current));
+        }
+    }
+
+    fn check_future_version_guard(&self) -> Result<(), PersistenceError> {
+        if let Ok(guard) = self.future_version_guard.lock()
+            && let Some((found, current)) = *guard
+        {
+            return Err(PersistenceError::FutureSchemaVersion { found, current });
+        }
+        Ok(())
+    }
+
+    fn verify_existing_disk_version(&self, max_supported: u32) -> Result<(), PersistenceError> {
+        let raw = match fs::read_to_string(&self.path) {
+            Ok(content) => content,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => return Ok(()),
+        };
+        let Ok(doc) = serde_json::from_str::<Value>(&raw) else {
+            return Ok(());
+        };
+        if let Some(found_u64) = doc.get("schema_version").and_then(Value::as_u64)
+            && let Ok(found) = u32::try_from(found_u64)
+            && found > max_supported
+        {
+            self.latch_future_version(found, max_supported);
+            return Err(PersistenceError::FutureSchemaVersion {
+                found,
+                current: max_supported,
+            });
+        }
+        Ok(())
+    }
+
+    fn quarantine_corrupt_file(
+        &self,
+        raw: &str,
+        reason: String,
+    ) -> io::Result<FloatingThemeLoadStatus> {
+        let corrupt_path = self.corrupt_backup_path();
+        if fs::rename(&self.path, &corrupt_path).is_err() {
+            write_bytes_atomic(&corrupt_path, raw.as_bytes())?;
+            let _ = fs::remove_file(&self.path);
+        }
+        Ok(FloatingThemeLoadStatus::RecoveredFromCorrupt {
+            corrupt_backup_path: corrupt_path,
+            reason,
+        })
+    }
+}
+
+#[cfg(test)]
+mod floating_theme_persistence_tests {
+    use super::*;
+    use unbound_theme::{
+        AccessibilityContext, CornerContext, FLOATING_BLUR_MAX, FLOATING_SURFACE_OPACITY_MIN,
+        ThemeKind,
+    };
+
+    fn unique_temp_path(name: &str) -> PathBuf {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let id = SEQ.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir()
+            .join(format!(
+                "unbound_ui_theme_persist_{}_{id}",
+                std::process::id()
+            ))
+            .join(name)
+    }
+
+    fn test_ctx() -> ThemeResolveContext {
+        ThemeResolveContext::new(
+            AccessibilityContext::new(ThemeKind::Dark, true),
+            CornerContext::default(),
+            1.0,
+        )
+    }
+
+    #[test]
+    fn commit_and_save_session_writes_atomically_and_reloads() {
+        let path = unique_temp_path("floating_theme.json");
+        let persistence = FloatingThemePersistence::new(&path);
+        let base = ThemeSet::default_set();
+        let ctx = test_ctx();
+
+        let initial = persistence
+            .load(&base, ctx)
+            .expect("missing file creates default");
+        assert_eq!(initial.status, FloatingThemeLoadStatus::CreatedDefault);
+
+        let mut session = ThemeEditorSession::new(initial.theme_file, base.clone(), ctx);
+        let _ = session.edit_draft(|draft| {
+            draft.overlays.blur_radius = Some(28.0);
+            draft.overlays.surface_opacity = Some(0.76);
+        });
+        assert!(session.has_uncommitted_changes());
+
+        let report = persistence
+            .commit_and_save_session(&mut session)
+            .expect("atomic commit save should succeed");
+        assert_eq!(report.revision, session.committed_rev());
+        assert!(report.bytes_written > 0);
+        assert!(!session.has_uncommitted_changes());
+
+        let reloaded = persistence.load(&base, ctx).expect("reload should succeed");
+        assert_eq!(reloaded.status, FloatingThemeLoadStatus::Loaded);
+        assert!(!reloaded.was_clamped);
+        assert_eq!(reloaded.theme_file.overlays.blur_radius, Some(28.0));
+        assert_eq!(reloaded.theme_file.overlays.surface_opacity, Some(0.76));
+
+        let _ = fs::remove_dir_all(path.parent().expect("temp parent"));
+    }
+
+    #[test]
+    fn load_clamps_out_of_range_values_and_quarantines_corrupt_json() {
+        let path = unique_temp_path("clamped_theme.json");
+        let persistence = FloatingThemePersistence::new(&path);
+        let base = ThemeSet::default_set();
+        let ctx = test_ctx();
+
+        let out_of_range = r#"{
+            "schema_version": 1,
+            "meta": {"id": "wild", "name": "Wild"},
+            "overlays": {"blur_radius": 999.0, "surface_opacity": 0.01}
+        }"#;
+        write_bytes_atomic(&path, out_of_range.as_bytes()).expect("write fixture");
+
+        let loaded = persistence
+            .load(&base, ctx)
+            .expect("clamped load should succeed");
+        assert_eq!(loaded.status, FloatingThemeLoadStatus::Loaded);
+        assert!(loaded.was_clamped);
+        assert_eq!(
+            loaded.theme_file.overlays.blur_radius,
+            Some(FLOATING_BLUR_MAX)
+        );
+        assert_eq!(
+            loaded.theme_file.overlays.surface_opacity,
+            Some(FLOATING_SURFACE_OPACITY_MIN)
+        );
+
+        write_bytes_atomic(&path, b"{ broken json").expect("write corrupt fixture");
+        let recovered = persistence
+            .load(&base, ctx)
+            .expect("corrupt load should recover");
+        assert!(matches!(
+            recovered.status,
+            FloatingThemeLoadStatus::RecoveredFromCorrupt { .. }
+        ));
+        assert!(persistence.corrupt_backup_path().exists());
+
+        let _ = fs::remove_dir_all(path.parent().expect("temp parent"));
+    }
+
+    #[test]
+    fn future_schema_version_latches_write_protection_without_mutating_session() {
+        let path = unique_temp_path("future_theme.json");
+        let persistence = FloatingThemePersistence::new(&path);
+        let base = ThemeSet::default_set();
+        let ctx = test_ctx();
+
+        let future = r#"{"schema_version": 99, "meta": {"id": "v99", "name": "Future"}}"#;
+        write_bytes_atomic(&path, future.as_bytes()).expect("write future fixture");
+
+        let load_err = persistence
+            .load(&base, ctx)
+            .expect_err("future schema must fail");
+        assert!(matches!(
+            load_err,
+            PersistenceError::FutureSchemaVersion { found: 99, .. }
+        ));
+        assert!(persistence.is_write_protected());
+
+        let mut session =
+            ThemeEditorSession::new(ThemeFile::new(ThemeMeta::new("local", "Local")), base, ctx);
+        let _ = session.edit_draft(|draft| {
+            draft.overlays.blur_radius = Some(30.0);
+        });
+        let save_err = persistence
+            .commit_and_save_session(&mut session)
+            .expect_err("write protection must block commit");
+        assert!(matches!(
+            save_err,
+            PersistenceError::FutureSchemaVersion { found: 99, .. }
+        ));
+        assert!(session.has_uncommitted_changes());
+
+        let _ = fs::remove_dir_all(path.parent().expect("temp parent"));
     }
 }

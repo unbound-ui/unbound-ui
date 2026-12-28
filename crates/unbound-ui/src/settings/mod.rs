@@ -14,7 +14,8 @@ pub use controller::{
     SettingsController, SoftRestartHandler, WriteUrgency,
 };
 pub use persistence::{
-    FileSettingsPersistence, InMemorySettingsPersistence, LoadStatus, PersistenceError,
+    FileSettingsPersistence, FloatingThemeLoadResult, FloatingThemeLoadStatus,
+    FloatingThemePersistence, InMemorySettingsPersistence, LoadStatus, PersistenceError,
     PersistenceLoadResult, PersistenceWriteReport, SettingsFormat, SettingsPersistenceBackend,
     SettingsSnapshot, sibling_path_with_suffix, write_bytes_atomic,
 };
