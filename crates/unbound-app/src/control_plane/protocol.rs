@@ -13,6 +13,18 @@ use crate::gesture_session::GestureTermination;
 use crate::testing::DesktopCompositeMetadata;
 
 pub const TEST_INJECTORS_DISABLED_CODE: &str = "test_injectors_disabled_in_release";
+pub const JSON_RPC_ERR_REVISION_CONFLICT: i32 = -32009;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilityErrorPayload {
+    pub code: String,
+    pub error: String,
+    pub json_rpc_code: i32,
+    pub retryable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<serde_json::Value>,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1205,5 +1217,19 @@ mod tests {
         )
         .expect("deserialize PerfVramResourcesResponse");
         assert_eq!(vram_resp_rt, vram_resp);
+
+        assert_eq!(super::JSON_RPC_ERR_REVISION_CONFLICT, -32009);
+        let cap_err = super::CapabilityErrorPayload {
+            code: "revision_conflict".to_owned(),
+            error: "stale revision".to_owned(),
+            json_rpc_code: super::JSON_RPC_ERR_REVISION_CONFLICT,
+            retryable: true,
+            details: Some(serde_json::json!({ "expected": 1, "actual": 2 })),
+        };
+        let cap_err_rt: super::CapabilityErrorPayload = serde_json::from_str(
+            &serde_json::to_string(&cap_err).expect("serialize CapabilityErrorPayload"),
+        )
+        .expect("deserialize CapabilityErrorPayload");
+        assert_eq!(cap_err_rt, cap_err);
     }
 }

@@ -4330,3 +4330,434 @@ fn issue_2974_application_app_context_capability_hooks_and_builtin_lifecycle_sui
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn fg_m4_mcp_schema_declared_expected_revision_and_validation() {
+    use std::sync::atomic::AtomicU64;
+    use unbound_app::capability::{
+        CapabilityError, CapabilityHandler, CapabilitySpec, InvocationContext,
+    };
+    use unbound_app::control_plane::{
+        CapabilityErrorPayload, CommandRisk, JSON_RPC_ERR_REVISION_CONFLICT,
+    };
+
+    struct ThemePatchHandler {
+        current_revision: AtomicU64,
+    }
+
+    impl CapabilityHandler for ThemePatchHandler {
+        fn invoke(&self, ctx: &InvocationContext, params: Value) -> Result<Value, CapabilityError> {
+            let actual = self.current_revision.load(Ordering::SeqCst);
+            if let Some(expected) = ctx.expected_revision
+                && expected != actual
+            {
+                return Err(CapabilityError::revision_conflict(
+                    "stale theme revision",
+                    Some(expected),
+                    Some(actual),
+                ));
+            }
+            let next = actual + 1;
+            self.current_revision.store(next, Ordering::SeqCst);
+            Ok(json!({
+                "revision": next,
+                "ctxExpectedRevision": ctx.expected_revision,
+                "paramExpectedRevision": params.get("expected_revision").cloned().unwrap_or(Value::Null),
+                "accent": params.get("accent").cloned().unwrap_or(Value::Null),
+            }))
+        }
+    }
+
+    let dir = temp_runtime_dir("fg_m4_mcp_expected_rev");
+    let cfg = ControlPlaneConfig::default()
+        .with_app_name("fg-m4-mcp-rev")
+        .with_policy(ControlPlanePolicy::Enabled)
+        .with_transport(ControlPlaneTransport::LoopbackHttp)
+        .with_no_auth(true)
+        .with_runtime_dir(dir.clone());
+    let gw = ControlPlaneGateway::start(cfg).expect("start gateway");
+    gw.mcp_policy()
+        .enable_tier(unbound_mcp::McpCapabilityTier::Write);
+    let addr = gw.tcp_addr().expect("tcp addr").to_string();
+
+    gw.register_capability(
+        CapabilitySpec::new(
+            "theme.patch",
+            "Patch theme tokens with explicit expected_revision schema property",
+            CommandRisk::Mutating,
+            json!({
+                "type": "object",
+                "properties": {
+                    "accent": { "type": "string" },
+                    "expected_revision": { "type": "integer", "minimum": 0 }
+                },
+                "required": ["accent"]
+            }),
+        )
+        .expect("theme.patch spec"),
+        Arc::new(ThemePatchHandler {
+            current_revision: AtomicU64::new(5),
+        }),
+    )
+    .expect("register theme.patch");
+
+    let (st_ok, body_ok) = raw_http_request(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        None,
+        Some(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"theme_patch","arguments":{"accent":"teal","expected_revision":5}}}"#,
+        ),
+    );
+    assert_eq!(st_ok, 200, "theme_patch ok call failed: {body_ok}");
+    let ok_rpc: Value = serde_json::from_str(&body_ok).expect("parse ok rpc");
+    assert_ne!(ok_rpc["result"]["isError"], json!(true));
+    let ok_payload: Value = serde_json::from_str(
+        ok_rpc["result"]["content"][0]["text"]
+            .as_str()
+            .expect("ok text"),
+    )
+    .expect("parse ok payload");
+    assert_eq!(ok_payload["revision"], json!(6));
+    assert_eq!(ok_payload["ctxExpectedRevision"], json!(5));
+    assert_eq!(ok_payload["paramExpectedRevision"], json!(5));
+    assert_eq!(ok_payload["accent"], json!("teal"));
+
+    let (st_conflict, body_conflict) = raw_http_request(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        None,
+        Some(
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"theme_patch","arguments":{"accent":"amber","expected_revision":5}}}"#,
+        ),
+    );
+    assert_eq!(st_conflict, 200);
+    let conflict_rpc: Value = serde_json::from_str(&body_conflict).expect("parse conflict rpc");
+    assert_eq!(conflict_rpc["result"]["isError"], json!(true));
+    let conflict_payload: CapabilityErrorPayload = serde_json::from_str(
+        conflict_rpc["result"]["content"][0]["text"]
+            .as_str()
+            .expect("conflict text"),
+    )
+    .expect("parse CapabilityErrorPayload");
+    assert_eq!(conflict_payload.code, "revision_conflict");
+    assert_eq!(
+        conflict_payload.json_rpc_code,
+        JSON_RPC_ERR_REVISION_CONFLICT
+    );
+    assert!(conflict_payload.retryable);
+
+    let (st_env, body_env) = raw_http_request(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        None,
+        Some(
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"theme_patch","arguments":{"params":{"accent":"cobalt","expected_revision":6}}}}"#,
+        ),
+    );
+    assert_eq!(st_env, 200, "envelope call failed: {body_env}");
+    let env_rpc: Value = serde_json::from_str(&body_env).expect("parse env rpc");
+    assert_ne!(env_rpc["result"]["isError"], json!(true));
+    let env_payload: Value = serde_json::from_str(
+        env_rpc["result"]["content"][0]["text"]
+            .as_str()
+            .expect("env text"),
+    )
+    .expect("parse env payload");
+    assert_eq!(env_payload["revision"], json!(7));
+    assert_eq!(env_payload["ctxExpectedRevision"], json!(6));
+    assert_eq!(env_payload["accent"], json!("cobalt"));
+
+    let (st_bad, body_bad) = raw_http_request(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        None,
+        Some(
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"theme_patch","arguments":{"accent":"red","expected_revision":"bad"}}}"#,
+        ),
+    );
+    assert_eq!(st_bad, 200);
+    let bad_rpc: Value = serde_json::from_str(&body_bad).expect("parse bad rpc");
+    assert_eq!(bad_rpc["error"]["code"], json!(-32602));
+
+    drop(gw);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn fg_m4_host_ipc_sync_async_jobs_exposure_and_gateway_api() {
+    use std::sync::Mutex;
+    use std::sync::mpsc;
+    use unbound_app::capability::{
+        CapabilityError, CapabilityExposure, CapabilityHandler, CapabilityProvider, CapabilitySpec,
+        ExecutionMode, InvocationActor, InvocationContext,
+    };
+    use unbound_app::control_plane::{
+        CapabilityErrorPayload, CommandRisk, JSON_RPC_ERR_REVISION_CONFLICT, connect_ipc,
+    };
+
+    fn raw_ipc_http_request(endpoint: &str, method: &str, path: &str, body: &str) -> (u16, String) {
+        let mut stream = connect_ipc(endpoint, Duration::from_secs(5)).expect("connect ipc");
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let req = format!(
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(req.as_bytes()).expect("write ipc req");
+        let _ = stream.flush();
+        let mut buf = Vec::new();
+        let _ = stream.read_to_end(&mut buf);
+        let raw = String::from_utf8_lossy(&buf).into_owned();
+        let (head, body_part) = raw.split_once("\r\n\r\n").unwrap_or((raw.as_str(), ""));
+        let status = head
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|code| code.parse::<u16>().ok())
+            .unwrap_or(0);
+        (status, body_part.to_owned())
+    }
+
+    struct ProviderDemo;
+
+    impl CapabilityProvider for ProviderDemo {
+        fn provider_id(&self) -> &str {
+            "provider-demo"
+        }
+
+        fn specs(&self) -> Vec<CapabilitySpec> {
+            vec![
+                CapabilitySpec::new(
+                    "host.sync_check",
+                    "Host-only sync capability",
+                    CommandRisk::ReadOnly,
+                    json!({ "type": "object", "properties": {} }),
+                )
+                .expect("host.sync_check spec")
+                .with_exposure(CapabilityExposure {
+                    mcp: false,
+                    cli: true,
+                    palette: false,
+                    host_ipc: true,
+                }),
+                CapabilitySpec::new(
+                    "host.async_build",
+                    "Async build capability registered via provider",
+                    CommandRisk::Mutating,
+                    json!({
+                        "type": "object",
+                        "properties": { "target": { "type": "string" } }
+                    }),
+                )
+                .expect("host.async_build spec")
+                .with_execution_mode(ExecutionMode::AsyncJob),
+            ]
+        }
+    }
+
+    struct SyncCheckHandler;
+
+    impl CapabilityHandler for SyncCheckHandler {
+        fn invoke(
+            &self,
+            ctx: &InvocationContext,
+            _params: Value,
+        ) -> Result<Value, CapabilityError> {
+            if let Some(expected) = ctx.expected_revision
+                && expected != 10
+            {
+                return Err(CapabilityError::revision_conflict(
+                    "stale host revision",
+                    Some(expected),
+                    Some(10),
+                ));
+            }
+            Ok(json!({ "revision": 10, "actor": format!("{:?}", ctx.actor) }))
+        }
+    }
+
+    let dir = temp_runtime_dir("fg_m4_host_ipc_jobs");
+    let cfg = ControlPlaneConfig::default()
+        .with_app_name("fg-m4-ipc")
+        .with_policy(ControlPlanePolicy::Enabled)
+        .with_transport(ControlPlaneTransport::LocalIpc)
+        .with_no_auth(true)
+        .with_runtime_dir(dir.clone());
+    let gw = ControlPlaneGateway::start(cfg).expect("start ipc gateway");
+    gw.mcp_policy()
+        .enable_tier(unbound_mcp::McpCapabilityTier::ReadOnly);
+    gw.mcp_policy()
+        .enable_tier(unbound_mcp::McpCapabilityTier::Write);
+    let ipc_ep = gw.ipc_endpoint().expect("ipc endpoint").to_owned();
+
+    let bad_async = gw.register_async_capability(
+        CapabilitySpec::new(
+            "bad.sync_as_async",
+            "Must fail because execution_mode is Sync",
+            CommandRisk::Mutating,
+            json!({ "type": "object" }),
+        )
+        .expect("bad spec"),
+        Arc::new(|_ctx, _params, _cancel, _reporter| Ok(json!({}))),
+    );
+    assert!(bad_async.is_err());
+
+    gw.register_capability_provider(&ProviderDemo)
+        .expect("register provider");
+    gw.register_capability_handler("host.sync_check", Arc::new(SyncCheckHandler))
+        .expect("bind sync handler");
+    assert!(
+        gw.register_async_capability_handler(
+            "host.sync_check",
+            Arc::new(|_ctx, _params, _cancel, _reporter| Ok(json!({}))),
+        )
+        .is_err()
+    );
+
+    let (started_tx, started_rx) = mpsc::channel::<()>();
+    let started_tx = Mutex::new(Some(started_tx));
+    gw.register_async_capability_handler(
+        "host.async_build",
+        Arc::new(move |_ctx, params, cancel, reporter| {
+            reporter.set_stage("compiling");
+            if let Ok(mut guard) = started_tx.lock()
+                && let Some(tx) = guard.take()
+            {
+                let _ = tx.send(());
+            }
+            if params.get("hold").and_then(Value::as_bool).unwrap_or(false) {
+                for _ in 0..200 {
+                    if cancel.is_cancelled() {
+                        return Ok(json!({ "aborted": true }));
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            Ok(json!({ "built": params.get("target").cloned().unwrap_or(json!("all")) }))
+        }),
+    )
+    .expect("bind async handler");
+
+    let direct_ctx =
+        InvocationContext::new(InvocationActor::Cli, "direct-1").with_expected_revision(10);
+    let direct_out = gw
+        .invoke_capability("host.sync_check", &direct_ctx, json!({}))
+        .expect("direct invoke_capability");
+    assert_eq!(direct_out["revision"], json!(10));
+
+    let (st_sync_ok, body_sync_ok) = raw_ipc_http_request(
+        &ipc_ep,
+        "POST",
+        "/ext/host.sync_check",
+        r#"{"params":{},"expectedRevision":10}"#,
+    );
+    assert_eq!(st_sync_ok, 200, "ipc sync ok failed: {body_sync_ok}");
+    let sync_ok_json: Value = serde_json::from_str(&body_sync_ok).expect("parse sync ok");
+    assert_eq!(sync_ok_json["revision"], json!(10));
+
+    let (st_conflict, body_conflict) = raw_ipc_http_request(
+        &ipc_ep,
+        "POST",
+        "/ext/host.sync_check",
+        r#"{"params":{},"expectedRevision":9}"#,
+    );
+    assert_eq!(
+        st_conflict, 409,
+        "ipc revision conflict must be 409: {body_conflict}"
+    );
+    let conflict_payload: CapabilityErrorPayload =
+        serde_json::from_str(&body_conflict).expect("parse ipc conflict");
+    assert_eq!(conflict_payload.code, "revision_conflict");
+    assert_eq!(
+        conflict_payload.json_rpc_code,
+        JSON_RPC_ERR_REVISION_CONFLICT
+    );
+
+    let (st_list_mcp, body_list_mcp) = raw_ipc_http_request(
+        &ipc_ep,
+        "POST",
+        "/mcp",
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#,
+    );
+    assert_eq!(st_list_mcp, 200);
+    let list_rpc: Value = serde_json::from_str(&body_list_mcp).expect("parse mcp list");
+    let tools = list_rpc["result"]["tools"].as_array().expect("tools array");
+    assert!(
+        !tools.iter().any(|t| t["name"] == json!("host_sync_check")),
+        "exposure.mcp=false capability must be hidden from MCP tools/list"
+    );
+    assert!(
+        tools.iter().any(|t| t["name"] == json!("host_async_build")),
+        "exposure.mcp=true capability must appear in MCP tools/list"
+    );
+
+    let (st_hidden_call, body_hidden_call) = raw_ipc_http_request(
+        &ipc_ep,
+        "POST",
+        "/mcp",
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"host_sync_check","arguments":{}}}"#,
+    );
+    assert_eq!(st_hidden_call, 200);
+    let hidden_rpc: Value = serde_json::from_str(&body_hidden_call).expect("parse hidden call");
+    assert!(hidden_rpc["error"].is_object());
+
+    let (st_submit, body_submit) = raw_ipc_http_request(
+        &ipc_ep,
+        "POST",
+        "/ext/host.async_build",
+        r#"{"params":{"target":"demo","hold":true}}"#,
+    );
+    assert_eq!(st_submit, 200, "ipc async submit failed: {body_submit}");
+    let job_handle: Value = serde_json::from_str(&body_submit).expect("parse job handle");
+    let job_id = job_handle["jobId"].as_str().expect("jobId").to_owned();
+    started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("async job started");
+
+    let (st_cancel, body_cancel) = raw_ipc_http_request(
+        &ipc_ep,
+        "POST",
+        "/ext/job.cancel",
+        &json!({ "params": { "job_id": job_id } }).to_string(),
+    );
+    assert_eq!(st_cancel, 200, "ipc job.cancel failed: {body_cancel}");
+
+    let mut cancelled = false;
+    for _ in 0..100 {
+        let (st, body) = raw_ipc_http_request(
+            &ipc_ep,
+            "POST",
+            "/ext/job.status",
+            &json!({ "params": { "job_id": job_id } }).to_string(),
+        );
+        assert_eq!(st, 200);
+        let snap: Value = serde_json::from_str(&body).expect("parse job.status");
+        if snap["state"] == json!("cancelled") {
+            cancelled = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(cancelled, "job should reach cancelled state over Host IPC");
+
+    let (st_jobs, body_jobs) =
+        raw_ipc_http_request(&ipc_ep, "POST", "/ext/job.list", r#"{"params":{}}"#);
+    assert_eq!(st_jobs, 200, "ipc job.list failed: {body_jobs}");
+    let jobs_json: Value = serde_json::from_str(&body_jobs).expect("parse job.list");
+    assert!(
+        jobs_json["jobs"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|j| j["jobId"] == json!(job_id)))
+    );
+
+    drop(gw);
+    let _ = std::fs::remove_dir_all(dir);
+}
