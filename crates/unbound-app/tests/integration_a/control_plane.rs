@@ -3058,7 +3058,15 @@ fn ui_control_tool_provider_gated_by_mcp_capability_tier() {
     assert!(
         tool_names_off.iter().all(|name| matches!(
             *name,
-            "dnd_inject" | "clock_advance" | "job_status" | "job_list" | "job_cancel"
+            "dnd_inject"
+                | "clock_advance"
+                | "job_status"
+                | "job_list"
+                | "job_cancel"
+                | "app_capabilities"
+                | "app_version"
+                | "app_health"
+                | "app_graceful_exit"
         )),
         "UiControl tools must be hidden when tier is disabled: {body_list_off}"
     );
@@ -3992,5 +4000,333 @@ fn issue_2973_async_job_capability_lifecycle_over_http_and_mcp() {
     assert!(jobs_arr.iter().any(|j| j["jobId"] == json!(slow_id)));
 
     drop(gw);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn issue_2974_application_app_context_capability_hooks_and_builtin_lifecycle_suite() {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use unbound_app::capability::{
+        CapabilityError, CapabilityProvider, CapabilityResult, CapabilitySpec, InvocationContext,
+    };
+    use unbound_app::{
+        AppVersionInfo, CAPABILITY_APP_CAPABILITIES, CAPABILITY_APP_GRACEFUL_EXIT,
+        CAPABILITY_APP_HEALTH, CAPABILITY_APP_VERSION, CAPABILITY_PROTOCOL_VERSION,
+        CapabilityRegistrar, CommandRisk, GracefulExitDecision,
+    };
+    use unbound_theme::ThemeKind;
+
+    struct SceneCapabilityProvider;
+
+    impl CapabilityProvider for SceneCapabilityProvider {
+        fn provider_id(&self) -> &str {
+            "test.scene.provider"
+        }
+
+        fn specs(&self) -> Vec<CapabilitySpec> {
+            vec![
+                CapabilitySpec::new(
+                    "scene.set_theme",
+                    "Switch application theme via AppContext",
+                    CommandRisk::Mutating,
+                    json!({
+                        "type": "object",
+                        "properties": {
+                            "theme": { "type": "string", "enum": ["dark", "light"] }
+                        },
+                        "required": ["theme"]
+                    }),
+                )
+                .expect("valid scene.set_theme spec")
+                .with_group("scene"),
+            ]
+        }
+    }
+
+    struct LifecycleTestApp {
+        busy_exit: Arc<AtomicBool>,
+        exit_called: Arc<AtomicBool>,
+        theme_changes: Arc<AtomicU32>,
+    }
+
+    impl Application for LifecycleTestApp {
+        type State = ();
+
+        fn init(&mut self, ctx: &mut AppContext) -> Self::State {
+            ctx.theme = ThemeKind::Dark;
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, _view: &mut ViewBuilder<'_>) {}
+
+        fn register_capabilities(&self, registrar: &mut CapabilityRegistrar) {
+            registrar.register_provider(SceneCapabilityProvider);
+        }
+
+        fn on_capability(
+            &mut self,
+            _state: &mut Self::State,
+            method: &str,
+            params: Value,
+            ctx: &InvocationContext,
+            app_ctx: &mut AppContext,
+        ) -> CapabilityResult {
+            match method {
+                "scene.set_theme" => {
+                    let theme_str = params
+                        .get("theme")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| CapabilityError::invalid_input("missing `theme`"))?;
+                    app_ctx.theme = match theme_str {
+                        "light" => ThemeKind::Light,
+                        "dark" => ThemeKind::Dark,
+                        other => {
+                            return Err(CapabilityError::invalid_input(format!(
+                                "unsupported theme `{other}`"
+                            )));
+                        }
+                    };
+                    app_ctx.invalidate();
+                    self.theme_changes.fetch_add(1, Ordering::SeqCst);
+                    Ok(json!({
+                        "theme": theme_str,
+                        "actor": ctx.actor,
+                        "requestId": ctx.request_id,
+                        "expectedRevision": ctx.expected_revision,
+                    }))
+                }
+                _ => Err(CapabilityError::not_found(
+                    format!("unknown capability `{method}`"),
+                    Some(method.to_owned()),
+                )),
+            }
+        }
+
+        fn on_graceful_exit(
+            &mut self,
+            _state: &mut Self::State,
+            _ctx: &mut AppContext,
+        ) -> GracefulExitDecision {
+            if self.busy_exit.load(Ordering::SeqCst) {
+                GracefulExitDecision::busy("background export still running")
+            } else {
+                GracefulExitDecision::Allow
+            }
+        }
+
+        fn on_health_check(&self, _state: &Self::State, ctx: &AppContext) -> Option<Value> {
+            Some(json!({
+                "theme": match ctx.theme {
+                    ThemeKind::Light => "light",
+                    ThemeKind::Dark => "dark",
+                    ThemeKind::HighContrast => "high_contrast",
+                },
+                "busyExit": self.busy_exit.load(Ordering::SeqCst),
+            }))
+        }
+
+        fn app_version_info(&self) -> Option<AppVersionInfo> {
+            Some(AppVersionInfo::new("lifecycle-demo", "2.4.0"))
+        }
+
+        fn on_app_exit(&mut self, _state: &mut Self::State, _ctx: &mut AppContext) {
+            self.exit_called.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let dir = temp_runtime_dir("issue_2974_lifecycle");
+    let busy_exit = Arc::new(AtomicBool::new(true));
+    let exit_called = Arc::new(AtomicBool::new(false));
+    let theme_changes = Arc::new(AtomicU32::new(0));
+    let stop_signal = Arc::new(AtomicBool::new(false));
+
+    let app = LifecycleTestApp {
+        busy_exit: Arc::clone(&busy_exit),
+        exit_called: Arc::clone(&exit_called),
+        theme_changes: Arc::clone(&theme_changes),
+    };
+    let cfg = ControlPlaneConfig::default()
+        .with_app_name("lifecycle-demo")
+        .with_policy(ControlPlanePolicy::Enabled)
+        .with_http_loopback(true)
+        .with_no_auth(true)
+        .with_headless(true)
+        .with_runtime_dir(dir.clone());
+    let stop_for_host = Arc::clone(&stop_signal);
+    let host_thread = std::thread::spawn(move || {
+        unbound_app::control_plane::run_headless_control_host_with_hooks(
+            app,
+            cfg,
+            800,
+            600,
+            unbound_app::control_plane::HeadlessSingleWindowHooks::default(),
+            Some(stop_for_host),
+        )
+    });
+
+    let manifest_dir = dir.join("instances");
+    let mut addr = String::new();
+    for _ in 0..100 {
+        if let Ok(entries) = std::fs::read_dir(&manifest_dir) {
+            for entry in entries.flatten() {
+                if let Ok(raw) = std::fs::read_to_string(entry.path())
+                    && let Ok(val) = serde_json::from_str::<Value>(&raw)
+                    && let Some(a) = val["addr"].as_str()
+                    && !a.is_empty()
+                {
+                    addr = a.to_owned();
+                    break;
+                }
+            }
+        }
+        if !addr.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!addr.is_empty(), "headless host manifest did not appear");
+
+    let (st_caps, body_caps) = raw_http_request(
+        &addr,
+        "POST",
+        "/ext/app.capabilities",
+        Some(&addr),
+        None,
+        Some(r#"{"params":{}}"#),
+    );
+    assert_eq!(st_caps, 200, "app.capabilities failed: {body_caps}");
+    let caps_json: Value = serde_json::from_str(&body_caps).expect("parse app.capabilities");
+    assert_eq!(
+        caps_json["protocolVersion"],
+        json!(CAPABILITY_PROTOCOL_VERSION)
+    );
+    let cap_arr = caps_json["capabilities"]
+        .as_array()
+        .expect("capabilities array");
+    for expected in [
+        CAPABILITY_APP_CAPABILITIES,
+        CAPABILITY_APP_VERSION,
+        CAPABILITY_APP_HEALTH,
+        CAPABILITY_APP_GRACEFUL_EXIT,
+        "scene.set_theme",
+    ] {
+        assert!(
+            cap_arr.iter().any(|c| c["name"] == json!(expected)),
+            "app.capabilities missing `{expected}`: {body_caps}"
+        );
+    }
+
+    let (st_ver, body_ver) = raw_http_request(
+        &addr,
+        "POST",
+        "/ext/app.version",
+        Some(&addr),
+        None,
+        Some(r#"{"params":{}}"#),
+    );
+    assert_eq!(st_ver, 200, "app.version failed: {body_ver}");
+    let ver_json: Value = serde_json::from_str(&body_ver).expect("parse app.version");
+    assert_eq!(ver_json["ok"], json!(true));
+    assert_eq!(ver_json["result"]["appName"], json!("lifecycle-demo"));
+    assert_eq!(ver_json["result"]["appVersion"], json!("2.4.0"));
+    assert_eq!(
+        ver_json["result"]["capabilityProtocolVersion"],
+        json!(CAPABILITY_PROTOCOL_VERSION)
+    );
+
+    let (st_theme, body_theme) = raw_http_request(
+        &addr,
+        "POST",
+        "/ext/scene.set_theme",
+        Some(&addr),
+        None,
+        Some(r#"{"params":{"theme":"light"},"expectedRevision":7}"#),
+    );
+    assert_eq!(st_theme, 200, "scene.set_theme failed: {body_theme}");
+    let theme_json: Value = serde_json::from_str(&body_theme).expect("parse scene.set_theme");
+    assert_eq!(theme_json["ok"], json!(true));
+    assert_eq!(theme_json["result"]["theme"], json!("light"));
+    assert_eq!(theme_json["result"]["expectedRevision"], json!(7));
+    assert_eq!(theme_changes.load(Ordering::SeqCst), 1);
+
+    let (st_health, body_health) = raw_http_request(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        None,
+        Some(
+            r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"app_health","arguments":{}}}"#,
+        ),
+    );
+    assert_eq!(st_health, 200, "mcp app_health failed: {body_health}");
+    let health_rpc: Value = serde_json::from_str(&body_health).expect("parse mcp app_health");
+    let health_text = health_rpc["result"]["content"][0]["text"]
+        .as_str()
+        .expect("health text");
+    let health_payload: Value = serde_json::from_str(health_text).expect("parse health payload");
+    assert_eq!(health_payload["ok"], json!(true));
+    assert_eq!(health_payload["result"]["status"], json!("ok"));
+    assert_eq!(health_payload["result"]["windowCount"], json!(1));
+    assert_eq!(health_payload["result"]["controlPlaneReady"], json!(true));
+    assert_eq!(health_payload["result"]["headless"], json!(true));
+    assert_eq!(health_payload["result"]["custom"]["theme"], json!("light"));
+
+    let (st_deny, body_deny) = raw_http_request(
+        &addr,
+        "POST",
+        "/ext/app.graceful_exit",
+        Some(&addr),
+        None,
+        Some(r#"{"params":{"reason":"test-deny"}}"#),
+    );
+    assert_eq!(
+        st_deny, 429,
+        "busy graceful_exit must return 429: {body_deny}"
+    );
+    let deny_json: Value = serde_json::from_str(&body_deny).expect("parse deny json");
+    assert_eq!(deny_json["code"], json!("busy"));
+    assert!(!exit_called.load(Ordering::SeqCst));
+
+    busy_exit.store(false, Ordering::SeqCst);
+    let (st_allow, body_allow) = raw_http_request(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        None,
+        Some(
+            r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"app_graceful_exit","arguments":{"reason":"all-done"}}}"#,
+        ),
+    );
+    assert_eq!(st_allow, 200, "mcp app_graceful_exit failed: {body_allow}");
+    let allow_rpc: Value = serde_json::from_str(&body_allow).expect("parse mcp allow");
+    let allow_text = allow_rpc["result"]["content"][0]["text"]
+        .as_str()
+        .expect("allow text");
+    let allow_payload: Value = serde_json::from_str(allow_text).expect("parse allow payload");
+    assert_eq!(allow_payload["ok"], json!(true));
+    assert_eq!(allow_payload["result"]["accepted"], json!(true));
+    assert_eq!(allow_payload["result"]["exiting"], json!(true));
+    assert_eq!(allow_payload["result"]["reason"], json!("all-done"));
+
+    let host_res = host_thread.join().expect("join headless host thread");
+    assert!(
+        host_res.is_ok(),
+        "headless host exited with error: {host_res:?}"
+    );
+    assert!(
+        exit_called.load(Ordering::SeqCst),
+        "Application::on_app_exit must run after graceful_exit"
+    );
+
     let _ = std::fs::remove_dir_all(dir);
 }

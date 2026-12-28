@@ -1,6 +1,11 @@
 use std::time::{Duration, Instant};
 
 pub use unbound_app::AppContext;
+pub use unbound_app::capability::{
+    CapabilityError, CapabilityExposure, CapabilityHandler, CapabilityProvider, CapabilityRegistry,
+    CapabilityResult, CapabilityRisk, CapabilitySpec, ExecutionMode, InvocationActor,
+    InvocationContext,
+};
 use unbound_app::console_capture::{ConsoleCaptureConfig, install_console_capture};
 #[cfg(feature = "control-plane")]
 pub use unbound_app::control_plane::ControlPlaneConfig;
@@ -13,12 +18,15 @@ use unbound_app::scale_osd::{MANAGED_SCALE_OSD_KEY, ScaleOsdConfig, ScaleOsdFram
 pub use unbound_app::splash::WakeHandle;
 use unbound_app::splash::{SplashConfig, SplashController, SplashFrame, StartupHandle};
 use unbound_app::{AppEvent, Application, DirtyFlags, EventOutcome, LayoutQuery, ViewBuilder};
+pub use unbound_app::{
+    AppHealthSnapshot, AppVersionInfo, BuiltinLifecycleCapabilityProvider,
+    CAPABILITY_APP_CAPABILITIES, CAPABILITY_APP_GRACEFUL_EXIT, CAPABILITY_APP_HEALTH,
+    CAPABILITY_APP_VERSION, CAPABILITY_PROTOCOL_VERSION, CapabilityRegistrar, CommandRisk,
+    ControlCommandSpec, ControlPlanePolicy, ControlPlaneTransport, CustomControlInfo,
+    GracefulExitDecision, ViewportPassFactory, builtin_lifecycle_capability_specs,
+};
 #[cfg(test)]
 use unbound_app::{BackdropInputs, BackdropPlan, BackdropSelection, BackdropSource, MaterialKind};
-pub use unbound_app::{
-    CommandRisk, ControlCommandSpec, ControlPlanePolicy, ControlPlaneTransport, CustomControlInfo,
-    ViewportPassFactory,
-};
 use unbound_app::{DEFAULT_BACKDROP_STRENGTH, sanitize_backdrop_strength};
 use unbound_devtools::DevToolsPolicy;
 use unbound_gpu::CustomViewportPass;
@@ -244,6 +252,7 @@ pub struct AppConfig {
     pub borderless_shadow: bool,
     pub control_plane_policy: ControlPlanePolicy,
     pub control_plane_app_name: Option<String>,
+    pub app_version: Option<String>,
     pub control_plane_transport: ControlPlaneTransport,
     pub show_control_indicator: bool,
     pub console_capture: Option<ConsoleCaptureConfig>,
@@ -274,6 +283,7 @@ impl Default for AppConfig {
             borderless_shadow: true,
             control_plane_policy: ControlPlanePolicy::Enabled,
             control_plane_app_name: None,
+            app_version: None,
             control_plane_transport: ControlPlaneTransport::LocalIpc,
             show_control_indicator: true,
             console_capture: None,
@@ -289,6 +299,13 @@ impl AppConfig {
     #[must_use]
     pub const fn with_frame_pacing(mut self, frame_pacing: FramePacingConfig) -> Self {
         self.frame_pacing = frame_pacing;
+        self
+    }
+
+    #[must_use]
+    pub fn with_app_version(mut self, version: impl Into<String>) -> Self {
+        let trimmed = version.into().trim().to_owned();
+        self.app_version = (!trimmed.is_empty()).then_some(trimmed);
         self
     }
 
@@ -453,6 +470,42 @@ pub trait UnboundApp {
 
     fn poll_updates(&mut self, _ctx: &mut AppContext) {}
 
+    fn app_version(&self) -> Option<&str> {
+        None
+    }
+
+    fn capabilities(&self) -> Vec<CapabilitySpec> {
+        Vec::new()
+    }
+
+    fn register_capabilities(&self, _registrar: &mut CapabilityRegistrar) {}
+
+    fn on_capability(
+        &mut self,
+        method: &str,
+        params: serde_json::Value,
+        _ctx: &InvocationContext,
+        _app_ctx: &mut AppContext,
+    ) -> CapabilityResult {
+        self.on_control_command(method, params).map_err(|err| {
+            if err.starts_with("unknown ") {
+                CapabilityError::not_found(err, Some(method.to_owned()))
+            } else {
+                CapabilityError::invalid_input(err)
+            }
+        })
+    }
+
+    fn on_graceful_exit(&mut self, _ctx: &mut AppContext) -> GracefulExitDecision {
+        GracefulExitDecision::Allow
+    }
+
+    fn on_app_exit(&mut self, _ctx: &mut AppContext) {}
+
+    fn on_health_check(&self, _ctx: &AppContext) -> Option<serde_json::Value> {
+        None
+    }
+
     fn control_commands(&self) -> Vec<ControlCommandSpec> {
         Vec::new()
     }
@@ -603,6 +656,35 @@ pub fn dispatch_app_control_command<A: UnboundApp>(
             app.on_custom_control_action(control_id, action, action_params)
         }
         _ => app.on_control_command(method, params),
+    }
+}
+
+#[must_use]
+pub fn collect_app_capabilities<A: UnboundApp>(app: &A) -> CapabilityRegistrar {
+    let mut registrar = CapabilityRegistrar::new();
+    for cmd in collect_app_control_commands(app) {
+        registrar.register_control_command(cmd);
+    }
+    for spec in app.capabilities() {
+        registrar.register_spec(spec);
+    }
+    app.register_capabilities(&mut registrar);
+    registrar
+}
+
+pub fn dispatch_app_capability<A: UnboundApp>(
+    app: &mut A,
+    method: &str,
+    params: serde_json::Value,
+    ctx: &InvocationContext,
+    app_ctx: &mut AppContext,
+) -> CapabilityResult {
+    match method {
+        CONTROL_INSPECT_COMMAND | CONTROL_ACTION_COMMAND => {
+            dispatch_app_control_command(app, method, params)
+                .map_err(CapabilityError::invalid_input)
+        }
+        _ => app.on_capability(method, params, ctx, app_ctx),
     }
 }
 
@@ -1017,6 +1099,10 @@ fn run_app_headless<A: UnboundApp>(
             ctx: &'a mut AppContext,
             gateway: &'a ControlPlaneGateway,
             title: &'a str,
+            app_name: &'a str,
+            app_version: Option<&'a str>,
+            frame_count: u64,
+            exit_requested: &'a mut bool,
         }
 
         impl<A: UnboundApp> FacadeControlHost for HeadlessFacadeHost<'_, A> {
@@ -1049,6 +1135,63 @@ fn run_app_headless<A: UnboundApp>(
                     self.ctx.invalidate();
                 }
                 Ok(result)
+            }
+
+            fn call_capability(
+                &mut self,
+                method: &str,
+                params: serde_json::Value,
+                ctx: &InvocationContext,
+            ) -> CapabilityResult {
+                match method {
+                    CAPABILITY_APP_VERSION => {
+                        let version = self
+                            .app
+                            .app_version()
+                            .or(self.app_version)
+                            .unwrap_or(env!("CARGO_PKG_VERSION"));
+                        let info = AppVersionInfo::new(self.app_name, version);
+                        serde_json::to_value(info).map_err(|err| {
+                            CapabilityError::internal(format!(
+                                "failed to serialize app version info: {err}"
+                            ))
+                        })
+                    }
+                    CAPABILITY_APP_HEALTH => {
+                        let custom = self.app.on_health_check(self.ctx);
+                        let snap = AppHealthSnapshot::ok(0, self.frame_count, 1, true, custom);
+                        serde_json::to_value(snap).map_err(|err| {
+                            CapabilityError::internal(format!(
+                                "failed to serialize app health snapshot: {err}"
+                            ))
+                        })
+                    }
+                    CAPABILITY_APP_GRACEFUL_EXIT => {
+                        let reason = params
+                            .get("reason")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned);
+                        match self.app.on_graceful_exit(self.ctx) {
+                            GracefulExitDecision::Allow => {
+                                *self.exit_requested = true;
+                                Ok(serde_json::json!({
+                                    "accepted": true,
+                                    "exiting": true,
+                                    "reason": reason,
+                                }))
+                            }
+                            GracefulExitDecision::Deny(err) => Err(err),
+                        }
+                    }
+                    _ => {
+                        let result =
+                            dispatch_app_capability(self.app, method, params, ctx, self.ctx)?;
+                        if method != CONTROL_INSPECT_COMMAND {
+                            self.ctx.invalidate();
+                        }
+                        Ok(result)
+                    }
+                }
             }
 
             fn resize(&mut self, request: ResizeRequest) -> Result<ResizeOutcome, String> {
@@ -1085,9 +1228,11 @@ fn run_app_headless<A: UnboundApp>(
         }
 
         unbound_app::control_plane::install_graceful_shutdown_handler();
+        let app_name = ctl_cfg.app_name.clone();
         let gateway = ControlPlaneGateway::start(ctl_cfg)
             .map_err(|err| format!("failed to start headless control plane gateway: {err}"))?;
         gateway.register_custom_commands(collect_app_control_commands(&app));
+        let _ = gateway.apply_capability_registrar(collect_app_capabilities(&app));
         let handle = gateway.register_window(WindowSummary {
             id: MAIN_WINDOW_ID,
             title: sanitized_title.clone(),
@@ -1098,7 +1243,8 @@ fn run_app_headless<A: UnboundApp>(
         });
 
         let mut frame_idx = 0u64;
-        while !unbound_app::control_plane::is_shutdown_requested(None) {
+        let mut exit_requested = false;
+        while !exit_requested && !unbound_app::control_plane::is_shutdown_requested(None) {
             let mut step_repro = Vec::new();
             {
                 let mut facade = HeadlessFacadeHost {
@@ -1106,10 +1252,17 @@ fn run_app_headless<A: UnboundApp>(
                     ctx: &mut ctx,
                     gateway: &gateway,
                     title: &sanitized_title,
+                    app_name: &app_name,
+                    app_version: config.app_version.as_deref(),
+                    frame_count: frame_idx,
+                    exit_requested: &mut exit_requested,
                 };
                 let _ = handle.drain_facade(MAIN_WINDOW_ID, &mut facade, Some(&mut step_repro));
             }
             gateway.record_repro_steps(step_repro);
+            if exit_requested {
+                break;
+            }
             app.poll_updates(&mut ctx);
             if ctx.take_pending_dirty() {
                 frame_idx = frame_idx.saturating_add(1);
@@ -1123,6 +1276,7 @@ fn run_app_headless<A: UnboundApp>(
             std::thread::sleep(Duration::from_millis(16));
         }
 
+        app.on_app_exit(&mut ctx);
         drop(gateway);
         Ok(())
     }
@@ -1257,11 +1411,7 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, app: A) -> Result<(), Strin
 
     #[cfg(feature = "control-plane")]
     {
-        runner = runner
-            .with_control_plane_config(control_plane_cfg)
-            .with_control_extension(|runtime, method, params| {
-                dispatch_app_control_command(runtime.application_mut().app_mut(), method, params)
-            });
+        runner = runner.with_control_plane_config(control_plane_cfg);
     }
 
     for factory in viewport_pass_factories {
@@ -1455,6 +1605,54 @@ impl<A: UnboundApp> Application for FacadeAppAdapter<A> {
         } else {
             DirtyFlags::NONE
         }
+    }
+
+    fn on_app_exit(&mut self, _state: &mut Self::State, ctx: &mut AppContext) {
+        self.app.on_app_exit(ctx);
+    }
+
+    fn capabilities(&self) -> Vec<CapabilitySpec> {
+        collect_app_capabilities(&self.app).all_specs()
+    }
+
+    fn register_capabilities(&self, registrar: &mut CapabilityRegistrar) {
+        registrar.extend(collect_app_capabilities(&self.app));
+    }
+
+    fn on_capability(
+        &mut self,
+        _state: &mut Self::State,
+        method: &str,
+        params: serde_json::Value,
+        ctx: &InvocationContext,
+        app_ctx: &mut AppContext,
+    ) -> CapabilityResult {
+        dispatch_app_capability(&mut self.app, method, params, ctx, app_ctx)
+    }
+
+    fn on_graceful_exit(
+        &mut self,
+        _state: &mut Self::State,
+        ctx: &mut AppContext,
+    ) -> GracefulExitDecision {
+        self.app.on_graceful_exit(ctx)
+    }
+
+    fn on_health_check(&self, _state: &Self::State, ctx: &AppContext) -> Option<serde_json::Value> {
+        self.app.on_health_check(ctx)
+    }
+
+    fn app_version_info(&self) -> Option<AppVersionInfo> {
+        let app_name = derive_control_plane_app_name(
+            self.config.control_plane_app_name.as_deref(),
+            &self.config.title,
+        );
+        let version = self
+            .app
+            .app_version()
+            .or(self.config.app_version.as_deref())
+            .unwrap_or(env!("CARGO_PKG_VERSION"));
+        Some(AppVersionInfo::new(app_name, version))
     }
 }
 

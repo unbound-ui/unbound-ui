@@ -44,13 +44,16 @@ pub mod app {
         shortest_angle_delta_deg,
     };
     pub use unbound_app::{
-        AppContext, AppEvent, AppRuntime, Application, ControlPlanePolicy, DagTableRowInput,
-        DagTableSpec, DirtyFlags, EventOutcome, HostCapabilities, HostProfile,
-        InlineBadgeStripSpec, LayoutQuery, LoadingGateState, LoadingPlaceholder, LoadingTierPolicy,
-        MotionPolicy, PageTransitionFrame, PageTransitionState, PersistedUiStateSnapshot,
-        PopupSizeStore, PromptDecisionRegistry, PromptDecisionStore, Propagation,
-        ReorderLayoutStore, ScrollViewConfig, SemanticRegion, SkeletonDesc, TextHitSpan,
-        TransitionMode, ViewBuilder, ViewContext,
+        AppContext, AppEvent, AppHealthSnapshot, AppRuntime, AppVersionInfo, Application,
+        BuiltinLifecycleCapabilityProvider, CAPABILITY_APP_CAPABILITIES,
+        CAPABILITY_APP_GRACEFUL_EXIT, CAPABILITY_APP_HEALTH, CAPABILITY_APP_VERSION,
+        CAPABILITY_PROTOCOL_VERSION, CapabilityRegistrar, ControlPlanePolicy, DagTableRowInput,
+        DagTableSpec, DirtyFlags, EventOutcome, GracefulExitDecision, HostCapabilities,
+        HostProfile, InlineBadgeStripSpec, LayoutQuery, LoadingGateState, LoadingPlaceholder,
+        LoadingTierPolicy, MotionPolicy, PageTransitionFrame, PageTransitionState,
+        PersistedUiStateSnapshot, PopupSizeStore, PromptDecisionRegistry, PromptDecisionStore,
+        Propagation, ReorderLayoutStore, ScrollViewConfig, SemanticRegion, SkeletonDesc,
+        TextHitSpan, TransitionMode, ViewBuilder, ViewContext,
     };
     pub use unbound_app::{
         COMPARE_FLAG_WIPE_CLIP_RECT, CompareColorMap, CompareDiffBinding, CompareDiffOp,
@@ -66,10 +69,11 @@ pub mod app {
         evaluate_compare_texels_in_viewport, evaluate_compare_texels_in_viewport_scaled,
     };
     pub use unbound_app::{
-        avoidance_session, camera_sync, canvas_camera, console_capture, crash, date_time,
-        external_drag_probe, floating_surface, flyout, form, host_capabilities, idle_auto_hide,
-        input_arbiter, key_scope, launch, multi_window, panel_stack, path_completion,
-        path_picker_dialog, path_picker_drop, persistence, scale_osd, splash, ui_state_scope,
+        avoidance_session, camera_sync, canvas_camera, capability, console_capture, crash,
+        date_time, external_drag_probe, floating_surface, flyout, form, host_capabilities,
+        idle_auto_hide, input_arbiter, key_scope, launch, multi_window, panel_stack,
+        path_completion, path_picker_dialog, path_picker_drop, persistence, scale_osd, splash,
+        ui_state_scope,
     };
     pub use unbound_app::{command_palette_input_key, tour_widget_key};
 }
@@ -142,7 +146,9 @@ pub mod updater {
 pub mod prelude {
     pub use crate::canvas::UiCanvas;
     pub use crate::desktop::{
-        AppConfig, AppContext, BackdropPreference, ThemePreference, TitleBarConfig, UnboundApp,
+        AppConfig, AppContext, AppVersionInfo, BackdropPreference, CapabilityError,
+        CapabilityProvider, CapabilityRegistrar, CapabilityResult, CapabilityRisk, CapabilitySpec,
+        GracefulExitDecision, InvocationContext, ThemePreference, TitleBarConfig, UnboundApp,
         WakeHandle, run_app,
     };
     pub use crate::layout::{HStack, ScrollState, VStack, WidgetRouter};

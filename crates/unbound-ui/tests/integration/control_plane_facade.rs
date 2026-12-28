@@ -608,10 +608,10 @@ mod gateway_e2e {
             .as_array()
             .expect("mcp tools array");
         for expected in [
-            CONTROL_INSPECT_COMMAND,
-            CONTROL_ACTION_COMMAND,
-            "app.export_scene",
-            "app.clear_canvas",
+            "app_control_inspect",
+            "app_control_action",
+            "app_export_scene",
+            "app_clear_canvas",
         ] {
             let tool = tools
                 .iter()
@@ -719,6 +719,303 @@ mod gateway_e2e {
 
         stop.store(true, Ordering::Relaxed);
         ui_thread.join().expect("join ui thread");
+        drop(gw);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn issue_2974_unbound_app_context_hooks_and_lifecycle_suite_via_facade() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use unbound_app::{AppRuntime, WindowCommand};
+        use unbound_ui::canvas::UiCanvas;
+        use unbound_ui::desktop::{
+            AppConfig, AppContext, CAPABILITY_APP_CAPABILITIES, CAPABILITY_APP_GRACEFUL_EXIT,
+            CAPABILITY_APP_HEALTH, CAPABILITY_APP_VERSION, CapabilityError, CapabilityProvider,
+            CapabilityRegistrar, CapabilityResult, CapabilitySpec, CommandRisk, FacadeAppAdapter,
+            GracefulExitDecision, InvocationContext, UnboundApp, collect_app_capabilities,
+        };
+        use unbound_ui::math::Vec2;
+        use unbound_ui::theme::ThemeKind;
+
+        struct FacadeDocProvider;
+
+        impl CapabilityProvider for FacadeDocProvider {
+            fn provider_id(&self) -> &str {
+                "facade.doc.provider"
+            }
+
+            fn specs(&self) -> Vec<CapabilitySpec> {
+                vec![
+                    CapabilitySpec::new(
+                        "doc.set_theme",
+                        "Update theme through UnboundApp::on_capability with AppContext",
+                        CommandRisk::Mutating,
+                        json!({
+                            "type": "object",
+                            "properties": {
+                                "theme": { "type": "string" }
+                            },
+                            "required": ["theme"]
+                        }),
+                    )
+                    .expect("valid doc.set_theme spec")
+                    .with_group("doc"),
+                ]
+            }
+        }
+
+        struct FacadeLifecycleApp {
+            deny_exit: Arc<AtomicBool>,
+            exited: Arc<AtomicBool>,
+        }
+
+        impl UnboundApp for FacadeLifecycleApp {
+            fn title(&self) -> &str {
+                "Facade Lifecycle Studio"
+            }
+
+            fn app_version(&self) -> Option<&str> {
+                Some("3.1.4")
+            }
+
+            fn draw(&mut self, _ctx: &AppContext, _canvas: &mut UiCanvas<'_>) {}
+
+            fn register_capabilities(&self, registrar: &mut CapabilityRegistrar) {
+                registrar.register_provider(FacadeDocProvider);
+            }
+
+            fn on_capability(
+                &mut self,
+                method: &str,
+                params: Value,
+                ctx: &InvocationContext,
+                app_ctx: &mut AppContext,
+            ) -> CapabilityResult {
+                match method {
+                    "doc.set_theme" => {
+                        let theme = params
+                            .get("theme")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| CapabilityError::invalid_input("missing `theme`"))?;
+                        app_ctx.theme = if theme == "light" {
+                            ThemeKind::Light
+                        } else {
+                            ThemeKind::Dark
+                        };
+                        app_ctx.invalidate();
+                        Ok(json!({
+                            "theme": theme,
+                            "requestId": ctx.request_id,
+                        }))
+                    }
+                    _ => Err(CapabilityError::not_found(
+                        format!("unknown capability `{method}`"),
+                        Some(method.to_owned()),
+                    )),
+                }
+            }
+
+            fn on_graceful_exit(&mut self, _ctx: &mut AppContext) -> GracefulExitDecision {
+                if self.deny_exit.load(Ordering::SeqCst) {
+                    GracefulExitDecision::permission_denied("unsaved changes")
+                } else {
+                    GracefulExitDecision::Allow
+                }
+            }
+
+            fn on_health_check(&self, ctx: &AppContext) -> Option<Value> {
+                Some(json!({
+                    "isLightTheme": ctx.theme == ThemeKind::Light,
+                }))
+            }
+
+            fn on_app_exit(&mut self, _ctx: &mut AppContext) {
+                self.exited.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let deny_exit = Arc::new(AtomicBool::new(true));
+        let exited = Arc::new(AtomicBool::new(false));
+        let app = FacadeLifecycleApp {
+            deny_exit: Arc::clone(&deny_exit),
+            exited: Arc::clone(&exited),
+        };
+        let collected = collect_app_capabilities(&app);
+        let collected_names: Vec<String> =
+            collected.all_specs().into_iter().map(|s| s.name).collect();
+        assert!(collected_names.iter().any(|n| n == "doc.set_theme"));
+        assert!(collected_names.iter().any(|n| n == CONTROL_INSPECT_COMMAND));
+
+        let config = AppConfig {
+            title: String::from("Facade Lifecycle Studio"),
+            ..Default::default()
+        }
+        .with_control_plane_app_name("facade-lifecycle-studio")
+        .with_app_version("3.1.4");
+        let dir = temp_runtime_dir("issue_2974_facade_lifecycle");
+        let cfg = ControlPlaneConfig::default()
+            .with_app_name("facade-lifecycle-studio")
+            .with_policy(ControlPlanePolicy::Enabled)
+            .with_http_loopback(true)
+            .with_runtime_dir(dir.clone());
+        let gw = ControlPlaneGateway::start(cfg).expect("start gateway");
+        gw.apply_capability_registrar(collect_app_capabilities(&app))
+            .expect("apply capability registrar");
+        let adapter = FacadeAppAdapter::new(config, app);
+        let addr = gw.tcp_addr().expect("tcp addr").to_string();
+        let auth = format!("Bearer {}", gw.token().expect("token"));
+
+        let handle = gw.register_window(WindowSummary {
+            id: 1,
+            title: String::from("Facade Lifecycle Studio"),
+            is_main: true,
+            is_focused: true,
+            width: 800,
+            height: 600,
+        });
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_ui = Arc::clone(&stop);
+        let exit_cmd_seen = Arc::new(AtomicBool::new(false));
+        let exit_cmd_seen_ui = Arc::clone(&exit_cmd_seen);
+        let ui_thread = std::thread::spawn(move || {
+            let mut runtime = AppRuntime::new(adapter, Vec2::new(800.0, 600.0));
+            let _ = runtime.frame(0.0);
+            while !stop_ui.load(Ordering::Relaxed) {
+                handle.drain(&mut runtime, 1, None, None, None);
+                if runtime
+                    .drain_window_commands()
+                    .into_iter()
+                    .any(|cmd| matches!(cmd, WindowCommand::ExitApp))
+                {
+                    exit_cmd_seen_ui.store(true, Ordering::SeqCst);
+                    runtime.invoke_on_app_exit();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+
+        let (st, caps_body) = raw_http_request(
+            &addr,
+            "POST",
+            "/ext/app.capabilities",
+            &auth,
+            Some(r#"{"params":{}}"#),
+        );
+        assert_eq!(st, 200, "app.capabilities failed: {caps_body}");
+        let caps_json: Value = serde_json::from_str(&caps_body).expect("parse caps");
+        let caps_arr = caps_json["capabilities"].as_array().expect("caps array");
+        for expected in [
+            CAPABILITY_APP_CAPABILITIES,
+            CAPABILITY_APP_VERSION,
+            CAPABILITY_APP_HEALTH,
+            CAPABILITY_APP_GRACEFUL_EXIT,
+            "doc.set_theme",
+        ] {
+            assert!(
+                caps_arr.iter().any(|c| c["name"] == json!(expected)),
+                "missing `{expected}` in {caps_body}"
+            );
+        }
+
+        let (st, ver_body) = raw_http_request(
+            &addr,
+            "POST",
+            "/ext/app.version",
+            &auth,
+            Some(r#"{"params":{}}"#),
+        );
+        assert_eq!(st, 200, "app.version failed: {ver_body}");
+        let ver_json: Value = serde_json::from_str(&ver_body).expect("parse version");
+        assert_eq!(
+            ver_json["result"]["appName"],
+            json!("facade-lifecycle-studio")
+        );
+        assert_eq!(ver_json["result"]["appVersion"], json!("3.1.4"));
+
+        let (st, theme_body) = raw_http_request(
+            &addr,
+            "POST",
+            "/mcp",
+            &auth,
+            Some(
+                r#"{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"doc_set_theme","arguments":{"theme":"light"}}}"#,
+            ),
+        );
+        assert_eq!(st, 200, "mcp doc_set_theme failed: {theme_body}");
+        let theme_payload = parse_mcp_tool_payload(&theme_body);
+        assert_eq!(theme_payload["ok"], json!(true));
+        assert_eq!(theme_payload["result"]["theme"], json!("light"));
+
+        let (st, health_body) = raw_http_request(
+            &addr,
+            "POST",
+            "/ext/app.health",
+            &auth,
+            Some(r#"{"params":{}}"#),
+        );
+        assert_eq!(st, 200, "app.health failed: {health_body}");
+        let health_json: Value = serde_json::from_str(&health_body).expect("parse health");
+        assert_eq!(health_json["result"]["status"], json!("ok"));
+        assert_eq!(health_json["result"]["custom"]["isLightTheme"], json!(true));
+
+        let (st_deny, deny_body) = raw_http_request(
+            &addr,
+            "POST",
+            "/ext/app.graceful_exit",
+            &auth,
+            Some(r#"{"params":{}}"#),
+        );
+        assert_eq!(
+            st_deny, 403,
+            "expected 403 on denied graceful_exit: {deny_body}"
+        );
+        let deny_json: Value = serde_json::from_str(&deny_body).expect("parse deny");
+        assert_eq!(deny_json["code"], json!("permission_denied"));
+
+        let mut no_admin = unbound_ui::settings::McpSection {
+            read_only_enabled: true,
+            write_enabled: true,
+            ui_control_enabled: true,
+            admin_enabled: false,
+            ..Default::default()
+        };
+        gw.apply_mcp_settings(&no_admin, None);
+        let (st_gated, gated_body) = raw_http_request(
+            &addr,
+            "POST",
+            "/mcp",
+            &auth,
+            Some(
+                r#"{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"app_graceful_exit","arguments":{}}}"#,
+            ),
+        );
+        assert_eq!(st_gated, 200, "mcp gated call http failed: {gated_body}");
+        let gated_rpc: Value = serde_json::from_str(&gated_body).expect("parse gated rpc");
+        assert!(
+            gated_rpc.get("error").is_some(),
+            "app_graceful_exit must be rejected when Admin tier is disabled: {gated_body}"
+        );
+        no_admin.admin_enabled = true;
+        gw.apply_mcp_settings(&no_admin, None);
+
+        deny_exit.store(false, Ordering::SeqCst);
+        let (st_allow, allow_body) = raw_http_request(
+            &addr,
+            "POST",
+            "/ext/app.graceful_exit",
+            &auth,
+            Some(r#"{"params":{"reason":"facade-close"}}"#),
+        );
+        assert_eq!(st_allow, 200, "allowed graceful_exit failed: {allow_body}");
+        let allow_json: Value = serde_json::from_str(&allow_body).expect("parse allow");
+        assert_eq!(allow_json["result"]["accepted"], json!(true));
+        assert_eq!(allow_json["result"]["exiting"], json!(true));
+
+        ui_thread.join().expect("join ui thread");
+        assert!(exit_cmd_seen.load(Ordering::SeqCst));
+        assert!(exited.load(Ordering::SeqCst));
         drop(gw);
         let _ = std::fs::remove_dir_all(dir);
     }

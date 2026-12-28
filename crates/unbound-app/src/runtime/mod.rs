@@ -1,3 +1,4 @@
+mod capabilities;
 mod devtools;
 mod focus;
 pub(crate) mod helpers;
@@ -5,6 +6,14 @@ mod input;
 mod overlay;
 mod scroll;
 mod window;
+
+pub use capabilities::{
+    AppHealthSnapshot, AppVersionInfo, BuiltinLifecycleCapabilityProvider,
+    CAPABILITY_APP_CAPABILITIES, CAPABILITY_APP_GRACEFUL_EXIT, CAPABILITY_APP_HEALTH,
+    CAPABILITY_APP_VERSION, CAPABILITY_PROTOCOL_VERSION, CapabilityRegistrar, GracefulExitDecision,
+    build_capabilities_introspection_payload, builtin_lifecycle_capability_specs,
+    is_builtin_lifecycle_capability,
+};
 
 pub(crate) use helpers::{
     NavSidebarIconWidget, build_vram_readback_request_for_resource,
@@ -348,6 +357,46 @@ pub trait Application {
     fn restore_state(&mut self, _state: &mut Self::State, _snapshot: &dyn Any) {}
 
     fn on_app_exit(&mut self, _state: &mut Self::State, _ctx: &mut AppContext) {}
+
+    fn capabilities(&self) -> Vec<crate::capability::CapabilitySpec> {
+        Vec::new()
+    }
+
+    fn register_capabilities(&self, _registrar: &mut CapabilityRegistrar) {}
+
+    fn on_capability(
+        &mut self,
+        _state: &mut Self::State,
+        method: &str,
+        _params: serde_json::Value,
+        _ctx: &crate::capability::InvocationContext,
+        _app_ctx: &mut AppContext,
+    ) -> crate::capability::CapabilityResult {
+        Err(crate::capability::CapabilityError::not_found(
+            format!("unknown capability `{method}`"),
+            Some(method.to_owned()),
+        ))
+    }
+
+    fn on_graceful_exit(
+        &mut self,
+        _state: &mut Self::State,
+        _ctx: &mut AppContext,
+    ) -> GracefulExitDecision {
+        GracefulExitDecision::Allow
+    }
+
+    fn on_health_check(
+        &self,
+        _state: &Self::State,
+        _ctx: &AppContext,
+    ) -> Option<serde_json::Value> {
+        None
+    }
+
+    fn app_version_info(&self) -> Option<AppVersionInfo> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -4338,6 +4387,69 @@ impl<A: Application> AppRuntime<A> {
 
     pub fn application_and_state_mut(&mut self) -> (&mut A, &mut A::State) {
         (&mut self.app, &mut self.state)
+    }
+
+    pub fn application_state_and_context_mut(
+        &mut self,
+    ) -> (&mut A, &mut A::State, &mut AppContext) {
+        (&mut self.app, &mut self.state, &mut self.ctx)
+    }
+
+    #[must_use]
+    pub fn collect_capability_registrar(&self) -> CapabilityRegistrar {
+        let mut registrar = CapabilityRegistrar::new();
+        for spec in self.app.capabilities() {
+            registrar.register_spec(spec);
+        }
+        self.app.register_capabilities(&mut registrar);
+        registrar
+    }
+
+    pub fn dispatch_capability(
+        &mut self,
+        method: &str,
+        params: serde_json::Value,
+        ctx: &crate::capability::InvocationContext,
+    ) -> crate::capability::CapabilityResult {
+        match method {
+            CAPABILITY_APP_VERSION => {
+                let info = self.app.app_version_info().unwrap_or_default();
+                serde_json::to_value(info).map_err(|err| {
+                    crate::capability::CapabilityError::internal(format!(
+                        "failed to serialize app version info: {err}"
+                    ))
+                })
+            }
+            CAPABILITY_APP_HEALTH => {
+                let custom = self.app.on_health_check(&self.state, &self.ctx);
+                let snapshot = AppHealthSnapshot::ok(0, self.frame_count, 1, false, custom);
+                serde_json::to_value(snapshot).map_err(|err| {
+                    crate::capability::CapabilityError::internal(format!(
+                        "failed to serialize app health snapshot: {err}"
+                    ))
+                })
+            }
+            CAPABILITY_APP_GRACEFUL_EXIT => {
+                let reason = params
+                    .get("reason")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
+                match self.app.on_graceful_exit(&mut self.state, &mut self.ctx) {
+                    GracefulExitDecision::Allow => {
+                        self.exit_app();
+                        Ok(serde_json::json!({
+                            "accepted": true,
+                            "exiting": true,
+                            "reason": reason,
+                        }))
+                    }
+                    GracefulExitDecision::Deny(err) => Err(err),
+                }
+            }
+            _ => self
+                .app
+                .on_capability(&mut self.state, method, params, ctx, &mut self.ctx),
+        }
     }
 
     pub fn tick(&mut self, dt: f32) -> DirtyFlags {
