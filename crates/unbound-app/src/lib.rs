@@ -22,6 +22,7 @@ pub mod backdrop;
 pub mod bc7_assets;
 pub mod camera_sync;
 pub mod canvas_camera;
+pub mod capability;
 mod caret_blink;
 pub mod clipboard_screenshot;
 pub use clipboard_screenshot::{
@@ -319,6 +320,13 @@ pub use canvas_camera::{
     compute_rotated_fit_zoom, compute_rotation_snap, compute_step_snap_rotation,
     format_zoom_percent, format_zoom_percent_value, is_right_angle_multiple, normalize_angle_360,
     rotated_bounding_size, shortest_angle_delta_deg,
+};
+pub use capability::{
+    APP_ALIAS_NAMESPACE, CapabilityError, CapabilityExposure, CapabilityFilter, CapabilityHandler,
+    CapabilityProvider, CapabilityRegistry, CapabilityResult, CapabilityRisk, CapabilitySpec,
+    ExecutionMode, InvocationActor, InvocationContext, capability_namespace, capability_verb,
+    is_app_alias_name, is_valid_capability_name, is_valid_segment, normalize_legacy_command_name,
+    to_mcp_tool_name, try_to_mcp_tool_name, validate_capability_name,
 };
 pub use clock::{ClockAdvanceReport, ClockMode, TestClock, VIRTUAL_FRAME_DT_SECS};
 #[cfg(feature = "control-plane")]
