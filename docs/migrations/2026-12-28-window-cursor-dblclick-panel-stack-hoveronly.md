@@ -1,6 +1,6 @@
 ---
 id: 2026-12-28-window-cursor-dblclick-panel-stack-hoveronly
-kind: fix
+kind: breaking
 crates:
   - unbound-app
 summary: 修正新窗口默认光标为 `CursorKind::Default`，修复跨子节点 `DoubleClick` 误吞，`PanelStack` 关闭静态分隔线时静息隐藏内部 `SplitterBar`，并将 `PanelHeaderVisibility::HoverOnly` 解耦为透明占位零抖动。
