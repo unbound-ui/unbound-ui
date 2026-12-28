@@ -24,10 +24,10 @@ use super::render_protocol::{
     RenderSetDiagnosticModeRequest,
 };
 use super::server::{
-    GatewayState, capability_error_payload, execute_on_window, execute_screenshot,
-    extract_optional_window_target, extract_screenshot_scope, extract_window_target,
-    list_commands_with_custom, try_call_gateway_extension, try_invoke_gateway_capability,
-    try_invoke_gateway_capability_spec,
+    GatewayState, capability_error_payload, execute_capability_on_window, execute_on_window,
+    execute_screenshot, extract_optional_window_target, extract_screenshot_scope,
+    extract_window_target, list_commands_with_custom, try_call_gateway_extension,
+    try_invoke_gateway_capability, try_invoke_gateway_capability_spec,
 };
 
 #[must_use]
@@ -741,6 +741,13 @@ fn call_ui_control_tool(
             ) {
                 return Ok(mcp_capability_result(outcome));
             }
+            if let Some(spec) = state.resolve_capability(&id) {
+                let ctx = state.next_invocation_context(InvocationActor::Agent, expected_revision);
+                let outcome = execute_capability_on_window(
+                    state, &target, spec.name, params, settle, ctx, true,
+                );
+                return Ok(mcp_capability_result(outcome));
+            }
             mcp_window_call(state, &target, BridgeCommand::RunCommand { id, settle })
         }
         "call_extension" => {
@@ -767,15 +774,22 @@ fn call_ui_control_tool(
             if let Some(outcome) = try_call_gateway_extension(state, &method, &params) {
                 return Ok(ToolCallResult::from_json_result(outcome));
             }
-            mcp_window_call(
+            let resolved_spec = state.resolve_capability(&method);
+            let canonical_method = resolved_spec
+                .as_ref()
+                .map_or(method, |spec| spec.name.clone());
+            let allow_any_namespace = resolved_spec.is_some();
+            let ctx = state.next_invocation_context(InvocationActor::Agent, expected_revision);
+            let outcome = execute_capability_on_window(
                 state,
                 &target,
-                BridgeCommand::CallExtension {
-                    method,
-                    params,
-                    settle,
-                },
-            )
+                canonical_method,
+                params,
+                settle,
+                ctx,
+                allow_any_namespace,
+            );
+            Ok(mcp_capability_result(outcome))
         }
         "screenshot" => {
             let scope =
@@ -1194,15 +1208,10 @@ fn call_ui_control_tool(
                 {
                     return Ok(mcp_capability_result(outcome));
                 }
-                mcp_window_call(
-                    state,
-                    &target,
-                    BridgeCommand::CallExtension {
-                        method: spec.name,
-                        params,
-                        settle,
-                    },
-                )
+                let outcome = execute_capability_on_window(
+                    state, &target, spec.name, params, settle, ctx, true,
+                );
+                Ok(mcp_capability_result(outcome))
             } else {
                 Err(JsonRpcError::method_not_found(format!(
                     "unknown tool `{other}`"

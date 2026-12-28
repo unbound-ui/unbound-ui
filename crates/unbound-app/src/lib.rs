@@ -633,12 +633,16 @@ pub(crate) use runtime::{
     scrollbar_track_rect_for,
 };
 pub use runtime::{
-    AppRuntime, Application, BeforeRenderContext, CloseAction, CpuRedrawTier,
-    CustomViewportFrameEntry, DEFAULT_DEFERRED_HIDE_TIMEOUT_MS, DeferredHideState,
-    DeferredHideTarget, DeferredRevealAction, DeferredRevealState, DevToolsUndockedFrame,
-    DragProxyContent, EventOutcome, FrameReport, LayoutQuery, Propagation, WindowClosePolicy,
-    WindowCommand, WindowResidencyState, decide_window_close, rasterize_drag_snapshot_composite,
-    resolve_widget_icon, should_exit_windowless,
+    AppHealthSnapshot, AppRuntime, AppVersionInfo, Application, BeforeRenderContext,
+    BuiltinLifecycleCapabilityProvider, CAPABILITY_APP_CAPABILITIES, CAPABILITY_APP_GRACEFUL_EXIT,
+    CAPABILITY_APP_HEALTH, CAPABILITY_APP_VERSION, CAPABILITY_PROTOCOL_VERSION,
+    CapabilityRegistrar, CloseAction, CpuRedrawTier, CustomViewportFrameEntry,
+    DEFAULT_DEFERRED_HIDE_TIMEOUT_MS, DeferredHideState, DeferredHideTarget, DeferredRevealAction,
+    DeferredRevealState, DevToolsUndockedFrame, DragProxyContent, EventOutcome, FrameReport,
+    GracefulExitDecision, LayoutQuery, Propagation, WindowClosePolicy, WindowCommand,
+    WindowResidencyState, build_capabilities_introspection_payload,
+    builtin_lifecycle_capability_specs, decide_window_close, is_builtin_lifecycle_capability,
+    rasterize_drag_snapshot_composite, resolve_widget_icon, should_exit_windowless,
 };
 pub use view_builder::{
     ActiveAddressBarOverlay, ActiveSearchBoxOverlay, ActiveSelectPopup, ColumnHeaderBarSpec,

@@ -971,6 +971,14 @@ fn handle_connection<S: Read + Write>(
                 write_capability_http_result(&mut stream, outcome);
                 return Ok(());
             }
+            if let Some(spec) = state.resolve_capability(&id) {
+                let ctx = state.next_invocation_context(InvocationActor::Cli, expected_revision);
+                let outcome = execute_capability_on_window(
+                    state, &target, spec.name, params, settle, ctx, true,
+                );
+                write_capability_http_result(&mut stream, outcome);
+                return Ok(());
+            }
             dispatch_window_json(
                 &mut stream,
                 state,
@@ -1026,16 +1034,22 @@ fn handle_connection<S: Read + Write>(
                 }
                 return Ok(());
             }
-            dispatch_window_json(
-                &mut stream,
+            let resolved_spec = state.resolve_capability(&method);
+            let canonical_method = resolved_spec
+                .as_ref()
+                .map_or(method, |spec| spec.name.clone());
+            let allow_any_namespace = resolved_spec.is_some();
+            let ctx = state.next_invocation_context(InvocationActor::Cli, expected_revision);
+            let outcome = execute_capability_on_window(
                 state,
                 &target,
-                BridgeCommand::CallExtension {
-                    method,
-                    params,
-                    settle,
-                },
+                canonical_method,
+                params,
+                settle,
+                ctx,
+                allow_any_namespace,
             );
+            write_capability_http_result(&mut stream, outcome);
         }
         ("GET" | "POST", "/screenshot") => {
             let body: Value = if req.body.is_empty() {
@@ -2456,7 +2470,117 @@ pub(crate) fn execute_on_window(
             "render_capture must be dispatched via GatewayState::execute_render_command".to_owned(),
         ),
         BridgeResponse::RenderError(err) => Err(format!("{}: {}", err.code, err.error)),
+        BridgeResponse::CapabilityError(err) => Err(err.message().to_owned()),
         BridgeResponse::Error(err) => Err(err),
+    }
+}
+
+pub(crate) fn execute_capability_on_window(
+    state: &GatewayState,
+    target: &WindowTarget,
+    method: String,
+    params: Value,
+    settle: bool,
+    invocation: InvocationContext,
+    allow_any_namespace: bool,
+) -> Result<Value, CapabilityError> {
+    if state.windows_snapshot().is_empty() {
+        match method.as_str() {
+            crate::CAPABILITY_APP_VERSION => {
+                let info = crate::AppVersionInfo::new(&state.app_name, env!("CARGO_PKG_VERSION"));
+                let result = serde_json::to_value(info).map_err(|err| {
+                    CapabilityError::internal(format!("failed to serialize app version: {err}"))
+                })?;
+                return Ok(json!({
+                    "ok": true,
+                    "result": result,
+                    "settledFrames": 0
+                }));
+            }
+            crate::CAPABILITY_APP_HEALTH => {
+                let uptime_ms = state.started_at.elapsed().as_millis() as u64;
+                let snap = crate::AppHealthSnapshot::ok(uptime_ms, 0, 0, state.headless, None);
+                let result = serde_json::to_value(snap).map_err(|err| {
+                    CapabilityError::internal(format!("failed to serialize app health: {err}"))
+                })?;
+                return Ok(json!({
+                    "ok": true,
+                    "result": result,
+                    "settledFrames": 0
+                }));
+            }
+            crate::CAPABILITY_APP_GRACEFUL_EXIT => {
+                let reason = params
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                state.shutdown.store(true, Ordering::SeqCst);
+                return Ok(json!({
+                    "ok": true,
+                    "result": {
+                        "accepted": true,
+                        "exiting": true,
+                        "reason": reason
+                    },
+                    "settledFrames": 0
+                }));
+            }
+            _ => {}
+        }
+    }
+
+    let entry = state
+        .resolve_window(target)
+        .map_err(CapabilityError::invalid_input)?;
+    state.wake();
+    let reply = entry
+        .bridge
+        .send_and_wait(
+            BridgeCommand::CallExtension {
+                method: method.clone(),
+                params,
+                settle,
+                invocation,
+                allow_any_namespace,
+            },
+            DEFAULT_BRIDGE_TIMEOUT,
+        )
+        .map_err(CapabilityError::internal)?;
+    match reply {
+        BridgeResponse::Extension {
+            mut result,
+            settled_frames,
+        } => {
+            if method == crate::CAPABILITY_APP_HEALTH
+                && let Some(obj) = result.as_object_mut()
+            {
+                obj.insert(
+                    "uptimeMs".to_owned(),
+                    json!(state.started_at.elapsed().as_millis() as u64),
+                );
+                obj.insert(
+                    "windowCount".to_owned(),
+                    json!(state.windows_snapshot().len()),
+                );
+                obj.insert("headless".to_owned(), json!(state.headless));
+            } else if method == crate::CAPABILITY_APP_VERSION
+                && let Some(obj) = result.as_object_mut()
+                && obj.get("appName").and_then(Value::as_str) == Some("unbound-app")
+                && !state.app_name.is_empty()
+            {
+                obj.insert("appName".to_owned(), json!(state.app_name));
+            }
+            Ok(json!({
+                "ok": true,
+                "result": result,
+                "settledFrames": settled_frames
+            }))
+        }
+        BridgeResponse::CapabilityError(err) => Err(err),
+        BridgeResponse::Error(err) => Err(CapabilityError::invalid_input(err)),
+        _ => Err(CapabilityError::internal(
+            "unexpected bridge response for capability call",
+        )),
     }
 }
 

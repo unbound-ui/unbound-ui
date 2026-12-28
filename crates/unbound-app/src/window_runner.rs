@@ -1234,6 +1234,7 @@ impl<A: Application> WindowedRunner<A> {
         if self.control_gateway.is_none() {
             if let Ok(Some(gw)) = ControlPlaneGateway::start_if_enabled(self.control_config.clone())
             {
+                let _ = gw.apply_capability_registrar(self.runtime.collect_capability_registrar());
                 let (w, h) = self.committed_request;
                 let handle = gw.register_window(WindowSummary {
                     id: 1,

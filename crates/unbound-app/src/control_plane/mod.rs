@@ -396,6 +396,7 @@ impl ControlPlaneGateway {
             &mut capability_handlers,
             &job_manager,
         );
+        let _ = capability_registry.register_provider(&crate::BuiltinLifecycleCapabilityProvider);
 
         let state = Arc::new(GatewayState {
             app_name: config.app_name.clone(),
@@ -425,6 +426,41 @@ impl ControlPlaneGateway {
             cross_device_http: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
         });
+        {
+            struct CapabilitiesIntrospectionHandler {
+                state: std::sync::Weak<GatewayState>,
+            }
+
+            impl CapabilityHandler for CapabilitiesIntrospectionHandler {
+                fn invoke(
+                    &self,
+                    _ctx: &crate::capability::InvocationContext,
+                    params: serde_json::Value,
+                ) -> crate::capability::CapabilityResult {
+                    let Some(state) = self.state.upgrade() else {
+                        return Err(CapabilityError::internal("control plane gateway shut down"));
+                    };
+                    let registry = state
+                        .capability_registry
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    Ok(crate::build_capabilities_introspection_payload(
+                        &registry, &params,
+                    ))
+                }
+            }
+
+            let mut handlers = state
+                .capability_handlers
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            handlers.insert(
+                crate::CAPABILITY_APP_CAPABILITIES.to_owned(),
+                RegisteredCapabilityHandler::Sync(Arc::new(CapabilitiesIntrospectionHandler {
+                    state: Arc::downgrade(&state),
+                })),
+            );
+        }
         mcp_registry
             .register_provider(Arc::new(UiControlToolProvider::new(Arc::downgrade(&state))))
             .map_err(|err| {
@@ -754,6 +790,63 @@ impl ControlPlaneGateway {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         registry.register_alias(alias, target)
+    }
+
+    pub fn apply_capability_registrar(
+        &self,
+        registrar: crate::CapabilityRegistrar,
+    ) -> Result<(), CapabilityError> {
+        for provider in registrar.providers {
+            if let Err(err) = self.register_capability_provider(provider.as_ref()) {
+                let is_builtin_dup = provider.provider_id()
+                    == crate::BuiltinLifecycleCapabilityProvider.provider_id();
+                if !is_builtin_dup {
+                    return Err(err);
+                }
+            }
+        }
+        for spec in registrar.specs {
+            let already_exists = self
+                .state
+                .capability_registry
+                .read()
+                .map(|r| r.contains(&spec.name))
+                .unwrap_or(false);
+            if !already_exists {
+                self.register_capability_spec(spec)?;
+            }
+        }
+        for (alias, target) in registrar.aliases {
+            self.register_capability_alias(alias, &target)?;
+        }
+        for (name, handler) in registrar.handlers {
+            self.register_capability_handler(&name, handler)?;
+        }
+        for (name, handler) in registrar.async_handlers {
+            let canonical = {
+                let registry = self
+                    .state
+                    .capability_registry
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                registry
+                    .resolve_name(&name)
+                    .map(str::to_owned)
+                    .ok_or_else(|| {
+                        CapabilityError::not_found(
+                            format!("capability '{name}' is not registered"),
+                            Some(name.clone()),
+                        )
+                    })?
+            };
+            let mut handlers = self
+                .state
+                .capability_handlers
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            handlers.insert(canonical, RegisteredCapabilityHandler::Async(handler));
+        }
+        Ok(())
     }
 
     pub fn register_window(&self, summary: WindowSummary) -> ControlBridgeHandle {
@@ -1095,6 +1188,7 @@ pub fn run_headless_control_host_with_hooks<A: Application>(
 
     signal::install_graceful_shutdown_handler();
     let gateway = start_headless_control_gateway(config, false)?;
+    let _ = gateway.apply_capability_registrar(runtime.collect_capability_registrar());
     if !hooks.custom_commands.is_empty() {
         gateway.register_custom_commands(hooks.custom_commands);
     }
@@ -1288,6 +1382,7 @@ fn run_headless_offscreen_control_host<A: Application>(
     let latest_frame = Arc::new(Mutex::new(initial_frame));
 
     let gateway = start_headless_control_gateway(config, true)?;
+    let _ = gateway.apply_capability_registrar(harness.runtime().collect_capability_registrar());
     if !hooks.custom_commands.is_empty() {
         gateway.register_custom_commands(hooks.custom_commands);
     }

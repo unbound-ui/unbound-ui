@@ -81,6 +81,8 @@ pub(crate) enum BridgeCommand {
         method: String,
         params: serde_json::Value,
         settle: bool,
+        invocation: crate::capability::InvocationContext,
+        allow_any_namespace: bool,
     },
     Screenshot,
     Gesture {
@@ -188,6 +190,7 @@ pub(crate) enum BridgeResponse {
     RenderDiffCaptures(Box<RenderDiffCapturesResponse>),
     RenderSetDiagnosticMode(Box<RenderSetDiagnosticModeResponse>),
     RenderError(RenderErrorPayload),
+    CapabilityError(crate::capability::CapabilityError),
     Error(String),
 }
 
@@ -362,6 +365,17 @@ pub trait FacadeControlHost {
         method: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value, String>;
+
+    fn call_capability(
+        &mut self,
+        method: &str,
+        params: serde_json::Value,
+        ctx: &crate::capability::InvocationContext,
+    ) -> crate::capability::CapabilityResult {
+        let _ = ctx;
+        self.call_extension(method, params)
+            .map_err(crate::capability::CapabilityError::invalid_input)
+    }
 
     fn capture_screenshot(&mut self) -> Result<(u32, u32, Vec<u8>), String> {
         Err("screenshot readback is not available on this window".to_owned())
@@ -631,8 +645,10 @@ fn execute_facade_bridge_command(
             method,
             params,
             settle,
+            invocation,
+            allow_any_namespace,
         } => {
-            if !method.starts_with("app.") {
+            if !allow_any_namespace && !method.starts_with("app.") {
                 return BridgeResponse::Error(format!(
                     "extension method `{method}` must start with `app.`"
                 ));
@@ -646,12 +662,12 @@ fn execute_facade_bridge_command(
                     window_id,
                 });
             }
-            match host.call_extension(&method, params) {
+            match host.call_capability(&method, params, &invocation) {
                 Ok(result) => BridgeResponse::Extension {
                     result,
                     settled_frames: u32::from(settle),
                 },
-                Err(err) => BridgeResponse::Error(err),
+                Err(err) => BridgeResponse::CapabilityError(err),
             }
         }
         BridgeCommand::Screenshot => match host.capture_screenshot() {
@@ -914,17 +930,14 @@ fn execute_bridge_command<'h, A: Application>(
             method,
             params,
             settle,
+            invocation,
+            allow_any_namespace,
         } => {
-            if !method.starts_with("app.") {
+            if !allow_any_namespace && !method.starts_with("app.") {
                 return BridgeResponse::Error(format!(
                     "extension method `{method}` must start with `app.`"
                 ));
             }
-            let Some(handler) = extension else {
-                return BridgeResponse::Error(format!(
-                    "no app.* extension handler registered for `{method}`"
-                ));
-            };
             if let Some(sink) = repro_sink {
                 let idx = sink.len();
                 sink.push(ReproStep {
@@ -934,7 +947,15 @@ fn execute_bridge_command<'h, A: Application>(
                     window_id,
                 });
             }
-            match handler(runtime, &method, params) {
+            let outcome = if crate::is_builtin_lifecycle_capability(&method) {
+                runtime.dispatch_capability(&method, params, &invocation)
+            } else if let Some(handler) = extension {
+                handler(runtime, &method, params)
+                    .map_err(crate::capability::CapabilityError::invalid_input)
+            } else {
+                runtime.dispatch_capability(&method, params, &invocation)
+            };
+            match outcome {
                 Ok(result) => {
                     let settled_frames = if settle {
                         settle_runtime(runtime, true)
@@ -946,7 +967,7 @@ fn execute_bridge_command<'h, A: Application>(
                         settled_frames,
                     }
                 }
-                Err(err) => BridgeResponse::Error(err),
+                Err(err) => BridgeResponse::CapabilityError(err),
             }
         }
         BridgeCommand::Screenshot => {
