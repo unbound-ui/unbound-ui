@@ -334,6 +334,7 @@ pub struct WindowConfig {
     pub enable_a11y: bool,
     pub defer_post_present_integrations: bool,
     pub win32_no_redirection_bitmap: bool,
+    pub owner: Option<crate::windows::WindowId>,
 }
 
 impl Default for WindowConfig {
@@ -369,11 +370,18 @@ impl Default for WindowConfig {
             enable_a11y: true,
             defer_post_present_integrations: false,
             win32_no_redirection_bitmap: false,
+            owner: None,
         }
     }
 }
 
 impl WindowConfig {
+    #[must_use]
+    pub const fn with_owner(mut self, owner: Option<crate::windows::WindowId>) -> Self {
+        self.owner = owner;
+        self
+    }
+
     #[must_use]
     pub const fn with_win32_no_redirection_bitmap(mut self, enabled: bool) -> Self {
         self.win32_no_redirection_bitmap = enabled;
@@ -2182,5 +2190,18 @@ mod tests {
         state.mark_surface_exposed();
         assert!(state.take_surface_exposed());
         assert!(!state.take_surface_exposed());
+    }
+
+    #[test]
+    fn window_config_owner_defaults_to_none_and_supports_builder() {
+        let default_cfg = WindowConfig::default();
+        assert_eq!(default_cfg.owner, None);
+
+        let owner_id = crate::windows::WindowId(0xDEAD_BEEF);
+        let owned_cfg = WindowConfig::default().with_owner(Some(owner_id));
+        assert_eq!(owned_cfg.owner, Some(owner_id));
+
+        let cleared_cfg = owned_cfg.with_owner(None);
+        assert_eq!(cleared_cfg.owner, None);
     }
 }

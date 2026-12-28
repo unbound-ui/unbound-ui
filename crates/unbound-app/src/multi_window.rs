@@ -1145,30 +1145,83 @@ impl<A: Application> WindowContext<A> {
     }
 
     pub(crate) fn snap_theme_to_current_context(&mut self) {
-        let (key, sys_accent) = {
+        let _ = self
+            .theme_driver
+            .sync_outline_settings(self.runtime.context().outline_settings());
+        let (key, sys_accent, transition_cfg, custom_sync) = {
             let ctx = self.runtime.context();
             let sys_accent = ctx.resolved_system_accent();
+            let custom_sync = ctx.custom_palettes().map(|_| {
+                let sync_id = crate::theme_driver::make_custom_palette_sync_id(
+                    ctx.custom_palette_revision(),
+                    ctx.theme,
+                );
+                (sync_id, ctx.active_palette())
+            });
             (
                 make_theme_snapshot_key(ctx.theme, ctx.preset, ctx.accent, sys_accent),
                 sys_accent,
+                ctx.theme_transition,
+                custom_sync,
             )
         };
-        self.theme_driver
-            .snap_preset(key, sys_accent, self.renderer.as_mut());
+        if let Some((sync_id, palette)) = custom_sync {
+            let policy = self.runtime.motion_policy();
+            let now = self.theme_driver.elapsed_secs();
+            let outcome = self.theme_driver.sync_palette_at(
+                sync_id,
+                &palette,
+                transition_cfg,
+                now,
+                policy,
+                true,
+            );
+            if outcome.lut_updated {
+                if let Some(renderer) = self.renderer.as_mut() {
+                    if let Err(error) = self.theme_driver.upload_luts_to_renderer(renderer) {
+                        self.theme_driver.invalidate_uploaded();
+                        eprintln!("[unbound-app] Could not upload the theme LUT: {error:?}");
+                    }
+                }
+            }
+        } else {
+            self.theme_driver
+                .snap_preset(key, sys_accent, self.renderer.as_mut());
+        }
         self.runtime.context_mut().theme_transition_remaining_secs = 0.0;
     }
 
     pub(crate) fn sync_theme_driver_without_renderer(&mut self) -> bool {
-        let (key, sys_accent) = {
+        let _ = self
+            .theme_driver
+            .sync_outline_settings(self.runtime.context().outline_settings());
+        let (key, sys_accent, transition_cfg, custom_sync) = {
             let ctx = self.runtime.context();
             let sys_accent = ctx.resolved_system_accent();
+            let custom_sync = ctx.custom_palettes().map(|_| {
+                let sync_id = crate::theme_driver::make_custom_palette_sync_id(
+                    ctx.custom_palette_revision(),
+                    ctx.theme,
+                );
+                (sync_id, ctx.active_palette())
+            });
             (
                 make_theme_snapshot_key(ctx.theme, ctx.preset, ctx.accent, sys_accent),
                 sys_accent,
+                ctx.theme_transition,
+                custom_sync,
             )
         };
-        self.theme_driver
-            .sync_preset_without_renderer(key, sys_accent)
+        if let Some((sync_id, palette)) = custom_sync {
+            let policy = self.runtime.motion_policy();
+            let now = self.theme_driver.elapsed_secs();
+            self.theme_driver
+                .sync_palette_at(sync_id, &palette, transition_cfg, now, policy, true)
+                .lut_updated
+        } else {
+            self.theme_driver
+                .sync_preset_without_renderer(key, sys_accent)
+        }
     }
 
     pub(crate) fn sync_theme_state_at(
@@ -1180,23 +1233,45 @@ impl<A: Application> WindowContext<A> {
         if self.is_suspended() {
             return false;
         }
-        let (key, sys_accent, transition_cfg) = {
+        let _ = self
+            .theme_driver
+            .sync_outline_settings(self.runtime.context().outline_settings());
+        let (key, sys_accent, transition_cfg, custom_sync) = {
             let ctx = self.runtime.context();
             let sys_accent = ctx.resolved_system_accent();
+            let custom_sync = ctx.custom_palettes().map(|_| {
+                let sync_id = crate::theme_driver::make_custom_palette_sync_id(
+                    ctx.custom_palette_revision(),
+                    ctx.theme,
+                );
+                (sync_id, ctx.active_palette())
+            });
             (
                 make_theme_snapshot_key(ctx.theme, ctx.preset, ctx.accent, sys_accent),
                 sys_accent,
                 ctx.theme_transition,
+                custom_sync,
             )
         };
-        let outcome = self.theme_driver.sync_preset_at(
-            key,
-            sys_accent,
-            transition_cfg,
-            now_secs,
-            shared_trigger_secs,
-            policy,
-        );
+        let outcome = if let Some((sync_id, palette)) = custom_sync {
+            self.theme_driver.sync_palette_at(
+                sync_id,
+                &palette,
+                transition_cfg,
+                now_secs,
+                policy,
+                false,
+            )
+        } else {
+            self.theme_driver.sync_preset_at(
+                key,
+                sys_accent,
+                transition_cfg,
+                now_secs,
+                shared_trigger_secs,
+                policy,
+            )
+        };
         self.runtime.context_mut().theme_transition_remaining_secs = outcome.remaining_secs;
         outcome.lut_updated
     }
@@ -1667,6 +1742,61 @@ fn matches_pending_drag_proxy(config: &WindowConfig, proxy: &crate::DragProxyGho
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowThemeTriggerKey {
+    Preset(ThemeSnapshotKey),
+    Custom(u64),
+}
+
+fn window_theme_trigger_key<A: Application>(ctx: &WindowContext<A>) -> WindowThemeTriggerKey {
+    let app_ctx = ctx.runtime.context();
+    if app_ctx.custom_palettes().is_some() {
+        WindowThemeTriggerKey::Custom(crate::theme_driver::make_custom_palette_sync_id(
+            app_ctx.custom_palette_revision(),
+            app_ctx.theme,
+        ))
+    } else {
+        let sys_accent = app_ctx.resolved_system_accent();
+        WindowThemeTriggerKey::Preset(make_theme_snapshot_key(
+            app_ctx.theme,
+            app_ctx.preset,
+            app_ctx.accent,
+            sys_accent,
+        ))
+    }
+}
+
+fn resolve_window_theme_trigger_secs(
+    triggers: &mut FxHashMap<WindowId, (WindowThemeTriggerKey, f64)>,
+    id: WindowId,
+    key: WindowThemeTriggerKey,
+    now_secs: f64,
+) -> f64 {
+    const SHARED_PRESET_SYNC_WINDOW_SECS: f64 = 0.05;
+    if let Some(&(prev_key, ts)) = triggers.get(&id) {
+        if prev_key == key {
+            return ts;
+        }
+    }
+    let trigger_secs = match key {
+        WindowThemeTriggerKey::Preset(_) => triggers
+            .iter()
+            .filter_map(|(&other_id, &(other_key, other_ts))| {
+                (other_id != id
+                    && other_key == key
+                    && (now_secs - other_ts).abs() <= SHARED_PRESET_SYNC_WINDOW_SECS)
+                    .then_some(other_ts)
+            })
+            .fold(None, |acc: Option<f64>, ts| {
+                Some(acc.map_or(ts, |best| best.min(ts)))
+            })
+            .unwrap_or(now_secs),
+        WindowThemeTriggerKey::Custom(_) => now_secs,
+    };
+    triggers.insert(id, (key, trigger_secs));
+    trigger_secs
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowGeometry {
     pub id: WindowId,
@@ -1763,7 +1893,7 @@ pub struct MultiWindowCoordinator<A: Application> {
     post_present_warmup_triggered: bool,
     waker: Option<Arc<dyn Fn() + Send + Sync>>,
     theme_clock_epoch: Instant,
-    shared_theme_trigger: Option<(ThemeSnapshotKey, f64)>,
+    shared_theme_triggers: FxHashMap<WindowId, (WindowThemeTriggerKey, f64)>,
     geometries_dirty: bool,
     last_broadcast_geometries: Option<Arc<Vec<WindowGeometry>>>,
     geometry_broadcast_count: u64,
@@ -1902,7 +2032,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             post_present_warmup_triggered: false,
             waker: None,
             theme_clock_epoch: Instant::now(),
-            shared_theme_trigger: None,
+            shared_theme_triggers: FxHashMap::default(),
             geometries_dirty: true,
             last_broadcast_geometries: None,
             geometry_broadcast_count: 0,
@@ -4425,6 +4555,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             self.focused_window_id = None;
         }
         self.remove_from_mru(id);
+        self.shared_theme_triggers.remove(&id);
         let Some(mut ctx) = self.registry.remove(id) else {
             return false;
         };
@@ -4484,6 +4615,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     self.focused_window_id = None;
                 }
                 self.remove_from_mru(rem_id);
+                self.shared_theme_triggers.remove(&rem_id);
                 if let Some(mut rem_ctx) = self.registry.remove(rem_id) {
                     for action in rem_ctx.popup_host.close_for_owner(rem_id) {
                         if let unbound_platform::PopupSyncAction::Close { id: popup_id, .. } =
@@ -6446,20 +6578,13 @@ impl<A: Application> MultiWindowCoordinator<A> {
         ctx.runtime
             .set_window_screen_origin((client_screen.x, client_screen.y), id);
         let now_secs = self.theme_clock_epoch.elapsed().as_secs_f64();
-        let trigger_secs = {
-            let app_ctx = ctx.runtime.context();
-            let sys_accent = app_ctx.resolved_system_accent();
-            let sys_bits =
-                sys_accent.map(|c| [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()]);
-            let key = (app_ctx.theme, app_ctx.preset, app_ctx.accent, sys_bits);
-            match self.shared_theme_trigger {
-                Some((prev_key, ts)) if prev_key == key => ts,
-                _ => {
-                    self.shared_theme_trigger = Some((key, now_secs));
-                    now_secs
-                }
-            }
-        };
+        let trigger_key = window_theme_trigger_key(&ctx);
+        let trigger_secs = resolve_window_theme_trigger_secs(
+            &mut self.shared_theme_triggers,
+            id,
+            trigger_key,
+            now_secs,
+        );
         let _ = ctx.sync_theme_at(window, now_secs, trigger_secs);
         ctx.sync_appearance(window);
         ctx.last_frame = Instant::now();
@@ -9548,20 +9673,13 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 .mark(crate::startup_trace::StartupMilestone::FirstFrameCpu);
         }
         let now_secs = self.theme_clock_epoch.elapsed().as_secs_f64();
-        let trigger_secs = {
-            let app_ctx = ctx.runtime.context();
-            let sys_accent = app_ctx.resolved_system_accent();
-            let sys_bits =
-                sys_accent.map(|c| [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()]);
-            let key = (app_ctx.theme, app_ctx.preset, app_ctx.accent, sys_bits);
-            match self.shared_theme_trigger {
-                Some((prev_key, ts)) if prev_key == key => ts,
-                _ => {
-                    self.shared_theme_trigger = Some((key, now_secs));
-                    now_secs
-                }
-            }
-        };
+        let trigger_key = window_theme_trigger_key(ctx);
+        let trigger_secs = resolve_window_theme_trigger_secs(
+            &mut self.shared_theme_triggers,
+            id,
+            trigger_key,
+            now_secs,
+        );
         sync_window_context_frame_pacing(ctx, state, Instant::now());
         let theme_changed = ctx.sync_theme_at(window, now_secs, trigger_secs);
         ctx.sync_appearance(window);
@@ -15821,5 +15939,182 @@ mod tests {
             bare_platform_cfg.win32_no_redirection_bitmap
         );
         assert!(!bare_coord.primary_deferred_show);
+    }
+
+    #[test]
+    fn multi_window_custom_palette_hot_injection_isolates_luts_and_triggers_per_window() {
+        struct DummyApp;
+        impl Application for DummyApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut crate::AppContext) {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: crate::AppEvent,
+                _ctx: &mut crate::AppContext,
+            ) -> crate::EventOutcome {
+                crate::EventOutcome::default()
+            }
+            fn view(&mut self, _state: &Self::State, _view: &mut crate::ViewBuilder<'_>) {}
+        }
+
+        let cfg = WindowConfig::default();
+        let mut win_custom = WindowContext::new(DummyApp, &cfg);
+        let mut win_safe = WindowContext::new(DummyApp, &cfg);
+        let id_custom = WindowId(1);
+        let id_safe = WindowId(2);
+        let mut triggers: FxHashMap<WindowId, (WindowThemeTriggerKey, f64)> = FxHashMap::default();
+
+        let default_themes = unbound_theme::ThemeSet::default_set();
+        let base_light = default_themes.palette(ThemeKind::Light).clone();
+        let base_dark = default_themes.palette(ThemeKind::Dark).clone();
+        let expected_default_surface =
+            unbound_theme::ThemeLut::from_palette(&base_dark).color(unbound_theme::Token::SURFACE);
+
+        let custom_surface_v1 = unbound_math::Color::from_srgb8(18, 52, 86, 255);
+        let dark_v1 = base_dark
+            .clone()
+            .with_color(unbound_theme::Token::SURFACE, custom_surface_v1);
+        let expected_v1 =
+            unbound_theme::ThemeLut::from_palette(&dark_v1).color(unbound_theme::Token::SURFACE);
+        let custom_v1 = unbound_theme::CustomPaletteSet::new(base_light.clone(), dark_v1);
+        win_custom
+            .runtime
+            .context_mut()
+            .set_custom_palettes(custom_v1);
+
+        let key_custom_1 = window_theme_trigger_key(&win_custom);
+        let key_safe_1 = window_theme_trigger_key(&win_safe);
+        let ts_custom_1 =
+            resolve_window_theme_trigger_secs(&mut triggers, id_custom, key_custom_1, 0.0);
+        let ts_safe_1 = resolve_window_theme_trigger_secs(&mut triggers, id_safe, key_safe_1, 0.0);
+        assert!(win_custom.sync_theme_state_at(
+            0.0,
+            ts_custom_1,
+            unbound_anim::MotionPolicy::normal()
+        ));
+        assert!(win_safe.sync_theme_state_at(0.0, ts_safe_1, unbound_anim::MotionPolicy::normal()));
+
+        assert_eq!(
+            win_custom
+                .theme_driver
+                .lut()
+                .color(unbound_theme::Token::SURFACE),
+            expected_v1
+        );
+        assert_eq!(
+            win_safe
+                .theme_driver
+                .lut()
+                .color(unbound_theme::Token::SURFACE),
+            expected_default_surface
+        );
+
+        let custom_surface_v2 = unbound_math::Color::from_srgb8(90, 24, 120, 255);
+        let dark_v2 = base_dark
+            .clone()
+            .with_color(unbound_theme::Token::SURFACE, custom_surface_v2);
+        let expected_v2 =
+            unbound_theme::ThemeLut::from_palette(&dark_v2).color(unbound_theme::Token::SURFACE);
+        let custom_v2 = unbound_theme::CustomPaletteSet::new(base_light.clone(), dark_v2);
+        win_custom
+            .runtime
+            .context_mut()
+            .set_custom_palettes(custom_v2);
+
+        let key_custom_2 = window_theme_trigger_key(&win_custom);
+        let ts_custom_2 =
+            resolve_window_theme_trigger_secs(&mut triggers, id_custom, key_custom_2, 1.0);
+        let ts_safe_2 = resolve_window_theme_trigger_secs(&mut triggers, id_safe, key_safe_1, 1.0);
+        assert_eq!(ts_custom_2, 1.0);
+        assert_eq!(ts_safe_2, 0.0);
+
+        assert!(win_custom.sync_theme_state_at(
+            1.0,
+            ts_custom_2,
+            unbound_anim::MotionPolicy::reduced()
+        ));
+        assert!(!win_safe.sync_theme_state_at(
+            1.0,
+            ts_safe_2,
+            unbound_anim::MotionPolicy::normal()
+        ));
+        assert_eq!(
+            win_custom
+                .theme_driver
+                .lut()
+                .color(unbound_theme::Token::SURFACE),
+            expected_v2
+        );
+        assert_eq!(
+            win_safe
+                .theme_driver
+                .lut()
+                .color(unbound_theme::Token::SURFACE),
+            expected_default_surface
+        );
+
+        let custom_surface_v3 = unbound_math::Color::from_srgb8(14, 140, 96, 255);
+        let dark_v3 = base_dark
+            .clone()
+            .with_color(unbound_theme::Token::SURFACE, custom_surface_v3);
+        let expected_v3 =
+            unbound_theme::ThemeLut::from_palette(&dark_v3).color(unbound_theme::Token::SURFACE);
+        let custom_v3 = unbound_theme::CustomPaletteSet::new(base_light.clone(), dark_v3);
+        win_custom
+            .runtime
+            .context_mut()
+            .set_custom_palettes(custom_v3);
+        win_custom.snap_theme_to_current_context();
+        assert_eq!(
+            win_custom
+                .theme_driver
+                .lut()
+                .color(unbound_theme::Token::SURFACE),
+            expected_v3
+        );
+
+        let custom_surface_v4 = unbound_math::Color::from_srgb8(200, 110, 30, 255);
+        let dark_v4 = base_dark.with_color(unbound_theme::Token::SURFACE, custom_surface_v4);
+        let expected_v4 =
+            unbound_theme::ThemeLut::from_palette(&dark_v4).color(unbound_theme::Token::SURFACE);
+        let custom_v4 = unbound_theme::CustomPaletteSet::new(base_light, dark_v4);
+        win_custom
+            .runtime
+            .context_mut()
+            .set_custom_palettes(custom_v4);
+        assert!(win_custom.sync_theme_driver_without_renderer());
+        assert_eq!(
+            win_custom
+                .theme_driver
+                .lut()
+                .color(unbound_theme::Token::SURFACE),
+            expected_v4
+        );
+        assert_eq!(
+            win_safe
+                .theme_driver
+                .lut()
+                .color(unbound_theme::Token::SURFACE),
+            expected_default_surface
+        );
+
+        win_safe.runtime.set_theme(ThemeKind::Light);
+        let key_safe_light = window_theme_trigger_key(&win_safe);
+        let ts_safe_light =
+            resolve_window_theme_trigger_secs(&mut triggers, id_safe, key_safe_light, 2.0);
+        assert_eq!(ts_safe_light, 2.0);
+        let id_safe_peer = WindowId(3);
+        let ts_peer_light =
+            resolve_window_theme_trigger_secs(&mut triggers, id_safe_peer, key_safe_light, 2.01);
+        assert_eq!(ts_peer_light, 2.0);
+        let key_custom_after = window_theme_trigger_key(&win_custom);
+        let ts_custom_after =
+            resolve_window_theme_trigger_secs(&mut triggers, id_custom, key_custom_after, 2.02);
+        assert_eq!(ts_custom_after, 2.02);
+        assert_eq!(
+            resolve_window_theme_trigger_secs(&mut triggers, id_safe, key_safe_light, 2.50),
+            2.0
+        );
     }
 }

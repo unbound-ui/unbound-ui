@@ -1475,6 +1475,17 @@ pub(crate) fn resolve_x11_window_monitor(
     )
 }
 
+fn resolve_x11_owner_xid(
+    owner: Option<crate::windows::WindowId>,
+    candidates: &[(X11WindowId, bool)],
+) -> Option<X11WindowId> {
+    let owner_id = owner?;
+    candidates
+        .iter()
+        .find(|&&(xid, destroyed)| u64::from(xid) == owner_id.0 && !destroyed)
+        .map(|&(xid, _)| xid)
+}
+
 pub(crate) fn resolve_x11_window_refresh_hz(
     window_rect: ScreenRect,
     crtcs: &[X11CrtcRefreshSnapshot],
@@ -2084,7 +2095,8 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
     let mut active_resize: Option<X11ActiveResize> = None;
 
     let create_toplevel = |cfg: &WindowConfig,
-                           crtcs: &[X11CrtcRefreshSnapshot]|
+                           crtcs: &[X11CrtcRefreshSnapshot],
+                           owner_xid: Option<X11WindowId>|
      -> Result<X11ToplevelEntry, PlatformError> {
         let xid = conn
             .generate_id()
@@ -2179,6 +2191,15 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
         if cfg.floating_policy.click_through {
             set_x11_click_through(&conn, xid, true);
         }
+        if let Some(parent_xid) = owner_xid {
+            let _ = conn.change_property32(
+                PropMode::REPLACE,
+                xid,
+                AtomEnum::WM_TRANSIENT_FOR,
+                AtomEnum::WINDOW,
+                &[parent_xid],
+            );
+        }
         if cfg.visible {
             let _ = conn.map_window(xid);
         }
@@ -2256,7 +2277,7 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
         })
     };
 
-    let primary = create_toplevel(&config, &crtc_snapshots)?;
+    let primary = create_toplevel(&config, &crtc_snapshots, None)?;
     cursor_cache.apply(&conn, primary.xid, CursorIcon::Default);
     windows.push(primary);
     if let Some(first) = windows.first_mut() {
@@ -3476,7 +3497,12 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
         }
 
         while let Some(new_cfg) = app.take_window_request() {
-            if let Ok(entry) = create_toplevel(&new_cfg, &crtc_snapshots) {
+            let owner_candidates: Vec<(X11WindowId, bool)> = windows
+                .iter()
+                .map(|w| (w.xid, w.shared.destroyed.load(Ordering::Acquire)))
+                .collect();
+            let owner_xid = resolve_x11_owner_xid(new_cfg.owner, &owner_candidates);
+            if let Ok(entry) = create_toplevel(&new_cfg, &crtc_snapshots, owner_xid) {
                 windows.push(entry);
                 if let Some(last) = windows.last_mut() {
                     app.window_created(&mut last.state, &last.native_window);
@@ -4243,6 +4269,24 @@ mod tests {
         assert_ne!(
             left.0, right.0,
             "moving between two 60 Hz monitors must yield distinct real CRTC IDs"
+        );
+    }
+
+    #[test]
+    fn x11_owner_resolution_matches_only_live_parent() {
+        let candidates = [(100u32, false), (200u32, true)];
+        assert_eq!(resolve_x11_owner_xid(None, &candidates), None);
+        assert_eq!(
+            resolve_x11_owner_xid(Some(crate::windows::WindowId(100)), &candidates),
+            Some(100)
+        );
+        assert_eq!(
+            resolve_x11_owner_xid(Some(crate::windows::WindowId(200)), &candidates),
+            None
+        );
+        assert_eq!(
+            resolve_x11_owner_xid(Some(crate::windows::WindowId(999)), &candidates),
+            None
         );
     }
 }
